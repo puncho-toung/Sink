@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "global_inc.hlsl"
 #include "renderParmSet10.inc.hlsl"
 #include "BRDF.inc.hlsl"
+#include "material_slots.inc.hlsl"
 
 
 // *INDENT-OFF*
@@ -94,11 +95,12 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	float4 YCoCG =			t_BaseColor.Sample( s_Material, baseUV );
 	float4 specMapSRGB =	t_Specular.Sample( s_Material, specUV );
-	float4 specMap =		sRGBAToLinearRGBA( specMapSRGB );
 
 	const float3 ambientLightVector = half3( 0.5f, 9.5f - 0.385f, 0.8925f );
 	float3 lightVector = normalize( ambientLightVector );
-	float3 diffuseMap = sRGBToLinearRGB( ConvertYCoCgToRGB( YCoCG ) );
+	// rpShading.z bit 9 ( 512 ): the base color is BC7_SRGB, hardware-linearized on sample ( no YCoCg decode, no sRGB conversion )
+	const bool baseColorIsLinearBC7 = ( uint( pc.rpShading.z + 0.5 ) & 512u ) != 0u;
+	float3 diffuseMap = baseColorIsLinearBC7 ? YCoCG.rgb : sRGBToLinearRGB( ConvertYCoCgToRGB( YCoCG ) );
 
 	float3 localNormal;
 	// RB begin
@@ -135,14 +137,19 @@ void main( PS_IN fragment, out PS_OUT result )
 	float lambert = ldotN;
 #endif
 
-    float3 diffuseColor = diffuseMap * (pc.rpDiffuseModifier.xyz);
+    const uint shadingSwitches = uint( round( pc.rpShading.z ) );
+    float3 baseColor = diffuseMap;
+    float wearRoughShift;
+    float retroMaskUnused;
+    MatSlotApplyDiffuse( shadingSwitches, pc.rpDiffuseSlotParms, YCoCG.a, baseColor, wearRoughShift, retroMaskUnused );
 
-#if USE_PBR
-    float roughness = specMapSRGB.r;
-    float metallic  = specMapSRGB.g;
+    float3 diffuseColor = baseColor * (pc.rpDiffuseModifier.xyz);
+
+    float roughness = saturate( specMapSRGB.r + wearRoughShift );
+    float metallic  = MatSlotResolveMetallic( shadingSwitches, pc.rpSpecGParms, specMapSRGB.g );
     float ao        = specMapSRGB.b;
 
-    float3 F0 = lerp( _float3( 0.04 ), diffuseMap, metallic );
+    float3 F0 = lerp( _float3( 0.04 ), baseColor, metallic );
 
     float vDotN = saturate( dot3( viewVector, localNormal ) );
     float3 kS = Fresnel_SchlickRoughness( F0, vDotN, roughness );
@@ -152,12 +159,6 @@ void main( PS_IN fragment, out PS_OUT result )
 
     // metals have no diffuse
     diffuseColor *= ( 1.0 - metallic );
-#else
-    const float specularPower = 10.0f;
-    float hDotN = dot3(viewVector, localNormal);
-    float3 specularContribution = _float3(pow(abs(hDotN), specularPower));
-    float3 specularColor = specMap.xyz * specularContribution * (pc.rpSpecularModifier.xyz);
-#endif
 	
     float3 lightColor = sRGBToLinearRGB(lightProjRGB * lightFalloffRGB);
 

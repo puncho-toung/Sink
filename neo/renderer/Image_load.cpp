@@ -39,8 +39,11 @@ If you have questions concerning this license or the applicable additional terms
 #include "DXT/DXTCodec.h"
 #include "../framework/Prefetch.h"	// TRACK J ( WP-J12c ), fix check 2: prefetchServing
 #include <atomic>
+#include <mutex>
+#include <string>
+#include <unordered_set>
 
-idCVar image_highPrecisionNormals( "image_highPrecisionNormals", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "Store source normal maps (TD_BUMP) as uncompressed 8-bit RGBA8 instead of 6-bit-green DXT5 to eliminate 4x4 block faceting on smooth metals" );
+idCVar image_highPrecisionNormals( "image_highPrecisionNormals", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "Store normal maps (TD_BUMP) as uncompressed 8-bit RGBA8 (1) instead of default 4-channel BC7 (0) to eliminate any residual 4x4 block faceting on smooth metals" );
 
 static const int BOUNCE_DECODE_MAX_TEXELS = 256 * 256;
 
@@ -151,6 +154,26 @@ static bool R_BounceDecodeLevel( const byte* pic, int width, int height, texture
 					o[1] = t[1] * ( 1.0f / 255.0f );
 					o[2] = t[2] * ( 1.0f / 255.0f );
 				}
+			}
+			return true;
+		}
+		case FMT_BC7:
+		case FMT_BC7_SRGB:
+		{
+			if( colorFormat != CFM_DEFAULT )
+			{
+				return false;
+			}
+			idTempArray<byte> rgba( n * 4 );
+			idDxtDecoder dxt;
+			dxt.DecompressImageBC7( pic, rgba.Ptr(), width, height );
+			for( int i = 0; i < n; i++ )
+			{
+				const byte* t = &rgba[i * 4];
+				float* o = &out[i * 3];
+				o[0] = t[0] * ( 1.0f / 255.0f );
+				o[1] = t[1] * ( 1.0f / 255.0f );
+				o[2] = t[2] * ( 1.0f / 255.0f );
 			}
 			return true;
 		}
@@ -275,6 +298,8 @@ int BitsForFormat( textureFormat_t format )
 			return 8;
 		case FMT_BC7:
 			return 8;
+		case FMT_BC7_SRGB:
+			return 8;
 		// RB end
 		case FMT_DEPTH:
 			return 32;
@@ -305,6 +330,7 @@ int BlockSizeForFormat( const textureFormat_t& format )
 		case FMT_BC6H:
 			return 16;
 		case FMT_BC7:
+		case FMT_BC7_SRGB:
 			return 16;
 		default:
 			return 1;
@@ -319,7 +345,7 @@ Returns the row bytes for the given image.
 */
 int GetRowPitch( const textureFormat_t& format, int width )
 {
-	bool bc = ( format == FMT_DXT1 || format == FMT_DXT5 || format == FMT_BC6H || format == FMT_BC7 );
+	bool bc = ( format == FMT_DXT1 || format == FMT_DXT5 || format == FMT_BC6H || format == FMT_BC7 || format == FMT_BC7_SRGB );
 
 	if( bc )
 	{
@@ -349,39 +375,41 @@ ID_INLINE void idImage::DeriveOpts()
 				opts.colorFormat = CFM_GREEN_ALPHA;
 				break;
 
+			// WP-BC7-SLOTS: same BC7_UNORM_SRGB + gamma mips as TD_DIFFUSE; R_BC7ShouldUseAlpha keeps its linear .a mask
+			case TD_DIFFUSE_SLOT:
 			case TD_DIFFUSE:
 				// TD_DIFFUSE gets only set to when its a diffuse texture for an interaction
 				opts.gammaMips = true;
-				opts.format = FMT_DXT5;
-				opts.colorFormat = CFM_YCOCG_DXT5;
+				opts.format = FMT_BC7_SRGB;
+				opts.colorFormat = CFM_DEFAULT;
 				break;
 
 			case TD_SPECULAR:
-				opts.gammaMips = true;
+				opts.gammaMips = false;
 				opts.format = FMT_DXT1;
 				opts.colorFormat = CFM_DEFAULT;
 				break;
 
 			case TD_SPECULAR_PBR_RMAO:
 				opts.gammaMips = false;
-				opts.format = FMT_DXT1;
+				opts.format = FMT_BC7;
 				opts.colorFormat = CFM_DEFAULT;
 				break;
 
 			case TD_SPECULAR_PBR_RMAOD:
 				opts.gammaMips = false;
-				opts.format = FMT_DXT5;
+				opts.format = FMT_BC7;
 				opts.colorFormat = CFM_DEFAULT;
 				break;
 
 			case TD_DEFAULT:
 				opts.gammaMips = true;
-				opts.format = FMT_DXT5;
+				opts.format = R_IntensityLightImageName( GetName() ) ? FMT_RGBA8 : FMT_BC7;
 				opts.colorFormat = CFM_DEFAULT;
 				break;
 
 			case TD_BUMP:
-				opts.format = image_highPrecisionNormals.GetBool() ? FMT_RGBA8 : FMT_DXT5;
+				opts.format = image_highPrecisionNormals.GetBool() ? FMT_RGBA8 : FMT_BC7;
 				opts.colorFormat = CFM_NORMAL_DXT5;
 				break;
 
@@ -501,7 +529,7 @@ ID_INLINE void idImage::DeriveOpts()
 				temp_width >>= 1;
 				temp_height >>= 1;
 				// ---- MS ( M2 ) ----
-				if( !opts.mipFilter && ( opts.format == FMT_DXT1 || opts.format == FMT_DXT5 || opts.format == FMT_BC6H || opts.format == FMT_ETC1_RGB8_OES ) &&
+				if( !opts.mipFilter && ( opts.format == FMT_DXT1 || opts.format == FMT_DXT5 || opts.format == FMT_BC6H || opts.format == FMT_BC7 || opts.format == FMT_BC7_SRGB || opts.format == FMT_ETC1_RGB8_OES ) &&
 				// ---- END MS ----
 						( ( temp_width & 0x3 ) != 0 || ( temp_height & 0x3 ) != 0 ) )
 				{
@@ -867,7 +895,7 @@ static nvSideFile_t R_LoadNormalVarianceSideFile( const idBinaryImage& base, con
 				const bimageFile_t& baseHeader = base.GetFileHeader();
 				const bimageFile_t& nvHeader = nv.GetFileHeader();
 				bool matches = ( nvHeader.sourceFileTime == ( ID_TIME_T )key && nvHeader.textureType == baseHeader.textureType && nvHeader.format == baseHeader.format
-								 && ( nvHeader.format == FMT_DXT5 || nvHeader.format == FMT_RGBA8 )
+								 && ( nvHeader.format == FMT_DXT5 || nvHeader.format == FMT_RGBA8 || nvHeader.format == FMT_BC7 )
 								 && nvHeader.colorFormat == CFM_NORMAL_DXT5_NV && nvHeader.width == baseHeader.width && nvHeader.height == baseHeader.height
 								 && nvHeader.numLevels == baseHeader.numLevels && nv.NumImages() == base.NumImages() );
 				for( int i = 0; matches && i < base.NumImages(); i++ )
@@ -1098,10 +1126,18 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	if( com_productionMode.GetInteger() != 0 )
 	{
 		sourceFileTime = FILE_NOT_FOUND_TIMESTAMP;
-		if( cubeFiles != CF_2D )
+		if( cubeFiles == CF_2D_ARRAY )
+		{
+			opts.textureType = DTT_2D_ARRAY;
+		}
+		else if( cubeFiles == CF_NATIVE || cubeFiles == CF_NATIVE_HDR || cubeFiles == CF_CAMERA || cubeFiles == CF_QUAKE1 || cubeFiles == CF_SINGLE || CF_PANORAMA == cubeFiles )
 		{
 			opts.textureType = DTT_CUBIC;
 			repeat = TR_CLAMP;
+		}
+		else
+		{
+			opts.textureType = DTT_2D;
 		}
 	}
 	else
@@ -1135,6 +1171,20 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 			imgName = baseName + "_rmao";
 		}
 	}
+	else if( usage == TD_SPECULAR && imgName.Icmp( "_defaultRmao" ) != 0 && imgName.Icmp( "_black" ) != 0 )
+	{
+		static std::mutex legacySpecWarnMutex;
+		static std::unordered_set<std::string> legacySpecWarned;
+		bool shouldWarn = false;
+		{
+			std::lock_guard<std::mutex> lock( legacySpecWarnMutex );
+			shouldWarn = legacySpecWarned.emplace( imgName.c_str() ).second;
+		}
+		if( shouldWarn )
+		{
+			idLib::Warning( "Unconverted legacy specular map '%s' loaded under PBR-only renderer; convert with neo/tools/convert_legacy_spec_to_rmao.py", imgName.c_str() );
+		}
+	}
 	// RB end
 
 	// ---- MS ( M-name ) ----
@@ -1149,6 +1199,10 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 		opts.colorFormat = CFM_NORMAL_DXT5;
 	}
 	// ---- END TRACK J ----
+
+	// Reset derived format and mip count so non-Reload() purges always re-evaluate Preset A policy
+	opts.format = FMT_NONE;
+	opts.numLevels = 0;
 
 	// Figure out opts.colorFormat and opts.format so we can make sure the binary image is up to date
 	DeriveOpts();
@@ -1200,6 +1254,34 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 		im.SetName( generatedName );
 		binaryFileTime = ( usage == TD_BUMP ) ? R_NormalVarianceLoadBase( im, sourceFileTime, baseFile, verifyTrailer ) : im.LoadFromGeneratedFile( sourceFileTime );	// TRACK J ( WP-J12c )
 	}
+	// ---- WP-BC7-SLOTS ----
+	// a diffuseSlot picture without its source ( a retail .resources asset, no loose PNG/TGA ) has no #__2800 file of its
+	// own: take the TD_DIFFUSE one ( #__0100, mode 1 then mode 0 as above ). Its slotFallbackBaseColor flag and
+	// CFM_YCOCG_DXT5 color format tell the backend that .a holds no valid slot mask, so the slot stays off for it
+	slotFallbackBaseColor = false;
+	slotWarnedNoAlpha = false;
+	if( usage == TD_DIFFUSE_SLOT && binaryFileTime == FILE_NOT_FOUND_TIMESTAMP && !hasSource )
+	{
+		const idStrStatic< MAX_OSPATH > slotName = generatedName;
+		for( int mode = useMipFilter ? 1 : 0; mode >= 0 && binaryFileTime == FILE_NOT_FOUND_TIMESTAMP; mode-- )
+		{
+			idStrStatic< MAX_OSPATH > fallbackName = GetName();
+			GetGeneratedName( fallbackName, TD_DIFFUSE, cubeFiles, mode );
+			im.SetName( fallbackName );
+			binaryFileTime = im.LoadFromGeneratedFile( sourceFileTime );
+			if( binaryFileTime != FILE_NOT_FOUND_TIMESTAMP )
+			{
+				generatedName = fallbackName;
+				slotFallbackBaseColor = true;
+			}
+		}
+		if( binaryFileTime == FILE_NOT_FOUND_TIMESTAMP )
+		{
+			// keep the slot's own name for the messages below
+			im.SetName( slotName );
+		}
+	}
+	// ---- END WP-BC7-SLOTS ----
 	// review fix ( Neon fix check 2 ): a mode-1 file of a block-compressed picture whose levels hold fewer blocks than the
 	// GPU's ( a base not a multiple of 4, written before the fix of Neon's review 1 ) would be read past its end at the
 	// upload; with a source at hand it is stale and built again. Mode 0 and the shipped fallback are not checked
@@ -1207,7 +1289,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	{
 		const bimageFile_t& m1Header = im.GetFileHeader();
 		const textureFormat_t m1Format = ( textureFormat_t )m1Header.format;
-		if( m1Format == FMT_DXT1 || m1Format == FMT_DXT5 || m1Format == FMT_BC6H || m1Format == FMT_BC7 )
+		if( m1Format == FMT_DXT1 || m1Format == FMT_DXT5 || m1Format == FMT_BC6H || m1Format == FMT_BC7 || m1Format == FMT_BC7_SRGB )
 		{
 			for( int i = 0; i < im.NumImages(); i++ )
 			{
@@ -1234,6 +1316,25 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	{
 		binaryFileTime = FILE_NOT_FOUND_TIMESTAMP;
 	}
+#if !defined( DMAP )
+	bool bc7RepackFromSource = ( usage == TD_BUMP && binaryFileTime != FILE_NOT_FOUND_TIMESTAMP && hasSource && mayWritePacked
+								 && !normalVariancePackFailed && ( image_normalVariance.GetBool() || normalVariancePackOwed )
+								 && im.GetFileHeader().format == FMT_BC7 && im.GetFileHeader().colorFormat == CFM_NORMAL_DXT5
+								 && R_NormalVarianceBaseMayPack( baseFile ) && R_NormalVarianceEligible( im )
+								 && R_NormalVarianceBaseIsLoose( baseFile, generatedName ) );
+	if( bc7RepackFromSource )
+	{
+		if( R_NormalVarianceProbeWritable( generatedName ) )
+		{
+			binaryFileTime = FILE_NOT_FOUND_TIMESTAMP;
+		}
+		else
+		{
+			bc7RepackFromSource = false;
+			normalVariancePackFailed = true;
+		}
+	}
+#endif
 	// ---- END TRACK J ----
 
 	// BFHACK, do not want to tweak on buildgame so catch these images here
@@ -1281,22 +1382,25 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	}
 	const bimageFile_t& header = im.GetFileHeader();
 
-	if( ( fileSystem->InProductionMode() && binaryFileTime != FILE_NOT_FOUND_TIMESTAMP ) || ( ( binaryFileTime != FILE_NOT_FOUND_TIMESTAMP )
-			&& ( header.colorFormat == opts.colorFormat )
-			// SRS: handle case when image read is cached and RGB565 format conversion is already done
-			// RB: allow R11G11B10 instead of BC6
-			// VB ( light image banding ): or a makeintensity light image the loader rebuilt from DXT5 as RGBA8
-			&& ( header.format == opts.format || ( header.format == FMT_RGBA8 && opts.format == FMT_RGB565 ) || ( header.format == FMT_R11G11B10F && opts.format == FMT_BC6H )
-				 || ( header.format == FMT_RGBA8 && opts.format == FMT_DXT5 && R_IntensityLightImageName( GetName() ) )
-				 || ( header.format == FMT_DXT5 && opts.format == FMT_RGBA8 && usage == TD_BUMP && !hasSource ) )
-			&& ( header.textureType == opts.textureType )
-																							) )
+	if( binaryFileTime != FILE_NOT_FOUND_TIMESTAMP && ( fileSystem->InProductionMode()
+			|| ( !hasSource && header.textureType == opts.textureType )
+#if !defined( USE_INTRINSICS_SSE ) && !defined( USE_INTRINSICS_NEON )
+			|| ( ( header.textureType == opts.textureType )
+				 && ( ( header.colorFormat == opts.colorFormat && header.format == FMT_RGBA8 && opts.format == FMT_BC7 )
+					  || ( header.colorFormat == CFM_YCOCG_DXT5 && header.format == FMT_DXT5 && opts.colorFormat == CFM_DEFAULT && opts.format == FMT_BC7_SRGB ) ) )
+#endif
+			|| ( ( header.colorFormat == opts.colorFormat )
+				 // SRS: handle case when image read is cached and RGB565 format conversion is already done
+				 // RB: allow R11G11B10 instead of BC6
+				 // VB ( light image banding ): or a makeintensity light image the loader rebuilt from DXT5 as RGBA8
+				 && ( header.format == opts.format || ( header.format == FMT_RGBA8 && opts.format == FMT_RGB565 ) || ( header.format == FMT_R11G11B10F && opts.format == FMT_BC6H )
+					  || ( header.format == FMT_RGBA8 && ( opts.format == FMT_DXT5 || opts.format == FMT_BC7 ) && R_IntensityLightImageName( GetName() ) ) )
+				 && ( header.textureType == opts.textureType ) ) ) )
 	{
 		opts.width = header.width;
 		opts.height = header.height;
 		opts.numLevels = header.numLevels;
 		opts.colorFormat = ( textureColor_t )header.colorFormat;
-		opts.format = ( textureFormat_t )header.format;
 		opts.format = ( textureFormat_t )header.format;
 		opts.textureType = ( textureType_t )header.textureType;
 
@@ -1334,6 +1438,12 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 		{
 			binarizeReason = va( "binarize: normal map %s '%s'", baseFile.cut ? "cut short" : "damaged", generatedName.c_str() );
 		}
+#if !defined( DMAP )
+		if( bc7RepackFromSource )
+		{
+			binarizeReason = va( "binarize: normal variance BC7 pre-encode '%s'", generatedName.c_str() );
+		}
+#endif
 		// review fix F1: what the base read held says nothing about what this conversion makes ( a mode-1 base rejected for
 		// its block count above could otherwise leave its packed state or its whole levels behind )
 		baseFile = nvBaseFile_t();
@@ -1407,6 +1517,14 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 				opts.height = 8;
 				opts.numLevels = 1;
 				DeriveOpts();
+				const bool isSpecDefault = ( usage == TD_SPECULAR || usage == TD_SPECULAR_PBR_RMAO || usage == TD_SPECULAR_PBR_RMAOD );
+				if( isSpecDefault )
+				{
+					// Missing specular textures must fall back to neutral matte dielectric RMAO (R=255, G=0, B=255, A=128)
+					// rather than zeroed DXT blocks (roughness=0 mirror, AO=0 black ambient).
+					opts.format = FMT_RGBA8;
+					opts.colorFormat = CFM_DEFAULT;
+				}
 
 				defaulted = true; // RB
 
@@ -1423,7 +1541,30 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 
 				// clear the data so it's not left uninitialized
 				idTempArray<byte> clear( opts.width * opts.height * 4 );
-				memset( clear.Ptr(), 0, clear.Size() );
+				if( isSpecDefault )
+				{
+					byte* dst = clear.Ptr();
+					for( int i = 0; i < opts.width * opts.height; i++, dst += 4 )
+					{
+						dst[0] = 255;
+						dst[1] = 0;
+						dst[2] = 255;
+						dst[3] = 128;
+					}
+				}
+				else if( opts.format == FMT_BC7 || opts.format == FMT_BC7_SRGB )
+				{
+					memset( clear.Ptr(), 0, clear.Size() );
+					const int numBlocks = ( ( opts.width + 3 ) / 4 ) * ( ( opts.height + 3 ) / 4 );
+					for( int b = 0; b < numBlocks; b++ )
+					{
+						clear[b * 16] = 0x40;
+					}
+				}
+				else
+				{
+					memset( clear.Ptr(), 0, clear.Size() );
+				}
 
 #if defined( USE_NVRHI ) && !defined( DMAP )
 				commandList->beginTrackingTextureState( texture, nvrhi::AllSubresources, nvrhi::ResourceStates::Common );
@@ -1458,6 +1599,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 			DeriveOpts();
 
 			// RB: convert to compressed DXT or whatever choosen target format
+			bool bc7PreEncoded = false;
 			if( cubeFiles == CF_2D_PACKED_MIPCHAIN )
 			{
 				if( !globalImages->cacheImages )
@@ -1484,23 +1626,60 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 					commonLocal.LoadPacifierBinarizeProgressTotal( opts.width * opts.height );
 				}
 
-				// ---- MS ( M-rgba ) ----
-				im.Load2DFromMemory( opts.width, opts.height, pic, opts.numLevels, opts.format, opts.colorFormat, opts.gammaMips, usage, repeat, opts.coverageThreshold, useMipFilter );
-				// ---- END MS ----
+#if defined( USE_INTRINSICS_SSE ) || defined( USE_INTRINSICS_NEON )
+				if( usage == TD_BUMP && opts.textureType == DTT_2D && opts.format == FMT_BC7 && opts.colorFormat == CFM_NORMAL_DXT5 && opts.numLevels > 1 && mayWritePacked )
+				{
+					idBinaryImage rgbaChain( generatedName );
+					textureFormat_t nvFmt = FMT_RGBA8;
+					textureColor_t nvCol = CFM_NORMAL_DXT5;
+					rgbaChain.Load2DFromMemory( opts.width, opts.height, pic, opts.numLevels, nvFmt, nvCol, false, usage, repeat, 0, useMipFilter );
+
+					idBinaryImage rgbaPacked( generatedName );
+					bool rgbaPackedOk = false;
+#if !defined( DMAP )
+					const bool bakePacifier = !fromBackEnd && common->LoadPacifierRunning() && R_NormalVarianceEligible( rgbaChain );
+					if( bakePacifier )
+					{
+						R_NormalVariancePacifierBegin( rgbaChain.GetFileHeader().width, rgbaChain.GetFileHeader().height );
+					}
+					rgbaPackedOk = rgbaPacked.PackNormalVarianceFrom( rgbaChain, bakePacifier ? R_NormalVariancePacifierStep : NULL );
+					if( bakePacifier )
+					{
+						R_NormalVariancePacifierEnd( generatedName.c_str() );
+					}
+#else
+					rgbaPackedOk = rgbaPacked.PackNormalVarianceFrom( rgbaChain );
+#endif
+					if( rgbaPackedOk && packed.CompressLevelsFromRGBA8( rgbaPacked, FMT_BC7, CFM_NORMAL_DXT5, true, useMipFilter ) )
+					{
+						packedBaked = true;
+						bc7PreEncoded = true;
+						opts.format = FMT_BC7;
+						opts.numLevels = packed.GetFileHeader().numLevels;
+					}
+				}
+#endif
+
+				if( !bc7PreEncoded )
+				{
+					// ---- MS ( M-rgba ) ----
+					im.Load2DFromMemory( opts.width, opts.height, pic, opts.numLevels, opts.format, opts.colorFormat, opts.gammaMips, usage, repeat, opts.coverageThreshold, useMipFilter );
+					// ---- END MS ----
+				}
 			}
 			// ---- TRACK J ( WP-J12c ) ----
 			// the director's decision 3: a normal map is packed at its conversion, with Distant Bump Roughness on or off, in
-			// the engine and in rbdmap, inside this conversion's pacifier bracket. PackNormalVarianceFrom takes only 2D DXT5
+			// the engine and in rbdmap, inside this conversion's pacifier bracket. PackNormalVarianceFrom takes only 2D DXT5/RGBA8/BC7
 			// CFM_NORMAL_DXT5 chains of more than one level, either mode, either encoder. Review fix F2: only a load that
 			// may write the packed base bakes; any other ( the game thread's, the backend's first bind ) writes the base
 			// plain as before, with no bake, and marks the image, whose next level load packs it in place
-			if( usage == TD_BUMP )
+			if( usage == TD_BUMP && !bc7PreEncoded )
 			{
 				if( mayWritePacked )
 				{
 #if !defined( DMAP )
 					// the reviews of 2026-12-01 ( Neon 1 ): the bake on this conversion's pacifier, where the load shows it
-					const bool bakePacifier = !fromBackEnd && !globalImages->cacheImages && common->LoadPacifierRunning() && R_NormalVarianceEligible( im );
+					const bool bakePacifier = !fromBackEnd && common->LoadPacifierRunning() && R_NormalVarianceEligible( im );
 					if( bakePacifier )
 					{
 						R_NormalVariancePacifierBegin( im.GetFileHeader().width, im.GetFileHeader().height );
@@ -1534,6 +1713,12 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 		// changes nothing on disk and never falls back to the unchecked writer; this load uploads the packed image from
 		// memory, and the next converts again. Any other image: the plain base as before
 		binaryFileTime = R_NormalVarianceWriteConversion( im, packed, packedBaked, sourceFileTime, packedBaked ? R_NormalVarianceOpenTemporary( generatedName ) : NULL );
+#if !defined( DMAP )
+		if( bc7RepackFromSource && binaryFileTime == FILE_NOT_FOUND_TIMESTAMP )
+		{
+			normalVariancePackFailed = true;
+		}
+#endif
 		// ---- END TRACK J ----
 	}
 
@@ -1567,7 +1752,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	normalVariancePackedChecked = false;
 	nvSideFile_t sideFile = NVS_BASE;
 	const idBinaryImage* uploadFrom = &im;
-	if( usage == TD_BUMP && opts.textureType == DTT_2D && ( opts.format == FMT_DXT5 || opts.format == FMT_RGBA8 ) && opts.colorFormat == CFM_NORMAL_DXT5 && opts.numLevels > 1 )
+	if( usage == TD_BUMP && opts.textureType == DTT_2D && ( opts.format == FMT_DXT5 || opts.format == FMT_RGBA8 || opts.format == FMT_BC7 ) && opts.colorFormat == CFM_NORMAL_DXT5 && opts.numLevels > 1 )
 	{
 		if( packedBaked )
 		{
@@ -1863,6 +2048,7 @@ void idImage::Print() const
 			NAME_FORMAT( R11G11B10F );
 			NAME_FORMAT( BC6H );
 			NAME_FORMAT( BC7 );
+			NAME_FORMAT( BC7_SRGB );
 			// RB end
 			NAME_FORMAT( DEPTH );
 			NAME_FORMAT( DEPTH_STENCIL );
@@ -1948,7 +2134,7 @@ bool idImage::PrepareSettingsReload()
 
 #if !defined( DMAP )
 	const bool on = image_normalVariance.GetBool();
-	const bool nvChanged = usage == TD_BUMP && opts.textureType == DTT_2D && ( opts.format == FMT_DXT5 || opts.format == FMT_RGBA8 ) && opts.numLevels > 1
+	const bool nvChanged = usage == TD_BUMP && opts.textureType == DTT_2D && ( opts.format == FMT_DXT5 || opts.format == FMT_RGBA8 || opts.format == FMT_BC7 ) && opts.numLevels > 1
 						   && ( opts.colorFormat == CFM_NORMAL_DXT5 || opts.colorFormat == CFM_NORMAL_DXT5_NV )
 						   && ( ( !normalVariancePacked && normalVarianceOn != on ) || ( on && normalVarianceWanted )
 								|| ( normalVariancePacked && on && !normalVariancePackedChecked )		// review fix F6
@@ -2005,6 +2191,9 @@ void idImage::Reload( bool force, nvrhi::ICommandList* commandList )
 	}
 
 	common->DPrintf( "reloading %s.\n", GetName() );
+
+	opts.format = FMT_NONE;
+	opts.numLevels = 0;
 
 	PurgeImage();
 

@@ -87,7 +87,7 @@ idCVar r_useValidationLayers( "r_useValidationLayers", "1", CVAR_INTEGER | CVAR_
 // ---- TRACK J ( WP-J17 ): the owner's ruling of 2026-11-28: 3 "Yes" is MSAA + TAA ( until now SSAA + TAA ), the default until 2026-12-05, at
 // r_msaa 4 ( the owner's "4x (over the bound)" ); 4 is MSAA alone. A config saved with 3 now runs MSAA + TAA ----
 // the owner's defaults of 2026-12-05 ( his graphics settings as the defaults ): MSAA alone ( 4 ), always v-sync ( 2 ), borderless
-// full screen ( -2 ); with r_bloomGlow 0.35 and the shading set's r_specularAA 1, r_legacyMetalRamp 0.3, r_normalContrastScale 0,
+// full screen ( -2 ); with r_bloomGlow 0.35 and the shading set's r_specularAA 1, r_normalContrastScale 0,
 // r_horizonBendStrength 0, r_horizonBendOffset 0 ( the _def rows hold them )
 idCVar r_antiAliasing( "r_antiAliasing", "4", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, " 0 = None\n 1 = SSAA ( supersampling alone, r_supersample )\n 2 = TAA\n 3 = Yes ( MSAA + TAA, r_msaa )\n 4 = MSAA ( alone, r_msaa; the default )", 0, ANTI_ALIASING_MSAA );
 idCVar r_supersample( "r_supersample", "1.5", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT | CVAR_NEW, "supersampling's factor an axis, 1 to 2 in quarters ( the System Options panel's 2x is 1.5, its 4x 2 ): the scene is drawn at this times the window's size and shrunk before the tonemap. Acts at r_antiAliasing 1 only", 1.0f, 2.0f );
@@ -345,7 +345,8 @@ idCVar r_pprPlanarEpsilon( "r_pprPlanarEpsilon", "0.25", CVAR_RENDERER | CVAR_FL
 idCVar r_pprDebug( "r_pprDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "PPR debug overlay: 1 = plane scissors & mask, 2 = intermediate offsets, 3 = resolved RGB, 4 = resolved coverage ( WP-PPR1 )", 0, 4 );
 idCVar r_dualLayerPbr( "r_dualLayerPbr", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "enable one-pass Forward+ dual-layer height-blended PBR materials ( WP-DL0 )" );
 idCVar r_decalBrushBlend( "r_decalBrushBlend", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "enable compile-time func_decal dual-layer brush blending from .bproc v6 ( WP-DL1 )" );
-idCVar r_slotMode( "r_slotMode", "2", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NEW, "WP-SLOT: _rmaod alpha slot mode (0 = off, 1 = lean offset/curvature/caustics, 2 = full including POM + self-shadow)", 0, 2 );
+idCVar r_slotMode( "r_slotMode", "2", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NEW, "WP-SLOT: _rmaod alpha slot mode (0 = off, 1 = lean offset/curvature/caustics, 2 = full including POM + self-shadow). One of three material slots: slot (RMAOD.a), diffuseSlot (BaseColor.a) and specSlot (RMAO.g); the latter two follow r_materialSlots", 0, 2 );
+idCVar r_materialSlots( "r_materialSlots", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "Material slot controls: diffuseSlot (tint/wear/retro in BaseColor.a), specSlot (metallic/sheen/sss/clearcoat in RMAO.g), slot (offset/pom/curvature/caustics/sss in RMAOD.a). 0 = diffuseSlot and specSlot lobes off ( a blanket metallic keyword and a repurposed RMAO.g still resolve metalness ); slot follows r_slotMode" );	// WP-BC7-SLOTS ( Stage 2 )
 idCVar r_pomMaxSteps( "r_pomMaxSteps", "16", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NEW, "WP-SLOT: upper cap on POM view-ray steps (4..32)", 4, 32 );
 idCVar r_pomShadow( "r_pomShadow", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "WP-SLOT: enable POM per-light self-shadowing when r_slotMode == 2" );
 idCVar r_caustics( "r_caustics", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "WP-J16: analytical water/glass caustics inside opaque Forward+" );
@@ -368,7 +369,7 @@ idCVar r_particleOITHalfRes( "r_particleOITHalfRes", "1", CVAR_RENDERER | CVAR_B
 idCVar r_ssaoDebug( "r_ssaoDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "1 = the ambient occlusion term drawn in red under the lights ( aoDump writes the term itself to a file )" );
 idCVar r_useHierarchicalDepthBuffer( "r_useHierarchicalDepthBuffer", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "" );
 
-idCVar r_pbrDebug( "r_pbrDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "show which materials have PBR support (green = PBR, red = oldschool D3)" );
+idCVar r_pbrDebug( "r_pbrDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "show PBR specular coverage (green = authored _rmao/_rmaod, red = _defaultRmao fallback)" );
 idCVar r_showViewEnvprobes( "r_showViewEnvprobes", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "1 = displays the bounding boxes of all view environment probes, 2 = show irradiance" );
 idCVar r_showLightGrid( "r_showLightGrid", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "show Quake 3 style light grid points" );
 
@@ -414,9 +415,6 @@ idCVar r_lightFacingGate( "r_lightFacingGate", "1", CVAR_RENDERER | CVAR_BOOL | 
 // ---- END MS ----
 // ---- MS ( S3 ) ----
 idCVar r_diffuseSpecularShare( "r_diffuseSpecularShare", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "S3: direct PBR diffuse yields to highlight by ( 1 - F ) for Lambert, Oren-Nayar and Minnaert" );
-// ---- END MS ----
-// ---- MS ( S4 ) ----
-idCVar r_legacyMetalRamp( "r_legacyMetalRamp", "0.3", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "S4: Doom 3 specular-map metal threshold smoothstep half-width ( 0 = hard step, up to 0.3, the default since 2026-12-05 )", 0.0f, 0.3f );
 // ---- END MS ----
 // ---- MS ( T1 ) ----
 idCVar r_specularAA( "r_specularAA", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "T1: isotropic shading-normal specular antialiasing ( Tokuyoshi NDF filter; on by default since 2026-12-05 )" );

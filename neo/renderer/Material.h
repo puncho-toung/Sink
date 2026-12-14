@@ -450,6 +450,46 @@ enum materialSlotMode_t : byte
 	SLOT_SSS		= 5	// parsed & stored in Wave 4A, activated in Wave 4B (WP-SSS0)
 };
 
+// ---- WP-BC7-SLOTS ( Stage 2 ): blanket `metallic`, `diffuseSlot` & `specSlot` ----
+/*
+ * 3-Slot PBR Channel Architecture (Preset A BC7):
+ *   t_BaseColor.a (BC7_UNORM_SRGB linear alpha) -> diffuseSlot:
+ *     Albedo-aligned post-POM masks (tint, wear, retroreflective mask).
+ *     Opaque materials with diffuseSlot=none encode as RGB-only BC7 for max color precision.
+ *     NOTE: alphaTest cutouts still use TD_COVERAGE so they never collide with diffuseSlot.
+ *
+ *   t_Specular.a  (BC7_UNORM alpha) -> slot (WP-SLOT):
+ *     Pre-UV relief & geometric masks (offset, pom, curvature, caustics, sss).
+ *     Evaluated first because offset/pom warps UVs for all other textures.
+ *
+ *   t_Specular.g  (BC7_UNORM green, shares RGB block with R=roughness & B=AO) -> specSlot:
+ *     Smooth/spatially-correlated surface-response scalars (metallic [default], sheen, sss, clearcoat).
+ *     Avoid noisy/uncorrelated masks here to prevent cross-channel bleed into glossy roughness.
+ *
+ * Metallic Precedence:
+ *   1) If `metallic <0..1>` is set -> shader uses that blanket scalar (lets spec.g hold sheen/sss/clearcoat).
+ *   2) Else if specSlot == metallic (default) -> shader reads t_Specular.g (legacy & glTF compatible).
+ *   3) Else (specSlot != metallic and no scalar keyword) -> shader defaults metallic to 0.0 (dielectric).
+ */
+// diffuseSlot: what t_BaseColor.a means ( rpShading.z bits 10..11 )
+enum diffuseSlotMode_t : byte
+{
+	DIFFUSE_SLOT_NONE	= 0,	// .a ignored
+	DIFFUSE_SLOT_TINT	= 1,	// rpDiffuseSlotParms = ( linear tint rgb, strength )
+	DIFFUSE_SLOT_WEAR	= 2,	// rpDiffuseSlotParms = ( linear wear rgb, float( ( strQ << 12 ) | shiftQ ) )
+	DIFFUSE_SLOT_RETRO	= 3		// .a scales the WP-RETRO lobe's retroWeight; needs `retroreflective`
+};
+
+// specSlot: what t_Specular.g means ( rpShading.z bits 12..13 )
+enum specGSlotMode_t : byte
+{
+	SPEC_G_SLOT_METALLIC	= 0,	// classic metalness mask ( default, _rmao / _rmaod / glTF )
+	SPEC_G_SLOT_SHEEN		= 1,	// Charlie sheen mask; rpSpecGParms = ( (rQ<<12)|gQ, (bQ<<12)|roughQ, strength, metal )
+	SPEC_G_SLOT_SSS			= 2,	// front SSS wrap mask; rpSpecGParms = ( strength, bleed, 0, metal )
+	SPEC_G_SLOT_CLEARCOAT	= 3		// clearcoat mask; rpSpecGParms = ( strength, coat roughness, 0, metal )
+};
+// ---- END WP-BC7-SLOTS ----
+
 // WP-J14 ( Wave 4B ): four backlit thin-surface transmission classes
 enum materialTransClass_t : byte
 {
@@ -1084,7 +1124,6 @@ public:
 		idVec4			diffuseMatrix[2];
 		float			heightSharpness;
 		float			heightBias;
-		bool			usePbrB;
 		bool			hasRmaodB;
 		bool			blendFromRed;
 	};
@@ -1105,6 +1144,19 @@ public:
 	float				GetTransThickness() const { return transThickness; }
 	bool				HasSlotSss() const { return slotMode == SLOT_SSS; }
 	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-BC7-SLOTS ( Stage 2 ): see the 3-slot channel block above diffuseSlotMode_t ----
+	diffuseSlotMode_t	GetDiffuseSlotMode() const { return diffuseSlotMode; }
+	specGSlotMode_t		GetSpecGSlotMode() const { return specGSlotMode; }
+	float				GetMetallicOverride() const { return metallicOverride; }	// < 0 = no `metallic` keyword
+	const idVec4&		GetDiffuseSlotParms() const { return diffuseSlotParms; }	// rpDiffuseSlotParms, packed at parse time
+	const idVec4&		GetSpecGSlotParms() const { return specGSlotParms; }		// rpSpecGParms, .w = GetResolvedScalarMetallic()
+	// the shader must not read t_Specular.g as metalness: it reads the blanket scalar instead ( rpShading.z bit 14 )
+	bool				HasRepurposedSpecG() const { return specGSlotMode != SPEC_G_SLOT_METALLIC || metallicOverride >= 0.0f; }
+	// any of the three keywords is live: keeps the material off the interaction fast paths and on _ext
+	bool				HasMaterialSlots() const { return diffuseSlotMode != DIFFUSE_SLOT_NONE || HasRepurposedSpecG(); }
+	// the metalness bit 14 hands the shader: the `metallic` keyword, else 0.0 ( dielectric; precedence rule 3 )
+	float				GetResolvedScalarMetallic() const { return ( metallicOverride >= 0.0f ) ? metallicOverride : 0.0f; }
+	// ---- END WP-BC7-SLOTS ----
 	// ---- WP-J15 & WP-J25 ( Wave 4C ): refractive / frosted glass, liquids & hero planar mirror ----
 	bool				IsRefract() const { return TestMaterialFlag( MF_REFRACT ); }
 	bool				IsRefractLiquid() const { return refractIsLiquid; }
@@ -1114,7 +1166,6 @@ public:
 	int					GetRefractMirrorWidth() const { return refractMirrorWidth; }
 	int					GetRefractMirrorHeight() const { return refractMirrorHeight; }
 	// ---- END WP-J15 & WP-J25 ----
-
 	float				GetSurfaceArea() const
 	{
 		return surfaceArea;
@@ -1260,7 +1311,7 @@ private:
 	bool				MatchToken( idLexer& src, const char* match );
 	void				ParseSort( idLexer& src );
 	void				ParseStereoEye( idLexer& src );
-	void				ParseBlend( idLexer& src, shaderStage_t* stage );
+	void				ParseBlend( idLexer& src, shaderStage_t* stage, bool* explicitRmao = NULL );
 	void				ParseVertexParm( idLexer& src, newShaderStage_t* newStage );
 	void				ParseVertexParm2( idLexer& src, newShaderStage_t* newStage );
 	bool				ParseFragmentMap( idLexer& src, newShaderStage_t* newStage );
@@ -1417,6 +1468,13 @@ private:
 	float				transStrength;			// [0..1]
 	float				transThickness;			// [0.05..16.0] world units (0 for glass)
 	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-BC7-SLOTS ( Stage 2 ) ----
+	diffuseSlotMode_t	diffuseSlotMode;		// t_BaseColor.a usage
+	specGSlotMode_t		specGSlotMode;			// t_Specular.g usage
+	float				metallicOverride;		// `metallic <0..1>`, or -1.0f when absent
+	idVec4				diffuseSlotParms;		// packed rpDiffuseSlotParms ( tint / wear; zero for none / retro )
+	idVec4				specGSlotParms;			// packed rpSpecGParms ( sheen / sss / clearcoat ), .w = resolved scalar metal
+	// ---- END WP-BC7-SLOTS ----
 	// ---- WP-J15 & WP-J25 ( Wave 4C ) ----
 	bool				refractIsLiquid;
 	bool				refractUsesFrost;

@@ -4540,7 +4540,7 @@ void idDeclManagerLocal::ExportImagesToTrenchBroom_f( const idCmdArgs& args )
 
 			const byte* data = im.GetImageData( 0 );
 
-			if( ( imgHeader.format == FMT_DXT5 || imgHeader.format == FMT_DXT1 ) && ( imgHeader.colorFormat != CFM_GREEN_ALPHA ) )
+			if( ( imgHeader.format == FMT_DXT5 || imgHeader.format == FMT_DXT1 || imgHeader.format == FMT_BC7 || imgHeader.format == FMT_BC7_SRGB ) && ( imgHeader.colorFormat != CFM_GREEN_ALPHA ) )
 			{
 				//idLib::Printf( "Exporting image '%s'\n", imageName.c_str() );
 
@@ -4550,7 +4550,7 @@ void idDeclManagerLocal::ExportImagesToTrenchBroom_f( const idCmdArgs& args )
 
 				int	dxtWidth = 0;
 				int	dxtHeight = 0;
-				if( imgHeader.format == FMT_DXT5 || imgHeader.format == FMT_DXT1 )
+				if( imgHeader.format == FMT_DXT5 || imgHeader.format == FMT_DXT1 || imgHeader.format == FMT_BC7 || imgHeader.format == FMT_BC7_SRGB )
 				{
 					if( ( img.width & 3 ) || ( img.height & 3 ) )
 					{
@@ -4614,6 +4614,37 @@ void idDeclManagerLocal::ExportImagesToTrenchBroom_f( const idCmdArgs& args )
 					{
 						dxt.DecompressImageDXT5( data, rgba.Ptr(), dxtWidth, dxtHeight );
 
+						for( int i = 0; i < ( dxtWidth * dxtHeight ); i++ )
+						{
+							rgba[i * 4 + 3] = 255;
+						}
+					}
+				}
+				else if( imgHeader.format == FMT_BC7 || imgHeader.format == FMT_BC7_SRGB )
+				{
+					idDxtDecoder dxt;
+					dxt.DecompressImageBC7( data, rgba.Ptr(), dxtWidth, dxtHeight );
+
+					if( imgHeader.colorFormat == CFM_NORMAL_DXT5 )
+					{
+						for( int i = 0; i < ( dxtWidth * dxtHeight ); i++ )
+						{
+							const float nx = rgba[i * 4 + 3] / 255.0f * 2.0f - 1.0f;
+							const float ny = rgba[i * 4 + 1] / 255.0f * 2.0f - 1.0f;
+							float z = 1.0f - nx * nx - ny * ny;
+							if( z < 0.0f )
+							{
+								z = 0.0f;
+							}
+							const float nz = idMath::Sqrt( z );
+							rgba[i * 4 + 0] = idMath::Ftob( ( nx + 1.0f ) / 2.0f * 255.0f );
+							rgba[i * 4 + 1] = idMath::Ftob( ( ny + 1.0f ) / 2.0f * 255.0f );
+							rgba[i * 4 + 2] = idMath::Ftob( ( nz + 1.0f ) / 2.0f * 255.0f );
+							rgba[i * 4 + 3] = 255;
+						}
+					}
+					else
+					{
 						for( int i = 0; i < ( dxtWidth * dxtHeight ); i++ )
 						{
 							rgba[i * 4 + 3] = 255;

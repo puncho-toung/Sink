@@ -29,6 +29,9 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #include "renderParmSet9.inc.hlsl"
 #include "BRDF.inc.hlsl"
 #include "dual_layer.inc.hlsl"
+#if MS_LIVE
+#include "material_slots.inc.hlsl"
+#endif
 
 // *INDENT-OFF*
 Texture2D t_Normal				: register( t0 VK_DESCRIPTOR_SET( 1 ) );
@@ -82,9 +85,9 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float dlSharpness = abs( dlSharpRaw );
 	const uint dlFlags = uint( pc.rpLayerBSpecularModifier.w + 0.5 );
 	const bool dlHasRmaodB = ( dlFlags & 1u ) != 0u;
-	const bool dlUsePbrB = ( dlFlags & 8u ) != 0u;
 	const bool dlHasRmaodA = ( dlFlags & 16u ) != 0u;
 	const bool dlDiffBIsYCoCg = ( dlFlags & 32u ) != 0u;
+	const bool dlDiffBIsLinearBC7 = ( dlFlags & 64u ) != 0u;
 	const float dlByteParam = float( ( dlFlags >> 8u ) & 255u ) / 255.0;
 	const uint dlDecalMode = ( dlFlags >> 16u ) & 3u;
 
@@ -104,8 +107,8 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float4 bumpMapB = t_Bump2.Sample( s_Material, bumpBUV );
 	const float4 specMapBSRGB = t_Specular2.Sample( s_Material, diffBUV );
 	const float4 diffRawB = t_Diffuse2.Sample( s_Material, diffBUV );
-	const float3 diffuseMapB = dlDiffBIsYCoCg ? sRGBToLinearRGB( ConvertYCoCgToRGB( diffRawB ) ) : sRGBToLinearRGB( diffRawB.rgb );
-	const float alphaB = dlDiffBIsYCoCg ? 1.0 : diffRawB.a;
+	const float3 diffuseMapB = dlDiffBIsLinearBC7 ? diffRawB.rgb : ( dlDiffBIsYCoCg ? sRGBToLinearRGB( ConvertYCoCgToRGB( diffRawB ) ) : sRGBToLinearRGB( diffRawB.rgb ) );
+	const float alphaB = ( dlDiffBIsYCoCg || dlDiffBIsLinearBC7 ) ? 1.0 : diffRawB.a;
 	const float3 localNormalB = DualLayerDecodeNormal( bumpMapB );
 
 	float wB = 0.0;
@@ -145,7 +148,7 @@ void main( PS_IN fragment, out PS_OUT result )
 
 #if WRITE_ROUGHNESS
 #if MS_LIVE
-	const uint shadingSwitches = uint( pc.rpShading.z );
+	const uint shadingSwitches = uint( round( pc.rpShading.z ) );
 	const bool t1On = ( shadingSwitches & 8u ) != 0u;
 	const bool nvOn = ( shadingSwitches & 16u ) != 0u;
 	const bool specAAOn = t1On || nvOn;
@@ -164,35 +167,27 @@ void main( PS_IN fragment, out PS_OUT result )
 	xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
 #endif
 
-#if USE_PBR
-	const float roughnessA = specMapSRGB.r;
-#else
-	float3 dummySpecA;
-	float roughnessA;
-#if MS_LIVE || MS_DEF
-	PBRFromSpecmap( specMapSRGB.rgb, dummySpecA, roughnessA, pc.rpShadingTune.z );
-#else
-	PBRFromSpecmap( specMapSRGB.rgb, dummySpecA, roughnessA );
+	float wearRoughShiftA = 0.0;
+#if MS_LIVE
+	if( dlIsDecal && MatSlotDiffuseMode( shadingSwitches ) == MAT_SLOT_DIFFUSE_WEAR )
+	{
+		float2 baseUV = fragment.texcoord1.xy;
+		if( pc.rpPSXDistortions.z > 0.0 )
+		{
+			baseUV /= fragment.texcoord0.z;
+		}
+		const float diffuseAlphaA = t_BaseColor.Sample( s_Material, baseUV ).a;
+		float3 unusedBase = float3( 0.0, 0.0, 0.0 );
+		float unusedRetro = 1.0;
+		MatSlotApplyDiffuse( shadingSwitches, pc.rpDiffuseSlotParms, diffuseAlphaA, unusedBase, wearRoughShiftA, unusedRetro );
+	}
 #endif
-#endif
+	const float roughnessA = saturate( specMapSRGB.r + wearRoughShiftA );
 
 	float roughness = roughnessA;
 	if( !( dlIsDecal && dlDecalMode == 1u ) )
 	{
-		float roughnessB;
-		if( dlUsePbrB )
-		{
-			roughnessB = specMapBSRGB.r;
-		}
-		else
-		{
-			float3 dummySpecB;
-#if MS_LIVE || MS_DEF
-			PBRFromSpecmap( specMapBSRGB.rgb, dummySpecB, roughnessB, pc.rpShadingTune.z );
-#else
-			PBRFromSpecmap( specMapBSRGB.rgb, dummySpecB, roughnessB );
-#endif
-		}
+		const float roughnessB = specMapBSRGB.r;
 		roughness = lerp( roughnessA, roughnessB, wB );
 	}
 
@@ -200,6 +195,15 @@ void main( PS_IN fragment, out PS_OUT result )
 	if( specAAOn )
 	{
 		roughness = ApplySpecularAA( roughness, xSpecAdd );
+	}
+	if( dlIsDecal && MatSlotSpecGMode( shadingSwitches ) == MAT_SLOT_SPECG_CLEARCOAT )
+	{
+		const float coatMask = saturate( specMapSRGB.g * ( ( dlDecalMode == 1u ) ? 1.0 : ( 1.0 - wB ) ) * pc.rpSpecGParms.x );
+		if( coatMask > 0.01 )
+		{
+			const float coatRough = MatSlotCoatRoughness( pc.rpSpecGParms, specAAOn, xSpecAdd );
+			roughness = min( roughness, lerp( roughness, coatRough, coatMask ) );
+		}
 	}
 #elif MS_DEF
 	roughness = ApplySpecularAA( roughness, xSpecAdd );
@@ -260,7 +264,7 @@ void main( PS_IN fragment, out PS_OUT result )
 		globalNormal = ( gn2 > 1e-12 ) ? ( globalNormal * rsqrt( gn2 ) ) : float3( 0.0, 0.0, 1.0 );
 
 #if MS_LIVE && WRITE_ROUGHNESS
-		const float anisoAmt = ( ( uint( pc.rpShading.z ) & 4u ) != 0u ) ? pc.rpSpecularModifier.w : 0.0;
+		const float anisoAmt = ( ( uint( round( pc.rpShading.z ) ) & 4u ) != 0u ) ? pc.rpSpecularModifier.w : 0.0;
 		[branch]
 		if( anisoAmt != 0.0 )
 		{

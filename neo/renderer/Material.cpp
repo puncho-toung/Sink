@@ -86,6 +86,7 @@ typedef struct mtrParsingData_s
 	// ---- END WP-E1 ----
 	bool			hasSlot;								// WP-SLOT: reject duplicate "slot" lines per material
 	bool			hasDecalInfo;							// WP-SLOT: decalInfo was parsed (decalInfo.stayTime defaults to 10000 in CommonInit!)
+	bool			preScanDiffuseSlot;						// WP-BC7-SLOTS: token pre-scan saw active diffuseSlot without alphaTest/incompatible flags
 } mtrParsingData_t;
 
 idCVar r_forceSoundOpAmplitude( "r_forceSoundOpAmplitude", "0", CVAR_FLOAT, "Don't call into the sound system for amplitudes" );
@@ -195,7 +196,6 @@ void idMaterial::CommonInit()
 	dualLayer.diffuseMatrix[1].Set( 0.0f, 1.0f, 0.0f, 0.0f );
 	dualLayer.heightSharpness = 0.15f;
 	dualLayer.heightBias = 0.0f;
-	dualLayer.usePbrB = false;
 	dualLayer.hasRmaodB = false;
 	dualLayer.blendFromRed = false;
 	// ---- END WP-DL0 ----
@@ -217,6 +217,13 @@ void idMaterial::CommonInit()
 	transStrength = 0.0f;
 	transThickness = 0.0f;
 	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-BC7-SLOTS ( Stage 2 ) ----
+	diffuseSlotMode = DIFFUSE_SLOT_NONE;
+	specGSlotMode = SPEC_G_SLOT_METALLIC;
+	metallicOverride = -1.0f;
+	diffuseSlotParms.Zero();
+	specGSlotParms.Zero();
+	// ---- END WP-BC7-SLOTS ----
 	// ---- WP-J15 & WP-J25 ( Wave 4C ) ----
 	refractIsLiquid = false;
 	refractUsesFrost = false;
@@ -1172,7 +1179,7 @@ int idMaterial::NameToDstBlendMode( const idStr& name )
 idMaterial::ParseBlend
 ================
 */
-void idMaterial::ParseBlend( idLexer& src, shaderStage_t* stage )
+void idMaterial::ParseBlend( idLexer& src, shaderStage_t* stage, bool* explicitRmao )
 {
 	idToken token;
 	int		srcBlend, dstBlend;
@@ -1219,6 +1226,10 @@ void idMaterial::ParseBlend( idLexer& src, shaderStage_t* stage )
 	if( !token.Icmp( "specularmap" ) ||  !token.Icmp( "rmaomap" ) )
 	{
 		stage->lighting = SL_SPECULAR;
+		if( explicitRmao != NULL && !token.Icmp( "rmaomap" ) )
+		{
+			*explicitRmao = true;
+		}
 		return;
 	}
 
@@ -1776,6 +1787,7 @@ void idMaterial::ParseStage( idLexer& src, const textureRepeat_t trpDefault )
 	}
 	bool isRefractProgram = false;
 	bool stageUsesFrost = false;
+	bool stageExplicitRmao = false;
 
 	ss = &pd->parseStages[numStages];
 	ts = &ss->texture;
@@ -1810,7 +1822,7 @@ void idMaterial::ParseStage( idLexer& src, const textureRepeat_t trpDefault )
 		// image options
 		if( !token.Icmp( "blend" ) )
 		{
-			ParseBlend( src, ss );
+			ParseBlend( src, ss, &stageExplicitRmao );
 			continue;
 		}
 
@@ -2501,7 +2513,7 @@ void idMaterial::ParseStage( idLexer& src, const textureRepeat_t trpDefault )
 				{
 					td = TD_SPECULAR_PBR_RMAOD;
 				}
-				else if( idStr::FindText( imageName, "_rmao", false ) != -1 )
+				else if( stageExplicitRmao || idStr::FindText( imageName, "_rmao", false ) != -1 )
 				{
 					td = TD_SPECULAR_PBR_RMAO;
 				}
@@ -2514,6 +2526,16 @@ void idMaterial::ParseStage( idLexer& src, const textureRepeat_t trpDefault )
 				break;
 		}
 	}
+
+	// ---- WP-BC7-SLOTS ( Stage 2 ): a lit diffuse stage of a diffuseSlot material keeps its linear .a mask in 4-channel
+	// BC7 under its own usage. alphaTest stages never do ( TD_COVERAGE owns their cutout and Parse rejects the slot when any
+	// stage carries alphaTest ); preScanDiffuseSlot handles post-stage `diffuseSlot` lines on first load, and Parse keeps
+	// the post-parse fixup for rejection edge cases ----
+	if( td == TD_DIFFUSE && ( diffuseSlotMode != DIFFUSE_SLOT_NONE || pd->preScanDiffuseSlot ) && !ss->hasAlphaTest )
+	{
+		td = TD_DIFFUSE_SLOT;
+	}
+	// ---- END WP-BC7-SLOTS ----
 
 	// create a new coverage stage on the fly - copy all data from the current stage
 	if( ( td == TD_DIFFUSE ) && ss->hasAlphaTest )
@@ -2873,6 +2895,57 @@ static bool ReadOptionalClampedFloatOnLine( idLexer& src, const char* matName, c
 	return true;
 }
 // ---- END WP-SLOT & WP-J16 ----
+
+// ---- WP-BC7-SLOTS ( Stage 2 ): .mtr colours are authored in sRGB ( like a colour picker's 0 .. 1 ) and turned into the
+// linear RGB the shaders blend with once, here, at parse time: the exact sRGB EOTF on [0, 1] ----
+static float R_MaterialColorSRGBToLinear( float c )
+{
+	c = idMath::ClampFloat( 0.0f, 1.0f, c );
+	return ( c <= 0.04045f ) ? ( c * ( 1.0f / 12.92f ) ) : idMath::Pow( ( c + 0.055f ) * ( 1.0f / 1.055f ), 2.4f );
+}
+
+// the mandatory sRGB "r g b" of diffuseSlot tint / wear and specSlot sheen, as linear RGB; false ( nothing written ) when
+// one is missing or not a number
+static bool ReadMaterialColorSRGBOnLine( idLexer& src, const char* matName, const char* keyName, idVec3& outLinear )
+{
+	float rgb[3] = { 0.0f, 0.0f, 0.0f };
+	const char* names[3] = { "r", "g", "b" };
+	for( int k = 0; k < 3; k++ )
+	{
+		if( !ReadOptionalClampedFloatOnLine( src, matName, keyName, names[k], 0.0f, 1.0f, rgb[k] ) )
+		{
+			return false;
+		}
+	}
+	outLinear.Set( R_MaterialColorSRGBToLinear( rgb[0] ), R_MaterialColorSRGBToLinear( rgb[1] ), R_MaterialColorSRGBToLinear( rgb[2] ) );
+	return true;
+}
+
+// a keyword line read in full: anything left on it ( a misspelt parm, a word where a number goes ) is reported and dropped,
+// so it never reads as the next keyword
+static void DrainMaterialLineWarnTrailing( idLexer& src, const char* matName, const char* keyName )
+{
+	idToken tok;
+	if( !src.ReadTokenOnLine( &tok ) )
+	{
+		return;
+	}
+	if( tok == "{" || tok == "}" )
+	{
+		src.UnreadToken( &tok );
+		return;
+	}
+	common->Warning( "material '%s': unexpected '%s' after %s; rest of line ignored", matName, tok.c_str(), keyName );
+	DrainMaterialLine( src );
+}
+
+// 12-bit unsigned quantisation of a 0 .. 1 value, for the exact-in-float pairs of rpDiffuseSlotParms.w / rpSpecGParms.xy
+static uint32 R_MaterialSlotQuant12( float v, float maxQ )
+{
+	return ( uint32 )idMath::Ftoi( idMath::ClampFloat( 0.0f, 1.0f, v ) * maxQ + 0.5f );
+}
+// ---- END WP-BC7-SLOTS ----
+
 
 /*
 =================
@@ -3410,6 +3483,170 @@ void idMaterial::ParseMaterial( idLexer& src )
 			continue;
 		}
 		// ---- END WP-SLOT ----
+		// ---- WP-BC7-SLOTS ( Stage 2 ): blanket metallic, BaseColor.a diffuseSlot & RMAO.g specSlot ( Material.h has the
+		// 3-slot channel block ). Colours r g b are sRGB 0 .. 1 ( as a colour picker shows them ) and stored linear;
+		// every float is clamped with a warning; a missing mandatory parm warns and ignores the whole line.
+		//   metallic <0..1>
+		//     Blanket scalar metalness; required when using specSlot sheen|sss|clearcoat on metallic surfaces ( car paint,
+		//     dusty cast iron, lacquered brass ). Also overrides .g if used with specSlot metallic.
+		//   diffuseSlot <none | tint r g b [str] | wear r g b [roughShift] [str] | retroreflective>
+		//     Requires BC7 source diffuse ( !YCoCg ); tint / wear modify albedo ( and wear raw roughness ) before the
+		//     metallic F0 split and Specular AA. diffuseSlot retroreflective requires retroreflective on the material.
+		//     Defaults: tint str 1.0; wear roughShift +0.35 ( -1 .. 1 ), str 1.0. Rejected on alphaTest materials.
+		//   specSlot <metallic | sheen r g b [rough] [str] | sss [str] [bleed] | clearcoat [str] [rough]>
+		//     specSlot sss allows combining SSS on .g with POM/offset on .a; conflicts with slot sss ( warn and keep
+		//     slot sss, likewise subsurface / body transmission ). Defaults: sheen rough 0.5 ( 0.05 .. 1 ), str 1.0;
+		//     sss str 1.0, bleed 0.3; clearcoat str 1.0, rough 0.08 ( 0.045 .. 1 ).
+		//     A sheen / sss / clearcoat strength of 0 stays that mode: spec.g is still not metalness.
+		// Parse re-checks all three against the final material ( translucent, unlit, dual-layer, decal normals, refract,
+		// no diffuse / specular stage ) ----
+		else if( !token.Icmp( "metallic" ) )
+		{
+			float metal = 0.0f;
+			if( !ReadOptionalClampedFloatOnLine( src, GetName(), "metallic", "value", 0.0f, 1.0f, metal ) )
+			{
+				common->Warning( "material '%s': 'metallic' expects a number in 0 .. 1; ignored", GetName() );
+				DrainMaterialLine( src );
+				continue;
+			}
+			metallicOverride = metal;
+			DrainMaterialLineWarnTrailing( src, GetName(), "metallic" );
+			continue;
+		}
+		else if( !token.Icmp( "diffuseSlot" ) )
+		{
+			if( !src.ReadTokenOnLine( &token ) )
+			{
+				common->Warning( "material '%s': 'diffuseSlot' missing mode ( none | tint | wear | retroreflective ); ignored", GetName() );
+				continue;
+			}
+			if( !token.Icmp( "none" ) )
+			{
+				diffuseSlotMode = DIFFUSE_SLOT_NONE;
+				diffuseSlotParms.Zero();
+				DrainMaterialLineWarnTrailing( src, GetName(), "diffuseSlot none" );
+			}
+			else if( !token.Icmp( "tint" ) )
+			{
+				idVec3 tintLinear;
+				if( !ReadMaterialColorSRGBOnLine( src, GetName(), "diffuseSlot tint", tintLinear ) )
+				{
+					common->Warning( "material '%s': 'diffuseSlot tint' expects r g b ( sRGB 0 .. 1 ) [strength]; ignored", GetName() );
+					DrainMaterialLine( src );
+					continue;
+				}
+				float strength = 1.0f;
+				ReadOptionalClampedFloatOnLine( src, GetName(), "diffuseSlot tint", "strength", 0.0f, 1.0f, strength );
+				diffuseSlotMode = DIFFUSE_SLOT_TINT;
+				diffuseSlotParms.Set( tintLinear.x, tintLinear.y, tintLinear.z, strength );
+				DrainMaterialLineWarnTrailing( src, GetName(), "diffuseSlot tint" );
+			}
+			else if( !token.Icmp( "wear" ) )
+			{
+				idVec3 wearLinear;
+				if( !ReadMaterialColorSRGBOnLine( src, GetName(), "diffuseSlot wear", wearLinear ) )
+				{
+					common->Warning( "material '%s': 'diffuseSlot wear' expects r g b ( sRGB 0 .. 1 ) [roughShift] [strength]; ignored", GetName() );
+					DrainMaterialLine( src );
+					continue;
+				}
+				float roughShift = 0.35f;
+				float strength = 1.0f;
+				if( ReadOptionalClampedFloatOnLine( src, GetName(), "diffuseSlot wear", "roughShift", -1.0f, 1.0f, roughShift ) )
+				{
+					ReadOptionalClampedFloatOnLine( src, GetName(), "diffuseSlot wear", "strength", 0.0f, 1.0f, strength );
+				}
+				// w = float( ( strQ << 12 ) | shiftQ ), exact in float ( < 2^24 ). shiftQ maps -1 .. 1 onto 0 .. 4094 so a
+				// shift of 0.0 lands on 2047 exactly ( 4095 would put 0.0 between two codes )
+				const uint32 strQ = R_MaterialSlotQuant12( strength, 4095.0f );
+				const uint32 shiftQ = R_MaterialSlotQuant12( roughShift * 0.5f + 0.5f, 4094.0f );
+				diffuseSlotMode = DIFFUSE_SLOT_WEAR;
+				diffuseSlotParms.Set( wearLinear.x, wearLinear.y, wearLinear.z, ( float )( ( strQ << 12u ) | shiftQ ) );
+				DrainMaterialLineWarnTrailing( src, GetName(), "diffuseSlot wear" );
+			}
+			else if( !token.Icmp( "retroreflective" ) )
+			{
+				// weight / falloff / dispersion come from the material's own `retroreflective` line
+				diffuseSlotMode = DIFFUSE_SLOT_RETRO;
+				diffuseSlotParms.Zero();
+				DrainMaterialLineWarnTrailing( src, GetName(), "diffuseSlot retroreflective" );
+			}
+			else
+			{
+				common->Warning( "material '%s': unknown diffuseSlot mode '%s'; ignored", GetName(), token.c_str() );
+				DrainMaterialLine( src );
+			}
+			continue;
+		}
+		else if( !token.Icmp( "specSlot" ) )
+		{
+			if( !src.ReadTokenOnLine( &token ) )
+			{
+				common->Warning( "material '%s': 'specSlot' missing mode ( metallic | sheen | sss | clearcoat ); ignored", GetName() );
+				continue;
+			}
+			if( !token.Icmp( "metallic" ) )
+			{
+				specGSlotMode = SPEC_G_SLOT_METALLIC;
+				specGSlotParms.Zero();
+				DrainMaterialLineWarnTrailing( src, GetName(), "specSlot metallic" );
+			}
+			else if( !token.Icmp( "sheen" ) )
+			{
+				idVec3 sheenLinear;
+				if( !ReadMaterialColorSRGBOnLine( src, GetName(), "specSlot sheen", sheenLinear ) )
+				{
+					common->Warning( "material '%s': 'specSlot sheen' expects r g b ( sRGB 0 .. 1 ) [roughness] [strength]; ignored", GetName() );
+					DrainMaterialLine( src );
+					continue;
+				}
+				float rough = 0.5f;
+				float strength = 1.0f;
+				if( ReadOptionalClampedFloatOnLine( src, GetName(), "specSlot sheen", "roughness", 0.05f, 1.0f, rough ) )
+				{
+					ReadOptionalClampedFloatOnLine( src, GetName(), "specSlot sheen", "strength", 0.0f, 1.0f, strength );
+				}
+				// x = float( ( rQ << 12 ) | gQ ), y = float( ( bQ << 12 ) | roughQ ), z = strength, w = scalar metal ( Parse )
+				const uint32 rQ = R_MaterialSlotQuant12( sheenLinear.x, 4095.0f );
+				const uint32 gQ = R_MaterialSlotQuant12( sheenLinear.y, 4095.0f );
+				const uint32 bQ = R_MaterialSlotQuant12( sheenLinear.z, 4095.0f );
+				const uint32 roughQ = R_MaterialSlotQuant12( idMath::ClampFloat( 0.05f, 1.0f, rough ), 4095.0f );
+				specGSlotMode = SPEC_G_SLOT_SHEEN;
+				specGSlotParms.Set( ( float )( ( rQ << 12u ) | gQ ), ( float )( ( bQ << 12u ) | roughQ ), strength, 0.0f );
+				DrainMaterialLineWarnTrailing( src, GetName(), "specSlot sheen" );
+			}
+			else if( !token.Icmp( "sss" ) )
+			{
+				float strength = 1.0f;
+				float bleed = 0.3f;
+				if( ReadOptionalClampedFloatOnLine( src, GetName(), "specSlot sss", "strength", 0.0f, 1.0f, strength ) )
+				{
+					ReadOptionalClampedFloatOnLine( src, GetName(), "specSlot sss", "bleed", 0.0f, 1.0f, bleed );
+				}
+				specGSlotMode = SPEC_G_SLOT_SSS;
+				specGSlotParms.Set( strength, bleed, 0.0f, 0.0f );
+				DrainMaterialLineWarnTrailing( src, GetName(), "specSlot sss" );
+			}
+			else if( !token.Icmp( "clearcoat" ) )
+			{
+				float strength = 1.0f;
+				float rough = 0.08f;
+				if( ReadOptionalClampedFloatOnLine( src, GetName(), "specSlot clearcoat", "strength", 0.0f, 1.0f, strength ) )
+				{
+					ReadOptionalClampedFloatOnLine( src, GetName(), "specSlot clearcoat", "roughness", 0.045f, 1.0f, rough );
+				}
+				specGSlotMode = SPEC_G_SLOT_CLEARCOAT;
+				specGSlotParms.Set( strength, idMath::ClampFloat( 0.045f, 1.0f, rough ), 0.0f, 0.0f );
+				DrainMaterialLineWarnTrailing( src, GetName(), "specSlot clearcoat" );
+			}
+			else
+			{
+				common->Warning( "material '%s': unknown specSlot mode '%s'; ignored", GetName(), token.c_str() );
+				DrainMaterialLine( src );
+			}
+			continue;
+		}
+		// ---- END WP-BC7-SLOTS ----
 		// ---- WP-J16 ( Wave 4A ): top-level water/transmitter surface "caustics [amp]" ----
 		else if( !token.Icmp( "caustics" ) )
 		{
@@ -3811,18 +4048,15 @@ void idMaterial::ParseMaterial( idLexer& src )
 			if( idStr::FindText( imgName, "_rmaod", false ) != -1 )
 			{
 				td2 = TD_SPECULAR_PBR_RMAOD;
-				dualLayer.usePbrB = true;
 				dualLayer.hasRmaodB = true;
 			}
 			else if( isRmaoKeyword || idStr::FindText( imgName, "_rmao", false ) != -1 )
 			{
 				td2 = TD_SPECULAR_PBR_RMAO;
-				dualLayer.usePbrB = true;
 				dualLayer.hasRmaodB = false;
 			}
 			else
 			{
-				dualLayer.usePbrB = false;
 				dualLayer.hasRmaodB = false;
 			}
 			dualLayer.specularImage = globalImages->ImageFromFile( imgName, TF_DEFAULT, TR_REPEAT, td2 );
@@ -4314,6 +4548,88 @@ CONSOLE_COMMAND( listGlowSources, "writes glow_sources.txt: each material that p
 					materials, parsed, counts[1], counts[2], counts[3], counts[4] );
 }
 
+static bool R_PreScanHasActiveDiffuseSlot( const char* text, const int textLength, const char* fileName, int lineNum )
+{
+	if( text == NULL || textLength <= 0 || idStr::FindText( text, "diffuseSlot", false, 0, textLength ) == -1 )
+	{
+		return false;
+	}
+	idLexer scan;
+	scan.LoadMemory( text, textLength, fileName, lineNum );
+	scan.SetFlags( DECL_LEXER_FLAGS );
+	if( !scan.SkipUntilString( "{" ) )
+	{
+		return false;
+	}
+	idToken tok;
+	int depth = 0;
+	bool sawDiffuseSlot = false;
+	bool rejected = false;
+	while( scan.ReadToken( &tok ) )
+	{
+		if( tok == "{" )
+		{
+			depth++;
+			continue;
+		}
+		if( tok == "}" )
+		{
+			depth--;
+			if( depth < 0 )
+			{
+				break;
+			}
+			continue;
+		}
+		if( depth == 0 )
+		{
+			if( !tok.Icmp( "diffuseSlot" ) )
+			{
+				idToken modeTok;
+				if( scan.ReadTokenOnLine( &modeTok ) )
+				{
+					if( !modeTok.Icmp( "tint" ) || !modeTok.Icmp( "wear" ) || !modeTok.Icmp( "retroreflective" ) )
+					{
+						sawDiffuseSlot = true;
+					}
+					else if( !modeTok.Icmp( "none" ) )
+					{
+						sawDiffuseSlot = false;
+					}
+					if( modeTok == "{" || modeTok == "}" )
+					{
+						scan.UnreadToken( &modeTok );
+					}
+				}
+			}
+			else if( !tok.Icmp( "translucent" ) || !tok.Icmp( "unlit" ) || !tok.Icmp( "dualHeightBlend" ) || !tok.Icmp( "decalNormals" ) )
+			{
+				rejected = true;
+			}
+		}
+		else if( depth == 1 && !tok.Icmp( "alphaTest" ) )
+		{
+			rejected = true;
+		}
+		if( ( depth == 0 || depth == 1 ) && !tok.Icmp( "program" ) )
+		{
+			idToken progTok;
+			if( scan.ReadTokenOnLine( &progTok ) )
+			{
+				if( !progTok.Icmp( "refract" ) )
+				{
+					rejected = true;
+				}
+				if( progTok == "{" || progTok == "}" )
+				{
+					scan.UnreadToken( &progTok );
+				}
+			}
+		}
+	}
+	return sawDiffuseSlot && !rejected;
+}
+
 bool idMaterial::Parse( const char* text, const int textLength, bool allowBinaryVersion )
 {
 	idLexer	src;
@@ -4328,6 +4644,7 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 	CommonInit();
 
 	memset( &parsingData, 0, sizeof( parsingData ) );
+	parsingData.preScanDiffuseSlot = R_PreScanHasActiveDiffuseSlot( text, textLength, GetFileName(), GetLineNum() );
 
 	pd = &parsingData;	// this is only valid during parse
 
@@ -4691,9 +5008,10 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 				{
 					dualLayer.diffuseImage = globalImages->whiteImage;
 				}
-				if( dualLayer.specularImage == NULL )
+				if( dualLayer.specularImage == NULL || dualLayer.specularImage == globalImages->blackImage )
 				{
-					dualLayer.specularImage = globalImages->blackImage;
+					dualLayer.specularImage = globalImages->defaultRmaoImage;
+					dualLayer.specularColor.Zero();
 				}
 #endif
 			}
@@ -4875,6 +5193,109 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 		}
 	}
 	// ---- END WP-SSS0/1 + WP-J14 ----
+
+	// ---- WP-BC7-SLOTS ( Stage 2 ): validate metallic / diffuseSlot / specSlot against the final material ----
+	{
+		bool anyAlphaTest = false;
+		bool hasDiffuseStage = false;
+		bool hasSpecStage = false;
+		for( i = 0; i < numStages; i++ )
+		{
+			const shaderStage_t& ss = pd->parseStages[i];
+			// ParseStage moves an alphaTest diffuse's test onto a synthetic SL_COVERAGE copy ( hasAlphaTest false on the
+			// diffuse stage itself ), so the coverage stage is what marks the cutout
+			if( ss.hasAlphaTest || ss.lighting == SL_COVERAGE )
+			{
+				anyAlphaTest = true;
+			}
+			if( ss.lighting == SL_DIFFUSE )
+			{
+				hasDiffuseStage = true;
+			}
+			if( ss.lighting == SL_SPECULAR )
+			{
+				hasSpecStage = true;
+			}
+		}
+		const bool anySlotKeyword = diffuseSlotMode != DIFFUSE_SLOT_NONE || specGSlotMode != SPEC_G_SLOT_METALLIC || metallicOverride >= 0.0f;
+		if( anySlotKeyword && ( coverage == MC_TRANSLUCENT || TestMaterialFlag( MF_UNLIT ) || TestMaterialFlag( MF_DUAL_LAYER )
+								|| TestMaterialFlag( MF_DECAL_NORMALS ) || TestMaterialFlag( MF_REFRACT ) ) )
+		{
+			common->Warning( "material '%s': 'metallic' / 'diffuseSlot' / 'specSlot' require an opaque/perforated lit PBR material without 'unlit', 'dualHeightBlend', 'decalNormals', or 'program refract'; ignored", GetName() );
+			diffuseSlotMode = DIFFUSE_SLOT_NONE;
+			specGSlotMode = SPEC_G_SLOT_METALLIC;
+			metallicOverride = -1.0f;
+			diffuseSlotParms.Zero();
+			specGSlotParms.Zero();
+		}
+		if( diffuseSlotMode != DIFFUSE_SLOT_NONE )
+		{
+			if( anyAlphaTest || !hasDiffuseStage )
+			{
+				common->Warning( "material '%s': 'diffuseSlot' needs a diffuse stage and no alphaTest ( TD_COVERAGE owns the cutout, BaseColor.a the slot ); ignored", GetName() );
+				diffuseSlotMode = DIFFUSE_SLOT_NONE;
+				diffuseSlotParms.Zero();
+			}
+			else if( diffuseSlotMode == DIFFUSE_SLOT_RETRO && !( TestMaterialFlag( MF_RETROREFLECTIVE ) && retroWeight > 0.0f ) )
+			{
+				common->Warning( "material '%s': 'diffuseSlot retroreflective' requires 'retroreflective' with a weight above 0; ignored", GetName() );
+				diffuseSlotMode = DIFFUSE_SLOT_NONE;
+				diffuseSlotParms.Zero();
+			}
+		}
+		// without a specular stage the backend binds the fallback RMAO ( R_IsFallbackSpecular ), whose .g is neither a mask nor
+		// the material's metal: no slot and no scalar there
+		if( ( specGSlotMode != SPEC_G_SLOT_METALLIC || metallicOverride >= 0.0f ) && !hasSpecStage )
+		{
+			common->Warning( "material '%s': 'metallic' / 'specSlot' need a specularmap / rmaomap stage; ignored", GetName() );
+			specGSlotMode = SPEC_G_SLOT_METALLIC;
+			specGSlotParms.Zero();
+			metallicOverride = -1.0f;
+		}
+		// one subsurface scatter per surface: slot sss, subsurface or body transmission win over specSlot sss
+		if( specGSlotMode == SPEC_G_SLOT_SSS && ( slotMode == SLOT_SSS || hasSubsurface || ( transClass >= TRANS_SKIN && transClass <= TRANS_THIN ) ) )
+		{
+			common->Warning( "material '%s': 'specSlot sss' conflicts with 'slot sss' / 'subsurface' / body 'transmission'; specSlot sss ignored", GetName() );
+			specGSlotMode = SPEC_G_SLOT_METALLIC;
+			specGSlotParms.Zero();
+		}
+		// NOTE: a sheen / sss / clearcoat strength of 0 deliberately stays in its mode ( .g is still not metalness )
+
+#if !defined( DMAP )
+		// order-independent usage fixup: a `diffuseSlot` line read after the diffuse stage, or one rejected above, leaves
+		// stages whose picture was loaded under the other usage; re-request the same picture under the right one
+		const textureUsage_t wantDiffuseUsage = ( diffuseSlotMode != DIFFUSE_SLOT_NONE ) ? TD_DIFFUSE_SLOT : TD_DIFFUSE;
+		for( i = 0; i < numStages; i++ )
+		{
+			shaderStage_t& ss = pd->parseStages[i];
+			idImage* img = ss.texture.image;
+			if( ss.lighting != SL_DIFFUSE || img == NULL || ss.texture.cinematic != NULL || ss.texture.dynamic != DI_STATIC )
+			{
+				continue;
+			}
+			const textureUsage_t haveUsage = img->GetUsage();
+			if( ( haveUsage != TD_DIFFUSE && haveUsage != TD_DIFFUSE_SLOT ) || haveUsage == wantDiffuseUsage )
+			{
+				continue;
+			}
+			// built-ins ( _default, _white, ... ) match any usage, and only 2D pictures take TD_DIFFUSE_SLOT
+			const char* imgName = img->GetName();
+			if( imgName == NULL || imgName[0] == '\0' || imgName[0] == '_' || img->GetCubeFiles() != CF_2D )
+			{
+				continue;
+			}
+			idImage* fixed = globalImages->ImageFromFile( imgName, img->GetFilter(), img->GetRepeat(), wantDiffuseUsage, CF_2D );
+			if( fixed != NULL )
+			{
+				ss.texture.image = fixed;
+			}
+		}
+#endif
+
+		// the scalar bit 14 hands the shader ( 0.0 dielectric unless `metallic` was set )
+		specGSlotParms.w = GetResolvedScalarMetallic();
+	}
+	// ---- END WP-BC7-SLOTS ----
 
 	// determine if this surface will accept overlays / decals
 
@@ -5102,7 +5523,7 @@ int idMaterial::ResolveEmissiveMask( idImage** outImage, float& outStrength ) co
 		return emissiveMaskMode;
 	}
 	// AUTO: an RMAO map's red is roughness, so it masks by gloss; any other map's red is the specular strength
-	if( emissiveSpecImage->GetUsage() == TD_SPECULAR_PBR_RMAO || emissiveSpecImage->GetUsage() == TD_SPECULAR_PBR_RMAOD )
+	if( emissiveSpecImage->GetUsage() == TD_SPECULAR || emissiveSpecImage->GetUsage() == TD_SPECULAR_PBR_RMAO || emissiveSpecImage->GetUsage() == TD_SPECULAR_PBR_RMAOD )
 	{
 		return EMISSIVE_MASK_GLOSS;
 	}
@@ -5892,7 +6313,7 @@ void idMaterial::SetFastPathImages()
 	}
 	if( fastPathSpecularImage == NULL )
 	{
-		fastPathSpecularImage = globalImages->blackImage;
+		fastPathSpecularImage = globalImages->defaultRmaoImage;
 	}
 	return;
 

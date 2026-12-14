@@ -46,13 +46,32 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "../libs/mesa/format_r11g11b10f.h"
 
-idCVar image_highQualityCompression( "image_highQualityCompression", "0", CVAR_BOOL, "Use high quality (slow) compression" );
+idCVar image_highQualityCompression( "image_highQualityCompression", "0", CVAR_BOOL, "Compression quality for BC1/BC3/BC6H/BC7: 0 = fast profile (interactive dev loads), 1 = slow HQ profile (offline bakes/packaging)" );
 // ---- MS ( M-name ) ----
 idCVar image_mipFilter( "image_mipFilter", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "0 = today's mips byte for byte, 1 = RGBA-first rounded/sRGB/RMAO mips to 1x1 with coverage and Kaiser (needs reloadImages); images named with a leading '_', the engine's own generated or placeholder ones, keep mode 0", 0, 1 );
 // ---- END MS ----
 // ---- VB ( light image banding, 2026-12-02 ) ----
 idCVar image_lightDeband( "image_lightDeband", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "1 = light images are smoothed at load, with no stepped bands of light on smooth surfaces: an image stored as RGB565 ( every retail projection image ) inside the half step its 5 or 6 bits left open, and a makeintensity( lights/... ) falloff image stored as DXT5 as RGBA8, inside the half steps of its colour and its alpha. No texel moves more than 4 of 255. 0 = the stored steps. Read when an image loads ( reloadImages )" );
 // ---- END VB ----
+
+static void R_PadRGBA8EdgeReplicate( const byte* src, int srcWidth, int srcHeight, byte* dst, int dstWidth, int dstHeight )
+{
+	for( int y = 0; y < dstHeight; y++ )
+	{
+		const int sy = ( y < srcHeight ) ? y : ( srcHeight - 1 );
+		const byte* srcRow = src + sy * srcWidth * 4;
+		byte* dstRow = dst + y * dstWidth * 4;
+		memcpy( dstRow, srcRow, srcWidth * 4 );
+		const byte* edgePx = srcRow + ( srcWidth - 1 ) * 4;
+		for( int x = srcWidth; x < dstWidth; x++ )
+		{
+			dstRow[x * 4 + 0] = edgePx[0];
+			dstRow[x * 4 + 1] = edgePx[1];
+			dstRow[x * 4 + 2] = edgePx[2];
+			dstRow[x * 4 + 3] = edgePx[3];
+		}
+	}
+}
 
 /*
 ========================
@@ -68,6 +87,17 @@ void idBinaryImage::Load2DFromMemory( int width, int height, const byte* pic_con
 		return;
 	}
 	// ---- END MS ----
+#if !defined(USE_INTRINSICS_SSE) && !defined(USE_INTRINSICS_NEON)
+	if( textureFormat == FMT_BC7_SRGB )
+	{
+		textureFormat = FMT_DXT5;
+		colorFormat = CFM_YCOCG_DXT5;
+	}
+	else if( textureFormat == FMT_BC7 )
+	{
+		textureFormat = FMT_RGBA8;
+	}
+#endif
 	fileData.textureType = DTT_2D;
 	fileData.format = textureFormat;
 	fileData.colorFormat = colorFormat;
@@ -76,6 +106,10 @@ void idBinaryImage::Load2DFromMemory( int width, int height, const byte* pic_con
 	fileData.numLevels = numLevels;
 
 	common->LoadPacifierBinarizeInfo( va( "(%d x %d)", width, height ) );
+
+#if defined(USE_INTRINSICS_SSE) || defined(USE_INTRINSICS_NEON)
+	const bool useBc7Alpha = ( textureFormat == FMT_BC7 || textureFormat == FMT_BC7_SRGB ) && ( colorFormat == CFM_NORMAL_DXT5 || R_BC7ShouldUseAlpha( usage, pic_const, width, height ) );
+#endif
 
 	byte* pic = ( byte* )Mem_Alloc( width * height * 4, TAG_TEMP );
 	memcpy( pic, pic_const, width * height * 4 );
@@ -87,10 +121,10 @@ void idBinaryImage::Load2DFromMemory( int width, int height, const byte* pic_con
 	}
 	else if( colorFormat == CFM_NORMAL_DXT5 )
 	{
-		// Blah, HQ swizzles automatically for DXT5, Fast and RGBA8 don't
+		// Blah, HQ swizzles automatically for DXT5, Fast and RGBA8/BC7 don't
 		if( !image_highQualityCompression.GetBool() || textureFormat != FMT_DXT5 )
 		{
-			const byte normalBlue = ( textureFormat == FMT_RGBA8 ) ? 123 : 0;
+			const byte normalBlue = ( textureFormat == FMT_RGBA8 || textureFormat == FMT_BC7 ) ? 123 : 0;
 			for( int i = 0; i < width * height; i++ )
 			{
 				pic[i * 4 + 3] = pic[i * 4 + 0];
@@ -124,16 +158,24 @@ void idBinaryImage::Load2DFromMemory( int width, int height, const byte* pic_con
 		byte* dxtPic = pic;
 		int	dxtWidth = 0;
 		int	dxtHeight = 0;
-		if( textureFormat == FMT_DXT5 || textureFormat == FMT_DXT1 || textureFormat == FMT_BC6H || textureFormat == FMT_BC7 )
+		if( textureFormat == FMT_DXT5 || textureFormat == FMT_DXT1 || textureFormat == FMT_BC6H || textureFormat == FMT_BC7 || textureFormat == FMT_BC7_SRGB )
 		{
 			if( ( scaledWidth & 3 ) || ( scaledHeight & 3 ) )
 			{
 				dxtWidth = ( scaledWidth + 3 ) & ~3;
 				dxtHeight = ( scaledHeight + 3 ) & ~3;
-				dxtPic = ( byte* )Mem_ClearedAlloc( dxtWidth * 4 * dxtHeight, TAG_IMAGE );
-				for( int i = 0; i < scaledHeight; i++ )
+				if( textureFormat == FMT_BC7 || textureFormat == FMT_BC7_SRGB )
 				{
-					memcpy( dxtPic + i * dxtWidth * 4, pic + i * scaledWidth * 4, scaledWidth * 4 );
+					dxtPic = ( byte* )Mem_Alloc( dxtWidth * 4 * dxtHeight, TAG_IMAGE );
+					R_PadRGBA8EdgeReplicate( pic, scaledWidth, scaledHeight, dxtPic, dxtWidth, dxtHeight );
+				}
+				else
+				{
+					dxtPic = ( byte* )Mem_ClearedAlloc( dxtWidth * 4 * dxtHeight, TAG_IMAGE );
+					for( int i = 0; i < scaledHeight; i++ )
+					{
+						memcpy( dxtPic + i * dxtWidth * 4, pic + i * scaledWidth * 4, scaledWidth * 4 );
+					}
 				}
 			}
 			else
@@ -247,6 +289,41 @@ void idBinaryImage::Load2DFromMemory( int width, int height, const byte* pic_con
 				dxt.CompressImageR11G11B10_BC6Fast( dxtPic, img.data, dxtWidth, dxtHeight );
 			}
 			// ---- END MS ----
+#endif
+		}
+		else if( textureFormat == FMT_BC7 || textureFormat == FMT_BC7_SRGB )
+		{
+#if defined(USE_INTRINSICS_SSE) || defined(USE_INTRINSICS_NEON)
+			img.Alloc( dxtWidth * dxtHeight );
+			idDxtEncoder dxt;
+			if( image_highQualityCompression.GetBool() )
+			{
+				common->LoadPacifierBinarizeInfo( va( "(%d x %d) - BC7HQ", width, height ) );
+				if( useBc7Alpha )
+				{
+					dxt.CompressImageRGBA_BC7HQ( dxtPic, img.data, dxtWidth, dxtHeight );
+				}
+				else
+				{
+					dxt.CompressImageRGB_BC7HQ( dxtPic, img.data, dxtWidth, dxtHeight );
+				}
+			}
+			else
+			{
+				common->LoadPacifierBinarizeInfo( va( "(%d x %d) - BC7Fast", width, height ) );
+				if( useBc7Alpha )
+				{
+					dxt.CompressImageRGBA_BC7Fast( dxtPic, img.data, dxtWidth, dxtHeight );
+				}
+				else
+				{
+					dxt.CompressImageRGB_BC7Fast( dxtPic, img.data, dxtWidth, dxtHeight );
+				}
+			}
+#else
+			fileData.format = textureFormat = FMT_RGBA8;
+			img.Alloc( scaledWidth * scaledHeight * 4 );
+			memcpy( img.data, pic, img.dataSize );
 #endif
 		}
 		else if( textureFormat == FMT_LUM8 || textureFormat == FMT_INT8 )
@@ -356,9 +433,21 @@ void idBinaryImage::Load2DAtlasMipchainFromMemory( int width, int height, const 
 {
 	int sourceWidth = width * ( 2.0f / 3.0f ); // RB
 
+#if !defined(USE_INTRINSICS_SSE) && !defined(USE_INTRINSICS_NEON)
+	if( textureFormat == FMT_BC7_SRGB )
+	{
+		textureFormat = FMT_DXT5;
+		colorFormat = CFM_YCOCG_DXT5;
+	}
+	else if( textureFormat == FMT_BC7 )
+	{
+		textureFormat = FMT_RGBA8;
+	}
+#endif
+
 	fileData.textureType = DTT_2D;
 	fileData.format = textureFormat;
-	fileData.colorFormat = CFM_DEFAULT;
+	fileData.colorFormat = colorFormat;
 	fileData.width = sourceWidth;
 	fileData.height = height;
 	fileData.numLevels = numLevels;
@@ -375,10 +464,10 @@ void idBinaryImage::Load2DAtlasMipchainFromMemory( int width, int height, const 
 	}
 	else if( colorFormat == CFM_NORMAL_DXT5 )
 	{
-		// Blah, HQ swizzles automatically for DXT5, Fast and RGBA8 don't
+		// Blah, HQ swizzles automatically for DXT5, Fast and RGBA8/BC7 don't
 		if( !image_highQualityCompression.GetBool() || textureFormat != FMT_DXT5 )
 		{
-			const byte normalBlue = ( textureFormat == FMT_RGBA8 ) ? 123 : 0;
+			const byte normalBlue = ( textureFormat == FMT_RGBA8 || textureFormat == FMT_BC7 ) ? 123 : 0;
 			for( int i = 0; i < width * height; i++ )
 			{
 				sourcePic[i * 4 + 3] = sourcePic[i * 4 + 0];
@@ -402,6 +491,10 @@ void idBinaryImage::Load2DAtlasMipchainFromMemory( int width, int height, const 
 
 	const int numColors = 5;
 	static idVec4 colors[numColors] = { colorBlue, colorCyan, colorGreen, colorYellow, colorRed };
+
+#if defined(USE_INTRINSICS_SSE) || defined(USE_INTRINSICS_NEON)
+	bool useBc7Alpha = false;
+#endif
 
 	for( int level = 0; level < images.Num(); level++ )
 	{
@@ -459,6 +552,13 @@ void idBinaryImage::Load2DAtlasMipchainFromMemory( int width, int height, const 
 		common->LoadPacifierBinarizeProgressIncrement( rect.x * rect.y );
 		// RB end
 
+#if defined(USE_INTRINSICS_SSE) || defined(USE_INTRINSICS_NEON)
+		if( level == 0 && ( textureFormat == FMT_BC7 || textureFormat == FMT_BC7_SRGB ) )
+		{
+			useBc7Alpha = ( colorFormat == CFM_NORMAL_DXT5 ) || R_BC7ShouldUseAlpha( TD_DEFAULT, pic, scaledWidth, scaledHeight );
+		}
+#endif
+
 		common->LoadPacifierBinarizeMiplevel( level + 1, numLevels );
 
 		// Images that are going to be DXT compressed and aren't multiples of 4 need to be
@@ -466,16 +566,24 @@ void idBinaryImage::Load2DAtlasMipchainFromMemory( int width, int height, const 
 		byte* dxtPic = pic;
 		int	dxtWidth = 0;
 		int	dxtHeight = 0;
-		if( textureFormat == FMT_DXT5 || textureFormat == FMT_DXT1 || textureFormat == FMT_BC6H || textureFormat == FMT_BC7 )
+		if( textureFormat == FMT_DXT5 || textureFormat == FMT_DXT1 || textureFormat == FMT_BC6H || textureFormat == FMT_BC7 || textureFormat == FMT_BC7_SRGB )
 		{
 			if( ( scaledWidth & 3 ) || ( scaledHeight & 3 ) )
 			{
 				dxtWidth = ( scaledWidth + 3 ) & ~3;
 				dxtHeight = ( scaledHeight + 3 ) & ~3;
-				dxtPic = ( byte* )Mem_ClearedAlloc( dxtWidth * 4 * dxtHeight, TAG_IMAGE );
-				for( int i = 0; i < scaledHeight; i++ )
+				if( textureFormat == FMT_BC7 || textureFormat == FMT_BC7_SRGB )
 				{
-					memcpy( dxtPic + i * dxtWidth * 4, pic + i * scaledWidth * 4, scaledWidth * 4 );
+					dxtPic = ( byte* )Mem_Alloc( dxtWidth * 4 * dxtHeight, TAG_IMAGE );
+					R_PadRGBA8EdgeReplicate( pic, scaledWidth, scaledHeight, dxtPic, dxtWidth, dxtHeight );
+				}
+				else
+				{
+					dxtPic = ( byte* )Mem_ClearedAlloc( dxtWidth * 4 * dxtHeight, TAG_IMAGE );
+					for( int i = 0; i < scaledHeight; i++ )
+					{
+						memcpy( dxtPic + i * dxtWidth * 4, pic + i * scaledWidth * 4, scaledWidth * 4 );
+					}
 				}
 			}
 			else
@@ -589,6 +697,41 @@ void idBinaryImage::Load2DAtlasMipchainFromMemory( int width, int height, const 
 				dxt.CompressImageR11G11B10_BC6Fast( dxtPic, img.data, dxtWidth, dxtHeight );
 			}
 			// ---- END MS ----
+#endif
+		}
+		else if( textureFormat == FMT_BC7 || textureFormat == FMT_BC7_SRGB )
+		{
+#if defined(USE_INTRINSICS_SSE) || defined(USE_INTRINSICS_NEON)
+			img.Alloc( dxtWidth * dxtHeight );
+			idDxtEncoder dxt;
+			if( image_highQualityCompression.GetBool() )
+			{
+				common->LoadPacifierBinarizeInfo( va( "(%d x %d) - BC7HQ", width, height ) );
+				if( useBc7Alpha )
+				{
+					dxt.CompressImageRGBA_BC7HQ( dxtPic, img.data, dxtWidth, dxtHeight );
+				}
+				else
+				{
+					dxt.CompressImageRGB_BC7HQ( dxtPic, img.data, dxtWidth, dxtHeight );
+				}
+			}
+			else
+			{
+				common->LoadPacifierBinarizeInfo( va( "(%d x %d) - BC7Fast", width, height ) );
+				if( useBc7Alpha )
+				{
+					dxt.CompressImageRGBA_BC7Fast( dxtPic, img.data, dxtWidth, dxtHeight );
+				}
+				else
+				{
+					dxt.CompressImageRGB_BC7Fast( dxtPic, img.data, dxtWidth, dxtHeight );
+				}
+			}
+#else
+			fileData.format = textureFormat = FMT_RGBA8;
+			img.Alloc( scaledWidth * scaledHeight * 4 );
+			memcpy( img.data, pic, img.dataSize );
 #endif
 		}
 		else if( textureFormat == FMT_LUM8 || textureFormat == FMT_INT8 )
@@ -702,8 +845,30 @@ void idBinaryImage::LoadCubeFromMemory( int width, const byte* pics[6], int numL
 	fileData.textureType = DTT_CUBIC;
 	fileData.format = textureFormat;
 	fileData.colorFormat = CFM_DEFAULT;
+#if !defined(USE_INTRINSICS_SSE) && !defined(USE_INTRINSICS_NEON)
+	if( textureFormat == FMT_BC7_SRGB )
+	{
+		fileData.format = textureFormat = FMT_DXT5;
+		fileData.colorFormat = CFM_YCOCG_DXT5;
+	}
+	else if( textureFormat == FMT_BC7 )
+	{
+		fileData.format = textureFormat = FMT_RGBA8;
+	}
+#endif
 	fileData.height = fileData.width = width;
 	fileData.numLevels = numLevels;
+
+#if defined(USE_INTRINSICS_SSE) || defined(USE_INTRINSICS_NEON)
+	bool useBc7Alpha = false;
+	if( textureFormat == FMT_BC7 || textureFormat == FMT_BC7_SRGB )
+	{
+		for( int side = 0; side < 6 && !useBc7Alpha; side++ )
+		{
+			useBc7Alpha = R_BC7ShouldUseAlpha( TD_DEFAULT, pics[side], width, width );
+		}
+	}
+#endif
 
 	images.SetNum( fileData.numLevels * 6 );
 
@@ -725,7 +890,7 @@ void idBinaryImage::LoadCubeFromMemory( int width, const byte* pics[6], int numL
 			int		padSize;
 			const byte* padSrc;
 
-			if( scaledWidth < 4 && ( textureFormat == FMT_DXT1 || textureFormat == FMT_DXT5 || textureFormat == FMT_BC6H || textureFormat == FMT_BC7 ) )
+			if( scaledWidth < 4 && ( textureFormat == FMT_DXT1 || textureFormat == FMT_DXT5 || textureFormat == FMT_BC6H || textureFormat == FMT_BC7 || textureFormat == FMT_BC7_SRGB ) )
 			{
 				PadImageTo4x4( pic, scaledWidth, scaledWidth, padBlock );
 				padSize = 4;
@@ -765,7 +930,22 @@ void idBinaryImage::LoadCubeFromMemory( int width, const byte* pics[6], int numL
 				img.Alloc( padSize * padSize );
 				idDxtEncoder dxt;
 
-				if( image_highQualityCompression.GetBool() )
+				if( fileData.colorFormat == CFM_YCOCG_DXT5 )
+				{
+					idTempArray<byte> ycocg( padSize * padSize * 4 );
+					idColorSpace::ConvertRGBToCoCg_Y( ycocg.Ptr(), padSrc, padSize, padSize );
+					if( image_highQualityCompression.GetBool() )
+					{
+						common->LoadPacifierBinarizeInfo( va( "(%d x %d) - YCoCgDXT5HQ", width, width ) );
+						dxt.CompressYCoCgDXT5HQ( ycocg.Ptr(), img.data, padSize, padSize );
+					}
+					else
+					{
+						common->LoadPacifierBinarizeInfo( va( "(%d x %d) - YCoCgDXT5Fast", width, width ) );
+						dxt.CompressYCoCgDXT5Fast( ycocg.Ptr(), img.data, padSize, padSize );
+					}
+				}
+				else if( image_highQualityCompression.GetBool() )
 				{
 					common->LoadPacifierBinarizeInfo( va( "(%d x %d) - DXT5HQ", width, width ) );
 
@@ -787,7 +967,7 @@ void idBinaryImage::LoadCubeFromMemory( int width, const byte* pics[6], int numL
 				img.Alloc( padSize * padSize * 4 );
 				for( int i = 0; i < img.dataSize; i++ )
 				{
-					img.data[ i ] = pic[ i ];
+					img.data[ i ] = padSrc[ i ];
 				}
 #else
 				img.Alloc( padSize * padSize );
@@ -805,6 +985,42 @@ void idBinaryImage::LoadCubeFromMemory( int width, const byte* pics[6], int numL
 
 					dxt.CompressImageR11G11B10_BC6Fast( padSrc, img.data, padSize, padSize );
 				}
+#endif
+			}
+			else if( textureFormat == FMT_BC7 || textureFormat == FMT_BC7_SRGB )
+			{
+#if defined(USE_INTRINSICS_SSE) || defined(USE_INTRINSICS_NEON)
+				img.Alloc( padSize * padSize );
+				idDxtEncoder dxt;
+
+				if( image_highQualityCompression.GetBool() )
+				{
+					common->LoadPacifierBinarizeInfo( va( "(%d x %d) - BC7HQ", width, width ) );
+					if( useBc7Alpha )
+					{
+						dxt.CompressImageRGBA_BC7HQ( padSrc, img.data, padSize, padSize );
+					}
+					else
+					{
+						dxt.CompressImageRGB_BC7HQ( padSrc, img.data, padSize, padSize );
+					}
+				}
+				else
+				{
+					common->LoadPacifierBinarizeInfo( va( "(%d x %d) - BC7Fast", width, width ) );
+					if( useBc7Alpha )
+					{
+						dxt.CompressImageRGBA_BC7Fast( padSrc, img.data, padSize, padSize );
+					}
+					else
+					{
+						dxt.CompressImageRGB_BC7Fast( padSrc, img.data, padSize, padSize );
+					}
+				}
+#else
+				fileData.format = textureFormat = FMT_RGBA8;
+				img.Alloc( padSize * padSize * 4 );
+				memcpy( img.data, padSrc, img.dataSize );
 #endif
 			}
 			else if( textureFormat == FMT_R11G11B10F )
@@ -868,8 +1084,30 @@ void idBinaryImage::LoadCubeMipchainFromMemory(int width, const byte* const* fac
 	fileData.textureType = DTT_CUBIC;
 	fileData.format = textureFormat;
 	fileData.colorFormat = CFM_DEFAULT;
+#if !defined(USE_INTRINSICS_SSE) && !defined(USE_INTRINSICS_NEON)
+	if (textureFormat == FMT_BC7_SRGB)
+	{
+		fileData.format = textureFormat = FMT_DXT5;
+		fileData.colorFormat = CFM_YCOCG_DXT5;
+	}
+	else if (textureFormat == FMT_BC7)
+	{
+		fileData.format = textureFormat = FMT_RGBA8;
+	}
+#endif
 	fileData.height = fileData.width = width;
 	fileData.numLevels = numLevels;
+
+#if defined(USE_INTRINSICS_SSE) || defined(USE_INTRINSICS_NEON)
+	bool useBc7Alpha = false;
+	if (textureFormat == FMT_BC7 || textureFormat == FMT_BC7_SRGB)
+	{
+		for (int side = 0; side < 6 && !useBc7Alpha; side++)
+		{
+			useBc7Alpha = R_BC7ShouldUseAlpha(TD_DEFAULT, faceMips[side * numLevels], width, width);
+		}
+	}
+#endif
 
 	images.SetNum(numLevels * 6);
 
@@ -884,7 +1122,7 @@ void idBinaryImage::LoadCubeMipchainFromMemory(int width, const byte* const* fac
 			ALIGN16(byte padBlock[64]);
 			int padSize;
 			const byte* padSrc;
-			if (scaledWidth < 4 && (textureFormat == FMT_BC6H || textureFormat == FMT_BC7 || textureFormat == FMT_DXT1 || textureFormat == FMT_DXT5))
+			if (scaledWidth < 4 && (textureFormat == FMT_BC6H || textureFormat == FMT_BC7 || textureFormat == FMT_BC7_SRGB || textureFormat == FMT_DXT1 || textureFormat == FMT_DXT5))
 			{
 				PadImageTo4x4(pic, scaledWidth, scaledWidth, padBlock);
 				padSize = 4;
@@ -907,7 +1145,7 @@ void idBinaryImage::LoadCubeMipchainFromMemory(int width, const byte* const* fac
 				// generic fallback, same as LoadCubeFromMemory: store uncompressed R11G11B10F
 				fileData.format = textureFormat = FMT_R11G11B10F;
 				img.Alloc(padSize * padSize * 4);
-				memcpy(img.data, pic, img.dataSize);
+				memcpy(img.data, padSrc, img.dataSize);
 #else
 				img.Alloc(padSize * padSize);
 				idDxtEncoder dxt;
@@ -920,6 +1158,65 @@ void idBinaryImage::LoadCubeMipchainFromMemory(int width, const byte* const* fac
 					dxt.CompressImageR11G11B10_BC6Fast(padSrc, img.data, padSize, padSize);
 				}
 #endif
+			}
+			else if (textureFormat == FMT_BC7 || textureFormat == FMT_BC7_SRGB)
+			{
+#if defined(USE_INTRINSICS_SSE) || defined(USE_INTRINSICS_NEON)
+				img.Alloc(padSize * padSize);
+				idDxtEncoder dxt;
+				if (image_highQualityCompression.GetBool())
+				{
+					if (useBc7Alpha)
+					{
+						dxt.CompressImageRGBA_BC7HQ(padSrc, img.data, padSize, padSize);
+					}
+					else
+					{
+						dxt.CompressImageRGB_BC7HQ(padSrc, img.data, padSize, padSize);
+					}
+				}
+				else
+				{
+					if (useBc7Alpha)
+					{
+						dxt.CompressImageRGBA_BC7Fast(padSrc, img.data, padSize, padSize);
+					}
+					else
+					{
+						dxt.CompressImageRGB_BC7Fast(padSrc, img.data, padSize, padSize);
+					}
+				}
+#else
+				fileData.format = textureFormat = FMT_RGBA8;
+				img.Alloc(padSize * padSize * 4);
+				memcpy(img.data, padSrc, img.dataSize);
+#endif
+			}
+			else if (textureFormat == FMT_DXT5)
+			{
+				img.Alloc(padSize * padSize);
+				idDxtEncoder dxt;
+				if (fileData.colorFormat == CFM_YCOCG_DXT5)
+				{
+					idTempArray<byte> ycocg(padSize * padSize * 4);
+					idColorSpace::ConvertRGBToCoCg_Y(ycocg.Ptr(), padSrc, padSize, padSize);
+					if (image_highQualityCompression.GetBool())
+					{
+						dxt.CompressYCoCgDXT5HQ(ycocg.Ptr(), img.data, padSize, padSize);
+					}
+					else
+					{
+						dxt.CompressYCoCgDXT5Fast(ycocg.Ptr(), img.data, padSize, padSize);
+					}
+				}
+				else if (image_highQualityCompression.GetBool())
+				{
+					dxt.CompressImageDXT5HQ(padSrc, img.data, padSize, padSize);
+				}
+				else
+				{
+					dxt.CompressImageDXT5Fast(padSrc, img.data, padSize, padSize);
+				}
 			}
 			else if (textureFormat == FMT_R11G11B10F)
 			{
@@ -949,10 +1246,10 @@ images are byte for byte the serial loop's. Nothing is printed; a refusal return
 ========================
 */
 #if defined( USE_INTRINSICS_SSE ) || defined( USE_INTRINSICS_NEON )
-bool R_CompressR11G11B10_BC6Fast_Job( const byte* inBuf, byte* outBuf, int width, int height, halfFloat_t* scratch );
+bool R_CompressR11G11B10_BC6Fast_Job( const byte* inBuf, byte* outBuf, int width, int height, halfFloat_t* scratch, bool hq );
 #endif
 
-bool idBinaryImage::LoadCubeMipchainBC6HJob( int width, const byte* const* faceMips, int numLevels, halfFloat_t* scratch, const char** error )
+bool idBinaryImage::LoadCubeMipchainBC6HJob( int width, const byte* const* faceMips, int numLevels, halfFloat_t* scratch, const char** error, bool hq )
 {
 #if defined( USE_INTRINSICS_SSE ) || defined( USE_INTRINSICS_NEON )
 	fileData.textureType = DTT_CUBIC;
@@ -996,7 +1293,7 @@ bool idBinaryImage::LoadCubeMipchainBC6HJob( int width, const byte* const* faceM
 				*error = "out of memory for a compressed level";
 				return false;
 			}
-			if( !R_CompressR11G11B10_BC6Fast_Job( padSrc, img.data, padSize, padSize, scratch ) )
+			if( !R_CompressR11G11B10_BC6Fast_Job( padSrc, img.data, padSize, padSize, scratch, hq ) )
 			{
 				*error = "the BC6H encoder refused a level's size";
 				return false;
@@ -1007,11 +1304,124 @@ bool idBinaryImage::LoadCubeMipchainBC6HJob( int width, const byte* const* faceM
 	}
 	return true;
 #else
+	( void )hq;
 	*error = "no BC6H encoder in this build";
 	return false;
 #endif
 }
 // ---- END TRACK J ----
+
+/*
+========================
+idBinaryImage::CompressLevelsFromRGBA8
+========================
+*/
+bool idBinaryImage::CompressLevelsFromRGBA8( const idBinaryImage& rgbaSrc, textureFormat_t dstFormat, textureColor_t dstColorFormat, bool useAlpha, bool useMipFilter )
+{
+#if !defined(USE_INTRINSICS_SSE) && !defined(USE_INTRINSICS_NEON)
+	( void )rgbaSrc;
+	( void )dstFormat;
+	( void )dstColorFormat;
+	( void )useAlpha;
+	( void )useMipFilter;
+	return false;
+#else
+	const bimageFile_t& srcHeader = rgbaSrc.GetFileHeader();
+	if( &rgbaSrc == this || srcHeader.format != FMT_RGBA8 || rgbaSrc.NumImages() < 1 || ( dstFormat != FMT_BC7 && dstFormat != FMT_BC7_SRGB ) )
+	{
+		return false;
+	}
+	for( int i = 0; i < rgbaSrc.NumImages(); i++ )
+	{
+		const bimageImage_t& src = rgbaSrc.GetImageHeader( i );
+		if( src.width < 1 || src.height < 1 || rgbaSrc.GetImageData( i ) == NULL || src.dataSize < src.width * src.height * 4 )
+		{
+			return false;
+		}
+	}
+
+	imgName = rgbaSrc.imgName;
+	fileData.sourceFileTime = srcHeader.sourceFileTime;
+	fileData.headerMagic = BImageMagicForFormat( true );
+	fileData.textureType = srcHeader.textureType;
+	fileData.format = dstFormat;
+	fileData.colorFormat = dstColorFormat;
+	fileData.width = srcHeader.width;
+	fileData.height = srcHeader.height;
+	fileData.numLevels = srcHeader.numLevels;
+
+	const bool hq = image_highQualityCompression.GetBool();
+	const int numImages = rgbaSrc.NumImages();
+	images.SetNum( numImages );
+
+	idDxtEncoder dxt;
+	for( int i = 0; i < numImages; i++ )
+	{
+		const bimageImage_t& src = rgbaSrc.GetImageHeader( i );
+		idBinaryImageData& dst = images[i];
+
+		common->LoadPacifierBinarizeMiplevel( i + 1, numImages );
+
+		int imgWidth = src.width;
+		int imgHeight = src.height;
+		if( useMipFilter && src.level > 0 )
+		{
+			imgWidth = Max( src.width, Max( 1, ( ( srcHeader.width + 3 ) & ~3 ) >> src.level ) );
+			imgHeight = Max( src.height, Max( 1, ( ( srcHeader.height + 3 ) & ~3 ) >> src.level ) );
+		}
+		const int dxtWidth = ( imgWidth + 3 ) & ~3;
+		const int dxtHeight = ( imgHeight + 3 ) & ~3;
+
+		const byte* srcData = rgbaSrc.GetImageData( i );
+		byte* padBuf = NULL;
+		const byte* dxtPic = srcData;
+		if( dxtWidth != src.width || dxtHeight != src.height )
+		{
+			padBuf = ( byte* )Mem_Alloc( dxtWidth * 4 * dxtHeight, TAG_IMAGE );
+			R_PadRGBA8EdgeReplicate( srcData, src.width, src.height, padBuf, dxtWidth, dxtHeight );
+			dxtPic = padBuf;
+		}
+
+		dst.level = src.level;
+		dst.destZ = src.destZ;
+		dst.width = imgWidth;
+		dst.height = imgHeight;
+		dst.Alloc( dxtWidth * dxtHeight );
+
+		if( hq )
+		{
+			common->LoadPacifierBinarizeInfo( va( "(%d x %d) - BC7HQ", srcHeader.width, srcHeader.height ) );
+			if( useAlpha )
+			{
+				dxt.CompressImageRGBA_BC7HQ( dxtPic, dst.data, dxtWidth, dxtHeight );
+			}
+			else
+			{
+				dxt.CompressImageRGB_BC7HQ( dxtPic, dst.data, dxtWidth, dxtHeight );
+			}
+		}
+		else
+		{
+			common->LoadPacifierBinarizeInfo( va( "(%d x %d) - BC7Fast", srcHeader.width, srcHeader.height ) );
+			if( useAlpha )
+			{
+				dxt.CompressImageRGBA_BC7Fast( dxtPic, dst.data, dxtWidth, dxtHeight );
+			}
+			else
+			{
+				dxt.CompressImageRGB_BC7Fast( dxtPic, dst.data, dxtWidth, dxtHeight );
+			}
+		}
+
+		if( padBuf != NULL )
+		{
+			Mem_Free( padBuf );
+		}
+	}
+
+	return true;
+#endif
+}
 
 /*
 ========================
@@ -1030,7 +1440,7 @@ ID_TIME_T idBinaryImage::WriteGeneratedFile( ID_TIME_T sourceFileTime )
 	}
 	//idLib::Printf( "Writing %s: %ix%i\n", binaryFileName.c_str(), fileData.width, fileData.height );
 
-	fileData.headerMagic = BIMAGE_MAGIC;
+	fileData.headerMagic = BImageMagicForFormat( fileData.format == FMT_BC7 || fileData.format == FMT_BC7_SRGB );
 	fileData.sourceFileTime = sourceFileTime;
 
 	file->WriteBig( fileData.sourceFileTime );
@@ -1354,7 +1764,7 @@ bool idBinaryImage::LoadFromGeneratedFile( idFile* bFile, ID_TIME_T sourceTimeSt
 	swap.Big( fileData.height );
 	swap.Big( fileData.numLevels );
 
-	if( fileData.headerMagic != BIMAGE_MAGIC_BFG && fileData.headerMagic != BIMAGE_MAGIC )
+	if( fileData.headerMagic != BIMAGE_MAGIC_BFG && fileData.headerMagic != BIMAGE_MAGIC && fileData.headerMagic != BIMAGE_MAGIC_BC7 )
 	{
 		return false;
 	}
@@ -1407,7 +1817,7 @@ bool idBinaryImage::LoadFromGeneratedFile( idFile* bFile, ID_TIME_T sourceTimeSt
 			img.Alloc( img.dataSize * 2 );
 		}
 		// SRS - For compressed formats, match allocation to what NVRHI expects for the texture's mip variants
-		else if( ( textureFormat_t )fileData.format == FMT_DXT1 || ( textureFormat_t )fileData.format == FMT_DXT5 || ( textureFormat_t )fileData.format == FMT_BC6H || ( textureFormat_t )fileData.format == FMT_BC7 )
+		else if( ( textureFormat_t )fileData.format == FMT_DXT1 || ( textureFormat_t )fileData.format == FMT_DXT5 || ( textureFormat_t )fileData.format == FMT_BC6H || ( textureFormat_t )fileData.format == FMT_BC7 || ( textureFormat_t )fileData.format == FMT_BC7_SRGB )
 		{
 			int rowPitch = GetRowPitch( ( textureFormat_t )fileData.format, img.width );
 			// ---- MS ( M2 ) ----

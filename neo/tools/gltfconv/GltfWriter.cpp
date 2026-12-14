@@ -994,6 +994,10 @@ bool WriteGlbInternal( const std::vector<Surface>* surfaces, const std::vector<J
 	data.accessors_count = bin.accessors.size();
 
 	// Materials
+	// WP-BC7-SLOTS ( Stage 2 ): `specSlot metallic` stays the engine's default, so a standard glTF 2.0 metallicRoughness
+	// texture ( G = roughness, B = metalness, R = unused / occlusion ) keeps remapping cleanly to and from RMAO
+	// ( R = roughness, G = metal, B = AO ); a material that repurposes RMAO.g ( specSlot sheen / sss / clearcoat ) or sets
+	// the blanket `metallic` keyword has no glTF metalness map to write
 	std::vector<cgltf_material> materials( matNames.size() );
 	for( size_t i = 0; i < matNames.size(); ++i )
 	{

@@ -1689,6 +1689,18 @@ static float RB_PackRetroParms( const idMaterial* mat )
 }
 // ---- END WP-RETRO ----
 
+// ---- WP-DROP-LEGACY-PBR: treat NULL, _black, _defaultRmao, and defaulted missing textures as non-specular fallback ----
+static ID_INLINE bool R_IsFallbackSpecular( const idImage* img )
+{
+	return img == NULL || img == globalImages->blackImage || img == globalImages->defaultRmaoImage || img->IsDefaulted();
+}
+
+// ---- WP-BC7-SLOTS ( Stage 2 ): r_materialSlots, latched per 3D view in DrawViewInternal beside shadingRetroView. It gates
+// the diffuseSlot / specSlot lobes only: a material whose RMAO.g is not metalness ( HasRepurposedSpecG ) still takes _ext
+// and the blanket scalar metal ( rpShading.z bit 14 ) with it off, and HasMaterialSlots keeps it off the fast paths ----
+static bool shadingMaterialSlotsView = true;
+// ---- END WP-BC7-SLOTS ----
+
 // ---- WP-R0 ( Wave 1A ): keep G-buffer normal blending and skipped-draw counting uniform across the stage loop ----
 static bool RB_InteractionWillDraw( const drawInteraction_t* din )
 {
@@ -1713,13 +1725,14 @@ static bool RB_InteractionWillDraw( const drawInteraction_t* din )
 	{
 		diffImg = globalImages->blackDiffuseImage;
 	}
-	if( specImg == NULL || r_skipSpecular.GetBool() || ( din->vLight && din->vLight->lightShader->IsAmbientLight() ) )
+	if( R_IsFallbackSpecular( specImg ) || r_skipSpecular.GetBool() || ( din->vLight && din->vLight->lightShader->IsAmbientLight() ) )
 	{
-		specImg = globalImages->blackImage;
+		specImg = globalImages->defaultRmaoImage;
+		specCol.Zero();
 	}
 	const bool diffuseIsBlack = ( diffImg == globalImages->blackImage )
 								|| ( ( din->diffuseColor[0] <= 0 ) && ( din->diffuseColor[1] <= 0 ) && ( din->diffuseColor[2] <= 0 ) );
-	const bool specularIsBlack = ( specImg == globalImages->blackImage )
+	const bool specularIsBlack = R_IsFallbackSpecular( specImg )
 								 || ( ( specCol[0] <= 0 ) && ( specCol[1] <= 0 ) && ( specCol[2] <= 0 ) );
 	return !( diffuseIsBlack && specularIsBlack );
 }
@@ -1774,6 +1787,7 @@ bool idRenderBackend::IsComplementVertexBlend( const idMaterial* mat, const floa
 				sim.bumpImage = st->texture.image;
 				sim.diffuseImage = NULL;
 				sim.specularImage = NULL;
+				sim.specularColor.Zero();
 				break;
 			case SL_DIFFUSE:
 				if( sim.diffuseImage != NULL )
@@ -1943,14 +1957,13 @@ static bool R_DualLayerDrawActive( const viewDef_t* viewDef, const drawSurf_t* s
 void idRenderBackend::SetupDualLayerParms( const drawInteraction_t* din, bool isDecalProj, const decalProjRuntime_t* rt, bool useSsr )
 {
 	const float lightScale = R_LightScaleForView( viewDef );
-	const textureUsage_t specUsageA = ( din->specularImage != NULL ) ? din->specularImage->GetUsage() : TD_SPECULAR;
-	const bool hasRmaodA = ( specUsageA == TD_SPECULAR_PBR_RMAOD );
+	const bool hasRmaodA = ( din->specularImage != NULL && din->specularImage->GetUsage() == TD_SPECULAR_PBR_RMAOD );
 
 	idImage* bumpB = globalImages->flatNormalMap;
-	idImage* specB = globalImages->blackImage;
+	idImage* specB = globalImages->defaultRmaoImage;
 	idImage* diffB = globalImages->whiteImage;
 	idVec4 diffModB( lightScale, lightScale, lightScale, 0.15f );
-	idVec4 specModB( lightScale, lightScale, lightScale, 0.0f );
+	idVec4 specModB( 0.0f, 0.0f, 0.0f, 0.0f );
 	idVec4 bumpS( 1.0f, 0.0f, 0.0f, 0.0f );
 	idVec4 bumpT( 0.0f, 1.0f, 0.0f, 0.0f );
 	idVec4 diffS( 1.0f, 0.0f, 0.0f, 0.0f );
@@ -1969,7 +1982,7 @@ void idRenderBackend::SetupDualLayerParms( const drawInteraction_t* din, bool is
 	if( isDecalProj && rt != NULL )
 	{
 		bumpB = ( rt->bumpImage != NULL ) ? rt->bumpImage : globalImages->flatNormalMap;
-		specB = ( rt->specularImage != NULL ) ? rt->specularImage : globalImages->blackImage;
+		specB = ( rt->specularImage != NULL ) ? rt->specularImage : globalImages->defaultRmaoImage;
 		diffB = ( rt->diffuseImage != NULL ) ? rt->diffuseImage : globalImages->whiteImage;
 
 		const uint32 opacityByte = ( uint32 )idMath::Ftoi( idMath::ClampFloat( 0.0f, 1.0f, rt->opacity ) * 255.0f + 0.5f );
@@ -1989,7 +2002,7 @@ void idRenderBackend::SetupDualLayerParms( const drawInteraction_t* din, bool is
 		if( dl != NULL )
 		{
 			bumpB = ( dl->bumpImage != NULL ) ? dl->bumpImage : globalImages->flatNormalMap;
-			specB = ( dl->specularImage != NULL ) ? dl->specularImage : globalImages->blackImage;
+			specB = ( dl->specularImage != NULL ) ? dl->specularImage : globalImages->defaultRmaoImage;
 			diffB = ( dl->diffuseImage != NULL ) ? dl->diffuseImage : globalImages->whiteImage;
 
 			if( dl->blendFromRed )
@@ -2008,29 +2021,35 @@ void idRenderBackend::SetupDualLayerParms( const drawInteraction_t* din, bool is
 		}
 	}
 
-	// Derive Layer-B format bits from live image usage ( Image_files can upgrade _s -> _rmao after material parse/init;
-	// omitted or _white/_black diffuse uses TD_DEFAULT rather than TD_DIFFUSE YCoCg )
-	const textureUsage_t specUsageB = specB->GetUsage();
-	if( specUsageB == TD_SPECULAR_PBR_RMAOD )
+	if( R_IsFallbackSpecular( specB ) )
 	{
-		dlFlags |= 1u | 8u;
+		specB = globalImages->defaultRmaoImage;
+		specModB.x = specModB.y = specModB.z = 0.0f;
 	}
-	else if( specUsageB == TD_SPECULAR_PBR_RMAO )
-	{
-		dlFlags |= 8u;
-	}
-	if( diffB->GetUsage() == TD_DIFFUSE )
-	{
-		dlFlags |= 32u;
-	}
-	specModB.w = ( float )dlFlags;
 
+	// Bind ( lazy-load ) Layer-B images before deriving format bits: GetOpts().format / colorFormat are only valid once loaded
 	GL_SelectTexture( INTERACTION_TEXUNIT_BUMP2 );
 	bumpB->Bind();
 	GL_SelectTexture( INTERACTION_TEXUNIT_SPECULAR2 );
 	specB->Bind();
 	GL_SelectTexture( INTERACTION_TEXUNIT_DIFFUSE2 );
 	diffB->Bind();
+
+	// Derive Layer-B format bits from the live image: BC7_SRGB ( hardware-linearized ) diffuse vs YCoCg-DXT5 vs plain RGBA sRGB
+	// ( omitted or _white/_black diffuse is plain RGBA )
+	if( specB->GetUsage() == TD_SPECULAR_PBR_RMAOD )
+	{
+		dlFlags |= 1u;
+	}
+	if( diffB->GetOpts().format == FMT_BC7_SRGB )
+	{
+		dlFlags |= 64u;
+	}
+	else if( diffB->GetOpts().colorFormat == CFM_YCOCG_DXT5 )
+	{
+		dlFlags |= 32u;
+	}
+	specModB.w = ( float )dlFlags;
 
 	SetFragmentParm( RENDERPARM_LAYERB_DIFFUSEMODIFIER, diffModB.ToFloatPtr() );
 	SetFragmentParm( RENDERPARM_LAYERB_SPECULARMODIFIER, specModB.ToFloatPtr() );
@@ -2049,10 +2068,21 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	const bool drawRetro = ( useIBL || setInteractionShader ) && shadingRetroView && din->surf != NULL && din->surf->material != NULL
 		&& din->surf->material->TestMaterialFlag( MF_RETROREFLECTIVE ) && din->surf->material->GetRetroWeight() > 0.0f;
 	// ---- END WP-RETRO ----
+	// ---- WP-BC7-SLOTS ( Stage 2 ): the material's metallic / diffuseSlot / specSlot ( the fast paths never carry one:
+	// RenderInteractions and AmbientPass keep HasMaterialSlots materials off them ) ----
+	const idMaterial* slotsMat = ( din->surf != NULL ) ? din->surf->material : NULL;
+	const bool matHasDiffuseSlot = ( slotsMat != NULL && slotsMat->GetDiffuseSlotMode() != DIFFUSE_SLOT_NONE );
+	const bool matHasRepurposedSpecG = ( slotsMat != NULL && slotsMat->HasRepurposedSpecG() );
+	// a G-buffer roughness draw that reads BaseColor for the slots: wear's .a mask shifts the roughness it writes ( and the
+	// census rows read albedo for every slot material )
+	const bool slotsBaseColorInGbuffer = ssrRoughSurf && slotsMat != NULL
+										 && ( ( shadingMaterialSlotsView && slotsMat->GetDiffuseSlotMode() == DIFFUSE_SLOT_WEAR )
+											  || ( ssrCensusView && slotsMat->HasMaterialSlots() ) );
+	// ---- END WP-BC7-SLOTS ----
 	// ---- WP-PPR2 ( Wave 3C ): translucent planar PPR surface ( lit or unlit dielectric glass/water ) ----
 	const bool pprTransSurf = useIBL && !setInteractionShader && forwardTranslucent && pprTranslucentReady
 							  && !r_skipSpecular.GetBool() && R_PprTranslucentSurf( din->surf, true );
-	const bool pprHasSpecStage = ( din->specularImage != NULL && din->specularImage != globalImages->blackImage );
+	const bool pprHasSpecStage = !R_IsFallbackSpecular( din->specularImage );
 	// ---- END WP-PPR2 ----
 	// ---- WP-DL0/1 ( Wave 3D ): dual-layer Form (c) & func_decal brush blending ----
 	const bool gbufferOnly = !useIBL && !setInteractionShader;
@@ -2063,7 +2093,19 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		&& R_DualLayerDrawActive( viewDef, din->surf, dlIsDecalProj, dlRuntime );
 	// ---- END WP-DL0/1 ----
 
-	if( !useFastPath )
+	idVec4 fastSavedSpecMod;
+	bool fastRestoreSpecMod = false;
+	if( useFastPath )
+	{
+		if( R_IsFallbackSpecular( din->specularImage ) || r_skipSpecular.GetBool() || ( din->vLight && din->vLight->lightShader->IsAmbientLight() ) )
+		{
+			din->specularImage = globalImages->defaultRmaoImage;
+			memcpy( fastSavedSpecMod.ToFloatPtr(), renderProgManager.GetUniformValue( RENDERPARM_SPECULARMODIFIER ), sizeof( idVec4 ) );
+			SetFragmentParm( RENDERPARM_SPECULARMODIFIER, vec4_zero.ToFloatPtr() );
+			fastRestoreSpecMod = true;
+		}
+	}
+	else
 	{
 		if( din->bumpImage == NULL )
 		{
@@ -2085,9 +2127,18 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		{
 			din->specularMatrix[0].Set( 1.0f, 0.0f, 0.0f, 0.0f );
 			din->specularMatrix[1].Set( 0.0f, 1.0f, 0.0f, 0.0f );
+			din->specularColor.Zero();
 		}
 
-		if( r_skipDiffuse.GetInteger() == 3 )
+		if( r_pbrDebug.GetInteger() != 0 && !gbufferOnly )
+		{
+			const textureUsage_t dbgSpecUsage = ( din->specularImage != NULL ) ? din->specularImage->GetUsage() : TD_SPECULAR;
+			const bool hasAuthoredPbr = !R_IsFallbackSpecular( din->specularImage )
+										&& ( dbgSpecUsage == TD_SPECULAR_PBR_RMAO || dbgSpecUsage == TD_SPECULAR_PBR_RMAOD );
+			din->diffuseImage = globalImages->whiteImage;
+			din->diffuseColor = hasAuthoredPbr ? idVec4( 0.0f, 1.0f, 0.0f, 1.0f ) : idVec4( 1.0f, 0.0f, 0.0f, 1.0f );
+		}
+		else if( r_skipDiffuse.GetInteger() == 3 )
 		{
 			// RB: for testing specular aliasing
 			din->diffuseImage = globalImages->redClayImage;
@@ -2102,9 +2153,10 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		{
 			din->diffuseImage = globalImages->blackDiffuseImage;
 		}
-		if( din->specularImage == NULL || r_skipSpecular.GetBool() || ( din->vLight && din->vLight->lightShader->IsAmbientLight() ) )
+		if( R_IsFallbackSpecular( din->specularImage ) || r_skipSpecular.GetBool() || ( din->vLight && din->vLight->lightShader->IsAmbientLight() ) )
 		{
-			din->specularImage = globalImages->blackImage;
+			din->specularImage = globalImages->defaultRmaoImage;
+			din->specularColor.Zero();
 		}
 		if( r_skipBump.GetBool() )
 		{
@@ -2114,7 +2166,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		// if we wouldn't draw anything, don't call the Draw function
 		const bool diffuseIsBlack = ( din->diffuseImage == globalImages->blackImage )
 									|| ( ( din->diffuseColor[0] <= 0 ) && ( din->diffuseColor[1] <= 0 ) && ( din->diffuseColor[2] <= 0 ) );
-		const bool specularIsBlack = ( din->specularImage == globalImages->blackImage )
+		const bool specularIsBlack = R_IsFallbackSpecular( din->specularImage )
 									 || ( ( din->specularColor[0] <= 0 ) && ( din->specularColor[1] <= 0 ) && ( din->specularColor[2] <= 0 ) );
 		if( diffuseIsBlack && specularIsBlack && !pprTransSurf && !dualLayerActive )
 		{
@@ -2127,7 +2179,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		SetVertexParm( RENDERPARM_BUMPMATRIX_S, din->bumpMatrix[0].ToFloatPtr() );
 		SetVertexParm( RENDERPARM_BUMPMATRIX_T, din->bumpMatrix[1].ToFloatPtr() );
 
-		if( !optGbuffer || dualLayerActive || ( ssrRoughSurf && ssrCensusView ) )
+		if( !optGbuffer || dualLayerActive || ( ssrRoughSurf && ssrCensusView ) || slotsBaseColorInGbuffer )	// WP-BC7-SLOTS: slotsBaseColorInGbuffer
 		{
 			// diffuse matrix
 			SetVertexParm( RENDERPARM_DIFFUSEMATRIX_S, din->diffuseMatrix[0].ToFloatPtr() );
@@ -2177,8 +2229,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	idVec4 ssrSavedLane;
 	if( dualLayerActive && gbufferOnly )
 	{
-		const bool gbufPbr = ( specUsage == TD_SPECULAR_PBR_RMAO || specUsage == TD_SPECULAR_PBR_RMAOD );
-		renderProgManager.BindShader_GBufferDual( gbufPbr, ssrRoughSurf );
+		renderProgManager.BindShader_GBufferDual( ssrRoughSurf );
 		memcpy( ssrSavedLane.ToFloatPtr(), renderProgManager.GetUniformValue( RENDERPARM_LOCALLIGHTORIGIN ), sizeof( idVec4 ) );
 		const bool pprOpaqueSurf = pprOpaqueView && din->surf != NULL && din->surf->material != NULL
 									 && din->surf->material->TestMaterialFlag( MF_PPR )
@@ -2194,7 +2245,6 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	}
 	else if( ssrRoughSurf && gbufferOnly )
 	{
-		const bool ssrPbr = ( specUsage == TD_SPECULAR_PBR_RMAO || specUsage == TD_SPECULAR_PBR_RMAOD );
 		int ssrSet = shadingExtView ? 1 : ( shadingDefView ? 2 : 0 );
 		// ---- WP-R0 ( Wave 1A ): an anisotropic "ssr" draw takes the _xset row too, so the
 		// G-buffer's bent normal matches the forward's MS_LIVE one ( ssr_gbuffer.ps.hlsl ) ----
@@ -2204,7 +2254,15 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 			ssrSet = 1;
 		}
 		// ---- END WP-R0 ----
-		renderProgManager.BindShader_SsrGBuffer( din->surf->jointCache != 0, ssrPbr, ssrSet, ssrCensusView );
+		// ---- WP-BC7-SLOTS ( Stage 2 ): a material with metallic / diffuseSlot / specSlot writes its G-buffer roughness
+		// and metalness through the _ext row's material_slots path ( wear's roughness shift, the blanket metal ), as its
+		// forward _ext draw does ----
+		if( din->surf != NULL && din->surf->material != NULL && din->surf->material->HasMaterialSlots() && ssrSet != 1 )
+		{
+			ssrSet = 1;
+		}
+		// ---- END WP-BC7-SLOTS ----
+		renderProgManager.BindShader_SsrGBuffer( din->surf->jointCache != 0, ssrSet, ssrCensusView );
 		memcpy( ssrSavedLane.ToFloatPtr(), renderProgManager.GetUniformValue( RENDERPARM_LOCALLIGHTORIGIN ), sizeof( idVec4 ) );
 		const bool pprOpaqueSurf = pprOpaqueView && din->surf != NULL && din->surf->material != NULL
 									 && din->surf->material->TestMaterialFlag( MF_PPR )
@@ -2393,28 +2451,13 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		}
 		// ---- END TRACK J ----
 
-		if( specUsage == TD_SPECULAR_PBR_RMAO || specUsage == TD_SPECULAR_PBR_RMAOD )
+		if( din->surf->jointCache )
 		{
-			// PBR path with roughness, metal and AO
-			if( din->surf->jointCache )
-			{
-				renderProgManager.BindShader_ImageBasedLightGridSkinned_PBR();
-			}
-			else
-			{
-				renderProgManager.BindShader_ImageBasedLightGrid_PBR();
-			}
+			renderProgManager.BindShader_ImageBasedLightGridSkinned();
 		}
 		else
 		{
-			if( din->surf->jointCache )
-			{
-				renderProgManager.BindShader_ImageBasedLightGridSkinned();
-			}
-			else
-			{
-				renderProgManager.BindShader_ImageBasedLightGrid();
-			}
+			renderProgManager.BindShader_ImageBasedLightGrid();
 		}
 
 		GL_SelectTexture( INTERACTION_TEXUNIT_FALLOFF );
@@ -2525,28 +2568,13 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		// blended L2 SH irradiance (9 contiguous vec4 parms)
 		SetVertexParms(RENDERPARM_SH_IRRADIANCE_0, viewDef->shIrradiance[0].ToFloatPtr(), 9);
 
-		if( specUsage == TD_SPECULAR_PBR_RMAO || specUsage == TD_SPECULAR_PBR_RMAOD )
+		if( din->surf->jointCache )
 		{
-			// PBR path with roughness, metal and AO
-			if( din->surf->jointCache )
-			{
-				renderProgManager.BindShader_ImageBasedLightingSkinned_PBR();
-			}
-			else
-			{
-				renderProgManager.BindShader_ImageBasedLighting_PBR();
-			}
+			renderProgManager.BindShader_ImageBasedLightingSkinned();
 		}
 		else
 		{
-			if( din->surf->jointCache )
-			{
-				renderProgManager.BindShader_ImageBasedLightingSkinned();
-			}
-			else
-			{
-				renderProgManager.BindShader_ImageBasedLighting();
-			}
+			renderProgManager.BindShader_ImageBasedLighting();
 		}
 
 		GL_SelectTexture( INTERACTION_TEXUNIT_FALLOFF );
@@ -2580,252 +2608,122 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	{
 		// TODO extra paths for foliage, terrain and skin
 
-		if( specUsage == TD_SPECULAR_PBR_RMAO || specUsage == TD_SPECULAR_PBR_RMAOD )
+		if( din->vLight->lightShader->IsAmbientLight() )
 		{
-			// PBR path with roughness, metal and AO
-			// select the render prog
-
-			if( din->vLight->lightShader->IsAmbientLight() )
+			if( din->surf->jointCache )
 			{
-				if( din->surf->jointCache )
-				{
-					renderProgManager.BindShader_PBR_InteractionAmbientSkinned();
-				}
-				else
-				{
-					renderProgManager.BindShader_PBR_InteractionAmbient();
-				}
+				renderProgManager.BindShader_InteractionAmbientSkinned();
 			}
 			else
 			{
-				if( !r_skipShadows.GetBool() && R_ViewLightHasShadowMap( din->vLight ) )
-				{
-					// RB: we have shadow mapping enabled and shadow maps so do a shadow compare
-
-					if( r_useShadowAtlas.GetBool() )
-					{
-						if( din->vLight->ImageAtlasPlaced() )
-						{
-							if( din->vLight->parallel )
-							{
-								if( din->surf->jointCache )
-								{
-									renderProgManager.BindShader_PBR_Interaction_ShadowAtlas_Parallel_Skinned();
-								}
-								else
-								{
-									renderProgManager.BindShader_PBR_Interaction_ShadowAtlas_Parallel();
-								}
-							}
-							else if( din->vLight->pointLight )
-							{
-								if( din->surf->jointCache )
-								{
-									renderProgManager.BindShader_PBR_Interaction_ShadowAtlas_Point_Skinned();
-								}
-								else
-								{
-									renderProgManager.BindShader_PBR_Interaction_ShadowAtlas_Point();
-								}
-							}
-							else
-							{
-								if( din->surf->jointCache )
-								{
-									renderProgManager.BindShader_PBR_Interaction_ShadowAtlas_Spot_Skinned();
-								}
-								else
-								{
-									renderProgManager.BindShader_PBR_Interaction_ShadowAtlas_Spot();
-								}
-							}
-						}
-						else
-						{
-							// no shadowmap allocation possible
-							if( din->surf->jointCache )
-							{
-								renderProgManager.BindShader_PBR_InteractionSkinned();
-							}
-							else
-							{
-								renderProgManager.BindShader_PBR_Interaction();
-							}
-						}
-					}
-					else
-					{
-						// regular shadow mapping
-
-						if( din->vLight->parallel )
-						{
-							if( din->surf->jointCache )
-							{
-								renderProgManager.BindShader_PBR_Interaction_ShadowMapping_Parallel_Skinned();
-							}
-							else
-							{
-								renderProgManager.BindShader_PBR_Interaction_ShadowMapping_Parallel();
-							}
-						}
-						else if( din->vLight->pointLight )
-						{
-							if( din->surf->jointCache )
-							{
-								renderProgManager.BindShader_PBR_Interaction_ShadowMapping_Point_Skinned();
-							}
-							else
-							{
-								renderProgManager.BindShader_PBR_Interaction_ShadowMapping_Point();
-							}
-						}
-						else
-						{
-							if( din->surf->jointCache )
-							{
-								renderProgManager.BindShader_PBR_Interaction_ShadowMapping_Spot_Skinned();
-							}
-							else
-							{
-								renderProgManager.BindShader_PBR_Interaction_ShadowMapping_Spot();
-							}
-						}
-					}
-				}
-				else
-				{
-					if( din->surf->jointCache )
-					{
-						renderProgManager.BindShader_PBR_InteractionSkinned();
-					}
-					else
-					{
-						renderProgManager.BindShader_PBR_Interaction();
-					}
-				}
+				renderProgManager.BindShader_InteractionAmbient();
 			}
 		}
 		else
 		{
-			// only oldschool D3 gloss maps provided
-
-			if( din->vLight->lightShader->IsAmbientLight() )
+			if( !r_skipShadows.GetBool() && R_ViewLightHasShadowMap( din->vLight ) )
 			{
-				if( din->surf->jointCache )
-				{
-					renderProgManager.BindShader_InteractionAmbientSkinned();
-				}
-				else
-				{
-					renderProgManager.BindShader_InteractionAmbient();
-				}
-			}
-			else
-			{
-				if( !r_skipShadows.GetBool() && R_ViewLightHasShadowMap( din->vLight ) )
-				{
-					// RB: we have shadow mapping enabled and shadow maps so do a shadow compare
+				// RB: we have shadow mapping enabled and shadow maps so do a shadow compare
 
-					if( r_useShadowAtlas.GetBool() )
+				if( r_useShadowAtlas.GetBool() )
+				{
+					if( din->vLight->ImageAtlasPlaced() )
 					{
-						if( din->vLight->ImageAtlasPlaced() )
-						{
-							if( din->vLight->parallel )
-							{
-								if( din->surf->jointCache )
-								{
-									renderProgManager.BindShader_Interaction_ShadowAtlas_Parallel_Skinned();
-								}
-								else
-								{
-									renderProgManager.BindShader_Interaction_ShadowAtlas_Parallel();
-								}
-							}
-							else if( din->vLight->pointLight )
-							{
-								if( din->surf->jointCache )
-								{
-									renderProgManager.BindShader_Interaction_ShadowAtlas_Point_Skinned();
-								}
-								else
-								{
-									renderProgManager.BindShader_Interaction_ShadowAtlas_Point();
-								}
-							}
-							else
-							{
-								if( din->surf->jointCache )
-								{
-									renderProgManager.BindShader_Interaction_ShadowAtlas_Spot_Skinned();
-								}
-								else
-								{
-									renderProgManager.BindShader_Interaction_ShadowAtlas_Spot();
-								}
-							}
-						}
-						else
-						{
-							// no shadowmap allocation possible
-							if( din->surf->jointCache )
-							{
-								renderProgManager.BindShader_InteractionSkinned();
-							}
-							else
-							{
-								renderProgManager.BindShader_Interaction();
-							}
-						}
-					}
-					else
-					{
-						// regular shadow mapping
-
 						if( din->vLight->parallel )
 						{
 							if( din->surf->jointCache )
 							{
-								renderProgManager.BindShader_Interaction_ShadowMapping_Parallel_Skinned();
+								renderProgManager.BindShader_Interaction_ShadowAtlas_Parallel_Skinned();
 							}
 							else
 							{
-								renderProgManager.BindShader_Interaction_ShadowMapping_Parallel();
+								renderProgManager.BindShader_Interaction_ShadowAtlas_Parallel();
 							}
 						}
 						else if( din->vLight->pointLight )
 						{
 							if( din->surf->jointCache )
 							{
-								renderProgManager.BindShader_Interaction_ShadowMapping_Point_Skinned();
+								renderProgManager.BindShader_Interaction_ShadowAtlas_Point_Skinned();
 							}
 							else
 							{
-								renderProgManager.BindShader_Interaction_ShadowMapping_Point();
+								renderProgManager.BindShader_Interaction_ShadowAtlas_Point();
 							}
 						}
 						else
 						{
 							if( din->surf->jointCache )
 							{
-								renderProgManager.BindShader_Interaction_ShadowMapping_Spot_Skinned();
+								renderProgManager.BindShader_Interaction_ShadowAtlas_Spot_Skinned();
 							}
 							else
 							{
-								renderProgManager.BindShader_Interaction_ShadowMapping_Spot();
+								renderProgManager.BindShader_Interaction_ShadowAtlas_Spot();
 							}
+						}
+					}
+					else
+					{
+						// no shadowmap allocation possible
+						if( din->surf->jointCache )
+						{
+							renderProgManager.BindShader_InteractionSkinned();
+						}
+						else
+						{
+							renderProgManager.BindShader_Interaction();
 						}
 					}
 				}
 				else
 				{
-					if( din->surf->jointCache )
+					// regular shadow mapping
+
+					if( din->vLight->parallel )
 					{
-						renderProgManager.BindShader_InteractionSkinned();
+						if( din->surf->jointCache )
+						{
+							renderProgManager.BindShader_Interaction_ShadowMapping_Parallel_Skinned();
+						}
+						else
+						{
+							renderProgManager.BindShader_Interaction_ShadowMapping_Parallel();
+						}
+					}
+					else if( din->vLight->pointLight )
+					{
+						if( din->surf->jointCache )
+						{
+							renderProgManager.BindShader_Interaction_ShadowMapping_Point_Skinned();
+						}
+						else
+						{
+							renderProgManager.BindShader_Interaction_ShadowMapping_Point();
+						}
 					}
 					else
 					{
-						renderProgManager.BindShader_Interaction();
+						if( din->surf->jointCache )
+						{
+							renderProgManager.BindShader_Interaction_ShadowMapping_Spot_Skinned();
+						}
+						else
+						{
+							renderProgManager.BindShader_Interaction_ShadowMapping_Spot();
+						}
 					}
+				}
+			}
+			else
+			{
+				if( din->surf->jointCache )
+				{
+					renderProgManager.BindShader_InteractionSkinned();
+				}
+				else
+				{
+					renderProgManager.BindShader_Interaction();
 				}
 			}
 		}
@@ -2845,7 +2743,6 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	// ---- TRACK F: the forward program takes the place of the ambient program bound above ( F36 ) ----
 	if( forwardSurf )
 	{
-		const bool pbr = ( specUsage == TD_SPECULAR_PBR_RMAO || specUsage == TD_SPECULAR_PBR_RMAOD );
 		if( forwardTranslucent )
 		{
 			// F4 ( D50, C6 ): the listed glass, its lights alone, in the second state: tested against the opaque depth
@@ -2854,7 +2751,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 			uint64 transState = GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_LESS | GLS_STENCIL_FUNC_ALWAYS;
 			if( pprTransSurf )
 			{
-				renderProgManager.BindShader_ForwardTranslucentPpr( din->surf->jointCache != 0, pbr );
+				renderProgManager.BindShader_ForwardTranslucentPpr( din->surf->jointCache != 0 );
 				if( din->surf->material != NULL && !din->surf->material->ShouldCreateBackSides() )
 				{
 					transState |= R_MaterialCullBits( din->surf->material );
@@ -2862,7 +2759,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 			}
 			else
 			{
-				renderProgManager.BindShader_ForwardTranslucent( din->surf->jointCache != 0, pbr );
+				renderProgManager.BindShader_ForwardTranslucent( din->surf->jointCache != 0 );
 			}
 			GL_State( transState );
 		}
@@ -2870,11 +2767,11 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		{
 			if( dualLayerActive )
 			{
-				renderProgManager.BindShader_ForwardDual( lightGridSurf, pbr );
+				renderProgManager.BindShader_ForwardDual( lightGridSurf );
 			}
 			else
 			{
-				renderProgManager.BindShader_Forward( din->surf->jointCache != 0, pbr, lightGridSurf );
+				renderProgManager.BindShader_Forward( din->surf->jointCache != 0, lightGridSurf );
 			}
 		}
 	}
@@ -2886,9 +2783,9 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	// a register granule, 48 -> 60 VGPRs, +37 us on mc_underground with no lamp anywhere ); its twin reads the view's switches,
 	// so the rest of the draw is as the view's set draws it. The fast path may take it: RB_SetupForFastPathInteractions writes 0
 	// in rpSpecularModifier.w, so the twin reads no anisotropy there
-	// ( a draw with no specular stage, the black image, has no highlight to widen: it keeps its set, review A-3; a nospecular
+	// ( a draw with no specular stage, the fallback image, has no highlight to widen: it keeps its set, review A-3; a nospecular
 	// light has lampRadius 0 here, R_AddSingleLight )
-	const bool drawLamp = setInteractionShader && !useIBL && din->vLight != NULL && din->vLight->lampRadius > 0.0f && din->specularImage != globalImages->blackImage;
+	const bool drawLamp = setInteractionShader && !useIBL && din->vLight != NULL && din->vLight->lampRadius > 0.0f && !R_IsFallbackSpecular( din->specularImage );
 	// ---- TRACK K ( WP-K5 ): an opaque lit draw of a material with the keyword "ssr" in a view that traces takes its _ext
 	// twin in every view state ( LEDGER ruling 12 ), then that row's SSR twin below; not the view weapon or a depth-hacked
 	// model ( their depth is not where they are ), not lit glass ----
@@ -2988,6 +2885,10 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	}
 	const bool drawSss = useSlotSss || useSubsurface || ( j14Class > 0 );
 	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-BC7-SLOTS ( Stage 2 ): the slots live in material_slots.inc.hlsl inside _ext ( and its _xslot / _xpom / _xsss /
+	// _xssr twins ). A repurposed RMAO.g always promotes ( the scalar metal must replace .g even with r_materialSlots 0 ) ----
+	const bool drawMaterialSlots = matHasRepurposedSpecG || ( shadingMaterialSlotsView && matHasDiffuseSlot );
+	// ---- END WP-BC7-SLOTS ----
 	int shadingBucket = -1;
 	if( pprTransSurf )
 	{
@@ -3001,7 +2902,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		shadingBucket = 1;
 		shadingSetDraws[1]++;
 	}
-	else if( ( useIBL || setInteractionShader ) && ( shadingExtView || drawAniso || drawLamp || ssrTwin || drawRetro || ( slotVariant > 0 ) || drawCaustic || drawSss ) )	// TRACK K ( WP-K5 ): ssrTwin; WP-RETRO: drawRetro; WP-SLOT/WP-J16; WP-SSS
+	else if( ( useIBL || setInteractionShader ) && ( shadingExtView || drawAniso || drawLamp || ssrTwin || drawRetro || ( slotVariant > 0 ) || drawCaustic || drawSss || drawMaterialSlots ) )	// TRACK K ( WP-K5 ): ssrTwin; WP-RETRO: drawRetro; WP-SLOT/WP-J16; WP-SSS; WP-BC7-SLOTS
 	{
 		renderProgManager.BindShader_ShadingExtTwin();
 		shadingBucket = 1;
@@ -3064,22 +2965,12 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		SetFragmentParm( RENDERPARM_SLOT_PARMS, vec4_zero.ToFloatPtr() );
 	}
 	bool slotBound = false;
-	idVec4 slotSavedShading;
-	bool slotRestoreShading = false;
 	if( slotVariant > 0 )
 	{
 		slotBound = renderProgManager.BindShader_SlotTwin( slotVariant );
-		if( slotBound && ssrTwin && useIBL )
-		{
-			memcpy( slotSavedShading.ToFloatPtr(), renderProgManager.GetUniformValue( RENDERPARM_SHADING ), sizeof( idVec4 ) );
-			idVec4 modShading = slotSavedShading;
-			uint32 sw = ( uint32 )idMath::Ftoi( slotSavedShading.z + 0.5f );
-			sw |= 128u;
-			modShading.z = ( float )sw;
-			renderProgManager.SetUniformValue( RENDERPARM_SHADING, modShading.ToFloatPtr() );
-			slotRestoreShading = true;
-		}
 	}
+	// inline SSR on the slot twin ( rpShading.z bit 7 ) is ORed into RENDERPARM_SHADING right before the draw, below
+	const bool wantSlotInlineSsr = ( slotBound && ssrTwin && useIBL );
 	// ---- END WP-SLOT ----
 	// ---- TRACK K ( WP-K5 ): the _ext row's SSR twin, which reads the resolved reflections ( t26 ) ----
 	if( ssrTwin && !dualLayerActive && !slotBound )
@@ -3160,22 +3051,92 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	}
 
 	// texture 2 is the per-surface diffuse map (unused unless ssrCensusView or dual-layer in fillGbuffer)
-	if( !optGbufferBind || dualLayerActive || ( ssrRoughSurf && ssrCensusView ) )
+	// WP-BC7-SLOTS: or a G-buffer roughness draw whose wear mask shifts the roughness it writes ( slotsBaseColorInGbuffer )
+	const bool baseColorBound = ( !optGbufferBind || dualLayerActive || ( ssrRoughSurf && ssrCensusView ) || slotsBaseColorInGbuffer );
+	if( baseColorBound )
 	{
 		GL_SelectTexture( INTERACTION_TEXUNIT_BASECOLOR );
 		din->diffuseImage->Bind();
 	}
+	else if( ssrRoughSurf )
+	{
+		// WP-BC7-SLOTS: BINDING_LAYOUT_SSR_GBUFFER* always includes t2 ( t_BaseColor ), so bind _white instead of
+		// leaving a stale RT or cubemap on unit 2
+		GL_SelectTexture( INTERACTION_TEXUNIT_BASECOLOR );
+		globalImages->whiteImage->Bind();
+	}
+
+	// per-draw RENDERPARM_SHADING.z bits updated lazily in place ( preserves view bits and bounceNoSpecOnly's 256 )
+	// without per-draw save/restore CB version churn: bit 7 ( 128 ) slot-twin inline SSR, bit 9 ( 512 ) base color
+	// skips YCoCg decode ( BC7_SRGB hardware-linearized or non-YCoCg CFM_DEFAULT intrinsics such as _white/_black ).
+	// Checked after Bind(), which lazy-loads the image and fills GetOpts().format / colorFormat
+	const bool baseColorIsLinear = baseColorBound && din->diffuseImage != NULL
+		&& ( din->diffuseImage->GetOpts().format == FMT_BC7_SRGB
+			 || din->diffuseImage->GetOpts().colorFormat != CFM_YCOCG_DXT5 );
+	// ---- WP-BC7-SLOTS ( Stage 2 ): bits 10..11 diffuseSlot, 12..13 specSlot, 14 blanket scalar metal, cleared and
+	// rewritten on every draw ( an untagged draw clears them ), so the lanes rpDiffuseSlotParms / rpSpecGParms are only
+	// written by a draw that reads them and never zeroed by one that does not.
+	// diffuseSlot needs a bound linear BaseColor ( BC7_UNORM_SRGB or a non-YCoCg picture ): a source-less retail
+	// .bimage fallback (#__0100, YCoCg-DXT5 or RGB-only BC7) holds no guaranteed linear mask, so the slot stays off there
+	uint32 activeDiffuseSlot = 0u;
+	if( baseColorBound && shadingMaterialSlotsView && matHasDiffuseSlot && din->diffuseImage != NULL && !din->diffuseImage->IsDefaulted() )
+	{
+		const bool isYCoCg = ( din->diffuseImage->GetOpts().colorFormat == CFM_YCOCG_DXT5 );
+		const bool isRetailSlotFallback = din->diffuseImage->IsSlotFallbackBaseColor();
+		if( ( isYCoCg || isRetailSlotFallback ) && !din->diffuseImage->IsSlotWarnedNoAlpha() )
+		{
+			din->diffuseImage->MarkSlotWarnedNoAlpha();
+			common->Warning( "material '%s': diffuseSlot ignored on '%s' ( %s ); rebuild it from a BC7 source",
+				slotsMat->GetName(), din->diffuseImage->GetName(),
+				isYCoCg ? "YCoCg-DXT5 without source, .a holds luminance" : "source-less retail fallback without linear slot .a" );
+		}
+		if( baseColorIsLinear && !isRetailSlotFallback && r_pbrDebug.GetInteger() == 0 && r_skipDiffuse.GetInteger() == 0 )
+		{
+			activeDiffuseSlot = ( uint32 )slotsMat->GetDiffuseSlotMode() & 3u;
+		}
+	}
+	// the specular map is bound and is the material's own ( not the fallback RMAO, whose .g is no mask )
+	const bool specValid = ( !optGbufferBind || ssrRoughSurf || dualLayerActive ) && !r_skipSpecular.GetBool() && !R_IsFallbackSpecular( din->specularImage );
+	const uint32 activeSpecGSlot = ( shadingMaterialSlotsView && slotsMat != NULL && slotsMat->GetSpecGSlotMode() != SPEC_G_SLOT_METALLIC && specValid )
+								   ? ( ( uint32 )slotsMat->GetSpecGSlotMode() & 3u ) : 0u;
+	const uint32 activeScalarMetal = ( matHasRepurposedSpecG && specValid ) ? 1u : 0u;
+	if( activeDiffuseSlot == ( uint32 )DIFFUSE_SLOT_TINT || activeDiffuseSlot == ( uint32 )DIFFUSE_SLOT_WEAR )
+	{
+		SetFragmentParm( RENDERPARM_DIFFUSE_SLOT_PARMS, slotsMat->GetDiffuseSlotParms().ToFloatPtr() );
+	}
+	if( activeSpecGSlot != 0u || activeScalarMetal != 0u )
+	{
+		idVec4 specG = slotsMat->GetSpecGSlotParms();
+		specG.w = slotsMat->GetResolvedScalarMetallic();
+		SetFragmentParm( RENDERPARM_SPEC_G_PARMS, specG.ToFloatPtr() );
+	}
+	// ---- END WP-BC7-SLOTS ----
+	const float* curShading = renderProgManager.GetUniformValue( RENDERPARM_SHADING );
+	const uint32 curSw = ( uint32 )idMath::Ftoi( curShading[2] + 0.5f );
+	uint32 newSw = ( curSw & ~( uint32 )( 128u | 0x7C00u ) ) | ( wantSlotInlineSsr ? 128u : 0u )
+				   | ( activeDiffuseSlot << 10u ) | ( activeSpecGSlot << 12u ) | ( activeScalarMetal << 14u );	// WP-BC7-SLOTS: bits 10..14
+	if( baseColorBound )
+	{
+		newSw = ( newSw & ~512u ) | ( baseColorIsLinear ? 512u : 0u );
+	}
+	if( newSw != curSw )
+	{
+		idVec4 modShading;
+		memcpy( modShading.ToFloatPtr(), curShading, sizeof( idVec4 ) );
+		modShading.z = ( float )newSw;
+		renderProgManager.SetUniformValue( RENDERPARM_SHADING, modShading.ToFloatPtr() );
+	}
 
 	DrawElementsWithCounters( din->surf );
+
+	if( fastRestoreSpecMod )
+	{
+		SetFragmentParm( RENDERPARM_SPECULARMODIFIER, fastSavedSpecMod.ToFloatPtr() );
+	}
 
 	if( sssRestoreLf )
 	{
 		SetFragmentParm( RENDERPARM_LIGHTFROXEL_PARMS, sssSavedLf.ToFloatPtr() );
-	}
-
-	if( slotRestoreShading )
-	{
-		renderProgManager.SetUniformValue( RENDERPARM_SHADING, slotSavedShading.ToFloatPtr() );
 	}
 
 	// ---- TRACK K ( WP-K4 ) ----
@@ -3343,9 +3304,11 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 		// fast path; ahead of them it would reset the modifiers the fast-path draws after it rely on ( Neon fix check 1 )
 		// WP-RETRO ( Wave 1A ): same for a retroreflective draw in a retro view: its draw carries the packed parms
 		if( surfaceShader->GetFastPathBumpImage() && surfaceShader->GetAnisotropy() == 0.0f
+			&& !r_pbrDebug.GetBool()
 			&& !( shadingRetroView && surfaceShader->TestMaterialFlag( MF_RETROREFLECTIVE ) && surfaceShader->GetRetroWeight() > 0.0f )
 			&& !( r_slotMode.GetInteger() > 0 && surfaceShader->HasActiveSlotFamily() )
-			&& !( ( r_sss.GetBool() || r_transmission.GetBool() ) && surfaceShader->TestMaterialFlag( MF_SSS ) ) )
+			&& !( ( r_sss.GetBool() || r_transmission.GetBool() ) && surfaceShader->TestMaterialFlag( MF_SSS ) )
+			&& !surfaceShader->HasMaterialSlots() )	// WP-BC7-SLOTS: whatever r_materialSlots, a repurposed RMAO.g needs _ext
 		{
 			allSurfaces.Append( walk );
 		}
@@ -3494,14 +3457,13 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 
 	const float lightScale = R_LightScaleForView( viewDef ) * vLight->cullFade;	// TRACK J ( WP-J33 ): RB-4, 3 in a grid capture
 
-	idVec4 bounceSavedShading;
 	const bool bounceNoSpecOnly = ( vLight->noSpecular & viewLight_t::VLSF_BOUNCE_NOSPEC ) != 0
 								  && ( vLight->noSpecular & viewLight_t::VLSF_NO_SPECULAR ) == 0;
 	if( bounceNoSpecOnly )
 	{
-		memcpy( bounceSavedShading.ToFloatPtr(), renderProgManager.GetUniformValue( RENDERPARM_SHADING ), sizeof( idVec4 ) );
-		idVec4 modShading = bounceSavedShading;
-		uint32 sw = ( uint32 )idMath::Ftoi( bounceSavedShading.z + 0.5f );
+		idVec4 modShading;
+		memcpy( modShading.ToFloatPtr(), renderProgManager.GetUniformValue( RENDERPARM_SHADING ), sizeof( idVec4 ) );
+		uint32 sw = ( uint32 )idMath::Ftoi( modShading.z + 0.5f );
 		sw |= 256u;
 		modShading.z = ( float )sw;
 		SetFragmentParm( RENDERPARM_SHADING, modShading.ToFloatPtr() );
@@ -3782,9 +3744,11 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 			// check for the fast path ( MS A2: not for an anisotropic material, whose anisotropy the fast path cannot carry;
 			// WP-RETRO ( Wave 1A ): nor for a retroreflective one in a retro view, whose packed parms it cannot carry either )
 			if( surfaceShader->GetFastPathBumpImage() && !r_skipInteractionFastPath.GetBool() && surfaceShader->GetAnisotropy() == 0.0f
+				&& !r_pbrDebug.GetBool()
 				&& !( shadingRetroView && surfaceShader->TestMaterialFlag( MF_RETROREFLECTIVE ) && surfaceShader->GetRetroWeight() > 0.0f )
 				&& !( r_slotMode.GetInteger() > 0 && surfaceShader->HasActiveSlotFamily() )
-				&& !( ( r_sss.GetBool() || r_transmission.GetBool() ) && surfaceShader->TestMaterialFlag( MF_SSS ) ) )
+				&& !( ( r_sss.GetBool() || r_transmission.GetBool() ) && surfaceShader->TestMaterialFlag( MF_SSS ) )
+				&& !surfaceShader->HasMaterialSlots() )	// WP-BC7-SLOTS: whatever r_materialSlots, a repurposed RMAO.g needs _ext
 			{
 				renderLog.OpenBlock( surf->material->GetName(), colorMdGrey );
 
@@ -3845,6 +3809,7 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 						inter.bumpImage = surfaceStage->texture.image;
 						inter.diffuseImage = NULL;
 						inter.specularImage = NULL;
+						inter.specularColor.Zero();
 						SetupInteractionStage( surfaceStage, surfaceRegs, NULL, inter.bumpMatrix, NULL );
 						break;
 					}
@@ -3878,8 +3843,13 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 						const bool isPbrRmaod = surfaceStage->texture.image != NULL && surfaceStage->texture.image->GetUsage() == TD_SPECULAR_PBR_RMAOD;
 						const bool slotKeepNoSpec = legacyNoSpec && ( ( r_slotMode.GetInteger() > 0 && surfaceShader->HasActiveSlotFamily() ) || ( r_sss.GetBool() && surfaceShader->HasSlotSss() ) )
 													&& isPbrRmaod;
-						const bool keepPbrBounceNoSpec = bounceNoSpec && !legacyNoSpec && isPbrRmaod;
-						const bool keepSpecZero = slotKeepNoSpec || keepPbrBounceNoSpec;
+						// WP-BC7-SLOTS: specSlot sss reads its wrap mask from the specular map's .g, so a noSpecular light keeps the stage
+						// ( with a zero colour ) as slot sss does for .a
+						const bool specGSssKeepNoSpec = legacyNoSpec && shadingMaterialSlotsView && surfaceShader->GetSpecGSlotMode() == SPEC_G_SLOT_SSS
+														&& surfaceStage->texture.image != NULL
+														&& ( isPbrRmaod || surfaceStage->texture.image->GetUsage() == TD_SPECULAR_PBR_RMAO );
+						const bool keepPbrBounceNoSpec = bounceNoSpec && !legacyNoSpec;
+						const bool keepSpecZero = slotKeepNoSpec || specGSssKeepNoSpec || keepPbrBounceNoSpec;
 						if( ( vLight->noSpecular != 0 ) && !keepSpecZero ) // SRS - From RB forums //puncho - E-R4-3 (L-D1): the view light's copy
 						{
 							break;
@@ -3907,7 +3877,13 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 
 	if( bounceNoSpecOnly )
 	{
-		SetFragmentParm( RENDERPARM_SHADING, bounceSavedShading.ToFloatPtr() );
+		// WP-BC7-SLOTS: clear only bounceNoSpecOnly's bit 8 in the live value; the per-draw lazy bits ( 7, 9..14 ) the
+		// light's last draw left stay as DrawSingleInteraction tracks them, instead of a stale snapshot from before the light
+		idVec4 restShading;
+		memcpy( restShading.ToFloatPtr(), renderProgManager.GetUniformValue( RENDERPARM_SHADING ), sizeof( idVec4 ) );
+		const uint32 restSw = ( uint32 )idMath::Ftoi( restShading.z + 0.5f ) & ~256u;
+		restShading.z = ( float )restSw;
+		SetFragmentParm( RENDERPARM_SHADING, restShading.ToFloatPtr() );
 	}
 
 	if( useLightDepthBounds && lightDepthBoundsDisabled )
@@ -4352,10 +4328,12 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 		// WP-PPR2 ( Wave 3C ): translucent PPR planes run slow path to default missing stages cleanly;
 		// WP-DL0/1 ( Wave 3D ): dual-layer Form (c) & func_decal brush blending run slow path to upload Layer B cleanly )
 		if( surfaceMaterial->GetFastPathBumpImage() && !r_skipInteractionFastPath.GetBool() && surfaceMaterial->GetAnisotropy() == 0.0f
+			&& !r_pbrDebug.GetBool()
 			&& !transPprSurf && !dualLayerSurf
 			&& !( shadingRetroView && surfaceMaterial->TestMaterialFlag( MF_RETROREFLECTIVE ) && surfaceMaterial->GetRetroWeight() > 0.0f )
 			&& !( r_slotMode.GetInteger() > 0 && surfaceMaterial->HasActiveSlotFamily() )
-			&& !( ( r_sss.GetBool() || r_transmission.GetBool() ) && surfaceMaterial->TestMaterialFlag( MF_SSS ) ) )
+			&& !( ( r_sss.GetBool() || r_transmission.GetBool() ) && surfaceMaterial->TestMaterialFlag( MF_SSS ) )
+			&& !surfaceMaterial->HasMaterialSlots() )	// WP-BC7-SLOTS: whatever r_materialSlots, a repurposed RMAO.g needs _ext
 		{
 			renderLog.OpenBlock( surfaceMaterial->GetName(), colorMdGrey );
 
@@ -4456,6 +4434,7 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 					inter.bumpImage = surfaceStage->texture.image;
 					inter.diffuseImage = NULL;
 					inter.specularImage = NULL;
+					inter.specularColor.Zero();
 					SetupInteractionStage( surfaceStage, surfaceRegs, NULL,
 										   inter.bumpMatrix, NULL );
 					break;
@@ -12079,9 +12058,6 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			}
 		}
 		// ---- END TRACK J ----
-		// ---- MS ( S4 ) ----
-		const float metalRamp = idMath::ClampFloat( 0.0f, 0.3f, r_legacyMetalRamp.GetFloat() );
-		// ---- END MS ----
 
 		// ---- MS ( A2 ) ----
 		shadingAnisoView = r_anisotropicSpecular.GetBool();
@@ -12099,29 +12075,31 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			switchBits |= 64;
 		}
 		// ---- END WP-RETRO ----
+		// ---- WP-BC7-SLOTS ( Stage 2 ): per draw, not a switch bit of the view ( bits 10..14 are written in
+		// DrawSingleInteraction ); the _def rows never see a slot material, which takes _ext ----
+		shadingMaterialSlotsView = r_materialSlots.GetBool();
+		// ---- END WP-BC7-SLOTS ----
 
 		// The three sets ( 2026-11-30, the Fable consult B; J12 added 2026-12-01; the owner's defaults 2026-12-05 ). The defaults
 		// are: S2 and S3 on, Distant Bump Roughness ( J12 ) on and round ( its stretched mode J12b off ), the Lambert diffuse model,
 		// and since 2026-12-05 the owner's settings ( "Update the defaults to use all of my current graphics settings as the default
-		// settings" ): T1 on, the metal ramp on ( 0.3 ), no bump contrast ( 0 ), no horizon bend ( strength 0 ).
+		// settings" ): T1 on, no bump contrast ( 0 ), no horizon bend ( strength 0 ).
 		// - the defaults: the _def rows ( the on options as constants, no other option's code or registers ). A switch decides
-		//   the set; the values the _ext twins read from a lane ride in the same lane: T1's strength ( rpShadingTune.w ), the
-		//   ramp's width ( .z, held at the default 0.3 here ). The bend's offset does nothing at strength 0 in any set;
-		// - S2, S3 and J12 off, everything else as the plain rows hold it ( the code before the options: T1 off, no ramp, bump
+		//   the set; the values the _ext twins read from a lane ride in the same lane: T1's strength ( rpShadingTune.w ).
+		//   The bend's offset does nothing at strength 0 in any set;
+		// - S2, S3 and J12 off, everything else as the plain rows hold it ( the code before the options: T1 off, bump
 		//   contrast 1, horizon bend 2.5 at 0.15 ): the plain rows;
 		// - any other state ( the stretched mode among them ), or r_shadingExtForce: the _ext twins with every option live.
 		// Bit 4 ( A2 ) is per draw, not per view: an anisotropic material's draw takes _ext in DrawSingleInteraction
 		const bool othersAsDefault = ( diffuseModel == 0 )
 			&& ( contrastScale <= 0.0f )
 			&& ( bendStrength <= 0.0f )
-			&& ( ( switchBits & 8 ) != 0 )
-			&& ( idMath::Fabs( metalRamp - 0.3f ) <= 1e-5f );
+			&& ( ( switchBits & 8 ) != 0 );
 		const bool othersAsPlain = ( diffuseModel == 0 )
 			&& ( idMath::Fabs( contrastScale - 1.0f ) <= 1e-5f )
 			&& ( idMath::Fabs( bendStrength - 2.5f ) <= 1e-5f )
 			&& ( idMath::Fabs( bendOffset - 0.15f ) <= 1e-5f )
-			&& ( ( switchBits & 8 ) == 0 )
-			&& ( metalRamp <= 0.0f );
+			&& ( ( switchBits & 8 ) == 0 );
 		const int ruledBits = 1 | 2 | 16 | 32;			// S2, S3, J12, J12b
 		const int ruledOnBits = 1 | 2 | 16;				// the defaults: S2, S3 and J12 on, J12b off
 		const bool atRuledDefaults = othersAsDefault && ( switchBits & ruledBits ) == ruledOnBits;
@@ -12146,7 +12124,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		// w: T1's filter variance, Tokuyoshi's 1 / ( 2 pi ) times r_specularAAStrength ( 2026-11-30 ); S2's steepness, which held
 		// this lane, is the shaders' constant MS_FACING_STEEPNESS ( 8 )
 		const float specAAStrength = idMath::ClampFloat( 0.25f, 2.0f, r_specularAAStrength.GetFloat() );
-		const float shadingTune[4] = { bendStrength, bendOffset, metalRamp, 0.15915494f * specAAStrength };
+		const float shadingTune[4] = { bendStrength, bendOffset, 0.0f, 0.15915494f * specAAStrength };
 		SetFragmentParm( RENDERPARM_SHADING, shading );
 		SetFragmentParm( RENDERPARM_SHADING_TUNE, shadingTune );
 		// ---- END MS ----
@@ -14092,9 +14070,9 @@ void idRenderBackend::CRTPostProcess()
 CONSOLE_COMMAND( shadingSetInfo, "prints the lit program set the last main 3D view took ( _def at the defaults, plain, or the _ext twins with every shading option live ) and its lit draws by the set they bound", NULL )
 {
 	static const char* const names[3] = { "plain", "_ext", "_def" };
-	common->Printf( "shadingSetInfo: lastMainView %s draws plain %d ext %d def %d; r_shadingExtForce %d r_specularAA %d r_legacyMetalRamp %g r_normalContrastScale %g r_horizonBendStrength %g r_horizonBendOffset %g\n",
+	common->Printf( "shadingSetInfo: lastMainView %s draws plain %d ext %d def %d; r_shadingExtForce %d r_specularAA %d r_normalContrastScale %g r_horizonBendStrength %g r_horizonBendOffset %g\n",
 					( shadingSetLastMain >= 0 ) ? names[shadingSetLastMain] : "none", shadingSetDrawsLastMain[0], shadingSetDrawsLastMain[1], shadingSetDrawsLastMain[2],
-					r_shadingExtForce.GetInteger(), r_specularAA.GetInteger(), r_legacyMetalRamp.GetFloat(), r_normalContrastScale.GetFloat(),
+					r_shadingExtForce.GetInteger(), r_specularAA.GetInteger(), r_normalContrastScale.GetFloat(),
 					r_horizonBendStrength.GetFloat(), r_horizonBendOffset.GetFloat() );
 }
 // ---- TRACK K end ----

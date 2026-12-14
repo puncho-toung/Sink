@@ -124,6 +124,8 @@ bool		R_NormalVarianceWriteBase( idFile* file, const idBinaryImage& image, ID_TI
 // WritePackedGeneratedFile ): review fix F3, <generated file>.<pid>.<sequence>.tmp under fs_basepath, opened for writing
 // ( which no .bimage listing matches ); NULL when it cannot be opened ( a folder that cannot be written )
 idFile*		R_NormalVarianceOpenTemporary( const char* generatedName );
+// true when R_NormalVarianceOpenTemporary can open and remove a temporary file under fs_basepath ( read-only trees return false )
+bool		R_NormalVarianceProbeWritable( const char* generatedName );
 // that name, a new one each call ( a process-wide atomic sequence ), for the generated file binaryFileName
 void		R_NormalVarianceTemporaryName( idStr& temporaryName, const char* binaryFileName );
 // true when temporaryName is a temporary file of binaryFileName's: it begins with binaryFileName and a dot and ends in .tmp

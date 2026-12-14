@@ -42,6 +42,9 @@ If you have questions concerning this license or the applicable additional terms
 // ---- MS ( S-a F2 ) ----
 #include "vogel.inc.hlsl"
 // ---- END MS ----
+#if MS_LIVE
+#include "material_slots.inc.hlsl"
+#endif
 
 
 // *INDENT-OFF*
@@ -284,7 +287,6 @@ void main( PS_IN fragment, out PS_OUT result )
 	float4 bumpMap =		t_Normal.SampleGrad( s_Material, bumpUV, bumpUVdx, bumpUVdy );
 	float4 YCoCG =			t_BaseColor.SampleGrad( s_Material, baseUV, baseUVdx, baseUVdy );
 #endif
-	float4 specMap =		sRGBAToLinearRGBA( specMapSRGB );
 	float4 emUser2 =		pc.rpUser2;
 #if USE_SLOT_MODE == 1
 	if( int( pc.rpSlotParms.w + 0.5 ) == SLOT_KIND_CAUSTICS && ( int( pc.rpUser0.y + 0.5 ) >> 6 ) == EMP_CAUSTIC )
@@ -327,12 +329,17 @@ void main( PS_IN fragment, out PS_OUT result )
     }
 	float4 YCoCG =			t_BaseColor.Sample( s_Material, baseUV );
 	float4 specMapSRGB =	t_Specular.Sample( s_Material, specUV );
-	float4 specMap =		sRGBAToLinearRGBA( specMapSRGB );
 #endif
 
 	float3 lightVector = normalize( fragment.texcoord0.xyz );
 	float3 viewVector = normalize( fragment.texcoord6.xyz );
-	float3 diffuseMap = sRGBToLinearRGB( ConvertYCoCgToRGB( YCoCG ) );
+	// rpShading.z bit 9 ( 512 ): the base color is BC7_SRGB, hardware-linearized on sample ( no YCoCg decode, no sRGB conversion )
+	const bool baseColorIsLinearBC7 = ( uint( round( pc.rpShading.z ) ) & 512u ) != 0u;
+	float3 diffuseMap = baseColorIsLinearBC7 ? YCoCG.rgb : sRGBToLinearRGB( ConvertYCoCgToRGB( YCoCG ) );
+#if MS_LIVE
+	// WP-BC7-SLOTS: carry diffuse.a across the shadow taps; specMapSRGB stays live so spec.g stays bit-exact
+	const float diffuseAlpha = YCoCG.a;
+#endif
 
 	float3 localNormal;
 	// RB begin
@@ -346,7 +353,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	localNormal = normalize( localNormal );
 	// ---- MS ( T1 ) + TRACK J ( WP-J12 ) ----
 #if MS_LIVE
-	const uint shadingSwitches = uint( pc.rpShading.z );
+	const uint shadingSwitches = uint( round( pc.rpShading.z ) );
 	const bool t1On = ( shadingSwitches & 8u ) != 0u;
 	const bool nvOn = ( shadingSwitches & 16u ) != 0u;
 	const bool specAAOn = t1On || nvOn;
@@ -469,11 +476,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	SssDecodeJ14( pc.rpSlotParms, j14Class, j14Str, j14Thick );
 	const float slotSssStr = pc.rpSlotParms.x;
 	const float slotSssBleed = pc.rpSlotParms.y;
-#if USE_PBR
 	const float sssSlotAlpha = sssHasRmaod ? specMapSRGB.a : 1.0;
-#else
-	const float sssSlotAlpha = 1.0;
-#endif
 	const bool isBackLit = ( j14Class == 4 ) ? ( lightVector.z * viewVector.z < 0.0 ) : ( lightVector.z < 0.0 );
 	if( emEarlyOut )
 	{
@@ -595,18 +598,15 @@ void main( PS_IN fragment, out PS_OUT result )
 							const float dEff = max( d0, profile.slabA_dMin.w );
 							const float back = saturate( -dot3( localNormal, lightVector ) );
 							const float3 Tslab = SssEvalSlabTransmittance( profile, dEff, dot3( viewVector, -lightVector ) );
-#if USE_PBR
+#if MS_LIVE
+							float3 sssBackBase = diffuseMap;
+							float sssBackWearUnused;
+							float sssBackRetroUnused;
+							MatSlotApplyDiffuse( shadingSwitches, pc.rpDiffuseSlotParms, diffuseAlpha, sssBackBase, sssBackWearUnused, sssBackRetroUnused );
+							const float sssBackMetal = MatSlotResolveMetallic( shadingSwitches, pc.rpSpecGParms, specMapSRGB.g );
+							const float3 sssF0 = lerp( _float3( 0.04 ), sssBackBase, sssBackMetal );
+#else
 							const float3 sssF0 = lerp( _float3( 0.04 ), diffuseMap, specMapSRGB.g );
-#elif KENNY_PBR
-							float3 sssF0;
-							float sssUnusedRough;
-#if MS_LIVE || MS_DEF
-							PBRFromSpecmap( specMapSRGB.rgb, sssF0, sssUnusedRough, pc.rpShadingTune.z );
-#else
-							PBRFromSpecmap( specMapSRGB.rgb, sssF0, sssUnusedRough );
-#endif
-#else
-							const float3 sssF0 = specMapSRGB.rgb;
 #endif
 							sssAdd = Tslab * ( back * ( 1.0 - pc.rpJitterTexScale.z ) * sssLfTrans * sssMask ) * saturate( 1.0 - sssF0 );
 							dbgChord = saturate( dEff / 4.0 );
@@ -634,11 +634,17 @@ void main( PS_IN fragment, out PS_OUT result )
 			return;
 		}
 		const float3 backLightColor = emOn ? ( lightProjRGB * lightFalloffRGB ) : sRGBToLinearRGB( lightProjRGB * lightFalloffRGB );
-#if USE_PBR
+#if MS_LIVE
+		float3 backBaseColor = diffuseMap;
+		float backWearUnused;
+		float backRetroUnused;
+		MatSlotApplyDiffuse( shadingSwitches, pc.rpDiffuseSlotParms, diffuseAlpha, backBaseColor, backWearUnused, backRetroUnused );
+		const float backMetallic = MatSlotResolveMetallic( shadingSwitches, pc.rpSpecGParms, specMapSRGB.g );
+		const bool backNoSpec = all( pc.rpSpecularModifier.xyz <= 0.0 ) && ( ( shadingSwitches & 256u ) == 0u );
+		const float3 backDiffCol = backNoSpec ? backBaseColor : ( backBaseColor * ( 1.0 - backMetallic ) );
+#else
 		const bool backNoSpec = all( pc.rpSpecularModifier.xyz <= 0.0 ) && ( ( uint( pc.rpShading.z ) & 256u ) == 0u );
 		const float3 backDiffCol = backNoSpec ? diffuseMap : ( diffuseMap * ( 1.0 - specMapSRGB.g ) );
-#else
-		const float3 backDiffCol = diffuseMap;
 #endif
 		float3 backColor = totalTrans * backDiffCol * pc.rpDiffuseModifier.xyz * backLightColor * fragment.color.rgb;
 #if defined( USE_FROXEL_FOG ) && USE_FROXEL_FOG
@@ -1116,20 +1122,28 @@ void main( PS_IN fragment, out PS_OUT result )
 	// ---- END MS ----
 	float hdotN = clamp( dot3( halfAngleVector, localNormal ), 0.0, 1.0 );
 
-#if USE_PBR
 	// RB: roughness 0 somehow is not shiny so we clamp it
-	float roughness = max( 0.045, specMapSRGB.r );
-	// ---- MS ( T1 ) ----
 #if MS_LIVE
+	float3 baseColor = diffuseMap;
+	float wearRoughShift;
+	float retroMask;
+	MatSlotApplyDiffuse( shadingSwitches, pc.rpDiffuseSlotParms, diffuseAlpha, baseColor, wearRoughShift, retroMask );
+	const uint specGMode = MatSlotSpecGMode( shadingSwitches );
+	const float specGMask = specMapSRGB.g;
+	float roughness = clamp( max( 0.045, specMapSRGB.r ) + wearRoughShift, 0.045, 1.0 );
 	if( specAAOn )
 	{
 		roughness = ApplySpecularAA( roughness, xSpecAdd );
 	}
-#elif MS_DEF
+	const float metallic = MatSlotResolveMetallic( shadingSwitches, pc.rpSpecGParms, specGMask );
+#else
+	float roughness = max( 0.045, specMapSRGB.r );
+#if MS_DEF
 	roughness = ApplySpecularAA( roughness, xSpecAdd );		// the _def rows: J12 on by ruling
 #endif
-	// ---- END MS ----
 	const float metallic = specMapSRGB.g;
+	const float3 baseColor = diffuseMap;
+#endif
 
 	// the vast majority of real-world materials (anything not metal or gems) have F(0)
 	// values in a very narrow range (~0.02 - 0.08)
@@ -1137,58 +1151,16 @@ void main( PS_IN fragment, out PS_OUT result )
 	// approximate non-metals with linear RGB 0.04 which is 0.08 * 0.5 (default in UE4)
 	const float3 dielectricColor = _float3( 0.04 );
 
-	// derive diffuse and specular from albedo(m) base color
-	const float3 baseColor = diffuseMap;
-
 #if ( defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0 ) || ( defined( USE_SSS ) && USE_SSS )
-	const bool slotNoSpec = all( pc.rpSpecularModifier.xyz <= 0.0 ) && ( ( uint( pc.rpShading.z ) & 256u ) == 0u );
+	const bool slotNoSpec = all( pc.rpSpecularModifier.xyz <= 0.0 ) && ( ( uint( round( pc.rpShading.z ) ) & 256u ) == 0u );
+	float3 diffuseColor = slotNoSpec ? baseColor : ( baseColor * ( 1.0 - metallic ) );
+#elif MS_LIVE
+	const bool slotNoSpec = ( ( shadingSwitches & 0x7000u ) != 0u ) && all( pc.rpSpecularModifier.xyz <= 0.0 ) && ( ( shadingSwitches & 256u ) == 0u );
 	float3 diffuseColor = slotNoSpec ? baseColor : ( baseColor * ( 1.0 - metallic ) );
 #else
 	float3 diffuseColor = baseColor * ( 1.0 - metallic );
 #endif
 	float3 specularColor = lerp( dielectricColor, baseColor, metallic );
-
-// legacy fudgefactor spec+bump wrangling into "PBR", leave it alone unless touching backwards compat
-#elif KENNY_PBR
-	float3 diffuseColor = diffuseMap;
-	float3 specularColor;
-	float roughness;
-
-	// ---- MS ( S4 ) ----
-#if MS_LIVE || MS_DEF
-	PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness, pc.rpShadingTune.z );
-#else
-	PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness );
-#endif
-	// ---- END MS ----
-	// ---- MS ( T1 ) ----
-#if MS_LIVE
-	if( specAAOn )
-	{
-		roughness = ApplySpecularAA( roughness, xSpecAdd );
-	}
-#elif MS_DEF
-	roughness = ApplySpecularAA( roughness, xSpecAdd );		// the _def rows: J12 on by ruling
-#endif
-	// ---- END MS ----
-#else
-	// ---- MS ( T1 ) ----
-#if MS_LIVE
-	float roughness = EstimateLegacyRoughness( specMapSRGB.rgb );
-	if( specAAOn )
-	{
-		roughness = ApplySpecularAA( roughness, xSpecAdd );
-	}
-#elif MS_DEF
-	float roughness = ApplySpecularAA( EstimateLegacyRoughness( specMapSRGB.rgb ), xSpecAdd );		// the _def rows: J12 on
-#else
-	float roughness = EstimateLegacyRoughness( specMapSRGB.rgb );
-#endif
-	// ---- END MS ----
-
-	float3 diffuseColor = diffuseMap;
-	float3 specularColor = specMapSRGB.rgb; // RB: should be linear but it looks too flat
-#endif
 
 	//puncho start - the block below takes screen derivatives ( fwidth in AxisAlignedNDFFiltering ), which
 	// the emitter early-out above leaves undefined: move it above the early-out before enabling it
@@ -1362,17 +1334,9 @@ void main( PS_IN fragment, out PS_OUT result )
 	{
 		specF = Fresnel_Schlick( specularColor, clamp( dot3( viewVector, lampH ), 0.0, 1.0 ) );
 	}
-#if KENNY_PBR
-    float3 specularLight = D * Vis * specF * ldotN * PI * pc.rpSpecularModifier.rgb;
-#else
     float3 specularLight = D * Vis * specF * ldotN * pc.rpSpecularModifier.rgb;
-#endif
-#else
-#if KENNY_PBR
-    float3 specularLight = D * Vis * F * ldotN * PI * pc.rpSpecularModifier.rgb;
 #else
     float3 specularLight = D * Vis * F * ldotN * pc.rpSpecularModifier.rgb;
-#endif
 #endif
 	// ---- END TRACK J ----
 
@@ -1386,15 +1350,12 @@ void main( PS_IN fragment, out PS_OUT result )
 	[branch]
 	if( ( ( uint( pc.rpShading.z ) & 64u ) != 0u ) && ( pc.rpDiffuseModifier.w >= 1.0 ) )
 	{
-#if KENNY_PBR
-		const float retroKenny = PI;
-#else
 		const float retroKenny = 1.0;
-#endif
 		specularLight = RetroDirectSpecular(
 			specularLight, localNormal, lightVector, viewVector, vdotN, ldotN,
 			Vis, rr, rrrr, specularColor, pc.rpSpecularModifier.rgb, energyCompensation,
-			PI, retroKenny, lampOn, lampS, aniso, nvAniso, nvAlphaX, nvAlphaY, pc.rpDiffuseModifier.w );
+			PI, retroKenny, lampOn, lampS, aniso, nvAniso, nvAlphaX, nvAlphaY, pc.rpDiffuseModifier.w,
+			( MatSlotDiffuseMode( shadingSwitches ) == MAT_SLOT_DIFFUSE_RETRO ) ? retroMask : 1.0 );
 	}
 #endif
 	// ---- END WP-RETRO ----
@@ -1412,16 +1373,48 @@ void main( PS_IN fragment, out PS_OUT result )
 	{
 		ldotNDiff = SlotCurvatureLdotN( lambert, specMapSRGB.a, pc.rpSlotParms.x, pc.rpSlotParms.y );
 	}
+#if MS_LIVE
+	float3 diffuseLight;
+	[branch]
+	if( specGMode == MAT_SLOT_SPECG_SSS )
+	{
+		diffuseLight = diffuseColor * SssFrontSlotWrap( localNormal, lightVector, specGMask, pc.rpSpecGParms.x, pc.rpSpecGParms.y, ldotNDiff ) * ( pc.rpDiffuseModifier.xyz );
+	}
+	else
+	{
+		diffuseLight = diffuseColor * ldotNDiff * ( pc.rpDiffuseModifier.xyz );
+	}
+#else
 	float3 diffuseLight = diffuseColor * ldotNDiff * ( pc.rpDiffuseModifier.xyz );
+#endif
 #elif defined( USE_SSS ) && USE_SSS
 	float3 sssDiffFactor = float3( lambert, lambert, lambert );
 	if( slotSssStr > 0.0 )
 	{
 		sssDiffFactor = SssFrontSlotWrap( localNormal, lightVector, sssSlotAlpha, slotSssStr, slotSssBleed, lambert );
 	}
+#if MS_LIVE
+	else if( specGMode == MAT_SLOT_SPECG_SSS )
+	{
+		sssDiffFactor = SssFrontSlotWrap( localNormal, lightVector, specGMask, pc.rpSpecGParms.x, pc.rpSpecGParms.y, lambert );
+	}
+#endif
 	float3 diffuseLight = diffuseColor * sssDiffFactor * ( pc.rpDiffuseModifier.xyz );
 #else
+#if MS_LIVE
+	float3 diffuseLight;
+	[branch]
+	if( specGMode == MAT_SLOT_SPECG_SSS )
+	{
+		diffuseLight = diffuseColor * SssFrontSlotWrap( localNormal, lightVector, specGMask, pc.rpSpecGParms.x, pc.rpSpecGParms.y, lambert ) * ( pc.rpDiffuseModifier.xyz );
+	}
+	else
+	{
+		diffuseLight = diffuseColor * lambert * ( pc.rpDiffuseModifier.xyz );
+	}
+#else
 	float3 diffuseLight = diffuseColor * lambert * ( pc.rpDiffuseModifier.xyz );
+#endif
 #endif
 	// ---- MS ( S1 ) ----
 #if MS_LIVE
@@ -1437,12 +1430,12 @@ void main( PS_IN fragment, out PS_OUT result )
 	// ---- END MS ----
 
 	// ---- MS ( S3 ) ----
-#if MS_LIVE && USE_PBR
+#if MS_LIVE
 	if( ( ( uint( pc.rpShading.z ) & 2u ) != 0u ) && ( diffuseModel < 3 ) && any( pc.rpSpecularModifier.rgb > 0.0 ) )
 	{
 		diffuseLight *= saturate( 1.0 - F );
 	}
-#elif MS_DEF && USE_PBR
+#elif MS_DEF
 	// the _def rows: S3 on by ruling, the diffuse model Lambert
 	if( any( pc.rpSpecularModifier.rgb > 0.0 ) )
 	{
@@ -1450,6 +1443,39 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 #endif
 	// ---- END MS ----
+	// ---- WP-BC7-SLOTS ( Stage 2 ): specSlot sheen / clearcoat, matching lightrecord.inc.hlsl ----
+#if MS_LIVE
+	[branch]
+	if( specGMode == MAT_SLOT_SPECG_SHEEN && any( pc.rpSpecularModifier.rgb > 0.0 ) )
+	{
+		float3 sheenColor;
+		float sheenRough;
+		float sheenStr;
+		MatSlotUnpackSheen( pc.rpSpecGParms, sheenColor, sheenRough, sheenStr );
+		const float sheenMask = saturate( specGMask * sheenStr );
+		[branch]
+		if( sheenMask > 0.0 )
+		{
+			diffuseLight *= MatSlotSheenDiffuseAtten( sheenColor, sheenMask, vdotN, sheenRough );
+			specularLight += MatSlotEvalSheenDirect( sheenColor, sheenRough, sheenMask, hdotN, ldotN, vdotN ) * ldotN * pc.rpSpecularModifier.rgb;
+		}
+	}
+	else if( specGMode == MAT_SLOT_SPECG_CLEARCOAT && any( pc.rpSpecularModifier.rgb > 0.0 ) )
+	{
+		const float coatMask = saturate( specGMask * pc.rpSpecGParms.x );
+		[branch]
+		if( coatMask > 0.001 )
+		{
+			const float coatRough = MatSlotCoatRoughness( pc.rpSpecGParms, specAAOn, xSpecAdd );
+			const float coatAtten = MatSlotCoatDirectAtten( coatMask, vdotN, ldotN );
+			diffuseLight *= coatAtten;
+			specularLight *= coatAtten;
+			const float coatLampVdotH = lampOn ? clamp( dot3( viewVector, lampH ), 0.0, 1.0 ) : vdotH;
+			specularLight += MatSlotEvalCoatDirect( coatMask, coatRough, hdotN, ldotN, vdotN, vdotH, lampOn, lampHdotN, coatLampVdotH, lampS, PI ) * ldotN * pc.rpSpecularModifier.rgb;
+		}
+	}
+#endif
+	// ---- END WP-BC7-SLOTS ----
 	// ---- MS ( S2 ) ----
 #if MS_LIVE
 	diffuseLight *= facingGate;
@@ -1467,7 +1493,6 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	// ---- TRACK J ( WP-J9 ): the AO microshadow, as LL_EvaluateRecord's ( lightrecord.inc.hlsl ): the same two calls, the same
 	// two tests, on today's product, behind the map's shadow. ldotN is the bent normal's. rpPSXDistortions.w is r_aoMicroShadows ----
-#if USE_PBR
 	[branch]
 	if( pc.rpPSXDistortions.w > 0.0 )
 	{
@@ -1477,7 +1502,6 @@ void main( PS_IN fragment, out PS_OUT result )
 			color *= LK_MicroShadow( microCone, vdotN, ldotN, pc.rpPSXDistortions.w );
 		}
 	}
-#endif
 	// ---- END TRACK J ----
 
 	result.color.rgb = color;

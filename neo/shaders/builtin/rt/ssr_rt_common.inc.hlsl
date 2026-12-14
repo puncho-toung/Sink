@@ -35,7 +35,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 
 // Surface flags stored in rtSurface_t.info.y high 16 bits
 #define RT_SURF_COUNT_MASK		0x0000FFFFu
-#define RT_SURF_PBR				( 1u << 16 )
+// bit 16 ( once the PBR surface flag ) is retired: every surface is PBR ( WP-DROP-LEGACY-PBR )
 #define RT_SURF_TWO_SIDED		( 1u << 17 )
 #define RT_SURF_SKY				( 1u << 18 )
 #define RT_SURF_RECEIVES_LIGHT	( 1u << 19 )
@@ -47,9 +47,10 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 // Bit 31 set in rtInstanceData_t.meta.y when instance reads skinned vertices from t_AnimVertexes (t37) and computes worldGeomN on the fly
 #define RT_ANIM_VERT_BIT		0x80000000u
 
-// Stage & interaction flags matching raybake.inc.hlsl
-#define RT_INTER_PBR			1u
+// Stage & interaction flags matching raybake.inc.hlsl ( interaction bit 0, once the PBR flag, is retired )
 #define RT_INTER_SSR			2u
+#define RT_INTER_DIFFUSE_BC7	4u		// the diffuse is BC7_SRGB ( hardware-linearized RGB: no YCoCg decode, no sRGBToLinearRGB )
+#define RT_INTER_SCALAR_METALLIC 8u		// bit 3: blanket scalar metallic (or non-metallic specSlot zero) packed in ( images.w >> 8u ) & 255u
 #define RT_STAGE_CUBE			( 1u << 12 )
 #define RT_STAGE_EMISSIVE		( 1u << 13 )
 
@@ -160,7 +161,7 @@ struct rtDualLayer_t
 
 struct rtInter_t
 {
-	uint4	images;			// x = bump, y = diffuse, z = specular, w = RT_INTER_*
+	uint4	images;			// x = bump, y = diffuse, z = specular, w = RT_INTER_* ( RT_INTER_SSR, RT_INTER_DIFFUSE_BC7 )
 	float4	vertexColor;	// x = modulate, y = add, z = diffMaxDim, w = bumpMaxDim
 	float4	bumpS;
 	float4	bumpT;

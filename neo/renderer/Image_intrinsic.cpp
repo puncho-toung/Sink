@@ -58,6 +58,8 @@ void idImage::MakeDefault( nvrhi::ICommandList* commandList )
 {
 	int		x, y;
 	byte	data[DEFAULT_SIZE][DEFAULT_SIZE][4];
+	const textureUsage_t origUsage = usage;
+	const bool isSpecUsage = ( origUsage == TD_SPECULAR || origUsage == TD_SPECULAR_PBR_RMAO || origUsage == TD_SPECULAR_PBR_RMAOD );
 
 	if( com_developer.GetBool() )
 	{
@@ -97,6 +99,20 @@ void idImage::MakeDefault( nvrhi::ICommandList* commandList )
 						data[x][DEFAULT_SIZE - 1][3] = 255;
 		}
 	}
+	else if( isSpecUsage )
+	{
+		// PBR-only safe missing-texture fallback: roughness=1.0, metallic=0.0, AO=1.0, neutral height=0.5
+		for( y = 0 ; y < DEFAULT_SIZE ; y++ )
+		{
+			for( x = 0 ; x < DEFAULT_SIZE ; x++ )
+			{
+				data[y][x][0] = 255;
+				data[y][x][1] = 0;
+				data[y][x][2] = 255;
+				data[y][x][3] = 128;
+			}
+		}
+	}
 	else
 	{
 		for( y = 0 ; y < DEFAULT_SIZE ; y++ )
@@ -111,9 +127,19 @@ void idImage::MakeDefault( nvrhi::ICommandList* commandList )
 		}
 	}
 
+	// WP-BC7-SLOTS: a defaulted TD_DIFFUSE_SLOT keeps its usage like TD_DIFFUSE, so ImageFromFile's usage match still finds it
+	const textureUsage_t targetUsage = isSpecUsage
+		? ( ( origUsage == TD_SPECULAR_PBR_RMAOD ) ? TD_SPECULAR_PBR_RMAOD : TD_SPECULAR_PBR_RMAO )
+		: ( ( origUsage == TD_DIFFUSE || origUsage == TD_DIFFUSE_SLOT ) ? origUsage : TD_DEFAULT );
+	const textureUsage_t uploadUsage = isSpecUsage ? TD_LOOKUP_TABLE_RGBA : targetUsage;
+
 	GenerateImage( ( byte* )data,
 				   DEFAULT_SIZE, DEFAULT_SIZE,
-				   TF_DEFAULT, TR_REPEAT, TD_DEFAULT, commandList );
+				   TF_DEFAULT, TR_REPEAT, uploadUsage, commandList );
+	if( isSpecUsage )
+	{
+		usage = targetUsage;
+	}
 
 	defaulted = true;
 }
@@ -223,6 +249,25 @@ static void R_PlasticSpecImage( idImage* image, nvrhi::ICommandList* commandList
 	}
 
 	image->GenerateImage( ( byte* )data, DEFAULT_SIZE, DEFAULT_SIZE, TF_DEFAULT, TR_REPEAT, TD_SPECULAR_PBR_RMAO, commandList );
+}
+
+static void R_DefaultRmaoImage( idImage* image, nvrhi::ICommandList* commandList )
+{
+	byte	data[DEFAULT_SIZE][DEFAULT_SIZE][4];
+
+	for( int x = 0; x < DEFAULT_SIZE; x++ )
+	{
+		for( int y = 0; y < DEFAULT_SIZE; y++ )
+		{
+			data[y][x][0] = 255;
+			data[y][x][1] = 0;
+			data[y][x][2] = 255;
+			data[y][x][3] = 128;
+		}
+	}
+
+	image->GenerateImage( ( byte* )data, DEFAULT_SIZE, DEFAULT_SIZE, TF_DEFAULT, TR_REPEAT, TD_LOOKUP_TABLE_RGBA, commandList );
+	image->SetUsage( TD_SPECULAR_PBR_RMAO );
 }
 
 static void R_RGBA8Image( idImage* image, nvrhi::ICommandList* commandList )
@@ -1145,6 +1190,7 @@ void idImageManager::CreateIntrinsicImages()
 
 	chromeSpecImage = ImageFromFunction( "_chromeSpec", R_ChromeSpecImage );
 	plasticSpecImage = ImageFromFunction( "_plasticSpec", R_PlasticSpecImage );
+	defaultRmaoImage = ImageFromFunction( "_defaultRmao", R_DefaultRmaoImage );
 	brdfLutImage = ImageFromFunction( "_brdfLut", R_CreateBrdfLutImage );
 
 	defaultUACIrradianceCube = ImageFromFunction( "_defaultUACIrradiance", R_CreateEnvprobeImage_UAC_lobby_irradiance );

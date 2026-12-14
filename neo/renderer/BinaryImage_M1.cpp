@@ -56,6 +56,17 @@ idBinaryImage::Load2DFromMemory_M1
 */
 void idBinaryImage::Load2DFromMemory_M1( int width, int height, const byte* pic_const, int numLevels, textureFormat_t& textureFormat, textureColor_t& colorFormat, bool gammaMips, textureUsage_t usage, textureRepeat_t repeat, byte coverageThreshold )
 {
+#if !defined(USE_INTRINSICS_SSE) && !defined(USE_INTRINSICS_NEON)
+	if( textureFormat == FMT_BC7_SRGB )
+	{
+		textureFormat = FMT_DXT5;
+		colorFormat = CFM_YCOCG_DXT5;
+	}
+	else if( textureFormat == FMT_BC7 )
+	{
+		textureFormat = FMT_RGBA8;
+	}
+#endif
 	fileData.textureType = DTT_2D;
 	fileData.format = textureFormat;
 	fileData.colorFormat = colorFormat;
@@ -84,6 +95,9 @@ void idBinaryImage::Load2DFromMemory_M1( int width, int height, const byte* pic_
 	// ---- END MS ----
 
 	// ---- MS ( M4 ) ----
+	// WP-BC7-SLOTS: TD_DIFFUSE_SLOT is left out on purpose. Its .a is a linear diffuseSlot mask ( tint / wear / retro ),
+	// and Kaiser's negative lobes ring on hard mask edges, so it mips with R_MipMapWithGamma_M1 ( gamma box on RGB,
+	// linear box on alpha ) instead
 	const bool useKaiser = gammaMips
 						   && ( textureFormat != FMT_R11G11B10F && textureFormat != FMT_BC6H )
 						   && ( usage == TD_DIFFUSE || usage == TD_SPECULAR || usage == TD_DEFAULT );
@@ -97,8 +111,11 @@ void idBinaryImage::Load2DFromMemory_M1( int width, int height, const byte* pic_
 	int scaledWidth = width;
 	int scaledHeight = height;
 	const bool hq = image_highQualityCompression.GetBool();
+#if defined(USE_INTRINSICS_SSE) || defined(USE_INTRINSICS_NEON)
+	const bool useBc7Alpha = ( textureFormat == FMT_BC7 || textureFormat == FMT_BC7_SRGB ) && ( colorFormat == CFM_NORMAL_DXT5 || R_BC7ShouldUseAlpha( usage, pic_const, width, height ) );
+#endif
 	const bool swizzleNormal = ( colorFormat == CFM_NORMAL_DXT5 && ( !hq || textureFormat != FMT_DXT5 ) );
-	const byte normalBlue = ( textureFormat == FMT_RGBA8 ) ? 123 : 0;
+	const byte normalBlue = ( textureFormat == FMT_RGBA8 || textureFormat == FMT_BC7 ) ? 123 : 0;
 	const bool needConvert = ( colorFormat == CFM_YCOCG_DXT5 )
 							 || swizzleNormal
 							 || ( colorFormat == CFM_GREEN_ALPHA );
@@ -154,7 +171,7 @@ void idBinaryImage::Load2DFromMemory_M1( int width, int height, const byte* pic_
 		int dxtHeight = 0;
 		int imgWidth = scaledWidth;					// the level's size as stored and uploaded
 		int imgHeight = scaledHeight;
-		if( textureFormat == FMT_DXT5 || textureFormat == FMT_DXT1 || textureFormat == FMT_BC6H || textureFormat == FMT_BC7 )
+		if( textureFormat == FMT_DXT5 || textureFormat == FMT_DXT1 || textureFormat == FMT_BC6H || textureFormat == FMT_BC7 || textureFormat == FMT_BC7_SRGB )
 		{
 			// review fix ( Neon 1 ): AllocImage rounds a block-compressed base up to whole blocks and the GPU's levels
 			// halve that, so a base that is not a multiple of 4 ( 50 x 50: the GPU's level 2 is 13 x 13, four blocks a
@@ -277,6 +294,43 @@ void idBinaryImage::Load2DFromMemory_M1( int width, int height, const byte* pic_
 				common->LoadPacifierBinarizeInfo( va( "(%d x %d) - BC6Fast", width, height ) );
 				dxt.CompressImageR11G11B10_BC6Fast( dxtPic, img.data, dxtWidth, dxtHeight );
 			}
+#endif
+		}
+		else if( textureFormat == FMT_BC7 || textureFormat == FMT_BC7_SRGB )
+		{
+#if defined(USE_INTRINSICS_SSE) || defined(USE_INTRINSICS_NEON)
+			img.Alloc( dxtWidth * dxtHeight );
+			idDxtEncoder dxt;
+			if( hq )
+			{
+				common->LoadPacifierBinarizeInfo( va( "(%d x %d) - BC7HQ", width, height ) );
+				if( useBc7Alpha )
+				{
+					dxt.CompressImageRGBA_BC7HQ( dxtPic, img.data, dxtWidth, dxtHeight );
+				}
+				else
+				{
+					dxt.CompressImageRGB_BC7HQ( dxtPic, img.data, dxtWidth, dxtHeight );
+				}
+			}
+			else
+			{
+				common->LoadPacifierBinarizeInfo( va( "(%d x %d) - BC7Fast", width, height ) );
+				if( useBc7Alpha )
+				{
+					dxt.CompressImageRGBA_BC7Fast( dxtPic, img.data, dxtWidth, dxtHeight );
+				}
+				else
+				{
+					dxt.CompressImageRGB_BC7Fast( dxtPic, img.data, dxtWidth, dxtHeight );
+				}
+			}
+#else
+			fileData.format = textureFormat = FMT_RGBA8;
+			img.width = scaledWidth;
+			img.height = scaledHeight;
+			img.Alloc( scaledWidth * scaledHeight * 4 );
+			memcpy( img.data, levelPic, img.dataSize );
 #endif
 		}
 		else if( textureFormat == FMT_LUM8 || textureFormat == FMT_INT8 )

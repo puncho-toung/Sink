@@ -1071,10 +1071,10 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		CopyBindingSetDescInPlace( dualDesc[0], baseDesc[0] );
 		CopyBindingSetDescInPlace( dualDesc[2], baseDesc[2] );
 		idImage* bumpA = GetImageAt( 0 ) ? GetImageAt( 0 ) : globalImages->flatNormalMap;
-		idImage* specA = GetImageAt( 1 ) ? GetImageAt( 1 ) : globalImages->blackImage;
+		idImage* specA = GetImageAt( 1 ) ? GetImageAt( 1 ) : globalImages->defaultRmaoImage;
 		idImage* diffA = GetImageAt( 2 ) ? GetImageAt( 2 ) : globalImages->whiteImage;
 		idImage* bumpB = GetImageAt( 16 ) ? GetImageAt( 16 ) : globalImages->flatNormalMap;
-		idImage* specB = GetImageAt( 17 ) ? GetImageAt( 17 ) : globalImages->blackImage;
+		idImage* specB = GetImageAt( 17 ) ? GetImageAt( 17 ) : globalImages->defaultRmaoImage;
 		idImage* diffB = GetImageAt( 18 ) ? GetImageAt( 18 ) : globalImages->whiteImage;
 		if( dualDesc[1].bindings.empty() )
 		{
@@ -1110,7 +1110,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		}
 		const size_t baseSet1Count = baseDesc[1].bindings.size();
 		idImage* bumpB = GetImageAt( 16 ) ? GetImageAt( 16 ) : globalImages->flatNormalMap;
-		idImage* specB = GetImageAt( 17 ) ? GetImageAt( 17 ) : globalImages->blackImage;
+		idImage* specB = GetImageAt( 17 ) ? GetImageAt( 17 ) : globalImages->defaultRmaoImage;
 		idImage* diffB = GetImageAt( 18 ) ? GetImageAt( 18 ) : globalImages->whiteImage;
 		dualDesc[1].bindings[baseSet1Count + 0] = nvrhi::BindingSetItem::Texture_SRV( 30, ( nvrhi::ITexture* )bumpB->GetTextureID() );
 		dualDesc[1].bindings[baseSet1Count + 1] = nvrhi::BindingSetItem::Texture_SRV( 31, ( nvrhi::ITexture* )specB->GetTextureID() );
@@ -3037,15 +3037,13 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		{
 			desc[0].bindings = { uniformsBindingSetItem };
 		}
+		idImage* ssrDiff = GetImageAt( 2 ) ? GetImageAt( 2 ) : globalImages->whiteImage;
 		desc[1].bindings =
 		{
 			nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
-			nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() )
+			nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() ),
+			nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )ssrDiff->GetTextureID() )
 		};
-		if( census )
-		{
-			desc[1].bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID() ) );
-		}
 		// s0 the normal image's own sampler, as the plain G-buffer program binds it; s1 the forward's material sampler
 		desc[2].bindings =
 		{

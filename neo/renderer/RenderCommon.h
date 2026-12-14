@@ -2088,6 +2088,7 @@ extern idCVar r_pprDebug;
 extern idCVar r_dualLayerPbr;
 extern idCVar r_decalBrushBlend;
 extern idCVar r_slotMode;
+extern idCVar r_materialSlots;		// WP-BC7-SLOTS ( Stage 2 )
 extern idCVar r_pomMaxSteps;
 extern idCVar r_pomShadow;
 extern idCVar r_caustics;
@@ -2168,9 +2169,6 @@ extern idCVar r_lightFacingGate;
 // ---- END MS ----
 // ---- MS ( S3 ) ----
 extern idCVar r_diffuseSpecularShare;
-// ---- END MS ----
-// ---- MS ( S4 ) ----
-extern idCVar r_legacyMetalRamp;
 // ---- END MS ----
 // ---- MS ( T1 ) ----
 extern idCVar r_specularAA;
@@ -2925,9 +2923,7 @@ struct decalProjRuntime_t
 	idImage*					diffuseImage;
 	idVec3						diffuseColor;
 	idVec3						specularColor;
-	bool						usePbrB;
 	bool						hasRmaodB;
-	bool						diffuseBIsYCoCg;
 };
 // ---- END WP-DL1 ----
 
@@ -3159,7 +3155,7 @@ TR_BACKEND_DRAW
 
 typedef idVec4 rpMinimalSet[8];			// 128 bytes for minimal Vulkan push / DX12 root constant sizes
 typedef idVec4 rpNominalSet[16];		// 256 bytes for nominal Vulkan push / DX12 root constant sizes
-typedef idVec4 rpMaximalSet[80];		// 1280 bytes ( Set 11 = 72, Set 9 = 54 )
+typedef idVec4 rpMaximalSet[80];		// 1280 bytes, 80 entries ( Set 11 = 75, Set 9 = 63, Set 10 = 30 since WP-BC7-SLOTS )
 
 struct renderParmSet_t
 {

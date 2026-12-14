@@ -39,7 +39,6 @@ static const uint32 SSR_RT_MASK_ALPHA			= 0x02u;
 static const uint32 SSR_RT_MASK_CASTER			= 0x04u;
 static const uint32 SSR_RT_MASK_DECAL			= 0x08u;
 
-static const uint32 SSR_RT_SURF_PBR				= ( 1u << 16 );
 static const uint32 SSR_RT_SURF_TWO_SIDED		= ( 1u << 17 );
 static const uint32 SSR_RT_SURF_SKY				= ( 1u << 18 );
 static const uint32 SSR_RT_SURF_RECEIVES_LIGHT	= ( 1u << 19 );
@@ -51,8 +50,11 @@ static const uint32 SSR_RT_INST_IS_ALPHA		= 0x80000000u;
 // Bit 31 set in rtInstanceData_t::meta[1] when the instance reads skinned vertices from t_AnimVertexes (t37) and computes worldGeomN on the fly
 static const uint32 SSR_RT_ANIM_VERT_BIT		= 0x80000000u;
 
-static const uint32 SSR_RT_INTER_PBR			= 1u;
 static const uint32 SSR_RT_INTER_SSR			= 2u;
+static const uint32 SSR_RT_INTER_DIFFUSE_BC7	= 4u;	// the diffuse is BC7_SRGB: hardware-linearized RGB, no YCoCg decode / sRGB conversion
+// WP-BC7-SLOTS ( Stage 2 ): the material's RMAO.g is not metalness ( `metallic` keyword or specSlot sheen / sss / clearcoat ):
+// metal is the 8-bit scalar in bits 8..15 of the same word ( ( images.w >> 8 ) & 255 ) / 255. Bits 0, 3 and 8..15 were free
+static const uint32 SSR_RT_INTER_SCALAR_METALLIC	= 8u;
 static const uint32 SSR_RT_STAGE_CUBE			= ( 1u << 12 );
 static const uint32 SSR_RT_STAGE_EMISSIVE		= ( 1u << 13 );
 

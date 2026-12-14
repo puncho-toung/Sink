@@ -1219,38 +1219,26 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 		const float4 bumpMap = t_Tex2D[NonUniformResourceIndex( I.images.x )].SampleLevel( s_Material, bumpUV, bumpLod );
 		const float4 YCoCG = t_Tex2D[NonUniformResourceIndex( I.images.y )].SampleLevel( s_Material, baseUV, texLod );
 		const float4 specMapSRGB = t_Tex2D[NonUniformResourceIndex( I.images.z )].SampleLevel( s_Material, specUV, texLod );
-		const float3 diffuseMap = sRGBToLinearRGB( ConvertYCoCgToRGB( YCoCG ) );
+		// RT_INTER_DIFFUSE_BC7: BC7_SRGB, hardware-linearized on sample ( no YCoCg decode, no sRGB conversion )
+		const float3 diffuseMap = ( ( I.images.w & RT_INTER_DIFFUSE_BC7 ) != 0u ) ? YCoCG.rgb : sRGBToLinearRGB( ConvertYCoCgToRGB( YCoCG ) );
 
 		float3 localBump;
 		localBump.xy = bumpMap.wy - 0.5;
 		localBump.z = sqrt( abs( dot( localBump.xy, localBump.xy ) - 0.25 ) );
 		localBump = normalize( localBump );
 
-		const bool isPBR = ( I.images.w & RT_INTER_PBR ) != 0u;
-		float3 diffuseColor;
 		float3 diffuseNoSpec = diffuseMap;
-		float3 specularColor;
-		float baseRough;
-		float metallic;
-		if( isPBR )
-		{
-			baseRough = max( 0.045, specMapSRGB.r );
-			metallic = specMapSRGB.g;
-			diffuseColor = diffuseMap * ( 1.0 - metallic );
-			specularColor = lerp( float3( 0.04, 0.04, 0.04 ), diffuseMap, metallic );
-		}
-		else
-		{
-			diffuseColor = diffuseMap;
-			PBRFromSpecmap( specMapSRGB.rgb, specularColor, baseRough, 0.3 );
-			metallic = saturate( ( max( specularColor.r, max( specularColor.g, specularColor.b ) ) - 0.04 ) / 0.96 );
-		}
-		float hitAO = isPBR ? specMapSRGB.b : 1.0;
+		float baseRough = max( 0.045, specMapSRGB.r );
+		float metallic = ( ( I.images.w & RT_INTER_SCALAR_METALLIC ) != 0u )
+			? ( float( ( I.images.w >> 8u ) & 255u ) * ( 1.0 / 255.0 ) )
+			: specMapSRGB.g;
+		float3 diffuseColor = diffuseMap * ( 1.0 - metallic );
+		float3 specularColor = lerp( float3( 0.04, 0.04, 0.04 ), diffuseMap, metallic );
+		float hitAO = specMapSRGB.b;
 
 		const bool hasDualLayer = ( surf.extra.z != RT_NO_INDEX );
 		float3 effDiffStage = I.diffuseColor.rgb;
 		float3 effSpecStage = I.specularColor.rgb;
-		float pbrSpecWeight = isPBR ? 1.0 : 0.0;
 		float bumpVar = bumpMap.x;
 		if( hasDualLayer )
 		{
@@ -1265,9 +1253,9 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 			}
 			const bool dlHasRmaodB = ( DL.images.w & 1u ) != 0u;
 			const bool dlBlendFromRed = ( DL.images.w & 4u ) != 0u;
-			const bool dlUsePbrB = ( DL.images.w & 8u ) != 0u;
 			const bool dlHasRmaodA = ( DL.images.w & 16u ) != 0u;
 			const bool dlDiffBIsYCoCg = ( DL.images.w & 32u ) != 0u;
+			const bool dlDiffBIsLinearBC7 = ( DL.images.w & 64u ) != 0u;
 
 			const float2 bumpBUV = RtStageUV( st, DL.bumpS, DL.bumpT );
 			const float2 diffBUV = RtStageUV( st, DL.diffuseS, DL.diffuseT );
@@ -1283,7 +1271,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 			const float4 bumpMapB = t_Tex2D[NonUniformResourceIndex( DL.images.x )].SampleLevel( s_Material, bumpBUV, bumpLodB );
 			const float4 diffRawB = t_Tex2D[NonUniformResourceIndex( DL.images.y )].SampleLevel( s_Material, diffBUV, texLodB );
 			const float4 specMapBSRGB = t_Tex2D[NonUniformResourceIndex( DL.images.z )].SampleLevel( s_Material, diffBUV, texLodB );
-			const float3 diffuseMapB = dlDiffBIsYCoCg ? sRGBToLinearRGB( ConvertYCoCgToRGB( diffRawB ) ) : sRGBToLinearRGB( diffRawB.rgb );
+			const float3 diffuseMapB = dlDiffBIsLinearBC7 ? diffRawB.rgb : ( dlDiffBIsYCoCg ? sRGBToLinearRGB( ConvertYCoCgToRGB( diffRawB ) ) : sRGBToLinearRGB( diffRawB.rgb ) );
 
 			float3 localBumpB;
 			localBumpB.xy = bumpMapB.wy - 0.5;
@@ -1298,24 +1286,11 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 			localBump = normalize( lerp( localBump, localBumpB, dlW ) );
 			bumpVar = lerp( bumpVar, bumpMapB.x, dlW );
 
-			float3 diffuseColorB;
-			float3 specularColorB;
-			float baseRoughB;
-			float metallicB;
-			if( dlUsePbrB )
-			{
-				baseRoughB = max( 0.045, specMapBSRGB.r );
-				metallicB = specMapBSRGB.g;
-				diffuseColorB = diffuseMapB * ( 1.0 - metallicB );
-				specularColorB = lerp( float3( 0.04, 0.04, 0.04 ), diffuseMapB, metallicB );
-			}
-			else
-			{
-				diffuseColorB = diffuseMapB;
-				PBRFromSpecmap( specMapBSRGB.rgb, specularColorB, baseRoughB, 0.3 );
-				metallicB = saturate( ( max( specularColorB.r, max( specularColorB.g, specularColorB.b ) ) - 0.04 ) / 0.96 );
-			}
-			const float hitAOB = dlUsePbrB ? specMapBSRGB.b : 1.0;
+			const float baseRoughB = max( 0.045, specMapBSRGB.r );
+			const float metallicB = specMapBSRGB.g;
+			const float3 diffuseColorB = diffuseMapB * ( 1.0 - metallicB );
+			const float3 specularColorB = lerp( float3( 0.04, 0.04, 0.04 ), diffuseMapB, metallicB );
+			const float hitAOB = specMapBSRGB.b;
 
 			diffuseColor = lerp( diffuseColor, diffuseColorB, dlW );
 			diffuseNoSpec = lerp( diffuseNoSpec, diffuseMapB, dlW );
@@ -1325,7 +1300,6 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 			hitAO = lerp( hitAO, hitAOB, dlW );
 			effDiffStage = lerp( effDiffStage, DL.diffuseColor.rgb, dlW );
 			effSpecStage = lerp( effSpecStage, DL.specularColor.rgb, dlW );
-			pbrSpecWeight = lerp( pbrSpecWeight, dlUsePbrB ? 1.0 : 0.0, dlW );
 		}
 
 		float3 nModel = localBump.x * localT + localBump.y * localB + localBump.z * localN;
@@ -1607,7 +1581,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 				const float D = Distribution_GGX( hdotN, rr );
 				const float Vis = Visibility_SmithGGXHammon( vdotN, ldotN, rr );
 				const float3 F = Fresnel_Schlick( specularColor, vdotH );
-				float3 specLight = D * Vis * F * ldotN * effSpecStage * lerp( PI, 1.0, pbrSpecWeight );
+				float3 specLight = D * Vis * F * ldotN * effSpecStage;
 				specLight = min( specLight * ( 1.0 + specularColor * energyFactor ), float3( 64.0, 64.0, 64.0 ) );
 
 				const bool legacyNoSpec = ( L.meta.x & RT_LIGHT_NOSPECULAR ) != 0u;
@@ -1620,7 +1594,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 				float3 diffLight = dCol * ldotN * effDiffStage;
 				if( !legacyNoSpec && !bounceNoSpec && any( effSpecStage > 0.0 ) )
 				{
-					diffLight *= lerp( float3( 1.0, 1.0, 1.0 ), saturate( 1.0 - F ), pbrSpecWeight );
+					diffLight *= saturate( 1.0 - F );
 				}
 				const float microShadow = ( microCone > 0.0 ) ? LK_MicroShadow( microCone, vdotN, ldotN, g_Rt.shadeParms.x ) : 1.0;
 				const float3 contrib = ( diffLight + specLight ) * ( facingGate * microShadow ) * lightColor * vcolMod;

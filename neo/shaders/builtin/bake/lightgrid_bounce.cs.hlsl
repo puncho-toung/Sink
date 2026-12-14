@@ -248,7 +248,8 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 									 float2( dot( I.diffuseS.xy, stDx ), dot( I.diffuseT.xy, stDx ) ), float2( dot( I.diffuseS.xy, stDy ), dot( I.diffuseT.xy, stDy ) ) );
 				const float4 specMapSRGB = t_Tex2D[NonUniformResourceIndex( I.images.z )].SampleGrad( s_Material, specUV,
 										   float2( dot( I.specularS.xy, stDx ), dot( I.specularT.xy, stDx ) ), float2( dot( I.specularS.xy, stDy ), dot( I.specularT.xy, stDy ) ) );
-				const float3 diffuseMap = sRGBToLinearRGB( ConvertYCoCgToRGB( YCoCG ) );
+				// RB_INTER_DIFFUSE_BC7: BC7_SRGB, hardware-linearized on sample ( no YCoCg decode, no sRGB conversion )
+				const float3 diffuseMap = ( ( I.images.w & RB_INTER_DIFFUSE_BC7 ) != 0 ) ? YCoCG.rgb : sRGBToLinearRGB( ConvertYCoCgToRGB( YCoCG ) );
 
 				float3 localNormal;
 				localNormal.xy = bumpMap.wy - 0.5;
@@ -277,27 +278,14 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 				const float3 globalNormal = normalize( localNormal.x * T + localNormal.y * B + localNormal.z * N );
 				const float vDotN = saturate( dot( globalView, globalNormal ) );
 
-				float roughness;
-				float ao;
-				float3 diffuseColor;
-				float3 specularColor;
-				if( ( I.images.w & RB_INTER_PBR ) != 0 )
-				{
-					// the PBR program ( USE_PBR 1 )
-					const float metallic = specMapSRGB.g;
-					roughness = ApplySpecularAA( specMapSRGB.r, xSpecAdd );
-					ao = specMapSRGB.b;
-					diffuseColor = diffuseMap * ( 1.0 - metallic );
-					specularColor = lerp( _float3( 0.04 ), diffuseMap, metallic );
-				}
-				else
-				{
-					// the other ( USE_PBR 0: KENNY_PBR )
-					ao = 1.0;
-					diffuseColor = diffuseMap;
-					PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness, 0.3 );		// the _def rows' metal ramp: r_legacyMetalRamp's default
-					roughness = ApplySpecularAA( roughness, xSpecAdd );
-				}
+				// the one ( PBR ) program: every specular image is _rmao / _rmaod
+				const float metallic = ( ( I.images.w & uint( RB_INTER_SCALAR_METALLIC ) ) != 0u )
+					? ( float( ( I.images.w >> 8u ) & 255u ) * ( 1.0 / 255.0 ) )
+					: specMapSRGB.g;
+				const float roughness = ApplySpecularAA( specMapSRGB.r, xSpecAdd );
+				const float ao = specMapSRGB.b;
+				const float3 diffuseColor = diffuseMap * ( 1.0 - metallic );
+				const float3 specularColor = lerp( _float3( 0.04 ), diffuseMap, metallic );
 
 				// ---- WP-R2 ( Wave 1B ): clamp bounce-bake irradiance lookup above geomN's horizon ( dot >= -0.05 ) ----
 				float3 bounceNormal = globalNormal;
@@ -327,7 +315,7 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 				lit = ignoresVertexColor ? amb : lit + amb;
 			}
 
-			// the chain after the lit colour, by its slope ( lightgrid_shade.cs USE_PBR 1's tail, in its order )
+			// the chain after the lit colour, by its slope ( lightgrid_shade.cs's tail, in its order )
 			float3 slope = float3( 1.0, 1.0, 1.0 );
 			const uint lastStage = surf.extra.z + surf.extra.w;
 			for( uint si = surf.extra.z; si < lastStage; si++ )

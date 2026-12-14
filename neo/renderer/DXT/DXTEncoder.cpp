@@ -5788,6 +5788,17 @@ void idDxtEncoder::CompressImageR11G11B10_BC6Fast_Generic( const byte* inBuf, by
 #if defined(USE_INTRINSICS_SSE) || defined(USE_INTRINSICS_NEON)
 #include "../../libs/ispc_texcomp/ispc_texcomp.h"
 
+// idlib/Str.h turns strcmp and strncmp into other names; the standard headers below are read without that
+#pragma push_macro( "strcmp" )
+#pragma push_macro( "strncmp" )
+#undef strcmp
+#undef strncmp
+#include <system_error>
+#include <thread>
+#include <vector>
+#pragma pop_macro( "strncmp" )
+#pragma pop_macro( "strcmp" )
+
 /*
 ========================
 ConvertR11G11B10ImageToFP16
@@ -5824,6 +5835,63 @@ static void ConvertR11G11B10ImageToFP16( const byte* inBuf, int width, int heigh
 
 /*
 ========================
+CompressR11G11B10_BC6_Common
+
+The one BC6H encode of the engine: R11G11B10 -> FP16 into the caller's scratch ( width * height * 4 halves ), then
+ISPCTextureCompressor with the "basic" ( hq == false ) or the "slow" ( hq == true ) BC6H profile. The serial encoders
+and the probe bake's encode jobs all end here, so both paths write the same bytes for the same hq.
+The caller checks the size ( multiples of 4, at least 4x4 ) and the pointers.
+========================
+*/
+static void CompressR11G11B10_BC6_Common( const byte* inBuf, byte* outBuf, int width, int height, halfFloat_t* scratch, bool hq )
+{
+	bc6h_enc_settings settings;
+	if( hq )
+	{
+		GetProfile_bc6h_slow( &settings );
+	}
+	else
+	{
+		GetProfile_bc6h_basic( &settings );
+	}
+
+	ConvertR11G11B10ImageToFP16( inBuf, width, height, scratch );
+
+	rgba_surface surface;
+	surface.ptr = reinterpret_cast<unsigned char*>( scratch );
+	surface.width = width;
+	surface.height = height;
+	surface.stride = width * 4 * sizeof( halfFloat_t );
+
+	CompressBlocksBC6H( &surface, outBuf, &settings );
+}
+
+/*
+========================
+CompressR11G11B10_BC6_Alloc
+CompressR11G11B10_BC6_Common with its own FP16 scratch
+========================
+*/
+static void CompressR11G11B10_BC6_Alloc( const byte* inBuf, byte* outBuf, int width, int height, bool hq )
+{
+	halfFloat_t* fp16Buf = nullptr;
+	try
+	{
+		fp16Buf = new halfFloat_t[width * height * 4];
+	}
+	catch( const std::bad_alloc& e )
+	{
+		idLib::Error( "Couldn't alloc FP16 buffer for BC6H compression: %s", e.what() );
+		return;
+	}
+
+	CompressR11G11B10_BC6_Common( inBuf, outBuf, width, height, fp16Buf, hq );
+
+	delete[] fp16Buf;
+}
+
+/*
+========================
 idDxtEncoder::CompressImageR11G11B10_BC6Fast_SIMD
 ISPC-Variant with ISPCTextureCompressor for BC6H
 ========================
@@ -5840,58 +5908,182 @@ void idDxtEncoder::CompressImageR11G11B10_BC6Fast_SIMD( const byte* inBuf, byte*
 	this->height = height;
 	this->outData = outBuf;
 
-	bc6h_enc_settings settings;
-	GetProfile_bc6h_basic( &settings );
+	CompressR11G11B10_BC6_Alloc( inBuf, outBuf, width, height, false );
+}
 
-	halfFloat_t* fp16Buf = nullptr;
-	try
+/*
+========================
+idDxtEncoder::CompressImageR11G11B10_BC6HQ
+ISPC-Variant with ISPCTextureCompressor for BC6H, "slow" profile
+========================
+*/
+void idDxtEncoder::CompressImageR11G11B10_BC6HQ( const byte* inBuf, byte* outBuf, int width, int height )
+{
+	if( width < 4 || height < 4 || ( width & 3 ) != 0 || ( height & 3 ) != 0 )
 	{
-		fp16Buf = new halfFloat_t[width * height * 4];
-	}
-	catch( const std::bad_alloc& e )
-	{
-		idLib::Error( "Couldn't alloc FP16 buffer for BC6H compression: %s", e.what() );
+		idLib::Warning( "Invalid dimensions for BC6H compression: %dx%d", width, height );
 		return;
 	}
 
-	ConvertR11G11B10ImageToFP16( inBuf, width, height, fp16Buf );
+	this->width = width;
+	this->height = height;
+	this->outData = outBuf;
 
-	rgba_surface surface;
-	surface.ptr = reinterpret_cast<unsigned char*>( fp16Buf );
-	surface.width = width;
-	surface.height = height;
-	surface.stride = width * 4 * sizeof( halfFloat_t );
-
-	CompressBlocksBC6H( &surface, outBuf, &settings );
-
-	delete[] fp16Buf;
+	CompressR11G11B10_BC6_Alloc( inBuf, outBuf, width, height, true );
 }
 
-// ---- TRACK J ( WP-J34 ): the probe bake's encode jobs: CompressImageR11G11B10_BC6Fast_SIMD's own calls, without its
-// messages ( a job thread prints nothing and raises nothing ) and with the caller's half-float scratch ( width * height
-// * 4 halves ). False for a size it refuses; the bytes written are those of CompressImageR11G11B10_BC6Fast_SIMD ----
-bool R_CompressR11G11B10_BC6Fast_Job( const byte* inBuf, byte* outBuf, int width, int height, halfFloat_t* scratch )
+// ---- TRACK J ( WP-J34 ): the probe bake's encode jobs: the calls of CompressImageR11G11B10_BC6Fast_SIMD ( hq false )
+// or CompressImageR11G11B10_BC6HQ ( hq true ), without their messages ( a job thread prints nothing and raises nothing )
+// and with the caller's half-float scratch ( width * height * 4 halves ). False for a size it refuses; the bytes
+// written are those of the serial encoder with the same hq ( both go through CompressR11G11B10_BC6_Common ) ----
+bool R_CompressR11G11B10_BC6Fast_Job( const byte* inBuf, byte* outBuf, int width, int height, halfFloat_t* scratch, bool hq )
 {
 	if( width < 4 || height < 4 || ( width & 3 ) != 0 || ( height & 3 ) != 0 || scratch == NULL || inBuf == NULL || outBuf == NULL )
 	{
 		return false;
 	}
 
-	bc6h_enc_settings settings;
-	GetProfile_bc6h_basic( &settings );
-
-	ConvertR11G11B10ImageToFP16( inBuf, width, height, scratch );
-
-	rgba_surface surface;
-	surface.ptr = reinterpret_cast<unsigned char*>( scratch );
-	surface.width = width;
-	surface.height = height;
-	surface.stride = width * 4 * sizeof( halfFloat_t );
-
-	CompressBlocksBC6H( &surface, outBuf, &settings );
+	CompressR11G11B10_BC6_Common( inBuf, outBuf, width, height, scratch, hq );
 	return true;
 }
+
+// the former 5-argument form ( hq false ), so a caller with the old declaration still links
+bool R_CompressR11G11B10_BC6Fast_Job( const byte* inBuf, byte* outBuf, int width, int height, halfFloat_t* scratch )
+{
+	return R_CompressR11G11B10_BC6Fast_Job( inBuf, outBuf, width, height, scratch, false );
+}
 // ---- END TRACK J ----
+
+/*
+========================
+idDxtEncoder::CompressImageBC7_Internal
+
+BC7 with ISPCTextureCompressor, 4-byte RGBA input. Profiles: RGB fast / slow ( input alpha ignored; the decoded
+alpha is not reliable, mode 6 blocks give 254 for an opaque input ) or RGBA alpha_fast / alpha_slow.
+
+Images of at least 64x64 texels are cut into contiguous strips of whole block rows, one per thread ( at most 8 ),
+on std::thread: the engine's job manager is not started in rbdmap, which links this encoder too. Every block is
+encoded on its own, so the bytes do not depend on the strip count.
+========================
+*/
+void idDxtEncoder::CompressImageBC7_Internal( const byte* inBuf, byte* outBuf, int width, int height, bool useAlpha, bool hq )
+{
+	if( width < 4 || height < 4 || ( width & 3 ) != 0 || ( height & 3 ) != 0 || inBuf == NULL || outBuf == NULL )
+	{
+		idLib::Warning( "Invalid dimensions for BC7 compression: %dx%d", width, height );
+		return;
+	}
+
+	this->width = width;
+	this->height = height;
+	this->outData = outBuf;
+
+	bc7_enc_settings settings;
+	if( !useAlpha && !hq )
+	{
+		GetProfile_fast( &settings );
+	}
+	else if( !useAlpha && hq )
+	{
+		GetProfile_slow( &settings );
+	}
+	else if( useAlpha && !hq )
+	{
+		GetProfile_alpha_fast( &settings );
+	}
+	else
+	{
+		GetProfile_alpha_slow( &settings );
+	}
+
+	const int numBlockRows = height / 4;
+	int numThreads = 1;
+	if( width * height >= 64 * 64 && height >= 8 )
+	{
+		numThreads = Min( numBlockRows, Min( 8, Max( 1, ( int )std::thread::hardware_concurrency() ) ) );
+	}
+
+	if( numThreads <= 1 )
+	{
+		rgba_surface surface;
+		surface.ptr = const_cast<uint8_t*>( inBuf );
+		surface.width = width;
+		surface.height = height;
+		surface.stride = width * 4;
+
+		CompressBlocksBC7( &surface, outBuf, &settings );
+		return;
+	}
+
+	// strip t: block rows [br0, br1), the input rows from br0 * 4 and the output blocks from br0 * ( width / 4 )
+#if defined( USE_INTRINSICS_SSE )
+	const unsigned int callerMxcsr = _mm_getcsr();
+#endif
+	auto encodeStrip = [inBuf, outBuf, width, numBlockRows, numThreads, settings
+#if defined( USE_INTRINSICS_SSE )
+		, callerMxcsr
+#endif
+	]( int t )
+	{
+#if defined( USE_INTRINSICS_SSE )
+		_mm_setcsr( callerMxcsr );
+#endif
+		const int br0 = ( t * numBlockRows ) / numThreads;
+		const int br1 = ( ( t + 1 ) * numBlockRows ) / numThreads;
+		const int stripH = ( br1 - br0 ) * 4;
+		if( stripH <= 0 )
+		{
+			return;
+		}
+
+		rgba_surface s;
+		s.ptr = const_cast<uint8_t*>( inBuf + ( size_t )br0 * 4 * width * 4 );
+		s.width = width;
+		s.height = stripH;
+		s.stride = width * 4;
+
+		byte* dst = outBuf + ( size_t )br0 * ( width / 4 ) * 16;
+
+		bc7_enc_settings localSettings = settings;
+		CompressBlocksBC7( &s, dst, &localSettings );
+	};
+
+	std::vector<std::thread> workers;
+	workers.reserve( numThreads - 1 );
+	for( int t = 1; t < numThreads; t++ )
+	{
+		try
+		{
+			workers.emplace_back( encodeStrip, t );
+		}
+		catch( const std::system_error& )
+		{
+			// no thread to be had: this strip runs on the calling thread
+			encodeStrip( t );
+		}
+	}
+
+	encodeStrip( 0 );
+
+	for( size_t i = 0; i < workers.size(); i++ )
+	{
+		workers[i].join();
+	}
+}
+
+#else // #if defined(USE_INTRINSICS_SSE) || defined(USE_INTRINSICS_NEON)
+
+void idDxtEncoder::CompressImageR11G11B10_BC6HQ( const byte* inBuf, byte* outBuf, int width, int height )
+{
+	idLib::FatalError( "idDxtEncoder::CompressImageR11G11B10_BC6HQ not implemented" );
+}
+
+void idDxtEncoder::CompressImageBC7_Internal( const byte* inBuf, byte* outBuf, int width, int height, bool useAlpha, bool hq )
+{
+	/* not implemented */ assert( 0 );
+	idLib::FatalError( "idDxtEncoder: BC7 compression needs ISPCTextureCompressor ( USE_INTRINSICS_SSE or USE_INTRINSICS_NEON )" );
+}
+
 #endif // #if defined(USE_INTRINSICS_SSE) || defined(USE_INTRINSICS_NEON)
 
 #else
@@ -6028,9 +6220,28 @@ void idDxtEncoder::CompressImageR11G11B10_BC6Fast_SIMD( const byte* inBuf, byte*
 
 #endif
 
-void idDxtEncoder::CompressImageR11G11B10_BC6HQ( const byte* inBuf, byte* outBuf, int width, int height )
+/*
+========================
+idDxtEncoder::CompressImageRGB_BC7Fast / CompressImageRGB_BC7HQ / CompressImageRGBA_BC7Fast / CompressImageRGBA_BC7HQ
+========================
+*/
+void idDxtEncoder::CompressImageRGB_BC7Fast( const byte* inBuf, byte* outBuf, int width, int height )
 {
-	// TODO
-	idLib::FatalError( "idDxtEncoder::CompressImageR11G11B10_BC6HQ not implemented" );
+	CompressImageBC7_Internal( inBuf, outBuf, width, height, false, false );
+}
+
+void idDxtEncoder::CompressImageRGB_BC7HQ( const byte* inBuf, byte* outBuf, int width, int height )
+{
+	CompressImageBC7_Internal( inBuf, outBuf, width, height, false, true );
+}
+
+void idDxtEncoder::CompressImageRGBA_BC7Fast( const byte* inBuf, byte* outBuf, int width, int height )
+{
+	CompressImageBC7_Internal( inBuf, outBuf, width, height, true, false );
+}
+
+void idDxtEncoder::CompressImageRGBA_BC7HQ( const byte* inBuf, byte* outBuf, int width, int height )
+{
+	CompressImageBC7_Internal( inBuf, outBuf, width, height, true, true );
 }
 // RB end

@@ -30,9 +30,10 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 //   bit 0 (1):     hasRmaodB ( _rmaod.a linear height on t_Specular2 )
 //   bit 1 (2):     useSsr ( t26 _ssrResolved active in view )
 //   bit 2 (4):     blendFromRed ( DL0 vertex blend weight in vertex.color.r instead of .a )
-//   bit 3 (8):     usePbrB ( Layer B t_Specular2 is _rmao/_rmaod vs legacy specmap )
+//   bit 3 (8):     unused ( retired usePbrB; Layer B is always PBR )
 //   bit 4 (16):    hasRmaodA ( _rmaod.a linear height on t_Specular )
-//   bit 5 (32):    diffuseBIsYCoCg ( t_Diffuse2 uses TD_DIFFUSE YCoCg vs RGBA sRGB )
+//   bit 5 (32):    diffuseBIsYCoCg ( t_Diffuse2 is YCoCg-DXT5 vs RGBA sRGB )
+//   bit 6 (64):    diffuseBIsLinearBC7 ( t_Diffuse2 is BC7_SRGB: hardware-linearized RGB, no YCoCg decode / sRGB conversion, alpha 1 )
 //   bits 8..15:    DL0 heightBias encoded as 0..255 -> [-1, +1]; DL1 opacity encoded as 0..255 -> [0, 1]
 //   bits 16..17:   DL1 decalMode ( 0 = full, 1 = normalAO, 2 = heightPbr )
 // rpLayerBDiffuseModifier.w: > 0 -> DL0 sharpness; < 0 -> -sharpness in WP-DL1 decalProj mode.

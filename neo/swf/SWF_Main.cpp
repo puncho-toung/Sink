@@ -202,12 +202,20 @@ idSWF::idSWF( const char* filename_, idSoundWorld* soundWorld_, bool exportJSON,
 		{
 			//idLib::Warning( "failed to load atlas '%s'", atlasFileName.c_str() );
 
-			idStrStatic< MAX_OSPATH > generatedName = atlasFileName;
-			generatedName.StripFileExtension();
-			idImage::GetGeneratedName( generatedName, TD_DEFAULT, CF_2D );
+			idStrStatic< MAX_OSPATH > atlasStem = atlasFileName;
+			atlasStem.StripFileExtension();
+			idStrStatic< MAX_OSPATH > generatedName = atlasStem;
+			idImage::GetGeneratedName( generatedName, TD_DEFAULT, CF_2D, 1, 0 );
 
 			idBinaryImage im( generatedName );
 			ID_TIME_T binaryFileTime = im.LoadFromGeneratedFile( FILE_NOT_FOUND_TIMESTAMP );
+			if( binaryFileTime == FILE_NOT_FOUND_TIMESTAMP )
+			{
+				generatedName = atlasStem;
+				idImage::GetGeneratedName( generatedName, TD_DEFAULT, CF_2D );
+				im.SetName( generatedName );
+				binaryFileTime = im.LoadFromGeneratedFile( FILE_NOT_FOUND_TIMESTAMP );
+			}
 
 			if( binaryFileTime != FILE_NOT_FOUND_TIMESTAMP )
 			{
@@ -259,6 +267,11 @@ idSWF::idSWF( const char* filename_, idSoundWorld* soundWorld_, bool exportJSON,
 						}
 						*/
 					}
+				}
+				else if( imgHeader.format == FMT_BC7 || imgHeader.format == FMT_BC7_SRGB )
+				{
+					idDxtDecoder dxt;
+					dxt.DecompressImageBC7( data, rgba.Ptr(), img.width, img.height );
 				}
 				else if( imgHeader.format == FMT_LUM8 || imgHeader.format == FMT_INT8 )
 				{

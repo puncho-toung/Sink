@@ -1499,9 +1499,7 @@ void idRenderWorldLocal::RebuildDecalProjLookup()
 		idImage* specImg = NULL;
 		idImage* diffImg = NULL;
 		idImage* ambImg = NULL;
-		bool usePbrB = false;
 		bool hasRmaodB = false;
-		bool diffuseBIsYCoCg = false;
 
 		if( mat != NULL )
 		{
@@ -1535,30 +1533,22 @@ void idRenderWorldLocal::RebuildDecalProjLookup()
 		{
 			bumpImg = globalImages->flatNormalMap;
 		}
-		if( specImg != NULL )
+		const bool hasAuthoredSpec = ( specImg != NULL && specImg != globalImages->blackImage );
+		if( hasAuthoredSpec )
 		{
 			const textureUsage_t u = specImg->GetUsage();
 			if( u == TD_SPECULAR_PBR_RMAOD )
 			{
-				usePbrB = true;
 				hasRmaodB = true;
-			}
-			else if( u == TD_SPECULAR_PBR_RMAO )
-			{
-				usePbrB = true;
 			}
 		}
 		else
 		{
-			specImg = globalImages->blackImage;
+			specImg = globalImages->defaultRmaoImage;
 		}
 
 		idImage* chosenDiff = ( diffImg != NULL ) ? diffImg : ambImg;
-		if( chosenDiff != NULL )
-		{
-			diffuseBIsYCoCg = ( chosenDiff->GetUsage() == TD_DIFFUSE );
-		}
-		else
+		if( chosenDiff == NULL )
 		{
 			chosenDiff = globalImages->whiteImage;
 		}
@@ -1608,10 +1598,15 @@ void idRenderWorldLocal::RebuildDecalProjLookup()
 				rt.specularImage = specImg;
 				rt.diffuseImage = chosenDiff;
 				rt.diffuseColor.Set( 1.0f, 1.0f, 1.0f );
-				rt.specularColor.Set( 1.0f, 1.0f, 1.0f );
-				rt.usePbrB = usePbrB;
+				if( hasAuthoredSpec )
+				{
+					rt.specularColor.Set( 1.0f, 1.0f, 1.0f );
+				}
+				else
+				{
+					rt.specularColor.Zero();
+				}
 				rt.hasRmaodB = hasRmaodB;
-				rt.diffuseBIsYCoCg = diffuseBIsYCoCg;
 
 				runtimeId = decalProjRuntimes.Num();	// 1-based!
 				areaToRuntime.Append( idVec2i( areaNum, runtimeId ) );

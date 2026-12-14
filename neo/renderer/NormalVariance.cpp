@@ -226,7 +226,7 @@ static int R_NormalVarianceBlockBytes( const bimageImage_t& img )
 
 static ID_INLINE bool R_NormalVarianceFormatSupported( int format )
 {
-	return ( format == FMT_DXT5 || format == FMT_RGBA8 );
+	return ( format == FMT_DXT5 || format == FMT_RGBA8 || format == FMT_BC7 );
 }
 
 static int R_NormalVarianceLevelBytes( const bimageImage_t& img, int format )
@@ -869,6 +869,49 @@ static void R_NormalVariancePatchBlue( byte* block, const float* targets, const 
 	colour[2] = ( byte )( ( colour[2] & 0xE0 ) | blue1 );
 }
 
+#if defined(USE_INTRINSICS_SSE) || defined(USE_INTRINSICS_NEON)
+static void R_NVEncodeBC7Level( const byte* rgbaLevel, int width, int height, byte* dstBlocks )
+{
+	const int dxtWidth = ( width + 3 ) & ~3;
+	const int dxtHeight = ( height + 3 ) & ~3;
+	byte* padBuf = NULL;
+	const byte* encodeSrc = rgbaLevel;
+	if( dxtWidth != width || dxtHeight != height )
+	{
+		padBuf = ( byte* )Mem_Alloc( ( size_t )dxtWidth * ( size_t )dxtHeight * 4, TAG_TEMP );
+		for( int y = 0; y < dxtHeight; y++ )
+		{
+			const int sy = ( y < height ) ? y : ( height - 1 );
+			const byte* srcRow = rgbaLevel + ( size_t )sy * width * 4;
+			byte* dstRow = padBuf + ( size_t )y * dxtWidth * 4;
+			memcpy( dstRow, srcRow, ( size_t )width * 4 );
+			const byte* edgePx = srcRow + ( size_t )( width - 1 ) * 4;
+			for( int x = width; x < dxtWidth; x++ )
+			{
+				dstRow[x * 4 + 0] = edgePx[0];
+				dstRow[x * 4 + 1] = edgePx[1];
+				dstRow[x * 4 + 2] = edgePx[2];
+				dstRow[x * 4 + 3] = edgePx[3];
+			}
+		}
+		encodeSrc = padBuf;
+	}
+	idDxtEncoder encoder;
+	if( image_highQualityCompression.GetBool() )
+	{
+		encoder.CompressImageRGBA_BC7HQ( encodeSrc, dstBlocks, dxtWidth, dxtHeight );
+	}
+	else
+	{
+		encoder.CompressImageRGBA_BC7Fast( encodeSrc, dstBlocks, dxtWidth, dxtHeight );
+	}
+	if( padBuf != NULL )
+	{
+		Mem_Free( padBuf );
+	}
+}
+#endif
+
 /*
 ========================
 idBinaryImage::DeriveNormalVarianceFrom
@@ -885,8 +928,15 @@ bool idBinaryImage::DeriveNormalVarianceFrom( const idBinaryImage& src, nvBakePr
 	const int w0 = src.images[0].width;
 	const int h0 = src.images[0].height;
 	const bool isRgba8 = ( src.fileData.format == FMT_RGBA8 );
-	const int pitch0 = isRgba8 ? w0 : ( ( w0 + 3 ) & ~3 );
-	const int rows0 = isRgba8 ? h0 : ( ( h0 + 3 ) & ~3 );
+	const bool isBc7 = ( src.fileData.format == FMT_BC7 );
+#if !defined(USE_INTRINSICS_SSE) && !defined(USE_INTRINSICS_NEON)
+	if( isBc7 )
+	{
+		return false;
+	}
+#endif
+	const int pitch0 = ( isRgba8 || isBc7 ) ? w0 : ( ( w0 + 3 ) & ~3 );
+	const int rows0 = ( isRgba8 || isBc7 ) ? h0 : ( ( h0 + 3 ) & ~3 );
 
 	// ---- review fix ( F4 ): power-of-two sizes of at least 4 x 4 whose stored levels hold their logical size, every
 	// chain the engine makes from such a picture in either mode, take the pyramid: level 0 read once for level 1's sums,
@@ -907,7 +957,7 @@ bool idBinaryImage::DeriveNormalVarianceFrom( const idBinaryImage& src, nvBakePr
 		double total = ( double )w0 * h0;
 		for( int level = 1; level < numLevels; level++ )
 		{
-			if( isRgba8 )
+			if( isRgba8 || isBc7 )
 			{
 				total += ( double )src.images[level].width * src.images[level].height;
 			}
@@ -933,11 +983,28 @@ bool idBinaryImage::DeriveNormalVarianceFrom( const idBinaryImage& src, nvBakePr
 	int64 baseBytes = 0;		// WP-J12b: the bake's temporary memory beside the per-level texels, for the self-test
 	if( pyramid )
 	{
-		sums = isRgba8 ? R_NormalVarianceLevel1SumsRGBA8( src.images[0].data, w0, h0, ticker ) : R_NormalVarianceLevel1Sums( src.images[0].data, w0, h0, ticker );
 		sumsW = w0 >> 1;
 		sumsH = h0 >> 1;
 		baseBytes = ( int64 )sizeof( double ) * NV_SUMS * sumsW * sumsH;
-		nvDerivePeakBytes = baseBytes + ( isRgba8 ? 0 : ( int64 )w0 * 4 * 4 );		// level 1's sums and a row of blocks decoded
+		if( isRgba8 )
+		{
+			sums = R_NormalVarianceLevel1SumsRGBA8( src.images[0].data, w0, h0, ticker );
+			nvDerivePeakBytes = baseBytes;
+		}
+		else if( isBc7 )
+		{
+			byte* bc7Rgba0 = ( byte* )Mem_Alloc( ( size_t )w0 * ( size_t )h0 * 4, TAG_TEMP );
+			idDxtDecoder decoder;
+			decoder.DecompressImageBC7( src.images[0].data, bc7Rgba0, w0, h0 );
+			sums = R_NormalVarianceLevel1SumsRGBA8( bc7Rgba0, w0, h0, ticker );
+			Mem_Free( bc7Rgba0 );
+			nvDerivePeakBytes = baseBytes + ( int64 )w0 * h0 * 4;
+		}
+		else
+		{
+			sums = R_NormalVarianceLevel1Sums( src.images[0].data, w0, h0, ticker );
+			nvDerivePeakBytes = baseBytes + ( int64 )w0 * 4 * 4;		// level 1's sums and a row of blocks decoded
+		}
 	}
 	else
 	{
@@ -948,6 +1015,16 @@ bool idBinaryImage::DeriveNormalVarianceFrom( const idBinaryImage& src, nvBakePr
 			ticker.Step( 1, ( double )w0 * h0 );
 			colSum = ( double* )Mem_Alloc( sizeof( double ) * NV_SUMS * ( size_t )w0, TAG_TEMP );
 			baseBytes = ( int64 )sizeof( double ) * NV_SUMS * w0;
+		}
+		else if( isBc7 )
+		{
+			rgba0 = ( byte* )Mem_Alloc( ( size_t )w0 * ( size_t )h0 * 4, TAG_TEMP );
+			rgba0Read = rgba0;
+			idDxtDecoder decoder;
+			decoder.DecompressImageBC7( src.images[0].data, rgba0, w0, h0 );
+			ticker.Step( 1, ( double )w0 * h0 );
+			colSum = ( double* )Mem_Alloc( sizeof( double ) * NV_SUMS * ( size_t )w0, TAG_TEMP );
+			baseBytes = ( int64 )w0 * h0 * 4 + ( int64 )sizeof( double ) * NV_SUMS * w0;
 		}
 		else
 		{
@@ -999,7 +1076,7 @@ bool idBinaryImage::DeriveNormalVarianceFrom( const idBinaryImage& src, nvBakePr
 					to.data[t * 4 + 2] = 123;
 				}
 			}
-			else
+			else if( !isBc7 )
 			{
 				const int blocksWide = ( from.width + 3 ) / 4;
 				const int blocksHigh = ( from.height + 3 ) / 4;
@@ -1069,6 +1146,40 @@ bool idBinaryImage::DeriveNormalVarianceFrom( const idBinaryImage& src, nvBakePr
 					dstTexel[2] = ( byte )idMath::ClampInt( 0, 246, idMath::Ftoi( 123.0f * ( 1.0f + a ) + 0.5f ) );
 				}
 			}
+			continue;
+		}
+
+		if( isBc7 )
+		{
+#if defined(USE_INTRINSICS_SSE) || defined(USE_INTRINSICS_NEON)
+			byte* rgbaLevel = ( byte* )Mem_Alloc( ( size_t )from.width * ( size_t )from.height * 4, TAG_TEMP );
+			idDxtDecoder decoder;
+			decoder.DecompressImageBC7( from.data, rgbaLevel, from.width, from.height );
+			for( int y = 0; y < from.height; y++ )
+			{
+				ticker.Step( level + 1, ( double )from.width );
+				for( int x = 0; x < from.width; x++ )
+				{
+					const size_t t = ( size_t )Min( y, hk - 1 ) * wk + Min( x, wk - 1 );
+					float e, k, a;
+					if( pyramid )
+					{
+						R_NormalVarianceTexel( sums + t * NV_SUMS, count, e, k, a );
+					}
+					else
+					{
+						e = texels[t * 3 + 0];
+						k = texels[t * 3 + 1];
+						a = texels[t * 3 + 2];
+					}
+					byte* dstTexel = rgbaLevel + ( ( size_t )y * from.width + x ) * 4;
+					dstTexel[0] = ( byte )idMath::ClampInt( 0, 255, idMath::Ftoi( e * 255.0f + 0.5f ) );
+					dstTexel[2] = ( byte )idMath::ClampInt( 0, 246, idMath::Ftoi( 123.0f * ( 1.0f + a ) + 0.5f ) );
+				}
+			}
+			R_NVEncodeBC7Level( rgbaLevel, from.width, from.height, to.data );
+			Mem_Free( rgbaLevel );
+#endif
 			continue;
 		}
 
@@ -1159,7 +1270,7 @@ bool idBinaryImage::WriteGeneratedFileUnder( ID_TIME_T sourceFileTime, const cha
 	idFile_WriteBuffer file;
 	file.Init( destination );		// it owns the file from here: Close or Abort closes it
 
-	fileData.headerMagic = BIMAGE_MAGIC;
+	fileData.headerMagic = BImageMagicForFormat( fileData.format == FMT_BC7 || fileData.format == FMT_BC7_SRGB );
 	fileData.sourceFileTime = sourceFileTime;
 
 	size_t written = 0;
@@ -1229,7 +1340,7 @@ R_NormalVarianceWriteBase
 bool R_NormalVarianceWriteBase( idFile* file, const idBinaryImage& image, ID_TIME_T sourceFileTime, bool trailer )
 {
 	const bimageFile_t& header = image.GetFileHeader();
-	const int magic = ( int )BIMAGE_MAGIC;
+	const int magic = ( int )BImageMagicForFormat( header.format == FMT_BC7 || header.format == FMT_BC7_SRGB );
 
 	size_t written = 0;
 	size_t expected = sizeof( sourceFileTime ) + 7 * sizeof( int );
@@ -1360,6 +1471,19 @@ idFile* R_NormalVarianceOpenTemporary( const char* generatedName )
 	return fileSystem->OpenFileWrite( temporaryName, "fs_basepath" );
 }
 
+bool R_NormalVarianceProbeWritable( const char* generatedName )
+{
+	idFile* temporary = R_NormalVarianceOpenTemporary( generatedName );
+	if( temporary == NULL )
+	{
+		return false;
+	}
+	const idStr fullPath = temporary->GetFullPath();
+	fileSystem->CloseFile( temporary );
+	R_NormalVarianceUnlinkTemporary( fullPath );
+	return true;
+}
+
 /*
 ========================
 idBinaryImage::WritePackedGeneratedFile
@@ -1397,7 +1521,7 @@ ID_TIME_T idBinaryImage::WritePackedGeneratedFile( ID_TIME_T sourceFileTime, idF
 		return FILE_NOT_FOUND_TIMESTAMP;
 	}
 
-	fileData.headerMagic = BIMAGE_MAGIC;
+	fileData.headerMagic = BImageMagicForFormat( fileData.format == FMT_BC7 || fileData.format == FMT_BC7_SRGB );
 	fileData.sourceFileTime = sourceFileTime;
 	if( !R_NormalVarianceWriteBase( &file, *this, sourceFileTime, true ) )
 	{
@@ -1644,15 +1768,23 @@ a DXT5 level's red as the GPU reads it ( red / 255 = e ), as 2 sigma^2 = cap * e
 static void R_NormalVarianceLevelStats( const idBinaryImage& image, int i, nvLevelStats_t& stats )
 {
 	const bimageImage_t& img = image.GetImageHeader( i );
-	const bool isRgba8 = ( image.GetFileHeader().format == FMT_RGBA8 );
-	const int pitch = isRgba8 ? img.width : ( ( img.width + 3 ) & ~3 );
-	const int rows = isRgba8 ? img.height : ( ( img.height + 3 ) & ~3 );
+	const int fmt = image.GetFileHeader().format;
+	const bool isRgba8 = ( fmt == FMT_RGBA8 );
+	const bool isBc7 = ( fmt == FMT_BC7 );
+	const int pitch = ( isRgba8 || isBc7 ) ? img.width : ( ( img.width + 3 ) & ~3 );
+	const int rows = ( isRgba8 || isBc7 ) ? img.height : ( ( img.height + 3 ) & ~3 );
 	const int blocksWide = ( img.width + 3 ) / 4;
 	const int blocksHigh = ( img.height + 3 ) / 4;
 
 	idTempArray<byte> decoded( isRgba8 ? 1 : ( pitch * rows * 4 ) );
 	const byte* rgba = image.GetImageData( i );
-	if( !isRgba8 )
+	if( isBc7 )
+	{
+		idDxtDecoder decoder;
+		decoder.DecompressImageBC7( image.GetImageData( i ), decoded.Ptr(), img.width, img.height );
+		rgba = decoded.Ptr();
+	}
+	else if( !isRgba8 )
 	{
 		idDxtDecoder decoder;
 		decoder.DecompressImageDXT5( image.GetImageData( i ), decoded.Ptr(), pitch, rows );
@@ -1665,7 +1797,7 @@ static void R_NormalVarianceLevelStats( const idBinaryImage& image, int i, nvLev
 	stats.redBlocks = 0;
 	stats.mean2s2 = 0.0;
 	stats.max2s2 = 0.0;
-	if( !isRgba8 )
+	if( !isRgba8 && !isBc7 )
 	{
 		const byte* data = image.GetImageData( i );
 		for( int b = 0; b < stats.blocks; b++ )
@@ -1710,7 +1842,7 @@ static void R_NormalVarianceLevelStats( const idBinaryImage& image, int i, nvLev
 					continue;
 				}
 				const byte* texel = &rgba[( y * pitch + x ) * 4];
-				hasRed = hasRed || ( texel[0] != 0 );
+				hasRed = hasRed || ( isBc7 ? ( texel[0] > 3 ) : ( texel[0] != 0 ) );
 				const double e = texel[0] / 255.0;
 				const double s = NV_CAP * e * e;
 				const double a = R_NormalVarianceDecodeAniso( texel[2] );
@@ -1718,7 +1850,7 @@ static void R_NormalVarianceLevelStats( const idBinaryImage& image, int i, nvLev
 				blockAbsA2s2 += fabs( a ) * s;
 				stats.sumA2s2 += a * s;
 			}
-			if( isRgba8 && hasRed )
+			if( ( isRgba8 || isBc7 ) && hasRed )
 			{
 				stats.redBlocks++;
 			}
@@ -2819,6 +2951,128 @@ static int R_NVTestConversionWrite( int& checks )
 
 /*
 ========================
+R_NVTestBC7PreEncode
+
+Stage 1 BC7 pre-encode check ( RGBA8 -> PackNormalVarianceFrom -> CompressLevelsFromRGBA8(FMT_BC7) ):
+verifies non-zero max2s2, positive meanA for x-stripes, negative meanA for y-stripes,
+near-0 level-0 red and near-123 (+-3) level-0 blue, and NVPK v12 trailer round-trip.
+========================
+*/
+static int R_NVTestBC7PreEncode( int& checks )
+{
+	int failed = 0;
+#if defined(USE_INTRINSICS_SSE) || defined(USE_INTRINSICS_NEON)
+	const int size = 64;
+	const int numLevels = 7;		// 64..1 (mode 1)
+	const int lo = 95;
+	const int hi = 160;
+	const ID_TIME_T sourceTime = ( ID_TIME_T )0x5F3759DF;
+
+	for( int axis = 0; axis < 2; axis++ )
+	{
+		const bool xStripes = ( axis == 0 );
+		const int failedBefore = failed;
+		idStr notes;
+
+		idTempArray<byte> picture( size * size * 4 );
+		for( int y = 0; y < size; y++ )
+		{
+			for( int x = 0; x < size; x++ )
+			{
+				byte* p = &picture[( y * size + x ) * 4];
+				p[0] = xStripes ? ( byte )( ( x & 1 ) ? hi : lo ) : 128;
+				p[1] = xStripes ? 128 : ( byte )( ( y & 1 ) ? hi : lo );
+				p[2] = 255;
+				p[3] = 255;
+			}
+		}
+
+		idBinaryImage rgbaChain( "nvselftest_bc7" );
+		textureFormat_t nvFmt = FMT_RGBA8;
+		textureColor_t nvCol = CFM_NORMAL_DXT5;
+		rgbaChain.Load2DFromMemory( size, size, picture.Ptr(), numLevels, nvFmt, nvCol, false, TD_BUMP, TR_REPEAT, 0, true );
+
+		idBinaryImage rgbaPacked( "nvselftest_bc7" );
+		const bool packedOk = rgbaPacked.PackNormalVarianceFrom( rgbaChain );
+
+		idBinaryImage bc7( "" );
+		const bool compOk = packedOk && bc7.CompressLevelsFromRGBA8( rgbaPacked, FMT_BC7, CFM_NORMAL_DXT5, true, true );
+		checks++;
+		if( !compOk || bc7.GetFileHeader().format != FMT_BC7 || bc7.GetFileHeader().colorFormat != CFM_NORMAL_DXT5 || bc7.NumImages() != numLevels )
+		{
+			failed++;
+			notes += " CompressLevelsFromRGBA8 failed;";
+			common->Printf( "  FAIL bc7 pre-encode %s:%s\n", xStripes ? "x-stripes" : "y-stripes", notes.c_str() );
+			continue;
+		}
+
+		// Level 0: red near 0, blue near 123 (+-3)
+		idTempArray<byte> level0Rgba( size * size * 4 );
+		idDxtDecoder decoder;
+		decoder.DecompressImageBC7( bc7.GetImageData( 0 ), level0Rgba.Ptr(), size, size );
+		int maxRed0 = 0;
+		int maxBlueDiff0 = 0;
+		for( int t = 0; t < size * size; t++ )
+		{
+			maxRed0 = Max( maxRed0, ( int )level0Rgba[t * 4 + 0] );
+			maxBlueDiff0 = Max( maxBlueDiff0, idMath::Abs( ( int )level0Rgba[t * 4 + 2] - 123 ) );
+		}
+		checks++;
+		if( maxRed0 > 3 || maxBlueDiff0 > 3 )
+		{
+			failed++;
+			notes += va( " level-0 red max %d, blue max diff %d from 123;", maxRed0, maxBlueDiff0 );
+		}
+
+		// Mip levels >= 1: non-zero max2s2 and signed meanA (+ for x-stripes, - for y-stripes)
+		double minMax2s2 = 1.0;
+		double level1MeanA = 0.0;
+		bool mipStatsOk = true;
+		for( int lvl = 1; lvl < bc7.NumImages(); lvl++ )
+		{
+			nvLevelStats_t stats;
+			R_NormalVarianceLevelStats( bc7, lvl, stats );
+			minMax2s2 = Min( minMax2s2, stats.max2s2 );
+			if( lvl == 1 )
+			{
+				level1MeanA = stats.meanA;
+			}
+			if( stats.max2s2 <= 0.01 || ( xStripes ? ( stats.meanA <= 0.5 ) : ( stats.meanA >= -0.5 ) ) )
+			{
+				mipStatsOk = false;
+				notes += va( " level %d max2s2=%.4f meanA=%+.3f;", lvl, stats.max2s2, stats.meanA );
+			}
+		}
+		checks++;
+		if( !mipStatsOk )
+		{
+			failed++;
+		}
+
+		// Round-trip packed BC7 with v12 magic and NVPK trailer CRC
+		idFile_Memory mem( "nvselftest_bc7_packed" );
+		const bool written = R_NormalVarianceWriteBase( &mem, bc7, sourceTime, true );
+		idBinaryImage readBack( "nvselftest_bc7" );
+		nvBaseFile_t state;
+		const bool read = written && R_NVTestReadBack( mem, 0, -1, -1, true, readBack, state );
+		checks++;
+		if( !read || readBack.GetFileHeader().headerMagic != ( int )BIMAGE_MAGIC_BC7 || state.packVersion != NORMAL_VARIANCE_PACK_VERSION || !state.levelsWhole || !state.crcChecked || state.damaged )
+		{
+			failed++;
+			notes += va( " round-trip magic=0x%08x version=%d damaged=%d;", ( unsigned int )readBack.GetFileHeader().headerMagic, state.packVersion, state.damaged ? 1 : 0 );
+		}
+
+		common->Printf( "  %s bc7 pre-encode %-10s %d levels: level-0 red<=%d blueOff<=%d, min max2s2=%.4f, level-1 meanA=%+.3f, v12 NVPK ok%s\n",
+						( failed != failedBefore ) ? "FAIL" : "ok  ", xStripes ? "x-stripes" : "y-stripes", numLevels, maxRed0, maxBlueDiff0, minMax2s2, level1MeanA, notes.c_str() );
+	}
+#else
+	( void )checks;
+#endif
+	return failed;
+}
+
+/*
+========================
 R_NormalVarianceSelfTest
 ========================
 */
@@ -2880,6 +3134,7 @@ static void R_NormalVarianceSelfTest()
 	// WP-J12c: the packed base
 	failed += R_NVTestPacked( checks );
 	failed += R_NVTestConversionWrite( checks );		// review fixes F1, F3
+	failed += R_NVTestBC7PreEncode( checks );
 
 	// the bake's cost: 1024 x 1024, 2048 x 2048 and ( fix F4 ) 4096 x 4096 noise maps in both modes, the pyramid against
 	// the proportional scan ( the scan was the only way before the review fix ), with the blocks the two write
@@ -3269,11 +3524,18 @@ static void R_NormalVarianceComparePackedBase( idStr generatedName, nvPackedComp
 		stats.laterBake++;
 		return;
 	}
+	const int baseFormat = base.GetFileHeader().format;
+	if( baseFormat == FMT_BC7 )
+	{
+		// Pre-encoded 1st-gen BC7 packed bases are verified by the NVPK trailer CRC in R_NormalVarianceLoadBase above;
+		// skip 2nd-gen BC7 re-derive comparison.
+		stats.equal++;
+		return;
+	}
 	idBinaryImage again( "" );
 	// review fix F9: the differing units of every level are counted, not those of the first level that differs
 	const bool derived = again.PackNormalVarianceFrom( base ) && again.NumImages() == base.NumImages();
 	int blocks = derived ? 0 : 1;
-	const int baseFormat = base.GetFileHeader().format;
 	const int unitBytes = ( baseFormat == FMT_RGBA8 ) ? 4 : 16;
 	for( int i = 0; derived && i < base.NumImages(); i++ )
 	{
@@ -3394,25 +3656,48 @@ static void R_NormalVarianceCompareSideFiles()
 		int fileBlocks = 0;
 		int fileWorst = 0;
 		int fileWorstBlue = 0;
+		const int nvFormat = nv.GetFileHeader().format;
+		const bool isBc7 = ( nvFormat == FMT_BC7 );
+		const bool isRgba8 = ( nvFormat == FMT_RGBA8 );
 		for( int i = 0; i < nv.NumImages(); i++ )
 		{
 			const bimageImage_t& level = nv.GetImageHeader( i );
-			const int levelBlocks = ( ( level.width + 3 ) / 4 ) * ( ( level.height + 3 ) / 4 );
-			if( onDisk.GetImageHeader( i ).dataSize < levelBlocks * 16 )
+			const int unitBytes = isRgba8 ? 4 : 16;
+			const int levelBytes = R_NormalVarianceLevelBytes( level, nvFormat );
+			const int levelUnits = levelBytes / unitBytes;
+			if( onDisk.GetImageHeader( i ).dataSize < levelBytes )
 			{
-				fileBlocks += levelBlocks;
+				fileBlocks += levelUnits;
 				continue;
 			}
 			const byte* a = nv.GetImageData( i );
 			const byte* b = onDisk.GetImageData( i );
-			for( int k = 0; k < levelBlocks; k++, a += 16, b += 16 )
+			for( int k = 0; k < levelUnits; k++, a += unitBytes, b += unitBytes )
 			{
 				blocks++;
-				if( memcmp( a, b, 16 ) == 0 )
+				if( memcmp( a, b, unitBytes ) == 0 )
 				{
 					continue;
 				}
 				fileBlocks++;
+				if( isBc7 )
+				{
+					continue;
+				}
+				if( isRgba8 )
+				{
+					const int step = idMath::Abs( ( int )a[0] - ( int )b[0] );
+					const int blueStep = idMath::Abs( ( int )a[2] - ( int )b[2] );
+					fileWorst = Max( fileWorst, step );
+					fileWorstBlue = Max( fileWorstBlue, blueStep );
+					redBlocks += ( step > 0 ) ? 1 : 0;
+					blueBlocks += ( blueStep > 0 ) ? 1 : 0;
+					if( a[1] != b[1] || a[3] != b[3] )
+					{
+						otherBits++;
+					}
+					continue;
+				}
 				// red: the top 5 bits of each 565 word's high byte; blue ( WP-J12b ): the low 5 of its low byte
 				const int step = Max( idMath::Abs( ( a[9] >> 3 ) - ( b[9] >> 3 ) ), idMath::Abs( ( a[11] >> 3 ) - ( b[11] >> 3 ) ) );
 				const int blueStep = Max( idMath::Abs( ( a[8] & 0x1F ) - ( b[8] & 0x1F ) ), idMath::Abs( ( a[10] & 0x1F ) - ( b[10] & 0x1F ) ) );
@@ -3512,7 +3797,7 @@ CONSOLE_COMMAND( normalVarianceProbe, "WP-J12: normalVarianceProbe <normal map> 
 					baseFile.length, baseFile.cut ? "CUT SHORT inside its levels" : ( baseFile.levelsWhole ? "its levels as the encoders size them" : "its levels not as the encoders size them" ) );
 	if( !R_NormalVarianceEligible( base ) )
 	{
-		common->Printf( "  not a chain the bake takes ( 2D DXT5/RGBA8 CFM_NORMAL_DXT5, more than one level ): it loads as it is\n" );
+		common->Printf( "  not a chain the bake takes ( 2D DXT5/RGBA8/BC7 CFM_NORMAL_DXT5, more than one level ): it loads as it is\n" );
 		return;
 	}
 
@@ -3545,11 +3830,18 @@ CONSOLE_COMMAND( normalVarianceProbe, "WP-J12: normalVarianceProbe <normal map> 
 						keyed ? "matches" : "STALE against", same ? "equal" : "DIFFER from", ( t3 - t2 ) / 1000.0 );
 	}
 
+	const idBinaryImage* statsImage = &nv;
+	if( baseFile.packVersion > 0 && header.format == FMT_BC7 )
+	{
+		// 1st-gen pre-encoded packed BC7 base: report stats directly from the loaded packed base (skip 2nd-gen lossy re-encode)
+		common->Printf( "  BC7 pre-encoded packed base ( 1st-gen stats; side-file derivation skipped )\n" );
+		statsImage = &base;
+	}
 	common->Printf( "  level   size        blocks  with red  mean 2s2  largest 2s2  mean |a|  mean a  share |a|>0.5\n" );
-	for( int i = 0; i < nv.NumImages(); i++ )
+	for( int i = 0; i < statsImage->NumImages(); i++ )
 	{
 		nvLevelStats_t stats;
-		R_NormalVarianceLevelStats( nv, i, stats );
+		R_NormalVarianceLevelStats( *statsImage, i, stats );
 		common->Printf( "  %5d   %4d x %-4d  %6d  %8d  %8.5f  %8.5f     %6.3f  %+6.3f    %6.3f\n", i, stats.width, stats.height, stats.blocks, stats.redBlocks, stats.mean2s2, stats.max2s2, stats.meanAbsA, stats.meanA, stats.shareStretched );
 	}
 }

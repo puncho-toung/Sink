@@ -527,9 +527,6 @@ static void BuildTable()
 	Toggle( "Light Grid Ambient", "r_useLightGrid" )
 	.Desc( "Uses the baked 3D light grid for local indirect lighting instead of room-wide environment probes alone." );
 	// ---- MS ( P1 ) ----
-	Slider( "Doom 3 Metal Blend", "r_legacyMetalRamp", 0.0f, 0.3f, 0.01f, "%.2f" )
-	.Desc( "Softens the Doom 3 specular-map metal threshold into a smooth ramp of this half-width so surfaces do not flip sharply across mips; 0.3, the widest, is the default; 0 is the old hard step." );
-	// ---- END MS ----
 	Slider( "View-Dependent Bump Contrast", "r_normalContrastScale", 0.0f, 2.0f, 0.05f, "%.2f" )
 	.Desc( "Scales how much bump contrast changes from head-on to grazing ( not a plain bump strength ): 0, the default, removes the view dependence ( a flat 1 ); 1 is the old contrast, 2 doubles it ( flatter head-on, stronger at grazing )." );
 	Slider( "Horizon Bend Strength", "r_horizonBendStrength", 0.0f, 5.0f, 0.1f, "%.1f" )

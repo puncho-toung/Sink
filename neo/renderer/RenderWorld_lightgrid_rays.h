@@ -38,7 +38,7 @@ enum rayBakeShade_t
 	RAYBAKE_SHADE_STANDIN	= 0,	// bite 6's stand-in: N.L and a shadow ray to each shadow-casting light that reaches the hit
 	RAYBAKE_SHADE_DISTANCE	= 1,	// geometry only: red = the hit's distance from the probe, green = 1 on a front face, blue = 1 on a hit
 	RAYBAKE_SHADE_NOSHADOW	= 2,	// the stand-in without shadow rays: a later bounce's cost ( no grid read yet )
-	RAYBAKE_SHADE_FULL		= 3,	// part C: the shade programs ( lightgrid_shade.cs, USE_PBR 0 and 1: LL_EvaluateRecord, shadow rays, the materials )
+	RAYBAKE_SHADE_FULL		= 3,	// part C: the shade program ( lightgrid_shade.cs: LL_EvaluateRecord, shadow rays, the materials )
 	RAYBAKE_SHADE_BOUNCE	= 4		// part D: a later bounce by the shortcut ( lightgrid_bounce.cs: the bounce term through the chain's slope )
 };
 

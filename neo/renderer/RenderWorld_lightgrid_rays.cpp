@@ -39,7 +39,7 @@ custom index is its first triangle in the bake's triangle table, so InstanceID +
 The trace ( bite 6 ): a batch of probes in three dispatches on a command list of the bake's own ( trace, shade,
 resolve; shaders/builtin/bake/ ), the faces copied back and turned into the RGB16F faces the light-grid job reads.
 
-The shade ( part C, bite 7 ): lightgrid_shade.cs in two forms ( USE_PBR 0, 1 ), LL_EvaluateRecord at each hit for every
+The shade ( part C, bite 7 ): lightgrid_shade.cs ( unified PBR ), LL_EvaluateRecord at each hit for every
 light of the hit surface's list. The CPU side gives it: a view light and its record for every light of the world at the
 bake's scale ( R_BakeViewLight, R_LightListBakeRecord: no view, no culling ); every surface's interactions as the legacy
 pass's slow path groups its stages, with the registers of the bake's time; each vertex's attributes in world space; the
@@ -124,11 +124,8 @@ static const int RB_COUNT_FILTER	= 6;		// part E: filter surfaces the rays cross
 static const int RB_COUNT_WORLDBACK	= 7;		// review stage 2: primary rays whose first world surface was a back face ( black )
 
 static const uint32 RB_NO_INDEX		= 0xFFFFFFFFu;
-static const uint32 RB_INTER_PBR	= 1;
 
 // the surface's flags, above its 16 bits of interaction count ( raybake.inc.hlsl RB_SURF_*: the shades' early outs )
-static const uint32 RB_SURF_PBR				= 1 << 16;
-static const uint32 RB_SURF_PLAIN			= 1 << 17;
 static const uint32 RB_SURF_AMBIENT_LIGHT	= 1 << 18;
 static const uint32 RB_SURF_BLEND_LIGHT		= 1 << 19;
 static const uint32 RB_SURF_TWO_SIDED		= 1 << 20;
@@ -143,6 +140,10 @@ static const int RB_LIGHT_FOG		= 32;	// part D: a fog light ( ext.x its entry in
 
 // part D: an interaction the ambient pass does not draw ( its diffuse black; a grid capture's specular is 0 ): bakeInter_t.images.w
 static const uint32 RB_INTER_DIFFUSE_BLACK	= 2;
+static const uint32 RB_INTER_DIFFUSE_BC7	= 4;	// the diffuse is BC7_SRGB: hardware-linearized RGB, no YCoCg decode / sRGB conversion
+// WP-BC7-SLOTS ( Stage 2 ): the material's RMAO.g is not metalness ( `metallic` keyword or specSlot sheen / sss / clearcoat ):
+// metal is the 8-bit scalar in bits 8..15 of the same word ( ( images.w >> 8 ) & 255 ) / 255 ( bits 3 and 8..15 were free )
+static const uint32 RB_INTER_SCALAR_METALLIC	= 8u;
 
 // part D: bakeConstants_t.extra.w ( raybake.inc.hlsl RB_EXTRA_* )
 static const uint32 RB_EXTRA_LIGHTS_ONLY	= 1;
@@ -317,7 +318,6 @@ struct rbStats_t
 	int		lightsDropped;			// no stage adds light ( R_AddSingleLight's rule )
 	int		lightsLater;			// lights the forward records cannot express: bite 8's
 	int		interactions;
-	int		interactionsPbr;
 	int		surfacesAlpha;
 	int		surfacesAlphaMulti;		// more than one alpha-tested stage: the first that passes its condition is taken
 	int		surfacesSpare;
@@ -379,7 +379,7 @@ struct rayBakeState_t
 	nvrhi::BindingLayoutHandle		resolveLayout;
 	nvrhi::ComputePipelineHandle	tracePipeline;
 	nvrhi::ComputePipelineHandle	standinPipeline;
-	nvrhi::ComputePipelineHandle	shadePipeline[2];	// USE_PBR 0, 1
+	nvrhi::ComputePipelineHandle	shadePipeline;
 	nvrhi::ComputePipelineHandle	resolvePipeline;
 	nvrhi::ComputePipelineHandle	bouncePipeline;		// part D: lightgrid_bounce.cs
 
@@ -1035,22 +1035,42 @@ static void R_RayBakeInteractions( const idMaterial* shader, const float* regs, 
 			return;
 		}
 		idImage* d = ( diffuse != NULL ) ? diffuse : globalImages->blackDiffuseImage;
-		idImage* sp = ( specular != NULL ) ? specular : globalImages->blackImage;
+		idImage* sp = ( specular != NULL ) ? specular : globalImages->defaultRmaoImage;
 		const bool diffuseBlack = d == globalImages->blackImage || ( cur.diffuseColor.x <= 0.0f && cur.diffuseColor.y <= 0.0f && cur.diffuseColor.z <= 0.0f );
-		const bool specularBlack = sp == globalImages->blackImage || ( cur.specularColor.x <= 0.0f && cur.specularColor.y <= 0.0f && cur.specularColor.z <= 0.0f );
+		const bool spFallback = ( sp == globalImages->blackImage || sp == globalImages->defaultRmaoImage || sp->IsDefaulted() );
+		const bool specularBlack = spFallback || ( cur.specularColor.x <= 0.0f && cur.specularColor.y <= 0.0f && cur.specularColor.z <= 0.0f );
 		if( diffuseBlack && specularBlack )
 		{
 			return;
 		}
 		rbInter_t out = cur;
+		if( spFallback )
+		{
+			sp = globalImages->defaultRmaoImage;
+		}
+		if( specularBlack )
+		{
+			out.specularColor.Zero();
+		}
 		out.images[0] = R_RayBakeImage( bump, globalImages->flatNormalMap );
 		out.images[1] = R_RayBakeImage( d, globalImages->blackDiffuseImage );
-		out.images[2] = R_RayBakeImage( sp, globalImages->blackImage );
-		const textureUsage_t usage = sp->GetUsage();
-		out.images[3] = ( usage == TD_SPECULAR_PBR_RMAO || usage == TD_SPECULAR_PBR_RMAOD ) ? RB_INTER_PBR : 0;
+		out.images[2] = R_RayBakeImage( sp, globalImages->defaultRmaoImage );
+		out.images[3] = 0;
 		if( diffuseBlack )
 		{
 			out.images[3] |= RB_INTER_DIFFUSE_BLACK;		// part D: the ambient pass skips it ( its specular is 0 in a grid capture )
+		}
+		const idImageOpts& diffOpts = rb.images[out.images[1]]->GetOpts();
+		if( diffOpts.format == FMT_BC7_SRGB || diffOpts.colorFormat != CFM_YCOCG_DXT5 )
+		{
+			out.images[3] |= RB_INTER_DIFFUSE_BC7;		// linear / non-YCoCg diffuse: skip YCoCg decode
+		}
+		// WP-BC7-SLOTS ( Stage 2 ): the raster's metallic precedence ( rpShading.z bit 14 ): a repurposed RMAO.g takes the
+		// blanket scalar, on the material's own specular map only ( the fallback RMAO keeps its .g, 0 )
+		if( !spFallback && shader != NULL && shader->HasRepurposedSpecG() )
+		{
+			const uint32 metal8 = ( uint32 )idMath::Ftoi( idMath::ClampFloat( 0.0f, 1.0f, shader->GetResolvedScalarMetallic() ) * 255.0f + 0.5f ) & 255u;
+			out.images[3] |= RB_INTER_SCALAR_METALLIC | ( metal8 << 8u );
 		}
 		switch( vertexColor )
 		{
@@ -1066,10 +1086,6 @@ static void R_RayBakeInteractions( const idMaterial* shader, const float* regs, 
 		}
 		inters.Append( out );
 		stats.interactions++;
-		if( out.images[3] & RB_INTER_PBR )
-		{
-			stats.interactionsPbr++;
-		}
 	};
 
 	for( int st = 0; st < shader->GetNumStages(); st++ )
@@ -1092,6 +1108,7 @@ static void R_RayBakeInteractions( const idMaterial* shader, const float* regs, 
 			bump = stage->texture.image;
 			diffuse = NULL;
 			specular = NULL;
+			cur.specularColor.Zero();
 			R_RayBakeStageMatrix( stage, regs, cur.bumpS, cur.bumpT );
 		}
 		else if( stage->lighting == SL_DIFFUSE )
@@ -1858,10 +1875,6 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 				R_RayBakeInteractions( shader, regs.Ptr(), g.inters, stats );
 			}
 			rs.numInter = g.inters.Num() - rs.firstInter;
-			for( uint32 i = rs.firstInter; i < ( uint32 )g.inters.Num(); i++ )
-			{
-				surfaceFlags |= ( g.inters[i].images[3] & RB_INTER_PBR ) ? RB_SURF_PBR : RB_SURF_PLAIN;
-			}
 			if( twoSided )
 			{
 				surfaceFlags |= RB_SURF_TWO_SIDED;
@@ -2356,8 +2369,8 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 	common->Printf( "rays: scene: %lld triangles, %lld vertexes, %i instances; %i lights ( shadowing %i, parallel %i, ambient %i; fog and blend lights %i apart ), %i light-list entries ( %.1f a surface )\n",
 					( long long )s.triangles, ( long long )s.vertexes, rb.numInstances, s.lights, s.lightsShadowing, s.lightsParallel, s.lightsAmbient, s.lightsFogBlend,
 					s.lightListEntries, s.surfacesKept > 0 ? s.lightListEntries / ( float )s.surfacesKept : 0.0f );
-	common->Printf( "rays: scene: %i records ( a light's later stages %i, with a texture matrix %i; %i lights add no light ); %i interactions ( PBR %i ); %i alpha tests ( %i surfaces with more than one alpha stage: the first taken ); %i casters spare a light; %i anisotropic surfaces ( _def here, _ext in a capture ); %i images ( %i loaded by the bake )\n",
-					s.lightsRecorded, s.lightStageRecords, s.lightMatrixRecords, s.lightsDropped, s.interactions, s.interactionsPbr, s.surfacesAlpha, s.surfacesAlphaMulti, s.surfacesSpare, s.surfacesAniso, s.images, s.imagesNotLoaded );
+	common->Printf( "rays: scene: %i records ( a light's later stages %i, with a texture matrix %i; %i lights add no light ); %i interactions; %i alpha tests ( %i surfaces with more than one alpha stage: the first taken ); %i casters spare a light; %i anisotropic surfaces ( _def here, _ext in a capture ); %i images ( %i loaded by the bake )\n",
+					s.lightsRecorded, s.lightStageRecords, s.lightMatrixRecords, s.lightsDropped, s.interactions, s.surfacesAlpha, s.surfacesAlphaMulti, s.surfacesSpare, s.surfacesAniso, s.images, s.imagesNotLoaded );
 	common->Printf( "rays: scene: unlit stages %i drawn; left out: %i of another texgen or a cinematic ( sky, wobble sky, reflection cubes, screen ), %i with a program of their own, %i with a blend the bake does not take ( blend lights' stages too ); blend lights %i; fog lights %i ( drawn: FogPass's form ); %i images refused ( not a plain loaded 2D texture: the fallback )\n",
 					s.stagesUnlit, s.stagesOtherTexgen, s.stagesProgram, s.stagesBlendUnknown, s.lightsBlend, s.lightsFog, s.imagesRefused );
 	common->Printf( "rays: scene: filter surfaces ( stain decals: unlit stages that only multiply, sort up to decal ) %i ( kept %i ), %s\n", s.surfacesFilter, s.byVisibility[RB_VIS_FILTER],
@@ -2442,20 +2455,14 @@ static bool R_RayBakePrograms( nvrhi::IDevice* device )
 	}
 
 	const idList<shaderMacro_t> noMacros;
-	idList<shaderMacro_t> pbrMacros[2];
-	for( int p = 0; p < 2; p++ )
-	{
-		pbrMacros[p].Append( shaderMacro_t( "USE_PBR", p ? "1" : "0" ) );
-		pbrMacros[p].Append( shaderMacro_t( "USE_SHADING_EXT", "2" ) );
-	}
+	idList<shaderMacro_t> shadeMacros;
+	shadeMacros.Append( shaderMacro_t( "USE_SHADING_EXT", "2" ) );
 	nvrhi::ShaderHandle traceCS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/bake/lightgrid_trace", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );
 	nvrhi::ShaderHandle standinCS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/bake/lightgrid_shade_standin", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );
-	nvrhi::ShaderHandle shadeCS[2];
-	shadeCS[0] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/bake/lightgrid_shade", SHADER_STAGE_COMPUTE, "_def", pbrMacros[0], true, LAYOUT_DRAW_VERT ) );
-	shadeCS[1] = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/bake/lightgrid_shade", SHADER_STAGE_COMPUTE, "_pbr_def", pbrMacros[1], true, LAYOUT_DRAW_VERT ) );
+	nvrhi::ShaderHandle shadeCS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/bake/lightgrid_shade", SHADER_STAGE_COMPUTE, "_def", shadeMacros, true, LAYOUT_DRAW_VERT ) );
 	nvrhi::ShaderHandle resolveCS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/bake/lightgrid_resolve", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );
 	nvrhi::ShaderHandle bounceCS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/bake/lightgrid_bounce", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );	// part D
-	if( traceCS == NULL || standinCS == NULL || shadeCS[0] == NULL || shadeCS[1] == NULL || resolveCS == NULL || bounceCS == NULL )
+	if( traceCS == NULL || standinCS == NULL || shadeCS == NULL || resolveCS == NULL || bounceCS == NULL )
 	{
 		common->Printf( "rays: the bake's programs did not load ( renderprogs2/spirv*/builtin/bake/ )\n" );
 		return false;
@@ -2514,11 +2521,8 @@ static bool R_RayBakePrograms( nvrhi::IDevice* device )
 	rb.tracePipeline = device->createComputePipeline( pd );
 	pd.CS = standinCS;
 	rb.standinPipeline = device->createComputePipeline( pd );
-	for( int p = 0; p < 2; p++ )
-	{
-		pd.CS = shadeCS[p];
-		rb.shadePipeline[p] = device->createComputePipeline( pd );
-	}
+	pd.CS = shadeCS;
+	rb.shadePipeline = device->createComputePipeline( pd );
 	pd.CS = bounceCS;
 	rb.bouncePipeline = device->createComputePipeline( pd );
 	pd.bindingLayouts = { rb.resolveLayout };
@@ -2532,15 +2536,14 @@ static bool R_RayBakePrograms( nvrhi::IDevice* device )
 	// review stage 1 ( Q5-F1 ): all or nothing, so that the early out above ( the trace pipeline alone ) means every
 	// pipeline and timer exists; a partial set is dropped here, not left for a second call to bind a NULL pipeline
 	const bool ok = rb.sceneLayout != NULL && rb.resolveLayout != NULL && rb.tracePipeline != NULL && rb.standinPipeline != NULL &&
-					rb.shadePipeline[0] != NULL && rb.shadePipeline[1] != NULL && rb.resolvePipeline != NULL && rb.bouncePipeline != NULL &&
+					rb.shadePipeline != NULL && rb.resolvePipeline != NULL && rb.bouncePipeline != NULL &&
 					rb.timers[0] != NULL && rb.timers[1] != NULL && rb.timers[2] != NULL;
 	if( !ok )
 	{
 		common->Printf( "rays: the bake's pipelines or timer queries could not be made\n" );
 		rb.tracePipeline = nullptr;
 		rb.standinPipeline = nullptr;
-		rb.shadePipeline[0] = nullptr;
-		rb.shadePipeline[1] = nullptr;
+		rb.shadePipeline = nullptr;
 		rb.resolvePipeline = nullptr;
 		rb.bouncePipeline = nullptr;
 		rb.sceneLayout = nullptr;
@@ -2748,27 +2751,17 @@ bool R_RayBakeTrace( const idVec3* origins, int numProbes, const rayBakeTracePar
 		rb.cmd->dispatch( ( uint32 )( raysPerProbe / 64 ), n, 1 );
 		rb.cmd->endTimerQuery( rb.timers[0] );
 
-		// the shade: the stand-in ( one program ) or the real one ( USE_PBR 0 writes the radiance, USE_PBR 1 adds to it )
+		// the shade: the stand-in or the unified PBR shade program
 		rb.cmd->beginTimerQuery( rb.timers[1] );
 		state.bindings = { rb.shadeSet, rb.table };
 		if( parms.shade == RAYBAKE_SHADE_FULL )
 		{
-			for( int p = 0; p < 2; p++ )
-			{
-				if( p == 1 )
-				{
-					// the PBR pass reads what the other wrote: NVRHI places no barrier when only the pipeline changes ( Neon,
-					// part C review 1 )
-					nvrhi::utils::BufferUavBarrier( rb.cmd, rb.radianceBuffer );
-					nvrhi::utils::BufferUavBarrier( rb.cmd, rb.counterBuffer );	// both passes add to the counters ( Neon D7 )
-				}
-				state.pipeline = rb.shadePipeline[p];
-				rb.cmd->setComputeState( state );
-				rb.cmd->dispatch( ( uint32 )( raysPerProbe / 64 ), n, 1 );
-			}
+			state.pipeline = rb.shadePipeline;
+			rb.cmd->setComputeState( state );
+			rb.cmd->dispatch( ( uint32 )( raysPerProbe / 64 ), n, 1 );
 			if( parms.addBounce )
 			{
-				// part D ( rayNoShortcut ): the bounce term added to what the shades wrote; the same sets, so a barrier ( ruling 5 )
+				// part D ( rayNoShortcut ): the bounce term added to what the shade wrote; the same sets, so a barrier ( ruling 5 )
 				nvrhi::utils::BufferUavBarrier( rb.cmd, rb.radianceBuffer );
 				state.pipeline = rb.bouncePipeline;
 				rb.cmd->setComputeState( state );
@@ -3213,8 +3206,7 @@ void R_RayBakeRelease( bool print )
 	R_RayBakeDrop( rb.resolveSet, objects, stillHeld );
 	R_RayBakeDrop( rb.tracePipeline, objects, stillHeld );
 	R_RayBakeDrop( rb.standinPipeline, objects, stillHeld );
-	R_RayBakeDrop( rb.shadePipeline[0], objects, stillHeld );
-	R_RayBakeDrop( rb.shadePipeline[1], objects, stillHeld );
+	R_RayBakeDrop( rb.shadePipeline, objects, stillHeld );
 	R_RayBakeDrop( rb.resolvePipeline, objects, stillHeld );
 	R_RayBakeDrop( rb.bouncePipeline, objects, stillHeld );
 	R_RayBakeDrop( rb.table, objects, stillHeld );

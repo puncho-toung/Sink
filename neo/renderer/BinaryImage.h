@@ -67,8 +67,9 @@ public:
 	void				LoadCubeMipchainFromMemory( int width, const byte* const* faceMips, int numLevels, textureFormat_t& textureFormat );
 	// ---- TRACK J ( WP-J34 ): LoadCubeMipchainFromMemory with FMT_BC6H, for a job thread: the same images and bytes, its
 	// encoder prints nothing; false ( and *error set ) where the other would warn. scratch: width * width * 4 halves ----
-	bool				LoadCubeMipchainBC6HJob( int width, const byte* const* faceMips, int numLevels, halfFloat_t* scratch, const char** error );
+	bool				LoadCubeMipchainBC6HJob( int width, const byte* const* faceMips, int numLevels, halfFloat_t* scratch, const char** error, bool hq = false );
 	// ---- END TRACK J ----
+	bool				CompressLevelsFromRGBA8( const idBinaryImage& rgbaSrc, textureFormat_t dstFormat, textureColor_t dstColorFormat, bool useAlpha, bool useMipFilter );
 
 	bool				LoadFromGeneratedFile( idFile* f, ID_TIME_T sourceFileTime );
 	ID_TIME_T			LoadFromGeneratedFile( ID_TIME_T sourceFileTime );
@@ -177,5 +178,18 @@ private:
 	void				Load2DFromMemory_M1( int width, int height, const byte* pic_const, int numLevels, textureFormat_t& textureFormat, textureColor_t& colorFormat, bool gammaMips, textureUsage_t usage, textureRepeat_t repeat, byte coverageThreshold );
 	// ---- END MS ----
 };
+
+static ID_INLINE bool R_BC7ShouldUseAlpha( textureUsage_t usage, const byte* mip0, int width, int height )
+{
+	( void )mip0;
+	( void )width;
+	( void )height;
+	// Alpha-free RGB BC7 profiles (GetProfile_fast/slow) can quantize opaque alpha=255 down to 254 on Mode 6 P-bits.
+	// Restrict alpha-free BC7 strictly to TD_SPECULAR_PBR_RMAO (alpha=128 unused) and TD_DIFFUSE (alpha is coverage-tested
+	// elsewhere or unused); all other usages (TD_SPECULAR_PBR_RMAOD, TD_BUMP, TD_DEFAULT, cubes, atlases, SWF) use RGBA BC7.
+	// WP-BC7-SLOTS: TD_DIFFUSE_SLOT ( diffuseSlot tint/wear/retroreflective ) deliberately takes the RGBA profile so the
+	// linear .a mask survives, under its own #__2800 .bimage name; plain TD_DIFFUSE stays RGB-only ( alphaTest / legacy TGAs ).
+	return ( usage != TD_SPECULAR_PBR_RMAO && usage != TD_DIFFUSE );
+}
 
 #endif // __BINARYIMAGE_H__

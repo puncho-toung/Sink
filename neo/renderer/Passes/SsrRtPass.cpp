@@ -131,8 +131,8 @@ struct ssrRtInterEval_t
 	idImage*	bump;
 	idImage*	diffuse;
 	idImage*	specular;
-	bool		isPBR;
 	bool		isSsr;
+	uint32		interFlags;		// WP-BC7-SLOTS: extra rtInter_t images[3] bits ( SSR_RT_INTER_SCALAR_METALLIC | metal8 << 8 ), or 0
 	idVec4		vertexColor;
 	idVec4		bumpS;
 	idVec4		bumpT;
@@ -662,8 +662,8 @@ static void SsrRtEvaluateSurfaceFrontend(
 		cur.bump = NULL;
 		cur.diffuse = NULL;
 		cur.specular = NULL;
-		cur.isPBR = false;
 		cur.isSsr = false;
+		cur.interFlags = 0u;
 		cur.vertexColor.Set( 0.0f, 1.0f, 0.0f, 0.0f );
 		cur.bumpS.Zero();
 		cur.bumpT.Zero();
@@ -682,22 +682,33 @@ static void SsrRtEvaluateSurfaceFrontend(
 				return;
 			}
 			idImage* d = ( cur.diffuse != NULL ) ? cur.diffuse : globalImages->blackDiffuseImage;
-			idImage* sp = ( cur.specular != NULL ) ? cur.specular : globalImages->blackImage;
+			idImage* sp = ( cur.specular != NULL ) ? cur.specular : globalImages->defaultRmaoImage;
 			const bool diffuseBlack = ( d == globalImages->blackImage ) || ( cur.diffuseColor.x <= 0.0f && cur.diffuseColor.y <= 0.0f && cur.diffuseColor.z <= 0.0f );
-			const bool specularBlack = ( sp == globalImages->blackImage ) || ( cur.specularColor.x <= 0.0f && cur.specularColor.y <= 0.0f && cur.specularColor.z <= 0.0f );
+			const bool spFallback = ( sp == globalImages->blackImage || sp == globalImages->defaultRmaoImage || sp->IsDefaulted() );
+			const bool specularBlack = spFallback || ( cur.specularColor.x <= 0.0f && cur.specularColor.y <= 0.0f && cur.specularColor.z <= 0.0f );
 			if( diffuseBlack && specularBlack )
 			{
 				return;
 			}
 			ssrRtInterEval_t out = cur;
+			if( spFallback )
+			{
+				sp = globalImages->defaultRmaoImage;
+			}
+			if( specularBlack )
+			{
+				out.specularColor.Zero();
+			}
 			out.diffuse = d;
 			out.specular = sp;
-			const textureUsage_t usage = sp->GetUsage();
-			out.isPBR = ( usage == TD_SPECULAR_PBR_RMAO || usage == TD_SPECULAR_PBR_RMAOD );
 			out.isSsr = shader->TestMaterialFlag( MF_SSR ) || shader->TestMaterialFlag( MF_PPR );
-			if( out.isPBR )
+			// WP-BC7-SLOTS ( Stage 2 ): the raster's metallic precedence ( rpShading.z bit 14 ): a repurposed RMAO.g takes the
+			// blanket scalar, on the material's own specular map only ( the fallback RMAO keeps its .g, 0 )
+			out.interFlags = 0u;
+			if( !spFallback && shader->HasRepurposedSpecG() )
 			{
-				outSurf.flags |= SSR_RT_SURF_PBR;
+				const uint32 metal8 = ( uint32 )idMath::Ftoi( idMath::ClampFloat( 0.0f, 1.0f, shader->GetResolvedScalarMetallic() ) * 255.0f + 0.5f ) & 255u;
+				out.interFlags = SSR_RT_INTER_SCALAR_METALLIC | ( metal8 << 8u );
 			}
 			switch( vcMode )
 			{
@@ -765,7 +776,8 @@ static void SsrRtEvaluateSurfaceFrontend(
 		outSurf.hasDualLayer = true;
 		outSurf.dualLayer.bump = dl->bumpImage;
 		outSurf.dualLayer.diffuse = dl->diffuseImage;
-		outSurf.dualLayer.specular = dl->specularImage;
+		const bool dlSpecFallback = ( dl->specularImage == NULL || dl->specularImage == globalImages->blackImage || dl->specularImage == globalImages->defaultRmaoImage || dl->specularImage->IsDefaulted() );
+		outSurf.dualLayer.specular = dlSpecFallback ? globalImages->defaultRmaoImage : dl->specularImage;
 		outSurf.dualLayer.blendFromRed = dl->blendFromRed;
 		outSurf.dualLayer.heightSharpness = dl->heightSharpness;
 		outSurf.dualLayer.heightBias = dl->heightBias;
@@ -774,7 +786,7 @@ static void SsrRtEvaluateSurfaceFrontend(
 		outSurf.dualLayer.diffuseS = dl->diffuseMatrix[0];
 		outSurf.dualLayer.diffuseT = dl->diffuseMatrix[1];
 		outSurf.dualLayer.diffuseColor = dl->diffuseColor;
-		outSurf.dualLayer.specularColor = dl->specularColor;
+		outSurf.dualLayer.specularColor = dlSpecFallback ? vec3_zero : dl->specularColor;
 	}
 
 	outSurf.firstStage = ( uint32 )outStages.Num();
@@ -3547,6 +3559,15 @@ uint32 SsrRtPass::RegisterImage( idImage* image, idImage* fallback, nvrhi::IComm
 		return true;
 	};
 
+	auto capFallbackSlot = [&]() -> uint32
+	{
+		if( fallback == globalImages->defaultRmaoImage && m_Images.Num() > 4 && m_Images[4] == globalImages->defaultRmaoImage )
+		{
+			return 4u;
+		}
+		return 0u;
+	};
+
 	if( !ensureValid( image ) )
 	{
 		if( image == fallback || fallback == NULL || !ensureValid( fallback ) )
@@ -3558,7 +3579,7 @@ uint32 SsrRtPass::RegisterImage( idImage* image, idImage* fallback, nvrhi::IComm
 			image = globalImages->whiteImage;
 			if( !ensureValid( image ) )
 			{
-				return 0u;
+				return capFallbackSlot();
 			}
 		}
 		else
@@ -3580,7 +3601,7 @@ uint32 SsrRtPass::RegisterImage( idImage* image, idImage* fallback, nvrhi::IComm
 			warnedBindlessCap = true;
 			common->Warning( "SsrRtPass: bindless image table reached capacity (%u); excess images skipped", m_MaxBindless );
 		}
-		return strictFallback ? SSR_RT_NO_INDEX : 0u;
+		return strictFallback ? SSR_RT_NO_INDEX : capFallbackSlot();
 	}
 	const int slotIdx = m_Images.Append( image );
 	m_ImageHash.Add( SsrRtHashImagePtr( image ), slotIdx );
@@ -3635,17 +3656,19 @@ static void SsrRtFillInter(
 	uint32 specIdx,
 	idImage* liveBumpImage,
 	idImage* liveDiffImage,
-	const idImage* liveSpecImage,
-	rtInter_t& idst,
-	bool& outLiveIsPBR )
+	rtInter_t& idst )
 {
 	memset( &idst, 0, sizeof( idst ) );
 	idst.images[0] = bumpIdx;
 	idst.images[1] = diffIdx;
 	idst.images[2] = specIdx;
-	const textureUsage_t liveSpecUsage = ( liveSpecImage != NULL ) ? liveSpecImage->GetUsage() : TD_SPECULAR;
-	outLiveIsPBR = isrc.isPBR || ( liveSpecUsage == TD_SPECULAR_PBR_RMAO || liveSpecUsage == TD_SPECULAR_PBR_RMAOD );
-	idst.images[3] = ( outLiveIsPBR ? SSR_RT_INTER_PBR : 0u ) | ( isrc.isSsr ? SSR_RT_INTER_SSR : 0u );
+	idst.images[3] = isrc.isSsr ? SSR_RT_INTER_SSR : 0u;
+	idst.images[3] |= isrc.interFlags;	// WP-BC7-SLOTS: SSR_RT_INTER_SCALAR_METALLIC + 8-bit metal in bits 8..15
+	// liveDiffImage is the table's entry ( RegisterImage loaded it or took the fallback ), so GetOpts().format / colorFormat is valid
+	if( liveDiffImage != NULL && ( liveDiffImage->GetOpts().format == FMT_BC7_SRGB || liveDiffImage->GetOpts().colorFormat != CFM_YCOCG_DXT5 ) )
+	{
+		idst.images[3] |= SSR_RT_INTER_DIFFUSE_BC7;
+	}
 	float diffMaxDim = 512.0f, diffMaxMip = 0.0f;
 	float bumpMaxDim = 512.0f, bumpMaxMip = 0.0f;
 	SsrRtImageDimMip( liveDiffImage, diffMaxDim, diffMaxMip );
@@ -3681,16 +3704,16 @@ static void SsrRtFillDualLayer(
 	{
 		dlFlags |= 4u;
 	}
-	const textureUsage_t specUsageB = ( specBImg != NULL ) ? specBImg->GetUsage() : TD_SPECULAR;
-	if( specUsageB == TD_SPECULAR_PBR_RMAOD )
+	if( specBImg != NULL && specBImg->GetUsage() == TD_SPECULAR_PBR_RMAOD )
 	{
-		dlFlags |= 1u | 8u;
+		dlFlags |= 1u;
 	}
-	else if( specUsageB == TD_SPECULAR_PBR_RMAO )
+	// diffBImg is the table's entry ( RegisterImage loaded it or took the fallback ): BC7_SRGB vs YCoCg-DXT5 vs plain RGBA sRGB
+	if( diffBImg != NULL && diffBImg->GetOpts().format == FMT_BC7_SRGB )
 	{
-		dlFlags |= 8u;
+		dlFlags |= 64u;
 	}
-	if( diffBImg != NULL && diffBImg->GetUsage() == TD_DIFFUSE )
+	else if( diffBImg != NULL && diffBImg->GetOpts().colorFormat == CFM_YCOCG_DXT5 )
 	{
 		dlFlags |= 32u;
 	}
@@ -3791,20 +3814,14 @@ SsrRtPass::rtModelEntry_t* SsrRtPass::BuildModelFromPayload( const ssrRtModelPay
 		}
 
 		const uint32 firstInter = ( uint32 )m_Inters.Num();
-		uint32 liveSurfFlags = src.flags;
 		for( uint32 ii = 0; ii < src.numInter; ii++ )
 		{
 			const ssrRtInterEval_t& isrc = payload.inters[( int )( src.firstInter + ii )];
 			const uint32 bumpIdx = RegisterImage( isrc.bump, globalImages->flatNormalMap, commandList, false );
 			const uint32 diffIdx = RegisterImage( isrc.diffuse, globalImages->blackDiffuseImage, commandList, false );
-			const uint32 specIdx = RegisterImage( isrc.specular, globalImages->blackImage, commandList, false );
+			const uint32 specIdx = RegisterImage( isrc.specular, globalImages->defaultRmaoImage, commandList, false );
 			rtInter_t idst;
-			bool liveIsPBR = false;
-			SsrRtFillInter( isrc, bumpIdx, diffIdx, specIdx, m_Images[bumpIdx], m_Images[diffIdx], m_Images[specIdx], idst, liveIsPBR );
-			if( liveIsPBR )
-			{
-				liveSurfFlags |= SSR_RT_SURF_PBR;
-			}
+			SsrRtFillInter( isrc, bumpIdx, diffIdx, specIdx, m_Images[bumpIdx], m_Images[diffIdx], idst );
 			const int oldI = m_Inters.Num();
 			SsrRtReserve( m_Inters, oldI + 1 );
 			m_Inters[oldI] = idst;
@@ -3816,7 +3833,7 @@ SsrRtPass::rtModelEntry_t* SsrRtPass::BuildModelFromPayload( const ssrRtModelPay
 		{
 			const uint32 bumpBIdx = RegisterImage( src.dualLayer.bump, globalImages->flatNormalMap, commandList, false );
 			const uint32 diffBIdx = RegisterImage( src.dualLayer.diffuse, globalImages->whiteImage, commandList, false );
-			const uint32 specBIdx = RegisterImage( src.dualLayer.specular, globalImages->blackImage, commandList, false );
+			const uint32 specBIdx = RegisterImage( src.dualLayer.specular, globalImages->defaultRmaoImage, commandList, false );
 			const idImage* specAImg = ( numInter > 0u ) ? m_Images[m_Inters[( int )firstInter].images[2]] : NULL;
 			rtDualLayer_t ddst;
 			SsrRtFillDualLayer( src.dualLayer, bumpBIdx, diffBIdx, specBIdx, m_Images[bumpBIdx], m_Images[diffBIdx], m_Images[specBIdx], specAImg, ddst );
@@ -3900,7 +3917,7 @@ SsrRtPass::rtModelEntry_t* SsrRtPass::BuildModelFromPayload( const ssrRtModelPay
 		const uint32 numStages = ( uint32 )m_Stages.Num() - firstStage;
 
 		dst.info[0] = firstInter;
-		dst.info[1] = ( numInter & 0xFFFFu ) | liveSurfFlags | extraSurfFlags;
+		dst.info[1] = ( numInter & 0xFFFFu ) | src.flags | extraSurfFlags;
 		dst.info[2] = alphaIdx;
 		dst.info[3] = firstStage;
 		dst.extra[0] = numStages;
@@ -4628,13 +4645,14 @@ bool SsrRtPass::PrebuildNewModels( nvrhi::ICommandList* commandList, const viewD
 		}
 	}
 
-	// Reserve permanent bindless slots 0..3 before adding scene textures
+	// Reserve permanent bindless slots 0..4 before adding scene textures
 	if( m_Images.Num() == 0 )
 	{
 		RegisterImage( globalImages->whiteImage, globalImages->whiteImage, commandList, false );
 		RegisterImage( globalImages->blackImage, globalImages->whiteImage, commandList, false );
 		RegisterImage( globalImages->flatNormalMap, globalImages->whiteImage, commandList, false );
 		RegisterImage( globalImages->blackDiffuseImage, globalImages->blackImage, commandList, false );
+		RegisterImage( globalImages->defaultRmaoImage, globalImages->whiteImage, commandList, false );
 	}
 
 	// Consume frontend-built model payloads & transfer ownership
@@ -4794,9 +4812,8 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 		const ssrRtInterEval_t& isrc = rtView->dynInters[i];
 		const uint32 bumpIdx = RegisterImage( isrc.bump, globalImages->flatNormalMap, commandList, false );
 		const uint32 diffIdx = RegisterImage( isrc.diffuse, globalImages->blackDiffuseImage, commandList, false );
-		const uint32 specIdx = RegisterImage( isrc.specular, globalImages->blackImage, commandList, false );
-		bool unusedLivePBR = false;
-		SsrRtFillInter( isrc, bumpIdx, diffIdx, specIdx, m_Images[bumpIdx], m_Images[diffIdx], m_Images[specIdx], m_FrameDynInters[i], unusedLivePBR );
+		const uint32 specIdx = RegisterImage( isrc.specular, globalImages->defaultRmaoImage, commandList, false );
+		SsrRtFillInter( isrc, bumpIdx, diffIdx, specIdx, m_Images[bumpIdx], m_Images[diffIdx], m_FrameDynInters[i] );
 	}
 	m_FrameDynAlphas.SetNum( 0 );
 	m_FrameDynStages.SetNum( 0 );
@@ -4814,21 +4831,12 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 		dst.extra[2] = SSR_RT_NO_INDEX;
 		dst.extra[3] = noDecalRoughBits;
 
-		uint32 extraInterFlags = 0u;
-		for( uint32 ii = 0; ii < src.numInter; ii++ )
-		{
-			if( ( m_FrameDynInters[( int )( src.firstInter + ii )].images[3] & SSR_RT_INTER_PBR ) != 0u )
-			{
-				extraInterFlags |= SSR_RT_SURF_PBR;
-			}
-		}
-
 		uint32 dualLayerIdx = SSR_RT_NO_INDEX;
 		if( src.hasDualLayer )
 		{
 			const uint32 bumpBIdx = RegisterImage( src.dualLayer.bump, globalImages->flatNormalMap, commandList, false );
 			const uint32 diffBIdx = RegisterImage( src.dualLayer.diffuse, globalImages->whiteImage, commandList, false );
-			const uint32 specBIdx = RegisterImage( src.dualLayer.specular, globalImages->blackImage, commandList, false );
+			const uint32 specBIdx = RegisterImage( src.dualLayer.specular, globalImages->defaultRmaoImage, commandList, false );
 			const idImage* specAImg = ( src.numInter > 0u ) ? m_Images[m_FrameDynInters[( int )src.firstInter].images[2]] : NULL;
 			rtDualLayer_t ddst;
 			SsrRtFillDualLayer( src.dualLayer, bumpBIdx, diffBIdx, specBIdx, m_Images[bumpBIdx], m_Images[diffBIdx], m_Images[specBIdx], specAImg, ddst );
@@ -4922,7 +4930,7 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 		const uint32 numStages = ( uint32 )m_FrameDynStages.Num() - firstStage;
 
 		dst.info[0] = src.firstInter;
-		dst.info[1] = ( src.numInter & 0xFFFFu ) | src.flags | extraInterFlags | extraSurfFlags;
+		dst.info[1] = ( src.numInter & 0xFFFFu ) | src.flags | extraSurfFlags;
 		dst.info[2] = alphaIdx;
 		dst.info[3] = firstStage;
 		dst.extra[0] = numStages;
