@@ -812,6 +812,7 @@ void idImageManager::Init()
 
 	cmdSystem->AddCommand( "reloadImages", R_ReloadImages_f, CMD_FL_RENDERER, "reloads images" );
 	cmdSystem->AddCommand( "cacheGlobalIlluminationData", CacheGlobalIlluminationData_f, CMD_FL_RENDERER, "turn env/maps/*.exr files into .bimage files" );
+	cmdSystem->AddCommand( "cacheMaterialImages", CacheMaterialImages_f, CMD_FL_RENDERER, "cache all material texture images into .bimage files" );
 #endif
 	cmdSystem->AddCommand( "listImages", R_ListImages_f, CMD_FL_RENDERER, "lists images" );
 	cmdSystem->AddCommand( "combineCubeImages", R_CombineCubeImages_f, CMD_FL_RENDERER, "combines six images for roq compression" );
@@ -1268,6 +1269,263 @@ void idImageManager::CacheGlobalIlluminationData_f( const idCmdArgs& args )
 	common->Printf( "----------------------------------------\n" );
 	globalImages->preloadingMapImages = false;
 	globalImages->cacheImages = false;
+}
+
+extern idCVar image_highQualityCompression;
+
+static void R_CollectMaterialImage( idImage* img, idList<idImage*>& uniqueImages, idHashIndex& seenHash )
+{
+	if( img == NULL || img->IsGenerated() )
+	{
+		return;
+	}
+	const char* name = img->GetName();
+	if( name == NULL || name[0] == '\0' )
+	{
+		return;
+	}
+	const int key = ( int )( ( ( uintptr_t )img >> 4 ) & 0x7fffffff );
+	for( int idx = seenHash.First( key ); idx != -1; idx = seenHash.Next( idx ) )
+	{
+		if( uniqueImages[idx] == img )
+		{
+			return;
+		}
+	}
+	const int newIdx = uniqueImages.Append( img );
+	seenHash.Add( key, newIdx );
+}
+
+void idImageManager::CacheMaterialImages_f( const idCmdArgs& args )
+{
+	if( com_productionMode.GetInteger() != 0 )
+	{
+		idLib::Warning( "cacheMaterialImages: cannot run when com_productionMode != 0" );
+		return;
+	}
+
+	bool onlyLoaded = false;
+	bool forceBake = false;
+	bool fastBake = false;
+	bool hasFilter = false;
+	idStr filterSubstr;
+
+	for( int i = 1; i < args.Argc(); i++ )
+	{
+		const char* arg = args.Argv( i );
+		if( idStr::Icmp( arg, "loaded" ) == 0 )
+		{
+			onlyLoaded = true;
+		}
+		else if( idStr::Icmp( arg, "force" ) == 0 )
+		{
+			forceBake = true;
+		}
+		else if( idStr::Icmp( arg, "fast" ) == 0 )
+		{
+			fastBake = true;
+		}
+		else if( idStr::Icmp( arg, "filter" ) == 0 )
+		{
+			if( i + 1 >= args.Argc() || args.Argv( i + 1 )[0] == '\0' )
+			{
+				idLib::Warning( "cacheMaterialImages: 'filter' requires a substring argument" );
+				return;
+			}
+			hasFilter = true;
+			filterSubstr = args.Argv( ++i );
+		}
+		else
+		{
+			idLib::Warning( "cacheMaterialImages: unknown argument '%s' (usage: cacheMaterialImages [loaded] [filter <substr>] [force] [fast])", arg );
+			return;
+		}
+	}
+
+	const bool savedHQ = image_highQualityCompression.GetBool();
+	struct cacheMaterialImagesScope_t
+	{
+		bool* insideLevelLoadPtr;
+		bool* preloadingMapImagesPtr;
+		bool* cacheImagesPtr;
+		bool* cacheImagesForcePtr;
+		bool savedHQ;
+		bool savedInsideLevelLoad;
+		bool savedPreloadingMapImages;
+		bool savedCacheImages;
+		bool savedCacheImagesForce;
+
+		cacheMaterialImagesScope_t( bool* insidePtr, bool* preloadPtr, bool* cachePtr, bool* forcePtr, bool hqSaved, bool forceBake, bool fastBake )
+			: insideLevelLoadPtr( insidePtr )
+			, preloadingMapImagesPtr( preloadPtr )
+			, cacheImagesPtr( cachePtr )
+			, cacheImagesForcePtr( forcePtr )
+			, savedHQ( hqSaved )
+			, savedInsideLevelLoad( *insidePtr )
+			, savedPreloadingMapImages( *preloadPtr )
+			, savedCacheImages( *cachePtr )
+			, savedCacheImagesForce( *forcePtr )
+		{
+			image_highQualityCompression.SetBool( !fastBake );
+			*insideLevelLoadPtr = true;
+			*preloadingMapImagesPtr = false;
+			*cacheImagesPtr = true;
+			*cacheImagesForcePtr = forceBake;
+		}
+
+		~cacheMaterialImagesScope_t()
+		{
+			*cacheImagesForcePtr = savedCacheImagesForce;
+			*cacheImagesPtr = savedCacheImages;
+			*preloadingMapImagesPtr = savedPreloadingMapImages;
+			*insideLevelLoadPtr = savedInsideLevelLoad;
+			image_highQualityCompression.SetBool( savedHQ );
+		}
+	} cvarScope( &globalImages->insideLevelLoad, &globalImages->preloadingMapImages,
+				 &globalImages->cacheImages, &globalImages->cacheImagesForce,
+				 savedHQ, forceBake, fastBake );
+
+	const int startMs = Sys_Milliseconds();
+
+	idList<idImage*> uniqueImages;
+	idHashIndex seenHash( 4096, 4096 );
+	int materialsScanned = 0;
+
+	const int numMaterials = declManager->GetNumDecls( DECL_MATERIAL );
+	for( int i = 0; i < numMaterials; i++ )
+	{
+		const idDecl* decl = declManager->DeclByIndex( DECL_MATERIAL, i, false );
+		if( decl == NULL )
+		{
+			continue;
+		}
+		if( onlyLoaded && decl->GetState() != DS_PARSED )
+		{
+			continue;
+		}
+		if( hasFilter && idStr::FindText( decl->GetName(), filterSubstr.c_str(), false ) == -1 )
+		{
+			continue;
+		}
+
+		const idMaterial* mat = declManager->MaterialByIndex( i, !onlyLoaded );
+		if( mat == NULL )
+		{
+			continue;
+		}
+		materialsScanned++;
+
+		for( int s = 0; s < mat->GetNumStages(); s++ )
+		{
+			const shaderStage_t* stage = mat->GetStage( s );
+			if( stage == NULL )
+			{
+				continue;
+			}
+			if( stage->texture.cinematic == NULL && stage->texture.dynamic == DI_STATIC )
+			{
+				R_CollectMaterialImage( stage->texture.image, uniqueImages, seenHash );
+			}
+			if( stage->newStage != NULL )
+			{
+				const int numFragImages = Min( stage->newStage->numFragmentProgramImages, MAX_FRAGMENT_IMAGES );
+				for( int k = 0; k < numFragImages; k++ )
+				{
+					R_CollectMaterialImage( stage->newStage->fragmentProgramImages[k], uniqueImages, seenHash );
+				}
+			}
+		}
+
+		R_CollectMaterialImage( mat->LightFalloffImage(), uniqueImages, seenHash );
+		R_CollectMaterialImage( mat->GetDecalNormalImage(), uniqueImages, seenHash );
+		R_CollectMaterialImage( mat->GetDecalMaskImage(), uniqueImages, seenHash );
+		R_CollectMaterialImage( mat->GetEmissiveSpecImage(), uniqueImages, seenHash );
+
+		const idMaterial::dualLayer_t* dl = mat->GetDualLayer();
+		if( dl != NULL )
+		{
+			R_CollectMaterialImage( dl->bumpImage, uniqueImages, seenHash );
+			R_CollectMaterialImage( dl->diffuseImage, uniqueImages, seenHash );
+			R_CollectMaterialImage( dl->specularImage, uniqueImages, seenHash );
+		}
+	}
+
+	int upToDateCount = 0;
+	int bakedCount = 0;
+	int missingCount = 0;
+	int failedCount = 0;
+	int nvPackedCount = 0;
+
+	if( uniqueImages.Num() > 0 )
+	{
+		common->Printf( "cacheMaterialImages: checking %d unique images from %d materials (hq=%d, force=%d, loadedOnly=%d)...\n",
+						uniqueImages.Num(), materialsScanned, fastBake ? 0 : 1, forceBake ? 1 : 0, onlyLoaded ? 1 : 0 );
+
+		CommandlineProgressBar progressBar( uniqueImages.Num(), renderSystem->GetWidth(), renderSystem->GetHeight() );
+		progressBar.Start();
+
+		for( int i = 0; i < uniqueImages.Num(); i++ )
+		{
+			idImage* image = uniqueImages[i];
+			struct cacheImageStateScope_t
+			{
+				bool* isLoadedPtr;
+				idImageOpts* optsPtr;
+				bool* defaultedPtr;
+				bool wasLoaded;
+				idImageOpts savedOpts;
+				bool savedDefaulted;
+
+				cacheImageStateScope_t( bool* isLoaded, idImageOpts* opts, bool* defaulted )
+					: isLoadedPtr( isLoaded )
+					, optsPtr( opts )
+					, defaultedPtr( defaulted )
+					, wasLoaded( *isLoaded )
+					, savedOpts( *opts )
+					, savedDefaulted( *defaulted )
+				{
+					*isLoadedPtr = false;
+				}
+
+				~cacheImageStateScope_t()
+				{
+					*isLoadedPtr = wasLoaded;
+					*optsPtr = savedOpts;
+					*defaultedPtr = savedDefaulted;
+				}
+			} imgScope( &image->isLoaded, &image->opts, &image->defaulted );
+
+			image->ActuallyLoadImage( false, NULL );
+
+			switch( globalImages->cacheBakeOutcome )
+			{
+				case CACHE_BAKE_BAKED:
+					bakedCount++;
+					break;
+				case CACHE_BAKE_MISSING:
+					missingCount++;
+					break;
+				case CACHE_BAKE_FAILED:
+					failedCount++;
+					break;
+				case CACHE_BAKE_UP_TO_DATE:
+				default:
+					upToDateCount++;
+					break;
+			}
+			if( globalImages->cacheBakeNvPacked )
+			{
+				nvPackedCount++;
+			}
+
+			progressBar.Increment( false );
+		}
+	}
+
+	const int endMs = Sys_Milliseconds();
+	common->Printf( "cacheMaterialImages: materials=%d uniqueImages=%d upToDate=%d baked=%d missing=%d failed=%d nvPacked=%d hq=%d force=%d loadedOnly=%d (%.2fs)\n",
+					materialsScanned, uniqueImages.Num(), upToDateCount, bakedCount, missingCount, failedCount, nvPackedCount,
+					fastBake ? 0 : 1, forceBake ? 1 : 0, onlyLoaded ? 1 : 0, ( endMs - startMs ) * 0.001f );
 }
 #endif
 void idImageManager::TouchImage( idImage* image )

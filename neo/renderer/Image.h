@@ -697,7 +697,18 @@ public:
 		preloadingMapImages = false;
 		cacheImages = false;
 		commandList = nullptr;
+		cacheImagesForce = false;
+		cacheBakeOutcome = CACHE_BAKE_UP_TO_DATE;
+		cacheBakeNvPacked = false;
 	}
+
+	enum cacheBakeOutcome_t
+	{
+		CACHE_BAKE_UP_TO_DATE = 0,
+		CACHE_BAKE_BAKED = 1,
+		CACHE_BAKE_MISSING = 2,
+		CACHE_BAKE_FAILED = 3
+	};
 
 	void TouchImage( idImage* image );
 	void PurgeUnusedLevelCache();
@@ -830,6 +841,7 @@ private:
 	idHashIndex								imageHash;
 
 	static void			CacheGlobalIlluminationData_f( const idCmdArgs& args ); // RB
+	static void			CacheMaterialImages_f( const idCmdArgs& args );
 	static void			R_ListImages_f( const idCmdArgs& args );
 
 	// Transient list of images to load on the main thread to the gpu. Freed after images are loaded.
@@ -840,6 +852,10 @@ private:
 	bool									cacheImages;				// similar to preload but surpresses prints
 
 	nvrhi::CommandListHandle				commandList;
+
+	bool									cacheImagesForce;			// force-rebinarize from source during cacheMaterialImages
+	cacheBakeOutcome_t						cacheBakeOutcome;			// outcome of last ActuallyLoadImage during cacheMaterialImages
+	bool									cacheBakeNvPacked;			// last ActuallyLoadImage during cacheMaterialImages has packed NV trailer
 };
 
 extern idImageManager*	globalImages;		// pointer to global list for the rest of the system

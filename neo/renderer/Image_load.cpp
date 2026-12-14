@@ -1120,6 +1120,14 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 		return;
 	}
 
+#if !defined( DMAP )
+	if( globalImages->cacheImages && !fromBackEnd )
+	{
+		globalImages->cacheBakeOutcome = idImageManager::CACHE_BAKE_UP_TO_DATE;
+		globalImages->cacheBakeNvPacked = false;
+	}
+#endif
+
 	// RB: the following does not load the source images from disk because pic is NULL
 	// but it tries to get the timestamp to see if we have a newer file than the one in the compressed .bimage
 
@@ -1138,6 +1146,29 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 		else
 		{
 			opts.textureType = DTT_2D;
+		}
+		if( opts.textureType == DTT_2D && usage == TD_SPECULAR )
+		{
+			idStr rmaoName = imgName;
+			rmaoName.StripFileExtension();
+			if( rmaoName.StripTrailingOnce( "_s" ) )
+			{
+				rmaoName += "_rmao";
+				const bool rmaoMipFilter = R_ImageTakesMipFilter( rmaoName, TD_SPECULAR_PBR_RMAO, cubeFiles, filter );
+				for( int mode = rmaoMipFilter ? 1 : 0; mode >= 0; mode-- )
+				{
+					idStrStatic< MAX_OSPATH > probeGen = rmaoName;
+					GetGeneratedName( probeGen, TD_SPECULAR_PBR_RMAO, cubeFiles, mode );
+					idStr binaryFileName;
+					idBinaryImage::GetGeneratedFileName( binaryFileName, probeGen.c_str() );
+					idFileLocal rmaoFile = fileSystem->OpenFileRead( binaryFileName );
+					if( rmaoFile != NULL )
+					{
+						usage = TD_SPECULAR_PBR_RMAO;
+						break;
+					}
+				}
+			}
 		}
 	}
 	else
@@ -1235,8 +1266,8 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	const bool verifyTrailer = false;
 	const bool mayWritePacked = true;
 #else
-	const bool verifyTrailer = ( commandList != NULL ) && image_normalVariance.GetBool();
-	const bool mayWritePacked = ( commandList != NULL ) && !fromBackEnd;
+	const bool verifyTrailer = ( ( commandList != NULL ) && image_normalVariance.GetBool() ) || ( globalImages->cacheImages && !fromBackEnd );
+	const bool mayWritePacked = ( ( commandList != NULL ) || globalImages->cacheImages ) && !fromBackEnd;
 #endif
 	nvBaseFile_t baseFile;
 	idBinaryImage packed( "" );			// a conversion's packed base
@@ -1246,6 +1277,15 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 
 	// ---- MS ( M-name ) ----
 	const bool hasSource = ( sourceFileTime != FILE_NOT_FOUND_TIMESTAMP && sourceFileTime != 0 );
+#if !defined( DMAP )
+	const bool forceRebake = ( globalImages->cacheImages && globalImages->cacheImagesForce && !fromBackEnd && hasSource );
+	if( forceRebake )
+	{
+		binaryFileTime = FILE_NOT_FOUND_TIMESTAMP;
+	}
+#else
+	const bool forceRebake = false;
+#endif
 	if( useMipFilter && binaryFileTime == FILE_NOT_FOUND_TIMESTAMP && !hasSource )
 	{
 		idStrStatic< MAX_OSPATH > fallbackName = GetName();
@@ -1318,7 +1358,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	}
 #if !defined( DMAP )
 	bool bc7RepackFromSource = ( usage == TD_BUMP && binaryFileTime != FILE_NOT_FOUND_TIMESTAMP && hasSource && mayWritePacked
-								 && !normalVariancePackFailed && ( image_normalVariance.GetBool() || normalVariancePackOwed )
+								 && !normalVariancePackFailed && ( image_normalVariance.GetBool() || normalVariancePackOwed || globalImages->cacheImages )
 								 && im.GetFileHeader().format == FMT_BC7 && im.GetFileHeader().colorFormat == CFM_NORMAL_DXT5
 								 && R_NormalVarianceBaseMayPack( baseFile ) && R_NormalVarianceEligible( im )
 								 && R_NormalVarianceBaseIsLoose( baseFile, generatedName ) );
@@ -1415,7 +1455,11 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 		// RB: try to read the source image from disk
 
 		idStr binarizeReason = "binarize: unknown reason";
-		if( binaryFileTime == FILE_NOT_FOUND_TIMESTAMP )
+		if( forceRebake )
+		{
+			binarizeReason = va( "binarize: forced rebake '%s'", generatedName.c_str() );
+		}
+		else if( binaryFileTime == FILE_NOT_FOUND_TIMESTAMP )
 		{
 			binarizeReason = va( "binarize: binary file not found '%s'", generatedName.c_str() );
 		}
@@ -1457,6 +1501,12 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 			if( !R_LoadCubeImages( GetName(), cubeFiles, pics, &size, &sourceFileTime, cubeMapSize ) || size == 0 )
 			{
 				idLib::Warning( "Couldn't load cube image: %s", GetName() );
+#if !defined( DMAP )
+				if( globalImages->cacheImages && !fromBackEnd )
+				{
+					globalImages->cacheBakeOutcome = idImageManager::CACHE_BAKE_MISSING;
+				}
+#endif
 				defaulted = true; // RB
 				isLoaded = true;
 				return;
@@ -1511,6 +1561,12 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 			if( pic == NULL )
 			{
 				idLib::Warning( "Couldn't load image: %s : %s", GetName(), generatedName.c_str() );
+#if !defined( DMAP )
+				if( globalImages->cacheImages && !fromBackEnd )
+				{
+					globalImages->cacheBakeOutcome = idImageManager::CACHE_BAKE_MISSING;
+				}
+#endif
 
 				// create a default so it doesn't get continuously reloaded
 				opts.width = 8;
@@ -1637,7 +1693,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 					idBinaryImage rgbaPacked( generatedName );
 					bool rgbaPackedOk = false;
 #if !defined( DMAP )
-					const bool bakePacifier = !fromBackEnd && common->LoadPacifierRunning() && R_NormalVarianceEligible( rgbaChain );
+					const bool bakePacifier = !fromBackEnd && !globalImages->cacheImages && common->LoadPacifierRunning() && R_NormalVarianceEligible( rgbaChain );
 					if( bakePacifier )
 					{
 						R_NormalVariancePacifierBegin( rgbaChain.GetFileHeader().width, rgbaChain.GetFileHeader().height );
@@ -1679,7 +1735,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 				{
 #if !defined( DMAP )
 					// the reviews of 2026-12-01 ( Neon 1 ): the bake on this conversion's pacifier, where the load shows it
-					const bool bakePacifier = !fromBackEnd && common->LoadPacifierRunning() && R_NormalVarianceEligible( im );
+					const bool bakePacifier = !fromBackEnd && !globalImages->cacheImages && common->LoadPacifierRunning() && R_NormalVarianceEligible( im );
 					if( bakePacifier )
 					{
 						R_NormalVariancePacifierBegin( im.GetFileHeader().width, im.GetFileHeader().height );
@@ -1718,6 +1774,12 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 		{
 			normalVariancePackFailed = true;
 		}
+		if( globalImages->cacheImages && !fromBackEnd )
+		{
+			const bool wroteOk = ( binaryFileTime != FILE_NOT_FOUND_TIMESTAMP );
+			globalImages->cacheBakeOutcome = wroteOk ? idImageManager::CACHE_BAKE_BAKED : idImageManager::CACHE_BAKE_FAILED;
+			globalImages->cacheBakeNvPacked = wroteOk && packedBaked;
+		}
 #endif
 		// ---- END TRACK J ----
 	}
@@ -1725,6 +1787,30 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 #if !defined( DMAP )
 	if( !commandList )
 	{
+		if( globalImages->cacheImages && !fromBackEnd && globalImages->cacheBakeOutcome == idImageManager::CACHE_BAKE_UP_TO_DATE
+				&& usage == TD_BUMP && opts.textureType == DTT_2D && ( opts.format == FMT_DXT5 || opts.format == FMT_RGBA8 || opts.format == FMT_BC7 )
+				&& opts.colorFormat == CFM_NORMAL_DXT5 && opts.numLevels > 1 )
+		{
+			if( baseFile.packVersion >= NORMAL_VARIANCE_PACK_VERSION )
+			{
+				globalImages->cacheBakeNvPacked = true;
+			}
+			else if( hasSource && !normalVariancePackFailed && R_NormalVarianceBaseMayPack( baseFile ) && R_NormalVarianceEligible( im )
+					 && R_NormalVarianceBaseIsLoose( baseFile, generatedName ) )
+			{
+				idBinaryImage inPlace( "" );
+				if( R_PackNormalVarianceInPlace( im, generatedName, inPlace, false ) )
+				{
+					globalImages->cacheBakeOutcome = idImageManager::CACHE_BAKE_BAKED;
+					globalImages->cacheBakeNvPacked = true;
+				}
+				else
+				{
+					normalVariancePackFailed = true;
+					globalImages->cacheBakeOutcome = idImageManager::CACHE_BAKE_FAILED;
+				}
+			}
+		}
 		return;
 	}
 
