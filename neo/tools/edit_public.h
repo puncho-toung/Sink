@@ -64,6 +64,9 @@ void	LightEditorEntityRemoved( idEntity* ent );		// from idGameLocal::Unregister
 
 void	AfEditorInit();
 
+void	Cmd_EditFxVolumes_f( const idCmdArgs& args );
+void	FxVolumeEditorClose();
+
 }
 
 #endif /* !__EDIT_PUBLIC_H__ */

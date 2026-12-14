@@ -3070,6 +3070,8 @@ void R_InitCommands()
 	cmdSystem->AddCommand( "listEmissivePanels", R_ListEmissivePanels_f, CMD_FL_RENDERER, "lists the world's baked emissive panels, their dials and surfaces" );
 	cmdSystem->AddCommand( "listModes", R_ListModes_f, CMD_FL_RENDERER, "lists all video modes" );
 	cmdSystem->AddCommand( "reloadSurface", R_ReloadSurface_f, CMD_FL_RENDERER, "reloads the decl and images for selected surface" );
+	cmdSystem->AddCommand( "fxVolumeSet", R_FxVolumeSet_f, CMD_FL_RENDERER, "inspects or overrides live WP-SPRITE-FX 3D FX volumes" );
+	cmdSystem->AddCommand( "editFxVolumes", ImGuiTools::Cmd_EditFxVolumes_f, CMD_FL_RENDERER | CMD_FL_TOOL, "toggles the in-game ImGui FX Volume live-tweaker" );
 	R_LightListInitCommands();		// F1: the light lists' commands
 }
 

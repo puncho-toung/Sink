@@ -7607,6 +7607,80 @@ static uint64 R_GetSurfaceCullBits( const drawSurf_t* surf, const idMaterial* sh
 
 /*
 =====================
+idRenderBackend::DrawFxVolumePass
+
+WP-SPRITE-FX (Stage 4): renders placeable 3D FX volumes (Bottom <-> Middle Sprite Sheet <-> Top)
+docked right after Render_ShaderPassesPost and before DBG_RenderDebugTools / R_HDRShotCopy / TAA.
+=====================
+*/
+void idRenderBackend::DrawFxVolumePass( const viewDef_t* _viewDef, bool hiZBuiltThisView )
+{
+	if( _viewDef == NULL || _viewDef->fxVolumes == NULL || _viewDef->fxVolumes->numVolumes <= 0 )
+	{
+		return;
+	}
+	Framebuffer* activeFB = ( currentFrameBuffer != NULL && currentFrameBuffer->GetApiObject() != NULL )
+							? currentFrameBuffer
+							: globalFramebuffers.hdrFBO;
+	if( activeFB == NULL || activeFB->GetApiObject() == NULL )
+	{
+		return;
+	}
+	nvrhi::IFramebuffer* hdrFB = activeFB->GetApiObject();
+	if( hdrFB->getDesc().colorAttachments.empty() )
+	{
+		return;
+	}
+	nvrhi::ITexture* hdrColorTex = hdrFB->getDesc().colorAttachments[0].texture;
+	if( hdrColorTex == NULL )
+	{
+		return;
+	}
+
+	nvrhi::ITexture* depthTex = NULL;
+	if( ( hiZBuiltThisView || softParticleDepthValid ) && globalImages->hierarchicalZbufferImage != NULL && globalImages->hierarchicalZbufferImage->IsLoaded() )
+	{
+		depthTex = globalImages->hierarchicalZbufferImage->GetTextureHandle().Get();
+	}
+	else if( globalImages->currentDepthImage != NULL && globalImages->currentDepthImage->IsLoaded() )
+	{
+		depthTex = globalImages->currentDepthImage->GetTextureHandle().Get();
+	}
+	if( depthTex == NULL )
+	{
+		return;
+	}
+
+	idVec4 sourceBox( 0.0f, 0.0f, 1.0f, 1.0f );
+	Framebuffer* copyTarget = R_SupersampleCopyTarget( _viewDef, hdrColorTex, sourceBox );
+	if( copyTarget == NULL || copyTarget->GetApiObject() == NULL || copyTarget->GetApiObject()->getDesc().colorAttachments.empty() )
+	{
+		return;
+	}
+	nvrhi::ITexture* copyColorTex = copyTarget->GetApiObject()->getDesc().colorAttachments[0].texture;
+	if( copyColorTex == NULL )
+	{
+		return;
+	}
+
+	if( fxVolumePass == nullptr )
+	{
+		fxVolumePass = new FxVolumePass( deviceManager->GetDevice(), &commonPasses );
+	}
+
+	OPTICK_GPU_EVENT( "Render_FxVolumePass" );
+	renderLog.OpenBlock( "Render_FxVolumePass", colorYellow );
+	fxVolumePass->Render( commandList, _viewDef, hdrColorTex, copyTarget->GetApiObject(), copyColorTex,
+						  copyTarget->GetWidth(), copyTarget->GetHeight(), depthTex, sourceBox );
+	renderLog.CloseBlock();
+
+	ResetGraphicsStateCache();
+	activeFB->Bind();
+	ResetViewportAndScissorToDefaultCamera( _viewDef );
+}
+
+/*
+=====================
 idRenderBackend::DrawRefractPass
 
 WP-J15 & WP-J25 ( Wave 4C ): renders unified refractive / frosted glass and liquid surfaces
@@ -12289,7 +12363,8 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	}
 	// ---- TRACK T ( WP-T1 ) ----
 	const bool softDepthTarget = R_SoftParticleDepthTarget( _viewDef );
-	if( R_UseHiZ() && is3D && !bakeCaptureView && !_viewDef->isRefractMirror )		// TRACK J ( bake prep, step 5 ): not in a bake's own captures
+	const bool hiZBuiltThisView = R_UseHiZ() && is3D && !bakeCaptureView && !_viewDef->isRefractMirror;
+	if( hiZBuiltThisView )		// TRACK J ( bake prep, step 5 ): not in a bake's own captures
 	{
 		BuildHierarchicalDepth();
 		R_BakeCountScreenPass( _viewDef, BAKE_PASS_HIZ );		// TRACK J ( bake prep, step 5 )
@@ -12934,6 +13009,14 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		avboitDistortionValid = false;
 		renderLog.CloseMainBlock( MRB_DRAW_SHADER_PASSES_POST );
 	}
+
+	// ---- WP-SPRITE-FX ( Stage 4 ): placeable 3D FX volumes & post-Forward+ distortion pass (0 B / 0 us idle) ----
+	if( is3D && ( _viewDef->renderView.rdflags & RDF_IRRADIANCE ) == 0 && !bakeCaptureView && !_viewDef->isRefractMirror
+			&& _viewDef->fxVolumes != NULL && _viewDef->fxVolumes->numVolumes > 0 && !r_skipPostProcess.GetBool() )
+	{
+		DrawFxVolumePass( _viewDef, hiZBuiltThisView );
+	}
+	// ---- END WP-SPRITE-FX ----
 
 	//-------------------------------------------------
 	// render debug tools

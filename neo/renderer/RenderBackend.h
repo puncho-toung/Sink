@@ -48,6 +48,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "Passes/PprPass.h"				// WP-PPR0..2 ( Wave 3C )
 #include "Passes/FrostPass.h"			// WP-J15 ( Wave 4C )
 #include "Passes/AvboitPass.h"			// WP-R8 ( Wave 4D )
+#include "Passes/FxVolumePass.h"		// WP-SPRITE-FX ( Stage 4 )
 #include "Passes/GtaoPass.h"			// GTAO ( 2026-12-03 )
 
 #include "PipelineCache.h"
@@ -581,6 +582,11 @@ private:
 	bool							avboitDistortionValid;
 	idVec4							avboitDistortionParms;
 	// ---- END WP-R8 ----
+	// ---- WP-SPRITE-FX ( Stage 4 ): placeable 3D FX volumes & post-Forward+ distortion pass ----
+	FxVolumePass*					fxVolumePass;
+	friend class FxVolumePass;
+	void							DrawFxVolumePass( const viewDef_t* _viewDef, bool hiZBuiltThisView );
+	// ---- END WP-SPRITE-FX ----
 	// ---- TRACK K ( review K-b, stage 2, 4 ): a portal sky was captured into its own picture in this frame ( CopyRender;
 	// cleared at the frame's start ), the picture holds a capture of this map ( portalSkyValid: cleared at a map load whose
 	// frame captured none ), and the stage being bound belongs to a material of sort portalSky: its _currentRender is that

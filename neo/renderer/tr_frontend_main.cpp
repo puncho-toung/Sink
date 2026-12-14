@@ -1357,6 +1357,10 @@ void R_RenderView( viewDef_t* parms )
 	R_MediaVolumesCullView( tr.viewDef );
 	// ---- TRACK M end ----
 
+	// ---- WP-SPRITE-FX ( Stage 4 ): cull visible 3D FX volumes into viewDef->fxVolumes (0 B / 0 us idle) ----
+	R_FxVolumesCullView( tr.viewDef );
+	// ---- END WP-SPRITE-FX ----
+
 	R_NumberRecordLights();		// F1: numbers the lights that get a record ( a view with lists, or the fog's records )
 	R_VolumetricFogGatherLightGridAreas( tr.viewDef );	// WP-R5: up to 4 visible portal-area LightGrids for volumetric GI
 

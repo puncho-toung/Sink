@@ -232,6 +232,9 @@ void idMaterial::CommonInit()
 	refractMirrorWidth = 0;
 	refractMirrorHeight = 0;
 	// ---- END WP-J15 & WP-J25 ----
+	// ---- WP-SPRITE-FX ( Stage 4 ) ----
+	fxVolumeSpec = NULL;
+	// ---- END WP-SPRITE-FX ----
 
 	decalInfo.stayTime = 10000;
 	decalInfo.fadeTime = 4000;
@@ -319,6 +322,11 @@ void idMaterial::FreeData()
 	{
 		R_StaticFree( ops );
 		ops = NULL;
+	}
+	if( fxVolumeSpec != NULL )
+	{
+		Mem_Free( fxVolumeSpec );
+		fxVolumeSpec = NULL;
 	}
 	dmapArgs.Clear();
 }
@@ -2946,6 +2954,427 @@ static uint32 R_MaterialSlotQuant12( float v, float maxQ )
 }
 // ---- END WP-BC7-SLOTS ----
 
+// ---- WP-SPRITE-FX ( Stage 4 ): material decl parsing for fxSprite / fxBottom / fxTop / fxBlend ----
+static fxVolumeSpec_t* R_EnsureFxVolumeSpec( fxVolumeSpec_t*& spec )
+{
+	if( spec == NULL )
+	{
+		spec = ( fxVolumeSpec_t* )Mem_Alloc( sizeof( fxVolumeSpec_t ), TAG_MATERIAL );
+		R_InitDefaultFxVolumeSpec( *spec );
+	}
+	return spec;
+}
+
+static bool R_ParseFxSpriteLine( idLexer& src, const char* matName, fxVolumeSpec_t& spec )
+{
+	idToken tok;
+	if( !src.ReadTokenOnLine( &tok ) )
+	{
+		common->Warning( "material '%s': 'fxSprite' missing image path; ignored", matName );
+		return false;
+	}
+	if( tok == "{" || tok == "}" )
+	{
+		src.UnreadToken( &tok );
+		common->Warning( "material '%s': 'fxSprite' missing image path; ignored", matName );
+		return false;
+	}
+	src.UnreadToken( &tok );
+	const idStr imgName = R_ParsePastImageProgram( src );
+	spec.spriteImage = globalImages->ImageFromFile( imgName.c_str(), TF_DEFAULT, TR_CLAMP, TD_DIFFUSE_SLOT );
+
+	bool hasExplicitFrames = false;
+	while( src.ReadTokenOnLine( &tok ) )
+	{
+		if( tok == "{" || tok == "}" )
+		{
+			src.UnreadToken( &tok );
+			break;
+		}
+		if( !tok.Icmp( "cols" ) )
+		{
+			float v = ( float )spec.cols;
+			if( ReadOptionalClampedFloatOnLine( src, matName, "fxSprite", "cols", 1.0f, 64.0f, v ) )
+			{
+				spec.cols = idMath::ClampInt( 1, 64, idMath::Ftoi( v + 0.5f ) );
+			}
+		}
+		else if( !tok.Icmp( "rows" ) )
+		{
+			float v = ( float )spec.rows;
+			if( ReadOptionalClampedFloatOnLine( src, matName, "fxSprite", "rows", 1.0f, 64.0f, v ) )
+			{
+				spec.rows = idMath::ClampInt( 1, 64, idMath::Ftoi( v + 0.5f ) );
+			}
+		}
+		else if( !tok.Icmp( "frames" ) )
+		{
+			float v = ( float )spec.frameCount;
+			if( ReadOptionalClampedFloatOnLine( src, matName, "fxSprite", "frames", 1.0f, 4096.0f, v ) )
+			{
+				spec.frameCount = Max( 1, idMath::Ftoi( v + 0.5f ) );
+				hasExplicitFrames = true;
+			}
+		}
+		else if( !tok.Icmp( "fps" ) )
+		{
+			ReadOptionalClampedFloatOnLine( src, matName, "fxSprite", "fps", -240.0f, 240.0f, spec.fps );
+		}
+		else if( !tok.Icmp( "phase" ) )
+		{
+			ReadOptionalClampedFloatOnLine( src, matName, "fxSprite", "phase", -4096.0f, 4096.0f, spec.phase );
+		}
+		else if( !tok.Icmp( "mode" ) )
+		{
+			idToken modeTok;
+			if( !src.ReadTokenOnLine( &modeTok ) )
+			{
+				common->Warning( "material '%s': fxSprite 'mode' missing argument", matName );
+			}
+			else if( !modeTok.Icmp( "loop" ) )
+			{
+				spec.playMode = FX_PLAY_LOOP;
+			}
+			else if( !modeTok.Icmp( "pingpong" ) )
+			{
+				spec.playMode = FX_PLAY_PINGPONG;
+			}
+			else if( !modeTok.Icmp( "once" ) )
+			{
+				spec.playMode = FX_PLAY_ONCE;
+			}
+			else if( !modeTok.Icmp( "shaderParm" ) )
+			{
+				spec.playMode = FX_PLAY_SHADERVAR;
+			}
+			else
+			{
+				common->Warning( "material '%s': unknown fxSprite mode '%s'", matName, modeTok.c_str() );
+			}
+		}
+		else if( !tok.Icmp( "parm" ) )
+		{
+			float v = ( float )spec.scrubParm;
+			if( ReadOptionalClampedFloatOnLine( src, matName, "fxSprite", "parm", 0.0f, 7.0f, v ) )
+			{
+				spec.scrubParm = idMath::ClampInt( 0, 7, idMath::Ftoi( v + 0.5f ) );
+			}
+		}
+		else if( !tok.Icmp( "crossfade" ) )
+		{
+			float v = spec.crossFade ? 1.0f : 0.0f;
+			if( ReadOptionalClampedFloatOnLine( src, matName, "fxSprite", "crossfade", 0.0f, 1.0f, v ) )
+			{
+				spec.crossFade = ( v >= 0.5f );
+			}
+			else
+			{
+				spec.crossFade = true;
+			}
+		}
+		else if( !tok.Icmp( "size" ) || !tok.Icmp( "spriteSize" ) )
+		{
+			float sx = spec.spriteSize.x, sy = spec.spriteSize.y;
+			if( ReadOptionalClampedFloatOnLine( src, matName, "fxSprite", "size x", 0.01f, 64.0f, sx )
+					&& ReadOptionalClampedFloatOnLine( src, matName, "fxSprite", "size y", 0.01f, 64.0f, sy ) )
+			{
+				spec.spriteSize.Set( sx, sy );
+			}
+		}
+		else
+		{
+			common->Warning( "material '%s': unknown fxSprite option '%s'; ignored", matName, tok.c_str() );
+		}
+	}
+
+	const int maxFrames = spec.cols * spec.rows;
+	spec.frameCount = hasExplicitFrames ? idMath::ClampInt( 1, maxFrames, spec.frameCount ) : maxFrames;
+	return true;
+}
+
+static bool R_ParseFxLayerLine( idLexer& src, const char* matName, const char* keyName, fxLayerSpec_t& layer )
+{
+	idToken tok;
+	if( !src.ReadTokenOnLine( &tok ) )
+	{
+		common->Warning( "material '%s': '%s' missing type (none | grade | heatHaze | refraction); ignored", matName, keyName );
+		return false;
+	}
+	if( tok == "{" || tok == "}" )
+	{
+		src.UnreadToken( &tok );
+		common->Warning( "material '%s': '%s' missing type; ignored", matName, keyName );
+		return false;
+	}
+
+	fxLayerType_t parsedType = FX_LAYER_NONE;
+	if( !tok.Icmp( "none" ) )
+	{
+		parsedType = FX_LAYER_NONE;
+	}
+	else if( !tok.Icmp( "grade" ) )
+	{
+		parsedType = FX_LAYER_GRADE;
+	}
+	else if( !tok.Icmp( "heatHaze" ) )
+	{
+		parsedType = FX_LAYER_HEATHAZE;
+	}
+	else if( !tok.Icmp( "refraction" ) )
+	{
+		parsedType = FX_LAYER_REFRACTION;
+	}
+	else
+	{
+		common->Warning( "material '%s': unknown %s type '%s'; ignored", matName, keyName, tok.c_str() );
+		DrainMaterialLine( src );
+		return false;
+	}
+
+	R_InitDefaultFxLayerSpec( layer );
+	layer.type = parsedType;
+	idStr mapName;
+
+	while( src.ReadTokenOnLine( &tok ) )
+	{
+		if( tok == "{" || tok == "}" )
+		{
+			src.UnreadToken( &tok );
+			break;
+		}
+		if( !tok.Icmp( "map" ) )
+		{
+			idToken pathTok;
+			if( !src.ReadTokenOnLine( &pathTok ) || pathTok == "{" || pathTok == "}" )
+			{
+				if( pathTok == "{" || pathTok == "}" )
+				{
+					src.UnreadToken( &pathTok );
+				}
+				common->Warning( "material '%s': %s 'map' missing image path", matName, keyName );
+			}
+			else
+			{
+				src.UnreadToken( &pathTok );
+				mapName = R_ParsePastImageProgram( src );
+			}
+		}
+		else if( !tok.Icmp( "feed" ) )
+		{
+			idToken feedTok;
+			if( !src.ReadTokenOnLine( &feedTok ) )
+			{
+				common->Warning( "material '%s': %s 'feed' missing channel", matName, keyName );
+			}
+			else if( !feedTok.Icmp( "rgba" ) )
+			{
+				layer.feed = FX_FEED_RGBA;
+			}
+			else if( !feedTok.Icmp( "basecolor" ) || !feedTok.Icmp( "basecolor_rgb" ) )
+			{
+				layer.feed = FX_FEED_BASECOLOR_RGB;
+			}
+			else if( !feedTok.Icmp( "basecolor_a" ) )
+			{
+				layer.feed = FX_FEED_BASECOLOR_A;
+			}
+			else if( !feedTok.Icmp( "normal" ) )
+			{
+				layer.feed = FX_FEED_NORMAL;
+			}
+			else if( !feedTok.Icmp( "roughness" ) )
+			{
+				layer.feed = FX_FEED_ROUGHNESS;
+			}
+			else if( !feedTok.Icmp( "metallic" ) )
+			{
+				layer.feed = FX_FEED_METALLIC;
+			}
+			else if( !feedTok.Icmp( "ao" ) )
+			{
+				layer.feed = FX_FEED_AO;
+			}
+			else if( !feedTok.Icmp( "slot_a" ) )
+			{
+				layer.feed = FX_FEED_SLOT_A;
+			}
+			else if( !feedTok.Icmp( "emissive" ) )
+			{
+				layer.feed = FX_FEED_EMISSIVE;
+			}
+			else
+			{
+				common->Warning( "material '%s': unknown %s feed '%s'", matName, keyName, feedTok.c_str() );
+			}
+		}
+		else if( !tok.Icmp( "size" ) || !tok.Icmp( "spriteSize" ) )
+		{
+			float sx = layer.size.x, sy = layer.size.y;
+			if( ReadOptionalClampedFloatOnLine( src, matName, keyName, "size x", 0.01f, 64.0f, sx )
+					&& ReadOptionalClampedFloatOnLine( src, matName, keyName, "size y", 0.01f, 64.0f, sy ) )
+			{
+				layer.size.Set( sx, sy );
+			}
+		}
+		else if( !tok.Icmp( "scroll" ) )
+		{
+			float su = layer.scroll.x, sv = layer.scroll.y;
+			if( ReadOptionalClampedFloatOnLine( src, matName, keyName, "scroll u", -64.0f, 64.0f, su )
+					&& ReadOptionalClampedFloatOnLine( src, matName, keyName, "scroll v", -64.0f, 64.0f, sv ) )
+			{
+				layer.scroll.Set( su, sv );
+			}
+		}
+		else if( !tok.Icmp( "distort" ) )
+		{
+			if( ReadOptionalClampedFloatOnLine( src, matName, keyName, "distort strength", -16.0f, 16.0f, layer.distortStrength ) )
+			{
+				ReadOptionalClampedFloatOnLine( src, matName, keyName, "distort freq", 0.01f, 64.0f, layer.distortFreq );
+			}
+		}
+		else if( !tok.Icmp( "exposure" ) )
+		{
+			ReadOptionalClampedFloatOnLine( src, matName, keyName, "exposure", -8.0f, 8.0f, layer.exposure );
+		}
+		else if( !tok.Icmp( "contrast" ) )
+		{
+			ReadOptionalClampedFloatOnLine( src, matName, keyName, "contrast", 0.0f, 4.0f, layer.contrast );
+		}
+		else if( !tok.Icmp( "saturation" ) )
+		{
+			ReadOptionalClampedFloatOnLine( src, matName, keyName, "saturation", 0.0f, 4.0f, layer.saturation );
+		}
+		else if( !tok.Icmp( "hue" ) )
+		{
+			ReadOptionalClampedFloatOnLine( src, matName, keyName, "hue", -360.0f, 360.0f, layer.hue );
+		}
+		else if( !tok.Icmp( "curves" ) )
+		{
+			float lift = layer.curve.x, gamma = layer.curve.y, gain = layer.curve.z;
+			if( ReadOptionalClampedFloatOnLine( src, matName, keyName, "curves lift", -1.0f, 1.0f, lift )
+					&& ReadOptionalClampedFloatOnLine( src, matName, keyName, "curves gamma", 0.1f, 4.0f, gamma )
+					&& ReadOptionalClampedFloatOnLine( src, matName, keyName, "curves gain", 0.0f, 4.0f, gain ) )
+			{
+				layer.curve.Set( lift, gamma, gain );
+			}
+		}
+		else
+		{
+			common->Warning( "material '%s': unknown %s option '%s'; ignored", matName, keyName, tok.c_str() );
+		}
+	}
+
+	if( !mapName.IsEmpty() )
+	{
+		textureUsage_t usage = TD_DIFFUSE_SLOT;
+		switch( layer.feed )
+		{
+			case FX_FEED_NORMAL:
+				usage = TD_BUMP;
+				break;
+			case FX_FEED_ROUGHNESS:
+			case FX_FEED_METALLIC:
+			case FX_FEED_AO:
+				usage = TD_SPECULAR_PBR_RMAO;
+				break;
+			case FX_FEED_SLOT_A:
+				usage = TD_SPECULAR_PBR_RMAOD;
+				break;
+			case FX_FEED_BASECOLOR_RGB:
+				usage = TD_DIFFUSE;
+				break;
+			case FX_FEED_BASECOLOR_A:
+			case FX_FEED_RGBA:
+			case FX_FEED_EMISSIVE:
+			default:
+				usage = TD_DIFFUSE_SLOT;
+				break;
+		}
+		layer.image = globalImages->ImageFromFile( mapName.c_str(), TF_DEFAULT, TR_REPEAT, usage );
+	}
+	return true;
+}
+
+static bool R_ParseFxBlendLine( idLexer& src, const char* matName, fxVolumeSpec_t& spec )
+{
+	idToken tok;
+	if( !src.ReadTokenOnLine( &tok ) )
+	{
+		common->Warning( "material '%s': 'fxBlend' missing mode (add | subtract | overlay | addsub); ignored", matName );
+		return false;
+	}
+	if( tok == "{" || tok == "}" )
+	{
+		src.UnreadToken( &tok );
+		common->Warning( "material '%s': 'fxBlend' missing mode; ignored", matName );
+		return false;
+	}
+	if( !tok.Icmp( "add" ) )
+	{
+		spec.blendMode = FX_BLEND_ADD;
+	}
+	else if( !tok.Icmp( "subtract" ) )
+	{
+		spec.blendMode = FX_BLEND_SUBTRACT;
+	}
+	else if( !tok.Icmp( "overlay" ) )
+	{
+		spec.blendMode = FX_BLEND_OVERLAY;
+	}
+	else if( !tok.Icmp( "addsub" ) )
+	{
+		spec.blendMode = FX_BLEND_ADDSUB;
+	}
+	else
+	{
+		common->Warning( "material '%s': unknown fxBlend mode '%s'; ignored", matName, tok.c_str() );
+		DrainMaterialLine( src );
+		return false;
+	}
+
+	while( src.ReadTokenOnLine( &tok ) )
+	{
+		if( tok == "{" || tok == "}" )
+		{
+			src.UnreadToken( &tok );
+			break;
+		}
+		if( !tok.Icmp( "opacity" ) )
+		{
+			ReadOptionalClampedFloatOnLine( src, matName, "fxBlend", "opacity", 0.0f, 1.0f, spec.opacity );
+		}
+		else if( !tok.Icmp( "topWarpsBottom" ) )
+		{
+			ReadOptionalClampedFloatOnLine( src, matName, "fxBlend", "topWarpsBottom", 0.0f, 2.0f, spec.topWarpsBottom );
+		}
+		else if( !tok.Icmp( "depthFeather" ) )
+		{
+			ReadOptionalClampedFloatOnLine( src, matName, "fxBlend", "depthFeather", 0.0f, 1024.0f, spec.depthFeather );
+		}
+		else if( !tok.Icmp( "edgeFeather" ) )
+		{
+			ReadOptionalClampedFloatOnLine( src, matName, "fxBlend", "edgeFeather", 0.0f, 0.5f, spec.edgeFeather );
+		}
+		else if( !tok.Icmp( "billboard" ) )
+		{
+			float v = spec.billboard ? 1.0f : 0.0f;
+			if( ReadOptionalClampedFloatOnLine( src, matName, "fxBlend", "billboard", 0.0f, 1.0f, v ) )
+			{
+				spec.billboard = ( v >= 0.5f );
+			}
+			else
+			{
+				spec.billboard = true;
+			}
+		}
+		else
+		{
+			common->Warning( "material '%s': unknown fxBlend option '%s'; ignored", matName, tok.c_str() );
+		}
+	}
+	return true;
+}
+// ---- END WP-SPRITE-FX ----
 
 /*
 =================
@@ -3647,6 +4076,28 @@ void idMaterial::ParseMaterial( idLexer& src )
 			continue;
 		}
 		// ---- END WP-BC7-SLOTS ----
+		// ---- WP-SPRITE-FX ( Stage 4 ): 2-slot FX sandwich & animated 2D sprite sheet ----
+		else if( !token.Icmp( "fxSprite" ) )
+		{
+			R_ParseFxSpriteLine( src, GetName(), *R_EnsureFxVolumeSpec( fxVolumeSpec ) );
+			continue;
+		}
+		else if( !token.Icmp( "fxBottom" ) )
+		{
+			R_ParseFxLayerLine( src, GetName(), "fxBottom", R_EnsureFxVolumeSpec( fxVolumeSpec )->bottom );
+			continue;
+		}
+		else if( !token.Icmp( "fxTop" ) )
+		{
+			R_ParseFxLayerLine( src, GetName(), "fxTop", R_EnsureFxVolumeSpec( fxVolumeSpec )->top );
+			continue;
+		}
+		else if( !token.Icmp( "fxBlend" ) )
+		{
+			R_ParseFxBlendLine( src, GetName(), *R_EnsureFxVolumeSpec( fxVolumeSpec ) );
+			continue;
+		}
+		// ---- END WP-SPRITE-FX ----
 		// ---- WP-J16 ( Wave 4A ): top-level water/transmitter surface "caustics [amp]" ----
 		else if( !token.Icmp( "caustics" ) )
 		{

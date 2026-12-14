@@ -1754,6 +1754,18 @@ void idRenderWorldLocal::FreeDefs()
 	R_MediaVolumesWorldFreed( this );
 	// ---- TRACK M end ----
 
+	// ---- WP-SPRITE-FX ( Stage 4 ): free all placed 3D FX volumes ----
+	for( int i = 0; i < fxVolumeDefs.Num(); i++ )
+	{
+		if( fxVolumeDefs[i] != NULL )
+		{
+			FreeFxVolumeDef( i );
+		}
+	}
+	fxVolumeDefs.Clear();
+	R_FxVolumesWorldFreed( this );
+	// ---- END WP-SPRITE-FX ----
+
 	// Reset decals and overlays
 	for( int i = 0; i < decals.Num(); i++ )
 	{

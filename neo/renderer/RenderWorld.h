@@ -36,6 +36,9 @@ If you have questions concerning this license or the applicable additional terms
 // ---- TRACK M ( WP-M1b ): placed fog volumes ( renderMedia_t ) ----
 #include "MediaVolume.h"
 // ---- TRACK M end ----
+// ---- WP-SPRITE-FX ( Stage 4 ): placeable 3D FX volumes & 2-slot HDR FX sandwich ----
+#include "FxVolume.h"
+// ---- END WP-SPRITE-FX ----
 
 /*
 ===============================================================================
@@ -570,6 +573,14 @@ public:
 		AddFieldEvent( ev );
 	}
 	// ---- TRACK M end ----
+
+	// ---- WP-SPRITE-FX ( Stage 4 ): placeable 3D FX volumes ( FxVolume.h ); client-only, never saved ----
+	virtual	qhandle_t		AddFxVolumeDef( const renderFxVolume_t* vol ) = 0;
+	virtual	void			UpdateFxVolumeDef( qhandle_t volHandle, const renderFxVolume_t* vol ) = 0;
+	virtual	void			FreeFxVolumeDef( qhandle_t volHandle ) = 0;
+	virtual const renderFxVolume_t* GetRenderFxVolume( qhandle_t volHandle ) const = 0;
+	virtual int				GetNumFxVolumeDefs() const = 0;
+	// ---- END WP-SPRITE-FX ----
 
 	// Force the generation of all light / surface interactions at the start of a level
 	// If this isn't called, they will all be dynamically generated

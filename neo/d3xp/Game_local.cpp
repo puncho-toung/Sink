@@ -2170,6 +2170,7 @@ void idGameLocal::MapShutdown()
 	// holds commits too); D48: it never writes, it only warns about panel Applies left unsaved, and
 	// it is idempotent
 	ImGuiTools::LightEditorClose();
+	ImGuiTools::FxVolumeEditorClose();
 
 	// RB: kill ingame editors to prevent crashes during shutdown
 	if( com_editors != 0 )

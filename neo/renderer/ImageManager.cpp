@@ -1448,6 +1448,13 @@ void idImageManager::CacheMaterialImages_f( const idCmdArgs& args )
 			R_CollectMaterialImage( dl->diffuseImage, uniqueImages, seenHash );
 			R_CollectMaterialImage( dl->specularImage, uniqueImages, seenHash );
 		}
+
+		if( const fxVolumeSpec_t* fx = mat->GetFxVolumeSpec() )
+		{
+			R_CollectMaterialImage( fx->spriteImage, uniqueImages, seenHash );
+			R_CollectMaterialImage( fx->bottom.image, uniqueImages, seenHash );
+			R_CollectMaterialImage( fx->top.image, uniqueImages, seenHash );
+		}
 	}
 
 	int upToDateCount = 0;

@@ -44,6 +44,8 @@ class idImage;
 class idCinematic;
 class idUserInterface;
 
+#include "FxVolume.h"
+
 // moved from image.h for default parm
 typedef enum
 {
@@ -1166,6 +1168,10 @@ public:
 	int					GetRefractMirrorWidth() const { return refractMirrorWidth; }
 	int					GetRefractMirrorHeight() const { return refractMirrorHeight; }
 	// ---- END WP-J15 & WP-J25 ----
+	// ---- WP-SPRITE-FX ( Stage 4 ) ----
+	const fxVolumeSpec_t* GetFxVolumeSpec() const { return fxVolumeSpec; }
+	// ---- END WP-SPRITE-FX ----
+
 	float				GetSurfaceArea() const
 	{
 		return surfaceArea;
@@ -1483,6 +1489,9 @@ private:
 	short				refractMirrorWidth;
 	short				refractMirrorHeight;
 	// ---- END WP-J15 & WP-J25 ----
+	// ---- WP-SPRITE-FX ( Stage 4 ) ----
+	fxVolumeSpec_t*		fxVolumeSpec;			// NULL for normal materials; freed in FreeData()
+	// ---- END WP-SPRITE-FX ----
 };
 
 typedef idList<const idMaterial*, TAG_MATERIAL> idMatList;

@@ -1,0 +1,50 @@
+/*
+===========================================================================
+
+	WP-SPRITE-FX (Stage 4): fx_volume / func_fx_volume entityDefs
+
+===========================================================================
+*/
+
+entityDef fx_volume
+{
+	"editor_color"				"1.0 0.55 0.15"
+	"editor_mins"				"-16 -16 -16"
+	"editor_maxs"				"16 16 16"
+
+	"editor_usage"				"Placeable, scalable 3D FX volume (WP-SPRITE-FX) driving animated 2D sprite sheets and a linear-HDR 2-slot FX sandwich (Bottom <-> Middle Sprite <-> Top) in the post-Forward+ distortion pass."
+	"editor_var fx_radius"		"X Y Z half-extents of the oriented 3D volume box (default 64 64 64)"
+	"editor_material material"	"Material decl containing fxSprite / fxBottom / fxTop / fxBlend blocks"
+	"editor_var sprite_size"	"U V scale multiplier applied to the middle sprite sheet inside the volume (default 1 1)"
+	"editor_var bottom_size"	"U V scale multiplier applied to the bottom FX layer (default 1 1)"
+	"editor_var top_size"		"U V scale multiplier applied to the top FX layer (default 1 1)"
+	"editor_var _color"			"RGB color tint mapped to shaderParm0..2"
+	"editor_float shaderParm0"	"Red tint or generic shader parameter 0"
+	"editor_float shaderParm1"	"Green tint or generic shader parameter 1"
+	"editor_float shaderParm2"	"Blue tint or generic shader parameter 2"
+	"editor_float shaderParm3"	"Alpha multiplier (default 1)"
+	"editor_float shaderParm4"	"Frame scrub or generic parameter 4"
+	"editor_float shaderParm5"	"Generic shader parameter 5"
+	"editor_float shaderParm6"	"Generic shader parameter 6"
+	"editor_float shaderParm7"	"Generic shader parameter 7"
+	"editor_bool start_off"		"1 = start hidden until activated by trigger"
+	"editor_float fx_opacity"	"Entity opacity scale multiplier (default 1)"
+	"editor_var fx_blend"		"Override blend mode (add, subtract, overlay, addsub)"
+	"editor_float fx_top_warps_bottom" "Override top-warps-bottom UV distortion scale"
+	"editor_float fx_depth_feather" "Override soft depth feather distance in world units"
+	"editor_float fx_edge_feather" "Override soft normalized edge feather 0..0.5"
+	"editor_bool fx_billboard"	"1 = face camera automatically, 0 = use entity orientation"
+
+	"spawnclass"				"idFxVolume"
+	"fx_radius"					"64 64 64"
+	"sprite_size"				"1 1"
+	"bottom_size"				"1 1"
+	"top_size"					"1 1"
+}
+
+entityDef func_fx_volume
+{
+	"inherit"					"fx_volume"
+	"editor_usage"				"Brush-capable alias of fx_volume for scalable 3D FX volumes (WP-SPRITE-FX)."
+	"fx_radius"					"0 0 0"
+}

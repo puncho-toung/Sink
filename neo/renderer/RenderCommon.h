@@ -1206,6 +1206,7 @@ struct viewDef_t
 	struct lightListView_t* 	lightListView;		// F, frame memory
 	struct froxelView_t* 		froxelView;			// V, frame memory
 	struct mediaView_t* 		mediaView;			// TRACK M ( WP-M1b ): the view's placed fog volumes, frame memory ( R_MediaVolumesCullView ); NULL = none
+	struct fxVolumeView_t*		fxVolumes;			// WP-SPRITE-FX ( Stage 4 ): visible 3D FX volumes, frame memory ( R_FxVolumesCullView ); NULL = none
 	struct fogMedium_t*			mediaFallback;		// TRACK M ( WP-B1, review L-1 ): r_fieldFog 0: the placed volumes as V4's boxes, sigma unscaled, frame memory ( R_MediaVolumesCullView ); NULL = none
 	int*						mediaFallbackStamps;	// [ numMediaFallback ] what each box adds to the list's stamp sum
 	int							numMediaFallback;
@@ -2818,6 +2819,15 @@ struct fogMedium_t;
 int  R_MediaFallbackList( const viewDef_t* viewDef, fogMedium_t* out, int room, int* stamps );	// r_fieldFog 0: the view's placed volumes as V4's boxes ( front end only: review L-1 )
 void R_MediaFallbackToCore( const fogMedium_t& box, struct mediaLayerCore_t& out );			// a fallback box as the CPU twin's layer ( fogProbe )
 // ---- TRACK M end ----
+
+// ---- WP-SPRITE-FX ( Stage 4 ): placeable 3D FX volumes ( FxVolumes.cpp ) ----
+extern idCVar r_fxVolumes;
+extern idCVar r_fxVolumesDebug;
+void R_FxVolumesCullView( viewDef_t* viewDef );
+void R_FxVolumesWorldFreed( class idRenderWorldLocal* world );
+void R_FxVolumeSet_f( const idCmdArgs& args );
+void R_ResolveEffectiveFxVolumeSpec( const renderFxVolume_t& vol, fxVolumeSpec_t& out );
+// ---- END WP-SPRITE-FX ----
 
 /*
 ============================================================

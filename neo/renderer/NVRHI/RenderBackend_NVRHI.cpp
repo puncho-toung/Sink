@@ -304,6 +304,9 @@ void idRenderBackend::Init()
 	avboitDistortionValid = false;
 	avboitDistortionParms.Zero();
 	// ---- END WP-R8 ----
+	// ---- WP-SPRITE-FX ( Stage 4 ) ----
+	fxVolumePass = nullptr;
+	// ---- END WP-SPRITE-FX ----
 	sssDummyBuffer.Reset();
 	sssViewMaterials.Clear();
 	// ---- END WP-SSS0/1 + WP-J14 ----
@@ -466,6 +469,13 @@ void idRenderBackend::Shutdown()
 	avboitDistortionParms.Zero();
 	R_GxResetAll();
 	// ---- END WP-R8 ----
+	// ---- WP-SPRITE-FX ( Stage 4 ) ----
+	if( fxVolumePass )
+	{
+		delete fxVolumePass;
+		fxVolumePass = nullptr;
+	}
+	// ---- END WP-SPRITE-FX ----
 	sssDummyBuffer.Reset();
 	sssViewMaterials.Clear();
 	// ---- END WP-SSS0/1 + WP-J14 ----
@@ -4346,6 +4356,13 @@ void idRenderBackend::ClearCaches()
 		avboitPass = nullptr;
 	}
 	// ---- END WP-R8 ----
+	// ---- WP-SPRITE-FX ( Stage 4 ) ----
+	if( fxVolumePass )
+	{
+		delete fxVolumePass;
+		fxVolumePass = nullptr;
+	}
+	// ---- END WP-SPRITE-FX ----
 	// ---- TRACK K ( WP-K4 ): its sets name the scene's images, which a resize makes again ----
 	SsrRtClearSsrCache();
 	if( ssrPass )
@@ -4614,6 +4631,9 @@ idRenderBackend::idRenderBackend()
 	avboitDistortionValid = false;
 	avboitDistortionParms.Zero();
 	// ---- END WP-R8 ----
+	// ---- WP-SPRITE-FX ( Stage 4 ) ----
+	fxVolumePass = nullptr;
+	// ---- END WP-SPRITE-FX ----
 	froxelFogParmsWindowWritten = false;
 	// ---- TRACK J ( WP-J17 ) ----
 	MsaaClearCaches();
