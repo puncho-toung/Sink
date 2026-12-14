@@ -434,6 +434,8 @@ private:
 	bool				currentRenderCopied;	// true if any material has already referenced _currentRender
 
 	idRenderMatrix		prevMVP[2];				// world MVP from previous frame for motion blur
+	idRenderMatrix		prevJitteredMVP[2];		// previous frame jittered MVP for GTAO temporal reprojection
+	idVec2				prevJitterShiftPx[2];	// previous frame TAA subpixel shift (-0.5*vw*P8, +0.5*vh*P9)
 	idVec3d				prevRenderOrigin[2];	// the render origin prevMVP is relative to, per eye like prevMVP
 	bool				prevViewsValid;
 

@@ -363,6 +363,10 @@ void idRenderBackend::Init()
 
 	prevMVP[0] = renderMatrix_identity;
 	prevMVP[1] = renderMatrix_identity;
+	prevJitteredMVP[0] = renderMatrix_identity;
+	prevJitteredMVP[1] = renderMatrix_identity;
+	prevJitterShiftPx[0].Zero();
+	prevJitterShiftPx[1].Zero();
 	prevRenderOrigin[0].Zero();
 	prevRenderOrigin[1].Zero();
 	prevViewsValid = false;

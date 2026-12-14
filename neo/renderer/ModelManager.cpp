@@ -45,7 +45,7 @@ extern idCVar r_vkUploadBufferSizeMB;
 
 idCVar binaryLoadRenderModels( "binaryLoadRenderModels", "1", CVAR_NEW, "enable binary load/write of render models" );
 idCVar preload_MapModels( "preload_MapModels", "1", CVAR_SYSTEM | CVAR_BOOL, "preload models during begin or end levelload" );
-idCVar r_preferGltf( "r_preferGltf", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE, "prefer .glb/.gltf replacement models over legacy model files when present" );
+idCVar r_preferGltf( "r_preferGltf", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE, "prefer .glb/.gltf replacement models over legacy model files when present" );
 
 // RB begin
 idCVar postLoadExportModels( "postLoadExportModels", "0", CVAR_BOOL | CVAR_RENDERER | CVAR_NEW, "export models after loading to OBJ model format" );

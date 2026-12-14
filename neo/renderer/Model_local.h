@@ -257,6 +257,9 @@ public:
 	const char* 		GetJointName( jointHandle_t handle ) const override;
 	const idJointQuat* 	GetDefaultPose() const override;
 	int					NearestJoint( int surfaceNum, int a, int b, int c ) const override;
+	int					NumRtSkinSurfaces() const override;
+	bool				GetRtSkinSurface( int index, rtSkinSurface_t& out ) const override;
+	const idJointMat*	GetInvertedDefaultPose() const override;
 
 	bool				SupportsBinaryModel() override
 	{

@@ -53,6 +53,8 @@ public:
 	virtual const char*			GetJointName( jointHandle_t handle ) const override;
 	virtual const idJointQuat*	GetDefaultPose() const override;
 	virtual int					NearestJoint( int surfaceNum, int a, int b, int c ) const override;
+	virtual int					NumRtSkinSurfaces() const override;
+	virtual bool				GetRtSkinSurface( int index, rtSkinSurface_t& out ) const override;
 	virtual bool				SupportsBinaryModel() override
 	{
 		return true;
@@ -77,9 +79,9 @@ public:
 		return rootID;
 	}
 
-	const idJointMat*			GetInvertedDefaultPose() const
+	virtual const idJointMat*	GetInvertedDefaultPose() const override
 	{
-		return invertedDefaultPose.Ptr();
+		return ( !purged && invertedDefaultPose.Num() > 0 ) ? invertedDefaultPose.Ptr() : NULL;
 	}
 
 	float						GetMaxJointVertDist() const

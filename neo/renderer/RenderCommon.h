@@ -2340,6 +2340,8 @@ void R_ForgetBoundImage( idImage* image );
 // deleted at Shutdown ( Framebuffer_NVRHI.cpp ). NULL where the device could not make it ----
 class Framebuffer* R_PortalSkyCopy();
 void R_PortalSkyFree( bool deleteImage );
+class Framebuffer* R_SmaaBlendFBO();
+void R_SmaaBlendFree( bool deleteImage );
 // ---- TRACK K end ----
 // ---- TRACK J ( WP-J28 ) ----
 // whether a light-grid atlas was reloaded since the last time asked ( RenderWorld_lightgrid.cpp ); the back end drops the

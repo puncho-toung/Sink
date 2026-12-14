@@ -69,6 +69,13 @@ struct lightFroxelViewMedia_t
 	idBounds	worldBounds;
 };
 
+struct lightCandidate_t
+{
+	const viewLight_t*	vLight;
+	int					kind;
+	float				score;
+};
+
 // Thread-safe per-view media summary & eligibility gate (zero function-local static cache).
 void R_LightFroxelComputeViewMedia( const viewDef_t* viewDef, lightFroxelViewMedia_t& outMedia, fogMediaList_t* outV4List = NULL );
 bool R_LightFroxelEligible( const viewDef_t* viewDef, const viewLight_t* vLight, const lightFroxelViewMedia_t& media );
@@ -177,6 +184,7 @@ private:
 	tileSlot_t						m_Tiles[LF_MAX_ROWS];
 	bool							m_GridUsed[LF_GRID_CELLS][LF_GRID_CELLS];
 	rowMapping_t					m_RowMappings[LF_MAX_ROWS];
+	idList<lightCandidate_t>		m_Candidates;
 	int								m_ActiveRows;
 	int								m_CurAtlas;
 	int								m_LastTileSize;

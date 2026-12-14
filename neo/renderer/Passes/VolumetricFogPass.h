@@ -253,10 +253,13 @@ private:
 	// the apply: one triangle over the view, blended into the view's colour target
 	nvrhi::ShaderHandle				m_ApplyVS;
 	nvrhi::ShaderHandle				m_ApplyPS;
+	nvrhi::ShaderHandle				m_ApplyPSMsaa;
+	nvrhi::ShaderHandle				m_ApplyPSMsaaSky;
 	nvrhi::BindingLayoutHandle		m_ApplyLayout;
 	nvrhi::FramebufferHandle		m_ApplyTarget;		// the colour attachment of the view's framebuffer alone
 	nvrhi::ITexture*				m_ApplyColor;		// the texture that target was made for
 	nvrhi::GraphicsPipelineHandle	m_ApplyPipeline;
+	int								m_ApplyPipelineVariant;
 
 	const viewDef_t*				m_RenderedView;		// the view Render() filled the volumes for: its apply alone may read them
 	bool							m_RenderedFogLights;	// V5: and whether its inject took fog lights
@@ -277,8 +280,11 @@ private:
 	// the sky mask: 1 where the fog view shows a sky surface, which the apply fogs as infinitely far ( D52 ). The
 	// texture belongs to the engine framebuffer "_fogSkyMask"; the pointer is good for the frame of m_SkyMaskView
 	nvrhi::ITexture*				m_SkyMask;
+	nvrhi::ITexture*				m_SkyMaskMsaa;
 	const viewDef_t*				m_SkyMaskView;
 	bool							m_SkyMaskEmpty;		// the mask is known to hold no mark: no clear is needed
+	bool							m_SkyMaskMsaaEmpty;
+	int								m_SkyMaskMsaaSerial;
 
 	// the probe ( the console command fogProbe ): three columns of the integrated volume and the centre pixel of the
 	// fogged picture, read back and printed

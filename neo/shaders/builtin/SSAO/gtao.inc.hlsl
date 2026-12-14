@@ -75,6 +75,7 @@ struct GtaoConstants
 	float4	reproject[4];		// rows: this frame's view position -> last frame's clip
 	float4	temporalParms;		// x most history frames, y clamp slack ( of the stored term ), z depth tolerance ( of the distance ), w 1 / the motion ( pixels ) that leaves the shortest history
 	float4	mipParms;			// x 0.75 x radius ( the depth levels' filter ), y its 1 / falloff range, z shortest history ( frames ), w unused
+	float4	jitterParms;		// xy prevJitterShiftPx - currJitterShiftPx ( pixels )
 };
 
 cbuffer c_Gtao : register( b0 )

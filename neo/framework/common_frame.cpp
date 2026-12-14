@@ -338,7 +338,7 @@ void idCommonLocal::LogMapRows( int tics, bool concurrencyStats ) //puncho - P0
 			// TRACK K ( WP-K6 ): the frame's first copies of the screen into _currentRender, and the 3D views that made none
 			mapRowsFile->Printf( ",sceneCopies,sceneCopiesSkipped" );
 			// Stage 0 RT reflection profiling zones (r_ssrRtProfile 1)
-			mapRowsFile->Printf( ",gpuSsrHiZTrace,gpuSsrRtBlas,gpuSsrRtTlas,gpuSsrRtClassify,gpuSsrRtMiss" );
+			mapRowsFile->Printf( ",gpuSsrHiZTrace,gpuSsrRtBlas,gpuSsrRtTlas,gpuSsrRtClassify,gpuSsrRtMiss,gpuSsrRtSkin" );
 			// ---- END MS ----
 			mapRowsFile->Printf( "\n" );
 			//puncho end
@@ -534,9 +534,9 @@ void idCommonLocal::LogMapRows( int tics, bool concurrencyStats ) //puncho - P0
 							   ( unsigned long long )stats_backend.gpuSsrResolveMicroSec );
 	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%i,%i", stats_backend.c_ssrSceneCopies, stats_backend.c_ssrSceneCopiesSkipped );	// TRACK K ( WP-K6 )
 	const uint64* rtZone = GetRendererGpuSsrRtZoneMicroseconds();
-	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu,%llu,%llu,%llu,%llu",
+	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu,%llu,%llu,%llu,%llu,%llu",
 							   ( unsigned long long )rtZone[0], ( unsigned long long )rtZone[1], ( unsigned long long )rtZone[2],
-							   ( unsigned long long )rtZone[3], ( unsigned long long )rtZone[4] );
+							   ( unsigned long long )rtZone[3], ( unsigned long long )rtZone[4], ( unsigned long long )rtZone[5] );
 	// ---- END MS ----
 	// review CN1-3: about 3.65 KB at most since F7a; V6's 22 columns ( V6h: fogIdle ) add at most 22 x 21; WP-J32's one and
 	// WP-J17's twelve ( phase B ) at most 13 x 21: about 4.4 KB of the 8 KB ( MS S-0's one column: 21 more )

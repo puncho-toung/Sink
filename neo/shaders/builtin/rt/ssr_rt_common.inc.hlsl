@@ -44,6 +44,8 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #define RT_DYN_BIT				0x80000000u
 // Bit 31 set in rtInstanceData_t.extra.w when instance's bucket actually contains a live alpha surface
 #define RT_INST_IS_ALPHA		0x80000000u
+// Bit 31 set in rtInstanceData_t.meta.y when instance reads skinned vertices from t_AnimVertexes (t37) and computes worldGeomN on the fly
+#define RT_ANIM_VERT_BIT		0x80000000u
 
 // Stage & interaction flags matching raybake.inc.hlsl
 #define RT_INTER_PBR			1u
@@ -125,7 +127,7 @@ struct rtLightCull_t
 
 struct rtInstanceData_t
 {
-	uint4	meta;				// x = firstTriangle, y = firstVertex, z = areaIndex (low 16) | (singleArea << 16), w = suppressLightId (32-bit)
+	uint4	meta;				// x = firstTriangle, y = firstVertex | RT_ANIM_VERT_BIT, z = areaIndex (low 16) | (singleArea << 16), w = suppressLightId (32-bit)
 	uint4	extra;				// x = staticSurfaceBase, y = dynSurfMapOffset | RT_DYN_BIT, z = firstInstArea, w = numInstAreas | RT_INST_IS_ALPHA
 	float4	modelToWorld[3];	// 3x4 affine transform relative to viewDef->renderOrigin
 };

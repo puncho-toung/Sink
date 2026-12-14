@@ -428,6 +428,7 @@ const int RDF_IRRADIANCE	= BIT( 2 ); // render into 256^2 HDR render target for 
 const int RDF_UNDERWATER	= BIT( 3 ); // TODO enable automatic underwater caustics and fog
 const int RDF_MAINVIEW		= BIT( 4 ); // the player's main 3D view: the only view that stores previous-frame state (motion vectors, TAA history)
 const int RDF_NOFOG			= BIT( 5 ); // no froxel fog in this view ( the portal sky view ); set by the game
+const int RDF_PORTALSKY		= BIT( 6 ); // portal sky capture view: copies linear HDR into _portalSkyRender without TAA/tonemap
 
 typedef struct renderView_s
 {

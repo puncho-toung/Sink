@@ -352,10 +352,6 @@ static void R_HDR_RGBA16FImage_Res64( idImage* image, nvrhi::ICommandList* comma
 {
 	image->GenerateImage( NULL, 64, 64, TF_NEAREST, TR_CLAMP, TD_RGBA16F, nullptr, true );
 }
-static void R_SMAAImage_ResNative( idImage* image, nvrhi::ICommandList* commandList )
-{
-	image->GenerateImage( NULL, renderSystem->GetWidth(), renderSystem->GetHeight(), TF_LINEAR, TR_CLAMP, TD_LOOKUP_TABLE_RGBA, nullptr, true );
-}
 
 // ---- TRACK J ( WP-J32 ): _ao0, _currentNormals and _cszBuffer ( below ) are the scene's: the render size ----
 static void R_AmbientOcclusionImage_ResNative( idImage* image, nvrhi::ICommandList* commandList )
@@ -1133,10 +1129,9 @@ void idImageManager::CreateIntrinsicImages()
 
 	grainImage1 = globalImages->ImageFromFunction( "_grain1", R_CreateGrainImage1 );
 
-	// ---- TRACK J ( WP-J32 ): SMAA's _smaaInput, _smaaArea, _smaaSearch and _smaaEdges removed ( plan row 367 ). _smaaBlend
-	// and R_SMAAImage_ResNative, which makes it, stay as they are, the owner's "Only the image": the filmic and CRT passes
-	// copy the LDR picture into it and read it back ----
-	smaaBlendImage = globalImages->ImageFromFunction( "_smaaBlend", R_SMAAImage_ResNative );
+	// ---- TRACK J ( WP-J32 ): SMAA's _smaaInput, _smaaArea, _smaaSearch and _smaaEdges removed ( plan row 367 ).
+	// _smaaBlend is lazy-allocated on demand in R_SmaaBlendFBO() for retro / CRT modes ( 0 B at default settings ). ----
+	smaaBlendImage = NULL;
 	// ---- END TRACK J ----
 
 	gbufferNormalsRoughnessImage = ImageFromFunction( "_currentNormals", R_GeometryBufferImage_ResNative );

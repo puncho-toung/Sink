@@ -497,6 +497,7 @@ enum
 	BUILTIN_TEXTURE_VERTEXCOLOR_SRGB,
 	BUILTIN_TEXTURE_VERTEXCOLOR_SKINNED,
 	BUILTIN_TEXTURE_TEXGEN_VERTEXCOLOR,
+	BUILTIN_TEXTURE_TEXGEN_VERTEXCOLOR_SRGB,
 
 	BUILTIN_INTERACTION,
 	BUILTIN_INTERACTION_SKINNED,
@@ -630,6 +631,7 @@ enum
 	BUILTIN_TEXTURE_VERTEXCOLOR_FOG,
 	BUILTIN_TEXTURE_VERTEXCOLOR_SKINNED_FOG,
 	BUILTIN_TEXTURE_TEXGEN_VERTEXCOLOR_FOG,
+	BUILTIN_TEXTURE_TEXGEN_VERTEXCOLOR_SRGB_FOG,
 	// V5b: the fog twins of the 24 interactionSM programs and the 8 plain interaction programs, for the lit glass after
 	// the fog view's apply ( D83 )
 	BUILTIN_INTERACTION_SHADOW_MAPPING_SPOT_FOG,
@@ -1314,6 +1316,11 @@ public:
 		BindShader_Builtin( BUILTIN_TEXTURE_TEXGEN_VERTEXCOLOR );
 	}
 
+	void	BindShader_TextureTexGenVertexColorLinear()
+	{
+		BindShader_Builtin( BUILTIN_TEXTURE_TEXGEN_VERTEXCOLOR_SRGB );
+	}
+
 	void	BindShader_Interaction()
 	{
 		BindShader_Builtin( BUILTIN_INTERACTION );
@@ -1774,6 +1781,16 @@ public:
 	void	BindShader_TextureTexGenVertexColorFog()
 	{
 		BindShader_Builtin( BUILTIN_TEXTURE_TEXGEN_VERTEXCOLOR_FOG );
+	}
+
+	void	BindShader_TextureTexGenVertexColorLinearFog()
+	{
+		BindShader_Builtin( BUILTIN_TEXTURE_TEXGEN_VERTEXCOLOR_SRGB_FOG );
+	}
+
+	void	BindShader_TextureTexGenVertexColor( bool linearHdr, bool fog )
+	{
+		BindShader_Builtin( linearHdr ? ( fog ? BUILTIN_TEXTURE_TEXGEN_VERTEXCOLOR_SRGB_FOG : BUILTIN_TEXTURE_TEXGEN_VERTEXCOLOR_SRGB ) : ( fog ? BUILTIN_TEXTURE_TEXGEN_VERTEXCOLOR_FOG : BUILTIN_TEXTURE_TEXGEN_VERTEXCOLOR ) );
 	}
 	// ---- TRACK T ( WP-T1 ) ----
 	void	BindShader_TextureVertexColorSoft()

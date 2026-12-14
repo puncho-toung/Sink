@@ -84,6 +84,7 @@ struct gtaoConstants_t
 	float		reproject[4][4];
 	float		temporalParms[4];
 	float		mipParms[4];
+	float		jitterParms[4];		// xy: prevJitterShiftPx - currJitterShiftPx ( pixels )
 };
 
 static const int	GTAO_DEPTH_LEVELS	= 5;
@@ -134,6 +135,7 @@ struct gtaoFrame_t
 	bool				noiseMoves;			// the view's frames are averaged ( TAA ): the noise may move without a history
 	int					frameIndex;			// the back end's frame counter
 	bool				bentNormal;			// WP-R6: compute RGBA8 world-space bent normals alongside AO
+	float				jitterDelta[2];		// prevJitterShiftPx - currJitterShiftPx ( pixels )
 };
 
 class GtaoPass

@@ -412,6 +412,7 @@ VolumetricFogPass::VolumetricFogPass( nvrhi::IDevice* device, CommonRenderPasses
 	, m_HistoryMedium( 0.0f )
 	, m_JitterIndex( 0 )
 	, m_ApplyColor( NULL )
+	, m_ApplyPipelineVariant( -1 )
 	, m_RenderedView( NULL )
 	, m_RenderedFogLights( false )
 	, m_CurrentFogParmsValid( false )
@@ -423,8 +424,11 @@ VolumetricFogPass::VolumetricFogPass( nvrhi::IDevice* device, CommonRenderPasses
 	, m_FogLightPath( false )
 	, m_LayersOn( false )		// TRACK M ( WP-M1b )
 	, m_SkyMask( NULL )
+	, m_SkyMaskMsaa( NULL )
 	, m_SkyMaskView( NULL )
 	, m_SkyMaskEmpty( false )
+	, m_SkyMaskMsaaEmpty( false )
+	, m_SkyMaskMsaaSerial( 0 )
 	, m_ProbeWait( 0 )
 	, m_ProbeStaged( false )
 	, m_ProbeHasPixel( false )
@@ -583,8 +587,13 @@ VolumetricFogPass::VolumetricFogPass( nvrhi::IDevice* device, CommonRenderPasses
 	InitKernel( m_Integrate, "builtin/volumetrics/froxel_integrate", true );
 
 	const idList<shaderMacro_t> noMacros;
+	const idList<shaderMacro_t> apply2dMacros = { { "USE_MSAA_DEPTH", "0" }, { "USE_MSAA_SKY", "0" } };
+	const idList<shaderMacro_t> applyMsaaMacros = { { "USE_MSAA_DEPTH", "1" }, { "USE_MSAA_SKY", "0" } };
+	const idList<shaderMacro_t> applyMsaaSkyMacros = { { "USE_MSAA_DEPTH", "1" }, { "USE_MSAA_SKY", "1" } };
 	m_ApplyVS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_apply", SHADER_STAGE_VERTEX, "", noMacros, true, LAYOUT_DRAW_VERT ) );
-	m_ApplyPS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_apply", SHADER_STAGE_FRAGMENT, "", noMacros, true, LAYOUT_DRAW_VERT ) );
+	m_ApplyPS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_apply", SHADER_STAGE_FRAGMENT, "", apply2dMacros, true, LAYOUT_DRAW_VERT ) );
+	m_ApplyPSMsaa = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_apply", SHADER_STAGE_FRAGMENT, "_msaa", applyMsaaMacros, true, LAYOUT_DRAW_VERT ) );
+	m_ApplyPSMsaaSky = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/volumetrics/froxel_apply", SHADER_STAGE_FRAGMENT, "_msaaSky", applyMsaaSkyMacros, true, LAYOUT_DRAW_VERT ) );
 
 	// the fog set's three items at the registers shaders/froxel_fog.inc.hlsl gives them, the scene depth and the
 	// sky mask
@@ -1523,6 +1532,7 @@ void VolumetricFogPass::DrawSkyMask( nvrhi::ICommandList* commandList, const vie
 {
 	ZonesRead();				// V6: once a frame, before any zone of the frame begins
 	m_SkyMask = NULL;
+	m_SkyMaskMsaa = NULL;
 	m_SkyMaskView = NULL;
 
 	if( !FroxelHasMedium( viewDef ) )
@@ -1539,11 +1549,10 @@ void VolumetricFogPass::DrawSkyMask( nvrhi::ICommandList* commandList, const vie
 	// The target is an engine framebuffer, because the engine's draw path keys its pipelines by one. The engine
 	// deletes every framebuffer on a resize, behind ClearCaches, so no pointer to it is kept past this call; a pass
 	// made later ( a map load, the cvar ) finds and takes over the one an earlier pass made
+	const nvrhi::TextureDesc& depthDesc = depth->getDesc();
 	Framebuffer* target = Framebuffer::Find( FROXEL_SKYMASK_TARGET );
 	if( target == NULL )
 	{
-		const nvrhi::TextureDesc& depthDesc = depth->getDesc();
-
 		nvrhi::TextureDesc desc;
 		desc.width = depthDesc.width;
 		desc.height = depthDesc.height;
@@ -1582,40 +1591,103 @@ void VolumetricFogPass::DrawSkyMask( nvrhi::ICommandList* commandList, const vie
 	}
 
 	Framebuffer* previous = backEnd.currentFrameBuffer;
-	bool bound = false;
-	for( int i = 0; i < viewDef->numDrawSurfs; i++ )
+	int firstSkySurf = -1;
+	auto emitSkySurfs = [&]( Framebuffer* fb, int startIdx, bool& emptyFlag ) -> bool
 	{
-		const drawSurf_t* surf = viewDef->drawSurfs[i];
-		const idMaterial* material = surf->material;
-		if( material == NULL || material->GetSort() != SS_PORTAL_SKY || material->Coverage() == MC_TRANSLUCENT )
+		bool drawn = false;
+		for( int i = startIdx; i < viewDef->numDrawSurfs; i++ )
 		{
-			continue;			// not a sky surface, or one that left no depth
+			const drawSurf_t* surf = viewDef->drawSurfs[i];
+			const idMaterial* material = surf->material;
+			if( material == NULL || material->GetSort() != SS_PORTAL_SKY || material->Coverage() == MC_TRANSLUCENT )
+			{
+				continue;			// not a sky surface, or one that left no depth
+			}
+			if( !drawn )
+			{
+				if( firstSkySurf < 0 )
+				{
+					firstSkySurf = i;
+				}
+				fb->Bind();
+				backEnd.GL_State( GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL );
+				backEnd.GL_Color( 1.0f, 1.0f, 1.0f, 1.0f );
+				backEnd.currentSpace = NULL;
+				drawn = true;
+				emptyFlag = false;
+			}
+			if( surf->space != backEnd.currentSpace )
+			{
+				RB_SetMVP( surf->space->mvp );
+				backEnd.currentSpace = surf->space;
+			}
+			if( surf->jointCache )
+			{
+				renderProgManager.BindShader_ColorSkinned();
+			}
+			else
+			{
+				renderProgManager.BindShader_Color();
+			}
+			backEnd.DrawElementsWithCounters( surf );
 		}
-		if( !bound )
+		return drawn;
+	};
+
+	const bool bound = emitSkySurfs( target, 0, m_SkyMaskEmpty );
+	bool restoreNeeded = bound;
+
+	nvrhi::ITexture* msaaDepth = globalFramebuffers.msaaDepth;
+	if( bound && msaaDepth != NULL && deviceManager != NULL && deviceManager->GetSampleRateShadingSupported() )
+	{
+		const nvrhi::TextureDesc& msaaDepthDesc = msaaDepth->getDesc();
+		if( msaaDepthDesc.sampleCount > 1 && msaaDepthDesc.width == depthDesc.width && msaaDepthDesc.height == depthDesc.height )
 		{
-			target->Bind();
-			backEnd.GL_State( GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL );
-			backEnd.GL_Color( 1.0f, 1.0f, 1.0f, 1.0f );
-			backEnd.currentSpace = NULL;
-			bound = true;
-			m_SkyMaskEmpty = false;
+			idStr msaaName = va( "_fogSkyMaskMsaa_%d", m_SkyMaskMsaaSerial );
+			Framebuffer* targetMsaa = Framebuffer::Find( msaaName.c_str() );
+			if( targetMsaa != NULL && targetMsaa->GetApiObject()->getDesc().depthAttachment.texture != msaaDepth )
+			{
+				m_SkyMaskMsaaSerial++;
+				msaaName = va( "_fogSkyMaskMsaa_%d", m_SkyMaskMsaaSerial );
+				targetMsaa = Framebuffer::Find( msaaName.c_str() );
+				m_SkyMaskMsaaEmpty = false;
+			}
+			if( targetMsaa == NULL )
+			{
+				nvrhi::TextureDesc desc;
+				desc.width = msaaDepthDesc.width;
+				desc.height = msaaDepthDesc.height;
+				desc.sampleCount = msaaDepthDesc.sampleCount;
+				desc.format = nvrhi::Format::R8_UNORM;
+				desc.isRenderTarget = true;
+				desc.initialState = nvrhi::ResourceStates::ShaderResource;
+				desc.keepInitialState = true;
+				desc.debugName = "Fog/SkyMaskMsaa";
+				nvrhi::TextureHandle maskMsaaTex = m_Device->createTexture( desc );
+				if( maskMsaaTex )
+				{
+					targetMsaa = new Framebuffer( msaaName.c_str(), nvrhi::FramebufferDesc().addColorAttachment( maskMsaaTex ).setDepthAttachment( msaaDepth ) );
+					m_SkyMaskMsaaEmpty = false;
+				}
+			}
+			if( targetMsaa != NULL )
+			{
+				nvrhi::ITexture* maskMsaa = targetMsaa->GetApiObject()->getDesc().colorAttachments[0].texture;
+				if( !m_SkyMaskMsaaEmpty )
+				{
+					commandList->clearTextureFloat( maskMsaa, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
+					m_SkyMaskMsaaEmpty = true;
+				}
+				if( emitSkySurfs( targetMsaa, Max( 0, firstSkySurf ), m_SkyMaskMsaaEmpty ) )
+				{
+					m_SkyMaskMsaa = maskMsaa;
+					restoreNeeded = true;
+				}
+			}
 		}
-		if( surf->space != backEnd.currentSpace )
-		{
-			RB_SetMVP( surf->space->mvp );
-			backEnd.currentSpace = surf->space;
-		}
-		if( surf->jointCache )
-		{
-			renderProgManager.BindShader_ColorSkinned();
-		}
-		else
-		{
-			renderProgManager.BindShader_Color();
-		}
-		backEnd.DrawElementsWithCounters( surf );
 	}
-	if( bound && previous != NULL )
+
+	if( restoreNeeded && previous != NULL )
 	{
 		previous->Bind();
 	}
@@ -3729,7 +3801,11 @@ void VolumetricFogPass::Apply( nvrhi::ICommandList* commandList, const viewDef_t
 	{
 		return;					// Render() did not fill the volumes for this view, or the view has no sky mask
 	}
+	nvrhi::ITexture* skyMask2d = m_SkyMask;
+	nvrhi::ITexture* skyMaskMsaa = m_SkyMaskMsaa;
 	m_RenderedView = NULL;
+	m_SkyMask = NULL;
+	m_SkyMaskMsaa = NULL;
 	m_SkyMaskView = NULL;
 	m_CurrentFogParmsValid = false;
 
@@ -3744,11 +3820,27 @@ void VolumetricFogPass::Apply( nvrhi::ICommandList* commandList, const viewDef_t
 		return;
 	}
 	nvrhi::ITexture* color = activeDesc.colorAttachments[0].texture;
+	const nvrhi::TextureDesc& colorDesc = color->getDesc();
 
-	// The scene depth comes from mip 0 of the Hi-Z pyramid, a copy the backend makes right behind the depth prepass:
-	// the depth attachment itself is neither sampled nor rebound here ( D83 ). Without the pyramid the depth image
-	// is sampled, which costs its two transitions.
-	nvrhi::ITexture* depth = R_UseHiZ() ? globalImages->hierarchicalZbufferImage->GetTextureHandle().Get() : globalImages->currentDepthImage->GetTextureHandle().Get();
+	// Under MSAA with sampleRateShading, sample per-sample msaaDepth (and msaa sky mask when present) so silhouette edges
+	// do not bleed foreground/background fog across samples. Otherwise read single-sampled mip 0 Hi-Z / currentDepth.
+	nvrhi::ITexture* msaaDepth = globalFramebuffers.msaaDepth;
+	const bool sampleRateOk = ( deviceManager != NULL && deviceManager->GetSampleRateShadingSupported() );
+	const bool canUseMsaaDepth = ( colorDesc.sampleCount > 1 ) && sampleRateOk && ( msaaDepth != NULL )
+		&& ( msaaDepth->getDesc().sampleCount == colorDesc.sampleCount )
+		&& ( msaaDepth->getDesc().width == colorDesc.width )
+		&& ( msaaDepth->getDesc().height == colorDesc.height )
+		&& m_ApplyPSMsaa;
+	const bool canUseMsaaSky = canUseMsaaDepth && ( skyMaskMsaa != NULL )
+		&& ( skyMaskMsaa->getDesc().sampleCount == colorDesc.sampleCount )
+		&& ( skyMaskMsaa->getDesc().width == colorDesc.width )
+		&& ( skyMaskMsaa->getDesc().height == colorDesc.height )
+		&& m_ApplyPSMsaaSky;
+	const int variant = canUseMsaaSky ? 2 : ( canUseMsaaDepth ? 1 : 0 );
+
+	nvrhi::ITexture* depth = ( variant > 0 ) ? msaaDepth
+		: ( R_UseHiZ() ? globalImages->hierarchicalZbufferImage->GetTextureHandle().Get() : globalImages->currentDepthImage->GetTextureHandle().Get() );
+	nvrhi::ITexture* skyMask = ( variant == 2 ) ? skyMaskMsaa : skyMask2d;
 	if( depth == NULL )
 	{
 		return;
@@ -3759,13 +3851,14 @@ void VolumetricFogPass::Apply( nvrhi::ICommandList* commandList, const viewDef_t
 		m_ApplyTarget = m_Device->createFramebuffer( nvrhi::FramebufferDesc().addColorAttachment( color ) );
 		m_ApplyColor = color;
 		m_ApplyPipeline = nullptr;			// a pipeline is made for a framebuffer's formats
+		m_ApplyPipelineVariant = -1;
 	}
-	if( !m_ApplyPipeline )
+	if( !m_ApplyPipeline || m_ApplyPipelineVariant != variant )
 	{
 		nvrhi::GraphicsPipelineDesc psoDesc;
 		psoDesc.bindingLayouts = { m_ApplyLayout };
 		psoDesc.VS = m_ApplyVS;
-		psoDesc.PS = m_ApplyPS;
+		psoDesc.PS = ( variant == 2 ) ? m_ApplyPSMsaaSky : ( ( variant == 1 ) ? m_ApplyPSMsaa : m_ApplyPS );
 		psoDesc.primType = nvrhi::PrimitiveType::TriangleList;
 		psoDesc.renderState.rasterState.setCullNone();
 		psoDesc.renderState.depthStencilState.depthTestEnable = false;
@@ -3779,6 +3872,7 @@ void VolumetricFogPass::Apply( nvrhi::ICommandList* commandList, const viewDef_t
 		psoDesc.renderState.blendState.targets[0].srcBlendAlpha = nvrhi::BlendFactor::Zero;
 		psoDesc.renderState.blendState.targets[0].destBlendAlpha = nvrhi::BlendFactor::One;
 		m_ApplyPipeline = m_Device->createGraphicsPipeline( psoDesc, m_ApplyTarget );
+		m_ApplyPipelineVariant = variant;
 	}
 
 	const int viewWidth = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
@@ -3837,7 +3931,7 @@ void VolumetricFogPass::Apply( nvrhi::ICommandList* commandList, const viewDef_t
 		nvrhi::BindingSetItem::Texture_SRV( 15, m_Integrated ),
 		nvrhi::BindingSetItem::Sampler( 5, commonRenderPasses->m_LinearClampSampler ),
 		nvrhi::BindingSetItem::Texture_SRV( 0, depth ),
-		nvrhi::BindingSetItem::Texture_SRV( 1, m_SkyMask )
+		nvrhi::BindingSetItem::Texture_SRV( 1, skyMask )
 	};
 	nvrhi::BindingSetHandle bindingSet = backEnd.bindingCache.GetOrCreateBindingSet( bindingSetDesc, m_ApplyLayout );
 

@@ -3947,6 +3947,30 @@ int idRenderModelGLTF::NearestJoint( int surfaceNum, int a, int b, int c ) const
 	return bestJoint;
 }
 
+int idRenderModelGLTF::NumRtSkinSurfaces() const
+{
+	return ( purged || model_state == DM_STATIC || md5joints.Num() <= 0 ) ? 0 : surfaces.Num();
+}
+
+bool idRenderModelGLTF::GetRtSkinSurface( int index, rtSkinSurface_t& out ) const
+{
+	if( purged || model_state == DM_STATIC || md5joints.Num() <= 0 || index < 0 || index >= surfaces.Num() )
+	{
+		return false;
+	}
+	const modelSurface_t& s = surfaces[index];
+	if( s.geometry == NULL || s.shader == NULL || s.geometry->verts == NULL || s.geometry->indexes == NULL || s.geometry->numVerts <= 0 || s.geometry->numIndexes < 3 )
+	{
+		return false;
+	}
+	out.shader = s.shader;
+	out.verts = s.geometry->verts;
+	out.indexes = s.geometry->indexes;
+	out.numVerts = s.geometry->numVerts;
+	out.numIndexes = s.geometry->numIndexes;
+	return true;
+}
+
 idBounds idRenderModelGLTF::Bounds( const struct renderEntity_s* ent ) const
 {
 	if( ent == NULL || model_state == DM_STATIC )

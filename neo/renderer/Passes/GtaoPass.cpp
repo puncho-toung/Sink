@@ -30,7 +30,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 
 // GTAO ( GtaoPass.h )
 
-compile_time_assert( sizeof( gtaoConstants_t ) == 320 );
+compile_time_assert( sizeof( gtaoConstants_t ) == 336 );
 
 static const float GTAO_UNITS_PER_METRE = 1.0f / 0.0254f;
 
@@ -765,6 +765,8 @@ bool GtaoPass::Render( nvrhi::ICommandList* commandList, const viewDef_t* viewDe
 	constants.mipParms[0] = 0.75f * radius;		// XeGTAO_DepthMIPFilter's depthRangeScaleFactor
 	constants.mipParms[1] = 1.0f / GTAO_MIP_FALLOFF_RANGE;
 	constants.mipParms[2] = 3.0f;				// ... of three frames
+	constants.jitterParms[0] = frame.jitterDelta[0];
+	constants.jitterParms[1] = frame.jitterDelta[1];
 
 	// this frame's depth levels; with the temporal filter the other set holds last frame's
 	nvrhi::ITexture* depthLevels = m_Depth[m_DepthIndex];

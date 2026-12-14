@@ -1079,8 +1079,10 @@ bool DeviceManager_VK::createDevice()
 						  // WP-J21: the _hdrGlow pipelines give the glow mask its own blend and write mask
 						  .setIndependentBlend( actualDeviceFeatures2.features.independentBlend )
 						  // Wave 4D ( AVBOIT ): fragment shader UAV stores and image atomics
-						  .setFragmentStoresAndAtomics( actualDeviceFeatures2.features.fragmentStoresAndAtomics );
+						  .setFragmentStoresAndAtomics( actualDeviceFeatures2.features.fragmentStoresAndAtomics )
+						  .setSampleRateShading( actualDeviceFeatures2.features.sampleRateShading );
 	m_DeviceParams.independentBlend = ( actualDeviceFeatures2.features.independentBlend != VK_FALSE );
+	m_DeviceParams.sampleRateShading = ( actualDeviceFeatures2.features.sampleRateShading != VK_FALSE );
 
 	auto vulkan12features = vk::PhysicalDeviceVulkan12Features()
 							.setDescriptorIndexing( true )

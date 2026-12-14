@@ -78,6 +78,7 @@ StructuredBuffer<rtDualLayer_t>	t_DualLayers	: register( t33 VK_DESCRIPTOR_SET( 
 StructuredBuffer<rtDualLayer_t>	t_DynDualLayers	: register( t34 VK_DESCRIPTOR_SET( 0 ) );
 Texture2D<float4>				t_Chain			: register( t35 VK_DESCRIPTOR_SET( 0 ) );	// _ssrColor: last frame's picture, 6 levels ( read only when shadeParms.w holds 2: RtScreenBounce )
 StructuredBuffer<rtLightCull_t>	t_RtLightCull	: register( t36 VK_DESCRIPTOR_SET( 0 ) );
+StructuredBuffer<rtVertex_t>	t_AnimVertexes	: register( t37 VK_DESCRIPTOR_SET( 0 ) );
 #define NUM_RADIANCE_MIPS 10
 
 SamplerState					s_Material		: register( s0 VK_DESCRIPTOR_SET( 0 ) );
@@ -126,6 +127,35 @@ rtSurface_t RtResolveSurface( rtInstanceData_t inst, uint localSurf, out bool is
 	return t_Surfaces[inst.extra.x + localSurf];
 }
 
+rtVertex_t RtLoadVertex( uint firstVertexMeta, uint localVert )
+{
+	const uint baseVert = firstVertexMeta & ~RT_ANIM_VERT_BIT;
+	if( ( firstVertexMeta & RT_ANIM_VERT_BIT ) != 0u )
+	{
+		return t_AnimVertexes[baseVert + localVert];
+	}
+	return t_Vertexes[baseVert + localVert];
+}
+
+float3 RtComputeWorldGeomNormal( rtInstanceData_t inst, uint tri, float3 staticLocalN )
+{
+	if( ( inst.meta.y & RT_ANIM_VERT_BIT ) == 0u )
+	{
+		return RtTransformNormal( inst.modelToWorld, staticLocalN );
+	}
+	const uint3 vi = t_TriVerts[tri].xyz;
+	const uint baseVert = inst.meta.y & ~RT_ANIM_VERT_BIT;
+	const float3 p0 = t_AnimVertexes[baseVert + vi.x].pos;
+	const float3 p1 = t_AnimVertexes[baseVert + vi.y].pos;
+	const float3 p2 = t_AnimVertexes[baseVert + vi.z].pos;
+	const float3 localGn = cross( p2 - p0, p1 - p0 );
+	if( dot( localGn, localGn ) > 1e-20 )
+	{
+		return RtTransformNormal( inst.modelToWorld, localGn );
+	}
+	return RtTransformNormal( inst.modelToWorld, t_AnimVertexes[baseVert + vi.x].normalS.xyz );
+}
+
 float4 RtSampleTex2D( uint image, uint samplerCode, float2 uv, float lod )
 {
 	if( samplerCode == 1u )
@@ -160,9 +190,9 @@ bool RtAlphaPasses( bool isDyn, uint alphaIndex, uint firstVertex, uint tri, flo
 	}
 	const uint3 vi = t_TriVerts[tri].xyz;
 	const float3 b = RtBary3( bary );
-	const rtVertex_t v0 = t_Vertexes[firstVertex + vi.x];
-	const rtVertex_t v1 = t_Vertexes[firstVertex + vi.y];
-	const rtVertex_t v2 = t_Vertexes[firstVertex + vi.z];
+	const rtVertex_t v0 = RtLoadVertex( firstVertex, vi.x );
+	const rtVertex_t v1 = RtLoadVertex( firstVertex, vi.y );
+	const rtVertex_t v2 = RtLoadVertex( firstVertex, vi.z );
 	const float2 st0 = float2( v0.normalS.w, v0.tangentT.w );
 	const float2 st1 = float2( v1.normalS.w, v1.tangentT.w );
 	const float2 st2 = float2( v2.normalS.w, v2.tangentT.w );
@@ -755,7 +785,7 @@ bool RtQueryDecals(
 		const rtInstanceData_t dInst = t_Instances[dq.CandidateInstanceID()];
 		const uint dTriIdx = dInst.meta.x + dq.CandidatePrimitiveIndex();
 		const float4 dTriRec = t_Tris[dTriIdx];
-		const float3 dGeomN = RtTransformNormal( dInst.modelToWorld, dTriRec.xyz );
+		const float3 dGeomN = RtComputeWorldGeomNormal( dInst, dTriIdx, dTriRec.xyz );
 		if( abs( dot( dGeomN, worldGeomN ) ) < 0.7 )
 		{
 			continue;
@@ -775,9 +805,9 @@ bool RtQueryDecals(
 		}
 		const float3 dB = RtBary3( dq.CandidateTriangleBarycentrics() );
 		const uint3 dVi = t_TriVerts[dTriIdx].xyz;
-		const rtVertex_t dv0 = t_Vertexes[dInst.meta.y + dVi.x];
-		const rtVertex_t dv1 = t_Vertexes[dInst.meta.y + dVi.y];
-		const rtVertex_t dv2 = t_Vertexes[dInst.meta.y + dVi.z];
+		const rtVertex_t dv0 = RtLoadVertex( dInst.meta.y, dVi.x );
+		const rtVertex_t dv1 = RtLoadVertex( dInst.meta.y, dVi.y );
+		const rtVertex_t dv2 = RtLoadVertex( dInst.meta.y, dVi.z );
 		const float2 dst0 = float2( dv0.normalS.w, dv0.tangentT.w );
 		const float2 dst1 = float2( dv1.normalS.w, dv1.tangentT.w );
 		const float2 dst2 = float2( dv2.normalS.w, dv2.tangentT.w );
@@ -888,7 +918,7 @@ float RtScreenBounce( float3 hitPos, float3 geomN, float3 mirrorDir, float hitRo
 	// on the screen where the depth pixel's point lies on the plane of the triangle the ray hit: a surface seen at a slant
 	// changes its depth by many units a pixel, its distance from its own plane by none ( half the tracer's thickness )
 	const rtInstanceData_t hitInst2 = t_Instances[inst2];
-	const float3 n2 = RtTransformNormal( hitInst2.modelToWorld, t_Tris[hitInst2.meta.x + prim2].xyz );
+	const float3 n2 = RtComputeWorldGeomNormal( hitInst2, hitInst2.meta.x + prim2, t_Tris[hitInst2.meta.x + prim2].xyz );
 	// the eye must look at the side of the triangle the ray met ( a two-sided sheet shows its other face to the eye ), and
 	// not along it: seen edge-on, a point far in front of the plane still lies near it ( Neon's review, 2026-12-13 )
 	const float3 toX = x - g_Ssr.eye.xyz;
@@ -1024,7 +1054,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 		{
 			const rtInstanceData_t firstInst = t_Instances[hitInstId];
 			const uint firstTri = firstInst.meta.x + hitPrimIdx;
-			const float3 firstHitGeomN = RtTransformNormal( firstInst.modelToWorld, t_Tris[firstTri].xyz );
+			const float3 firstHitGeomN = RtComputeWorldGeomNormal( firstInst, firstTri, t_Tris[firstTri].xyz );
 			if( abs( dot( firstHitGeomN, originN ) ) > 0.95 )
 			{
 				const float nextTMin = tHit + max( 0.02, 0.001 * tHit );
@@ -1077,9 +1107,9 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 
 	const float3 b = RtBary3( hitBary );
 	const uint3 vi = t_TriVerts[tri].xyz;
-	const rtVertex_t v0 = t_Vertexes[inst.meta.y + vi.x];
-	const rtVertex_t v1 = t_Vertexes[inst.meta.y + vi.y];
-	const rtVertex_t v2 = t_Vertexes[inst.meta.y + vi.z];
+	const rtVertex_t v0 = RtLoadVertex( inst.meta.y, vi.x );
+	const rtVertex_t v1 = RtLoadVertex( inst.meta.y, vi.y );
+	const rtVertex_t v2 = RtLoadVertex( inst.meta.y, vi.z );
 
 	const float2 st0 = float2( v0.normalS.w, v0.tangentT.w );
 	const float2 st1 = float2( v1.normalS.w, v1.tangentT.w );
@@ -1090,7 +1120,8 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 	const float3 p0W = RtTransformPoint( inst.modelToWorld, v0.pos );
 	const float3 p1W = RtTransformPoint( inst.modelToWorld, v1.pos );
 	const float3 p2W = RtTransformPoint( inst.modelToWorld, v2.pos );
-	const float worldArea = length( cross( p1W - p0W, p2W - p0W ) );
+	const float3 crossW = cross( p1W - p0W, p2W - p0W );
+	const float worldArea = length( crossW );
 	const float uvArea = abs( ( st1.x - st0.x ) * ( st2.y - st0.y ) - ( st2.x - st0.x ) * ( st1.y - st0.y ) );
 	const float stPerUnit = sqrt( uvArea / max( worldArea, 1e-12 ) );
 	const float rAlpha = normalRoughness.w * normalRoughness.w;
@@ -1102,12 +1133,22 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 	const float3 localT = b.x * v0.tangentT.xyz + b.y * v1.tangentT.xyz + b.z * v2.tangentT.xyz;
 	const float3 localB = b.x * v0.bitangent.xyz + b.y * v1.bitangent.xyz + b.z * v2.bitangent.xyz;
 	const float3 localN = b.x * v0.normalS.xyz + b.y * v1.normalS.xyz + b.z * v2.normalS.xyz;
-	float3 worldGeomN = RtTransformNormal( inst.modelToWorld, triRec.xyz );
+	const float3 wVN = RtTransformNormal( inst.modelToWorld, localN );
+	float3 worldGeomN;
+	if( ( inst.meta.y & RT_ANIM_VERT_BIT ) != 0u )
+	{
+		const float3 animGn = -crossW;
+		const float animGnLen2 = dot( animGn, animGn );
+		worldGeomN = ( animGnLen2 > 1e-20 ) ? ( animGn * rsqrt( animGnLen2 ) ) : wVN;
+	}
+	else
+	{
+		worldGeomN = RtTransformNormal( inst.modelToWorld, triRec.xyz );
+	}
 	if( dot( worldGeomN, dir ) > 0.0 )
 	{
 		worldGeomN = -worldGeomN;
 	}
-	const float3 wVN = RtTransformNormal( inst.modelToWorld, localN );
 	const bool flipNormal = ( dot( wVN, worldGeomN ) < 0.0 );
 
 	// The fill stands beside screen-space reflections, and those show every surface as the EYE sees it: its highlights, its

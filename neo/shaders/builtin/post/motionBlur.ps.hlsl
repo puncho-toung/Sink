@@ -70,7 +70,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 
 	// derive clip space from the depth buffer and screen position
-	float windowZ = t_ViewDepth.Sample( LinearSampler, fragment.texcoord0 ).x;
+	float windowZ = t_ViewDepth.Load( int3( int2( fragment.position.xy ), 0 ) ).x;
 
 	//float3 ndc = float3( fragment.texcoord0 * 2.0 - 1.0, windowZ * 2.0 - 1.0 );
 	//float clipW = -rpProjectionMatrixZ.w / ( -rpProjectionMatrixZ.z - ndc.z );

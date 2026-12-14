@@ -60,8 +60,17 @@ idCVar r_ssrRays( "r_ssrRays", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "a tes
 idCVar r_pprRays( "r_pprRays", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "planar floors ( keyword ppr ) where the ray-traced fill can run: 1 = their whole reflection comes from the fill and the planar projection passes are not run, so no gap between two sources can show under an object ( the default since 2026-12-13 ); 2 = the same with half as many rays ( a checkerboard of the half-size texels ) and the resolve's blur between them; 0 = the planar projection, with the fill in its gaps. Without the fill ( no ray tracing, r_ssrRtFallback 0, a frame in which it cannot run ) the planar projection runs as with 0. Read by RenderBackend.cpp", 0, 2 );
 idCVar r_ssrRtScreenBounce( "r_ssrRtScreenBounce", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-RTSSR: 1 gives a ray-traced reflection hit on a material with the keyword ssr the reflection the screen shows on it ( one more ray finds the reflected point; last frame's picture where that point is on the screen ); 0 gives it the baked probe ( the default: measured 2026-12-13 at 0.03 to 0.09 ms of a 5 ms frame, for 3 points of 12 nearer the screen-space reflection with r_ssrRtDebug 2 and little in the gaps alone )" );
 idCVar r_ssrRtEyeShade( "r_ssrRtEyeShade", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-RTSSR: 1 shades a ray-traced reflection hit as the eye sees it ( its highlights and its own reflections ) where the hit faces the eye, so the fill matches the screen-space reflection beside it; 0 shades it from the reflected ray, the mirror's own view" );
-idCVar r_ssrRtProfile( "r_ssrRtProfile", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Stage 0 RT reflection profiling: 1 = run per-subpass GPU timer queries (gpuSsrHiZTrace, gpuSsrRtBlas, gpuSsrRtTlas, gpuSsrRtClassify, gpuSsrRtMiss)" );
+idCVar r_ssrRtProfile( "r_ssrRtProfile", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Stage 0 RT reflection profiling: 1 = run per-subpass GPU timer queries (gpuSsrHiZTrace, gpuSsrRtBlas, gpuSsrRtTlas, gpuSsrRtClassify, gpuSsrRtMiss, gpuSsrRtSkin)" );
 idCVar r_ssrRtTlasMode( "r_ssrRtTlasMode", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "Stage 0 TLAS build benchmark mode: 0 = cached PreferFastTrace, 1 = forced every-frame PreferFastTrace rebuild, 2 = forced every-frame PreferFastBuild rebuild", 0, 2 );
+idCVar r_ssrRtAnim( "r_ssrRtAnim", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "Milestone 2: include animated skeletal models (MD5 + rigged glTF) in RT reflection TLAS via GPU compute skinning" );
+idCVar r_ssrRtAnimBuildMode( "r_ssrRtAnimBuildMode", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "Animated RT BLAS build mode: 0 = PreferFastBuild full rebuild, 1 = PreferFastTrace|AllowUpdate refit + staggered rebuild, 2 = PreferFastTrace full rebuild", 0, 2 );
+idCVar r_ssrRtAnimOffscreen( "r_ssrRtAnimOffscreen", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Milestone 2: pose off-screen skeletal entities in connected areas within r_ssrRtAnimOffscreenDist for RT reflections" );
+idCVar r_ssrRtAnimOffscreenDist( "r_ssrRtAnimOffscreenDist", "1024.0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "Milestone 2: maximum distance from eye to pose off-screen skeletal entities for RT reflections", 64.0f, 8192.0f );
+idCVar r_ssrRtAnimLodBias( "r_ssrRtAnimLodBias", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "Milestone 2: fixed LOD sibling level bias for animated RT models (0..3)", 0, 3 );
+idCVar r_ssrRtAnimHalfRateDist( "r_ssrRtAnimHalfRateDist", "0.0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "Milestone 2: distance beyond which animated RT entities update at staggered half rate (0 = off)", 0.0f, 8192.0f );
+idCVar r_ssrRtAnimMaxNewPerFrame( "r_ssrRtAnimMaxNewPerFrame", "4", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "Milestone 2: maximum newly admitted animated RT entities per frame (nearest first)", 1, 32 );
+idCVar r_ssrRtPlayerBody( "r_ssrRtPlayerBody", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Milestone 2: include suppressSurfaceInViewID third-person player body in RT reflections" );
+idCVar r_ssrRtAnimProtoCount( "r_ssrRtAnimProtoCount", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "Milestone 2 scaling benchmark: duplicate first animated RT entity up to N instances (0 = disabled)", 0, 32 );
 
 // External render helpers verified in tr_frontend_lightlists.cpp / RenderBackend.cpp
 extern void R_LightListBakeRecord( const viewLight_t* vLight, float lightScale, recordLight_t& rec );
@@ -80,9 +89,12 @@ static const int SSR_RT_BLEND_SRC_ALPHA				= 4;
 static const int SSR_RT_BLEND_ONE_MINUS_SRC_ALPHA	= 5;
 
 // Per-frame frontend model upload budget (after at least 1 model is built)
-static const int	SSR_RT_MAX_FRAME_BUILD_MODELS	= 16;
-static const int	SSR_RT_MAX_FRAME_BUILD_TRIS		= 150000;
-static const uint64	SSR_RT_ORPHAN_FLUSH_BYTES		= 32ull * 1024ull * 1024ull;
+static const int	SSR_RT_MAX_FRAME_BUILD_MODELS		= 16;
+static const int	SSR_RT_MAX_FRAME_BUILD_TRIS			= 150000;
+static const int	SSR_RT_MAX_OFFSCREEN_POSES_PER_FRAME = 8;
+static const int	SSR_RT_ANIM_BLAS_POOL_MAX			= 64;
+static const uint32	SSR_RT_ANIM_REFIT_INTERVAL			= 30u;
+static const uint64	SSR_RT_ORPHAN_FLUSH_BYTES			= 32ull * 1024ull * 1024ull;
 
 // =========================================================================
 // Cross-thread invalidation & published state (outlives SsrRtPass instance)
@@ -194,6 +206,7 @@ struct ssrRtBucketBuild_t
 {
 	idList<idVec3, TAG_RENDER>		posVerts;
 	idList<rtVertex_t, TAG_RENDER>	verts;
+	idList<rtSkinVert_t, TAG_RENDER> skinVerts;
 	idList<uint32, TAG_RENDER>		indexes;
 	idList<uint32, TAG_RENDER>		triVerts;
 	idList<idVec4, TAG_RENDER>		tris;
@@ -212,6 +225,7 @@ struct ssrRtModelPayload_t
 	uint32									geomGen;
 	const idMaterial*						customShader;
 	const idDeclSkin*						customSkin;
+	bool									isAnimated;
 	bool									hasAnyGeometry;
 	ssrRtBucketBuild_t						buckets[SSR_RT_NUM_BUCKETS];
 	idList<ssrRtSurfaceEval_t, TAG_RENDER>	surfaces;
@@ -249,6 +263,12 @@ struct ssrRtInstSnapshot_t
 	uint32				numDynSurfMap;
 	idVec4				modelToWorld[3];
 	bool				noShadow;
+	bool				isAnimated;
+	int					entityUniqueId;
+	uint32				firstJoint;
+	uint32				numJoints;
+	uint64				poseHash;
+	float				distToEyeSq;
 };
 
 struct ssrRtLightSnapshot_t
@@ -287,6 +307,8 @@ struct ssrRtView_t
 	int								numDynInters;
 	ssrRtStageEval_t*				dynStages;
 	int								numDynStages;
+	idJointMat*						animJoints;
+	int								numAnimJoints;
 };
 
 // =========================================================================
@@ -358,6 +380,26 @@ static int SsrRtHashImagePtr( const idImage* img )
 {
 	const uintptr_t p = ( uintptr_t )img;
 	return ( int )( ( ( p >> 4 ) ^ ( p >> 20 ) ) & 0x7FFFFFFFull );
+}
+
+static int SsrRtHashIntKey( int key )
+{
+	return ( int )( ( ( uint32 )key * 2654435761u ) & 0x7FFFFFFFu );
+}
+
+static uint32 SsrRtNextPow2( uint32 v )
+{
+	if( v <= 1u )
+	{
+		return 1u;
+	}
+	v--;
+	v |= v >> 1u;
+	v |= v >> 2u;
+	v |= v >> 4u;
+	v |= v >> 8u;
+	v |= v >> 16u;
+	return v + 1u;
 }
 
 static int RtBlendCode( uint64 factor, bool source )
@@ -1021,7 +1063,8 @@ void SsrRtPass::BeginBackendFrame( SsrRtPass* pass, int frameIndex, bool feature
 
 	if( !featureEnabled )
 	{
-		if( pass->m_CachedWorldKey != 0 || pass->m_ModelCache.Num() > 0 || pass->m_VertBuf )
+		if( pass->m_CachedWorldKey != 0 || pass->m_ModelCache.Num() > 0 || pass->m_VertBuf ||
+				pass->m_AnimVertBuf || pass->m_SkinSrcBuf || pass->m_AnimEntities.Num() > 0 )
 		{
 			pass->InvalidateWorld( true );
 		}
@@ -1134,8 +1177,11 @@ static ssrRtFeModel_t* R_SsrRtFindFeModel( uint64 modelId, uint32 geomGen, const
 	return NULL;
 }
 
-static ssrRtModelPayload_t* R_SsrRtBuildModelPayload(
-	const idRenderModelStatic* model,
+static ssrRtModelPayload_t* R_SsrRtBuildModelPayloadInternal(
+	const idRenderModel* model,
+	const idRenderModelStatic* staticModel,
+	bool isAnimated,
+	int numJoints,
 	uint64 modelId,
 	uint32 geomGen,
 	const idMaterial* customShader,
@@ -1152,6 +1198,7 @@ static ssrRtModelPayload_t* R_SsrRtBuildModelPayload(
 	payload->geomGen = geomGen;
 	payload->customShader = customShader;
 	payload->customSkin = customSkin;
+	payload->isAnimated = isAnimated;
 	payload->hasAnyGeometry = false;
 	for( int b = 0; b < SSR_RT_NUM_BUCKETS; b++ )
 	{
@@ -1171,12 +1218,12 @@ static ssrRtModelPayload_t* R_SsrRtBuildModelPayload(
 	}
 
 	int worldAreaNum = -1;
-	if( model->IsStaticWorldModel() )
+	if( !isAnimated && staticModel->IsStaticWorldModel() )
 	{
-		worldAreaNum = ( world != NULL ) ? world->AreaNumForWorldModel( model ) : -1;
-		if( worldAreaNum < 0 && idStr::Icmpn( model->Name(), "_area", 5 ) == 0 )
+		worldAreaNum = ( world != NULL ) ? world->AreaNumForWorldModel( staticModel ) : -1;
+		if( worldAreaNum < 0 && idStr::Icmpn( staticModel->Name(), "_area", 5 ) == 0 )
 		{
-			worldAreaNum = atoi( model->Name() + 5 );
+			worldAreaNum = atoi( staticModel->Name() + 5 );
 		}
 		if( areaNum >= 0 && worldAreaNum >= 0 && worldAreaNum != areaNum )
 		{
@@ -1189,17 +1236,44 @@ static ssrRtModelPayload_t* R_SsrRtBuildModelPayload(
 	feEntry->hasAnyDynamic = false;
 	feEntry->hasAnyGuiSensitive = false;
 
-	for( int s = 0; s < model->NumSurfaces(); s++ )
+	const int numSrcSurfs = isAnimated ? model->NumRtSkinSurfaces() : staticModel->NumSurfaces();
+	const uint32 maxJointIdx = ( numJoints > 0 ) ? ( uint32 )( numJoints - 1 ) : 0u;
+	for( int s = 0; s < numSrcSurfs; s++ )
 	{
-		const modelSurface_t* surf = model->Surface( s );
-		const srfTriangles_t* tri = ( surf != NULL ) ? surf->geometry : NULL;
-		const idMaterial* shader = ( surf != NULL ) ? surf->shader : NULL;
-		if( tri == NULL || shader == NULL || tri->verts == NULL || tri->indexes == NULL || tri->numVerts == 0 || tri->numIndexes < 3 )
+		const idMaterial* shader = NULL;
+		const idDrawVert* srcVerts = NULL;
+		const triIndex_t* srcIndexes = NULL;
+		int numVerts = 0;
+		int numIndexes = 0;
+		if( isAnimated )
 		{
-			continue;
+			rtSkinSurface_t rs;
+			if( !model->GetRtSkinSurface( s, rs ) )
+			{
+				continue;
+			}
+			shader = rs.shader;
+			srcVerts = rs.verts;
+			srcIndexes = rs.indexes;
+			numVerts = rs.numVerts;
+			numIndexes = rs.numIndexes;
+		}
+		else
+		{
+			const modelSurface_t* surf = staticModel->Surface( s );
+			const srfTriangles_t* tri = ( surf != NULL ) ? surf->geometry : NULL;
+			shader = ( surf != NULL ) ? surf->shader : NULL;
+			if( tri == NULL || shader == NULL || tri->verts == NULL || tri->indexes == NULL || tri->numVerts == 0 || tri->numIndexes < 3 )
+			{
+				continue;
+			}
+			srcVerts = tri->verts;
+			srcIndexes = tri->indexes;
+			numVerts = tri->numVerts;
+			numIndexes = tri->numIndexes;
 		}
 
-		if( decalBrushBlendActive && worldAreaNum >= 0 && world != NULL )
+		if( !isAnimated && decalBrushBlendActive && worldAreaNum >= 0 && world != NULL )
 		{
 			bool isDecalFallback = false;
 			world->FindDecalProjForAreaSurface( worldAreaNum, s, isDecalFallback );
@@ -1235,7 +1309,7 @@ static ssrRtModelPayload_t* R_SsrRtBuildModelPayload(
 		const bool caster = ( cov != MC_TRANSLUCENT ) &&
 							( shader->SurfaceCastsShadow() || ( r_forceShadowMapsOnAlphaTestedSurfaces.GetBool() && cov == MC_PERFORATED ) );
 		const bool drawn = shader->IsDrawn() && ( cov == MC_OPAQUE || cov == MC_PERFORATED );
-		const bool isTranslucentDecal = !drawn && ( cov == MC_TRANSLUCENT ) && shader->IsDrawn()
+		const bool isTranslucentDecal = !isAnimated && !drawn && ( cov == MC_TRANSLUCENT ) && shader->IsDrawn()
 			&& ( shader->GetSort() <= SS_DECAL )
 			&& shader->TestMaterialFlag( MF_POLYGONOFFSET )
 			&& !shader->TestMaterialFlag( MF_PPR )
@@ -1278,87 +1352,119 @@ static ssrRtModelPayload_t* R_SsrRtBuildModelPayload(
 		const cullType_t cull = shader->GetCullType();
 		const bool twoSided = ( cull == CT_TWO_SIDED );
 		const bool flip = ( cull == CT_BACK_SIDED );
-		const bool applyPolygonOffset = shader->TestMaterialFlag( MF_POLYGONOFFSET );
+		const bool applyPolygonOffset = !isAnimated && shader->TestMaterialFlag( MF_POLYGONOFFSET );
 		const int bucketIdx = isTranslucentDecal ? ( twoSided ? 17 : 16 ) : ( ( twoSided ? 1 : 0 ) | ( isAlpha ? 2 : 0 ) | ( drawn ? 4 : 0 ) | ( caster ? 8 : 0 ) );
 		ssrRtBucketBuild_t& bb = payload->buckets[bucketIdx];
 
-		const int localBaseVert = bb.posVerts.Num();
-		SsrRtReserve( bb.posVerts, localBaseVert + tri->numVerts );
-		SsrRtReserve( bb.verts, localBaseVert + tri->numVerts );
-		for( int v = 0; v < tri->numVerts; v++ )
+		int localBaseVert = 0;
+		if( isAnimated )
 		{
-			const idDrawVert& dv = tri->verts[v];
-			bb.posVerts[localBaseVert + v] = dv.xyz;
+			localBaseVert = bb.skinVerts.Num();
+			SsrRtReserve( bb.skinVerts, localBaseVert + numVerts );
+			for( int v = 0; v < numVerts; v++ )
+			{
+				const idDrawVert& dv = srcVerts[v];
+				const idVec3 n( VERTEX_BYTE_TO_FLOAT( dv.normal[0] ), VERTEX_BYTE_TO_FLOAT( dv.normal[1] ), VERTEX_BYTE_TO_FLOAT( dv.normal[2] ) );
+				const idVec3 t( VERTEX_BYTE_TO_FLOAT( dv.tangent[0] ), VERTEX_BYTE_TO_FLOAT( dv.tangent[1] ), VERTEX_BYTE_TO_FLOAT( dv.tangent[2] ) );
+				const idVec2 st = dv.GetTexCoord();
+				const uint32 j0 = Min( ( uint32 )dv.color[0], maxJointIdx );
+				const uint32 j1 = Min( ( uint32 )dv.color[1], maxJointIdx );
+				const uint32 j2 = Min( ( uint32 )dv.color[2], maxJointIdx );
+				const uint32 j3 = Min( ( uint32 )dv.color[3], maxJointIdx );
+				const uint32 jp = j0 | ( j1 << 8 ) | ( j2 << 16 ) | ( j3 << 24 );
+				const uint32 wp = ( uint32 )dv.color2[0] | ( ( uint32 )dv.color2[1] << 8 ) | ( ( uint32 )dv.color2[2] << 16 ) | ( ( uint32 )dv.color2[3] << 24 );
 
-			const idVec3 n( VERTEX_BYTE_TO_FLOAT( dv.normal[0] ), VERTEX_BYTE_TO_FLOAT( dv.normal[1] ), VERTEX_BYTE_TO_FLOAT( dv.normal[2] ) );
-			const idVec3 t( VERTEX_BYTE_TO_FLOAT( dv.tangent[0] ), VERTEX_BYTE_TO_FLOAT( dv.tangent[1] ), VERTEX_BYTE_TO_FLOAT( dv.tangent[2] ) );
-			const idVec3 bt = n.Cross( t ) * VERTEX_BYTE_TO_FLOAT( dv.tangent[3] );
-			const idVec2 st = dv.GetTexCoord();
-			const uint32 color = ( uint32 )dv.color[0] | ( ( uint32 )dv.color[1] << 8 ) | ( ( uint32 )dv.color[2] << 16 ) | ( ( uint32 )dv.color[3] << 24 );
-
-			rtVertex_t& rv = bb.verts[localBaseVert + v];
-			rv.pos = dv.xyz;
-			rv.color = color;
-			rv.normalS.Set( n.x, n.y, n.z, st.x );
-			rv.tangentT.Set( t.x, t.y, t.z, st.y );
-			rv.bitangent.Set( bt.x, bt.y, bt.z, 0.0f );
+				rtSkinVert_t& sv = bb.skinVerts[localBaseVert + v];
+				sv.pos = dv.xyz;
+				sv.jointsPacked = jp;
+				sv.normalS.Set( n.x, n.y, n.z, st.x );
+				sv.tangentT.Set( t.x, t.y, t.z, st.y );
+				sv.weightsPacked = wp;
+				sv.bitangentSign = VERTEX_BYTE_TO_FLOAT( dv.tangent[3] );
+				sv.pad0 = 0u;
+				sv.pad1 = 0u;
+			}
 		}
-
-		// Bias non-fallback coplanar decals slightly forward along area-weighted face normal (< 0.05 rayBiasMin) to eliminate BVH tie-breaking Z-fighting
-		if( applyPolygonOffset )
+		else
 		{
-			idList<idVec3, TAG_RENDER> polyOffsetNormals;
-			polyOffsetNormals.SetNum( tri->numVerts );
-			for( int v = 0; v < tri->numVerts; v++ )
+			localBaseVert = bb.posVerts.Num();
+			SsrRtReserve( bb.posVerts, localBaseVert + numVerts );
+			SsrRtReserve( bb.verts, localBaseVert + numVerts );
+			for( int v = 0; v < numVerts; v++ )
 			{
-				polyOffsetNormals[v].Zero();
+				const idDrawVert& dv = srcVerts[v];
+				bb.posVerts[localBaseVert + v] = dv.xyz;
+
+				const idVec3 n( VERTEX_BYTE_TO_FLOAT( dv.normal[0] ), VERTEX_BYTE_TO_FLOAT( dv.normal[1] ), VERTEX_BYTE_TO_FLOAT( dv.normal[2] ) );
+				const idVec3 t( VERTEX_BYTE_TO_FLOAT( dv.tangent[0] ), VERTEX_BYTE_TO_FLOAT( dv.tangent[1] ), VERTEX_BYTE_TO_FLOAT( dv.tangent[2] ) );
+				const idVec3 bt = n.Cross( t ) * VERTEX_BYTE_TO_FLOAT( dv.tangent[3] );
+				const idVec2 st = dv.GetTexCoord();
+				const uint32 color = ( uint32 )dv.color[0] | ( ( uint32 )dv.color[1] << 8 ) | ( ( uint32 )dv.color[2] << 16 ) | ( ( uint32 )dv.color[3] << 24 );
+
+				rtVertex_t& rv = bb.verts[localBaseVert + v];
+				rv.pos = dv.xyz;
+				rv.color = color;
+				rv.normalS.Set( n.x, n.y, n.z, st.x );
+				rv.tangentT.Set( t.x, t.y, t.z, st.y );
+				rv.bitangent.Set( bt.x, bt.y, bt.z, 0.0f );
 			}
-			const int numPolyTris = tri->numIndexes / 3;
-			for( int t = 0; t < numPolyTris; t++ )
+
+			// Bias non-fallback coplanar decals slightly forward along area-weighted face normal (< 0.05 rayBiasMin) to eliminate BVH tie-breaking Z-fighting
+			if( applyPolygonOffset )
 			{
-				const uint32 i0 = tri->indexes[t * 3 + 0];
-				uint32 i1 = tri->indexes[t * 3 + 1];
-				uint32 i2 = tri->indexes[t * 3 + 2];
-				if( flip )
+				idList<idVec3, TAG_RENDER> polyOffsetNormals;
+				polyOffsetNormals.SetNum( numVerts );
+				for( int v = 0; v < numVerts; v++ )
 				{
-					SwapValues( i1, i2 );
+					polyOffsetNormals[v].Zero();
 				}
-				const idVec3& a = tri->verts[i0].xyz;
-				const idVec3& bPos = tri->verts[i1].xyz;
-				const idVec3& c = tri->verts[i2].xyz;
-				const idVec3 gn = ( c - a ).Cross( bPos - a );
-				polyOffsetNormals[i0] += gn;
-				polyOffsetNormals[i1] += gn;
-				polyOffsetNormals[i2] += gn;
-			}
-			static const float SSR_RT_POLYGON_OFFSET_NUDGE = 0.03f;
-			for( int v = 0; v < tri->numVerts; v++ )
-			{
-				idVec3 nudgeN = polyOffsetNormals[v];
-				if( nudgeN.LengthSqr() > 1e-20f )
+				const int numPolyTris = numIndexes / 3;
+				for( int t = 0; t < numPolyTris; t++ )
 				{
-					nudgeN.Normalize();
-				}
-				else
-				{
-					const idVec3 fallbackN = bb.verts[localBaseVert + v].normalS.ToVec3();
-					if( fallbackN.LengthSqr() > 1e-20f )
+					const uint32 i0 = srcIndexes[t * 3 + 0];
+					uint32 i1 = srcIndexes[t * 3 + 1];
+					uint32 i2 = srcIndexes[t * 3 + 2];
+					if( flip )
 					{
-						nudgeN = fallbackN;
+						SwapValues( i1, i2 );
+					}
+					const idVec3& a = srcVerts[i0].xyz;
+					const idVec3& bPos = srcVerts[i1].xyz;
+					const idVec3& c = srcVerts[i2].xyz;
+					const idVec3 gn = ( c - a ).Cross( bPos - a );
+					polyOffsetNormals[i0] += gn;
+					polyOffsetNormals[i1] += gn;
+					polyOffsetNormals[i2] += gn;
+				}
+				static const float SSR_RT_POLYGON_OFFSET_NUDGE = 0.03f;
+				for( int v = 0; v < numVerts; v++ )
+				{
+					idVec3 nudgeN = polyOffsetNormals[v];
+					if( nudgeN.LengthSqr() > 1e-20f )
+					{
 						nudgeN.Normalize();
 					}
 					else
 					{
-						nudgeN.Set( 0.0f, 0.0f, 1.0f );
+						const idVec3 fallbackN = bb.verts[localBaseVert + v].normalS.ToVec3();
+						if( fallbackN.LengthSqr() > 1e-20f )
+						{
+							nudgeN = fallbackN;
+							nudgeN.Normalize();
+						}
+						else
+						{
+							nudgeN.Set( 0.0f, 0.0f, 1.0f );
+						}
 					}
+					const idVec3 nudgedPos = bb.posVerts[localBaseVert + v] + nudgeN * SSR_RT_POLYGON_OFFSET_NUDGE;
+					bb.posVerts[localBaseVert + v] = nudgedPos;
+					bb.verts[localBaseVert + v].pos = nudgedPos;
 				}
-				const idVec3 nudgedPos = bb.posVerts[localBaseVert + v] + nudgeN * SSR_RT_POLYGON_OFFSET_NUDGE;
-				bb.posVerts[localBaseVert + v] = nudgedPos;
-				bb.verts[localBaseVert + v].pos = nudgedPos;
 			}
 		}
 
-		const int numTris = tri->numIndexes / 3;
+		const int numTris = numIndexes / 3;
 		const int baseIdx = bb.indexes.Num();
 		const int baseTri = bb.tris.Num();
 		SsrRtReserve( bb.indexes, baseIdx + numTris * 3 );
@@ -1366,9 +1472,9 @@ static ssrRtModelPayload_t* R_SsrRtBuildModelPayload(
 		SsrRtReserve( bb.tris, baseTri + numTris );
 		for( int t = 0; t < numTris; t++ )
 		{
-			uint32 i0 = tri->indexes[t * 3 + 0];
-			uint32 i1 = tri->indexes[t * 3 + 1];
-			uint32 i2 = tri->indexes[t * 3 + 2];
+			uint32 i0 = srcIndexes[t * 3 + 0];
+			uint32 i1 = srcIndexes[t * 3 + 1];
+			uint32 i2 = srcIndexes[t * 3 + 2];
 			if( flip )
 			{
 				SwapValues( i1, i2 );
@@ -1386,25 +1492,29 @@ static ssrRtModelPayload_t* R_SsrRtBuildModelPayload(
 			tv[2] = li2;
 			tv[3] = 0u;
 
-			const idVec3& a = bb.posVerts[li0];
-			const idVec3& bPos = bb.posVerts[li1];
-			const idVec3& c = bb.posVerts[li2];
-			idVec3 gn = ( c - a ).Cross( bPos - a );
-			if( gn.LengthSqr() > 1e-20f )
+			idVec4 rec( 0.0f, 0.0f, 1.0f, 0.0f );
+			if( !isAnimated )
 			{
-				gn.Normalize();
+				const idVec3& a = bb.posVerts[li0];
+				const idVec3& bPos = bb.posVerts[li1];
+				const idVec3& c = bb.posVerts[li2];
+				idVec3 gn = ( c - a ).Cross( bPos - a );
+				if( gn.LengthSqr() > 1e-20f )
+				{
+					gn.Normalize();
+				}
+				else
+				{
+					gn.Set( 0.0f, 0.0f, 1.0f );
+				}
+				rec.Set( gn.x, gn.y, gn.z, 0.0f );
 			}
-			else
-			{
-				gn.Set( 0.0f, 0.0f, 1.0f );
-			}
-			idVec4 rec( gn.x, gn.y, gn.z, 0.0f );
 			memcpy( &rec.w, &localSurfIdx, sizeof( localSurfIdx ) );
 			bb.tris[baseTri + t] = rec;
 		}
 		if( isTranslucentDecal )
 		{
-			for( int v = 0; v < tri->numVerts; v++ )
+			for( int v = 0; v < numVerts; v++ )
 			{
 				bb.localBounds.AddPoint( bb.posVerts[localBaseVert + v] );
 			}
@@ -1567,6 +1677,199 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 	idList<uint32, TAG_RENDER> lightAreaMask;
 	lightAreaMask.SetNum( ( int )lightAreaWords );
 
+	struct animCand_t
+	{
+		idRenderEntityLocal*	edef;
+		int						homeArea;
+		float					distSq;
+		bool					isPlayerSuppressed;
+	};
+	idList<animCand_t, TAG_RENDER> animReadyCands;
+	idList<animCand_t, TAG_RENDER> animOffscreenCands;
+	idList<idJointMat, TAG_RENDER> animJoints;
+
+	auto appendEntityInstance = [&]( idRenderEntityLocal* edef, int homeArea, const idRenderModel* modelPtr, const idRenderModelStatic* staticModel,
+									 bool isAnimated, int numJoints, uint32 firstJoint, uint64 poseHash, float distSq )
+	{
+		const renderEntity_t& parms = edef->parms;
+		if( staticModel->ssrRtModelId == 0 )
+		{
+			staticModel->ssrRtModelId = s_NextModelId.fetch_add( 1, std::memory_order_relaxed );
+		}
+		const uint64 modelId = staticModel->ssrRtModelId;
+		const uint32 geomGen = staticModel->ssrRtGeomGen;
+
+		ssrRtFeModel_t* feEntry = R_SsrRtFindFeModel( modelId, geomGen, parms.customShader, parms.customSkin );
+		if( feEntry == NULL )
+		{
+			const bool overBudget = ( frameBuiltModels > 0 ) && ( frameBuiltModels >= SSR_RT_MAX_FRAME_BUILD_MODELS || frameBuiltTris >= SSR_RT_MAX_FRAME_BUILD_TRIS );
+			if( overBudget )
+			{
+				return;
+			}
+			feEntry = new ssrRtFeModel_t();
+			feEntry->modelId = modelId;
+			feEntry->geomGen = geomGen;
+			feEntry->customShader = parms.customShader;
+			feEntry->customSkin = parms.customSkin;
+			feEntry->numRtSurfaces = 0u;
+			feEntry->hasAnyGeometry = false;
+			feEntry->hasAnyDynamic = false;
+			feEntry->hasAnyGuiSensitive = false;
+			feEntry->confirmed = false;
+			feEntry->sentSeq = gatherSeq;
+
+			ssrRtModelPayload_t* payload = R_SsrRtBuildModelPayloadInternal( modelPtr, staticModel, isAnimated, numJoints, modelId, geomGen, parms.customShader, parms.customSkin, homeArea, world, decalBrushBlendActive, viewDef->renderView, parms, feEntry );
+			staticModel->ssrRtCached = true;
+
+			const int feIdx = s_FeModels.Append( feEntry );
+			s_FeModelHash.Add( SsrRtHashModelKey( modelId, geomGen, parms.customShader, parms.customSkin ), feIdx );
+
+			ssrRtPayloadBox_t* box = ( ssrRtPayloadBox_t* )R_FrameAlloc( ( int )sizeof( ssrRtPayloadBox_t ), FRAME_ALLOC_UNKNOWN );
+			new( box ) ssrRtPayloadBox_t();
+			box->ptr.store( payload, std::memory_order_release );
+			box->frameNext = s_FramePayloadHeads[s_CurrentSmpSlot];
+			s_FramePayloadHeads[s_CurrentSmpSlot] = box;
+			newPayloads.Append( box );
+
+			int totalPayloadTris = 0;
+			for( int b = 0; b < SSR_RT_NUM_BUCKETS; b++ )
+			{
+				totalPayloadTris += payload->buckets[b].tris.Num();
+			}
+			frameBuiltModels++;
+			frameBuiltTris += totalPayloadTris;
+		}
+		else if( !feEntry->confirmed && feEntry->sentSeq <= pubExecuted && ( gatherSeq - feEntry->sentSeq ) > ( uint64 )NUM_FRAME_DATA )
+		{
+			// Previous frame carrying this payload was dropped before backend Execute; rebuild under budget
+			const bool overBudget = ( frameBuiltModels > 0 ) && ( frameBuiltModels >= SSR_RT_MAX_FRAME_BUILD_MODELS || frameBuiltTris >= SSR_RT_MAX_FRAME_BUILD_TRIS );
+			if( !overBudget )
+			{
+				ssrRtModelPayload_t* payload = R_SsrRtBuildModelPayloadInternal( modelPtr, staticModel, isAnimated, numJoints, modelId, geomGen, parms.customShader, parms.customSkin, homeArea, world, decalBrushBlendActive, viewDef->renderView, parms, feEntry );
+				feEntry->sentSeq = gatherSeq;
+				staticModel->ssrRtCached = true;
+
+				ssrRtPayloadBox_t* box = ( ssrRtPayloadBox_t* )R_FrameAlloc( ( int )sizeof( ssrRtPayloadBox_t ), FRAME_ALLOC_UNKNOWN );
+				new( box ) ssrRtPayloadBox_t();
+				box->ptr.store( payload, std::memory_order_release );
+				box->frameNext = s_FramePayloadHeads[s_CurrentSmpSlot];
+				s_FramePayloadHeads[s_CurrentSmpSlot] = box;
+				newPayloads.Append( box );
+
+				int totalPayloadTris = 0;
+				for( int b = 0; b < SSR_RT_NUM_BUCKETS; b++ )
+				{
+					totalPayloadTris += payload->buckets[b].tris.Num();
+				}
+				frameBuiltModels++;
+				frameBuiltTris += totalPayloadTris;
+			}
+		}
+
+		if( !feEntry->hasAnyGeometry )
+		{
+			return;
+		}
+
+		uint32 gridAreaIdx = ( homeArea >= 0 && gridAreas[homeArea].valid ) ? ( uint32 )homeArea : SSR_RT_AREA_NONE;
+		tempInstAreas.SetNum( 0 );
+		for( areaReference_t* r = edef->entityRefs; r != NULL; r = r->ownerNext )
+		{
+			if( r->area != NULL && r->area->areaNum >= 0 && r->area->areaNum < numAreas )
+			{
+				const int rArea = r->area->areaNum;
+				if( gridAreaIdx == SSR_RT_AREA_NONE && gridAreas[rArea].valid )
+				{
+					gridAreaIdx = ( uint32 )rArea;
+				}
+				tempInstAreas.AddUnique( ( uint32 )rArea );
+			}
+		}
+		if( tempInstAreas.Num() == 0 && homeArea >= 0 )
+		{
+			tempInstAreas.Append( ( uint32 )homeArea );
+		}
+		const uint32 firstInstArea = ( uint32 )instAreas.Num();
+		const uint32 numInstAreas = ( uint32 )tempInstAreas.Num();
+		for( int ai = 0; ai < tempInstAreas.Num(); ai++ )
+		{
+			instAreas.Append( tempInstAreas[ai] );
+		}
+
+		const bool hasGui = ( parms.gui[0] != NULL || parms.gui[1] != NULL || parms.gui[2] != NULL );
+		const bool needDynMap = feEntry->hasAnyDynamic || ( parms.referenceShader != NULL ) || ( hasGui && feEntry->hasAnyGuiSensitive );
+		uint32 firstDynMap = 0u;
+		uint32 numDynMap = 0u;
+		if( needDynMap && feEntry->numRtSurfaces > 0u )
+		{
+			firstDynMap = ( uint32 )dynSurfMap.Num();
+			numDynMap = feEntry->numRtSurfaces;
+			SsrRtReserve( dynSurfMap, ( int )( firstDynMap + numDynMap ) );
+			memset( dynSurfMap.Ptr() + firstDynMap, 0, ( size_t )numDynMap * sizeof( uint32 ) );
+
+			int worldAreaNum = -1;
+			if( !isAnimated && idStr::Icmpn( staticModel->Name(), "_area", 5 ) == 0 )
+			{
+				worldAreaNum = atoi( staticModel->Name() + 5 );
+				if( homeArea >= 0 && worldAreaNum != homeArea )
+				{
+					worldAreaNum = homeArea;
+				}
+			}
+
+			for( int ms = 0; ms < feEntry->surfMeta.Num(); ms++ )
+			{
+				const ssrRtFeSurfMeta_t& sm = feEntry->surfMeta[ms];
+				const bool surfDyn = sm.isDynamic || ( parms.referenceShader != NULL ) || ( hasGui && sm.guiSensitive );
+				if( !surfDyn )
+				{
+					continue;
+				}
+				const emissivePanel_t* emissivePanel = ( worldAreaNum >= 0 ) ? world->FindEmissivePanelForAreaSurface( worldAreaNum, sm.origSurfIdx ) : NULL;
+				const float* regs = SsrRtEvaluateShaderRegs( sm.shader, parms, viewDef->renderView, emissivePanel, scratchRegs );
+				const materialCoverage_t dynCov = sm.shader->Coverage();
+				const bool drawn = sm.shader->IsDrawn() && ( dynCov == MC_OPAQUE || dynCov == MC_PERFORATED ||
+					( !isAnimated && dynCov == MC_TRANSLUCENT && ( sm.shader->GetSort() <= SS_DECAL ) && sm.shader->TestMaterialFlag( MF_POLYGONOFFSET ) && !sm.shader->TestMaterialFlag( MF_PPR ) && !sm.shader->TestMaterialFlag( MF_REFRACT ) ) );
+
+				ssrRtSurfaceEval_t evalSurf;
+				SsrRtEvaluateSurfaceFrontend( sm.shader, parms, viewDef->renderView, regs, drawn, true, dynInters, dynStages, evalSurf );
+				const uint32 dynSurfIdx = ( uint32 )dynSurfaces.Append( evalSurf );
+				dynSurfMap[firstDynMap + sm.localSurfIdx] = dynSurfIdx | SSR_RT_DYN_BIT;
+			}
+		}
+
+		const idVec3 relOrigin = ( idVec3d( parms.origin ) - renderOriginD ).ToVec3();
+		ssrRtInstSnapshot_t inst;
+		inst.modelId = modelId;
+		inst.geomGen = geomGen;
+		inst.customShader = parms.customShader;
+		inst.customSkin = parms.customSkin;
+		inst.areaIndex = gridAreaIdx;
+		inst.suppressShadowInLightID = ( uint32 )parms.suppressShadowInLightID;
+		inst.firstInstArea = firstInstArea;
+		inst.numInstAreas = numInstAreas;
+		inst.firstDynSurfMap = firstDynMap;
+		inst.numDynSurfMap = numDynMap;
+		inst.modelToWorld[0].Set( parms.axis[0][0], parms.axis[1][0], parms.axis[2][0], relOrigin.x );
+		inst.modelToWorld[1].Set( parms.axis[0][1], parms.axis[1][1], parms.axis[2][1], relOrigin.y );
+		inst.modelToWorld[2].Set( parms.axis[0][2], parms.axis[1][2], parms.axis[2][2], relOrigin.z );
+		inst.noShadow = parms.noShadow || ( parms.suppressShadowInViewID != 0 && parms.suppressShadowInViewID == viewDef->renderView.viewID );
+		inst.isAnimated = isAnimated;
+		inst.entityUniqueId = isAnimated ? ( ( edef->uniqueId != 0 ) ? edef->uniqueId : ( edef->index + 1 ) ) : 0;
+		inst.firstJoint = firstJoint;
+		inst.numJoints = ( uint32 )numJoints;
+		inst.poseHash = poseHash;
+		inst.distToEyeSq = distSq;
+		instances.Append( inst );
+	};
+
+	const bool animEnabled = r_ssrRtAnim.GetBool();
+	const bool allowPlayerBody = animEnabled && r_ssrRtPlayerBody.GetBool();
+	const bool allowOffscreen = animEnabled && r_ssrRtAnimOffscreen.GetBool();
+	const float offscreenMaxDist = Max( 64.0f, r_ssrRtAnimOffscreenDist.GetFloat() );
+	const float offscreenMaxDistSq = offscreenMaxDist * offscreenMaxDist;
+
 	for( int a = 0; a < numAreas; a++ )
 	{
 		if( viewDef->connectedAreas != NULL && !viewDef->connectedAreas[a] )
@@ -1589,11 +1892,12 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 			entitySeenStamp[edef->index] = 1;
 
 			const renderEntity_t& parms = edef->parms;
-			if( parms.hModel == NULL || parms.callback != NULL || parms.weaponDepthHack || parms.modelDepthHack )
+			if( parms.hModel == NULL || parms.weaponDepthHack || parms.modelDepthHack != 0.0f )
 			{
 				continue;
 			}
-			if( parms.suppressSurfaceInViewID && parms.suppressSurfaceInViewID == viewDef->renderView.viewID )
+			const bool isPlayerSuppressed = ( parms.suppressSurfaceInViewID != 0 && parms.suppressSurfaceInViewID == viewDef->renderView.viewID );
+			if( isPlayerSuppressed && !allowPlayerBody )
 			{
 				continue;
 			}
@@ -1605,11 +1909,52 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 			{
 				continue;
 			}
-			if( ( parms.entityFlags & ( RE_FLAG_NO_STATIC_SHADOW_CACHE | RE_FLAG_GPU_CLOTH | RE_FLAG_DEBRIS_PIECE ) ) != 0 )
+			if( ( parms.entityFlags & ( RE_FLAG_GPU_CLOTH | RE_FLAG_DEBRIS_PIECE ) ) != 0 )
 			{
 				continue;
 			}
-			if( parms.hModel->IsDynamicModel() != DM_STATIC )
+
+			const dynamicModel_t dynType = parms.hModel->IsDynamicModel();
+			if( animEnabled && dynType == DM_CACHED && parms.hModel->NumJoints() > 0 && parms.hModel->NumRtSkinSurfaces() > 0 )
+			{
+				float distSq = 0.0f;
+				const idBounds& gb = edef->globalReferenceBounds;
+				if( !gb.IsCleared() )
+				{
+					const idVec3 clamped(
+						idMath::ClampFloat( gb[0].x, gb[1].x, eyeAbs.x ),
+						idMath::ClampFloat( gb[0].y, gb[1].y, eyeAbs.y ),
+						idMath::ClampFloat( gb[0].z, gb[1].z, eyeAbs.z ) );
+					distSq = ( clamped - eyeAbs ).LengthSqr();
+				}
+				else
+				{
+					distSq = ( parms.origin - eyeAbs ).LengthSqr();
+				}
+
+				const bool poseCurrent = ( edef->dynamicModel != NULL ) && ( edef->dynamicModelFrameCount == tr.frameCount || parms.callback == NULL );
+				if( poseCurrent && !isPlayerSuppressed )
+				{
+					animCand_t c;
+					c.edef = edef;
+					c.homeArea = a;
+					c.distSq = distSq;
+					c.isPlayerSuppressed = false;
+					animReadyCands.Append( c );
+				}
+				else if( isPlayerSuppressed || ( allowOffscreen && distSq <= offscreenMaxDistSq ) )
+				{
+					animCand_t c;
+					c.edef = edef;
+					c.homeArea = a;
+					c.distSq = distSq;
+					c.isPlayerSuppressed = isPlayerSuppressed;
+					animOffscreenCands.Append( c );
+				}
+				continue;
+			}
+
+			if( isPlayerSuppressed || parms.callback != NULL || ( parms.entityFlags & RE_FLAG_NO_STATIC_SHADOW_CACHE ) != 0 || dynType != DM_STATIC )
 			{
 				continue;
 			}
@@ -1619,170 +1964,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 			{
 				continue;
 			}
-			if( staticModel->ssrRtModelId == 0 )
-			{
-				staticModel->ssrRtModelId = s_NextModelId.fetch_add( 1, std::memory_order_relaxed );
-			}
-			const uint64 modelId = staticModel->ssrRtModelId;
-			const uint32 geomGen = staticModel->ssrRtGeomGen;
-
-			ssrRtFeModel_t* feEntry = R_SsrRtFindFeModel( modelId, geomGen, parms.customShader, parms.customSkin );
-			if( feEntry == NULL )
-			{
-				const bool overBudget = ( frameBuiltModels > 0 ) && ( frameBuiltModels >= SSR_RT_MAX_FRAME_BUILD_MODELS || frameBuiltTris >= SSR_RT_MAX_FRAME_BUILD_TRIS );
-				if( overBudget )
-				{
-					continue;
-				}
-				feEntry = new ssrRtFeModel_t();
-				feEntry->modelId = modelId;
-				feEntry->geomGen = geomGen;
-				feEntry->customShader = parms.customShader;
-				feEntry->customSkin = parms.customSkin;
-				feEntry->numRtSurfaces = 0u;
-				feEntry->hasAnyGeometry = false;
-				feEntry->hasAnyDynamic = false;
-				feEntry->hasAnyGuiSensitive = false;
-				feEntry->confirmed = false;
-				feEntry->sentSeq = gatherSeq;
-
-				ssrRtModelPayload_t* payload = R_SsrRtBuildModelPayload( staticModel, modelId, geomGen, parms.customShader, parms.customSkin, a, world, decalBrushBlendActive, viewDef->renderView, parms, feEntry );
-				staticModel->ssrRtCached = true;
-
-				const int feIdx = s_FeModels.Append( feEntry );
-				s_FeModelHash.Add( SsrRtHashModelKey( modelId, geomGen, parms.customShader, parms.customSkin ), feIdx );
-
-				ssrRtPayloadBox_t* box = ( ssrRtPayloadBox_t* )R_FrameAlloc( ( int )sizeof( ssrRtPayloadBox_t ), FRAME_ALLOC_UNKNOWN );
-				new( box ) ssrRtPayloadBox_t();
-				box->ptr.store( payload, std::memory_order_release );
-				box->frameNext = s_FramePayloadHeads[s_CurrentSmpSlot];
-				s_FramePayloadHeads[s_CurrentSmpSlot] = box;
-				newPayloads.Append( box );
-
-				int totalPayloadTris = 0;
-				for( int b = 0; b < SSR_RT_NUM_BUCKETS; b++ )
-				{
-					totalPayloadTris += payload->buckets[b].tris.Num();
-				}
-				frameBuiltModels++;
-				frameBuiltTris += totalPayloadTris;
-			}
-			else if( !feEntry->confirmed && feEntry->sentSeq <= pubExecuted && ( gatherSeq - feEntry->sentSeq ) > ( uint64 )NUM_FRAME_DATA )
-			{
-				// Previous frame carrying this payload was dropped before backend Execute; rebuild under budget
-				const bool overBudget = ( frameBuiltModels > 0 ) && ( frameBuiltModels >= SSR_RT_MAX_FRAME_BUILD_MODELS || frameBuiltTris >= SSR_RT_MAX_FRAME_BUILD_TRIS );
-				if( !overBudget )
-				{
-					ssrRtModelPayload_t* payload = R_SsrRtBuildModelPayload( staticModel, modelId, geomGen, parms.customShader, parms.customSkin, a, world, decalBrushBlendActive, viewDef->renderView, parms, feEntry );
-					feEntry->sentSeq = gatherSeq;
-					staticModel->ssrRtCached = true;
-
-					ssrRtPayloadBox_t* box = ( ssrRtPayloadBox_t* )R_FrameAlloc( ( int )sizeof( ssrRtPayloadBox_t ), FRAME_ALLOC_UNKNOWN );
-					new( box ) ssrRtPayloadBox_t();
-					box->ptr.store( payload, std::memory_order_release );
-					box->frameNext = s_FramePayloadHeads[s_CurrentSmpSlot];
-					s_FramePayloadHeads[s_CurrentSmpSlot] = box;
-					newPayloads.Append( box );
-
-					int totalPayloadTris = 0;
-					for( int b = 0; b < SSR_RT_NUM_BUCKETS; b++ )
-					{
-						totalPayloadTris += payload->buckets[b].tris.Num();
-					}
-					frameBuiltModels++;
-					frameBuiltTris += totalPayloadTris;
-				}
-			}
-
-			if( !feEntry->hasAnyGeometry )
-			{
-				continue;
-			}
-
-			uint32 gridAreaIdx = ( gridAreas[a].valid ) ? ( uint32 )a : SSR_RT_AREA_NONE;
-			tempInstAreas.SetNum( 0 );
-			for( areaReference_t* r = edef->entityRefs; r != NULL; r = r->ownerNext )
-			{
-				if( r->area != NULL && r->area->areaNum >= 0 && r->area->areaNum < numAreas )
-				{
-					const int rArea = r->area->areaNum;
-					if( gridAreaIdx == SSR_RT_AREA_NONE && gridAreas[rArea].valid )
-					{
-						gridAreaIdx = ( uint32 )rArea;
-					}
-					tempInstAreas.AddUnique( ( uint32 )rArea );
-				}
-			}
-			if( tempInstAreas.Num() == 0 )
-			{
-				tempInstAreas.Append( ( uint32 )a );
-			}
-			const uint32 firstInstArea = ( uint32 )instAreas.Num();
-			const uint32 numInstAreas = ( uint32 )tempInstAreas.Num();
-			for( int ai = 0; ai < tempInstAreas.Num(); ai++ )
-			{
-				instAreas.Append( tempInstAreas[ai] );
-			}
-
-			const bool hasGui = ( parms.gui[0] != NULL || parms.gui[1] != NULL || parms.gui[2] != NULL );
-			const bool needDynMap = feEntry->hasAnyDynamic || ( parms.referenceShader != NULL ) || ( hasGui && feEntry->hasAnyGuiSensitive );
-			uint32 firstDynMap = 0u;
-			uint32 numDynMap = 0u;
-			if( needDynMap && feEntry->numRtSurfaces > 0u )
-			{
-				firstDynMap = ( uint32 )dynSurfMap.Num();
-				numDynMap = feEntry->numRtSurfaces;
-				SsrRtReserve( dynSurfMap, ( int )( firstDynMap + numDynMap ) );
-				memset( dynSurfMap.Ptr() + firstDynMap, 0, ( size_t )numDynMap * sizeof( uint32 ) );
-
-				int worldAreaNum = -1;
-				if( idStr::Icmpn( staticModel->Name(), "_area", 5 ) == 0 )
-				{
-					worldAreaNum = atoi( staticModel->Name() + 5 );
-					if( a >= 0 && worldAreaNum != a )
-					{
-						worldAreaNum = a;
-					}
-				}
-
-				for( int ms = 0; ms < feEntry->surfMeta.Num(); ms++ )
-				{
-					const ssrRtFeSurfMeta_t& sm = feEntry->surfMeta[ms];
-					const bool surfDyn = sm.isDynamic || ( parms.referenceShader != NULL ) || ( hasGui && sm.guiSensitive );
-					if( !surfDyn )
-					{
-						continue;
-					}
-					const emissivePanel_t* emissivePanel = ( worldAreaNum >= 0 ) ? world->FindEmissivePanelForAreaSurface( worldAreaNum, sm.origSurfIdx ) : NULL;
-					const float* regs = SsrRtEvaluateShaderRegs( sm.shader, parms, viewDef->renderView, emissivePanel, scratchRegs );
-					const materialCoverage_t dynCov = sm.shader->Coverage();
-					const bool drawn = sm.shader->IsDrawn() && ( dynCov == MC_OPAQUE || dynCov == MC_PERFORATED ||
-						( dynCov == MC_TRANSLUCENT && ( sm.shader->GetSort() <= SS_DECAL ) && sm.shader->TestMaterialFlag( MF_POLYGONOFFSET ) && !sm.shader->TestMaterialFlag( MF_PPR ) && !sm.shader->TestMaterialFlag( MF_REFRACT ) ) );
-
-					ssrRtSurfaceEval_t evalSurf;
-					SsrRtEvaluateSurfaceFrontend( sm.shader, parms, viewDef->renderView, regs, drawn, true, dynInters, dynStages, evalSurf );
-					const uint32 dynSurfIdx = ( uint32 )dynSurfaces.Append( evalSurf );
-					dynSurfMap[firstDynMap + sm.localSurfIdx] = dynSurfIdx | SSR_RT_DYN_BIT;
-				}
-			}
-
-			const idVec3 relOrigin = ( idVec3d( parms.origin ) - renderOriginD ).ToVec3();
-			ssrRtInstSnapshot_t inst;
-			inst.modelId = modelId;
-			inst.geomGen = geomGen;
-			inst.customShader = parms.customShader;
-			inst.customSkin = parms.customSkin;
-			inst.areaIndex = gridAreaIdx;
-			inst.suppressShadowInLightID = ( uint32 )parms.suppressShadowInLightID;
-			inst.firstInstArea = firstInstArea;
-			inst.numInstAreas = numInstAreas;
-			inst.firstDynSurfMap = firstDynMap;
-			inst.numDynSurfMap = numDynMap;
-			inst.modelToWorld[0].Set( parms.axis[0][0], parms.axis[1][0], parms.axis[2][0], relOrigin.x );
-			inst.modelToWorld[1].Set( parms.axis[0][1], parms.axis[1][1], parms.axis[2][1], relOrigin.y );
-			inst.modelToWorld[2].Set( parms.axis[0][2], parms.axis[1][2], parms.axis[2][2], relOrigin.z );
-			inst.noShadow = parms.noShadow;
-			instances.Append( inst );
+			appendEntityInstance( edef, a, parms.hModel, staticModel, false, 0, 0u, 0ull, 0.0f );
 		}
 
 		// Lights reachable in connected areas (regular + blend)
@@ -1983,6 +2165,161 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 		}
 	}
 
+	if( animOffscreenCands.Num() > 0 )
+	{
+		for( int i = 0; i < animOffscreenCands.Num(); i++ )
+		{
+			int best = i;
+			for( int j = i + 1; j < animOffscreenCands.Num(); j++ )
+			{
+				const bool betterPlayer = animOffscreenCands[j].isPlayerSuppressed && !animOffscreenCands[best].isPlayerSuppressed;
+				const bool samePlayer = ( animOffscreenCands[j].isPlayerSuppressed == animOffscreenCands[best].isPlayerSuppressed );
+				if( betterPlayer || ( samePlayer && animOffscreenCands[j].distSq < animOffscreenCands[best].distSq ) )
+				{
+					best = j;
+				}
+			}
+			if( best != i )
+			{
+				SwapValues( animOffscreenCands[i], animOffscreenCands[best] );
+			}
+		}
+		const int poseCap = Min( animOffscreenCands.Num(), SSR_RT_MAX_OFFSCREEN_POSES_PER_FRAME );
+		for( int i = 0; i < poseCap; i++ )
+		{
+			animCand_t c = animOffscreenCands[i];
+			R_EntityDefDynamicModel( c.edef );
+			const renderEntity_t& p2 = c.edef->parms;
+			if( c.edef->dynamicModel == NULL || p2.hModel == NULL || p2.weaponDepthHack || p2.modelDepthHack != 0.0f ||
+				p2.hModel->IsDynamicModel() != DM_CACHED || p2.hModel->NumJoints() <= 0 || p2.hModel->NumRtSkinSurfaces() <= 0 )
+			{
+				continue;
+			}
+			animReadyCands.Append( c );
+		}
+	}
+
+	if( animReadyCands.Num() > 0 )
+	{
+		for( int i = 0; i < animReadyCands.Num(); i++ )
+		{
+			int best = i;
+			for( int j = i + 1; j < animReadyCands.Num(); j++ )
+			{
+				if( animReadyCands[j].distSq < animReadyCands[best].distSq )
+				{
+					best = j;
+				}
+			}
+			if( best != i )
+			{
+				SwapValues( animReadyCands[i], animReadyCands[best] );
+			}
+		}
+
+		const int lodBias = idMath::ClampInt( 0, 3, r_ssrRtAnimLodBias.GetInteger() );
+		const int protoCount = r_ssrRtAnimProtoCount.GetInteger();
+		const int firstAnimInstStart = instances.Num();
+
+		for( int ci = 0; ci < animReadyCands.Num(); ci++ )
+		{
+			const animCand_t& c = animReadyCands[ci];
+			idRenderEntityLocal* edef = c.edef;
+			const renderEntity_t& parms = edef->parms;
+			const idRenderModelStatic* snap = dynamic_cast<const idRenderModelStatic*>( edef->dynamicModel );
+			idRenderModel* baseModel = parms.hModel;
+			const int numJoints = baseModel->NumJoints();
+			if( snap == NULL || snap->jointsInverted == NULL || snap->numInvertedJoints < numJoints || numJoints <= 0 )
+			{
+				continue;
+			}
+
+			const idRenderModel* rtSource = baseModel;
+			const idJointMat* useJointsInv = snap->jointsInverted;
+			idList<idJointMat, TAG_RENDER> sibJointsStorage;
+
+			if( lodBias > 0 && baseModel->NumLods() > 0 )
+			{
+				const int pickLod = Min( baseModel->NumLods(), lodBias );
+				idRenderModel* sib = baseModel->Lod( pickLod );
+				if( sib != NULL && sib != baseModel && sib->IsDynamicModel() == DM_CACHED && sib->NumJoints() == numJoints && sib->NumRtSkinSurfaces() > 0 )
+				{
+					const int slot = pickLod - 1;
+					const idRenderModelStatic* lodSnap = ( slot >= 0 && slot < 3 && edef->lodDynamicModelFrameCount[slot] == tr.frameCount )
+						? dynamic_cast<const idRenderModelStatic*>( edef->lodDynamicModel[slot] )
+						: NULL;
+					if( lodSnap != NULL && lodSnap->jointsInverted != NULL && lodSnap->numInvertedJoints >= numJoints )
+					{
+						rtSource = sib;
+						useJointsInv = lodSnap->jointsInverted;
+					}
+					else if( parms.joints != NULL && parms.numJoints == numJoints && sib->GetInvertedDefaultPose() != NULL )
+					{
+						sibJointsStorage.SetNum( numJoints );
+						const idJointMat* sibInv = sib->GetInvertedDefaultPose();
+						for( int j = 0; j < numJoints; j++ )
+						{
+							idJointMat::Multiply( sibJointsStorage[j], parms.joints[j], sibInv[j] );
+						}
+						rtSource = sib;
+						useJointsInv = sibJointsStorage.Ptr();
+					}
+				}
+			}
+
+			const idRenderModelStatic* rtStatic = dynamic_cast<const idRenderModelStatic*>( rtSource );
+			if( rtStatic == NULL )
+			{
+				continue;
+			}
+
+			uint64 poseHash = 14695981039346656037ull;
+			const uint8* jBytes = reinterpret_cast<const uint8*>( useJointsInv );
+			const size_t jByteLen = ( size_t )numJoints * sizeof( idJointMat );
+			for( size_t bi = 0; bi < jByteLen; bi++ )
+			{
+				poseHash ^= jBytes[bi];
+				poseHash *= 1099511628211ull;
+			}
+			if( protoCount > 0 && instances.Num() == firstAnimInstStart )
+			{
+				poseHash ^= ( ( uint64 )tr.frameCount * 0x9E3779B97F4A7C15ull );
+			}
+
+			const uint32 firstJoint = ( uint32 )animJoints.Num();
+			animJoints.SetNum( ( int )firstJoint + numJoints );
+			memcpy( animJoints.Ptr() + firstJoint, useJointsInv, jByteLen );
+
+			appendEntityInstance( edef, c.homeArea, rtSource, rtStatic, true, numJoints, firstJoint, poseHash, c.distSq );
+		}
+
+		if( protoCount > 0 && instances.Num() > firstAnimInstStart )
+		{
+			const ssrRtInstSnapshot_t protoSrc = instances[firstAnimInstStart];
+			int curAnim = 0;
+			for( int ii = firstAnimInstStart; ii < instances.Num(); ii++ )
+			{
+				if( instances[ii].isAnimated )
+				{
+					curAnim++;
+				}
+			}
+			int cloneIdx = 0;
+			while( curAnim < protoCount )
+			{
+				ssrRtInstSnapshot_t clone = protoSrc;
+				clone.entityUniqueId = -( cloneIdx + 1 );
+				const int gridIdx = cloneIdx + 1;
+				clone.modelToWorld[0].w += ( float )( ( gridIdx % 5 ) - 2 ) * 48.0f;
+				clone.modelToWorld[1].w += ( float )( gridIdx / 5 ) * 48.0f;
+				clone.poseHash = protoSrc.poseHash ^ ( ( uint64 )( cloneIdx + 1 ) * 0xBF58476D1CE4E5B9ull );
+				instances.Append( clone );
+				curAnim++;
+				cloneIdx++;
+			}
+		}
+	}
+
 	if( instances.Num() == 0 && newPayloads.Num() == 0 )
 	{
 		return;
@@ -2069,6 +2406,12 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 		memcpy( outView->dynStages, dynStages.Ptr(), ( size_t )dynStages.Num() * sizeof( ssrRtStageEval_t ) );
 		outView->numDynStages = dynStages.Num();
 	}
+	if( animJoints.Num() > 0 )
+	{
+		outView->animJoints = ( idJointMat* )R_FrameAlloc( animJoints.Num() * ( int )sizeof( idJointMat ), FRAME_ALLOC_UNKNOWN );
+		memcpy( outView->animJoints, animJoints.Ptr(), ( size_t )animJoints.Num() * sizeof( idJointMat ) );
+		outView->numAnimJoints = animJoints.Num();
+	}
 	if( totalLights > 0 )
 	{
 		outView->lights = ( ssrRtLightSnapshot_t* )R_FrameAlloc( totalLights * ( int )sizeof( ssrRtLightSnapshot_t ), FRAME_ALLOC_UNKNOWN );
@@ -2113,8 +2456,10 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 	, m_AlphaUploaded( 0 )
 	, m_StageUploaded( 0 )
 	, m_DualLayerUploaded( 0 )
+	, m_SkinSrcUploaded( 0 )
 	, m_OrphanedBytes( 0 )
 	, m_TotalPoolBytes( 0 )
+	, m_SkinSrcCap( 0 )
 	, m_VertCap( 0 )
 	, m_TriVertCap( 0 )
 	, m_TriCap( 0 )
@@ -2123,6 +2468,11 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 	, m_AlphaCap( 0 )
 	, m_StageCap( 0 )
 	, m_DualLayerCap( 0 )
+	, m_AnimVertCap( 0 )
+	, m_AnimVertHighWater( 0 )
+	, m_AnimVertBufGen( 1 )
+	, m_AnimUpdateEpoch( 0 )
+	, m_LastAnimBuildMode( -1 )
 	, m_CachedWorldKey( 0 )
 	, m_CachedWorldSerial( -1 )
 	, m_CachedDecalBrushBlend( false )
@@ -2132,8 +2482,12 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 	, m_ProfileFrameSlot( 0 )
 {
 	compile_time_assert( SSR_RT_ZONE_COUNT == sizeof( backEnd.pc.gpuSsrRtZoneMicroSec ) / sizeof( backEnd.pc.gpuSsrRtZoneMicroSec[0] ) );
+	compile_time_assert( sizeof( idJointMat ) == 3 * sizeof( idVec4 ) );
 	for( int s = 0; s < NUM_FRAME_DATA; s++ )
 	{
+		m_AnimJointCap[s] = 0;
+		m_SkinJobCap[s] = 0;
+		memset( m_SkinSetKeys[s], 0, sizeof( m_SkinSetKeys[s] ) );
 		for( int z = 0; z < SSR_RT_ZONE_COUNT; z++ )
 		{
 			m_ProfileUsed[s][z] = false;
@@ -2197,7 +2551,8 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 	m_ClassifyShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/rt/ssr_rt_classify", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );
 	m_FinalizeShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/rt/ssr_rt_finalize", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );
 	m_MissShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/rt/ssr_rt_miss", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );
-	if( !m_ClassifyShader || !m_FinalizeShader || !m_MissShader )
+	m_SkinShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/rt/ssr_rt_skin", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );
+	if( !m_ClassifyShader || !m_FinalizeShader || !m_MissShader || !m_SkinShader )
 	{
 		common->Warning( "SsrRtPass: SPIR-V RT fallback shaders missing (renderprogs2/spirv*/builtin/rt/); RT fallback disabled" );
 		return;
@@ -2350,6 +2705,7 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 34 ),
 			nvrhi::BindingLayoutItem::Texture_SRV( 35 ),
 			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 36 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 37 ),
 			nvrhi::BindingLayoutItem::Sampler( 0 ),
 			nvrhi::BindingLayoutItem::Sampler( 1 ),
 			nvrhi::BindingLayoutItem::Sampler( 2 ),
@@ -2368,6 +2724,28 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 		pd.bindingLayouts = { m_MissLayout, m_TableLayout };
 		pd.CS = m_MissShader;
 		m_MissPipeline = m_Device->createComputePipeline( pd );
+	}
+	{
+		nvrhi::BindingLayoutDesc desc;
+		desc.visibility = nvrhi::ShaderType::Compute;
+		desc.bindings =
+		{
+			nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 0 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 1 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 2 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_UAV( 0 )
+		};
+		m_SkinLayout = m_Device->createBindingLayout( desc );
+		if( !m_SkinLayout )
+		{
+			return;
+		}
+
+		nvrhi::ComputePipelineDesc pd;
+		pd.bindingLayouts = { m_SkinLayout };
+		pd.CS = m_SkinShader;
+		m_SkinPipeline = m_Device->createComputePipeline( pd );
 	}
 
 	// Shared buffers
@@ -2407,6 +2785,14 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 			nvrhi::BindingSetItem::StructuredBuffer_UAV( 1, m_MissCounter )
 		};
 		m_FinalizeSet = m_Device->createBindingSet( finSet, m_FinalizeLayout );
+
+		nvrhi::BufferDesc scb;
+		scb.byteSize = 16;
+		scb.debugName = "SsrRt/SkinConstants";
+		scb.isConstantBuffer = true;
+		scb.isVolatile = true;
+		scb.maxVersions = 16;
+		m_SkinConstBuf = m_Device->createBuffer( scb );
 	}
 
 	bool tablesOk = true;
@@ -2422,8 +2808,8 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 	}
 
 	m_Valid = tablesOk &&
-			  m_ClassifyPipeline && m_FinalizePipeline && m_MissPipeline &&
-			  m_DummyCube && m_DummyDebug && m_RtConstants && m_IndirectArgs && m_MissCounter && m_FinalizeSet &&
+			  m_ClassifyPipeline && m_FinalizePipeline && m_MissPipeline && m_SkinPipeline &&
+			  m_DummyCube && m_DummyDebug && m_RtConstants && m_IndirectArgs && m_MissCounter && m_FinalizeSet && m_SkinConstBuf &&
 			  m_MaterialSampler && m_LightBorderSampler && m_LinearClampSampler && m_ZeroAlphaSampler;
 }
 
@@ -2530,18 +2916,245 @@ void SsrRtPass::RetireBindingSet( int slot, nvrhi::BindingSetHandle& bs )
 
 void SsrRtPass::RetireRetiredSlot( int slot )
 {
+	for( int i = 0; i < m_RetiredAnimSpans[slot].Num(); i++ )
+	{
+		const rtAnimSpan_t& sp = m_RetiredAnimSpans[slot][i];
+		if( sp.bufGen == m_AnimVertBufGen )
+		{
+			FreeAnimVertSpan( sp.start, sp.count );
+		}
+	}
+	m_RetiredAnimSpans[slot].Clear();
 	m_RetiredBuffers[slot].Clear();
 	m_RetiredAccelStructs[slot].Clear();
 	m_RetiredBindingSets[slot].Clear();
 }
 
+uint32 SsrRtPass::AllocAnimVertSpan( uint32 count )
+{
+	if( count == 0u )
+	{
+		return 0u;
+	}
+	for( int i = 0; i < m_AnimVertFree.Num(); i++ )
+	{
+		rtAnimSpan_t& sp = m_AnimVertFree[i];
+		if( sp.bufGen == m_AnimVertBufGen && sp.count >= count )
+		{
+			const uint32 start = sp.start;
+			if( sp.count == count )
+			{
+				m_AnimVertFree.RemoveIndex( i );
+			}
+			else
+			{
+				sp.start += count;
+				sp.count -= count;
+			}
+			return start;
+		}
+	}
+	const uint32 start = m_AnimVertHighWater;
+	m_AnimVertHighWater += count;
+	return start;
+}
+
+void SsrRtPass::FreeAnimVertSpan( uint32 start, uint32 count )
+{
+	if( count == 0u )
+	{
+		return;
+	}
+	rtAnimSpan_t incoming = { start, count, m_AnimVertBufGen };
+	int insIdx = 0;
+	while( insIdx < m_AnimVertFree.Num() && m_AnimVertFree[insIdx].start < start )
+	{
+		insIdx++;
+	}
+	m_AnimVertFree.Insert( incoming, insIdx );
+
+	if( insIdx > 0 )
+	{
+		rtAnimSpan_t& prev = m_AnimVertFree[insIdx - 1];
+		if( prev.start + prev.count == m_AnimVertFree[insIdx].start )
+		{
+			prev.count += m_AnimVertFree[insIdx].count;
+			m_AnimVertFree.RemoveIndex( insIdx );
+			insIdx--;
+		}
+	}
+	if( insIdx + 1 < m_AnimVertFree.Num() )
+	{
+		rtAnimSpan_t& cur = m_AnimVertFree[insIdx];
+		const rtAnimSpan_t& nxt = m_AnimVertFree[insIdx + 1];
+		if( cur.start + cur.count == nxt.start )
+		{
+			cur.count += nxt.count;
+			m_AnimVertFree.RemoveIndex( insIdx + 1 );
+		}
+	}
+	if( m_AnimVertFree.Num() > 0 )
+	{
+		const rtAnimSpan_t& tail = m_AnimVertFree[m_AnimVertFree.Num() - 1];
+		if( tail.start + tail.count == m_AnimVertHighWater )
+		{
+			m_AnimVertHighWater = tail.start;
+			m_AnimVertFree.SetNum( m_AnimVertFree.Num() - 1 );
+		}
+	}
+}
+
+static nvrhi::rt::AccelStructBuildFlags SsrRtAnimBuildFlags( int buildMode )
+{
+	if( buildMode == 1 )
+	{
+		return nvrhi::rt::AccelStructBuildFlags::PreferFastTrace | nvrhi::rt::AccelStructBuildFlags::AllowUpdate;
+	}
+	if( buildMode == 2 )
+	{
+		return nvrhi::rt::AccelStructBuildFlags::PreferFastTrace;
+	}
+	return nvrhi::rt::AccelStructBuildFlags::PreferFastBuild;
+}
+
+nvrhi::rt::AccelStructHandle SsrRtPass::AcquireAnimBlas( uint32 triCount, uint32 vertCount, int buildMode, bool isAlpha, uint32& outCapTris, uint32& outCapVerts )
+{
+	const uint32 wantCapTris = SsrRtNextPow2( Max( 64u, triCount ) );
+	const uint32 wantCapVerts = Max( wantCapTris * 3u, SsrRtNextPow2( Max( 64u, vertCount ) ) );
+	for( int i = 0; i < m_AnimBlasPool.Num(); i++ )
+	{
+		const rtAnimBlasPoolEntry_t& pe = m_AnimBlasPool[i];
+		if( pe.capTris == wantCapTris && pe.capVerts >= vertCount && pe.buildMode == buildMode && pe.isAlpha == isAlpha && pe.blas )
+		{
+			nvrhi::rt::AccelStructHandle handle = pe.blas;
+			outCapTris = pe.capTris;
+			outCapVerts = pe.capVerts;
+			const int last = m_AnimBlasPool.Num() - 1;
+			if( i != last )
+			{
+				m_AnimBlasPool[i] = m_AnimBlasPool[last];
+			}
+			m_AnimBlasPool.SetNum( last );
+			return handle;
+		}
+	}
+
+	nvrhi::rt::GeometryTriangles triangles;
+	triangles.setVertexBuffer( nullptr ).setVertexOffset( 0 ).setVertexFormat( nvrhi::Format::RGB32_FLOAT )
+	.setVertexStride( sizeof( rtVertex_t ) ).setVertexCount( wantCapVerts )
+	.setIndexBuffer( nullptr ).setIndexOffset( 0 ).setIndexFormat( nvrhi::Format::R32_UINT ).setIndexCount( wantCapTris * 3u );
+
+	nvrhi::rt::GeometryDesc geom;
+	geom.setTriangles( triangles );
+	geom.setFlags( isAlpha ? nvrhi::rt::GeometryFlags::NoDuplicateAnyHitInvocation : nvrhi::rt::GeometryFlags::Opaque );
+
+	nvrhi::rt::AccelStructDesc blasDesc;
+	blasDesc.setDebugName( "SsrRt/AnimBLAS" );
+	blasDesc.addBottomLevelGeometry( geom );
+	blasDesc.setBuildFlags( SsrRtAnimBuildFlags( buildMode ) );
+	outCapTris = wantCapTris;
+	outCapVerts = wantCapVerts;
+	return m_Device->createAccelStruct( blasDesc );
+}
+
+void SsrRtPass::ReleaseAnimBlas( int retireSlot, nvrhi::rt::AccelStructHandle& blas, uint32 capTris, uint32 capVerts, int buildMode, bool isAlpha )
+{
+	if( !blas )
+	{
+		return;
+	}
+	if( m_AnimBlasPool.Num() < SSR_RT_ANIM_BLAS_POOL_MAX )
+	{
+		rtAnimBlasPoolEntry_t pe;
+		pe.blas = blas;
+		pe.capTris = capTris;
+		pe.capVerts = capVerts;
+		pe.buildMode = buildMode;
+		pe.isAlpha = isAlpha;
+		m_AnimBlasPool.Append( pe );
+		blas = nullptr;
+	}
+	else
+	{
+		RetireAccelStruct( retireSlot, blas );
+	}
+}
+
+void SsrRtPass::RetireAnimEntity( int retireSlot, rtAnimEntity_t* ent, bool poolBlas )
+{
+	if( ent == NULL )
+	{
+		return;
+	}
+	for( int bi = 0; bi < ent->buckets.Num(); bi++ )
+	{
+		rtAnimEntityBucket_t& ab = ent->buckets[bi];
+		for( uint32 k = 0; k < NUM_FRAME_DATA; k++ )
+		{
+			if( poolBlas )
+			{
+				ReleaseAnimBlas( retireSlot, ab.blas[k], ab.capTris, ab.capVerts, ent->buildMode, ab.isAlpha );
+			}
+			else
+			{
+				RetireAccelStruct( retireSlot, ab.blas[k] );
+			}
+		}
+	}
+	for( uint32 k = 0; k < NUM_FRAME_DATA; k++ )
+	{
+		if( !ent->hasVertBase[k] )
+		{
+			continue;
+		}
+		if( poolBlas )
+		{
+			FreeAnimVertSpan( ent->vertBase[k], ent->totalAnimVerts );
+		}
+		else
+		{
+			rtAnimSpan_t sp = { ent->vertBase[k], ent->totalAnimVerts, m_AnimVertBufGen };
+			m_RetiredAnimSpans[retireSlot].Append( sp );
+		}
+		ent->hasVertBase[k] = false;
+	}
+}
+
+SsrRtPass::rtAnimEntity_t* SsrRtPass::FindAnimEntity( int entityUniqueId ) const
+{
+	const int hash = SsrRtHashIntKey( entityUniqueId );
+	for( int idx = m_AnimEntityHash.First( hash ); idx >= 0; idx = m_AnimEntityHash.Next( idx ) )
+	{
+		if( m_AnimEntities[idx]->entityUniqueId == entityUniqueId )
+		{
+			return m_AnimEntities[idx];
+		}
+	}
+	return NULL;
+}
+
+void SsrRtPass::RebuildAnimEntityHash()
+{
+	m_AnimEntityHash.Clear();
+	for( int i = 0; i < m_AnimEntities.Num(); i++ )
+	{
+		m_AnimEntityHash.Add( SsrRtHashIntKey( m_AnimEntities[i]->entityUniqueId ), i );
+	}
+}
+
 void SsrRtPass::InvalidateWorld( bool waitIdle )
 {
-	bool anyLive = ( m_ModelCache.Num() > 0 || m_VertBuf );
+	bool anyLive = ( m_ModelCache.Num() > 0 || m_VertBuf || m_AnimVertBuf || m_SkinSrcBuf ||
+					 m_AnimEntities.Num() > 0 || m_AnimBlasPool.Num() > 0 );
+	for( uint32 s = 0; s < NUM_FRAME_DATA && !anyLive; s++ )
+	{
+		anyLive = ( m_SkinSet[s] || m_AnimJointBuf[s] || m_SkinJobBuf[s] );
+	}
 	for( int i = 0; i < SSR_RT_RING_SLOTS && !anyLive; i++ )
 	{
 		anyLive = ( m_Tlas[i] || m_ClassifySet[i] || m_RetiredBuffers[i].Num() > 0 ||
-					m_RetiredAccelStructs[i].Num() > 0 || m_RetiredBindingSets[i].Num() > 0 );
+					m_RetiredAccelStructs[i].Num() > 0 || m_RetiredBindingSets[i].Num() > 0 ||
+					m_RetiredAnimSpans[i].Num() > 0 );
 		for( int f = 0; f < SSR_RT_FOG_SLOTS && !anyLive; f++ )
 		{
 			anyLive = ( bool )m_MissBindingSet[i][f];
@@ -2551,6 +3164,14 @@ void SsrRtPass::InvalidateWorld( bool waitIdle )
 	{
 		m_Device->waitForIdle();
 	}
+
+	for( int i = 0; i < m_AnimEntities.Num(); i++ )
+	{
+		delete m_AnimEntities[i];
+	}
+	m_AnimEntities.Clear();
+	m_AnimEntityHash.Clear();
+	m_AnimBlasPool.Clear();
 
 	for( int i = 0; i < m_ModelCache.Num(); i++ )
 	{
@@ -2568,6 +3189,7 @@ void SsrRtPass::InvalidateWorld( bool waitIdle )
 	m_Alphas.Clear();
 	m_Stages.Clear();
 	m_DualLayers.Clear();
+	m_SkinSrcVerts.Clear();
 	m_VertUploaded = 0;
 	m_TriVertUploaded = 0;
 	m_TriUploaded = 0;
@@ -2576,6 +3198,7 @@ void SsrRtPass::InvalidateWorld( bool waitIdle )
 	m_AlphaUploaded = 0;
 	m_StageUploaded = 0;
 	m_DualLayerUploaded = 0;
+	m_SkinSrcUploaded = 0;
 	m_OrphanedBytes = 0;
 	m_TotalPoolBytes = 0;
 
@@ -2587,6 +3210,22 @@ void SsrRtPass::InvalidateWorld( bool waitIdle )
 	m_AlphaBuf = nullptr;		m_AlphaCap = 0;
 	m_StageBuf = nullptr;		m_StageCap = 0;
 	m_DualLayerBuf = nullptr;	m_DualLayerCap = 0;
+	m_SkinSrcBuf = nullptr;		m_SkinSrcCap = 0;
+
+	m_AnimVertBuf = nullptr;
+	m_AnimVertCap = 0;
+	m_AnimVertHighWater = 0;
+	m_AnimVertBufGen++;
+	m_AnimVertFree.Clear();
+	for( uint32 s = 0; s < NUM_FRAME_DATA; s++ )
+	{
+		m_SkinSet[s] = nullptr;
+		memset( m_SkinSetKeys[s], 0, sizeof( m_SkinSetKeys[s] ) );
+		m_AnimJointBuf[s] = nullptr;	m_AnimJointCap[s] = 0;
+		m_SkinJobBuf[s] = nullptr;		m_SkinJobCap[s] = 0;
+	}
+	m_AnimUpdateEpoch++;
+	m_LastAnimBuildMode = -1;
 
 	m_Images.Clear();
 	m_ImageHash.Clear();
@@ -2607,6 +3246,7 @@ void SsrRtPass::InvalidateWorld( bool waitIdle )
 			m_MissSetStamp[i][f] = 0;
 		}
 		m_TableTex[i].Clear();
+		m_RetiredAnimSpans[i].Clear();
 		RetireRetiredSlot( i );
 	}
 	m_BlasEpoch++;
@@ -2658,7 +3298,8 @@ void SsrRtPass::InvalidateModel( uint64 modelId, uint32 geomGen, int retireSlot 
 				}
 				if( bk.valid )
 				{
-					orphaned += ( uint64 )bk.vertCount * sizeof( rtVertex_t ) +
+					const uint64 vSize = e->isAnimated ? sizeof( rtSkinVert_t ) : sizeof( rtVertex_t );
+					orphaned += ( uint64 )bk.vertCount * vSize +
 								( uint64 )bk.triCount * ( 4u * sizeof( uint32 ) + sizeof( idVec4 ) );
 				}
 			}
@@ -2679,6 +3320,30 @@ void SsrRtPass::InvalidateModel( uint64 modelId, uint32 geomGen, int retireSlot 
 			anyRemoved = true;
 		}
 	}
+
+	bool anyAnimRemoved = false;
+	for( int i = m_AnimEntities.Num() - 1; i >= 0; i-- )
+	{
+		rtAnimEntity_t* ae = m_AnimEntities[i];
+		if( ae->modelId == modelId && ( geomGen == UINT32_MAX || ae->geomGen == geomGen ) )
+		{
+			RetireAnimEntity( retireSlot, ae, false );
+			const int lastIdx = m_AnimEntities.Num() - 1;
+			if( i != lastIdx )
+			{
+				m_AnimEntities[i] = m_AnimEntities[lastIdx];
+			}
+			m_AnimEntities.SetNum( lastIdx );
+			delete ae;
+			anyAnimRemoved = true;
+		}
+	}
+	if( anyAnimRemoved )
+	{
+		RebuildAnimEntityHash();
+		m_AnimUpdateEpoch++;
+	}
+
 	if( anyRemoved )
 	{
 		m_ModelHash.Clear();
@@ -2723,20 +3388,22 @@ void SsrRtPass::ClearSsrSetCache( bool waitIdle )
 
 void SsrRtPass::ReleaseFrameResources( bool waitIdle )
 {
-	bool anyLive = ( bool )m_MissList;
+	bool anyLive = ( m_MissList || m_AnimVertBuf || m_AnimEntities.Num() > 0 || m_AnimBlasPool.Num() > 0 );
 	for( int i = 0; i < SSR_RT_RING_SLOTS && !anyLive; i++ )
 	{
 		anyLive = ( m_ClassifySet[i] || m_Tlas[i] || m_InstanceBuf[i] || m_LightBuf[i] || m_GridAreaBuf[i] ||
 					m_DynSurfMapBuf[i] || m_DynSurfaceBuf[i] || m_DynInterBuf[i] || m_DynAlphaBuf[i] || m_DynStageBuf[i] ||
 					m_DynDualLayerBuf[i] || m_LightAreaBuf[i] || m_InstAreaBuf[i] ||
-					m_RetiredBuffers[i].Num() > 0 || m_RetiredAccelStructs[i].Num() > 0 || m_RetiredBindingSets[i].Num() > 0 );
+					m_RetiredBuffers[i].Num() > 0 || m_RetiredAccelStructs[i].Num() > 0 || m_RetiredBindingSets[i].Num() > 0 ||
+					m_RetiredAnimSpans[i].Num() > 0 );
 		for( int f = 0; f < SSR_RT_FOG_SLOTS && !anyLive; f++ )
 		{
 			anyLive = ( bool )m_MissBindingSet[i][f];
 		}
 	}
-	for( int s = 0; s < NUM_FRAME_DATA && !anyLive; s++ )
+	for( uint32 s = 0; s < NUM_FRAME_DATA && !anyLive; s++ )
 	{
+		anyLive = ( m_SkinSet[s] || m_AnimJointBuf[s] || m_SkinJobBuf[s] );
 		for( int z = 0; z < SSR_RT_ZONE_COUNT && !anyLive; z++ )
 		{
 			anyLive = ( bool )m_ProfileQueries[s][z];
@@ -2746,8 +3413,25 @@ void SsrRtPass::ReleaseFrameResources( bool waitIdle )
 	{
 		m_Device->waitForIdle();
 	}
-	for( int s = 0; s < NUM_FRAME_DATA; s++ )
+	for( int i = 0; i < m_AnimEntities.Num(); i++ )
 	{
+		delete m_AnimEntities[i];
+	}
+	m_AnimEntities.Clear();
+	m_AnimEntityHash.Clear();
+	m_AnimBlasPool.Clear();
+	m_AnimVertBuf = nullptr;
+	m_AnimVertCap = 0;
+	m_AnimVertHighWater = 0;
+	m_AnimVertBufGen++;
+	m_AnimVertFree.Clear();
+	m_LastAnimBuildMode = -1;
+	for( uint32 s = 0; s < NUM_FRAME_DATA; s++ )
+	{
+		m_SkinSet[s] = nullptr;
+		memset( m_SkinSetKeys[s], 0, sizeof( m_SkinSetKeys[s] ) );
+		m_AnimJointBuf[s] = nullptr;	m_AnimJointCap[s] = 0;
+		m_SkinJobBuf[s] = nullptr;		m_SkinJobCap[s] = 0;
 		for( int z = 0; z < SSR_RT_ZONE_COUNT; z++ )
 		{
 			m_ProfileQueries[s][z] = nullptr;
@@ -2785,6 +3469,7 @@ void SsrRtPass::ReleaseFrameResources( bool waitIdle )
 			m_MissSetStamp[i][f] = 0;
 		}
 		m_TableTex[i].Clear();
+		m_RetiredAnimSpans[i].Clear();
 		RetireRetiredSlot( i );
 	}
 }
@@ -3043,11 +3728,14 @@ SsrRtPass::rtModelEntry_t* SsrRtPass::BuildModelFromPayload( const ssrRtModelPay
 	entry->poolAlphas = 0u;
 	entry->poolStages = 0u;
 	entry->poolDualLayers = 0u;
+	entry->totalAnimVerts = 0u;
+	entry->isAnimated = payload.isAnimated;
 	entry->hasAnyGeometry = false;
 	for( int b = 0; b < SSR_RT_NUM_BUCKETS; b++ )
 	{
 		entry->buckets[b].firstTriangle = 0u;
 		entry->buckets[b].firstVertex = 0u;
+		entry->buckets[b].animLocalVertOffset = 0u;
 		entry->buckets[b].vertCount = 0u;
 		entry->buckets[b].triCount = 0u;
 		entry->buckets[b].valid = false;
@@ -3234,6 +3922,49 @@ SsrRtPass::rtModelEntry_t* SsrRtPass::BuildModelFromPayload( const ssrRtModelPay
 			continue;
 		}
 		rtModelBucket_t& dst = entry->buckets[b];
+		if( payload.isAnimated )
+		{
+			if( bb.skinVerts.Num() == 0 )
+			{
+				continue;
+			}
+			dst.firstVertex = ( uint32 )m_SkinSrcVerts.Num();
+			dst.firstTriangle = ( uint32 )m_Tris.Num();
+			dst.vertCount = ( uint32 )bb.skinVerts.Num();
+			dst.triCount = ( uint32 )bb.tris.Num();
+			dst.animLocalVertOffset = entry->totalAnimVerts;
+			entry->totalAnimVerts += dst.vertCount;
+
+			const int oldSV = m_SkinSrcVerts.Num();
+			SsrRtReserve( m_SkinSrcVerts, oldSV + bb.skinVerts.Num() );
+			memcpy( m_SkinSrcVerts.Ptr() + oldSV, bb.skinVerts.Ptr(), ( size_t )bb.skinVerts.Num() * sizeof( rtSkinVert_t ) );
+
+			const int oldTV = m_TriVerts.Num();
+			SsrRtReserve( m_TriVerts, oldTV + bb.triVerts.Num() );
+			memcpy( m_TriVerts.Ptr() + oldTV, bb.triVerts.Ptr(), ( size_t )bb.triVerts.Num() * sizeof( uint32 ) );
+
+			const int oldT = m_Tris.Num();
+			SsrRtReserve( m_Tris, oldT + bb.tris.Num() );
+			memcpy( m_Tris.Ptr() + oldT, bb.tris.Ptr(), ( size_t )bb.tris.Num() * sizeof( idVec4 ) );
+
+			nvrhi::BufferDesc ibd;
+			ibd.byteSize = Max( ( uint64 )bb.indexes.Num() * sizeof( uint32 ), ( uint64 )64 );
+			ibd.debugName = "SsrRt/AnimBlasIndexes";
+			ibd.isAccelStructBuildInput = true;
+			ibd.initialState = nvrhi::ResourceStates::AccelStructBuildInput;
+			ibd.keepInitialState = true;
+			dst.blasIndexBuf = m_Device->createBuffer( ibd );
+			if( !dst.blasIndexBuf )
+			{
+				continue;
+			}
+			commandList->writeBuffer( dst.blasIndexBuf, bb.indexes.Ptr(), ( size_t )bb.indexes.Num() * sizeof( uint32 ) );
+
+			dst.valid = true;
+			entry->hasAnyGeometry = true;
+			continue;
+		}
+
 		dst.firstVertex = ( uint32 )m_Verts.Num();
 		dst.firstTriangle = ( uint32 )m_Tris.Num();
 		dst.vertCount = ( uint32 )bb.verts.Num();
@@ -3301,6 +4032,7 @@ SsrRtPass::rtModelEntry_t* SsrRtPass::BuildModelFromPayload( const ssrRtModelPay
 	}
 
 	m_TotalPoolBytes = ( uint64 )m_Verts.Num() * sizeof( rtVertex_t ) +
+					   ( uint64 )m_SkinSrcVerts.Num() * sizeof( rtSkinVert_t ) +
 					   ( uint64 )m_TriVerts.Num() * sizeof( uint32 ) +
 					   ( uint64 )m_Tris.Num() * sizeof( idVec4 ) +
 					   ( uint64 )m_Surfaces.Num() * sizeof( rtSurface_t ) +
@@ -3348,6 +4080,7 @@ bool SsrRtPass::UploadScenePools( nvrhi::ICommandList* commandList )
 	};
 
 	if( !syncPool( m_Verts, m_VertBuf, m_VertCap, m_VertUploaded, sizeof( rtVertex_t ), "SsrRt/Verts" ) ) return false;
+	if( !syncPool( m_SkinSrcVerts, m_SkinSrcBuf, m_SkinSrcCap, m_SkinSrcUploaded, sizeof( rtSkinVert_t ), "SsrRt/SkinSrcVerts" ) ) return false;
 	if( !syncPool( m_TriVerts, m_TriVertBuf, m_TriVertCap, m_TriVertUploaded, sizeof( uint32 ), "SsrRt/TriVerts" ) ) return false;
 	if( !syncPool( m_Tris, m_TriBuf, m_TriCap, m_TriUploaded, sizeof( idVec4 ), "SsrRt/Tris" ) ) return false;
 	if( !syncPool( m_Surfaces, m_SurfaceBuf, m_SurfaceCap, m_SurfaceUploaded, sizeof( rtSurface_t ), "SsrRt/Surfaces" ) ) return false;
@@ -3356,6 +4089,418 @@ bool SsrRtPass::UploadScenePools( nvrhi::ICommandList* commandList )
 	if( !syncPool( m_Stages, m_StageBuf, m_StageCap, m_StageUploaded, sizeof( rtStage_t ), "SsrRt/Stages" ) ) return false;
 	if( !syncPool( m_DualLayers, m_DualLayerBuf, m_DualLayerCap, m_DualLayerUploaded, sizeof( rtDualLayer_t ), "SsrRt/DualLayers" ) ) return false;
 	return true;
+}
+
+void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const ssrRtView_t* rtView, int frameIndex, int baseSlot, int slot, bool firstExecInFrame )
+{
+	if( !firstExecInFrame )
+	{
+		return;
+	}
+
+	const int curBuildMode = idMath::ClampInt( 0, 2, r_ssrRtAnimBuildMode.GetInteger() );
+	if( m_LastAnimBuildMode >= 0 && curBuildMode != m_LastAnimBuildMode )
+	{
+		for( int i = 0; i < m_AnimBlasPool.Num(); i++ )
+		{
+			RetireAccelStruct( slot, m_AnimBlasPool[i].blas );
+		}
+		m_AnimBlasPool.Clear();
+		for( int i = 0; i < m_AnimEntities.Num(); i++ )
+		{
+			rtAnimEntity_t* e = m_AnimEntities[i];
+			for( int bi = 0; bi < e->buckets.Num(); bi++ )
+			{
+				rtAnimEntityBucket_t& ab = e->buckets[bi];
+				for( uint32 k = 0; k < NUM_FRAME_DATA; k++ )
+				{
+					RetireAccelStruct( slot, ab.blas[k] );
+					ab.blas[k] = AcquireAnimBlas( ab.triCount, ab.vertCount, curBuildMode, ab.isAlpha, ab.capTris, ab.capVerts );
+					ab.blasBuilt[k] = false;
+					ab.refitCount[k] = 0u;
+				}
+			}
+			e->buildMode = curBuildMode;
+			e->forceRebuild = true;
+		}
+	}
+	m_LastAnimBuildMode = curBuildMode;
+
+	// Reclaim animated entities idle beyond NUM_FRAME_DATA frames back into free-list & BLAS pool
+	bool anyEvicted = false;
+	for( int i = m_AnimEntities.Num() - 1; i >= 0; i-- )
+	{
+		rtAnimEntity_t* e = m_AnimEntities[i];
+		if( frameIndex - e->lastUsedFrame > ( int )NUM_FRAME_DATA )
+		{
+			RetireAnimEntity( slot, e, true );
+			const int lastIdx = m_AnimEntities.Num() - 1;
+			if( i != lastIdx )
+			{
+				m_AnimEntities[i] = m_AnimEntities[lastIdx];
+			}
+			m_AnimEntities.SetNum( lastIdx );
+			delete e;
+			anyEvicted = true;
+		}
+	}
+	if( anyEvicted )
+	{
+		RebuildAnimEntityHash();
+	}
+
+	// Pass 1: admit/validate animated entities and allocate vertex spans + per-slot BLAS handles
+	int newAdmissions = 0;
+	const int maxNew = Max( 1, r_ssrRtAnimMaxNewPerFrame.GetInteger() );
+	bool needHashRebuild = false;
+	bool anyAnimInView = false;
+	for( int i = 0; i < rtView->numInstances; i++ )
+	{
+		const ssrRtInstSnapshot_t& src = rtView->instances[i];
+		if( !src.isAnimated )
+		{
+			continue;
+		}
+		anyAnimInView = true;
+		const int cacheIdx = FindCachedModel( src.modelId, src.geomGen, src.customShader, src.customSkin );
+		if( cacheIdx < 0 )
+		{
+			continue;
+		}
+		const rtModelEntry_t* entry = m_ModelCache[cacheIdx];
+		if( !entry->isAnimated || !entry->hasAnyGeometry || entry->totalAnimVerts == 0u )
+		{
+			continue;
+		}
+
+		rtAnimEntity_t* animEnt = FindAnimEntity( src.entityUniqueId );
+		if( animEnt != NULL &&
+			( animEnt->modelId != src.modelId || animEnt->geomGen != src.geomGen ||
+			  animEnt->customShader != src.customShader || animEnt->customSkin != src.customSkin ) )
+		{
+			const int remIdx = m_AnimEntities.FindIndex( animEnt );
+			if( remIdx >= 0 )
+			{
+				const int lastIdx = m_AnimEntities.Num() - 1;
+				if( remIdx != lastIdx )
+				{
+					m_AnimEntities[remIdx] = m_AnimEntities[lastIdx];
+				}
+				m_AnimEntities.SetNum( lastIdx );
+				needHashRebuild = true;
+			}
+			RetireAnimEntity( slot, animEnt, false );
+			delete animEnt;
+			animEnt = NULL;
+		}
+
+		if( animEnt == NULL )
+		{
+			if( newAdmissions >= maxNew )
+			{
+				continue;
+			}
+			animEnt = new rtAnimEntity_t();
+			animEnt->entityUniqueId = src.entityUniqueId;
+			animEnt->modelId = src.modelId;
+			animEnt->geomGen = src.geomGen;
+			animEnt->customShader = src.customShader;
+			animEnt->customSkin = src.customSkin;
+			animEnt->buildMode = curBuildMode;
+			animEnt->totalAnimVerts = entry->totalAnimVerts;
+			animEnt->activeSubSlot = -1;
+			animEnt->poseHash = 0ull;
+			animEnt->lastUsedFrame = frameIndex;
+			animEnt->lastUpdatedFrame = -1;
+			animEnt->forceRebuild = true;
+			for( uint32 k = 0; k < NUM_FRAME_DATA; k++ )
+			{
+				animEnt->vertBase[k] = AllocAnimVertSpan( entry->totalAnimVerts );
+				animEnt->hasVertBase[k] = true;
+			}
+			for( int b = 0; b < SSR_RT_NUM_BUCKETS; b++ )
+			{
+				const rtModelBucket_t& mb = entry->buckets[b];
+				if( !mb.valid )
+				{
+					continue;
+				}
+				rtAnimEntityBucket_t ab;
+				ab.bucketIdx = b;
+				ab.triCount = mb.triCount;
+				ab.vertCount = mb.vertCount;
+				ab.isAlpha = mb.isAlpha;
+				ab.capTris = 0u;
+				ab.capVerts = 0u;
+				bool allOk = true;
+				for( uint32 k = 0; k < NUM_FRAME_DATA; k++ )
+				{
+					ab.blasBuilt[k] = false;
+					ab.refitCount[k] = 0u;
+					ab.blas[k] = AcquireAnimBlas( mb.triCount, mb.vertCount, curBuildMode, mb.isAlpha, ab.capTris, ab.capVerts );
+					if( !ab.blas[k] )
+					{
+						allOk = false;
+					}
+				}
+				if( allOk )
+				{
+					animEnt->buckets.Append( ab );
+				}
+			}
+			const int insIdx = m_AnimEntities.Append( animEnt );
+			m_AnimEntityHash.Add( SsrRtHashIntKey( animEnt->entityUniqueId ), insIdx );
+			newAdmissions++;
+		}
+		else
+		{
+			animEnt->lastUsedFrame = frameIndex;
+		}
+	}
+	if( needHashRebuild )
+	{
+		RebuildAnimEntityHash();
+	}
+
+	if( !anyAnimInView && m_AnimEntities.Num() == 0 )
+	{
+		return;
+	}
+
+	if( m_AnimEntities.Num() > 0 && ( !m_AnimVertBuf || m_AnimVertHighWater > m_AnimVertCap ) )
+	{
+		RetireBuffer( slot, m_AnimVertBuf );
+		m_AnimVertCap = Max( 65536u, Max( m_AnimVertHighWater, m_AnimVertCap * 2u ) );
+		nvrhi::BufferDesc avd;
+		avd.byteSize = ( uint64 )m_AnimVertCap * sizeof( rtVertex_t );
+		avd.structStride = sizeof( rtVertex_t );
+		avd.debugName = "SsrRt/AnimVerts";
+		avd.canHaveUAVs = true;
+		avd.isAccelStructBuildInput = true;
+		avd.initialState = nvrhi::ResourceStates::ShaderResource;
+		avd.keepInitialState = true;
+		m_AnimVertBuf = m_Device->createBuffer( avd );
+
+		// Keep activeSubSlot so Pass 2 advances cleanly to an idle nextSub (no WAR race with Frame N-1)
+		for( int i = 0; i < m_AnimEntities.Num(); i++ )
+		{
+			rtAnimEntity_t* e = m_AnimEntities[i];
+			e->forceRebuild = true;
+			for( int bi = 0; bi < e->buckets.Num(); bi++ )
+			{
+				for( uint32 k = 0; k < NUM_FRAME_DATA; k++ )
+				{
+					e->buckets[bi].blasBuilt[k] = false;
+					e->buckets[bi].refitCount[k] = 0u;
+				}
+			}
+		}
+	}
+
+	if( !m_AnimVertBuf )
+	{
+		return;
+	}
+
+	// Pass 2: collect compute skinning jobs & BLAS builds for changed/dirty poses
+	struct rtAnimBlasReq_t
+	{
+		rtAnimEntity_t*		ent;
+		int					entBucketIdx;
+		int					subSlot;
+		uint32				dstFirstVert;
+		uint32				vertCount;
+		uint32				triCount;
+		nvrhi::IBuffer*		indexBuf;
+		bool				isAlpha;
+	};
+	idList<rtAnimBlasReq_t, TAG_RENDER> blasReqs;
+	m_FrameAnimJoints.SetNum( 0 );
+	m_FrameSkinJobs.SetNum( 0 );
+	uint32 totalSkinVerts = 0u;
+
+	const float halfRateDist = r_ssrRtAnimHalfRateDist.GetFloat();
+	const float halfRateDistSq = halfRateDist * halfRateDist;
+
+	for( int i = 0; i < rtView->numInstances; i++ )
+	{
+		const ssrRtInstSnapshot_t& src = rtView->instances[i];
+		if( !src.isAnimated )
+		{
+			continue;
+		}
+		rtAnimEntity_t* animEnt = FindAnimEntity( src.entityUniqueId );
+		if( animEnt == NULL || animEnt->buckets.Num() == 0 )
+		{
+			continue;
+		}
+		const int cacheIdx = FindCachedModel( src.modelId, src.geomGen, src.customShader, src.customSkin );
+		if( cacheIdx < 0 )
+		{
+			continue;
+		}
+		const rtModelEntry_t* entry = m_ModelCache[cacheIdx];
+		if( !entry->isAnimated || !entry->hasAnyGeometry )
+		{
+			continue;
+		}
+
+		const bool neverBuilt = ( animEnt->activeSubSlot < 0 );
+		const bool poseChanged = ( animEnt->poseHash != src.poseHash );
+		const bool halfRateSkip = !neverBuilt && !animEnt->forceRebuild && ( halfRateDist > 0.0f ) &&
+			( src.distToEyeSq > halfRateDistSq ) && ( ( ( frameIndex + animEnt->entityUniqueId ) & 1 ) != 0 );
+		const bool needsUpdate = neverBuilt || animEnt->forceRebuild || ( poseChanged && !halfRateSkip );
+		if( !needsUpdate || src.numJoints == 0u || rtView->animJoints == NULL || ( int )( src.firstJoint + src.numJoints ) > rtView->numAnimJoints )
+		{
+			continue;
+		}
+
+		const int nextSub = ( animEnt->activeSubSlot < 0 ) ? 0 : ( ( animEnt->activeSubSlot + 1 ) % ( int )NUM_FRAME_DATA );
+		const uint32 jointFloat4Off = ( uint32 )m_FrameAnimJoints.Num();
+		const uint32 jointFloat4Count = src.numJoints * 3u;
+		SsrRtReserve( m_FrameAnimJoints, ( int )( jointFloat4Off + jointFloat4Count ) );
+		memcpy( m_FrameAnimJoints.Ptr() + jointFloat4Off, rtView->animJoints + src.firstJoint, ( size_t )src.numJoints * sizeof( idJointMat ) );
+
+		for( int bi = 0; bi < animEnt->buckets.Num(); bi++ )
+		{
+			const rtModelBucket_t& mb = entry->buckets[animEnt->buckets[bi].bucketIdx];
+			const uint32 dstFirstVert = animEnt->vertBase[nextSub] + mb.animLocalVertOffset;
+
+			rtSkinJob_t job;
+			job.dispatchStart = totalSkinVerts;
+			job.srcFirstVert = mb.firstVertex;
+			job.dstFirstVert = dstFirstVert;
+			job.vertCount = mb.vertCount;
+			job.jointFloat4Off = jointFloat4Off;
+			job.pad0 = 0u;
+			job.pad1 = 0u;
+			job.pad2 = 0u;
+			m_FrameSkinJobs.Append( job );
+			totalSkinVerts += mb.vertCount;
+
+			rtAnimBlasReq_t req;
+			req.ent = animEnt;
+			req.entBucketIdx = bi;
+			req.subSlot = nextSub;
+			req.dstFirstVert = dstFirstVert;
+			req.vertCount = mb.vertCount;
+			req.triCount = mb.triCount;
+			req.indexBuf = mb.blasIndexBuf.Get();
+			req.isAlpha = mb.isAlpha;
+			blasReqs.Append( req );
+		}
+
+		animEnt->activeSubSlot = nextSub;
+		animEnt->poseHash = src.poseHash;
+		animEnt->forceRebuild = false;
+		animEnt->lastUpdatedFrame = frameIndex;
+		m_AnimUpdateEpoch++;
+	}
+
+	// Pass 3: dispatch batched GPU compute skinning, then build/refit animated BLASes
+	if( m_FrameSkinJobs.Num() > 0 && totalSkinVerts > 0u && m_SkinSrcBuf )
+	{
+		auto ensureSkinUpload = [&]( nvrhi::BufferHandle& buf, uint32& cap, uint32 needed, uint32 stride, const char* name ) -> bool
+		{
+			const uint32 req = Max( 1u, needed );
+			if( !buf || req > cap )
+			{
+				RetireBuffer( slot, buf );
+				cap = Max( req, Max( cap * 2u, 64u ) );
+				buf = RtCreateStructBuffer( m_Device, name, cap, stride );
+				if( !buf )
+				{
+					return false;
+				}
+			}
+			return true;
+		};
+
+		if( ensureSkinUpload( m_AnimJointBuf[baseSlot], m_AnimJointCap[baseSlot], ( uint32 )m_FrameAnimJoints.Num(), sizeof( idVec4 ), va( "SsrRt/AnimJoints_%i", baseSlot ) ) &&
+			ensureSkinUpload( m_SkinJobBuf[baseSlot], m_SkinJobCap[baseSlot], ( uint32 )m_FrameSkinJobs.Num(), sizeof( rtSkinJob_t ), va( "SsrRt/SkinJobs_%i", baseSlot ) ) )
+		{
+			commandList->writeBuffer( m_AnimJointBuf[baseSlot], m_FrameAnimJoints.Ptr(), ( size_t )m_FrameAnimJoints.Num() * sizeof( idVec4 ) );
+			commandList->writeBuffer( m_SkinJobBuf[baseSlot], m_FrameSkinJobs.Ptr(), ( size_t )m_FrameSkinJobs.Num() * sizeof( rtSkinJob_t ) );
+			const uint32 skinParms[4] = { ( uint32 )m_FrameSkinJobs.Num(), totalSkinVerts, 0u, 0u };
+			commandList->writeBuffer( m_SkinConstBuf, skinParms, sizeof( skinParms ) );
+
+			void* skinKeys[4] = { m_SkinSrcBuf.Get(), m_AnimJointBuf[baseSlot].Get(), m_SkinJobBuf[baseSlot].Get(), m_AnimVertBuf.Get() };
+			if( !m_SkinSet[baseSlot] || memcmp( m_SkinSetKeys[baseSlot], skinKeys, sizeof( skinKeys ) ) != 0 )
+			{
+				RetireBindingSet( slot, m_SkinSet[baseSlot] );
+				nvrhi::BindingSetDesc skDesc;
+				skDesc.bindings =
+				{
+					nvrhi::BindingSetItem::ConstantBuffer( 0, m_SkinConstBuf ),
+					nvrhi::BindingSetItem::StructuredBuffer_SRV( 0, m_SkinSrcBuf ),
+					nvrhi::BindingSetItem::StructuredBuffer_SRV( 1, m_AnimJointBuf[baseSlot] ),
+					nvrhi::BindingSetItem::StructuredBuffer_SRV( 2, m_SkinJobBuf[baseSlot] ),
+					nvrhi::BindingSetItem::StructuredBuffer_UAV( 0, m_AnimVertBuf )
+				};
+				m_SkinSet[baseSlot] = m_Device->createBindingSet( skDesc, m_SkinLayout );
+				memcpy( m_SkinSetKeys[baseSlot], skinKeys, sizeof( skinKeys ) );
+			}
+
+			if( m_SkinSet[baseSlot] )
+			{
+				ProfileZoneBegin( commandList, SSR_RT_ZONE_SKIN );
+				nvrhi::ComputeState state;
+				state.pipeline = m_SkinPipeline;
+				state.bindings = { m_SkinSet[baseSlot] };
+				commandList->setComputeState( state );
+				commandList->dispatch( ( totalSkinVerts + 63u ) / 64u, 1u, 1u );
+				nvrhi::utils::BufferUavBarrier( commandList, m_AnimVertBuf );
+				ProfileZoneEnd( commandList, SSR_RT_ZONE_SKIN );
+			}
+		}
+	}
+
+	if( blasReqs.Num() > 0 )
+	{
+		ProfileZoneBegin( commandList, SSR_RT_ZONE_BLAS );
+		int staggeredRebuilds = 0;
+		for( int i = 0; i < blasReqs.Num(); i++ )
+		{
+			const rtAnimBlasReq_t& req = blasReqs[i];
+			rtAnimEntityBucket_t& ab = req.ent->buckets[req.entBucketIdx];
+			if( !ab.blas[req.subSlot] || req.indexBuf == nullptr )
+			{
+				continue;
+			}
+
+			nvrhi::rt::GeometryTriangles triangles;
+			triangles.setVertexBuffer( m_AnimVertBuf ).setVertexOffset( ( uint64 )req.dstFirstVert * sizeof( rtVertex_t ) )
+			.setVertexFormat( nvrhi::Format::RGB32_FLOAT ).setVertexStride( sizeof( rtVertex_t ) ).setVertexCount( req.vertCount )
+			.setIndexBuffer( req.indexBuf ).setIndexOffset( 0 ).setIndexFormat( nvrhi::Format::R32_UINT ).setIndexCount( req.triCount * 3u );
+
+			nvrhi::rt::GeometryDesc geom;
+			geom.setTriangles( triangles );
+			geom.setFlags( req.isAlpha ? nvrhi::rt::GeometryFlags::NoDuplicateAnyHitInvocation : nvrhi::rt::GeometryFlags::Opaque );
+
+			nvrhi::rt::AccelStructBuildFlags buildFlags = SsrRtAnimBuildFlags( curBuildMode );
+			if( curBuildMode == 1 )
+			{
+				if( !ab.blasBuilt[req.subSlot] )
+				{
+					ab.refitCount[req.subSlot] = 0u;
+				}
+				else if( ab.refitCount[req.subSlot] >= SSR_RT_ANIM_REFIT_INTERVAL && staggeredRebuilds < 2 )
+				{
+					ab.refitCount[req.subSlot] = 0u;
+					staggeredRebuilds++;
+				}
+				else
+				{
+					buildFlags = buildFlags | nvrhi::rt::AccelStructBuildFlags::PerformUpdate;
+					ab.refitCount[req.subSlot]++;
+				}
+			}
+
+			commandList->buildBottomLevelAccelStruct( ab.blas[req.subSlot], &geom, 1, buildFlags );
+			ab.blasBuilt[req.subSlot] = true;
+		}
+		ProfileZoneEnd( commandList, SSR_RT_ZONE_BLAS );
+	}
 }
 
 bool SsrRtPass::EnsurePerFrameBuffers(
@@ -3493,7 +4638,7 @@ bool SsrRtPass::PrebuildNewModels( nvrhi::ICommandList* commandList, const viewD
 	}
 
 	// Consume frontend-built model payloads & transfer ownership
-	bool builtAny = false;
+	bool builtStatic = false;
 	for( int pIdx = 0; pIdx < rtView->numNewPayloads; pIdx++ )
 	{
 		ssrRtPayloadBox_t* box = rtView->newPayloads[pIdx];
@@ -3508,20 +4653,20 @@ bool SsrRtPass::PrebuildNewModels( nvrhi::ICommandList* commandList, const viewD
 		}
 		if( FindCachedModel( payload->modelId, payload->geomGen, payload->customShader, payload->customSkin ) < 0 )
 		{
-			if( !builtAny )
+			if( !payload->isAnimated && !builtStatic )
 			{
 				ProfileZoneBegin( commandList, SSR_RT_ZONE_BLAS );
+				builtStatic = true;
 			}
 			BuildModelFromPayload( *payload, commandList );
-			builtAny = true;
 		}
 		delete payload;
 	}
-	if( builtAny )
+	if( builtStatic )
 	{
 		ProfileZoneEnd( commandList, SSR_RT_ZONE_BLAS );
 	}
-	return builtAny;
+	return builtStatic;
 }
 
 bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, SsrPass* ssrPass, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, nvrhi::ITexture* fogVolume, nvrhi::ITexture* fogResolved, int frameIndex, bool chainWhole, int planarRayLevel )
@@ -3551,6 +4696,7 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 	const int baseSlot = ( ( frameIndex >= 0 ) ? frameIndex : 0 ) % NUM_FRAME_DATA;
 	const int slot = baseSlot * 2 + m_FrameExecIndex;
 	m_FrameExecIndex++;
+	const bool firstExecInFrame = ( m_FrameExecIndex == 1 );
 
 	const ssrTraceConstants_t& ssrConst = ssrPass->LastConstants();
 	if( !m_DummyCubeInitialized )
@@ -3576,12 +4722,18 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 
 	m_LastExecutedSeq = rtView->gatherSeq;
 
-	// Build per-area lightgrid table (backend resolves liveIrradianceImage vs bakedImage)
 	const int numAreas = rtView->numGridAreas;
 	if( numAreas <= 0 )
 	{
 		return false;
 	}
+	if( !UploadScenePools( commandList ) )
+	{
+		return false;
+	}
+	ProcessAnimatedEntities( commandList, rtView, frameIndex, baseSlot, slot, firstExecInFrame );
+
+	// Build per-area lightgrid table (backend resolves liveIrradianceImage vs bakedImage)
 	m_FrameGridAreas.SetNum( numAreas );
 	memset( m_FrameGridAreas.Ptr(), 0, ( size_t )numAreas * sizeof( rtGridArea_t ) );
 
@@ -3799,6 +4951,26 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 			continue;
 		}
 
+		const rtAnimEntity_t* animEnt = NULL;
+		int animSubSlot = -1;
+		if( src.isAnimated )
+		{
+			if( !entry->isAnimated )
+			{
+				continue;
+			}
+			animEnt = FindAnimEntity( src.entityUniqueId );
+			if( animEnt == NULL || animEnt->activeSubSlot < 0 )
+			{
+				continue;
+			}
+			animSubSlot = animEnt->activeSubSlot;
+		}
+		else if( entry->isAnimated )
+		{
+			continue;
+		}
+
 		nvrhi::rt::AffineTransform xf =
 		{
 			src.modelToWorld[0].x, src.modelToWorld[0].y, src.modelToWorld[0].z, src.modelToWorld[0].w,
@@ -3811,13 +4983,36 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 		const uint32 packedAreaMeta = ( src.areaIndex & 0xFFFFu ) | ( ( singleArea & 0xFFFFu ) << 16u );
 		const uint32 clampedNumAreas = ( src.numInstAreas & 0x7FFFFFFFu );
 
-		for( int b = 0; b < SSR_RT_NUM_BUCKETS; b++ )
+		const int loopCount = src.isAnimated ? animEnt->buckets.Num() : SSR_RT_NUM_BUCKETS;
+		for( int idx = 0; idx < loopCount; idx++ )
 		{
+			const int b = src.isAnimated ? animEnt->buckets[idx].bucketIdx : idx;
 			const rtModelBucket_t& bucket = entry->buckets[b];
 			if( !bucket.valid )
 			{
 				continue;
 			}
+			nvrhi::rt::IAccelStruct* blasPtr = nullptr;
+			uint32 vertMeta = bucket.firstVertex;
+			if( src.isAnimated )
+			{
+				const rtAnimEntityBucket_t& ab = animEnt->buckets[idx];
+				if( !ab.blasBuilt[animSubSlot] || !ab.blas[animSubSlot] )
+				{
+					continue;
+				}
+				blasPtr = ab.blas[animSubSlot].Get();
+				vertMeta = ( animEnt->vertBase[animSubSlot] + bucket.animLocalVertOffset ) | SSR_RT_ANIM_VERT_BIT;
+			}
+			else
+			{
+				if( !bucket.blas )
+				{
+					continue;
+				}
+				blasPtr = bucket.blas.Get();
+			}
+
 			bool liveAlpha = false;
 			if( bucket.isAlpha )
 			{
@@ -3884,7 +5079,7 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 			{
 				const uint32 instIdx = ( uint32 )m_FrameInstances.Num();
 				nvrhi::rt::InstanceDesc instDesc;
-				instDesc.setBLAS( bucket.blas );
+				instDesc.setBLAS( blasPtr );
 				instDesc.setInstanceID( instIdx );
 				instDesc.setInstanceMask( instMask );
 				instDesc.setFlags( instFlags );
@@ -3893,7 +5088,7 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 
 				rtInstanceData_t instData;
 				instData.meta[0] = bucket.firstTriangle;
-				instData.meta[1] = bucket.firstVertex;
+				instData.meta[1] = vertMeta;
 				instData.meta[2] = packedAreaMeta;
 				instData.meta[3] = instSuppressId;
 				instData.extra[0] = entry->firstSurface;
@@ -3980,10 +5175,6 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 		}
 	}
 
-	if( !UploadScenePools( commandList ) )
-	{
-		return false;
-	}
 	const uint32 maxMissPixels = ( uint32 )traceW * ( uint32 )traceH;
 	if( !EnsurePerFrameBuffers(
 			maxMissPixels,
@@ -4003,7 +5194,7 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 		return false;
 	}
 
-	// Upload per-frame TLAS (fast trace; skip rebuild when BLAS epoch, descriptors, and transforms match), SSBOs, constants & bindless descriptors
+	// Upload per-frame TLAS (fast trace; skip rebuild when BLAS epoch, anim epoch, descriptors, and transforms match), SSBOs, constants & bindless descriptors
 	uint64 tlasHash = 14695981039346656037ull;
 	auto fnvMix = []( uint64& h, const void* data, size_t len )
 	{
@@ -4015,6 +5206,7 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 		}
 	};
 	fnvMix( tlasHash, &m_BlasEpoch, sizeof( m_BlasEpoch ) );
+	fnvMix( tlasHash, &m_AnimUpdateEpoch, sizeof( m_AnimUpdateEpoch ) );
 	const uint32 instNum = ( uint32 )m_FrameInstances.Num();
 	fnvMix( tlasHash, &instNum, sizeof( instNum ) );
 	for( uint32 ii = 0; ii < instNum; ++ii )
@@ -4287,7 +5479,8 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 	}
 	// the chain's slot is never left empty: the BRDF image stands in where the shader will not read it
 	nvrhi::ITexture* const chainTex = useChain ? chainColor : brdfTex;
-	void* keys[41] =
+	nvrhi::IBuffer* const animVertSrv = m_AnimVertBuf ? m_AnimVertBuf.Get() : m_VertBuf.Get();
+	void* keys[42] =
 	{
 		m_Tlas[slot].Get(), ssrConstBuf, fogParmsBuf, hiZ, normals,
 		fogVolume, fogResolved, traceTex, debugTex,
@@ -4298,7 +5491,7 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 		m_VertBuf.Get(), m_TriVertBuf.Get(), m_TriBuf.Get(), m_SurfaceBuf.Get(), m_InterBuf.Get(),
 		m_AlphaBuf.Get(), m_StageBuf.Get(), m_DualLayerBuf.Get(), m_MissList.Get(), m_MissCounter.Get(),
 		skyTex( 0 ), skyTex( 1 ), skyTex( 2 ), skyTex( 3 ),
-		radTex( 0 ), radTex( 1 ), radTex( 2 ), brdfTex, depthCubeTex, chainTex
+		radTex( 0 ), radTex( 1 ), radTex( 2 ), brdfTex, depthCubeTex, chainTex, animVertSrv
 	};
 	static_assert( sizeof( m_MissSetKeys[0][0] ) == sizeof( keys ), "m_MissSetKeys size mismatch" );
 
@@ -4358,6 +5551,7 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 			nvrhi::BindingSetItem::StructuredBuffer_SRV( 34, m_DynDualLayerBuf[slot] ),
 			nvrhi::BindingSetItem::Texture_SRV( 35, chainTex ),
 			nvrhi::BindingSetItem::StructuredBuffer_SRV( 36, m_LightCullBuf[slot] ),
+			nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, animVertSrv ),
 			nvrhi::BindingSetItem::Sampler( 0, m_MaterialSampler ),
 			nvrhi::BindingSetItem::Sampler( 1, m_LightBorderSampler ),
 			nvrhi::BindingSetItem::Sampler( 2, m_LinearClampSampler ),
@@ -4366,6 +5560,7 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 			nvrhi::BindingSetItem::Texture_UAV( 0, traceTex ),
 			nvrhi::BindingSetItem::Texture_UAV( 1, debugTex )
 		};
+		RetireBindingSet( slot, m_MissBindingSet[slot][fogIdx] );
 		m_MissBindingSet[slot][fogIdx] = m_Device->createBindingSet( msDesc, m_MissLayout );
 		memcpy( m_MissSetKeys[slot][fogIdx], keys, sizeof( keys ) );
 	}

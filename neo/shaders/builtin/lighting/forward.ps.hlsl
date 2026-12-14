@@ -215,7 +215,7 @@ float3 PprTransEvaluate( const uint surfFlags, const float2 svPosition, const fl
 	const float cutoff = td.pprParms.x;
 	const float fadeWidth = max( td.pprParms.y, 1e-4 );
 	const float roughFade = 1.0 - smoothstep( max( cutoff - fadeWidth, 0.0 ), cutoff, pprRough );
-	if( !( pprRough < cutoff ) || !( roughFade > 0.0 ) || !( pprHoriz > 0.0 ) )
+	if( !( pprHoriz > 0.0 ) )
 	{
 		return float3( 0.0, 0.0, 0.0 );
 	}
@@ -226,6 +226,10 @@ float3 PprTransEvaluate( const uint surfFlags, const float2 svPosition, const fl
 	outReflVec = pprReflVec;
 	outRough = pprRough;
 	outConf = 0.0;
+	if( !( pprRough < cutoff ) || !( roughFade > 0.0 ) )
+	{
+		return float3( 0.0, 0.0, 0.0 );
+	}
 
 	const int2 vpOrigin = int2( pc.rpForwardView.xy + 0.5 );
 	const float2 viewSize = pc.rpWindowCoord.zw;
@@ -425,9 +429,10 @@ float3 PprTransEvaluate( const uint surfFlags, const float2 svPosition, const fl
 		const float4 fogHit = FroxelFogSample( FroxelFogScreenUV( float2( vpOrigin ) + sampleSrcCrd ), FroxelFogViewDepth( baseHitZ ) );
 		float3 segInScatter = float3( 0.0, 0.0, 0.0 );
 		float segT = 1.0;
-		FroxelMarchReflectedSegment( t_FroxelResolved, surfWorldPos, baseHitWorld, 4, segInScatter, segT );
+		const int fogSteps = clamp( int( froxelFogParms.warpParms.w + 0.5 ), 1, 8 );
+		FroxelMarchReflectedSegment( t_FroxelResolved, surfWorldPos, baseHitWorld, fogSteps, segInScatter, segT );
 		const float hitT = max( fogHit.a, 0.02 );
-		const float unfogScale = min( segT / hitT, 12.0 );
+		const float unfogScale = min( segT / hitT, 4.0 );
 		reflCol = segInScatter + max( reflCol - fogHit.rgb, 0.0 ) * unfogScale;
 	}
 
@@ -2208,7 +2213,8 @@ void main( PS_IN fragment, out PS_OUT result )
 		{
 			float3 pprProbeFogIn = float3( 0.0, 0.0, 0.0 );
 			float pprProbeFogT = 1.0;
-			FroxelMarchReflectedSegment( t_FroxelResolved, fragment.texcoord7.xyz, pprHitPos, 4, pprProbeFogIn, pprProbeFogT );
+			const int probeFogSteps = clamp( int( froxelFogParms.warpParms.w + 0.5 ), 1, 8 );
+			FroxelMarchReflectedSegment( t_FroxelResolved, fragment.texcoord7.xyz, pprHitPos, probeFogSteps, pprProbeFogIn, pprProbeFogT );
 			pprProbeRad = pprProbeRad * pprProbeFogT + pprProbeFogIn;
 		}
 		const float3 probeFallback = pprProbeRad * pprWeight;

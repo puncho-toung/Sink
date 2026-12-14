@@ -405,7 +405,7 @@ struct backEndCounters_t
 	// ---- TRACK K ( WP-K5 ) ----
 	uint64	gpuSsrTraceMicroSec;
 	uint64	gpuSsrResolveMicroSec;
-	uint64	gpuSsrRtZoneMicroSec[5];
+	uint64	gpuSsrRtZoneMicroSec[6];
 	// ---- TRACK L ( WP-L1 ) ----
 	uint64	gpuLightFroxelsMicroSec;
 	// ---- TRACK L end ----

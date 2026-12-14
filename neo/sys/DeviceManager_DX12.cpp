@@ -496,6 +496,7 @@ bool DeviceManager_DX12::CreateDeviceAndSwapChain()
 		common->Printf( "Fragment stores/atomics: %s (DX12 R32_UINT typed UAV + atomic add)\n",
 						m_DeviceParams.fragmentStoresAndAtomics ? "supported" : "unsupported" );
 	}
+	m_DeviceParams.sampleRateShading = true;
 
 	// ---- TRACK J ( WP-J17 ): the MSAA counts of the main view's multisampled targets: a count is in where every format has a
 	// quality level at it and takes it as a target and as a shader's read ( the depth's typeless read ). The depth is the format

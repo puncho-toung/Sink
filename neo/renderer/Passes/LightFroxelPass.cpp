@@ -104,13 +104,6 @@ static uint64 LF_HashBytes( uint64 h, const void* ptr, int bytes )
 	return h;
 }
 
-struct lightCandidate_t
-{
-	const viewLight_t*	vLight;
-	int					kind;
-	float				score;
-};
-
 static int LF_CompareCandidates( const void* a, const void* b )
 {
 	const lightCandidate_t* ca = ( const lightCandidate_t* )a;
@@ -944,17 +937,13 @@ void LightFroxelPass::Render( nvrhi::ICommandList* commandList, const viewDef_t*
 	R_LightFroxelComputeViewMedia( viewDef, viewMedia, m_V4List );
 
 	// Collect eligible lights sorted by hero tag and visual/proximity priority
-	lightCandidate_t candidates[256];
-	int numCandidates = 0;
+	idList<lightCandidate_t>& candidates = m_Candidates;
+	candidates.SetNum( 0 );
 	for( const viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
 	{
 		if( !R_LightFroxelEligible( viewDef, vLight, viewMedia ) )
 		{
 			continue;
-		}
-		if( numCandidates >= 256 )
-		{
-			break;
 		}
 		const int kind = LF_ClassifyViewLightKind( vLight );
 		float score = ( vLight->lightDef->parms.mediaShadows != 0 ) ? 1.0e6f : 0.0f;
@@ -967,11 +956,13 @@ void LightFroxelPass::Render( nvrhi::ICommandList* commandList, const viewDef_t*
 			const float distSq = Max( vLight->globalLightOrigin.LengthSqr(), 1.0f );
 			score += 1.0e5f / distSq;
 		}
-		candidates[numCandidates].vLight = vLight;
-		candidates[numCandidates].kind = kind;
-		candidates[numCandidates].score = score;
-		numCandidates++;
+		lightCandidate_t cand;
+		cand.vLight = vLight;
+		cand.kind = kind;
+		cand.score = score;
+		candidates.Append( cand );
 	}
+	const int numCandidates = candidates.Num();
 
 	if( numCandidates == 0 )
 	{
@@ -993,7 +984,7 @@ void LightFroxelPass::Render( nvrhi::ICommandList* commandList, const viewDef_t*
 	m_IdleFrames = 0;
 	if( numCandidates > 1 )
 	{
-		qsort( candidates, numCandidates, sizeof( lightCandidate_t ), LF_CompareCandidates );
+		qsort( candidates.Ptr(), numCandidates, sizeof( lightCandidate_t ), LF_CompareCandidates );
 	}
 
 	const int maxLights = idMath::ClampInt( 1, LF_MAX_ROWS, r_lightFroxelsMaxLights.GetInteger() );

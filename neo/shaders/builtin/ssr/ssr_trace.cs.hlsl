@@ -983,11 +983,13 @@ float4	SsrResolve( int2 pixel, int2 tileOrigin, float fade, float effRough, floa
 	const bool baseIsPpr = ( baseNr.w >= 2.0 );
 	const bool baseClassOk = isPpr ? ( baseIsPpr && ( ( baseNr.w - 2.0 ) < cutoff ) && ( gs_Trace[baseTile].a > 1e-5 ) ) : ( !baseIsPpr && ( baseNr.w < cutoff ) );
 	const float baseDist = gs_Dist[baseTile];
-	if( baseClassOk && ( baseDist > 0.0 ) )
+	const float baseNd = saturate( dot( baseNr.xyz, normal ) );
+	const float baseWn = pow( saturate( ( baseNd - 0.25 ) / 0.75 ), normPow );
+	if( baseClassOk && ( baseDist > 0.0 ) && ( baseWn > 0.0 ) )
 	{
 		const float2 baseDH = float2( base ) - float2( pixel ) * 0.5;
 		const float baseDistExp = distance + dDdx * baseDH.x + dDdy * baseDH.y;
-		const float baseWd = saturate( 1.0 - abs( baseDist - baseDistExp ) / depthTol );
+		const float baseWd = saturate( 1.0 - abs( baseDist - baseDistExp ) / depthTol ) * baseWn;
 		if( baseWd > 0.0 )
 		{
 			return gs_Trace[baseTile] * fade;
@@ -1006,9 +1008,11 @@ float4	SsrResolve( int2 pixel, int2 tileOrigin, float fade, float effRough, floa
 			const float4 nbNr = gs_NormalRoughness[nbTile];
 			if( nbNr.w >= 2.0 && ( nbNr.w - 2.0 ) < cutoff && gs_Trace[nbTile].a > 1e-5 && gs_Dist[nbTile] > 0.0 )
 			{
+				const float nbNd = saturate( dot( nbNr.xyz, normal ) );
+				const float nbWn = pow( saturate( ( nbNd - 0.25 ) / 0.75 ), normPow );
 				const float2 nbDH = float2( nb ) - float2( pixel ) * 0.5;
 				const float nbDistExp = distance + dDdx * nbDH.x + dDdy * nbDH.y;
-				const float nbWd = saturate( 1.0 - abs( gs_Dist[nbTile] - nbDistExp ) / depthTol );
+				const float nbWd = saturate( 1.0 - abs( gs_Dist[nbTile] - nbDistExp ) / depthTol ) * nbWn;
 				if( nbWd > bestW )
 				{
 					bestW = nbWd;

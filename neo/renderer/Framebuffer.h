@@ -162,9 +162,10 @@ struct globalFramebuffers_t
 	Framebuffer*				gtaoMaskFBO;				// GTAO ( 2026-12-03 ): _gtaoMask against the prepass depth
 	Framebuffer*				csDepthFBO[MAX_HIERARCHICAL_ZBUFFERS];
 	Framebuffer*				geometryBufferFBO;
-	// ---- TRACK J ( WP-J32 ): SMAA's input and edges framebuffers removed ( plan row 367 ); smaaBlendFBO stays, the
-	// owner's "Only the image": the filmic and CRT passes copy the LDR picture into it ----
+	// ---- TRACK J ( WP-J32 ): SMAA's input and edges framebuffers removed ( plan row 367 ); _smaaBlend is lazy-allocated
+	// on first use by retro / CRT post-FX passes ( 0 B at default settings ) ----
 	Framebuffer*				smaaBlendFBO;
+	idImage*					smaaBlendImage;
 	// ---- END TRACK J ----
 	Framebuffer*				guiRenderTargetFBO;
 	Framebuffer*				accumFBO;

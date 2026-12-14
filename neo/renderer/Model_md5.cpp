@@ -1637,6 +1637,35 @@ int idRenderModelMD5::NearestJoint( int surfaceNum, int a, int b, int c ) const
 	return 0;
 }
 
+int idRenderModelMD5::NumRtSkinSurfaces() const
+{
+	return purged ? 0 : meshes.Num();
+}
+
+bool idRenderModelMD5::GetRtSkinSurface( int index, rtSkinSurface_t& out ) const
+{
+	if( purged || index < 0 || index >= meshes.Num() )
+	{
+		return false;
+	}
+	const idMD5Mesh& m = meshes[index];
+	if( m.deformInfo == NULL || m.shader == NULL || m.deformInfo->verts == NULL || m.deformInfo->indexes == NULL || m.deformInfo->numOutputVerts <= 0 || m.deformInfo->numIndexes < 3 )
+	{
+		return false;
+	}
+	out.shader = m.shader;
+	out.verts = m.deformInfo->verts;
+	out.indexes = m.deformInfo->indexes;
+	out.numVerts = m.deformInfo->numOutputVerts;
+	out.numIndexes = m.deformInfo->numIndexes;
+	return true;
+}
+
+const idJointMat* idRenderModelMD5::GetInvertedDefaultPose() const
+{
+	return ( !purged && invertedDefaultPose.Num() > 0 ) ? invertedDefaultPose.Ptr() : NULL;
+}
+
 /*
 ====================
 idRenderModelMD5::TouchData
@@ -1664,6 +1693,14 @@ which can regenerate the data with LoadModel()
 */
 void idRenderModelMD5::PurgeModel()
 {
+#if !defined( DMAP )
+	if( ssrRtCached )
+	{
+		backEnd.SsrRtInvalidateModel( ssrRtModelId, ssrRtGeomGen );
+		ssrRtCached = false;
+	}
+	ssrRtGeomGen++;
+#endif
 	purged = true;
 	hasOccluderSurfaces = false;
 	joints.Clear();

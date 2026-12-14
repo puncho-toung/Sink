@@ -7944,14 +7944,8 @@ bool idRenderBackend::DrawRefractPass( const drawSurf_t* const* drawSurfs, int n
 
 				if( ( pStage->texture.texgen == TG_SCREEN ) || ( pStage->texture.texgen == TG_SCREEN2 ) )
 				{
-					if( fogKind >= 0 )
-					{
-						renderProgManager.BindShader_TextureTexGenVertexColorFog();
-					}
-					else
-					{
-						renderProgManager.BindShader_TextureTexGenVertexColor();
-					}
+					const bool portalSkyLinear = ( surf->material->GetSort() == SS_PORTAL_SKY ) && ( surf->material->Coverage() != MC_TRANSLUCENT );
+					renderProgManager.BindShader_TextureTexGenVertexColor( portalSkyLinear, fogKind >= 0 );
 				}
 				else if( pStage->texture.cinematic )
 				{
@@ -8543,14 +8537,7 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 			}
 			else if( ( pStage->texture.texgen == TG_SCREEN ) || ( pStage->texture.texgen == TG_SCREEN2 ) )
 			{
-				if( fogKind >= 0 )
-				{
-					renderProgManager.BindShader_TextureTexGenVertexColorFog();		// TRACK V ( V5 )
-				}
-				else
-				{
-					renderProgManager.BindShader_TextureTexGenVertexColor();
-				}
+				renderProgManager.BindShader_TextureTexGenVertexColor( portalSkyStage, fogKind >= 0 );
 			}
 			else if( pStage->texture.cinematic )
 			{
@@ -9617,7 +9604,7 @@ void idRenderBackend::TemporalAAPass( const viewDef_t* _viewDef )
 		return;
 	}
 
-	if( viewDef->renderView.rdflags & ( RDF_NOAMBIENT | RDF_IRRADIANCE ) )
+	if( viewDef->renderView.rdflags & ( RDF_NOAMBIENT | RDF_IRRADIANCE | RDF_PORTALSKY ) )
 	{
 		return;
 	}
@@ -10999,7 +10986,7 @@ void idRenderBackend::DrawGtao( const viewDef_t* _viewDef )
 			translation[1][3] = float( d.y );
 			translation[2][3] = float( d.z );
 			idRenderMatrix prevTranslatedMvp;
-			idRenderMatrix::Multiply( prevMVP[historyIndex], translation, prevTranslatedMvp );
+			idRenderMatrix::Multiply( prevJitteredMVP[historyIndex], translation, prevTranslatedMvp );
 			idRenderMatrix reproject;
 			idRenderMatrix::Multiply( prevTranslatedMvp, inverseView, reproject );
 			for( int r = 0; r < 4; r++ )
@@ -11009,6 +10996,12 @@ void idRenderBackend::DrawGtao( const viewDef_t* _viewDef )
 				frame.reproject[r][2] = -reproject[r][2];		// forward is the eye's -z
 				frame.reproject[r][3] = reproject[r][3];
 			}
+			const float vw = ( float )( _viewDef->viewport.x2 - _viewDef->viewport.x1 + 1 );
+			const float vh = ( float )( _viewDef->viewport.y2 - _viewDef->viewport.y1 + 1 );
+			const float p8 = _viewDef->projectionMatrix[2 * 4 + 0];
+			const float p9 = _viewDef->projectionMatrix[2 * 4 + 1];
+			frame.jitterDelta[0] = prevJitterShiftPx[historyIndex].x - ( -0.5f * vw * p8 );
+			frame.jitterDelta[1] = prevJitterShiftPx[historyIndex].y - ( 0.5f * vh * p9 );
 		}
 		else
 		{
@@ -12988,6 +12981,12 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	if( keepsViewHistory )
 	{
 		prevMVP[historyIndex] = _viewDef->worldSpace.unjitteredMVP;
+		prevJitteredMVP[historyIndex] = _viewDef->worldSpace.mvp;
+		const float vw = ( float )( _viewDef->viewport.x2 - _viewDef->viewport.x1 + 1 );
+		const float vh = ( float )( _viewDef->viewport.y2 - _viewDef->viewport.y1 + 1 );
+		const float p8 = _viewDef->projectionMatrix[2 * 4 + 0];
+		const float p9 = _viewDef->projectionMatrix[2 * 4 + 1];
+		prevJitterShiftPx[historyIndex].Set( -0.5f * vw * p8, 0.5f * vh * p9 );
 		prevRenderOrigin[historyIndex] = _viewDef->renderOrigin;
 	}
 
@@ -13019,9 +13018,10 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	// portal subview of a scaled view is not shrunk, tonemapped or blitted: it runs no TAA, gets no bloom, and its parent
 	// draws over all three. A view at factor 1 takes the path of before untouched ----
 	const bool scaledView = R_ViewIsScaled( _viewDef );
+	const bool portalSkyView = ( _viewDef->renderView.rdflags & RDF_PORTALSKY ) != 0;
 	nvrhi::ITexture* shrunkFrame = NULL;
 	bool shrinkFellBack = false;
-	if( scaledView && is3D && !( _viewDef->renderView.rdflags & RDF_IRRADIANCE ) && !_viewDef->targetRender && !_viewDef->isSubview )
+	if( scaledView && is3D && !( _viewDef->renderView.rdflags & RDF_IRRADIANCE ) && !_viewDef->targetRender && !_viewDef->isSubview && !portalSkyView )
 	{
 		shrunkFrame = SupersampleShrink( _viewDef );
 		if( shrunkFrame == NULL )
@@ -13049,8 +13049,8 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	{
 		MarkBackendPass( BP_TONEMAP );
 	}
-	// TRACK J ( WP-J32 ): not in a scaled subview ( above ); nor in WP-J25 hero mirror
-	if( is3D && !( _viewDef->renderView.rdflags & RDF_IRRADIANCE ) && !_viewDef->targetRender && !skipInPlaceSubviewOutput && !( scaledView && _viewDef->isSubview ) && !_viewDef->isRefractMirror )
+	// TRACK J ( WP-J32 ): not in a scaled subview ( above ); nor in WP-J25 hero mirror; nor portal sky HDR view
+	if( is3D && !( _viewDef->renderView.rdflags & RDF_IRRADIANCE ) && !_viewDef->targetRender && !skipInPlaceSubviewOutput && !( scaledView && _viewDef->isSubview ) && !_viewDef->isRefractMirror && !portalSkyView )
 	{
 		OPTICK_GPU_EVENT( "Render_ToneMapPass" );
 
@@ -13168,7 +13168,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	{
 		if( r_coalescePostBlits.GetBool() )
 		{
-			if( !_viewDef->targetRender && !skipInPlaceSubviewOutput && !( scaledView && _viewDef->isSubview ) && !_viewDef->isRefractMirror )
+			if( !_viewDef->targetRender && !skipInPlaceSubviewOutput && !( scaledView && _viewDef->isSubview ) && !_viewDef->isRefractMirror && !portalSkyView )
 			{
 				swapchainNeedsBlit = true;
 			}
@@ -13521,6 +13521,12 @@ void idRenderBackend::CopyRender( const void* data )
 			// draws the last capture or black ----
 			else if( idStr::Icmp( cmd->image->GetName(), "_portalSkyRender" ) == 0 )
 			{
+				nvrhi::ITexture* hdrTex = ( nvrhi::ITexture* )globalImages->currentRenderHDRImage->GetTextureID();
+				if( hdrTex != NULL )
+				{
+					srcTexture = hdrTex;
+					blitParms.sourceTexture = hdrTex;
+				}
 				Framebuffer* skyCopy = R_PortalSkyCopy();
 				if( skyCopy != NULL )
 				{
@@ -13532,10 +13538,12 @@ void idRenderBackend::CopyRender( const void* data )
 				{
 					framebuffer = globalFramebuffers.postProcFBO->GetApiObject();
 				}
-				if( cmd->imageWidth != ( int )srcW || cmd->imageHeight != ( int )srcH )
+				const int winW = Max( 1, renderSystem->GetWidth() );
+				const int winH = Max( 1, renderSystem->GetHeight() );
+				if( cmd->x != 0 || cmd->y != 0 || cmd->imageWidth != winW || cmd->imageHeight != winH )
 				{
-					blitParms.sourceBox = idVec4( ( float )cmd->x / srcW, ( float )cmd->y / srcH,
-												  ( float )cmd->imageWidth / srcW, ( float )cmd->imageHeight / srcH );
+					blitParms.sourceBox = idVec4( ( float )cmd->x / ( float )winW, ( float )cmd->y / ( float )winH,
+												  ( float )cmd->imageWidth / ( float )winW, ( float )cmd->imageHeight / ( float )winH );
 				}
 			}
 			else if( idStr::Icmp( cmd->image->GetName(), "_mirrorRender0" ) == 0 )
@@ -13645,7 +13653,7 @@ void idRenderBackend::PostProcess( const void* data )
 	postProcessCommand_t* cmd = ( postProcessCommand_t* )data;
 	const bool coalesce = r_coalescePostBlits.GetBool();
 	const bool retroActive = r_renderMode.GetInteger() > 0 && !R_ViewIsScaled( cmd->viewDef );
-	bool needPostProcCopy = !coalesce || ( tr.testImage != NULL ) || ( r_useCRTPostFX.GetInteger() > 0 );
+	bool needPostProcCopy = !coalesce || ( tr.testImage != NULL );
 	if( !needPostProcCopy )
 	{
 		for( const emptyCommand_t* next = ( const emptyCommand_t* )cmd->next; next != NULL; next = ( const emptyCommand_t* )next->next )
@@ -13703,19 +13711,20 @@ void idRenderBackend::PostProcess( const void* data )
 	// ---- END TRACK J ----
 	// TRACK J ( WP-J32 ): not for a view its frame drew scaled ( in the Doom 3 mode ): the retro modes read the normals and
 	// the depth at the window's pixel, and the cvar may already say the next frame's mode
-	if( r_renderMode.GetInteger() > 0 && !R_ViewIsScaled( cmd->viewDef ) )
+	Framebuffer* retroSmaaFbo = NULL;
+	if( r_renderMode.GetInteger() > 0 && !R_ViewIsScaled( cmd->viewDef ) && ( retroSmaaFbo = R_SmaaBlendFBO() ) != NULL )
 	{
 		OPTICK_GPU_EVENT( "Render_FilmicPostFX" );
 
 		BlitParameters blitParms;
 		blitParms.sourceTexture = ( nvrhi::ITexture* )globalImages->ldrImage->GetTextureID();
-		blitParms.targetFramebuffer = globalFramebuffers.smaaBlendFBO->GetApiObject();
+		blitParms.targetFramebuffer = retroSmaaFbo->GetApiObject();
 
 		blitParms.targetViewport = nvrhi::Viewport( renderSystem->GetWidth(), renderSystem->GetHeight() );
 		commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
 		ResetGraphicsStateCache();
 
-		globalFramebuffers.smaaBlendFBO->Bind();
+		retroSmaaFbo->Bind();
 
 		//GL_Viewport( 0, 0, screenWidth, screenHeight );
 		//GL_Scissor( 0, 0, screenWidth, screenHeight );
@@ -13959,7 +13968,8 @@ void idRenderBackend::CRTPostProcess()
 #endif
 
 
-	if( r_useCRTPostFX.GetInteger() > 0 )
+	Framebuffer* crtSmaaFbo = NULL;
+	if( r_useCRTPostFX.GetInteger() > 0 && ( crtSmaaFbo = R_SmaaBlendFBO() ) != NULL )
 	{
 		OPTICK_GPU_EVENT( "Render_CRTPostFX" );
 
@@ -13969,14 +13979,14 @@ void idRenderBackend::CRTPostProcess()
 		{
 			BlitParameters blitParms;
 			blitParms.sourceTexture = ( nvrhi::ITexture* )globalImages->ldrImage->GetTextureID();
-			blitParms.targetFramebuffer = globalFramebuffers.smaaBlendFBO->GetApiObject();
+			blitParms.targetFramebuffer = crtSmaaFbo->GetApiObject();
 
 			blitParms.targetViewport = nvrhi::Viewport( renderSystem->GetWidth(), renderSystem->GetHeight() );
 			commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
 			ResetGraphicsStateCache();
 
 			GL_SelectTexture( 0 );
-			globalImages->smaaBlendImage->Bind();
+			globalFramebuffers.smaaBlendImage->Bind();
 		}
 
 		globalFramebuffers.ldrFBO->Bind();
