@@ -1,0 +1,18 @@
+// D3-Sink acoustic rows (lane NP stage A, NP-DESIGN r1 A2): acoustics/rows.txt, read by dmap, bakeAcoustics and the game.
+// A line: a material name, or a prefix ending in '/', then a row: a preset's name (generic metal concrete flesh wood
+// cardboard liquid glass plastic sky base sheetmetal) or seven numbers (absorption low mid high, scattering, transmission low mid high).
+// A material with a surface type of its own keeps its type's row; an untyped or undeclared name reads the line of its own
+// name, else the longest prefix it starts with, else the generic row. A changed file needs a dmap and a bake of each map.
+// base: absorption 0.10 0.13 0.18, scattering 0.25, transmission 0.100 0.050 0.030 (the generic transmission).
+// sheetmetal: absorption 0.20 0.07 0.06, scattering 0.05, transmission 0.200 0.025 0.010 (thin unbacked sheet metal).
+textures/base_wall/         base
+textures/base_floor/        base
+textures/base_trim/         base
+textures/base_light/        base
+textures/base_door/         base
+textures/alphalabs/         base
+textures/enpro/             base
+textures/mcity/             base
+textures/object/            base
+textures/common/caulk       base
+models/mapobjects/doors/    base
