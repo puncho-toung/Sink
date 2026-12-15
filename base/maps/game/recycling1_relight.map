@@ -1,0 +1,5601 @@
+Version 3
+// maps/game/recycling1_relight.map: written by relightMap ( WP-J22 ) from maps/game/recycling1.map, its _extra_ents and maps/relight_images.txt; merged at load when g_relight is 1, before the _extra_ents patches. Do not edit: run relightMap again
+// entity 0 ( omni )
+{
+"name" "nuklight_5"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "124 217.657 60.9443"
+"emit_falloff" "exponential"
+"emit_size" "174.1256"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.316 0.3871 0.2449"
+}
+// entity 1 ( omni )
+{
+"name" "light_4617"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "168 0 -56"
+"light_radius" "326.745 92 107.5019"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "1306.98"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.064 0.051 0.029"
+}
+// entity 2 ( omni )
+{
+"name" "light_3468"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 68 40"
+"light_radius" "68 204 174.343"
+"emit_falloff" "exponential"
+"emit_size" "408"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.34 0.3094 0.2448"
+}
+// entity 3 ( omni )
+{
+"name" "light_4611"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 -28"
+"light_radius" "100 50 128"
+"emit_falloff" "exponential"
+"emit_size" "256"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1292 0.0816 0.034"
+}
+// entity 4 ( omni )
+{
+"name" "light_4614"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 -24 -8"
+"light_radius" "48 120 60"
+"emit_falloff" "exponential"
+"emit_size" "240"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.085 0.1224 0.1224"
+}
+// entity 5 ( omni )
+{
+"name" "light_4610"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-32 48 32"
+"light_radius" "224 176 144"
+"emit_falloff" "exponential"
+"emit_size" "448"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1394 0.1802 0.187"
+}
+// entity 6 ( picture )
+{
+"name" "light_4595"
+"emitter" "1"
+"emit_texture" "2"
+}
+// entity 7 ( omni )
+{
+"name" "light_4587"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 56"
+"light_radius" "40 40 126"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "504"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.09 0.0593 0.0138"
+}
+// entity 8 ( omni )
+{
+"name" "light_4586"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "16 1 40"
+"light_radius" "66 73 130"
+"emit_falloff" "exponential"
+"emit_size" "260"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3187 0.2347 0.0387"
+}
+// entity 9 ( omni )
+{
+"name" "light_4583"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-2 0 22"
+"light_radius" "34 32 54"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "216"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0572 0.0582 0.0635"
+}
+// entity 10 ( omni )
+{
+"name" "light_4581"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "56 0 28"
+"light_radius" "252 188 156"
+"emit_falloff" "exponential"
+"emit_size" "504"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1564 0.187 0.1666"
+}
+// entity 11 ( picture )
+{
+"name" "rev_light2"
+"emitter" "1"
+"emit_texture" "2"
+}
+// entity 12 ( omni )
+{
+"name" "light_4579"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "0 0 0"
+"light_radius" "16 16 16"
+"emit_falloff" "exponential"
+"emit_size" "4.2667"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.9108 0.828 0.5796"
+}
+// entity 13 ( omni )
+{
+"name" "light_4572"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-24 -12 -36"
+"light_radius" "104 108 260"
+"emit_falloff" "exponential"
+"emit_size" "520"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2346 0.2074 0.1598"
+}
+// entity 14 ( omni )
+{
+"name" "light_4568"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "24 24 64"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "25.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.92 0.046 0"
+}
+// entity 15 ( omni )
+{
+"name" "light_3532"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 32 16"
+"light_radius" "136 144 128"
+"emit_falloff" "exponential"
+"emit_size" "288"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.34 0.2958 0.1836"
+}
+// entity 16 ( omni )
+{
+"name" "light_3236"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "92 104 113.657"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "45.4628"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.368 0.4324 0.3956"
+}
+// entity 17 ( omni )
+{
+"name" "airlock2_door1_light"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-24 0 59"
+"light_radius" "88 80 155"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "620"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0738 0.0684 0.0504"
+}
+// entity 18 ( omni )
+{
+"name" "airlock2_door2_light"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "24 0 55"
+"light_radius" "88 80 151"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "604"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0738 0.0684 0.0504"
+}
+// entity 19 ( omni )
+{
+"name" "light_3504"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "0 0 0"
+"light_radius" "40 56 128"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "51.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.92 0.7176 0.4232"
+}
+// entity 20 ( omni )
+{
+"name" "light_3503"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "0 0 0"
+"light_radius" "64 64 64"
+"emit_falloff" "exponential"
+"emit_size" "51.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.79 0.0395 0"
+}
+// entity 21 ( omni )
+{
+"name" "light_3493"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "16 16 24"
+"emit_falloff" "exponential"
+"emit_size" "19.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.5846 0.7663 0.79"
+}
+// entity 22 ( omni )
+{
+"name" "light_3442"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "16 16 16"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "6.4"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3588 0.92 0.8832"
+}
+// entity 23 ( picture )
+{
+"name" "light_3434"
+"emitter" "1"
+"emit_texture" "2"
+}
+// entity 24 ( omni )
+{
+"name" "light_3284"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "296 256 352"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "140.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.23 0.2576 0.2484"
+}
+// entity 25 ( picture )
+{
+"name" "light_2962"
+"emitter" "1"
+"emit_texture" "2"
+}
+// entity 26 ( omni )
+{
+"name" "light_3384"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "24 24 24"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "9.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.8464 0.8096 0.6532"
+"color_demonic" "0.92 0 0"
+}
+// entity 27 ( picture )
+{
+"name" "light_3380"
+"emitter" "1"
+"emit_texture" "2"
+}
+// entity 28 ( omni )
+{
+"name" "light_3328"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "16 16 16"
+"emit_falloff" "exponential"
+"emit_size" "12.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3191 0.3935 0.4151"
+"color_demonic" "0.79 0 0"
+}
+// entity 29 ( omni )
+{
+"name" "light_3074"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "64 300 96"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "120"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1472 0.1932 0.1932"
+}
+// entity 30 ( omni )
+{
+"name" "light_3313"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "96 128 112"
+"emit_falloff" "exponential"
+"emit_size" "102.4"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2607 0.3318 0.316"
+"color_demonic" "0.79 0 0"
+}
+// entity 31 ( omni )
+{
+"name" "light_3045"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "16 16 16"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "6.4"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.6164 0.5704 0.4232"
+"color_demonic" "0.92 0 0"
+}
+// entity 32 ( omni )
+{
+"name" "light_3025"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "44 0 16"
+"light_radius" "172 120 139.314"
+"emit_falloff" "smooth"
+"emit_size" "172"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.35 0.3255 0.259"
+"color_demonic" "0.35 0 0"
+}
+// entity 33 ( omni )
+{
+"name" "light_2624"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "8 44 8"
+"emit_falloff" "exponential"
+"emit_size" "35.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.7584 0.7189 0.6162"
+"color_demonic" "0.79 0 0"
+}
+// entity 34 ( omni )
+{
+"name" "light_1202"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "40 24 40"
+"light_radius" "152 288 168"
+"emit_falloff" "exponential"
+"emit_size" "576"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2244 0.272 0.2584"
+"color_demonic" "0.34 0 0"
+}
+// entity 35 ( omni )
+{
+"name" "light_1206"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "72 16 88"
+"light_radius" "200 288 312"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "1248"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0828 0.0747 0.0441"
+"color_demonic" "0.0575 0.0035 0.0018"
+}
+// entity 36 ( omni )
+{
+"name" "light_1207"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "2 -20 52"
+"light_radius" "210 116 228"
+"emit_falloff" "exponential"
+"emit_size" "456"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2958 0.2754 0.2074"
+"color_demonic" "0.34 0 0"
+}
+// entity 37 ( omni )
+{
+"name" "light_1213"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "40 24 36"
+"light_radius" "200 176 228"
+"emit_falloff" "exponential"
+"emit_size" "456"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1904 0.2448 0.2414"
+"color_demonic" "0.34 0 0"
+}
+// entity 38 ( omni )
+{
+"name" "light_2625"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-8 0 16"
+"light_radius" "104 80 48"
+"emit_falloff" "exponential"
+"emit_size" "208"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1836 0.1734 0.1496"
+"color_demonic" "0.34 0 0"
+}
+// entity 39 ( omni )
+{
+"name" "light_2626"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "8 44 8"
+"emit_falloff" "exponential"
+"emit_size" "35.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.7584 0.7189 0.6162"
+"color_demonic" "0.79 0 0"
+}
+// entity 40 ( omni )
+{
+"name" "light_2628"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "8 44 8"
+"emit_falloff" "exponential"
+"emit_size" "35.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.7584 0.7189 0.6162"
+"color_demonic" "0.79 0 0"
+}
+// entity 41 ( omni )
+{
+"name" "light_2642"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "128 128 64"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "51.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.8188 0.7452 0.4508"
+}
+// entity 42 ( omni )
+{
+"name" "light_3048"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "16 32 16"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "12.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.8004 0.7544 0.6072"
+"color_demonic" "0.92 0 0"
+}
+// entity 43 ( omni )
+{
+"name" "light_3049"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "16 32 16"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "12.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.8004 0.7544 0.6072"
+"color_demonic" "0.92 0 0"
+}
+// entity 44 ( omni )
+{
+"name" "light_3064"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "32 32 32"
+"emit_falloff" "exponential"
+"emit_size" "11.6364"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "1.4787 1.3833 1.113"
+"color_demonic" "1.59 0 0"
+}
+// entity 45 ( omni )
+{
+"name" "light_3069"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "16 32 16"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "12.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.8004 0.7544 0.6072"
+"color_demonic" "0.92 0 0"
+}
+// entity 46 ( omni )
+{
+"name" "light_3070"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "16 32 16"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "12.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.8004 0.7544 0.6072"
+"color_demonic" "0.92 0 0"
+}
+// entity 47 ( omni )
+{
+"name" "light_3306"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "16 0 4"
+"light_radius" "48 48 36"
+"emit_falloff" "smooth"
+"emit_size" "48"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3648 0.3382 0.2622"
+"color_demonic" "0.38 0 0"
+}
+// entity 48 ( omni )
+{
+"name" "light_3307"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "16 0 4"
+"light_radius" "48 48 36"
+"emit_falloff" "smooth"
+"emit_size" "48"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3648 0.3382 0.2622"
+"color_demonic" "0.38 0 0"
+}
+// entity 49 ( omni )
+{
+"name" "light_3309"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-16 0 4"
+"light_radius" "64 48 68"
+"emit_falloff" "smooth"
+"emit_size" "68"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3648 0.3382 0.2622"
+"color_demonic" "0.38 0 0"
+}
+// entity 50 ( omni )
+{
+"name" "light_3310"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-16 0 4"
+"light_radius" "64 48 68"
+"emit_falloff" "smooth"
+"emit_size" "68"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3648 0.3382 0.2622"
+"color_demonic" "0.38 0 0"
+}
+// entity 51 ( omni )
+{
+"name" "light_3312"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-16 0 4"
+"light_radius" "64 48 68"
+"emit_falloff" "smooth"
+"emit_size" "68"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3648 0.3382 0.2622"
+"color_demonic" "0.38 0 0"
+}
+// entity 52 ( omni )
+{
+"name" "light_3326"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "40 0 20"
+"light_radius" "360 192 212"
+"emit_falloff" "exponential"
+"emit_size" "288"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.6715 0.79 0.7821"
+"color_demonic" "0.79 0 0"
+}
+// entity 53 ( omni )
+{
+"name" "light_3059"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "32 32 32"
+"emit_falloff" "exponential"
+"emit_size" "11.6364"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "1.4787 1.3833 1.113"
+"color_demonic" "1.59 0 0"
+}
+// entity 54 ( omni )
+{
+"name" "light_3060"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "32 32 32"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "12.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.8556 0.8004 0.644"
+}
+// entity 55 ( omni )
+{
+"name" "light_3358"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "0 0 0"
+"light_radius" "128 72 60"
+"emit_falloff" "exponential"
+"emit_size" "102.4"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.79 0.1027 0.0869"
+}
+// entity 56 ( omni )
+{
+"name" "light_3350"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "40 32 24"
+"emit_falloff" "exponential"
+"emit_size" "32"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.6794 0.6241 0.4898"
+}
+// entity 57 ( omni )
+{
+"name" "light_3345"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "256 112 112"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "102.4"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2852 0.368 0.3312"
+}
+// entity 58 ( omni )
+{
+"name" "light_3295"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 24 -56"
+"light_radius" "48 88 216"
+"emit_falloff" "exponential"
+"emit_size" "432"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3128 0.0408 0.034"
+}
+// entity 59 ( omni )
+{
+"name" "light_3291"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "96 256 80"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "102.4"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2576 0.3036 0.2852"
+}
+// entity 60 ( omni )
+{
+"name" "light_2701"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "110 110 170"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "68"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.8372 0.7084 0.4048"
+}
+// entity 61 ( omni )
+{
+"name" "light_3222"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-24 -8 40"
+"light_radius" "120 88 88"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "480"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0657 0.018 0.0144"
+}
+// entity 62 ( omni )
+{
+"name" "light_3208"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "32 32 32"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "12.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.8188 0.8004 0.7268"
+}
+// entity 63 ( omni )
+{
+"name" "light_3178"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "0 0 0"
+"light_radius" "96 32 65"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "38.4"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.828 0.5796 0.2944"
+"color_demonic" "0.92 0 0"
+}
+// entity 64 ( omni )
+{
+"name" "light_3179"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "72 96 64"
+"emit_falloff" "exponential"
+"emit_size" "76.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1817 0.2133 0.1975"
+"color_demonic" "0.79 0 0"
+}
+// entity 65 ( omni )
+{
+"name" "light_3052"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "368 416 192"
+"emit_falloff" "exponential"
+"emit_size" "332.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.316 0.5056 0.2844"
+}
+// entity 66 ( omni )
+{
+"name" "light_3039"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "160 128 128"
+"emit_falloff" "exponential"
+"emit_size" "128"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1817 0.2607 0.2607"
+}
+// entity 67 ( omni )
+{
+"name" "light_3004"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "64 96 128"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "51.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.276 0.3864 0.3496"
+"color_demonic" "0.92 0 0"
+}
+// entity 68 ( omni )
+{
+"name" "light_2969"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "32 64 64"
+"emit_falloff" "exponential"
+"emit_size" "51.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.79 0.6478 0.395"
+}
+// entity 69 ( omni )
+{
+"name" "light_2968"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 -32 8"
+"light_radius" "96 112 136"
+"emit_falloff" "exponential"
+"emit_size" "272"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1224 0.1564 0.1428"
+}
+// entity 70 ( picture )
+{
+"name" "light_2963"
+"emitter" "1"
+"emit_texture" "2"
+}
+// entity 71 ( omni )
+{
+"name" "light_2957"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "64 80 128"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "51.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.138 0.2116 0.2024"
+}
+// entity 72 ( omni )
+{
+"name" "light_2950"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 40 -48"
+"light_radius" "96 96 88"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "384"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0252 0.0315 0.0279"
+}
+// entity 73 ( omni )
+{
+"name" "light_2948"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 -12 4"
+"light_radius" "64 76 68"
+"emit_falloff" "smooth"
+"emit_size" "76"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.361 0.3306 0.2584"
+}
+// entity 74 ( omni )
+{
+"name" "light_2765"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "16 32 16"
+"emit_falloff" "exponential"
+"emit_size" "25.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.711 0.6241 0.5056"
+"color_demonic" "0.79 0 0"
+}
+// entity 75 ( omni )
+{
+"name" "light_2723"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "40 32 80"
+"emit_falloff" "exponential"
+"emit_size" "29.0909"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "1.5264 1.4151 1.0971"
+}
+// entity 76 ( omni )
+{
+"name" "light_2713"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "16 -40 24"
+"light_radius" "192 200 200"
+"emit_falloff" "exponential"
+"emit_size" "400"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1496 0.1292 0.0816"
+}
+// entity 77 ( omni )
+{
+"name" "light_2712"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-40 0 32"
+"light_radius" "136 128 160"
+"emit_falloff" "exponential"
+"emit_size" "320"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.238 0.204 0.136"
+}
+// entity 78 ( omni )
+{
+"name" "light_2669"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "0 0 0"
+"light_radius" "64 64 64"
+"emit_falloff" "exponential"
+"emit_size" "51.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.7268 0 0.0237"
+}
+// entity 79 ( omni )
+{
+"name" "light_2663"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-8 0 -40"
+"light_radius" "136 192 232"
+"emit_falloff" "exponential"
+"emit_size" "464"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2788 0.2176 0.1258"
+"color_demonic" "0.2173 0.0133 0.0067"
+}
+// entity 80 ( omni )
+{
+"name" "light_2633"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "0 0 0"
+"light_radius" "80 80 80"
+"emit_falloff" "exponential"
+"emit_size" "21.3333"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.6048 0.3888 0.2736"
+}
+// entity 81 ( omni )
+{
+"name" "light_1513"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-768 -220 1712"
+"light_radius" "3168 2620 3312"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "13248"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0774 0.0459 0.0135"
+}
+// entity 82 ( omni )
+{
+"name" "light_1187"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "48 64 8"
+"light_radius" "468 240 168"
+"emit_falloff" "exponential"
+"emit_size" "936"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.221 0.2754 0.255"
+"color_demonic" "0.34 0 0"
+}
+// entity 83 ( picture )
+{
+"name" "light_1188"
+"emitter" "1"
+"emit_texture" "2"
+}
+// entity 84 ( picture )
+{
+"name" "light_1198"
+"emitter" "1"
+"emit_texture" "2"
+}
+// entity 85 ( omni )
+{
+"name" "light_1512"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-78 7 14"
+"light_radius" "228 167 189"
+"emit_falloff" "exponential"
+"emit_size" "456"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.153 0.1972 0.1904"
+}
+// entity 86 ( omni )
+{
+"name" "light_1515"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "272 224 160"
+"emit_falloff" "exponential"
+"emit_size" "217.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1738 0.2212 0.2133"
+}
+// entity 87 ( omni )
+{
+"name" "light_1517"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 8 4"
+"light_radius" "192 272 260"
+"emit_falloff" "exponential"
+"emit_size" "217.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2291 0.2844 0.2528"
+"color_demonic" "0.79 0 0"
+}
+// entity 88 ( omni )
+{
+"name" "light_2603"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "44 8 8"
+"emit_falloff" "exponential"
+"emit_size" "35.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.7584 0.7189 0.6162"
+}
+// entity 89 ( omni )
+{
+"name" "light_2605"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "44 8 8"
+"emit_falloff" "exponential"
+"emit_size" "35.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.7584 0.7189 0.6162"
+}
+// entity 90 ( omni )
+{
+"name" "light_2607"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "44 8 8"
+"emit_falloff" "exponential"
+"emit_size" "35.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.7584 0.7189 0.6162"
+}
+// entity 91 ( omni )
+{
+"name" "light_2609"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "44 32 16"
+"emit_falloff" "exponential"
+"emit_size" "35.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.7584 0.7189 0.6162"
+}
+// entity 92 ( omni )
+{
+"name" "light_2610"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "8 0 28"
+"light_radius" "136 200 108"
+"emit_falloff" "exponential"
+"emit_size" "400"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2414 0.2856 0.255"
+}
+// entity 93 ( omni )
+{
+"name" "light_2617"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "32 40 40"
+"light_radius" "199.314 172 200"
+"emit_falloff" "exponential"
+"emit_size" "400"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0816 0.1054 0.102"
+"color_demonic" "0.34 0 0"
+}
+// entity 94 ( omni )
+{
+"name" "light_2618"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "26 82 40"
+"light_radius" "186 274 232"
+"emit_falloff" "exponential"
+"emit_size" "548"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.221 0.1938 0.1088"
+}
+// entity 95 ( picture )
+{
+"name" "light_2619"
+"emitter" "1"
+"emit_texture" "2"
+}
+// entity 96 ( omni )
+{
+"name" "light_2620"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-12 28 32"
+"light_radius" "236 172 192"
+"emit_falloff" "exponential"
+"emit_size" "472"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2176 0.2754 0.2278"
+"color_demonic" "0.34 0 0"
+}
+// entity 97 ( omni )
+{
+"name" "light_2631"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "72 0 -48"
+"light_radius" "292 132 160"
+"emit_falloff" "exponential"
+"emit_size" "584"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.34 0.2618 0.136"
+"color_demonic" "0.34 0 0"
+}
+// entity 98 ( omni )
+{
+"name" "light_2632"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-17 1 80"
+"light_radius" "145 257 208"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "1028"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0585 0.0729 0.0675"
+"color_demonic" "0.09 0 0"
+}
+// entity 99 ( omni )
+{
+"name" "light_2636"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "0 0 0"
+"light_radius" "96 44 160"
+"emit_falloff" "exponential"
+"emit_size" "42.6667"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "1.2696 0.0138 0.0552"
+}
+// entity 100 ( omni )
+{
+"name" "light_2637"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "0 0 0"
+"light_radius" "96 44 160"
+"emit_falloff" "exponential"
+"emit_size" "42.6667"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "1.2696 0.0138 0.0552"
+}
+// entity 101 ( omni )
+{
+"name" "light_2641"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "62 72 64"
+"emit_falloff" "exponential"
+"emit_size" "57.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.79 0.7426 0.6004"
+}
+// entity 102 ( omni )
+{
+"name" "elev1_light"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "36 0 36"
+"light_radius" "92 64 140"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "560"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0801 0.0747 0.0522"
+}
+// entity 103 ( omni )
+{
+"name" "light_2650"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "160 160 128"
+"emit_falloff" "exponential"
+"emit_size" "42.6667"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.4681 0.604 0.5436"
+}
+// entity 104 ( picture )
+{
+"name" "light_2651"
+"emitter" "1"
+"emit_texture" "2"
+}
+// entity 105 ( omni )
+{
+"name" "light_2652"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-24 -12 -36"
+"light_radius" "104 108 260"
+"emit_falloff" "exponential"
+"emit_size" "520"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.323 0.2652 0.0986"
+}
+// entity 106 ( omni )
+{
+"name" "light_2658"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "24 0 44"
+"light_radius" "104 208 156"
+"emit_falloff" "exponential"
+"emit_size" "416"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.221 0.2754 0.255"
+"color_demonic" "0.34 0 0"
+}
+// entity 107 ( omni )
+{
+"name" "light_2659"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "96 96 128"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "51.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2024 0.2576 0.2484"
+}
+// entity 108 ( omni )
+{
+"name" "light_2664"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "44 8 8"
+"emit_falloff" "exponential"
+"emit_size" "35.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.7584 0.7189 0.6162"
+"color_demonic" "0.79 0 0"
+}
+// entity 109 ( omni )
+{
+"name" "light_2665"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "44 8 8"
+"emit_falloff" "exponential"
+"emit_size" "35.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.7584 0.7189 0.6162"
+"color_demonic" "0.79 0 0"
+}
+// entity 110 ( omni )
+{
+"name" "light_2666"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "44 8 8"
+"emit_falloff" "exponential"
+"emit_size" "35.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.7584 0.7189 0.6162"
+"color_demonic" "0.79 0 0"
+}
+// entity 111 ( omni )
+{
+"name" "light_2667"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "64 64 8"
+"emit_falloff" "exponential"
+"emit_size" "51.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.7584 0.7189 0.6162"
+"color_demonic" "0.79 0 0"
+}
+// entity 112 ( omni )
+{
+"name" "light_2668"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "32 32 24"
+"light_radius" "232 160 152"
+"emit_falloff" "exponential"
+"emit_size" "464"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.136 0.1734 0.17"
+"color_demonic" "0.2173 0.0133 0.0067"
+}
+// entity 113 ( omni )
+{
+"name" "light_2670"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "44 8 8"
+"emit_falloff" "exponential"
+"emit_size" "35.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.7584 0.7189 0.6162"
+"color_demonic" "0.79 0 0"
+}
+// entity 114 ( omni )
+{
+"name" "light_2671"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "64 64 8"
+"emit_falloff" "exponential"
+"emit_size" "51.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.7584 0.7189 0.6162"
+"color_demonic" "0.79 0 0"
+}
+// entity 115 ( picture )
+{
+"name" "light_2672"
+"emitter" "1"
+"emit_texture" "2"
+}
+// entity 116 ( omni )
+{
+"name" "light_2673"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-4 -28 8"
+"light_radius" "100 140 88"
+"emit_falloff" "exponential"
+"emit_size" "280"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.221 0.2754 0.255"
+}
+// entity 117 ( omni )
+{
+"name" "light_2674"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 -24 -16"
+"light_radius" "52 184 156"
+"emit_falloff" "exponential"
+"emit_size" "147.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.5135 0.6399 0.5925"
+"color_demonic" "0.79 0 0"
+}
+// entity 118 ( picture )
+{
+"name" "light_2692"
+"emitter" "1"
+"emit_texture" "2"
+}
+// entity 119 ( omni )
+{
+"name" "light_2693"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "44 8 8"
+"emit_falloff" "exponential"
+"emit_size" "35.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.7584 0.7189 0.6162"
+"color_demonic" "0.79 0 0"
+}
+// entity 120 ( omni )
+{
+"name" "light_2714"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 40 24"
+"light_radius" "128 232 200"
+"emit_falloff" "exponential"
+"emit_size" "464"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1836 0.1598 0.1054"
+"color_demonic" "0.34 0 0"
+}
+// entity 121 ( omni )
+{
+"name" "light_2715"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "40 8 8"
+"light_radius" "232 136 112"
+"emit_falloff" "exponential"
+"emit_size" "464"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2856 0.2482 0.1598"
+}
+// entity 122 ( omni )
+{
+"name" "light_2716"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-32 0 8"
+"light_radius" "160 168 184"
+"emit_falloff" "exponential"
+"emit_size" "368"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2278 0.1972 0.1292"
+}
+// entity 123 ( omni )
+{
+"name" "light_2717"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 44 32"
+"light_radius" "128 140 224"
+"emit_falloff" "exponential"
+"emit_size" "448"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.204 0.1802 0.1122"
+}
+// entity 124 ( omni )
+{
+"name" "light_2548"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-24 40 6"
+"light_radius" "152 152 150"
+"emit_falloff" "exponential"
+"emit_size" "304"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0986 0.119 0.0986"
+}
+// entity 125 ( omni )
+{
+"name" "light_2719"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "32 20 10"
+"light_radius" "176 164 138"
+"emit_falloff" "exponential"
+"emit_size" "352"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1122 0.1292 0.1122"
+}
+// entity 126 ( omni )
+{
+"name" "light_2724"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "32 48 32"
+"emit_falloff" "exponential"
+"emit_size" "17.4545"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "1.5264 1.4151 1.0971"
+}
+// entity 127 ( omni )
+{
+"name" "light_2725"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "32 48 32"
+"emit_falloff" "exponential"
+"emit_size" "17.4545"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "1.5264 1.4151 1.0971"
+}
+// entity 128 ( omni )
+{
+"name" "light_2726"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "32 48 32"
+"emit_falloff" "exponential"
+"emit_size" "17.4545"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "1.5264 1.4151 1.0971"
+}
+// entity 129 ( omni )
+{
+"name" "light_2727"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "32 48 32"
+"emit_falloff" "exponential"
+"emit_size" "17.4545"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "1.5264 1.4151 1.0971"
+}
+// entity 130 ( omni )
+{
+"name" "light_2728"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "0 0 0"
+"light_radius" "48 44 64"
+"emit_falloff" "exponential"
+"emit_size" "17.0667"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "1.3248 0.432 0.1296"
+}
+// entity 131 ( omni )
+{
+"name" "light_2729"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "0 0 0"
+"light_radius" "48 44 56"
+"emit_falloff" "exponential"
+"emit_size" "14.9333"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "1.2696 0.414 0.1242"
+}
+// entity 132 ( omni )
+{
+"name" "light_2730"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "24 -24 52"
+"light_radius" "144 158.686 180"
+"emit_falloff" "smooth"
+"emit_size" "180"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3325 0.294 0.14"
+}
+// entity 133 ( omni )
+{
+"name" "light_2732"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "64 0 48"
+"light_radius" "160 128 240"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "960"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0531 0.0765 0.0756"
+}
+// entity 134 ( omni )
+{
+"name" "light_2733"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "-16 60 48"
+"light_radius" "112 188 240"
+"emit_falloff" "exponential"
+"emit_size" "480"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2006 0.289 0.2856"
+}
+// entity 135 ( omni )
+{
+"name" "light_2734"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "0 60 16"
+"light_radius" "96 188 208"
+"emit_falloff" "exponential"
+"emit_size" "416"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2006 0.289 0.2856"
+}
+// entity 136 ( omni )
+{
+"name" "light_2735"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-64 8 48"
+"light_radius" "176 136 240"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "960"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0342 0.0495 0.0486"
+}
+// entity 137 ( omni )
+{
+"name" "light_2736"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-16 0 4"
+"light_radius" "80 48 68"
+"emit_falloff" "smooth"
+"emit_size" "80"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3648 0.3382 0.2622"
+}
+// entity 138 ( omni )
+{
+"name" "light_2737"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-16 0 4"
+"light_radius" "80 48 68"
+"emit_falloff" "smooth"
+"emit_size" "80"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3648 0.3382 0.2622"
+}
+// entity 139 ( omni )
+{
+"name" "light_2738"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-16 0 4"
+"light_radius" "80 48 68"
+"emit_falloff" "smooth"
+"emit_size" "80"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3648 0.3382 0.2622"
+}
+// entity 140 ( omni )
+{
+"name" "light_2740"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 16 4"
+"light_radius" "48 96 100"
+"emit_falloff" "smooth"
+"emit_size" "100"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3648 0.3382 0.2622"
+}
+// entity 141 ( omni )
+{
+"name" "light_2742"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 -20 -8"
+"light_radius" "32 68 72"
+"emit_falloff" "smooth"
+"emit_size" "72"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3648 0.3382 0.2622"
+}
+// entity 142 ( omni )
+{
+"name" "light_2744"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 -20 -8"
+"light_radius" "32 68 72"
+"emit_falloff" "smooth"
+"emit_size" "72"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3648 0.3382 0.2622"
+}
+// entity 143 ( omni )
+{
+"name" "light_2745"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 -20 -8"
+"light_radius" "32 68 72"
+"emit_falloff" "smooth"
+"emit_size" "72"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3648 0.3382 0.2622"
+}
+// entity 144 ( omni )
+{
+"name" "light_2746"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-64 -24 48"
+"light_radius" "192 152 240"
+"emit_falloff" "exponential"
+"emit_size" "480"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1292 0.187 0.1836"
+}
+// entity 145 ( omni )
+{
+"name" "light_2750"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 8"
+"light_radius" "160 256 232"
+"emit_falloff" "exponential"
+"emit_size" "204.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.4503 0.395 0.2528"
+"color_demonic" "0.79 0 0"
+}
+// entity 146 ( omni )
+{
+"name" "light_2756"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "72 12 20"
+"light_radius" "216 188 148"
+"emit_falloff" "smooth"
+"emit_size" "216"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1085 0.14 0.126"
+}
+// entity 147 ( omni )
+{
+"name" "light_2761"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "80 32 64"
+"light_radius" "272 192 256"
+"emit_falloff" "exponential"
+"emit_size" "544"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3332 0.3162 0.2516"
+"color_demonic" "0.34 0 0"
+}
+// entity 148 ( omni )
+{
+"name" "light_2762"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "80 -80 48"
+"light_radius" "208 224 144"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "896"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0243 0.0315 0.0279"
+"color_demonic" "0.09 0 0"
+}
+// entity 149 ( omni )
+{
+"name" "light_2763"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "112 -16 16"
+"light_radius" "272 152 160"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "1088"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0882 0.0837 0.0666"
+"color_demonic" "0.09 0 0"
+}
+// entity 150 ( omni )
+{
+"name" "light_2764"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-48 -32 112"
+"light_radius" "192 256 336"
+"emit_falloff" "exponential"
+"emit_size" "672"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.306 0.2686 0.2176"
+"color_demonic" "0.34 0 0"
+}
+// entity 151 ( omni )
+{
+"name" "light_2766"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "16 32 16"
+"emit_falloff" "exponential"
+"emit_size" "25.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.711 0.6241 0.5056"
+"color_demonic" "0.79 0 0"
+}
+// entity 152 ( omni )
+{
+"name" "light_2767"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "16 32 16"
+"emit_falloff" "exponential"
+"emit_size" "25.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.711 0.6241 0.5056"
+"color_demonic" "0.79 0 0"
+}
+// entity 153 ( omni )
+{
+"name" "light_2768"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "16 32 16"
+"emit_falloff" "exponential"
+"emit_size" "25.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.711 0.6241 0.5056"
+"color_demonic" "0.79 0 0"
+}
+// entity 154 ( omni )
+{
+"name" "light_2769"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-80 -24 16"
+"light_radius" "256 208 184"
+"emit_falloff" "exponential"
+"emit_size" "512"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0782 0.1054 0.0918"
+"color_demonic" "0.34 0 0"
+}
+// entity 155 ( omni )
+{
+"name" "light_2778"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "112 128 48"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "51.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3864 0.4692 0.4324"
+}
+// entity 156 ( omni )
+{
+"name" "light_2780"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-16 32 48"
+"light_radius" "160 128 160"
+"emit_falloff" "exponential"
+"emit_size" "320"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3264 0.2788 0.1666"
+}
+// entity 157 ( omni )
+{
+"name" "light_2943"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 -8 12"
+"light_radius" "44 72 20"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "288"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.09 0.0828 0.0603"
+}
+// entity 158 ( omni )
+{
+"name" "light_2945"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-72 0 32"
+"light_radius" "248 176 192"
+"emit_falloff" "exponential"
+"emit_size" "496"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1326 0.1666 0.1632"
+}
+// entity 159 ( omni )
+{
+"name" "light_2946"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-24 4 -36"
+"light_radius" "104 100 260"
+"emit_falloff" "exponential"
+"emit_size" "520"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.323 0.2652 0.0986"
+}
+// entity 160 ( omni )
+{
+"name" "light_2951"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "224 104 192"
+"emit_falloff" "exponential"
+"emit_size" "179.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2844 0.4029 0.3871"
+}
+// entity 161 ( omni )
+{
+"name" "light_2952"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "8 32 -48"
+"light_radius" "112 192 176"
+"emit_falloff" "smooth"
+"emit_size" "192"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.098 0.1225 0.1085"
+}
+// entity 162 ( omni )
+{
+"name" "light_2953"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 -12 4"
+"light_radius" "64 76 68"
+"emit_falloff" "smooth"
+"emit_size" "76"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.361 0.3306 0.2584"
+}
+// entity 163 ( omni )
+{
+"name" "light_2954"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 -12 4"
+"light_radius" "64 76 68"
+"emit_falloff" "smooth"
+"emit_size" "76"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.361 0.3306 0.2584"
+}
+// entity 164 ( omni )
+{
+"name" "light_2955"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 12 4"
+"light_radius" "64 76 68"
+"emit_falloff" "smooth"
+"emit_size" "76"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.361 0.3306 0.2584"
+}
+// entity 165 ( omni )
+{
+"name" "light_2956"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 -40 -48"
+"light_radius" "128 104 128"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "512"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0252 0.0315 0.0279"
+}
+// entity 166 ( omni )
+{
+"name" "light_2958"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "64 80 128"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "51.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.138 0.2116 0.2024"
+}
+// entity 167 ( omni )
+{
+"name" "light_2960"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "80 112 128"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "51.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2024 0.322 0.3036"
+}
+// entity 168 ( picture )
+{
+"name" "light_2961"
+"emitter" "1"
+"emit_texture" "2"
+}
+// entity 169 ( omni )
+{
+"name" "light_2970"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "32 48 64"
+"emit_falloff" "exponential"
+"emit_size" "51.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.79 0.6478 0.395"
+}
+// entity 170 ( omni )
+{
+"name" "light_2972"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "64 32 128"
+"emit_falloff" "exponential"
+"emit_size" "102.4"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.79 0.6478 0.395"
+}
+// entity 171 ( omni )
+{
+"name" "light_2974"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "72 32 160"
+"emit_falloff" "exponential"
+"emit_size" "128"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.79 0.6478 0.395"
+}
+// entity 172 ( omni )
+{
+"name" "light_2995"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 -12 12"
+"light_radius" "48 76 76"
+"emit_falloff" "exponential"
+"emit_size" "152"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3264 0.3026 0.2176"
+}
+// entity 173 ( omni )
+{
+"name" "light_2996"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 12 12"
+"light_radius" "48 76 76"
+"emit_falloff" "exponential"
+"emit_size" "152"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3264 0.3026 0.2176"
+}
+// entity 174 ( omni )
+{
+"name" "light_3002"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "-12 48 52"
+"light_radius" "188 192 180"
+"emit_falloff" "exponential"
+"emit_size" "384"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.34 0.3162 0.221"
+"color_demonic" "0.34 0 0"
+}
+// entity 175 ( omni )
+{
+"name" "light_3026"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-64 0 24"
+"light_radius" "224 128 160"
+"emit_falloff" "smooth"
+"emit_size" "224"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.35 0.3255 0.259"
+"color_demonic" "0.35 0 0"
+}
+// entity 176 ( omni )
+{
+"name" "light_3029"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "48 0 52"
+"light_radius" "228 102 197"
+"emit_falloff" "exponential"
+"emit_size" "456"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1904 0.17 0.1088"
+}
+// entity 177 ( omni )
+{
+"name" "light_3031"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "8 -96 32"
+"light_radius" "132 288 144"
+"emit_falloff" "exponential"
+"emit_size" "576"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.119 0.1666 0.1632"
+}
+// entity 178 ( omni )
+{
+"name" "light_3033"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-16 0 4"
+"light_radius" "80 64 68"
+"emit_falloff" "smooth"
+"emit_size" "80"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.361 0.3306 0.2584"
+}
+// entity 179 ( omni )
+{
+"name" "light_3034"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "60 -8 -48"
+"light_radius" "124 136 128"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "544"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0279 0.036 0.0315"
+}
+// entity 180 ( omni )
+{
+"name" "light_3035"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 16 4"
+"light_radius" "64 80 68"
+"emit_falloff" "smooth"
+"emit_size" "80"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.361 0.3306 0.2584"
+}
+// entity 181 ( omni )
+{
+"name" "light_3036"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 16 4"
+"light_radius" "64 80 68"
+"emit_falloff" "smooth"
+"emit_size" "80"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.361 0.3306 0.2584"
+}
+// entity 182 ( omni )
+{
+"name" "light_3037"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "12 0 24"
+"light_radius" "140 128 184"
+"emit_falloff" "exponential"
+"emit_size" "147.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3634 0.4582 0.4266"
+}
+// entity 183 ( omni )
+{
+"name" "light_3038"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 -16 4"
+"light_radius" "64 80 132"
+"emit_falloff" "smooth"
+"emit_size" "132"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.361 0.3306 0.2584"
+}
+// entity 184 ( omni )
+{
+"name" "light_3040"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "64 64 160"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "64"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3128 0.4048 0.3496"
+}
+// entity 185 ( omni )
+{
+"name" "light_3043"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-36 0 24"
+"light_radius" "196 104 152"
+"emit_falloff" "exponential"
+"emit_size" "392"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.34 0.306 0.1938"
+"color_demonic" "0.34 0 0"
+}
+// entity 186 ( omni )
+{
+"name" "light_3046"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "16 32 16"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "12.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.8004 0.7544 0.6072"
+"color_demonic" "0.92 0 0"
+}
+// entity 187 ( omni )
+{
+"name" "light_3047"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "16 32 16"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "12.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.8004 0.7544 0.6072"
+"color_demonic" "0.92 0 0"
+}
+// entity 188 ( omni )
+{
+"name" "light_3051"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "40 -24 36"
+"light_radius" "200 176 228"
+"emit_falloff" "exponential"
+"emit_size" "456"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1904 0.2448 0.2414"
+"color_demonic" "0.34 0 0"
+}
+// entity 189 ( omni )
+{
+"name" "light_3053"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-40 0 48"
+"light_radius" "216 108 192"
+"emit_falloff" "exponential"
+"emit_size" "432"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3332 0.289 0.2074"
+}
+// entity 190 ( omni )
+{
+"name" "light_3054"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "48 32 16"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "19.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.8004 0.7544 0.6072"
+}
+// entity 191 ( omni )
+{
+"name" "light_3055"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "48 32 16"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "19.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.8004 0.7544 0.6072"
+}
+// entity 192 ( omni )
+{
+"name" "light_3056"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "48 32 16"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "19.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.8004 0.7544 0.6072"
+}
+// entity 193 ( omni )
+{
+"name" "light_3061"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "32 32 32"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "12.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.8556 0.8004 0.644"
+}
+// entity 194 ( omni )
+{
+"name" "light_3065"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "62 72 64"
+"emit_falloff" "exponential"
+"emit_size" "57.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.79 0.7426 0.6004"
+}
+// entity 195 ( omni )
+{
+"name" "light_3067"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "16 32 16"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "12.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.8004 0.7544 0.6072"
+"color_demonic" "0.92 0 0"
+}
+// entity 196 ( omni )
+{
+"name" "light_3068"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "16 32 16"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "12.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.8004 0.7544 0.6072"
+"color_demonic" "0.92 0 0"
+}
+// entity 197 ( omni )
+{
+"name" "light_3073"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 -24 40"
+"light_radius" "104 172 176"
+"emit_falloff" "exponential"
+"emit_size" "352"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2414 0.2108 0.119"
+}
+// entity 198 ( omni )
+{
+"name" "light_3075"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-44 -48 -16"
+"light_radius" "180 176 128"
+"emit_falloff" "exponential"
+"emit_size" "360"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1394 0.1258 0.0986"
+}
+// entity 199 ( omni )
+{
+"name" "hall1_light4"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-52 12 36"
+"light_radius" "172 112 164"
+"emit_falloff" "exponential"
+"emit_size" "344"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.323 0.3026 0.2312"
+"color_demonic" "0.34 0 0"
+}
+// entity 200 ( omni )
+{
+"name" "light_3092"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-32 -80 16"
+"light_radius" "144 288 96"
+"emit_falloff" "exponential"
+"emit_size" "576"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0612 0.0816 0.0714"
+}
+// entity 201 ( omni )
+{
+"name" "light_3180"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 16 0"
+"light_radius" "80 112 64"
+"emit_falloff" "exponential"
+"emit_size" "89.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.79 0.632 0.3792"
+"color_demonic" "0.79 0 0"
+}
+// entity 202 ( omni )
+{
+"name" "hall1_light3"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-36 12 36"
+"light_radius" "148 112 164"
+"emit_falloff" "exponential"
+"emit_size" "328"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.323 0.3026 0.2312"
+"color_demonic" "0.34 0 0"
+}
+// entity 203 ( omni )
+{
+"name" "hall1_light2"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-28 8 36"
+"light_radius" "140 108 164"
+"emit_falloff" "exponential"
+"emit_size" "328"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.323 0.3026 0.2312"
+"color_demonic" "0.34 0 0"
+}
+// entity 204 ( omni )
+{
+"name" "light_3183"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-16 0 0"
+"light_radius" "96 64 64"
+"emit_falloff" "exponential"
+"emit_size" "192"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.34 0.272 0.1632"
+}
+// entity 205 ( omni )
+{
+"name" "light_3185"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 16 0"
+"light_radius" "64 80 64"
+"emit_falloff" "exponential"
+"emit_size" "160"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.34 0.272 0.1632"
+}
+// entity 206 ( omni )
+{
+"name" "light_3186"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "80 64 64"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "32"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.92 0.736 0.4416"
+}
+// entity 207 ( omni )
+{
+"name" "light_3187"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "16 0 0"
+"light_radius" "96 64 64"
+"emit_falloff" "exponential"
+"emit_size" "192"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.34 0.272 0.1632"
+}
+// entity 208 ( omni )
+{
+"name" "light_3189"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "8 -12 0"
+"light_radius" "76 76 80"
+"emit_falloff" "exponential"
+"emit_size" "160"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.34 0.272 0.1632"
+}
+// entity 209 ( omni )
+{
+"name" "light_3190"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-16 0 0"
+"light_radius" "96 64 64"
+"emit_falloff" "exponential"
+"emit_size" "192"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.34 0.272 0.1632"
+}
+// entity 210 ( omni )
+{
+"name" "light_3191"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 32 0"
+"light_radius" "88 160 64"
+"emit_falloff" "exponential"
+"emit_size" "320"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.34 0.272 0.1632"
+}
+// entity 211 ( omni )
+{
+"name" "light_3192"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "64 32 65"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "26"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.828 0.5796 0.2944"
+}
+// entity 212 ( omni )
+{
+"name" "light_3193"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "80 104 124"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "49.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2944 0.3496 0.3128"
+}
+// entity 213 ( omni )
+{
+"name" "light_3196"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "24 0 0"
+"light_radius" "136 72 64"
+"emit_falloff" "exponential"
+"emit_size" "272"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.34 0.272 0.1632"
+}
+// entity 214 ( omni )
+{
+"name" "light_3197"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "112 80 96"
+"emit_falloff" "exponential"
+"emit_size" "89.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2212 0.2844 0.2686"
+}
+// entity 215 ( omni )
+{
+"name" "light_3199"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "16 128 96"
+"emit_falloff" "exponential"
+"emit_size" "102.4"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.711 0.4977 0.2528"
+}
+// entity 216 ( omni )
+{
+"name" "light_3201"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 8 -32"
+"light_radius" "72 72 224"
+"emit_falloff" "exponential"
+"emit_size" "179.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.7663 0.6557 0.4108"
+}
+// entity 217 ( omni )
+{
+"name" "light_3202"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 -68 32"
+"light_radius" "128 164 180.686"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "722.744"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0828 0.0765 0.0603"
+}
+// entity 218 ( omni )
+{
+"name" "light_3205"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 16 4"
+"light_radius" "48 96 100"
+"emit_falloff" "smooth"
+"emit_size" "100"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3648 0.3382 0.2622"
+}
+// entity 219 ( omni )
+{
+"name" "light_3206"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 16 4"
+"light_radius" "48 96 100"
+"emit_falloff" "smooth"
+"emit_size" "100"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3648 0.3382 0.2622"
+}
+// entity 220 ( omni )
+{
+"name" "light_3209"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "32 32 32"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "12.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.8188 0.8004 0.7268"
+}
+// entity 221 ( omni )
+{
+"name" "light_3210"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "32 32 32"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "12.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.8188 0.8004 0.7268"
+}
+// entity 222 ( omni )
+{
+"name" "light_3211"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-12 0 -16"
+"light_radius" "44 64 64"
+"emit_falloff" "exponential"
+"emit_size" "128"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3128 0.2584 0.1802"
+}
+// entity 223 ( omni )
+{
+"name" "light_3213"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-12 0 -16"
+"light_radius" "44 64 64"
+"emit_falloff" "exponential"
+"emit_size" "128"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3128 0.2584 0.1802"
+}
+// entity 224 ( omni )
+{
+"name" "light_3214"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-12 0 -16"
+"light_radius" "44 64 64"
+"emit_falloff" "exponential"
+"emit_size" "128"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3128 0.2584 0.1802"
+}
+// entity 225 ( omni )
+{
+"name" "light_3215"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-24 0 12"
+"light_radius" "176 152 164"
+"emit_falloff" "exponential"
+"emit_size" "46.9333"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "1.4345 1.2684 0.604"
+}
+// entity 226 ( omni )
+{
+"name" "light_3216"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 32 52"
+"light_radius" "104 128 180"
+"emit_falloff" "smooth"
+"emit_size" "180"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3325 0.294 0.14"
+}
+// entity 227 ( omni )
+{
+"name" "hall1_light1"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "32 -32 20"
+"light_radius" "172 140 148"
+"emit_falloff" "exponential"
+"emit_size" "344"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.323 0.3026 0.2312"
+"color_demonic" "0.34 0 0"
+}
+// entity 228 ( omni )
+{
+"name" "light_3219"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "72 -8 32"
+"light_radius" "264 112 192"
+"emit_falloff" "exponential"
+"emit_size" "528"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.204 0.187 0.1292"
+}
+// entity 229 ( omni )
+{
+"name" "light_3223"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "96 80 48"
+"emit_falloff" "exponential"
+"emit_size" "76.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.5293 0.1738 0.1185"
+}
+// entity 230 ( omni )
+{
+"name" "light_3224"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "48 56 48"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "22.4"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.276 0.3864 0.3496"
+}
+// entity 231 ( omni )
+{
+"name" "light_3225"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "56 40 160"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "64"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.276 0.3312 0.322"
+"color_demonic" "0.92 0 0"
+}
+// entity 232 ( omni )
+{
+"name" "light_3232"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "128 112 144"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "57.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.874 0.8188 0.6256"
+}
+// entity 233 ( omni )
+{
+"name" "light_3234"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "16 0 0"
+"light_radius" "96 64 64"
+"emit_falloff" "exponential"
+"emit_size" "192"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.34 0.272 0.1632"
+"color_demonic" "0.34 0 0"
+}
+// entity 234 ( omni )
+{
+"name" "light_3235"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "16 0 0"
+"light_radius" "96 64 64"
+"emit_falloff" "exponential"
+"emit_size" "192"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.34 0.272 0.1632"
+"color_demonic" "0.34 0 0"
+}
+// entity 235 ( omni )
+{
+"name" "light_3239"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 -24 24"
+"light_radius" "192 216 152"
+"emit_falloff" "exponential"
+"emit_size" "432"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1598 0.136 0.0816"
+}
+// entity 236 ( omni )
+{
+"name" "light_3261"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-16 0 -8"
+"light_radius" "80 64 136"
+"emit_falloff" "exponential"
+"emit_size" "272"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.34 0.2788 0.17"
+}
+// entity 237 ( omni )
+{
+"name" "light_3262"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "44 16 8"
+"emit_falloff" "exponential"
+"emit_size" "35.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.7584 0.7189 0.6162"
+}
+// entity 238 ( omni )
+{
+"name" "light_3263"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "44 16 8"
+"emit_falloff" "exponential"
+"emit_size" "35.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.7584 0.7189 0.6162"
+}
+// entity 239 ( omni )
+{
+"name" "light_3264"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "44 16 8"
+"emit_falloff" "exponential"
+"emit_size" "35.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.7584 0.7189 0.6162"
+}
+// entity 240 ( omni )
+{
+"name" "light_3265"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "32 64 128"
+"emit_falloff" "exponential"
+"emit_size" "102.4"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.79 0.6478 0.395"
+}
+// entity 241 ( omni )
+{
+"name" "light_3266"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "80 64 104"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "41.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2392 0.3128 0.3036"
+}
+// entity 242 ( omni )
+{
+"name" "light_3276"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "128 80 48"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "51.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2024 0.2576 0.2484"
+}
+// entity 243 ( omni )
+{
+"name" "light_3279"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 -24 56"
+"light_radius" "80 180 205.657"
+"emit_falloff" "exponential"
+"emit_size" "411.314"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.323 0.2856 0.136"
+}
+// entity 244 ( omni )
+{
+"name" "light_3280"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "128 160 128"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "64"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2116 0.23 0.2208"
+}
+// entity 245 ( omni )
+{
+"name" "light_3281"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "160 224 128"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "89.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2116 0.23 0.2208"
+}
+// entity 246 ( omni )
+{
+"name" "light_3282"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "160 224 128"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "89.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2116 0.23 0.2208"
+}
+// entity 247 ( omni )
+{
+"name" "light_3283"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "160 224 128"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "89.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2116 0.23 0.2208"
+}
+// entity 248 ( omni )
+{
+"name" "light_3287"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "144 352 128"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "140.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2668 0.2944 0.2852"
+}
+// entity 249 ( omni )
+{
+"name" "light_3292"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "224 88 96"
+"emit_falloff" "exponential"
+"emit_size" "179.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2449 0.2133 0.1738"
+}
+// entity 250 ( omni )
+{
+"name" "light_3293"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "128 192 104"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "76.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2576 0.3036 0.2852"
+}
+// entity 251 ( omni )
+{
+"name" "light_3297"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "8 16 -56"
+"light_radius" "40 80 216"
+"emit_falloff" "exponential"
+"emit_size" "432"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3128 0.0408 0.034"
+}
+// entity 252 ( omni )
+{
+"name" "light_3298"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 24 -56"
+"light_radius" "48 88 216"
+"emit_falloff" "exponential"
+"emit_size" "432"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3128 0.0408 0.034"
+}
+// entity 253 ( omni )
+{
+"name" "light_3299"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "8 16 -56"
+"light_radius" "40 80 216"
+"emit_falloff" "exponential"
+"emit_size" "432"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3128 0.0408 0.034"
+}
+// entity 254 ( omni )
+{
+"name" "light_3300"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "128 48 112"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "51.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2576 0.3036 0.2852"
+}
+// entity 255 ( omni )
+{
+"name" "light_3301"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "64 136 80"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "54.4"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2576 0.3036 0.2852"
+}
+// entity 256 ( omni )
+{
+"name" "light_3303"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "48 96 48"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "38.4"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2576 0.3036 0.2852"
+}
+// entity 257 ( omni )
+{
+"name" "light_3304"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "0 0 0"
+"light_radius" "48 44 64"
+"emit_falloff" "exponential"
+"emit_size" "17.0667"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "1.2696 0.414 0.1242"
+}
+// entity 258 ( omni )
+{
+"name" "light_3305"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "48 32 24"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "19.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2116 0.23 0.2208"
+}
+// entity 259 ( omni )
+{
+"name" "light_3308"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "16 0 4"
+"light_radius" "48 48 36"
+"emit_falloff" "smooth"
+"emit_size" "48"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3648 0.3382 0.2622"
+"color_demonic" "0.38 0 0"
+}
+// entity 260 ( omni )
+{
+"name" "light_3311"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-16 0 4"
+"light_radius" "64 48 68"
+"emit_falloff" "smooth"
+"emit_size" "68"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3648 0.3382 0.2622"
+"color_demonic" "0.38 0 0"
+}
+// entity 261 ( omni )
+{
+"name" "light_3315"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "48 32 24"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "19.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2093 0.2273 0.2201"
+}
+// entity 262 ( omni )
+{
+"name" "light_3320"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "168 200 128"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "80"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2024 0.2576 0.2484"
+}
+// entity 263 ( omni )
+{
+"name" "light_3321"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "72 128 128"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "51.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2024 0.2576 0.2484"
+}
+// entity 264 ( omni )
+{
+"name" "light_3323"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "96 80 64"
+"emit_falloff" "exponential"
+"emit_size" "76.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2607 0.3318 0.3239"
+}
+// entity 265 ( omni )
+{
+"name" "light_3324"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "0 32 32"
+"light_radius" "144 224 192"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "99.5556"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2765 0.2485 0.1645"
+}
+// entity 266 ( omni )
+{
+"name" "light_3327"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-48 0 -24"
+"light_radius" "176 128 88"
+"emit_falloff" "exponential"
+"emit_size" "352"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1156 0.136 0.1292"
+"color_demonic" "0.34 0 0"
+}
+// entity 267 ( omni )
+{
+"name" "light_3329"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "16 32 16"
+"emit_falloff" "exponential"
+"emit_size" "25.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.711 0.6241 0.5056"
+"color_demonic" "0.79 0 0"
+}
+// entity 268 ( omni )
+{
+"name" "light_3331"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "28 4 40"
+"light_radius" "140 76 168"
+"emit_falloff" "exponential"
+"emit_size" "336"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3332 0.289 0.2074"
+}
+// entity 269 ( omni )
+{
+"name" "light_3332"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 36"
+"light_radius" "80 96 164"
+"emit_falloff" "exponential"
+"emit_size" "328"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.323 0.3026 0.2312"
+"color_demonic" "0.34 0 0"
+}
+// entity 270 ( omni )
+{
+"name" "light_3333"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 36"
+"light_radius" "80 96 164"
+"emit_falloff" "exponential"
+"emit_size" "328"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.323 0.3026 0.2312"
+"color_demonic" "0.34 0 0"
+}
+// entity 271 ( omni )
+{
+"name" "light_3335"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 -32 36"
+"light_radius" "120 168 156"
+"emit_falloff" "exponential"
+"emit_size" "336"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2414 0.2108 0.102"
+"color_demonic" "0.34 0 0"
+}
+// entity 272 ( omni )
+{
+"name" "light_3336"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "44 8 8"
+"emit_falloff" "exponential"
+"emit_size" "35.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.7584 0.7189 0.6162"
+"color_demonic" "0.79 0 0"
+}
+// entity 273 ( omni )
+{
+"name" "light_3337"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "44 8 8"
+"emit_falloff" "exponential"
+"emit_size" "35.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.7584 0.7189 0.6162"
+"color_demonic" "0.79 0 0"
+}
+// entity 274 ( omni )
+{
+"name" "light_3338"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "44 8 8"
+"emit_falloff" "exponential"
+"emit_size" "35.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.7584 0.7189 0.6162"
+"color_demonic" "0.79 0 0"
+}
+// entity 275 ( omni )
+{
+"name" "light_3339"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "44 8 8"
+"emit_falloff" "exponential"
+"emit_size" "35.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.7584 0.7189 0.6162"
+"color_demonic" "0.79 0 0"
+}
+// entity 276 ( omni )
+{
+"name" "light_3340"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-64 0 80"
+"light_radius" "208 144 192"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "832"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0639 0.0756 0.0675"
+}
+// entity 277 ( omni )
+{
+"name" "light_3341"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "0 0 0"
+"light_radius" "80 80 80"
+"emit_falloff" "exponential"
+"emit_size" "21.3333"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "1.0212 0.0138 0.0414"
+}
+// entity 278 ( omni )
+{
+"name" "light_3344"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-2 26 -8"
+"light_radius" "82 74 104"
+"emit_falloff" "exponential"
+"emit_size" "208"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3264 0.3026 0.2346"
+}
+// entity 279 ( omni )
+{
+"name" "light_3346"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "8 -24 -8"
+"light_radius" "84 94 136"
+"emit_falloff" "exponential"
+"emit_size" "272"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3264 0.3026 0.2346"
+}
+// entity 280 ( picture )
+{
+"name" "light_3348"
+"emitter" "1"
+"emit_texture" "2"
+}
+// entity 281 ( omni )
+{
+"name" "light_3351"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "40 32 24"
+"emit_falloff" "exponential"
+"emit_size" "32"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.6794 0.6241 0.4898"
+}
+// entity 282 ( omni )
+{
+"name" "light_3353"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "0 0 0"
+"light_radius" "64 64 64"
+"emit_falloff" "exponential"
+"emit_size" "17.0667"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "1.1868 1.0902 0.8556"
+}
+// entity 283 ( omni )
+{
+"name" "light_3354"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "16 32 64"
+"emit_falloff" "exponential"
+"emit_size" "51.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.4582 0.5767 0.5767"
+"color_demonic" "0.79 0 0"
+}
+// entity 284 ( omni )
+{
+"name" "light_3355"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "160 112 96"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "64"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2852 0.368 0.3312"
+}
+// entity 285 ( omni )
+{
+"name" "light_3356"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 -24 -8"
+"light_radius" "76 94 88"
+"emit_falloff" "exponential"
+"emit_size" "188"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3264 0.3026 0.2346"
+}
+// entity 286 ( omni )
+{
+"name" "light_3357"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 -24 -8"
+"light_radius" "72 76 88"
+"emit_falloff" "exponential"
+"emit_size" "176"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3264 0.3026 0.2346"
+}
+// entity 287 ( omni )
+{
+"name" "light_3360"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "56 82 96"
+"emit_falloff" "exponential"
+"emit_size" "76.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2449 0.316 0.2844"
+}
+// entity 288 ( omni )
+{
+"name" "light_3361"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "44 32 16"
+"emit_falloff" "exponential"
+"emit_size" "35.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.7584 0.7189 0.6162"
+}
+// entity 289 ( omni )
+{
+"name" "light_3362"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "80 28 24"
+"emit_falloff" "exponential"
+"emit_size" "64"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.7584 0.7189 0.6162"
+}
+// entity 290 ( omni )
+{
+"name" "light_3363"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "64 39.0198 24"
+"emit_falloff" "exponential"
+"emit_size" "51.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.7584 0.7189 0.6162"
+}
+// entity 291 ( omni )
+{
+"name" "light_3364"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "52 48 80"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "32"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2852 0.368 0.3312"
+}
+// entity 292 ( omni )
+{
+"name" "light_3366"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "48 168 144"
+"emit_falloff" "exponential"
+"emit_size" "134.4"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2923 0.3555 0.3318"
+"color_demonic" "0.79 0 0"
+}
+// entity 293 ( omni )
+{
+"name" "light_3367"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "56 144 80"
+"emit_falloff" "exponential"
+"emit_size" "115.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2923 0.3555 0.3318"
+"color_demonic" "0.79 0 0"
+}
+// entity 294 ( omni )
+{
+"name" "light_3368"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "48 80 80"
+"emit_falloff" "exponential"
+"emit_size" "64"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2923 0.3555 0.3318"
+}
+// entity 295 ( omni )
+{
+"name" "light_3371"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "32 32 28"
+"emit_falloff" "exponential"
+"emit_size" "25.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3792 0.3555 0.2607"
+}
+// entity 296 ( omni )
+{
+"name" "light_3372"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-2 26 -7"
+"light_radius" "34 74 87"
+"emit_falloff" "smooth"
+"emit_size" "87"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3648 0.3382 0.2622"
+}
+// entity 297 ( omni )
+{
+"name" "light_3373"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "2 26 -7"
+"light_radius" "34 74 87"
+"emit_falloff" "smooth"
+"emit_size" "87"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3648 0.3382 0.2622"
+}
+// entity 298 ( omni )
+{
+"name" "light_3374"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-2 27 -7"
+"light_radius" "34 75 87"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "348"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.096 0.089 0.069"
+}
+// entity 299 ( omni )
+{
+"name" "light_3375"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "36 32 72"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "28.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3864 0.506 0.414"
+}
+// entity 300 ( omni )
+{
+"name" "light_3376"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "64 64 72"
+"emit_falloff" "exponential"
+"emit_size" "57.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1975 0.2528 0.2212"
+}
+// entity 301 ( omni )
+{
+"name" "light_3378"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-16 0 4"
+"light_radius" "80 48 60"
+"emit_falloff" "smooth"
+"emit_size" "80"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3648 0.3382 0.2622"
+"color_demonic" "0.38 0 0"
+}
+// entity 302 ( omni )
+{
+"name" "light_3379"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-16 0 4"
+"light_radius" "48 48 36"
+"emit_falloff" "smooth"
+"emit_size" "48"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3648 0.3382 0.2622"
+"color_demonic" "0.38 0 0"
+}
+// entity 303 ( picture )
+{
+"name" "light_3383"
+"emitter" "1"
+"emit_texture" "2"
+}
+// entity 304 ( omni )
+{
+"name" "light_3385"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "24 24 24"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "9.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.8464 0.8096 0.6532"
+"color_demonic" "0.92 0 0"
+}
+// entity 305 ( omni )
+{
+"name" "light_3386"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "24 24 24"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "9.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.8464 0.8096 0.6532"
+"color_demonic" "0.92 0 0"
+}
+// entity 306 ( omni )
+{
+"name" "light_3388"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "24 24 24"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "9.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.8464 0.8096 0.6532"
+"color_demonic" "0.92 0 0"
+}
+// entity 307 ( omni )
+{
+"name" "light_3389"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "24 24 24"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "9.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.8464 0.8096 0.6532"
+"color_demonic" "0.92 0 0"
+}
+// entity 308 ( picture )
+{
+"name" "light_3390"
+"emitter" "1"
+"emit_texture" "2"
+}
+// entity 309 ( picture )
+{
+"name" "light_3391"
+"emitter" "1"
+"emit_texture" "2"
+}
+// entity 310 ( picture )
+{
+"name" "light_3392"
+"emitter" "1"
+"emit_texture" "2"
+}
+// entity 311 ( omni )
+{
+"name" "light_3424"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "0 0 0"
+"light_radius" "64 64 80"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "32"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.6072 0.736 0.6992"
+"color_demonic" "0.92 0 0"
+}
+// entity 312 ( omni )
+{
+"name" "light_3425"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "120 88 195.314"
+"emit_falloff" "exponential"
+"emit_size" "156.2512"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2291 0.2765 0.2607"
+"color_demonic" "0.79 0 0"
+}
+// entity 313 ( omni )
+{
+"name" "light_3426"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "-68 64 48"
+"light_radius" "324 320 240"
+"emit_falloff" "exponential"
+"emit_size" "648"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.221 0.2074 0.1666"
+"color_demonic" "0 0 0"
+}
+// entity 314 ( omni )
+{
+"name" "hall1_light5"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "-60 16 36"
+"light_radius" "180 144 164"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "80"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3325 0.3115 0.238"
+"color_demonic" "0.35 0 0"
+}
+// entity 315 ( omni )
+{
+"name" "light_3429"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "56 60 32"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "24"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2116 0.276 0.2668"
+}
+// entity 316 ( omni )
+{
+"name" "light_3430"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "30 60 48"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "24"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2116 0.276 0.2668"
+}
+// entity 317 ( omni )
+{
+"name" "light_3432"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "12 0 -32"
+"light_radius" "76 96 211.314"
+"emit_falloff" "exponential"
+"emit_size" "422.628"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3094 0.1836 0.0476"
+"color_demonic" "0.34 0 0"
+}
+// entity 318 ( omni )
+{
+"name" "light_3433"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 -8 48"
+"light_radius" "104 84 176"
+"emit_falloff" "exponential"
+"emit_size" "352"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2448 0.2108 0.119"
+"color_demonic" "0.34 0 0"
+}
+// entity 319 ( picture )
+{
+"name" "light_3435"
+"emitter" "1"
+"emit_texture" "2"
+}
+// entity 320 ( picture )
+{
+"name" "light_3436"
+"emitter" "1"
+"emit_texture" "2"
+}
+// entity 321 ( picture )
+{
+"name" "light_3437"
+"emitter" "1"
+"emit_texture" "2"
+}
+// entity 322 ( omni )
+{
+"name" "light_3439"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-12 0 52"
+"light_radius" "92 68 180"
+"emit_falloff" "exponential"
+"emit_size" "360"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2958 0.2754 0.2074"
+"color_demonic" "0.34 0 0"
+}
+// entity 323 ( omni )
+{
+"name" "light_3440"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "0 0 0"
+"light_radius" "80 80 128"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "51.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.6808 0.0092 0.0276"
+}
+// entity 324 ( omni )
+{
+"name" "light_3441"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "0 0 0"
+"light_radius" "80 80 128"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "51.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.6808 0.0092 0.0276"
+}
+// entity 325 ( omni )
+{
+"name" "light_3443"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "16 16 16"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "6.4"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3588 0.92 0.8832"
+}
+// entity 326 ( omni )
+{
+"name" "light_3444"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "16 16 16"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "6.4"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3588 0.92 0.8832"
+}
+// entity 327 ( omni )
+{
+"name" "light_3445"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "16 16 16"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "6.4"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3588 0.92 0.8832"
+}
+// entity 328 ( omni )
+{
+"name" "light_3446"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "80 24 64"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "32"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2392 0.3128 0.3036"
+"color_demonic" "0.92 0 0"
+}
+// entity 329 ( omni )
+{
+"name" "light_3447"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-8 0 16"
+"light_radius" "104 80 48"
+"emit_falloff" "exponential"
+"emit_size" "208"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1836 0.1734 0.1496"
+"color_demonic" "0.34 0 0"
+}
+// entity 330 ( omni )
+{
+"name" "light_3450"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "16 16 32"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "12.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3128 0.4508 0.4416"
+}
+// entity 331 ( omni )
+{
+"name" "light_3452"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "8 44 8"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "17.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.8832 0.8372 0.7176"
+"color_demonic" "0.92 0 0"
+}
+// entity 332 ( omni )
+{
+"name" "light_3453"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "8 44 8"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "17.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.8832 0.8372 0.7176"
+"color_demonic" "0.92 0 0"
+}
+// entity 333 ( omni )
+{
+"name" "light_3455"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "-32 0 40"
+"light_radius" "144 72 168"
+"emit_falloff" "exponential"
+"emit_size" "336"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3332 0.289 0.2074"
+}
+// entity 334 ( omni )
+{
+"name" "light_3477"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "48 64 -16"
+"light_radius" "176 160 144"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "704"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0585 0.0558 0.045"
+}
+// entity 335 ( omni )
+{
+"name" "light_3465"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "200.662 48 56"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "80.2648"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.8004 0.2668 0.138"
+}
+// entity 336 ( omni )
+{
+"name" "light_3478"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "80 64 64"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "32"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.6494 0.5123 0.3103"
+}
+// entity 337 ( omni )
+{
+"name" "light_3479"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "80 64 64"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "32"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.6494 0.5123 0.3103"
+}
+// entity 338 ( omni )
+{
+"name" "light_3480"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "44 8 8"
+"emit_falloff" "exponential"
+"emit_size" "35.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.7584 0.7189 0.6162"
+}
+// entity 339 ( omni )
+{
+"name" "light_3481"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "44 8 8"
+"emit_falloff" "exponential"
+"emit_size" "35.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.7584 0.7189 0.6162"
+}
+// entity 340 ( omni )
+{
+"name" "light_3482"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "44 8 8"
+"emit_falloff" "exponential"
+"emit_size" "35.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.7584 0.7189 0.6162"
+}
+// entity 341 ( omni )
+{
+"name" "light_3483"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "44 64 16"
+"emit_falloff" "exponential"
+"emit_size" "51.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.7584 0.7189 0.6162"
+}
+// entity 342 ( omni )
+{
+"name" "light_3459"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "80 64 64"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "32"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.92 0.736 0.4416"
+}
+// entity 343 ( omni )
+{
+"name" "light_3460"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "80 64 64"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "32"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.92 0.736 0.4416"
+}
+// entity 344 ( omni )
+{
+"name" "light_3461"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "88 -212 44"
+"light_radius" "240 604 300"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "2416"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0585 0.0729 0.0675"
+}
+// entity 345 ( omni )
+{
+"name" "light_3462"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-136 -216 48"
+"light_radius" "296 608 304"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "2432"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0585 0.0729 0.0675"
+}
+// entity 346 ( omni )
+{
+"name" "light_3470"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "48 20 32"
+"light_radius" "208 84 136"
+"emit_falloff" "exponential"
+"emit_size" "416"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.34 0.3094 0.2448"
+}
+// entity 347 ( omni )
+{
+"name" "light_3471"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "80 64 64"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "32"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.92 0.736 0.4416"
+}
+// entity 348 ( omni )
+{
+"name" "light_3472"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "80 64 64"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "32"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.92 0.736 0.4416"
+}
+// entity 349 ( omni )
+{
+"name" "light_3473"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "80 64 64"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "32"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.92 0.736 0.4416"
+}
+// entity 350 ( omni )
+{
+"name" "light_3474"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "80 64 64"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "32"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.92 0.736 0.4416"
+}
+// entity 351 ( omni )
+{
+"name" "light_3475"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "80 64 64"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "32"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.92 0.736 0.4416"
+}
+// entity 352 ( omni )
+{
+"name" "light_3476"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "80 64 64"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "32"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.92 0.736 0.4416"
+}
+// entity 353 ( omni )
+{
+"name" "light_3485"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "144 64 -16"
+"light_radius" "224 144 144"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "896"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0378 0.036 0.0288"
+}
+// entity 354 ( omni )
+{
+"name" "light_3486"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "0 -48 32"
+"light_radius" "96 144 224"
+"emit_falloff" "exponential"
+"emit_size" "448"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.221 0.2754 0.255"
+}
+// entity 355 ( omni )
+{
+"name" "light_3487"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "24 16 36"
+"light_radius" "128 176 228"
+"emit_falloff" "exponential"
+"emit_size" "456"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.221 0.2754 0.255"
+}
+// entity 356 ( omni )
+{
+"name" "light_3488"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-18 -2 -4"
+"light_radius" "98 66 68"
+"emit_falloff" "exponential"
+"emit_size" "196"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.34 0.272 0.1632"
+}
+// entity 357 ( omni )
+{
+"name" "light_3489"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 20 0"
+"light_radius" "64 100 64"
+"emit_falloff" "exponential"
+"emit_size" "200"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.34 0.272 0.1632"
+}
+// entity 358 ( omni )
+{
+"name" "light_3490"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "80 103.314 101.657"
+"emit_falloff" "exponential"
+"emit_size" "82.6512"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2528 0.2923 0.2686"
+}
+// entity 359 ( omni )
+{
+"name" "light_3491"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "16 0 0"
+"light_radius" "80 48 64"
+"emit_falloff" "exponential"
+"emit_size" "160"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.34 0.272 0.1632"
+}
+// entity 360 ( omni )
+{
+"name" "light_3492"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 -16 0"
+"light_radius" "96 80 80"
+"emit_falloff" "exponential"
+"emit_size" "192"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.34 0.272 0.1632"
+}
+// entity 361 ( omni )
+{
+"name" "light_3494"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 -48 52"
+"light_radius" "128 160 212"
+"emit_falloff" "exponential"
+"emit_size" "424"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.34 0.306 0.1938"
+}
+// entity 362 ( omni )
+{
+"name" "light_3497"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "12 12 12"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "4.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.8004 0.7544 0.6072"
+"color_demonic" "0.92 0 0"
+}
+// entity 363 ( omni )
+{
+"name" "light_3498"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "80 64 64"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "32"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.92 0.736 0.4416"
+}
+// entity 364 ( omni )
+{
+"name" "light_3499"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "80 64 64"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "32"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.92 0.736 0.4416"
+}
+// entity 365 ( omni )
+{
+"name" "light_3500"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "8 28 32"
+"light_radius" "80 188 152"
+"emit_falloff" "exponential"
+"emit_size" "376"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.34 0.3094 0.2448"
+}
+// entity 366 ( omni )
+{
+"name" "light_3502"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 -28 32"
+"light_radius" "80 108 144"
+"emit_falloff" "exponential"
+"emit_size" "288"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.34 0.3094 0.2448"
+}
+// entity 367 ( omni )
+{
+"name" "light_19"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-1 4 11"
+"light_radius" "33 36 43"
+"emit_falloff" "exponential"
+"emit_size" "86"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1904 0.2278 0.2346"
+}
+// entity 368 ( omni )
+{
+"name" "door1_light"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 24 55"
+"light_radius" "80 88 151"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "604"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0738 0.0684 0.0504"
+}
+// entity 369 ( omni )
+{
+"name" "door2_light"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 -24 59"
+"light_radius" "80 88 155"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "620"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0738 0.0684 0.0504"
+}
+// entity 370 ( omni )
+{
+"name" "light_3505"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "96 96 128"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "51.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2024 0.2576 0.2484"
+}
+// entity 371 ( omni )
+{
+"name" "light_3507"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "96 96 128"
+"emit_falloff" "exponential"
+"emit_size" "34.1333"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3322 0.4228 0.4077"
+}
+// entity 372 ( omni )
+{
+"name" "light_3508"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "80 192 128"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "76.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2024 0.2576 0.2484"
+}
+// entity 373 ( omni )
+{
+"name" "light_3509"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "80 192 128"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "76.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2024 0.2576 0.2484"
+}
+// entity 374 ( omni )
+{
+"name" "light_3510"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "96 96 128"
+"emit_falloff" "exponential"
+"emit_size" "34.1333"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3322 0.4228 0.4077"
+}
+// entity 375 ( omni )
+{
+"name" "light_3511"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "40 32 24"
+"emit_falloff" "exponential"
+"emit_size" "11.4286"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "1.79 1.7184 1.5394"
+"color_demonic" "1.79 0 0"
+}
+// entity 376 ( omni )
+{
+"name" "light_3518"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "16 16 24"
+"emit_falloff" "exponential"
+"emit_size" "19.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2923 0.3871 0.395"
+}
+// entity 377 ( omni )
+{
+"name" "light_3521"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "20 20 24"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "9.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.46 0.6624 0.644"
+}
+// entity 378 ( omni )
+{
+"name" "light_3522"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "20 20 24"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "9.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.46 0.6624 0.644"
+}
+// entity 379 ( omni )
+{
+"name" "light_3525"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "26 20 24"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "10.4"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.46 0.6624 0.644"
+}
+// entity 380 ( omni )
+{
+"name" "light_3526"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "20 40 24"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "16"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.5428 0.8464 0.8372"
+}
+// entity 381 ( omni )
+{
+"name" "light_3528"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "32 32 64"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "25.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3312 0.4324 0.3588"
+}
+// entity 382 ( omni )
+{
+"name" "light_3529"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "32 32 24"
+"emit_falloff" "exponential"
+"emit_size" "25.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3792 0.3555 0.2607"
+}
+// entity 383 ( omni )
+{
+"name" "nuklight_1"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "128 288 56"
+"emit_falloff" "exponential"
+"emit_size" "230.4"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.316 0.3871 0.2449"
+}
+// entity 384 ( omni )
+{
+"name" "light_4563"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "256 160 256"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "102.4"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1564 0.2024 0.2024"
+}
+// entity 385 ( omni )
+{
+"name" "light_4564"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "256 160 256"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "102.4"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1564 0.2024 0.2024"
+}
+// entity 386 ( omni )
+{
+"name" "light_4565"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "256 128 128"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "102.4"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1564 0.2024 0.2024"
+}
+// entity 387 ( omni )
+{
+"name" "light_4566"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "160 256 160"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "102.4"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1564 0.2024 0.2024"
+}
+// entity 388 ( omni )
+{
+"name" "light_4569"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "24 24 64"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "25.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.92 0.046 0"
+}
+// entity 389 ( omni )
+{
+"name" "light_4573"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-28 -8 -52"
+"light_radius" "92 88 212"
+"emit_falloff" "exponential"
+"emit_size" "424"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2346 0.2074 0.1598"
+}
+// entity 390 ( omni )
+{
+"name" "light_2926"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-14 0 68"
+"light_radius" "78 128 196"
+"emit_falloff" "exponential"
+"emit_size" "392"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.34 0.34 0.34"
+}
+// entity 391 ( omni )
+{
+"name" "light_2928"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "24 4 68"
+"light_radius" "88 132 196"
+"emit_falloff" "exponential"
+"emit_size" "392"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.34 0.34 0.34"
+}
+// entity 392 ( omni )
+{
+"name" "light_4576"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "2 16 68"
+"light_radius" "130 80 196"
+"emit_falloff" "exponential"
+"emit_size" "392"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.34 0.34 0.34"
+}
+// entity 393 ( omni )
+{
+"name" "light_4577"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 -20 68"
+"light_radius" "128 84 196"
+"emit_falloff" "exponential"
+"emit_size" "392"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.34 0.34 0.34"
+}
+// entity 394 ( omni )
+{
+"name" "light_4578"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-32 -32 -48"
+"light_radius" "96 96 128"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "512"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0231 0.0286 0.0275"
+}
+// entity 395 ( omni )
+{
+"name" "light_4580"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "16 16 16"
+"emit_falloff" "exponential"
+"emit_size" "12.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.5214 0.474 0.3318"
+}
+// entity 396 ( omni )
+{
+"name" "rev_light1"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-24 48 -20"
+"light_radius" "104 144 116"
+"emit_falloff" "exponential"
+"emit_size" "288"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0 0 0"
+}
+// entity 397 ( omni )
+{
+"name" "light_4582"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "2 -1 -10"
+"light_radius" "222 177 202"
+"emit_falloff" "exponential"
+"emit_size" "177.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3318 0.3318 0.3318"
+}
+// entity 398 ( omni )
+{
+"name" "light_4588"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 56"
+"light_radius" "40 40 126"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "504"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.09 0.0593 0.0138"
+}
+// entity 399 ( omni )
+{
+"name" "light_4589"
+"emitter" "1"
+"emit_shape" "omni"
+"emit_texture" "1"
+"light_center" "-4 8 44"
+"light_radius" "54 58 114"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "456"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0855 0.0819 0.0693"
+}
+// entity 400 ( omni )
+{
+"name" "light_4591"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-36 44 32"
+"light_radius" "164 236 112"
+"emit_falloff" "exponential"
+"emit_size" "472"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1598 0.1462 0.102"
+}
+// entity 401 ( picture )
+{
+"name" "light_4592"
+"emitter" "1"
+"emit_texture" "2"
+}
+// entity 402 ( omni )
+{
+"name" "light_4593"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-20 -12 8"
+"light_radius" "84 60 84"
+"emit_falloff" "exponential"
+"emit_size" "168"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0986 0.119 0.1156"
+}
+// entity 403 ( omni )
+{
+"name" "light_4594"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "32 32 32"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "12.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.5152 0.6164 0.6348"
+}
+// entity 404 ( omni )
+{
+"name" "light_4597"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-16 0 0"
+"light_radius" "64 64 80"
+"emit_falloff" "exponential"
+"emit_size" "160"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.34 0.272 0.1632"
+}
+// entity 405 ( omni )
+{
+"name" "light_4598"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-52 -20 32"
+"light_radius" "132 148 96"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "592"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0423 0.0387 0.027"
+}
+// entity 406 ( omni )
+{
+"name" "light_4599"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "80 56 64"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "32"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.552 0.506 0.3956"
+}
+// entity 407 ( omni )
+{
+"name" "light_4600"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "96 128 128"
+"emit_falloff" "exponential"
+"emit_size" "102.4"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.3239 0.395 0.3871"
+}
+// entity 408 ( omni )
+{
+"name" "light_4601"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-80 -32 672"
+"light_radius" "1380 1332 1952"
+"emit_falloff" "exponential"
+"emit_size" "3904"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.34 0.2244 0.0952"
+}
+// entity 409 ( omni )
+{
+"name" "light_4605"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 18 -70"
+"light_radius" "150 168 198"
+"emit_falloff" "exponential"
+"emit_size" "396"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0918 0.0068 0.0068"
+}
+// entity 410 ( omni )
+{
+"name" "light_4609"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 22 14"
+"light_radius" "112 134 46"
+"emit_falloff" "exponential"
+"emit_size" "268"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0918 0.0068 0.0068"
+}
+// entity 411 ( omni )
+{
+"name" "light_4613"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "16 16 16"
+"emit_falloff" "exponential"
+"emit_size" "12.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.5214 0.474 0.3318"
+}
+// entity 412 ( omni )
+{
+"name" "light_4615"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "84 124 96.6491"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "49.6"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.276 0.2208 0.1288"
+}
+// entity 413 ( omni )
+{
+"name" "light_4616"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 -60"
+"light_radius" "68 77.6572 169.657"
+"emit_falloff" "exponential"
+"emit_size" "339.314"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1462 0.1156 0.068"
+}
+// entity 414 ( omni )
+{
+"name" "light_4618"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-168 -64 -8"
+"light_radius" "261.4252 186.798 96"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "1045.7008"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0117 0.0171 0.0162"
+}
+// entity 415 ( omni )
+{
+"name" "light_4620"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-40 0 -28"
+"light_radius" "152 303.926 124"
+"emit_falloff" "exponential"
+"emit_size" "607.852"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1292 0.119 0.0918"
+"color_demonic" "0.34 0 0"
+}
+// entity 416 ( omni )
+{
+"name" "light_4621"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-24 0 -76"
+"light_radius" "136 127.185 235.283"
+"emit_falloff" "exponential"
+"emit_size" "470.566"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1292 0.119 0.0918"
+"color_demonic" "0.34 0 0"
+}
+// entity 417 ( omni )
+{
+"name" "light_4622"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "24 -24 8"
+"light_radius" "112 115.3137 144"
+"emit_falloff" "exponential"
+"emit_size" "288"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0952 0.1326 0.1326"
+"color_demonic" "0.2173 0.0133 0.0067"
+}
+// entity 418 ( omni )
+{
+"name" "light_4623"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 8"
+"light_radius" "80 83.3137 144"
+"emit_falloff" "exponential"
+"emit_size" "115.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2212 0.3081 0.3081"
+"color_demonic" "0.505 0.031 0.0155"
+}
+// entity 419 ( omni )
+{
+"name" "light_4624"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "-32 0 24"
+"light_radius" "150.111 148.686 193.889"
+"emit_falloff" "exponential"
+"emit_size" "387.778"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0884 0.0816 0.0646"
+"color_demonic" "0.34 0 0"
+}
+// entity 420 ( omni )
+{
+"name" "light_4625"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 -16"
+"light_radius" "78.111 132.686 136"
+"emit_falloff" "exponential"
+"emit_size" "108.8"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2449 0.2133 0.1738"
+"color_demonic" "0.79 0 0"
+}
+// entity 421 ( omni )
+{
+"name" "light_4626"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 -16"
+"light_radius" "198.111 106.797 136"
+"emit_falloff" "exponential"
+"emit_size" "158.4888"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2449 0.2133 0.1738"
+"color_demonic" "0.79 0 0"
+}
+// entity 422 ( omni )
+{
+"name" "light_4627"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 -16"
+"light_radius" "72.2048 170.797 136"
+"emit_falloff" "exponential"
+"emit_size" "136.6376"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2449 0.2133 0.1738"
+"color_demonic" "0.79 0 0"
+}
+// entity 423 ( omni )
+{
+"name" "light_4628"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 36 -32"
+"light_radius" "66.3431 112.9443 96"
+"emit_falloff" "exponential"
+"emit_size" "225.8886"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1292 0.1224 0.102"
+}
+// entity 424 ( omni )
+{
+"name" "light_4629"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "2 -6 -7"
+"light_radius" "138.985 70 79"
+"emit_falloff" "exponential"
+"emit_size" "111.188"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.5293 0.4898 0.3792"
+}
+// entity 425 ( omni )
+{
+"name" "light_4630"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "136 -8 32"
+"light_radius" "206.7018 91.3137 160"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "826.8072"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0315 0.0405 0.0396"
+}
+// entity 426 ( omni )
+{
+"name" "light_4631"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 -52 4"
+"light_radius" "80 172 116"
+"emit_falloff" "exponential"
+"emit_size" "344"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1156 0.0986 0.0816"
+}
+// entity 427 ( omni )
+{
+"name" "light_4632"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 -52 4"
+"light_radius" "112 172 156"
+"emit_falloff" "exponential"
+"emit_size" "344"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1156 0.0986 0.0816"
+}
+// entity 428 ( omni )
+{
+"name" "light_4633"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 -12 -44"
+"light_radius" "128 140 164"
+"emit_falloff" "exponential"
+"emit_size" "328"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.1156 0.0986 0.0816"
+}
+// entity 429 ( omni )
+{
+"name" "light_4634"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 0 0"
+"light_radius" "96 96 128"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "51.2"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.2024 0.2576 0.2484"
+}
+// entity 430 ( omni )
+{
+"name" "light_4635"
+"emitter" "1"
+"emit_shape" "omni"
+"light_center" "0 -58.9916 -24.3549"
+"light_radius" "60 90.9916 134.8429"
+"emit_falloff" "invsquare_clamped"
+"emit_size" "539.3716"
+"emit_start" "0"
+"emit_auto_range" "0"
+"_color" "0.0459 0.0432 0.0396"
+}

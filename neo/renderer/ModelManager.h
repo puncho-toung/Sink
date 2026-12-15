@@ -70,6 +70,7 @@ public:
 	int						startframe;
 	int						endframe;
 	int						framerate;
+	bool					framerateExplicit;
 	float					xyzPrecision;
 	float					quatPrecision;
 	idStr					align;
@@ -142,6 +143,10 @@ public:
 	// returns NULL if not loadable
 	virtual	idRenderModel* 	CheckModel( const char* modelName ) = 0;
 
+	// Legacy-only lookups that bypass r_preferGltf redirection (for collision & dmap T-junctions)
+	virtual idRenderModel*	FindModelLegacy( const char* modelName ) { return FindModel( modelName ); }
+	virtual idRenderModel*	CheckModelLegacy( const char* modelName ) { return CheckModel( modelName ); }
+
 	//puncho - P2b.1.6: true when the model is in the list and loaded; never loads, reloads or marks it referenced
 	virtual bool			IsResident( const char* modelName ) const = 0;
 
@@ -171,6 +176,9 @@ public:
 
 	// print memory info
 	virtual	void			PrintMemInfo( MemInfo_t* mi ) = 0;
+
+	//puncho - P2b.0.2: the bytes of the loaded models (listModels' sum); count is the number of them
+	virtual int64			GetResidentBytes( int& count ) const = 0;
 };
 
 // this will be statically pointed at a private implementation

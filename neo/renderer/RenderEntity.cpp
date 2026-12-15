@@ -61,6 +61,7 @@ idRenderEntityLocal::idRenderEntityLocal()
 	entityRefs				= NULL;
 	firstInteraction		= NULL;
 	lastInteraction			= NULL;
+	surfLights				= NULL;		// track F ( F7 )
 	needsPortalSky			= false;
 }
 
@@ -106,6 +107,7 @@ idRenderLightLocal::idRenderLightLocal()
 	uniqueId				= 0;
 	areaNum					= 0;
 	lastModifiedFrameNum	= 0;
+	lastShapeFrameNum		= 0;		// TRACK V ( V5 )
 	lightShader				= NULL;
 	falloffImage			= NULL;
 	globalLightOrigin		= vec3_zero;

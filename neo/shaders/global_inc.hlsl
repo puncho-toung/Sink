@@ -29,6 +29,26 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "vulkan.hlsli"
 
+// ---- MS ( the shading sets, 2026-11-30 ): USE_SHADING_EXT 1 = every option live behind a uniform switch ( the _ext rows ),
+// 2 = the defaults ( S2, S3; since 2026-12-01 J12's round widening; since 2026-12-05 the owner's settings: T1 on, the metal
+// ramp on, no bump contrast, no horizon bend ) as constants and no other option's code ( the _def rows ); undefined = the
+// code before the options ( the plain rows: contrast 0.8 to 1.2, bend 2.5 at 0.15, no T1, no ramp ) ----
+#if defined( USE_SHADING_EXT ) && ( USE_SHADING_EXT == 1 )
+	#define MS_LIVE 1
+#else
+	#define MS_LIVE 0
+#endif
+#if defined( USE_SHADING_EXT ) && ( USE_SHADING_EXT == 2 )
+	#define MS_DEF 1
+#else
+	#define MS_DEF 0
+#endif
+// S2's slope: the facing gate is saturate( 1 + 8 L.z ), fading direct light out within about 7 degrees past the
+// geometric terminator; a constant since 2026-11-30, when its parameter lane went to T1's strength
+#define MS_FACING_STEEPNESS 8.0
+// ---- END MS ----
+
+
 // *INDENT-OFF*
 /* SRS - Disable global renderparms and use reduced-size constant buffer / push constant subsets
 cbuffer globals : register( b0 VK_DESCRIPTOR_SET( 0 ) )

@@ -43,6 +43,46 @@ If you have questions concerning this license or the applicable additional terms
 
 //#define OUPUT_BSP_STATS_PER_GRID_CELL
 
+//puncho start - Phase 2C P2.2: leaf nodes merged away are freed after the merging (TryMergeLeafNodes)
+idCVar aas_mergeLeafFix( "aas_mergeLeafFix", "1", CVAR_TOOL | CVAR_BOOL, "1 = a leaf node merged away is kept, empty, until the merging ends, and every reference the tree still has to it is then replaced by the leaf node it was merged into; 0 = v0001.7k's merging, which can leave references to merged leaf nodes, deleted ones among them" );
+//puncho end
+
+//puncho start - Phase 2C P2.3: brush fragments in a sliver of their leaf
+idCVar aas_leafSliverFix( "aas_leafSliverFix", "1", CVAR_TOOL | CVAR_BOOL, "1 = a solid brush fragment gives its BSP leaf no contents when the leaf reaches less than a unit behind one of the fragment's sides and more than a unit in front of it and the fragment fills less than half the leaf: a sliver the BSP's split epsilon left in the leaf; water, cluster portal and obstacle fragments always give theirs; 0 = every fragment gives its contents, as in v0001.7l" );
+
+#define LEAF_SLIVER_DEPTH				1.0f
+//puncho end
+
+//puncho start - Phase 2C P2.2
+/*
+============
+SplitWindingDouble
+
+idWinding::Split of a float winding with the new points made in double (idDWinding::Split) and rounded once per
+coordinate: in float the crossing of a portal edge with a plane far from the origin is off by about the rounding of the
+point distances over their difference. With the portal splits in float as well, the aas48 area spread over copies of a
+map at 0, 28k and 30k was 0.8 points higher for integer content and 0.6 for rotated (P2.2 plan D, 66 maps). Takes the
+float split when a piece overflows idDWinding.
+============
+*/
+static int SplitWindingDouble( const idWinding& w, const idPlane& plane, const float epsilon, idWinding** front, idWinding** back )
+{
+	idDWinding dw, dfront, dback;
+	idDPlane dplane;
+
+	dplane.FromPlane( plane );
+	dw.FromWinding( w, vec3_origin );
+	const int side = dw.Split( dplane, epsilon, dfront, dback );
+	if( dw.Overflowed() || dfront.Overflowed() )
+	{
+		return w.Split( plane, epsilon, front, back );
+	}
+	*front = ( side != SIDE_BACK ) ? dfront.ToWinding( vec3_origin ) : NULL;
+	*back = ( side != SIDE_FRONT ) ? dback.ToWinding( vec3_origin ) : NULL;
+	return side;
+}
+//puncho end
+
 
 //===============================================================
 //
@@ -192,7 +232,16 @@ int idBrushBSPPortal::Split( const idPlane& splitPlane, idBrushBSPPortal** front
 	idWinding* frontWinding, *backWinding;
 
 	( *front ) = ( *back ) = NULL;
-	winding->Split( splitPlane, 0.1f, &frontWinding, &backWinding );
+	//puncho start - Phase 2C P2.2: in double
+	if( aas_brushWindingsDouble.GetBool() )
+	{
+		SplitWindingDouble( *winding, splitPlane, 0.1f, &frontWinding, &backWinding );
+	}
+	else
+	{
+		winding->Split( splitPlane, 0.1f, &frontWinding, &backWinding );
+	}
+	//puncho end
 	if( frontWinding )
 	{
 		( *front ) = new idBrushBSPPortal();
@@ -246,6 +295,7 @@ idBrushBSPNode::idBrushBSPNode()
 	children[0] = children[1] = NULL;
 	areaNum = 0;
 	occupied = 0;
+	mergedInto = NULL;	//puncho - Phase 2C P2.2
 }
 
 /*
@@ -361,6 +411,40 @@ bool idBrushBSPNode::TestLeafNode()
 	return true;
 }
 
+//puncho start - Phase 2C P2.2
+/*
+============
+idBrushBSPNode::MidWindingDouble
+
+Split's mid winding in double: the 2^18 square on the split plane clipped by the node's portal planes, rounded once
+per coordinate; NULL when nothing is left. Returns false, setting nothing, when a clip overflows idDWinding.
+============
+*/
+bool idBrushBSPNode::MidWindingDouble( const idPlane& splitPlane, idWinding** mid ) const
+{
+	idDWinding w;
+	idDPlane plane;
+	int s;
+
+	plane.FromPlane( splitPlane );
+	w.BaseForPlane( plane, MAX_WORLD_SIZE );
+	bool left = true;
+	for( const idBrushBSPPortal* p = portals; p && left; p = p->next[s] )
+	{
+		s = ( p->nodes[1] == this );
+		idDPlane portalPlane;
+		portalPlane.FromPlane( p->plane );
+		left = w.Clip( s ? -portalPlane : portalPlane, 0.1f, false );
+	}
+	if( w.Overflowed() )
+	{
+		return false;
+	}
+	*mid = left ? w.ToWinding( vec3_origin ) : NULL;
+	return true;
+}
+//puncho end
+
 /*
 ============
 idBrushBSPNode::Split
@@ -373,20 +457,25 @@ bool idBrushBSPNode::Split( const idPlane& splitPlane, int splitPlaneNum )
 	idBrushBSPPortal* p, *midPortal, *newPortals[2];
 	idBrushBSPNode* newNodes[2];
 
-	mid = new idWinding( splitPlane.Normal(), splitPlane.Dist() );
-
-	for( p = portals; p && mid; p = p->next[s] )
+	//puncho start - Phase 2C P2.2: the mid winding in double; in float as before if a clip overflows
+	if( !aas_brushWindingsDouble.GetBool() || !MidWindingDouble( splitPlane, &mid ) )
 	{
-		s = ( p->nodes[1] == this );
-		if( s )
+		mid = new idWinding( splitPlane.Normal(), splitPlane.Dist() );
+
+		for( p = portals; p && mid; p = p->next[s] )
 		{
-			mid = mid->Clip( -p->plane, 0.1f, false );
-		}
-		else
-		{
-			mid = mid->Clip( p->plane, 0.1f, false );
+			s = ( p->nodes[1] == this );
+			if( s )
+			{
+				mid = mid->Clip( -p->plane, 0.1f, false );
+			}
+			else
+			{
+				mid = mid->Clip( p->plane, 0.1f, false );
+			}
 		}
 	}
+	//puncho end
 
 	if( !mid )
 	{
@@ -487,28 +576,123 @@ int idBrushBSPNode::PlaneSide( const idPlane& plane, float epsilon ) const
 	return SIDE_BACK;
 }
 
+//puncho start - R2 widening: the floods of this file through the portals of leaf nodes (RemoveFlagFlood,
+// FloodThroughPortals, MeltFlood) called themselves once per leaf node. On open ground one flood passes through
+// nearly every leaf node, and the calls did not fit the 1 MB stack of a Windows build (measured: "[Melt Portals]"
+// was the last line of the AAS compile of a 10,159-area tile). They are loops now; the node each call was working
+// on and the next of its portals are kept here. The nodes are visited in the order the calls visited them.
+typedef struct brushBSPFloodFrame_s
+{
+	idBrushBSPNode* 		node;			// the node a call was working on
+	idBrushBSPPortal* 		portal;			// the next of its portals to look at
+	int						depth;			// FloodThroughPortals: the depth the node was given
+} brushBSPFloodFrame_t;
+
+class idBrushBSPFloodStack
+{
+public:
+	idBrushBSPFloodStack()
+	{
+		frames = localFrames;
+		numFrames = 0;
+		maxFrames = NUM_LOCAL_FRAMES;
+	}
+	~idBrushBSPFloodStack()
+	{
+		if( frames != localFrames )
+		{
+			Mem_Free( frames );
+		}
+	}
+	void					Push( idBrushBSPNode* node, idBrushBSPPortal* portal, int depth )
+	{
+		if( numFrames == maxFrames )
+		{
+			// most floods stay inside the local frames; a deep one doubles its memory each time it runs out
+			brushBSPFloodFrame_t* grown = ( brushBSPFloodFrame_t* ) Mem_Alloc( ( size_t )maxFrames * 2 * sizeof( brushBSPFloodFrame_t ), TAG_AAS );
+			memcpy( grown, frames, numFrames * sizeof( brushBSPFloodFrame_t ) );
+			if( frames != localFrames )
+			{
+				Mem_Free( frames );
+			}
+			frames = grown;
+			maxFrames *= 2;
+		}
+		frames[numFrames].node = node;
+		frames[numFrames].portal = portal;
+		frames[numFrames].depth = depth;
+		numFrames++;
+	}
+	bool					Pop( idBrushBSPNode*& node, idBrushBSPPortal*& portal, int& depth )
+	{
+		if( numFrames == 0 )
+		{
+			return false;
+		}
+		numFrames--;
+		node = frames[numFrames].node;
+		portal = frames[numFrames].portal;
+		depth = frames[numFrames].depth;
+		return true;
+	}
+
+private:
+	idBrushBSPFloodStack( const idBrushBSPFloodStack& );		// not copyable: two copies would free one block
+	void					operator=( const idBrushBSPFloodStack& );
+	enum { NUM_LOCAL_FRAMES = 64 };
+	brushBSPFloodFrame_t	localFrames[NUM_LOCAL_FRAMES];
+	brushBSPFloodFrame_t* 	frames;
+	int						numFrames;
+	int						maxFrames;
+};
+//puncho end - R2 widening
+
 /*
 ============
 idBrushBSPNode::RemoveFlagFlood
+
+//puncho - R2 widening: a loop (idBrushBSPFloodStack above); it called itself once per node with the flag
 ============
 */
 void idBrushBSPNode::RemoveFlagFlood( int flag )
 {
-	int s;
-	idBrushBSPPortal* p;
+	int s, depth;
+	idBrushBSPPortal* p, *next;
+	idBrushBSPNode* node, *other;
+	idBrushBSPFloodStack stack;
 
-	RemoveFlag( flag );
+	node = this;
+	node->RemoveFlag( flag );
+	p = node->GetPortals();
+	depth = 0;
 
-	for( p = GetPortals(); p; p = p->Next( s ) )
+	while( true )
 	{
-		s = ( p->GetNode( 1 ) == this );
-
-		if( !( p->GetNode( !s )->GetFlags() & flag ) )
+		// go on with the portals of the node
+		while( p )
 		{
-			continue;
+			s = ( p->GetNode( 1 ) == node );
+			next = p->Next( s );
+			other = p->GetNode( !s );
+
+			if( other->GetFlags() & flag )
+			{
+				// what the call for the node at the other side did first; this node goes on with its next portal afterwards
+				stack.Push( node, next, depth );
+				node = other;
+				node->RemoveFlag( flag );
+				p = node->GetPortals();
+			}
+			else
+			{
+				p = next;
+			}
 		}
 
-		p->GetNode( !s )->RemoveFlagFlood( flag );
+		if( !stack.Pop( node, p, depth ) )
+		{
+			break;
+		}
 	}
 }
 
@@ -571,6 +755,7 @@ idBrushBSP::idBrushBSP()
 {
 	root = outside = NULL;
 	numSplits = numPrunedSplits = 0;
+	numSliverFragments = 0;	//puncho - Phase 2C P2.3
 	brushMapContents = 0;
 	brushMap = NULL;
 }
@@ -583,6 +768,7 @@ idBrushBSP::~idBrushBSP
 idBrushBSP::~idBrushBSP()
 {
 
+	RemoveMergedLeafNodes();	//puncho - Phase 2C P2.2: merged leaf nodes not removed yet
 	RemoveMultipleLeafNodeReferences_r( root );
 	Free_r( root );
 
@@ -904,6 +1090,91 @@ void idBrushBSP::SetSplitterUsed( idBrushBSPNode* node, int planeNum )
 	}
 }
 
+//puncho start - Phase 2C P2.3
+/*
+============
+idBrushBSP::IsSliverFragment
+
+True when the leaf volume reaches less than LEAF_SLIVER_DEPTH behind the plane of one of the brush fragment's sides and
+more than that in front of it, and the fragment fills less than half the leaf. The fragment lies behind each of its
+sides, so it is then a sliver thinner than LEAF_SLIVER_DEPTH that the BSP left in the leaf: behind a side whose plane
+FindSplitter skipped because the part of the volume behind it vanishes under BRUSH_EPSILON, or behind a side a split
+used already, the fragment kept on the wrong side of the split plane within BRUSH_EPSILON. Its contents would make the
+whole leaf solid (P2.2 Opus MAX review, MAJOR 1: on vertex-edited terrain a 24 x 4 x 0.26 fragment made a leaf of 2.3
+million cubic units solid, a slab ~460 x 460 units whose top became floor 10-80 units above the ground; routes across
+it took a median 1.73 times as long). Dropped, the fragment opens nothing thicker than itself. A leaf the fragment fills
+half of, or that reaches no more than LEAF_SLIVER_DEPTH in front, keeps the contents: opened, such a thin leaf becomes
+an area with floor where the box has no room.
+============
+*/
+bool idBrushBSP::IsSliverFragment( const idBrush* volume, const idBrush* brush ) const
+{
+	int i, j, k;
+	const idWinding* w;
+	float d, maxFront, maxBack;
+
+	for( i = 0; i < brush->GetNumSides(); i++ )
+	{
+		const idPlane& plane = brush->GetSide( i )->GetPlane();
+
+		// how far the volume reaches in front of the plane and behind it, until it reaches too far behind
+		maxFront = maxBack = 0.0f;
+		for( j = 0; j < volume->GetNumSides() && maxBack > -LEAF_SLIVER_DEPTH; j++ )
+		{
+			w = volume->GetSide( j )->GetWinding();
+			if( !w )
+			{
+				continue;
+			}
+			for( k = 0; k < w->GetNumPoints() && maxBack > -LEAF_SLIVER_DEPTH; k++ )
+			{
+				d = plane.Distance( ( *w )[k].ToVec3() );
+				if( d > maxFront )
+				{
+					maxFront = d;
+				}
+				else if( d < maxBack )
+				{
+					maxBack = d;
+				}
+			}
+		}
+
+		if( maxBack > -LEAF_SLIVER_DEPTH && maxFront > LEAF_SLIVER_DEPTH )
+		{
+			return ( brush->GetVolume() < 0.5f * volume->GetVolume() );
+		}
+	}
+	return false;
+}
+
+/*
+============
+idBrushBSP::SetLeafContents
+
+idBrushBSPNode::SetContentsFromBrushes without the solid fragments IsSliverFragment finds. Only a fragment whose
+contents are AREACONTENTS_SOLID alone, apart from the bounding box bits from AREACONTENTS_BBOX_BIT up (AASBuild.cpp,
+idAASBuild::Build), can be a sliver: a thin water, cluster portal or obstacle fragment keeps its contents, so a cluster
+portal still separates its clusters.
+============
+*/
+void idBrushBSP::SetLeafContents( idBrushBSPNode* node )
+{
+	idBrush* brush;
+
+	node->contents = 0;
+	for( brush = node->brushList.Head(); brush; brush = brush->Next() )
+	{
+		if( ( brush->GetContents() & ( BIT( AREACONTENTS_BBOX_BIT ) - 1 ) ) == AREACONTENTS_SOLID && IsSliverFragment( node->volume, brush ) )
+		{
+			numSliverFragments++;
+			continue;
+		}
+		node->contents |= brush->GetContents();
+	}
+}
+//puncho end
+
 /*
 ============
 idBrushBSP::BuildBrushBSP_r
@@ -920,7 +1191,16 @@ idBrushBSPNode* idBrushBSP::BuildBrushBSP_r( idBrushBSPNode* node, const idPlane
 	if( planeNum == -1 )
 	{
 
-		node->SetContentsFromBrushes();
+		//puncho start - Phase 2C P2.3: fragments in a sliver of the leaf give it no contents
+		if( aas_leafSliverFix.GetBool() )
+		{
+			SetLeafContents( node );
+		}
+		else
+		{
+			node->SetContentsFromBrushes();
+		}
+		//puncho end
 
 		if( brushMap && ( node->contents & brushMapContents ) )
 		{
@@ -1138,6 +1418,12 @@ void idBrushBSP::Build( idBrushList brushList, int skipContents,
 #endif
 
 	common->Printf( "\r%6d splits\n", numSplits );
+	//puncho start - Phase 2C P2.3
+	if( aas_leafSliverFix.GetBool() )
+	{
+		common->Printf( "%6d sliver fragments\n", numSliverFragments );
+	}
+	//puncho end
 
 	if( brushMap )
 	{
@@ -1257,6 +1543,64 @@ idWinding* idBrushBSP::BaseWindingForNode( idBrushBSPNode* node )
 	return w;
 }
 
+//puncho start - Phase 2C P2.2
+/*
+============
+idBrushBSP::NodePortalWindingDouble
+
+MakeNodePortal's winding in double: BaseWindingForNode's 2^18 square clipped by the parents, then by the node's
+portals, rounded once per coordinate; NULL when nothing is left. Returns false, setting nothing, when a clip overflows
+idDWinding.
+============
+*/
+bool idBrushBSP::NodePortalWindingDouble( idBrushBSPNode* node, idWinding** w ) const
+{
+	idDWinding dw;
+	idDPlane plane;
+	int side = 0;
+
+	plane.FromPlane( node->plane );
+	dw.BaseForPlane( plane, MAX_WORLD_SIZE );
+	bool left = true;
+
+	// clip by all the parents
+	const idBrushBSPNode* child = node;
+	for( const idBrushBSPNode* n = node->parent; n && left; n = n->parent )
+	{
+		plane.FromPlane( n->plane );
+		// the front for the front child, else the back
+		left = dw.Clip( ( n->children[0] == child ) ? plane : -plane, BASE_WINDING_EPSILON, false );
+		child = n;
+	}
+
+	// clip by all the other portals in the node
+	for( const idBrushBSPPortal* p = node->portals; p && left; p = p->next[side] )
+	{
+		if( p->nodes[0] == node )
+		{
+			side = 0;
+		}
+		else if( p->nodes[1] == node )
+		{
+			side = 1;
+		}
+		else
+		{
+			common->Error( "MakeNodePortal: mislinked portal" );
+		}
+		plane.FromPlane( p->plane );
+		left = dw.Clip( side ? -plane : plane, 0.1f, false );
+	}
+
+	if( dw.Overflowed() )
+	{
+		return false;
+	}
+	*w = left ? dw.ToWinding( vec3_origin ) : NULL;
+	return true;
+}
+//puncho end
+
 /*
 ============
 idBrushBSP::MakeNodePortal
@@ -1271,26 +1615,31 @@ void idBrushBSP::MakeNodePortal( idBrushBSPNode* node )
 	idWinding* w;
 	int side = 0;
 
-	w = BaseWindingForNode( node );
-
-	// clip the portal by all the other portals in the node
-	for( p = node->portals; p && w; p = p->next[side] )
+	//puncho start - Phase 2C P2.2: the portal winding in double; in float as before if a clip overflows
+	if( !aas_brushWindingsDouble.GetBool() || !NodePortalWindingDouble( node, &w ) )
 	{
-		if( p->nodes[0] == node )
+		w = BaseWindingForNode( node );
+
+		// clip the portal by all the other portals in the node
+		for( p = node->portals; p && w; p = p->next[side] )
 		{
-			side = 0;
-			w = w->Clip( p->plane, 0.1f );
-		}
-		else if( p->nodes[1] == node )
-		{
-			side = 1;
-			w = w->Clip( -p->plane, 0.1f );
-		}
-		else
-		{
-			common->Error( "MakeNodePortal: mislinked portal" );
+			if( p->nodes[0] == node )
+			{
+				side = 0;
+				w = w->Clip( p->plane, 0.1f );
+			}
+			else if( p->nodes[1] == node )
+			{
+				side = 1;
+				w = w->Clip( -p->plane, 0.1f );
+			}
+			else
+			{
+				common->Error( "MakeNodePortal: mislinked portal" );
+			}
 		}
 	}
+	//puncho end
 
 	if( !w )
 	{
@@ -1351,7 +1700,16 @@ void idBrushBSP::SplitNodePortals( idBrushBSPNode* node )
 		p->RemoveFromNode( p->nodes[1] );
 
 		// cut the portal into two portals, one on each side of the cut plane
-		p->winding->Split( *plane, SPLIT_WINDING_EPSILON, &frontWinding, &backWinding );
+		//puncho start - Phase 2C P2.2: in double
+		if( aas_brushWindingsDouble.GetBool() )
+		{
+			SplitWindingDouble( *p->winding, *plane, SPLIT_WINDING_EPSILON, &frontWinding, &backWinding );
+		}
+		else
+		{
+			p->winding->Split( *plane, SPLIT_WINDING_EPSILON, &frontWinding, &backWinding );
+		}
+		//puncho end
 
 		if( frontWinding && frontWinding->IsTiny() )
 		{
@@ -1606,49 +1964,88 @@ void idBrushBSP::LeakFile( const idStr& fileName )
 
 /*
 ============
-idBrushBSP::FloodThroughPortals_r
+idBrushBSP::FloodThroughPortals
+
+//puncho - R2 widening: this was FloodThroughPortals_r, which called itself once per leaf node; a loop now
+(idBrushBSPFloodStack above). Every node gets the depth the calls gave it: one more than the node it was
+entered from. The test for a NULL node now comes before the node is read.
 ============
 */
-void idBrushBSP::FloodThroughPortals_r( idBrushBSPNode* node, int contents, int depth )
+void idBrushBSP::FloodThroughPortals( idBrushBSPNode* node, int contents, int depth )
 {
-	idBrushBSPPortal* p;
+	idBrushBSPPortal* p, *next;
+	idBrushBSPNode* other;
 	int s;
+	bool enter;
+	idBrushBSPFloodStack stack;
 
-	if( node->occupied )
+	p = NULL;
+	enter = true;
+
+	while( true )
 	{
-		common->Error( "FloodThroughPortals_r: node already occupied\n" );
-	}
-	if( !node )
-	{
-		common->Error( "FloodThroughPortals_r: NULL node\n" );
-	}
+		if( enter )
+		{
+			// what one call did before it went on to the portals
+			enter = false;
+			if( !node )
+			{
+				common->Error( "FloodThroughPortals: NULL node\n" );
+			}
+			if( node->occupied )
+			{
+				common->Error( "FloodThroughPortals: node already occupied\n" );
+			}
 
-	node->occupied = depth;
+			node->occupied = depth;
+			p = node->portals;
+		}
 
-	for( p = node->portals; p; p = p->next[s] )
-	{
-		s = ( p->nodes[1] == node );
+		// go on with the portals of the node
+		while( p )
+		{
+			s = ( p->nodes[1] == node );
+			next = p->next[s];
+			other = p->nodes[!s];
 
-		// if the node at the other side of the portal is removed
-		if( !p->nodes[!s] )
+			// if the node at the other side of the portal is removed
+			if( !other )
+			{
+				p = next;
+				continue;
+			}
+
+			// if the node at the other side of the portal is occupied already
+			if( other->occupied )
+			{
+				p = next;
+				continue;
+			}
+
+			// can't flood through the portal if it has the seperating contents at the other side
+			if( other->contents & contents )
+			{
+				p = next;
+				continue;
+			}
+
+			// flood through the current portal; this node goes on with its next portal afterwards
+			stack.Push( node, next, depth );
+			node = other;
+			depth = depth + 1;
+			enter = true;
+			break;
+		}
+
+		if( enter )
 		{
 			continue;
 		}
 
-		// if the node at the other side of the portal is occupied already
-		if( p->nodes[!s]->occupied )
+		if( !stack.Pop( node, p, depth ) )
 		{
-			continue;
+			break;
 		}
-
-		// can't flood through the portal if it has the seperating contents at the other side
-		if( p->nodes[!s]->contents & contents )
-		{
-			continue;
-		}
-
-		// flood recursively through the current portal
-		FloodThroughPortals_r( p->nodes[!s], contents, depth + 1 );
 	}
 }
 
@@ -1693,7 +2090,7 @@ bool idBrushBSP::FloodFromOrigin( const idVec3& origin, int contents )
 		return false;
 	}
 
-	FloodThroughPortals_r( node, contents, 1 );
+	FloodThroughPortals( node, contents, 1 );	//puncho - R2 widening
 
 	return true;
 }
@@ -2113,6 +2510,62 @@ void idBrushBSP::PruneMergedTree_r( idBrushBSPNode* node )
 	}
 }
 
+//puncho start - Phase 2C P2.2: merged leaf nodes removed after the merging
+/*
+============
+idBrushBSP::ResolveMergedLeafNodes_r
+============
+*/
+void idBrushBSP::ResolveMergedLeafNodes_r( idBrushBSPNode* node )
+{
+	for( int i = 0; i < 2; i++ )
+	{
+		idBrushBSPNode* child = node->children[i];
+		if( !child )
+		{
+			continue;
+		}
+		if( child->mergedInto )
+		{
+			// the leaf node that holds the merged space now
+			while( child->mergedInto )
+			{
+				child = child->mergedInto;
+			}
+			node->children[i] = child;
+		}
+		else if( child->children[0] || child->children[1] )
+		{
+			ResolveMergedLeafNodes_r( child );
+		}
+	}
+}
+
+/*
+============
+idBrushBSP::RemoveMergedLeafNodes
+
+  TryMergeLeafNodes keeps a merged leaf node, empty, while the tree may still reference it (see there)
+============
+*/
+void idBrushBSP::RemoveMergedLeafNodes()
+{
+	if( !mergedLeafNodes.Num() )
+	{
+		return;
+	}
+	if( root )
+	{
+		ResolveMergedLeafNodes_r( root );
+	}
+	for( int i = 0; i < mergedLeafNodes.Num(); i++ )
+	{
+		delete mergedLeafNodes[i];
+	}
+	mergedLeafNodes.Clear();
+}
+//puncho end
+
 /*
 ============
 idBrushBSP::UpdateTreeAfterMerge_r
@@ -2258,6 +2711,19 @@ bool idBrushBSP::TryMergeLeafNodes( idBrushBSPPortal* portal, int side )
 	// replace every reference to node2 by a reference to node1
 	UpdateTreeAfterMerge_r( root, bounds, node2, node1 );
 
+	//puncho start - Phase 2C P2.2: UpdateTreeAfterMerge_r passes by the branches the merged portals' bounds are 2 units
+	// clear of, but a leaf node's space can reach beyond its portals (a split of a leaf node its portals do not close
+	// leaves a huge, unclipped winding): v0001.7k left 7 references to merged leaf nodes on 6 of 66 test maps, harmless
+	// only because none had been deleted, and with the double windings one had been (heap corruption). node2 is kept,
+	// empty, until RemoveMergedLeafNodes puts the leaf node it is merged into in its place
+	if( aas_mergeLeafFix.GetBool() )
+	{
+		node2->mergedInto = node1;
+		mergedLeafNodes.Append( node2 );
+		return true;
+	}
+	//puncho end
+
 	// HarrievG: fixed crash with polygon maps
 	if( node2->GetFlags() & NODE_DONE )
 	{
@@ -2270,63 +2736,103 @@ bool idBrushBSP::TryMergeLeafNodes( idBrushBSPPortal* portal, int side )
 
 /*
 ============
-idBrushBSP::MeltFloor_r
+idBrushBSP::MeltFlood
 
   flood through portals touching the bounds to find all vertices that might be inside the bounds
+
+//puncho - R2 widening: this was MeltFlood_r, which called itself once per leaf node; a loop now
+(idBrushBSPFloodStack above). The vertices are found in the order the calls found them.
 ============
 */
-void idBrushBSP::MeltFlood_r( idBrushBSPNode* node, int skipContents, idBounds& bounds, idVectorSet<idVec3, 3>& vertexList )
+void idBrushBSP::MeltFlood( idBrushBSPNode* node, int skipContents, idBounds& bounds, idVectorSet<idVec3, 3>& vertexList )
 {
-	int s1, i;
-	idBrushBSPPortal* p1;
+	int s1, i, depth;
+	idBrushBSPPortal* p1, *next;
+	idBrushBSPNode* other;
 	idBounds b;
 	const idWinding* w;
+	bool enter;
+	idBrushBSPFloodStack stack;
 
-	node->SetFlag( NODE_VISITED );
+	p1 = NULL;
+	depth = 0;
+	enter = true;
 
-	for( p1 = node->GetPortals(); p1; p1 = p1->Next( s1 ) )
+	while( true )
 	{
-		s1 = ( p1->GetNode( 1 ) == node );
-
-		if( p1->GetNode( !s1 )->GetFlags() & NODE_VISITED )
+		if( enter )
 		{
-			continue;
-		}
+			// what one call did before it went on to the nodes at the other side of its portals
+			enter = false;
+			node->SetFlag( NODE_VISITED );
 
-		w = p1->GetWinding();
-
-		for( i = 0; i < w->GetNumPoints(); i++ )
-		{
-			if( bounds.ContainsPoint( ( *w )[i].ToVec3() ) )
+			for( p1 = node->GetPortals(); p1; p1 = p1->Next( s1 ) )
 			{
-				vertexList.FindVector( ( *w )[i].ToVec3(), VERTEX_MELT_EPSILON );
+				s1 = ( p1->GetNode( 1 ) == node );
+
+				if( p1->GetNode( !s1 )->GetFlags() & NODE_VISITED )
+				{
+					continue;
+				}
+
+				w = p1->GetWinding();
+
+				for( i = 0; i < w->GetNumPoints(); i++ )
+				{
+					if( bounds.ContainsPoint( ( *w )[i].ToVec3() ) )
+					{
+						vertexList.FindVector( ( *w )[i].ToVec3(), VERTEX_MELT_EPSILON );
+					}
+				}
 			}
+
+			p1 = node->GetPortals();
 		}
-	}
 
-	for( p1 = node->GetPortals(); p1; p1 = p1->Next( s1 ) )
-	{
-		s1 = ( p1->GetNode( 1 ) == node );
+		// go on with the portals of the node
+		while( p1 )
+		{
+			s1 = ( p1->GetNode( 1 ) == node );
+			next = p1->Next( s1 );
+			other = p1->GetNode( !s1 );
 
-		if( p1->GetNode( !s1 )->GetFlags() & NODE_VISITED )
+			if( other->GetFlags() & NODE_VISITED )
+			{
+				p1 = next;
+				continue;
+			}
+
+			if( other->GetContents() & skipContents )
+			{
+				p1 = next;
+				continue;
+			}
+
+			w = p1->GetWinding();
+			w->GetBounds( b );
+
+			if( !bounds.IntersectsBounds( b ) )
+			{
+				p1 = next;
+				continue;
+			}
+
+			// the call for the node at the other side; this node goes on with its next portal afterwards
+			stack.Push( node, next, depth );
+			node = other;
+			enter = true;
+			break;
+		}
+
+		if( enter )
 		{
 			continue;
 		}
 
-		if( p1->GetNode( !s1 )->GetContents() & skipContents )
+		if( !stack.Pop( node, p1, depth ) )
 		{
-			continue;
+			break;
 		}
-
-		w = p1->GetWinding();
-		w->GetBounds( b );
-
-		if( !bounds.IntersectsBounds( b ) )
-		{
-			continue;
-		}
-
-		MeltFlood_r( p1->GetNode( !s1 ), skipContents, bounds, vertexList );
 	}
 }
 
@@ -2363,7 +2869,7 @@ void idBrushBSP::MeltLeafNodePortals( idBrushBSPNode* node, int skipContents, id
 		vertexList.Init( bounds[0], bounds[1], VERTEX_MELT_HASH_SIZE, 128 );
 
 		// get all vertices to be considered
-		MeltFlood_r( node, skipContents, bounds, vertexList );
+		MeltFlood( node, skipContents, bounds, vertexList );	//puncho - R2 widening
 		node->RemoveFlagFlood( NODE_VISITED );
 
 		for( i = 0; i < vertexList.Num(); i++ )

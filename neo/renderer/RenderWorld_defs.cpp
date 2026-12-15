@@ -211,6 +211,12 @@ LIGHT DEFS
 =================================================================================
 */
 
+// TRACK J ( J-d editor ): a light radius the projection can divide by ( Carbon's review C8: zero radii from a map or a script )
+static float R_SafeLightRadius( const float radius )
+{
+	return ( radius > 0.0f && radius < idMath::INFINITUM ) ? radius : 1.0f;
+}
+
 /*
 ========================
 R_ComputePointLightProjectionMatrix
@@ -225,9 +231,11 @@ static float R_ComputePointLightProjectionMatrix( idRenderLightLocal* light, idR
 	// A point light uses a box projection.
 	// This projects into the 0.0 - 1.0 texture range instead of -1.0 to 1.0 clip space range.
 	localProject.Zero();
-	localProject[0][0] = 0.5f / light->parms.lightRadius[0];
-	localProject[1][1] = 0.5f / light->parms.lightRadius[1];
-	localProject[2][2] = 0.5f / light->parms.lightRadius[2];
+	// TRACK J ( J-d editor ): a radius of 0, below 0, NaN or inf ( a hand-edited map, a scripted light ) divided by zero here and
+	// filled the projection with inf and NaN; such an axis reads 1 unit instead. A positive finite radius is used as before, bit for bit
+	localProject[0][0] = 0.5f / R_SafeLightRadius( light->parms.lightRadius[0] );
+	localProject[1][1] = 0.5f / R_SafeLightRadius( light->parms.lightRadius[1] );
+	localProject[2][2] = 0.5f / R_SafeLightRadius( light->parms.lightRadius[2] );
 	localProject[0][3] = 0.5f;
 	localProject[1][3] = 0.5f;
 	localProject[2][3] = 0.5f;
@@ -401,6 +409,46 @@ void R_EmitterSpotShadowProject( const emitterData_t& em, float range, float pul
 
 	idRenderMatrix::Multiply( localProject, inverseBulbMatrix, shadowProject );
 }
+
+bool R_ComputeTightEmitterSpotLocalBounds( const idRenderLightLocal* light, idBounds& outLocalBounds )
+{
+	if( light == NULL || !R_LightUsesEmitterPath( light->parms.emitter ) || light->parms.emitter.shape != EM_SPOT )
+	{
+		return false;
+	}
+	const emitterData_t& em = light->parms.emitter;
+	if( !( em.squareness > 0.0f ) || !( em.tanHalfH >= 0.0f ) || !( em.tanHalfV >= 0.0f ) )
+	{
+		return false;
+	}
+	const idMat3& ax = light->parms.axis;
+	if( !( idMath::Fabs( ax[0].LengthSqr() - 1.0f ) <= 1e-3f ) ||
+		!( idMath::Fabs( ax[1].LengthSqr() - 1.0f ) <= 1e-3f ) ||
+		!( idMath::Fabs( ax[2].LengthSqr() - 1.0f ) <= 1e-3f ) ||
+		!( idMath::Fabs( ax[0] * ax[1] ) <= 1e-3f ) ||
+		!( idMath::Fabs( ax[0] * ax[2] ) <= 1e-3f ) ||
+		!( idMath::Fabs( ax[1] * ax[2] ) <= 1e-3f ) )
+	{
+		return false;
+	}
+	const float range = Max( EM_Range( light->parms.lightRadius ), 1.0f );
+	const float start = idMath::ClampFloat( 0.0f, range - 1.0f, em.start );
+	const float inner = start / range;
+	if( !( 1.0f - inner >= 1e-3f ) )
+	{
+		return false;
+	}
+	const float tanH = Max( em.tanHalfH, 1e-4f );
+	const float tanV = Max( em.tanHalfV, 1e-4f );
+	const float sinHalfH = ( tanH >= 1e10f ) ? 1.0f : ( tanH * idMath::InvSqrt( 1.0f + tanH * tanH ) );
+	const float sinHalfV = ( tanV >= 1e10f ) ? 1.0f : ( tanV * idMath::InvSqrt( 1.0f + tanV * tanV ) );
+	const float eps = Max( 0.25f, range * 2e-3f );
+	const float maxY = range * sinHalfH + eps;
+	const float maxZ = range * sinHalfV + eps;
+	outLocalBounds[0].Set( -eps, -maxY, -maxZ );
+	outLocalBounds[1].Set( range + eps, maxY, maxZ );
+	return true;
+}
 //puncho end
 
 /*
@@ -417,9 +465,11 @@ static float R_ComputeParallelLightProjectionMatrix( idRenderLightLocal* light, 
 	// A parallel light uses a box projection.
 	// This projects into the 0.0 - 1.0 texture range instead of -1.0 to 1.0 clip space range.
 	localProject.Zero();
-	localProject[0][0] = 0.5f / light->parms.lightRadius[0];
-	localProject[1][1] = 0.5f / light->parms.lightRadius[1];
-	localProject[2][2] = 0.5f / light->parms.lightRadius[2];
+	// TRACK J ( J-d editor ): a radius of 0, below 0, NaN or inf ( a hand-edited map, a scripted light ) divided by zero here and
+	// filled the projection with inf and NaN; such an axis reads 1 unit instead. A positive finite radius is used as before, bit for bit
+	localProject[0][0] = 0.5f / R_SafeLightRadius( light->parms.lightRadius[0] );
+	localProject[1][1] = 0.5f / R_SafeLightRadius( light->parms.lightRadius[1] );
+	localProject[2][2] = 0.5f / R_SafeLightRadius( light->parms.lightRadius[2] );
 	localProject[0][3] = 0.5f;
 	localProject[1][3] = 0.5f;
 	localProject[2][3] = 0.5f;
@@ -443,7 +493,9 @@ void R_DeriveLightData( idRenderLightLocal* light )
 	{
 		light->lightShader = light->parms.shader;
 	}
-	else if( light->lightShader == NULL )
+	// TRACK J ( WP-J26 ): every derive without a material picks its kind's default, so a light that loses its material ( a switch
+	// from emit_texture 0 or 1 to 2 with a texture that does not resolve, a script's setShader of none ) does not keep the old one
+	else
 	{
 		if( light->parms.pointLight )
 		{
@@ -490,7 +542,8 @@ void R_DeriveLightData( idRenderLightLocal* light )
 	// shade from a box round the bulb, so the pixel shader decodes one light-local position. A spot
 	// culls with a frustum whose apex sits behind the bulb, which puts the near plane on the bulb, and
 	// shadows with one whose apex is the bulb. A sun is a parallel light and takes the path below.
-	if( light->parms.emitter.enabled && light->parms.emitter.shape != EM_SUN )
+	// TRACK J ( WP-J26 ): an emitter at emit_texture 2 derives as the texture light it is drawn as, as R_LightUsesEmitterPath says
+	if( R_LightUsesEmitterPath( light->parms.emitter ) && light->parms.emitter.shape != EM_SUN )
 	{
 		const emitterData_t& em = light->parms.emitter;
 		const bool isSpot = ( em.shape == EM_SPOT );
@@ -560,10 +613,12 @@ void R_DeriveLightData( idRenderLightLocal* light )
 		idRenderMatrix cullMatrix;
 		idRenderMatrix::CreateFromOriginAxis( cullApex, light->parms.axis, cullMatrix );
 
-		idRenderMatrix inverseCullMatrix;
+		idRenderMatrix inverseCullMatrix = renderMatrix_identity;
 		if( !idRenderMatrix::Inverse( cullMatrix, inverseCullMatrix ) )
 		{
 			idLib::Warning( "emitter lightMatrix invert failed" );
+			idRenderMatrix::CreateFromOriginAxis( cullApex, mat3_identity, cullMatrix );
+			idRenderMatrix::Inverse( cullMatrix, inverseCullMatrix );
 		}
 
 		idRenderMatrix::Multiply( cullProject, inverseCullMatrix, light->baseLightProject );
@@ -579,9 +634,22 @@ void R_DeriveLightData( idRenderLightLocal* light )
 		if( !idRenderMatrix::Inverse( light->baseLightProject, light->inverseBaseLightProject ) )
 		{
 			idLib::Warning( "baseLightProject invert failed" );
+			light->inverseBaseLightProject = renderMatrix_identity;
 		}
 
 		idRenderMatrix::ProjectedBounds( light->globalLightBounds, light->inverseBaseLightProject, bounds_zeroOneCube, false );
+		if( isSpot && r_emitterTightSpotBounds.GetBool() && r_showEmitters.GetInteger() == 0 )
+		{
+			idBounds tightLocalBounds;
+			if( R_ComputeTightEmitterSpotLocalBounds( light, tightLocalBounds ) )
+			{
+				idRenderMatrix lightToWorld;
+				idRenderMatrix::CreateFromOriginAxis( light->parms.origin, light->parms.axis, lightToWorld );
+				idBounds tightWorldBounds;
+				idRenderMatrix::ProjectedBounds( tightWorldBounds, lightToWorld, tightLocalBounds, false );
+				light->globalLightBounds.IntersectSelf( tightWorldBounds );
+			}
+		}
 		return;
 	}
 	//puncho end
@@ -1026,6 +1094,7 @@ ENVPROBE DEFS
 
 void R_DeriveEnvprobeData( RenderEnvprobeLocal* probe )
 {
+	idScopedLoadSpan probeSpan( SPAN_PROBE_DEFS );
 	idStr basename = probe->world->mapName;
 	basename.StripFileExtension();
 
@@ -1242,6 +1311,13 @@ R_CheckForEntityDefsUsingModel
 */
 void R_CheckForEntityDefsUsingModel( idRenderModel* model )
 {
+	// ---- TRACK S: this free reaches no notify call ----
+	//puncho - H7: the whole cache used to be thrown away for any entity on this model, even one that could
+	// never have been in a static map ( no shadow, skinned, or H7-flagged ). Collect whether at least one
+	// of them could have lived there, and invalidate once after the loops
+	bool invalidateShadowCache = false;
+	// ---- END TRACK S ----
+
 	for( int j = 0; j < tr.worlds.Num(); j++ )
 	{
 		idRenderWorldLocal* rw = tr.worlds[j];
@@ -1257,12 +1333,23 @@ void R_CheckForEntityDefsUsingModel( idRenderModel* model )
 			{
 				//assert( 0 );
 				// this should never happen but Radiant messes it up all the time so just free the derived data
-				// ---- TRACK S: this free reaches no notify call ----
-				R_ShadowCacheInvalidateAll();
-				// ---- END TRACK S ----
+				// the model is still alive here ( the caller deletes it after this call ), so the cacheable test
+				// may ask it. A callback entity is included: it may have been drawn into a map before it gained
+				// the callback
+				if( !def->parms.noShadow && def->parms.joints == NULL &&
+					( def->parms.entityFlags & ( RE_FLAG_NO_STATIC_SHADOW_CACHE | RE_FLAG_GPU_CLOTH | RE_FLAG_DEBRIS_PIECE ) ) == 0 &&
+					( def->parms.callback != NULL || R_ShadowCacheEntityCacheable( def ) ) )
+				{
+					invalidateShadowCache = true;
+				}
 				R_FreeEntityDefDerivedData( def, false, false );
 			}
 		}
+	}
+
+	if( invalidateShadowCache )
+	{
+		R_ShadowCacheInvalidateAll();
 	}
 }
 

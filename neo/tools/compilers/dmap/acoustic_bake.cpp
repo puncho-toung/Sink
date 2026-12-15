@@ -2472,9 +2472,9 @@ bool BakeAcoustics( const char* mapName, bool fast )
 			const idMaterial* material = declManager->FindMaterial( name, false );
 			if( material != NULL )
 			{
-				if( ( material->GetSurfaceFlags() & SURF_NOACOUSTIC ) != 0 )
+				if( ( material->GetSurfaceFlags() & ( SURF_NOACOUSTIC | SURF_SHADOW_PROXY ) ) != 0 )
 				{
-					reason.Format( "material %i '%s': now flagged SURF_NOACOUSTIC: compile the map again", m, name );
+					reason.Format( "material %i '%s': now flagged SURF_NOACOUSTIC or shadowProxy: compile the map again", m, name );
 					return AcousticBake_Fail( map.c_str(), reason.c_str() );
 				}
 				AcousticResolveNumbers( material, rows, numbers );

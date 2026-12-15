@@ -45,3 +45,48 @@ struct ToneMappingConstants
 	idVec2 colorLUTTextureSize;
 	idVec2 colorLUTTextureSizeInv;
 };
+
+// ---- TRACK G: what the tonemap draw's bloom variant sends: the 80 bytes above, then the bloom mix, the
+// rectangle it reads and the scale that maps screen pixels to the level's texels. The shader's
+// ToneMappingConstants under #if defined( BLOOM ) ( shaders/builtin/post/tonemapping_cb.h ) has the same 128
+// bytes: the base ends on a 16-byte boundary, so the three float4s sit at offsets 80, 96 and 112 on both sides,
+// where the shader packs float4s on 16-byte boundaries. 128 is Vulkan's guaranteed push-constant size and under
+// D3D12's 240 ----
+struct ToneMappingBloomConstants
+{
+	ToneMappingConstants base;
+	idVec4 bloomMix;
+	idVec4 bloomRect;
+	idVec4 bloomScale;
+};
+compile_time_assert( sizeof( ToneMappingConstants ) == 80 );
+compile_time_assert( sizeof( ToneMappingBloomConstants ) == 128 );
+// ---- END TRACK G ----
+
+// ---- TRACK J ( WP-J3 ): what the FINISH variants send: the plain or the bloom constants, then FINISH's 16 bytes, the
+// shader's four scalars under #if defined( FINISH ) at offset 80 or 128 ( shaders/builtin/post/tonemapping_cb.h ). 96
+// bytes without the bloom, 144 with it: the 144 go by a volatile constant buffer where the device takes fewer push
+// constants ( TonemapPass::InitFinish ) ----
+struct ToneMappingFinish
+{
+	float grain;		// r_filmGrain in the main view, 0 in the others
+	uint32_t seed;		// the view's game time in milliseconds
+	uint32_t dither;		// r_outputDither in the main view ( 0 or 1 ), 0 in the others
+	uint32_t response;	// r_filmicResponse, 0 ... 2
+};
+
+struct ToneMappingFinishConstants
+{
+	ToneMappingConstants base;
+	ToneMappingFinish finish;
+};
+
+struct ToneMappingBloomFinishConstants
+{
+	ToneMappingBloomConstants bloom;
+	ToneMappingFinish finish;
+};
+compile_time_assert( sizeof( ToneMappingFinish ) == 16 );
+compile_time_assert( sizeof( ToneMappingFinishConstants ) == 96 );
+compile_time_assert( sizeof( ToneMappingBloomFinishConstants ) == 144 );
+// ---- END TRACK J ----

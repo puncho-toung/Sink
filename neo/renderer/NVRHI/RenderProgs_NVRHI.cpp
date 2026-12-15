@@ -143,21 +143,25 @@ void idRenderProgManager::LoadShader( shader_t& shader )
 {
 	idStr stage;
 	nvrhi::ShaderType shaderType{};
+	int cacheSlot = -1;		// TRACK V ( V6 ): the stage's slot in a load pass's blob cache
 
 	if( shader.stage == SHADER_STAGE_VERTEX )
 	{
 		stage = "vs";
 		shaderType = nvrhi::ShaderType::Vertex;
+		cacheSlot = 0;
 	}
 	else if( shader.stage == SHADER_STAGE_FRAGMENT )
 	{
 		stage = "ps";
 		shaderType = nvrhi::ShaderType::Pixel;
+		cacheSlot = 1;
 	}
 	else if( shader.stage == SHADER_STAGE_COMPUTE )
 	{
 		stage = "cs";
 		shaderType = nvrhi::ShaderType::Compute;
+		cacheSlot = 2;
 	}
 
 	idStr adjustedName = shader.name;
@@ -188,7 +192,7 @@ void idRenderProgManager::LoadShader( shader_t& shader )
 		common->FatalError( "Unsupported graphics api" );
 	}
 
-	ShaderBlob shaderBlob = GetBytecode( adjustedName );
+	ShaderBlob shaderBlob = GetBytecode( adjustedName, cacheSlot );
 
 	if( !shaderBlob.data )
 	{
@@ -228,7 +232,7 @@ void idRenderProgManager::LoadShader( shader_t& shader )
 	shader.handle = shaderHandle;
 
 	// SRS - Free the shader blob data, otherwise a leak will occur
-	Mem_Free( shaderBlob.data );
+	ReleaseBytecode( shaderBlob );		// TRACK V ( V6 ): unless the load pass keeps it
 }
 
 /*
@@ -236,8 +240,26 @@ void idRenderProgManager::LoadShader( shader_t& shader )
 idRenderProgManager::GetBytecode
 ================================================================================================
 */
-ShaderBlob idRenderProgManager::GetBytecode( const char* fileName )
+ShaderBlob idRenderProgManager::GetBytecode( const char* fileName, int cacheSlot )
 {
+	// ---- TRACK V ( V6, row 179 ): in a load pass, on its thread, the kept blob of this stage when it is this file ----
+	const bool cached = cacheSlot >= 0 && cacheSlot < 3 && blobCacheThread != 0 && blobCacheThread == Sys_GetCurrentThreadID();
+	if( cached )
+	{
+		if( blobCacheBlob[cacheSlot].data != NULL && blobCacheName[cacheSlot].Cmp( fileName ) == 0 )
+		{
+			blobCacheHits[cacheSlot]++;
+			return blobCacheBlob[cacheSlot];
+		}
+		if( blobCacheBlob[cacheSlot].data != NULL )
+		{
+			Mem_Free( blobCacheBlob[cacheSlot].data );     // another file of this stage: the kept blob goes
+			blobCacheBlob[cacheSlot] = ShaderBlob();
+			blobCacheName[cacheSlot].Clear();
+		}
+	}
+	// ---- END TRACK V ----
+
 	ShaderBlob blob;
 
 	blob.size = fileSystem->ReadFile( fileName, &blob.data );
@@ -247,7 +269,71 @@ ShaderBlob idRenderProgManager::GetBytecode( const char* fileName )
 		common->FatalError( "Couldn't read the binary file for shader %s", fileName );
 	}
 
+	// ---- TRACK V ( V6 ): the load pass keeps it ----
+	if( cached )
+	{
+		blobCacheName[cacheSlot] = fileName;
+		blobCacheBlob[cacheSlot] = blob;
+		blobCacheReads++;
+		blobCacheBytes += ( int64 )blob.size;
+	}
+	// ---- END TRACK V ----
+
 	return blob;
+}
+
+/*
+================================================================================================
+idRenderProgManager::ReleaseBytecode, BlobCacheBegin, BlobCacheEnd
+
+TRACK V ( V6, row 179 ): the load pass's blob cache. A pass ( Init's loop over the builtins, LoadAllShaders ) keeps, for
+each stage, the last blob it read, so that the shaders of one file that follow each other ( a builtin's rows differ only in
+their macros, which pick a permutation out of the same blob ) read the file once. It holds at most three blobs and only for
+the length of the pass, so nothing stays resident and a blob changed on disk is read by the next reloadShaders. It is the
+pass's thread's alone: a shader loaded on another thread, or outside a pass ( a material's program at a map load, a pass's
+first use ), reads and frees its blob as before.
+================================================================================================
+*/
+void idRenderProgManager::ReleaseBytecode( const ShaderBlob& blob )
+{
+	if( blobCacheThread != 0 && blobCacheThread == Sys_GetCurrentThreadID() )
+	{
+		for( int s = 0; s < 3; s++ )
+		{
+			if( blob.data == blobCacheBlob[s].data )
+			{
+				return;     // the pass keeps it
+			}
+		}
+	}
+	Mem_Free( blob.data );
+}
+
+void idRenderProgManager::BlobCacheBegin()
+{
+	assert( blobCacheThread == 0 );
+	blobCacheThread = Sys_GetCurrentThreadID();
+	blobCacheReads = 0;
+	memset( blobCacheHits, 0, sizeof( blobCacheHits ) );
+	blobCacheBytes = 0;
+}
+
+void idRenderProgManager::BlobCacheEnd( const char* pass )
+{
+	int64 kept = 0;
+	for( int s = 0; s < 3; s++ )
+	{
+		kept += ( int64 )blobCacheBlob[s].size;		// reviews QR4-1, O1-4: what the pass held at its end, before it goes
+		if( blobCacheBlob[s].data != NULL )
+		{
+			Mem_Free( blobCacheBlob[s].data );
+		}
+		blobCacheBlob[s] = ShaderBlob();
+		blobCacheName[s].Clear();
+	}
+	blobCacheThread = 0;
+	common->Printf( "shader blobs ( %s ): %d files read, reads saved by the pass's cache: vertex %d, pixel %d, compute %d; %lld bytes read; %lld bytes held at its end, freed\n",
+					pass, blobCacheReads, blobCacheHits[0], blobCacheHits[1], blobCacheHits[2], ( long long )blobCacheBytes, ( long long )kept );
 }
 
 /*
@@ -545,6 +631,8 @@ void idRenderProgManager::SelectUniforms( renderParmSet_t* renderParmSet, int bi
 	return;
 }
 
+idCVar r_decouplePushConstants( "r_decouplePushConstants", "1", CVAR_RENDERER | CVAR_BOOL, "push constants on uniform changes without forcing full graphics state rebind" );
+
 // Only updates the constant buffer if it was updated at all
 bool idRenderProgManager::CommitConstantBuffer( nvrhi::ICommandList* commandList, bool bindingLayoutTypeChanged )
 {
@@ -553,7 +641,8 @@ bool idRenderProgManager::CommitConstantBuffer( nvrhi::ICommandList* commandList
 	// SRS - If push constants enabled, skip writing the constant buffer but return state change indicator
 	if( layoutTypeAttributes[bindingLayoutType].pcEnabled )
 	{
-		return uniformsChanged[bindingLayoutType] || bindingLayoutTypeChanged;
+		//puncho - a push is not a pipeline change, so only the layout switch needs the full state rebind
+		return r_decouplePushConstants.GetBool() ? bindingLayoutTypeChanged : ( uniformsChanged[bindingLayoutType] || bindingLayoutTypeChanged );
 	}
 	// RB: It would be better to NUM_BINDING_LAYOUTS uniformsChanged entrys but we don't know the current binding layout type when we set the uniforms.
 	// The vkDoom3 backend even didn't bother with this and always fired the uniforms for each draw call.
@@ -565,6 +654,7 @@ bool idRenderProgManager::CommitConstantBuffer( nvrhi::ICommandList* commandList
 		SelectUniforms( &renderParmSet, bindingLayoutType );
 
 		commandList->writeBuffer( constantBuffer[bindingLayoutType], &renderParmSet, layoutTypeAttributes[bindingLayoutType].rpBufSize );
+		frameCommits[ FroxelFogParmRing( bindingLayoutType ) ]++;		// F3: one version of the layout's ring ( CheckFrameCommits ); V5e: a fog twin's is its base's ( O2-1 )
 
 		uniformsChanged[bindingLayoutType] = false;
 
@@ -588,5 +678,40 @@ void idRenderProgManager::CommitPushConstants( nvrhi::ICommandList* commandList,
 		commandList->setPushConstants( &renderParmSet, layoutTypeAttributes[bindingLayoutType].rpBufSize );
 
 		uniformsChanged[bindingLayoutType] = false;
+	}
+}
+
+//puncho - whether this layout's uniforms are waiting to be pushed ( CommitPushConstants clears the flag ).
+bool idRenderProgManager::PushConstantsDirty( int bindingLayoutType ) const
+{
+	return layoutTypeAttributes[bindingLayoutType].pcEnabled && uniformsChanged[bindingLayoutType];
+}
+
+/*
+================================================================================================
+idRenderProgManager::CheckFrameCommits
+
+F3. Called once a frame by the backend, after the frame's draws. The render parms of a layout whose parm set is
+not pushed are a ring of RP_PARM_VERSIONS versions of a volatile constant buffer, and CommitConstantBuffer takes one
+whenever a value of the layout's parm set has changed since the layout's last commit ( a model space, a stage
+colour ) or the draw before had another layout. On Vulkan a version comes back only when the command list that used it has finished
+on the GPU, so the ring has to hold about two frames' commits, and past it NVRHI's "maxVersions" error stops the
+engine. A frame of very many model spaces can come near, and so can one that switches between two layouts draw
+by draw, as the ambient pass does between the ambient and the forward program when the light lists are on.
+One warning per layout and run, at RP_FRAME_COMMITS_LOUD, three quarters of what a frame may take. It is an early
+notice: it changes nothing that is drawn. D3D12 has no such ring.
+================================================================================================
+*/
+void idRenderProgManager::CheckFrameCommits()
+{
+	const bool ring = ( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN );
+	for( int i = 0; i < NUM_BINDING_LAYOUTS; i++ )
+	{
+		if( ring && frameCommits[i] > RP_FRAME_COMMITS_LOUD && !frameCommitsWarned[i] )
+		{
+			frameCommitsWarned[i] = true;
+			common->Warning( "render parms: notice only, nothing has failed. Binding layout %d committed its constants %d times in one frame. This notice is printed once per layout, past %d commits, three quarters of the %d that one frame may take. Beyond those, on Vulkan, the layout's ring of %d buffer versions cannot hold two frames and NVRHI's \"maxVersions\" error stops the engine", i, frameCommits[i], RP_FRAME_COMMITS_LOUD, RP_FRAME_COMMITS_MAX, RP_PARM_VERSIONS );
+		}
+		frameCommits[i] = 0;
 	}
 }

@@ -2997,6 +2997,28 @@ void idSoundSystemLocal::PrintMemInfo( MemInfo_t* mi )
 {
 }
 
+/*
+========================
+idSoundSystemLocal::GetSampleBytes
+========================
+*/
+int64 idSoundSystemLocal::GetSampleBytes( int& count ) const
+{
+	count = 0;
+	if( s_noSound.GetBool() )
+	{
+		return -1;	//puncho - P2b.0.2: the default samples do not measure the map's audio
+	}
+	int64 bytes = 0;
+	for( int i = 0; i < samples.Num(); i++ )
+	{
+		const int size = samples[i]->BufferSize();
+		count += size > 0 ? 1 : 0;
+		bytes += size;
+	}
+	return bytes;
+}
+
 void idSoundSystemLocal::PurgeUnusedLevelCache()
 {
 #if defined( USE_SOUND_MIXER )

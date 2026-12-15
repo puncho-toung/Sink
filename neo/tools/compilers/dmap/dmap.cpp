@@ -45,6 +45,10 @@ dmapGlobals_t	dmapGlobals;
 idCVar dmap_phaseTimes( "dmap_phaseTimes", "1", CVAR_TOOL | CVAR_BOOL, "print summed compiler phase milliseconds" );
 int dmapOptimizeGroups;
 int dmapMaxGroupTris;
+//puncho start - R1.4: componentwise compile maxima of per-group cursors
+int dmapMaxGroupVerts;
+int dmapMaxGroupEdges;
+//puncho end
 static const char* dmapPhaseNames[] = { "load", "facebsp", "portals", "filter", "flood", "fillOutside", "clipSides", "floodAreas", "putPrimitives", "dressPre", "prelight", "optimize", "dressPost", "tjunc", "dressPostTj", "write", "cm",
 	//puncho - TC0: keep the existing columns above in their original order.
 	"writeSurfaces", "writeFormat", "writeFile", "cmBuild", "cmWrite", "aasLoad", "aasBrushes", "aasExpand", "aasBsp", "aasSubdivide", "aasStore", "aasReach", "aasCluster", "aasOptimize", "aasWrite",
@@ -220,7 +224,13 @@ bool ProcessModel( uEntity_t* e, bool floodFillWorld )
 	else if( ( floodFillWorld && !dmapGlobals.noFlood ) )
 	{
 		phaseStart = Sys_Milliseconds();
-		const bool enclosed = FloodEntities( e->tree );
+		//puncho start - Phase 2C P2.5: a leak through air that an opaque brush holds is closed, and the entities flood again
+		bool enclosed = FloodEntities( e->tree );
+		if( !enclosed && dmap_blockSplitFix.GetBool() )
+		{
+			enclosed = LeakFill( e );
+		}
+		//puncho end
 		DmapPhaseEnd( 4, phaseStart );
 		if( enclosed )
 		{
@@ -386,8 +396,12 @@ void DmapHelp()
 		"noCurves               = don't process curves\n"
 		"noCM                   = don't create collision map\n"
 		"noAAS                  = don't create AAS files\n"
+//puncho start - P2b.3.8
+		"aasTypes \"<a> <b>\"     = build listed AAS types; a+b is also accepted\n"
+//puncho end - P2b.3.8
 		"noFlood                = skip area flooding = bad performance\n"
 		"blockSize <x> <y> <z>  = cut BSP along these dimensions or disable with 0 0 0\n"
+		"chunkGrid <size>       = cut the world's lit surfaces on this grid, a power of two from 128 to 1024, or 0 for no cut (default: the worldspawn key chunkGrid, else 512)\n"
 		"obj                    = export BSP render surfaces as .obj file\n"
 		"debug                  = export BSP portals and other details as .obj files\n"
 		//puncho - SB1a (R-SB1a-6)
@@ -430,7 +444,9 @@ void ResetDmapGlobals()
 	dmapGlobals.drawflag = false;
 	dmapGlobals.bspAlternateSplitWeights = false;
 	dmapGlobals.blockSize = idVec3( 1024.0f, 1024.0f, 1024.0f );	// default block size for splitting
+	dmapGlobals.chunkGrid = -1;	// renderer upgrade F6, F7: not given; the worldspawn key chunkGrid decides, else 512 ( dress_chunk.cpp )
 	dmapGlobals.totalInlinedModels = 0;
+	dmapGlobals.decalProjs.Clear();
 }
 
 /*
@@ -474,6 +490,32 @@ bool Dmap( const idCmdArgs& args ) //puncho - TC1: command errors follow cleanup
 	bool		acousticRan = false;	//puncho - SB1a (R-SB1a-4): Stage A was called this compile
 	bool		acousticFailed = false;	//puncho - SB1a (R-SB1a-4): its own flag, so .cm and AAS are still built
 
+//puncho start - P2b.3.8
+#if defined( DMAP )
+	if( args.Argc() > 1 && !idStr::Icmp( args.Argv( 1 ), "runAAS" ) )
+	{
+		idCmdArgs command;
+		for( int arg = 1; arg < args.Argc(); arg++ )
+		{
+			command.AppendArg( args.Argv( arg ) );
+		}
+		return RunAAS( command );	//puncho - TC1: Dmap_f raises the error after cleanup
+	}
+#endif
+//puncho end - P2b.3.8
+//puncho start - R2 router: rbdmap -nogui routerMap <mapfile>
+#if defined( DMAP )
+	if( args.Argc() > 1 && !idStr::Icmp( args.Argv( 1 ), "routerMap" ) )
+	{
+		idCmdArgs command;
+		for( int arg = 1; arg < args.Argc(); arg++ )
+		{
+			command.AppendArg( args.Argv( arg ) );
+		}
+		return RunRouterMap( command );
+	}
+#endif
+//puncho end - R2 router
 	ResetDmapGlobals();
 	dmapAcousticMode = DMAP_ACOUSTIC_FULL;	//puncho - SB1a (R-SB1a-1)
 	dmapAcousticFast = false;
@@ -541,6 +583,22 @@ bool Dmap( const idCmdArgs& args ) //puncho - TC1: command errors follow cleanup
 			dmapGlobals.blockSize[2] = atof( args.Argv( i + 3 ) );
 			common->Printf( "blockSize = %f %f %f\n", dmapGlobals.blockSize[0], dmapGlobals.blockSize[1], dmapGlobals.blockSize[2] );
 			i += 3;
+		}
+		else if( !idStr::Icmp( s, "chunkGrid" ) )
+		{
+			if( i + 1 >= args.Argc() )
+			{
+				common->Error( "usage: dmap chunkGrid <size>: a power of two from 128 to 1024, or 0 for no cut" );
+			}
+			// only the number itself: atoi reads a word or an empty value as 0, no cut, and 256.5 as 256 ( review CN1-4 )
+			const int grid = atoi( args.Argv( i + 1 ) );
+			if( idStr::Cmp( va( "%i", grid ), args.Argv( i + 1 ) ) != 0 || ( grid != 0 && ( grid < 128 || grid > 1024 || !idMath::IsPowerOfTwo( grid ) ) ) )
+			{
+				common->Error( "dmap chunkGrid %s: must be a power of two from 128 to 1024, or 0 for no cut", args.Argv( i + 1 ) );
+			}
+			dmapGlobals.chunkGrid = grid;
+			common->Printf( "chunkGrid = %i\n", grid );
+			i += 1;
 		}
 		else if( !idStr::Icmp( s, "inlineAll" ) )
 		{
@@ -611,6 +669,16 @@ bool Dmap( const idCmdArgs& args ) //puncho - TC1: command errors follow cleanup
 			noCM = true;
 			common->Printf( "noCM = true\n" );
 		}
+//puncho start - P2b.3.8
+		else if( !idStr::Icmp( s, "aasTypes" ) )
+		{
+			if( i + 2 >= args.Argc() )
+			{
+				common->Error( "usage: dmap aasTypes <type+type> mapfile" );
+			}
+			i++;
+		}
+//puncho end - P2b.3.8
 		else if( !idStr::Icmp( s, "noAAS" ) )
 		{
 			noAAS = true;
@@ -709,15 +777,21 @@ bool Dmap( const idCmdArgs& args ) //puncho - TC1: command errors follow cleanup
 	start = Sys_Milliseconds();
 
 	memset( dmapPhaseMS, 0, sizeof( dmapPhaseMS ) );
+	DressBeginCompile();	//puncho - Phase 2C P3: the dress passes' per-compile state
 	dmapOptimizeGroups = 0;
 	dmapMaxGroupTris = 0;
+	//puncho start - R1.4: an earlier compile may have left a group open
+	dmapMaxGroupVerts = 0;
+	dmapMaxGroupEdges = 0;
+	ResetOptWorkingSet();
+	//puncho end
 	int phaseStart = Sys_Milliseconds();
 	if( !LoadDMapFile( passedName ) )
 	{
-		//puncho - SB1a (R-SB1a-2, E-SB2-1): a failure, so Dmap_f says "dmap failed" and rbdmap exits 1; LoadDMapFile
-		// freed its idMapFile and allocated nothing else before it failed
+		//puncho - SB1a (R-SB1a-2): say what was taken for the map name; LoadDMapFile freed its idMapFile and
+		// allocated nothing else before it failed
 		common->Warning( "dmap: cannot read '%s' (a misspelt option is read as the map name)", passedName.c_str() );
-		return false;
+		return true; //puncho - TC1: keep the original warning-and-return for an input failure (SB1a's E-SB2-1 had made it a failure; joined with v0001.5 the compile line's result stands)
 	}
 
 	DmapPhaseEnd( 0, phaseStart );
@@ -815,12 +889,10 @@ bool Dmap( const idCmdArgs& args ) //puncho - TC1: command errors follow cleanup
 		if( !failed && !noAAS && !region )
 		{
 			// create AAS files
-			//puncho - SB1a (R-SB1a-3, E-SB2-2): RunAAS takes its map from the last token, which was the map only by luck
-			// of dmap's own option order; give it the command and the map alone (dmap's loop breaks on any AAS option)
-			idCmdArgs aasArgs;
-			aasArgs.AppendArg( "runAAS" );
-			aasArgs.AppendArg( passedName.c_str() );
-			failed = !RunAAS( aasArgs ); //puncho - TC1
+			//puncho - the whole command line, as before SB1a (R-SB1a-3): dmap's aasTypes option (P2b.3.8) reaches RunAAS
+			// only through it. RunAAS takes its map from the last token, and SB1a's check above (R-SB1a-2) refuses
+			// anything after the map name, so the last token is the map
+			failed = !RunAAS( args ); //puncho - TC1
 		}
 
 		//puncho start - SB1a (R-SB1a-5): Stage B, only when Stage A ran and held this compile
@@ -850,6 +922,10 @@ bool Dmap( const idCmdArgs& args ) //puncho - TC1: command errors follow cleanup
 				common->Printf( "dmap phase %s %i\n", dmapPhaseNames[phase], dmapPhaseMS[phase] );
 			}
 			common->Printf( "dmap optimize groups %i maxGroupTris %i\n", dmapOptimizeGroups, dmapMaxGroupTris );
+			//puncho start - R1.4: report once per successful compile
+			common->Printf( "optimize: largest group %d verts %d edges (caps %d %d)\n", dmapMaxGroupVerts, dmapMaxGroupEdges, MAX_OPT_VERTEXES, MAX_OPT_EDGES );
+			common->Printf( "optimize: working set %llu live, %llu peak, cap %llu bytes\n", ( unsigned long long )optWorkingSetLive, ( unsigned long long )optWorkingSetPeak, ( unsigned long long )MAX_OPT_WORKING_SET );
+			//puncho end
 		}
 		common->DmapPacifierFilename( passedName, ( failed || acousticFailed ) ? "Failed due to errors. Quit program." : "Done" ); //puncho - SB1a
 	}

@@ -187,6 +187,9 @@ public:
 
 
 private:
+	bool					MidWindingDouble( const idPlane& splitPlane, idWinding** mid ) const;	//puncho - Phase 2C P2.2
+
+private:
 	idPlane					plane;			// split plane if this is not a leaf node
 	idBrush* 				volume;			// node volume
 	int						contents;		// node contents
@@ -197,6 +200,7 @@ private:
 	int						flags;			// node flags
 	int						areaNum;		// number of the area created for this node
 	int						occupied;		// true when portal is occupied
+	idBrushBSPNode* 		mergedInto;		//puncho - Phase 2C P2.2: the leaf node this leaf node was merged into
 };
 
 
@@ -229,6 +233,8 @@ public:
 	// try to merge the two leaf nodes at either side of the portal
 	bool					TryMergeLeafNodes( idBrushBSPPortal* portal, int side );
 	void					PruneMergedTree_r( idBrushBSPNode* node );
+	// put the leaf nodes they were merged into in place of the merged leaf nodes still referenced, and free them
+	void					RemoveMergedLeafNodes();	//puncho - Phase 2C P2.2
 	// melt portal windings
 	void					MeltPortals( int skipContents );
 	// write a map file with a brush for every leaf node that has the given contents
@@ -253,6 +259,7 @@ private:
 	int						numSplits;
 	int						numGridCellSplits;
 	int						numPrunedSplits;
+	int						numSliverFragments;	//puncho - Phase 2C P2.3: fragments SetLeafContents kept from giving their leaf contents
 	int						numPortals;
 	int						solidLeafNodes;
 	int						outsideLeafNodes;
@@ -262,28 +269,33 @@ private:
 	idVec3					leakOrigin;
 	int						brushMapContents;
 	idBrushMap* 			brushMap;
+	idList<idBrushBSPNode*>	mergedLeafNodes;	//puncho - Phase 2C P2.2: leaf nodes merged away, kept until RemoveMergedLeafNodes
 
 	bool	( *BrushChopAllowed )( idBrush* b1, idBrush* b2 );
 	bool	( *BrushMergeAllowed )( idBrush* b1, idBrush* b2 );
 
 private:
 	void					RemoveMultipleLeafNodeReferences_r( idBrushBSPNode* node );
+	void					ResolveMergedLeafNodes_r( idBrushBSPNode* node );	//puncho - Phase 2C P2.2
 	void					Free_r( idBrushBSPNode* node );
 	void					IncreaseNumSplits();
 	bool					IsValidSplitter( const idBrushSide* side );
 	int						BrushSplitterStats( const idBrush* brush, int planeNum, const idPlaneSet& planeList, bool* testedPlanes, struct splitterStats_s& stats );
 	int						FindSplitter( idBrushBSPNode* node, const idPlaneSet& planeList, bool* testedPlanes, struct splitterStats_s& bestStats );
 	void					SetSplitterUsed( idBrushBSPNode* node, int planeNum );
+	bool					IsSliverFragment( const idBrush* volume, const idBrush* brush ) const;	//puncho - Phase 2C P2.3
+	void					SetLeafContents( idBrushBSPNode* node );	//puncho - Phase 2C P2.3
 	idBrushBSPNode* 		BuildBrushBSP_r( idBrushBSPNode* node, const idPlaneSet& planeList, bool* testedPlanes, int skipContents );
 	idBrushBSPNode* 		ProcessGridCell( idBrushBSPNode* node, int skipContents );
 	void					BuildGrid_r( idList<idBrushBSPNode*>& gridCells, idBrushBSPNode* node );
 	void					PruneTree_r( idBrushBSPNode* node, int contents );
 	void					MakeOutsidePortals();
 	idWinding* 				BaseWindingForNode( idBrushBSPNode* node );
+	bool					NodePortalWindingDouble( idBrushBSPNode* node, idWinding** w ) const;	//puncho - Phase 2C P2.2
 	void					MakeNodePortal( idBrushBSPNode* node );
 	void					SplitNodePortals( idBrushBSPNode* node );
 	void					MakeTreePortals_r( idBrushBSPNode* node );
-	void					FloodThroughPortals_r( idBrushBSPNode* node, int contents, int depth );
+	void					FloodThroughPortals( idBrushBSPNode* node, int contents, int depth );	//puncho - R2 widening: was FloodThroughPortals_r; it no longer calls itself
 	bool					FloodFromOrigin( const idVec3& origin, int contents );
 	bool					FloodFromEntities( const idMapFile* mapFile, int contents, const idStrList& classNames );
 	void					RemoveOutside_r( idBrushBSPNode* node, int contents );
@@ -294,7 +306,7 @@ private:
 	void					UpdateTreeAfterMerge_r( idBrushBSPNode* node, const idBounds& bounds, idBrushBSPNode* oldNode, idBrushBSPNode* newNode );
 	void					RemoveLeafNodeColinearPoints( idBrushBSPNode* node );
 	void					RemoveColinearPoints_r( idBrushBSPNode* node, int skipContents );
-	void					MeltFlood_r( idBrushBSPNode* node, int skipContents, idBounds& bounds, idVectorSet<idVec3, 3>& vertexList );
+	void					MeltFlood( idBrushBSPNode* node, int skipContents, idBounds& bounds, idVectorSet<idVec3, 3>& vertexList );	//puncho - R2 widening: was MeltFlood_r; it no longer calls itself
 	void					MeltLeafNodePortals( idBrushBSPNode* node, int skipContents, idVectorSet<idVec3, 3>& vertexList );
 	void					MeltPortals_r( idBrushBSPNode* node, int skipContents, idVectorSet<idVec3, 3>& vertexList );
 };

@@ -120,11 +120,16 @@ void idDeclParticle::GetStageBounds( idParticleStage* stage )
 		g.random = g.originalRandom = steppingRandom;
 
 		int	maxMsec = stage->particleLife * 1000;
-		for( int inCycleTime = 0 ; inCycleTime < maxMsec ; inCycleTime += 16 )
+		// at most 256 samples a particle: a stage's life of 4 seconds or less is still sampled every 16 msec, as before; a long
+		// one more coarsely, so that its cost stays bounded. 1000 particles at 16 msec over a life of 10000 s were 625 million
+		// samples, about 85 s of a map's load ( Session T, 2026-11-29: decls parsed from text compute their bounds since the
+		// resource-build fix of that day )
+		const int sampleMsec = Max( 16, maxMsec / 256 );
+		for( int inCycleTime = 0 ; inCycleTime < maxMsec ; inCycleTime += sampleMsec )
 		{
 
 			// make sure we get the very last tic, which may make up an extreme edge
-			if( inCycleTime + 16 > maxMsec )
+			if( inCycleTime + sampleMsec > maxMsec )
 			{
 				inCycleTime = maxMsec - 1;
 			}
@@ -600,8 +605,11 @@ bool idDeclParticle::Parse( const char* text, const int textLength, bool allowBi
 		return false;
 	}
 
-	// don't calculate bounds or write binary files for defaulted ( non-existent ) particles in resource builds
-	if( fileSystem->UsingResourceFiles() )
+	// don't calculate bounds or write binary files for defaulted ( non-existent or purged ) particles in resource builds;
+	// a real decl parsed from text there ( the resources hold no binary of it: a new or changed .prt ) needs its bounds:
+	// without them its surface reaches the occlusion test with a cleared box and its entity is culled by +-8 units
+	// ( Session T, 2026-11-29: the owed fixtures' particles vanished at r_mocFixes 7 )
+	if( fileSystem->UsingResourceFiles() && !allowBinaryVersion )
 	{
 		bounds = idBounds( vec3_origin ).Expand( 8.0f );
 		return true;
@@ -621,7 +629,7 @@ bool idDeclParticle::Parse( const char* text, const int textLength, bool allowBi
 		bounds = idBounds( vec3_origin ).Expand( 8.0f );
 	}
 
-	if( allowBinaryVersion && binaryLoadParticles.GetBool() )
+	if( allowBinaryVersion && binaryLoadParticles.GetBool() && !fileSystem->UsingResourceFiles() )
 	{
 		idLib::Printf( "Writing %s\n", generatedFileName.c_str() );
 		idFileLocal outputFile( fileSystem->OpenFileWrite( generatedFileName, "fs_basepath" ) );

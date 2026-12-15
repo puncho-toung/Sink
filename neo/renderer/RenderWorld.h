@@ -33,6 +33,9 @@ If you have questions concerning this license or the applicable additional terms
 //puncho start - emitter lights
 #include "Emitter.h"
 //puncho end
+// ---- TRACK M ( WP-M1b ): placed fog volumes ( renderMedia_t ) ----
+#include "MediaVolume.h"
+// ---- TRACK M end ----
 
 /*
 ===============================================================================
@@ -43,20 +46,26 @@ If you have questions concerning this license or the applicable additional terms
 */
 
 #define PROC_FILE_EXT				"proc"
-#define	PROC_FILE_ID				"mapProcFile004"
-// 004 ends every surface header with a vertexFormat token: 0 = 8 floats per vertex (xyz st normal),
-// 1 = 12 (xyz st normal rgba). 003 has no token and 8 floats per vertex; the readers accept both
+#define	PROC_FILE_ID				"mapProcFile005"
+// 005 writes node planes at full precision; 004 and 003 snapped a plane component within 0.001 of an
+// integer to it. 004 and 005 end every surface header with a vertexFormat token: 0 = 8 floats per vertex
+// (xyz st normal), 1 = 12 (xyz st normal rgba). 003 has no token and 8 floats per vertex; the readers accept all three
+#define	PROC_FILE_ID_004			"mapProcFile004"
 #define	PROC_FILE_ID_003			"mapProcFile003"
 #define	PROC_VERTEX_FORMAT_BASIC	0
 #define	PROC_VERTEX_FORMAT_COLOR	1
 #define	PROC_VERTEX_FLOATS_BASIC	8		// floats per vertex of PROC_VERTEX_FORMAT_BASIC
 #define	PROC_VERTEX_FLOATS_COLOR	12		// floats per vertex of PROC_VERTEX_FORMAT_COLOR
 
-// the format version a .proc's first token names: 4 (PROC_FILE_ID), 3 (PROC_FILE_ID_003), 0 for
-// any other token; every .proc reader checks the id with it
+// the format version a .proc's first token names: 5 (PROC_FILE_ID), 4 (PROC_FILE_ID_004), 3 (PROC_FILE_ID_003),
+// 0 for any other token; every .proc reader checks the id with it
 ID_INLINE int ProcFileVersion( const char* token )
 {
 	if( idStr::Icmp( token, PROC_FILE_ID ) == 0 )
+	{
+		return 5;
+	}
+	if( idStr::Icmp( token, PROC_FILE_ID_004 ) == 0 )
 	{
 		return 4;
 	}
@@ -78,6 +87,8 @@ const int SHADERPARM_TIMEOFFSET		= 4;
 const int SHADERPARM_DIVERSITY		= 5;	// random between 0.0 and 1.0 for some effects (muzzle flashes, etc)
 const int SHADERPARM_MODE			= 7;	// for selecting which shader passes to enable
 const int SHADERPARM_TIME_OF_DEATH	= 7;	// for the monster skin-burn-away effect enable and time offset
+const int SHADERPARM_EMISSIVE_SCALE	= 6;	// WP-E1 (Wave 2C): additive offset from 1 ( 0 = material default scale )
+const int SHADERPARM_EMISSIVE_BAKE	= 10;	// WP-E1 (Wave 2C): additive offset from 1 for bake-only boost ( 0 = none )
 
 // model parms
 const int SHADERPARM_MD3_FRAME		= 8;
@@ -112,6 +123,98 @@ ID_INLINE void SIMD_INIT_LAST_JOINT( idJointMat* joints, int numJoints )
 
 typedef bool( *deferredEntityCallback_t )( renderEntity_s*, const renderView_s* );
 
+// ---- WP-J27 ( the owner, 2026-11-27: "make lights have their own bloom settings under a tab in the light editor, so that
+// bloom per emissive source is configurable, because I sometimes want the regular unpointed glow, and sometimes I want the
+// stars with configurable points/widths" ): one source's bloom. idLight fills it from its bloom_* keys and sets it on its
+// visual model and on its modelTarget; the stage loop reads it where the model's emitting stages draw, and the bloom gives
+// that light its own kernel, strength and boost ( BloomPass, under the gate; the shape under the Fourier bloom ). A cleared
+// style ( memset 0, as every render entity starts ) is the view's bloom: shape 0, strength 1, the view's boost ----
+enum
+{
+	BLOOM_STYLE_VIEW	= 0,		// the view's shape and values ( System Options )
+	BLOOM_STYLE_STAR	= 1,		// diffraction spikes, the source's own values
+	BLOOM_STYLE_GLOW	= 2			// the inverse-square glow, unpointed, the source's own values
+};
+
+struct renderBloomStyle_t
+{
+	byte		shape;				// BLOOM_STYLE_*
+	byte		spikes;				// star: the arms through the lamp, 1 to 7 ( n arms are 2n points ); 0 for any other shape
+	byte		hotBoostOwn;		// 1: hotBoost is the source's own; 0: the view's r_bloomHotBoost
+	byte		pad;				// always 0
+	float		intensityBias;		// the source's light enters the bloom times ( 1 + intensityBias ), 0 to 4 times; stored less 1 so a cleared style is 1
+	float		hotBoost;			// stops, 0 to 8: how much brighter the source's hottest pixels enter the transform; read where hotBoostOwn is 1
+	// the star's values, each the System Options row of the same name with its range; 0 for any other shape
+	float		spikeRotation;		// 0 to 1
+	float		spikeRadius;		// 0 to 1: the arms' length
+	float		spikeBlur;			// 0 to 1: the arms' width at the lamp
+	float		spikeSpread;		// 0 to 1
+	float		spikeRatio;			// -1 to 1
+	float		spikeRinging;		// 0 to 1
+	float		spikeShift;			// 0 to 1
+	float		spikeFalloff;		// 0 to 1 ( 0: the plan's fall )
+	// the glow's values; 0 for any other shape
+	float		glowRadius;			// 0 to 1
+	float		glare;				// 0 to 1
+};
+
+// the keys ( idLight's spawnargs; the light editor's Bloom tab and the FGD write them ). A key that is absent takes the
+// default below, which is the System Options row's own default ( BloomPass.cpp's cvars )
+#define BLOOM_KEY_SHAPE				"bloom_shape"			// 0 the view's, 1 star, 2 glow
+#define BLOOM_KEY_INTENSITY			"bloom_intensity"		// 1
+#define BLOOM_KEY_HOT_BOOST			"bloom_hot_boost"		// absent: the view's
+#define BLOOM_KEY_SPIKES			"bloom_spikes"			// 3
+#define BLOOM_KEY_SPIKE_ROTATION	"bloom_spike_rotation"	// 0.5
+#define BLOOM_KEY_SPIKE_RADIUS		"bloom_spike_radius"	// 0
+#define BLOOM_KEY_SPIKE_BLUR		"bloom_spike_blur"		// 0
+#define BLOOM_KEY_SPIKE_SPREAD		"bloom_spike_spread"	// 0
+#define BLOOM_KEY_SPIKE_RATIO		"bloom_spike_ratio"		// 0
+#define BLOOM_KEY_SPIKE_RINGING		"bloom_spike_ringing"	// 0.75
+#define BLOOM_KEY_SPIKE_SHIFT		"bloom_spike_shift"		// 0.1
+#define BLOOM_KEY_SPIKE_FALLOFF		"bloom_spike_falloff"	// 0
+#define BLOOM_KEY_GLOW_RADIUS		"bloom_glow_radius"		// 1
+#define BLOOM_KEY_GLARE				"bloom_glare"			// 0
+
+// a style of the given shape at the keys' defaults: the view's for BLOOM_STYLE_VIEW ( the cleared style ), the System Options
+// rows' defaults for a star or a glow
+ID_INLINE void R_BloomStyleDefaults( renderBloomStyle_t& style, int shape )
+{
+	memset( &style, 0, sizeof( style ) );
+	if( shape == BLOOM_STYLE_STAR )
+	{
+		style.shape = BLOOM_STYLE_STAR;
+		style.spikes = 3;
+		style.spikeRotation = 0.5f;
+		style.spikeRinging = 0.75f;
+		style.spikeShift = 0.1f;
+	}
+	else if( shape == BLOOM_STYLE_GLOW )
+	{
+		style.shape = BLOOM_STYLE_GLOW;
+		style.glowRadius = 1.0f;
+	}
+}
+
+// the styles a view can tell apart: slot 0 is the view's, so three sources' own at once ( the glow mask's green carries the
+// slot; shaders/builtin/post/bloom_fft_cb.h has the same number )
+#define BLOOM_STYLE_SLOTS 4
+
+// true where the style is the view's bloom in every respect ( no slot of its own in the stage loop )
+ID_INLINE bool R_BloomStyleIsView( const renderBloomStyle_t& style )
+{
+	return style.shape == BLOOM_STYLE_VIEW && style.intensityBias == 0.0f && style.hotBoostOwn == 0;
+}
+// ---- END WP-J27 ----
+
+
+enum renderEntityFlags_t
+{
+	RE_FLAG_NONE					= 0,
+	RE_FLAG_NO_STATIC_SHADOW_CACHE	= BIT( 0 ),	// H7: exclude from r_shadowCache 2 static shadow maps (destructibles, adaptive subdiv)
+	RE_FLAG_STRUCTURAL_OCCLUDER		= BIT( 1 ),	// H7: admit intact non-world structural occluder to MOC isStructuralOpaque
+	RE_FLAG_GPU_CLOTH				= BIT( 2 ),	// H7: GPU-simulated cloth panel (excluded from static shadow cache and MOC)
+	RE_FLAG_DEBRIS_PIECE			= BIT( 3 )	// H7: transient debris shard (excluded from static shadow cache, MOC, and WP-PPR0)
+};
 
 typedef struct renderEntity_s
 {
@@ -187,6 +290,8 @@ typedef struct renderEntity_s
 	// this automatically implies noShadow
 	bool					noOverlays;				// force no overlays on this model
 	bool					skipMotionBlur;			// Mask out this object during motion blur
+	bool					noGlow;					// WP-J21: the model writes no glow mask, so none of its stages reaches the bloom; set by idLight on its visual model from the light's spawnarg "emit_glow" 0 ( a cleared entity glows ); it takes one of the two bytes before forceUpdate, so the struct keeps its size
+	byte					entityFlags;			// H7: RE_FLAG_* bitmask (0 = default; occupies remaining padding byte before forceUpdate, 0 B growth; not serialized in savegames)
 	int						forceUpdate;			// force an update (NOTE: not a bool to keep this struct a multiple of 4 bytes)
 	int						timeGroup;
 	int						xrayIndex;
@@ -194,8 +299,17 @@ typedef struct renderEntity_s
 	float					minVisPixels;
 	int						cullShadow;
 	float					lodScale;
+	renderBloomStyle_t		bloomStyle;				// WP-J27: the source's own bloom ( a light's bloom_* keys, on its visual model and its modelTarget ); a cleared one is the view's
 } renderEntity_t;
 
+
+enum renderLightDynamicShadowFlags_t
+{
+	RL_DYNSHADOW_NONE		= 0,
+	RL_DYNSHADOW_LOD256		= BIT( 0 ),	// cap shadow map resolution to r_dynamicShadowMaxSize (default 256)
+	RL_DYNSHADOW_FAST_PCF	= BIT( 1 ),	// use r_dynamicShadowSamples Vogel PCF taps (default 8)
+	RL_DYNSHADOW_TRANSIENT	= BIT( 2 )	// S-SPLIT: transient dynamic light; keep out of shadow cache
+};
 
 typedef struct renderLight_s
 {
@@ -222,6 +336,37 @@ typedef struct renderLight_s
 	bool					parallel;			// lightCenter gives the direction to the light at infinity
 	bool					primarySun;			// spawnarg "primarySun": this parallel light is the map's sun ( D42, D73 )
 	byte					forwardMode;		// spawnarg "forward": 0 = default, 1 = force the light list, 2 = force legacy
+	byte					volumetricMode;		// spawnarg "volumetric": 0 = default ( the froxel fog takes the light where its shadow is known ), 1 = also where it has no shadow map, 2 = never
+	// ---- WP-J21 / WP-J23 / WP-L1: four single-byte fields packed together so redundant-update memcmp sees no padding gap ----
+	bool					noGlow;				// spawnarg "emit_glow" 0: the light's fog never glows in the bloom ( RLF_FOG_NOGLOW ) and its visual model writes no glow mask ( renderEntity_t::noGlow ); stored inverted so that a cleared render light glows, the default 1
+	byte					mediaShadows;		// WP-L1: reserved 0 in Phase 0 ( replaces glowPad[0] )
+	// TRACK J ( WP-J23 ): 1 = the light has a spawnarg "fog_albedo" and fogAlbedo is that key's; 0 ( a cleared render light, the
+	// key absent ) = a fog light scatters r_volumetricFogLightAlbedo in the froxel fog ( R_VolumetricFogLightRecord )
+	byte					fogAlbedoOwn;
+	byte					dynamicShadowFlags;	// RL_DYNSHADOW_* (0 = static/hero default); not serialized in savegames
+	// ---- END WP-J21 ----
+	float					fogAlbedo;			// spawnarg "fog_albedo" ( V4 ): a fog light's scattering albedo in the froxel fog, 0 to 1: the share of its fog that scatters the lights and the ambient; 0 = it scatters nothing, as the fog pass draws it. Read only where fogAlbedoOwn ( WP-J23 ); 0 without the key
+	float					fogEmissionBias;	// spawnarg "fog_emission" ( V7 ) minus 1: how strongly a fog light's froxel fog glows with its colour, 0 to 8, 1 by default ( as the fog pass draws it ); stored less 1 so that a cleared render light keeps the default
+	float					fogEdge;			// spawnarg "fog_edge" ( V7 ): soft sides: within this many units of a fog light's faces, all but its fog plane's ( an unrotated box's top, a projected light's far face ), its froxel fog thins to nothing; 0 = hard sides, up to 4,096
+	// ---- TRACK J ( WP-J10, Session J-d ): the lamp's size and the shadow's softness; a cleared render light draws today's light ----
+	float					lampRadius;			// spawnarg "lamp_radius": the lamp's radius in units, 0 to 256; widens the highlight ( Karis's D modification ) and, when "shadow_softness" is absent, sets the shadow's softness; 0 = a point, as today
+	float					shadowSoftness;		// spawnarg "shadow_softness": the shadow's softness, 0.4 to 4, 1 = today's edge; 0 = the key is absent: from lamp_radius, or 1 when that is 0
+	float					sunAngle;			// spawnarg "sun_angle", a parallel light ( a sun ) only: its angular diameter in degrees, 0 to 30 ( 0 = a point, today; the real sun about 0.53 ); widens the highlight as a lamp does and, when "shadow_softness" is absent, softens the cascades' shadow
+	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J29 ): the light's set: 0 = its bounce is in the baked base ( a cleared render light, as today ); else the
+	// key of the light set it belongs to ( idLight's rules and the "bounce_set" key, d3xp/Light.cpp ): the bake gives the set's
+	// bounce a pass of its own and the run time adds it back times the set's present strength. Not in the save stream: idLight
+	// derives it again on a load ----
+	int						bounceSet;
+	// the light's identity in its set ( J29 review, Opus 1 ): a hash of its entity's name ( idLight ), 0 = none. The bake lists
+	// each set's lights by it and by their origin, and the run time finds a set's lights by either, so a light keeps its baked
+	// set after its colour, its keys or its name change. Not in the save stream: idLight derives it again on a load
+	int						bounceId;
+	byte					causticMode;		// WP-J16: 0 = auto (water intersection), 1 = force on ("caustics"), 2 = opt-out ("emit_caustics 0")
+	byte					causticAmp8;		// WP-J16: quantized amplitude (0 = 1.0; 1..255 -> val / 64.0)
+	bool					noSpecularDiffuseOnly; // diffuse-only bounce VPL: zeroes direct specular while preserving PBR diffuseColor = baseColor * (1 - metallic)
+	byte					bouncePad[1];		// always 0: the struct stays a multiple of 8 bytes with no gap for the memcmp
+	// ---- END TRACK J ----
 	idVec3					lightRadius;		// xyz radius for point lights
 	idVec3					lightCenter;		// offset the lighting direction for shading and
 	// shadows, relative to origin
@@ -283,6 +428,7 @@ const int RDF_IRRADIANCE	= BIT( 2 ); // render into 256^2 HDR render target for 
 const int RDF_UNDERWATER	= BIT( 3 ); // TODO enable automatic underwater caustics and fog
 const int RDF_MAINVIEW		= BIT( 4 ); // the player's main 3D view: the only view that stores previous-frame state (motion vectors, TAA history)
 const int RDF_NOFOG			= BIT( 5 ); // no froxel fog in this view ( the portal sky view ); set by the game
+const int RDF_PORTALSKY		= BIT( 6 ); // portal sky capture view: copies linear HDR into _portalSkyRender without TAA/tonemap
 
 typedef struct renderView_s
 {
@@ -309,6 +455,11 @@ typedef struct renderView_s
 	float					stereoScreenSeparation;		// projection matrix horizontal offset, positive or negative based on camera eye
 
 	int						rdflags;			// RB: RDF_NOSHADOWS, etc
+
+	// WP-J1: an offset in stops added to r_exposure for this scene, which effects of the player view may set while they
+	// run ( g_testViewExposure only, today ); 0, as every zeroed view has it, is the picture as before. The renderer reads
+	// it in the main view alone ( R_ViewExposureScale ). Not saved: a running effect brings its term back in its next frame
+	float					exposureStops;
 } renderView_t;
 
 
@@ -397,6 +548,28 @@ public:
 	virtual	void			FreeEnvprobeDef( qhandle_t envprobeHandle ) = 0;
 	virtual const renderEnvironmentProbe_t* GetRenderEnvprobe( qhandle_t envprobeHandle ) const = 0;
 	// RB end
+
+	// ---- TRACK M ( WP-M1b ): placed fog volumes as layered height fields ( MediaVolume.h ); client-only, never saved ----
+	virtual	qhandle_t		AddMediaDef( const renderMedia_t* media ) = 0;
+	virtual	void			UpdateMediaDef( qhandle_t mediaHandle, const renderMedia_t* media ) = 0;
+	virtual	void			FreeMediaDef( qhandle_t mediaHandle ) = 0;
+	virtual const renderMedia_t* GetRenderMedia( qhandle_t mediaHandle ) const = 0;
+	// M1c: the world's element table ( a render-side table; index 0..MAX_MEDIA_ELEMENTS-1; distance 0 empties a slot )
+	virtual void			SetMediaElement( int index, const renderMediaElement_t& element ) = 0;
+	// WP-M2: interactive volumetric field disturbance event ( 0 cost when r_mediaStir == 0; client-only, never saved )
+	virtual void			AddFieldEvent( const renderFieldEvent_t& ev ) = 0;
+	ID_INLINE void			AddFieldEvent( fieldEventType_t type, const idVec3& origin, float radius, float strength, int element = -1 )
+	{
+		renderFieldEvent_t ev = {};
+		ev.type = type;
+		ev.origin = origin;
+		ev.velocity.Set( 0.0f, 0.0f, 1.0f );
+		ev.radius = radius;
+		ev.strength = strength;
+		ev.element = element;
+		AddFieldEvent( ev );
+	}
+	// ---- TRACK M end ----
 
 	// Force the generation of all light / surface interactions at the start of a level
 	// If this isn't called, they will all be dynamically generated
@@ -525,6 +698,25 @@ public:
 
 	// Text drawing for debug visualization.
 	virtual void			DrawText( const char* text, const idVec3& origin, float scale, const idVec4& color, const idMat3& viewAxis, const int align = 1, const int lifetime = 0, bool depthTest = false ) = 0;
+
+	// ---- WP-E2 / WP-E3 ( Wave 2C ): func_emissive panel dials ( loaded from .map via game ) ----
+	virtual void			ResetEmissivePanelDials() = 0;
+	virtual void			SetEmissivePanelDials( const char* name, unsigned int geometryCRC, const idVec3& color, float scale, float bake ) = 0;
+	virtual void			FinishEmissivePanelDials() = 0;
+	virtual int				AreaNumForWorldModel( const idRenderModel* worldModel ) const { return -1; }
+	virtual bool			HasEmissivePanels() const { return false; }
+	virtual const struct emissivePanel_t* FindEmissivePanelForAreaSurface( int areaNum, int surfaceNum ) const { return NULL; }
+	// ---- END WP-E2 / WP-E3 ----
+
+	// ---- WP-DL1 ( Wave 3D ): compile-time brush-blended func_decal projections ----
+	virtual bool			HasDecalProjs() const { return false; }
+	virtual uint16			FindDecalProjForAreaSurface( int areaNum, int surfaceNum, bool& isFallback ) const
+	{
+		isFallback = false;
+		return 0;
+	}
+	virtual const struct decalProjRuntime_t* GetDecalProjRuntime( uint16 decalProjId ) const { return NULL; }
+	// ---- END WP-DL1 ----
 };
 
 #endif /* !__RENDERWORLD_H__ */

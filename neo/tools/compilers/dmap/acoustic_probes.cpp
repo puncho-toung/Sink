@@ -2,7 +2,7 @@
 // global lattice (or, for an area the lattice missed, inside one of its leaves), in its own area as the game's
 // PointInArea will see it, at least SndProbeMinClearance( C ) from every triangle, outside every closed model and
 // every brush static. Linked in the engine and in rbdmap: idLib, common, dmap's tree and the .proc writer's
-// Write1DMatrix only. Every order is by content or by dmap's own numbering (R-SB1b-20).
+// WritePlane only. Every order is by content or by dmap's own numbering (R-SB1b-20).
 #include "precompiled.h"
 #pragma hdrstop
 
@@ -35,7 +35,7 @@ static const double	ACOUSTIC_CROSSING_TOLERANCE	= 1.0 / 1024.0;
 // one node of the world tree as the game holds it after parsing the .proc (renderer areaNode_t)
 struct acousticGameNode_t
 {
-	idPlane					plane;			// written by Write1DMatrix, read back by idLexer::Parse1DMatrix
+	idPlane					plane;			// written by WritePlane, read back by idLexer::Parse1DMatrix
 	int						children[2];	// > 0 a node, 0 solid, < 0 -1 - area
 };
 
@@ -233,19 +233,19 @@ static int AcousticProbes_GameLookup( const sndMeshArea_t& area, const int32* ce
 ==================
 AcousticProbes_GamePlane
 
-R-SB1b-26: the node plane as the game will hold it, written by the .proc writer's Write1DMatrix and read back by
-idLexer::Parse1DMatrix as RenderWorld_load.cpp's ParseNodes reads it: a normal component within 0.001 of an integer
-is written as that integer, and so is the distance (output.cpp's WriteFloat snaps every number of the group), so
-dmap's own plane can differ from the game's; the game's is the one used here (review P4-8).
+R-SB1b-26: the node plane as the game will hold it, written by the .proc writer and read back by
+idLexer::Parse1DMatrix as RenderWorld_load.cpp's ParseNodes reads it (review P4-8). Joined with v0001.5: since
+.proc format 005 (R0 S1) WriteNode_r writes a node plane with WritePlane, nine significant digits and no snap
+to integers, where it used Write1DMatrix. The same writer is called here, so the plane held is the game's
+whatever the writer does.
 ==================
 */
 static bool AcousticProbes_GamePlane( const idPlane& dmapPlane, idPlane& gamePlane )
 {
-	// "( a b c d ) " with %1.10f stripped: well under 128 characters
+	// "( a b c d ) " with %.9g: well under 128 characters
 	char text[256];
 	idFile_Memory file( "acousticPlane", text, sizeof( text ) );
-	idPlane plane = dmapPlane;		// Write1DMatrix takes a non-const pointer
-	Write1DMatrix( &file, 4, plane.ToFloatPtr() );
+	WritePlane( &file, dmapPlane );
 
 	idLexer lexer( LEXFL_NOSTRINGCONCAT | LEXFL_NODOLLARPRECOMPILE );
 	lexer.LoadMemory( text, file.Length(), "acousticPlane" );

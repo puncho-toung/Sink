@@ -119,6 +119,15 @@ void Write1DMatrix( idFile* f, int x, float* m )
 	f->WriteFloatString( ") " );
 }
 
+//puncho - R0 S1: node planes at full precision. WriteFloat snaps a component within 0.001 of an integer
+// to it, which tilts a near-axial plane; nine significant digits bring back every float bit for bit.
+// Not static: the acoustic probes (acoustic_probes.cpp, R-SB1b-26) write a node plane with it, to hold the
+// plane as the game will read it; declared in acoustic.h beside Write1DMatrix
+void WritePlane( idFile* f, const idPlane& plane )
+{
+	f->WriteFloatString( "( %.9g %.9g %.9g %.9g ) ", plane[0], plane[1], plane[2], plane[3] );
+}
+
 
 /*
 ==============
@@ -128,6 +137,11 @@ MatchVert
 #define	XYZ_EPSILON	0.01
 #define	ST_EPSILON	0.001
 #define	COSINE_EPSILON	0.999
+
+//puncho - WP-G1: cell size of the welding grid. It has to be more than twice XYZ_EPSILON so that
+//two vertexes that can weld are always in the same cell or in neighbouring cells
+#define	WELD_CELL_SIZE		0.05f
+#define	WELD_INV_CELL_SIZE	( 1.0f / WELD_CELL_SIZE )
 
 //puncho - camera-relative dmap st: aST and bST are the full st, the half floats of a and b are relative to their triangle's stBase
 static bool MatchVert( const idDrawVert* a, const idVec2& aST, const idDrawVert* b, const idVec2& bST, const bool compareColor )
@@ -180,6 +194,18 @@ static bool MatchVert( const idDrawVert* a, const idVec2& aST, const idDrawVert*
 
 /*
 ====================
+WeldCellKey
+
+Spatial hash key for one cell of the welding grid.
+====================
+*/
+static int WeldCellKey( const int ix, const int iy, const int iz )
+{
+	return ( int )( ( ( ( uint32 ) ix * 73856093u ) ^ ( ( uint32 ) iy * 19349663u ) ^ ( ( uint32 ) iz * 83492791u ) ) & 0x7fffffffu );
+}
+
+/*
+====================
 ShareMapTriVerts
 
 Converts independent triangles to shared vertex triangles
@@ -200,7 +226,7 @@ srfTriangles_t*	ShareMapTriVerts( const mapTri_t* tris, const int maxVerts, cons
 {
 	const mapTri_t*	step;
 	int			count;
-	int			i, j;
+	int			i;
 	int			numVerts;
 	int			numIndexes;
 	srfTriangles_t*	uTri;
@@ -222,6 +248,11 @@ srfTriangles_t*	ShareMapTriVerts( const mapTri_t* tris, const int maxVerts, cons
 	R_AllocStaticTriSurfIndexes( uTri, count * 3 );
 	texCoords.SetNum( Min( count * 3, maxVerts + 3 ) );	//puncho - camera-relative dmap st: one per vertex slot
 
+	//puncho - WP-G1: one hash entry per vertex slot, the same slots uTri->verts has. The entries a
+	// tri that went over the cap added are left behind, but the rollback breaks out of the loop
+	// right away, so they are never searched again
+	idHashIndex		vertHash( 1024, Min( count * 3, maxVerts + 3 ) );
+
 	numVerts = 0;
 	numIndexes = 0;
 	*rest = NULL;
@@ -240,12 +271,32 @@ srfTriangles_t*	ShareMapTriVerts( const mapTri_t* tris, const int maxVerts, cons
 			dv = &step->v[i];
 			const idVec2 st = dv->GetTexCoord() + step->stBase;	//puncho - camera-relative dmap st: the absolute st, rounded only to float
 
-			// search for a match
-			for( j = 0 ; j < numVerts ; j++ )
+			//puncho - WP-G1: search for a match. A vertex that can weld with this one is within
+			// XYZ_EPSILON in every axis, and the grid is more than twice that wide, so it is in
+			// this cell or one of the 26 around it. The old linear scan over every vertex made
+			// welding quadratic in the vertex count. The hash chains are newest first, so
+			// keeping the lowest index that matches lands on exactly the vertex the linear
+			// scan stopped at
+			const int ix = ( int )idMath::Floor( dv->xyz[0] * WELD_INV_CELL_SIZE );
+			const int iy = ( int )idMath::Floor( dv->xyz[1] * WELD_INV_CELL_SIZE );
+			const int iz = ( int )idMath::Floor( dv->xyz[2] * WELD_INV_CELL_SIZE );
+
+			int j = numVerts;
+			for( int dz = -1 ; dz <= 1 ; dz++ )
 			{
-				if( MatchVert( &uTri->verts[j], texCoords[j], dv, st, carriesColor ) )
+				for( int dy = -1 ; dy <= 1 ; dy++ )
 				{
-					break;
+					for( int dx = -1 ; dx <= 1 ; dx++ )
+					{
+						const int key = WeldCellKey( ix + dx, iy + dy, iz + dz );
+						for( int cand = vertHash.First( key ) ; cand >= 0 ; cand = vertHash.Next( cand ) )
+						{
+							if( cand < j && MatchVert( &uTri->verts[cand], texCoords[cand], dv, st, carriesColor ) )
+							{
+								j = cand;
+							}
+						}
+					}
 				}
 			}
 
@@ -259,6 +310,7 @@ srfTriangles_t*	ShareMapTriVerts( const mapTri_t* tris, const int maxVerts, cons
 				uTri->verts[j].SetTexCoordT( dv->GetTexCoordT() );
 				uTri->verts[j].SetColor( dv->GetColor() );
 				texCoords[j] = st;	//puncho - camera-relative dmap st
+				vertHash.Add( WeldCellKey( ix, iy, iz ), j );
 			}
 
 			uTri->indexes[numIndexes++] = j;
@@ -454,6 +506,14 @@ static bool GroupsAreSurfaceCompatible( const optimizeGroup_t* a, const optimize
 	{
 		return false;
 	}
+	if( a->emissivePanel != b->emissivePanel )
+	{
+		return false;
+	}
+	if( a->decalProj != b->decalProj || a->decalFallback != b->decalFallback )
+	{
+		return false;
+	}
 	return true;
 }
 
@@ -563,6 +623,31 @@ static void WriteOutputSurfaces( int entityNum, int areaNum, idFile* procFile, i
 		{
 			common->Printf( "%s: surface %i (%s) split into %i parts (%i vertexes)\n", ( entityNum == 0 ) ? va( "_area%i", areaNum ) : name,
 							firstSurface, ambient->material->GetName(), surfaces.Num() - firstSurface, totalVerts );
+		}
+
+		if( entityNum == 0 && group->emissivePanel > 0 )
+		{
+			dmapEmissivePanel_t& panel = dmapGlobals.emissivePanels[ group->emissivePanel - 1 ];
+			for( int sIdx = firstSurface; sIdx < surfaces.Num(); sIdx++ )
+			{
+				panel.surfaces.Append( idVec2i( areaNum, sIdx ) );
+			}
+		}
+		if( entityNum == 0 && group->decalProj > 0 )
+		{
+			dmapDecalProj_t& dp = dmapGlobals.decalProjs[ group->decalProj - 1 ];
+			for( int sIdx = firstSurface; sIdx < surfaces.Num(); sIdx++ )
+			{
+				dp.surfaces.Append( idVec2i( areaNum, sIdx ) );
+			}
+		}
+		if( entityNum == 0 && group->decalFallback > 0 )
+		{
+			dmapDecalProj_t& dp = dmapGlobals.decalProjs[ group->decalFallback - 1 ];
+			for( int sIdx = firstSurface; sIdx < surfaces.Num(); sIdx++ )
+			{
+				dp.fallbackSurfaces.Append( idVec2i( areaNum, sIdx ) );
+			}
 		}
 
 		FreeTriList( ambient );
@@ -712,7 +797,7 @@ static void WriteNode_r( node_t* node, idFile* procFile )
 	plane = &dmapGlobals.mapPlanes[node->planenum];
 
 	procFile->WriteFloatString( "/* node %i */ ", node->nodeNumber );
-	Write1DMatrix( procFile, 4, plane->ToFloatPtr() );
+	WritePlane( procFile, *plane );
 	procFile->WriteFloatString( "%i %i\n", child[0], child[1] );
 
 	if( child[0] > 0 )
@@ -1099,6 +1184,51 @@ bool WriteOutputFile() //puncho - TC1: return through dmap cleanup before report
 		}
 
 		WriteOutputEntity( i, procFile, objFile );
+	}
+
+	if( dmapGlobals.emissivePanels.Num() > 0 )
+	{
+		common->Printf( "writing %i emissive panels\n", dmapGlobals.emissivePanels.Num() );
+		procFile->WriteFloatString( "emissivePanels { /* numPanels = */ %i\n", dmapGlobals.emissivePanels.Num() );
+		for( int p = 0; p < dmapGlobals.emissivePanels.Num(); p++ )
+		{
+			const dmapEmissivePanel_t& panel = dmapGlobals.emissivePanels[p];
+			procFile->WriteFloatString( "\t/* panel %i */ { \"%s\" %u %i", p, panel.name.c_str(), panel.geometryCRC, panel.surfaces.Num() );
+			for( int s = 0; s < panel.surfaces.Num(); s++ )
+			{
+				procFile->WriteFloatString( " ( %i %i )", panel.surfaces[s].x, panel.surfaces[s].y );
+			}
+			procFile->WriteFloatString( " }\n" );
+		}
+		procFile->WriteFloatString( "}\n\n" );
+	}
+
+	if( dmapGlobals.decalProjs.Num() > 0 )
+	{
+		common->Printf( "writing %i decal projections\n", dmapGlobals.decalProjs.Num() );
+		procFile->WriteFloatString( "decalProj { /* numProjs = */ %i\n", dmapGlobals.decalProjs.Num() );
+		for( int p = 0; p < dmapGlobals.decalProjs.Num(); p++ )
+		{
+			const dmapDecalProj_t& dp = dmapGlobals.decalProjs[p];
+			procFile->WriteFloatString( "\t/* proj %i */ { \"%s\" \"%s\" ( %.9g %.9g %.9g %.9g ) ( %.9g %.9g %.9g %.9g ) ( %.9g %.9g %.9g %.9g ) ( %.9g %.9g %.9g %.9g ) %.9g %.9g %i %i",
+										p, dp.name.c_str(), dp.material->GetName(),
+										dp.sPlane.x, dp.sPlane.y, dp.sPlane.z, dp.sPlane.w,
+										dp.tPlane.x, dp.tPlane.y, dp.tPlane.z, dp.tPlane.w,
+										dp.farFadePlane.x, dp.farFadePlane.y, dp.farFadePlane.z, dp.farFadePlane.w,
+										dp.projNormal.x, dp.projNormal.y, dp.projNormal.z, dp.invFadeDepth,
+										dp.heightSharpness, dp.opacity, dp.decalMode, dp.surfaces.Num() );
+			for( int s = 0; s < dp.surfaces.Num(); s++ )
+			{
+				procFile->WriteFloatString( " ( %i %i )", dp.surfaces[s].x, dp.surfaces[s].y );
+			}
+			procFile->WriteFloatString( " %i", dp.fallbackSurfaces.Num() );
+			for( int s = 0; s < dp.fallbackSurfaces.Num(); s++ )
+			{
+				procFile->WriteFloatString( " ( %i %i )", dp.fallbackSurfaces[s].x, dp.fallbackSurfaces[s].y );
+			}
+			procFile->WriteFloatString( " }\n" );
+		}
+		procFile->WriteFloatString( "}\n\n" );
 	}
 
 	if( objFile )

@@ -53,12 +53,21 @@ public:
 		userCmdMgr( NULL ),
 		ret(),
 		numGameFrames(),
-		isClient()
+		isClient(),
+		hasError( false )	//puncho - L-D1 (E-R4-4)
 	{}
 
 	// the gameReturn_t is from the previous frame, the
 	// new frame will be running in parallel on exit
 	gameReturn_t	RunGameAndDraw( int numGameFrames, idUserCmdMgr& userCmdMgr_, bool isClient_, int startGameFrame );
+
+	//puncho - L-D1 (E-R4-4): on the main thread after WaitForThread: RaiseError raises an error the game thread kept,
+	// ClearError drops it
+	void			RaiseError();
+	void			ClearError()
+	{
+		hasError = false;
+	}
 
 	// Accessors to the stored frame/thread time information
 	void			SetThreadTotalTime( const int inTime )
@@ -93,6 +102,7 @@ public:
 
 private:
 	virtual int	Run();
+	int				RunWork();	//puncho - L-D1 (E-R4-4): the work of Run, which keeps an error raised in it
 
 	int				gameTime;
 	int				drawTime;
@@ -103,6 +113,9 @@ private:
 	gameReturn_t	ret;
 	int				numGameFrames;
 	bool			isClient;
+	//puncho - L-D1 (E-R4-4): an error raised on the game thread, kept by Run for the main thread (RaiseError)
+	bool			hasError;
+	char			errorText[idException::MAX_ERROR_LEN];
 };
 
 enum errorParm_t
@@ -464,13 +477,63 @@ public:
 	{
 		return stats_backend.gpuInteractionsTranslucentMicroSec;
 	}
+	// ---- TRACK K ( WP-K4 ): the reflections' pyramid and chain, together ----
+	uint64		GetRendererGpuSsrMicroseconds() const
+	{
+		// TRACK K ( WP-K5 ): and the trace and the resolve
+		return stats_backend.gpuSsrDepthMicroSec + stats_backend.gpuSsrColorMicroSec + stats_backend.gpuSsrTraceMicroSec + stats_backend.gpuSsrResolveMicroSec;
+	}
+	uint64		GetRendererGpuSsrColorPreTransMicroseconds() const
+	{
+		return stats_backend.c_ssrColorPreTrans ? stats_backend.gpuSsrColorMicroSec : 0;
+	}
+	const uint64*	GetRendererGpuSsrRtZoneMicroseconds() const
+	{
+		return stats_backend.gpuSsrRtZoneMicroSec;
+	}
+	// ---- TRACK K end ----
 	// ---- END X0 ----
+	// ---- TRACK J ( WP-J32 ): the shrink's block ----
+	uint64		GetRendererGpuSupersampleMicroseconds() const
+	{
+		return stats_backend.gpuSupersampleMicroSec;
+	}
+	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J17 ): a multisampled main view's prepass, its depth and normals resolve, its colour resolve ----
+	uint64		GetRendererGpuMsaaDepthMicroseconds() const
+	{
+		return stats_backend.gpuMsaaDepthMicroSec;
+	}
+	uint64		GetRendererGpuMsaaCopyMicroseconds() const
+	{
+		return stats_backend.gpuMsaaCopyMicroSec;
+	}
+	uint64		GetRendererGpuMsaaSeedMicroseconds() const
+	{
+		return stats_backend.gpuMsaaSeedMicroSec;
+	}
+	uint64		GetRendererGpuMsaaResolveMicroseconds() const
+	{
+		return stats_backend.gpuMsaaResolveMicroSec;
+	}
+	// ---- END TRACK J ----
 	// ---- TRACK S: counter getters ----
 	// ---- END TRACK S ----
 	// ---- TRACK F: counter getters ----
 	// ---- END TRACK F ----
 	// ---- TRACK V: counter getters ----
+	// V6 ( row 182 ): the fog pass's zones by FOG_ZONE_* ( renderer/Passes/VolumetricFogPass.h ), for fogProbe
+	const uint64*	GetRendererGpuFogZoneMicroseconds() const
+	{
+		return stats_backend.gpuFogZoneMicroSec;
+	}
 	// ---- END TRACK V ----
+	// ---- TRACK T ( WP-T1 ) ----
+	uint64		GetRendererGpuSoftParticleDepthMicroseconds() const
+	{
+		return stats_backend.gpuSoftParticleDepthMicroSec;
+	}
+	// ---- END TRACK T ----
 	// RB end
 
 	// SRS start
@@ -499,6 +562,8 @@ public:
 
 	// RB begin
 	virtual void LoadPhase( loadPhase_t phase );
+	virtual void LoadSpanAdd( loadSpan_t span, uint64 us, int64 readBytes, int64 readUs, int64 imageBytes, int64 pacifierUs );
+	virtual void LoadSpanName( loadSpan_t span, const char* name );
 	virtual bool IsSaveGameLoad() const { return mapSpawnData.savegameFile != NULL; }
 	virtual bool IsGameDrivenLoad() const { return mapSpawnData.gameDriven && mapSpawnData.savegameFile == NULL; }
 	virtual void PrefetchMap( const char* name );
@@ -853,6 +918,9 @@ private:
 	void	StartWipe( const char* materialName, bool hold = false );
 	void	CompleteWipe();
 	void	ClearWipe();
+	//puncho - E-R43-18 (2R R4.3 follow-up): before a draw out of the frame's order, the frame still waiting for the back end
+	// is drawn, so that a view is never built twice into one frame's memory
+	void	DrawPendingFrame();
 
 	void	MoveToNewMap( const char* mapName, bool devmap );
 

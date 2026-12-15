@@ -159,6 +159,8 @@ bool idPlayerProfile::Serialize( idSerializer& ser )
 		cvarDict.Delete( "r_vidMode" );
 		cvarDict.Delete( "r_multisamples" );
 		cvarDict.Delete( "r_antiAliasing" );
+		cvarDict.Delete( "r_supersample" );		// TRACK J ( WP-J32 ): as r_antiAliasing, the method's factor
+		cvarDict.Delete( "r_msaa" );			// TRACK J ( WP-J17 ): as r_antiAliasing, MSAA's count
 		cvarDict.Delete( "com_engineHz" );
 		cvarSystem->SetCVarsFromDict( cvarDict );
 		common->StartupVariable( NULL );

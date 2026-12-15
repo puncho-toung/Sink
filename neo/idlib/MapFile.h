@@ -87,7 +87,11 @@ class idMapBrushSide
 
 public:
 	idMapBrushSide();
-	~idMapBrushSide() { }
+	~idMapBrushSide();	//puncho - Phase 2C P2.4: frees the double points
+	//puncho start - Phase 2C P2.4: a side owns its double points, and nothing copies a side
+	idMapBrushSide( const idMapBrushSide& ) = delete;
+	idMapBrushSide& 		operator=( const idMapBrushSide& ) = delete;
+	//puncho end
 
 	const char* 			GetMaterial() const
 	{
@@ -137,6 +141,26 @@ public:
 	void					ConvertToValve220Format( const idMat4& entityTransform, idStrList& textureCollections );
 	// RB end
 
+	//puncho start - Phase 2C P2.1: the entity origin the parser subtracted from planepts before making the plane
+	// (planepts keep the map's coordinates)
+	const idVec3&			GetOrigin() const
+	{
+		return origin;
+	}
+	//puncho end
+
+	//puncho start - Phase 2C P2.4: the map points as the map's text has them
+	// keeps the side's map points in double, as the text has them, when one of them is not planepts' value (planepts
+	// are set first: the points as idLexer::ParseFloat reads them)
+	void					SetPlanePointsDouble( const double points[3][3] );
+	// forgets the double points: whoever changes planepts calls this (planepts then are the side's points)
+	void					ClearPlanePointsDouble();
+	// true when the side keeps its map points in double (float does not hold one of them)
+	bool					HasPlanePointsDouble() const;
+	// the map points in double: the kept points when textPrecision is set and the side has them, else planepts widened
+	void					GetPlanePoints( double points[3][3], const bool textPrecision ) const;
+	//puncho end
+
 protected:
 	idStr					material;
 	idPlane					plane;
@@ -151,6 +175,13 @@ public:
 	idVec2					texScale;
 	idVec2i					texSize;
 
+	//puncho start - Phase 2C P2.4
+private:
+	// the Valve 220 map points as their text rounds to double when one of them is not planepts' value, else NULL (72
+	// bytes of their own; the pointer takes the side from 184 to 192 bytes, which Mem_Alloc's 16-byte rounding allocated
+	// already)
+	double					( *planeptsDouble )[3];
+	//puncho end
 };
 
 ID_INLINE idMapBrushSide::idMapBrushSide()
@@ -167,7 +198,37 @@ ID_INLINE idMapBrushSide::idMapBrushSide()
 	texScale[1] = 1.0f;
 	texSize[0] = 32;
 	texSize[1] = 32;
+	planeptsDouble = NULL;	//puncho - Phase 2C P2.4
 }
+
+//puncho start - Phase 2C P2.4
+ID_INLINE idMapBrushSide::~idMapBrushSide()
+{
+	Mem_Free( planeptsDouble );
+}
+
+ID_INLINE void idMapBrushSide::ClearPlanePointsDouble()
+{
+	Mem_Free( planeptsDouble );
+	planeptsDouble = NULL;
+}
+
+ID_INLINE bool idMapBrushSide::HasPlanePointsDouble() const
+{
+	return planeptsDouble != NULL;
+}
+
+ID_INLINE void idMapBrushSide::GetPlanePoints( double points[3][3], const bool textPrecision ) const
+{
+	for( int k = 0; k < 3; k++ )
+	{
+		for( int j = 0; j < 3; j++ )
+		{
+			points[k][j] = ( textPrecision && planeptsDouble != NULL ) ? planeptsDouble[k][j] : ( double )planepts[k][j];
+		}
+	}
+}
+//puncho end
 
 
 class idMapBrush : public idMapPrimitive
@@ -476,7 +537,9 @@ public:
 		primitives.Append( p );
 	}
 	unsigned int			GetGeometryCRC() const;
+	unsigned int			GetEmissivePanelCRC() const;
 	void					RemovePrimitiveData();
+	void					MovePrimitivesTo( idMapEntity* dest );
 
 protected:
 	void					CalculateBrushOrigin();
@@ -609,6 +672,26 @@ public:
 		return patchEntities;
 	}
 	//puncho end
+	// TRACK J ( WP-J22 ): the last Parse's relight patch, <map>_relight.map, merged when g_relight is 1 from the layer that serves the
+	// map, before every layer's _extra_ents.map, merge-only: the entities it merged, and those whose name the map lacks ( skipped,
+	// warned, never appended ); merged is -1 when no relight patch was read
+	int						GetRelightMerged() const
+	{
+		return relightMerged;
+	}
+	int						GetRelightSkipped() const
+	{
+		return relightSkipped;
+	}
+	// whether mapLayer holds mapName's relight patch
+	static bool				RelightPatchExists( const char* mapName, int mapLayer );
+	// the next Parse's relight: -1 ( the default ) as g_relight says, 0 never, 1 whenever the serving layer holds a patch. The
+	// converter parses with 0; a level writer's diff base with the state its edited map was parsed in
+	void					SetRelightMode( int mode )
+	{
+		relightMode = mode;
+	}
+	// TRACK J end
 
 protected:
 	int						version;
@@ -627,11 +710,16 @@ protected:
 	idList<mapPatchEntity_t>	patchEntities;	// P1-m3: the last merge's records, GetPatchEntities
 	//puncho end
 	idList<unsigned int>	layerEntitiesCRC;	//puncho - content check (P1-A3b, K38): GetLayerEntitiesCRC per layer rank
+	int						relightMerged;		// TRACK J ( WP-J22 ): GetRelightMerged
+	int						relightSkipped;		// TRACK J ( WP-J22 ): GetRelightSkipped
+	int						relightMode;		// TRACK J ( WP-J22 ): SetRelightMode
+	ID_TIME_T				relightFileTime;	// TRACK J ( WP-J22 ): the merged relight patch's time, for NeedsReload
+	bool					RelightWanted() const;	// TRACK J ( WP-J22 ): relightMode, else g_relight
 
 private:
 	void					SetGeometryCRC();
 	bool					LoadLayerSource( idLexer& src, const char* fileName, idList<char>& text );	//puncho - MP-A5 (K41)
-	void					MergePatch( const idMapFile& patch, int layer );						//puncho - MP-A5 (K41, K41b)
+	void					MergePatch( const idMapFile& patch, int layer, bool mergeOnly = false );	//puncho - MP-A5 (K41, K41b); TRACK J ( WP-J22 ): mergeOnly
 	const char*				GetUniqueEntityName( const char* classname ) const; // RB
 };
 
@@ -645,6 +733,10 @@ ID_INLINE idMapFile::idMapFile()
 	valve220Format = false;
 	gltfFormat = false;
 	readLayer = -1;		//puncho - MP-A5 (K41)
+	relightMerged = -1;	// TRACK J ( WP-J22 )
+	relightSkipped = 0;
+	relightMode = -1;
+	relightFileTime = 0;
 }
 
 #endif /* !__MAPFILE_H__ */

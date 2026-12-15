@@ -42,6 +42,7 @@ TemporalAntiAliasingPass::TemporalAntiAliasingPass()
 	, m_FrameIndex( 0 )
 	, m_StencilMask( 0 )
 	, m_R2Jitter( 0.0f, 0.0f )
+	, m_HistoryTextureSize( 1.0f, 1.0f )		// TRACK J ( WP-J32 ): set by Init
 	, pcEnabled( false )
 {
 }
@@ -53,6 +54,17 @@ void TemporalAntiAliasingPass::Init(
 	const CreateParameters& params )
 {
 	m_CommonPasses = _commonPasses;
+	m_Device = device;
+	m_UnresolvedColor = params.unresolvedColor;
+	m_MotionVectors = params.motionVectors;
+	m_ResolvedColor = params.resolvedColor;
+	m_Feedback1 = params.feedback1;
+	m_Feedback2 = params.feedback2;
+	m_ResolveSsrBindingLayout = nullptr;
+	m_ResolveSsrPso = nullptr;
+	m_ResolveSharpenSsrPso = nullptr;
+	ClearSsrCache();
+	m_PingPong = 0;
 
 	const nvrhi::TextureDesc& unresolvedColorDesc = params.unresolvedColor->getDesc();
 	const nvrhi::TextureDesc& resolvedColorDesc = params.resolvedColor->getDesc();
@@ -65,6 +77,10 @@ void TemporalAntiAliasingPass::Init(
 	assert( feedback1Desc.isUAV );
 	assert( feedback2Desc.isUAV );
 	assert( resolvedColorDesc.isUAV );
+
+	// ---- TRACK J ( WP-J32 ): the history's read scale comes from the history's own size ----
+	m_HistoryTextureSize = idVec2( float( feedback1Desc.width ), float( feedback1Desc.height ) );
+	// ---- END TRACK J ----
 
 	bool useStencil = false;
 	nvrhi::Format stencilFormat = nvrhi::Format::UNKNOWN;
@@ -91,40 +107,14 @@ void TemporalAntiAliasingPass::Init(
 	// determine if push constants can be used (with various cases below)
 	size_t pcSize = sizeof( TemporalAntiAliasingConstants );
 
-	//switch( r_antiAliasing.GetInteger() )
+	// ---- TRACK J ( WP-J17 ): one sample a pixel always: under MSAA TAA runs on the resolved picture; the dead MSAA variants
+	// of before and their switch are gone ----
 	{
-#if ID_MSAA
-	case ANTI_ALIASING_MSAA_2X:
-		{
-			auto taaResolveShaderInfo = renderProgManager.GetProgramInfo( BUILTIN_TAA_RESOLVE_MSAA_2X );
-			m_TemporalAntiAliasingCS = taaResolveShaderInfo.cs;
-			pcEnabled = taaResolveShaderInfo.usesPushConstants;
-			break;
-		}
-
-	case ANTI_ALIASING_MSAA_4X:
-		{
-			auto taaResolveShaderInfo = renderProgManager.GetProgramInfo( BUILTIN_TAA_RESOLVE_MSAA_4X );
-			m_TemporalAntiAliasingCS = taaResolveShaderInfo.cs;
-			pcEnabled = taaResolveShaderInfo.usesPushConstants;
-			break;
-		}
-#elif defined( _MSC_VER )			// SRS: #pragma warning is MSVC specific
-#pragma warning( push )
-#pragma warning( disable : 4065 )	// C4065: switch statement contains 'default' but no 'case'
-#endif
-
-		//default:
-		{
-			auto taaResolveShaderInfo = renderProgManager.GetProgramInfo( BUILTIN_TAA_RESOLVE );
-			m_TemporalAntiAliasingCS = taaResolveShaderInfo.cs;
-			pcEnabled = taaResolveShaderInfo.usesPushConstants;
-			//break;
-		}
+		auto taaResolveShaderInfo = renderProgManager.GetProgramInfo( BUILTIN_TAA_RESOLVE );
+		m_TemporalAntiAliasingCS = taaResolveShaderInfo.cs;
+		pcEnabled = taaResolveShaderInfo.usesPushConstants;
 	}
-#if !ID_MSAA && defined( _MSC_VER )
-#pragma warning( pop )
-#endif
+	// ---- END TRACK J ----
 
 	nvrhi::SamplerDesc samplerDesc;
 	samplerDesc.addressU = samplerDesc.addressV = samplerDesc.addressW = nvrhi::SamplerAddressMode::Border;
@@ -183,14 +173,68 @@ void TemporalAntiAliasingPass::Init(
 		pipelineDesc.bindingLayouts = { m_ResolveBindingLayout };
 
 		m_ResolvePso = device->createComputePipeline( pipelineDesc );
+
+		// ---- TAA REPAIR: the same pipeline with the sharpening's permutation ( one sample a pixel; the unused MSAA
+		// forms have none ). Its layout and its constants are the resolve's ----
+		m_TemporalAntiAliasingSharpenCS = renderProgManager.GetProgramInfo( BUILTIN_TAA_RESOLVE_SHARPEN ).cs;
+		if( m_TemporalAntiAliasingSharpenCS )
+		{
+			pipelineDesc.CS = m_TemporalAntiAliasingSharpenCS;
+			m_ResolveSharpenPso = device->createComputePipeline( pipelineDesc );
+		}
+		// ---- END TAA REPAIR ----
+
+		// ---- Wave 5B (M6): fused TAA + _ssrColor mips 0..3 pipelines ----
+		auto taaSsrInfo = renderProgManager.GetProgramInfo( BUILTIN_TAA_RESOLVE_SSR );
+		auto taaSharpenSsrInfo = renderProgManager.GetProgramInfo( BUILTIN_TAA_RESOLVE_SHARPEN_SSR );
+		if( taaSsrInfo.cs && taaSsrInfo.usesPushConstants == pcEnabled )
+		{
+			nvrhi::BindingLayoutDesc ssrLayoutDesc;
+			ssrLayoutDesc.visibility = nvrhi::ShaderType::Compute;
+			ssrLayoutDesc.bindings =
+			{
+				pcEnabled ? nvrhi::BindingLayoutItem::PushConstants( 0, pcSize ) : nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 ),
+				nvrhi::BindingLayoutItem::Sampler( 0 ),
+				nvrhi::BindingLayoutItem::Texture_SRV( 0 ),
+				nvrhi::BindingLayoutItem::Texture_SRV( 1 ),
+				nvrhi::BindingLayoutItem::Texture_SRV( 2 ),
+				nvrhi::BindingLayoutItem::Texture_UAV( 0 ),
+				nvrhi::BindingLayoutItem::Texture_UAV( 1 ),
+				nvrhi::BindingLayoutItem::Texture_UAV( 2 ),
+				nvrhi::BindingLayoutItem::Texture_UAV( 3 ),
+				nvrhi::BindingLayoutItem::Texture_UAV( 4 ),
+				nvrhi::BindingLayoutItem::Texture_UAV( 5 )
+			};
+			m_ResolveSsrBindingLayout = device->createBindingLayout( ssrLayoutDesc );
+			if( m_ResolveSsrBindingLayout )
+			{
+				nvrhi::ComputePipelineDesc ssrPipelineDesc;
+				ssrPipelineDesc.bindingLayouts = { m_ResolveSsrBindingLayout };
+				ssrPipelineDesc.CS = taaSsrInfo.cs;
+				m_ResolveSsrPso = device->createComputePipeline( ssrPipelineDesc );
+				if( taaSharpenSsrInfo.cs && taaSharpenSsrInfo.usesPushConstants == pcEnabled )
+				{
+					ssrPipelineDesc.CS = taaSharpenSsrInfo.cs;
+					m_ResolveSharpenSsrPso = device->createComputePipeline( ssrPipelineDesc );
+				}
+			}
+		}
 	}
 }
 
-void TemporalAntiAliasingPass::TemporalResolve(
+void TemporalAntiAliasingPass::ClearSsrCache()
+{
+	m_ResolveSsrBindingSet[0] = nullptr;
+	m_ResolveSsrBindingSet[1] = nullptr;
+	m_ResolveSsrColor = nullptr;
+}
+
+bool TemporalAntiAliasingPass::TemporalResolve(
 	nvrhi::ICommandList* commandList,
 	const TemporalAntiAliasingParameters& params,
 	bool feedbackIsValid,
-	const viewDef_t* viewDef )
+	const viewDef_t* viewDef,
+	nvrhi::ITexture* ssrColor )
 {
 	nvrhi::Viewport viewportInput{ ( float )viewDef->viewport.x1,
 								   ( float )viewDef->viewport.x2,
@@ -208,13 +252,21 @@ void TemporalAntiAliasingPass::TemporalResolve(
 	taaConstants.outputViewOrigin = idVec2( viewportOutput.minX, viewportOutput.minY );
 	taaConstants.outputViewSize = idVec2( viewportOutput.width() + 1, viewportOutput.height() + 1 );
 	taaConstants.inputPixelOffset = GetCurrentPixelOffset( viewDef->taaFrameCount );
-	taaConstants.outputTextureSizeInv = idVec2( 1.0f, 1.0f ) / idVec2( float( renderSystem->GetWidth() ), float( renderSystem->GetHeight() ) );
+	// ---- TRACK J ( WP-J32 ): from the history images' own size, which is the window's at factor 1 ( the number of before )
+	// and the render size under supersampling with TAA ----
+	taaConstants.outputTextureSizeInv = idVec2( 1.0f, 1.0f ) / m_HistoryTextureSize;
+	// ---- END TRACK J ----
 	taaConstants.inputOverOutputViewSize = taaConstants.inputViewSize / taaConstants.outputViewSize;
 	taaConstants.outputOverInputViewSize = taaConstants.outputViewSize / taaConstants.inputViewSize;
 	taaConstants.clampingFactor = params.enableHistoryClamping ? params.clampingFactor : -1.0f;
 	taaConstants.newFrameWeight = feedbackIsValid ? params.newFrameWeight : 1.0f;
 	taaConstants.pqC = idMath::ClampFloat( 1e-4f, 1e8f, params.maxRadiance );
 	taaConstants.invPqC = 1.f / taaConstants.pqC;
+	// ---- TAA REPAIR: what the weight gains at full motion, never negative; the two flags ----
+	taaConstants.motionWeightAdd = Max( 0.0f, params.motionFrameWeight - params.newFrameWeight );
+	taaConstants.repairFlags = ( params.clampTakesCenter ? 1u : 0u ) | ( params.fiveHistoryTaps ? 2u : 0u );
+	taaConstants.sharpen = Max( 0.0f, params.sharpen );
+	// ---- END TAA REPAIR ----
 
 	if( !pcEnabled )
 	{
@@ -222,8 +274,56 @@ void TemporalAntiAliasingPass::TemporalResolve(
 	}
 
 	nvrhi::ComputeState state;
-	state.pipeline = m_ResolvePso;
+	// TAA REPAIR: the sharpening's permutation only while it is asked for; at 0 the program of before runs
+	state.pipeline = ( taaConstants.sharpen > 0.0f && m_ResolveSharpenPso ) ? m_ResolveSharpenPso : m_ResolvePso;
 	state.bindings = { m_ResolveBindingSet };
+
+	bool fusedSsr = false;
+	if( ssrColor != nullptr && m_ResolveSsrPso && m_ResolveSsrBindingLayout )
+	{
+		if( m_ResolveSsrColor != ssrColor )
+		{
+			m_ResolveSsrBindingSet[0] = nullptr;
+			m_ResolveSsrBindingSet[1] = nullptr;
+			m_ResolveSsrColor = ssrColor;
+		}
+		if( !m_ResolveSsrBindingSet[m_PingPong] )
+		{
+			const size_t pcSize = sizeof( TemporalAntiAliasingConstants );
+			nvrhi::ITexture* feedbackIn = m_PingPong ? m_Feedback2.Get() : m_Feedback1.Get();
+			nvrhi::ITexture* feedbackOut = m_PingPong ? m_Feedback1.Get() : m_Feedback2.Get();
+			nvrhi::BindingSetDesc ssrSetDesc;
+			if( pcEnabled )
+			{
+				ssrSetDesc.bindings.push_back( nvrhi::BindingSetItem::PushConstants( 0, pcSize ) );
+			}
+			else
+			{
+				ssrSetDesc.bindings.push_back( nvrhi::BindingSetItem::ConstantBuffer( 0, m_TemporalAntiAliasingCB ) );
+			}
+			ssrSetDesc.bindings.push_back( nvrhi::BindingSetItem::Sampler( 0, m_BilinearSampler ) );
+			ssrSetDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 0, m_UnresolvedColor ) );
+			ssrSetDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 1, m_MotionVectors ) );
+			ssrSetDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 2, feedbackIn ) );
+			ssrSetDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_UAV( 0, m_ResolvedColor ) );
+			ssrSetDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_UAV( 1, feedbackOut ) );
+			for( int mip = 0; mip < 4; mip++ )
+			{
+				ssrSetDesc.bindings.push_back( nvrhi::BindingSetItem::Texture_UAV( 2 + mip, ssrColor, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( mip, 1, 0, 1 ) ) );
+			}
+			m_ResolveSsrBindingSet[m_PingPong] = m_Device->createBindingSet( ssrSetDesc, m_ResolveSsrBindingLayout );
+		}
+		if( m_ResolveSsrBindingSet[m_PingPong] )
+		{
+			nvrhi::IComputePipeline* pso = ( taaConstants.sharpen > 0.0f && m_ResolveSharpenPso ) ? m_ResolveSharpenSsrPso.Get() : m_ResolveSsrPso.Get();
+			if( pso != nullptr )
+			{
+				state.pipeline = pso;
+				state.bindings = { m_ResolveSsrBindingSet[m_PingPong] };
+				fusedSsr = true;
+			}
+		}
+	}
 
 	commandList->setComputeState( state );
 
@@ -236,6 +336,7 @@ void TemporalAntiAliasingPass::TemporalResolve(
 	idVec2i gridSize = ( viewportSize + 15 ) / 16;
 
 	commandList->dispatch( gridSize.x, gridSize.y, 1 );
+	return fusedSsr;
 }
 
 void TemporalAntiAliasingPass::AdvanceFrame()
@@ -243,6 +344,7 @@ void TemporalAntiAliasingPass::AdvanceFrame()
 	m_FrameIndex++;
 
 	std::swap( m_ResolveBindingSet, m_ResolveBindingSetPrevious );
+	m_PingPong ^= 1;
 
 	if( TemporalAntiAliasingJitter( r_taaJitter.GetInteger() ) == TemporalAntiAliasingJitter::R2 )
 	{

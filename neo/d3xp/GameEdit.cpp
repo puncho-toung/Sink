@@ -83,7 +83,7 @@ idCursor3D::Present
 void idCursor3D::Present()
 {
 	// don't present to the renderer if the entity hasn't changed
-	if( !( thinkFlags & TH_UPDATEVISUALS ) )
+	if( !( GetThinkFlags() & TH_UPDATEVISUALS ) )
 	{
 		return;
 	}
@@ -102,7 +102,7 @@ idCursor3D::Think
 */
 void idCursor3D::Think()
 {
-	if( thinkFlags & TH_THINK )
+	if( GetThinkFlags() & TH_THINK )
 	{
 		drag.Evaluate( gameLocal.time );
 	}
@@ -875,7 +875,8 @@ idGameEdit::AddSelectedEntity
 */
 void idGameEdit::AddSelectedEntity( idEntity* ent )
 {
-	if( ent )
+	// TRACK J ( J-d editor, V1 ): as ClearEntitySelection above: MapClear deletes editEntities and LocalMapRestart never recreates it
+	if( ent && gameLocal.editEntities )
 	{
 		gameLocal.editEntities->AddSelectedEntity( ent );
 	}
@@ -1092,6 +1093,22 @@ void idGameEdit::EntityChangeSpawnArgs( idEntity* ent, const idDict* newArgs )
 			}
 		}
 	}
+}
+
+/*
+================
+idGameEdit::EntityGetLightDefHandle
+
+V7: the render light def of a light entity, -1 for any other ( the light editor's Fog tab asks the renderer about it )
+================
+*/
+qhandle_t idGameEdit::EntityGetLightDefHandle( const idEntity* ent ) const
+{
+	if( ent != NULL && ent->IsType( idLight::Type ) )
+	{
+		return static_cast<const idLight*>( ent )->GetLightDefHandle();
+	}
+	return -1;
 }
 
 /*

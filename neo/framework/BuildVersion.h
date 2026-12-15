@@ -63,7 +63,10 @@ const int BUILD_NUMBER_SAVE_VERSION_RECORD_SCHEMA = 1429; // P2b.1.2: MREC v3 on
 const int BUILD_NUMBER_SAVE_VERSION_RECORD_IDENTITY = 1430; // P2b.1.3: WorldIdentity entry (world flags, budget class and join seq, created id and time) replaces the _world*/_budgetClass spawnArgs
 const int BUILD_NUMBER_SAVE_VERSION_EMITTERS = 1431; // light emitters (plans/light-emitters, G1): WriteRenderLight writes the emitter flag after the math block and the rest of the block when it is set; idLight writes emitterBroken last
 const int BUILD_NUMBER_SAVE_VERSION_NO_MATH_LIGHTS = 1432; // light emitters, batch G: WriteRenderLight no longer writes the math light block; saves from 1404 to 1431 hold it, and ReadRenderLight reads and drops it
-const int BUILD_NUMBER = BUILD_NUMBER_SAVE_VERSION_NO_MATH_LIGHTS;
+const int BUILD_NUMBER_SAVE_VERSION_ENTITY_BITS_15 = 1433; // R4.2: 15-bit entity index: spawn ids in saves pack 16 + 15 bits and the per-slot arrays hold 32768 rows (d3xp/Game_local.h); older saves are refused
+const int BUILD_NUMBER_SAVE_VERSION_NET_INTEREST = 1434; // R6.4 step A: no save field changes; the multiplayer wire does (a restart serial ahead of the snapshot's game state and in the restart message) and net_mapOrdinals and net_interestStatics default to 1 (d3xp/Game_interest.h)
+const int BUILD_NUMBER_SAVE_VERSION_EMIT_TEXTURE = 1435; // TRACK J ( WP-J26 ): WriteRenderLight writes the emitter block's textureMode ( emit_texture ) last in the block, as one byte; older saves read 0
+const int BUILD_NUMBER = BUILD_NUMBER_SAVE_VERSION_EMIT_TEXTURE;
 const int BUILD_NUMBER_MINOR = 0;
 
 //puncho start - DL3g (R-DL-5): the mixer build's save wire, MD13 as WP-DL applies it. The distance law's tagged sound
@@ -99,9 +102,9 @@ const int SAVE_WIRE_REFUSED = 0x7fffffff;
 
 enum saveWireClass_t
 {
-	SAVE_WIRE_UNTAGGED = 0,	// a base from BUILD_NUMBER_SAVE_VERSION_MOD_LAYERS to BUILD_NUMBER: the legacy records
+	SAVE_WIRE_UNTAGGED = 0,	// a base from BUILD_NUMBER_SAVE_VERSION_ENTITY_BITS_15 to BUILD_NUMBER: the legacy records
 	SAVE_WIRE_TAGGED,		// the mixer tag over such a base: the tagged records
-	SAVE_WIRE_OLD,			// a base below BUILD_NUMBER_SAVE_VERSION_MOD_LAYERS, none (0) included
+	SAVE_WIRE_OLD,			// a base below BUILD_NUMBER_SAVE_VERSION_ENTITY_BITS_15, none (0) included
 	SAVE_WIRE_FUTURE,		// a base above BUILD_NUMBER
 	SAVE_WIRE_UNKNOWN,		// any bit from 16 to 29 (DL8b1: but 29 over the tag; DL8b2 r2: and 28 over both)
 	SAVE_WIRE_NEGATIVE		// bit 31
@@ -124,7 +127,9 @@ inline saveWireClass_t SaveWire_Classify( const int wire, int& base )
 		return SAVE_WIRE_UNKNOWN;
 	}
 	const int wireBase = wire & SAVE_WIRE_BASE_MASK;
-	if( wireBase < BUILD_NUMBER_SAVE_VERSION_MOD_LAYERS )
+	// the same floor as CheckSaveLayers (Common_load.cpp): a save from before 15-bit entity slots holds half the rows its
+	// per-slot tables are read with, tagged or not
+	if( wireBase < BUILD_NUMBER_SAVE_VERSION_ENTITY_BITS_15 )
 	{
 		return SAVE_WIRE_OLD;
 	}

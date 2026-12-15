@@ -63,7 +63,7 @@ static int AcousticMaterialPreset( const idMaterial* m )
 AcousticMaterialPasses
 
 R-SB1a-21, first match wins:
-M1 NULL or SURF_NOACOUSTIC out; M2 sky in; M3 area portal out; M4 undrawn and opaque (caulk) in by type;
+M1 NULL, SURF_NOACOUSTIC or a shadow proxy (it doubles the surface it stands in for) out; M2 sky in; M3 area portal out; M4 undrawn and opaque (caulk) in by type;
 M5 undrawn out; M6 deform or decal sort out; M7 liquid contents in; M8 opaque in by type;
 M9 glass, grate, or foliage type in (even if perforated/translucent); M10 out.
 ============
@@ -74,7 +74,7 @@ bool AcousticMaterialPasses( const idMaterial* material, int& source, int& prese
 	{
 		return false;
 	}
-	if( ( material->GetSurfaceFlags() & SURF_NOACOUSTIC ) != 0 )
+	if( ( material->GetSurfaceFlags() & ( SURF_NOACOUSTIC | SURF_SHADOW_PROXY ) ) != 0 )
 	{
 		return false;
 	}

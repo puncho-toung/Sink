@@ -53,10 +53,24 @@ enum
 	RLF_AMBIENT				= BIT( 6 ),		// inject-only record ( D26, D40 )
 	RLF_FOGLIGHT			= BIT( 7 ),		// inject-only fog record, read the FogPass way ( D26, D40, D81 )
 	RLF_NOSPECULAR			= BIT( 8 ),		// no specular contribution
-	RLF_MOVED_THIS_FRAME	= BIT( 9 )		// the light moved this frame
+	RLF_MOVED_THIS_FRAME	= BIT( 9 ),		// the light moved this frame
+	RLF_FOG_NOSHADOW		= BIT( 10 ),	// V2: the froxel inject takes the light also where it has no placed shadow map ( D80 )
+	RLF_FOG_OFF				= BIT( 11 ),	// V2: the froxel inject leaves the light out
+	RLF_FOG_NOCASTER		= BIT( 12 ),	// V3: a light that casts shadows has no caster in the view and a shadow LOD: the froxel inject takes it unshadowed, times its fade ( row 50 )
+	RLF_FOG_CASTERMOVED		= BIT( 13 ),	// V3: an entity among the light's casters changed this frame: the froxel fog's history is clipped where it shadows ( the fog's caster boxes )
+	// bit 14 is WP-J11's, bits 15 to 25 WP-J16's
+	RLF_CAUSTIC				= BIT( 15 ),	// WP-J16: analytical caustics enabled for this shadowed light record
+	RLF_CAUSTIC_SLOT_SHIFT	= 16,
+	RLF_CAUSTIC_SLOT_MASK	= ( 7u << 16 ),
+	RLF_FOG_NOGLOW			= BIT( 26 ),	// WP-J21: the light's spawnarg "emit_glow" 0 ( renderLight_t::noGlow ): its fog gives the bloom no glow
+	RLF_LIGHTFROXEL			= BIT( 27 ),	// WP-L1: light has a LightFroxelPass media transmittance volume ( ids.w = row + 1 on non-fog lights )
+	RLF_SHADOW_BODY			= BIT( 28 ),	// Wave 3 ( F4 ): hoisted LL_RecordShadowBody( L.shadowRow ) from R_BuildShadowRows
+	RLF_BOUNCE_NOSPEC		= BIT( 29 )		// diffuse-only bounce VPL: zeroes direct specular while preserving PBR diffuseColor = baseColor * ( 1 - metallic )
 };
 
 const int MAX_RECORD_LIGHTS = 1024;
+const int MAX_CAUSTIC_ROWS = 8;
+const int CAUSTIC_ROW_BASE = MAX_RECORD_LIGHTS * 6;
 
 struct lightListView_t;			// defined at the end of this file
 
@@ -71,11 +85,11 @@ minus viewDef_t::renderOrigin. HLSL mirror shaders/lightlists.inc.hlsl.
 struct alignas( 16 ) recordLight_t
 {
 	idVec4		originInvRadiusSq;	// xyz = relative shading origin ( globalLightOrigin, already relative, rev 4.2 ), w = 1 / r^2 of the sphere centred there that encloses the light's bounds ( the binning sphere ); RLF_PARALLEL records: w = 0, no sphere ( rev 4.2, see below )
-	idVec4		color;				// rgb = evaluated stage colour x r_lightScale x cullFade, applied ONCE ( linear; D58 as amended, rev 4.2 ), w = spot scale ( 0 = omni ). RLF_FOGLIGHT records ( D81 ): rgb = the RAW stage colour, no light scale, w = the fog distance D ( colour alpha, 500 when alpha <= 1 ), as FogPass reads them
-	idVec4		spotDir;			// xyz = cone axis ( a direction: the same in the map frame and the relative frame ), w = spot bias ( 1 = omni )
+	idVec4		color;				// rgb = evaluated stage colour x r_lightScale x cullFade, applied ONCE ( linear; D58 as amended, rev 4.2 ), w = the lamp ( WP-J10, vLight->lampRadius: its radius R, or on an RLF_PARALLEL record sin of the sun's angular radius; 0 = a point, today; the forward loop's highlight ). RLF_FOGLIGHT records ( D81 ): rgb = the RAW stage colour, no light scale, w = the fog distance D ( colour alpha, 500 when alpha <= 1 ), as FogPass reads them
+	idVec4		spotDir;			// x = per-record PCF sample count override ( 0 = use rpShadowFilter.x ), y = 1 / sqrt( x ) when x > 0, z = 0; w = the shadow filter's step share ( WP-J10, vLight->ShadowStepScale(): 1 = today, 0.4 to 1; the forward loop's taps )
 	int			shadowRow;			// first row of this light's shadow rows; -1 = unshadowed
 	uint32		channelMask;		// bit 0 = default; spectrum lights set bit ( 1 + spectrum )
-	uint32		flags;				// RLF_SUN, RLF_POINT, RLF_PARALLEL, RLF_EMITTER, RLF_DEFAULT_TEXTURES ( D39 ), RLF_CLUSTERED ( may be listed, D40 ), RLF_AMBIENT and RLF_FOGLIGHT ( inject only, D26, D40 ), RLF_NOSPECULAR, RLF_MOVED_THIS_FRAME
+	uint32		flags;				// RLF_SUN, RLF_POINT, RLF_PARALLEL, RLF_EMITTER, RLF_DEFAULT_TEXTURES ( D39 ), RLF_CLUSTERED ( may be listed, D40 ), RLF_AMBIENT and RLF_FOGLIGHT ( inject only, D26, D40 ), RLF_NOSPECULAR, RLF_MOVED_THIS_FRAME, RLF_FOG_NOSHADOW and RLF_FOG_OFF ( the inject's, V2 ), RLF_FOG_NOCASTER and RLF_FOG_CASTERMOVED ( the inject's, V3 ), RLF_FOG_NOGLOW ( the bloom's, WP-J21 )
 	int			uniqueId;			// idRenderLightLocal::uniqueId ( world-monotonic, D44 ), copied by the frontend; the volumetrics history key
 	idVec4		lightProject[4];	// relative planes S, T, Q, falloff: the viewLight_t planes, unchanged ( already relative ) ( hasMatrix lights have no record, D57 )
 	idVec4		emitter[3];			// rpUser0..2 exactly as the interaction pass sets them: viewEmitter_t::parms[0..2], packed once per view by R_AddSingleLight; zero when !RLF_EMITTER //puncho - reconcile: emitter in place of the math light
@@ -104,7 +118,7 @@ cascade; filled by the backend in R_BuildShadowRows after ShadowAtlasPass.
 struct alignas( 16 ) shadowRow_t
 {
 	idVec4		worldToShadow[4];	// parallel and point units: renderMatrix_clipSpaceToWindowSpace x shadowP[s] x shadowV[s]; spot units: shadowP[0] x shadowV[0] ( its P already carries the window-space and clip-to-UV fix-ups, F6 ). This is the legacy per-draw product of RenderBackend.cpp:2087-2093 ( parallel ), :2103-2109 ( point ), :2119-2124 ( spot ) WITHOUT the model matrix the legacy path folds in at :2087/:2103/:2119: interactionSM's texcoord7 is model space, the forward VS writes the world position ( N9, F40 ). ( rev 4.2: 'world' here is the eye-relative frame; the rows are built from vLight->shadowV and shadowP, which already take relative coordinates )
-	idVec4		atlasRect;			// xy = imageAtlasOffset[s] / atlasSize, z = imageSize / atlasSize ( < 0: not placed - the forward loop treats the light as unshadowed, the inject SKIPS it, D80 ), w = cascade far distance ( rpCascadeDistances[s] ) for RLF_SUN rows, shadowFadeOut for every other row ( D47 )
+	idVec4		atlasRect;			// xy = imageAtlasOffset[s] / atlasSize, z = imageSize / atlasSize ( < 0: not placed - the forward loop treats the light as unshadowed ), w = cascade far distance ( rpCascadeDistances[s] ) for a parallel light's rows, shadowFadeOut for every other row ( D47 ); w stands on every row, placed or not
 };
 compile_time_assert( sizeof( shadowRow_t ) == 80 );
 assert_offsetof( shadowRow_t, worldToShadow, 0 );		// S82(i)
@@ -165,7 +179,8 @@ const int		LL_MAX_WORDS		= LL_MAX_RECORDS / 32;	// words per tile and per surfac
 const int		LL_MAX_BINS			= 8192;				// r_zbinCount's ceiling
 const int		LL_BIN_STRIDE		= 4;				// uint32 per bin: narrow, wide, fog-only range, 0 ( a uint4 on the GPU, 16 bytes )
 const int		LL_MAX_TILES		= 512;				// per axis: 8192 pixels at 16-pixel tiles
-const int		LL_MAX_POOL			= 1 << 16;			// pool words per view: 256 KiB of uint32
+const int		LL_MAX_POOL			= 1 << 21;			// pool words per view at most: 8 MiB of uint32, the sort's 65,536 surfaces at a mask of 32 words each; a view's pool and its GPU buffer are sized by the view //puncho - R5 join: was 1 << 16, which a view of the R4.3 sizes filled
+const int		LL_MIN_POOL_BUFFER	= 1 << 16;			// the words the pool's GPU buffer starts with; it is made again, larger, when a view's pool needs more //puncho - R5 join
 const int		LL_POOL_SUN			= 0;				// pool word 0 holds 0, the sun's record index: the list loop reads it on the Z-bin path
 const int		LL_POOL_ALL_ONES	= 1;				// pool words [ 1, 33 ): the shared all-ones mask ( pool overflow ); bit 0 = the sun is listed
 const int		LL_POOL_FIRST		= LL_POOL_ALL_ONES + LL_MAX_WORDS;	// 33: the first word a surface's run or mask may take
@@ -210,7 +225,9 @@ enum
 	LLF_EMITTER				= BIT( 1 ),	// RLF_EMITTER //puncho - reconcile: emitter in place of the math light
 	LLF_PROJECTED			= BIT( 2 ),	// spot / projected default texture
 	LLF_POINT				= BIT( 3 ),	// RLF_POINT
-	LLF_ALL					= 0xF
+	LLF_CAUSTIC				= BIT( 4 ),	// WP-J16: at least one listed record casts analytical water caustics
+	LLF_LIGHTFROXEL			= BIT( 5 ),	// WP-L1: at least one listed record casts volumetric media shadows
+	LLF_ALL					= 0x3F
 };
 
 // a frame's knobs, read from the cvars ONCE by the glue; jobs read this, never a cvar
@@ -231,6 +248,7 @@ struct lightListParms_t
 	float		fetchCost;				// r_surfLightFetchCost ( F, 1 )
 	int			unsampledMax;			// r_surfLightUnsampledMax ( 8 )
 	int			poolCap;				// <= LL_MAX_POOL
+	bool		dedupPool;				// WP-G2: deduplicate identical pool slices for RB_JoinTouching
 };
 
 // one per view light that gets a record ( C1: not blend, not hasMatrix ), in any order
@@ -256,7 +274,8 @@ struct lightListTables_t
 	lightListParms_t	parms;
 	int					tilesX;
 	int					tilesY;
-	int					wordsPerTile;	// ( numRecords + 31 ) / 32: bit i is record i; also the words of a surface's mask
+	int					wordsPerTile;	// ( numRecords + 31 ) / 32: bit i is record i in t_LightTileBits
+	int					wordsPerSurf;	// Wave 3 ( F10 ): ( firstFogOnly + 31 ) / 32 ( >= 1 ): words of a surface's mask in t_LightPool
 	float				binScale;		// bins per unit of view distance
 	int					numRecords;		// record 0 included
 	int					firstWide;		// records [ 1, firstWide ) are narrow clustered, [ firstWide, firstFogOnly ) wide
@@ -386,16 +405,6 @@ enum lightListPair_t
 const byte	LLH_TWIN		= 0x40;
 extern const lightListSurface_t	lightListTwinMark;
 
-// The forward draws a view may have before R_LightListLoud warns. Every listing surface has a lane of its own
-// ( rpSurfLights: where its run starts ), so every forward draw commits the render parms, and on Vulkan each commit
-// takes one of the 8192 versions of the forward layout's constant buffer. NVRHI gives a version back only when
-// the command list that used it has finished on the GPU, so the ring has to hold the draws of two frames
-// ( measured: 608 forward draws a frame stop the engine in its second frame with a ring of 700 and run with one
-// of 1300 ): 4096 a view, and half that in the difference view, which draws the lit passes twice. Past the ring
-// NVRHI reports "maxVersions = 8192, which is insufficient", which this engine takes as a fatal error. ( The
-// legacy passes commit only when a value changes: per model space, per stage colour. )
-const int	LL_FORWARD_DRAWS_LOUD	= 2048;
-
 // renderLight_t::forwardMode ( the spawnarg "forward" ): a designer routes a light by hand
 enum lightForwardMode_t
 {
@@ -430,6 +439,7 @@ struct lightListView_t
 	int						showMode;			// r_showLightLists, read once per view: rpZBinScale.w
 	bool					lists;				// surfaces may be listed in this view; false: records and bins only
 	bool					allMaterials;		// r_forwardMaterials, read once per view: every material the forward pass can draw is listed, with or without the keyword
+	bool					expandMaterials;	// r_forwardExpandMaterials ( F11 Phase 1 ), read once per view: admit static single-interaction materials with dynamic ambient stages
 	bool					twin;				// r_showLightDiff, read once per view: a listed pair keeps its lit surface, marked LLH_TWIN ( D49 )
 	bool					diff;				// r_showLightDiff 2: the backend draws the lit passes twice and shows their difference ( D49, D79 )
 	bool					log;				// r_lightListLog, for the backend's own line
@@ -441,6 +451,8 @@ void	R_NumberRecordLights();		// frontend, called from R_RenderView after R_AddL
 void	R_BuildLightLists();		// frontend, after R_AddModels and before R_OptimizeViewLightsList
 int		R_LightListTakePair( const viewDef_t* viewDef, const viewLight_t* vLight, const idMaterial* shader, drawSurf_t* baseDrawSurf, int maxLights );	// H3, on a model job; returns a lightListPair_t
 void	R_LightListFinishSurface( const viewDef_t* viewDef, drawSurf_t* baseDrawSurf );	// H3, after a surface's contacted-light loop, on the job
+bool	R_LightListFogEligible( const viewDef_t* viewDef );									// F1: the views whose records carry the lights' history, the froxel fog's views
+const shadowRow_t* R_LightListShadowRows( const viewDef_t* viewDef, int& numRows );		// backend: the rows R_BuildShadowRows made for the view it draws now
 void	R_LightListDrawParms( const lightListSurface_t& s, float out[4] );	// a draw's lane rpSurfLights ( C18 ), for the backend
 void	R_LightListViewParms( const lightListView_t* llv, float zbinParms[4], float zbinScale[4] );	// the view's two lanes ( C18 ), for the backend
 void	R_LightListInitCommands();	// called once from R_InitCommands

@@ -49,7 +49,6 @@ struct VS_OUT
 {
 	float4 position		: SV_Position;
 	float3 texcoord0	: TEXCOORD0_centroid;
-	float3 texcoord1	: TEXCOORD1_centroid;
 	float3 texcoord2	: TEXCOORD2_centroid;
 	float3 texcoord3	: TEXCOORD3_centroid;
 	float3 texcoord4	: TEXCOORD4_centroid;
@@ -137,10 +136,6 @@ void main( VS_IN vertex, out VS_OUT result )
 	result.texcoord0.x = dot4( vertex.texcoord.xy, pc.rpBumpMatrixS );
 	result.texcoord0.y = dot4( vertex.texcoord.xy, pc.rpBumpMatrixT );
 
-	//# textures 1 takes the base coordinates by the texture matrix
-	result.texcoord1.x = dot4( vertex.texcoord.xy, pc.rpSpecularMatrixS );
-	result.texcoord1.y = dot4( vertex.texcoord.xy, pc.rpSpecularMatrixT );
-
 	// PSX affine texture mapping
 	if( pc.rpPSXDistortions.z > 0.0 )
 	{
@@ -149,7 +144,6 @@ void main( VS_IN vertex, out VS_OUT result )
 
 		result.texcoord0.z = warp;
 		result.texcoord0.xy *= warp;
-		result.texcoord1.xy *= warp;
 	}
 
 	//float4 toEye = pc.rpLocalViewOrigin - modelPosition;

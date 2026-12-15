@@ -44,11 +44,8 @@ static MaskedOcclusionCulling::Implementation DetectCPUFeatures( MaskedOcclusion
 	int regs[4];
 	cpuidex( regs, 0, 0 );
 
-	//  MOCVectorAllocator<CpuInfo> mocalloc( alignedAlloc, alignedFree );
-	//  std::vector<CpuInfo, MOCVectorAllocator<CpuInfo>> cpuId( mocalloc ), cpuIdEx( mocalloc );
-	//  cpuId.resize( regs[0] );
-	size_t cpuIdCount = regs[0];
-	CpuInfo* cpuId = ( CpuInfo* )alignedAlloc( 64, sizeof( CpuInfo ) * cpuIdCount );
+	size_t cpuIdCount = ( regs[0] >= 0 ) ? ( size_t )( unsigned int )regs[0] + 1 : 0;
+	CpuInfo* cpuId = ( cpuIdCount > 0 ) ? ( CpuInfo* )alignedAlloc( 64, sizeof( CpuInfo ) * cpuIdCount ) : nullptr;
 
 	for( size_t i = 0; i < cpuIdCount; ++i )
 	{
@@ -58,23 +55,23 @@ static MaskedOcclusionCulling::Implementation DetectCPUFeatures( MaskedOcclusion
 	// Get extended CPUID values
 	cpuidex( regs, 0x80000000, 0 );
 
-	//cpuIdEx.resize(regs[0] - 0x80000000);
-	size_t cpuIdExCount = regs[0] - 0x80000000;
-	CpuInfo* cpuIdEx = ( CpuInfo* )alignedAlloc( 64, sizeof( CpuInfo ) * cpuIdExCount );
+	unsigned int maxExtLeaf = ( unsigned int )regs[0];
+	size_t cpuIdExCount = ( maxExtLeaf >= 0x80000000u ) ? ( size_t )( maxExtLeaf - 0x80000000u ) + 1 : 0;
+	CpuInfo* cpuIdEx = ( cpuIdExCount > 0 ) ? ( CpuInfo* )alignedAlloc( 64, sizeof( CpuInfo ) * cpuIdExCount ) : nullptr;
 
 	for( size_t i = 0; i < cpuIdExCount; ++i )
 	{
-		cpuidex( cpuIdEx[i].regs, 0x80000000 + ( int )i, 0 );
+		cpuidex( cpuIdEx[i].regs, ( int )( 0x80000000u + ( unsigned int )i ), 0 );
 	}
 
 #define TEST_BITS(A, B)            (((A) & (B)) == (B))
-#define TEST_FMA_MOVE_OXSAVE       (cpuIdCount >= 1 && TEST_BITS(cpuId[1].regs[2], (1 << 12) | (1 << 22) | (1 << 27)))
-#define TEST_LZCNT                 (cpuIdExCount >= 1 && TEST_BITS(cpuIdEx[1].regs[2], 0x20))
-#define TEST_SSE41                 (cpuIdCount >= 1 && TEST_BITS(cpuId[1].regs[2], (1 << 19)))
-#define TEST_XMM_YMM               (cpuIdCount >= 1 && TEST_BITS(xgetbv(0), (1 << 2) | (1 << 1)))
-#define TEST_OPMASK_ZMM            (cpuIdCount >= 1 && TEST_BITS(xgetbv(0), (1 << 7) | (1 << 6) | (1 << 5)))
-#define TEST_BMI1_BMI2_AVX2        (cpuIdCount >= 7 && TEST_BITS(cpuId[7].regs[1], (1 << 3) | (1 << 5) | (1 << 8)))
-#define TEST_AVX512_F_BW_DQ        (cpuIdCount >= 7 && TEST_BITS(cpuId[7].regs[1], (1 << 16) | (1 << 17) | (1 << 30)))
+#define TEST_FMA_MOVE_OXSAVE       (cpuIdCount > 1 && TEST_BITS(cpuId[1].regs[2], (1 << 12) | (1 << 22) | (1 << 27)))
+#define TEST_LZCNT                 (cpuIdExCount > 1 && TEST_BITS(cpuIdEx[1].regs[2], 0x20))
+#define TEST_SSE41                 (cpuIdCount > 1 && TEST_BITS(cpuId[1].regs[2], (1 << 19)))
+#define TEST_XMM_YMM               (cpuIdCount > 1 && TEST_BITS(xgetbv(0), (1 << 2) | (1 << 1)))
+#define TEST_OPMASK_ZMM            (cpuIdCount > 1 && TEST_BITS(xgetbv(0), (1 << 7) | (1 << 6) | (1 << 5)))
+#define TEST_BMI1_BMI2_AVX2        (cpuIdCount > 7 && TEST_BITS(cpuId[7].regs[1], (1 << 3) | (1 << 5) | (1 << 8)))
+#define TEST_AVX512_F_BW_DQ        (cpuIdCount > 7 && TEST_BITS(cpuId[7].regs[1], (1 << 16) | (1 << 17) | (1 << 30)))
 
 	MaskedOcclusionCulling::Implementation retVal = MaskedOcclusionCulling::SSE2;
 	if( TEST_FMA_MOVE_OXSAVE && TEST_LZCNT && TEST_SSE41 )
@@ -92,8 +89,14 @@ static MaskedOcclusionCulling::Implementation DetectCPUFeatures( MaskedOcclusion
 	{
 		retVal = MaskedOcclusionCulling::SSE41;
 	}
-	alignedFree( cpuId );
-	alignedFree( cpuIdEx );
+	if( cpuId != nullptr )
+	{
+		alignedFree( cpuId );
+	}
+	if( cpuIdEx != nullptr )
+	{
+		alignedFree( cpuIdEx );
+	}
 	return retVal;
 }
 
@@ -189,6 +192,7 @@ typedef __m128i __mwi;
 #define _mmw_fmsub_ps(a,b,c)        _mm_sub_ps(_mm_mul_ps(a,b), c)
 #define _mmw_shuffle_ps             _mm_shuffle_ps
 #define _mmw_insertf32x4_ps(a,b,c)  (b)
+#define _mmw_castps128_ps(a)        (a)
 #define _mmw_cvtepi32_ps            _mm_cvtepi32_ps
 #define _mmw_blendv_epi32(a,b,c)    simd_cast<__mwi>(_mmw_blendv_ps(simd_cast<__mw>(a), simd_cast<__mw>(b), simd_cast<__mw>(c)))
 
@@ -247,15 +251,13 @@ template<> FORCE_INLINE __m128i simd_cast<__m128i>( __m128i A )
 
 #define MAKE_ACCESSOR(name, simd_type, base_type, is_const, elements) \
 	FORCE_INLINE is_const base_type * name(is_const simd_type &a) { \
-		union accessor { simd_type m_native; base_type m_array[elements]; }; \
-		is_const accessor *acs = reinterpret_cast<is_const accessor*>(&a); \
-		return acs->m_array; \
+		return reinterpret_cast<is_const base_type*>(&a); \
 	}
 
-MAKE_ACCESSOR( simd_f32, __m128, float, , 4 )
-MAKE_ACCESSOR( simd_f32, __m128, float, const, 4 )
-MAKE_ACCESSOR( simd_i32, __m128i, int, , 4 )
-MAKE_ACCESSOR( simd_i32, __m128i, int, const, 4 )
+MAKE_ACCESSOR( simd_f32, __m128, moc_may_alias_f32, , 4 )
+MAKE_ACCESSOR( simd_f32, __m128, moc_may_alias_f32, const, 4 )
+MAKE_ACCESSOR( simd_i32, __m128i, moc_may_alias_i32, , 4 )
+MAKE_ACCESSOR( simd_i32, __m128i, moc_may_alias_i32, const, 4 )
 
 /////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Specialized SSE input assembly function for general vertex gather

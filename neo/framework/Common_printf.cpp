@@ -172,6 +172,8 @@ void idCommonLocal::EndRedirect()
 	rd_flush = NULL;
 }
 
+extern void CloseGateTimingLog();
+
 /*
 ==================
 idCommonLocal::CloseLogFile
@@ -181,6 +183,7 @@ void idCommonLocal::CloseLogFile()
 {
 	DrainPrintRelay();
 	CloseMapRowsLog();
+	CloseGateTimingLog();
 	if( logFile )
 	{
 		com_logFile.SetBool( false ); // make sure no further VPrintf attempts to open the log file again
@@ -617,6 +620,25 @@ void idCommonLocal::Error( const char* fmt, ... )
 	static int	errorCount;
 	int			currentTime;
 
+	//puncho start - L-D1 (E-R4-4, E-TDM-1): off the main thread, or inside a job, nothing is raised here. Stop() below would
+	// unload the map under the main thread's draw, or under the other threads of the same job list (two job threads that
+	// ran out of frame memory at once unloaded it together and the process ended), and an exception that leaves a worker
+	// thread ends the process. The text goes up to the boundary of the job (idParallelJobList_Threads::RunJobsInternal) or
+	// of the game thread (idGameThread::Run), which keeps it; the main thread raises it again with this function
+	//puncho - R5 speed: the same on the main thread while it works in a loop of AAS_ParallelFor ( the AAS compiler's
+	// pair loop, tools/compilers/aas/AASParallel.h ): the loop joins its threads first and then raises the text with this function
+	extern bool AAS_ParallelThreadInLoop();	// tools/compilers/aas/AASReach.cpp
+	if( !idLib::IsMainThread() || idParallelJobList::InsideJob() || AAS_ParallelThreadInLoop() )
+	{
+		char deferredText[idException::MAX_ERROR_LEN];
+		va_start( argptr, fmt );
+		idStr::vsnPrintf( deferredText, sizeof( deferredText ), fmt, argptr );
+		va_end( argptr );
+		deferredText[sizeof( deferredText ) - 1] = '\0';
+		throw idException( deferredText );
+	}
+	//puncho end
+
 	errorParm_t code = ERP_DROP;
 
 	// always turn this off after an error
@@ -722,6 +744,22 @@ void idCommonLocal::FatalError( const char* fmt, ... )
 {
 	va_list		argptr;
 
+	//puncho start - R5 speed: on a thread that works in a loop of AAS_ParallelFor ( the AAS compiler's pair loop,
+	// tools/compilers/aas/AASParallel.h: its workers and the thread that started it ) nothing is raised here. The text is
+	// thrown to the loop, which joins its threads and then calls this function again on the thread that started it.
+	// The test is the thread's own: every other caller of FatalError, on every other thread, goes on below as before
+	extern bool AAS_ParallelThreadInLoop();	// tools/compilers/aas/AASReach.cpp
+	if( AAS_ParallelThreadInLoop() )
+	{
+		char keptText[idException::MAX_ERROR_LEN];
+		va_start( argptr, fmt );
+		idStr::vsnPrintf( keptText, sizeof( keptText ), fmt, argptr );
+		va_end( argptr );
+		keptText[sizeof( keptText ) - 1] = '\0';
+		throw idFatalException( keptText );
+	}
+	//puncho end - R5 speed
+
 	if( com_productionMode.GetInteger() == 3 )
 	{
 		Sys_Quit();
@@ -781,7 +819,7 @@ static void PrintRelayTestJob( void* data )
 	}
 }
 REGISTER_PARALLEL_JOB( PrintRelayTestJob, "PrintRelayTestJob" );
-idCVar com_printRelayTest( "com_printRelayTest", "0", CVAR_SYSTEM | CVAR_INTEGER, "developer: emit N worker lines and two game-thread lines; -1 tests fatal thread handling" );
+idCVar com_printRelayTest( "com_printRelayTest", "0", CVAR_SYSTEM | CVAR_INTEGER, "developer: emit N worker lines and two game-thread lines; -1 throws in a job: the error is raised on the main thread and drops to the menu" );
 #endif
 
 void RunPrintRelayTest()
@@ -803,7 +841,17 @@ void RunPrintRelayTest()
 	idParallelJobList* jobs = parallelJobManager->AllocJobList( JOBLIST_UTILITY, JOBLIST_PRIORITY_LOW, 1, 0, NULL );
 	jobs->AddJob( PrintRelayTestJob, ( void* )&count );
 	jobs->Submit();
-	jobs->Wait();
+	//puncho - L-D1 (E-R4-4): the test job's error is raised by Wait, on this thread; the list is freed first, else every use
+	// of the test kept one of the manager's 32 lists
+	try
+	{
+		jobs->Wait();
+	}
+	catch( idException& )
+	{
+		parallelJobManager->FreeJobList( jobs );
+		throw;
+	}
 	parallelJobManager->FreeJobList( jobs );
 	gameLinesPending = true;
 #endif

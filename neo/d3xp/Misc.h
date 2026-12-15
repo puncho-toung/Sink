@@ -156,7 +156,7 @@ private:
 
 //puncho - P2b.1.2: idDamagable's map record section (Record.h, RECORD_SECTION_DAMAGABLE): broken in play, HAND in Misc.cpp
 #define DAMAGABLE_RECORD_SCHEMA( X, s ) \
-	X( s, Broken,		HAND,	R,	RAW,	1,	BUILD_NUMBER_SAVE_VERSION_RECORD_SCHEMA )
+	X( s, Broken,		HAND,	R,	RAW,	1,	BUILD_NUMBER_SAVE_VERSION_RECORD_SCHEMA,	NOKEY,	NODEF,	NOEDIT,	OBJ )
 
 class idDamagable : public idEntity
 {
@@ -393,18 +393,45 @@ public:
 	CLASS_PROTOTYPE( idFuncEmitter );
 
 	idFuncEmitter();
+	virtual				~idFuncEmitter();
 
 	void				Save( idSaveGame* savefile ) const;
 	void				Restore( idRestoreGame* savefile );
 
 	void				Spawn();
 	void				Event_Activate( idEntity* activator );
+	virtual void		Hide();
+	virtual void		Show();
+	virtual void		Think();
+
+	void				InitSparkLight();
+	void				UpdateSparkLight();
+	bool				HasSparkLight() const
+	{
+		return hasSparkLight && sparkLightHandle != -1;
+	}
+	bool				HasBounceSparkLight() const
+	{
+		return hasSparkLight && sparkLightCastShadows && sparkLightHandle != -1;
+	}
+	const renderLight_t& GetSparkLight() const
+	{
+		return sparkLight;
+	}
+	qhandle_t			GetSparkLightDefHandle() const
+	{
+		return sparkLightHandle;
+	}
 
 	virtual void		WriteToSnapshot( idBitMsg& msg ) const;
 	virtual void		ReadFromSnapshot( const idBitMsg& msg );
 
 private:
 	bool				hidden;
+	qhandle_t			sparkLightHandle;
+	renderLight_t		sparkLight;
+	bool				hasSparkLight;
+	bool				sparkLightCastShadows;
 
 };
 

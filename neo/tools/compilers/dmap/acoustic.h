@@ -223,6 +223,9 @@ void			AcousticDeleteOutputs( const char* mapFileBase );
 
 //puncho - SB1b (R-SB1b-26): output.cpp's writer of one ( x floats ) group of the .proc, no header holds it
 void			Write1DMatrix( idFile* f, int x, float* m );
+//puncho - joined with v0001.5 (R0 S1, .proc format 005): output.cpp's writer of a node plane, which no longer
+// goes through Write1DMatrix
+void			WritePlane( idFile* f, const idPlane& plane );
 
 //puncho - SB1b (R-SB1b-22): the file builder, acoustic_file.cpp. One buffer, header and directory first; every
 // section starts at a 16-byte offset and is zeroed. A later add may move data and header: callers keep offsets,

@@ -35,6 +35,7 @@ If you have questions concerning this license or the applicable additional terms
 	#include "../renderer/DXT/DXTCodec.h"
 	#include "../renderer/Color/ColorSpace.h"
 	#include "../renderer/CmdlineProgressbar.h"
+	#include "../renderer/NormalVariance.h"		// TRACK J ( WP-J12c ): R_NormalVarianceClearRedBlue
 #endif
 
 /*
@@ -270,6 +271,8 @@ public:
 #if !defined( DMAP )
 	virtual const idSoundShader* 	FindSound( const char* name, bool makeDefault = true );
 	virtual const idSoundShader* 	SoundByIndex( int index, bool forceParse = true );
+	virtual const idDeclElement*	FindElement( const char* name, bool makeDefault = true );
+	virtual const idDeclReaction*	FindReaction( const char* name, bool makeDefault = true );
 #endif
 
 	virtual void					Touch( const idDecl* decl );
@@ -294,6 +297,10 @@ public:
 	void						RemoveConflicts( const char* loserFile );
 	void						PrintConflicts() const;
 	//puncho end
+
+	idList<idDeclLocal*, TAG_IDLIB_LIST_DECL>		reloadElements;
+	idList<idDeclLocal*, TAG_IDLIB_LIST_DECL>		reloadReactions;
+	void											FlushDeferredDeclReparse();
 
 private:
 	idSysMutex					mutex;
@@ -750,6 +757,13 @@ void idDeclFile::Reload( bool force )
 	// parse the text
 	c_declReloads++;	//puncho - NPA
 	LoadAndParse();
+#if !defined( DMAP )
+	if( defaultType == DECL_MATERIAL || defaultType == DECL_SKIN )
+	{
+		extern void R_SsrRtRequestWorldFlush();
+		R_SsrRtRequestWorldFlush();
+	}
+#endif
 }
 
 /*
@@ -986,10 +1000,21 @@ int idDeclFile::LoadAndParse( int lowestLayer, int servingLayer )	//puncho - P1-
 		newDecl->sourceLine = sourceLine;
 		newDecl->declState = DS_UNPARSED;
 
-		// if it is currently in use, reparse it immedaitely
+		// if it is currently in use, reparse it immedaitely (except element/reaction which defer to two-pass post-scan)
 		if( reparse )
 		{
-			newDecl->ParseLocal();
+			if( identifiedType == DECL_ELEMENT )
+			{
+				declManagerLocal.reloadElements.Append( newDecl );
+			}
+			else if( identifiedType == DECL_REACTION )
+			{
+				declManagerLocal.reloadReactions.Append( newDecl );
+			}
+			else
+			{
+				newDecl->ParseLocal();
+			}
 		}
 	}
 
@@ -1144,6 +1169,26 @@ void idDeclFile::LoadLowestNames( int lowestLayer, int servingLayer )
 
 const char* listDeclStrings[] = { "current", "all", "ever", NULL };
 
+#if !defined( DMAP )
+static void PrintElement_f( const idCmdArgs& args )
+{
+	if( args.Argc() >= 2 )
+	{
+		declManager->FindElement( args.Argv( 1 ), false );
+	}
+	declManager->PrintType( args, DECL_ELEMENT );
+}
+
+static void PrintReaction_f( const idCmdArgs& args )
+{
+	if( args.Argc() >= 2 )
+	{
+		declManager->FindReaction( args.Argv( 1 ), false );
+	}
+	declManager->PrintType( args, DECL_REACTION );
+}
+#endif
+
 /*
 ===================
 idDeclManagerLocal::Init
@@ -1179,11 +1224,14 @@ void idDeclManagerLocal::Init()
 	RegisterDeclType( "email",				DECL_EMAIL,			idDeclAllocator<idDeclEmail> );
 	RegisterDeclType( "video",				DECL_VIDEO,			idDeclAllocator<idDeclVideo> );
 	RegisterDeclType( "audio",				DECL_AUDIO,			idDeclAllocator<idDeclAudio> );
+	RegisterDeclType( "element",			DECL_ELEMENT,		idDeclAllocator<idDeclElement> );
+	RegisterDeclType( "reaction",			DECL_REACTION,		idDeclAllocator<idDeclReaction> );
 #endif
 
 	RegisterDeclFolder( "materials",		".mtr",				DECL_MATERIAL );
 
 #if !defined( DMAP )
+	RegisterDeclFolder( "decls",			".decl",			DECL_ELEMENT );
 	// add console commands
 	cmdSystem->AddCommand( "listDecls", ListDecls_f, CMD_FL_SYSTEM, "lists all decls" );
 	cmdSystem->AddCommand( "listDeclConflicts", ListDeclConflicts_f, CMD_FL_SYSTEM, "lists every decl defined in more than one file, with the winner first" );	//puncho - MP-A5 (K23)
@@ -1208,6 +1256,8 @@ void idDeclManagerLocal::Init()
 	cmdSystem->AddCommand( "listEmails", idListDecls_f<DECL_EMAIL>, CMD_FL_SYSTEM, "lists Emails", idCmdSystem::ArgCompletion_String<listDeclStrings> );
 	cmdSystem->AddCommand( "listVideos", idListDecls_f<DECL_VIDEO>, CMD_FL_SYSTEM, "lists Videos", idCmdSystem::ArgCompletion_String<listDeclStrings> );
 	cmdSystem->AddCommand( "listAudios", idListDecls_f<DECL_AUDIO>, CMD_FL_SYSTEM, "lists Audios", idCmdSystem::ArgCompletion_String<listDeclStrings> );
+	cmdSystem->AddCommand( "listElements", idListDecls_f<DECL_ELEMENT>, CMD_FL_SYSTEM, "lists media elements", idCmdSystem::ArgCompletion_String<listDeclStrings> );
+	cmdSystem->AddCommand( "listReactions", idListDecls_f<DECL_REACTION>, CMD_FL_SYSTEM, "lists element reactions", idCmdSystem::ArgCompletion_String<listDeclStrings> );
 
 	cmdSystem->AddCommand( "printTable", idPrintDecls_f<DECL_TABLE>, CMD_FL_SYSTEM, "prints a table", idCmdSystem::ArgCompletion_Decl<DECL_TABLE> );
 	cmdSystem->AddCommand( "printMaterial", idPrintDecls_f<DECL_MATERIAL>, CMD_FL_SYSTEM, "prints a material", idCmdSystem::ArgCompletion_Decl<DECL_MATERIAL> );
@@ -1223,6 +1273,8 @@ void idDeclManagerLocal::Init()
 	cmdSystem->AddCommand( "printEmail", idPrintDecls_f<DECL_EMAIL>, CMD_FL_SYSTEM, "prints an Email", idCmdSystem::ArgCompletion_Decl<DECL_EMAIL> );
 	cmdSystem->AddCommand( "printVideo", idPrintDecls_f<DECL_VIDEO>, CMD_FL_SYSTEM, "prints an Audio", idCmdSystem::ArgCompletion_Decl<DECL_VIDEO> );
 	cmdSystem->AddCommand( "printAudio", idPrintDecls_f<DECL_AUDIO>, CMD_FL_SYSTEM, "prints a Video", idCmdSystem::ArgCompletion_Decl<DECL_AUDIO> );
+	cmdSystem->AddCommand( "printElement", PrintElement_f, CMD_FL_SYSTEM, "prints a media element", idCmdSystem::ArgCompletion_Decl<DECL_ELEMENT> );
+	cmdSystem->AddCommand( "printReaction", PrintReaction_f, CMD_FL_SYSTEM, "prints an element reaction", idCmdSystem::ArgCompletion_Decl<DECL_REACTION> );
 
 	cmdSystem->AddCommand( "listHuffmanFrequencies", ListHuffmanFrequencies_f, CMD_FL_SYSTEM, "lists decl text character frequencies" );
 
@@ -1231,7 +1283,7 @@ void idDeclManagerLocal::Init()
 	// RB begin
 	cmdSystem->AddCommand( "exportEntitiesToBlender", ExportEntityDefsToBlender_f, CMD_FL_SYSTEM, "exports all entity and model defs to _bl/entities.json" );
 	cmdSystem->AddCommand( "exportMaterialsToBlender", ExportMaterialsToBlender_f, CMD_FL_SYSTEM, "exports all materials to _bl/entities.json" );
-	cmdSystem->AddCommand( "exportFGD", ExportEntityDefsToTrenchBroom_f, CMD_FL_SYSTEM, "exports all entity and model defs to _tb/fgd/DOOM-3-*.fgd; the light class also declares the engine's light_* and emit_* keys" );
+	cmdSystem->AddCommand( "exportFGD", ExportEntityDefsToTrenchBroom_f, CMD_FL_SYSTEM, "exports all entity and model defs to _tb/fgd/DOOM-3-*.fgd; the light class also declares the engine's light_* and emit_* keys; schema drift goes to _tb/fgd/schema-drift.txt" );
 	cmdSystem->AddCommand( "exportModelsToTrenchBroom", ExportModelsToTrenchBroom_f, CMD_FL_SYSTEM, "exports all generated models like blwo, base .. to _tb/*.obj" );
 	cmdSystem->AddCommand( "exportImagesToTrenchBroom", ExportImagesToTrenchBroom_f, CMD_FL_SYSTEM, "exports all generated bimages to _tb/*.png" );
 
@@ -1321,6 +1373,8 @@ void idDeclManagerLocal::Shutdown()
 	}
 
 	// free decl files
+	reloadElements.Clear();
+	reloadReactions.Clear();
 	loadedFiles.DeleteContents( true );
 	conflicts.Clear();			//puncho - MP-A5 (K23)
 	layerModList.Clear();		//puncho - MP-A5 (K44)
@@ -1340,6 +1394,26 @@ void idDeclManagerLocal::Shutdown()
 idDeclManagerLocal::Reload
 ===================
 */
+void idDeclManagerLocal::FlushDeferredDeclReparse()
+{
+	for( int i = 0; i < reloadElements.Num(); i++ )
+	{
+		if( reloadElements[i]->declState == DS_UNPARSED )
+		{
+			reloadElements[i]->ParseLocal();
+		}
+	}
+	reloadElements.Clear();
+	for( int i = 0; i < reloadReactions.Num(); i++ )
+	{
+		if( reloadReactions[i]->declState == DS_UNPARSED )
+		{
+			reloadReactions[i]->ParseLocal();
+		}
+	}
+	reloadReactions.Clear();
+}
+
 void idDeclManagerLocal::Reload( bool force )
 {
 	fileSystem->ClearLayerSets();	//puncho - P1-M2: a copy added to or removed from a layer since startup decides the takeovers
@@ -1347,6 +1421,11 @@ void idDeclManagerLocal::Reload( bool force )
 	{
 		loadedFiles[i]->Reload( force );
 	}
+	FlushDeferredDeclReparse();
+#if !defined( DMAP )
+	extern void R_SsrRtRequestWorldFlush();
+	R_SsrRtRequestWorldFlush();
+#endif
 }
 
 /*
@@ -1370,6 +1449,7 @@ void DeclMediaLookup()
 	{
 		case DECL_MATERIAL: case DECL_SOUND: case DECL_PARTICLE: case DECL_SKIN:
 		case DECL_MAPDEF: case DECL_ENTITYDEF: case DECL_MODELDEF: case DECL_FX: case DECL_VIDEO: case DECL_AUDIO: case DECL_PDA:
+		case DECL_ELEMENT: case DECL_REACTION:
 			return;
 	}
 	declTouchMissing++;
@@ -1676,6 +1756,8 @@ idDeclManagerLocal::FindType
 External users will always cause the decl to be parsed before returning
 =================
 */
+static thread_local int declFindDepth = 0;
+
 const idDecl* idDeclManagerLocal::FindType( declType_t type, const char* name, bool makeDefault )
 {
 	if( type == DECL_MATERIAL || type == DECL_SOUND || type == DECL_MODELDEF || type == DECL_SKIN || type == DECL_PARTICLE || type == DECL_FX || type == DECL_PDA || type == DECL_VIDEO || type == DECL_AUDIO )
@@ -1684,7 +1766,28 @@ const idDecl* idDeclManagerLocal::FindType( declType_t type, const char* name, b
 	}
 	idDeclLocal* decl;
 
-	idScopedCriticalSection cs( mutex );
+	// Avoid POSIX PTHREAD_MUTEX_ERRORCHECK EDEADLK / premature unlock on re-entrant lookups (e.g. reaction -> element)
+	struct declFindLock_t
+	{
+		idSysMutex& mtx;
+		bool owned;
+		declFindLock_t( idSysMutex& m ) : mtx( m ), owned( declFindDepth == 0 )
+		{
+			if( owned )
+			{
+				mtx.Lock();
+			}
+			declFindDepth++;
+		}
+		~declFindLock_t()
+		{
+			declFindDepth--;
+			if( owned )
+			{
+				mtx.Unlock();
+			}
+		}
+	} cs( mutex );
 
 	if( !name || !name[0] )
 	{
@@ -1768,6 +1871,11 @@ void idDeclManagerLocal::ReloadFile( const char* filename, bool force )
 			checksum ^= loadedFiles[i]->checksum;
 		}
 	}
+	FlushDeferredDeclReparse();
+#if !defined( DMAP )
+	extern void R_SsrRtRequestWorldFlush();
+	R_SsrRtRequestWorldFlush();
+#endif
 }
 
 /*
@@ -2322,6 +2430,16 @@ const idSoundShader* idDeclManagerLocal::SoundByIndex( int index, bool forcePars
 	return static_cast<const idSoundShader*>( DeclByIndex( DECL_SOUND, index, forceParse ) );
 }
 
+const idDeclElement* idDeclManagerLocal::FindElement( const char* name, bool makeDefault )
+{
+	return static_cast<const idDeclElement*>( FindType( DECL_ELEMENT, name, makeDefault ) );
+}
+
+const idDeclReaction* idDeclManagerLocal::FindReaction( const char* name, bool makeDefault )
+{
+	return static_cast<const idDeclReaction*>( FindType( DECL_REACTION, name, makeDefault ) );
+}
+
 #endif
 
 /*
@@ -2855,6 +2973,13 @@ static const char* const FGD_PATTERN_CHOICES	= " =\n\t[\n"
 		"\t\t\"granular\" : \"Granular (stippled)\"\n"
 		"\t]\n";
 
+// TRACK J ( WP-J26 ): emit_texture's three values ( emitterTextureMode_t )
+static const char* const FGD_EMIT_TEXTURE_CHOICES	= " =\n\t[\n"
+		"\t\t0 : \"Its own colour\"\n"
+		"\t\t1 : \"The texture's colour\"\n"
+		"\t\t2 : \"The texture light's picture\"\n"
+		"\t]\n";
+
 //puncho start - emit_shape and emit_effect, the names EM_ParseFromDict accepts
 static const char* const FGD_EMIT_SHAPE_CHOICES	= " =\n\t[\n"
 		"\t\t\"omni\" : \"Omni\"\n"
@@ -2882,6 +3007,20 @@ static const char* const FGD_EMIT_EFFECT_CHOICES	= " =\n\t[\n"
 		"\t]\n";
 //puncho end
 
+// V7 ( row 51 ): the key volumetric ( renderLight_t::volumetricMode ), worded as the light editor's combo words it
+static const char* const FGD_VOLUMETRIC_CHOICES	= " =\n\t[\n"
+		"\t\t0 : \"Automatic\"\n"
+		"\t\t1 : \"Always\"\n"
+		"\t\t2 : \"Never\"\n"
+		"\t]\n";
+
+// WP-J27: the key bloom_shape ( renderBloomStyle_t::shape ), worded as the light editor's Bloom tab words it
+static const char* const FGD_BLOOM_SHAPE_CHOICES	= " =\n\t[\n"
+		"\t\t0 : \"As the view\"\n"
+		"\t\t1 : \"Star\"\n"
+		"\t\t2 : \"Glow\"\n"
+		"\t]\n";
+
 struct fgdLightKey_t
 {
 	const char*		key;
@@ -2907,10 +3046,43 @@ static const fgdLightKey_t FGD_LIGHT_KEYS[] =
 	{ "parallel",				"choices",	"0",					"Sun light: parallel rays from the light_center direction",								FGD_BOOL_CHOICES },
 	{ "primarySun",				"choices",	"0",					"Marks this parallel light as the map's sun for cascaded shadows and the forward light list",	FGD_BOOL_CHOICES },
 	{ "forward",				"integer",	"0",					"Lighting path: 0 = automatic, 1 = force the forward light list, 2 = force the legacy interaction path",	NULL },
+	{ "volumetric",				"choices",	"0",					"Froxel fog: Automatic = the fog takes the light where its shadow is known ( a shadow map with a place, or no shadow caster at all ), Always = also where it has no shadow map ( a light without shadows opts in; its fog shines through walls ), Never = the light adds no fog. A fog light: Automatic, or Never for the classic fog pass only",	FGD_VOLUMETRIC_CHOICES },
+	{ "fog_albedo",				"float",	NULL,					"Froxel fog, a fog light only: the share of its fog that scatters the lights and the ambient, 0 to 1 ( 0 = it scatters nothing, as the fog pass draws it; its glow is fog_emission ). Without the key the fog light takes the default for fog lights, r_volumetricFogLightAlbedo",	NULL },	// TRACK J ( WP-J23 ): no default value: the cvar's
+	{ "fog_emission",			"float",	"1",					"Froxel fog, a fog light only: how strongly its fog glows with the light's colour, 0 to 8 ( 1 = as the fog pass draws it; 0 = it only darkens and scatters )",	NULL },
+	{ "fog_edge",				"float",	"0",					"Froxel fog, a fog light only: soft sides: over this many units inside its volume's faces the fog thins to nothing, all but the fog plane's face ( an unrotated box's top, a projected light's far face ), which keeps its ramp, 0 to 4,096 ( 0 = hard sides )",	NULL },
+	{ "mediaShadows",			"choices",	"0",					"Cast volumetric media shadow from froxel fog/smoke onto surfaces and fog",				FGD_BOOL_CHOICES },
+	{ "emit_glow",				"choices",	"1",					"Glow ( WP-J21 ): 0 = this light's fog and its visual model give no bloom glow",		FGD_BOOL_CHOICES },
+	{ "caustics",				"float",	"0",					"Analytical water caustics ( WP-J16 ): > 0 forces this shadowed light to project analytical caustics onto diffuse surfaces even without a caustics water surface (amplitude multiplier 0..3.98)",	NULL },
+	{ "emit_caustics",			"choices",	"1",					"Analytical water caustics ( WP-J16 ): 0 = this light never projects water caustics even when intersecting a caustics surface",	FGD_BOOL_CHOICES },
+	// WP-J27: the light's own bloom ( idLight::ParseBloomStyle ), on its visual model and on its modelTarget fixture. A shape
+	// reads only its own keys; the editor keeps the other shape's keys on the light
+	{ "bloom_shape",			"choices",	"0",					"Bloom shape ( WP-J27 ): As the view = the System Options bloom shape and values; Star = diffraction spikes with this light's bloom_spike keys; Glow = the unpointed inverse-square glow with this light's bloom_glow_radius and bloom_glare. Needs Fourier Bloom on in System Options; any other value is As the view",	FGD_BLOOM_SHAPE_CHOICES },
+	{ "bloom_intensity",		"float",	"1",					"Bloom strength of this light, every shape: its light enters the bloom this many times, 0 to 4 ( 1 = as the view's ). Needs Bloom From set to Emitters and Fog",	NULL },
+	{ "bloom_hot_boost",		"float",	NULL,					"Bloom hot boost in stops, 0 to 8, every shape: brightens this light's hottest pixels for the Fourier bloom only, so its star or glow carries further. Without the key the light takes the view's hot boost; 0 is this light's own 0",	NULL },
+	{ "bloom_spikes",			"integer",	"3",					"Star: the arms through the lamp, 1 to 7; n arms are 2n points ( 3 = six points )",	NULL },
+	{ "bloom_spike_rotation",	"float",	"0.5",					"Star: turns the star, 0 to 1; 0 and 1 are the same",									NULL },
+	{ "bloom_spike_radius",		"float",	"0",					"Star: the arms' length, 0 to 1 ( 0 short and tight to the light, 1 the whole reach )",	NULL },
+	{ "bloom_spike_blur",		"float",	"0",					"Star: the arms' width, softening their edges, 0 to 1",									NULL },
+	{ "bloom_spike_spread",		"float",	"0",					"Star: fans each arm out along its length, 0 to 1 ( 0 = thin lines )",					NULL },
+	{ "bloom_spike_ratio",		"float",	"0",					"Star: stretches the star across ( above 0 ) or up and down ( below 0 ), -1 to 1",		NULL },
+	{ "bloom_spike_ringing",	"float",	"0.75",					"Star: the bright and dark bands along each arm, 0 to 1",								NULL },
+	{ "bloom_spike_shift",		"float",	"0.1",					"Star: spectral shift, a rainbow along the arms, 0 to 1",								NULL },
+	{ "bloom_spike_falloff",	"float",	"0",					"Star: the fall along the arms, 0 to 1 ( 0 = the plan's short fall; more carries the light further along the arms )",	NULL },
+	{ "bloom_glow_radius",		"float",	"1",					"Glow: how far the glow spreads round the light, a share of the reach, 0 to 1",			NULL },
+	{ "bloom_glare",			"float",	"0",					"Glow: a tight bright core within the glow, 0 to 1",									NULL },
+	// TRACK J ( WP-J10 ): the lamp's size and the shadow's softness ( Light.cpp ParseLightShapeKeys )
+	{ "lamp_radius",			"float",	"0",					"Lamp radius in units, 0 to 256 ( 0 = a point, as before ): widens the highlight, and unless shadow_softness is set softens the shadow by the lamp's width where the light falls. Keep it below the distance to the nearest surface: a surface inside the radius takes a broad sheen ( never sharper than a point; past a few units of radius only the highlight keeps widening, the shadow's softness having run out as shadow_softness's does ). A lamp costs a little GPU time where the light is drawn per light ( about a sixth of that pass with every light a lamp ). Not on a sun ( see sun_angle ), an ambient, fog or blend light",	NULL },
+	{ "shadow_softness",		"float",	NULL,					"Shadow softness, 0.4 to 4 ( 1 = the usual edge, 2 = twice the edge the light has at that distance ). Without the key the softness follows lamp_radius ( on a sun, sun_angle ), or is 1 when that is 0. Above 1 the light's shadow map is drawn smaller, so thin casters lose detail; on a local light the softness runs out with distance ( up to 4 times near the light, 2 times at a middle distance, none far away ), on a sun every cascade is drawn smaller alike. Not on an ambient, fog or blend light",	NULL },
+	{ "sun_angle",				"float",	"0",					"A sun only: the sun's angular diameter in degrees, 0 to 30 ( 0 = a point, as before; the real sun is about 0.53 ). Widens the sun's highlight ( at 0.53 visible only on near-mirror surfaces ) and, unless shadow_softness is set, softens its shadow ( about twice at 1.5 degrees, 4 times, the most, from about 3; above that only the highlight widens; the real sun's 0.53 leaves the shadow as it is )",	NULL },
+	// TRACK J ( WP-J29 ): light sets ( Light.cpp LightBounceSetKey )
+	{ "bounce_set",				"string",	NULL,					"The light's bounce in the baked light grid, for lights that change: 0 = baked in with the still lights, 1 = baked apart and added back at its strength of the moment ( it fades, flickers or goes out with the light ), any other word = baked apart with every light that has the same word ( a bank one switch turns off ). Without the key a light that flickers, pulses with a sound, starts off, can be broken or is the target of another entity is baked apart by itself, lamps that flicker alike together; a light bound to a moving or rotating entity, or one under 96 units of radius or 0.1 of effective colour, stays baked in (hanging swinglights and static-bound fixtures stay dynamic). Takes effect at the next light-grid bake",	NULL },
+	// TRACK J ( J-d editor ): a sun aimed by angle
+	{ "sun_azimuth",			"float",	NULL,					"A parallel light ( a sun ) only: the compass direction to the sun in degrees, turning from +X ( 0 ) towards +Y ( 90 ), as a yaw; -X is 180 and -Y is 270. With sun_elevation it gives the direction to the sun and wins over light_center. If only sun_elevation is set the azimuth is 0. Leave both keys off to aim the sun with light_center. Ignored on a light that is not parallel",	NULL },
+	{ "sun_elevation",			"float",	NULL,					"A parallel light ( a sun ) only: the height of the sun above the horizon in degrees, -90 to 90: 0 = on the horizon in the sun_azimuth direction, 90 = straight overhead ( +Z ), below 0 = shining up from beneath. With sun_azimuth it gives the direction to the sun and wins over light_center. If only sun_azimuth is set the elevation is 45. Ignored on a light that is not parallel",	NULL },
 	{ "noshadows",				"choices",	"0",					"The light casts no shadows",															FGD_BOOL_CHOICES },
 	{ "nospecular",				"choices",	"0",					"The light adds no specular highlights, diffuse only",									FGD_BOOL_CHOICES },
 	//puncho start - the emitter block ( G0 section 2 ); EM_ParseAllFromDict reads each of these keys
-	{ "emitter",				"choices",	"0",					"Shade from the lamp with a falloff curve instead of the light textures; texture, style and the spot vectors are then ignored",	FGD_BOOL_CHOICES },
+	{ "emitter",				"choices",	"0",					"Shade from the lamp with a falloff curve instead of the light textures; texture, style and the spot vectors are then ignored, except as emit_texture says",	FGD_BOOL_CHOICES },
 	{ "emit_shape",				"choices",	NULL,					"Emitter shape; without it a sun when parallel is 1, else an omni. A spot points along its rotation",	FGD_EMIT_SHAPE_CHOICES },
 	{ "emit_auto_range",		"choices",	"1",					"Editors only: the range follows intensity, size, start and falloff",					FGD_BOOL_CHOICES },
 	{ "emit_falloff",			"choices",	"invsquare_clamped",	"Emitter falloff curve from the bulb out to the range; a sun has none",					FGD_FALLOFF_CHOICES },
@@ -2927,11 +3099,17 @@ static const fgdLightKey_t FGD_LIGHT_KEYS[] =
 	{ "emit_effect",			"choices",	"none",					"Brightness effect: a predefined light style or a waveform",							FGD_EMIT_EFFECT_CHOICES },
 	{ "emit_effect_speed",		"float",	"1",					"Effect speed, 0 to 100",																NULL },
 	{ "emit_effect_amount",		"float",	"1",					"Effect amount, 0 to 1; 0 is a steady light",											NULL },
-	{ "emit_effect_phase",		"float",	"0",					"Effect phase, used modulo 1",															NULL }
+	{ "emit_effect_phase",		"float",	"0",					"Effect phase, used modulo 1",															NULL },
+	// TRACK J ( WP-J26 )
+	{ "emit_texture",			"choices",	"0",					"What the emitter takes from its texture: 0 = nothing ( its own colour ), 1 = the texture's colour ( flicker tables, sound, a broken stage, setShader ) through the falloff curve, 2 = drawn exactly as the texture light it is ( picture, frustum, turning matrix ): then the spot vectors, light_center and parallel are read and the curve, shape and pattern keys are not. A fog, blend or ambient texture is refused. Ignored without emitter 1",	FGD_EMIT_TEXTURE_CHOICES }
 	//puncho end
 };
 
 static const int FGD_NUM_LIGHT_KEYS = sizeof( FGD_LIGHT_KEYS ) / sizeof( FGD_LIGHT_KEYS[ 0 ] );
+
+//puncho - P2b.2.4: the FGD property type of a schema row, by schemaKeyType_t (Game.h); a keyed row is never SCHEMA_KEY_NONE
+static const char* const FGD_SCHEMA_TYPES[] = { NULL, "integer", "float", "choices", "string" };
+compile_time_assert( sizeof( FGD_SCHEMA_TYPES ) / sizeof( FGD_SCHEMA_TYPES[ 0 ] ) == SCHEMA_KEY_STRING + 1 );
 
 // every inherit walk stops here, so a cyclic chain cannot hang the export
 static const int FGD_MAX_INHERIT_DEPTH = 32;
@@ -3065,6 +3243,150 @@ static const idDeclEntityDef* FGD_FindParent( const idDeclEntityDef* decl )
 	return parent;
 }
 
+//puncho start - P2b.2.4: the schema keys (K9)
+/*
+================
+FGD_FindInheritedKey
+
+The key's pair in decl or, failing that, in its nearest ancestor that sets it: the value the merged def holds at run
+time, which EDITOR_EXPORTDEFS leaves unmerged. Keys compare as idDict::FindKey does, case-insensitively.
+================
+*/
+static const idKeyValue* FGD_FindInheritedKey( const idDeclEntityDef* decl, const char* key )
+{
+	for( int depth = 0; decl != NULL && depth < FGD_MAX_INHERIT_DEPTH; depth++ )
+	{
+		const idKeyValue* kv = decl->dict.FindKey( key );
+		if( kv != NULL )
+		{
+			return kv;
+		}
+
+		decl = FGD_FindParent( decl );
+	}
+	return NULL;
+}
+
+/*
+================
+FGD_IsSameDefault
+
+Two schema rows have the same DEFAULT: both NODEF (NULL), or the same text
+================
+*/
+static bool FGD_IsSameDefault( const char* a, const char* b )
+{
+	if( a == NULL || b == NULL )
+	{
+		return ( a == b );
+	}
+	return ( idStr::Cmp( a, b ) == 0 );
+}
+
+// one key of K( decl ): the row that stands for it and, for the drift's override line, whether its rows disagree
+struct fgdSchemaKey_t
+{
+	const schemaKey_t*	row;			// the most derived row of the key
+	bool				overridden;		// two of the key's rows differ in type or DEFAULT
+	bool				hidesEdited;	// the standing row is NOEDIT over an ancestor's row with FGD text
+	idStr				defaults;		// every row's DEFAULT in chain order: " \"D\"", or " NODEF"
+};
+
+/*
+================
+FGD_CollectSchemaKeys
+
+K( decl ): one entry per key of decl's spawnclass chain (idGame::GetSchemaKeys, the root class first), NOEDIT rows
+included. A key listed again further down the chain keeps its slot and takes the more derived row, so a NOEDIT row
+there drops the ancestor's FGD line from the class; the walk marks it, and the drift pass, which visits each decl once,
+warns. The schema block and the drift both read this walk.
+================
+*/
+static void FGD_CollectSchemaKeys( const idDeclEntityDef* decl, idList<fgdSchemaKey_t>& keys )
+{
+	keys.SetNum( 0 );
+
+	const idKeyValue* spawnclass = FGD_FindInheritedKey( decl, "spawnclass" );
+	idList<const schemaKey_t*> chain;
+	if( spawnclass == NULL || !game->GetSchemaKeys( spawnclass->GetValue(), chain ) )
+	{
+		return;
+	}
+
+	for( int i = 0; i < chain.Num(); i++ )
+	{
+		const schemaKey_t* row = chain[ i ];
+		if( row->key == NULL )
+		{
+			continue;
+		}
+		assert( row->type > SCHEMA_KEY_NONE && row->type <= SCHEMA_KEY_STRING );
+
+		const char* rowDefault = ( row->defaultValue != NULL ) ? va( " \"%s\"", row->defaultValue ) : " NODEF";
+
+		int slot = 0;
+		while( slot < keys.Num() && idStr::Icmp( keys[ slot ].row->key, row->key ) != 0 )
+		{
+			slot++;
+		}
+
+		if( slot < keys.Num() )
+		{
+			fgdSchemaKey_t& key = keys[ slot ];
+			key.overridden |= ( row->type != key.row->type || !FGD_IsSameDefault( row->defaultValue, key.row->defaultValue ) );
+			key.hidesEdited = ( row->editor == NULL && ( key.row->editor != NULL || key.hidesEdited ) );
+			key.defaults += rowDefault;
+			key.row = row;
+		}
+		else
+		{
+			fgdSchemaKey_t& key = keys.Alloc();
+			key.row = row;
+			key.overridden = false;
+			key.hidesEdited = false;
+			key.defaults = rowDefault;
+		}
+	}
+}
+
+/*
+================
+FGD_WriteDefault
+
+The " : default" of a property line by its value type, a schemaKeyType_t: an integer or a bool unquoted and whole (a
+quoted integer default does not parse, and a decimal one warns "Found float default value for integer property" before
+TrenchBroom truncates it to the int atoi gives, FgdParser.cpp parseDefaultIntegerValue), a float unquoted when whole and
+quoted when not (FGD convention; TrenchBroom warns only on an unquoted decimal), a string quoted. An empty value, or a
+number type whose value is no number, prints none.
+================
+*/
+static void FGD_WriteDefault( idFile* file, int valueType, const char* value )
+{
+	if( valueType == SCHEMA_KEY_STRING )
+	{
+		if( value[ 0 ] != '\0' )
+		{
+			file->Printf( " : \"%s\"", value );
+		}
+	}
+	else if( FGD_IsNumber( value ) )
+	{
+		if( valueType != SCHEMA_KEY_FLOAT )
+		{
+			file->Printf( " : %d", atoi( value ) );
+		}
+		else if( idStr::FindChar( value, '.' ) == -1 )
+		{
+			file->Printf( " : %s", value );
+		}
+		else
+		{
+			file->Printf( " : \"%s\"", value );
+		}
+	}
+}
+//puncho end
+
 /*
 ================
 FGD_CollectEvars
@@ -3182,6 +3504,9 @@ idDeclManagerLocal::ExportEntityDefsToTrenchBroom_f
 
 Writes the entityDefs with editor_* keys, their own or an ancestor's, to _tb/fgd/DOOM-3-*.fgd.
 A class whose spawnclass is idLight also gets FGD_LIGHT_KEYS, the light keys the engine reads.
+Every class gets its spawnclass's schema keys (K9), and _tb/fgd/schema-drift.txt lists each def
+value that differs from its schema row's DEFAULT (schema lines) and each key whose rows differ
+inside one class chain (override lines).
 ================
 */
 void idDeclManagerLocal::ExportEntityDefsToTrenchBroom_f( const idCmdArgs& args )
@@ -3315,6 +3640,7 @@ void idDeclManagerLocal::ExportEntityDefsToTrenchBroom_f( const idCmdArgs& args 
 
 	solidClassNames.AddUnique( "func_static" ); // misc_model
 	solidClassNames.AddUnique( "func_group" );
+	solidClassNames.AddUnique( "func_emissive" );
 	solidClassNames.AddUnique( "func_riser" );
 
 	//puncho - P2.4b review: procedural node maps need the brush form (MapGraphCheck K3), which a point class
@@ -3326,6 +3652,7 @@ void idDeclManagerLocal::ExportEntityDefsToTrenchBroom_f( const idCmdArgs& args 
 		// the classes written to this file
 		int totalEntitiesCount = 0;
 		int totalModelsCount = 0;
+		int totalSchemaKeysCount = 0;	//puncho - P2b.2.4: the schema block's lines
 
 		idStr fgdFileName;
 		fgdFileName.Format( "_tb/fgd/DOOM-3-%s.fgd", filenames[ f ].c_str() );
@@ -3832,6 +4159,11 @@ void idDeclManagerLocal::ExportEntityDefsToTrenchBroom_f( const idCmdArgs& args 
 			}
 			file->Printf( "[\n" );
 
+			//puncho - P2b.2.4: every key this class has printed (K9, the one emitted-key set), tested before each line below so
+			// that no key prints twice. idDict::FindKey compares keys ignoring case, stricter than TrenchBroom's exact match:
+			// two spellings of one key print once
+			idDict emitted;
+
 			const bool lightClass = ( idStr::Icmp( decl->GetName(), "light" ) == 0 );
 			if( lightClass )
 			{
@@ -3854,23 +4186,28 @@ void idDeclManagerLocal::ExportEntityDefsToTrenchBroom_f( const idCmdArgs& args 
 					"\t\t4 : \"Fast strobe\"\n"
 					"\t\t9 : \"Slow strobe\"\n"
 					"\t]\n" );
+				emitted.Set( "style", "" );
 			}
 
 			// every class but worldspawn can be named and can target others
 			const bool linkClass = ( idStr::Icmp( decl->GetName(), "worldspawn" ) != 0 );
-			bool wroteName = false;
-			bool wroteTarget = false;
 
 			for( int i = 0; i < dictToWrite.GetNumKeyVals(); i++ )
 			{
 				kv = dictToWrite.GetKeyVal( i );
 
+				idStr cleanKey = kv->GetKey();
+				if( cleanKey.Icmp( "color" ) == 0 )
+				{
+					cleanKey = "_color";
+				}
+
 				// Keys TrenchBroom must not offer: an FGD key cannot hold whitespace, and a substitute
 				// would not be the engine's key; origin belongs to TrenchBroom, and a default there would
-				// move the entity; the light's style is the Choices block above.
+				// move the entity; a key printed already, as the light's style in the Choices block above.
 				if( kv->GetKey().Find( ' ' ) != -1 || kv->GetKey().Find( '\t' ) != -1 ||
 						kv->GetKey().Icmp( "origin" ) == 0 ||
-						( lightClass && kv->GetKey().Icmp( "style" ) == 0 ) )
+						emitted.FindKey( cleanKey ) != NULL )
 				{
 					continue;
 				}
@@ -3894,12 +4231,6 @@ void idDeclManagerLocal::ExportEntityDefsToTrenchBroom_f( const idCmdArgs& args 
 					}
 				}
 
-				idStr cleanKey = kv->GetKey();
-				if( cleanKey.Icmp( "color" ) == 0 )
-				{
-					cleanKey = "_color";
-				}
-
 				// regular spawn arguments are plain strings without a description
 				int evarType = ( ev != NULL ) ? ev->type : EVAR_STRING;
 				idStr desc = FGD_CleanString( ( ev != NULL ) ? ev->desc.c_str() : "" );
@@ -3909,22 +4240,27 @@ void idDeclManagerLocal::ExportEntityDefsToTrenchBroom_f( const idCmdArgs& args 
 				const bool hasDefault = ( !value.IsEmpty() && desc.Icmp( value ) != 0 );
 
 				const char* typeName;
+				int valueType;	//puncho - P2b.2.4 (review): the default's schemaKeyType_t, for FGD_WriteDefault
 				switch( evarType )
 				{
 					case EVAR_INT :
 						typeName = "integer";
+						valueType = SCHEMA_KEY_INTEGER;
 						break;
 
 					case EVAR_FLOAT :
 						typeName = "float";
+						valueType = SCHEMA_KEY_FLOAT;
 						break;
 
 					case EVAR_BOOL :
 						typeName = "choices";
+						valueType = SCHEMA_KEY_BOOL;
 						break;
 
 					case EVAR_COLOR :
 						typeName = "color1";
+						valueType = SCHEMA_KEY_STRING;
 						break;
 
 					case EVAR_MATERIAL :
@@ -3934,6 +4270,7 @@ void idDeclManagerLocal::ExportEntityDefsToTrenchBroom_f( const idCmdArgs& args 
 					case EVAR_STRING :
 					default:
 						typeName = "string";
+						valueType = SCHEMA_KEY_STRING;
 						break;
 				}
 
@@ -3944,6 +4281,7 @@ void idDeclManagerLocal::ExportEntityDefsToTrenchBroom_f( const idCmdArgs& args 
 
 					evarType = EVAR_STRING;
 					typeName = linkType;
+					valueType = SCHEMA_KEY_STRING;
 					if( desc.IsEmpty() )
 					{
 						if( nameKey )
@@ -3959,15 +4297,6 @@ void idDeclManagerLocal::ExportEntityDefsToTrenchBroom_f( const idCmdArgs& args 
 							desc = FGD_LINK_DESC;
 						}
 					}
-
-					if( nameKey )
-					{
-						wroteName = true;
-					}
-					else if( cleanKey.Cmp( "target" ) == 0 )
-					{
-						wroteTarget = true;
-					}
 				}
 
 				// the spawnclass comes from the entityDef and must not be edited; so do dmapOnly and mapOnlyKind,
@@ -3979,53 +4308,79 @@ void idDeclManagerLocal::ExportEntityDefsToTrenchBroom_f( const idCmdArgs& args 
 
 				if( hasDefault )
 				{
-					if( evarType == EVAR_INT || evarType == EVAR_BOOL )
-					{
-						// unquoted and whole: a quoted integer default does not parse, and a decimal one warns
-						// "Found float default value for integer property" before TrenchBroom truncates it
-						// to the same int that atoi gives (FgdParser.cpp parseDefaultIntegerValue)
-						if( FGD_IsNumber( value ) )
-						{
-							file->Printf( " : %d", atoi( value ) );
-						}
-					}
-					else if( evarType == EVAR_FLOAT )
-					{
-						// FGD convention: a whole number unquoted, a decimal one quoted (TrenchBroom warns only on an unquoted decimal)
-						if( FGD_IsNumber( value ) )
-						{
-							if( value.Find( '.' ) == -1 )
-							{
-								file->Printf( " : %s", value.c_str() );
-							}
-							else
-							{
-								file->Printf( " : \"%s\"", value.c_str() );
-							}
-						}
-					}
-					else
-					{
-						file->Printf( " : \"%s\"", value.c_str() );
-					}
+					FGD_WriteDefault( file, valueType, value.c_str() );	//puncho - P2b.2.4 (review): the schema block's rule too
 				}
 
 				file->Printf( "%s", ( evarType == EVAR_BOOL ) ? FGD_BOOL_CHOICES : "\n" );
+				emitted.Set( cleanKey, "" );
 			}
 
 			if( linkClass )
 			{
-				FGD_WriteLinkProperties( file, wroteName, wroteTarget );
+				FGD_WriteLinkProperties( file, emitted.FindKey( "name" ) != NULL, emitted.FindKey( "target" ) != NULL );
+				emitted.Set( "name", "" );
+				emitted.Set( "target", "" );
 			}
 
-			// The keys the engine reads for a light. dictToWrite holds every key the loop above wrote (its
-			// skips and renames never touch a light key), so a key the class declares keeps that declaration.
+			//puncho start - P2b.2.4: the schema keys (K9): K( class ) less the standing rows with no FGD text, the keys dictToWrite
+			// holds, the keys printed above, the keys base()'s chain prints already as a def value or an editor var, and the
+			// (key, default) pairs of K( baseDecl ), which TrenchBroom inherits through base(); a key whose default changes
+			// below the base is written again. Keys compare ignoring case, as FindKey does.
+			idList<fgdSchemaKey_t> schemaKeys;
+			idList<fgdSchemaKey_t> baseSchemaKeys;
+			FGD_CollectSchemaKeys( decl, schemaKeys );
+			if( baseDecl != NULL )
+			{
+				FGD_CollectSchemaKeys( baseDecl, baseSchemaKeys );
+			}
+			for( int i = 0; i < schemaKeys.Num(); i++ )
+			{
+				const schemaKey_t* row = schemaKeys[ i ].row;
+				if( row->editor == NULL || dictToWrite.FindKey( row->key ) != NULL || emitted.FindKey( row->key ) != NULL )
+				{
+					continue;
+				}
+
+				bool inherited = ( FGD_FindInheritedKey( baseDecl, row->key ) != NULL );
+				for( int j = 0; j < baseEvars.Num() && !inherited; j++ )
+				{
+					inherited = ( baseEvars[ j ].name.Icmp( row->key ) == 0 );
+				}
+
+				for( int j = 0; j < baseSchemaKeys.Num() && !inherited; j++ )
+				{
+					const schemaKey_t* baseRow = baseSchemaKeys[ j ].row;
+					if( idStr::Icmp( baseRow->key, row->key ) == 0 )
+					{
+						inherited = ( baseRow->editor != NULL && FGD_IsSameDefault( baseRow->defaultValue, row->defaultValue ) );
+						break;
+					}
+				}
+
+				if( inherited )
+				{
+					continue;
+				}
+
+				// the row's DEFAULT, none for NODEF: a key the def chain sets never reaches here, since dictToWrite (the decl
+				// and the ancestors folded into it) or base()'s chain prints it with the def's value (Q14)
+				const char* value = ( row->defaultValue != NULL ) ? row->defaultValue : "";
+				file->Printf( "\t%s(%s) : \"%s\"", row->key, FGD_SCHEMA_TYPES[ row->type ], FGD_CleanString( row->editor ).c_str() );
+				FGD_WriteDefault( file, row->type, FGD_CleanString( value ).c_str() );
+				file->Printf( "%s", ( row->type == SCHEMA_KEY_BOOL ) ? FGD_BOOL_CHOICES : "\n" );
+				emitted.Set( row->key, "" );
+				totalSchemaKeysCount++;
+			}
+			//puncho end
+
+			// the keys the engine reads for a light, each unless a line above printed it, so a key the class declares
+			// keeps that declaration
 			if( idStr::Icmp( mergedDict.GetString( "spawnclass" ), "idLight" ) == 0 )
 			{
 				for( int i = 0; i < FGD_NUM_LIGHT_KEYS; i++ )
 				{
 					const fgdLightKey_t& lightKey = FGD_LIGHT_KEYS[ i ];
-					if( dictToWrite.FindKey( lightKey.key ) != NULL )
+					if( emitted.FindKey( lightKey.key ) != NULL )
 					{
 						continue;
 					}
@@ -4034,7 +4389,9 @@ void idDeclManagerLocal::ExportEntityDefsToTrenchBroom_f( const idCmdArgs& args 
 
 					if( lightKey.defaultValue != NULL )
 					{
-						// as for the editor vars: a whole number unquoted, a decimal or a word quoted
+						// as for the editor vars: a whole number unquoted, a decimal or a word quoted. Not FGD_WriteDefault:
+						// emit_falloff and emit_pattern are choices keys whose defaults are words, which it prints for a
+						// string only, and the table carries the FGD type name, not a value type
 						if( idStr::Icmp( lightKey.type, "string" ) != 0 && FGD_IsNumber( lightKey.defaultValue ) && idStr::FindChar( lightKey.defaultValue, '.' ) == -1 )
 						{
 							file->Printf( " : %s", lightKey.defaultValue );
@@ -4046,6 +4403,7 @@ void idDeclManagerLocal::ExportEntityDefsToTrenchBroom_f( const idCmdArgs& args 
 					}
 
 					file->Printf( "%s", ( lightKey.choices != NULL ) ? lightKey.choices : "\n" );
+					emitted.Set( lightKey.key, "" );
 				}
 			}
 
@@ -4060,8 +4418,84 @@ void idDeclManagerLocal::ExportEntityDefsToTrenchBroom_f( const idCmdArgs& args 
 		common->Printf( "----------------------------\n" );
 		common->Printf( "Wrote %d Entities.\n", totalEntitiesCount );
 		common->Printf( "Wrote %d Models.\n", totalModelsCount );
+		common->Printf( "Wrote %d Schema Keys.\n", totalSchemaKeysCount );	//puncho - P2b.2.4
 
 	}
+
+	//puncho start - P2b.2.4: the schema drift (K9, Q14), never an error. Per decl exported to any file, over K( decl ):
+	// "decl<TAB>key<TAB>override "D1" "D2" ..." for a key whose rows differ in type or DEFAULT inside the spawnclass's chain,
+	// every row's DEFAULT in chain order (NODEF unquoted), and "decl<TAB>key<TAB>schema "D" def "V"" when the def sets the
+	// key to a value other than the standing row's DEFAULT (the def's value is the one spawned); numbers compare as
+	// numbers, anything else as text. A standing NOEDIT row over an ancestor's row with FGD text is a warning here, once
+	// per decl: the walk drops that line from the class's FGD block
+	{
+		idStrList driftLines;
+		idList<fgdSchemaKey_t> schemaKeys;
+		for( int d = 0; d < count; d++ )
+		{
+			const idDeclEntityDef* decl = defsSorted[ d ];
+
+			bool exported = false;
+			for( int f = 0; f < filenames.Num() && !exported; f++ )
+			{
+				exported = FGD_IsExported( decl, f, ignoreList );
+			}
+
+			if( !exported )
+			{
+				continue;
+			}
+
+			FGD_CollectSchemaKeys( decl, schemaKeys );
+			for( int i = 0; i < schemaKeys.Num(); i++ )
+			{
+				const fgdSchemaKey_t& key = schemaKeys[ i ];
+				if( key.overridden )
+				{
+					driftLines.Append( va( "%s\t%s\toverride%s", decl->GetName(), key.row->key, key.defaults.c_str() ) );
+				}
+
+				if( key.hidesEdited )
+				{
+					common->Warning( "entityDef '%s': a NOEDIT row of '%s' hides the FGD line of an ancestor class's row", decl->GetName(), key.row->key );
+				}
+
+				const idKeyValue* defKv = FGD_FindInheritedKey( decl, key.row->key );
+				if( key.row->defaultValue == NULL || defKv == NULL )
+				{
+					continue;
+				}
+
+				const char* defValue = defKv->GetValue().c_str();
+				const char* rowDefault = key.row->defaultValue;
+				const bool differ = ( FGD_IsNumber( defValue ) && FGD_IsNumber( rowDefault ) ) ?
+									( atof( defValue ) != atof( rowDefault ) ) : ( idStr::Cmp( defValue, rowDefault ) != 0 );
+				if( differ )
+				{
+					driftLines.Append( va( "%s\t%s\tschema \"%s\" def \"%s\"", decl->GetName(), key.row->key, rowDefault, defValue ) );
+				}
+			}
+		}
+
+		// by decl, then key: the tab sorts below every character of a name
+		driftLines.SortWithTemplate( idSort_Str() );
+
+		const char* driftFileName = "_tb/fgd/schema-drift.txt";
+		idFileLocal driftFile( fileSystem->OpenFileWrite( driftFileName, "fs_basepath" ) );
+		if( driftFile == NULL )
+		{
+			common->Warning( "Failed to write the schema drift to %s", driftFileName );
+		}
+		else
+		{
+			for( int i = 0; i < driftLines.Num(); i++ )
+			{
+				driftFile->Printf( "%s\n", driftLines[ i ].c_str() );
+			}
+			common->Printf( "Wrote %d Schema Drift Lines to %s.\n", driftLines.Num(), driftFileName );
+		}
+	}
+	//puncho end
 
 	com_editors &= ~EDITOR_EXPORTDEFS;
 
@@ -4086,8 +4520,37 @@ void idDeclManagerLocal::ExportImagesToTrenchBroom_f( const idCmdArgs& args )
 
 	int	totalStart = Sys_Milliseconds();
 
-	for( int f = 0; f < files->GetList().Num(); f++ )
+	// ---- TRACK J ( the reviews of 2026-12-01, Neon 3 ): one picture a texture ----
+	// a picture with a source has a mode-0 file ( foo#__0200 ) and, since image_mipFilter 1, a mode-1 one ( foo#__0200_m1;
+	// a coverage map one at each threshold, foo#__1000_m1_cXX ), and all of them write the same _tb/foo.png. Their level 0,
+	// the only one exported, is the same source picture encoded alike ( mode 1 changes the smaller levels: the farm's
+	// exports in both modes agree byte for byte on every picture whose two files are of one use ), but only the file of
+	// the current image_mipFilter is kept up to date with its source by the loads, so that one is exported: the current
+	// mode's files first, then the others, each picture name written once. A file the format test below refuses writes
+	// nothing and leaves its name to a sibling
+	const bool exportMode1 = ( image_mipFilter.GetInteger() != 0 );
+	idList<int> exportOrder;
+	for( int pass = 0; pass < 2; pass++ )
 	{
+		for( int f = 0; f < files->GetList().Num(); f++ )
+		{
+			const char* hash = strchr( files->GetList()[ f ].c_str(), '#' );
+			const bool fileMode1 = ( hash != NULL && idStr::FindText( hash, "_m1", false ) != -1 );
+			if( ( fileMode1 == exportMode1 ) == ( pass == 0 ) )
+			{
+				exportOrder.Append( f );
+			}
+		}
+	}
+	idStrList exportedNames;
+	idHashIndex exportedHash;
+	int otherModeSkipped = 0;		// another mode's copy of a picture written
+	int sameModeSkipped = 0;		// another file of a picture written in this mode: another use, or another coverage threshold
+	// ---- END TRACK J ----
+
+	for( int o = 0; o < exportOrder.Num(); o++ )
+	{
+		const int f = exportOrder[ o ];		// TRACK J ( Neon 3 )
 		idStr imageName = files->GetList()[ f ];
 
 		progressBar.Increment( true );
@@ -4117,6 +4580,44 @@ void idDeclManagerLocal::ExportImagesToTrenchBroom_f( const idCmdArgs& args )
 		{
 			continue;
 		}
+
+		// ---- TRACK J ( WP-J12 ) ----
+		// a normal map's _nv side file ( foo#__0300_nv ) is derived from its base, which is exported: both would write
+		// the same _tb picture, the side file's through the plain DXT5 branch. WP-J12b's _nv2 files ( foo#__0300_nv2 ) too:
+		// the search below is for "_nv" anywhere after the '#', not for the whole suffix
+		const int generatedSuffix = imageName.Find( '#' );
+		if( generatedSuffix >= 0 && idStr::FindText( imageName.c_str() + generatedSuffix, "_nv", false ) != -1 )
+		{
+			continue;
+		}
+		// the reviews of 2026-12-01 ( Neon 3 ): the picture's name, written once
+		idStr exportStem = imageName;
+		exportStem.StripLeadingOnce( "generated/images/" );
+		const int exportStemEnd = exportStem.Find( '#' );
+		if( exportStemEnd >= 0 )
+		{
+			exportStem.CapLength( exportStemEnd );
+		}
+		const int exportStemHash = idStr::IHash( exportStem.c_str() );
+		bool exportedAlready = false;
+		for( int e = exportedHash.First( exportStemHash ); e != -1 && !exportedAlready; e = exportedHash.Next( e ) )
+		{
+			exportedAlready = ( exportedNames[ e ].Icmp( exportStem ) == 0 );
+		}
+		if( exportedAlready )
+		{
+			const bool fileMode1 = ( generatedSuffix >= 0 && idStr::FindText( imageName.c_str() + generatedSuffix, "_m1", false ) != -1 );
+			if( fileMode1 == exportMode1 )
+			{
+				sameModeSkipped++;
+			}
+			else
+			{
+				otherModeSkipped++;
+			}
+			continue;
+		}
+		// ---- END TRACK J ----
 
 #if 0
 		// only export decals for testing
@@ -4191,7 +4692,17 @@ void idDeclManagerLocal::ExportImagesToTrenchBroom_f( const idCmdArgs& args )
 
 					if( imgHeader.colorFormat == CFM_NORMAL_DXT5 )
 					{
-						dxt.DecompressNormalMapDXT5( data, rgba.Ptr(), dxtWidth, dxtHeight );
+						// ---- TRACK J ( WP-J12c ) ----
+						// DecompressNormalMapDXT5 reads red as a rotation and blue as a scale, and a packed base's level 0
+						// holds red 0 and blue 15 ( a scale of 16 ): a copy of its blocks with red and blue cleared in both
+						// endpoints, as the encoders leave them, so a packed and a plain base export alike and a plain one
+						// exports the same bytes as before
+						const int blockBytes = ( dxtWidth / 4 ) * ( dxtHeight / 4 ) * 16;
+						idTempArray<byte> plain( blockBytes );
+						memcpy( plain.Ptr(), data, blockBytes );
+						R_NormalVarianceClearRedBlue( plain.Ptr(), blockBytes );
+						dxt.DecompressNormalMapDXT5( plain.Ptr(), rgba.Ptr(), dxtWidth, dxtHeight );
+						// ---- END TRACK J ----
 
 						for( int i = 0; i < ( dxtWidth * dxtHeight ); i++ )
 						{
@@ -4258,6 +4769,7 @@ void idDeclManagerLocal::ExportImagesToTrenchBroom_f( const idCmdArgs& args )
 						R_WriteTGA( exportName, rgba.Ptr(), img.width, img.height, false, "fs_basepath" );
 					}
 				}
+				exportedHash.Add( exportStemHash, exportedNames.Append( exportStem ) );		// TRACK J ( Neon 3 )
 			}
 		}
 
@@ -4269,6 +4781,8 @@ void idDeclManagerLocal::ExportImagesToTrenchBroom_f( const idCmdArgs& args )
 
 	common->Printf( "----------------------------\n" );
 	common->Printf( "Exported and decompressed %d images in %5.1f minutes.\n", totalImagesCount, ( totalEnd - totalStart ) / ( 1000.0f * 60 ) );
+	// TRACK J ( the reviews of 2026-12-01, Neon 3 )
+	common->Printf( "%d pictures written ( image_mipFilter %d's files first ); skipped as a picture written already: %d files of the other mode, %d of the same mode ( another use or coverage threshold )\n", exportedNames.Num(), exportMode1 ? 1 : 0, otherModeSkipped, sameModeSkipped );
 }
 
 
@@ -4586,6 +5100,7 @@ static idMapBrush* MakeUnitBrush( const idVec3& origin, const idVec3& scale, boo
 		side->planepts[0] *= transform;
 		side->planepts[1] *= transform;
 		side->planepts[2] *= transform;
+		side->ClearPlanePointsDouble();	//puncho - Phase 2C P2.4: the transformed float points are the side's points
 	}
 
 	return brush;
@@ -4617,6 +5132,7 @@ static idMapBrush* MakeCharBrush( const idVec3& brushOrigin, const idVec3& uvOri
 		side->planepts[0] += brushOrigin;
 		side->planepts[1] += brushOrigin;
 		side->planepts[2] += brushOrigin;
+		side->ClearPlanePointsDouble();	//puncho - Phase 2C P2.4: the moved float points are the side's points
 	}
 
 	// letter coordinates in the texture

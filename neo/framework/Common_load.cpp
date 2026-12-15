@@ -41,6 +41,7 @@ If you have questions concerning this license or the applicable additional terms
 #if defined( USE_SOUND_MIXER )
 #include "../tools/imgui/soundeditor/SoundEditor.h"	//puncho - DLE2g (R-DLE-4): the held save and its replay
 #endif
+#include <atomic>
 
 
 #define LAUNCH_TITLE_DOOM_EXECUTABLE		"doom1.exe"
@@ -75,18 +76,78 @@ static bool loadWasSavegame;
 static const char* loadPhaseNames[LOAD_PHASE_COUNT] = {
 	"MOVE", "BEGIN", "UNLOAD", "PURGE", "LOADGUI", "PRELOAD", "RENDER_WORLD", "MAP_PARSE", "CM", "GAME_INIT", "PVS", "AAS", "MEDIA", "SCRIPT", "SPAWN", "POST_SPAWN", "RESTORE", "SESSION", "FIRST_FRAME", "END_RENDER", "END_SOUND", "END_DECL", "END_UI", "END_FS", "SETTLE", "AUTOSAVE", "INTERACTIONS", "FINISH", "ACOUSTICS"	//puncho - SB3 (R-SB3-20)
 };
+//puncho - P2b.0.4b: images load on the main and on the game thread, so a span adds atomically, 64 bits as
+// Image_load.cpp's imageLoadBytes does; one row per cache line, so two threads adding to two spans share none
+struct alignas( 64 ) loadSpanRow_t
+{
+	std::atomic<uint64> us, calls, maxStepUs, readBytes, readUs, imageBytes, pacifierUs;
+};
+static loadSpanRow_t loadSpanRows[LOAD_SPAN_COUNT];
+static char loadSpanNames[LOAD_SPAN_COUNT][32];
+extern thread_local uint64 loadPacifierUs;	// framework/File.cpp, beside the read twins the spans snapshot with it
+static const char* loadSpanDefaultNames[LOAD_SPAN_COUNT] =
+{
+	"RW_PROC", "LIGHTGRID_FILE", "LIGHTGRID_IMAGES", "PROBE_DEFS", "IMG_GRID", "IMG_PROBE", "IMG_GEN", "IMG_MAT", "MDL_LOAD", "AAS_0", "AAS_1", "AAS_2", "AAS_3", "AAS_4", "AAS_5", "AAS_6", "AAS_7", "REC_MAPCRC", "REC_ENTCRC", "FREE_RW", "FREE_IMG", "FREE_STATIC", "FREE_CM", "FREE_AAS", "FREE_ENTS", "ENTITY_TABLE"
+};
+
+void idCommonLocal::LoadSpanAdd( loadSpan_t span, uint64 us, int64 readBytes, int64 readUs, int64 imageBytes, int64 pacifierUs )
+{
+	if( span < 0 || span >= LOAD_SPAN_COUNT )
+	{
+		return;
+	}
+	loadSpanRow_t& row = loadSpanRows[span];
+	row.us.fetch_add( us, std::memory_order_relaxed );
+	row.calls.fetch_add( 1, std::memory_order_relaxed );
+	// the hitch a call would be at runtime, without the loading screen's frames
+	const uint64 stepUs = us - ( uint64 )pacifierUs;
+	uint64 maxStepUs = row.maxStepUs.load( std::memory_order_relaxed );
+	// reloads maxStepUs on failure; ends once the row holds a value >= stepUs
+	while( stepUs > maxStepUs && !row.maxStepUs.compare_exchange_weak( maxStepUs, stepUs, std::memory_order_relaxed ) )
+	{
+	}
+	row.readBytes.fetch_add( ( uint64 )readBytes, std::memory_order_relaxed );
+	row.readUs.fetch_add( ( uint64 )readUs, std::memory_order_relaxed );
+	row.imageBytes.fetch_add( ( uint64 )imageBytes, std::memory_order_relaxed );
+	row.pacifierUs.fetch_add( ( uint64 )pacifierUs, std::memory_order_relaxed );
+}
+
+void idCommonLocal::LoadSpanName( loadSpan_t span, const char* name )
+{
+	if( span < 0 || span >= LOAD_SPAN_COUNT )
+	{
+		return;
+	}
+	idStr::Copynz( loadSpanNames[span], name, sizeof( loadSpanNames[span] ) );
+}
 
 void idCommonLocal::LoadPhase( loadPhase_t phase )
 {
 	if( !com_loadTimeline.GetBool() && !com_loadTimelineLog.GetString()[0] && !com_transitionTimelineLog.GetString()[0] )
 	{
 		loadCurrentPhase = -1;
+		if( loadSpanTiming.load( std::memory_order_relaxed ) )
+		{
+			loadSpanTiming.store( false, std::memory_order_relaxed );
+		}
 		return;
 	}
 	if( phase == LOAD_MOVE || ( phase == LOAD_BEGIN && loadCurrentPhase != LOAD_MOVE ) )
 	{
 		memset( loadRows, 0, sizeof( loadRows ) );
 		loadCurrentPhase = -1;
+		for( int i = 0; i < LOAD_SPAN_COUNT; i++ )
+		{
+			loadSpanRow_t& row = loadSpanRows[i];
+			row.us.store( 0, std::memory_order_relaxed );
+			row.calls.store( 0, std::memory_order_relaxed );
+			row.maxStepUs.store( 0, std::memory_order_relaxed );
+			row.readBytes.store( 0, std::memory_order_relaxed );
+			row.readUs.store( 0, std::memory_order_relaxed );
+			row.imageBytes.store( 0, std::memory_order_relaxed );
+			row.pacifierUs.store( 0, std::memory_order_relaxed );
+		}
+		memset( loadSpanNames, 0, sizeof( loadSpanNames ) );
 	}
 	const uint64 now = Sys_Microseconds();
 	const unsigned int reads = fileSystem->GetReadBytes();
@@ -108,6 +169,7 @@ void idCommonLocal::LoadPhase( loadPhase_t phase )
 		loadWasSavegame = mapSpawnData.savegameFile != NULL;
 	}
 	loadCurrentPhase = phase == LOAD_PHASE_COUNT ? -1 : phase;
+	loadSpanTiming.store( loadCurrentPhase >= 0, std::memory_order_relaxed );	// spans and their clocks run from the first phase to FINISH's end
 	loadPhaseStart = now;
 	loadReadStart = reads;
 	loadResourceStart = resources;
@@ -157,13 +219,50 @@ void idCommonLocal::FinishLoadTimeline()
 			csv->Printf( "%d,%s,%s,%d,%d,%s,%llu,%llu,%lld,%lld,%lld\n", loadIndex, currentMapName.c_str(), loadPreviousMap, loadWasSavegame ? 1 : 0, i, loadPhaseNames[i], ( unsigned long long )row.us, ( unsigned long long )row.readBytes, ( long long )row.imageBytes, ( long long )row.vertexBytes, ( long long )row.indexBytes );
 		}
 	}
+	// the spans go to their own file after the phase rows, so P2.0.6's file keeps its layout. REC_MAPCRC and REC_ENTCRC
+	// hold the console path only (P2b.0.1g): a game-driven transition commits in the leaving tic, before LOAD_MOVE, with
+	// the switch off, and a console load's rows hold the leaving map's commit under the arriving map's name; the record
+	// commit line carries both paths' CRC costs under com_gateLines
+	idFile* spans = NULL;
 	if( csv != NULL )
 	{
 		fileSystem->CloseFile( csv );
+		char spansPath[160];
+		idStr::snPrintf( spansPath, sizeof( spansPath ), "loadtimeline/%s_spans.csv", name );
+		spans = fileSystem->OpenFileAppend( spansPath, true, "fs_savepath" );
+		if( spans != NULL && spans->Length() == 0 )
+		{
+			spans->Printf( "loadIndex,map,span,name,us,calls,maxStepUs,readBytes,readUs,imageBytes,cpuUs,pacifierUs\n" );
+		}
 	}
 	if( com_loadTimeline.GetBool() )
 	{
 		Printf( "LOAD total %llu us (BEGIN..FINISH)\n", ( unsigned long long )total );
+	}
+	for( int i = 0; i < LOAD_SPAN_COUNT; i++ )
+	{
+		const loadSpanRow_t& row = loadSpanRows[i];
+		const unsigned long long us = row.us.load( std::memory_order_relaxed );
+		const unsigned long long calls = row.calls.load( std::memory_order_relaxed );
+		const unsigned long long maxStepUs = row.maxStepUs.load( std::memory_order_relaxed );
+		const unsigned long long readBytes = row.readBytes.load( std::memory_order_relaxed );
+		const unsigned long long readUs = row.readUs.load( std::memory_order_relaxed );
+		const unsigned long long imageBytes = row.imageBytes.load( std::memory_order_relaxed );
+		const unsigned long long pacifierUs = row.pacifierUs.load( std::memory_order_relaxed );
+		const long long cpuUs = ( long long )us - ( long long )readUs - ( long long )pacifierUs;
+		const char* spanName = loadSpanNames[i][0] ? loadSpanNames[i] : loadSpanDefaultNames[i];
+		if( com_loadTimeline.GetBool() && calls > 0 )
+		{
+			Printf( "SPAN %02d %-18s %llu us calls %llu maxStep %llu read %llu readUs %llu image %llu cpu %lld pacifier %llu\n", i, spanName, us, calls, maxStepUs, readBytes, readUs, imageBytes, cpuUs, pacifierUs );
+		}
+		if( spans != NULL )
+		{
+			spans->Printf( "%d,%s,%d,%s,%llu,%llu,%llu,%llu,%llu,%llu,%lld,%llu\n", loadIndex, currentMapName.c_str(), i, spanName, us, calls, maxStepUs, readBytes, readUs, imageBytes, cpuUs, pacifierUs );
+		}
+	}
+	if( spans != NULL )
+	{
+		fileSystem->CloseFile( spans );
 	}
 }
 
@@ -344,6 +443,7 @@ idCVar com_disableAllSaves( "com_disableAllSaves", "0", CVAR_SYSTEM | CVAR_BOOL,
 
 
 extern idCVar sys_lang;
+extern idCVar com_gateLines;
 
 extern idCVar g_demoMode;
 
@@ -363,9 +463,18 @@ void idCommonLocal::StartWipe( const char* _wipeMaterial, bool hold )
 {
 	console->Close();
 
+	//puncho - E-R43-18 (2R R4.3 follow-up): a frame still waiting for the back end is drawn first (BeginCoopTransition calls
+	// this before the main loop's swap), so that this view goes into empty frame memory
+	DrawPendingFrame();
+
 	Draw();
 
 	renderSystem->CaptureRenderToImage( "_currentRender" );
+
+	//puncho - E-R43-18 (Opus reviewer A of the follow-up): and this view and its capture are drawn at once. The other co-op
+	// wipes (NotifyMapTransition, PumpMapTransition) run after the main loop's swap, and the game thread's next view would
+	// otherwise go into the same frame memory; the map change's own wipe gains one present of the same picture
+	DrawPendingFrame();
 
 	wipeMaterial = declManager->FindMaterial( _wipeMaterial, false );
 
@@ -523,6 +632,7 @@ void idCommonLocal::MoveToNewMap( const char* mapName, bool devmap )
 		mapSpawnData.persistentPlayerInfo = game->GetPersistentPlayerInfo( 0 );
 	}
 	session->QuitMatchToTitle();
+	bool started = false;	// P2b.0.4b: a refused session step ends the timeline LOAD_MOVE opened
 	if( WaitForSessionState( idSession::IDLE ) )
 	{
 		session->CreatePartyLobby( matchParameters );
@@ -535,12 +645,18 @@ void idCommonLocal::MoveToNewMap( const char* mapName, bool devmap )
 				{
 					//puncho - transitions (stage 3 review): the committed crossing is refused here too; release it
 					game->ClearMapTransition();
+					LoadPhase( LOAD_PHASE_COUNT );	// P2b.0.4b: ends the timeline unwritten, the span switch with it
 					return;
 				}
 				session->UpdateMatchParms( matchParameters );
 				session->StartMatch();
+				started = true;
 			}
 		}
+	}
+	if( !started )
+	{
+		LoadPhase( LOAD_PHASE_COUNT );
 	}
 }
 
@@ -743,6 +859,7 @@ void idCommonLocal::ExecuteMapChange()
 	if( session->GetState() != idSession::LOADING )
 	{
 		idLib::Warning( "Session state is not LOADING in ExecuteMapChange" );
+		LoadPhase( LOAD_PHASE_COUNT );	// P2b.0.4b: ends the timeline unwritten, the span switch with it
 		return;
 	}
 
@@ -759,12 +876,14 @@ void idCommonLocal::ExecuteMapChange()
 	{
 		Warning( "map load refused: invalid match game data" );
 		LeaveGame();
+		LoadPhase( LOAD_PHASE_COUNT );	// P2b.0.4b: ends the timeline unwritten, the span switch with it
 		return;
 	}
 
 	if( matchParameters.numSlots <= 0 )
 	{
 		idLib::Warning( "numSlots <= 0 in ExecuteMapChange" );
+		LoadPhase( LOAD_PHASE_COUNT );	// P2b.0.4b: ends the timeline unwritten, the span switch with it
 		return;
 	}
 
@@ -1012,6 +1131,7 @@ void idCommonLocal::ExecuteMapChange()
 				loadGUI = NULL;
 				fileSystem->EndLevelLoad();
 				LeaveGame();
+				LoadPhase( LOAD_PHASE_COUNT );	// P2b.0.4b: ends the timeline unwritten, the span switch with it
 				return;
 			}
 			UpdateLevelLoadPacifier();
@@ -1120,13 +1240,17 @@ void idCommonLocal::ExecuteMapChange()
 	{
 		renderWorld->GenerateAllInteractions();
 	}
+	//puncho - static index (2R R3.3): the load's static window ends here, after its last static allocation (the interactions' light
+	// tris): the sets are topped up for the runtime use seen so far, and they cannot grow again until the next load or slice
+	vertexCache.EndStaticLoad();
 	LoadPhase( LOAD_FINISH );
 
 	{
-		int vertexMemUsedKB = vertexCache.staticData.vertexMemUsed.GetValue() / 1024;
-		int indexMemUsedKB = vertexCache.staticData.indexMemUsed.GetValue() / 1024;
-		idLib::Printf( "Used %dkb of static vertex memory (%d%%)\n", vertexMemUsedKB, vertexMemUsedKB * 100 / ( STATIC_VERTEX_MEMORY / 1024 ) );
-		idLib::Printf( "Used %dkb of static index memory (%d%%)\n", indexMemUsedKB, indexMemUsedKB * 100 / ( STATIC_INDEX_MEMORY / 1024 ) );
+		//puncho - static index (2R R3.1): the static sets are counted in 16-byte units; bytes through the accessors
+		const int64 vertexMemUsedKB = vertexCache.StaticUsedBytes( CACHE_VERTEX ) / 1024;
+		const int64 indexMemUsedKB = vertexCache.StaticUsedBytes( CACHE_INDEX ) / 1024;
+		idLib::Printf( "Used %lldkb of static vertex memory (%lld%%)\n", ( long long )vertexMemUsedKB, ( long long )( vertexMemUsedKB * 100 / ( vertexCache.StaticSizeBytes( CACHE_VERTEX ) / 1024 ) ) );
+		idLib::Printf( "Used %lldkb of static index memory (%lld%%)\n", ( long long )indexMemUsedKB, ( long long )( indexMemUsedKB * 100 / ( vertexCache.StaticSizeBytes( CACHE_INDEX ) / 1024 ) ) );
 	}
 
 	if( common->JapaneseCensorship() )
@@ -1175,6 +1299,7 @@ void idCommonLocal::ExecuteMapChange()
 	// we are valid for game draws now
 	insideExecuteMapChange = false;
 	mapSpawned = true;
+	OptickCapture_MapLoaded();	//puncho - Optick capture commands: com_optickCaptureOnMap counts the loads ( a load blocks inside one frame )
 	transitionTimelineArmed = true;
 	if( loadTransition != 0 )
 	{
@@ -1224,6 +1349,17 @@ void idCommonLocal::UpdateLevelLoadPacifier()
 	if( !insideExecuteMapChange && !autoswapsRunning )
 	{
 		return;
+	}
+
+	//puncho - P2b.0.4b: the spans leave out the pacifier (loading-screen frames, session pumps), which streaming at runtime
+	// never runs, less the reads it makes; the total is assigned, not added, so a nested call counts once
+	const bool pacifierTimed = loadSpanTiming.load( std::memory_order_relaxed );
+	uint64 pacifierStart = 0, pacifierReadUs = 0, pacifierTotal = 0;
+	if( pacifierTimed )
+	{
+		pacifierStart = Sys_Microseconds();
+		pacifierReadUs = FileThreadReadUs();
+		pacifierTotal = loadPacifierUs;
 	}
 
 	const int sessionUpdateTime = common->IsMultiplayer() ? 16 : 100;
@@ -1309,6 +1445,11 @@ void idCommonLocal::UpdateLevelLoadPacifier()
 		{
 			renderSystem->BeginAutomaticBackgroundSwaps( icon );
 		}
+	}
+
+	if( pacifierTimed )
+	{
+		loadPacifierUs = pacifierTotal + ( Sys_Microseconds() - pacifierStart ) - ( FileThreadReadUs() - pacifierReadUs );
 	}
 }
 
@@ -1641,6 +1782,11 @@ bool idCommonLocal::SaveGame( const char* saveName )
 		renderSystem->BeginAutomaticBackgroundSwaps( AUTORENDER_DIALOGICON );
 	}
 
+	//puncho - P2b.0.1g (M3): the SAVE gate line's ms times the save's own work, MakeWritable through pipelineFile->Finish;
+	// SaveGameSync's write, its 10 ms polling sleeps and the saved-games refresh are left out; off, no clock is read
+	const bool saveGateLine = com_gateLines.GetBool();
+	const uint64 saveStartUs = saveGateLine ? Sys_Microseconds() : 0;
+
 	// Make sure the file is writable and the contents are cleared out (Set to write from the start of file)
 	saveFile.MakeWritable();
 	saveFile.Clear( false );
@@ -1689,11 +1835,15 @@ bool idCommonLocal::SaveGame( const char* saveName )
 	const bool fits = game->SaveGame( pipelineFile, &stringsFile, storeBytes, objectBytes );
 
 	pipelineFile->Finish();
+	const uint64 saveUs = saveGateLine ? Sys_Microseconds() - saveStartUs : 0;	//puncho - P2b.0.1g (M3)
 
 	const int streamBytes = pipelineFile->Length();
 	if( !fits || streamBytes > MIN_SAVEGAME_SIZE_BYTES )
 	{
-		Warning( "save refused: stream %d (compressed) strings %d store %d objects %d (limits %d/%d)", streamBytes, stringsFile.Length(), storeBytes, objectBytes, MIN_SAVEGAME_SIZE_BYTES, MAX_SAVEGAME_STRING_TABLE_SIZE );
+		if( objectBytes > 0 || streamBytes > MIN_SAVEGAME_SIZE_BYTES )	//puncho - R7.7 (E-HALO-21): a refusal before any object was written (the console's) has printed its own reason
+		{
+			Warning( "save refused: stream %d (compressed) strings %d store %d objects %d (limits %d/%d)", streamBytes, stringsFile.Length(), storeBytes, objectBytes, MIN_SAVEGAME_SIZE_BYTES, MAX_SAVEGAME_STRING_TABLE_SIZE );
+		}
 		delete pipelineFile;
 		pipelineFile = NULL;
 		Dialog().ShowSaveIndicator( false );
@@ -1719,7 +1869,23 @@ bool idCommonLocal::SaveGame( const char* saveName )
 	files.Append( &stringsFile );
 	files.Append( &saveFile );
 
-	session->SaveGameSync( gameDetails.slotName, files, gameDetails );
+	//puncho - P2b.0.1g (M3): stream is the final compressed length after Finish. SaveGame.cpp's 4 MB check reads the
+	// compressed length before Finish, so the final value can be larger. Capture it before SaveGameSync's completion
+	// (OnSaveCompleted) deletes pipelineFile.
+	const int saveStreamBytes = saveGateLine ? pipelineFile->Length() : 0;
+	const int saveStringBytes = saveGateLine ? stringsFile.Length() : 0;
+
+	const saveGameHandle_t saveHandle = session->SaveGameSync( gameDetails.slotName, files, gameDetails );
+
+	//puncho start - P2b.0.1g (M3): wsto is the world store chunk's length, which idWorldStore::Save checked against
+	// MAX_WORLD_BYTES (mapGameStats_t::recordBytes); no line for a save that never started (handle 0)
+	if( saveGateLine && saveHandle != 0 )
+	{
+		mapGameStats_t stats = {};
+		game->GetMapStats( stats );
+		Printf( "SAVE %s stream %d strings %d wsto %d ms %.3f\n", gameDetails.slotName.c_str(), saveStreamBytes, saveStringBytes, stats.recordBytes, saveUs * 0.001 );
+	}
+	//puncho end
 
 	if( !insideExecuteMapChange )
 	{
@@ -1744,8 +1910,10 @@ pass. A save older than the header is refused by its version.
 */
 static bool CheckSaveLayers( const idDict& saved, idStr& refusal )
 {
-	//puncho - P0-m5: the oldest save this build loads, the first whose details hold the mod list and the layer rows
-	const int OLDEST_LOADABLE_SAVE_VERSION = BUILD_NUMBER_SAVE_VERSION_MOD_LAYERS;
+	//puncho - P0-m5, R4.2: the oldest save this build loads. Its details hold the mod list and the layer rows (since
+	// BUILD_NUMBER_SAVE_VERSION_MOD_LAYERS) and its entity slots are 15 bits wide: an older save has half as many rows
+	// in its per-slot arrays and packs 14 bits of entity number into its spawn ids, and nothing converts them
+	const int OLDEST_LOADABLE_SAVE_VERSION = BUILD_NUMBER_SAVE_VERSION_ENTITY_BITS_15;
 	const int saveVersion = saved.GetInt( SAVEGAME_DETAIL_FIELD_SAVE_VERSION, 0 );
 #if defined( USE_SOUND_MIXER )
 	//puncho start - DL3g (R-DL-5): the raw wire, decoded (BuildVersion.h); a refused one is named by its class. A tagged
@@ -1760,10 +1928,13 @@ static bool CheckSaveLayers( const idDict& saved, idStr& refusal )
 		return false;
 	}
 	//puncho end
+#else
+	const int saveBase = saveVersion;
 #endif
-	if( saveVersion < OLDEST_LOADABLE_SAVE_VERSION )
+	// the decoded base, not the raw wire: a mixer tag (bits 28 to 30) puts every tagged wire above any version
+	if( saveBase < OLDEST_LOADABLE_SAVE_VERSION )
 	{
-		refusal.Format( "save version %d predates the mod list in the save header (version %d)", saveVersion, OLDEST_LOADABLE_SAVE_VERSION );
+		refusal.Format( "save version %d predates the oldest this build loads (%d): entity slots are 15 bits since %d", saveVersion, OLDEST_LOADABLE_SAVE_VERSION, BUILD_NUMBER_SAVE_VERSION_ENTITY_BITS_15 );
 		return false;
 	}
 
@@ -2091,9 +2262,22 @@ void idCommonLocal::OnLoadFilesCompleted( idSaveLoadParms& parms )
 			mapSpawnData.savegameFile->ReadInt( payloadWire );
 		}
 		//puncho end
-		if( ( ( gamename != GAME_NAME ) && !taggedPayload ) || ( mapname.IsEmpty() ) || ( parms.description.GetSaveVersion() > BUILD_NUMBER ) )
+#endif
+		//puncho start - R4 (review): the details read with THIS load go through the test the listed ones went through.
+		// LoadGame ran CheckSaveLayers on the details cached when the saves were listed; a slot whose files were replaced
+		// since then reached this point unchecked: an older build's save holds 16,384 rows a table where InitFromSaveGame
+		// reads 32,768 (that load ended in heap corruption), and a save of another mod set stores other entityDef indices
+		idStr loadedRefusal;
+		const bool loadedRefused = !CheckSaveLayers( parms.description.descriptors, loadedRefusal );
+		if( loadedRefused )
+		{
+			common->Warning( "Save is refused: %s (its files changed since the saves were listed)", loadedRefusal.c_str() );
+		}
+		//puncho end
+#if defined( USE_SOUND_MIXER )
+		if( ( ( gamename != GAME_NAME ) && !taggedPayload ) || ( mapname.IsEmpty() ) || ( parms.description.GetSaveVersion() > BUILD_NUMBER ) || loadedRefused )	//puncho - R4 (review)
 #else
-		if( ( gamename != GAME_NAME ) || ( mapname.IsEmpty() ) || ( parms.description.GetSaveVersion() > BUILD_NUMBER ) )
+		if( ( gamename != GAME_NAME ) || ( mapname.IsEmpty() ) || ( parms.description.GetSaveVersion() > BUILD_NUMBER ) || loadedRefused )	//puncho - R4 (review)
 #endif
 		{
 			// if this isn't a savegame for the correct game, abort loadgame

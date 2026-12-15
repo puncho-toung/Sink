@@ -37,11 +37,11 @@ If you have questions concerning this license or the applicable additional terms
 
 	const int VERTCACHE_INDEX_MEMORY_PER_FRAME = 31 * 1024 * 1024;
 	const int VERTCACHE_VERTEX_MEMORY_PER_FRAME = 31 * 1024 * 1024;
-	//puncho start - ai-harness: 1280 KB (was 256 KB). The joint buffer is a structured SRV bound at an offset, so
+	//puncho start - ai-harness: 2560 KB (was 1280 KB). The joint buffer is a structured SRV bound at an offset, so
 	// no 64 KB constant-buffer limit applies; the only cost is NUM_FRAME_DATA x this much host-visible memory.
 	// A skinned monster with its head uploads about 3.1 KB per frame (256 B alignment): 256 KB overflowed at
-	// about 85 in view with "Out of joint buffer cache" (a map-dropping idLib::Error), this holds about 400.
-	const int VERTCACHE_JOINT_MEMORY_PER_FRAME = 1280 * 1024;
+	// about 85 in view with "Out of joint buffer cache" (a map-dropping idLib::Error), this holds about 800.
+	const int VERTCACHE_JOINT_MEMORY_PER_FRAME = 2560 * 1024;
 	//puncho end
 
 	// there are a lot more static indexes than vertexes, because interactions are just new
@@ -68,7 +68,31 @@ If you have questions concerning this license or the applicable additional terms
 	const int VERTCACHE_FRAME_SHIFT = 51;
 	const int VERTCACHE_FRAME_MASK = 0x1fff;			// 13 bits = 8191 frames to wrap around
 
-	compile_time_assert( STATIC_INDEX_MEMORY <= VERTCACHE_OFFSET_MASK + 1 && STATIC_VERTEX_MEMORY <= VERTCACHE_OFFSET_MASK + 1 );
+	//puncho end
+
+	//puncho start - static index (2R R3.1): in a STATIC handle the offset field counts units of 16 bytes, so its 28 bits
+	// reach 4 GiB; in a per-frame handle it counts bytes as before. Only idVertexCache's three decoders take it out.
+	// Every static block starts on its set's alignment (16 or 32 bytes), so the unit loses no start
+	const int STATIC_OFFSET_UNIT_BITS = 4;
+	const int STATIC_OFFSET_UNIT = 1 << STATIC_OFFSET_UNIT_BITS;		// bytes
+	compile_time_assert( VERTCACHE_STATIC == 1 );	// CacheOffsetBytes shifts by ( handle & VERTCACHE_STATIC ) * STATIC_OFFSET_UNIT_BITS
+	compile_time_assert( ( uint64 )STATIC_INDEX_MEMORY <= ( ( uint64 )VERTCACHE_OFFSET_MASK + 1 ) << STATIC_OFFSET_UNIT_BITS );
+	compile_time_assert( ( uint64 )STATIC_VERTEX_MEMORY <= ( ( uint64 )VERTCACHE_OFFSET_MASK + 1 ) << STATIC_OFFSET_UNIT_BITS );
+	compile_time_assert( VERTCACHE_INDEX_MEMORY_PER_FRAME <= VERTCACHE_OFFSET_MASK + 1 && VERTCACHE_VERTEX_MEMORY_PER_FRAME <= VERTCACHE_OFFSET_MASK + 1 );
+	compile_time_assert( VERTCACHE_JOINT_MEMORY_PER_FRAME <= VERTCACHE_OFFSET_MASK + 1 );
+	//puncho end
+
+	//puncho start - static index (2R R3.3): a static set starts at STATIC_INDEX_MEMORY or STATIC_VERTEX_MEMORY (at its cap when that
+	// is smaller) and grows by copy in steps of STATIC_GROW_QUANTUM_MB up to its cap, the cvars r_staticIndexMB and
+	// r_staticVertexMB. The largest cap leaves 1 MiB under 4 GiB: a set's byte size then fits the handle's 28 bits of
+	// 16-byte units and the 32-bit buffer view sizes of D3D12
+	const int STATIC_SET_MIN_MB = 8;
+	const int STATIC_SET_MAX_MB = 4095;
+	const int STATIC_GROW_QUANTUM_MB = 256;
+	const int STATIC_UPLOAD_FLUSH_MB = 32;		// an upload loop executes its command list each time this much static data waits in it (FlushStaticUploads)
+	compile_time_assert( ( ( uint64 )STATIC_SET_MAX_MB << 20 ) <= ( ( uint64 )VERTCACHE_OFFSET_MASK + 1 ) << STATIC_OFFSET_UNIT_BITS );
+	compile_time_assert( ( ( uint64 )STATIC_SET_MAX_MB << 20 ) < ( ( uint64 )1 << 32 ) );
+	compile_time_assert( ( STATIC_INDEX_MEMORY >> 20 ) >= STATIC_SET_MIN_MB && ( STATIC_VERTEX_MEMORY >> 20 ) >= STATIC_SET_MIN_MB );
 	//puncho end
 
 
@@ -296,6 +320,10 @@ inline int StaticArenaNextGeneration( int generation )
 const int VERTEX_CACHE_ALIGN		= 32;
 const int INDEX_CACHE_ALIGN			= 16;
 const int JOINT_CACHE_ALIGN			= 16;
+//puncho start - static index (2R R3.1): the static sets are counted in 16-byte units; a set's size and its alignment are whole units
+compile_time_assert( INDEX_CACHE_ALIGN % STATIC_OFFSET_UNIT == 0 && VERTEX_CACHE_ALIGN % STATIC_OFFSET_UNIT == 0 );
+compile_time_assert( STATIC_INDEX_MEMORY % INDEX_CACHE_ALIGN == 0 && STATIC_VERTEX_MEMORY % VERTEX_CACHE_ALIGN == 0 );
+//puncho end
 
 enum cacheType_t
 {
@@ -318,20 +346,48 @@ struct geoBufferSet_t
 	int						allocations;	// number of index and vertex allocations combined
 };
 
-//puncho start - static arena (P2b.1.8): one static set's bookkeeping, staticSets[ CACHE_VERTEX ], [ CACHE_INDEX ]; arena
-// and high at split 1 only, late and mark at both; at split 1 geoBufferSet_t's vertexMemUsed and indexMemUsed mirror
-// used0 + used1
+//puncho start - static arena (P2b.1.8): one static set's bookkeeping, staticSets[ CACHE_VERTEX ], [ CACHE_INDEX ]; high
+// is printed at split 1 only, late and mark are used at both.
+// Static index (2R R3.1): the arena serves both splits and counts 16-byte UNITS (size, used0, used1); a block is
+// charged its ALIGN'd length, and split 0 allocates in segment 0 only. geoBufferSet_t's vertexMemUsed and indexMemUsed
+// mirror used0 + used1, in units. Bytes come from idVertexCache::StaticUsedBytes, StaticSegmentBytes and StaticSizeBytes
 struct staticArenaStats_t
 {
-	staticArenaSet_t		arena;			// segment 0 from offset 0 up, segment 1 from the end down
-	int						high[2];		// per segment: the most bytes it held
-	int						late;			// the most bytes allocated after a load's upload loops, before the next load
-	int						mark;			// the set's bytes when the last upload loops ended, -1 before any
+	staticArenaSet_t		arena;			// in 16-byte units: segment 0 from offset 0 up, segment 1 from the end down
+	int						tail0;			// split 1: the bytes of padding behind segment 0's last block (0 to alignment - 1); 0 at split 0
+	int64					high[2];		// per segment: the most bytes it held
+	int64					late;			// the most bytes allocated after a load's upload loops, before the next load
+	int64					mark;			// the set's bytes when the last upload loops ended, -1 before any
 	int64					live0;			// preflight: the bytes segment 0's kept handles hold (ALIGN'd)
 	int64					incoming;		// preflight: the bytes the upload loops will ask for (ALIGN'd)
 	int64					dead0;			// the last preflight's dead bytes in segment 0 (0 when it did not walk)
+	//puncho start - static index (2R R3.3): the set's cap, what its growth did, and the figures the next load is sized from. All
+	// bytes. Test blocks (pads, fills) lie in the set like any block and are part of its used bytes; synth counts them apart,
+	// so that the figures a later load is sized from (late, lateRuntime, highLoad) leave them out
+	int						capMB;			// the cap in MiB: r_staticVertexMB or r_staticIndexMB as Init and each BeginStaticLoad latch it
+	int						growths;		// this load: buffers replaced by a larger one
+	int						growthSkips;	// this load: optional growths not made (the cap, split 1 or the device refused)
+	int64					copied;			// this load: bytes copied into larger buffers
+	int64					lastTransient;	// this load: old plus new size of the last growth
+	int64					maxTransient;	// since Init: the largest such sum
+	int64					resizeSkipped;	// split 1: the size this load's resize asked for and the device refused; 0: none
+	int64					markLoad;		// the set's bytes when the load ended (EndStaticLoad), -1 before
+	int64					lateRuntime;	// the most bytes allocated after a load had ended, before the next load
+	int64					highLoad;		// this load: the most bytes held, test blocks not counted
+	int64					previousHigh;	// highLoad of the load before
+	int64					synth[2];		// per segment: the bytes of test blocks
+	int64					synthMark;		// synth[0] + synth[1] at mark
+	int64					synthMarkLoad;	// the same at markLoad
+	//puncho end
 };
 compile_time_assert( sizeof( staticArenaStats_t ) * 2 >= 64 );	// keeps idVertexCache's two counters on separate cache lines
+//puncho - static index (2R R3.3): idVertexCache::staticWindow. A static set may grow in LOAD and in SLICE
+enum
+{
+	STATIC_WINDOW_CLOSED,
+	STATIC_WINDOW_LOAD,
+	STATIC_WINDOW_SLICE
+};
 //puncho end
 
 class idVertexCache
@@ -363,7 +419,23 @@ public:
 	bool			StaticUploadNeeded( vertCacheHandle_t indexHandle, int indexBytes, vertCacheHandle_t vertexHandle, int vertexBytes );
 	bool			BeginStaticPreflight();						// false at split 0 or with segment 0 empty; else measure mode
 	void			EndStaticPreflight( uint64 walkUs );		// the reset decision and its line
-	void			EndStaticUploads();							// after the upload loops: late use starts, segment 1
+	void			EndStaticUploads( nvrhi::ICommandList* commandList );	// after the upload loops, with their list still open: late use starts, segment 1
+	//puncho end
+
+	//puncho start - static index (2R R3.3): a static set grows by copy when a block does not fit it. That is allowed inside a window
+	// only: a level load, from BeginStaticLoad to EndStaticLoad, or one FinishInteractionSlice; on the main thread, with the
+	// back end idle. A caller hands AllocStaticVertex and AllocStaticIndex the command list it is recording into, and no
+	// other list may hold static uploads that were not executed
+	void			BeginStaticUploads( nvrhi::ICommandList* commandList );	// EndLevelLoad, before its upload loops
+	void			EndStaticLoad();							// after the load's interactions (a map) or its EndLevelLoad (the menu): top-up, the window closes
+	void			CancelStaticLoad();							// idCommonLocal::Stop: a load or a slice that did not end
+	void			BeginStaticSlice();							// FinishInteractionSlice, around its command list
+	void			EndStaticSlice();
+	void			FlushStaticUploads( nvrhi::ICommandList* commandList );	// the upload loops, between two surfaces: executes the list once STATIC_UPLOAD_FLUSH_MB wait in it
+	int64			StaticCapBytes( cacheType_t type ) const		// the set's cap, latched from r_staticVertexMB or r_staticIndexMB
+	{
+		return ( int64 )staticSets[ type ].capMB << 20;
+	}
 	//puncho end
 
 	// this data is only valid for one frame of rendering
@@ -386,6 +458,47 @@ public:
 	{
 		return ( handle & VERTCACHE_STATIC ) != 0;
 	}
+	//puncho start - static index (2R R3.1): the only decoders of a handle's offset and size fields. A static handle's
+	// offset field counts 16-byte units, a per-frame handle's counts bytes; both come back as bytes (the shift is 4 for
+	// a static handle and 0 for a per-frame one, without a branch). The size is the block's own length in bytes
+	static int64	CacheOffsetBytes( const vertCacheHandle_t handle )
+	{
+		return ( int64 )( ( handle >> VERTCACHE_OFFSET_SHIFT ) & VERTCACHE_OFFSET_MASK ) << ( ( int )( handle & VERTCACHE_STATIC ) * STATIC_OFFSET_UNIT_BITS );
+	}
+	// the same bytes for a caller that has just tested the handle's kind (the back end's draw path): the shift count is a
+	// constant in each of the two, where CacheOffsetBytes works it out from the handle. Measured in the R3.1 review with
+	// the engine's compiler: the variable count cost about 0.5 ns a decode, these cost nothing over the old shift and mask
+	static int64	CacheStaticOffsetBytes( const vertCacheHandle_t handle )
+	{
+		assert( CacheIsStatic( handle ) );
+		return ( int64 )( ( handle >> VERTCACHE_OFFSET_SHIFT ) & VERTCACHE_OFFSET_MASK ) << STATIC_OFFSET_UNIT_BITS;
+	}
+	static int64	CacheFrameOffsetBytes( const vertCacheHandle_t handle )
+	{
+		assert( !CacheIsStatic( handle ) );
+		return ( int64 )( ( handle >> VERTCACHE_OFFSET_SHIFT ) & VERTCACHE_OFFSET_MASK );
+	}
+	static int		CacheSizeBytes( const vertCacheHandle_t handle )
+	{
+		return ( int )( ( handle >> VERTCACHE_SIZE_SHIFT ) & VERTCACHE_SIZE_MASK );
+	}
+	// the static sets in bytes: both segments of a set, one segment, the set's size. The counters and the arena hold
+	// units, and segment 0's figure ends on the set's alignment (at split 1 it ended at its last block's own end)
+	int64			StaticUsedBytes( cacheType_t type ) const
+	{
+		const int units = ( type == CACHE_INDEX ) ? staticData.indexMemUsed.GetValue() : staticData.vertexMemUsed.GetValue();
+		return ( int64 )units << STATIC_OFFSET_UNIT_BITS;
+	}
+	int64			StaticSegmentBytes( cacheType_t type, int segment ) const
+	{
+		const staticArenaSet_t& arena = staticSets[ type ].arena;
+		return ( int64 )( ( segment == 0 ) ? arena.used0 : arena.used1 ) << STATIC_OFFSET_UNIT_BITS;
+	}
+	int64			StaticSizeBytes( cacheType_t type ) const
+	{
+		return ( int64 )staticSets[ type ].arena.size << STATIC_OFFSET_UNIT_BITS;
+	}
+	//puncho end
 
 	// vb/ib is a temporary reference -- don't store it
 	bool			GetVertexBuffer( vertCacheHandle_t handle, idVertexBuffer* vb );
@@ -413,7 +526,7 @@ public:
 	// generations it reads sit together, and staticStaleHandles, which frontend jobs write, comes first with staticSets
 	// (over 64 bytes, asserted below the struct) between, so the two counters never share a cache line
 	idSysInterlockedInteger	staticStaleHandles;	// since Init: stale static handles CacheIsCurrent refused (frontend jobs; each is then replaced by a per-frame copy)
-	staticArenaStats_t	staticSets[2];				// [ CACHE_VERTEX ], [ CACHE_INDEX ]; arena and high at split 1 only, late and mark at both
+	staticArenaStats_t	staticSets[2];				// [ CACHE_VERTEX ], [ CACHE_INDEX ]; the arena at both splits, in 16-byte units (2R R3.1)
 	idSysInterlockedInteger	staticTestStale;	// dev: 1 while r_staticTestStale's plant is armed
 	bool			staticSplit;				// r_staticArenaSplit, latched by BeginStaticLoad
 	bool			staticSplitChanged;			// this load changed the split: no handle is valid until its uploads end
@@ -430,13 +543,30 @@ public:
 	int64			staticNewBytes;
 	//puncho end
 
-	//puncho start - static arena (P2b.1.8): the split-1 static allocation (AllocStaticVertex/Index) and CacheIsCurrent's
-	// cold path
-	vertCacheHandle_t	AllocStaticArena( const void* data, int bytes, cacheType_t type, nvrhi::ICommandList* commandList );
+	//puncho start - static index (2R R3.3): the growth's state; main thread only
+	int				staticWindow;				// STATIC_WINDOW_*: a set may grow in LOAD and SLICE only
+	int				staticEpoch;				// level loads begun since Init
+	bool			staticDiscard;				// a load or a slice was cancelled: the next load keeps no segment
+	const char*		staticPhase;				// who allocates now, for the growth's lines: "uploads", "interactions", "slice", ...
+	nvrhi::ICommandList*	staticUploadList;	// the command list that holds static uploads not yet executed, as far as this class can know; NULL: none
+	int64			staticUploadBytes;			// the charged bytes of static uploads recorded into staticUploadList since that list was last executed
+	int				staticFlushes;				// this load: how often FlushStaticUploads executed a list
+	//puncho end
+
+	//puncho start - static arena (P2b.1.8): the static allocation (AllocStaticVertex/Index; at both splits since 2R R3.1)
+	// and CacheIsCurrent's cold path
+	vertCacheHandle_t	AllocStaticArena( const void* data, int bytes, cacheType_t type, nvrhi::ICommandList* commandList, bool synthetic = false );	// synthetic (2R R3.3): a test block
 	bool			CountStaleHandle();
 	//puncho end
 
-	// Try to make room for <bytes> bytes
+	//puncho start - static index (2R R3.3): AllocStaticArena's cold path (the block does not fit: grow the set or refuse), the growth
+	// itself, and the test fill
+	void			EnsureStaticRoom( cacheType_t type, int64 need, int bytes, int alignedBytes, nvrhi::ICommandList* commandList );
+	bool			GrowStaticSet( cacheType_t type, int64 newBytes, nvrhi::ICommandList* callerList, bool demanded );
+	void			StaticTestFill( int64 marginBytes, nvrhi::ICommandList* commandList );
+	//puncho end
+
+	// Try to make room for <bytes> bytes //puncho - static index (2R R3.1): in a per-frame set only
 	vertCacheHandle_t	ActuallyAlloc( geoBufferSet_t& vcs, const void* data, int bytes, cacheType_t type, nvrhi::ICommandList* commandList );
 };
 

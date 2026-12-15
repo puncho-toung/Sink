@@ -43,6 +43,15 @@ extern idCVar	g_skipFX;
 extern idCVar	g_bloodEffects;
 extern idCVar	g_projectileLights;
 extern idCVar	g_muzzleFlash;
+extern idCVar	g_dynamicEmitterLights;
+extern idCVar	g_flashlightOpticalPattern;
+extern idCVar	g_projectileMinLightRadius;
+extern idCVar	g_projectileMaxShadows;
+extern idCVar	g_dynamicBounceVpls;
+extern idCVar	g_bounceVplMax;
+extern idCVar	g_bounceVplMaxShadows;
+extern idCVar	g_bounceVplGain;
+extern idCVar	g_restoreBfgEffects;
 
 extern idCVar	g_disasm;
 extern idCVar	g_debugBounds;
@@ -98,6 +107,17 @@ extern idCVar	ai_showHealth;
 extern idCVar	ai_profile;
 extern idCVar	g_aiStats;
 extern idCVar	ai_profileLog;
+//puncho end
+//puncho start - P2b.0.3
+extern idCVar	g_passProfile;
+extern idCVar	g_passProfileEvery;
+//puncho end
+//puncho start - P2b.2.1a
+extern idCVar	g_entityTable;
+extern idCVar	g_entityTableVerify;
+extern idCVar	g_entityPassWalks;	//puncho - P2b.2.2a
+extern idCVar	g_entityPassDormancy;	//puncho - P2b.2.2b-i
+extern idCVar	ai_thinkPhases;	//puncho - P2b.2.6
 //puncho end
 //puncho start - ai-combat
 extern idCVar	ai_benchSeed;
@@ -266,6 +286,7 @@ extern idCVar	g_testParticle;
 extern idCVar	g_testParticleName;
 
 extern idCVar	g_testPostProcess;
+extern idCVar	g_testViewExposure;		// WP-J1
 
 extern idCVar	g_testModelRotate;
 extern idCVar	g_testModelAnimate;
@@ -334,5 +355,22 @@ extern idCVar g_dormantStats;
 extern idCVar g_showDormancy;
 extern idCVar g_dormantCatchUp;
 extern idCVar g_dormantCatchUpMinMs;
+//puncho start - P2b.2.2b-ii
+extern idCVar g_dormantDistanceFirst;
+extern idCVar g_dormantWorldRadius;
+//puncho end
+//puncho start - R6.1
+extern idCVar net_mapOrdinals;
+extern idCVar net_mapOrdinalHeadroom;
+extern idCVar net_interest;
+extern idCVar net_interestRadius;
+extern idCVar net_interestHysteresis;
+extern idCVar net_interestNearRadius;
+extern idCVar net_interestPVS;
+extern idCVar net_interestLinger;
+extern idCVar net_interestCreateBudget;
+extern idCVar net_eventHoldMs;
+extern idCVar net_interestStatics;
+//puncho end
 
 #endif /* !__SYS_CVAR_H__ */

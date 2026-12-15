@@ -75,6 +75,9 @@ typedef struct mapTri_s
 
 	const idMaterial* 	material;
 	void* 				mergeGroup;		// we want to avoid merging triangles
+	int					emissivePanel;		// 1-based index into dmapGlobals.emissivePanels (0 = not a panel surface); memset keeps it 0
+	int					decalProj;			// 1-based index into dmapGlobals.decalProjs for WP-DL1 host surface; memset keeps it 0
+	int					decalFallback;		// 1-based index into dmapGlobals.decalProjs for discrete fallback surface; memset keeps it 0
 
 	// RB begin
 	int					polygonId;		// n-gon number from original face used for area portal construction
@@ -130,11 +133,14 @@ typedef struct
 typedef struct side_s
 {
 	int					planenum;
+	int					sourceSide;		//puncho - Phase 2C P2 (S5b): this side's index in dmapSourceBrush (in the padding after planenum)
 
 	const idMaterial* 	material;
 	textureVectors_t	texVec;
 	idVec2i				texSize;
 	bool				texValve220;	// RB
+	bool				hasSourcePts;	//puncho - Phase 2C P2 (S5b): a Valve 220 side whose map points sourceSide names (in the padding after texValve220)
+	uint16				emissivePanel;	// 1-based index into dmapGlobals.emissivePanels (0 = not a panel surface); fills the 2-byte tail pad, so side_t does not grow
 
 	idWinding* 			winding;		// only clipped to the other sides of the brush
 	idWinding* 			visibleHull;	// also clipped to the solid parts of the world
@@ -242,6 +248,9 @@ typedef struct optimizeGroup_s
 	void* 				mergeGroup;		// if this differs (guiSurfs, mirrors, etc), the
 	// groups will not be combined into model surfaces
 	// after optimization
+	int					emissivePanel;	// 1-based index into dmapGlobals.emissivePanels (0 = not a panel surface); memset keeps it 0
+	int					decalProj;		// 1-based index into dmapGlobals.decalProjs for WP-DL1 host surface; memset keeps it 0
+	int					decalFallback;	// 1-based index into dmapGlobals.decalProjs for discrete fallback surface; memset keeps it 0
 	textureVectors_t	texVec;
 	//puncho start - camera-relative dmap st
 	idVec2				stBase;			// the mapTri_t::stBase of every triangle in the group
@@ -249,6 +258,7 @@ typedef struct optimizeGroup_s
 
 	bool				surfaceEmited;
 	bool				vertexColor;		// the tris carry a meaningful vertex colour: written as .proc vertexFormat 1
+	bool				notBrushSides;		//puncho - Phase 2C P3: some tri came in through AddMapTriToAreas (a patch, mesh, inlined model or dress pass), not from a brush side: it may carry normals of its own, so the smoothing pass leaves the group alone
 
 	mapTri_t* 			triList;
 	mapTri_t* 			regeneratedTris;	// after each island optimization
@@ -276,6 +286,35 @@ typedef enum
 	SO_CLIP_SILS,		// 4
 	SO_SIL_OPTIMIZE		// 5
 } shadowOptLevel_t;
+
+// one func_emissive panel: its primitives were folded into worldspawn, and its dials are read
+// from the .map at load. geometryCRC is the panel entity's CRC taken before the fold, so the
+// game can match a panel's dials to the surfaces dmap recorded under it in the .proc table.
+typedef struct
+{
+	idStr			name;
+	uint32			geometryCRC;
+	idList<idVec2i>	surfaces;		// ( areaNum, surfaceNum ) on worldspawn
+} dmapEmissivePanel_t;
+
+// one WP-DL1 brush-blend func_decal projector: host surfaces carry planar Layer-B projection
+// in Forward+ / G-buffer _xdual without extra draw calls; discrete fallback surfaces still
+// compile so r_decalBrushBlend 0 restores exact discrete rendering without re-baking.
+typedef struct
+{
+	idStr				name;
+	const idMaterial*	material;
+	idVec4				sPlane;
+	idVec4				tPlane;
+	idVec4				farFadePlane;		// normalized midpoint plane: abs(dot(p4, plane)) <= 1 inside box
+	idVec3				projNormal;
+	float				invFadeDepth;		// halfDepth / fade, or 0 for hard edge
+	float				heightSharpness;
+	float				opacity;
+	int					decalMode;			// 0 = full, 1 = normalAO, 2 = heightPbr
+	idList<idVec2i>		surfaces;			// ( areaNum, surfaceNum ) on host world geometry
+	idList<idVec2i>		fallbackSurfaces;	// ( areaNum, surfaceNum ) on discrete fallback geometry
+} dmapDecalProj_t;
 
 typedef struct
 {
@@ -313,11 +352,18 @@ typedef struct
 
 	bool	bspAlternateSplitWeights;
 	idVec3	blockSize;			// size of the blocks used for splitting
+	int		chunkGrid;			// -chunkGrid: the world's lit surfaces are cut on this grid ( dress_chunk.cpp ), 0 = not cut, -1 = not given ( the worldspawn key chunkGrid decides )
 
 	int		totalInlinedModels;
+
+	idList<dmapEmissivePanel_t>	emissivePanels;	// func_emissive panels folded into worldspawn; filled in LoadDMapFile before the dress passes
+	idList<dmapDecalProj_t>		decalProjs;		// WP-DL1 brush-blended func_decal projectors; filled in DressDecalsPreOptimize
 } dmapGlobals_t;
 
 extern dmapGlobals_t dmapGlobals;
+extern const idMapBrush* dmapSourceBrush;	//puncho - Phase 2C P2 (S5b): the map brush ParseBrush is turning into buildBrush, else NULL
+extern idCVar dmap_blockSplitFix;	//puncho - Phase 2C P2.5: facebsp.cpp's; LeakFill (ubrush.cpp) acts only with it
+extern idCVar dmap_brushBaseWindings;	//puncho - Phase 2C P2.1: ubrush.cpp's; dmap_visibleHullFix (usurface.cpp) acts only with it
 
 extern idCVar dmap_maxSurfaceVerts;
 //puncho start - P2b.1.10g: dmap.cpp's; OptimizeGroupList counts its groups and the largest group's tris when
@@ -325,6 +371,10 @@ extern idCVar dmap_maxSurfaceVerts;
 extern idCVar dmap_phaseTimes;
 extern int dmapOptimizeGroups;
 extern int dmapMaxGroupTris;
+//puncho end
+//puncho start - R1.4: componentwise compile maxima of per-group cursors
+extern int dmapMaxGroupVerts;
+extern int dmapMaxGroupEdges;
 //puncho end
 
 int FindFloatPlane( const idPlane& plane, bool* fixedDegeneracies = NULL );
@@ -392,9 +442,11 @@ extern idList<interAreaPortal_t> interAreaPortals;
 
 bool PlaceOccupant( node_t* headnode, idVec3 origin, uEntity_t* occupant );
 bool FloodEntities( tree_t* tree );
+bool LeakFill( uEntity_t* e );	//puncho - Phase 2C P2.5: ubrush.cpp
 void FillOutside( uEntity_t* e );
 void FloodAreas( uEntity_t* e );
 void MakeTreePortals( tree_t* tree );
+void MakeTreePortals_r( node_t* node );	//puncho - Phase 2C P2.3: the leaf repair portalizes the node a leaf becomes
 void FreePortal( uPortal_t* p );
 bool Portal_Passable( uPortal_t*  p );
 
@@ -452,6 +504,8 @@ void	FilterMeshesIntoTree( uEntity_t* e );
 
 // tritjunction.cpp
 
+extern const int tjunctionHashHeadBytes;	//puncho - R1.4
+
 struct hashVert_s*	GetHashVert( idVec3& v );
 void	HashTriangles( optimizeGroup_t* groupList );
 void	FreeTJunctionHash();
@@ -463,6 +517,23 @@ void	FixGlobalTjunctions( uEntity_t* e );
 //=============================================================================
 
 // optimize.cpp -- triangle mesh reoptimization
+
+//puncho start - R1.4: optimizer caps fill whole bit widths
+#define OPT_VERTEX_BITS			16
+#define MAX_OPT_VERTEXES		( 1 << OPT_VERTEX_BITS )
+#define OPT_EDGE_BITS			18
+#define MAX_OPT_EDGES			( 1 << OPT_EDGE_BITS )
+// one optimizer group's working set (Q1.4a): the fixed vertex/edge arrays, the T-junction bucket heads, the group's
+// input tris and everything allocated inside the group, in requested bytes
+#define OPT_WORKING_SET_BITS	25
+#define MAX_OPT_WORKING_SET		( 1ull << OPT_WORKING_SET_BITS )
+
+extern uint64	optWorkingSetLive;		// requested bytes; between groups the fixed arrays and hash heads only
+extern uint64	optWorkingSetPeak;		// highest live of any group this compile, 0 with no group
+void	ResetOptWorkingSet();				// before each compile (an Error can leave a group open in the engine's dmap)
+void	ReserveOptWorkingSet( uint64 bytes );	// inside a group, before the caller allocates; refuses past the cap
+void	ReleaseOptWorkingSet( uint64 bytes );	// inside a group, as the caller frees what it reserved
+//puncho end
 
 // the shadow volume optimizer call internal optimizer routines, normal triangles
 // will just be done by OptimizeEntity()

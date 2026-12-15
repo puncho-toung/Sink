@@ -113,6 +113,39 @@ struct DeviceCreationParameters
 
 	// SRS - Used by RenderProgs to determine maximum push constant size (default = off, override during device init)
 	uint32_t maxPushConstantSize = 0;
+
+	// F3 ( D51 ): the device runs wave intrinsics in a pixel shader ( default = off, decided during device init ).
+	// RenderProgs picks the forward programs' USE_WAVE_OPS row by it
+	bool waveOps = false;
+	// WP-R3: the device runs wave intrinsics in a compute shader ( the subgroup stages are queried per stage: a
+	// device may offer them in the fragment stage but not the compute stage, or vice versa ). The froxel inject's
+	// wave cull ( r_volumetricFogWaveCull ) picks its USE_WAVE_OPS row by this
+	bool computeWaveOps = false;
+	//puncho start - R1.2: used by RenderProgs to size and preflight volatile render-parm buffers
+	// Vulkan uses nvrhi's createBuffer alignment: max of minUniformBufferOffsetAlignment and nonCoherentAtomSize.
+	// Zero on APIs that keep no versioned storage.
+	uint32_t volatileConstantBufferAlignment = 0;
+	//puncho end
+
+	// WP-J21: pipelines may give each colour target its own blend state and write mask ( Vulkan's independentBlend
+	// feature, enabled during device init where the device has it; always so in D3D12 ). The bloom's glow mask, a
+	// second target with its own state, is made only when this is true
+	bool independentBlend = true;
+
+	// Wave 4D ( AVBOIT ): fragment/pixel shader stores and R32_UINT storage image / typed UAV atomics
+	bool fragmentStoresAndAtomics = false;
+
+	// Per-sample MSAA shading ( SV_SampleIndex )
+	bool sampleRateShading = false;
+
+	// ---- TRACK J ( WP-J17 ): the MSAA sample counts the device makes for every format of the main view's multisampled
+	// targets ( colour RGBA16F, depth D32S8 or D24S8, glow mask RG16F ) as render target and shader resource: bit N for N
+	// samples ( 1 always ). Queried during device init ( Vulkan's image format properties, D3D12's quality levels ) ----
+	uint32_t msaaSampleMask = 1;
+	// ---- END TRACK J ----
+
+	// WP-RTSSR (R1-18): Vulkan non-UPDATE_AFTER_BIND sampled image limit (min of per-stage and per-set limits; 0 = unknown)
+	uint32_t maxNonUabSampledImages = 0;
 };
 
 struct DefaultMessageCallback : public nvrhi::IMessageCallback
@@ -120,6 +153,23 @@ struct DefaultMessageCallback : public nvrhi::IMessageCallback
 	static DefaultMessageCallback& GetInstance();
 
 	void message( nvrhi::MessageSeverity severity, const char* messageText ) override;
+
+	//puncho start - static index (2R R3.3): between these two calls an NVRHI error raised on the main thread is printed as a warning
+	// and counted, and is not fatal. The growth of a static set of the vertex cache asks for a buffer the device may refuse
+	// (on D3D12 NVRHI reports that as an error and returns no buffer) and keeps its old buffer then
+	void BeginSoftErrors()
+	{
+		softErrorDepth++;
+		softErrors = 0;
+	}
+	int EndSoftErrors()
+	{
+		softErrorDepth--;
+		return softErrors;
+	}
+	int softErrorDepth = 0;
+	int softErrors = 0;
+	//puncho end
 };
 
 
@@ -209,6 +259,44 @@ public:
 		return m_DeviceParams.maxPushConstantSize;
 	}
 
+	// F3 ( D51 ): wave intrinsics in a pixel shader ( shader model 6.0 wave operations; Vulkan subgroup operations )
+	bool GetWaveOpsSupported() const
+	{
+		return m_DeviceParams.waveOps;
+	}
+
+	// WP-R3: wave intrinsics in a compute shader ( the froxel inject's wave cull )
+	bool GetComputeWaveOpsSupported() const
+	{
+		return m_DeviceParams.computeWaveOps;
+	}
+
+	//puncho start - R1.2: expose the backend's volatile-buffer stride alignment for preflight
+	uint32_t GetVolatileConstantBufferAlignment() const
+	{
+		return m_DeviceParams.volatileConstantBufferAlignment;
+	}
+	//puncho end
+	// WP-J21: each colour target may have its own blend state and write mask
+	bool GetIndependentBlendSupported() const
+	{
+		return m_DeviceParams.independentBlend;
+	}
+	// Wave 4D ( AVBOIT ): fragment stores and R32_UINT storage image / typed UAV atomics
+	bool GetFragmentStoresAndAtomicsSupported() const
+	{
+		return m_DeviceParams.fragmentStoresAndAtomics;
+	}
+	bool GetSampleRateShadingSupported() const
+	{
+		return m_DeviceParams.sampleRateShading;
+	}
+	// TRACK J ( WP-J17 ): bit N set where the device makes N-sample targets of all of MSAA's formats
+	uint32_t GetMsaaSampleMask() const
+	{
+		return m_DeviceParams.msaaSampleMask | 1u;
+	}
+
 	virtual nvrhi::ITexture* GetCurrentBackBuffer() = 0;
 	virtual nvrhi::ITexture* GetBackBuffer( uint32_t index ) = 0;
 	virtual uint32_t GetCurrentBackBufferIndex() = 0;
@@ -227,6 +315,10 @@ public:
 		return false;
 	}
 	virtual bool IsVulkanDeviceExtensionEnabled( const char* extensionName ) const
+	{
+		return false;
+	}
+	virtual bool IsBufferDeviceAddressSupported() const
 	{
 		return false;
 	}

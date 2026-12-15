@@ -42,7 +42,19 @@ class idTarget : public idEntity
 {
 public:
 	CLASS_PROTOTYPE( idTarget );
+	//puncho start - R1.1: non-retail chain fixture dispatches one successor per link
+#if !defined( ID_RETAIL )
+private:
+	void				Event_StormChain( int n );
+#endif
+	//puncho end
 };
+
+//puncho start - R1.1: the non-retail console fixture posts the same chain event
+#if !defined( ID_RETAIL )
+extern const idEventDef EV_StormChain;
+#endif
+//puncho end
 
 
 /*
@@ -356,12 +368,16 @@ public:
 
 	void				Spawn();
 
+	void				StartDeltaXPhasing();
+	void				StopDeltaXPhasing();
+
 private:
 	void				Event_Activate( idEntity* activator );
 	void				Event_RestoreInfluence();
 	void				Event_GatherEntities();
 	void				Event_Flash( float flash, int out );
 	void				Event_ClearFlash( float flash );
+	void				Event_DeltaXPhaseStep( int phaseOn );
 	void				Think();
 
 	idList<int, TAG_TARGET>			lightList;

@@ -48,6 +48,7 @@ void BakeAcoustics_f( const idCmdArgs& args );	//puncho - SB2-I: bakeAcoustics [
 class idMapFile;
 bool CM_CompileMap( const idMapFile* mapFile );
 bool RunAAS( const idCmdArgs& args );
+bool RunRouterMap( const idCmdArgs& args );	//puncho - R2 router
 
 // AAS file compiler
 void RunAAS_f( const idCmdArgs& args );

@@ -38,6 +38,8 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "../sound/sound.h"
 
+#include "../imgui/SystemOptionsPanel.h"
+
 #include <sys/DeviceManager.h>
 extern DeviceManager* deviceManager;
 
@@ -239,6 +241,8 @@ void idCommonLocal::Quit()
 	// don't try to shutdown if we are in a recursive error
 	if( !com_errorEntered )
 	{
+		//puncho - Optick capture commands: a capture still open is saved before the systems go
+		OptickCapture_Shutdown();
 		Shutdown();
 	}
 	Sys_Quit();
@@ -436,6 +440,7 @@ void idCommonLocal::WriteConfigToFile( const char* filename )
 
 	idKeyInput::WriteBindings( f );
 	cvarSystem->WriteFlaggedVariables( CVAR_ARCHIVE, "set", f );
+	SystemOptions::WriteConfig( f );	// the panel's settings that are not archived, as setSystemOption lines
 	fileSystem->CloseFile( f );
 }
 
@@ -1706,6 +1711,7 @@ void idCommonLocal::CreateMainMenu()
 
 		// load
 		renderSystem->EndLevelLoad();
+		vertexCache.EndStaticLoad();	//puncho - static index (2R R3.3): the menu's load has no interactions: its static window ends here
 		//puncho - P5-4 (DR-166): the sound system's level load must end before the decl manager's; ParseShader in sound/snd_shader.cpp pins by the sound system's flag
 		soundSystem->EndLevelLoad();
 		declManager->EndLevelLoad();
@@ -1727,10 +1733,18 @@ void idCommonLocal::Stop( bool resetSession )
 	// clear mapSpawned and demo playing flags
 	UnloadMap();
 
+	//puncho - static index (2R R3.3): a level load or an interaction slice that an error or a timeout ended has its static window
+	// closed here; with no window open this does nothing
+	vertexCache.CancelStaticLoad();
+
 	soundSystem->StopAllSounds();
 
 	insideUpdateScreen = false;
 	insideExecuteMapChange = false;
+	//puncho start - R1.3: a save load that errors out of ExecuteMapChange skips the frame's reset of
+	// savegameFile, and the next map would restore that save again ("Unknown class ''")
+	mapSpawnData.savegameFile = NULL;
+	//puncho end
 
 	// drop all guis
 	ExitMenu();
@@ -1847,6 +1861,43 @@ idCommonLocal::ProcessEvent
 */
 bool idCommonLocal::ProcessEvent( const sysEvent_t* event )
 {
+	// the System Options panel is modal over the shell: the console and an open dialog ( a display mode's
+	// accept-or-revert timer ) come first, then it takes every event, Esc included, which below would close the
+	// pause menu under it
+	if( SystemOptions::IsOpen() )
+	{
+		if( console->Active() && event->evType == SE_KEY && event->evValue == K_ESCAPE && event->evValue2 == 1 )
+		{
+			console->Close();
+			return true;
+		}
+		if( console->ProcessEvent( event, false ) )
+		{
+			return true;
+		}
+		if( Dialog().IsDialogActive() )
+		{
+			Dialog().HandleDialogEvent( event );
+			return true;
+		}
+	}
+	if( SystemOptions::HandleEvent( event ) )
+	{
+		return true;
+	}
+
+	// TRACK J ( J-d editor, V8 ): Escape is the light editor's while its panel has a light and the cursor ( the mouse is
+	// released to the tools only then, and not during a right-mouse flight ): it cancels the light, or closes the popup or
+	// the text field it is typed in ( LightEditor::KeyEvent decides ), instead of opening the pause menu over the panel.
+	// Every other Escape goes on as before
+	if( game && game->IsInGame() && !game->Shell_IsActive() && !game->CheckInCinematic()
+			&& event->evType == SE_KEY && event->evValue == K_ESCAPE
+			&& ImGuiTools::LightEditorIsOpen() && !ImGuiTools::EasyModeActive() && ImGuiTools::ReleaseMouseForTools() )
+	{
+		ImGuiHook::InjectSysEvent( event );
+		return true;
+	}
+
 	// hitting escape anywhere brings up the menu
 	if( game && game->IsInGame() )
 	{

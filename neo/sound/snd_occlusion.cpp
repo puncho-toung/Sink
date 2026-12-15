@@ -1744,7 +1744,7 @@ bool idSoundOcclusion::TraceWallRay( const idVec3& start, const idVec3& end, con
 	idVec3 previousNormal = vec3_origin;
 	float previousDist = 0.0f;
 	bool hasPrevious = false;
-	// Step past SURF_NOACOUSTIC surfaces on back-traces using a tight plane-clear epsilon (CM ignores d1 <= 0)
+	// Step past SURF_NOACOUSTIC surfaces (and shadow proxies, which the bake leaves out too) on back-traces using a tight plane-clear epsilon (CM ignores d1 <= 0)
 	// so grates/bars between solid runs never corrupt exit geometry or jump over flush solid walls.
 	auto WallTraceSkipNoAcoustic = [&]( trace_t& trace, const idVec3& a, const idVec3& b ) -> int
 	{
@@ -1760,7 +1760,7 @@ bool idSoundOcclusion::TraceWallRay( const idVec3& start, const idVec3& end, con
 		for( int step = 0; step < 8; step++ )
 		{
 			const int m = WallTrace( trace, cur, b );
-			if( trace.fraction >= 1.0f || trace.c.material == NULL || ( trace.c.material->GetSurfaceFlags() & SURF_NOACOUSTIC ) == 0 )
+			if( trace.fraction >= 1.0f || trace.c.material == NULL || ( trace.c.material->GetSurfaceFlags() & ( SURF_NOACOUSTIC | SURF_SHADOW_PROXY ) ) == 0 )
 			{
 				return m;
 			}
@@ -1813,7 +1813,7 @@ bool idSoundOcclusion::TraceWallRay( const idVec3& start, const idVec3& end, con
 		const idVec3 onPlane = from + crossing * direction;
 		// SURF_NOACOUSTIC (grates/bars/railings): step cleanly past with tight epsilon without touching worldHits,
 		// hasPrevious, previousModel, firstRun, or segment budget (capped at 8 skips to guarantee termination).
-		if( contact.material != NULL && ( contact.material->GetSurfaceFlags() & SURF_NOACOUSTIC ) != 0 )
+		if( contact.material != NULL && ( contact.material->GetSurfaceFlags() & ( SURF_NOACOUSTIC | SURF_SHADOW_PROXY ) ) != 0 )
 		{
 			if( noAcousticSkips >= 8 ) { break; }
 			noAcousticSkips++;
@@ -1979,7 +1979,7 @@ bool idSoundOcclusion::TraceWallRay( const idVec3& start, const idVec3& end, con
 				collisionModelManager->Translation( &closed, ownCur, end, NULL, mat3_identity, CONTENTS_SOLID, own.model, own.origin, own.axis );
 				wallCounts[2]++;
 				wallCounts[3]++;
-				if( closed.fraction >= 1.0f || closed.c.material == NULL || ( closed.c.material->GetSurfaceFlags() & SURF_NOACOUSTIC ) == 0 )
+				if( closed.fraction >= 1.0f || closed.c.material == NULL || ( closed.c.material->GetSurfaceFlags() & ( SURF_NOACOUSTIC | SURF_SHADOW_PROXY ) ) == 0 )
 				{
 					break;
 				}

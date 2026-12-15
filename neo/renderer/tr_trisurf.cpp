@@ -398,6 +398,8 @@ srfTriangles_t* R_CopyStaticTriSurf( const srfTriangles_t* tri )
 	R_AllocStaticTriSurfIndexes( newTri, tri->numIndexes );
 	newTri->numVerts = tri->numVerts;
 	newTri->numIndexes = tri->numIndexes;
+	newTri->generateNormals = tri->generateNormals;
+	newTri->isAutoChunked = tri->isAutoChunked;
 	memcpy( newTri->verts, tri->verts, tri->numVerts * sizeof( newTri->verts[0] ) );
 	memcpy( newTri->indexes, tri->indexes, tri->numIndexes * sizeof( newTri->indexes[0] ) );
 
@@ -575,6 +577,10 @@ void R_RangeCheckIndexes( const srfTriangles_t* tri )
 	{
 		common->Error( "R_RangeCheckIndexes: numVerts < 0" );
 	}
+	if( tri->numVerts > 65536 )
+	{
+		common->Error( "R_RangeCheckIndexes: numVerts (%d) exceeds 16-bit triIndex_t limit (65536)", tri->numVerts );
+	}
 
 	// must specify an integral number of triangles
 	if( tri->numIndexes % 3 != 0 )
@@ -732,6 +738,11 @@ void R_CreateDupVerts( srfTriangles_t* tri )
 		}
 	}
 
+	if( tri->dupVerts != NULL )
+	{
+		Mem_Free( tri->dupVerts );
+		tri->dupVerts = NULL;
+	}
 	R_AllocStaticTriSurfDupVerts( tri, tri->numDupVerts );
 	memcpy( tri->dupVerts, tempDupVerts.Ptr(), tri->numDupVerts * 2 * sizeof( tri->dupVerts[0] ) );
 }
@@ -835,6 +846,11 @@ static void	R_DuplicateMirroredVertexes( srfTriangles_t* tri )
 	{
 		tri->mirroredVerts = NULL;
 		return;
+	}
+
+	if( totalVerts > 65536 )
+	{
+		common->Error( "R_DuplicateMirroredVertexes: totalVerts (%d) exceeds 16-bit triIndex_t limit (65536)", totalVerts );
 	}
 
 	// now create the new list
@@ -1322,6 +1338,373 @@ void R_DeriveTangentsWithoutNormals( srfTriangles_t* tri, bool useMikktspace )
 	}
 
 	tri->tangentsCalculated = true;
+}
+
+/*
+===================
+R_HalfFloatStep
+
+Track F ( F7e ): the step of a half float near x ( 2^-14 below the normals ). F32toF16 truncates the mantissa, so a
+value stored and read back is within one step below it.
+===================
+*/
+static float R_HalfFloatStep( float x )
+{
+	const float a = fabs( x );
+	if( a < 6.103515625e-5f )
+	{
+		return 6.103515625e-5f;
+	}
+	int e;
+	frexpf( a, &e );					// a = m * 2^e, m in [ 0.5, 1 )
+	return ldexpf( 1.0f, e - 11 );		// 10 mantissa bits below the leading one at 2^( e - 1 )
+}
+
+/*
+===================
+R_DeriveAreaTangents
+
+Track F ( F7e, row 202 ): the tangents of a world area, derived across its surfaces. A chunked area holds a vertex of a
+seam once in each surface that meets there, and R_DeriveTangentsWithoutNormals sums only the faces of a vertex's own
+surface, so the copies turned apart and the light showed a line along the seam. Here every face adds its tangent and
+bitangent ( as R_DeriveTangentsWithoutNormals makes them ), weighted by its corner angle at the vertex, into an
+accumulator shared by every copy of the vertex in the area: the same position bits, the same stored normal, the same
+material, the same texture handedness, and texture coordinates equal up to whole tiles ( ParseModel moves each surface's
+islands by whole tiles ), within 1/256 of a tile plus the half-float step of each ( review CN2-1: both are stored
+truncated at their own magnitude ). A cut does not change the corner angles at a vertex ( the pieces' angles add up to the
+face's ), so a chunked area gets the tangents of its unchunked compile at the vertices both have, and the vertices a
+T-junction fix added are covered too. The sum is projected on the vertex's own normal and made unit length, as before;
+copies with the same normal bytes and the same sum store the same bytes. A face with no area or no texture area adds
+nothing; a vertex no face adds to keeps the tangent FinishSurfaces gave it ( review CN2-7 ). Surfaces whose material asks
+for MikkTSpace or unsmoothed tangents keep theirs. Called by ParseModel after FinishSurfaces, before the binary cache is
+written.
+===================
+*/
+void R_DeriveAreaTangents( idRenderModel* model )
+{
+	const int numSurfaces = model->NumSurfaces();
+
+	// one numbering for the vertices of every surface that takes part
+	idTempArray<int> firstVert( numSurfaces );
+	int numVerts = 0;
+	for( int s = 0; s < numSurfaces; s++ )
+	{
+		const modelSurface_t* surf = model->Surface( s );
+		const srfTriangles_t* tri = surf->geometry;
+		firstVert[s] = -1;
+		if( tri == NULL || tri->numVerts <= 0 || tri->numIndexes <= 0 || surf->shader == NULL ||
+				surf->shader->UseMikkTSpace() || surf->shader->UseUnsmoothedTangents() )
+		{
+			continue;
+		}
+		firstVert[s] = numVerts;
+		numVerts += tri->numVerts;
+	}
+	if( numVerts == 0 )
+	{
+		return;
+	}
+
+	// each vertex's texture handedness: the sign of the texture area of the first face that uses it
+	// ( FinishSurfaces gave a vertex shared by faces of both signs a copy for each, R_DuplicateMirroredVertexes )
+	idTempArray<signed char> handed( numVerts );
+	memset( handed.Ptr(), 0, numVerts );
+	for( int s = 0; s < numSurfaces; s++ )
+	{
+		if( firstVert[s] < 0 )
+		{
+			continue;
+		}
+		const srfTriangles_t* tri = model->Surface( s )->geometry;
+		for( int i = 0; i + 2 < tri->numIndexes; i += 3 )
+		{
+			const idVec2 aST = tri->verts[tri->indexes[i + 0]].GetTexCoord();
+			const idVec2 bST = tri->verts[tri->indexes[i + 1]].GetTexCoord();
+			const idVec2 cST = tri->verts[tri->indexes[i + 2]].GetTexCoord();
+			const float area = ( bST[0] - aST[0] ) * ( cST[1] - aST[1] ) - ( bST[1] - aST[1] ) * ( cST[0] - aST[0] );
+			if( fabs( area ) < 1e-20f )
+			{
+				continue;
+			}
+			for( int j = 0; j < 3; j++ )
+			{
+				signed char& h = handed[firstVert[s] + tri->indexes[i + j]];
+				if( h == 0 )
+				{
+					h = ( area > 0.0f ) ? 1 : -1;
+				}
+			}
+		}
+	}
+
+	// the copies of one vertex: a hash over the position bits, the normal bytes and the material, sized to the vertices
+	// ( review CN2-2: a fixed table made the scan quadratic on a large area ), then the texture handedness and the texture
+	// coordinates up to whole tiles. A class keeps a pointer to its first copy, its material and its handedness
+	idTempArray<int> classOf( numVerts );
+	idTempArray<const idDrawVert*> classVert( numVerts );
+	idTempArray<const idMaterial*> classMaterial( numVerts );
+	idTempArray<signed char> classHanded( numVerts );
+	idHashIndex hash( idMath::CeilPowerOfTwo( Max( numVerts, 1024 ) ), numVerts );
+	int numClasses = 0;
+	for( int s = 0; s < numSurfaces; s++ )
+	{
+		if( firstVert[s] < 0 )
+		{
+			continue;
+		}
+		const modelSurface_t* surf = model->Surface( s );
+		const srfTriangles_t* tri = surf->geometry;
+		for( int v = 0; v < tri->numVerts; v++ )
+		{
+			const idDrawVert& dv = tri->verts[v];
+			const signed char h = handed[firstVert[s] + v];
+			unsigned int bits[3];
+			memcpy( bits, dv.xyz.ToFloatPtr(), sizeof( bits ) );
+			unsigned int normalBits;
+			memcpy( &normalBits, dv.normal, sizeof( normalBits ) );
+			const int key = ( int )( bits[0] * 73856093u ^ bits[1] * 19349663u ^ bits[2] * 83492791u ^ normalBits ^
+									 ( unsigned int )( ( uintptr_t )surf->shader >> 4 ) );
+			const idVec2 st = dv.GetTexCoord();
+			int found = -1;
+			for( int c = hash.First( key ); c != -1; c = hash.Next( c ) )
+			{
+				const idDrawVert& ov = *classVert[c];
+				// F7i ( review O1-1 ): copies whose faces turn the texture another way ( a texture seam whose corner st agree
+				// by whole tiles ) stay apart: their own tangents, per surface, still in the vertices here, point apart
+				if( classMaterial[c] != surf->shader || classHanded[c] != h ||
+						memcmp( ov.xyz.ToFloatPtr(), dv.xyz.ToFloatPtr(), sizeof( bits ) ) != 0 ||
+						memcmp( ov.normal, dv.normal, sizeof( normalBits ) ) != 0 ||
+						ov.GetTangent() * dv.GetTangent() < 0.5f )
+				{
+					continue;
+				}
+				const idVec2 ost = ov.GetTexCoord();
+				float ds = st[0] - ost[0];
+				float dt = st[1] - ost[1];
+				ds -= floorf( ds + 0.5f );
+				dt -= floorf( dt + 0.5f );
+				const float tolS = ( 1.0f / 256.0f ) + R_HalfFloatStep( st[0] ) + R_HalfFloatStep( ost[0] );
+				const float tolT = ( 1.0f / 256.0f ) + R_HalfFloatStep( st[1] ) + R_HalfFloatStep( ost[1] );
+				if( fabs( ds ) <= tolS && fabs( dt ) <= tolT )
+				{
+					found = c;
+					break;
+				}
+			}
+			if( found < 0 )
+			{
+				found = numClasses++;
+				classVert[found] = &dv;
+				classMaterial[found] = surf->shader;
+				classHanded[found] = h;
+				hash.Add( key, found );
+			}
+			classOf[firstVert[s] + v] = found;
+		}
+	}
+
+	// every face into the shared sums, weighted by its corner angles
+	idTempArray<idVec3> tangentSum( numClasses );
+	idTempArray<idVec3> bitangentSum( numClasses );
+	for( int c = 0; c < numClasses; c++ )
+	{
+		tangentSum[c].Zero();
+		bitangentSum[c].Zero();
+	}
+	for( int s = 0; s < numSurfaces; s++ )
+	{
+		if( firstVert[s] < 0 )
+		{
+			continue;
+		}
+		const srfTriangles_t* tri = model->Surface( s )->geometry;
+		for( int i = 0; i + 2 < tri->numIndexes; i += 3 )
+		{
+			const idDrawVert* a = tri->verts + tri->indexes[i + 0];
+			const idDrawVert* b = tri->verts + tri->indexes[i + 1];
+			const idDrawVert* c = tri->verts + tri->indexes[i + 2];
+
+			const idVec2 aST = a->GetTexCoord();
+			const idVec2 bST = b->GetTexCoord();
+			const idVec2 cST = c->GetTexCoord();
+
+			float d0[5];
+			d0[0] = b->xyz[0] - a->xyz[0];
+			d0[1] = b->xyz[1] - a->xyz[1];
+			d0[2] = b->xyz[2] - a->xyz[2];
+			d0[3] = bST[0] - aST[0];
+			d0[4] = bST[1] - aST[1];
+
+			float d1[5];
+			d1[0] = c->xyz[0] - a->xyz[0];
+			d1[1] = c->xyz[1] - a->xyz[1];
+			d1[2] = c->xyz[2] - a->xyz[2];
+			d1[3] = cST[0] - aST[0];
+			d1[4] = cST[1] - aST[1];
+
+			const float area = d0[3] * d1[4] - d0[4] * d1[3];
+			if( fabs( area ) < 1e-20f )
+			{
+				continue;		// no texture area: no tangent, as R_DeriveTangentsWithoutNormals
+			}
+
+			// the corner angles; a face with no area in space adds nothing
+			const idVec3 corner[3] = { a->xyz, b->xyz, c->xyz };
+			float angle[3];
+			bool flat = false;
+			for( int j = 0; j < 3; j++ )
+			{
+				const idVec3 u = corner[( j + 1 ) % 3] - corner[j];
+				const idVec3 w = corner[( j + 2 ) % 3] - corner[j];
+				const float crossLength = u.Cross( w ).Length();
+				if( crossLength <= 1e-6f * u.Length() * w.Length() )
+				{
+					flat = true;
+					break;
+				}
+				angle[j] = idMath::ATan( crossLength, u * w );
+			}
+			if( flat )
+			{
+				continue;
+			}
+
+			// the face's tangent and bitangent exactly as R_DeriveTangentsWithoutNormals makes them, the sign of the
+			// texture area included where USE_INVA is defined ( F7h: it is, in this file )
+#ifdef USE_INVA
+			const float inva = ( area < 0.0f ) ? -1.0f : 1.0f;
+#else
+			const float inva = 1.0f;
+#endif
+			idVec3 faceTangent;
+			faceTangent[0] = ( d0[0] * d1[4] - d0[4] * d1[0] ) * inva;
+			faceTangent[1] = ( d0[1] * d1[4] - d0[4] * d1[1] ) * inva;
+			faceTangent[2] = ( d0[2] * d1[4] - d0[4] * d1[2] ) * inva;
+			faceTangent.Normalize();
+
+			idVec3 faceBitangent;
+			faceBitangent[0] = ( d0[3] * d1[0] - d0[0] * d1[3] ) * inva;
+			faceBitangent[1] = ( d0[3] * d1[1] - d0[1] * d1[3] ) * inva;
+			faceBitangent[2] = ( d0[3] * d1[2] - d0[2] * d1[3] ) * inva;
+			faceBitangent.Normalize();
+
+			for( int j = 0; j < 3; j++ )
+			{
+				const int cls = classOf[firstVert[s] + tri->indexes[i + j]];
+				tangentSum[cls] += faceTangent * angle[j];
+				bitangentSum[cls] += faceBitangent * angle[j];
+			}
+		}
+	}
+
+	// each copy: the sum projected on its own normal, unit length, as R_DeriveTangentsWithoutNormals; a copy no face
+	// added to keeps the tangent FinishSurfaces gave it
+	for( int s = 0; s < numSurfaces; s++ )
+	{
+		if( firstVert[s] < 0 )
+		{
+			continue;
+		}
+		srfTriangles_t* tri = model->Surface( s )->geometry;
+		for( int v = 0; v < tri->numVerts; v++ )
+		{
+			const int cls = classOf[firstVert[s] + v];
+			if( tangentSum[cls].LengthSqr() == 0.0f )
+			{
+				continue;
+			}
+			idVec3 normal = tri->verts[v].GetNormal();
+			normal.Normalize();
+
+			idVec3 tangent = tangentSum[cls];
+			tangent -= ( tangent * normal ) * normal;
+			tangent.Normalize();
+
+			idVec3 bitangent = bitangentSum[cls];
+			bitangent -= ( bitangent * normal ) * normal;
+			bitangent.Normalize();
+
+			tri->verts[v].SetTangent( tangent );
+			tri->verts[v].SetBiTangent( bitangent );
+		}
+		tri->tangentsCalculated = true;
+	}
+}
+
+/*
+===================
+R_CountAreaTangentSeams
+
+Track F ( F7e, review CN2-3 ): for r_areaTangentsLog, after either derivation. The vertex copies of a world area that
+another surface holds at the same position, with the same normal bytes and material ( a chunk seam's two sides, and also
+a hard texture seam, which may rightly differ ), and how many of them store tangent bytes that differ from that other
+copy's. With r_areaTangents 0 it counts the seams the per-surface derivation leaves; with 1 what remains.
+===================
+*/
+void R_CountAreaTangentSeams( const idRenderModel* model, int* numCopies, int* numDiffer )
+{
+	*numCopies = 0;
+	*numDiffer = 0;
+	int numVerts = 0;
+	for( int s = 0; s < model->NumSurfaces(); s++ )
+	{
+		const srfTriangles_t* tri = model->Surface( s )->geometry;
+		numVerts += ( tri != NULL ) ? tri->numVerts : 0;
+	}
+	if( numVerts == 0 )
+	{
+		return;
+	}
+	idTempArray<const idDrawVert*> firstOf( numVerts );
+	idTempArray<int> surfaceOf( numVerts );
+	idTempArray<const idMaterial*> materialOf( numVerts );
+	idHashIndex hash( idMath::CeilPowerOfTwo( Max( numVerts, 1024 ) ), numVerts );
+	int num = 0;
+	for( int s = 0; s < model->NumSurfaces(); s++ )
+	{
+		const modelSurface_t* surf = model->Surface( s );
+		const srfTriangles_t* tri = surf->geometry;
+		if( tri == NULL )
+		{
+			continue;
+		}
+		for( int v = 0; v < tri->numVerts; v++ )
+		{
+			const idDrawVert& dv = tri->verts[v];
+			unsigned int bits[3];
+			memcpy( bits, dv.xyz.ToFloatPtr(), sizeof( bits ) );
+			unsigned int normalBits;
+			memcpy( &normalBits, dv.normal, sizeof( normalBits ) );
+			const int key = ( int )( bits[0] * 73856093u ^ bits[1] * 19349663u ^ bits[2] * 83492791u ^ normalBits ^
+									 ( unsigned int )( ( uintptr_t )surf->shader >> 4 ) );
+			int found = -1;
+			for( int c = hash.First( key ); c != -1; c = hash.Next( c ) )
+			{
+				if( materialOf[c] == surf->shader && memcmp( firstOf[c]->xyz.ToFloatPtr(), bits, sizeof( bits ) ) == 0 &&
+						memcmp( firstOf[c]->normal, dv.normal, sizeof( normalBits ) ) == 0 )
+				{
+					found = c;
+					break;
+				}
+			}
+			if( found < 0 )
+			{
+				firstOf[num] = &dv;
+				surfaceOf[num] = s;
+				materialOf[num] = surf->shader;
+				hash.Add( key, num );
+				num++;
+			}
+			else if( surfaceOf[found] != s )
+			{
+				( *numCopies )++;
+				if( memcmp( firstOf[found]->tangent, dv.tangent, sizeof( dv.tangent ) ) != 0 )
+				{
+					( *numDiffer )++;
+				}
+			}
+		}
+	}
 }
 
 /*
@@ -1841,9 +2224,1098 @@ void R_CleanupTriangles( srfTriangles_t* tri, bool createNormals, bool identifyS
 	{
 		R_DeriveTangents( tri );
 	}
+}
 
-	// RB: duplicate data appropiate for MOC SIMD fetches
-	R_CreateMaskedOcclusionCullingTris( tri );
+/*
+===================================================================================
+
+WP-G1 ( Track G-Core ): 32-bit STAGING FINALIZATION
+
+Importers collect one material group's welded vertexes and indexes into 32-bit
+lists (idList<int> indexes, so a group may exceed the 16-bit triIndex_t limit).
+R_FinalizeStagingTrianglesToChunks turns one staging pair into one or more
+srfTriangles_t that each fit the R16_UINT index limit (65,535 verts) and the
+static block byte budget, and adds them as surfaces to the model.
+
+A group that already fits a single R16_UINT surface even after the mirror split
+takes a bit-identical fast path: it emits one raw surface and lets FinishSurfaces
+run the exact stock R_CleanupTriangles on it (Gate 1: retail Doom 3 models come
+out byte for byte as before). Only a group that exceeds the limits runs the full
+32-bit cleanup (degenerate filter, mirror split, normals/tangents derived across
+the unsplit mesh) and is then partitioned into spatially tight chunks; those
+chunks carry isAutoChunked so FinishSurfaces skips the re-cleanup.
+
+===================================================================================
+*/
+
+// the R16_UINT index limit and the static block byte budget ( VERTCACHE_SIZE_MASK,
+// defined directly so -DDMAP compiles without VertexCache.h )
+static const int MAX_CHUNK_VERTS = 65535;
+static const int STAGING_MAX_BLOCK_BYTES = 0x3fffff;
+
+/*
+===============
+R_StagingFaceNegativePolarity
+
+32-bit staging version of R_FaceNegativePolarity.
+===============
+*/
+static bool R_StagingFaceNegativePolarity( const idList<idDrawVert, TAG_MODEL>& verts, const int* indexes, int firstIndex )
+{
+	const idDrawVert& a = verts[indexes[firstIndex + 0]];
+	const idDrawVert& b = verts[indexes[firstIndex + 1]];
+	const idDrawVert& c = verts[indexes[firstIndex + 2]];
+
+	const idVec2 aST = a.GetTexCoord();
+	const idVec2 bST = b.GetTexCoord();
+	const idVec2 cST = c.GetTexCoord();
+
+	const float area = ( bST[0] - aST[0] ) * ( cST[1] - aST[1] ) - ( bST[1] - aST[1] ) * ( cST[0] - aST[0] );
+	return area < 0.0f;
+}
+
+/*
+===============
+R_StagingSilRemap
+
+32-bit staging version of R_CreateSilRemap: silRemap[i] is the first vertex with
+the same xyz (or i when r_useSilRemap is off).
+===============
+*/
+static void R_StagingSilRemap( const idList<idDrawVert, TAG_MODEL>& verts, idList<int, TAG_MODEL>& silRemap )
+{
+	const int numVerts = verts.Num();
+
+	silRemap.SetNum( numVerts );
+
+	if( !r_useSilRemap.GetBool() )
+	{
+		for( int i = 0; i < numVerts; i++ )
+		{
+			silRemap[i] = i;
+		}
+		return;
+	}
+
+	idHashIndex hash( 1024, numVerts );
+
+	for( int i = 0; i < numVerts; i++ )
+	{
+		const idDrawVert& v1 = verts[i];
+
+		const int hashKey = hash.GenerateKey( v1.xyz );
+		int j;
+		for( j = hash.First( hashKey ); j >= 0; j = hash.Next( j ) )
+		{
+			const idDrawVert& v2 = verts[j];
+			if( v2.xyz[0] == v1.xyz[0] && v2.xyz[1] == v1.xyz[1] && v2.xyz[2] == v1.xyz[2] )
+			{
+				silRemap[i] = j;
+				break;
+			}
+		}
+		if( j < 0 )
+		{
+			silRemap[i] = i;
+			hash.Add( hashKey, i );
+		}
+	}
+}
+
+/*
+===============
+R_StagingDuplicateMirroredVertexes
+
+32-bit staging version of R_DuplicateMirroredVertexes: any vertex used by both
+positive and negative texture polarity triangles is duplicated at the end of
+verts, the negative-polarity corners are remapped to the duplicate, and silRemap
+is extended for the appended mirror vertices.
+===============
+*/
+static void R_StagingDuplicateMirroredVertexes( idList<idDrawVert, TAG_MODEL>& verts, idList<int, TAG_MODEL>& indexes,
+		idList<int, TAG_MODEL>& silRemap )
+{
+	const int numVerts = verts.Num();
+
+	idTempArray<tangentVert_t> tverts( numVerts );
+	tverts.Zero();
+
+	// mark each vert with the polarities it uses
+	for( int i = 0; i + 2 < indexes.Num(); i += 3 )
+	{
+		const int polarity = R_StagingFaceNegativePolarity( verts, indexes.Ptr(), i ) ? 1 : 0;
+		tverts[indexes[i + 0]].polarityUsed[polarity] = true;
+		tverts[indexes[i + 1]].polarityUsed[polarity] = true;
+		tverts[indexes[i + 2]].polarityUsed[polarity] = true;
+	}
+
+	// now create new vertex indices as needed
+	int totalVerts = numVerts;
+	for( int i = 0; i < numVerts; i++ )
+	{
+		if( tverts[i].polarityUsed[0] && tverts[i].polarityUsed[1] )
+		{
+			tverts[i].negativeRemap = totalVerts;
+			totalVerts++;
+		}
+	}
+
+	if( totalVerts == numVerts )
+	{
+		return;
+	}
+
+	// append the duplicates ( the mirror of i gets i's silRemap entry )
+	for( int i = 0; i < numVerts; i++ )
+	{
+		if( tverts[i].negativeRemap )
+		{
+			// copy to a local first: Append may grow the list and move its buffer
+			const idDrawVert dup = verts[i];
+			const int silDup = silRemap[i];
+			verts.Append( dup );
+			silRemap.Append( silDup );
+		}
+	}
+
+	// change the negative-polarity corners to the duplicates
+	for( int i = 0; i + 2 < indexes.Num(); i += 3 )
+	{
+		if( !R_StagingFaceNegativePolarity( verts, indexes.Ptr(), i ) )
+		{
+			continue;
+		}
+		for( int k = 0; k < 3; k++ )
+		{
+			const int j = tverts[indexes[i + k]].negativeRemap;
+			if( j )
+			{
+				indexes[i + k] = j;
+			}
+		}
+	}
+}
+
+/*
+===============
+R_StagingDeriveNormalsAndTangents
+
+32-bit staging version of R_DeriveNormalsAndTangents (smoothed across dupVerts).
+===============
+*/
+static void R_StagingDeriveNormalsAndTangents( idList<idDrawVert, TAG_MODEL>& verts, const idList<int, TAG_MODEL>& indexes,
+		const idList<int, TAG_MODEL>& dupVerts )
+{
+	const int numVerts = verts.Num();
+
+	idTempArray<idVec3> vertexNormals( numVerts );
+	idTempArray<idVec3> vertexTangents( numVerts );
+	idTempArray<idVec3> vertexBitangents( numVerts );
+
+	vertexNormals.Zero();
+	vertexTangents.Zero();
+	vertexBitangents.Zero();
+
+	for( int i = 0; i + 2 < indexes.Num(); i += 3 )
+	{
+		const int v0 = indexes[i + 0];
+		const int v1 = indexes[i + 1];
+		const int v2 = indexes[i + 2];
+
+		const idDrawVert& a = verts[v0];
+		const idDrawVert& b = verts[v1];
+		const idDrawVert& c = verts[v2];
+
+		const idVec2 aST = a.GetTexCoord();
+		const idVec2 bST = b.GetTexCoord();
+		const idVec2 cST = c.GetTexCoord();
+
+		float d0[5];
+		d0[0] = b.xyz[0] - a.xyz[0];
+		d0[1] = b.xyz[1] - a.xyz[1];
+		d0[2] = b.xyz[2] - a.xyz[2];
+		d0[3] = bST[0] - aST[0];
+		d0[4] = bST[1] - aST[1];
+
+		float d1[5];
+		d1[0] = c.xyz[0] - a.xyz[0];
+		d1[1] = c.xyz[1] - a.xyz[1];
+		d1[2] = c.xyz[2] - a.xyz[2];
+		d1[3] = cST[0] - aST[0];
+		d1[4] = cST[1] - aST[1];
+
+		idVec3 normal;
+		normal[0] = d1[1] * d0[2] - d1[2] * d0[1];
+		normal[1] = d1[2] * d0[0] - d1[0] * d0[2];
+		normal[2] = d1[0] * d0[1] - d1[1] * d0[0];
+
+		const float f0 = idMath::InvSqrt( normal.x * normal.x + normal.y * normal.y + normal.z * normal.z );
+
+		normal.x *= f0;
+		normal.y *= f0;
+		normal.z *= f0;
+
+		// area sign bit
+		const float area = d0[3] * d1[4] - d0[4] * d1[3];
+		unsigned int signBit = ( *( unsigned int* )&area ) & ( 1 << 31 );
+
+		idVec3 tangent;
+		tangent[0] = d0[0] * d1[4] - d0[4] * d1[0];
+		tangent[1] = d0[1] * d1[4] - d0[4] * d1[1];
+		tangent[2] = d0[2] * d1[4] - d0[4] * d1[2];
+
+		const float f1 = idMath::InvSqrt( tangent.x * tangent.x + tangent.y * tangent.y + tangent.z * tangent.z );
+		*( unsigned int* )&f1 ^= signBit;
+
+		tangent.x *= f1;
+		tangent.y *= f1;
+		tangent.z *= f1;
+
+		idVec3 bitangent;
+		bitangent[0] = d0[3] * d1[0] - d0[0] * d1[3];
+		bitangent[1] = d0[3] * d1[1] - d0[1] * d1[3];
+		bitangent[2] = d0[3] * d1[2] - d0[2] * d1[3];
+
+		const float f2 = idMath::InvSqrt( bitangent.x * bitangent.x + bitangent.y * bitangent.y + bitangent.z * bitangent.z );
+		*( unsigned int* )&f2 ^= signBit;
+
+		bitangent.x *= f2;
+		bitangent.y *= f2;
+		bitangent.z *= f2;
+
+		vertexNormals[v0] += normal;
+		vertexTangents[v0] += tangent;
+		vertexBitangents[v0] += bitangent;
+
+		vertexNormals[v1] += normal;
+		vertexTangents[v1] += tangent;
+		vertexBitangents[v1] += bitangent;
+
+		vertexNormals[v2] += normal;
+		vertexTangents[v2] += tangent;
+		vertexBitangents[v2] += bitangent;
+	}
+
+	// add the normal of a duplicated vertex to the normal of the first vertex with the same XYZ
+	for( int i = 0; i + 1 < dupVerts.Num(); i += 2 )
+	{
+		vertexNormals[dupVerts[i + 0]] += vertexNormals[dupVerts[i + 1]];
+	}
+
+	// copy vertex normals to duplicated vertices
+	for( int i = 0; i + 1 < dupVerts.Num(); i += 2 )
+	{
+		vertexNormals[dupVerts[i + 1]] = vertexNormals[dupVerts[i + 0]];
+	}
+
+	// Project the summed vectors onto the normal plane and normalize.
+	for( int i = 0; i < numVerts; i++ )
+	{
+		const float normalScale = idMath::InvSqrt( vertexNormals[i].x * vertexNormals[i].x + vertexNormals[i].y * vertexNormals[i].y + vertexNormals[i].z * vertexNormals[i].z );
+		vertexNormals[i].x *= normalScale;
+		vertexNormals[i].y *= normalScale;
+		vertexNormals[i].z *= normalScale;
+
+		vertexTangents[i] -= ( vertexTangents[i] * vertexNormals[i] ) * vertexNormals[i];
+		vertexBitangents[i] -= ( vertexBitangents[i] * vertexNormals[i] ) * vertexNormals[i];
+
+		const float tangentScale = idMath::InvSqrt( vertexTangents[i].x * vertexTangents[i].x + vertexTangents[i].y * vertexTangents[i].y + vertexTangents[i].z * vertexTangents[i].z );
+		vertexTangents[i].x *= tangentScale;
+		vertexTangents[i].y *= tangentScale;
+		vertexTangents[i].z *= tangentScale;
+
+		const float bitangentScale = idMath::InvSqrt( vertexBitangents[i].x * vertexBitangents[i].x + vertexBitangents[i].y * vertexBitangents[i].y + vertexBitangents[i].z * vertexBitangents[i].z );
+		vertexBitangents[i].x *= bitangentScale;
+		vertexBitangents[i].y *= bitangentScale;
+		vertexBitangents[i].z *= bitangentScale;
+	}
+
+	for( int i = 0; i < numVerts; i++ )
+	{
+		verts[i].SetNormal( vertexNormals[i] );
+		verts[i].SetTangent( vertexTangents[i] );
+		verts[i].SetBiTangent( vertexBitangents[i] );
+	}
+}
+
+/*
+===============
+R_StagingDeriveTangentsWithoutNormals
+
+32-bit staging version of the hand path of R_DeriveTangentsWithoutNormals.
+===============
+*/
+static void R_StagingDeriveTangentsWithoutNormals( idList<idDrawVert, TAG_MODEL>& verts, const idList<int, TAG_MODEL>& indexes )
+{
+	const int numVerts = verts.Num();
+	const int numIndexes = indexes.Num();
+
+	idTempArray<idVec3> triangleTangents( numIndexes / 3 );
+	idTempArray<idVec3> triangleBitangents( numIndexes / 3 );
+
+	// calculate tangent vectors for each face in isolation
+	for( int i = 0; i + 2 < numIndexes; i += 3 )
+	{
+		idVec3 temp;
+
+		const idDrawVert& a = verts[indexes[i + 0]];
+		const idDrawVert& b = verts[indexes[i + 1]];
+		const idDrawVert& c = verts[indexes[i + 2]];
+
+		const idVec2 aST = a.GetTexCoord();
+		const idVec2 bST = b.GetTexCoord();
+		const idVec2 cST = c.GetTexCoord();
+
+		float d0[5];
+		d0[0] = b.xyz[0] - a.xyz[0];
+		d0[1] = b.xyz[1] - a.xyz[1];
+		d0[2] = b.xyz[2] - a.xyz[2];
+		d0[3] = bST[0] - aST[0];
+		d0[4] = bST[1] - aST[1];
+
+		float d1[5];
+		d1[0] = c.xyz[0] - a.xyz[0];
+		d1[1] = c.xyz[1] - a.xyz[1];
+		d1[2] = c.xyz[2] - a.xyz[2];
+		d1[3] = cST[0] - aST[0];
+		d1[4] = cST[1] - aST[1];
+
+		const float area = d0[3] * d1[4] - d0[4] * d1[3];
+		if( fabs( area ) < 1e-20f )
+		{
+			triangleTangents[i / 3].Zero();
+			triangleBitangents[i / 3].Zero();
+			continue;
+		}
+
+		temp[0] = ( d0[0] * d1[4] - d0[4] * d1[0] );
+		temp[1] = ( d0[1] * d1[4] - d0[4] * d1[1] );
+		temp[2] = ( d0[2] * d1[4] - d0[4] * d1[2] );
+		temp.Normalize();
+		triangleTangents[i / 3] = temp;
+
+		temp[0] = ( d0[3] * d1[0] - d0[0] * d1[3] );
+		temp[1] = ( d0[3] * d1[1] - d0[1] * d1[3] );
+		temp[2] = ( d0[3] * d1[2] - d0[2] * d1[3] );
+		temp.Normalize();
+		triangleBitangents[i / 3] = temp;
+	}
+
+	idTempArray<idVec3> vertexTangents( numVerts );
+	idTempArray<idVec3> vertexBitangents( numVerts );
+
+	for( int i = 0; i < numVerts; ++i )
+	{
+		vertexTangents[i].Zero();
+		vertexBitangents[i].Zero();
+	}
+
+	// sum up the neighbors
+	for( int i = 0; i + 2 < numIndexes; i += 3 )
+	{
+		for( int j = 0; j < 3; j++ )
+		{
+			vertexTangents[indexes[i + j]] += triangleTangents[i / 3];
+			vertexBitangents[indexes[i + j]] += triangleBitangents[i / 3];
+		}
+	}
+
+	// Project the summed vectors onto the normal plane and normalize.
+	for( int i = 0; i < numVerts; i++ )
+	{
+		idVec3 normal = verts[i].GetNormal();
+		normal.Normalize();
+
+		vertexTangents[i] -= ( vertexTangents[i] * normal ) * normal;
+		vertexTangents[i].Normalize();
+
+		vertexBitangents[i] -= ( vertexBitangents[i] * normal ) * normal;
+		vertexBitangents[i].Normalize();
+	}
+
+	for( int i = 0; i < numVerts; i++ )
+	{
+		verts[i].SetTangent( vertexTangents[i] );
+		verts[i].SetBiTangent( vertexBitangents[i] );
+	}
+}
+
+/*
+===============
+MikkTSpace staging callbacks
+
+The same interface as mkGetPosition / mkGetNormal / mkGetTexCoord /
+mkSetTSpaceBasic, but reading the 32-bit staging pair instead of a
+srfTriangles_t (whose triIndex_t could not index a >65k staging mesh).
+===============
+*/
+static void* mkAlloc( int bytes );
+static void mkFree( void* mem );
+
+struct stagingMikkTSpaceData_t
+{
+	idList<idDrawVert, TAG_MODEL>*	verts;
+	idList<int, TAG_MODEL>*			indexes;
+};
+
+static int mkStagingGetNumFaces( const SMikkTSpaceContext* pContext )
+{
+	const stagingMikkTSpaceData_t* data = reinterpret_cast<const stagingMikkTSpaceData_t*>( pContext->m_pUserData );
+	return data->indexes->Num() / 3;
+}
+
+static int mkStagingGetNumVerticesOfFace( const SMikkTSpaceContext* pContext, const int iFace )
+{
+	return 3;
+}
+
+static void mkStagingGetPosition( const SMikkTSpaceContext* pContext, float fvPosOut[], const int iFace, const int iVert )
+{
+	const stagingMikkTSpaceData_t* data = reinterpret_cast<const stagingMikkTSpaceData_t*>( pContext->m_pUserData );
+
+	const idDrawVert& vert = ( *data->verts )[ ( *data->indexes )[iFace * 3 + iVert] ];
+
+	fvPosOut[0] = vert.xyz[0];
+	fvPosOut[1] = vert.xyz[1];
+	fvPosOut[2] = vert.xyz[2];
+}
+
+static void mkStagingGetNormal( const SMikkTSpaceContext* pContext, float fvNormOut[], const int iFace, const int iVert )
+{
+	const stagingMikkTSpaceData_t* data = reinterpret_cast<const stagingMikkTSpaceData_t*>( pContext->m_pUserData );
+
+	const idDrawVert& vert = ( *data->verts )[ ( *data->indexes )[iFace * 3 + iVert] ];
+
+	const idVec3 norm = vert.GetNormal();
+	fvNormOut[0] = norm.x;
+	fvNormOut[1] = norm.y;
+	fvNormOut[2] = norm.z;
+}
+
+static void mkStagingGetTexCoord( const SMikkTSpaceContext* pContext, float fvTexcOut[], const int iFace, const int iVert )
+{
+	const stagingMikkTSpaceData_t* data = reinterpret_cast<const stagingMikkTSpaceData_t*>( pContext->m_pUserData );
+
+	const idDrawVert& vert = ( *data->verts )[ ( *data->indexes )[iFace * 3 + iVert] ];
+
+	const idVec2 texCoord = vert.GetTexCoord();
+	fvTexcOut[0] = texCoord.x;
+	fvTexcOut[1] = texCoord.y;
+}
+
+static void mkStagingSetTSpaceBasic( const SMikkTSpaceContext* pContext, const float fvTangent[], const float fSign, const int iFace, const int iVert )
+{
+	stagingMikkTSpaceData_t* data = reinterpret_cast<stagingMikkTSpaceData_t*>( pContext->m_pUserData );
+
+	const int index = ( *data->indexes )[iFace * 3 + iVert];
+
+	const idVec3 tangent( fvTangent[0], fvTangent[1], fvTangent[2] );
+	( *data->verts )[index].SetTangent( tangent );
+	( *data->verts )[index].SetBiTangentSign( fSign );
+}
+
+static bool R_StagingDeriveMikktspaceTangents( idList<idDrawVert, TAG_MODEL>& verts, idList<int, TAG_MODEL>& indexes )
+{
+	stagingMikkTSpaceData_t data;
+	data.verts = &verts;
+	data.indexes = &indexes;
+
+	SMikkTSpaceInterface iface;
+	memset( &iface, 0, sizeof( iface ) );
+	iface.m_alloc = mkAlloc;
+	iface.m_free = mkFree;
+	iface.m_getNumFaces = mkStagingGetNumFaces;
+	iface.m_getNumVerticesOfFace = mkStagingGetNumVerticesOfFace;
+	iface.m_getPosition = mkStagingGetPosition;
+	iface.m_getNormal = mkStagingGetNormal;
+	iface.m_getTexCoord = mkStagingGetTexCoord;
+	iface.m_setTSpaceBasic = mkStagingSetTSpaceBasic;
+
+	SMikkTSpaceContext context;
+	memset( &context, 0, sizeof( context ) );
+	context.m_pInterface = &iface;
+	context.m_pUserData = &data;
+
+	return ( genTangSpaceDefault( &context ) != 0 );
+}
+
+/*
+===============
+R_StagingBuildDominantTris
+
+32-bit staging version of R_BuildDominantTris: the largest triangle using each
+vertex, with int vertex indexes ( dominantTri_t's v2/v3 are 16-bit, too small
+for a staging mesh ).
+===============
+*/
+struct stagingDominantTri_t
+{
+	int		v2, v3;
+	float	normalizationScale[3];
+};
+
+static void R_StagingBuildDominantTris( const idList<idDrawVert, TAG_MODEL>& verts, const idList<int, TAG_MODEL>& indexes,
+		idList<stagingDominantTri_t>& domTris )
+{
+	const int numIndexes = indexes.Num();
+
+	idTempArray<indexSort_t> ind( numIndexes );
+	for( int i = 0; i < numIndexes; i++ )
+	{
+		ind[i].vertexNum = indexes[i];
+		ind[i].faceNum = i / 3;
+	}
+	qsort( ind.Ptr(), numIndexes, sizeof( indexSort_t ), IndexSort );
+
+	domTris.SetNum( verts.Num() );
+	memset( domTris.Ptr(), 0, verts.Num() * sizeof( domTris[0] ) );
+
+	for( int i = 0; i < numIndexes; )
+	{
+		float maxArea = 0;
+		const int vertNum = ind[i].vertexNum;
+		int j;
+		for( j = 0; i + j < numIndexes && ind[i + j].vertexNum == vertNum; j++ )
+		{
+			float d0[5], d1[5];
+			idVec3 normal, tangent, bitangent;
+
+			const int i1 = indexes[ind[i + j].faceNum * 3 + 0];
+			const int i2 = indexes[ind[i + j].faceNum * 3 + 1];
+			const int i3 = indexes[ind[i + j].faceNum * 3 + 2];
+
+			const idDrawVert& a = verts[i1];
+			const idDrawVert& b = verts[i2];
+			const idDrawVert& c = verts[i3];
+
+			const idVec2 aST = a.GetTexCoord();
+			const idVec2 bST = b.GetTexCoord();
+			const idVec2 cST = c.GetTexCoord();
+
+			d0[0] = b.xyz[0] - a.xyz[0];
+			d0[1] = b.xyz[1] - a.xyz[1];
+			d0[2] = b.xyz[2] - a.xyz[2];
+			d0[3] = bST[0] - aST[0];
+			d0[4] = bST[1] - aST[1];
+
+			d1[0] = c.xyz[0] - a.xyz[0];
+			d1[1] = c.xyz[1] - a.xyz[1];
+			d1[2] = c.xyz[2] - a.xyz[2];
+			d1[3] = cST[0] - aST[0];
+			d1[4] = cST[1] - aST[1];
+
+			normal[0] = ( d1[1] * d0[2] - d1[2] * d0[1] );
+			normal[1] = ( d1[2] * d0[0] - d1[0] * d0[2] );
+			normal[2] = ( d1[0] * d0[1] - d1[1] * d0[0] );
+
+			float area = normal.Length();
+
+			if( area < maxArea )
+			{
+				continue;
+			}
+			maxArea = area;
+
+			if( i1 == vertNum )
+			{
+				domTris[vertNum].v2 = i2;
+				domTris[vertNum].v3 = i3;
+			}
+			else if( i2 == vertNum )
+			{
+				domTris[vertNum].v2 = i3;
+				domTris[vertNum].v3 = i1;
+			}
+			else
+			{
+				domTris[vertNum].v2 = i1;
+				domTris[vertNum].v3 = i2;
+			}
+
+			float len = area;
+			if( len < 0.001f )
+			{
+				len = 0.001f;
+			}
+			domTris[vertNum].normalizationScale[2] = 1.0f / len;		// normal
+
+			// texture area
+			area = d0[3] * d1[4] - d0[4] * d1[3];
+
+			tangent[0] = ( d0[0] * d1[4] - d0[4] * d1[0] );
+			tangent[1] = ( d0[1] * d1[4] - d0[4] * d1[1] );
+			tangent[2] = ( d0[2] * d1[4] - d0[4] * d1[2] );
+			len = tangent.Length();
+			if( len < 0.001f )
+			{
+				len = 0.001f;
+			}
+			domTris[vertNum].normalizationScale[0] = ( area > 0 ? 1 : -1 ) / len;	// tangents[0]
+
+			bitangent[0] = ( d0[3] * d1[0] - d0[0] * d1[3] );
+			bitangent[1] = ( d0[3] * d1[1] - d0[1] * d1[3] );
+			bitangent[2] = ( d0[3] * d1[2] - d0[2] * d1[3] );
+			len = bitangent.Length();
+			if( len < 0.001f )
+			{
+				len = 0.001f;
+			}
+#ifdef DERIVE_UNSMOOTHED_BITANGENT
+			domTris[vertNum].normalizationScale[1] = ( area > 0 ? 1 : -1 );
+#else
+			domTris[vertNum].normalizationScale[1] = ( area > 0 ? 1 : -1 ) / len;	// tangents[1]
+#endif
+		}
+		i += j;
+	}
+}
+
+/*
+===============
+R_StagingDeriveUnsmoothedNormalsAndTangents
+
+32-bit staging version of R_DeriveUnsmoothedNormalsAndTangents.
+===============
+*/
+static void R_StagingDeriveUnsmoothedNormalsAndTangents( idList<idDrawVert, TAG_MODEL>& verts, const idList<stagingDominantTri_t>& domTris )
+{
+	for( int i = 0; i < verts.Num(); i++ )
+	{
+		float d0, d1, d2, d3, d4;
+		float d5, d6, d7, d8, d9;
+		float s0, s1, s2;
+		float n0, n1, n2;
+		float t0, t1, t2;
+		float t3, t4, t5;
+
+		const stagingDominantTri_t& dt = domTris[i];
+
+		idDrawVert& a = verts[i];
+		const idDrawVert& b = verts[dt.v2];
+		const idDrawVert& c = verts[dt.v3];
+
+		const idVec2 aST = a.GetTexCoord();
+		const idVec2 bST = b.GetTexCoord();
+		const idVec2 cST = c.GetTexCoord();
+
+		d0 = b.xyz[0] - a.xyz[0];
+		d1 = b.xyz[1] - a.xyz[1];
+		d2 = b.xyz[2] - a.xyz[2];
+		d3 = bST[0] - aST[0];
+		d4 = bST[1] - aST[1];
+
+		d5 = c.xyz[0] - a.xyz[0];
+		d6 = c.xyz[1] - a.xyz[1];
+		d7 = c.xyz[2] - a.xyz[2];
+		d8 = cST[0] - aST[0];
+		d9 = cST[1] - aST[1];
+
+		s0 = dt.normalizationScale[0];
+		s1 = dt.normalizationScale[1];
+		s2 = dt.normalizationScale[2];
+
+		n0 = s2 * ( d6 * d2 - d7 * d1 );
+		n1 = s2 * ( d7 * d0 - d5 * d2 );
+		n2 = s2 * ( d5 * d1 - d6 * d0 );
+
+		t0 = s0 * ( d0 * d9 - d4 * d5 );
+		t1 = s0 * ( d1 * d9 - d4 * d6 );
+		t2 = s0 * ( d2 * d9 - d4 * d7 );
+
+#ifndef DERIVE_UNSMOOTHED_BITANGENT
+		t3 = s1 * ( d3 * d5 - d0 * d8 );
+		t4 = s1 * ( d3 * d6 - d1 * d8 );
+		t5 = s1 * ( d3 * d7 - d2 * d8 );
+#else
+		t3 = s1 * ( n2 * t1 - n1 * t2 );
+		t4 = s1 * ( n0 * t2 - n2 * t0 );
+		t5 = s1 * ( n1 * t0 - n0 * t1 );
+#endif
+
+		a.SetNormal( n0, n1, n2 );
+		a.SetTangent( t0, t1, t2 );
+		a.SetBiTangent( t3, t4, t5 );
+	}
+}
+
+/*
+=================
+R_EmitStagingSurface
+
+One srfTriangles_t from a whole staging pair that already fits the R16_UINT
+limits. tangentsCalculated is !fastLoad: the 32-bit cleanup already derived
+normals/tangents and the sil data is rebuilt per chunk; on fastLoad nothing is
+derived at all (FinishSurfaces only bounds the model).
+=================
+*/
+static srfTriangles_t* R_EmitStagingSurface( const idList<idDrawVert, TAG_MODEL>& verts, const idList<int, TAG_MODEL>& indexes,
+		bool tangentsCalculated )
+{
+	srfTriangles_t* tri = R_AllocStaticTriSurf();
+
+	tri->numVerts = verts.Num();
+	R_AllocStaticTriSurfVerts( tri, tri->numVerts );
+	memcpy( tri->verts, verts.Ptr(), tri->numVerts * sizeof( tri->verts[0] ) );
+
+	tri->numIndexes = indexes.Num();
+	R_AllocStaticTriSurfIndexes( tri, tri->numIndexes );
+	for( int i = 0; i < tri->numIndexes; i++ )
+	{
+		tri->indexes[i] = ( triIndex_t )indexes[i];
+	}
+
+	tri->generateNormals = false;
+	tri->tangentsCalculated = tangentsCalculated;
+	tri->isAutoChunked = false;
+
+	R_BoundTriSurf( tri );
+
+	if( !tangentsCalculated )
+	{
+		// fastLoad: FinishSurfaces only bounds the model, so nothing else to do
+		return tri;
+	}
+
+	R_CreateSilIndexes( tri );
+	R_CreateDupVerts( tri );
+
+	return tri;
+}
+
+/*
+=================
+R_FinalizeStagingPass
+
+Runs the 32-bit cleanup (degenerate filter, mirror split, normals/tangents or
+MikkTSpace across the unsplit mesh) and partitions a single staging side into
+<= 65,535-vert R16_UINT chunks.
+=================
+*/
+static void R_FinalizeStagingPass( idList<idDrawVert, TAG_MODEL>& verts, idList<int, TAG_MODEL>& indexes,
+		bool generateNormals, bool useUnsmoothedTangents, bool useMikktspace, bool fastLoad,
+		const idMaterial* shader, idRenderModel* outModel, int& nextSurfId )
+{
+	// ---- full 32-bit cleanup before chunking into R16_UINT surfaces ----
+	if( !fastLoad )
+	{
+		// a. 32-bit silRemap, and filter out the degenerate triangles it finds
+		idList<int, TAG_MODEL> silRemap;
+		R_StagingSilRemap( verts, silRemap );
+
+		int w = 0;
+		for( int i = 0; i + 2 < indexes.Num(); i += 3 )
+		{
+			const int s0 = silRemap[indexes[i + 0]];
+			const int s1 = silRemap[indexes[i + 1]];
+			const int s2 = silRemap[indexes[i + 2]];
+			if( s0 == s1 || s1 == s2 || s2 == s0 )
+			{
+				continue;
+			}
+			indexes[w++] = indexes[i + 0];
+			indexes[w++] = indexes[i + 1];
+			indexes[w++] = indexes[i + 2];
+		}
+		indexes.SetNum( w );
+		if( indexes.Num() == 0 )
+		{
+			return;
+		}
+
+		// b. 32-bit mirror split, keeping silRemap aligned with the appended verts
+		R_StagingDuplicateMirroredVertexes( verts, indexes, silRemap );
+
+		// dupVerts pairs (i, silRemap[i]) for the normal smoothing below
+		idList<int, TAG_MODEL> dupVerts;
+		for( int i = 0; i < verts.Num(); i++ )
+		{
+			if( silRemap[i] != i )
+			{
+				dupVerts.Append( i );
+				dupVerts.Append( silRemap[i] );
+			}
+		}
+
+		// c. normals and tangents derived across the whole unsplit 32-bit mesh
+		if( useUnsmoothedTangents )
+		{
+			idList<stagingDominantTri_t> domTris;
+			R_StagingBuildDominantTris( verts, indexes, domTris );
+			R_StagingDeriveUnsmoothedNormalsAndTangents( verts, domTris );
+		}
+		else if( !generateNormals )
+		{
+			bool mikkOk = false;
+			if( useMikktspace )
+			{
+				mikkOk = R_StagingDeriveMikktspaceTangents( verts, indexes );
+				if( !mikkOk )
+				{
+					idLib::Warning( "Mikkelsen tangent space calculation failed" );
+				}
+			}
+			if( !mikkOk )
+			{
+				R_StagingDeriveTangentsWithoutNormals( verts, indexes );
+			}
+		}
+		else
+		{
+			R_StagingDeriveNormalsAndTangents( verts, indexes, dupVerts );
+		}
+	}
+
+	// still one surface after the cleanup ( or the whole fastLoad group )?
+	if( verts.Num() <= MAX_CHUNK_VERTS
+			&& verts.Num() * ( int )sizeof( idDrawVert ) <= STAGING_MAX_BLOCK_BYTES
+			&& indexes.Num() * ( int )sizeof( triIndex_t ) <= STAGING_MAX_BLOCK_BYTES )
+	{
+		srfTriangles_t* tri = R_EmitStagingSurface( verts, indexes, !fastLoad );
+
+		modelSurface_t surf;
+		surf.id = nextSurfId++;
+		surf.shader = shader;
+		surf.geometry = tri;
+		outModel->AddSurface( surf );
+		return;
+	}
+
+	// ---- spatial triangle ordering, then greedy partition into <= 65,535-vert chunks ----
+	idBounds triBounds;
+	SIMDProcessor->MinMax( triBounds[0], triBounds[1], verts.Ptr(), verts.Num() );
+	const idVec3 size = triBounds[1] - triBounds[0];
+	int axis = 0;
+	if( size[1] > size[axis] )
+	{
+		axis = 1;
+	}
+	if( size[2] > size[axis] )
+	{
+		axis = 2;
+	}
+
+	// bucket the triangles along the longest axis so the chunks stay spatially tight
+	static const int NUM_BUCKETS = 1024;
+	const int numTris = indexes.Num() / 3;
+	const float scale = ( size[axis] > 0.0f ) ? ( float )( NUM_BUCKETS - 1 ) / size[axis] : 0.0f;
+
+	idTempArray<int> bucketStart( NUM_BUCKETS + 1 );
+	memset( bucketStart.Ptr(), 0, ( NUM_BUCKETS + 1 ) * sizeof( int ) );
+
+	idList<int, TAG_MODEL> triOrder;
+	triOrder.SetNum( numTris );
+	{
+		// counting sort by bucket
+		idTempArray<int> bucketOf( numTris );
+		for( int t = 0; t < numTris; t++ )
+		{
+			const float c = ( verts[indexes[t * 3 + 0]].xyz[axis] + verts[indexes[t * 3 + 1]].xyz[axis] + verts[indexes[t * 3 + 2]].xyz[axis] ) * ( 1.0f / 3.0f );
+			int b = ( int )( ( c - triBounds[0][axis] ) * scale );
+			if( b < 0 )
+			{
+				b = 0;
+			}
+			if( b >= NUM_BUCKETS )
+			{
+				b = NUM_BUCKETS - 1;
+			}
+			bucketOf[t] = b;
+			bucketStart[b + 1]++;
+		}
+		for( int b = 0; b < NUM_BUCKETS; b++ )
+		{
+			bucketStart[b + 1] += bucketStart[b];
+		}
+		for( int t = 0; t < numTris; t++ )
+		{
+			triOrder[bucketStart[bucketOf[t]]++] = t;
+		}
+	}
+
+	// greedy partition with a timestamped vertRemap ( O(chunkTris) per chunk, no full clear )
+	idList<int, TAG_MODEL> vertRemap;
+	vertRemap.SetNum( verts.Num() );
+	idTempArray<int> vertStamp( verts.Num() );
+	memset( vertStamp.Ptr(), 0, verts.Num() * sizeof( int ) );
+	int stamp = 1;
+
+	idList<idDrawVert, TAG_MODEL> chunkVerts;
+	idList<int, TAG_MODEL> chunkIndexes;
+	int chunkTris = 0;
+
+	idList<srfTriangles_t*, TAG_MODEL> emitted;
+
+	for( int ti = 0; ti < numTris; ti++ )
+	{
+		const int t = triOrder[ti];
+		const int cv[3] = { indexes[t * 3 + 0], indexes[t * 3 + 1], indexes[t * 3 + 2] };
+
+		int r[3];
+		int newV[3];
+		int nNew;
+
+		// map the corners into the current chunk, counting the new vertexes
+		nNew = 0;
+		for( int k = 0; k < 3; k++ )
+		{
+			const int v = cv[k];
+			if( vertStamp[v] != stamp )
+			{
+				vertStamp[v] = stamp;
+				vertRemap[v] = chunkVerts.Num() + nNew;
+				newV[nNew] = v;
+				nNew++;
+			}
+			r[k] = vertRemap[v];
+		}
+
+		// would this triangle overflow the chunk?
+		if( chunkTris > 0 && ( chunkVerts.Num() + nNew > MAX_CHUNK_VERTS
+				|| ( chunkVerts.Num() + nNew ) * ( int )sizeof( idDrawVert ) > STAGING_MAX_BLOCK_BYTES
+				|| ( chunkIndexes.Num() + 3 ) * ( int )sizeof( triIndex_t ) > STAGING_MAX_BLOCK_BYTES ) )
+		{
+			emitted.Append( R_EmitStagingSurface( chunkVerts, chunkIndexes, !fastLoad ) );
+			chunkVerts.Clear();
+			chunkIndexes.Clear();
+			chunkTris = 0;
+			stamp++;
+
+			// re-map this triangle into the fresh chunk
+			nNew = 0;
+			for( int k = 0; k < 3; k++ )
+			{
+				const int v = cv[k];
+				if( vertStamp[v] != stamp )
+				{
+					vertStamp[v] = stamp;
+					vertRemap[v] = nNew;
+					newV[nNew] = v;
+					nNew++;
+				}
+				r[k] = vertRemap[v];
+			}
+		}
+
+		for( int k = 0; k < nNew; k++ )
+		{
+			chunkVerts.Append( verts[newV[k]] );
+		}
+		chunkIndexes.Append( r[0] );
+		chunkIndexes.Append( r[1] );
+		chunkIndexes.Append( r[2] );
+		chunkTris++;
+	}
+	if( chunkTris > 0 )
+	{
+		emitted.Append( R_EmitStagingSurface( chunkVerts, chunkIndexes, !fastLoad ) );
+	}
+
+	// the whole group was split: mark every chunk so FinishSurfaces treats chunked bounds atomically
+	const bool autoChunked = ( emitted.Num() > 1 );
+	for( int i = 0; i < emitted.Num(); i++ )
+	{
+		srfTriangles_t* tri = emitted[i];
+		tri->isAutoChunked = autoChunked;
+
+		modelSurface_t surf;
+		surf.id = nextSurfId++;
+		surf.shader = shader;
+		surf.geometry = tri;
+		outModel->AddSurface( surf );
+	}
+}
+
+void R_FinalizeStagingTrianglesToChunks( idList<idDrawVert, TAG_MODEL>& verts, idList<int, TAG_MODEL>& indexes,
+		bool generateNormals, bool useUnsmoothedTangents, bool useMikktspace, bool fastLoad,
+		const idMaterial* shader, idRenderModel* outModel, int& nextSurfId )
+{
+	if( verts.Num() == 0 || indexes.Num() < 3 )
+	{
+		return;
+	}
+
+	// ---- bit-identical 0-parity fast path ( !fastLoad ) ----
+	// the group fits one R16_UINT surface even after the mirror split: emit it raw and
+	// let FinishSurfaces run the exact stock R_CleanupTriangles (and ShouldCreateBackSides) on it
+	if( !fastLoad )
+	{
+		// estimate the mirror split in one quick pass over the triangle polarities
+		idTempArray<byte> polarity( verts.Num() );
+		memset( polarity.Ptr(), 0, verts.Num() );
+		for( int i = 0; i + 2 < indexes.Num(); i += 3 )
+		{
+			const byte bit = R_StagingFaceNegativePolarity( verts, indexes.Ptr(), i ) ? 2 : 1;
+			polarity[indexes[i + 0]] |= bit;
+			polarity[indexes[i + 1]] |= bit;
+			polarity[indexes[i + 2]] |= bit;
+		}
+		int estimatedMirroredVerts = 0;
+		for( int i = 0; i < verts.Num(); i++ )
+		{
+			if( ( polarity[i] & 3 ) == 3 )
+			{
+				estimatedMirroredVerts++;
+			}
+		}
+
+		if( verts.Num() <= MAX_CHUNK_VERTS
+				&& verts.Num() + estimatedMirroredVerts <= MAX_CHUNK_VERTS
+				&& verts.Num() * ( int )sizeof( idDrawVert ) <= STAGING_MAX_BLOCK_BYTES
+				&& ( int64 )indexes.Num() * ( int64 )sizeof( triIndex_t ) <= STAGING_MAX_BLOCK_BYTES )
+		{
+			srfTriangles_t* tri = R_AllocStaticTriSurf();
+
+			tri->numVerts = verts.Num();
+			R_AllocStaticTriSurfVerts( tri, tri->numVerts );
+			memcpy( tri->verts, verts.Ptr(), tri->numVerts * sizeof( tri->verts[0] ) );
+
+			tri->numIndexes = indexes.Num();
+			R_AllocStaticTriSurfIndexes( tri, tri->numIndexes );
+			for( int i = 0; i < tri->numIndexes; i++ )
+			{
+				tri->indexes[i] = ( triIndex_t )indexes[i];
+			}
+
+			tri->generateNormals = generateNormals;
+			tri->tangentsCalculated = false;
+			tri->isAutoChunked = false;
+
+			R_BoundTriSurf( tri );
+
+			modelSurface_t surf;
+			surf.id = nextSurfId++;
+			surf.shader = shader;
+			surf.geometry = tri;
+			outModel->AddSurface( surf );
+			return;
+		}
+	}
+
+	// generate two-sided back faces at the 32-bit staging stage before mirror-split & chunking so
+	// back-side chunks keep smooth cross-chunk tangents and never exceed the 65,535-vert limit
+	const bool createBackSides = ( !fastLoad && shader != NULL && shader->ShouldCreateBackSides() );
+	idList<idDrawVert, TAG_MODEL>	backVerts;
+	idList<int, TAG_MODEL>			backIndexes;
+	if( createBackSides )
+	{
+		backVerts = verts;
+		backIndexes = indexes;
+		for( int i = 0; i < backVerts.Num(); i++ )
+		{
+			backVerts[i].SetNormal( vec3_origin - backVerts[i].GetNormal() );
+		}
+		for( int i = 0; i + 2 < backIndexes.Num(); i += 3 )
+		{
+			SwapValues( backIndexes[i + 0], backIndexes[i + 1] );
+		}
+	}
+
+	R_FinalizeStagingPass( verts, indexes, generateNormals, useUnsmoothedTangents, useMikktspace, fastLoad, shader, outModel, nextSurfId );
+
+	if( createBackSides )
+	{
+		R_FinalizeStagingPass( backVerts, backIndexes, generateNormals, useUnsmoothedTangents, useMikktspace, fastLoad, shader, outModel, nextSurfId );
+	}
 }
 
 /*
@@ -2070,6 +3542,7 @@ void R_CreateStaticBuffersForTri( srfTriangles_t& tri, nvrhi::ICommandList* comm
 	//puncho end
 	tri.indexCache = 0;
 	tri.ambientCache = 0;
+	tri.staticBlockVertex = 0;		// track F ( F7k ): a block of its own
 
 	// index cache
 	if( tri.indexes != NULL )
@@ -2081,6 +3554,184 @@ void R_CreateStaticBuffersForTri( srfTriangles_t& tri, nvrhi::ICommandList* comm
 	if( tri.verts != NULL )
 	{
 		tri.ambientCache = vertexCache.AllocStaticVertex( tri.verts, tri.numVerts * sizeof( tri.verts[0] ), commandList );
+	}
+}
+
+idCVar r_staticAreaBlocks( "r_staticAreaBlocks", "1", CVAR_RENDERER | CVAR_BOOL, "upload a world area's surfaces in shared static blocks, so the backend can draw neighbouring surfaces as one ( r_joinDraws ); 0 = a block each surface; read at a level's load" );
+
+/*
+===================
+R_ClearStaleStaticBlockHandles
+
+WP-G2: a surface that keeps handles from a previous load's block packing ( it was
+not the block's first surface, or the block's byte sizes differ from its own )
+must not let StaticUploadNeeded keep those handles when the packing changes
+( r_staticModelBlocks / r_staticAreaBlocks toggled between loads ): reset them so
+the surface uploads a block of its own below.
+===================
+*/
+static void R_ClearStaleStaticBlockHandles( srfTriangles_t* tri )
+{
+	if( tri->staticBlockVertex != 0
+			|| ( tri->indexCache != 0 && ( int )idVertexCache::CacheSizeBytes( tri->indexCache ) != ( int )( tri->numIndexes * sizeof( tri->indexes[0] ) ) )
+			|| ( tri->ambientCache != 0 && ( int )idVertexCache::CacheSizeBytes( tri->ambientCache ) != ( int )( tri->numVerts * sizeof( tri->verts[0] ) ) ) )
+	{
+		tri->indexCache = 0;
+		tri->ambientCache = 0;
+		tri->staticBlockVertex = 0;
+	}
+}
+
+/*
+===================
+R_CreateStaticBuffersForAreaModel
+
+Track F ( F7k ): a world area model's surfaces uploaded in blocks: the vertexes of consecutive surfaces back to back in one
+static vertex allocation, their indexes in one static index allocation, each surface's indexes rebased by its first vertex
+in the block ( the GPU copy only: tri->indexes stay the surface's own, for the CPU's readers ). A block holds at most 65,536
+vertexes ( 16-bit indexes ) and 4 MB of indexes ( a handle's size field ). Each surface's ambientCache is the block's vertex
+handle, its indexCache the block's index handle moved to its own first index ( as GuiModel.cpp's sub-ranges ), and
+staticBlockVertex its first vertex in the block. A surface without vertexes or indexes keeps a block of its own.
+===================
+*/
+void R_CreateStaticBuffersForAreaModel( idRenderModel* model, nvrhi::ICommandList* commandList )
+{
+	R_CreateStaticBuffersForStaticModel( model, commandList, r_staticAreaBlocks.GetBool() );
+}
+
+/*
+===================
+R_CreateStaticBuffersForStaticModel
+
+WP-G2: the same block packing generalized to any static model ( world areas and
+DM_STATIC props ). When useBlocks is false, every surface keeps a block of its
+own, as before the blocks existed.
+===================
+*/
+void R_CreateStaticBuffersForStaticModel( idRenderModel* model, nvrhi::ICommandList* commandList, bool useBlocks )
+{
+	const int numSurfaces = model->NumSurfaces();
+	static const int MAX_BLOCK_VERTS = 0x10000;
+	static const int MAX_BLOCK_INDEX_BYTES = VERTCACHE_SIZE_MASK & ~15;
+	//puncho start - renderer join v0001.3w: a STATIC handle's offset field counts STATIC_OFFSET_UNIT ( 16 ) bytes ( 2R R3.1,
+	// VertexCache.h ), so a surface's indexes in the block must start on a unit for its indexCache to say where. Each
+	// surface's run is padded to RUN_ALIGN indexes, a whole number of triangles and of units, with degenerate triangles
+	// ( its own last index repeated ); the surface still draws only its own numIndexes
+	static const int RUN_ALIGN = STATIC_BLOCK_RUN_ALIGN;		// shared with RB_JoinTouching ( RenderCommon.h )
+	compile_time_assert( RUN_ALIGN % 3 == 0 && ( RUN_ALIGN * sizeof( triIndex_t ) ) % STATIC_OFFSET_UNIT == 0 );
+	auto paddedRun = []( int numTriIndexes )
+	{
+		return ( ( numTriIndexes + RUN_ALIGN - 1 ) / RUN_ALIGN ) * RUN_ALIGN;
+	};
+	//puncho end
+	int first = 0;
+	while( first < numSurfaces )
+	{
+		srfTriangles_t* head = model->Surface( first )->geometry;
+		if( head == NULL )
+		{
+			// WP-G2: a surface without geometry ( a lightgem-style surface ) has nothing to upload
+			first++;
+			continue;
+		}
+		if( !useBlocks || head->verts == NULL || head->indexes == NULL || head->numVerts <= 0 || head->numIndexes <= 0 )
+		{
+			R_ClearStaleStaticBlockHandles( head );		// WP-G2: the blocks were toggled off; drop any block handles
+			R_CreateStaticBuffersForTri( *head, commandList );
+			vertexCache.FlushStaticUploads( commandList );		//puncho - static index (2R R3.3): behind each surface (renderer join v0001.3w)
+			first++;
+			continue;
+		}
+
+		// the block: surfaces [ first, last ), each with vertexes and indexes
+		int numVerts = 0;
+		int numIndexes = 0;
+		int last = first;
+		for( ; last < numSurfaces; last++ )
+		{
+			const srfTriangles_t* tri = model->Surface( last )->geometry;
+			if( tri == NULL || tri->verts == NULL || tri->indexes == NULL || tri->numVerts <= 0 || tri->numIndexes <= 0 ||		// WP-G2: NULL geometry ends the block
+					numVerts + tri->numVerts > MAX_BLOCK_VERTS || ( int )( ( numIndexes + paddedRun( tri->numIndexes ) ) * sizeof( triIndex_t ) ) > MAX_BLOCK_INDEX_BYTES )	//puncho - renderer join v0001.3w: padded runs
+			{
+				break;
+			}
+			numVerts += tri->numVerts;
+			numIndexes += paddedRun( tri->numIndexes );		//puncho - renderer join v0001.3w
+		}
+		if( last == first || ( last == first + 1 && !model->IsStaticWorldModel() ) )
+		{
+			// F7m ( review O1-S S-1 ): a surface alone past a block's limits keeps a block of its own ( and the
+			// allocation's own error, as before F7k ), so the loop moves on.
+			// WP-G2: a lone surface of a prop ( not a world area ) takes R_CreateStaticBuffersForTri directly -
+			// a one-surface block would only copy the geometry for nothing
+			R_ClearStaleStaticBlockHandles( head );
+			R_CreateStaticBuffersForTri( *head, commandList );
+			vertexCache.FlushStaticUploads( commandList );		//puncho - static index (2R R3.3): behind each surface (renderer join v0001.3w)
+			first++;
+			continue;
+		}
+
+		// the block's upload test as one call: a kept block's first surface holds its handles ( the preflight measures here )
+		const int indexBytes = numIndexes * ( int )sizeof( triIndex_t );
+		const int vertexBytes = numVerts * ( int )sizeof( idDrawVert );
+		if( head->staticBlockVertex != 0
+				|| ( head->indexCache != 0 && ( int )idVertexCache::CacheSizeBytes( head->indexCache ) != indexBytes )
+				|| ( head->ambientCache != 0 && ( int )idVertexCache::CacheSizeBytes( head->ambientCache ) != vertexBytes ) )
+		{
+			// WP-G2: the block packing changed since the last load ( the toggle flipped, or the surface list moved ):
+			// head's handles point into an old block; make StaticUploadNeeded ask for the new one
+			head->indexCache = 0;
+			head->ambientCache = 0;
+		}
+		if( vertexCache.StaticUploadNeeded( head->indexCache, indexBytes, head->ambientCache, vertexBytes ) )
+		{
+			idDrawVert* verts = ( idDrawVert* )Mem_Alloc16( vertexBytes, TAG_TEMP );
+			triIndex_t* indexes = ( triIndex_t* )Mem_Alloc16( ALIGN( indexBytes, 16 ), TAG_TEMP );
+			int v = 0;
+			int n = 0;
+			for( int j = first; j < last; j++ )
+			{
+				const srfTriangles_t* tri = model->Surface( j )->geometry;
+				memcpy( verts + v, tri->verts, tri->numVerts * sizeof( idDrawVert ) );
+				for( int k = 0; k < tri->numIndexes; k++ )
+				{
+					indexes[n + k] = ( triIndex_t )( tri->indexes[k] + v );
+				}
+				//puncho start - renderer join v0001.3w: the run's pad, degenerate triangles of its own last vertex
+				const int padded = paddedRun( tri->numIndexes );
+				for( int k = tri->numIndexes; k < padded; k++ )
+				{
+					indexes[n + k] = indexes[n + tri->numIndexes - 1];
+				}
+				//puncho end
+				v += tri->numVerts;
+				n += padded;		//puncho - renderer join v0001.3w
+			}
+			const vertCacheHandle_t indexBlock = vertexCache.AllocStaticIndex( indexes, indexBytes, commandList );
+			const vertCacheHandle_t vertexBlock = vertexCache.AllocStaticVertex( verts, vertexBytes, commandList );
+			Mem_Free16( indexes );
+			Mem_Free16( verts );
+
+			v = 0;
+			n = 0;
+			for( int j = first; j < last; j++ )
+			{
+				srfTriangles_t* tri = model->Surface( j )->geometry;
+				tri->ambientCache = vertexBlock;
+				//puncho - renderer join v0001.3w: the offset in the handle's 16-byte units ( n is a whole number of RUN_ALIGN ); the size
+				// from the surface's first index to the block's end ( the block's size less its n indexes before ), so that the handles
+				// of one block end alike ( RB_JoinTouching )
+				tri->indexCache = indexBlock + ( ( vertCacheHandle_t )( n * sizeof( triIndex_t ) / STATIC_OFFSET_UNIT ) << VERTCACHE_OFFSET_SHIFT )
+								  - ( ( vertCacheHandle_t )( n * sizeof( triIndex_t ) ) << VERTCACHE_SIZE_SHIFT );
+				tri->staticBlockVertex = v;
+				v += tri->numVerts;
+				n += paddedRun( tri->numIndexes );		//puncho - renderer join v0001.3w
+			}
+			//puncho - static index (2R R3.3), carried into F7k's block loop: the list is executed whenever 32 MiB of static
+			// uploads wait in it, behind each block ( one area model of an outdoor map holds far more than that )
+			vertexCache.FlushStaticUploads( commandList );
+		}
+		first = last;
 	}
 }
 
@@ -2280,8 +3931,27 @@ idVec3 R_ClosestPointOnLineSegment( const idVec3& point, const idVec3& lineStart
 	return lineStart + t * lineDirection;
 }
 
-void R_CreateMaskedOcclusionCullingTris( srfTriangles_t* tri )
+void R_CreateMaskedOcclusionCullingTris( srfTriangles_t* tri, bool forceRefresh )
 {
+	if( tri == NULL || tri->verts == NULL || tri->indexes == NULL || tri->numVerts <= 0 || tri->numIndexes <= 0 )
+	{
+		return;
+	}
+
+	if( forceRefresh )
+	{
+		if( tri->mocVerts != NULL && !tri->referencedVerts )
+		{
+			Mem_Free( tri->mocVerts );
+			tri->mocVerts = NULL;
+		}
+		if( tri->mocIndexes != NULL && !tri->referencedIndexes )
+		{
+			Mem_Free( tri->mocIndexes );
+			tri->mocIndexes = NULL;
+		}
+	}
+
 	//assert( tri->mocVerts == NULL );
 	if( tri->mocVerts == NULL )
 	{

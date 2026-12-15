@@ -31,10 +31,17 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "RenderCommon.h"
+#include "VolumetricFog.h"		// TRACK V ( V5 ): R_VolumetricFogPortalDistance
 
-// if we hit this many planes, we will just stop cropping the
-// view down, which is still correct, just conservative
-const int MAX_PORTAL_PLANES	= 20;
+// R7.2: a portal stack's plane space is 1 << PORTAL_PLANE_BITS = 32 slots, every one of them inside the array.
+// A stack uses at most MAX_PORTAL_SIDE_PLANES side planes; a view's stack keeps the portal's own plane behind
+// them ( PORTAL_PLANE_RESERVE ). At the side limit we just stop cropping the view down, which is still
+// correct, just conservative. The same four constants and the same struct are declared in idRenderWorldLocal
+// ( RenderWorld_local.h ): keep the two in step
+const int PORTAL_PLANE_BITS			= 5;
+const int MAX_PORTAL_PLANES			= 1 << PORTAL_PLANE_BITS;
+const int MAX_PORTAL_SIDE_PLANES	= 20;
+const int PORTAL_PLANE_RESERVE		= 1;
 
 struct portalStack_t
 {
@@ -42,7 +49,7 @@ struct portalStack_t
 	const portalStack_t* 	next;
 	// positive side is outside the visible frustum
 	int						numPortalPlanes;
-	idPlane					portalPlanes[MAX_PORTAL_PLANES + 1];
+	idPlane					portalPlanes[MAX_PORTAL_PLANES];
 	idScreenRect			rect;
 };
 
@@ -75,7 +82,9 @@ viewLight_t* R_SetLightDefViewLight( idRenderLightLocal* light )
 	// add to the view light chain
 	viewLight_t* vLight = ( viewLight_t* )R_ClearedFrameAlloc( sizeof( *vLight ), FRAME_ALLOC_VIEW_LIGHT );
 	vLight->lightDef = light;
+	vLight->noSpecular = ( light->parms.noSpecular ? viewLight_t::VLSF_NO_SPECULAR : 0 ) | ( light->parms.noSpecularDiffuseOnly ? viewLight_t::VLSF_BOUNCE_NOSPEC : 0 );	//puncho - E-R4-3 (L-D1): the back end reads this copy
 	vLight->cullFade = 1.0f;
+	vLight->SetShadowStepScale( 1.0f );		// TRACK J ( WP-J10 ): today's step until R_AddSingleLight reads the light's keys
 
 	// the scissorRect will be expanded as the light bounds is accepted into visible portal chains
 	// and the scissor will be reduced in R_AddSingleLight based on the screen space projection
@@ -222,7 +231,10 @@ float R_ProjectedBoundsPixels( const idBounds& bounds, const viewDef_t* view )
 	const float distance = ( bounds.GetCenter() - view->renderView.vieworg ).Length();
 	const float diameter = ( bounds[1] - bounds[0] ).Length();
 	const float denominator = 2.0f * distance * idMath::Tan( DEG2RAD( view->renderView.fov_y * 0.5f ) );
-	return denominator > 0.0f ? diameter * view->viewport.GetHeight() / denominator : idMath::INFINITUM;
+	// ---- TRACK J ( WP-J32 ): pixels of the view's place in the window, so distance culling, the culler's smallest occluder
+	// and model LOD judge an object by its size on the screen at every factor ( 2.5 ); the viewport at factor 1 ----
+	return denominator > 0.0f ? diameter * R_ViewWindowRect( view ).GetHeight() / denominator : idMath::INFINITUM;
+	// ---- END TRACK J ----
 }
 
 float R_VisibilityFade( const idBounds& bounds, float maxDistance, float minPixels, const viewDef_t* view, int& reason )
@@ -607,6 +619,16 @@ bool idRenderWorldLocal::PortalIsFoggedOut( const portal_t* p )
 		a = -0.5f / alpha;
 	}
 
+	// ---- TRACK V ( V5, D21, S96 ): a fog light the froxel fog may take is culled where its medium is opaque, or not at all ----
+	const float fogDistance = R_VolumetricFogPortalDistance( ldef, p->w, alpha );
+	if( fogDistance <= 0.0f )
+	{
+		tr.pc.c_fogPortalsNeverCulled++;		// V5f ( review F1-3 )
+		return false;
+	}
+	a = -0.5f / fogDistance;
+	// ---- END TRACK V ----
+
 	idPlane forward;
 	forward[0] = a * tr.viewDef->worldSpace.modelViewMatrix[0 * 4 + 2];
 	forward[1] = a * tr.viewDef->worldSpace.modelViewMatrix[1 * 4 + 2];
@@ -705,7 +727,7 @@ void idRenderWorldLocal::FloodViewThroughArea_r( const idVec3& origin, int areaN
 		}
 
 		// clip the portal winding to all of the planes
-		idFixedWinding w;		// we won't overflow because MAX_PORTAL_PLANES = 20
+		idFixedWinding w;		// scratch of 64 points ( MAX_POINTS_ON_WINDING ); every clip plane can add one point, and a stack holds at most MAX_PORTAL_SIDE_PLANES + PORTAL_PLANE_RESERVE planes
 		w = *p->w;
 		for( int j = 0; j < ps->numPortalPlanes; j++ )
 		{
@@ -741,9 +763,9 @@ void idRenderWorldLocal::FloodViewThroughArea_r( const idVec3& origin, int areaN
 		// the visible view beyond just the scissor rect
 
 		int addPlanes = w.GetNumPoints();
-		if( addPlanes > MAX_PORTAL_PLANES )
+		if( addPlanes > MAX_PORTAL_SIDE_PLANES )
 		{
-			addPlanes = MAX_PORTAL_PLANES;
+			addPlanes = MAX_PORTAL_SIDE_PLANES;
 		}
 
 		newStack.numPortalPlanes = 0;
@@ -771,6 +793,7 @@ void idRenderWorldLocal::FloodViewThroughArea_r( const idVec3& origin, int areaN
 		}
 
 		// the last stack plane is the portal plane
+		assert( newStack.numPortalPlanes + PORTAL_PLANE_RESERVE <= MAX_PORTAL_PLANES );
 		newStack.portalPlanes[newStack.numPortalPlanes] = p->plane;
 		newStack.numPortalPlanes++;
 
@@ -793,7 +816,7 @@ void idRenderWorldLocal::FlowViewThroughPortals( const idVec3& origin, int numPl
 	ps.next = NULL;
 	ps.p = NULL;
 
-	assert( numPlanes <= MAX_PORTAL_PLANES );
+	assert( numPlanes <= MAX_PORTAL_SIDE_PLANES );
 	for( int i = 0; i < numPlanes; i++ )
 	{
 		ps.portalPlanes[i] = planes[i];
@@ -978,7 +1001,7 @@ void idRenderWorldLocal::FloodLightThroughArea_r( idRenderLightLocal* light, int
 	int				i, j;
 	idVec3			v1, v2;
 	int				addPlanes;
-	idFixedWinding	w;		// we won't overflow because MAX_PORTAL_PLANES = 20
+	idFixedWinding	w;		// scratch of 64 points ( MAX_POINTS_ON_WINDING ); every clip plane can add one point: the stack's side planes and the light's own six
 
 	area = &portalAreas[ areaNum ];
 
@@ -1057,9 +1080,9 @@ void idRenderWorldLocal::FloodLightThroughArea_r( idRenderLightLocal* light, int
 		// the visible view beyond just the scissor rect
 
 		addPlanes = w.GetNumPoints();
-		if( addPlanes > MAX_PORTAL_PLANES )
+		if( addPlanes > MAX_PORTAL_SIDE_PLANES )
 		{
-			addPlanes = MAX_PORTAL_PLANES;
+			addPlanes = MAX_PORTAL_SIDE_PLANES;
 		}
 
 		newStack.numPortalPlanes = 0;

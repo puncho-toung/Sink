@@ -32,10 +32,11 @@ If you have questions concerning this license or the applicable additional terms
 
 
 // *INDENT-OFF*
-Texture2D t_CurrentRender	: register( t0 VK_DESCRIPTOR_SET( 0 ) );
-Texture2D t_NormalMap		: register( t1 VK_DESCRIPTOR_SET( 0 ) );
+Texture2D t_CurrentRender				: register( t0 VK_DESCRIPTOR_SET( 0 ) );
+Texture2D t_NormalMap					: register( t1 VK_DESCRIPTOR_SET( 0 ) );
+Texture3D<float> t_AvboitTransmittance	: register( t3 VK_DESCRIPTOR_SET( 0 ) );
 
-SamplerState LinearSampler	: register( s0 VK_DESCRIPTOR_SET( 1 ) );
+SamplerState LinearSampler				: register( s0 VK_DESCRIPTOR_SET( 1 ) );
 
 struct PS_IN {
 	float4 position		: SV_Position;
@@ -56,7 +57,15 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	// calculate the screen texcoord in the 0.0 to 1.0 range
 	float2 screenTexCoord = vposToScreenPosTexCoord( fragment.position.xy );
-	screenTexCoord += ( localNormal * fragment.texcoord1.xy );
+	float2 distortion = localNormal * fragment.texcoord1.xy;
+	if( pc.rpAlphaTest.x > 0.0f )
+	{
+		const float s = saturate( log( 1.0f + max( fragment.texcoord1.z, 0.0f ) * pc.rpAlphaTest.x ) * pc.rpAlphaTest.y ) * 64.0f;
+		const float wCoord = ( max( s, 1.0f ) - 0.5f ) * ( 1.0f / 64.0f );
+		const float trans = lerp( 1.0f, t_AvboitTransmittance.SampleLevel( LinearSampler, float3( saturate( screenTexCoord ) * pc.rpAlphaTest.zw, wCoord ), 0.0f ), saturate( s ) );
+		distortion *= trans;
+	}
+	screenTexCoord += distortion;
 	screenTexCoord = saturate( screenTexCoord );
 
 	// load the screen render

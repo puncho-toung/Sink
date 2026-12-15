@@ -75,6 +75,15 @@ struct srfTriangles_t
 	bool						referencedVerts;		// if true the 'verts' are referenced and should not be freed
 	bool						referencedIndexes;		// if true, indexes, silIndexes, mirrorVerts, and silEdges are
 	// pointers into the original surface, and should not be freed
+	// ---- TRACK T ( WP-T1 ) ----
+	bool						particleQuads;			// set by Model_prt / R_ParticleDeform; sits in bool tail padding ( 0 bytes growth )
+	// ---- END TRACK T ----
+	// ---- WP-G1 ( Track G-Core ) ----
+	bool						isAutoChunked;			// true when a >65k-vert material group was auto-chunked into <=65,535-vert chunks (sits in bool tail padding, 0 bytes growth)
+	// ---- END WP-G1 ----
+	// ---- WP-PPR0 ( Wave 3C ) ----
+	mutable byte				pprPlanarityCache;		// bits [0..1] one-sided, [2..3] two-sided: 0 = unknown, 1 = planar, 2 = non-planar; fits in bool tail padding
+	// ---- END WP-PPR0 ----
 
 	int							numVerts;				// number of vertices
 	idDrawVert* 				verts;					// vertices, allocated with special allocator
@@ -110,6 +119,8 @@ struct srfTriangles_t
 	// data in vertex object space, not directly readable by the CPU
 	vertCacheHandle_t			indexCache;				// GL_INDEX_TYPE
 	vertCacheHandle_t			ambientCache;			// idDrawVert
+	int							staticBlockVertex;		// track F ( F7k ): the first vertex of this surface in its area's static block,
+														// which its static indexes count from; 0 when it has a block of its own
 
 	DISALLOW_COPY_AND_ASSIGN( srfTriangles_t );
 };
@@ -121,6 +132,15 @@ struct modelSurface_t
 	int							id;
 	const idMaterial* 			shader;
 	srfTriangles_t* 			geometry;
+};
+
+struct rtSkinSurface_t
+{
+	const idMaterial*			shader;
+	const idDrawVert*			verts;
+	const triIndex_t*			indexes;
+	int							numVerts;
+	int							numIndexes;
 };
 
 enum dynamicModel_t
@@ -240,6 +260,12 @@ public:
 	// returns the number of surfaces
 	virtual int					NumSurfaces() const = 0;
 
+	// WP-E1 (Wave 2C): legacy model types (beams, MD3) reuse shader parms 8..11 for non-emissive parameters
+	virtual bool				UsesLegacyModelParms() const
+	{
+		return false;
+	}
+
 	// NumBaseSurfaces will not count any overlays added to dynamic models
 	virtual int					NumBaseSurfaces() const = 0;
 
@@ -305,6 +331,11 @@ public:
 	// Returns number of the joint nearest to the given triangle.
 	virtual int					NearestJoint( int surfaceNum, int a, int c, int b ) const = 0;
 
+	// Unified RT skeletal skinning archetype accessors (MD5 + rigged glTF)
+	virtual int					NumRtSkinSurfaces() const { return 0; }
+	virtual bool				GetRtSkinSurface( int index, rtSkinSurface_t& out ) const { ( void )index; ( void )out; return false; }
+	virtual const idJointMat*	GetInvertedDefaultPose() const { return NULL; }
+
 	// if false, the model doesn't need to be linked into the world, because it
 	// can't contribute visually -- triggers, etc
 	virtual bool				ModelHasDrawingSurfaces() const
@@ -323,6 +354,12 @@ public:
 	virtual bool				ModelHasShadowCastingSurfaces() const
 	{
 		return true;
+	};
+
+	// returns true if the model has any explicit occluder surfaces
+	virtual bool				ModelHasOccluderSurfaces() const
+	{
+		return false;
 	};
 };
 

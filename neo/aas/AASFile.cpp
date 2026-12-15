@@ -709,6 +709,7 @@ idAASFileLocal::idAASFileLocal()
 	portals.SetGranularity( AAS_LIST_GRANULARITY );
 	portalIndex.SetGranularity( AAS_INDEX_GRANULARITY );
 	clusters.SetGranularity( AAS_LIST_GRANULARITY );
+	fileTime = 0;	//puncho - R2 router review: no file was read
 }
 
 /*
@@ -726,7 +727,17 @@ idAASFileLocal::~idAASFileLocal()
 		for( reach = areas[i].reach; reach; reach = next )
 		{
 			next = reach->next;
-			delete reach;
+			//puncho start - R2 router review: a special reachability owns a dictionary and idReachability has
+			// no virtual destructor
+			if( ( reach->travelType & TFL_SPECIAL ) != 0 )
+			{
+				delete static_cast<idReachability_Special*>( reach );
+			}
+			else
+			{
+				delete reach;
+			}
+			//puncho end - R2 router review
 		}
 	}
 }
@@ -1097,16 +1108,22 @@ bool idAASFileLocal::ParseReachabilities( idLexer& src, int areaNum )
 	for( j = 0; j < num; j++ )
 	{
 		Reachability_Read( src, &reach );
-		switch( reach.travelType )
+		//puncho start - R2 router review: the kind of object follows the special bit, as the two deletes do
+		// (the destructor and DeleteReachabilities). The dictionary is read where the writer writes one, for
+		// the value TFL_SPECIAL alone, so the file format is as it was.
+		if( ( reach.travelType & TFL_SPECIAL ) != 0 )
 		{
-			case TFL_SPECIAL:
-				newReach = special = new( TAG_AAS ) idReachability_Special();
+			newReach = special = new( TAG_AAS ) idReachability_Special();
+			if( reach.travelType == TFL_SPECIAL )
+			{
 				Reachability_Special_Read( src, special );
-				break;
-			default:
-				newReach = new( TAG_AAS ) idReachability();
-				break;
+			}
 		}
+		else
+		{
+			newReach = new( TAG_AAS ) idReachability();
+		}
+		//puncho end - R2 router review
 		newReach->CopyBase( reach );
 		newReach->fromAreaNum = areaNum;
 		newReach->next = area->reach;
@@ -1171,6 +1188,21 @@ bool idAASFileLocal::ParseAreas( idLexer& src )
 	{
 		return false;
 	}
+
+	//puncho start - R2 widening: a reachability's target is used as an index by LinkReversedReachability and
+	// by the routing; a number outside the file's areas is refused here
+	for( i = 0; i < areas.Num(); i++ )
+	{
+		for( const idReachability* reach = areas[i].reach; reach; reach = reach->next )
+		{
+			if( reach->toAreaNum < 0 || reach->toAreaNum >= areas.Num() )
+			{
+				src.Error( "idAASFileLocal::ParseAreas: area %d has a reachability to area %d, the file has %d areas", i, reach->toAreaNum, areas.Num() );
+				return false;
+			}
+		}
+	}
+	//puncho end - R2 widening
 
 	LinkReversedReachability();
 
@@ -1317,6 +1349,7 @@ bool idAASFileLocal::Load( const idStr& fileName, unsigned int mapFileCRC )
 	{
 		return false;
 	}
+	fileTime = src.GetFileTime();	//puncho - R2 router review: the time of the file that was read
 
 	if( !src.ExpectTokenString( AAS_FILEID ) )
 	{
@@ -1526,7 +1559,8 @@ idAASFileLocal::ReportRoutingEfficiency
 */
 void idAASFileLocal::ReportRoutingEfficiency() const
 {
-	int numReachableAreas, total, i, n;
+	int numReachableAreas, i, n;
+	long long total;	//puncho - R2 widening: was int; one cluster of 46,341 areas squares past an int
 
 	numReachableAreas = 0;
 	total = 0;
@@ -1534,13 +1568,13 @@ void idAASFileLocal::ReportRoutingEfficiency() const
 	{
 		n = clusters[i].numReachableAreas;
 		numReachableAreas += n;
-		total += n * n;
+		total += ( long long )n * n;
 	}
-	total += numReachableAreas * portals.Num();
+	total += ( long long )numReachableAreas * portals.Num();
 
 	common->Printf( "%6d reachable areas\n", numReachableAreas );
 	common->Printf( "%6d reachabilities\n", NumReachabilities() );
-	common->Printf( "%6d KB max routing cache\n", ( total * 3 ) >> 10 );
+	common->Printf( "%6lld KB max routing cache\n", ( total * 4 ) >> 10 );	//puncho - R2 widening: an entry is a 16-bit time and a 16-bit selector (was 3 bytes)
 }
 
 /*
@@ -1558,7 +1592,17 @@ void idAASFileLocal::DeleteReachabilities()
 		for( reach = areas[i].reach; reach; reach = nextReach )
 		{
 			nextReach = reach->next;
-			delete reach;
+			//puncho start - R2 router review: a special reachability owns a dictionary and idReachability has
+			// no virtual destructor
+			if( ( reach->travelType & TFL_SPECIAL ) != 0 )
+			{
+				delete static_cast<idReachability_Special*>( reach );
+			}
+			else
+			{
+				delete reach;
+			}
+			//puncho end - R2 router review
 		}
 		areas[i].reach = NULL;
 		areas[i].rev_reach = NULL;

@@ -33,6 +33,26 @@ If you have questions concerning this license or the applicable additional terms
 #include "../../../aas/AASFile_local.h"
 #include "AASCluster.h"
 
+//puncho start - P2b.3.8
+idCVar aas_fixInvalidPortals( "aas_fixInvalidPortals", "0", CVAR_TOOL | CVAR_BOOL, "remove one-sided cluster portals using the opposite face area" );
+//puncho end - P2b.3.8
+//puncho start - R5 speed
+idCVar aas_clusterFast( "aas_clusterFast", "1", CVAR_TOOL | CVAR_BOOL, "clustering: 1 = a portal area's portal comes from a table, and a cluster's areas are numbered from the flood's own list; 0 = the searches over all portals and all areas as they were; changes no output" );
+idCVar aas_clusterCheck( "aas_clusterCheck", "0", CVAR_TOOL | CVAR_BOOL, "clustering with aas_clusterFast 1: also runs the old searches and stops when they give something else" );
+// tests only: aas_fault ( AASReach.cpp ) 2 and 3 plant a fault here. A retail build has no such cvar and plants nothing
+#ifndef ID_RETAIL
+extern idCVar aas_fault;
+#endif
+static int AAS_ClusterFault()
+{
+#ifndef ID_RETAIL
+	return aas_fault.GetInteger();
+#else
+	return 0;
+#endif
+}
+//puncho end - R5 speed
+
 
 /*
 ================
@@ -45,12 +65,48 @@ bool idAASCluster::UpdatePortal( int areaNum, int clusterNum )
 	aasPortal_t* portal;
 
 	// find the portal for this area
+	//puncho start - R5 speed: CreatePortals wrote every portal area's first portal into areaPortal. The search below
+	// stays for aas_clusterFast 0, and aas_clusterCheck runs it beside the table
+	if( aas_clusterFast.GetBool() )
+	{
+		portalNum = areaPortal[areaNum];
+		if( portalNum == 0 )
+		{
+			// no portal: where the search ends
+			portalNum = file->portals.Num();
+		}
+		else if( portalNum < 0 || portalNum >= file->portals.Num() || file->portals[portalNum].areaNum != areaNum )
+		{
+			common->Error( "areaPortal: area %d is given portal %d of %d, which is not the area's", areaNum, portalNum, file->portals.Num() );
+			return true;
+		}
+		if( aas_clusterCheck.GetBool() )
+		{
+			int searched;
+			for( searched = 1; searched < file->portals.Num(); searched++ )
+			{
+				if( file->portals[searched].areaNum == areaNum )
+				{
+					break;
+				}
+			}
+			if( searched != portalNum )
+			{
+				common->Error( "aas_clusterCheck: area %d: the table gives portal %d, the search %d", areaNum, portalNum, searched );
+			}
+		}
+	}
+	else
+	{
+		//puncho end - R5 speed
 	for( portalNum = 1; portalNum < file->portals.Num(); portalNum++ )
 	{
 		if( file->portals[portalNum].areaNum == areaNum )
 		{
 			break;
 		}
+	}
+	//puncho - R5 speed: the end of the else above; the search's own lines stay where they were
 	}
 
 	if( portalNum >= file->portals.Num() )
@@ -98,88 +154,143 @@ bool idAASCluster::UpdatePortal( int areaNum, int clusterNum )
 
 /*
 ================
-idAASCluster::FloodClusterAreas_r
+idAASCluster::FloodClusterAreas
+
+//puncho - R2 widening: this was FloodClusterAreas_r, which called itself once per area. One cluster of an
+outdoor map holds nearly every area, and at 10,102 areas in one cluster the calls did not fit the 1 MB stack
+of a Windows build. The same walk with its frames in an array: the areas are entered, and the portals
+updated, in the order the calls did it, so the file written is the same. An area gets its cluster number
+once, so there are never more frames than areas.
 ================
 */
-bool idAASCluster::FloodClusterAreas_r( int areaNum, int clusterNum )
+bool idAASCluster::FloodClusterAreas( int areaNum, int clusterNum )
 {
 	aasArea_t* area;
 	aasFace_t* face;
-	int faceNum, i;
-	idReachability* reach;
+	int faceNum, nextAreaNum, numFrames, maxFrames;
+	bool enter, result;
+	aasFloodFrame_t* frames, *frame;
 
-	area = &file->areas[areaNum];
+	//puncho - R5 speed: frameList is a member, sized once in Build ( it was made new for every cluster ); the
+	// frames are written before they are read, and the member is freed with this object, also when common->Error throws
+	maxFrames = frameList.Num();
+	frames = frameList.Ptr();
+	numFloodAreas = 0;
+	bool faultSkip = ( AAS_ClusterFault() == 2 );	// tests only, see where an area gets its cluster number
+	numFrames = 0;
+	result = true;
+	nextAreaNum = areaNum;
+	enter = true;
 
-	// if the area is already part of a cluster
-	if( area->cluster > 0 )
+	while( true )
 	{
-		if( area->cluster == clusterNum )
+		if( enter )
 		{
-			return true;
-		}
-		// there's a reachability going from one cluster to another only in one direction
-		common->Error( "cluster %d touched cluster %d at area %d\r\n", clusterNum, file->areas[areaNum].cluster, areaNum );
-		return false;
-	}
+			// what one call did before it went on to the neighbours
+			enter = false;
+			area = &file->areas[nextAreaNum];
 
-	// if this area is a cluster portal
-	if( area->contents & AREACONTENTS_CLUSTERPORTAL )
-	{
-		return UpdatePortal( areaNum, clusterNum );
-	}
-
-	// set the area cluster number
-	area->cluster = clusterNum;
-
-	if( !noFaceFlood )
-	{
-		// use area faces to flood into adjacent areas
-		for( i = 0; i < area->numFaces; i++ )
-		{
-			faceNum = abs( file->faceIndex[area->firstFace + i] );
-			face = &file->faces[faceNum];
-			if( face->areas[0] == areaNum )
+			// if the area is already part of a cluster
+			if( area->cluster > 0 )
 			{
-				if( face->areas[1] )
+				if( area->cluster != clusterNum )
 				{
-					if( !FloodClusterAreas_r( face->areas[1], clusterNum ) )
-					{
-						return false;
-					}
+					// there's a reachability going from one cluster to another only in one direction
+					common->Error( "cluster %d touched cluster %d at area %d\r\n", clusterNum, area->cluster, nextAreaNum );
+					result = false;
+					break;
+				}
+			}
+			// if this area is a cluster portal
+			else if( area->contents & AREACONTENTS_CLUSTERPORTAL )
+			{
+				if( !UpdatePortal( nextAreaNum, clusterNum ) )
+				{
+					result = false;
+					break;
 				}
 			}
 			else
 			{
-				if( face->areas[0] )
+				// set the area cluster number
+				area->cluster = clusterNum;
+				//puncho - R5 speed: NumberClusterAreas numbers from this list. Area 0 is the dummy: the scans over all areas
+				// start at area 1, so it is never listed ( no reachability leads to it either )
+				if( faultSkip )
 				{
-					if( !FloodClusterAreas_r( face->areas[0], clusterNum ) )
-					{
-						return false;
-					}
+					// aas_fault 2, tests only: the first area of this flood is left out; CheckClusterAreaNumbers must refuse
+					faultSkip = false;
+					numFaults++;
 				}
+				else if( nextAreaNum > 0 )
+				{
+					floodAreas[numFloodAreas++] = nextAreaNum;
+				}
+
+				if( numFrames >= maxFrames )
+				{
+					common->Error( "idAASCluster::FloodClusterAreas: more frames than areas at area %d", nextAreaNum );
+					result = false;
+					break;
+				}
+				frame = &frames[numFrames++];
+				frame->areaNum = nextAreaNum;
+				frame->nextFace = 0;
+				frame->reach = area->reach;
+				frame->revReach = area->rev_reach;
 			}
 		}
-	}
 
-	// use the reachabilities to flood into other areas
-	for( reach = file->areas[areaNum].reach; reach; reach = reach->next )
-	{
-		if( !FloodClusterAreas_r( reach->toAreaNum, clusterNum ) )
+		if( numFrames == 0 )
 		{
-			return false;
+			break;
+		}
+
+		// the next neighbour of the newest frame, in the order of the calls: faces, reachabilities, reversed reachabilities
+		frame = &frames[numFrames - 1];
+		area = &file->areas[frame->areaNum];
+
+		if( !noFaceFlood && frame->nextFace < area->numFaces )
+		{
+			// use area faces to flood into adjacent areas
+			faceNum = abs( file->faceIndex[area->firstFace + frame->nextFace] );
+			frame->nextFace++;
+			face = &file->faces[faceNum];
+			if( face->areas[0] == frame->areaNum )
+			{
+				nextAreaNum = face->areas[1];
+			}
+			else
+			{
+				nextAreaNum = face->areas[0];
+			}
+			if( nextAreaNum )
+			{
+				enter = true;
+			}
+		}
+		else if( frame->reach )
+		{
+			// use the reachabilities to flood into other areas
+			nextAreaNum = frame->reach->toAreaNum;
+			frame->reach = frame->reach->next;
+			enter = true;
+		}
+		else if( frame->revReach )
+		{
+			// use the reversed reachabilities to flood into other areas
+			nextAreaNum = frame->revReach->fromAreaNum;
+			frame->revReach = frame->revReach->rev_next;
+			enter = true;
+		}
+		else
+		{
+			// the call for this area would return true here
+			numFrames--;
 		}
 	}
 
-	// use the reversed reachabilities to flood into other areas
-	for( reach = file->areas[areaNum].rev_reach; reach; reach = reach->rev_next )
-	{
-		if( !FloodClusterAreas_r( reach->fromAreaNum, clusterNum ) )
-		{
-			return false;
-		}
-	}
-
-	return true;
+	return result;
 }
 
 /*
@@ -204,7 +315,7 @@ idAASCluster::NumberClusterAreas
 */
 void idAASCluster::NumberClusterAreas( int clusterNum )
 {
-	int i, portalNum;
+	int i, k, portalNum;
 	aasCluster_t* cluster;
 	aasPortal_t* portal;
 
@@ -212,9 +323,41 @@ void idAASCluster::NumberClusterAreas( int clusterNum )
 	cluster->numAreas = 0;
 	cluster->numReachableAreas = 0;
 
-	// number all areas in this cluster WITH reachabilities
-	for( i = 1; i < file->areas.Num(); i++ )
+	//puncho start - R5 speed: with aas_clusterFast the two scans over the areas run over floodAreas, the areas the
+	// flood gave this cluster's number, sorted ascending here: the same areas in the same order as the scans over
+	// every area find, because the flood is the only code that gives an area a cluster number above 0
+	const bool fast = aas_clusterFast.GetBool();
+	const int numScan = fast ? numFloodAreas : file->areas.Num() - 1;
+	if( fast )
 	{
+		std::sort( floodAreas.Ptr(), floodAreas.Ptr() + numFloodAreas );
+		if( aas_clusterCheck.GetBool() )
+		{
+			// the check: the list against a scan over every area
+			for( i = 1, k = 0; i < file->areas.Num(); i++ )
+			{
+				if( file->areas[i].cluster != clusterNum )
+				{
+					continue;
+				}
+				if( k >= numFloodAreas || floodAreas[k] != i )
+				{
+					common->Error( "aas_clusterCheck: cluster %d: area %d is not in the flood's list", clusterNum, i );
+				}
+				k++;
+			}
+			if( k != numFloodAreas )
+			{
+				common->Error( "aas_clusterCheck: cluster %d: the flood's list holds %d areas, the scan finds %d", clusterNum, numFloodAreas, k );
+			}
+		}
+	}
+	//puncho end - R5 speed
+
+	// number all areas in this cluster WITH reachabilities
+	for( k = 0; k < numScan; k++ )
+	{
+		i = fast ? floodAreas[k] : k + 1;
 
 		if( file->areas[i].cluster != clusterNum )
 		{
@@ -253,8 +396,9 @@ void idAASCluster::NumberClusterAreas( int clusterNum )
 	}
 
 	// number all areas in this cluster WITHOUT reachabilities
-	for( i = 1; i < file->areas.Num(); i++ )
+	for( k = 0; k < numScan; k++ )
 	{
+		i = fast ? floodAreas[k] : k + 1;
 
 		if( file->areas[i].cluster != clusterNum )
 		{
@@ -334,7 +478,7 @@ bool idAASCluster::FindClusters()
 		file->clusters.Append( cluster );
 
 		// flood the areas in this cluster
-		if( !FloodClusterAreas_r( i, clusterNum ) )
+		if( !FloodClusterAreas( i, clusterNum ) )	//puncho - R2 widening
 		{
 			return false;
 		}
@@ -355,6 +499,10 @@ void idAASCluster::CreatePortals()
 	int i;
 	aasPortal_t portal;
 
+	//puncho start - R5 speed: areaPortal[area] = the area's portal, 0 = none; UpdatePortal reads it
+	areaPortal.SetNum( file->areas.Num() );
+	memset( areaPortal.Ptr(), 0, areaPortal.Num() * sizeof( int ) );
+	//puncho end - R5 speed
 	for( i = 1; i < file->areas.Num(); i++ )
 	{
 		// if the area is a cluster portal
@@ -363,6 +511,17 @@ void idAASCluster::CreatePortals()
 			portal.areaNum = i;
 			portal.clusters[0] = portal.clusters[1] = 0;
 			portal.maxAreaTravelTime = 0;
+			//puncho - R5 speed: an area's first portal, the one the search from portal 1 finds
+			if( areaPortal[i] == 0 )
+			{
+				areaPortal[i] = file->portals.Num();
+				if( AAS_ClusterFault() == 3 )
+				{
+					// tests only: one too high; UpdatePortal must refuse the entry
+					areaPortal[i]++;
+					numFaults++;
+				}
+			}
 			file->portals.Append( portal );
 		}
 	}
@@ -498,7 +657,10 @@ void idAASCluster::RemoveInvalidPortals()
 		{
 			face1Num = file->faceIndex[ file->areas[i].firstFace + j ];
 			face1 = &file->faces[ abs( face1Num ) ];
-			otherAreaNum = face1->areas[ face1Num < 0 ];
+//puncho start - P2b.3.8
+			// StoreFile puts this area on side 0 for a positive face index.
+			otherAreaNum = face1->areas[ aas_fixInvalidPortals.GetBool() ? face1Num > 0 : face1Num < 0 ];
+//puncho end - P2b.3.8
 
 			if( !otherAreaNum )
 			{
@@ -509,7 +671,7 @@ void idAASCluster::RemoveInvalidPortals()
 			{
 				face2Num = file->faceIndex[ file->areas[i].firstFace + k ];
 				face2 = &file->faces[ abs( face2Num ) ];
-				if( otherAreaNum == face2->areas[ face2Num < 0 ] )
+				if( otherAreaNum == face2->areas[ aas_fixInvalidPortals.GetBool() ? face2Num > 0 : face2Num < 0 ] )
 				{
 					break;
 				}
@@ -527,12 +689,92 @@ void idAASCluster::RemoveInvalidPortals()
 
 		if( numOpenAreas <= 1 )
 		{
-			file->areas[i].contents &= AREACONTENTS_CLUSTERPORTAL;
+//puncho start - P2b.3.8
+			file->areas[i].contents &= aas_fixInvalidPortals.GetBool() ? ~AREACONTENTS_CLUSTERPORTAL : AREACONTENTS_CLUSTERPORTAL;
+//puncho end - P2b.3.8
 			numInvalidPortals++;
 		}
 	}
 
 	common->Printf( "\r%6d invalid portals removed\n", numInvalidPortals );
+}
+
+/*
+================
+idAASCluster::CheckClusterAreaNumbers
+
+//puncho - R5 speed: run once, on the clusters that are written. NumberClusterAreas numbers the areas of a
+cluster in ascending area number: the areas with reachabilities from 0; then, after the cluster's portals
+with reachabilities, the areas without from numReachableAreas. This sweep over all areas gives every area
+that number again and compares, and it counts each cluster's areas and portals against numReachableAreas
+and numAreas. It does not read the flood's list, so it holds for either way of numbering.
+================
+*/
+bool idAASCluster::CheckClusterAreaNumbers()
+{
+	int i, c, expect, portalNum;
+	const int numClusters = file->clusters.Num();
+	const int reachable = AREA_REACHABLE_WALK | AREA_REACHABLE_FLY;
+	idList<int> with, without, portalsWith, portalsWithout;
+
+	with.SetNum( numClusters );
+	without.SetNum( numClusters );
+	portalsWith.SetNum( numClusters );
+	portalsWithout.SetNum( numClusters );
+	for( c = 0; c < numClusters; c++ )
+	{
+		with[c] = 0;
+		without[c] = file->clusters[c].numReachableAreas;
+		portalsWith[c] = 0;
+		portalsWithout[c] = 0;
+	}
+
+	for( i = 1; i < file->areas.Num(); i++ )
+	{
+		c = file->areas[i].cluster;
+		if( c <= 0 )
+		{
+			continue;
+		}
+		if( c >= numClusters )
+		{
+			return false;
+		}
+		if( file->areas[i].flags & reachable )
+		{
+			expect = with[c]++;
+		}
+		else
+		{
+			expect = without[c]++;
+		}
+		if( file->areas[i].clusterAreaNum != expect )
+		{
+			return false;
+		}
+	}
+
+	for( c = 1; c < numClusters; c++ )
+	{
+		const aasCluster_t* cluster = &file->clusters[c];
+		for( i = 0; i < cluster->numPortals; i++ )
+		{
+			portalNum = file->portalIndex[cluster->firstPortal + i];
+			if( file->areas[file->portals[portalNum].areaNum].flags & reachable )
+			{
+				portalsWith[c]++;
+			}
+			else
+			{
+				portalsWithout[c]++;
+			}
+		}
+		if( with[c] + portalsWith[c] != cluster->numReachableAreas || without[c] + portalsWithout[c] != cluster->numAreas )
+		{
+			return false;
+		}
+	}
+	return true;
 }
 
 /*
@@ -547,6 +789,12 @@ bool idAASCluster::Build( idAASFileLocal* file )
 
 	this->file = file;
 	this->noFaceFlood = true;
+	//puncho start - R5 speed: the flood's frames and its list of numbered areas, sized once
+	frameList.SetNum( file->areas.Num() );
+	floodAreas.SetNum( file->areas.Num() );
+	numFloodAreas = 0;
+	numFaults = 0;
+	//puncho end - R5 speed
 
 	RemoveInvalidPortals();
 
@@ -558,6 +806,11 @@ bool idAASCluster::Build( idAASFileLocal* file )
 
 		// create the portals from the portal areas
 		CreatePortals();
+		if( AAS_ClusterFault() == 3 )
+		{
+			//puncho - R5 speed, tests only: said here because the flood ends the compile when it meets the fault
+			common->Printf( "\raas fault: 3 planted %d\n", numFaults );
+		}
 
 		common->Printf( "\r%6d", file->portals.Num() );
 
@@ -577,6 +830,15 @@ bool idAASCluster::Build( idAASFileLocal* file )
 	}
 
 	common->Printf( "\r%6d portals\n", file->portals.Num() );
+	//puncho start - R5 speed: which path ran ( the tests ask for this line; it comes after the portals line, so it starts
+	// a line of its own ), then, always, the area numbers as NumberClusterAreas' scans over all areas give them
+	common->Printf( "aas cluster: fast %d, check %d, fault %d planted %d\n", aas_clusterFast.GetBool() ? 1 : 0, aas_clusterCheck.GetBool() ? 1 : 0, AAS_ClusterFault(), numFaults );
+	if( !CheckClusterAreaNumbers() )
+	{
+		common->Error( "the cluster area numbers are not the ones the scan over all areas gives" );
+	}
+	//puncho end - R5 speed
+
 	common->Printf( "%6d clusters\n", file->clusters.Num() );
 
 	for( int i = 0; i < file->clusters.Num(); i++ )

@@ -33,6 +33,15 @@ If you have questions concerning this license or the applicable additional terms
 #include "renderParmSet11.inc.hlsl"
 #include "BRDF.inc.hlsl"
 #include "emitter.inc.hlsl"
+// ---- TRACK J ( WP-J9 ) ----
+#include "lightkeys.inc.hlsl"
+// ---- END TRACK J ----
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
+#include "slot_rmaod.inc.hlsl"
+#endif
+// ---- MS ( S-a F2 ) ----
+#include "vogel.inc.hlsl"
+// ---- END MS ----
 
 
 // *INDENT-OFF*
@@ -44,6 +53,7 @@ Texture2D				t_LightFalloff		: register( t3 VK_DESCRIPTOR_SET( 2 ) );
 Texture2D				t_LightProjection	: register( t4 VK_DESCRIPTOR_SET( 2 ) );
 #if USE_SHADOW_ATLAS
 Texture2D				t_ShadowAtlas		: register( t5 VK_DESCRIPTOR_SET( 2 ) );
+Texture2D				t_ShadowCacheAtlas	: register( t7 VK_DESCRIPTOR_SET( 2 ) );
 #else
 Texture2DArray<float>	t_ShadowMapArray	: register( t5 VK_DESCRIPTOR_SET( 2 ) );
 #endif
@@ -53,9 +63,19 @@ SamplerState			s_Material : register( s0 VK_DESCRIPTOR_SET( 3 ) ); // for the no
 SamplerState 			s_Lighting : register( s1 VK_DESCRIPTOR_SET( 3 ) ); // for sampling the jitter
 SamplerComparisonState  s_Shadow   : register( s2 VK_DESCRIPTOR_SET( 3 ) ); // for the depth shadow map sampler with a compare function
 SamplerState 			s_Jitter   : register( s3 VK_DESCRIPTOR_SET( 3 ) ); // for sampling the jitter
+#if defined( USE_LIGHTFROXEL ) && USE_LIGHTFROXEL
+StructuredBuffer<float4> t_LightFroxelRows	: register( t8 VK_DESCRIPTOR_SET( 2 ) );
+Texture3D<float>		 t_LightFroxelAtlas	: register( t9 VK_DESCRIPTOR_SET( 2 ) );
+SamplerState			 s_LightFroxelClamp	: register( s4 VK_DESCRIPTOR_SET( 3 ) );
+#include "lightfroxel.inc.hlsl"
+#endif
+#if defined( USE_SSS ) && USE_SSS
+#include "sss_transmission.inc.hlsl"
+StructuredBuffer<sssProfile_t> t_SssProfiles : register( t27 VK_DESCRIPTOR_SET( 2 ) );
+#endif
 
 #if defined( USE_FROXEL_FOG ) && USE_FROXEL_FOG
-	// X0 stub ( D33, D83 ): the froxel fog permutation. Track V ( V5 ) fogs this stage here; nothing is sampled yet.
+	// the froxel fog permutation ( D33 ): the lit glass after the fog view's apply ( V5, D83 )
 #define FROXEL_FOG_SET 4
 #include "froxel_fog.inc.hlsl"
 #endif
@@ -63,13 +83,17 @@ SamplerState 			s_Jitter   : register( s3 VK_DESCRIPTOR_SET( 3 ) ); // for sampl
 struct PS_IN
 {
 	float4 position		: SV_Position;
-	float4 texcoord0	: TEXCOORD0_centroid;
+	// ---- MS ( S-b1 C1 ): centroid: the lighting directions are taken inside the covered part of a pixel under MSAA ( a no-op without MSAA ) ----
+	centroid float4 texcoord0	: TEXCOORD0_centroid;
+	// ---- END MS ----
 	float4 texcoord1	: TEXCOORD1_centroid;
 	float4 texcoord2	: TEXCOORD2_centroid;
 	float4 texcoord3	: TEXCOORD3_centroid;
 	float4 texcoord4	: TEXCOORD4_centroid;
 	float4 texcoord5	: TEXCOORD5_centroid;
-	float4 texcoord6	: TEXCOORD6_centroid;
+	// ---- MS ( S-b1 C1 ): centroid: the lighting directions are taken inside the covered part of a pixel under MSAA ( a no-op without MSAA ) ----
+	centroid float4 texcoord6	: TEXCOORD6_centroid;
+	// ---- END MS ----
 	float4 texcoord7	: TEXCOORD7_centroid;
 	float4 texcoord8	: TEXCOORD8_centroid;
 	float4 texcoord9	: TEXCOORD9_centroid;
@@ -86,7 +110,9 @@ float BlueNoise( float2 n, float x )
 {
 	float2 uv = n.xy * pc.rpJitterTexOffset.xy;
 
-	float noise = t_Jitter.Sample( s_Jitter, uv ).r;
+	// ---- MS ( S-a F1 ) ----
+	float noise = t_Jitter.SampleLevel( s_Jitter, uv, 0 ).r;
+	// ---- END MS ----
 
 	noise = frac( noise + c_goldenRatioConjugate * pc.rpJitterTexOffset.w * x );
 
@@ -96,24 +122,127 @@ float BlueNoise( float2 n, float x )
 	return noise;
 }
 
-float2 VogelDiskSample( float sampleIndex, float samplesCount, float phi )
+#if defined( USE_SSS ) && USE_SSS
+int SssSelectShadowIndex( float3 toLightGlobalIn, float viewZ, out bool beyondCascades )
 {
-	float goldenAngle = 2.4f;
-
-	float r = sqrt( sampleIndex + 0.5f ) / sqrt( samplesCount );
-	float theta = sampleIndex * goldenAngle + phi;
-
-	float sine = sin( theta );
-	float cosine = cos( theta );
-
-	return float2( r * cosine, r * sine );
+	int shadowIndex = 0;
+	beyondCascades = false;
+#if LIGHT_POINT
+	const float3 toLightGlobal = normalize( toLightGlobalIn );
+	float axis[6];
+	axis[0] = -toLightGlobal.x;
+	axis[1] =  toLightGlobal.x;
+	axis[2] = -toLightGlobal.y;
+	axis[3] =  toLightGlobal.y;
+	axis[4] = -toLightGlobal.z;
+	axis[5] =  toLightGlobal.z;
+	for( int i = 1; i < 6; i++ )
+	{
+		if( axis[i] > axis[shadowIndex] )
+		{
+			shadowIndex = i;
+		}
+	}
+#elif LIGHT_PARALLEL
+	shadowIndex = 4;
+	for( int ci = 0; ci < 4; ci++ )
+	{
+		if( viewZ < pc.rpCascadeDistances[ci] )
+		{
+			shadowIndex = ci;
+			break;
+		}
+	}
+	beyondCascades = ( viewZ > pc.rpShadowCascadeFar.x );
+#endif
+	return shadowIndex;
 }
+
+float SssSampleRawShadowSM( float4 Pshadow, int shadowIndex, float2 fragPosXY, float unplacedValue )
+{
+	const float4 shadowMatrixX = pc.rpShadowMatrices[ int( shadowIndex * 4 + 0 ) ];
+	const float4 shadowMatrixY = pc.rpShadowMatrices[ int( shadowIndex * 4 + 1 ) ];
+	const float4 shadowMatrixZ = pc.rpShadowMatrices[ int( shadowIndex * 4 + 2 ) ];
+	const float4 shadowMatrixW = pc.rpShadowMatrices[ int( shadowIndex * 4 + 3 ) ];
+#if !LIGHT_PARALLEL
+	if( dot( shadowMatrixW.xyz, shadowMatrixW.xyz ) < 1e-10 )
+	{
+		return unplacedValue;
+	}
+	if( dot4( Pshadow, shadowMatrixW ) <= 1e-6 )
+	{
+		return 0.0;
+	}
+#endif
+	float4 shadowTexcoord;
+	shadowTexcoord.x = dot4( Pshadow, shadowMatrixX );
+	shadowTexcoord.y = dot4( Pshadow, shadowMatrixY );
+	shadowTexcoord.z = dot4( Pshadow, shadowMatrixZ );
+	shadowTexcoord.w = dot4( Pshadow, shadowMatrixW );
+	shadowTexcoord.xyz /= shadowTexcoord.w;
+	const float receiver = shadowTexcoord.z * pc.rpScreenCorrectionFactor.w;
+	const float vogelPhi = BlueNoise( fragPosXY, 1.0 );
+	const uint sampleCount = min( uint( pc.rpJitterTexScale.w ), 64u );
+	const float invSqrtSamples = rsqrt( max( float( sampleCount ), 1.0 ) );
+	float vogelSinPhi, vogelCosPhi;
+	sincos( vogelPhi, vogelSinPhi, vogelCosPhi );
+	float shadowTexelSize = pc.rpScreenCorrectionFactor.z * pc.rpJitterTexScale.x;
+	float shadow = 0.0;
+#if USE_SHADOW_ATLAS
+	const float4 atlasOff = pc.rpShadowAtlasOffsets[ shadowIndex ];
+	const bool useCache = ( atlasOff.x >= 1.5 );
+	const float2 rectOrigin = float2( useCache ? ( atlasOff.x - 2.0 ) : atlasOff.x, atlasOff.y );
+	float tileScale = pc.rpJitterTexScale.y;
+	if( useCache )
+	{
+		tileScale *= pc.rpShadowCascadeFar.y;
+		shadowTexelSize *= pc.rpShadowCascadeFar.y;
+	}
+	const float clampPad = useCache ? pc.rpShadowCascadeFar.w : pc.rpShadowCascadeFar.z;
+	const bool tileClamp = ( clampPad > 0.0 );
+	const float2 clampMin = tileClamp ? ( rectOrigin + clampPad ) : float2( -3.4e38, -3.4e38 );
+	const float2 clampMax = tileClamp ? ( rectOrigin + tileScale - clampPad ) : float2( 3.4e38, 3.4e38 );
+	const float2 shadowTexcoordAtlas = shadowTexcoord.xy * tileScale + rectOrigin;
+	[branch]
+	if( useCache )
+	{
+		for( uint si = 0u; si < sampleCount; ++si )
+		{
+			const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
+			const float2 uvTap = clamp( shadowTexcoordAtlas + jitter * shadowTexelSize, clampMin, clampMax );
+			shadow += t_ShadowCacheAtlas.SampleCmpLevelZero( s_Shadow, uvTap, receiver );
+		}
+	}
+	else
+	{
+		for( uint si = 0u; si < sampleCount; ++si )
+		{
+			const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
+			const float2 uvTap = clamp( shadowTexcoordAtlas + jitter * shadowTexelSize, clampMin, clampMax );
+			shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, uvTap, receiver );
+		}
+	}
+#else
+	for( uint si = 0u; si < sampleCount; ++si )
+	{
+		const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
+		const float3 uvTap = float3( shadowTexcoord.xy + jitter * shadowTexelSize, float( shadowIndex ) );
+		shadow += t_ShadowMapArray.SampleCmpLevelZero( s_Shadow, uvTap, receiver );
+	}
+#endif
+	return shadow * ( 1.0 / max( float( sampleCount ), 1.0 ) );
+}
+#endif
 
 void main( PS_IN fragment, out PS_OUT result )
 {
 	float2 baseUV = fragment.texcoord4.xy;
 	float2 bumpUV = fragment.texcoord1.xy;
 	float2 specUV = fragment.texcoord5.xy;
+#if defined( USE_SSS ) && USE_SSS
+	const float3 sssDPdx = ddx( fragment.texcoord7.xyz );
+	const float3 sssDPdy = ddy( fragment.texcoord7.xyz );
+#endif
 
 	// PSX affine texture mapping
 	if( pc.rpPSXDistortions.z > 0.0 )
@@ -123,6 +252,59 @@ void main( PS_IN fragment, out PS_OUT result )
 		specUV /= fragment.texcoord1.z;
 	}
 
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
+	const float2 baseUVdx = ddx( baseUV );
+	const float2 baseUVdy = ddy( baseUV );
+	const float2 bumpUVdx = ddx( bumpUV );
+	const float2 bumpUVdy = ddy( bumpUV );
+	const float2 specUVdx = ddx( specUV );
+	const float2 specUVdy = ddy( specUV );
+	const float3 slotViewTS = SlotSafeNormalize( fragment.texcoord6.xyz, float3( 0.0, 0.0, 1.0 ) );
+#if USE_SLOT_MODE == 2
+	float2 pomUV;
+	float pomH;
+	float pomMip;
+	float pomFade;
+	SlotPomMarch( specUV, specUVdx, specUVdy, slotViewTS, pc.rpSlotParms, t_Specular, s_Material, pomUV, pomH, pomMip, pomFade );
+	const float2 pomDelta = pomUV - specUV;
+	baseUV += pomDelta;
+	bumpUV += pomDelta;
+	specUV = pomUV;
+	float4 bumpMap =		t_Normal.SampleGrad( s_Material, bumpUV, bumpUVdx, bumpUVdy );
+	float4 YCoCG =			t_BaseColor.SampleGrad( s_Material, baseUV, baseUVdx, baseUVdy );
+	float4 specMapSRGB =	t_Specular.SampleGrad( s_Material, specUV, specUVdx, specUVdy );
+#else
+	float4 specMapSRGB =	t_Specular.SampleGrad( s_Material, specUV, specUVdx, specUVdy );
+	if( int( pc.rpSlotParms.w + 0.5 ) == SLOT_KIND_OFFSET )
+	{
+		const float2 offDelta = SlotOffsetUV( specUV, slotViewTS, specMapSRGB.a, pc.rpSlotParms.x ) - specUV;
+		baseUV += offDelta;
+		bumpUV += offDelta;
+	}
+	float4 bumpMap =		t_Normal.SampleGrad( s_Material, bumpUV, bumpUVdx, bumpUVdy );
+	float4 YCoCG =			t_BaseColor.SampleGrad( s_Material, baseUV, baseUVdx, baseUVdy );
+#endif
+	float4 specMap =		sRGBAToLinearRGBA( specMapSRGB );
+	float4 emUser2 =		pc.rpUser2;
+#if USE_SLOT_MODE == 1
+	if( int( pc.rpSlotParms.w + 0.5 ) == SLOT_KIND_CAUSTICS && ( int( pc.rpUser0.y + 0.5 ) >> 6 ) == EMP_CAUSTIC )
+	{
+		emUser2.x *= saturate( specMapSRGB.a * saturate( pc.rpSlotParms.x ) );
+	}
+#endif
+	float3 lightFalloffRGB;
+	float3 lightProjRGB;
+	bool emEarlyOut;
+	bool emOn = EMEvaluate(
+		fragment.texcoord2, fragment.texcoord3,
+		pc.rpUser0, pc.rpUser1, emUser2,
+		lightFalloffRGB, lightProjRGB, emEarlyOut);
+	if (!emOn)
+	{
+		lightFalloffRGB = idtex2Dproj(s_Lighting, t_LightFalloff, fragment.texcoord2).xyz;
+		lightProjRGB = idtex2Dproj(s_Lighting, t_LightProjection, fragment.texcoord3).xyz;
+	}
+#else
 	float4 bumpMap =		t_Normal.Sample( s_Material, bumpUV );
     float3 lightFalloffRGB;
     float3 lightProjRGB;
@@ -146,6 +328,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	float4 YCoCG =			t_BaseColor.Sample( s_Material, baseUV );
 	float4 specMapSRGB =	t_Specular.Sample( s_Material, specUV );
 	float4 specMap =		sRGBAToLinearRGBA( specMapSRGB );
+#endif
 
 	float3 lightVector = normalize( fragment.texcoord0.xyz );
 	float3 viewVector = normalize( fragment.texcoord6.xyz );
@@ -161,13 +344,60 @@ void main( PS_IN fragment, out PS_OUT result )
 	// RB end
 	localNormal.z = sqrt( abs( dot( localNormal.xy, localNormal.xy ) - 0.25 ) );
 	localNormal = normalize( localNormal );
+	// ---- MS ( T1 ) + TRACK J ( WP-J12 ) ----
+#if MS_LIVE
+	const uint shadingSwitches = uint( pc.rpShading.z );
+	const bool t1On = ( shadingSwitches & 8u ) != 0u;
+	const bool nvOn = ( shadingSwitches & 16u ) != 0u;
+	const bool specAAOn = t1On || nvOn;
+	float xSpecAdd = 0.0;
+	[branch]
+	if( t1On )
+	{
+		xSpecAdd = SpecularAAKernel( localNormal, pc.rpShadingTune.w );
+	}
+	// WP-J12b: the stretched pair's widening, wx along the tangent and wy along the bitangent, decided once per pixel
+	bool nvStretched = false;
+	float nvWideX = 0.0;
+	float nvWideY = 0.0;
+#if !USE_NORMAL_FMT_RGB8
+	// WP-J12: the bumpiness the normal map's mip lost ( red, where the decode above leaves it free; the test is the
+	// decode's own, as shaders.cfg defines USE_NORMAL_FMT_RGB8 as 0 here ), added to T1's in GGX's alpha squared under
+	// the one cap
+	if( nvOn )
+	{
+		// WP-J12b: with bit 32 ( set only beside bit 16 ), its direction from blue of the same sample
+		if( ( shadingSwitches & 32u ) != 0u )
+		{
+			nvStretched = NormalVarianceAxes( xSpecAdd, bumpMap.x, bumpMap.z, nvWideX, nvWideY );
+		}
+		xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
+	}
+#endif
+#elif MS_DEF
+	// the _def rows: Distant Bump Roughness on, round ( the _ext arm's bit 16, bit 32 off; 2026-12-01 ), and T1 on ( bit 8,
+	// the owner's defaults of 2026-12-05; its strength in the lane the _ext arm reads ): the same widening, no switch read
+	float xSpecAdd = SpecularAAKernel( localNormal, pc.rpShadingTune.w );
+#if !USE_NORMAL_FMT_RGB8
+	xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
+#endif
+#endif
+	// ---- END MS / TRACK J ----
 
 	// traditional very dark Lambert light model used in Doom 3, causes problems with deep normal maps
 	// float ldotN = saturate( dot3( localNormal, lightVector ) );
 
 	// View-dependent normal contrast
+	// ---- MS ( S-b2 BUMP ) ----
+#if MS_LIVE
+	const float vdContrastMin = 1.0 + ( 0.8 - 1.0 ) * pc.rpShading.w;
+	const float vdContrastMax = 1.0 + ( 1.0 - 1.0 ) * pc.rpShading.w;
+#elif !MS_DEF
     const float vdContrastMin = 0.8; // contrast head-on  (1.0 = no change, <1 flattens, >1 amplifies)
     const float vdContrastMax = 1.0; // contrast at grazing
+#endif
+	// ---- END MS ----
+#if !MS_DEF
 {
         float NdotV = saturate(viewVector.z);
         float grazing = 1.0 - NdotV; // 0 head-on, 1 grazing
@@ -175,16 +405,32 @@ void main( PS_IN fragment, out PS_OUT result )
         localNormal.xy *= contrast;
         localNormal = normalize(localNormal);
     }
-	
+#else
+	// the _def rows ( the owner's defaults of 2026-12-05 ): r_normalContrastScale 0, a flat contrast of 1. What is left of the
+	// block is its normalize, kept so the defaults draw what the _ext arm draws at 0
+	localNormal = normalize( localNormal );
+#endif
+
 	// Horizon-bent normal to tame stylistic deep normal premature shadowing
+	// ---- MS ( S-b2 BEND ) ----
+#if MS_LIVE
+	const float horizonBlendStrength = pc.rpShadingTune.x;
+	const float horizonBlendOffset = pc.rpShadingTune.y;
+#elif !MS_DEF
     const float horizonBlendStrength = 2.5;
     const float horizonBlendOffset = 0.15;
+#endif
 
+#if !MS_DEF
     float NbL = dot3(localNormal, lightVector);
     float NgL = lightVector.z;
 
     float3 N_lit = localNormal;
+#if MS_LIVE
+    if ((horizonBlendStrength > 0.0) && (NbL < horizonBlendOffset) && (NgL > 0.0))
+#else
     if ((NbL < horizonBlendOffset) && (NgL > 0.0))
+#endif
     {
         float blend = saturate(
         (horizonBlendOffset - NbL) * horizonBlendStrength
@@ -192,6 +438,11 @@ void main( PS_IN fragment, out PS_OUT result )
     );
         N_lit = normalize(lerp(localNormal, float3(0.0, 0.0, 1.0), blend));
     }
+#else
+	// the _def rows ( the owner's defaults of 2026-12-05 ): r_horizonBendStrength 0, no bend ( the _ext arm's test fails at 0 )
+    const float3 N_lit = localNormal;
+#endif
+	// ---- END MS ----
 
     float ldotN = saturate(dot3(N_lit, lightVector));
 	//puncho end
@@ -206,6 +457,234 @@ void main( PS_IN fragment, out PS_OUT result )
 #else
 	float lambert = ldotN;
 #endif
+#if defined( USE_SSS ) && USE_SSS
+	uint sssProfileId = 0u;
+	bool sssHasRmaod = false;
+	uint sssDebugMode = 0u;
+	SssDecodeMeta( uint( pc.rpLightFroxelParms.y + 0.5 ), sssProfileId, sssHasRmaod, sssDebugMode );
+	const float softInvShift = pc.rpLightFroxelParms.z;
+	int j14Class = 0;
+	float j14Str = 0.0;
+	float j14Thick = 0.0;
+	SssDecodeJ14( pc.rpSlotParms, j14Class, j14Str, j14Thick );
+	const float slotSssStr = pc.rpSlotParms.x;
+	const float slotSssBleed = pc.rpSlotParms.y;
+#if USE_PBR
+	const float sssSlotAlpha = sssHasRmaod ? specMapSRGB.a : 1.0;
+#else
+	const float sssSlotAlpha = 1.0;
+#endif
+	const bool isBackLit = ( j14Class == 4 ) ? ( lightVector.z * viewVector.z < 0.0 ) : ( lightVector.z < 0.0 );
+	if( emEarlyOut )
+	{
+		result.color = float4( 0.0, 0.0, 0.0, 1.0 );
+		return;
+	}
+	[branch]
+	if( isBackLit )
+	{
+		if( j14Class == 0 && sssProfileId == 0u )
+		{
+			result.color = float4( 0.0, 0.0, 0.0, 1.0 );
+			return;
+		}
+		const float4 sssModelPos = float4( fragment.texcoord7.xyz, 1.0 );
+		bool sssBeyondCascades = false;
+		const int sssShadowIndex = SssSelectShadowIndex( fragment.texcoord8.xyz, -fragment.texcoord9.z, sssBeyondCascades );
+		float sssLfTrans = 1.0;
+#if defined( USE_LIGHTFROXEL ) && USE_LIGHTFROXEL
+		const uint sssLfRow = uint( pc.rpLightFroxelParms.x + 0.5 );
+		if( sssLfRow > 0u )
+		{
+			const float3 sssLfPosRel = float3(
+				dot( sssModelPos, pc.rpModelMatrixX ),
+				dot( sssModelPos, pc.rpModelMatrixY ),
+				dot( sssModelPos, pc.rpModelMatrixZ ) );
+			sssLfTrans = LF_Transmittance( t_LightFroxelRows, t_LightFroxelAtlas, s_LightFroxelClamp, sssLfRow, sssLfPosRel );
+		}
+#endif
+		const float3 sssMx = pc.rpModelMatrixX.xyz;
+		const float3 sssMy = pc.rpModelMatrixY.xyz;
+		const float3 sssMz = pc.rpModelMatrixZ.xyz;
+		const float3 sssC0 = cross( sssMy, sssMz );
+		const float3 sssC1 = cross( sssMz, sssMx );
+		const float3 sssC2 = cross( sssMx, sssMy );
+		const float sssDet = dot( sssMx, sssC0 );
+		const bool sssValidInvM = ( abs( sssDet ) > 1e-12 );
+		const float sssInvDet = sssValidInvM ? ( 1.0 / sssDet ) : 0.0;
+		const float sssMask = ( slotSssStr > 0.0 ) ? sssSlotAlpha : 1.0;
+		float3 j14Add = float3( 0.0, 0.0, 0.0 );
+		float shadowTrans = 0.0;
+		if( j14Class > 0 && ( j14Class == 4 || !sssBeyondCascades ) )
+		{
+			if( j14Class == 4 && sssBeyondCascades )
+			{
+				shadowTrans = 1.0;
+			}
+			else
+			{
+				const float toLightWorldLen = length( fragment.texcoord8.xyz );
+				const float j14Step = ( LIGHT_PARALLEL != 0 ) ? j14Thick : min( j14Thick, toLightWorldLen * 0.5 );
+				float4 Pshadow = sssModelPos;
+				if( j14Class <= 3 && toLightWorldLen > 1e-6 && sssValidInvM )
+				{
+					const float3 dirW = fragment.texcoord8.xyz / toLightWorldLen;
+					const float3 stepLocal = ( sssC0 * dirW.x + sssC1 * dirW.y + sssC2 * dirW.z ) * ( j14Step * sssInvDet );
+					Pshadow = float4( sssModelPos.xyz + stepLocal, 1.0 );
+				}
+				const float rawSh = SssSampleRawShadowSM( Pshadow, sssShadowIndex, fragment.position.xy, ( j14Class == 4 ) ? 1.0 : 0.0 );
+				shadowTrans = ( j14Class == 4 ) ? saturate( max( rawSh, pc.rpJitterTexScale.z ) ) : ( saturate( 2.0 * rawSh - 1.0 ) * ( 1.0 - pc.rpJitterTexScale.z ) );
+			}
+			const float3 nRef = ( j14Class == 4 && viewVector.z < 0.0 ) ? -localNormal : localNormal;
+			j14Add = SssEvalJ14Term( j14Class, j14Str * sssMask, nRef, lightVector, viewVector ) * ( shadowTrans * sssLfTrans );
+		}
+		float3 sssAdd = float3( 0.0, 0.0, 0.0 );
+		float dbgChord = 0.0;
+		bool hasValidSss = false;
+		if( sssProfileId > 0u && j14Class != 4 && !sssBeyondCascades )
+		{
+			const sssProfile_t profile = t_SssProfiles[ min( sssProfileId, 63u ) ];
+			if( profile.color_mode.w > 0.5 )
+			{
+				const float4 shadowMatrixX = pc.rpShadowMatrices[ int( sssShadowIndex * 4 + 0 ) ];
+				const float4 shadowMatrixY = pc.rpShadowMatrices[ int( sssShadowIndex * 4 + 1 ) ];
+				const float4 shadowMatrixZ = pc.rpShadowMatrices[ int( sssShadowIndex * 4 + 2 ) ];
+				const float4 shadowMatrixW = pc.rpShadowMatrices[ int( sssShadowIndex * 4 + 3 ) ];
+				const float3 dPdxW = float3( dot( sssMx, sssDPdx ), dot( sssMy, sssDPdx ), dot( sssMz, sssDPdx ) );
+				const float3 dPdyW = float3( dot( sssMx, sssDPdy ), dot( sssMy, sssDPdy ), dot( sssMz, sssDPdy ) );
+				float3 gNW = cross( dPdyW, dPdxW );
+				const float gNWLen2 = dot( gNW, gNW );
+				float3 shrinkLocal = float3( 0.0, 0.0, 0.0 );
+				if( gNWLen2 > 1e-12 && sssValidInvM )
+				{
+					gNW *= rsqrt( gNWLen2 );
+					const bool useLightRef = ( abs( fragment.texcoord0.z ) >= abs( fragment.texcoord6.z ) );
+					const float3 refVecL = useLightRef ? ( pc.rpLocalLightOrigin.xyz - sssModelPos.xyz ) : ( pc.rpLocalViewOrigin.xyz - sssModelPos.xyz );
+					const float3 refVecW = float3( dot( sssMx, refVecL ), dot( sssMy, refVecL ), dot( sssMz, refVecL ) );
+					const float refDot = useLightRef ? fragment.texcoord0.z : fragment.texcoord6.z;
+					if( dot( gNW, refVecW ) * refDot < 0.0 )
+					{
+						gNW = -gNW;
+					}
+					shrinkLocal = ( sssC0 * gNW.x + sssC1 * gNW.y + sssC2 * gNW.z ) * ( -0.08 * sssInvDet );
+				}
+				const float4 Pshrunk = float4( sssModelPos.xyz + shrinkLocal, 1.0 );
+				const bool faceOk = ( LIGHT_PARALLEL != 0 ) || ( dot( shadowMatrixW.xyz, shadowMatrixW.xyz ) >= 1e-10 );
+				if( faceOk && dot4( Pshrunk, shadowMatrixW ) > 1e-6 )
+				{
+					float2 uvCaster = float2( dot4( Pshrunk, shadowMatrixX ), dot4( Pshrunk, shadowMatrixY ) ) / dot4( Pshrunk, shadowMatrixW );
+					bool zValid = false;
+#if USE_SHADOW_ATLAS
+					const float4 atlasOff = pc.rpShadowAtlasOffsets[ sssShadowIndex ];
+					const bool useCache = ( atlasOff.x >= 1.5 );
+					const float2 rectOrigin = float2( useCache ? ( atlasOff.x - 2.0 ) : atlasOff.x, atlasOff.y );
+					const float tileScale = pc.rpJitterTexScale.y * ( useCache ? pc.rpShadowCascadeFar.y : 1.0 );
+					uvCaster = uvCaster * tileScale + rectOrigin;
+					const float zMap = useCache
+						? SssSampleShadowDepthBilinear( t_ShadowCacheAtlas, uvCaster, rectOrigin, float2( tileScale, tileScale ), zValid )
+						: SssSampleShadowDepthBilinear( t_ShadowAtlas, uvCaster, rectOrigin, float2( tileScale, tileScale ), zValid );
+#else
+					const float zMap = SssSampleShadowDepthArrayBilinear( t_ShadowMapArray, uvCaster, sssShadowIndex, zValid );
+#endif
+					if( zValid )
+					{
+						const float worldR2Len = ( LIGHT_PARALLEL != 0 && sssValidInvM ) ? length( float3( dot( sssC0, shadowMatrixZ.xyz ), dot( sssC1, shadowMatrixZ.xyz ), dot( sssC2, shadowMatrixZ.xyz ) ) * abs( sssInvDet ) ) : 0.0;
+						const float d0 = SssComputeChordThickness( shadowMatrixZ, shadowMatrixW, sssModelPos, length( fragment.texcoord8.xyz ), zMap, softInvShift, LIGHT_PARALLEL != 0, worldR2Len );
+						if( d0 < 1e5 )
+						{
+							const float dEff = max( d0, profile.slabA_dMin.w );
+							const float back = saturate( -dot3( localNormal, lightVector ) );
+							const float3 Tslab = SssEvalSlabTransmittance( profile, dEff, dot3( viewVector, -lightVector ) );
+#if USE_PBR
+							const float3 sssF0 = lerp( _float3( 0.04 ), diffuseMap, specMapSRGB.g );
+#elif KENNY_PBR
+							float3 sssF0;
+							float sssUnusedRough;
+#if MS_LIVE || MS_DEF
+							PBRFromSpecmap( specMapSRGB.rgb, sssF0, sssUnusedRough, pc.rpShadingTune.z );
+#else
+							PBRFromSpecmap( specMapSRGB.rgb, sssF0, sssUnusedRough );
+#endif
+#else
+							const float3 sssF0 = specMapSRGB.rgb;
+#endif
+							sssAdd = Tslab * ( back * ( 1.0 - pc.rpJitterTexScale.z ) * sssLfTrans * sssMask ) * saturate( 1.0 - sssF0 );
+							dbgChord = saturate( dEff / 4.0 );
+							hasValidSss = true;
+						}
+					}
+				}
+			}
+		}
+		if( sssDebugMode == 2u )
+		{
+			const float dOut = hasValidSss ? dbgChord : shadowTrans;
+			result.color = float4( dOut, dOut, dOut, 1.0 );
+			return;
+		}
+		if( sssDebugMode == 3u )
+		{
+			result.color = ( slotSssStr > 0.0 ) ? float4( sssSlotAlpha, 0.0, 0.0, 1.0 ) : float4( 0.0, 0.0, 0.0, 1.0 );
+			return;
+		}
+		const float3 totalTrans = j14Add + sssAdd;
+		if( all( totalTrans <= 0.0 ) )
+		{
+			result.color = float4( 0.0, 0.0, 0.0, 1.0 );
+			return;
+		}
+		const float3 backLightColor = emOn ? ( lightProjRGB * lightFalloffRGB ) : sRGBToLinearRGB( lightProjRGB * lightFalloffRGB );
+#if USE_PBR
+		const bool backNoSpec = all( pc.rpSpecularModifier.xyz <= 0.0 ) && ( ( uint( pc.rpShading.z ) & 256u ) == 0u );
+		const float3 backDiffCol = backNoSpec ? diffuseMap : ( diffuseMap * ( 1.0 - specMapSRGB.g ) );
+#else
+		const float3 backDiffCol = diffuseMap;
+#endif
+		float3 backColor = totalTrans * backDiffCol * pc.rpDiffuseModifier.xyz * backLightColor * fragment.color.rgb;
+#if defined( USE_FROXEL_FOG ) && USE_FROXEL_FOG
+		backColor *= FroxelFogSamplePixel( fragment.position.xy, FroxelFogPixelViewDepth( fragment.position ) ).a;
+#endif
+		result.color = float4( backColor, 1.0 );
+		return;
+	}
+	if( sssDebugMode == 1u || sssDebugMode == 2u )
+	{
+		result.color = float4( 0.0, 0.0, 0.0, 1.0 );
+		return;
+	}
+#endif
+	// ---- MS ( S2 ) ----
+#if MS_LIVE
+	float facingGate = 1.0;
+	if( ( uint( pc.rpShading.z ) & 1u ) != 0u )
+	{
+		facingGate = saturate( 1.0 + MS_FACING_STEEPNESS * lightVector.z );
+		if( facingGate <= 0.0 )
+		{
+			result.color = float4( 0.0, 0.0, 0.0, 1.0 );
+			return;
+		}
+	}
+#elif MS_DEF
+	// the _def rows: S2 on by ruling. The exit here, before the shadow taps; the factor is formed again at the end from
+	// lightVector, which stays alive anyway, so no value is carried across the taps
+	// written as "not above 0" so that a NaN light vector leaves here too, as the _ext arm's saturate( NaN ) = 0 does
+	if( !( 1.0 + MS_FACING_STEEPNESS * lightVector.z > 0.0 ) )
+	{
+		result.color = float4( 0.0, 0.0, 0.0, 1.0 );
+		return;
+	}
+#endif
+	// ---- END MS ----
+	// ---- MS ( S-a F1 ) ----
+	// Every implicit-derivative read ( normal, emitter fwidth, falloff, projection, baseColor, specular )
+	// ran above; BlueNoise uses SampleLevel( 0 ). Leave early before shadow setup, taps, and BRDF.
+	if( emEarlyOut || lambert <= 0.0 )
+	{
+		result.color = float4( 0.0, 0.0, 0.0, 1.0 );
+		return;
+	}
+	// ---- END MS ----
 
 
 	//
@@ -423,6 +902,20 @@ void main( PS_IN fragment, out PS_OUT result )
 	rot.y = sin( random );
 
 	float shadowTexelSize = pc.rpScreenCorrectionFactor.z * pc.rpJitterTexScale.x;
+	const float4 atlasOff = pc.rpShadowAtlasOffsets[ shadowIndex ];
+	const bool useCache = ( atlasOff.x >= 1.5 );
+	const float2 rectOrigin = float2( useCache ? ( atlasOff.x - 2.0 ) : atlasOff.x, atlasOff.y );
+	float tileScale = pc.rpJitterTexScale.y;
+	if( useCache )
+	{
+		tileScale *= pc.rpShadowCascadeFar.y;
+		shadowTexelSize *= pc.rpShadowCascadeFar.y;
+	}
+	const float clampPad = useCache ? pc.rpShadowCascadeFar.w : pc.rpShadowCascadeFar.z;
+	const bool tileClamp = ( clampPad > 0.0 );
+	const float2 clampMin = tileClamp ? ( rectOrigin + clampPad ) : float2( -3.4e38, -3.4e38 );
+	const float2 clampMax = tileClamp ? ( rectOrigin + tileScale - clampPad ) : float2( 3.4e38, 3.4e38 );
+	const float2 shadowTexcoordAtlas = shadowTexcoord.xy * tileScale + rectOrigin;
 	for( int si = 0; si < 12; si++ )
 	{
 		float2 jitter = poissonDisk[si];
@@ -430,12 +923,11 @@ void main( PS_IN fragment, out PS_OUT result )
 		jitterRotated.x = jitter.x * rot.x - jitter.y * rot.y;
 		jitterRotated.y = jitter.x * rot.y + jitter.y * rot.x;
 
-		// [0 .. 1] -> rectangle in atlas transform
-		float2 shadowTexcoordAtlas = shadowTexcoord.xy * pc.rpJitterTexScale.y + pc.rpShadowAtlasOffsets[ shadowIndex ].xy;
+		float2 shadowTexcoordJittered = clamp( shadowTexcoordAtlas.xy + jitterRotated * shadowTexelSize, clampMin, clampMax );
 
-		float2 shadowTexcoordJittered = shadowTexcoordAtlas.xy + jitterRotated * shadowTexelSize;
-
-		shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordJittered.xy, receiver );
+		shadow += useCache
+			? t_ShadowCacheAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordJittered.xy, receiver )
+			: t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordJittered.xy, receiver );
 	}
 
 	shadow *= stepSize;
@@ -451,40 +943,63 @@ void main( PS_IN fragment, out PS_OUT result )
 	float shadow = 0.0;
 
 	float numSamples = pc.rpJitterTexScale.w;
-	float stepSize = 1.0 / numSamples;
 
-	float vogelPhi = BlueNoise( fragment.position.xy, 1.0 );
 	//float vogelPhi = InterleavedGradientNoiseAnim( fragment.position.xy, pc.rpJitterTexOffset.w );
 
-	//puncho start - every sample that takes screen derivatives is behind us, so a pixel the emitter
-	// cannot reach leaves before the taps and the BRDF
-	if( emEarlyOut )
+	// ---- MS ( S-a F2 ) ----
+	if( !beyondCascades )
 	{
-		result.color = float4( 0.0, 0.0, 0.0, 1.0 );
-		return;
-	}
-	//puncho end
-
-	float shadowTexelSize = pc.rpScreenCorrectionFactor.z * pc.rpJitterTexScale.x;
-	for( float si = 0.0; si < numSamples && !beyondCascades; si += 1.0 )
-	{
-		float2 jitter = VogelDiskSample( si, numSamples, vogelPhi );
-
+		float vogelPhi = BlueNoise( fragment.position.xy, 1.0 );
+		const uint sampleCount = min( uint( numSamples ), 64u );
+		const float invSqrtSamples = rsqrt( max( float( sampleCount ), 1.0 ) );
+		float vogelSinPhi, vogelCosPhi;
+		sincos( vogelPhi, vogelSinPhi, vogelCosPhi );
+		float shadowTexelSize = pc.rpScreenCorrectionFactor.z * pc.rpJitterTexScale.x;
 #if USE_SHADOW_ATLAS
-		// [0 .. 1] -> rectangle in atlas transform
-		float2 shadowTexcoordAtlas = shadowTexcoord.xy * pc.rpJitterTexScale.y + pc.rpShadowAtlasOffsets[ shadowIndex ].xy;
-
-		float2 shadowTexcoordJittered = shadowTexcoordAtlas + jitter * shadowTexelSize;
-
-		shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordJittered.xy, receiver );
+		const float4 atlasOff = pc.rpShadowAtlasOffsets[ shadowIndex ];
+		const bool useCache = ( atlasOff.x >= 1.5 );
+		const float2 rectOrigin = float2( useCache ? ( atlasOff.x - 2.0 ) : atlasOff.x, atlasOff.y );
+		float tileScale = pc.rpJitterTexScale.y;
+		if( useCache )
+		{
+			tileScale *= pc.rpShadowCascadeFar.y;
+			shadowTexelSize *= pc.rpShadowCascadeFar.y;
+		}
+		const float clampPad = useCache ? pc.rpShadowCascadeFar.w : pc.rpShadowCascadeFar.z;
+		const bool tileClamp = ( clampPad > 0.0 );
+		const float2 clampMin = tileClamp ? ( rectOrigin + clampPad ) : float2( -3.4e38, -3.4e38 );
+		const float2 clampMax = tileClamp ? ( rectOrigin + tileScale - clampPad ) : float2( 3.4e38, 3.4e38 );
+		const float2 shadowTexcoordAtlas = shadowTexcoord.xy * tileScale + rectOrigin;
+		[branch]
+		if( useCache )
+		{
+			for( uint si = 0u; si < sampleCount; ++si )
+			{
+				float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
+				float2 shadowTexcoordJittered = clamp( shadowTexcoordAtlas + jitter * shadowTexelSize, clampMin, clampMax );
+				shadow += t_ShadowCacheAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordJittered, receiver );
+			}
+		}
+		else
+		{
+			for( uint si = 0u; si < sampleCount; ++si )
+			{
+				float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
+				float2 shadowTexcoordJittered = clamp( shadowTexcoordAtlas + jitter * shadowTexelSize, clampMin, clampMax );
+				shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordJittered, receiver );
+			}
+		}
 #else
-		float3 shadowTexcoordJittered = float3( shadowTexcoord.xy + jitter * shadowTexelSize, shadowTexcoord.w );
-
-		shadow += t_ShadowMapArray.SampleCmpLevelZero( s_Shadow, shadowTexcoordJittered, receiver );
+		for( uint si = 0u; si < sampleCount; ++si )
+		{
+			float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
+			float3 shadowTexcoordJittered = float3( shadowTexcoord.xy + jitter * shadowTexelSize, shadowTexcoord.w );
+			shadow += t_ShadowMapArray.SampleCmpLevelZero( s_Shadow, shadowTexcoordJittered, receiver );
+		}
 #endif
+		shadow *= ( 1.0 / max( float( sampleCount ), 1.0 ) );
 	}
-
-	shadow *= stepSize;
+	// ---- END MS ----
 #endif
 
 #else
@@ -494,10 +1009,24 @@ void main( PS_IN fragment, out PS_OUT result )
 	uvShadow.x = shadowTexcoord.x;
 	uvShadow.y = shadowTexcoord.y;
 
-	// [0 .. 1] -> rectangle in atlas transform
-	uvShadow = uvShadow * pc.rpJitterTexScale.y + pc.rpShadowAtlasOffsets[ shadowIndex ].xy;
+	const float4 atlasOff = pc.rpShadowAtlasOffsets[ shadowIndex ];
+	const bool useCache = ( atlasOff.x >= 1.5 );
+	const float2 rectOrigin = float2( useCache ? ( atlasOff.x - 2.0 ) : atlasOff.x, atlasOff.y );
+	float tileScale = pc.rpJitterTexScale.y;
+	if( useCache )
+	{
+		tileScale *= pc.rpShadowCascadeFar.y;
+	}
+	const float clampPad = useCache ? pc.rpShadowCascadeFar.w : pc.rpShadowCascadeFar.z;
+	uvShadow = uvShadow * tileScale + rectOrigin;
+	if( clampPad > 0.0 )
+	{
+		uvShadow = clamp( uvShadow, rectOrigin + clampPad, rectOrigin + tileScale - clampPad );
+	}
 
-	float shadow = t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, uvShadow.xy, receiver );
+	float shadow = useCache
+		? t_ShadowCacheAtlas.SampleCmpLevelZero( s_Shadow, uvShadow.xy, receiver )
+		: t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, uvShadow.xy, receiver );
 #else
 	float3 uvzShadow;
 	uvzShadow.x = shadowTexcoord.x;
@@ -547,12 +1076,59 @@ void main( PS_IN fragment, out PS_OUT result )
 		shadow = 1.0;
 	}
 
+#if defined( USE_LIGHTFROXEL ) && USE_LIGHTFROXEL
+	const uint lfRow = uint( pc.rpLightFroxelParms.x + 0.5 );
+	if( lfRow > 0u )
+	{
+		const float3 lfPosRel = float3(
+			dot( modelPosition, pc.rpModelMatrixX ),
+			dot( modelPosition, pc.rpModelMatrixY ),
+			dot( modelPosition, pc.rpModelMatrixZ ) );
+		shadow *= LF_Transmittance( t_LightFroxelRows, t_LightFroxelAtlas, s_LightFroxelClamp, lfRow, lfPosRel );
+	}
+#endif
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE == 2
+	if( shadow > 0.0 )
+	{
+		shadow *= SlotPomSelfShadow( specUV, pomH, lightVector, pc.rpSlotParms, pomMip, pomFade, t_Specular, s_Material );
+	}
+#endif
+#if defined( USE_SSS ) && USE_SSS
+	if( sssDebugMode == 3u )
+	{
+		float3 wrapDbg = ( slotSssStr > 0.0 ) ? ( SssFrontSlotWrap( localNormal, lightVector, sssSlotAlpha, slotSssStr, slotSssBleed, ldotN ) * shadow ) : float3( 0.0, 0.0, 0.0 );
+#if defined( USE_FROXEL_FOG ) && USE_FROXEL_FOG
+		wrapDbg *= FroxelFogSamplePixel( fragment.position.xy, FroxelFogPixelViewDepth( fragment.position ) ).a;
+#endif
+		result.color = float4( wrapDbg, 1.0 );
+		return;
+	}
+#endif
+
+	// ---- MS ( S1; the _def rows keep the guard the defaults have had since S-b2: no NaN where L = -V ) ----
+#if MS_LIVE || MS_DEF
+	const float3 hvRaw = lightVector + viewVector;
+	const float hvLen2 = dot( hvRaw, hvRaw );
+	float3 halfAngleVector = ( hvLen2 > 1e-8 ) ? ( hvRaw * rsqrt( hvLen2 ) ) : localNormal;
+#else
 	float3 halfAngleVector = normalize( lightVector + viewVector );
+#endif
+	// ---- END MS ----
 	float hdotN = clamp( dot3( halfAngleVector, localNormal ), 0.0, 1.0 );
 
 #if USE_PBR
 	// RB: roughness 0 somehow is not shiny so we clamp it
 	float roughness = max( 0.045, specMapSRGB.r );
+	// ---- MS ( T1 ) ----
+#if MS_LIVE
+	if( specAAOn )
+	{
+		roughness = ApplySpecularAA( roughness, xSpecAdd );
+	}
+#elif MS_DEF
+	roughness = ApplySpecularAA( roughness, xSpecAdd );		// the _def rows: J12 on by ruling
+#endif
+	// ---- END MS ----
 	const float metallic = specMapSRGB.g;
 
 	// the vast majority of real-world materials (anything not metal or gems) have F(0)
@@ -564,7 +1140,12 @@ void main( PS_IN fragment, out PS_OUT result )
 	// derive diffuse and specular from albedo(m) base color
 	const float3 baseColor = diffuseMap;
 
+#if ( defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0 ) || ( defined( USE_SSS ) && USE_SSS )
+	const bool slotNoSpec = all( pc.rpSpecularModifier.xyz <= 0.0 ) && ( ( uint( pc.rpShading.z ) & 256u ) == 0u );
+	float3 diffuseColor = slotNoSpec ? baseColor : ( baseColor * ( 1.0 - metallic ) );
+#else
 	float3 diffuseColor = baseColor * ( 1.0 - metallic );
+#endif
 	float3 specularColor = lerp( dielectricColor, baseColor, metallic );
 
 // legacy fudgefactor spec+bump wrangling into "PBR", leave it alone unless touching backwards compat
@@ -573,9 +1154,37 @@ void main( PS_IN fragment, out PS_OUT result )
 	float3 specularColor;
 	float roughness;
 
+	// ---- MS ( S4 ) ----
+#if MS_LIVE || MS_DEF
+	PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness, pc.rpShadingTune.z );
+#else
 	PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness );
+#endif
+	// ---- END MS ----
+	// ---- MS ( T1 ) ----
+#if MS_LIVE
+	if( specAAOn )
+	{
+		roughness = ApplySpecularAA( roughness, xSpecAdd );
+	}
+#elif MS_DEF
+	roughness = ApplySpecularAA( roughness, xSpecAdd );		// the _def rows: J12 on by ruling
+#endif
+	// ---- END MS ----
+#else
+	// ---- MS ( T1 ) ----
+#if MS_LIVE
+	float roughness = EstimateLegacyRoughness( specMapSRGB.rgb );
+	if( specAAOn )
+	{
+		roughness = ApplySpecularAA( roughness, xSpecAdd );
+	}
+#elif MS_DEF
+	float roughness = ApplySpecularAA( EstimateLegacyRoughness( specMapSRGB.rgb ), xSpecAdd );		// the _def rows: J12 on
 #else
 	float roughness = EstimateLegacyRoughness( specMapSRGB.rgb );
+#endif
+	// ---- END MS ----
 
 	float3 diffuseColor = diffuseMap;
 	float3 specularColor = specMapSRGB.rgb; // RB: should be linear but it looks too flat
@@ -612,6 +1221,122 @@ void main( PS_IN fragment, out PS_OUT result )
     float rr = roughness * roughness;
     float rrrr = rr * rr;
 
+	// ---- MS ( A2 ) ----
+#if MS_LIVE
+	float D;
+	float Vis;
+	const float aniso = ( ( uint( pc.rpShading.z ) & 4u ) != 0u ) ? pc.rpSpecularModifier.w : 0.0;
+	// ---- TRACK J ( WP-J12b; fix F1, F2 ) ----
+	// the stretched pair, faded in from the round one ( NormalVarianceAlphas ): where the two alphas are equal the pixel
+	// takes the round lines below
+	float nvAlphaX = 0.0;
+	float nvAlphaY = 0.0;
+	[branch]
+	if( nvStretched )
+	{
+		NormalVarianceAlphas( rrrr, xSpecAdd, nvWideX, nvWideY, nvAlphaX, nvAlphaY );
+	}
+	const bool nvAniso = ( nvAlphaX != nvAlphaY );
+	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J10 ): the lamp's highlight, Karis's representative point ( BRDF.inc.hlsl, LampSpecHalfVector ), in this
+	// _ext twin only: a light with a lamp draws with it ( DrawSingleInteraction's drawLamp ), so the _def and plain rows keep
+	// today's code and registers. rpLocalLightOrigin.w holds the lamp, uniform for the draw: its radius R, s = R / d; on a
+	// parallel light MINUS s, sin of the sun's angular radius ( the sign for interaction.ps.hlsl, which has no parallel
+	// permutation ). The distance is the world vector to the light's origin ( texcoord8, as the forward loop's ).
+	// A draw without a lamp takes today's D in every arm's else ----
+	const bool lampOn = pc.rpLocalLightOrigin.w != 0.0;
+	float lampS = 0.0;
+	float3 lampH = halfAngleVector;
+	float lampHdotN = hdotN;
+	[branch]
+	if( lampOn )
+	{
+#if LIGHT_PARALLEL
+		lampS = abs( pc.rpLocalLightOrigin.w );
+#else
+		lampS = ( pc.rpLocalLightOrigin.w < 0.0 ) ? -pc.rpLocalLightOrigin.w : pc.rpLocalLightOrigin.w * rsqrt( max( dot3( fragment.texcoord8.xyz, fragment.texcoord8.xyz ), 1e-6 ) );
+#endif
+		lampS = LampGrazingFade( lampS, vdotN );		// a point light as the view grazes ( BRDF.inc.hlsl )
+		float lampVdotHUnused;
+		LampSpecHalfVector( lightVector, viewVector, localNormal, vdotN, lampS, lampH, lampHdotN, lampVdotHUnused );
+	}
+	// ---- END TRACK J ----
+	[branch]
+	if( aniso != 0.0 )
+	{
+		float ax, ay;
+		float3 anisoT, anisoB;
+		AnisoRoughness( rr, aniso, ax, ay );
+		// ---- TRACK J ( WP-J12b ) ----
+		[branch]
+		if( nvAniso )
+		{
+			// the material's pair on the stretched one: each axis's alpha times ( 1 +- the material's anisotropy ), A2's
+			// visibility kept, so where the two axes agree this is the line above
+			float unused;
+			AnisoRoughness( nvAlphaX, aniso, ax, unused );
+			AnisoRoughness( nvAlphaY, aniso, unused, ay );
+		}
+		// ---- END TRACK J ----
+		AnisoFrameTS( localNormal, anisoT, anisoB );
+		// ---- TRACK J ( WP-J10 ): a lamp's D at its representative half vector, times ( ax ay ) / ( ax' ay' ); the visibility stays ----
+		[branch]
+		if( lampOn )
+		{
+			const float lampAx = min( ax + 0.5 * lampS, 1.0 );
+			const float lampAy = min( ay + 0.5 * lampS, 1.0 );
+			D = Distribution_GGX_Aniso( lampHdotN, dot3( anisoT, lampH ), dot3( anisoB, lampH ), ax, ay ) * ( ( ax * ay ) / ( lampAx * lampAy ) );
+		}
+		else
+		// ---- END TRACK J ----
+		{
+			D = Distribution_GGX_Aniso( hdotN, dot3( anisoT, halfAngleVector ), dot3( anisoB, halfAngleVector ), ax, ay );
+		}
+		Vis = Visibility_SmithGGXAniso( vdotN, ldotN, dot3( anisoT, viewVector ), dot3( anisoB, viewVector ), dot3( anisoT, lightVector ), dot3( anisoB, lightVector ), ax, ay );
+	}
+	else
+	{
+		// ---- TRACK J ( WP-J12b ) ----
+		[branch]
+		if( nvAniso )
+		{
+			// D from the stretched pair in A2's frame; the visibility stays the round one ( below ), and the pair starts
+			// from the round alpha, so D has no step where a pixel enters this branch
+			float3 anisoT, anisoB;
+			AnisoFrameTS( localNormal, anisoT, anisoB );
+			// ---- TRACK J ( WP-J10 ): the lamp, as in the anisotropic arm above ----
+			[branch]
+			if( lampOn )
+			{
+				const float lampAx = min( nvAlphaX + 0.5 * lampS, 1.0 );
+				const float lampAy = min( nvAlphaY + 0.5 * lampS, 1.0 );
+				D = Distribution_GGX_Aniso( lampHdotN, dot3( anisoT, lampH ), dot3( anisoB, lampH ), nvAlphaX, nvAlphaY ) * ( ( nvAlphaX * nvAlphaY ) / ( lampAx * lampAy ) );
+			}
+			else
+			// ---- END TRACK J ----
+			{
+				D = Distribution_GGX_Aniso( hdotN, dot3( anisoT, halfAngleVector ), dot3( anisoB, halfAngleVector ), nvAlphaX, nvAlphaY );
+			}
+		}
+		else
+		// ---- END TRACK J ----
+		{
+			// ---- TRACK J ( WP-J10 ): the lamp, as in the anisotropic arm above ----
+			[branch]
+			if( lampOn )
+			{
+				D = LampSpecD( rr, rrrr, lampHdotN, lampS, PI );
+			}
+			else
+			// ---- END TRACK J ----
+			{
+				float D_denom = (hdotN * hdotN) * (rrrr - 1.0) + 1.0;
+				D = rrrr / (PI * D_denom * D_denom);
+			}
+		}
+		Vis = Visibility_SmithGGXHammon(vdotN, ldotN, rr);
+	}
+#else
 	// Disney/GGX normal distribution
     float D_denom = (hdotN * hdotN) * (rrrr - 1.0) + 1.0;
     float D = rrrr / (PI * D_denom * D_denom);
@@ -619,21 +1344,60 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	// Hammon visibility
     float Vis = Visibility_SmithGGXHammon(vdotN, ldotN, rr);
+#endif
+	// ---- END MS ----
 	
 	// Schlick Fresnel at the micro-facet (use vdotH, not vdotN)
     float3 F = Fresnel_Schlick(specularColor, vdotH);
 
 // legacy fudgefactor spec+bump wrangling into "PBR", leave it alone unless touching backwards compat
+	// ---- TRACK J ( WP-J10 ): a lamp's highlight takes the Fresnel of its own microfacet ( specF ); the diffuse share ( S3 )
+	// keeps F. specF is picked in a branch and multiplied in today's place, and its V.H comes from lampH here, so a draw without
+	// a lamp computes today's product: a second product inside the branch, or LampSpecHalfVector's V.H carried out of the
+	// first branch, changed the compiler's code for every draw of this twin ( one pixel on alphalabs1 ) ----
+#if MS_LIVE
+	float3 specF = F;
+	[branch]
+	if( lampOn )
+	{
+		specF = Fresnel_Schlick( specularColor, clamp( dot3( viewVector, lampH ), 0.0, 1.0 ) );
+	}
+#if KENNY_PBR
+    float3 specularLight = D * Vis * specF * ldotN * PI * pc.rpSpecularModifier.rgb;
+#else
+    float3 specularLight = D * Vis * specF * ldotN * pc.rpSpecularModifier.rgb;
+#endif
+#else
 #if KENNY_PBR
     float3 specularLight = D * Vis * F * ldotN * PI * pc.rpSpecularModifier.rgb;
 #else
     float3 specularLight = D * Vis * F * ldotN * pc.rpSpecularModifier.rgb;
 #endif
+#endif
+	// ---- END TRACK J ----
 
 	// multiple-scattering energy compensation (analytic Ess; no DFG LUT in the direct path)
 	float  singleScatterEnergy = EnvBRDFEnergyApprox( roughness, vdotN );
 	float3 energyCompensation  = 1.0 + specularColor * ( 1.0 / max( singleScatterEnergy, 1e-3 ) - 1.0 );
 	specularLight *= energyCompensation;
+
+	// ---- WP-RETRO ( Wave 1A ) ----
+#if MS_LIVE
+	[branch]
+	if( ( ( uint( pc.rpShading.z ) & 64u ) != 0u ) && ( pc.rpDiffuseModifier.w >= 1.0 ) )
+	{
+#if KENNY_PBR
+		const float retroKenny = PI;
+#else
+		const float retroKenny = 1.0;
+#endif
+		specularLight = RetroDirectSpecular(
+			specularLight, localNormal, lightVector, viewVector, vdotN, ldotN,
+			Vis, rr, rrrr, specularColor, pc.rpSpecularModifier.rgb, energyCompensation,
+			PI, retroKenny, lampOn, lampS, aniso, nvAniso, nvAlphaX, nvAlphaY, pc.rpDiffuseModifier.w );
+	}
+#endif
+	// ---- END WP-RETRO ----
 
 
 #if 0
@@ -642,10 +1406,86 @@ void main( PS_IN fragment, out PS_OUT result )
 #endif
 
 	//float3 diffuseColor = mix( diffuseMap, F0, metal ) * pc.rpDiffuseModifier.xyz;
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE == 1
+	float ldotNDiff = lambert;
+	if( int( pc.rpSlotParms.w + 0.5 ) == SLOT_KIND_CURVATURE )
+	{
+		ldotNDiff = SlotCurvatureLdotN( lambert, specMapSRGB.a, pc.rpSlotParms.x, pc.rpSlotParms.y );
+	}
+	float3 diffuseLight = diffuseColor * ldotNDiff * ( pc.rpDiffuseModifier.xyz );
+#elif defined( USE_SSS ) && USE_SSS
+	float3 sssDiffFactor = float3( lambert, lambert, lambert );
+	if( slotSssStr > 0.0 )
+	{
+		sssDiffFactor = SssFrontSlotWrap( localNormal, lightVector, sssSlotAlpha, slotSssStr, slotSssBleed, lambert );
+	}
+	float3 diffuseLight = diffuseColor * sssDiffFactor * ( pc.rpDiffuseModifier.xyz );
+#else
 	float3 diffuseLight = diffuseColor * lambert * ( pc.rpDiffuseModifier.xyz );
+#endif
+	// ---- MS ( S1 ) ----
+#if MS_LIVE
+	const int diffuseModel = int( pc.rpShading.x + 0.5 );
+	[branch]
+	if( diffuseModel > 0 )
+	{
+		const float nvLit = saturate( dot3( viewVector, N_lit ) );
+		const float nhLit = saturate( dot3( halfAngleVector, N_lit ) );
+		diffuseLight *= DiffuseModelFactor( diffuseModel, pc.rpShading.y, ldotN, nvLit, dot3( lightVector, viewVector ), ldotH, nhLit, roughness );
+	}
+#endif
+	// ---- END MS ----
+
+	// ---- MS ( S3 ) ----
+#if MS_LIVE && USE_PBR
+	if( ( ( uint( pc.rpShading.z ) & 2u ) != 0u ) && ( diffuseModel < 3 ) && any( pc.rpSpecularModifier.rgb > 0.0 ) )
+	{
+		diffuseLight *= saturate( 1.0 - F );
+	}
+#elif MS_DEF && USE_PBR
+	// the _def rows: S3 on by ruling, the diffuse model Lambert
+	if( any( pc.rpSpecularModifier.rgb > 0.0 ) )
+	{
+		diffuseLight *= saturate( 1.0 - F );
+	}
+#endif
+	// ---- END MS ----
+	// ---- MS ( S2 ) ----
+#if MS_LIVE
+	diffuseLight *= facingGate;
+	specularLight *= facingGate;
+#elif MS_DEF
+	{
+		const float facingGate = saturate( 1.0 + MS_FACING_STEEPNESS * lightVector.z );
+		diffuseLight *= facingGate;
+		specularLight *= facingGate;
+	}
+#endif
+	// ---- END MS ----
 
 	float3 color = ( diffuseLight + specularLight ) * lightColor * fragment.color.rgb * shadow;
 
+	// ---- TRACK J ( WP-J9 ): the AO microshadow, as LL_EvaluateRecord's ( lightrecord.inc.hlsl ): the same two calls, the same
+	// two tests, on today's product, behind the map's shadow. ldotN is the bent normal's. rpPSXDistortions.w is r_aoMicroShadows ----
+#if USE_PBR
+	[branch]
+	if( pc.rpPSXDistortions.w > 0.0 )
+	{
+		const float microCone = LK_MicroShadowCone( specMapSRGB.b, rrrr );
+		if( microCone > 0.0 )
+		{
+			color *= LK_MicroShadow( microCone, vdotN, ldotN, pc.rpPSXDistortions.w );
+		}
+	}
+#endif
+	// ---- END TRACK J ----
+
 	result.color.rgb = color;
 	result.color.a = 1.0;
+
+#if defined( USE_FROXEL_FOG ) && USE_FROXEL_FOG
+	// V5: the light is added ( ONE, ONE ), so the fog dims it by the transmittance to the glass; the fog's own light behind
+	// the glass is the apply's. The emEarlyOut return above writes black, which needs no fog ( consultant CN2-2 )
+	result.color.rgb *= FroxelFogSamplePixel( fragment.position.xy, FroxelFogPixelViewDepth( fragment.position ) ).a;
+#endif
 }

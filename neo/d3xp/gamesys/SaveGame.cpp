@@ -98,7 +98,10 @@ idSaveGame::idSaveGame( idFile* savefile, idFile* stringTableFile, int saveVersi
 
 	// Put NULL at the start of the list so we can skip over it.
 	objects.Clear();
+	objects.SetGranularity( 1024 );	//puncho - E-R4-6 (L-D1; Opus reviewer B): 16 a step made 2,000 copies at 32,000 entities
 	objects.Append( NULL );
+	//puncho - E-R4-6 (L-D1): 16,384 buckets, about two objects a bucket at 32,000 entities; the NULL is not hashed
+	objectHash.Clear( 16384, 16384 );
 
 	curStringTableOffset = 0;
 
@@ -164,6 +167,7 @@ bool idSaveGame::Close()
 	objectBytes = counter.count - objectStart;	//puncho - P2b.1.10k
 
 	objects.Clear();
+	objectHash.Free();	//puncho - E-R4-6 (L-D1)
 
 #if !defined( ID_RETAIL )
 	//puncho start - P2b.1.10k: g_testSaveOverflow's plants
@@ -345,7 +349,39 @@ idSaveGame::AddObject
 */
 void idSaveGame::AddObject( const idClass* obj )
 {
-	objects.AddUnique( obj );
+	//puncho start - E-R4-6 (L-D1): as objects.AddUnique, through the hash; the indices come out in the same order
+	if( FindObject( obj ) < 0 )
+	{
+		objectHash.Add( ( int )( ( uintptr_t )obj >> 4 ), objects.Append( obj ) );
+	}
+	//puncho end
+}
+
+/*
+================
+idSaveGame::FindObject
+
+E-R4-6 (L-D1): objects.FindIndex through objectHash: the object's index, 0 for NULL, -1 for an object not in the list
+================
+*/
+int idSaveGame::FindObject( const idClass* obj ) const
+{
+	if( obj == NULL )
+	{
+		return 0;
+	}
+	// the key does not go through GenerateKey: Add and First mask it themselves, and GenerateKey masks with the mask of the
+	// default size (1,023), which Clear( 16384, 16384 ) does not change before the first Add allocates: the first object went
+	// into a bucket no later lookup searched
+	const int key = ( int )( ( uintptr_t )obj >> 4 );
+	for( int i = objectHash.First( key ); i != -1; i = objectHash.Next( i ) )
+	{
+		if( objects[ i ] == obj )
+		{
+			return i;
+		}
+	}
+	return -1;
 }
 
 /*
@@ -665,7 +701,7 @@ void idSaveGame::WriteObject( const idClass* obj )
 {
 	int index;
 
-	index = objects.FindIndex( obj );
+	index = FindObject( obj );	//puncho - E-R4-6 (L-D1): through the hash, as objects.FindIndex
 	if( index < 0 )
 	{
 		gameLocal.DPrintf( "idSaveGame::WriteObject - WriteObject FindIndex failed\n" );
@@ -1042,7 +1078,7 @@ void idSaveGame::WriteRenderLight( const renderLight_t& renderLight )
 	}
 
 	//puncho start - emitter block, field by field, and only when it is enabled ( G0 section 7 ): every
-	// other render light costs one bool. The two pads are not written
+	// other render light costs one bool. The pad is not written
 	const emitterData_t& e = renderLight.emitter;
 	WriteBool( e.enabled );
 	if( e.enabled )
@@ -1066,6 +1102,7 @@ void idSaveGame::WriteRenderLight( const renderLight_t& renderLight )
 		WriteFloat( e.effectAmount );
 		WriteFloat( e.effectPhase );
 		WriteBool( e.energyClamp );
+		WriteByte( e.textureMode );		// TRACK J ( WP-J26 ): from BUILD_NUMBER_SAVE_VERSION_EMIT_TEXTURE
 	}
 	//puncho end
 }
@@ -2181,6 +2218,12 @@ void idRestoreGame::ReadRenderEntity( renderEntity_t& renderEntity )
 	renderEntity.maxVisDist = renderEntity.minVisPixels = 0.0f;
 	renderEntity.cullShadow = 0;
 	renderEntity.lodScale = 1.0f;
+	// WP-J21, WP-J27: neither is in the stream ( its format is unchanged ). An idLight sets both again from its dict, on its
+	// visual model in its Restore and on its modelTarget by an event once every object is restored; every other entity gets
+	// the defaults: it glows, with the view's bloom ( a cleared style )
+	renderEntity.noGlow = false;
+	renderEntity.entityFlags = RE_FLAG_NONE;		// H7: not in save stream; clear to default on restore
+	memset( &renderEntity.bloomStyle, 0, sizeof( renderEntity.bloomStyle ) );
 	ReadModel( renderEntity.hModel );
 
 	ReadInt( renderEntity.entityNum );
@@ -2258,6 +2301,23 @@ void idRestoreGame::ReadRenderLight( renderLight_t& renderLight )
 	renderLight.maxVisDist = renderLight.minVisPixels = 0.0f;
 	renderLight.primarySun = false;		// X0: neither field is in the stream; an idLight re-reads both from its dict,
 	renderLight.forwardMode = 0;			// every other owner ( an FX light restored into uncleared memory ) gets the defaults
+	renderLight.volumetricMode = 0;		// V2: the same
+	renderLight.fogAlbedo = 0.0f;			// V4: the same
+	renderLight.fogEmissionBias = 0.0f;	// V7: the same ( glow 1 )
+	renderLight.fogEdge = 0.0f;				// V7: the same ( hard sides )
+	renderLight.noGlow = false;				// WP-J21: the same ( emit_glow 1 )
+	renderLight.lampRadius = 0.0f;			// WP-J10: the same ( a point )
+	renderLight.shadowSoftness = 0.0f;		// WP-J10: the same ( absent )
+	renderLight.sunAngle = 0.0f;			// WP-J10: the same ( a point )
+	renderLight.bounceSet = 0;				// WP-J29: the same ( the baked base; idLight::RestoreRenderLight derives its key again )
+	renderLight.bounceId = 0;				// WP-J29: the same ( its identity, derived again with the key )
+	renderLight.causticMode = 0;			// WP-J16: derived again by idLight::RestoreRenderLight from spawnArgs
+	renderLight.causticAmp8 = 0;
+	renderLight.noSpecularDiffuseOnly = false;
+	renderLight.bouncePad[0] = 0;
+	renderLight.mediaShadows = 0;			// WP-L1: reserved 0 in Phase 0
+	renderLight.fogAlbedoOwn = 0;			// TRACK J ( WP-J23 ): the same ( no key: the cvar's albedo; idLight reads its key again )
+	renderLight.dynamicShadowFlags = RL_DYNSHADOW_NONE;
 	ReadMat3( renderLight.axis );
 	ReadVec3( renderLight.origin );
 
@@ -2313,7 +2373,7 @@ void idRestoreGame::ReadRenderLight( renderLight_t& renderLight )
 
 	//puncho start - emitter block, the mirror of WriteRenderLight: the flag, then the rest only when it is
 	// set. A disabled block, and a save from before emitters, read as the cleared block the parse makes;
-	// the two pads are not in the stream and stay 0
+	// the pad is not in the stream and stays 0
 	emitterData_t& e = renderLight.emitter;
 	memset( &e, 0, sizeof( e ) );
 	if( GetBuildNumber() >= BUILD_NUMBER_SAVE_VERSION_EMITTERS )
@@ -2340,6 +2400,16 @@ void idRestoreGame::ReadRenderLight( renderLight_t& renderLight )
 			ReadFloat( e.effectAmount );
 			ReadFloat( e.effectPhase );
 			ReadBool( e.energyClamp );
+			// TRACK J ( WP-J26 ): emit_texture; an older save's emitter is today's ( 0 ). A value past 2 from a damaged stream is 0, as
+			// the parse reads one
+			if( GetBuildNumber() >= BUILD_NUMBER_SAVE_VERSION_EMIT_TEXTURE )
+			{
+				ReadByte( e.textureMode );
+				if( e.textureMode >= EMT_COUNT )
+				{
+					e.textureMode = EMT_OWN;
+				}
+			}
 		}
 	}
 	//puncho end
@@ -2428,6 +2498,9 @@ void idRestoreGame::ReadRenderView( renderView_t& view )
 	{
 		ReadFloat( view.shaderParms[ i ] );
 	}
+
+	// WP-J1: not saved; the effect that sets it brings its term back in its next frame
+	view.exposureStops = 0.0f;
 }
 
 /*

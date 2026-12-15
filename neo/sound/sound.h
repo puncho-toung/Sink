@@ -482,7 +482,11 @@ public:
 	// prints memory info
 	virtual void			PrintMemInfo( MemInfo_t* mi ) = 0;
 
-	//puncho - DLvt (AXDLEB-21, DR-586): moved after PrintMemInfo, the last virtual; idlib is built without the define
+	//puncho - P2b.0.2: the buffer bytes of every sample (listSamples' sum, defaulted ones included); count is the
+	// number holding bytes. Returns -1/count 0 under s_noSound. The AL device holds a second copy, not counted here.
+	virtual int64			GetSampleBytes( int& count ) const = 0;
+
+	//puncho - DLvt (AXDLEB-21, DR-586): after the last unguarded virtual; idlib is built without the define
 #if defined( USE_SOUND_MIXER )
 	//puncho - DL2 (R-DL-3, R-DL-4): the distance law's editor interface (sndDistanceQuery_t above). RefreshDistance
 	// checks every edit before it applies any; the caller installs its game fields (spawnArgs, refSound) only on true

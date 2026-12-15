@@ -71,6 +71,15 @@ idCVar g_cinematicMaxSkipTime(		"g_cinematicMaxSkipTime",	"600",			CVAR_GAME | C
 
 idCVar g_muzzleFlash(				"g_muzzleFlash",			"1",			CVAR_GAME | CVAR_ARCHIVE | CVAR_BOOL, "show muzzle flashes" );
 idCVar g_projectileLights(			"g_projectileLights",		"1",			CVAR_GAME | CVAR_ARCHIVE | CVAR_BOOL, "show dynamic lights on projectiles" );
+idCVar g_dynamicEmitterLights(		"g_dynamicEmitterLights",	"1",			CVAR_GAME | CVAR_ARCHIVE | CVAR_BOOL, "use dynamic shadow-casting emitter lights for flashlight, muzzle flashes, projectiles, and FX" );
+idCVar g_flashlightOpticalPattern(	"g_flashlightOpticalPattern", "1",			CVAR_GAME | CVAR_ARCHIVE | CVAR_BOOL, "enable procedural optical lens rings and reflector pattern on the flashlight emitter" );
+idCVar g_projectileMinLightRadius(	"g_projectileMinLightRadius", "128",		CVAR_GAME | CVAR_ARCHIVE | CVAR_FLOAT, "minimum emission radius (world units) for light-emitting projectiles", 0.0f, 512.0f );
+idCVar g_projectileMaxShadows(		"g_projectileMaxShadows",	"3",			CVAR_GAME | CVAR_ARCHIVE | CVAR_INTEGER, "maximum simultaneous dynamic projectile emitters that cast shadow maps (closest/brightest win; remainder stay unshadowed)", 0, 32 );
+idCVar g_dynamicBounceVpls(			"g_dynamicBounceVpls",		"1",			CVAR_GAME | CVAR_ARCHIVE | CVAR_BOOL, "enable dynamic bounced-light VPL emitters from flashlight, projectiles, and explosions" );
+idCVar g_bounceVplMax(				"g_bounceVplMax",			"6",			CVAR_GAME | CVAR_ARCHIVE | CVAR_INTEGER, "maximum simultaneous dynamic bounce VPL emitters", 0, 16 );
+idCVar g_bounceVplMaxShadows(		"g_bounceVplMaxShadows",	"2",			CVAR_GAME | CVAR_ARCHIVE | CVAR_INTEGER, "maximum dynamic bounce VPL emitters that cast shadow maps", 0, 16 );
+idCVar g_bounceVplGain(				"g_bounceVplGain",			"2.8",			CVAR_GAME | CVAR_ARCHIVE | CVAR_FLOAT, "intensity multiplier for dynamic bounce VPL emitters", 0.0f, 8.0f );
+idCVar g_restoreBfgEffects(		"g_restoreBfgEffects",		"1",			CVAR_GAME | CVAR_ARCHIVE | CVAR_BOOL, "restore removed Doom 3: BFG Edition environmental effects such as Delta X phasing" );
 idCVar g_bloodEffects(				"g_bloodEffects",			"1",			CVAR_GAME | CVAR_ARCHIVE | CVAR_BOOL, "show blood splats, sprays and gibs" );
 idCVar g_monsters(					"g_monsters",				"1",			CVAR_GAME | CVAR_BOOL, "" );
 idCVar g_decals(					"g_decals",					"1",			CVAR_GAME | CVAR_ARCHIVE | CVAR_BOOL, "show decals such as bullet holes" );
@@ -155,6 +164,19 @@ idCVar ai_showHealth(				"ai_showHealth",			"0",			CVAR_GAME | CVAR_BOOL, "Draws
 idCVar ai_profile(					"ai_profile",				"0",			CVAR_GAME | CVAR_INTEGER, "1 = time the idAI think buckets and open their Optick scopes; 0 = counts only" );
 idCVar g_aiStats(					"g_aiStats",				"0",			CVAR_GAME | CVAR_INTEGER, "1 = AI rows in the com_showFPS 4 window; 2 = plus one aistats: console line per second and a COMBAT_KILL line per death; 3 = plus the five slowest idAI" );
 idCVar ai_profileLog(				"ai_profileLog",			"",				CVAR_GAME, "file name: appends one CSV row per tic to <fs_savepath>/aiprofile/<name>.csv; empty closes the file" );
+//puncho end
+//puncho start - P2b.0.3 (plans/map-graph/stages/S2b-0-gates-measurements.md §6): the entity pass profile in ai_profileLog's
+// appended columns; host-side measurement, not archived, synced or cheat-flagged
+idCVar g_passProfile(				"g_passProfile",			"0",			CVAR_GAME | CVAR_INTEGER, "1 = time RunFrame's entity passes into ai_profileLog's pass columns, one whole tic in g_passProfileEvery entity by entity; 2 = plus L2 misses, cycles and instructions around the whole passes (Linux perf counters; falls back to 1 when they cannot open)", 0, 2 );
+idCVar g_passProfileEvery(			"g_passProfileEvery",		"8",			CVAR_GAME | CVAR_INTEGER, "g_passProfile times one whole tic in this many, so a timed tic's walk, think sum and walk overhead come from the same entities", 1, 1024 );
+//puncho end
+//puncho start - P2b.2.1a (plans/map-graph/stages/S2b-2-entity-tables.md K3, K5, K6): the hot table (d3xp/EntityHot.h);
+// latched once per tic, host-side, neither synced nor archived
+idCVar g_entityTable(				"g_entityTable",			"0",			CVAR_GAME | CVAR_BOOL, "1 = keep the hot table's active mirror in the active list's order; 0 = walk the active list as stock does" );
+idCVar g_entityTableVerify(			"g_entityTableVerify",		"0",			CVAR_GAME | CVAR_BOOL | CVAR_CHEAT, "compare every hot table row with its entity, and the active mirror with the list, at the end of each tic; prints the first 8 differences (listEntityTable's hotMismatch counts them all)" );
+idCVar g_entityPassWalks(			"g_entityPassWalks",		"1",			CVAR_GAME | CVAR_BOOL, "with g_entityTable 1, RunFrame's think walks, RunTimeGroup2 and RunSharedThink walk the hot table's active mirror, in the active list's order; 0 = they walk the active list (bisection)" );	//puncho - P2b.2.2a
+idCVar g_entityPassDormancy(		"g_entityPassDormancy",		"1",			CVAR_GAME | CVAR_BOOL, "with g_entityTable 1, RunEntityThink runs CheckDormant for the dormancy classes (idAI, idFuncSmoke, idPhantomObjects, idMover_Periodic) before their Think and does not call a sleeper's Think; 0 = each Think tests dormancy first, as stock (bisection)" );	//puncho - P2b.2.2b-i
+idCVar ai_thinkPhases(				"ai_thinkPhases",			"0",			CVAR_GAME | CVAR_BOOL | CVAR_CHEAT, "with g_entityTable 1 and its mirror walks, the think walk runs every idAI as one block per tic in entity order, each phase over every monster before the next: dormancy, sense, decide (the pain flags cleared after each monster's own decide), move, present; 0 = each idAI thinks whole at its turn in the walk, as stock" );	//puncho - P2b.2.6
 //puncho end
 //puncho start - ai-combat (plans/ai-combat/00-PLAN.md §2.7): host-side measurement; not archived, synced or cheat-flagged
 idCVar ai_benchSeed(				"ai_benchSeed",				"0",			CVAR_GAME | CVAR_INTEGER, "seed of the game's random number generator at map load in single player; 0 = stock (0); multiplayer keeps the server's seed" );
@@ -345,6 +367,7 @@ idCVar g_testParticle(				"g_testParticle",			"0",			CVAR_GAME | CVAR_INTEGER, "
 idCVar g_testParticleName(			"g_testParticleName",		"",				CVAR_GAME, "name of the particle being tested by the particle editor" );
 idCVar g_testModelRotate(			"g_testModelRotate",		"0",			CVAR_GAME, "test model rotation speed" );
 idCVar g_testPostProcess(			"g_testPostProcess",		"",				CVAR_GAME, "name of material to draw over screen" );
+idCVar g_testViewExposure(			"g_testViewExposure",		"0",			CVAR_GAME | CVAR_FLOAT, "test: an exposure offset in stops for the player view, as an effect of the view would set it", -10.0f, 4.0f );
 idCVar g_testModelAnimate(			"g_testModelAnimate",		"0",			CVAR_GAME | CVAR_INTEGER, "test model animation,\n"
 																							"0 = cycle anim with origin reset\n"
 																							"1 = cycle anim with fixed origin\n"
@@ -371,6 +394,22 @@ idCVar g_gameReviewPause(			"g_gameReviewPause",		"10",			CVAR_GAME | CVAR_NETWO
 idCVar g_CTFArrows(					"g_CTFArrows",				"1",			CVAR_GAME | CVAR_NETWORKSYNC | CVAR_BOOL, "draw arrows over teammates in CTF" );
 
 idCVar net_clientPredictGUI(		"net_clientPredictGUI",		"1",			CVAR_GAME | CVAR_BOOL, "test guis in networking without prediction" );
+//puncho start - R6.1 (Game_interest.h): the host's, read at a map load. Server info cvars: the host's values go to every
+// client with the match parameters before its map spawns (idGameLocal::NetInterestLatch reads them from there)
+idCVar net_mapOrdinals(				"net_mapOrdinals",			"1",			CVAR_GAME | CVAR_BOOL | CVAR_NOCHEAT | CVAR_SERVERINFO, "the host of a multiplayer game, read at a map load: the map entity of ordinal i takes entity slot 8 + i - 1 on every machine, and run-time entities start above the map's slots" );
+idCVar net_mapOrdinalHeadroom(		"net_mapOrdinalHeadroom",	"1024",			CVAR_GAME | CVAR_INTEGER | CVAR_NOCHEAT | CVAR_SERVERINFO, "the host, with net_mapOrdinals, read at a map load: replicated slots a map must leave for run-time entities, or it is refused", 0, 32502 );
+//puncho end
+//puncho start - R6.2, R6.3 (Game_interest.h)
+idCVar net_interest(				"net_interest",				"0",			CVAR_GAME | CVAR_BOOL | CVAR_NOCHEAT, "the host, with net_mapOrdinals: each peer is sent the entities near its player; a client deletes the rest and builds them again from its map file" );
+idCVar net_interestRadius(			"net_interestRadius",		"16384",		CVAR_GAME | CVAR_FLOAT | CVAR_NOCHEAT, "net_interest: a managed entity inside this distance of a peer's player and in its PVS is sent", 0.0f, 131072.0f );
+idCVar net_interestHysteresis(		"net_interestHysteresis",	"1024",			CVAR_GAME | CVAR_FLOAT | CVAR_NOCHEAT, "net_interest: an entity a peer holds lingers while inside the radius plus this", 0.0f, 131072.0f );
+idCVar net_interestNearRadius(		"net_interestNearRadius",	"2048",			CVAR_GAME | CVAR_FLOAT | CVAR_NOCHEAT, "net_interest: inside this distance an entity is sent whatever the PVS says", 0.0f, 131072.0f );
+idCVar net_interestPVS(				"net_interestPVS",			"1",			CVAR_GAME | CVAR_BOOL | CVAR_NOCHEAT, "net_interest: beyond the near radius an entity must be in the player's PVS" );
+idCVar net_interestLinger(			"net_interestLinger",		"20",			CVAR_GAME | CVAR_INTEGER | CVAR_NOCHEAT, "net_interest: accepted snapshots an entity a peer holds stays after it left the radius or the PVS", 0, 255 );
+idCVar net_interestCreateBudget(	"net_interestCreateBudget",	"64",			CVAR_GAME | CVAR_INTEGER | CVAR_NOCHEAT, "net_interest: entity groups that may enter a peer's snapshot with one accepted snapshot", 1, 32768 );
+idCVar net_eventHoldMs(				"net_eventHoldMs",			"0",			CVAR_GAME | CVAR_INTEGER | CVAR_NOCHEAT, "a client with net_mapOrdinals: server milliseconds an entity event waits for an entity that is not there yet", 0, 60000 );
+idCVar net_interestStatics(			"net_interestStatics",		"1",			CVAR_GAME | CVAR_BOOL | CVAR_NOCHEAT | CVAR_SERVERINFO, "the host, with net_mapOrdinals, read at a map load (server info, as net_mapOrdinals): a map entity that is not networkSync, not bound and of no managed class is never sent; a removed one is named by the removed bits" );
+//puncho end
 
 idCVar g_grabberHoldSeconds(		"g_grabberHoldSeconds",		"3",			CVAR_GAME | CVAR_FLOAT | CVAR_CHEAT, "number of seconds to hold object" );
 idCVar g_grabberEnableShake(		"g_grabberEnableShake",		"1",			CVAR_GAME | CVAR_BOOL | CVAR_CHEAT, "enable the grabber shake" );
@@ -380,8 +419,8 @@ idCVar g_grabberDamping(			"g_grabberDamping",			"0.5",			CVAR_GAME | CVAR_FLOAT
 
 idCVar g_xp_bind_run_once(          "g_xp_bind_run_once",		"0",			CVAR_GAME | CVAR_BOOL | CVAR_ARCHIVE, "Rebind all controls once for D3XP." );
 
-idCVar g_dormantDistance( "g_dormantDistance", "1", CVAR_GAME | CVAR_BOOL, "enable authored distance dormancy" );
-idCVar g_dormantRadiusScale( "g_dormantRadiusScale", "1", CVAR_GAME | CVAR_FLOAT, "scale authored dormancy radius" );
+idCVar g_dormantDistance( "g_dormantDistance", "1", CVAR_GAME | CVAR_BOOL, "enable the distance tier: authored radii, or under g_dormantDistanceFirst every dormancy entity" );
+idCVar g_dormantRadiusScale( "g_dormantRadiusScale", "1", CVAR_GAME | CVAR_FLOAT, "scale the dormancy radius: authored, or under g_dormantDistanceFirst the world's too" );
 idCVar g_dormantWakeBudget( "g_dormantWakeBudget", "4", CVAR_GAME | CVAR_INTEGER, "nonurgent distance wakes per tic; zero unlimited" );
 idCVar g_dormantWakeUrgent( "g_dormantWakeUrgent", "1024", CVAR_GAME | CVAR_FLOAT, "distance for urgent wakes" );
 idCVar g_dormantWakeMaxDelay( "g_dormantWakeMaxDelay", "250", CVAR_GAME | CVAR_INTEGER, "maximum deferred wake delay in game milliseconds" );
@@ -389,6 +428,15 @@ idCVar g_dormantStats( "g_dormantStats", "0", CVAR_GAME | CVAR_BOOL, "collect ke
 idCVar g_showDormancy( "g_showDormancy", "0", CVAR_GAME | CVAR_INTEGER, "1 colored bounds; 2 distance/radius labels" );
 idCVar g_dormantCatchUp( "g_dormantCatchUp", "1", CVAR_GAME | CVAR_BOOL, "run authored catch-up hook after long dormant sleep" );
 idCVar g_dormantCatchUpMinMs( "g_dormantCatchUpMinMs", "5000", CVAR_GAME | CVAR_INTEGER, "minimum dormant duration for catch-up" );
+//puncho start - P2b.2.2b-ii (plans/map-graph/stages/S2b-2-entity-tables.md K7): distance-first dormancy on every map; host-side,
+// neither synced nor archived
+idCVar g_dormantDistanceFirst( "g_dormantDistanceFirst", "1", CVAR_GAME | CVAR_BOOL, "1 = sleep by distance alone, connected or not: dormant_radius, else the world radius" );
+idCVar g_dormantWorldRadius( "g_dormantWorldRadius", "10240", CVAR_GAME | CVAR_FLOAT, "world dormancy radius when the worldspawn sets none (its dormant_radius 0 turns it off); read at map load" );
+//puncho end
+// TRACK J ( WP-J22 ): read by idMapFile::Parse by name ( idlib ), so the game, the AAS compiler and the editor's save read it alike;
+// rbdmap has no such cvar and never merges a relight patch. Not archived; 0 until the run's end ( ledger ruling 6 )
+idCVar g_relight( "g_relight", "1", CVAR_GAME | CVAR_BOOL, "1 = a map loads its lights as emitters from maps/<map>_relight.map ( the converted retail maps ), merged before the _extra_ents patches; read at map load. A save restores its lights as saved, so a game saved at one value and loaded at the other keeps its lights until the map loads again, and a world record drops the state of the lights the switch changed" );
+// TRACK J end
 
 // RB: new game mode vars
 idCVar ng_classicFlashlight(		"ng_classicFlashlight",		"0",			CVAR_GAME | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "Classic flash light weapon" );

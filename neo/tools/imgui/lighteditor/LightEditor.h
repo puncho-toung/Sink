@@ -54,6 +54,35 @@ enum ELightType
 	LIGHT_SUN
 };
 
+// WP-J27: a light's own bloom, the bloom_* keys ( the Bloom tab, every light; RenderWorld.h's BLOOM_KEY_* ). Every shape's
+// values are held, read and written whatever the shape, so the keys of the shape not chosen stay on the light and come back
+// when it is chosen again; the game reads only the chosen shape's ( idLight::ParseBloomStyle, whose defaults and clamps these
+// follow )
+class LightBloom
+{
+public:
+	int			shape;			// bloom_shape: BLOOM_STYLE_VIEW, BLOOM_STYLE_STAR or BLOOM_STYLE_GLOW
+	float		intensity;		// bloom_intensity, 0 to 4, 1 by default
+	bool		hotBoostOwn;	// bloom_hot_boost is on the light; without it the light takes the view's hot boost
+	float		hotBoost;		// bloom_hot_boost in stops, 0 to 8; written only where hotBoostOwn
+	int			spikes;			// star: bloom_spikes, the arms through the lamp, 1 to 7 ( n arms are 2n points ), 3 by default
+	float		spikeRotation;	// star: bloom_spike_rotation, 0 to 1, 0.5
+	float		spikeRadius;	// star: bloom_spike_radius, the arms' length, 0 to 1, 0
+	float		spikeBlur;		// star: bloom_spike_blur, the arms' width, 0 to 1, 0
+	float		spikeSpread;	// star: bloom_spike_spread, 0 to 1, 0
+	float		spikeRatio;		// star: bloom_spike_ratio, -1 to 1, 0
+	float		spikeRinging;	// star: bloom_spike_ringing, 0 to 1, 0.75
+	float		spikeShift;		// star: bloom_spike_shift, 0 to 1, 0.1
+	float		spikeFalloff;	// star: bloom_spike_falloff, 0 to 1, 0
+	float		glowRadius;		// glow: bloom_glow_radius, 0 to 1, 1
+	float		glare;			// glow: bloom_glare, 0 to 1, 0
+
+	void		Defaults();
+	void		FromDict( const idDict* e );
+	void		ToDict( idDict* e ) const;			// a key only where it is not its default, else "" ( deleted )
+	bool		Same( const LightBloom& other ) const;
+};
+
 class LightInfo
 {
 public:
@@ -71,6 +100,7 @@ public:
 	idVec3		color;
 
 	bool		hasLightOrigin;
+	bool		hasEntityRotation;	// TRACK J ( J-d editor, C5 ): a light_origin light whose dict has "rotation", the fixture's own axis: ToDict leaves that key and writes the light's as light_rotation
 	idVec3		origin;
 	idAngles	angles;			// RBDOOM specific, saved to map as "angles"
 	idVec3		scale;			// not saved to .map
@@ -82,10 +112,40 @@ public:
 	int			lightStyle;		// RBDOOM specific, saved to map as "style"
 	bool		primarySun;		// spawnarg "primarySun": this sun is the map's primary sun ( D42, D73 )
 	int			forwardMode;	// spawnarg "forward": 0 = auto, 1 = forward list, 2 = legacy
+	// V7: the fog keys ( the Fog tab; volumetric also in the Misc options ). shaderParm3 is a fog light's distance ( above 1 )
+	// or its faint strength ( 0 to 1 ), 1 when absent; ToDict writes the tab's value for a fog light the tab edited
+	// ( fogParm3Edited ), else the key's text as read ( fogParm3Read ): on another light it is the material's to read
+	float		fogParm3;
+	idStr		fogParm3Read;	// the key's text as read, empty when the light had none: ToDict writes it back unless the tab edited a fog light's density
+	bool		fogParm3Edited;
+	bool		fogAlbedoOwn;	// TRACK J ( WP-J23 ): spawnarg "fog_albedo" is on the light ( 0 included ); without it the fog scatters r_volumetricFogLightAlbedo
+	float		fogAlbedo;		// spawnarg "fog_albedo", 0 to 1; written only where fogAlbedoOwn
+	float		fogEmission;	// spawnarg "fog_emission", the glow, 0 to 8, 1 by default
+	float		fogEdge;		// spawnarg "fog_edge", soft sides in units, 0 = hard
+	int			volumetricMode;	// spawnarg "volumetric": 0 = automatic, 1 = always, 2 = never
+	bool		mediaShadows;	// WP-L1: spawnarg "mediaShadows", 0 by default: 1 = cast volumetric media shadows onto surfaces and fog
+	bool		emitGlow;		// WP-J21: spawnarg "emit_glow", 1 by default: 0 = the light's fog and its visual model give no bloom glow ( the Bloom tab, every light )
+	LightBloom	bloom;			// WP-J27: the bloom_* keys ( the Bloom tab, every light )
+	// ---- TRACK J ( WP-J10 ): the lamp's size and the shadow's softness ----
+	float		lampRadius;			// spawnarg "lamp_radius", 0 to 256 units, 0 = a point ( deleted when 0 )
+	bool		shadowSoftnessOwn;	// spawnarg "shadow_softness" is on the light; without it the softness follows lamp_radius
+	float		shadowSoftness;		// spawnarg "shadow_softness", 0.4 to 4, 1 = today's edge; written only where shadowSoftnessOwn
+	float		sunAngle;			// spawnarg "sun_angle", a sun only: its angular diameter in degrees, 0 to 30, 0 = a point ( deleted when 0 )
+	float		sunAzimuth;			// TRACK J ( J-d editor, V6 ): a sun's azimuth as read or set, in degrees: what ToDict and the panel show where the direction holds none ( straight up or down )
+	bool		hasSunAngles;		// TRACK J ( J-d editor ): the light's dict has "sun_azimuth" or "sun_elevation" ( a number ); a sun then writes both, from lightCenter
+	// ---- END TRACK J ----
+	char		bounceSet[32];		// TRACK J ( WP-J29 ): spawnarg "bounce_set" as written, "" = absent ( deleted when empty ); zero-filled for the memcmp of the whole struct
 
 	emitterData_t	emitter;			// the emitter and emit_* keys; disabled on a texture light
 	bool		autoRange;			// emit_auto_range, read by the editors only
 	bool		hasEmitterBlock;	// the light carries emit keys, kept while it is a texture light
+	// TRACK J ( WP-J26 ): an emitter at emit_texture 2, held as the texture light it is drawn as: emitter.enabled is false here, so
+	// every texture branch of the editor shapes it, and ToDict writes the block back enabled at 2 with the texture light's keys
+	bool		pictureEmitter;
+	// TRACK J ( WP-J26, Carbon's review 3 ): a light read at emit_texture 2 without a curve key of its own ( only emitter, emit_texture,
+	// emit_glow and the effect's ): its block holds the parse's defaults, and the preview writes them onto the light, so a switch to
+	// 0 or 1 seeds the curve as for a light that never had one. Cleared when it becomes an emitter on the curve
+	bool		noCurveKeys;
 
 	LightInfo();
 
@@ -98,6 +158,14 @@ public:
 	void		FromDict( const idDict* e );
 	void		ToDict( idDict* e );
 };
+
+// V7: the Fog tab's controls without a light in their arguments, for track M's panel too ( WP-M1 ): Density ( 0 to 100,
+// logarithmic over a fog distance of 8,192 to 32 units ) and Distance, bound to one distance, with a line that says what is
+// left of the light behind the fog at the medium's rate; and the scattering albedo. Each returns true on a change
+float		LightFogDensityToDistance( float density );
+float		LightFogDistanceToDensity( float distance );
+bool		DrawFogDensityControls( float& distance, float rate );
+bool		DrawFogAlbedoControl( float& albedo );
 
 // D24 / plan 3.5: one light committed in this session, keyed by entityName. The locator part
 // (isNew .. indexHint) is resolved once, at the light's first commit.
@@ -186,12 +254,21 @@ private:
 
 	LightInfo			original;
 	idDict				originalEmit;	// the light's emitter and emit_* keys at selection or its last commit; Cancel puts back exactly these
+	// TRACK J ( WP-J26, Carbon's review 3 ): a light's texture light shape, the frustum keys with the rotation keys they are in
+	// ( CopyFrustumKeys ): originalFrustum at selection or its last commit, which Cancel puts back where original's ToDict deletes it
+	// ( a converted light's kept keys ); keptFrustum the shape the light had when it last stopped being drawn as a texture light ( its
+	// selection, or the switch from 2 or from Source: Texture to the curve ), which the switch to 2 reads ( SwitchKeys ): the preview
+	// deletes the frustum at the first edit at 0 or 1, and a spot at 1 turns to its beam
+	idDict				originalFrustum;
+	idDict				keptFrustum;
+	idStr				textureRefused;	// TRACK J ( WP-J26, Carbon's review 2 ): the material last refused in the Texture combo at 1 or 2
 	LightInfo			cur; // current status of the light
 	LightInfo			curNotMoving;
 
 	idEntity*			lightEntity;
 
 	idList<idStr>		textureNames;
+	idList<idStr>		fogMaterialNames;	// V7: the fog light materials the Fog tab lists
 	int					currentTextureIndex;
 	idImage*			currentTexture;
 	const idMaterial*	currentTextureMaterial;
@@ -200,12 +277,26 @@ private:
 	idList<idStr>		styleNames;
 	int					currentStyleIndex;
 
-	// the LightKind tab the panel last showed (true = Emitter); it mirrors ImGui's tab bar, not the light
-	bool				tabShowsEmitter;
+	// TRACK J ( J-d editor, the layout ): the panel's Fog & Volumetrics section opens itself for a fog light when it is
+	// selected ( Init raises this, the panel's next frame takes it ). The Emitter and Texture tabs, and the flag that
+	// mirrored them, are gone: the source is a selector in the panel's header
+	bool				panelOpenFog;
 
-	// the colour the panel shows beside the intensity (_color over its largest channel); kept while the
-	// intensity is 0, so a light turned black shows the colour it was given
-	idVec3				panelHue;
+	// TRACK J ( J-d editor ): the panel's tint ( a colour with its own brightness, channels 0 to 1 ) and intensity ( a
+	// multiplier, 0 to 8 ); _color = tint * intensity. Each control changes only its own half. The pair is split again from
+	// _color ( PanelTintSync ) only when cur.color is no longer the colour the pair last wrote or was split from
+	// ( panelColorShown ): a selection ( Reset clears panelTintValid ), an undo, Cancel, the T modal, a reload
+	bool				panelTintValid;
+	idVec3				panelTint;
+	float				panelIntensity;
+	idVec3				panelColorShown;
+
+	// TRACK J ( J-d editor ): a sun's aim as the panel shows it, in degrees, kept the same way against the light_center it
+	// stands for, so the azimuth survives a sun aimed straight up or down, where the direction no longer holds it
+	bool				panelSunAimValid;
+	float				panelSunAzimuth;
+	float				panelSunElevation;
+	idVec3				panelSunCenterShown;
 
 	// G0 9: the mapper unticked Equilateral on an emitter omni; it stays unticked until ticked again or the
 	// editor closes, whatever a re-read of a light with equal radii says (RV-C-ET-08). Cleared by Open
@@ -260,6 +351,11 @@ private:
 	idVec3				lastAim;				// the aim point P of the last AUTO frame, for the reticle
 	bool				lastAimHit;
 	bool				applyPending;			// ST-3: cur was written this frame and is not yet on the entity
+	// TRACK J ( J-d editor ), the Carbon review's fixes
+	bool				entityTouched;			// C5: a preview or an undo wrote the selected entity since its selection or last commit; Cancel on an untouched light writes nothing
+	bool				panelWantsText;			// C9: the panel had a text field active in its last frame ( WantsViewLock: no walking while typing )
+	bool				panelPopupOpen;			// V8: the panel had a popup open in its last frame ( KeyEvent: Escape closes it, not the light )
+	bool				escapePressed;			// V8: Escape came for the panel ( KeyEvent ); its next frame cancels the light
 	idStr				hintText;				// UI-5 / D48: a transient note on the state line ("saved <name>")
 	int					hintUntilFrame;			// ... shown until this frame
 
@@ -279,6 +375,13 @@ private:
 	void				LoadLightTextures();
 	static bool			TextureItemsGetter( void* data, int idx, const char** out_text );
 	void				LoadCurrentTexture();
+	void				SelectCurrentTexture();	// V7: the Texture tab's combo index of cur.strTexture, and its image
+	bool				DrawFogTab();
+	bool				DrawBloomTab();		// WP-J27
+	bool				DrawTextureChoice();	// TRACK J ( WP-J26 ): the Texture combo and its image, a texture light's and an emitter's at emit_texture 1
+	void				SwitchKeys( idDict& keys ) const;	// TRACK J ( WP-J26, Carbon's review 3 ): the keys the "Light from" switch reads
+	void				KeepTextureShape();					// TRACK J ( WP-J26 ): keptFrustum from cur, before it leaves the texture light's shape
+	static bool			FogMaterialItemsGetter( void* data, int idx, const char** out_text );
 
 	void				TempApplyChanges();
 	bool				SaveChanges( bool flushNow, bool onlyThisLight );
@@ -322,8 +425,12 @@ private:
 		lastAim.Zero();
 		lastAimHit = false;
 		applyPending = false;
+		entityTouched = false;
+		panelWantsText = false;
+		panelPopupOpen = false;
+		escapePressed = false;
 		hintUntilFrame = 0;
-		tabShowsEmitter = true;	// a new tab bar opens on its first tab
+		panelOpenFog = false;
 		equilateralUnticked = false;
 
 		Reset();
@@ -356,12 +463,16 @@ public:
 		return editorOpen && easyMode;
 	}
 
-	inline bool			WantsViewLock() const
-	{
-		return EasyModeActive() && easyState == EASY_MODAL;
-	}
+	// a modal gesture, or ( TRACK J, J-d editor, C9 ) a text field of the panel being typed in: the usercmd keys are polled
+	// apart from the events ImGui takes, so without this "1e2" typed into a field walks the player
+	bool				WantsViewLock() const;
 
 	bool				KeyEvent( int keyNum, bool down );
+	void				ShowPanel();			// TRACK J ( J-d editor, V1 ): out of easy mode, for le_panel
+	// TRACK J ( WP-J26 ): le_emitTexture and le_save, the capture rig's hands on the panel: the emit_texture choice on the selected
+	// light, applied, and the panel's save ( Ctrl+S ). False, said, without a selected light or ( the first ) on a texture light
+	bool				CommandEmitTexture( int mode );
+	bool				CommandSave();
 	void				RunFrame();
 	void				Open();
 	void				Close();

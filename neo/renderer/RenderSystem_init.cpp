@@ -65,7 +65,7 @@ If you have questions concerning this license or the applicable additional terms
 // DeviceContext bypasses RenderSystem to work directly with this
 idGuiModel* tr_guiModel;
 
-idCVar r_maxSortedDrawSurfs( "r_maxSortedDrawSurfs", "65535", CVAR_RENDERER | CVAR_INTEGER, "maximum ambient draw surfaces before the 16-bit sort index clamps", 1, 65535 );
+idCVar r_maxSortedDrawSurfs( "r_maxSortedDrawSurfs", "262144", CVAR_RENDERER | CVAR_INTEGER, "the most ambient draw surfaces a view sorts; the surfaces above it are dropped and counted (the sort key has 18 bits for a surface's position)", 1, MAX_SORTED_DRAW_SURFS );
 
 // functions that are not called every frame
 glconfig_t	glConfig;
@@ -82,17 +82,25 @@ idCVar r_debugContext( "r_debugContext", "0", CVAR_RENDERER, "Enable various lev
 idCVar r_useValidationLayers( "r_useValidationLayers", "1", CVAR_INTEGER | CVAR_INIT | CVAR_NEW, "1 is just the NVRHI and 2 will turn on additional DX12, VK validation layers" );
 
 // RB: disabled 16x MSAA
-#if ID_MSAA
-	idCVar r_antiAliasing( "r_antiAliasing", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, " 0 = None\n 1 = TAA 1x\n 2 = TAA + SMAA 1x\n 3 = MSAA 2x\n 4 = MSAA 4x\n", 0, ANTI_ALIASING_MSAA_4X );
-#else
-	idCVar r_antiAliasing( "r_antiAliasing", "2", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, " 0 = None\n 1 = SMAA 1x\n 2 = TAA", 0, ANTI_ALIASING_TAA );
-#endif
+// ---- TRACK J ( WP-J32 ): SMAA removed ( the owner's word, plan row 367 ); the owner's list: 1 SSAA, 2 TAA. A config saved
+// with 2 keeps TAA, one saved with SMAA ( 1 ) runs SSAA ----
+// ---- TRACK J ( WP-J17 ): the owner's ruling of 2026-11-28: 3 "Yes" is MSAA + TAA ( until now SSAA + TAA ), the default until 2026-12-05, at
+// r_msaa 4 ( the owner's "4x (over the bound)" ); 4 is MSAA alone. A config saved with 3 now runs MSAA + TAA ----
+// the owner's defaults of 2026-12-05 ( his graphics settings as the defaults ): MSAA alone ( 4 ), always v-sync ( 2 ), borderless
+// full screen ( -2 ); with r_bloomGlow 0.35 and the shading set's r_specularAA 1, r_legacyMetalRamp 0.3, r_normalContrastScale 0,
+// r_horizonBendStrength 0, r_horizonBendOffset 0 ( the _def rows hold them )
+idCVar r_antiAliasing( "r_antiAliasing", "4", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, " 0 = None\n 1 = SSAA ( supersampling alone, r_supersample )\n 2 = TAA\n 3 = Yes ( MSAA + TAA, r_msaa )\n 4 = MSAA ( alone, r_msaa; the default )", 0, ANTI_ALIASING_MSAA );
+idCVar r_supersample( "r_supersample", "1.5", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT | CVAR_NEW, "supersampling's factor an axis, 1 to 2 in quarters ( the System Options panel's 2x is 1.5, its 4x 2 ): the scene is drawn at this times the window's size and shrunk before the tonemap. Acts at r_antiAliasing 1 only", 1.0f, 2.0f );
+idCVar r_supersampleMaxPixels( "r_supersampleMaxPixels", "34000000", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "developer: the most render pixels supersampling draws; the factor is lowered a quarter at a time until the render size fits it and 16384 ( or the device's largest texture ) a side", 1, 1 << 28 );
+idCVar r_msaa( "r_msaa", "4", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, "MSAA's samples a pixel: 2, 4 or 8 ( the System Options panel's Samples ); 3 counts as 2, 5 to 7 as 4. Acts at r_antiAliasing 3 ( Yes: MSAA + TAA ) and 4 ( MSAA alone ); a count the graphics card cannot make falls back to its largest, said once on the console", 2, 8 );
+idCVar r_msaaAlphaToCoverage( "r_msaaAlphaToCoverage", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "developer, WP-J17: under MSAA the depth prepass draws alpha-tested surfaces ( grates, foliage ) with alpha to coverage; 0 cuts them by the alpha test alone, as without MSAA" );
+// ---- END TRACK J ----
 // RB end
 idCVar r_vidMode( "r_vidMode", "0", CVAR_ARCHIVE | CVAR_RENDERER | CVAR_INTEGER, "fullscreen video mode number" );
 idCVar r_displayRefresh( "r_displayRefresh", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NOCHEAT, "optional display refresh rate option for vid mode", 0.0f, 240.0f );
 // SRS - redefined mode -2 to be borderless fullscreen, implemented borderless modes -2 and -1 for Windows and linux/macOS (SDL)
 // DG: add mode -2 for SDL, also defaulting to windowed mode, as that causes less trouble on linux
-idCVar r_fullscreen( "r_fullscreen", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "-2 = borderless fullscreen, -1 = borderless window, 0 = windowed, 1 = full screen on monitor 1, 2 = full screen on monitor 2, etc" );
+idCVar r_fullscreen( "r_fullscreen", "-2", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "-2 = borderless fullscreen, -1 = borderless window, 0 = windowed, 1 = full screen on monitor 1, 2 = full screen on monitor 2, etc" );
 // DG end
 idCVar r_customWidth( "r_customWidth", "1280", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "custom screen width. set r_vidMode to -1 to activate" );
 idCVar r_customHeight( "r_customHeight", "720", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "custom screen height. set r_vidMode to -1 to activate" );
@@ -109,22 +117,25 @@ idCVar r_checkBounds( "r_checkBounds", "0", CVAR_RENDERER | CVAR_BOOL, "compare 
 idCVar r_useNodeCommonChildren( "r_useNodeCommonChildren", "1", CVAR_RENDERER | CVAR_BOOL, "stop pushing reference bounds early when possible" );
 idCVar r_useShadowSurfaceScissor( "r_useShadowSurfaceScissor", "1", CVAR_RENDERER | CVAR_BOOL, "scissor shadows by the scissor rect of the interaction surfaces" );
 
-idCVar r_maxAnisotropicFiltering( "r_maxAnisotropicFiltering", "8", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "limit aniso filtering" );
+// the System Options panel's Texture Filtering row ( the owner's word, 2026-11-28 ). Its console name is new: saved configs and
+// profiles hold r_maxAnisotropicFiltering 8, the old default, which reached only the images' own samplers while the lit passes
+// ran at 16; under the old name they would turn the lit passes down to 8. The C++ name stays, so no header changes
+idCVar r_maxAnisotropicFiltering( "r_textureAnisotropy", "16", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "anisotropic filtering of textures, 1 ( off ) to 16: the images' own samplers and the lit passes' common ones" );
 idCVar r_useTrilinearFiltering( "r_useTrilinearFiltering", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "Extra quality filtering" );
 // RB: not used anymore
 idCVar r_mocOccluderMinPixels( "r_mocOccluderMinPixels", "0", CVAR_RENDERER | CVAR_FLOAT, "skip occluder surfaces smaller than this projected diameter" );
 idCVar r_mocOccluderMaxDist( "r_mocOccluderMaxDist", "0", CVAR_RENDERER | CVAR_FLOAT, "skip occluder surfaces beyond this distance" );
-idCVar r_mocTriangleBudget( "r_mocTriangleBudget", "0", CVAR_RENDERER | CVAR_INTEGER, "maximum occluder triangles submitted per view; zero unlimited" );
-idCVar r_mocFixes( "r_mocFixes", "0", CVAR_RENDERER | CVAR_INTEGER, "MOC fixes: 1 spot depth, 2 whole tiles, 4 near-plane proxies, 8 culled-light log" );
+idCVar r_mocTriangleBudget( "r_mocTriangleBudget", "32768", CVAR_RENDERER | CVAR_INTEGER, "maximum occluder triangles submitted per view; zero unlimited" );
+idCVar r_mocFixes( "r_mocFixes", "7", CVAR_RENDERER | CVAR_INTEGER, "MOC fixes: 1 spot depth, 2 whole tiles, 4 near-plane proxies, 8 culled-light log" );
 idCVar r_lightGatherGrid( "r_lightGatherGrid", "0", CVAR_RENDERER | CVAR_INTEGER, "minimum area refs for spatial light gather; zero off" );
 idCVar r_lightGatherCell( "r_lightGatherCell", "1024", CVAR_RENDERER | CVAR_FLOAT, "minimum light-gather XY cell extent" );
 idCVar r_lightGatherCompare( "r_lightGatherCompare", "0", CVAR_RENDERER | CVAR_BOOL, "count refs the spatial gather drops that the plain walk would pass at its table or light bounds test" );
-idCVar r_modelLod( "r_modelLod", "0", CVAR_RENDERER | CVAR_BOOL, "discover model LOD siblings at next map load" );
+idCVar r_modelLod( "r_modelLod", "1", CVAR_RENDERER | CVAR_BOOL, "discover model LOD siblings at next map load" );	//puncho - R7.3: was 0
 idCVar r_modelLodPixels( "r_modelLodPixels", "256 128 64", CVAR_RENDERER | 0, "LOD projected diameter thresholds" );
 idCVar r_modelLodScale( "r_modelLodScale", "1", CVAR_RENDERER | CVAR_FLOAT, "scale model LOD thresholds" );
 idCVar r_showModelLod( "r_showModelLod", "0", CVAR_RENDERER | CVAR_BOOL, "label selected frontend model LOD" );
-idCVar r_viewDistance( "r_viewDistance", "8192", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "full-detail radius before the outer visibility fade band", 1024.0f, 8192.0f );
-idCVar r_distanceCull( "r_distanceCull", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable distance and projected-size culling" );
+idCVar r_viewDistance( "r_viewDistance", "65536", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "full-detail radius before the outer visibility fade band", 1024.0f, 65536.0f );	//puncho - R7.2: was 8192 with a range of 1024 to 8192
+idCVar r_distanceCull( "r_distanceCull", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable distance and projected-size culling" );	//puncho - R7.2: was 0
 idCVar r_cullDistanceScale( "r_cullDistanceScale", "1", CVAR_RENDERER | CVAR_FLOAT, "scale authored visibility distances" );
 idCVar r_cullPixelsScale( "r_cullPixelsScale", "1", CVAR_RENDERER | CVAR_FLOAT, "scale authored minimum projected sizes" );
 idCVar r_cullFadeFraction( "r_cullFadeFraction", "0.15", CVAR_RENDERER | CVAR_FLOAT, "fraction of light visibility range faded" );
@@ -140,7 +151,7 @@ idCVar r_cameraRelative( "r_cameraRelative", "1", CVAR_RENDERER | CVAR_INTEGER |
 // reports the compile-time switch only: set/+set can override a ROM cvar, so nothing may test it ( test ID_REVERSED_Z )
 idCVar r_reversedZ( "r_reversedZ", ID_REVERSED_Z ? "1" : "0", CVAR_RENDERER | CVAR_ROM | CVAR_NEW, "reports whether this build uses reversed-Z (compile-time)" );
 
-idCVar r_swapInterval( "r_swapInterval", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "0 = tear, 1 = swap-tear where available, 2 = always v-sync" );
+idCVar r_swapInterval( "r_swapInterval", "2", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "0 = tear, 1 = swap-tear where available, 2 = always v-sync" );
 
 idCVar r_gamma( "r_gamma", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "changes gamma tables", 0.5f, 3.0f );
 idCVar r_brightness( "r_brightness", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "changes gamma tables", 0.5f, 2.0f );
@@ -149,7 +160,6 @@ idCVar r_skipStaticInteractions( "r_skipStaticInteractions", "0", CVAR_RENDERER 
 idCVar r_skipDynamicInteractions( "r_skipDynamicInteractions", "0", CVAR_RENDERER | CVAR_BOOL, "skip interactions created after level load" );
 idCVar r_skipSuppress( "r_skipSuppress", "0", CVAR_RENDERER | CVAR_BOOL, "ignore the per-view suppressions" );
 idCVar r_skipPostProcess( "r_skipPostProcess", "0", CVAR_RENDERER | CVAR_BOOL, "skip all post-process renderings except bloom" );
-idCVar r_skipBloom( "r_skipBloom", "0", CVAR_RENDERER | CVAR_BOOL, "Skip bloom" );
 idCVar r_skipInteractions( "r_skipInteractions", "0", CVAR_RENDERER | CVAR_BOOL, "skip all light/surface interaction drawing" );
 idCVar r_skipDynamicTextures( "r_skipDynamicTextures", "0", CVAR_RENDERER | CVAR_BOOL, "don't dynamically create textures" );
 idCVar r_skipCopyTexture( "r_skipCopyTexture", "0", CVAR_RENDERER | CVAR_BOOL, "do all rendering, but don't actually copyTexSubImage2D" );
@@ -159,7 +169,7 @@ idCVar r_skipTranslucent( "r_skipTranslucent", "0", CVAR_RENDERER | CVAR_BOOL, "
 idCVar r_skipAmbient( "r_skipAmbient", "0", CVAR_RENDERER | CVAR_BOOL, "bypasses all non-interaction drawing" );
 idCVar r_skipNewAmbient( "r_skipNewAmbient", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE, "bypasses all vertex/fragment program ambient drawing" );
 idCVar r_skipBlendLights( "r_skipBlendLights", "0", CVAR_RENDERER | CVAR_BOOL, "skip all blend lights" );
-idCVar r_skipFogLights( "r_skipFogLights", "0", CVAR_RENDERER | CVAR_BOOL, "skip all fog lights" );
+idCVar r_skipFogLights( "r_skipFogLights", "0", CVAR_RENDERER | CVAR_BOOL, "skip the fog pass ( FogAllLights ): with r_volumetricFog 1 the fog lights the froxel fog takes stay in it" );
 idCVar r_skipDeforms( "r_skipDeforms", "0", CVAR_RENDERER | CVAR_BOOL, "leave all deform materials in their original state" );
 idCVar r_skipFrontEnd( "r_skipFrontEnd", "0", CVAR_RENDERER | CVAR_BOOL, "bypasses all front end work, but 2D gui rendering still draws" );
 idCVar r_skipUpdates( "r_skipUpdates", "0", CVAR_RENDERER | CVAR_BOOL, "1 = don't accept any entity or light updates, making everything static" );
@@ -237,7 +247,7 @@ idCVar r_showNormals( "r_showNormals", "0", CVAR_RENDERER | CVAR_FLOAT, "draws w
 idCVar r_showMemory( "r_showMemory", "0", CVAR_RENDERER | CVAR_BOOL, "print frame memory utilization" );
 idCVar r_showCull( "r_showCull", "0", CVAR_RENDERER | CVAR_BOOL, "report sphere and box culling stats" );
 idCVar r_showAddModel( "r_showAddModel", "0", CVAR_RENDERER | CVAR_BOOL, "report stats from tr_addModel" );
-idCVar r_showDepth( "r_showDepth", "0", CVAR_RENDERER | CVAR_INTEGER, "0 off, 1 main depth as linear distance, 2 SSAO input, 3 Hi-Z mip 0, 4 probe capture", 0, 4, idCmdSystem::ArgCompletion_Integer<0, 4> );
+idCVar r_showDepth( "r_showDepth", "0", CVAR_RENDERER | CVAR_INTEGER, "0 off, 1 main depth as linear distance, 2 ambient occlusion's input ( the main depth ), 3 Hi-Z mip 0, 4 probe capture", 0, 4, idCmdSystem::ArgCompletion_Integer<0, 4> );
 idCVar r_showSurfaces( "r_showSurfaces", "0", CVAR_RENDERER | CVAR_BOOL, "report surface/light/shadow counts" );
 idCVar r_showPrimitives( "r_showPrimitives", "0", CVAR_RENDERER | CVAR_INTEGER, "report drawsurf/index/vertex counts" );
 idCVar r_showEdges( "r_showEdges", "0", CVAR_RENDERER | CVAR_BOOL, "draw the sil edges" );
@@ -276,7 +286,8 @@ idCVar r_useVirtualScreenResolution( "r_useVirtualScreenResolution", "0", CVAR_R
 // frontend, the backend and Console.cpp.
 idCVar r_profileLights( "r_profileLights", "1", CVAR_RENDERER | CVAR_INTEGER, "per-light profiler events: 0 = off, 1 = emitters only, 2 = all lights; requires an OPTICK=ON build", 0, 2 );
 idCVar r_showEmitters( "r_showEmitters", "0", CVAR_RENDERER | CVAR_INTEGER, "emitter debug view: 0 = off, 1 = falloff t, 2 = spot mask, 3 = pattern RGB, 4 = red where the volume is drawn but the light is zero", 0, 4 );
-idCVar r_emitterEarlyOut( "r_emitterEarlyOut", "0", CVAR_RENDERER | CVAR_BOOL, "emitter pixels outside the lit shape return black before the shadow taps" );
+idCVar r_emitterEarlyOut( "r_emitterEarlyOut", "1", CVAR_RENDERER | CVAR_BOOL, "emitter pixels outside the lit shape return black before the shadow taps" );
+idCVar r_emitterTightSpotBounds( "r_emitterTightSpotBounds", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "intersect spot-emitter world bounds and screen scissor with the tight cone-sphere OBB" );
 //puncho end
 
 // RB: shadow mapping parameters
@@ -291,6 +302,8 @@ idCVar r_shadowMapRandomizeJitter( "r_shadowMapRandomizeJitter", "1", CVAR_RENDE
 //puncho - concurrency D14: off keeps today's bake output, where a face with nothing to draw keeps the previous face's depth
 idCVar r_bakeClearEmptyFaceDepth( "r_bakeClearEmptyFaceDepth", "1", CVAR_RENDERER | CVAR_BOOL, "1 = an environment-probe face with nothing to draw clears its depth, as a view that draws does" );
 idCVar r_shadowMapSamples( "r_shadowMapSamples", "16", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "1, 4, 12 or 16", 1, 64 );
+idCVar r_dynamicShadowMaxSize( "r_dynamicShadowMaxSize", "256", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, "maximum shadow map resolution for dynamic projectile and bounce lights (0 = uncapped)", 0, 1024 );
+idCVar r_dynamicShadowSamples( "r_dynamicShadowSamples", "8", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, "Vogel PCF shadow samples for dynamic projectile and bounce lights (0 = use r_shadowMapSamples)", 0, 64 );
 idCVar r_shadowMapSplits( "r_shadowMapSplits", "3", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "number of splits for cascaded shadow mapping with parallel lights", 0, 4 );
 idCVar r_shadowMapSplitWeight( "r_shadowMapSplitWeight", "0.9", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "" );
 idCVar r_shadowMapSplitFar( "r_shadowMapSplitFar", "10000", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "far distance of the last sun shadow cascade in world units; beyond it surfaces are lit without a shadow lookup", 1000.0f, 1000000.0f );
@@ -302,29 +315,57 @@ idCVar r_vkShadowMapPolygonOffset( "r_vkShadowMapPolygonOffset", "1", CVAR_RENDE
 idCVar r_shadowMapOccluderFacing( "r_shadowMapOccluderFacing", "2", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "0 = front faces, 1 = back faces, 2 = twosided" );
 idCVar r_shadowMapRegularDepthBiasScale( "r_shadowMapRegularDepthBiasScale", "0.999", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "shadowmap bias to fight shadow acne for point and spot lights" );
 idCVar r_shadowMapSunDepthBiasScale( "r_shadowMapSunDepthBiasScale", "0.999", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "shadowmap bias to fight shadow acne for cascaded shadow mapping with parallel lights" );
+idCVar r_shadowFaceFrustumCull( "r_shadowFaceFrustumCull", "1", CVAR_RENDERER | CVAR_BOOL, "cull empty and camera-frustum-outside cube faces of uncached omni shadow lights" );
+idCVar r_shadowCacheTransientBypass( "r_shadowCacheTransientBypass", "1", CVAR_RENDERER | CVAR_BOOL, "keep transient dynamic lights out of the shadow cache and prioritize evicting them first" );
 
 // RB: HDR parameters
-idCVar r_hdrAutoExposure( "r_hdrAutoExposure", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "EXPENSIVE: enables adapative HDR tone mapping otherwise the exposure is derived by r_exposure" );
-idCVar r_hdrAdaptionRate( "r_hdrAdaptionRate", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "The rate of adapting the hdr exposure value`. Defaulted to a second." );
-idCVar r_hdrMinLuminance( "r_hdrMinLuminance", "0.02", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "" );
-idCVar r_hdrMaxLuminance( "r_hdrMaxLuminance", "0.5", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "" );
 idCVar r_hdrKey( "r_hdrKey", "0.015", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "magic exposure key that works well with Doom 3 maps" );
-idCVar r_hdrContrastDynamicThreshold( "r_hdrContrastDynamicThreshold", "2", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "if auto exposure is on, all pixels brighter than this cause HDR bloom glares" );
-idCVar r_hdrContrastStaticThreshold( "r_hdrContrastStaticThreshold", "3", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "if auto exposure is off, all pixels brighter than this cause HDR bloom glares" );
-idCVar r_hdrContrastOffset( "r_hdrContrastOffset", "100", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "" );
-idCVar r_hdrGlarePasses( "r_hdrGlarePasses", "8", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "how many times the bloom blur is rendered offscreen. number should be even" );
 idCVar r_hdrDebug( "r_hdrDebug", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "show scene luminance as heat map" );
 
 idCVar r_ldrContrastThreshold( "r_ldrContrastThreshold", "1.1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "" );
 idCVar r_ldrContrastOffset( "r_ldrContrastOffset", "3", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "" );
 
-idCVar r_useFilmicPostFX( "r_useFilmicPostFX", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "filmic look with chromatic abberation and film grain" );
+idCVar r_useFilmicPostFX( "r_useFilmicPostFX", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "1: the tonemap ends in the film finish: today's tone response ( r_filmicResponse ) in every view that is not a subview, and in the main view the grain and the dither too ( r_filmGrain, r_outputDither ); 0: the plain tonemap, no finish and no filmic pass ( the identity gates' switch ). The retro render modes draw their own pass either way" );
+// ---- WP-J3: the film finish's three parts, in the tonemap draw ( the FINISH programs ) while r_useFilmicPostFX is 1; the grain and the dither in the main view only ----
+idCVar r_filmGrain( "r_filmGrain", "0.03", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT | CVAR_NEW, "the film grain's strength: a fine luminance grain, new every game tic, strongest in the mid-tones and none at pure black or white; 0 is none", 0.0f, 0.1f );
+idCVar r_filmicResponse( "r_filmicResponse", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, "the tone response at the picture's end: 1 today's response by light ( a dark tone sends the light the old 16-level dither sent ), 2 today's response by code ( the old dither's mean code ), 0 the true values ( for colour work )", 0, 2 );
+idCVar r_outputDither( "r_outputDither", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "an 8-bit dither at the tonemap's write: no banding, every tone's mean kept, pure black and white exact" );
+// ---- END WP-J3 ----
 
 idCVar r_forceAmbient( "r_forceAmbient", "0.5", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT | CVAR_NEW, "render additional ambient pass to make the game less dark", 0.0f, 1.0f );
 
-idCVar r_useSSAO( "r_useSSAO", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "use screen space ambient occlusion to darken corners" );
-idCVar r_ssaoDebug( "r_ssaoDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "" );
-idCVar r_ssaoFiltering( "r_ssaoFiltering", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "" );
+idCVar r_useSSAO( "r_useSSAO", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "use ambient occlusion to darken creases, corners and contacts in the ambient light ( GTAO since 2026-12-03; the name is kept for saved configs )" );
+idCVar r_decalNormals( "r_decalNormals", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "stamp decalNormals materials into _currentNormals between AmbientPass and DrawGtao / SSR ( WP-DEC1 )" );
+idCVar r_decalNormalsStrength( "r_decalNormalsStrength", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT | CVAR_NEW, "global normal/roughness stamp strength multiplier for decalNormals decals ( WP-DEC1 )" );
+idCVar r_coneSpecularAO( "r_coneSpecularAO", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "use 32x32x8 3D cone BRDF LUT and scale-separated specular AO ( WP-R7 )" );
+idCVar r_ssrFogAttenuate( "r_ssrFogAttenuate", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "attenuate SSR reflection rays by volumetric fog transmittance ( WP-R7 )" );
+idCVar r_ppr( "r_ppr", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "opt-in pixel-projected planar reflections on ppr-tagged planar surfaces ( WP-PPR0..2 )" );
+idCVar r_pprMaxPlanes( "r_pprMaxPlanes", "8", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "maximum clustered planar PPR reflectors per view ( WP-PPR0 )", 1, 8 );
+idCVar r_pprPlanarEpsilon( "r_pprPlanarEpsilon", "0.25", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "maximum vertex-to-plane deviation in world units for automatic PPR planarity validation ( WP-PPR0 )", 0.01f, 8.0f );
+idCVar r_pprDebug( "r_pprDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "PPR debug overlay: 1 = plane scissors & mask, 2 = intermediate offsets, 3 = resolved RGB, 4 = resolved coverage ( WP-PPR1 )", 0, 4 );
+idCVar r_dualLayerPbr( "r_dualLayerPbr", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "enable one-pass Forward+ dual-layer height-blended PBR materials ( WP-DL0 )" );
+idCVar r_decalBrushBlend( "r_decalBrushBlend", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "enable compile-time func_decal dual-layer brush blending from .bproc v6 ( WP-DL1 )" );
+idCVar r_slotMode( "r_slotMode", "2", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NEW, "WP-SLOT: _rmaod alpha slot mode (0 = off, 1 = lean offset/curvature/caustics, 2 = full including POM + self-shadow)", 0, 2 );
+idCVar r_pomMaxSteps( "r_pomMaxSteps", "16", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NEW, "WP-SLOT: upper cap on POM view-ray steps (4..32)", 4, 32 );
+idCVar r_pomShadow( "r_pomShadow", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "WP-SLOT: enable POM per-light self-shadowing when r_slotMode == 2" );
+idCVar r_caustics( "r_caustics", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "WP-J16: analytical water/glass caustics inside opaque Forward+" );
+idCVar r_causticsScale( "r_causticsScale", "1.0", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "WP-J16: analytical caustics amplitude multiplier (0..4)", 0.0f, 4.0f );
+idCVar r_causticsLights( "r_causticsLights", "4", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NEW, "WP-J16: max caustic-casting shadowed lights per view (1..8)", 1, 8 );
+idCVar r_causticsDebug( "r_causticsDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-J16: 0=off, 1=visualize caustic factor, 2=water plane mask, 3=force fade=1 (energy mean check)", 0, 3 );
+idCVar r_sss( "r_sss", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NEW, "WP-SSS0/1: 0=off, 1=shadow-atlas subsurface & slot sss", 0, 1 );
+idCVar r_transmission( "r_transmission", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NEW, "WP-J14: 0=off, 1=four-class backlit thin transmission (skin/leaf/thin/glass)", 0, 1 );
+idCVar r_sssDebug( "r_sssDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-SSS: 0=off, 1=isolated SSS/transmission term, 2=chord thickness / shadowThin, 3=slot sss wrap/mask", 0, 3 );
+idCVar r_transmissionDebug( "r_transmissionDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-J14: 0=off, 1=isolated transmission term only", 0, 1 );
+idCVar r_refract( "r_refract", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "WP-J15: 0=skip refract stages (0-parity), 1=enable Snell refraction / liquids / frosted glass" );
+idCVar r_refractFrost( "r_refractFrost", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "WP-J15: frost cone multiplier (0=clear, 1=material frost)", 0.0f, 2.0f );
+idCVar r_refractDispersion( "r_refractDispersion", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "WP-J15: chromatic dispersion multiplier (0=off)", 0.0f, 2.0f );
+idCVar r_refractDebug( "r_refractDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-J15/J25: 0=off, 1=UV displacement, 2=depth guard rejects, 3=frost mip/sigma, 4=hero mirror mask/Fresnel", 0, 4 );
+idCVar r_heroMirrors( "r_heroMirrors", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "WP-J25: opt-in hero planar mirror subview for refract surfaces with mirrorRenderMap" );
+idCVar r_mirrorMaxRes( "r_mirrorMaxRes", "1024", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NEW, "WP-J25: max per-axis resolution of _mirrorRender0", 64, 2048 );
+idCVar r_particleOIT( "r_particleOIT", "2", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NEW, "Wave 4D: adaptive voxel-based order-independent transparency for particle quads (0 = off / sorted quads, 1 = AVBOIT OIT, 2 = AVBOIT + heatHaze transmittance)", 0, 2 );
+idCVar r_particleOITDebug( "r_particleOITDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "Wave 4D: AVBOIT debug view (0 = off, 1 = voxel transmittance, 2 = voxel slice occupancy, 3 = isolated OIT alpha radiance, 4 = pixel coverage & MSAA edge mask)", 0, 4 );
+idCVar r_particleOITHalfRes( "r_particleOITHalfRes", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "AVBOIT Pass 3 resolution: 1 = half-res with full-res bilateral + MSAA SV_Coverage composite (default); 0 = full-res" );
+idCVar r_ssaoDebug( "r_ssaoDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "1 = the ambient occlusion term drawn in red under the lights ( aoDump writes the term itself to a file )" );
 idCVar r_useHierarchicalDepthBuffer( "r_useHierarchicalDepthBuffer", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "" );
 
 idCVar r_pbrDebug( "r_pbrDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "show which materials have PBR support (green = PBR, red = oldschool D3)" );
@@ -332,6 +373,61 @@ idCVar r_showViewEnvprobes( "r_showViewEnvprobes", "0", CVAR_RENDERER | CVAR_INT
 idCVar r_showLightGrid( "r_showLightGrid", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "show Quake 3 style light grid points" );
 
 idCVar r_useLightGrid( "r_useLightGrid", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "" );
+// ---- TRACK J ( WP-J8 ) ----
+idCVar r_probeNormalize( "r_probeNormalize", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "D2: scale probe specular reflections down by local light-grid irradiance over the view probes' SH irradiance (never brightens); 0 = off" );
+idCVar r_ambientMultiBounce( "r_ambientMultiBounce", "2", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "D3: colour ambient occlusion by surface albedo ( 0 = off, 1 = Jimenez fit clamped below scalar AO, 2 = Stewart-Langer physical multi-bounce AO )", 0, 2 );
+// ---- END TRACK J ----
+// ---- TRACK J ( WP-J35 ) ----
+idCVar r_probeReflectionDim( "r_probeReflectionDim", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-J35: dim each probe reflection on a light-grid surface by the grid's light there over the three probes' light for the same normal, per pixel ( never brightens; with r_probeNormalize 1 it keeps D2's ratio too ); 0 = off ( D2 as built ), 2 = debug view of the unclamped ratio ( blue: no data )", 0, 2 );
+// ---- END TRACK J ----
+// ---- WP-R1 / WP-R2 ( Wave 1B ) ----
+idCVar r_probeSpecularCullThreshold( "r_probeSpecularCullThreshold", "0.0005", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-R1: weight-space heuristic to early-cull envprobe depth march and cubemap fetches when max weight <= threshold ( 0 = off )", 0.0f, 0.1f );
+idCVar r_probeRoughMarchCap( "r_probeRoughMarchCap", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R1: smoothly reduce ParallaxCorrectAndOcclude march steps down to 2 on rough surfaces" );
+idCVar r_shHemisphereOcclusion( "r_shHemisphereOcclusion", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R2: project non-lightgrid L2 SH ambient onto geometric normal hemisphere (Roughton HLSH Gram) with free self-bounce (adds albedo-tinted bounce on strongly bumped surfaces)" );
+idCVar r_lightGridConeSteer( "r_lightGridConeSteer", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R2: steer lightgrid octahedral lookup normal by AO visibility toward geometric normal and clamp above geometric horizon" );
+// ---- END WP-R1 / WP-R2 ----
+// ---- WP-G2 ( Track G-Core ) ----
+idCVar r_staticModelBlocks( "r_staticModelBlocks", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-G2: upload multi-surface static prop models in shared static blocks for RB_JoinTouching; read at level load" );
+idCVar r_sortModelSurfaces( "r_sortModelSurfaces", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-G2: sort opaque surfaces of a static prop model together at the entity's depth so block chunks stay contiguous" );
+idCVar r_shadowModelLodBias( "r_shadowModelLodBias", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-G2: LOD level bias for shadow casting on non-bake views when model has coarser LOD siblings", 0, 3 );
+// ---- END WP-G2 ----
+// ---- WP-E1 ( Wave 2C ) ----
+idCVar r_emissiveScale( "r_emissiveScale", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-E1: global multiplier for baked emissive surfaces (0 disables emissive scaling)", 0.0f, 100.0f );
+idCVar r_bakeEmissiveScale( "r_bakeEmissiveScale", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-E1: extra multiplier for baked emissive surfaces during light-grid and envprobe bakes", 0.0f, 100.0f );
+// ---- END WP-E1 ----
+// ---- MS ( S1 ) ----
+idCVar r_diffuseModel( "r_diffuseModel", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "direct diffuse BRDF: 0 = Lambert, 1 = Oren-Nayar, 2 = Minnaert, 3 = Chan, 4 = Burley", 0, 4 );
+idCVar r_diffuseOrenNayarScale( "r_diffuseOrenNayarScale", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "Oren-Nayar roughness scale ( 0 = Lambert, 1 = standard, up to 2 )", 0.0f, 2.0f );
+idCVar r_diffuseMinnaertK( "r_diffuseMinnaertK", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "Minnaert limb-darkening exponent ( 1 = Lambert, 1 .. 2 )", 1.0f, 2.0f );
+idCVar r_diffuseChanRetro( "r_diffuseChanRetro", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "Chan diffuse retro-reflection weight ( 0 .. 1; 1 = paper )", 0.0f, 1.0f );
+idCVar r_diffuseBurleyRenorm( "r_diffuseBurleyRenorm", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Burley diffuse: 0 = Disney 2012, 1 = Frostbite energy-renormalised" );
+// ---- END MS ----
+// ---- MS ( S-b2 BUMP ) ----
+idCVar r_normalContrastScale( "r_normalContrastScale", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "scales view-dependent bump contrast distance from 1 ( 0 = flat 1, the default since 2026-12-05; 1 = the contrast before, 2 = doubled )", 0.0f, 2.0f );
+// ---- END MS ----
+// ---- MS ( S-b2 BEND ) ----
+idCVar r_horizonBendStrength( "r_horizonBendStrength", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "horizon-bent normal strength on shadow-mapped lights ( 0 = off, the default since 2026-12-05; 2.5 = the bend before )", 0.0f, 5.0f );
+idCVar r_horizonBendOffset( "r_horizonBendOffset", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "horizon-bent normal N.L threshold on shadow-mapped lights ( 0 by default since 2026-12-05, with the strength 0; 0.15 = the bend before )", 0.0f, 0.5f );
+// ---- END MS ----
+// ---- MS ( S2 ) ----
+idCVar r_lightFacingGate( "r_lightFacingGate", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "S2: fade direct diffuse and specular out within 7 deg past geometric terminator ( N_geo.L < 0 )" );
+// ---- END MS ----
+// ---- MS ( S3 ) ----
+idCVar r_diffuseSpecularShare( "r_diffuseSpecularShare", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "S3: direct PBR diffuse yields to highlight by ( 1 - F ) for Lambert, Oren-Nayar and Minnaert" );
+// ---- END MS ----
+// ---- MS ( S4 ) ----
+idCVar r_legacyMetalRamp( "r_legacyMetalRamp", "0.3", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "S4: Doom 3 specular-map metal threshold smoothstep half-width ( 0 = hard step, up to 0.3, the default since 2026-12-05 )", 0.0f, 0.3f );
+// ---- END MS ----
+// ---- MS ( T1 ) ----
+idCVar r_specularAA( "r_specularAA", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "T1: isotropic shading-normal specular antialiasing ( Tokuyoshi NDF filter; on by default since 2026-12-05 )" );
+idCVar r_specularAAStrength( "r_specularAAStrength", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "T1's strength: scales the filter's screen-space variance ( 1 = Tokuyoshi's 1 / 2pi ); higher calms bumpy highlights' sparkle further, spreading fine glints into a sheen of about the same average brightness", 0.25f, 2.0f );
+// ---- END MS ----
+// ---- MS ( A2 ) ----
+idCVar r_anisotropicSpecular( "r_anisotropicSpecular", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "A2: anisotropic GGX highlights and bent probe reflections for materials with the anisotropy keyword" );
+// ---- END MS ----
+// ---- MS ( S-b1 EXT ) ----
+idCVar r_shadingExtForce( "r_shadingExtForce", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "developer, MS: force the USE_SHADING_EXT lit shader set even when every shading cvar is at its today value" );
+// ---- END MS ----
 
 idCVar r_exposure( "r_exposure", "0.5", CVAR_ARCHIVE | CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "HDR exposure or LDR brightness [-4.0 .. 4.0]", -4.0f, 4.0f );
 
@@ -349,6 +445,12 @@ idCVar r_taaClampingFactor( "r_taaClampingFactor", "1.0", CVAR_RENDERER | CVAR_F
 idCVar r_taaNewFrameWeight( "r_taaNewFrameWeight", "0.1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "" );
 idCVar r_taaMaxRadiance( "r_taaMaxRadiance", "10000", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "" );
 idCVar r_taaMotionVectors( "r_taaMotionVectors", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "" );
+// ---- TAA REPAIR: 0, 0.1, 9 and 0 give the resolve of before, bit for bit ----
+idCVar r_taaClampCenter( "r_taaClampCenter", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "the history clamp's box takes in the pixel's own colour; 0 = the box of before" );
+idCVar r_taaMotionFrameWeight( "r_taaMotionFrameWeight", "0.25", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the new frame's weight where the history is read half way between two of its pixels ( a camera in motion ); higher = sharper in motion and less steady; at or below r_taaNewFrameWeight it changes nothing", 0.0f, 1.0f );
+idCVar r_taaHistoryTaps( "r_taaHistoryTaps", "5", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "bilinear taps of the history read: 9, or 5 ( the four corner taps left out )", 5, 9 );
+idCVar r_taaSharpen( "r_taaSharpen", "0.15", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "TAA's slight sharpening of what is shown ( never of the history ): the share by which a pixel is pushed from the mean of its nine, held within what the nine span; 0 = none", 0.0f, 2.0f );
+// ---- END TAA REPAIR ----
 
 idCVar r_useCRTPostFX( "r_useCRTPostFX", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, "RetroArch CRT shader: 1 = Matthias CRT, 1 = New Pixie, 2 = Zfast", 0, 3 );
 idCVar r_crtCurvature( "r_crtCurvature", "2", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "rounded borders" );
@@ -391,17 +493,613 @@ bool R_UseTemporalAA()
 	switch( r_antiAliasing.GetInteger() )
 	{
 		case ANTI_ALIASING_TAA:
+		// ---- TRACK J ( WP-J17 ): Yes ( MSAA + TAA ) runs TAA as 2 does, on the resolved picture; SSAA ( 1 ) and MSAA alone
+		// ( 4 ) run none ----
+		case ANTI_ALIASING_MSAA_TAA:
+		// ---- END TRACK J ----
 			return true;
-
-#if ID_MSAA
-		case ANTI_ALIASING_TAA_SMAA_1X:
-			return true;
-#endif
 
 		default:
 			return false;
 	}
 }
+
+// ---- TRACK J ( WP-J32 ): supersampling ( supersample-2026-11-27/00-PROPOSAL.md, 2.1, 2.8 and 2.10 ) ----
+
+// the factor r_supersample asks for, in quarters of a pixel an axis, held to 1 ... 2
+static int R_SupersampleAskedQuarters()
+{
+	const float factor = r_supersample.GetFloat();
+	if( !( factor > 1.0f ) )		// a NaN too
+	{
+		return 4;
+	}
+	return idMath::ClampInt( 4, 8, idMath::Ftoi( factor * 4.0f + 0.5f ) );
+}
+
+bool R_UseSupersampling()
+{
+	// the retro modes read the normals and the depth at the LDR picture's pixel: they are never scaled
+	if( r_renderMode.GetInteger() != RENDERMODE_DOOM )
+	{
+		return false;
+	}
+	// TRACK J ( WP-J17 ): SSAA alone only; Yes is MSAA + TAA now, and MSAA and supersampling never run together
+	return r_antiAliasing.GetInteger() == ANTI_ALIASING_SSAA && R_SupersampleAskedQuarters() > 4;
+}
+
+// ---- TRACK J ( WP-J17 ): MSAA's count. What the cvars ask for: 1 outside methods 3 and 4 or the Doom 3 render mode ( the
+// retro modes read the depth and the normals at the LDR picture's pixel, as for supersampling ), else r_msaa held to 2, 4 or
+// 8 and lowered to the largest count the device makes for all of the scene's formats ( DeviceManager::GetMsaaSampleMask ),
+// then, phase B ( the Fable review's 6 ), halved while the multisampled targets at the window's size would pass r_msaaMaxMB:
+// 20 bytes a sample ( RGBA16F colour 8, D32S8 depth counted at 8, RG16F glow mask 4 ); at 1920 x 1080, 4x is 166 MB and
+// 8x 332; at 3840 x 2160 8x would be 1327 MB, over the default's 1024, and runs as 4x. The halving takes only counts the device
+// makes and stops at the least of them ( the reviews of phase B, Fable 6 and Neon 5 ): the two MSAA methods always draw
+// multisampled, and a cap below the least count's size, which only a developer sets, is said on the console ----
+idCVar r_msaaMaxMB( "r_msaaMaxMB", "1024", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "developer: the most memory MSAA's multisampled targets may take at the window's size, in MB ( 10^6 bytes ); the count is halved until they fit, to the least count the graphics card makes, said once on the console", 64, 65536 );
+
+// the targets' megabytes at the window's size for a count ( 20 bytes a sample )
+static int R_MsaaTargetMB( const int samples )
+{
+	return ( int )( ( int64 )Max( tr.GetWidth(), 1 ) * ( int64 )Max( tr.GetHeight(), 1 ) * samples * 20 / 1000000 );
+}
+
+// the count r_msaa at a value runs as, on this device at the window's size: held to 2, 4 or 8, lowered to the largest count
+// the device makes ( deviceFallback: the held count where it lowered it, else 0 ), then halved for r_msaaMaxMB to counts the
+// device makes, not below the least of them ( memoryFallback: the device's count where the cap halved it, else 0 )
+static int R_MsaaCountFor( const int asked, int* deviceFallback, int* memoryFallback )
+{
+	const int wanted = ( asked >= 8 ) ? 8 : ( asked >= 4 ) ? 4 : 2;
+	const uint32_t supported = ( deviceManager != NULL ) ? deviceManager->GetMsaaSampleMask() : 1u;
+	int samples = wanted;
+	while( samples > 1 && ( supported & samples ) == 0 )
+	{
+		samples >>= 1;
+	}
+	if( deviceFallback != NULL )
+	{
+		*deviceFallback = ( samples != wanted ) ? wanted : 0;
+	}
+	const int made = samples;
+	int least = made;		// the least count above 1 the device makes
+	for( int s = 2; s < made; s <<= 1 )
+	{
+		if( ( supported & s ) != 0 )
+		{
+			least = s;
+			break;
+		}
+	}
+	const int64 pixels = ( int64 )Max( tr.GetWidth(), 1 ) * ( int64 )Max( tr.GetHeight(), 1 );
+	const int64 maxBytes = ( int64 )r_msaaMaxMB.GetInteger() * 1000000;
+	while( samples > least && pixels * samples * 20 > maxBytes )
+	{
+		do
+		{
+			samples >>= 1;
+		}
+		while( samples > least && ( supported & samples ) == 0 );
+	}
+	if( memoryFallback != NULL )
+	{
+		*memoryFallback = ( samples != made ) ? made : 0;
+	}
+	return samples;
+}
+
+static int R_MsaaAskedSamples( int* deviceFallback = NULL, int* memoryFallback = NULL )
+{
+	if( r_renderMode.GetInteger() != RENDERMODE_DOOM )
+	{
+		return 1;
+	}
+	const int method = r_antiAliasing.GetInteger();
+	if( method != ANTI_ALIASING_MSAA_TAA && method != ANTI_ALIASING_MSAA )
+	{
+		return 1;
+	}
+	return R_MsaaCountFor( r_msaa.GetInteger(), deviceFallback, memoryFallback );
+}
+
+// the console line, once each time the count in use or the method changes
+static void R_MsaaPrintInUse( const int samples, const int deviceFallback, const int memoryFallback )
+{
+	static int lastSamples = 1;
+	static int lastFallback = 0;
+	static int lastMemory = 0;
+	static bool lastTaa = false;
+	static bool lastOver = false;
+	const bool taa = ( samples > 1 ) && R_UseTemporalAA();
+	// the cap halved the count to the least the device makes and that still passes it: said again when that changes, also
+	// where the count stays ( a cap lowered below the least count's size )
+	const bool stillOver = memoryFallback > 0
+						   && ( int64 )Max( tr.GetWidth(), 1 ) * ( int64 )Max( tr.GetHeight(), 1 ) * samples * 20 > ( int64 )r_msaaMaxMB.GetInteger() * 1000000;
+	if( samples == lastSamples && deviceFallback == lastFallback && memoryFallback == lastMemory && taa == lastTaa && stillOver == lastOver )
+	{
+		return;
+	}
+	if( deviceFallback > 0 )
+	{
+		// the device's count is the one the memory cap halved where it did ( the Neon review of phase B, 6 )
+		const int made = ( memoryFallback > 0 ) ? memoryFallback : samples;
+		common->Printf( "MSAA: r_msaa %d asks %d samples; the graphics card makes at most %d for the scene's formats: %d in use\n",
+						r_msaa.GetInteger(), deviceFallback, Max( made, 1 ), Max( samples, 1 ) );
+	}
+	if( memoryFallback > 0 )
+	{
+		common->Printf( "MSAA: %d samples at %d x %d would take %d MB, over r_msaaMaxMB %d: %d in use%s\n", memoryFallback, tr.GetWidth(), tr.GetHeight(),
+						R_MsaaTargetMB( memoryFallback ), r_msaaMaxMB.GetInteger(), Max( samples, 1 ),
+						stillOver ? va( ", the least the graphics card makes, at %d MB over the cap too", R_MsaaTargetMB( samples ) ) : "" );
+	}
+	if( samples > 1 )
+	{
+		common->Printf( "MSAA: %dx, %s\n", samples, taa ? "with TAA ( Yes )" : "alone" );
+	}
+	else if( lastSamples > 1 )
+	{
+		common->Printf( "MSAA: off\n" );
+	}
+	lastSamples = samples;
+	lastFallback = deviceFallback;
+	lastMemory = memoryFallback;
+	lastTaa = taa;
+	lastOver = stillOver;
+}
+
+// the frame's count, decided with its supersampling ( R_SupersampleFrameDecide at the swap, again at the frame's first
+// RenderScene ) and written into the frame's first command, which carries it to the back end
+static void R_MsaaFrameDecide()
+{
+	int deviceFallback = 0;
+	int memoryFallback = 0;
+	tr.msaaSamples = R_MsaaAskedSamples( &deviceFallback, &memoryFallback );
+	if( tr.superSampleFrameHead != NULL )
+	{
+		tr.superSampleFrameHead->msaaSamples = tr.msaaSamples;
+	}
+	R_MsaaPrintInUse( tr.msaaSamples, deviceFallback, memoryFallback );
+}
+
+int R_MsaaFrameInUse()
+{
+	return tr.msaaSamples;
+}
+
+// the back end's: the count its multisampled targets are made for ( the frame's first command's ), and the count they were
+// made with ( Framebuffer::ResizeFramebuffers ). -1 until the first read, which takes what a frame would decide now
+static int msaaHeldSamples = -1;
+static int msaaMadeSamples = 0;
+
+int R_MsaaHeldSamples()
+{
+	if( msaaHeldSamples < 0 )
+	{
+		msaaHeldSamples = R_MsaaAskedSamples();
+	}
+	return msaaHeldSamples;
+}
+
+bool R_MsaaSetHeld( const int samples )
+{
+	R_MsaaHeldSamples();
+	if( samples == msaaHeldSamples )
+	{
+		return false;
+	}
+	msaaHeldSamples = samples;
+	return true;
+}
+
+void R_MsaaTargetsMade( const int samples )
+{
+	msaaMadeSamples = samples;
+}
+
+bool R_MsaaTargetsStale()
+{
+	return R_MsaaHeldSamples() != msaaMadeSamples;
+}
+
+void R_MsaaResetHeld()
+{
+	msaaHeldSamples = -1;
+	msaaMadeSamples = 0;
+}
+// ---- END TRACK J ----
+
+static int R_SupersampleMaxSide()
+{
+	return ( glConfig.maxTextureSize2D > 0 ) ? Min( 16384, glConfig.maxTextureSize2D ) : 16384;
+}
+
+int R_SupersampleCapQuarters( const int windowWidth, const int windowHeight, const int quarters )
+{
+	const int maxSide = R_SupersampleMaxSide();
+	const int64 maxPixels = Max( r_supersampleMaxPixels.GetInteger(), 1 );
+	int capped = quarters;
+	while( capped > 4 )
+	{
+		const int width = R_SupersampleScale( windowWidth, capped );
+		const int height = R_SupersampleScale( windowHeight, capped );
+		if( width <= maxSide && height <= maxSide && ( int64 )width * ( int64 )height <= maxPixels )
+		{
+			break;
+		}
+		capped--;
+	}
+	return capped;
+}
+
+// what the cvars ask for a window of this size: the factor asked, the factor in use after the cap, and whether TAA's
+// images take it ( Yes; SSAA alone keeps them at the window's size, since nothing reads them ). TRACK J ( WP-J17 ): since
+// "Yes" is MSAA + TAA, supersampling acts at r_antiAliasing 1 alone, where R_UseTemporalAA is false, so taa is never true
+// and WP-J32's TAA at the render size ( superSampleTaa, R_SupersampleTaaFits' scaled case ) is unreachable; kept, marked,
+// for the final review to remove with WP-J32's gates ( the Fable review's 10 )
+static void R_SupersampleDecide( const int width, const int height, int& asked, int& quarters, bool& taa )
+{
+	asked = R_UseSupersampling() ? R_SupersampleAskedQuarters() : 4;
+	quarters = ( width > 0 && height > 0 ) ? R_SupersampleCapQuarters( width, height, asked ) : 4;
+	taa = ( quarters > 4 ) && R_UseTemporalAA();
+}
+
+// the console line, once each time the factor, the method or the cap's verdict changes ( not when the window's size does
+// alone: a dragged window would print every frame )
+static void R_SupersamplePrintInUse( const int width, const int height, const int asked, const int quarters, const bool taa )
+{
+	static int lastAsked = 4;
+	static int lastQuarters = 4;
+	static bool lastTaa = false;
+	if( asked == lastAsked && quarters == lastQuarters && taa == lastTaa )
+	{
+		return;
+	}
+	if( asked > quarters )
+	{
+		common->Printf( "Supersampling: r_supersample %g would draw %d x %d for the window's %d x %d, over the cap ( %d a side, %d pixels: r_supersampleMaxPixels ): %g in use\n",
+						asked * 0.25f, R_SupersampleScale( width, asked ), R_SupersampleScale( height, asked ), width, height,
+						R_SupersampleMaxSide(), r_supersampleMaxPixels.GetInteger(), quarters * 0.25f );
+	}
+	if( quarters > 4 )
+	{
+		const float factor = quarters * 0.25f;
+		common->Printf( "Supersampling: %g an axis ( %g times the pixels ), %d x %d for the window's %d x %d, %s\n",
+						factor, factor * factor, R_SupersampleScale( width, quarters ), R_SupersampleScale( height, quarters ), width, height,
+						taa ? "with TAA ( Yes )" : "alone ( SSAA )" );
+	}
+	else if( lastQuarters > 4 )
+	{
+		common->Printf( "Supersampling: off\n" );
+	}
+	lastAsked = asked;
+	lastQuarters = quarters;
+	lastTaa = taa;
+}
+
+// tr's decision into the frame's first command, where there is one
+static void R_SupersampleWriteFrameHead()
+{
+	setBufferCommand_t* head = tr.superSampleFrameHead;
+	if( head == NULL )
+	{
+		return;
+	}
+	head->superSampleQuarters = tr.superSampleQuarters;
+	head->superSampleTaa = tr.superSampleTaa;
+	head->superSampleWindow[0] = tr.superSampleWindow[0];
+	head->superSampleWindow[1] = tr.superSampleWindow[1];
+}
+
+void R_SupersampleFrameDecide()
+{
+	const int width = tr.GetWidth();
+	const int height = tr.GetHeight();
+	int asked;
+	R_SupersampleDecide( width, height, asked, tr.superSampleQuarters, tr.superSampleTaa );
+	tr.superSampleWindow[0] = width;
+	tr.superSampleWindow[1] = height;
+	R_SupersampleWriteFrameHead();
+	R_SupersamplePrintInUse( width, height, asked, tr.superSampleQuarters, tr.superSampleTaa );
+	R_MsaaFrameDecide();		// TRACK J ( WP-J17 )
+}
+
+void R_SupersampleFrameRefresh()
+{
+	// once a frame, at its first RenderScene: every view of the frame is then scaled by the same value
+	if( tr.superSampleRefreshFrame == tr.frameCount )
+	{
+		return;
+	}
+	tr.superSampleRefreshFrame = tr.frameCount;
+
+	R_MsaaFrameDecide();		// TRACK J ( WP-J17 ): MSAA's count too, as the frame's views will draw with it
+
+	const int width = tr.GetWidth();
+	const int height = tr.GetHeight();
+	int asked, quarters;
+	bool taa;
+	R_SupersampleDecide( width, height, asked, quarters, taa );
+	if( quarters == tr.superSampleQuarters && taa == tr.superSampleTaa && width == tr.superSampleWindow[0] && height == tr.superSampleWindow[1] )
+	{
+		return;
+	}
+	tr.superSampleQuarters = quarters;
+	tr.superSampleTaa = taa;
+	tr.superSampleWindow[0] = width;
+	tr.superSampleWindow[1] = height;
+	R_SupersampleWriteFrameHead();
+	R_SupersamplePrintInUse( width, height, asked, quarters, taa );
+}
+
+void R_SupersampleFrameInUse( int& quarters, bool& taa )
+{
+	quarters = tr.superSampleQuarters;
+	taa = tr.superSampleTaa;
+}
+
+// the back end's: what its images are made for, and the window size that factor was capped for. -1 until the first read,
+// which is the images' first generation ( start-up, or after Framebuffer::Shutdown ): it takes what a frame would decide
+// now, so the first frame finds its images made
+static int ssHeldQuarters = -1;
+static bool ssHeldTaa = false;
+static int ssHeldWindow[2] = { 0, 0 };
+static bool ssHeldMade = false;		// ResizeFramebuffers made the images for what is held
+
+static void R_SupersampleHeldInit()
+{
+	if( ssHeldQuarters < 0 )
+	{
+		int asked;
+		ssHeldWindow[0] = tr.GetWidth();
+		ssHeldWindow[1] = tr.GetHeight();
+		R_SupersampleDecide( ssHeldWindow[0], ssHeldWindow[1], asked, ssHeldQuarters, ssHeldTaa );
+	}
+}
+
+void R_SupersampleHeld( int& quarters, bool& taa )
+{
+	R_SupersampleHeldInit();
+	quarters = ssHeldQuarters;
+	taa = ssHeldTaa;
+}
+
+bool R_SupersampleSetHeld( const int quarters, const bool taa, const int windowWidth, const int windowHeight )
+{
+	R_SupersampleHeldInit();
+	// the window's size matters only to a render size above the window's: at factor 1 every image follows the window
+	const bool sizeMatters = ( quarters > 4 ) && ( windowWidth != ssHeldWindow[0] || windowHeight != ssHeldWindow[1] );
+	if( quarters == ssHeldQuarters && taa == ssHeldTaa && !sizeMatters )
+	{
+		return false;
+	}
+	ssHeldQuarters = quarters;
+	ssHeldTaa = taa;
+	ssHeldWindow[0] = windowWidth;
+	ssHeldWindow[1] = windowHeight;
+	ssHeldMade = false;
+	return true;
+}
+
+void R_SupersampleResetHeld()
+{
+	ssHeldQuarters = -1;
+	ssHeldTaa = false;
+	ssHeldMade = false;
+}
+
+void R_SupersampleImagesMade()
+{
+	ssHeldMade = true;
+}
+
+bool R_SupersampleImagesStale()
+{
+	return !ssHeldMade;
+}
+
+void R_SupersampleImageSize( const bool taaImage, int& width, int& height )
+{
+	int quarters;
+	bool taa;
+	R_SupersampleHeld( quarters, taa );
+	if( quarters <= 4 || ( taaImage && !taa ) )
+	{
+		width = renderSystem->GetWidth();
+		height = renderSystem->GetHeight();
+		return;
+	}
+	// the render size of the frame the images are for: its views are scaled from the same window size by the same factor
+	width = R_SupersampleScale( ssHeldWindow[0], quarters );
+	height = R_SupersampleScale( ssHeldWindow[1], quarters );
+}
+
+bool R_SupersampleViewTaa( const viewDef_t* viewDef )
+{
+	if( !R_ViewIsScaled( viewDef ) )
+	{
+		return R_UseTemporalAA();
+	}
+	int quarters;
+	bool taa;
+	R_SupersampleHeld( quarters, taa );
+	return taa;
+}
+
+bool R_SupersampleTaaFits( const viewDef_t* viewDef )
+{
+	if( !R_ViewIsScaled( viewDef ) )
+	{
+		return true;
+	}
+	int quarters;
+	bool taa;
+	R_SupersampleHeld( quarters, taa );
+	return taa;
+}
+
+float R_SupersampleSharpenScale( const float factor )
+{
+	// The package's measured first step ( ja-2026-11-28/j32-step0/STATUS.md, table 2 ): the TAA sharpening at which the
+	// shrunk still picture keeps factor 1's detail at r_taaSharpen 0.15 without more swing is 1.9 times at 1.5 an axis
+	// ( mc_underground; alphalabs2 needed 2.7 with 14 % more swing ) and none at 2 ( the 2 x 2 shrink keeps more than factor
+	// 1's detail already ). Straight lines between, from 1 at factor 1. A look value, the director's reading of the
+	// measure: the owner may change it
+	static const float table[3][2] =
+	{
+		{ 1.0f, 1.0f },
+		{ 1.5f, 1.9f },
+		{ 2.0f, 1.0f },
+	};
+	if( !( factor > table[0][0] ) )
+	{
+		return 1.0f;
+	}
+	for( int i = 1; i < 3; i++ )
+	{
+		if( factor <= table[i][0] )
+		{
+			const float t = ( factor - table[i - 1][0] ) / ( table[i][0] - table[i - 1][0] );
+			return table[i - 1][1] + t * ( table[i][1] - table[i - 1][1] );
+		}
+	}
+	return table[2][1];
+}
+// ---- END TRACK J ----
+
+// ---- TRACK J ( WP-J32 ): what the last main view kept on the screen ( 00-PROPOSAL.md, 2.5 ), for the kept sizes' gate:
+// each note is the last main view's ( no subview, no capture ) that reached it, with the view's own sizes and frame. The
+// front end writes the tiles' and the culler's on its thread, the back end the fog's on its own, each into the notes being
+// written; the frame's swap, when neither runs, copies them to the notes supersampleInfo prints ( R_SupersampleLatchNotes ).
+// A few integer stores a view ----
+struct supersampleNoteView_t
+{
+	int		frame;		// tr.frameCount when noted; 0 never
+	int		quarters;
+	int		viewport[2];
+	int		window[2];
+};
+struct supersampleNotes_t
+{
+	supersampleNoteView_t	tilesView;
+	int						tileSize;
+	int						tiles[2];
+	supersampleNoteView_t	cullerView;
+	int						culler[2];
+	supersampleNoteView_t	fogView;
+	int						fogColumnPixels;
+	int						fogGrid[3];
+};
+static supersampleNotes_t ssNotes;		// being written
+static supersampleNotes_t ssNotesShown;	// as of the last swap
+
+void R_SupersampleLatchNotes()
+{
+	ssNotesShown = ssNotes;
+}
+
+static bool R_SupersampleNoteView( const viewDef_t* viewDef, supersampleNoteView_t& view )
+{
+	if( viewDef == NULL || viewDef->isSubview || ( viewDef->renderView.rdflags & RDF_IRRADIANCE ) )
+	{
+		return false;
+	}
+	const idScreenRect& windowRect = R_ViewWindowRect( viewDef );
+	view.frame = tr.frameCount;
+	view.quarters = R_ViewSupersampleQuarters( viewDef );
+	view.viewport[0] = viewDef->viewport.GetWidth();
+	view.viewport[1] = viewDef->viewport.GetHeight();
+	view.window[0] = windowRect.GetWidth();
+	view.window[1] = windowRect.GetHeight();
+	return true;
+}
+
+void R_SupersampleNoteTiles( const viewDef_t* viewDef, const int tileSize, const int tilesX, const int tilesY )
+{
+	if( R_SupersampleNoteView( viewDef, ssNotes.tilesView ) )
+	{
+		ssNotes.tileSize = tileSize;
+		ssNotes.tiles[0] = tilesX;
+		ssNotes.tiles[1] = tilesY;
+	}
+}
+
+void R_SupersampleNoteCuller( const viewDef_t* viewDef, const int width, const int height )
+{
+	if( R_SupersampleNoteView( viewDef, ssNotes.cullerView ) )
+	{
+		ssNotes.culler[0] = width;
+		ssNotes.culler[1] = height;
+	}
+}
+
+void R_SupersampleNoteFog( const viewDef_t* viewDef, const int columnPixels, const int gridWidth, const int gridHeight, const int slices )
+{
+	if( R_SupersampleNoteView( viewDef, ssNotes.fogView ) )
+	{
+		ssNotes.fogColumnPixels = columnPixels;
+		ssNotes.fogGrid[0] = gridWidth;
+		ssNotes.fogGrid[1] = gridHeight;
+		ssNotes.fogGrid[2] = slices;
+	}
+}
+
+static void R_SupersamplePrintNoteView( const char* what, const supersampleNoteView_t& view )
+{
+	common->Printf( "supersampleInfo: %s view frame %d factor %g viewport %d %d window %d %d\n", what, view.frame, view.quarters * 0.25f,
+					view.viewport[0], view.viewport[1], view.window[0], view.window[1] );
+}
+
+CONSOLE_COMMAND( supersampleInfo, "prints supersampling's sizes: the factor the images are made for, and what the last main view kept on the screen ( the light-list tiles, the occlusion culler's buffer, the fog's grid, the reflection's stride ) and the first copies of the screen made and skipped above factor 1", NULL )
+{
+	// the console runs on the main thread between frames: the back end's held values are its own thread's, the notes the
+	// copy the last swap made
+	int heldQuarters;
+	bool heldTaa;
+	R_SupersampleHeld( heldQuarters, heldTaa );
+	heldQuarters = Max( heldQuarters, 4 );
+	int imageWidth, imageHeight;
+	R_SupersampleImageSize( false, imageWidth, imageHeight );
+	common->Printf( "supersampleInfo: frame factor %g taa images %d images %d %d window %d %d r_antiAliasing %d r_supersample %g\n", heldQuarters * 0.25f,
+					heldTaa ? 1 : 0, imageWidth, imageHeight, tr.GetWidth(), tr.GetHeight(), r_antiAliasing.GetInteger(), r_supersample.GetFloat() );
+
+	const supersampleNotes_t& notes = ssNotesShown;
+	R_SupersamplePrintNoteView( "tiles", notes.tilesView );
+	common->Printf( "supersampleInfo: tiles size %d count %d %d\n", notes.tileSize, notes.tiles[0], notes.tiles[1] );
+	R_SupersamplePrintNoteView( "culler", notes.cullerView );
+	common->Printf( "supersampleInfo: culler buffer %d %d\n", notes.culler[0], notes.culler[1] );
+	R_SupersamplePrintNoteView( "fog", notes.fogView );
+	common->Printf( "supersampleInfo: fog columns %d grid %d %d %d\n", notes.fogColumnPixels, notes.fogGrid[0], notes.fogGrid[1], notes.fogGrid[2] );
+	// the stride the reflection's march takes in a view of the images' factor ( RenderBackend.cpp, PrepareStageTexturing )
+	common->Printf( "supersampleInfo: reflection stride %g render pixels ( %g window pixels )\n", r_ssrStride.GetFloat() * heldQuarters * 0.25f, r_ssrStride.GetFloat() );
+
+	int lastFrame[2];
+	int64 total[2];
+	R_SupersampleFirstCopies( lastFrame, total );
+	common->Printf( "supersampleInfo: first copies last frame made %d skipped %d total made %lld skipped %lld\n", lastFrame[0], lastFrame[1],
+					( long long )total[0], ( long long )total[1] );
+}
+// ---- END TRACK J ----
+
+// ---- TRACK J ( WP-J17 ): what MSAA's targets were made with, read from the textures themselves, and what the device makes ----
+CONSOLE_COMMAND( msaaInfo, "MSAA: the count the frame asks for, the count the multisampled targets were made with ( size, format, read from the textures ), the counts the graphics card makes, and the count the last main view drew with", NULL )
+{
+	const uint32_t mask = ( deviceManager != NULL ) ? deviceManager->GetMsaaSampleMask() : 1u;
+	common->Printf( "msaaInfo: r_antiAliasing %d r_msaa %d frame %d held %d made %d device %s%s%s lastMainView %d seeded %d\n", r_antiAliasing.GetInteger(), r_msaa.GetInteger(),
+					R_MsaaFrameInUse(), R_MsaaHeldSamples(), Max( globalFramebuffers.msaaSamples, 1 ), ( mask & 2 ) ? "2" : "-", ( mask & 4 ) ? "4" : "-", ( mask & 8 ) ? "8" : "-",
+					backEnd.msaaLastSamples, backEnd.msaaLastSeeded ? 1 : 0 );
+	nvrhi::ITexture* textures[3] = { globalFramebuffers.msaaColor, globalFramebuffers.msaaDepth, globalFramebuffers.msaaGlowMask };
+	const char* names[3] = { "color", "depth", "glow" };
+	for( int i = 0; i < 3; i++ )
+	{
+		if( textures[i] == NULL )
+		{
+			common->Printf( "msaaInfo: %s none\n", names[i] );
+			continue;
+		}
+		const nvrhi::TextureDesc& desc = textures[i]->getDesc();
+		common->Printf( "msaaInfo: %s %d x %d samples %d format %s\n", names[i], desc.width, desc.height, desc.sampleCount, nvrhi::getFormatInfo( desc.format ).name );
+	}
+}
+// ---- END TRACK J ----
 
 bool R_UseHiZ()
 {
@@ -416,23 +1114,44 @@ bool R_UseHiZ()
 	return r_useHierarchicalDepthBuffer.GetBool();
 }
 
-uint R_GetMSAASamples()
+// TRACK J ( WP-J17 ): the count the last main view drew with ( 1: single-sampled ), for the console's label. The scene's own
+// images ( _currentDepth, _currentRenderHDR, _currentNormals ) are always single-sampled; R_GetMSAASamples, which had no
+// caller left, is gone ( the Fable review's 10 )
+int R_MsaaLastDrawnSamples()
 {
-#if ID_MSAA
-	switch( r_antiAliasing.GetInteger() )
+	return Max( backEnd.msaaLastSamples, 1 );
+}
+
+// TRACK J ( WP-J17 ): whether the graphics card makes this count for every format of the scene's multisampled images
+// ( DeviceManager::GetMsaaSampleMask ): the System Options panel greys out a count it does not
+bool R_MsaaDeviceMakes( int samples )
+{
+	const uint32_t mask = ( deviceManager != NULL ) ? deviceManager->GetMsaaSampleMask() : 1u;
+	uint32_t count = 1;		// the power of two at or below the count, as r_msaa's 3 counts as 2
+	while( count * 2 <= ( uint32_t )Max( samples, 1 ) && count < 8 )
 	{
-		case ANTI_ALIASING_MSAA_2X:
-			return 2;
-
-		case ANTI_ALIASING_MSAA_4X:
-			return 4;
-
-		default:
-			return 1;
+		count *= 2;
 	}
-#else
-	return 1;
-#endif
+	return ( mask & count ) != 0;
+}
+
+// TRACK J ( WP-J17 ): why the System Options panel greys out a count of its Samples row, NULL where r_msaa at that value runs
+// at it: the graphics card does not make it ( R_MsaaDeviceMakes ), or r_msaaMaxMB halves it at the window's size, as 8x at
+// 3840 x 2160 at the default cap ( the reviews of phase B, Fable 6 and Neon 5 )
+const char* R_MsaaCountUnavailable( int samples )
+{
+	if( !R_MsaaDeviceMakes( samples ) )
+	{
+		return "This graphics card cannot make this count for the scene's images.";
+	}
+	int memoryFallback = 0;
+	const int runs = R_MsaaCountFor( samples, NULL, &memoryFallback );
+	if( memoryFallback > 0 )
+	{
+		return va( "At %d x %d this count's images would take %d MB, over the memory cap r_msaaMaxMB ( %d MB ): it would run as %dx.",
+				   tr.GetWidth(), tr.GetHeight(), R_MsaaTargetMB( memoryFallback ), r_msaaMaxMB.GetInteger(), runs );
+	}
+	return NULL;
 }
 
 /*
@@ -521,27 +1240,9 @@ void R_SetNewMode( const bool fullInit )
 			}
 		}
 
-		switch( r_antiAliasing.GetInteger() )
-		{
-#if ID_MSAA
-			case ANTI_ALIASING_MSAA_2X:
-				parms.multiSamples = 2;
-				break;
-			case ANTI_ALIASING_MSAA_4X:
-				parms.multiSamples = 4;
-				break;
-#elif defined( _MSC_VER )			// SRS: #pragma warning is MSVC specific
-#pragma warning( push )
-#pragma warning( disable : 4065 )	// C4065: switch statement contains 'default' but no 'case'
-#endif
-
-			default:
-				parms.multiSamples = 1;
-				break;
-		}
-#if !ID_MSAA && defined( _MSC_VER )
-#pragma warning( pop )
-#endif
+		// TRACK J ( WP-J17 ): the dead MSAA modes' switch is gone; multiSamples was 1 in every live mode, and nothing but two
+		// compares reads it. MSAA draws the scene into targets of its own and resolves them ( Framebuffer::ResizeFramebuffers )
+		parms.multiSamples = 1;
 
 		if( fullInit )
 		{
@@ -647,6 +1348,9 @@ static void R_ReloadSurface_f( const idCmdArgs& args )
 
 	// reload any images used by the decl
 	mt.material->ReloadImages( false, commandList );
+#if !defined( DMAP )
+	backEnd.SsrRtInvalidateImages();
+#endif
 
 	commandList->close();
 	deviceManager->GetDevice()->executeCommandList( commandList );
@@ -1300,9 +2004,35 @@ static const char* bakeStageNames[BAKE_STAGE_COUNT] =
 	"job_wait",
 	"assemble_write",
 	"reload",
+	// ---- TRACK J ( WP-J34 ) ----
+	"gpu_upload",
+	"gpu_blur",
+	"gpu_readback",
+	"encode_jobs",
+	"second_drawing",
+	// ---- END TRACK J ----
 };
 
+// ---- TRACK J ( WP-J34 ): RenderWorld_envprobes.cpp: the GPU blur's objects, the encode jobs, the second drawing's faces ----
+void R_EnvprobeBakeRelease( bool print );
+// ---- END TRACK J ----
+
 static bakeContext_t bakeContext;
+
+// ---- TRACK J ( bake prep, the owner's ruling 12 of 2026-12-03: "Sound-driven lights: bake them at a fixed level" ): the
+// level every `sound` expression takes in a bake's captures and rays ( Material.cpp, materialBakeSoundLevel ); a player's
+// view keeps the sound system's amplitude. THE LEVEL IS NOT RULED: the default is lane J's proposal ( lanes/j/prep/NOTES.md ).
+// Step 5: the screen passes counted in a bake's capture views ( RenderBackend.cpp ), printed by R_BakeEnd ----
+idCVar r_bakeSoundLevel( "r_bakeSoundLevel", "0.5", CVAR_RENDERER | CVAR_FLOAT, "the level ( 0 to 1 ) every sound-driven light and surface takes in a bake's captures and rays; a player's view is not touched ( 0 = black, as rig bakes with no sound were )", 0.0f, 1.0f );
+extern float materialBakeSoundLevel;
+void R_BakeScreenPasses( bool print );		// RenderBackend.cpp: prints the counts ( print ), then clears them
+
+float R_BakeSoundLevel()
+{
+	const float level = r_bakeSoundLevel.GetFloat();
+	return ( level >= 0.0f ) ? Min( level, 1.0f ) : 0.0f;		// a NaN is 0 ( Neon's review, a note )
+}
+// ---- END TRACK J ----
 
 // TB3a: one staging texture for each cube face, made by the first copy of a bake from the capture target's own
 // description ( as R_ReadPixelsRGB16F makes one a call ) and released by R_BakeEnd; handles, so not in bakeContext_t
@@ -1332,10 +2062,19 @@ bakeContext_t* R_BakeBegin( bool exactHalf )
 	bake->oldAddLights = r_useParallelAddLights.GetInteger();
 	bake->oldSwapInterval = r_swapInterval.GetInteger();
 	bake->oldTakingEnvprobe = tr.takingEnvprobe;
+	// ---- TRACK J ( WP-J28 ) ----
+	bake->bounceGain = 1.0f;
+	// ---- END TRACK J ----
 
 	// RB3-01: the context is published before anything is changed or allocated, so that from here on an error finds
 	// every saved value and every allocation in it ( R_BakeEndAfterError, or the next R_BakeBegin )
 	tr.bake = bake;
+
+	// ---- TRACK J ( bake prep, ruling 12 ): sound-driven lights and surfaces at the bake's fixed level until R_BakeEnd;
+	// step 5's counts from 0 ----
+	materialBakeSoundLevel = R_BakeSoundLevel();
+	R_BakeScreenPasses( false );
+	// ---- END TRACK J ----
 
 	// RB3-04: r_clear is a string of any length ( 'r g b' ), kept whole in storage the context owns
 	const char* clearString = r_clear.GetString();
@@ -1458,6 +2197,10 @@ void R_MapCaptureFacesRGB16F( nvrhi::IDevice* device, byte* pics[6], int picWidt
 	}
 }
 
+// ---- TRACK J ( WP-J33 ): RenderWorld_lightgrid_rays.h ----
+void R_RayBakeRelease( bool print );
+// ---- END TRACK J ----
+
 void R_BakeEnd( bool printStages )
 {
 	bakeContext_t* bake = tr.bake;
@@ -1481,12 +2224,30 @@ void R_BakeEnd( bool printStages )
 		{
 			bakeLists[i]->Submit( NULL, JOBLIST_PARALLELISM_MAX_CORES );
 		}
-		bakeLists[i]->Wait();
+		//puncho - L-D1 (E-R4-4; Opus reviewer A of the R4.3 follow-up): R_BakeEnd runs from Frame's catch and at shutdown, where an
+		// error a job kept must not be raised: Wait would raise it
+		bakeLists[i]->WaitAndDropError();
 	}
 
 	// RA2-01: every job, face and output a bake left; empty after a bake that ended normally
 	R_FreeLightGridJobs();
 	R_FreeEnvprobeJobs();
+	// ---- TRACK J ( WP-J34 ): on every way out of a bake; printed after an error too ----
+	R_EnvprobeBakeRelease( true );
+	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J29, Carbon's review of the fixes 5 ): every live light-set atlas given back ( a probe bake made them in the
+	// full form ); the next view makes them in the play's form ----
+	{
+		// the GPU done with every list first: a probe bake's last frames, or a list an error left, may still sample them
+		// ( Neon's read of the fixes 2; a bake's end is rare, the wait costs nothing that matters )
+		if( deviceManager != NULL && deviceManager->GetDevice() != NULL )
+		{
+			deviceManager->GetDevice()->waitForIdle();
+		}
+		extern void R_LightSetsBakeEnd();
+		R_LightSetsBakeEnd();
+	}
+	// ---- END TRACK J ----
 	for( int j = 0; j < 6; j++ )
 	{
 		if( bake->probeFaces[j] != NULL )
@@ -1516,6 +2277,10 @@ void R_BakeEnd( bool printStages )
 		Mem_Free( bake->oldClear );
 	}
 	tr.takingEnvprobe = bake->oldTakingEnvprobe;
+	// ---- TRACK J ( bake prep, ruling 12 ): the sound system's amplitude again; step 5's counts, printed with the stages ----
+	materialBakeSoundLevel = -1.0f;
+	R_BakeScreenPasses( printStages );
+	// ---- END TRACK J ----
 
 	if( printStages )
 	{
@@ -1544,11 +2309,26 @@ void R_BakeEnd( bool printStages )
 	{
 		Mem_Free( bake->shTable );
 	}
+	// ---- TRACK J ( WP-J7 ) ----
+	if( bake->cosineTable != NULL )
+	{
+		if( bake->cosineTable->samples != NULL )
+		{
+			Mem_Free( bake->cosineTable->samples );
+			bake->cosineTable->samples = NULL;
+		}
+		Mem_Free( bake->cosineTable );
+		bake->cosineTable = NULL;
+	}
+	// ---- END TRACK J ----
 	for( int face = 0; face < 6; face++ )
 	{
 		bakeFaceStaging[face] = nullptr;	// TB3a; NVRHI keeps it until the GPU is done with it
 	}
 	bakeFaceQuery = nullptr;
+	// ---- TRACK J ( WP-J33 ): the ray source's scene, programs and buffers, on every way out of a bake ----
+	R_RayBakeRelease( true );		// printed after an error too: what an aborted bake gave back
+	// ---- END TRACK J ----
 	memset( bake, 0, sizeof( *bake ) );
 
 	tr.bake = NULL;
@@ -1557,6 +2337,7 @@ void R_BakeEnd( bool printStages )
 // RA2-04: idCommonLocal::Frame's catch, after an error unwound a command; nothing to do unless a bake was running
 void R_BakeEndAfterError()
 {
+	materialBakeSoundLevel = -1.0f;		// TRACK J ( bake prep, Neon's review A2 ): whatever unwound, the sound system's amplitude again
 	if( tr.bake != NULL )
 	{
 		common->Warning( "a bake was ended by an error; its settings are restored and what it held is freed" );
@@ -1726,6 +2507,76 @@ void R_ScreenShot_f( const idCmdArgs& args )
 
 	common->Printf( "Wrote %s\n", checkname.c_str() );
 }
+
+// ---- TRACK J ( WP-J35 ): screenshotHDR <file.exr> : the main view's scene colour in linear HDR, before TAA, the supersample
+// shrink, the bloom and the tone pass ( the copy in RenderBackend.cpp, R_HDRShotCopy ), as a half-float RGB EXR at the render
+// size, under fs_basepath. The same frame's tonemapped picture is written beside it as <file>.ldr.png ( TakeScreenshot's
+// flow draws the frame ). Non-finite pixels are written black and counted ( the readback's rule ) ----
+void R_HDRShotRequest( bool want );
+nvrhi::ITexture* R_HDRShotTexture();
+
+static void R_ScreenShotHDR_f( const idCmdArgs& args )
+{
+	if( args.Argc() != 2 )
+	{
+		common->Printf( "usage: screenshotHDR <file.exr>\n" );
+		return;
+	}
+	idStr name = args.Argv( 1 );
+	name.DefaultFileExtension( ".exr" );
+	idStr ldrName = name;
+	ldrName.StripFileExtension();
+	ldrName += ".ldr.png";
+
+	if( !tr.IsInitialized() || deviceManager == NULL )
+	{
+		common->Printf( "screenshotHDR: the renderer is not running\n" );
+		return;
+	}
+
+	// every way out of this command, an error's unwinding included ( common->Error throws ), releases the request, the copy's
+	// texture and the read-back picture ( review stages 1 and 2 )
+	struct hdrShotScope_t
+	{
+		byte* pic = NULL;
+		~hdrShotScope_t()
+		{
+			R_HDRShotRequest( false );
+			if( pic != NULL )
+			{
+				R_StaticFree( pic );
+			}
+		}
+	} scope;
+
+	console->Close();
+	R_HDRShotRequest( true );
+	tr.TakeScreenshot( renderSystem->GetWidth(), renderSystem->GetHeight(), ldrName, NULL );
+
+	nvrhi::ITexture* shot = R_HDRShotTexture();
+	if( shot == NULL )
+	{
+		common->Warning( "screenshotHDR: no main 3D view drew in the frame: no EXR written ( %s may be )", ldrName.c_str() );
+		return;
+	}
+	const nvrhi::TextureDesc& desc = shot->getDesc();
+	byte*& pic = scope.pic;
+	const bool finite = R_ReadPixelsRGB16F( deviceManager->GetDevice(), &backEnd.GetCommonPasses(), shot, nvrhi::ResourceStates::Unknown, &pic, desc.width, desc.height );
+	const int width = desc.width, height = desc.height;
+	R_HDRShotRequest( false );		// the texture is not needed for the write ( the scope releases it too )
+	if( pic != NULL )
+	{
+		R_WriteEXR( name, pic, 3, width, height, "fs_basepath" );
+		R_StaticFree( pic );
+		pic = NULL;
+		common->Printf( "screenshotHDR: wrote %s ( %d x %d )%s\n", name.c_str(), width, height, finite ? "" : ", NON-FINITE pixels written black" );
+	}
+	else
+	{
+		common->Warning( "screenshotHDR: the readback failed: nothing written" );
+	}
+}
+// ---- END TRACK J ----
 
 
 
@@ -2175,6 +3026,7 @@ void R_InitCommands()
 	cmdSystem->AddCommand( "listGuis", R_ListGuis_f, CMD_FL_RENDERER, "lists guis" );
 	cmdSystem->AddCommand( "touchGui", R_TouchGui_f, CMD_FL_RENDERER, "touches a gui" );
 	cmdSystem->AddCommand( "screenshot", R_ScreenShot_f, CMD_FL_RENDERER, "takes a screenshot" );
+	cmdSystem->AddCommand( "screenshotHDR", R_ScreenShotHDR_f, CMD_FL_RENDERER, "TRACK J ( WP-J35 ): the scene's linear HDR colour before TAA, bloom and the tone pass, as EXR" );	// TRACK J ( WP-J35 )
 	cmdSystem->AddCommand( "envshot", R_EnvShot_f, CMD_FL_RENDERER, "takes an environment shot" );
 	cmdSystem->AddCommand( "envToSky", R_TransformEnvToSkybox_f, CMD_FL_RENDERER | CMD_FL_CHEAT, "transforms environment textures to sky box textures" );
 	cmdSystem->AddCommand( "skyToEnv", R_TransformSkyboxToEnv_f, CMD_FL_RENDERER | CMD_FL_CHEAT, "transforms sky box textures to environment textures" );
@@ -2188,7 +3040,9 @@ void R_InitCommands()
 	cmdSystem->AddCommand( "vid_restart", R_VidRestart_f, CMD_FL_RENDERER, "restarts renderSystem" );
 	cmdSystem->AddCommand( "checkOpenAreas", R_CheckOpenAreas_f, CMD_FL_RENDERER, "report open-area budgets and advisory extents" );
 	cmdSystem->AddCommand( "listRenderEntityDefs", R_ListRenderEntityDefs_f, CMD_FL_RENDERER, "lists the entity defs" );
+	cmdSystem->AddCommand( "listRenderDefCounts", R_ListRenderDefCounts_f, CMD_FL_RENDERER, "prints how many entity, light and probe defs are alive, the lists' lengths and their caps" );
 	cmdSystem->AddCommand( "listRenderLightDefs", R_ListRenderLightDefs_f, CMD_FL_RENDERER, "lists the light defs" );
+	cmdSystem->AddCommand( "listEmissivePanels", R_ListEmissivePanels_f, CMD_FL_RENDERER, "lists the world's baked emissive panels, their dials and surfaces" );
 	cmdSystem->AddCommand( "listModes", R_ListModes_f, CMD_FL_RENDERER, "lists all video modes" );
 	cmdSystem->AddCommand( "reloadSurface", R_ReloadSurface_f, CMD_FL_RENDERER, "reloads the decl and images for selected surface" );
 	R_LightListInitCommands();		// F1: the light lists' commands
@@ -2228,6 +3082,15 @@ void idRenderSystemLocal::Clear()
 	takingScreenshot = false;
 	takingEnvprobe = false;
 	invalidateViewHistory = false;
+	// ---- TRACK J ( WP-J32 ): no supersampling until the first frame decides ----
+	superSampleQuarters = 4;
+	superSampleTaa = false;
+	superSampleWindow[0] = 0;
+	superSampleWindow[1] = 0;
+	superSampleRefreshFrame = -1;
+	superSampleFrameHead = NULL;
+	// ---- END TRACK J ----
+	msaaSamples = 1;		// TRACK J ( WP-J17 ): no MSAA until the first frame decides
 
 	if( unitSquareTriangles != NULL )
 	{
@@ -3071,6 +3934,25 @@ void idRenderSystemLocal::Init()
 	_mm_setcsr( _mm_getcsr() | 0x8040 );
 
 	maskedOcclusionCulling = MaskedOcclusionCulling::Create();
+	{
+		const char* mocIsa = "unknown";
+		switch( maskedOcclusionCulling->GetImplementation() )
+		{
+			case MaskedOcclusionCulling::SSE2:
+				mocIsa = "SSE2";
+				break;
+			case MaskedOcclusionCulling::SSE41:
+				mocIsa = "SSE41";
+				break;
+			case MaskedOcclusionCulling::AVX2:
+				mocIsa = "AVX2";
+				break;
+			case MaskedOcclusionCulling::AVX512:
+				mocIsa = "AVX512";
+				break;
+		}
+		common->Printf( "MaskedOcclusionCulling: using %s\n", mocIsa );
+	}
 
 #if MOC_MULTITHREADED
 	maskedOcclusionThreaded = new CullingThreadpool( 2, 10, 6, 128 );
@@ -3105,6 +3987,16 @@ void idRenderSystemLocal::Shutdown()
 	//puncho - reconcile: end the bake before purging capture/cache images or freeing frame data.
 	// The one cleanup drains both job lists and releases its staging textures while the device is alive.
 	R_BakeEnd( false );
+
+	// ---- TRACK J ( WP-J29, Neon's fix check 1 ): every world's light-set atlases and buffers given back while the worlds are
+	// still listed and the images and the device live ( Clear() below empties the list before the back end's Shutdown ) ----
+	extern void R_LightSetsShutdownWorlds();
+	if( deviceManager != NULL && deviceManager->GetDevice() != NULL )
+	{
+		deviceManager->GetDevice()->waitForIdle();		// as at a bake's end ( Neon's read of the fixes 2 )
+	}
+	R_LightSetsShutdownWorlds();
+	// ---- END TRACK J ----
 
 	fonts.DeleteContents();
 
@@ -3225,10 +4117,14 @@ idRenderSystemLocal::GetMapStats
 void idRenderSystemLocal::GetMapStats( renderMapStats_t& stats ) const
 {
 	memset( &stats, 0, sizeof( stats ) );
-	stats.staticVertexBytes = vertexCache.staticData.vertexMemUsed.GetValue();
-	stats.staticIndexBytes = vertexCache.staticData.indexMemUsed.GetValue();
-	stats.staticVertexCapacity = STATIC_VERTEX_MEMORY;
-	stats.staticIndexCapacity = STATIC_INDEX_MEMORY;
+	//puncho - static index (2R R3.1): the static sets are counted in 16-byte units; bytes through the accessors
+	stats.staticVertexBytes = vertexCache.StaticUsedBytes( CACHE_VERTEX );
+	stats.staticIndexBytes = vertexCache.StaticUsedBytes( CACHE_INDEX );
+	stats.staticVertexCapacity = vertexCache.StaticSizeBytes( CACHE_VERTEX );
+	stats.staticIndexCapacity = vertexCache.StaticSizeBytes( CACHE_INDEX );
+	//puncho - static index (2R R3.3): the sets' caps; a set's capacity grows up to its cap
+	stats.staticVertexCap = ( uint64 )vertexCache.StaticCapBytes( CACHE_VERTEX );
+	stats.staticIndexCap = ( uint64 )vertexCache.StaticCapBytes( CACHE_INDEX );
 	stats.imageBytes = R_GetImageLoadBytes();
 	if( frameData != NULL )
 	{
@@ -3263,6 +4159,59 @@ void idRenderSystemLocal::GetMapStats( renderMapStats_t& stats ) const
 		if( image != NULL )
 		{
 			stats.lightGridBytes += image->StorageSize();
+		}
+	}
+}
+
+/*
+========================
+idRenderSystemLocal::GetMapBytes
+
+listMap's MAP bytes row. Console commands run at the top of a frame, after the last frame's
+WaitForThread and before this frame's backend, so no thread loads an image while the list is walked.
+========================
+*/
+void idRenderSystemLocal::GetMapBytes( renderMapBytes_t& bytes ) const
+{
+	memset( &bytes, 0, sizeof( bytes ) );
+	for( int i = 0; i < globalImages->images.Num(); i++ )
+	{
+		const idImage* image = globalImages->images[i];
+		if( !image->IsLoaded() )
+		{
+			continue;
+		}
+		// StorageSize counts one face/sample. FMT_R8F counts at 4 bits there, though NVRHI allocates R8_UNORM.
+		uint64 size = ( uint64 )image->StorageSize();
+		if( image->GetOpts().textureType == DTT_CUBIC )
+		{
+			size *= 6;
+		}
+		else if( image->GetOpts().textureType == DTT_2D_MULTISAMPLE )
+		{
+			size *= image->GetOpts().samples;
+		}
+		// ActuallyLoadImage's span kinds, tested in its order
+		const char* name = image->GetName();
+		if( idStr::FindText( name, "_lightgrid_", false ) != -1 )
+		{
+			bytes.gridImageBytes += size;
+			bytes.gridImages++;
+		}
+		else if( idStr::FindText( name, "_envprobe_", false ) != -1 )
+		{
+			bytes.probeImageBytes += size;
+			bytes.probeImages++;
+		}
+		else if( image->IsGenerated() )
+		{
+			bytes.generatedImageBytes += size;
+			bytes.generatedImages++;
+		}
+		else
+		{
+			bytes.materialImageBytes += size;
+			bytes.materialImages++;
 		}
 	}
 }

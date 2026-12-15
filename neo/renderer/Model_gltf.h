@@ -3,6 +3,7 @@
 
 Doom 3 BFG Edition GPL Source Code
 Copyright (C) 2022 Harrie van Ginneken
+Copyright (C) 2022-2026 Robert Beckebans & Unified Renderer contributors
 
 This file is part of the Doom 3 BFG Edition GPL Source Code ("Doom 3 BFG Edition Source Code").
 
@@ -32,6 +33,8 @@ If you have questions concerning this license or the applicable additional terms
 class idRenderModelGLTF : public idRenderModelStatic
 {
 public:
+	idRenderModelGLTF();
+
 	virtual void				InitFromFile( const char* fileName, const idImportOptions* options ) override;
 	virtual bool				LoadBinaryModel( idFile* file, const ID_TIME_T sourceTimeStamp, const ID_TIME_T declSourceTimeStamp ) override;
 	virtual void				WriteBinaryModel( idFile* file, ID_TIME_T* _timeStamp = NULL ) const override;
@@ -43,54 +46,68 @@ public:
 	virtual void				PurgeModel() override;
 	virtual void				LoadModel() override;
 	virtual int					Memory() const override;
-	virtual idRenderModel* 		InstantiateDynamicModel( const struct renderEntity_s* ent, const viewDef_t* view, idRenderModel* cachedModel ) override;
+	virtual idRenderModel*		InstantiateDynamicModel( const struct renderEntity_s* ent, const viewDef_t* view, idRenderModel* cachedModel ) override;
 	virtual int					NumJoints() const override;
-	virtual const idMD5Joint* 	GetJoints() const override;
+	virtual const idMD5Joint*	GetJoints() const override;
 	virtual jointHandle_t		GetJointHandle( const char* name ) const override;
-	virtual const char* 		GetJointName( jointHandle_t handle ) const override;
-	virtual const idJointQuat* 	GetDefaultPose() const override;
+	virtual const char*			GetJointName( jointHandle_t handle ) const override;
+	virtual const idJointQuat*	GetDefaultPose() const override;
 	virtual int					NearestJoint( int surfaceNum, int a, int b, int c ) const override;
+	virtual int					NumRtSkinSurfaces() const override;
+	virtual bool				GetRtSkinSurface( int index, rtSkinSurface_t& out ) const override;
 	virtual bool				SupportsBinaryModel() override
 	{
 		return true;
 	}
-	static idFile_Memory*		GetAnimBin( const idStr& animName, const ID_TIME_T sourceTimeStamp, const idImportOptions* options );
+
+	static idFile_Memory*		GetAnimBin( const idStr& animName, const ID_TIME_T sourceTimeStamp, const idImportOptions* options, const idRenderModel* skeletonModel = NULL );
+	static ID_TIME_T			GetSourceTimestamp( const char* gltfPath );
+
+	void						SetRequestedNameAndSource( const char* requestedName, const char* resolvedSourcePath )
+	{
+		name = requestedName;
+		resolvedGltfSource = resolvedSourcePath;
+	}
+
+	const idStr&				GetResolvedGltfSource() const
+	{
+		return resolvedGltfSource;
+	}
 
 	int							GetRootID() const
 	{
 		return rootID;
 	}
 
+	virtual const idJointMat*	GetInvertedDefaultPose() const override
+	{
+		return ( !purged && invertedDefaultPose.Num() > 0 ) ? invertedDefaultPose.Ptr() : NULL;
+	}
+
+	float						GetMaxJointVertDist() const
+	{
+		return maxJointVertDist;
+	}
+
+	const idStr&				GetCommandLine() const
+	{
+		return commandLine;
+	}
+
 private:
-	void ProcessNode_r( gltfNode* modelNode, const idMat4& parentTransform, const idMat4& globalTransform, gltfData* data );
-	void UpdateSurface( const struct renderEntity_s* ent, const idJointMat* entJoints, const idJointMat* entJointsInverted, modelSurface_t* surf, const modelSurface_t& sourceSurf );
-	void UpdateMd5Joints();
+	void						UpdateSurface( const struct renderEntity_s* ent, const idJointMat* entJoints, const idJointMat* entJointsInverted, modelSurface_t* surf, const modelSurface_t& sourceSurf );
+	void						DrawJoints( const struct renderEntity_s* ent, const viewDef_t* view );
 
-	const idMD5Joint*			FindMD5Joint( const idStr& name ) const;
-
-	gltfData*						data;
-	gltfNode*						root;
-	int								rootID;
-
-	bool							fileExclusive;
-	bool							hasAnimations;
-
-	float							maxJointVertDist = 10.0f;	// maximum distance a vertex is separated from a joint
-	idList<int, TAG_MODEL>			animIds;
-	idList<int, TAG_MODEL>			bones;
-	idList<int, TAG_MODEL>			MeshNodeIds;
-	dynamicModel_t					model_state;
-	idStr							rootName;
-	idStr							gltfFileName;
-	idStr							commandLine;
+	int							rootID;
+	bool						hasAnimations;
+	float						maxJointVertDist;
+	dynamicModel_t				model_state;
+	idStr						rootName;
+	idStr						gltfFileName;
+	idStr						resolvedGltfSource;
+	idStr						commandLine;
 
 	idList<idMD5Joint, TAG_MODEL>	md5joints;
 	idList<idJointQuat, TAG_MODEL>	defaultPose;
 	idList<idJointMat, TAG_MODEL>	invertedDefaultPose;
-	gltfSkin* 						currentSkin;
-
-	// derived reimport options
-	idMat4							globalTransform; // Blender to Doom + exta scaling, rotation
-private:
-	void DrawJoints( const struct renderEntity_s* ent, const viewDef_t* view );
 };

@@ -33,7 +33,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "PipelineCache.h"
 
 //puncho - held off until the alternating-key frame-time gate has passed.
-idCVar r_usePipelineMemo( "r_usePipelineMemo", "0", CVAR_RENDERER | CVAR_BOOL, "reuse the last pipeline lookup when state caching is enabled" );
+idCVar r_usePipelineMemo( "r_usePipelineMemo", "1", CVAR_RENDERER | CVAR_BOOL, "reuse the last pipeline lookup when state caching is enabled" );
 
 
 PipelineCache::PipelineCache()
@@ -51,6 +51,10 @@ void PipelineCache::Init( nvrhi::DeviceHandle deviceHandle )
 
 void PipelineCache::Shutdown()
 {
+	//puncho - invalidate before the pipelines that own the memo's pointer are released.
+	memoValid = false;
+	memoPipeline = nullptr;
+
 	// SRS - Remove reference to nvrhi::IDevice, otherwise won't clean up properly on shutdown
 	device = nullptr;
 }
@@ -355,6 +359,38 @@ void PipelineCache::GetRenderState( uint64 stateBits, PipelineKey key, nvrhi::Re
 
 	renderState.blendState.setRenderTarget( 0, renderTarget );
 
+	// ---- WP-J21: the glow mask, the second target of _hdrGlow, the one framebuffer with two colour attachments the stage
+	// loop draws into ( only in a main view under the bloom's gate; no pipeline of another framebuffer changes ). A glow
+	// twin writes its luminance there with the colour's own blend, so an additive stage adds it, an opaque one replaces
+	// it and a gui screen blends it by its alpha. Where a colour channel is masked, or a factor reads the destination
+	// ( it would read the mask ), and for every program that is not a glow twin, the mask is left as it is ----
+	if( key.framebuffer != NULL && key.framebuffer->GetApiObject()->getDesc().colorAttachments.size() > 1 )
+	{
+		const uint64 src = stateBits & GLS_SRCBLEND_BITS;
+		const uint64 dst = stateBits & GLS_DSTBLEND_BITS;
+		const bool readsDestination = src == GLS_SRCBLEND_DST_COLOR || src == GLS_SRCBLEND_ONE_MINUS_DST_COLOR
+									  || src == GLS_SRCBLEND_DST_ALPHA || src == GLS_SRCBLEND_ONE_MINUS_DST_ALPHA
+									  || dst == GLS_DSTBLEND_DST_ALPHA || dst == GLS_DSTBLEND_ONE_MINUS_DST_ALPHA;
+		const bool masked = ( stateBits & ( GLS_REDMASK | GLS_GREENMASK | GLS_BLUEMASK ) ) != 0;
+		nvrhi::BlendState::RenderTarget glowTarget = renderTarget;
+		if( idRenderProgManager::IsGlowProgram( key.program ) && !masked && !readsDestination )
+		{
+			// WP-J27: green carries the source's style slot ( the luminance times the slot )
+			glowTarget.setColorWriteMask( nvrhi::ColorMask::Red | nvrhi::ColorMask::Green );
+		}
+		else
+		{
+			glowTarget.disableBlend();
+			glowTarget.setColorWriteMask( nvrhi::ColorMask( 0 ) );
+		}
+		renderState.blendState.setRenderTarget( 1, glowTarget );
+	}
+	// ---- END WP-J21 ----
+
+	// ---- TRACK J ( WP-J17 ): alpha to coverage, outside the blend's branch ( the prepass draws unblended ); every other
+	// state keeps it off, so no pipeline of before changes ----
+	renderState.blendState.setAlphaToCoverageEnable( ( stateBits & GLS_ALPHA_TO_COVERAGE ) != 0 );
+	// ---- END TRACK J ----
 
 	auto& depthStencilState = renderState.depthStencilState;
 

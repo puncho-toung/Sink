@@ -90,20 +90,22 @@ enum graphicsGpuType_t
 	GPU_TYPE_OTHER
 };
 
-#define ID_MSAA 0
-
+// ---- TRACK J ( WP-J32 ): SMAA removed at the owner's word ( plan row 367 ); the values are the owner's list's. 1 was SMAA 1x
+// and is SSAA; TAA keeps 2. Supersampling draws the scene at r_supersample times the window's size an axis and shrinks it
+// ( R_UseSupersampling ) ----
+// ---- TRACK J ( WP-J17 ): the owner's ruling of 2026-11-28: MSAA is a method of its own and "Yes" is MSAA + TAA in place of
+// SSAA + TAA; SSAA alone and TAA stay. 3 keeps its name "Yes" and is the default; 4 is MSAA alone. The sample count is
+// r_msaa ( 2, 4, 8 ), read at 3 and 4 only; supersampling acts at 1 only, so the two never run together. ID_MSAA and its
+// dead modes are gone ----
 enum antiAliasingMode_t
 {
 	ANTI_ALIASING_NONE,
-	ANTI_ALIASING_SMAA_1X,
+	ANTI_ALIASING_SSAA,			// supersampling alone: no jitter, no motion vectors, no TAA
 	ANTI_ALIASING_TAA,
-
-#if ID_MSAA
-	ANTI_ALIASING_TAA_SMAA_1X,
-	ANTI_ALIASING_MSAA_2X,
-	ANTI_ALIASING_MSAA_4X,
-#endif
+	ANTI_ALIASING_MSAA_TAA,		// "Yes": MSAA and TAA ( WP-J17; until then SSAA and TAA )
+	ANTI_ALIASING_MSAA,			// MSAA alone: no jitter, no motion vectors, no TAA
 };
+// ---- END TRACK J ----
 
 // Map diagnostics are sampled after the frontend job list has completed.
 struct renderMapStats_t
@@ -112,6 +114,8 @@ struct renderMapStats_t
 	uint64	staticIndexBytes;
 	uint64	staticVertexCapacity;
 	uint64	staticIndexCapacity;
+	uint64	staticVertexCap;	//puncho - static index (2R R3.3): the sets' caps in bytes (r_staticVertexMB, r_staticIndexMB as latched); Capacity is what is allocated now
+	uint64	staticIndexCap;
 	uint64	frameBytes;
 	uint64	frameHighWater;
 	uint64	imageBytes;
@@ -126,6 +130,22 @@ struct renderMapStats_t
 	int		interactionMode, interactionEntries, interactionCapacity, interactionMaxProbe, interactionMismatches, interactionLateInserts, interactionGenerateMS;
 	int		areas;
 	int		portals;
+};
+
+//puncho - P2b.0.2: every loaded image by kind, summed when listMap asks (no frame work). StorageSize counts one face,
+// so a cube counts six. The kind is read off the name the light grid and probe loaders write, else the generator
+// function (render targets, the shadow atlas: per world, never per cell), else material. Standalone (cinematic)
+// images are neither listed by listImages nor counted here.
+struct renderMapBytes_t
+{
+	uint64	gridImageBytes;
+	uint64	probeImageBytes;
+	uint64	generatedImageBytes;
+	uint64	materialImageBytes;
+	int		gridImages;
+	int		probeImages;
+	int		generatedImages;
+	int		materialImages;
 };
 
 // CPU counters and timers
@@ -202,6 +222,16 @@ struct performanceCounters_t
 	int		c_shadowCacheEvicted;		// records that gave their place in the cache atlas up this frame
 	int		c_shadowCacheCellsUsed;		// cells ( 128 x 128 texels ) of the cache atlas in use
 	int		c_shadowCacheCells;			// cells of the cache atlas; 0 = the cache did not run this frame
+	// S5: the main view's cached units by what the cache did with them: reused + patched + rebuilt = c_shadowCacheUnits
+	int		c_shadowCacheUnitsReused;	// copied as they were
+	int		c_shadowCacheUnitsPatched;	// the sun's cascades that drew only strips, repairs or additions on top of their map
+	int		c_shadowCacheUnitsRebuilt;	// drawn in full: first builds, rebuilds, the repairs of local lights
+	int		c_shadowCacheUnitsUncached;	// the units of the view's shadowed lights drawn without the cache
+	int		c_shadowCacheCastersDrawn;	// static casters drawn into static maps: once per side built in full and per rectangle or addition of a patch ( not per toroidal piece; heals not counted )
+	int		c_shadowCacheChanges;		// changes to static entities recorded since the last main view's decide pass
+	int		c_shadowCacheLost;			// lights whose history of changes had run out: their maps are drawn in full
+	int		c_shadowCacheBudgetUsed;	// what this view's budgeted builds cost, in r_shadowCacheBudget's units
+	int		c_shadowCacheBudget;		// r_shadowCacheBudget at the decide pass
 	// ---- END TRACK S ----
 	// ---- TRACK F: light lists ----
 	// N15: each track says per counter whether it counts the main view only or sums over the frame's views
@@ -209,9 +239,21 @@ struct performanceCounters_t
 	int		c_surfLightNoRecord;
 	// ---- END TRACK F ----
 	// ---- TRACK V: volumetric fog counters ----
+	int		c_fogPortalsMedium;			// V5f ( F1-3 ): fog portals the medium's rule decided ( a fog light the froxel fog may take )
+	int		c_fogPortalsNeverCulled;	// V5f: and of those, the portals it does not cull at any distance
+	uint64	usFogFE;					// V6 ( row 158 ): wall time of the fog's view work ( R_VolumetricFogMarkLights, R_VolumetricFogShadowFlags past its early returns, V6h's FogViewTakesFogLight; not the records' building, which is track F's: reviews QR2-1, O2-4 ), r_volumetricFogZones 1
+	uint64	usFogCasters;				// V6: wall time inside R_VolumetricFogCasterChanged over the frame ( the game thread ), r_volumetricFogZones 1
+	int		c_fogChangedCasters;		// V6: the changed casters' list when the views read it, at most 512; 513 = it overflowed
+	int		c_fogRecords;				// V6: light records built only because the fog's reach was above 0 ( RLF_CLUSTERED clear, or every record with the lists off ), over the frame's views
+	int		c_fogIdleViews;				// V6 ( V6h ): fog views that built nothing for the fog: no fog light taken, no other medium set
 	// ---- END TRACK V ----
+	// ---- TRACK T ( WP-T2 ) ----
+	int		c_softParticleQuadsCulled;	// summed over the frame's views
+	// ---- END TRACK T ----
 	uint64	usFindView;
 	uint64	usAddLights;
+	uint64	usAddModels;		// track F ( F7a ): R_AddModels, its jobs and the merge, summed over the frame's views
+	int		c_surfLightPairs;	// track F ( F7a ): surface-and-light pairs the model jobs' light loops visited
 	uint64	mocMicroSec;
 	uint64	frontEndMicroSec;	// sum of time in all RE_RenderScene's in a frame
 
@@ -317,6 +359,19 @@ struct backEndCounters_t
 	uint64	gpuVolumetricsApplyMicroSec;
 	uint64	gpuInteractionsTranslucentMicroSec;
 	// ---- END X0 ----
+	// ---- TRACK J ( WP-J32 ): a scaled main view's shrink ( MRB_SUPERSAMPLE ); 0 in a frame without one ----
+	uint64	gpuSupersampleMicroSec;
+	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J17 ): a multisampled main view's prepass ( MRB_MSAA_DEPTH ), its reflection copy ( MRB_MSAA_COPY ),
+	// its colour resolve ( MRB_MSAA_RESOLVE ) and its seed from an in-place subview's picture ( MRB_MSAA_SEED ), 0 in a frame
+	// without one; the count the frame's main view drew with ( 1: single-sampled ) ----
+	uint64	gpuMsaaDepthMicroSec;
+	uint64	gpuMsaaCopyMicroSec;
+	uint64	gpuMsaaResolveMicroSec;
+	uint64	gpuMsaaSeedMicroSec;
+	int		c_msaaSamples;
+	int		c_msaaSeeded;			// 1 where its multisampled colour was seeded from an in-place subview's picture
+	// ---- END TRACK J ----
 	// ---- TRACK S: shadow cache counters ----
 	// ---- END TRACK S ----
 	// ---- TRACK F: light list counters ----
@@ -329,7 +384,41 @@ struct backEndCounters_t
 	float	c_lightDiffLegacyMean;		// F2: the legacy picture's mean, for scale
 	// ---- END TRACK F ----
 	// ---- TRACK V: volumetric fog counters ----
+	int		c_fogLightsFroxel;			// V5: fog lights the froxel fog drew in place of the fog pass, over the frame's views
+	int		c_fogLightsFogPass;			// V5: fog lights the fog pass drew ( FogAllLights ), over the frame's views
+	int		c_shadowAtlasFogOnlyLights;	// V5 ( row 66 ): lights that light only the fog and have their places in the atlas
+	int		c_shadowAtlasFogOnlyTexels;	// V5: and the texels of those places
+	int		c_shadowAtlasSurfaceRefused;	// V5: lights with surfaces that the atlas refused a place ( one side or more )
+	int		c_fogStagesUnfogged;		// V5f ( F1-1 ): stages drawn after the apply without a fog twin where the fog lights were the froxel fog's
+	int		c_shadowAtlasFogOnlyRefused;	// V6 ( row 181 ): lights that light only the fog and that the atlas refused a place ( one side or more )
+	uint64	gpuFogZoneMicroSec[ 6 ];	// V6 ( row 182 ): the fog pass's zones by FOG_ZONE_* ( renderer/Passes/VolumetricFogPass.h ): sky mask, columns, media, inject, resolve, integrate; r_volumetricFogZones 1
 	// ---- END TRACK V ----
+	// ---- TRACK T ( WP-T1 ) ----
+	uint64	gpuSoftParticleDepthMicroSec;
+	int		c_softParticleStages;
+	int		c_softParticleStagesHard;
+	// ---- END TRACK T ----
+	// ---- TRACK K ( WP-K4 ) ----
+	uint64	gpuSsrDepthMicroSec;
+	uint64	gpuSsrColorMicroSec;
+	// ---- TRACK K end ----
+	// ---- TRACK K ( WP-K5 ) ----
+	uint64	gpuSsrTraceMicroSec;
+	uint64	gpuSsrResolveMicroSec;
+	uint64	gpuSsrRtZoneMicroSec[6];
+	// ---- TRACK L ( WP-L1 ) ----
+	uint64	gpuLightFroxelsMicroSec;
+	// ---- TRACK L end ----
+	// WP-K6: the HUD's SSR row
+	int		c_ssrView;					// the main view: 0 none, 1 the chain only ( blood in view ), 2 the trace
+	int		c_ssrChainValid;			// 1 where the main view's chain from last frame was valid
+	int		c_ssrBloodStages;			// blood stages drawn with the chain ( the SSR form )
+	int		c_ssrBloodProbe;			// blood stages drawn with the probe alone
+	int		c_ssrImageKiB;				// the pass's images and buffers
+	int		c_ssrSceneCopies;			// first copies of the screen into _currentRender, the frame's 3D views
+	int		c_ssrSceneCopiesSkipped;	// views that made none ( no portal sky reads it )
+	int		c_ssrColorPreTrans;			// 1 when CaptureReflectionHistory ran MRB_SSR_COLOR inside DrawShaderPasses
+	// ---- TRACK K end ----
 	uint64	gpuMicroSec;
 
 	//puncho - cleared and copied with pc; each interval contributes exactly once.
@@ -347,7 +436,9 @@ struct glconfig_t
 	graphicsVendor_t	vendor;
 	graphicsGpuType_t	gpuType;
 
-//	int					maxTextureSize;			// TODO
+	// ---- TRACK J ( WP-J32 ): the device's largest 2D texture side, which caps supersampling's render size ( 0: not known ) ----
+	int					maxTextureSize2D;
+	// ---- END TRACK J ----
 //	int					maxTextureCoords;		// TODO
 //	int					maxTextureImageUnits;	// TODO
 	int					uniformBufferOffsetAlignment;
@@ -437,6 +528,7 @@ public:
 	// but they can still be registered at a later time
 	// if necessary.
 	virtual void			GetMapStats( renderMapStats_t& stats ) const = 0;
+	virtual void			GetMapBytes( renderMapBytes_t& bytes ) const = 0;
 	virtual void			ListMapLightGrids() const = 0;
 	virtual void			BeginLevelLoad() = 0;
 	virtual void			EndLevelLoad() = 0;
@@ -502,6 +594,10 @@ public:
 	// so new scenes and GUIs can be built up in parallel with the rendering.
 	virtual void			RenderCommandBuffers( const emptyCommand_t* commandBuffers ) = 0;
 
+	//puncho - E-R43-18 (2R R4.3 follow-up): true when the frame being built holds a 3D view that no back end has drawn yet
+	// (the game thread's frame, before the main loop's swap); a draw out of the frame's order draws it first
+	virtual bool			HasPendingView() const = 0;
+
 	// aviDemo uses this.
 	// Will automatically tile render large screen shots if necessary
 	// If ref == NULL, common->UpdateScreen will be used
@@ -550,5 +646,31 @@ void R_LightProjectionMatrix( const idVec3& origin, const idPlane& rearPlane, id
 
 // used by the view shot taker
 void R_ScreenshotFilename( int& lastNumber, const char* base, idStr& fileName );
+
+// ---- TRACK V ( V4 ): the froxel fog's media of a map from its worldspawn's keys; the game calls it at every spawn and
+// restore of the worldspawn ( renderer/tr_frontend_volumetricfog.cpp ) ----
+void R_VolumetricFogMapKeys( const idDict& worldspawnArgs );
+// V7: which fog draws a fog light, and why, for the light editor's Fog tab ( R_VolumetricFogLightStatus, the light def of
+// the last fog view's world by its handle; the editor words the answer )
+enum fogLightStatus_t
+{
+	FOGLIGHT_STATUS_FROXEL,			// the froxel fog draws it
+	FOGLIGHT_STATUS_UNKNOWN,		// no such light def in the last fog view's world
+	FOGLIGHT_STATUS_NOT_FOGLIGHT,	// its material is not a fog light
+	FOGLIGHT_STATUS_FOG_OFF,		// r_volumetricFog 0: the fog pass draws every fog light
+	FOGLIGHT_STATUS_LIGHTS_OFF,		// the froxel fog takes no fog lights ( r_volumetricFogLights, its media or its translucent fog off, the furnace )
+	FOGLIGHT_STATUS_NO_STAGE,		// its material has no stage
+	FOGLIGHT_STATUS_SPECTRUM,		// its material is of another spectrum
+	FOGLIGHT_STATUS_MATRIX,			// its material moves its texture
+	FOGLIGHT_STATUS_PARALLEL,		// a parallel light
+	FOGLIGHT_STATUS_NEVER,			// "volumetric" 2: the classic fog pass only
+	FOGLIGHT_STATUS_STRENGTH,		// its stage's alpha is 0
+	FOGLIGHT_STATUS_REACH,			// its volume reached past the fog's reach from the last fog view's eye
+	FOGLIGHT_STATUS_NOT_IN_VIEW		// not asked in the last fog view
+};
+fogLightStatus_t R_VolumetricFogLightStatus( qhandle_t lightDefHandle );
+// ---- END TRACK V ----
+
+bool R_GetMaterialBounceAlbedo( const idMaterial* material, float timeSec, const float* globalParms, idVec3& outAlbedo, float& outMetallic, const float* entityParms = NULL );
 
 #endif /* !__RENDERER_H__ */

@@ -34,14 +34,15 @@ If you have questions concerning this license or the applicable additional terms
 #include "imgui.h"
 
 #include "RenderCommon.h"
-#include "SMAA/AreaTex.h"
-#include "SMAA/SearchTex.h"
 #include "Image_brdfLut.h"
 //#include "Image_blueNoiseVC_1M.h" // 256^2 R8 data
 #include "Image_blueNoiseVC_2.h" // 512^2 RGB8 data
 
 #include "Image_env_UAC_lobby_amb.h"
 #include "Image_env_UAC_lobby_spec.h"
+
+// WP-R6: defined in renderer/Passes/GtaoPass.cpp; decides whether _ao0 holds the scalar term or the bent-normal RGBA term
+extern idCVar r_gtaoBentNormal;
 
 #define	DEFAULT_SIZE	16
 
@@ -260,24 +261,42 @@ static void R_LdrNativeImage( idImage* image, nvrhi::ICommandList* commandList )
 	image->GenerateImage( NULL, renderSystem->GetWidth(), renderSystem->GetHeight(), TF_NEAREST, TR_CLAMP, TD_LOOKUP_TABLE_RGBA, nullptr, true, false, 1 );
 }
 
+// ---- TRACK J ( WP-J32 ): the scene's images are made at the render size ( R_SupersampleImageSize: the window's at
+// factor 1 ), those of the window's picture at the window's ( _currentRenderLDR, _currentRender, _smaaBlend ). TAA's
+// images are the render size only where TAA runs on it ( Yes ), the window's under SSAA alone, which reads none of them
+// ( supersample-2026-11-27/00-PROPOSAL.md, 2.4 and 2.10 ) ----
 static void R_DepthImage( idImage* image, nvrhi::ICommandList* commandList )
 {
-	uint sampleCount = R_GetMSAASamples();
+	const uint sampleCount = 1;		// TRACK J ( WP-J17 ): always single-sampled; a multisampled main view draws its prepass into a twin of its own and a second time into this
 
-	image->GenerateImage( NULL, renderSystem->GetWidth(), renderSystem->GetHeight(), TF_NEAREST, TR_CLAMP, TD_DEPTH_STENCIL, nullptr, true, false, sampleCount );
+	int width, height;
+	R_SupersampleImageSize( false, width, height );
+	image->GenerateImage( NULL, width, height, TF_NEAREST, TR_CLAMP, TD_DEPTH_STENCIL, nullptr, true, false, sampleCount );
 }
 
 // RB begin
 static void R_HDR_RGBA16FImage_ResNative_MSAAOpt( idImage* image, nvrhi::ICommandList* commandList )
 {
-	uint sampleCount = R_GetMSAASamples();
+	const uint sampleCount = 1;		// TRACK J ( WP-J17 ): always single-sampled; MSAA draws into twins of its own and resolves into this
 
-	image->GenerateImage( NULL, renderSystem->GetWidth(), renderSystem->GetHeight(), TF_NEAREST, TR_CLAMP, TD_RGBA16F, nullptr, true, sampleCount == 1, sampleCount );
+	int width, height;
+	R_SupersampleImageSize( false, width, height );
+	image->GenerateImage( NULL, width, height, TF_NEAREST, TR_CLAMP, TD_RGBA16F, nullptr, true, sampleCount == 1, sampleCount );
 }
 
 static void R_HDR_RG16FImage_ResNative( idImage* image, nvrhi::ICommandList* commandList )
 {
-	image->GenerateImage( NULL, renderSystem->GetWidth(), renderSystem->GetHeight(), TF_NEAREST, TR_CLAMP, TD_RG16F, nullptr, true );
+	int width, height;
+	R_SupersampleImageSize( false, width, height );
+	image->GenerateImage( NULL, width, height, TF_NEAREST, TR_CLAMP, TD_RG16F, nullptr, true );
+}
+
+// _taaMotionVectors: R_HDR_RG16FImage_ResNative's, at TAA's size
+static void R_TaaMotionVectorsImage( idImage* image, nvrhi::ICommandList* commandList )
+{
+	int width, height;
+	R_SupersampleImageSize( true, width, height );
+	image->GenerateImage( NULL, width, height, TF_NEAREST, TR_CLAMP, TD_RG16F, nullptr, true );
 }
 
 static void R_HDR_RGBA16FImage_ResNative( idImage* image, nvrhi::ICommandList* commandList )
@@ -285,10 +304,14 @@ static void R_HDR_RGBA16FImage_ResNative( idImage* image, nvrhi::ICommandList* c
 	image->GenerateImage( NULL, renderSystem->GetWidth(), renderSystem->GetHeight(), TF_NEAREST, TR_CLAMP, TD_RGBA16F, nullptr, true );
 }
 
+// _taaResolved, _taaFeedback1 and _taaFeedback2: at TAA's size
 static void R_HDR_RGBA16FImage_ResNative_UAV( idImage* image, nvrhi::ICommandList* commandList )
 {
-	image->GenerateImage( NULL, renderSystem->GetWidth(), renderSystem->GetHeight(), TF_NEAREST, TR_CLAMP, TD_RGBA16F, nullptr, true, true );
+	int width, height;
+	R_SupersampleImageSize( true, width, height );
+	image->GenerateImage( NULL, width, height, TF_NEAREST, TR_CLAMP, TD_RGBA16F, nullptr, true, true );
 }
+// ---- END TRACK J ----
 
 static void R_HDR_RGBA16FImage_ResGui( idImage* image, nvrhi::ICommandList* commandList )
 {
@@ -325,40 +348,46 @@ static void R_HDR_RGBA16FImage_ResQuarter( idImage* image, nvrhi::ICommandList* 
 	image->GenerateImage( NULL, renderSystem->GetWidth() / 4, renderSystem->GetHeight() / 4, TF_NEAREST, TR_CLAMP, TD_RGBA16F, nullptr, true );
 }
 
-static void R_HDR_RGBA16FImage_ResQuarter_Linear( idImage* image, nvrhi::ICommandList* commandList )
-{
-	image->GenerateImage( NULL, renderSystem->GetWidth() / 4, renderSystem->GetHeight() / 4, TF_LINEAR, TR_CLAMP, TD_LOOKUP_TABLE_RGBA, nullptr, true );
-}
-
 static void R_HDR_RGBA16FImage_Res64( idImage* image, nvrhi::ICommandList* commandList )
 {
 	image->GenerateImage( NULL, 64, 64, TF_NEAREST, TR_CLAMP, TD_RGBA16F, nullptr, true );
 }
-static void R_SMAAImage_ResNative( idImage* image, nvrhi::ICommandList* commandList )
-{
-	image->GenerateImage( NULL, renderSystem->GetWidth(), renderSystem->GetHeight(), TF_LINEAR, TR_CLAMP, TD_LOOKUP_TABLE_RGBA, nullptr, true );
-}
 
+// ---- TRACK J ( WP-J32 ): _ao0, _currentNormals and _cszBuffer ( below ) are the scene's: the render size ----
 static void R_AmbientOcclusionImage_ResNative( idImage* image, nvrhi::ICommandList* commandList )
 {
-	image->GenerateImage( NULL, renderSystem->GetWidth(), renderSystem->GetHeight(), TF_LINEAR, TR_CLAMP, TD_R8F, nullptr, true, true );
+	int width, height;
+	R_SupersampleImageSize( false, width, height );
+	// WP-R6: with bent-normal GTAO the term is RGBA8 ( _ao0 read as a lookup table ); otherwise it stays the scalar R8 term
+	const textureUsage_t usage = r_gtaoBentNormal.GetBool() ? TD_LOOKUP_TABLE_RGBA : TD_R8F;
+	image->GenerateImage( NULL, width, height, TF_LINEAR, TR_CLAMP, usage, nullptr, true, true );
+}
+
+// GTAO ( 2026-12-03 ): the exclusion mask, the scene's size
+static void R_GtaoMaskImage_ResNative( idImage* image, nvrhi::ICommandList* commandList )
+{
+	int width, height;
+	R_SupersampleImageSize( false, width, height );
+	image->GenerateImage( NULL, width, height, TF_NEAREST, TR_CLAMP, TD_LOOKUP_TABLE_RGBA, nullptr, true, false, 1 );
 }
 
 static void R_GeometryBufferImage_ResNative( idImage* image, nvrhi::ICommandList* commandList )
 {
-	uint sampleCount = R_GetMSAASamples();
+	const uint sampleCount = 1;		// TRACK J ( WP-J17 ): always single-sampled; a multisampled main view draws its normals into this from its single-sampled prepass, as every view
 
-	image->GenerateImage( NULL, renderSystem->GetWidth(), renderSystem->GetHeight(), TF_LINEAR, TR_CLAMP, TD_RGBA16F, nullptr, true, false, sampleCount );
+	int width, height;
+	R_SupersampleImageSize( false, width, height );
+	image->GenerateImage( NULL, width, height, TF_LINEAR, TR_CLAMP, TD_RGBA16F, nullptr, true, false, sampleCount );
 }
-
-static void R_SSAOImage_ResHalf( idImage* image, nvrhi::ICommandList* commandList )
-{
-	image->GenerateImage( NULL, renderSystem->GetWidth() / 2, renderSystem->GetHeight() / 2, TF_LINEAR, TR_CLAMP, TD_LOOKUP_TABLE_RGBA, nullptr, true );
-}
+// ---- END TRACK J ----
 
 static void R_HierarchicalZBufferImage_ResNative( idImage* image, nvrhi::ICommandList* commandList )
 {
-	image->GenerateImage( NULL, renderSystem->GetWidth(), renderSystem->GetHeight(), TF_NEAREST_MIPMAP, TR_CLAMP, TD_R32F, nullptr, true, true );
+	// ---- TRACK J ( WP-J32 ): the render size ----
+	int width, height;
+	R_SupersampleImageSize( false, width, height );
+	image->GenerateImage( NULL, width, height, TF_NEAREST_MIPMAP, TR_CLAMP, TD_R32F, nullptr, true, true );
+	// ---- END TRACK J ----
 }
 
 static void R_R8Image_ResNative_Linear( idImage* image, nvrhi::ICommandList* commandList )
@@ -979,56 +1008,6 @@ static void R_CreateGrainImage1( idImage* image, nvrhi::ICommandList* commandLis
 	image->GenerateImage( ( byte* )data, GRAIN_SIZE, GRAIN_SIZE, TF_NEAREST, TR_REPEAT, TD_LOOKUP_TABLE_RGBA, commandList );
 }
 
-static void R_CreateSMAAAreaImage( idImage* image, nvrhi::ICommandList* commandList )
-{
-	static byte	data[AREATEX_HEIGHT][AREATEX_WIDTH][4];
-
-	for( int x = 0; x < AREATEX_WIDTH; x++ )
-	{
-		for( int y = 0; y < AREATEX_HEIGHT; y++ )
-		{
-#if 0
-			data[AREATEX_HEIGHT - y][x][0] = areaTexBytes[ y * AREATEX_PITCH + x * 2 + 0 ];
-			data[AREATEX_HEIGHT - y][x][1] = areaTexBytes[ y * AREATEX_PITCH + x * 2 + 1 ];
-			data[AREATEX_HEIGHT - y][x][2] = 0;
-			data[AREATEX_HEIGHT - y][x][3] = 1;
-#else
-			data[y][x][0] = areaTexBytes[ y * AREATEX_PITCH + x * 2 + 0 ];
-			data[y][x][1] = areaTexBytes[ y * AREATEX_PITCH + x * 2 + 1 ];
-			data[y][x][2] = 0;
-			data[y][x][3] = 1;
-#endif
-		}
-	}
-
-	image->GenerateImage( ( byte* )data, AREATEX_WIDTH, AREATEX_HEIGHT, TF_LINEAR, TR_CLAMP, TD_LOOKUP_TABLE_RGBA, commandList );
-}
-
-static void R_CreateSMAASearchImage( idImage* image, nvrhi::ICommandList* commandList )
-{
-	static byte	data[SEARCHTEX_HEIGHT][SEARCHTEX_WIDTH][4];
-
-	for( int x = 0; x < SEARCHTEX_WIDTH; x++ )
-	{
-		for( int y = 0; y < SEARCHTEX_HEIGHT; y++ )
-		{
-#if 0
-			data[SEARCHTEX_HEIGHT - y][x][0] = searchTexBytes[ y * SEARCHTEX_PITCH + x ];
-			data[SEARCHTEX_HEIGHT - y][x][1] = 0;
-			data[SEARCHTEX_HEIGHT - y][x][2] = 0;
-			data[SEARCHTEX_HEIGHT - y][x][3] = 1;
-#else
-			data[y][x][0] = searchTexBytes[ y * SEARCHTEX_PITCH + x ];
-			data[y][x][1] = 0;
-			data[y][x][2] = 0;
-			data[y][x][3] = 1;
-#endif
-		}
-	}
-
-	image->GenerateImage( ( byte* )data, SEARCHTEX_WIDTH, SEARCHTEX_HEIGHT, TF_LINEAR, TR_CLAMP, TD_LOOKUP_TABLE_MONO, commandList );
-}
-
 static void R_CreateImGuiFontImage( idImage* image, nvrhi::ICommandList* commandList )
 {
 	ImGuiIO& io = ImGui::GetIO();
@@ -1128,16 +1107,14 @@ void idImageManager::CreateIntrinsicImages()
 	currentRenderHDRImage = globalImages->ImageFromFunction( "_currentRenderHDR", R_HDR_RGBA16FImage_ResNative_MSAAOpt );
 	ldrImage = globalImages->ImageFromFunction( "_currentRenderLDR", R_LdrNativeImage );
 
-	taaMotionVectorsImage = ImageFromFunction( "_taaMotionVectors", R_HDR_RG16FImage_ResNative ); // RB: could be shared with _currentNormals.zw
+	taaMotionVectorsImage = ImageFromFunction( "_taaMotionVectors", R_TaaMotionVectorsImage ); // RB: could be shared with _currentNormals.zw ( WP-J32: TAA's size )
 	taaResolvedImage = ImageFromFunction( "_taaResolved", R_HDR_RGBA16FImage_ResNative_UAV );
+	glowMaskImage = ImageFromFunction( "_glowMask", R_HDR_RG16FImage_ResNative );		// WP-J21
 	taaFeedback1Image = ImageFromFunction( "_taaFeedback1", R_HDR_RGBA16FImage_ResNative_UAV );
 	taaFeedback2Image = ImageFromFunction( "_taaFeedback2", R_HDR_RGBA16FImage_ResNative_UAV );
 
 	envprobeHDRImage = globalImages->ImageFromFunction( "_envprobeHDR", R_EnvprobeImage_HDR );
 	envprobeDepthImage = ImageFromFunction( "_envprobeDepth", R_EnvprobeImage_Depth );
-
-	bloomRenderImage[0] = globalImages->ImageFromFunction( "_bloomRender0", R_HDR_RGBA16FImage_ResQuarter_Linear );
-	bloomRenderImage[1] = globalImages->ImageFromFunction( "_bloomRender1", R_HDR_RGBA16FImage_ResQuarter_Linear );
 
 	//glowImage[0] = globalImages->ImageFromFunction( "_glowImage0", R_RGBA8Image_ResGui );
 	//glowImage[1] = globalImages->ImageFromFunction( "_glowImage1", R_RGBA8Image_ResGui );
@@ -1152,17 +1129,15 @@ void idImageManager::CreateIntrinsicImages()
 
 	grainImage1 = globalImages->ImageFromFunction( "_grain1", R_CreateGrainImage1 );
 
-	smaaInputImage = ImageFromFunction( "_smaaInput", R_SMAAImage_ResNative );
-	smaaAreaImage = globalImages->ImageFromFunction( "_smaaArea", R_CreateSMAAAreaImage );
-	smaaSearchImage = globalImages->ImageFromFunction( "_smaaSearch", R_CreateSMAASearchImage );
-
-	smaaEdgesImage = globalImages->ImageFromFunction( "_smaaEdges", R_SMAAImage_ResNative );
-	smaaBlendImage = globalImages->ImageFromFunction( "_smaaBlend", R_SMAAImage_ResNative );
+	// ---- TRACK J ( WP-J32 ): SMAA's _smaaInput, _smaaArea, _smaaSearch and _smaaEdges removed ( plan row 367 ).
+	// _smaaBlend is lazy-allocated on demand in R_SmaaBlendFBO() for retro / CRT modes ( 0 B at default settings ). ----
+	smaaBlendImage = NULL;
+	// ---- END TRACK J ----
 
 	gbufferNormalsRoughnessImage = ImageFromFunction( "_currentNormals", R_GeometryBufferImage_ResNative );
 
 	ambientOcclusionImage[0] = ImageFromFunction( "_ao0", R_AmbientOcclusionImage_ResNative );
-	ambientOcclusionImage[1] = ImageFromFunction( "_ao1", R_AmbientOcclusionImage_ResNative );
+	gtaoMaskImage = ImageFromFunction( "_gtaoMask", R_GtaoMaskImage_ResNative );		// GTAO ( 2026-12-03 )
 
 	hierarchicalZbufferImage = ImageFromFunction( "_cszBuffer", R_HierarchicalZBufferImage_ResNative );
 

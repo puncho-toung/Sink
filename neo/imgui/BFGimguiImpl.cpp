@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "BFGimgui.h"
 #include "ImGuizmo.h"
+#include "SystemOptionsPanel.h"
 #include "renderer/RenderCommon.h"
 #include "renderer/RenderBackend.h"
 
@@ -105,6 +106,8 @@ bool	g_IsInit = false;
 double	g_Time = 0.0f;
 bool	g_MousePressed[5] = { false, false, false, false, false };
 bool	g_RmbViewportLook = false;
+bool	g_MouseMasked[5] = { false, false, false, false, false };	// held at ForgetMouse: up for ImGui until released
+int		g_ContextGeneration = 0;
 float	g_MouseWheel = 0.0f;
 ImVec2	g_MousePos = ImVec2( -1.0f, -1.0f ); //{-1.0f, -1.0f};
 ImVec2	g_DisplaySize = ImVec2( 0.0f, 0.0f ); //{0.0f, 0.0f};
@@ -126,7 +129,7 @@ bool HandleKeyEvent( const sysEvent_t& keyEvent )
 		if( pressed )
 		{
 			g_MousePressed[1] = true;
-			if( !io.WantCaptureMouse && !io.WantTextInput && ImGuiTools::ReleaseMouseForTools() )
+			if( !io.WantCaptureMouse && !io.WantTextInput && ImGuiTools::ReleaseMouseForTools() && !SystemOptions::IsOpen() )
 			{
 				g_MousePressed[0] = false; // prevent any active gizmo drag from sticking while looking
 				g_RmbViewportLook = true;
@@ -273,7 +276,7 @@ void SetClipboardText( void*, const char* text )
 
 bool ShowWindows()
 {
-	return ( ImGuiTools::AreEditorsActive() || imgui_showDemoWindow.GetBool() || com_showFPS.GetInteger() > 1
+	return ( ImGuiTools::AreEditorsActive() || imgui_showDemoWindow.GetBool() || com_showFPS.GetInteger() > 1 || SystemOptions::IsOpen()
 #if defined( USE_SOUND_MIXER )
 			 || s_showMixer.GetInteger() > 0
 #endif
@@ -282,7 +285,7 @@ bool ShowWindows()
 
 bool UseInput()
 {
-	return ( ImGuiTools::ReleaseMouseForTools() || imgui_showDemoWindow.GetBool() );
+	return ( ImGuiTools::ReleaseMouseForTools() || imgui_showDemoWindow.GetBool() || SystemOptions::IsOpen() );
 }
 
 void StyleGruvboxDark()
@@ -717,6 +720,7 @@ bool Init( int windowWidth, int windowHeight )
 	IMGUI_CHECKVERSION();
 
 	ImGui::CreateContext();
+	g_ContextGeneration++;
 
 	ImGuiIO& io = ImGui::GetIO();
 
@@ -736,8 +740,13 @@ bool Init( int windowWidth, int windowHeight )
 	io.KeyMap[ImGuiKey_Backspace] = K_BACKSPACE;
 	io.KeyMap[ImGuiKey_Enter] = K_ENTER;
 	io.KeyMap[ImGuiKey_Escape] = K_ESCAPE;
+	io.KeyMap[ImGuiKey_Space] = K_SPACE;
+	io.KeyMap[ImGuiKey_KeypadEnter] = K_KP_ENTER;	// keyboard navigation's Activate ( the System Options panel turns it on ); it asserts without
 
 	FillCharKeys( io.KeyMap );
+
+	// the System Options panel's faces, after the default font, which stays the tools' font ( index 0 )
+	SystemOptions::AddFonts( io.Fonts );
 
 	g_DisplaySize.x = windowWidth;
 	g_DisplaySize.y = windowHeight;
@@ -877,6 +886,22 @@ void ResetInputLatches()
 	ImGui::GetIO().ClearInputKeys();
 }
 
+int ContextGeneration()
+{
+	return g_ContextGeneration;
+}
+
+void ForgetMouse()
+{
+	g_MousePos = ImVec2( -FLT_MAX, -FLT_MAX );
+	for( int i = 0; i < 5; ++i )
+	{
+		g_MouseMasked[i] = g_MousePressed[i] || usercmdGen->KeyState( K_MOUSE1 + i ) == 1;
+		g_MousePressed[i] = false;
+	}
+	g_MouseWheel = 0.0f;
+}
+
 bool InjectMouseWheel( int delta )
 {
 	if( IsInitialized() && UseInput() && delta != 0 )
@@ -912,10 +937,17 @@ void NewFrame()
 		// In grabbed Fly Mode / RMB look, park pointer offscreen so grabbed LMB picks cannot fire panel widgets.
 		if( UseInput() )
 		{
+			// the button events alone, not usercmdGen->KeyState too: a press the game holds must not reach a widget
 			io.MousePos = g_MousePos;
 			for( int i = 0; i < 5; ++i )
 			{
-				io.MouseDown[i] = g_MousePressed[i];
+				bool down = g_MousePressed[i];
+				if( g_MouseMasked[i] )
+				{
+					g_MouseMasked[i] = down;	// stays masked while that press is still held
+					down = false;
+				}
+				io.MouseDown[i] = down;
 			}
 		}
 		else
@@ -923,6 +955,7 @@ void NewFrame()
 			io.MousePos = ImVec2( -FLT_MAX, -FLT_MAX );
 			for( int i = 0; i < 5; ++i )
 			{
+				g_MouseMasked[i] = false;
 				io.MouseDown[i] = false;
 			}
 		}
@@ -985,6 +1018,7 @@ void Render()
 			SndMixer_DrawHudOverlay();
 		}
 #endif
+		SystemOptions::Draw();	// last of the two: the modal panel lies over the mixer's overlay
 
 		if( imgui_showDemoWindow.GetBool() )
 		{

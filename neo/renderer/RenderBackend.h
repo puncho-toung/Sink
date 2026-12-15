@@ -37,12 +37,24 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "Passes/CommonPasses.h"
 #include "Passes/MipMapGenPass.h"
-#include "Passes/SsaoPass.h"
 #include "Passes/TonemapPass.h"
+// ---- TRACK G: the bloom of the main view; the member beside toneMapPass below ----
+#include "Passes/BloomPass.h"
+// ---- END TRACK G ----
 #include "Passes/TemporalAntiAliasingPass.h"
 #include "Passes/VolumetricFogPass.h"
+#include "Passes/SupersamplePass.h"		// TRACK J ( WP-J32 )
+#include "Passes/SsrPass.h"				// TRACK K ( WP-K4 )
+#include "Passes/PprPass.h"				// WP-PPR0..2 ( Wave 3C )
+#include "Passes/FrostPass.h"			// WP-J15 ( Wave 4C )
+#include "Passes/AvboitPass.h"			// WP-R8 ( Wave 4D )
+#include "Passes/GtaoPass.h"			// GTAO ( 2026-12-03 )
 
 #include "PipelineCache.h"
+
+class PprPass;
+class SsrRtPass;
+class idRenderWorldLocal;
 
 struct tmu_t
 {
@@ -116,6 +128,15 @@ struct debugPolygon_t
 void RB_SetMVP( const idRenderMatrix& mvp );
 void RB_SetVertexColorParms( stageVertexColor_t svc );
 
+// ---- TRACK F: the forward pass's free functions ----
+// The three default light images of the forward layouts ( renderer/NVRHI/RenderBackend_NVRHI.cpp ): 0 = the
+// projection image the two default light shaders share, 1 = the default point light's falloff, 2 = the default
+// projected light's. The froxel fog's inject binds the same three ( VolumetricFogPass::CheckInjectSet ): one
+// function for both passes, so that the fog and the walls cannot read different images
+nvrhi::ITexture* R_ForwardDefaultLightImage( int which );
+nvrhi::ITexture* R_ShadowCacheAtlasTexture();
+// ---- END TRACK F ----
+
 /*
 ===========================================================================
 
@@ -150,9 +171,28 @@ public:
 
 	void				ClearCaches();
 
+	//puncho start - static index (2R R3.3): when a static set of the vertex cache grows, its buffer is replaced by a larger one. The
+	// handles and offsets of the buffers bound last must not outlive the old buffer (idVertexCache::GrowStaticSet calls
+	// this, with the back end idle). It is the reset every view starts with
+	void				ClearGeometryBufferCache()
+	{
+		currentVertexBuffer = nullptr;
+		currentIndexBuffer = nullptr;
+		currentJointBuffer = nullptr;
+		currentVertexOffset = 0;
+		currentIndexOffset = 0;
+		currentIndexFormat = nvrhi::Format::R16_UINT;
+		currentJointOffset = 0;
+	}
+	//puncho end
+
 	static void			ImGui_RenderDrawLists( ImDrawData* draw_data );
 
+	bool				ResolveDrawSurfBuffers( const drawSurf_t* surf, nvrhi::IBuffer*& outVB, uint& outVOffset, nvrhi::IBuffer*& outIB, uint& outIOffset, nvrhi::Format& outIndexFormat ) const;
 	void				DrawElementsWithCounters( const drawSurf_t* surf, bool shadowCounter = false );
+	void				ResetGraphicsStateCache();
+	void				DropBindingSets();
+	void				InvalidateBoundImageSlot( int unit );
 
 private:
 	//puncho - callers test the flag captured by ExecuteBackEndCommands.
@@ -167,7 +207,7 @@ private:
 	void				CopyRender( const void* data );
 
 	void				BindVariableStageImage( const textureStage_t* texture, const float* shaderRegisters, nvrhi::ICommandList* commandList );
-	void				PrepareStageTexturing( const shaderStage_t* pStage, const drawSurf_t* surf );
+	void				PrepareStageTexturing( const shaderStage_t* pStage, const drawSurf_t* surf, int fogKind = -1 );	// V5e: fogKind, the stage's blend kind for a fog twin ( rpTexGen0Enabled.y )
 	void				FinishStageTexturing( const shaderStage_t* pStage, const drawSurf_t* surf );
 
 	void				ResetViewportAndScissorToDefaultCamera( const viewDef_t* _viewDef );
@@ -185,39 +225,50 @@ private:
 			idVec4 matrix[2], float color[4] );
 
 	void				DrawInteractions( const viewDef_t* _viewDef );
-	void				DrawTranslucentInteractions( const viewDef_t* _viewDef );
+	bool				DrawTranslucentInteractions( const viewDef_t* _viewDef );
 	//puncho start
 	void				DrawInteractionsPass( const viewDef_t* _viewDef, bool emitterPass, Framebuffer* previousFramebuffer, bool useLightDepthBounds );
 	//puncho end
 	void				DrawSingleInteraction( drawInteraction_t* din, bool useFastPath, bool useIBL, bool setInteractionShader );
+	void				SetupDualLayerParms( const drawInteraction_t* din, bool isDecalProj, const decalProjRuntime_t* rt, bool useSsr );
 	int					DrawShaderPasses( const drawSurf_t* const* const drawSurfs, const int numDrawSurfs,
 										  const float guiStereoScreenOffset, const int stereoEye, const bool stopAtFar );
 
 	void				RenderInteractions( const drawSurf_t* surfList, const viewLight_t* vLight, int depthFunc, bool performStencilTest, bool useLightDepthBounds, const interactionSort_t sortFilter );
+	// track F ( F7j ): RenderInteractions' lists of a light's lit surfaces, emptied per call, their memory kept
+	idList< const drawSurf_t* >	interactionSurfaces;
+	idList< const drawSurf_t* >	interactionComplexSurfaces;
 
 	// RB
 	void				AmbientPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, bool fillGbuffer );
+	bool				IsComplementVertexBlend( const idMaterial* mat, const float* regs, const idVec4& diffuseColor, const idVec4& specularColor );
+	void				SetGBufferInteractionState( const drawInteraction_t& din, bool gbufNormalFix, bool hasComplementBlend, int& gbufInteractionNum );
 
 	// ---- X0: renderer upgrade seams ----
-	void				ForwardPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, bool translucent );
-	void				ResetGraphicsStateCache();
+	bool				ForwardPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, bool translucent );
 	// ---- END X0 ----
 
 	void				SetupShadowMapMatrices( viewLight_t* vLight, int side, idRenderMatrix& lightProjectionRenderMatrix, idRenderMatrix& lightViewRenderMatrix );
-	void				ShadowMapPassFast( const drawSurf_t* drawSurfs, viewLight_t* vLight, int side, bool atlas, const byte* casterBits = NULL, int casterMask = 0, int casterWant = 0, const struct shadowCacheOp_t* cacheOp = NULL, Framebuffer* cacheTarget = NULL );
+	void				ShadowMapPassFast( const drawSurf_t* drawSurfs, viewLight_t* vLight, int side, bool atlas, const byte* casterBits = NULL, int casterMask = 0, int casterWant = 0, const struct shadowCacheOp_t* cacheOp = NULL, Framebuffer* cacheTarget = NULL, const struct shadowCacheToroidalRect_t* cachePiece = NULL );
 	void				ShadowMapPassPerforated( const drawSurf_t** drawSurfs, int numDrawSurfs, viewLight_t* vLight, int side, const idRenderMatrix& lightProjectionRenderMatrix, const idRenderMatrix& lightViewRenderMatrix );
 	void				ShadowMapsForLightNoAtlas( const viewLight_t* vLight, Framebuffer* previousFramebuffer );
 
 	void				ShadowAtlasPass( const viewDef_t* _viewDef );
+	void				TransitionShadowCacheAtlasForSampling();
 
 	void				DrawMotionVectors();
 	void				TemporalAAPass( const viewDef_t* _viewDef );
+	// ---- TRACK J ( WP-J32 ): a scaled view's shrink to its place in the window, after TAA; the window-size frame the
+	// tonemap then reads, or NULL where the pass could not be made ----
+	nvrhi::ITexture*	SupersampleShrink( const viewDef_t* _viewDef );
+	// where the shrink could not run: the view's frame copied to its place in the window by a plain filtered blit, into
+	// _currentRender ( at the window's size; the view's copies went to the scene's copy ), which the tonemap then reads
+	nvrhi::ITexture*	SupersampleBlitDown( const viewDef_t* _viewDef );
+	// ---- END TRACK J ----
 
-	// RB: outdated HDR stuff
-	void				Bloom( const viewDef_t* viewDef );
-
-	void				DrawScreenSpaceAmbientOcclusion( const viewDef_t* _viewDef );
-	void				DrawScreenSpaceAmbientOcclusion2( const viewDef_t* _viewDef );
+	void				DrawGtao( const viewDef_t* _viewDef );		// GTAO ( 2026-12-03 ): the ambient occlusion r_useSSAO turns on
+	bool				DrawGtaoMask( const viewDef_t* _viewDef );	// its exclusion mask; false where the view excludes nothing
+	void				AoDumpView( const viewDef_t* _viewDef );	// aoDump: _ao0 to a file
 
 	// Experimental feature
 	void				MotionBlur();
@@ -349,6 +400,13 @@ private:
 public:
 	backEndCounters_t	pc;
 	int					shadowAtlasFailedHighWater;
+	// ---- TRACK J ( WP-J17 ): the count the last main view drew with and whether its colour was seeded ( msaaInfo ); and
+	// msaaActive, true from a multisampled main view's prepass to its colour resolve: the passes between draw into the
+	// multisampled targets ( the G-buffer's, the stage loop's glow framebuffer and the fog's sky mask pick theirs by it ) ----
+	int					msaaLastSamples;
+	bool				msaaLastSeeded;
+	bool				msaaActive;
+	// ---- END TRACK J ----
 
 	// surfaces used for code-based drawing
 	drawSurf_t			unitSquareSurface;
@@ -376,15 +434,14 @@ private:
 	bool				currentRenderCopied;	// true if any material has already referenced _currentRender
 
 	idRenderMatrix		prevMVP[2];				// world MVP from previous frame for motion blur
+	idRenderMatrix		prevJitteredMVP[2];		// previous frame jittered MVP for GTAO temporal reprojection
+	idVec2				prevJitterShiftPx[2];	// previous frame TAA subpixel shift (-0.5*vw*P8, +0.5*vh*P9)
 	idVec3d				prevRenderOrigin[2];	// the render origin prevMVP is relative to, per eye like prevMVP
 	bool				prevViewsValid;
 
 	// RB begin
 	// TODO remove
-	float				hdrAverageLuminance;
-	float				hdrMaxLuminance;
 	float				hdrTime;
-	float				hdrKey;
 
 	// quad-tree for managing tiles within tiled shadow map
 	TileMap				tileMap;
@@ -398,6 +455,7 @@ private:
 	uint							currentVertexOffset;
 	nvrhi::BufferHandle				currentIndexBuffer;
 	uint							currentIndexOffset;
+	nvrhi::Format					currentIndexFormat;
 	nvrhi::BindingLayoutHandle		currentBindingLayout;
 	nvrhi::IBuffer*					currentJointBuffer;
 	uint							currentJointOffset;
@@ -406,19 +464,175 @@ private:
 	idStaticList<nvrhi::BindingSetHandle, nvrhi::c_MaxBindingLayouts> currentBindingSets;
 	idStaticList<idStaticList<nvrhi::BindingSetDesc, nvrhi::c_MaxBindingLayouts>, NUM_BINDING_LAYOUTS> pendingBindingSetDescs;
 
+	//puncho - stack (2R R4.3): FillDepthBufferFast and ShadowMapPassFast each set aside one pointer for every surface
+	// they are given and draw the perforated ones last. The array is this list; it was an _alloca on the main thread's
+	// stack. Num() is the list's capacity: it grows by doubling and never shrinks. The two passes never run inside each
+	// other, and each has used the array before it returns
+	idList<const drawSurf_t*, TAG_RENDER>	perforatedScratch;
+
 	Framebuffer*					currentFrameBuffer;
 	Framebuffer*					lastFrameBuffer;
 	nvrhi::CommandListHandle		commandList;
 	CommonRenderPasses				commonPasses;
-	SsaoPass*						ssaoPass;
+	// ---- GTAO ( 2026-12-03 ): Passes/GtaoPass.h. GL_StartFrame makes the pass while ambient occlusion is on ( r_useSSAO ),
+	// ClearCaches deletes it; the pass prints its own images ( gtaoImages ), so it is a friend ----
+	GtaoPass*						gtaoPass;
+	friend class GtaoPass;
+	nvrhi::StagingTextureHandle		aoDumpStaging;			// aoDump: _ao0 as copied, read three frames later
+	int								aoDumpFrame;			// the frame it was copied in, -1 none
+	int								aoDumpSize[2];
+	bool							aoDumpIsRGBA8;			// WP-R6: extract .a when dumping RGBA8_UNORM bent-normal _ao0
+	bool							gtaoBentNormalForView;	// WP-R6: true when _ao0 holds valid bent normals for the active view
+	// ---- GTAO end ----
+	// ---- WP-DEC1 ( Wave 3A / H5 ): lazy scratch copy for roughness read-modify-write decal stamps ----
+	nvrhi::TextureHandle			decalNormalsScratch;
+	// ---- END WP-DEC1 ----
+	// ---- WP-R7 ( Wave 3B ): 32x32x8 RG16F 3D cone EnvBRDF LUT bound at t25 ----
+	nvrhi::TextureHandle			brdfConeLut;
+	void							EnsureBrdfConeLut();
+	// ---- END WP-R7 ----
 	// ---- X0: renderer upgrade seams ----
 	VolumetricFogPass*				volumetricFogPass;		// created by track V; X0 only nulls and guards it
 	nvrhi::BufferHandle				froxelFogParms;			// volatile, sizeof( froxelFogParms_t ); zeroed at the start of every 3D view
 	nvrhi::TextureHandle			froxelDummyVolume;		// the 1x1x1 "no fog" volume; owned here for the backend's lifetime
 	nvrhi::TextureHandle			froxelVolume;			// the volume the fog set binds: the dummy until track V swaps in its own at a pass boundary
+	// WP-J21: the fog's glow. Set by the fog's apply where its Render ran the glow forms in this view, false again at the
+	// start of every 3D view; the bloom's level-1 pass reads froxelNoGlowVolume beside froxelVolume
+	bool							froxelGlowView;
+	nvrhi::ITexture*				froxelNoGlowVolume;
 	// ResetGraphicsStateCache() after the swap, because a binding set is re-patched only when GetCurrentBindingLayout runs again
 	bool							viewHistoryCut;			// H10: this main view's camera cut, decided once at the start of its draw
 	// ---- END X0 ----
+	// ---- TRACK J ( WP-J32 ): supersampling. The shrink pass lives while the images are at a render size above the window's
+	// ( GL_StartFrame makes it, ClearCaches deletes it with every resize ). After a scaled view's shrink the bloom reads the
+	// shrink's window-size glow mask and depth, and a second fog parms buffer the fog's apply wrote for the view's place
+	// in the window, in place of the scene's ( BloomPass.cpp's BloomMaskTexture and the two beside it ); all are cleared
+	// at the start of every view. BloomPass and VolumetricFogPass, which read and write them, are friends of the class ----
+	SupersampleShrinkPass*			supersamplePass;
+	bool							ssBloomView;			// this view's bloom runs on the shrink's images
+	nvrhi::ITexture*				ssBloomMask;
+	nvrhi::ITexture*				ssBloomDepth;			// NULL where the shrink wrote no depth
+	nvrhi::BufferHandle				froxelFogParmsWindow;	// volatile, made at the first scaled view with fog
+	bool							froxelFogParmsWindowWritten;	// the fog's apply wrote it in this view
+	bool							taaResolvedThisView;	// TemporalAAPass resolved this view into _taaResolved
+	// ---- TRACK K ( WP-K4 ): what the reflections' trace reads ( Passes/SsrPass.h ). The pass lives as the shrink's does
+	// ( GL_StartFrame makes it, ClearCaches deletes it ); ssrView is this view's decision ( r_ssr, the main view, a tagged
+	// surface in it ), ssrCensusView a view an ssrCensus took, ssrRoughSurf the G-buffer draw in hand takes the ROUGHNESS
+	// program. All three are set at the start of every view and are false in every view that is not the main view ----
+	SsrPass*						ssrPass;
+	SsrRtPass*						ssrRtPass;
+	bool							ssrRtDebugOverlay;
+	bool							ssrView;
+	bool							ssrCensusView;
+	bool							ssrRoughSurf;
+	bool							ssrChainView;			// WP-K6: ssrView, or a view whose blood stage reads the chain ( the pyramid and the chain, no trace )
+	bool							ssrWantColorChain;		// true when _ssrColor is actually read by SSR, PPR, RT screen bounce, blood, or dump
+	nvrhi::ITexture*				ssrBloodChain;			// WP-K6: the chain the blood stage in hand binds at t1 ( PrepareStageTexturing ), else NULL
+	nvrhi::ITexture*				ssrBloodChainLast;		// WP-K6: the t1 the last blood draw named; a change forces the sets to be built again
+	// Wave 4 (H8a): per-view cached blood SSR matrices/parms (cleared on DrawViewInternal entry)
+	const viewDef_t*				bloodViewCached;
+	bool							bloodPrevClipComputed;
+	idVec4							bloodProbeMins;
+	idVec4							bloodProbeMaxs;
+	idVec4							bloodProbeCenter;
+	idVec4							bloodBlendsParms;
+	idVec4							bloodSsrParms;
+	idRenderMatrix					bloodViewMatrix;
+	idRenderMatrix					bloodScreenSpace;
+	idRenderMatrix					bloodPrevClipFromView;
+	idVec4							bloodChainParms;
+	int								ssrFrameIndex;			// the back end's count of main views that ran the pass's frame logic
+	void							SsrViewBegin( const viewDef_t* _viewDef, bool is3D );
+	void							SsrViewEnd( const viewDef_t* _viewDef );
+	bool							SsrUsesPlanarRays( const viewDef_t* _viewDef ) const;
+	bool							SsrUsesAllRays( const viewDef_t* _viewDef ) const;
+	bool							SsrWantsWholeColorChain( const viewDef_t* _viewDef ) const;
+	nvrhi::ITexture*				SsrFrameTexture( const viewDef_t* _viewDef ) const;
+	void							CaptureReflectionHistory( const viewDef_t* _viewDef, bool capturePpr, bool captureSsr, bool unfogged, bool cacheForRefract );
+	// ---- TRACK K end ----
+	// ---- TRACK K ( WP-K5 ): the trace and the resolve after the G-buffer of a view that traces ( or the resolved image cleared
+	// where the chain is not last frame's ); DrawSingleInteraction then binds a tagged opaque draw's SSR twin ----
+	void							SsrTraceView( const viewDef_t* _viewDef );
+	// ---- TRACK K end ----
+	// ---- WP-PPR0..2 ( Wave 3C ): pixel-projected planar reflections ( Passes/PprPass.h ) ----
+	PprPass*						pprPass;
+	friend class PprPass;
+	bool							pprOpaqueView;			// WP-PPR1: main view has >= 1 planar opaque MF_PPR plane
+	bool							pprWantPrevColor;		// true when _pprPrevColor may be read by PprTraceOpaque
+	bool							pprTranslucentView;		// WP-PPR2: main view has >= 1 planar translucent MF_PPR plane
+	bool							pprTranslucentReady;	// WP-PPR2: CaptureSceneColorForRefractPpr + ExecuteTranslucent succeeded
+	nvrhi::ITexture*				pprCapturedSceneColor;	// H3: shared scene-color capture for translucent PPR & future refraction
+	nvrhi::ITexture*				CaptureSceneColorForRefractPpr( const viewDef_t* _viewDef );
+	bool							PprTraceOpaque( const viewDef_t* _viewDef, bool rtFallbackAllowed = true );
+	void							PprTraceTranslucent( const viewDef_t* _viewDef );
+	// ---- END WP-PPR0..2 ----
+	// ---- WP-J15 & WP-J25 ( Wave 4C ): unified refractive / frosted glass, liquids, hero planar mirror ----
+	FrostPass*						frostPass;
+	friend class FrostPass;
+	nvrhi::ITexture*				refractSceneTex;
+	nvrhi::ITexture*				refractFrostTex;
+	bool							refractPassDrew;
+	bool							DrawRefractPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, const int stereoEye, const idVec2& frostMinUV, const idVec2& frostMaxUV, const idVec2& frostMip0InvSize, const idVec2& frostUvScale );
+	// ---- END WP-J15 & WP-J25 ----
+	// ---- WP-R8 ( Wave 4D ): scoped monochrome particleQuads AVBOIT ----
+	AvboitPass*						avboitPass;
+	friend class AvboitPass;
+	bool							avboitRanThisView;
+	bool							avboitDistortionValid;
+	idVec4							avboitDistortionParms;
+	// ---- END WP-R8 ----
+	// ---- TRACK K ( review K-b, stage 2, 4 ): a portal sky was captured into its own picture in this frame ( CopyRender;
+	// cleared at the frame's start ), the picture holds a capture of this map ( portalSkyValid: cleared at a map load whose
+	// frame captured none ), and the stage being bound belongs to a material of sort portalSky: its _currentRender is that
+	// picture, the last capture where the game drew no sky view this frame, black before the map's first ( SetCurrentImage ) ----
+	bool							portalSkyCaptured;
+	bool							portalSkyValid;
+	bool							portalSkyStage;
+	// ---- TRACK K end ----
+	// a scaled view copied the screen into the scene's copy ( globalFramebuffers.sceneCopyImage ): until the view's end
+	// _currentRender binds that ( SetCurrentImage ). Cleared at the start and the end of every view ( DrawView )
+	bool							ssSceneCopyBound;
+	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J17 ): MSAA ( DrawViewInternal ). The resolves' shaders are found at their first use; their pipelines are
+	// made for the framebuffers they draw into and released by ClearCaches with them. Indexed by the count ( 0: 2, 1: 4, 2: 8 )
+	// and, for the colour, the glow mask's output; the copy is the reflection stages' screen copy ( MsaaCopyColor ) ----
+	bool							msaaShadersFound;
+	nvrhi::ShaderHandle				msaaResolveVS;
+	nvrhi::ShaderHandle				msaaResolvePS[3][2];
+	nvrhi::ShaderHandle				msaaCopyPS[3][2];			// [count][r_msaaCopy: 0 sample 0, 1 the plain mean]
+	nvrhi::BindingLayoutHandle		msaaResolveLayout;
+	nvrhi::GraphicsPipelineHandle	msaaResolvePipeline[3][2];
+	nvrhi::GraphicsPipelineHandle	msaaCopyPipeline[3][2];
+	int								ssrColorPrebuiltMips;			// Wave 5B (M6): mips already written into _ssrColor this view (0 or 4)
+	bool							ssrColorCapturedPreTrans;		// pre-translucent _ssrColor captured after VolumetricFogPass::Apply
+	bool							pprPrevCapturedPreTrans;		// pre-translucent _pprPrevColor captured after VolumetricFogPass::Apply
+	bool							froxelFogAppliedThisView;		// VolumetricFogPass::Apply fogged this view's scene color target
+	// a pipeline the device would not make is not asked for again until the caches are cleared ( a resize, a count change,
+	// reloadShaders ), and its plain resolve's line is printed once for each such failure ( the Fable review of phase B, 7 )
+	bool							msaaResolvePipelineFailed[3][2];
+	bool							msaaCopyPipelineFailed[3][2];
+	Framebuffer*					msaaCopyTarget;				// the framebuffer msaaCopyPipeline was made for
+	// GLS_COLORMASK | GLS_ALPHAMASK while a multisampled main view's single-sampled prepass draws ( it is kept for its depth
+	// alone: the colour resolve overwrites the view's _currentRenderHDR before anything reads it ), else 0; the depth fill's
+	// draws take it into their state ( FillDepthBufferFast, FillDepthBufferGeneric )
+	uint64							depthFillMask;
+	bool							msaaDepthOnlyEligible;
+	bool							swapchainNeedsBlit;
+	// an in-place subview ( a mirror or portal of sort SS_SUBVIEW ) drew its picture into _currentRenderHDR since the last
+	// main view: the next multisampled main view seeds its colour from it, inside msaaSubviewRect ( window pixels, the union
+	// of the subviews' scissors )
+	bool							msaaSubviewDrew;
+	idScreenRect					msaaSubviewRect;
+	bool							MsaaView( const viewDef_t* _viewDef ) const;
+	bool							MsaaFindShaders();
+	void							MsaaClearCaches();
+	void							MsaaCopyColor( const viewDef_t* _viewDef, Framebuffer* target );
+	void							MsaaResolveColor( const viewDef_t* _viewDef );
+	bool							CanFuseSsrColor( nvrhi::ITexture* frame, const viewDef_t* _viewDef ) const;
+	void							BuildHierarchicalDepth();
+	bool							MotionVectorsWanted() const;
+	void							DrawMotionVectorMask();
+	// ---- END TRACK J ----
 	// ---- TRACK S: shadow cache members ----
 	nvrhi::ShaderHandle				shadowCacheCopyVS;
 	nvrhi::ShaderHandle				shadowCacheCopyPS;
@@ -427,18 +641,58 @@ private:
 	nvrhi::FramebufferInfo			shadowCacheCopyPipelineInfo[2];	// what each pipeline was made for
 	nvrhi::TextureHandle			shadowCacheCopySource;			// S3b: the source image of the last copy draw, and its binding set, kept while the source stays the same
 	nvrhi::BindingSetHandle			shadowCacheCopyBindingSet;
+	// ---- Wave 4e: batched instanced shadow-cache copy & dedicated depth-only clear ----
+	nvrhi::ShaderHandle				shadowCacheCopyInstVS;
+	nvrhi::ShaderHandle				shadowCacheCopyInstPS;
+	nvrhi::BindingLayoutHandle		shadowCacheCopyInstLayout;
+	nvrhi::GraphicsPipelineHandle	shadowCacheCopyInstPipeline;
+	nvrhi::FramebufferInfo			shadowCacheCopyInstPipelineInfo;
+	nvrhi::BufferHandle				shadowCacheCopyInstanceBuffer;
+	int								shadowCacheCopyInstanceCapacity;
+	nvrhi::ShaderHandle				shadowCacheClearVS;
+	nvrhi::GraphicsPipelineHandle	shadowCacheClearPipeline;
+	nvrhi::FramebufferInfo			shadowCacheClearPipelineInfo;
 	int								shadowCacheTargetSerial;		// in the names of the cache's framebuffers, so a stale one is never found again
 	// S3a: the serial of the static map last drawn at each place of the cache images ( R_ShadowCacheSlot ),
 	// 0 = none; only the backend writes it ( D74 )
 	unsigned int					shadowCacheBuilt[4096 + 5];
+	// S5: r_shadowCacheDebug's marks: the places of the cache images this backend drew into ( ShadowCacheDrawStaticMaps ), in
+	// the image's own texels, kept for the panels' fading; written only while the cvar is on
+	struct shadowCacheMark_t
+	{
+		int		frame;		// shadowCacheDebugFrame when it was drawn
+		short	target;		// -1 the cache atlas, 0..4 a cascade map
+		short	kind;		// what drew it ( shadowCacheDebugKind_t in ShadowCache.cpp )
+		short	x0;
+		short	y0;
+		short	x1;
+		short	y1;
+	};
+	static const int				SHADOWCACHE_NUM_MARKS = 2048;	// a power of two: a sun that scrolls makes about 32 marks a view
+	shadowCacheMark_t				shadowCacheMarks[SHADOWCACHE_NUM_MARKS];
+	unsigned int					shadowCacheNumMarks;			// marks ever made: mark n is at index n & ( SHADOWCACHE_NUM_MARKS - 1 )
+	int								shadowCacheDebugFrame;			// main views r_shadowCacheDebug drew, the marks' clock
+	bool							shadowCacheDebugWasOn;			// r_shadowCacheDebug was on at the last static maps' pass
 public:
-	// S3a: the frontend reads these two ( R_ShadowCachePublish takes the miss count and the ring of missed
-	// serials ); the rest of the cache stays the backend's
+	// S3a: the frontend reads these ( R_ShadowCachePublish takes the miss count, the ring of missed serials and, S4,
+	// the count of heals ); the rest of the cache stays the backend's
 	unsigned int					shadowCacheMisses;				// S3a: copies that found no map, or another one, where the frontend expected one; R_ShadowCachePublish hands the count to the frontend
+	unsigned int					shadowCacheHeals;				// S4: scrolls drawn as a whole window because the build they expected was not in the map; R_ShadowCachePublish hands the count to the frontend's log
 	unsigned int					shadowCacheMissed[128];			// S3a: the serials of the last 128 missed copies: miss n is at index n & 127 ( a point light that misses takes six ); the frontend's copy is checked against this width by a static_assert in ShadowCache.cpp
+	void							ShadowCacheDebugDraw();			// S5: r_shadowCacheDebug's panels, drawn with the debug tools ( R_ShadowCacheDebugTools calls it )
+	nvrhi::ITexture*				GetShadowCacheAtlasViewTexture() const
+	{
+		return shadowCacheAtlasViewTex;
+	}
 private:
+	bool							shadowCacheDirectSampleView;
+	nvrhi::ITexture*				shadowCacheAtlasViewTex;
+	nvrhi::ITexture*				shadowAtlasClearedTex;
 
-	void				ShadowCacheCopyDraw( nvrhi::IFramebuffer* target, int targetKind, nvrhi::ITexture* source, const struct shadowCacheCopyConstants_t& constants );
+	void				ShadowCacheCopyDraw( nvrhi::IFramebuffer* target, int targetKind, nvrhi::ITexture* source, const struct shadowCacheCopyConstants_t& constants, const struct shadowCacheRect_t* clearRect = NULL );
+	void				ShadowCacheUploadCopyInstances( const struct shadowCacheCopyConstants_t* instances, int count );
+	void				ShadowCacheCopyInstancedDraw( nvrhi::IFramebuffer* target, int atlasSize, nvrhi::ITexture* source, uint32 baseInstance, uint32 instanceCount );
+	void				ShadowCacheClearDraw( nvrhi::IFramebuffer* target, int x0, int x1, int y0, int y1 );
 	Framebuffer*		ShadowCacheTarget( int which, bool* recreated );		// which: -1 the cache atlas, 0..4 a cascade map
 	void				ShadowCacheDrawStaticMaps();
 	void				ShadowCacheClearCaches();
@@ -452,9 +706,10 @@ private:
 	nvrhi::BufferHandle				zBinsBuffer;
 	nvrhi::BufferHandle				tileBitsBuffer;
 	nvrhi::BufferHandle				vanishedPrevBuffer;
-	void							LightListCreateBuffers( int tileBitWords );	// F1: creates what is missing, and the tile bits again when a view needs more words
+	void							LightListCreateBuffers( int tileBitWords, int poolWords );	// F1: creates what is missing, and the tile bits again when a view needs more words; the pool too //puncho - R5 join
 	void							LightListReleaseBuffers();					// F1: with ClearCaches
 	int								lightListTileBitsWords;						// F1: the uint32 words tileBitsBuffer holds; valid while the buffer exists
+	int								lightListPoolWords;							//puncho - R5 join: the uint32 words lightPoolBuffer holds; valid while the buffer exists
 	nvrhi::ShaderHandle				lightListHeatmapVS;							// F1: the heatmap pass ( r_showLightLists 1 ), made at first use
 	nvrhi::ShaderHandle				lightListHeatmapPS;
 	nvrhi::BindingLayoutHandle		lightListHeatmapLayout;
@@ -463,6 +718,7 @@ private:
 	nvrhi::ITexture*				lightListHeatmapColor;						// the texture that target was made for; valid while the target exists
 	void							LightDiffPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs );	// F2: the difference view ( r_showLightDiff 2 ), after DrawInteractions
 	bool							lightDiffPassA;								// F2: true while LightDiffPass draws the forward picture: the loop lights and the legacy pass leaves the twins out
+	bool							forwardTranslucent;							// F4: true while ForwardPass( translucent ) draws the listed glass through AmbientPass's loop
 	bool							lightDiffHasReadout;						// F2: a reduced picture of the present size has been read
 	nvrhi::TextureHandle			lightDiffImageA;							// the forward picture of the view's lit passes
 	nvrhi::TextureHandle			lightDiffImageB;							// the legacy picture
@@ -484,9 +740,89 @@ private:
 	nvrhi::GraphicsPipelineHandle	lightDiffReducePipeline;
 	// ---- END TRACK F ----
 	// ---- TRACK V: volumetric fog members ----
+	// the pass writes froxelFogParms and swaps froxelVolume at its apply ( D27, D66 ), puts the dummy back and clears
+	// bindingCache where its volume dies, and draws its sky mask through the backend's draw path
+	friend class VolumetricFogPass;
+	friend class SsrPass;		// TRACK K ( WP-K5 ): clears bindingCache where _ssrResolved, which the SSR twins' sets name, dies
+	friend class LightFroxelPass;	// TRACK L ( WP-L1 ): per-light media shadow volume atlas pass
+	// V5: true from the fog view's apply ( which wrote froxelFogParms ) to the end of its translucent shader passes;
+	// while it is true the translucent draws bind the fog twins ( D35, D66, B22 ). Every view starts false
+	bool							froxelFogTranslucent;
+	// V5: the fog view's apply ran with fog lights its inject took ( D21 ): its FogAllLights leaves them to the froxel fog
+	bool							froxelFogLightsTaken;
 	// ---- END TRACK V ----
+	// ---- TRACK L ( WP-L1 ): Light Froxel Media Shadow Volumes ----
+	class LightFroxelPass*			lightFroxelPass;
+	nvrhi::BufferHandle				lightFroxelDummyRows;
+	nvrhi::TextureHandle			lightFroxelDummyAtlas;
+	nvrhi::IBuffer*					lightFroxelRows;
+	nvrhi::ITexture*				lightFroxelAtlas;
+	int								currentInteractionLightFroxelRow;
+	// ---- END TRACK L ----
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): Kulla-Conty SSS profile table (64 B x 64 max, lazy, 0 B idle) ----
+	static const int				MAX_SSS_PROFILES = 64;
+	nvrhi::BufferHandle				sssProfilesBuffer;
+	nvrhi::BufferHandle				sssDummyBuffer;
+	idStaticList<const idMaterial*, 64> sssViewMaterials;
+	nvrhi::IBuffer*					GetSssProfileBuffer();
+	void							RB_UploadSssProfiles( const viewDef_t* viewDef );
+	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- TRACK T ( WP-T1 ) ----
+	// the volatile buffer holds only per-VIEW values, written once in every 3D view whose depth soft particles may read ( r_softParticles 1, any particle or none ); the per-stage
+	// values ride the spare lanes of the per-draw render parm rpAlphaTest ( y invDistance, z blendRule, w debug )
+	struct softParticleParms_t
+	{
+		idVec4	viewParms;	// x = depthZ (P[14]), y = depthW (P[10]), z = nearStart, w = invNearLength (0 = off)
+	};
+	compile_time_assert( sizeof( softParticleParms_t ) == 16 );
+
+	nvrhi::BufferHandle				softParticleParms;
+	bool							softParticleDepthValid;
+	bool							alphaTestExtParmsDirty;		// Track T + WP-E1: a stage set rpAlphaTest's .yzw lanes this DrawShaderPasses; reset per stage and at exit
+	void							WriteSoftParticleViewParms();
+	void							SetSoftParticleStageParms( const idMaterial* shader, int blendRule, int debugMode );
+	bool							ViewHasSoftParticles( const drawSurf_t* const* drawSurfs, int numDrawSurfs ) const;
+	// ---- END TRACK T ----
+	// ---- MS ( S-b1 EXT ) ----
+	bool							shadingExtView;		// set once per view in DrawViewInternal ( the per-view shading block ): the _ext twins
+	bool							shadingDefView;		// 2026-11-30: exactly the ruled defaults: the _def rows ( never with shadingExtView )
+	// ---- END MS ----
+	// ---- WP-RETRO ( Wave 1A ): r_retroreflective latched once per view in DrawViewInternal ( rpShading.z bit 6 );
+	// a retro-tagged draw takes the _ext twin in DrawSingleInteraction, every other draw keeps its set ----
+	bool							shadingRetroView;
+	// ---- END WP-RETRO ----
 	MipMapGenPass*					hiZGenPass;
+	bool							hiZCleared;
+	bool							hiZForceAllMips;
 	TonemapPass*					toneMapPass;
+	// ---- TRACK G: the bloom of the main view; made and deleted by the backend's GL_StartFrame and ClearCaches ----
+	// the bloom's direct NVRHI draws count themselves in the concurrency stats, as the fog's do
+	friend class BloomPass;
+	BloomPass*						bloomPass;
+	// ---- END TRACK G ----
+	// ---- WP-J21: the bloom's gate in the stage loop. glowGateView: this view's stage loops write the glow mask ( a main
+	// view drawn into _hdr, the gate on, _hdrGlow there ); glowMaskWritten: an emitting stage drew this view, so the mask
+	// was cleared and holds what passes the gate ( the bloom reads it ). Both are set where the view binds _hdr ----
+	bool							glowGateView;
+	bool							glowMaskWritten;
+	bool							glowMaskCleared;		// Wave 4 (H7): pre-cleared once before MRB_DRAW_SHADER_PASSES
+	idScreenRect					glowMaskRect;			// Wave 5B (M7): union of emitting stages' scissors (top-down pixels)
+	int								prevFillGbufferSvc;		// Wave 4 (H5): last vertexColor sent during fillGbuffer
+	bool							GlowStagePasses( const idMaterial* shader, const shaderStage_t* pStage, const drawSurf_t* surf, uint64 stageGLState ) const;
+	bool							ViewHasActiveGlowStage( const drawSurf_t* const* drawSurfs, int numDrawSurfs, int stereoEye ) const;
+	// ---- END WP-J21 ----
+	// ---- WP-J27: the sources' own blooms ( renderBloomStyle_t ). An emitting stage of an entity with a style of its own writes
+	// its slot into the glow mask ( texture_color's glow twin: green = the luminance times the slot ); the bloom gives each slot
+	// its strength, its boost and, under the Fourier bloom, its kernel. Slot 0 is the view's. A style keeps its slot across
+	// frames while it is in view, so the bloom keeps its kernel; a style that finds every slot taken in this view takes the
+	// view's ( glowStyleOverflow counts them for bloomProbe ) ----
+	renderBloomStyle_t				glowStyles[ BLOOM_STYLE_SLOTS ];		// [0] unused ( the view's )
+	int							glowStyleView[ BLOOM_STYLE_SLOTS ];		// the glowStyleSerial of the last view that drew with the slot; 0 = never
+	int							glowStyleSerial;						// one a view under the gate
+	int							glowStyleOverflow;						// this view's styles that took the view's slot for want of one
+	float							glowStyleDrawSlot;						// the stage being drawn: its slot, sent in rpTexGen0Enabled.z ( 0 for every other draw )
+	int							GlowStyleSlot( const viewEntity_t* space, uint64 stageGLState );
+	// ---- END WP-J27 ----
 	TemporalAntiAliasingPass*		taaPass;
 
 	BindingCache					bindingCache;
@@ -503,10 +839,24 @@ private:
 public:
 
 	void				ResetPipelineCache();
+	void				SsrRtInvalidateWorld( const idRenderWorldLocal* world = NULL );
+	void				SsrRtInvalidateImages();
+	void				SsrRtInvalidateModel( uint64 modelId, uint32 geomGen );
+	void				SsrRtClearSsrCache();
+	friend void			R_SsrRtPublish();
+	// ---- WP-DEC1 / H5 ( Wave 3A ): runtime _currentNormals decal stamps & future SinkX stain/decal hooks ----
+	void				RB_StampDecalNormals( const drawSurf_t* const* drawSurfs, int numDrawSurfs );
+	void				RB_RunH5GbufferStamps( const viewDef_t* _viewDef );
+	void				RB_RunH5PostForwardStamps( const viewDef_t* _viewDef );
+	// ---- END WP-DEC1 / H5 ----
 
 	void				SetCurrentImage( idImage* image );
 	idImage*			GetCurrentImage();
 	idImage*			GetImageAt( int index );
+	void				SetHiZForceAllMips( bool force )
+	{
+		hiZForceAllMips = force;
+	}
 	CommonRenderPasses& GetCommonPasses()
 	{
 		return commonPasses;

@@ -31,6 +31,12 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "RenderCommon.h"
+#include "RenderWorld_lightsets.h"	// TRACK J ( WP-J29 )
+#include "VolumetricFog.h"			// WP-R5: R_VolumetricFogGatherLightGridAreas
+
+// TRACK J ( WP-J17 ): the projection's centre offsets ( GLMatrix.cpp ), for the cascades' split radius ( R_SetupSplitFrustums )
+extern idCVar r_centerX;
+extern idCVar r_centerY;
 
 /*
 ==========================================================================================
@@ -41,7 +47,11 @@ FRAME MEMORY ALLOCATION
 */
 
 static const unsigned int FRAME_ALLOC_ALIGNMENT = 128;
-static const unsigned int MAX_FRAME_MEMORY = 64 * 1024 * 1024;	// larger so that we can noclip on PC for dev purposes
+//puncho - E-R43-15 (2R R4.3 follow-up): 128 MiB a frame, was 64; the three frames' buffers are allocated once. By the sizes
+// Opus reviewer D measured, a view of all 65,536 definitions, each one surface lit and shadowed by the sun, takes about
+// 69 MiB: 1,087 bytes a definition (a 512-byte view entity; 128 bytes each for its draw surface, the lit copy and the
+// shadow copy; an 8-byte pointer and sort key; one byte for each of the 175 lights at the light walk), and the lists
+static const unsigned int MAX_FRAME_MEMORY = 128 * 1024 * 1024;	// larger so that we can noclip on PC for dev purposes
 
 idFrameData		smpFrameData[NUM_FRAME_DATA];
 idFrameData* 	frameData;
@@ -76,6 +86,7 @@ void R_ToggleSmpFrame()
 
 	// switch to the next frame
 	smpFrame++;
+	R_SsrRtReclaimFramePayloads( smpFrame % NUM_FRAME_DATA );
 	frameData = &smpFrameData[smpFrame % NUM_FRAME_DATA];
 
 	// reset the memory allocation
@@ -107,6 +118,7 @@ R_ShutdownFrameData
 */
 void R_ShutdownFrameData()
 {
+	R_SsrRtReclaimAllPayloads();
 	frameData = NULL;
 	for( int i = 0; i < NUM_FRAME_DATA; i++ )
 	{
@@ -252,6 +264,9 @@ extern bool verifySortKeys;
 void R_VerifyPrintSortKeys( const viewDef_t* viewDef, drawSurf_t* const* drawSurfs, const uint64* keys, const int numDrawSurfs );
 //puncho end
 
+// track F ( F7j ): the opaque surfaces of a world area model sorted as one block at the area's depth ( see below )
+idCVar r_sortAreaSurfaces( "r_sortAreaSurfaces", "1", CVAR_RENDERER | CVAR_BOOL, "sort the opaque surfaces of a world area together at the area's depth, in the model's order, so neighbouring chunks draw one after another; 0 = each surface at its own depth" );
+
 /*
 =================
 R_SortDrawSurfs
@@ -261,26 +276,49 @@ static void R_SortDrawSurfs( drawSurf_t** drawSurfs, const int numDrawSurfs )
 {
 #if 1
 
-	uint64* indices = ( uint64* ) _alloca16( numDrawSurfs * sizeof( indices[0] ) );
+	//puncho - sort index (2R R4.3): a key's low DRAWSURF_SORT_INDEX_BITS hold the surface's position, so one view sorts at
+	// most MAX_SORTED_DRAW_SURFS. R_RenderView has cut the count to r_maxSortedDrawSurfs before; a count that is still
+	// outside is refused here, before the keys are allocated, and the list stays in the order it was linked
+	if( numDrawSurfs < 0 || numDrawSurfs > MAX_SORTED_DRAW_SURFS )
+	{
+		return;
+	}
+
+	// the keys come from frame memory (MAX_FRAME_MEMORY = 128 MiB). They were moved off the stack because at
+	// 8 bytes a surface, 65k took 512 KiB (half of a 1 MiB thread stack) and 262,144 takes 2 MiB
+	uint64* indices = ( uint64* )R_FrameAlloc( numDrawSurfs * sizeof( indices[0] ), FRAME_ALLOC_DRAW_SURFACE_POINTER );
 
 	// sort the draw surfs in descending key order ( the quicksort below puts larger keys first ), so:
 	// 1. sort value: SS_POST_PROCESS - sort, largest first, so the smallest material sort draws first
 	// 2. dist: the depth of the bounds' nearest point, largest first, so within one sort value the
 	//    surface whose nearest point is farthest draws first; under reversed-Z the key is built from
 	//    1 - that depth, so the same surfaces keep the same order in both conventions
-	// 3. index: numDrawSurfs - i, largest first, so equal keys keep their submission order
-	assert( numDrawSurfs <= 0xFFFF );
+	// 3. index: numDrawSurfs - 1 - i, largest first, so equal keys keep their submission order; the last surface has 0
 	for( int i = 0; i < numDrawSurfs; i++ )
 	{
 		float sort = SS_POST_PROCESS - drawSurfs[i]->sort;
 		assert( sort >= 0.0f );
+		if( !( sort > 0.0f ) )
+		{
+			sort = 0.0f;	// ensure positive +0.0f sign bit (and clamp NaN) so (sortBits >> 2) stays strictly non-negative
+		}
+		uint32 sortBits = 0;
+		memcpy( &sortBits, &sort, sizeof( sortBits ) );
 
 		uint64 dist = 0;
 		if( drawSurfs[i]->frontEndGeo != NULL )
 		{
 			float min = 0.0f;
 			float max = 1.0f;
-			idRenderMatrix::DepthBoundsForBounds( min, max, drawSurfs[i]->space->mvp, drawSurfs[i]->frontEndGeo->bounds );
+			// track F ( F7j ): an opaque surface of a world area model takes its area's depth, so the area's surfaces stay
+			// together in submission order ( the model's surface order, reversed ): neighbouring chunks of one material
+			// draw one after another in the depth-equal passes and the frame changes state less. Between areas, and for
+			// every other surface, the order is as before
+			const idRenderEntityLocal* def = drawSurfs[i]->space->entityDef;
+			const bool areaOrder = drawSurfs[i]->sort == SS_OPAQUE && def != NULL && def->parms.hModel != NULL &&
+								   ( ( r_sortAreaSurfaces.GetBool() && def->parms.hModel->IsStaticWorldModel() ) ||
+									 ( r_sortModelSurfaces.GetBool() && def->parms.hModel->IsDynamicModel() == DM_STATIC && !def->parms.hModel->IsStaticWorldModel() ) );
+			idRenderMatrix::DepthBoundsForBounds( min, max, drawSurfs[i]->space->mvp, areaOrder ? def->localReferenceBounds : drawSurfs[i]->frontEndGeo->bounds );
 #if ID_REVERSED_Z
 			// the nearest point is the maximum depth; 1 - it keeps today's descending order
 			dist = idMath::Ftoui16( ( 1.0f - max ) * 0xFFFF );
@@ -289,7 +327,9 @@ static void R_SortDrawSurfs( drawSurf_t** drawSurfs, const int numDrawSurfs )
 #endif
 		}
 
-		indices[i] = ( ( numDrawSurfs - i ) & 0xFFFF ) | ( dist << 16 ) | ( ( uint64 )( *( uint32* )&sort ) << 32 );
+		indices[i] = ( ( uint64 )( numDrawSurfs - 1 - i ) & DRAWSURF_SORT_INDEX_MASK ) |
+					 ( ( dist & 0xFFFFULL ) << DRAWSURF_SORT_INDEX_BITS ) |
+					 ( ( uint64 )( sortBits >> DRAWSURF_SORT_FLOAT_RSHIFT ) << DRAWSURF_SORT_VALUE_SHIFT );
 	}
 
 	const int64 MAX_LEVELS = 128;
@@ -373,7 +413,7 @@ static void R_SortDrawSurfs( drawSurf_t** drawSurfs, const int numDrawSurfs )
 	drawSurf_t** newDrawSurfs = ( drawSurf_t** ) indices;
 	for( int i = 0; i < numDrawSurfs; i++ )
 	{
-		newDrawSurfs[i] = drawSurfs[numDrawSurfs - ( indices[i] & 0xFFFF )];
+		newDrawSurfs[i] = drawSurfs[numDrawSurfs - 1 - ( indices[i] & DRAWSURF_SORT_INDEX_MASK )];
 	}
 	memcpy( drawSurfs, newDrawSurfs, numDrawSurfs * sizeof( drawSurfs[0] ) );
 
@@ -430,6 +470,8 @@ static void R_SetupSplitFrustums( viewDef_t* viewDef )
 	{
 		tr.viewDef->frustumSplitDistances[i] = idMath::INFINITUM;
 	}
+	// TRACK J ( WP-J17 ): 0 for a frustum the loop below does not make ( the snap then measures the corners )
+	memset( tr.viewDef->frustumSplitRadius, 0, sizeof( tr.viewDef->frustumSplitRadius ) );
 
 	for( int i = 1; i <= ( r_shadowMapSplits.GetInteger() + 1 ) && i < MAX_FRUSTUMS; i++ )
 	{
@@ -449,6 +491,39 @@ static void R_SetupSplitFrustums( viewDef_t* viewDef )
 
 		float projectionMatrix[16];
 		R_SetupProjectionMatrix2( tr.viewDef, zNear, zFar, projectionMatrix );
+
+		// ---- TRACK J ( WP-J17 ): the split's radius about its corners' centre, in view space from the frustum R_SetupProjectionMatrix2
+		// makes ( its tangents, the centre offsets it adds ), in double: the same every frame the view's field of view is ----
+		{
+			const double tx = tan( tr.viewDef->renderView.fov_x * idMath::PI / 360.0 );
+			const double ty = tan( tr.viewDef->renderView.fov_y * idMath::PI / 360.0 );
+			const double ox = 2.0 * tx * ( r_centerX.GetFloat() + tr.viewDef->renderView.stereoScreenSeparation );
+			const double oy = 2.0 * ty * r_centerY.GetFloat();
+			const double distances[2] = { zNear, zFar };
+			double corners[8][3];
+			double centre[3] = { 0.0, 0.0, 0.0 };
+			for( int c = 0; c < 8; c++ )
+			{
+				const double d = distances[c >> 2];
+				corners[c][0] = d;
+				corners[c][1] = d * ( ( ( c & 1 ) ? tx : -tx ) + ox );
+				corners[c][2] = d * ( ( ( c & 2 ) ? ty : -ty ) + oy );
+				for( int k = 0; k < 3; k++ )
+				{
+					centre[k] += corners[c][k] * ( 1.0 / 8.0 );
+				}
+			}
+			double radiusSqr = 0.0;
+			for( int c = 0; c < 8; c++ )
+			{
+				const double dx = corners[c][0] - centre[0];
+				const double dy = corners[c][1] - centre[1];
+				const double dz = corners[c][2] - centre[2];
+				radiusSqr = Max( radiusSqr, dx * dx + dy * dy + dz * dz );
+			}
+			tr.viewDef->frustumSplitRadius[i] = ( float )sqrt( radiusSqr );
+		}
+		// ---- END TRACK J ----
 
 		// setup render matrices for faster culling
 		// NOTE: built from the relative view ( the backend inverts them into cascade corners next
@@ -511,6 +586,64 @@ public:
 	}
 };
 
+// ---- TRACK J ( WP-J35 ): a lower bound of the minimum over the unit sphere of f( n ) = sum_j a[j] m_j( n ),
+// m = ( 1, y, z, x, xy, yz, 3z^2 - 1, xz, x^2 - y^2 ) ( the guard's folded basis ). On the sphere 3z^2 - 1 = 2z^2 - x^2 - y^2,
+// so f = n.A.n + g.n + h, and for every mu with A - mu I positive definite min f >= h + mu - g.( A - mu I )^-1.g / 4 ( the
+// Lagrangian dual; any such mu gives a valid bound, the best one the exact minimum ). mu by bisection on the dual's slope
+// 1 - |x|^2 / 4, x = ( A - mu I )^-1 g, from below the smallest eigenvalue ( Gershgorin, less a margin ) to the smallest
+// diagonal entry. Plain arithmetic, no library ( review stage 2 ) ----
+static double R_J35SphereMinLowerBound( const double a[9] )
+{
+	// first the cheap certificate: each basis term's largest magnitude on the sphere is 1, 1, 1, 1/2, 1/2, 2, 1/2, 1 ( j = 1..8 );
+	// a channel that cannot go below zero needs no solve, and one that is zero gives exactly 0 ( no rounding below it )
+	const double termMax[9] = { 0.0, 1.0, 1.0, 1.0, 0.5, 0.5, 2.0, 0.5, 1.0 };
+	double cert = a[0];
+	for( int j = 1; j < 9; j++ )
+	{
+		cert -= fabs( a[j] ) * termMax[j];
+	}
+	if( cert >= 0.0 )
+	{
+		return cert;
+	}
+	const double A[3][3] = { { a[8] - a[6], 0.5 * a[4], 0.5 * a[7] }, { 0.5 * a[4], -a[8] - a[6], 0.5 * a[5] }, { 0.5 * a[7], 0.5 * a[5], 2.0 * a[6] } };
+	const double g[3] = { a[3], a[1], a[2] };
+	double lo = 1e300, hi = 1e300;
+	for( int i = 0; i < 3; i++ )
+	{
+		lo = Min( lo, A[i][i] - fabs( A[i][( i + 1 ) % 3] ) - fabs( A[i][( i + 2 ) % 3] ) );
+		hi = Min( hi, A[i][i] );
+	}
+	lo -= 1.0 + fabs( g[0] ) + fabs( g[1] ) + fabs( g[2] );
+	double best = -1e300;
+	for( int it = 0; it < 64; it++ )
+	{
+		const double mu = ( it == 0 ) ? lo : 0.5 * ( lo + hi );
+		const double m00 = A[0][0] - mu, m11 = A[1][1] - mu, m22 = A[2][2] - mu, m01 = A[0][1], m02 = A[0][2], m12 = A[1][2];
+		const double c00 = m11 * m22 - m12 * m12, c01 = m02 * m12 - m01 * m22, c02 = m01 * m12 - m02 * m11;
+		const double det = m00 * c00 + m01 * c01 + m02 * c02;
+		if( !( m00 > 0.0 && m00 * m11 - m01 * m01 > 0.0 && det > 0.0 ) )
+		{
+			hi = mu;		// not positive definite: mu is at or above the smallest eigenvalue
+			continue;
+		}
+		const double c11 = m00 * m22 - m02 * m02, c12 = m01 * m02 - m00 * m12, c22 = m00 * m11 - m01 * m01;
+		const double x[3] = { ( c00 * g[0] + c01 * g[1] + c02 * g[2] ) / det, ( c01 * g[0] + c11 * g[1] + c12 * g[2] ) / det,
+							  ( c02 * g[0] + c12 * g[1] + c22 * g[2] ) / det };
+		best = Max( best, a[0] + mu - 0.25 * ( g[0] * x[0] + g[1] * x[1] + g[2] * x[2] ) );
+		if( 1.0 - 0.25 * ( x[0] * x[0] + x[1] * x[1] + x[2] * x[2] ) > 0.0 )
+		{
+			lo = mu;
+		}
+		else
+		{
+			hi = mu;
+		}
+	}
+	return best;
+}
+// ---- END TRACK J ----
+
 static void R_FindClosestEnvironmentProbes()
 {
 	// set safe defaults
@@ -533,13 +666,64 @@ static void R_FindClosestEnvironmentProbes()
 	for (int i = 0; i < 9; i++)
 	{
 		tr.viewDef->shIrradiance[i].Zero();
+		tr.viewDef->probeGuardSH[i].Zero();		// TRACK J ( WP-J35 ): no probe, no harmonics ( subviews and views outside an area keep these zeros: the factor is 1 )
 	}
+
+	// ---- WP-J25 ( Wave 4C ): hero planar mirror inherits parent probes instead of decaying to zero/default cubes ----
+	if( tr.viewDef->isRefractMirror && tr.viewDef->superView != NULL )
+	{
+		const viewDef_t* parent = tr.viewDef->superView;
+		tr.viewDef->irradianceImage = parent->irradianceImage;
+		tr.viewDef->radianceImageBlends = parent->radianceImageBlends;
+		for( int i = 0; i < 3; i++ )
+		{
+			tr.viewDef->radianceImages[i] = parent->radianceImages[i];
+			tr.viewDef->probePositionsRel[i] = parent->probePositionsRel[i];
+		}
+		tr.viewDef->depthImage = parent->depthImage;
+		tr.viewDef->probeDepthImages[0] = parent->probeDepthImages[0];
+		tr.viewDef->probeDepthImages[1] = parent->probeDepthImages[1];
+		tr.viewDef->probeBoundsRel = parent->probeBoundsRel;
+		for( int i = 0; i < 9; i++ )
+		{
+			tr.viewDef->shIrradiance[i] = parent->shIrradiance[i];
+			tr.viewDef->probeGuardSH[i] = parent->probeGuardSH[i];
+		}
+		if( !tr.viewDef->probeBoundsRel.IsCleared() && !( parent->renderOrigin - tr.viewDef->renderOrigin ).IsZero() )
+		{
+			const idVec3d delta = parent->renderOrigin - tr.viewDef->renderOrigin;
+			for( int i = 0; i < 2; i++ )
+			{
+				tr.viewDef->probeBoundsRel[i] = ( idVec3d( tr.viewDef->probeBoundsRel[i] ) + delta ).ToVec3();
+			}
+			for( int i = 0; i < 3; i++ )
+			{
+				idVec3& pos = tr.viewDef->probePositionsRel[i].ToVec3();
+				pos = ( idVec3d( pos ) + delta ).ToVec3();
+			}
+		}
+		return;
+	}
+	// ---- END WP-J25 ----
 
 	// early out
 	if( tr.viewDef->areaNum == -1 || tr.viewDef->isSubview )
 	{
 		return;
 	}
+
+	// ---- TRACK J ( WP-J28 ) ----
+	if( R_LightGridCaptureView( tr.viewDef ) )
+	{
+		return;
+	}
+	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J34 ): nor a probe capture: no probe cubes, gate, depth darkening, blend or harmonics ----
+	if( R_ProbeCaptureView( tr.viewDef ) )
+	{
+		return;
+	}
+	// ---- END TRACK J ----
 
 	const int probeCapacity = tr.primaryWorld->envprobeDefs.Num();
 	RenderEnvprobeLocal** viewEnvprobes = ( RenderEnvprobeLocal** )R_FrameAlloc( probeCapacity * sizeof( viewEnvprobes[0] ) );
@@ -664,6 +848,64 @@ static void R_FindClosestEnvironmentProbes()
 	}
 
 	tr.viewDef->radianceImageBlends.Set(bary.x, bary.y, bary.z, 0.0f);
+
+	// ---- TRACK J ( WP-J35 ): the guard's numbers. For each of the three probes p ( the order of bary, probePositionsRel,
+	// radianceImages and the depth cubes ), the Rec. 709 luminance of each of its nine harmonic coefficients, folded with the
+	// shader's own evaluation ( shEvaluateL2's basis constant and sign, shEvaluateDiffuseL2RGB's band factor ) and the 1 / pi
+	// the shaders divide by, into lane p of slot j: the shader's evaluation is then nine multiply-adds on
+	// ( 1, y, z, x, xy, yz, 3z^2 - 1, xz, x^2 - y^2 ). Slot p's .w is 1 where probe p has harmonics ( a finite, non-zero
+	// coefficient ). The no-grid path keeps shIrradiance; the backend uploads this on the grid path only ----
+	{
+		const double invSqrtPi = 1.0 / idMath::Sqrt( idMath::PI );
+		const double k1 = idMath::Sqrt( 3.0f ) * 0.5 * invSqrtPi;		// sqrt( 3 / 4pi )
+		const double k2 = idMath::Sqrt( 15.0f ) * 0.5 * invSqrtPi;		// sqrt( 15 / 4pi )
+		const double k6 = idMath::Sqrt( 5.0f ) * 0.25 * invSqrtPi;		// sqrt( 5 / 16pi )
+		const double k8 = idMath::Sqrt( 15.0f ) * 0.25 * invSqrtPi;	// sqrt( 15 / 16pi )
+		// basis constant x sign x band factor / pi ( 1, 2/3, 1/4 )
+		const double fold[9] = { 0.5 * invSqrtPi, -k1 * ( 2.0 / 3.0 ), k1 * ( 2.0 / 3.0 ), -k1 * ( 2.0 / 3.0 ),
+								 k2 * 0.25, -k2 * 0.25, k6 * 0.25, -k2 * 0.25, k8 * 0.25 };
+		for( int p = 0; p < 3; p++ )
+		{
+			bool has = false;
+			for( int j = 0; j < 9; j++ )
+			{
+				double v = 0.0;
+				if( p < numProbes )
+				{
+					const idVec3& c = viewEnvprobes[p]->shIrradiance[j];
+					v = ( 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z ) * fold[j];
+					const float vf = ( float )v;
+					if( !IsValid( vf ) )
+					{
+						v = 0.0;
+					}
+				}
+				tr.viewDef->probeGuardSH[j][p] = ( float )v;
+				has = has || ( ( float )v != 0.0f );
+			}
+			tr.viewDef->probeGuardSH[p][3] = has ? 1.0f : 0.0f;
+		}
+
+		// K ( slot 3's .w ): the most WP-J8's per-channel clamp of the camera blend can add to the blend's luminance for any
+		// normal, sum_c W_c max( 0, -min_n B_c( n ) ), B the blended RGB harmonics J8 uploads ( shIrradiance, folded here ).
+		// The shader takes max( its per-probe clamped sum, the unclamped blend + K ) as its copy of D2's denominator, which is
+		// then never below J8's; K = 0 ( no channel of the blend below zero for any normal ) leaves the picture as without it.
+		// A blend that is not finite gives a huge K: the copy of D2's ratio goes to 0, as J8's does ( review stage 2 )
+		const double lumW[3] = { 0.2126, 0.7152, 0.0722 };
+		double K = 0.0;
+		for( int c = 0; c < 3; c++ )
+		{
+			double a[9];
+			for( int j = 0; j < 9; j++ )
+			{
+				a[j] = ( double )tr.viewDef->shIrradiance[j][c] * fold[j];
+			}
+			K += lumW[c] * Max( 0.0, -R_J35SphereMinLowerBound( a ) );
+		}
+		const float Kf = ( float )( K * ( 1.0 + 1e-5 ) );					// headroom for the shader's float sums
+		tr.viewDef->probeGuardSH[3][3] = IsValid( Kf ) ? Kf : 1e30f;
+	}
+	// ---- END TRACK J ----
 
 	for( int i = 0; i < numViewEnvprobes && i < 3; i++ )
 	{
@@ -932,21 +1174,68 @@ void R_RenderView( viewDef_t* parms )
 {
 	// save view in case we are a subview
 	viewDef_t* oldView = tr.viewDef;
+	//puncho start - L-D1 (E-R4-4; the Fable reviewer of R4.3): tr.viewDef is set back whenever this function is left, also
+	// by an error raised inside it (an R_FrameAlloc that runs out). It pointed at the abandoned view's frame memory, and
+	// R_IssueEntityDefCallback hands tr.viewDef to the game
+	struct viewDefRestore_t
+	{
+		viewDef_t* view;
+		~viewDefRestore_t()
+		{
+			tr.viewDef = view;
+		}
+	} viewDefRestore = { oldView };
+	//puncho end
 
 	tr.viewDef = parms;
+
+	// ---- TRACK T ( WP-T1 ) ----
+	parms->softParticles = r_softParticles.GetBool();
+	parms->softParticlesDebug = r_softParticlesDebug.GetInteger();
+	parms->softParticlesDistance = Max( r_softParticlesDistance.GetFloat(), 1.0f );
+	parms->softParticlesNearStart = Max( r_softParticlesNearStart.GetFloat(), 0.0f );
+	parms->softParticlesNearLength = Max( r_softParticlesNearLength.GetFloat(), 0.0f );
+	// ---- END TRACK T ----
 
 	// X0 ( S35 ): subviews and GUI worlds are copies of their parent's viewDef, so what the tracks hang on a view is cleared per view
 	parms->shadowCacheView = NULL;
 	parms->lightListView = NULL;
 	parms->froxelView = NULL;
+	parms->mediaView = NULL;		// TRACK M ( WP-M1b )
+	parms->mediaFallback = NULL;		// TRACK M ( WP-B1, review L-1 )
+	parms->mediaFallbackStamps = NULL;
+	parms->numMediaFallback = 0;
 	parms->recordLights = NULL;
 	parms->numRecordLights = 0;
 	parms->shadowRows = NULL;
 	parms->numShadowRows = 0;
+	parms->causticRows = NULL;
+	parms->numCausticRows = 0;
 	parms->shadowOps = NULL;
 	parms->numShadowOps = 0;
 	memset( &parms->shadowSkipSet, 0, sizeof( parms->shadowSkipSet ) );	// valid = false too ( D36 )
 	parms->listsBuilt = false;
+
+	// ---- TRACK K ( WP-K4 ): set again by this view's own surfaces ( R_LinkDrawSurfToView ); a subview is a copy of its parent ----
+	parms->ssrSurfaces = false;
+	parms->ssrBlood = false;		// WP-K6
+	parms->hasBumpyEnv2 = false;
+	parms->hasDecalNormals = false;
+	parms->hasDecalRoughness = false;
+	parms->pprOpaqueSurfaces = false;
+	parms->pprTranslucentSurfaces = false;
+	parms->pprView = NULL;
+	parms->ssrRtView = NULL;
+	parms->hasSssSurfaces = false;
+	parms->readsCurrentRender = false;
+	// ---- WP-J15 & WP-J25 ( Wave 4C ): reset per-view refract flags; preserve isRefractMirror set on subview parms ----
+	parms->hasRefractSurfaces = false;
+	parms->hasRefractFrostSurfaces = false;
+	parms->hasRefractMirrorSurfaces = false;
+	parms->hasHeroMirrorPlane = false;
+	parms->heroMirrorPlane.Zero();
+	// ---- END WP-J15 & WP-J25 ----
+	// ---- TRACK K end ----
 
 	// Parse once before entity jobs; every worker reads the same immutable thresholds.
 	if( sscanf( r_modelLodPixels.GetString(), "%f %f %f", &parms->modelLodPixels[0], &parms->modelLodPixels[1], &parms->modelLodPixels[2] ) != 3 )
@@ -1005,6 +1294,7 @@ void R_RenderView( viewDef_t* parms )
 
 	// the same products with the absolute view, for everything culled against absolute data
 	// ( bit-identical to worldSpace.mvp / unjitteredMVP at a zero render origin )
+	//puncho - F-FRONTEND-ND: culling takes worldCullUnjitteredMVP; worldCullMVP now serves the NVRHI debug draws only
 	idRenderMatrix worldCullViewRenderMatrix;
 	idRenderMatrix::Transpose( *( idRenderMatrix* )worldCullViewMatrix, worldCullViewRenderMatrix );
 	idRenderMatrix::Multiply( tr.viewDef->projectionRenderMatrix, worldCullViewRenderMatrix, tr.viewDef->worldCullMVP );
@@ -1012,7 +1302,9 @@ void R_RenderView( viewDef_t* parms )
 
 	// the planes of the view frustum are needed for portal visibility culling; they stay
 	// absolute ( the portal flood and the subview cull test absolute windings against them )
-	idRenderMatrix::GetFrustumPlanes( tr.viewDef->frustums[FRUSTUM_PRIMARY], tr.viewDef->worldCullMVP, false, true );
+	//puncho - F-FRONTEND-ND: every visibility decision takes the unjittered matrices; the TAA jitter phase is
+	// tr.frameCount, which differs between processes, so a jittered cull made the visible set differ per process
+	idRenderMatrix::GetFrustumPlanes( tr.viewDef->frustums[FRUSTUM_PRIMARY], tr.viewDef->worldCullUnjitteredMVP, false, true );
 
 	// the DOOM 3 frustum planes point outside the frustum
 	for( int i = 0; i < 6; i++ )
@@ -1032,6 +1324,10 @@ void R_RenderView( viewDef_t* parms )
 	const uint64 findViewStart = Sys_Microseconds();
 	static_cast<idRenderWorldLocal*>( parms->renderWorld )->FindViewLightsAndEntities();
 	tr.pc.usFindView += Sys_Microseconds() - findViewStart;
+	// ---- TRACK J ( WP-J29 ): the light sets' weights for the areas this view sees, taken after its flood ( a subview's flood
+	// changes the screen rects ); sent just before its own draw command, after its subviews' ( review 9 ) ----
+	const lightSetsCommand_t* lightSetsCmd = R_LightSetsUpdateView( tr.viewDef );
+	// ---- END TRACK J ----
 	if( r_showOpenStats.GetBool() )
 	{
 		for( const viewEntity_t* entity = tr.viewDef->viewEntitys; entity != NULL; entity = entity->next )
@@ -1057,20 +1353,25 @@ void R_RenderView( viewDef_t* parms )
 	R_AddLights();
 	tr.pc.usAddLights += Sys_Microseconds() - addLightsStart;
 
-	R_NumberRecordLights();		// F1: numbers the lights that get a record; no-op until then
+	// ---- TRACK M ( WP-M1b ): the view's placed fog volumes, before the records, whose fog predicates ask for them ----
+	R_MediaVolumesCullView( tr.viewDef );
+	// ---- TRACK M end ----
+
+	R_NumberRecordLights();		// F1: numbers the lights that get a record ( a view with lists, or the fog's records )
+	R_VolumetricFogGatherLightGridAreas( tr.viewDef );	// WP-R5: up to 4 visible portal-area LightGrids for volumetric GI
 
 	// adds ambient surfaces and create any necessary interaction surfaces to add to the light lists
+	const uint64 addModelsStart = Sys_Microseconds();		// track F ( F7a ): like usAddLights
 	R_AddModels();
+	tr.pc.usAddModels += Sys_Microseconds() - addModelsStart;
 
 	// build up the GUIs on world surfaces
 	R_AddInGameGuis( tr.viewDef->drawSurfs, tr.viewDef->numDrawSurfs );
 
-	R_BuildLightLists();		// F1: fills the listed-surface counts the optimize below reads; no-op until then
-
-	// any viewLight that didn't have visible surfaces can have it's shadows removed
-	R_OptimizeViewLightsList();
-
-	// The packed sort key has only 16 bits for the draw-surface index.
+	//puncho start - R5 join: the cut of a view above the sort's space comes before the light lists are built, so a
+	// surface that is cut takes no pool words, no upload and keeps no light's shadow maps alive ( the cut stood behind
+	// R_OptimizeViewLightsList; the surfaces kept are the first in link order either way )
+	// The packed sort key has only 18 bits for the draw-surface index.
 	tr.pc.c_drawSurfs += tr.viewDef->numDrawSurfs;
 	const int maxSorted = r_maxSortedDrawSurfs.GetInteger();
 	if( tr.viewDef->numDrawSurfs > maxSorted )
@@ -1083,9 +1384,22 @@ void R_RenderView( viewDef_t* parms )
 		}
 		tr.viewDef->numDrawSurfs = maxSorted;
 	}
+	//puncho end
+
+	R_BuildLightLists();		// F1: fills the listed-surface counts the optimize below reads ( a view with records )
+
+	// any viewLight that didn't have visible surfaces can have it's shadows removed
+	R_OptimizeViewLightsList();
 
 	// sort all the ambient surfaces for translucency ordering
 	R_SortDrawSurfs( tr.viewDef->drawSurfs, tr.viewDef->numDrawSurfs );
+
+	// ---- WP-PPR0 / H4 ( Wave 3C ): cluster visible MF_PPR planes + external H4 planes ----
+	R_ExtractPprPlanes( tr.viewDef );
+	// ---- END WP-PPR0 / H4 ----
+
+	// RB: find closest environment probes before subviews so WP-J25 hero mirror can inherit them cleanly
+	R_FindClosestEnvironmentProbes();
 
 	// generate any subviews (mirrors, cameras, etc) before adding this view
 	if( R_GenerateSubViews( tr.viewDef->drawSurfs, tr.viewDef->numDrawSurfs ) )
@@ -1097,10 +1411,11 @@ void R_RenderView( viewDef_t* parms )
 		}
 	}
 
-	// RB: find closest environment probes so we can interpolate between them in the ambient shaders
-	R_FindClosestEnvironmentProbes();
-
 	R_ShadowCacheDecide();		// S: decides this view's shadow ops and skip set; no-op until then
+
+	R_LightSetsEmit( lightSetsCmd );		// TRACK J ( WP-J29 ): the live atlases rewritten before this view draws
+
+	R_GatherSsrRtView( tr.viewDef );
 
 	// add the rendering commands for this viewDef
 	R_AddDrawViewCmd( parms, false );

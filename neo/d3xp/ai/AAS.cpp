@@ -31,6 +31,9 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "AAS_local.h"
+#include "AAS_router.h"	//puncho - R2 router
+
+static idCVar aas_router( "aas_router", "0", CVAR_GAME | CVAR_BOOL, "1 = answer RouteToGoalArea from a map's baked router files when it has them; read when a map loads" );	//puncho - R2 router
 #include "../Game_local.h"		//puncho - ai-harness: gameLocal.aiStats
 
 /*
@@ -60,6 +63,24 @@ idAASLocal::idAASLocal
 idAASLocal::idAASLocal()
 {
 	file = NULL;
+	router = NULL;	//puncho - R2 router
+	zeroAreaTravelTimes = NULL;	//puncho - R2 widening
+	maxInReach = 0;				//puncho - R2 widening
+	//puncho start - R2 widening: every routing pointer starts NULL. A map load that ends in an error inside
+	// SetupRouting (an AAS file the cap refuses) leaves file set and these never written, and the next
+	// Shutdown freed and followed them
+	areaCacheIndex = NULL;
+	areaCacheIndexSize = 0;
+	portalCacheIndex = NULL;
+	portalCacheIndexSize = 0;
+	areaUpdate = NULL;
+	portalUpdate = NULL;
+	goalAreaTravelTimes = NULL;
+	areaTravelTimes = NULL;
+	numAreaTravelTimes = 0;
+	cacheListStart = NULL;
+	cacheListEnd = NULL;
+	//puncho end - R2 widening
 	totalCacheMemory = 0;
 	cacheEvictions = 0;
 	travelSaturated = 0;
@@ -67,6 +88,8 @@ idAASLocal::idAASLocal()
 	areaWalls = NULL;
 	wallEdgeStamp = NULL;
 	wallQueryStamp = 0;
+	wallAreasVisited = NULL;	//puncho - R2 scale guards
+	wallAreaQueue = NULL;		//puncho - R2 scale guards
 	memset( flowFields, 0, sizeof( flowFields ) );	// WP-A6: the cells come with the file (SetupFlowFields)
 	flowCells = NULL;
 	flowUseCount = 0;
@@ -90,11 +113,26 @@ idAASLocal::Init
 */
 bool idAASLocal::Init( const idStr& mapName, unsigned int mapFileCRC )
 {
+	//puncho start - R2 router review: a held file is kept only while the file on disk has the time of the one
+	// that was loaded (idAASFile::GetFileTime). The geometry CRC does not see a compile that changed entities,
+	// seeds or AAS settings, and the router's lists beside the file are read anew at every map start: they
+	// must meet the file they were baked from. The disk is asked for a held file only: an open before a fresh
+	// load would take the file's bytes out of the prefetch store (com_prefetch), and the load would then read
+	// the disk again.
+	bool keep = false;
 	if( file && mapName.Icmp( file->GetName() ) == 0 && mapFileCRC == file->GetCRC() )
+	{
+		ID_TIME_T diskTime = FILE_NOT_FOUND_TIMESTAMP;
+		fileSystem->ReadFile( mapName, NULL, &diskTime );	// without a buffer: nothing is kept; the time is what is wanted
+		keep = ( diskTime == file->GetFileTime() );
+	}
+	//puncho end - R2 router review
+	if( keep )
 	{
 		common->Printf( "Keeping %s\n", file->GetName() );
 		RemoveAllObstacles();
 		FlushFlowFields();	//puncho - ai-avoidance (WP-A6, audit M5): the previous game's slots and cells go (its first asks filled them); the routing cache stays, as stock keeps it
+		SetupRouter();	//puncho - R2 router: loaded again on a kept file; it follows the switch and starts from the file's present doors
 	}
 	else
 	{
@@ -109,9 +147,44 @@ bool idAASLocal::Init( const idStr& mapName, unsigned int mapFileCRC )
 		SetupRouting();
 		SetupWallCache();	//puncho - ai-avoidance (WP-A2)
 		SetupFlowFields();	//puncho - ai-avoidance (WP-A6, audit M4)
+		SetupRouter();	//puncho - R2 router
 	}
 	return true;
 }
+
+//puncho start - R2 router
+/*
+============
+idAASLocal::SetupRouter
+
+  the map's baked router files, when it has them and aas_router is set
+============
+*/
+void idAASLocal::SetupRouter()
+{
+	ShutdownRouter();
+	if( !aas_router.GetBool() )
+	{
+		return;
+	}
+	router = new( TAG_AAS ) idAASRouter;
+	if( router->Init( file, file->GetName() ) == 0 )
+	{
+		ShutdownRouter();	// the map has none
+	}
+}
+
+/*
+============
+idAASLocal::ShutdownRouter
+============
+*/
+void idAASLocal::ShutdownRouter()
+{
+	delete router;
+	router = NULL;
+}
+//puncho end - R2 router
 
 /*
 ============
@@ -120,12 +193,14 @@ idAASLocal::Shutdown
 */
 void idAASLocal::Shutdown()
 {
+	idScopedLoadSpan freeSpan( SPAN_FREE_AAS );
 	if( file )
 	{
 		ShutdownRouting();
 		ShutdownWallCache();	//puncho - ai-avoidance (WP-A2)
 		ShutdownFlowFields();	//puncho - ai-avoidance (WP-A6)
 		RemoveAllObstacles();
+		ShutdownRouter();	//puncho - R2 router: it points into the file
 		AASFileManager->FreeAAS( file );
 		file = NULL;
 	}
@@ -145,6 +220,48 @@ void idAASLocal::Stats() const
 	common->Printf( "[%s]\n", file->GetName() );
 	file->PrintInfo();
 	RoutingStats();
+	//puncho start - R2 router: what the baked router has answered
+	if( router != NULL )
+	{
+		router->PrintStats();
+	}
+	//puncho end - R2 router
+}
+
+/*
+============
+idAASLocal::FileBytes
+============
+*/
+int idAASLocal::FileBytes() const
+{
+	if( !file )
+	{
+		return 0;
+	}
+	return file->MemorySize();
+}
+
+/*
+============
+idAASLocal::RoutingBytes
+============
+*/
+int64 idAASLocal::RoutingBytes() const
+{
+	if( !file )
+	{
+		return 0;
+	}
+	// Match CalculateAreaTravelTimes and SetupRoutingCache's allocations, not the evictable caches.
+	int64 bytes = ( int64 )numAreaTravelTimes * sizeof( unsigned short );
+	bytes += ( int64 )file->GetNumClusters() * sizeof( idRoutingCache** );
+	bytes += ( int64 )areaCacheIndexSize * sizeof( idRoutingCache* );
+	bytes += ( int64 )portalCacheIndexSize * sizeof( idRoutingCache* );
+	bytes += ( int64 )file->GetNumAreas() * sizeof( idRoutingUpdate );
+	bytes += ( ( int64 )file->GetNumPortals() + 1 ) * sizeof( idRoutingUpdate );
+	bytes += ( int64 )file->GetNumAreas() * sizeof( unsigned short );
+	return bytes;
 }
 
 /*

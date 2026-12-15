@@ -1854,8 +1854,8 @@ static bool SndAcoustics_WorkingTree( idFile* file, int fileLength, const byte* 
 			const idMaterial* material = declManager->FindMaterial( name, false );
 			if( material != NULL )
 			{
-				// F2-17: flagging a previously baked material SURF_NOACOUSTIC invalidates the bake immediately
-				if( ( material->GetSurfaceFlags() & SURF_NOACOUSTIC ) != 0 )
+				// F2-17: flagging a previously baked material SURF_NOACOUSTIC (or as a shadow proxy) invalidates the bake immediately
+				if( ( material->GetSurfaceFlags() & ( SURF_NOACOUSTIC | SURF_SHADOW_PROXY ) ) != 0 )
 				{
 					materialDiffers = m;
 					continue;

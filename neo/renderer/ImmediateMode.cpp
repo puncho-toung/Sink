@@ -92,8 +92,18 @@ int fhImmediateMode::DrawCallVertexSize()
 void fhImmediateMode::InitBuffers( nvrhi::ICommandList* commandList )
 {
 	commandList->open();
-	vertexBuffer.AllocBufferObject( nullptr, c_drawVertsCapacity * sizeof( idDrawVert ), bufferUsageType_t::BU_STATIC, commandList );
-	indexBuffer.AllocBufferObject( nullptr, c_drawIndexesCapacity * sizeof( triIndex_t ), bufferUsageType_t::BU_STATIC, commandList );
+	//puncho start - static index (2R R3.2): a refused buffer ends the start with a message, as the vertex cache's buffers do
+	if( !vertexBuffer.AllocBufferObject( nullptr, c_drawVertsCapacity * sizeof( idDrawVert ), bufferUsageType_t::BU_STATIC, commandList ) )
+	{
+		// the text stays under 80 characters: the Windows error box shows no more (seen in the game run)
+		idLib::FatalError( "fhImmediateMode::InitBuffers: vertex buffer of %lld bytes refused", ( long long )( c_drawVertsCapacity * sizeof( idDrawVert ) ) );
+	}
+	if( !indexBuffer.AllocBufferObject( nullptr, c_drawIndexesCapacity * sizeof( triIndex_t ), bufferUsageType_t::BU_STATIC, commandList ) )
+	{
+		vertexBuffer.FreeBufferObject();	// what this function made goes before the message, as in the vertex cache's start
+		idLib::FatalError( "fhImmediateMode::InitBuffers: index buffer of %lld bytes refused", ( long long )( c_drawIndexesCapacity * sizeof( triIndex_t ) ) );
+	}
+	//puncho end
 	commandList->close();
 	deviceManager->GetDevice()->executeCommandList( commandList );
 }
@@ -156,7 +166,9 @@ void fhImmediateMode::End()
 	uint64 stateBits = backEnd.glStateBits;
 
 	int program = renderProgManager.CurrentProgram();
-	PipelineKey key{ stateBits, program, static_cast<int>( backEnd.depthBias ), backEnd.slopeScaleBias, backEnd.currentFrameBuffer };
+	// F5 ( review O2-5 of F4 ): the biases enter the key only with GLS_POLYGON_OFFSET, the only state the pipeline takes them in
+	const bool keyOffset = ( stateBits & GLS_POLYGON_OFFSET ) != 0;
+	PipelineKey key{ stateBits, program, keyOffset ? static_cast<int>( backEnd.depthBias ) : 0, keyOffset ? backEnd.slopeScaleBias : 0.0f, backEnd.currentFrameBuffer };
 	auto pipeline = backEnd.pipelineCache.GetOrCreatePipeline( key );
 
 	{
@@ -189,6 +201,10 @@ void fhImmediateMode::End()
 	nvrhi::DrawArguments args;
 	args.vertexCount = drawVertsUsed;
 	commandList->drawIndexed( args );
+
+	//puncho - the graphics state was set directly, bypassing the backend's cache, so the next
+	// backend draw must not assume its cached pipeline, buffers or binding sets are still bound
+	backEnd.ResetGraphicsStateCache();
 
 	// RB: added stats
 	backEnd.pc.c_drawElements++;

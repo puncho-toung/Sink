@@ -56,7 +56,9 @@ struct VS_OUT
 	float4 texcoord0	: TEXCOORD0_centroid;
 	float4 texcoord1	: TEXCOORD1_centroid;
 	float4 texcoord2	: TEXCOORD2_centroid;
+#if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
 	float4 texcoord3	: TEXCOORD3_centroid;
+#endif
 	float4 texcoord4	: TEXCOORD4_centroid;
 	float4 texcoord5	: TEXCOORD5_centroid;
 	float4 texcoord6	: TEXCOORD6_centroid;
@@ -163,6 +165,13 @@ void main( VS_IN vertex, out VS_OUT result )
 	result.texcoord2.x = dot4( vertex.texcoord.xy, pc.rpSpecularMatrixS );
 	result.texcoord2.y = dot4( vertex.texcoord.xy, pc.rpSpecularMatrixT );
 
+#if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
+	result.texcoord1.z = dot4( vertex.texcoord.xy, pc.rpLayerBBumpMatrixS );
+	result.texcoord1.w = dot4( vertex.texcoord.xy, pc.rpLayerBBumpMatrixT );
+	result.texcoord2.z = dot4( vertex.texcoord.xy, pc.rpLayerBDiffuseMatrixS );
+	result.texcoord2.w = dot4( vertex.texcoord.xy, pc.rpLayerBDiffuseMatrixT );
+#endif
+
 	// PSX affine texture mapping
 	if( pc.rpPSXDistortions.z > 0.0 )
 	{
@@ -173,16 +182,21 @@ void main( VS_IN vertex, out VS_OUT result )
 		result.texcoord0.xy *= warp;
 		result.texcoord1.xy *= warp;
 		result.texcoord2.xy *= warp;
+#if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
+		result.texcoord1.zw *= warp;
+		result.texcoord2.zw *= warp;
+#endif
 	}
 
 	//# calculate normalized vector to viewer in R1
-	//result.texcoord3 = modelPosition;
+	// the view vector in the relative frame; texcoord8 below takes it into the vertex frame
+	// row 221 ( Session T ): unnormalized, so the vector interpolates linearly; the pixel shader normalizes it
+	float4 toEye = pc.rpLocalViewOrigin - modelPosition;
 
-	float4 toEye = normalize( pc.rpLocalViewOrigin - modelPosition );
-
-	result.texcoord3.x = dot3( toEye, pc.rpModelMatrixX );
-	result.texcoord3.y = dot3( toEye, pc.rpModelMatrixY );
-	result.texcoord3.z = dot3( toEye, pc.rpModelMatrixZ );
+	float3 toEyeWorld;
+	toEyeWorld.x = dot3( toEye, pc.rpModelMatrixX );
+	toEyeWorld.y = dot3( toEye, pc.rpModelMatrixY );
+	toEyeWorld.z = dot3( toEye, pc.rpModelMatrixZ );
 
 	result.texcoord4.x = dot3( tangent, pc.rpModelMatrixX );
 	result.texcoord5.x = dot3( tangent, pc.rpModelMatrixY );
@@ -216,7 +230,7 @@ void main( VS_IN vertex, out VS_OUT result )
 	const float3 frameT = float3( result.texcoord4.x, result.texcoord5.x, result.texcoord6.x );
 	const float3 frameB = float3( result.texcoord4.y, result.texcoord5.y, result.texcoord6.y );
 	const float3 frameN = float3( result.texcoord4.z, result.texcoord5.z, result.texcoord6.z );
-	result.texcoord8 = float4( dot( frameT, result.texcoord3.xyz ), dot( frameB, result.texcoord3.xyz ), dot( frameN, result.texcoord3.xyz ), 1.0f );
+	result.texcoord8 = float4( dot( frameT, toEyeWorld ), dot( frameB, toEyeWorld ), dot( frameN, toEyeWorld ), 1.0f );
 	result.texcoord9 = float4( dot( frameT, worldPosition.xyz ), dot( frameB, worldPosition.xyz ), dot( frameN, worldPosition.xyz ), 1.0f );
 
 #if USE_GPU_SKINNING
@@ -230,5 +244,15 @@ void main( VS_IN vertex, out VS_OUT result )
 	//# for color : env[16] = 1, env[17] = 0
 	//# for 1.0-color : env[16] = -1, env[17] = 1
 	result.color = ( swizzleColor( vertex.color ) * pc.rpVertexColorModulate ) + pc.rpVertexColorAdd;
+#endif
+
+#if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
+#if USE_GPU_SKINNING
+	const float dlBlendW = 1.0f;
+#else
+	const uint dlFlags = uint( pc.rpLayerBSpecularModifier.w + 0.5 );
+	const float dlBlendW = ( ( dlFlags & 4u ) != 0u ) ? vertex.color.r : vertex.color.a;
+#endif
+	result.texcoord3 = float4( modelPosition.xyz, dlBlendW );
 #endif
 }

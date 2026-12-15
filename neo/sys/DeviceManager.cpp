@@ -31,6 +31,12 @@
 // Either move RenderPass to sys or move window resizing logic
 #include "renderer/RenderPass.h"
 
+// ---- TRACK J ( WP-J33 ) & WP-RTSSR ----
+// read once, when the window's device is made ( sdl_vkimp.cpp, win_glimp.cpp ): 0 leaves the Vulkan device without RT extensions
+idCVar r_rayTracing( "r_rayTracing", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_INIT | CVAR_NEW, "Vulkan: enable ray queries and acceleration structures on the device at startup ( for hybrid SSR+RT reflections and ray bakes )" );
+idCVar r_bakeRayTracing( "r_bakeRayTracing", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_INIT | CVAR_NEW, "Vulkan: enable ray queries and acceleration structures on the device, for bakeLightGrids rays ( startup only )" );
+// ---- END TRACK J ----
+
 DeviceManager* DeviceManager::Create( nvrhi::GraphicsAPI api )
 {
 	switch( api )
@@ -131,6 +137,14 @@ void DefaultMessageCallback::message( nvrhi::MessageSeverity severity, const cha
 			common->Warning( messageText );
 			break;
 		case nvrhi::MessageSeverity::Error:
+			//puncho start - static index (2R R3.3): not fatal between BeginSoftErrors and EndSoftErrors (the growth of a static set)
+			if( idLib::IsMainThread() && softErrorDepth > 0 )
+			{
+				softErrors++;
+				common->Warning( "%s", messageText );
+				break;
+			}
+			//puncho end
 			common->FatalError( "%s", messageText );
 			break;
 		case nvrhi::MessageSeverity::Fatal:

@@ -35,8 +35,9 @@ If you have questions concerning this license or the applicable additional terms
 // Track F ( F2 ): after the ambient term the surface's listed lights are added by the light loop of
 // lightloop.inc.hlsl, from the tables of the FORWARD image set. LL_EvaluateRecord gives for one record what the
 // legacy interaction shaders add for that light: the body of interaction.ps.hlsl for a light without a placed
-// shadow map, the body of interactionSM.ps.hlsl for a light with one ( D48 ). USE_TRANSLUCENT is F4's and is not
-// tested here.
+// shadow map, the body of interactionSM.ps.hlsl for a light with one ( D48 ). USE_TRANSLUCENT ( F4 ): the lit
+// translucent program, drawn after the fog apply: no ambient term, the listed lights times the fog's transmittance to
+// the surface.
 
 #include "global_inc.hlsl"
 #include "renderParmSet9.inc.hlsl"
@@ -51,6 +52,7 @@ Texture2D t_Specular			: register( t1 VK_DESCRIPTOR_SET( 1 ) );
 Texture2D t_BaseColor			: register( t2 VK_DESCRIPTOR_SET( 1 ) );
 
 Texture2D t_BrdfLut				: register( t3 VK_DESCRIPTOR_SET( 2 ) );
+Texture3D<float2> t_BrdfConeLut	: register( t25 VK_DESCRIPTOR_SET( 2 ) );
 Texture2D t_Ssao				: register( t4 VK_DESCRIPTOR_SET( 2 ) );
 #if USE_LIGHTGRID
 Texture2D t_IrradianceCubeMap	: register( t7 VK_DESCRIPTOR_SET( 2 ) );
@@ -69,6 +71,19 @@ SamplerState s_Material			: register( s0 VK_DESCRIPTOR_SET( 3 ) ); // (Wrap) Ani
 SamplerState s_LinearClamp		: register( s1 VK_DESCRIPTOR_SET( 3 ) ); // (Clamp) Linear sampler: brdf lut sampler & ssao sampler
 //SamplerState s_Light			: register( s2 VK_DESCRIPTOR_SET( 3 )); // (Clamp) Anisotropic sampler: irradiance, radiance 1, 2 and 3.
 
+// ---- TRACK K ( WP-K5 ): slot-mode permutations also read _ssrResolved & _froxelResolved ----
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
+#ifndef USE_SSR
+#define USE_SSR 1
+#endif
+#endif
+
+// ---- track F ( F4 ): the lit translucent & SSR reflection programs read the fog set, the FORWARD layouts' fifth ( D66, C4 ) ----
+#if USE_TRANSLUCENT || USE_SSR
+#define FROXEL_FOG_SET 4
+#include "froxel_fog.inc.hlsl"
+#endif
+
 // ---- track F ( F2 ): the tail of the FORWARD image set and its three more samplers ( C4; the order is the layout's ) ----
 #include "lightlists.inc.hlsl"
 
@@ -82,25 +97,388 @@ StructuredBuffer<uint>			t_LightTileBits		: register( t20 VK_DESCRIPTOR_SET( 2 )
 Texture2D						t_DefaultProjection	: register( t21 VK_DESCRIPTOR_SET( 2 ) );
 Texture2D						t_PointFalloff		: register( t22 VK_DESCRIPTOR_SET( 2 ) );
 Texture2D						t_ProjectedFalloff	: register( t23 VK_DESCRIPTOR_SET( 2 ) );
+Texture2D						t_ShadowCacheAtlas	: register( t24 VK_DESCRIPTOR_SET( 2 ) );
+StructuredBuffer<float4>		t_LightFroxelRows	: register( t28 VK_DESCRIPTOR_SET( 2 ) );
+Texture3D<float>				t_LightFroxelAtlas	: register( t29 VK_DESCRIPTOR_SET( 2 ) );
+#if defined( USE_SSS ) && USE_SSS
+#include "sss_transmission.inc.hlsl"
+StructuredBuffer<sssProfile_t>	t_SssProfiles		: register( t27 VK_DESCRIPTOR_SET( 2 ) );
+#endif
 
 SamplerComparisonState			s_Shadow			: register( s2 VK_DESCRIPTOR_SET( 3 ) );	// the shadow atlas, compared
 SamplerState					s_LightBorder		: register( s3 VK_DESCRIPTOR_SET( 3 ) );	// the light images, black beyond their edge
 SamplerState					s_PointWrap			: register( s4 VK_DESCRIPTOR_SET( 3 ) );	// the blue noise
 
+// ---- TRACK K ( WP-K5 ): the SSR twin's tap ( builtin/ssr/forward_ssr.ps.hlsl defines USE_SSR ) ----
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
+#include "slot_rmaod.inc.hlsl"
+#endif
+#if USE_SSR
+#include "builtin/ssr/ssr_tap.inc.hlsl"
+#endif
+#if USE_SSR || USE_TRANSLUCENT_PPR
+Texture3D<float4>					t_FroxelResolved		: register( t36 VK_DESCRIPTOR_SET( 2 ) );
+#endif
+#if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
+#include "dual_layer.inc.hlsl"
+#endif
+// ---- TRACK K end ----
+// ---- WP-PPR2 ( Wave 3C ): translucent planar PPR evaluation ( builtin/ppr/forward_translucent_ppr.ps.hlsl defines USE_TRANSLUCENT_PPR ) ----
+#if USE_TRANSLUCENT_PPR
+#include "ppr_common.inc.hlsl"
+
+Texture2D<float>					t_PprDepth0				: register( t26 VK_DESCRIPTOR_SET( 2 ) );
+ByteAddressBuffer					t_PprTranslucentAtlas	: register( t33 VK_DESCRIPTOR_SET( 2 ) );
+Texture2D<float4>					t_PprCurrentColor		: register( t34 VK_DESCRIPTOR_SET( 2 ) );
+StructuredBuffer<PprTransDataGPU>	t_PprTrans				: register( t35 VK_DESCRIPTOR_SET( 2 ) );
+
+float3 PprTransUnproject( const float3 p, const float2 invViewSize, const float4 worldFromClip[4] )
+{
+	const float4 ndc = float4( p.x * invViewSize.x * 2.0 - 1.0, 1.0 - p.y * invViewSize.y * 2.0, p.z, 1.0 );
+	const float4 w = float4(
+		dot( worldFromClip[0], ndc ),
+		dot( worldFromClip[1], ndc ),
+		dot( worldFromClip[2], ndc ),
+		dot( worldFromClip[3], ndc ) );
+	return w.xyz / ( abs( w.w ) > 1e-20 ? w.w : 1e-20 );
+}
+
+float4 PprTransClip( const float3 x, const float4 clipFromWorld[4] )
+{
+	const float4 h = float4( x, 1.0 );
+	return float4(
+		dot( clipFromWorld[0], h ),
+		dot( clipFromWorld[1], h ),
+		dot( clipFromWorld[2], h ),
+		dot( clipFromWorld[3], h ) );
+}
+
+uint PprTransLoadAtlas( const int2 hPx, const PprPlaneGPU pl )
+{
+	const int2 hMin = int2( pl.scissor.x >> 1, pl.scissor.y >> 1 );
+	const int2 hMax = int2( pl.scissor.z >> 1, pl.scissor.w >> 1 );
+	if( hPx.x < hMin.x || hPx.x > hMax.x || hPx.y < hMin.y || hPx.y > hMax.y )
+	{
+		return PPR_CLEAR_VALUE;
+	}
+	const uint elem = pl.meta.y + uint( hPx.x - hMin.x ) + uint( hPx.y - hMin.y ) * pl.meta.z;
+	return t_PprTranslucentAtlas.Load( elem * 4u );
+}
+
+float PprTransEdgeFade( const float2 px, const float2 viewSize, const float edgeFade )
+{
+	const float border = max( edgeFade * viewSize.y, 1e-3 );
+	return smoothstep( 0.0, border, px.x ) * ( 1.0 - smoothstep( viewSize.x - border, viewSize.x, px.x ) ) *
+		   smoothstep( 0.0, border, px.y ) * ( 1.0 - smoothstep( viewSize.y - border, viewSize.y, px.y ) );
+}
+
+bool PprTransTapSafe( const int2 tapPx, const int2 vpOrigin, const float minHitZ, const PprTransDataGPU td, const PprPlaneGPU pl, const float2 invViewSize )
+{
+	const float tz = t_PprDepth0.Load( int3( vpOrigin + tapPx, 0 ) );
+	if( !( tz > 0.0 ) || tz > 0.75 || tz > minHitZ )
+	{
+		return false;
+	}
+	const float3 tapWorld = PprTransUnproject( float3( float2( tapPx ) + 0.5, tz ), invViewSize, td.worldFromClip );
+	return ( dot( pl.plane.xyz, tapWorld ) + pl.plane.w ) > 0.05;
+}
+
+float3 PprTransEvaluate( const uint surfFlags, const float2 svPosition, const float3 surfWorldPos, const float3 globalView,
+						 const float3 globalNormal, const float3 Ng, const float3 matSpecF0, const float matRoughness, const float3 vertexColor,
+						 out float outConf, out float3 outWeight, out float3 outReflVec, out float outRough )
+{
+	outConf = 1.0;
+	outWeight = float3( 0.0, 0.0, 0.0 );
+	outReflVec = float3( 0.0, 0.0, 0.0 );
+	outRough = 1.0;
+
+	const uint panelId = ( surfFlags >> 8u ) & 0x3Fu;
+	if( panelId == 0u || panelId > PPR_MAX_PLANES )
+	{
+		return float3( 0.0, 0.0, 0.0 );
+	}
+	const PprTransDataGPU td = t_PprTrans[0];
+	const PprPlaneGPU pl = td.planes[ panelId - 1u ];
+
+	const float3 pprNormal = ( dot( globalNormal, pl.plane.xyz ) < 0.0 ) ? -globalNormal : globalNormal;
+	const float3 pprNg = ( dot( Ng, pl.plane.xyz ) < 0.0 ) ? -Ng : Ng;
+	const float pprNdotV = saturate( dot( globalView, pprNormal ) );
+	const float3 pprReflVec = reflect( -globalView, pprNormal );
+	half pprHoriz = saturate( 1.0 + 1.3 * min( dot( pprReflVec, pprNormal ), dot( pprReflVec, pprNg ) ) );
+	pprHoriz *= pprHoriz;
+
+	const bool unlitDielectric = ( surfFlags & ( 1u << 14u ) ) != 0u;
+	const float pprRough = unlitDielectric ? 0.02 : matRoughness;
+	const float3 pprF0 = unlitDielectric ? float3( 0.04, 0.04, 0.04 ) : matSpecF0;
+	const float3 pprStageTint = unlitDielectric ? float3( 1.0, 1.0, 1.0 ) : saturate( pc.rpSpecularModifier.xyz * pc.rpForwardView.z );
+
+	const float cutoff = td.pprParms.x;
+	const float fadeWidth = max( td.pprParms.y, 1e-4 );
+	const float roughFade = 1.0 - smoothstep( max( cutoff - fadeWidth, 0.0 ), cutoff, pprRough );
+	if( !( pprHoriz > 0.0 ) )
+	{
+		return float3( 0.0, 0.0, 0.0 );
+	}
+
+	const float3 fresnel = Fresnel_SchlickRoughness( pprF0, pprNdotV, pprRough );
+	const float3 weight = min( fresnel * pprStageTint * float( pprHoriz ) * vertexColor, float3( 0.9, 0.9, 0.9 ) );
+	outWeight = weight;
+	outReflVec = pprReflVec;
+	outRough = pprRough;
+	outConf = 0.0;
+	if( !( pprRough < cutoff ) || !( roughFade > 0.0 ) )
+	{
+		return float3( 0.0, 0.0, 0.0 );
+	}
+
+	const int2 vpOrigin = int2( pc.rpForwardView.xy + 0.5 );
+	const float2 viewSize = pc.rpWindowCoord.zw;
+	const float2 invViewSize = pc.rpWindowCoord.xy;
+	const int vw = int( viewSize.x );
+	const int vh = int( viewSize.y );
+	const float2 viewPx = svPosition - float2( vpOrigin );
+	const int2 hMin = int2( pl.scissor.x >> 1, pl.scissor.y >> 1 );
+	const int2 hMax = int2( pl.scissor.z >> 1, pl.scissor.w >> 1 );
+	const int2 hPx = clamp( int2( floor( viewPx ) ) >> 1, hMin, hMax );
+
+	int2 readHPx = hPx;
+	float2 holesOffset = float2( 0.0, 0.0 );
+	const uint v0 = PprTransLoadAtlas( hPx, pl );
+	{
+		static const int2 holeOffsets[4] = { int2( 1, 0 ), int2( 0, 1 ), int2( 1, 1 ), int2( -1, 0 ) };
+		const uint v1 = PprTransLoadAtlas( hPx + holeOffsets[0], pl );
+		const uint v2 = PprTransLoadAtlas( hPx + holeOffsets[1], pl );
+		const uint v3 = PprTransLoadAtlas( hPx + holeOffsets[2], pl );
+		const uint v4 = PprTransLoadAtlas( hPx + holeOffsets[3], pl );
+		const uint minv = min( min( min( v0, v1 ), min( v2, v3 ) ), v4 );
+		if( minv != PPR_CLEAR_VALUE )
+		{
+			bool allowHoleFill = ( v0 == PPR_CLEAR_VALUE );
+			if( !allowHoleFill && minv != v0 )
+			{
+				float2 w0, f0;
+				uint b0;
+				PPR_DecodeOffset( v0, w0, f0, b0 );
+				const float2 off0 = PPR_FromBasis( b0, w0 + f0 );
+				const uint vUp = PprTransLoadAtlas( hPx + int2( 0, -1 ), pl );
+				const uint axialV[4] = { v1, v4, v2, vUp };
+				bool axialJump[4] = { false, false, false, false };
+				int jumpCount = 0;
+				[unroll]
+				for( int ni = 0; ni < 4; ++ni )
+				{
+					const uint vn = axialV[ ni ];
+					if( vn != PPR_CLEAR_VALUE && vn < v0 )
+					{
+						float2 wn, fn;
+						uint bn;
+						PPR_DecodeOffset( vn, wn, fn, bn );
+						const float2 diff = off0 - PPR_FromBasis( bn, wn + fn );
+						if( dot( diff, diff ) > 36.0 )
+						{
+							axialJump[ ni ] = true;
+							jumpCount++;
+						}
+					}
+				}
+				allowHoleFill = ( axialJump[0] && axialJump[1] ) || ( axialJump[2] && axialJump[3] ) || ( jumpCount >= 2 );
+			}
+			if( allowHoleFill )
+			{
+				if( minv == v1 ) readHPx = hPx + holeOffsets[0];
+				else if( minv == v2 ) readHPx = hPx + holeOffsets[1];
+				else if( minv == v3 ) readHPx = hPx + holeOffsets[2];
+				else if( minv == v4 ) readHPx = hPx + holeOffsets[3];
+				readHPx = clamp( readHPx, hMin, hMax );
+				holesOffset = float2( ( readHPx - hPx ) * 2 );
+			}
+		}
+	}
+
+	const uint packed = PprTransLoadAtlas( readHPx, pl );
+	if( packed == PPR_CLEAR_VALUE )
+	{
+		return float3( 0.0, 0.0, 0.0 );
+	}
+
+	float2 dWhole, dFract;
+	uint dBasis;
+	PPR_DecodeOffset( packed, dWhole, dFract, dBasis );
+	const float2 offDecoded = PPR_FromBasis( dBasis, dWhole + dFract );
+	float2 predictedDist = offDecoded;
+	const float predLen = length( predictedDist );
+	if( predLen > 1e-4 )
+	{
+		const float2 predDir = predictedDist / predLen;
+		predictedDist -= 2.0 * predDir * dot( predDir, holesOffset );
+	}
+	else
+	{
+		predictedDist -= holesOffset;
+	}
+
+	const float2 baseSrcCrd = viewPx - predictedDist;
+	if( baseSrcCrd.x < 0.0 || baseSrcCrd.y < 0.0 || baseSrcCrd.x >= viewSize.x || baseSrcCrd.y >= viewSize.y )
+	{
+		return float3( 0.0, 0.0, 0.0 );
+	}
+
+	const int2 baseSrcInt = clamp( int2( floor( baseSrcCrd ) ), int2( 0, 0 ), int2( vw - 1, vh - 1 ) );
+	const float baseHitZ = t_PprDepth0.Load( int3( vpOrigin + baseSrcInt, 0 ) );
+	if( !( baseHitZ > 0.0 ) || baseHitZ > 0.75 )
+	{
+		return float3( 0.0, 0.0, 0.0 );
+	}
+	if( v0 == PPR_CLEAR_VALUE && ( readHPx.x != hPx.x || readHPx.y != hPx.y ) )
+	{
+		const float2 srcCrdNb = viewPx + holesOffset - offDecoded;
+		if( srcCrdNb.x < 0.0 || srcCrdNb.y < 0.0 || srcCrdNb.x >= viewSize.x || srcCrdNb.y >= viewSize.y )
+		{
+			return float3( 0.0, 0.0, 0.0 );
+		}
+		const int2 nbInt = clamp( int2( floor( srcCrdNb ) ), int2( 0, 0 ), int2( vw - 1, vh - 1 ) );
+		const float zNb = t_PprDepth0.Load( int3( vpOrigin + nbInt, 0 ) );
+		if( !( zNb > 0.0 ) || baseHitZ > zNb * 1.25 || baseHitZ < zNb * 0.75 )
+		{
+			return float3( 0.0, 0.0, 0.0 );
+		}
+	}
+	const float3 baseHitWorld = PprTransUnproject( float3( baseSrcCrd, baseHitZ ), invViewSize, td.worldFromClip );
+	if( !( ( dot( pl.plane.xyz, baseHitWorld ) + pl.plane.w ) > 0.05 ) )
+	{
+		return float3( 0.0, 0.0, 0.0 );
+	}
+
+	// Ray-lever L_ray micro-normal perturbation
+	float2 pertSrcCrd = baseSrcCrd;
+	const float3 idealRefl = reflect( -globalView, pl.plane.xyz );
+	const float rayLength = length( baseHitWorld - surfWorldPos );
+	const float perturbScale = td.pprParms.w;
+	if( perturbScale > 0.0 )
+	{
+		const float3 pertWorld = baseHitWorld + ( pprReflVec - idealRefl ) * ( min( rayLength, 256.0 ) * perturbScale );
+		const float4 pertClip = PprTransClip( pertWorld, td.clipFromWorld );
+		if( pertClip.w > 1e-4 )
+		{
+			const float2 pertNdc = pertClip.xy / pertClip.w;
+			if( all( abs( pertNdc ) < 1.0 ) )
+			{
+				const float2 cand = float2( pertNdc.x * 0.5 + 0.5, 0.5 - pertNdc.y * 0.5 ) * viewSize;
+				float2 delta = cand - baseSrcCrd;
+				const float dLen = length( delta );
+				if( dLen > 48.0 )
+				{
+					delta *= 48.0 / dLen;
+				}
+				const float2 clampedCand = baseSrcCrd + delta;
+				if( clampedCand.x >= 0.0 && clampedCand.y >= 0.0 && clampedCand.x < viewSize.x && clampedCand.y < viewSize.y )
+				{
+					pertSrcCrd = clampedCand;
+				}
+			}
+		}
+	}
+
+	// 4-tap reversed-Z foreground-occluder guard over bilinear footprint
+	const float maxAllowedZ = baseHitZ * 1.15;
+	bool allowBilinear = true;
+	float2 sampleSrcCrd = pertSrcCrd;
+	const int2 tapBase = int2( floor( pertSrcCrd - 0.5 ) );
+	bool pertSafe = true;
+	[unroll]
+	for( int ty = 0; ty < 2; ++ty )
+	{
+		[unroll]
+		for( int tx = 0; tx < 2; ++tx )
+		{
+			const int2 tp = clamp( tapBase + int2( tx, ty ), int2( 0, 0 ), int2( vw - 1, vh - 1 ) );
+			if( !PprTransTapSafe( tp, vpOrigin, maxAllowedZ, td, pl, invViewSize ) )
+			{
+				pertSafe = false;
+			}
+		}
+	}
+	if( !pertSafe )
+	{
+		sampleSrcCrd = baseSrcCrd;
+		const int2 baseTap = int2( floor( baseSrcCrd - 0.5 ) );
+		[unroll]
+		for( int ty = 0; ty < 2; ++ty )
+		{
+			[unroll]
+			for( int tx = 0; tx < 2; ++tx )
+			{
+				const int2 tp = clamp( baseTap + int2( tx, ty ), int2( 0, 0 ), int2( vw - 1, vh - 1 ) );
+				if( !PprTransTapSafe( tp, vpOrigin, maxAllowedZ, td, pl, invViewSize ) )
+				{
+					allowBilinear = false;
+				}
+			}
+		}
+	}
+
+	const float2 sampleUV = clamp( sampleSrcCrd, float2( 0.5, 0.5 ), viewSize - 0.5 ) * td.colorUvParms.xy + td.colorUvParms.zw;
+	const float2 ptUV = sampleSrcCrd * td.colorUvParms.xy + td.colorUvParms.zw;
+	uint texW, texH;
+	t_PprCurrentColor.GetDimensions( texW, texH );
+	const int2 ptCoord = clamp( int2( floor( ptUV * float2( texW, texH ) ) ), int2( 0, 0 ), int2( int( texW ) - 1, int( texH ) - 1 ) );
+	const float3 ptCol = max( t_PprCurrentColor.Load( int3( ptCoord, 0 ) ).rgb, 0.0 );
+	float3 reflCol = allowBilinear ? PPR_FixColorBleeding( t_PprCurrentColor.SampleLevel( s_LinearClamp, sampleUV, 0.0 ).rgb, ptCol ) : ptCol;
+	if( froxelFogParms.fogParms.x > 0.0 && froxelFogParms.boundsParms.w > 0.0 && froxelFogParms.fogParms.y == 0.0 )
+	{
+		const float4 fogHit = FroxelFogSample( FroxelFogScreenUV( float2( vpOrigin ) + sampleSrcCrd ), FroxelFogViewDepth( baseHitZ ) );
+		float3 segInScatter = float3( 0.0, 0.0, 0.0 );
+		float segT = 1.0;
+		const int fogSteps = clamp( int( froxelFogParms.warpParms.w + 0.5 ), 1, 8 );
+		FroxelMarchReflectedSegment( t_FroxelResolved, surfWorldPos, baseHitWorld, fogSteps, segInScatter, segT );
+		const float hitT = max( fogHit.a, 0.02 );
+		const float unfogScale = min( segT / hitT, 4.0 );
+		reflCol = segInScatter + max( reflCol - fogHit.rgb, 0.0 ) * unfogScale;
+	}
+
+	const float conf = roughFade * PprTransEdgeFade( sampleSrcCrd, viewSize, td.pprParms.z );
+	const float3 pprOut = reflCol * weight * conf;
+	const bool outValid = all( pprOut >= 0.0 ) && all( pprOut <= 65504.0 );
+	outConf = outValid ? conf : 0.0;
+	return outValid ? pprOut : float3( 0.0, 0.0, 0.0 );
+}
+#endif
+// ---- END WP-PPR2 ----
+
 float3 ParallaxCorrectAndOcclude(float3 worldPos, float3 reflDir, float3 probeCentre,
-								  float probeFarDist, float roughness, out float occlusion, out float hitDist)
+								  float probeFarDist, float roughness, bool roughMarchCap, out float occlusion, out float hitDist)
 {
     occlusion = 1.0;
     hitDist = probeFarDist;
 
-	// the lookup is blurry anyway
-    const int steps = (int) lerp(16.0, 4.0, roughness);
-    const float stepLen = probeFarDist / max((float) steps, 1.0);
+    int steps = (int) lerp(16.0, 4.0, roughness);
+    if( roughMarchCap )
+    {
+        steps = max( 2, (int) lerp( 16.0, 2.0, saturate( roughness / 0.75 ) ) );
+    }
+    const float rawStep = probeFarDist / max((float) steps, 1.0);
+    const float seedDist = min( rawStep * 0.5, probeFarDist * 0.03 );
+    const float stepLen = ( probeFarDist - seedDist ) / max((float) steps, 1.0);
 
-    float3 rayPos = worldPos + reflDir * (stepLen * 0.5);
+    float3 rayPos = worldPos + reflDir * seedDist;
+    const float3 dSeed = rayPos - probeCentre;
+    const float seedLen = length(dSeed);
+    float prevScn = t_DepthCubeMap.SampleLevel(s_LinearClamp, dSeed / max(seedLen, 1e-5), 0).r;
+    float prevDiff = seedLen - prevScn;
 
-    float3 dSeed = rayPos - probeCentre;
-    float prevDiff = length(dSeed) - t_DepthCubeMap.SampleLevel(s_LinearClamp, normalize(dSeed), 0).r;
+    const int bisectSteps = ( roughness < 0.5 ) ? 4 : 3;
+    const float bw = stepLen * exp2( -float( bisectSteps ) );
+    const float maxJump = min( max( bw * 2.5, probeFarDist * 0.01 ), probeFarDist * 0.08 );
+    const float maxScnDrop = max( bw * 1.5, probeFarDist * 0.006 );
+
+    bool hasCliff = false;
+    float cliffScn = 0.0;
+    float3 lastFreePos = rayPos;
+    float lastFreeDiff = prevDiff;
+    float3 recovPos = rayPos;
+    float recovDiff = 1e9;
+    float3 fallbackPos = rayPos;
+    float fallbackDiff = 1e9;
 
 	[loop]
     for (int i = 0; i < steps; i++)
@@ -108,76 +486,126 @@ float3 ParallaxCorrectAndOcclude(float3 worldPos, float3 reflDir, float3 probeCe
         float3 nextPos = rayPos + reflDir * stepLen;
         float3 d = nextPos - probeCentre;
         float rayDist = length(d);
-        float scnDist = t_DepthCubeMap.SampleLevel(s_LinearClamp, normalize(d), 0).r;
-        float diff = rayDist - scnDist; 
+        float scnDist = t_DepthCubeMap.SampleLevel(s_LinearClamp, d / max(rayDist, 1e-5), 0).r;
+        float diff = rayDist - scnDist;
 
-        if (diff > 0.0)
+        if (diff <= 0.0)
         {
-            float t = saturate(prevDiff / min(prevDiff - diff, -1e-4));
-            float3 hitPos = lerp(rayPos, nextPos, t);
+            hasCliff = false;
+            lastFreePos = nextPos;
+            lastFreeDiff = diff;
+            recovDiff = 1e9;
+            fallbackDiff = 1e9;
+        }
+        // Require front-to-back crossing and reject foreground occluder depth cliffs
+        else if (prevDiff <= 0.0 && diff > 0.0)
+        {
+            float3 loPos = rayPos;
+            float3 hiPos = nextPos;
+            float loDiff = prevDiff;
+            float hiDiff = diff;
+            float loScn = prevScn;
+            float hiScn = scnDist;
 
-            hitDist = length(hitPos - worldPos);
-            occlusion = saturate(hitDist / (probeFarDist * 0.5));
+            // unrolled to its largest count ( bisectSteps is 3 or 4 ): the same taps and arithmetic, scheduled ahead
+            [unroll]
+            for (int b = 0; b < 4; b++)
+            if( b < bisectSteps )
+            {
+                float3 midPos = 0.5 * ( loPos + hiPos );
+                float3 dm = midPos - probeCentre;
+                float midLen = length( dm );
+                float midScn = t_DepthCubeMap.SampleLevel(s_LinearClamp, dm / max(midLen, 1e-5), 0).r;
+                float midDiff = midLen - midScn;
+                if( midDiff > 0.0 )
+                {
+                    hiPos = midPos;
+                    hiDiff = midDiff;
+                    hiScn = midScn;
+                }
+                else
+                {
+                    loPos = midPos;
+                    loDiff = midDiff;
+                    loScn = midScn;
+                }
+            }
 
-            return normalize(hitPos - probeCentre);
+            bool isCliff = ( ( hiDiff - loDiff ) > maxJump )
+                        || ( ( loScn - hiScn ) > maxScnDrop )
+                        || ( ( prevScn - scnDist ) > stepLen * 0.75 && ( loScn - hiScn ) > bw * 0.5 );
+            if ( !isCliff )
+            {
+                float t = saturate( loDiff / min( loDiff - hiDiff, -1e-4 ) );
+                float3 hitPos = lerp( loPos, hiPos, t );
+
+                // Confirm ray stays behind surface and scnDist does not jump back up (thin 64x64 occluder exit)
+                const float3 afterPos = hitPos + reflDir * stepLen;
+                const float3 da = afterPos - probeCentre;
+                const float afterLen = length( da );
+                const float afterScn = t_DepthCubeMap.SampleLevel(s_LinearClamp, da / max(afterLen, 1e-5), 0).r;
+                if( ( afterLen - afterScn ) > 0.0 && ( afterScn - hiScn ) <= stepLen * 0.5 )
+                {
+                    hitDist = length( hitPos - worldPos );
+                    occlusion = saturate( hitDist / max( probeFarDist * 0.5, 1e-4 ) );
+                    float3 hitD = hitPos - probeCentre;
+                    return hitD / max( length( hitD ), 1e-5 );
+                }
+                isCliff = true;
+            }
+            if( isCliff )
+            {
+                hasCliff = true;
+                cliffScn = scnDist;
+                lastFreePos = rayPos;
+                lastFreeDiff = prevDiff;
+                recovDiff = 1e9;
+                fallbackPos = nextPos;
+                fallbackDiff = diff;
+            }
+        }
+        else if (hasCliff)
+        {
+            if (scnDist > cliffScn + stepLen * 0.35)
+            {
+                if (diff < recovDiff)
+                {
+                    recovDiff = diff;
+                    recovPos = nextPos;
+                }
+            }
+            else
+            {
+                cliffScn = min(cliffScn, scnDist);
+            }
+            if (diff < fallbackDiff)
+            {
+                fallbackDiff = diff;
+                fallbackPos = nextPos;
+            }
         }
 
         rayPos = nextPos;
         prevDiff = diff;
+        prevScn = scnDist;
+    }
+
+    if (hasCliff && (recovDiff < 1e8 || fallbackDiff < 1e8))
+    {
+        const bool useRecov = (recovDiff < 1e8);
+        const float endDiff = useRecov ? recovDiff : fallbackDiff;
+        const float3 endPos = useRecov ? recovPos : fallbackPos;
+        const float t = saturate(lastFreeDiff / min(lastFreeDiff - endDiff, -1e-4));
+        const float3 hitPos = lerp(lastFreePos, endPos, t);
+        hitDist = length(hitPos - worldPos);
+        occlusion = saturate(hitDist / max(probeFarDist * 0.5, 1e-4));
+        const float3 hitD = hitPos - probeCentre;
+        return hitD / max(length(hitD), 1e-5);
     }
     return reflDir;
 }
 
 
-
-// coarse (distances are from the probe centre, not the shading point)
-// returns a bent normal 
-#define NUM_AO_TAPS 6
-float LargeScaleDepthAO(float3 worldPos, float3 N, float3 probeCentre, float probeFarDist, out float3 bentNormal)
-{
-	// tangent basis around N
-    float3 up = (abs(N.z) < 0.999) ? float3(0, 0, 1) : float3(1, 0, 0);
-    float3 T = normalize(cross(up, N));
-    float3 Bt = cross(N, T);
-
-	// tangent-plane offsets; index 0 points straight up the normal
-    const float2 kernel[NUM_AO_TAPS] =
-    {
-        float2(0.00, 0.00),
-		float2(0.66, 0.00),
-		float2(-0.33, 0.57),
-		float2(-0.33, -0.57),
-		float2(0.30, 0.52),
-		float2(-0.60, -0.20),
-    };
-
-    const float radius = probeFarDist * 0.25;			// occlusion reach    (tunable)
-    const float falloff = probeFarDist * 0.25;			// transition softness (tunable)
-
-    float visSum = 0.0;
-    float wSum = 0.0;
-    float3 bent = float3(0, 0, 0);
-
-	[unroll]
-    for (int i = 0; i < NUM_AO_TAPS; i++)
-    {
-        float3 dir = normalize(N + T * kernel[i].x + Bt * kernel[i].y);
-        float w = saturate(dot3(dir, N));				// cosine weight
-
-        float3 p = worldPos + dir * radius;
-        float3 fromC = p - probeCentre;
-        float scnD = t_DepthCubeMap.SampleLevel(s_LinearClamp, normalize(fromC), 0).r;
-        float behind = length(fromC) - scnD;			// > 0 => p is past the surface => occluded
-        float vis = saturate(-behind / falloff);		// open space => ~1; behind geometry => 0
-
-        visSum += vis * w;
-        wSum += w;
-        bent += dir * (vis * w);
-    }
-
-    bentNormal = (wSum > 0.0) ? normalize(bent + N * 1e-4) : N;
-    return (wSum > 0.0) ? saturate(visSum / wSum) : 1.0;
-}
 
 // can this probe see worldPos? 1 = fully visible, -> 0 = behind geometry.
 // Bias keeps points lying ON a surface visible; fade softens the wall transition.
@@ -198,13 +626,19 @@ struct PS_IN
 	float4 texcoord0	: TEXCOORD0_centroid;
 	float4 texcoord1	: TEXCOORD1_centroid;
 	float4 texcoord2	: TEXCOORD2_centroid;
+#if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
 	float4 texcoord3	: TEXCOORD3_centroid;
-	float4 texcoord4	: TEXCOORD4_centroid;
-	float4 texcoord5	: TEXCOORD5_centroid;
-	float4 texcoord6	: TEXCOORD6_centroid;
+#endif
+	// ---- MS ( S-b1 C1 ): centroid: the lighting directions are taken inside the covered part of a pixel under MSAA ( a no-op without MSAA ) ----
+	centroid float4 texcoord4	: TEXCOORD4_centroid;
+	centroid float4 texcoord5	: TEXCOORD5_centroid;
+	centroid float4 texcoord6	: TEXCOORD6_centroid;
+	// ---- END MS ----
 	float4 texcoord7	: TEXCOORD7_centroid;
-	float4 texcoord8	: TEXCOORD8_centroid;
-	float4 texcoord9	: TEXCOORD9_centroid;
+	// ---- MS ( S-b1 C1 ): centroid: the lighting directions are taken inside the covered part of a pixel under MSAA ( a no-op without MSAA ) ----
+	centroid float4 texcoord8	: TEXCOORD8_centroid;
+	centroid float4 texcoord9	: TEXCOORD9_centroid;
+	// ---- END MS ----
 	float4 color		: COLOR0;
 };
 
@@ -216,9 +650,7 @@ struct PS_OUT
 
 
 
-#if USE_LIGHTGRID
-	// no SH helpers in the light-grid variant: its diffuse block samples the lightgrid atlas instead
-#else
+// ---- TRACK J ( WP-J8 ): the SH helpers compile in every variant ( D2 reads them in the grid variant ) ----
 void shEvaluateL2(float3 d, out float y[9])
 {
     float x = d.x, yv = d.y, z = d.z;
@@ -250,7 +682,118 @@ float3 shEvaluateDiffuseL2RGB(float3 c[9], float3 n)
     r += (c[4] * b[4] + c[5] * b[5] + c[6] * b[6] + c[7] * b[7] + c[8] * b[8]) * A2;
     return r;
 }
+// ---- END TRACK J ----
+
+// ---- TRACK J ( WP-J35 ) ----
+#if USE_LIGHTGRID
+// ---- TRACK J ( WP-J35 ) + WP-R1 ( Wave 1B ): the probe-reflection guard, split into three so the two-stage cull can price
+// the probe before it is fetched. J35_EvalProbeLuminances folds the three probes' luminance harmonics ( rpSHIrradiance[0..8].xyz,
+// folded on the CPU by R_FindClosestEnvironmentProbes: band factor, basis constant and sign, 1 / pi; lane x / y / z = probe 1 / 2 / 3;
+// .w of slots 0..2 is 1 where that probe has harmonics; .w of slot 3 is K ) onto a normal. J35_ProbeReflectionGuardUpperBound is a
+// provable upper bound ( never below the exact guard ) for Stage A's cull; J35_ProbeReflectionGuardFromE is the exact guard, the same
+// arithmetic the old single function had, taking the already-folded e / eBlendRaw. cameraBlend is the front end's, pixelBlend the
+// radiance's own weights ( after each probe's visibility ). withD2: also WP-J8's ratio with the camera's weights, so the result is
+// never brighter than today's D2. rawRatio: the unclamped ratio for the debug view, -1 where the factor is 1 for want of data.
+// Every test is written so a NaN takes the factor 1
+void J35_EvalProbeLuminances( float3 n, float3 cameraBlend, out float3 e, out float eBlendRaw )
+{
+	const float x = n.x, y = n.y, z = n.z;
+	e = pc.rpSHIrradiance[0].xyz;
+	e += pc.rpSHIrradiance[1].xyz * y;
+	e += pc.rpSHIrradiance[2].xyz * z;
+	e += pc.rpSHIrradiance[3].xyz * x;
+	e += pc.rpSHIrradiance[4].xyz * ( x * y );
+	e += pc.rpSHIrradiance[5].xyz * ( y * z );
+	e += pc.rpSHIrradiance[6].xyz * ( 3.0 * z * z - 1.0 );
+	e += pc.rpSHIrradiance[7].xyz * ( x * z );
+	e += pc.rpSHIrradiance[8].xyz * ( x * x - y * y );
+	eBlendRaw = dot( e, cameraBlend );
+	e = max( e, 0.0 );
+}
+
+float J35_ProbeReflectionGuardUpperBound( float surfaceLum, float3 e, float eBlendRaw, float3 cameraBlend, bool withD2 )
+{
+	if( !( surfaceLum > 0.0 ) )
+	{
+		return 1.0;
+	}
+	float factor = 1.0;
+	const float3 has = float3( pc.rpSHIrradiance[0].w, pc.rpSHIrradiance[1].w, pc.rpSHIrradiance[2].w );
+	bool anyMissingHas = false;
+	int activeCount = 0;
+	float minActiveE = 1e30;
+	[unroll]
+	for( int i = 0; i < 3; i++ )
+	{
+		if( cameraBlend[i] > 0.0 )
+		{
+			if( has[i] > 0.0 && e[i] >= 0.0 )
+			{
+				minActiveE = min( minActiveE, e[i] );
+				activeCount++;
+			}
+			else
+			{
+				anyMissingHas = true;
+			}
+		}
+	}
+	if( !anyMissingHas && activeCount > 0 && minActiveE > 0.0 )
+	{
+		factor = saturate( surfaceLum / max( minActiveE, 1e-4 ) );
+	}
+	if( withD2 )
+	{
+		const float eCamera = max( dot( e, cameraBlend ), eBlendRaw + pc.rpSHIrradiance[3].w );
+		if( eCamera >= 0.0 && ( eCamera > 0.0 || dot( has, cameraBlend ) > 0.0 ) )
+		{
+			factor = min( factor, saturate( ( surfaceLum * ( 1.0 - 1.0 / 4096.0 ) ) / max( eCamera, 1e-4 ) ) );
+		}
+	}
+	return factor;
+}
+
+float J35_ProbeReflectionGuardFromE( float surfaceLum, float3 e, float eBlendRaw, float3 pixelBlend, float3 cameraBlend, bool withD2, out float rawRatio )
+{
+	rawRatio = -1.0;
+	if( !( surfaceLum > 0.0 ) )
+	{
+		return 1.0;
+	}
+	float factor = 1.0;
+	const float3 has = float3( pc.rpSHIrradiance[0].w, pc.rpSHIrradiance[1].w, pc.rpSHIrradiance[2].w );
+	const float3 w = pixelBlend * has;
+	const float wSum = w.x + w.y + w.z;
+	const float eProbes = dot( e, w ) / max( wSum, 1e-6 );
+	if( wSum > 1e-6 && eProbes > 0.0 )
+	{
+		rawRatio = min( surfaceLum / max( eProbes, 1e-4 ), 60000.0 );
+		factor = saturate( surfaceLum / max( eProbes, 1e-4 ) );
+	}
+	if( withD2 )
+	{
+		const float eCamera = max( dot( e, cameraBlend ), eBlendRaw + pc.rpSHIrradiance[3].w );
+		if( eCamera > 0.0 || dot( has, cameraBlend ) > 0.0 )
+		{
+			factor = min( factor, saturate( ( surfaceLum * ( 1.0 - 1.0 / 4096.0 ) ) / max( eCamera, 1e-4 ) ) );
+		}
+	}
+	return factor;
+}
 #endif
+// ---- END TRACK J ----
+
+// ---- track F ( F3 ): the draw's lane ----
+// rpSurfLights is no member of parm set 9: it is a push-constant range of its own on the two forward layouts ( the
+// item PushConstants( RP_SURFLIGHTS_SLOT, 16 ) of their uniforms set; on D3D12 root constants at b2 ), so a surface's
+// lane takes no version of the render parms' buffer. Only this stage reads it
+struct llSurfLights_t
+{
+	float4 rpSurfLights;		// x = the first pool word, y = the run length, z = the path, w = the run's features ( LLF_*; F3 reads LLF_SHADOWED )
+};
+
+VK_PUSH_CONSTANT ConstantBuffer<llSurfLights_t> pcSurf :
+register( b2 );
 
 // ---- track F ( F2 ): the light loop ----
 // the view's lanes as the loop names them. The integers arrive as float values ( all far below 2^24, so uint( x )
@@ -261,246 +804,20 @@ float3 shEvaluateDiffuseL2RGB(float3 c[9], float3 n)
 #define ll_numBins			uint( pc.rpZBinParms.w )
 #define ll_binScale			pc.rpZBinScale.x
 
-// F2 compiles the loop without wave intrinsics in every permutation: the scalarized fetch and its run-time
-// capability check are F3's ( D51 )
+// F3 ( D51 ): USE_WAVE_OPS 1 compiles the Z-bin loop's scalarized fetch, with wave intrinsics; the engine picks that
+// row when the device runs them in a pixel shader ( idRenderProgManager::Init ). They need shader model 6.0, that
+// is DXC: a DXBC build ( FXC ) compiles the row without them, so it stays a valid, slower program there
+#if USE_WAVE_OPS && !defined( __hlsl_dx_compiler )
 #undef USE_WAVE_OPS
 #define USE_WAVE_OPS 0
-
-// what a light needs of the pixel, set up once in main and not once per light
-struct LL_SURFACE
-{
-	float3	position;				// the relative frame, as the records
-	float3	dPdx;					// its screen derivatives, for the mip of the light images
-	float3	dPdy;
-	float3	tangent;				// the vertex frame in the relative frame, interpolated and not normalised: the frame the legacy vertex stages multiply by
-	float3	bitangent;
-	float3	normal;
-	float3	positionTS;				// frame . position, formed per vertex and interpolated ( forward.vs.hlsl's texcoord9 )
-	float3	viewTS;					// the view vector in that frame, normalised
-	float3	nPlain;					// the bump normal after the contrast of interaction.ps.hlsl
-	float3	nShadowed;				// and after the contrast of interactionSM.ps.hlsl
-	float	vdotNPlain;
-	float	vdotNShadowed;
-	float3	energyPlain;			// each body's energy compensation ( it depends on the body's vdotN )
-	float3	energyShadowed;
-	float3	diffuseColor;			// the interaction shaders' material
-	float3	diffuseNoSpecular;		// its diffuse colour under a light with nospecular ( see LL_EvaluateRecord )
-	float3	specularColor;
-	float	rr;						// roughness^2
-	float	rrrr;
-	float3	diffuseStage;			// the surface's stage colours: the legacy modifiers without the light's colour
-	float3	specularStage;
-	float3	vertexColor;
-	float	vogelPhi;				// the rotation of the shadow filter's disk at this pixel
-};
-
-// interactionSM.ps.hlsl's VogelDiskSample, unchanged: the same taps to the bit
-float2 LL_VogelDiskSample( float sampleIndex, float samplesCount, float phi )
-{
-	float goldenAngle = 2.4f;
-
-	float r = sqrt( sampleIndex + 0.5f ) / sqrt( samplesCount );
-	float theta = sampleIndex * goldenAngle + phi;
-
-	float sine = sin( theta );
-	float cosine = cos( theta );
-
-	return float2( r * cosine, r * sine );
-}
-
-// One record's light at this pixel: what the legacy pass adds for the pair ( surface, light ). Two bodies ( D48 ):
-// a light whose shadow map has a place in the atlas takes interactionSM.ps.hlsl's ( contrast up to 1.0, the horizon
-// bend, the shadow ), every other light interaction.ps.hlsl's ( contrast up to 1.2, no bend ); on both an emitter's
-// output stays linear and the images are decoded ( //puncho - reconcile: emitter in place of the math light ).
-// The two vectors are the legacy vertex stages' interpolants: the view vector comes
-// interpolated from the forward vertex stage, and the light vector is frame . origin - frame . position, whose two
-// halves interpolate exactly as the legacy product does. Outside the light's volume the result is exactly zero, so
-// the two loops add the same terms.
-float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
-{
-	const recordLight_t L = t_LightRecords[ r ];
-
-	// the light's texgens at the pixel: projection S, T, Q and the falloff ( the legacy vertex stages' texcoord3 and texcoord2 )
-	const float4 P = float4( s.position, 1.0 );
-	const float projS = dot( P, L.lightProject[0] );
-	const float projT = dot( P, L.lightProject[1] );
-	const float projQ = dot( P, L.lightProject[2] );
-	const float fallS = dot( P, L.lightProject[3] );
-	// An emitter's pattern takes a screen derivative ( fwidth in EMPattern ), which is defined only where every
-	// pixel of the draw reaches the call. So the call stands IN FRONT of the volume's return: on the list path a
-	// draw's pixels all walk the same records. ( On the Z-bin path the whole function sits under a test per pixel;
-	// the footprint form that ends that is F3's, D61. )
-	//puncho start - reconcile: emitter in place of the math light. The interaction shaders' call, the same
-	// interpolants: texcoord2 = ( falloff S, 0.5, 0, 1 ) and texcoord3 = ( S, T, 0, Q ), from the same planes ( an
-	// emitter's are its box, so Q is 1 ) and the same lanes ( viewEmitter_t::parms, r_showEmitters included )
-	float3 lightFalloffRGB;
-	float3 lightProjRGB;
-	bool emOn = false;
-	bool emEarlyOut = false;
-	if( ( L.flags & RLF_EMITTER ) != 0 )
-	{
-		emOn = EMEvaluate( float4( fallS, 0.5, 0.0, 1.0 ), float4( projS, projT, 0.0, projQ ), L.emitter[0], L.emitter[1], L.emitter[2], lightFalloffRGB, lightProjRGB, emEarlyOut );
-	}
-	// emEarlyOut: interactionSM.ps.hlsl returns black there before its shadow taps ( r_emitterEarlyOut ); the
-	// light is zero there on both bodies, so leaving here skips the taps and changes nothing
-	if( emEarlyOut || projQ <= 0.0 || projS < 0.0 || projS > projQ || projT < 0.0 || projT > projQ || fallS < 0.0 || fallS > 1.0 )
-	{
-		return float3( 0.0, 0.0, 0.0 );
-	}
-	//puncho end
-
-	// the light vector in the vertex frame: interaction.vs.hlsl's frame . ( origin - position ), interpolated. The
-	// frame is linear in the pixel and the origin is one for the draw, so frame . origin interpolates as the product
-	// does; frame . position was formed per vertex. Normalised per pixel, as the legacy pixel stage does
-	const float3 toLight = L.originInvRadiusSq.xyz - s.position;		// the direction itself, for the shadow face
-	const float3 lightOrigin = L.originInvRadiusSq.xyz;
-	const float3 lightVector = normalize( float3( dot( s.tangent, lightOrigin ), dot( s.bitangent, lightOrigin ), dot( s.normal, lightOrigin ) ) - s.positionTS );
-
-	// the shadow rows: one for a projected light, six for a point light. A row without a place leaves the light
-	// unshadowed there; a light none of whose maps has a place is on the plain body, as the legacy pass binds the
-	// plain program then
-	float shadow = 1.0;
-	bool shadowBody = false;
-	if( L.shadowRow >= 0 )
-	{
-		uint row = uint( L.shadowRow );
-		if( ( L.flags & RLF_POINT ) != 0 )
-		{
-			// interactionSM.ps.hlsl: the face whose axis the direction to the light is largest along, the first on a tie
-			float best = -toLight.x;
-			uint face = 0;
-			if( toLight.x > best )
-			{
-				best = toLight.x;
-				face = 1;
-			}
-			if( -toLight.y > best )
-			{
-				best = -toLight.y;
-				face = 2;
-			}
-			if( toLight.y > best )
-			{
-				best = toLight.y;
-				face = 3;
-			}
-			if( -toLight.z > best )
-			{
-				best = -toLight.z;
-				face = 4;
-			}
-			if( toLight.z > best )
-			{
-				best = toLight.z;
-				face = 5;
-			}
-			row += face;
-		}
-		const shadowRow_t R = t_ShadowRows[ row ];
-		// The body follows the LIGHT, as the legacy pass binds its program per light: -2 marks a row whose own face
-		// or cascade was not drawn while the light's maps have places. The shadow-map body then, unshadowed
-		shadowBody = ( R.atlasRect.z >= 0.0 || R.atlasRect.z < -1.5 );
-		if( R.atlasRect.z >= 0.0 )
-		{
-			float4 shadowTexcoord;
-			shadowTexcoord.x = dot( P, R.worldToShadow[0] );
-			shadowTexcoord.y = dot( P, R.worldToShadow[1] );
-			shadowTexcoord.z = dot( P, R.worldToShadow[2] );
-			shadowTexcoord.w = dot( P, R.worldToShadow[3] );
-			shadowTexcoord.xyz /= shadowTexcoord.w;
-			const float receiver = shadowTexcoord.z * pc.rpShadowBias.y;
-			const float2 shadowTexcoordAtlas = shadowTexcoord.xy * R.atlasRect.z + R.atlasRect.xy;
-			const float numSamples = pc.rpShadowFilter.x;
-			const float stepSize = 1.0 / numSamples;
-			shadow = 0.0;
-			for( float si = 0.0; si < numSamples; si += 1.0 )
-			{
-				const float2 jitter = LL_VogelDiskSample( si, numSamples, s.vogelPhi );
-				shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordAtlas + jitter * pc.rpShadowFilter.y, receiver );
-			}
-			shadow *= stepSize;
-			shadow = saturate( max( shadow, R.atlasRect.w ) );		// the fade of a light on its last shadow LOD
-		}
-	}
-
-	// the body's normal; the shadow-map body bends it towards the vertex normal near the horizon, for ldotN only
-	const float3 n = shadowBody ? s.nShadowed : s.nPlain;
-	const float vdotN = shadowBody ? s.vdotNShadowed : s.vdotNPlain;
-	float ldotN;
-	if( shadowBody )
-	{
-		const float horizonBlendStrength = 2.5;
-		const float horizonBlendOffset = 0.15;
-		const float NbL = dot( n, lightVector );
-		const float NgL = lightVector.z;
-		float3 N_lit = n;
-		if( ( NbL < horizonBlendOffset ) && ( NgL > 0.0 ) )
-		{
-			const float blend = saturate( ( horizonBlendOffset - NbL ) * horizonBlendStrength / max( NgL, 0.001 ) );
-			N_lit = normalize( lerp( n, float3( 0.0, 0.0, 1.0 ), blend ) );
-		}
-		ldotN = saturate( dot( N_lit, lightVector ) );
-	}
-	else
-	{
-		ldotN = saturate( dot( n, lightVector ) );
-	}
-	const float3 halfAngleVector = normalize( lightVector + s.viewTS );
-	const float hdotN = clamp( dot( halfAngleVector, n ), 0.0, 1.0 );
-	const float vdotH = clamp( dot( s.viewTS, halfAngleVector ), 0.0, 1.0 );
-
-	// the light's colour at the pixel: an emitter's curve ( taken at the head of the function ), or the default
-	// projection and falloff images of the light's kind through the black-bordered sampler. The images' mip is chosen
-	// from the texgens' own derivatives ( the loop may not take implicit ones )
-	if( !emOn )	//puncho - reconcile: emitter in place of the math light
-	{
-		const float invQ = 1.0 / projQ;
-		const float2 projUV = float2( projS, projT ) * invQ;
-		const float dQdx = dot( s.dPdx, L.lightProject[2].xyz );
-		const float dQdy = dot( s.dPdy, L.lightProject[2].xyz );
-		const float2 projDx = ( float2( dot( s.dPdx, L.lightProject[0].xyz ), dot( s.dPdx, L.lightProject[1].xyz ) ) - projUV * dQdx ) * invQ;
-		const float2 projDy = ( float2( dot( s.dPdy, L.lightProject[0].xyz ), dot( s.dPdy, L.lightProject[1].xyz ) ) - projUV * dQdy ) * invQ;
-		const float2 fallUV = float2( fallS, 0.5 );
-		const float2 fallDx = float2( dot( s.dPdx, L.lightProject[3].xyz ), 0.0 );
-		const float2 fallDy = float2( dot( s.dPdy, L.lightProject[3].xyz ), 0.0 );
-		lightProjRGB = t_DefaultProjection.SampleGrad( s_LightBorder, projUV, projDx, projDy ).xyz;
-		if( ( L.flags & RLF_POINT ) != 0 )
-		{
-			lightFalloffRGB = t_PointFalloff.SampleGrad( s_LightBorder, fallUV, fallDx, fallDy ).xyz;
-		}
-		else
-		{
-			lightFalloffRGB = t_ProjectedFalloff.SampleGrad( s_LightBorder, fallUV, fallDx, fallDy ).xyz;
-		}
-	}
-	//puncho start - reconcile: emitter in place of the math light. Both interaction shaders leave an emitter's
-	// output linear ( the math light was decoded by interaction.ps.hlsl ); the images are decoded as a product
-	const float3 lightColor = emOn ? ( lightProjRGB * lightFalloffRGB ) : sRGBToLinearRGB( lightProjRGB * lightFalloffRGB );
-	//puncho end
-
-	// the modifiers of the legacy draw: the light stage's colour ( the record's ) times the surface stage's
-	const float3 diffuseModifier = L.color.rgb * s.diffuseStage;
-	const float3 specularModifier = ( ( L.flags & RLF_NOSPECULAR ) != 0 ) ? float3( 0.0, 0.0, 0.0 ) : L.color.rgb * s.specularStage;
-
-	const float D_denom = ( hdotN * hdotN ) * ( s.rrrr - 1.0 ) + 1.0;
-	const float D = shadowBody ? s.rrrr / ( PI * D_denom * D_denom ) : s.rrrr / ( 3.14159f * D_denom * D_denom );
-	const float Vis = Visibility_SmithGGXHammon( vdotN, ldotN, s.rr );
-	const float3 F = Fresnel_Schlick( s.specularColor, vdotH );
-#if KENNY_PBR
-	float3 specularLight = D * Vis * F * ldotN * PI * specularModifier;
-#else
-	float3 specularLight = D * Vis * F * ldotN * specularModifier;
 #endif
-	specularLight *= shadowBody ? s.energyShadowed : s.energyPlain;
-	// A light with nospecular: the legacy pass skips the surface's specular stage for it, draws the interaction with
-	// the black image as its specular map and so, that image's usage not being a PBR one, with the program that is
-	// NOT PBR, whose diffuse colour is the base colour with no metal share taken out. Kept, so that the two passes
-	// light alike ( on a material that is not PBR the two colours are the same )
-	const float3 diffuseColor = ( ( L.flags & RLF_NOSPECULAR ) != 0 ) ? s.diffuseNoSpecular : s.diffuseColor;
-	const float3 diffuseLight = diffuseColor * ldotN * diffuseModifier;
 
-	return ( diffuseLight + specularLight ) * lightColor * s.vertexColor * shadow;
-}
+// one record at one surface point: LL_SURFACE, LL_RecordShadow and LL_EvaluateRecord ( F3: a file of its own ). TRACK J ( WP-J10 ):
+// LL_RecordShadow takes the record's filter parms ( spotDir.xy sample override, spotDir.w step share ) and LL_EvaluateRecord its lamp ( color.w: a representative-point
+// highlight since the owner's "add the extra highlight shaping", suns included ). ShaderMake does not
+// follow includes, so a change to lightrecord.inc.hlsl rebuilds this program only by a full blob rebuild or a touch of this file
+#include "lightfroxel.inc.hlsl"
+#include "lightrecord.inc.hlsl"
 
 #include "lightloop.inc.hlsl"
 
@@ -545,9 +862,43 @@ void main( PS_IN fragment, out PS_OUT result )
 		specUV /= fragment.texcoord0.z;
 	}
 
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
+	const float2 baseUVdx = ddx( baseUV );
+	const float2 baseUVdy = ddy( baseUV );
+	const float2 bumpUVdx = ddx( bumpUV );
+	const float2 bumpUVdy = ddy( bumpUV );
+	const float2 specUVdx = ddx( specUV );
+	const float2 specUVdy = ddy( specUV );
+	const float3 slotViewTS = SlotSafeNormalize( fragment.texcoord8.xyz, float3( 0.0, 0.0, 1.0 ) );
+#if USE_SLOT_MODE == 2
+	float2 pomUV;
+	float pomH;
+	float pomMip;
+	float pomFade;
+	SlotPomMarch( specUV, specUVdx, specUVdy, slotViewTS, pc.rpSlotParms, t_Specular, s_Material, pomUV, pomH, pomMip, pomFade );
+	const float2 pomDelta = pomUV - specUV;
+	baseUV += pomDelta;
+	bumpUV += pomDelta;
+	specUV = pomUV;
+	float4 bumpMap =		t_Normal.SampleGrad( s_Material, bumpUV, bumpUVdx, bumpUVdy );
+	float4 YCoCG =			t_BaseColor.SampleGrad( s_Material, baseUV, baseUVdx, baseUVdy );
+	float4 specMapSRGB =	t_Specular.SampleGrad( s_Material, specUV, specUVdx, specUVdy );
+#else
+	float4 specMapSRGB =	t_Specular.SampleGrad( s_Material, specUV, specUVdx, specUVdy );
+	if( int( pc.rpSlotParms.w + 0.5 ) == SLOT_KIND_OFFSET )
+	{
+		const float2 offDelta = SlotOffsetUV( specUV, slotViewTS, specMapSRGB.a, pc.rpSlotParms.x ) - specUV;
+		baseUV += offDelta;
+		bumpUV += offDelta;
+	}
+	float4 bumpMap =		t_Normal.SampleGrad( s_Material, bumpUV, bumpUVdx, bumpUVdy );
+	float4 YCoCG =			t_BaseColor.SampleGrad( s_Material, baseUV, baseUVdx, baseUVdy );
+#endif
+#else
 	float4 bumpMap =		t_Normal.Sample( s_Material, bumpUV );
 	float4 YCoCG =		t_BaseColor.Sample( s_Material, baseUV );
 	float4 specMapSRGB =	t_Specular.Sample( s_Material, specUV );
+#endif
 	float4 specMap =		sRGBAToLinearRGBA( specMapSRGB );
 
 	float3 diffuseMap = sRGBToLinearRGB( ConvertYCoCgToRGB( YCoCG ) );
@@ -560,7 +911,92 @@ void main( PS_IN fragment, out PS_OUT result )
 #endif
 	localNormal.z = sqrt( abs( dot( localNormal.xy, localNormal.xy ) - 0.25 ) );
 	localNormal = normalize( localNormal );
-	const float3 llLocalNormal = localNormal;				// track F: the decoded normal, before the ambient term's contrast below changes it
+	float3 llLocalNormal = localNormal;				// track F: the decoded normal, before the ambient term's contrast below changes it
+
+#if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
+	const float dlSharpRaw = pc.rpLayerBDiffuseModifier.w;
+	const bool dlIsDecal = ( dlSharpRaw < 0.0 );
+	const float dlSharpness = abs( dlSharpRaw );
+	const uint dlFlags = uint( pc.rpLayerBSpecularModifier.w + 0.5 );
+	const bool dlHasRmaodB = ( dlFlags & 1u ) != 0u;
+	const bool dlUseSsr = ( dlFlags & 2u ) != 0u;
+	const bool dlUsePbrB = ( dlFlags & 8u ) != 0u;
+	const bool dlHasRmaodA = ( dlFlags & 16u ) != 0u;
+	const bool dlDiffBIsYCoCg = ( dlFlags & 32u ) != 0u;
+	const float dlByteParam = float( ( dlFlags >> 8u ) & 255u ) / 255.0;
+	const uint dlDecalMode = ( dlFlags >> 16u ) & 3u;
+
+	float2 bumpBUV = fragment.texcoord1.zw;
+	float2 diffBUV = fragment.texcoord2.zw;
+	if( pc.rpPSXDistortions.z > 0.0 )
+	{
+		bumpBUV /= fragment.texcoord0.z;
+		diffBUV /= fragment.texcoord0.z;
+	}
+
+	float3 dlGeomN = float3( fragment.texcoord4.z, fragment.texcoord5.z, fragment.texcoord6.z );
+	const float dlGeomLen2 = dot( dlGeomN, dlGeomN );
+	dlGeomN = ( dlGeomLen2 > 1e-12 ) ? ( dlGeomN * rsqrt( dlGeomLen2 ) ) : float3( 0.0, 0.0, 1.0 );
+
+	float dlProjMask = 1.0;
+	if( dlIsDecal )
+	{
+		float2 decalUV;
+		dlProjMask = DualLayerDecalProj( fragment.texcoord3.xyz, dlGeomN, pc.rpLayerBBumpMatrixS, pc.rpLayerBBumpMatrixT, pc.rpLayerBDiffuseMatrixS, pc.rpLayerBDiffuseMatrixT, decalUV );
+		bumpBUV = decalUV;
+		diffBUV = decalUV;
+	}
+
+	const float4 bumpMapB = t_Bump2.Sample( s_Material, bumpBUV );
+	const float4 specMapBSRGB = t_Specular2.Sample( s_Material, diffBUV );
+	const float4 specMapB = sRGBAToLinearRGBA( specMapBSRGB );
+	const float4 diffRawB = t_Diffuse2.Sample( s_Material, diffBUV );
+	const float3 diffuseMapB = dlDiffBIsYCoCg ? sRGBToLinearRGB( ConvertYCoCgToRGB( diffRawB ) ) : sRGBToLinearRGB( diffRawB.rgb );
+	const float alphaB = dlDiffBIsYCoCg ? 1.0 : diffRawB.a;
+	const float3 localNormalB = DualLayerDecodeNormal( bumpMapB );
+
+	float dlW = 0.0;
+	if( dlIsDecal )
+	{
+		const float baseMask = dlProjMask * dlByteParam * alphaB;
+		if( dlDecalMode == 1u )
+		{
+			dlW = saturate( baseMask );
+		}
+		else
+		{
+			const float hA = dlHasRmaodA ? specMapSRGB.a : 0.5;
+			const float hB = dlHasRmaodB ? specMapBSRGB.a : dot( diffuseMapB, float3( 0.299, 0.587, 0.114 ) );
+			const bool useH = dlHasRmaodA || dlHasRmaodB || ( dlDecalMode == 2u );
+			dlW = DualLayerHeightWeight( hA, hB, baseMask, useH, dlSharpness, 0.0 );
+		}
+	}
+	else
+	{
+		const float hA = dlHasRmaodA ? specMapSRGB.a : 0.5;
+		const float hB = dlHasRmaodB ? specMapBSRGB.a : 0.5;
+		dlW = DualLayerHeightWeight( hA, hB, fragment.texcoord3.w, dlHasRmaodA || dlHasRmaodB, dlSharpness, dlByteParam * 2.0 - 1.0 );
+	}
+
+	const bool dlNormalAOOnly = dlIsDecal && ( dlDecalMode == 1u );
+	if( dlNormalAOOnly )
+	{
+		localNormal = DualLayerBlendNormalRNM( localNormal, localNormalB, dlW );
+		bumpMap = float4( lerp( bumpMap.x, bumpMapB.x, dlW ), bumpMap.y, bumpMap.z, bumpMap.w );
+	}
+	else
+	{
+		localNormal = DualLayerBlendNormals( localNormal, localNormalB, dlW );
+		bumpMap = lerp( bumpMap, bumpMapB, dlW );
+	}
+	llLocalNormal = localNormal;
+
+	const float3 effDiffuseModifier = dlNormalAOOnly ? pc.rpDiffuseModifier.xyz : lerp( pc.rpDiffuseModifier.xyz, pc.rpLayerBDiffuseModifier.xyz, dlW );
+	const float3 effSpecularModifier = dlNormalAOOnly ? pc.rpSpecularModifier.xyz : lerp( pc.rpSpecularModifier.xyz, pc.rpLayerBSpecularModifier.xyz, dlW );
+#else
+#define effDiffuseModifier pc.rpDiffuseModifier.xyz
+#define effSpecularModifier pc.rpSpecularModifier.xyz
+#endif
 
 	// globalPosition, rpGlobalEyePos and the probe parms (rpWobbleSky*, rpTexGen0*) are relative
 	// to the render origin (eye-centred world axes)
@@ -568,13 +1004,30 @@ void main( PS_IN fragment, out PS_OUT result )
     float3 globalView = normalize(pc.rpGlobalEyePos.xyz - globalPosition);
 
 	// View-dependent normal contrast
+	// ---- MS ( S-b2 BUMP ) ----
 #if USE_LIGHTGRID
+#if MS_LIVE
+	const float vdContrastMin = 1.0 + ( 0.8 - 1.0 ) * pc.rpShading.w;
+	const float vdContrastMax = 1.0 + ( 1.2 - 1.0 ) * pc.rpShading.w;
+#elif !MS_DEF
     const float vdContrastMin = 0.8;
     const float vdContrastMax = 1.2;
+#endif
 #else
+#if MS_LIVE
+	const float vdContrastMin = 1.0 + ( 1.0 - 1.0 ) * pc.rpShading.w;
+	const float vdContrastMax = 1.0 + ( 1.4 - 1.0 ) * pc.rpShading.w;
+#elif !MS_DEF
     const float vdContrastMin = 1.0;
     const float vdContrastMax = 1.4;
 #endif
+#endif
+	// ---- END MS ----
+#if MS_DEF
+	// the _def rows ( the owner's defaults of 2026-12-05 ): r_normalContrastScale 0, a flat contrast of 1. What is left of the
+	// block below is its last normalize, kept so the defaults draw what the _ext arm draws at 0
+	localNormal = normalize( localNormal );
+#else
 	{
 		
         float3 globalNormalPre;
@@ -589,12 +1042,56 @@ void main( PS_IN fragment, out PS_OUT result )
         localNormal.xy *= contrast;
         localNormal = normalize(localNormal);
     }
+#endif
 
     float3 globalNormal;
     globalNormal.x = dot3(localNormal, fragment.texcoord4);
     globalNormal.y = dot3(localNormal, fragment.texcoord5);
     globalNormal.z = dot3(localNormal, fragment.texcoord6);
     globalNormal = normalize(globalNormal);
+
+	// ---- MS ( T1 ) + TRACK J ( WP-J12 ) ----
+#if MS_LIVE
+	const uint shadingSwitches = uint( pc.rpShading.z );
+	const bool t1On = ( shadingSwitches & 8u ) != 0u;
+	const bool nvOn = ( shadingSwitches & 16u ) != 0u;
+	const bool specAAOn = t1On || nvOn;
+	float xSpecAdd = 0.0;
+	[branch]
+	if( t1On )
+	{
+		// the decoded tangent-space normal before the contrast, as the per-light and ambient shaders take it, so
+		// every path widens a surface's roughness by the same kernel ( Opus review 4, Neon review 5 )
+		xSpecAdd = SpecularAAKernel( llLocalNormal, pc.rpShadingTune.w );
+	}
+	// WP-J12b: the stretched pair's widening, wx along the tangent and wy along the bitangent, decided once per pixel for
+	// the light loop ( the ambient and probe terms here stay round )
+	bool nvStretched = false;
+	float nvWideX = 0.0;
+	float nvWideY = 0.0;
+#if !defined(USE_NORMAL_FMT_RGB8)
+	// WP-J12: the bumpiness the normal map's mip lost ( red, where the decode above leaves it free ), added to T1's in
+	// GGX's alpha squared under the one cap
+	if( nvOn )
+	{
+		// WP-J12b: with bit 32 ( set only beside bit 16 ), its direction from blue of the same sample
+		if( ( shadingSwitches & 32u ) != 0u )
+		{
+			nvStretched = NormalVarianceAxes( xSpecAdd, bumpMap.x, bumpMap.z, nvWideX, nvWideY );
+		}
+		xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
+	}
+#endif
+#elif MS_DEF
+	// the _def rows: Distant Bump Roughness on, round ( the _ext arm's bit 16, bit 32 off; 2026-12-01 ), and T1 on ( bit 8,
+	// the owner's defaults of 2026-12-05; its strength in the lane the _ext arm reads, from the normal before the contrast as
+	// there ): the same widening for the ambient terms and the light loop, with no switch read
+	float xSpecAdd = SpecularAAKernel( llLocalNormal, pc.rpShadingTune.w );
+#if !defined(USE_NORMAL_FMT_RGB8)
+	xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
+#endif
+#endif
+	// ---- END MS / TRACK J ----
 
 	float3 reflectionVector = globalNormal * dot3( globalView, globalNormal );
 	reflectionVector = normalize( ( reflectionVector * 2.0f ) - globalView );
@@ -629,9 +1126,108 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	float vDotN = saturate( dot3( globalView, globalNormal ) );
 
+#if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
+	const float3 dielectricColor = _float3( 0.04 );
+#if USE_PBR
+	const float metallicA = specMapSRGB.g;
+	const float rawRoughnessA = specMapSRGB.r;
+	const float aoA = specMapSRGB.b;
+	const float3 diffuseColorA = diffuseMap * ( 1.0 - metallicA );
+	const float3 specularColorA = lerp( dielectricColor, diffuseMap, metallicA );
+#elif KENNY_PBR
+	const float3 diffuseColorA = diffuseMap;
+	float3 specularColorA;
+	float rawRoughnessA;
+#if MS_LIVE || MS_DEF
+	PBRFromSpecmap( specMapSRGB.rgb, specularColorA, rawRoughnessA, pc.rpShadingTune.z );
+#else
+	PBRFromSpecmap( specMapSRGB.rgb, specularColorA, rawRoughnessA );
+#endif
+	const float aoA = 1.0;
+	const float metallicA = saturate( ( max( max( specularColorA.r, specularColorA.g ), specularColorA.b ) - 0.04 ) / 0.96 );
+#else
+	const float rawRoughnessA = EstimateLegacyRoughness( specMapSRGB.rgb );
+	const float3 diffuseColorA = diffuseMap;
+	const float3 specularColorA = specMap.rgb;
+	const float aoA = 1.0;
+	const float metallicA = 0.0;
+#endif
+
+	float metallicB;
+	float rawRoughnessB;
+	float aoB;
+	float3 diffuseColorB;
+	float3 specularColorB;
+	if( dlUsePbrB )
+	{
+		metallicB = specMapBSRGB.g;
+		rawRoughnessB = specMapBSRGB.r;
+		aoB = specMapBSRGB.b;
+		diffuseColorB = diffuseMapB * ( 1.0 - metallicB );
+		specularColorB = lerp( dielectricColor, diffuseMapB, metallicB );
+	}
+	else
+	{
+#if KENNY_PBR
+		diffuseColorB = diffuseMapB;
+#if MS_LIVE || MS_DEF
+		PBRFromSpecmap( specMapBSRGB.rgb, specularColorB, rawRoughnessB, pc.rpShadingTune.z );
+#else
+		PBRFromSpecmap( specMapBSRGB.rgb, specularColorB, rawRoughnessB );
+#endif
+		aoB = 1.0;
+		metallicB = saturate( ( max( max( specularColorB.r, specularColorB.g ), specularColorB.b ) - 0.04 ) / 0.96 );
+#else
+		rawRoughnessB = EstimateLegacyRoughness( specMapBSRGB.rgb );
+		diffuseColorB = diffuseMapB;
+		specularColorB = specMapB.rgb;
+		aoB = 1.0;
+		metallicB = 0.0;
+#endif
+	}
+
+	const float metallic = dlNormalAOOnly ? metallicA : lerp( metallicA, metallicB, dlW );
+	const float dlRawRoughness = dlNormalAOOnly ? rawRoughnessA : lerp( rawRoughnessA, rawRoughnessB, dlW );
+#if MS_LIVE
+	float roughness = dlRawRoughness;
+	if( specAAOn )
+	{
+		roughness = ApplySpecularAA( roughness, xSpecAdd );
+	}
+#elif MS_DEF
+	const float roughness = ApplySpecularAA( dlRawRoughness, xSpecAdd );
+#else
+	const float roughness = dlRawRoughness;
+#endif
+	const float glossiness = 1.0 - roughness;
+	float ao = dlNormalAOOnly ? lerp( aoA, min( aoA, aoB ), dlW ) : lerp( aoA, aoB, dlW );
+	float3 diffuseColor = dlNormalAOOnly ? diffuseColorA : lerp( diffuseColorA, diffuseColorB, dlW );
+	float3 specularColor = dlNormalAOOnly ? specularColorA : lerp( specularColorA, specularColorB, dlW );
+	const float3 dlDiffuseNoSpecular = dlNormalAOOnly ? diffuseMap : lerp( diffuseMap, diffuseMapB, dlW );
+
+#if defined( DEBUG_PBR )
+	diffuseColor = float3( 0.0, 0.0, 0.0 );
+	specularColor = float3( 0.0, 1.0, 0.0 );
+#endif
+
+	float3 kS = Fresnel_SchlickRoughness( specularColor, vDotN, roughness );
+	float3 kD = ( float3( 1.0, 1.0, 1.0 ) - kS );
+#else
 #if USE_PBR
 	const float metallic = specMapSRGB.g;
+	// ---- MS ( T1 ) ----
+#if MS_LIVE
+	float roughness = specMapSRGB.r;
+	if( specAAOn )
+	{
+		roughness = ApplySpecularAA( roughness, xSpecAdd );
+	}
+#elif MS_DEF
+	const float roughness = ApplySpecularAA( specMapSRGB.r, xSpecAdd );		// the _def rows: J12 on by ruling
+#else
 	const float roughness = specMapSRGB.r;
+#endif
+	// ---- END MS ----
 	const float glossiness = 1.0 - roughness;
 	float ao = specMapSRGB.b;
 
@@ -665,9 +1261,37 @@ void main( PS_IN fragment, out PS_OUT result )
 	float3 specularColor;
 	float roughness;
 
+	// ---- MS ( S4 ) ----
+#if MS_LIVE || MS_DEF
+	PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness, pc.rpShadingTune.z );
+#else
 	PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness );
+#endif
+	// ---- END MS ----
+	// ---- MS ( T1 ) ----
+#if MS_LIVE
+	if( specAAOn )
+	{
+		roughness = ApplySpecularAA( roughness, xSpecAdd );
+	}
+#elif MS_DEF
+	roughness = ApplySpecularAA( roughness, xSpecAdd );		// the _def rows: J12 on by ruling
+#endif
+	// ---- END MS ----
+#else
+	// ---- MS ( T1 ) ----
+#if MS_LIVE
+	float roughness = EstimateLegacyRoughness( specMapSRGB.rgb );
+	if( specAAOn )
+	{
+		roughness = ApplySpecularAA( roughness, xSpecAdd );
+	}
+#elif MS_DEF
+	const float roughness = ApplySpecularAA( EstimateLegacyRoughness( specMapSRGB.rgb ), xSpecAdd );		// the _def rows: J12 on
 #else
 	const float roughness = EstimateLegacyRoughness( specMapSRGB.rgb );
+#endif
+	// ---- END MS ----
 
 	float3 diffuseColor = diffuseMap;
 	float3 specularColor = specMap.rgb;
@@ -684,6 +1308,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	float3 kD = ( float3( 1.0, 1.0, 1.0 ) - kS );
 
 #endif
+#endif // USE_DUAL_LAYER
 
 	//diffuseColor = float3( 1.0, 1.0, 1.0 );
 	//diffuseColor = float3( 0.0, 0.0, 0.0 );
@@ -692,11 +1317,49 @@ void main( PS_IN fragment, out PS_OUT result )
 	//float2 screenTexCoord = vposToScreenPosTexCoord( fragment.position.xy );
 	float2 screenTexCoord = fragment.position.xy * pc.rpWindowCoord.xy;
 
-	ao = min( ao,  t_Ssao.Sample( s_LinearClamp, screenTexCoord ).r );
+	// ---- WP-R1 / WP-R2 / WP-R6: ambientFlags & GTAO bent-normal decode ( bit 256 gates RGBA8 .a=AO, .rgb=Nb ) ----
+	const uint ambientFlags = ( uint )( pc.rpWobbleSkyY.w + 0.5 );
+	const float4 ssaoSample = t_Ssao.Sample( s_LinearClamp, screenTexCoord );
+	const float ssaoScalar = ( ( ambientFlags & 256u ) != 0u ) ? ssaoSample.a : ssaoSample.r;
+	const float matAO = ao;
+	ao = min( ao, ssaoScalar );
+
+	const float3 rawNg = float3( fragment.texcoord4.z, fragment.texcoord5.z, fragment.texcoord6.z );
+	const float lenNg = length( rawNg );
+	const float3 Ng = ( lenNg > 1e-6 ) ? ( rawNg / lenNg ) : globalNormal;
+
+	float3 bentN = Ng;
+	float cosAlphaBent = 0.0;
+	[branch]
+	if( ( ambientFlags & 256u ) != 0u )
+	{
+		const float3 rawBent = ssaoSample.rgb * 2.0 - 1.0;
+		const float bentLen2 = dot( rawBent, rawBent );
+		bentN = ( bentLen2 > 1e-3 ) ? ( rawBent * rsqrt( bentLen2 ) ) : Ng;
+		cosAlphaBent = sqrt( saturate( 1.0 - ssaoScalar ) );
+	}
+	// ---- END WP-R1 / WP-R2 / WP-R6 ----
 
 	// evaluate diffuse IBL
 #if USE_LIGHTGRID
-	float2 normalizedOctCoord = octEncode( globalNormal );
+	// ---- WP-R2 ( Wave 1B ) + WP-R6: r_lightGridConeSteer ( bit 128 ): steer toward bentN ( when bit 256 ) else Ng ----
+	float3 gridNormal = globalNormal;
+	[branch]
+	if( ( ambientFlags & 128u ) != 0u )
+	{
+		const float3 steerTarget = ( ( ambientFlags & 256u ) != 0u ) ? bentN : Ng;
+		const float3 steered = lerp( steerTarget, globalNormal, sqrt( saturate( ao ) ) );
+		const float stLen2 = dot( steered, steered );
+		gridNormal = ( stLen2 > 1e-12 ) ? ( steered * rsqrt( stLen2 ) ) : steerTarget;
+		const float gnd = dot( gridNormal, Ng );
+		if( gnd < -0.1 )
+		{
+			const float3 tangent = gridNormal - gnd * Ng;
+			const float tLen2 = dot( tangent, tangent );
+			gridNormal = ( tLen2 > 1e-12 ) ? ( tangent * ( sqrt( 1.0 - 0.1 * 0.1 ) * rsqrt( tLen2 ) ) - 0.1 * Ng ) : Ng;
+		}
+	}
+	float2 normalizedOctCoord = octEncode( gridNormal );
 	float2 normalizedOctCoordZeroOne = ( normalizedOctCoord + float2( 1.0, 1.0 ) ) * 0.5;
 
 // lightgrid atlas
@@ -782,7 +1445,9 @@ void main( PS_IN fragment, out PS_OUT result )
 			{
 				factor *= frac[ j ];
 
-				gridCoord2[ j ] += 1;
+				// ---- TRACK J ( WP-J6 ) ----
+				gridCoord2[ j ] = min( gridCoord2[ j ] + 1, lightGridBounds[ j ] - 1 );
+				// ---- END TRACK J ----
 			}
 			else
 			{
@@ -800,11 +1465,16 @@ void main( PS_IN fragment, out PS_OUT result )
 
 		// offset by one pixel border bleed size for linear filtering
 #if 1
-		// pc.rpScreenCorrectionFactor.w = probeSize factor accounting account offset border, e.g = ( 16 / 18 ) = 0.8888
+		// ---- TRACK J ( WP-J6 ) ----
+		// pc.rpScreenCorrectionFactor.x = interior texels of each tile ( 12 )
+		// pc.rpScreenCorrectionFactor.y = tile size including borders ( 16 )
+		// pc.rpScreenCorrectionFactor.z = both borders together ( 4 )
+		// pc.rpScreenCorrectionFactor.w = interior over size ( 0.75 )
+		// all from R_LightGridTileParms; octahedral -1 .. +1 lands on texel positions 2 .. 14 of each
+		// tile, which is the bake's interior ( RenderWorld_envprobes.cpp NormalizedOctCoord )
+		// ---- END TRACK J ----
 		float2 octCoordNormalizedToTextureDimensions = ( normalizedOctCoordZeroOne + atlasOffset ) * pc.rpScreenCorrectionFactor.w;
 
-		// skip by default 2 pixels for each grid cell and offset the start position by (1,1)
-		// pc.rpScreenCorrectionFactor.z = borderSize e.g = 2
 		float2 probeTopLeftPosition;
 		probeTopLeftPosition.x = ( gridCoord2[0] * gridStep[0] + gridCoord2[2] * gridStep[1] ) * pc.rpScreenCorrectionFactor.z + pc.rpScreenCorrectionFactor.z * 0.5;
 		probeTopLeftPosition.y = ( gridCoord2[1] ) * pc.rpScreenCorrectionFactor.z + pc.rpScreenCorrectionFactor.z * 0.5;
@@ -816,7 +1486,7 @@ void main( PS_IN fragment, out PS_OUT result )
 		float2 atlasCoord = normalizedOctCoordZeroOne + atlasOffset;
 #endif
 
-		float3 color = t_IrradianceCubeMap.Sample( s_LinearClamp, atlasCoord, 0 ).rgb;
+		float3 color = t_IrradianceCubeMap.SampleLevel( s_LinearClamp, atlasCoord, 0 ).rgb;	// MS ( S-b1 C1 ): one mip, no derivative
 
 		if( ( color.r + color.g + color.b ) < 0.0001 )
 		{
@@ -846,33 +1516,79 @@ void main( PS_IN fragment, out PS_OUT result )
         sh[i] = pc.rpSHIrradiance[i].rgb;
     }
     
-    float3 irradiance = max(shEvaluateDiffuseL2RGB(sh, globalNormal) / 3.14159265, 0.0);
+    float3 irradiance;
+    [branch]
+    if( ( ambientFlags & 64u ) != 0u )
+    {
+        float3 hlshAxis = Ng;
+        float cosAlpha = 0.0;
+        float coneNorm = 1.0;
+        [branch]
+        if( ( ambientFlags & 256u ) != 0u )
+        {
+            hlshAxis = bentN;
+            cosAlpha = min( cosAlphaBent, 0.85 );
+            coneNorm = max( 1.0 - cosAlpha * cosAlpha, 0.05 );
+        }
+        const HLSHRGB hlsh = SH_ProjectToHLSHConeMultiplyRGB( sh, hlshAxis, cosAlpha );
+        const float hemiBlocked = saturate( ( 1.0 - dot( hlshAxis, globalNormal ) ) * 0.5 );
+        irradiance = ( max( HLSH_Evaluate( hlsh, globalNormal ), 0.0 ) + saturate( diffuseColor ) * max( hlsh.iZ, 0.0 ) * hemiBlocked ) / coneNorm;
+    }
+    else
+    {
+        irradiance = max( shEvaluateDiffuseL2RGB( sh, globalNormal ) / 3.14159265, 0.0 );
+    }
 #endif
     
-    float2 envBRDF = t_BrdfLut.Sample(s_LinearClamp, float2(max(vDotN, 0.0), roughness)).rg;
+    float2 envBRDF;
+    float3 specularScatter;
+    float3 specularScatterMat;
+    [branch]
+    if( ( ambientFlags & 512u ) != 0u )
+    {
+        envBRDF = SampleBrdfConeLut( t_BrdfConeLut, s_LinearClamp, vDotN, roughness, 0.0 );
+        const float2 envBRDFMat = ( matAO < 0.999 ) ? SampleBrdfConeLut( t_BrdfConeLut, s_LinearClamp, vDotN, roughness, sqrt( saturate( 1.0 - matAO ) ) ) : envBRDF;
+        specularScatterMat = EvalConeSpecularScatter( specularColor, envBRDF, envBRDFMat, matAO, specularScatter );
+    }
+    else
+    {
+        envBRDF = t_BrdfLut.SampleLevel(s_LinearClamp, float2(max(vDotN, 0.0), roughness), 0).rg;	// MS ( S-b1 C1 ): one mip, no derivative
 
 	// multiple-scattering energy compensation - Fdez-Aguera
-    float3 singleScatterSpec = specularColor * envBRDF.x + envBRDF.y;
-    float singleScatterEnergy = envBRDF.x + envBRDF.y;
-    float multiScatterEnergy = 1.0 - singleScatterEnergy;
-    float3 averageFresnel = specularColor + (1.0 - specularColor) * (1.0 / 21.0);
-    float3 multiScatterSpec = singleScatterSpec * averageFresnel / (1.0 - multiScatterEnergy * averageFresnel);
-    float3 specularScatter = singleScatterSpec + multiScatterSpec * multiScatterEnergy;
+        float3 singleScatterSpec = specularColor * envBRDF.x + envBRDF.y;
+        float singleScatterEnergy = envBRDF.x + envBRDF.y;
+        float multiScatterEnergy = 1.0 - singleScatterEnergy;
+        float3 averageFresnel = specularColor + (1.0 - specularColor) * (1.0 / 21.0);
+        float3 multiScatterSpec = singleScatterSpec * averageFresnel / (1.0 - multiScatterEnergy * averageFresnel);
+        specularScatter = singleScatterSpec + multiScatterSpec * multiScatterEnergy;
+        specularScatterMat = specularScatter;
+    }
 
 	// energy left for diffuse after specular takes its full (multiscatter) share - replaces kD
     float3 diffuseEnergy = float3(1.0, 1.0, 1.0) - specularScatter;
 
-    float3 diffuseLight = (diffuseEnergy * irradiance * diffuseColor) * ao * (pc.rpDiffuseModifier.xyz * 1.0);
+	// ---- TRACK J ( WP-J8 ) + WP-R2 ( Wave 1B ): the diffuse AO. ambientFlags is hoisted above the lightgrid lookup.
+	// bit 5 ( 16 ) = Stewart-Langer physical multi-bounce; bit 2 ( 2 ) = Jimenez fit clamped below scalar AO ----
+	float3 diffuseAO = float3( ao, ao, ao );
+	[branch]
+	if( ( ambientFlags & 16u ) != 0u )
+	{
+		diffuseAO = ao / max( 1.0 - saturate( diffuseColor ) * ( 1.0 - ao ), 1e-4 );
+	}
+	else if( ( ambientFlags & 2u ) != 0u )
+	{
+		float3 mbRho = saturate( diffuseColor );
+		float3 mbA = 2.0404 * mbRho - 0.3324;
+		float3 mbB = -4.7951 * mbRho + 0.6417;
+		float3 mbC = 2.7552 * mbRho + 0.6903;
+		float3 mbG = ( ( mbA * ao + mbB ) * ao + mbC ) * ao;
+		float mbMax = max( max( mbG.r, mbG.g ), max( mbG.b, 1e-4 ) );
+		diffuseAO = ao * mbG / mbMax;
+	}
+	float3 diffuseLight = ( diffuseEnergy * irradiance * diffuseColor ) * diffuseAO * ( effDiffuseModifier * 1.0 );
+	// ---- END TRACK J ----
 	
-	// large-scale AO folded into diffuse
-    if (pc.rpWobbleSkyX.w > 0.0)
-    {
-        float3 bentN;
-        float aoFarDist = length(pc.rpWobbleSkyY.xyz - pc.rpWobbleSkyZ.xyz);
-		// the depth cube was captured at the nearest probe's origin (rpTexGen0S), not at the box centre
-        float largeAO = LargeScaleDepthAO(fragment.texcoord7.xyz, globalNormal, pc.rpTexGen0S.xyz, aoFarDist, bentN);
-        diffuseLight *= lerp(1.0, largeAO, 0.50); //third is tunable
-    }
+	// ---- TRACK J ( noLSAO ): the large-scale depth AO ( LargeScaleDepthAO: six taps of the nearest probe's depth cube, the diffuse ambient times lerp( 1, largeAO, 0.5 ) ) is removed by the owner's ruling 35 of 2026-12-03 ----
 
 	// cube: full chain, hardware seam filtering. No octahedral mip cap
     const float MAX_REFLECTION_LOD = float(NUM_RADIANCE_MIPS - 1);
@@ -880,44 +1596,276 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	// parallax-correct march, per-probe reprojection, visibility-weighted blend
 	// Gated on probe validity (rpWobbleSkyX.w == 1)
-    float3 reflDir = reflectionVector;
+	// ---- MS ( A2b ) ----
+#if MS_LIVE
+	float3 reflRay;
+	bool retroOn;
+	float retroWeight;
+	float retroAtten;
+	float3 retroRay;
+	const float anisoAmb = ( ( uint( pc.rpShading.z ) & 4u ) != 0u ) ? pc.rpSpecularModifier.w : 0.0;
+	RetroComputeIBLRays(
+		globalNormal,
+		float3( fragment.texcoord4.x, fragment.texcoord5.x, fragment.texcoord6.x ),
+		float3( fragment.texcoord4.y, fragment.texcoord5.y, fragment.texcoord6.y ),
+		globalView,
+		reflectionVector,
+		roughness,
+		vDotN,
+		anisoAmb,
+		pc.rpDiffuseModifier.w,
+		( uint( pc.rpShading.z ) & 64u ) != 0u,
+		reflRay,
+		retroOn,
+		retroWeight,
+		retroAtten,
+		retroRay );
+	const bool retroFull = retroOn && ( retroWeight >= 0.995 );
+	// ---- END WP-RETRO ----
+	#define MS_REFL_RAY reflRay
+#else
+	#define MS_REFL_RAY reflectionVector
+#endif
+	// ---- END MS ----
+    float3 reflDir = MS_REFL_RAY;
     float reflOcclusion = 1.0;
     float3 blend = pc.rpLocalLightOrigin.xyz; // barycentric weights from the frontend
-    float3 dir1 = reflectionVector;
-    float3 dir2 = reflectionVector;
-    float3 dir3 = reflectionVector;
+    float3 dir1 = MS_REFL_RAY;
+    float3 dir2 = MS_REFL_RAY;
+    float3 dir3 = MS_REFL_RAY;
+	const float baseMip = mip;
 
-    if ( pc.rpWobbleSkyX.w > 0.0 )
-    {
-        float probeFarDist = length( pc.rpWobbleSkyY.xyz - pc.rpWobbleSkyZ.xyz );
-        float reflHitDist;
-		// march the depth cube from its capture origin (rpTexGen0S); the box only sizes the march
-        reflDir = ParallaxCorrectAndOcclude( fragment.texcoord7.xyz, reflectionVector,
-											 pc.rpTexGen0S.xyz, probeFarDist, roughness, reflOcclusion, reflHitDist );
+	// ---- TRACK K ( K5b, form G ): where the resolved reflection covers the pixel whole ( coverage 1 ) the probe's share is 0:
+	// its parallax march, the probes' visibility and the three cube taps are skipped. The same arithmetic where it runs ----
+	const bool probesActive = ( pc.rpWobbleSkyX.w > 0.0 );
+	const float probeFarDist = probesActive ? length( pc.rpWobbleSkyY.xyz - pc.rpWobbleSkyZ.xyz ) : 0.0;
+	// ---- WP-R1 / WP-R2 ( Wave 1B ): the specular gates hoisted above the march, so Stage A can price the probe before it is fetched ----
+	float irradianceLum = dot( irradiance, float3( 0.2126, 0.7152, 0.0722 ) );
+	const float specGateThreshold = 0.005;
+	float specGate = smoothstep( 0.0, specGateThreshold, irradianceLum );
+#if USE_PBR
+	float specVisibility = lerp( specGate, 1.0, metallic );
+#else
+	float metalnessSignal = saturate( ( max( max( specularColor.r, specularColor.g ), specularColor.b ) - 0.04 ) / 0.96 );
+	float specVisibility = lerp( specGate, 1.0, metalnessSignal );
+#endif
+#if USE_LIGHTGRID
+	[branch]
+	if( ( ambientFlags & 5u ) == 1u )	// TRACK J ( WP-J35 ): D2 as built, while J35 is off
+	{
+		float3 probeSh[9];
+		[unroll]
+		for( int shIdx = 0; shIdx < 9; shIdx++ )
+		{
+			probeSh[shIdx] = pc.rpSHIrradiance[shIdx].rgb;
+		}
+		float3 probeIrradiance = max( shEvaluateDiffuseL2RGB( probeSh, globalNormal ) / 3.14159265, 0.0 );
+		float probeIrrLum = dot( probeIrradiance, float3( 0.2126, 0.7152, 0.0722 ) );
+		if( probeIrrLum > 0.0 && irradianceLum > 0.0 )
+		{
+			float probeNormRatio = saturate( irradianceLum / max( probeIrrLum, 1e-4 ) );
+			specVisibility = min( specVisibility, probeNormRatio );
+		}
+	}
+#endif
+	float specAO = ComputeSpecularAO( vDotN, ao, roughness );
+#if MS_LIVE
+	float retroSpecAO = specAO;
+#endif
+	float3 probeReflRay = MS_REFL_RAY;
+	[branch]
+	if( ( ambientFlags & 512u ) != 0u )
+	{
+		[branch]
+		if( ( ambientFlags & 256u ) != 0u )
+		{
+			const float bentSpecVis = ComputeBentSpecularAO( MS_REFL_RAY, bentN, ssaoScalar, roughness );
+			specAO = bentSpecVis;
+		#if MS_LIVE
+			if( !retroFull )
+		#endif
+			{
+				probeReflRay = SteerBentReflection( MS_REFL_RAY, bentN, roughness, bentSpecVis );
+			}
+		#if MS_LIVE
+			retroSpecAO = retroOn ? ComputeBentSpecularAO( retroRay, bentN, ssaoScalar, roughness ) : specAO;
+		#endif
+			reflDir = probeReflRay;
+			dir1 = probeReflRay;
+			dir2 = probeReflRay;
+			dir3 = probeReflRay;
+		}
+		else
+		{
+			specAO = ComputeSpecularAO( vDotN, ssaoScalar, roughness );
+		#if MS_LIVE
+			retroSpecAO = specAO;
+		#endif
+		}
+	}
+	else if( ( ambientFlags & 256u ) != 0u )
+	{
+		const float bentSpecVis = ComputeBentSpecularAO( MS_REFL_RAY, bentN, ssaoScalar, roughness );
+		specAO = ComputeSpecularAO( vDotN, matAO, roughness ) * bentSpecVis;
+	#if MS_LIVE
+		if( !retroFull )
+	#endif
+		{
+			probeReflRay = SteerBentReflection( MS_REFL_RAY, bentN, roughness, bentSpecVis );
+		}
+	#if MS_LIVE
+		retroSpecAO = specAO;
+	#endif
+		reflDir = probeReflRay;
+		dir1 = probeReflRay;
+		dir2 = probeReflRay;
+		dir3 = probeReflRay;
+	}
+	// Marmoset Horizon Fade trick ( Ng hoisted above the lightgrid lookup )
+	const half horizonFade = 1.3;
+	half horiz = saturate( 1.0 + horizonFade * min( dot3( reflectionVector, globalNormal ), dot3( reflectionVector, Ng ) ) );
+	horiz *= horiz;
+#if MS_LIVE
+	half retroHoriz = 1.0;
+	[branch]
+	if( retroOn )
+	{
+		retroHoriz = saturate( 1.0 + horizonFade * min( dot3( retroRay, globalNormal ), dot3( retroRay, Ng ) ) );
+		retroHoriz *= retroHoriz;
+		[branch]
+		if( retroFull )
+		{
+			horiz = retroHoriz * retroAtten;
+		}
+	}
+#endif
+	// ---- WP-R1 ( Wave 1B ): the probe early-cull controls ( rpWobbleSkyZ.w and ambientFlags ) ----
+	const float probeCullThresh = pc.rpWobbleSkyZ.w;
+	const bool probeCullOn = ( probeCullThresh > 0.0 ) && ( ( ambientFlags & 8u ) == 0u );
+	const bool roughMarchCap = ( ( ambientFlags & 32u ) != 0u );
+#if USE_SSR
+#if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
+	const float4 ssrTap = dlUseSsr ? SsrTapLoad( fragment.position.xy ) : float4( 0.0, 0.0, 0.0, 0.0 );
+#elif defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
+	const bool slotUseSsr = ( uint( pc.rpShading.z ) & 128u ) != 0u;
+	const float4 ssrTap = slotUseSsr ? SsrTapLoad( fragment.position.xy ) : float4( 0.0, 0.0, 0.0, 0.0 );
+#else
+	const float4 ssrTap = SsrTapLoad( fragment.position.xy );
+#endif
+	const bool ssrProbeShare = ssrTap.a < 0.98;
+	const float probeShare = saturate( 1.0 - ssrTap.a );
+#else
+	const bool ssrProbeShare = true;
+	const float probeShare = 1.0;
+#endif
+#if MS_LIVE
+	const bool retroBlend = retroOn && ( retroWeight < 0.995 );
+	const float probeHorizShare = retroBlend
+		? ( float( horiz ) * probeShare * ( 1.0 - retroWeight ) + float( retroHoriz * retroAtten ) * retroWeight )
+		: ( float( horiz ) * probeShare );
+	const bool needProbeSample = ssrProbeShare || retroBlend;
+#else
+	const float probeHorizShare = float( horiz ) * probeShare;
+	const bool needProbeSample = ssrProbeShare;
+#endif
+	// ---- Stage A: price the probe with zero cubemap taps ----
+	float3 j35E = float3( 0.0, 0.0, 0.0 );
+	float j35EBlendRaw = 0.0;
+	float j35RawRatio = -1.0;
+	float j35Upper = 1.0;
+#if USE_LIGHTGRID
+	[branch]
+	if( ( ambientFlags & 4u ) != 0u )
+	{
+		J35_EvalProbeLuminances( globalNormal, blend, j35E, j35EBlendRaw );
+		if( probeCullOn )
+		{
+			j35Upper = J35_ProbeReflectionGuardUpperBound( irradianceLum, j35E, j35EBlendRaw, blend, ( ambientFlags & 1u ) != 0u );
+		}
+	}
+#endif
+#if MS_LIVE
+	const float probeCullSpecAO = retroBlend ? max( specAO, retroSpecAO ) : specAO;
+#else
+	const float probeCullSpecAO = specAO;
+#endif
+	const float3 maxProbeW_A = specularScatterMat * effSpecularModifier * probeHorizShare * fragment.color.rgb * ( specVisibility * j35Upper * probeCullSpecAO );
+	const bool passStageA = !probeCullOn || ( max( maxProbeW_A.r, max( maxProbeW_A.g, maxProbeW_A.b ) ) > probeCullThresh );
+	// ---- Stage B: the probes' visibility, the exact guard, then the march and the three taps ----
+	[branch]
+	if( passStageA && probesActive && needProbeSample )
+	{
+		float v1 = ( pc.rpTexGen0S.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap, fragment.texcoord7.xyz, pc.rpTexGen0S.xyz, probeFarDist ) : 1.0;
+		float v2 = ( pc.rpTexGen0T.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap2, fragment.texcoord7.xyz, pc.rpTexGen0T.xyz, probeFarDist ) : 1.0;
+		float v3 = ( pc.rpTexGen0Q.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap3, fragment.texcoord7.xyz, pc.rpTexGen0Q.xyz, probeFarDist ) : 1.0;
+		float3 w = blend * float3( v1, v2, v3 );
+		float s = w.x + w.y + w.z;
+		blend = ( s > 0.02 ) ? ( w / s ) : blend;
+	}
+#if USE_LIGHTGRID
+	[branch]
+	if( passStageA && ( ambientFlags & 4u ) != 0u )
+	{
+		specVisibility *= J35_ProbeReflectionGuardFromE( irradianceLum, j35E, j35EBlendRaw, blend, pc.rpLocalLightOrigin.xyz, ( ambientFlags & 1u ) != 0u, j35RawRatio );
+	}
+#endif
+	const float3 maxProbeW_B = specularScatterMat * effSpecularModifier * probeHorizShare * fragment.color.rgb * ( specVisibility * probeCullSpecAO );
+	const bool passStageB = passStageA && ( !probeCullOn || ( max( maxProbeW_B.r, max( maxProbeW_B.g, maxProbeW_B.b ) ) > probeCullThresh ) );
+	float3 radiance = float3( 0.0, 0.0, 0.0 );
+	float3 probeHitPosForFog = fragment.texcoord7.xyz + probeReflRay * probeFarDist;
+	[branch]
+	if( passStageB && ssrProbeShare )
+	{
+		[branch]
+		if( probesActive )
+		{
+			float reflHitDist;
+			// march the depth cube from its capture origin (rpTexGen0S); the box only sizes the march
+			reflDir = ParallaxCorrectAndOcclude( fragment.texcoord7.xyz, probeReflRay, pc.rpTexGen0S.xyz, probeFarDist, roughness, roughMarchCap, reflOcclusion, reflHitDist );
+			// distant reflected geometry blurs with roughness (optional)
+			mip = min( MAX_REFLECTION_LOD, baseMip + roughness * saturate( reflHitDist / probeFarDist ) * 2.0 );
+			// the march walked along the reflection ray from the fragment, so hitPos sits on that ray; re-project it into each probe
+			float3 hitPos = fragment.texcoord7.xyz + probeReflRay * reflHitDist;
+			probeHitPosForFog = hitPos;
+#undef MS_REFL_RAY
+			dir1 = ( pc.rpTexGen0S.w > 0.0 ) ? normalize( hitPos - pc.rpTexGen0S.xyz ) : reflDir;
+			dir2 = ( pc.rpTexGen0T.w > 0.0 ) ? normalize( hitPos - pc.rpTexGen0T.xyz ) : reflDir;
+			dir3 = ( pc.rpTexGen0Q.w > 0.0 ) ? normalize( hitPos - pc.rpTexGen0Q.xyz ) : reflDir;
+		}
+		radiance = t_RadianceCubeMap1.SampleLevel( s_LinearClamp, dir1, mip ).rgb * blend.x;
+		radiance += t_RadianceCubeMap2.SampleLevel( s_LinearClamp, dir2, mip ).rgb * blend.y;
+		radiance += t_RadianceCubeMap3.SampleLevel( s_LinearClamp, dir3, mip ).rgb * blend.z;
+	}
 
-		// distant reflected geometry blurs with roughness (optional)
-        mip = min( MAX_REFLECTION_LOD, mip + roughness * saturate( reflHitDist / probeFarDist ) * 2.0 );
-
-		// The march walked along reflectionVector from the fragment, so hitPos sits on that ray. re-project it into each probe. On a miss,
-		// reflHitDist == probeFarDist and this becomes correct finite-distance parallax.
-        float3 hitPos = fragment.texcoord7.xyz + reflectionVector * reflHitDist;
-        dir1 = ( pc.rpTexGen0S.w > 0.0 ) ? normalize(hitPos - pc.rpTexGen0S.xyz ) : reflDir;
-        dir2 = ( pc.rpTexGen0T.w > 0.0 ) ? normalize(hitPos - pc.rpTexGen0T.xyz ) : reflDir;
-        dir3 = ( pc.rpTexGen0Q.w > 0.0 ) ? normalize(hitPos - pc.rpTexGen0Q.xyz ) : reflDir;
-
-        float v1 = ( pc.rpTexGen0S.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap, fragment.texcoord7.xyz, pc.rpTexGen0S.xyz, probeFarDist ) : 1.0;
-        float v2 = ( pc.rpTexGen0T.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap2, fragment.texcoord7.xyz, pc.rpTexGen0T.xyz, probeFarDist ) : 1.0;
-        float v3 = ( pc.rpTexGen0Q.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap3, fragment.texcoord7.xyz, pc.rpTexGen0Q.xyz, probeFarDist ) : 1.0;
-
-        float3 w = blend * float3(v1, v2, v3);
-        float s = w.x + w.y + w.z;
-        blend = (s > 0.02) ? (w / s) : blend;
-    }
-
-	// per-probe directions and visibility-weighted blend replace the shared lookup
-    float3 radiance = t_RadianceCubeMap1.SampleLevel( s_LinearClamp, dir1, mip ).rgb * blend.x;
-    radiance += t_RadianceCubeMap2.SampleLevel( s_LinearClamp, dir2, mip ).rgb * blend.y;
-    radiance += t_RadianceCubeMap3.SampleLevel( s_LinearClamp, dir3, mip ).rgb * blend.z;
+	// ---- WP-RETRO ( Wave 1A ): a blended material: the involutory ray's own parallax-corrected probe tap ( a
+	// full-weight draw took its own through the chain above ); the forward tap stays exactly as it is ----
+#if MS_LIVE
+	float3 retroRadiance = float3( 0.0, 0.0, 0.0 );
+	float retroOcclusion = 1.0;
+	[branch]
+	if( passStageB && retroBlend )
+	{
+		float3 rDir1 = retroRay;
+		float3 rDir2 = retroRay;
+		float3 rDir3 = retroRay;
+		float retroMip = baseMip;
+		[branch]
+		if( probesActive )
+		{
+			float retroHitDist;
+			const float3 rDir = ParallaxCorrectAndOcclude( fragment.texcoord7.xyz, retroRay, pc.rpTexGen0S.xyz, probeFarDist, roughness, roughMarchCap, retroOcclusion, retroHitDist );
+			retroMip = min( MAX_REFLECTION_LOD, baseMip + roughness * saturate( retroHitDist / probeFarDist ) * 2.0 );
+			const float3 retroHitPos = fragment.texcoord7.xyz + retroRay * retroHitDist;
+			rDir1 = ( pc.rpTexGen0S.w > 0.0 ) ? normalize( retroHitPos - pc.rpTexGen0S.xyz ) : rDir;
+			rDir2 = ( pc.rpTexGen0T.w > 0.0 ) ? normalize( retroHitPos - pc.rpTexGen0T.xyz ) : rDir;
+			rDir3 = ( pc.rpTexGen0Q.w > 0.0 ) ? normalize( retroHitPos - pc.rpTexGen0Q.xyz ) : rDir;
+		}
+		retroRadiance = t_RadianceCubeMap1.SampleLevel( s_LinearClamp, rDir1, retroMip ).rgb * blend.x;
+		retroRadiance += t_RadianceCubeMap2.SampleLevel( s_LinearClamp, rDir2, retroMip ).rgb * blend.y;
+		retroRadiance += t_RadianceCubeMap3.SampleLevel( s_LinearClamp, rDir3, retroMip ).rgb * blend.z;
+	}
+#endif
+	// ---- END WP-RETRO ----
 
 
 #if 0
@@ -926,29 +1874,10 @@ void main( PS_IN fragment, out PS_OUT result )
 	return;
 #endif
 
-	// Gate specular IBL by local lightgrid irradiance independent of ambient slider,
-    float irradianceLum = dot(irradiance, float3(0.2126, 0.7152, 0.0722));
-
-	// Tunable: irradiance level below which specular IBL begins to fade.
-    const float specGateThreshold = 0.005;
-    float specGate = smoothstep(0.0, specGateThreshold, irradianceLum);
-
-	// Gate dielectric IBL specular to kill bleed in dim areas, 
-#if USE_PBR
-	float specVisibility = lerp( specGate, 1.0, metallic );
-#else
-    float metalnessSignal = saturate((max(max(specularColor.r, specularColor.g), specularColor.b) - 0.04) / 0.96);
-    float specVisibility = lerp(specGate, 1.0, metalnessSignal);
-#endif
-
-    float specAO = ComputeSpecularAO(vDotN, ao, roughness);
-    float3 specularLight = radiance * specularScatter * specAO * specVisibility * reflOcclusion * pc.rpSpecularModifier.xyz;
-
-	// Marmoset Horizon Fade trick
-    const half horizonFade = 1.3;
-    half horiz = saturate( 1.0 + horizonFade * dot3(reflectionVector, globalNormal)); // signed dot
-    horiz *= horiz;
-	//horiz = clamp( horiz, 0.0, 1.0 );
+	// TRACK J ( WP-J35 ): the guard rides in specVisibility, so the guarded probe term is radiance * specVisibility * reflOcclusion
+	// ( probe x occlusion for track K's WP-K5 ), weighted here by specularScatter * specAO * rpSpecularModifier; specularLight
+	// is today's whole probe reflection, and the fade horiz multiplies it below
+	float3 specularLight = radiance * specularScatterMat * specAO * specVisibility * reflOcclusion * effSpecularModifier;
 
 	//float3 lightColor = sRGBToLinearRGB( pc.rpAmbientColor.rgb );
 	float3 lightColor = ( pc.rpAmbientColor.rgb );
@@ -956,15 +1885,98 @@ void main( PS_IN fragment, out PS_OUT result )
 	//result.color.rgb = diffuseLight;
 	//result.color.rgb = diffuseLight * lightColor;
 	//result.color.rgb = specularLight;
-    result.color.rgb = (diffuseLight * lightColor + specularLight * horiz) * fragment.color.rgb;
+	// ---- TRACK K ( WP-K5 ): a tagged surface in a view that traces: the bounded weight over the reflection and the probe's
+	// uncovered share ( ssr_tap.inc.hlsl ); untagged draws compile the line below, as today ----
+#if USE_SSR
+#if USE_DUAL_LAYER
+	const bool ssrProbeFogActive = dlUseSsr;
+#elif defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
+	const bool ssrProbeFogActive = slotUseSsr;
+#else
+	const bool ssrProbeFogActive = true;
+#endif
+	float3 ssrProbeOccluded = radiance * specVisibility * reflOcclusion * specAO;
+	[branch]
+	if( ssrProbeFogActive && passStageB && ssrProbeShare && probesActive && froxelFogParms.boundsParms.w > 0.0 && froxelFogParms.fogParms.y == 0.0 )
+	{
+		float3 probeFogIn = float3( 0.0, 0.0, 0.0 );
+		float probeFogT = 1.0;
+		FroxelMarchReflectedSegment( t_FroxelResolved, fragment.texcoord7.xyz, probeHitPosForFog, 4, probeFogIn, probeFogT );
+		ssrProbeOccluded = ssrProbeOccluded * probeFogT + probeFogIn * specAO;
+	}
+#if USE_DUAL_LAYER
+	float3 ssrSpec = dlUseSsr
+		? SsrTapSpecularFrom( ssrTap, specularScatterMat * effSpecularModifier * horiz * fragment.color.rgb, ssrProbeOccluded )
+		: ( specularLight * horiz * fragment.color.rgb );
+#elif defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
+	float3 ssrSpec = slotUseSsr
+		? SsrTapSpecularFrom( ssrTap, specularScatterMat * effSpecularModifier * horiz * fragment.color.rgb, ssrProbeOccluded )
+		: ( specularLight * horiz * fragment.color.rgb );
+#else
+	float3 ssrSpec = SsrTapSpecularFrom( ssrTap, specularScatterMat * effSpecularModifier * horiz * fragment.color.rgb, ssrProbeOccluded );
+#endif
+	#if MS_LIVE
+	[branch]
+	if( retroBlend )
+	{
+		const float3 specRetro = retroRadiance * specularScatterMat * retroSpecAO * specVisibility * retroOcclusion * effSpecularModifier * fragment.color.rgb;
+		ssrSpec = lerp( ssrSpec, specRetro * retroHoriz * retroAtten, retroWeight );
+	}
+	#endif
+	result.color.rgb = diffuseLight * lightColor * fragment.color.rgb + ssrSpec;
+#else
+	// ---- WP-RETRO ( Wave 1A ): a blended material: forward and involutory taps, each with its own horizon fade
+	// ( a full-weight draw already rides its own through specularLight and horiz above ) ----
+	#if MS_LIVE
+	[branch]
+	if( retroBlend )
+	{
+		const float3 specRetro = retroRadiance * specularScatterMat * retroSpecAO * specVisibility * retroOcclusion * effSpecularModifier;
+		result.color.rgb = ( diffuseLight * lightColor + lerp( specularLight * horiz, specRetro * retroHoriz * retroAtten, retroWeight ) ) * fragment.color.rgb;
+	}
+	else
+	#endif
+	{
+		result.color.rgb = (diffuseLight * lightColor + specularLight * horiz) * fragment.color.rgb;
+	}
+	// ---- END WP-RETRO ----
+#endif
+	// ---- TRACK K end ----
 	//result.color.rgb = localNormal.xyz * 0.5 + 0.5;
 	//result.color.rgb = float3( ao );
 	result.color.w = fragment.color.a;
+	// ---- TRACK J ( WP-J35 ): r_probeReflectionDim 2, the debug view: the unclamped ratio in r, g and b, ( 0, 0, 1 ) where the
+	// guard has no data, and no listed light added ----
+#if USE_LIGHTGRID
+	[branch]
+	if( ( ambientFlags & 8u ) != 0u )
+	{
+		result.color.rgb = ( j35RawRatio >= 0.0 ) ? float3( j35RawRatio, j35RawRatio, j35RawRatio ) : float3( 0.0, 0.0, 1.0 );
+		return;
+	}
+#endif
+	// ---- END TRACK J ----
+#if USE_TRANSLUCENT
+	// F4 ( D50, C6 ): a lit translucent adds its listed lights alone over what lies behind it ( ONE, ONE ): no ambient,
+	// IBL or SSAO term, and the target's alpha stays as it is ( a legacy interaction adds 1 per light there, which no
+	// pass of the engine reads: F2's review O2-4 )
+	result.color = float4( 0.0, 0.0, 0.0, 0.0 );
+#endif
+#if defined( USE_SSS ) && USE_SSS
+	uint sssProfileId = 0u;
+	bool sssHasRmaod = false;
+	uint sssDebugMode = 0u;
+	SssDecodeMeta( uint( pcSurf.rpSurfLights.w + 0.5 ), sssProfileId, sssHasRmaod, sssDebugMode );
+	if( sssDebugMode >= 1u )
+	{
+		result.color.rgb = float3( 0.0, 0.0, 0.0 );
+	}
+#endif
 
 	// ---- track F ( F2 ): the surface's listed lights, after the ambient term. rpSurfLights says which ----
-	const uint llFirst = uint( pc.rpSurfLights.x );				// the first pool word, the run length, the path
-	const uint llCount = uint( pc.rpSurfLights.y );
-	const uint llPath = uint( pc.rpSurfLights.z );
+	const uint llFirst = uint( pcSurf.rpSurfLights.x );			// the first pool word, the run length, the path
+	const uint llCount = uint( pcSurf.rpSurfLights.y );
+	const uint llPath = uint( pcSurf.rpSurfLights.z );
 	const uint2 llPixel = uint2( max( fragment.position.xy - pc.rpForwardView.xy, float2( 0.0, 0.0 ) ) );	// the tiles count from the view's corner
 	const float llViewZ = fragment.texcoord7.w;					// the linear view depth from the vertex stage ( D54 )
 	LL_SURFACE llSurface;
@@ -975,7 +1987,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	llSurface.tangent = float3( fragment.texcoord4.x, fragment.texcoord5.x, fragment.texcoord6.x );
 	llSurface.bitangent = float3( fragment.texcoord4.y, fragment.texcoord5.y, fragment.texcoord6.y );
 	llSurface.normal = float3( fragment.texcoord4.z, fragment.texcoord5.z, fragment.texcoord6.z );
-	// the view vector: normalised per vertex and taken into the frame there ( texcoord8 ), normalised again per
+	// the view vector: taken into the frame per vertex ( texcoord8 ), unnormalized ( row 221 ), normalised again per
 	// pixel, as the legacy interaction stages do; and the position in the frame ( texcoord9 )
 	llSurface.positionTS = fragment.texcoord9.xyz;
 	llSurface.viewTS = normalize( fragment.texcoord8.xyz );
@@ -983,16 +1995,61 @@ void main( PS_IN fragment, out PS_OUT result )
 	// grazing, against the vertex normal
 	const float llGrazing = 1.0 - saturate( llSurface.viewTS.z );
 	float3 llNormal = llLocalNormal;
+	// ---- MS ( S-b2 BUMP ) ----
+#if MS_DEF
+	// the _def rows ( the owner's defaults of 2026-12-05 ): r_normalContrastScale 0, a flat contrast of 1 on both bodies: one
+	// normal, normalised as the _ext arm normalises its two at 0
+	llSurface.nPlain = normalize( llNormal );
+	llSurface.nShadowed = llSurface.nPlain;
+#else
+#if MS_LIVE
+	llNormal.xy *= lerp( 1.0 + ( 0.8 - 1.0 ) * pc.rpShading.w, 1.0 + ( 1.2 - 1.0 ) * pc.rpShading.w, llGrazing );
+#else
 	llNormal.xy *= lerp( 0.8, 1.2, llGrazing );
+#endif
 	llSurface.nPlain = normalize( llNormal );
 	llNormal = llLocalNormal;
+#if MS_LIVE
+	llNormal.xy *= lerp( 1.0 + ( 0.8 - 1.0 ) * pc.rpShading.w, 1.0 + ( 1.0 - 1.0 ) * pc.rpShading.w, llGrazing );
+#else
 	llNormal.xy *= lerp( 0.8, 1.0, llGrazing );
+#endif
 	llSurface.nShadowed = normalize( llNormal );
+#endif
+	// ---- END MS ----
 	llSurface.vdotNPlain = clamp( dot( llSurface.viewTS, llSurface.nPlain ), 0.0, 1.0 );
 	llSurface.vdotNShadowed = clamp( dot( llSurface.viewTS, llSurface.nShadowed ), 0.0, 1.0 );
 	// the interaction shaders' material ( their roughness is not the ambient term's under USE_PBR )
+#if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
+#if MS_LIVE
+	float llRoughness = max( 0.045, dlRawRoughness );
+	if( specAAOn )
+	{
+		llRoughness = ApplySpecularAA( llRoughness, xSpecAdd );
+	}
+#elif MS_DEF
+	const float llRoughness = ApplySpecularAA( max( 0.045, dlRawRoughness ), xSpecAdd );
+#else
+	const float llRoughness = max( 0.045, dlRawRoughness );
+#endif
+	llSurface.diffuseColor = diffuseColor;
+	llSurface.diffuseNoSpecular = dlDiffuseNoSpecular;
+	llSurface.specularColor = specularColor;
+#else
 #if USE_PBR
+	// ---- MS ( T1 ) ----
+#if MS_LIVE
+	float llRoughness = max( 0.045, specMapSRGB.r );
+	if( specAAOn )
+	{
+		llRoughness = ApplySpecularAA( llRoughness, xSpecAdd );
+	}
+#elif MS_DEF
+	const float llRoughness = ApplySpecularAA( max( 0.045, specMapSRGB.r ), xSpecAdd );		// the _def rows: J12 on by ruling
+#else
 	const float llRoughness = max( 0.045, specMapSRGB.r );
+#endif
+	// ---- END MS ----
 	const float llMetallic = specMapSRGB.g;
 	llSurface.diffuseColor = diffuseMap * ( 1.0 - llMetallic );
 	llSurface.diffuseNoSpecular = diffuseMap;
@@ -1001,24 +2058,182 @@ void main( PS_IN fragment, out PS_OUT result )
 	float llRoughness;
 	llSurface.diffuseColor = diffuseMap;
 	llSurface.diffuseNoSpecular = diffuseMap;
+	// ---- MS ( S4 ) ----
+#if MS_LIVE || MS_DEF
+	PBRFromSpecmap( specMapSRGB.rgb, llSurface.specularColor, llRoughness, pc.rpShadingTune.z );
+#else
 	PBRFromSpecmap( specMapSRGB.rgb, llSurface.specularColor, llRoughness );
 #endif
+	// ---- END MS ----
+	// ---- MS ( T1 ) ----
+#if MS_LIVE
+	if( specAAOn )
+	{
+		llRoughness = ApplySpecularAA( llRoughness, xSpecAdd );
+	}
+#elif MS_DEF
+	llRoughness = ApplySpecularAA( llRoughness, xSpecAdd );		// the _def rows: J12 on by ruling
+#endif
+	// ---- END MS ----
+#endif
+#endif // USE_DUAL_LAYER
 	llSurface.rr = llRoughness * llRoughness;
-	llSurface.rrrr = llSurface.rr * llSurface.rr;
-	llSurface.energyPlain = 1.0 + llSurface.specularColor * ( 1.0 / max( EnvBRDFEnergyApprox( llRoughness, llSurface.vdotNPlain ), 1e-3 ) - 1.0 );
-	llSurface.energyShadowed = 1.0 + llSurface.specularColor * ( 1.0 / max( EnvBRDFEnergyApprox( llRoughness, llSurface.vdotNShadowed ), 1e-3 ) - 1.0 );
+	// ---- WP-R2 ( Wave 1B ): the Chan diffuse precompute for the forward light loop ( BRDF.inc.hlsl ); formed once a pixel, only when the model is Chan ----
+#if MS_LIVE
+	llSurface.chanT = 0.0;
+	llSurface.chanFbScale = 0.0;
+	llSurface.chanFbExp = -8.9;
+	[branch]
+	if( int( pc.rpShading.x + 0.5 ) == 3 )
+	{
+		const ChanDiffusePrecomp chanP = ChanDiffusePrecompute( sqrt( llSurface.rr ) );
+		llSurface.chanT = chanP.t;
+		llSurface.chanFbScale = chanP.fbScale;
+		llSurface.chanFbExp = chanP.fbExp;
+	}
+#endif
+	// ---- END WP-R2 ----
+	const float llRrrr = llSurface.rr * llSurface.rr;
+	// ---- TRACK J ( WP-J9 ) ----
+#if USE_PBR
+	// the AO microshadow's cone for every light of the loop, from the material's own occlusion ( the specular image's blue,
+	// before the screen's ambient occlusion is folded into ao above ). rpPSXDistortions.w is r_aoMicroShadows, one for the view
+	llSurface.microCone = 0.0;
+	[branch]
+	if( pc.rpPSXDistortions.w > 0.0 )
+	{
+#if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
+		llSurface.microCone = LK_MicroShadowCone( matAO, llRrrr );
+#else
+		llSurface.microCone = LK_MicroShadowCone( specMapSRGB.b, llRrrr );
+#endif
+	}
+#endif
+	// ---- END TRACK J ----
+	// ---- TRACK J ( WP-J12b ) ----
+#if MS_LIVE
+	// the stretched pair of GGX alphas for every light of the loop, before A2's, faded in from the round alpha ( fix F1, F2 );
+	// an equal pair ( 0, 0, or both the round alpha ) is the round path
+	llSurface.nvAlphaX = 0.0;
+	llSurface.nvAlphaY = 0.0;
+	if( nvStretched )
+	{
+		NormalVarianceAlphas( llRrrr, xSpecAdd, nvWideX, nvWideY, llSurface.nvAlphaX, llSurface.nvAlphaY );
+	}
+#endif
+	// ---- END TRACK J ----
+	// ---- MS ( S1, A2; review fix ) ----
+	// S1's roughness and A2's frame are formed per light in LL_EvaluateRecord, inside their branches
+	// ---- END MS ----
+	// ---- MS ( S-a F3 ) ----
+	llSurface.energyFactor = 1.0 / max( EnvBRDFEnergyApprox( llRoughness, 0.0 ), 1e-3 ) - 1.0;
+	// ---- END MS ----
 	// the ambient pass's modifiers hold the surface's stage colours times r_lightScale, which a record's colour holds too
-	llSurface.diffuseStage = pc.rpDiffuseModifier.xyz * pc.rpForwardView.z;
-	llSurface.specularStage = pc.rpSpecularModifier.xyz * pc.rpForwardView.z;
+	llSurface.diffuseStage = effDiffuseModifier * pc.rpForwardView.z;
+	llSurface.specularStage = effSpecularModifier * pc.rpForwardView.z;
 	llSurface.vertexColor = fragment.color.rgb;
-	// interactionSM.ps.hlsl's BlueNoise: the shadow disk's rotation, from the pixel alone. Its frac( x ) is written
-	// x - floor( x ) here: main has a local variable named frac
-	const float llNoise = t_Jitter.Sample( s_PointWrap, fragment.position.xy * pc.rpShadowFilter.z ).r + c_goldenRatioConjugate * pc.rpShadowFilter.w;
-	llSurface.vogelPhi = llNoise - floor( llNoise );
+	// The shadow filter's set-up, once per pixel. interactionSM.ps.hlsl's BlueNoise: the shadow disk's rotation, from
+	// the pixel alone. Its frac( x ) is written x - floor( x ) here: main has a local variable named frac
+	// Wave 3 ( F3 ): gate t_Jitter / sincos / rsqrt on uniform LLF_SHADOWED and active forward loop
+	llSurface.vogelSinPhi = 0.0;
+	llSurface.vogelCosPhi = 1.0;
+	llSurface.vogelInvSqrtSamples = 0.0;
+	[branch]
+	if( pc.rpForwardView.w == 0.0 && ( uint( pcSurf.rpSurfLights.w ) & LLF_SHADOWED ) != 0u )
+	{
+		const float llNoise = t_Jitter.SampleLevel( s_PointWrap, fragment.position.xy * pc.rpShadowFilter.z, 0 ).r + c_goldenRatioConjugate * pc.rpShadowFilter.w;
+		// ---- MS ( S-a F2 ) ----
+		const float llVogelPhi = llNoise - floor( llNoise );
+		sincos( llVogelPhi, llSurface.vogelSinPhi, llSurface.vogelCosPhi );
+		llSurface.vogelInvSqrtSamples = rsqrt( max( pc.rpShadowFilter.x, 1.0 ) );
+		// ---- END MS ----
+	}
+	llSurface.viewDepth = llViewZ;								// F4: the sun's cascade, chosen on the depth the bins use
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE == 2
+	llSurface.slotUv = pomUV;
+	llSurface.slotHeight = pomH;
+	llSurface.slotMip = pomMip;
+	llSurface.slotFade = pomFade;
+#elif defined( USE_SLOT_MODE ) && USE_SLOT_MODE == 1
+	llSurface.slotAlpha = specMapSRGB.a;
+#endif
+#if defined( USE_SSS ) && USE_SSS
+	llSurface.sssProfileId = sssProfileId;
+	llSurface.sssHasRmaod = sssHasRmaod;
+#if USE_PBR
+	llSurface.sssSlotAlpha = sssHasRmaod ? specMapSRGB.a : 1.0;
+#else
+	llSurface.sssSlotAlpha = 1.0;
+#endif
+	llSurface.sssDebugMode = sssDebugMode;
+#endif
+#if USE_TRANSLUCENT
+#if USE_TRANSLUCENT_PPR
+	const float llFogTrans = FroxelFogSamplePixel( fragment.position.xy, llViewZ ).a;
+	if( pc.rpForwardView.w == 0.0 && llCount > 0u )				// 1: the twin mode, the legacy pass lights these pairs
+	{
+		// F4 ( D66, D83 ): drawn after the fog apply, the light is dimmed by the fog between the eye and the surface: the
+		// transmittance to its own depth ( 1 where no fog view wrote the parms )
+		result.color.rgb += LL_AccumulateLights( llPath, llFirst, llCount, llPixel, llViewZ, llSurface ) * llFogTrans;
+	}
+	float pprConf = 1.0;
+	float3 pprWeight = float3( 0.0, 0.0, 0.0 );
+	float3 pprReflVec = float3( 0.0, 0.0, 0.0 );
+	float pprRough = 1.0;
+	const float3 pprHit = PprTransEvaluate( uint( pcSurf.rpSurfLights.w ), fragment.position.xy, globalPosition, globalView,
+											globalNormal, Ng, specularColor, roughness, fragment.color.rgb,
+											pprConf, pprWeight, pprReflVec, pprRough );
+	result.color.rgb += pprHit * llFogTrans;
+	[branch]
+	if( pprConf < 0.98 && any( pprWeight > 0.0 ) )
+	{
+		float pprMip = pprRough * float( NUM_RADIANCE_MIPS - 1 );
+		float3 pprDir1 = pprReflVec;
+		float3 pprDir2 = pprReflVec;
+		float3 pprDir3 = pprReflVec;
+		float pprProbeOcc = 1.0;
+		float3 pprHitPos = fragment.texcoord7.xyz + pprReflVec * probeFarDist;
+		[branch]
+		if( probesActive )
+		{
+			float pprHitDist = probeFarDist;
+			const float3 pprParDir = ParallaxCorrectAndOcclude( fragment.texcoord7.xyz, pprReflVec, pc.rpTexGen0S.xyz, probeFarDist, pprRough, roughMarchCap, pprProbeOcc, pprHitDist );
+			pprMip = min( float( NUM_RADIANCE_MIPS - 1 ), pprMip + pprRough * saturate( pprHitDist / max( probeFarDist, 1e-4 ) ) * 2.0 );
+			pprHitPos = fragment.texcoord7.xyz + pprReflVec * pprHitDist;
+			pprDir1 = ( pc.rpTexGen0S.w > 0.0 ) ? normalize( pprHitPos - pc.rpTexGen0S.xyz ) : pprParDir;
+			pprDir2 = ( pc.rpTexGen0T.w > 0.0 ) ? normalize( pprHitPos - pc.rpTexGen0T.xyz ) : pprParDir;
+			pprDir3 = ( pc.rpTexGen0Q.w > 0.0 ) ? normalize( pprHitPos - pc.rpTexGen0Q.xyz ) : pprParDir;
+		}
+		float3 pprProbeRad = t_RadianceCubeMap1.SampleLevel( s_LinearClamp, pprDir1, pprMip ).rgb * blend.x;
+		pprProbeRad += t_RadianceCubeMap2.SampleLevel( s_LinearClamp, pprDir2, pprMip ).rgb * blend.y;
+		pprProbeRad += t_RadianceCubeMap3.SampleLevel( s_LinearClamp, pprDir3, pprMip ).rgb * blend.z;
+		pprProbeRad *= pprProbeOcc;
+		[branch]
+		if( probesActive && froxelFogParms.boundsParms.w > 0.0 && froxelFogParms.fogParms.y == 0.0 )
+		{
+			float3 pprProbeFogIn = float3( 0.0, 0.0, 0.0 );
+			float pprProbeFogT = 1.0;
+			const int probeFogSteps = clamp( int( froxelFogParms.warpParms.w + 0.5 ), 1, 8 );
+			FroxelMarchReflectedSegment( t_FroxelResolved, fragment.texcoord7.xyz, pprHitPos, probeFogSteps, pprProbeFogIn, pprProbeFogT );
+			pprProbeRad = pprProbeRad * pprProbeFogT + pprProbeFogIn;
+		}
+		const float3 probeFallback = pprProbeRad * pprWeight;
+		result.color.rgb += probeFallback * ( 1.0 - pprConf ) * llFogTrans;
+	}
+#else
+	if( pc.rpForwardView.w == 0.0 )								// 1: the twin mode, the legacy pass lights these pairs
+	{
+		// F4 ( D66, D83 ): drawn after the fog apply, the light is dimmed by the fog between the eye and the surface: the
+		// transmittance to its own depth ( 1 where no fog view wrote the parms )
+		result.color.rgb += LL_AccumulateLights( llPath, llFirst, llCount, llPixel, llViewZ, llSurface ) * FroxelFogSamplePixel( fragment.position.xy, llViewZ ).a;
+	}
+#endif
+#else
 	if( pc.rpForwardView.w == 0.0 )								// 1: the twin mode, the legacy pass lights these pairs
 	{
 		result.color.rgb += LL_AccumulateLights( llPath, llFirst, llCount, llPixel, llViewZ, llSurface );
 	}
+#endif
 	const uint llShow = uint( pc.rpZBinScale.w );
 	if( llShow >= 2 )											// uniform: off, the views cost one branch per pixel
 	{

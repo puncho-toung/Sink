@@ -35,7 +35,195 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "../framework/Common_local.h"
 #include "RenderCommon.h"
+#include "NormalVariance.h"		// TRACK J ( WP-J12 )
+#include "DXT/DXTCodec.h"
+#include "../framework/Prefetch.h"	// TRACK J ( WP-J12c ), fix check 2: prefetchServing
 #include <atomic>
+
+idCVar image_highPrecisionNormals( "image_highPrecisionNormals", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "Store source normal maps (TD_BUMP) as uncompressed 8-bit RGBA8 instead of 6-bit-green DXT5 to eliminate 4x4 block faceting on smooth metals" );
+
+static const int BOUNCE_DECODE_MAX_TEXELS = 256 * 256;
+
+static bool R_BounceMakeSrgbTable( float* table )
+{
+	for( int i = 0; i <= 1024; i++ )
+	{
+		const float v = i / 1024.0f;
+		table[i] = ( v <= 0.04045f ) ? v * ( 1.0f / 12.92f ) : idMath::Pow( ( v + 0.055f ) * ( 1.0f / 1.055f ), 2.4f );
+	}
+	return true;
+}
+
+static float R_BounceSrgbToLinear( float c )
+{
+	static float table[1025];
+	static const bool made = R_BounceMakeSrgbTable( table );
+	( void )made;
+	const float x = ( c > 0.0f ) ? ( ( c < 1.0f ) ? c * 1024.0f : 1024.0f ) : 0.0f;
+	const int i = idMath::ClampInt( 0, 1023, idMath::Ftoi( x ) );
+	const float f = x - i;
+	return table[i] * ( 1.0f - f ) + table[i + 1] * f;
+}
+
+static bool R_BounceDecodeLevel( const byte* pic, int width, int height, textureFormat_t format, textureColor_t colorFormat, float* out )
+{
+	const int n = width * height;
+	if( colorFormat == CFM_GREEN_ALPHA )
+	{
+		for( int i = 0; i < n * 3; i++ )
+		{
+			out[i] = 1.0f;
+		}
+		return true;
+	}
+	switch( format )
+	{
+		case FMT_RGBA8:
+			for( int i = 0; i < n; i++ )
+			{
+				out[i * 3 + 0] = pic[i * 4 + 0] * ( 1.0f / 255.0f );
+				out[i * 3 + 1] = pic[i * 4 + 1] * ( 1.0f / 255.0f );
+				out[i * 3 + 2] = pic[i * 4 + 2] * ( 1.0f / 255.0f );
+			}
+			return true;
+		case FMT_RGB565:
+			for( int i = 0; i < n; i++ )
+			{
+				const int v = ( pic[i * 2 + 0] << 8 ) | pic[i * 2 + 1];
+				out[i * 3 + 0] = ( ( v >> 11 ) & 31 ) * ( 1.0f / 31.0f );
+				out[i * 3 + 1] = ( ( v >> 5 ) & 63 ) * ( 1.0f / 63.0f );
+				out[i * 3 + 2] = ( v & 31 ) * ( 1.0f / 31.0f );
+			}
+			return true;
+		case FMT_INT8:
+		case FMT_LUM8:
+			for( int i = 0; i < n; i++ )
+			{
+				out[i * 3 + 0] = out[i * 3 + 1] = out[i * 3 + 2] = pic[i] * ( 1.0f / 255.0f );
+			}
+			return true;
+		case FMT_L8A8:
+			for( int i = 0; i < n; i++ )
+			{
+				out[i * 3 + 0] = out[i * 3 + 1] = out[i * 3 + 2] = pic[i * 2] * ( 1.0f / 255.0f );
+			}
+			return true;
+		case FMT_ALPHA:
+			for( int i = 0; i < n * 3; i++ )
+			{
+				out[i] = 1.0f;
+			}
+			return true;
+		case FMT_DXT1:
+		case FMT_DXT5:
+		{
+			if( ( colorFormat != CFM_DEFAULT && colorFormat != CFM_YCOCG_DXT5 ) || ( width & 3 ) != 0 || ( height & 3 ) != 0 )
+			{
+				return false;
+			}
+			idTempArray<byte> rgba( n * 4 );
+			idDxtDecoder dxt;
+			if( format == FMT_DXT1 )
+			{
+				dxt.DecompressImageDXT1( pic, rgba.Ptr(), width, height );
+			}
+			else
+			{
+				dxt.DecompressImageDXT5( pic, rgba.Ptr(), width, height );
+			}
+			for( int i = 0; i < n; i++ )
+			{
+				const byte* t = &rgba[i * 4];
+				float* o = &out[i * 3];
+				if( colorFormat == CFM_YCOCG_DXT5 )
+				{
+					const float z = 1.0f / ( t[2] * ( 31.875f / 255.0f ) + 1.0f );
+					const float co = t[0] * ( 1.0f / 255.0f ) * z;
+					const float cg = t[1] * ( 1.0f / 255.0f ) * z;
+					const float y = t[3] * ( 1.0f / 255.0f );
+					o[0] = idMath::ClampFloat( 0.0f, 1.0f, co - cg + y );
+					o[1] = idMath::ClampFloat( 0.0f, 1.0f, cg - 0.50196078f * z + y );
+					o[2] = idMath::ClampFloat( 0.0f, 1.0f, -co - cg + 1.00392156f * z + y );
+				}
+				else
+				{
+					o[0] = t[0] * ( 1.0f / 255.0f );
+					o[1] = t[1] * ( 1.0f / 255.0f );
+					o[2] = t[2] * ( 1.0f / 255.0f );
+				}
+			}
+			return true;
+		}
+		default:
+			return false;
+	}
+}
+
+void idImage::BounceKeepLevel( const byte* pic, int width, int height )
+{
+	if( pic == NULL || width <= 0 || height <= 0 || width * height > BOUNCE_DECODE_MAX_TEXELS )
+	{
+		ClearBounceAverage();
+		return;
+	}
+	idTempArray<float> texels( width * height * 3 );
+	if( !R_BounceDecodeLevel( pic, width, height, opts.format, opts.colorFormat, texels.Ptr() ) )
+	{
+		ClearBounceAverage();
+		return;
+	}
+	double sum[3] = { 0.0, 0.0, 0.0 };
+	double sumLinear[3] = { 0.0, 0.0, 0.0 };
+	for( int i = 0; i < width * height; i++ )
+	{
+		for( int c = 0; c < 3; c++ )
+		{
+			sum[c] += texels[i * 3 + c];
+			sumLinear[c] += R_BounceSrgbToLinear( texels[i * 3 + c] );
+		}
+	}
+	const double inv = 1.0 / ( double )( width * height );
+	const idVec3 avgRaw( ( float )( sum[0] * inv ), ( float )( sum[1] * inv ), ( float )( sum[2] * inv ) );
+	const idVec3 avgLinear( ( float )( sumLinear[0] * inv ), ( float )( sumLinear[1] * inv ), ( float )( sumLinear[2] * inv ) );
+	SetBounceAverage( avgRaw, avgLinear );
+}
+
+static void R_BounceKeepFromUpload( idImage* image, const idBinaryImage& im, const idImageOpts& opts )
+{
+	if( opts.textureType != DTT_2D )
+	{
+		image->ClearBounceAverage();
+		return;
+	}
+	const bool dxt = ( opts.format == FMT_DXT1 || opts.format == FMT_DXT5 );
+	int pick = -1;
+	for( int i = 0; i < im.NumImages(); i++ )
+	{
+		const bimageImage_t& img = im.GetImageHeader( i );
+		if( img.destZ != 0 || img.width * img.height > BOUNCE_DECODE_MAX_TEXELS || ( dxt && ( ( img.width & 3 ) != 0 || ( img.height & 3 ) != 0 ) ) )
+		{
+			continue;
+		}
+		if( pick < 0 || img.width * img.height < im.GetImageHeader( pick ).width * im.GetImageHeader( pick ).height )
+		{
+			pick = i;
+		}
+	}
+	if( pick >= 0 )
+	{
+		const bimageImage_t& img = im.GetImageHeader( pick );
+		image->BounceKeepLevel( im.GetImageData( pick ), img.width, img.height );
+	}
+	else
+	{
+		image->ClearBounceAverage();
+	}
+}
+
+bool R_IntensityLightImageName( const char* name );	// BinaryImage.cpp, VB ( light image banding )
+#if !defined( _WIN32 )
+	#include <sys/stat.h>			// TRACK J ( WP-J12c ), review fix F10: the exact name of a base on disk
+#endif
 
 /*
 ================
@@ -193,7 +381,7 @@ ID_INLINE void idImage::DeriveOpts()
 				break;
 
 			case TD_BUMP:
-				opts.format = FMT_DXT5;
+				opts.format = image_highPrecisionNormals.GetBool() ? FMT_RGBA8 : FMT_DXT5;
 				opts.colorFormat = CFM_NORMAL_DXT5;
 				break;
 
@@ -270,6 +458,10 @@ ID_INLINE void idImage::DeriveOpts()
 				opts.format = FMT_RGBA16F;
 				break;
 
+			case TD_R11G11B10F:		// TRACK J ( WP-J29 )
+				opts.format = FMT_R11G11B10F;
+				break;
+
 			case TD_RGBA16S:
 				opts.format = FMT_RGBA16S;
 				break;
@@ -308,7 +500,9 @@ ID_INLINE void idImage::DeriveOpts()
 			{
 				temp_width >>= 1;
 				temp_height >>= 1;
-				if( ( opts.format == FMT_DXT1 || opts.format == FMT_DXT5 || opts.format == FMT_BC6H || opts.format == FMT_ETC1_RGB8_OES ) &&
+				// ---- MS ( M2 ) ----
+				if( !opts.mipFilter && ( opts.format == FMT_DXT1 || opts.format == FMT_DXT5 || opts.format == FMT_BC6H || opts.format == FMT_ETC1_RGB8_OES ) &&
+				// ---- END MS ----
 						( ( temp_width & 0x3 ) != 0 || ( temp_height & 0x3 ) != 0 ) )
 				{
 					break;
@@ -354,6 +548,12 @@ void idImage::GenerateImage( const byte* pic, int width, int height, textureFilt
 	opts.samples = sampleCount;
 	opts.isRenderTarget = isRenderTarget;
 	opts.isUAV = isUAV;
+	// ---- MS ( M-name ) ----
+	opts.mipFilter = false;
+	// ---- END MS ----
+	opts.format = FMT_NONE;
+	opts.colorFormat = CFM_DEFAULT;
+	opts.gammaMips = false;
 
 	// RB
 	if( cubeFiles == CF_2D_PACKED_MIPCHAIN )
@@ -366,6 +566,7 @@ void idImage::GenerateImage( const byte* pic, int width, int height, textureFilt
 	// RB: allow pic == NULL for internal framebuffer images
 	if( pic == NULL || opts.textureType == DTT_2D_MULTISAMPLE )
 	{
+		ClearBounceAverage();
 		AllocImage();
 		isLoaded = true;
 	}
@@ -378,11 +579,17 @@ void idImage::GenerateImage( const byte* pic, int width, int height, textureFilt
 		}
 		else
 		{
-			im.Load2DFromMemory( width, height, pic, opts.numLevels, opts.format, opts.colorFormat, opts.gammaMips );
+			// ---- MS ( M-rgba ) ----
+			im.Load2DFromMemory( width, height, pic, opts.numLevels, opts.format, opts.colorFormat, opts.gammaMips, usage, repeat, 0, false );
+			// ---- END MS ----
 		}
 
 		// don't show binarize info for generated images
 		common->LoadPacifierBinarizeEnd();
+
+		R_BounceKeepFromUpload( this, im, opts );
+
+		highPrecisionNormalOn = ( usage == TD_BUMP ) ? image_highPrecisionNormals.GetBool() : false;
 
 		AllocImage();
 
@@ -402,6 +609,7 @@ void idImage::GenerateImage( const byte* pic, int width, int height, textureFilt
 
 			commandList->setPermanentTextureState( texture, nvrhi::ResourceStates::ShaderResource );
 			commandList->commitBarriers();
+			backEnd.ResetGraphicsStateCache();
 		}
 #else
 		/*
@@ -476,6 +684,8 @@ void idImage::GenerateCubeImage( const byte* pic[6], int size, textureFilter_t f
 
 	commandList->setPermanentTextureState( texture, nvrhi::ResourceStates::ShaderResource );
 	commandList->commitBarriers();
+	backEnd.ResetGraphicsStateCache();
+	ClearBounceAverage();
 #else
 	/*
 	for( int i = 0; i < im.NumImages(); i++ )
@@ -523,7 +733,7 @@ GetGeneratedName
 name contains GetName() upon entry
 ===============
 */
-void idImage::GetGeneratedName( idStr& _name, const textureUsage_t& _usage, const cubeFiles_t& _cube )
+void idImage::GetGeneratedName( idStr& _name, const textureUsage_t& _usage, const cubeFiles_t& _cube, int _mipFilter, byte _coverageThreshold )
 {
 	idStrStatic< 64 > extension;
 
@@ -531,6 +741,16 @@ void idImage::GetGeneratedName( idStr& _name, const textureUsage_t& _usage, cons
 	_name.StripFileExtension();
 
 	_name += va( "#__%02d%02d", ( int )_usage, ( int )_cube );
+	// ---- MS ( M-name ) ----
+	if( _mipFilter != 0 )
+	{
+		_name += va( "_m%d", _mipFilter );
+		if( _usage == TD_COVERAGE && _coverageThreshold != 0 )
+		{
+			_name += va( "_c%02x", ( unsigned int )_coverageThreshold );
+		}
+	}
+	// ---- END MS ----
 	if( extension.Length() > 0 )
 	{
 		_name.SetFileExtension( extension );
@@ -546,6 +766,284 @@ uint64 R_GetImageLoadBytes()
 	return imageLoadBytes.load( std::memory_order_relaxed );
 }
 
+// ---- TRACK J ( WP-J12 ) ----
+#if !defined( DMAP )
+/*
+===============
+R_NormalVarianceSideFileWhole
+
+fix check G4: a side file is whole when its length is exactly its header and every level's header and dataSize, read
+from the file itself. LoadFromGeneratedFile accepts a short last read, so a file cut inside its last level ( a crash, or
+a full disk before G2 ) would upload whatever the buffer held; such a file, or one with bytes after its last level, is a
+miss. The file is left at its start for LoadFromGeneratedFile
+===============
+*/
+static bool R_NormalVarianceSideFileWhole( idFile* file )
+{
+	const int length = file->Length();
+	bimageFile_t header;
+	if( length < ( int )sizeof( header ) || file->Read( &header, sizeof( header ) ) != ( int )sizeof( header ) )
+	{
+		return false;
+	}
+	int numLevels = header.numLevels;
+	int textureType = header.textureType;
+	idSwap::Big( numLevels );
+	idSwap::Big( textureType );
+	if( textureType != DTT_2D || numLevels < 1 || numLevels > MAX_TEXTURE_LEVELS )
+	{
+		return false;
+	}
+	int64 expected = sizeof( header );
+	for( int i = 0; i < numLevels; i++ )
+	{
+		bimageImage_t level;
+		if( file->Read( &level, sizeof( level ) ) != ( int )sizeof( level ) )
+		{
+			return false;
+		}
+		int dataSize = level.dataSize;
+		idSwap::Big( dataSize );
+		expected += ( int64 )sizeof( level ) + dataSize;
+		if( dataSize <= 0 || expected > length || file->Seek( dataSize, FS_SEEK_CUR ) != 0 )
+		{
+			return false;
+		}
+	}
+	return ( expected == length ) && ( file->Seek( 0, FS_SEEK_SET ) == 0 );
+}
+
+enum nvSideFile_t
+{
+	NVS_BASE,		// not a chain the bake takes, or the bake failed: upload the base
+	NVS_SIDE,		// nv holds the side file, read or made here: upload it
+	NVS_WANTED		// the backend's first bind found no matching side file and may not make one: upload the base, mark it
+};
+
+/*
+===============
+R_LoadNormalVarianceSideFile
+
+The base's _nv2 side file into nv ( WP-J12b: _nv2, so WP-J12's _nv files are neither read nor overwritten ). Its name
+is the base's resolved generated name with _nv2 ( mode 0 and mode 1's shipped fallback share #__0300_nv2; mode 1 with a
+source has #__0300_m1_nv2; R_NormalVarianceSideName ), its key the base's CRC where a generated
+file keeps its source time, and its header and every level's size are checked against the base's.
+
+On a miss it is derived from the base and written, only when mayBake: the backend's first bind ( SetCurrentImage, on
+the render thread while the game thread runs ) never derives, writes or calls the pacifier ( review fix F1 ). It is
+written under fs_basepath, else under fs_savepath, which reads search first ( F3 ); a side file found stale under
+fs_savepath is written there first, so the new one is the one read. When neither can be written the derived file
+still serves this load, with one warning a session
+===============
+*/
+static nvSideFile_t R_LoadNormalVarianceSideFile( const idBinaryImage& base, const char* generatedName, idBinaryImage& nv, bool mayBake, bool showPacifier )
+{
+	if( !R_NormalVarianceEligible( base ) )
+	{
+		return NVS_BASE;
+	}
+	const uint32 key = R_NormalVarianceBaseCRC( base );
+	idStr sideName;
+	R_NormalVarianceSideName( sideName, generatedName );
+	nv.SetName( sideName );
+	idStr fileName;
+	idBinaryImage::GetGeneratedFileName( fileName, sideName );
+
+	// one walk of the search paths ( review fix F5 ): the file found, read with the base's key
+	const char* reason = "side file not found";
+	bool staleInSavePath = false;
+	const idStr savePathFile = fileSystem->RelativePathToOSPath( fileName, "fs_savepath" );
+	{
+		idFileLocal file( fileSystem->OpenFileRead( fileName ) );
+		if( file != NULL )
+		{
+			if( !R_NormalVarianceSideFileWhole( file ) )
+			{
+				reason = "side file cut short or overlong";		// fix check G4: a crash or a full disk mid-write
+			}
+			else if( nv.LoadFromGeneratedFile( file, ( ID_TIME_T )key ) )
+			{
+				// the key again here: LoadFromGeneratedFile skips its own comparison in production mode
+				const bimageFile_t& baseHeader = base.GetFileHeader();
+				const bimageFile_t& nvHeader = nv.GetFileHeader();
+				bool matches = ( nvHeader.sourceFileTime == ( ID_TIME_T )key && nvHeader.textureType == baseHeader.textureType && nvHeader.format == baseHeader.format
+								 && ( nvHeader.format == FMT_DXT5 || nvHeader.format == FMT_RGBA8 )
+								 && nvHeader.colorFormat == CFM_NORMAL_DXT5_NV && nvHeader.width == baseHeader.width && nvHeader.height == baseHeader.height
+								 && nvHeader.numLevels == baseHeader.numLevels && nv.NumImages() == base.NumImages() );
+				for( int i = 0; matches && i < base.NumImages(); i++ )
+				{
+					const bimageImage_t& baseLevel = base.GetImageHeader( i );
+					const bimageImage_t& nvLevel = nv.GetImageHeader( i );
+					matches = ( nvLevel.level == baseLevel.level && nvLevel.destZ == baseLevel.destZ && nvLevel.width == baseLevel.width
+								&& nvLevel.height == baseLevel.height && nvLevel.dataSize == baseLevel.dataSize );
+				}
+				if( matches )
+				{
+					return NVS_SIDE;
+				}
+				reason = "side file does not match its base";
+			}
+			else
+			{
+				reason = "base changed";		// a file of another key ( its base was rebuilt ), or a damaged one
+			}
+			staleInSavePath = ( savePathFile.Icmp( file->GetFullPath() ) == 0 );
+		}
+	}
+	if( !mayBake )
+	{
+		return NVS_WANTED;
+	}
+
+	if( showPacifier )
+	{
+		commonLocal.LoadPacifierBinarizeFilename( sideName.c_str(), va( "binarize: normal variance, %s ( key %08x )", reason, key ) );
+		R_NormalVariancePacifierBegin( base.GetFileHeader().width, base.GetFileHeader().height );		// the reviews of 2026-12-01
+	}
+	const bool derived = nv.DeriveNormalVarianceFrom( base, showPacifier ? R_NormalVariancePacifierStep : NULL );
+	if( showPacifier )
+	{
+		R_NormalVariancePacifierEnd( sideName.c_str() );
+	}
+	if( derived )
+	{
+		bool saved;
+		if( staleInSavePath )
+		{
+			// fix check G3: fs_savepath is read first, so a copy under fs_basepath is read only once the stale one there
+			// is gone; a write that opened it and then failed has removed it ( G2 ), one that could not open it has not
+			saved = nv.WriteGeneratedFileUnder( ( ID_TIME_T )key, "fs_savepath" );
+			if( !saved )
+			{
+				idFileLocal stale( fileSystem->OpenExplicitFileRead( savePathFile ) );
+				saved = ( stale == NULL ) && nv.WriteGeneratedFileUnder( ( ID_TIME_T )key, "fs_basepath" );
+			}
+		}
+		else
+		{
+			saved = nv.WriteGeneratedFileUnder( ( ID_TIME_T )key, "fs_basepath" ) || nv.WriteGeneratedFileUnder( ( ID_TIME_T )key, "fs_savepath" );
+		}
+		if( !saved )
+		{
+			// only the main thread gets here
+			static bool warned = false;
+			if( !warned )
+			{
+				warned = true;
+				idLib::Warning( "image_normalVariance: cannot write side files where loads read them ( fs_basepath, fs_savepath; first '%s' ): each load derives them again", fileName.c_str() );
+			}
+		}
+	}
+	if( showPacifier )
+	{
+		commonLocal.LoadPacifierBinarizeEnd();
+	}
+	return derived ? NVS_SIDE : NVS_BASE;
+}
+
+/*
+===============
+R_NormalVarianceBaseIsLoose
+
+WP-J12c ( review 3 ): true when the base was read from exactly the loose file under fs_basepath that a packed base's
+rename replaces ( the same test as the side file's staleInSavePath ). A copy under fs_savepath ( read first ), in
+another layer or inside a pack is not: rewriting the fs_basepath file would leave the one read as it was, and each load
+would bake again. Review fix F5: a file the prefetch store served ( an idFile_Memory ) carries only its relative name, as
+a pack's entry does, so it is not loose either; that load takes the side file, and the next load without the store
+packs it. Review fix F10: on POSIX the path is compared exactly, and the exact name must be on disk: OpenOSFile falls
+back to a case-folded name only when the exact one is missing, and fullPath keeps the requested spelling either way, so
+a base found by case folding takes the side file and no second, differently-cased copy is made. Main thread only
+===============
+*/
+static bool R_NormalVarianceBaseIsLoose( const nvBaseFile_t& baseFile, const char* generatedName )
+{
+	idStr fileName;
+	idBinaryImage::GetGeneratedFileName( fileName, generatedName );
+	const idStr basePathFile = fileSystem->RelativePathToOSPath( fileName, "fs_basepath" );
+#if defined( _WIN32 )
+	return ( basePathFile.Icmp( baseFile.fullPath ) == 0 );
+#else
+	struct stat exact;
+	return ( basePathFile.Cmp( baseFile.fullPath ) == 0 ) && ( stat( basePathFile.c_str(), &exact ) == 0 ) && S_ISREG( exact.st_mode );
+#endif
+}
+
+/*
+===============
+R_NormalVarianceBaseFromStore
+
+WP-J12c, fix check 2: true when the base may have come from the prefetch store: the store is serving and the file
+carries only its relative name. That is no lasting reason not to pack it ( the next load reads the loose file ), so a
+pack owed stays for it. A pack's entry, which also carries its relative name, keeps it for one load more at most
+===============
+*/
+static bool R_NormalVarianceBaseFromStore( const nvBaseFile_t& baseFile, const char* generatedName )
+{
+	if( !prefetchServing )
+	{
+		return false;
+	}
+	idStr fileName;
+	idBinaryImage::GetGeneratedFileName( fileName, generatedName );
+	return ( fileName.Cmp( baseFile.fullPath ) == 0 );
+}
+
+/*
+===============
+R_PackNormalVarianceInPlace
+
+WP-J12c, the director's decision 6.2: a plain own base packed into packed and written over its file
+( idBinaryImage::WritePackedGeneratedFile: a temporary file renamed over it ), then its orphan _nv2 side file removed
+( decision 7 ). The temporary file is opened before the bake, so a folder that cannot be written costs no bake: the
+load takes the side file, under fs_savepath if need be, and the next load reads that. False, the base on disk as it
+was, on any failure. Main thread only
+===============
+*/
+static bool R_PackNormalVarianceInPlace( const idBinaryImage& base, const char* generatedName, idBinaryImage& packed, bool showPacifier )
+{
+	idFile* temporary = R_NormalVarianceOpenTemporary( generatedName );
+	if( temporary == NULL )
+	{
+		return false;
+	}
+	if( showPacifier )
+	{
+		commonLocal.LoadPacifierBinarizeFilename( generatedName, "binarize: normal variance packed into its base" );
+		R_NormalVariancePacifierBegin( base.GetFileHeader().width, base.GetFileHeader().height );		// the reviews of 2026-12-01
+	}
+	// a failed bake leaves packed empty, and the write then removes the temporary file
+	packed.PackNormalVarianceFrom( base, showPacifier ? R_NormalVariancePacifierStep : NULL );
+	if( showPacifier )
+	{
+		R_NormalVariancePacifierEnd( generatedName );
+	}
+	const bool written = ( packed.WritePackedGeneratedFile( base.GetFileHeader().sourceFileTime, temporary ) != FILE_NOT_FOUND_TIMESTAMP );
+	if( written )
+	{
+		R_NormalVarianceRemoveSideFile( generatedName );
+	}
+	if( showPacifier )
+	{
+		commonLocal.LoadPacifierBinarizeEnd();
+	}
+	return written;
+}
+#endif
+// ---- END TRACK J ----
+
+// ---- MS ( M-name ): one rule for the load and for PrepareSettingsReload's test ( 2026-12-01 ) ----
+// whether an image takes image_mipFilter's mode-1 chain. A leading '_' is reserved for the engine's own generated or
+// placeholder images ( a render target, a scratch image, or a placeholder such as the decl manager's _emptyName for a
+// material with no image, which no file holds and is defaulted; ImageFromFile's lookup treats such names as built in
+// too ): they never take mode 1, even where a file of that name exists, so a texture of a mod or map must not begin
+// with '_' ( the reviews of 2026-12-01, Neon 4 ). The load took mode 1 for _emptyName while the test did not, so with
+// image_mipFilter 1 on by default it was purged at the second level load of every session
+static bool R_ImageTakesMipFilter( const idStr& name, textureUsage_t usage, cubeFiles_t cubeFiles, textureFilter_t filter )
+{
+	return ( name.Length() > 0 && name[0] != '_' ) && R_UseMipFilterFor2D( usage, cubeFiles, filter );
+}
+// ---- END MS ----
+
 /*
 ===============
 ActuallyLoadImage
@@ -556,6 +1054,25 @@ On exit, the idImage will have a valid OpenGL texture number that can be bound
 */
 void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandList )
 {
+	//puncho - P2b.0.4b: every call is a span, the already-loaded return included; the kind is read off the name only
+	// while spans run. imageBytes is the image's share of imageLoadBytes, so the IMG_* rows sum to the phase rows
+	idScopedLoadSpan imageSpan( SPAN_IMG_MAT );
+	if( imageSpan.IsOn() )
+	{
+		if( imgName.Find( "_lightgrid_", false ) >= 0 )
+		{
+			imageSpan.span = SPAN_IMG_GRID;
+		}
+		else if( imgName.Find( "_envprobe_", false ) >= 0 )
+		{
+			imageSpan.span = SPAN_IMG_PROBE;
+		}
+		else if( generatorFunction )
+		{
+			imageSpan.span = SPAN_IMG_GEN;
+		}
+	}
+
 	// RB: might have been called doubled by nested LoadDeferredImages
 	if( isLoaded )
 	{
@@ -620,11 +1137,26 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	}
 	// RB end
 
+	// ---- MS ( M-name ) ----
+	const bool useMipFilter = R_ImageTakesMipFilter( imgName, usage, cubeFiles, filter );
+	opts.mipFilter = useMipFilter;
+	// ---- END MS ----
+
+	// ---- TRACK J ( WP-J12 ) ----
+	// a reload of a normal map last uploaded from its _nv2 side file: the base file is what the checks below compare
+	if( opts.colorFormat == CFM_NORMAL_DXT5_NV )
+	{
+		opts.colorFormat = CFM_NORMAL_DXT5;
+	}
+	// ---- END TRACK J ----
+
 	// Figure out opts.colorFormat and opts.format so we can make sure the binary image is up to date
 	DeriveOpts();
 
 	idStrStatic< MAX_OSPATH > generatedName = GetName();
-	GetGeneratedName( generatedName, usage, cubeFiles );
+	// ---- MS ( M-name ) ----
+	GetGeneratedName( generatedName, usage, cubeFiles, useMipFilter ? 1 : 0, ( useMipFilter && usage == TD_COVERAGE ) ? opts.coverageThreshold : 0 );
+	// ---- END MS ----
 
 	//if( generatedName.Find( "textures/base_floor/a_stairs_d02", false ) >= 0 )
 	//{
@@ -634,7 +1166,75 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 
 	// RB: try to load the .bimage and skip if sourceFileTime is newer
 	idBinaryImage im( generatedName );
-	binaryFileTime = im.LoadFromGeneratedFile( sourceFileTime );
+	// ---- TRACK J ( WP-J12c ) ----
+	// a normal map's base through a file the loader opens itself, so the trailer after its levels and its length are read
+	// with it ( the director's decision 2 ); every other image as before.
+	// Review fix F6: the trailer's CRC only where the upload's red and blue are read, an engine load with a command list and
+	// the setting on; elsewhere ( the setting off, rbdmap, a front-end load without a command list ) the trailer's magics,
+	// version and length.
+	// Review fix F2: a packed base is written, renamed over the base and its orphan side file removed only by a load that
+	// carries a command list and is not the backend's first bind. Only the main thread's loads do: LoadLevelImages and
+	// LoadDeferredImages ( a level load, reloadImages, the bake commands ), where J-c already writes side files. The game
+	// thread loads through ImageFromFile and TouchImage with no command list, and the backend's binds pass fromBackEnd.
+	// rbdmap converts serially on its one thread
+#if defined( DMAP )
+	const bool verifyTrailer = false;
+	const bool mayWritePacked = true;
+#else
+	const bool verifyTrailer = ( commandList != NULL ) && image_normalVariance.GetBool();
+	const bool mayWritePacked = ( commandList != NULL ) && !fromBackEnd;
+#endif
+	nvBaseFile_t baseFile;
+	idBinaryImage packed( "" );			// a conversion's packed base
+	bool packedBaked = false;			// review fix F1: baked, written or not
+	binaryFileTime = ( usage == TD_BUMP ) ? R_NormalVarianceLoadBase( im, sourceFileTime, baseFile, verifyTrailer ) : im.LoadFromGeneratedFile( sourceFileTime );
+	// ---- END TRACK J ----
+
+	// ---- MS ( M-name ) ----
+	const bool hasSource = ( sourceFileTime != FILE_NOT_FOUND_TIMESTAMP && sourceFileTime != 0 );
+	if( useMipFilter && binaryFileTime == FILE_NOT_FOUND_TIMESTAMP && !hasSource )
+	{
+		idStrStatic< MAX_OSPATH > fallbackName = GetName();
+		GetGeneratedName( fallbackName, usage, cubeFiles );
+		generatedName = fallbackName;
+		im.SetName( generatedName );
+		binaryFileTime = ( usage == TD_BUMP ) ? R_NormalVarianceLoadBase( im, sourceFileTime, baseFile, verifyTrailer ) : im.LoadFromGeneratedFile( sourceFileTime );	// TRACK J ( WP-J12c )
+	}
+	// review fix ( Neon fix check 2 ): a mode-1 file of a block-compressed picture whose levels hold fewer blocks than the
+	// GPU's ( a base not a multiple of 4, written before the fix of Neon's review 1 ) would be read past its end at the
+	// upload; with a source at hand it is stale and built again. Mode 0 and the shipped fallback are not checked
+	if( useMipFilter && hasSource && binaryFileTime != FILE_NOT_FOUND_TIMESTAMP )
+	{
+		const bimageFile_t& m1Header = im.GetFileHeader();
+		const textureFormat_t m1Format = ( textureFormat_t )m1Header.format;
+		if( m1Format == FMT_DXT1 || m1Format == FMT_DXT5 || m1Format == FMT_BC6H || m1Format == FMT_BC7 )
+		{
+			for( int i = 0; i < im.NumImages(); i++ )
+			{
+				const bimageImage_t& m1Level = im.GetImageHeader( i );
+				const int gpuWidth = Max( 1, ( ( m1Header.width + 3 ) & ~3 ) >> m1Level.level );
+				const int gpuHeight = Max( 1, ( ( m1Header.height + 3 ) & ~3 ) >> m1Level.level );
+				if( ( m1Level.width + 3 ) / 4 < ( gpuWidth + 3 ) / 4 || ( m1Level.height + 3 ) / 4 < ( gpuHeight + 3 ) / 4 )
+				{
+					binaryFileTime = FILE_NOT_FOUND_TIMESTAMP;
+					break;
+				}
+			}
+		}
+	}
+	// ---- END MS ----
+
+	// ---- TRACK J ( WP-J12c ) ----
+	// a normal map's base that ends inside its levels ( an engine killed or a disk full while a build without the checked
+	// writer wrote it ): LoadFromGeneratedFile takes the short last read and its source time still matches, so it would
+	// be uploaded, and packed, as it is. Review fix F7: or a whole trailer whose CRC fails ( damaged ). With its source at
+	// hand it is built again instead ( review 14's cut file ); without, it is used as it is, and never packed over
+	const bool baseStale = ( usage == TD_BUMP && binaryFileTime != FILE_NOT_FOUND_TIMESTAMP && R_NormalVarianceBaseStale( baseFile, hasSource ) );
+	if( baseStale )
+	{
+		binaryFileTime = FILE_NOT_FOUND_TIMESTAMP;
+	}
+	// ---- END TRACK J ----
 
 	// BFHACK, do not want to tweak on buildgame so catch these images here
 	if( binaryFileTime == FILE_NOT_FOUND_TIMESTAMP && fileSystem->UsingResourceFiles() )
@@ -685,7 +1285,10 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 			&& ( header.colorFormat == opts.colorFormat )
 			// SRS: handle case when image read is cached and RGB565 format conversion is already done
 			// RB: allow R11G11B10 instead of BC6
-			&& ( header.format == opts.format || ( header.format == FMT_RGBA8 && opts.format == FMT_RGB565 ) || ( header.format == FMT_R11G11B10F && opts.format == FMT_BC6H ) )
+			// VB ( light image banding ): or a makeintensity light image the loader rebuilt from DXT5 as RGBA8
+			&& ( header.format == opts.format || ( header.format == FMT_RGBA8 && opts.format == FMT_RGB565 ) || ( header.format == FMT_R11G11B10F && opts.format == FMT_BC6H )
+				 || ( header.format == FMT_RGBA8 && opts.format == FMT_DXT5 && R_IntensityLightImageName( GetName() ) )
+				 || ( header.format == FMT_DXT5 && opts.format == FMT_RGBA8 && usage == TD_BUMP && !hasSource ) )
 			&& ( header.textureType == opts.textureType )
 																							) )
 	{
@@ -716,12 +1319,25 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 		{
 			binarizeReason = va( "binarize: mismatched color format '%s'", generatedName.c_str() );
 		}
+		else if( header.format != opts.format )
+		{
+			binarizeReason = va( "binarize: mismatched format '%s'", generatedName.c_str() );
+		}
 		else if( header.textureType != opts.textureType )
 		{
 			binarizeReason = va( "binarize: mismatched texture type '%s'", generatedName.c_str() );
 		}
 		//else if( toolUsage )
 		//	binarizeReason = va( "binarize: tool usage '%s'", generatedName.c_str() );
+		// ---- TRACK J ( WP-J12c ) ----
+		if( baseStale )
+		{
+			binarizeReason = va( "binarize: normal map %s '%s'", baseFile.cut ? "cut short" : "damaged", generatedName.c_str() );
+		}
+		// review fix F1: what the base read held says nothing about what this conversion makes ( a mode-1 base rejected for
+		// its block count above could otherwise leave its packed state or its whole levels behind )
+		baseFile = nvBaseFile_t();
+		// ---- END TRACK J ----
 
 		if( cubeFiles == CF_NATIVE || cubeFiles == CF_CAMERA || cubeFiles == CF_QUAKE1 || cubeFiles == CF_SINGLE ||  cubeFiles == CF_PANORAMA )
 		{
@@ -803,6 +1419,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 
 				// default it again because it was unset by AllocImage().PurgeImage()
 				defaulted = true;
+				SetBounceAverage( vec3_zero, vec3_zero );
 
 				// clear the data so it's not left uninitialized
 				idTempArray<byte> clear( opts.width * opts.height * 4 );
@@ -867,15 +1484,57 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 					commonLocal.LoadPacifierBinarizeProgressTotal( opts.width * opts.height );
 				}
 
-				im.Load2DFromMemory( opts.width, opts.height, pic, opts.numLevels, opts.format, opts.colorFormat, opts.gammaMips );
+				// ---- MS ( M-rgba ) ----
+				im.Load2DFromMemory( opts.width, opts.height, pic, opts.numLevels, opts.format, opts.colorFormat, opts.gammaMips, usage, repeat, opts.coverageThreshold, useMipFilter );
+				// ---- END MS ----
 			}
+			// ---- TRACK J ( WP-J12c ) ----
+			// the director's decision 3: a normal map is packed at its conversion, with Distant Bump Roughness on or off, in
+			// the engine and in rbdmap, inside this conversion's pacifier bracket. PackNormalVarianceFrom takes only 2D DXT5
+			// CFM_NORMAL_DXT5 chains of more than one level, either mode, either encoder. Review fix F2: only a load that
+			// may write the packed base bakes; any other ( the game thread's, the backend's first bind ) writes the base
+			// plain as before, with no bake, and marks the image, whose next level load packs it in place
+			if( usage == TD_BUMP )
+			{
+				if( mayWritePacked )
+				{
+#if !defined( DMAP )
+					// the reviews of 2026-12-01 ( Neon 1 ): the bake on this conversion's pacifier, where the load shows it
+					const bool bakePacifier = !fromBackEnd && !globalImages->cacheImages && common->LoadPacifierRunning() && R_NormalVarianceEligible( im );
+					if( bakePacifier )
+					{
+						R_NormalVariancePacifierBegin( im.GetFileHeader().width, im.GetFileHeader().height );
+					}
+					packedBaked = packed.PackNormalVarianceFrom( im, bakePacifier ? R_NormalVariancePacifierStep : NULL );
+					if( bakePacifier )
+					{
+						R_NormalVariancePacifierEnd( generatedName.c_str() );
+					}
+#else
+					packedBaked = packed.PackNormalVarianceFrom( im );
+#endif
+				}
+#if !defined( DMAP )
+				else if( R_NormalVarianceEligible( im ) )
+				{
+					normalVariancePackOwed = true;
+				}
+#endif
+			}
+			// ---- END TRACK J ----
 			commonLocal.LoadPacifierBinarizeEnd();
 
 			Mem_Free( pic );
 		}
 
 		// RB: write the compressed .bimage which contains the optimized GPU format
-		binaryFileTime = im.WriteGeneratedFile( sourceFileTime );
+		// ---- TRACK J ( WP-J12c ) ----
+		// a packed normal map through the checked writer only ( a temporary file renamed over the base, never under
+		// fs_savepath ), its orphan _nv2 side file removed once the packed base is in place. Review fix F1: a failed write
+		// changes nothing on disk and never falls back to the unchecked writer; this load uploads the packed image from
+		// memory, and the next converts again. Any other image: the plain base as before
+		binaryFileTime = R_NormalVarianceWriteConversion( im, packed, packedBaked, sourceFileTime, packedBaked ? R_NormalVarianceOpenTemporary( generatedName ) : NULL );
+		// ---- END TRACK J ----
 	}
 
 #if !defined( DMAP )
@@ -883,22 +1542,103 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	{
 		return;
 	}
+
+	// ---- TRACK J ( WP-J12, WP-J12c ) ----
+	// a normal map's levels carry the bumpiness they lost in red and blue, which the shaders read only with
+	// image_normalVariance on. Three states ( the director's decision 8 ):
+	// - packed: the base holds them itself ( a conversion of this build, or a trailer of this bake or a later one ), and
+	//   is uploaded as it is with the setting on or off, opts.colorFormat CFM_NORMAL_DXT5;
+	// - side file: with the setting on, its _nv2 side file is uploaded in place of the base it was derived from ( same
+	//   header, sizes, x and y ), opts.colorFormat CFM_NORMAL_DXT5_NV;
+	// - plain: the base as it is.
+	// With the setting on, in this order ( decision 6 ): a packed base is uploaded; a plain base with a source, on the main
+	// thread, read from exactly the loose file under fs_basepath a rewrite replaces, is packed in place; anything else ( a
+	// pack, a copy under fs_savepath, no source, production mode, a damaged base, a base the prefetch store served ) takes
+	// its side file, which the backend's first bind only reads ( review fix F1 of J-c ): with none it uploads the base and
+	// marks the image, and the next level load or reloadImages loads it again on the main thread, which packs it or makes
+	// the side file. With the setting off, a base converted plain where packing may not write ( review fix F2 ) is packed
+	// in place the same way. A pack in place that fails is not tried again this session ( review fix F4 ). On any failure
+	// the base as it is
+	idBinaryImage nv( "" );
+	idBinaryImage inPlace( "" );
+	normalVarianceOn = image_normalVariance.GetBool();
+	normalVarianceWanted = false;
+	normalVariancePacked = false;
+	normalVariancePackedChecked = false;
+	nvSideFile_t sideFile = NVS_BASE;
+	const idBinaryImage* uploadFrom = &im;
+	if( usage == TD_BUMP && opts.textureType == DTT_2D && ( opts.format == FMT_DXT5 || opts.format == FMT_RGBA8 ) && opts.colorFormat == CFM_NORMAL_DXT5 && opts.numLevels > 1 )
+	{
+		if( packedBaked )
+		{
+			// review fix F1: baked by this conversion, uploaded from memory whether its write succeeded or not
+			normalVariancePacked = true;
+			normalVariancePackedChecked = true;
+			uploadFrom = &packed;
+		}
+		else if( baseFile.packVersion >= NORMAL_VARIANCE_PACK_VERSION )
+		{
+			normalVariancePacked = true;		// a later bake's too: never rewritten by this one ( decision 2 )
+			normalVariancePackedChecked = baseFile.crcChecked;
+		}
+		else
+		{
+			const bool showPacifier = !fromBackEnd && !globalImages->cacheImages && common->LoadPacifierRunning();
+			if( ( normalVarianceOn || normalVariancePackOwed ) && !fromBackEnd && hasSource && !normalVariancePackFailed && R_NormalVarianceBaseMayPack( baseFile )
+					&& R_NormalVarianceEligible( im ) && R_NormalVarianceBaseIsLoose( baseFile, generatedName ) )
+			{
+				normalVariancePacked = R_PackNormalVarianceInPlace( im, generatedName, inPlace, showPacifier );
+				normalVariancePackFailed = !normalVariancePacked;
+				if( normalVariancePacked )
+				{
+					normalVariancePackedChecked = true;
+					uploadFrom = &inPlace;
+				}
+			}
+			if( !normalVariancePacked && normalVarianceOn )
+			{
+				sideFile = R_LoadNormalVarianceSideFile( im, generatedName, nv, !fromBackEnd, showPacifier );
+			}
+		}
+		// review fix F2: a main-thread load settles a pack owed, packed or not ( a base it may not pack for a lasting
+		// reason, under fs_savepath, in a pack, found by case folding, without a source, ineligible, or after a failed
+		// pack, is not purged again for it ); the backend's first bind leaves it for the next level load, and so does
+		// ( fix check 2 ) a load whose base the prefetch store served
+		if( normalVariancePacked || ( !fromBackEnd && !R_NormalVarianceBaseFromStore( baseFile, generatedName ) ) )
+		{
+			normalVariancePackOwed = false;
+		}
+	}
+	normalVarianceWanted = ( sideFile == NVS_WANTED );
+	if( sideFile == NVS_SIDE )
+	{
+		opts.colorFormat = CFM_NORMAL_DXT5_NV;
+		uploadFrom = &nv;
+	}
+	const idBinaryImage& upload = *uploadFrom;
+	// ---- END TRACK J ----
 #endif
+
+	highPrecisionNormalOn = ( usage == TD_BUMP ) ? image_highPrecisionNormals.GetBool() : false;
 
 	AllocImage();
 
 #if defined( USE_NVRHI ) && !defined( DMAP )
 	commandList->beginTrackingTextureState( texture, nvrhi::AllSubresources, nvrhi::ResourceStates::Common );
 
-	for( int i = 0; i < im.NumImages(); i++ )
+	// ---- TRACK J ( WP-J12 ) ----
+	for( int i = 0; i < upload.NumImages(); i++ )
 	{
-		const bimageImage_t& img = im.GetImageHeader( i );
-		const byte* pic = im.GetImageData( i );
+		const bimageImage_t& img = upload.GetImageHeader( i );
+		const byte* pic = upload.GetImageData( i );
 
 		commandList->writeTexture( texture, img.destZ, img.level, pic, GetRowPitch( opts.format, img.width ) );
 	}
+	// ---- END TRACK J ----
 	commandList->setPermanentTextureState( texture, nvrhi::ResourceStates::ShaderResource );
 	commandList->commitBarriers();
+	backEnd.ResetGraphicsStateCache();
+	R_BounceKeepFromUpload( this, upload, opts );
 #else
 	/*
 	for( int i = 0; i < im.NumImages(); i++ )
@@ -911,7 +1651,8 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 #endif
 
 	isLoaded = true;
-	imageLoadBytes.fetch_add( ( uint64 )StorageSize(), std::memory_order_relaxed );
+	imageSpan.imageBytes = StorageSize();
+	imageLoadBytes.fetch_add( ( uint64 )imageSpan.imageBytes, std::memory_order_relaxed );
 }
 
 void idImage::DeferredLoadImage()
@@ -975,6 +1716,7 @@ void idImage::UploadScratch( const byte* data, int cols, int rows, nvrhi::IComma
 
 		commandList->setPermanentTextureState( texture, nvrhi::ResourceStates::ShaderResource );
 		commandList->commitBarriers();
+		backEnd.ResetGraphicsStateCache();
 #else
 		/*
 		for( int i = 0; i < 6; i++ )
@@ -1005,6 +1747,7 @@ void idImage::UploadScratch( const byte* data, int cols, int rows, nvrhi::IComma
 			//commandList->setPermanentTextureState( texture, nvrhi::ResourceStates::ShaderResource );
 
 			commandList->commitBarriers();
+			backEnd.ResetGraphicsStateCache();
 		}
 #else
 		if( opts.textureType != DTT_2D || usage != TD_LOOKUP_TABLE_RGBA )
@@ -1175,6 +1918,55 @@ void idImage::Print() const
 
 /*
 ===============
+idImage::PrepareSettingsReload
+
+TRACK J ( WP-J12 ), review fix F2: true when the loaded image no longer matches the settings it was loaded under, so
+reloadImages and the next level load reload it whatever its file times, its grace or referencedOutsideLevelLoad:
+- image_mipFilter ( the mips package's test, moved here from Reload ); a change also clears the format and level count
+  the next load derives again;
+- image_normalVariance, for a normal map the bake takes: loaded under the other value, or loaded from its base on the
+  backend's first bind, which may not make its side file ( F1 ). WP-J12c: a normal map uploaded from a packed base
+  matches both values ( the shaders read its red and blue only with the setting on ) and is never purged for it; a
+  plain one loaded with the setting off is, when it turns on, so the next load packs it in place. Review fix F6: a
+  packed one whose trailer's CRC went unchecked ( loaded with the setting off ) is purged once the setting is on, so
+  the next level load checks it. Review fix F2: one converted plain where packing may not write, so the next level load
+  packs it in place. Under DMAP only the first
+===============
+*/
+bool idImage::PrepareSettingsReload()
+{
+	if( !isLoaded )
+	{
+		return false;
+	}
+
+	// ---- MS ( M-name ) ----
+	const bool wantMipFilter = R_ImageTakesMipFilter( imgName, usage, cubeFiles, filter );
+	const bool mipFilterChanged = ( opts.mipFilter != wantMipFilter );
+	// ---- END MS ----
+	const bool hpNormalChanged = ( usage == TD_BUMP ) && ( highPrecisionNormalOn != image_highPrecisionNormals.GetBool() );
+
+#if !defined( DMAP )
+	const bool on = image_normalVariance.GetBool();
+	const bool nvChanged = usage == TD_BUMP && opts.textureType == DTT_2D && ( opts.format == FMT_DXT5 || opts.format == FMT_RGBA8 ) && opts.numLevels > 1
+						   && ( opts.colorFormat == CFM_NORMAL_DXT5 || opts.colorFormat == CFM_NORMAL_DXT5_NV )
+						   && ( ( !normalVariancePacked && normalVarianceOn != on ) || ( on && normalVarianceWanted )
+								|| ( normalVariancePacked && on && !normalVariancePackedChecked )		// review fix F6
+								|| normalVariancePackOwed );												// review fix F2
+#else
+	const bool nvChanged = false;
+#endif
+
+	if( mipFilterChanged || hpNormalChanged )
+	{
+		opts.format = FMT_NONE;
+		opts.numLevels = 0;
+	}
+	return mipFilterChanged || hpNormalChanged || nvChanged;
+}
+
+/*
+===============
 idImage::Reload
 ===============
 */
@@ -1188,8 +1980,13 @@ void idImage::Reload( bool force, nvrhi::ICommandList* commandList )
 		return;
 	}
 
+	// ---- TRACK J ( WP-J12 ): review fix F2, the mips package's test and J12's in one predicate, shared with
+	// idImageManager::BeginLevelLoad ----
+	const bool settingsChanged = PrepareSettingsReload();
+	// ---- END TRACK J ----
+
 	// check file times
-	if( !force )
+	if( !force && !settingsChanged )
 	{
 		ID_TIME_T current;
 		if( cubeFiles == CF_NATIVE || cubeFiles == CF_CAMERA || cubeFiles == CF_QUAKE1 || cubeFiles == CF_SINGLE || cubeFiles == CF_PANORAMA )

@@ -1,0 +1,88 @@
+/*
+===========================================================================
+
+	Track M ( WP-M1d ): func_mediavolume entityDef & starter presets
+
+===========================================================================
+*/
+
+entityDef func_mediavolume
+{
+	"editor_color"				"0.2 0.75 0.85"
+	"editor_mins"				"?"
+	"editor_maxs"				"?"
+
+	"editor_usage"				"Placed volumetric media field (box, ellipsoid, capsule_x, capsule_z). Inside its outline a placement replaces larger placements unless placement=0."
+	"editor_var shape"			"box, ellipsoid, capsule_x (capx), or capsule_z (capz)"
+	"editor_var element"		"element decl name (when r_mediaElements 1) or element slot index (-1 = use volume distance/albedo)"
+	"editor_bool placement"		"1 = replaces larger placements inside outline (default for box/ellipsoid); 0 = additive volume (default for capsules)"
+	"editor_float radius"		"radius in units for ellipsoid/capsule shapes (overrides local cross-section)"
+	"editor_float half_length"	"half length in units along the major axis for capsule_x/capsule_z"
+	"editor_var size"			"x y z full box extents when spawned without brush geometry"
+	"editor_float top"			"world-space Z ceiling of the fog placement"
+	"editor_float tail"			"units above top over which density thins to 1/e (default 16)"
+	"editor_float softness"		"vertical blur width in units (default 12)"
+	"editor_float distance"		"extinction distance D in units (sigma_t = 5.54 / D; 0 = clearing hole)"
+	"editor_float albedo"		"scattering albedo 0..1 (default 0.9)"
+	"editor_var fog_penumbra"	"a or 'a b' horizontal edge softness fraction 0..1"
+	"editor_var fog_falloff"	"linear, smooth, or exponential"
+	"editor_float edge_noise"	"vertical/side displacement amplitude in units (0 = use top_noise)"
+	"editor_float edge_scale"	"edge noise base cell size in units (default 48)"
+	"editor_var edge_type"		"fbm, worley, perlinworley, or steerable"
+	"editor_int edge_octaves"	"edge noise octaves 1..8 (default 3)"
+	"editor_float top_noise"	"top surface relief amplitude in units (default 4)"
+	"editor_float top_noise_scale" "top noise cell size in units (default 96)"
+	"editor_int top_noise_octaves" "top noise octaves 1..8 (default 3)"
+	"editor_float top_noise_drift" "top noise X drift in units/second"
+	"editor_bool start_clear"	"1 = starts cleared until triggered or fogShow()"
+	"editor_float trigger_time"	"seconds over which trigger toggles ramp"
+	"editor_float trigger_top"	"target Z ceiling on trigger"
+	"editor_float trigger_tail"	"target tail on trigger"
+	"editor_float trigger_distance" "target distance on trigger"
+	"editor_bool trigger_clear"	"1 = trigger toggles clear/show state"
+
+	"spawnclass"				"idMediaVolume"
+	"shape"						"box"
+	"element"					"-1"
+	"softness"					"12"
+	"tail"						"16"
+	"distance"					"256"
+	"albedo"					"0.9"
+	"fog_penumbra"				"0.3"
+	"fog_falloff"				"smooth"
+}
+
+entityDef func_mediavolume_mist
+{
+	"inherit"					"func_mediavolume"
+	"editor_usage"				"Low-lying mist placement backed by element decl 'mist'."
+	"element"					"mist"
+	"distance"					"256"
+	"albedo"					"0.89"
+	"softness"					"12"
+	"edge_type"					"fbm"
+}
+
+entityDef func_mediavolume_smoke
+{
+	"inherit"					"func_mediavolume"
+	"editor_usage"				"Dark billowing smoke volume backed by element decl 'smoke'."
+	"element"					"smoke"
+	"distance"					"96"
+	"albedo"					"0.39"
+	"softness"					"16"
+	"edge_type"					"perlinworley"
+}
+
+entityDef func_mediavolume_steam
+{
+	"inherit"					"func_mediavolume"
+	"editor_usage"				"Additive directional steam capsule plume backed by element decl 'steam'."
+	"shape"						"capsule_z"
+	"placement"					"0"
+	"element"					"steam"
+	"distance"					"64"
+	"albedo"					"0.96"
+	"softness"					"18"
+	"edge_type"					"steerable"
+}

@@ -75,6 +75,15 @@ typedef struct
 	int						numFragments;
 	int						numCorners;		// tri corners coloured by DressDecalsPostTjunction
 	int						numBandCorners;	// of those, the ones with alpha below 1
+	// ---- WP-DL1 ( Wave 3D ): brush-blend dual-layer projection fields ----
+	bool					brushBlend;
+	int						decalProjId;	// 1-based index into dmapGlobals.decalProjs when brushBlend == true
+	int						decalMode;		// 0 = full, 1 = normalAO, 2 = heightPbr
+	float					heightSharpness;
+	float					opacity;
+	idVec3					origin;
+	idVec3					projNormal;
+	float					halfDepth;
 } decalProjector_t;
 
 // the projectors of the map being compiled. Filled by DressDecalsPreOptimize and not
@@ -191,8 +200,28 @@ static bool ParseDecalProjector( int entityNum, decalProjector_t& projector )
 	{
 		common->Warning( "func_decal '%s': fade %g clamped to %g (0 to depth/2 = %g)", name.c_str(), mapFade, fade, halfDepth );
 	}
-	const bool parallel = args.GetBool( "parallel", "0" );
+	const bool brushBlend = args.GetBool( "brushBlend", "0" );
+	const bool parallel = brushBlend ? true : args.GetBool( "parallel", "0" );
 	const idVec3 origin = args.GetVector( "origin" );
+
+	int decalMode = 0;
+	const char* blendModeStr = args.GetString( "blendMode", "full" );
+	if( !idStr::Icmp( blendModeStr, "normalAO" ) )
+	{
+		decalMode = 1;
+	}
+	else if( !idStr::Icmp( blendModeStr, "heightPbr" ) )
+	{
+		decalMode = 2;
+	}
+	else if( idStr::Icmp( blendModeStr, "full" ) != 0 )
+	{
+		common->Warning( "func_decal '%s': unknown blendMode '%s', defaulting to 'full'", name.c_str(), blendModeStr );
+	}
+	const float rawSharpness = args.GetFloat( "heightSharpness", "0.15" );
+	const float heightSharpness = ( rawSharpness == rawSharpness ) ? idMath::ClampFloat( 0.01f, 0.45f, rawSharpness ) : 0.15f;
+	const float rawOpacity = args.GetFloat( "opacity", "1" );
+	const float opacity = ( rawOpacity == rawOpacity ) ? idMath::ClampFloat( 0.0f, 1.0f, rawOpacity ) : 1.0f;
 
 	// axis[0] points out of the surface the decal goes on; axis[0], axis[1], axis[2] is a
 	// right-handed frame, which makes the winding below face +axis[0]
@@ -262,6 +291,14 @@ static bool ParseDecalProjector( int entityNum, decalProjector_t& projector )
 	projector.numFragments = 0;
 	projector.numCorners = 0;
 	projector.numBandCorners = 0;
+	projector.brushBlend = brushBlend;
+	projector.decalProjId = 0;
+	projector.decalMode = decalMode;
+	projector.heightSharpness = heightSharpness;
+	projector.opacity = opacity;
+	projector.origin = origin;
+	projector.projNormal = axis[0];
+	projector.halfDepth = halfDepth;
 	if( !idDecalProjection::CreateParms( projector.parms, winding, projectionOrigin, parallel, fade, material, 0 ) )
 	{
 		// cannot happen with four points, kept so a change to the winding cannot pass silently
@@ -280,7 +317,7 @@ Fans a clipped fragment into tris in its vertex order, which is the source tri's
 AddMapTriToAreas puts the coplanar fragment on the same side of the source's BSP plane.
 ====================
 */
-static void EmitDecalWinding( const idFixedWinding& w, const idMaterial* material, void* mergeGroup, const idVec3& normal, idList<mapTri_t>& tris )
+static void EmitDecalWinding( const idFixedWinding& w, const idMaterial* material, void* mergeGroup, int decalFallbackId, const idVec3& normal, idList<mapTri_t>& tris )
 {
 	for( int i = 2; i < w.GetNumPoints(); i++ )
 	{
@@ -290,6 +327,7 @@ static void EmitDecalWinding( const idFixedWinding& w, const idMaterial* materia
 		memset( &tri, 0, sizeof( tri ) );
 		tri.material = material;
 		tri.mergeGroup = mergeGroup;
+		tri.decalFallback = decalFallbackId;
 		for( int k = 0; k < 3; k++ )
 		{
 			const idVec5& point = w[corners[k]];
@@ -298,6 +336,181 @@ static void EmitDecalWinding( const idFixedWinding& w, const idMaterial* materia
 			tri.v[k].SetNormal( normal );
 		}
 	}
+}
+
+/*
+====================
+SplitTriByDecalBox
+
+Splits a host triangle against the 6 bounding planes of a brushBlend func_decal so only the
+sub-polygon inside the decal box becomes a dual-layer split surface while outside fragments
+remain normal single-layer geometry with intact UVs, normals, tangents, and vertex colors.
+====================
+*/
+static bool SplitTriByDecalBox( const mapTri_t* srcTri, const decalProjectionParms_t& parms, mapTri_t** outInside, mapTri_t** outOutside )
+{
+	*outInside = NULL;
+	*outOutside = NULL;
+
+	static const int MAX_SPLIT_VERTS = 32;
+	struct polyVerts_t
+	{
+		int			num;
+		idDrawVert	v[MAX_SPLIT_VERTS];
+	};
+
+	auto fanPolyToList = [&]( const polyVerts_t& poly, int decalProjId, mapTri_t** listHead )
+	{
+		if( poly.num < 3 )
+		{
+			return;
+		}
+		for( int i = 2; i < poly.num; i++ )
+		{
+			const idVec3 e1 = poly.v[i - 1].xyz - poly.v[0].xyz;
+			const idVec3 e2 = poly.v[i].xyz - poly.v[0].xyz;
+			if( e1.Cross( e2 ).LengthSqr() < 1e-8f )
+			{
+				continue;
+			}
+			mapTri_t* t = CopyMapTri( srcTri );
+			t->decalProj = decalProjId;
+			t->decalFallback = 0;
+			t->v[0] = poly.v[0];
+			t->v[1] = poly.v[i - 1];
+			t->v[2] = poly.v[i];
+			t->next = *listHead;
+			*listHead = t;
+		}
+	};
+
+	polyVerts_t poly;
+	poly.num = 3;
+	poly.v[0] = srcTri->v[0];
+	poly.v[1] = srcTri->v[1];
+	poly.v[2] = srcTri->v[2];
+
+	mapTri_t* outsideList = NULL;
+	const float onEpsilon = 0.05f;
+
+	for( int p = 0; p < NUM_DECAL_BOUNDING_PLANES; p++ )
+	{
+		const idPlane& plane = parms.boundingPlanes[p];
+		float dists[MAX_SPLIT_VERTS];
+		int sides[MAX_SPLIT_VERTS];
+		int numFront = 0;
+		int numBack = 0;
+
+		for( int i = 0; i < poly.num; i++ )
+		{
+			dists[i] = plane.Distance( poly.v[i].xyz );
+			if( dists[i] > onEpsilon )
+			{
+				sides[i] = 1;
+				numFront++;
+			}
+			else if( dists[i] < -onEpsilon )
+			{
+				sides[i] = -1;
+				numBack++;
+			}
+			else
+			{
+				sides[i] = 0;
+			}
+		}
+
+		if( numBack == 0 )
+		{
+			FreeTriList( outsideList );
+			return false;
+		}
+		if( numFront == 0 )
+		{
+			continue;
+		}
+
+		polyVerts_t frontPoly;
+		polyVerts_t backPoly;
+		frontPoly.num = 0;
+		backPoly.num = 0;
+		bool overflow = false;
+
+		for( int i = 0; i < poly.num; i++ )
+		{
+			const int next = ( i + 1 ) % poly.num;
+			if( sides[i] == 0 )
+			{
+				if( frontPoly.num >= MAX_SPLIT_VERTS || backPoly.num >= MAX_SPLIT_VERTS )
+				{
+					overflow = true;
+					break;
+				}
+				frontPoly.v[frontPoly.num++] = poly.v[i];
+				backPoly.v[backPoly.num++] = poly.v[i];
+				continue;
+			}
+			if( sides[i] > 0 )
+			{
+				if( frontPoly.num >= MAX_SPLIT_VERTS )
+				{
+					overflow = true;
+					break;
+				}
+				frontPoly.v[frontPoly.num++] = poly.v[i];
+			}
+			else
+			{
+				if( backPoly.num >= MAX_SPLIT_VERTS )
+				{
+					overflow = true;
+					break;
+				}
+				backPoly.v[backPoly.num++] = poly.v[i];
+			}
+
+			if( sides[next] != 0 && sides[next] != sides[i] )
+			{
+				const float denom = dists[i] - dists[next];
+				const float frac = ( idMath::Fabs( denom ) > 1e-6f ) ? idMath::ClampFloat( 0.0f, 1.0f, dists[i] / denom ) : 0.5f;
+				idDrawVert mid;
+				mid.LerpAll( poly.v[i], poly.v[next], frac );
+				if( frontPoly.num >= MAX_SPLIT_VERTS || backPoly.num >= MAX_SPLIT_VERTS )
+				{
+					overflow = true;
+					break;
+				}
+				frontPoly.v[frontPoly.num++] = mid;
+				backPoly.v[backPoly.num++] = mid;
+			}
+		}
+
+		if( overflow )
+		{
+			FreeTriList( outsideList );
+			return false;
+		}
+
+		fanPolyToList( frontPoly, 0, &outsideList );
+		poly = backPoly;
+		if( poly.num < 3 )
+		{
+			FreeTriList( outsideList );
+			return false;
+		}
+	}
+
+	mapTri_t* insideList = NULL;
+	fanPolyToList( poly, 1, &insideList );
+	if( insideList == NULL )
+	{
+		FreeTriList( outsideList );
+		return false;
+	}
+
+	*outInside = insideList;
+	*outOutside = outsideList;
+	return true;
 }
 
 /*
@@ -320,6 +533,26 @@ void DressDecalsPreOptimize( uEntity_t* e )
 		decalProjector_t projector;
 		if( ParseDecalProjector( i, projector ) )
 		{
+			if( projector.brushBlend )
+			{
+				const decalProjectionParms_t& parms = projector.parms;
+				dmapDecalProj_t& dp = dmapGlobals.decalProjs.Alloc();
+				dp.name = DecalName( projector.entityNum );
+				dp.material = parms.material;
+				dp.sPlane = parms.textureAxis[0].ToVec4();
+				dp.tPlane = parms.textureAxis[1].ToVec4();
+				dp.farFadePlane.Set(
+					projector.projNormal.x / projector.halfDepth,
+					projector.projNormal.y / projector.halfDepth,
+					projector.projNormal.z / projector.halfDepth,
+					-( projector.projNormal * projector.origin ) / projector.halfDepth );
+				dp.projNormal = projector.projNormal;
+				dp.invFadeDepth = ( parms.fadeDepth > 0.0f ) ? ( projector.halfDepth / parms.fadeDepth ) : 0.0f;
+				dp.heightSharpness = projector.heightSharpness;
+				dp.opacity = projector.opacity;
+				dp.decalMode = projector.decalMode;
+				projector.decalProjId = dmapGlobals.decalProjs.Num();	// 1-based!
+			}
 			decalProjectors.Append( projector );
 		}
 	}
@@ -327,6 +560,167 @@ void DressDecalsPreOptimize( uEntity_t* e )
 	if( decalProjectors.Num() == 0 )
 	{
 		return;
+	}
+
+	auto decalBrushBlendHostEligible = []( const optimizeGroup_t* group ) -> bool
+	{
+		if( group == NULL || group->decalProj > 0 || group->decalFallback > 0 || group->emissivePanel > 0 || group->material == NULL )
+		{
+			return false;
+		}
+		const idMaterial* mat = group->material;
+		if( !mat->AllowOverlays() || !mat->ReceivesLighting() || mat->NoFragment() || ( mat->IsDiscrete() && mat->GetSort() == SS_DECAL ) )
+		{
+			return false;
+		}
+		if( mat->Coverage() == MC_TRANSLUCENT
+				|| mat->Deform() != DFRM_NONE
+				|| !mat->CanForwardList()
+				|| mat->TestMaterialFlag( MF_UNLIT )
+				|| mat->TestMaterialFlag( MF_PPR )
+				|| mat->TestMaterialFlag( MF_DUAL_LAYER )
+				|| mat->TestMaterialFlag( MF_DECAL_NORMALS )
+				|| ( mat->TestMaterialFlag( MF_RETROREFLECTIVE ) && mat->GetRetroWeight() > 0.0f ) )
+		{
+			return false;
+		}
+		return true;
+	};
+
+	auto boundTriList = []( const mapTri_t* triList, idBounds& outBounds )
+	{
+		outBounds.Clear();
+		for( const mapTri_t* t = triList; t != NULL; t = t->next )
+		{
+			outBounds.AddPoint( t->v[0].xyz );
+			outBounds.AddPoint( t->v[1].xyz );
+			outBounds.AddPoint( t->v[2].xyz );
+		}
+	};
+
+	// WP-DL1 ( Wave 3D ): split overlapping eligible host world geometry into dual-layer tagged groups
+	// BEFORE discrete clipping, so discrete fragments only receive decalFallback on host surfaces
+	// actually claimed by the matching projector (first brushBlend projector wins on overlap).
+	int totalSplitHostTris = 0;
+	for( int p = 0; p < decalProjectors.Num(); p++ )
+	{
+		const decalProjector_t& projector = decalProjectors[p];
+		if( !projector.brushBlend || projector.decalProjId <= 0 )
+		{
+			continue;
+		}
+		const decalProjectionParms_t& parms = projector.parms;
+		const int projId = projector.decalProjId;
+		int projInsideTris = 0;
+
+		for( int a = 0; a < e->numAreas; a++ )
+		{
+			idList<optimizeGroup_t*> origGroups;
+			for( optimizeGroup_t* g = e->areas[a].groups; g; g = g->nextGroup )
+			{
+				origGroups.Append( g );
+			}
+
+			for( int gi = 0; gi < origGroups.Num(); gi++ )
+			{
+				optimizeGroup_t* group = origGroups[gi];
+				if( !decalBrushBlendHostEligible( group ) )
+				{
+					continue;
+				}
+
+				mapTri_t* newGroupTris = NULL;
+				mapTri_t* insideList = NULL;
+
+				for( mapTri_t* tri = group->triList; tri != NULL; )
+				{
+					mapTri_t* nextTri = tri->next;
+					tri->next = NULL;
+
+					idBounds triBounds( tri->v[0].xyz );
+					triBounds.AddPoint( tri->v[1].xyz );
+					triBounds.AddPoint( tri->v[2].xyz );
+
+					bool didSplit = false;
+					if( parms.projectionBounds.IntersectsBounds( triBounds ) )
+					{
+						idPlane triPlane;
+						PlaneForTri( tri, triPlane );
+						if( triPlane.Normal() * parms.boundingPlanes[NUM_DECAL_BOUNDING_PLANES - 2].Normal() >= -0.1f )
+						{
+							idFixedWinding testW;
+							if( idDecalProjection::ClipTriangle( parms, tri->v[0].xyz, tri->v[1].xyz, tri->v[2].xyz, ( 1 << NUM_DECAL_BOUNDING_PLANES ) - 1, testW ) )
+							{
+								mapTri_t* partIn = NULL;
+								mapTri_t* partOut = NULL;
+								if( SplitTriByDecalBox( tri, parms, &partIn, &partOut ) )
+								{
+									FreeTri( tri );
+									for( mapTri_t* it = partIn; it != NULL; it = it->next )
+									{
+										it->decalProj = projId;
+										projInsideTris++;
+									}
+									insideList = MergeTriLists( insideList, partIn );
+									newGroupTris = MergeTriLists( newGroupTris, partOut );
+									didSplit = true;
+								}
+							}
+						}
+					}
+
+					if( !didSplit )
+					{
+						tri->next = newGroupTris;
+						newGroupTris = tri;
+					}
+					tri = nextTri;
+				}
+
+				if( insideList != NULL )
+				{
+					idBounds insideBounds;
+					boundTriList( insideList, insideBounds );
+					if( newGroupTris == NULL )
+					{
+						// Entire group fell inside decal box: mutate in place so no empty group reaches HashTriangles
+						group->triList = insideList;
+						group->bounds = insideBounds;
+						group->decalProj = projId;
+						group->decalFallback = 0;
+					}
+					else
+					{
+						idBounds outsideBounds;
+						boundTriList( newGroupTris, outsideBounds );
+						group->triList = newGroupTris;
+						group->bounds = outsideBounds;
+
+						optimizeGroup_t* splitGroup = ( optimizeGroup_t* )Mem_Alloc( sizeof( *splitGroup ), TAG_TOOLS );
+						*splitGroup = *group;
+						splitGroup->triList = insideList;
+						splitGroup->bounds = insideBounds;
+						splitGroup->regeneratedTris = NULL;
+						splitGroup->surfaceEmited = false;
+						splitGroup->decalProj = projId;
+						splitGroup->decalFallback = 0;
+						splitGroup->nextGroup = group->nextGroup;
+						group->nextGroup = splitGroup;
+					}
+				}
+				else
+				{
+					group->triList = newGroupTris;
+				}
+			}
+		}
+
+		totalSplitHostTris += projInsideTris;
+		common->Printf( "func_decal '%s' (brushBlend): %i host tris\n", DecalName( projector.entityNum ).c_str(), projInsideTris );
+	}
+	if( totalSplitHostTris > 0 )
+	{
+		common->Printf( "%5i func_decal brushBlend host tris\n", totalSplitHostTris );
 	}
 
 	// from here on the list does not change: &decalProjectors[p] is the merge group of the
@@ -367,6 +761,8 @@ void DressDecalsPreOptimize( uEntity_t* e )
 				assert( ( const byte* )group->mergeGroup < ( const byte* )&decalProjectors[0] ||
 						( const byte* )group->mergeGroup > ( const byte* )&decalProjectors[decalProjectors.Num() - 1] + 1 );
 
+				const int fallbackId = ( projector.brushBlend && projector.decalProjId > 0 && group->decalProj == projector.decalProjId ) ? projector.decalProjId : 0;
+
 				for( const mapTri_t* tri = group->triList; tri; tri = tri->next )
 				{
 					// Prelight has not set the group bounds yet
@@ -396,7 +792,7 @@ void DressDecalsPreOptimize( uEntity_t* e )
 						const int side = fw.Split( &back, parms.fadePlanes[0], 0.1f );
 						if( side == SIDE_CROSS )
 						{
-							EmitDecalWinding( back, parms.material, bandGroup, plane.Normal(), decalTris );
+							EmitDecalWinding( back, parms.material, bandGroup, fallbackId, plane.Normal(), decalTris );
 							projector.numFragments++;
 						}
 						else if( side == SIDE_BACK )
@@ -404,7 +800,7 @@ void DressDecalsPreOptimize( uEntity_t* e )
 							fwGroup = bandGroup;
 						}
 					}
-					EmitDecalWinding( fw, parms.material, fwGroup, plane.Normal(), decalTris );
+					EmitDecalWinding( fw, parms.material, fwGroup, fallbackId, plane.Normal(), decalTris );
 					projector.numFragments++;
 				}
 			}

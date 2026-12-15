@@ -70,7 +70,26 @@ const char* renderLogMainBlockLabels[] =
 	ASSERT_ENUM_STRING( MRB_VOLUMETRICS_APPLY,				27 ),
 	ASSERT_ENUM_STRING( MRB_DRAW_INTERACTIONS_TRANSLUCENT,	28 ),
 	// ---- END X0 ----
-	ASSERT_ENUM_STRING( MRB_TOTAL,							29 )
+	ASSERT_ENUM_STRING( MRB_SUPERSAMPLE,					29 ),	// TRACK J ( WP-J32 )
+	ASSERT_ENUM_STRING( MRB_MSAA_DEPTH,						30 ),	// TRACK J ( WP-J17 )
+	ASSERT_ENUM_STRING( MRB_MSAA_COPY,						31 ),
+	ASSERT_ENUM_STRING( MRB_MSAA_RESOLVE,					32 ),
+	ASSERT_ENUM_STRING( MRB_MSAA_SEED,						33 ),
+	// ---- TRACK T ( WP-T1 ) ----
+	ASSERT_ENUM_STRING( MRB_SOFT_PARTICLE_DEPTH,			34 ),
+	// ---- END TRACK T ----
+	// ---- TRACK K ( WP-K4 ) ----
+	ASSERT_ENUM_STRING( MRB_SSR_DEPTH,						35 ),
+	ASSERT_ENUM_STRING( MRB_SSR_COLOR,						36 ),
+	// ---- TRACK K end ----
+	// ---- TRACK K ( WP-K5 ) ----
+	ASSERT_ENUM_STRING( MRB_SSR_TRACE,						37 ),
+	ASSERT_ENUM_STRING( MRB_SSR_RESOLVE,					38 ),
+	// ---- TRACK K end ----
+	// ---- TRACK L ( WP-L1 ) ----
+	ASSERT_ENUM_STRING( MRB_LIGHT_FROXELS,					39 ),
+	// ---- TRACK L end ----
+	ASSERT_ENUM_STRING( MRB_TOTAL,							40 )
 };
 
 // ---- X0: frame-level main blocks (renderer upgrade seams) ----
@@ -193,7 +212,7 @@ void idRenderLog::OpenMainBlock( renderLogMainBlock_t block )
 		// exactly as before ( D71 )
 		if( r_logLevel.GetInteger() > 0 )
 		{
-			const uint32 bit = ( uint32 )BIT( block );
+			const uint64 bit = 1ull << block;		// TRACK J ( WP-J17 ): 64 bits
 
 			// a block opened twice in one frame only gets its first pair timed ( the timer slot is
 			// claimed by the first open ); warn once per block, frame-level blocks excepted. The
@@ -218,6 +237,8 @@ void idRenderLog::OpenMainBlock( renderLogMainBlock_t block )
 		if( !timerUsed[ timerIndex ] )
 		{
 			commandList->beginTimerQuery( timerQueries[ timerIndex ] );
+			//puncho - a timer query ends the active render pass on Vulkan, so the cached graphics state is gone
+			backEnd.ResetGraphicsStateCache();
 		}
 	}
 }
@@ -243,7 +264,7 @@ void idRenderLog::CloseMainBlock( int _block )
 		// Gated on r_logLevel like the open side ( D71 )
 		if( r_logLevel.GetInteger() > 0 )
 		{
-			const uint32 bit = ( uint32 )BIT( block );
+			const uint64 bit = 1ull << block;		// TRACK J ( WP-J17 ): 64 bits
 
 			// a close of a block that is not open: warn once per block
 			if( !( mainBlocksOpen & bit ) && !( mainBlocksWarned & bit ) )
@@ -263,6 +284,8 @@ void idRenderLog::CloseMainBlock( int _block )
 		{
 			commandList->endTimerQuery( timerQueries[ timerIndex ] );
 			timerUsed[ timerIndex ] = true;
+			//puncho - a timer query ends the active render pass on Vulkan, so the cached graphics state is gone
+			backEnd.ResetGraphicsStateCache();
 		}
 	}
 
@@ -287,7 +310,7 @@ void idRenderLog::FetchGPUTimers( backEndCounters_t& pc )
 	{
 		for( int i = 0; i < MRB_TOTAL; i++ )
 		{
-			const uint32 bit = ( uint32 )BIT( i );
+			const uint64 bit = 1ull << i;		// TRACK J ( WP-J17 ): 64 bits
 
 			if( ( mainBlocksOpen & bit ) && !( mainBlocksWarned & bit ) )
 			{
@@ -426,6 +449,58 @@ void idRenderLog::FetchGPUTimers( backEndCounters_t& pc )
 					pc.gpuInteractionsTranslucentMicroSec = time;
 					break;
 				// ---- END X0 ----
+
+				// ---- TRACK J ( WP-J32 ): the shrink ( 0 in a frame without a scaled view ) ----
+				case MRB_SUPERSAMPLE:
+					pc.gpuSupersampleMicroSec = time;
+					break;
+				// ---- END TRACK J ----
+
+				// ---- TRACK J ( WP-J17 ): 0 in a frame without a multisampled main view ----
+				case MRB_MSAA_DEPTH:
+					pc.gpuMsaaDepthMicroSec = time;
+					break;
+
+				case MRB_MSAA_COPY:
+					pc.gpuMsaaCopyMicroSec = time;
+					break;
+
+				case MRB_MSAA_SEED:
+					pc.gpuMsaaSeedMicroSec = time;
+					break;
+
+				case MRB_MSAA_RESOLVE:
+					pc.gpuMsaaResolveMicroSec = time;
+					break;
+				// ---- END TRACK J ----
+				// ---- TRACK T ( WP-T1 ) ----
+				case MRB_SOFT_PARTICLE_DEPTH:
+					pc.gpuSoftParticleDepthMicroSec = time;
+					break;
+				// ---- END TRACK T ----
+				// ---- TRACK K ( WP-K4 ): 0 in a frame without a tagged surface in the main view ----
+				case MRB_SSR_DEPTH:
+					pc.gpuSsrDepthMicroSec = time;
+					break;
+
+				case MRB_SSR_COLOR:
+					pc.gpuSsrColorMicroSec = time;
+					break;
+				// ---- TRACK K end ----
+				// ---- TRACK K ( WP-K5 ) ----
+				case MRB_SSR_TRACE:
+					pc.gpuSsrTraceMicroSec = time;
+					break;
+
+				case MRB_SSR_RESOLVE:
+					pc.gpuSsrResolveMicroSec = time;
+					break;
+				// ---- TRACK K end ----
+				// ---- TRACK L ( WP-L1 ) ----
+				case MRB_LIGHT_FROXELS:
+					pc.gpuLightFroxelsMicroSec = time;
+					break;
+				// ---- TRACK L end ----
 
 				default:
 					break;

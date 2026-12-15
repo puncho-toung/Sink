@@ -34,14 +34,66 @@ const static int NUM_SYSTEM_OPTIONS_OPTIONS = 8;
 
 extern idCVar r_graphicsAPI;
 extern idCVar r_antiAliasing;
-extern idCVar r_useFilmicPostFX;
+extern idCVar r_filmGrain;		// WP-J3: the grain's bar in place of r_useFilmicPostFX's toggle
+extern idCVar r_useFilmicPostFX;	// WP-J3: at 0 the grain's bar is greyed out
 extern idCVar r_swapInterval;
 extern idCVar s_volume_dB;
 extern idCVar r_exposure; // RB: use this to control HDR exposure or brightness in LDR mode
 extern idCVar r_lightScale;
-extern idCVar r_useSSR;
+extern idCVar r_ssr;		// TRACK K ( WP-K6 ): the Screen Reflections row
 extern idCVar r_viewDistance;
 extern idCVar r_distanceCull;
+
+// The bloom's two bars ( track G, 2026-11-25; the glow's since WP-G3, and since WP-G4 there is no other bloom ):
+// r_bloomGlow and r_bloomGlowTail in whole notches, like the view distance, so that a step always moves the value.
+// A notch is a round number of hundredths, divided by 100 last, which puts each default exactly on a notch ( the
+// glow 0.24 = notch 24, the tail 0.34 = notch 12 ): a step right and a step left give the default's own float back,
+// and leaving the screen then does not count as a change. The strength's bar ends at a glow of 1; the console still
+// takes values up to 4, and the bar shows them full. The round trip also rests on idStr( float ) keeping six
+// decimals, which a notch's four need
+static const float BLOOM_TAIL_AT_NOTCH_0 = 25.0f;		// in hundredths: 0.25, the cvar's lower bound
+static const float BLOOM_TAIL_PER_NOTCH = 0.75f;		// in hundredths: notch 100 = 1.0
+static const float BLOOM_GLOW_PER_NOTCH = 1.0f;			// in hundredths: notch 100 = r_bloomGlow 1 ( the default 0.24 is notch 24; the console takes up to 4 )
+extern idCVar r_bloomGlow;
+extern idCVar r_bloomGlowTail;
+
+/*
+========================
+BloomStrengthNotch
+========================
+*/
+static int BloomStrengthNotch()
+{
+	// the bar is the glow's brightness, 0 to 1
+	return idMath::ClampInt( 0, 100, idMath::Ftoi( r_bloomGlow.GetFloat() * 100.0f / BLOOM_GLOW_PER_NOTCH + 0.5f ) );
+}
+
+/*
+========================
+BloomTailNotch
+========================
+*/
+static int BloomTailNotch()
+{
+	return idMath::ClampInt( 0, 100, idMath::Ftoi( ( r_bloomGlowTail.GetFloat() * 100.0f - BLOOM_TAIL_AT_NOTCH_0 ) / BLOOM_TAIL_PER_NOTCH + 0.5f ) );
+}
+
+/*
+========================
+FilmGrainNotch
+
+WP-J3: the grain's bar, r_filmGrain 0 to 0.1 in thousandths, divided by 1000 last as the bloom's notches are, so the
+default 0.03 is notch 30 and a step there and back gives its own float
+========================
+*/
+static int FilmGrainNotch()
+{
+	return idMath::ClampInt( 0, 100, idMath::Ftoi( r_filmGrain.GetFloat() * 1000.0f + 0.5f ) );
+}
+
+// WP-J3: the grain bar's help line, and the one it shows while r_useFilmicPostFX is 0 ( ShowScreen )
+static const char* FILM_GRAIN_HELP = "A fine grain over the picture, as on film: strongest in the mid-tones, none in pure black or white. The lowest notch shows none.";
+static const char* FILM_GRAIN_OFF_HELP = "Off while r_useFilmicPostFX is 0: set it to 1 in the console.";
 
 /*
 ========================
@@ -147,7 +199,7 @@ void idMenuScreen_Shell_SystemOptions::Initialize( idMenuHandler* data )
 
 	control = new( TAG_SWF ) idMenuWidget_ControlButton();
 	control->SetOptionType( OPTION_SLIDER_TEXT );
-	control->SetLabel( "Blood Reflections" );
+	control->SetLabel( "Screen Reflections" );	// TRACK K ( WP-K6 ): was "Blood Reflections" ( r_useSSR ); now r_ssr, the blood stage with it
 	control->SetDataSource( &systemData, idMenuDataSource_SystemSettings::SYSTEM_FIELD_BLOOD_REFLECTIONS );
 	control->SetupEvents( DEFAULT_REPEAT_TIME, options->GetChildren().Num() );
 	control->AddEventAction( WIDGET_EVENT_PRESS ).Set( WIDGET_ACTION_COMMAND, idMenuDataSource_SystemSettings::SYSTEM_FIELD_BLOOD_REFLECTIONS );
@@ -161,13 +213,17 @@ void idMenuScreen_Shell_SystemOptions::Initialize( idMenuHandler* data )
 	control->AddEventAction( WIDGET_EVENT_PRESS ).Set( WIDGET_ACTION_COMMAND, idMenuDataSource_SystemSettings::SYSTEM_FIELD_LODBIAS );
 	options->AddChild( control );*/
 
+	// ---- WP-J3: the grain's bar in place of the "Filmic Post FX" toggle, as in the System Options panel ( this
+	// screen is the fallback where ImGui is not up ) ----
 	control = new( TAG_SWF ) idMenuWidget_ControlButton();
-	control->SetOptionType( OPTION_SLIDER_TEXT );
-	control->SetLabel( "Filmic Post FX" );
-	control->SetDataSource( &systemData, idMenuDataSource_SystemSettings::SYSTEM_FIELD_FILMIC_POSTFX );
-	control->SetupEvents( DEFAULT_REPEAT_TIME, options->GetChildren().Num() );
-	control->AddEventAction( WIDGET_EVENT_PRESS ).Set( WIDGET_ACTION_COMMAND, idMenuDataSource_SystemSettings::SYSTEM_FIELD_FILMIC_POSTFX );
+	control->SetOptionType( OPTION_SLIDER_BAR );
+	control->SetLabel( "Film Grain" );
+	control->SetDescription( FILM_GRAIN_HELP );
+	control->SetDataSource( &systemData, idMenuDataSource_SystemSettings::SYSTEM_FIELD_FILM_GRAIN );
+	control->SetupEvents( 2, options->GetChildren().Num() );
+	control->AddEventAction( WIDGET_EVENT_PRESS ).Set( WIDGET_ACTION_COMMAND, idMenuDataSource_SystemSettings::SYSTEM_FIELD_FILM_GRAIN );
 	options->AddChild( control );
+	// ---- END WP-J3 ----
 
 	control = new( TAG_SWF ) idMenuWidget_ControlButton();
 	control->SetOptionType( OPTION_SLIDER_TEXT );
@@ -177,6 +233,25 @@ void idMenuScreen_Shell_SystemOptions::Initialize( idMenuHandler* data )
 	control->AddEventAction( WIDGET_EVENT_PRESS ).Set( WIDGET_ACTION_COMMAND, idMenuDataSource_SystemSettings::SYSTEM_FIELD_CRT_POSTFX );
 	options->AddChild( control );
 	// RB end
+
+	// track G: the bloom's strength and tail. A row's place here is its field's place in systemSettingFields_t
+	control = new( TAG_SWF ) idMenuWidget_ControlButton();
+	control->SetOptionType( OPTION_SLIDER_BAR );
+	control->SetLabel( "Bloom Strength" );
+	control->SetDescription( "How much of the picture is the glow around bright things. The lowest notch shows none." );
+	control->SetDataSource( &systemData, idMenuDataSource_SystemSettings::SYSTEM_FIELD_BLOOM_STRENGTH );
+	control->SetupEvents( 2, options->GetChildren().Num() );
+	control->AddEventAction( WIDGET_EVENT_PRESS ).Set( WIDGET_ACTION_COMMAND, idMenuDataSource_SystemSettings::SYSTEM_FIELD_BLOOM_STRENGTH );
+	options->AddChild( control );
+
+	control = new( TAG_SWF ) idMenuWidget_ControlButton();
+	control->SetOptionType( OPTION_SLIDER_BAR );
+	control->SetLabel( "Bloom Tail" );
+	control->SetDescription( "How far the glow reaches: low is a tight glow, high is a wide halo." );
+	control->SetDataSource( &systemData, idMenuDataSource_SystemSettings::SYSTEM_FIELD_BLOOM_TAIL );
+	control->SetupEvents( 2, options->GetChildren().Num() );
+	control->AddEventAction( WIDGET_EVENT_PRESS ).Set( WIDGET_ACTION_COMMAND, idMenuDataSource_SystemSettings::SYSTEM_FIELD_BLOOM_TAIL );
+	options->AddChild( control );
 
 	control = new( TAG_SWF ) idMenuWidget_ControlButton();
 	control->SetOptionType( OPTION_SLIDER_BAR );
@@ -189,7 +264,7 @@ void idMenuScreen_Shell_SystemOptions::Initialize( idMenuHandler* data )
 	control = new( TAG_SWF ) idMenuWidget_ControlButton();
 	control->SetOptionType( OPTION_SLIDER_BAR );
 	control->SetLabel( "View Distance" );
-	control->SetDescription( "Full detail from 1024 to 8192 units; distant lights fade beyond this radius. The top notch turns distance culling off." );
+	control->SetDescription( "Radius of full detail, 1024 to 65536 units. Beyond it lights fade out and objects vanish 15 percent farther." );
 	control->SetDataSource( &systemData, idMenuDataSource_SystemSettings::SYSTEM_FIELD_VIEWDISTANCE );
 	control->SetupEvents( 2, options->GetChildren().Num() );
 	control->AddEventAction( WIDGET_EVENT_PRESS ).Set( WIDGET_ACTION_COMMAND, idMenuDataSource_SystemSettings::SYSTEM_FIELD_VIEWDISTANCE );
@@ -274,6 +349,24 @@ void idMenuScreen_Shell_SystemOptions::ShowScreen( const mainMenuTransition_t tr
 {
 
 	systemData.LoadData();
+
+	// ---- WP-J3: the grain's bar greyed out while r_useFilmicPostFX is 0, as the System Options panel's is: its arrows
+	// hidden ( SetDisabled ), its help line saying why, and its steps ignored in AdjustField ( a button's disabled state
+	// would not stop the field's adjust actions, which the widget runs in every state ) ----
+	if( options != NULL )
+	{
+		for( int i = 0; i < options->GetChildren().Num(); i++ )
+		{
+			idMenuWidget& child = options->GetChildByIndex( i );
+			if( child.GetDataSourceFieldIndex() == idMenuDataSource_SystemSettings::SYSTEM_FIELD_FILM_GRAIN )
+			{
+				idMenuWidget_ControlButton& grain = static_cast< idMenuWidget_ControlButton& >( child );	// made as one in Initialize
+				grain.SetDisabled( !r_useFilmicPostFX.GetBool() );
+				grain.SetDescription( r_useFilmicPostFX.GetBool() ? FILM_GRAIN_HELP : FILM_GRAIN_OFF_HELP );
+			}
+		}
+	}
+	// ---- END WP-J3 ----
 
 	idMenuScreen::ShowScreen( transitionType );
 }
@@ -459,10 +552,12 @@ void idMenuScreen_Shell_SystemOptions::idMenuDataSource_SystemSettings::LoadData
 	originalRenderMode = r_renderMode.GetInteger();
 	originalAmbientBrightness = r_forceAmbient.GetFloat();
 	originalSSAO = r_useSSAO.GetInteger();
-	originalBloodReflections = r_useSSR.GetInteger();
-	originalPostProcessing = r_useFilmicPostFX.GetInteger();
+	originalBloodReflections = r_ssr.GetInteger();		// TRACK K ( WP-K6 )
+	originalFilmGrain = r_filmGrain.GetFloat();		// WP-J3
 	originalCRTPostFX = r_useCRTPostFX.GetInteger();
 	// RB end
+	originalBloomGlow = r_bloomGlow.GetFloat();
+	originalBloomGlowTail = r_bloomGlowTail.GetFloat();
 
 	const int fullscreen = r_fullscreen.GetInteger();
 	if( fullscreen > 0 )
@@ -604,25 +699,19 @@ void idMenuScreen_Shell_SystemOptions::idMenuDataSource_SystemSettings::AdjustFi
 		}
 		case SYSTEM_FIELD_ANTIALIASING:
 		{
-#if ID_MSAA
-			static const int numValues = 5;
+			// ---- TRACK J ( WP-J32 ): SMAA removed, supersampling built ( the owner's word, plan row 367 ). Off stays the value 0, set
+			// from the console, as in the System Options panel ----
+			// ---- TRACK J ( WP-J17 ): the owner's list of 2026-11-28 in his order: Yes ( MSAA + TAA ), MSAA, SSAA, TAA; the counts
+			// are the panel's rows ( r_msaa, r_supersample ) ----
+			static const int numValues = 4;
 			static const int values[numValues] =
 			{
-				ANTI_ALIASING_NONE,
-				ANTI_ALIASING_TAA,
-				ANTI_ALIASING_TAA_SMAA_1X,
-				ANTI_ALIASING_MSAA_2X,
-				ANTI_ALIASING_MSAA_4X,
-			};
-#else
-			static const int numValues = 3;
-			static const int values[numValues] =
-			{
-				ANTI_ALIASING_NONE,
-				ANTI_ALIASING_SMAA_1X,
+				ANTI_ALIASING_MSAA_TAA,
+				ANTI_ALIASING_MSAA,
+				ANTI_ALIASING_SSAA,
 				ANTI_ALIASING_TAA,
 			};
-#endif
+			// ---- END TRACK J ----
 
 			r_antiAliasing.SetInteger( AdjustOption( r_antiAliasing.GetInteger(), values, numValues, adjustAmount ) );
 			break;
@@ -635,11 +724,15 @@ void idMenuScreen_Shell_SystemOptions::idMenuDataSource_SystemSettings::AdjustFi
 			r_renderMode.SetInteger( AdjustOption( r_renderMode.GetInteger(), values, numValues, adjustAmount ) );
 			break;
 		}
-		case SYSTEM_FIELD_FILMIC_POSTFX:
+		case SYSTEM_FIELD_FILM_GRAIN:
 		{
-			static const int numValues = 2;
-			static const int values[numValues] = { 0, 1 };
-			r_useFilmicPostFX.SetInteger( AdjustOption( r_useFilmicPostFX.GetInteger(), values, numValues, adjustAmount ) );
+			// WP-J3: whole notches of 0.001, as FilmGrainNotch reads them; none while the bar is greyed out ( ShowScreen )
+			if( !r_useFilmicPostFX.GetBool() )
+			{
+				break;
+			}
+			const int adjusted = idMath::ClampInt( 0, 100, FilmGrainNotch() + adjustAmount );
+			r_filmGrain.SetFloat( ( float )adjusted / 1000.0f );
 			break;
 		}
 		case SYSTEM_FIELD_CRT_POSTFX:
@@ -670,7 +763,7 @@ void idMenuScreen_Shell_SystemOptions::idMenuDataSource_SystemSettings::AdjustFi
 		{
 			static const int numValues = 2;
 			static const int values[numValues] = { 0, 1 };
-			r_useSSR.SetInteger( AdjustOption( r_useSSR.GetInteger(), values, numValues, adjustAmount ) );
+			r_ssr.SetInteger( AdjustOption( r_ssr.GetInteger(), values, numValues, adjustAmount ) );		// TRACK K ( WP-K6 )
 			break;
 		}
 		case SYSTEM_FIELD_AMBIENT_BRIGHTNESS:
@@ -683,6 +776,19 @@ void idMenuScreen_Shell_SystemOptions::idMenuDataSource_SystemSettings::AdjustFi
 			break;
 		}
 		// RB end
+		case SYSTEM_FIELD_BLOOM_STRENGTH:
+		{
+			const int adjusted = idMath::ClampInt( 0, 100, BloomStrengthNotch() + adjustAmount );
+			// archived: the bar's place is saved on leaving the screen
+			r_bloomGlow.SetFloat( ( BLOOM_GLOW_PER_NOTCH * ( float )adjusted ) / 100.0f );
+			break;
+		}
+		case SYSTEM_FIELD_BLOOM_TAIL:
+		{
+			const int adjusted = idMath::ClampInt( 0, 100, BloomTailNotch() + adjustAmount );
+			r_bloomGlowTail.SetFloat( ( BLOOM_TAIL_AT_NOTCH_0 + BLOOM_TAIL_PER_NOTCH * ( float )adjusted ) / 100.0f );
+			break;
+		}
 		case SYSTEM_FIELD_BRIGHTNESS:
 		{
 			const float percent = LinearAdjust( r_exposure.GetFloat(), 0.0f, 1.0f, 0.0f, 100.0f );
@@ -695,12 +801,13 @@ void idMenuScreen_Shell_SystemOptions::idMenuDataSource_SystemSettings::AdjustFi
 		}
 		case SYSTEM_FIELD_VIEWDISTANCE:
 		{
-			//puncho - view distance (P2 review): whole notches, so a step always lands on the top one, and the top notch
-			// is r_distanceCull 0, the stock image; it used to switch the archived cull on for good and still cut at 9420
-			const int notch = r_distanceCull.GetBool() ? idMath::Ftoi( LinearAdjust( r_viewDistance.GetFloat(), 1024.0f, 8192.0f, 0.0f, 100.0f ) + 0.5f ) : 100;
+			//puncho - view distance ( P2 review, R7.2 ): whole notches of 645.12 units, 1024 at notch 0 to 65536 at notch 100.
+			// A step always leaves the distance cull on, the top notch too ( it cuts at 65536, and authored cull keys keep
+			// working ); an archived r_distanceCull 0 is the stock image and shows as the top notch until the slider is stepped
+			const int notch = r_distanceCull.GetBool() ? idMath::Ftoi( LinearAdjust( r_viewDistance.GetFloat(), 1024.0f, 65536.0f, 0.0f, 100.0f ) + 0.5f ) : 100;
 			const int adjusted = idMath::ClampInt( 0, 100, notch + adjustAmount );
-			r_viewDistance.SetFloat( LinearAdjust( ( float )adjusted, 0.0f, 100.0f, 1024.0f, 8192.0f ) );
-			r_distanceCull.SetBool( adjusted < 100 );
+			r_viewDistance.SetFloat( LinearAdjust( ( float )adjusted, 0.0f, 100.0f, 1024.0f, 65536.0f ) );
+			r_distanceCull.SetBool( true );
 			break;
 		}
 		case SYSTEM_FIELD_VOLUME:
@@ -789,34 +896,20 @@ idSWFScriptVar idMenuScreen_Shell_SystemOptions::idMenuDataSource_SystemSettings
 
 		case SYSTEM_FIELD_ANTIALIASING:
 		{
-			if( r_antiAliasing.GetInteger() == 0 )
-			{
-				return "#str_swf_disabled";
-			}
-
-#if ID_MSAA
+			// ---- TRACK J ( WP-J32 ): SMAA removed ( plan row 367 ). 0 is set from the console; 1 is SSAA ----
+			// ---- TRACK J ( WP-J17 ): 3 is Yes ( MSAA + TAA ), 4 MSAA alone ----
 			static const int numValues = 5;
 			static const char* values[numValues] =
 			{
-				"None",
+				"Off ( console )",
+				"SSAA",
 				"TAA",
-				"TAA + SMAA 1X",
-				"MSAA 2X",
-				"MSAA 4X",
+				"Yes",
+				"MSAA",
 			};
 
-			compile_time_assert( numValues == ( ANTI_ALIASING_MSAA_4X + 1 ) );
-#else
-			static const int numValues = 3;
-			static const char* values[numValues] =
-			{
-				"None",
-				"SMAA",
-				"TAA"
-			};
-
-			compile_time_assert( numValues == ( ANTI_ALIASING_TAA + 1 ) );
-#endif
+			compile_time_assert( numValues == ( ANTI_ALIASING_MSAA + 1 ) );
+			// ---- END TRACK J ----
 
 			return values[ r_antiAliasing.GetInteger() ];
 		}
@@ -841,15 +934,8 @@ idSWFScriptVar idMenuScreen_Shell_SystemOptions::idMenuDataSource_SystemSettings
 
 			return values[ r_renderMode.GetInteger() ];
 		}
-		case SYSTEM_FIELD_FILMIC_POSTFX:
-			if( r_useFilmicPostFX.GetInteger() > 0 )
-			{
-				return "#str_swf_enabled";
-			}
-			else
-			{
-				return "#str_swf_disabled";
-			}
+		case SYSTEM_FIELD_FILM_GRAIN:
+			return ( float )FilmGrainNotch();		// WP-J3
 
 		case SYSTEM_FIELD_CRT_POSTFX:
 		{
@@ -879,7 +965,7 @@ idSWFScriptVar idMenuScreen_Shell_SystemOptions::idMenuDataSource_SystemSettings
 			}
 
 		case SYSTEM_FIELD_BLOOD_REFLECTIONS:
-			if( r_useSSR.GetInteger() == 1 )
+			if( r_ssr.GetInteger() == 1 )		// TRACK K ( WP-K6 )
 			{
 				return "Dynamic (SSR)";
 			}
@@ -891,12 +977,18 @@ idSWFScriptVar idMenuScreen_Shell_SystemOptions::idMenuDataSource_SystemSettings
 		case SYSTEM_FIELD_AMBIENT_BRIGHTNESS:
 			return LinearAdjust( r_forceAmbient.GetFloat(), 0.0f, 1.0f, 0.0f, 100.0f );
 
+		case SYSTEM_FIELD_BLOOM_STRENGTH:
+			return ( float )BloomStrengthNotch();
+
+		case SYSTEM_FIELD_BLOOM_TAIL:
+			return ( float )BloomTailNotch();
+
 		case SYSTEM_FIELD_BRIGHTNESS:
 			return LinearAdjust( r_exposure.GetFloat(), 0.0f, 1.0f, 0.0f, 100.0f );
 
 		case SYSTEM_FIELD_VIEWDISTANCE:
-			// the top notch is distance culling off, whatever r_viewDistance holds
-			return r_distanceCull.GetBool() ? LinearAdjust( r_viewDistance.GetFloat(), 1024.0f, 8192.0f, 0.0f, 100.0f ) : 100.0f;
+			// R7.2: 1024 to 65536 over the notches; an archived r_distanceCull 0 shows as the top notch, whatever r_viewDistance holds
+			return r_distanceCull.GetBool() ? LinearAdjust( r_viewDistance.GetFloat(), 1024.0f, 65536.0f, 0.0f, 100.0f ) : 100.0f;
 
 		case SYSTEM_FIELD_VOLUME:
 		{
@@ -952,17 +1044,22 @@ bool idMenuScreen_Shell_SystemOptions::idMenuDataSource_SystemSettings::IsDataCh
 		return true;
 	}
 
-	if( originalBloodReflections != r_useSSR.GetInteger() )
+	if( originalBloodReflections != r_ssr.GetInteger() )		// TRACK K ( WP-K6 )
 	{
 		return true;
 	}
 
-	if( originalPostProcessing != r_useFilmicPostFX.GetInteger() )
+	if( originalFilmGrain != r_filmGrain.GetFloat() )	// WP-J3
 	{
 		return true;
 	}
 
 	if( originalCRTPostFX != r_useCRTPostFX.GetInteger() )
+	{
+		return true;
+	}
+
+	if( originalBloomGlow != r_bloomGlow.GetFloat() || originalBloomGlowTail != r_bloomGlowTail.GetFloat() )
 	{
 		return true;
 	}

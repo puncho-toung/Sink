@@ -31,6 +31,10 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "RenderCommon.h"
+#include "RenderWorld_lightsets.h"		// TRACK J ( WP-J29 ): lightSetsLightWas_t
+// ---- TRACK V: the froxel fog's frontend hooks ----
+#include "VolumetricFog.h"
+// ---- END TRACK V ----
 
 #include <sys/DeviceManager.h>
 extern DeviceManager* deviceManager;
@@ -187,11 +191,47 @@ void R_ListRenderEntityDefs_f( const idCmdArgs& args )
 
 /*
 ===================
+R_ListRenderDefCounts_f
+
+puncho - render defs (2R R4.3): one line for the three lists: the definitions alive, the list's length ( the highest
+handle ever given out, plus one; the MAP handles row prints this number ) and the cap
+===================
+*/
+void R_ListRenderDefCounts_f( const idCmdArgs& args )
+{
+	if( !tr.primaryWorld )
+	{
+		return;
+	}
+	const idRenderWorldLocal* world = tr.primaryWorld;
+	int entities = 0;
+	for( int i = 0; i < world->entityDefs.Num(); i++ )
+	{
+		entities += world->entityDefs[i] != NULL;
+	}
+	int lights = 0;
+	for( int i = 0; i < world->lightDefs.Num(); i++ )
+	{
+		lights += world->lightDefs[i] != NULL;
+	}
+	int probes = 0;
+	for( int i = 0; i < world->envprobeDefs.Num(); i++ )
+	{
+		probes += world->envprobeDefs[i] != NULL;
+	}
+	common->Printf( "render defs: entities %i alive, length %i, cap %i; lights %i alive, length %i, cap %i; probes %i alive, length %i, cap %i\n",
+					entities, world->entityDefs.Num(), MAX_RENDER_ENTITY_DEFS, lights, world->lightDefs.Num(), MAX_RENDER_LIGHT_DEFS,
+					probes, world->envprobeDefs.Num(), MAX_RENDER_ENVPROBE_DEFS );
+}
+
+/*
+===================
 idRenderWorldLocal::idRenderWorldLocal
 ===================
 */
 idRenderWorldLocal::idRenderWorldLocal()
 {
+	lightSets = NULL;		// TRACK J ( WP-J29 )
 	mapName.Clear();
 	mapTimeStamp = FILE_NOT_FOUND_TIMESTAMP;
 
@@ -207,6 +247,7 @@ idRenderWorldLocal::idRenderWorldLocal()
 	numInterAreaPortals = 0;
 
 	nextUniqueId = 1;			// X0 ( D44 ): 0 means "never assigned", so the ids start at 1
+	shadowCacheWorldSerial = 0;
 
 	interactionTable = NULL;
 	interactionIndex = NULL;
@@ -217,6 +258,7 @@ idRenderWorldLocal::idRenderWorldLocal()
 	interactionMismatches.SetValue( 0 );
 	interactionTableWidth = 0;
 	interactionTableHeight = 0;
+	tightSpotBoundsState = -1;
 
 	for( int i = 0; i < decals.Num(); i++ )
 	{
@@ -477,6 +519,12 @@ qhandle_t idRenderWorldLocal::AddEntityDef( const renderEntity_t* re )
 	int entityHandle = entityDefs.FindNull();
 	if( entityHandle == -1 )
 	{
+		//puncho - render defs (2R R4.3): a full list is refused before it grows, so its length stays within the cap; a
+		// freed slot is still taken above
+		if( entityDefs.Num() >= MAX_RENDER_ENTITY_DEFS )
+		{
+			common->Error( "idRenderWorld::AddEntityDef: no free entity definition, %i of %i in use", entityDefs.Num(), MAX_RENDER_ENTITY_DEFS );
+		}
 		entityHandle = entityDefs.Append( NULL );
 
 	}
@@ -498,6 +546,12 @@ int c_callbackUpdate;
 
 void idRenderWorldLocal::UpdateEntityDef( qhandle_t entityHandle, const renderEntity_t* re )
 {
+	//puncho - render defs (2R R4.3): the handle is checked first, even when r_skipUpdates is set
+	if( entityHandle < 0 || entityHandle >= MAX_RENDER_ENTITY_DEFS )
+	{
+		common->Error( "idRenderWorld::UpdateEntityDef: index = %i", entityHandle );
+	}
+
 	if( r_skipUpdates.GetBool() )
 	{
 		return;
@@ -511,10 +565,6 @@ void idRenderWorldLocal::UpdateEntityDef( qhandle_t entityHandle, const renderEn
 	}
 
 	// create new slots if needed
-	if( entityHandle < 0 || entityHandle >= MAX_RENDER_ENTITY_DEFS )
-	{
-		common->Error( "idRenderWorld::UpdateEntityDef: index = %i", entityHandle );
-	}
 	while( entityHandle >= entityDefs.Num() )
 	{
 		entityDefs.Append( NULL );
@@ -538,18 +588,24 @@ void idRenderWorldLocal::UpdateEntityDef( qhandle_t entityHandle, const renderEn
 
 			// if we have a callback function and the bounds, origin, axis and model match,
 			// then we can leave the references as they are
-			if( re->callback )
+			if( re->callback != NULL && def->parms.callback != NULL )
 			{
 
 				bool axisMatch = ( re->axis == def->parms.axis );
 				bool originMatch = ( re->origin == def->parms.origin );
 				bool boundsMatch = ( re->bounds == def->localReferenceBounds );
 				bool modelMatch = ( re->hModel == def->parms.hModel );
+				bool cacheKeysMatch = ( def->parms.entityFlags == re->entityFlags ) &&
+									  ( def->parms.noShadow == re->noShadow ) &&
+									  ( def->parms.joints == re->joints );
 
-				if( boundsMatch && originMatch && axisMatch && modelMatch )
+				if( boundsMatch && originMatch && axisMatch && modelMatch && cacheKeysMatch )
 				{
 					// only clear the dynamic model and interaction surfaces if they exist
 					c_callbackUpdate++;
+					// ---- TRACK V ( V3 ): the froxel fog hears of a caster that changes in place ----
+					R_VolumetricFogCasterChanged( def );
+					// ---- END TRACK V ----
 					R_ClearEntityDefDynamicModel( def );
 					def->parms = *re;
 					return;
@@ -560,6 +616,9 @@ void idRenderWorldLocal::UpdateEntityDef( qhandle_t entityHandle, const renderEn
 		// X0 ( H5, D67 ): the shadow cache hears of the frees an update or a free of one def makes; it filters the changes
 		// that matter itself. R_FreeDerivedData and R_CheckForEntityDefsUsingModel free without a call: those are epochs ( track S )
 		R_ShadowCacheNotifyEntity( def, re, SC_UPDATE );
+		// ---- TRACK V ( V3 ): the froxel fog hears where a caster stood before it changed ----
+		R_VolumetricFogCasterChanged( def );
+		// ---- END TRACK V ----
 
 		// save any decals if the model is the same, allowing marks to move with entities
 		if( def->parms.hModel == re->hModel )
@@ -630,6 +689,9 @@ void idRenderWorldLocal::FreeEntityDef( qhandle_t entityHandle )
 	}
 
 	R_ShadowCacheNotifyEntity( def, NULL, SC_FREE );
+	// ---- TRACK V ( V3 ): the froxel fog hears where a caster stood before it went ----
+	R_VolumetricFogCasterChanged( def );
+	// ---- END TRACK V ----
 	R_FreeEntityDefDerivedData( def, false, false );
 
 	// if we are playing a demo, these will have been freed
@@ -681,6 +743,11 @@ qhandle_t idRenderWorldLocal::AddLightDef( const renderLight_t* rlight )
 
 	if( lightHandle == -1 )
 	{
+		//puncho - render defs (2R R4.3): a full list is refused before it grows; a freed slot is still taken above
+		if( lightDefs.Num() >= MAX_RENDER_LIGHT_DEFS )
+		{
+			common->Error( "idRenderWorld::AddLightDef: no free light definition, %i of %i in use", lightDefs.Num(), MAX_RENDER_LIGHT_DEFS );
+		}
 		lightHandle = lightDefs.Append( NULL );
 	}
 	UpdateLightDef( lightHandle, rlight );
@@ -736,6 +803,29 @@ void R_PickPrimarySun( idRenderWorldLocal* world )
 
 /*
 =================
+R_SpotTightBoundsEligible
+
+Predicate matching R_ComputeTightEmitterSpotLocalBounds so UpdateLightDef re-derives
+globalLightBounds if start or squareness crosses its tightening threshold.
+=================
+*/
+static bool R_SpotTightBoundsEligible( const renderLight_t& rl )
+{
+	if( !R_LightUsesEmitterPath( rl.emitter ) || rl.emitter.shape != EM_SPOT )
+	{
+		return false;
+	}
+	if( !( rl.emitter.squareness > 0.0f ) || !( rl.emitter.tanHalfH >= 0.0f ) || !( rl.emitter.tanHalfV >= 0.0f ) )
+	{
+		return false;
+	}
+	const float range = Max( EM_Range( rl.lightRadius ), 1.0f );
+	const float start = idMath::ClampFloat( 0.0f, range - 1.0f, rl.emitter.start );
+	return ( 1.0f - start / range ) >= 1e-3f;
+}
+
+/*
+=================
 UpdateLightDef
 
 The generation of all the derived interaction data will
@@ -746,6 +836,12 @@ Does not write to the demo file, which will only be done for visible lights
 */
 void idRenderWorldLocal::UpdateLightDef( qhandle_t lightHandle, const renderLight_t* rlight )
 {
+	//puncho - render defs (2R R4.3): the handle is checked first, even when r_skipUpdates is set
+	if( lightHandle < 0 || lightHandle >= MAX_RENDER_LIGHT_DEFS )
+	{
+		common->Error( "idRenderWorld::UpdateLightDef: index = %i", lightHandle );
+	}
+
 	if( r_skipUpdates.GetBool() )
 	{
 		return;
@@ -754,10 +850,6 @@ void idRenderWorldLocal::UpdateLightDef( qhandle_t lightHandle, const renderLigh
 	tr.pc.c_lightUpdates++;
 
 	// create new slots if needed
-	if( lightHandle < 0 || lightHandle >= MAX_RENDER_LIGHT_DEFS )
-	{
-		common->Error( "idRenderWorld::UpdateLightDef: index = %i", lightHandle );
-	}
 	while( lightHandle >= lightDefs.Num() )
 	{
 		lightDefs.Append( NULL );
@@ -768,9 +860,22 @@ void idRenderWorldLocal::UpdateLightDef( qhandle_t lightHandle, const renderLigh
 	// X0 ( D73 ): the two flags that steer the primary-sun pick, captured before the parms overwrite them
 	bool wasParallel = false;
 	bool wasPrimarySun = false;
+	lightSetsLightWas_t lightSetsWas;		// TRACK J ( WP-J29, Carbon's review of the fixes 7, Neon's read of them 4 and 6 )
+	lightSetsWas.bounceSet = 0;
+	lightSetsWas.bounceId = 0;
+	lightSetsWas.allowLightInViewID = 0;
+	lightSetsWas.shader = NULL;
+	lightSetsWas.origin.Zero();
+	lightSetsWas.effect = false;
 	idRenderLightLocal* light = lightDefs[lightHandle];
 	if( light )
 	{
+		lightSetsWas.bounceSet = light->parms.bounceSet;
+		lightSetsWas.bounceId = light->parms.bounceId;
+		lightSetsWas.allowLightInViewID = light->parms.allowLightInViewID;
+		lightSetsWas.shader = light->parms.shader;
+		lightSetsWas.origin = light->parms.origin;
+		lightSetsWas.effect = light->parms.emitter.enabled && light->parms.emitter.effect != 0;
 		wasParallel = light->parms.parallel;
 		wasPrimarySun = light->parms.primarySun;
 
@@ -780,7 +885,8 @@ void idRenderWorldLocal::UpdateLightDef( qhandle_t lightHandle, const renderLigh
 		// nowhere else
 		if( rlight->axis == light->parms.axis && rlight->end == light->parms.end &&
 				rlight->lightCenter == light->parms.lightCenter && rlight->lightRadius == light->parms.lightRadius &&
-				rlight->noShadows == light->parms.noShadows && rlight->origin == light->parms.origin &&
+				rlight->noShadows == light->parms.noShadows && rlight->forceShadows == light->parms.forceShadows &&
+				rlight->origin == light->parms.origin &&
 				rlight->parallel == light->parms.parallel && rlight->pointLight == light->parms.pointLight &&
 				rlight->right == light->parms.right && rlight->start == light->parms.start &&
 				rlight->target == light->parms.target && rlight->up == light->parms.up &&
@@ -788,7 +894,9 @@ void idRenderWorldLocal::UpdateLightDef( qhandle_t lightHandle, const renderLigh
 				rlight->emitter.enabled == light->parms.emitter.enabled &&
 				rlight->emitter.shape == light->parms.emitter.shape &&
 				rlight->emitter.tanHalfH == light->parms.emitter.tanHalfH &&
-				rlight->emitter.tanHalfV == light->parms.emitter.tanHalfV )
+				rlight->emitter.tanHalfV == light->parms.emitter.tanHalfV &&
+				rlight->emitter.textureMode == light->parms.emitter.textureMode &&		// TRACK J ( WP-J26 ): 2 derives as a texture light
+				R_SpotTightBoundsEligible( *rlight ) == R_SpotTightBoundsEligible( light->parms ) )
 		{
 			justUpdate = true;
 		}
@@ -815,6 +923,12 @@ void idRenderWorldLocal::UpdateLightDef( qhandle_t lightHandle, const renderLigh
 
 	light->parms = *rlight;
 	light->lastModifiedFrameNum = tr.frameCount;
+	// ---- TRACK J ( WP-J29 ): the light sets' lists follow a change that can change what a set holds ( a colour update, or a
+	// set light found by its identity that moves, does not: Carbon's review of the fixes 7 ) ----
+	{
+		R_LightSetsLightUpdated( this, light, created, lightSetsWas );
+	}
+	// ---- END TRACK J ----
 
 	// new for BFG edition: force noShadows on spectrum lights so teleport spawns
 	// don't cause such a slowdown.  Hell writing shouldn't be shadowed anyway...
@@ -826,6 +940,7 @@ void idRenderWorldLocal::UpdateLightDef( qhandle_t lightHandle, const renderLigh
 	if( !justUpdate )
 	{
 		R_CreateLightRefs( light );
+		light->lastShapeFrameNum = tr.frameCount;		// TRACK V ( V5 ): made, or its shape changed
 	}
 
 	// X0 ( D73 ): re-pick the world's sun when a parallel light is added, reshaped, or has
@@ -866,6 +981,11 @@ void idRenderWorldLocal::FreeLightDef( qhandle_t lightHandle )
 
 	// X0 ( D73 ): captured before the delete; the re-pick below must not touch the freed light
 	const bool wasParallel = light->parms.parallel;
+	// ---- TRACK J ( WP-J29 ): a light a set holds that goes leaves the light sets' lists ----
+	{
+		R_LightSetsLightFreed( this, light );
+	}
+	// ---- END TRACK J ----
 
 	R_ShadowCacheNotifyLight( light, NULL, SC_FREE );
 	R_FreeLightDefDerivedData( light );
@@ -913,6 +1033,11 @@ qhandle_t idRenderWorldLocal::AddEnvprobeDef( const renderEnvironmentProbe_t* ep
 
 	if( envprobeHandle == -1 )
 	{
+		//puncho - render defs (2R R4.3): a full list is refused before it grows; a freed slot is still taken above
+		if( envprobeDefs.Num() >= MAX_RENDER_ENVPROBE_DEFS )
+		{
+			common->Error( "idRenderWorld::AddEnvprobeDef: no free probe definition, %i of %i in use", envprobeDefs.Num(), MAX_RENDER_ENVPROBE_DEFS );
+		}
 		envprobeHandle = envprobeDefs.Append( NULL );
 
 		// TODO
@@ -939,6 +1064,12 @@ Does not write to the demo file, which will only be done for visible lights
 */
 void idRenderWorldLocal::UpdateEnvprobeDef( qhandle_t envprobeHandle, const renderEnvironmentProbe_t* ep )
 {
+	//puncho - render defs (2R R4.3): the handle is checked first, even when r_skipUpdates is set
+	if( envprobeHandle < 0 || envprobeHandle >= MAX_RENDER_ENVPROBE_DEFS )
+	{
+		common->Error( "idRenderWorld::UpdateEnvprobeDef: index = %i", envprobeHandle );
+	}
+
 	if( r_skipUpdates.GetBool() )
 	{
 		return;
@@ -947,10 +1078,6 @@ void idRenderWorldLocal::UpdateEnvprobeDef( qhandle_t envprobeHandle, const rend
 	tr.pc.c_envprobeUpdates++;
 
 	// create new slots if needed
-	if( envprobeHandle < 0 || envprobeHandle >= MAX_RENDER_ENVPROBE_DEFS )
-	{
-		common->Error( "idRenderWorld::UpdateEnvprobeDef: index = %i", envprobeHandle );
-	}
 	while( envprobeHandle >= envprobeDefs.Num() )
 	{
 		envprobeDefs.Append( NULL );
@@ -1062,6 +1189,8 @@ void idRenderWorldLocal::ProjectDecalOntoWorld( const idFixedWinding& winding, c
 	int areas[10];
 	int numAreas = BoundsInAreas( globalParms.projectionBounds, areas, 10 );
 
+	idList<const idRenderEntityLocal*> seenEntities;
+
 	// check all areas for models
 	for( int i = 0; i < numAreas; i++ )
 	{
@@ -1072,6 +1201,15 @@ void idRenderWorldLocal::ProjectDecalOntoWorld( const idFixedWinding& winding, c
 		for( const areaReference_t* ref = area->entityRefs.areaNext; ref != &area->entityRefs; ref = ref->areaNext )
 		{
 			idRenderEntityLocal* def = ref->entity;
+
+			if( numAreas > 1 )
+			{
+				if( seenEntities.FindIndex( def ) >= 0 )
+				{
+					continue;
+				}
+				seenEntities.Append( def );
+			}
 
 			if( def->parms.noOverlays )
 			{
@@ -1384,6 +1522,34 @@ void idRenderWorldLocal::RenderScene( const renderView_t* renderView )
 		tr.GetCroppedViewport( &parms->viewport );
 	}
 
+	// ---- TRACK J ( WP-J32 ): the view's place in the window is its crop; under a method that supersamples, a view that is
+	// not a capture is drawn at the frame's factor: its viewport is that place scaled edge by edge, so a full-window view
+	// fills the render-size images exactly. The crop stays in window pixels, for the 2D and the captures between views.
+	// Mirror and portal subviews copy this view and follow it ( tr_frontend_subview.cpp ) ----
+	// The frame's factor is decided again at its first RenderScene where the window or a cvar changed since the frame's
+	// commands started, so it is capped for the window size these views are built at; the images are made for that size
+	// and factor. A crop that reaches past that window ( a crop stack of the size before ) is held inside it, so the
+	// scaled viewport never passes the render-size images ----
+	R_SupersampleFrameRefresh();
+	parms->windowRect = parms->viewport;
+	parms->superSample = 1.0f;
+	parms->readsSceneCopy = false;
+	parms->readsCurrentRender = false;
+	parms->hasBumpyEnv2 = false;
+	parms->hasDecalNormals = false;
+	parms->hasDecalRoughness = false;
+	if( tr.superSampleQuarters > 4 && !( parms->renderView.rdflags & RDF_IRRADIANCE ) )
+	{
+		idScreenRect& windowRect = parms->windowRect;
+		windowRect.x1 = ( short )idMath::ClampInt( 0, tr.superSampleWindow[0] - 1, windowRect.x1 );
+		windowRect.x2 = ( short )idMath::ClampInt( windowRect.x1, tr.superSampleWindow[0] - 1, windowRect.x2 );
+		windowRect.y1 = ( short )idMath::ClampInt( 0, tr.superSampleWindow[1] - 1, windowRect.y1 );
+		windowRect.y2 = ( short )idMath::ClampInt( windowRect.y1, tr.superSampleWindow[1] - 1, windowRect.y2 );
+		parms->viewport = R_SupersampleRect( windowRect, tr.superSampleQuarters );
+		parms->superSample = tr.superSampleQuarters * 0.25f;
+	}
+	// ---- END TRACK J ----
+
 	// the scissor bounds may be shrunk in subviews even if
 	// the viewport stays the same
 	// this scissor range is local inside the viewport
@@ -1414,6 +1580,26 @@ void idRenderWorldLocal::RenderScene( const renderView_t* renderView )
 	tr.primaryWorld = this;
 	tr.primaryRenderView = *renderView;
 	tr.primaryView = parms;
+
+	// Re-derive spot-emitter globalLightBounds if r_emitterTightSpotBounds or r_showEmitters != 0 changed
+	const int wantTightSpotBounds = ( r_emitterTightSpotBounds.GetBool() && r_showEmitters.GetInteger() == 0 ) ? 1 : 0;
+	if( tightSpotBoundsState != wantTightSpotBounds )
+	{
+		const int prevTightState = tightSpotBoundsState;
+		tightSpotBoundsState = wantTightSpotBounds;
+		for( int i = 0; i < lightDefs.Num(); i++ )
+		{
+			idRenderLightLocal* light = lightDefs[i];
+			if( light != NULL && R_LightUsesEmitterPath( light->parms.emitter ) && light->parms.emitter.shape == EM_SPOT )
+			{
+				R_DeriveLightData( light );
+				if( prevTightState != -1 )
+				{
+					light->lastShapeFrameNum = tr.frameCount;
+				}
+			}
+		}
+	}
 
 	// rendering this view may cause other views to be rendered
 	// for mirrors / portals / shadows / environment maps
@@ -1852,7 +2038,7 @@ bool idRenderWorldLocal::ModelTrace( modelTrace_t& trace, qhandle_t entityHandle
 			trace.normal = localTrace.normal * refEnt->axis;
 			trace.material = shader;
 			trace.entity = &def->parms;
-			trace.jointNumber = refEnt->hModel->NearestJoint( i, localTrace.indexes[0], localTrace.indexes[1], localTrace.indexes[2] );
+			trace.jointNumber = refEnt->hModel->NearestJoint( surf->id, localTrace.indexes[0], localTrace.indexes[1], localTrace.indexes[2] );
 		}
 	}
 
@@ -1867,9 +2053,9 @@ idRenderWorldLocal::Trace
 // FIXME: _D3XP added those.
 const char* playerModelExcludeList[] =
 {
-	"models/md5/characters/player/d3xp_spplayer.md5mesh",
-	"models/md5/characters/player/head/d3xp_head.md5mesh",
-	"models/md5/weapons/pistol_world/worldpistol.md5mesh",
+	"models/md5/characters/player/d3xp_spplayer",
+	"models/md5/characters/player/head/d3xp_head",
+	"models/md5/weapons/pistol_world/worldpistol",
 	NULL
 };
 
@@ -1923,13 +2109,20 @@ bool idRenderWorldLocal::Trace( modelTrace_t& trace, const idVec3& start, const 
 #if 1	/* _D3XP addition. could use a cleaner approach */
 				if( skipPlayer )
 				{
+					const char* mName = model->Name();
 					bool exclude = false;
 					for( int k = 0; playerModelExcludeList[k] != NULL; k++ )
 					{
-						if( idStr::Cmp( model->Name(), playerModelExcludeList[k] ) == 0 )
+						const char* excl = playerModelExcludeList[k];
+						const int exclLen = idStr::Length( excl );
+						if( idStr::Icmpn( mName, excl, exclLen ) == 0 )
 						{
-							exclude = true;
-							break;
+							const char next = mName[exclLen];
+							if( next == '\0' || next == '.' || next == '#' || next == '@' )
+							{
+								exclude = true;
+								break;
+							}
 						}
 					}
 					if( exclude )
@@ -2015,7 +2208,7 @@ bool idRenderWorldLocal::Trace( modelTrace_t& trace, const idVec3& start, const 
 					trace.normal = localTrace.normal * def->parms.axis;
 					trace.material = shader;
 					trace.entity = &def->parms;
-					trace.jointNumber = model->NearestJoint( j, localTrace.indexes[0], localTrace.indexes[1], localTrace.indexes[2] );
+					trace.jointNumber = def->parms.hModel->NearestJoint( surf->id, localTrace.indexes[0], localTrace.indexes[1], localTrace.indexes[2] );
 
 					traceBounds.Clear();
 					traceBounds.AddPoint( start );
@@ -2486,6 +2679,7 @@ void idRenderWorldLocal::FinishInteractionSlice()
 	const uint64 budget = ( uint64 )( r_lazyInteractionsMs.GetFloat() * 1000.0f );
 	viewDef_t* previousView = tr.viewDef;
 	tr.viewDef = NULL;
+	vertexCache.BeginStaticSlice();	//puncho - static index (2R R3.3): light tris made here may grow a static set, through this list
 	lazyInteractionCommands->open();
 	while( lazyInteractionCursor < lazyInteractionLights.Num() && Sys_Microseconds() - start < budget )
 	{
@@ -2499,6 +2693,7 @@ void idRenderWorldLocal::FinishInteractionSlice()
 	}
 	lazyInteractionCommands->close();
 	deviceManager->GetDevice()->executeCommandList( lazyInteractionCommands );
+	vertexCache.EndStaticSlice();	//puncho - static index (2R R3.3): after the list was executed
 	tr.viewDef = previousView;
 	const uint64 elapsed = Sys_Microseconds() - start;
 	lazyInteractionTotalUs += elapsed;

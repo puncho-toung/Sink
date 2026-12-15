@@ -86,6 +86,15 @@ public :
 	{
 		return launchedFromGrabber;
 	}
+	const renderLight_t&	GetRenderLight() const
+	{
+		return renderLight;
+	}
+	qhandle_t				GetLightDefHandle() const
+	{
+		return lightDefHandle;
+	}
+	static void				UpdateShadowBudget( const renderView_t* view );
 
 	static void				DefaultDamageEffect( idEntity* soundEnt, const idDict& projectileDef, const trace_t& collision, const idVec3& velocity );
 	static bool				ClientPredictionCollide( idEntity* soundEnt, const idDict& projectileDef, const trace_t& collision, const idVec3& velocity, bool addDamageEffect );
@@ -133,6 +142,7 @@ protected:
 
 	renderLight_t			renderLight;
 	qhandle_t				lightDefHandle;				// handle to renderer light def
+	bool					shadowBudgetGranted;		// not serialized: true after UpdateShadowBudget grants a shadow slot
 	idVec3					lightOffset;
 	int						lightStartTime;
 	int						lightEndTime;

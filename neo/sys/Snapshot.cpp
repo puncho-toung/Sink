@@ -285,7 +285,7 @@ bool idSnapShot::ReadDeltaForJob( const char* deltaMem, int deltaSize, int visIn
 		bytesRead += sizeof( delta );
 
 		objectNum += delta;
-		if( objectNum >= 0xFFFF )
+		if( objectNum >= SNAPSHOT_OBJECT_END )	//puncho - R4.2: the named end mark, the same value
 		{
 			// full delta
 			if( net_verboseSnapshotCompression.GetBool() )
@@ -634,9 +634,18 @@ void idSnapShot::SubmitWriteDeltaToJobs( const submitDeltaJobsInfo_t& submitDelt
 
 	int numOldStates = submitDeltaJobInfo.oldSnap->objectStates.Num();
 
+	//puncho - R6.2: an object whose visibility mask lacks the receiving peer's bit is not in that peer's snapshot. It
+	// is passed over here as if it had not been added, so the delete runs below take it out of a base that holds it.
+	// Every caller but the game's interest filter (Game_interest.cpp) adds its objects with all bits set
+	const uint32 peerBit = ( submitDeltaJobInfo.visIndex > 0 && submitDeltaJobInfo.visIndex < 32 ) ? ( 1u << submitDeltaJobInfo.visIndex ) : 0;
+
 	for( int i = 0; i < objectStates.Num(); i++ )
 	{
 		objectState_t& newState = *objectStates[i];
+		if( peerBit != 0 && ( newState.visMask & peerBit ) == 0 )
+		{
+			continue;
+		}
 		if( !verify( newState.buffer.Size() > 0 ) )
 		{
 			// you CANNOT have a valid ss obj state w/ size = 0: this will be interpreted as a delete in ::ReadDelta and this will completely throw
@@ -670,6 +679,12 @@ void idSnapShot::SubmitWriteDeltaToJobs( const submitDeltaJobsInfo_t& submitDelt
 
 		if( j >= numOldStates )
 		{
+			//puncho start - R6.1: the old list ended inside the delete run above. This object is new to the peer and
+			// still has to go out: the bare `continue` here dropped it from the delta, and from every later one for as
+			// long as the old list ended below it (the removed-map chunks sit at the top of the object numbers)
+			objectState_t* oldState = GetTemplateState( newState.objectNum, submitDeltaJobInfo.templateStates, &newState );
+			SubmitObjectJob( submitDeltaJobInfo, &newState, oldState, baseObjParms, curObjParms, curHeader, curObjMemory, curlzwParms );
+			//puncho end
 			continue;	// Went past end of old list deleting objects
 		}
 
@@ -728,7 +743,7 @@ bool idSnapShot::ReadDelta( idFile* file, int visIndex )
 	while( file->ReadBig( delta ) == sizeof( delta ) )
 	{
 		objectNum += delta;
-		if( objectNum >= 0xFFFF )
+		if( objectNum >= SNAPSHOT_OBJECT_END )	//puncho - R4.2: the named end mark, the same value
 		{
 			// full delta
 			return true;
@@ -1060,7 +1075,7 @@ bool idSnapShot::WriteDelta( idSnapShot& old, int visIndex, idFile* file, int ma
 	{
 		return false;
 	}
-	uint16 objectDelta = 0xFFFF - lastobjectNum;
+	uint16 objectDelta = SNAPSHOT_OBJECT_END - lastobjectNum;	//puncho - R4.2: the named end mark, the same value
 	file->WriteBig( objectDelta );
 
 	return true;
@@ -1281,6 +1296,13 @@ idSnapShot::FindOrCreateObjectByID
 idSnapShot::objectState_t& idSnapShot::FindOrCreateObjectByID( int objectNum )
 {
 	//assert( mem.IsMapHeap() );
+	//puncho start - R4.2: objectState_t holds the number as a uint16 and SNAPSHOT_OBJECT_END is a delta's end mark, so a
+	// number outside the space is refused here, before it is narrowed
+	if( objectNum < 0 || objectNum >= SNAPSHOT_OBJECT_END )
+	{
+		idLib::Error( "idSnapShot::FindOrCreateObjectByID: object number %d is outside [0, %d)", objectNum, SNAPSHOT_OBJECT_END );
+	}
+	//puncho end
 
 	int i = BinarySearch( objectNum );
 

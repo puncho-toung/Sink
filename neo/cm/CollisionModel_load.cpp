@@ -137,7 +137,7 @@ void idCollisionModelManagerLocal::LoadProcBSP( const char* name )
 
 	if( !src->ReadToken( &token ) || ProcFileVersion( token ) == 0 )
 	{
-		common->Warning( "idCollisionModelManagerLocal::LoadProcBSP: bad id '%s' instead of '%s' or '%s'", token.c_str(), PROC_FILE_ID, PROC_FILE_ID_003 );
+		common->Warning( "idCollisionModelManagerLocal::LoadProcBSP: bad id '%s' instead of '%s', '%s' or '%s'", token.c_str(), PROC_FILE_ID, PROC_FILE_ID_004, PROC_FILE_ID_003 );
 		delete src;
 		return;
 	}
@@ -461,6 +461,7 @@ idCollisionModelManagerLocal::FreeMap
 */
 void idCollisionModelManagerLocal::FreeMap()
 {
+	idScopedLoadSpan freeSpan( SPAN_FREE_CM );
 	int i;
 
 	if( !loaded )
@@ -497,20 +498,22 @@ void idCollisionModelManagerLocal::FreeTrmModelStructure()
 	int i;
 
 	assert( models );
-	if( !models[MAX_SUBMODELS] )
+	//puncho start - R1.3: free the reusable scratch model from its reserved slot
+	if( !models[CM_MODEL_TRACE] )
 	{
 		return;
 	}
 
 	for( i = 0; i < MAX_TRACEMODEL_POLYS; i++ )
 	{
-		FreePolygon( models[MAX_SUBMODELS], trmPolygons[i]->p );
+		FreePolygon( models[CM_MODEL_TRACE], trmPolygons[i]->p );
 	}
-	FreeBrush( models[MAX_SUBMODELS], trmBrushes[0]->b );
+	FreeBrush( models[CM_MODEL_TRACE], trmBrushes[0]->b );
 
-	models[MAX_SUBMODELS]->node->polygons = NULL;
-	models[MAX_SUBMODELS]->node->brushes = NULL;
-	FreeModel( models[MAX_SUBMODELS] );
+	models[CM_MODEL_TRACE]->node->polygons = NULL;
+	models[CM_MODEL_TRACE]->node->brushes = NULL;
+	FreeModel( models[CM_MODEL_TRACE] );
+	//puncho end
 }
 
 
@@ -839,7 +842,7 @@ void idCollisionModelManagerLocal::SetupTrmModelStructure()
 	model = AllocModel();
 
 	assert( models );
-	models[MAX_SUBMODELS] = model;
+	models[CM_MODEL_TRACE] = model;	//puncho - R1.3: reserve the last slot for the reusable scratch model
 	// create node to hold the collision data
 	node = ( cm_node_t* ) AllocNode( model, 1 );
 	node->planeType = -1;
@@ -914,13 +917,13 @@ cmHandle_t idCollisionModelManagerLocal::SetupTrmModel( const idTraceModel& trm,
 		material = trmMaterial;
 	}
 
-	model = models[MAX_SUBMODELS];
+	model = models[CM_MODEL_TRACE];	//puncho - R1.3: reuse the scratch model outside the ordinary handle range
 	model->node->brushes = NULL;
 	model->node->polygons = NULL;
 	// if not a valid trace model
 	if( trm.type == TRM_INVALID || !trm.numPolys )
 	{
-		return TRACE_MODEL_HANDLE;
+		return CM_MODEL_TRACE;	//puncho - R1.3: return the reserved scratch handle even for an empty trace model
 	}
 	// vertices
 	model->numVertices = trm.numVerts;
@@ -982,7 +985,7 @@ cmHandle_t idCollisionModelManagerLocal::SetupTrmModel( const idTraceModel& trm,
 	// convex
 	model->isConvex = trm.isConvex;
 
-	return TRACE_MODEL_HANDLE;
+	return CM_MODEL_TRACE;	//puncho - R1.3: expose the reserved scratch handle to trace callers
 }
 
 /*
@@ -1498,6 +1501,8 @@ idCollisionModelManagerLocal::TryMergePolygons
 */
 #define	CONTINUOUS_EPSILON	0.005f
 #define NORMAL_EPSILON		0.01f
+#define CM_MERGE_PLANE_EPSILON	0.05f	//puncho - Phase 2C P2 (F1d): a merged polygon's vertices lie this close to the other polygon's plane
+extern idCVar cm_brushLocalWindings;	//puncho - Phase 2C P2 (F1d)
 
 cm_polygon_t* idCollisionModelManagerLocal::TryMergePolygons( cm_model_t* model, cm_polygon_t* p1, cm_polygon_t* p2 )
 {
@@ -1534,6 +1539,28 @@ cm_polygon_t* idCollisionModelManagerLocal::TryMergePolygons( cm_model_t* model,
 			return NULL;
 		}
 	}
+	//puncho start - Phase 2C P2 (F1d), Opus A review: the plane test above compares components to 0.01, which far from the origin passes planes that are
+	// units apart at the polygons; with F1b's welded corners such neighbours share an edge and merge, and the merged
+	// polygon (p1's plane) leaves the other face's area up to a unit off the drawn surface. Every vertex of each
+	// polygon must also lie on the other's plane.
+	if( cm_brushLocalWindings.GetBool() )
+	{
+		for( int k = 0; k < 2; k++ )
+		{
+			const cm_polygon_t* a = k ? p2 : p1;
+			const cm_polygon_t* b = k ? p1 : p2;
+			for( i = 0; i < a->numEdges; i++ )
+			{
+				const cm_edge_t* e = model->edges + abs( a->edges[i] );
+				if( idMath::Fabs( b->plane.Distance( model->vertices[e->vertexNum[0]].p ) ) > CM_MERGE_PLANE_EPSILON
+						|| idMath::Fabs( b->plane.Distance( model->vertices[e->vertexNum[1]].p ) ) > CM_MERGE_PLANE_EPSILON )
+				{
+					return NULL;
+				}
+			}
+		}
+	}
+	//puncho end
 	// this allows for merging polygons with multiple shared edges
 	// polygons with multiple shared edges probably never occur tho ;)
 	p1BeforeShare = p1AfterShare = p2BeforeShare = p2AfterShare = -1;
@@ -3104,6 +3131,229 @@ void idCollisionModelManagerLocal::ConvertPatch( cm_model_t* model, const idMapP
 	delete cp;
 }
 
+#define CM_DUP_NORMAL_EPSILON	0.00001f	//puncho - Phase 2C P2 (F1c): dmap's FindFloatPlane tolerances
+#define CM_DUP_DIST_EPSILON		0.01f
+//puncho start - Phase 2C P2 (F1b)
+idCVar cm_brushLocalWindings( "cm_brushLocalWindings", "1", CVAR_SYSTEM | CVAR_BOOL, "1 = a non-axial brush's collision polygons and bounds are clipped from a square sized to the brush in a brush-local frame (as dmap_brushBaseWindings, a Valve 220 side's plane from its map points as dmap_brushSourcePlanes; duplicate side planes make one polygon), so copies of one corner merge at any distance from the origin; 0 = stock windings from 2^18 squares" );
+//puncho start - Phase 2C P2.4
+idCVar cm_mapPointsDouble( "cm_mapPointsDouble", "1", CVAR_SYSTEM | CVAR_BOOL, "with cm_brushLocalWindings 1: a Valve 220 side's local plane is made from its map points as the map's text has them (the parser keeps them in double where float does not hold them); 0 = the points rounded to float, as in v0001.7l" );
+//puncho end
+
+/*
+================
+CM_LocalSourcePlane
+
+As dmap's LocalSourcePlane (S5b): a non-axial Valve 220 side whose three map points, moved by -offset and by the entity
+origin the parser took off before making the plane (Phase 2C P2.1, Opus A review), each lie within
+BRUSHFRAME_SOURCE_PLANE_EPSILON of its plane gets its local plane (for p = c + q) from those points in double, without
+the float rounding of the stored plane (off by an ulp of its distance far from the origin); the rule is
+idBrushFrame::PlaneFromPoints (Phase 2C P2.1). Returns false, leaving `local` unset, otherwise (another format, an
+axial plane, points that do not define the plane, collinear points).
+================
+*/
+static bool CM_LocalSourcePlane( const idMapBrushSide* side, const idPlane& plane, const idVec3& offset, const idBrushFrame& frame, idPlane& local )
+{
+	if( side->GetProjectionType() != idMapBrushSide::PROJECTION_VALVE220 )
+	{
+		return false;
+	}
+	//puncho start - Phase 2C P2.4: the points as the map's text has them
+	double points[3][3];
+	side->GetPlanePoints( points, cm_mapPointsDouble.GetBool() );
+	return frame.PlaneFromPoints( points, offset + side->GetOrigin(), plane, local );
+	//puncho end
+}
+
+/*
+================
+CM_SidePlanesAgree
+
+Phase 2C P2.1, Opus A review: two sides of one brush make one collision face when their stored planes agree within
+dmap's plane-set tolerances (F1c), or when they have the same material and their local planes agree within
+CM_NEAR_NORMAL_EPSILON per normal component and CM_DUP_DIST_EPSILON in distance and so lie within CM_MERGE_PLANE_EPSILON
+of each other everywhere in the brush (the frame's bounds hold the brush, so a brush point q has |q| <= diagonal / 2 +
+0.87 <= h / 2 + 1 in the frame, and the two planes differ there by at most |dn| |q| + |dd|). Clipped in float, two sides
+a few thousandths of a degree apart meet along an ill-conditioned edge whose ends land up to a unit off, and the gap
+between the two polygons let traces through (generated rock sets g_vi_s2, g_vq_s2: 230 and 409 probe rays).
+================
+*/
+#define CM_NEAR_NORMAL_EPSILON	0.0001f
+static bool CM_SidePlanesAgree( const idPlane& a, const idPlane& b, const idPlane& localA, const idPlane& localB, const float halfSize, const idMaterial* materialA, const idMaterial* materialB, const bool nearClause )	//puncho - Phase 2C P2.2: nearClause
+{
+	if( a.Compare( b, CM_DUP_NORMAL_EPSILON, CM_DUP_DIST_EPSILON ) )
+	{
+		return true;
+	}
+	//puncho start - Phase 2C P2.2: windings clipped in double (cm_brushWindingsDouble) meet two near-coplanar sides along an
+	// edge exact to the final rounding, so both polygons are kept and nothing passes between them (inv B: 0 holes on 50
+	// maps with the clause off; float windings with it off: up to 1,280)
+	if( !nearClause )
+	{
+		return false;
+	}
+	//puncho end
+	if( materialA != materialB || !localA.Compare( localB, CM_NEAR_NORMAL_EPSILON, CM_DUP_DIST_EPSILON ) )
+	{
+		return false;
+	}
+	const float dn = ( localA.Normal() - localB.Normal() ).Length();
+	const float dd = idMath::Fabs( localA[3] - localB[3] );
+	return dn * ( 0.5f * halfSize + 1.0f ) + dd <= CM_MERGE_PLANE_EPSILON;
+}
+
+/*
+================
+CM_LocalPlanes
+
+The brush's planes re-expressed for p = c + q: a Valve 220 side's from its map points (CM_LocalSourcePlane), any
+other plane moved with the large terms summed in double.
+================
+*/
+static void CM_LocalPlanes( const idMapBrush* mapBrush, const idVec3& offset, const idPlane* planes, const int numPlanes, const idBrushFrame& frame, idPlane* localPlanes )
+{
+	for( int i = 0; i < numPlanes; i++ )
+	{
+		if( CM_LocalSourcePlane( mapBrush->GetSide( i ), planes[i], offset, frame, localPlanes[i] ) )
+		{
+			continue;
+		}
+		localPlanes[i] = frame.MovePlane( planes[i] );
+	}
+}
+
+//puncho start - Phase 2C P2.2: the collision windings in double
+idCVar cm_brushWindingsDouble( "cm_brushWindingsDouble", "1", CVAR_SYSTEM | CVAR_BOOL, "with cm_brushLocalWindings 1: a non-axial brush's collision polygons and bounds are clipped in double in its frame (the planes kept in double, a Valve 220 side's from its map points) and rounded once per coordinate, and near-coplanar sides each keep their polygon; 0 = float clipping, near-coplanar sides of one material merged" );
+
+/*
+================
+CM_LocalPlanesDouble
+
+CM_LocalPlanes with the planes kept in double (idBrushFrame::PlaneFromPointsDouble, MovePlaneDouble).
+================
+*/
+static void CM_LocalPlanesDouble( const idMapBrush* mapBrush, const idVec3& offset, const idPlane* planes, const int numPlanes, const idBrushFrame& frame, idDPlane* localPlanes )
+{
+	for( int i = 0; i < numPlanes; i++ )
+	{
+		const idMapBrushSide* side = mapBrush->GetSide( i );
+		//puncho start - Phase 2C P2.4: the points as the map's text has them (only a Valve 220 side has points)
+		if( side->GetProjectionType() == idMapBrushSide::PROJECTION_VALVE220 )
+		{
+			double points[3][3];
+			side->GetPlanePoints( points, cm_mapPointsDouble.GetBool() );
+			if( frame.PlaneFromPointsDouble( points, offset + side->GetOrigin(), planes[i], localPlanes[i] ) )
+			{
+				continue;
+			}
+		}
+		//puncho end
+		localPlanes[i] = frame.MovePlaneDouble( planes[i] );
+	}
+}
+
+/*
+================
+CM_LocalWindingDouble
+
+The local winding of side `side`, as BaseForPlane( -localPlanes[side], halfSize ) and ClipInPlace( -localPlanes[j], 0 )
+for every other side not in `skip` (NULL: none) make it, clipped in double (idDWinding); the points written to `w`
+in world coordinates (c + q rounded once). Returns false, leaving `w` unchanged, when a clip overflows: the caller then
+takes its float path.
+================
+*/
+static bool CM_LocalWindingDouble( const idDPlane* localPlanes, const int numPlanes, const int side, const bool* skip, const idBrushFrame& frame, idFixedWinding& w )
+{
+	idDWinding dw;
+	dw.BaseForPlane( -localPlanes[side], frame.HalfSize() );
+	bool left = true;
+	for( int j = 0; j < numPlanes && left; j++ )
+	{
+		if( j == side || ( skip != NULL && skip[j] ) )
+		{
+			continue;
+		}
+		left = dw.Clip( -localPlanes[j], 0.0, false );
+	}
+	// an idFixedWinding holds at most MAX_POINTS_ON_WINDING points and drops the rest (Opus A review: a 72-sided prism
+	// lost a wedge of its caps, 8,538 collision holes): such a face takes the float path, as before
+	if( dw.Overflowed() || dw.GetNumPoints() > MAX_POINTS_ON_WINDING )
+	{
+		return false;
+	}
+	dw.ToFixedWinding( frame.Centre(), w );
+	return true;
+}
+//puncho end
+
+/*
+================
+CM_BrushLocalFrame
+
+For a brush with a non-axial plane: the bounds of its stock windings (every side but the last, as ConvertBrush
+takes them), the frame they give (idBrushFrame::FromBounds: their rounded centre c, a base half size h, a power of two
+at least the bounds' diagonal) and the planes re-expressed for p = c + q, the large terms summed in double (a Valve 220
+side's from its map points, as CM_LocalSourcePlane). `planes` are the brush's planes after the degeneracy fix and the
+move by -offset. Returns false, leaving the outputs unset, when every plane is axial (the stock clip is exact there) or
+the stock windings bound nothing.
+================
+*/
+static bool CM_BrushLocalFrame( const idMapBrush* mapBrush, const idVec3& offset, const idPlane* planes, const int numPlanes, idBrushFrame& frame, idPlane* localPlanes )
+{
+	int i, j;
+
+	for( i = 0; i < numPlanes; i++ )
+	{
+		if( planes[i].Type() >= PLANETYPE_TRUEAXIAL )
+		{
+			break;
+		}
+	}
+	if( i == numPlanes )
+	{
+		return false;
+	}
+
+	idBounds bounds;
+	bounds.Clear();
+	idFixedWinding w;
+	for( i = 0; i < numPlanes - 1; i++ )
+	{
+		w.BaseForPlane( -planes[i] );
+		for( j = 0; j < numPlanes && w.GetNumPoints(); j++ )
+		{
+			if( i == j )
+			{
+				continue;
+			}
+			w.ClipInPlace( -planes[j], 0 );
+		}
+		for( j = 0; j < w.GetNumPoints(); j++ )
+		{
+			bounds.AddPoint( w[j].ToVec3() );
+		}
+	}
+	if( bounds.IsCleared() )
+	{
+		return false;
+	}
+
+	frame.FromBounds( bounds );
+	CM_LocalPlanes( mapBrush, offset, planes, numPlanes, frame, localPlanes );
+	return true;
+}
+
+// ConvertBrush's frame of a brush, by primitive number, for ConvertBrushSides of the same entity:
+// CollisionModelForMapEntity converts every brush before any brush's sides, from the same planes, so the frame
+// (one more stock windings pass) is not made twice
+struct cmBrushFrame_t
+{
+	const idMapBrush*	brush;
+	bool				local;
+	idBrushFrame		frame;
+};
+static idList<cmBrushFrame_t> cm_brushFrames;
+//puncho end
+
 /*
 ================
 idCollisionModelManagerLocal::ConvertBrushSides
@@ -3129,18 +3379,56 @@ void idCollisionModelManagerLocal::ConvertBrushSides( cm_model_t* model, const i
 		planes[i].TranslateSelf( reverseOriginOffset );
 	}
 
+	//puncho start - Phase 2C P2 (F1b): a non-axial brush's windings in a brush-local frame (ConvertBrush's, when it made it)
+	idBrushFrame localFrame;	//puncho - Phase 2C P2.1: the frame rule is idlib's (geometry/BrushFrame.h)
+	idPlane* localPlanes = ( idPlane* ) _alloca16( mapBrush->GetNumSides() * sizeof( localPlanes[0] ) );
+	bool local;
+	if( cm_brushLocalWindings.GetBool() && primitiveNum >= 0 && primitiveNum < cm_brushFrames.Num() && cm_brushFrames[primitiveNum].brush == mapBrush )
+	{
+		const cmBrushFrame_t& slot = cm_brushFrames[primitiveNum];
+		local = slot.local;
+		if( local )
+		{
+			localFrame = slot.frame;
+			CM_LocalPlanes( mapBrush, originOffset, planes, mapBrush->GetNumSides(), localFrame, localPlanes );
+		}
+	}
+	else
+	{
+		local = cm_brushLocalWindings.GetBool() && CM_BrushLocalFrame( mapBrush, originOffset, planes, mapBrush->GetNumSides(), localFrame, localPlanes );
+	}
+	//puncho end
+	//puncho start - Phase 2C P2.1: each side's material, and whether the side made a polygon (CM_SidePlanesAgree's users)
+	const idMaterial** sideMaterials = ( const idMaterial** ) _alloca16( mapBrush->GetNumSides() * sizeof( sideMaterials[0] ) );
+	bool* kept = ( bool* ) _alloca16( mapBrush->GetNumSides() * sizeof( kept[0] ) );
+	for( i = 0; i < mapBrush->GetNumSides(); i++ )
+	{
+		sideMaterials[i] = declManager->FindMaterial( mapBrush->GetSide( i )->GetMaterial() );
+		kept[i] = false;
+	}
+	//puncho end
 	// F1-02: closed brushes already have opposing outer faces; skip inward SURF_ACOUSTIC_THIN back-sides on them
 	// so closed hulls don't double polygons or break TrmFromModel volume/convexity/limits.
 	int solidSides = 0;
 	for( i = 0; i < mapBrush->GetNumSides(); i++ )
 	{
-		material = declManager->FindMaterial( mapBrush->GetSide( i )->GetMaterial() );
-		if( material->GetContentFlags() & CONTENTS_REMOVE_UTIL )
+		if( sideMaterials[i]->GetContentFlags() & CONTENTS_REMOVE_UTIL )
 		{
 			solidSides++;
 		}
 	}
 	const bool closedBrush = ( solidSides == mapBrush->GetNumSides() );
+	//puncho start - Phase 2C P2.2: the local planes kept in double, and per side the sides it is not clipped by
+	const bool dbl = local && cm_brushWindingsDouble.GetBool();
+	idDPlane* dPlanes = NULL;
+	bool* skip = NULL;
+	if( dbl )
+	{
+		dPlanes = ( idDPlane* ) _alloca16( mapBrush->GetNumSides() * sizeof( dPlanes[0] ) );
+		skip = ( bool* ) _alloca16( mapBrush->GetNumSides() * sizeof( skip[0] ) );
+		CM_LocalPlanesDouble( mapBrush, originOffset, planes, mapBrush->GetNumSides(), localFrame, dPlanes );
+	}
+	//puncho end
 
 	// create a collision polygon for each brush side
 	for( i = 0; i < mapBrush->GetNumSides(); i++ )
@@ -3151,19 +3439,72 @@ void idCollisionModelManagerLocal::ConvertBrushSides( cm_model_t* model, const i
 		{
 			continue;
 		}
-		w.BaseForPlane( -planes[i] );
-		for( j = 0; j < mapBrush->GetNumSides() && w.GetNumPoints(); j++ )
+		//puncho start - Phase 2C P2 (F1b)
+		if( local )
 		{
-			if( i == j )
+			//puncho start - Phase 2C P2 (F1c): a side whose plane repeats an earlier side's (collinear map points) makes no second polygon,
+			// and no side is clipped by a copy of its own plane (float noise kept or removed the polygon at random)
+			// Phase 2C P2.1, Opus A review: only an earlier side that made a polygon stands in for this one; with three
+			// near-coplanar sides A ~ B ~ C (A and C not agreeing) C was dropped for B, which had itself been dropped for A,
+			// and nothing covered C's part of the face
+			for( j = 0; j < i; j++ )
+			{
+				if( kept[j] && CM_SidePlanesAgree( planes[j], planes[i], localPlanes[j], localPlanes[i], localFrame.HalfSize(), sideMaterials[j], material, !dbl ) )	//puncho - Phase 2C P2.1, P2.2
+				{
+					break;
+				}
+			}
+			if( j < i )
 			{
 				continue;
 			}
-			w.ClipInPlace( -planes[j], 0 );
+			//puncho end
+			//puncho start - Phase 2C P2.2: in double, the float clip below only if a clip overflows
+			bool made = false;
+			if( dbl )
+			{
+				for( j = 0; j < mapBrush->GetNumSides(); j++ )
+				{
+					skip[j] = CM_SidePlanesAgree( planes[j], planes[i], localPlanes[j], localPlanes[i], localFrame.HalfSize(), sideMaterials[j], material, false );
+				}
+				made = CM_LocalWindingDouble( dPlanes, mapBrush->GetNumSides(), i, skip, localFrame, w );
+			}
+			if( !made )
+			{
+			//puncho end
+			w.BaseForPlane( -localPlanes[i], localFrame.HalfSize() );
+			for( j = 0; j < mapBrush->GetNumSides() && w.GetNumPoints(); j++ )
+			{
+				if( i == j || CM_SidePlanesAgree( planes[j], planes[i], localPlanes[j], localPlanes[i], localFrame.HalfSize(), sideMaterials[j], material, true ) )	//puncho - Phase 2C P2 (F1c), P2.1, P2.2: the float clip keeps the near clause (Opus A review)
+				{
+					continue;
+				}
+				w.ClipInPlace( -localPlanes[j], 0 );
+			}
+			localFrame.ToWorld( w );
+			}	//puncho - Phase 2C P2.2
+			// the tip of a cone or many-sided spire is cut by every side plane that meets there: a cluster of points closer
+			// than the cm vertex weld, which CreatePolygon turns into a repeated edge and drops the polygon silently
+			w.RemoveEqualPoints( VERTEX_EPSILON );	//puncho - Phase 2C P2 (F1c)
 		}
+		else
+		{
+			w.BaseForPlane( -planes[i] );
+			for( j = 0; j < mapBrush->GetNumSides() && w.GetNumPoints(); j++ )
+			{
+				if( i == j )
+				{
+					continue;
+				}
+				w.ClipInPlace( -planes[j], 0 );
+			}
+		}
+		//puncho end
 
 		if( w.GetNumPoints() )
 		{
 			PolygonFromWinding( model, &w, planes[i], material, primitiveNum, !closedBrush );
+			kept[i] = true;	//puncho - Phase 2C P2.1
 		}
 	}
 }
@@ -3198,6 +3539,28 @@ void idCollisionModelManagerLocal::ConvertBrush( cm_model_t* model, const idMapB
 		planes[i].TranslateSelf( reverseOriginOffset );
 	}
 
+	//puncho start - Phase 2C P2 (F1b): a non-axial brush's bounds from windings in a brush-local frame; the frame is kept
+	// for ConvertBrushSides
+	idBrushFrame localFrame;	//puncho - Phase 2C P2.1: the frame rule is idlib's (geometry/BrushFrame.h)
+	idPlane* localPlanes = ( idPlane* ) _alloca16( mapBrush->GetNumSides() * sizeof( localPlanes[0] ) );
+	const bool local = cm_brushLocalWindings.GetBool() && CM_BrushLocalFrame( mapBrush, originOffset, planes, mapBrush->GetNumSides(), localFrame, localPlanes );
+	if( primitiveNum >= 0 && primitiveNum < cm_brushFrames.Num() )
+	{
+		cmBrushFrame_t& slot = cm_brushFrames[primitiveNum];
+		slot.brush = mapBrush;
+		slot.local = local;
+		slot.frame = localFrame;
+	}
+	//puncho end
+	//puncho start - Phase 2C P2.2: the local planes kept in double for the bounds windings
+	idDPlane* dPlanes = NULL;
+	if( local && cm_brushWindingsDouble.GetBool() )
+	{
+		dPlanes = ( idDPlane* ) _alloca16( mapBrush->GetNumSides() * sizeof( dPlanes[0] ) );
+		CM_LocalPlanesDouble( mapBrush, originOffset, planes, mapBrush->GetNumSides(), localFrame, dPlanes );
+	}
+	//puncho end
+
 	// we are only getting the bounds for the brush so there's no need
 	// to create a winding for the last brush side
 	for( i = 0; i < mapBrush->GetNumSides() - 1; i++ )
@@ -3205,6 +3568,36 @@ void idCollisionModelManagerLocal::ConvertBrush( cm_model_t* model, const idMapB
 		mapSide = mapBrush->GetSide( i );
 		material = declManager->FindMaterial( mapSide->GetMaterial() );
 		contents |= ( material->GetContentFlags() & CONTENTS_REMOVE_UTIL );
+		//puncho start - Phase 2C P2 (F1b)
+		if( local )
+		{
+			//puncho start - Phase 2C P2.2: in double (the points come back in world coordinates), the float clip below only
+			// if a clip overflows
+			if( dPlanes != NULL && CM_LocalWindingDouble( dPlanes, mapBrush->GetNumSides(), i, NULL, localFrame, w ) )
+			{
+				for( j = 0; j < w.GetNumPoints(); j++ )
+				{
+					bounds.AddPoint( w[j].ToVec3() );
+				}
+				continue;
+			}
+			//puncho end
+			w.BaseForPlane( -localPlanes[i], localFrame.HalfSize() );
+			for( j = 0; j < mapBrush->GetNumSides() && w.GetNumPoints(); j++ )
+			{
+				if( i == j )
+				{
+					continue;
+				}
+				w.ClipInPlace( -localPlanes[j], 0 );
+			}
+			for( j = 0; j < w.GetNumPoints(); j++ )
+			{
+				bounds.AddPoint( localFrame.Centre() + w[j].ToVec3() );
+			}
+			continue;
+		}
+		//puncho end
 		w.BaseForPlane( -planes[i] );
 		for( j = 0; j < mapBrush->GetNumSides() && w.GetNumPoints(); j++ )
 		{
@@ -3811,20 +4204,27 @@ cm_model_t* idCollisionModelManagerLocal::LoadBinaryModelFromFile( idFile* file,
 			file->ReadBig( node->planeType );
 			file->ReadBig( node->planeDist );
 			int i = 0;
+			//puncho start - P2b.7.0: the writer walks head to tail. Preserve that order so a cached load encounters
+			// the same contacts and signed edge features as the text model which wrote it.
+			cm_polygonRef_t** polygonTail = &node->polygons;
 			while( file->ReadBig( i ) == sizeof( i ) && ( i >= 0 ) )
 			{
 				cm_polygonRef_t* pref = collisionModelManagerLocal.AllocPolygonReference( model, model->numPolygonRefs );
 				pref->p = polys[i];
-				pref->next = node->polygons;
-				node->polygons = pref;
+				pref->next = NULL;
+				*polygonTail = pref;
+				polygonTail = &pref->next;
 			}
+			cm_brushRef_t** brushTail = &node->brushes;
 			while( file->ReadBig( i ) == sizeof( i ) && ( i >= 0 ) )
 			{
 				cm_brushRef_t* bref = collisionModelManagerLocal.AllocBrushReference( model, model->numBrushRefs );
 				bref->b = brushes[i];
-				bref->next = node->brushes;
-				node->brushes = bref;
+				bref->next = NULL;
+				*brushTail = bref;
+				brushTail = &bref->next;
 			}
+			//puncho end
 			if( node->planeType != -1 )
 			{
 				node->children[0] = collisionModelManagerLocal.AllocNode( model, model->numNodes );
@@ -3840,7 +4240,7 @@ cm_model_t* idCollisionModelManagerLocal::LoadBinaryModelFromFile( idFile* file,
 	local::ReadNodeTree( file, model, model->node, polys, brushes );
 
 	//puncho start - OQ-B4: the writer stores the polygons in NumberPolygons' order, so the file index is the id. The tree
-	// cannot be walked again for them: ReadNodeTree puts each node's references in reverse order
+	// reference lists keep the written order (P2b.7.0); polygon IDs stay in file order.
 	AllocPolygonIds( model, polys.Num() );
 	for( int i = 0; i < polys.Num(); i++ )
 	{
@@ -4094,6 +4494,47 @@ void idCollisionModelManagerLocal::WriteBinaryModel( cm_model_t* model, const ch
 	}
 }
 
+static idStr CM_BuildGeneratedCollisionFileName( const char* modelName )
+{
+	idStrStatic< MAX_OSPATH > generatedFileName = "generated/collision/";
+	if( gltfManager::IsGltfFile( modelName ) )
+	{
+		idStr baseFile = modelName;
+		int meshId = -1;
+		idStr meshName;
+		const bool hasIdent = gltfManager::ExtractIdentifier( baseFile, meshId, meshName );
+		baseFile.StripFileExtension();
+		generatedFileName.AppendPath( baseFile );
+		if( hasIdent )
+		{
+			if( !meshName.IsEmpty() )
+			{
+				idStr safeName = meshName;
+				for( int c = 0; c < safeName.Length(); c++ )
+				{
+					const char ch = safeName[c];
+					if( ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?' || ch == '\"' || ch == '<' || ch == '>' || ch == '|' || ch == '#' || ch == ' ' )
+					{
+						safeName[c] = '_';
+					}
+				}
+				generatedFileName += ".";
+				generatedFileName += safeName;
+			}
+			else if( meshId >= 0 )
+			{
+				generatedFileName += va( ".%d", meshId );
+			}
+		}
+		generatedFileName += ".";
+		generatedFileName += CMODEL_BINARYFILE_EXT;
+		return idStr( generatedFileName.c_str() );
+	}
+	generatedFileName.AppendPath( modelName );
+	generatedFileName.SetFileExtension( CMODEL_BINARYFILE_EXT );
+	return idStr( generatedFileName.c_str() );
+}
+
 /*
 ================
 idCollisionModelManagerLocal::LoadRenderModel
@@ -4112,8 +4553,10 @@ cm_model_t* idCollisionModelManagerLocal::LoadRenderModel( const char* fileName 
 	bool collisionSurface;
 	idStr extension;
 
-	// only load ASE and LWO models
-	idStr( fileName ).ExtractFileExtension( extension );
+	// only load ASE and LWO models (strip optional #identifier for glTF fragments)
+	idStr extPath( fileName );
+	gltfManager::StripIdentifier( extPath );
+	extPath.ExtractFileExtension( extension );
 
 	// RB: DAE and OBJ support
 	if( ( extension.Icmp( "glb" ) != 0 ) && ( extension.Icmp( "gltf" ) != 0 ) && ( extension.Icmp( "ase" ) != 0 ) && ( extension.Icmp( "lwo" ) != 0 ) && ( extension.Icmp( "ma" ) != 0 ) && ( extension.Icmp( "dae" ) != 0 ) && ( extension.Icmp( "obj" ) != 0 ) )
@@ -4121,15 +4564,13 @@ cm_model_t* idCollisionModelManagerLocal::LoadRenderModel( const char* fileName 
 		return NULL;
 	}
 
-	renderModel = renderModelManager->CheckModel( fileName );
+	renderModel = renderModelManager->CheckModelLegacy( fileName );
 	if( !renderModel )
 	{
 		return NULL;
 	}
 
-	idStrStatic< MAX_OSPATH > generatedFileName = "generated/collision/";
-	generatedFileName.AppendPath( fileName );
-	generatedFileName.SetFileExtension( CMODEL_BINARYFILE_EXT );
+	idStr generatedFileName = CM_BuildGeneratedCollisionFileName( fileName );
 
 	ID_TIME_T sourceTimeStamp = renderModel->Timestamp();
 	model = LoadBinaryModel( generatedFileName, sourceTimeStamp );
@@ -4289,6 +4730,15 @@ cm_model_t* idCollisionModelManagerLocal::CollisionModelForMapEntity( const idMa
 	// convert brushes
 	bool hasMeshes = false;
 
+	//puncho start - Phase 2C P2 (F1b): one frame slot a primitive, filled by ConvertBrush, read by ConvertBrushSides
+	cm_brushFrames.SetNum( mapEnt->GetNumPrimitives() );
+	for( int k = 0; k < cm_brushFrames.Num(); k++ )	//puncho - Phase 2C P2.1: no memset over a class (GCC -Wclass-memaccess)
+	{
+		cm_brushFrames[k].brush = NULL;
+		cm_brushFrames[k].local = false;
+	}
+	//puncho end
+
 	bounds.Clear();
 	for( i = 0; i < mapEnt->GetNumPrimitives(); i++ )
 	{
@@ -4369,6 +4819,7 @@ cm_model_t* idCollisionModelManagerLocal::CollisionModelForMapEntity( const idMa
 			continue;
 		}
 	}
+	cm_brushFrames.Clear();	//puncho - Phase 2C P2 (F1b)
 
 	// RB: always create axial BSP tree for mesh based entities
 	if( hasMeshes )
@@ -4464,6 +4915,36 @@ void idCollisionModelManagerLocal::AccumulateModelInfo( cm_model_t* model )
 
 /*
 ================
+idCollisionModelManagerLocal::GetModelMemory
+================
+*/
+int64 idCollisionModelManagerLocal::GetModelMemory() const
+{
+	int64 bytes = 0;
+	for( int i = 0; i < numModels; i++ )
+	{
+		bytes += models[i]->usedMemory;
+	}
+	return bytes;
+}
+
+/*
+================
+idCollisionModelManagerLocal::GetPolygonIdMemory
+================
+*/
+int64 idCollisionModelManagerLocal::GetPolygonIdMemory() const
+{
+	int64 bytes = 0;
+	for( int i = 0; i < numModels; i++ )
+	{
+		bytes += ( int64 )models[i]->maxPolygonIds * sizeof( cm_polygon_t* ) + models[i]->polygonIdHash.Allocated();
+	}
+	return bytes;
+}
+
+/*
+================
 idCollisionModelManagerLocal::ModelInfo
 ================
 */
@@ -4471,22 +4952,24 @@ void idCollisionModelManagerLocal::ModelInfo( cmHandle_t model )
 {
 	cm_model_t modelInfo;
 
-	if( model == -1 )
+	//puncho start - R1.3: keep the aggregate selector separate and validate the table before indexing
+	if( model == CM_MODEL_INFO_ALL )
 	{
 		AccumulateModelInfo( &modelInfo );
 		PrintModelInfo( &modelInfo );
 		return;
 	}
-	if( model < 0 || model > MAX_SUBMODELS || model > maxModels )
+	if( model < 0 || model >= MAX_CM_MODELS || model > maxModels )
 	{
 		common->Printf( "idCollisionModelManagerLocal::ModelInfo: invalid model handle\n" );
 		return;
 	}
-	if( !models[model] )
+	if( !models || !models[model] )
 	{
 		common->Printf( "idCollisionModelManagerLocal::ModelInfo: invalid model\n" );
 		return;
 	}
+	//puncho end
 
 	PrintModelInfo( models[model] );
 }
@@ -4541,17 +5024,21 @@ bool idCollisionModelManagerLocal::BuildModels( const idMapFile* mapFile, bool i
 		for( i = 0; i < mapFile->GetNumEntities(); i++ )
 		{
 			mapEnt = mapFile->GetEntity( i );
-
-			if( numModels >= MAX_SUBMODELS )
+			//puncho start - R1.3: point entities consume no slot; refuse a real model before storing into the trace slot
+			cm_model_t* model = CollisionModelForMapEntity( mapEnt );
+			if( model == NULL )
 			{
-				common->Error( "idCollisionModelManagerLocal::BuildModels: more than %d collision models", MAX_SUBMODELS );
+				continue;
+			}
+			if( numModels >= CM_MODEL_MAX_NORMAL )
+			{
+				FreeModel( model );
+				common->Error( "idCollisionModelManagerLocal::BuildModels: %s: collision model %d refused, %d loaded (CM_MODEL_MAX_NORMAL %d of MAX_CM_MODELS %d)", mapFile->GetName(), numModels + 1, numModels, CM_MODEL_MAX_NORMAL, MAX_CM_MODELS );
 				break;
 			}
-			models[numModels] = CollisionModelForMapEntity( mapEnt );
-			if( models[ numModels] )
-			{
-				numModels++;
-			}
+			models[numModels] = model;
+			numModels++;
+			//puncho end
 		}
 
 		// free the proc bsp which is only used for data optimization
@@ -4618,8 +5105,13 @@ void idCollisionModelManagerLocal::Preload( const char* mapName )
 			const preloadEntry_s& p = manifest.GetPreloadByIndex( i );
 			if( p.resType == PRELOAD_COLLISION )
 			{
-				LoadModel( p.resourceName, false );
-				numLoaded++;
+				//puncho start - R1.3: count only successful loads, including the world's handle 0
+				cmHandle_t handle;
+				if( LoadModel( p.resourceName, false, handle ) )
+				{
+					numLoaded++;
+				}
+				//puncho end
 			}
 		}
 		int	end = Sys_Milliseconds();
@@ -4674,9 +5166,11 @@ bool idCollisionModelManagerLocal::LoadMapChecked( const idMapFile* mapFile, boo
 	Clear();
 
 	// models
-	maxModels = MAX_SUBMODELS;
+	//puncho start - R1.3: allocate the whole table with the final slot excluded from ordinary capacity
+	maxModels = CM_MODEL_MAX_NORMAL;
 	numModels = 0;
-	models = ( cm_model_t** ) Mem_ClearedAlloc( ( maxModels + 1 ) * sizeof( cm_model_t* ), TAG_COLLISION );
+	models = ( cm_model_t** ) Mem_ClearedAlloc( MAX_CM_MODELS * sizeof( cm_model_t* ), TAG_COLLISION );
+	//puncho end
 
 	// setup hash to speed up finding shared vertices and edges
 	SetupHash();
@@ -4710,7 +5204,7 @@ idCollisionModelManagerLocal::GetModelName
 */
 const char* idCollisionModelManagerLocal::GetModelName( cmHandle_t model ) const
 {
-	if( model < 0 || model > MAX_SUBMODELS || model >= numModels || !models[model] )
+	if( model < 0 || model >= MAX_CM_MODELS || model >= numModels || !models[model] )	//puncho - R1.3: bound the table while requiring an ordinary loaded model
 	{
 		common->Printf( "idCollisionModelManagerLocal::GetModelBounds: invalid model handle\n" );
 		return "";
@@ -4726,7 +5220,7 @@ idCollisionModelManagerLocal::GetModelBounds
 bool idCollisionModelManagerLocal::GetModelBounds( cmHandle_t model, idBounds& bounds ) const
 {
 
-	if( model < 0 || model > MAX_SUBMODELS || model >= numModels || !models[model] )
+	if( model < 0 || model >= MAX_CM_MODELS || model >= numModels || !models[model] )	//puncho - R1.3: bound the table while requiring an ordinary loaded model
 	{
 		common->Printf( "idCollisionModelManagerLocal::GetModelBounds: invalid model handle\n" );
 		return false;
@@ -4743,7 +5237,7 @@ idCollisionModelManagerLocal::GetModelContents
 */
 bool idCollisionModelManagerLocal::GetModelContents( cmHandle_t model, int& contents ) const
 {
-	if( model < 0 || model > MAX_SUBMODELS || model >= numModels || !models[model] )
+	if( model < 0 || model >= MAX_CM_MODELS || model >= numModels || !models[model] )	//puncho - R1.3: bound the table while requiring an ordinary loaded model
 	{
 		common->Printf( "idCollisionModelManagerLocal::GetModelContents: invalid model handle\n" );
 		return false;
@@ -4761,7 +5255,7 @@ idCollisionModelManagerLocal::GetModelVertex
 */
 bool idCollisionModelManagerLocal::GetModelVertex( cmHandle_t model, int vertexNum, idVec3& vertex ) const
 {
-	if( model < 0 || model > MAX_SUBMODELS || model >= numModels || !models[model] )
+	if( model < 0 || model >= MAX_CM_MODELS || model >= numModels || !models[model] )	//puncho - R1.3: bound the table while requiring an ordinary loaded model
 	{
 		common->Printf( "idCollisionModelManagerLocal::GetModelVertex: invalid model handle\n" );
 		return false;
@@ -4785,7 +5279,7 @@ idCollisionModelManagerLocal::GetModelEdge
 */
 bool idCollisionModelManagerLocal::GetModelEdge( cmHandle_t model, int edgeNum, idVec3& start, idVec3& end ) const
 {
-	if( model < 0 || model > MAX_SUBMODELS || model >= numModels || !models[model] )
+	if( model < 0 || model >= MAX_CM_MODELS || model >= numModels || !models[model] )	//puncho - R1.3: bound the table while requiring an ordinary loaded model
 	{
 		common->Printf( "idCollisionModelManagerLocal::GetModelEdge: invalid model handle\n" );
 		return false;
@@ -4814,7 +5308,7 @@ bool idCollisionModelManagerLocal::GetModelPolygon( cmHandle_t model, int polygo
 	int i, edgeNum;
 	cm_polygon_t* poly;
 
-	if( model < 0 || model > MAX_SUBMODELS || model >= numModels || !models[model] )
+	if( model < 0 || model >= MAX_CM_MODELS || model >= numModels || !models[model] )	//puncho - R1.3: bound the table while requiring an ordinary loaded model
 	{
 		common->Printf( "idCollisionModelManagerLocal::GetModelPolygon: invalid model handle\n" );
 		return false;
@@ -4844,31 +5338,29 @@ bool idCollisionModelManagerLocal::GetModelPolygon( cmHandle_t model, int polygo
 idCollisionModelManagerLocal::LoadModel
 ==================
 */
-cmHandle_t idCollisionModelManagerLocal::LoadModel( const char* modelName, const bool precache )
+//puncho start - R1.3: separate load status from handle 0 and keep every append below the trace slot
+bool idCollisionModelManagerLocal::LoadModel( const char* modelName, const bool precache, cmHandle_t& outHandle )
 {
 	int handle;
 
 	handle = FindModel( modelName );
 	if( handle >= 0 )
 	{
-		return handle;
+		outHandle = handle;
+		return true;
 	}
 
-	if( numModels >= MAX_SUBMODELS )
+	if( numModels >= CM_MODEL_MAX_NORMAL )
 	{
-		common->Error( "idCollisionModelManagerLocal::LoadModel: no free slots\n" );
-		return 0;
+		common->Error( "idCollisionModelManagerLocal::LoadModel: %s: collision model %d refused, %d loaded (CM_MODEL_MAX_NORMAL %d of MAX_CM_MODELS %d)", modelName, numModels + 1, numModels, CM_MODEL_MAX_NORMAL, MAX_CM_MODELS );
+		return false;
 	}
 
-	idStrStatic< MAX_OSPATH > generatedFileName = "generated/collision/";
-	generatedFileName.AppendPath( modelName );
-	generatedFileName.SetFileExtension( CMODEL_BINARYFILE_EXT );
+	idStr generatedFileName = CM_BuildGeneratedCollisionFileName( modelName );
 
 	ID_TIME_T sourceTimeStamp;
 
-	idStr extension;
-	idStr( modelName ).ExtractFileExtension( extension );
-	if( ( extension.Icmp( GLTF_GLB_EXT ) == 0 ) || ( extension.Icmp( GLTF_EXT ) == 0 ) )
+	if( gltfManager::IsGltfFile( modelName ) )
 	{
 		int id;
 		idStr tmp;
@@ -4885,9 +5377,9 @@ cmHandle_t idCollisionModelManagerLocal::LoadModel( const char* modelName, const
 	if( models == NULL )
 	{
 		// raynorpat: best clear this if there are no models ( hit by dmap )
-		maxModels = MAX_SUBMODELS;
+		maxModels = CM_MODEL_MAX_NORMAL;
 		numModels = 0;
-		models = ( cm_model_t** ) Mem_ClearedAlloc( ( maxModels + 1 ) * sizeof( cm_model_t* ), TAG_COLLISION );
+		models = ( cm_model_t** ) Mem_ClearedAlloc( MAX_CM_MODELS * sizeof( cm_model_t* ), TAG_COLLISION );
 	}
 
 	models[ numModels ] = LoadBinaryModel( generatedFileName, sourceTimeStamp );
@@ -4899,7 +5391,8 @@ cmHandle_t idCollisionModelManagerLocal::LoadModel( const char* modelName, const
 			// for resource gathering write this model to the preload file for this map
 			fileSystem->AddCollisionPreload( modelName );
 		}
-		return ( numModels - 1 );
+		outHandle = numModels - 1;
+		return true;
 	}
 
 	// try to load a .cm file
@@ -4910,7 +5403,8 @@ cmHandle_t idCollisionModelManagerLocal::LoadModel( const char* modelName, const
 		{
 			cm_model_t* cm = models[ handle ];
 			WriteBinaryModel( cm, generatedFileName, sourceTimeStamp );
-			return handle;
+			outHandle = handle;
+			return true;
 		}
 		else
 		{
@@ -4921,7 +5415,14 @@ cmHandle_t idCollisionModelManagerLocal::LoadModel( const char* modelName, const
 	// if only precaching .cm files do not waste memory converting render models
 	if( precache )
 	{
-		return 0;
+		return false;
+	}
+
+	// The container may have filled the table without containing the requested name.
+	if( numModels >= CM_MODEL_MAX_NORMAL )
+	{
+		common->Error( "idCollisionModelManagerLocal::LoadModel: %s: collision model %d refused, %d loaded (CM_MODEL_MAX_NORMAL %d of MAX_CM_MODELS %d)", modelName, numModels + 1, numModels, CM_MODEL_MAX_NORMAL, MAX_CM_MODELS );
+		return false;
 	}
 
 	// try to load a .ASE or .LWO model and convert it to a collision model
@@ -4929,11 +5430,13 @@ cmHandle_t idCollisionModelManagerLocal::LoadModel( const char* modelName, const
 	if( models[ numModels ] != NULL )
 	{
 		numModels++;
-		return ( numModels - 1 );
+		outHandle = numModels - 1;
+		return true;
 	}
 
-	return 0;
+	return false;
 }
+//puncho end
 
 /*
 ==================
@@ -5016,6 +5519,45 @@ static const char* CM_FindBackSidedMaterial_r( const cm_node_t* node )
 
 /*
 ==================
+SetupFallbackTraceModel
+
+  A model that does not fit a trace model hull, or that is not an enclosed hull, used to make
+  TrmFromModel fail, and idMoveable and idMoveableItem took the game down with common->Error.
+  A box around the model keeps the object moving and the game running.
+==================
+*/
+static bool SetupFallbackTraceModel( const cm_model_t* model, idTraceModel& trm, const char* reason )
+{
+	if( model == NULL || model->bounds.IsCleared() )
+	{
+		return false;
+	}
+
+	idBounds	fallbackBounds = model->bounds;
+
+	// a box with no thickness in an axis cannot be traced against
+	for( int axis = 0; axis < 3; axis++ )
+	{
+		if( fallbackBounds[1][axis] - fallbackBounds[0][axis] < 0.1f )
+		{
+			const float mid = 0.5f * ( fallbackBounds[0][axis] + fallbackBounds[1][axis] );
+			fallbackBounds[0][axis] = mid - 0.5f;
+			fallbackBounds[1][axis] = mid + 0.5f;
+		}
+	}
+
+	// common->Warning adds the newline itself
+	common->Warning( "idCollisionModelManagerLocal::TrmFromModel: model %s (%s) exceeds trace model hull limits; using bounding-box collision fallback",
+					 model->name.c_str(), reason );
+
+	// SetupBox builds the whole hull: 8 verts, 12 edges, 6 polys, edge normals, offset and isConvex
+	trm.SetupBox( fallbackBounds );
+
+	return true;
+}
+
+/*
+==================
 idCollisionModelManagerLocal::TrmFromModel
 
   NOTE: polygon merging can merge colinear edges and as such might cause dangling edges.
@@ -5028,9 +5570,8 @@ bool idCollisionModelManagerLocal::TrmFromModel( const cm_model_t* model, idTrac
 	// if the model has too many vertices to fit in a trace model
 	if( model->numVertices > MAX_TRACEMODEL_VERTS )
 	{
-		common->Printf( "idCollisionModelManagerLocal::TrmFromModel: model %s has too many vertices.\n", model->name.c_str() );
 		PrintModelInfo( model );
-		return false;
+		return SetupFallbackTraceModel( model, trm, "too many vertices" );
 	}
 
 	// plus one because the collision model accounts for the first unused edge
@@ -5040,7 +5581,7 @@ bool idCollisionModelManagerLocal::TrmFromModel( const cm_model_t* model, idTrac
 		common->Printf( "idCollisionModelManagerLocal::TrmFromModel: model %s has too many edges%s%s.\n", model->name.c_str(),
 						backSidedMat ? " (twoSided/acousticThin material: " : "", backSidedMat ? va( "%s)", backSidedMat ) : "" );
 		PrintModelInfo( model );
-		return false;
+		return SetupFallbackTraceModel( model, trm, "too many edges" );
 	}
 
 	trm.type = TRM_CUSTOM;
@@ -5057,7 +5598,7 @@ bool idCollisionModelManagerLocal::TrmFromModel( const cm_model_t* model, idTrac
 		common->Printf( "idCollisionModelManagerLocal::TrmFromModel: model %s has too many polygons%s%s.\n", model->name.c_str(),
 						backSidedMat ? " (twoSided/acousticThin material: " : "", backSidedMat ? va( "%s)", backSidedMat ) : "" );
 		PrintModelInfo( model );
-		return false;
+		return SetupFallbackTraceModel( model, trm, "too many polygons" );
 	}
 
 	// copy vertices
@@ -5090,9 +5631,8 @@ bool idCollisionModelManagerLocal::TrmFromModel( const cm_model_t* model, idTrac
 	{
 		if( numEdgeUsers[i] != 2 )
 		{
-			common->Printf( "idCollisionModelManagerLocal::TrmFromModel: model %s has dangling edges, the model has to be an enclosed hull.\n", model->name.c_str() );
 			PrintModelInfo( model );
-			return false;
+			return SetupFallbackTraceModel( model, trm, "dangling edges, the model has to be an enclosed hull" );
 		}
 	}
 
@@ -5133,8 +5673,7 @@ bool idCollisionModelManagerLocal::TrmFromModel( const char* modelName, idTraceM
 {
 	cmHandle_t handle;
 
-	handle = LoadModel( modelName, false );
-	if( !handle )
+	if( !LoadModel( modelName, false, handle ) )	//puncho - R1.3: a loaded world's handle 0 is a valid conversion source
 	{
 		common->Printf( "idCollisionModelManagerLocal::TrmFromModel: model %s not found.\n", modelName );
 		return false;

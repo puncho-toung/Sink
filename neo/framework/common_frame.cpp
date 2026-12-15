@@ -37,6 +37,14 @@ If you have questions concerning this license or the applicable additional terms
 #if defined( USE_SOUND_MIXER )
 #include "../tools/imgui/soundeditor/SoundEditor.h"	//puncho - DLE r3 (AXDLEBR-5, -8): the sound editor's frame boundary
 #endif
+#include "../imgui/SystemOptionsPanel.h"
+
+// System Options panel ( 2026-11-26 ): the panel writes cvars from Draw, which runs in the game thread beside the
+// render backend when com_smp is on; while it is open the frame runs synchronously, as it does for the editors. Chosen
+// once a frame, because the three places that act on it must agree and the panel can close inside Draw
+//puncho - DLE r2 (AXDLEB-18): the sound editor needs the same: a departure's forced close can clear the last editor bit
+// inside the serial tic, and a second decision read then would skip FinishCommandBuffers and submit NULL
+static bool frameSynchronous = true;
 
 // RB begin
 #if defined(USE_DOOMCLASSIC)
@@ -82,7 +90,121 @@ idCVar timescale( "timescale", "1", CVAR_SYSTEM | CVAR_FLOAT, "Number of game fr
 extern idCVar com_transitionOverlayMs;	// Common_load.cpp
 
 
-idCVar com_mapRowsLog( "com_mapRowsLog", "", CVAR_SYSTEM, "write per-frame MAP counters to maprows/<plain name>.csv" );
+//puncho - P2b.0.1g: NOCHEAT, as a cvar without it is a cheat that every multiplayer map load resets
+// (ResetFlaggedVariables( CVAR_CHEAT )): mid-way through a loopback gate's logs, before a joiner's gate lines
+idCVar com_gateLines( "com_gateLines", "0", CVAR_SYSTEM | CVAR_BOOL | CVAR_NOCHEAT, "print the gate lines to the console" );
+idCVar com_gateTimingLog( "com_gateTimingLog", "", CVAR_SYSTEM | CVAR_NOCHEAT, "write per-frame timing to gatetiming/<plain name>.csv" );
+static idFile* gateTimingFile;
+static char gateTimingName[128];
+static char gateTimingBuffer[65536];
+static int gateTimingUsed;
+static int gateTimingFlushTime;
+
+/*
+========================
+CloseGateTimingLog
+
+Writes the buffered tail and closes; also called from idCommonLocal::CloseLogFile.
+========================
+*/
+void CloseGateTimingLog()
+{
+	if( gateTimingFile != NULL )
+	{
+		gateTimingFile->Write( gateTimingBuffer, gateTimingUsed );
+		fileSystem->CloseFile( gateTimingFile );
+		gateTimingFile = NULL;
+		common->Printf( "gate timing CSV closed: %s\n", gateTimingName );
+	}
+	gateTimingName[0] = 0;
+	gateTimingUsed = 0;
+}
+
+/*
+========================
+LogGateTiming
+
+One row per frame of DrawFPS's timing arithmetic (Console.cpp) and nothing else. The same
+code is patched into every binary a gate compares, so it must cost the same in each; it
+runs on the main thread after WaitForThread, before mainFrameTiming takes this frame, so
+the game columns are the previous frame's (as on the HUD) while tics is this frame's.
+usRB/usGPU are the last swap's (an out-of-sequence UpdateScreen re-latches them).
+========================
+*/
+static void LogGateTiming( int tics )
+{
+	// registration and every Set mark the cvar modified, so the default costs two inline tests
+	if( gateTimingFile == NULL && !com_gateTimingLog.IsModified() )
+	{
+		return;
+	}
+	com_gateTimingLog.ClearModified();
+	const char* name = com_gateTimingLog.GetString();
+	if( idStr::Cmp( name, gateTimingName ) )
+	{
+		CloseGateTimingLog();
+		if( name[0] )
+		{
+			// ValidDiagnosticName's rule, carried here because the base binary lacks it
+			bool plain = strlen( name ) < sizeof( gateTimingName );
+			for( const char* p = name; plain && *p; p++ )
+			{
+				plain = ( *p >= 'a' && *p <= 'z' ) || ( *p >= 'A' && *p <= 'Z' ) || ( *p >= '0' && *p <= '9' ) || *p == '_' || *p == '-';
+			}
+			if( !plain )
+			{
+				common->Warning( "com_gateTimingLog requires a plain name" );
+				com_gateTimingLog.SetString( "" );
+				return;
+			}
+			char path[160];
+			idStr::snPrintf( path, sizeof( path ), "gatetiming/%s.csv", name );
+			gateTimingFile = fileSystem->OpenFileWrite( path, "fs_savepath" );
+			if( gateTimingFile == NULL )
+			{
+				com_gateTimingLog.SetString( "" );
+				return;
+			}
+			idStr::Copynz( gateTimingName, name, sizeof( gateTimingName ) );
+			// into the buffer, not idFile::Printf, which allocates and writes \r\n
+			gateTimingUsed = idStr::snPrintf( gateTimingBuffer, sizeof( gateTimingBuffer ), "frame,ms,tics,usFrameBusy,usFrameIdle,usGameRF,usGame,usRF,usRB,usGPU\n" );
+			gateTimingFlushTime = Sys_Milliseconds();
+			common->Printf( "gate timing CSV opened: %s\n", path );
+		}
+	}
+	if( gateTimingFile == NULL )
+	{
+		return;
+	}
+	// a row is at most 183 characters
+	if( gateTimingUsed + 256 > ( int )sizeof( gateTimingBuffer ) )
+	{
+		gateTimingFile->Write( gateTimingBuffer, gateTimingUsed );
+		gateTimingUsed = 0;
+	}
+	// DrawFPS's arithmetic under DrawFPS's names (Console.cpp)
+	const frameTiming_t& m = commonLocal.mainFrameTiming;
+	const frameTiming_t& f = commonLocal.frameTiming;
+	const uint64 gameThreadTotalTime = m.finishDrawTime - m.startGameTime;
+	const uint64 gameThreadGameTime = m.finishGameTime - m.startGameTime;
+	const uint64 gameThreadRenderTime = m.finishDrawTime - m.finishGameTime;
+	const uint64 rendererBackEndTime = commonLocal.GetRendererBackEndMicroseconds();
+	const uint64 rendererGPUTime = commonLocal.GetRendererGPUMicroseconds();
+	const int64 frameIdleTime = int64( m.startGameTime ) - int64( m.finishSyncTime );
+	const int64 frameBusyTime = int64( f.finishSyncTime ) - int64( m.startGameTime );
+	const int now = Sys_Milliseconds();
+	gateTimingUsed += idStr::snPrintf( gateTimingBuffer + gateTimingUsed, 256, "%d,%d,%d,%lld,%lld,%lld,%lld,%lld,%lld,%lld\n", idLib::frameNumber, now, tics, ( long long )frameBusyTime, ( long long )frameIdleTime, ( long long )gameThreadTotalTime, ( long long )gameThreadGameTime, ( long long )gameThreadRenderTime, ( long long )rendererBackEndTime, ( long long )rendererGPUTime );
+	// Write without Flush: Flush is FlushFileBuffers on Windows, a disk sync inside the next frame
+	if( now - gateTimingFlushTime >= 1000 )
+	{
+		gateTimingFile->Write( gateTimingBuffer, gateTimingUsed );
+		gateTimingUsed = 0;
+		gateTimingFlushTime = now;
+	}
+}
+
+//puncho - P2b.0.1g: NOCHEAT, as the gate cvars above
+idCVar com_mapRowsLog( "com_mapRowsLog", "", CVAR_SYSTEM | CVAR_NOCHEAT, "write per-frame MAP counters to maprows/<plain name>.csv" );
 static idFile* mapRowsFile;
 static char mapRowsName[128];
 static char mapRowsBuffer[65536];
@@ -125,21 +247,22 @@ void idCommonLocal::FormatMapRows( char rows[MAP_STAT_ROWS][MAP_STAT_ROW_CHARS],
 		game->GetMapStats( g );
 	}
 	const int cap = g.skipStaticsCap;
-	idStr::snPrintf( rows[0], 256, "MAP static vtx %llu/%llu idx %llu/%llu KB frame %llu/65536 KB", ( unsigned long long )( r.staticVertexBytes / 1024 ), ( unsigned long long )( r.staticVertexCapacity / 1024 ), ( unsigned long long )( r.staticIndexBytes / 1024 ), ( unsigned long long )( r.staticIndexCapacity / 1024 ), ( unsigned long long )( r.frameBytes / 1024 ) );
+	//puncho - static index (2R R3.3): the caps follow; the row's old text is its prefix
+	idStr::snPrintf( rows[0], 256, "MAP static vtx %llu/%llu idx %llu/%llu KB frame %llu/65536 KB cap vtx %llu idx %llu KB", ( unsigned long long )( r.staticVertexBytes / 1024 ), ( unsigned long long )( r.staticVertexCapacity / 1024 ), ( unsigned long long )( r.staticIndexBytes / 1024 ), ( unsigned long long )( r.staticIndexCapacity / 1024 ), ( unsigned long long )( r.frameBytes / 1024 ), ( unsigned long long )( r.staticVertexCap / 1024 ), ( unsigned long long )( r.staticIndexCap / 1024 ) );
 	idStr::snPrintf( rows[1], 256, "MAP handles entities %d/%d lights %d/%d probes %d/%d interactions %llu KB %dx%d", r.entityDefs, r.entityCapacity, r.lightDefs, r.lightCapacity, r.envprobeDefs, r.probeCapacity, ( unsigned long long )( r.interactionBytes / 1024 ), r.interactionWidth, r.interactionHeight );
 	idStr::snPrintf( rows[2], 256, "MAP world areas %d portals %d/20800 pvs %llu KB %d ms lightgrid %llu KB", r.areas, r.portals, ( unsigned long long )( g.pvsBytes / 1024 ), g.pvsMilliseconds, ( unsigned long long )( r.lightGridBytes / 1024 ) );
-	idStr::snPrintf( rows[3], 256, "MAP game entities %d/16384 active %d nonrep %d/256 cm %d/2048 statics %d/%d", g.entities, g.activeEntities, g.nonReplicated, g.cmModels, g.skipStatics, cap );
+	idStr::snPrintf( rows[3], 256, "MAP game entities %d/%d active %d nonrep %d/%d cm %d/%d statics %d/%d", g.entities, g.entityCapacity, g.activeEntities, g.nonReplicated, g.nonReplicatedCapacity, g.cmModels, g.cmModelsCap, g.skipStatics, cap );	//puncho - R1.3: display the ordinary collision capacity reported by the manager
 	idStr::snPrintf( rows[4], 256, "MAP clip/tic trans %u rot %u motion %u cont %u contacts %u gathers %u cand %u rmt %u us %u", g.clipTrans, g.clipRot, g.clipMotion, g.clipContents, g.clipContacts, g.clipGathers, g.clipCandidates, g.clipRmt, g.clipUs );
-	idStr::snPrintf( rows[5], 256, "MAP alloc game %u/tic main %u/frame ent_hw %i refused %lld aasCache %lld KB evictions %lld saturated %lld", g.allocGameTic, mapMainAllocations, g.entityHighWater, ( long long )g.entityRefused, ( long long )( g.aasCacheBytes / 1024 ), ( long long )g.aasCacheEvictions, ( long long )g.aasTravelSaturated );
+	idStr::snPrintf( rows[5], 256, "MAP alloc game %u/tic main %u/frame ent_hw %i refused %lld aasCache %lld KB evictions %lld saturated %lld ev_hw %d/%d ev_pass_hw %d", g.allocGameTic, mapMainAllocations, g.entityHighWater, ( long long )g.entityRefused, ( long long )( g.aasCacheBytes / 1024 ), ( long long )g.aasCacheEvictions, ( long long )g.aasTravelSaturated, g.eventHighWater, g.eventCapacity, g.eventPassHighWater );	//puncho - R1.1: display event ownership and completed-pass high waters
 	if( g.recordMaps > 0 )
 	{
 		const int used = idStr::Length( rows[3] );
 		idStr::snPrintf( rows[3] + used, 256 - used, " rec %d/%d/%d %dKB drop%d commit/apply %.2f/%.2fms corpse %d/%d", g.recordMaps, g.recordEntries, g.recordCreated, g.recordBytes / 1024, g.recordDropped, g.recordCommitUs * 0.001, g.recordApplyUs * 0.001, g.corpseLive, g.corpseEvicted );
 	}
-	high[0] = r.staticVertexBytes * 4 >= r.staticVertexCapacity * 3 || r.staticIndexBytes * 4 >= r.staticIndexCapacity * 3 || r.frameBytes >= 48 * 1024 * 1024;
+	high[0] = r.staticVertexBytes * 4 >= r.staticVertexCap * 3 || r.staticIndexBytes * 4 >= r.staticIndexCap * 3 || r.frameBytes >= 48 * 1024 * 1024;	//puncho - static index (2R R3.3): against the caps; the capacity grows
 	high[1] = ( r.entityCapacity > 0 && r.entityDefs * 4 >= r.entityCapacity * 3 ) || ( r.lightCapacity > 0 && r.lightDefs * 4 >= r.lightCapacity * 3 ) || ( r.probeCapacity > 0 && r.envprobeDefs * 4 >= r.probeCapacity * 3 );
 	high[2] = r.portals >= 15600;
-	high[3] = g.entities >= 12288 || g.nonReplicated >= 192 || g.cmModels >= 1536 || ( cap > 0 && g.skipStatics * 4 >= cap * 3 );
+	high[3] = ( g.entityCapacity > 0 && ( int64 )g.entities * 4 >= ( int64 )g.entityCapacity * 3 ) || ( g.nonReplicatedCapacity > 0 && ( int64 )g.nonReplicated * 4 >= ( int64 )g.nonReplicatedCapacity * 3 ) || ( g.cmModelsCap > 0 && ( int64 )g.cmModels * 4 >= ( int64 )g.cmModelsCap * 3 ) || ( cap > 0 && g.skipStatics * 4 >= cap * 3 );	//puncho - R1.3: highlight at three quarters of live capacity, never for cleared 0/0
 	high[4] = high[5] = false;
 }
 
@@ -178,7 +301,7 @@ void idCommonLocal::LogMapRows( int tics, bool concurrencyStats ) //puncho - P0
 				com_mapRowsLog.SetString( "" ); return;
 			}
 			idStr::Copynz( mapRowsName, name, sizeof( mapRowsName ) );
-			mapRowsFile->Printf( "frame,ms,tics,usFrameBusy,usFrameIdle,usGameRF,usGame,usRF,usRB,usGPU,usMOC,views,draws,tris,shadowViews,shadowDraws,shadowTris,atlasPct,viewEntities,shadowEntities,viewLights,staticVtxKB,staticIdxKB,frameKB,entityDefs,lightDefs,envprobeDefs,interactionKB,areas,portals,pvsKB,lightGridKB,entities,activeEntities,nonReplicated,cmModels,clipTrans,clipRot,clipMotion,clipContents,clipContacts,clipGathers,clipCandidates,clipUs,allocGameTic,allocMainFrame,probesConsidered,drawSurfs,drawSurfsClamped,atlasFailed,lightRefsWalked,contactedCapHits,skipStatics,usFindView,usAddLights,cullDistEntities,cullPixelEntities,cullLights,fadedLights,cullShadowSkips,lightRefsWalkedMax,gatherAreas,gatherMismatch,lodEntities1,lodEntities2,lodEntities3,lodTrisSaved,lodSwitches,lodThrash,lodCacheBuilds,mocOccluderTris,mocSkippedSize,mocSkippedBudget,mocSpotTests,mocSpotCulls,viewEntsUnder4px,viewEntsUnder16px,viewEntsBeyond8k,ent_highWater,ent_refused,spawnStaticsSkipped,aasCacheBytes,aasCacheEvictions,aasTravelSaturated,bud_debris_live,bud_debris_evicted,bud_debris_refused,bud_fx_live,bud_fx_evicted,bud_fx_refused,bud_item_live,bud_item_evicted,bud_item_refused,bud_gib_live,bud_gib_evicted,bud_gib_refused,itab_mode,itab_entries,itab_capacity,itab_maxProbe,itab_mismatches,itab_lateInserts,gai_ms,rec_maps,rec_entries,rec_created,rec_bytes,rec_dropped,rec_commitUs,rec_applyUs,corpse_live,corpse_evicted,dg_transitions,dg_refused,dg_inhibited,dg_prefetches" );
+			mapRowsFile->Printf( "frame,ms,tics,usFrameBusy,usFrameIdle,usGameRF,usGame,usRF,usRB,usGPU,usMOC,views,draws,tris,shadowViews,shadowDraws,shadowTris,atlasPct,viewEntities,shadowEntities,viewLights,staticVtxKB,staticIdxKB,frameKB,entityDefs,lightDefs,envprobeDefs,interactionKB,areas,portals,pvsKB,lightGridKB,entities,activeEntities,nonReplicated,cmModels,cmModelsCap,clipTrans,clipRot,clipMotion,clipContents,clipContacts,clipGathers,clipCandidates,clipUs,allocGameTic,allocMainFrame,probesConsidered,drawSurfs,drawSurfsClamped,atlasFailed,lightRefsWalked,contactedCapHits,skipStatics,usFindView,usAddLights,cullDistEntities,cullPixelEntities,cullLights,fadedLights,cullShadowSkips,lightRefsWalkedMax,gatherAreas,gatherMismatch,lodEntities1,lodEntities2,lodEntities3,lodTrisSaved,lodSwitches,lodThrash,lodCacheBuilds,mocOccluderTris,mocSkippedSize,mocSkippedBudget,mocSpotTests,mocSpotCulls,viewEntsUnder4px,viewEntsUnder16px,viewEntsBeyond8k,ent_highWater,ent_refused,spawnStaticsSkipped,aasCacheBytes,aasCacheEvictions,aasTravelSaturated,bud_debris_live,bud_debris_evicted,bud_debris_refused,bud_fx_live,bud_fx_evicted,bud_fx_refused,bud_item_live,bud_item_evicted,bud_item_refused,bud_gib_live,bud_gib_evicted,bud_gib_refused,itab_mode,itab_entries,itab_capacity,itab_maxProbe,itab_mismatches,itab_lateInserts,gai_ms,rec_maps,rec_entries,rec_created,rec_bytes,rec_dropped,rec_commitUs,rec_applyUs,corpse_live,corpse_evicted,dg_transitions,dg_refused,dg_inhibited,dg_prefetches,md5Skins" );	//puncho - R1.3: log ordinary capacity immediately after the loaded count
 			//puncho start - P0: preserve every existing column, then the frozen backend/shadow contract
 			for( int pass = 0; pass < BP_COUNT; pass++ )
 			{
@@ -189,6 +312,39 @@ void idCommonLocal::LogMapRows( int tics, bool concurrencyStats ) //puncho - P0
 			{
 				mapRowsFile->Printf( ",jl%i_execUs,jl%i_wallUs,jl%i_waitUs,jl%i_jobs,jl%i_submits", i, i, i, i, i );
 			}
+			// track F ( F7a ): the model jobs' wall time and pairs; the GPU times of the frame's first depth pre-pass,
+			// forward pass and shadow atlas pass ( one frame old, as usGPU; a subview's, when a subview draws first, F7i O2-11 )
+			mapRowsFile->Printf( ",usAddModels,surfLightPairs,gpuDepth,gpuFwd,gpuShadow" );
+			// track V ( V6, rows 181, 182, 158 ): the fog's two blocks and its zones ( r_volumetricFogZones 1 ), the atlas's fog
+			// counts, the fog lights, the fog portals, the frontend's fog work
+			mapRowsFile->Printf( ",gpuFog,gpuFogApply,gpuFogSky,gpuFogCol,gpuFogMedia,gpuFogInject,gpuFogResolve,gpuFogInteg" );
+			mapRowsFile->Printf( ",fogOnlyLights,fogOnlyTexels,fogOnlyRefused,surfaceRefused,fogLightsFroxel,fogLightsFogPass,fogUnfogged" );
+			mapRowsFile->Printf( ",fogPortals,fogPortalsNoCull,usFogFE,usFogCasters,fogChangedCasters,fogRecords,fogIdle" );
+			// track G: the bloom chain's GPU time and the tonemap block that contains it ( gpuToneMap
+			// includes gpuBloom: only the main view is timed, the backend switches the timers off for
+			// every other view )
+			mapRowsFile->Printf( ",gpuBloom,gpuToneMap" );
+			// TAA REPAIR: the motion-vector block and the temporal resolve ( 0 in a frame without TAA )
+			mapRowsFile->Printf( ",gpuMotionVectors,gpuTAA" );
+			// TRACK J ( WP-J32 ): supersampling's shrink ( 0 in a frame without a scaled view )
+			mapRowsFile->Printf( ",gpuSupersample" );
+			// TRACK J ( WP-J17 ): the blocks MSAA's timing reads beside the ones above ( the G-buffer's normals, the Hi-Z, SSAO,
+			// the legacy lit passes, the stage passes, which hold the nested fog apply and lit translucents, the fog lights ),
+			// a multisampled main view's prepass, its colour resolve, its sample count, whether it was seeded, its reflection copy
+			// and its seed ( phase B; until then the last column was the depth and normals resolve )
+			mapRowsFile->Printf( ",gpuGbuffer,gpuHiZ,gpuSSAO,gpuInter,gpuStages,gpuFogLights,gpuMsaaDepth,gpuMsaaResolve,msaaSamples,msaaSeed,gpuMsaaCopy,gpuMsaaSeed" );
+			// ---- MS ( S-0 ) ----
+			// the translucent per-light interactions ( MRB_DRAW_INTERACTIONS_TRANSLUCENT ); the opaque ones are gpuInter above
+			mapRowsFile->Printf( ",gpuInteractT" );
+			// TRACK K ( WP-K4 ): the reflections' depth pyramid and colour chain ( 0 without a tagged surface in view )
+			mapRowsFile->Printf( ",gpuSsr" );
+			// TRACK K ( WP-K5 ): the four passes apart ( gpuSsr is their sum )
+			mapRowsFile->Printf( ",gpuSsrDepth,gpuSsrColor,gpuSsrTrace,gpuSsrResolve" );
+			// TRACK K ( WP-K6 ): the frame's first copies of the screen into _currentRender, and the 3D views that made none
+			mapRowsFile->Printf( ",sceneCopies,sceneCopiesSkipped" );
+			// Stage 0 RT reflection profiling zones (r_ssrRtProfile 1)
+			mapRowsFile->Printf( ",gpuSsrHiZTrace,gpuSsrRtBlas,gpuSsrRtTlas,gpuSsrRtClassify,gpuSsrRtMiss,gpuSsrRtSkin" );
+			// ---- END MS ----
 			mapRowsFile->Printf( "\n" );
 			//puncho end
 			mapRowsFlushTime = Sys_Milliseconds();
@@ -221,7 +377,7 @@ void idCommonLocal::LogMapRows( int tics, bool concurrencyStats ) //puncho - P0
 		stats_frontend.c_visibleViewEntities, stats_frontend.c_shadowViewEntities, stats_frontend.c_viewLights,
 		( int64 )( r.staticVertexBytes / 1024 ), ( int64 )( r.staticIndexBytes / 1024 ), ( int64 )( r.frameBytes / 1024 ),
 		r.entityDefs, r.lightDefs, r.envprobeDefs, ( int64 )( r.interactionBytes / 1024 ), r.areas, r.portals,
-		( int64 )( g.pvsBytes / 1024 ), ( int64 )( r.lightGridBytes / 1024 ), g.entities, g.activeEntities, g.nonReplicated, g.cmModels,
+		( int64 )( g.pvsBytes / 1024 ), ( int64 )( r.lightGridBytes / 1024 ), g.entities, g.activeEntities, g.nonReplicated, g.cmModels, g.cmModelsCap,	//puncho - R1.3: keep the capacity value aligned with its CSV header
 		g.clipTrans, g.clipRot, g.clipMotion, g.clipContents, g.clipContacts, g.clipGathers, g.clipCandidates, g.clipUs, g.allocGameTic, mapMainAllocations,
 		stats_frontend.c_probesConsidered, stats_frontend.c_drawSurfs, stats_frontend.c_drawSurfsClamped, stats_backend.c_shadowAtlasFailed,
 		stats_frontend.c_lightRefsWalked, stats_frontend.c_contactedCapHits, g.skipStatics,
@@ -276,9 +432,10 @@ void idCommonLocal::LogMapRows( int tics, bool concurrencyStats ) //puncho - P0
 		r.interactionGenerateMS,
 		g.recordMaps, g.recordEntries, g.recordCreated, g.recordBytes, g.recordDropped,
 		g.recordCommitUs, g.recordApplyUs, g.corpseLive, g.corpseEvicted,
-		g.dungeonTransitions, g.dungeonRefused, g.dungeonInhibited, g.dungeonPrefetches
+		g.dungeonTransitions, g.dungeonRefused, g.dungeonInhibited, g.dungeonPrefetches,
+		stats_frontend.c_generateMd5	//puncho - P2b.0.1g: md5Skins, one frame behind like every stats_frontend column; a plain int incremented from parallel R_AddSingleModel jobs
 	};
-	char row[4096]; //puncho - P0: room for the appended per-pass and shadow columns
+	char row[8192]; //puncho - P0: room for the appended per-pass and shadow columns ( V6: and the fog's 22 )
 	int length = 0;
 	for( int i = 0; i < ( int )( sizeof( values ) / sizeof( values[0] ) ); i++ )
 	{
@@ -340,6 +497,55 @@ void idCommonLocal::LogMapRows( int tics, bool concurrencyStats ) //puncho - P0
 		}
 	}
 	//puncho end
+	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu,%i,%llu,%llu,%llu", ( unsigned long long )stats_frontend.usAddModels,		// track F ( F7a )
+							   stats_frontend.c_surfLightPairs, ( unsigned long long )GetRendererGpuEarlyZMicroseconds(),
+							   ( unsigned long long )GetRendererGpuForwardPassMicroseconds(), ( unsigned long long )GetRendererGpuShadowAtlasPassMicroseconds() );
+	// track V ( V6 ): the fog's columns, in the header's order
+	const uint64* fogZone = stats_backend.gpuFogZoneMicroSec;
+	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu", ( unsigned long long )GetRendererGpuVolumetricsMicroseconds(),
+							   ( unsigned long long )GetRendererGpuVolumetricsApplyMicroseconds(), ( unsigned long long )fogZone[0], ( unsigned long long )fogZone[1],
+							   ( unsigned long long )fogZone[2], ( unsigned long long )fogZone[3], ( unsigned long long )fogZone[4], ( unsigned long long )fogZone[5] );
+	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%i,%i,%i,%i,%i,%i,%i", stats_backend.c_shadowAtlasFogOnlyLights, stats_backend.c_shadowAtlasFogOnlyTexels,
+							   stats_backend.c_shadowAtlasFogOnlyRefused, stats_backend.c_shadowAtlasSurfaceRefused, stats_backend.c_fogLightsFroxel, stats_backend.c_fogLightsFogPass,
+							   stats_backend.c_fogStagesUnfogged );
+	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%i,%i,%llu,%llu,%i,%i,%i", stats_frontend.c_fogPortalsMedium, stats_frontend.c_fogPortalsNeverCulled,
+							   ( unsigned long long )stats_frontend.usFogFE, ( unsigned long long )stats_frontend.usFogCasters, stats_frontend.c_fogChangedCasters, stats_frontend.c_fogRecords,
+							   stats_frontend.c_fogIdleViews );
+	// track G: the bloom chain and the tonemap block that contains it, in the header's order
+	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu,%llu", ( unsigned long long )GetRendererGpuBloomMicroseconds(),
+							   ( unsigned long long )GetRendererGpuToneMapPassMicroseconds() );
+	// TAA REPAIR: in the header's order
+	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu,%llu", ( unsigned long long )GetRendererGpuMotionVectorsMicroseconds(),
+							   ( unsigned long long )GetRendererGpuTAAMicroseconds() );
+	// TRACK J ( WP-J32 ): in the header's order
+	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu", ( unsigned long long )GetRendererGpuSupersampleMicroseconds() );
+	// TRACK J ( WP-J17 ): in the header's order
+	const uint64 shaderPassRaw = GetRendererGpuShaderPassMicroseconds();
+	const uint64 shaderPassNested = ( shaderPassRaw > 0 ) ? ( GetRendererGpuVolumetricsApplyMicroseconds() + GetRendererGpuInteractionsTranslucentMicroseconds() + GetRendererGpuForwardTranslucentMicroseconds() + GetRendererGpuSsrColorPreTransMicroseconds() ) : 0;
+	const uint64 shaderPassSelf = ( shaderPassRaw > shaderPassNested ) ? ( shaderPassRaw - shaderPassNested ) : 0;
+	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%i,%i", ( unsigned long long )GetRendererGpuGeometryMicroseconds(),
+							   ( unsigned long long )GetRendererGpuHiZMicroseconds(), ( unsigned long long )GetRendererGpuSSAOMicroseconds(),
+							   ( unsigned long long )GetRendererGpuInteractionsMicroseconds(), ( unsigned long long )shaderPassSelf,
+							   ( unsigned long long )GetRendererGpuFogAllLightsMicroseconds(), ( unsigned long long )GetRendererGpuMsaaDepthMicroseconds(),
+							   ( unsigned long long )GetRendererGpuMsaaResolveMicroseconds(), stats_backend.c_msaaSamples, stats_backend.c_msaaSeeded );
+	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu,%llu", ( unsigned long long )GetRendererGpuMsaaCopyMicroseconds(),
+							   ( unsigned long long )GetRendererGpuMsaaSeedMicroseconds() );
+	// ---- MS ( S-0 ) ----
+	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu", ( unsigned long long )GetRendererGpuInteractionsTranslucentMicroseconds() );
+	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu", ( unsigned long long )GetRendererGpuSsrMicroseconds() );	// TRACK K ( WP-K4 )
+	// TRACK K ( WP-K5 ): the four passes apart
+	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu,%llu,%llu,%llu", ( unsigned long long )stats_backend.gpuSsrDepthMicroSec,
+							   ( unsigned long long )stats_backend.gpuSsrColorMicroSec, ( unsigned long long )stats_backend.gpuSsrTraceMicroSec,
+							   ( unsigned long long )stats_backend.gpuSsrResolveMicroSec );
+	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%i,%i", stats_backend.c_ssrSceneCopies, stats_backend.c_ssrSceneCopiesSkipped );	// TRACK K ( WP-K6 )
+	const uint64* rtZone = GetRendererGpuSsrRtZoneMicroseconds();
+	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu,%llu,%llu,%llu,%llu,%llu",
+							   ( unsigned long long )rtZone[0], ( unsigned long long )rtZone[1], ( unsigned long long )rtZone[2],
+							   ( unsigned long long )rtZone[3], ( unsigned long long )rtZone[4], ( unsigned long long )rtZone[5] );
+	// ---- END MS ----
+	// review CN1-3: about 3.65 KB at most since F7a; V6's 22 columns ( V6h: fogIdle ) add at most 22 x 21; WP-J32's one and
+	// WP-J17's twelve ( phase B ) at most 13 x 21: about 4.4 KB of the 8 KB ( MS S-0's one column: 21 more )
+	assert( length < ( int )sizeof( row ) - 1 );
 	row[length++] = '\n';
 	if( mapRowsUsed + length > ( int )sizeof( mapRowsBuffer ) )
 	{
@@ -370,7 +576,48 @@ be called directly in the foreground thread for comparison.
 */
 extern void RunPrintRelayTest();
 
+//puncho start - L-D1 (E-R4-4, E-TDM-1): an idException that left this function on the game thread ended the process
+// (idlib/Thread.cpp:257). It is kept, and the main thread raises it again after WaitForThread (RaiseError). On the main
+// thread (com_smp 0) it goes on up as it always did: idCommonLocal::Error has stopped the game there
 int idGameThread::Run()
+{
+	try
+	{
+		return RunWork();
+	}
+	catch( idException& ex )
+	{
+		if( idLib::IsMainThread() )
+		{
+			throw;
+		}
+		idStr::Copynz( errorText, ex.GetError(), sizeof( errorText ) );
+		hasError = true;
+	}
+	return 0;
+}
+
+/*
+===============
+idGameThread::RaiseError
+
+On the main thread, after WaitForThread: an error the game thread kept is raised with idCommonLocal::Error, which stops the
+game and throws to Frame's catch. No job of a list the game thread submitted may still run when the map is unloaded
+===============
+*/
+void idGameThread::RaiseError()
+{
+	if( !hasError )
+	{
+		return;
+	}
+	hasError = false;
+	parallelJobManager->WaitForAllJobLists();
+	common->Error( "%s", errorText );
+}
+//puncho end
+
+int idGameThread::RunWork()
 {
 	InitGameThreadFpState(); //puncho - C1a: once per calling OS thread
 	RunPrintRelayTest();
@@ -461,14 +708,6 @@ int idGameThread::Run()
 	return 0;
 }
 
-#if defined( USE_SOUND_MIXER )
-//puncho - DLE r2 (AXDLEB-18): the frame's threading decision, taken once before the swap and kept through the game
-// run and the second buffer stage: a departure's forced close can clear the last editor bit inside the serial tic,
-// and a second decision read then would skip FinishCommandBuffers and submit NULL; an editor bit set between the
-// swap and the run still makes the run serial, as before
-static bool frameRunsSerial = true;
-#endif
-
 /*
 ===============
 idGameThread::RunGameAndDraw
@@ -492,12 +731,9 @@ gameReturn_t idGameThread::RunGameAndDraw( int numGameFrames_, idUserCmdMgr& use
 
 	// start the thread going
 	// foresthale 2014-05-12: also check com_editors as many of them are not particularly thread-safe (editLights for example)
-#if defined( USE_SOUND_MIXER )
-	frameRunsSerial = frameRunsSerial || com_editors != 0;
-	if( frameRunsSerial )
-#else
-	if( !com_smp.GetBool() || com_editors != 0 )
-#endif
+	// an editor bit set between the swap and here makes this run serial too, but leaves frameSynchronous alone: the swap has
+	// already taken the waiting list, and a second one would drop it. The next frame's DrawPendingFrame draws this one
+	if( frameSynchronous || com_editors != 0 )
 	{
 		// run it in the main thread so PIX profiling catches everything
 		Run();
@@ -685,7 +921,12 @@ void idCommonLocal::Draw()
 			renderSystem->SetColor( colorBlack );
 			renderSystem->DrawStretchPic( 0, 0, renderSystem->GetVirtualWidth(), renderSystem->GetVirtualHeight(), 0, 0, 1, 1, whiteMaterial );
 		}
-		game->Shell_Render();
+		// while the System Options panel shows the game through ( Preview held, or a section being adjusted ), the pause
+		// menu is not drawn ( nor updated: the panel takes every event meanwhile ), so that the picture shows undimmed
+		if( !( gameDraw && SystemOptions::HidesShell() ) )
+		{
+			game->Shell_Render();
+		}
 	}
 	else if( mapSpawned )
 	{
@@ -746,6 +987,28 @@ void idCommonLocal::Draw()
 	}
 }
 
+//puncho start - E-R43-18 (2R R4.3 follow-up)
+/*
+===============
+idCommonLocal::DrawPendingFrame
+
+A draw out of the frame's order went into the frame memory that still held the game thread's frame: a view of more
+than half of it ended the process at a save, a load or a map change, and before that the two views were drawn as one
+frame. A frame that waits for the back end is closed and drawn first. It is drawn, not dropped: StartWipe's capture of
+the screen is in that list
+===============
+*/
+void idCommonLocal::DrawPendingFrame()
+{
+	gameThread.WaitForThread();
+	if( renderSystem->HasPendingView() )
+	{
+		const emptyCommand_t* cmd = renderSystem->SwapCommandBuffers( &time_frontend, &time_backend, &time_moc, &time_gpu, &stats_backend, &stats_frontend );
+		renderSystem->RenderCommandBuffers( cmd );
+	}
+}
+//puncho end
+
 /*
 ===============
 idCommonLocal::UpdateScreen
@@ -765,6 +1028,10 @@ void idCommonLocal::UpdateScreen( bool captureToImage, bool releaseMouse )
 	// make sure the game / draw thread has completed
 	gameThread.WaitForThread();
 	DrainPrintRelay();
+	//puncho - E-R43-18 (2R R4.3 follow-up): the game thread's frame may still wait for the back end here (a console
+	// command, a save, a load, a map change and the console's Enter run before the main loop's swap); it is drawn first,
+	// and this draw goes into empty frame memory
+	DrawPendingFrame();
 
 	// release the mouse capture back to the desktop
 	if( releaseMouse )
@@ -772,6 +1039,13 @@ void idCommonLocal::UpdateScreen( bool captureToImage, bool releaseMouse )
 		Sys_GrabMouseCursor( false );
 	}
 	// DG end
+
+	// ---- TRACK J ( bake prep, ruling 12; Neon's review A1 ): a bake's progress bar and print refreshes draw the player's
+	// view and the GUIs here, with the sound system's amplitude; the bake's fixed level ( Material.cpp ) is put back after ----
+	extern float materialBakeSoundLevel;
+	const float bakeSoundLevel = materialBakeSoundLevel;
+	materialBakeSoundLevel = -1.0f;
+	// ---- END TRACK J ----
 
 	// build all the draw commands without running a new game tic
 	Draw();
@@ -790,6 +1064,8 @@ void idCommonLocal::UpdateScreen( bool captureToImage, bool releaseMouse )
 	// get the GPU busy with new commands
 	renderSystem->RenderCommandBuffers( cmd );
 	frameTiming.finishRenderTime = Sys_Microseconds();  // SRS - Added frame timing for out-of-sequence updates (e.g. used in timedemo "twice" mode)
+
+	materialBakeSoundLevel = bakeSoundLevel;		// TRACK J ( bake prep, ruling 12 )
 
 	insideUpdateScreen = false;
 }
@@ -1009,6 +1285,9 @@ void idCommonLocal::Frame()
 #endif
 		// RB end
 
+		//puncho - Optick capture commands: a capture starts, stops and is saved here, with the game thread and the job threads idle
+		OptickCapture_Frame( mapSpawned, pauseGame );
+
 		//--------------------------------------------
 		// wait for the GPU to finish drawing
 		//
@@ -1022,12 +1301,8 @@ void idCommonLocal::Frame()
 		const emptyCommand_t* renderCommands = NULL;
 
 		// foresthale 2014-05-12: also check com_editors as many of them are not particularly thread-safe (editLights for example)
-#if defined( USE_SOUND_MIXER )
-		frameRunsSerial = !com_smp.GetBool() || com_editors != 0;
-		if( !frameRunsSerial )
-#else
-		if( com_smp.GetBool() && com_editors == 0 )
-#endif
+		frameSynchronous = !com_smp.GetBool() || com_editors != 0 || SystemOptions::IsOpen();
+		if( !frameSynchronous )
 		{
 			renderCommands = renderSystem->SwapCommandBuffers( &time_frontend, &time_backend, &time_moc, &time_gpu, &stats_backend, &stats_frontend );
 		}
@@ -1035,9 +1310,13 @@ void idCommonLocal::Frame()
 		{
 			// the GPU will stay idle through command generation for minimal
 			// input latency
+			//puncho - E-R43-18 (2R R4.3 follow-up): the first frame after com_smp goes from 1 to 0 finds the game thread's
+			// frame still waiting, and the game's draw below would go into the same frame memory: it is drawn first
+			DrawPendingFrame();
 			renderSystem->SwapCommandBuffers_FinishRendering( &time_frontend, &time_backend, &time_moc, &time_gpu, &stats_backend, &stats_frontend );
 		}
 		frameTiming.finishSyncTime = Sys_Microseconds();
+		const int frameAtSwap = renderSystem->GetFrameCount();	//puncho - E-R43-18: the swap's frame, tested before the list is drawn
 
 		// RB: slow down engine in background so it does not eat up so many resources along other 3D tools
 		if( !com_activeApp.GetBool() && !IsServer() /* and not VR */ )
@@ -1301,17 +1580,23 @@ void idCommonLocal::Frame()
 #endif
 		// RB end
 
+		//puncho start - E-R43-18 (Opus reviewer C of the R4.3 follow-up): a draw out of the frame's order since the swap above (a
+		// co-op wipe: StartWipe draws its own frame at once) swapped and drew a newer frame; the list the swap above returned is
+		// older, and drawing it now would draw it after that frame with no present between. It is dropped, as the error drop
+		// and the early returns above drop a list made stale
+		if( renderSystem->GetFrameCount() != frameAtSwap )
+		{
+			renderCommands = NULL;
+		}
+		//puncho end
+
 		// start the game / draw command generation thread going in the background
 		gameReturn_t ret = gameThread.RunGameAndDraw( numGameFrames, userCmdMgr, IsClient(), gameFrame - numGameFrames );
 
 		frameTiming.startRenderTime = Sys_Microseconds();
 
 		// foresthale 2014-05-12: also check com_editors as many of them are not particularly thread-safe (editLights for example)
-#if defined( USE_SOUND_MIXER )
-		if( frameRunsSerial )
-#else
-		if( !com_smp.GetBool() || com_editors != 0 )
-#endif
+		if( frameSynchronous )
 		{
 			// in non-smp mode, run the commands we just generated, instead of
 			// frame-delayed ones from a background thread
@@ -1334,6 +1619,9 @@ void idCommonLocal::Frame()
 		// This may block if the game is taking longer than the render back end
 		gameThread.WaitForThread();
 		DrainPrintRelay();
+		//puncho - L-D1 (E-R4-4): an error the game thread kept (its tic's, or one of its front end's jobs') is raised here,
+		// on the main thread, into this function's catch; the frame it was drawing is never drawn
+		gameThread.RaiseError();
 		FlushTransitionTimeline();
 		Prefetch_Pump();
 		if( mapSpawned )
@@ -1427,6 +1715,7 @@ void idCommonLocal::Frame()
 
 		mapMainAllocations = Mem_GetAllocationCount() - frameAllocStart;
 		LogMapRows( numGameFrames, concurrencyStats ); //puncho - P0
+		LogGateTiming( numGameFrames );
 		mainFrameTiming = frameTiming;
 
 		session->GetSaveGameManager().Pump();
@@ -1445,6 +1734,7 @@ void idCommonLocal::Frame()
 		extern void R_BakeEndAfterError();
 		R_BakeEndAfterError();
 		// an ERP_DROP was thrown
+		LoadPhase( LOAD_PHASE_COUNT );	//puncho - P2b.0.4b: a load it cut short ends its timeline unwritten, the span switch with it
 #if defined(USE_DOOMCLASSIC)
 		if( currentGame == DOOM_CLASSIC || currentGame == DOOM2_CLASSIC )
 		{
@@ -1456,9 +1746,18 @@ void idCommonLocal::Frame()
 		delete loadGUI;
 		loadGUI = NULL;
 
+		//puncho start - R4: the frame the game drew before the error may still wait for the back end, and idCommonLocal::Error
+		// has stopped the game, which freed the world that frame points at. LeaveGame's UpdateScreen would draw it: with
+		// 32,760 entities freed, the back end read freed memory in RenderInteractions (a full entity table's "no free
+		// entities", thrown from a console command). Take the waiting list off the renderer undrawn, as this function's
+		// early return does with a list that a transition's LeaveGame made stale
+		gameThread.WaitForThread();
+		gameThread.ClearError();	//puncho - L-D1 (E-R4-4): an error the game thread kept as well is dropped with this one
+		renderSystem->SwapCommandBuffers( &time_frontend, &time_backend, &time_moc, &time_gpu, &stats_backend, &stats_frontend );
+		//puncho end
 		//puncho - DLE6r2 (AXR2M-R1-2): an error that unwound a load (a damaged save among them) skips the frame's own
 		// clear of the load's file pointers after ExecuteMapChange; they would point at the dead load's files, and the next
-		// map or New Game would read them as a save to restore
+		// map or New Game would read them as a save to restore. After the join above: the game thread may still read them
 		mapSpawnData.savegameFile = NULL;
 		mapSpawnData.stringTableFile = NULL;
 
