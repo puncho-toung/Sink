@@ -314,6 +314,32 @@ struct clipStats_t
 };
 //puncho end
 
+//puncho start - WP-U0: clipCensus (Clip.cpp) counts a query under its entry point while g_clipProfile is above 0
+enum clipQuery_t
+{
+	CLIPQ_TRANSLATION,
+	CLIPQ_ROTATION,
+	CLIPQ_MOTION,
+	CLIPQ_CONTENTS,
+	CLIPQ_CONTACTS,
+	CLIPQ_TRANSLATION_ENTITIES,
+	CLIPQ_MODEL,						// TranslationModel, RotationModel, ContactsModel and ContentsModel
+	CLIPQ_GATHER,						// ClipModelsTouchingBounds, on its own or inside one of the queries above
+	CLIPQ_GATHER_ENTITIES,				// the gather of EntitiesTouchingBounds
+	CLIPQ_NUM
+};
+
+// what a query is tested against
+enum clipTarget_t
+{
+	CLIPT_WORLD,
+	CLIPT_INLINE,						// a loaded collision model: a brush model of the map or a model file
+	CLIPT_TRM,							// a clip model made from a trace model
+	CLIPT_RENDER,						// a render model, through idRenderWorld::ModelTrace
+	CLIPT_NUM
+};
+//puncho end
+
 class idClip
 {
 
@@ -374,8 +400,16 @@ public:
 	// stats and debug drawing
 #if !defined( ID_RETAIL )
 	void					SelfTest( int count, int seed );	//puncho - dev guard (P2 review): clipSelfTest
+	//puncho start - WP-U0: clipTraceTest and clipSectorTest, digests to compare one build's queries with another's
+	void					TraceTest( int count, int seed );
+	void					SectorTest( int count, int seed );
+	//puncho end
 #endif
 	void					PrintStatistics();
+	//puncho start - WP-U0: clipCensus; the last numTics tics, or everything since the reset or the map load when numTics is 0
+	void					PrintCensus( int numTics ) const;
+	void					ResetCensus();
+	//puncho end
 	//puncho start - ai-harness: copies all nine counters without zeroing them
 	void					GetStatistics( clipStats_t& stats ) const;
 	void GetMapStatistics( clipStats_t& stats ) const { stats = mapStats; }
@@ -392,7 +426,8 @@ private:
 	idClipModel				defaultClipModel;
 	mutable clipStats_t mapStats;
 	mutable int queryDepth;
-	uint64 BeginQuery() const;
+	mutable int				profileLevel;	//puncho - WP-U0: g_clipProfile as the outermost open query found it
+	uint64 BeginQuery( clipQuery_t type ) const;
 	void EndQuery( uint64 start ) const;
 	mutable unsigned int				touchCount;
 	// statistics
@@ -410,10 +445,22 @@ private:
 
 private:
 	struct clipSector_s* 	CreateClipSectors_r( const int depth, const idBounds& bounds, idVec3& maxSector );
+	template< bool CENSUS >
 	void					ClipModelsTouchingBounds_r( const struct clipSector_s* node, struct listParms_s& parms ) const;
+	int						GatherClipModels( clipQuery_t type, const idBounds& bounds, int contentMask, idClipModel** clipModelList, int maxCount ) const;	//puncho - WP-U0: ClipModelsTouchingBounds, filed under type
 	const idTraceModel* 	TraceModelForClipModel( const idClipModel* mdl ) const;
 	int						GetTraceClipModels( const idBounds& bounds, int contentMask, const idEntity* passEntity, const idClipModel* mdl, idClipModel** clipModelList ) const;	//puncho - ai-avoidance (WP-A3): mdl is the moving model, its group skips candidates
 	void					TraceRenderModel( trace_t& trace, const idVec3& start, const idVec3& end, const float radius, const idMat3& axis, idClipModel* touch ) const;
+	//puncho start - WP-U0: one collision manager call just made, for the census; touch is NULL for the world
+	void					CountModel( const idClipModel* touch, const idTraceModel* trm, bool hit ) const;
+	void					CountHandle( cmHandle_t model, const idTraceModel* trm, bool hit ) const;
+	void					CensusModel( clipTarget_t target, bool hasTrm, bool hit ) const;
+	void					CensusRenderModel( uint64 traceStart, bool hasTrm, bool hit ) const;
+#if !defined( ID_RETAIL )
+	void					BeginTest( struct clipTestScene_s& scene );
+	void					EndTest( struct clipTestScene_s& scene );
+#endif
+	//puncho end
 };
 
 

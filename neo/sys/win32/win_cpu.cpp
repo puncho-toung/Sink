@@ -56,7 +56,9 @@ double Sys_GetClockTicks()
 	LARGE_INTEGER li;
 
 	QueryPerformanceCounter( &li );
-	return (double ) li.LowPart + (double) 0xFFFFFFFF * li.HighPart;
+	// WP-U0: use the true 64-bit QPC counter (LowPart + 0xFFFFFFFF * HighPart lost 1 tick per 2^32 wrap);
+	// IEEE-754 double represents integers up to 2^53 exactly.
+	return ( double )li.QuadPart;
 
 #else
 

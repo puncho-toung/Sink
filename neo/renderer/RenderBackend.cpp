@@ -50,6 +50,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "Passes/SsrRtPass.h"				// WP-RTSSR
 #include "NormalVariance.h"		// TRACK J ( WP-J12b ): r_normalVarianceAniso
 #include "RenderWorld_lightsets.h"	// TRACK J ( WP-J29 ): RC_LIGHT_SETS
+#include <atomic>
+#include "../d3xp/anim/AnimCensus.h"
 
 // GTAO ( 2026-12-03 ): the ambient occlusion r_useSSAO turns on is GTAO ( Passes/GtaoPass.h ). The two passes it replaced
 // ( the Donut SSAO and the older pixel-shader one, with r_useNewSSAOPass and r_aoMethod between them ) are removed, by the
@@ -155,15 +157,16 @@ extern DeviceManager* deviceManager;
 
 //puncho - owned by lane P; captured once for each backend command frame.
 extern idCVar com_concurrencyStats;
-const char* const backendPassNames[BP_COUNT] =
+const char* const backendPassNames[] =
 {
 	//puncho - reconcile: same order as backendPass_t, including the new pass slots.
 	"start", "commands", "viewsetup", "depth", "fogsky", "hiz", "gbuffer", "ssao",
 	"shadowcache", "shadow", "lightlists", "volumetrics", "ambient", "forward",
 	"intertexture", "interemitter", "lightdiff", "ssr", "stages", "volumetricsapply",
-	"intertranslucent", "forwardtranslucent", "fog", "post", "debug", "motion", "taa",
+	"refract", "intertranslucent", "forwardtranslucent", "fog", "post", "debug", "motion", "taa",
 	"tonemap", "blit", "end"
 };
+compile_time_assert( sizeof( backendPassNames ) / sizeof( backendPassNames[0] ) == BP_COUNT );
 
 //puncho - switch intervals instead of nesting timers: non-atlas shadow maps are
 // charged only to SHADOW, even though they run inside each interaction phase.
@@ -7641,6 +7644,24 @@ and interaction passes can overwrite dst_alpha.
 bool idRenderBackend::DrawRefractPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, const int stereoEye,
 									   const idVec2& frostMinUV, const idVec2& frostMaxUV, const idVec2& frostMip0InvSize, const idVec2& frostUvScale )
 {
+	// WP-U0: MarkBackendPass switches flat intervals; restore the enclosing pass on every exit path.
+	struct restoreRefractPass_t
+	{
+		idRenderBackend*	backend;
+		backendPass_t		enclosingPass;
+		~restoreRefractPass_t()
+		{
+			if( backend != NULL )
+			{
+				backend->MarkBackendPass( enclosingPass );
+			}
+		}
+	} restorePass = { concurrencyStats ? this : NULL, currentPass };
+	if( concurrencyStats )
+	{
+		MarkBackendPass( BP_REFRACT );
+	}
+
 	if( drawSurfs == NULL || numDrawSurfs <= 0 || refractSceneTex == NULL )
 	{
 		return false;
@@ -11123,7 +11144,12 @@ void idRenderBackend::ExecuteBackEndCommands( const emptyCommand_t* cmds )
 	//}
 
 	//puncho - include command-list opening, uploads and submission in the frame edges.
-	concurrencyStats = com_concurrencyStats.GetBool();
+	const bool collectConcurrencyStats = com_concurrencyStats.GetBool();
+	concurrencyStats = collectConcurrencyStats || ( skinProfileMode > 0 );
+	if( unlikely( skinProfileMode > 0 ) )
+	{
+		SkinProfileBeginBackendFrame();
+	}
 	if( concurrencyStats )
 	{
 		currentPass = BP_START;
@@ -11263,7 +11289,7 @@ void idRenderBackend::ExecuteBackEndCommands( const emptyCommand_t* cmds )
 	uint64 backEndFinishTime = Sys_Microseconds();
 	pc.cpuTotalMicroSec = backEndFinishTime - backEndStartTime;
 	//puncho - share the total's ending sample with the main-thread tail timer.
-	if( concurrencyStats )
+	if( collectConcurrencyStats )
 	{
 		pc.timedEndMicroSec = backEndFinishTime;
 	}
@@ -11279,6 +11305,11 @@ void idRenderBackend::ExecuteBackEndCommands( const emptyCommand_t* cmds )
 	if( concurrencyStats )
 	{
 		MarkBackendPass( BP_COUNT );
+		currentPass = BP_START;
+	}
+	if( unlikely( skinProfileMode > 0 ) )
+	{
+		SkinProfileEndBackendFrame();
 	}
 
 	if( r_debugRenderToTexture.GetInteger() == 1 )
@@ -12260,6 +12291,12 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	// ---- END TRACK J ----
 	FillDepthBufferFast( drawSurfs, numDrawSurfs );
 	msaaDepthOnlyEligible = false;
+	if( msaaView && unlikely( skinProfileMode > 0 ) )
+	{
+		const uint64 msaaEndUs = Sys_Microseconds();
+		const int msaaEndDraws = pc.c_drawElements + pc.c_shadowElements;
+		SkinProfileRecordDepthMsaa( static_cast<uint32>( msaaEndUs - passStartMicroSec ), static_cast<uint32>( msaaEndDraws - passStartDraws ) );
+	}
 
 	// ---- TRACK J ( WP-J17 ): a multisampled main view draws its prepass a second time, single-sampled into _currentDepth
 	// ( cleared with the view above ), and its fog sky mask, Hi-Z and G-buffer normals from that depth as every other view
@@ -14098,3 +14135,810 @@ CONSOLE_COMMAND( shadingSetInfo, "prints the lit program set the last main 3D vi
 					r_horizonBendStrength.GetFloat(), r_horizonBendOffset.GetFloat() );
 }
 // ---- TRACK K end ----
+
+// ============================================================================
+// WP-U0: Zero-allocation renderer skinning, pass, and RT BLAS telemetry
+// ============================================================================
+
+// Group 1 (Frontend ring & repeat-pose table):
+// - s_skinFrontendMode: written on the main thread once per frame at the swap (SkinProfilePublishCompletedFrame),
+//   read relaxed by frontend and parallel R_AddSingleModel job threads.
+// - s_skinFeRing[vertexCache.listNum]: written concurrently by the game/frontend thread and parallel R_AddSingleModel
+//   worker threads via relaxed atomics (instMd5/instGltf/feCallback) and serially after frontEndJobList->Wait()
+//   (poseViewEntities, poseAudit*); emptied for the upcoming frontend slot ((vertexCache.currentFrame + 1) % NUM_FRAME_DATA)
+//   on the main thread at the swap (with game thread joined) so dropped frames cannot leak, and harvested on the
+//   main/backend thread at the end of ExecuteBackEndCommands from disjoint slot vertexCache.drawListNum.
+// - s_skinInstChildTicks: thread_local per-thread nested tick accumulator so nested InstantiateDynamicModel / callback calls
+//   never double-count.
+// - s_skinPoseTable: written serially on the frontend/game thread in R_AddModels after frontEndJobList->Wait(), and cleared
+//   only on the main thread in R_SkinCensusReset while the game thread is joined/idle.
+struct skinFrontendSlot_t
+{
+	std::atomic<uint64>	instMd5Calls;
+	std::atomic<uint64>	instMd5Verts;
+	std::atomic<uint64>	instMd5Ticks;
+	std::atomic<uint64>	instGltfCalls;
+	std::atomic<uint64>	instGltfVerts;
+	std::atomic<uint64>	instGltfTicks;
+	std::atomic<uint64>	feCallbackCalls;
+	std::atomic<uint64>	feCallbackTicks;
+	std::atomic<uint64>	poseViewEntities;
+	std::atomic<uint64>	poseAuditEntities;
+	std::atomic<uint64>	poseRepeatEntities;
+	std::atomic<uint64>	poseAuditTicks;
+};
+
+static const int SKIN_POSE_TABLE_SIZE = 4096;	// power of two; max live skinned entities is ~800 (VERTCACHE_JOINT_MEMORY_PER_FRAME)
+static const int SKIN_POSE_MAX_PROBE = 16;
+
+struct skinPoseEntry_t
+{
+	const void*				world;
+	const idRenderModel*	hModel;
+	uint64					lastPoseHash;
+	int						uniqueId;
+	int						lastFrameCount;
+};
+
+static std::atomic<int>		s_skinFrontendMode{ 0 };
+static skinFrontendSlot_t	s_skinFeRing[NUM_FRAME_DATA];
+static thread_local uint64	s_skinInstChildTicks = 0;
+static skinPoseEntry_t		s_skinPoseTable[SKIN_POSE_TABLE_SIZE];
+
+// Group 2 (Backend current/last frame counters, per-frame surface dedup table, warm-up & rolling census):
+// - Begun, recorded, published, reset, and printed exclusively on the single main/backend thread.
+// - R_SkinCensusPrint / R_SkinCensus_f read only s_skinBeLast (a completed post-warmup frame) and s_skinRollingStats.
+static const int SKIN_DEDUP_TABLE_SIZE = 8192;	// power of two
+static const int SKIN_DEDUP_MAX_PROBE = 32;
+compile_time_assert( BP_COUNT + 2 <= 64 );		// passMask holds BP_0..BP_COUNT-1 plus depth_1x and depth_msaa bits
+
+struct skinSurfDedupEntry_t
+{
+	vertCacheHandle_t	jointCache;
+	vertCacheHandle_t	ambientCache;
+	vertCacheHandle_t	indexCache;
+	uint64				passMask;
+	uint32				epoch;
+};
+
+struct skinBackendSlot_t
+{
+	int		frameCount;
+
+	// Harvested frontend totals for this frame
+	uint64	instMd5Calls;
+	uint64	instMd5Verts;
+	uint64	instMd5Ticks;
+	uint64	instGltfCalls;
+	uint64	instGltfVerts;
+	uint64	instGltfTicks;
+	uint64	feCallbackCalls;
+	uint64	feCallbackTicks;
+	uint64	poseViewEntities;
+	uint64	poseAuditEntities;
+	uint64	poseRepeatEntities;
+	uint64	poseAuditTicks;
+
+	// Backend frame totals
+	uint64	skinnedDraws;
+	uint64	skinnedIndexes;
+	uint64	uniqueSkinnedIndexes;
+	uint64	skinnedVerts;
+	uint64	uniqueSkinnedVerts;
+	uint64	uniqueSkinnedSurfs;
+	uint64	dedupOverflows;
+	uint64	bindSkinnedCreated;
+	uint64	jointBufferBytes;
+
+	// Per-BP_* pass metrics
+	uint64	passCpuMicroSec[BP_COUNT];
+	uint64	passTotalDraws[BP_COUNT];
+	uint64	passSkinnedDraws[BP_COUNT];
+	uint64	passSkinnedIndexes[BP_COUNT];
+	uint64	passUniqueSkinnedIndexes[BP_COUNT];
+	uint64	passSkinnedVerts[BP_COUNT];
+
+	// Depth split: [0] = 1x depth, [1] = MSAA depth (partitioning BP_DEPTH)
+	uint64	depthSubCpuMicroSec[2];
+	uint64	depthSubGpuMicroSec[2];
+	uint64	depthSubTotalDraws[2];
+	uint64	depthSubSkinnedDraws[2];
+	uint64	depthSubSkinnedIndexes[2];
+	uint64	depthSubUniqueSkinnedIndexes[2];
+	uint64	depthSubSkinnedVerts[2];
+
+	// SsrRtPass GPU timers (microseconds, static vs animated BLAS split)
+	uint64	rtGpuHiZTraceUs;
+	uint64	rtGpuBlasStaticUs;
+	uint64	rtGpuBlasAnimUs;
+	uint64	rtGpuTlasUs;
+	uint64	rtGpuClassifyUs;
+	uint64	rtGpuMissUs;
+	uint64	rtGpuSkinUs;
+};
+
+struct skinRollingStats_t
+{
+	uint64				frames;
+	uint64				peakJointBufferBytes;
+	skinBackendSlot_t	sum;
+};
+
+static skinBackendSlot_t		s_skinBeCurrent;
+static skinBackendSlot_t		s_skinBeLast;
+static bool						s_skinBeCurrentReady = false;
+static bool						s_skinHasLast = false;
+static int						s_skinWarmupRemaining = 0;
+static int						s_skinAutoPrintRemaining = 0;
+static skinRollingStats_t		s_skinRollingStats;
+static skinSurfDedupEntry_t		s_skinDedupTable[SKIN_DEDUP_TABLE_SIZE];
+static uint32					s_skinDedupEpoch = 0;
+
+static void R_SkinZeroFeSlot( int slot )
+{
+	skinFrontendSlot_t& fe = s_skinFeRing[slot];
+	fe.instMd5Calls.store( 0, std::memory_order_relaxed );
+	fe.instMd5Verts.store( 0, std::memory_order_relaxed );
+	fe.instMd5Ticks.store( 0, std::memory_order_relaxed );
+	fe.instGltfCalls.store( 0, std::memory_order_relaxed );
+	fe.instGltfVerts.store( 0, std::memory_order_relaxed );
+	fe.instGltfTicks.store( 0, std::memory_order_relaxed );
+	fe.feCallbackCalls.store( 0, std::memory_order_relaxed );
+	fe.feCallbackTicks.store( 0, std::memory_order_relaxed );
+	fe.poseViewEntities.store( 0, std::memory_order_relaxed );
+	fe.poseAuditEntities.store( 0, std::memory_order_relaxed );
+	fe.poseRepeatEntities.store( 0, std::memory_order_relaxed );
+	fe.poseAuditTicks.store( 0, std::memory_order_relaxed );
+}
+
+int R_SkinProfileFrontendMode()
+{
+	return s_skinFrontendMode.load( std::memory_order_relaxed );
+}
+
+void R_SkinProfileBeginInstScope( uint64& outSavedChildTicks, uint64& outStartTicks )
+{
+	outSavedChildTicks = s_skinInstChildTicks;
+	s_skinInstChildTicks = 0;
+	outStartTicks = ( uint64 )Sys_GetClockTicks();
+}
+
+uint64 R_SkinProfileEndInstScope( uint64 savedChildTicks, uint64 startTicks )
+{
+	const uint64 endTicks = ( uint64 )Sys_GetClockTicks();
+	const uint64 grossTicks = ( endTicks > startTicks ) ? ( endTicks - startTicks ) : 0;
+	const uint64 childTicks = s_skinInstChildTicks;
+	const uint64 selfTicks = ( grossTicks > childTicks ) ? ( grossTicks - childTicks ) : 0;
+	s_skinInstChildTicks = savedChildTicks + grossTicks;
+	return selfTicks;
+}
+
+void R_SkinProfileRecordInst( skinInstKind_t kind, uint64 verts, uint64 selfTicks )
+{
+	const uint32 slot = ( ( uint32 )vertexCache.listNum < NUM_FRAME_DATA ) ? ( uint32 )vertexCache.listNum : 0u;
+	skinFrontendSlot_t& fe = s_skinFeRing[slot];
+	if( kind == SKIN_INST_MD5 )
+	{
+		fe.instMd5Calls.fetch_add( 1, std::memory_order_relaxed );
+		fe.instMd5Verts.fetch_add( verts, std::memory_order_relaxed );
+		fe.instMd5Ticks.fetch_add( selfTicks, std::memory_order_relaxed );
+	}
+	else if( kind == SKIN_INST_GLTF )
+	{
+		fe.instGltfCalls.fetch_add( 1, std::memory_order_relaxed );
+		fe.instGltfVerts.fetch_add( verts, std::memory_order_relaxed );
+		fe.instGltfTicks.fetch_add( selfTicks, std::memory_order_relaxed );
+	}
+	else
+	{
+		fe.feCallbackCalls.fetch_add( 1, std::memory_order_relaxed );
+		fe.feCallbackTicks.fetch_add( selfTicks, std::memory_order_relaxed );
+	}
+}
+
+void R_SkinProfileRecordPoseViewEntities( uint64 count )
+{
+	const uint32 slot = ( ( uint32 )vertexCache.listNum < NUM_FRAME_DATA ) ? ( uint32 )vertexCache.listNum : 0u;
+	s_skinFeRing[slot].poseViewEntities.fetch_add( count, std::memory_order_relaxed );
+}
+
+void R_SkinProfileAuditEntityPose( const void* world, int uniqueId, const idRenderModel* hModel, const void* jointBytes, size_t jointByteLen, int frameCount )
+{
+	if( uniqueId <= 0 || jointBytes == NULL || jointByteLen == 0 )
+	{
+		return;
+	}
+
+	const uint64 startTicks = ( uint64 )Sys_GetClockTicks();
+
+	uint64 keyHash = ( ( uint64 )( uintptr_t )world * 0x9E3779B97F4A7C15ull ) ^ ( ( uint64 )( uint32 )uniqueId * 0xBF58476D1CE4E5B9ull );
+	keyHash ^= keyHash >> 29;
+	const uint32 mask = ( uint32 )( SKIN_POSE_TABLE_SIZE - 1 );
+
+	int targetIdx = -1;
+	int oldestIdx = ( int )( keyHash & mask );
+	int oldestFrame = 0x7fffffff;
+
+	for( int step = 0; step < SKIN_POSE_MAX_PROBE; step++ )
+	{
+		const int idx = ( int )( ( ( uint32 )keyHash + ( uint32 )step ) & mask );
+		const skinPoseEntry_t& e = s_skinPoseTable[idx];
+		if( e.uniqueId == uniqueId && e.world == world )
+		{
+			if( e.lastFrameCount == frameCount )
+			{
+				// Already audited in an earlier view (e.g. mirror subview) during this same tr.frameCount.
+				return;
+			}
+			targetIdx = idx;
+			break;
+		}
+		if( e.uniqueId == 0 )
+		{
+			targetIdx = idx;
+			break;
+		}
+		if( e.lastFrameCount < oldestFrame )
+		{
+			oldestFrame = e.lastFrameCount;
+			oldestIdx = idx;
+		}
+	}
+	if( targetIdx < 0 )
+	{
+		targetIdx = oldestIdx;
+	}
+
+	// 64-bit FNV-1a over finalized entity joint matrices.
+	uint64 poseHash = 14695981039346656037ull;
+	const uint8* bytes = static_cast<const uint8*>( jointBytes );
+	for( size_t i = 0; i < jointByteLen; i++ )
+	{
+		poseHash ^= ( uint64 )bytes[i];
+		poseHash *= 1099511628211ull;
+	}
+
+	skinPoseEntry_t& dst = s_skinPoseTable[targetIdx];
+	const bool hadPrev = ( dst.uniqueId == uniqueId && dst.world == world && dst.hModel == hModel && dst.lastFrameCount > 0 );
+	const bool repeated = hadPrev && ( dst.lastPoseHash == poseHash );
+
+	dst.world = world;
+	dst.hModel = hModel;
+	dst.lastPoseHash = poseHash;
+	dst.uniqueId = uniqueId;
+	dst.lastFrameCount = frameCount;
+
+	const uint64 endTicks = ( uint64 )Sys_GetClockTicks();
+	const uint64 elapsedTicks = ( endTicks > startTicks ) ? ( endTicks - startTicks ) : 0;
+
+	const uint32 slot = ( ( uint32 )vertexCache.listNum < NUM_FRAME_DATA ) ? ( uint32 )vertexCache.listNum : 0u;
+	skinFrontendSlot_t& fe = s_skinFeRing[slot];
+	fe.poseAuditEntities.fetch_add( 1, std::memory_order_relaxed );
+	if( repeated )
+	{
+		fe.poseRepeatEntities.fetch_add( 1, std::memory_order_relaxed );
+	}
+	fe.poseAuditTicks.fetch_add( elapsedTicks, std::memory_order_relaxed );
+}
+
+static void R_SkinCensusPrint();
+
+void idRenderBackend::SkinProfileBeginBackendFrame()
+{
+	memset( &s_skinBeCurrent, 0, sizeof( s_skinBeCurrent ) );
+	s_skinBeCurrent.frameCount = tr.frameCount;
+	s_skinBeCurrentReady = false;
+
+	s_skinDedupEpoch++;
+	if( s_skinDedupEpoch == 0 )
+	{
+		memset( s_skinDedupTable, 0, sizeof( s_skinDedupTable ) );
+		s_skinDedupEpoch = 1;
+	}
+}
+
+void idRenderBackend::SkinProfileRecordDepthMsaa( uint32 cpuMicroSec, uint32 draws )
+{
+	s_skinBeCurrent.depthSubCpuMicroSec[1] += cpuMicroSec;
+	s_skinBeCurrent.depthSubTotalDraws[1] += draws;
+}
+
+void idRenderBackend::SkinProfileRecordBindSkinnedCreated()
+{
+	s_skinBeCurrent.bindSkinnedCreated++;
+}
+
+void idRenderBackend::SkinProfileRecordDraw( const drawSurf_t* surf )
+{
+	skinBackendSlot_t& slot = s_skinBeCurrent;
+	const uint32 pass = ( ( uint32 )currentPass < ( uint32 )BP_COUNT ) ? ( uint32 )currentPass : ( uint32 )BP_COMMANDS;
+	const uint64 numIndexes = ( surf->numIndexes > 0 ) ? ( uint64 )surf->numIndexes : 0ull;
+	const uint64 numVerts = ( uint64 )( idVertexCache::CacheSizeBytes( surf->ambientCache ) / ( int )sizeof( idDrawVert ) );
+
+	slot.skinnedDraws++;
+	slot.skinnedIndexes += numIndexes;
+	slot.skinnedVerts += numVerts;
+
+	slot.passSkinnedDraws[pass]++;
+	slot.passSkinnedIndexes[pass] += numIndexes;
+	slot.passSkinnedVerts[pass] += numVerts;
+
+	const int depthIdx = msaaActive ? 1 : 0;
+	if( pass == BP_DEPTH )
+	{
+		slot.depthSubSkinnedDraws[depthIdx]++;
+		slot.depthSubSkinnedIndexes[depthIdx] += numIndexes;
+		slot.depthSubSkinnedVerts[depthIdx] += numVerts;
+	}
+
+	// Deduplicate per-entity model surface within the frame by (jointCache, ambientCache, indexCache).
+	const vertCacheHandle_t jh = surf->jointCache;
+	const vertCacheHandle_t vh = surf->ambientCache;
+	const vertCacheHandle_t ih = surf->indexCache;
+
+	uint64 h = jh * 0x9E3779B97F4A7C15ull;
+	h ^= vh * 0xBF58476D1CE4E5B9ull;
+	h ^= ih * 0x94D049BB133111EBull;
+	h ^= h >> 30;
+	h *= 0xBF58476D1CE4E5B9ull;
+	h ^= h >> 27;
+
+	const uint32 mask = ( uint32 )( SKIN_DEDUP_TABLE_SIZE - 1 );
+	const uint32 epoch = s_skinDedupEpoch;
+	const uint64 passBit = 1ull << pass;
+	const uint64 depthSubBit = 1ull << ( BP_COUNT + depthIdx );
+
+	for( int step = 0; step < SKIN_DEDUP_MAX_PROBE; step++ )
+	{
+		skinSurfDedupEntry_t& entry = s_skinDedupTable[( ( uint32 )h + ( uint32 )step ) & mask];
+		if( entry.epoch != epoch )
+		{
+			entry.jointCache = jh;
+			entry.ambientCache = vh;
+			entry.indexCache = ih;
+			entry.passMask = passBit | ( ( pass == BP_DEPTH ) ? depthSubBit : 0ull );
+			entry.epoch = epoch;
+
+			slot.uniqueSkinnedSurfs++;
+			slot.uniqueSkinnedIndexes += numIndexes;
+			slot.uniqueSkinnedVerts += numVerts;
+			slot.passUniqueSkinnedIndexes[pass] += numIndexes;
+			if( pass == BP_DEPTH )
+			{
+				slot.depthSubUniqueSkinnedIndexes[depthIdx] += numIndexes;
+			}
+			return;
+		}
+		if( entry.jointCache == jh && entry.ambientCache == vh && entry.indexCache == ih )
+		{
+			if( ( entry.passMask & passBit ) == 0 )
+			{
+				entry.passMask |= passBit;
+				slot.passUniqueSkinnedIndexes[pass] += numIndexes;
+			}
+			if( pass == BP_DEPTH && ( entry.passMask & depthSubBit ) == 0 )
+			{
+				entry.passMask |= depthSubBit;
+				slot.depthSubUniqueSkinnedIndexes[depthIdx] += numIndexes;
+			}
+			return;
+		}
+	}
+
+	slot.dedupOverflows++;
+}
+
+void idRenderBackend::SkinProfileEndBackendFrame()
+{
+	const int drawSlot = ( ( uint32 )vertexCache.drawListNum < NUM_FRAME_DATA ) ? vertexCache.drawListNum : 0;
+	skinBackendSlot_t& slot = s_skinBeCurrent;
+	skinFrontendSlot_t& fe = s_skinFeRing[drawSlot];
+
+	slot.instMd5Calls = fe.instMd5Calls.exchange( 0, std::memory_order_relaxed );
+	slot.instMd5Verts = fe.instMd5Verts.exchange( 0, std::memory_order_relaxed );
+	slot.instMd5Ticks = fe.instMd5Ticks.exchange( 0, std::memory_order_relaxed );
+	slot.instGltfCalls = fe.instGltfCalls.exchange( 0, std::memory_order_relaxed );
+	slot.instGltfVerts = fe.instGltfVerts.exchange( 0, std::memory_order_relaxed );
+	slot.instGltfTicks = fe.instGltfTicks.exchange( 0, std::memory_order_relaxed );
+	slot.feCallbackCalls = fe.feCallbackCalls.exchange( 0, std::memory_order_relaxed );
+	slot.feCallbackTicks = fe.feCallbackTicks.exchange( 0, std::memory_order_relaxed );
+	slot.poseViewEntities = fe.poseViewEntities.exchange( 0, std::memory_order_relaxed );
+	slot.poseAuditEntities = fe.poseAuditEntities.exchange( 0, std::memory_order_relaxed );
+	slot.poseRepeatEntities = fe.poseRepeatEntities.exchange( 0, std::memory_order_relaxed );
+	slot.poseAuditTicks = fe.poseAuditTicks.exchange( 0, std::memory_order_relaxed );
+
+	const int jointMem = vertexCache.frameData[drawSlot].jointMemUsed.GetValue();
+	slot.jointBufferBytes = ( jointMem > 0 ) ? ( uint64 )jointMem : 0ull;
+
+	for( int p = 0; p < BP_COUNT; p++ )
+	{
+		slot.passCpuMicroSec[p] = pc.passMicroSec[p];
+		slot.passTotalDraws[p] = pc.passDraws[p];
+	}
+
+	const uint64 totalDepthUs = slot.passCpuMicroSec[BP_DEPTH];
+	const uint64 totalDepthDraws = slot.passTotalDraws[BP_DEPTH];
+	if( slot.depthSubCpuMicroSec[1] > totalDepthUs )
+	{
+		slot.depthSubCpuMicroSec[1] = totalDepthUs;
+	}
+	if( slot.depthSubTotalDraws[1] > totalDepthDraws )
+	{
+		slot.depthSubTotalDraws[1] = totalDepthDraws;
+	}
+	slot.depthSubCpuMicroSec[0] = totalDepthUs - slot.depthSubCpuMicroSec[1];
+	slot.depthSubTotalDraws[0] = totalDepthDraws - slot.depthSubTotalDraws[1];
+	slot.depthSubGpuMicroSec[0] = pc.gpuDepthMicroSec;
+	slot.depthSubGpuMicroSec[1] = pc.gpuMsaaDepthMicroSec;
+
+	slot.rtGpuHiZTraceUs = pc.gpuSsrRtZoneMicroSec[0];
+	slot.rtGpuBlasStaticUs = pc.gpuSsrRtBlasStaticMicroSec;
+	slot.rtGpuBlasAnimUs = pc.gpuSsrRtBlasAnimMicroSec;
+	slot.rtGpuTlasUs = pc.gpuSsrRtZoneMicroSec[2];
+	slot.rtGpuClassifyUs = pc.gpuSsrRtZoneMicroSec[3];
+	slot.rtGpuMissUs = pc.gpuSsrRtZoneMicroSec[4];
+	slot.rtGpuSkinUs = pc.gpuSsrRtZoneMicroSec[5];
+
+	s_skinBeCurrentReady = true;
+}
+
+void idRenderBackend::SkinProfilePublishCompletedFrame()
+{
+	if( s_skinBeCurrentReady )
+	{
+		s_skinBeCurrentReady = false;
+		if( s_skinWarmupRemaining > 0 )
+		{
+			s_skinWarmupRemaining--;
+			if( s_skinWarmupRemaining == 0 )
+			{
+				AnimCensus_Reset();
+			}
+		}
+		else
+		{
+			s_skinBeLast = s_skinBeCurrent;
+			s_skinHasLast = true;
+
+			const skinBackendSlot_t& src = s_skinBeLast;
+			skinBackendSlot_t& sum = s_skinRollingStats.sum;
+
+			s_skinRollingStats.frames++;
+			if( src.jointBufferBytes > s_skinRollingStats.peakJointBufferBytes )
+			{
+				s_skinRollingStats.peakJointBufferBytes = src.jointBufferBytes;
+			}
+
+			sum.instMd5Calls += src.instMd5Calls;
+			sum.instMd5Verts += src.instMd5Verts;
+			sum.instMd5Ticks += src.instMd5Ticks;
+			sum.instGltfCalls += src.instGltfCalls;
+			sum.instGltfVerts += src.instGltfVerts;
+			sum.instGltfTicks += src.instGltfTicks;
+			sum.feCallbackCalls += src.feCallbackCalls;
+			sum.feCallbackTicks += src.feCallbackTicks;
+			sum.poseViewEntities += src.poseViewEntities;
+			sum.poseAuditEntities += src.poseAuditEntities;
+			sum.poseRepeatEntities += src.poseRepeatEntities;
+			sum.poseAuditTicks += src.poseAuditTicks;
+
+			sum.skinnedDraws += src.skinnedDraws;
+			sum.skinnedIndexes += src.skinnedIndexes;
+			sum.uniqueSkinnedIndexes += src.uniqueSkinnedIndexes;
+			sum.skinnedVerts += src.skinnedVerts;
+			sum.uniqueSkinnedVerts += src.uniqueSkinnedVerts;
+			sum.uniqueSkinnedSurfs += src.uniqueSkinnedSurfs;
+			sum.dedupOverflows += src.dedupOverflows;
+			sum.bindSkinnedCreated += src.bindSkinnedCreated;
+			sum.jointBufferBytes += src.jointBufferBytes;
+
+			for( int p = 0; p < BP_COUNT; p++ )
+			{
+				sum.passCpuMicroSec[p] += src.passCpuMicroSec[p];
+				sum.passTotalDraws[p] += src.passTotalDraws[p];
+				sum.passSkinnedDraws[p] += src.passSkinnedDraws[p];
+				sum.passSkinnedIndexes[p] += src.passSkinnedIndexes[p];
+				sum.passUniqueSkinnedIndexes[p] += src.passUniqueSkinnedIndexes[p];
+				sum.passSkinnedVerts[p] += src.passSkinnedVerts[p];
+			}
+
+			for( int d = 0; d < 2; d++ )
+			{
+				sum.depthSubCpuMicroSec[d] += src.depthSubCpuMicroSec[d];
+				sum.depthSubGpuMicroSec[d] += src.depthSubGpuMicroSec[d];
+				sum.depthSubTotalDraws[d] += src.depthSubTotalDraws[d];
+				sum.depthSubSkinnedDraws[d] += src.depthSubSkinnedDraws[d];
+				sum.depthSubSkinnedIndexes[d] += src.depthSubSkinnedIndexes[d];
+				sum.depthSubUniqueSkinnedIndexes[d] += src.depthSubUniqueSkinnedIndexes[d];
+				sum.depthSubSkinnedVerts[d] += src.depthSubSkinnedVerts[d];
+			}
+
+			sum.rtGpuHiZTraceUs += src.rtGpuHiZTraceUs;
+			sum.rtGpuBlasStaticUs += src.rtGpuBlasStaticUs;
+			sum.rtGpuBlasAnimUs += src.rtGpuBlasAnimUs;
+			sum.rtGpuTlasUs += src.rtGpuTlasUs;
+			sum.rtGpuClassifyUs += src.rtGpuClassifyUs;
+			sum.rtGpuMissUs += src.rtGpuMissUs;
+			sum.rtGpuSkinUs += src.rtGpuSkinUs;
+
+			if( s_skinAutoPrintRemaining > 0 )
+			{
+				s_skinAutoPrintRemaining--;
+				if( s_skinAutoPrintRemaining == 0 )
+				{
+					R_SkinCensusPrint();
+				}
+			}
+		}
+	}
+
+	// Empty the slot idVertexCache::BeginBackEnd will assign to listNum next so dropped frames never leak counts.
+	const uint32 nextFeSlot = ( ( uint32 )vertexCache.currentFrame + 1u ) % NUM_FRAME_DATA;
+	R_SkinZeroFeSlot( ( int )nextFeSlot );
+
+	// Latch r_skinProfile once per frame at the swap.
+	const int prevMode = skinProfileMode;
+	const int nextMode = r_skinProfile.GetInteger();
+	skinProfileMode = nextMode;
+	s_skinFrontendMode.store( nextMode, std::memory_order_relaxed );
+	if( prevMode <= 0 && nextMode > 0 )
+	{
+		memset( &s_skinBeLast, 0, sizeof( s_skinBeLast ) );
+		memset( &s_skinRollingStats, 0, sizeof( s_skinRollingStats ) );
+		s_skinHasLast = false;
+		s_skinWarmupRemaining = ( int )NUM_FRAME_DATA;
+	}
+	else if( nextMode <= 0 )
+	{
+		s_skinWarmupRemaining = 0;
+	}
+}
+
+static void R_SkinCensusReset()
+{
+	for( uint32 i = 0; i < NUM_FRAME_DATA; i++ )
+	{
+		R_SkinZeroFeSlot( ( int )i );
+	}
+	memset( s_skinPoseTable, 0, sizeof( s_skinPoseTable ) );
+	memset( &s_skinBeCurrent, 0, sizeof( s_skinBeCurrent ) );
+	memset( &s_skinBeLast, 0, sizeof( s_skinBeLast ) );
+	memset( &s_skinRollingStats, 0, sizeof( s_skinRollingStats ) );
+	s_skinBeCurrentReady = false;
+	s_skinHasLast = false;
+	s_skinWarmupRemaining = ( int )NUM_FRAME_DATA;
+	s_skinAutoPrintRemaining = 0;
+	AnimCensus_Reset();
+}
+
+static bool R_SkinPassAlwaysShown( int pass )
+{
+	switch( pass )
+	{
+		case BP_GBUFFER:
+		case BP_SHADOW:
+		case BP_AMBIENT:
+		case BP_FORWARD:
+		case BP_INTER_TEXTURE:
+		case BP_INTER_EMITTER:
+		case BP_STAGES:
+		case BP_REFRACT:
+		case BP_INTER_TRANSLUCENT:
+		case BP_FORWARD_TRANSLUCENT:
+		case BP_FOG:
+		case BP_MOTION:
+			return true;
+		default:
+			return false;
+	}
+}
+
+static void R_SkinCensusPrint()
+{
+	const skinBackendSlot_t emptySlot = {};
+	const skinBackendSlot_t& last = s_skinHasLast ? s_skinBeLast : emptySlot;
+	const skinBackendSlot_t& sum = s_skinRollingStats.sum;
+	const uint64 frames = s_skinRollingStats.frames;
+	const double invFrames = ( frames > 0 ) ? ( 1.0 / ( double )frames ) : 0.0;
+	const int latchedMode = s_skinFrontendMode.load( std::memory_order_relaxed );
+
+	const double ticksPerSec = Sys_ClockTicksPerSecond();
+	const double tickToMs = ( ticksPerSec > 0.0 ) ? ( 1000.0 / ticksPerSec ) : 0.0;
+
+	common->Printf( "=== skinCensus (r_skinProfile=%d, latched=%d, lastFrame=%d, rollingFrames=%llu, clockHz=%.0f) ===\n",
+					r_skinProfile.GetInteger(), latchedMode, last.frameCount, ( unsigned long long )frames, ticksPerSec );
+	if( !s_skinHasLast )
+	{
+		if( s_skinWarmupRemaining > 0 && latchedMode > 0 )
+		{
+			common->Printf( "  note: warming up (%d/%d frames remaining before accumulation)\n", s_skinWarmupRemaining, ( int )NUM_FRAME_DATA );
+		}
+		else
+		{
+			common->Printf( "  note: no post-warmup r_skinProfile>0 frame published yet (set r_skinProfile 1 or 2 and advance %d+ frames)\n", ( int )NUM_FRAME_DATA + 1 );
+		}
+	}
+
+	// Front-end instantiation & repeat-pose section
+	common->Printf( "FrontEnd Instantiation (nested ticks subtracted):\n" );
+	common->Printf( "  instMd5      : last %4llu calls %7llu verts %9llu ticks (%6.3f ms) | avg/f %6.2f calls %8.1f verts %6.3f ms | total %llu calls %llu verts\n",
+					( unsigned long long )last.instMd5Calls, ( unsigned long long )last.instMd5Verts, ( unsigned long long )last.instMd5Ticks,
+					( double )last.instMd5Ticks * tickToMs,
+					( double )sum.instMd5Calls * invFrames, ( double )sum.instMd5Verts * invFrames, ( double )sum.instMd5Ticks * tickToMs * invFrames,
+					( unsigned long long )sum.instMd5Calls, ( unsigned long long )sum.instMd5Verts );
+	common->Printf( "  instGltf     : last %4llu calls %7llu verts %9llu ticks (%6.3f ms) | avg/f %6.2f calls %8.1f verts %6.3f ms | total %llu calls %llu verts\n",
+					( unsigned long long )last.instGltfCalls, ( unsigned long long )last.instGltfVerts, ( unsigned long long )last.instGltfTicks,
+					( double )last.instGltfTicks * tickToMs,
+					( double )sum.instGltfCalls * invFrames, ( double )sum.instGltfVerts * invFrames, ( double )sum.instGltfTicks * tickToMs * invFrames,
+					( unsigned long long )sum.instGltfCalls, ( unsigned long long )sum.instGltfVerts );
+	common->Printf( "  feDynExcl    : last %4llu calls %9llu ticks (%6.3f ms) | avg/f %6.2f calls %6.3f ms (numJoints>0 callback/setup excl. instMd5/instGltf)\n",
+					( unsigned long long )last.feCallbackCalls, ( unsigned long long )last.feCallbackTicks, ( double )last.feCallbackTicks * tickToMs,
+					( double )sum.feCallbackCalls * invFrames, ( double )sum.feCallbackTicks * tickToMs * invFrames );
+
+	if( latchedMode >= 2 || r_skinProfile.GetInteger() >= 2 || sum.poseAuditEntities > 0 || last.poseAuditEntities > 0 || sum.poseViewEntities > 0 || last.poseViewEntities > 0 )
+	{
+		const double lastRepPct = ( last.poseAuditEntities > 0 ) ? ( 100.0 * ( double )last.poseRepeatEntities / ( double )last.poseAuditEntities ) : 0.0;
+		const double rollRepPct = ( sum.poseAuditEntities > 0 ) ? ( 100.0 * ( double )sum.poseRepeatEntities / ( double )sum.poseAuditEntities ) : 0.0;
+		common->Printf( "  repeatPose   : last %llu repeated / %llu instantiated (%6.2f%%, %llu lookedAt) %6.3f ms | rolling %llu repeated / %llu instantiated (%6.2f%%, %llu lookedAt) avg %6.3f ms/f (64-bit FNV-1a)\n",
+						( unsigned long long )last.poseRepeatEntities, ( unsigned long long )last.poseAuditEntities, lastRepPct,
+						( unsigned long long )last.poseViewEntities, ( double )last.poseAuditTicks * tickToMs,
+						( unsigned long long )sum.poseRepeatEntities, ( unsigned long long )sum.poseAuditEntities, rollRepPct,
+						( unsigned long long )sum.poseViewEntities, ( double )sum.poseAuditTicks * tickToMs * invFrames );
+	}
+	else
+	{
+		common->Printf( "  repeatPose   : disabled (set r_skinProfile 2 to enable per-entity 64-bit FNV-1a repeat-pose audit)\n" );
+	}
+
+	// Back-end frame totals
+	const double lastMultipass = ( last.uniqueSkinnedIndexes > 0 ) ? ( ( double )last.skinnedIndexes / ( double )last.uniqueSkinnedIndexes ) : 0.0;
+	const double rollMultipass = ( sum.uniqueSkinnedIndexes > 0 ) ? ( ( double )sum.skinnedIndexes / ( double )sum.uniqueSkinnedIndexes ) : 0.0;
+	common->Printf( "BackEnd Skinning Summary:\n" );
+	common->Printf( "  skinnedDraws : last %5llu | avg/f %7.2f | total %llu (uniqueSurfs: last %llu, avg/f %.2f)\n",
+					( unsigned long long )last.skinnedDraws, ( double )sum.skinnedDraws * invFrames,
+					( unsigned long long )sum.skinnedDraws, ( unsigned long long )last.uniqueSkinnedSurfs, ( double )sum.uniqueSkinnedSurfs * invFrames );
+	common->Printf( "  skinIndexes  : last %8llu / unique %8llu (multipassFactor %5.2fx) | avg/f %9.1f / unique %9.1f (rolling multipassFactor %5.2fx)\n",
+					( unsigned long long )last.skinnedIndexes, ( unsigned long long )last.uniqueSkinnedIndexes, lastMultipass,
+					( double )sum.skinnedIndexes * invFrames, ( double )sum.uniqueSkinnedIndexes * invFrames, rollMultipass );
+	common->Printf( "  skinVerts    : last %8llu / unique %8llu | avg/f %9.1f / unique %9.1f\n",
+					( unsigned long long )last.skinnedVerts, ( unsigned long long )last.uniqueSkinnedVerts,
+					( double )sum.skinnedVerts * invFrames, ( double )sum.uniqueSkinnedVerts * invFrames );
+	common->Printf( "  bindSet0New  : last %5llu | avg/f %7.2f | total %llu (skinned layouts, set index 0 only)\n",
+					( unsigned long long )last.bindSkinnedCreated, ( double )sum.bindSkinnedCreated * invFrames,
+					( unsigned long long )sum.bindSkinnedCreated );
+	common->Printf( "  jointBufBytes: last %7llu B (%6.2f KiB) | avg/f %8.1f B (%6.2f KiB, %.3f MiB) | peak %llu B (%.2f KiB)\n",
+					( unsigned long long )last.jointBufferBytes, ( double )last.jointBufferBytes / 1024.0,
+					( double )sum.jointBufferBytes * invFrames, ( double )sum.jointBufferBytes * invFrames / 1024.0,
+					( double )sum.jointBufferBytes * invFrames / ( 1024.0 * 1024.0 ),
+					( unsigned long long )s_skinRollingStats.peakJointBufferBytes, ( double )s_skinRollingStats.peakJointBufferBytes / 1024.0 );
+	if( sum.dedupOverflows > 0 )
+	{
+		common->Printf( "  dedupOverflow: %llu (probe cap %d)\n", ( unsigned long long )sum.dedupOverflows, SKIN_DEDUP_MAX_PROBE );
+	}
+
+	// Per-pass breakdown (BP_DEPTH partitioned into depth_msaa and depth_1x)
+	common->Printf( "BackEnd Passes (CPU/draws: all views; depth GPU: main view only, %d frames older):\n", ( int )NUM_FRAME_DATA );
+	uint64 sumLastPassSkinDraws = 0;
+	uint64 sumRollPassSkinDraws = 0;
+
+	for( int p = 0; p < BP_COUNT; p++ )
+	{
+		if( p == BP_DEPTH )
+		{
+			static const char* const depthNames[2] = { "depth_1x", "depth_msaa" };
+			for( int d = 1; d >= 0; d-- )
+			{
+				sumLastPassSkinDraws += last.depthSubSkinnedDraws[d];
+				sumRollPassSkinDraws += sum.depthSubSkinnedDraws[d];
+				const double lastMp = ( last.depthSubUniqueSkinnedIndexes[d] > 0 ) ? ( ( double )last.depthSubSkinnedIndexes[d] / ( double )last.depthSubUniqueSkinnedIndexes[d] ) : 0.0;
+				common->Printf( "  %-18s : %6llu us %5llu drw %4llu skDrw %7llu skIdx %7llu uIdx %4.2fx (mainGpu[-%df] %5llu us) | avg %6.1f us %6.2f skDrw %8.1f skIdx %8.1f uIdx (mainGpu %5.1f us)\n",
+								depthNames[d],
+								( unsigned long long )last.depthSubCpuMicroSec[d],
+								( unsigned long long )last.depthSubTotalDraws[d],
+								( unsigned long long )last.depthSubSkinnedDraws[d],
+								( unsigned long long )last.depthSubSkinnedIndexes[d],
+								( unsigned long long )last.depthSubUniqueSkinnedIndexes[d],
+								lastMp,
+								( int )NUM_FRAME_DATA,
+								( unsigned long long )last.depthSubGpuMicroSec[d],
+								( double )sum.depthSubCpuMicroSec[d] * invFrames,
+								( double )sum.depthSubSkinnedDraws[d] * invFrames,
+								( double )sum.depthSubSkinnedIndexes[d] * invFrames,
+								( double )sum.depthSubUniqueSkinnedIndexes[d] * invFrames,
+								( double )sum.depthSubGpuMicroSec[d] * invFrames );
+			}
+			continue;
+		}
+
+		sumLastPassSkinDraws += last.passSkinnedDraws[p];
+		sumRollPassSkinDraws += sum.passSkinnedDraws[p];
+
+		const bool activePass = R_SkinPassAlwaysShown( p ) ||
+								last.passSkinnedDraws[p] > 0 || sum.passSkinnedDraws[p] > 0 ||
+								last.passTotalDraws[p] > 0 || sum.passTotalDraws[p] > 0;
+		if( !activePass )
+		{
+			continue;
+		}
+
+		const double lastMp = ( last.passUniqueSkinnedIndexes[p] > 0 ) ? ( ( double )last.passSkinnedIndexes[p] / ( double )last.passUniqueSkinnedIndexes[p] ) : 0.0;
+		common->Printf( "  %-18s : %6llu us %5llu drw %4llu skDrw %7llu skIdx %7llu uIdx %4.2fx | avg %6.1f us %6.2f skDrw %8.1f skIdx %8.1f uIdx\n",
+						backendPassNames[p],
+						( unsigned long long )last.passCpuMicroSec[p],
+						( unsigned long long )last.passTotalDraws[p],
+						( unsigned long long )last.passSkinnedDraws[p],
+						( unsigned long long )last.passSkinnedIndexes[p],
+						( unsigned long long )last.passUniqueSkinnedIndexes[p],
+						lastMp,
+						( double )sum.passCpuMicroSec[p] * invFrames,
+						( double )sum.passSkinnedDraws[p] * invFrames,
+						( double )sum.passSkinnedIndexes[p] * invFrames,
+						( double )sum.passUniqueSkinnedIndexes[p] * invFrames );
+	}
+	common->Printf( "  passSkinDrawsSum   : last %llu (total %llu) | rolling %llu (total %llu)\n",
+					( unsigned long long )sumLastPassSkinDraws, ( unsigned long long )last.skinnedDraws,
+					( unsigned long long )sumRollPassSkinDraws, ( unsigned long long )sum.skinnedDraws );
+
+	// SsrRtPass GPU zones (static vs animated BLAS split)
+	common->Printf( "SsrRtPass GPU Timers (ms):\n" );
+	common->Printf( "  last (-%df): hiZTrace %.3f | blasStatic %.3f | blasAnim %.3f (blasTotal %.3f) | tlas %.3f | classify %.3f | miss %.3f | skin %.3f\n",
+					( int )NUM_FRAME_DATA,
+					( double )last.rtGpuHiZTraceUs * 0.001,
+					( double )last.rtGpuBlasStaticUs * 0.001,
+					( double )last.rtGpuBlasAnimUs * 0.001,
+					( double )( last.rtGpuBlasStaticUs + last.rtGpuBlasAnimUs ) * 0.001,
+					( double )last.rtGpuTlasUs * 0.001,
+					( double )last.rtGpuClassifyUs * 0.001,
+					( double )last.rtGpuMissUs * 0.001,
+					( double )last.rtGpuSkinUs * 0.001 );
+	common->Printf( "  avg/f     : hiZTrace %.3f | blasStatic %.3f | blasAnim %.3f (blasTotal %.3f) | tlas %.3f | classify %.3f | miss %.3f | skin %.3f\n",
+					( double )sum.rtGpuHiZTraceUs * 0.001 * invFrames,
+					( double )sum.rtGpuBlasStaticUs * 0.001 * invFrames,
+					( double )sum.rtGpuBlasAnimUs * 0.001 * invFrames,
+					( double )( sum.rtGpuBlasStaticUs + sum.rtGpuBlasAnimUs ) * 0.001 * invFrames,
+					( double )sum.rtGpuTlasUs * 0.001 * invFrames,
+					( double )sum.rtGpuClassifyUs * 0.001 * invFrames,
+					( double )sum.rtGpuMissUs * 0.001 * invFrames,
+					( double )sum.rtGpuSkinUs * 0.001 * invFrames );
+
+	AnimCensus_Print();
+}
+
+void R_SkinCensus_f( const idCmdArgs& args )
+{
+	if( args.Argc() > 2 )
+	{
+		common->Printf( "Usage: skinCensus [reset|N]\n" );
+		return;
+	}
+	if( args.Argc() == 2 )
+	{
+		const char* arg = args.Argv( 1 );
+		if( idStr::Icmp( arg, "reset" ) == 0 )
+		{
+			R_SkinCensusReset();
+			common->Printf( "skinCensus: counters reset\n" );
+			return;
+		}
+		char* end = NULL;
+		const long n = strtol( arg, &end, 10 );
+		if( end == arg || *end != '\0' || n < 0 )
+		{
+			common->Printf( "Usage: skinCensus [reset|N]\n" );
+			return;
+		}
+		if( n == 0 )
+		{
+			s_skinAutoPrintRemaining = 0;
+			common->Printf( "skinCensus: auto-print disarmed\n" );
+			return;
+		}
+		R_SkinCensusReset();
+		s_skinAutoPrintRemaining = ( int )n;
+		common->Printf( "skinCensus: reset and armed for %ld frames after %d-frame warm-up%s\n", n, ( int )NUM_FRAME_DATA,
+						( r_skinProfile.GetInteger() <= 0 ) ? " (note: r_skinProfile is 0; set r_skinProfile 1 or 2)" : "" );
+		return;
+	}
+
+	R_SkinCensusPrint();
+}

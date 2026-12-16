@@ -5189,7 +5189,39 @@ static void Cmd_ClipSelfTest_f( const idCmdArgs& args )
 	}
 	gameLocal.clip.SelfTest( args.Argc() > 1 ? atoi( args.Argv( 1 ) ) : 10000, args.Argc() > 2 ? atoi( args.Argv( 2 ) ) : 1 );
 }
+
+//puncho start - WP-U0
+static void Cmd_ClipTraceTest_f( const idCmdArgs& args )
+{
+	if( !gameLocal.CheatsOk() )
+	{
+		return;
+	}
+	gameLocal.clip.TraceTest( args.Argc() > 1 ? atoi( args.Argv( 1 ) ) : 10000, args.Argc() > 2 ? atoi( args.Argv( 2 ) ) : 1 );
+}
+
+static void Cmd_ClipSectorTest_f( const idCmdArgs& args )
+{
+	if( !gameLocal.CheatsOk() )
+	{
+		return;
+	}
+	gameLocal.clip.SectorTest( args.Argc() > 1 ? atoi( args.Argv( 1 ) ) : 10000, args.Argc() > 2 ? atoi( args.Argv( 2 ) ) : 1 );
+}
+//puncho end
 #endif
+
+//puncho start - WP-U0
+static void Cmd_ClipCensus_f( const idCmdArgs& args )
+{
+	if( args.Argc() > 1 && idStr::Icmp( args.Argv( 1 ), "reset" ) == 0 )
+	{
+		gameLocal.clip.ResetCensus();
+		return;
+	}
+	gameLocal.clip.PrintCensus( args.Argc() > 1 ? atoi( args.Argv( 1 ) ) : 0 );
+}
+//puncho end
 
 static void Cmd_CheckPVSAreas_f( const idCmdArgs& args )
 {
@@ -6611,9 +6643,14 @@ void idGameLocal::InitConsoleCommands()
 	cmdSystem->AddCommand( "setWorldTime", Cmd_SetWorldTime_f, CMD_FL_GAME | CMD_FL_CHEAT, "set unscaled world clock in milliseconds" );
 	cmdSystem->AddCommand( "listMap", Cmd_ListMap_f, CMD_FL_GAME, "list MAP resource rows, portal digest and entity classes" );
 	cmdSystem->AddCommand( "worldTime", Cmd_WorldTime_f, CMD_FL_GAME, "print the unscaled world clock" );
+	cmdSystem->AddCommand( "clipCensus", Cmd_ClipCensus_f, CMD_FL_GAME, "clipCensus [reset | tics]: what the clip queries cost while g_clipProfile was on, since the reset or the map load, or over the last tics" );	//puncho - WP-U0
 #if !defined( ID_RETAIL )
 	cmdSystem->AddCommand( "cm_selfTest", Cmd_CMSelfTest_f, CMD_FL_GAME | CMD_FL_CHEAT, "seeded collision bounds, contents, rotation and wrap tests" );
 	cmdSystem->AddCommand( "clipSelfTest", Cmd_ClipSelfTest_f, CMD_FL_GAME | CMD_FL_CHEAT, "seeded clip gather wrap test" );
+	//puncho start - WP-U0
+	cmdSystem->AddCommand( "clipTraceTest", Cmd_ClipTraceTest_f, CMD_FL_GAME | CMD_FL_CHEAT, "clipTraceTest [count] [seed]: digests of seeded clip queries against probes and the map's collision, to compare two builds" );
+	cmdSystem->AddCommand( "clipSectorTest", Cmd_ClipSectorTest_f, CMD_FL_GAME | CMD_FL_CHEAT, "clipSectorTest [count] [seed]: digests of seeded clip model gathers over probes, checked against a plain scan" );
+	//puncho end
 	cmdSystem->AddCommand( "recordDump", Cmd_RecordDump_f, CMD_FL_GAME, "write the world store's records, raw and decoded, and the bytes of the recipe this map loaded with" );	//puncho - P2b.1.0
 #endif
 	cmdSystem->AddCommand( "game_memory",			idClass::DisplayInfo_f,		CMD_FL_GAME,				"displays game class info" );
