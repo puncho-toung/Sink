@@ -1177,6 +1177,7 @@ void idRenderModelManagerLocal::ReloadModels( bool forceAll )
 	// what there is to reload first: when nothing is, the world keeps its interactions
 	idList<int, TAG_MODEL> reload;
 	idList<const idDeclModelDef*, TAG_MODEL> reloadDefs;
+	int numWithoutSource = 0;
 
 	// skip the default model at index 0
 	for( int i = 1; i < models.Num(); i++ )
@@ -1194,23 +1195,30 @@ void idRenderModelManagerLocal::ReloadModels( bool forceAll )
 		idStr filename = ( gltfModel != NULL && !gltfModel->GetResolvedGltfSource().IsEmpty() ) ? gltfModel->GetResolvedGltfSource() : idStr( model->Name() );
 		const idDeclModelDef* modelDef = NULL;
 
+		// check timestamp
+		ID_TIME_T current = FILE_NOT_FOUND_TIMESTAMP;
+
+		if( isGLTF )
+		{
+			idStr meshName;
+			int meshID = -1;
+			gltfManager::ExtractIdentifier( filename, meshID, meshName );
+			current = idRenderModelGLTF::GetSourceTimestamp( filename );
+		}
+		else
+		{
+			fileSystem->ReadFile( filename, NULL, &current );
+		}
+		if( current == FILE_NOT_FOUND_TIMESTAMP )
+		{
+			// the stock models come as their caches alone: read from a source that is not there, each would turn into the
+			// default model, and a monster without its joints ends the map
+			numWithoutSource++;
+			continue;
+		}
+
 		if( !forceAll )
 		{
-			// check timestamp
-			ID_TIME_T current = FILE_NOT_FOUND_TIMESTAMP;
-
-			if( isGLTF )
-			{
-				idStr meshName;
-				int meshID = -1;
-				gltfManager::ExtractIdentifier( filename, meshID, meshName );
-				current = idRenderModelGLTF::GetSourceTimestamp( filename );
-			}
-			else
-			{
-				fileSystem->ReadFile( filename, NULL, &current );
-			}
-
 			const char* modelDefName = model->GetModelDefName();
 			if( idStr::Cmp( modelDefName, "" ) != 0 )
 			{
@@ -1238,7 +1246,7 @@ void idRenderModelManagerLocal::ReloadModels( bool forceAll )
 	}
 	if( reload.Num() == 0 )
 	{
-		common->Printf( "no model file changed\n" );
+		common->Printf( forceAll ? "no model has a source file\n" : "no model file changed\n" );
 		return;
 	}
 
@@ -1317,7 +1325,7 @@ void idRenderModelManagerLocal::ReloadModels( bool forceAll )
 		tr.worlds[i]->GenerateAllInteractions();
 		vertexCache.EndStaticSlice();
 	}
-	common->Printf( "%d models reloaded\n", reload.Num() );
+	common->Printf( "%d models reloaded, %d have no source file and stay as they are\n", reload.Num(), numWithoutSource );
 	if( !modelsFit || !interactionsFit )
 	{
 		common->Warning( "reloadModels: the static buffers have no room for another copy of %s: drawing is slower until the map is loaded again", modelsFit ? "the level's light triangles" : "the models" );
