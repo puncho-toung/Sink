@@ -608,6 +608,14 @@ static inline void SndDistancePhase_Restored( sndDistancePhase_t& phase, const s
 	phase.pitch = SndDistance_PhasePitch( pitch );
 	phase.set = true;
 }
+
+// how many ms the phase stands behind the channel's age ( slow motion; below 0 where it ran faster ): a one-shot's end on
+// the sound clock moves by it, so the sound ends where its sample does. 0 at unity pitch
+static inline int SndDistancePhase_Lag( const sndDistancePhase_t& phase, const int age )
+{
+	const double lag = floor( ( double )age - phase.ms + 0.5 );
+	return ( lag > 1.0e9 ) ? 1000000000 : ( ( lag < -1.0e9 ) ? -1000000000 : ( int )lag );
+}
 //puncho end
 
 #endif /* !__SND_DISTANCE_H__ */

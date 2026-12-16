@@ -33,7 +33,10 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "../renderer/Image.h"
+#include "MapInline.h"
 
+
+loadedLevel_t loadedLevel;
 
 idCVar gltf_MapSceneName( "gltf_MapSceneName", "Scene", CVAR_SYSTEM , "Scene to use when d-mapping a gltf/glb" );
 
@@ -1806,6 +1809,7 @@ bool idMapFile::Parse( const char* filename, bool ignoreRegion, bool osPath, boo
 	}
 	sourceName = fullName;	//puncho - MP-A5 (K41a)
 	entityLines.Clear();
+	groupsFolded = false;
 	layerEntitiesCRC.Clear();	//puncho - content check (P1-A3b, K38): filled only by a merge through the layers
 	relightMerged = -1;		// TRACK J ( WP-J22 )
 	relightSkipped = 0;
@@ -1999,6 +2003,7 @@ bool idMapFile::Parse( const char* filename, bool ignoreRegion, bool osPath, boo
 				mapEnt = entities[i];
 				if( idStr::Icmp( mapEnt->epairs.GetString( "classname" ), "func_group" ) == 0 )
 				{
+					groupsFolded = groupsFolded || mapEnt->primitives.Num() > 0;
 					entities[0]->primitives.Append( mapEnt->primitives );
 					mapEnt->primitives.Clear();
 				}
@@ -2112,6 +2117,7 @@ bool idMapFile::Parse( const char* filename, bool ignoreRegion, bool osPath, boo
 			}
 		}
 		//puncho end
+		SetEntityIdentity();
 	}
 
 	hasPrimitiveData = true;
@@ -2180,6 +2186,7 @@ void idMapFile::MergePatch( const idMapFile& patch, int layer, bool mergeOnly )
 	int numMerged = 0;
 	int numAppended = 0;
 	int numSkipped = 0;
+	int numChanged = 0;
 	for( int i = 0; i < patch.entities.Num(); i++ )
 	{
 		const idMapEntity* extraEnt = patch.entities[i];
@@ -2199,6 +2206,16 @@ void idMapFile::MergePatch( const idMapFile& patch, int layer, bool mergeOnly )
 		if( kv && kv->GetValue().Length() )
 		{
 			mapEnt = FindEntity( kv->GetValue().c_str() );
+			if( mapEnt && mergeOnly )
+			{
+				// the patch holds this light as relightMap converted it: one edited in the map since keeps the edit
+				const idKeyValue* source = extraEnt->epairs.FindKey( RELIGHT_SOURCE_KEY );
+				if( source != NULL && ( unsigned int )strtoul( source->GetValue(), NULL, 16 ) != GetRelightSourceCRC( mapEnt->epairs ) )
+				{
+					numChanged++;
+					continue;
+				}
+			}
 			if( mapEnt )
 			{
 				// allow override old settings
@@ -2208,7 +2225,7 @@ void idMapFile::MergePatch( const idMapFile& patch, int layer, bool mergeOnly )
 					const char* key = kv2->GetKey();
 					const char* val = kv2->GetValue();
 
-					if( idStr::Icmp( key, "name" ) != 0 )
+					if( idStr::Icmp( key, "name" ) != 0 && !( mergeOnly && idStr::Icmp( key, RELIGHT_SOURCE_KEY ) == 0 ) )
 					{
 						// DG: if val is "", delete key from the entity
 						//     => same behavior as EntityChangeSpawnArgs()
@@ -2283,6 +2300,10 @@ void idMapFile::MergePatch( const idMapFile& patch, int layer, bool mergeOnly )
 		relightMerged = numMerged;
 		relightSkipped = numSkipped;
 		idLib::Printf( "relight patch %s from %s: %d merged, %d skipped\n", patch.sourceName.c_str(), layerName, numMerged, numSkipped );
+		if( numChanged > 0 )
+		{
+			idLib::Warning( "%d light(s) of %s.map were edited since %s was made and are as the map has them: relightMap %s converts them", numChanged, name.c_str(), patch.sourceName.c_str(), name.c_str() );
+		}
 		return;
 	}
 	// TRACK J end
@@ -2424,6 +2445,42 @@ bool idMapFile::RefuseWholeMapWrite( const char* mapName, int exceptLayer )
 
 /*
 ============
+OpenMapWriter
+
+A map file is written as <name>.tmp, which CloseMapWriter renames over it once every byte is in: a full disk, an Error or a crash
+halfway leaves the map that was there
+============
+*/
+static bool OpenMapWriter( const idStr& qpath, bool fromBasePath, idFile_WriteBuffer& writer )
+{
+	idFile* fp = fromBasePath ? idLib::fileSystem->OpenFileWrite( qpath + ".tmp", "fs_basepath" ) : idLib::fileSystem->OpenExplicitFileWrite( qpath );
+	if( fp == NULL )
+	{
+		idLib::common->Warning( "Couldn't open %s\n", qpath.c_str() );
+		return false;
+	}
+	writer.Init( fp );
+	return true;
+}
+
+static bool CloseMapWriter( const idStr& qpath, bool fromBasePath, idFile_WriteBuffer& writer )
+{
+	const idStr tmpPath = qpath + ".tmp";
+	if( !writer.Close() )
+	{
+		idLib::common->Warning( "%s could not be written in full", qpath.c_str() );
+		return false;
+	}
+	if( fromBasePath && !idLib::fileSystem->RenameFile( tmpPath, qpath, "fs_basepath" ) )
+	{
+		idLib::fileSystem->RemoveFile( tmpPath );
+		return false;
+	}
+	return true;
+}
+
+/*
+============
 idMapFile::Write
 ============
 */
@@ -2447,20 +2504,12 @@ bool idMapFile::Write( const char* fileName, const char* ext, bool fromBasePath 
 
 	idLib::common->Printf( "writing %s...\n", qpath.c_str() );
 
-	if( fromBasePath )
+	idFile_WriteBuffer mapWriter;
+	if( !OpenMapWriter( qpath, fromBasePath, mapWriter ) )
 	{
-		fp = idLib::fileSystem->OpenFileWrite( qpath, "fs_basepath" );
-	}
-	else
-	{
-		fp = idLib::fileSystem->OpenExplicitFileWrite( qpath );
-	}
-
-	if( !fp )
-	{
-		idLib::common->Warning( "Couldn't open %s\n", qpath.c_str() );
 		return false;
 	}
+	fp = &mapWriter;
 
 	if( valve220Format )
 	{
@@ -2476,9 +2525,7 @@ bool idMapFile::Write( const char* fileName, const char* ext, bool fromBasePath 
 		entities[i]->Write( fp, i, valve220Format );
 	}
 
-	idLib::fileSystem->CloseFile( fp );
-
-	return true;
+	return CloseMapWriter( qpath, fromBasePath, mapWriter );
 }
 
 // RB begin
@@ -2501,20 +2548,12 @@ bool idMapFile::WriteJSON( const char* fileName, const char* ext, bool fromBaseP
 
 	idLib::common->Printf( "writing %s...\n", qpath.c_str() );
 
-	if( fromBasePath )
+	idFile_WriteBuffer mapWriter;
+	if( !OpenMapWriter( qpath, fromBasePath, mapWriter ) )
 	{
-		fp = idLib::fileSystem->OpenFileWrite( qpath, "fs_basepath" );
-	}
-	else
-	{
-		fp = idLib::fileSystem->OpenExplicitFileWrite( qpath );
-	}
-
-	if( !fp )
-	{
-		idLib::common->Warning( "Couldn't open %s\n", qpath.c_str() );
 		return false;
 	}
+	fp = &mapWriter;
 
 	fp->Printf( "{\n" );
 	fp->WriteFloatString( "\t\"version\": \"%d\",\n", CURRENT_MAP_VERSION );
@@ -2528,9 +2567,7 @@ bool idMapFile::WriteJSON( const char* fileName, const char* ext, bool fromBaseP
 	fp->Printf( "\t]\n" );
 	fp->Printf( "}\n" );
 
-	idLib::fileSystem->CloseFile( fp );
-
-	return true;
+	return CloseMapWriter( qpath, fromBasePath, mapWriter );
 }
 
 bool idMapFile::WriteDiff( const idMapFile* otherMap, const char* fileName, const char* ext, bool fromBasePath )
@@ -2544,20 +2581,12 @@ bool idMapFile::WriteDiff( const idMapFile* otherMap, const char* fileName, cons
 
 	idLib::common->Printf( "writing %s...\n", qpath.c_str() );
 
-	if( fromBasePath )
+	idFile_WriteBuffer mapWriter;
+	if( !OpenMapWriter( qpath, fromBasePath, mapWriter ) )
 	{
-		fp = idLib::fileSystem->OpenFileWrite( qpath, "fs_basepath" );
-	}
-	else
-	{
-		fp = idLib::fileSystem->OpenExplicitFileWrite( qpath );
-	}
-
-	if( !fp )
-	{
-		idLib::common->Warning( "Couldn't open %s\n", qpath.c_str() );
 		return false;
 	}
+	fp = &mapWriter;
 
 	if( valve220Format )
 	{
@@ -2712,9 +2741,7 @@ bool idMapFile::WriteDiff( const idMapFile* otherMap, const char* fileName, cons
 		}
 	}
 
-	idLib::fileSystem->CloseFile( fp );
-
-	return true;
+	return CloseMapWriter( qpath, fromBasePath, mapWriter );
 }
 // RB end
 
@@ -2734,11 +2761,29 @@ write target (a mod over base with fs_game empty) applies after it, so its keys 
 refused. With no patch the map is written whole; a new map name is too, refused while that name has a patch.
 ===============
 */
-bool idMapFile::WriteLevelEdits( const char* fileName )
+bool idMapFile::WriteLevelEdits( const char* fileName, bool* wholeMap )
 {
 	idStr target = fileName;
 	target.StripFileExtension();
 	target.StripFileExtension();
+	if( wholeMap != NULL )
+	{
+		*wholeMap = false;
+	}
+	auto writeWhole = [&]() -> bool
+	{
+		if( wholeMap != NULL )
+		{
+			*wholeMap = true;
+			return true;
+		}
+		if( groupsFolded )
+		{
+			idLib::common->Warning( "%s is not written: a whole write would move the brushes of its TrenchBroom groups and layers into the world", fileName );
+			return false;
+		}
+		return Write( target, ".map" );
+	};
 	// TRACK J ( WP-J22 ): whether this map was parsed with its relight patch, whatever g_relight says now ( Neon's design read B2 )
 	const bool relit = ( relightMerged >= 0 );
 	// TRACK J end
@@ -2768,7 +2813,7 @@ bool idMapFile::WriteLevelEdits( const char* fileName )
 			}
 			return origFile.WriteDiff( this, va( "%s_extra_ents", name.c_str() ), ".map" );
 		}
-		return Write( target, ".map" );
+		return writeWhole();
 	}
 	if( target.Icmp( name ) != 0 )
 	{
@@ -2776,7 +2821,7 @@ bool idMapFile::WriteLevelEdits( const char* fileName )
 		{
 			return false;
 		}
-		return Write( target, ".map" );
+		return writeWhole();
 	}
 
 	idLib::fileSystem->ClearLayerSets();	//puncho - P1-M2: the serving layer as it is now, not as first listed
@@ -2808,7 +2853,7 @@ bool idMapFile::WriteLevelEdits( const char* fileName )
 	// TRACK J end
 	if( !patched )
 	{
-		return Write( target, ".map" );
+		return writeWhole();
 	}
 
 	idMapFile below;
@@ -2822,6 +2867,109 @@ bool idMapFile::WriteLevelEdits( const char* fileName )
 }
 //puncho end
 
+// clip, trigger, portal and caulk: a brush that has nothing else is not drawn
+static bool EditorOnlyMaterial( const char* material )
+{
+	return idStr::Icmpn( material, "textures/common/", 16 ) == 0 || idStr::Icmpn( material, "textures/editor/", 16 ) == 0;
+}
+
+/*
+===============
+AddPrimitiveIdentity
+
+Adds one brush, patch or mesh to the map's identity. owner is the name of its entity, empty for the world
+===============
+*/
+static void AddPrimitiveIdentity( const idMapPrimitive* prim, const char* owner, mapIdentity_t& identity )
+{
+	unsigned int crc, alignment;
+	bool drawn = false;
+	CRC32_InitChecksum( crc );
+	CRC32_InitChecksum( alignment );
+
+	switch( prim->GetType() )
+	{
+		case idMapPrimitive::TYPE_BRUSH:
+		{
+			const idMapBrush* brush = static_cast<const idMapBrush*>( prim );
+			for( int i = 0; i < brush->GetNumSides(); i++ )
+			{
+				idMapBrushSide* side = brush->GetSide( i );
+				const char* material = side->GetMaterial();
+				CRC32_UpdateChecksum( crc, side->GetPlane().ToFloatPtr(), 4 * sizeof( float ) );
+				CRC32_UpdateChecksum( crc, material, idStr::Length( material ) + 1 );
+				if( EditorOnlyMaterial( material ) )
+				{
+					continue;
+				}
+				drawn = true;
+				if( side->GetProjectionType() == idMapBrushSide::PROJECTION_VALVE220 )
+				{
+					CRC32_UpdateChecksum( alignment, side->texValve[0].ToFloatPtr(), 4 * sizeof( float ) );
+					CRC32_UpdateChecksum( alignment, side->texValve[1].ToFloatPtr(), 4 * sizeof( float ) );
+					CRC32_UpdateChecksum( alignment, side->texScale.ToFloatPtr(), 2 * sizeof( float ) );
+				}
+				else
+				{
+					idVec3 mat[2];
+					side->GetTextureMatrix( mat[0], mat[1] );
+					CRC32_UpdateChecksum( alignment, mat[0].ToFloatPtr(), 3 * sizeof( float ) );
+					CRC32_UpdateChecksum( alignment, mat[1].ToFloatPtr(), 3 * sizeof( float ) );
+				}
+			}
+			break;
+		}
+		case idMapPrimitive::TYPE_PATCH:
+		{
+			const idMapPatch* patch = static_cast<const idMapPatch*>( prim );
+			const char* material = patch->GetMaterial();
+			const int size[4] = { patch->GetWidth(), patch->GetHeight(), patch->GetHorzSubdivisions(), patch->GetVertSubdivisions() };
+			CRC32_UpdateChecksum( crc, size, sizeof( size ) );
+			CRC32_UpdateChecksum( crc, material, idStr::Length( material ) + 1 );
+			for( int i = 0; i < patch->GetWidth() * patch->GetHeight(); i++ )
+			{
+				const idDrawVert& vert = ( *patch )[i];
+				const idVec2 st = vert.GetTexCoord();
+				CRC32_UpdateChecksum( crc, vert.xyz.ToFloatPtr(), 3 * sizeof( float ) );
+				CRC32_UpdateChecksum( alignment, st.ToFloatPtr(), 2 * sizeof( float ) );
+			}
+			drawn = !EditorOnlyMaterial( material );
+			break;
+		}
+		case idMapPrimitive::TYPE_MESH:
+		{
+			const MapPolygonMesh* mesh = static_cast<const MapPolygonMesh*>( prim );
+			const idList<idDrawVert>& verts = mesh->GetDrawVerts();
+			for( int i = 0; i < verts.Num(); i++ )
+			{
+				const idVec2 st = verts[i].GetTexCoord();
+				CRC32_UpdateChecksum( crc, verts[i].xyz.ToFloatPtr(), 3 * sizeof( float ) );
+				CRC32_UpdateChecksum( alignment, st.ToFloatPtr(), 2 * sizeof( float ) );
+			}
+			for( int i = 0; i < mesh->GetNumPolygons(); i++ )
+			{
+				const MapPolygon& face = mesh->GetFace( i );
+				const char* material = face.GetMaterial();
+				CRC32_UpdateChecksum( crc, face.GetIndexes().Ptr(), face.GetIndexes().Num() * sizeof( int ) );
+				CRC32_UpdateChecksum( crc, material, idStr::Length( material ) + 1 );
+				drawn = drawn || !EditorOnlyMaterial( material );
+			}
+			break;
+		}
+	}
+	CRC32_FinishChecksum( crc );
+	CRC32_FinishChecksum( alignment );
+
+	// a brush's entity counts too: the .proc holds a door's brushes as that door's model
+	const unsigned int owned[2] = { crc, CRC32_BlockChecksum( owner, idStr::Length( owner ) + 1 ) };
+	identity.brushes += CRC32_BlockChecksum( owned, sizeof( owned ) );
+	if( drawn )
+	{
+		identity.drawn += crc;
+		identity.compiled += alignment;
+	}
+}
+
 /*
 ===============
 idMapFile::SetGeometryCRC
@@ -2831,10 +2979,206 @@ void idMapFile::SetGeometryCRC()
 {
 	int i;
 
-	geometryCRC = 0;
+	memset( &identity, 0, sizeof( identity ) );
 	for( i = 0; i < entities.Num(); i++ )
 	{
-		geometryCRC ^= entities[i]->GetGeometryCRC();
+		const idMapEntity* ent = entities[i];
+		identity.geometry ^= ent->GetGeometryCRC();
+
+		// the primitives are added up: a brush that TrenchBroom only moved to another layer or place in the file changes nothing,
+		// and one that is there twice does not cancel
+		const bool world = ( i == 0 || idStr::Icmp( ent->epairs.GetString( "classname" ), "func_group" ) == 0 );
+		const char* owner = world ? "" : ent->epairs.GetString( "name" );
+		for( int j = 0; j < ent->GetNumPrimitives(); j++ )
+		{
+			AddPrimitiveIdentity( ent->GetPrimitive( j ), owner, identity );
+		}
+	}
+}
+
+/*
+===============
+KeysCRC
+
+The keys of args that the list names, whatever their order. An entry that ends in '*' is a prefix; the list ends with NULL
+===============
+*/
+static unsigned int KeysCRC( const idDict& args, const char* const* keys )
+{
+	unsigned int sum = 0;
+	for( int i = 0; i < args.GetNumKeyVals(); i++ )
+	{
+		const idKeyValue* kv = args.GetKeyVal( i );
+		bool listed = false;
+		for( int k = 0; keys[k] != NULL && !listed; k++ )
+		{
+			const int length = idStr::Length( keys[k] );
+			listed = ( keys[k][length - 1] == '*' ) ? ( kv->GetKey().Icmpn( keys[k], length - 1 ) == 0 ) : ( kv->GetKey().Icmp( keys[k] ) == 0 );
+		}
+		if( listed )
+		{
+			idStr key = kv->GetKey();
+			key.ToLower();
+			unsigned int crc;
+			CRC32_InitChecksum( crc );
+			CRC32_UpdateChecksum( crc, key.c_str(), key.Length() + 1 );
+			CRC32_UpdateChecksumNoCR( crc, kv->GetValue().c_str(), kv->GetValue().Length() + 1 );
+			CRC32_FinishChecksum( crc );
+			sum += crc;
+		}
+	}
+	return CRC32_BlockChecksum( &sum, sizeof( sum ) );	// so that two entities cannot trade a value unseen
+}
+
+// what RL_ConvertLight ( framework/Common_relight.cpp ) reads of a light, but for its origin: a light that only moved converts the same
+static const char* const relightSourceKeys[] =
+{
+	"classname", "texture", "light", "light_*", "_color", "color_demonic", "shaderParm*", "angle", "angles", "rotation", "noshadows", "nospecular",
+	"parallel", "primarySun", "emitter", "emit_*", "mat_demonic", "mtr_broken", "health", "break", "style", "model", "bind", "bindToJoint", NULL
+};
+
+/*
+===============
+idMapFile::GetRelightSourceCRC
+===============
+*/
+unsigned int idMapFile::GetRelightSourceCRC( const idDict& light )
+{
+	return KeysCRC( light, relightSourceKeys );
+}
+
+/*
+===============
+idMapFile::SetEntityIdentity
+
+The entity half of the identity, after the patches have merged
+===============
+*/
+void idMapFile::SetEntityIdentity()
+{
+	// the worldspawn keys dmap reads ( those of the acoustics are in the .sndbake's own checks )
+	static const char* const worldKeys[] = { "chunkGrid", "dmap_smoothAngle", "inlineAllStatics", "overrideMaterial", "removeEntities*", "moveFuncGroups", NULL };
+	static const char* const inlinedKeys[] = { "classname", "model", "origin", "angle", "angles", "rotation", "modelscale", "modelscale_vec", NULL };
+	static const char* const allKeys[] = { "*", NULL };
+	static const char* const placeKeys[] = { "origin", "start_off", "bounce_set", "fog_*", "forward", "volumetric", "caustics", "num_styles", "mediaShadows", NULL };
+	static const char* const panelKeys[] = { "_color", "emissive_scale", "emissive_bake", NULL };
+	static const char* const hintKeys[] = { "origin", "gridSize", "limit", NULL };
+
+	if( entities.Num() == 0 )
+	{
+		return;
+	}
+	const idDict& world = entities[0]->epairs;
+	identity.compiled += KeysCRC( world, worldKeys );
+	for( int i = 1; i < entities.Num(); i++ )
+	{
+		const idDict& args = entities[i]->epairs;
+		const char* classname = args.GetString( "classname" );
+		const char* reason;
+		if( idStr::Icmp( classname, "func_decal" ) == 0 || idStr::Icmp( classname, "func_vertexcolor" ) == 0 )
+		{
+			identity.compiled += KeysCRC( args, allKeys );
+		}
+		else if( MapInlineEligible( world, args, reason ) )
+		{
+			identity.compiled += KeysCRC( args, inlinedKeys );
+		}
+		else if( idStr::Icmp( classname, "func_emissive" ) == 0 )
+		{
+			identity.lights += KeysCRC( args, panelKeys );
+		}
+		else if( idStr::Icmp( classname, "info_lightgrid_hint" ) == 0 )
+		{
+			identity.lights += KeysCRC( args, hintKeys );
+		}
+		else if( idStr::Icmpn( classname, "light", 5 ) == 0 || args.FindKey( "light_radius" ) != NULL || args.FindKey( "light_target" ) != NULL || args.FindKey( "emitter" ) != NULL )
+		{
+			const unsigned int parts[2] = { KeysCRC( args, relightSourceKeys ), KeysCRC( args, placeKeys ) };
+			identity.lights += CRC32_BlockChecksum( parts, sizeof( parts ) );
+		}
+	}
+}
+
+static const char* const MADE_FROM_TAG = "// made from: ";
+
+/*
+===============
+idMapFile::WriteMadeFrom
+===============
+*/
+void idMapFile::WriteMadeFrom( idFile* f, const mapIdentity_t& madeFrom )
+{
+	const idStr line = va( "%sgeometry %08x brushes %08x compiled %08x drawn %08x lights %08x\n\n", MADE_FROM_TAG,
+						   madeFrom.geometry, madeFrom.brushes, madeFrom.compiled, madeFrom.drawn, madeFrom.lights );
+	f->Write( line.c_str(), line.Length() );
+}
+
+/*
+===============
+idMapFile::ReadMadeFrom
+===============
+*/
+bool idMapFile::ReadMadeFrom( const char* fileName, mapIdentity_t& madeFrom )
+{
+	idFile* f = idLib::fileSystem->OpenFileRead( fileName );
+	if( f == NULL )
+	{
+		return false;
+	}
+	// the comment follows the file's version, so its start is enough
+	char start[256];
+	const int length = f->Read( start, sizeof( start ) - 1 );
+	idLib::fileSystem->CloseFile( f );
+	start[ Max( 0, length ) ] = '\0';
+	const char* line = strstr( start, MADE_FROM_TAG );
+	return line != NULL && sscanf( line + idStr::Length( MADE_FROM_TAG ), "geometry %x brushes %x compiled %x drawn %x lights %x",
+								   &madeFrom.geometry, &madeFrom.brushes, &madeFrom.compiled, &madeFrom.drawn, &madeFrom.lights ) == 5;
+}
+
+/*
+===============
+idMapFile::ProcIsOld
+===============
+*/
+bool idMapFile::ProcIsOld() const
+{
+	mapIdentity_t madeFrom;
+	return ReadMadeFrom( name + ".proc", madeFrom ) && ( madeFrom.geometry != identity.geometry || madeFrom.brushes != identity.brushes );
+}
+
+/*
+===============
+idMapFile::LevelLoaded
+===============
+*/
+void idMapFile::LevelLoaded() const
+{
+	loadedLevel.name = name;
+	loadedLevel.identity = identity;
+	loadedLevel.edited = false;
+
+	idStr mapName = name;
+	mapName.StripLeadingOnce( "maps/" );
+	mapIdentity_t madeFrom;
+	if( ReadMadeFrom( name + ".proc", madeFrom ) )
+	{
+		if( madeFrom.geometry != identity.geometry || madeFrom.brushes != identity.brushes )
+		{
+			idLib::Warning( "%s.proc was compiled from another version of %s.map: the world that is drawn is the old one. Run rbdmap %s", name.c_str(), name.c_str(), mapName.c_str() );
+		}
+		else if( madeFrom.compiled != identity.compiled )
+		{
+			idLib::Warning( "%s.proc is older than %s.map: texture alignment, or an inlined model, func_decal or func_vertexcolor compiled into it, changed since. Run rbdmap %s", name.c_str(), name.c_str(), mapName.c_str() );
+		}
+	}
+	static const char* const bakes[2][2] = { { ".lightgrid", "bakeLightGrids" }, { ".shprobes", "bakeEnvironmentProbes" } };
+	for( int i = 0; i < 2; i++ )
+	{
+		if( ReadMadeFrom( name + bakes[i][0], madeFrom ) && ( madeFrom.drawn != identity.drawn || madeFrom.lights != identity.lights ) )
+		{
+			idLib::Warning( "%s%s was baked with other %s than the map has now. Run %s", name.c_str(), bakes[i][0],
+							( madeFrom.drawn == identity.drawn ) ? "lights" : ( madeFrom.lights == identity.lights ) ? "walls" : "walls and lights", bakes[i][1] );
+		}
 	}
 }
 

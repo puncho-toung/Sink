@@ -425,7 +425,7 @@ float idSoundVoice_Mixer::GetAmplitude()
 // the latch Mute set), unless the slot holds an open record already
 void idSoundVoice_Mixer::Keep( const sndDistanceKept_t& life )
 {
-	assert( idLib::IsMainThread() );
+	assert( !idParallelJobList::InsideJob() );	// the game thread's overriding sound mutes a channel too ( FreeVoice )
 	sndDistanceKept_t stopping = life;
 	stopping.generation = ( started && command.state == SND_VOICE_PLAY ) ? command.generation : 0;
 	stopping.lifeSerial = command.lawSerial;

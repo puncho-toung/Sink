@@ -618,7 +618,13 @@ void idParallelJobList_Threads::Submit( int parallelism ) //puncho - C1a
 
 	done = false;
 	currentJob.SetValue( 0 );
-	ClearError();	//puncho - L-D1 (E-R4-4): a new submission starts without an error
+	//puncho - L-D1 (E-R4-4): a new submission starts without an error. One still kept here was never raised (its owner
+	// did not Wait), and idCommonLocal::Error printed nothing when the job threw: it is said before it goes
+	if( HasError() )
+	{
+		idLib::Warning( "job list: an Error of the last submission was not raised: %s", errorText );
+	}
+	ClearError();
 
 	memset( &deferredThreadStats, 0, sizeof( deferredThreadStats ) );
 	deferredThreadStats.numExecutedJobs = jobList.Num() - numSyncs * 2;

@@ -717,8 +717,14 @@ idDeclAF::Save
 */
 bool idDeclAF::Save()
 {
-	RebuildTextSource();
-	ReplaceSourceFileText();
+	if( !RebuildTextSource() )
+	{
+		return false;
+	}
+	if( !ReplaceSourceFileText() )
+	{
+		return false;
+	}
 	modified = false;
 	return true;
 }
@@ -1923,6 +1929,7 @@ bool idDeclAF::Parse( const char* text, const int textLength, bool allowBinaryVe
 		}
 	}
 
+	revision++;
 	return true;
 }
 
@@ -1990,6 +1997,7 @@ void idDeclAF::FreeData()
 	clipMask = CONTENTS_SOLID;
 	bodies.DeleteContents( true );
 	constraints.DeleteContents( true );
+	revision++;
 }
 
 /*
@@ -2102,6 +2110,7 @@ void idDeclAF::DeleteBody( const char* name )
 			i--;
 		}
 	}
+	revision++;
 }
 
 /*
@@ -2164,6 +2173,7 @@ idDeclAF::idDeclAF
 ================
 */
 idDeclAF::idDeclAF()
+	: revision( 0 )
 {
 	FreeData();
 }

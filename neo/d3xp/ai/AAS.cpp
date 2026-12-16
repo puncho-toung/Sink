@@ -131,6 +131,16 @@ bool idAASLocal::Init( const idStr& mapName, unsigned int mapFileCRC )
 	{
 		common->Printf( "Keeping %s\n", file->GetName() );
 		RemoveAllObstacles();
+		// the last game's shut areas go with it: a door locked by a script then spawns unlocked now, and only playerOnly
+		// doors write their areas at spawn. The entities that shut areas (func_aas_portal, locked doors) do so again
+		for( int i = 1; i < file->GetNumAreas(); i++ )
+		{
+			if( file->GetArea( i ).travelFlags & TFL_INVALID )
+			{
+				EnableArea( i );
+			}
+		}
+		FlushWallCache();	// ai_edge0Walls and ai_wallSharedEdges are read as each area is built
 		FlushFlowFields();	//puncho - ai-avoidance (WP-A6, audit M5): the previous game's slots and cells go (its first asks filled them); the routing cache stays, as stock keeps it
 		SetupRouter();	//puncho - R2 router: loaded again on a kept file; it follows the switch and starts from the file's present doors
 	}

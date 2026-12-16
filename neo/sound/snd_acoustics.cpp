@@ -17,8 +17,8 @@
 ===============================================================================
 */
 
-// R-SB3-10: read once per load (and by ListenerPass on a gated frame); not network-synced, nothing saved
-idCVar s_acoustics( "s_acoustics", "1", CVAR_INTEGER | CVAR_ARCHIVE, "baked room acoustics: 0 off, 1 on, 2 on and every off line but 's_acoustics 0' a warning; read at map load", 0, 2, idCmdSystem::ArgCompletion_Integer<0, 2> );
+// R-SB3-10: read once per load and once per update of a world that holds a bake; not network-synced, nothing saved
+idCVar s_acoustics( "s_acoustics", "1", CVAR_INTEGER | CVAR_ARCHIVE, "baked room acoustics: 0 off, 1 on, 2 on and every off line but 's_acoustics 0' a warning; a change takes effect at once, in the same map", 0, 2, idCmdSystem::ArgCompletion_Integer<0, 2> );
 
 //puncho - SB3-T: neither tool is archived or network-synced (R-SB3-16, R-SB3-18)
 //puncho - PB1: bit 32, each probe in its room's colour and each room's id at its centroid
@@ -1976,7 +1976,7 @@ void idSoundWorldLocal::LoadMapAcoustics( const char* mapName, unsigned int mapG
 	soundSystemLocal.acousticsGameWorld = this;
 
 	// step 0: a block left by a load that never reached its shutdown; the menu world has no render world
-	if( acoustics != NULL )
+	if( acoustics != NULL || acousticsParked != NULL )
 	{
 		FreeMapAcoustics();
 	}
@@ -2016,21 +2016,15 @@ void idSoundWorldLocal::LoadMapAcoustics( const char* mapName, unsigned int mapG
 	state[0] = '\0';
 	do
 	{
-		// step 1
-		if( mode == 0 )
-		{
-			idStr::Copynz( state, "off (s_acoustics 0)", sizeof( state ) );
-			break;
-		}
-
+		// step 1 is retired: at s_acoustics 0 the bake is read and parked, so that it can be switched on in the map;
 		// step 2 is retired (DR-84); step 3
-		if( !soundSystemLocal.hardware.SupportsReverbCarrier() )	//puncho - SB4-C (D-47): two pointer tests on every load
+		if( mode != 0 && !soundSystemLocal.hardware.SupportsReverbCarrier() )	//puncho - SB4-C (D-47): two pointer tests on every load
 		{
 			idStr::Copynz( state, "off (no carrier)", sizeof( state ) );
 			break;
 		}
 
-		// step 4: on every load that passed steps 1 and 3; a miss is the whole cost of a map with no bake (C-SB2b)
+		// step 4: on every load that passed step 3; a miss is the whole cost of a map with no bake (C-SB2b)
 		idStrStatic< MAX_OSPATH > path = mapName;
 		path += ".sndbake";
 		file = fileSystem->OpenFileRead( path );
@@ -2437,8 +2431,8 @@ void idSoundWorldLocal::LoadMapAcoustics( const char* mapName, unsigned int mapG
 		it->mapName = mapName;
 		it->BuildPlaceTable();		//puncho - NPB: (B1) after step 8, a bake with A's cross-zone openings only; DeleteAcoustics frees it
 
-		// step 11: the carrier's graph made or an idle one reused, then SB4's begin hook
-		const bool carrier = soundSystemLocal.hardware.AcquireReverbCarrier();	//puncho - SB4-C (D-47): raises no Error
+		// step 11: the carrier's graph made or an idle one reused; a parked bake takes none until it is switched on
+		const bool carrier = mode == 0 || soundSystemLocal.hardware.AcquireReverbCarrier();	//puncho - SB4-C (D-47): raises no Error
 		if( !carrier )
 		{
 			DeleteAcoustics( it );
@@ -2446,7 +2440,6 @@ void idSoundWorldLocal::LoadMapAcoustics( const char* mapName, unsigned int mapG
 			idStr::Copynz( state, "off (no carrier)", sizeof( state ) );
 			break;
 		}
-		reverb.OnMapAcousticsLoaded( *it );	//puncho - SB4-L (D-48, TW-20): the director's line; raises no Error (D-43)
 	}
 	while( false );
 
@@ -2471,13 +2464,16 @@ void idSoundWorldLocal::LoadMapAcoustics( const char* mapName, unsigned int mapG
 		return;
 	}
 
-	// step 12: SA3's begin hook creates the world's occlusion object
-	idSoundOcclusion::OnMapAcousticsLoaded( *this, *it );	//puncho - SA3-E (R-SA3-23)
-
-	// step 13
-	acoustics = it;
-	idStr::snPrintf( acousticsLine, sizeof( acousticsLine ), "acoustics: %s on (%d probes, %d zones)", mapName, it->numProbes, it->numZones );
-	common->Printf( "%s\n", acousticsLine );
+	// steps 12 and 13
+	if( mode == 0 )
+	{
+		ParkAcoustics( it );
+		soundSystemLocal.hardware.ReleaseIdleReverbGraph();	// as every off of the load does
+	}
+	else
+	{
+		PublishAcoustics( it );
+	}
 	//puncho - NPA: a line of its own, only for a bake with stage A keys (a keys-0 bake prints what revision 6 printed)
 	if( it->bakeKeys != NULL )
 	{
@@ -2487,6 +2483,81 @@ void idSoundWorldLocal::LoadMapAcoustics( const char* mapName, unsigned int mapG
 						keys.fieldDuration, keys.askedDuration );
 	}
 	common->DPrintf( "acoustics: %s at most %d portal edges in one area (area %d)\n", mapName, it->maxAreaEdges, it->maxAreaEdgesArea );
+}
+
+/*
+========================
+idSoundWorldLocal::PublishAcoustics
+
+The begin hooks, then the pointer last: steps 12 and 13 of a load, and a parked bake switched on again. The carrier is
+held already. Raises no Error (D-43)
+========================
+*/
+void idSoundWorldLocal::PublishAcoustics( idSoundAcoustics* it )
+{
+	assert( acoustics == NULL && acousticsParked == NULL );
+	reverb.OnMapAcousticsLoaded( *it );	//puncho - SB4-L (D-48, TW-20): the director's line
+	idSoundOcclusion::OnMapAcousticsLoaded( *this, *it );	//puncho - SA3-E (R-SA3-23): creates the world's occlusion object
+	acoustics = it;
+	idStr::snPrintf( acousticsLine, sizeof( acousticsLine ), "acoustics: %s on (%d probes, %d zones)", it->GetMapName(), it->numProbes, it->numZones );
+	common->Printf( "%s\n", acousticsLine );
+}
+
+/*
+========================
+idSoundWorldLocal::UnhookAcoustics
+
+The pointer goes first, so nothing reads the object while the end hooks run. The object is the caller's, to delete or park
+========================
+*/
+idSoundAcoustics* idSoundWorldLocal::UnhookAcoustics()
+{
+	idSoundAcoustics* const it = acoustics;
+	acoustics = NULL;
+	idSoundOcclusion::OnMapAcousticsFreed( *this );	//puncho - SA3-E (R-SA3-23)
+	reverb.OnMapAcousticsFreed();	//puncho - SB4-L (D-48, TW-20): the director's line; before the object is deleted
+	return it;
+}
+
+/*
+========================
+idSoundWorldLocal::ParkAcoustics
+
+s_acoustics 0: the world plays as one with no bake, and keeps the object for ResumeAcoustics
+========================
+*/
+void idSoundWorldLocal::ParkAcoustics( idSoundAcoustics* it )
+{
+	assert( acoustics == NULL && acousticsParked == NULL );
+	acousticsParked = it;
+	idStr::snPrintf( acousticsLine, sizeof( acousticsLine ), "acoustics: %s off (s_acoustics 0)", it->GetMapName() );
+	common->Printf( "%s\n", acousticsLine );
+}
+
+/*
+========================
+idSoundWorldLocal::ResumeAcoustics
+
+s_acoustics back to 1 or 2 in the same map: what a load does after its file is read, with the load's own cut, so that
+the bake is armed and every glide starts at its target. Called by Update before it takes the cut
+========================
+*/
+void idSoundWorldLocal::ResumeAcoustics()
+{
+	idSoundAcoustics* const it = acousticsParked;
+	acousticsParked = NULL;
+	if( !soundSystemLocal.hardware.SupportsReverbCarrier() || !soundSystemLocal.hardware.AcquireReverbCarrier() )
+	{
+		idStr::snPrintf( acousticsLine, sizeof( acousticsLine ), "acoustics: %s off (no carrier)", it->GetMapName() );
+		common->Warning( "%s", acousticsLine );
+		DeleteAcoustics( it );
+		return;
+	}
+	it->armed = false;
+	it->statesChanged = false;
+	it->openingsAllRead = 0;
+	PublishAcoustics( it );
+	ListenerCut( LCUT_LOAD );
 }
 
 /*
@@ -2504,14 +2575,12 @@ void idSoundWorldLocal::FreeMapAcoustics()
 	// because every path that reaches here while LoadMapAcoustics is on the stack ends in a throw (today one re-entry
 	// point, the pacifier at step 6); a caller that returned instead would leave the load reading a freed block (W4R-5)
 	ReleaseAcousticsLoad();
-	if( acoustics == NULL )
+	if( acoustics == NULL && acousticsParked == NULL )
 	{
 		return;
 	}
-	idSoundAcoustics* it = acoustics;
-	acoustics = NULL;
-	idSoundOcclusion::OnMapAcousticsFreed( *this );	//puncho - SA3-E (R-SA3-23)
-	reverb.OnMapAcousticsFreed();	//puncho - SB4-L (D-48, TW-20): the director's line; before the object is deleted
+	idSoundAcoustics* it = ( acoustics != NULL ) ? UnhookAcoustics() : acousticsParked;
+	acousticsParked = NULL;
 	idStr::snPrintf( acousticsLine, sizeof( acousticsLine ), "acoustics: %s off (unloaded)", it->mapName.c_str() );
 	DeleteAcoustics( it );
 }

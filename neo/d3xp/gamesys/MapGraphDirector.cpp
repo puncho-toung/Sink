@@ -213,6 +213,12 @@ const dungeonRecipe_t& idMapGraphDirector::RecipeForLoad( const char* map )
 	else
 	{
 		recipe.worldName = g_worldName.GetString()[0] ? g_worldName.GetString() : "default";
+		if( recipe.worldName.Length() > 31 )
+		{
+			// the recipe holds 31 bytes; the Error below stopped every map and save load, and the cvar is archived
+			recipe.worldName.CapLength( 31 );
+			gameLocal.Warning( "g_worldName is longer than 31 characters: this world is '%s'. Set g_worldName to a shorter name", recipe.worldName.c_str() );
+		}
 		const idDeclMapGraph* decl = FindGraph( recipe.worldName );
 		if( decl )
 		{

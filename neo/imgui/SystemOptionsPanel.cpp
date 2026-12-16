@@ -178,6 +178,10 @@ struct optionRow_t
 		assert( false );	// a third parent: raise MAX_PARENTS
 		return *this;
 	}
+	optionRow_t&	ParentPositive( const char* cvar, const char* hint )
+	{
+		return Parent( cvar, 0, hint );
+	}
 };
 
 struct optionSection_t
@@ -365,6 +369,15 @@ static bool RowParentsHold( const optionRow_t& row, const char** hint )
 	*hint = NULL;
 	for( int i = 0; i < MAX_PARENTS && row.parentCvar[i] != NULL; i++ )
 	{
+		if( row.parentMask[i] == 0 )
+		{
+			if( !( cvarSystem->GetCVarFloat( row.parentCvar[i] ) > 0.0f ) )
+			{
+				*hint = row.parentHint[i];
+				return false;
+			}
+			continue;
+		}
 		const int value = cvarSystem->GetCVarInteger( row.parentCvar[i] );
 		if( value < -1 || value > 29 || ( row.parentMask[i] & V( value ) ) == 0 )
 		{
@@ -562,12 +575,12 @@ static const char* PanelText( const char* format, ... )
 SpecialFormat
 ========================
 */
-static const char* SpecialFormat( const optionRow_t& row, const float value )
+static const char* SpecialFormat( const optionRow_t& row, const optionState_t& state, const float value )
 {
 	switch( row.special )
 	{
 		case SPECIAL_VIEW_DISTANCE:
-			return ( value >= row.maxValue ) ? "Unlimited" : PanelText( "%.0f", value );
+			return ( state.cvar2 != NULL && !state.cvar2->GetBool() ) ? "Unlimited" : PanelText( "%.0f", value );
 		default:
 			return PanelText( "%.0f%%", value );
 	}
@@ -606,6 +619,10 @@ static bool RowIsDefault( const optionRow_t& row, const optionState_t& state )
 	if( row.special == SPECIAL_DISPLAY_MODE )
 	{
 		return true;	// no default: it is the screen the player has
+	}
+	if( row.special == SPECIAL_RENDER_API )
+	{
+		return idStr::Icmp( state.cvar->GetString(), state.cvar->GetDefaultString() ) == 0;
 	}
 	if( idStr::Icmp( state.cvar->GetString(), state.cvar->GetDefaultString() ) != 0 &&
 			idMath::Fabs( state.cvar->GetFloat() - atof( state.cvar->GetDefaultString() ) ) > 1e-5f )
@@ -1524,7 +1541,7 @@ static const char* RowValueText( const optionRow_t& row, const optionState_t& st
 	{
 		return idStr::Icmp( state.cvar->GetString(), "vulkan" ) == 0 ? "Vulkan" : "DirectX 12";
 	}
-	return SpecialFormat( row, SpecialGet( row, state ) );
+	return SpecialFormat( row, state, SpecialGet( row, state ) );
 }
 
 /*
@@ -1712,7 +1729,7 @@ static void DrawRow( const int sectionIndex, const int rowIndex )
 		}
 		else
 		{
-			shown = SpecialFormat( row, SpecialGet( row, state ) );
+			shown = SpecialFormat( row, state, SpecialGet( row, state ) );
 		}
 		float typed;
 		if( typeRequest )
@@ -2580,6 +2597,18 @@ public:
 		common->Dialog().ClearDialog( GDM_GAME_RESTART_REQUIRED );
 		if( restart )
 		{
+			if( session != NULL && session->HasSignInManager() && idLib::IsMainThread() )
+			{
+				for( int pass = 0; pass < 2; ++pass )
+				{
+					idLocalUser* user = session->GetSignInManager().GetMasterLocalUser();
+					if( user != NULL && user->GetProfile() != NULL )
+					{
+						user->GetProfileMgr().Pump();
+					}
+					session->GetSaveGameManager().WaitForAllProcessors();
+				}
+			}
 			Sys_ReLaunch();
 		}
 		return idSWFScriptVar();
@@ -2639,6 +2668,10 @@ bool Open()
 		if( state.cvar2 != NULL )
 		{
 			state.openValue2 = state.cvar2->GetString();
+		}
+		if( state.saved )
+		{
+			RowNoteSet( rows[i], state );	// sync saved value with console edits before taking the Open snapshot
 		}
 		state.openSaved = state.saved;
 		state.openSavedValue = state.savedValue;
@@ -2712,7 +2745,7 @@ bool Open()
 SystemOptions::Close
 ========================
 */
-void Close()
+void Close( bool offerRestart )
 {
 	if( !panel.isOpen )
 	{
@@ -2744,20 +2777,23 @@ void Close()
 		cvarSystem->SetModifiedFlags( CVAR_ARCHIVE );
 	}
 
-	ImGuiIO& io = ImGui::GetIO();
-	if( !panel.navWasOn )
+	if( ImGuiHook::IsInitialized() )
 	{
-		io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
+		ImGuiIO& io = ImGui::GetIO();
+		if( !panel.navWasOn )
+		{
+			io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
+		}
+		// no ImGui frame runs while the panel is closed: a value being typed or an open list would come back with it
+		ImGui::ClearActiveID();
+		if( GImGui != NULL && GImGui->OpenPopupStack.Size > 0 )
+		{
+			ImGui::ClosePopupToLevel( 0, false );
+		}
+		ImGuiHook::ResetInputLatches();
 	}
-	// no ImGui frame runs while the panel is closed: a value being typed or an open list would come back with it
-	ImGui::ClearActiveID();
-	if( GImGui->OpenPopupStack.Size > 0 )
-	{
-		ImGui::ClosePopupToLevel( 0, false );
-	}
-	ImGuiHook::ResetInputLatches();
 
-	if( restart )
+	if( offerRestart && restart )
 	{
 		idStaticList<idSWFScriptFunction*, 4> callbacks;
 		idStaticList<idStrId, 4> optionText;
@@ -3050,7 +3086,11 @@ void WriteConfig( idFile* f )
 	ResolveCVars();
 	for( int i = 0; i < rows.Num(); i++ )
 	{
-		const optionState_t& state = states[i];
+		optionState_t& state = states[i];
+		if( state.saved )
+		{
+			RowNoteSet( rows[i], state );	// keep console edits or resets to default from being overwritten on next launch
+		}
 		if( state.saved && state.cvar != NULL && ( state.cvar->GetFlags() & CVAR_ARCHIVE ) == 0 && !state.savedValue.IsEmpty() )
 		{
 			f->Printf( "setSystemOption %s \"%s\"\n", state.cvar->GetName(), state.savedValue.c_str() );

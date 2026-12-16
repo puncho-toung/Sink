@@ -984,6 +984,7 @@ CONSOLE_COMMAND( relightMap, "relightMap <map> [list]: writes maps/<map>_relight
 			}
 		}
 		text += va( "// entity %d ( %s )\n{\n\"name\" \"%s\"\n", written, relightFormNames[ form ], name );
+		text += va( "\"%s\" \"%08x\"\n", RELIGHT_SOURCE_KEY, idMapFile::GetRelightSourceCRC( bareEnt->epairs ) );
 		for( int i = 0; i < out.GetNumKeyVals(); i++ )
 		{
 			const idKeyValue* kv = out.GetKeyVal( i );

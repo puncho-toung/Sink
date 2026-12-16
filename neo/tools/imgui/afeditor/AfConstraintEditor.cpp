@@ -240,7 +240,7 @@ bool AfConstraintEditor::Do()
 	{
 		if( ImGui::CollapsingHeader( "Limit Orientation" ) )
 		{
-			ImGui::DragFloat3( "Limit Angles", &constraint->limitAngles[0] );
+			changed = ImGui::DragFloat3( "Limit Angles", &constraint->limitAngles[0] ) || changed;
 			ImGui::SameLine();
 			HelpMarker( "Specifies a V-shaped limit."
 						"\nThe first angle specifies the center of the V-shaped limit."
@@ -297,7 +297,7 @@ bool AfConstraintEditor::InputAfVector( idAFVector* afVec )
 	switch( afVec->type )
 	{
 		case idAFVector::VEC_COORDS:
-			changed = changed || ImGui::DragFloat3( "Coordinates", ( float* )&afVec->ToVec3() );
+			changed = ImGui::DragFloat3( "Coordinates", ( float* )&afVec->ToVec3() ) || changed;
 			break;
 		case idAFVector::VEC_JOINT:
 			if( ImGui::BeginCombo( "Joint", afVec->joint1.c_str() ) )
@@ -396,7 +396,7 @@ bool ConstraintLimitTypeGetter( void* data, int index, const char** out )
 {
 	index += 1;
 
-	if( index < 0 || index > ARRAY_COUNT( constraintLimitTypeNames ) )
+	if( index < 0 || index >= ARRAY_COUNT( constraintLimitTypeNames ) )
 	{
 		*out = constraintLimitTypeNames[0];
 		return false;

@@ -43,6 +43,7 @@ If you have questions concerning this license or the applicable additional terms
 //puncho - DLE4a (R-DLE-5): the speaker splice API this file's scan and rewrite machinery now backs
 #if defined( USE_SOUND_MIXER )
 #include "../util/PointEntitySplice.h"
+#include "../soundeditor/SoundEditor.h"	// WroteMapText
 #endif // USE_SOUND_MIXER
 
 // plan 3.7: easy mode tunables (tool-only: not networked, not saved in savegames)
@@ -98,13 +99,14 @@ static void CopyPrefixKeys( const idDict& from, idDict& to, const char* prefix )
 // the block's prefix: a light that has it carries no emitter block for it, and the Emitter tab does not take it for a kept
 // block. Cancel and the checkpoints copy it with the prefix keys, which puts back exactly what the light had ----
 static const char* const LIGHT_EMIT_GLOW_KEY = "emit_glow";
+static const char* const LIGHT_EMIT_CAUSTICS_KEY = "emit_caustics";		// the same: idLight reads it of every light
 
-// true when d has a key that starts with prefix other than emit_glow
+// true when d has a key that starts with prefix other than these two
 static bool HasEmitterBlockKey( const idDict& d, const char* prefix )
 {
 	for( const idKeyValue* kv = d.MatchPrefix( prefix ); kv != NULL; kv = d.MatchPrefix( prefix, kv ) )
 	{
-		if( kv->GetKey().Icmp( LIGHT_EMIT_GLOW_KEY ) != 0 )
+		if( kv->GetKey().Icmp( LIGHT_EMIT_GLOW_KEY ) != 0 && kv->GetKey().Icmp( LIGHT_EMIT_CAUSTICS_KEY ) != 0 )
 		{
 			return true;
 		}
@@ -851,6 +853,7 @@ static void SwitchToEmitter( LightInfo& light, const idDict& spawnArgs )
 	CopyPrefixKeys( spawnArgs, block, "emit" );
 	block.Delete( "emitter" );
 	block.Delete( LIGHT_EMIT_GLOW_KEY );		// WP-J21: not the block's; the light keeps it as it is ( LightInfo::emitGlow )
+	block.Delete( LIGHT_EMIT_CAUSTICS_KEY );
 	// TRACK J ( WP-J26, Carbon's review 3 ): emit_texture is no curve key, so a light that kept only it ( a converted light at 2 ) is
 	// seeded; its mode comes back below. A light read at 2 without curve keys is seeded too, although the preview has written its
 	// whole block onto the light since ( ToDict at 2 ); its effect, which plays at 2, stays
@@ -1043,6 +1046,7 @@ static void SourceToEmitter( LightInfo& light, const idDict& spawnArgs )
 		idDict block;
 		CopyPrefixKeys( spawnArgs, block, "emit" );
 		block.Delete( LIGHT_EMIT_GLOW_KEY );
+		block.Delete( LIGHT_EMIT_CAUSTICS_KEY );
 		block.Set( "emitter", "1" );
 		EM_ParseAllFromDict( &block, &light.emitter );
 		light.autoRange = block.GetBool( "emit_auto_range", "1" );
@@ -3101,6 +3105,12 @@ original editor's behaviour), pending until that save. Returns false when nothin
 */
 bool LightEditor::SaveChanges( bool flushNow, bool onlyThisLight )
 {
+	closeAsked = false;
+	if( flushNow )
+	{
+		lastWarning.Clear();	// this save's are shown until the next one
+	}
+
 	// D30: a commit needs a light; a stale entityName would overwrite another light's entry
 	if( lightEntity == NULL )
 	{
@@ -3175,10 +3185,10 @@ bool LightEditor::SaveChanges( bool flushNow, bool onlyThisLight )
 		if( !onlyThisLight )
 		{
 			// R6-4: the panel's save writes every other pending Apply whatever became of this light;
-			// this light's failure stays the warning shown
+			// what this light's own write had to say stays the warning shown
 			const idStr failure = lastWarning;
 			Flush( NULL );
-			if( !written )
+			if( !failure.IsEmpty() )
 			{
 				lastWarning = failure;
 			}
@@ -3233,10 +3243,6 @@ bool LightEditor::SaveChanges( bool flushNow, bool onlyThisLight )
 	if( flushNow )
 	{
 		// written above (D34 / U-5: the splice is the light editor's only .map writer)
-		if( onlyThisLight )
-		{
-			lastWarning.Clear();
-		}
 		hintText.Format( "saved %s", entityName.c_str() );
 		hintUntilFrame = idLib::frameNumber + 90;
 		return true;
@@ -3271,6 +3277,27 @@ void LightEditor::WarnUnsavedApplies() const
 	{
 		common->Warning( "LightEditor: %d light(s) applied in the panel were never saved (Ctrl+S); the .map keeps them as they were", pending );
 	}
+}
+
+// editLights asks this before it closes the editor ( its own command, the panel's X, the opening of another editor ): false the
+// first time while Applies are unsaved, and the panel or the easy overlay says so. A close right after it drops them
+bool LightEditor::ConfirmClose()
+{
+	const int pending = PendingApplies();
+	if( pending == 0 || closeAsked )
+	{
+		return true;
+	}
+	closeAsked = true;
+	lastWarning.Format( "%d light(s) applied but not saved: Ctrl+S ( in the panel ) writes them to the .map, closing again drops them", pending );
+	common->Warning( "LightEditor: %s", lastWarning.c_str() );
+	if( !easyMode )
+	{
+		// with no light selected the panel was hidden
+		isShown = true;
+		SetReleaseToolMouse( true );
+	}
+	return false;
 }
 
 void LightEditor::CancelChanges()
@@ -3814,6 +3841,76 @@ static idVec3 LightMapWrittenOrigin( const idDict& dict, const idVec3& blockOrig
 	return dict.GetVector( "origin", "0 0 0" );
 }
 
+// the time of the level's .map when the light editor or a save command wrote it last: the level in memory holds what it says
+static ID_TIME_T ownMapTime = FILE_NOT_FOUND_TIMESTAMP;
+
+// whether the .map, whose text was just read, is another one than the level read at knownTime and no editor here has written it
+static bool MapChangedOnDisk( const char* qpath, const idStr& text, ID_TIME_T knownTime )
+{
+	const ID_TIME_T now = fileSystem->GetTimestamp( qpath );
+	if( now == knownTime || now == ownMapTime )
+	{
+		return false;
+	}
+#if defined( USE_SOUND_MIXER )
+	return !SoundEditor::Instance().WroteMapText( text );
+#else
+	return true;
+#endif
+}
+
+// to a temporary file that takes the map's name only once every byte is in it (RenameFile replaces an existing target:
+// MoveFileEx with MOVEFILE_REPLACE_EXISTING, rename() elsewhere), so a short write never leaves a cut .map
+static bool WriteMapText( const char* qpath, const idStr& out )
+{
+	idStrStatic< MAX_OSPATH > tmpPath = qpath;
+	tmpPath += ".tmp";
+
+	// EA-8: flushed to disk before the rename (idFile::Flush returns nothing, so only the write
+	// count can fail the step)
+	bool written = false;
+	idFile* dst = fileSystem->OpenFileWrite( tmpPath, "fs_basepath" );
+	if( dst != NULL )
+	{
+		written = ( dst->Write( out.c_str(), out.Length() ) == out.Length() );
+		dst->Flush();
+		fileSystem->CloseFile( dst );
+	}
+	if( !written || !fileSystem->RenameFile( tmpPath, qpath, "fs_basepath" ) )
+	{
+		fileSystem->RemoveFile( tmpPath );
+		return false;
+	}
+	return true;
+}
+
+// how many of the lights a save writes the patch beside the map holds too
+static int LightsInPatch( const char* patchText, const idList<LightCommit>& commits, const char* onlyEntity )
+{
+	idList<LightMapBlock> blocks;
+	if( !LightMapScan( patchText, blocks ) )
+	{
+		return 0;
+	}
+	int held = 0;
+	for( int i = 0; i < commits.Num(); i++ )
+	{
+		if( !commits[ i ].pending || ( onlyEntity != NULL && commits[ i ].entityName.Icmp( onlyEntity ) != 0 ) )
+		{
+			continue;
+		}
+		for( int b = 0; b < blocks.Num(); b++ )
+		{
+			if( blocks[ b ].hasName && blocks[ b ].name.Icmp( commits[ i ].name ) == 0 )
+			{
+				held++;
+				break;
+			}
+		}
+	}
+	return held;
+}
+
 /*
 plan 3.5 steps 2-4 on map text already in memory (no file access, so le_selfTest can run it). Fills
 'out' with the new text and 'results' with what happened to each commit. With 'onlyEntity' set
@@ -3934,6 +4031,155 @@ static int LightMapSplice( const idStr& text, const idList<LightCommit>& commits
 	return spliced;
 }
 
+bool SaveMapEdits( const idMapFile& edited, const char* target )
+{
+	idStr sourcePath = edited.GetSourceName();
+	idStr targetPath = target;
+	targetPath.SetFileExtension( "map" );
+	if( !sourcePath.CheckExtension( ".map" ) )
+	{
+		common->Warning( "%s is not written: the level was read from %s, and only a .map can be edited", targetPath.c_str(), sourcePath.c_str() );
+		return false;
+	}
+
+	idStr text;
+	char* buffer = NULL;
+	if( fileSystem->ReadFile( sourcePath, ( void** )&buffer ) >= 0 && buffer != NULL )
+	{
+		text = buffer;
+		fileSystem->FreeFile( buffer );
+	}
+	if( MapChangedOnDisk( sourcePath, text, edited.GetFileTime() ) )
+	{
+		// what another program changed since would read as edits of the level and be taken back
+		common->Warning( "%s is not written: %s changed on disk since the level read it. Load the map again and make the edits there", targetPath.c_str(), sourcePath.c_str() );
+		return false;
+	}
+	idMapFile before;
+	before.SetRelightMode( 0 );
+	idList<LightMapBlock> blocks;
+	if( text.IsEmpty() || !before.Parse( edited.GetName() ) || !LightMapScan( text, blocks ) || blocks.Num() == 0 )
+	{
+		common->Warning( "%s is not written: %s could not be read again", targetPath.c_str(), sourcePath.c_str() );
+		return false;
+	}
+
+	// what changed, by block: the keys to set ( "" deletes one ), or the whole block
+	idList<idDict> changes;
+	idList<int> removed;
+	int skipped = 0;
+	for( int e = 1; e < before.GetNumEntities(); e++ )
+	{
+		const idDict& was = before.GetEntity( e )->epairs;
+		const char* name = was.GetString( "name" );
+		if( name[ 0 ] == '\0' )
+		{
+			continue;	// the commands find an entity by its name
+		}
+		const idMapEntity* ent = edited.FindEntity( name );
+		idDict change;
+		if( ent != NULL )
+		{
+			for( int k = 0; k < ent->epairs.GetNumKeyVals(); k++ )
+			{
+				const idKeyValue* kv = ent->epairs.GetKeyVal( k );
+				const idKeyValue* old = was.FindKey( kv->GetKey() );
+				if( old == NULL || old->GetValue().Cmp( kv->GetValue() ) != 0 )
+				{
+					change.Set( kv->GetKey(), kv->GetValue() );
+				}
+			}
+			for( int k = 0; k < was.GetNumKeyVals(); k++ )
+			{
+				if( ent->epairs.FindKey( was.GetKeyVal( k )->GetKey() ) == NULL )
+				{
+					change.Set( was.GetKeyVal( k )->GetKey(), "" );
+				}
+			}
+			if( change.GetNumKeyVals() == 0 )
+			{
+				continue;
+			}
+		}
+
+		int found = -1;
+		int count = 0;
+		for( int b = 0; b < blocks.Num(); b++ )
+		{
+			if( blocks[ b ].hasName && blocks[ b ].name.Icmp( name ) == 0 )
+			{
+				found = b;
+				count++;
+			}
+		}
+		if( count != 1 || blocks[ found ].nested || blocks[ found ].broken || blocks[ found ].commit != -1 )
+		{
+			common->Warning( "'%s' is not written: %s", name, ( count == 0 ) ? va( "it is in a patch, not in %s", sourcePath.c_str() ) : ( count > 1 ) ? "several entities have its name" : blocks[ found ].nested ? "it has brushes" : "its block cannot be read" );
+			skipped++;
+			continue;
+		}
+		blocks[ found ].commit = changes.Append( change );
+		removed.Append( ( ent == NULL ) ? 1 : 0 );
+	}
+
+	const char* eol = ( text.Find( "\r\n" ) >= 0 ) ? "\r\n" : "\n";
+	idStr out;
+	out.Fill( ' ', text.Length() + 4096 );
+	out.Empty();
+	idStr key;
+	idList<bool> foundKeys;
+	int copyFrom = 0;
+	for( int b = 0; b < blocks.Num(); b++ )
+	{
+		const int c = blocks[ b ].commit;
+		if( c < 0 )
+		{
+			continue;
+		}
+		out.Append( text.c_str() + copyFrom, blocks[ b ].start - copyFrom );
+		if( !removed[ c ] )
+		{
+			LightMapRewriteBlock( text, blocks[ b ], changes[ c ], eol, key, foundKeys, out );
+		}
+		copyFrom = blocks[ b ].end;
+	}
+	out.Append( text.c_str() + copyFrom, text.Length() - copyFrom );
+
+	int added = 0;
+	for( int e = 1; e < edited.GetNumEntities(); e++ )
+	{
+		const idDict& args = edited.GetEntity( e )->epairs;
+		const char* name = args.GetString( "name" );
+		if( name[ 0 ] == '\0' || before.FindEntity( name ) != NULL )
+		{
+			continue;
+		}
+		if( out.Length() > 0 && out[ out.Length() - 1 ] != '\n' )
+		{
+			out += eol;
+		}
+		LightCommit commit;
+		commit.classname = args.GetString( "classname" );
+		commit.name = name;
+		commit.dict = args;
+		LightMapAppendBlock( commit, eol, out );
+		added++;
+	}
+
+	if( !WriteMapText( targetPath, out ) )
+	{
+		common->Warning( "could not write %s: the file before was left as it was", targetPath.c_str() );
+		return false;
+	}
+	if( loadedLevel.name.Icmp( target ) == 0 )
+	{
+		loadedLevel.edited = true;
+		ownMapTime = fileSystem->GetTimestamp( targetPath );
+	}
+	common->Printf( "wrote %s: %d entities changed, %d added%s\n", targetPath.c_str(), changes.Num(), added, skipped > 0 ? va( ", %d not written ( see above )", skipped ) : "" );
+	return true;
+}
+
 /*
 plan 3.5 flush: splices every pending commit into the .map file the game loaded, read fresh from the
 fs_basepath copy idMapFile::Write would replace. Never goes through idMapFile::Write (U-5).
@@ -4005,19 +4251,33 @@ int LightEditor::Flush( const char* onlyEntity )
 		return pending;
 	}
 
-	// a <map>_extra_ents.map overrides keys again at load; written all the same
+	// a <map>_extra_ents.map overrides keys again at load; written all the same, and the panel keeps saying so
+	idStr overridden;
 	idStrStatic< MAX_OSPATH > extraPath = gameEdit->MapGetFileName();
 	extraPath += "_extra_ents.map";
-	if( fileSystem->ReadFile( extraPath, NULL ) >= 0 )
+	char* extraText = NULL;
+	if( fileSystem->ReadFile( extraPath, ( void** )&extraText ) >= 0 && extraText != NULL )
 	{
-		common->Warning( "LightEditor: %s exists; keys it sets override the written lights at load", extraPath.c_str() );
+		const int held = LightsInPatch( extraText, committed, onlyEntity );
+		if( held > 0 )
+		{
+			overridden.Format( "saved, but %s holds %d of these lights too, and the keys it sets win at every load: edit them there", extraPath.c_str(), held );
+		}
+		fileSystem->FreeFile( extraText );
 	}
 	// TRACK J ( WP-J22 ): so does a relight patch while g_relight is 1
 	idStrStatic< MAX_OSPATH > relightPath = gameEdit->MapGetFileName();
 	relightPath += "_relight.map";
-	if( fileSystem->ReadFile( relightPath, NULL ) >= 0 )
+	char* relightText = NULL;
+	if( fileSystem->ReadFile( relightPath, ( void** )&relightText ) >= 0 && relightText != NULL )
 	{
-		common->Warning( "LightEditor: %s exists; at g_relight 1 the keys it sets override the written lights at load", relightPath.c_str() );
+		// a patch that keeps each light's source leaves one edited since as the map has it ( idMapFile::MergePatch )
+		const int held = ( strstr( relightText, RELIGHT_SOURCE_KEY ) == NULL ) ? LightsInPatch( relightText, committed, onlyEntity ) : 0;
+		if( held > 0 )
+		{
+			overridden += va( "%s%s holds %d of these lights too, and at g_relight 1 the keys it sets win at every load: run relightMap %s", overridden.IsEmpty() ? "saved, but " : "; ", relightPath.c_str(), held, gameEdit->MapGetFileName() );
+		}
+		fileSystem->FreeFile( relightText );
 	}
 	// TRACK J end
 
@@ -4041,6 +4301,24 @@ int LightEditor::Flush( const char* onlyEntity )
 		return pending;
 	}
 
+	// the splice touches only the lights' own blocks in the file as it is now, but a light edited there too would lose that
+	// edit. So the first save after the file changed is refused ( both its writes: the selected light's, then the others' )
+	static ID_TIME_T refusedTime = FILE_NOT_FOUND_TIMESTAMP;
+	static int refusedFrame = 0;
+	const idMapFile* loadedMap = gameEdit->MapGetLoadedFile();
+	if( MapChangedOnDisk( qpath, text, ( editorOpen || loadedMap == NULL ) ? mapTimeAtOpen : loadedMap->GetFileTime() ) )
+	{
+		const ID_TIME_T now = fileSystem->GetTimestamp( qpath );
+		if( now != refusedTime || refusedFrame == idLib::frameNumber )
+		{
+			refusedTime = now;
+			refusedFrame = idLib::frameNumber;
+			lastWarning.Format( "%s changed on disk since the level was loaded: nothing was written. Load the map again to see the change, or save once more: that writes only your lights' keys into the new file", qpath.c_str() );
+			common->Warning( "LightEditor: %s", lastWarning.c_str() );
+			return pending;
+		}
+	}
+
 	// steps 2-4
 	idStr out;
 	idList<LightSpliceResult> results;
@@ -4051,36 +4329,21 @@ int LightEditor::Flush( const char* onlyEntity )
 		return pending;
 	}
 
-	// step 5: an unchanged file is not touched. A changed one goes to a temporary file that replaces
-	// the map only once every byte is in it (RenameFile replaces an existing target: MoveFileEx with
-	// MOVEFILE_REPLACE_EXISTING, rename() elsewhere), so a short write never leaves a cut .map; on
-	// failure every light stays pending, so the caller can retry or roll its entry back
+	// step 5: an unchanged file is not touched; on failure every light stays pending, so the caller can retry or roll its
+	// entry back
 	if( out.Length() != text.Length() || memcmp( out.c_str(), text.c_str(), out.Length() ) != 0 )
 	{
-		idStrStatic< MAX_OSPATH > tmpPath = qpath;
-		tmpPath += ".tmp";
-
-		// EA-8: flushed to disk before the rename (idFile::Flush returns nothing, so only the write
-		// count can fail the step)
-		bool written = false;
-		idFile* dst = fileSystem->OpenFileWrite( tmpPath, "fs_basepath" );
-		if( dst != NULL )
+		if( !WriteMapText( qpath, out ) )
 		{
-			written = ( dst->Write( out.c_str(), out.Length() ) == out.Length() );
-			dst->Flush();
-			fileSystem->CloseFile( dst );
-		}
-
-		if( !written || !fileSystem->RenameFile( tmpPath, qpath, "fs_basepath" ) )
-		{
-			fileSystem->RemoveFile( tmpPath );
 			lastWarning.Format( "could not write %s: the .map was left as it was", qpath.c_str() );
 			common->Warning( "LightEditor: %s", lastWarning.c_str() );
 			return pending;
 		}
+		loadedLevel.edited = true;
+		ownMapTime = fileSystem->GetTimestamp( qpath );
 	}
 
-	// step 6: a light that is now in the file is located there by name and origin from now on
+	// step 6: a light that is now in the file is located there by name and origin from now on; a skipped one stays pending
 	int skipped = 0;
 	for( int i = 0; i < committed.Num(); i++ )
 	{
@@ -4093,12 +4356,12 @@ int LightEditor::Flush( const char* onlyEntity )
 		{
 			commit.isNew = false;
 			commit.onDiskOrigin = results[ i ].origin;
+			commit.pending = false;
 		}
 		else
 		{
 			skipped++;
 		}
-		commit.pending = false;
 	}
 
 	common->Printf( "LightEditor: %d light(s) written to %s\n", spliced, qpath.c_str() );
@@ -4106,9 +4369,10 @@ int LightEditor::Flush( const char* onlyEntity )
 	{
 		lastWarning.Format( "%d light(s) not written to %s, see the console", skipped, qpath.c_str() );
 	}
-	else
+	else if( !overridden.IsEmpty() )
 	{
-		lastWarning.Clear();
+		lastWarning = overridden;
+		common->Warning( "LightEditor: %s", lastWarning.c_str() );
 	}
 
 	return skipped;
@@ -4316,7 +4580,9 @@ void LightEditor::Draw()
 		// UI-3: a refused commit or save says so here too, not only in easy mode
 		if( !lastWarning.IsEmpty() )
 		{
-			ImGui::TextColored( ImVec4( 1.0f, 0.75f, 0.2f, 1.0f ), "%s", lastWarning.c_str() );
+			ImGui::PushStyleColor( ImGuiCol_Text, ImVec4( 1.0f, 0.75f, 0.2f, 1.0f ) );
+			ImGui::TextWrapped( "%s", lastWarning.c_str() );
+			ImGui::PopStyleColor();
 		}
 
 		// UI-4 / D6: with no light the controls do nothing, so they look disabled and say how to pick one
@@ -5730,9 +5996,18 @@ bool LightEditor::KeyEvent( int keyNum, bool down )
 	// did not see that down, and an up without one changes nothing there
 	if( keyNum == K_ESCAPE )
 	{
-		if( down && !EasyModeActive() && isShown && lightEntity != NULL && !panelWantsText && !panelPopupOpen )
+		if( down && !EasyModeActive() && isShown && !panelWantsText && !panelPopupOpen )
 		{
-			escapePressed = true;
+			if( lightEntity != NULL )
+			{
+				escapePressed = true;
+			}
+			else
+			{
+				// no light to cancel ( ConfirmClose showed the panel, or the light was removed ): the mouse goes back to the game
+				isShown = false;
+				SetReleaseToolMouse( false );
+			}
 			return true;
 		}
 		return false;
@@ -6296,6 +6571,9 @@ void LightEditor::Open()
 		committed[ i ].pending = false;
 	}
 	lastWarning.Clear();
+	closeAsked = false;
+	const idMapFile* loadedMap = gameEdit->MapGetLoadedFile();
+	mapTimeAtOpen = ( loadedMap != NULL ) ? loadedMap->GetFileTime() : FILE_NOT_FOUND_TIMESTAMP;
 
 	// G0 9: a new session; Equilateral shows ticked again for an emitter omni with equal radii
 	equilateralUnticked = false;
@@ -8634,6 +8912,15 @@ static void SelfTestFogKeys( LightSelfTest& test )
 	test.Check( noGlowTextureSame && noBlock && idStr::Cmp( written.GetString( "emit_glow" ), "0" ) == 0 && !seeded.emitGlow
 				&& memcmp( &seeded.emitter, &seededPlain.emitter, sizeof( seeded.emitter ) ) == 0,
 				"WP-J21 FK-13: on a texture light emit_glow 0 round trips and is no emitter block; the Emitter tab seeds the light as without it" );
+
+	idDict noCausticsTexture = texture;
+	noCausticsTexture.Set( "emit_caustics", "0" );
+	LightInfo noCaustics;
+	noCaustics.FromDict( &noCausticsTexture );
+	idDict noCausticsCommit;
+	LightCommitDict( noCaustics, &noCausticsTexture, noCausticsCommit );
+	test.Check( !noCaustics.hasEmitterBlock && !HasEmitterBlockKey( noCausticsCommit, "emit" ) && idStr::Cmp( noCausticsCommit.GetString( "emit_caustics" ), "0" ) == 0,
+				"emit_caustics 0 on a texture light is kept and is no emitter block" );
 
 	idDict glowing = fog;
 	glowing.Set( "emit_glow", "1" );

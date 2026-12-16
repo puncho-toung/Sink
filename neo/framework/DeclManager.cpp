@@ -1283,7 +1283,7 @@ void idDeclManagerLocal::Init()
 	// RB begin
 	cmdSystem->AddCommand( "exportEntitiesToBlender", ExportEntityDefsToBlender_f, CMD_FL_SYSTEM, "exports all entity and model defs to _bl/entities.json" );
 	cmdSystem->AddCommand( "exportMaterialsToBlender", ExportMaterialsToBlender_f, CMD_FL_SYSTEM, "exports all materials to _bl/entities.json" );
-	cmdSystem->AddCommand( "exportFGD", ExportEntityDefsToTrenchBroom_f, CMD_FL_SYSTEM, "exports all entity and model defs to _tb/fgd/DOOM-3-*.fgd; the light class also declares the engine's light_* and emit_* keys; schema drift goes to _tb/fgd/schema-drift.txt" );
+	cmdSystem->AddCommand( "exportFGD", ExportEntityDefsToTrenchBroom_f, CMD_FL_SYSTEM, "exports all entity and model defs to _tb/fgd/DOOM-3-*.fgd, then quits the engine; the light class also declares the engine's light_* and emit_* keys; schema drift goes to _tb/fgd/schema-drift.txt" );
 	cmdSystem->AddCommand( "exportModelsToTrenchBroom", ExportModelsToTrenchBroom_f, CMD_FL_SYSTEM, "exports all generated models like blwo, base .. to _tb/*.obj" );
 	cmdSystem->AddCommand( "exportImagesToTrenchBroom", ExportImagesToTrenchBroom_f, CMD_FL_SYSTEM, "exports all generated bimages to _tb/*.png" );
 
@@ -2971,6 +2971,7 @@ static const char* const FGD_PATTERN_CHOICES	= " =\n\t[\n"
 		"\t\t\"caustic\" : \"Caustic (sharp noise)\"\n"
 		"\t\t\"banded\" : \"Banded (sine rings)\"\n"
 		"\t\t\"granular\" : \"Granular (stippled)\"\n"
+		"\t\t\"optical\" : \"Optical (lens rings)\"\n"
 		"\t]\n";
 
 // TRACK J ( WP-J26 ): emit_texture's three values ( emitterTextureMode_t )
@@ -3642,6 +3643,8 @@ void idDeclManagerLocal::ExportEntityDefsToTrenchBroom_f( const idCmdArgs& args 
 	solidClassNames.AddUnique( "func_group" );
 	solidClassNames.AddUnique( "func_emissive" );
 	solidClassNames.AddUnique( "func_riser" );
+	solidClassNames.AddUnique( "func_vertexcolor" );
+	solidClassNames.AddUnique( "func_mediavolume" );
 
 	//puncho - P2.4b review: procedural node maps need the brush form (MapGraphCheck K3), which a point class
 	// cannot hold in TrenchBroom; persistent maps may still write the point form by hand
@@ -6386,6 +6389,7 @@ bool idDeclLocal::ReplaceSourceFileText()
 
 		if( file->Length() != sourceFile->fileSize || file->Timestamp() != sourceFile->timestamp )
 		{
+			fileSystem->CloseFile( file );
 			common->Warning( "The file %s has been modified outside of the engine.", GetFileName() );
 			return false;
 		}
@@ -6406,15 +6410,30 @@ bool idDeclLocal::ReplaceSourceFileText()
 	memmove( buffer.Ptr() + sourceTextOffset + textLength, buffer.Ptr() + sourceTextOffset + sourceTextLength, oldFileLength - sourceTextOffset - sourceTextLength );
 	memcpy( buffer.Ptr() + sourceTextOffset, declText, textLength );
 
-	// write out new file
-	file = fileSystem->OpenFileWrite( GetFileName(), "fs_basepath" );
+	// write out new file atomically via a temporary file in the same directory
+	idStr tmpFileName( GetFileName() );
+	tmpFileName += ".tmp";
+	file = fileSystem->OpenFileWrite( tmpFileName.c_str(), "fs_basepath" );
 	if( !file )
 	{
-		common->Warning( "Couldn't open %s for writing.", GetFileName() );
+		common->Warning( "Couldn't open %s for writing.", tmpFileName.c_str() );
 		return false;
 	}
-	file->Write( buffer.Ptr(), newFileLength );
+	const int written = file->Write( buffer.Ptr(), newFileLength );
+	const bool flushed = ( written == newFileLength ) && file->FlushChecked();
 	fileSystem->CloseFile( file );
+	if( !flushed )
+	{
+		fileSystem->RemoveFile( tmpFileName.c_str() );
+		common->Warning( "Failed to write %s (%d of %d bytes).", GetFileName(), written, newFileLength );
+		return false;
+	}
+	if( !fileSystem->RenameFile( tmpFileName.c_str(), GetFileName(), "fs_basepath" ) )
+	{
+		fileSystem->RemoveFile( tmpFileName.c_str() );
+		common->Warning( "Couldn't replace %s with temporary file %s.", GetFileName(), tmpFileName.c_str() );
+		return false;
+	}
 
 	// set new file size, checksum and timestamp
 	sourceFile->fileSize = newFileLength;

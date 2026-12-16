@@ -253,6 +253,13 @@ void idEntityHot::LatchTic( bool table, bool verify, bool walks, bool dormancy, 
 	walksOn = table && walks;
 	dormancyOn = table && dormancy;
 	phasesOn = table && walks && phases;	//puncho - P2b.2.6
+	// the two pass switches default to 1 and say "with g_entityTable 1" themselves; the phases are asked for by hand
+	static bool phasesRefused = false;
+	if( phases && !phasesOn && !phasesRefused )
+	{
+		gameLocal.Printf( "ai_thinkPhases 1 does nothing: it needs g_entityTable 1 and g_entityPassWalks 1\n" );
+	}
+	phasesRefused = phases && !phasesOn;
 }
 
 /*

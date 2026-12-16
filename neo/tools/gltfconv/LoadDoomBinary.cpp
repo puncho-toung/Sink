@@ -188,7 +188,7 @@ bool ParseBrmPrefix( BinReader& r, bool keepSurfaces, ModelData* outModel, std::
 	const uint32_t prefix = magic & 0xFFFFFF00u;
 	const uint8_t ver = static_cast<uint8_t>( magic & 0xFFu );
 	if( prefix != ( MakeMagic( 'B', 'R', 'M', 0 ) & 0xFFFFFF00u ) ||
-		( ver != 108 && ver != 110 && ver != 111 && ver != 112 ) )
+		( ver != 108 && ver != 110 && ver != 111 && ver != 112 && ver != 113 ) )
 	{
 		outErr = "Unexpected BRM magic version";
 		return false;
@@ -379,7 +379,7 @@ bool ParseBrmPrefix( BinReader& r, bool keepSurfaces, ModelData* outModel, std::
 	( void )r.ReadBEI32(); // lastModifiedFrame
 	( void )r.ReadBEI32(); // lastArchivedFrame
 	( void )r.ReadDoomString(); // name
-	r.Skip( 9 ); // 9 booleans
+	r.Skip( ver >= 113 ? 13 : 9 ); // 9 booleans, then since 113 a hash of the materials' flags
 	if( !r.Ok() )
 	{
 		outErr = "Truncated BRM tail";

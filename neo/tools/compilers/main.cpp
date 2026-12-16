@@ -34,6 +34,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "../sys/sys_local.h"
 #include "../framework/EventLoop.h"
 #include "../framework/DeclManager.h"
+#include "compiler_public.h"
 
 #include <direct.h>
 #include <io.h>
@@ -1385,7 +1386,7 @@ int Dmap_NoGui( int argc, char** argv )
 
 	Dmap_f( args );
 
-	return 0;
+	return dmapCompiled ? 0 : 1;	// an Error has left with 1 already
 }
 
 #if 0

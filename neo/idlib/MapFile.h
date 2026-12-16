@@ -567,6 +567,32 @@ struct mapPatchEntity_t
 };
 //puncho end
 
+/*
+What a .map was when something was made from it. The .proc, the .lightgrid and the .shprobes say it in a comment near their start
+( WriteMadeFrom ), which every older reader skips, so that a load can tell that the map changed since. GetGeometryCRC alone cannot:
+an even number of equal sides cancels in it, so a box that took another material on every side keeps its value.
+*/
+struct mapIdentity_t
+{
+	unsigned int			geometry;	// GetGeometryCRC
+	unsigned int			brushes;	// the planes, points and materials of every primitive and the entity it belongs to
+	unsigned int			compiled;	// texture alignment, and the keys dmap compiles into the .proc
+	unsigned int			drawn;		// as brushes, without the editor-only ones ( clip, triggers ): what a light bake sees
+	unsigned int			lights;		// the lights, func_emissive panels and light grid hints
+};
+
+// the key that keeps idMapFile::GetRelightSourceCRC with each light of a _relight.map; it never reaches the entity
+#define RELIGHT_SOURCE_KEY	"relight_source"
+
+// the level the game loaded last, for the bakes, which write its identity into their files
+struct loadedLevel_t
+{
+	idStr					name;		// without an extension, empty before the first load
+	mapIdentity_t			identity;
+	bool					edited;		// an editor has written the .map since: its lights are the file's now
+};
+extern loadedLevel_t		loadedLevel;
+
 class idMapFile
 {
 public:
@@ -614,6 +640,11 @@ public:
 	{
 		return name;
 	}
+	// the file Parse read, with its extension: the .map, or the .json or glTF that is read in its place
+	const char*				GetSourceName() const
+	{
+		return sourceName;
+	}
 	// get the file time
 	ID_TIME_T					GetFileTime() const
 	{
@@ -623,8 +654,23 @@ public:
 	// texture coordinates and entity key/value pairs are not taken into account
 	unsigned int			GetGeometryCRC() const
 	{
-		return geometryCRC;
+		return identity.geometry;
 	}
+	// what the files made from this map are compared with; complete after a Parse that merges the patches
+	const mapIdentity_t&	GetIdentity() const
+	{
+		return identity;
+	}
+	static void				WriteMadeFrom( idFile* f, const mapIdentity_t& madeFrom );
+	// false when the file is missing or says nothing ( a stock file, or one from before the comment )
+	static bool				ReadMadeFrom( const char* fileName, mapIdentity_t& madeFrom );
+	// true when the .proc beside the map says that it was made from other brushes
+	bool					ProcIsOld() const;
+	// for the game's load: names each file beside the map that says it was made from another version of it, and the command
+	// that makes it again; and keeps the map as loadedLevel
+	void					LevelLoaded() const;
+	// the CRC of the keys relightMap reads of a light, which its patch keeps with the light
+	static unsigned int		GetRelightSourceCRC( const idDict& light );
 	unsigned int			GetEntityCRC( int ordinal ) const;
 	unsigned int			GetEntitiesCRC() const;	//puncho - content check (P1-A3a, K37): CRC of every entity's key/values, '\r' dropped
 	//puncho - content check (P1-A3b, K38): one layer's part of the merged entities, the GetEntitiesCRC of the map file the
@@ -657,7 +703,10 @@ public:
 	// the in-engine writers of the level map: with one layer the map is written whole (a glTF map as a patch); with
 	// layers, while a patch is in play the edits go into the write target's <map>_extra_ents.map as a diff against the
 	// map merged through the layers below it, and otherwise the map, or a new map name, is written whole
-	bool					WriteLevelEdits( const char* fileName );
+	// with wholeMap the caller writes a whole map itself ( the console's save commands splice the map's text ): it is set, and
+	// nothing is written. Without it a map whose TrenchBroom groups or layers hold brushes is refused, since Parse has moved
+	// them into worldspawn
+	bool					WriteLevelEdits( const char* fileName, bool* wholeMap = NULL );
 	// a whole-map write bakes no patch in: it is refused while any layer other than exceptLayer holds a patch for
 	// mapName, naming the layers
 	static bool				RefuseWholeMapWrite( const char* mapName, int exceptLayer = -1 );
@@ -700,7 +749,8 @@ public:
 protected:
 	int						version;
 	ID_TIME_T					fileTime;
-	unsigned int			geometryCRC;
+	mapIdentity_t			identity;
+	bool					groupsFolded;	// Parse moved the brushes of a func_group into worldspawn
 	idMapEntity::EntityList	entities;
 	idStr					name;
 	bool					hasPrimitiveData;
@@ -722,6 +772,7 @@ protected:
 
 private:
 	void					SetGeometryCRC();
+	void					SetEntityIdentity();
 	bool					LoadLayerSource( idLexer& src, const char* fileName, idList<char>& text );	//puncho - MP-A5 (K41)
 	void					MergePatch( const idMapFile& patch, int layer, bool mergeOnly = false );	//puncho - MP-A5 (K41, K41b); TRACK J ( WP-J22 ): mergeOnly
 	const char*				GetUniqueEntityName( const char* classname ) const; // RB
@@ -731,7 +782,8 @@ ID_INLINE idMapFile::idMapFile()
 {
 	version = CURRENT_MAP_VERSION;
 	fileTime = 0;
-	geometryCRC = 0;
+	memset( &identity, 0, sizeof( identity ) );
+	groupsFolded = false;
 	entities.Resize( 1024, 256 );
 	hasPrimitiveData = false;
 	valve220Format = false;

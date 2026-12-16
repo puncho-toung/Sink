@@ -316,6 +316,15 @@ static idAASRouterProfile* LoadProfile( idAASFile* file, const char* aasFileName
 		//puncho end - R2 router review
 		const idStr layerName = va( "%s.%s.nld4", aasFileName, label );
 		const bool hasLayer = fileSystem->GetFileLength( layerName.c_str() ) >= 0;
+		// Route answers a set with a door layer by a fresh ask at every area (no goal table, AAS_router.h). The door
+		// layer's ask (libs/aasrouter/rt_doors.h, Doors::Ask) answers a pair in one region, and every route's last leg,
+		// with the lists' own ask, and that ask repeated at each area is the one rt_goaltable.h says walks in circles;
+		// only the layer's walker (dc_walk.h), which the game does not use, carries one route through. Stock routing
+		// serves such a map until the table covers the layer
+		if( hasLayer )
+		{
+			throw std::runtime_error( "the set has a door layer (.nld4), which is not served yet: asked again at every area its routes can circle" );
+		}
 		if( hasLayer && !ReadBlob( layerName.c_str(), p->layerBlob ) )
 		{
 			throw std::runtime_error( "cannot read the door layer" );

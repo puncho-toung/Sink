@@ -404,17 +404,17 @@ static void BuildTable()
 	Toggle( "Anisotropic Highlights", "r_anisotropicSpecular" )
 	.Desc( "Stretches highlights and probe reflections across the grain on brushed metal, hair and other materials with the anisotropy keyword." );
 	// ---- END MS ----
-	Slider( "TAA Strength", "r_taaNewFrameWeight", 0.5f, 0.96f, 0.01f, "%.2f" ).Flags( OPTF_INVERT ).Summary( "Strength" ).Parent( "r_antiAliasing", TAA_MODES, NEEDS_TAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
+	Slider( "TAA Strength", "r_taaNewFrameWeight", 0.5f, 0.96f, 0.01f, "%.2f" ).Flags( OPTF_INVERT ).Summary( "Strength" ).Parent( "r_antiAliasing", TAA_MODES, NEEDS_TAA ).Parent( "r_useTemporalAA", V( 1 ), "Off while r_useTemporalAA is 0: set it to 1 in the console." ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "How much of the past frames a pixel keeps: stronger is smoother and steadier, weaker is sharper in motion and shimmers more. It is 1 less the new frame's weight." );
-	Slider( "TAA Sharpening", "r_taaSharpen", 0.0f, 0.5f, 0.01f, "%.2f" ).Summary( "Sharpen" ).Parent( "r_antiAliasing", TAA_MODES, NEEDS_TAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
+	Slider( "TAA Sharpening", "r_taaSharpen", 0.0f, 0.5f, 0.01f, "%.2f" ).Summary( "Sharpen" ).Parent( "r_antiAliasing", TAA_MODES, NEEDS_TAA ).Parent( "r_useTemporalAA", V( 1 ), "Off while r_useTemporalAA is 0: set it to 1 in the console." ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "A slight sharpening of what is shown, never of the history. 0.15 measured best; above about 0.35 it adds contrast the scene does not have." );
-	Slider( "Sharpness in Motion", "r_taaMotionFrameWeight", 0.0f, 0.6f, 0.01f, "%.2f" ).Flags( OPTF_ADVANCED ).Parent( "r_antiAliasing", TAA_MODES, NEEDS_TAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
+	Slider( "Sharpness in Motion", "r_taaMotionFrameWeight", 0.0f, 0.6f, 0.01f, "%.2f" ).Flags( OPTF_ADVANCED ).Parent( "r_antiAliasing", TAA_MODES, NEEDS_TAA ).Parent( "r_useTemporalAA", V( 1 ), "Off while r_useTemporalAA is 0: set it to 1 in the console." ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "Takes more of the new frame where a moving camera reads the history between its pixels: higher is sharper while turning and less steady. Below the new frame's weight it does nothing." );
-	Slider( "Ghosting Clamp", "r_taaClampingFactor", 0.5f, 2.0f, 0.05f, "%.2f" ).Flags( OPTF_ADVANCED ).Parent( "r_antiAliasing", TAA_MODES, NEEDS_TAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
+	Slider( "Ghosting Clamp", "r_taaClampingFactor", 0.5f, 2.0f, 0.05f, "%.2f" ).Flags( OPTF_ADVANCED ).Parent( "r_antiAliasing", TAA_MODES, NEEDS_TAA ).Parent( "r_useTemporalAA", V( 1 ), "Off while r_useTemporalAA is 0: set it to 1 in the console." ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "How far the history may stray from the current frame: lower cuts ghost trails and flickers more, higher is steadier and smears moving things." );
-	Toggle( "Keep Thin Detail", "r_taaClampCenter" ).Flags( OPTF_ADVANCED ).Parent( "r_antiAliasing", TAA_MODES, NEEDS_TAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
+	Toggle( "Keep Thin Detail", "r_taaClampCenter" ).Flags( OPTF_ADVANCED ).Parent( "r_antiAliasing", TAA_MODES, NEEDS_TAA ).Parent( "r_useTemporalAA", V( 1 ), "Off while r_useTemporalAA is 0: set it to 1 in the console." ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "One-pixel lines, lights and fine texels keep their history instead of being pulled toward their neighbours: thin detail stays bright and steady." );
-	Choice( "History Filter", "r_taaHistoryTaps", choicesHistoryTaps ).Flags( OPTF_ADVANCED ).Parent( "r_antiAliasing", TAA_MODES, NEEDS_TAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
+	Choice( "History Filter", "r_taaHistoryTaps", choicesHistoryTaps ).Flags( OPTF_ADVANCED ).Parent( "r_antiAliasing", TAA_MODES, NEEDS_TAA ).Parent( "r_useTemporalAA", V( 1 ), "Off while r_useTemporalAA is 0: set it to 1 in the console." ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "The taps of the history read: 5 leaves out four corner taps that add almost nothing; 9 is the full filter of before the repair." );
 
 	AddSection( "Bloom", 0 );
@@ -488,7 +488,7 @@ static void BuildTable()
 
 	AddSection( "Retro Looks", 0 );
 	Choice( "Render Mode", "r_renderMode", choicesRenderMode ).Summary( "" )
-	.Desc( "The palettes and resolutions of old machines. Any mode but Doom 3 turns TAA, the bloom and the film grain off." );	// WP-J3: the grain's name
+	.Desc( "The palettes and resolutions of old machines. Any mode but Doom 3 turns anti-aliasing, screen reflections, bloom and film grain off." );	// WP-J3: the grain's name
 	Slider( "Retro Dither", "r_retroDitherScale", 0.0f, 1.0f, 0.05f, "%.2f" ).Parent( "r_renderMode", V( 1 ) | V( 2 ) | V( 3 ) | V( 4 ) | V( 5 ) | V( 6 ) | V( 7 ) | V( 8 ), "Needs a retro palette mode." )
 	.Desc( "How strongly the retro palette is dithered: higher hides colour banding with a coarser pattern." );
 	Slider( "PSX Vertex Wobble", "r_psxVertexJitter", 0.0f, 0.75f, 0.05f, "%.2f" ).Parent( "r_renderMode", V( 9 ), "Needs the Sony PSX mode." )
@@ -517,7 +517,7 @@ static void BuildTable()
 	// ---- MS ( P1 ) ----
 	Toggle( "Unlit Side Stays Dark", "r_lightFacingGate" )
 	.Desc( "Fades direct light out within 7 degrees past a surface's back-facing edge so bumps on the unlit side do not catch lights behind them." );
-	Toggle( "Diffuse Yields to Highlights", "r_diffuseSpecularShare" )
+	Toggle( "Diffuse Yields to Highlights", "r_diffuseSpecularShare" ).Parent( "r_diffuseModel", V( 0 ) | V( 1 ) | V( 2 ), "Not used with Chan or Burley." )
 	.Desc( "On PBR surfaces, direct diffuse gives up the Fresnel share taken by the specular highlight, matching the ambient path ( skipped for Chan, Burley and nospecular lights )." );
 	// ---- END MS ----
 	// ---- TRACK J ( WP-J9 ) ----
@@ -534,7 +534,7 @@ static void BuildTable()
 	.Desc( "Scales how much bump contrast changes from head-on to grazing ( not a plain bump strength ): 0, the default, removes the view dependence ( a flat 1 ); 1 is the old contrast, 2 doubles it ( flatter head-on, stronger at grazing )." );
 	Slider( "Horizon Bend Strength", "r_horizonBendStrength", 0.0f, 5.0f, 0.1f, "%.1f" )
 	.Desc( "Bends steep bump normals toward the surface normal near a light's horizon to soften premature self-shadowing; acts on lights with a shadow map only. 0, the default, turns it off; 2.5 is the old bend." );
-	Slider( "Horizon Bend Offset", "r_horizonBendOffset", 0.0f, 0.5f, 0.01f, "%.2f" )
+	Slider( "Horizon Bend Offset", "r_horizonBendOffset", 0.0f, 0.5f, 0.01f, "%.2f" ).ParentPositive( "r_horizonBendStrength", "Needs Horizon Bend Strength above 0." )
 	.Desc( "How far above the light's horizon the normal bend begins on shadow-mapped lights: higher starts bending earlier; 0 by default ( the bend is off ), 0.15 with the old bend." );
 	// ---- END MS ----
 
@@ -577,9 +577,9 @@ static void BuildTable()
 	Choice( "Resolution", "r_gtaoResolution", choicesGtaoResolution ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
 	.Desc( "How many pixels are searched: Half is a checkerboard filled from its neighbours in the same frame, Quarter is upscaled. Halves and quarters the search's cost." );
 	SliderInt( "Slices", "r_gtaoSlices", -1, 9, 1, "%d" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
-	.Desc( "Directions searched through each pixel; -1 follows Quality. More gives a smoother, steadier result for the same radius." );
+	.Desc( "Directions searched through each pixel; -1 or 0 follows Quality. More gives a smoother, steadier result for the same radius." );
 	SliderInt( "Steps", "r_gtaoSteps", -1, 16, 1, "%d" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
-	.Desc( "Depth samples along each side of a slice; -1 follows Quality. More finds small occluders inside the radius." );
+	.Desc( "Depth samples along each side of a slice; -1 or 0 follows Quality. More finds small occluders inside the radius." );
 	Choice( "Search", "r_gtaoBitmask", choicesGtaoSearch ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
 	.Desc( "Horizons treats everything behind a depth sample as solid. Visibility Bitmasks gives each sample a thickness, so light passes behind rails, bars and pipes and they stop casting halos; it wants more steps." );
 	Slider( "Thickness", "r_gtaoThickness", 0.02f, 2.0f, 0.01f, "%.2f m" ).Flags( OPTF_LOG | OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
@@ -612,19 +612,19 @@ static void BuildTable()
 	// ---- TRACK K ( WP-K6 ): "Blood Reflections" ( r_useSSR ) renamed Screen Reflections and moved onto r_ssr, which runs
 	// track K's reflections ( materials with the keyword ssr ) and gives the blood stage its colour; r_useSSR stays as the
 	// blood stage's own trace, under it ----
-	Choice( "Screen Reflections", "r_ssr", choicesBloodReflections ).Summary( "" )
+	Choice( "Screen Reflections", "r_ssr", choicesBloodReflections ).Summary( "" ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "Surfaces whose material asks for it, and pools of blood, reflect what is on screen; Static shows the baked reflection probes only." );
-	Toggle( "Blood Screen Trace", "r_useSSR" ).Parent( "r_ssr", V( 1 ), "Needs Dynamic reflections." )
+	Toggle( "Blood Screen Trace", "r_useSSR" ).Parent( "r_ssr", V( 1 ), "Needs Dynamic reflections." ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "Pools of blood trace their own reflection on the screen; off, they show the baked probe only." );
 	Choice( "Blood Strength", "r_ssrBloodTone", choicesBloodTone )
 	.Desc( "How strongly blood reflects. By Angle: as any wet non-metal, faint seen from above and strong at a low angle. Classic: the old darkened curve, which cuts off bright lights." );
-	Slider( "Reach", "r_ssrMaxDistance", 10.0f, 200.0f, 5.0f, "%.0f m" ).Parent( "r_ssr", V( 1 ), "Needs Dynamic reflections." )
+	Slider( "Reach", "r_ssrMaxDistance", 10.0f, 200.0f, 5.0f, "%.0f m" ).Parent( "r_ssr", V( 1 ), "Needs Dynamic reflections." ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "How far a reflection ray travels: longer finds distant things and costs more for every reflecting pixel." );
-	Slider( "Step Size", "r_ssrStride", 1.0f, 32.0f, 1.0f, "%.0f px" ).Parent( "r_ssr", V( 1 ), "Needs Dynamic reflections." ).Parent( "r_useSSR", V( 1 ), "Needs Blood Screen Trace on." )
+	Slider( "Step Size", "r_ssrStride", 1.0f, 32.0f, 1.0f, "%.0f px" ).Parent( "r_ssr", V( 1 ), "Needs Dynamic reflections." ).Parent( "r_useSSR", V( 1 ), "Needs Blood Screen Trace on." ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "Blood's rays, pixels a step: smaller finds thin contacts and reaches less far; larger reaches further and misses detail." );
-	Slider( "Thickness", "r_ssrZThickness", 0.5f, 16.0f, 0.5f, "%.1f" ).Flags( OPTF_LOG ).Parent( "r_ssr", V( 1 ), "Needs Dynamic reflections." ).Parent( "r_useSSR", V( 1 ), "Needs Blood Screen Trace on." )
+	Slider( "Thickness", "r_ssrZThickness", 0.5f, 16.0f, 0.5f, "%.1f" ).Flags( OPTF_LOG ).Parent( "r_ssr", V( 1 ), "Needs Dynamic reflections." ).Parent( "r_useSSR", V( 1 ), "Needs Blood Screen Trace on." ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "Blood's rays: how thick things are taken to be behind their front: higher fills holes in reflections and may reflect what should be hidden." );
-	Slider( "Dither", "r_ssrJitter", 0.0f, 1.0f, 0.05f, "%.2f" ).Flags( OPTF_ADVANCED ).Parent( "r_ssr", V( 1 ), "Needs Dynamic reflections." ).Parent( "r_useSSR", V( 1 ), "Needs Blood Screen Trace on." )
+	Slider( "Dither", "r_ssrJitter", 0.0f, 1.0f, 0.05f, "%.2f" ).Flags( OPTF_ADVANCED ).Parent( "r_ssr", V( 1 ), "Needs Dynamic reflections." ).Parent( "r_useSSR", V( 1 ), "Needs Blood Screen Trace on." ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "Blood's rays start at a random offset that changes every frame: trades the step bands for fine noise, which TAA smooths." );
 	// ---- TRACK K end ----
 
@@ -659,7 +659,7 @@ static void BuildTable()
 	// its rule, as the SWF screen's view distance has it ( MenuScreen_Shell_SystemOptions.cpp ); was 1024 to 8192 in steps of 128
 	Special( "View Distance", "r_viewDistance", "r_distanceCull", SPECIAL_VIEW_DISTANCE, 1024.0f, 65536.0f, 512.0f ).Summary( "" )
 	.Desc( "Radius of full detail, 1024 to 65536 units. Beyond it lights fade out and objects vanish 15 percent farther." );
-	Slider( "Fade Width", "r_cullFadeFraction", 0.05f, 0.5f, 0.01f, "%.2f" ).Parent( "r_distanceCull", V( 1 ), "Needs a view distance below Unlimited." )
+	Slider( "Fade Width", "r_cullFadeFraction", 0.05f, 0.5f, 0.01f, "%.2f" ).Parent( "r_distanceCull", V( 1 ), "Needs distance culling on ( r_distanceCull 1 )." )
 	.Desc( "The width of the band past the view distance over which things fade out, as a share of the distance: wider hides the pop." );
 
 	AddSection( "Audio", 1 );

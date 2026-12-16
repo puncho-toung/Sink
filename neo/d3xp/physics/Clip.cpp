@@ -1191,6 +1191,22 @@ void idClip::Shutdown()
 {
 	if( clipSectors != NULL )
 	{
+		// a clip model still linked here would, when it is destroyed later, walk freed links and write into a freed pack.
+		// None is today (MapClear comes first); one that is gets unlinked now and named, instead of a crash at map end
+		int stillLinked = 0;
+		for( int i = 0; i < numClipSectors; i++ )
+		{
+			while( clipSectors[i].axis == -1 && clipSectors[i].clipLinks != NULL )
+			{
+				idClipModel* model = clipSectors[i].clipLinks->clipModel;
+				if( stillLinked++ == 0 )
+				{
+					// its entity may be gone already: not read
+					gameLocal.Warning( "idClip::Shutdown: a clip model (id %d, contents %08x) is still linked; unlinked here", model->GetId(), model->GetContents() );
+				}
+				model->Unlink();
+			}
+		}
 		FreeSectorPacks( clipSectors, numClipSectors );
 		delete[] clipSectors;
 		clipSectors = NULL;

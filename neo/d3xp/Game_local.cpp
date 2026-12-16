@@ -36,6 +36,11 @@ If you have questions concerning this license or the applicable additional terms
 extern idCVar com_concurrencyStats; //puncho - P0
 #include "../idlib/MapInline.h"	//puncho - P2b.1.10b: dmap's inline rule, shared
 
+namespace ImGuiTools
+{
+void AfEditorClose();
+}
+
 #if defined( USE_SOUND_MIXER )
 #include "../tools/imgui/soundeditor/SoundEditor.h"	// puncho - DLE2e (R-DLE-4): the map teardown's forced close
 //puncho - DLE r5 (AXDLEB-4): idlib's record of the file one parse read (Lexer.cpp), declared where it is used: idlib is
@@ -1484,6 +1489,15 @@ void idGameLocal::LocalMapRestart()
 	//puncho - DLE r3 (AXDLEB-9): a restart keeps the in-memory map, so a saved speaker's pending record stays (false)
 	ImGuiTools::SoundEditor::Instance().AdvanceWorldGeneration( false );
 #endif
+	ImGuiTools::LightEditorClose();
+	ImGuiTools::AfEditorClose();
+	if( com_editors != 0 || g_editEntityMode.GetInteger() != 0 )
+	{
+		com_editors = 0;
+		g_editEntityMode.SetInteger( 0 );
+		r_singleLight.SetInteger( -1 );
+		r_showLights.SetInteger( 0 );
+	}
 	worldStore.CommitCurrentMap();
 	int i;	//puncho - identity (P1-A2)
 
@@ -2359,6 +2373,7 @@ void idGameLocal::MapShutdown()
 	// holds commits too); D48: it never writes, it only warns about panel Applies left unsaved, and
 	// it is idempotent
 	ImGuiTools::LightEditorClose();
+	ImGuiTools::AfEditorClose();
 
 	// RB: kill ingame editors to prevent crashes during shutdown
 	if( com_editors != 0 )
@@ -5382,7 +5397,10 @@ void idGameLocal::RunDebugInfo()
 		if( !ImGuiTools::SoundEditor::Instance().IsSessionOpen() )
 		{
 #endif
-			editEntities->DisplayEntities();
+			if( editEntities != NULL )
+			{
+				editEntities->DisplayEntities();
+			}
 #if defined( USE_SOUND_MIXER )
 		}
 		else

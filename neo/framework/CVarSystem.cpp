@@ -1110,6 +1110,10 @@ void idCVarSystemLocal::SetCVarsFromDict( const idDict& dict )
 		internal = FindInternal( kv->GetKey() );
 		if( internal )
 		{
+			if( ( internal->flags & ( CVAR_INIT | CVAR_ROM ) ) != 0 )
+			{
+				continue;
+			}
 			internal->InternalServerSetString( kv->GetValue() );
 		}
 	}

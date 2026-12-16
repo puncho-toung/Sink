@@ -321,6 +321,7 @@ idSoundChannel::idSoundChannel()
 	echoPrintW = 0.0f;		//puncho - TE4: none printed
 	admitTie = 0;	//puncho - DL5b r2 (AXDL5B-1): none yet
 	memset( &phase, 0, sizeof( phase ) );	//puncho - DL8b2 (AXDL8B1-1): unset until StartSound or the first tick
+	phaseLag = 0;
 #endif
 }
 
@@ -875,6 +876,9 @@ ID_FORCE_INLINE void idSoundChannel::UpdateHardwareBody( float volumeAdd, int cu
 				if( endTime > 0 )
 				{
 					endTime = startTime + leadinSample->LengthInMsec() + 100;
+#if defined( USE_SOUND_MIXER )
+					endTime += phaseLag;
+#endif
 				}
 			}
 		}
@@ -1702,6 +1706,11 @@ void idSoundChannel::UpdateRoomSource( const sndRoomEmitterUpdate_t& room, const
 			{
 				placeOffDb = offTargetDb;
 			}
+			else if( soundWorld->gainParms.maxStep < 0.0f )
+			{
+				// SMOOTH_NO_CAP: a cut's ramp ( s_smoothCutRampMs ) moves by its share alone, as idSoundSmooth::Step does
+				placeOffDb += ( offTargetDb - placeOffDb ) * soundWorld->gainAlpha;
+			}
 			else
 			{
 				const float maxStep = soundWorld->gainParms.maxStep;
@@ -2279,6 +2288,13 @@ ID_FORCE_INLINE void idSoundEmitterLocal::UpdateBody( int currentTime )
 #if defined( USE_SOUND_MIXER )
 		//puncho - DL8b2 (AXDL8B1-1): each channel's phase to now, a voice or none, before any return below
 		SndDistancePhase_Tick( channels[i]->phase, currentTime, currentTime - channels[i]->startTime, phasePitch );
+		if( channels[i]->endTime > 1 )
+		{
+			// a one-shot ends when its own phase has passed its length: slow motion and timescale move the end with it
+			const int lag = SndDistancePhase_Lag( channels[i]->phase, currentTime - channels[i]->startTime );
+			channels[i]->endTime = Max( 2, channels[i]->endTime + lag - channels[i]->phaseLag );	// 0 and 1 have meanings
+			channels[i]->phaseLag = lag;
+		}
 		channels[i]->ResetRoomSend();	//puncho - R3b2 (R-R3-34): before any return below
 		channels[i]->roomCap = NULL;
 		channels[i]->BindRoomIdentity( roomEpochNow );
@@ -2619,6 +2635,18 @@ void idSoundEmitterLocal::Free( bool immediate )
 	if( immediate )
 	{
 		Reset();
+	}
+	else
+	{
+		// one-shots play to their end, but a loop has none: it would play where its owner stood for the rest of the map.
+		// A global loop ( music whose trigger is removed ) is meant to go on
+		for( int i = 0; i < channels.Num(); i++ )
+		{
+			if( channels[i]->IsLooping() && ( channels[i]->parms.soundShaderFlags & SSF_GLOBAL ) == 0 )
+			{
+				channels[i]->endTime = 1;
+			}
+		}
 	}
 
 	canFree = true;
@@ -3222,6 +3250,9 @@ float idSoundEmitterLocal::CurrentAmplitude()
 			continue;
 		}
 		int relativeTime = currentTime - chan->startTime;
+#if defined( USE_SOUND_MIXER )
+		relativeTime = Max( 0, relativeTime - chan->phaseLag );	// where a slowed one-shot stands in its sample
+#endif
 		int leadinLength = chan->leadinSample->LengthInMsec();
 		if( relativeTime < leadinLength )
 		{

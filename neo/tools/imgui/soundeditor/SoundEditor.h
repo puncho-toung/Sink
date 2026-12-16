@@ -917,6 +917,12 @@ public:
 	//puncho - DLE r4 (DR-611): a Save Map published a speaker since the map loaded: SaveGame refuses every gameplay save
 	bool		MapEdited() const;
 
+	// whether text is what Save Map wrote into the level's .map last: that write is no change by another program ( LightEditor.cpp )
+	bool		WroteMapText( const idStr& text ) const
+	{
+		return sourceWritten && text.Length() == sourceLength && CRC32_BlockChecksum( text.c_str(), text.Length() ) == sourceCRC;
+	}
+
 	//puncho - DLE r2 (AXDLEB-7): holds the scrubbed slot for this world; false when every hold is taken
 	bool		DeferSave( const char* slot );
 

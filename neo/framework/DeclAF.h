@@ -166,6 +166,7 @@ public:
 	virtual void			Finish( const getJointTransform_t GetJointTransform, const idJointMat* frame, void* model ) const;
 
 	bool					Save();
+	unsigned int			GetRevision() const { return revision; }
 
 	void					NewBody( const char* name );
 	void					RenameBody( const char* oldName, const char* newName );
@@ -225,6 +226,8 @@ private:
 	bool					WriteSettings( idFile* f ) const;
 
 	bool					RebuildTextSource();
+
+	unsigned int			revision;
 };
 
 #endif /* !__DECLAF_H__ */

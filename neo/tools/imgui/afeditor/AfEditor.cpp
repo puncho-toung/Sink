@@ -169,8 +169,10 @@ AfEditor::AfEditor()
 	, currentBodySelection( 0 )
 	, currentEntity( 0 )
 	, decl( nullptr )
+	, declRevision( 0 )
 	, body( nullptr )
 	, constraint( nullptr )
+	, saveStatusError( false )
 	, propertyEditor( nullptr )
 {
 }
@@ -191,12 +193,22 @@ void AfEditor::Init()
 
 void AfEditor::Draw()
 {
+	if( !isShown || ( game != NULL && game->Shell_IsActive() ) )
+	{
+		return;
+	}
+
 	bool showTool = isShown;
 	static char buff[256];
 
 	if( ImGui::Begin( "AF Editor", &showTool, ImGuiWindowFlags_MenuBar ) )
 	{
 		SetReleaseToolMouse( true );
+
+		if( decl && ( decl->GetRevision() != declRevision || bodyEditors.Num() != decl->bodies.Num() || constraintEditors.Num() != decl->constraints.Num() ) )
+		{
+			OnNewDecl( decl );
+		}
 
 		bool changedAf = false;
 		bool openedAfBrowser = false;
@@ -221,7 +233,16 @@ void AfEditor::Draw()
 				{
 					if( decl )
 					{
-						decl->Save();
+						if( decl->Save() )
+						{
+							saveStatus.Format( "Saved %s to %s", decl->GetName(), decl->GetFileName() );
+							saveStatusError = false;
+						}
+						else
+						{
+							saveStatus.Format( "Save failed for %s (%s) - see console", decl->GetName(), decl->GetFileName() );
+							saveStatusError = true;
+						}
 					}
 				}
 
@@ -312,6 +333,10 @@ void AfEditor::Draw()
 			afList.shouldPopulate = false;
 			if( afList.names.Num() > 0 )
 			{
+				if( currentAf < 0 || currentAf >= afList.names.Num() )
+				{
+					currentAf = 0;
+				}
 				ImGui::Combo( "Articulated Figures", &currentAf, &StringListItemGetter, &afList, afList.names.Num() );
 				if( ImGui::Button( "Select" ) )
 				{
@@ -358,7 +383,7 @@ void AfEditor::Draw()
 				{
 					if( propertyEditor )
 					{
-						changedAf = changedAf || propertyEditor->Do();
+						changedAf = propertyEditor->Do() || changedAf;
 					}
 					ImGui::EndTabItem();
 				}
@@ -392,6 +417,8 @@ void AfEditor::Draw()
 								bodyName[0] = '\0';
 								currentBodySelection = decl->bodies.Num() - 1;
 								bodyEditors.Append( new AfBodyEditor( decl, decl->bodies[currentBodySelection] ) );
+								decl->modified = true;
+								changedAf = true;
 								ImGui::CloseCurrentPopup();
 							}
 						}
@@ -405,9 +432,9 @@ void AfEditor::Draw()
 
 					ImGui::Separator();
 
-					if( bodyEditors.Num() > currentBodySelection )
+					if( currentBodySelection >= 0 && currentBodySelection < bodyEditors.Num() && currentBodySelection < decl->bodies.Num() )
 					{
-						changedAf = changedAf || bodyEditors[currentBodySelection]->Do();
+						changedAf = bodyEditors[currentBodySelection]->Do() || changedAf;
 
 						if( ImGui::Button( "Delete Body" ) )
 						{
@@ -416,24 +443,33 @@ void AfEditor::Draw()
 
 						if( ImGui::BeginPopupModal( "Delete Body##2" ) )
 						{
-							ImGui::Text( "Are you sure you want to delete body %s?", decl->bodies[currentBodySelection]->name.c_str() );
-
-							if( ImGui::Button( "Yes" ) )
+							if( currentBodySelection < 0 || currentBodySelection >= decl->bodies.Num() )
 							{
-								delete bodyEditors[currentBodySelection];
-								bodyEditors.RemoveIndex( currentBodySelection );
-								decl->DeleteBody( decl->bodies[currentBodySelection]->name.c_str() );
-								currentBodySelection -= 1;
-								if( currentBodySelection < 0 )
-								{
-									currentBodySelection = 0;
-								}
 								ImGui::CloseCurrentPopup();
 							}
-							ImGui::SameLine();
-							if( ImGui::Button( "No" ) )
+							else
 							{
-								ImGui::CloseCurrentPopup();
+								ImGui::Text( "Are you sure you want to delete body %s?", decl->bodies[currentBodySelection]->name.c_str() );
+
+								if( ImGui::Button( "Yes" ) )
+								{
+									const int nextBody = Max( 0, currentBodySelection - 1 );
+									idStr bodyToDelete = decl->bodies[currentBodySelection]->name;
+									decl->DeleteBody( bodyToDelete.c_str() );
+									OnNewDecl( decl );
+									if( decl->bodies.Num() > 0 )
+									{
+										currentBodySelection = Min( nextBody, decl->bodies.Num() - 1 );
+									}
+									decl->modified = true;
+									changedAf = true;
+									ImGui::CloseCurrentPopup();
+								}
+								ImGui::SameLine();
+								if( ImGui::Button( "No" ) )
+								{
+									ImGui::CloseCurrentPopup();
+								}
 							}
 							ImGui::EndPopup();
 						}
@@ -469,6 +505,8 @@ void AfEditor::Draw()
 								decl->NewConstraint( constraintName );
 								constraintEditors.Append( new AfConstraintEditor( decl, decl->constraints[decl->constraints.Num() - 1] ) );
 								currentConstraint = constraintEditors.Num() - 1;
+								decl->modified = true;
+								changedAf = true;
 							}
 							constraintName[0] = '\0';
 
@@ -489,39 +527,52 @@ void AfEditor::Draw()
 
 					if( ImGui::Button( "Delete" ) )
 					{
-						ImGui::OpenPopup( "Delete Constraint##2" );
+						if( currentConstraint >= 0 && currentConstraint < decl->constraints.Num() )
+						{
+							ImGui::OpenPopup( "Delete Constraint##2" );
+						}
 					}
 
 					if( ImGui::BeginPopupModal( "Delete Constraint##2" ) )
 					{
-						ImGui::Text( "Are you sure you want to delete constraint %s?", decl->constraints[currentConstraint]->name.c_str() );
-
-						if( ImGui::Button( "Yes" ) )
+						if( currentConstraint < 0 || currentConstraint >= decl->constraints.Num() || currentConstraint >= constraintEditors.Num() )
 						{
-							delete constraintEditors[currentConstraint];
-							constraintEditors.RemoveIndex( currentConstraint );
-							decl->DeleteConstraint( decl->constraints[currentConstraint]->name.c_str() );
-							currentConstraint -= 1;
-							if( currentConstraint < 0 )
-							{
-								currentConstraint = 0;
-							}
 							ImGui::CloseCurrentPopup();
 						}
-
-						ImGui::SameLine();
-
-						if( ImGui::Button( "No" ) )
+						else
 						{
-							ImGui::CloseCurrentPopup();
+							ImGui::Text( "Are you sure you want to delete constraint %s?", decl->constraints[currentConstraint]->name.c_str() );
+
+							if( ImGui::Button( "Yes" ) )
+							{
+								delete constraintEditors[currentConstraint];
+								constraintEditors.RemoveIndex( currentConstraint );
+								idStr constraintToDelete = decl->constraints[currentConstraint]->name;
+								decl->DeleteConstraint( constraintToDelete.c_str() );
+								currentConstraint -= 1;
+								if( currentConstraint < 0 )
+								{
+									currentConstraint = 0;
+								}
+								decl->modified = true;
+								changedAf = true;
+								ImGui::CloseCurrentPopup();
+							}
+
+							ImGui::SameLine();
+
+							if( ImGui::Button( "No" ) )
+							{
+								ImGui::CloseCurrentPopup();
+							}
 						}
 
 						ImGui::EndPopup();
 					}
 
-					if( decl->constraints.Num() > currentConstraint )
+					if( currentConstraint >= 0 && currentConstraint < decl->constraints.Num() && currentConstraint < constraintEditors.Num() )
 					{
-						changedAf = constraintEditors[currentConstraint]->Do();
+						changedAf = constraintEditors[currentConstraint]->Do() || changedAf;
 					}
 
 					ImGui::EndTabItem();
@@ -538,10 +589,7 @@ void AfEditor::Draw()
 			{
 				if( ImGui::Button( "Spawn" ) )
 				{
-					if( afList.names.Num() > currentAf )
-					{
-						gameEdit->AF_SpawnEntity( afList.names[currentAf].c_str() );
-					}
+					gameEdit->AF_SpawnEntity( decl->GetName() );
 				}
 
 				ImGui::SameLine();
@@ -553,15 +601,18 @@ void AfEditor::Draw()
 
 				if( changedAf )
 				{
-					if( afList.names.Num() > currentAf )
-					{
-						gameEdit->AF_UpdateEntities( afList.names[currentAf].c_str() );
-					}
+					decl->modified = true;
+					gameEdit->AF_UpdateEntities( decl->GetName() );
 				}
 			}
 			catch( idException& exception )
 			{
 				common->DWarning( "AfEditor exception %s", exception.GetError() );
+			}
+
+			if( !saveStatus.IsEmpty() )
+			{
+				ImGui::TextColored( saveStatusError ? ImVec4( 1.0f, 0.35f, 0.35f, 1.0f ) : ImVec4( 0.4f, 0.9f, 0.4f, 1.0f ), "%s", saveStatus.c_str() );
 			}
 		}
 	}
@@ -569,23 +620,33 @@ void AfEditor::Draw()
 
 	if( isShown && !showTool )
 	{
-		// TODO: do the same as when pressing cancel?
-		isShown = showTool;
-		SetReleaseToolMouse( false );
+		AfEditorClose();
 	}
 }
 
 void AfEditor::OnNewDecl( idDeclAF* newDecl )
 {
 	decl = newDecl;
+	currentBodySelection = 0;
+	currentConstraint = 0;
+	saveStatus.Clear();
+	saveStatusError = false;
 	if( propertyEditor )
 	{
 		delete propertyEditor;
+		propertyEditor = nullptr;
 	}
 	bodyEditors.DeleteContents();
 	constraintEditors.DeleteContents();
 
-	propertyEditor = new AfPropertyEditor( newDecl );
+	if( !decl )
+	{
+		declRevision = 0;
+		return;
+	}
+
+	declRevision = decl->GetRevision();
+	propertyEditor = new AfPropertyEditor( decl );
 
 	for( int i = 0; i < decl->bodies.Num(); i++ )
 	{
@@ -633,7 +694,7 @@ bool BodyItemGetter( void* data, int index, const char** itemName )
 		return false;
 	}
 
-	if( index > decl->bodies.Num() )
+	if( index < 0 || index >= decl->bodies.Num() )
 	{
 		return false;
 	}
@@ -653,7 +714,7 @@ bool ConstraintItemGetter( void* data, int index, const char** items )
 		return false;
 	}
 
-	if( index > decl->constraints.Num() )
+	if( index < 0 || index >= decl->constraints.Num() )
 	{
 		return false;
 	}

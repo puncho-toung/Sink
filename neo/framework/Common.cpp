@@ -1552,6 +1552,27 @@ void idCommonLocal::Shutdown()
 	}
 	com_shuttingDown = true;
 
+	// Flush open System Options changes, D3BFGConfig.cfg, and any pending profile.bin save before terminating saves
+	if( com_fullyInitialized && idLib::IsMainThread() )
+	{
+		if( SystemOptions::IsOpen() )
+		{
+			SystemOptions::Close( false );
+		}
+		WriteConfiguration();
+		if( session != NULL && session->HasSignInManager() )
+		{
+			for( int pass = 0; pass < 2; ++pass )
+			{
+				idLocalUser* user = session->GetSignInManager().GetMasterLocalUser();
+				if( user != NULL && user->GetProfile() != NULL )
+				{
+					user->GetProfileMgr().Pump();
+				}
+				session->GetSaveGameManager().WaitForAllProcessors();
+			}
+		}
+	}
 
 	// Kill any pending saves...
 	printf( "session->GetSaveGameManager().CancelToTerminate();\n" );

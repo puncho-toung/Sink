@@ -41,13 +41,14 @@ extern idCVar		dmap_verbose;
 
 // map processing (also see SuperOptimizeOccluders in tr_local.h)
 void Dmap_f( const idCmdArgs& args );
+extern bool dmapCompiled;	// false when the last Dmap_f compiled no map although it raised no Error: the map leaked or could not be read ( rbdmap's exit code )
 void PhononInfo_f( const idCmdArgs& args );	//puncho - SB0: loads phonon.dll, times load/context/unload, unloads (acoustic_phonon.cpp)
 void AcousticEstimateSelfTest_f( const idCmdArgs& args );	//puncho - SB2-E: the estimator and zoning on synthetic histograms (acoustic_estimate.cpp)
 void BakeAcoustics_f( const idCmdArgs& args );	//puncho - SB2-I: bakeAcoustics [fast] <map>, Stage B of the acoustic bake (acoustic_bake.cpp)
 //puncho - TC1: checked compile entry points return after releasing owned data.
 class idMapFile;
 bool CM_CompileMap( const idMapFile* mapFile );
-bool RunAAS( const idCmdArgs& args );
+bool RunAAS( const idCmdArgs& args, const idMapFile* compiledMap = NULL );	// compiledMap: the map a running dmap read, which the .map on disk must still be
 bool RunRouterMap( const idCmdArgs& args );	//puncho - R2 router
 
 // AAS file compiler

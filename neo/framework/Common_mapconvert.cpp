@@ -447,8 +447,6 @@ void OBJExporter::ConvertMeshToOBJ( OBJGroup& group, const MapPolygonMesh* mesh,
 
 CONSOLE_COMMAND( exportMapToOBJ, "Convert .map file to .obj/.mtl ", idCmdSystem::ArgCompletion_MapName )
 {
-	common->SetRefreshOnPrint( true );
-
 	if( args.Argc() != 2 )
 	{
 		common->Printf( "Usage: exportMapToOBJ <map>\n" );
@@ -460,6 +458,7 @@ CONSOLE_COMMAND( exportMapToOBJ, "Convert .map file to .obj/.mtl ", idCmdSystem:
 	{
 		return;
 	}
+	common->SetRefreshOnPrint( true );
 	filename.StripFileExtension();
 
 	idStr mapName;
@@ -609,8 +608,6 @@ CONSOLE_COMMAND( exportMapToOBJ, "Convert .map file to .obj/.mtl ", idCmdSystem:
 
 CONSOLE_COMMAND( convertMap, "Convert .map file to new map format with polygons instead of brushes", idCmdSystem::ArgCompletion_MapNameNoJson )
 {
-	common->SetRefreshOnPrint( true );
-
 	if( args.Argc() != 2 )
 	{
 		common->Printf( "Usage: convertMap <map>\n" );
@@ -622,12 +619,14 @@ CONSOLE_COMMAND( convertMap, "Convert .map file to new map format with polygons 
 	{
 		return;
 	}
+	common->SetRefreshOnPrint( true );
 	filename.StripFileExtension();
 
 	idStr mapName;
 	sprintf( mapName, "maps/%s.map", filename.c_str() );
 
 	idMapFile map;
+	map.SetRelightMode( 0 );	// the map's own lights, not those of its relight patch, which no whole map may hold
 	if( map.Parse( mapName, true, false ) )
 	{
 		map.ConvertToPolygonMeshFormat();
@@ -652,8 +651,6 @@ CONSOLE_COMMAND( convertMap, "Convert .map file to new map format with polygons 
 
 CONSOLE_COMMAND( convertMapToJSON, "Convert .map file to new .json map format with polygons instead of brushes", idCmdSystem::ArgCompletion_MapNameNoJson )
 {
-	common->SetRefreshOnPrint( true );
-
 	if( args.Argc() != 2 )
 	{
 		common->Printf( "Usage: convertMapToJSON <map>\n" );
@@ -665,6 +662,7 @@ CONSOLE_COMMAND( convertMapToJSON, "Convert .map file to new .json map format wi
 	{
 		return;
 	}
+	common->SetRefreshOnPrint( true );
 	filename.StripFileExtension();
 
 	idStr mapName;
@@ -673,6 +671,7 @@ CONSOLE_COMMAND( convertMapToJSON, "Convert .map file to new .json map format wi
 	idMapFile map;
 	//puncho - MP-A5 (K41a): this writes the map under its own name, so with layers it is refused while a layer holds
 	// a patch for it, which the written map would bake in; with one layer the merged map is converted
+	map.SetRelightMode( 0 );	// the map's own lights, not those of its relight patch, which no whole map may hold
 	if( !( fileSystem->GetNumLayers() > 1 && idMapFile::RefuseWholeMapWrite( mapName ) ) && map.Parse( mapName, true, false ) )
 	{
 		map.ConvertToPolygonMeshFormat();
@@ -696,8 +695,6 @@ CONSOLE_COMMAND( convertMapToJSON, "Convert .map file to new .json map format wi
 
 CONSOLE_COMMAND_SHIP( convertMapToValve220, "Convert .map file to the Valve 220 map format for TrenchBroom", idCmdSystem::ArgCompletion_MapNameNoJson )
 {
-	common->SetRefreshOnPrint( true );
-
 	if( args.Argc() != 2 )
 	{
 		common->Printf( "Usage: convertMapToValve220 <map>\n" );
@@ -709,12 +706,14 @@ CONSOLE_COMMAND_SHIP( convertMapToValve220, "Convert .map file to the Valve 220 
 	{
 		return;
 	}
+	common->SetRefreshOnPrint( true );
 	filename.StripFileExtension();
 
 	idStr mapName;
 	sprintf( mapName, "maps/%s.map", filename.c_str() );
 
 	idMapFile map;
+	map.SetRelightMode( 0 );	// the map's own lights, not those of its relight patch, which no whole map may hold
 	if( map.Parse( mapName, true, false ) )
 	{
 		// make sure we have access to all .bimage files for that map
@@ -803,8 +802,6 @@ CONSOLE_COMMAND( checkMapsForBrushEntities, "List all brush entities in all .map
 
 CONSOLE_COMMAND_SHIP( convertMapQuakeToDoom, "Convert Quake .map in Valve 220 map format for Doom 3 BFG", idCmdSystem::ArgCompletion_MapNameNoJson )
 {
-	common->SetRefreshOnPrint( true );
-
 	if( args.Argc() != 2 )
 	{
 		common->Printf( "Usage: convertMapQuakeToDoom <map>\n" );
@@ -816,6 +813,7 @@ CONSOLE_COMMAND_SHIP( convertMapQuakeToDoom, "Convert Quake .map in Valve 220 ma
 	{
 		return;
 	}
+	common->SetRefreshOnPrint( true );
 	filename.StripFileExtension();
 
 	idStr mapName;
@@ -824,6 +822,7 @@ CONSOLE_COMMAND_SHIP( convertMapQuakeToDoom, "Convert Quake .map in Valve 220 ma
 	idMapFile map;
 	//puncho - MP-A5 (K41a): this writes the map under its own name, so with layers it is refused while a layer holds
 	// a patch for it, which the written map would bake in; with one layer the merged map is converted
+	map.SetRelightMode( 0 );	// the map's own lights, not those of its relight patch, which no whole map may hold
 	if( !( fileSystem->GetNumLayers() > 1 && idMapFile::RefuseWholeMapWrite( mapName ) ) && map.Parse( mapName, true, false ) )
 	{
 		map.ConvertQuakeToDoom();

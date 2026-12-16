@@ -220,4 +220,18 @@ void AfEditorInit()
 	SetReleaseToolMouse( true );
 }
 
+void AfEditorClose()
+{
+	if( AfEditor::Instance().IsShown() )
+	{
+		AfEditor::Instance().ShowIt( false );
+		SetReleaseToolMouse( false );
+	}
+	com_editors &= ~EDITOR_AF;
+	if( g_editEntityMode.GetInteger() == 3 )
+	{
+		g_editEntityMode.SetInteger( 0 );
+	}
+}
+
 } //namespace ImGuiTools

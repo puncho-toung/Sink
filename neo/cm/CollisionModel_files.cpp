@@ -1226,9 +1226,10 @@ bool idCollisionModelManagerLocal::ReadBinaryContainerV2( idFile* fileIn, const 
 	}
 
 	outModels.Resize( ( int )hdr.numModels );
+	idList< const idMaterial*, TAG_COLLISION > changedMaterials;
 	for( uint32 i = 0; i < hdr.numModels; i++ )
 	{
-		cm_model_t* model = ReadBinaryModelV2( fileIn, label, 0, false, false );
+		cm_model_t* model = ReadBinaryModelV2( fileIn, label, 0, false, false, &changedMaterials );
 		if( model == NULL )
 		{
 			FreeModelList( outModels );
@@ -1240,6 +1241,12 @@ bool idCollisionModelManagerLocal::ReadBinaryContainerV2( idFile* fileIn, const 
 	if( fileIn->Tell() != fileLen )
 	{
 		return refuse( "%d trailing unexpected bytes after %u models", fileLen - fileIn->Tell(), hdr.numModels );
+	}
+
+	// a compiled map's own .cm: polygons take the contents of their material as it is now, brushes keep the compiled ones
+	if( mapFileCRC != 0 && ( hdr.flags & CMBF_FLAG_FROM_ASCII_CACHE ) == 0 && changedMaterials.Num() > 0 )
+	{
+		common->Warning( "%s: the contents of %d material(s) changed since it was compiled ( %s ), and its brushes keep the old ones: run rbdmap again", label, changedMaterials.Num(), changedMaterials[0]->GetName() );
 	}
 
 	return true;
@@ -1729,6 +1736,11 @@ bool idCollisionModelManagerLocal::DumpTextCommand( const idCmdArgs& args )
 	uint32 crc = 0;
 	if( !LoadContainerForTool( inPath, true, dumpModels, crc ) )
 	{
+		if( fileSystem->GetFileLength( inPath ) < 0 )
+		{
+			common->Warning( "cmDumpText: there is no file '%s'", ext.IsEmpty() ? args.Argv( 1 ) : inPath.c_str() );
+			return false;
+		}
 		common->Warning( "cmDumpText: '%s' is not a valid binary collision file", inPath.c_str() );
 		return false;
 	}

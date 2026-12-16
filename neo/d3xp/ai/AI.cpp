@@ -3907,7 +3907,9 @@ void idAI::AnimMove()
 	// (audit M3: without the 1 it was P - 1 tics, none at the stock period 1)
 	if( flowOnField )
 	{
-		if( delta.LengthSqr() > 0.0f && ( physicsObj.GetOrigin() - oldorigin ).LengthSqr() < Square( 0.5f ) )
+		// also under half the step asked for: a slow walker, or any walker in slow motion, asks for less than 0.5 units
+		const float movedSqr = ( physicsObj.GetOrigin() - oldorigin ).LengthSqr();
+		if( delta.LengthSqr() > 0.0f && movedSqr < Square( 0.5f ) && movedSqr < 0.25f * delta.LengthSqr() )
 		{
 			if( ++flowStuckTics >= 3 )
 			{
@@ -5068,6 +5070,13 @@ void idAI::DormantCatchUp( int elapsedMs )
 		return;
 	}
 	idEntity* successor = DormantPathSuccessor( landing );
+	// monsters that share a path and wake together would land inside each other: with a body on the node this one
+	// stays where it slept. Bodies only: a path node may sit in the floor
+	if( gameLocal.clip.Contents( landing->GetPhysics()->GetOrigin(), physicsObj.GetClipModel(), physicsObj.GetClipModel()->GetAxis(), CONTENTS_BODY, this ) != 0 )
+	{
+		gameLocal.DPrintf( "catchup %s: %s is occupied\n", name.c_str(), landing->name.c_str() );
+		return;
+	}
 	SetOrigin( landing->GetPhysics()->GetOrigin() );
 	*currentPath = landing->entityNumber + 1;
 	*nextPath = successor != NULL ? successor->entityNumber + 1 : 0;

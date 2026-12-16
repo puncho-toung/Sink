@@ -1859,6 +1859,13 @@ void idLight::BecomeBroken( idEntity* activator )
 		const idSoundShader* alternate = refSound.shader ? refSound.shader->GetAltSound() : declManager->FindSound( parm );
 		if( alternate )
 		{
+			// a light that never made a sound ( no s_shader, or one still waiting for its trigger ) has no emitter yet
+			if( refSound.referenceSound == NULL )
+			{
+				refSound.referenceSound = gameSoundWorld->AllocSoundEmitter();
+				renderEntity.referenceSound = refSound.referenceSound;
+				UpdateSound();
+			}
 			// start it with no diversity, so the leadin break sound plays
 			refSound.referenceSound->StartSound( alternate, SND_CHANNEL_ANY, 0.0, 0 );
 		}

@@ -352,8 +352,8 @@ int LightGrid::CountValidGridPoints() const
 }
 
 // ---- TRACK J ( WP-J28 ) ----
-// the rest of a bake switch after its name must be a number; anything else is refused with a warning
-static bool R_BakeSwitchNumber( const idStr& rest, const char* name )
+// the rest of a bake switch after its name must be a number
+static bool R_BakeSwitchNumber( const idStr& rest )
 {
 	int dots = 0;
 	bool hasDigit = false;
@@ -373,12 +373,7 @@ static bool R_BakeSwitchNumber( const idStr& rest, const char* name )
 			break;
 		}
 	}
-	if( hasDigit )
-	{
-		return true;
-	}
-	idLib::Warning( "bakeLightGrids: '%s%s' is not %s<number>; the switch is ignored", name, rest.c_str(), name );
-	return false;
+	return hasDigit;
 }
 // ---- END TRACK J ----
 
@@ -686,6 +681,87 @@ void idRenderWorldLocal::SetupLightGrid()
 	}
 }
 
+/*
+================
+R_LightGridAtlasSize
+
+The size of an atlas on disk, from the start of the file its image loads from: the .exr, else the .bimage made of one that is gone.
+A level load reads its images only after the map, too late to leave one out. False: no file, or not one this can read
+================
+*/
+static bool R_LightGridAtlasSize( const char* imageName, int& width, int& height )
+{
+	byte start[1024];
+	idFile* f = fileSystem->OpenFileRead( va( "%s.exr", imageName ) );
+	if( f != NULL )
+	{
+		const int length = f->Read( start, sizeof( start ) );
+		fileSystem->CloseFile( f );
+		// after the 8 bytes of magic and version: name\0 type\0 size value, until an empty name
+		int at = 8;
+		while( at < length && start[at] != 0 )
+		{
+			const int nameAt = at;
+			for( int string = 0; string < 2; string++ )
+			{
+				while( at < length && start[at] != 0 )
+				{
+					at++;
+				}
+				at++;
+			}
+			if( at + 4 + 16 > length )
+			{
+				return false;
+			}
+			int value[5];		// the size, then dataWindow's xMin yMin xMax yMax
+			memcpy( value, start + at, sizeof( value ) );
+			idSwap::LittleArray( value, 5 );
+			if( idStr::Cmp( ( const char* )start + nameAt, "dataWindow" ) == 0 )
+			{
+				width = value[3] - value[1] + 1;
+				height = value[4] - value[2] + 1;
+				return true;
+			}
+			if( value[0] < 0 || value[0] > length )
+			{
+				return false;
+			}
+			at += 4 + value[0];
+		}
+		return false;
+	}
+
+	idStr generatedName = imageName;
+	idImage::GetGeneratedName( generatedName, TD_HDR_LIGHTPROBE, CF_2D );
+	idStr generatedFile;
+	idBinaryImage::GetGeneratedFileName( generatedFile, generatedName.c_str() );
+	f = fileSystem->OpenFileRead( generatedFile.c_str() );
+	if( f == NULL )
+	{
+		return false;
+	}
+	bimageFile_t header;		// its fields in the order idBinaryImage writes them
+	bool read = f->ReadBig( header.sourceFileTime ) == sizeof( header.sourceFileTime );
+	read = read && f->ReadBig( header.headerMagic ) == sizeof( header.headerMagic ) && f->ReadBig( header.textureType ) == sizeof( header.textureType );
+	read = read && f->ReadBig( header.format ) == sizeof( header.format ) && f->ReadBig( header.colorFormat ) == sizeof( header.colorFormat );
+	read = read && f->ReadBig( header.width ) == sizeof( header.width ) && f->ReadBig( header.height ) == sizeof( header.height );
+	fileSystem->CloseFile( f );
+	width = header.width;
+	height = header.height;
+	return read;
+}
+
+// the .bimage of an atlas that was written anew
+static void R_RemoveLightGridAtlasCache( const char* imageName )
+{
+	idStr cacheName = imageName;
+	idImage::GetGeneratedName( cacheName, TD_HDR_LIGHTPROBE, CF_2D );
+	idStr cacheFile;
+	idBinaryImage::GetGeneratedFileName( cacheFile, cacheName.c_str() );
+	fileSystem->RemoveFile( cacheFile.c_str() );
+}
+
 void idRenderWorldLocal::LoadLightGridImages( bool forceReload )
 {
 	idScopedLoadSpan gridSpan( SPAN_LIGHTGRID_IMAGES );
@@ -698,6 +774,8 @@ void idRenderWorldLocal::LoadLightGridImages( bool forceReload )
 
 	nvrhi::CommandListHandle commandList = deviceManager->GetDevice()->createCommandList();
 	commandList->open();
+
+	int numWrongSize = 0;
 
 	// try to load existing lightgrid image data
 	for( int i = 0; i < numPortalAreas; i++ )
@@ -716,9 +794,22 @@ void idRenderWorldLocal::LoadLightGridImages( bool forceReload )
 		// whether ImageFromFile made the image this call ( see the reload below )
 		bool fromFile = false;
 		// ---- END TRACK J ----
+		filename.Format( "env/%s/area%i_lightgrid_amb", baseName.c_str(), i );
+		if( tr.bake == NULL && area->lightGrid.irradianceImage != NULL && filename.Icmp( area->lightGrid.irradianceImage->GetName() ) != 0 )
+		{
+			// a bake that an error ended left the area on the atlas of one of its bounces
+			area->lightGrid.irradianceImage = NULL;
+		}
 		if( !area->lightGrid.irradianceImage )
 		{
-			filename.Format( "env/%s/area%i_lightgrid_amb", baseName.c_str(), i );
+			int width, height;
+			if( tr.bake == NULL && area->lightGrid.CountValidGridPoints() > 0 && R_LightGridAtlasSize( filename, width, height ) &&
+					( width != area->lightGrid.lightGridBounds[0] * area->lightGrid.lightGridBounds[2] * area->lightGrid.imageSingleProbeSize || height != area->lightGrid.lightGridBounds[1] * area->lightGrid.imageSingleProbeSize ) )
+			{
+				// read by the layout of the .lightgrid it would give every probe another one's light
+				numWrongSize++;
+				continue;
+			}
 			area->lightGrid.irradianceImage = globalImages->ImageFromFile( filename, TF_LINEAR, TR_CLAMP, TD_HDR_LIGHTPROBE, CF_2D );
 			// ---- TRACK J ( WP-J28 ) ----
 			fromFile = true;
@@ -743,10 +834,44 @@ void idRenderWorldLocal::LoadLightGridImages( bool forceReload )
 		// ---- END TRACK J ----
 	}
 
+	if( numWrongSize > 0 )
+	{
+		common->Warning( "env/%s: the light grid atlases of %i area(s) do not fit %s.lightgrid ( of another bake ), and these areas are drawn without: run bakeLightGrids", baseName.c_str(), numWrongSize, baseName.c_str() );
+	}
+
 	globalImages->LoadDeferredImages( commandList );
 
 	commandList->close();
 	deviceManager->GetDevice()->executeCommandList( commandList );
+}
+
+/*
+================
+R_BakeWriteMadeFrom
+
+The comment by which a later load tells that the map has other lights or walls than this bake saw ( idMapFile::LevelLoaded ). Nothing
+for a world that is not the game's level
+================
+*/
+void R_BakeWriteMadeFrom( idFile* fp, const char* mapName )
+{
+	idStr name = mapName;
+	name.StripFileExtension();
+	if( loadedLevel.name.Icmp( name ) != 0 )
+	{
+		return;
+	}
+	if( loadedLevel.edited )
+	{
+		// the light editor changed the lights in the level and in the file alike
+		idMapFile map;
+		if( map.Parse( name + ".map" ) )
+		{
+			loadedLevel.identity.lights = map.GetIdentity().lights;
+			loadedLevel.edited = false;
+		}
+	}
+	idMapFile::WriteMadeFrom( fp, loadedLevel.identity );
 }
 
 /*
@@ -770,12 +895,13 @@ void idRenderWorldLocal::WriteLightGridsToFile( const char* filename )
 	lightGridWriteOk = fp != NULL;		// TRACK J ( WP-J29 )
 	if( !fp )
 	{
-		common->Warning( "idCollisionModelManagerLocal::WriteCollisionModelsToFile: Error opening file %s\n", name.c_str() );
+		common->Warning( "bakeLightGrids: couldn't open %s for writing", name.c_str() );
 		return;
 	}
 
 	// write file id and version
 	fp->WriteFloatString( "%s \"%i\"\n\n", LGRID_FILEID, R_LightSetsWorldHasSets( this ) ? LGRID_VERSION_SETS_MEMBERS : BLGRID_VERSION );	// TRACK J ( WP-J29 )
+	R_BakeWriteMadeFrom( fp, mapName );
 
 	// Bind the layout to the area order and bounds used by SetupLightGrid.
 	fp->WriteFloatString( "mapcrc 0x%08x\n\n", LightGridMapCRC( numPortalAreas, portalAreas ) );
@@ -3235,8 +3361,19 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 
 	bool helpRequested = false;
 	idStr option;
+	// a mistyped switch stops the command: it would start a bake of minutes, with the defaults, over the one on disk
+	idStr refused;
+	auto switchNumber = [&refused]( const idStr& rest, const char* name ) -> bool
+	{
+		const bool number = R_BakeSwitchNumber( rest );
+		if( !number )
+		{
+			refused.Format( "'%s%s' is not %s<number>", name, rest.c_str(), name );
+		}
+		return number;
+	};
 
-	for( int i = 1; i < args.Argc(); i++ )
+	for( int i = 1; i < args.Argc() && refused.IsEmpty(); i++ )
 	{
 		option = args.Argv( i );
 		option.StripLeading( '-' );
@@ -3245,9 +3382,9 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		{
 			// ---- TRACK J ( WP-J28 ) ----
 			// IcmpPrefix ignores case and StripLeading does not: cut the prefix by length; a switch whose rest is not a
-			// number ( `limits3` ) is refused with a warning instead of reading 0
+			// number ( `limits3` ) is refused instead of reading 0
 			option = option.Right( option.Length() - 5 );
-			if( R_BakeSwitchNumber( option, "limit" ) )
+			if( switchNumber( option, "limit" ) )
 			// ---- END TRACK J ----
 			{
 				limit = atoi( option );
@@ -3258,7 +3395,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		else if( option.IcmpPrefix( "bounceGain" ) == 0 )
 		{
 			option = option.Right( option.Length() - 10 );		// the prefix ignores case; StripLeading did not
-			if( R_BakeSwitchNumber( option, "bounceGain" ) )
+			if( switchNumber( option, "bounceGain" ) )
 			{
 				bounceGain = Max( 0.0f, ( float )atof( option ) );
 			}
@@ -3268,7 +3405,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		{
 			// ---- TRACK J ( WP-J28 ) ----
 			option = option.Right( option.Length() - 6 );		// the prefix ignores case; StripLeading did not
-			if( R_BakeSwitchNumber( option, "bounce" ) )		// `bounces3` would read 0 and bake one bounce
+			if( switchNumber( option, "bounce" ) )		// `bounces3` would read 0 and bake one bounce
 			{
 				bounces = idMath::ClampInt( 1, 8, atoi( option ) );
 			}
@@ -3278,7 +3415,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		else if( option.IcmpPrefix( "dirGain" ) == 0 )
 		{
 			option = option.Right( option.Length() - 7 );		// the prefix ignores case; StripLeading did not
-			if( R_BakeSwitchNumber( option, "dirGain" ) )
+			if( switchNumber( option, "dirGain" ) )
 			{
 				dirGain = Max( 1.0f, ( float )atof( option ) );
 			}
@@ -3288,7 +3425,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		else if( option.IcmpPrefix( "lightSetWindow" ) == 0 )
 		{
 			option = option.Right( option.Length() - 14 );		// the prefix ignores case; StripLeading did not
-			if( R_BakeSwitchNumber( option, "lightSetWindow" ) )
+			if( switchNumber( option, "lightSetWindow" ) )
 			{
 				lightSetWindow = idMath::ClampFloat( 0.0f, 1.0f, ( float )atof( option ) );
 			}
@@ -3313,6 +3450,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 				continue;
 				// ---- END TRACK J ----
 			}
+			refused = "grid takes ( xdim ydim zdim )";
 		}
 		else if( option.IcmpPrefix( "mt" ) == 0 )
 		{
@@ -3369,7 +3507,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		else if( option.IcmpPrefix( "rayFace" ) == 0 )
 		{
 			option = option.Right( option.Length() - 7 );
-			if( R_BakeSwitchNumber( option, "rayFace" ) )
+			if( switchNumber( option, "rayFace" ) )
 			{
 				rayFace = atoi( option );
 			}
@@ -3377,7 +3515,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		else if( option.IcmpPrefix( "raySub" ) == 0 )
 		{
 			option = option.Right( option.Length() - 6 );
-			if( R_BakeSwitchNumber( option, "raySub" ) )
+			if( switchNumber( option, "raySub" ) )
 			{
 				raySub = idMath::ClampInt( 1, 8, atoi( option ) );
 			}
@@ -3389,21 +3527,20 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			const int sep = option.Find( '_' );
 			idStr areaPart = ( sep > 0 ) ? option.Left( sep ) : idStr( "" );
 			idStr pointPart = ( sep > 0 ) ? option.Right( option.Length() - sep - 1 ) : idStr( "" );
-			if( sep > 0 && R_BakeSwitchNumber( areaPart, "rayCompareAt" ) && R_BakeSwitchNumber( pointPart, "rayCompareAt" ) )
+			if( sep > 0 && R_BakeSwitchNumber( areaPart ) && R_BakeSwitchNumber( pointPart ) )
 			{
 				rayCompareAt.Append( idVec2i( atoi( areaPart ), atoi( pointPart ) ) );
 				rayCompare = Max( rayCompare, 1 );
 			}
 			else
 			{
-				idLib::Warning( "bakeLightGrids: rayCompareAt takes <area>_<point>, e.g. rayCompareAt1_2316" );
-				helpRequested = true;		// Neon F5: a mistyped compare does not fall through into a bake
+				refused = "rayCompareAt takes <area>_<point>, e.g. rayCompareAt1_2316";		// Neon F5
 			}
 		}
 		else if( option.IcmpPrefix( "rayCompare" ) == 0 )
 		{
 			option = option.Right( option.Length() - 10 );
-			if( R_BakeSwitchNumber( option, "rayCompare" ) )
+			if( switchNumber( option, "rayCompare" ) )
 			{
 				rayCompare = Max( 1, atoi( option ) );
 			}
@@ -3451,7 +3588,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		else if( option.IcmpPrefix( "rayBatch" ) == 0 )
 		{
 			option = option.Right( option.Length() - 8 );
-			if( R_BakeSwitchNumber( option, "rayBatch" ) )
+			if( switchNumber( option, "rayBatch" ) )
 			{
 				rayBatch = Max( 1, atoi( option ) );
 			}
@@ -3459,7 +3596,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		else if( option.IcmpPrefix( "rayLight" ) == 0 )
 		{
 			option = option.Right( option.Length() - 8 );
-			if( R_BakeSwitchNumber( option, "rayLight" ) )
+			if( switchNumber( option, "rayLight" ) )
 			{
 				rayLights.AddUnique( Max( 0, atoi( option ) ) );
 			}
@@ -3470,6 +3607,10 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			helpRequested = true;
 			break;
 		}
+		else if( !option.IsEmpty() )		// the '-' of "-bounce3" is an argument of its own
+		{
+			refused.Format( "there is no switch '%s'", option.c_str() );
+		}
 	}
 
 	// ---- TRACK J ( WP-J33 ) part G: 256 rays a face side unless raySub was given ( Neon G2: rayFace256 alone stays within a batch ) ----
@@ -3479,7 +3620,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	}
 	// ---- END TRACK J ----
 
-	if( helpRequested )
+	if( helpRequested || !refused.IsEmpty() )
 	{
 		idLib::Printf( "USAGE: bakeLightGrids [<switches>...]\n\n" );
 		idLib::Printf( "<Switches>\n" );
@@ -3503,7 +3644,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		idLib::Printf( " fastReadback : read a probe's six captured faces with one wait instead of one wait a face\n" );
 		idLib::Printf( " exactStream : capture a whole area before running its jobs instead of batches of %i probes\n", LIGHTGRID_STREAM_BATCH );
 		// ---- TRACK J ( WP-J33 ) ----
-		idLib::Printf( " rays : fill the probes' faces by ray queries ( Vulkan, the engine started with +set r_bakeRayTracing 1 ): every light kind, fog and blend lights, the materials' lit and unlit stages; later bounces by the shortcut ( bounce 0's tile kept, the bounce term traced alone )\n" );
+		idLib::Printf( " rays : fill the probes' faces by ray queries ( Vulkan, the engine started with r_rayTracing 1, its default, or r_bakeRayTracing 1 ): every light kind, fog and blend lights, the materials' lit and unlit stages; later bounces by the shortcut ( bounce 0's tile kept, the bounce term traced alone )\n" );
 		idLib::Printf( " rayBounceBC6H : a later bounce reads the BC6H atlases a capture reads ( default: the bake's own atlases at full precision )\n" );
 		idLib::Printf( " rayNoShortcut : a later bounce is traced and shaded in full ( shadow rays again ), not by the shortcut\n" );
 		idLib::Printf( " rayNoFilter : the filter surfaces ( stain decals: unlit stages that only multiply what lies below ) are not drawn\n" );
@@ -3526,6 +3667,10 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		idLib::Printf( " rayCompare[num] : the first num probes of each area by both sources at 256: distances, face colours and tiles compared ( EXRs of failures under fs_savepath raycompare/ ); bakes nothing\n" );
 		idLib::Printf( " rayCompareAt[area]_[point] : rayCompare of that probe only ( its index in the area's grid, as gate 4's tables name it ); repeatable\n" );
 		// ---- END TRACK J ----
+		if( !refused.IsEmpty() )
+		{
+			idLib::Warning( "bakeLightGrids: %s: nothing was baked", refused.c_str() );
+		}
 		return;
 	}
 
@@ -3958,6 +4103,10 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	heldAtlases.SetNum( tr.primaryWorld->NumAreas() );
 	heldNames.SetNum( tr.primaryWorld->NumAreas() );
 	heldSizes.SetNum( tr.primaryWorld->NumAreas() );
+	idStrList staged;				// the bake's files by their final names, each written as "<name>.tmp" and renamed when all are
+	bool written = true;			// every one of them so far in full
+	idStrList bounceNames;			// by area: the image that holds an earlier bounce for the next one's captures
+	bounceNames.SetNum( tr.primaryWorld->NumAreas() );
 	auto runBounces = [&]( lightSetPass_t* setPass )
 	{
 	if( setPass != NULL )
@@ -4505,24 +4654,31 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 				heldNames[a] = filename;
 				heldSizes[a].Set( atlasWidth, atlasHeight );
 			}
-			else if( !rayIntermediate )		// ---- END TRACK J ----
+			else if( !rayIntermediate && bounce + 1 == bounces )		// ---- END TRACK J ----
 			{
-				R_WriteEXR( filename.c_str(), irradianceAtlas.Ptr(), 3, atlasWidth, atlasHeight, "fs_basepath" );
+				// without sets too a bake that is stopped leaves the one before it whole
+				heldNames[a] = filename;
+				staged.Append( filename );
+				r_writeEXRReport = true;
+				R_WriteEXR( va( "%s.tmp", filename.c_str() ), irradianceAtlas.Ptr(), 3, atlasWidth, atlasHeight, "fs_basepath" );
+				r_writeEXRReport = false;
+				written = written && r_writeEXROk;
 			}
+			else if( !rayIntermediate )
+			{
+				// an earlier bounce, which the next one's captures read: under a name of its own, gone when the bake is done
+				bounceNames[a].Format( "env/%s/area%i_lightgrid_bounce", baseName.c_str(), a );
+				idStr bounceFile = bounceNames[a] + ".exr";
+				R_BakeImageName( bounceFile );
+				R_WriteEXR( bounceFile.c_str(), irradianceAtlas.Ptr(), 3, atlasWidth, atlasHeight, "fs_basepath" );
 
-			// ---- TRACK J ( WP-J28 ) ----
-			// the image cache takes a cached atlas whose recorded source time equals the new file's to the second, so the
-			// next bounce of a small map ( a bounce in a second or two ) reloaded the atlas the bounce before had read and
-			// bounce 3 repeated bounce 2. The cached copy goes, so the reload below reads this bounce's file
-			if( !rayIntermediate && setBake.sets.Num() == 0 && area->lightGrid.irradianceImage != NULL )	// TRACK J ( WP-J29 ): held ones at the write
-			{
-				idStr cacheName = area->lightGrid.irradianceImage->GetName();
-				idImage::GetGeneratedName( cacheName, TD_HDR_LIGHTPROBE, CF_2D );
-				idStr cacheFile;
-				idBinaryImage::GetGeneratedFileName( cacheFile, cacheName.c_str() );
-				fileSystem->RemoveFile( cacheFile.c_str() );
+				// ---- TRACK J ( WP-J28 ) ----
+				// the image cache takes a cached atlas whose recorded source time equals the new file's to the second, so the
+				// next bounce of a small map ( a bounce in a second or two ) reloaded the atlas the bounce before had read and
+				// bounce 3 repeated bounce 2. The cached copy goes, so the reload below reads this bounce's file
+				R_RemoveLightGridAtlasCache( bounceNames[a] );
+				// ---- END TRACK J ----
 			}
-			// ---- END TRACK J ----
 
 			tr.lightGridJobs.Clear();
 
@@ -4535,9 +4691,17 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 
 		// ---- TRACK J ( WP-J28 ) ----
 		// the atlases were just written: reload every one of them, not only the ones that are not loaded yet
-		// ( WP-J33 review stage 1, Neon N7: not after a ray bake's intermediate bounce, which wrote none )
-		if( !( useRays && !rayBounceBC6H && bounce + 1 < bounces ) && setPass == NULL && setBake.sets.Num() == 0 )	// TRACK J ( WP-J29 ): nor reloads any; with sets after them ( Opus 3 )
+		// ( WP-J33 review stage 1, Neon N7: not after a ray bake's intermediate bounce, which wrote none; the last bounce's are
+		// loaded when they have their final names )
+		if( ( !useRays || rayBounceBC6H ) && bounce + 1 < bounces && setPass == NULL )
 		{
+			for( int a = 0; a < bounceNames.Num(); a++ )
+			{
+				if( bounceNames[a].Length() > 0 )
+				{
+					tr.primaryWorld->portalAreas[a].lightGrid.irradianceImage = globalImages->ImageFromFile( bounceNames[a], TF_LINEAR, TR_CLAMP, TD_HDR_LIGHTPROBE, CF_2D );
+				}
+			}
 			tr.primaryWorld->LoadLightGridImages( true );
 		}
 		// ---- END TRACK J ----
@@ -4592,14 +4756,16 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		R_RayBakeBounce0Store( 0 );
 		bounce0Store = NULL;		// review Qwen A4: the store just freed
 		common->Printf( "light sets: %i sets baked in %5.1f seconds\n", setBake.sets.Num(), ( Sys_Milliseconds() - setStart ) * 0.001f );
+	}
+	{
 		// review Opus 3: the files together after the last set pass. Carbon's review of the fixes 8, Neon's read of them 1: each
 		// under a temporary name first, every write checked ( an atlas's encode error reported, not raised ), then renamed into
 		// place, the .lightgrid last and only when every other file was; the world takes the new sets only then ( the sets before
 		// are kept aside: the files and the .lightgrid's block are written from the new ones )
 		lightSetsWorld_t* setsBefore = R_LightSetsDetach( tr.primaryWorld );
 		R_LightSetsInstall( tr.primaryWorld, setBake );
-		idStrList staged;		// final names, each written as "<name>.tmp"; the .lightgrid as gridStaged
-		bool written = R_LightSetsWriteStaged( tr.primaryWorld, baseName.c_str(), staged );
+		// in staged by now without sets: the plain atlases; the .lightgrid is written as gridStaged
+		written = written && R_LightSetsWriteStaged( tr.primaryWorld, baseName.c_str(), staged );
 		r_writeEXRReport = true;
 		for( int a = 0; a < heldAtlases.Num() && written; a++ )
 		{
@@ -4638,14 +4804,26 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		// removed whatever renamed; the sets files of areas without sets now only with the new .lightgrid
 		for( int a = 0; a < heldNames.Num(); a++ )
 		{
-			const idImage* image = tr.primaryWorld->portalAreas[a].lightGrid.irradianceImage;
-			if( heldNames[a].Length() > 0 && image != NULL )
+			if( heldNames[a].Length() > 0 )
 			{
-				idStr cacheName = image->GetName();
-				idImage::GetGeneratedName( cacheName, TD_HDR_LIGHTPROBE, CF_2D );
-				idStr cacheFile;
-				idBinaryImage::GetGeneratedFileName( cacheFile, cacheName.c_str() );
-				fileSystem->RemoveFile( cacheFile.c_str() );
+				R_RemoveLightGridAtlasCache( va( "env/%s/area%i_lightgrid_amb", baseName.c_str(), a ) );
+			}
+		}
+		// the earlier bounces' images, which LoadLightGridImages below replaces
+		for( int a = 0; a < bounceNames.Num(); a++ )
+		{
+			if( bounceNames[a].Length() > 0 )
+			{
+				idImage* bounceImage = tr.primaryWorld->portalAreas[a].lightGrid.irradianceImage;
+				tr.primaryWorld->portalAreas[a].lightGrid.irradianceImage = NULL;
+				if( bounceImage != NULL )
+				{
+					bounceImage->PurgeImage();
+				}
+				idStr bounceFile = bounceNames[a] + ".exr";
+				R_BakeImageName( bounceFile );
+				fileSystem->RemoveFile( bounceFile.c_str() );
+				R_RemoveLightGridAtlasCache( bounceNames[a] );
 			}
 		}
 		idStrStatic< MAX_OSPATH > gridCache = baseName.c_str();
@@ -4657,31 +4835,17 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			R_LightSetsCommit( tr.primaryWorld, setsBefore, false );
 			if( !written )
 			{
-				common->Error( "bakeLightGrids: a file of the bake with light sets could not be written in full; the files before are kept, and none of this bake's is ( load the map again )" );
+				common->Error( "bakeLightGrids: a file of the bake could not be written in full; the files before are kept, and none of this bake's is ( load the map again )" );
 			}
 			common->Error( "bakeLightGrids: %i of this bake's %i files were renamed into place before one could not be ( the warning above names it ); the .lightgrid is the one before: bake again", renamed, staged.Num() + 1 );
 		}
-		R_LightSetsCommit( tr.primaryWorld, setsBefore, true );
+		R_LightSetsCommit( tr.primaryWorld, setsBefore, true );		// without sets the world's go, and below their files
 		R_LightSetsRemoveStale( tr.primaryWorld, baseName.c_str() );
 		tr.primaryWorld->LoadLightGridImages( true );
-	}
-	else
-	{
-		// none: the world's sets go, and their files
-		R_LightSetsInstall( tr.primaryWorld, setBake );
-		R_LightSetsRemoveStale( tr.primaryWorld, baseName.c_str() );
 	}
 	// ---- END TRACK J ----
 
 	int totalEnd = Sys_Milliseconds();
-
-	// everything went ok so let's save the configurations to disc
-	// so we can load the texture atlases with the correct subdivisions next time
-	if( setBake.sets.Num() == 0 )		// TRACK J ( WP-J29 ): with sets, written and renamed into place above ( Carbon's review of the fixes 8 )
-	{
-		filename.Format( "%s.lightgrid", baseName.c_str() );
-		tr.primaryWorld->WriteLightGridsToFile( filename );
-	}
 
 	stageTime = R_BakeStage( bake, BAKE_STAGE_WRITE, stageTime );	//puncho - concurrency TB0
 

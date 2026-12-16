@@ -50,9 +50,12 @@ static const byte BRM_VERSION_MOC_DATA = 110;
 static const byte BRM_VERSION_GLTF_FILL = 111;
 // WP-G1: srfTriangles_t::isAutoChunked is serialized; older caches are rejected and rebuilt from source
 static const byte BRM_VERSION_AUTO_CHUNK = 112;
-static const byte BRM_VERSION = BRM_VERSION_AUTO_CHUNK;
+// followed by the hash of what the surfaces' materials made FinishSurfaces do; version 112 without it still loads
+static const byte BRM_VERSION_MATERIAL_HASH = 113;
+static const byte BRM_VERSION = BRM_VERSION_MATERIAL_HASH;
 
 static const unsigned int BRM_MAGIC_BFG = ( 'B' << 24 ) | ( 'R' << 16 ) | ( 'M' << 8 ) | BRM_VERSION_BFG;
+static const unsigned int BRM_MAGIC_AUTO_CHUNK = ( 'B' << 24 ) | ( 'R' << 16 ) | ( 'M' << 8 ) | BRM_VERSION_AUTO_CHUNK;
 static const unsigned int BRM_MAGIC = ( 'B' << 24 ) | ( 'R' << 16 ) | ( 'M' << 8 ) | BRM_VERSION;
 
 /*
@@ -389,6 +392,30 @@ void idRenderModelStatic::InitFromFile( const char* fileName, const idImportOpti
 
 /*
 ========================
+R_FinishedMaterialsHash
+
+What of its materials a finished model's geometry depends on: the back sides, the kind of tangents and the bounds of a deform. A
+.mtr can change without the model's time stamp
+========================
+*/
+static uint32 R_FinishedMaterialsHash( const idList<modelSurface_t, TAG_MODEL>& surfaces )
+{
+	uint32 hash = 2166136261u;
+	for( int i = 0; i < surfaces.Num(); i++ )
+	{
+		const idMaterial* shader = surfaces[i].shader;
+		uint32 bits = 0;
+		if( shader != NULL )
+		{
+			bits = ( shader->ShouldCreateBackSides() ? 1 : 0 ) | ( shader->UseUnsmoothedTangents() ? 2 : 0 ) | ( shader->UseMikkTSpace() ? 4 : 0 ) | ( shader->Deform() != DFRM_NONE ? 8 : 0 );
+		}
+		hash = ( hash ^ bits ) * 16777619u;
+	}
+	return hash;
+}
+
+/*
+========================
 idRenderModelStatic::LoadBinaryModel
 ========================
 */
@@ -401,7 +428,7 @@ bool idRenderModelStatic::LoadBinaryModel( idFile* file, const ID_TIME_T sourceT
 
 	unsigned int magic = 0;
 	file->ReadBig( magic );
-	if( magic != BRM_MAGIC_BFG && magic != BRM_MAGIC )
+	if( magic != BRM_MAGIC_BFG && magic != BRM_MAGIC_AUTO_CHUNK && magic != BRM_MAGIC )
 	{
 		return false;
 	}
@@ -589,7 +616,7 @@ bool idRenderModelStatic::LoadBinaryModel( idFile* file, const ID_TIME_T sourceT
 			}
 
 			// RB: read MOC data
-			if( magic == BRM_MAGIC )
+			if( magic != BRM_MAGIC_BFG )
 			{
 				tri.mocVerts = NULL;
 				tri.mocIndexes = NULL;
@@ -638,6 +665,36 @@ bool idRenderModelStatic::LoadBinaryModel( idFile* file, const ID_TIME_T sourceT
 	file->ReadBig( hasDrawingSurfaces );
 	file->ReadBig( hasInteractingSurfaces );
 	file->ReadBig( hasShadowCastingSurfaces );
+
+	if( magic == BRM_MAGIC )
+	{
+		uint32 materialsHash = 0;
+		file->ReadBig( materialsHash );
+		if( !fileSystem->InProductionMode() && ( sourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP ) && ( sourceTimeStamp != 0 ) && materialsHash != R_FinishedMaterialsHash( surfaces ) )
+		{
+			PurgeModel();
+			return false;
+		}
+	}
+
+	// the materials may not be what they were when the file was written ( a model's first load can come before its .mtr ), so the
+	// flags of FinishSurfaces are taken again; a model without surfaces here ( .md5mesh ) keeps the file's
+	if( surfaces.Num() > 0 && !fastLoad )
+	{
+		hasDrawingSurfaces = false;
+		hasInteractingSurfaces = false;
+		hasShadowCastingSurfaces = false;
+		for( int i = 0; i < surfaces.Num(); i++ )
+		{
+			const idMaterial* shader = surfaces[i].shader;
+			if( shader != NULL )
+			{
+				hasDrawingSurfaces |= shader->IsDrawn();
+				hasInteractingSurfaces |= shader->ReceivesLighting();
+				hasShadowCastingSurfaces |= shader->SurfaceCastsShadow();
+			}
+		}
+	}
 
 	hasOccluderSurfaces = false;
 	for( int i = 0; i < surfaces.Num(); i++ )
@@ -840,6 +897,7 @@ void idRenderModelStatic::WriteBinaryModel( idFile* file, ID_TIME_T* _timeStamp 
 	file->WriteBig( hasDrawingSurfaces );
 	file->WriteBig( hasInteractingSurfaces );
 	file->WriteBig( hasShadowCastingSurfaces );
+	file->WriteBig( R_FinishedMaterialsHash( surfaces ) );
 }
 
 // RB begin

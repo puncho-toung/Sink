@@ -2325,6 +2325,8 @@ void idCommonLocal::OnLoadFilesCompleted( idSaveLoadParms& parms )
 					{
 						if( !PrepareMatchGameData( matchParameters ) )
 						{
+							// as below: left set, every later save and load was refused without a word until a restart
+							mapSpawnData.savegameFile = NULL;
 							return;
 						}
 						session->UpdateMatchParms( matchParameters );

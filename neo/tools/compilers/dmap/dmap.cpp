@@ -41,6 +41,7 @@ idCVar dmap_verbose( "dmap_verbose", "0", CVAR_BOOL | CVAR_SYSTEM | CVAR_NEW, "d
 idCVar dmap_maxSurfaceVerts( "dmap_maxSurfaceVerts", "65535", CVAR_INTEGER | CVAR_SYSTEM | CVAR_TOOL | CVAR_NEW, "dmap starts a new output surface before one would exceed this many vertexes; a test knob: lower it to test the surface split, the .proc limit is 65535", 3, idMath::INFINITUM );
 
 dmapGlobals_t	dmapGlobals;
+bool			dmapCompiled = true;
 
 idCVar dmap_phaseTimes( "dmap_phaseTimes", "1", CVAR_TOOL | CVAR_BOOL, "print summed compiler phase milliseconds" );
 extern idCVar cm_writeBinary;
@@ -496,6 +497,8 @@ bool Dmap( const idCmdArgs& args ) //puncho - TC1: command errors follow cleanup
 	bool		acousticRan = false;	//puncho - SB1a (R-SB1a-4): Stage A was called this compile
 	bool		acousticFailed = false;	//puncho - SB1a (R-SB1a-4): its own flag, so .cm and AAS are still built
 
+	dmapCompiled = true;
+
 //puncho start - P2b.3.8
 #if defined( DMAP )
 	if( args.Argc() > 1 && !idStr::Icmp( args.Argv( 1 ), "runAAS" ) )
@@ -808,6 +811,7 @@ bool Dmap( const idCmdArgs& args ) //puncho - TC1: command errors follow cleanup
 		//puncho - SB1a (R-SB1a-2): say what was taken for the map name; LoadDMapFile freed its idMapFile and
 		// allocated nothing else before it failed
 		common->Warning( "dmap: cannot read '%s' (a misspelt option is read as the map name)", passedName.c_str() );
+		dmapCompiled = false;
 		return true; //puncho - TC1: keep the original warning-and-return for an input failure (SB1a's E-SB2-1 had made it a failure; joined with v0001.5 the compile line's result stands)
 	}
 	CM_RemoveStaleCollisionCaches( dmapGlobals.mapFileBase, dmapGlobals.dmapFile->GetGeometryCRC() );
@@ -910,7 +914,7 @@ bool Dmap( const idCmdArgs& args ) //puncho - TC1: command errors follow cleanup
 			//puncho - the whole command line, as before SB1a (R-SB1a-3): dmap's aasTypes option (P2b.3.8) reaches RunAAS
 			// only through it. RunAAS takes its map from the last token, and SB1a's check above (R-SB1a-2) refuses
 			// anything after the map name, so the last token is the map
-			failed = !RunAAS( args ); //puncho - TC1
+			failed = !RunAAS( args, dmapGlobals.dmapFile ); //puncho - TC1
 		}
 
 		//puncho start - SB1a (R-SB1a-5): Stage B, only when Stage A ran and held this compile
@@ -950,6 +954,13 @@ bool Dmap( const idCmdArgs& args ) //puncho - TC1: command errors follow cleanup
 	else
 	{
 		common->DmapPacifierFilename( passedName, "Failed due to errors. Quit program." );
+		if( leaked )
+		{
+			dmapCompiled = false;
+			common->Printf( "-----------------------\n" );
+			common->Printf( "%s.map leaked and was NOT compiled. %s.proc and the AAS files, if there were any, are still those of the last compile,\n", passedName.c_str(), passedName.c_str() );
+			common->Printf( "so the game draws the old world. The leak: %s.lin\n", passedName.c_str() );
+		}
 	}
 
 

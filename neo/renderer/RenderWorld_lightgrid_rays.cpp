@@ -528,8 +528,9 @@ bool R_RayBakeAvailable( bool printWhy )
 	{
 		if( printWhy )
 		{
-			common->Printf( "rays: the device has no ray queries ( ray query %s, acceleration structures %s ); start the engine with +set r_bakeRayTracing 1%s\n",
-							rayQuery ? "yes" : "no", accel ? "yes" : "no", r_bakeRayTracing.GetBool() ? " ( it is set: the driver lacks them )" : "" );
+			const bool asked = r_rayTracing.GetBool() || r_bakeRayTracing.GetBool();		// either one, when the device was made
+			common->Printf( "rays: the device has no ray queries ( ray query %s, acceleration structures %s ); %s\n", rayQuery ? "yes" : "no", accel ? "yes" : "no",
+							asked ? "this GPU or its driver lacks them: bake without rays" : "start the engine with +set r_rayTracing 1" );
 		}
 		return false;
 	}

@@ -2461,8 +2461,9 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 
 	bool helpRequested = false;
 	idStr option;
+	idStr refused;		// a mistyped switch stops the command: it would start a whole bake over the one on disk
 
-	for( int i = 1; i < args.Argc(); i++ )
+	for( int i = 1; i < args.Argc() && refused.IsEmpty(); i++ )
 	{
 		option = args.Argv( i );
 		option.StripLeading( '-' );
@@ -2525,7 +2526,7 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 			}
 			else
 			{
-				common->Warning( "bakeEnvironmentProbes: 'dumpFaces%s' is not dumpFaces<probe>; the switch is ignored", option.c_str() );
+				refused.Format( "'dumpFaces%s' is not dumpFaces<probe>", option.c_str() );
 			}
 		}
 		else if( option.IcmpPrefix( "testAbort" ) == 0 )
@@ -2547,9 +2548,13 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 			helpRequested = true;
 			break;
 		}
+		else if( !option.IsEmpty() )		// the '-' of "-mt4" is an argument of its own
+		{
+			refused.Format( "there is no switch '%s'", option.c_str() );
+		}
 	}
 
-	if( helpRequested )
+	if( helpRequested || !refused.IsEmpty() )
 	{
 		idLib::Printf( "USAGE: bakeEnvironmentProbes [<switches>...]\n\n" );
 		idLib::Printf( "<Switches>\n" );
@@ -2568,6 +2573,10 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 		idLib::Printf( " dumpFaces<n> : write probe n's captured faces of each drawing as EXR under the save path ( j34faces/ )\n" );
 		idLib::Printf( " testAbort<k> : a test of the clean-up: an error at the second probe ( 1 ) or while the files are written ( 2 )\n" );
 		// ---- END TRACK J ----
+		if( !refused.IsEmpty() )
+		{
+			idLib::Warning( "bakeEnvironmentProbes: %s: nothing was baked", refused.c_str() );
+		}
 		return;
 	}
 
@@ -2709,19 +2718,6 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 
 		totalProcessedProbes++;
 	}
-
-	idLib::Printf( "Deleting old probes...\n" );
-
-	fullname.Format( "env/%s", baseName.c_str() );
-	R_BakeImageName( fullname );
-
-	idFileList* files = fileSystem->ListFilesTree( fullname, "envprobe*.exr", true );
-	for( int i = 0; i < files->GetNumFiles(); i++ )
-	{
-		idLib::Printf( "deleting old envprobe data '%s'\n", files->GetFile( i ) );
-		fileSystem->RemoveFile( files->GetFile( i ) );
-	}
-	fileSystem->FreeFileList( files );
 
 	idLib::Printf( "Shooting %i environment probes...\n", totalProcessedProbes );
 
@@ -3395,6 +3391,8 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 			}
 
 			fp->WriteFloatString("SHPROBES \"1\"\n\n");
+			extern void R_BakeWriteMadeFrom( idFile* fp, const char* mapName );
+			R_BakeWriteMadeFrom( fp, tr.primaryWorld->mapName );
 			fp->WriteFloatString("%i\n", numProbes);
 
 			for (int i = 0; i < tr.primaryWorld->envprobeDefs.Num(); i++)
@@ -3425,6 +3423,49 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 			fileSystem->CloseFile(fp);
 			common->Printf("wrote %s (%i probes)\n", shName.c_str(), numProbes);
 		}
+		tr.primaryWorld->shProbesLoadedForMap.Clear();	// a probe derived from here on reads the new file
+	}
+
+	// The files of probes that are no more, their image caches too: a cache without its source is taken as it is, so it would come
+	// back with an area that gets its old number again. Only now, so that a bake that is stopped leaves the old probes
+	{
+		idStrList kept;
+		for( int i = 0; i < tr.primaryWorld->envprobeDefs.Num(); i++ )
+		{
+			const RenderEnvprobeLocal* def = tr.primaryWorld->envprobeDefs[i];
+			if( def != NULL )
+			{
+				idVec3 point = def->parms.origin;
+				point.SnapInt();
+				idStr name = va( "area%i_envprobe_%i_%i_%i_", tr.primaryWorld->PointInArea( def->parms.origin ), int( point.x ), int( point.y ), int( point.z ) );
+				name.ReplaceChar( '-', '_' );
+				kept.Append( name );
+			}
+		}
+		static const char* const places[2][2] = { { "", "envprobe*.exr" }, { "generated/images/", "envprobe*.bimage" } };
+		for( int p = 0; p < 2; p++ )
+		{
+			fullname.Format( "%senv/%s", places[p][0], baseName.c_str() );
+			fullname.ReplaceChar( '-', '_' );
+			R_BakeImageName( fullname );
+			idFileList* files = fileSystem->ListFilesTree( fullname, places[p][1], true );
+			for( int i = 0; i < files->GetNumFiles(); i++ )
+			{
+				idStr file = files->GetFile( i );
+				file.StripPath();
+				bool keep = false;
+				for( int k = 0; k < kept.Num() && !keep; k++ )
+				{
+					keep = ( file.IcmpPrefix( kept[k] ) == 0 );
+				}
+				if( !keep )
+				{
+					idLib::Printf( "deleting old envprobe data '%s'\n", files->GetFile( i ) );
+					fileSystem->RemoveFile( files->GetFile( i ) );
+				}
+			}
+			fileSystem->FreeFileList( files );
+		}
 	}
 
 	stageTime = R_BakeStage( bake, BAKE_STAGE_WRITE, stageTime );	//puncho - concurrency TB0
@@ -3447,6 +3488,7 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 
 		def->irradianceImage->Reload( true, commandList );
 		def->radianceImage->Reload( true, commandList );
+		def->depthImage->Reload( true, commandList );
 	}
 
 	globalImages->LoadDeferredImages( commandList );

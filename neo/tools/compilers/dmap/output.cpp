@@ -1172,6 +1172,7 @@ bool WriteOutputFile() //puncho - TC1: return through dmap cleanup before report
 	}
 
 	procFile->WriteFloatString( "%s\n\n", PROC_FILE_ID );
+	idMapFile::WriteMadeFrom( procFile, dmapGlobals.dmapFile->GetIdentity() );
 
 	// write the entity models and information, writing entities first
 	for( i = dmapGlobals.numEntities - 1 ; i >= 0 ; i-- )

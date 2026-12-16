@@ -238,6 +238,9 @@ void idSoundOcclusion::OnMapAcousticsFreed( idSoundWorldLocal& world )
 		// F2-15: clear emitter wall cache so a reloaded occlusion object reusing this address cannot return stale hits
 		world.emitters[i]->wallCacheFlags = 0;
 		world.emitters[i]->wallCacheOcc = NULL;
+		// and the leg updates they were stamped with: the next object counts its own from the start
+		world.emitters[i]->straightAsked = 0;
+		world.emitters[i]->straightHeld = 0;
 #endif
 	}
 	delete world.occlusion;

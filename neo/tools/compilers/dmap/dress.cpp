@@ -177,6 +177,12 @@ static void DressCheckMapOnlyEntities()
 			continue;
 		}
 
+		// the flood seeds ( aas_seed.def ), which the AAS compile takes from the .map
+		if( !idStr::Icmpn( classname, "aas_seed", 8 ) )
+		{
+			continue;
+		}
+
 		// the plain def, inheritance merged, as the game's lookup reads it (no map keys, no _mp variant)
 		const idDeclEntityDef* def = static_cast<const idDeclEntityDef*>( declManager->FindType( DECL_ENTITYDEF, classname, false ) );
 		const char* kind = def != NULL ? def->dict.GetString( "mapOnlyKind" ) : "";

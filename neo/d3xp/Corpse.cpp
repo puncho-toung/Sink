@@ -166,6 +166,24 @@ bool idCorpse::WriteActorPose( idAI* actor, idFile_Memory& pose )
 	return true;
 }
 
+/*
+================
+idCorpse::CorpsePoseWarning
+
+A stored corpse whose def changed since it was stored (an anim renamed, a ragdoll with other bodies). Once for a
+run of corpses of one def
+================
+*/
+void idCorpse::CorpsePoseWarning( const char* what ) const
+{
+	static idStr lastDef;
+	if( lastDef.Icmp( sourceName ) != 0 )
+	{
+		lastDef = sourceName;
+		gameLocal.Warning( "stored corpse of '%s': %s. Its corpses keep a wrong pose until they expire or the map's record is reset", sourceName.c_str(), what );
+	}
+}
+
 bool idCorpse::Build( const idDeclEntityDef* source, idFile_Memory& pose )
 {
 	if( source == NULL || pose.Length() < 29 || pose.Length() > 300 )
@@ -210,6 +228,10 @@ bool idCorpse::Build( const idDeclEntityDef* source, idFile_Memory& pose )
 			return false;
 		}
 		af.StartFromCurrentPose( 0 );
+		if( count != af.GetPhysics()->GetNumBodies() )
+		{
+			CorpsePoseWarning( va( "its ragdoll has %d bodies now, the stored pose %d", af.GetPhysics()->GetNumBodies(), count ) );
+		}
 		for( int i = 0; i < count; i++ )
 		{
 			byte body;
@@ -255,6 +277,11 @@ bool idCorpse::Build( const idDeclEntityDef* source, idFile_Memory& pose )
 		if( animNumber != 0 )
 		{
 			animator.SetFrame( ANIMCHANNEL_ALL, animNumber, frame, gameLocal.time, 0 );
+		}
+		else
+		{
+			// not refused: a save holds the same pose, and its load would stop on a refusal
+			CorpsePoseWarning( va( "its model has no anim '%s' now, so it stands in the bind pose", anim ) );
 		}
 	}
 	animator.CreateFrame( gameLocal.time, true );

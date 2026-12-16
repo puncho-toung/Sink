@@ -17,6 +17,7 @@ public:
 	bool Capture( idAI* actor );
 	static bool WriteActorPose( idAI* actor, idFile_Memory& pose );
 	bool Build( const idDeclEntityDef* source, idFile_Memory& pose );
+	void CorpsePoseWarning( const char* what ) const;
 	void WritePose( idFile* out ) const;
 	const char* SourceName() const
 	{

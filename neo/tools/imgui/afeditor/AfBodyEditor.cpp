@@ -271,7 +271,7 @@ bool AfBodyEditor::PitchYawRoll()
 	changed = ImGui::DragFloat( "##y", &body->angles.yaw, 1.0f, 0.0f, 360.0f, "yaw: %.3f" ) || changed;
 	ImGui::SameLine();
 	ImGui::SetNextItemWidth( widthItemLast );
-	changed = ImGui::DragFloat( "##r", &body->angles.roll, 1.0f, 0.0f, 360.0f, "roll: %.3f" );
+	changed = ImGui::DragFloat( "##r", &body->angles.roll, 1.0f, 0.0f, 360.0f, "roll: %.3f" ) || changed;
 
 	return changed;
 }

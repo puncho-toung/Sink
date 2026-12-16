@@ -54,6 +54,10 @@ static const char* const dleEditableKeys[ 11 ] =
 	"s_looping", "s_omni", "s_occlusion", "s_waitfortrigger", "wait", "random"
 };
 
+// PlayShaderDirectly's channel for the audition: its own, so that neither a preview nor its stop ends the map's music,
+// which a script plays on the default one ( -1 )
+static const int DLE_PREVIEW_CHANNEL = -2;
+
 static int DleEditableKeyIndex( const char* key )
 {
 	for( int i = 0; i < 11; i++ )
@@ -465,8 +469,15 @@ ESoundCloseResult SoundEditor::SetSessionOpen( bool open, bool forced, int close
 		idSoundWorld* sw = soundSystem->GetPlayingSoundWorld();
 		if( sw != NULL )
 		{
-			sw->PlayShaderDirectly( NULL );
+			sw->PlayShaderDirectly( NULL, DLE_PREVIEW_CHANNEL );
 		}
+		soundSystem->SetUserMute( false );	// its box is in this editor alone
+	}
+	sndAudioRecordStatus_t recording;
+	SndAudioRecord_GetStatus( recording );
+	if( recording.active )
+	{
+		common->Printf( "SoundEditor: the recording to %s goes on; s_recordAudio stop ends it\n", recording.path );
 	}
 
 	//puncho - DLE r2 (AXDLEB-17): the cursor the session found, and no held button or key left behind
@@ -613,6 +624,10 @@ bool SoundEditor::KeyEvent( int keyNum, bool down )
 		if( !reconcilePending && mapDirty && !selectedReadOnly )
 		{
 			QueueAction( DLE_ACTION_SAVE_MAP, 0, NULL, NULL );
+		}
+		else if( !reconcilePending && ( defDirty || DefinitionUnverified() ) )
+		{
+			QueueDefinition( DLE_ACTION_DEF_SAVE, "", 0.0f );	// with both unsaved, a second Ctrl+S
 		}
 		hotkeySwallowed[ slot ] = true;
 		return true;
@@ -1270,6 +1285,10 @@ void SoundEditor::OnSpeakerRemoved( int generation, int spawnId )
 		mapDirty = false;
 	}
 	ClearSelection();
+	if( closePrompt && !SessionDirty() )
+	{
+		CancelPrompt();	// the draft it asked about is gone, and its Save and Discard with it; nothing closes by itself
+	}
 }
 
 //puncho - DLE r2 (AXDLEB-20): an editable key as the draft authors it
@@ -2454,6 +2473,7 @@ void SoundEditor::RunTic()
 			SndAudioRecord_Start( recordTag, recordApplyMaster );
 		}
 	}
+	ApplyPendingDrag();	// before the command: a Save writes the drag's last step, a Discard takes it back
 	if( queued.action != 0 )
 	{
 		const dleCommand_t c = queued;
@@ -2484,7 +2504,6 @@ void SoundEditor::RunTic()
 			return;
 		}
 	}
-	ApplyPendingDrag();
 	if( DleHasHandle( selected ) )
 	{
 		idEntity* selEnt = gameEdit->ResolveSpeaker( selected );
@@ -2738,7 +2757,8 @@ void SoundEditor::DoAction( const dleCommand_t& c )
 			{
 				if( DleUsableSound( c.text.c_str(), why ) != NULL )
 				{
-					sw->PlayShaderDirectly( c.text.c_str() );
+					cmdSystem->BufferCommandText( CMD_EXEC_NOW, va( "reloadSounds \"%s\"\n", c.text.c_str() ) );	// the files as they are now
+					sw->PlayShaderDirectly( c.text.c_str(), DLE_PREVIEW_CHANNEL );
 				}
 				else
 				{
@@ -2752,7 +2772,7 @@ void SoundEditor::DoAction( const dleCommand_t& c )
 			idSoundWorld* sw = ( soundSystem != NULL ) ? soundSystem->GetPlayingSoundWorld() : NULL;
 			if( sw != NULL )
 			{
-				sw->PlayShaderDirectly( NULL );
+				sw->PlayShaderDirectly( NULL, DLE_PREVIEW_CHANNEL );
 			}
 			break;
 		}
@@ -3458,10 +3478,10 @@ void SoundEditor::DrawAcousticsMixerTab()
 		cvarSystem->SetCVarFloat( "s_volume_dB", volDb );
 	}
 	ImGui::SameLine();
-	bool muted = ( soundSystem != NULL ) && soundSystem->IsMuted();
+	bool muted = ( soundSystem != NULL ) && soundSystem->IsUserMuted();
 	if( ImGui::Checkbox( "Mute", &muted ) && soundSystem != NULL )
 	{
-		soundSystem->SetMute( muted );
+		soundSystem->SetUserMute( muted );
 	}
 
 	bool hrtf = cvarSystem->GetCVarBool( "s_roomHeadphones" );

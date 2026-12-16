@@ -87,8 +87,11 @@ private:
 	int						currentBodySelection;
 	int						currentEntity;
 	idDeclAF*				decl;
+	unsigned int			declRevision;
 	idDeclAF_Body*			body;
 	idDeclAF_Constraint*	constraint;
+	idStr					saveStatus;
+	bool					saveStatusError;
 
 	// Editor dialogs
 	AfPropertyEditor*			propertyEditor;
@@ -116,6 +119,8 @@ inline bool AfEditor::IsShown() const
 {
 	return isShown;
 }
+
+void AfEditorClose();
 
 }
 

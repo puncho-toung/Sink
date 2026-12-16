@@ -533,6 +533,11 @@ void idGameLocal::ReadAISquads()
 			Warning( "ai_squad without a name is ignored" );
 			continue;
 		}
+		if( idStr::Length( squadName ) >= ( int )sizeof( aiSquads[0].name ) )
+		{
+			Warning( "ai_squad '%s': the name is longer than %d characters, the marker is ignored", squadName, ( int )sizeof( aiSquads[0].name ) - 1 );
+			continue;
+		}
 		if( FindAISquad( squadName ) != -1 )
 		{
 			Warning( "ai_squad '%s' defined twice: the first one is used", squadName );

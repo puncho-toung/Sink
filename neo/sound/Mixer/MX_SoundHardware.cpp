@@ -781,7 +781,7 @@ void idSoundHardware_Mixer::Init()
 	maxPublishWaitUs.store( 0, std::memory_order_relaxed ); //puncho - DR-318: a new reporting interval.
 	reportedMaxPublishWaitUs = 0;
 	cmdSystem->AddCommand( "listDevices", idSoundSink_XAudio2::ListDevices, 0, "Lists the connected sound devices", NULL );
-	cmdSystem->AddCommand( "s_recordAudio", RecordAudio_f, CMD_FL_SOUND, "Record mixed stereo WAV to debug/audio/: [start [tag] | stop | status] (no args toggles)" );
+	cmdSystem->AddCommand( "s_recordAudio", RecordAudio_f, CMD_FL_SOUND, "Record mixed stereo WAV to debug/audio/: [start [tag] [raw] | stop | status] (raw: without the volume of s_volume_dB; no args toggles)" );
 #ifndef ID_RETAIL
 	cmdSystem->AddCommand( "s_mixTestStall", TestStall_f, CMD_FL_SOUND, "Temporarily zero or hold the mixer pull" );
 	cmdSystem->AddCommand( "s_mixTestPurge", TestPurge_f, CMD_FL_SOUND, "Free and reload a named sound sample" );
@@ -1077,11 +1077,7 @@ void idSoundHardware_Mixer::Shutdown()
 	hudGlitchMs = -1000;
 	StopAudioRecord();
 	FreeSpectrum();
-	if( roomZoneFailed != NULL )
-	{
-		Mem_Free( roomZoneFailed );
-		roomZoneFailed = NULL;
-	}
+	// roomZoneFailed is the map's, not the device's: a restart in the map goes on reading it ( EndReverbMap frees it )
 	mixer.Shutdown();
 	if( mixerMemory != NULL )
 	{
@@ -2373,7 +2369,8 @@ idSoundVoice* idSoundHardware_Mixer::AllocateVoice( const idSoundSample* leadinS
 
 void idSoundHardware_Mixer::FreeVoice( idSoundVoice* voice )
 {
-	assert( idLib::IsMainThread() );
+	// the game thread frees one too, when a new sound takes the channel: the main thread's update waits for that tic
+	assert( !idParallelJobList::InsideJob() );
 	assert( voice != NULL && voice->slot >= 0 && voice->slot < SND_MIX_MAX_VOICES );
 	assert( freeCount < SND_MIX_MAX_VOICES );
 	voice->Stop();
@@ -2713,7 +2710,8 @@ bool idSoundHardware_Mixer::AcquireReverbCarrier()
 {
 	assert( idLib::IsMainThread() );
 	//puncho - R2c (R-R2-37): nothing is taken here; later updates attach the pool's slots (R-R2-33)
-	return sink.IsOpen();
+	// with no device too: a map loaded then keeps its bake, and the Init that opens one takes the rooms up
+	return true;
 }
 
 void idSoundHardware_Mixer::SubmitReverbFrame( const reverbCarrierFrame_t& frame )
@@ -3992,8 +3990,9 @@ void idSoundHardware_Mixer::RecordAudio_f( const idCmdArgs& args )
 	const char* cmd = args.Argv( 1 );
 	if( idStr::Icmp( cmd, "start" ) == 0 )
 	{
-		const char* tag = ( args.Argc() >= 3 ) ? args.Argv( 2 ) : NULL;
-		const bool preMaster = ( args.Argc() >= 4 && idStr::Icmp( args.Argv( 3 ), "raw" ) == 0 );
+		const bool untaggedRaw = ( args.Argc() == 3 && idStr::Icmp( args.Argv( 2 ), "raw" ) == 0 );
+		const char* tag = ( args.Argc() >= 3 && !untaggedRaw ) ? args.Argv( 2 ) : NULL;
+		const bool preMaster = untaggedRaw || ( args.Argc() >= 4 && idStr::Icmp( args.Argv( 3 ), "raw" ) == 0 );
 		hw.StartAudioRecord( tag, !preMaster );
 	}
 	else if( idStr::Icmp( cmd, "stop" ) == 0 )

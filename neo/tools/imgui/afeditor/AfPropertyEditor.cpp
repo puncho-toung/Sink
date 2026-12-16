@@ -65,12 +65,12 @@ bool AfPropertyEditor::Do()
 			decl->model = modelDefs[currentModel];
 			changed = true;
 		}
-		ImGui::InputText( "Skin", &decl->skin, ImGuiInputTextFlags_CharsNoBlank );
+		changed = ImGui::InputText( "Skin", &decl->skin, ImGuiInputTextFlags_CharsNoBlank ) || changed;
 	}
 
 	if( ImGui::CollapsingHeader( "Default Collision Detection" ) )
 	{
-		ImGui::Checkbox( "Self Collision", &decl->selfCollision );
+		changed = ImGui::Checkbox( "Self Collision", &decl->selfCollision ) || changed;
 		ImGui::BeginListBox( "Contents" );
 		changed = DoMultiSelect( &contentWidget, &decl->contents ) || changed;
 		ImGui::EndListBox();
@@ -90,7 +90,7 @@ bool AfPropertyEditor::Do()
 
 	if( ImGui::CollapsingHeader( "Mass" ) )
 	{
-		changed = changed || ImGui::InputFloat( "Total Mass", &decl->totalMass, 1.0f, 50.0f, "%.0f" );
+		changed = ImGui::InputFloat( "Total Mass", &decl->totalMass, 1.0f, 50.0f, "%.0f" ) || changed;
 		ImGui::SameLine();
 		HelpMarker( "The total mass of the articulated figure.\n"
 					"If the total mass is set to a value greater than\n"
@@ -100,8 +100,8 @@ bool AfPropertyEditor::Do()
 
 	if( ImGui::CollapsingHeader( "Suspend Speed" ) )
 	{
-		changed = changed || ImGui::InputFloat2( "Linear Velocity", ( float* )&decl->suspendVelocity, "%.0f" );
-		changed = changed || ImGui::InputFloat2( "Linear Acceleration", ( float* )&decl->suspendAcceleration, "%.0f" );
+		changed = ImGui::InputFloat2( "Linear Velocity", ( float* )&decl->suspendVelocity, "%.0f" ) || changed;
+		changed = ImGui::InputFloat2( "Linear Acceleration", ( float* )&decl->suspendAcceleration, "%.0f" ) || changed;
 	}
 
 	// TODO(Stephen): Figure out what these properties are for.

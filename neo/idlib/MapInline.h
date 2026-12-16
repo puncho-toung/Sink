@@ -8,7 +8,8 @@
 	inlines the model into the areas when it holds (tools/compilers/dmap/usurface.cpp), idStaticEntity::Spawn then
 	hides the entity, and MapStaticCanSkip adds its own tests before a spawn is skipped. world is the map's
 	worldspawn, ent the entity's key/values: "inline" "1" on the entity, or "inlineAllStatics" "1" on the
-	worldspawn for every static whose model format is on the list below and that has no gui, gui2 or gui3 key.
+	worldspawn for every static whose model format is on the list below and that has no gui, gui2 or gui3 key
+	and no key that changes it at run time (hide, bind, skin, a _color other than white, shaderParm*).
 	Nothing else switches it: dmap's inlineAll option is refused, since the game would not see it and would draw
 	the model a second time. reason names the failed test, or "inlined". idDict and idStr are supplied before
 	inclusion.
@@ -60,6 +61,37 @@ ID_INLINE bool MapInlineEligible( const idDict& world, const idDict& ent, const 
 		{
 			reason = "not inlined: gui";
 			return false;
+		}
+		// what changes at run time stays an entity: a baked copy would stay visible, stay put and keep its base
+		// materials. "inline" "1" on the entity itself is the mapper's word and is not tested
+		if( !ent.GetBool( "inline" ) )
+		{
+			idVec3 color;
+			if( ent.GetBool( "hide" ) )
+			{
+				reason = "not inlined: hide";
+				return false;
+			}
+			if( ent.GetString( "bind" )[0] != '\0' )
+			{
+				reason = "not inlined: bind";
+				return false;
+			}
+			if( ent.GetString( "skin" )[0] != '\0' )
+			{
+				reason = "not inlined: skin";
+				return false;
+			}
+			if( ent.GetVector( "_color", "1 1 1", color ) && color != idVec3( 1.0f, 1.0f, 1.0f ) )
+			{
+				reason = "not inlined: _color";
+				return false;
+			}
+			if( ent.MatchPrefix( "shaderParm" ) != NULL )
+			{
+				reason = "not inlined: shaderParm";
+				return false;
+			}
 		}
 	}
 	reason = "inlined";

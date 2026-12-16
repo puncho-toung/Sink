@@ -40,7 +40,7 @@ If you have questions concerning this license or the applicable additional terms
 #ifndef _WIN32
 #include <sys/wait.h>	// WEXITSTATUS, for the bake's result
 #endif
-static idCVar aas_routerBake( "aas_routerBake", "1", CVAR_TOOL | CVAR_BOOL, "after an AAS compile, bake the router's walk lists beside each AAS file it wrote (needs the program aasrouterbake in the base path); 0: a compile writes no router file, and the command routerMap writes the router maps only" );
+static idCVar aas_routerBake( "aas_routerBake", "1", CVAR_TOOL | CVAR_BOOL, "after an AAS compile, bake the router's walk lists beside each AAS file it wrote (needs the program aasrouterbake in the base path); 0: a compile writes no router file, and 'rbdmap -nogui routerMap <map>' writes the router maps only" );
 static void RemoveRouterFiles( const idStr& aasName );
 static void RouterFilesAfterAAS( const idStr& mapName, const char* aasType );
 //puncho end - R2 router
@@ -855,7 +855,7 @@ idAASBuild::Build
 ============
 */
 //puncho - P2b.3.8: useSeeds; TC1: the result
-aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* settings, bool useSeeds )
+aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* settings, bool useSeeds, const idMapFile* compiledMap )
 {
 	int i, bit, mask, startTime;
 	idMapFile* mapFile;
@@ -886,6 +886,18 @@ aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* 
 		delete mapFile;
 		common->Error( "Couldn't load map file: '%s'", name.c_str() );
 		return AAS_BUILD_SKIPPED;
+	}
+
+	if( compiledMap != NULL )
+	{
+		const mapIdentity_t& compiled = compiledMap->GetIdentity();
+		const mapIdentity_t& onDisk = mapFile->GetIdentity();
+		if( compiled.geometry != onDisk.geometry || compiled.brushes != onDisk.brushes || compiled.compiled != onDisk.compiled )
+		{
+			delete mapFile;
+			common->Warning( "%s was saved again while it was being compiled: the .proc and .cm are of the version before. Compile it again", name.c_str() );
+			return AAS_BUILD_MAP_CHANGED;
+		}
 	}
 
 	//puncho - TC0
@@ -1249,7 +1261,7 @@ static const idDict* FindEntityDefDict( const char* name, bool makeDefault )
 RunAAS_f
 ============
 */
-bool RunAAS( const idCmdArgs& args ) //puncho - TC1: return before command Error
+bool RunAAS( const idCmdArgs& args, const idMapFile* compiledMap ) //puncho - TC1: return before command Error
 {
 	bool succeeded = true;
 	int i;
@@ -1376,7 +1388,7 @@ bool RunAAS( const idCmdArgs& args ) //puncho - TC1: return before command Error
 				phaseBefore[phase - DP_AAS_LOAD] = DmapPhaseMilliseconds( ( compilerPhase_t )phase );
 			}
 			//puncho end - R5 speed
-			const aasBuildResult_t result = aas.Build( mapName, &settings, useSeeds );
+			const aasBuildResult_t result = aas.Build( mapName, &settings, useSeeds, compiledMap );
 			//puncho start - R5 speed
 			if( dmap_phaseTimes.GetBool() )
 			{
@@ -1388,7 +1400,7 @@ bool RunAAS( const idCmdArgs& args ) //puncho - TC1: return before command Error
 				}
 			}
 			//puncho end - R5 speed
-			if( result == AAS_BUILD_WRITE_FAILED || ( useSeeds && result != AAS_BUILD_OK && result != AAS_BUILD_UNUSED ) )	//puncho - R2 router: unused is no failure, as before
+			if( result == AAS_BUILD_WRITE_FAILED || result == AAS_BUILD_MAP_CHANGED || ( useSeeds && result != AAS_BUILD_OK && result != AAS_BUILD_UNUSED ) )	//puncho - R2 router: unused is no failure, as before
 			{
 				if( useSeeds )
 				{
@@ -1698,7 +1710,7 @@ static bool BakeRouterLists( const char* rtgName, const char* listsName )
 	doorsName += ".rtd";
 	if( fileSystem->GetFileLength( doorsName ) >= 0 )
 	{
-		common->Warning( "routerMap: %s is there: the lists of a map with a door list are baked by hand (the command routerMap writes the router map for it), %s not baked", doorsName.c_str(), listsName );
+		common->Warning( "routerMap: %s is there: the lists of a map with a door list are baked by hand ('rbdmap -nogui routerMap <map>' writes the router map for it), %s not baked", doorsName.c_str(), listsName );
 		return true;
 	}
 

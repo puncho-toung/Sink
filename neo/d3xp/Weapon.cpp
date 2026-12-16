@@ -172,6 +172,7 @@ idWeapon::idWeapon()
 	memset( &worldMuzzleFlash, 0, sizeof( worldMuzzleFlash ) );
 	memset( &nozzleGlow, 0, sizeof( nozzleGlow ) );
 	flashBeamFrame.Identity();
+	flashEmitterLights = g_dynamicEmitterLights.GetBool();
 
 	muzzleFlashEnd			= 0;
 	flashColor				= vec3_origin;
@@ -525,6 +526,42 @@ static void Weapon_ConfigureOrRestoreSpotEmitter( renderLight_t& rl, const idVec
 
 /*
 ================
+idWeapon::ConfigureFlashEmitters
+
+The two flash lights in the form g_dynamicEmitterLights asks for now, from either form: after a load, and when the cvar
+changes while the weapon is held (UpdateFlashPosition), so a setting typed in a map shows at once and a quickload
+changes nothing
+================
+*/
+void idWeapon::ConfigureFlashEmitters()
+{
+	flashEmitterLights = g_dynamicEmitterLights.GetBool();
+	flashBeamFrame.Identity();
+	const bool isFlashlightDef = isPlayerFlashlight || ( weaponDef != NULL && idStr::Icmpn( weaponDef->GetName(), "weapon_flashlight", 17 ) == 0 );
+	if( !muzzleFlash.pointLight && weaponDef != NULL )
+	{
+		const idVec3 flashTarget = weaponDef->dict.GetVector( "flashTarget" );
+		const idVec3 flashUp = weaponDef->dict.GetVector( "flashUp" );
+		const idVec3 flashRight = weaponDef->dict.GetVector( "flashRight" );
+		const float flashRadius = ( float )weaponDef->dict.GetInt( "flashRadius" );
+		Weapon_ConfigureOrRestoreSpotEmitter( muzzleFlash, flashTarget, flashRight, flashUp, flashRadius, isFlashlightDef, flashBeamFrame );
+		idMat3 worldFrame;
+		Weapon_ConfigureOrRestoreSpotEmitter( worldMuzzleFlash, flashTarget, flashRight, flashUp, flashRadius, isFlashlightDef, worldFrame );
+	}
+	else if( muzzleFlash.pointLight )
+	{
+		Game_ConfigureDynamicOmniEmitter( muzzleFlash );
+		Game_ConfigureDynamicOmniEmitter( worldMuzzleFlash );
+	}
+	if( !isFlashlightDef )
+	{
+		muzzleFlash.dynamicShadowFlags |= RL_DYNSHADOW_TRANSIENT;
+		worldMuzzleFlash.dynamicShadowFlags |= RL_DYNSHADOW_TRANSIENT;
+	}
+}
+
+/*
+================
 idWeapon::Restore
 ================
 */
@@ -624,28 +661,7 @@ void idWeapon::Restore( idRestoreGame* savefile )
 	savefile->ReadRenderHandle( worldMuzzleFlashHandle, "idWeapon::worldMuzzleFlashHandle" );	//puncho - saves (P1-m10b)
 	savefile->ReadRenderLight( worldMuzzleFlash );
 
-	flashBeamFrame.Identity();
-	const bool isFlashlightDef = isPlayerFlashlight || ( weaponDef != NULL && idStr::Icmpn( weaponDef->GetName(), "weapon_flashlight", 17 ) == 0 );
-	if( !muzzleFlash.pointLight && weaponDef != NULL )
-	{
-		const idVec3 flashTarget = weaponDef->dict.GetVector( "flashTarget" );
-		const idVec3 flashUp = weaponDef->dict.GetVector( "flashUp" );
-		const idVec3 flashRight = weaponDef->dict.GetVector( "flashRight" );
-		const float flashRadius = ( float )weaponDef->dict.GetInt( "flashRadius" );
-		Weapon_ConfigureOrRestoreSpotEmitter( muzzleFlash, flashTarget, flashRight, flashUp, flashRadius, isFlashlightDef, flashBeamFrame );
-		idMat3 worldFrame;
-		Weapon_ConfigureOrRestoreSpotEmitter( worldMuzzleFlash, flashTarget, flashRight, flashUp, flashRadius, isFlashlightDef, worldFrame );
-	}
-	else if( muzzleFlash.pointLight )
-	{
-		Game_ConfigureDynamicOmniEmitter( muzzleFlash );
-		Game_ConfigureDynamicOmniEmitter( worldMuzzleFlash );
-	}
-	if( !isFlashlightDef )
-	{
-		muzzleFlash.dynamicShadowFlags |= RL_DYNSHADOW_TRANSIENT;
-		worldMuzzleFlash.dynamicShadowFlags |= RL_DYNSHADOW_TRANSIENT;
-	}
+	ConfigureFlashEmitters();
 	if( muzzleFlashHandle >= 0 )
 	{
 		muzzleFlashHandle = gameRenderWorld->AddLightDef( &muzzleFlash );
@@ -938,6 +954,7 @@ void idWeapon::Clear()
 	muzzleOrigin.Zero();
 	pushVelocity.Zero();
 	flashBeamFrame.Identity();
+	flashEmitterLights = g_dynamicEmitterLights.GetBool();
 
 	status			= WP_HOLSTERED;
 	state			= "";
@@ -1278,6 +1295,7 @@ void idWeapon::GetWeaponDef( const char* objectname, int ammoinclip )
 	muzzleFlash.lightRadius[1]							= flashRadius;
 	muzzleFlash.lightRadius[2]							= flashRadius;
 
+	flashEmitterLights = g_dynamicEmitterLights.GetBool();
 	const bool isFlashlightDef = isPlayerFlashlight || idStr::Icmpn( weaponDef->GetName(), "weapon_flashlight", 17 ) == 0;
 	if( !flashPointLight )
 	{
@@ -1640,6 +1658,11 @@ idWeapon::UpdateFlashPosition
 */
 void idWeapon::UpdateFlashPosition()
 {
+	if( flashEmitterLights != g_dynamicEmitterLights.GetBool() )
+	{
+		ConfigureFlashEmitters();
+	}
+
 	// the flash has an explicit joint for locating it
 	GetGlobalJointTransform( true, flashJointView, muzzleFlash.origin, muzzleFlash.axis );
 

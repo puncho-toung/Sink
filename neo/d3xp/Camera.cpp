@@ -405,34 +405,47 @@ void idCameraAnim::LoadAnim()
 	}
 
 
-	// check for generated file
+	// check for generated file, named by the source: two cameras can use one key for different files
 	idStrStatic< MAX_OSPATH > generatedFileName = "generated/cameraanim/";
-	generatedFileName.AppendPath( key );
-	generatedFileName.SetFileExtension( CAMERA_ANIM_BINARYFILE_EXT );
-
-	ID_TIME_T currentTimeStamp = FILE_NOT_FOUND_TIMESTAMP;
 	if( isGLTF )
 	{
-		currentTimeStamp = fileSystem->GetTimestamp( gltfFileName );
+		idStr clipName = animName;
+		for( int c = 0; c < clipName.Length(); c++ )
+		{
+			if( strchr( "/\\:*?\"<>|# ", clipName[c] ) != NULL )
+			{
+				clipName[c] = '_';
+			}
+		}
+		idStr stem = gltfFileName;
+		stem.StripFileExtension();
+		generatedFileName.AppendPath( va( "%s.%s.%s", stem.c_str(), clipName.c_str(), CAMERA_ANIM_BINARYFILE_EXT ) );
 	}
 	else
 	{
-		currentTimeStamp = fileSystem->GetTimestamp( key );
+		filename.SetFileExtension( MD5_CAMERA_EXT );
+		generatedFileName.AppendPath( filename );
+		generatedFileName.SetFileExtension( CAMERA_ANIM_BINARYFILE_EXT );
 	}
 
-
-	// if we are reloading the same map, check the timestamp
-	// and try to skip all the work
+	const ID_TIME_T sourceTimeStamp = fileSystem->GetTimestamp( isGLTF ? gltfFileName : filename );
 	ID_TIME_T generatedTimeStamp = fileSystem->GetTimestamp( generatedFileName );
-	ID_TIME_T sourceTimeStamp = currentTimeStamp;
+	if( sourceTimeStamp == FILE_NOT_FOUND_TIMESTAMP && generatedTimeStamp == FILE_NOT_FOUND_TIMESTAMP )
+	{
+		// a release without the sources may hold the cache by its old name, the key
+		generatedFileName = "generated/cameraanim/";
+		generatedFileName.AppendPath( key );
+		generatedFileName.SetFileExtension( CAMERA_ANIM_BINARYFILE_EXT );
+		generatedTimeStamp = fileSystem->GetTimestamp( generatedFileName );
+	}
 
-
-	if( ( generatedTimeStamp != FILE_NOT_FOUND_TIMESTAMP ) && ( sourceTimeStamp != 0 ) && ( sourceTimeStamp < generatedTimeStamp ) )
+	bool loadedBinary = false;
+	if( ( generatedTimeStamp != FILE_NOT_FOUND_TIMESTAMP ) && ( sourceTimeStamp < generatedTimeStamp ) )	// a source in .resources has no time: 0
 	{
 		idFileLocal file( fileSystem->OpenFileReadMemory( generatedFileName ) );
-		LoadBinaryCamAnim( file, currentTimeStamp );
+		loadedBinary = LoadBinaryCamAnim( file, sourceTimeStamp );
 	}
-	else
+	if( !loadedBinary )
 	{
 		if( isGLTF )
 		{
@@ -440,7 +453,6 @@ void idCameraAnim::LoadAnim()
 		}
 		else
 		{
-			filename.SetFileExtension( MD5_CAMERA_EXT );
 			if( !parser.LoadFile( filename ) )
 			{
 				gameLocal.Error( "Unable to load '%s' on '%s'", filename.c_str(), name.c_str() );

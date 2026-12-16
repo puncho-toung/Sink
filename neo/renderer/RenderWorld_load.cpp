@@ -161,6 +161,7 @@ idRenderModel* idRenderWorldLocal::ReadBinaryModel( idFile* fileIn )
 	{
 		return model;
 	}
+	delete model;
 	return NULL;
 }
 
@@ -1795,6 +1796,8 @@ bool idRenderWorldLocal::InitFromMap( const char* name )
 		return true;
 	}
 
+	shProbesLoadedForMap.Clear();	// also when the map is retained below: a bake may have written the file since
+
 	//puncho - P2b.0.4b: only a map load is a span; a GUI's empty world above adds nothing
 	idScopedLoadSpan procSpan( SPAN_RW_PROC );	// ends before SetupLightGrid, whose spans are LIGHTGRID_*
 
@@ -1888,6 +1891,18 @@ bool idRenderWorldLocal::InitFromMap( const char* name )
 				common->Printf( "%s is stale for %s, reparsing\n", generatedFileName.c_str(), filename.c_str() );
 				loaded = false;
 			}
+			else if( numEntries <= 0 )
+			{
+				// the count is written last: the load that made this file was broken off
+				common->Printf( "%s is not complete, parsing %s\n", generatedFileName.c_str(), filename.c_str() );
+				loaded = false;
+			}
+			// with no .proc to parse instead, a model is taken as it is, whatever its materials have become
+			const ID_TIME_T cachedTimeStamp = mapTimeStamp;
+			if( currentTimeStamp == FILE_NOT_FOUND_TIMESTAMP )
+			{
+				mapTimeStamp = FILE_NOT_FOUND_TIMESTAMP;
+			}
 			for( int i = 0; loaded && i < numEntries; i++ )
 			{
 				idStrStatic< MAX_OSPATH > type;
@@ -1975,6 +1990,7 @@ bool idRenderWorldLocal::InitFromMap( const char* name )
 					idLib::Error( "Binary proc file failed, unexpected type %s\n", type.c_str() );
 				}
 			}
+			mapTimeStamp = cachedTimeStamp;
 
 			// an old cache's area models kept their absolute vertices: chunk origin 0, and the absolute
 			// bounds are the model's own, as before chunk origins
@@ -2007,13 +2023,11 @@ bool idRenderWorldLocal::InitFromMap( const char* name )
 		const bool loadPhaseTimes = dmap_phaseTimes.GetBool();
 		const int loadPhaseStart = loadPhaseTimes ? Sys_Milliseconds() : 0;
 
-		// a .bproc that failed part way may have recorded some areas or panels; the parse records them all
-		areaChunks.Clear();
-		emissivePanels.Clear();
-		areaSurfaceToPanel.Clear();
-		decalProjs.Clear();
-		decalProjRuntimes.Clear();
-		areaSurfaceToDecalProj.Clear();
+		// a .bproc that failed part way has left models, portals and areas behind; the parse makes them all
+		if( file != NULL )
+		{
+			FreeWorld();
+		}
 
 		src = new( TAG_RENDER ) idLexer( filename, LEXFL_NOSTRINGCONCAT | LEXFL_NODOLLARPRECOMPILE );
 		if( !src->IsLoaded() )

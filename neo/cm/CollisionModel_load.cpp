@@ -4124,6 +4124,77 @@ static uint32 CM_BackSideHash( const idList< const idMaterial*, TAG_COLLISION >&
 	return hash;
 }
 
+static const uint32 CM_SOURCE_MATERIALS_MAGIC = ( 'M' << 24 ) | ( 'S' << 16 ) | ( 'M' << 8 ) | 'C';	// "CMSM" in the file
+static const uint32 CM_MAX_SOURCE_MATERIALS = 65536;
+
+// What LoadRenderModel chooses and shapes a model's polygons by, over the materials of all its surfaces
+static uint32 CM_SourceMaterialsHash( const idList< const idMaterial*, TAG_COLLISION >& materials )
+{
+	uint32 hash = 2166136261u;
+	for( int i = 0; i < materials.Num(); i++ )
+	{
+		hash = ( hash ^ ( uint32 )( materials[i]->GetContentFlags() & CONTENTS_REMOVE_UTIL ) ) * 16777619u;
+		hash = ( hash ^ ( ( materials[i]->GetSurfaceFlags() & SURF_COLLISION ) != 0 ? 2u : 0u ) ^ ( CM_HasBackSide( materials[i] ) ? 1u : 0u ) ) * 16777619u;
+	}
+	return hash;
+}
+
+// The materials of every surface of a .bcmodel's source, after the model, where older builds do not read: the model's own table
+// lacks the surfaces that were left out, so it cannot tell that one of them would collide now
+static bool CM_WriteSourceMaterials( idFile* file, const idRenderModel* source )
+{
+	idList< const idMaterial*, TAG_COLLISION > materials;
+	for( int i = 0; i < source->NumSurfaces(); i++ )
+	{
+		materials.AddUnique( source->Surface( i )->shader );
+	}
+	uint32 head[3] = { CM_SOURCE_MATERIALS_MAGIC, CM_SourceMaterialsHash( materials ), ( uint32 )materials.Num() };
+	idSwap::LittleArray( head, 3 );
+	bool written = CM_WriteExact( file, head, sizeof( head ) );
+	for( int i = 0; i < materials.Num(); i++ )
+	{
+		const char* name = materials[i]->GetName();
+		const uint32 length = ( uint32 )idStr::Length( name );
+		uint32 leLength = length;
+		idSwap::Little( leLength );
+		written = written && CM_WriteExact( file, &leLength, sizeof( leLength ) ) && CM_WriteExact( file, name, ( int )length );
+	}
+	return written;
+}
+
+// false as well for a file from before the list, which is made again once
+static bool CM_SourceMaterialsAreSame( idFile* file )
+{
+	uint32 head[3];
+	if( !CM_ReadExact( file, head, sizeof( head ) ) )
+	{
+		return false;
+	}
+	idSwap::LittleArray( head, 3 );
+	if( head[0] != CM_SOURCE_MATERIALS_MAGIC || head[2] > CM_MAX_SOURCE_MATERIALS )
+	{
+		return false;
+	}
+	idList< const idMaterial*, TAG_COLLISION > materials;
+	for( uint32 i = 0; i < head[2]; i++ )
+	{
+		uint32 length = 0;
+		char name[CMBM_MAX_NAME_LEN + 1];
+		if( !CM_ReadExact( file, &length, sizeof( length ) ) )
+		{
+			return false;
+		}
+		idSwap::Little( length );
+		if( length > ( uint32 )CMBM_MAX_NAME_LEN || !CM_ReadExact( file, name, ( int )length ) )
+		{
+			return false;
+		}
+		name[length] = '\0';
+		materials.Append( declManager->FindMaterial( name ) );
+	}
+	return CM_SourceMaterialsHash( materials ) == head[1];
+}
+
 static ID_INLINE void CM_SwapModelHeaderLittle( cmbmModelHeader_t& hdr )
 {
 	idSwap::Little( hdr.version );
@@ -4730,7 +4801,7 @@ idCollisionModelManagerLocal::ReadBinaryModelV2
 Reads and validates a CMBM v2 collision model record before allocating cm_model_t, leaving no partial state on failure.
 ================
 */
-cm_model_t* idCollisionModelManagerLocal::ReadBinaryModelV2( idFile* file, const char* debugName, ID_TIME_T sourceTimeStamp, bool checkTimeStamp, bool silentTimeStampMiss )
+cm_model_t* idCollisionModelManagerLocal::ReadBinaryModelV2( idFile* file, const char* debugName, ID_TIME_T sourceTimeStamp, bool checkTimeStamp, bool silentTimeStampMiss, idList< const idMaterial*, TAG_COLLISION >* changedMaterials )
 {
 	const char* label = ( debugName != NULL && debugName[0] != '\0' ) ? debugName : ( file != NULL ? file->GetName() : "<memory>" );
 	if( file == NULL )
@@ -5109,6 +5180,11 @@ cm_model_t* idCollisionModelManagerLocal::ReadBinaryModelV2( idFile* file, const
 		if( p->contents != dp.contents )
 		{
 			materialContentsChanged = true;
+			// opaque is no contents anything collides with: it follows how the material is drawn
+			if( changedMaterials != NULL && ( ( p->contents ^ dp.contents ) & CONTENTS_REMOVE_UTIL & ~CONTENTS_OPAQUE ) != 0 )
+			{
+				changedMaterials->AddUnique( p->material );
+			}
 		}
 		memcpy( p->plane.ToFloatPtr(), dp.plane, 4 * sizeof( float ) );
 		p->numEdges = ( int )dp.numEdges;
@@ -5274,7 +5350,14 @@ cm_model_t* idCollisionModelManagerLocal::LoadBinaryModel( const char* fileName,
 	{
 		return NULL;
 	}
-	return LoadBinaryModelFromFile( file, sourceTimeStamp );
+	cm_model_t* model = LoadBinaryModelFromFile( file, sourceTimeStamp );
+	if( model != NULL && !fileSystem->InProductionMode() && sourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP && sourceTimeStamp != 0 && !CM_SourceMaterialsAreSame( file ) )
+	{
+		// a .mtr made a surface of the source solid, nonsolid or a collision surface since
+		FreeModel( model );
+		return NULL;
+	}
+	return model;
 }
 
 //puncho start - TC1b: hashes only find indices; the list still assigns first-encounter numbering.
@@ -5597,7 +5680,7 @@ void idCollisionModelManagerLocal::WriteBinaryModelToFile( cm_model_t* model, id
 idCollisionModelManagerLocal::WriteBinaryModel
 ================
 */
-void idCollisionModelManagerLocal::WriteBinaryModel( cm_model_t* model, const char* fileName, ID_TIME_T sourceTimeStamp )
+void idCollisionModelManagerLocal::WriteBinaryModel( cm_model_t* model, const idRenderModel* source, const char* fileName, ID_TIME_T sourceTimeStamp )
 {
 	idFile* file = fileSystem->OpenFileWrite( fileName, "fs_basepath" );
 	if( file == NULL )
@@ -5609,6 +5692,7 @@ void idCollisionModelManagerLocal::WriteBinaryModel( cm_model_t* model, const ch
 	idFile_WriteBuffer bufferedFile;
 	bufferedFile.Init( file );
 	WriteBinaryModelToFile( model, &bufferedFile, sourceTimeStamp );
+	CM_WriteSourceMaterials( &bufferedFile, source );
 	if( !bufferedFile.Close() )
 	{
 		common->Warning( "Error writing %s", fileName );
@@ -5789,7 +5873,7 @@ cm_model_t* idCollisionModelManagerLocal::LoadRenderModel( const char* fileName 
 	// shutdown the hash
 	ShutdownHash();
 
-	WriteBinaryModel( model, generatedFileName, sourceTimeStamp );
+	WriteBinaryModel( model, renderModel, generatedFileName, sourceTimeStamp );
 
 	return model;
 }
@@ -6138,8 +6222,11 @@ bool idCollisionModelManagerLocal::BuildModels( const idMapFile* mapFile, bool i
 		const bool phaseTimes = dmap_phaseTimes.GetBool();
 		int phaseStart = phaseTimes ? Sys_Milliseconds() : 0;
 
-		// load the .proc file bsp for data optimisation
-		LoadProcBSP( mapFile->GetName() );
+		// load the .proc file bsp for data optimisation; what was solid in an old one would chop away a room built there since
+		if( !mapFile->ProcIsOld() )
+		{
+			LoadProcBSP( mapFile->GetName() );
+		}
 
 		// convert brushes and patches to collision data
 		for( i = 0; i < mapFile->GetNumEntities(); i++ )
@@ -6249,6 +6336,10 @@ idCollisionModelManagerLocal::LoadMap
 //puncho - TC1: game loads keep the rebuilt models even when saving the .cm fails.
 void idCollisionModelManagerLocal::LoadMap( const idMapFile* mapFile, bool ignoreOldCollisionFile )
 {
+	if( mapFile != NULL )
+	{
+		mapFile->LevelLoaded();		// every level load brings its parsed map here once
+	}
 	LoadMapChecked( mapFile, ignoreOldCollisionFile );
 }
 

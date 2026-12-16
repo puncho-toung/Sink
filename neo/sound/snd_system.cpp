@@ -36,16 +36,16 @@ If you have questions concerning this license or the applicable additional terms
 #include "snd_energyOverrides.h"	//puncho - DLE5 (R-DLE-6, R-DLE-7): the definition sidecar's codec and save
 #endif
 
-idCVar s_noSound( "s_noSound", "0", CVAR_BOOL, "returns NULL for all sounds loaded and does not update the sound rendering" );
+idCVar s_noSound( "s_noSound", "0", CVAR_BOOL, "1: closes the sound device, loads no sound files and starts no sounds; 0 opens it again" );
 
 #ifdef ID_RETAIL
 	idCVar s_useCompression( "s_useCompression", "1", CVAR_BOOL, "Use compressed sound files (mp3/xma)" );
 	idCVar s_playDefaultSound( "s_playDefaultSound", "0", CVAR_BOOL, "play a beep for missing sounds" );
-	idCVar s_maxSamples( "s_maxSamples", "5", CVAR_INTEGER, "max samples to load per shader" );
+	idCVar s_maxSamples( "s_maxSamples", "5", CVAR_INTEGER, "the first samples of a sound shader that are loaded; the rest are left out and never play; 0 loads all" );
 #else
 	idCVar s_useCompression( "s_useCompression", "1", CVAR_BOOL, "Use compressed sound files (mp3/xma)" );
 	idCVar s_playDefaultSound( "s_playDefaultSound", "1", CVAR_BOOL, "play a beep for missing sounds" );
-	idCVar s_maxSamples( "s_maxSamples", "5", CVAR_INTEGER, "max samples to load per shader" );
+	idCVar s_maxSamples( "s_maxSamples", "5", CVAR_INTEGER, "the first samples of a sound shader that are loaded; the rest are left out and never play; 0 loads all" );
 #endif
 
 idCVar preLoad_Samples( "preLoad_Samples", "1", CVAR_SYSTEM | CVAR_BOOL, "preload samples during beginlevelload" );
@@ -108,6 +108,94 @@ void ListSamples_f( const idCmdArgs& args )
 	}
 	idLib::Printf( "--------------------------\n" );
 	idLib::Printf( "%05dkb total size\n", totSize / 1024 );
+}
+
+/*
+========================
+ReloadSounds_Changed
+
+Whether the file LoadResource would read for this sample is another one than it holds. Only files on disk count: the
+packed resources do not change under a running game. An Ogg sample keeps no file time, so it always counts as changed
+========================
+*/
+static bool ReloadSounds_Changed( const idSoundSample* sample )
+{
+	extern idCVar sys_lang;
+	static const char* const extensions[3] = { ".msadpcm", ".wav", ".ogg" };		// LoadResource's order
+	for( int i = 0; i < 2; i++ )
+	{
+		idStrStatic< MAX_OSPATH > name = sample->GetName();
+		if( i == 0 && !name.Replace( "/vo/", va( "/vo/%s/", sys_lang.GetString() ) ) )
+		{
+			continue;
+		}
+		for( int e = 0; e < 3; e++ )
+		{
+			if( e != 1 && !s_useCompression.GetBool() )
+			{
+				continue;
+			}
+			ID_TIME_T fileTime = FILE_NOT_FOUND_TIMESTAMP;
+			fileSystem->ReadFile( va( "%s%s", name.c_str(), extensions[e] ), NULL, &fileTime );
+			if( fileTime != FILE_NOT_FOUND_TIMESTAMP && fileTime != 0 )
+			{
+				return fileTime != sample->GetTimestamp();
+			}
+		}
+	}
+	return false;
+}
+
+/*
+========================
+ReloadSounds_f
+
+A sample stays as it was first read for the whole session, and no declaration reload reads it again: this does, for each
+sound file changed since. A voice playing one goes on with the new file
+========================
+*/
+static void ReloadSounds_f( const idCmdArgs& args )
+{
+	if( s_noSound.GetBool() )
+	{
+		idLib::Printf( "reloadSounds: s_noSound is 1, nothing is read\n" );
+		return;
+	}
+	const idSoundShader* shader = NULL;
+	if( args.Argc() > 1 )
+	{
+		shader = declManager->FindSound( args.Argv( 1 ), false );
+		if( shader == NULL )
+		{
+			idLib::Printf( "reloadSounds: no sound shader '%s'\n", args.Argv( 1 ) );
+			return;
+		}
+	}
+	int looked = 0;
+	int changed = 0;
+	for( int i = 0; i < soundSystemLocal.samples.Num(); i++ )
+	{
+		idSoundSample* const sample = soundSystemLocal.samples[i];
+		bool wanted = sample->IsLoaded() && shader == NULL;
+		for( int s = 0; shader != NULL && s < shader->GetNumSounds() && !wanted; s++ )
+		{
+			wanted = sample->IsLoaded() && idStr::Cmp( shader->GetSound( s ), sample->GetName() ) == 0;
+		}
+		if( !wanted )
+		{
+			continue;
+		}
+		looked++;
+		if( ReloadSounds_Changed( sample ) )
+		{
+			sample->LoadResource();
+			changed++;
+		}
+	}
+	if( shader == NULL || changed > 0 )		// the sound editor asks before every preview
+	{
+		idLib::Printf( "reloadSounds: %d of %d loaded sound files read again\n", changed, looked );
+	}
 }
 
 /*
@@ -2274,7 +2362,8 @@ void idSoundSystemLocal::Init()
 	soundTime = Sys_Milliseconds();
 	random.SetSeed( soundTime );
 
-	if( !s_noSound.GetBool() )
+	noSoundWas = s_noSound.GetBool();
+	if( !noSoundWas )
 	{
 		hardware.Init();
 	}
@@ -2287,6 +2376,7 @@ void idSoundSystemLocal::Init()
 	cmdSystem->AddCommand( "testSound", TestSound_f, 0, "tests a sound", idCmdSystem::ArgCompletion_SoundName );
 	cmdSystem->AddCommand( "s_restart", RestartSound_f, 0, "restart sound system" );
 	cmdSystem->AddCommand( "listSamples", ListSamples_f, 0, "lists all loaded sound samples" );
+	cmdSystem->AddCommand( "reloadSounds", ReloadSounds_f, CMD_FL_SOUND, "reads again the sound files changed on disk: all loaded ones, or a sound shader's", idCmdSystem::ArgCompletion_SoundName );
 	cmdSystem->AddCommand( "listAcoustics", ListAcoustics_f, 0, "lists baked acoustics [areas|zones|doors|portals]" );	//puncho - SB3-T (R-SB3-17)
 	cmdSystem->AddCommand( "s_smoothSelfTest", SmoothSelfTest_f, CMD_FL_SYSTEM, "pure checks of the sound smoother, the listener cut and the voice rules, pass or fail" );	//puncho - R-E6-25
 	cmdSystem->AddCommand( "s_convSelfTest", ConvSelfTest_f, CMD_FL_SYSTEM, "pure checks of the engine's convolver, pass or fail" );	//puncho - C1-K (R-C1-17)
@@ -2478,6 +2568,23 @@ idSoundSystemLocal::Render
 */
 void idSoundSystemLocal::Render()
 {
+	if( s_noSound.GetBool() != noSoundWas )
+	{
+		// the device goes with the switch: left open, its callback would play the last update's voices on and on
+		noSoundWas = s_noSound.GetBool();
+		if( !noSoundWas )
+		{
+			// what was loaded while the sound was off is the missing-file beep: its files are read now
+			for( int i = 0; i < samples.Num(); i++ )
+			{
+				if( samples[i]->IsLoaded() && samples[i]->IsDefault() )
+				{
+					samples[i]->LoadResource();
+				}
+			}
+		}
+		needsRestart = true;
+	}
 	if( needsRestart )
 	{
 		needsRestart = false;

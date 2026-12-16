@@ -34,6 +34,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "../Corpse.h"
 
 #include "../tools/imgui/afeditor/AfEditor.h"
+#include "../tools/imgui/lighteditor/LightEditor.h"	// SaveMapEdits
 #if defined( USE_SOUND_MIXER )
 #include "../tools/imgui/soundeditor/SoundEditor.h"	// puncho - DLE2b (R-DLE-2): the in-game sound editor session
 #endif
@@ -2528,6 +2529,16 @@ static void Cmd_WeaponSplat_f( const idCmdArgs& args )
 	player->weapon.GetEntity()->BloodSplat( 2.0f );
 }
 
+// the end of the save commands: while a patch is in play the edits go into the write target's patch, else into the text of the .map
+static void Cmd_WriteLevelMap( idMapFile* mapFile, const char* mapName )
+{
+	bool wholeMap = false;
+	if( mapFile->WriteLevelEdits( mapName, &wholeMap ) && wholeMap )
+	{
+		ImGuiTools::SaveMapEdits( *mapFile, mapName );
+	}
+}
+
 /*
 ==================
 Cmd_SaveSelected_f
@@ -2602,7 +2613,7 @@ static void Cmd_SaveSelected_f( const idCmdArgs& args )
 	}
 
 	// write out the map file
-	mapFile->WriteLevelEdits( mapName );	//puncho - MP-A5 (K41a): a patch into the write target, or the map whole
+	Cmd_WriteLevelMap( mapFile, mapName );
 }
 
 /*
@@ -2720,7 +2731,7 @@ static void Cmd_SaveMoveables_f( const idCmdArgs& args )
 	}
 
 	// write out the map file
-	mapFile->WriteLevelEdits( mapName );	//puncho - MP-A5 (K41a): a patch into the write target, or the map whole
+	Cmd_WriteLevelMap( mapFile, mapName );
 }
 
 /*
@@ -2804,7 +2815,7 @@ static void Cmd_SaveRagdolls_f( const idCmdArgs& args )
 	}
 
 	// write out the map file
-	mapFile->WriteLevelEdits( mapName );	//puncho - MP-A5 (K41a): a patch into the write target, or the map whole
+	Cmd_WriteLevelMap( mapFile, mapName );
 }
 
 /*
@@ -2925,7 +2936,7 @@ static void Cmd_SaveLights_f( const idCmdArgs& args )
 	}
 
 	// write out the map file
-	mapFile->WriteLevelEdits( mapName );	//puncho - MP-A5 (K41a): a patch into the write target, or the map whole
+	Cmd_WriteLevelMap( mapFile, mapName );
 }
 
 
@@ -3000,7 +3011,7 @@ static void Cmd_SaveEnvprobes_f( const idCmdArgs& args )
 			}
 			mapEnt->epairs.Copy( dict );
 		}
-		mapFile->WriteLevelEdits( mapName );
+		Cmd_WriteLevelMap( mapFile, mapName );
 		return;
 	}
 	//puncho end
@@ -3094,7 +3105,7 @@ static void Cmd_SaveParticles_f( const idCmdArgs& args )
 	}
 
 	// write out the map file
-	mapFile->WriteLevelEdits( mapName );	//puncho - MP-A5 (K41a): a patch into the write target, or the map whole
+	Cmd_WriteLevelMap( mapFile, mapName );
 }
 
 
@@ -4779,6 +4790,22 @@ void Cmd_TestId_f( const idCmdArgs& args )
 void Cmd_EditSounds_f( const idCmdArgs& args );
 #endif
 
+// the other editors' hand-over from the AF editor, by its own state ( its panel or its bit ): the mode is shared
+static void CloseAfEditor()
+{
+	if( !ImGuiTools::AfEditor::Instance().IsShown() && ( com_editors & EDITOR_AF ) == 0 )
+	{
+		return;
+	}
+	if( g_editEntityMode.GetInteger() == 3 )
+	{
+		g_editEntityMode.SetInteger( 0 );
+	}
+	com_editors &= ~EDITOR_AF;
+	ImGuiTools::AfEditor::Instance().ShowIt( false );
+	ImGuiTools::SetReleaseToolMouse( false );
+}
+
 // RB begin
 void Cmd_EditLights_f( const idCmdArgs& args )
 {
@@ -4802,6 +4829,8 @@ void Cmd_EditLights_f( const idCmdArgs& args )
 			return;
 		}
 #endif
+		CloseAfEditor();
+
 		// read after the hand-over: the sound editor flies the player too, and its close has just put noclip back
 		if( player != NULL )
 		{
@@ -4818,6 +4847,12 @@ void Cmd_EditLights_f( const idCmdArgs& args )
 	}
 	else
 	{
+		// lights applied in the panel and not saved: the first close only says so
+		if( !ImGuiTools::LightEditor::Instance().ConfirmClose() )
+		{
+			return;
+		}
+
 		// S4 / D30 / D48: revert and deselect, then close; leaving never writes the .map. The latch
 		// reset must come before Close, which may run when ImGui is already gone
 		// TRACK J ( J-d editor, V3 ): EDITOR_LIGHT is cleared BEFORE the Close. LightEditor::Close reads it to tell this
@@ -4894,6 +4929,14 @@ void Cmd_ShowAfEditor_f( const idCmdArgs& args )
 			return;
 		}
 #endif
+		if( ImGuiTools::LightEditorIsOpen() )
+		{
+			Cmd_EditLights_f( args );
+			if( ImGuiTools::LightEditorIsOpen() )
+			{
+				return;		// it has lights to save
+			}
+		}
 		g_editEntityMode.SetInteger( 3 );
 		com_editors |= EDITOR_AF;
 		ImGuiTools::AfEditor::Instance().Init();
@@ -5022,17 +5065,12 @@ void Cmd_EditSounds_f( const idCmdArgs& args )
 	if( ImGuiTools::LightEditorIsOpen() )
 	{
 		Cmd_EditLights_f( args );
-	}
-	if( ImGuiTools::AfEditor::Instance().IsShown() || ( com_editors & EDITOR_AF ) )
-	{
-		if( g_editEntityMode.GetInteger() == 3 )
+		if( ImGuiTools::LightEditorIsOpen() )
 		{
-			g_editEntityMode.SetInteger( 0 );
+			return;		// it has lights to save
 		}
-		com_editors &= ~EDITOR_AF;
-		ImGuiTools::AfEditor::Instance().ShowIt( false );
-		ImGuiTools::SetReleaseToolMouse( false );
 	}
+	CloseAfEditor();
 
 	g_editEntityMode.SetInteger( 2 );
 	com_editors |= EDITOR_SOUND;
@@ -6776,7 +6814,7 @@ void idGameLocal::InitConsoleCommands()
 	cmdSystem->AddCommand( "bindRagdoll",			Cmd_BindRagdoll_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"binds ragdoll at the current drag position" );
 	cmdSystem->AddCommand( "unbindRagdoll",			Cmd_UnbindRagdoll_f,		CMD_FL_GAME | CMD_FL_CHEAT,	"unbinds the selected ragdoll" );
 	cmdSystem->AddCommand( "saveLights",			Cmd_SaveLights_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"saves all lights to the .map file" );
-	cmdSystem->AddCommand( "saveParticles",			Cmd_SaveParticles_f,		CMD_FL_GAME | CMD_FL_CHEAT,	"saves all lights to the .map file" );
+	cmdSystem->AddCommand( "saveParticles",			Cmd_SaveParticles_f,		CMD_FL_GAME | CMD_FL_CHEAT,	"saves the model and origin of all named .prt particle entities to the .map file" );
 	cmdSystem->AddCommand( "clearLights",			Cmd_ClearLights_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"clears all lights" );
 	cmdSystem->AddCommand( "gameError",				Cmd_GameError_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"causes a game error" );
 
@@ -6789,7 +6827,7 @@ void idGameLocal::InitConsoleCommands()
 	cmdSystem->AddCommand( "exportScriptEvents",	idClass::ExportScriptEvents_f,	CMD_FL_GAME | CMD_FL_TOOL,	"update script/doom_events.script" );
 	cmdSystem->AddCommand( "editLights",			Cmd_EditLights_f,			CMD_FL_GAME | CMD_FL_TOOL,	"launches the in-game Light Editor" );
 	cmdSystem->AddCommand( "le_select",			Cmd_LightEditorSelect_f,	CMD_FL_GAME | CMD_FL_TOOL,	"picks a light by name in the open light editor, as aiming and clicking at it does" );	// TRACK J ( J-d editor )
-	cmdSystem->AddCommand( "saveEnvprobes",			Cmd_SaveEnvprobes_f,		CMD_FL_GAME | CMD_FL_CHEAT,	"saves all autogenerated env_probes to a .extras_env_probes.map file" );
+	cmdSystem->AddCommand( "saveEnvprobes",			Cmd_SaveEnvprobes_f,		CMD_FL_GAME | CMD_FL_CHEAT,	"writes all env_probes of the level to <map>_extra_ents.map; without a mod ( fs_game ) that file is replaced, whatever else it held" );
 	// RB end
 
 	// SP Begin

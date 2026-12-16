@@ -706,6 +706,11 @@ void idCommonLocal::Error( const char* fmt, ... )
 	// add the message to the error list
 	errorList.AddUnique( errorMessage );
 
+	// with com_smp 1 the game thread may be in its tic or its draw (an Error of the back end, or of a job list the main
+	// thread waited on): Stop unloads the map, so the tic ends first. This returns at once when the thread is idle, was
+	// never started, or the tic runs on this thread. The game thread never waits for the main thread, so this cannot hang
+	gameThread.WaitForThread();
+
 	Stop();
 
 	if( code == ERP_DISCONNECT )

@@ -549,6 +549,12 @@ int idCollisionModelManagerLocal::TransformedPointContentsMask( const idVec3& p,
 	}
 	// F2-01: brushes straddling a split plane live on internal BSP nodes as well as leaves
 	// (CollisionModel_load.cpp:2355,2388), so walk from the root down to the leaf testing every node.
+	// as Contents below: a handle kept past FreeMap (the sound system keeps its placed statics' for the map) answers 0
+	if( model < 0 || model >= MAX_CM_MODELS || model > idCollisionModelManagerLocal::maxModels ||
+			!idCollisionModelManagerLocal::models || !idCollisionModelManagerLocal::models[model] )
+	{
+		return 0;
+	}
 	cm_node_t* node = idCollisionModelManagerLocal::models[model]->node;
 	int result = 0;
 	while( node != NULL )

@@ -650,6 +650,7 @@ public:
 	//puncho - DL8b2 r2 (AXDL8B2-1): saved by the tagged records' third revision and set by every load (snd_world.cpp):
 	// the saved phase at the load's time, or from an older record its age at the load's pitch (build 138: at unity)
 	sndDistancePhase_t		phase;
+	int						phaseLag;		// the SndDistancePhase_Lag a one-shot's endTime holds; 0 for a loop
 	//puncho - PB5: the source half of the early reflections by place (s_acousticEarlyPlace): placeDb glides 0.5 dB an update
 	// toward the target of its emitter's probe in the sound's room (idSoundReverb::SourcePlaceDb), snapping at a new voice,
 	// a cut, the room's snap or a new room; placeRoom the room it is of (-1 none: the next snaps); placePrintDb the target
@@ -734,6 +735,7 @@ private:
 	ID_FORCE_INLINE void	UpdateBody( idSoundAcoustics* gate, bool logRows, bool mixRows );	//puncho - C3a-R: SB3-K's body, one per arm; recorder flag mirrors logRows
 public:
 	idSoundAcoustics*		acoustics;						// read by SB4's and SA3's gated lines
+	idSoundAcoustics*		acousticsParked;				// the map's bake while s_acoustics is 0: held, hooked to nothing
 	char					acousticsLine[128];				// the last console line of the load or free
 	//puncho start - SB3-T: out-of-line tools keep their locals out of Update's inlined body (D-46)
 	void					DrawAcoustics( int show );	//puncho - SB3-T (OP8-1): read the gate out of line
@@ -748,6 +750,11 @@ public:
 	}
 private:
 	static void				DeleteAcoustics( idSoundAcoustics* it );	// the one teardown of the object (L3-3)
+	// s_acoustics in a running map: 0 unhooks the bake and parks it, 1 or 2 publishes it again as a load does
+	void					PublishAcoustics( idSoundAcoustics* it );
+	idSoundAcoustics*		UnhookAcoustics();
+	void					ParkAcoustics( idSoundAcoustics* it );
+	void					ResumeAcoustics();
 	// SB3-W (W4-3): what a load in progress holds, reachable from the world so that an Error inside the load leaks
 	// nothing up to step 9; NULL outside LoadMapAcoustics. ReleaseAcousticsLoad is their one release. The cover ends
 	// at step 9's graph allocation: from there to the publish at step 13 the graph and the object are held by the
@@ -1221,7 +1228,7 @@ public:
 	// Since otherwise there will be problems with different subsystems muting and unmuting at different times
 	virtual void			SetMute( bool mute )
 	{
-		muted = mute;
+		muted = mute || userMuted;
 	}
 	virtual bool			IsMuted()
 	{
@@ -1336,8 +1343,10 @@ public:
 
 	int							soundTime;
 	bool						muted;
+	bool						userMuted = false;		// held through every SetMute ( SetUserMute )
 	bool						musicMuted;
 	bool						needsRestart;
+	bool						noSoundWas = false;		// the s_noSound the device was last opened or closed by
 
 	bool						insideLevelLoad;
 	bool						levelSeen = false;	//puncho - R-E6-23 (DR-150): true after the first EndLevelLoad following engine startup
@@ -1349,6 +1358,15 @@ public:
 	virtual bool			QueryDistance( const sndDistanceQuery_t& in, sndDistanceResult_t& out ) const;
 	virtual const sndEnergyPreset_t* GetEnergyPresets( int& count ) const;
 	virtual bool			RefreshDistance( const sndDistanceEdit_t* edits, int count );
+	virtual void			SetUserMute( bool mute )
+	{
+		userMuted = mute;
+		muted = mute;
+	}
+	virtual bool			IsUserMuted() const
+	{
+		return userMuted;
+	}
 	float					DistanceRowM( const char* name ) const;
 	void					ResolveDistanceChannels();		// every channel of every registered world, rows copied again
 	idSoundEmitterLocal*	FindDistanceEmitter( const idSoundWorld* world, const idSoundEmitter* emitter ) const;

@@ -695,8 +695,9 @@ private:			// CollisionMap_load.cpp
 	cm_model_t* 	LoadBinaryModel( const char* fileName, ID_TIME_T sourceTimeStamp );
 	cm_model_t* 	LoadBinaryModelFromFile( idFile* fileIn, ID_TIME_T sourceTimeStamp );
 	cm_model_t* 	LoadBinaryModelFromFile_V100( idFile* fileIn, ID_TIME_T sourceTimeStamp );
-	cm_model_t* 	ReadBinaryModelV2( idFile* fileIn, const char* debugName, ID_TIME_T sourceTimeStamp, bool checkTimeStamp, bool silentTimeStampMiss );
-	void			WriteBinaryModel( cm_model_t* model, const char* fileName, ID_TIME_T sourceTimeStamp );
+	// changedMaterials: the polygons' materials whose contents are no longer those the file was made with
+	cm_model_t* 	ReadBinaryModelV2( idFile* fileIn, const char* debugName, ID_TIME_T sourceTimeStamp, bool checkTimeStamp, bool silentTimeStampMiss, idList< const idMaterial*, TAG_COLLISION >* changedMaterials = NULL );
+	void			WriteBinaryModel( cm_model_t* model, const idRenderModel* source, const char* fileName, ID_TIME_T sourceTimeStamp );
 	void			WriteBinaryModelToFile( cm_model_t* model, idFile* fileOut, ID_TIME_T sourceTimeStamp );
 	bool			WriteBinaryModelV2( const cm_model_t* model, idFile* fileOut, ID_TIME_T sourceTimeStamp );
 	bool			TrmFromModel_r( idTraceModel& trm, cm_node_t* node );

@@ -52,7 +52,7 @@ idCVar s_cushionFadeLimit( "s_cushionFadeLimit", "-30", CVAR_FLOAT, "Never cushi
 idCVar s_cushionFadeOver( "s_cushionFadeOver", "10", CVAR_FLOAT, "DB above s_cushionFadeLimit to start ramp to silence" );
 idCVar s_unpauseFadeInTime( "s_unpauseFadeInTime", "250", CVAR_INTEGER, "When unpausing a sound world, milliseconds to fade sounds in over" );
 idCVar s_doorDistanceAdd( "s_doorDistanceAdd", "150", CVAR_FLOAT, "reduce sound volume with this distance when going through a door" );
-idCVar s_drawSounds( "s_drawSounds", "0", CVAR_INTEGER, "", 0, 2, idCmdSystem::ArgCompletion_Integer<0, 2> );
+idCVar s_drawSounds( "s_drawSounds", "0", CVAR_INTEGER, "draw a box at each sound emitter: 1 those with a playing voice, 2 all", 0, 2, idCmdSystem::ArgCompletion_Integer<0, 2> );
 idCVar s_showVoices( "s_showVoices", "0", CVAR_BOOL, "show active voices" );
 idCVar s_transitionCarry( "s_transitionCarry", "0", CVAR_NOCHEAT | CVAR_BOOL, "carry four global speakers; requires com_levelKeep" );
 
@@ -235,6 +235,7 @@ idSoundWorldLocal::idSoundWorldLocal()
 
 	//puncho - SB3 (R-SB3-32): no bake until LoadMapAcoustics passes every check
 	acoustics = NULL;
+	acousticsParked = NULL;
 	occlusion = NULL;		//puncho - SA3-E (R-SA3-23)
 	acousticsLine[0] = '\0';
 	acousticsLoadFile = NULL;		//puncho - SB3-W (W4-3): no load in progress
@@ -263,6 +264,11 @@ idSoundWorldLocal::~idSoundWorldLocal()
 		acoustics = NULL;
 		idSoundOcclusion::OnMapAcousticsFreed( *this );	//puncho - SA3-E (R-SA3-23)
 		DeleteAcoustics( it );
+	}
+	if( acousticsParked != NULL )
+	{
+		DeleteAcoustics( acousticsParked );
+		acousticsParked = NULL;
 	}
 	ReleaseAcousticsLoad();		//puncho - SB3-W (W4-3): a load an Error unwound and nothing released since
 	reverb.Detach();			//puncho - SB4-L (R-SB4-31, D-48): after the object's delete above, of which it reads nothing
@@ -601,9 +607,10 @@ idSoundWorldLocal::ListenerPass
 
 //puncho - SB3-K (R-SB3-11, R-SB3-13, R-SB3-28): the gate of this update, or NULL for the ungated arm. Called by Update
 only with the published object (current is acoustics). s_acoustics is read once per update while a bake is loaded: 0
-frees it here and prints its line. Until the load's own cut (a cut whose reasons hold LCUT_LOAD) the object is not
-armed and nothing of the listener or the render world is read, so a respawn cut raised during the load never arms.
-Each update that returns the gate reads every double portal's state; statesChanged says whether any byte moved
+parks it here and prints its line (ParkAcoustics; Update takes it up again at 1 or 2). Until the load's own cut (a cut
+whose reasons hold LCUT_LOAD) the object is not armed and nothing of the listener or the render world is read, so a
+respawn cut raised during the load never arms. Each update that returns the gate reads every double portal's state;
+statesChanged says whether any byte moved
 ========================
 */
 idSoundAcoustics* idSoundWorldLocal::ListenerPass( idSoundAcoustics* current )
@@ -612,13 +619,7 @@ idSoundAcoustics* idSoundWorldLocal::ListenerPass( idSoundAcoustics* current )
 
 	if( s_acoustics.GetInteger() == 0 )
 	{
-		// the free deletes the object and leaves "off (unloaded)": the line is formatted from the gate first (K5-2: no copy
-		// of the name, a buffer the size of the stored line) and written over it after
-		char line[ sizeof( acousticsLine ) ];
-		idStr::snPrintf( line, sizeof( line ), "acoustics: %s off (s_acoustics 0)", current->GetMapName() );
-		FreeMapAcoustics();
-		idStr::Copynz( acousticsLine, line, sizeof( acousticsLine ) );
-		common->Printf( "%s\n", acousticsLine );
+		ParkAcoustics( UnhookAcoustics() );
 		return NULL;
 	}
 	if( !current->armed )
@@ -1326,6 +1327,13 @@ void idSoundWorldLocal::Update()
 		smoothLogName[0] = '\0';
 	}
 
+	// before the cut is taken: a bake switched on again comes with the load's own cut, and is armed in this update
+	extern idCVar s_acoustics;
+	if( acousticsParked != NULL && soundSystemLocal.currentSoundWorld == this && s_acoustics.GetInteger() != 0 )
+	{
+		ResumeAcoustics();
+	}
+
 	//puncho - R-E6-6: the cut raised since the last update is true for this update only; a world that is not the playing
 	// one (the old world's extra update in SetPlayingSoundWorld) reports none and leaves the cut for its own next update
 	if( soundSystemLocal.currentSoundWorld == this )
@@ -1479,7 +1487,7 @@ void idSoundWorldLocal::Update()
 					maxGain = Max( maxGain, emitter->channels[c]->hardwareVoice->GetGain() );
 				}
 			}
-			if( !audible )
+			if( !audible && s_drawSounds.GetInteger() < 2 )
 			{
 				continue;
 			}
@@ -2348,6 +2356,8 @@ void idSoundWorldLocal::ReadFromSaveGame( idFile* savefile )
 			// older save's, and the NULL is a no-phase save only
 			SndDistancePhase_Restored( channel->phase, ( phases && phaseRead ) ? &savedPhase : NULL, loadTime,
 									   loadTime - channel->startTime, pitchNow );
+			// the saved endTime holds the lag up to the save
+			channel->phaseLag = ( channel->endTime > 1 ) ? SndDistancePhase_Lag( channel->phase, loadTime - channel->startTime ) : 0;
 #endif
 		}
 	}

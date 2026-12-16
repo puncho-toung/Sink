@@ -117,6 +117,46 @@ idPlayerProfile::~idPlayerProfile()
 
 /*
 ========================
+StripCfgOnlyCVars
+
+Machine, display, audio-device, and init/restart cvars belong to D3BFGConfig.cfg
+alone and must not be written to or restored from profile.bin.
+========================
+*/
+static void StripCfgOnlyCVars( idDict& cvarDict )
+{
+	// Never sync these cvars with Steam/profile.bin because they require an engine/video restart or name a local device
+	cvarDict.Delete( "r_fullscreen" );
+	cvarDict.Delete( "r_vidMode" );
+	cvarDict.Delete( "r_windowX" );
+	cvarDict.Delete( "r_windowY" );
+	cvarDict.Delete( "r_windowWidth" );
+	cvarDict.Delete( "r_windowHeight" );
+	cvarDict.Delete( "r_customWidth" );
+	cvarDict.Delete( "r_customHeight" );
+	cvarDict.Delete( "r_multisamples" );
+	cvarDict.Delete( "r_antiAliasing" );
+	cvarDict.Delete( "r_supersample" );		// TRACK J ( WP-J32 ): as r_antiAliasing, the method's factor
+	cvarDict.Delete( "r_msaa" );			// TRACK J ( WP-J17 ): as r_antiAliasing, MSAA's count
+	cvarDict.Delete( "r_vkPreferFastSync" );
+	cvarDict.Delete( "r_shadowCacheSize" );
+	cvarDict.Delete( "com_engineHz" );
+	cvarDict.Delete( "s_device" );
+
+	for( int i = cvarDict.GetNumKeyVals() - 1; i >= 0; --i )
+	{
+		const idKeyValue* kv = cvarDict.GetKeyVal( i );
+		const idCVar* cvar = cvarSystem->Find( kv->GetKey().c_str() );
+		if( cvar != NULL && ( cvar->GetFlags() & ( CVAR_INIT | CVAR_ROM ) ) != 0 )
+		{
+			idStr key = kv->GetKey();
+			cvarDict.Delete( key.c_str() );
+		}
+	}
+}
+
+/*
+========================
 idPlayerProfile::Serialize
 ========================
 */
@@ -150,18 +190,15 @@ bool idPlayerProfile::Serialize( idSerializer& ser )
 
 	// Archived cvars (all the menu settings for Doom3 are archived cvars)
 	idDict cvarDict;
-	cvarSystem->MoveCVarsToDict( CVAR_ARCHIVE, cvarDict );
+	if( !ser.IsReading() )
+	{
+		cvarSystem->MoveCVarsToDict( CVAR_ARCHIVE, cvarDict );
+		StripCfgOnlyCVars( cvarDict );
+	}
 	cvarDict.Serialize( ser );
 	if( ser.IsReading() )
 	{
-		// Never sync these cvars with Steam because they require an engine or video restart
-		cvarDict.Delete( "r_fullscreen" );
-		cvarDict.Delete( "r_vidMode" );
-		cvarDict.Delete( "r_multisamples" );
-		cvarDict.Delete( "r_antiAliasing" );
-		cvarDict.Delete( "r_supersample" );		// TRACK J ( WP-J32 ): as r_antiAliasing, the method's factor
-		cvarDict.Delete( "r_msaa" );			// TRACK J ( WP-J17 ): as r_antiAliasing, MSAA's count
-		cvarDict.Delete( "com_engineHz" );
+		StripCfgOnlyCVars( cvarDict );
 		cvarSystem->SetCVarsFromDict( cvarDict );
 		common->StartupVariable( NULL );
 	}

@@ -494,6 +494,10 @@ public:
 	virtual bool			QueryDistance( const sndDistanceQuery_t& in, sndDistanceResult_t& out ) const = 0;
 	virtual const sndEnergyPreset_t* GetEnergyPresets( int& count ) const = 0;
 	virtual bool			RefreshDistance( const sndDistanceEdit_t* edits, int count ) = 0;
+
+	// the user's own mute ( the sound editor's box ): SetMute follows the window's focus every frame and would undo it
+	virtual void			SetUserMute( bool mute ) = 0;
+	virtual bool			IsUserMuted() const = 0;
 #endif
 };
 

@@ -54,7 +54,7 @@ namespace SystemOptions
 bool	Open();
 
 // closes the panel: saves the config if a value changed, and offers a restart for a setting that needs one
-void	Close();
+void	Close( bool offerRestart = true );
 
 bool	IsOpen();
 

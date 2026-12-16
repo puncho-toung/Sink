@@ -327,6 +327,11 @@ idEvent* idEvent::Take( const idEventDef* evdef )
 	if( eventsAllocated > eventsHighWater )
 	{
 		eventsHighWater = eventsAllocated;
+		if( eventsHighWater == MAX_EVENTS * 3 / 4 )
+		{
+			// the high water starts again with each map, so once a map; a full pool is an Error that ends the map
+			gameLocal.Warning( "event pool three quarters full: %d of MAX_EVENTS %d (listEvents shows the queues)", eventsHighWater, MAX_EVENTS );
+		}
 	}
 	return ev;
 }

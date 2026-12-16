@@ -184,6 +184,11 @@ public:
 	idDict		dict;			// ToDict's dict of the last commit ("" = delete the key)
 };
 
+// The map of the console's save commands ( idMapFile::WriteLevelEdits with wholeMap ): the point entities of 'edited' that were
+// changed, added or removed since it was parsed go into the text of its .map, written to 'target' ( no extension; that map or
+// a new one ). All else, TrenchBroom's groups and layers too, stays as it is. False, said, when nothing was written
+bool		SaveMapEdits( const idMapFile& edited, const char* target );
+
 /*
 The frame between the pose the editor stores (the spawn dict's) and the world. idLight keeps the
 render light at the dict's pose relative to the entity frame E the same dict gives, and moves it with
@@ -327,6 +332,8 @@ private:
 	// is a panel Apply not yet saved (Ctrl+S / Save Map); nothing writes it on its own
 	idList<LightCommit>	committed;
 	idStr				lastWarning;
+	bool				closeAsked;				// ConfirmClose has said what a close drops, and nothing was applied or saved since
+	ID_TIME_T			mapTimeAtOpen;			// the time of the .map the level was read from ( Flush: whether it changed on disk since )
 
 	// plan 3.1 easy mode; outside Reset() because a selection re-enters Init -> Reset from RunFrame,
 	// and Init resets only the per-light part (D31)
@@ -406,6 +413,9 @@ private:
 		lightIsNew = false;
 		duplicateIsNew = false;
 
+		closeAsked = false;
+		mapTimeAtOpen = FILE_NOT_FOUND_TIMESTAMP;
+
 		editorOpen = false;
 		easyMode = true;
 		easyState = EASY_NONE;
@@ -457,6 +467,8 @@ public:
 	{
 		return editorOpen;
 	}
+
+	bool				ConfirmClose();
 
 	inline bool			EasyModeActive() const
 	{

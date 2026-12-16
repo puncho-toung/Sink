@@ -334,7 +334,7 @@ bool idSoundDecoder_Vorbis::Open( const char* fileName )
 		vorbisFile = nullptr;
 		fileSystem->CloseFile( mhmmio );
 		mhmmio = nullptr;
-		common->FatalError( "ov_openFile failed" );
+		common->Warning( "%s is not an Ogg Vorbis file, the missing sound plays for it; put a good one there, then reloadSounds", fileName );
 		return false;
 	}
 

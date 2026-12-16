@@ -771,6 +771,8 @@ void idCmdSystemLocal::ExecuteCommandBuffer()
 		// find a \n or ; line break
 		text = ( char* )textBuf;
 
+		// a // comment goes to the end of its line, as TokenizeString reads it: a ; inside it starts no command
+		bool comment = false;
 		quotes = 0;
 		for( i = 0; i < textLength; i++ )
 		{
@@ -778,7 +780,11 @@ void idCmdSystemLocal::ExecuteCommandBuffer()
 			{
 				quotes++;
 			}
-			if( !( quotes & 1 ) &&  text[i] == ';' )
+			if( !( quotes & 1 ) && text[i] == '/' && i + 1 < textLength && text[i + 1] == '/' && ( i == 0 || text[i - 1] == ' ' || text[i - 1] == '\t' ) )
+			{
+				comment = true;
+			}
+			if( !( quotes & 1 ) && !comment && text[i] == ';' )
 			{
 				break;	// don't break if inside a quoted string
 			}

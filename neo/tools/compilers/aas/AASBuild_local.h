@@ -82,6 +82,7 @@ enum aasBuildResult_t
 	AAS_BUILD_OK,
 	AAS_BUILD_SKIPPED,
 	AAS_BUILD_WRITE_FAILED,
+	AAS_BUILD_MAP_CHANGED,	// the .map was saved anew since dmap read it
 	AAS_BUILD_UNUSED	//puncho - R2 router: no entity uses the type, no file written (with seeds: the file was removed)
 };
 
@@ -92,7 +93,7 @@ public:
 	idAASBuild();
 	~idAASBuild();
 //puncho start - P2b.3.8: useSeeds; TC1: the result
-	aasBuildResult_t	Build( const idStr& fileName, const idAASSettings* settings, bool useSeeds = false );
+	aasBuildResult_t	Build( const idStr& fileName, const idAASSettings* settings, bool useSeeds = false, const idMapFile* compiledMap = NULL );
 //puncho end - P2b.3.8
 	aasBuildResult_t	BuildReachability( const idStr& fileName, const idAASSettings* settings );
 	void					Shutdown();

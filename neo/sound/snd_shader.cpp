@@ -201,6 +201,8 @@ bool idSoundShader::ParseShader( idLexer& src )
 
 	speakerMask = 0;
 	altSound = NULL;
+	leadin = false;		// a reloaded declaration may no longer have one
+	leadinVolume = 0;
 
 	entries.Clear();
 
