@@ -128,6 +128,7 @@ AvboitPass::AvboitPass( nvrhi::IDevice* device )
 	, m_FragmentAtomicsSupported( false )
 	, m_IndependentBlendSupported( false )
 	, m_ShadersLoaded( false )
+	, m_ShadersOwed( false )
 	, m_LayoutsCreated( false )
 	, m_ActiveForView( false )
 	, m_HasAlphaThisView( false )
@@ -634,8 +635,9 @@ void AvboitPass::BeginView( const viewDef_t* viewDef )
 	m_AlphaDraws.SetNum( 0 );
 	m_AdditiveDraws.SetNum( 0 );
 
-	if( !m_ShadersLoaded && m_Device != nullptr )
+	if( m_ShadersOwed && m_Device != nullptr )
 	{
+		m_ShadersOwed = false;
 		LoadShaders();
 		if( !m_LayoutsCreated )
 		{
@@ -2401,6 +2403,7 @@ void AvboitPass::ResetPipelines()
 		}
 	}
 	m_ShadersLoaded = false;
+	m_ShadersOwed = true;
 }
 
 int64 AvboitPass::HeldBytes() const

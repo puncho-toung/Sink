@@ -62,6 +62,7 @@ public:
 	static void				ResizeFramebuffers( bool reloadImages = true );
 	static void				ReloadImages();
 	static nvrhi::IFramebuffer* CaptureTargetFBO( idImage* image, int width, int height, bool linearHdr = false );
+	static void				FreeCaptureTargets();
 
 	void					Bind();
 	bool					IsBound();
@@ -82,6 +83,11 @@ public:
 	uint32_t				GetFramebuffer() const
 	{
 		return frameBuffer;
+	}
+
+	const char*				GetName() const
+	{
+		return fboName.c_str();
 	}
 
 	int						GetWidth() const

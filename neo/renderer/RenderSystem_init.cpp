@@ -79,7 +79,12 @@ idCVar r_debugContext( "r_debugContext", "0", CVAR_RENDERER, "Enable various lev
 	idCVar r_graphicsAPI( "r_graphicsAPI", "vulkan", CVAR_RENDERER | CVAR_ROM | CVAR_STATIC | CVAR_NEW, "Specifies the graphics api to use (vulkan)" );
 #endif
 
-idCVar r_useValidationLayers( "r_useValidationLayers", "1", CVAR_INTEGER | CVAR_INIT | CVAR_NEW, "1 is just the NVRHI and 2 will turn on additional DX12, VK validation layers" );
+#if defined( _DEBUG )
+	#define DEFAULT_VALIDATION_LAYERS "1"
+#else
+	#define DEFAULT_VALIDATION_LAYERS "0"
+#endif
+idCVar r_useValidationLayers( "r_useValidationLayers", DEFAULT_VALIDATION_LAYERS, CVAR_INTEGER | CVAR_INIT | CVAR_NEW, "0 = none ( the default but in Debug builds ), 1 = NVRHI checks every call and stops the engine on a wrong one ( the default in Debug builds ), 2 = the DX12 or VK validation layers too" );
 
 // RB: disabled 16x MSAA
 // ---- TRACK J ( WP-J32 ): SMAA removed ( the owner's word, plan row 367 ); the owner's list: 1 SSAA, 2 TAA. A config saved
@@ -3118,6 +3123,7 @@ idRenderSystemLocal::Clear
 void idRenderSystemLocal::Clear()
 {
 	drawSurfClampWarned = false;
+	levelReadyFrame = INT_MAX - 2;
 	registered = false;
 	frameCount = 0;
 	viewCount = 0;
@@ -4289,7 +4295,8 @@ void idRenderSystemLocal::BeginLevelLoad()
 	drawSurfClampWarned = false;
 	backEnd.shadowAtlasFailedHighWater = 0;
 	// clear binding sets for previous level images and light data #676
-	backEnd.ClearCaches();
+	levelReadyFrame = INT_MAX - 2;
+	backEnd.ClearCaches( true );
 
 	globalImages->BeginLevelLoad();
 	renderModelManager->BeginLevelLoad();
@@ -4332,6 +4339,17 @@ void idRenderSystemLocal::EndLevelLoad()
 {
 	renderModelManager->EndLevelLoad();
 	globalImages->EndLevelLoad();
+
+	for( int i = 0; i < worlds.Num(); i++ )
+	{
+		// not the engine's start, which ends here too with no level loaded
+		if( !worlds[i]->mapName.IsEmpty() )
+		{
+			backEnd.WarmUpPipelines();
+			break;
+		}
+	}
+	levelReadyFrame = frameCount;
 }
 
 /*

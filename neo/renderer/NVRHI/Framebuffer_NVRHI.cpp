@@ -354,17 +354,55 @@ Framebuffer* R_SmaaBlendFBO()
 // ---- TRACK K end ----
 
 // ---- Package 1 (Item 5): dynamic capture target cache for CopyRender (remoteRenderMap, mirrorRenderMap, xrayRenderMap) ----
+// One image takes captures of several sizes: every remote camera and mirror texture is captured into _scratch at the size its
+// material names, two of them in one view where both are seen. Each size keeps its texture, parked here while the image holds
+// another one, so a change of size makes nothing, frees nothing and leaves every binding set valid
 struct captureTargetEntry_t
 {
 	idImage*					image;
-	nvrhi::ITexture*			texture;
-	nvrhi::FramebufferHandle	fb;
+	nvrhi::TextureHandle		texture;
+	nvrhi::FramebufferHandle	fb;				// NULL until it is captured into
+	bool						parked;			// the image holds another texture now
+#if defined( USE_AMD_ALLOCATOR )
+	VkImage						vkImage;		// the memory of a parked texture; the image has it otherwise
+	VmaAllocation				allocation;
+#endif
 };
+
+static const int MAX_PARKED_CAPTURE_TARGETS = 8;
 
 static idList< captureTargetEntry_t > captureTargetCache;
 
-static void R_CaptureTargetsFree()
+static bool R_CaptureTargetFits( nvrhi::ITexture* tex, int width, int height, nvrhi::Format format )
 {
+	if( tex == NULL )
+	{
+		return false;
+	}
+	const nvrhi::TextureDesc& desc = tex->getDesc();
+	return desc.isRenderTarget
+		   && ( int )desc.width == width
+		   && ( int )desc.height == height
+		   && desc.mipLevels == 1
+		   && desc.sampleCount == 1
+		   && desc.format == format;
+}
+
+// the caller drops the binding sets, which may name a parked texture
+void Framebuffer::FreeCaptureTargets()
+{
+#if defined( USE_AMD_ALLOCATOR )
+	for( int i = 0; i < captureTargetCache.Num(); i++ )
+	{
+		const captureTargetEntry_t& entry = captureTargetCache[i];
+		if( entry.parked && entry.vkImage != VK_NULL_HANDLE )
+		{
+			// destroyed once the frames in flight are done with it, as idImage::PurgeImage does
+			idImage::imageGarbage[ idImage::garbageIndex ].Append( entry.vkImage );
+			idImage::allocationGarbage[ idImage::garbageIndex ].Append( entry.allocation );
+		}
+	}
+#endif
 	captureTargetCache.Clear();
 }
 
@@ -378,78 +416,122 @@ nvrhi::IFramebuffer* Framebuffer::CaptureTargetFBO( idImage* image, int width, i
 	const nvrhi::Format expectedFormat = linearHdr ? nvrhi::Format::RGBA16_FLOAT : nvrhi::Format::RGBA8_UNORM;
 	const textureUsage_t expectedUsage = linearHdr ? TD_RGBA16F : TD_LOOKUP_TABLE_RGBA;
 
-	nvrhi::ITexture* tex = image->GetTextureHandle().Get();
-	const bool hadTexture = ( tex != NULL );
-	bool valid = hadTexture;
-	if( valid )
-	{
-		const nvrhi::TextureDesc& desc = tex->getDesc();
-		valid = desc.isRenderTarget
-				&& ( int )desc.width == width
-				&& ( int )desc.height == height
-				&& desc.mipLevels == 1
-				&& desc.sampleCount == 1
-				&& desc.format == expectedFormat;
-	}
+	nvrhi::ITexture* tex = image->texture.Get();
 
-	if( !valid )
+	// the entry of the texture the image holds. One of a texture it held and lost another way ( a reload ) is dead
+	int held = -1;
+	int numParked = 0;
+	for( int i = captureTargetCache.Num() - 1; i >= 0; i-- )
 	{
-		R_ForgetBoundImage( image );
-		for( int i = captureTargetCache.Num() - 1; i >= 0; i-- )
+		const captureTargetEntry_t& entry = captureTargetCache[i];
+		if( entry.parked )
 		{
-			if( captureTargetCache[i].image == image )
+			numParked++;
+		}
+		else if( entry.image == image )
+		{
+			if( entry.texture.Get() == tex )
+			{
+				held = i;
+			}
+			else
 			{
 				captureTargetCache.RemoveIndex( i );
+				held = ( held > i ) ? held - 1 : held;
 			}
 		}
-		image->PurgeImage();
-		image->DeferredPurgeImage();
-		image->opts.format = FMT_NONE;
-		image->opts.colorFormat = CFM_DEFAULT;
-		image->GenerateImage( NULL, width, height, TF_LINEAR, TR_CLAMP, expectedUsage, nullptr, true, false, 1 );
-		if( hadTexture )
+	}
+
+	if( !R_CaptureTargetFits( tex, width, height, expectedFormat ) )
+	{
+		R_ForgetBoundImage( image );
+		if( backEnd.SsrRtUsesImage( image ) )
 		{
-			backEnd.DropBindingSets();
 			backEnd.SsrRtInvalidateImages();
 		}
-		else
+
+		if( tex != NULL )
 		{
-			backEnd.ResetGraphicsStateCache();
+			if( held == -1 )
+			{
+				captureTargetEntry_t entry = {};
+				entry.image = image;
+				entry.texture = image->texture;
+				held = captureTargetCache.Append( entry );
+			}
+			captureTargetEntry_t& entry = captureTargetCache[held];
+			entry.parked = true;
+#if defined( USE_AMD_ALLOCATOR )
+			entry.vkImage = image->image;
+			entry.allocation = image->allocation;
+			image->image = VK_NULL_HANDLE;
+			image->allocation = NULL;
+#endif
+			image->texture.Reset();
+			numParked++;
+			held = -1;
 		}
-		tex = image->GetTextureHandle().Get();
+
+		for( int i = 0; i < captureTargetCache.Num(); i++ )
+		{
+			captureTargetEntry_t& entry = captureTargetCache[i];
+			if( entry.parked && entry.image == image && R_CaptureTargetFits( entry.texture.Get(), width, height, expectedFormat ) )
+			{
+				entry.parked = false;
+				image->texture = entry.texture;
+#if defined( USE_AMD_ALLOCATOR )
+				image->image = entry.vkImage;
+				image->allocation = entry.allocation;
+				entry.vkImage = VK_NULL_HANDLE;
+				entry.allocation = NULL;
+#endif
+				image->opts.width = width;
+				image->opts.height = height;
+				held = i;
+				break;
+			}
+		}
+
+		if( held == -1 )
+		{
+			if( numParked > MAX_PARKED_CAPTURE_TARGETS )
+			{
+				FreeCaptureTargets();
+				backEnd.DropBindingSets();
+			}
+			image->PurgeImage();
+			image->DeferredPurgeImage();
+			image->opts.format = FMT_NONE;
+			image->opts.colorFormat = CFM_DEFAULT;
+			image->GenerateImage( NULL, width, height, TF_LINEAR, TR_CLAMP, expectedUsage, nullptr, true, false, 1 );
+		}
+		backEnd.ResetGraphicsStateCache();
+
+		tex = image->texture.Get();
 		if( tex == NULL )
 		{
 			return NULL;
 		}
 	}
 
-	for( int i = 0; i < captureTargetCache.Num(); i++ )
+	if( held == -1 )
 	{
-		if( captureTargetCache[i].image == image )
-		{
-			if( captureTargetCache[i].texture == tex && captureTargetCache[i].fb )
-			{
-				return captureTargetCache[i].fb.Get();
-			}
-			captureTargetCache[i].texture = tex;
-			captureTargetCache[i].fb = deviceManager->GetDevice()->createFramebuffer(
-				nvrhi::FramebufferDesc().addColorAttachment( tex ) );
-			return captureTargetCache[i].fb.Get();
-		}
+		captureTargetEntry_t entry = {};
+		entry.image = image;
+		entry.texture = image->texture;
+		held = captureTargetCache.Append( entry );
 	}
-
-	captureTargetEntry_t entry;
-	entry.image = image;
-	entry.texture = tex;
-	entry.fb = deviceManager->GetDevice()->createFramebuffer(
-		nvrhi::FramebufferDesc().addColorAttachment( tex ) );
-	captureTargetCache.Append( entry );
-	return entry.fb.Get();
+	captureTargetEntry_t& target = captureTargetCache[held];
+	if( !target.fb )
+	{
+		target.fb = deviceManager->GetDevice()->createFramebuffer( nvrhi::FramebufferDesc().addColorAttachment( tex ) );
+	}
+	return target.fb.Get();
 }
 
 void Framebuffer::Shutdown()
 {
-	R_CaptureTargetsFree();
+	FreeCaptureTargets();
 	framebuffers.DeleteContents( true );
 	ldrDepthTexture = nullptr;		// TRACK J ( WP-J32 )
 	// ---- TRACK J ( WP-J17 ): MSAA's targets; the count decided again when they are made next ----
@@ -468,7 +550,7 @@ void Framebuffer::Shutdown()
 void Framebuffer::ResizeFramebuffers( bool reloadImages )
 {
 	backEnd.ClearCaches();
-	R_CaptureTargetsFree();
+	FreeCaptureTargets();
 
 	// RB: FIXME I think allocating new Framebuffers lead to a memory leak
 	framebuffers.DeleteContents( true );
@@ -653,7 +735,7 @@ void Framebuffer::ReloadImages()
 	globalImages->accumImage->Reload( false, backEnd.commandList );
 	backEnd.commandList->close();
 	deviceManager->GetDevice()->executeCommandList( backEnd.commandList );
-	R_CaptureTargetsFree();
+	FreeCaptureTargets();
 }
 
 void Framebuffer::Bind()

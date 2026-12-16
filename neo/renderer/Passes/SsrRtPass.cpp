@@ -3341,6 +3341,18 @@ void SsrRtPass::InvalidateImages( bool waitIdle )
 	}
 }
 
+bool SsrRtPass::UsesImage( const idImage* image ) const
+{
+	for( int i = 0; i < m_Images.Num(); i++ )
+	{
+		if( m_Images[i] == image )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 void SsrRtPass::InvalidateModel( uint64 modelId, uint32 geomGen, int retireSlot )
 {
 	if( modelId == 0 )

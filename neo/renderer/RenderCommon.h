@@ -1676,6 +1676,7 @@ public:
 	virtual const emptyCommand_t* 	SwapCommandBuffers_FinishCommandBuffers();
 
 	virtual void			RenderCommandBuffers( const emptyCommand_t* commandBuffers );
+	virtual void			PresentFrame();
 	virtual bool			HasPendingView() const;	//puncho - E-R43-18 (2R R4.3 follow-up)
 	virtual void			TakeScreenshot( int width, int height, const char* fileName, renderView_t* ref );
 	virtual bool			IsTakingScreenshot()
@@ -1776,6 +1777,7 @@ public:
 	viewDef_t* 				viewDef;
 
 	bool					drawSurfClampWarned;
+	int						levelReadyFrame;		// frameCount at the end of the last level load ( R_SlowCreate )
 	performanceCounters_t	pc;					// performance counters
 
 	// ---- TRACK T ( WP-T2 ) ----
@@ -1836,6 +1838,7 @@ public:
 private:
 	bool					bInitialized;
 	bool					omitSwapBuffers;
+	bool					framePresented;		// PresentFrame ran since the last swap
 };
 
 extern idRenderSystemLocal	tr;

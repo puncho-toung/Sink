@@ -266,6 +266,7 @@ public:
 	static void	QueueInvalidateModel( uint64 modelId, uint32 geomGen );
 
 	bool	IsValid() const { return m_Valid; }
+	bool	UsesImage( const idImage* image ) const;		// its texture is in the bindless table
 	bool	PrebuildNewModels( nvrhi::ICommandList* commandList, const viewDef_t* viewDef );
 	bool	Execute( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, SsrPass* ssrPass, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, nvrhi::ITexture* fogVolume, nvrhi::ITexture* fogResolved, int frameIndex, bool chainWhole, int planarRayLevel );
 	void	ProfileZoneBegin( nvrhi::ICommandList* commandList, ssrRtProfileZone_t zone );

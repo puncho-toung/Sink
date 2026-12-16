@@ -9540,13 +9540,6 @@ void idRenderBackend::DrawMotionVectors()
 	renderLog.OpenMainBlock( MRB_MOTION_VECTORS );
 	renderLog.OpenBlock( "Render_MotionVectors" );
 
-	DrawMotionVectorMask();
-
-	globalFramebuffers.taaMotionVectorsFBO->Bind();
-
-	commandList->clearTextureFloat( globalImages->taaMotionVectorsImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.f ) );
-	ResetGraphicsStateCache();
-
 	// in stereo rendering, each eye needs to get a separate previous frame mvp
 	int mvpIndex = ( viewDef->renderView.viewEyeBuffer == 1 ) ? 1 : 0;
 
@@ -9598,6 +9591,19 @@ void idRenderBackend::DrawMotionVectors()
 		}
 	}
 
+	// the weapon's mask is the colour's alpha, which only the draw below reads where TAA takes the main view: TAA reads the colour
+	// and writes an alpha of 1. Any other view may hand the alpha on ( the tonemap, the portal sky's copy ) and keeps the mask
+	const bool drawVectors = r_taaMotionVectors.GetBool() && prevViewsValid && cameraMoved;
+	if( drawVectors || !viewDef->isMainView || !R_SupersampleViewTaa( viewDef ) )
+	{
+		DrawMotionVectorMask();
+	}
+
+	globalFramebuffers.taaMotionVectorsFBO->Bind();
+
+	commandList->clearTextureFloat( globalImages->taaMotionVectorsImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.f ) );
+	ResetGraphicsStateCache();
+
 	// make sure rpWindowCoord is set even without post processing surfaces in the view
 	int x = viewDef->viewport.x1;
 	int y = viewDef->viewport.y1;
@@ -9612,7 +9618,7 @@ void idRenderBackend::DrawMotionVectors()
 	windowCoordParm[3] = h;
 	SetFragmentParm( RENDERPARM_WINDOWCOORD, windowCoordParm ); // rpWindowCoord
 
-	if( r_taaMotionVectors.GetBool() && prevViewsValid && cameraMoved )
+	if( drawVectors )
 	{
 		RB_SetMVP( motionMatrix );
 
@@ -10247,8 +10253,14 @@ void idRenderBackend::SsrTraceView( const viewDef_t* _viewDef )
 		{
 			ssrPass->ClearResolved( commandList );
 		}
-		bool depthReady = ssrView && !ssrRaysView;
-		if( !depthReady )
+		// the planar pass reads the last frame's picture. SsrViewBegin asked for none, as the fill needs none: from here on this
+		// view keeps its own for the next one, and the pass runs where there is one ( without it, it writes zeros alone )
+		pprWantPrevColor = true;
+		ssrWantColorChain = true;
+		const bool historyValid = pprPass->PrevColorValidFor( ssrFrameIndex, hiZDesc.width, hiZDesc.height )
+								  && ssrPass->ColorValidFor( ssrFrameIndex, hiZDesc.width, hiZDesc.height );
+		bool depthReady = historyValid && ssrView && !ssrRaysView;
+		if( historyValid && !depthReady )
 		{
 			depthReady = ssrPass->BuildDepth( commandList, hiZ, _viewDef->viewport, true, true, false, ssrFrameIndex );
 		}
@@ -12318,7 +12330,9 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		}
 		ResetGraphicsStateCache();
 		msaaActive = true;
-		msaaDepthOnlyEligible = !msaaSeed && !debugClear;
+		// the prepass without a colour target leaves the clear's colour, which must then be the black it would have drawn: r_clear 2,
+		// the default, clears to that black too
+		msaaDepthOnlyEligible = !msaaSeed && ( !debugClear || ( clear[0] == 0.0f && clear[1] == 0.0f && clear[2] == 0.0f ) );
 	}
 	// ---- END TRACK J ----
 	FillDepthBufferFast( drawSurfs, numDrawSurfs );
@@ -14849,6 +14863,9 @@ static void R_SkinCensusPrint()
 	common->Printf( "  bindSet0New  : last %5llu | avg/f %7.2f | total %llu (skinned layouts, set index 0 only)\n",
 					( unsigned long long )last.bindSkinnedCreated, ( double )sum.bindSkinnedCreated * invFrames,
 					( unsigned long long )sum.bindSkinnedCreated );
+	int bindingSets, bindingBuckets, bindingMade, bindingDropped;
+	backEnd.GetBindingSetStats( bindingSets, bindingBuckets, bindingMade, bindingDropped );
+	common->Printf( "  bindingSets  : %d held in %d buckets | %d made, %d dropped since the cache was cleared\n", bindingSets, bindingBuckets, bindingMade, bindingDropped );
 	common->Printf( "  jointBufBytes: last %7llu B (%6.2f KiB) | avg/f %8.1f B (%6.2f KiB, %.3f MiB) | peak %llu B (%.2f KiB)\n",
 					( unsigned long long )last.jointBufferBytes, ( double )last.jointBufferBytes / 1024.0,
 					( double )sum.jointBufferBytes * invFrames, ( double )sum.jointBufferBytes * invFrames / 1024.0,

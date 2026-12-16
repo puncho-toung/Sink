@@ -41,11 +41,29 @@ public:
 	nvrhi::BindingSetHandle GetCachedBindingSet( const nvrhi::BindingSetDesc& desc, nvrhi::IBindingLayout* layout );
 	nvrhi::BindingSetHandle GetOrCreateBindingSet( const nvrhi::BindingSetDesc& desc, nvrhi::IBindingLayout* layout );
 
+	// Once a frame: lets go of sets nothing asked for in BINDING_SET_KEEP_FRAMES. A skinned draw's set names the place of its joints
+	// in the frame's buffer, so a fight makes new ones for as long as the map lasts ( 4 KB each )
+	void                    EndFrame();
+	void                    GetStats( int& numSets, int& numBuckets, int& made, int& dropped ) const;
+
 private:
+	struct bindingSetEntry_t
+	{
+		nvrhi::BindingSetHandle		set;
+		int							key;
+		int							lastFrame;
+	};
+
+	int                     FindIndex( const nvrhi::BindingSetDesc& desc, nvrhi::IBindingLayout* layout, int key );
+
 	nvrhi::IDevice*                 device;
-	idList<nvrhi::BindingSetHandle> bindingSets;
+	idList<bindingSetEntry_t>		bindingSets;
 	idHashIndex						bindingHash;
 	idSysMutex                      mutex;
+	int								frame;
+	int								sweep;			// the entry EndFrame looks at next
+	int								numMade;		// since Clear, for skinCensus
+	int								numDropped;
 };
 
 class SamplerCache

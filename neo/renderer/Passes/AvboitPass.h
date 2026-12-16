@@ -146,6 +146,7 @@ private:
 	bool						m_FragmentAtomicsSupported;
 	bool						m_IndependentBlendSupported;
 	bool						m_ShadersLoaded;
+	bool						m_ShadersOwed;		// ResetPipelines let them go: tried once at the next view, a missing one warns once
 	bool						m_LayoutsCreated;
 	bool						m_ActiveForView;
 	bool						m_HasAlphaThisView;

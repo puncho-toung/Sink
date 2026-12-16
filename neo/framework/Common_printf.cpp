@@ -358,7 +358,9 @@ void idCommonLocal::VPrintf( const char* fmt, va_list args )
 		if( logFile )
 		{
 			logFile->Write( msg, strlen( msg ) );
-			logFile->Flush();	// ForceFlush doesn't help a whole lot
+			// the line is the system's from here on and survives a crash of the game. Not Flush: on Windows it waits for the disk,
+			// 8 to 130 ms a line on a hard disk
+			logFile->FlushChecked();
 		}
 	}
 

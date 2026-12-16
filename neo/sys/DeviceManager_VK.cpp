@@ -1647,18 +1647,22 @@ void DeviceManager_VK::BeginFrame()
 {
 	OPTICK_CATEGORY( "Vulkan_BeginFrame", Optick::Category::Wait );
 
-	// SRS - get Vulkan GPU memory usage for display in statistics overlay HUD
-	vk::PhysicalDeviceMemoryProperties2 memoryProperties2;
-	vk::PhysicalDeviceMemoryBudgetPropertiesEXT memoryBudget;
-	memoryProperties2.pNext = &memoryBudget;
-	m_VulkanPhysicalDevice.getMemoryProperties2( &memoryProperties2 );
-
-	VkDeviceSize gpuMemoryAllocated = 0;
-	for( uint32_t i = 0; i < memoryProperties2.memoryProperties.memoryHeapCount; i++ )
+	// SRS - get Vulkan GPU memory usage for display in statistics overlay HUD ( every 16th frame, as DeviceManager_DX12 )
+	static int memoryFrame = 0;
+	if( ( memoryFrame++ & 15 ) == 0 )
 	{
-		gpuMemoryAllocated += memoryBudget.heapUsage[i];
+		vk::PhysicalDeviceMemoryProperties2 memoryProperties2;
+		vk::PhysicalDeviceMemoryBudgetPropertiesEXT memoryBudget;
+		memoryProperties2.pNext = &memoryBudget;
+		m_VulkanPhysicalDevice.getMemoryProperties2( &memoryProperties2 );
+
+		VkDeviceSize gpuMemoryAllocated = 0;
+		for( uint32_t i = 0; i < memoryProperties2.memoryProperties.memoryHeapCount; i++ )
+		{
+			gpuMemoryAllocated += memoryBudget.heapUsage[i];
+		}
+		commonLocal.SetRendererGpuMemoryMB( gpuMemoryAllocated / 1024 / 1024 );
 	}
-	commonLocal.SetRendererGpuMemoryMB( gpuMemoryAllocated / 1024 / 1024 );
 
 	const vk::Result res = m_VulkanDevice.acquireNextImageKHR( m_SwapChain,
 						   std::numeric_limits<uint64_t>::max(), // timeout

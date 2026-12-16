@@ -31,12 +31,20 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "BindingCache.h"
 
+static const int BINDING_SET_KEEP_FRAMES = 600;
+static const int BINDING_SET_SWEEP = 64;		// entries EndFrame looks at
+
 BindingCache::BindingCache()
 	: device( nullptr )
 	, bindingSets()
 	, bindingHash()
 	, mutex()
+	, frame( 0 )
+	, sweep( 0 )
+	, numMade( 0 )
+	, numDropped( 0 )
 {
+	bindingSets.SetGranularity( 1024 );
 }
 
 void BindingCache::Init( nvrhi::IDevice* _device )
@@ -44,25 +52,37 @@ void BindingCache::Init( nvrhi::IDevice* _device )
 	device = _device;
 }
 
+// with the mutex held; -1 where there is none
+int BindingCache::FindIndex( const nvrhi::BindingSetDesc& desc, nvrhi::IBindingLayout* layout, int key )
+{
+	for( int i = bindingHash.First( key ); i != -1; i = bindingHash.Next( i ) )
+	{
+		bindingSetEntry_t& entry = bindingSets[i];
+		// with push constants two layout types can share one desc: a set built for the other layout fails NVRHI's
+		// validation ("does not match the layout")
+		if( entry.key == key && entry.set->getLayout() == layout && *entry.set->getDesc() == desc )
+		{
+			entry.lastFrame = frame;
+			return i;
+		}
+	}
+	return -1;
+}
+
 nvrhi::BindingSetHandle BindingCache::GetCachedBindingSet( const nvrhi::BindingSetDesc& desc, nvrhi::IBindingLayout* layout )
 {
 	size_t hash = 0;
 	nvrhi::hash_combine( hash, desc );
 	nvrhi::hash_combine( hash, layout );
+	const int key = ( int )hash;
 
 	mutex.Lock();
 
 	nvrhi::BindingSetHandle result = nullptr;
-	for( int i = bindingHash.First( hash ); i != -1; i = bindingHash.Next( i ) )
+	const int index = FindIndex( desc, layout, key );
+	if( index != -1 )
 	{
-		nvrhi::BindingSetHandle bindingSet = bindingSets[i];
-		// the bucket holds every entry whose low hash bits match, and with push constants two layout types can share
-		// one desc: a set built for the other layout fails NVRHI's validation ("does not match the layout")
-		if( bindingSet->getLayout() == layout && *bindingSet->getDesc() == desc )
-		{
-			result = bindingSet;
-			break;
-		}
+		result = bindingSets[index].set;
 	}
 
 	mutex.Unlock();
@@ -80,20 +100,15 @@ nvrhi::BindingSetHandle BindingCache::GetOrCreateBindingSet( const nvrhi::Bindin
 	size_t hash = 0;
 	nvrhi::hash_combine( hash, desc );
 	nvrhi::hash_combine( hash, layout );
+	const int key = ( int )hash;
 
 	mutex.Lock();
 
 	nvrhi::BindingSetHandle result = nullptr;
-	for( int i = bindingHash.First( hash ); i != -1; i = bindingHash.Next( i ) )
+	const int index = FindIndex( desc, layout, key );
+	if( index != -1 )
 	{
-		nvrhi::BindingSetHandle bindingSet = bindingSets[i];
-		// the bucket holds every entry whose low hash bits match, and with push constants two layout types can share
-		// one desc: a set built for the other layout fails NVRHI's validation ("does not match the layout")
-		if( bindingSet->getLayout() == layout && *bindingSet->getDesc() == desc )
-		{
-			result = bindingSet;
-			break;
-		}
+		result = bindingSets[index].set;
 	}
 
 	mutex.Unlock();
@@ -108,21 +123,30 @@ nvrhi::BindingSetHandle BindingCache::GetOrCreateBindingSet( const nvrhi::Bindin
 
 		mutex.Lock();
 
-		for( int i = bindingHash.First( hash ); i != -1; i = bindingHash.Next( i ) )
+		const int madeMeanwhile = FindIndex( desc, layout, key );
+		if( madeMeanwhile != -1 )
 		{
-			nvrhi::BindingSetHandle bindingSet = bindingSets[i];
-			if( bindingSet->getLayout() == layout && *bindingSet->getDesc() == desc )
-			{
-				result = bindingSet;
-				break;
-			}
+			result = bindingSets[madeMeanwhile].set;
 		}
-
-		if( !result )
+		else
 		{
 			result = created;
-			int entryIndex = bindingSets.Append( result );
-			bindingHash.Add( hash, entryIndex );
+			const bindingSetEntry_t entry = { created, key, frame };
+			const int entryIndex = bindingSets.Append( entry );
+			numMade++;
+			if( bindingSets.Num() > bindingHash.GetHashSize() )
+			{
+				const int newSize = bindingHash.GetHashSize() * 2;
+				bindingHash.Clear( newSize, newSize );
+				for( int i = 0; i < bindingSets.Num(); i++ )
+				{
+					bindingHash.Add( bindingSets[i].key, i );
+				}
+			}
+			else
+			{
+				bindingHash.Add( key, entryIndex );
+			}
 		}
 
 		mutex.Unlock();
@@ -144,11 +168,53 @@ void BindingCache::Clear()
 	mutex.Lock();
 	for( int i = 0; i < bindingSets.Num(); i++ )
 	{
-		bindingSets[i].Reset();
+		bindingSets[i].set.Reset();
 	}
 	bindingSets.Clear();
 	bindingHash.Clear();
+	sweep = 0;
+	numMade = 0;
+	numDropped = 0;
 	mutex.Unlock();
+}
+
+void BindingCache::EndFrame()
+{
+	mutex.Lock();
+	frame++;
+	for( int i = 0; i < BINDING_SET_SWEEP && bindingSets.Num() > 0; i++ )
+	{
+		if( sweep >= bindingSets.Num() )
+		{
+			sweep = 0;
+		}
+		if( frame - bindingSets[sweep].lastFrame <= BINDING_SET_KEEP_FRAMES )
+		{
+			sweep++;
+			continue;
+		}
+		// the last entry takes its place, and is looked at next. A command list in flight holds its own reference
+		const int last = bindingSets.Num() - 1;
+		bindingHash.Remove( bindingSets[sweep].key, sweep );
+		if( sweep != last )
+		{
+			bindingHash.Remove( bindingSets[last].key, last );
+			bindingSets[sweep] = bindingSets[last];
+			bindingHash.Add( bindingSets[sweep].key, sweep );
+		}
+		bindingSets[last].set.Reset();
+		bindingSets.SetNum( last );
+		numDropped++;
+	}
+	mutex.Unlock();
+}
+
+void BindingCache::GetStats( int& numSets, int& numBuckets, int& made, int& dropped ) const
+{
+	numSets = bindingSets.Num();
+	numBuckets = bindingHash.GetHashSize();
+	made = numMade;
+	dropped = numDropped;
 }
 
 void SamplerCache::Init( nvrhi::IDevice* _device )

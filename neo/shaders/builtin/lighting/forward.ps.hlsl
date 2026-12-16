@@ -1313,6 +1313,9 @@ void main( PS_IN fragment, out PS_OUT result )
 	//diffuseColor = float3( 1.0, 1.0, 1.0 );
 	//diffuseColor = float3( 0.0, 0.0, 0.0 );
 
+	const float matAO = ao;
+
+#if !USE_TRANSLUCENT || USE_TRANSLUCENT_PPR
 	// calculate the screen texcoord in the 0.0 to 1.0 range
 	//float2 screenTexCoord = vposToScreenPosTexCoord( fragment.position.xy );
 	float2 screenTexCoord = fragment.position.xy * pc.rpWindowCoord.xy;
@@ -1321,7 +1324,6 @@ void main( PS_IN fragment, out PS_OUT result )
 	const uint ambientFlags = ( uint )( pc.rpWobbleSkyY.w + 0.5 );
 	const float4 ssaoSample = t_Ssao.Sample( s_LinearClamp, screenTexCoord );
 	const float ssaoScalar = ( ( ambientFlags & 256u ) != 0u ) ? ssaoSample.a : ssaoSample.r;
-	const float matAO = ao;
 	ao = min( ao, ssaoScalar );
 
 	const float3 rawNg = float3( fragment.texcoord4.z, fragment.texcoord5.z, fragment.texcoord6.z );
@@ -1564,6 +1566,7 @@ void main( PS_IN fragment, out PS_OUT result )
         specularScatterMat = specularScatter;
     }
 
+#if !USE_TRANSLUCENT
 	// energy left for diffuse after specular takes its full (multiscatter) share - replaces kD
     float3 diffuseEnergy = float3(1.0, 1.0, 1.0) - specularScatter;
 
@@ -1587,6 +1590,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 	float3 diffuseLight = ( diffuseEnergy * irradiance * diffuseColor ) * diffuseAO * ( effDiffuseModifier * 1.0 );
 	// ---- END TRACK J ----
+#endif
 	
 	// ---- TRACK J ( noLSAO ): the large-scale depth AO ( LargeScaleDepthAO: six taps of the nearest probe's depth cube, the diffuse ambient times lerp( 1, largeAO, 0.5 ) ) is removed by the owner's ruling 35 of 2026-12-03 ----
 
@@ -1802,6 +1806,10 @@ void main( PS_IN fragment, out PS_OUT result )
 		float s = w.x + w.y + w.z;
 		blend = ( s > 0.02 ) ? ( w / s ) : blend;
 	}
+#undef MS_REFL_RAY
+#endif // !USE_TRANSLUCENT || USE_TRANSLUCENT_PPR
+
+#if !USE_TRANSLUCENT
 #if USE_LIGHTGRID
 	[branch]
 	if( passStageA && ( ambientFlags & 4u ) != 0u )
@@ -1827,7 +1835,6 @@ void main( PS_IN fragment, out PS_OUT result )
 			// the march walked along the reflection ray from the fragment, so hitPos sits on that ray; re-project it into each probe
 			float3 hitPos = fragment.texcoord7.xyz + probeReflRay * reflHitDist;
 			probeHitPosForFog = hitPos;
-#undef MS_REFL_RAY
 			dir1 = ( pc.rpTexGen0S.w > 0.0 ) ? normalize( hitPos - pc.rpTexGen0S.xyz ) : reflDir;
 			dir2 = ( pc.rpTexGen0T.w > 0.0 ) ? normalize( hitPos - pc.rpTexGen0T.xyz ) : reflDir;
 			dir3 = ( pc.rpTexGen0Q.w > 0.0 ) ? normalize( hitPos - pc.rpTexGen0Q.xyz ) : reflDir;
@@ -1956,7 +1963,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 #endif
 	// ---- END TRACK J ----
-#if USE_TRANSLUCENT
+#else
 	// F4 ( D50, C6 ): a lit translucent adds its listed lights alone over what lies behind it ( ONE, ONE ): no ambient,
 	// IBL or SSAO term, and the target's alpha stays as it is ( a legacy interaction adds 1 per light there, which no
 	// pass of the engine reads: F2's review O2-4 )
@@ -2055,9 +2062,14 @@ void main( PS_IN fragment, out PS_OUT result )
 	llSurface.diffuseNoSpecular = diffuseMap;
 	llSurface.specularColor = lerp( _float3( 0.04 ), diffuseMap, llMetallic );
 #else
-	float llRoughness;
 	llSurface.diffuseColor = diffuseMap;
 	llSurface.diffuseNoSpecular = diffuseMap;
+#if KENNY_PBR && !defined( DEBUG_PBR )
+	// Already evaluated above from the same specMapSRGB, rpShadingTune.z and xSpecAdd
+	const float llRoughness = roughness;
+	llSurface.specularColor = specularColor;
+#else
+	float llRoughness;
 	// ---- MS ( S4 ) ----
 #if MS_LIVE || MS_DEF
 	PBRFromSpecmap( specMapSRGB.rgb, llSurface.specularColor, llRoughness, pc.rpShadingTune.z );
@@ -2075,6 +2087,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	llRoughness = ApplySpecularAA( llRoughness, xSpecAdd );		// the _def rows: J12 on by ruling
 #endif
 	// ---- END MS ----
+#endif
 #endif
 #endif // USE_DUAL_LAYER
 	llSurface.rr = llRoughness * llRoughness;

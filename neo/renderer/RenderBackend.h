@@ -169,7 +169,7 @@ public:
 
 	void				CheckCVars();
 
-	void				ClearCaches();
+	void				ClearCaches( bool keepPipelines = false );
 
 	//puncho start - static index (2R R3.3): when a static set of the vertex cache grows, its buffer is replaced by a larger one. The
 	// handles and offsets of the buffers bound last must not outlive the old buffer (idVertexCache::GrowStaticSet calls
@@ -848,8 +848,17 @@ private:
 public:
 
 	void				ResetPipelineCache();
+	void				WarmUpPipelines()
+	{
+		pipelineCache.WarmUp();
+	}
 	void				SsrRtInvalidateWorld( const idRenderWorldLocal* world = NULL );
 	void				SsrRtInvalidateImages();
+	bool				SsrRtUsesImage( const idImage* image ) const;
+	void				GetBindingSetStats( int& numSets, int& numBuckets, int& made, int& dropped ) const
+	{
+		bindingCache.GetStats( numSets, numBuckets, made, dropped );
+	}
 	void				SsrRtInvalidateModel( uint64 modelId, uint32 geomGen );
 	void				SsrRtClearSsrCache();
 	friend void			R_SsrRtPublish();

@@ -77,6 +77,7 @@ idCVar com_deltaTimeClamp( "com_deltaTimeClamp", "50", CVAR_INTEGER, "don't proc
 idCVar com_fixedTic( "com_fixedTic", DEFAULT_FIXED_TIC, CVAR_BOOL, "run a single game frame per render frame" );
 idCVar com_noSleep( "com_noSleep", DEFAULT_NO_SLEEP, CVAR_BOOL, "don't sleep if the game is running too fast" );
 idCVar com_smp( "com_smp", "1", CVAR_BOOL | CVAR_SYSTEM | CVAR_NOCHEAT, "run the game and draw code in a separate thread" );
+idCVar com_drawEarly( "com_drawEarly", "0", CVAR_BOOL | CVAR_SYSTEM | CVAR_NOCHEAT | CVAR_ARCHIVE, "1 = less delay between the mouse and the picture: a finished frame is drawn and shown at once, not beside the next tic ( about 10 ms sooner at 60 tics; where game and drawing together nearly fill a tic, the order of 0 is taken by itself ); 0 = as always" );
 idCVar com_skipGameDraw( "com_skipGameDraw", "0", CVAR_SYSTEM | CVAR_BOOL, "" );
 
 idCVar com_sleepGame( "com_sleepGame", "0", CVAR_SYSTEM | CVAR_INTEGER, "intentionally add a sleep in the game time" );
@@ -210,6 +211,9 @@ static char mapRowsName[128];
 static char mapRowsBuffer[65536];
 static int mapRowsUsed;
 static int mapRowsFlushTime;
+// the age of the input in the picture: from the start of the tic that a frame draws to the end of its Present
+static uint64 drawnListGameStart;		// of the list the back end drew last; 0 once it was shown
+static int64 showAge;
 static unsigned int mapMainAllocations;
 
 //puncho start - P0: one captured switch for the frame's diagnostic sites
@@ -344,6 +348,7 @@ void idCommonLocal::LogMapRows( int tics, bool concurrencyStats ) //puncho - P0
 			mapRowsFile->Printf( ",sceneCopies,sceneCopiesSkipped" );
 			// Stage 0 RT reflection profiling zones (r_ssrRtProfile 1)
 			mapRowsFile->Printf( ",gpuSsrHiZTrace,gpuSsrRtBlas,gpuSsrRtTlas,gpuSsrRtClassify,gpuSsrRtMiss,gpuSsrRtSkin" );
+			mapRowsFile->Printf( ",usShowAge" );
 			// ---- END MS ----
 			mapRowsFile->Printf( "\n" );
 			//puncho end
@@ -542,6 +547,7 @@ void idCommonLocal::LogMapRows( int tics, bool concurrencyStats ) //puncho - P0
 	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu,%llu,%llu,%llu,%llu,%llu",
 							   ( unsigned long long )rtZone[0], ( unsigned long long )rtZone[1], ( unsigned long long )rtZone[2],
 							   ( unsigned long long )rtZone[3], ( unsigned long long )rtZone[4], ( unsigned long long )rtZone[5] );
+	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%lld", ( long long )showAge );
 	// ---- END MS ----
 	// review CN1-3: about 3.65 KB at most since F7a; V6's 22 columns ( V6h: fogIdle ) add at most 22 x 21; WP-J32's one and
 	// WP-J17's twelve ( phase B ) at most 13 x 21: about 4.4 KB of the 8 KB ( MS S-0's one column: 21 more )
@@ -557,7 +563,7 @@ void idCommonLocal::LogMapRows( int tics, bool concurrencyStats ) //puncho - P0
 	if( Sys_Milliseconds() - mapRowsFlushTime >= 1000 )
 	{
 		mapRowsFile->Write( mapRowsBuffer, mapRowsUsed );
-		mapRowsFile->Flush();
+		mapRowsFile->FlushChecked();	// not Flush, which waits for the disk ( LogGateTiming )
 		mapRowsUsed = 0;
 		mapRowsFlushTime = Sys_Milliseconds();
 	}
@@ -1317,6 +1323,11 @@ void idCommonLocal::Frame()
 			renderSystem->SwapCommandBuffers_FinishRendering( &time_frontend, &time_backend, &time_moc, &time_gpu, &stats_backend, &stats_frontend );
 		}
 		frameTiming.finishSyncTime = Sys_Microseconds();
+		if( drawnListGameStart != 0 )
+		{
+			showAge = frameTiming.finishSyncTime - drawnListGameStart;
+			drawnListGameStart = 0;
+		}
 		const int frameAtSwap = renderSystem->GetFrameCount();	//puncho - E-R43-18: the swap's frame, tested before the list is drawn
 
 		// RB: slow down engine in background so it does not eat up so many resources along other 3D tools
@@ -1340,6 +1351,42 @@ void idCommonLocal::Frame()
 			com_engineHz_latched = com_engineHz.GetFloat();
 		}
 		// RB end
+
+		//--------------------------------------------
+		// com_drawEarly: the list the swap returned was finished a wait ago. Drawn and shown here, before the wait for the
+		// next tic, its picture holds input about 10 ms younger than when it is drawn beside that tic. The two orders need
+		// the same frame memory: the front end starts after this either way
+		//--------------------------------------------
+		if( com_drawEarly.GetBool() && !frameSynchronous && renderCommands != NULL && mapSpawned && loadTransition == 0
+				&& com_fixedTic.GetInteger() <= 0 && !com_noSleep.GetBool() )
+		{
+			// in this order the tic, the front end and the back end run one after the other. Three frames in a row that fill a tic
+			// put the parallel order back for a second; one slow frame does not, as each change of order shows a frame too long
+			// or too short
+			static int slowFrames = 0;
+			static int parallelFrames = 0;
+			const uint64 busy = ( mainFrameTiming.finishDrawTime - mainFrameTiming.startGameTime ) + GetRendererBackEndMicroseconds();
+			if( busy > ( uint64 )( 0.85f * 1000000.0f / com_engineHz_latched ) )
+			{
+				slowFrames++;
+				if( slowFrames >= 3 )
+				{
+					parallelFrames = ( int )com_engineHz_latched;
+				}
+			}
+			else
+			{
+				slowFrames = 0;
+				parallelFrames = Max( 0, parallelFrames - 1 );
+			}
+			if( parallelFrames == 0 )
+			{
+				renderSystem->RenderCommandBuffers( renderCommands );
+				renderSystem->PresentFrame();
+				renderCommands = NULL;
+				showAge = Sys_Microseconds() - mainFrameTiming.startGameTime;
+			}
+		}
 
 		//--------------------------------------------
 		// Determine how many game tics we are going to run,
@@ -1453,6 +1500,8 @@ void idCommonLocal::Frame()
 				// not enough time has passed to run a frame, as might happen if
 				// we don't have vsync on, or the monitor is running at 120hz while
 				// com_engineHz is 60, so sleep a bit and check again
+				// This burns a core while it waits, and is meant to: with a Sleep( 1 ) here the processor lowers its clock in the gap,
+				// and one tic in a hundred took 15 ms in place of 3 ( i9-10900K, measured 2026-12-15 )
 				Sys_Sleep( 0 );
 			}
 		}
@@ -1608,6 +1657,10 @@ void idCommonLocal::Frame()
 		// Run the render back end, getting the GPU busy with new commands
 		// ASAP to minimize the pipeline bubble.
 		//----------------------------------------
+		if( renderCommands != NULL )
+		{
+			drawnListGameStart = frameSynchronous ? frameTiming.startGameTime : mainFrameTiming.startGameTime;
+		}
 		renderSystem->RenderCommandBuffers( renderCommands );
 		if( com_sleepRender.GetInteger() > 0 )
 		{

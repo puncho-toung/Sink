@@ -23,5 +23,6 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 */
 
 // WP-PPR2 ( Wave 3C ): pixel stage of translucent planar PPR forward builtin
+// Phase 3 S3: include-stamp for forward.ps.hlsl translucent guard and material reuse ( items 4, 9 ).
 #define USE_TRANSLUCENT_PPR 1
 #include "builtin/lighting/forward.ps.hlsl"

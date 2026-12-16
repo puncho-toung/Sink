@@ -162,6 +162,21 @@ void idRenderSystemLocal::RenderCommandBuffers( const emptyCommand_t* const cmdH
 	resolutionScale.InitForMap( NULL );
 }
 
+/*
+=============
+idRenderSystemLocal::PresentFrame
+=============
+*/
+void idRenderSystemLocal::PresentFrame()
+{
+	if( !IsInitialized() || omitSwapBuffers || framePresented )
+	{
+		return;
+	}
+	backEnd.GL_BlockingSwapBuffers();
+	framePresented = true;
+}
+
 //puncho start - E-R43-18 (2R R4.3 follow-up)
 /*
 =============
@@ -279,7 +294,8 @@ idRenderSystemLocal::idRenderSystemLocal() :
 	zeroOneSphereTriangles( NULL ),
 	testImageTriangles( NULL ),
 	bInitialized( false ),
-	omitSwapBuffers( false )
+	omitSwapBuffers( false ),
+	framePresented( false )
 {
 	Clear();
 }
@@ -696,12 +712,13 @@ void idRenderSystemLocal::SwapCommandBuffers_FinishRendering(
 
 	// keep capturing envprobes completely in the background
 	// and only update the screen when we update the progress bar in the console
-	if( !omitSwapBuffers )
+	if( !omitSwapBuffers && !framePresented )
 	{
 		// wait for our fence to hit, which means the swap has actually happened
 		// We must do this before clearing any resources the GPU may be using
 		backEnd.GL_BlockingSwapBuffers();
 	}
+	framePresented = false;
 
 	// S2 ( D74 ): the backend's shadow-cache results become visible to the frontend here, in every frame, also when a screenshot or a bake passes no counters
 	R_ShadowCachePublish();

@@ -456,6 +456,16 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		layoutTypeAttributes[layoutType].pcSurfLights = false;	// F3: true for the two forward layouts, below
 	}
 
+	memset( renderParmLayoutMask, 0, sizeof( renderParmLayoutMask ) );
+	for( int rp = 0; rp < RENDERPARM_TOTAL; rp++ )
+	{
+		for( int i = 0; i < renderParmLayoutTypes[rp].Num(); i++ )
+		{
+			const int layoutType = renderParmLayoutTypes[rp][i];
+			renderParmLayoutMask[rp][layoutType >> 6] |= 1ull << ( layoutType & 63 );
+		}
+	}
+
 	// RB: isolated render passes can have their own push constant buffer sizes
 	layoutTypeAttributes[BINDING_LAYOUT_MIPMAPGEN].pcEnabled = sizeof( MipmmapGenConstants ) <= deviceManager->GetMaxPushConstantSize();
 	layoutTypeAttributes[BINDING_LAYOUT_TAA_RESOLVE].pcEnabled = sizeof( TemporalAntiAliasingConstants ) <= deviceManager->GetMaxPushConstantSize();
@@ -2631,6 +2641,24 @@ programInfo_t idRenderProgManager::GetProgramInfo( int index )
 	info.bindingLayouts = &prog.bindingLayouts;
 
 	return info;
+}
+
+idStr idRenderProgManager::GetProgramId( int index ) const
+{
+	const renderProg_t& prog = renderProgs[index];
+	idStr id;
+	const int stages[2] = { prog.vertexShaderIndex, prog.fragmentShaderIndex };
+	for( int i = 0; i < 2; i++ )
+	{
+		if( stages[i] >= 0 && stages[i] < shaders.Num() )
+		{
+			id += shaders[stages[i]].name;
+			id += shaders[stages[i]].nameOutSuffix;
+		}
+		id += "|";
+	}
+	id += va( "%d|%d", ( int )prog.vertexLayout, ( int )prog.bindingLayoutType );
+	return id;
 }
 
 bool idRenderProgManager::IsShaderBound() const

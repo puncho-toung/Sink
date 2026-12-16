@@ -672,10 +672,15 @@ void DeviceManager_DX12::BeginFrame()
 	OPTICK_CATEGORY( "DX12_BeginFrame", Optick::Category::Wait );
 
 	// SRS - get DXGI GPU memory usage for display in statistics overlay HUD
-	DXGI_QUERY_VIDEO_MEMORY_INFO memoryInfoLocal = {}, memoryInfoNonLocal = {};
-	m_DxgiAdapter->QueryVideoMemoryInfo( 0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &memoryInfoLocal );
-	m_DxgiAdapter->QueryVideoMemoryInfo( 0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &memoryInfoNonLocal );
-	commonLocal.SetRendererGpuMemoryMB( ( memoryInfoLocal.CurrentUsage + memoryInfoNonLocal.CurrentUsage ) / 1024 / 1024 );
+	// two calls into the kernel for one line of the HUD: every 16th frame is enough
+	static int memoryFrame = 0;
+	if( ( memoryFrame++ & 15 ) == 0 )
+	{
+		DXGI_QUERY_VIDEO_MEMORY_INFO memoryInfoLocal = {}, memoryInfoNonLocal = {};
+		m_DxgiAdapter->QueryVideoMemoryInfo( 0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &memoryInfoLocal );
+		m_DxgiAdapter->QueryVideoMemoryInfo( 0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &memoryInfoNonLocal );
+		commonLocal.SetRendererGpuMemoryMB( ( memoryInfoLocal.CurrentUsage + memoryInfoNonLocal.CurrentUsage ) / 1024 / 1024 );
+	}
 }
 
 nvrhi::ITexture* DeviceManager_DX12::GetCurrentBackBuffer()

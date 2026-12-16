@@ -459,11 +459,9 @@ void idRenderProgManager::SetUniformValue( const renderParm_t rp, const float va
 
 	if( rpChanged )
 	{
-		for( int i = 0; i < renderParmLayoutTypes[rp].Num(); i++ )
-		{
-			// SRS - set flag if uniforms changed for associated binding layout types
-			uniformsChanged[renderParmLayoutTypes[rp][i]] = true;
-		}
+		// SRS - set flag if uniforms changed for associated binding layout types
+		uniformsChanged[0] |= renderParmLayoutMask[rp][0];
+		uniformsChanged[1] |= renderParmLayoutMask[rp][1];
 	}
 }
 
@@ -476,10 +474,8 @@ void idRenderProgManager::ZeroUniforms()
 {
 	memset( uniforms.Ptr(), 0, uniforms.Allocated() );
 
-	for( int i = 0; i < NUM_BINDING_LAYOUTS; i++ )
-	{
-		uniformsChanged[i] = true;
-	}
+	uniformsChanged[0] = ~0ull;
+	uniformsChanged[1] = ~0ull;
 }
 
 /*
@@ -647,12 +643,12 @@ bool idRenderProgManager::CommitConstantBuffer( nvrhi::ICommandList* commandList
 	if( layoutTypeAttributes[bindingLayoutType].pcEnabled )
 	{
 		//puncho - a push is not a pipeline change, so only the layout switch needs the full state rebind
-		return r_decouplePushConstants.GetBool() ? bindingLayoutTypeChanged : ( uniformsChanged[bindingLayoutType] || bindingLayoutTypeChanged );
+		return r_decouplePushConstants.GetBool() ? bindingLayoutTypeChanged : ( UniformsChanged( bindingLayoutType ) || bindingLayoutTypeChanged );
 	}
 	// RB: It would be better to NUM_BINDING_LAYOUTS uniformsChanged entrys but we don't know the current binding layout type when we set the uniforms.
 	// The vkDoom3 backend even didn't bother with this and always fired the uniforms for each draw call.
 	// SRS - Implemented uniformsChanged detection at per-binding layout type granularity
-	else if( uniformsChanged[bindingLayoutType] || bindingLayoutTypeChanged )
+	else if( UniformsChanged( bindingLayoutType ) || bindingLayoutTypeChanged )
 	{
 		renderParmSet_t renderParmSet;
 
@@ -661,7 +657,7 @@ bool idRenderProgManager::CommitConstantBuffer( nvrhi::ICommandList* commandList
 		commandList->writeBuffer( constantBuffer[bindingLayoutType], &renderParmSet, layoutTypeAttributes[bindingLayoutType].rpBufSize );
 		frameCommits[ FroxelFogParmRing( bindingLayoutType ) ]++;		// F3: one version of the layout's ring ( CheckFrameCommits ); V5e: a fog twin's is its base's ( O2-1 )
 
-		uniformsChanged[bindingLayoutType] = false;
+		ClearUniformsChanged( bindingLayoutType );
 
 		// SRS - Writing to a volatile constant buffer no longer ends the renderpass, so indicate state change only if binding layout type has changed
 		//     - for nvrhi Vulkan see related commit https://github.com/NVIDIA-RTX/NVRHI/commit/dafbd407f6fb8b91078da72ca1712dbbd6ac2496
@@ -682,14 +678,14 @@ void idRenderProgManager::CommitPushConstants( nvrhi::ICommandList* commandList,
 
 		commandList->setPushConstants( &renderParmSet, layoutTypeAttributes[bindingLayoutType].rpBufSize );
 
-		uniformsChanged[bindingLayoutType] = false;
+		ClearUniformsChanged( bindingLayoutType );
 	}
 }
 
 //puncho - whether this layout's uniforms are waiting to be pushed ( CommitPushConstants clears the flag ).
 bool idRenderProgManager::PushConstantsDirty( int bindingLayoutType ) const
 {
-	return layoutTypeAttributes[bindingLayoutType].pcEnabled && uniformsChanged[bindingLayoutType];
+	return layoutTypeAttributes[bindingLayoutType].pcEnabled && UniformsChanged( bindingLayoutType );
 }
 
 /*

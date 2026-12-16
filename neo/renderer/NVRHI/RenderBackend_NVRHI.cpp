@@ -321,9 +321,9 @@ void idRenderBackend::Init()
 
 	// Specifies how many levels the quad-tree for managing tiles within tiled shadow map should
 	// have. The higher the value, the smaller the resolution of the smallest used tile will be.
-	// In the current configuration of 8192 resolution and 8 levels, the smallest tile will have
-	// a resolution of 64. 16 is the smallest allowed value for the min tile resolution.
-	const int NUM_QUAD_TREE_LEVELS = 8;
+	// In the current configuration of 8192 resolution and 7 levels, the smallest tile will have
+	// a resolution of 128, the smallest shadowMapResolutions. 16 is the smallest allowed value for the min tile resolution.
+	const int NUM_QUAD_TREE_LEVELS = 7;
 
 	tileMap.Init( r_shadowMapAtlasSize.GetInteger(), MAX_TILE_RES, NUM_QUAD_TREE_LEVELS );
 
@@ -393,6 +393,8 @@ void idRenderBackend::Init()
 void idRenderBackend::Shutdown()
 {
 	// SRS - Clean up NVRHI resources before Sys_Quit(), otherwise non-zero exit code (destructors too late)
+
+	pipelineCache.WriteList( true );
 
 	// Clear all cached pipeline data
 	backEnd.ClearCaches();
@@ -3922,6 +3924,8 @@ void idRenderBackend::GL_EndFrame()
 	// SRS - execute after EndFrame() to avoid need for barrier command list on Vulkan
 	deviceManager->GetDevice()->executeCommandList( commandList );
 
+	bindingCache.EndFrame();
+
 	// update jitter for perspective matrix
 	taaPass->AdvanceFrame();
 
@@ -4326,11 +4330,19 @@ void idRenderBackend::DropBindingSets()
 idRenderBackend::ClearCaches
 
 Clear cached pipeline data when framebuffers get updated or images are reloaded.
+A pipeline holds no image: a level load, which makes no framebuffer anew, keeps them ( their keys hold framebuffers by pointer )
 =============
 */
-void idRenderBackend::ClearCaches()
+void idRenderBackend::ClearCaches( bool keepPipelines )
 {
-	pipelineCache.Clear();
+	if( keepPipelines )
+	{
+		pipelineCache.WriteList( false );
+	}
+	else
+	{
+		pipelineCache.Clear();
+	}
 	bindingCache.Clear();
 	samplerCache.Clear();
 
@@ -4850,7 +4862,13 @@ void idRenderBackend::SetCurrentImage( idImage* image )
 	if( !image->IsLoaded() && !image->IsDefaulted() )
 	{
 		// TODO(Stephen): Fix me.
+		const uint64 start = Sys_Microseconds();
 		image->ActuallyLoadImage( true, commandList );
+		float milliseconds;
+		if( R_SlowCreate( start, milliseconds ) )
+		{
+			common->DPrintf( "frame %d: a draw waited %.1f ms for the image %s\n", idLib::frameNumber, milliseconds, image->GetName() );
+		}
 		ResetGraphicsStateCache();
 	}
 
@@ -5105,6 +5123,11 @@ void idRenderBackend::SsrRtInvalidateWorld( const idRenderWorldLocal* world )
 void idRenderBackend::SsrRtInvalidateImages()
 {
 	SsrRtPass::QueueInvalidateImages();
+}
+
+bool idRenderBackend::SsrRtUsesImage( const idImage* image ) const
+{
+	return ssrRtPass != nullptr && ssrRtPass->UsesImage( image );
 }
 
 void idRenderBackend::SsrRtInvalidateModel( uint64 modelId, uint32 geomGen )

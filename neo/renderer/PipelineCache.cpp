@@ -31,6 +31,11 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "renderer/RenderCommon.h"
 #include "PipelineCache.h"
+#include "sys/DeviceManager.h"
+
+extern DeviceManager* deviceManager;
+
+static idCVar r_pipelineWarmUp( "r_pipelineWarmUp", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "a level load makes the graphics pipelines that earlier runs drew with ( generated/pipelines_*.txt ), so that no draw waits for one in play" );
 
 //puncho - held off until the alternating-key frame-time gate has passed.
 idCVar r_usePipelineMemo( "r_usePipelineMemo", "1", CVAR_RENDERER | CVAR_BOOL, "reuse the last pipeline lookup when state caching is enabled" );
@@ -42,6 +47,13 @@ PipelineCache::PipelineCache()
 	memset( &memoKey, 0, sizeof( memoKey ) );
 	memoPipeline = nullptr;
 	memoValid = false;
+	listRead = false;
+}
+
+bool R_SlowCreate( uint64 startMicroSec, float& milliseconds )
+{
+	milliseconds = ( Sys_Microseconds() - startMicroSec ) * 0.001f;
+	return milliseconds > 2.0f && tr.frameCount > tr.levelReadyFrame + 2;
 }
 
 void PipelineCache::Init( nvrhi::DeviceHandle deviceHandle )
@@ -95,12 +107,35 @@ nvrhi::GraphicsPipelineHandle PipelineCache::FindOrCreatePipeline( const Pipelin
 
 	for( int i = pipelineHash.First( h ); i >= 0; i = pipelineHash.Next( i ) )
 	{
-		if( pipelines[i].first == key )
+		if( pipelines[i].key == key )
 		{
-			return pipelines[i].second;
+			if( !pipelines[i].drawn )
+			{
+				pipelines[i].drawn = true;
+				NoteDrawn( key );
+			}
+			return pipelines[i].pipeline;
 		}
 	}
 
+	const uint64 start = Sys_Microseconds();
+	nvrhi::GraphicsPipelineHandle pipeline = MakePipeline( key );
+	float milliseconds;
+	if( R_SlowCreate( start, milliseconds ) )
+	{
+		common->DPrintf( "frame %d: a draw waited %.1f ms for a pipeline: %s into %s, state %016llx\n", idLib::frameNumber, milliseconds,
+						 renderProgManager.GetProgramId( key.program ).c_str(), key.framebuffer->GetName(), ( unsigned long long )key.state );
+	}
+
+	const pipelineEntry_t entry = { key, pipeline, true };
+	pipelineHash.Add( h, pipelines.Append( entry ) );
+	NoteDrawn( key );
+
+	return pipeline;
+}
+
+nvrhi::GraphicsPipelineHandle PipelineCache::MakePipeline( const PipelineKey& key )
+{
 	nvrhi::GraphicsPipelineDesc pipelineDesc;
 	const programInfo_t progInfo = renderProgManager.GetProgramInfo( key.program );
 	pipelineDesc.setVertexShader( progInfo.vs ).setFragmentShader( progInfo.ps );
@@ -129,11 +164,187 @@ nvrhi::GraphicsPipelineHandle PipelineCache::FindOrCreatePipeline( const Pipelin
 	assert( ( key.state & GLS_DEPTHFUNC_BITS ) != GLS_DEPTHFUNC_GREATER || pipelineDesc.renderState.depthStencilState.depthFunc == ( R_IsReversedDepth( key.framebuffer ) ? nvrhi::ComparisonFunc::Less : nvrhi::ComparisonFunc::Greater ) );
 #endif
 
-	auto pipeline = device->createGraphicsPipeline( pipelineDesc, key.framebuffer->GetApiObject() );
+	return device->createGraphicsPipeline( pipelineDesc, key.framebuffer->GetApiObject() );
+}
 
-	pipelineHash.Add( h, pipelines.Append( { key, pipeline } ) );
+// the list keeps a key that a draw used
+void PipelineCache::NoteDrawn( const PipelineKey& key )
+{
+	const idStr program = renderProgManager.GetProgramId( key.program );
+	for( int i = 0; i < records.Num(); i++ )
+	{
+		pipelineRecord_t& r = records[i];
+		if( r.state == key.state && r.depthBias == key.depthBias && r.slopeBias == key.slopeBias &&
+				r.program == program && r.framebuffer == key.framebuffer->GetName() )
+		{
+			r.drawn = true;
+			return;
+		}
+	}
+	pipelineRecord_t& r = records.Alloc();
+	r.state = key.state;
+	r.depthBias = key.depthBias;
+	r.slopeBias = key.slopeBias;
+	r.framebuffer = key.framebuffer->GetName();
+	r.program = program;
+	r.runsUnused = 0;
+	r.drawn = true;
+}
 
-	return pipeline;
+// the state bits and the layouts' numbers are those of the headers this file was compiled with
+static const char* const PIPELINE_LIST_BUILD = __DATE__ " " __TIME__;
+
+idStr PipelineCache::ListName() const
+{
+	return va( "generated/pipelines_%s.txt", ( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN ) ? "vulkan" : "dx12" );
+}
+
+void PipelineCache::ReadList()
+{
+	listRead = true;
+
+	idLexer src( LEXFL_NOERRORS | LEXFL_NOWARNINGS | LEXFL_NOFATALERRORS | LEXFL_NOSTRINGCONCAT );
+	idToken token;
+	if( !src.LoadFile( ListName() ) || !src.ReadToken( &token ) || token != PIPELINE_LIST_BUILD )
+	{
+		return;
+	}
+	// "state depth-bias slope-bias's-bits runs-unused" "framebuffer" "program"
+	idToken framebuffer, program;
+	while( src.ReadToken( &token ) && src.ReadToken( &framebuffer ) && src.ReadToken( &program ) )
+	{
+		unsigned long long state;
+		int depthBias, runsUnused;
+		unsigned int slopeBits;
+		if( sscanf( token.c_str(), "%llx %d %x %d", &state, &depthBias, &slopeBits, &runsUnused ) != 4 )
+		{
+			return;
+		}
+		float slopeBias;
+		memcpy( &slopeBias, &slopeBits, sizeof( slopeBias ) );
+
+		bool known = false;		// drawn with before the first level was loaded
+		for( int i = 0; i < records.Num() && !known; i++ )
+		{
+			const pipelineRecord_t& r = records[i];
+			known = r.state == state && r.depthBias == depthBias && r.slopeBias == slopeBias && r.program == program && r.framebuffer == framebuffer;
+		}
+		if( !known )
+		{
+			pipelineRecord_t& r = records.Alloc();
+			r.state = state;
+			r.depthBias = depthBias;
+			r.slopeBias = slopeBias;
+			r.framebuffer = framebuffer;
+			r.program = program;
+			r.runsUnused = runsUnused;
+			r.drawn = false;
+		}
+	}
+}
+
+void PipelineCache::WriteList( bool endOfRun )
+{
+	// before the first level is loaded there is nothing to add, and the file's own lines are not read yet
+	if( !listRead || !r_pipelineWarmUp.GetBool() )
+	{
+		return;
+	}
+	idFile* file = fileSystem->OpenFileWrite( ListName(), "fs_savepath" );
+	if( file == NULL )
+	{
+		return;
+	}
+	file->Printf( "\"%s\"\n", PIPELINE_LIST_BUILD );
+	for( int i = 0; i < records.Num(); i++ )
+	{
+		const pipelineRecord_t& r = records[i];
+		const int runsUnused = r.drawn ? 0 : ( r.runsUnused + ( endOfRun ? 1 : 0 ) );
+		if( runsUnused > 10 )
+		{
+			continue;
+		}
+		unsigned int slopeBits;
+		memcpy( &slopeBits, &r.slopeBias, sizeof( slopeBits ) );
+		file->Printf( "\"%016llx %d %08x %d\" \"%s\" \"%s\"\n", ( unsigned long long )r.state, r.depthBias, slopeBits, runsUnused, r.framebuffer.c_str(), r.program.c_str() );
+	}
+	fileSystem->CloseFile( file );
+}
+
+void PipelineCache::WarmUp()
+{
+	if( !listRead )
+	{
+		ReadList();
+	}
+	if( !r_pipelineWarmUp.GetBool() || records.Num() == 0 )
+	{
+		return;
+	}
+
+	idHashIndex programHash;
+	idStrList programs;
+	for( int i = 0; i < renderProgManager.GetNumPrograms(); i++ )
+	{
+		programs.Append( renderProgManager.GetProgramId( i ) );
+		programHash.Add( programHash.GenerateKey( programs[i] ), i );
+	}
+
+	const uint64 start = Sys_Microseconds();
+	int made = 0;
+	int passedOver = 0;
+	bool outOfTime = false;
+	DefaultMessageCallback::GetInstance().BeginSoftErrors();	// what the device refuses is made, or refused, at its draw
+	for( int i = 0; i < records.Num() && !outOfTime; i++ )
+	{
+		const pipelineRecord_t& r = records[i];
+		PipelineKey key;
+		key.state = r.state;
+		key.program = -1;
+		key.depthBias = r.depthBias;
+		key.slopeBias = r.slopeBias;
+		key.framebuffer = Framebuffer::Find( r.framebuffer );
+		const int nameKey = programHash.GenerateKey( r.program );
+		for( int p = programHash.First( nameKey ); p != -1; p = programHash.Next( p ) )
+		{
+			if( programs[p] == r.program )
+			{
+				key.program = p;		// of twins the first made, the last found
+			}
+		}
+		if( key.framebuffer == NULL || key.framebuffer->GetApiObject() == NULL || key.program == -1 || !renderProgManager.GetProgramInfo( key.program ).vs )
+		{
+			passedOver++;
+			continue;
+		}
+
+		const std::size_t h = std::hash<PipelineKey> {}( key );
+		bool held = false;
+		for( int p = pipelineHash.First( h ); p >= 0 && !held; p = pipelineHash.Next( p ) )
+		{
+			held = ( pipelines[p].key == key );
+		}
+		if( held )
+		{
+			continue;
+		}
+		nvrhi::GraphicsPipelineHandle pipeline = MakePipeline( key );
+		if( !pipeline )
+		{
+			passedOver++;
+			continue;
+		}
+		const pipelineEntry_t entry = { key, pipeline, false };
+		pipelineHash.Add( h, pipelines.Append( entry ) );
+		made++;
+		outOfTime = ( Sys_Microseconds() - start > 3000000 );	// the driver's own cache is cold: the rest at their first draws
+	}
+	DefaultMessageCallback::GetInstance().EndSoftErrors();
+
+	if( made > 0 )
+	{
+		common->Printf( "pipelines: %d made before play in %d ms, %d of the list passed over%s\n", made, ( int )( ( Sys_Microseconds() - start ) / 1000 ), passedOver, outOfTime ? ", out of time" : "" );
+	}
 }
 
 

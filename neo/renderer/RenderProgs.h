@@ -1152,6 +1152,13 @@ public:
 
 	programInfo_t GetProgramInfo( int index );
 
+	// a program by its shaders and layouts: the same in another run of this build, where a material's program has another index
+	idStr	GetProgramId( int index ) const;
+	int		GetNumPrograms() const
+	{
+		return renderProgs.Num();
+	}
+
 	int		CurrentProgram() const
 	{
 		return currentIndex;
@@ -2365,11 +2372,23 @@ private:
 	idList<renderProg_t, TAG_RENDER>			renderProgs;
 	idList<shader_t, TAG_RENDER>				shaders;
 	idStaticList< idVec4, RENDERPARM_TOTAL >	uniforms;
-	bool										uniformsChanged[NUM_BINDING_LAYOUTS];
+	uint64										uniformsChanged[2];				// a bit for each binding layout whose parms changed since its last commit
 	int											frameCommits[NUM_BINDING_LAYOUTS];			// F3: this frame's commits of each layout's buffer ( CommitConstantBuffer counts, CheckFrameCommits reads and clears; the backend's thread only )
 	bool										frameCommitsWarned[NUM_BINDING_LAYOUTS];	// F3: a layout is warned about once a run
 	layoutTypeAttributes_t						layoutTypeAttributes[NUM_BINDING_LAYOUTS];
 	idList<bindingLayoutType_t, TAG_RENDER>		renderParmLayoutTypes[RENDERPARM_TOTAL];
+	uint64										renderParmLayoutMask[RENDERPARM_TOTAL][2];	// the same as uniformsChanged's bits
+	compile_time_assert( NUM_BINDING_LAYOUTS <= 128 );
+
+	bool UniformsChanged( int layoutType ) const
+	{
+		return ( ( uniformsChanged[layoutType >> 6] >> ( layoutType & 63 ) ) & 1 ) != 0;
+	}
+
+	void ClearUniformsChanged( int layoutType )
+	{
+		uniformsChanged[layoutType >> 6] &= ~( 1ull << ( layoutType & 63 ) );
+	}
 	nvrhi::IDevice*								device;
 
 	nvrhi::BindingLayoutHandle uniformsLayout( bindingLayoutType_t layoutType, bool skinning );
