@@ -2405,12 +2405,9 @@ bool idEntity::UpdateRenderEntity( renderEntity_t* renderEntity, const renderVie
 	idAnimator* animator = GetAnimator();
 	if( animator != NULL )
 	{
-		SetTimeState ts( timeGroup );
-		int currentTime = gameLocal.time;
-		if( renderEntity != NULL )
-		{
-			currentTime = gameLocal.GetTimeGroupTime( renderEntity->timeGroup );
-		}
+		// the front-end model jobs run this side by side, so the time is read and never selected: SetTimeState writes
+		// gameLocal.time, which the callbacks of the smoke and of the glass read in other jobs
+		const int currentTime = gameLocal.GetTimeGroupTime( renderEntity != NULL ? renderEntity->timeGroup : timeGroup );
 		return animator->CreateFrame( currentTime, false );
 	}
 

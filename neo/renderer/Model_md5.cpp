@@ -1463,7 +1463,6 @@ idRenderModel* idRenderModelMD5::InstantiateDynamicModel( const struct renderEnt
 		if( !shader || ( !shader->IsDrawn() && !shader->SurfaceCastsShadow() ) )
 		{
 			resolvedShaders[i] = NULL;
-			meshes[i].surfaceNum = -1;
 
 			if( surfIndexById[i] >= 0 )
 			{
@@ -1524,12 +1523,10 @@ idRenderModel* idRenderModelMD5::InstantiateDynamicModel( const struct renderEnt
 		const int surfaceNum = surfIndexById[i];
 		if( surfaceNum >= 0 )
 		{
-			meshes[i].surfaceNum = surfaceNum;
 			surf = &staticModel->surfaces[surfaceNum];
 		}
 		else
 		{
-			meshes[i].surfaceNum = staticModel->NumSurfaces();
 			surf = &staticModel->surfaces.Alloc();
 			surf->geometry = NULL;
 			surf->shader = NULL;
@@ -1635,20 +1632,13 @@ idRenderModelMD5::NearestJoint
 */
 int idRenderModelMD5::NearestJoint( int surfaceNum, int a, int b, int c ) const
 {
-	if( surfaceNum > meshes.Num() )
+	// the traces pass the id of the surface they hit, which InstantiateDynamicModel sets to the index of its mesh; the
+	// place in the list of surfaces differs from it when the skin hides a mesh
+	if( surfaceNum < 0 || surfaceNum >= meshes.Num() )
 	{
-		common->Error( "idRenderModelMD5::NearestJoint: surfaceNum > meshes.Num()" );
+		return 0;
 	}
-
-	const idMD5Mesh* mesh = meshes.Ptr();
-	for( int i = 0; i < meshes.Num(); i++, mesh++ )
-	{
-		if( mesh->surfaceNum == surfaceNum )
-		{
-			return mesh->NearestJoint( a, b, c );
-		}
-	}
-	return 0;
+	return meshes[surfaceNum].NearestJoint( a, b, c );
 }
 
 int idRenderModelMD5::NumRtSkinSurfaces() const

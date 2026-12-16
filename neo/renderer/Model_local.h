@@ -231,7 +231,7 @@ private:
 	int							numMeshJoints;		// number of mesh joints
 	float						maxJointVertDist;	// maximum distance a vertex is separated from a joint
 	deformInfo_t* 				deformInfo;			// used to create srfTriangles_t from base frames and new vertexes
-	int							surfaceNum;			// number of the static surface created for this mesh
+	int							surfaceNum;			// unused, kept for the binary file format
 };
 
 class idRenderModelMD5 : public idRenderModelStatic

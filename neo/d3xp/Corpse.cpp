@@ -260,7 +260,6 @@ bool idCorpse::Build( const idDeclEntityDef* source, idFile_Memory& pose )
 	animator.CreateFrame( gameLocal.time, true );
 	animator.GetJoints( &renderEntity.numJoints, &renderEntity.joints );
 	animator.GetBounds( gameLocal.time, renderEntity.bounds );
-	renderEntity.callback = NULL;
 	UpdateVisuals();
 	Present();
 	BecomeInactive( TH_ALL );
@@ -292,6 +291,15 @@ bool idCorpse::Build( const idDeclEntityDef* source, idFile_Memory& pose )
 		}
 	}
 	return true;
+}
+
+void idCorpse::Present()
+{
+	// UpdateVisuals sets the callback of every animated entity: in Build, after a load, with a new skin or a wound. The
+	// pose never changes again, but a single anim frame never counts as done: the callback would rebuild the joints and
+	// the model in every frame in view
+	renderEntity.callback = NULL;
+	idAFEntity_Base::Present();
 }
 
 void idCorpse::WritePose( idFile* out ) const

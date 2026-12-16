@@ -5671,12 +5671,13 @@ bool idAnimator::CreateFrame( int currentTime, bool force )
 	const jointMod_t* 	jointMod;
 	const idJointQuat* 	defaultPose;
 
-	static idCVar		r_showSkel( "r_showSkel", "0", CVAR_RENDERER | CVAR_INTEGER, "", 0, 2, idCmdSystem::ArgCompletion_Integer<0, 2> );
+	extern idCVar		r_showSkel;		// the renderer's: a static one here registered on the first call, in whatever thread, and blanked its description
 
 	const int			profileLevel = g_skinProfile.GetInteger();
 	animCreateFrameScope_t profileScope( profileLevel );
 
-	if( gameLocal.inCinematic && gameLocal.skipCinematic )
+	// a forced call is a setup whose caller reads the joints next: it runs in a skipped cinematic too
+	if( !force && gameLocal.inCinematic && gameLocal.skipCinematic )
 	{
 		return false;
 	}
@@ -5718,7 +5719,7 @@ bool idAnimator::CreateFrame( int currentTime, bool force )
 	if( entity && ( ( g_debugAnim.GetInteger() == entity->entityNumber ) || ( g_debugAnim.GetInteger() == -2 ) ) )
 	{
 		debugInfo = true;
-		gameLocal.Printf( "---------------\n%d: entity '%s':\n", gameLocal.time, entity->GetName() );
+		gameLocal.Printf( "---------------\n%d: entity '%s':\n", currentTime, entity->GetName() );
 		gameLocal.Printf( "model '%s':\n", modelDef->GetModelName() );
 	}
 	else
@@ -5795,7 +5796,7 @@ bool idAnimator::CreateFrame( int currentTime, bool force )
 
 			if( debugInfo && !AFPoseJoints.Num() && !blendWeight )
 			{
-				gameLocal.Printf( "%d: %s using default pose in model '%s'\n", gameLocal.time, channelNames[ i ], modelDef->GetModelName() );
+				gameLocal.Printf( "%d: %s using default pose in model '%s'\n", currentTime, channelNames[ i ], modelDef->GetModelName() );
 			}
 		}
 	}
