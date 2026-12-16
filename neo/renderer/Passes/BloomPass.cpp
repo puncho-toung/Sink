@@ -1555,6 +1555,12 @@ bool BloomPass::GateCheckSets( nvrhi::ITexture* sourceTexture, nvrhi::IBuffer* e
 	return true;
 }
 
+void BloomPass::ClearFogCache()
+{
+	m_FogSet = nullptr;
+	memset( m_FogSetKey, 0, sizeof( m_FogSetKey ) );
+}
+
 /*
 ========================
 BloomPass::FogCheckSet

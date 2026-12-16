@@ -1699,6 +1699,10 @@ static void R_ShadowCachePlanAtlas( viewDef_t* viewDef )
 			const int64 res = shadowMapResolutions[level];
 			demand -= sides * ( ( int64 )victimRes * victimRes - res * res );
 			victim->shadowLOD = level;
+			if( victim->shadowSoftHalvings < MAX_SHADOWMAP_RESOLUTIONS - 1 )
+			{
+				victim->shadowSoftHalvings++;
+			}
 			shadowCachePlan.demoted++;
 		}
 		else

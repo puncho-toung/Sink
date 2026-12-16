@@ -367,6 +367,10 @@ void idRenderModelOverlay::CreateOverlay( const idRenderModel* model, const idPl
 	for( int surfNum = 0; surfNum < model->NumSurfaces(); surfNum++ )
 	{
 		const modelSurface_t* surf = model->Surface( surfNum );
+		if( surf == NULL || surf->geometry == NULL || surf->shader == NULL )
+		{
+			continue;
+		}
 		if( surf->geometry->numVerts > maxVerts )
 		{
 			maxVerts = surf->geometry->numVerts;
@@ -375,6 +379,10 @@ void idRenderModelOverlay::CreateOverlay( const idRenderModel* model, const idPl
 		{
 			maxIndexes = surf->geometry->numIndexes;
 		}
+	}
+	if( maxVerts == 0 || maxIndexes == 0 )
+	{
+		return;
 	}
 	maxIndexes += 3 * 16 / sizeof( triIndex_t );	// to allow the index size to be a multiple of 16 bytes
 
@@ -562,8 +570,7 @@ static void R_CopyOverlaySurface( idDrawVert* verts, int numVerts, triIndex_t* i
 #if defined(USE_INTRINSICS_SSE)
 
 	const __m128i vector_int_clear_last = _mm_set_epi32( 0, -1, -1, -1 );
-	const __m128i vector_int_num_verts = _mm_shuffle_epi32( _mm_cvtsi32_si128( numVerts ), 0 );
-	const __m128i vector_short_num_verts = _mm_packs_epi32( vector_int_num_verts, vector_int_num_verts );
+	const __m128i vector_short_num_verts = _mm_set1_epi16( ( short )( triIndex_t )numVerts );
 
 	// copy vertices
 	for( int i = 0; i < overlay->numVerts; i++ )
@@ -750,7 +757,7 @@ drawSurf_t* idRenderModelOverlay::CreateOverlayDrawSurf( const viewEntity_t* spa
 
 		// check for out of range vertex references
 		const srfTriangles_t* baseTri = baseSurf->geometry;
-		if( overlay.maxReferencedVertex >= baseTri->numVerts )
+		if( baseTri == NULL || overlay.maxReferencedVertex >= baseTri->numVerts )
 		{
 			// This can happen when playing a demofile and a model has been changed since it was recorded, so just issue a warning and go on.
 			common->Warning( "idRenderModelOverlay::CreateOverlayDrawSurf: overlay vertex out of range.  Model has probably changed since generating the overlay." );
@@ -760,6 +767,11 @@ drawSurf_t* idRenderModelOverlay::CreateOverlayDrawSurf( const viewEntity_t* spa
 				firstOverlay++;
 			}
 			continue;
+		}
+
+		if( numVerts + overlay.numVerts > 65536 )
+		{
+			break;
 		}
 
 		// use SIMD optimized routine to copy the vertices and indices directly to write-combined memory

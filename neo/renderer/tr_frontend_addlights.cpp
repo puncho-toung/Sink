@@ -547,6 +547,10 @@ static void R_AddSingleLight( viewLight_t* vLight )
 	vLight->recordNumber = -1;					// X0: no record until F1 numbers the lights (the allocation is cleared, so the other X0 fields are already zero)
 	vLight->lightCenter = light->parms.lightCenter;
 	vLight->shadowAllocatedSides = 0x3F;		// S2: all cube faces enabled until ShadowAtlasPass culls empty/outside ones (keep shadowActiveSides 0)
+	vLight->globalLightBounds = light->globalLightBounds;
+	vLight->uniqueId = light->uniqueId;
+	vLight->dynamicShadowFlags = ( byte )light->parms.dynamicShadowFlags;
+	vLight->mediaShadows = light->parms.mediaShadows ? 1 : 0;
 	// RB end
 
 	//puncho start - an emitter's part of the view light, for an emitter only: every other light keeps the
@@ -1620,6 +1624,10 @@ bool R_BakeViewLight( const idRenderLightLocal* light, const renderView_t& view,
 	vLight->recordNumber = -1;
 	vLight->lightCenter = light->parms.lightCenter;
 	vLight->noSpecular = ( light->parms.noSpecular ? viewLight_t::VLSF_NO_SPECULAR : 0 ) | ( light->parms.noSpecularDiffuseOnly ? viewLight_t::VLSF_BOUNCE_NOSPEC : 0 );
+	vLight->globalLightBounds = light->globalLightBounds;
+	vLight->uniqueId = light->uniqueId;
+	vLight->dynamicShadowFlags = ( byte )light->parms.dynamicShadowFlags;
+	vLight->mediaShadows = light->parms.mediaShadows ? 1 : 0;
 
 	if( R_LightUsesEmitterPath( light->parms.emitter ) )
 	{

@@ -193,6 +193,7 @@ public:
 	void				ResetGraphicsStateCache();
 	void				DropBindingSets();
 	void				InvalidateBoundImageSlot( int unit );
+	bool				CurrentProgramIsBuiltInHeatHaze() const;
 
 private:
 	//puncho - callers test the flag captured by ExecuteBackEndCommands.

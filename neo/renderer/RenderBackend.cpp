@@ -3372,7 +3372,7 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 		// default high quality
 		float jitterSampleScale = 1.0f;
 		float shadowMapSamples = ( float )r_shadowMapSamples.GetInteger();
-		if( ( vLight->lightDef->parms.dynamicShadowFlags & RL_DYNSHADOW_FAST_PCF ) != 0 )
+		if( ( vLight->dynamicShadowFlags & RL_DYNSHADOW_FAST_PCF ) != 0 )
 		{
 			const int dynCap = r_dynamicShadowSamples.GetInteger();
 			if( dynCap > 0 && dynCap < ( int )shadowMapSamples )
@@ -5524,13 +5524,6 @@ void idRenderBackend::ShadowMapPassPerforated( const drawSurf_t** drawSurfs, int
 
 	renderLog.OpenBlock( "Render_ShadowMapsPerforated", colorBrown );
 
-	uint64 glState = 0;
-
-	// the actual stencil func will be set in the draw code, but we need to make sure it isn't
-	// disabled here, and that the value will get reset for the interactions without looking
-	// like a no-change-required
-	GL_State( glState | GLS_POLYGON_OFFSET );
-
 	const float polygonFactor = r_shadowMapPolygonFactor.GetFloat();
 	float polygonOffset = r_dxShadowMapPolygonOffset.GetFloat();
 	if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN )
@@ -5538,23 +5531,28 @@ void idRenderBackend::ShadowMapPassPerforated( const drawSurf_t** drawSurfs, int
 		polygonOffset = r_vkShadowMapPolygonOffset.GetFloat();
 	}
 
+	uint64 baseGLState = GLS_POLYGON_OFFSET;
+	float basePolygonFactor = polygonFactor;
+	float basePolygonOffset = polygonOffset;
 	switch( r_shadowMapOccluderFacing.GetInteger() )
 	{
 		case 0:
-			GL_State( ( glStateBits & ~( GLS_CULL_MASK ) ) | GLS_CULL_FRONTSIDED );
-			GL_PolygonOffset( polygonFactor, polygonOffset );
+			baseGLState |= GLS_CULL_FRONTSIDED;
 			break;
 
 		case 1:
-			GL_State( ( glStateBits & ~( GLS_CULL_MASK ) ) | GLS_CULL_BACKSIDED );
-			GL_PolygonOffset( -polygonFactor, -polygonOffset );
+			baseGLState |= GLS_CULL_BACKSIDED;
+			basePolygonFactor = -polygonFactor;
+			basePolygonOffset = -polygonOffset;
 			break;
 
 		default:
-			GL_State( ( glStateBits & ~( GLS_CULL_MASK ) ) | GLS_CULL_TWOSIDED );
-			GL_PolygonOffset( polygonFactor, polygonOffset );
+			baseGLState |= GLS_CULL_TWOSIDED;
 			break;
 	}
+
+	GL_State( baseGLState );
+	GL_PolygonOffset( basePolygonFactor, basePolygonOffset );
 
 	// process the chain of shadows with the current rendering state
 	currentSpace = NULL;
@@ -5613,13 +5611,17 @@ void idRenderBackend::ShadowMapPassPerforated( const drawSurf_t** drawSurfs, int
 		const float* regs = drawSurf->shaderRegisters;
 		idVec4 color( 0, 0, 0, 1 );
 
-		uint64 surfGLState = 0;
+		const uint64 surfGLState = baseGLState;
+		float surfPolygonFactor = basePolygonFactor;
+		float surfPolygonOffset = basePolygonOffset;
+		const bool hasSurfPolygonOffset = ( shader && shader->TestMaterialFlag( MF_POLYGONOFFSET ) );
 
 		// set polygon offset if necessary
-		if( shader && shader->TestMaterialFlag( MF_POLYGONOFFSET ) )
+		if( hasSurfPolygonOffset )
 		{
-			surfGLState |= GLS_POLYGON_OFFSET;
-			GL_PolygonOffset( r_offsetFactor.GetFloat(), r_offsetUnits.GetFloat() * shader->GetPolygonOffset() );
+			surfPolygonFactor = r_offsetFactor.GetFloat();
+			surfPolygonOffset = r_offsetUnits.GetFloat() * shader->GetPolygonOffset();
+			GL_PolygonOffset( surfPolygonFactor, surfPolygonOffset );
 		}
 
 		if( shader && shader->Coverage() == MC_PERFORATED )
@@ -5698,13 +5700,14 @@ void idRenderBackend::ShadowMapPassPerforated( const drawSurf_t** drawSurfs, int
 				// unset privatePolygonOffset if necessary
 				if( pStage->privatePolygonOffset )
 				{
-					GL_PolygonOffset( r_offsetFactor.GetFloat(), r_offsetUnits.GetFloat() * shader->GetPolygonOffset() );
+					GL_PolygonOffset( surfPolygonFactor, surfPolygonOffset );
 				}
 			}
 		}
 
 		if( !didDraw )
 		{
+			GL_State( surfGLState );
 			if( drawSurf->jointCache )
 			{
 				renderProgManager.BindShader_DepthSkinned();
@@ -5715,6 +5718,11 @@ void idRenderBackend::ShadowMapPassPerforated( const drawSurf_t** drawSurfs, int
 			}
 
 			DrawElementsWithCounters( drawSurf, true );
+		}
+
+		if( hasSurfPolygonOffset )
+		{
+			GL_PolygonOffset( basePolygonFactor, basePolygonOffset );
 		}
 	}
 
@@ -8025,6 +8033,25 @@ bool idRenderBackend::DrawRefractPass( const drawSurf_t* const* drawSurfs, int n
 	return true;
 }
 
+bool idRenderBackend::CurrentProgramIsBuiltInHeatHaze() const
+{
+	if( renderProgManager.BindingLayoutType() != BINDING_LAYOUT_POST_PROCESS_INGAME )
+	{
+		return false;
+	}
+	if( renderProgManager.currentIndex < 0 || renderProgManager.currentIndex >= renderProgManager.renderProgs.Num() )
+	{
+		return false;
+	}
+	const int fragIdx = renderProgManager.renderProgs[renderProgManager.currentIndex].fragmentShaderIndex;
+	if( fragIdx < 0 || fragIdx >= renderProgManager.shaders.Num() )
+	{
+		return false;
+	}
+	const idStr& name = renderProgManager.shaders[fragIdx].name;
+	return name.Icmp( "heathaze" ) == 0 || name.Icmp( "heatHazeWithMask" ) == 0 || name.Icmp( "heatHazeWithMaskAndVertex" ) == 0;
+}
+
 /*
 =====================
 idRenderBackend::DrawShaderPasses
@@ -8375,7 +8402,7 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 
 				// draw it
 				const bool applyAvboitHeatHaze = avboitDistortionValid && avboitPass != NULL && avboitPass->HasAlphaThisView()
-												 && renderProgManager.BindingLayoutType() == BINDING_LAYOUT_POST_PROCESS_INGAME;
+												 && CurrentProgramIsBuiltInHeatHaze();
 				if( applyAvboitHeatHaze )
 				{
 					SetFragmentParm( RENDERPARM_ALPHA_TEST, avboitDistortionParms.ToFloatPtr() );
@@ -10215,12 +10242,17 @@ void idRenderBackend::SsrTraceView( const viewDef_t* _viewDef )
 	}
 	if( pprRaysView && !rtRan )
 	{
-		// the fill did not run ( its scene or its buffers were not ready ): clear resolved first if deferred, then run planar without RT holes
+		// the fill did not run ( its scene or its buffers were not ready ): clear resolved first if deferred, ensure _ssrDepth is built, then run planar without RT holes
 		if( !ssrTraced && !ssrPass->ResolvedIsZero() )
 		{
 			ssrPass->ClearResolved( commandList );
 		}
-		pprOpaqueRan = PprTraceOpaque( _viewDef, false );
+		bool depthReady = ssrView && !ssrRaysView;
+		if( !depthReady )
+		{
+			depthReady = ssrPass->BuildDepth( commandList, hiZ, _viewDef->viewport, true, true, false, ssrFrameIndex );
+		}
+		pprOpaqueRan = depthReady ? PprTraceOpaque( _viewDef, false ) : false;
 	}
 	renderLog.CloseBlock();
 	renderLog.CloseMainBlock( MRB_SSR_TRACE );
@@ -12382,18 +12414,28 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			WriteSoftParticleViewParms();
 		}
 	}
-	else if( !_viewDef->isRefractMirror && softDepthTarget && _viewDef->softParticles && ViewHasSoftParticles( drawSurfs, numDrawSurfs ) )
+	else if( !_viewDef->isRefractMirror )
 	{
-		OPTICK_GPU_EVENT( "SoftParticle_Depth" );
-		renderLog.OpenMainBlock( MRB_SOFT_PARTICLE_DEPTH );
-		renderLog.OpenBlock( "SoftParticle_Depth" );
-		// no clear: the blit writes every texel of mip 0 ( _cszBuffer and _currentDepth are both the render size ), and the shader reads mip 0 alone
-		commonPasses.BlitTexture( commandList, globalFramebuffers.csDepthFBO[0]->GetApiObject(), globalImages->currentDepthImage->GetTextureHandle(), &bindingCache );
-		renderLog.CloseBlock();
-		renderLog.CloseMainBlock();
-		ResetGraphicsStateCache();
-		softParticleDepthValid = true;
-		WriteSoftParticleViewParms();
+		const bool wantSoftDepth = softDepthTarget && _viewDef->softParticles && ViewHasSoftParticles( drawSurfs, numDrawSurfs );
+		const bool wantRefractDepth = is3D && !bakeCaptureView && r_refract.GetBool() && _viewDef->hasRefractSurfaces
+									  && !( _viewDef->renderView.rdflags & RDF_IRRADIANCE )
+									  && globalFramebuffers.csDepthFBO[0] != NULL && globalImages->currentDepthImage != NULL;
+		if( wantSoftDepth || wantRefractDepth )
+		{
+			OPTICK_GPU_EVENT( "SoftParticle_Depth" );
+			renderLog.OpenMainBlock( MRB_SOFT_PARTICLE_DEPTH );
+			renderLog.OpenBlock( "SoftParticle_Depth" );
+			// no clear: the blit writes every texel of mip 0 ( _cszBuffer and _currentDepth are both the render size ), and the shader reads mip 0 alone
+			commonPasses.BlitTexture( commandList, globalFramebuffers.csDepthFBO[0]->GetApiObject(), globalImages->currentDepthImage->GetTextureHandle(), &bindingCache );
+			renderLog.CloseBlock();
+			renderLog.CloseMainBlock();
+			ResetGraphicsStateCache();
+			if( wantSoftDepth )
+			{
+				softParticleDepthValid = true;
+				WriteSoftParticleViewParms();
+			}
+		}
 	}
 	// ---- END TRACK T ----
 
@@ -12654,7 +12696,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	const bool hasFwdTranslucent = is3D && !( _viewDef->renderView.rdflags & RDF_IRRADIANCE )
 								   && ( !optStages || R_ViewHasForwardTranslucent( _viewDef, drawSurfs, numDrawSurfs, pprTranslucentView ) );
 	const bool hasH5PostForwardStamps = false;	// WP-DEC1 / H5 hook: wire future active post-forward stamp check here
-	const bool refractView = is3D && r_refract.GetBool() && R_UseHiZ()
+	const bool refractView = is3D && !bakeCaptureView && r_refract.GetBool()
 							 && _viewDef->hasRefractSurfaces
 							 && !_viewDef->isRefractMirror
 							 && !( _viewDef->renderView.rdflags & RDF_IRRADIANCE );

@@ -972,7 +972,7 @@ bool SsrRtPass::IsDeviceSupported()
 
 bool SsrRtPass::ScreenBounceEnabled()
 {
-	return r_ssrRtScreenBounce.GetBool();
+	return IsDeviceSupported() && r_ssrRtScreenBounce.GetBool();
 }
 
 void SsrRtPass::QueueInvalidateWorld( const idRenderWorldLocal* world )
@@ -1894,7 +1894,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 			entitySeenStamp[edef->index] = 1;
 
 			const renderEntity_t& parms = edef->parms;
-			if( parms.hModel == NULL || parms.weaponDepthHack || parms.modelDepthHack != 0.0f )
+			if( parms.hModel == NULL || parms.weaponDepthHack || parms.modelDepthHack != 0.0f || parms.hModel->DepthHack() != 0.0f )
 			{
 				continue;
 			}
@@ -2834,6 +2834,59 @@ SsrRtPass::~SsrRtPass()
 	}
 }
 
+void SsrRtPass::ResetPipelines()
+{
+	m_ClassifyPipeline = nullptr;
+	m_FinalizePipeline = nullptr;
+	m_MissPipeline = nullptr;
+	m_SkinPipeline = nullptr;
+	m_ClassifyShader = nullptr;
+	m_FinalizeShader = nullptr;
+	m_MissShader = nullptr;
+	m_SkinShader = nullptr;
+}
+
+bool SsrRtPass::EnsurePipelines()
+{
+	if( m_ClassifyPipeline && m_FinalizePipeline && m_MissPipeline && m_SkinPipeline )
+	{
+		return true;
+	}
+	if( !m_Device || !m_ClassifyLayout || !m_FinalizeLayout || !m_MissLayout || !m_TableLayout || !m_SkinLayout )
+	{
+		return false;
+	}
+
+	const idList<shaderMacro_t> noMacros;
+	m_ClassifyShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/rt/ssr_rt_classify", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );
+	m_FinalizeShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/rt/ssr_rt_finalize", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );
+	m_MissShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/rt/ssr_rt_miss", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );
+	m_SkinShader = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/rt/ssr_rt_skin", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );
+	if( !m_ClassifyShader || !m_FinalizeShader || !m_MissShader || !m_SkinShader )
+	{
+		return false;
+	}
+
+	nvrhi::ComputePipelineDesc pd;
+	pd.bindingLayouts = { m_ClassifyLayout };
+	pd.CS = m_ClassifyShader;
+	m_ClassifyPipeline = m_Device->createComputePipeline( pd );
+
+	pd.bindingLayouts = { m_FinalizeLayout };
+	pd.CS = m_FinalizeShader;
+	m_FinalizePipeline = m_Device->createComputePipeline( pd );
+
+	pd.bindingLayouts = { m_MissLayout, m_TableLayout };
+	pd.CS = m_MissShader;
+	m_MissPipeline = m_Device->createComputePipeline( pd );
+
+	pd.bindingLayouts = { m_SkinLayout };
+	pd.CS = m_SkinShader;
+	m_SkinPipeline = m_Device->createComputePipeline( pd );
+
+	return m_ClassifyPipeline && m_FinalizePipeline && m_MissPipeline && m_SkinPipeline;
+}
+
 void SsrRtPass::ReadProfileQueries( int frameIndex )
 {
 	const int slot = ( ( frameIndex >= 0 ) ? frameIndex : 0 ) % ( int )NUM_FRAME_DATA;
@@ -3600,7 +3653,12 @@ uint32 SsrRtPass::RegisterImage( idImage* image, idImage* fallback, nvrhi::IComm
 			warnedBindlessCap = true;
 			common->Warning( "SsrRtPass: bindless image table reached capacity (%u); excess images skipped", m_MaxBindless );
 		}
-		return strictFallback ? SSR_RT_NO_INDEX : 0u;
+		if( strictFallback )
+		{
+			return SSR_RT_NO_INDEX;
+		}
+		const int fbIdx = ( fallback != NULL ) ? findExisting( fallback ) : -1;
+		return ( fbIdx >= 0 ) ? ( uint32 )fbIdx : 0u;
 	}
 	const int slotIdx = m_Images.Append( image );
 	m_ImageHash.Add( SsrRtHashImagePtr( image ), slotIdx );
@@ -4691,7 +4749,7 @@ bool SsrRtPass::PrebuildNewModels( nvrhi::ICommandList* commandList, const viewD
 
 bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, SsrPass* ssrPass, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, nvrhi::ITexture* fogVolume, nvrhi::ITexture* fogResolved, int frameIndex, bool chainWhole, int planarRayLevel )
 {
-	if( !m_Valid || commandList == NULL || viewDef == NULL || viewDef->ssrRtView == NULL || ssrPass == NULL )
+	if( !m_Valid || commandList == NULL || viewDef == NULL || viewDef->ssrRtView == NULL || ssrPass == NULL || !EnsurePipelines() )
 	{
 		return false;
 	}

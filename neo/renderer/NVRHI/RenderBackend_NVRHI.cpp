@@ -2206,7 +2206,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	}
 	else if( type == BINDING_LAYOUT_POST_PROCESS_INGAME )
 	{
-		nvrhi::ITexture* avboitTransTex = ( avboitDistortionValid && avboitPass != NULL )
+		nvrhi::ITexture* avboitTransTex = ( avboitDistortionValid && avboitPass != NULL && CurrentProgramIsBuiltInHeatHaze() )
 										  ? avboitPass->GetTransmittanceOrDummy()
 										  : froxelDummyVolume.Get();
 		if( desc[0].bindings.empty() )
@@ -4189,13 +4189,31 @@ void idRenderBackend::CheckCVars()
 		deviceManager->SetVsyncEnabled( r_swapInterval.GetInteger() );
 	}
 
-	// retro rendering
-	if( r_renderMode.IsModified() )
+	// retro rendering & pixelated texture look
+	const bool renderModeChanged = r_renderMode.IsModified();
+	const bool pixelLookChanged = image_pixelLook.IsModified();
+	if( renderModeChanged || pixelLookChanged )
 	{
 		r_renderMode.ClearModified();
-
-		// clear caches because PSX rendering will use nearest texture filtering instead of linear
-		ClearCaches();
+		image_pixelLook.ClearModified();
+		for( int i = 0; i < globalImages->images.Num(); i++ )
+		{
+			idImage* image = globalImages->images[i];
+			if( image != NULL )
+			{
+				image->SetSampler( nullptr );
+			}
+		}
+		if( renderModeChanged )
+		{
+			// clear caches because PSX rendering will use nearest texture filtering instead of linear
+			ClearCaches();
+		}
+		else
+		{
+			DropBindingSets();
+			samplerCache.Clear();
+		}
 	}
 
 	// ---- TRACK J ( WP-J28 ) ----
@@ -4204,6 +4222,11 @@ void idRenderBackend::CheckCVars()
 	if( R_TakeLightGridReloadFlag() )
 	{
 		DropBindingSets();
+		SsrRtInvalidateImages();
+		if( volumetricFogPass )
+		{
+			volumetricFogPass->InvalidateInjectSets();
+		}
 	}
 	// WP-J29 ( review Opus 8, Neon 5 b, Neon's third read ): each frame, a light sets' area whose baked atlas is another texture
 	// than it was filled from drops the old one and its binding set ( an area not seen since kept the old texture ); it fills
@@ -4866,6 +4889,7 @@ idImage* idRenderBackend::GetImageAt( int index )
 void idRenderBackend::ResetPipelineCache()
 {
 	pipelineCache.Clear();
+	commonPasses.ResetPipelines();
 	// ---- TRACK S: the shadow cache's copy pipeline holds the old shaders too ----
 	ShadowCacheClearCaches();
 	// ---- END TRACK S ----
@@ -4885,10 +4909,92 @@ void idRenderBackend::ResetPipelineCache()
 	extern void R_LightSetsResetPrograms();
 	R_LightSetsResetPrograms();
 	// ---- END TRACK J ----
+	if( hiZGenPass )
+	{
+		delete hiZGenPass;
+		hiZGenPass = nullptr;
+	}
+	hiZCleared = false;
+	if( gtaoPass )
+	{
+		delete gtaoPass;
+		gtaoPass = nullptr;
+	}
+	aoDumpStaging = nullptr;
+	aoDumpFrame = -1;
+	aoDumpIsRGBA8 = false;
+	decalNormalsScratch = nullptr;
+	if( volumetricFogPass )
+	{
+		delete volumetricFogPass;
+		volumetricFogPass = nullptr;
+	}
+	froxelVolume = froxelDummyVolume;
+	froxelNoGlowVolume = NULL;
+	froxelGlowView = false;
+	if( lightFroxelPass )
+	{
+		lightFroxelPass->ResetPipelines();
+	}
+	if( bloomPass )
+	{
+		delete bloomPass;
+		bloomPass = nullptr;
+	}
+	if( toneMapPass )
+	{
+		delete toneMapPass;
+		toneMapPass = nullptr;
+	}
+	if( taaPass )
+	{
+		delete taaPass;
+		taaPass = nullptr;
+	}
+	if( supersamplePass )
+	{
+		delete supersamplePass;
+		supersamplePass = nullptr;
+	}
+	pprOpaqueView = false;
+	pprTranslucentView = false;
+	pprTranslucentReady = false;
+	pprCapturedSceneColor = NULL;
+	if( pprPass )
+	{
+		delete pprPass;
+		pprPass = nullptr;
+	}
+	refractSceneTex = nullptr;
+	refractFrostTex = nullptr;
+	refractPassDrew = false;
+	if( frostPass )
+	{
+		delete frostPass;
+		frostPass = nullptr;
+	}
 	if( avboitPass )
 	{
 		avboitPass->ResetPipelines();
 	}
+	SsrRtClearSsrCache();
+	if( ssrPass )
+	{
+		delete ssrPass;
+		ssrPass = nullptr;
+	}
+	if( ssrRtPass )
+	{
+		ssrRtPass->ResetPipelines();
+	}
+	ssrBloodChain = NULL;
+	ssrBloodChainLast = NULL;
+	bloodViewCached = NULL;
+	bloodPrevClipComputed = false;
+	ssBloomView = false;
+	ssBloomMask = NULL;
+	ssBloomDepth = NULL;
+	DropBindingSets();
 }
 
 /*

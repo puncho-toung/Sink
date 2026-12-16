@@ -291,7 +291,7 @@ bool R_LightFroxelEligible( const viewDef_t* viewDef, const viewLight_t* vLight,
 	{
 		return false;
 	}
-	if( vLight->removeFromList || vLight->lightDef == NULL || vLight->lightShader == NULL )
+	if( vLight->removeFromList || vLight->lightShader == NULL )
 	{
 		return false;
 	}
@@ -299,7 +299,7 @@ bool R_LightFroxelEligible( const viewDef_t* viewDef, const viewLight_t* vLight,
 	{
 		return false;
 	}
-	const bool heroTagged = ( vLight->lightDef->parms.mediaShadows != 0 );
+	const bool heroTagged = ( vLight->mediaShadows != 0 );
 	if( !heroTagged && r_lightFroxels.GetInteger() < 2 )
 	{
 		return false;
@@ -312,7 +312,7 @@ bool R_LightFroxelEligible( const viewDef_t* viewDef, const viewLight_t* vLight,
 	{
 		return true;
 	}
-	return vLight->lightDef->globalLightBounds.IntersectsBounds( media.worldBounds );
+	return vLight->globalLightBounds.IntersectsBounds( media.worldBounds );
 }
 
 bool LightFroxelPass::ProbeRequested()
@@ -419,6 +419,13 @@ void LightFroxelPass::ReleaseResources()
 	m_RenderedView = NULL;
 }
 
+void LightFroxelPass::ResetPipelines()
+{
+	m_FillPipeline = nullptr;
+	m_FillShader = nullptr;
+	m_FillShaderIndex = -1;
+}
+
 bool LightFroxelPass::EnsurePipeline()
 {
 	if( m_Device == nullptr )
@@ -442,29 +449,32 @@ bool LightFroxelPass::EnsurePipeline()
 		return false;
 	}
 
-	nvrhi::BindingLayoutDesc layoutDesc;
-	layoutDesc.visibility = nvrhi::ShaderType::Compute;
-	layoutDesc.bindings =
-	{
-		nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 ),
-		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 0 ),
-		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 1 ),
-		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 2 ),
-		nvrhi::BindingLayoutItem::Texture_SRV( 3 ),
-		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 4 ),
-		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 5 ),
-		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 6 ),
-		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 7 ),
-		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 8 ),
-		nvrhi::BindingLayoutItem::Texture_SRV( 9 ),
-		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 10 ),
-		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 11 ),
-		nvrhi::BindingLayoutItem::Texture_UAV( 0 )
-	};
-	m_FillLayout = m_Device->createBindingLayout( layoutDesc );
 	if( !m_FillLayout )
 	{
-		return false;
+		nvrhi::BindingLayoutDesc layoutDesc;
+		layoutDesc.visibility = nvrhi::ShaderType::Compute;
+		layoutDesc.bindings =
+		{
+			nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 0 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 1 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 2 ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 3 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 4 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 5 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 6 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 7 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 8 ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 9 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 10 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 11 ),
+			nvrhi::BindingLayoutItem::Texture_UAV( 0 )
+		};
+		m_FillLayout = m_Device->createBindingLayout( layoutDesc );
+		if( !m_FillLayout )
+		{
+			return false;
+		}
 	}
 
 	nvrhi::ComputePipelineDesc pipeDesc;
@@ -946,7 +956,7 @@ void LightFroxelPass::Render( nvrhi::ICommandList* commandList, const viewDef_t*
 			continue;
 		}
 		const int kind = LF_ClassifyViewLightKind( vLight );
-		float score = ( vLight->lightDef->parms.mediaShadows != 0 ) ? 1.0e6f : 0.0f;
+		float score = ( vLight->mediaShadows != 0 ) ? 1.0e6f : 0.0f;
 		if( kind == LF_KIND_SUN )
 		{
 			score += 5.0e5f;
@@ -1160,7 +1170,7 @@ void LightFroxelPass::Render( nvrhi::ICommandList* commandList, const viewDef_t*
 	{
 		const viewLight_t* vLight = candidates[ci].vLight;
 		const int kind = candidates[ci].kind;
-		const int uniqueId = vLight->lightDef->uniqueId;
+		const int uniqueId = vLight->uniqueId;
 
 		int tileW = tileBase;
 		if( kind == LF_KIND_SUN )

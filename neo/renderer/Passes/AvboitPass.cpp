@@ -634,6 +634,15 @@ void AvboitPass::BeginView( const viewDef_t* viewDef )
 	m_AlphaDraws.SetNum( 0 );
 	m_AdditiveDraws.SetNum( 0 );
 
+	if( !m_ShadersLoaded && m_Device != nullptr )
+	{
+		LoadShaders();
+		if( !m_LayoutsCreated )
+		{
+			CreateStaticLayouts();
+		}
+	}
+
 	if( r_particleOIT.GetInteger() <= 0 || !IsSupported() || viewDef == NULL )
 	{
 		return;
@@ -2367,10 +2376,31 @@ void AvboitPass::ClearPipelines()
 void AvboitPass::ResetPipelines()
 {
 	ClearPipelines();
-	if( m_Device )
+	m_SplatVS = nullptr;
+	m_SplatPS = nullptr;
+	m_IntegrateCS = nullptr;
+	m_CompVS = nullptr;
+	m_MsaaDepthPS[0] = nullptr;
+	m_MsaaDepthPS[1] = nullptr;
+	for( int fog = 0; fog < 2; fog++ )
 	{
-		LoadShaders();
+		for( int glow = 0; glow < 2; glow++ )
+		{
+			m_AddPS[fog][glow] = nullptr;
+			for( int msaa = 0; msaa < 2; msaa++ )
+			{
+				m_AccumPS[fog][glow][msaa] = nullptr;
+			}
+		}
 	}
+	for( int glow = 0; glow < 2; glow++ )
+	{
+		for( int msaa = 0; msaa < 2; msaa++ )
+		{
+			m_CompPS[glow][msaa] = nullptr;
+		}
+	}
+	m_ShadersLoaded = false;
 }
 
 int64 AvboitPass::HeldBytes() const

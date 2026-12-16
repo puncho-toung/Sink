@@ -276,6 +276,7 @@ public:
 	void	InvalidateModel( uint64 modelId, uint32 geomGen, int retireSlot = 0 );
 	void	ClearSsrSetCache( bool waitIdle = true );
 	void	ReleaseFrameResources( bool waitIdle = false );
+	void	ResetPipelines();
 
 	uint64	GetCacheEpoch() const { return m_CacheEpoch; }
 	uint64	GetCachedWorldKey() const { return m_CachedWorldKey; }
@@ -371,6 +372,7 @@ private:
 	};
 
 	void			ReadProfileQueries( int frameIndex );
+	bool			EnsurePipelines();
 	uint32			RegisterImage( idImage* image, idImage* fallback, nvrhi::ICommandList* commandList, bool strictFallback );
 	int				RegisterCube( idImage* image, nvrhi::ICommandList* commandList );
 	int				FindCachedModel( uint64 modelId, uint32 geomGen, const idMaterial* customShader, const idDeclSkin* customSkin ) const;

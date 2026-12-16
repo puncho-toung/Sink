@@ -379,7 +379,8 @@ nvrhi::IFramebuffer* Framebuffer::CaptureTargetFBO( idImage* image, int width, i
 	const textureUsage_t expectedUsage = linearHdr ? TD_RGBA16F : TD_LOOKUP_TABLE_RGBA;
 
 	nvrhi::ITexture* tex = image->GetTextureHandle().Get();
-	bool valid = ( tex != NULL );
+	const bool hadTexture = ( tex != NULL );
+	bool valid = hadTexture;
 	if( valid )
 	{
 		const nvrhi::TextureDesc& desc = tex->getDesc();
@@ -406,7 +407,15 @@ nvrhi::IFramebuffer* Framebuffer::CaptureTargetFBO( idImage* image, int width, i
 		image->opts.format = FMT_NONE;
 		image->opts.colorFormat = CFM_DEFAULT;
 		image->GenerateImage( NULL, width, height, TF_LINEAR, TR_CLAMP, expectedUsage, nullptr, true, false, 1 );
-		backEnd.ResetGraphicsStateCache();
+		if( hadTexture )
+		{
+			backEnd.DropBindingSets();
+			backEnd.SsrRtInvalidateImages();
+		}
+		else
+		{
+			backEnd.ResetGraphicsStateCache();
+		}
 		tex = image->GetTextureHandle().Get();
 		if( tex == NULL )
 		{

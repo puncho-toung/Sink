@@ -421,6 +421,11 @@ idRenderProgManager::KillAllShaders()
 */
 void idRenderProgManager::KillAllShaders()
 {
+	if( deviceManager != NULL && deviceManager->GetDevice() != NULL )
+	{
+		deviceManager->GetDevice()->waitForIdle();
+	}
+
 	Unbind();
 
 	backEnd.ResetPipelineCache();
@@ -707,10 +712,15 @@ void idRenderProgManager::CheckFrameCommits()
 	const bool ring = ( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN );
 	for( int i = 0; i < NUM_BINDING_LAYOUTS; i++ )
 	{
-		if( ring && frameCommits[i] > RP_FRAME_COMMITS_LOUD && !frameCommitsWarned[i] )
+		const int ringVersions = ( constantBuffer[i] != nullptr && !layoutTypeAttributes[i].cbStatic )
+								 ? ( int )constantBuffer[i]->getDesc().maxVersions
+								 : 0;
+		const int maxCommits = ringVersions / 2;
+		const int loudCommits = maxCommits * 3 / 4;
+		if( ring && ringVersions > 0 && frameCommits[i] > loudCommits && !frameCommitsWarned[i] )
 		{
 			frameCommitsWarned[i] = true;
-			common->Warning( "render parms: notice only, nothing has failed. Binding layout %d committed its constants %d times in one frame. This notice is printed once per layout, past %d commits, three quarters of the %d that one frame may take. Beyond those, on Vulkan, the layout's ring of %d buffer versions cannot hold two frames and NVRHI's \"maxVersions\" error stops the engine", i, frameCommits[i], RP_FRAME_COMMITS_LOUD, RP_FRAME_COMMITS_MAX, RP_PARM_VERSIONS );
+			common->Warning( "render parms: notice only, nothing has failed. Binding layout %d committed its constants %d times in one frame. This notice is printed once per layout, past %d commits, three quarters of the %d that one frame may take. Beyond those, on Vulkan, the layout's ring of %d buffer versions cannot hold two frames and NVRHI's \"maxVersions\" error stops the engine", i, frameCommits[i], loudCommits, maxCommits, ringVersions );
 		}
 		frameCommits[i] = 0;
 	}

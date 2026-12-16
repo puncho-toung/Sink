@@ -214,6 +214,16 @@ void CommonRenderPasses::Shutdown()
 	m_Device = nullptr;
 }
 
+void CommonRenderPasses::ResetPipelines()
+{
+	m_BlitPsoCache.clear();
+	m_RectVS = nullptr;
+	m_BlitPS = nullptr;
+	m_BlitArrayPS = nullptr;
+	m_SharpenPS = nullptr;
+	m_SharpenArrayPS = nullptr;
+}
+
 void CommonRenderPasses::BlitTexture( nvrhi::ICommandList* commandList, const BlitParameters& params, BindingCache* bindingCache )
 {
 	assert( commandList );
@@ -237,6 +247,21 @@ void CommonRenderPasses::BlitTexture( nvrhi::ICommandList* commandList, const Bl
 		// If no viewport is specified, create one based on the framebuffer dimensions.
 		// Note that the FB dimensions may not be the same as target texture dimensions, in case a non-zero mip level is used.
 		targetViewport = nvrhi::Viewport( float( fbinfo.width ), float( fbinfo.height ) );
+	}
+
+	if( !m_RectVS )
+	{
+		int rectIndex = renderProgManager.FindShader( "builtin/rect", SHADER_STAGE_VERTEX, "", idList<shaderMacro_t>(), true, LAYOUT_DRAW_VERT );
+		m_RectVS = renderProgManager.GetShader( rectIndex );
+
+		idList<shaderMacro_t> shaderMacros;
+		shaderMacros.Append( shaderMacro_t( "TEXTURE_ARRAY", "0" ) );
+		int blitIndex = renderProgManager.FindShader( "builtin/blit", SHADER_STAGE_FRAGMENT, "", shaderMacros, true, LAYOUT_DRAW_VERT );
+		m_BlitPS = renderProgManager.GetShader( blitIndex );
+
+		shaderMacros[0].definition = "1";
+		blitIndex = renderProgManager.FindShader( "builtin/blit", SHADER_STAGE_FRAGMENT, "", shaderMacros, true, LAYOUT_DRAW_VERT );
+		m_BlitArrayPS = renderProgManager.GetShader( blitIndex );
 	}
 
 	nvrhi::IShader* shader = nullptr;

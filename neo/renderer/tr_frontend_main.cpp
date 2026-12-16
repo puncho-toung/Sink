@@ -725,16 +725,22 @@ static void R_FindClosestEnvironmentProbes()
 	}
 	// ---- END TRACK J ----
 
-	const int probeCapacity = tr.primaryWorld->envprobeDefs.Num();
+	const idRenderWorldLocal* world = tr.viewDef->renderWorld;
+	if( world == NULL || world->envprobeDefs.Num() <= 0 )
+	{
+		return;
+	}
+	const int numAreas = world->NumAreas();
+	const int probeCapacity = world->envprobeDefs.Num();
 	RenderEnvprobeLocal** viewEnvprobes = ( RenderEnvprobeLocal** )R_FrameAlloc( probeCapacity * sizeof( viewEnvprobes[0] ) );
 	int numViewEnvprobes = 0;
-	for( int i = 0; i < tr.primaryWorld->envprobeDefs.Num(); i++ )
+	for( int i = 0; i < probeCapacity; i++ )
 	{
-		RenderEnvprobeLocal* vProbe = tr.primaryWorld->envprobeDefs[i];
+		RenderEnvprobeLocal* vProbe = world->envprobeDefs[i];
 		if( vProbe )
 		{
 			// check for being closed off behind a door
-			if( r_useLightAreaCulling.GetBool() && vProbe->areaNum != -1 && !tr.viewDef->connectedAreas[ vProbe->areaNum ] )
+			if( r_useLightAreaCulling.GetBool() && vProbe->areaNum >= 0 && vProbe->areaNum < numAreas && !tr.viewDef->connectedAreas[ vProbe->areaNum ] )
 			{
 				continue;
 			}

@@ -541,12 +541,18 @@ struct viewLight_t
 	byte			shadowSoftHalvings;		// the halvings the softness drew the map below its picked size ( 0 = today ); the light's receiver bias grows with them ( R_SoftShadowBiasScale on a sun, R_SoftShadowDepthShift elsewhere )
 	// ---- END TRACK J ----
 	byte			shadowAllocatedSides;	// S2: cube faces of an uncached omni light selected for atlas placement ( 0x3F = all )
+
+	// D-1: snapshotted on the front end so the back end never dereferences lightDef concurrently with the game thread
+	idBounds		globalLightBounds;
+	int				uniqueId;
+	byte			dynamicShadowFlags;
+	byte			mediaShadows;
 };
 
-//puncho start - reconcile: 1264 bytes with X0/track S, still ten 128-byte frame units ( 1280 );
+//puncho start - reconcile: 1296 bytes with D-1 (eleven 128-byte frame units, 1408);
 // every view light of every view pays for any growth ( review finding RV-C-EP-01 )
 #if defined( _WIN64 )
-	static_assert( sizeof( viewLight_t ) == 1264, "viewLight_t must keep its size: put an emitter's data in viewEmitter_t" );
+	static_assert( sizeof( viewLight_t ) == 1296, "viewLight_t must keep its size: put an emitter's data in viewEmitter_t" );
 #endif
 //puncho end
 

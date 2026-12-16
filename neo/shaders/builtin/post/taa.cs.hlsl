@@ -179,8 +179,14 @@ float3 PQDecode( float3 image )
 	return L * g_TemporalAA.pqC; // returns cd/m^2
 }
 
+float TaaScrubFinite( float v )
+{
+	return ( ( asuint( v ) & 0x7FFFFFFFu ) <= 0x7F7FFFFFu ) ? max( v, 0.0 ) : 0.0;
+}
+
 float3 PQEncode( float3 image )
 {
+	image = float3( TaaScrubFinite( image.r ), TaaScrubFinite( image.g ), TaaScrubFinite( image.b ) );
 	float3 L = image * g_TemporalAA.invPqC;
 	float3 Lm = pow( max( L, 0.0 ), pq_m1 );
 	float3 N = ( pq_c1 + pq_c2 * Lm ) / ( 1.0 + pq_c3 * Lm );

@@ -315,10 +315,10 @@ void* idImage::GetSampler( SamplerCache& samplerCache )
 		{
 			nvrhi::SamplerDesc sampDesc = samplerDesc;
 
-			// turn off linear filtering
-			sampDesc.setAllFilters( false );
+			// turn off linear filtering and anisotropy (D3D12 encodes ANISOTROPIC whenever maxAnisotropy > 1)
+			sampDesc.setAllFilters( false ).setMaxAnisotropy( 1.0f );
 
-			sampler = samplerCache.GetOrCreateSampler( samplerDesc );
+			sampler = samplerCache.GetOrCreateSampler( sampDesc );
 		}
 	}
 	else

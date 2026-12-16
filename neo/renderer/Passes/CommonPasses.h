@@ -135,6 +135,7 @@ public:
 
 	void	Init( nvrhi::IDevice* device );
 	void	Shutdown();
+	void	ResetPipelines();
 
 	void	BlitTexture( nvrhi::ICommandList* commandList, const BlitParameters& params, BindingCache* bindingCache = nullptr );
 

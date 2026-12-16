@@ -1155,6 +1155,36 @@ const char* R_MsaaCountUnavailable( int samples )
 	return NULL;
 }
 
+// read once, at the start: vid_restart says so when one of them changed
+static const char* const s_StartupOnlyRendererCvarNames[] =
+{
+	"r_graphicsAPI",
+	"r_useValidationLayers",
+	"r_rayTracing",
+	"r_bakeRayTracing",
+	"r_renderParmVersions",
+	"r_forwardWaveOps",
+	"r_vmaAllocateBufferMemory",
+	"r_vkUploadBufferSizeMB",
+	"r_vkPreferFastSync",
+	"r_dxMaxFrameLatency",
+	"r_shadowCacheSize",
+	"com_engineHz"
+};
+static const int NUM_STARTUP_ONLY_RENDERER_CVARS = sizeof( s_StartupOnlyRendererCvarNames ) / sizeof( s_StartupOnlyRendererCvarNames[0] );
+static idStr s_StartupOnlyRendererCvarValues[NUM_STARTUP_ONLY_RENDERER_CVARS];
+static bool s_StartupOnlyRendererCvarsLatched = false;
+
+static void R_LatchStartupOnlyRendererCvars()
+{
+	for( int i = 0; i < NUM_STARTUP_ONLY_RENDERER_CVARS; i++ )
+	{
+		const idCVar* cv = cvarSystem->Find( s_StartupOnlyRendererCvarNames[i] );
+		s_StartupOnlyRendererCvarValues[i] = ( cv != NULL ) ? cv->GetString() : "";
+	}
+	s_StartupOnlyRendererCvarsLatched = true;
+}
+
 /*
 =============================
 R_SetNewMode
@@ -1256,6 +1286,7 @@ void R_SetNewMode( const bool fullInit )
 #endif
 			{
 				ImGuiHook::Init( renderSystem->GetWidth(), renderSystem->GetHeight() );
+				R_LatchStartupOnlyRendererCvars();
 				break;
 			}
 		}
@@ -1341,6 +1372,8 @@ static void R_ReloadSurface_f( const idCmdArgs& args )
 
 	common->Printf( "Reloading %s\n", mt.material->GetName() );
 
+	commonLocal.WaitGameThread();
+
 	// reload the decl
 	mt.material->base->Reload();
 
@@ -1349,7 +1382,9 @@ static void R_ReloadSurface_f( const idCmdArgs& args )
 
 	// reload any images used by the decl
 	mt.material->ReloadImages( false, commandList );
+	globalImages->LoadDeferredImages( commandList );
 #if !defined( DMAP )
+	backEnd.DropBindingSets();
 	backEnd.SsrRtInvalidateImages();
 #endif
 
@@ -2496,9 +2531,9 @@ void R_ScreenShot_f( const idCmdArgs& args )
 		case 3:
 			width = atoi( args.Argv( 1 ) );
 			height = atoi( args.Argv( 2 ) );
-			blends = 1;
-			R_ScreenshotFilename( lastNumber, "screenshots/", checkname );
-			break;
+			common->Printf( "screenshot: custom dimensions (%d x %d) are not supported; use 'screenshot' or 'screenshot <filename>' to capture at the window resolution (%d x %d).\n",
+							width, height, renderSystem->GetWidth(), renderSystem->GetHeight() );
+			return;
 
 		default:
 			common->Printf( "usage: screenshot\n       screenshot <filename>\n       screenshot <width> <height>" );
@@ -2922,6 +2957,27 @@ void R_VidRestart_f( const idCmdArgs& args )
 	if( !tr.IsInitialized() )
 	{
 		return;
+	}
+
+	if( s_StartupOnlyRendererCvarsLatched )
+	{
+		idStr changed;
+		for( int i = 0; i < NUM_STARTUP_ONLY_RENDERER_CVARS; i++ )
+		{
+			const idCVar* cv = cvarSystem->Find( s_StartupOnlyRendererCvarNames[i] );
+			if( cv != NULL && idStr::Icmp( cv->GetString(), s_StartupOnlyRendererCvarValues[i].c_str() ) != 0 )
+			{
+				if( !changed.IsEmpty() )
+				{
+					changed += ", ";
+				}
+				changed += s_StartupOnlyRendererCvarNames[i];
+			}
+		}
+		if( !changed.IsEmpty() )
+		{
+			common->Printf( "vid_restart: %s changed since startup; vid_restart only resets the window and framebuffers -- restart the game to apply startup settings.\n", changed.c_str() );
+		}
 	}
 
 	// set the mode without re-initializing the context

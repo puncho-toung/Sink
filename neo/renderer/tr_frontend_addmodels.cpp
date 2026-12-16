@@ -221,31 +221,6 @@ idRenderModel* R_EntityDefDynamicModel( idRenderEntityLocal* def )
 		def->dynamicModelFrameCount = tr.frameCount;
 	}
 
-	// set model depth hack value
-	if( def->dynamicModel != NULL && model->DepthHack() != 0.0f && tr.viewDef != NULL )
-	{
-		idPlane eye, clip;
-		idVec3 ndc;
-		// the view is relative to the render origin, so the origin is made relative in double first
-		const idVec3d& renderOrigin = tr.viewDef->renderOrigin;
-		const idVec3 origin = renderOrigin.IsZero() ? def->parms.origin : ( idVec3d( def->parms.origin ) - renderOrigin ).ToVec3();
-		//puncho - F-FRONTEND-ND: unjittered, as the hack also moves the surface cull; z is the same unless the view is
-		// oblique, whose z row reads the jitter ( R_ObliqueNearPlane )
-		R_TransformModelToClip( origin, tr.viewDef->worldSpace.modelViewMatrix, tr.viewDef->unjitteredProjectionMatrix, eye, clip );
-		R_TransformClipToDevice( clip, ndc );
-		// scaled by the distance from the far plane, in NDC: idRenderMatrix::ApplyModelDepthHack
-		// moves z toward the near plane by this much
-#if ID_REVERSED_Z
-		def->parms.modelDepthHack = model->DepthHack() * ndc.z;
-#else
-		def->parms.modelDepthHack = model->DepthHack() * ( 1.0f - ndc.z );
-#endif
-	}
-	else
-	{
-		def->parms.modelDepthHack = 0.0f;
-	}
-
 	if( unlikely( trackSkinScope ) )
 	{
 		R_SkinProfileRecordInst( SKIN_INST_CALLBACK, 0, skinScope.Finish() );
@@ -827,7 +802,22 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 	idRenderModel* baseGeometry = model;
 	int lodLevel = 0;
 	idRenderModel* source = entityDef->parms.hModel;
-	if( source->NumLods() > 0 && !renderEntity->weaponDepthHack && renderEntity->modelDepthHack == 0.0f )
+	float modelDepthHack = renderEntity->modelDepthHack;
+	if( source->IsDynamicModel() != DM_STATIC && source->DepthHack() != 0.0f )
+	{
+		idPlane eye, clip;
+		idVec3 ndc;
+		const idVec3d& viewRenderOrigin = viewDef->renderOrigin;
+		const idVec3 origin = viewRenderOrigin.IsZero() ? renderEntity->origin : ( idVec3d( renderEntity->origin ) - viewRenderOrigin ).ToVec3();
+		R_TransformModelToClip( origin, viewDef->worldSpace.modelViewMatrix, viewDef->unjitteredProjectionMatrix, eye, clip );
+		R_TransformClipToDevice( clip, ndc );
+#if ID_REVERSED_Z
+		modelDepthHack = source->DepthHack() * ndc.z;
+#else
+		modelDepthHack = source->DepthHack() * ( 1.0f - ndc.z );
+#endif
+	}
+	if( source->NumLods() > 0 && !renderEntity->weaponDepthHack && modelDepthHack == 0.0f )
 	{
 		const float scale = ( renderEntity->lodScale > 0.0f ? renderEntity->lodScale : 1.0f ) * viewDef->modelLodScale;
 		const idVec3 size = entityDef->globalReferenceBounds[1] - entityDef->globalReferenceBounds[0];
@@ -906,7 +896,7 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 	// copy matrix related stuff for back-end use
 	// and setup a render matrix for faster culling
 	//---------------------------
-	vEntity->modelDepthHack = renderEntity->modelDepthHack;
+	vEntity->modelDepthHack = modelDepthHack;
 	vEntity->weaponDepthHack = renderEntity->weaponDepthHack;
 	vEntity->noShadow = renderEntity->noShadow;
 	vEntity->skipMotionBlur = renderEntity->skipMotionBlur;
@@ -940,10 +930,10 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 		idRenderMatrix::ApplyDepthHack( vEntity->mvp );
 		idRenderMatrix::ApplyDepthHack( cullMVP );
 	}
-	if( renderEntity->modelDepthHack != 0.0f )
+	if( modelDepthHack != 0.0f )
 	{
-		idRenderMatrix::ApplyModelDepthHack( vEntity->mvp, renderEntity->modelDepthHack );
-		idRenderMatrix::ApplyModelDepthHack( cullMVP, renderEntity->modelDepthHack );
+		idRenderMatrix::ApplyModelDepthHack( vEntity->mvp, modelDepthHack );
+		idRenderMatrix::ApplyModelDepthHack( cullMVP, modelDepthHack );
 	}
 	//puncho end - F-FRONTEND-ND
 
@@ -961,7 +951,7 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 							!viewDef->isMirror &&
 							!viewDef->isSubview &&
 							!renderEntity->weaponDepthHack &&
-							renderEntity->modelDepthHack == 0.0f;
+							modelDepthHack == 0.0f;
 	unsigned int mocWidth = 0, mocHeight = 0;
 	mocNearCamera_t mocCam;
 	idVec3 localMargin( vec3_zero );
@@ -1138,7 +1128,7 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 
 	// WP-G2: resolve coarser shadow LOD on uncached/dynamic casters in non-bake views when no explicit proxy exists
 	idRenderModel* shadowModel = model;
-	if( source->NumLods() > 0 && !renderEntity->weaponDepthHack && renderEntity->modelDepthHack == 0.0f &&
+	if( source->NumLods() > 0 && !renderEntity->weaponDepthHack && modelDepthHack == 0.0f &&
 			r_shadowModelLodBias.GetInteger() > 0 && ( viewDef->renderView.rdflags & RDF_IRRADIANCE ) == 0 &&
 			!modelHasShadowProxy && !R_ShadowCacheEntityCacheable( entityDef ) )
 	{

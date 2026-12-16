@@ -100,12 +100,30 @@ nvrhi::BindingSetHandle BindingCache::GetOrCreateBindingSet( const nvrhi::Bindin
 
 	if( !result )
 	{
+		nvrhi::BindingSetHandle created = device->createBindingSet( desc, layout );
+		if( !created )
+		{
+			return nullptr;
+		}
+
 		mutex.Lock();
 
-		result = device->createBindingSet( desc, layout );
+		for( int i = bindingHash.First( hash ); i != -1; i = bindingHash.Next( i ) )
+		{
+			nvrhi::BindingSetHandle bindingSet = bindingSets[i];
+			if( bindingSet->getLayout() == layout && *bindingSet->getDesc() == desc )
+			{
+				result = bindingSet;
+				break;
+			}
+		}
 
-		int entryIndex = bindingSets.Append( result );
-		bindingHash.Add( hash, entryIndex );
+		if( !result )
+		{
+			result = created;
+			int entryIndex = bindingSets.Append( result );
+			bindingHash.Add( hash, entryIndex );
+		}
 
 		mutex.Unlock();
 	}

@@ -315,7 +315,7 @@ bool TemporalAntiAliasingPass::TemporalResolve(
 		}
 		if( m_ResolveSsrBindingSet[m_PingPong] )
 		{
-			nvrhi::IComputePipeline* pso = ( taaConstants.sharpen > 0.0f && m_ResolveSharpenPso ) ? m_ResolveSharpenSsrPso.Get() : m_ResolveSsrPso.Get();
+			nvrhi::IComputePipeline* pso = ( taaConstants.sharpen > 0.0f && m_ResolveSharpenSsrPso ) ? m_ResolveSharpenSsrPso.Get() : m_ResolveSsrPso.Get();
 			if( pso != nullptr )
 			{
 				state.pipeline = pso;
