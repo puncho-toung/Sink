@@ -5219,7 +5219,14 @@ static void Cmd_ClipCensus_f( const idCmdArgs& args )
 		gameLocal.clip.ResetCensus();
 		return;
 	}
-	gameLocal.clip.PrintCensus( args.Argc() > 1 ? atoi( args.Argv( 1 ) ) : 0 );
+	const int numTics = args.Argc() > 1 ? atoi( args.Argv( 1 ) ) : 0;
+	// only the number itself: atoi reads a word as 0, which is everything
+	if( args.Argc() > 2 || ( args.Argc() == 2 && ( numTics < 1 || idStr::Cmp( va( "%d", numTics ), args.Argv( 1 ) ) != 0 ) ) )
+	{
+		gameLocal.Printf( "usage: clipCensus [reset | tics]\n" );
+		return;
+	}
+	gameLocal.clip.PrintCensus( numTics );
 }
 //puncho end
 

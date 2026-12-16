@@ -33,13 +33,60 @@ If you have questions concerning this license or the applicable additional terms
 #include "../Game_local.h"
 
 static idCVar g_clipSectorAuto( "g_clipSectorAuto", "0", CVAR_GAME | CVAR_BOOL, "scale clip sector depth by map extent at load; off until stock-map census passes" );
+static idCVar g_clipSectorPack( "g_clipSectorPack", "1", CVAR_GAME | CVAR_INTEGER, "1 = gather clip models from contiguous per-sector packed arrays, 0 = legacy linked-list walk", 0, 1 );
+#if !defined( ID_RETAIL )
+static idCVar g_clipSectorVerify( "g_clipSectorVerify", "0", CVAR_GAME | CVAR_BOOL, "run both packed and legacy sector walks on every gather and count differences for clipCensus" );
+#endif
+
+// CQ2: contiguous hot/cold leaf storage so misses never dereference idClipModel or clipLink_t.
+// Kept pure POD so rebuild copies stay warning-free on every compiler.
+typedef struct clipPackHot_s
+{
+	float					minX;
+	float					minY;
+	float					minZ;
+	float					maxX;
+	float					maxY;
+	float					maxZ;
+	int						activeContents;	// enabled ? contents : 0; 0 for disabled models and tombstones
+	int						live;			// 1 while occupied, 0 for tombstone (read only by CENSUS and rebuild)
+} clipPackHot_t;
+compile_time_assert( sizeof( clipPackHot_t ) == 32 );
+
+typedef struct clipPackCold_s
+{
+	idClipModel* 			clipModel;
+	struct clipLink_s* 		link;
+} clipPackCold_t;
+
+// Stored immediately ahead of packHot in one Mem_Alloc block so clipSector_t stays 32 bytes
+// and queries never touch this header.
+typedef struct clipPackHeader_s
+{
+	int						live;			// live entries in the sector
+	int						cap;			// allocated slots in packHot and packCold
+	int						pad[2];
+} clipPackHeader_t;
+compile_time_assert( sizeof( clipPackHeader_t ) == 16 );
 
 typedef struct clipSector_s
 {
-	int						axis;		// -1 = leaf node
-	float					dist;
-	struct clipSector_s* 	children[2];
-	struct clipLink_s* 		clipLinks;
+	int						axis;			// -1 = leaf node
+	union
+	{
+		float				dist;			// internal node: split plane distance
+		int					packUsed;		// leaf node: high-water slot count in leaf.packHot
+	};
+	union
+	{
+		struct clipSector_s* children[2];	// internal node
+		struct
+		{
+			clipPackHot_t* 	packHot;		// leaf node: contiguous 32-byte hot entries (NULL if empty)
+			clipPackCold_t* packCold;		// leaf node: parallel cold entries (clipModel, link)
+		} leaf;
+	};
+	struct clipLink_s* 		clipLinks;		// leaf node: legacy doubly linked list
 } clipSector_t;
 
 typedef struct clipLink_s
@@ -49,6 +96,7 @@ typedef struct clipLink_s
 	struct clipLink_s* 		prevInSector;
 	struct clipLink_s* 		nextInSector;
 	struct clipLink_s* 		nextLink;
+	int						packSlot;		// CQ2: index into sector->leaf.packHot / packCold (fits in 16B allocator padding)
 } clipLink_t;
 
 typedef struct trmCache_s
@@ -63,6 +111,113 @@ typedef struct trmCache_s
 idVec3 vec3_boxEpsilon( CM_BOX_EPSILON, CM_BOX_EPSILON, CM_BOX_EPSILON );
 
 idBlockAlloc<clipLink_t, 1024>	clipLinkAllocator;
+
+// CQ2: per-leaf packed array helpers. Appending on Link and iterating backwards on gather preserves
+// the exact LIFO order of clipLinks without shifting on Link; tombstones keep Unlink O(1).
+static const int CLIP_PACK_INITIAL_CAP = 4;
+
+static ID_INLINE clipPackHeader_t* SectorPackHeader( clipSector_t* sector )
+{
+	assert( sector->axis == -1 && sector->leaf.packHot != NULL );
+	return ( clipPackHeader_t* )( ( byte* )sector->leaf.packHot - sizeof( clipPackHeader_t ) );
+}
+
+static void RebuildSectorPack( clipSector_t* sector, int cap )	// copies live slots in order; in place when cap is unchanged
+{
+	assert( sector->axis == -1 && cap > 0 );
+	clipPackHeader_t* const oldHdr = sector->leaf.packHot != NULL ? SectorPackHeader( sector ) : NULL;
+	const int oldLive = oldHdr != NULL ? oldHdr->live : 0;
+	const int used = sector->packUsed;
+	const bool inPlace = ( oldHdr != NULL && cap == oldHdr->cap );
+
+	clipPackHot_t* newHot = sector->leaf.packHot;
+	clipPackCold_t* newCold = sector->leaf.packCold;
+
+	if( !inPlace )
+	{
+		assert( cap >= oldLive );
+		const size_t headerBytes = sizeof( clipPackHeader_t );
+		const size_t hotBytes = ( size_t )cap * sizeof( clipPackHot_t );
+		const size_t coldBytes = ( size_t )cap * sizeof( clipPackCold_t );
+		byte* const mem = ( byte* )Mem_Alloc( headerBytes + hotBytes + coldBytes, TAG_PHYSICS_CLIP );
+		clipPackHeader_t* const newHdr = ( clipPackHeader_t* )mem;
+		newHot = ( clipPackHot_t* )( mem + headerBytes );
+		newCold = ( clipPackCold_t* )( mem + headerBytes + hotBytes );
+		newHdr->live = oldLive;
+		newHdr->cap = cap;
+		newHdr->pad[0] = 0;
+		newHdr->pad[1] = 0;
+	}
+
+	int dst = 0;
+	if( oldHdr != NULL )
+	{
+		const clipPackHot_t* const oldHot = sector->leaf.packHot;
+		const clipPackCold_t* const oldCold = sector->leaf.packCold;
+		for( int src = 0; src < used; src++ )
+		{
+			if( oldHot[src].live != 0 )
+			{
+				if( !inPlace || dst != src )
+				{
+					newHot[dst] = oldHot[src];
+					newCold[dst] = oldCold[src];
+					newCold[dst].link->packSlot = dst;
+				}
+				dst++;
+			}
+		}
+		if( !inPlace )
+		{
+			Mem_Free( oldHdr );
+		}
+	}
+
+	assert( dst == oldLive );
+	sector->leaf.packHot = newHot;
+	sector->leaf.packCold = newCold;
+	sector->packUsed = dst;
+}
+
+static void RemoveSectorPackSlot( clipSector_t* sector, const clipLink_t* link )
+{
+	clipPackHeader_t* const hdr = SectorPackHeader( sector );
+	const int slot = link->packSlot;
+	assert( slot >= 0 && slot < sector->packUsed );
+	assert( sector->leaf.packHot[slot].live != 0 );
+	assert( sector->leaf.packCold[slot].link == link );
+
+	sector->leaf.packHot[slot].activeContents = 0;
+	sector->leaf.packHot[slot].live = 0;
+#ifdef _DEBUG
+	sector->leaf.packCold[slot].clipModel = NULL;
+	sector->leaf.packCold[slot].link = NULL;
+#endif
+	hdr->live--;
+
+	if( sector->packUsed >= 32 && hdr->live * 2 < sector->packUsed )
+	{
+		RebuildSectorPack( sector, hdr->cap );
+	}
+}
+
+static void FreeSectorPacks( clipSector_t* sectors, int count )
+{
+	if( sectors == NULL )
+	{
+		return;
+	}
+	for( int i = 0; i < count; i++ )
+	{
+		if( sectors[i].axis == -1 && sectors[i].leaf.packHot != NULL )
+		{
+			Mem_Free( SectorPackHeader( &sectors[i] ) );
+			sectors[i].leaf.packHot = NULL;
+			sectors[i].leaf.packCold = NULL;
+			sectors[i].packUsed = 0;
+		}
+	}
+}
 
 
 /*
@@ -340,6 +495,10 @@ bool idClipModel::LoadModel( const char* name )
 	{
 		collisionModelManager->GetModelBounds( collisionModelHandle, bounds );
 		collisionModelManager->GetModelContents( collisionModelHandle, contents );
+		if( clipLinks != NULL && enabled )
+		{
+			SyncPackContents();
+		}
 		return true;
 	}
 	else
@@ -675,6 +834,26 @@ void idClipModel::GetMassProperties( const float density, float& mass, idVec3& c
 
 /*
 ===============
+idClipModel::SyncPackContents
+===============
+*/
+void idClipModel::SyncPackContents()
+{
+	const int activeContents = enabled ? contents : 0;
+	for( clipLink_t* link = clipLinks; link != NULL; link = link->nextLink )
+	{
+		clipSector_t* const sector = link->sector;
+		const int slot = link->packSlot;
+		assert( sector->axis == -1 && sector->leaf.packHot != NULL );
+		assert( slot >= 0 && slot < sector->packUsed );
+		assert( sector->leaf.packHot[slot].live != 0 );
+		assert( sector->leaf.packCold[slot].clipModel == this && sector->leaf.packCold[slot].link == link );
+		sector->leaf.packHot[slot].activeContents = activeContents;
+	}
+}
+
+/*
+===============
 idClipModel::Unlink
 ===============
 */
@@ -698,6 +877,7 @@ void idClipModel::Unlink()
 		{
 			link->nextInSector->prevInSector = link->prevInSector;
 		}
+		RemoveSectorPackSlot( link->sector, link );
 		clipLinkAllocator.Free( link );
 	}
 }
@@ -740,6 +920,34 @@ void idClipModel::Link_r( struct clipSector_s* node )
 	node->clipLinks = link;
 	link->nextLink = clipLinks;
 	clipLinks = link;
+
+	// CQ2: append to leaf packed arrays so reverse walk matches clipLinks LIFO order
+	clipPackHeader_t* hdr = node->leaf.packHot != NULL ? SectorPackHeader( node ) : NULL;
+	if( hdr == NULL || node->packUsed == hdr->cap )
+	{
+		RebuildSectorPack( node, hdr == NULL ? CLIP_PACK_INITIAL_CAP : hdr->live * 4 > hdr->cap * 3 ? hdr->cap * 2 : hdr->cap );
+		hdr = SectorPackHeader( node );
+	}
+
+	const int slot = node->packUsed;
+	assert( slot < hdr->cap );
+	clipPackHot_t& hot = node->leaf.packHot[slot];
+	hot.minX = absBounds[0][0];
+	hot.minY = absBounds[0][1];
+	hot.minZ = absBounds[0][2];
+	hot.maxX = absBounds[1][0];
+	hot.maxY = absBounds[1][1];
+	hot.maxZ = absBounds[1][2];
+	hot.activeContents = enabled ? contents : 0;
+	hot.live = 1;
+
+	clipPackCold_t& cold = node->leaf.packCold[slot];
+	cold.clipModel = this;
+	cold.link = link;
+
+	link->packSlot = slot;
+	node->packUsed = slot + 1;
+	hdr->live++;
 }
 
 /*
@@ -847,6 +1055,11 @@ idClip::idClip()
 	clipSectors = NULL;
 	sectorDepth = 12;
 	worldBounds.Zero();
+	touchCount = 0;
+#if !defined( ID_RETAIL )
+	verifyBuffer = NULL;
+	verifyBufferCap = 0;
+#endif
 	numRotations = numTranslations = numMotions = numRenderModelTraces = numContents = numContacts = 0;
 	numGathers = numGatherCandidates = numTrmQueries = 0;	//puncho - ai-harness
 }
@@ -871,7 +1084,9 @@ clipSector_t* idClip::CreateClipSectors_r( const int depth, const idBounds& boun
 	if( depth == sectorDepth )
 	{
 		anode->axis = -1;
-		anode->children[0] = anode->children[1] = NULL;
+		anode->packUsed = 0;
+		anode->leaf.packHot = NULL;
+		anode->leaf.packCold = NULL;
 
 		for( i = 0; i < 3; i++ )
 		{
@@ -974,8 +1189,22 @@ idClip::Shutdown
 */
 void idClip::Shutdown()
 {
-	delete[] clipSectors;
-	clipSectors = NULL;
+	if( clipSectors != NULL )
+	{
+		FreeSectorPacks( clipSectors, numClipSectors );
+		delete[] clipSectors;
+		clipSectors = NULL;
+	}
+	numClipSectors = 0;
+
+#if !defined( ID_RETAIL )
+	if( verifyBuffer != NULL )
+	{
+		Mem_Free( verifyBuffer );
+		verifyBuffer = NULL;
+	}
+	verifyBufferCap = 0;
+#endif
 
 	// free the trace model used for the temporaryClipModel
 	if( temporaryClipModel.traceModelIndex != -1 )
@@ -1072,6 +1301,13 @@ typedef struct
 	uint64					cullActiveCulled;	// skipped
 	uint64					cullDryCulled;		// would have been skipped, with the cull off
 	uint64					cullViolation;		// would have been skipped, and was hit: has to stay 0
+
+#if !defined( ID_RETAIL )
+	// CQ2: g_clipSectorVerify counters; same ownership as clipCensus above (written by whichever thread runs idClip
+	// during a tic or console command, read by clipCensus on the main thread between tics; uint64 for window subtraction)
+	uint64					sectorVerifyChecks;
+	uint64					sectorVerifyDiffs;
+#endif
 } clipCensus_t;
 
 compile_time_assert( sizeof( clipCensus_t ) % sizeof( uint64 ) == 0 );
@@ -1356,6 +1592,212 @@ void idClip::ClipModelsTouchingBounds_r( const struct clipSector_s* node, listPa
 }
 
 /*
+====================
+idClip::ClipModelsTouchingBoundsPacked_r
+
+  CQ2: same tree walk and exact leaf order as ClipModelsTouchingBounds_r, scanning contiguous
+  32-byte hot entries backwards so misses never touch clipLink_t or idClipModel.
+====================
+*/
+template< bool CENSUS >
+void idClip::ClipModelsTouchingBoundsPacked_r( const struct clipSector_s* node, listParms_t& parms ) const
+{
+	while( node->axis != -1 )
+	{
+		if( CENSUS )
+		{
+			parms.nodes++;
+		}
+		if( parms.bounds[0][node->axis] > node->dist )
+		{
+			node = node->children[0];
+		}
+		else if( parms.bounds[1][node->axis] < node->dist )
+		{
+			node = node->children[1];
+		}
+		else
+		{
+			ClipModelsTouchingBoundsPacked_r< CENSUS >( node->children[0], parms );
+			node = node->children[1];
+		}
+	}
+
+	if( CENSUS )
+	{
+		parms.sectors++;
+	}
+
+	const int used = node->packUsed;
+	if( used == 0 )
+	{
+		return;
+	}
+
+	const float qMinX = parms.bounds[0][0];
+	const float qMinY = parms.bounds[0][1];
+	const float qMinZ = parms.bounds[0][2];
+	const float qMaxX = parms.bounds[1][0];
+	const float qMaxY = parms.bounds[1][1];
+	const float qMaxZ = parms.bounds[1][2];
+	const int contentMask = parms.contentMask;
+
+	const clipPackHot_t* const hot = node->leaf.packHot;
+	const clipPackCold_t* const cold = node->leaf.packCold;
+
+	for( int i = used - 1; i >= 0; i-- )
+	{
+		const clipPackHot_t& e = hot[i];
+
+		if( CENSUS )
+		{
+			if( e.live == 0 )
+			{
+				continue;
+			}
+			parms.links++;
+		}
+
+		// most links in a ragdoll pile are disabled bodies: one load and one well predicted branch
+		if( ( e.activeContents & contentMask ) == 0 )
+		{
+			continue;
+		}
+
+		// Branchless bounds test keeps the same IEEE-754 NaN semantics as the legacy || chain.
+		const int miss = ( e.minX > qMaxX ) | ( e.maxX < qMinX ) |
+						 ( e.minY > qMaxY ) | ( e.maxY < qMinY ) |
+						 ( e.minZ > qMaxZ ) | ( e.maxZ < qMinZ );
+		if( miss )
+		{
+			continue;
+		}
+
+		idClipModel* const check = cold[i].clipModel;
+
+		// avoid duplicates in the list (touchCount stays on idClipModel; read only after bounds hit)
+		if( check->touchCount == touchCount )
+		{
+			if( CENSUS )
+			{
+				parms.repeats++;
+			}
+			continue;
+		}
+
+		if( parms.count >= parms.maxCount )
+		{
+			mapStats.numCapHits++;
+			gameLocal.Warning( "idClip::ClipModelsTouchingBounds_r: max count" );
+			return;
+		}
+
+		check->touchCount = touchCount;
+		parms.list[parms.count] = check;
+		parms.count++;
+	}
+}
+
+/*
+================
+idClip::AdvanceTouchCount
+================
+*/
+void idClip::AdvanceTouchCount() const
+{
+	if( ++touchCount == 0 )
+	{
+		const uint64 start = Sys_Microseconds();
+		int cleared = 0;
+		for( int i = 0; i < numClipSectors; i++ )
+		{
+			for( clipLink_t* link = clipSectors[i].clipLinks; link; link = link->nextInSector )
+			{
+				if( link->clipModel->touchCount != 0 )
+				{
+					link->clipModel->touchCount = 0;
+					cleared++;
+				}
+			}
+		}
+		touchCount = 1;
+		gameLocal.Printf( "touchCount wrapped: %d clip models cleared in %d us\n", cleared, ( int )( Sys_Microseconds() - start ) );
+	}
+}
+
+#if !defined( ID_RETAIL )
+/*
+================
+idClip::VerifyGather
+
+  CQ2: runs the inactive walk into a persistent heap buffer (never on the stack) and verifies
+  exact count and element-by-element order against the active walk.
+================
+*/
+void idClip::VerifyGather( const listParms_t& parms, bool usedPack ) const
+{
+	if( parms.maxCount > verifyBufferCap )
+	{
+		const int newCap = Max( MAX_GENTITIES, parms.maxCount );
+		if( verifyBuffer != NULL )
+		{
+			Mem_Free( verifyBuffer );
+		}
+		verifyBuffer = ( idClipModel** )Mem_Alloc( ( size_t )newCap * sizeof( idClipModel* ), TAG_PHYSICS_CLIP );
+		verifyBufferCap = newCap;
+	}
+
+	listParms_t otherParms;
+	otherParms.bounds = parms.bounds;
+	otherParms.contentMask = parms.contentMask;
+	otherParms.list = verifyBuffer;
+	otherParms.count = 0;
+	otherParms.maxCount = parms.maxCount;
+	otherParms.nodes = 0;
+	otherParms.sectors = 0;
+	otherParms.links = 0;
+	otherParms.repeats = 0;
+
+	AdvanceTouchCount();
+
+	const unsigned int savedCapHits = mapStats.numCapHits;
+	if( usedPack )
+	{
+		ClipModelsTouchingBounds_r< false >( clipSectors, otherParms );
+	}
+	else
+	{
+		ClipModelsTouchingBoundsPacked_r< false >( clipSectors, otherParms );
+	}
+	mapStats.numCapHits = savedCapHits;
+
+	clipCensus.sectorVerifyChecks++;
+
+	bool match = ( otherParms.count == parms.count );
+	if( match )
+	{
+		for( int i = 0; i < parms.count; i++ )
+		{
+			if( otherParms.list[i] != parms.list[i] )
+			{
+				match = false;
+				break;
+			}
+		}
+	}
+
+	if( !match )
+	{
+		clipCensus.sectorVerifyDiffs++;
+		if( clipCensus.sectorVerifyDiffs <= 5 )
+		{
+			gameLocal.Warning( "g_clipSectorVerify: mismatch (usedPack=%d, active=%d, other=%d)", usedPack ? 1 : 0, parms.count, otherParms.count );
+		}
+	}
+}
+#endif
+
+/*
 ================
 idClip::ClipModelsTouchingBounds
 ================
@@ -1392,29 +1834,21 @@ int idClip::GatherClipModels( clipQuery_t type, const idBounds& bounds, int cont
 	parms.count = 0;
 	parms.maxCount = maxCount;
 
-	if( ++touchCount == 0 )
-	{
-		const uint64 start = Sys_Microseconds();
-		int cleared = 0;
-		for( int i = 0; i < numClipSectors; i++ )
-		{
-			for( clipLink_t* link = clipSectors[i].clipLinks; link; link = link->nextInSector )
-			{
-				if( link->clipModel->touchCount != 0 )
-				{
-					link->clipModel->touchCount = 0;
-					cleared++;
-				}
-			}
-		}
-		touchCount = 1;
-		gameLocal.Printf( "touchCount wrapped: %d clip models cleared in %d us\n", cleared, ( int )( Sys_Microseconds() - start ) );
-	}
+	AdvanceTouchCount();
+
+	const bool usePack = ( g_clipSectorPack.GetInteger() != 0 );
 	//puncho start - WP-U0
 	if( profileLevel > 0 )
 	{
 		parms.nodes = parms.sectors = parms.links = parms.repeats = 0;
-		ClipModelsTouchingBounds_r< true >( clipSectors, parms );
+		if( usePack )
+		{
+			ClipModelsTouchingBoundsPacked_r< true >( clipSectors, parms );
+		}
+		else
+		{
+			ClipModelsTouchingBounds_r< true >( clipSectors, parms );
+		}
 		if( queryDepth <= CLIP_CENSUS_DEPTH )
 		{
 			// under the query that asked, when one is open around this gather
@@ -1435,9 +1869,23 @@ int idClip::GatherClipModels( clipQuery_t type, const idBounds& bounds, int cont
 	}
 	else
 	{
-		ClipModelsTouchingBounds_r< false >( clipSectors, parms );
+		if( usePack )
+		{
+			ClipModelsTouchingBoundsPacked_r< false >( clipSectors, parms );
+		}
+		else
+		{
+			ClipModelsTouchingBounds_r< false >( clipSectors, parms );
+		}
 	}
 	//puncho end
+
+#if !defined( ID_RETAIL )
+	if( g_clipSectorVerify.GetBool() )
+	{
+		VerifyGather( parms, usePack );
+	}
+#endif
 
 	//puncho start - ai-harness: one gather per sector walk, its candidates by count
 	numGathers++;
@@ -2652,6 +3100,14 @@ void idClip::PrintCensus( int numTics ) const
 	if( clipCensus.queries == 0 )
 	{
 		gameLocal.Printf( "clipCensus: nothing counted since the reset or the map load; g_clipProfile is %d ( 1 counts and times the queries, 2 also times each collision model call )\n", g_clipProfile.GetInteger() );
+#if !defined( ID_RETAIL )
+		if( clipCensus.sectorVerifyChecks > 0 || g_clipSectorVerify.GetBool() )
+		{
+			gameLocal.Printf( "sectorPack: %d, sectorVerify: %llu checks, %llu diffs\n",
+							  g_clipSectorPack.GetInteger(), ( unsigned long long )clipCensus.sectorVerifyChecks,
+							  ( unsigned long long )clipCensus.sectorVerifyDiffs );
+		}
+#endif
 		return;
 	}
 
@@ -2762,6 +3218,13 @@ void idClip::PrintCensus( int numTics ) const
 	gameLocal.Printf( "cull: %llu passed, %llu culled, %llu dry culled, %llu violations ( no cull is built in this version, so nothing is counted here )\n",
 					  ( unsigned long long )census.cullPassed, ( unsigned long long )census.cullActiveCulled, ( unsigned long long )census.cullDryCulled,
 					  ( unsigned long long )census.cullViolation );
+#if !defined( ID_RETAIL )
+	gameLocal.Printf( "sectorPack: %d, sectorVerify: %llu checks, %llu diffs\n",
+					  g_clipSectorPack.GetInteger(), ( unsigned long long )census.sectorVerifyChecks,
+					  ( unsigned long long )census.sectorVerifyDiffs );
+#else
+	gameLocal.Printf( "sectorPack: %d\n", g_clipSectorPack.GetInteger() );
+#endif
 }
 
 /*
@@ -2934,6 +3397,8 @@ typedef struct clipTestScene_s
 	unsigned int			liveTouchCount;
 	clipStats_t				liveMapStats;
 	clipStats_t				liveStats;			// the num* counters
+	uint64					liveVerifyChecks;	// CQ2: keep clipCensus untouched by tests
+	uint64					liveVerifyDiffs;
 } clipTestScene_t;
 
 static void ClipTest_AddProbe( clipTestScene_t& scene, idClipModel* probe, const idVec3& origin, const idMat3& axis )
@@ -2948,8 +3413,7 @@ static void ClipTest_AddProbe( clipTestScene_t& scene, idClipModel* probe, const
 ================
 idClip::BeginTest
 
-Links the probes of the scene into a tree of their own. An index over the sectors (WP-CQ2) has to be set aside and built
-here as well.
+Links the probes of the scene into a tree of their own.
 ================
 */
 void idClip::BeginTest( clipTestScene_t& scene )
@@ -2959,6 +3423,8 @@ void idClip::BeginTest( clipTestScene_t& scene )
 	scene.liveTouchCount = touchCount;
 	scene.liveMapStats = mapStats;
 	GetStatistics( scene.liveStats );
+	scene.liveVerifyChecks = clipCensus.sectorVerifyChecks;
+	scene.liveVerifyDiffs = clipCensus.sectorVerifyDiffs;
 
 	idVec3 maxSector = vec3_origin;
 	clipSectors = new( TAG_PHYSICS_CLIP ) clipSector_t[scene.liveNumSectors];
@@ -2985,6 +3451,7 @@ void idClip::EndTest( clipTestScene_t& scene )
 {
 	scene.probes.DeleteContents( true );		// unlinks them
 	clipLinkAllocator.FreeEmptyBlocks();		// the large ones had a link in every sector
+	FreeSectorPacks( clipSectors, numClipSectors );
 	delete[] clipSectors;
 
 	clipSectors = scene.liveSectors;
@@ -3002,6 +3469,8 @@ void idClip::EndTest( clipTestScene_t& scene )
 	numGathers = scene.liveStats.numGathers;
 	numGatherCandidates = scene.liveStats.numGatherCandidates;
 	numTrmQueries = scene.liveStats.numTrmQueries;
+	clipCensus.sectorVerifyChecks = scene.liveVerifyChecks;
+	clipCensus.sectorVerifyDiffs = scene.liveVerifyDiffs;
 
 	for( int i = 0; i < scene.renderHandles.Num(); i++ )
 	{
@@ -3717,6 +4186,141 @@ void idClip::SectorTest( int count, int seed )
 		CRC32_FinishChecksum( setCRC[pass] );
 	}
 
+	// CQ2: dynamic mutation parity pass (after the baseline digests above so their CRCs stay untouched).
+	// Exercises unlinks, relinks (growth + compaction + drain), Enable/Disable, SetContents, SetOwner,
+	// Translate, and touchCount wraparound; checks exact pointer order and CENSUS counts against legacy walk.
+	int packChecks = 0;
+	int packDiffs = 0;
+	{
+		idList<idClipModel*, TAG_PHYSICS_CLIP> legacyList;
+		idList<idClipModel*, TAG_PHYSICS_CLIP> packedList;
+		legacyList.SetNum( NUM_PROBES );
+		packedList.SetNum( NUM_PROBES );
+		idRandom2 mutRandom( ( unsigned int )seed ^ 0x5A5A5A5AU );
+		const int MUT_STEPS = 256;
+		const idVec3 clusterCenter = worldBounds.GetCenter();
+
+		for( int step = 0; step < MUT_STEPS; step++ )
+		{
+			if( ( step & 31 ) == 0 )
+			{
+				for( int i = NUM_LARGE; i < 64 && i < NUM_PROBES; i++ )
+				{
+					const idVec3 pos = clusterCenter + ClipTest_Vec( mutRandom, 32.0f );
+					const idMat3 axis = ClipTest_Axis( mutRandom );
+					scene.probes[i]->Link( *this, gameLocal.entities[ENTITYNUM_WORLD], scene.probes[i]->GetId(), pos, axis );
+				}
+			}
+			else
+			{
+				for( int i = NUM_LARGE; i < 64 && i < NUM_PROBES; i++ )
+				{
+					if( scene.probes[i]->IsLinked() )
+					{
+						scene.probes[i]->Link( *this );
+					}
+				}
+			}
+
+			if( step == MUT_STEPS / 2 )
+			{
+				touchCount = 0xFFFFFFFFU - 4;
+			}
+
+			for( int m = 0; m < 8; m++ )
+			{
+				const int idx = NUM_LARGE + ClipTest_Pick( mutRandom, NUM_PROBES - NUM_LARGE );
+				idClipModel* const p = scene.probes[idx];
+				const int op = ClipTest_Pick( mutRandom, 9 );
+				switch( op )
+				{
+					case 0:
+						p->Unlink();
+						break;
+					case 1:
+					case 2:
+					{
+						const idVec3 pos = ( idx < 64 ) ? ( clusterCenter + ClipTest_Vec( mutRandom, 48.0f ) ) : ClipTest_Point( mutRandom, worldBounds );
+						const idMat3 axis = ClipTest_Axis( mutRandom );
+						p->Link( *this, gameLocal.entities[ENTITYNUM_WORLD], p->GetId(), pos, axis );
+						break;
+					}
+					case 3:
+						p->Disable();
+						break;
+					case 4:
+						p->Enable();
+						break;
+					case 5:
+						p->SetContents( clipTestContents[ClipTest_Pick( mutRandom, NUM_CLIP_TEST_CONTENTS )] );
+						break;
+					case 6:
+						p->SetContents( 0 );
+						break;
+					case 7:
+						p->Translate( ClipTest_Vec( mutRandom, 16.0f ) );
+						p->Link( *this );
+						break;
+					default:
+						p->SetOwner( ( m & 1 ) ? gameLocal.entities[ENTITYNUM_WORLD] : NULL );
+						break;
+				}
+			}
+
+			if( ( step & 31 ) == 31 )
+			{
+				for( int i = NUM_LARGE; i < 64 && i < NUM_PROBES; i++ )
+				{
+					scene.probes[i]->Unlink();
+				}
+			}
+
+			const idVec3 qCenter = ( step & 1 ) ? ( clusterCenter + ClipTest_Vec( mutRandom, 64.0f ) ) : ClipTest_Point( mutRandom, worldBounds );
+			idBounds qBounds( qCenter );
+			qBounds.ExpandSelf( ClipTest_Range( mutRandom, 8.0f, 512.0f ) );
+			const int qMask = clipTestMasks[ClipTest_Pick( mutRandom, NUM_CLIP_TEST_MASKS )];
+
+			listParms_t legParms;
+			legParms.bounds[0] = qBounds[0] - vec3_boxEpsilon;
+			legParms.bounds[1] = qBounds[1] + vec3_boxEpsilon;
+			legParms.contentMask = qMask;
+			legParms.list = legacyList.Ptr();
+			legParms.count = 0;
+			legParms.maxCount = NUM_PROBES;
+			legParms.nodes = legParms.sectors = legParms.links = legParms.repeats = 0;
+
+			listParms_t packParms = legParms;
+			packParms.list = packedList.Ptr();
+
+			AdvanceTouchCount();
+			ClipModelsTouchingBounds_r< true >( clipSectors, legParms );
+			AdvanceTouchCount();
+			ClipModelsTouchingBoundsPacked_r< true >( clipSectors, packParms );
+
+			packChecks++;
+			bool match = ( legParms.count == packParms.count ) &&
+						 ( legParms.nodes == packParms.nodes ) &&
+						 ( legParms.sectors == packParms.sectors ) &&
+						 ( legParms.links == packParms.links ) &&
+						 ( legParms.repeats == packParms.repeats );
+			if( match )
+			{
+				for( int j = 0; j < legParms.count; j++ )
+				{
+					if( legacyList[j] != packedList[j] )
+					{
+						match = false;
+						break;
+					}
+				}
+			}
+			if( !match )
+			{
+				packDiffs++;
+			}
+		}
+	}
+
 	const int numSectors = numClipSectors;
 	EndTest( scene );
 
@@ -3725,6 +4329,8 @@ void idClip::SectorTest( int count, int seed )
 					  gameLocal.GetMapName(), count, seed, NUM_PROBES, numSectors, sectorDepth, ( double )handedBack / ( 2.0 * count ) );
 	gameLocal.Printf( "clipSectorTest: set digest 0x%08x, order digest 0x%08x, second run %s; against a plain scan %d missed, %d wrong: %s\n",
 					  setCRC[0], orderCRC[0], repeats ? "equal" : "DIFFERENT", missed, wrong, repeats && missed == 0 && wrong == 0 ? "PASS" : "FAIL" );
+	gameLocal.Printf( "clipSectorTest: pack parity %d gathers (links, unlinks, enable/disable, contents, wrap): %d diffs: %s\n",
+					  packChecks, packDiffs, packDiffs == 0 ? "PASS" : "FAIL" );
 }
 //puncho end
 #endif
