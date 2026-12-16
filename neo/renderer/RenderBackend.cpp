@@ -14150,7 +14150,8 @@ CONSOLE_COMMAND( shadingSetInfo, "prints the lit program set the last main 3D vi
 //   main/backend thread at the end of ExecuteBackEndCommands from disjoint slot vertexCache.drawListNum.
 // - s_skinInstChildTicks: thread_local per-thread nested tick accumulator so nested InstantiateDynamicModel / callback calls
 //   never double-count.
-// - s_skinPoseTable: written serially on the frontend/game thread in R_AddModels after frontEndJobList->Wait(), and cleared
+// - s_skinPoseTable: written serially on the frontend/game thread, in R_AddModels after frontEndJobList->Wait() and in
+//   R_GatherSsrRtView (entities rebuilt for the reflections alone), and cleared
 //   only on the main thread in R_SkinCensusReset while the game thread is joined/idle.
 struct skinFrontendSlot_t
 {
@@ -14681,7 +14682,7 @@ void idRenderBackend::SkinProfilePublishCompletedFrame()
 	const int nextMode = r_skinProfile.GetInteger();
 	skinProfileMode = nextMode;
 	s_skinFrontendMode.store( nextMode, std::memory_order_relaxed );
-	if( prevMode <= 0 && nextMode > 0 )
+	if( nextMode > 0 && nextMode > prevMode )		// from 1 to 2 too: the audit's averages count only frames with the audit
 	{
 		memset( &s_skinBeLast, 0, sizeof( s_skinBeLast ) );
 		memset( &s_skinRollingStats, 0, sizeof( s_skinRollingStats ) );
@@ -14779,7 +14780,7 @@ static void R_SkinCensusPrint()
 	{
 		const double lastRepPct = ( last.poseAuditEntities > 0 ) ? ( 100.0 * ( double )last.poseRepeatEntities / ( double )last.poseAuditEntities ) : 0.0;
 		const double rollRepPct = ( sum.poseAuditEntities > 0 ) ? ( 100.0 * ( double )sum.poseRepeatEntities / ( double )sum.poseAuditEntities ) : 0.0;
-		common->Printf( "  repeatPose   : last %llu repeated / %llu instantiated (%6.2f%%, %llu lookedAt) %6.3f ms | rolling %llu repeated / %llu instantiated (%6.2f%%, %llu lookedAt) avg %6.3f ms/f (64-bit FNV-1a)\n",
+		common->Printf( "  repeatPose   : last %llu repeated / %llu instantiated (%6.2f%%, %llu viewChecks) %6.3f ms | rolling %llu repeated / %llu instantiated (%6.2f%%, %llu viewChecks) avg %6.3f ms/f (64-bit FNV-1a)\n",
 						( unsigned long long )last.poseRepeatEntities, ( unsigned long long )last.poseAuditEntities, lastRepPct,
 						( unsigned long long )last.poseViewEntities, ( double )last.poseAuditTicks * tickToMs,
 						( unsigned long long )sum.poseRepeatEntities, ( unsigned long long )sum.poseAuditEntities, rollRepPct,
@@ -14933,6 +14934,7 @@ void R_SkinCensus_f( const idCmdArgs& args )
 			common->Printf( "skinCensus: auto-print disarmed\n" );
 			return;
 		}
+		( void )Sys_ClockTicksPerSecond();		// the first call on Linux sleeps a second: here, not in the swap that prints
 		R_SkinCensusReset();
 		s_skinAutoPrintRemaining = ( int )n;
 		common->Printf( "skinCensus: reset and armed for %ld frames after %d-frame warm-up%s\n", n, ( int )NUM_FRAME_DATA,

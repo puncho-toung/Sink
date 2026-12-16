@@ -2190,8 +2190,8 @@ void R_AddModels()
 {
 	SCOPED_PROFILE_EVENT( "R_AddModels" );
 
-	//puncho - capture diagnostic cvars once; no projection work with stats disabled.
 	const int skinProfileMode = R_SkinProfileFrontendMode();
+	//puncho - capture diagnostic cvars once; no projection work with stats disabled.
 	tr.viewDef->shadowSideStats = com_concurrencyStats.GetBool();
 	if( tr.viewDef->shadowSideStats )
 	{

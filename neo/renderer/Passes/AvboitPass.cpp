@@ -1958,12 +1958,8 @@ bool AvboitPass::Render( nvrhi::ICommandList* commandList,
 			args.startVertexLocation = startVtx;
 			commandList->drawIndexed( args );
 
-			backEnd.pc.c_drawElements++;
+			backEnd.pc.c_drawElements++;		// MarkBackendPass takes the pass's draws from this count
 			backEnd.pc.c_drawIndexes += surf->numIndexes;
-			if( backEnd.concurrencyStats )
-			{
-				backEnd.pc.passDraws[backEnd.currentPass]++;
-			}
 		}
 	};
 

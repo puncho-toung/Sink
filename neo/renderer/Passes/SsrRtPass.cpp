@@ -2197,6 +2197,11 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 			{
 				continue;
 			}
+			// WP-U0: R_AddModels audits only the entities of the view; this one was rebuilt for the reflections alone
+			if( unlikely( R_SkinProfileFrontendMode() >= 2 ) && c.edef->dynamicModelFrameCount == tr.frameCount && p2.joints != NULL && p2.numJoints > 0 )
+			{
+				R_SkinProfileAuditEntityPose( c.edef->world, c.edef->uniqueId, p2.hModel, p2.joints, ( size_t )p2.numJoints * sizeof( idJointMat ), tr.frameCount );
+			}
 			animReadyCands.Append( c );
 		}
 	}
@@ -2497,6 +2502,9 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 		}
 		m_ProfileFrame[s] = -1000;
 	}
+	// the pass is made after this frame's BeginBackendFrame: without its slot, the times of the first builds are thrown away
+	m_ProfileFrameSlot = ( ( tr.frameCount >= 0 ) ? tr.frameCount : 0 ) % ( int )NUM_FRAME_DATA;
+	m_ProfileFrame[m_ProfileFrameSlot] = tr.frameCount;
 	memset( m_ProfileOpen, 0, sizeof( m_ProfileOpen ) );
 	for( int i = 0; i < SSR_RT_RING_SLOTS; i++ )
 	{
