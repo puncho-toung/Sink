@@ -324,6 +324,7 @@ void Prefetch_Request( const char* mapName )
 	Prefetch_Add( va( "generated/guis/%s.bgui", map.c_str() ) );
 	Prefetch_Add( va( "generated/maps/%s.bpvs", map.c_str() ) );
 	Prefetch_Add( va( "maps/%s.lightgrid", map.c_str() ) );
+	Prefetch_Add( va( "maps/%s.sndbake", map.c_str() ) );	// read in the load, by idSoundWorldLocal::LoadMapAcoustics
 	const idDeclEntityDef* aasTypes = static_cast<const idDeclEntityDef*>( declManager->FindType( DECL_ENTITYDEF, "aas_types", false ) );
 	if( aasTypes != NULL )
 	{

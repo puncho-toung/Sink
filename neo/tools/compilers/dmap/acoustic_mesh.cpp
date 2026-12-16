@@ -294,8 +294,10 @@ static void AcousticMesh_SetXform( int entity, bool pivoted, acousticXform_t& xf
 static bool AcousticMesh_ModelFormatOk( const char* model )
 {
 	static const char* const extensions[] = { "glb", "gltf", "lwo", "ase", "ma", "obj" };
+	idStr fileName = model;
+	gltfManager::StripIdentifier( fileName );	// as the collision loader's LoadRenderModel: file.glb#mesh is a .glb
 	idStr extension;
-	idStr( model ).ExtractFileExtension( extension );
+	fileName.ExtractFileExtension( extension );
 	const int numExtensions = sizeof( extensions ) / sizeof( extensions[0] );
 	for( int i = 0; i < numExtensions; i++ )
 	{
@@ -623,16 +625,19 @@ static bool AcousticMesh_Passes( const idMaterial* material )
 	return AcousticMaterialPasses( material, source, preset );
 }
 
-// R-SB1a-18: every face that seals the BSP is in the mesh, whatever the rule says
-static void AcousticMesh_WarnSealing( acousticBuild_t& build, const idMaterial* material )
+// R-SB1a-18: every face that seals the BSP is in the mesh, whatever the rule says. Returns the material the face is recorded
+// with: one with a flag that bakeAcoustics and the game's load refuse in a .sndmesh (SURF_NOACOUSTIC, SURF_SHADOW_PROXY) goes
+// in as _acoustic_generic, or the map could never be baked
+static const idMaterial* AcousticMesh_SealingMaterial( acousticBuild_t& build, const idMaterial* material )
 {
+	const bool refused = ( material != NULL && ( material->GetSurfaceFlags() & ( SURF_NOACOUSTIC | SURF_SHADOW_PROXY ) ) != 0 );
 	const char* name = ( material != NULL ) ? material->GetName() : "_acoustic_generic";
-	if( AcousticNameSet_Contains( build.warnedMaterials, name ) )
+	if( !AcousticNameSet_Contains( build.warnedMaterials, name ) )
 	{
-		return;
+		AcousticNameSet_Add( build.warnedMaterials, name, idStr::Length( name ) );
+		AcousticMesh_Warn( build, "material '%s' kept on a sealing face%s", name, refused ? " as _acoustic_generic" : "" );
 	}
-	AcousticNameSet_Add( build.warnedMaterials, name, idStr::Length( name ) );
-	AcousticMesh_Warn( build, "material '%s' kept on a sealing face", name );
+	return refused ? NULL : material;
 }
 
 /*
@@ -661,7 +666,7 @@ static void AcousticMesh_EmitBrush( acousticBuild_t& build, const uBrush_t* brus
 			{
 				continue;
 			}
-			AcousticMesh_WarnSealing( build, material );
+			material = AcousticMesh_SealingMaterial( build, material );
 		}
 
 		acousticEmit_t emit;
@@ -750,7 +755,7 @@ static void AcousticMesh_EmitPolygonMesh( acousticBuild_t& build, const MapPolyg
 			{
 				continue;
 			}
-			AcousticMesh_WarnSealing( build, material );
+			material = AcousticMesh_SealingMaterial( build, material );
 		}
 
 		acousticEmit_t emit;
@@ -795,6 +800,7 @@ static bool AcousticMesh_ModelHasCollision( const idRenderModel* model )
 
 // R-SB1a-12: the material of the drawn surface with most triangles (ties: lowest index); NULL is _acoustic_generic.
 // F2-19: pick among non-SURF_NOACOUSTIC drawn surfaces, and report allDrawnNoAcoustic when every drawn surface was skipped via SURF_NOACOUSTIC.
+// A shadow proxy is never drawn, whatever stages it has.
 static const idMaterial* AcousticMesh_DrawnMaterial( const idRenderModel* model, const idDeclSkin* skin, bool& allDrawnNoAcoustic )
 {
 	const idMaterial* best = NULL;
@@ -810,7 +816,7 @@ static const idMaterial* AcousticMesh_DrawnMaterial( const idRenderModel* model,
 		}
 		const idMaterial* material = AcousticMesh_Skinned( surface->shader, skin );
 		const int numTris = surface->geometry->numIndexes / 3;
-		if( material != NULL && material->IsDrawn() && numTris > 0 )
+		if( material != NULL && material->IsDrawn() && ( material->GetSurfaceFlags() & SURF_SHADOW_PROXY ) == 0 && numTris > 0 )
 		{
 			sawDrawn = true;
 			if( ( material->GetSurfaceFlags() & SURF_NOACOUSTIC ) != 0 )
@@ -849,8 +855,8 @@ static int AcousticMesh_CountModelTris( const idRenderModel* model, const idDecl
 AcousticMesh_EmitModel
 
 R-SB1a-9, R-SB1a-12: surfaces and indexes in order, v * A + O. collision: the SURF_COLLISION surfaces only, each
-with its own material if that declares a surface type, else the drawn one's. inlineAll: the surfaces dmap's inline
-skips are skipped here too (usurface.cpp:940-947).
+with its own material if that declares a surface type and is no shadow proxy (one hull for both uses), else the drawn
+one's. inlineAll: the surfaces dmap's inline skips are skipped here too (usurface.cpp:940-947).
 ============
 */
 static void AcousticMesh_EmitModel( acousticBuild_t& build, const idRenderModel* model, const acousticXform_t& xf, const idDeclSkin* skin, bool collision, bool inlineAll )
@@ -874,7 +880,7 @@ static void AcousticMesh_EmitModel( acousticBuild_t& build, const idRenderModel*
 			{
 				continue;
 			}
-			const bool hasOwnType = ( surface->shader->GetSurfaceType() != SURFTYPE_NONE );
+			const bool hasOwnType = ( surface->shader->GetSurfaceType() != SURFTYPE_NONE && ( surface->shader->GetSurfaceFlags() & SURF_SHADOW_PROXY ) == 0 );
 			if( ( surface->shader->GetSurfaceFlags() & SURF_NOACOUSTIC ) != 0 || ( !hasOwnType && allDrawnNoAcoustic ) )
 			{
 				continue;
@@ -1146,7 +1152,8 @@ static void AcousticMesh_Decide( acousticBuild_t& build, int entity, acousticVer
 			verdict.reason = AR_MODEL_MISSING;
 			return;
 		}
-		const idRenderModel* model = renderModelManager->CheckModel( modelName );
+		// the model the collision is made from (LoadRenderModel), never the .glb that r_preferGltf draws in its place
+		const idRenderModel* model = renderModelManager->CheckModelLegacy( modelName );
 		if( model == NULL || model->IsDefaultModel() )
 		{
 			AcousticNameSet_Add( build.missingModels, modelName.c_str(), modelName.Length() );
@@ -1289,7 +1296,7 @@ static int AcousticMesh_EmitEntity( acousticBuild_t& build, int entity, idList<c
 		}
 		else
 		{
-			const idRenderModel* model = renderModelManager->CheckModel( modelName );
+			const idRenderModel* model = renderModelManager->CheckModelLegacy( modelName );	// AcousticMesh_Decide's
 			AcousticMesh_EmitModel( build, model, xf, AcousticMesh_EntitySkin( epairs ), verdict.reason == AR_STATIC_COLLISION, false );
 		}
 
@@ -1642,8 +1649,10 @@ static bool AcousticMesh_ReadBackPortals( acousticPortalPoints_t& out )
 static bool AcousticMesh_CollisionFormat( const char* modelName )
 {
 	static const char* const extensions[] = { "glb", "gltf", "ase", "lwo", "ma", "dae", "obj" };
+	idStr fileName = modelName;
+	gltfManager::StripIdentifier( fileName );
 	idStr extension;
-	idStr( modelName ).ExtractFileExtension( extension );
+	fileName.ExtractFileExtension( extension );
 	const int numExtensions = sizeof( extensions ) / sizeof( extensions[0] );
 	for( int i = 0; i < numExtensions; i++ )
 	{
@@ -1842,7 +1851,7 @@ static bool AcousticMesh_DoorBox( acousticBuild_t& build, int entity, idList<con
 	{
 		// func_door_model: the surfaces LoadRenderModel keeps, of every format it converts; R-SB1a-12's extension rule
 		// decides below whether the box is mirrored
-		const idRenderModel* found = renderModelManager->CheckModel( modelName );
+		const idRenderModel* found = renderModelManager->CheckModelLegacy( modelName );
 		if( found == NULL || found->IsDefaultModel() )
 		{
 			AcousticNameSet_Add( build.missingModels, modelName.c_str(), modelName.Length() );
@@ -1899,6 +1908,10 @@ static bool AcousticMesh_DoorBox( acousticBuild_t& build, int entity, idList<con
 	if( mirrored && mapEnt->GetNumPrimitives() == 0 )
 	{
 		idStr cmName = modelName;
+		if( gltfManager::IsGltfFile( cmName ) )
+		{
+			gltfManager::StripIdentifier( cmName );	// every mesh of file.glb is in file.cm (LoadCollisionModelFile)
+		}
 		cmName.SetFileExtension( "cm" );
 		if( !AcousticMesh_ModelFormatOk( modelName ) || model == NULL )
 		{

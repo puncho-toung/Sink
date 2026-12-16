@@ -2352,6 +2352,50 @@ bool idMapFile::RelightPatchExists( const char* mapName, int mapLayer )
 
 /*
 ===============
+idMapFile::FindEntityPatch
+
+merge review G2: each patch is read as Parse reads it for the merge; the map itself is not read
+===============
+*/
+bool idMapFile::FindEntityPatch( const char* entityName, idStr& patchFile ) const
+{
+	patchFile.Clear();
+	if( entityName == NULL || entityName[0] == '\0' )
+	{
+		return false;
+	}
+	idLib::fileSystem->ClearLayerSets();	// the patches as they are now, not as first listed
+	const int numLayers = idLib::fileSystem->GetNumLayers();
+	const int mapLayer = ( numLayers > 1 ) ? Max( idLib::fileSystem->GetFileLayer( sourceName ), 0 ) : 0;
+	if( RelightPatchExists( name, mapLayer ) )
+	{
+		idMapFile relightMap;
+		relightMap.readLayer = mapLayer;
+		if( relightMap.Parse( name + "_relight", true, false, true ) && relightMap.FindEntity( entityName ) != NULL )
+		{
+			patchFile = relightMap.sourceName;
+			return true;
+		}
+	}
+	for( int layer = mapLayer; layer < numLayers; layer++ )
+	{
+		if( !LayerHoldsPatch( name, layer ) )
+		{
+			continue;
+		}
+		idMapFile extrasMap;
+		extrasMap.readLayer = layer;
+		if( extrasMap.Parse( name + "_extra_ents", false, false, true ) && extrasMap.FindEntity( entityName ) != NULL )
+		{
+			patchFile = extrasMap.sourceName;
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+===============
 idMapFile::RefuseWholeMapWrite
 ===============
 */

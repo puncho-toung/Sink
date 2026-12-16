@@ -73,7 +73,7 @@ glconfig_t	glConfig;
 idCVar r_requestStereoPixelFormat( "r_requestStereoPixelFormat", "1", CVAR_RENDERER, "Ask for a stereo GL pixel format on startup" );
 idCVar r_debugContext( "r_debugContext", "0", CVAR_RENDERER, "Enable various levels of context debug." );
 
-#if defined( _WIN32 )
+#if defined( _WIN32 ) && USE_DX12	// merge review G1: a Windows build with Vulkan alone has no dx12 to start with
 	idCVar r_graphicsAPI( "r_graphicsAPI", "dx12", CVAR_RENDERER | CVAR_INIT | CVAR_ARCHIVE | CVAR_NEW, "Specifies the graphics api to use (dx12, vulkan)" );
 #else
 	idCVar r_graphicsAPI( "r_graphicsAPI", "vulkan", CVAR_RENDERER | CVAR_ROM | CVAR_STATIC | CVAR_NEW, "Specifies the graphics api to use (vulkan)" );
@@ -1561,6 +1561,16 @@ void R_ReportSurfaceAreas_f( const idCmdArgs& args )
 ==============================================================================
 */
 
+// Save debug/ screenshots to fs_savepath on all platforms; preserve legacy fs_basepath only for explicit non-debug rig paths
+static const char* R_ScreenshotBasePath( const char* fullname )
+{
+#if defined(__APPLE__)
+	return "fs_savepath";
+#else
+	return ( idStr::Icmpn( fullname, "debug/", 6 ) == 0 ) ? "fs_savepath" : "fs_basepath";
+#endif
+}
+
 bool R_ReadPixelsRGB8( nvrhi::IDevice* device, CommonRenderPasses* pPasses, nvrhi::ITexture* texture, nvrhi::ResourceStates textureState, const char* fullname )
 {
 	nvrhi::TextureDesc desc = texture->getDesc();
@@ -1645,13 +1655,7 @@ bool R_ReadPixelsRGB8( nvrhi::IDevice* device, CommonRenderPasses* pPasses, nvrh
 		data[ i * 4 + 3 ] = 0xff;
 	}
 
-	// Save debug/ screenshots to fs_savepath on all platforms; preserve legacy fs_basepath only for explicit non-debug rig paths
-#if defined(__APPLE__)
-	const char* shotBasePath = "fs_savepath";
-#else
-	const char* shotBasePath = ( idStr::Icmpn( fullname, "debug/", 6 ) == 0 ) ? "fs_savepath" : "fs_basepath";
-#endif
-	R_WritePNG( fullname, static_cast<byte*>( pData ), 4, desc.width, desc.height, shotBasePath );
+	R_WritePNG( fullname, static_cast<byte*>( pData ), 4, desc.width, desc.height, R_ScreenshotBasePath( fullname ) );
 
 	if( newData )
 	{
@@ -2511,7 +2515,7 @@ void R_ScreenShot_f( const idCmdArgs& args )
 
 // ---- TRACK J ( WP-J35 ): screenshotHDR <file.exr> : the main view's scene colour in linear HDR, before TAA, the supersample
 // shrink, the bloom and the tone pass ( the copy in RenderBackend.cpp, R_HDRShotCopy ), as a half-float RGB EXR at the render
-// size, under fs_basepath. The same frame's tonemapped picture is written beside it as <file>.ldr.png ( TakeScreenshot's
+// size, under fs_basepath ( a debug/ name under fs_savepath ). The same frame's tonemapped picture is written beside it as <file>.ldr.png ( TakeScreenshot's
 // flow draws the frame ). Non-finite pixels are written black and counted ( the readback's rule ) ----
 void R_HDRShotRequest( bool want );
 nvrhi::ITexture* R_HDRShotTexture();
@@ -2567,7 +2571,7 @@ static void R_ScreenShotHDR_f( const idCmdArgs& args )
 	R_HDRShotRequest( false );		// the texture is not needed for the write ( the scope releases it too )
 	if( pic != NULL )
 	{
-		R_WriteEXR( name, pic, 3, width, height, "fs_basepath" );
+		R_WriteEXR( name, pic, 3, width, height, R_ScreenshotBasePath( name ) );	// beside the .ldr.png
 		R_StaticFree( pic );
 		pic = NULL;
 		common->Printf( "screenshotHDR: wrote %s ( %d x %d )%s\n", name.c_str(), width, height, finite ? "" : ", NON-FINITE pixels written black" );

@@ -332,7 +332,7 @@ typedef struct cmbmModelHeader_s
 	uint32					numRemovedPolys;
 	uint32					numMergedPolys;
 	uint32					nameLen;			// UTF-8 model name byte count immediately following header
-	uint32					reserved;			// must be 0
+	uint32					backSideHash;		// CM_BackSideHash of the materials in .bcmodel; 0 inside CMBF
 } cmbmModelHeader_t;
 static_assert( sizeof( cmbmModelHeader_t ) == 112, "cmbmModelHeader_t must be 112 bytes" );
 

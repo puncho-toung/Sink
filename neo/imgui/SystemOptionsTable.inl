@@ -667,6 +667,10 @@ static void BuildTable()
 	.Desc( "The game's master volume." );
 	Slider( "Subwoofer Level", "s_subFraction", 0.0f, 1.0f, 0.05f, "%.2f" ).Flags( OPTF_NO_VIEW )
 	.Desc( "The share of each sound sent to the subwoofer ( LFE ) channel; it matters only on 5.1 or 7.1 output." );
+#if defined( USE_SOUND_MIXER )
+	Toggle( "Headphones", "s_roomHeadphones" ).Flags( OPTF_NO_VIEW )
+	.Desc( "Places the echoes and reverb of a room around your head, for headphones; off mixes them for two speakers. It matters only on stereo output." );
+#endif
 
 	states.SetNum( rows.Num() );
 	for( int i = 0; i < states.Num(); i++ )

@@ -4109,6 +4109,21 @@ static ID_INLINE bool CM_WriteExact( idFile* file, const void* src, int byteCoun
 	return ( byteCount > 0 ) && ( file->Write( src, byteCount ) == byteCount );
 }
 
+// Which materials of a model cache's table give its polygons a back side (CM_HasBackSide). The cache holds the polygons made
+// from that, and the render model's time stamp does not move when a .mtr does. 0 when none does, as in a file from before this.
+static uint32 CM_BackSideHash( const idList< const idMaterial*, TAG_COLLISION >& materials )
+{
+	uint32 hash = 0;
+	for( int i = 0; i < materials.Num(); i++ )
+	{
+		if( materials[i] != NULL && CM_HasBackSide( materials[i] ) )
+		{
+			hash = ( hash ^ ( uint32 )( i + 1 ) ) * 16777619u;
+		}
+	}
+	return hash;
+}
+
 static ID_INLINE void CM_SwapModelHeaderLittle( cmbmModelHeader_t& hdr )
 {
 	idSwap::Little( hdr.version );
@@ -4295,7 +4310,9 @@ cm_model_t* idCollisionModelManagerLocal::LoadBinaryModelFromFile_V100( idFile* 
 	}
 
 	// RB: source might be from .resources, so we ignore the time stamp and assume a release build
-	if( !fileSystem->InProductionMode() && ( sourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP ) && ( sourceTimeStamp != 0 ) && ( sourceTimeStamp != storedTimeStamp ) )
+	// A source with a time stamp is a file of its own: the cache beside it is an older build's, not a stock archive's, and does not
+	// say which materials had a back side (CM_BackSideHash), so it is made again once, whatever time stamp it holds
+	if( !fileSystem->InProductionMode() && ( sourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP ) && ( sourceTimeStamp != 0 ) )
 	{
 		return NULL;
 	}
@@ -4742,13 +4759,13 @@ cm_model_t* idCollisionModelManagerLocal::ReadBinaryModelV2( idFile* file, const
 	{
 		return CM_RefuseV2( label, NULL, "unsupported model version %u (expected %u)", hdr.version, CMBM_VERSION );
 	}
-	if( hdr.reserved != 0 || ( hdr.flags & ~CMBM_FLAG_IS_CONVEX ) != 0 )
+	if( ( hdr.flags & ~CMBM_FLAG_IS_CONVEX ) != 0 )
 	{
-		return CM_RefuseV2( label, NULL, "non-zero reserved field or unknown model flags (0x%x)", hdr.flags );
+		return CM_RefuseV2( label, NULL, "unknown model flags (0x%x)", hdr.flags );
 	}
-	if( checkTimeStamp && !fileSystem->InProductionMode() &&
-		( sourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP ) && ( sourceTimeStamp != 0 ) &&
-		( ( int64 )sourceTimeStamp != hdr.sourceTimeStamp ) )
+	const bool checkSource = checkTimeStamp && !fileSystem->InProductionMode() &&
+		( sourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP ) && ( sourceTimeStamp != 0 );
+	if( checkSource && ( int64 )sourceTimeStamp != hdr.sourceTimeStamp )
 	{
 		if( !silentTimeStampMiss )
 		{
@@ -5022,6 +5039,14 @@ cm_model_t* idCollisionModelManagerLocal::ReadBinaryModelV2( idFile* file, const
 		matName.Clear();
 		matName.Append( matBlob.Ptr() + matOffsets[m], ( int )( matOffsets[m + 1] - matOffsets[m] ) );
 		materials[m] = !matName.IsEmpty() ? declManager->FindMaterial( matName ) : NULL;
+	}
+	if( checkSource && hdr.backSideHash != CM_BackSideHash( materials ) )
+	{
+		if( !silentTimeStampMiss )
+		{
+			common->Printf( "%s is out of date\n", label );
+		}
+		return NULL;	// a material gained or lost its back side since
 	}
 
 	cm_model_t* model = AllocModel();
@@ -5532,7 +5557,7 @@ bool idCollisionModelManagerLocal::WriteBinaryModelV2( const cm_model_t* model, 
 	hdr.numRemovedPolys = ( uint32 )model->numRemovedPolys;
 	hdr.numMergedPolys = ( uint32 )model->numMergedPolys;
 	hdr.nameLen = ( uint32 )model->name.Length();
-	hdr.reserved = 0u;
+	hdr.backSideHash = ( sourceTimeStamp != 0 ) ? CM_BackSideHash( materials ) : 0u;
 
 	uint32 leTotalStringBytes = totalStringBytes;
 	idSwap::Little( leTotalStringBytes );

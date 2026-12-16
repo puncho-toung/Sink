@@ -1224,6 +1224,7 @@ ID_FORCE_INLINE void idSoundChannel::UpdateHardwareBody( float volumeAdd, int cu
 		sourceNote.voice = hardwareVoice;
 		soundWorld->reverb.NoteSourceEcho( sourceNote );
 	}
+#if !defined( ID_RETAIL )	// the voice's GetCommand is not in a retail build
 	//puncho start - NP0: (DR-799, print only) s_np0Trace 1: this positional channel's update as its voice took it, one line: the
 	// listener and the areas, the rooms, the dry route, the dry's glide, filter, air and pan, the sends, the share and falls, the echo
 	// weight, the TE8 note, the command. Nothing here runs at 0 but the test
@@ -1256,6 +1257,7 @@ ID_FORCE_INLINE void idSoundChannel::UpdateHardwareBody( float volumeAdd, int cu
 						( unsigned int )np0Cmd.tap );
 	}
 	//puncho end
+#endif
 #endif
 #if defined( USE_SOUND_MIXER ) && !defined( ID_RETAIL )
 	if( gated )
@@ -2742,6 +2744,7 @@ void idSoundEmitterLocal::UpdateRoomArea( sndRoomEmitterUpdate_t& room, const bo
 			const double costStart = Sys_GetClockTicks();		//puncho - NPB: (DR-808 3) the relabel's cost and its reason
 			sndPlaceCost.counts[( placeStamp == 0 ) ? SND_COUNT_NEW : ( placeStamp != reverb.PlaceStamp() ) ? SND_COUNT_STAMP :
 								( placeEpoch != epoch ) ? SND_COUNT_EPOCH : SND_COUNT_MOVED]++;
+#if !defined( ID_RETAIL )
 			//puncho - NPB: (DR-808 3, print only) s_np0Trace 2: the first 64 relabels of a run that are not a move, which and why
 			extern idCVar s_np0Trace;
 			static int relabelPrints = 0;
@@ -2752,6 +2755,7 @@ void idSoundEmitterLocal::UpdateRoomArea( sndRoomEmitterUpdate_t& room, const bo
 								index, emitterId, placeStamp, reverb.PlaceStamp(), placeEpoch, epoch, origin.x, origin.y, origin.z, placeOrigin.x, placeOrigin.y,
 								placeOrigin.z, channels.Num() );
 			}
+#endif
 			//puncho - NPB r1: (AXNPB-O-2) a sound that only moved (16 units, this stamp and epoch), its place traced, keeps its traced room
 			// until the refresh traces the new origin (nearest first, under its budget): the trace-free label there could be a far room's
 			// across a wall for an update. A new emitter, a new stamp or epoch, or no label at the new origin takes it at once, as before
@@ -2765,12 +2769,14 @@ void idSoundEmitterLocal::UpdateRoomArea( sndRoomEmitterUpdate_t& room, const bo
 				roomPlace = ( label >= 0 ) ? occ->PlaceCorrectChain( label, origin.ToFloatPtr() ) : bake->RoomOfPoint( area, origin );
 				roomPlaceProbe = ( label >= 0 ) ? probe : bake->ProbeOfPoint( area, origin );
 			}
+#if !defined( ID_RETAIL )
 			else if( s_np0Trace.GetInteger() != 0 )
 			{
 				//puncho - NPB r1: (print only, item 3's gate) the room kept and the trace-free room build 190 would have played this update
 				common->Printf( "NPC move t %d e %d kept %d free %d at %.1f %.1f %.1f\n", soundWorld->GetSoundTime(), index, roomPlace,
 								occ->PlaceCorrectChain( label, origin.ToFloatPtr() ), origin.x, origin.y, origin.z );
 			}
+#endif
 			placeOrigin = origin;
 			placeStamp = reverb.PlaceStamp();
 			placeEpoch = epoch;

@@ -106,7 +106,6 @@ bool	g_IsInit = false;
 double	g_Time = 0.0f;
 bool	g_MousePressed[5] = { false, false, false, false, false };
 bool	g_RmbViewportLook = false;
-bool	g_MouseMasked[5] = { false, false, false, false, false };	// held at ForgetMouse: up for ImGui until released
 int		g_ContextGeneration = 0;
 float	g_MouseWheel = 0.0f;
 ImVec2	g_MousePos = ImVec2( -1.0f, -1.0f ); //{-1.0f, -1.0f};
@@ -896,7 +895,8 @@ void ForgetMouse()
 	g_MousePos = ImVec2( -FLT_MAX, -FLT_MAX );
 	for( int i = 0; i < 5; ++i )
 	{
-		g_MouseMasked[i] = g_MousePressed[i] || usercmdGen->KeyState( K_MOUSE1 + i ) == 1;
+		// a button held now sends no second press, and NewFrame reads the events alone: it stays up for ImGui until it is
+		// released and pressed again
 		g_MousePressed[i] = false;
 	}
 	g_MouseWheel = 0.0f;
@@ -941,13 +941,7 @@ void NewFrame()
 			io.MousePos = g_MousePos;
 			for( int i = 0; i < 5; ++i )
 			{
-				bool down = g_MousePressed[i];
-				if( g_MouseMasked[i] )
-				{
-					g_MouseMasked[i] = down;	// stays masked while that press is still held
-					down = false;
-				}
-				io.MouseDown[i] = down;
+				io.MouseDown[i] = g_MousePressed[i];
 			}
 		}
 		else
@@ -955,7 +949,6 @@ void NewFrame()
 			io.MousePos = ImVec2( -FLT_MAX, -FLT_MAX );
 			for( int i = 0; i < 5; ++i )
 			{
-				g_MouseMasked[i] = false;
 				io.MouseDown[i] = false;
 			}
 		}

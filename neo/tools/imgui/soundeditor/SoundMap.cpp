@@ -30,8 +30,8 @@ If you have questions concerning this license or the applicable additional terms
 
 //puncho - DLE4b (R-DLE-5): the sound editor's map persistence (WP-DLE 4b/4c): the served-base read the
 // locator fingerprints at selection, and the Save Map action that writes one speaker into the served
-// base .map through the strict splice, refusing where the light editor would only warn (a patch in
-// play)
+// base .map through the strict splice, refusing where the light editor would only warn (a patch that
+// holds the speaker)
 
 #include "precompiled.h"
 #pragma hdrstop
@@ -112,9 +112,10 @@ static bool DlePhysicalName( const char* osPath, idStr& physical, idStr& why )
 }
 
 //puncho - DLE r2 (AXDLEB-2, -4): the served base map, refused unless it is the loaded level's one loose fs_basepath .map:
-// the loaded map is read through MapGetLoadedFile (never a GetLevelMap parse), a .json, .glb or .gltf of the name in
-// any search path competes with the .map (the serving form depends on the layers), and an _extra_ents patch in any
-// path, or a patched loaded map, is refused by DR-585; every look-up is a non-copying read
+// the loaded map is read through MapGetLoadedFile (never a GetLevelMap parse), and a .json, .glb or .gltf of the name in
+// any search path competes with the .map (the serving form depends on the layers); every look-up is a non-copying read
+//puncho - merge review G2 (DR-585 narrowed): a map patch (_relight, _extra_ents) is no longer refused here: it leaves the
+// .map's own bytes alone, and whether one touches the speaker being saved is SaveSpeakerMap's question
 bool ReadServedMap( idStr& path, idStr& osPath, idStr& text, idStr& why, idStr* physical )
 {
 	text.Empty();
@@ -131,14 +132,9 @@ bool ReadServedMap( idStr& path, idStr& osPath, idStr& text, idStr& why, idStr* 
 		why.Format( "%s is a glTF map: the speaker save writes only .map files", name.c_str() );
 		return false;
 	}
-	if( loaded->GetPatchLog().Num() > 0 || loaded->GetPatchEntities().Num() > 0 )
-	{
-		why.Format( "%s was loaded with map patches: this version does not write patched maps", name.c_str() );
-		return false;
-	}
 
-	static const char* const competing[ 5 ] = { ".json", ".glb", ".gltf", "_extra_ents.map", "_extra_ents.json" };
-	for( int i = 0; i < 5; i++ )
+	static const char* const competing[ 3 ] = { ".json", ".glb", ".gltf" };
+	for( int i = 0; i < 3; i++ )
 	{
 		idStr other = name;
 		other += competing[ i ];
@@ -472,6 +468,37 @@ bool SoundEditor::SaveSpeakerMap( idStr& why )
 		why = "the loaded map changed since selection: select the speaker again";
 		return false;
 	}
+
+	//puncho start - merge review G2 (DR-585 narrowed): the patches apply over the .map at every load: _relight changes keys of
+	// the map's own entities only, _extra_ents changes keys by name or adds entities after the map's own. The save goes into
+	// the .map alone, so it holds when no patch, on disk now or merged at the load, has the speaker; a new speaker's entity
+	// number in the file must also be the loaded map's, which an entity added by a patch has taken
+	const idStr speakerName = selectedProvisional ? gameEdit->EntityGetSpawnArgs( ent )->GetString( "name" ) : locatorName.c_str();
+	idStr patchFile;
+	if( loaded->FindEntityPatch( speakerName.c_str(), patchFile ) )
+	{
+		why.Format( "%s holds '%s' too and wins over the .map at every load, so this save would not last: the .map was not written; "
+					"edit the speaker in that file, or take it out of there and load the map again", patchFile.c_str(), speakerName.c_str() );
+		return false;
+	}
+	const idList<mapPatchEntity_t>& patched = loaded->GetPatchEntities();
+	for( int i = 0; i < patched.Num(); i++ )
+	{
+		if( selectedProvisional && patched[ i ].result == MAP_PATCH_APPENDED )
+		{
+			why.Format( "%s line %d adds an entity of its own, so a new speaker would not get the same entity number in the .map and "
+						"in the loaded map: the .map was not written; move the entities that file adds into the .map and load the map "
+						"again, or place the speaker in the map editor", patched[ i ].file.c_str(), patched[ i ].line );
+			return false;
+		}
+		if( !selectedProvisional && patched[ i ].entity == locatorOrdinal )
+		{
+			why.Format( "%s line %d changed or added this speaker when the map was loaded: the .map was not written; edit the "
+						"speaker there, or load the map again if that entry is gone", patched[ i ].file.c_str(), patched[ i ].line );
+			return false;
+		}
+	}
+	//puncho end
 
 	//puncho - DLE r2 (AXDLEB-11, -20): the request: a provisional speaker is appended with its authored keys in a fixed
 	// order (class, name, origin, then the editable keys it authors), an existing one is updated with only its changed

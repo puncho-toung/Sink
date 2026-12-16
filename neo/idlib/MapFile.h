@@ -685,6 +685,10 @@ public:
 	}
 	// whether mapLayer holds mapName's relight patch
 	static bool				RelightPatchExists( const char* mapName, int mapLayer );
+	//puncho - merge review G2: whether a patch on disk now holds the entity of that name, so that its keys there win over its
+	// block in the map file at the next load: the serving layer's relight patch ( whatever g_relight says: it can be set again ),
+	// then each layer's _extra_ents from that layer up. patchFile names the patch. No patch can name an unnamed entity
+	bool					FindEntityPatch( const char* entityName, idStr& patchFile ) const;
 	// the next Parse's relight: -1 ( the default ) as g_relight says, 0 never, 1 whenever the serving layer holds a patch. The
 	// converter parses with 0; a level writer's diff base with the state its edited map was parsed in
 	void					SetRelightMode( int mode )

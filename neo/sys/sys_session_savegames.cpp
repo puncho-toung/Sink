@@ -347,6 +347,37 @@ void idSessionLocal::OnSaveCompleted( idSaveLoadParms* parms )
 
 /*
 ========================
+SaveVersionRefused
+
+True when this build does not load a save of this version: errorCode holds the error, the log the reason. A mixer build's
+GetSaveVersion answers one number above BUILD_NUMBER for every version it refuses, so there the class says which it is.
+========================
+*/
+static bool SaveVersionRefused( const idSaveGameDetails& details, const char* name, int& errorCode )
+{
+	if( details.GetSaveVersion() <= BUILD_NUMBER )
+	{
+		return false;
+	}
+	errorCode = SAVEGAME_E_INCOMPATIBLE_NEWER_VERSION;
+#if defined( USE_SOUND_MIXER )
+	const int wire = details.GetSaveWire();
+	int base;
+	const saveWireClass_t wireClass = SaveWire_Classify( wire, base );
+	if( wireClass == SAVE_WIRE_OLD )
+	{
+		errorCode = SAVEGAME_E_UNKNOWN;		// there is no dialog for an old save: the one for a save that does not load
+	}
+	idLib::Warning( "save '%s' is refused: its version %d (0x%08x) is %s, this build loads %d to %d", name, wire & SAVE_WIRE_BASE_MASK,
+					( unsigned int )wire, SaveWire_ClassName( wireClass ), BUILD_NUMBER_SAVE_VERSION_ENTITY_BITS_15, BUILD_NUMBER );
+#else
+	idLib::Warning( "save '%s' is newer than this build (%d > %d)", name, details.GetSaveVersion(), BUILD_NUMBER );	//puncho - R4.2: the refusal names both versions in the log
+#endif
+	return true;
+}
+
+/*
+========================
 idSessionLocal::LoadGameSync
 
 We still want to use the savegame manager because we could have file system operations in flight and need to
@@ -396,10 +427,8 @@ saveGameHandle_t idSessionLocal::LoadGameSync( const char* name, saveFileEntryLi
 		{
 			if( idStr::Cmp( name, details[i].slotName ) == 0 )
 			{
-				if( details[i].GetSaveVersion() > BUILD_NUMBER )
+				if( SaveVersionRefused( details[i], name, parms.errorCode ) )
 				{
-					idLib::Warning( "save '%s' is newer than this build (%d > %d)", name, details[i].GetSaveVersion(), BUILD_NUMBER );	//puncho - R4.2: the refusal names both versions in the log
-					parms.errorCode = SAVEGAME_E_INCOMPATIBLE_NEWER_VERSION;
 					return 0;
 				}
 			}
@@ -795,11 +824,7 @@ bool idSessionLocal::LoadGameCheckDescriptionFile( idSaveLoadParms& parms )
 	}
 	else
 	{
-		if( parms.description.GetSaveVersion() > BUILD_NUMBER )
-		{
-			idLib::Warning( "save '%s' is newer than this build (%d > %d)", parms.directory.c_str(), parms.description.GetSaveVersion(), BUILD_NUMBER );	//puncho - R4.2: the refusal names both versions in the log
-			parms.errorCode = SAVEGAME_E_INCOMPATIBLE_NEWER_VERSION;
-		}
+		SaveVersionRefused( parms.description, parms.directory.c_str(), parms.errorCode );
 	}
 
 	return ( parms.GetError() == SAVEGAME_E_NONE );

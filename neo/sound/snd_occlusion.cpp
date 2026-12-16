@@ -5774,10 +5774,12 @@ void idSoundOcclusion::ResolveWays( idSoundEmitterLocal& emitter, const int soun
 	const bool inP = !occluded || z < 0 || z >= numRouteRooms || z == P || !acoustics->IsArmed() || emitter.emitterId == world.listener.id;
 	sndDistanceRoutes_t ways = {};
 	int straightAt = -1;
+#if !defined( ID_RETAIL )
 	extern idCVar s_np0Trace;
 	const bool print = s_np0Trace.GetInteger() == 1;
 	float printS = -1.0f, printSlide = -1.0f;
 	int printAnswer = -9;
+#endif
 	if( inP )
 	{
 		// the same-area sound: the walls' rays from him to it, as ResolveEmitter's (none for a sound with occlusion off)
@@ -6078,8 +6080,10 @@ void idSoundOcclusion::ResolveWays( idSoundEmitterLocal& emitter, const int soun
 		const float eZ = world.reverb.RoomPlaceWeight( z );
 		const float s = ( oneHop > 0 ) ? Min( 1.0f, leastSlide / SND_WAYS_SLIDE_FULL ) : 1.0f;
 		const float dUnits = ( emitter.origin - L ).Length();
+#if !defined( ID_RETAIL )
 		printS = s;
 		printSlide = ( oneHop > 0 ) ? Min( leastSlide, 9999.0f ) : -1.0f;
+#endif
 		//puncho - NPC: (C6) "no sound loses a way it has, its straight term only ages": a straight way that stood the update before stays
 		// past a fallen reach (within s_occlusionDirectReach), its carry played and no leg asked; before, the reach's fall by 1 m dropped it
 		// for an update and the image jumped (alphalabs4 d8, 6.8 degrees and 0.24 of pan)
@@ -6126,7 +6130,9 @@ void idSoundOcclusion::ResolveWays( idSoundEmitterLocal& emitter, const int soun
 					waysCounts[SND_WAYS_COUNT_OLDEST] = Max( waysCounts[SND_WAYS_COUNT_OLDEST], ( int )( legUpdate - from ) );
 				}
 			}
+#if !defined( ID_RETAIL )
 			printAnswer = answer;
+#endif
 			if( answer == SND_LEG_NONE )
 			{
 				waysCounts[SND_WAYS_COUNT_NONE]++;
@@ -6163,6 +6169,7 @@ void idSoundOcclusion::ResolveWays( idSoundEmitterLocal& emitter, const int soun
 			emitter.spatializedDistance = ways.distM[0];
 		}
 	}
+#if !defined( ID_RETAIL )
 	if( print && !inP )
 	{
 		char line[1024];
@@ -6175,6 +6182,7 @@ void idSoundOcclusion::ResolveWays( idSoundEmitterLocal& emitter, const int soun
 		}
 		common->Printf( "%s\n", line );
 	}
+#endif
 	if( acoustics->IsArmed() )
 	{
 		RaiseZoneRange( soundInArea, range );
@@ -6202,6 +6210,7 @@ void idSoundOcclusion::ResolveWays( idSoundEmitterLocal& emitter, const int soun
 	}
 }
 
+#if !defined( ID_RETAIL )
 /*
 ========================
 idSoundOcclusion::PrintWays
@@ -6225,6 +6234,7 @@ void idSoundOcclusion::PrintWays( const int soundTime ) const
 					c[SND_WAYS_COUNT_OLDEST], c[SND_WAYS_COUNT_NONE], c[SND_WAYS_COUNT_EXEMPT], legCounts[0], legCounts[2], legCounts[4],
 					legWaiting, legOldest, numShutDoors, wallCounts[0], wallCounts[2], c[SND_WAYS_COUNT_KEPT], straightBudgetTraces, legBudgetTraces );
 }
+#endif
 
 /*
 ========================

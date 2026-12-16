@@ -77,8 +77,10 @@ idCVar s_smoothLog( "s_smoothLog", "", CVAR_NOCHEAT, "write one row per voiced c
 #if defined( USE_SOUND_MIXER )
 //puncho - DL4a (R-DL-6; DR-649): the energy law by default after the owner's listening; latched at each update's top
 idCVar s_distanceLaw( "s_distanceLaw", "1", CVAR_SOUND | CVAR_INTEGER, "0: the stock distance law; 1 (default): the energy law (-6 dB a doubling past each sound's near distance, a fade to silence at its reach)", 0, 1, idCmdSystem::ArgCompletion_Integer<0, 1> );
+#if !defined( ID_RETAIL )
 //puncho - NP0: (DR-799, print only) one line a world update and one a voiced positional channel on a baked map; 0 prints nothing
 idCVar s_np0Trace( "s_np0Trace", "0", CVAR_SOUND | CVAR_INTEGER, "1: print an NP0 line each sound update for the world and each voiced positional channel; 2: the world lines only (diagnosis only)", 0, 2, idCmdSystem::ArgCompletion_Integer<0, 2> );	//puncho - NPB: 2, the world lines alone (a long walk's traces)
+#endif
 #endif
 
 //puncho - R-E6-37: the s_showVoices overlay handle, at file scope so the world update holds no static state
@@ -1208,6 +1210,7 @@ idSoundWorldLocal::Update
 void idSoundWorldLocal::Update()
 {
 #if defined( USE_SOUND_MIXER )
+#if !defined( ID_RETAIL )
 	//puncho start - NP0: (DR-799, print only) s_np0Trace 1: what the last update and the hardware's tick after it left for the mixer,
 	// one line: the listener, P, Zc, its candidate and dwell, each room track's early and late gain and filter (RoomTrackWant: the last
 	// preparation's) with its level and role, P's traced echo set (TE7) and the source lines (TE8). Nothing here runs at 0 but the test
@@ -1296,6 +1299,7 @@ void idSoundWorldLocal::Update()
 		//puncho end
 	}
 	//puncho end
+#endif
 	LatchDistanceLaw();	//puncho - DL4a (R-DL-6, R-DL-13): before the gather and before any recorded row
 #endif
 	//puncho - R-E6-3: the measured time since this world's last update, clamped; 0 on its first. Every smoother's step

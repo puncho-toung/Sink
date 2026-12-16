@@ -36,8 +36,18 @@ option(OPENAL
 
 # puncho - WP-C3e R-C3e-1: the engine's own mixer on XAudio2's device (one stream), beside today's back end.
 # Windows only for now; OFF builds every object as before.
+# puncho - merge review G1: ON by default where it can build (MSVC x64, without OpenAL); a build folder configured before
+# keeps the value in its cache, which the summary at the end names
+set(SOUND_MIXER_CAN_BUILD OFF)
+if(MSVC AND CMAKE_CL_64 AND NOT MSVC_CXX_ARCHITECTURE_ID MATCHES "ARM")
+	set(SOUND_MIXER_CAN_BUILD ON)
+endif()
+set(SOUND_MIXER_DEFAULT OFF)
+if(SOUND_MIXER_CAN_BUILD AND NOT OPENAL)
+	set(SOUND_MIXER_DEFAULT ON)
+endif()
 option(SOUND_MIXER
-		"Use the engine's own mixer on XAudio2's device instead of XAudio2's voices" OFF)
+		"Use the engine's own mixer on XAudio2's device instead of XAudio2's voices (MSVC x64 only)" ${SOUND_MIXER_DEFAULT})
 
 # puncho - WP-C3e A-C3e-7: a test build of the mixer in which a freed sample's memory stays unreadable
 # (each buffer on pages of its own, never committed again). For the fence's test only; needs SOUND_MIXER.
@@ -119,6 +129,17 @@ endif()
 
 if(FFMPEG AND BINKDEC)
 	message(FATAL_ERROR "Only one of FFMPEG and BINKDEC (or neither) can be enabled at a time")
+endif()
+
+# puncho - merge review G1: options that cannot work together, or that the build would drop without a word
+if(SOUND_MIXER AND NOT SOUND_MIXER_CAN_BUILD)
+	message(FATAL_ERROR "SOUND_MIXER builds with MSVC for x64 only; configure with -DSOUND_MIXER=OFF")
+endif()
+if(SOUND_MIXER AND OPENAL)
+	message(FATAL_ERROR "SOUND_MIXER and OPENAL are two sound systems; configure with -DOPENAL=OFF for the mixer, or with -DSOUND_MIXER=OFF for OpenAL")
+endif()
+if(SOUND_MIXER_QUARANTINE AND NOT SOUND_MIXER)
+	message(FATAL_ERROR "SOUND_MIXER_QUARANTINE is a test build of the mixer; configure with -DSOUND_MIXER=ON too, or with -DSOUND_MIXER_QUARANTINE=OFF")
 endif()
 
 if(UNIX)
@@ -376,6 +397,11 @@ include_directories("libs/cgltf")
 macro(SET_OPTION option value)
   set(${option} ${value} CACHE "" INTERNAL FORCE)
 endmacro()
+
+# puncho - merge review G1: after the UNIX settings above, which force Vulkan
+if(NOT USE_DX12 AND NOT USE_VULKAN)
+	message(FATAL_ERROR "The renderer needs a graphics API; configure with -DUSE_VULKAN=ON or -DUSE_DX12=ON (or both)")
+endif()
 
 if(USE_VULKAN)
 	# RB: moved this above the general Vulkan part so glslang does not include Vulkan SDK headers
@@ -1229,7 +1255,8 @@ if(MSVC)
 		include_directories(${DirectX_INCLUDE_DIR})
 	endif()
 	
-	if(USE_DX12)
+	# puncho - merge review G1: the NVRHI back end serves both APIs; it was left out of a build with Vulkan alone
+	if(USE_DX12 OR USE_VULKAN)
 		list(APPEND RBDOOM3_INCLUDES ${RENDERER_NVRHI_INCLUDES})
 		list(APPEND RBDOOM3_SOURCES ${RENDERER_NVRHI_SOURCES})
 	endif()
@@ -1681,3 +1708,47 @@ add_subdirectory(shaders)
 add_dependencies(Shaders ShaderMake)
 add_dependencies(${APP_NAME} Shaders ${MASKED_OCCLUSION_LIBRARY} ${ISPC_TEXCOMP_LIBRARY})
 
+# puncho - merge review G1: what this build folder builds, from the values in use (a cached option keeps its old value)
+if(SOUND_MIXER)
+	set(SUMMARY_SOUND "the engine's own mixer on XAudio2 (HRTF, HDR, rooms and echoes, sound editor)")
+	if(SOUND_MIXER_QUARANTINE)
+		set(SUMMARY_SOUND "${SUMMARY_SOUND}, QUARANTINE TEST BUILD")
+	endif()
+elseif(OPENAL)
+	set(SUMMARY_SOUND "OpenAL Soft: no mixer, HRTF, rooms or sound editor")
+elseif(MSVC)
+	set(SUMMARY_SOUND "XAudio2's voices: NO mixer, HRTF, rooms or sound editor")
+else()
+	set(SUMMARY_SOUND "none (stub)")
+endif()
+if(STEAMAUDIO_BAKE_IN_BUILD)
+	set(SUMMARY_BAKE "yes")
+elseif(NOT STEAMAUDIO_BAKE)
+	set(SUMMARY_BAKE "no (STEAMAUDIO_BAKE is OFF)")
+elseif(MSVC AND CMAKE_CL_64)
+	set(SUMMARY_BAKE "no (phonon.h not found, see the warning above)")
+else()
+	set(SUMMARY_BAKE "no (MSVC 64-bit only)")
+endif()
+set(SUMMARY_APIS "")
+if(USE_DX12)
+	list(APPEND SUMMARY_APIS "DirectX 12")
+endif()
+if(USE_VULKAN)
+	list(APPEND SUMMARY_APIS "Vulkan")
+	set(SUMMARY_RT "yes (Vulkan only)")
+else()
+	set(SUMMARY_RT "no (they need USE_VULKAN): no ray-traced reflections, no light grid bake by rays")
+endif()
+string(REPLACE ";" ", " SUMMARY_APIS "${SUMMARY_APIS}")
+message(STATUS "---- ${APP_NAME}: what this build folder builds ----")
+message(STATUS "  Sound system:        ${SUMMARY_SOUND}")
+if(SOUND_MIXER_CAN_BUILD AND NOT SOUND_MIXER AND NOT OPENAL)
+	message(STATUS "    SOUND_MIXER is OFF in this build folder (a new one has it ON): saves of a mixer build do not load in this one.")
+	message(STATUS "    For the mixer configure this folder again with -DSOUND_MIXER=ON")
+endif()
+message(STATUS "  Steam Audio bake:    ${SUMMARY_BAKE}")
+message(STATUS "  Graphics APIs:       ${SUMMARY_APIS}")
+message(STATUS "  Ray tracing shaders: ${SUMMARY_RT}")
+message(STATUS "  Retail build:        ${RETAIL}")
+message(STATUS "  Reversed Z:          ${REVERSED_Z}")

@@ -1127,8 +1127,10 @@ public:
 	void					BeginWays( idSoundWorldLocal& world );
 	bool					WaysOn() const { return waysOn; }
 	void					ResolveWays( idSoundEmitterLocal& emitter, int soundInArea, float maxDistance );
+#if !defined( ID_RETAIL )
 	// the print's line (NPC ways) of this update's counts and its reach
 	void					PrintWays( int soundTime ) const;
+#endif
 	float					WaysReachM() const { return waysReachM; }
 	// fixtures (s_occlusionWaysFixture): RouteLeg's three answers and the memo's two kinds on one pair of ends; one line each
 	void					WaysFixture( const idSoundWorldLocal& world );
