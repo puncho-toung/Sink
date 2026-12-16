@@ -261,7 +261,7 @@ void main( PS_IN fragment, out PS_OUT result )
 		const float w = ( pc.rpPSXDistortions.w < -1.5 ) ? saturate( dot( fragment.color.rgb, float3( 0.2126, 0.7152, 0.0722 ) ) ) : 1.0;
 		const float pprBias = ( pc.rpLocalLightOrigin.w > 0.5 ) ? 2.0 : 0.0;
 		result.color.rgb = ( globalNormal * 0.5 + 0.5 ) * w;
-		result.color.a = ( pprBias > 0.0 ) ? ( 2.0 + alphaOut ) : ( alphaOut * w );
+		result.color.a = ( alphaOut + pprBias ) * w;
 	}
 	// ---- END WP-R0 ----
 

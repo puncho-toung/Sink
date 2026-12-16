@@ -67,7 +67,8 @@ static const bindingLayoutType_t rpSkinnedLayoutTypes[] =
 	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ) ----
 	BINDING_LAYOUT_FORWARD_SSS_SKINNED, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG,
 	// ---- WP-J15 & WP-J25 ( Wave 4C ) ----
-	BINDING_LAYOUT_REFRACT_SKINNED, BINDING_LAYOUT_REFRACT_SKINNED_FOG
+	BINDING_LAYOUT_REFRACT_SKINNED, BINDING_LAYOUT_REFRACT_SKINNED_FOG,
+	BINDING_LAYOUT_GLASS_PBR_SKINNED
 };
 //puncho end
 
@@ -542,6 +543,10 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 	layoutTypeAttributes[BINDING_LAYOUT_REFRACT_FOG].pcEnabled = false;
 	layoutTypeAttributes[BINDING_LAYOUT_REFRACT_SKINNED_FOG].pcEnabled = false;
 	// ---- END WP-J15 & WP-J25 ----
+	layoutTypeAttributes[BINDING_LAYOUT_GLASS_PBR].pcEnabled = false;
+	layoutTypeAttributes[BINDING_LAYOUT_GLASS_PBR_SKINNED].pcEnabled = false;
+	layoutTypeAttributes[BINDING_LAYOUT_GLASS_PBR].pcSurfLights = true;
+	layoutTypeAttributes[BINDING_LAYOUT_GLASS_PBR_SKINNED].pcSurfLights = true;
 
 	auto defaultLayoutDesc = nvrhi::BindingLayoutDesc()
 							 .setVisibility( nvrhi::ShaderType::Pixel )
@@ -724,8 +729,8 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 
 	auto samplerTwoBindingLayoutDesc = nvrhi::BindingLayoutDesc()
 									   .setVisibility( nvrhi::ShaderType::Pixel )
-									   .addItem( nvrhi::BindingLayoutItem::Sampler( 0 ) )	// (Wrap) Anisotropic sampler: normal sampler & specular sampler
-									   .addItem( nvrhi::BindingLayoutItem::Sampler( 1 ) );	// (Clamp) Linear sampler: brdf lut sampler & ssao sampler
+									   .addItem( nvrhi::BindingLayoutItem::Sampler( 0 ) )	// IBL/material: Wrap; POST_PROCESS_INGAME: Clamp (s0 = screen/linear clamp)
+									   .addItem( nvrhi::BindingLayoutItem::Sampler( 1 ) );	// IBL/material: Clamp; POST_PROCESS_INGAME: Wrap (s1 = scrolling material/mask wrap)
 	auto samplerTwoBindingLayout = device->createBindingLayout( samplerTwoBindingLayoutDesc );
 
 	// X0: the forward pass's five samplers, in place of the IBL pair ( C4 )
@@ -827,6 +832,30 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		};
 	}
 	// ---- END WP-J15 & WP-J25 ----
+	// Unified Source-caliber + 3D volumetric glass (5-set Forward+ + SSR + FroxelFog layout)
+	{
+		auto glassPbrMaterialLayoutDesc = nvrhi::BindingLayoutDesc()
+										  .setVisibility( nvrhi::ShaderType::Pixel )
+										  .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 0 ) )
+										  .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 1 ) )
+										  .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 2 ) )
+										  .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 27 ) )
+										  .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 30 ) )
+										  .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 31 ) )
+										  .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 32 ) )
+										  .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 33 ) )
+										  .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 34 ) )
+										  .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 35 ) );
+		auto glassPbrMaterialLayout = device->createBindingLayout( glassPbrMaterialLayoutDesc );
+		bindingLayouts[BINDING_LAYOUT_GLASS_PBR] =
+		{
+			uniformsLayout( BINDING_LAYOUT_GLASS_PBR, false ), glassPbrMaterialLayout, forwardSsrLayout, samplerFiveBindingLayout, froxelFogLayout
+		};
+		bindingLayouts[BINDING_LAYOUT_GLASS_PBR_SKINNED] =
+		{
+			uniformsLayout( BINDING_LAYOUT_GLASS_PBR_SKINNED, true ), glassPbrMaterialLayout, forwardSsrLayout, samplerFiveBindingLayout, froxelFogLayout
+		};
+	}
 	// ---- TRACK K end ----
 	// ---- WP-PPR2 ( Wave 3C ): translucent planar PPR forward layout ( base forward + t26 hiZ, t33 atlas, t34 scene color, t35 trans data ) ----
 	{
@@ -1029,9 +1058,10 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 							 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 0 ) )		// HDR _currentRender
 							 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 1 ) )		// normal map
 							 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 2 ) )		// mask
-							 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 3 ) );	// Wave 4D (AVBOIT): optional 3D transmittance volume for heatHaze
+							 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 3 ) )		// Wave 4D (AVBOIT): optional 3D transmittance volume for heatHaze
+							 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 4 ) );	// Foreground depth guard mip 0 for legacy heatHaze* stages
 
-	bindingLayouts[BINDING_LAYOUT_POST_PROCESS_INGAME] = { device->createBindingLayout( pp3DBindingLayout ), samplerOneBindingLayout };
+	bindingLayouts[BINDING_LAYOUT_POST_PROCESS_INGAME] = { device->createBindingLayout( pp3DBindingLayout ), samplerTwoBindingLayout };
 
 	auto ppFxLayoutItem = layoutTypeAttributes[BINDING_LAYOUT_POST_PROCESS_FINAL].cbStatic ? nvrhi::BindingLayoutItem::ConstantBuffer( 0 ) : nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 );
 
@@ -1104,7 +1134,8 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 										   .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 3 ) )	// _currentDepth
 										   .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 4 ) )	// radiance cube map 1
 										   .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 5 ) )	// radiance cube map 2
-										   .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 6 ) );	// radiance cube map 3
+										   .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 6 ) )	// radiance cube map 3
+										   .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 7 ) );	// glass RMAO map
 
 	auto octahedronCubeBindingLayout = device->createBindingLayout( octahedronCubeBindingLayoutDesc );
 
@@ -1763,6 +1794,11 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		{ BUILTIN_REFRACT_SKINNED_MIRROR, "refract", "_skinned_mirror", { { "USE_GPU_SKINNING", "1" }, { "USE_MIRROR", "1" }, { "USE_FROXEL_FOG", "0" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_REFRACT_SKINNED },
 		{ BUILTIN_REFRACT_SKINNED_MIRROR_FOG, "refract", "_skinned_mirror_fog", { { "USE_GPU_SKINNING", "1" }, { "USE_MIRROR", "1" }, { "USE_FROXEL_FOG", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_REFRACT_SKINNED_FOG },
 		// ---- END WP-J15 & WP-J25 ----
+		{ BUILTIN_GLASS_PBR, "builtin/lighting/glass_pbr", "", { { "USE_GPU_SKINNING", "0" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_SHADING_EXT", "2" }, { "USE_FROXEL_FOG", "0" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_GLASS_PBR },
+		{ BUILTIN_GLASS_PBR_FOG, "builtin/lighting/glass_pbr", "_fog", { { "USE_GPU_SKINNING", "0" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_SHADING_EXT", "2" }, { "USE_FROXEL_FOG", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_GLASS_PBR },
+		{ BUILTIN_GLASS_PBR_SKINNED, "builtin/lighting/glass_pbr", "_skinned", { { "USE_GPU_SKINNING", "1" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_SHADING_EXT", "2" }, { "USE_FROXEL_FOG", "0" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_GLASS_PBR_SKINNED },
+		{ BUILTIN_GLASS_PBR_SKINNED_FOG, "builtin/lighting/glass_pbr", "_skinned_fog", { { "USE_GPU_SKINNING", "1" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_SHADING_EXT", "2" }, { "USE_FROXEL_FOG", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_GLASS_PBR_SKINNED },
+		{ BUILTIN_MIPMAPGEN_COLOR_CS, "builtin/mipmapgen", "_color", { { "MODE", std::to_string( MipMapGenPass::Mode::MODE_COLOR ).c_str() }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_MIPMAPGEN ) } }, false, SHADER_STAGE_COMPUTE, LAYOUT_UNKNOWN, BINDING_LAYOUT_MIPMAPGEN },
 	};
 	int numBuiltins = sizeof( builtins ) / sizeof( builtins[0] );
 
@@ -2299,6 +2335,35 @@ int idRenderProgManager::FindShader( const char* name, rpStage_t stage, const ch
 			effectiveSuffix.Replace( "_skinned", "" );
 		}
 	}
+	else if( idStr::Icmp( shaderName, "builtin/lighting/glass_pbr" ) == 0 )
+	{
+		if( stage == SHADER_STAGE_VERTEX )
+		{
+			bool isSkinned = false;
+			for( int i = 0; i < macros.Num(); i++ )
+			{
+				if( macros[i].name.Cmp( "USE_GPU_SKINNING" ) == 0 )
+				{
+					filteredMacros.Append( macros[i] );
+					isSkinned = ( macros[i].definition.Cmp( "1" ) == 0 );
+				}
+			}
+			effectiveMacros = &filteredMacros;
+			effectiveSuffix = isSkinned ? "_skinned" : "";
+		}
+		else if( stage == SHADER_STAGE_FRAGMENT )
+		{
+			for( int i = 0; i < macros.Num(); i++ )
+			{
+				if( macros[i].name.Cmp( "USE_WAVE_OPS" ) == 0 || macros[i].name.Cmp( "USE_SHADING_EXT" ) == 0 || macros[i].name.Cmp( "USE_FROXEL_FOG" ) == 0 )
+				{
+					filteredMacros.Append( macros[i] );
+				}
+			}
+			effectiveMacros = &filteredMacros;
+			effectiveSuffix.Replace( "_skinned", "" );
+		}
+	}
 	else if( stage == SHADER_STAGE_VERTEX )
 	{
 		bool droppedShadingExt = false;
@@ -2368,6 +2433,37 @@ int idRenderProgManager::FindShader( const char* name, rpStage_t stage, const ch
 	shader.builtin = builtin;
 	shader.stage = stage;
 	shader.macros = *effectiveMacros;			// MS ( S-b1 EXT )
+
+	int index = shaders.Append( shader );
+	LoadShader( index, stage );
+
+	return index;
+}
+
+int idRenderProgManager::FindOptionalShader( const char* name, rpStage_t stage, const char* nameOutSuffix, const idList<shaderMacro_t>& macros, bool builtin, vertexLayoutType_t vertexLayout )
+{
+	idStr shaderName( name );
+	shaderName.StripFileExtension();
+
+	for( int i = 0; i < shaders.Num(); i++ )
+	{
+		shader_t& shader = shaders[i];
+		if( shader.name.Icmp( shaderName ) == 0 && shader.stage == stage && shader.nameOutSuffix.Icmp( nameOutSuffix ) == 0 )
+		{
+			shader.optional = true;
+			LoadShader( i, stage );
+			return i;
+		}
+	}
+
+	shader_t shader;
+	shader.name = shaderName;
+	shader.nameOutSuffix = nameOutSuffix;
+	shader.shaderFeatures = 0;
+	shader.builtin = builtin;
+	shader.optional = true;
+	shader.stage = stage;
+	shader.macros = macros;
 
 	int index = shaders.Append( shader );
 	LoadShader( index, stage );

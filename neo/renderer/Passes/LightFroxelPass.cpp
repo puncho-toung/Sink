@@ -96,7 +96,15 @@ static int LF_SnapTileSize( int requested )
 static uint64 LF_HashBytes( uint64 h, const void* ptr, int bytes )
 {
 	const byte* p = ( const byte* )ptr;
-	for( int i = 0; i < bytes; i++ )
+	int i = 0;
+	for( ; i + 8 <= bytes; i += 8 )
+	{
+		uint64 w = 0;
+		memcpy( &w, p + i, sizeof( w ) );
+		h ^= w;
+		h *= 1099511628211ULL;
+	}
+	for( ; i < bytes; i++ )
 	{
 		h ^= ( uint64 )p[i];
 		h *= 1099511628211ULL;
@@ -265,16 +273,101 @@ void R_LightFroxelComputeViewMedia( const viewDef_t* viewDef, lightFroxelViewMed
 		return;
 	}
 	fogMediaList_t localList;
-	fogMediaList_t* v4List = ( outV4List != NULL ) ? outV4List : &localList;
-	v4List->count = 0;
-	v4List->boxValid = false;
-	v4List->fallbackStamp = 0;
+	const fogMediaList_t* v4List = NULL;
 	const bool fogMediaOn = R_VolumetricFogMediaEnabled();
 	if( fogMediaOn )
 	{
-		R_VolumetricFogMediaList( viewDef, *v4List );
+		if( viewDef->fogMediaList != NULL )
+		{
+			v4List = viewDef->fogMediaList;
+			if( outV4List != NULL )
+			{
+				*outV4List = *v4List;
+			}
+		}
+		else
+		{
+			fogMediaList_t* dst = ( outV4List != NULL ) ? outV4List : &localList;
+			dst->count = 0;
+			dst->boxValid = false;
+			dst->fallbackStamp = 0;
+			R_VolumetricFogMediaList( viewDef, *dst );
+			v4List = dst;
+		}
+	}
+	else
+	{
+		localList.count = 0;
+		localList.boxValid = false;
+		localList.fallbackStamp = 0;
+		v4List = &localList;
 	}
 	LF_ComputeViewMediaBounds( viewDef, *v4List, fogMediaOn, outMedia.hasAny, outMedia.unbounded, outMedia.worldBounds );
+}
+
+void R_LightFroxelPrepareView( viewDef_t* viewDef )
+{
+	if( viewDef == NULL )
+	{
+		return;
+	}
+	viewDef->fogMediaList = NULL;
+	viewDef->lightFroxelView = NULL;
+
+	if( r_lightFroxels.GetInteger() <= 0 || !r_volumetricFog.GetBool() )
+	{
+		return;
+	}
+	if( !viewDef->isMainView || viewDef->isSubview
+			|| ( viewDef->renderView.rdflags & ( RDF_IRRADIANCE | RDF_PROBECAPTURE | RDF_PROBEHARMONICS ) ) != 0 )
+	{
+		return;
+	}
+
+	const bool fogMediaOn = R_VolumetricFogMediaEnabled();
+	if( fogMediaOn )
+	{
+		fogMediaList_t* cachedList = ( fogMediaList_t* )R_ClearedFrameAlloc( ( int )sizeof( fogMediaList_t ), FRAME_ALLOC_UNKNOWN );
+		R_VolumetricFogMediaList( viewDef, *cachedList );
+		viewDef->fogMediaList = cachedList;
+	}
+
+	lightFroxelViewMedia_t viewMedia;
+	R_LightFroxelComputeViewMedia( viewDef, viewMedia );
+	if( !viewMedia.hasAny )
+	{
+		return;
+	}
+
+	int numEligible = 0;
+	for( viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
+	{
+		if( R_LightFroxelEligible( viewDef, vLight, viewMedia ) )
+		{
+			vLight->noSpecular |= viewLight_t::VLSF_LIGHTFROXEL_ELIGIBLE;
+			numEligible++;
+		}
+	}
+	if( numEligible <= 0 )
+	{
+		return;
+	}
+
+	lightFroxelView_t* lfv = ( lightFroxelView_t* )R_FrameAlloc( ( int )sizeof( lightFroxelView_t ), FRAME_ALLOC_UNKNOWN );
+	lfv->entries = ( lightFroxelEntry_t* )R_FrameAlloc( numEligible * ( int )sizeof( lightFroxelEntry_t ), FRAME_ALLOC_UNKNOWN );
+	lfv->numEntries = 0;
+	for( const viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
+	{
+		if( ( vLight->noSpecular & viewLight_t::VLSF_LIGHTFROXEL_ELIGIBLE ) == 0 || vLight->lightDef == NULL )
+		{
+			continue;
+		}
+		lightFroxelEntry_t& entry = lfv->entries[lfv->numEntries++];
+		entry.vLight = vLight;
+		entry.uniqueId = vLight->lightDef->uniqueId;
+		entry.heroTagged = ( vLight->lightDef->parms.mediaShadows != 0 );
+	}
+	viewDef->lightFroxelView = lfv;
 }
 
 bool R_LightFroxelEligible( const viewDef_t* viewDef, const viewLight_t* vLight, const lightFroxelViewMedia_t& media )
@@ -323,44 +416,44 @@ bool LightFroxelPass::ProbeRequested()
 LightFroxelPass::LightFroxelPass( nvrhi::IDevice* device )
 	: m_Device( device )
 	, m_FillShaderIndex( -1 )
-	, m_V4List( new fogMediaList_t() )
+	, m_WarnedUnsupported( false )
+	, m_UploadedRowCount( 0 )
+	, m_RowsUploaded( false )
 	, m_ActiveRows( 0 )
-	, m_CurAtlas( 0 )
 	, m_LastTileSize( 0 )
 	, m_IdleFrames( 0 )
 	, m_LastStaticSkips( 0 )
 	, m_LastGlobalMediaHash( 0 )
-	, m_DispatchSerial( 0 )
 	, m_LastViewTimeMs( 0 )
 	, m_HasLastViewTime( false )
 	, m_Rendered( false )
 	, m_RenderedView( NULL )
+	, m_LastWorld( NULL )
 	, m_ProbeWait( 0 )
 	, m_ProbeStaged( false )
 	, m_ProbeNumRows( 0 )
 	, m_ProbeStaticSkips( 0 )
 	, m_ProbeAtlasBytes( 0 )
 {
-	memset( m_FillSetKeys, 0, sizeof( m_FillSetKeys ) );
+	memset( m_FillSetKey, 0, sizeof( m_FillSetKey ) );
 	memset( m_Tiles, 0, sizeof( m_Tiles ) );
 	memset( m_GridUsed, 0, sizeof( m_GridUsed ) );
 	memset( m_RowMappings, 0, sizeof( m_RowMappings ) );
+	memset( m_LastUploadedRows, 0, sizeof( m_LastUploadedRows ) );
 	memset( m_ProbeRows, 0, sizeof( m_ProbeRows ) );
 }
 
 LightFroxelPass::~LightFroxelPass()
 {
 	ReleaseResources();
-	delete m_V4List;
-	m_V4List = NULL;
 }
 
 void LightFroxelPass::ReleaseResources()
 {
-	const bool hadResources = ( m_Atlas[0] != nullptr || m_Atlas[1] != nullptr || m_RowsBuffer != nullptr
+	const bool hadResources = ( m_Atlas != nullptr || m_RowsBuffer != nullptr
 			|| m_FillExtraBuffer != nullptr || m_TileWorkBuffer != nullptr || m_V4MediaBuffer != nullptr
-			|| m_ConstantBuffer != nullptr || m_DummyVolBuf != nullptr || m_FillSets[0] != nullptr
-			|| m_FillSets[1] != nullptr || m_ProbeStrip != nullptr || m_ProbeStaging != nullptr
+			|| m_ConstantBuffer != nullptr || m_DummyVolBuf != nullptr || m_FillSet != nullptr
+			|| m_ProbeStrip != nullptr || m_ProbeStaging != nullptr
 			|| backEnd.lightFroxelRows != backEnd.lightFroxelDummyRows.Get()
 			|| backEnd.lightFroxelAtlas != backEnd.lightFroxelDummyAtlas.Get() );
 	if( !hadResources )
@@ -368,6 +461,7 @@ void LightFroxelPass::ReleaseResources()
 		m_ActiveRows = 0;
 		m_Rendered = false;
 		m_RenderedView = NULL;
+		m_LastWorld = NULL;
 		return;
 	}
 
@@ -380,12 +474,10 @@ void LightFroxelPass::ReleaseResources()
 		backEnd.volumetricFogPass->InvalidateInjectSets();
 	}
 
-	m_FillSets[0] = nullptr;
-	m_FillSets[1] = nullptr;
-	memset( m_FillSetKeys, 0, sizeof( m_FillSetKeys ) );
+	m_FillSet = nullptr;
+	memset( m_FillSetKey, 0, sizeof( m_FillSetKey ) );
 
-	m_Atlas[0] = nullptr;
-	m_Atlas[1] = nullptr;
+	m_Atlas = nullptr;
 	m_RowsBuffer = nullptr;
 	m_FillExtraBuffer = nullptr;
 	m_TileWorkBuffer = nullptr;
@@ -408,15 +500,17 @@ void LightFroxelPass::ReleaseResources()
 	memset( m_Tiles, 0, sizeof( m_Tiles ) );
 	memset( m_GridUsed, 0, sizeof( m_GridUsed ) );
 	memset( m_RowMappings, 0, sizeof( m_RowMappings ) );
+	m_UploadedRowCount = 0;
+	m_RowsUploaded = false;
 	m_ActiveRows = 0;
-	m_CurAtlas = 0;
 	m_LastTileSize = 0;
+	m_IdleFrames = 0;
 	m_LastStaticSkips = 0;
 	m_LastGlobalMediaHash = 0;
-	m_DispatchSerial = 0;
 	m_HasLastViewTime = false;
 	m_Rendered = false;
 	m_RenderedView = NULL;
+	m_LastWorld = NULL;
 }
 
 bool LightFroxelPass::EnsurePipeline()
@@ -425,46 +519,68 @@ bool LightFroxelPass::EnsurePipeline()
 	{
 		return false;
 	}
-	const idList<shaderMacro_t> noMacros;
-	const int shaderIdx = renderProgManager.FindShader( "builtin/volumetrics/light_froxel_fill", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT );
-	if( shaderIdx < 0 )
-	{
-		return false;
-	}
-	if( m_FillPipeline && m_FillLayout && m_FillShader && m_FillShaderIndex == shaderIdx )
+	if( m_FillPipeline && m_FillLayout && m_FillShader && m_FillShaderIndex >= 0
+			&& renderProgManager.GetShader( m_FillShaderIndex ).Get() == m_FillShader.Get() )
 	{
 		return true;
 	}
 
-	m_FillShader = renderProgManager.GetShader( shaderIdx );
-	if( !m_FillShader )
+	const nvrhi::FormatSupport needAtlas = nvrhi::FormatSupport::Texture
+										   | nvrhi::FormatSupport::ShaderSample
+										   | nvrhi::FormatSupport::ShaderUavLoad
+										   | nvrhi::FormatSupport::ShaderUavStore;
+	if( ( m_Device->queryFormatSupport( nvrhi::Format::R16_FLOAT ) & needAtlas ) != needAtlas )
 	{
+		if( !m_WarnedUnsupported )
+		{
+			m_WarnedUnsupported = true;
+			common->Warning( "LightFroxelPass: device lacks R16_FLOAT UAV load/store support; per-light froxel shadows disabled" );
+		}
 		return false;
 	}
 
-	nvrhi::BindingLayoutDesc layoutDesc;
-	layoutDesc.visibility = nvrhi::ShaderType::Compute;
-	layoutDesc.bindings =
+	if( m_FillShaderIndex < 0 )
 	{
-		nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 ),
-		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 0 ),
-		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 1 ),
-		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 2 ),
-		nvrhi::BindingLayoutItem::Texture_SRV( 3 ),
-		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 4 ),
-		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 5 ),
-		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 6 ),
-		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 7 ),
-		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 8 ),
-		nvrhi::BindingLayoutItem::Texture_SRV( 9 ),
-		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 10 ),
-		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 11 ),
-		nvrhi::BindingLayoutItem::Texture_UAV( 0 )
-	};
-	m_FillLayout = m_Device->createBindingLayout( layoutDesc );
-	if( !m_FillLayout )
+		const idList<shaderMacro_t> noMacros;
+		m_FillShaderIndex = renderProgManager.FindShader( "builtin/volumetrics/light_froxel_fill", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT );
+		if( m_FillShaderIndex < 0 )
+		{
+			return false;
+		}
+	}
+
+	nvrhi::ShaderHandle curShader = renderProgManager.GetShader( m_FillShaderIndex );
+	if( !curShader )
 	{
 		return false;
+	}
+	m_FillShader = curShader;
+
+	if( !m_FillLayout )
+	{
+		nvrhi::BindingLayoutDesc layoutDesc;
+		layoutDesc.visibility = nvrhi::ShaderType::Compute;
+		layoutDesc.bindings =
+		{
+			nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 0 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 1 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 2 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 4 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 5 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 6 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 7 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 8 ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 9 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 10 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 11 ),
+			nvrhi::BindingLayoutItem::Texture_UAV( 0 )
+		};
+		m_FillLayout = m_Device->createBindingLayout( layoutDesc );
+		if( !m_FillLayout )
+		{
+			return false;
+		}
 	}
 
 	nvrhi::ComputePipelineDesc pipeDesc;
@@ -476,10 +592,8 @@ bool LightFroxelPass::EnsurePipeline()
 		return false;
 	}
 
-	m_FillShaderIndex = shaderIdx;
-	m_FillSets[0] = nullptr;
-	m_FillSets[1] = nullptr;
-	memset( m_FillSetKeys, 0, sizeof( m_FillSetKeys ) );
+	m_FillSet = nullptr;
+	memset( m_FillSetKey, 0, sizeof( m_FillSetKey ) );
 	return true;
 }
 
@@ -489,7 +603,7 @@ bool LightFroxelPass::EnsureResources( nvrhi::ICommandList* commandList )
 	{
 		return false;
 	}
-	if( !m_Atlas[0] || !m_Atlas[1] )
+	if( !m_Atlas )
 	{
 		nvrhi::TextureDesc atlasDesc;
 		atlasDesc.dimension = nvrhi::TextureDimension::Texture3D;
@@ -501,17 +615,13 @@ bool LightFroxelPass::EnsureResources( nvrhi::ICommandList* commandList )
 		atlasDesc.isUAV = true;
 		atlasDesc.initialState = nvrhi::ResourceStates::ShaderResource;
 		atlasDesc.keepInitialState = true;
-
-		atlasDesc.debugName = "LightFroxel/Atlas0";
-		m_Atlas[0] = m_Device->createTexture( atlasDesc );
-		atlasDesc.debugName = "LightFroxel/Atlas1";
-		m_Atlas[1] = m_Device->createTexture( atlasDesc );
-		if( !m_Atlas[0] || !m_Atlas[1] )
+		atlasDesc.debugName = "LightFroxel/Atlas";
+		m_Atlas = m_Device->createTexture( atlasDesc );
+		if( !m_Atlas )
 		{
 			return false;
 		}
-		commandList->clearTextureFloat( m_Atlas[0], nvrhi::AllSubresources, nvrhi::Color( 1.0f ) );
-		commandList->clearTextureFloat( m_Atlas[1], nvrhi::AllSubresources, nvrhi::Color( 1.0f ) );
+		commandList->clearTextureFloat( m_Atlas, nvrhi::AllSubresources, nvrhi::Color( 1.0f ) );
 	}
 
 	if( !m_RowsBuffer )
@@ -789,7 +899,7 @@ int LightFroxelPass::RowForViewLight( const viewLight_t* vLight ) const
 void LightFroxelPass::StageProbe( nvrhi::ICommandList* commandList, const lightFroxelRow_t* rows, int numRows )
 {
 	const int probeCount = Min( numRows, MAX_PROBE_ROWS );
-	if( probeCount <= 0 || !m_Atlas[m_CurAtlas] )
+	if( probeCount <= 0 || !m_Atlas )
 	{
 		return;
 	}
@@ -842,7 +952,7 @@ void LightFroxelPass::StageProbe( nvrhi::ICommandList* commandList, const lightF
 			{
 				commandList->copyTexture(
 					m_ProbeStrip, nvrhi::TextureSlice().setOrigin( z, dstY, 0 ).setSize( 1, 1, 1 ),
-					m_Atlas[m_CurAtlas], nvrhi::TextureSlice().setOrigin( sx[s], sy[s], z ).setSize( 1, 1, 1 ) );
+					m_Atlas, nvrhi::TextureSlice().setOrigin( sx[s], sy[s], z ).setSize( 1, 1, 1 ) );
 			}
 		}
 	}
@@ -933,34 +1043,44 @@ void LightFroxelPass::Render( nvrhi::ICommandList* commandList, const viewDef_t*
 		return;
 	}
 
-	lightFroxelViewMedia_t viewMedia;
-	R_LightFroxelComputeViewMedia( viewDef, viewMedia, m_V4List );
+	if( m_LastWorld != NULL && viewDef->renderWorld != m_LastWorld )
+	{
+		ReleaseResources();
+	}
+	m_LastWorld = viewDef->renderWorld;
 
-	// Collect eligible lights sorted by hero tag and visual/proximity priority
+	// Collect eligible lights from the frontend snapshot (never dereferencing vLight->lightDef in backend)
 	idList<lightCandidate_t>& candidates = m_Candidates;
 	candidates.SetNum( 0 );
-	for( const viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
+	const lightFroxelView_t* lfv = viewDef->lightFroxelView;
+	if( lfv != NULL && lfv->entries != NULL )
 	{
-		if( !R_LightFroxelEligible( viewDef, vLight, viewMedia ) )
+		for( int i = 0; i < lfv->numEntries; i++ )
 		{
-			continue;
+			const lightFroxelEntry_t& e = lfv->entries[i];
+			const viewLight_t* vLight = e.vLight;
+			if( vLight == NULL || vLight->removeFromList )
+			{
+				continue;
+			}
+			const int kind = LF_ClassifyViewLightKind( vLight );
+			float score = e.heroTagged ? 1.0e6f : 0.0f;
+			if( kind == LF_KIND_SUN )
+			{
+				score += 5.0e5f;
+			}
+			else
+			{
+				const float distSq = Max( vLight->globalLightOrigin.LengthSqr(), 1.0f );
+				score += 1.0e5f / distSq;
+			}
+			lightCandidate_t cand;
+			cand.vLight = vLight;
+			cand.uniqueId = e.uniqueId;
+			cand.kind = kind;
+			cand.score = score;
+			candidates.Append( cand );
 		}
-		const int kind = LF_ClassifyViewLightKind( vLight );
-		float score = ( vLight->lightDef->parms.mediaShadows != 0 ) ? 1.0e6f : 0.0f;
-		if( kind == LF_KIND_SUN )
-		{
-			score += 5.0e5f;
-		}
-		else
-		{
-			const float distSq = Max( vLight->globalLightOrigin.LengthSqr(), 1.0f );
-			score += 1.0e5f / distSq;
-		}
-		lightCandidate_t cand;
-		cand.vLight = vLight;
-		cand.kind = kind;
-		cand.score = score;
-		candidates.Append( cand );
 	}
 	const int numCandidates = candidates.Num();
 
@@ -973,10 +1093,18 @@ void LightFroxelPass::Render( nvrhi::ICommandList* commandList, const viewDef_t*
 			s_LightFroxelProbeRequested = false;
 			common->Printf( "lightFroxelProbe: idle (no eligible lights with active media) activeRows=0 atlasBytes=%llu\n", ( unsigned long long )AtlasBytes() );
 		}
-		m_IdleFrames++;
-		if( m_IdleFrames >= 60 )
+		if( m_Atlas != nullptr || m_RowsBuffer != nullptr )
 		{
-			ReleaseResources();
+			static const int LF_IDLE_RELEASE_FRAMES = 600;
+			m_IdleFrames++;
+			if( m_IdleFrames >= LF_IDLE_RELEASE_FRAMES )
+			{
+				ReleaseResources();
+			}
+		}
+		else
+		{
+			m_IdleFrames = 0;
 		}
 		return;
 	}
@@ -1011,7 +1139,12 @@ void LightFroxelPass::Render( nvrhi::ICommandList* commandList, const viewDef_t*
 		fogLayers->UploadMediaDataForView( commandList, viewDef );
 	}
 
-	// m_V4List was already populated by R_LightFroxelComputeViewMedia above; read media control CVars once
+	// Reuse the view's frontend-built V4 media list (built once in R_LightFroxelPrepareView); read media control CVars once
+	const fogMediaList_t* v4List = ( fogMediaOn && viewDef->fogMediaList != NULL ) ? viewDef->fogMediaList : NULL;
+	const int v4Count = ( v4List != NULL ) ? v4List->count : 0;
+	const bool v4BoxValid = ( v4List != NULL ) && v4List->boxValid;
+	const int v4FallbackStamp = ( v4List != NULL ) ? v4List->fallbackStamp : 0;
+
 	const idCVar* cutTolVar = cvarSystem->Find( "r_volumetricMediaCutTolerance" );
 	const idCVar* detailVar = cvarSystem->Find( "r_volumetricMediaDetail" );
 	const idCVar* topHeldVar = cvarSystem->Find( "r_fieldFogNoiseHeld" );
@@ -1032,17 +1165,17 @@ void LightFroxelPass::Render( nvrhi::ICommandList* commandList, const viewDef_t*
 	mediaHash = LF_HashBytes( mediaHash, &detailFlag, sizeof( detailFlag ) );
 	mediaHash = LF_HashBytes( mediaHash, &topHeldFlag, sizeof( topHeldFlag ) );
 	mediaHash = LF_HashBytes( mediaHash, &cutHeightFlag, sizeof( cutHeightFlag ) );
-	mediaHash = LF_HashBytes( mediaHash, &m_V4List->count, sizeof( m_V4List->count ) );
-	mediaHash = LF_HashBytes( mediaHash, &m_V4List->boxValid, sizeof( m_V4List->boxValid ) );
-	if( m_V4List->boxValid )
+	mediaHash = LF_HashBytes( mediaHash, &v4Count, sizeof( v4Count ) );
+	mediaHash = LF_HashBytes( mediaHash, &v4BoxValid, sizeof( v4BoxValid ) );
+	if( v4BoxValid )
 	{
-		mediaHash = LF_HashBytes( mediaHash, &m_V4List->boxMins, sizeof( m_V4List->boxMins ) );
-		mediaHash = LF_HashBytes( mediaHash, &m_V4List->boxMaxs, sizeof( m_V4List->boxMaxs ) );
+		mediaHash = LF_HashBytes( mediaHash, &v4List->boxMins, sizeof( v4List->boxMins ) );
+		mediaHash = LF_HashBytes( mediaHash, &v4List->boxMaxs, sizeof( v4List->boxMaxs ) );
 	}
-	mediaHash = LF_HashBytes( mediaHash, &m_V4List->fallbackStamp, sizeof( m_V4List->fallbackStamp ) );
-	for( int i = 0; i < m_V4List->count; i++ )
+	mediaHash = LF_HashBytes( mediaHash, &v4FallbackStamp, sizeof( v4FallbackStamp ) );
+	for( int i = 0; i < v4Count; i++ )
 	{
-		const fogMedium_t& m = m_V4List->media[i];
+		const fogMedium_t& m = v4List->media[i];
 		const int shapeType = idMath::Ftoi( m.shape.x + 0.5f );
 		mediaHash = LF_HashBytes( mediaHash, &m.sigma, sizeof( m.sigma ) );
 		mediaHash = LF_HashBytes( mediaHash, &shapeType, sizeof( shapeType ) );
@@ -1144,11 +1277,12 @@ void LightFroxelPass::Render( nvrhi::ICommandList* commandList, const viewDef_t*
 	lightFroxelRow_t cpuRows[LF_MAX_ROWS];
 	idVec4 cpuExtra[LF_MAX_ROWS * 4];
 	uint32 cpuWork[LF_MAX_WORK_GROUPS * 4];
+	bool rowNeedsWork[LF_MAX_ROWS];
 	memset( cpuRows, 0, sizeof( cpuRows ) );
 	memset( cpuExtra, 0, sizeof( cpuExtra ) );
+	memset( rowNeedsWork, 0, sizeof( rowNeedsWork ) );
 
 	int rowCount = 0;
-	int dirtyOrConvergingCount = 0;
 	const float steadyAlpha = idMath::ClampFloat( 0.05f, 1.0f, r_lightFroxelAlpha.GetFloat() );
 	const float sunHalfRange = idMath::ClampFloat( 256.0f, 8192.0f, r_lightFroxelSunRange.GetFloat() );
 	const float sunBoxWidth = 2.0f * sunHalfRange;
@@ -1160,7 +1294,7 @@ void LightFroxelPass::Render( nvrhi::ICommandList* commandList, const viewDef_t*
 	{
 		const viewLight_t* vLight = candidates[ci].vLight;
 		const int kind = candidates[ci].kind;
-		const int uniqueId = vLight->lightDef->uniqueId;
+		const int uniqueId = candidates[ci].uniqueId;
 
 		int tileW = tileBase;
 		if( kind == LF_KIND_SUN )
@@ -1186,10 +1320,6 @@ void LightFroxelPass::Render( nvrhi::ICommandList* commandList, const viewDef_t*
 		}
 
 		tileSlot_t& slot = m_Tiles[slotIdx];
-		if( slot.convergedFrames > 0 && slot.lastDispatchSerial != m_DispatchSerial )
-		{
-			slot.convergedFrames = 0;
-		}
 		const int atlasTileX = slot.cellX * LF_CELL_SIZE;
 		const int atlasTileY = slot.cellY * LF_CELL_SIZE;
 		const float invDim = 1.0f / ( float )LF_ATLAS_DIM;
@@ -1406,7 +1536,7 @@ void LightFroxelPass::Render( nvrhi::ICommandList* commandList, const viewDef_t*
 			slot.convergedFrames = 1;
 			rowFlags = LFR_DIRTY;
 			alpha = 1.0f;
-			dirtyOrConvergingCount++;
+			rowNeedsWork[rowCount] = true;
 		}
 		else
 		{
@@ -1414,7 +1544,7 @@ void LightFroxelPass::Render( nvrhi::ICommandList* commandList, const viewDef_t*
 			alpha = steadyAlpha;
 			if( wasConverging )
 			{
-				dirtyOrConvergingCount++;
+				rowNeedsWork[rowCount] = true;
 			}
 			slot.convergedFrames = Min( slot.convergedFrames + 1, 1000 );
 		}
@@ -1465,67 +1595,70 @@ void LightFroxelPass::Render( nvrhi::ICommandList* commandList, const viewDef_t*
 		return;
 	}
 
-	// Always keep m_CurAtlas consistent across all active rows: either all static rows skip
-	// compute completely (when every row is static & converged & time is paused), OR update all active rows into nextSlot.
+	// Single in-place UAV atlas: dispatch only rows that are dirty or still converging; static rows skip individually
 	int numWorkGroups = 0;
-	if( dirtyOrConvergingCount > 0 )
+	int staticSkips = 0;
+	for( int r = 0; r < rowCount; r++ )
 	{
-		for( int r = 0; r < rowCount; r++ )
+		if( !rowNeedsWork[r] )
 		{
-			const lightFroxelRow_t& row = cpuRows[r];
-			const int kind = idMath::Ftoi( row.meta.x + 0.5f );
-			const int tileW = m_RowMappings[r].tileW;
-			const int groupsPerSide = ( tileW + 7 ) / 8;
-			const int hemis = ( kind == LF_KIND_POINT ) ? 2 : 1;
-			const uint32 atlasOriginX = ( uint32 )idMath::ClampInt( 0, LF_ATLAS_DIM - tileW, m_RowMappings[r].atlasX );
-			const uint32 atlasOriginY = ( uint32 )idMath::ClampInt( 0, LF_ATLAS_DIM - tileW, m_RowMappings[r].atlasY );
-			const uint32 packedAtlas = ( atlasOriginX << 16u ) | atlasOriginY;
+			staticSkips++;
+			continue;
+		}
+		const lightFroxelRow_t& row = cpuRows[r];
+		const int kind = idMath::Ftoi( row.meta.x + 0.5f );
+		const int tileW = m_RowMappings[r].tileW;
+		const int groupsPerSide = ( tileW + 7 ) / 8;
+		const int hemis = ( kind == LF_KIND_POINT ) ? 2 : 1;
+		const uint32 atlasOriginX = ( uint32 )idMath::ClampInt( 0, LF_ATLAS_DIM - tileW, m_RowMappings[r].atlasX );
+		const uint32 atlasOriginY = ( uint32 )idMath::ClampInt( 0, LF_ATLAS_DIM - tileW, m_RowMappings[r].atlasY );
+		const uint32 packedAtlas = ( atlasOriginX << 16u ) | atlasOriginY;
 
-			for( int h = 0; h < hemis; h++ )
+		for( int h = 0; h < hemis; h++ )
+		{
+			for( int gy = 0; gy < groupsPerSide; gy++ )
 			{
-				for( int gy = 0; gy < groupsPerSide; gy++ )
+				for( int gx = 0; gx < groupsPerSide; gx++ )
 				{
-					for( int gx = 0; gx < groupsPerSide; gx++ )
+					if( numWorkGroups >= LF_MAX_WORK_GROUPS )
 					{
-						if( numWorkGroups >= LF_MAX_WORK_GROUPS )
-						{
-							break;
-						}
-						const uint32 base = ( uint32 )numWorkGroups * 4u;
-						cpuWork[base + 0] = ( uint32 )r;
-						cpuWork[base + 1] = ( ( uint32 )( gx * 8 ) << 16u ) | ( uint32 )( gy * 8 );
-						cpuWork[base + 2] = packedAtlas;
-						cpuWork[base + 3] = ( uint32 )h;
-						numWorkGroups++;
+						break;
 					}
+					const uint32 base = ( uint32 )numWorkGroups * 4u;
+					cpuWork[base + 0] = ( uint32 )r;
+					cpuWork[base + 1] = ( ( uint32 )( gx * 8 ) << 16u ) | ( uint32 )( gy * 8 );
+					cpuWork[base + 2] = packedAtlas;
+					cpuWork[base + 3] = ( uint32 )h;
+					numWorkGroups++;
 				}
 			}
 		}
 	}
-	else
-	{
-		m_LastStaticSkips = rowCount;
-	}
+	m_LastStaticSkips = staticSkips;
 
-	commandList->writeBuffer( m_RowsBuffer, cpuRows, rowCount * sizeof( lightFroxelRow_t ) );
+	const size_t rowsBytes = ( size_t )rowCount * sizeof( lightFroxelRow_t );
+	if( !m_RowsUploaded || m_UploadedRowCount != rowCount || memcmp( cpuRows, m_LastUploadedRows, rowsBytes ) != 0 )
+	{
+		commandList->writeBuffer( m_RowsBuffer, cpuRows, rowsBytes );
+		memcpy( m_LastUploadedRows, cpuRows, rowsBytes );
+		m_UploadedRowCount = rowCount;
+		m_RowsUploaded = true;
+	}
 
 	if( numWorkGroups > 0 )
 	{
-		const int prevAtlas = m_CurAtlas;
-		const int nextAtlas = 1 - m_CurAtlas;
-
 		commandList->writeBuffer( m_FillExtraBuffer, cpuExtra, rowCount * 4 * sizeof( idVec4 ) );
 		commandList->writeBuffer( m_TileWorkBuffer, cpuWork, numWorkGroups * 4 * sizeof( uint32 ) );
-		if( m_V4List->count > 0 )
+		if( v4Count > 0 )
 		{
-			commandList->writeBuffer( m_V4MediaBuffer, m_V4List->media, m_V4List->count * sizeof( fogMedium_t ) );
+			commandList->writeBuffer( m_V4MediaBuffer, v4List->media, ( size_t )v4Count * sizeof( fogMedium_t ) );
 		}
 
 		const bool hasBlanket = ( mv != NULL && mv->blanket >= 0 );
 
 		lightFroxelFillCB_t cb;
 		cb.parms0.Set( ( float )numMediaVolumes, hasBlanket ? ( float )( mv->blanket + 1 ) : 0.0f,
-					   ( float )m_V4List->count, ( fogLayers != NULL ) ? ( float )fogLayers->ActiveSwirlCount() : 0.0f );
+					   ( float )v4Count, ( fogLayers != NULL ) ? ( float )fogLayers->ActiveSwirlCount() : 0.0f );
 		cb.parms1.Set( ( fogLayers != NULL ) ? ( float )fogLayers->ActiveStirCount() : 0.0f,
 					   globalSigmaT, 1.0f / 1024.0f, FroxelMediaLayers::MAX_FOOTPRINT );
 		cb.parms2.Set( hasBlanket ? mv->blanketPlan.x : 0.0f, hasBlanket ? mv->blanketPlan.y : 0.0f, tolScale, detailFlag );
@@ -1541,13 +1674,13 @@ void LightFroxelPass::Render( nvrhi::ICommandList* commandList, const viewDef_t*
 		nvrhi::ITexture* stirTex = ( fogLayers != NULL && fogLayers->StirTilesTexture() != NULL ) ? fogLayers->StirTilesTexture() : m_DummyStirTex.Get();
 		nvrhi::IBuffer* stirMetaBuf = ( fogLayers != NULL && fogLayers->StirTileMetaBuffer() != NULL ) ? fogLayers->StirTileMetaBuffer() : m_DummyStirMetaBuf.Get();
 
-		nvrhi::IResource* key[10] =
+		nvrhi::IResource* key[9] =
 		{
-			m_Atlas[prevAtlas].Get(), m_Atlas[nextAtlas].Get(),
+			m_Atlas.Get(),
 			volBuf, layerBuf, elemBuf, lookBuf,
 			swirlBuf, stirTex, stirMetaBuf, m_V4MediaBuffer.Get()
 		};
-		if( !m_FillSets[nextAtlas] || memcmp( key, m_FillSetKeys[nextAtlas], sizeof( key ) ) != 0 )
+		if( !m_FillSet || memcmp( key, m_FillSetKey, sizeof( key ) ) != 0 )
 		{
 			nvrhi::BindingSetDesc setDesc;
 			setDesc.bindings =
@@ -1556,7 +1689,6 @@ void LightFroxelPass::Render( nvrhi::ICommandList* commandList, const viewDef_t*
 				nvrhi::BindingSetItem::StructuredBuffer_SRV( 0, m_RowsBuffer ),
 				nvrhi::BindingSetItem::StructuredBuffer_SRV( 1, m_FillExtraBuffer ),
 				nvrhi::BindingSetItem::StructuredBuffer_SRV( 2, m_TileWorkBuffer ),
-				nvrhi::BindingSetItem::Texture_SRV( 3, m_Atlas[prevAtlas] ),
 				nvrhi::BindingSetItem::StructuredBuffer_SRV( 4, volBuf ),
 				nvrhi::BindingSetItem::StructuredBuffer_SRV( 5, layerBuf ),
 				nvrhi::BindingSetItem::StructuredBuffer_SRV( 6, elemBuf ),
@@ -1565,13 +1697,13 @@ void LightFroxelPass::Render( nvrhi::ICommandList* commandList, const viewDef_t*
 				nvrhi::BindingSetItem::Texture_SRV( 9, stirTex ),
 				nvrhi::BindingSetItem::StructuredBuffer_SRV( 10, stirMetaBuf ),
 				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, m_V4MediaBuffer ),
-				nvrhi::BindingSetItem::Texture_UAV( 0, m_Atlas[nextAtlas] )
+				nvrhi::BindingSetItem::Texture_UAV( 0, m_Atlas )
 			};
-			m_FillSets[nextAtlas] = m_Device->createBindingSet( setDesc, m_FillLayout );
-			memcpy( m_FillSetKeys[nextAtlas], key, sizeof( key ) );
+			m_FillSet = m_Device->createBindingSet( setDesc, m_FillLayout );
+			memcpy( m_FillSetKey, key, sizeof( key ) );
 		}
 
-		if( m_FillSets[nextAtlas] )
+		if( m_FillSet )
 		{
 			OPTICK_GPU_EVENT( "LightFroxels" );
 			renderLog.OpenMainBlock( MRB_LIGHT_FROXELS );
@@ -1579,18 +1711,22 @@ void LightFroxelPass::Render( nvrhi::ICommandList* commandList, const viewDef_t*
 
 			nvrhi::ComputeState state;
 			state.pipeline = m_FillPipeline;
-			state.bindings = { m_FillSets[nextAtlas] };
+			state.bindings = { m_FillSet };
 			commandList->setComputeState( state );
 			commandList->dispatch( ( uint32 )numWorkGroups, 1, 1 );
 
 			renderLog.CloseBlock();
 			renderLog.CloseMainBlock();
 			backEnd.ResetGraphicsStateCache();
-			m_CurAtlas = nextAtlas;
-			m_DispatchSerial++;
+		}
+		else
+		{
 			for( int r = 0; r < rowCount; r++ )
 			{
-				m_Tiles[ m_RowMappings[r].slotIdx ].lastDispatchSerial = m_DispatchSerial;
+				if( rowNeedsWork[r] )
+				{
+					m_Tiles[ m_RowMappings[r].slotIdx ].convergedFrames = 0;
+				}
 			}
 		}
 	}
@@ -1600,7 +1736,7 @@ void LightFroxelPass::Render( nvrhi::ICommandList* commandList, const viewDef_t*
 	m_RenderedView = viewDef;
 
 	backEnd.lightFroxelRows = m_RowsBuffer.Get();
-	backEnd.lightFroxelAtlas = m_Atlas[m_CurAtlas].Get();
+	backEnd.lightFroxelAtlas = m_Atlas.Get();
 
 	if( s_LightFroxelProbeRequested && m_ProbeWait == 0 )
 	{
@@ -1610,7 +1746,7 @@ void LightFroxelPass::Render( nvrhi::ICommandList* commandList, const viewDef_t*
 
 	if( r_lightFroxelsDebug.GetInteger() > 0 )
 	{
-		common->Printf( "LightFroxels: frame=%d rows=%d workGroups=%d staticSkips=%d slot=%d atlasBytes=%llu\n",
-						tr.frameCount, rowCount, numWorkGroups, m_LastStaticSkips, m_CurAtlas, ( unsigned long long )AtlasBytes() );
+		common->Printf( "LightFroxels: frame=%d rows=%d workGroups=%d staticSkips=%d slot=0 atlasBytes=%llu\n",
+						tr.frameCount, rowCount, numWorkGroups, m_LastStaticSkips, ( unsigned long long )AtlasBytes() );
 	}
 }

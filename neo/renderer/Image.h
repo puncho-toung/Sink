@@ -287,6 +287,7 @@ typedef void ( *ImageGeneratorFunction )( idImage* image, nvrhi::ICommandList* c
 
 // ---- MS ( M-name ) ----
 extern idCVar image_mipFilter;
+extern idCVar image_highPrecisionNormals;
 
 ID_INLINE bool R_UseMipFilterFor2D( textureUsage_t usage, cubeFiles_t cubeFiles, textureFilter_t filter )
 {
@@ -526,6 +527,10 @@ public:
 	{
 		return normalVariancePackFailed;
 	}
+	bool		IsHighPrecisionNormal() const
+	{
+		return highPrecisionNormalOn;
+	}
 	// ---- END TRACK J ----
 
 	bool				IsLoaded() const;
@@ -547,6 +552,7 @@ public:
 
 	// ---- MS ( M-name ) ----
 	static void	GetGeneratedName( idStr& _name, const textureUsage_t& _usage, const cubeFiles_t& _cube, int _mipFilter = 0, byte _coverageThreshold = 0 );
+	static void	GetGeneratedName( idStr& _name, const textureUsage_t& _usage, const cubeFiles_t& _cube, int _mipFilter, byte _coverageThreshold, bool _highPrecisionNormal );
 	// ---- END MS ----
 
 	// used by callback functions to specify the actual data

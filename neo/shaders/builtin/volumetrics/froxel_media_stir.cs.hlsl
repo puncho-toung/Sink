@@ -1,5 +1,5 @@
-// froxel_media_stir.cs.hlsl - WP-M2 / B2: per-tile 64x64 RG16F departure-offset simulation step ( 4 u/texel, 256 u/tile )
-// Steps one active tile at a time from Texture2DArray SRV -> RWTexture2D scratch UAV (D3D12 TypedUAVLoad-free & Vulkan portable)
+// froxel_media_stir.cs.hlsl - WP-M2 / B2: batched per-tile 64x64 RG16F departure-offset simulation step ( 4 u/texel, 256 u/tile )
+// Steps all active tiles in one (8, 8, activeTiles) dispatch from Texture2DArray SRV -> RWTexture2DArray scratch UAV (D3D12 TypedUAVLoad-free & Vulkan portable)
 // and computes per-tile peak(|dx|, |dy|) in u_TilePeaks[slice] for stall-free auto-sleep (< 0.05 u).
 
 #include "vulkan.hlsli"
@@ -13,8 +13,8 @@ static const uint STIR_EVENT_STIR	= 5u;
 
 struct stirStepConstants_t
 {
-	float4	tileOriginParams;	// xy = tile world-space min corner, z = slice index, w = 1 if needs clear before step
-	float4	simParams;			// x = dt (seconds), y = decayRate, z = diffusion, w = numEvents
+	float4	simParams;				// x = dt (seconds), y = decayRate, z = diffusion, w = numEvents
+	float4	tileOriginParams[32];	// [activeIdx]: xy = tile world-space min corner, z = slice index, w = 1 if needs clear before step
 };
 
 struct mediaStirEventGpu_t
@@ -31,7 +31,7 @@ cbuffer c_StirStep : register( b0 )
 };
 Texture2DArray<float2> t_StirPrev : register( t0 );
 StructuredBuffer<mediaStirEventGpu_t> t_StirEvents : register( t1 );
-VK_IMAGE_FORMAT( "rg16f" ) RWTexture2D<float2> u_StirOut : register( u0 );
+VK_IMAGE_FORMAT( "rg16f" ) RWTexture2DArray<float2> u_StirOut : register( u0 );
 RWStructuredBuffer<uint> u_TilePeaks : register( u1 );
 // *INDENT-ON*
 
@@ -40,14 +40,19 @@ groupshared uint gs_MaxPeakBits[64];
 [numthreads( 8, 8, 1 )]
 void main( uint3 id : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex )
 {
-	const int slice = int( stepConstants.tileOriginParams.z + 0.5 );
+	if( id.z >= 32u )
+	{
+		return;
+	}
+	const float4 tileParams = stepConstants.tileOriginParams[ id.z ];
+	const int slice = int( tileParams.z + 0.5 );
 	const float dt = max( stepConstants.simParams.x, 0.0 );
 	const float decayRate = max( stepConstants.simParams.y, 0.0 );
 	const float diffusion = max( stepConstants.simParams.z, 0.0 );
 	const uint numEvents = uint( max( stepConstants.simParams.w, 0.0 ) + 0.5 );
 
 	float2 val = float2( 0.0, 0.0 );
-	if( stepConstants.tileOriginParams.w < 0.5 )
+	if( tileParams.w < 0.5 )
 	{
 		const int2 p = int2( id.xy );
 		const float2 c = t_StirPrev.Load( int4( p, slice, 0 ) );
@@ -60,7 +65,7 @@ void main( uint3 id : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex )
 	}
 
 	// Texel centre in world-space XY (256 u / 64 = 4.0 u/texel)
-	const float2 worldXY = stepConstants.tileOriginParams.xy + ( float2( id.xy ) + 0.5 ) * 4.0;
+	const float2 worldXY = tileParams.xy + ( float2( id.xy ) + 0.5 ) * 4.0;
 	[loop]
 	for( uint i = 0; i < numEvents; i++ )
 	{
@@ -107,7 +112,7 @@ void main( uint3 id : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex )
 	{
 		val *= 64.0 * rsqrt( mag2 );
 	}
-	u_StirOut[ id.xy ] = val;
+	u_StirOut[ uint3( id.xy, uint( slice ) ) ] = val;
 
 	const float peak = max( abs( val.x ), abs( val.y ) );
 	gs_MaxPeakBits[ groupIndex ] = asuint( peak );

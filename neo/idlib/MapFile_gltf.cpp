@@ -50,14 +50,16 @@ MapPolygonMesh* MapPolygonMesh::ConvertFromMeshGltf( const gltfMesh_Primitive* p
 	uint idxDataSize = sizeof( uint ) * accessor->count;
 	uint* indices = ( uint* ) Mem_ClearedAlloc( idxDataSize , TAG_IDLIB_GLTF );
 
-	const byte* idxRawData = data->GetData( bv->buffer );
+	int idxSliceLen = 0;
+	const byte* idxRawData = data->GetDataSlice( bv->buffer, bv->byteOffset, bv->byteLength, accessor->byteOffset, idxSliceLen );
 	if( idxRawData == nullptr )
 	{
 		Mem_Free( indices );
-		idLib::Error( "MapFile_gltf: missing index buffer data for buffer %d", bv->buffer );
+		delete mesh;
+		idLib::Error( "MapFile_gltf: out-of-bounds or missing index buffer data for buffer %d", bv->buffer );
 	}
 	idFile_Memory idxBin = idFile_Memory( "gltfChunkIndices",
-										  ( const char* )( idxRawData + bv->byteOffset + accessor->byteOffset ), bv->byteLength );
+										  ( const char* )idxRawData, idxSliceLen );
 
 	for( int i = 0; i < accessor->count; i++ )
 	{
@@ -107,13 +109,15 @@ MapPolygonMesh* MapPolygonMesh::ConvertFromMeshGltf( const gltfMesh_Primitive* p
 		gltfData* attrData = attrBv->parent;
 		gltfBuffer* attrbuff = attrData->BufferList()[attrBv->buffer];
 
-		const byte* attrRawData = attrData->GetData( attrBv->buffer );
+		int attrSliceLen = 0;
+		const byte* attrRawData = attrData->GetDataSlice( attrBv->buffer, attrBv->byteOffset, attrBv->byteLength, attrAcc->byteOffset, attrSliceLen );
 		if( attrRawData == nullptr )
 		{
-			idLib::Error( "MapFile_gltf: missing vertex buffer data for buffer %d", attrBv->buffer );
+			delete mesh;
+			idLib::Error( "MapFile_gltf: out-of-bounds or missing vertex buffer data for buffer %d", attrBv->buffer );
 		}
 		idFile_Memory bin = idFile_Memory( "gltfChunkVertices",
-										   ( const char* )( attrRawData + attrBv->byteOffset + attrAcc->byteOffset ), attrBv->byteLength );
+										   ( const char* )attrRawData, attrSliceLen );
 
 		if( !sizeSet )
 		{

@@ -1189,7 +1189,8 @@ void idRenderWorldLocal::ProjectDecalOntoWorld( const idFixedWinding& winding, c
 	int areas[10];
 	int numAreas = BoundsInAreas( globalParms.projectionBounds, areas, 10 );
 
-	idList<const idRenderEntityLocal*> seenEntities;
+	idStaticList<const idRenderEntityLocal*, 64> seenEntities;
+	idList<const idRenderEntityLocal*> seenOverflow;
 
 	// check all areas for models
 	for( int i = 0; i < numAreas; i++ )
@@ -1201,15 +1202,6 @@ void idRenderWorldLocal::ProjectDecalOntoWorld( const idFixedWinding& winding, c
 		for( const areaReference_t* ref = area->entityRefs.areaNext; ref != &area->entityRefs; ref = ref->areaNext )
 		{
 			idRenderEntityLocal* def = ref->entity;
-
-			if( numAreas > 1 )
-			{
-				if( seenEntities.FindIndex( def ) >= 0 )
-				{
-					continue;
-				}
-				seenEntities.Append( def );
-			}
 
 			if( def->parms.noOverlays )
 			{
@@ -1236,6 +1228,22 @@ void idRenderWorldLocal::ProjectDecalOntoWorld( const idFixedWinding& winding, c
 			if( !globalParms.projectionBounds.IntersectsBounds( bounds ) )
 			{
 				continue;
+			}
+
+			if( numAreas > 1 )
+			{
+				if( seenEntities.FindIndex( def ) >= 0 || seenOverflow.FindIndex( def ) >= 0 )
+				{
+					continue;
+				}
+				if( seenEntities.Num() < seenEntities.Max() )
+				{
+					seenEntities.Append( def );
+				}
+				else
+				{
+					seenOverflow.Append( def );
+				}
 			}
 
 			// transform the bounding planes, fade planes and texture axis into local space

@@ -351,6 +351,36 @@ Framebuffer* R_SmaaBlendFBO()
 			"_smaaBlend", "_smaaBlend", renderSystem->GetWidth(), renderSystem->GetHeight(),
 			TF_LINEAR, TD_LOOKUP_TABLE_RGBA );
 }
+
+void Framebuffer::ReleaseSmaaBlend()
+{
+	Framebuffer* fbo = globalFramebuffers.smaaBlendFBO;
+	idImage* img = globalFramebuffers.smaaBlendImage;
+	if( fbo == NULL && ( img == NULL || !img->GetTextureHandle() ) )
+	{
+		return;
+	}
+
+	if( fbo != NULL )
+	{
+		if( backEnd.currentFrameBuffer == fbo )
+		{
+			backEnd.currentFrameBuffer = NULL;
+			backEnd.currentPipeline = nullptr;
+		}
+		if( backEnd.lastFrameBuffer == fbo )
+		{
+			backEnd.lastFrameBuffer = NULL;
+		}
+		framebuffers.Remove( fbo );
+		delete fbo;
+		globalFramebuffers.smaaBlendFBO = NULL;
+	}
+
+	backEnd.pipelineCache.Clear();
+	backEnd.DropBindingSets();
+	R_SmaaBlendFree( false );
+}
 // ---- TRACK K end ----
 
 // ---- Package 1 (Item 5): dynamic capture target cache for CopyRender (remoteRenderMap, mirrorRenderMap, xrayRenderMap) ----
@@ -436,6 +466,43 @@ nvrhi::IFramebuffer* Framebuffer::CaptureTargetFBO( idImage* image, int width, i
 		nvrhi::FramebufferDesc().addColorAttachment( tex ) );
 	captureTargetCache.Append( entry );
 	return entry.fb.Get();
+}
+
+void Framebuffer::ReleaseCaptureTarget( idImage* image, bool purgeImage, bool dropBindings )
+{
+	if( image == NULL )
+	{
+		return;
+	}
+
+	bool removed = false;
+	for( int i = captureTargetCache.Num() - 1; i >= 0; i-- )
+	{
+		if( captureTargetCache[i].image == image )
+		{
+			captureTargetCache.RemoveIndex( i );
+			removed = true;
+		}
+	}
+
+	const bool hadTexture = ( image->GetTextureID() != NULL ) || image->IsLoaded();
+	if( !removed && !hadTexture )
+	{
+		return;
+	}
+
+	R_ForgetBoundImage( image );
+	if( purgeImage )
+	{
+		image->PurgeImage();
+		image->DeferredPurgeImage();
+		image->opts.format = FMT_NONE;
+		image->opts.colorFormat = CFM_DEFAULT;
+	}
+	if( dropBindings )
+	{
+		backEnd.DropBindingSets();
+	}
 }
 
 void Framebuffer::Shutdown()

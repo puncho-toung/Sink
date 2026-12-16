@@ -361,6 +361,12 @@ public:
 	{
 		return false;
 	};
+
+	// returns true if the model has any shadow-proxy surfaces (or unknown for non-static subclasses)
+	virtual bool				ModelHasShadowProxySurfaces() const
+	{
+		return true;
+	};
 };
 
 #endif /* !__MODEL_H__ */

@@ -44,6 +44,7 @@ public:
 	void				Restore( idRestoreGame* savefile );
 
 	virtual void		Think();
+	virtual void		PostBind();
 	virtual void		WriteToSnapshot( idBitMsg& msg ) const;
 	virtual void		ReadFromSnapshot( const idBitMsg& msg );
 

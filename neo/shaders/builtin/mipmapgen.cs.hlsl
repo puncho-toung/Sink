@@ -44,12 +44,12 @@ struct MipmmapGenConstants
 };
 
 #if MODE == MODE_COLOR
-#define VALUE_TYPE float3
-float3 reduce( float3 a, float3 b )
+#define VALUE_TYPE float4
+float4 reduce( float4 a, float4 b )
 {
 	return lerp( a, b, 0.5 );
 }
-float3 reduce( float3 a, float3 b, float3 c, float3 d )
+float4 reduce( float4 a, float4 b, float4 c, float4 d )
 {
 	return reduce( reduce( a, b ), reduce( c, d ) );
 }
@@ -89,7 +89,11 @@ cbuffer c_MipMapgen : register( b0 )
 };
 #endif
 
+#if MODE == MODE_COLOR
+VK_IMAGE_FORMAT( "rgba8" ) RWTexture2D<VALUE_TYPE> u_output[NUM_LODS] : register( u0 );
+#else
 RWTexture2D<VALUE_TYPE> u_output[NUM_LODS] : register( u0 );
+#endif
 Texture2D<VALUE_TYPE> t_input : register( t0 );
 // *INDENT-ON*
 

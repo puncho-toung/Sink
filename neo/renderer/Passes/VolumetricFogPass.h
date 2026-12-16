@@ -102,7 +102,8 @@ public:
 	// WP-R7 ( Wave 3B ): pre-Apply integrated & resolved volumes and parms snapshot for post-fog SsrTraceView
 	nvrhi::ITexture* GetIntegrated() const { return m_Integrated.Get(); }
 	nvrhi::ITexture* GetResolved() const { return m_Resolved[ m_ResolvedIndex ].Get(); }
-	nvrhi::ITexture* GetSkyMask() const { return m_SkyMask; }
+	nvrhi::ITexture* GetSkyMask( const viewDef_t* viewDef ) const { return ( m_SkyMaskView == viewDef ) ? m_SkyMask : NULL; }
+	void	ClearSkyMask();
 	bool	GetCurrentFogParms( const viewDef_t* viewDef, froxelFogParms_t& out ) const;
 	static void FillRtFogFallback( const viewDef_t* viewDef, idVec4& outFallback0, idVec4& outFallback1 );
 
@@ -126,7 +127,7 @@ private:
 	bool	CheckVolumes( int gridWidth, int gridHeight, int gridSlices );
 	bool	CheckInjectSet( nvrhi::ITexture* const lgTex[4], nvrhi::IBuffer* lfRowsBuf, nvrhi::ITexture* lfAtlasTex, int lfSlot );
 	void	BuildDepthWarp( const viewDef_t* viewDef, froxelConstants_t& constants, bool allowWarp, float farEnd, int gridSlices, bool historyValid );
-	bool	CheckSliceMask( int gridWidth, int gridHeight, bool wantMask );	// WP-R3: lazy 128-bit per-column slice occupancy mask ( froxel_slice_mask.cs.hlsl )
+	bool	CheckSliceMask( int gridWidth, int gridHeight, bool wantMask, bool allowKeep );	// WP-R3: lazy 128-bit per-column slice occupancy mask ( froxel_slice_mask.cs.hlsl )
 	void	RebuildSliceMaskSets();				// WP-R3: rebuild resolve/integrate sets after mask allocation or release
 	nvrhi::ITexture* SliceMaskTexture() const;	// WP-R3: the mask when active, else the dummy
 	void	ReleaseVolume();
@@ -249,6 +250,8 @@ private:
 	// light images, the shadow atlas, the list of vanished lights ( V3 ), the shadow cache atlas, slice mask, lightGrid,
 	// and WP-L1 light-froxel rows + ping-pong atlas
 	nvrhi::IResource*				m_InjectSetKey[2][17];
+	int								m_LastLightGridArea[4];
+	const void*						m_LastLightGridWorld;
 
 	// the apply: one triangle over the view, blended into the view's colour target
 	nvrhi::ShaderHandle				m_ApplyVS;
@@ -258,8 +261,7 @@ private:
 	nvrhi::BindingLayoutHandle		m_ApplyLayout;
 	nvrhi::FramebufferHandle		m_ApplyTarget;		// the colour attachment of the view's framebuffer alone
 	nvrhi::ITexture*				m_ApplyColor;		// the texture that target was made for
-	nvrhi::GraphicsPipelineHandle	m_ApplyPipeline;
-	int								m_ApplyPipelineVariant;
+	nvrhi::GraphicsPipelineHandle	m_ApplyPipelines[3];
 
 	const viewDef_t*				m_RenderedView;		// the view Render() filled the volumes for: its apply alone may read them
 	bool							m_RenderedFogLights;	// V5: and whether its inject took fog lights

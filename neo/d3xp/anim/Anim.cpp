@@ -221,7 +221,7 @@ idMD5Anim::Allocated
 */
 size_t idMD5Anim::Allocated() const
 {
-	size_t	size = bounds.Allocated() + jointInfo.Allocated() + componentFrames.Allocated() + name.Allocated();
+	size_t	size = bounds.Allocated() + jointInfo.Allocated() + componentFrames.Allocated() + name.Allocated() + cacheKey.Allocated();
 	return size;
 }
 
@@ -1398,6 +1398,10 @@ idMD5Anim* idAnimManager::GetAnim( const char* name, const idImportOptions* opti
 			delete anim;
 			anim = NULL;
 		}
+		else
+		{
+			anim->SetCacheKey( cacheKey.c_str() );
+		}
 		animations.Set( cacheKey.c_str(), anim );
 	}
 
@@ -1551,7 +1555,7 @@ void idAnimManager::FlushUnusedAnims()
 
 	for( i = 0; i < removeAnims.Num(); i++ )
 	{
-		animations.Remove( removeAnims[ i ]->Name() );
+		animations.Remove( removeAnims[ i ]->CacheKey() );
 		delete removeAnims[ i ];
 	}
 }

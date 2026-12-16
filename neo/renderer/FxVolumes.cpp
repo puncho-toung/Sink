@@ -25,8 +25,11 @@ GNU General Public License for more details.
 
 #include "RenderCommon.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
+
+static std::atomic<uint32> s_FxVolumesWorldSerial( 0u );
 
 /*
 ===============================================================================
@@ -282,6 +285,12 @@ int idRenderWorldLocal::GetNumFxVolumeDefs() const
 void R_FxVolumesWorldFreed( idRenderWorldLocal* world )
 {
 	( void )world;
+	s_FxVolumesWorldSerial.fetch_add( 1u, std::memory_order_release );
+}
+
+uint32 R_FxVolumesWorldSerial()
+{
+	return s_FxVolumesWorldSerial.load( std::memory_order_acquire );
 }
 
 void R_FxVolumesCullView( viewDef_t* viewDef )
@@ -306,13 +315,19 @@ void R_FxVolumesCullView( viewDef_t* viewDef )
 		return;
 	}
 
-	fxVolumeDraw_t cands[MAX_FX_VIEW_VOLUMES];
+	struct fxCullCand_t
+	{
+		int		defHandle;
+		float	viewDist;
+		float	distSqr;
+	};
+	fxCullCand_t cands[MAX_FX_VOLUME_DEFS];
 	int numCands = 0;
 
 	const idVec3 eye = viewDef->renderView.vieworg;
 	const idVec3 fwd = viewDef->renderView.viewaxis[0];
 
-	for( int i = 0; i < numDefs && numCands < MAX_FX_VIEW_VOLUMES; i++ )
+	for( int i = 0; i < numDefs && numCands < MAX_FX_VOLUME_DEFS; i++ )
 	{
 		const idRenderFxVolumeLocal* def = world->fxVolumeDefs[i];
 		if( def == NULL || def->parms.hidden )
@@ -364,16 +379,11 @@ void R_FxVolumesCullView( viewDef_t* viewDef )
 			continue;
 		}
 
-		fxVolumeDraw_t& dst = cands[numCands++];
-		dst.origin = def->parms.origin;
-		dst.axis = def->parms.axis;
-		dst.radius = def->parms.radius;
-		dst.viewDist = ( def->parms.origin - eye ) * fwd;
-		dst.spec = spec;
-		dst.entityColor.Set( def->parms.shaderParms[0], def->parms.shaderParms[1], def->parms.shaderParms[2], def->parms.shaderParms[3] );
-		dst.scrubValue = def->parms.shaderParms[idMath::ClampInt( 0, MAX_FX_SHADER_PARMS - 1, spec.scrubParm )];
-		dst.startTimeSec = def->parms.startTimeSec;
-		dst.defHandle = i;
+		const idVec3 delta = def->parms.origin - eye;
+		fxCullCand_t& cand = cands[numCands++];
+		cand.defHandle = i;
+		cand.viewDist = delta * fwd;
+		cand.distSqr = delta.LengthSqr();
 	}
 
 	if( numCands <= 0 )
@@ -381,10 +391,24 @@ void R_FxVolumesCullView( viewDef_t* viewDef )
 		return;
 	}
 
+	// Keep the nearest MAX_FX_VIEW_VOLUMES volumes when more are visible
+	if( numCands > MAX_FX_VIEW_VOLUMES )
+	{
+		std::nth_element( cands, cands + MAX_FX_VIEW_VOLUMES, cands + numCands, []( const fxCullCand_t& a, const fxCullCand_t& b )
+		{
+			if( a.distSqr != b.distSqr )
+			{
+				return a.distSqr < b.distSqr;
+			}
+			return a.defHandle < b.defHandle;
+		} );
+		numCands = MAX_FX_VIEW_VOLUMES;
+	}
+
 	// Sort back-to-front by view depth so overlapping volumes blend predictably
 	if( numCands > 1 )
 	{
-		std::sort( cands, cands + numCands, []( const fxVolumeDraw_t& a, const fxVolumeDraw_t& b )
+		std::sort( cands, cands + numCands, []( const fxCullCand_t& a, const fxCullCand_t& b )
 		{
 			if( a.viewDist != b.viewDist )
 			{
@@ -399,7 +423,17 @@ void R_FxVolumesCullView( viewDef_t* viewDef )
 	out->numVolumes = numCands;
 	for( int i = 0; i < numCands; i++ )
 	{
-		out->volumes[i] = cands[i];
+		const idRenderFxVolumeLocal* def = world->fxVolumeDefs[cands[i].defHandle];
+		fxVolumeDraw_t& dst = out->volumes[i];
+		dst.origin = def->parms.origin;
+		dst.axis = def->parms.axis;
+		dst.radius = def->parms.radius;
+		dst.viewDist = cands[i].viewDist;
+		R_ResolveEffectiveFxVolumeSpec( def->parms, dst.spec );
+		dst.entityColor.Set( def->parms.shaderParms[0], def->parms.shaderParms[1], def->parms.shaderParms[2], def->parms.shaderParms[3] );
+		dst.scrubValue = def->parms.shaderParms[idMath::ClampInt( 0, MAX_FX_SHADER_PARMS - 1, dst.spec.scrubParm )];
+		dst.startTimeSec = def->parms.startTimeSec;
+		dst.defHandle = cands[i].defHandle;
 	}
 	viewDef->fxVolumes = out;
 }

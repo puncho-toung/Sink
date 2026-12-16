@@ -238,7 +238,7 @@ float4 sRGBAToLinearRGBA( float4 c )
 #if !defined( USE_SRGB ) || !USE_SRGB
 	c = clamp( c, 0.0, 1.0 );
 
-	return float4( Linear1( c.r ), Linear1( c.g ), Linear1( c.b ), Linear1( c.a ) );
+	return float4( Linear1( c.r ), Linear1( c.g ), Linear1( c.b ), c.a );
 #else
 	return c;
 #endif

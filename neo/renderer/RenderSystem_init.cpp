@@ -361,11 +361,21 @@ idCVar r_refract( "r_refract", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | C
 idCVar r_refractFrost( "r_refractFrost", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "WP-J15: frost cone multiplier (0=clear, 1=material frost)", 0.0f, 2.0f );
 idCVar r_refractDispersion( "r_refractDispersion", "1", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "WP-J15: chromatic dispersion multiplier (0=off)", 0.0f, 2.0f );
 idCVar r_refractDebug( "r_refractDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-J15/J25: 0=off, 1=UV displacement, 2=depth guard rejects, 3=frost mip/sigma, 4=hero mirror mask/Fresnel", 0, 4 );
+idCVar r_glassPbr( "r_glassPbr", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "Enable unified Source-caliber + 3D volumetric PBR glass shader" );
+idCVar r_glassEnvBoost( "r_glassEnvBoost", "1.45", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "Environment reflection gain on unified glass", 0.0f, 4.0f );
+idCVar r_glassEnvContrast( "r_glassEnvContrast", "0.55", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "Source-style highlight contrast shaping on probe reflections", 0.0f, 2.0f );
+idCVar r_glassSpecBoost( "r_glassSpecBoost", "1.50", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "Direct Forward+ GGX specular highlight scale on glass", 0.0f, 4.0f );
+idCVar r_glassDustStrength( "r_glassDustStrength", "0.18", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "Smudge/dust film visibility and backlit scatter strength", 0.0f, 2.0f );
+idCVar r_glassWaveAmp( "r_glassWaveAmp", "0.014", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "Float-glass roller-wave normal amplitude replacing vp1", 0.0f, 0.1f );
+idCVar r_glassVolumeStrength( "r_glassVolumeStrength", "1.0", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "3D volumetric glass thickness absorption and backlit transmission strength", 0.0f, 4.0f );
+idCVar r_glassDebug( "r_glassDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "Unified glass debug: 0=off, 1=slab Fresnel, 2=reflection, 3=direct+volume scatter, 4=roughness/smudge, 5=3D volume factor", 0, 5 );
 idCVar r_heroMirrors( "r_heroMirrors", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "WP-J25: opt-in hero planar mirror subview for refract surfaces with mirrorRenderMap" );
 idCVar r_mirrorMaxRes( "r_mirrorMaxRes", "1024", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NEW, "WP-J25: max per-axis resolution of _mirrorRender0", 64, 2048 );
 idCVar r_particleOIT( "r_particleOIT", "2", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NEW, "Wave 4D: adaptive voxel-based order-independent transparency for particle quads (0 = off / sorted quads, 1 = AVBOIT OIT, 2 = AVBOIT + heatHaze transmittance)", 0, 2 );
 idCVar r_particleOITDebug( "r_particleOITDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "Wave 4D: AVBOIT debug view (0 = off, 1 = voxel transmittance, 2 = voxel slice occupancy, 3 = isolated OIT alpha radiance, 4 = pixel coverage & MSAA edge mask)", 0, 4 );
 idCVar r_particleOITHalfRes( "r_particleOITHalfRes", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "AVBOIT Pass 3 resolution: 1 = half-res with full-res bilateral + MSAA SV_Coverage composite (default); 0 = full-res" );
+idCVar r_fractalQuality( "r_fractalQuality", "2", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NEW, "GX6: procedural fractal material quality (0 = Off, 1 = Low 128x128 5-mip, 2 = Full 256x256 5-mip)", 0, 2 );
+idCVar r_clothQuality( "r_clothQuality", "2", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NEW, "GX1: GPU cloth simulation quality (0 = Off/rest, 1 = Low 2 panels/6 substeps, 2 = Full 4 panels/12 substeps)", 0, 2 );
 idCVar r_ssaoDebug( "r_ssaoDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "1 = the ambient occlusion term drawn in red under the lights ( aoDump writes the term itself to a file )" );
 idCVar r_useHierarchicalDepthBuffer( "r_useHierarchicalDepthBuffer", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "" );
 

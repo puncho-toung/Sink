@@ -173,7 +173,7 @@ float4 RtSampleTex2D( uint image, uint samplerCode, float2 uv, float lod )
 	return t_Tex2D[NonUniformResourceIndex( image )].SampleLevel( s_Material, uv, lod );
 }
 
-bool RtAlphaPasses( bool isDyn, uint alphaIndex, uint firstVertex, uint tri, float2 bary, float footprint )
+bool RtAlphaPasses( bool isDyn, uint alphaIndex, uint firstVertex, float4 modelToWorld[3], uint tri, float2 bary, float footprint )
 {
 	if( alphaIndex == RT_NO_INDEX )
 	{
@@ -201,7 +201,9 @@ bool RtAlphaPasses( bool isDyn, uint alphaIndex, uint firstVertex, uint tri, flo
 	float lod = 0.0;
 	if( footprint > 0.0 )
 	{
-		const float worldArea = length( cross( v1.pos - v0.pos, v2.pos - v0.pos ) );
+		const float3 e1W = RtTransformVector( modelToWorld, v1.pos - v0.pos );
+		const float3 e2W = RtTransformVector( modelToWorld, v2.pos - v0.pos );
+		const float worldArea = length( cross( e1W, e2W ) );
 		const float2 uv0 = RtStageUV( st0, A.s, A.t );
 		const float2 uv1 = RtStageUV( st1, A.s, A.t );
 		const float2 uv2 = RtStageUV( st2, A.s, A.t );
@@ -676,7 +678,8 @@ bool RtShadowRay( float3 shadowOrigin, float3 Ldir, float maxDist, uint lightId 
 			const uint cLocalSurf = asuint( t_Tris[cTri].w );
 			bool cIsDyn = false;
 			const rtSurface_t cSurf = RtResolveSurface( cInst, cLocalSurf, cIsDyn );
-			if( RtAlphaPasses( cIsDyn, cSurf.info.z, cInst.meta.y, cTri, sq.CandidateTriangleBarycentrics(), 0.0 ) )
+			// Shadow rays keep mip 0 (footprint = 0.0, matching lightgrid_shade.cs.hlsl) to preserve crisp alpha-tested grate/foliage cutouts
+			if( RtAlphaPasses( cIsDyn, cSurf.info.z, cInst.meta.y, cInst.modelToWorld, cTri, sq.CandidateTriangleBarycentrics(), 0.0 ) )
 			{
 				sq.CommitNonOpaqueTriangleHit();
 			}
@@ -732,7 +735,7 @@ bool RtTracePrimary( RayDesc ray, out uint outInstanceId, out uint outPrimitiveI
 			bool cIsDyn = false;
 			const rtSurface_t cSurf = RtResolveSurface( cInst, cLocalSurf, cIsDyn );
 			const float cFoot = q.CandidateTriangleRayT() * 0.01;
-			if( RtAlphaPasses( cIsDyn, cSurf.info.z, cInst.meta.y, cTri, q.CandidateTriangleBarycentrics(), cFoot ) )
+			if( RtAlphaPasses( cIsDyn, cSurf.info.z, cInst.meta.y, cInst.modelToWorld, cTri, q.CandidateTriangleBarycentrics(), cFoot ) )
 			{
 				q.CommitNonOpaqueTriangleHit();
 			}

@@ -763,6 +763,11 @@ name contains GetName() upon entry
 */
 void idImage::GetGeneratedName( idStr& _name, const textureUsage_t& _usage, const cubeFiles_t& _cube, int _mipFilter, byte _coverageThreshold )
 {
+	GetGeneratedName( _name, _usage, _cube, _mipFilter, _coverageThreshold, false );
+}
+
+void idImage::GetGeneratedName( idStr& _name, const textureUsage_t& _usage, const cubeFiles_t& _cube, int _mipFilter, byte _coverageThreshold, bool _highPrecisionNormal )
+{
 	idStrStatic< 64 > extension;
 
 	_name.ExtractFileExtension( extension );
@@ -779,6 +784,10 @@ void idImage::GetGeneratedName( idStr& _name, const textureUsage_t& _usage, cons
 		}
 	}
 	// ---- END MS ----
+	if( _usage == TD_BUMP && _highPrecisionNormal )
+	{
+		_name += "_hp";
+	}
 	if( extension.Length() > 0 )
 	{
 		_name.SetFileExtension( extension );
@@ -1147,29 +1156,6 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 		{
 			opts.textureType = DTT_2D;
 		}
-		if( opts.textureType == DTT_2D && usage == TD_SPECULAR )
-		{
-			idStr rmaoName = imgName;
-			rmaoName.StripFileExtension();
-			if( rmaoName.StripTrailingOnce( "_s" ) )
-			{
-				rmaoName += "_rmao";
-				const bool rmaoMipFilter = R_ImageTakesMipFilter( rmaoName, TD_SPECULAR_PBR_RMAO, cubeFiles, filter );
-				for( int mode = rmaoMipFilter ? 1 : 0; mode >= 0; mode-- )
-				{
-					idStrStatic< MAX_OSPATH > probeGen = rmaoName;
-					GetGeneratedName( probeGen, TD_SPECULAR_PBR_RMAO, cubeFiles, mode );
-					idStr binaryFileName;
-					idBinaryImage::GetGeneratedFileName( binaryFileName, probeGen.c_str() );
-					idFileLocal rmaoFile = fileSystem->OpenFileRead( binaryFileName );
-					if( rmaoFile != NULL )
-					{
-						usage = TD_SPECULAR_PBR_RMAO;
-						break;
-					}
-				}
-			}
-		}
 	}
 	else
 	{
@@ -1231,16 +1217,13 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	}
 	// ---- END TRACK J ----
 
-	// Reset derived format and mip count so non-Reload() purges always re-evaluate Preset A policy
-	opts.format = FMT_NONE;
-	opts.numLevels = 0;
-
 	// Figure out opts.colorFormat and opts.format so we can make sure the binary image is up to date
 	DeriveOpts();
 
+	const bool useHighPrecisionNormal = ( usage == TD_BUMP ) && image_highPrecisionNormals.GetBool();
 	idStrStatic< MAX_OSPATH > generatedName = GetName();
 	// ---- MS ( M-name ) ----
-	GetGeneratedName( generatedName, usage, cubeFiles, useMipFilter ? 1 : 0, ( useMipFilter && usage == TD_COVERAGE ) ? opts.coverageThreshold : 0 );
+	GetGeneratedName( generatedName, usage, cubeFiles, useMipFilter ? 1 : 0, ( useMipFilter && usage == TD_COVERAGE ) ? opts.coverageThreshold : 0, useHighPrecisionNormal );
 	// ---- END MS ----
 
 	//if( generatedName.Find( "textures/base_floor/a_stairs_d02", false ) >= 0 )
@@ -1286,20 +1269,30 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 #else
 	const bool forceRebake = false;
 #endif
-	if( useMipFilter && binaryFileTime == FILE_NOT_FOUND_TIMESTAMP && !hasSource )
+	if( binaryFileTime == FILE_NOT_FOUND_TIMESTAMP && !hasSource && ( useMipFilter || useHighPrecisionNormal ) )
 	{
-		idStrStatic< MAX_OSPATH > fallbackName = GetName();
-		GetGeneratedName( fallbackName, usage, cubeFiles );
-		generatedName = fallbackName;
-		im.SetName( generatedName );
-		binaryFileTime = ( usage == TD_BUMP ) ? R_NormalVarianceLoadBase( im, sourceFileTime, baseFile, verifyTrailer ) : im.LoadFromGeneratedFile( sourceFileTime );	// TRACK J ( WP-J12c )
+		for( int hpTry = useHighPrecisionNormal ? 1 : 0; hpTry >= 0 && binaryFileTime == FILE_NOT_FOUND_TIMESTAMP; hpTry-- )
+		{
+			for( int mode = useMipFilter ? 1 : 0; mode >= 0 && binaryFileTime == FILE_NOT_FOUND_TIMESTAMP; mode-- )
+			{
+				if( ( hpTry != 0 ) == useHighPrecisionNormal && ( mode != 0 ) == useMipFilter )
+				{
+					continue;
+				}
+				idStrStatic< MAX_OSPATH > fallbackName = GetName();
+				GetGeneratedName( fallbackName, usage, cubeFiles, mode, 0, hpTry != 0 );
+				generatedName = fallbackName;
+				im.SetName( generatedName );
+				binaryFileTime = ( usage == TD_BUMP ) ? R_NormalVarianceLoadBase( im, sourceFileTime, baseFile, verifyTrailer ) : im.LoadFromGeneratedFile( sourceFileTime );	// TRACK J ( WP-J12c )
+			}
+		}
 	}
 	// ---- WP-BC7-SLOTS ----
 	// a diffuseSlot picture without its source ( a retail .resources asset, no loose PNG/TGA ) has no #__2800 file of its
 	// own: take the TD_DIFFUSE one ( #__0100, mode 1 then mode 0 as above ). Its slotFallbackBaseColor flag and
-	// CFM_YCOCG_DXT5 color format tell the backend that .a holds no valid slot mask, so the slot stays off for it
-	slotFallbackBaseColor = false;
-	slotWarnedNoAlpha = false;
+	// CFM_YCOCG_DXT5 color format tell the backend that .a holds no valid slot mask, so the slot stays off for it.
+	// Kept local until after AllocImage() ( which calls PurgeImage() ) so a front-end load neither races nor gets wiped.
+	bool loadedSlotFallback = false;
 	if( usage == TD_DIFFUSE_SLOT && binaryFileTime == FILE_NOT_FOUND_TIMESTAMP && !hasSource )
 	{
 		const idStrStatic< MAX_OSPATH > slotName = generatedName;
@@ -1312,7 +1305,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 			if( binaryFileTime != FILE_NOT_FOUND_TIMESTAMP )
 			{
 				generatedName = fallbackName;
-				slotFallbackBaseColor = true;
+				loadedSlotFallback = true;
 			}
 		}
 		if( binaryFileTime == FILE_NOT_FOUND_TIMESTAMP )
@@ -1893,6 +1886,8 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	highPrecisionNormalOn = ( usage == TD_BUMP ) ? image_highPrecisionNormals.GetBool() : false;
 
 	AllocImage();
+	slotFallbackBaseColor = loadedSlotFallback;
+	slotWarnedNoAlpha = false;
 
 #if defined( USE_NVRHI ) && !defined( DMAP )
 	commandList->beginTrackingTextureState( texture, nvrhi::AllSubresources, nvrhi::ResourceStates::Common );

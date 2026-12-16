@@ -1619,7 +1619,10 @@ bool R_BakeViewLight( const idRenderLightLocal* light, const renderView_t& view,
 	vLight->isPrimarySun = light->isPrimarySun;
 	vLight->recordNumber = -1;
 	vLight->lightCenter = light->parms.lightCenter;
-	vLight->noSpecular = ( light->parms.noSpecular ? viewLight_t::VLSF_NO_SPECULAR : 0 ) | ( light->parms.noSpecularDiffuseOnly ? viewLight_t::VLSF_BOUNCE_NOSPEC : 0 );
+	vLight->noSpecular = ( light->parms.noSpecular ? viewLight_t::VLSF_NO_SPECULAR : 0 )
+						 | ( light->parms.noSpecularDiffuseOnly ? viewLight_t::VLSF_BOUNCE_NOSPEC : 0 )
+						 | ( ( light->parms.dynamicShadowFlags & RL_DYNSHADOW_FAST_PCF ) != 0 ? viewLight_t::VLSF_FAST_PCF : 0 )
+						 | ( light->parms.mediaShadows != 0 ? viewLight_t::VLSF_MEDIA_SHADOWS : 0 );
 
 	if( R_LightUsesEmitterPath( light->parms.emitter ) )
 	{

@@ -281,7 +281,7 @@ void main( PS_IN fragment, out PS_OUT result )
 		result.color.rgb = ( globalNormal * 0.5 + 0.5 ) * w;
 #if WRITE_ROUGHNESS
 		const float pprBias = ( pc.rpLocalLightOrigin.w > 0.5 ) ? 2.0 : 0.0;
-		result.color.a = ( pprBias > 0.0 ) ? ( 2.0 + alphaOut ) : ( alphaOut * w );
+		result.color.a = ( alphaOut + pprBias ) * w;
 #else
 		result.color.a = w;
 #endif

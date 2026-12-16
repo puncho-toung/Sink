@@ -133,6 +133,8 @@ public:
 	}
 	// the chain was made by the main view of the frame before frameIndex, at this render size ( WP-K5 )
 	bool					ColorValidFor( int frameIndex, int renderWidth, int renderHeight ) const;
+	// the chain was captured pre-translucent by the main view of frameIndex itself, at this render size
+	bool					ColorValidForCurrent( int frameIndex, int renderWidth, int renderHeight ) const;
 	bool					ColorUnfogged() const
 	{
 		return m_ColorUnfogged;

@@ -257,15 +257,16 @@ private:
 	nvrhi::BindingLayoutHandle	stirLayout;
 	nvrhi::ComputePipelineHandle stirPipeline;
 	nvrhi::BufferHandle			stirConstants;
+	static const int			STIR_PEAK_SLOTS = NUM_FRAME_DATA + 1;
 	nvrhi::TextureHandle		stirTiles;					// WP-M2: lazy 64x64x32 RG16F Texture2DArray (0 B idle)
-	nvrhi::TextureHandle		stirScratch;				// WP-M2: lazy 64x64 RG16F UAV scratch target for portable D3D12/VK step
+	nvrhi::TextureHandle		stirScratch;				// WP-M2: lazy 64x64x32 RG16F UAV scratch array for batched portable D3D12/VK step
 	nvrhi::BufferHandle			stirTileMeta;				// WP-M2: lazy 512 B tile metadata (t10)
 	nvrhi::BufferHandle			stirEventsBuf;				// WP-M2: lazy 1536 B active event buffer
 	nvrhi::BufferHandle			stirPeakBuf;				// WP-M2: lazy 128 B per-tile max |val| uint32 bits
-	nvrhi::BufferHandle			stirPeakStaging[NUM_FRAME_DATA];
+	nvrhi::BufferHandle			stirPeakStaging[STIR_PEAK_SLOTS];
 	nvrhi::BindingSetHandle		stirSet;
 	stirTileSlot_t				stirSlots[MAX_MEDIA_STIR_TILES];
-	stirPeakReadback_t			stirPeakReadbacks[NUM_FRAME_DATA];
+	stirPeakReadback_t			stirPeakReadbacks[STIR_PEAK_SLOTS];
 	int							stirPeakWriteSlot;
 	int							activeSwirlCount;
 	int							activeStirCount;

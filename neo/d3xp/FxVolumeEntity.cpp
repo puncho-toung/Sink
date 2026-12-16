@@ -187,6 +187,14 @@ void idFxVolume::Event_PostSpawn()
 	}
 }
 
+void idFxVolume::PostBind()
+{
+	if( GetBindMaster() != NULL )
+	{
+		BecomeActive( TH_THINK );
+	}
+}
+
 void idFxVolume::PreserveLiveOverride()
 {
 	if( fxHandle < 0 || gameRenderWorld == NULL )
@@ -332,30 +340,82 @@ void idFxVolume::ReadFromSnapshot( const idBitMsg& msg )
 	GetPhysics()->ReadFromSnapshot( msg );
 	ReadBindFromSnapshot( msg );
 
-	PreserveLiveOverride();
-	renderFx.axis = GetPhysics()->GetAxis();
-	renderFx.origin = GetPhysics()->GetOrigin() + renderFx.axis * localBoundsOffset;
-	renderFx.hidden = msg.ReadBool();
-	renderFx.radius.x = msg.ReadFloat();
-	renderFx.radius.y = msg.ReadFloat();
-	renderFx.radius.z = msg.ReadFloat();
+	const idMat3 newAxis = GetPhysics()->GetAxis();
+	const idVec3 newOrigin = GetPhysics()->GetOrigin() + newAxis * localBoundsOffset;
+	const bool newHidden = msg.ReadBool();
+	idVec3 newRadius;
+	newRadius.x = msg.ReadFloat();
+	newRadius.y = msg.ReadFloat();
+	newRadius.z = msg.ReadFloat();
+	float newShaderParms[8];
 	for( int i = 0; i < 8; i++ )
 	{
-		renderFx.shaderParms[i] = msg.ReadFloat();
+		newShaderParms[i] = msg.ReadFloat();
 	}
-	renderFx.spriteSizeScale.x = msg.ReadFloat();
-	renderFx.spriteSizeScale.y = msg.ReadFloat();
-	renderFx.bottomSizeScale.x = msg.ReadFloat();
-	renderFx.bottomSizeScale.y = msg.ReadFloat();
-	renderFx.topSizeScale.x = msg.ReadFloat();
-	renderFx.topSizeScale.y = msg.ReadFloat();
-	renderFx.opacityScale = msg.ReadFloat();
-	renderFx.blendOverride = msg.ReadChar();
-	renderFx.topWarpsBottomOverride = msg.ReadFloat();
-	renderFx.depthFeatherOverride = msg.ReadFloat();
-	renderFx.edgeFeatherOverride = msg.ReadFloat();
-	renderFx.billboardOverride = msg.ReadChar();
-	renderFx.startTimeSec = msg.ReadFloat();
+	idVec2 newSpriteSizeScale;
+	newSpriteSizeScale.x = msg.ReadFloat();
+	newSpriteSizeScale.y = msg.ReadFloat();
+	idVec2 newBottomSizeScale;
+	newBottomSizeScale.x = msg.ReadFloat();
+	newBottomSizeScale.y = msg.ReadFloat();
+	idVec2 newTopSizeScale;
+	newTopSizeScale.x = msg.ReadFloat();
+	newTopSizeScale.y = msg.ReadFloat();
+	const float newOpacityScale = msg.ReadFloat();
+	const int newBlendOverride = msg.ReadChar();
+	const float newTopWarpsBottomOverride = msg.ReadFloat();
+	const float newDepthFeatherOverride = msg.ReadFloat();
+	const float newEdgeFeatherOverride = msg.ReadFloat();
+	const int newBillboardOverride = msg.ReadChar();
+	const float newStartTimeSec = msg.ReadFloat();
+
+	bool changed = ( fxHandle == -1 ) ||
+				   ( newOrigin != renderFx.origin ) ||
+				   ( newAxis != renderFx.axis ) ||
+				   ( newHidden != renderFx.hidden ) ||
+				   ( newRadius != renderFx.radius ) ||
+				   ( newSpriteSizeScale != renderFx.spriteSizeScale ) ||
+				   ( newBottomSizeScale != renderFx.bottomSizeScale ) ||
+				   ( newTopSizeScale != renderFx.topSizeScale ) ||
+				   ( newOpacityScale != renderFx.opacityScale ) ||
+				   ( newBlendOverride != renderFx.blendOverride ) ||
+				   ( newTopWarpsBottomOverride != renderFx.topWarpsBottomOverride ) ||
+				   ( newDepthFeatherOverride != renderFx.depthFeatherOverride ) ||
+				   ( newEdgeFeatherOverride != renderFx.edgeFeatherOverride ) ||
+				   ( newBillboardOverride != renderFx.billboardOverride ) ||
+				   ( newStartTimeSec != renderFx.startTimeSec );
+	for( int i = 0; !changed && i < 8; i++ )
+	{
+		if( newShaderParms[i] != renderFx.shaderParms[i] )
+		{
+			changed = true;
+		}
+	}
+
+	if( !changed )
+	{
+		return;
+	}
+
+	PreserveLiveOverride();
+	renderFx.axis = newAxis;
+	renderFx.origin = newOrigin;
+	renderFx.hidden = newHidden;
+	renderFx.radius = newRadius;
+	for( int i = 0; i < 8; i++ )
+	{
+		renderFx.shaderParms[i] = newShaderParms[i];
+	}
+	renderFx.spriteSizeScale = newSpriteSizeScale;
+	renderFx.bottomSizeScale = newBottomSizeScale;
+	renderFx.topSizeScale = newTopSizeScale;
+	renderFx.opacityScale = newOpacityScale;
+	renderFx.blendOverride = newBlendOverride;
+	renderFx.topWarpsBottomOverride = newTopWarpsBottomOverride;
+	renderFx.depthFeatherOverride = newDepthFeatherOverride;
+	renderFx.edgeFeatherOverride = newEdgeFeatherOverride;
+	renderFx.billboardOverride = newBillboardOverride;
+	renderFx.startTimeSec = newStartTimeSec;
 
 	PresentFxVolume();
 }

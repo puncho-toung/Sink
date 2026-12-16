@@ -70,99 +70,7 @@ SamplerState s_LinearClamp		: register( s1 VK_DESCRIPTOR_SET( 3 ) ); // (Clamp) 
 #endif
 // ---- TRACK K end ----
 
-float3 ParallaxCorrectAndOcclude(float3 worldPos, float3 reflDir, float3 probeCentre,
-								  float probeFarDist, float roughness, bool roughMarchCap, out float occlusion, out float hitDist)
-{
-    occlusion = 1.0;
-    hitDist = probeFarDist;
-
-    int steps = (int) lerp(16.0, 4.0, roughness);
-    if( roughMarchCap )
-    {
-        steps = max( 2, (int) lerp( 16.0, 2.0, saturate( roughness / 0.75 ) ) );
-    }
-    const float rawStep = probeFarDist / max((float) steps, 1.0);
-    const float seedDist = min( rawStep * 0.5, probeFarDist * 0.03 );
-    const float stepLen = ( probeFarDist - seedDist ) / max((float) steps, 1.0);
-
-    float3 rayPos = worldPos + reflDir * seedDist;
-    const float3 dSeed = rayPos - probeCentre;
-    const float seedLen = length(dSeed);
-    float prevDiff = seedLen - t_DepthCubeMap.SampleLevel(s_LinearClamp, dSeed / max(seedLen, 1e-5), 0).r;
-
-    const int bisectSteps = ( roughness < 0.5 ) ? 4 : 3;
-    const float bw = stepLen * exp2( -float( bisectSteps ) );
-    const float maxJump = min( max( bw * 6.0, probeFarDist * 0.03 ), probeFarDist * 0.15 );
-
-	[loop]
-    for (int i = 0; i < steps; i++)
-    {
-        float3 nextPos = rayPos + reflDir * stepLen;
-        float3 d = nextPos - probeCentre;
-        float rayDist = length(d);
-        float scnDist = t_DepthCubeMap.SampleLevel(s_LinearClamp, d / max(rayDist, 1e-5), 0).r;
-        float diff = rayDist - scnDist;
-
-        // Require front-to-back crossing and reject foreground occluder depth cliffs
-        if (prevDiff <= 0.0 && diff > 0.0)
-        {
-            float3 loPos = rayPos;
-            float3 hiPos = nextPos;
-            float loDiff = prevDiff;
-            float hiDiff = diff;
-
-            [loop]
-            for (int b = 0; b < bisectSteps; b++)
-            {
-                float3 midPos = 0.5 * ( loPos + hiPos );
-                float3 dm = midPos - probeCentre;
-                float midLen = length( dm );
-                float midScn = t_DepthCubeMap.SampleLevel(s_LinearClamp, dm / max(midLen, 1e-5), 0).r;
-                float midDiff = midLen - midScn;
-                if( midDiff > 0.0 )
-                {
-                    hiPos = midPos;
-                    hiDiff = midDiff;
-                }
-                else
-                {
-                    loPos = midPos;
-                    loDiff = midDiff;
-                }
-            }
-
-            if ( ( hiDiff - loDiff ) <= maxJump )
-            {
-                float t = saturate( loDiff / min( loDiff - hiDiff, -1e-4 ) );
-                float3 hitPos = lerp( loPos, hiPos, t );
-
-                hitDist = length( hitPos - worldPos );
-                occlusion = saturate( hitDist / ( probeFarDist * 0.5 ) );
-                float3 hitD = hitPos - probeCentre;
-                return hitD / max( length( hitD ), 1e-5 );
-            }
-        }
-
-        rayPos = nextPos;
-        prevDiff = diff;
-    }
-    return reflDir;
-}
-
-
-
-// can this probe see worldPos? 1 = fully visible, -> 0 = behind geometry.
-// Bias keeps points lying ON a surface visible; fade softens the wall transition.
-float ProbeVisibility(TextureCube depthCube, float3 worldPos, float3 probePos, float probeFarDist)
-{
-    float3 toP = worldPos - probePos;
-    float dP = length(toP);
-    float scn = depthCube.SampleLevel(s_LinearClamp, normalize(toP), 0).r;
-
-    const float bias = probeFarDist * 0.02;				// tunable
-    const float fade = probeFarDist * 0.10;				// tunable
-    return saturate(1.0 - (dP - scn - bias) / fade);
-}
+#include "builtin/lighting/probe_parallax.inc.hlsl"
 
 struct PS_IN
 {
@@ -755,9 +663,9 @@ void main( PS_IN fragment, out PS_OUT result )
 	[branch]
 	if( passStageA && probesActive && needProbeSample )
 	{
-		float v1 = ( pc.rpTexGen0S.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap, fragment.texcoord7.xyz, pc.rpTexGen0S.xyz, probeFarDist ) : 1.0;
-		float v2 = ( pc.rpTexGen0T.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap2, fragment.texcoord7.xyz, pc.rpTexGen0T.xyz, probeFarDist ) : 1.0;
-		float v3 = ( pc.rpTexGen0Q.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap3, fragment.texcoord7.xyz, pc.rpTexGen0Q.xyz, probeFarDist ) : 1.0;
+		float v1 = ( pc.rpTexGen0S.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap, s_LinearClamp, fragment.texcoord7.xyz, pc.rpTexGen0S.xyz, probeFarDist ) : 1.0;
+		float v2 = ( pc.rpTexGen0T.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap2, s_LinearClamp, fragment.texcoord7.xyz, pc.rpTexGen0T.xyz, probeFarDist ) : 1.0;
+		float v3 = ( pc.rpTexGen0Q.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap3, s_LinearClamp, fragment.texcoord7.xyz, pc.rpTexGen0Q.xyz, probeFarDist ) : 1.0;
 		float3 w = blend * float3( v1, v2, v3 );
 		float s = w.x + w.y + w.z;
 		blend = ( s > 0.02 ) ? ( w / s ) : blend;
@@ -780,9 +688,9 @@ void main( PS_IN fragment, out PS_OUT result )
 			const float marchRough = roughness;
 #endif
 			// march the depth cube from its capture origin (rpTexGen0S); the box only sizes the march
-			reflDir = ParallaxCorrectAndOcclude( fragment.texcoord7.xyz, probeReflRay, pc.rpTexGen0S.xyz, probeFarDist, marchRough, roughMarchCap, reflOcclusion, reflHitDist );
+			reflDir = ParallaxCorrectAndOcclude( t_DepthCubeMap, s_LinearClamp, fragment.texcoord7.xyz, probeReflRay, pc.rpTexGen0S.xyz, probeFarDist, marchRough, roughMarchCap, reflOcclusion, reflHitDist );
 			// distant reflected geometry blurs with roughness (optional)
-			mip = min( MAX_REFLECTION_LOD, baseMip + roughness * saturate( reflHitDist / probeFarDist ) * 2.0 );
+			mip = min( MAX_REFLECTION_LOD, baseMip + roughness * saturate( reflHitDist / max( probeFarDist, 1e-4 ) ) * 2.0 );
 			// the march walked along the reflection ray from the fragment, so hitPos sits on that ray; re-project it into each probe
 			float3 hitPos = fragment.texcoord7.xyz + probeReflRay * reflHitDist;
 #undef MS_REFL_RAY
@@ -823,8 +731,8 @@ void main( PS_IN fragment, out PS_OUT result )
 		if( probesActive )
 		{
 			float retroHitDist;
-			const float3 rDir = ParallaxCorrectAndOcclude( fragment.texcoord7.xyz, retroRay, pc.rpTexGen0S.xyz, probeFarDist, roughness, roughMarchCap, retroOcclusion, retroHitDist );
-			retroMip = min( MAX_REFLECTION_LOD, baseMip + roughness * saturate( retroHitDist / probeFarDist ) * 2.0 );
+			const float3 rDir = ParallaxCorrectAndOcclude( t_DepthCubeMap, s_LinearClamp, fragment.texcoord7.xyz, retroRay, pc.rpTexGen0S.xyz, probeFarDist, roughness, roughMarchCap, retroOcclusion, retroHitDist );
+			retroMip = min( MAX_REFLECTION_LOD, baseMip + roughness * saturate( retroHitDist / max( probeFarDist, 1e-4 ) ) * 2.0 );
 			const float3 retroHitPos = fragment.texcoord7.xyz + retroRay * retroHitDist;
 			rDir1 = ( pc.rpTexGen0S.w > 0.0 ) ? normalize( retroHitPos - pc.rpTexGen0S.xyz ) : rDir;
 			rDir2 = ( pc.rpTexGen0T.w > 0.0 ) ? normalize( retroHitPos - pc.rpTexGen0T.xyz ) : rDir;

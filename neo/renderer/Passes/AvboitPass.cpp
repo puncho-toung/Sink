@@ -131,7 +131,11 @@ AvboitPass::AvboitPass( nvrhi::IDevice* device )
 	, m_LayoutsCreated( false )
 	, m_ActiveForView( false )
 	, m_HasAlphaThisView( false )
+	, m_SawAlphaThisFrame( false )
+	, m_SawAnyDrawThisFrame( false )
 	, m_AllocHalfRes( false )
+	, m_IdleAlphaFrames( 0 )
+	, m_IdleFrames( 0 )
 	, m_AllocWidth( 0 )
 	, m_AllocHeight( 0 )
 	, m_AllocGridW( 0 )
@@ -655,6 +659,43 @@ void AvboitPass::BeginView( const viewDef_t* viewDef )
 	m_ActiveForView = true;
 }
 
+void AvboitPass::BeginFrame()
+{
+	const bool sawAlpha = m_SawAlphaThisFrame;
+	const bool sawAny = m_SawAnyDrawThisFrame;
+	m_SawAlphaThisFrame = false;
+	m_SawAnyDrawThisFrame = false;
+
+	const bool hasAlphaTargets = ( m_SplatDummy || m_Extinction || m_Transmittance
+								   || m_AccumColor || m_AccumWeight || m_AccumGlow
+								   || m_AccumDepth || m_MsaaFarDepth );
+	if( sawAlpha || !hasAlphaTargets )
+	{
+		m_IdleAlphaFrames = 0;
+	}
+	else
+	{
+		m_IdleAlphaFrames++;
+	}
+
+	const bool hasAnyResources = hasAlphaTargets || m_DrawsBuffer || m_DummyTransmittance || m_DummyExtinction;
+	if( sawAny || !hasAnyResources )
+	{
+		m_IdleFrames = 0;
+	}
+	else
+	{
+		m_IdleFrames++;
+	}
+
+	static const int AVBOIT_IDLE_RELEASE_FRAMES = 60;
+	compile_time_assert( AVBOIT_IDLE_RELEASE_FRAMES > NUM_FRAME_DATA );
+	if( m_IdleAlphaFrames >= AVBOIT_IDLE_RELEASE_FRAMES || m_IdleFrames >= AVBOIT_IDLE_RELEASE_FRAMES )
+	{
+		ReleaseImages();
+	}
+}
+
 bool AvboitPass::HasCandidateSurfaces( const viewDef_t* viewDef,
 									   const drawSurf_t* const* drawSurfs,
 									   int numDrawSurfs,
@@ -665,7 +706,35 @@ bool AvboitPass::HasCandidateSurfaces( const viewDef_t* viewDef,
 		return false;
 	}
 
-	for( int i = 0; i < numDrawSurfs; i++ )
+	// drawSurfs is sorted ascending by surf->sort (R_SortDrawSurfs) whenever numDrawSurfs <= MAX_SORTED_DRAW_SURFS.
+	// Skip all opaque surfaces below SS_FAR in O(1) when absent or O(log N) via binary search.
+	int startIdx = 0;
+	if( numDrawSurfs <= MAX_SORTED_DRAW_SURFS )
+	{
+		const drawSurf_t* lastSurf = drawSurfs[numDrawSurfs - 1];
+		if( lastSurf != NULL && lastSurf->sort < SS_FAR )
+		{
+			return false;
+		}
+		int lo = 0;
+		int hi = numDrawSurfs;
+		while( lo < hi )
+		{
+			const int mid = lo + ( ( hi - lo ) >> 1 );
+			const drawSurf_t* midSurf = drawSurfs[mid];
+			if( midSurf != NULL && midSurf->sort < SS_FAR )
+			{
+				lo = mid + 1;
+			}
+			else
+			{
+				hi = mid;
+			}
+		}
+		startIdx = lo;
+	}
+
+	for( int i = startIdx; i < numDrawSurfs; i++ )
 	{
 		const drawSurf_t* surf = drawSurfs[i];
 		if( surf == NULL )
@@ -1972,6 +2041,18 @@ bool AvboitPass::Render( nvrhi::ICommandList* commandList,
 		// Pass 1: 1/8-res voxel extinction splat
 		commandList->clearTextureUInt( m_Extinction, nvrhi::AllSubresources, 0u );
 
+		// Pass 1 only performs commutative InterlockedAdd into m_Extinction. Preserve the post-clear
+		// barrier, then suppress redundant per-texture-switch UAV barriers (and Vulkan render-pass
+		// splits) across the splat loop. On Vulkan, clearTextureUInt leaves m_Extinction in CopyDest;
+		// transitioning it back to UnorderedAccess before Draw 0 lets Draw 0 consume firstUavBarrierPlaced
+		// outside any render pass so all particle textures stay in one render pass.
+		if( commandList->getTextureSubresourceState( m_Extinction, 0, 0 ) != nvrhi::ResourceStates::UnorderedAccess )
+		{
+			commandList->setTextureState( m_Extinction, nvrhi::AllSubresources, nvrhi::ResourceStates::UnorderedAccess );
+			commandList->commitBarriers();
+		}
+		commandList->setEnableUavBarriersForTexture( m_Extinction, false );
+
 		const nvrhi::Viewport splatViewport( 0.0f, ( float )m_LastGridW, 0.0f, ( float )m_LastGridH, 0.0f, 1.0f );
 		drawGeometryList(
 			m_AlphaDraws, 0u, m_SplatFBO, splatViewport, 2, m_SplatLayout,
@@ -1989,6 +2070,8 @@ bool AvboitPass::Render( nvrhi::ICommandList* commandList,
 					nvrhi::BindingSetItem::PushConstants( 2, sizeof( AvboitPushCB ) )
 				};
 			} );
+
+		commandList->setEnableUavBarriersForTexture( m_Extinction, true );
 
 		// Pass 2: front-to-back optical-depth prefix integration
 		if( EnsureIntegratePipeline() )
@@ -2094,6 +2177,8 @@ bool AvboitPass::Render( nvrhi::ICommandList* commandList,
 			} );
 
 		m_HasAlphaThisView = true;
+		m_SawAlphaThisFrame = true;
+		m_IdleAlphaFrames = 0;
 
 		// Pass 4: depthless composite onto hdrFBO / msaaFBO (plus glow attenuation/emission when gate active)
 		if( alphaNeedGlow )
@@ -2277,12 +2362,20 @@ bool AvboitPass::Render( nvrhi::ICommandList* commandList,
 	backEnd.ResetViewportAndScissorToDefaultCamera( viewDef );
 	backEnd.ResetGraphicsStateCache();
 
+	m_SawAnyDrawThisFrame = true;
+	m_IdleFrames = 0;
+
 	renderLog.CloseBlock();
 	return true;
 }
 
 void AvboitPass::ReleaseImages()
 {
+	m_IdleAlphaFrames = 0;
+	m_IdleFrames = 0;
+	m_SawAlphaThisFrame = false;
+	m_SawAnyDrawThisFrame = false;
+
 	const bool hadResources = ( m_SplatDummy || m_Extinction || m_Transmittance
 								|| m_DummyTransmittance || m_DummyExtinction
 								|| m_AccumColor || m_AccumWeight || m_AccumGlow || m_AccumDepth || m_MsaaFarDepth

@@ -177,6 +177,7 @@ idRenderModel* 	idRenderModelSprite::InstantiateDynamicModel( const struct rende
 	tri->verts[ 3 ].color[ 2 ] = blue;
 	tri->verts[ 3 ].color[ 3 ] = alpha;
 
+	tri->pprPlanarityCache = 0;
 	R_BoundTriSurf( tri );
 
 	staticModel->bounds = tri->bounds;

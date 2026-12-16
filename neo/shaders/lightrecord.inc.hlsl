@@ -170,9 +170,13 @@ bool LL_RecordShadowBody( int shadowRow )
 // along the view axis, which picks the sun's cascade; vogelInvSqrtSamples, vogelSinPhi and vogelCosPhi are the filter's
 // set-up at the pixel ( LL_SURFACE ). A function of its own so that a pass without a surface can take a light's shadow
 // alone ( not the froxel inject, which cannot include this file )
-#if !( defined( USE_SSS ) && USE_SSS )
-float LL_RecordShadow( int shadowRow, uint flags, float4 P, float3 toLight, float viewDepth, float vogelInvSqrtSamples, float vogelSinPhi, float vogelCosPhi, float4 spotDir )
+float LL_RecordShadowEx( int shadowRow, uint flags, float4 P, float3 toLight, float viewDepth, float vogelInvSqrtSamples, float vogelSinPhi, float vogelCosPhi, float4 spotDir, out float outRaw, out bool outTapped, out float outFade, out uint outRow, out bool outBeyond )
 {
+	outRaw = 1.0;
+	outTapped = false;
+	outFade = 0.0;
+	outRow = 0u;
+	outBeyond = false;
 	// the shadow rows: one for a projected light, six for a point light, one per cascade for the sun. A row without a
 	// place leaves the light unshadowed there; a light none of whose maps has a place is on the plain body, as the
 	// legacy pass binds the plain program then
@@ -202,11 +206,14 @@ float LL_RecordShadow( int shadowRow, uint flags, float4 P, float3 toLight, floa
 		{
 			row += LL_PointLightFace( toLight );
 		}
+		outRow = row;
+		outBeyond = beyondCascades;
 		const shadowRow_t R = t_ShadowRows[ row ];
 		// The body follows the LIGHT, as the legacy pass binds its program per light: -2 marks a row whose own face
 		// or cascade was not drawn while the light's maps have places. The shadow-map body then, unshadowed
 		if( R.atlasRect.z >= 0.0 && !beyondCascades )
 		{
+			outTapped = true;
 			const bool useCache = LL_ShadowRowUsesCache( R );
 			const float2 rectOrigin = LL_ShadowRowOrigin( R );
 			// the receiver's depth times the legacy pass's bias scale, the sun's or every other light's
@@ -262,7 +269,7 @@ float LL_RecordShadow( int shadowRow, uint flags, float4 P, float3 toLight, floa
 					{
 						const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
 						float2 tapUV = shadowTexcoordAtlas + jitter * filterStep;
-						if( tileClamp )
+						if( needsClamp )
 						{
 							tapUV = clamp( tapUV, clampMin, clampMax );
 						}
@@ -301,7 +308,7 @@ float LL_RecordShadow( int shadowRow, uint flags, float4 P, float3 toLight, floa
 					{
 						const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
 						float2 tapUV = shadowTexcoordAtlas + jitter * filterStep;
-						if( tileClamp )
+						if( needsClamp )
 						{
 							tapUV = clamp( tapUV, clampMin, clampMax );
 						}
@@ -311,109 +318,9 @@ float LL_RecordShadow( int shadowRow, uint flags, float4 P, float3 toLight, floa
 			}
 			shadow *= stepSize;
 			// ---- END MS ----
+			outRaw = shadow;
 			// the fade of a light on its last shadow LOD: a row's w, but a sun's rows hold their cascade's far end
 			// there, and the sun's fade comes in rpShadowBias.w ( the legacy pass's rpJitterTexScale.z )
-			shadow = saturate( max( shadow, parallel ? pc.rpShadowBias.w : R.atlasRect.w ) );
-		}
-	}
-	return shadow;
-}
-#else
-float LL_RecordShadowEx( int shadowRow, uint flags, float4 P, float3 toLight, float viewDepth, float vogelInvSqrtSamples, float vogelSinPhi, float vogelCosPhi, float4 spotDir, out float outRaw, out bool outTapped, out float outFade, out uint outRow, out bool outBeyond )
-{
-	outRaw = 1.0;
-	outTapped = false;
-	outFade = 0.0;
-	outRow = 0u;
-	outBeyond = false;
-	float shadow = 1.0;
-	if( shadowRow >= 0 )
-	{
-		uint row = uint( shadowRow );
-		const bool parallel = ( flags & RLF_PARALLEL ) != 0;
-		bool beyondCascades = false;
-		if( parallel )
-		{
-			const uint cascades = uint( pc.rpShadowBias.z );
-			uint c = 0;
-			while( c + 1 < cascades && viewDepth >= t_ShadowRows[ row + c ].atlasRect.w )
-			{
-				c++;
-			}
-			row += c;
-			beyondCascades = viewDepth > t_ShadowRows[ row ].atlasRect.w;
-		}
-		else if( ( flags & RLF_POINT ) != 0 )
-		{
-			row += LL_PointLightFace( toLight );
-		}
-		outRow = row;
-		outBeyond = beyondCascades;
-		const shadowRow_t R = t_ShadowRows[ row ];
-		if( R.atlasRect.z >= 0.0 && !beyondCascades )
-		{
-			outTapped = true;
-			const bool useCache = LL_ShadowRowUsesCache( R );
-			const float2 rectOrigin = LL_ShadowRowOrigin( R );
-			const float3 shadowCoord = LL_ShadowRowCoord( R, P, parallel ? pc.rpShadowBias.x : pc.rpShadowBias.y );
-			const float receiver = shadowCoord.z;
-			const float2 shadowTexcoordAtlas = shadowCoord.xy;
-			const bool useRecordSamples = ( spotDir.x > 0.0 );
-			const uint sampleCount = useRecordSamples ? min( uint( spotDir.x ), 64u ) : min( uint( pc.rpShadowFilter.x ), 64u );
-			const float invSqrtSamples = useRecordSamples ? spotDir.y : vogelInvSqrtSamples;
-			const float stepSize = 1.0 / max( float( sampleCount ), 1.0 );
-			float filterStep = pc.rpShadowFilter.y * spotDir.w;
-			if( useCache )
-			{
-				filterStep *= pc.rpRecordCounts.x;
-			}
-			const bool tileClamp = ( pc.rpRecordCounts.w > 0.5 );
-			bool needsClamp = false;
-			if( tileClamp )
-			{
-				const float clampPad = useCache ? pc.rpRecordCounts.z : pc.rpRecordCounts.y;
-				const float clampMargin = filterStep * 1.001 + clampPad;
-				needsClamp = !( all( shadowTexcoordAtlas >= rectOrigin + clampMargin )
-							 && all( shadowTexcoordAtlas <= rectOrigin + R.atlasRect.z - clampMargin ) );
-			}
-			shadow = 0.0;
-			[branch]
-			if( useCache )
-			{
-				const float clampPad = pc.rpRecordCounts.z;
-				const float2 clampMin = rectOrigin + clampPad;
-				const float2 clampMax = rectOrigin + R.atlasRect.z - clampPad;
-				[loop]
-				for( uint si = 0u; si < sampleCount; ++si )
-				{
-					const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
-					float2 tapUV = shadowTexcoordAtlas + jitter * filterStep;
-					if( tileClamp && needsClamp )
-					{
-						tapUV = clamp( tapUV, clampMin, clampMax );
-					}
-					shadow += t_ShadowCacheAtlas.SampleCmpLevelZero( s_Shadow, tapUV, receiver );
-				}
-			}
-			else
-			{
-				const float clampPad = pc.rpRecordCounts.y;
-				const float2 clampMin = rectOrigin + clampPad;
-				const float2 clampMax = rectOrigin + R.atlasRect.z - clampPad;
-				[loop]
-				for( uint si = 0u; si < sampleCount; ++si )
-				{
-					const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
-					float2 tapUV = shadowTexcoordAtlas + jitter * filterStep;
-					if( tileClamp && needsClamp )
-					{
-						tapUV = clamp( tapUV, clampMin, clampMax );
-					}
-					shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, tapUV, receiver );
-				}
-			}
-			shadow *= stepSize;
-			outRaw = shadow;
 			outFade = parallel ? pc.rpShadowBias.w : R.atlasRect.w;
 			shadow = saturate( max( shadow, outFade ) );
 		}
@@ -428,6 +335,8 @@ float LL_RecordShadow( int shadowRow, uint flags, float4 P, float3 toLight, floa
 	uint unusedRow;
 	return LL_RecordShadowEx( shadowRow, flags, P, toLight, viewDepth, vogelInvSqrtSamples, vogelSinPhi, vogelCosPhi, spotDir, unusedRaw, unusedTapped, unusedFade, unusedRow, unusedBeyond );
 }
+
+#if defined( USE_SSS ) && USE_SSS
 
 float3 LL_EvalLightColorSSS( recordLight_t L, LL_SURFACE s, float4 P, float projS, float projT, float projQ, float fallS, bool emOn, out bool outCausticDbg, out float3 outCausticVal )
 {

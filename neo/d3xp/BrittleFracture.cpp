@@ -1159,7 +1159,7 @@ static float fractureSplitTable[] = { 1365.123f, 5.324f, 1125.34f, 50.34f, 555.2
 idBrittleFracture::Fracture_r
 ================
 */
-void idBrittleFracture::Fracture_r( idFixedWinding& w, idRandom2& random )
+void idBrittleFracture::Fracture_r( idFixedWinding& w, idRandom2& random, bool isXray )
 {
 	int i, j, bestPlane;
 	float a, c, s, dist, bestDist;
@@ -1183,7 +1183,7 @@ void idBrittleFracture::Fracture_r( idFixedWinding& w, idRandom2& random )
 
 		// randomly create a split plane
 		axis[2] = windingPlane.Normal();
-		if( isXraySurface )
+		if( isXray )
 		{
 			a = idMath::TWO_PI / 2.f;
 		}
@@ -1222,7 +1222,7 @@ void idBrittleFracture::Fracture_r( idFixedWinding& w, idRandom2& random )
 		}
 
 		// recursively create shards for the back winding
-		Fracture_r( back, random );
+		Fracture_r( back, random, isXray );
 	}
 
 	// translate the winding to it's center
@@ -1317,7 +1317,7 @@ void idBrittleFracture::CreateFractures( const idRenderModel* renderModel )
 			}
 
 			idRandom2 random( entityNumber );
-			Fracture_r( w , random );
+			Fracture_r( w, random, true );
 
 		}
 		else
@@ -1376,7 +1376,7 @@ void idBrittleFracture::CreateFractures( const idRenderModel* renderModel )
 				}
 
 				idRandom2 random( entityNumber );
-				Fracture_r( w, random );
+				Fracture_r( w, random, false );
 			}
 		}
 	}

@@ -176,5 +176,6 @@ void main( VS_IN vertex, out VS_OUT result )
 	worldPosition.w = dot4( modelPosition, pc.rpModelMatrixW );
 	result.texcoord5 = worldPosition;
 
-	result.color = pc.rpColor;
+	float4 vertexColor = ( swizzleColor( vertex.color ) * pc.rpVertexColorModulate ) + pc.rpVertexColorAdd;
+	result.color = vertexColor * pc.rpColor;
 }

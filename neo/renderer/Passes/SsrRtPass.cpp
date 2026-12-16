@@ -32,6 +32,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #include "sys/DeviceManager.h"
 
 #include <nvrhi/utils.h>
+#include <algorithm>
 #include <atomic>
 #include <limits.h>
 #include <new>
@@ -352,6 +353,90 @@ static uint64								s_FeEpoch = 0;
 static bool									s_FeDecalBrushBlend = false;
 static uint64								s_FeGatherSeq = 1;
 
+struct ssrRtLightCand_t
+{
+	ssrRtLightSnapshot_t	snap;
+	uint32					areaBitsOffset;
+	float					distSq;
+};
+
+struct ssrRtLightOrder_t
+{
+	float	distSq;
+	int		idx;
+};
+
+struct ssrRtAnimCand_t
+{
+	idRenderEntityLocal*	edef;
+	int						homeArea;
+	float					distSq;
+	bool					isPlayerSuppressed;
+};
+
+// Persistent frontend gather scratch (reused with SetNum(0) while active, Clear()'d when disabled/reclaimed -> 0 B idle)
+struct ssrRtFeScratch_t
+{
+	idList<ssrRtPayloadBox_t*, TAG_RENDER>	newPayloads;
+	idList<ssrRtInstSnapshot_t, TAG_RENDER>	instances;
+	idList<uint32, TAG_RENDER>				instAreas;
+	idList<uint32, TAG_RENDER>				dynSurfMap;
+	idList<ssrRtSurfaceEval_t, TAG_RENDER>	dynSurfaces;
+	idList<ssrRtInterEval_t, TAG_RENDER>	dynInters;
+	idList<ssrRtStageEval_t, TAG_RENDER>	dynStages;
+	idList<float, TAG_RENDER>				scratchRegs;
+	idList<uint32, TAG_RENDER>				lightAreaPool;
+	idList<ssrRtLightCand_t, TAG_RENDER>	regLightCands;
+	idList<ssrRtLightCand_t, TAG_RENDER>	blendLightCands;
+	idList<ssrRtLightOrder_t, TAG_RENDER>	lightOrder;
+	idList<int, TAG_RENDER>					entitySeenStamp;
+	idList<int, TAG_RENDER>					lightSeenStamp;
+	idList<uint32, TAG_RENDER>				tempInstAreas;
+	idList<uint32, TAG_RENDER>				lightAreaMask;
+	idList<ssrRtAnimCand_t, TAG_RENDER>		animReadyCands;
+	idList<ssrRtAnimCand_t, TAG_RENDER>		animOffscreenCands;
+	idList<idJointMat, TAG_RENDER>			animJoints;
+	idList<idJointMat, TAG_RENDER>			sibJointsStorage;
+	int										seenStamp = 0;
+
+	void Clear()
+	{
+		newPayloads.Clear();
+		instances.Clear();
+		instAreas.Clear();
+		dynSurfMap.Clear();
+		dynSurfaces.Clear();
+		dynInters.Clear();
+		dynStages.Clear();
+		scratchRegs.Clear();
+		lightAreaPool.Clear();
+		regLightCands.Clear();
+		blendLightCands.Clear();
+		lightOrder.Clear();
+		entitySeenStamp.Clear();
+		lightSeenStamp.Clear();
+		tempInstAreas.Clear();
+		lightAreaMask.Clear();
+		animReadyCands.Clear();
+		animOffscreenCands.Clear();
+		animJoints.Clear();
+		sibJointsStorage.Clear();
+		seenStamp = 0;
+	}
+};
+
+static ssrRtFeScratch_t	s_FeScratch;
+static bool				s_FeScratchAllocated = false;
+
+static void R_SsrRtClearFeScratch()
+{
+	if( s_FeScratchAllocated )
+	{
+		s_FeScratch.Clear();
+		s_FeScratchAllocated = false;
+	}
+}
+
 // =========================================================================
 // Helper Functions
 // =========================================================================
@@ -385,6 +470,28 @@ static int SsrRtHashImagePtr( const idImage* img )
 static int SsrRtHashIntKey( int key )
 {
 	return ( int )( ( ( uint32 )key * 2654435761u ) & 0x7FFFFFFFu );
+}
+
+static uint64 SsrRtHashBytes64( uint64 h, const void* data, size_t len )
+{
+	const uint8* p = static_cast<const uint8*>( data );
+	size_t i = 0;
+	for( ; i + sizeof( uint64 ) <= len; i += sizeof( uint64 ) )
+	{
+		uint64 w = 0ull;
+		memcpy( &w, p + i, sizeof( w ) );
+		h ^= w;
+		h *= 1099511628211ull;
+	}
+	for( ; i < len; ++i )
+	{
+		h ^= p[i];
+		h *= 1099511628211ull;
+	}
+	h ^= h >> 33;
+	h *= 0xff51afd7ed558ccdull;
+	h ^= h >> 33;
+	return h;
 }
 
 static uint32 SsrRtNextPow2( uint32 v )
@@ -1144,6 +1251,7 @@ void R_SsrRtReclaimAllPayloads()
 		R_SsrRtReclaimFramePayloads( i );
 	}
 	R_SsrRtClearFeModels();
+	R_SsrRtClearFeScratch();
 }
 
 void R_SsrRtPublish()
@@ -1553,11 +1661,17 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 
 	if( !SsrRtPass::IsDeviceSupported() || s_PubPassInvalid.load( std::memory_order_acquire ) )
 	{
+		R_SsrRtClearFeScratch();
+		return;
+	}
+	if( !r_ssrRtFallback.GetBool() || ( !r_ssr.GetBool() && !r_ppr.GetBool() ) )
+	{
+		R_SsrRtClearFeScratch();
 		return;
 	}
 	const bool wantSsr = r_ssr.GetBool() && viewDef->ssrSurfaces;
 	const bool wantPprOpaque = r_ppr.GetBool() && viewDef->pprView != NULL && viewDef->pprView->numOpaquePlanes > 0;
-	if( ( !wantSsr && !wantPprOpaque ) || !r_ssrRtFallback.GetBool() || r_ssrTestHitPosition.GetBool() )
+	if( ( !wantSsr && !wantPprOpaque ) || r_ssrTestHitPosition.GetBool() )
 	{
 		return;
 	}
@@ -1573,7 +1687,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 	{
 		return;
 	}
-	if( !viewDef->invalidateHistory && s_PubSsrSleeping.load( std::memory_order_acquire ) && !viewDef->ssrBlood && !wantPprOpaque )
+	if( !viewDef->invalidateHistory && s_PubSsrSleeping.load( std::memory_order_acquire ) && !( viewDef->ssrBlood && r_useSSR.GetBool() ) && !( viewDef->ssrGlass && r_useSSR.GetBool() ) && !wantPprOpaque )
 	{
 		return;
 	}
@@ -1619,36 +1733,93 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 	const int numAreas = world->NumAreas();
 	const uint32 lightAreaWords = ( uint32 )( ( numAreas + 31 ) / 32 );
 
-	// Scratch frame lists
-	idList<ssrRtPayloadBox_t*, TAG_RENDER> newPayloads;
-	idList<ssrRtInstSnapshot_t, TAG_RENDER> instances;
-	idList<uint32, TAG_RENDER> instAreas;
-	idList<uint32, TAG_RENDER> dynSurfMap;
-	idList<ssrRtSurfaceEval_t, TAG_RENDER> dynSurfaces;
-	idList<ssrRtInterEval_t, TAG_RENDER> dynInters;
-	idList<ssrRtStageEval_t, TAG_RENDER> dynStages;
-	idList<float, TAG_RENDER> scratchRegs;
+	// Persistent frontend scratch lists (SetNum(0) avoids per-frame heap churn; freed on feature-off / reclaim)
+	s_FeScratchAllocated = true;
+	idList<ssrRtPayloadBox_t*, TAG_RENDER>& newPayloads = s_FeScratch.newPayloads;
+	idList<ssrRtInstSnapshot_t, TAG_RENDER>& instances = s_FeScratch.instances;
+	idList<uint32, TAG_RENDER>& instAreas = s_FeScratch.instAreas;
+	idList<uint32, TAG_RENDER>& dynSurfMap = s_FeScratch.dynSurfMap;
+	idList<ssrRtSurfaceEval_t, TAG_RENDER>& dynSurfaces = s_FeScratch.dynSurfaces;
+	idList<ssrRtInterEval_t, TAG_RENDER>& dynInters = s_FeScratch.dynInters;
+	idList<ssrRtStageEval_t, TAG_RENDER>& dynStages = s_FeScratch.dynStages;
+	idList<float, TAG_RENDER>& scratchRegs = s_FeScratch.scratchRegs;
+	idList<uint32, TAG_RENDER>& lightAreaPool = s_FeScratch.lightAreaPool;
+	idList<ssrRtLightCand_t, TAG_RENDER>& regLightCands = s_FeScratch.regLightCands;
+	idList<ssrRtLightCand_t, TAG_RENDER>& blendLightCands = s_FeScratch.blendLightCands;
+	idList<ssrRtLightOrder_t, TAG_RENDER>& lightOrder = s_FeScratch.lightOrder;
+	idList<int, TAG_RENDER>& entitySeenStamp = s_FeScratch.entitySeenStamp;
+	idList<int, TAG_RENDER>& lightSeenStamp = s_FeScratch.lightSeenStamp;
+	idList<uint32, TAG_RENDER>& tempInstAreas = s_FeScratch.tempInstAreas;
+	idList<uint32, TAG_RENDER>& lightAreaMask = s_FeScratch.lightAreaMask;
+	idList<ssrRtAnimCand_t, TAG_RENDER>& animReadyCands = s_FeScratch.animReadyCands;
+	idList<ssrRtAnimCand_t, TAG_RENDER>& animOffscreenCands = s_FeScratch.animOffscreenCands;
+	idList<idJointMat, TAG_RENDER>& animJoints = s_FeScratch.animJoints;
+	idList<idJointMat, TAG_RENDER>& sibJointsStorage = s_FeScratch.sibJointsStorage;
 
-	struct lightCand_t
-	{
-		ssrRtLightSnapshot_t	snap;
-		idList<uint32>			areaBits;
-		float					distSq;
-	};
-	idList<lightCand_t, TAG_RENDER> regLightCands;
-	idList<lightCand_t, TAG_RENDER> blendLightCands;
+	newPayloads.SetNum( 0 );
+	instances.SetNum( 0 );
+	instAreas.SetNum( 0 );
+	dynSurfMap.SetNum( 0 );
+	dynSurfaces.SetNum( 0 );
+	dynInters.SetNum( 0 );
+	dynStages.SetNum( 0 );
+	lightAreaPool.SetNum( 0 );
+	regLightCands.SetNum( 0 );
+	blendLightCands.SetNum( 0 );
+	lightOrder.SetNum( 0 );
+	tempInstAreas.SetNum( 0 );
+	animReadyCands.SetNum( 0 );
+	animOffscreenCands.SetNum( 0 );
+	animJoints.SetNum( 0 );
 
-	idList<int, TAG_RENDER> entitySeenStamp;
-	entitySeenStamp.SetNum( world->entityDefs.Num() );
-	if( entitySeenStamp.Num() > 0 )
+	bool stampWrapped = false;
+	if( s_FeScratch.seenStamp >= INT_MAX - 1 || s_FeScratch.seenStamp <= 0 )
 	{
-		memset( entitySeenStamp.Ptr(), 0, ( size_t )entitySeenStamp.Num() * sizeof( int ) );
+		s_FeScratch.seenStamp = 1;
+		stampWrapped = true;
 	}
-	idList<int, TAG_RENDER> lightSeenStamp;
-	lightSeenStamp.SetNum( world->lightDefs.Num() );
-	if( lightSeenStamp.Num() > 0 )
+	else
 	{
-		memset( lightSeenStamp.Ptr(), 0, ( size_t )lightSeenStamp.Num() * sizeof( int ) );
+		s_FeScratch.seenStamp++;
+	}
+	const int seenStamp = s_FeScratch.seenStamp;
+
+	const int numEntityDefs = world->entityDefs.Num();
+	if( stampWrapped )
+	{
+		if( numEntityDefs > entitySeenStamp.Num() )
+		{
+			entitySeenStamp.SetNum( numEntityDefs );
+		}
+		if( entitySeenStamp.Num() > 0 )
+		{
+			memset( entitySeenStamp.Ptr(), 0, ( size_t )entitySeenStamp.Num() * sizeof( int ) );
+		}
+	}
+	else if( numEntityDefs > entitySeenStamp.Num() )
+	{
+		const int prevNum = entitySeenStamp.Num();
+		entitySeenStamp.SetNum( numEntityDefs );
+		memset( entitySeenStamp.Ptr() + prevNum, 0, ( size_t )( numEntityDefs - prevNum ) * sizeof( int ) );
+	}
+
+	const int numLightDefs = world->lightDefs.Num();
+	if( stampWrapped )
+	{
+		if( numLightDefs > lightSeenStamp.Num() )
+		{
+			lightSeenStamp.SetNum( numLightDefs );
+		}
+		if( lightSeenStamp.Num() > 0 )
+		{
+			memset( lightSeenStamp.Ptr(), 0, ( size_t )lightSeenStamp.Num() * sizeof( int ) );
+		}
+	}
+	else if( numLightDefs > lightSeenStamp.Num() )
+	{
+		const int prevNum = lightSeenStamp.Num();
+		lightSeenStamp.SetNum( numLightDefs );
+		memset( lightSeenStamp.Ptr() + prevNum, 0, ( size_t )( numLightDefs - prevNum ) * sizeof( int ) );
 	}
 
 	int frameBuiltModels = 0;
@@ -1685,20 +1856,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 		G.valid = true;
 	}
 
-	idList<uint32, TAG_RENDER> tempInstAreas;
-	idList<uint32, TAG_RENDER> lightAreaMask;
 	lightAreaMask.SetNum( ( int )lightAreaWords );
-
-	struct animCand_t
-	{
-		idRenderEntityLocal*	edef;
-		int						homeArea;
-		float					distSq;
-		bool					isPlayerSuppressed;
-	};
-	idList<animCand_t, TAG_RENDER> animReadyCands;
-	idList<animCand_t, TAG_RENDER> animOffscreenCands;
-	idList<idJointMat, TAG_RENDER> animJoints;
 
 	auto appendEntityInstance = [&]( idRenderEntityLocal* edef, int homeArea, const idRenderModel* modelPtr, const idRenderModelStatic* staticModel,
 									 bool isAnimated, int numJoints, uint32 firstJoint, uint64 poseHash, float distSq )
@@ -1893,15 +2051,15 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 		for( areaReference_t* eref = area->entityRefs.areaNext; eref != &area->entityRefs; eref = eref->areaNext )
 		{
 			idRenderEntityLocal* edef = eref->entity;
-			if( edef == NULL || edef->index < 0 || edef->index >= entitySeenStamp.Num() )
+			if( edef == NULL || edef->index < 0 || edef->index >= numEntityDefs )
 			{
 				continue;
 			}
-			if( entitySeenStamp[edef->index] != 0 )
+			if( entitySeenStamp[edef->index] == seenStamp )
 			{
 				continue;
 			}
-			entitySeenStamp[edef->index] = 1;
+			entitySeenStamp[edef->index] = seenStamp;
 
 			const renderEntity_t& parms = edef->parms;
 			if( parms.hModel == NULL || parms.weaponDepthHack || parms.modelDepthHack != 0.0f )
@@ -1947,7 +2105,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 				const bool poseCurrent = ( edef->dynamicModel != NULL ) && ( edef->dynamicModelFrameCount == tr.frameCount || parms.callback == NULL );
 				if( poseCurrent && !isPlayerSuppressed )
 				{
-					animCand_t c;
+					ssrRtAnimCand_t c;
 					c.edef = edef;
 					c.homeArea = a;
 					c.distSq = distSq;
@@ -1956,7 +2114,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 				}
 				else if( isPlayerSuppressed || ( allowOffscreen && distSq <= offscreenMaxDistSq ) )
 				{
-					animCand_t c;
+					ssrRtAnimCand_t c;
 					c.edef = edef;
 					c.homeArea = a;
 					c.distSq = distSq;
@@ -1983,15 +2141,15 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 		for( areaReference_t* lref = area->lightRefs.areaNext; lref != &area->lightRefs; lref = lref->areaNext )
 		{
 			idRenderLightLocal* ldef = lref->light;
-			if( ldef == NULL || ldef->index < 0 || ldef->index >= lightSeenStamp.Num() )
+			if( ldef == NULL || ldef->index < 0 || ldef->index >= numLightDefs )
 			{
 				continue;
 			}
-			if( lightSeenStamp[ldef->index] != 0 )
+			if( lightSeenStamp[ldef->index] == seenStamp )
 			{
 				continue;
 			}
-			lightSeenStamp[ldef->index] = 1;
+			lightSeenStamp[ldef->index] = seenStamp;
 
 			if( ldef->parms.allowLightInViewID && ldef->parms.allowLightInViewID != viewDef->renderView.viewID )
 			{
@@ -2075,6 +2233,20 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 			};
 
 			const float distSq = ldef->parms.parallel ? 0.0f : ( ldef->globalLightOrigin - eyeAbs ).LengthSqr();
+			uint32 lightAreaOff = SSR_RT_NO_INDEX;
+			auto ensureLightAreaStored = [&]() -> uint32
+			{
+				if( lightAreaOff == SSR_RT_NO_INDEX )
+				{
+					lightAreaOff = ( uint32 )lightAreaPool.Num();
+					if( lightAreaWords > 0u )
+					{
+						SsrRtReserve( lightAreaPool, ( int )( lightAreaOff + lightAreaWords ) );
+						memcpy( lightAreaPool.Ptr() + lightAreaOff, lightAreaMask.Ptr(), ( size_t )lightAreaWords * sizeof( uint32 ) );
+					}
+				}
+				return lightAreaOff;
+			};
 			for( int st = 0; st < lightShader->GetNumStages(); st++ )
 			{
 				const shaderStage_t* stage = lightShader->GetStage( st );
@@ -2098,9 +2270,9 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 					}
 				}
 
-				lightCand_t cand;
+				ssrRtLightCand_t cand;
 				cand.distSq = distSq;
-				cand.areaBits = lightAreaMask;
+				cand.areaBitsOffset = 0u;
 				rtLight_t& L = cand.snap.data;
 				memset( &L, 0, sizeof( L ) );
 				L.originInvRadiusSq.Set( origRel.x, origRel.y, origRel.z, base.originInvRadiusSq.w );
@@ -2122,6 +2294,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 						continue;
 					}
 				}
+				cand.areaBitsOffset = ensureLightAreaStored();
 				L.spotDir = base.spotDir;
 				L.boundsMin = boundsMinRel;
 				L.boundsMax = boundsMaxRel;
@@ -2199,7 +2372,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 		const int poseCap = Min( animOffscreenCands.Num(), SSR_RT_MAX_OFFSCREEN_POSES_PER_FRAME );
 		for( int i = 0; i < poseCap; i++ )
 		{
-			animCand_t c = animOffscreenCands[i];
+			ssrRtAnimCand_t c = animOffscreenCands[i];
 			R_EntityDefDynamicModel( c.edef );
 			const renderEntity_t& p2 = c.edef->parms;
 			if( c.edef->dynamicModel == NULL || p2.hModel == NULL || p2.weaponDepthHack || p2.modelDepthHack != 0.0f ||
@@ -2235,7 +2408,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 
 		for( int ci = 0; ci < animReadyCands.Num(); ci++ )
 		{
-			const animCand_t& c = animReadyCands[ci];
+			const ssrRtAnimCand_t& c = animReadyCands[ci];
 			idRenderEntityLocal* edef = c.edef;
 			const renderEntity_t& parms = edef->parms;
 			const idRenderModelStatic* snap = dynamic_cast<const idRenderModelStatic*>( edef->dynamicModel );
@@ -2248,7 +2421,6 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 
 			const idRenderModel* rtSource = baseModel;
 			const idJointMat* useJointsInv = snap->jointsInverted;
-			idList<idJointMat, TAG_RENDER> sibJointsStorage;
 
 			if( lodBias > 0 && baseModel->NumLods() > 0 )
 			{
@@ -2285,14 +2457,8 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 				continue;
 			}
 
-			uint64 poseHash = 14695981039346656037ull;
-			const uint8* jBytes = reinterpret_cast<const uint8*>( useJointsInv );
 			const size_t jByteLen = ( size_t )numJoints * sizeof( idJointMat );
-			for( size_t bi = 0; bi < jByteLen; bi++ )
-			{
-				poseHash ^= jBytes[bi];
-				poseHash *= 1099511628211ull;
-			}
+			uint64 poseHash = SsrRtHashBytes64( 14695981039346656037ull, useJointsInv, jByteLen );
 			if( protoCount > 0 && instances.Num() == firstAnimInstStart )
 			{
 				poseHash ^= ( ( uint64 )tr.frameCount * 0x9E3779B97F4A7C15ull );
@@ -2337,34 +2503,9 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 		return;
 	}
 
-	auto selectNearest = []( idList<lightCand_t, TAG_RENDER>& list, int cap )
-	{
-		if( list.Num() <= cap )
-		{
-			return;
-		}
-		for( int i = 0; i < cap; i++ )
-		{
-			int best = i;
-			for( int j = i + 1; j < list.Num(); j++ )
-			{
-				if( list[j].distSq < list[best].distSq )
-				{
-					best = j;
-				}
-			}
-			if( best != i )
-			{
-				SwapValues( list[i], list[best] );
-			}
-		}
-		list.SetNum( cap );
-	};
-
-	selectNearest( regLightCands, SSR_RT_MAX_LIGHTS );
-	selectNearest( blendLightCands, SSR_RT_MAX_BLEND_LIGHTS );
-
-	const int totalLights = regLightCands.Num() + blendLightCands.Num();
+	const int keepRegLights = Min( regLightCands.Num(), SSR_RT_MAX_LIGHTS );
+	const int keepBlendLights = Min( blendLightCands.Num(), SSR_RT_MAX_BLEND_LIGHTS );
+	const int totalLights = keepRegLights + keepBlendLights;
 
 	ssrRtView_t* outView = ( ssrRtView_t* )R_ClearedFrameAlloc( ( int )sizeof( ssrRtView_t ), FRAME_ALLOC_UNKNOWN );
 	outView->worldKey = curWorldKey;
@@ -2428,19 +2569,50 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 	{
 		outView->lights = ( ssrRtLightSnapshot_t* )R_FrameAlloc( totalLights * ( int )sizeof( ssrRtLightSnapshot_t ), FRAME_ALLOC_UNKNOWN );
 		outView->lightAreas = ( uint32* )R_FrameAlloc( totalLights * ( int )lightAreaWords * ( int )sizeof( uint32 ), FRAME_ALLOC_UNKNOWN );
-		outView->numLights = regLightCands.Num();
-		outView->numBlendLights = blendLightCands.Num();
+		outView->numLights = keepRegLights;
+		outView->numBlendLights = keepBlendLights;
 		int writeIdx = 0;
-		for( int i = 0; i < regLightCands.Num(); i++, writeIdx++ )
+		auto emitSelectedLights = [&]( const idList<ssrRtLightCand_t, TAG_RENDER>& cands, int keepCount )
 		{
-			outView->lights[writeIdx] = regLightCands[i].snap;
-			memcpy( outView->lightAreas + writeIdx * ( int )lightAreaWords, regLightCands[i].areaBits.Ptr(), ( size_t )lightAreaWords * sizeof( uint32 ) );
-		}
-		for( int i = 0; i < blendLightCands.Num(); i++, writeIdx++ )
-		{
-			outView->lights[writeIdx] = blendLightCands[i].snap;
-			memcpy( outView->lightAreas + writeIdx * ( int )lightAreaWords, blendLightCands[i].areaBits.Ptr(), ( size_t )lightAreaWords * sizeof( uint32 ) );
-		}
+			if( keepCount <= 0 )
+			{
+				return;
+			}
+			if( cands.Num() <= keepCount )
+			{
+				for( int i = 0; i < keepCount; i++, writeIdx++ )
+				{
+					outView->lights[writeIdx] = cands[i].snap;
+					if( lightAreaWords > 0u )
+					{
+						memcpy( outView->lightAreas + writeIdx * ( int )lightAreaWords, lightAreaPool.Ptr() + cands[i].areaBitsOffset, ( size_t )lightAreaWords * sizeof( uint32 ) );
+					}
+				}
+				return;
+			}
+			lightOrder.SetNum( cands.Num() );
+			for( int i = 0; i < cands.Num(); i++ )
+			{
+				lightOrder[i].distSq = cands[i].distSq;
+				lightOrder[i].idx = i;
+			}
+			std::partial_sort( lightOrder.Ptr(), lightOrder.Ptr() + keepCount, lightOrder.Ptr() + cands.Num(),
+				[]( const ssrRtLightOrder_t& a, const ssrRtLightOrder_t& b )
+				{
+					return ( a.distSq < b.distSq ) || ( a.distSq == b.distSq && a.idx < b.idx );
+				} );
+			for( int i = 0; i < keepCount; i++, writeIdx++ )
+			{
+				const ssrRtLightCand_t& src = cands[ lightOrder[i].idx ];
+				outView->lights[writeIdx] = src.snap;
+				if( lightAreaWords > 0u )
+				{
+					memcpy( outView->lightAreas + writeIdx * ( int )lightAreaWords, lightAreaPool.Ptr() + src.areaBitsOffset, ( size_t )lightAreaWords * sizeof( uint32 ) );
+				}
+			}
+		};
+		emitSelectedLights( regLightCands, keepRegLights );
+		emitSelectedLights( blendLightCands, keepBlendLights );
 	}
 
 	viewDef->ssrRtView = outView;
@@ -2495,6 +2667,7 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 {
 	compile_time_assert( SSR_RT_ZONE_COUNT == sizeof( backEnd.pc.gpuSsrRtZoneMicroSec ) / sizeof( backEnd.pc.gpuSsrRtZoneMicroSec[0] ) );
 	compile_time_assert( sizeof( idJointMat ) == 3 * sizeof( idVec4 ) );
+	compile_time_assert( sizeof( nvrhi::rt::InstanceDesc ) == 64 );
 	for( int s = 0; s < NUM_FRAME_DATA; s++ )
 	{
 		m_AnimJointCap[s] = 0;
@@ -2512,7 +2685,8 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 		memset( m_ClassifyInputs[i], 0, sizeof( m_ClassifyInputs[i] ) );
 		m_TlasBuildFlags[i] = nvrhi::rt::AccelStructBuildFlags::PreferFastTrace;
 		m_TlasCapacity[i] = 0;
-		m_TlasHash[i] = 0;
+		m_TlasBlasEpoch[i] = 0;
+		m_TlasAnimEpoch[i] = 0;
 		m_TlasBuilt[i] = false;
 		m_InstanceCap[i] = 0;
 		m_LightCap[i] = 0;
@@ -3249,7 +3423,9 @@ void SsrRtPass::InvalidateWorld( bool waitIdle )
 		m_Tlas[i] = nullptr;
 		m_TlasBuildFlags[i] = nvrhi::rt::AccelStructBuildFlags::PreferFastTrace;
 		m_TlasCapacity[i] = 0;
-		m_TlasHash[i] = 0;
+		m_TlasBlasEpoch[i] = 0;
+		m_TlasAnimEpoch[i] = 0;
+		m_TlasInstCache[i].Clear();
 		m_TlasBuilt[i] = false;
 		for( int f = 0; f < SSR_RT_FOG_SLOTS; f++ )
 		{
@@ -3299,10 +3475,6 @@ void SsrRtPass::InvalidateModel( uint64 modelId, uint32 geomGen, int retireSlot 
 				if( bk.blas )
 				{
 					RetireAccelStruct( retireSlot, bk.blas );
-				}
-				if( bk.blasVertBuf )
-				{
-					RetireBuffer( retireSlot, bk.blasVertBuf );
 				}
 				if( bk.blasIndexBuf )
 				{
@@ -3364,7 +3536,6 @@ void SsrRtPass::InvalidateModel( uint64 modelId, uint32 geomGen, int retireSlot 
 			const rtModelEntry_t* e = m_ModelCache[i];
 			m_ModelHash.Add( SsrRtHashModelKey( e->modelId, e->geomGen, e->customShader, e->customSkin ), i );
 		}
-		m_CacheEpoch++;
 		m_BlasEpoch++;
 	}
 }
@@ -3461,7 +3632,10 @@ void SsrRtPass::ReleaseFrameResources( bool waitIdle )
 		m_Tlas[i] = nullptr;
 		m_TlasBuildFlags[i] = nvrhi::rt::AccelStructBuildFlags::PreferFastTrace;
 		m_TlasCapacity[i] = 0;
-		m_TlasHash[i] = 0;				m_TlasBuilt[i] = false;
+		m_TlasBlasEpoch[i] = 0;
+		m_TlasAnimEpoch[i] = 0;
+		m_TlasInstCache[i].Clear();
+		m_TlasBuilt[i] = false;
 		m_InstanceBuf[i] = nullptr;		m_InstanceCap[i] = 0;
 		m_LightBuf[i] = nullptr;		m_LightCap[i] = 0;
 		m_LightCullBuf[i] = nullptr;	m_LightCullCap[i] = 0;
@@ -3484,6 +3658,8 @@ void SsrRtPass::ReleaseFrameResources( bool waitIdle )
 		m_RetiredAnimSpans[i].Clear();
 		RetireRetiredSlot( i );
 	}
+	m_FrameInstances.Clear();
+	m_FrameInstanceData.Clear();
 }
 
 void SsrRtPass::DrainBuiltKeys( idList<ssrRtBuiltKey_t, TAG_RENDER>& out )
@@ -3738,7 +3914,7 @@ static void SsrRtFillDualLayer(
 	ddst.specularColor.Set( dl.specularColor.x, dl.specularColor.y, dl.specularColor.z, dl.heightBias );
 }
 
-SsrRtPass::rtModelEntry_t* SsrRtPass::BuildModelFromPayload( const ssrRtModelPayload_t& payload, nvrhi::ICommandList* commandList )
+SsrRtPass::rtModelEntry_t* SsrRtPass::BuildModelFromPayload( const ssrRtModelPayload_t& payload, nvrhi::ICommandList* commandList, int retireSlot )
 {
 	rtModelEntry_t* entry = new rtModelEntry_t();
 	entry->modelId = payload.modelId;
@@ -4005,7 +4181,7 @@ SsrRtPass::rtModelEntry_t* SsrRtPass::BuildModelFromPayload( const ssrRtModelPay
 		vbd.isAccelStructBuildInput = true;
 		vbd.initialState = nvrhi::ResourceStates::AccelStructBuildInput;
 		vbd.keepInitialState = true;
-		dst.blasVertBuf = m_Device->createBuffer( vbd );
+		nvrhi::BufferHandle tempVertBuf = m_Device->createBuffer( vbd );
 
 		nvrhi::BufferDesc ibd;
 		ibd.byteSize = Max( ( uint64 )bb.indexes.Num() * sizeof( uint32 ), ( uint64 )64 );
@@ -4013,20 +4189,20 @@ SsrRtPass::rtModelEntry_t* SsrRtPass::BuildModelFromPayload( const ssrRtModelPay
 		ibd.isAccelStructBuildInput = true;
 		ibd.initialState = nvrhi::ResourceStates::AccelStructBuildInput;
 		ibd.keepInitialState = true;
-		dst.blasIndexBuf = m_Device->createBuffer( ibd );
+		nvrhi::BufferHandle tempIndexBuf = m_Device->createBuffer( ibd );
 
-		if( !dst.blasVertBuf || !dst.blasIndexBuf )
+		if( !tempVertBuf || !tempIndexBuf )
 		{
 			continue;
 		}
 
-		commandList->writeBuffer( dst.blasVertBuf, bb.posVerts.Ptr(), ( size_t )bb.posVerts.Num() * sizeof( idVec3 ) );
-		commandList->writeBuffer( dst.blasIndexBuf, bb.indexes.Ptr(), ( size_t )bb.indexes.Num() * sizeof( uint32 ) );
+		commandList->writeBuffer( tempVertBuf, bb.posVerts.Ptr(), ( size_t )bb.posVerts.Num() * sizeof( idVec3 ) );
+		commandList->writeBuffer( tempIndexBuf, bb.indexes.Ptr(), ( size_t )bb.indexes.Num() * sizeof( uint32 ) );
 
 		nvrhi::rt::GeometryTriangles triangles;
-		triangles.setVertexBuffer( dst.blasVertBuf ).setVertexOffset( 0 ).setVertexFormat( nvrhi::Format::RGB32_FLOAT )
+		triangles.setVertexBuffer( tempVertBuf ).setVertexOffset( 0 ).setVertexFormat( nvrhi::Format::RGB32_FLOAT )
 		.setVertexStride( sizeof( idVec3 ) ).setVertexCount( bb.posVerts.Num() )
-		.setIndexBuffer( dst.blasIndexBuf ).setIndexOffset( 0 ).setIndexFormat( nvrhi::Format::R32_UINT ).setIndexCount( bb.indexes.Num() );
+		.setIndexBuffer( tempIndexBuf ).setIndexOffset( 0 ).setIndexFormat( nvrhi::Format::R32_UINT ).setIndexCount( bb.indexes.Num() );
 
 		nvrhi::rt::GeometryDesc geom;
 		geom.setTriangles( triangles );
@@ -4039,9 +4215,14 @@ SsrRtPass::rtModelEntry_t* SsrRtPass::BuildModelFromPayload( const ssrRtModelPay
 		dst.blas = m_Device->createAccelStruct( blasDesc );
 		if( !dst.blas )
 		{
+			RetireBuffer( retireSlot, tempVertBuf );
+			RetireBuffer( retireSlot, tempIndexBuf );
 			continue;
 		}
 		commandList->buildBottomLevelAccelStruct( dst.blas, &geom, 1, nvrhi::rt::AccelStructBuildFlags::PreferFastTrace );
+		// Static BLAS is self-contained after GPU build completes; retire build inputs into the frame ring to release VRAM and VkDeviceMemory allocations
+		RetireBuffer( retireSlot, tempVertBuf );
+		RetireBuffer( retireSlot, tempIndexBuf );
 
 		dst.valid = true;
 		entry->hasAnyGeometry = true;
@@ -4169,7 +4350,6 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 	// Pass 1: admit/validate animated entities and allocate vertex spans + per-slot BLAS handles
 	int newAdmissions = 0;
 	const int maxNew = Max( 1, r_ssrRtAnimMaxNewPerFrame.GetInteger() );
-	bool needHashRebuild = false;
 	bool anyAnimInView = false;
 	for( int i = 0; i < rtView->numInstances; i++ )
 	{
@@ -4204,7 +4384,7 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 					m_AnimEntities[remIdx] = m_AnimEntities[lastIdx];
 				}
 				m_AnimEntities.SetNum( lastIdx );
-				needHashRebuild = true;
+				RebuildAnimEntityHash();
 			}
 			RetireAnimEntity( slot, animEnt, false );
 			delete animEnt;
@@ -4274,10 +4454,6 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 			animEnt->lastUsedFrame = frameIndex;
 		}
 	}
-	if( needHashRebuild )
-	{
-		RebuildAnimEntityHash();
-	}
 
 	if( !anyAnimInView && m_AnimEntities.Num() == 0 )
 	{
@@ -4331,7 +4507,14 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 		nvrhi::IBuffer*		indexBuf;
 		bool				isAlpha;
 	};
+	struct rtAnimPendingUpdate_t
+	{
+		rtAnimEntity_t*	ent;
+		int				nextSub;
+		uint64			poseHash;
+	};
 	idList<rtAnimBlasReq_t, TAG_RENDER> blasReqs;
+	idList<rtAnimPendingUpdate_t, TAG_RENDER> pendingUpdates;
 	m_FrameAnimJoints.SetNum( 0 );
 	m_FrameSkinJobs.SetNum( 0 );
 	uint32 totalSkinVerts = 0u;
@@ -4407,14 +4590,15 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 			blasReqs.Append( req );
 		}
 
-		animEnt->activeSubSlot = nextSub;
-		animEnt->poseHash = src.poseHash;
-		animEnt->forceRebuild = false;
-		animEnt->lastUpdatedFrame = frameIndex;
-		m_AnimUpdateEpoch++;
+		rtAnimPendingUpdate_t upd;
+		upd.ent = animEnt;
+		upd.nextSub = nextSub;
+		upd.poseHash = src.poseHash;
+		pendingUpdates.Append( upd );
 	}
 
 	// Pass 3: dispatch batched GPU compute skinning, then build/refit animated BLASes
+	bool skinDispatched = false;
 	if( m_FrameSkinJobs.Num() > 0 && totalSkinVerts > 0u && m_SkinSrcBuf )
 	{
 		auto ensureSkinUpload = [&]( nvrhi::BufferHandle& buf, uint32& cap, uint32 needed, uint32 stride, const char* name ) -> bool
@@ -4427,6 +4611,7 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 				buf = RtCreateStructBuffer( m_Device, name, cap, stride );
 				if( !buf )
 				{
+					cap = 0u;
 					return false;
 				}
 			}
@@ -4468,11 +4653,12 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 				commandList->dispatch( ( totalSkinVerts + 63u ) / 64u, 1u, 1u );
 				nvrhi::utils::BufferUavBarrier( commandList, m_AnimVertBuf );
 				ProfileZoneEnd( commandList, SSR_RT_ZONE_SKIN );
+				skinDispatched = true;
 			}
 		}
 	}
 
-	if( blasReqs.Num() > 0 )
+	if( skinDispatched && blasReqs.Num() > 0 )
 	{
 		ProfileZoneBegin( commandList, SSR_RT_ZONE_BLAS );
 		int staggeredRebuilds = 0;
@@ -4517,6 +4703,16 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 			ab.blasBuilt[req.subSlot] = true;
 		}
 		ProfileZoneEnd( commandList, SSR_RT_ZONE_BLAS );
+
+		for( int i = 0; i < pendingUpdates.Num(); i++ )
+		{
+			const rtAnimPendingUpdate_t& u = pendingUpdates[i];
+			u.ent->activeSubSlot = u.nextSub;
+			u.ent->poseHash = u.poseHash;
+			u.ent->forceRebuild = false;
+			u.ent->lastUpdatedFrame = frameIndex;
+			m_AnimUpdateEpoch++;
+		}
 	}
 }
 
@@ -4555,7 +4751,9 @@ bool SsrRtPass::EnsurePerFrameBuffers(
 		m_Tlas[slot] = m_Device->createAccelStruct( tlasDesc );
 		if( !m_Tlas[slot] ) return false;
 		m_TlasBuilt[slot] = false;
-		m_TlasHash[slot] = 0;
+		m_TlasBlasEpoch[slot] = 0;
+		m_TlasAnimEpoch[slot] = 0;
+		m_TlasInstCache[slot].SetNum( 0 );
 	}
 
 	auto ensureFrameStruct = [&]( nvrhi::BufferHandle& buf, uint32& cap, uint32 needed, uint32 stride, const char* nameFmt ) -> bool
@@ -4656,6 +4854,8 @@ bool SsrRtPass::PrebuildNewModels( nvrhi::ICommandList* commandList, const viewD
 	}
 
 	// Consume frontend-built model payloads & transfer ownership
+	const int curFrame = ( m_FrameExecSeq >= 0 ) ? m_FrameExecSeq : tr.frameCount;
+	const int retireSlot = ( ( ( curFrame >= 0 ) ? curFrame : 0 ) % NUM_FRAME_DATA ) * 2;
 	bool builtStatic = false;
 	for( int pIdx = 0; pIdx < rtView->numNewPayloads; pIdx++ )
 	{
@@ -4676,7 +4876,17 @@ bool SsrRtPass::PrebuildNewModels( nvrhi::ICommandList* commandList, const viewD
 				ProfileZoneBegin( commandList, SSR_RT_ZONE_BLAS );
 				builtStatic = true;
 			}
-			BuildModelFromPayload( *payload, commandList );
+			BuildModelFromPayload( *payload, commandList, retireSlot );
+		}
+		else
+		{
+			// Confirm already-cached models so the frontend clears confirmed=false after an epoch bump and stops re-sending them
+			ssrRtBuiltKey_t built;
+			built.modelId = payload->modelId;
+			built.geomGen = payload->geomGen;
+			built.customShader = payload->customShader;
+			built.customSkin = payload->customSkin;
+			m_BuiltKeys.Append( built );
 		}
 		delete payload;
 	}
@@ -4940,8 +5150,8 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 	}
 
 	// Build TLAS instances from snapshot
-	m_FrameInstances.Clear();
-	m_FrameInstanceData.Clear();
+	m_FrameInstances.SetNum( 0 );
+	m_FrameInstanceData.SetNum( 0 );
 	bool anyDecalInst = false;
 	idBounds decalWorldBounds;
 	decalWorldBounds.Clear();
@@ -5202,41 +5412,37 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 		return false;
 	}
 
-	// Upload per-frame TLAS (fast trace; skip rebuild when BLAS epoch, anim epoch, descriptors, and transforms match), SSBOs, constants & bindless descriptors
-	uint64 tlasHash = 14695981039346656037ull;
-	auto fnvMix = []( uint64& h, const void* data, size_t len )
+	// Upload per-frame TLAS (fast trace; early-out on forced mode, epoch change, or count change before exact memcmp), SSBOs, constants & bindless descriptors
+	const bool forceTlasRebuild = ( r_ssrRtTlasMode.GetInteger() > 0 );
+	bool needTlasRebuild = forceTlasRebuild ||
+						   !m_TlasBuilt[slot] ||
+						   m_TlasBlasEpoch[slot] != m_BlasEpoch ||
+						   m_TlasAnimEpoch[slot] != m_AnimUpdateEpoch ||
+						   m_TlasInstCache[slot].Num() != m_FrameInstances.Num();
+	if( !needTlasRebuild && m_FrameInstances.Num() > 0 )
 	{
-		const uint8* p = static_cast<const uint8*>( data );
-		for( size_t bi = 0; bi < len; ++bi )
-		{
-			h ^= p[bi];
-			h *= 1099511628211ull;
-		}
-	};
-	fnvMix( tlasHash, &m_BlasEpoch, sizeof( m_BlasEpoch ) );
-	fnvMix( tlasHash, &m_AnimUpdateEpoch, sizeof( m_AnimUpdateEpoch ) );
-	const uint32 instNum = ( uint32 )m_FrameInstances.Num();
-	fnvMix( tlasHash, &instNum, sizeof( instNum ) );
-	for( uint32 ii = 0; ii < instNum; ++ii )
-	{
-		const nvrhi::rt::InstanceDesc& d = m_FrameInstances[ii];
-		const uintptr_t blasPtr = ( uintptr_t )d.bottomLevelAS;
-		const uint32 dInstId = d.instanceID;
-		const uint32 dMask = d.instanceMask;
-		const uint32 dFlags = ( uint32 )d.flags;
-		fnvMix( tlasHash, &blasPtr, sizeof( blasPtr ) );
-		fnvMix( tlasHash, &dInstId, sizeof( dInstId ) );
-		fnvMix( tlasHash, &dMask, sizeof( dMask ) );
-		fnvMix( tlasHash, &dFlags, sizeof( dFlags ) );
-		fnvMix( tlasHash, d.transform, sizeof( d.transform ) );
+		needTlasRebuild = ( memcmp( m_TlasInstCache[slot].Ptr(), m_FrameInstances.Ptr(), ( size_t )m_FrameInstances.Num() * sizeof( nvrhi::rt::InstanceDesc ) ) != 0 );
 	}
-	if( !m_TlasBuilt[slot] || m_TlasHash[slot] != tlasHash || r_ssrRtTlasMode.GetInteger() > 0 )
+	if( needTlasRebuild )
 	{
 		ProfileZoneBegin( commandList, SSR_RT_ZONE_TLAS );
 		commandList->buildTopLevelAccelStruct( m_Tlas[slot], m_FrameInstances.Ptr(), m_FrameInstances.Num(), m_TlasBuildFlags[slot] );
 		ProfileZoneEnd( commandList, SSR_RT_ZONE_TLAS );
-		m_TlasHash[slot] = tlasHash;
+		m_TlasBlasEpoch[slot] = m_BlasEpoch;
+		m_TlasAnimEpoch[slot] = m_AnimUpdateEpoch;
 		m_TlasBuilt[slot] = true;
+		if( !forceTlasRebuild )
+		{
+			m_TlasInstCache[slot].SetNum( m_FrameInstances.Num() );
+			if( m_FrameInstances.Num() > 0 )
+			{
+				memcpy( m_TlasInstCache[slot].Ptr(), m_FrameInstances.Ptr(), ( size_t )m_FrameInstances.Num() * sizeof( nvrhi::rt::InstanceDesc ) );
+			}
+		}
+		else
+		{
+			m_TlasInstCache[slot].SetNum( 0 );
+		}
 	}
 	commandList->writeBuffer( m_InstanceBuf[slot], m_FrameInstanceData.Ptr(), ( size_t )m_FrameInstanceData.Num() * sizeof( rtInstanceData_t ) );
 	if( m_FrameLights.Num() > 0 )

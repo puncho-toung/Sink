@@ -33,6 +33,7 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "RenderCommon.h"
+#include "../framework/Prefetch.h"
 
 #if !defined( DMAP )
 	#include <sys/DeviceManager.h>
@@ -426,6 +427,65 @@ idImage*	idImageManager::ImageFromFile( const char* _name, textureFilter_t filte
 		name.Replace( ext, "" );
 	}
 	name.BackSlashesToSlashes();
+
+	// Resolve production-mode legacy _s -> _rmao upgrade before hash lookup/AllocImage
+	// so every reference shares one idImage and imgName is never mutated during load.
+	if( com_productionMode.GetInteger() != 0 && cubeMap == CF_2D && usage == TD_SPECULAR )
+	{
+		idStr rmaoName = name;
+		if( rmaoName.StripTrailingOnce( "_s" ) )
+		{
+			rmaoName += "_rmao";
+			bool alreadyTracked = false;
+			bool foundRmao = false;
+			const int rmaoHash = rmaoName.FileNameHash();
+			for( int i = imageHash.First( rmaoHash ); i != -1; i = imageHash.Next( i ) )
+			{
+				const idImage* existing = images[i];
+				if( rmaoName.Icmp( existing->GetName() ) == 0 && existing->cubeFiles == cubeMap && existing->usage == TD_SPECULAR_PBR_RMAO )
+				{
+					foundRmao = true;
+					alreadyTracked = true;
+					break;
+				}
+			}
+			if( !alreadyTracked )
+			{
+				const int origHash = name.FileNameHash();
+				for( int i = imageHash.First( origHash ); i != -1; i = imageHash.Next( i ) )
+				{
+					const idImage* existing = images[i];
+					if( name.Icmp( existing->GetName() ) == 0 && existing->cubeFiles == cubeMap && existing->usage == TD_SPECULAR && existing->filter == filter )
+					{
+						alreadyTracked = true;
+						break;
+					}
+				}
+			}
+			if( !alreadyTracked )
+			{
+				const bool rmaoMipFilter = ( rmaoName.Length() > 0 && rmaoName[0] != '_' ) && R_UseMipFilterFor2D( TD_SPECULAR_PBR_RMAO, cubeMap, filter );
+				for( int mode = rmaoMipFilter ? 1 : 0; mode >= 0; mode-- )
+				{
+					idStr probeGen = rmaoName;
+					idImage::GetGeneratedName( probeGen, TD_SPECULAR_PBR_RMAO, cubeMap, mode );
+					idStr binaryFileName;
+					idBinaryImage::GetGeneratedFileName( binaryFileName, probeGen.c_str() );
+					resolvedFile_t resolved;
+					if( fileSystem->LocateFile( binaryFileName, resolved, FSFLAG_SEARCH_DIRS ) )
+					{
+						foundRmao = true;
+						break;
+					}
+				}
+			}
+			if( foundRmao && rmaoName.Length() < MAX_IMAGE_NAME )
+			{
+				name = rmaoName;
+				usage = TD_SPECULAR_PBR_RMAO;
+			}
+		}
+	}
 
 	//
 	// see if the image is already loaded, unless we
@@ -869,6 +929,8 @@ void idImageManager::BeginLevelLoad()
 		if( image->PrepareSettingsReload() )
 		{
 			image->reloadAtLevelLoad = image->referencedOutsideLevelLoad;
+			image->opts.format = FMT_NONE;
+			image->opts.numLevels = 0;
 			image->PurgeImage();
 			purgedForSettings = true;
 			settingsPurged++;
@@ -878,6 +940,8 @@ void idImageManager::BeginLevelLoad()
 
 		if( !purgedForSettings && grace == 0 && !image->referencedOutsideLevelLoad && image->IsLoaded() )
 		{
+			image->opts.format = FMT_NONE;
+			image->opts.numLevels = 0;
 			image->PurgeImage();
 			//idLib::Printf( "purging %s\n", image->GetName() );
 		}
@@ -1083,6 +1147,8 @@ void idImageManager::EndLevelLoad()
 		pinned += pin ? 1 : 0;
 		if( grace > 0 && !image->levelLoadReferenced && !pin && !image->generatorFunction && !image->referencedOutsideLevelLoad && image->IsLoaded() && imageLevelLoadCount - image->lastUseLoad >= grace )
 		{
+			image->opts.format = FMT_NONE;
+			image->opts.numLevels = 0;
 			image->PurgeImage();
 			purged++;
 		}
@@ -1476,31 +1542,56 @@ void idImageManager::CacheMaterialImages_f( const idCmdArgs& args )
 			idImage* image = uniqueImages[i];
 			struct cacheImageStateScope_t
 			{
-				bool* isLoadedPtr;
-				idImageOpts* optsPtr;
-				bool* defaultedPtr;
+				idImage* img;
 				bool wasLoaded;
 				idImageOpts savedOpts;
 				bool savedDefaulted;
+				ID_TIME_T savedSourceFileTime;
+				ID_TIME_T savedBinaryFileTime;
+				textureUsage_t savedUsage;
+				textureRepeat_t savedRepeat;
+				idStr savedImgName;
+				bool savedSlotFallbackBaseColor;
+				bool savedSlotWarnedNoAlpha;
+				bool savedNormalVariancePackFailed;
+				bool savedNormalVariancePackOwed;
 
-				cacheImageStateScope_t( bool* isLoaded, idImageOpts* opts, bool* defaulted )
-					: isLoadedPtr( isLoaded )
-					, optsPtr( opts )
-					, defaultedPtr( defaulted )
-					, wasLoaded( *isLoaded )
-					, savedOpts( *opts )
-					, savedDefaulted( *defaulted )
+				cacheImageStateScope_t( idImage* target )
+					: img( target )
+					, wasLoaded( target->isLoaded )
+					, savedOpts( target->opts )
+					, savedDefaulted( target->defaulted )
+					, savedSourceFileTime( target->sourceFileTime )
+					, savedBinaryFileTime( target->binaryFileTime )
+					, savedUsage( target->usage )
+					, savedRepeat( target->repeat )
+					, savedImgName( target->imgName )
+					, savedSlotFallbackBaseColor( target->slotFallbackBaseColor )
+					, savedSlotWarnedNoAlpha( target->slotWarnedNoAlpha )
+					, savedNormalVariancePackFailed( target->normalVariancePackFailed )
+					, savedNormalVariancePackOwed( target->normalVariancePackOwed )
 				{
-					*isLoadedPtr = false;
+					img->isLoaded = false;
+					img->opts.format = FMT_NONE;
+					img->opts.numLevels = 0;
 				}
 
 				~cacheImageStateScope_t()
 				{
-					*isLoadedPtr = wasLoaded;
-					*optsPtr = savedOpts;
-					*defaultedPtr = savedDefaulted;
+					img->isLoaded = wasLoaded;
+					img->opts = savedOpts;
+					img->defaulted = savedDefaulted;
+					img->sourceFileTime = savedSourceFileTime;
+					img->binaryFileTime = savedBinaryFileTime;
+					img->usage = savedUsage;
+					img->repeat = savedRepeat;
+					img->imgName = savedImgName;
+					img->slotFallbackBaseColor = savedSlotFallbackBaseColor;
+					img->slotWarnedNoAlpha = savedSlotWarnedNoAlpha;
+					img->normalVariancePackFailed = savedNormalVariancePackFailed;
+					img->normalVariancePackOwed = savedNormalVariancePackOwed;
 				}
-			} imgScope( &image->isLoaded, &image->opts, &image->defaulted );
+			} imgScope( image );
 
 			image->ActuallyLoadImage( false, NULL );
 
@@ -1563,6 +1654,8 @@ void idImageManager::PurgeUnusedLevelCache()
 		const bool pinned = image->IsLoaded() && common->IsLevelAssetPinned( PRELOAD_IMAGE, image->GetName(), image->filter, image->repeat, image->usage, image->cubeFiles );
 		if( image->IsLoaded() && !image->levelLoadReferenced && !pinned && !image->generatorFunction && !image->referencedOutsideLevelLoad && imageLevelLoadCount - image->lastUseLoad >= 1 )
 		{
+			image->opts.format = FMT_NONE;
+			image->opts.numLevels = 0;
 			image->PurgeImage();
 			purged++;
 		}

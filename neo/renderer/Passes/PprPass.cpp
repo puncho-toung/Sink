@@ -214,6 +214,7 @@ bool PprPass::PrevColorValidFor( int frameIndex, int renderWidth, int renderHeig
 
 void PprPass::ReleaseOpaqueImages()
 {
+	const bool hadOpaque = ( m_Intermediate != nullptr || m_PrevColor != nullptr );
 	m_Intermediate = nullptr;
 	m_PrevColor = nullptr;
 	m_Debug = nullptr;
@@ -224,7 +225,7 @@ void PprPass::ReleaseOpaqueImages()
 	m_ProjectHiZInput = NULL;
 	ClearFogCache();
 	ClearSsrCache();
-	if( backEnd.ssrPass != NULL )
+	if( hadOpaque && backEnd.ssrPass != NULL )
 	{
 		backEnd.ssrPass->ClearCaptureFusedCache();
 	}

@@ -370,8 +370,9 @@ const idList<bindingLayoutType_t, TAG_RENDER> rpMaximalSet9LayoutTypes = { BINDI
 	// ---- END WP-SSS0/1 + WP-J14 ----
 	// ---- WP-J15 + WP-J25 ( Wave 4C ): refract layouts carry parm set 9 + ring ----
 	BINDING_LAYOUT_REFRACT, BINDING_LAYOUT_REFRACT_SKINNED,
-	BINDING_LAYOUT_REFRACT_FOG, BINDING_LAYOUT_REFRACT_SKINNED_FOG
+	BINDING_LAYOUT_REFRACT_FOG, BINDING_LAYOUT_REFRACT_SKINNED_FOG,
 	// ---- END WP-J15 + WP-J25 ----
+	BINDING_LAYOUT_GLASS_PBR, BINDING_LAYOUT_GLASS_PBR_SKINNED
 };
 
 // SRS - rpMaximalSets have more than 16 idVec4 entries (>16*16 = 256 bytes) and are useful for MoltenVK on Apple platforms where the push constant limit is 4096 bytes
@@ -395,7 +396,7 @@ const idList<renderParm_t, TAG_RENDER> rpNominalSet13 = { RENDERPARM_SCREENCORRE
 const idList<bindingLayoutType_t, TAG_RENDER> rpNominalSet13LayoutTypes = { BINDING_LAYOUT_POST_PROCESS_FINAL2 };
 
 // SRS - rpMaximalSets have more than 16 idVec4 entries (>16*16 = 256 bytes) and are useful for MoltenVK on Apple platforms where the push constant limit is 4096 bytes
-const idList<renderParm_t, TAG_RENDER> rpMaximalSet14 = { RENDERPARM_WINDOWCOORD, RENDERPARM_LOCALLIGHTORIGIN, RENDERPARM_LOCALVIEWORIGIN, RENDERPARM_COLOR, RENDERPARM_GLOBALEYEPOS, RENDERPARM_MVPMATRIX_X, RENDERPARM_MVPMATRIX_Y, RENDERPARM_MVPMATRIX_Z, RENDERPARM_MVPMATRIX_W, RENDERPARM_MODELMATRIX_X, RENDERPARM_MODELMATRIX_Y, RENDERPARM_MODELMATRIX_Z, RENDERPARM_MODELMATRIX_W, RENDERPARM_PROJMATRIX_Z, RENDERPARM_PROJMATRIX_W, RENDERPARM_MODELVIEWMATRIX_X, RENDERPARM_MODELVIEWMATRIX_Y, RENDERPARM_MODELVIEWMATRIX_Z, RENDERPARM_WOBBLESKY_X, RENDERPARM_WOBBLESKY_Y, RENDERPARM_WOBBLESKY_Z, RENDERPARM_GLOBALLIGHTORIGIN, RENDERPARM_JITTERTEXSCALE, RENDERPARM_PSX_DISTORTIONS, RENDERPARM_SHADOW_MATRIX_0_X, RENDERPARM_SHADOW_MATRIX_0_Y, RENDERPARM_SHADOW_MATRIX_0_Z, RENDERPARM_SHADOW_MATRIX_0_W, RENDERPARM_SHADOW_MATRIX_1_X, RENDERPARM_SHADOW_MATRIX_1_Y, RENDERPARM_SHADOW_MATRIX_1_Z, RENDERPARM_SHADOW_MATRIX_1_W, RENDERPARM_SHADOW_MATRIX_2_X, RENDERPARM_SHADOW_MATRIX_2_Y, RENDERPARM_SHADOW_MATRIX_2_Z, RENDERPARM_SHADOW_MATRIX_2_W, RENDERPARM_JITTERTEXOFFSET };	// TRACK K ( WP-K6 ): the last five ( the blood stage's reprojection into the chain )
+const idList<renderParm_t, TAG_RENDER> rpMaximalSet14 = { RENDERPARM_WINDOWCOORD, RENDERPARM_LOCALLIGHTORIGIN, RENDERPARM_LOCALVIEWORIGIN, RENDERPARM_COLOR, RENDERPARM_GLOBALEYEPOS, RENDERPARM_MVPMATRIX_X, RENDERPARM_MVPMATRIX_Y, RENDERPARM_MVPMATRIX_Z, RENDERPARM_MVPMATRIX_W, RENDERPARM_MODELMATRIX_X, RENDERPARM_MODELMATRIX_Y, RENDERPARM_MODELMATRIX_Z, RENDERPARM_MODELMATRIX_W, RENDERPARM_PROJMATRIX_Z, RENDERPARM_PROJMATRIX_W, RENDERPARM_MODELVIEWMATRIX_X, RENDERPARM_MODELVIEWMATRIX_Y, RENDERPARM_MODELVIEWMATRIX_Z, RENDERPARM_WOBBLESKY_X, RENDERPARM_WOBBLESKY_Y, RENDERPARM_WOBBLESKY_Z, RENDERPARM_GLOBALLIGHTORIGIN, RENDERPARM_JITTERTEXSCALE, RENDERPARM_PSX_DISTORTIONS, RENDERPARM_SHADOW_MATRIX_0_X, RENDERPARM_SHADOW_MATRIX_0_Y, RENDERPARM_SHADOW_MATRIX_0_Z, RENDERPARM_SHADOW_MATRIX_0_W, RENDERPARM_SHADOW_MATRIX_1_X, RENDERPARM_SHADOW_MATRIX_1_Y, RENDERPARM_SHADOW_MATRIX_1_Z, RENDERPARM_SHADOW_MATRIX_1_W, RENDERPARM_SHADOW_MATRIX_2_X, RENDERPARM_SHADOW_MATRIX_2_Y, RENDERPARM_SHADOW_MATRIX_2_Z, RENDERPARM_SHADOW_MATRIX_2_W, RENDERPARM_JITTERTEXOFFSET, RENDERPARM_VERTEXCOLOR_MODULATE, RENDERPARM_VERTEXCOLOR_ADD };	// TRACK K ( WP-K6 ): reprojection into the chain + vertexColor fade/tint
 
 const idList<bindingLayoutType_t, TAG_RENDER> rpMaximalSet14LayoutTypes = { BINDING_LAYOUT_OCTAHEDRON_CUBE, BINDING_LAYOUT_OCTAHEDRON_CUBE_SKINNED };
 
@@ -928,6 +929,11 @@ enum
 	BUILTIN_REFRACT_SKINNED_MIRROR,
 	BUILTIN_REFRACT_SKINNED_MIRROR_FOG,
 	// ---- END WP-J15 + WP-J25 ----
+	BUILTIN_GLASS_PBR,
+	BUILTIN_GLASS_PBR_FOG,
+	BUILTIN_GLASS_PBR_SKINNED,
+	BUILTIN_GLASS_PBR_SKINNED_FOG,
+	BUILTIN_MIPMAPGEN_COLOR_CS,
 	MAX_BUILTINS
 };
 
@@ -953,6 +959,7 @@ public:
 	int		FindShader( const char* name, rpStage_t stage );
 	int		FindShader( const char* name, rpStage_t stage, const char* nameOutSuffix, uint32 features, bool builtin, vertexLayoutType_t vertexLayout = LAYOUT_DRAW_VERT );
 	int		FindShader( const char* name, rpStage_t stage, const char* nameOutSuffix, const idList<shaderMacro_t>& macros, bool builtin, vertexLayoutType_t vertexLayout = LAYOUT_DRAW_VERT );
+	int		FindOptionalShader( const char* name, rpStage_t stage, const char* nameOutSuffix, const idList<shaderMacro_t>& macros, bool builtin, vertexLayoutType_t vertexLayout = LAYOUT_DRAW_VERT );
 
 	nvrhi::ShaderHandle GetShader( int index );
 
@@ -1556,6 +1563,10 @@ public:
 				return BUILTIN_INTERACTION_AMBIENT_FOG;
 			case BUILTIN_INTERACTION_AMBIENT_SKINNED:
 				return BUILTIN_INTERACTION_AMBIENT_SKINNED_FOG;
+			case BUILTIN_GLASS_PBR:
+				return BUILTIN_GLASS_PBR_FOG;
+			case BUILTIN_GLASS_PBR_SKINNED:
+				return BUILTIN_GLASS_PBR_SKINNED_FOG;
 			default:
 				return -1;
 		}
@@ -1655,6 +1666,10 @@ public:
 			case BINDING_LAYOUT_REFRACT_SKINNED_FOG:
 				return BINDING_LAYOUT_FORWARD_SKINNED;
 			// ---- END WP-J15 + WP-J25 ----
+			case BINDING_LAYOUT_GLASS_PBR:
+				return BINDING_LAYOUT_FORWARD;
+			case BINDING_LAYOUT_GLASS_PBR_SKINNED:
+				return BINDING_LAYOUT_FORWARD_SKINNED;
 			default:
 				return layoutType;
 		}
@@ -1851,6 +1866,10 @@ public:
 		BindShader_Builtin( BUILTIN_REFRACT + ( skinned ? 4 : 0 ) + ( mirror ? 2 : 0 ) + ( fog ? 1 : 0 ) );
 	}
 	// ---- END WP-J15 + WP-J25 ----
+	void	BindShader_GlassPbr( bool skinned, bool fog )
+	{
+		BindShader_Builtin( skinned ? ( fog ? BUILTIN_GLASS_PBR_SKINNED_FOG : BUILTIN_GLASS_PBR_SKINNED ) : ( fog ? BUILTIN_GLASS_PBR_FOG : BUILTIN_GLASS_PBR ) );
+	}
 
 	// the joints buffer should only be bound for vertex programs that use joints
 	bool		ShaderUsesJoints() const
@@ -1937,7 +1956,7 @@ private:
 
 	// Reads the binary fileName and returns a ShaderBlob. V6: cacheSlot 0, 1, 2 ( vertex, pixel, compute ) lets a load pass
 	// keep the blob ( BlobCacheBegin ); -1 reads a blob the caller frees
-	ShaderBlob	GetBytecode( const char* fileName, int cacheSlot = -1 );
+	ShaderBlob	GetBytecode( const char* fileName, int cacheSlot = -1, bool optional = false );
 	// ---- TRACK V ( V6, row 179 ): the load pass's blob cache. Init's loop over the builtins and LoadAllShaders keep the
 	// last blob read for each stage, so the rows of one file that follow each other read it once ( the 24 interactionSM
 	// rows two files once, not 48 times ); a shader loaded outside a load pass, or by another thread, reads and frees its
@@ -1978,6 +1997,7 @@ private:
 			nameOutSuffix(),
 			shaderFeatures( 0 ),
 			builtin( false ),
+			optional( false ),
 			macros(),
 			handle( nullptr ),
 			stage( SHADER_STAGE_DEFAULT )
@@ -1988,6 +2008,7 @@ private:
 		idStr						nameOutSuffix;
 		uint32						shaderFeatures;
 		bool						builtin;
+		bool						optional;
 		idList<shaderMacro_t>		macros;
 		nvrhi::ShaderHandle			handle;
 		rpStage_t					stage;

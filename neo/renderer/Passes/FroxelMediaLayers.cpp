@@ -184,10 +184,11 @@ compile_time_assert( sizeof( billowMapConstants_t ) == 112 );
 
 struct stirStepConstants_t
 {
-	idVec4	tileOriginParams;	// xy = tile world-space min corner, z = slice index, w = 1 if needs clear before step
-	idVec4	simParams;			// x = dt (seconds), y = decayRate, z = diffusion, w = numEvents
+	idVec4	simParams;								// x = dt (seconds), y = decayRate, z = diffusion, w = numEvents
+	idVec4	tileOriginParams[MAX_MEDIA_STIR_TILES];	// [activeIdx]: xy = tile world-space min corner, z = slice index, w = 1 if needs clear before step
 };
-compile_time_assert( sizeof( stirStepConstants_t ) == 32 );
+compile_time_assert( MAX_MEDIA_STIR_TILES == 32 );
+compile_time_assert( sizeof( stirStepConstants_t ) == 528 );
 
 struct mediaStirEventGpu_t
 {
@@ -688,7 +689,7 @@ bool FroxelMediaLayers::InitStirKernels()
 	cDesc.debugName = "Fog/MediaStirConstants";
 	cDesc.isConstantBuffer = true;
 	cDesc.isVolatile = true;
-	cDesc.maxVersions = Max( c_MaxRenderPassConstantBufferVersions, ( uint32 )( MAX_MEDIA_STIR_TILES * ( NUM_FRAME_DATA + 1 ) * 2 ) );
+	cDesc.maxVersions = Max( c_MaxRenderPassConstantBufferVersions, ( uint32 )( ( NUM_FRAME_DATA + 1 ) * 4 ) );
 	stirConstants = device->createBuffer( cDesc );
 
 	const bool ok = stirPipeline && stirLayout && stirConstants;
@@ -719,7 +720,7 @@ bool FroxelMediaLayers::EnsureStirPool()
 	if( stirTiles && stirScratch && stirTileMeta && stirEventsBuf && stirPeakBuf )
 	{
 		bool stagingOk = true;
-		for( int i = 0; i < ( int )NUM_FRAME_DATA; i++ )
+		for( int i = 0; i < STIR_PEAK_SLOTS; i++ )
 		{
 			stagingOk = stagingOk && ( bool )stirPeakStaging[i];
 		}
@@ -742,9 +743,10 @@ bool FroxelMediaLayers::EnsureStirPool()
 	stirTiles = device->createTexture( tilesDesc );
 
 	nvrhi::TextureDesc scratchDesc;
-	scratchDesc.dimension = nvrhi::TextureDimension::Texture2D;
+	scratchDesc.dimension = nvrhi::TextureDimension::Texture2DArray;
 	scratchDesc.width = 64;
 	scratchDesc.height = 64;
+	scratchDesc.arraySize = MAX_MEDIA_STIR_TILES;
 	scratchDesc.mipLevels = 1;
 	scratchDesc.format = nvrhi::Format::RG16_FLOAT;
 	scratchDesc.isUAV = true;
@@ -785,7 +787,7 @@ bool FroxelMediaLayers::EnsureStirPool()
 	stgDesc.keepInitialState = true;
 	stgDesc.debugName = "Fog/MediaStirPeakStaging";
 	bool ok = stirTiles && stirScratch && stirTileMeta && stirEventsBuf && stirPeakBuf;
-	for( int i = 0; i < ( int )NUM_FRAME_DATA; i++ )
+	for( int i = 0; i < STIR_PEAK_SLOTS; i++ )
 	{
 		stirPeakStaging[i] = device->createBuffer( stgDesc );
 		ok = ok && ( bool )stirPeakStaging[i];
@@ -807,7 +809,7 @@ void FroxelMediaLayers::ReleaseStirPool()
 	stirTileMeta = nullptr;
 	stirEventsBuf = nullptr;
 	stirPeakBuf = nullptr;
-	for( int i = 0; i < ( int )NUM_FRAME_DATA; i++ )
+	for( int i = 0; i < STIR_PEAK_SLOTS; i++ )
 	{
 		stirPeakStaging[i] = nullptr;
 	}
@@ -833,7 +835,7 @@ void FroxelMediaLayers::PollStirReadbacks()
 		return;
 	}
 	float maxPeak = 0.0f;
-	for( int i = 0; i < ( int )NUM_FRAME_DATA; i++ )
+	for( int i = 0; i < STIR_PEAK_SLOTS; i++ )
 	{
 		stirPeakReadback_t& rb = stirPeakReadbacks[i];
 		if( !rb.pending || --rb.waitViews > 0 )
@@ -1066,9 +1068,11 @@ void FroxelMediaLayers::UploadSwirlAndStepStir( nvrhi::ICommandList* commandList
 		}
 		if( stirSet )
 		{
-			nvrhi::ComputeState state;
-			state.pipeline = stirPipeline;
-			state.bindings = { stirSet };
+			stirStepConstants_t sc;
+			memset( &sc, 0, sizeof( sc ) );
+			sc.simParams.Set( mv->stirDt, 1.6f, 6.0f, ( float )numEv );
+			int activeSlices[MAX_MEDIA_STIR_TILES];
+			int dispatchTiles = 0;
 			for( int s = 0; s < MAX_MEDIA_STIR_TILES; s++ )
 			{
 				stirTileSlot_t& slot = stirSlots[s];
@@ -1076,32 +1080,53 @@ void FroxelMediaLayers::UploadSwirlAndStepStir( nvrhi::ICommandList* commandList
 				{
 					continue;
 				}
-				stirStepConstants_t sc;
-				sc.tileOriginParams.Set( ( float )( slot.tileX * 256 ), ( float )( slot.tileY * 256 ), ( float )s, slot.needsClear ? 1.0f : 0.0f );
-				sc.simParams.Set( mv->stirDt, 1.6f, 6.0f, ( float )numEv );
-				commandList->writeBuffer( stirConstants, &sc, sizeof( sc ) );
-				commandList->setComputeState( state );
-				commandList->dispatch( 8, 8, 1 );
-				nvrhi::TextureSlice dstSlice;
-				dstSlice.arraySlice = ( nvrhi::ArraySlice )s;
-				commandList->copyTexture( stirTiles, dstSlice, stirScratch, nvrhi::TextureSlice() );
-				// Keep stirScratch and stirTiles[s] transitioned across loop iterations since stirSet stays identical in setComputeState
-				commandList->setTextureState( stirScratch, nvrhi::AllSubresources, nvrhi::ResourceStates::UnorderedAccess );
-				commandList->setTextureState( stirTiles, nvrhi::TextureSubresourceSet( 0, 1, ( nvrhi::ArraySlice )s, 1 ), nvrhi::ResourceStates::ShaderResource );
-				commandList->commitBarriers();
+				sc.tileOriginParams[dispatchTiles].Set( ( float )( slot.tileX * 256 ), ( float )( slot.tileY * 256 ), ( float )s, slot.needsClear ? 1.0f : 0.0f );
+				activeSlices[dispatchTiles] = s;
+				dispatchTiles++;
 				slot.needsClear = false;
+			}
+			if( dispatchTiles > 0 )
+			{
+				commandList->writeBuffer( stirConstants, &sc, sizeof( sc ) );
+				nvrhi::ComputeState state;
+				state.pipeline = stirPipeline;
+				state.bindings = { stirSet };
+				commandList->setComputeState( state );
+				commandList->dispatch( 8, 8, ( uint32 )dispatchTiles );
+
+				// Batch all active slice transitions into a single barrier before copies and a single barrier after
+				for( int i = 0; i < dispatchTiles; i++ )
+				{
+					const nvrhi::ArraySlice s = ( nvrhi::ArraySlice )activeSlices[i];
+					commandList->setTextureState( stirScratch, nvrhi::TextureSubresourceSet( 0, 1, s, 1 ), nvrhi::ResourceStates::CopySource );
+					commandList->setTextureState( stirTiles, nvrhi::TextureSubresourceSet( 0, 1, s, 1 ), nvrhi::ResourceStates::CopyDest );
+				}
+				commandList->commitBarriers();
+				for( int i = 0; i < dispatchTiles; i++ )
+				{
+					nvrhi::TextureSlice slice;
+					slice.arraySlice = ( nvrhi::ArraySlice )activeSlices[i];
+					commandList->copyTexture( stirTiles, slice, stirScratch, slice );
+				}
+				for( int i = 0; i < dispatchTiles; i++ )
+				{
+					const nvrhi::ArraySlice s = ( nvrhi::ArraySlice )activeSlices[i];
+					commandList->setTextureState( stirScratch, nvrhi::TextureSubresourceSet( 0, 1, s, 1 ), nvrhi::ResourceStates::UnorderedAccess );
+					commandList->setTextureState( stirTiles, nvrhi::TextureSubresourceSet( 0, 1, s, 1 ), nvrhi::ResourceStates::ShaderResource );
+				}
+				commandList->commitBarriers();
 			}
 			stirPeakReadback_t& rb = stirPeakReadbacks[stirPeakWriteSlot];
 			if( !rb.pending && stirPeakStaging[stirPeakWriteSlot] )
 			{
 				commandList->copyBuffer( stirPeakStaging[stirPeakWriteSlot], 0, stirPeakBuf, 0, MAX_MEDIA_STIR_TILES * sizeof( uint32 ) );
 				rb.pending = true;
-				rb.waitViews = ( int )NUM_FRAME_DATA;
+				rb.waitViews = ( int )NUM_FRAME_DATA + 1;
 				for( int s = 0; s < MAX_MEDIA_STIR_TILES; s++ )
 				{
 					rb.tileEpoch[s] = stirSlots[s].active ? stirSlots[s].epoch : 0u;
 				}
-				stirPeakWriteSlot = ( stirPeakWriteSlot + 1 ) % ( int )NUM_FRAME_DATA;
+				stirPeakWriteSlot = ( stirPeakWriteSlot + 1 ) % STIR_PEAK_SLOTS;
 			}
 			stirStepped = true;
 		}
@@ -1253,15 +1278,17 @@ bool FroxelMediaLayers::CheckBillowMap( nvrhi::ICommandList* commandList, const 
 		return false;
 	}
 	const float blanketZRel = L.shape.w * ( 2.0f * L.span.y - 1.0f ) - mv->volumes[mv->blanket].frame[2].w;
+	const float blanketZWorld = ( float )( ( double )blanketZRel + viewDef->renderOrigin.z );
 	const bool dynamicActive = ( activeSwirlCount > 0 || activeStirCount > 0 );
+	const float driftThresh = 0.25f * spacing;
 	bool dynamicChanged = ( dynamicActive != billowMapHadDynamic )
 						  || stirStepped
 						  || ( activeSwirlCount != billowMapLastEddyCount )
 						  || ( activeStirCount != billowMapLastStirCount )
-						  || ( dynamicActive && ( fabsf( L.info.w - billowMapLastDrift ) > 1e-4f || fabsf( blanketZRel - billowMapLastZ ) > 1e-4f ) );
-	if( !dynamicChanged && activeSwirlCount > 0 && mv->swirlEddies != NULL )
+						  || ( dynamicActive && ( fabsf( L.info.w - billowMapLastDrift ) > driftThresh || fabsf( blanketZWorld - billowMapLastZ ) > 1e-4f ) );
+	if( !dynamicChanged && activeSwirlCount > 0 && mv->swirlEddiesWorld != NULL )
 	{
-		dynamicChanged = memcmp( mv->swirlEddies, billowMapLastEddies, activeSwirlCount * sizeof( swirlEddy_t ) ) != 0;
+		dynamicChanged = memcmp( mv->swirlEddiesWorld, billowMapLastEddies, ( size_t )activeSwirlCount * sizeof( swirlEddy_t ) ) != 0;
 	}
 	bool remake = !billowMapValid || !billowMap || !billowMapSet || spacing != billowMapSpacing || memcmp( noise, billowMapNoise, sizeof( noise ) ) != 0 || dynamicChanged || r_fieldFogBillowsRemake.GetInteger() == 1;
 	for( int i = 0; i < 2 && !remake; i++ )
@@ -1332,10 +1359,10 @@ bool FroxelMediaLayers::CheckBillowMap( nvrhi::ICommandList* commandList, const 
 		billowMapLastEddyCount = activeSwirlCount;
 		billowMapLastStirCount = activeStirCount;
 		billowMapLastDrift = L.info.w;
-		billowMapLastZ = blanketZRel;
-		if( activeSwirlCount > 0 && mv->swirlEddies != NULL )
+		billowMapLastZ = blanketZWorld;
+		if( activeSwirlCount > 0 && mv->swirlEddiesWorld != NULL )
 		{
-			memcpy( billowMapLastEddies, mv->swirlEddies, ( size_t )activeSwirlCount * sizeof( swirlEddy_t ) );
+			memcpy( billowMapLastEddies, mv->swirlEddiesWorld, ( size_t )activeSwirlCount * sizeof( swirlEddy_t ) );
 		}
 		billowMapDirty = true;
 		billowMapValid = false;		// until BuildBillowMap has made it ( a view that never reaches it makes it again )
@@ -1727,6 +1754,27 @@ bool FroxelMediaLayers::Begin( nvrhi::ICommandList* commandList, const viewDef_t
 			eb[1].Set( ev.origin.x + r, ev.origin.y + r, ev.origin.z + r );
 			idVec4 lo, hi;
 			relative( eb, lo, hi );
+			boxes.Append( emptyLo );
+			boxes.Append( emptyHi );
+			boxes.Append( lo );
+			boxes.Append( hi );
+		}
+	}
+	// Localized fog-history invalidation for decaying dynamic STIR eddies (SteerableEvalEddy cutoffs: 4R radial, 3R axial)
+	if( r_mediaStir.GetBool() && mv != NULL && mv->swirlEddies != NULL && mv->numSwirlEddies > mv->numStaticSwirlEddies )
+	{
+		for( int i = mv->numStaticSwirlEddies; i < mv->numSwirlEddies; i++ )
+		{
+			const swirlEddy_t& e = mv->swirlEddies[i];
+			const float R = Max( e.centerRadius.w, 1.0f );
+			const float ax = fabsf( e.axisStrength.x );
+			const float ay = fabsf( e.axisStrength.y );
+			const float az = fabsf( e.axisStrength.z );
+			const float hx = 3.0f * R * ax + 4.0f * R * sqrtf( Max( 0.0f, 1.0f - ax * ax ) ) + pad;
+			const float hy = 3.0f * R * ay + 4.0f * R * sqrtf( Max( 0.0f, 1.0f - ay * ay ) ) + pad;
+			const float hz = 3.0f * R * az + 4.0f * R * sqrtf( Max( 0.0f, 1.0f - az * az ) ) + pad;
+			const idVec4 lo( e.centerRadius.x - hx, e.centerRadius.y - hy, e.centerRadius.z - hz, 1.0f );
+			const idVec4 hi( e.centerRadius.x + hx, e.centerRadius.y + hy, e.centerRadius.z + hz, 0.0f );
 			boxes.Append( emptyLo );
 			boxes.Append( emptyHi );
 			boxes.Append( lo );

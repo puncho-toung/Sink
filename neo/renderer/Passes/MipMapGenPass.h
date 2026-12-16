@@ -47,6 +47,8 @@ public:
 	// LOD 1 and up
 	void Dispatch( nvrhi::ICommandList* commandList, int maxLOD = -1 );
 
+	bool IsValid() const { return m_Shader != nullptr && m_BindingLayout != nullptr && m_Pso != nullptr; }
+
 	// debug : blits mip-map levels in spiral pattern to 'target'
 	// (assumes 'target' texture resolution is high enough...)
 	void Display(

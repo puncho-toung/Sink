@@ -287,15 +287,16 @@ bool	SsrMarchHiZ( float3 o, float3 d, float3 dirWorld, float3 startNormal, out f
 		{
 			const float sceneDistance = SSR_Distance( surfaceZ );
 			const float behind = SSR_Distance( p.z ) - sceneDistance;
+			const float thickness = SsrThickness( sceneDistance );
 			float3 candNormal;
-			if( behind <= SsrThickness( sceneDistance ) && SsrAcceptHit( o, cellInt, p.xy, dirWorld, startNormal, candNormal ) )
+			if( behind <= thickness && SsrAcceptHit( o, cellInt, p.xy, dirWorld, startNormal, candNormal ) )
 			{
 				found = true;
 				outHitNormal = candNormal;
 				outHitCell = cellInt;
 				break;
 			}
-			if( behind > SsrThickness( sceneDistance ) * 3.0 )
+			if( SSR_MovesAway( d.z ) && behind > thickness * 3.0 )
 			{
 				const float stride = 3.0 / max( max( abs( d.x ), abs( d.y ) ), 1e-4 );
 				t = max( tExit, t + stride );
@@ -505,14 +506,22 @@ float3 SsrSampleChainSafe( float2 hitCrd, float hitZ, float2 q, float prevExpZ, 
 
 	float3 sumC = float3( 0.0, 0.0, 0.0 );
 	float sumW = 0.0;
-	static const int VOGEL_TAPS = 8;
+	// Precomputed 8-tap Vogel disk (xy = cos/sin(k * goldenAngle) * sqrt((k + 0.5) / 8), z = exp(-2 * (k + 0.5) / 8))
+	static const float3 kVogel8[8] = {
+		float3(  0.25000000,  0.00000000,  0.88249690 ),
+		float3( -0.31929009,  0.29249588,  0.68728928 ),
+		float3(  0.04887247, -0.55687654,  0.53526143 ),
+		float3(  0.40244448,  0.52491756,  0.41686202 ),
+		float3( -0.73853511, -0.13063646,  0.32465247 ),
+		float3(  0.69960493, -0.44503139,  0.25283960 ),
+		float3( -0.23400416,  0.87048380,  0.19691168 ),
+		float3( -0.44627131, -0.85926825,  0.15335497 )
+	};
 	[loop]
-	for( int k = 0; k < VOGEL_TAPS; ++k )
+	for( int k = 0; k < 8; ++k )
 	{
-		const float fracK = ( float( k ) + 0.5 ) / float( VOGEL_TAPS );
-		const float r = diskRadius * sqrt( fracK );
-		const float theta = float( k ) * 2.39996323;
-		const float2 off = float2( cos( theta ), sin( theta ) ) * r;
+		const float3 tap = kVogel8[k];
+		const float2 off = tap.xy * diskRadius;
 		const float2 srcTap = hitCrd + off;
 		if( srcTap.x < 0.0 || srcTap.y < 0.0 || srcTap.x >= g_Ssr.viewSize.x || srcTap.y >= g_Ssr.viewSize.y )
 		{
@@ -554,7 +563,7 @@ float3 SsrSampleChainSafe( float2 hitCrd, float hitZ, float2 q, float prevExpZ, 
 			cTap = t_Chain.Load( int3( chainCell, 0 ) ).rgb;
 		}
 
-		const float w = exp( -2.0 * fracK );
+		const float w = tap.z;
 		sumC += cTap * w;
 		sumW += w;
 	}
@@ -894,10 +903,10 @@ float4	SsrResolve( int2 pixel, int2 tileOrigin, float fade, float effRough, floa
 					continue;
 				}
 				const float4 sNormalRoughness = gs_NormalRoughness[tile];
-				const bool tileIsPpr = ( sNormalRoughness.w >= 2.0 );
+				const bool tileIsPpr = ( sNormalRoughness.w >= 1.75 );
 				if( isPpr )
 				{
-					if( !tileIsPpr || !( ( sNormalRoughness.w - 2.0 ) < cutoff ) || !( gs_Trace[tile].a > 1e-5 ) )
+					if( !tileIsPpr || !( max( sNormalRoughness.w - 2.0, 0.0 ) < cutoff ) || !( gs_Trace[tile].a > 1e-5 ) )
 					{
 						continue;
 					}
@@ -942,10 +951,10 @@ float4	SsrResolve( int2 pixel, int2 tileOrigin, float fade, float effRough, floa
 				const float2 dH = float2( h ) - float2( pixel ) * 0.5;
 				const int tile = ( h.y - tileOrigin.y ) * 7 + ( h.x - tileOrigin.x );
 				const float4 sNormalRoughness = gs_NormalRoughness[tile];
-				const bool tileIsPpr = ( sNormalRoughness.w >= 2.0 );
+				const bool tileIsPpr = ( sNormalRoughness.w >= 1.75 );
 				if( isPpr )
 				{
-					if( !tileIsPpr || !( ( sNormalRoughness.w - 2.0 ) < cutoff ) || !( gs_Trace[tile].a > 1e-5 ) )
+					if( !tileIsPpr || !( max( sNormalRoughness.w - 2.0, 0.0 ) < cutoff ) || !( gs_Trace[tile].a > 1e-5 ) )
 					{
 						continue;
 					}
@@ -980,8 +989,8 @@ float4	SsrResolve( int2 pixel, int2 tileOrigin, float fade, float effRough, floa
 	}
 	const int baseTile = ( base.y - tileOrigin.y ) * 7 + ( base.x - tileOrigin.x );
 	const float4 baseNr = gs_NormalRoughness[baseTile];
-	const bool baseIsPpr = ( baseNr.w >= 2.0 );
-	const bool baseClassOk = isPpr ? ( baseIsPpr && ( ( baseNr.w - 2.0 ) < cutoff ) && ( gs_Trace[baseTile].a > 1e-5 ) ) : ( !baseIsPpr && ( baseNr.w < cutoff ) );
+	const bool baseIsPpr = ( baseNr.w >= 1.75 );
+	const bool baseClassOk = isPpr ? ( baseIsPpr && ( max( baseNr.w - 2.0, 0.0 ) < cutoff ) && ( gs_Trace[baseTile].a > 1e-5 ) ) : ( !baseIsPpr && ( baseNr.w < cutoff ) );
 	const float baseDist = gs_Dist[baseTile];
 	const float baseNd = saturate( dot( baseNr.xyz, normal ) );
 	const float baseWn = pow( saturate( ( baseNd - 0.25 ) / 0.75 ), normPow );
@@ -1006,7 +1015,7 @@ float4	SsrResolve( int2 pixel, int2 tileOrigin, float fade, float effRough, floa
 			const int2 nb = clamp( base + kAxial[a], tileOrigin, tileOrigin + 6 );
 			const int nbTile = ( nb.y - tileOrigin.y ) * 7 + ( nb.x - tileOrigin.x );
 			const float4 nbNr = gs_NormalRoughness[nbTile];
-			if( nbNr.w >= 2.0 && ( nbNr.w - 2.0 ) < cutoff && gs_Trace[nbTile].a > 1e-5 && gs_Dist[nbTile] > 0.0 )
+			if( nbNr.w >= 1.75 && max( nbNr.w - 2.0, 0.0 ) < cutoff && gs_Trace[nbTile].a > 1e-5 && gs_Dist[nbTile] > 0.0 )
 			{
 				const float nbNd = saturate( dot( nbNr.xyz, normal ) );
 				const float nbWn = pow( saturate( ( nbNd - 0.25 ) / 0.75 ), normPow );
@@ -1064,8 +1073,8 @@ void main( uint3 dispatchId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
 	if( inView )
 	{
 		const float4 normalRoughness = SsrLoadNormalRoughness( id );
-		isPpr = ( normalRoughness.w >= 2.0 );
-		effRough = isPpr ? ( normalRoughness.w - 2.0 ) : normalRoughness.w;
+		isPpr = ( normalRoughness.w >= 1.75 );
+		effRough = isPpr ? max( normalRoughness.w - 2.0, 0.0 ) : normalRoughness.w;
 		fade = 1.0 - smoothstep( cutoff - g_Ssr.parms0.z, cutoff, effRough );
 		if( fade > 0.0 )							// rough or untagged: nothing more is read
 		{
@@ -1134,7 +1143,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
 			tapDepth = SsrLoadDepth0( s );
 			if( gs_AnyPprWanted != 0u && tapTrace.a > 1e-5 )
 			{
-				const bool sActive = ( tapNormalRoughness.w < cutoff ) || ( tapNormalRoughness.w >= 2.0 && ( tapNormalRoughness.w - 2.0 ) < cutoff );
+				const bool sActive = ( tapNormalRoughness.w < cutoff ) || ( tapNormalRoughness.w >= 1.75 && max( tapNormalRoughness.w - 2.0, 0.0 ) < cutoff );
 				if( !sActive || !( tapDepth > SSR_DEPTH_FAR ) )
 				{
 					[unroll]
@@ -1142,7 +1151,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
 					{
 						const int2 p = min( s + int2( sub & 1, sub >> 1 ), int2( g_Ssr.viewSize.xy ) - 1 );
 						const float4 nrSub = SsrLoadNormalRoughness( p );
-						if( nrSub.w >= 2.0 && ( nrSub.w - 2.0 ) < cutoff )
+						if( nrSub.w >= 1.75 && max( nrSub.w - 2.0, 0.0 ) < cutoff )
 						{
 							const float zSub = SsrLoadDepth0( p );
 							if( zSub > SSR_DEPTH_FAR )

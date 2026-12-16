@@ -31,6 +31,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 struct viewDef_t;
 struct viewLight_t;
 struct fogMediaList_t;
+class idRenderWorldLocal;
 
 static const int LF_KIND_NONE			= 0;
 static const int LF_KIND_SPOT_PROJ		= 1;
@@ -69,14 +70,30 @@ struct lightFroxelViewMedia_t
 	idBounds	worldBounds;
 };
 
+struct lightFroxelEntry_t
+{
+	const viewLight_t*	vLight;
+	int					uniqueId;
+	bool				heroTagged;
+};
+
+struct lightFroxelView_t
+{
+	lightFroxelEntry_t*	entries;
+	int					numEntries;
+};
+
 struct lightCandidate_t
 {
 	const viewLight_t*	vLight;
+	int					uniqueId;
 	int					kind;
 	float				score;
 };
 
-// Thread-safe per-view media summary & eligibility gate (zero function-local static cache).
+// Frontend-only snapshot of view V4 media list and eligible lights (zero backend lightDef reads).
+void R_LightFroxelPrepareView( viewDef_t* viewDef );
+// Thread-safe per-view media summary & frontend eligibility gate (zero function-local static cache).
 void R_LightFroxelComputeViewMedia( const viewDef_t* viewDef, lightFroxelViewMedia_t& outMedia, fogMediaList_t* outV4List = NULL );
 bool R_LightFroxelEligible( const viewDef_t* viewDef, const viewLight_t* vLight, const lightFroxelViewMedia_t& media );
 
@@ -91,14 +108,14 @@ public:
 
 	int					RowForViewLight( const viewLight_t* vLight ) const;
 	bool				RenderedForView( const viewDef_t* viewDef ) const { return m_Rendered && m_RenderedView == viewDef; }
-	bool				IsActive() const { return m_Rendered && m_ActiveRows > 0 && m_Atlas[m_CurAtlas] != nullptr && m_RowsBuffer != nullptr; }
+	bool				IsActive() const { return m_Rendered && m_ActiveRows > 0 && m_Atlas != nullptr && m_RowsBuffer != nullptr; }
 
 	int					ActiveRows() const { return m_ActiveRows; }
-	int					ActiveSlot() const { return m_CurAtlas; }
+	int					ActiveSlot() const { return 0; }
 	int					LastStaticSkips() const { return m_LastStaticSkips; }
 	nvrhi::IBuffer*		RowsBuffer() const { return m_RowsBuffer.Get(); }
-	nvrhi::ITexture*	AtlasTexture() const { return m_Atlas[m_CurAtlas].Get(); }
-	uint64				AtlasBytes() const { return ( m_Atlas[0] && m_Atlas[1] ) ? ( 2ULL * LF_ATLAS_DIM * LF_ATLAS_DIM * LF_ATLAS_SLICES * 2ULL ) : 0ULL; }
+	nvrhi::ITexture*	AtlasTexture() const { return m_Atlas.Get(); }
+	uint64				AtlasBytes() const { return m_Atlas ? ( 1ULL * LF_ATLAS_DIM * LF_ATLAS_DIM * LF_ATLAS_SLICES * 2ULL ) : 0ULL; }
 
 	static bool			ProbeRequested();
 
@@ -120,7 +137,6 @@ private:
 		float			lastSunHalfRange;
 		uint64			lastMediaHash;
 		uint64			lastGeomHash;
-		uint64			lastDispatchSerial;
 		int				convergedFrames;
 	};
 
@@ -160,8 +176,9 @@ private:
 	nvrhi::BindingLayoutHandle		m_FillLayout;
 	nvrhi::ComputePipelineHandle	m_FillPipeline;
 	int								m_FillShaderIndex;
+	bool							m_WarnedUnsupported;
 
-	nvrhi::TextureHandle			m_Atlas[2];			// Lazy 512x512x32 R16F ping-pong textures (32.00 MiB active, 0 B idle)
+	nvrhi::TextureHandle			m_Atlas;			// Lazy 512x512x32 R16F single in-place UAV atlas (16.00 MiB active, 0 B idle)
 	nvrhi::BufferHandle				m_RowsBuffer;		// Lazy 64 x 128 B lightFroxelRow_t
 	nvrhi::BufferHandle				m_FillExtraBuffer;	// Lazy 64 x 64 B ray reconstruction params
 	nvrhi::BufferHandle				m_TileWorkBuffer;	// Lazy uint4[4096] tile group dispatch list
@@ -177,25 +194,26 @@ private:
 	nvrhi::TextureHandle			m_DummyStirTex;
 	nvrhi::BufferHandle				m_DummyStirMetaBuf;
 
-	nvrhi::BindingSetHandle			m_FillSets[2];
-	nvrhi::IResource*				m_FillSetKeys[2][10];
+	nvrhi::BindingSetHandle			m_FillSet;
+	nvrhi::IResource*				m_FillSetKey[9];
 
-	fogMediaList_t*					m_V4List;
 	tileSlot_t						m_Tiles[LF_MAX_ROWS];
 	bool							m_GridUsed[LF_GRID_CELLS][LF_GRID_CELLS];
 	rowMapping_t					m_RowMappings[LF_MAX_ROWS];
+	lightFroxelRow_t				m_LastUploadedRows[LF_MAX_ROWS];
+	int								m_UploadedRowCount;
+	bool							m_RowsUploaded;
 	idList<lightCandidate_t>		m_Candidates;
 	int								m_ActiveRows;
-	int								m_CurAtlas;
 	int								m_LastTileSize;
 	int								m_IdleFrames;
 	int								m_LastStaticSkips;
 	uint64							m_LastGlobalMediaHash;
-	uint64							m_DispatchSerial;
 	int								m_LastViewTimeMs;
 	bool							m_HasLastViewTime;
 	bool							m_Rendered;
 	const viewDef_t*				m_RenderedView;
+	const idRenderWorldLocal*		m_LastWorld;
 
 	// Deferred NUM_FRAME_DATA staging readback for lightFroxelProbe
 	nvrhi::TextureHandle			m_ProbeStrip;

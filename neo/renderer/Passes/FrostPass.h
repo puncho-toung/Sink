@@ -38,6 +38,7 @@ public:
 	FrostPass( nvrhi::IDevice* device, CommonRenderPasses* commonPasses );
 	~FrostPass();
 
+	void				BeginFrame();
 	nvrhi::ITexture*	Render( nvrhi::ICommandList* commandList,
 								const viewDef_t* viewDef,
 								nvrhi::ITexture* sourceTexture,
@@ -48,6 +49,7 @@ public:
 	void				ReleaseImages();
 
 private:
+	void				ReleaseChain( bool dropBackendBindings );
 	bool				EnsureChain( int srcTexW, int srcTexH );
 	bool				EnsureFirstSet( nvrhi::ITexture* sourceTexture );
 	void				DrawMip( nvrhi::ICommandList* commandList,
@@ -62,6 +64,8 @@ private:
 	nvrhi::Format					m_ChainFormat;
 	bool							m_Dead;
 	bool							m_ChainFresh;
+	bool							m_UsedThisFrame;
+	int								m_IdleFrames;
 
 	nvrhi::ShaderHandle				m_VS;
 	nvrhi::ShaderHandle				m_FirstPS;

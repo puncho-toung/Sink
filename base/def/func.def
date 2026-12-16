@@ -312,6 +312,27 @@ entityDef func_static {
 	"editor_usage2" "Prefer func_group for unreferenced brush detail. spawnSkipStatics may omit inlined collision-free, unnamed or auto-named unreferenced models; solid inlined models retain their entity for collision."
 }
 
+entityDef func_cloth {
+	"editor_color"				"0.75 0.5 0.25"
+	"editor_mins"				"?"
+	"editor_maxs"				"?"
+	"editor_usage"				"Turn one thin brush into a hanging cloth panel, drawing only. The panel lies midway between the brush's two largest faces, which give its materials and texture alignment. Never solid: players, monsters and shots pass through; bodies push it. Needs a unique name. Stays flat when cloth quality is Off."
+	"editor_var name"			"Unique entity name (required; names the inline model and capture record)."
+	"editor_var cloth_pin"		"Space-separated tokens: top, bottom, left, right, top_left, top_right, bottom_left, bottom_right, or @entityname (default top)."
+	"editor_int cloth_pin_step"	"Integer 1..15; edge pin stride along the edge, always pinning the last vertex (default 1)."
+	"editor_float cloth_density"	"Areal density in lb/u^2 in [1/4096, 1/4] (default 0.00390625)."
+	"editor_float cloth_bend"	"Bend compliance in s^2/lb in [0, 1/16] (default 0.001953125)."
+	"editor_var cloth_wind"		"World-space air velocity vector in u/s, magnitude <= 256 (default 0 0 0)."
+	"editor_bool cloth_backing"	"1 asks for an independent CPU-opaque backing check; 0 disables (default 0)."
+	"spawnclass"				"idFuncCloth"
+	"cloth_pin"					"top"
+	"cloth_pin_step"			"1"
+	"cloth_density"				"0.00390625"
+	"cloth_bend"				"0.001953125"
+	"cloth_wind"				"0 0 0"
+	"cloth_backing"				"0"
+}
+
 entityDef func_shaking {
 	"editor_color"				"0 .5 .8"
 	"editor_mins"				"-12 -12 -12"

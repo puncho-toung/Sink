@@ -418,14 +418,15 @@ void FroxelLgAccumColor( float3 colorP, float3 colorN, float factor, float minWa
 
 float3 FroxelVolumetricAmbient( float3 posRel, float3 viewDir )
 {
+	const float3 unitViewDir = normalize( viewDir );
 	if( froxel.lgParms.x <= 0.5 )
 	{
-		return FroxelAmbient( viewDir );
+		return FroxelAmbient( unitViewDir );
 	}
 	const int area = FroxelLgFindArea( posRel );
 	if( area < 0 )
 	{
-		return FroxelAmbient( viewDir );
+		return FroxelAmbient( unitViewDir );
 	}
 	float3 frac;
 	const int3 cell = FroxelLgGridCoord( area, posRel, frac );
@@ -436,7 +437,7 @@ float3 FroxelVolumetricAmbient( float3 posRel, float3 viewDir )
 	const float4 atlas = froxel.lgAtlas[ area ];
 	const float minWallSum = froxel.lgParms.z;
 
-	const float3 sampleDir = normalize( ( froxel.viewForward.w >= 0.0 ) ? viewDir : -viewDir );
+	const float3 sampleDir = ( froxel.viewForward.w >= 0.0 ) ? unitViewDir : -unitViewDir;
 	const float dirMix = saturate( 1.5 * abs( froxel.viewForward.w ) );
 	const bool needOpp = dirMix < 0.999;
 
@@ -532,7 +533,7 @@ float3 FroxelVolumetricAmbient( float3 posRel, float3 viewDir )
 	const bool hasN = needOpp && ( wN > 1e-6 );
 	if( !hasP && !hasN )
 	{
-		return FroxelAmbient( viewDir );
+		return FroxelAmbient( unitViewDir );
 	}
 	if( hasP && wP < 0.9999 )
 	{

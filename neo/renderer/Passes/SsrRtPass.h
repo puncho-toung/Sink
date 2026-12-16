@@ -288,8 +288,7 @@ private:
 	struct rtModelBucket_t
 	{
 		nvrhi::rt::AccelStructHandle	blas;
-		nvrhi::BufferHandle				blasVertBuf;
-		nvrhi::BufferHandle				blasIndexBuf;
+		nvrhi::BufferHandle				blasIndexBuf;	// kept for animated buckets only; static build inputs are retired post-build
 		idBounds						localBounds;
 		idList<uint32, TAG_RENDER>		localSurfaces;
 		uint32							firstTriangle;
@@ -375,7 +374,7 @@ private:
 	uint32			RegisterImage( idImage* image, idImage* fallback, nvrhi::ICommandList* commandList, bool strictFallback );
 	int				RegisterCube( idImage* image, nvrhi::ICommandList* commandList );
 	int				FindCachedModel( uint64 modelId, uint32 geomGen, const idMaterial* customShader, const idDeclSkin* customSkin ) const;
-	rtModelEntry_t*	BuildModelFromPayload( const ssrRtModelPayload_t& payload, nvrhi::ICommandList* commandList );
+	rtModelEntry_t*	BuildModelFromPayload( const ssrRtModelPayload_t& payload, nvrhi::ICommandList* commandList, int retireSlot );
 	void			RetireRetiredSlot( int slot );
 	bool			UploadScenePools( nvrhi::ICommandList* commandList );
 	bool			EnsurePerFrameBuffers( uint32 maxMissPixels, uint32 instCount, uint32 lightCount, uint32 gridAreaCount,
@@ -519,7 +518,9 @@ private:
 	nvrhi::rt::AccelStructHandle	m_Tlas[SSR_RT_RING_SLOTS];
 	nvrhi::rt::AccelStructBuildFlags m_TlasBuildFlags[SSR_RT_RING_SLOTS];
 	uint32							m_TlasCapacity[SSR_RT_RING_SLOTS];
-	uint64							m_TlasHash[SSR_RT_RING_SLOTS];
+	uint64							m_TlasBlasEpoch[SSR_RT_RING_SLOTS];
+	uint64							m_TlasAnimEpoch[SSR_RT_RING_SLOTS];
+	idList<nvrhi::rt::InstanceDesc, TAG_RENDER> m_TlasInstCache[SSR_RT_RING_SLOTS];
 	bool							m_TlasBuilt[SSR_RT_RING_SLOTS];
 
 	// Stage 0 per-subpass GPU timer queries (lazy-allocated when r_ssrRtProfile 1)

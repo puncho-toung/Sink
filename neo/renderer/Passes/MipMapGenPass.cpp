@@ -119,8 +119,12 @@ MipMapGenPass::MipMapGenPass(
 	// Shader
 	assert( mode >= 0 && mode <= MODE_MINMAX );
 
-	auto mipmapShaderInfo = renderProgManager.GetProgramInfo( BUILTIN_MIPMAPGEN_CS );
+	auto mipmapShaderInfo = renderProgManager.GetProgramInfo( ( uint8_t )mode == MODE_COLOR ? BUILTIN_MIPMAPGEN_COLOR_CS : BUILTIN_MIPMAPGEN_CS );
 	m_Shader = mipmapShaderInfo.cs;
+	if( !m_Shader )
+	{
+		return;
+	}
 
 	// Determine if push constants can be used
 	size_t pcSize = sizeof( MipmmapGenConstants );
@@ -221,6 +225,10 @@ MipMapGenPass::MipMapGenPass(
 void MipMapGenPass::Dispatch( nvrhi::ICommandList* commandList, int maxLOD )
 {
 	assert( m_Texture );
+	if( !IsValid() || m_Texture == nullptr )
+	{
+		return;
+	}
 
 	uint nmipLevels = m_Texture->getDesc().mipLevels;
 	if( maxLOD > 0 && maxLOD < ( int )nmipLevels )

@@ -59,6 +59,15 @@ void main( PS_IN fragment, out PS_OUT result )
 	const int2 fullPx = clamp( int2( fullPos ), vpMin, vpMax );
 #endif
 
+	// Compute UV and screen-space gradients before conditional depth discard (Vulkan 1.2 OpKill terminates helper lanes)
+	float2 uv = fragment.texcoord0.xy;
+	if( g_AvboitView.psxDistortions.z > 0.0 )
+	{
+		uv /= fragment.texcoord0.z;
+	}
+	const float2 uvDdx = ddx( uv );
+	const float2 uvDdy = ddy( uv );
+
 #if !AVBOIT_ADDITIVE && ( !defined( USE_MSAA_DEPTH ) || !USE_MSAA_DEPTH )
 	const float sceneDeviceZ = t_CurrentDepth.Load( int3( fullPx, 0 ) );
 	#if ID_REVERSED_Z
@@ -74,13 +83,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	#endif
 #endif
 
-	float2 uv = fragment.texcoord0.xy;
-	if( g_AvboitView.psxDistortions.z > 0.0 )
-	{
-		uv /= fragment.texcoord0.z;
-	}
-
-	const float4 rawColor = t_BaseColor.Sample( s_Material, uv ) * fragment.color;
+	const float4 rawColor = t_BaseColor.SampleGrad( s_Material, uv, uvDdx, uvDdy ) * fragment.color;
 	clip( rawColor.a - draw.alphaTestParms.x );
 	float4 color = sRGBAToLinearRGBA( rawColor );
 

@@ -3269,26 +3269,29 @@ fallback ), as the load names it. WP-J12c: for a normal map uploaded from a pack
 */
 static bool R_NormalVarianceLoadSideFor( const idImage* image, idBinaryImage& side )
 {
-	for( int mode = image->GetOpts().mipFilter ? 1 : 0; mode >= 0; mode-- )
+	for( int hpTry = image->IsHighPrecisionNormal() ? 1 : 0; hpTry >= 0; hpTry-- )
 	{
-		idStr generatedName = image->GetName();
-		idImage::GetGeneratedName( generatedName, TD_BUMP, CF_2D, mode );
-		if( image->NormalVariancePacked() )
+		for( int mode = image->GetOpts().mipFilter ? 1 : 0; mode >= 0; mode-- )
 		{
-			side.SetName( generatedName );
-			nvBaseFile_t baseFile;
-			if( R_NormalVarianceLoadBase( side, FILE_NOT_FOUND_TIMESTAMP, baseFile, true ) != FILE_NOT_FOUND_TIMESTAMP && baseFile.packVersion > 0 )
+			idStr generatedName = image->GetName();
+			idImage::GetGeneratedName( generatedName, TD_BUMP, CF_2D, mode, 0, hpTry != 0 );
+			if( image->NormalVariancePacked() )
+			{
+				side.SetName( generatedName );
+				nvBaseFile_t baseFile;
+				if( R_NormalVarianceLoadBase( side, FILE_NOT_FOUND_TIMESTAMP, baseFile, true ) != FILE_NOT_FOUND_TIMESTAMP && baseFile.packVersion > 0 )
+				{
+					return true;
+				}
+				continue;
+			}
+			idStr sideName;
+			R_NormalVarianceSideName( sideName, generatedName );
+			side.SetName( sideName );
+			if( side.LoadFromGeneratedFile( FILE_NOT_FOUND_TIMESTAMP ) != FILE_NOT_FOUND_TIMESTAMP && side.GetFileHeader().colorFormat == CFM_NORMAL_DXT5_NV )
 			{
 				return true;
 			}
-			continue;
-		}
-		idStr sideName;
-		R_NormalVarianceSideName( sideName, generatedName );
-		side.SetName( sideName );
-		if( side.LoadFromGeneratedFile( FILE_NOT_FOUND_TIMESTAMP ) != FILE_NOT_FOUND_TIMESTAMP && side.GetFileHeader().colorFormat == CFM_NORMAL_DXT5_NV )
-		{
-			return true;
 		}
 	}
 	return false;
@@ -3774,12 +3777,15 @@ CONSOLE_COMMAND( normalVarianceProbe, "WP-J12: normalVarianceProbe <normal map> 
 	idStr generatedName;
 	bool found = false;
 	nvBaseFile_t baseFile;		// WP-J12c
-	for( int mode = ( image_mipFilter.GetInteger() != 0 ) ? 1 : 0; mode >= 0 && !found; mode-- )
+	for( int hpTry = image_highPrecisionNormals.GetBool() ? 1 : 0; hpTry >= 0 && !found; hpTry-- )
 	{
-		generatedName = imageName;
-		idImage::GetGeneratedName( generatedName, TD_BUMP, CF_2D, mode );
-		base.SetName( generatedName );
-		found = ( R_NormalVarianceLoadBase( base, FILE_NOT_FOUND_TIMESTAMP, baseFile, true ) != FILE_NOT_FOUND_TIMESTAMP );
+		for( int mode = ( image_mipFilter.GetInteger() != 0 ) ? 1 : 0; mode >= 0 && !found; mode-- )
+		{
+			generatedName = imageName;
+			idImage::GetGeneratedName( generatedName, TD_BUMP, CF_2D, mode, 0, hpTry != 0 );
+			base.SetName( generatedName );
+			found = ( R_NormalVarianceLoadBase( base, FILE_NOT_FOUND_TIMESTAMP, baseFile, true ) != FILE_NOT_FOUND_TIMESTAMP );
+		}
 	}
 	if( !found )
 	{

@@ -49,6 +49,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "Passes/FrostPass.h"			// WP-J15 ( Wave 4C )
 #include "Passes/AvboitPass.h"			// WP-R8 ( Wave 4D )
 #include "Passes/FxVolumePass.h"		// WP-SPRITE-FX ( Stage 4 )
+#include "Passes/FractalMaterialPass.h"	// GX6: procedural fractal material
+#include "Passes/ClothPass.h"			// GX1: GPU XPBD cloth pass
 #include "Passes/GtaoPass.h"			// GTAO ( 2026-12-03 )
 
 #include "PipelineCache.h"
@@ -484,12 +486,14 @@ private:
 	int								aoDumpSize[2];
 	bool							aoDumpIsRGBA8;			// WP-R6: extract .a when dumping RGBA8_UNORM bent-normal _ao0
 	bool							gtaoBentNormalForView;	// WP-R6: true when _ao0 holds valid bent normals for the active view
+	bool							aoImageIsRgba8ForView;	// WP-R6: cached _ao0 RGBA8_UNORM format check latched per view
 	// ---- GTAO end ----
 	// ---- WP-DEC1 ( Wave 3A / H5 ): lazy scratch copy for roughness read-modify-write decal stamps ----
 	nvrhi::TextureHandle			decalNormalsScratch;
 	// ---- END WP-DEC1 ----
 	// ---- WP-R7 ( Wave 3B ): 32x32x8 RG16F 3D cone EnvBRDF LUT bound at t25 ----
 	nvrhi::TextureHandle			brdfConeLut;
+	bool							brdfConeLutTried;
 	void							EnsureBrdfConeLut();
 	// ---- END WP-R7 ----
 	// ---- X0: renderer upgrade seams ----
@@ -533,6 +537,7 @@ private:
 	// Wave 4 (H8a): per-view cached blood SSR matrices/parms (cleared on DrawViewInternal entry)
 	const viewDef_t*				bloodViewCached;
 	bool							bloodPrevClipComputed;
+	bool							bloodPrevClipIsPreTrans;
 	idVec4							bloodProbeMins;
 	idVec4							bloodProbeMaxs;
 	idVec4							bloodProbeCenter;
@@ -573,13 +578,24 @@ private:
 	nvrhi::ITexture*				refractSceneTex;
 	nvrhi::ITexture*				refractFrostTex;
 	bool							refractPassDrew;
+	bool							glassSavedViewParmsValid;
+	float							glassSavedProjMatrixW[4];
+	float							glassSavedPsxDistortions[4];
+	float							glassSavedShading[4];
+	float							glassSavedShadingTune[4];
+	bool							heroMirrorUsedThisFrame;	// WP-J25: _mirrorRender0 captured or sampled this frame
+	int								heroMirrorIdleFrames;		// WP-J25: consecutive frames without _mirrorRender0 use before purge
 	bool							DrawRefractPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, const int stereoEye, const idVec2& frostMinUV, const idVec2& frostMaxUV, const idVec2& frostMip0InvSize, const idVec2& frostUvScale );
+	void							RestoreGlassSavedViewParms();
+	void							SetupGlassPbrViewParms( const viewDef_t* viewDef, const idVec2& frostMinUV, const idVec2& frostMaxUV, const idVec2& frostMip0InvSize, const idVec2& frostUvScale, bool& outListsActive, bool& outSsrActive, bool& outProbesActive );
+	void							DrawGlassPbrSurface( const drawSurf_t* surf, const int stereoEye, bool noSceneCopy, bool listsActive, bool ssrActive, bool probesActive );
 	// ---- END WP-J15 & WP-J25 ----
 	// ---- WP-R8 ( Wave 4D ): scoped monochrome particleQuads AVBOIT ----
 	AvboitPass*						avboitPass;
 	friend class AvboitPass;
 	bool							avboitRanThisView;
 	bool							avboitDistortionValid;
+	bool							hiZValidThisView;
 	idVec4							avboitDistortionParms;
 	// ---- END WP-R8 ----
 	// ---- WP-SPRITE-FX ( Stage 4 ): placeable 3D FX volumes & post-Forward+ distortion pass ----
@@ -587,6 +603,12 @@ private:
 	friend class FxVolumePass;
 	void							DrawFxVolumePass( const viewDef_t* _viewDef, bool hiZBuiltThisView );
 	// ---- END WP-SPRITE-FX ----
+	// ---- GX6: 5-mip GPU fractal material pass ----
+	FractalMaterialPass*			fractalMaterialPass;
+	// ---- END GX6 ----
+	// ---- GX1: GPU XPBD cloth simulation pass ----
+	ClothPass*						clothPass;
+	// ---- END GX1 ----
 	// ---- TRACK K ( review K-b, stage 2, 4 ): a portal sky was captured into its own picture in this frame ( CopyRender;
 	// cleared at the frame's start ), the picture holds a capture of this map ( portalSkyValid: cleared at a map load whose
 	// frame captured none ), and the stage being bound belongs to a material of sort portalSky: its _currentRender is that

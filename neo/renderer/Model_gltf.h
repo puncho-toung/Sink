@@ -95,7 +95,7 @@ public:
 	}
 
 private:
-	void						UpdateSurface( const struct renderEntity_s* ent, const idJointMat* entJoints, const idJointMat* entJointsInverted, modelSurface_t* surf, const modelSurface_t& sourceSurf );
+	void						UpdateSurface( const struct renderEntity_s* ent, const idBounds& jointBounds, const idJointMat* entJointsInverted, modelSurface_t* surf, const modelSurface_t& sourceSurf );
 	void						DrawJoints( const struct renderEntity_s* ent, const viewDef_t* view );
 
 	int							rootID;

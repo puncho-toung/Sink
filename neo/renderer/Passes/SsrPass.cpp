@@ -366,6 +366,11 @@ bool SsrPass::ColorValidFor( int frameIndex, int renderWidth, int renderHeight )
 	return m_ColorFrame >= 0 && m_ColorFrame == frameIndex - 1 && m_RenderSize[0] == renderWidth && m_RenderSize[1] == renderHeight;
 }
 
+bool SsrPass::ColorValidForCurrent( int frameIndex, int renderWidth, int renderHeight ) const
+{
+	return m_ColorFrame >= 0 && m_ColorFrame == frameIndex && m_RenderSize[0] == renderWidth && m_RenderSize[1] == renderHeight;
+}
+
 /*
 ========================
 SsrPass::MakeImages

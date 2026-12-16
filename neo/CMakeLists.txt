@@ -470,6 +470,7 @@ if(OPTICK)
 endif()
 
 add_subdirectory(idlib)
+add_subdirectory(sinkx)
 
 if(USE_INTRINSICS_SSE)
 	add_subdirectory(libs/moc)
@@ -696,6 +697,7 @@ set(GAMED3XP_INCLUDES
 	d3xp/Misc.h
 	d3xp/MediaVolumeEntity.h	# TRACK M ( WP-B1 ): func_mediavolume, a fog placement
 	d3xp/FxVolumeEntity.h		# WP-SPRITE-FX ( Stage 4 ): fx_volume / func_fx_volume
+	d3xp/FuncCloth.h			# GX1-2: brush-authored GPU cloth panel
 	d3xp/Moveable.h
 	d3xp/Mover.h
 	d3xp/MultiplayerGame.h
@@ -742,6 +744,7 @@ set(GAMED3XP_SOURCES
 	d3xp/Misc.cpp
 	d3xp/MediaVolumeEntity.cpp	# TRACK M ( WP-B1 )
 	d3xp/FxVolumeEntity.cpp		# WP-SPRITE-FX ( Stage 4 )
+	d3xp/FuncCloth.cpp			# GX1-2: brush-authored GPU cloth panel
 	d3xp/Moveable.cpp
 	d3xp/Mover.cpp
 	d3xp/MultiplayerGame.cpp

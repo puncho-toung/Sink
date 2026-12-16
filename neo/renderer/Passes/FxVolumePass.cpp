@@ -118,6 +118,7 @@ static nvrhi::ITexture* FxResolveSlotTexture( nvrhi::ICommandList* commandList,
 FxVolumePass::FxVolumePass( nvrhi::IDevice* device, CommonRenderPasses* commonPasses )
 	: m_Device( device )
 	, m_CommonPasses( commonPasses )
+	, m_WorldSerial( R_FxVolumesWorldSerial() )
 	, m_Dead( false )
 	, m_CachedHdrColor( NULL )
 	, m_CachedColorFormat( nvrhi::Format::UNKNOWN )
@@ -161,6 +162,20 @@ FxVolumePass::FxVolumePass( nvrhi::IDevice* device, CommonRenderPasses* commonPa
 FxVolumePass::~FxVolumePass()
 {
 	ReleaseImages();
+}
+
+void FxVolumePass::BeginFrame( uint32 worldSerial )
+{
+	if( worldSerial != m_WorldSerial )
+	{
+		m_WorldSerial = worldSerial;
+		ReleaseImages();
+	}
+}
+
+void FxVolumePass::ClearBindingCache()
+{
+	m_BindingCache.Clear();
 }
 
 void FxVolumePass::ReleaseImages()
@@ -254,6 +269,13 @@ void FxVolumePass::Render( nvrhi::ICommandList* commandList,
 		return;
 	}
 
+	// Keep binding-set cache bounded so evicted/reloaded effect textures do not accumulate indefinitely
+	static const int FX_BINDING_CACHE_MAX = 256;
+	if( m_BindingCache.Num() > FX_BINDING_CACHE_MAX )
+	{
+		m_BindingCache.Clear();
+	}
+
 	nvrhi::ITexture* blackTex = ( globalImages->blackImage != NULL ) ? globalImages->blackImage->GetTextureHandle().Get() : m_CommonPasses->m_BlackTexture.Get();
 	if( blackTex == NULL )
 	{
@@ -290,6 +312,7 @@ void FxVolumePass::Render( nvrhi::ICommandList* commandList,
 
 	idVec4 drawnRects[MAX_FX_VIEW_VOLUMES];
 	int numDrawnRects = 0;
+	bool hasSceneCopy = false;
 
 	auto copySceneColor = [&]()
 	{
@@ -322,9 +345,11 @@ void FxVolumePass::Render( nvrhi::ICommandList* commandList,
 				break;
 			}
 		}
-		if( numDrawnRects == 0 || overlapsPrevious )
+		if( !hasSceneCopy || overlapsPrevious )
 		{
 			copySceneColor();
+			hasSceneCopy = true;
+			numDrawnRects = 0;
 		}
 
 		bool hasSprite = false, spriteYCoCg = false, spriteNorm = false;

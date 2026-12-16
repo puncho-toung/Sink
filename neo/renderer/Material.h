@@ -435,6 +435,7 @@ typedef enum
 	MF_CAUSTICS					= BIT( 23 ),
 	MF_SLOT						= BIT( 24 ),
 	// ---- END WP-J16 & WP-SLOT ----
+	MF_GLASS_PBR				= BIT( 25 ), // Unified Source-caliber + 3D volumetric PBR glass
 	// ---- WP-RETRO ( Wave 1A ): the keyword "retroreflective" ( Portsmouth et al., JCGT 2026 ): the material's
 	// specular takes the minimal retroreflective microfacet lobe when r_retroreflective is on ----
 	MF_RETROREFLECTIVE			= BIT( 26 ),
@@ -502,6 +503,56 @@ enum materialTransClass_t : byte
 	TRANS_GLASS	= 4
 };
 
+// Unified Source-caliber + 3D volumetric architectural glass regimes & collapsed stage metadata
+enum glassNormalRegime_t : byte
+{
+	GLASS_NORM_NONE			= 0, // *_nvp flat pane without a refraction normal map
+	GLASS_NORM_VP1_ARCH		= 1, // legacy textures/sfx/vp1 on glass -> analytic float-glass bow + smudge micro-relief
+	GLASS_NORM_CRACK_SHARD	= 2, // breakyglass1..3 -> crack/facet normal refraction + fracture glints
+	GLASS_NORM_CUSTOM_WARP	= 3  // glasswarp / custom glass normal map
+};
+
+enum glassMaskEncoding_t : byte
+{
+	GLASS_MASK_NONE			= 0,
+	GLASS_MASK_MAKEALPHA	= 1, // Image_program makeAlpha(): RGB=1, smudge luminance in .a (glass1/glass2)
+	GLASS_MASK_CRACK_ALPHA	= 2, // makeAlpha() of a crack normal map (breakyglass1..3): edge-derived roughness/scatter
+	GLASS_MASK_RMAO			= 3  // PBR _rmao texture: .r = roughness
+};
+
+enum glassDirtMode_t : byte
+{
+	GLASS_DIRT_NONE			= 0,
+	GLASS_DIRT_FILTER		= 1, // blend filter grime stage (outdoor_glass1fx)
+	GLASS_DIRT_DIFFUSE		= 2  // folded SL_DIFFUSE tint/pattern stage (glass3 chiglass1blue_d, gridglass*)
+};
+
+struct glassPbrParms_t
+{
+	idImage*			normalImage;
+	idImage*			maskImage;
+	idImage*			dirtImage;
+	idImage*			vertexMaskImage;
+	idImage*			customCubeImage;
+	uint32				collapsedStageMask;	// bitmask (stage < 32) absorbed into unified glass draw
+	int8				primaryStage;		// refractStageIndex (Pattern A) or reflectStage (Pattern B *_nvp)
+	int8				normalStageIndex;
+	int8				maskStageIndex;
+	int8				dirtStageIndex;
+	int8				tintStageIndex;		// stage carrying Parm0..2 / vertexColor
+	float				slabThickness;
+	float				ior;
+	float				dispersion;
+	float				normalScale;
+	float				baseRoughness;
+	glassNormalRegime_t	normalRegime;
+	glassMaskEncoding_t	maskEncoding;
+	glassDirtMode_t		dirtMode;
+	bool				hasRefractStage;	// true = heatHaze/refract glass, false = *_nvp non-refract
+	bool				useVertexColor;		// true when shards/reflect stage uses vertexColor
+	bool				useCustomCube;		// true for custom non-generic cubemap (e.g. env/mc_scanner2)
+};
+
 // WP-SSS0/1 ( Wave 4B ): Kulla-Conty CPU-precomputed subsurface profile matching GPU t_SssProfiles ( 64 bytes )
 struct sssProfile_t
 {
@@ -511,6 +562,36 @@ struct sssProfile_t
 	idVec4	color_mode;		// xyz = artist diffuse scatter color (Cr, Cg, Cb), w = 1.0 when subsurface active else 0.0
 };
 static_assert( sizeof( sssProfile_t ) == 64, "sssProfile_t must be 64 bytes" );
+
+// ---- GX6: GPU procedural fractal material declaration ( 24 bytes, nullable pointer on idMaterial ) ----
+enum fractalMode_t : byte
+{
+	FRACTAL_MODE_JULIA		= 0,
+	FRACTAL_MODE_MANDELBROT	= 1
+};
+
+enum fractalPalette_t : byte
+{
+	FRACTAL_PALETTE_EMBER	= 0,
+	FRACTAL_PALETTE_MONO	= 1
+};
+
+struct fractalDecl_t
+{
+	int16	a[2];			// Julia start endpoint C_A in Q12 ([-4096, 4096])
+	int16	b[2];			// Julia end endpoint C_B in Q12 ([-4096, 4096])
+	int16	center[2];		// Complex plane center in Q12 ([-8192, 8192])
+	uint16	halfSpan;		// Complex plane half-span in Q12 ([16, 8192])
+	uint16	periodMs;		// Ping-pong period in ms: 0 or 200..60000 (step 200)
+	uint16	stageIndex;		// Resolved unique ordinary ambient stage index
+	byte	mode;			// fractalMode_t
+	byte	palette;		// fractalPalette_t
+	byte	iterations;		// Iteration limit [1, 32]
+	byte	zero;			// 0 when valid; non-zero sentinel during parse failure cleanup
+	uint16	zeroTail;
+};
+static_assert( sizeof( fractalDecl_t ) == 24, "fractalDecl_t must be 24 bytes" );
+// ---- END GX6 ----
 
 // contents flags, NOTE: make sure to keep the defines in doom_defs.script up to date with these!
 typedef enum
@@ -696,6 +777,9 @@ public:
 	// get the first bump map stage, or NULL if not present.
 	// used for bumpy-specular
 	const shaderStage_t* GetBumpStage() const;
+
+	// get the first specular / RMAO map stage, or NULL if not present.
+	const shaderStage_t* GetSpecularStage() const;
 
 	// returns true if the material will draw anything at all.  Triggers, portals,
 	// etc, will not have anything to draw.  A not drawn surface can still castShadow,
@@ -1282,12 +1366,42 @@ public:
 		return ssrBloodStage;
 	}
 	bool				HasActiveSsrBloodStage( const float* regs ) const;
+	bool				HasSsrGlassStage() const
+	{
+		return ssrGlassStage;
+	}
+	bool				HasActiveSsrGlassStage( const float* regs ) const;
+	// Dedicated forward glass SSR: translucent SURFTYPE_GLASS with 'ssr' routes reflect/reflect2 stages through BumpyEnvironment2[_SSR]
+	bool				IsGlassSsr() const
+	{
+		return GetSurfaceType() == SURFTYPE_GLASS && TestMaterialFlag( MF_SSR ) && Coverage() == MC_TRANSLUCENT;
+	}
+	// Unified Source-caliber + 3D volumetric PBR glass
+	bool				IsGlassPbr() const
+	{
+		return TestMaterialFlag( MF_GLASS_PBR );
+	}
+	const glassPbrParms_t& GetGlassPbrParms() const
+	{
+		return glassPbrParms;
+	}
 	// ---- TRACK K end ----
 	// WP-J21: the material's own glow word ( glowKey_t ); each stage's mark is in shaderStage_t::glowMark
 	int					GetGlowKey() const
 	{
 		return glowKey;
 	};
+	// ---- GX6: GPU fractal map declaration ----
+	bool				HasFractalMap() const
+	{
+		return fractalDecl != NULL && fractalDecl->zero == 0;
+	}
+	const fractalDecl_t* GetFractalDecl() const
+	{
+		return HasFractalMap() ? fractalDecl : NULL;
+	}
+	static int			GetLoadedFractalMaterialCount();
+	// ---- END GX6 ----
 	void				AddReference();
 
 	// motorsep 11-23-2014; material LOD keys that define what LOD iteration the surface falls into
@@ -1431,6 +1545,7 @@ private:
 	bool				readsSceneCopy;		// TRACK J ( WP-J32 ): ReadsSceneCopy
 	bool				readsCurrentRender;	// stage references _currentRender
 	bool				ssrBloodStage;		// TRACK K ( WP-K6 ): HasSsrBloodStage
+	bool				ssrGlassStage;		// Dedicated forward glass SSR: HasSsrGlassStage
 	bool				canForwardList;		// F11 Phase 1: single static interaction eligible for forward light lists
 	int					refCount;
 	int					glowKey;			// WP-J21: the material's word, glowKey_t
@@ -1489,9 +1604,13 @@ private:
 	short				refractMirrorWidth;
 	short				refractMirrorHeight;
 	// ---- END WP-J15 & WP-J25 ----
+	glassPbrParms_t		glassPbrParms;
 	// ---- WP-SPRITE-FX ( Stage 4 ) ----
 	fxVolumeSpec_t*		fxVolumeSpec;			// NULL for normal materials; freed in FreeData()
 	// ---- END WP-SPRITE-FX ----
+	// ---- GX6: GPU fractal material ----
+	fractalDecl_t*		fractalDecl;			// NULL for normal materials; freed in FreeData()
+	// ---- END GX6 ----
 };
 
 typedef idList<const idMaterial*, TAG_MATERIAL> idMatList;

@@ -33,6 +33,7 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "Model_obj.h"
+#include <cmath>
 
 /*
 ======================================================================
@@ -166,13 +167,31 @@ objModel_t* OBJ_Parse( const char* fileName, const char* objFileBuffer, int leng
 			bool expDigits = false;
 			while( *s >= '0' && *s <= '9' )
 			{
-				expVal = expVal * 10 + ( *s - '0' );
+				if( expVal < 400 )
+				{
+					expVal = expVal * 10 + ( *s - '0' );
+				}
 				expDigits = true;
 				s++;
 			}
 			if( expDigits )
 			{
-				val *= pow( 10.0, expNeg ? -expVal : expVal );
+				if( expVal >= 350 )
+				{
+					if( expNeg || val == 0.0 )
+					{
+						val = 0.0;
+					}
+					else
+					{
+						if( outEnd ) *outEnd = s;
+						return 0.0f;
+					}
+				}
+				else
+				{
+					val *= pow( 10.0, expNeg ? -expVal : expVal );
+				}
 			}
 			else
 			{
@@ -180,7 +199,13 @@ objModel_t* OBJ_Parse( const char* fileName, const char* objFileBuffer, int leng
 			}
 		}
 		if( outEnd ) *outEnd = s;
-		return ( float )( neg ? -val : val );
+		const double signedVal = neg ? -val : val;
+		if( !std::isfinite( signedVal ) )
+		{
+			return 0.0f;
+		}
+		const float result = ( float )signedVal;
+		return std::isfinite( result ) ? result : 0.0f;
 	};
 
 	struct objFaceCorner_t
@@ -188,6 +213,7 @@ objModel_t* OBJ_Parse( const char* fileName, const char* objFileBuffer, int leng
 		int v, vt, vn;
 	};
 	idList<objFaceCorner_t> poly;
+	idList<idStr> warnedDirectives;
 
 	const char* cur = objFileBuffer;
 	const char* end = objFileBuffer + length;
@@ -373,7 +399,20 @@ objModel_t* OBJ_Parse( const char* fileName, const char* objFileBuffer, int leng
 		}
 		else
 		{
-			common->Warning( "OBJ_Parse(%s): ignoring unknown directive '%s'", fileName, kw.c_str() );
+			bool alreadyWarned = false;
+			for( int w = 0; w < warnedDirectives.Num(); w++ )
+			{
+				if( warnedDirectives[w] == kw )
+				{
+					alreadyWarned = true;
+					break;
+				}
+			}
+			if( !alreadyWarned )
+			{
+				warnedDirectives.Append( kw );
+				common->Warning( "OBJ_Parse(%s): ignoring unknown directive '%s'", fileName, kw.c_str() );
+			}
 		}
 	}
 

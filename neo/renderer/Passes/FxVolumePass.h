@@ -36,6 +36,8 @@ public:
 	FxVolumePass( nvrhi::IDevice* device, CommonRenderPasses* commonPasses );
 	~FxVolumePass();
 
+	void	BeginFrame( uint32 worldSerial );
+	void	ClearBindingCache();
 	void	Render( nvrhi::ICommandList* commandList,
 					const viewDef_t* viewDef,
 					nvrhi::ITexture* hdrColorTex,
@@ -53,6 +55,7 @@ private:
 	nvrhi::DeviceHandle				m_Device;
 	CommonRenderPasses*				m_CommonPasses;
 	BindingCache					m_BindingCache;
+	uint32							m_WorldSerial;
 	bool							m_Dead;
 
 	nvrhi::ShaderHandle				m_VS;

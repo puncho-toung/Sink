@@ -95,7 +95,7 @@ static idCVar r_volumetricFogZones( "r_volumetricFogZones", "0", CVAR_RENDERER |
 static idCVar r_volumetricFogLightReachBand( "r_volumetricFogLightReachBand", "0.1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "a band of hysteresis at the fog's reach, as a share of it: a fog light the froxel fog did not take is taken only once its volume lies nearer than the reach less the band, and one it took is kept until its volume passes the reach, so a light near the fog's far end does not swap between the fog pass and the fog volume; 0 = the reach alone", 0.0f, 0.5f );
 // WP-R3: the slice-occupancy mask and the wave-cull inject. Both default off: with both 0 the picture is byte-for-byte the baseline
 static idCVar r_volumetricFogSliceMask( "r_volumetricFogSliceMask", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "the resolve and the integrate skip a slice of a column the slice-occupancy mask ( froxel_slice_mask ) marks empty; 0 = every slice is read ( the path before WP-R3 )" );
-static idCVar r_volumetricFogWaveCull( "r_volumetricFogWaveCull", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "the inject culls a whole wave of froxel threads at once where the device supports compute wave ops ( Vulkan ); 0 = the per-thread path ( the path before WP-R3 )" );
+static idCVar r_volumetricFogWaveCull( "r_volumetricFogWaveCull", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "the inject culls a whole wave of froxel threads at once where the device supports compute wave ops ( Vulkan, D3D12 ); 0 = the per-thread path ( the path before WP-R3 )" );
 static idCVar r_volumetricFogDepthWarp( "r_volumetricFogDepthWarp", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R4: guard-sliced 4-cluster piecewise log-depth warp for bounded fog volumes; 0 = uniform log baseline" );
 extern idCVar r_steerableNoise;
 extern idCVar r_volumetricFogLightGrid;
@@ -411,8 +411,8 @@ VolumetricFogPass::VolumetricFogPass( nvrhi::IDevice* device, CommonRenderPasses
 	, m_PrevClusterCount( 0 )
 	, m_HistoryMedium( 0.0f )
 	, m_JitterIndex( 0 )
+	, m_LastLightGridWorld( NULL )
 	, m_ApplyColor( NULL )
-	, m_ApplyPipelineVariant( -1 )
 	, m_RenderedView( NULL )
 	, m_RenderedFogLights( false )
 	, m_CurrentFogParmsValid( false )
@@ -455,6 +455,11 @@ VolumetricFogPass::VolumetricFogPass( nvrhi::IDevice* device, CommonRenderPasses
 {
 	// V6: the zones' timer queries, made with the pass and freed with it ( the handles count their references )
 	compile_time_assert( FOG_ZONE_COUNT == sizeof( backEnd.pc.gpuFogZoneMicroSec ) / sizeof( backEnd.pc.gpuFogZoneMicroSec[0] ) );
+	compile_time_assert( sizeof( m_LastLightGridArea ) / sizeof( m_LastLightGridArea[0] ) == FOG_MAX_LIGHTGRID_AREAS );
+	for( int i = 0; i < FOG_MAX_LIGHTGRID_AREAS; i++ )
+	{
+		m_LastLightGridArea[i] = -1;
+	}
 	memset( &m_CurrentFogParms, 0, sizeof( m_CurrentFogParms ) );
 	for( int s = 0; s < NUM_FRAME_DATA; s++ )
 	{
@@ -650,6 +655,12 @@ void VolumetricFogPass::ReleaseVolume()
 	memset( m_PrevClusters, 0, sizeof( m_PrevClusters ) );
 	m_CurrentFogParmsValid = false;
 	memset( &m_CurrentFogParms, 0, sizeof( m_CurrentFogParms ) );
+	ClearSkyMask();
+	for( int i = 0; i < FOG_MAX_LIGHTGRID_AREAS; i++ )
+	{
+		m_LastLightGridArea[i] = -1;
+	}
+	m_LastLightGridWorld = NULL;
 	if( backEnd.ssrPass != NULL )
 	{
 		backEnd.ssrPass->ClearFogCache();
@@ -1233,9 +1244,9 @@ VolumetricFogPass::CheckSliceMask
 WP-R3: lazy allocation / release of the 128-bit per-column slice occupancy mask ( zero bytes when off or > 128 slices ).
 ========================
 */
-bool VolumetricFogPass::CheckSliceMask( int gridWidth, int gridHeight, bool wantMask )
+bool VolumetricFogPass::CheckSliceMask( int gridWidth, int gridHeight, bool wantMask, bool allowKeep )
 {
-	if( !wantMask )
+	if( !allowKeep )
 	{
 		if( m_SliceMask != nullptr )
 		{
@@ -1248,6 +1259,11 @@ bool VolumetricFogPass::CheckSliceMask( int gridWidth, int gridHeight, bool want
 				RebuildSliceMaskSets();
 			}
 		}
+		return false;
+	}
+	if( !wantMask )
+	{
+		// Keep an already-allocated mask bound (gated off via r3Parms.x = 0) so clearAir / debug flips do not churn the texture or rebuild binding sets
 		return false;
 	}
 	if( !m_SliceMask || ( int )m_SliceMask->getDesc().width != gridWidth || ( int )m_SliceMask->getDesc().height != gridHeight )
@@ -1528,12 +1544,17 @@ exactly where the prepass left a sky surface visible. It opens no main block; th
 state cache behind it.
 ========================
 */
-void VolumetricFogPass::DrawSkyMask( nvrhi::ICommandList* commandList, const viewDef_t* viewDef )
+void VolumetricFogPass::ClearSkyMask()
 {
-	ZonesRead();				// V6: once a frame, before any zone of the frame begins
 	m_SkyMask = NULL;
 	m_SkyMaskMsaa = NULL;
 	m_SkyMaskView = NULL;
+}
+
+void VolumetricFogPass::DrawSkyMask( nvrhi::ICommandList* commandList, const viewDef_t* viewDef )
+{
+	ZonesRead();				// V6: once a frame, before any zone of the frame begins
+	ClearSkyMask();
 
 	if( !FroxelHasMedium( viewDef ) )
 	{
@@ -2053,9 +2074,10 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 		constants.boxMax.w = 1.0f + ( float )( ( m_Layers.View()->blanket >= 0 ) ? m_Layers.View()->blanket : 127 );
 	}
 	// WP-R3: r3Parms.x turns on the slice-occupancy mask in resolve, integrate and inject ( lazy allocated only when on and <= 128 slices );
-	// build/verify m_SliceMaskSet BEFORE writing constants.r3Parms so a binding-set allocation failure falls back to 0 cleanly
-	const bool wantSliceMask = clearAir && r_volumetricFogSliceMask.GetBool() && gridSlices <= 128 && r_volumetricFogDebug.GetInteger() == 0 && m_SliceMaskKernel.pipeline != nullptr;
-	bool sliceMaskActive = CheckSliceMask( m_GridWidth, m_GridHeight, wantSliceMask );
+	// keep an already-allocated mask bound while the cvar and grid allow it, and build/verify m_SliceMaskSet BEFORE writing constants.r3Parms
+	const bool sliceMaskAllowed = r_volumetricFogSliceMask.GetBool() && gridSlices <= 128 && m_SliceMaskKernel.pipeline != nullptr;
+	const bool wantSliceMask = sliceMaskAllowed && clearAir && r_volumetricFogDebug.GetInteger() == 0;
+	bool sliceMaskActive = CheckSliceMask( m_GridWidth, m_GridHeight, wantSliceMask, sliceMaskAllowed );
 	if( sliceMaskActive )
 	{
 		nvrhi::IResource* maskKey[4] = { m_Media.Get(), m_Columns.Get(), backEnd.recordLightsBuffer.Get(), m_SliceMask.Get() };
@@ -2075,33 +2097,50 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 		}
 		if( !m_SliceMaskSet )
 		{
-			sliceMaskActive = CheckSliceMask( m_GridWidth, m_GridHeight, false );
+			sliceMaskActive = CheckSliceMask( m_GridWidth, m_GridHeight, false, false );
 		}
 	}
-	// WP-R5: bind up to 4 visible portal-area LightGrids at t25..t28 ( dummies when disabled or idle )
+	// WP-R5: bind up to 4 visible portal-area LightGrids at t25..t28 from the frontend snapshot ( dummies when disabled or idle );
+	// preserve slot indices across frames so mere score-order flips do not rebuild inject / glow / Track M binding sets
 	nvrhi::ITexture* lgTex[4] = { m_DummyTex2D.Get(), m_DummyTex2D.Get(), m_DummyTex2D.Get(), m_DummyTex2D.Get() };
-	if( r_volumetricFogLightGrid.GetBool() && !furnace && viewDef->froxelView != NULL && viewDef->renderWorld != NULL )
+	if( m_LastLightGridWorld != viewDef->renderWorld )
 	{
-		const idRenderWorldLocal* world = viewDef->renderWorld;
+		for( int i = 0; i < FOG_MAX_LIGHTGRID_AREAS; i++ )
+		{
+			m_LastLightGridArea[i] = -1;
+		}
+		m_LastLightGridWorld = viewDef->renderWorld;
+	}
+	if( r_volumetricFogLightGrid.GetBool() && !furnace && viewDef->froxelView != NULL )
+	{
 		const froxelView_t* fv = viewDef->froxelView;
+		const idRenderWorldLocal* liveWorld = ( R_LightSetsLive() && viewDef->renderWorld != NULL ) ? viewDef->renderWorld : NULL;
 		const int candidateCount = Min( fv->numLightGridAreas, FOG_MAX_LIGHTGRID_AREAS );
+		struct lgValidArea_t
+		{
+			const froxelLightGridArea_t*	src;
+			nvrhi::ITexture*				tex;
+			idVec2i							res;
+		};
+		lgValidArea_t valid[ FOG_MAX_LIGHTGRID_AREAS ];
 		int validAreas = 0;
 		for( int i = 0; i < candidateCount; i++ )
 		{
-			const int areaIdx = fv->lightGridAreas[i];
-			if( areaIdx < 0 || areaIdx >= world->numPortalAreas )
+			const froxelLightGridArea_t& src = fv->lightGridData[i];
+			if( src.gridBounds[0] <= 0 || src.gridBounds[1] <= 0 || src.gridBounds[2] <= 0 )
 			{
 				continue;
 			}
-			const portalArea_t& area = world->portalAreas[ areaIdx ];
-			const LightGrid& lg = area.lightGrid;
-			if( lg.lightGridBounds[0] <= 0 || lg.lightGridBounds[1] <= 0 || lg.lightGridBounds[2] <= 0
-					|| lg.lightGridSize.x <= 0.0f || lg.lightGridSize.y <= 0.0f || lg.lightGridSize.z <= 0.0f
-					|| lg.lightGridPoints.Num() <= 0 )
+			// liveIrradianceImage is backend-owned (written on this thread by R_LightSetsExecute); all static grid data comes from the frontend snapshot
+			idImage* img = src.bakedImage;
+			if( liveWorld != NULL && src.areaNum >= 0 && src.areaNum < liveWorld->numPortalAreas )
 			{
-				continue;
+				idImage* liveImg = liveWorld->portalAreas[ src.areaNum ].lightGrid.liveIrradianceImage;
+				if( liveImg != NULL && !liveImg->IsDefaulted() )
+				{
+					img = liveImg;
+				}
 			}
-			idImage* img = lg.GetIrradianceImage();
 			if( img == NULL || img->IsDefaulted() )
 			{
 				continue;
@@ -2120,37 +2159,65 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 				continue;
 			}
 			const idVec2i res = img->GetUploadResolution();
-			idVec4 lgTileParms;
-			R_LightGridTileParms( lg, lgTileParms );
-			const int tileSize = ( int )lgTileParms.y;
+			const int tileSize = ( int )src.tileParms.y;
 			if( res.x <= 0 || res.y <= 0 || tileSize <= 0
-					|| ( int64 )res.x < ( int64 )lg.lightGridBounds[0] * lg.lightGridBounds[2] * tileSize
-					|| ( int64 )res.y < ( int64 )lg.lightGridBounds[1] * tileSize )
+					|| ( int64 )res.x < ( int64 )src.gridBounds[0] * src.gridBounds[2] * tileSize
+					|| ( int64 )res.y < ( int64 )src.gridBounds[1] * tileSize )
 			{
 				continue;
 			}
-			const int slot = validAreas++;
-			lgTex[ slot ] = tex;
-			const idVec3d gridOriginRel = idVec3d( lg.lightGridOrigin ) - viewDef->renderOrigin;
-			constants.lgOrigin[ slot ].Set( ( float )gridOriginRel.x, ( float )gridOriginRel.y, ( float )gridOriginRel.z,
-											 1.0f / ( float )( lg.lightGridBounds[0] * lg.lightGridBounds[2] ) );
-			constants.lgInvSize[ slot ].Set( 1.0f / lg.lightGridSize.x, 1.0f / lg.lightGridSize.y, 1.0f / lg.lightGridSize.z,
-											  1.0f / ( float )lg.lightGridBounds[1] );
-			constants.lgBounds[ slot ].Set( ( float )lg.lightGridBounds[0], ( float )lg.lightGridBounds[1], ( float )lg.lightGridBounds[2], 0.0f );
-			constants.lgAtlas[ slot ].Set( 1.0f / ( float )res.x, 1.0f / ( float )res.y, lgTileParms.z, lgTileParms.w );
-			const float extX = Max( 0.0f, ( float )( area.globalBounds[1].x - area.globalBounds[0].x ) );
-			const float extY = Max( 0.0f, ( float )( area.globalBounds[1].y - area.globalBounds[0].y ) );
-			const float extZ = Max( 0.0f, ( float )( area.globalBounds[1].z - area.globalBounds[0].z ) );
-			const float aabbVol = Max( 1.0f, extX * extY * extZ );
-			constants.lgAabbMin[ slot ].Set( ( float )( area.globalBounds[0].x - viewDef->renderOrigin.x ),
-											  ( float )( area.globalBounds[0].y - viewDef->renderOrigin.y ),
-											  ( float )( area.globalBounds[0].z - viewDef->renderOrigin.z ), 0.0f );
-			constants.lgAabbMax[ slot ].Set( ( float )( area.globalBounds[1].x - viewDef->renderOrigin.x ),
-											  ( float )( area.globalBounds[1].y - viewDef->renderOrigin.y ),
-											  ( float )( area.globalBounds[1].z - viewDef->renderOrigin.z ), aabbVol );
+			valid[ validAreas ].src = &src;
+			valid[ validAreas ].tex = tex;
+			valid[ validAreas ].res = res;
+			validAreas++;
 		}
 		if( validAreas > 0 )
 		{
+			int slotUsed[ FOG_MAX_LIGHTGRID_AREAS ] = { 0, 0, 0, 0 };
+			int assignedSlot[ FOG_MAX_LIGHTGRID_AREAS ] = { -1, -1, -1, -1 };
+			for( int i = 0; i < validAreas; i++ )
+			{
+				for( int s = 0; s < validAreas; s++ )
+				{
+					if( !slotUsed[s] && m_LastLightGridArea[s] == valid[i].src->areaNum )
+					{
+						slotUsed[s] = 1;
+						assignedSlot[i] = s;
+						break;
+					}
+				}
+			}
+			int nextFree = 0;
+			for( int i = 0; i < validAreas; i++ )
+			{
+				if( assignedSlot[i] < 0 )
+				{
+					while( nextFree < validAreas && slotUsed[ nextFree ] )
+					{
+						nextFree++;
+					}
+					slotUsed[ nextFree ] = 1;
+					assignedSlot[i] = nextFree;
+				}
+			}
+			for( int s = 0; s < FOG_MAX_LIGHTGRID_AREAS; s++ )
+			{
+				m_LastLightGridArea[s] = -1;
+			}
+			for( int i = 0; i < validAreas; i++ )
+			{
+				const int slot = assignedSlot[i];
+				const froxelLightGridArea_t& src = *valid[i].src;
+				const idVec2i res = valid[i].res;
+				m_LastLightGridArea[ slot ] = src.areaNum;
+				lgTex[ slot ] = valid[i].tex;
+				constants.lgOrigin[ slot ] = src.origin;
+				constants.lgInvSize[ slot ] = src.invSize;
+				constants.lgBounds[ slot ].Set( ( float )src.gridBounds[0], ( float )src.gridBounds[1], ( float )src.gridBounds[2], 0.0f );
+				constants.lgAtlas[ slot ].Set( 1.0f / ( float )res.x, 1.0f / ( float )res.y, src.tileParms.z, src.tileParms.w );
+				constants.lgAabbMin[ slot ] = src.aabbMin;
+				constants.lgAabbMax[ slot ] = src.aabbMax;
+			}
 			constants.lgParms.Set( ( float )validAreas, r_lightScale.GetFloat() * r_forceAmbient.GetFloat(), 0.0001f, 0.0f );
 		}
 	}
@@ -2560,8 +2627,14 @@ int VolumetricFogPass::BuildMedia( nvrhi::ICommandList* commandList, const viewD
 {
 	numMovedBoxes = 0;
 	// ---- TRACK L ( bite S ) ----
-	fogMediaList_t list;
-	R_VolumetricFogMediaList( viewDef, list );
+	fogMediaList_t localList;
+	const fogMediaList_t* srcList = viewDef->fogMediaList;
+	if( srcList == NULL )
+	{
+		R_VolumetricFogMediaList( viewDef, localList );
+		srcList = &localList;
+	}
+	const fogMediaList_t& list = *srcList;
 	const int count = list.count;
 	memcpy( m_MediaCopy, list.media, count * sizeof( fogMedium_t ) );
 	const bool boxNow = list.boxValid;
@@ -3161,6 +3234,7 @@ void VolumetricFogPass::BuildDepthWarp( const viewDef_t* viewDef, froxelConstant
 	const idVec3 forward( constants.viewForward.x, constants.viewForward.y, constants.viewForward.z );
 	float intervals[256][2];
 	int numIntervals = 0;
+	bool intervalOverflow = false;
 	auto addDepthBox = [&]( const idVec3& lo, const idVec3& hi )
 	{
 		float dMin = idMath::INFINITUM;
@@ -3180,21 +3254,28 @@ void VolumetricFogPass::BuildDepthWarp( const viewDef_t* viewDef, froxelConstant
 		}
 		const float qLo = Max( 0.0f, idMath::Floor( dLo / 16.0f ) * 16.0f );
 		const float qHi = Min( farEnd, idMath::Ceil( dHi / 16.0f ) * 16.0f );
-		if( qHi > qLo + 0.01f && numIntervals < 256 )
+		if( qHi > qLo + 0.01f )
 		{
-			intervals[ numIntervals ][0] = qLo;
-			intervals[ numIntervals ][1] = qHi;
-			numIntervals++;
+			if( numIntervals < 256 )
+			{
+				intervals[ numIntervals ][0] = qLo;
+				intervals[ numIntervals ][1] = qHi;
+				numIntervals++;
+			}
+			else
+			{
+				intervalOverflow = true;
+			}
 		}
 	};
-	for( int i = 0; i < numBounds; i++ )
+	for( int i = 0; i < numBounds && !intervalOverflow; i++ )
 	{
 		addDepthBox( fv->fogBounds[2 * i].ToVec3(), fv->fogBounds[2 * i + 1].ToVec3() );
 	}
-	if( m_LayersOn && viewDef->mediaView != NULL )
+	if( !intervalOverflow && m_LayersOn && viewDef->mediaView != NULL )
 	{
 		const idVec3d& o = viewDef->renderOrigin;
-		for( int v = 0; v < viewDef->mediaView->numVolumes; v++ )
+		for( int v = 0; v < viewDef->mediaView->numVolumes && !intervalOverflow; v++ )
 		{
 			if( v == viewDef->mediaView->blanket )
 			{
@@ -3264,7 +3345,7 @@ void VolumetricFogPass::BuildDepthWarp( const viewDef_t* viewDef, froxelConstant
 			addDepthBox( pLo, pHi );
 		}
 	}
-	if( numIntervals == 0 )
+	if( numIntervals == 0 || intervalOverflow )
 	{
 		m_PrevClusterCount = 0;
 		return;
@@ -3780,8 +3861,7 @@ void VolumetricFogPass::RunIdleBookkeeping( const viewDef_t* viewDef )
 	m_Layers.BillowMapRead();		// lane L B2 ( the review ): fogBillowMap's read, counted in fog views, before the early returns
 	if( !FroxelHasMedium( viewDef ) )
 	{
-		m_SkyMask = NULL;
-		m_SkyMaskView = NULL;
+		ClearSkyMask();
 		if( fogProbeRequested )
 		{
 			fogProbeRequested = false;
@@ -3803,10 +3883,10 @@ void VolumetricFogPass::Apply( nvrhi::ICommandList* commandList, const viewDef_t
 	}
 	nvrhi::ITexture* skyMask2d = m_SkyMask;
 	nvrhi::ITexture* skyMaskMsaa = m_SkyMaskMsaa;
+	// Keep m_SkyMask and m_SkyMaskView for post-apply CaptureReflectionHistory of this exact viewDef;
+	// RenderBackend clears both via ClearSkyMask() immediately after reflection capture (and CanApply() is already false via m_RenderedView = NULL)
 	m_RenderedView = NULL;
-	m_SkyMask = NULL;
 	m_SkyMaskMsaa = NULL;
-	m_SkyMaskView = NULL;
 	m_CurrentFogParmsValid = false;
 
 	Framebuffer* active = Framebuffer::GetActiveFramebuffer();
@@ -3850,10 +3930,12 @@ void VolumetricFogPass::Apply( nvrhi::ICommandList* commandList, const viewDef_t
 	{
 		m_ApplyTarget = m_Device->createFramebuffer( nvrhi::FramebufferDesc().addColorAttachment( color ) );
 		m_ApplyColor = color;
-		m_ApplyPipeline = nullptr;			// a pipeline is made for a framebuffer's formats
-		m_ApplyPipelineVariant = -1;
+		for( int i = 0; i < 3; i++ )
+		{
+			m_ApplyPipelines[i] = nullptr;	// a pipeline is made for a framebuffer's formats
+		}
 	}
-	if( !m_ApplyPipeline || m_ApplyPipelineVariant != variant )
+	if( !m_ApplyPipelines[ variant ] )
 	{
 		nvrhi::GraphicsPipelineDesc psoDesc;
 		psoDesc.bindingLayouts = { m_ApplyLayout };
@@ -3871,8 +3953,11 @@ void VolumetricFogPass::Apply( nvrhi::ICommandList* commandList, const viewDef_t
 		psoDesc.renderState.blendState.targets[0].destBlend = nvrhi::BlendFactor::SrcAlpha;
 		psoDesc.renderState.blendState.targets[0].srcBlendAlpha = nvrhi::BlendFactor::Zero;
 		psoDesc.renderState.blendState.targets[0].destBlendAlpha = nvrhi::BlendFactor::One;
-		m_ApplyPipeline = m_Device->createGraphicsPipeline( psoDesc, m_ApplyTarget );
-		m_ApplyPipelineVariant = variant;
+		m_ApplyPipelines[ variant ] = m_Device->createGraphicsPipeline( psoDesc, m_ApplyTarget );
+	}
+	if( !m_ApplyPipelines[ variant ] )
+	{
+		return;
 	}
 
 	const int viewWidth = viewDef->viewport.x2 - viewDef->viewport.x1 + 1;
@@ -3938,7 +4023,7 @@ void VolumetricFogPass::Apply( nvrhi::ICommandList* commandList, const viewDef_t
 	const nvrhi::Viewport viewport( ( float )viewDef->viewport.x1, ( float )( viewDef->viewport.x2 + 1 ), ( float )viewDef->viewport.y1, ( float )( viewDef->viewport.y2 + 1 ), 0.0f, 1.0f );
 	nvrhi::GraphicsState state;
 	state.indexBuffer = {};					// the fork leaves this one member uninitialized
-	state.pipeline = m_ApplyPipeline;
+	state.pipeline = m_ApplyPipelines[ variant ];
 	state.framebuffer = m_ApplyTarget;
 	state.bindings = { bindingSet };
 	state.viewport.addViewport( viewport );

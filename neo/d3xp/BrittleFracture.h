@@ -136,7 +136,7 @@ private:
 	void						Shatter( const idVec3& point, const idVec3& impulse, const int time );
 	void						DropFloatingIslands( const idVec3& point, const idVec3& impulse, const int time );
 	void						Break();
-	void						Fracture_r( idFixedWinding& w, idRandom2& random );
+	void						Fracture_r( idFixedWinding& w, idRandom2& random, bool isXray );
 	void						CreateFractures( const idRenderModel* renderModel );
 	void						FindNeighbours();
 

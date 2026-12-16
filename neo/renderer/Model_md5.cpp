@@ -564,6 +564,7 @@ void idMD5Mesh::UpdateSurface( const struct renderEntity_s* ent, const idJointMa
 		tri->referencedVerts = false;
 	}
 	tri->tangentsCalculated = true;
+	tri->pprPlanarityCache = 0;
 
 	CalculateBounds( entJoints, tri->bounds );
 }
@@ -865,12 +866,19 @@ bool idRenderModelMD5::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTime
 	}
 
 	hasOccluderSurfaces = false;
+	hasShadowProxySurfaces = false;
 	for( int i = 0; i < meshes.Num(); i++ )
 	{
-		if( meshes[i].shader != NULL && meshes[i].shader->IsOccluder() )
+		if( meshes[i].shader != NULL )
 		{
-			hasOccluderSurfaces = true;
-			break;
+			if( meshes[i].shader->IsOccluder() )
+			{
+				hasOccluderSurfaces = true;
+			}
+			if( meshes[i].shader->IsShadowProxy() )
+			{
+				hasShadowProxySurfaces = true;
+			}
 		}
 	}
 
@@ -1081,13 +1089,22 @@ void idRenderModelMD5::LoadModel()
 	SIMD_INIT_LAST_JOINT( invertedDefaultPose.Ptr(), joints.Num() );
 
 	hasOccluderSurfaces = false;
+	hasShadowProxySurfaces = false;
 	for( int i = 0; i < meshes.Num(); i++ )
 	{
 		parser.ExpectTokenString( "mesh" );
 		meshes[i].ParseMesh( parser, defaultPose.Num(), poseMat );
-		if( meshes[i].shader != NULL && meshes[i].shader->IsOccluder() )
+		meshes[i].surfaceNum = i;
+		if( meshes[i].shader != NULL )
 		{
-			hasOccluderSurfaces = true;
+			if( meshes[i].shader->IsOccluder() )
+			{
+				hasOccluderSurfaces = true;
+			}
+			if( meshes[i].shader->IsShadowProxy() )
+			{
+				hasShadowProxySurfaces = true;
+			}
 		}
 	}
 
@@ -1426,19 +1443,61 @@ idRenderModel* idRenderModelMD5::InstantiateDynamicModel( const struct renderEnt
 	// surfaces are looked up by id through an index table instead of the O( S^2 )
 	// FindSurfaceWithId / DeleteSurfaceWithId scans. Surfaces with a negative id, and ids
 	// outside the mesh range, are left alone, and the relative order of the surfaces is kept.
+	// Note: never mutate shared meshes[i].surfaceNum here — parallel R_AddSingleModel jobs run
+	// concurrently on the same idRenderModelMD5, and NearestJoint indexes meshes[] by surf->id directly.
 	const int numMeshes = meshes.Num();
-	idTempArray<int> surfIndexById( numMeshes );
-	idTempArray<const idMaterial*> resolvedShaders( numMeshes );
-	idTempArray<bool> keepSurf( staticModel->surfaces.Num() );
+	const int numStaticSurfs = staticModel->surfaces.Num();
+
+	// Steady-state fast path: zero allocations when every mesh already maps 1:1 and stays active
+	bool fastPath = ( numStaticSurfs == numMeshes );
+	for( int i = 0; fastPath && i < numMeshes; i++ )
+	{
+		if( staticModel->surfaces[i].id != i )
+		{
+			fastPath = false;
+			break;
+		}
+		const idMaterial* shader = R_RemapShaderBySkin( meshes[i].shader, ent->customSkin, ent->customShader );
+		if( !shader || ( !shader->IsDrawn() && !shader->SurfaceCastsShadow() ) )
+		{
+			fastPath = false;
+			break;
+		}
+	}
+
+	if( fastPath )
+	{
+		for( int i = 0; i < numMeshes; i++ )
+		{
+			modelSurface_t* surf = &staticModel->surfaces[i];
+			meshes[i].UpdateSurface( ent, ent->joints, staticModel->jointsInverted, surf );
+			assert( surf->geometry != NULL );	// to get around compiler warning
+			surf->geometry->staticModelWithJoints = staticModel;
+			staticModel->bounds.AddBounds( surf->geometry->bounds );
+		}
+		staticModel->SetHasShadowProxySurfaces( hasShadowProxySurfaces );
+		return staticModel;
+	}
+
+	// General path (first instantiation or custom-skin visibility change): 64-entry stack arrays with
+	// thread-safe R_FrameAlloc fallback (zero heap allocs / zero allocator contention in parallel jobs).
+	static const int STACK_SURFS = 64;
+	int surfIndexByIdStack[STACK_SURFS];
+	const idMaterial* resolvedShadersStack[STACK_SURFS];
+	byte keepSurfStack[STACK_SURFS];
+
+	int* surfIndexById = ( numMeshes <= STACK_SURFS ) ? surfIndexByIdStack : ( int* )R_FrameAlloc( numMeshes * ( int )sizeof( int ), FRAME_ALLOC_UNKNOWN );
+	const idMaterial** resolvedShaders = ( numMeshes <= STACK_SURFS ) ? resolvedShadersStack : ( const idMaterial** )R_FrameAlloc( numMeshes * ( int )sizeof( const idMaterial* ), FRAME_ALLOC_UNKNOWN );
+	byte* keepSurf = ( numStaticSurfs <= STACK_SURFS ) ? keepSurfStack : ( byte* )R_FrameAlloc( numStaticSurfs * ( int )sizeof( byte ), FRAME_ALLOC_UNKNOWN );
 
 	for( int i = 0; i < numMeshes; i++ )
 	{
 		surfIndexById[i] = -1;
 		resolvedShaders[i] = NULL;
 	}
-	for( int s = 0; s < staticModel->surfaces.Num(); s++ )
+	for( int s = 0; s < numStaticSurfs; s++ )
 	{
-		keepSurf[s] = true;
+		keepSurf[s] = 1;
 
 		const int id = staticModel->surfaces[s].id;
 		if( id >= 0 && id < numMeshes )
@@ -1456,13 +1515,12 @@ idRenderModel* idRenderModelMD5::InstantiateDynamicModel( const struct renderEnt
 		if( !shader || ( !shader->IsDrawn() && !shader->SurfaceCastsShadow() ) )
 		{
 			resolvedShaders[i] = NULL;
-			meshes[i].surfaceNum = -1;
 
 			if( surfIndexById[i] >= 0 )
 			{
 				R_FreeStaticTriSurf( staticModel->surfaces[surfIndexById[i]].geometry );
 				staticModel->surfaces[surfIndexById[i]].geometry = NULL;
-				keepSurf[surfIndexById[i]] = false;
+				keepSurf[surfIndexById[i]] = 0;
 				anyDeleted = true;
 			}
 		}
@@ -1475,7 +1533,7 @@ idRenderModel* idRenderModelMD5::InstantiateDynamicModel( const struct renderEnt
 	if( anyDeleted )
 	{
 		int writeIdx = 0;
-		for( int s = 0; s < staticModel->surfaces.Num(); s++ )
+		for( int s = 0; s < numStaticSurfs; s++ )
 		{
 			if( !keepSurf[s] )
 			{
@@ -1516,12 +1574,10 @@ idRenderModel* idRenderModelMD5::InstantiateDynamicModel( const struct renderEnt
 		const int surfaceNum = surfIndexById[i];
 		if( surfaceNum >= 0 )
 		{
-			meshes[i].surfaceNum = surfaceNum;
 			surf = &staticModel->surfaces[surfaceNum];
 		}
 		else
 		{
-			meshes[i].surfaceNum = staticModel->NumSurfaces();
 			surf = &staticModel->surfaces.Alloc();
 			surf->geometry = NULL;
 			surf->shader = NULL;
@@ -1537,6 +1593,7 @@ idRenderModel* idRenderModelMD5::InstantiateDynamicModel( const struct renderEnt
 		staticModel->bounds.AddBounds( surf->geometry->bounds );
 	}
 
+	staticModel->SetHasShadowProxySurfaces( hasShadowProxySurfaces );
 	return staticModel;
 }
 
@@ -1626,13 +1683,10 @@ int idRenderModelMD5::NearestJoint( int surfaceNum, int a, int b, int c ) const
 		common->Error( "idRenderModelMD5::NearestJoint: surfaceNum > meshes.Num()" );
 	}
 
-	const idMD5Mesh* mesh = meshes.Ptr();
-	for( int i = 0; i < meshes.Num(); i++, mesh++ )
+	// RenderWorld passes surf->id, which InstantiateDynamicModel sets to the mesh index i.
+	if( surfaceNum >= 0 && surfaceNum < meshes.Num() )
 	{
-		if( mesh->surfaceNum == surfaceNum )
-		{
-			return mesh->NearestJoint( a, b, c );
-		}
+		return meshes[surfaceNum].NearestJoint( a, b, c );
 	}
 	return 0;
 }
@@ -1703,6 +1757,7 @@ void idRenderModelMD5::PurgeModel()
 #endif
 	purged = true;
 	hasOccluderSurfaces = false;
+	hasShadowProxySurfaces = false;
 	joints.Clear();
 	defaultPose.Clear();
 	meshes.Clear();

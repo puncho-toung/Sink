@@ -157,11 +157,11 @@ void main( uint3 dispatchId : SV_DispatchThreadID, uint groupIndex : SV_GroupInd
 			{
 				const int2 p = min( h * 2 + int2( int( sub & 1u ), int( sub >> 1u ) ), viewDim - 1 );
 				const float4 nr = ( sub == 0u ) ? nr0 : SsrRtLoadNormalRoughness( g_Ssr, t_Normals, p );
-				if( !( nr.w >= 2.0 ) )
+				if( !( nr.w >= 1.75 ) )
 				{
 					continue;
 				}
-				const float r = nr.w - 2.0;
+				const float r = max( nr.w - 2.0, 0.0 );
 				if( !( r < maxRough ) || dot( nr.xyz, nr.xyz ) <= 0.25 )
 				{
 					continue;

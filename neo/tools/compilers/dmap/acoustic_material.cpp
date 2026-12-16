@@ -97,7 +97,7 @@ M6 deform or decal sort out; M7 liquid contents in; M8 opaque in by type; M9 gla
 */
 bool AcousticMaterialPasses( const idMaterial* material, int& source, int& preset )
 {
-	if( material == NULL )
+	if( material == NULL || material->IsShadowProxy() )
 	{
 		return false;
 	}

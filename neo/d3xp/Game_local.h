@@ -551,6 +551,31 @@ struct entityBudgetState_t
 
 //============================================================================
 
+struct gxClothBrush_t
+{
+	idStr			name;
+	int				ordinal;
+	int				m;
+	int				n;
+	bool			refused;
+	bool			hasBackSide;
+	bool			clothBacking;
+	idStr			refusalReason;
+	idStr			matFront;
+	idStr			matBack;
+	idVec3			corner[4];			// TL, TR, BL, BR in entity-local mid-plane
+	idVec3			normal;
+	float			thickness;
+	idVec3			rootLocal;
+	float			envelopeR;
+	float			envelopeB;
+	idVec2			uvCorner[2][4];		// [0] front, [1] back
+	float			density;
+	float			bend;
+	idVec3			wind;
+	idList<int>		pinnedVerts;
+};
+
 class idGameLocal : public idGame
 {
 public:
@@ -831,6 +856,7 @@ public:
 	}
 	//puncho end
 	const char* 			GetMapName() const;
+	const gxClothBrush_t*	FindClothBrush( const char* name ) const;
 	void					ListMapStatics() const;
 	void					ListBudgets( bool order ) const;
 	bool					SpawnRefused() const { return budgetSpawnRefused; }
@@ -1060,6 +1086,7 @@ public:
 private:
 	idStr					mapFileName;			// name of the map, empty string if no map loaded
 	idMapFile* 				mapFile;				// will be NULL during the game unless in-game editing is used
+	idList<gxClothBrush_t>	clothBrushes;			// GX1-2: captured func_cloth panels kept with parsed mapFile
 	bool					mapCycleLoaded;
 
 	//puncho start - identity (P1-A2)
@@ -1390,6 +1417,7 @@ const int	CINEMATIC_SKIP_DELAY	= SEC2MS( 2.0f );
 #include "Light.h"
 #include "MediaVolumeEntity.h"		// TRACK M ( WP-B1 ): func_mediavolume
 #include "FxVolumeEntity.h"			// WP-SPRITE-FX ( Stage 4 ): fx_volume / func_fx_volume
+#include "FuncCloth.h"				// GX1-2: brush-authored GPU cloth panel
 #include "EnvironmentProbe.h"
 #include "WorldSpawn.h"
 #include "Item.h"

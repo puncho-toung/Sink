@@ -2019,7 +2019,7 @@ static int R_EnvprobePrintAreasWithoutGrid( idRenderWorldLocal* world )
 
 // ---- review J34-r2 ( stage 2, 1 ): what a bake's bytes rest on, on record ( one line at the start of both bakes ), and the
 // shading set a bounce probe bake needs ----
-static const char* const bakeSettingsCVars[] =
+static constexpr const char* const bakeSettingsCVars[] =
 {
 	// the shading set ( the ambient pass of a bounce capture reads it too )
 	"r_diffuseModel", "r_diffuseOrenNayarScale", "r_diffuseMinnaertK", "r_diffuseChanRetro", "r_diffuseBurleyRenorm",
@@ -2048,7 +2048,14 @@ static const char* const bakeSettingsCVars[] =
 	"com_waitPerFrame", "com_fixedTic", "com_engineHz", "timescale", "g_stopTime", "r_bakeSoundLevel", "r_shadowCache"
 	// ---- END TRACK J ----
 };
-static const int bakeShadingCVarCount = 25;	// the first entries: the shading set and the two skips it shares
+static constexpr int bakeShadingCVarCount = 24;	// the first entries: the shading set and the two skips it shares
+static constexpr bool R_BakeCVarNameEq( const char* a, const char* b )
+{
+	return ( *a == *b ) && ( *a == '\0' || R_BakeCVarNameEq( a + 1, b + 1 ) );
+}
+static_assert( bakeShadingCVarCount < ( int )( sizeof( bakeSettingsCVars ) / sizeof( bakeSettingsCVars[0] ) )
+			   && R_BakeCVarNameEq( bakeSettingsCVars[bakeShadingCVarCount], "r_lightScale" ),
+			   "bakeShadingCVarCount must stop right before r_lightScale" );
 // ---- TRACK J ( bake prep, Neon's review e ): more of what a capture or a ray bake reads ( drawing, culling, shadows, LOD,
 // occlusion, image loading, the subviews' finish ), on a second line: one print holds 4,096 bytes ----
 static const char* const bakeSettingsCVars2[] =
