@@ -755,7 +755,7 @@ bool idZipBuilder::BuildMapFolderZip( const char* mapFileName )
 	idStr pathToZip = mapFileName;
 	pathToZip.StripFileExtension();
 	idZipBuilder zip;
-	zip.AddFileFilters( "bcm|bmodel|proc|" );
+	zip.AddFileFilters( "bcm|cmb|bmodel|proc|" );
 	zip.AddUncompressedFileFilters( "genmodel|sbcm|tbcm|" );
 	bool success = zip.Build( zipFileName, pathToZip, true );
 	// even if the zip build failed we want to clear the source folder so no contributing files are left around
@@ -778,7 +778,7 @@ bool idZipBuilder::UpdateMapFolderZip( const char* mapFileName )
 	idStr pathToZip = mapFileName;
 	pathToZip.StripFileExtension();
 	idZipBuilder zip;
-	zip.AddFileFilters( "bcm|bmodel|proc|" );
+	zip.AddFileFilters( "bcm|cmb|bmodel|proc|" );
 	zip.AddUncompressedFileFilters( "genmodel|sbcm|tbcm|" );
 	bool success = zip.Update( zipFileName, pathToZip, true );
 	// even if the zip build failed we want to clear the source folder so no contributing files are left around

@@ -592,6 +592,45 @@ static bool R_LineIntersectsTriangleExpandedWithCircle( localTrace_t& hit, const
 	return true;
 }
 
+//puncho start - WP-U0: what R_LocalTrace does inside one ModelTrace, for clipCensus. idClip::TraceRenderModel (d3xp/physics/
+// Clip.cpp, which declares the two functions) clears the counts before the trace and reads them after it, on one thread, so
+// they are per thread. R_LocalTrace adds to them while g_clipProfile is on: nothing is opened that an error could leave open
+extern idCVar g_clipProfile;
+
+struct localTraceCounts_t
+{
+	int			surfaces;			// R_LocalTrace calls
+	int			surfacesCulled;		// every point on one side of a trace plane, so no triangle was looked at
+	int			surfacesHit;
+	uint64		verts;				// points put against the trace planes, skinned here for a GPU skinned model
+	uint64		ticks;				// in R_LocalTrace; the rest of ModelTrace is mostly the dynamic model
+};
+static thread_local localTraceCounts_t localTraceCounts;
+
+void R_ClearLocalTraceCounts()
+{
+	memset( &localTraceCounts, 0, sizeof( localTraceCounts ) );
+}
+
+void R_GetLocalTraceCounts( int& surfaces, int& surfacesCulled, int& surfacesHit, uint64& verts, uint64& ticks )
+{
+	surfaces = localTraceCounts.surfaces;
+	surfacesCulled = localTraceCounts.surfacesCulled;
+	surfacesHit = localTraceCounts.surfacesHit;
+	verts = localTraceCounts.verts;
+	ticks = localTraceCounts.ticks;
+}
+
+static void R_CountLocalTrace( const uint64 startTicks, const srfTriangles_t* tri, const bool culled, const bool hit )
+{
+	localTraceCounts.ticks += ( uint64 )Sys_GetClockTicks() - startTicks;
+	localTraceCounts.surfaces++;
+	localTraceCounts.surfacesCulled += culled ? 1 : 0;
+	localTraceCounts.surfacesHit += hit ? 1 : 0;
+	localTraceCounts.verts += tri->numVerts;
+}
+//puncho end
+
 /*
 ====================
 R_LocalTrace
@@ -599,6 +638,9 @@ R_LocalTrace
 */
 localTrace_t R_LocalTrace( const idVec3& start, const idVec3& end, const float radius, const srfTriangles_t* tri )
 {
+	const bool count = g_clipProfile.GetInteger() > 0;		//puncho - WP-U0
+	const uint64 startTicks = count ? ( uint64 )Sys_GetClockTicks() : 0;
+
 	localTrace_t hit;
 	hit.fraction = 1.0f;
 
@@ -635,12 +677,20 @@ localTrace_t R_LocalTrace( const idVec3& start, const idVec3& end, const float r
 	// if we don't have points on both sides of both the ray planes, no intersection
 	if( ( totalOr ^ ( totalOr >> 4 ) ) & 3 )
 	{
+		if( count )
+		{
+			R_CountLocalTrace( startTicks, tri, true, false );	//puncho - WP-U0
+		}
 		return hit;
 	}
 
 	// if we don't have any points between front and end, no intersection
 	if( ( totalOr ^ ( totalOr >> 1 ) ) & 4 )
 	{
+		if( count )
+		{
+			R_CountLocalTrace( startTicks, tri, true, false );	//puncho - WP-U0
+		}
 		return hit;
 	}
 
@@ -686,5 +736,9 @@ localTrace_t R_LocalTrace( const idVec3& start, const idVec3& end, const float r
 		}
 	}
 
+	if( count )
+	{
+		R_CountLocalTrace( startTicks, tri, false, hit.fraction < 1.0f );	//puncho - WP-U0
+	}
 	return hit;
 }

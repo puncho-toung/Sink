@@ -36,12 +36,332 @@ If you have questions concerning this license or the applicable additional terms
 #else
 	#include "../Game_local.h"
 	#include "../gamesys/Schema.h"	//puncho - schema (P1-A1a): expands ANIMATOR_SCHEMA and the AF pose element lists
+	#include <atomic>
+	#include "AnimCensus.h"
 #endif
 
 static const char* channelNames[ ANIM_NumAnimChannels ] =
 {
 	"all", "torso", "legs", "head", "eyelids"
 };
+
+#if !defined( DMAP )
+// WP-U0: Zero-allocation animation CreateFrame & blend telemetry (lock-free; no mutexes).
+// Writers: game thread, main thread (com_smp 0 / ModelTrace), and parallel front-end job threads
+// (R_AddModels -> tr.frontEndJobList -> R_AddSingleModel -> ModelCallback -> CreateFrame).
+// Readers/resetters: main/console thread (skinCensus -> AnimCensus_Print / AnimCensus_Reset while jobs are idle).
+// Counters use relaxed std::atomic<uint64>; per-call blends accumulate in thread_local t_animFrameAcc;
+// level-2 slots key on atomic uint32 declKey (0 = empty, modelDef->Index() + 1 = claimed) with name lookup only on print.
+
+idCVar g_skinProfile( "g_skinProfile", "0", CVAR_GAME | CVAR_INTEGER, "animation CreateFrame telemetry: 0 = off, 1 = totals, 2 = per-model breakdown", 0, 2, idCmdSystem::ArgCompletion_Integer<0, 2> );
+
+static const int ANIM_CENSUS_MODEL_SLOTS = 512;	// power of two; zero heap allocation
+
+// First five entries are the disjoint CreateFrame outcomes; their sum is total calls.
+enum animStat_t
+{
+	ANIM_STAT_SKIPPED = 0,
+	ANIM_STAT_EARLY_SAME_TIME,
+	ANIM_STAT_EARLY_STOPPED,
+	ANIM_STAT_NO_ANIM,
+	ANIM_STAT_BUILT,
+	ANIM_STAT_TICKS,
+	ANIM_STAT_BUILT_TICKS,
+	ANIM_STAT_JOINTS,
+	ANIM_STAT_AF_OR_MOD,
+	ANIM_STAT_AF,
+	ANIM_STAT_JOINT_MOD,
+	ANIM_STAT_INTERP,
+	ANIM_STAT_BACKLERP_ZERO,
+	ANIM_STAT_BACKLERP_ONE,
+	ANIM_STAT_EXPLICIT_SINGLE,
+	ANIM_STAT_OVERFLOWS,
+	ANIM_STAT_COUNT
+};
+
+enum animModelStat_t
+{
+	ANIM_MSTAT_CALLS = 0,
+	ANIM_MSTAT_EARLY,
+	ANIM_MSTAT_BUILT,
+	ANIM_MSTAT_TICKS,
+	ANIM_MSTAT_JOINTS,
+	ANIM_MSTAT_AF_OR_MOD,
+	ANIM_MSTAT_INTERP,
+	ANIM_MSTAT_SINGLE,
+	ANIM_MSTAT_COUNT
+};
+
+struct animModelSlot_t
+{
+	std::atomic<uint32>	declKey;	// 0 = empty, (uint32)modelDef->Index() + 1 = claimed
+	std::atomic<uint64>	c[ ANIM_MSTAT_COUNT ];
+};
+
+struct animFrameAcc_t
+{
+	uint32	interpBlends;
+	uint32	interpBacklerpZero;
+	uint32	interpBacklerpOne;
+	uint32	explicitSingleFrames;
+};
+
+static std::atomic<uint64>			s_animStats[ ANIM_STAT_COUNT ];
+static animModelSlot_t				s_animModelTable[ ANIM_CENSUS_MODEL_SLOTS ];
+static thread_local animFrameAcc_t*	t_animFrameAcc = NULL;
+
+static ID_INLINE void AnimAdd( std::atomic<uint64>& dst, uint64 n )
+{
+	if( n != 0 ) { dst.fetch_add( n, std::memory_order_relaxed ); }
+}
+
+static ID_INLINE uint64 AnimLoad( const std::atomic<uint64>& src )
+{
+	return src.load( std::memory_order_relaxed );
+}
+
+static animModelSlot_t* AnimCensus_FindOrClaimModelSlot( uint32 key )
+{
+	const uint32 mask = ( uint32 )( ANIM_CENSUS_MODEL_SLOTS - 1 );
+	const uint32 start = ( key * 2654435761u ) & mask;
+	for( uint32 p = 0; p < ( uint32 )ANIM_CENSUS_MODEL_SLOTS; p++ )
+	{
+		animModelSlot_t& slot = s_animModelTable[ ( start + p ) & mask ];
+		uint32 cur = slot.declKey.load( std::memory_order_relaxed );
+		if( cur == key || ( cur == 0 && ( slot.declKey.compare_exchange_strong( cur, key, std::memory_order_relaxed ) || cur == key ) ) )
+		{
+			return &slot;
+		}
+	}
+	AnimAdd( s_animStats[ ANIM_STAT_OVERFLOWS ], 1 );
+	return NULL;
+}
+
+// Called from idMD5Anim::GetInterpolatedFrame (Anim.cpp) when g_skinProfile > 0;
+// records only while a CreateFrame scope is open on this thread (ignores ANIM_CreateAnimFrame callers).
+void AnimCensus_RecordInterpBlend( float backlerp )
+{
+	animFrameAcc_t* acc = t_animFrameAcc;
+	if( acc == NULL ) { return; }
+	acc->interpBlends++;
+	if( backlerp <= 0.0f ) { acc->interpBacklerpZero++; }
+	else if( backlerp >= 1.0f ) { acc->interpBacklerpOne++; }
+}
+
+struct animCreateFrameScope_t
+{
+	int				profileLevel;
+	uint64			startTicks;
+	animFrameAcc_t	acc;
+	animFrameAcc_t*	prevAcc;
+	uint32			declKey;
+	int				numJoints;
+	animStat_t		outcome;
+	bool			hasAF;
+	bool			hasJointMods;
+
+	// With g_skinProfile 0, initialize nothing except profileLevel and avoid touching TLS.
+	explicit animCreateFrameScope_t( int level ) : profileLevel( level )
+	{
+		if( level > 0 )
+		{
+			startTicks = ( uint64 )Sys_GetClockTicks();
+			acc = {};
+			prevAcc = t_animFrameAcc;
+			t_animFrameAcc = &acc;
+			declKey = 0;
+			numJoints = 0;
+			outcome = ANIM_STAT_SKIPPED;
+			hasAF = false;
+			hasJointMods = false;
+		}
+	}
+
+	~animCreateFrameScope_t()
+	{
+		if( profileLevel <= 0 ) { return; }
+		t_animFrameAcc = prevAcc;
+		const uint64 endTicks = ( uint64 )Sys_GetClockTicks();
+		const uint64 elapsed = ( endTicks > startTicks ) ? ( endTicks - startTicks ) : 0;
+		const bool isBuilt = ( outcome == ANIM_STAT_BUILT );
+		const bool isAfOrMod = isBuilt && ( hasAF || hasJointMods );
+		const uint64 jointsProduced = ( isBuilt && numJoints > 0 ) ? ( uint64 )numJoints : 0;
+
+		AnimAdd( s_animStats[ outcome ], 1 );
+		AnimAdd( s_animStats[ ANIM_STAT_TICKS ], elapsed );
+		if( isBuilt )
+		{
+			AnimAdd( s_animStats[ ANIM_STAT_BUILT_TICKS ], elapsed );
+			AnimAdd( s_animStats[ ANIM_STAT_JOINTS ], jointsProduced );
+			AnimAdd( s_animStats[ ANIM_STAT_AF ], hasAF ? 1 : 0 );
+			AnimAdd( s_animStats[ ANIM_STAT_JOINT_MOD ], hasJointMods ? 1 : 0 );
+			AnimAdd( s_animStats[ ANIM_STAT_AF_OR_MOD ], isAfOrMod ? 1 : 0 );
+		}
+		AnimAdd( s_animStats[ ANIM_STAT_INTERP ], acc.interpBlends );
+		AnimAdd( s_animStats[ ANIM_STAT_BACKLERP_ZERO ], acc.interpBacklerpZero );
+		AnimAdd( s_animStats[ ANIM_STAT_BACKLERP_ONE ], acc.interpBacklerpOne );
+		AnimAdd( s_animStats[ ANIM_STAT_EXPLICIT_SINGLE ], acc.explicitSingleFrames );
+
+		if( profileLevel >= 2 && declKey != 0 )
+		{
+			animModelSlot_t* slot = AnimCensus_FindOrClaimModelSlot( declKey );
+			if( slot != NULL )
+			{
+				AnimAdd( slot->c[ ANIM_MSTAT_CALLS ], 1 );
+				AnimAdd( slot->c[ ANIM_MSTAT_TICKS ], elapsed );
+				if( outcome == ANIM_STAT_EARLY_SAME_TIME || outcome == ANIM_STAT_EARLY_STOPPED )
+				{
+					AnimAdd( slot->c[ ANIM_MSTAT_EARLY ], 1 );
+				}
+				else if( isBuilt )
+				{
+					AnimAdd( slot->c[ ANIM_MSTAT_BUILT ], 1 );
+					AnimAdd( slot->c[ ANIM_MSTAT_JOINTS ], jointsProduced );
+					AnimAdd( slot->c[ ANIM_MSTAT_AF_OR_MOD ], isAfOrMod ? 1 : 0 );
+				}
+				AnimAdd( slot->c[ ANIM_MSTAT_INTERP ], acc.interpBlends );
+				AnimAdd( slot->c[ ANIM_MSTAT_SINGLE ], acc.interpBacklerpZero + acc.interpBacklerpOne );
+			}
+		}
+	}
+};
+
+void AnimCensus_Reset()
+{
+	for( int i = 0; i < ANIM_STAT_COUNT; i++ )
+	{
+		s_animStats[ i ].store( 0, std::memory_order_relaxed );
+	}
+	for( int i = 0; i < ANIM_CENSUS_MODEL_SLOTS; i++ )
+	{
+		s_animModelTable[ i ].declKey.store( 0, std::memory_order_relaxed );
+		for( int j = 0; j < ANIM_MSTAT_COUNT; j++ )
+		{
+			s_animModelTable[ i ].c[ j ].store( 0, std::memory_order_relaxed );
+		}
+	}
+}
+
+void AnimCensus_Print()
+{
+	const int profileMode = g_skinProfile.GetInteger();
+	uint64 s[ ANIM_STAT_COUNT ];
+	for( int i = 0; i < ANIM_STAT_COUNT; i++ ) { s[ i ] = AnimLoad( s_animStats[ i ] ); }
+
+	const uint64 earlyCurrent = s[ ANIM_STAT_EARLY_SAME_TIME ] + s[ ANIM_STAT_EARLY_STOPPED ];
+	const uint64 calls = s[ ANIM_STAT_SKIPPED ] + earlyCurrent + s[ ANIM_STAT_NO_ANIM ] + s[ ANIM_STAT_BUILT ];
+	common->Printf( "Animation CreateFrame (g_skinProfile=%d):\n", profileMode );
+	if( calls == 0 )
+	{
+		common->Printf( "  note: no CreateFrame samples recorded yet (set g_skinProfile 1 or 2 and advance frames)\n" );
+		return;
+	}
+
+	// On POSIX (Linux / macOS fallback) the first Sys_ClockTicksPerSecond() call calibrates via Sys_Sleep(1000);
+	// on Win64 it reads QueryPerformanceFrequency with no sleep.
+	const double ticksPerSec = Sys_ClockTicksPerSecond();
+	const double tickToMs = ( ticksPerSec > 0.0 ) ? ( 1000.0 / ticksPerSec ) : 0.0;
+	const double tickToUs = ( ticksPerSec > 0.0 ) ? ( 1000000.0 / ticksPerSec ) : 0.0;
+	const uint64 built = s[ ANIM_STAT_BUILT ];
+	const uint64 interp = s[ ANIM_STAT_INTERP ];
+	const uint64 interpSingle = s[ ANIM_STAT_BACKLERP_ZERO ] + s[ ANIM_STAT_BACKLERP_ONE ];
+
+	common->Printf( "  calls        : total %llu | built %llu | earlyCurrent %llu (%.2f%%: sameTime %llu, stopped %llu) | noAnim %llu | skipped %llu\n",
+					( unsigned long long )calls, ( unsigned long long )built,
+					( unsigned long long )earlyCurrent, 100.0 * ( double )earlyCurrent / ( double )calls,
+					( unsigned long long )s[ ANIM_STAT_EARLY_SAME_TIME ], ( unsigned long long )s[ ANIM_STAT_EARLY_STOPPED ],
+					( unsigned long long )s[ ANIM_STAT_NO_ANIM ], ( unsigned long long )s[ ANIM_STAT_SKIPPED ] );
+	common->Printf( "  time         : total %llu ticks (%.3f ms) | built %llu ticks (%.3f ms) | avg/call %.3f us | avg/built %.3f us\n",
+					( unsigned long long )s[ ANIM_STAT_TICKS ], ( double )s[ ANIM_STAT_TICKS ] * tickToMs,
+					( unsigned long long )s[ ANIM_STAT_BUILT_TICKS ], ( double )s[ ANIM_STAT_BUILT_TICKS ] * tickToMs,
+					( double )s[ ANIM_STAT_TICKS ] * tickToUs / ( double )calls,
+					( built > 0 ) ? ( ( double )s[ ANIM_STAT_BUILT_TICKS ] * tickToUs / ( double )built ) : 0.0 );
+	common->Printf( "  joints       : total %llu (avg %.1f/built) | afOrMod %llu/%llu (%.2f%%: af %llu, jointMod %llu)\n",
+					( unsigned long long )s[ ANIM_STAT_JOINTS ], ( built > 0 ) ? ( ( double )s[ ANIM_STAT_JOINTS ] / ( double )built ) : 0.0,
+					( unsigned long long )s[ ANIM_STAT_AF_OR_MOD ], ( unsigned long long )built,
+					( built > 0 ) ? ( 100.0 * ( double )s[ ANIM_STAT_AF_OR_MOD ] / ( double )built ) : 0.0,
+					( unsigned long long )s[ ANIM_STAT_AF ], ( unsigned long long )s[ ANIM_STAT_JOINT_MOD ] );
+	common->Printf( "  blends       : interp %llu | singleFrame(backlerp<=0||>=1) %llu (%.2f%%: <=0 %llu, >=1 %llu) | explicitSingle %llu\n",
+					( unsigned long long )interp, ( unsigned long long )interpSingle,
+					( interp > 0 ) ? ( 100.0 * ( double )interpSingle / ( double )interp ) : 0.0,
+					( unsigned long long )s[ ANIM_STAT_BACKLERP_ZERO ], ( unsigned long long )s[ ANIM_STAT_BACKLERP_ONE ],
+					( unsigned long long )s[ ANIM_STAT_EXPLICIT_SINGLE ] );
+
+	int order[ ANIM_CENSUS_MODEL_SLOTS ];
+	uint32 sortKeys[ ANIM_CENSUS_MODEL_SLOTS ];
+	uint64 sortTicks[ ANIM_CENSUS_MODEL_SLOTS ];
+	int activeCount = 0;
+
+	for( int i = 0; i < ANIM_CENSUS_MODEL_SLOTS; i++ )
+	{
+		const uint32 key = s_animModelTable[ i ].declKey.load( std::memory_order_relaxed );
+		if( key != 0 && AnimLoad( s_animModelTable[ i ].c[ ANIM_MSTAT_CALLS ] ) > 0 )
+		{
+			order[ activeCount ] = i;
+			sortKeys[ activeCount ] = key;
+			sortTicks[ activeCount ] = AnimLoad( s_animModelTable[ i ].c[ ANIM_MSTAT_TICKS ] );
+			activeCount++;
+		}
+	}
+
+	if( activeCount == 0 )
+	{
+		common->Printf( "  perModel     : %s (table %d slots, overflows %llu)\n",
+						( profileMode < 2 ) ? "disabled (set g_skinProfile 2)" : "0 models recorded",
+						ANIM_CENSUS_MODEL_SLOTS, ( unsigned long long )s[ ANIM_STAT_OVERFLOWS ] );
+		return;
+	}
+
+	for( int i = 1; i < activeCount; i++ )
+	{
+		const int idx = order[ i ];
+		const uint32 k = sortKeys[ i ];
+		const uint64 t = sortTicks[ i ];
+		int j = i - 1;
+		while( j >= 0 && sortTicks[ j ] < t )
+		{
+			order[ j + 1 ] = order[ j ];
+			sortKeys[ j + 1 ] = sortKeys[ j ];
+			sortTicks[ j + 1 ] = sortTicks[ j ];
+			j--;
+		}
+		order[ j + 1 ] = idx;
+		sortKeys[ j + 1 ] = k;
+		sortTicks[ j + 1 ] = t;
+	}
+
+	const int numModelDecls = ( declManager != NULL ) ? declManager->GetNumDecls( DECL_MODELDEF ) : 0;
+	common->Printf( "  perModel     : %d models (table %d slots, overflows %llu):\n",
+					activeCount, ANIM_CENSUS_MODEL_SLOTS, ( unsigned long long )s[ ANIM_STAT_OVERFLOWS ] );
+	for( int i = 0; i < activeCount; i++ )
+	{
+		const animModelSlot_t& slot = s_animModelTable[ order[ i ] ];
+		const int declIdx = ( int )( sortKeys[ i ] - 1u );
+		const char* modelName = "<unknown>";
+		if( declIdx >= 0 && declIdx < numModelDecls )
+		{
+			const idDeclModelDef* def = static_cast<const idDeclModelDef*>( declManager->DeclByIndex( DECL_MODELDEF, declIdx, false ) );
+			if( def != NULL )
+			{
+				const char* meshName = def->GetModelName();
+				modelName = ( meshName != NULL && meshName[ 0 ] != '\0' ) ? meshName : def->GetName();
+			}
+		}
+		const uint64 mInterp = AnimLoad( slot.c[ ANIM_MSTAT_INTERP ] );
+		const uint64 mSingle = AnimLoad( slot.c[ ANIM_MSTAT_SINGLE ] );
+		common->Printf( "    %-48s calls %6llu early %6llu built %6llu %8.3f ms joints %8llu afMod %5llu single %llu/%llu (%5.1f%%)\n",
+						modelName,
+						( unsigned long long )AnimLoad( slot.c[ ANIM_MSTAT_CALLS ] ),
+						( unsigned long long )AnimLoad( slot.c[ ANIM_MSTAT_EARLY ] ),
+						( unsigned long long )AnimLoad( slot.c[ ANIM_MSTAT_BUILT ] ),
+						( double )sortTicks[ i ] * tickToMs,
+						( unsigned long long )AnimLoad( slot.c[ ANIM_MSTAT_JOINTS ] ),
+						( unsigned long long )AnimLoad( slot.c[ ANIM_MSTAT_AF_OR_MOD ] ),
+						( unsigned long long )mSingle, ( unsigned long long )mInterp,
+						( mInterp > 0 ) ? ( 100.0 * ( double )mSingle / ( double )mInterp ) : 0.0 );
+	}
+}
+#endif // !defined( DMAP )
 
 /***********************************************************************
 
@@ -2374,6 +2694,12 @@ bool idAnimBlend::BlendAnim( int currentTime, int channel, int numJoints, idJoin
 		md5anim = anim->MD5Anim( 0 );
 		if( frame )
 		{
+#if !defined( DMAP )
+			if( g_skinProfile.GetInteger() > 0 && t_animFrameAcc != NULL )
+			{
+				t_animFrameAcc->explicitSingleFrames++;
+			}
+#endif
 			md5anim->GetSingleFrame( frame - 1, jointFrame, modelDef->GetChannelJoints( channel ), modelDef->NumJointsOnChannel( channel ) );
 		}
 		else
@@ -2406,6 +2732,12 @@ bool idAnimBlend::BlendAnim( int currentTime, int channel, int numJoints, idJoin
 				md5anim = anim->MD5Anim( i );
 				if( frame )
 				{
+#if !defined( DMAP )
+					if( g_skinProfile.GetInteger() > 0 && t_animFrameAcc != NULL )
+					{
+						t_animFrameAcc->explicitSingleFrames++;
+					}
+#endif
 					md5anim->GetSingleFrame( frame - 1, ptr, modelDef->GetChannelJoints( channel ), modelDef->NumJointsOnChannel( channel ) );
 				}
 				else
@@ -5339,9 +5671,13 @@ bool idAnimator::CreateFrame( int currentTime, bool force )
 	const jointMod_t* 	jointMod;
 	const idJointQuat* 	defaultPose;
 
-	static idCVar		r_showSkel( "r_showSkel", "0", CVAR_RENDERER | CVAR_INTEGER, "", 0, 2, idCmdSystem::ArgCompletion_Integer<0, 2> );
+	extern idCVar		r_showSkel;		// the renderer's: a static one here registered on the first call, in whatever thread, and blanked its description
 
-	if( gameLocal.inCinematic && gameLocal.skipCinematic )
+	const int			profileLevel = g_skinProfile.GetInteger();
+	animCreateFrameScope_t profileScope( profileLevel );
+
+	// a forced call is a setup whose caller reads the joints next: it runs in a skipped cinematic too
+	if( !force && gameLocal.inCinematic && gameLocal.skipCinematic )
 	{
 		return false;
 	}
@@ -5351,14 +5687,28 @@ bool idAnimator::CreateFrame( int currentTime, bool force )
 		return false;
 	}
 
+	if( profileLevel >= 2 )
+	{
+		const int idx = modelDef->Index();
+		profileScope.declKey = ( idx >= 0 ) ? ( uint32 )idx + 1u : 0u;
+	}
+
 	if( !force && !r_showSkel.GetInteger() )
 	{
 		if( lastTransformTime == currentTime )
 		{
+			if( profileLevel > 0 )
+			{
+				profileScope.outcome = ANIM_STAT_EARLY_SAME_TIME;
+			}
 			return false;
 		}
 		if( lastTransformTime != -1 && !stoppedAnimatingUpdate && !IsAnimating( currentTime ) )
 		{
+			if( profileLevel > 0 )
+			{
+				profileScope.outcome = ANIM_STAT_EARLY_STOPPED;
+			}
 			return false;
 		}
 	}
@@ -5369,7 +5719,7 @@ bool idAnimator::CreateFrame( int currentTime, bool force )
 	if( entity && ( ( g_debugAnim.GetInteger() == entity->entityNumber ) || ( g_debugAnim.GetInteger() == -2 ) ) )
 	{
 		debugInfo = true;
-		gameLocal.Printf( "---------------\n%d: entity '%s':\n", gameLocal.time, entity->GetName() );
+		gameLocal.Printf( "---------------\n%d: entity '%s':\n", currentTime, entity->GetName() );
 		gameLocal.Printf( "model '%s':\n", modelDef->GetModelName() );
 	}
 	else
@@ -5446,7 +5796,7 @@ bool idAnimator::CreateFrame( int currentTime, bool force )
 
 			if( debugInfo && !AFPoseJoints.Num() && !blendWeight )
 			{
-				gameLocal.Printf( "%d: %s using default pose in model '%s'\n", gameLocal.time, channelNames[ i ], modelDef->GetModelName() );
+				gameLocal.Printf( "%d: %s using default pose in model '%s'\n", currentTime, channelNames[ i ], modelDef->GetModelName() );
 			}
 		}
 	}
@@ -5479,6 +5829,10 @@ bool idAnimator::CreateFrame( int currentTime, bool force )
 	if( !hasAnim && !jointMods.Num() )
 	{
 		// no animations were updated
+		if( profileLevel > 0 )
+		{
+			profileScope.outcome = ANIM_STAT_NO_ANIM;
+		}
 		return false;
 	}
 
@@ -5599,6 +5953,14 @@ bool idAnimator::CreateFrame( int currentTime, bool force )
 
 	// transform the rest of the hierarchy
 	SIMDProcessor->TransformJoints( joints, jointParent, i, numJoints - 1 );
+
+	if( profileLevel > 0 )
+	{
+		profileScope.outcome = ANIM_STAT_BUILT;
+		profileScope.numJoints = numJoints;
+		profileScope.hasAF = ( AFPoseJoints.Num() > 0 );
+		profileScope.hasJointMods = ( jointMods.Num() > 0 );
+	}
 
 	return true;
 }

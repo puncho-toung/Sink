@@ -155,6 +155,9 @@ idRenderModel* R_EntityDefDynamicModel( idRenderEntityLocal* def )
 		return def->dynamicModel;
 	}
 
+	const bool trackSkinScope = ( R_SkinProfileFrontendMode() > 0 ) && ( def->parms.numJoints > 0 );
+	skinInstScope_t skinScope( trackSkinScope );
+
 	// allow deferred entities to construct themselves
 	bool callbackUpdate;
 	if( def->parms.callback != NULL )
@@ -179,6 +182,10 @@ idRenderModel* R_EntityDefDynamicModel( idRenderEntityLocal* def )
 	{
 		def->dynamicModel = NULL;
 		def->dynamicModelFrameCount = 0;
+		if( unlikely( trackSkinScope ) )
+		{
+			R_SkinProfileRecordInst( SKIN_INST_CALLBACK, 0, skinScope.Finish() );
+		}
 		return model;
 	}
 
@@ -237,6 +244,11 @@ idRenderModel* R_EntityDefDynamicModel( idRenderEntityLocal* def )
 	else
 	{
 		def->parms.modelDepthHack = 0.0f;
+	}
+
+	if( unlikely( trackSkinScope ) )
+	{
+		R_SkinProfileRecordInst( SKIN_INST_CALLBACK, 0, skinScope.Finish() );
 	}
 
 	return def->dynamicModel;
@@ -2178,6 +2190,7 @@ void R_AddModels()
 {
 	SCOPED_PROFILE_EVENT( "R_AddModels" );
 
+	const int skinProfileMode = R_SkinProfileFrontendMode();
 	//puncho - capture diagnostic cvars once; no projection work with stats disabled.
 	tr.viewDef->shadowSideStats = com_concurrencyStats.GetBool();
 	if( tr.viewDef->shadowSideStats )
@@ -2243,8 +2256,24 @@ void R_AddModels()
 	tr.viewDef->hasSssSurfaces = false;
 	// ---- END WP-SSS0/1 + WP-J14 ----
 
+	uint64 poseViewEntities = 0;
 	for( viewEntity_t* vEntity = tr.viewDef->viewEntitys; vEntity != NULL; vEntity = vEntity->next )
 	{
+		// WP-U0: serial per-entity 64-bit FNV-1a repeat-pose audit of models instantiated this frame.
+		if( unlikely( skinProfileMode >= 2 ) && !vEntity->isGuiSurface && vEntity->entityDef != NULL )
+		{
+			const idRenderEntityLocal* def = vEntity->entityDef;
+			if( def->parms.joints != NULL && def->parms.numJoints > 0 )
+			{
+				poseViewEntities++;
+				if( def->dynamicModel != NULL && def->dynamicModelFrameCount == tr.frameCount )
+				{
+					R_SkinProfileAuditEntityPose( def->world, def->uniqueId, def->parms.hModel,
+												  def->parms.joints, ( size_t )def->parms.numJoints * sizeof( idJointMat ), tr.frameCount );
+				}
+			}
+		}
+
 		//puncho - all model entities passed through R_AddSingleModel above. GUI spaces
 		// can be linked separately by EmitSurfaces and have no model-job output to merge.
 		if( tr.viewDef->shadowSideStats )
@@ -2299,5 +2328,10 @@ void R_AddModels()
 		}
 
 		vEntity->drawSurfs = NULL;
+	}
+
+	if( unlikely( poseViewEntities > 0 ) )
+	{
+		R_SkinProfileRecordPoseViewEntities( poseViewEntities );
 	}
 }

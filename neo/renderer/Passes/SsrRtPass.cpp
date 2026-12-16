@@ -1025,6 +1025,8 @@ void SsrRtPass::QueueInvalidateModel( uint64 modelId, uint32 geomGen )
 void SsrRtPass::BeginBackendFrame( SsrRtPass* pass, int frameIndex, bool featureEnabled )
 {
 	memset( backEnd.pc.gpuSsrRtZoneMicroSec, 0, sizeof( backEnd.pc.gpuSsrRtZoneMicroSec ) );
+	backEnd.pc.gpuSsrRtBlasStaticMicroSec = 0;
+	backEnd.pc.gpuSsrRtBlasAnimMicroSec = 0;
 	const int baseSlot = ( ( frameIndex >= 0 ) ? frameIndex : 0 ) % NUM_FRAME_DATA;
 	const int retireSlotA = baseSlot * 2;
 	const int retireSlotB = baseSlot * 2 + 1;
@@ -2195,6 +2197,11 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 			{
 				continue;
 			}
+			// WP-U0: R_AddModels audits only the entities of the view; this one was rebuilt for the reflections alone
+			if( unlikely( R_SkinProfileFrontendMode() >= 2 ) && c.edef->dynamicModelFrameCount == tr.frameCount && p2.joints != NULL && p2.numJoints > 0 )
+			{
+				R_SkinProfileAuditEntityPose( c.edef->world, c.edef->uniqueId, p2.hModel, p2.joints, ( size_t )p2.numJoints * sizeof( idJointMat ), tr.frameCount );
+			}
 			animReadyCands.Append( c );
 		}
 	}
@@ -2481,7 +2488,8 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 	, m_BlasEpoch( 1 )
 	, m_ProfileFrameSlot( 0 )
 {
-	compile_time_assert( SSR_RT_ZONE_COUNT == sizeof( backEnd.pc.gpuSsrRtZoneMicroSec ) / sizeof( backEnd.pc.gpuSsrRtZoneMicroSec[0] ) );
+	compile_time_assert( SSR_RT_ZONE_COUNT == 7 );
+	compile_time_assert( sizeof( backEnd.pc.gpuSsrRtZoneMicroSec ) / sizeof( backEnd.pc.gpuSsrRtZoneMicroSec[0] ) == 6 );
 	compile_time_assert( sizeof( idJointMat ) == 3 * sizeof( idVec4 ) );
 	for( int s = 0; s < NUM_FRAME_DATA; s++ )
 	{
@@ -2494,6 +2502,9 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 		}
 		m_ProfileFrame[s] = -1000;
 	}
+	// the pass is made after this frame's BeginBackendFrame: without its slot, the times of the first builds are thrown away
+	m_ProfileFrameSlot = ( ( tr.frameCount >= 0 ) ? tr.frameCount : 0 ) % ( int )NUM_FRAME_DATA;
+	m_ProfileFrame[m_ProfileFrameSlot] = tr.frameCount;
 	memset( m_ProfileOpen, 0, sizeof( m_ProfileOpen ) );
 	for( int i = 0; i < SSR_RT_RING_SLOTS; i++ )
 	{
@@ -2829,6 +2840,7 @@ void SsrRtPass::ReadProfileQueries( int frameIndex )
 	m_ProfileFrameSlot = slot;
 	const bool older = ( m_ProfileFrame[slot] < frameIndex );
 	const bool current = ( m_ProfileFrame[slot] == frameIndex - ( int )NUM_FRAME_DATA );
+	uint64 zoneMicroSec[SSR_RT_ZONE_COUNT];
 	for( int z = 0; z < SSR_RT_ZONE_COUNT; z++ )
 	{
 		uint64 microSec = 0;
@@ -2842,8 +2854,16 @@ void SsrRtPass::ReadProfileQueries( int frameIndex )
 				microSec = ( uint64 )( seconds * 1000000.0 );
 			}
 		}
-		backEnd.pc.gpuSsrRtZoneMicroSec[z] = microSec;
+		zoneMicroSec[z] = microSec;
 	}
+	backEnd.pc.gpuSsrRtBlasStaticMicroSec = zoneMicroSec[SSR_RT_ZONE_BLAS_STATIC];
+	backEnd.pc.gpuSsrRtBlasAnimMicroSec = zoneMicroSec[SSR_RT_ZONE_BLAS_ANIM];
+	backEnd.pc.gpuSsrRtZoneMicroSec[SSR_RT_ZONE_HIZ_TRACE] = zoneMicroSec[SSR_RT_ZONE_HIZ_TRACE];
+	backEnd.pc.gpuSsrRtZoneMicroSec[SSR_RT_ZONE_BLAS_STATIC] = zoneMicroSec[SSR_RT_ZONE_BLAS_STATIC] + zoneMicroSec[SSR_RT_ZONE_BLAS_ANIM];
+	backEnd.pc.gpuSsrRtZoneMicroSec[SSR_RT_ZONE_TLAS] = zoneMicroSec[SSR_RT_ZONE_TLAS];
+	backEnd.pc.gpuSsrRtZoneMicroSec[SSR_RT_ZONE_CLASSIFY] = zoneMicroSec[SSR_RT_ZONE_CLASSIFY];
+	backEnd.pc.gpuSsrRtZoneMicroSec[SSR_RT_ZONE_MISS] = zoneMicroSec[SSR_RT_ZONE_MISS];
+	backEnd.pc.gpuSsrRtZoneMicroSec[SSR_RT_ZONE_SKIN] = zoneMicroSec[SSR_RT_ZONE_SKIN];
 	if( older )
 	{
 		m_ProfileFrame[slot] = frameIndex;
@@ -2852,7 +2872,7 @@ void SsrRtPass::ReadProfileQueries( int frameIndex )
 
 void SsrRtPass::ProfileZoneBegin( nvrhi::ICommandList* commandList, ssrRtProfileZone_t zone )
 {
-	if( !m_Valid || commandList == NULL || m_Device == NULL || !r_ssrRtProfile.GetBool() || !glConfig.timerQueryAvailable )
+	if( !m_Valid || commandList == NULL || m_Device == NULL || !( backEnd.SkinProfileActive() || r_ssrRtProfile.GetBool() ) || !glConfig.timerQueryAvailable )
 	{
 		return;
 	}
@@ -4457,7 +4477,7 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 
 	if( blasReqs.Num() > 0 )
 	{
-		ProfileZoneBegin( commandList, SSR_RT_ZONE_BLAS );
+		ProfileZoneBegin( commandList, SSR_RT_ZONE_BLAS_ANIM );
 		int staggeredRebuilds = 0;
 		for( int i = 0; i < blasReqs.Num(); i++ )
 		{
@@ -4499,7 +4519,7 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 			commandList->buildBottomLevelAccelStruct( ab.blas[req.subSlot], &geom, 1, buildFlags );
 			ab.blasBuilt[req.subSlot] = true;
 		}
-		ProfileZoneEnd( commandList, SSR_RT_ZONE_BLAS );
+		ProfileZoneEnd( commandList, SSR_RT_ZONE_BLAS_ANIM );
 	}
 }
 
@@ -4655,7 +4675,7 @@ bool SsrRtPass::PrebuildNewModels( nvrhi::ICommandList* commandList, const viewD
 		{
 			if( !payload->isAnimated && !builtStatic )
 			{
-				ProfileZoneBegin( commandList, SSR_RT_ZONE_BLAS );
+				ProfileZoneBegin( commandList, SSR_RT_ZONE_BLAS_STATIC );
 				builtStatic = true;
 			}
 			BuildModelFromPayload( *payload, commandList );
@@ -4664,7 +4684,7 @@ bool SsrRtPass::PrebuildNewModels( nvrhi::ICommandList* commandList, const viewD
 	}
 	if( builtStatic )
 	{
-		ProfileZoneEnd( commandList, SSR_RT_ZONE_BLAS );
+		ProfileZoneEnd( commandList, SSR_RT_ZONE_BLAS_STATIC );
 	}
 	return builtStatic;
 }

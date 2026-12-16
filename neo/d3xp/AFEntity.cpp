@@ -1223,6 +1223,13 @@ void idAFEntity_Gibbable::Present()
 	// update skeleton model
 	if( gibbed && !IsHidden() && skeletonModel != NULL )
 	{
+		// the body and the skeleton are two defs with one animator, and the front-end model jobs would run their callbacks
+		// at the same time, so neither def gets one. The pose is built here, on the game thread, and forced, as in a
+		// skipped cinematic too nothing would build it later. A new pose comes with UpdateVisuals, which sets the callback
+		// again and leads back here
+		animator.CreateFrame( gameLocal.GetTimeGroupTime( renderEntity.timeGroup ), true );
+		renderEntity.callback = NULL;
+
 		skeleton = renderEntity;
 		skeleton.hModel = skeletonModel;
 		// add to refresh list
@@ -1423,6 +1430,8 @@ void idAFEntity_Gibbable::Gib( const idVec3& dir, const char* damageDefName )
 		gibbed = true;
 	}
 
+	// a body at rest does not think: without this the skeleton and the shader parms above would never be presented
+	UpdateVisuals();
 
 	PostEventSec( &EV_Gibbed, 4.0f );
 }

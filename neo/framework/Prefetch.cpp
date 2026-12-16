@@ -318,8 +318,9 @@ void Prefetch_Request( const char* mapName )
 	Prefetch_Add( va( "maps/%s.map", map.c_str() ) );
 	Prefetch_Add( va( "generated/maps/%s.bproc", map.c_str() ) );
 	Prefetch_Add( va( "maps/%s.proc", map.c_str() ) );
-	Prefetch_Add( va( "generated/maps/%s.bcm", map.c_str() ) );
 	Prefetch_Add( va( "maps/%s.cm", map.c_str() ) );
+	Prefetch_Add( va( "generated/maps/%s.cmb", map.c_str() ) );
+	Prefetch_Add( va( "generated/maps/%s.bcm", map.c_str() ) );
 	Prefetch_Add( va( "generated/guis/%s.bgui", map.c_str() ) );
 	Prefetch_Add( va( "generated/maps/%s.bpvs", map.c_str() ) );
 	Prefetch_Add( va( "maps/%s.lightgrid", map.c_str() ) );

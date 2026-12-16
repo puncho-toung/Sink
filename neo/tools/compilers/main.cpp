@@ -625,7 +625,7 @@ double Sys_GetClockTicks()
 	LARGE_INTEGER li;
 
 	QueryPerformanceCounter( &li );
-	return ( double ) li.LowPart + ( double ) 0xFFFFFFFF * li.HighPart;
+	return ( double )li.QuadPart;
 }
 
 /*
