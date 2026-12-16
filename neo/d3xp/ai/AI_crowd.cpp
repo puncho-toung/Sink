@@ -891,6 +891,45 @@ bool idAI::ShooterMayTest()
 	return false;
 }
 
+/*
+=====================
+idAI::ShotTestRefused
+
+  Whether canHitEnemyFromAnim, called now, would say no without a test: no enemy in sight, no shooter token, or the
+  decision clock (its gates, in its order). It records no ask for the tokens, so with them it says yes only when
+  canHitEnemyFromAnim has recorded one this tic
+=====================
+*/
+bool idAI::ShotTestRefused()
+{
+	const idActor* enemyEnt = enemy.GetEntity();
+	if( !AI_ENEMY_VISIBLE || enemyEnt == NULL )
+	{
+		return true;
+	}
+	if( enemyEnt->GetPhysics()->GetAbsBounds().IntersectsBounds( physicsObj.GetAbsBounds().Expand( 16.0f ) ) )
+	{
+		return false;	// in touching range it always tests
+	}
+	if( ai_shooterTokens.GetBool() && !shooterSniper && AI_ShooterPoolCap( ShooterPool() ) != 0 )
+	{
+		if( shooterAskTime != gameLocal.time )
+		{
+			return false;
+		}
+		if( !gameLocal.ShooterTokensValid() || shooterTokenGen != gameLocal.shooterTokenGen )
+		{
+			return true;
+		}
+	}
+	if( canHitFailTime >= 0 && canHitFailTime != gameLocal.time )
+	{
+		const int retry = CanHitRetryMs();
+		return retry > 0 && gameLocal.time - canHitFailTime < retry;
+	}
+	return false;
+}
+
 struct shooterSlot_t
 {
 	float		key;			// flat distance squared to the enemy; -1 for a holder inside its hold

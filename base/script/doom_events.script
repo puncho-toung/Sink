@@ -1110,6 +1110,8 @@ scriptEvent float	enemyPositionValid();
 scriptEvent	void 	chargeAttack( string damageDef );
 scriptEvent	float	testChargeAttack();
 scriptEvent	float	testAnimMoveTowardEnemy( string animname );
+// for a yes that only leads to canHitEnemyFromAnim( animname ): says no without the test while that would say no anyway
+scriptEvent	float	testShotMoveTowardEnemy( string animname );
 scriptEvent	float	testAnimMove( string animname );
 scriptEvent float	testMoveToPosition( vector position );
 scriptEvent	float	testMeleeAttack();

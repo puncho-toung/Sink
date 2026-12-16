@@ -666,6 +666,7 @@ private:			// CollisionMap_load.cpp
 	void			R_FilterBrushIntoTree( cm_model_t* model, cm_node_t* node, cm_brushRef_t* pref, cm_brush_t* b );
 	cm_node_t* 		R_CreateAxialBSPTree( cm_model_t* model, cm_node_t* node, const idBounds& bounds );
 	cm_node_t* 		CreateAxialBSPTree( cm_model_t* model, cm_node_t* node );
+	void			R_SplitAxialBSPLeaves( cm_model_t* model, cm_node_t* node, const idBounds& bounds );
 	// creation of raw polygons
 	void			SetupHash();
 	void			ShutdownHash();

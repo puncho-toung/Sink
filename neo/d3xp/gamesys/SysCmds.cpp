@@ -2532,6 +2532,13 @@ static void Cmd_WeaponSplat_f( const idCmdArgs& args )
 // the end of the save commands: while a patch is in play the edits go into the write target's patch, else into the text of the .map
 static void Cmd_WriteLevelMap( idMapFile* mapFile, const char* mapName )
 {
+	idStr changed;
+	if( loadedLevel.name.Icmp( mapFile->GetName() ) == 0 && ImGuiTools::LevelChangedOnDisk( changed ) )
+	{
+		// what changed there since would read as edits of the level and be taken back
+		common->Warning( "%s is not written: %s changed on disk since the level read it. Load the map again and make the edits there", mapName, changed.c_str() );
+		return;
+	}
 	bool wholeMap = false;
 	if( mapFile->WriteLevelEdits( mapName, &wholeMap ) && wholeMap )
 	{
@@ -2889,6 +2896,11 @@ static void Cmd_SaveLights_f( const idCmdArgs& args )
 	{
 		return;
 	}
+	if( mapFile == NULL )
+	{
+		gameLocal.Printf( "no map is loaded\n" );
+		return;
+	}
 
 	if( args.Argc() > 1 )
 	{
@@ -2961,6 +2973,11 @@ static void Cmd_SaveEnvprobes_f( const idCmdArgs& args )
 	{
 		return;
 	}
+	if( mapFile == NULL )
+	{
+		gameLocal.Printf( "no map is loaded\n" );
+		return;
+	}
 
 	if( args.Argc() > 1 )
 	{
@@ -2975,8 +2992,10 @@ static void Cmd_SaveEnvprobes_f( const idCmdArgs& args )
 	//puncho start - MP-A5 (K41a): with layers the probes go into the level map, and WriteLevelEdits writes the edits as
 	// the write target's patch, which keeps that patch's other edits and leaves out the probes a lower layer holds. A
 	// probe whose name a map entity has updates it; an unnamed map probe at its origin stays as it is, since no patch can
-	// address it; any other probe, one the game placed itself, is added. One layer writes every probe into a new patch file.
-	if( fileSystem->GetNumLayers() > 1 )
+	// address it; any other probe, one the game placed itself, is added. One layer writes every probe into a new patch file,
+	// unless that patch is where the other save commands keep their edits too ( WriteLevelEdits ).
+	const bool editsInPatch = ( mapFile->GetRelightMerged() >= 0 || mapFile->IsGLTF() ) && mapName.Icmp( mapFile->GetName() ) == 0;
+	if( fileSystem->GetNumLayers() > 1 || editsInPatch )
 	{
 		for( e = 0; e < MAX_GENTITIES; e++ )
 		{
@@ -3043,6 +3062,10 @@ static void Cmd_SaveEnvprobes_f( const idCmdArgs& args )
 
 	// write out the map file
 	mapExportFile.Write( mapName, ".map" );
+	if( mapName.Icmp( loadedLevel.name + "_extra_ents.map" ) == 0 )
+	{
+		loadedLevel.patchTime = fileSystem->GetTimestamp( mapName );	// no change by another program
+	}
 }
 // RB end
 
@@ -3062,6 +3085,11 @@ static void Cmd_SaveParticles_f( const idCmdArgs& args )
 
 	if( !gameLocal.CheatsOk() )
 	{
+		return;
+	}
+	if( mapFile == NULL )
+	{
+		gameLocal.Printf( "no map is loaded\n" );
 		return;
 	}
 
@@ -6827,7 +6855,7 @@ void idGameLocal::InitConsoleCommands()
 	cmdSystem->AddCommand( "exportScriptEvents",	idClass::ExportScriptEvents_f,	CMD_FL_GAME | CMD_FL_TOOL,	"update script/doom_events.script" );
 	cmdSystem->AddCommand( "editLights",			Cmd_EditLights_f,			CMD_FL_GAME | CMD_FL_TOOL,	"launches the in-game Light Editor" );
 	cmdSystem->AddCommand( "le_select",			Cmd_LightEditorSelect_f,	CMD_FL_GAME | CMD_FL_TOOL,	"picks a light by name in the open light editor, as aiming and clicking at it does" );	// TRACK J ( J-d editor )
-	cmdSystem->AddCommand( "saveEnvprobes",			Cmd_SaveEnvprobes_f,		CMD_FL_GAME | CMD_FL_CHEAT,	"writes all env_probes of the level to <map>_extra_ents.map; without a mod ( fs_game ) that file is replaced, whatever else it held" );
+	cmdSystem->AddCommand( "saveEnvprobes",			Cmd_SaveEnvprobes_f,		CMD_FL_GAME | CMD_FL_CHEAT,	"writes all env_probes of the level to <map>_extra_ents.map; without a mod ( fs_game ) that file is replaced, whatever else it held, except on a map with a relight patch and on a glTF map, whose other saves go there too" );
 	// RB end
 
 	// SP Begin

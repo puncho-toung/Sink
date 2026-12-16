@@ -124,6 +124,19 @@ typedef struct aasFlowField_s
 const int MAX_AAS_FLOW_FIELDS = 16;
 //puncho end
 
+// PointReachableAreaNum's last answer for a point: a monster that stands still and the enemy of a crowd are asked for many
+// times a tic, and the answer depends on these fields and on the areas' TFL_INVALID flags alone
+typedef struct aasAreaMemo_s
+{
+	idVec3						origin;
+	idBounds					bounds;
+	int							areaFlags;
+	int							areaNum;
+	int							stamp;					// areaMemoStamp when it was written, 0 never
+} aasAreaMemo_t;
+
+const int AAS_AREA_MEMO_SIZE = 256;						// a power of two
+
 class idAASRouter;	//puncho - R2 router (AAS_router.h)
 class idAASLocal : public idAAS
 {
@@ -163,6 +176,7 @@ public:
 	virtual bool				WalkPathValid( int areaNum, const idVec3& origin, int goalAreaNum, const idVec3& goalOrigin, int travelFlags, idVec3& endPos, int& endAreaNum ) const;
 	virtual bool				FlyPathToGoal( aasPath_t& path, int areaNum, const idVec3& origin, int goalAreaNum, const idVec3& goalOrigin, int travelFlags ) const;
 	virtual bool				FlyPathValid( int areaNum, const idVec3& origin, int goalAreaNum, const idVec3& goalOrigin, int travelFlags, idVec3& endPos, int& endAreaNum ) const;
+	virtual bool				HasPathToGoal( int areaNum, const idVec3& origin, int goalAreaNum, const idVec3& goalOrigin, int travelFlags, bool fly ) const;
 	virtual void				ShowWalkPath( const idVec3& origin, int goalAreaNum, const idVec3& goalOrigin ) const;
 	virtual void				ShowFlyPath( const idVec3& origin, int goalAreaNum, const idVec3& goalOrigin ) const;
 	virtual bool				FindNearestGoal( aasGoal_t& goal, int areaNum, const idVec3 origin, const idVec3& target, int travelFlags, aasObstacle_t* obstacles, int numObstacles, idAASCallback& callback ) const;
@@ -210,6 +224,10 @@ private:	// flow fields per goal area (ai-avoidance WP-A6), filled from const qu
 	mutable aasFlowField_t		flowFields[MAX_AAS_FLOW_FIELDS];
 	mutable aasFlowCell_t* 		flowCells;				// MAX_AAS_FLOW_FIELDS * numAreas cells, allocated with the file (audit M4)
 	mutable int					flowUseCount;			// one per FlowFieldExit, the LRU clock: a kept AAS or a restored framenum cannot skew it (audit M5)
+
+private:	// PointReachableAreaNum's answers
+	mutable aasAreaMemo_t		areaMemo[AAS_AREA_MEMO_SIZE];
+	int							areaMemoStamp;			// raised whenever a file is taken or an area is enabled or disabled
 
 private:	// routing
 	bool						SetupRouting();

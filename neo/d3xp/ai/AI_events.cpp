@@ -111,6 +111,7 @@ const idEventDef AI_ChargeAttack( "chargeAttack", "s" );
 const idEventDef AI_TestChargeAttack( "testChargeAttack", NULL, 'f' );
 const idEventDef AI_TestMoveToPosition( "testMoveToPosition", "v", 'd' );
 const idEventDef AI_TestAnimMoveTowardEnemy( "testAnimMoveTowardEnemy", "s", 'd' );
+const idEventDef AI_TestShotMoveTowardEnemy( "testShotMoveTowardEnemy", "s", 'd' );
 const idEventDef AI_TestAnimMove( "testAnimMove", "s", 'd' );
 const idEventDef AI_TestMeleeAttack( "testMeleeAttack", NULL, 'd' );
 const idEventDef AI_TestAnimAttack( "testAnimAttack", "s", 'd' );
@@ -255,6 +256,7 @@ EVENT( AI_EnemyPositionValid,				idAI::Event_EnemyPositionValid )
 EVENT( AI_ChargeAttack,						idAI::Event_ChargeAttack )
 EVENT( AI_TestChargeAttack,					idAI::Event_TestChargeAttack )
 EVENT( AI_TestAnimMoveTowardEnemy,			idAI::Event_TestAnimMoveTowardEnemy )
+EVENT( AI_TestShotMoveTowardEnemy,			idAI::Event_TestShotMoveTowardEnemy )
 EVENT( AI_TestAnimMove,						idAI::Event_TestAnimMove )
 EVENT( AI_TestMoveToPosition,				idAI::Event_TestMoveToPosition )
 EVENT( AI_TestMeleeAttack,					idAI::Event_TestMeleeAttack )
@@ -509,7 +511,6 @@ void idAI::Event_ClosestReachableEnemyOfEntity( idEntity* team_mate )
 	idVec3	delta;
 	int		areaNum;
 	int		enemyAreaNum;
-	aasPath_t path;
 
 	if( !team_mate->IsType( idActor::Type ) )
 	{
@@ -535,7 +536,7 @@ void idAI::Event_ClosestReachableEnemyOfEntity( idEntity* team_mate )
 		{
 			const idVec3& enemyPos = ent->GetPhysics()->GetOrigin();
 			enemyAreaNum = PointReachableAreaNum( enemyPos );
-			if( ( areaNum != 0 ) && PathToGoal( path, areaNum, origin, enemyAreaNum, enemyPos ) )
+			if( ( areaNum != 0 ) && HasPathToGoal( areaNum, origin, enemyAreaNum, enemyPos ) )
 			{
 				bestEnt = ent;
 				bestDistSquared = distSquared;
@@ -2140,6 +2141,30 @@ idAI::Event_TestAnimMoveTowardEnemy
 */
 void idAI::Event_TestAnimMoveTowardEnemy( const char* animname )
 {
+	idThread::ReturnInt( TestAnimMoveTowardEnemy( animname, false ) );
+}
+
+/*
+================
+idAI::Event_TestShotMoveTowardEnemy
+
+testAnimMoveTowardEnemy for a script that goes on to canHitEnemyFromAnim with the same anim when the answer is yes, and
+does nothing with a no. While that call would refuse without a test (the decision clock: most tics of a monster without a
+clear shot), the prediction is spared and the answer is no. Not for a script that uses the answer for something else
+================
+*/
+void idAI::Event_TestShotMoveTowardEnemy( const char* animname )
+{
+	idThread::ReturnInt( TestAnimMoveTowardEnemy( animname, true ) );
+}
+
+/*
+================
+idAI::TestAnimMoveTowardEnemy
+================
+*/
+bool idAI::TestAnimMoveTowardEnemy( const char* animname, bool forShot )
+{
 	int				anim;
 	predictedPath_t path;
 	idVec3			moveVec;
@@ -2150,17 +2175,28 @@ void idAI::Event_TestAnimMoveTowardEnemy( const char* animname )
 	enemyEnt = enemy.GetEntity();
 	if( !enemyEnt )
 	{
-		idThread::ReturnInt( false );
-		return;
+		return false;
 	}
 
 	anim = GetAnim( ANIMCHANNEL_LEGS, animname );
 	if( !anim )
 	{
 		gameLocal.DWarning( "missing '%s' animation on '%s' (%s)", animname, name.c_str(), GetEntityDefName() );
-		idThread::ReturnInt( false );
-		return;
+		return false;
 	}
+
+	// after GetAnim, which draws from the shared random numbers for a name without a number
+	if( forShot && ShotTestRefused() )
+	{
+		gameLocal.aiStats.lungeSpared++;
+		if( ai_verifyAsks.GetBool() )
+		{
+			Event_CanHitEnemyFromAnim( animname );
+			AI_VerifyAsk( AI_VERIFY_SHOT, gameLocal.program.GetReturnedInteger() == 0, name.c_str() );
+		}
+		return false;
+	}
+	gameLocal.aiStats.lungeTests++;
 
 	delta = enemyEnt->GetPhysics()->GetOrigin() - physicsObj.GetOrigin();
 	yaw = delta.ToYaw();
@@ -2174,7 +2210,7 @@ void idAI::Event_TestAnimMoveTowardEnemy( const char* animname )
 		gameRenderWorld->DebugBounds( path.endEvent == 0 ? colorYellow : colorRed, physicsObj.GetBounds(), physicsObj.GetOrigin() + moveVec, 1 );
 	}
 
-	idThread::ReturnInt( path.endEvent == 0 );
+	return path.endEvent == 0;
 }
 
 /*
@@ -3242,13 +3278,12 @@ idAI::Event_CanReachPosition
 */
 void idAI::Event_CanReachPosition( const idVec3& pos )
 {
-	aasPath_t	path;
 	int			toAreaNum;
 	int			areaNum;
 
 	toAreaNum = PointReachableAreaNum( pos );
 	areaNum	= PointReachableAreaNum( physicsObj.GetOrigin() );
-	if( !toAreaNum || !PathToGoal( path, areaNum, physicsObj.GetOrigin(), toAreaNum, pos ) )
+	if( !toAreaNum || !HasPathToGoal( areaNum, physicsObj.GetOrigin(), toAreaNum, pos ) )
 	{
 		idThread::ReturnInt( false );
 	}
@@ -3265,7 +3300,6 @@ idAI::Event_CanReachEntity
 */
 void idAI::Event_CanReachEntity( idEntity* ent )
 {
-	aasPath_t	path;
 	int			toAreaNum;
 	int			areaNum;
 	idVec3		pos;
@@ -3303,7 +3337,7 @@ void idAI::Event_CanReachEntity( idEntity* ent )
 
 	const idVec3& org = physicsObj.GetOrigin();
 	areaNum	= PointReachableAreaNum( org );
-	if( !toAreaNum || !PathToGoal( path, areaNum, org, toAreaNum, pos ) )
+	if( !toAreaNum || !HasPathToGoal( areaNum, org, toAreaNum, pos ) )
 	{
 		idThread::ReturnInt( false );
 	}
@@ -3320,7 +3354,6 @@ idAI::Event_CanReachEnemy
 */
 void idAI::Event_CanReachEnemy()
 {
-	aasPath_t	path;
 	int			toAreaNum;
 	int			areaNum;
 	idVec3		pos;
@@ -3356,7 +3389,7 @@ void idAI::Event_CanReachEnemy()
 
 	const idVec3& org = physicsObj.GetOrigin();
 	areaNum	= PointReachableAreaNum( org );
-	if( !PathToGoal( path, areaNum, org, toAreaNum, pos ) )
+	if( !HasPathToGoal( areaNum, org, toAreaNum, pos ) )
 	{
 		idThread::ReturnInt( false );
 	}

@@ -88,6 +88,7 @@ private:
 	int						currentEntity;
 	idDeclAF*				decl;
 	unsigned int			declRevision;
+	idStr					declModel;
 	idDeclAF_Body*			body;
 	idDeclAF_Constraint*	constraint;
 	idStr					saveStatus;

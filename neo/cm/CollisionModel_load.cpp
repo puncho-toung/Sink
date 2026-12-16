@@ -2604,6 +2604,29 @@ cm_node_t* idCollisionModelManagerLocal::CreateAxialBSPTree( cm_model_t* model, 
 }
 
 /*
+================
+idCollisionModelManagerLocal::R_SplitAxialBSPLeaves
+
+  splits the leaves of a tree that took more polygons or brushes since it was created. CreateAxialBSPTree on its root would
+  put two new children in the place of the old ones, and lose all that is linked below them
+================
+*/
+void idCollisionModelManagerLocal::R_SplitAxialBSPLeaves( cm_model_t* model, cm_node_t* node, const idBounds& bounds )
+{
+	if( node->planeType == -1 )
+	{
+		R_CreateAxialBSPTree( model, node, bounds );
+		return;
+	}
+	idBounds childBounds = bounds;
+	childBounds[0][node->planeType] = node->planeDist;
+	R_SplitAxialBSPLeaves( model, node->children[0], childBounds );
+	childBounds = bounds;
+	childBounds[1][node->planeType] = node->planeDist;
+	R_SplitAxialBSPLeaves( model, node->children[1], childBounds );
+}
+
+/*
 ===============================================================================
 
 Raw polygon and brush data
@@ -6029,7 +6052,8 @@ cm_model_t* idCollisionModelManagerLocal::CollisionModelForMapEntity( const idMa
 	// RB: always create axial BSP tree for mesh based entities
 	if( hasMeshes )
 	{
-		model->node = CreateAxialBSPTree( model, model->node );
+		CM_GetNodeBounds( &bounds, model->node );
+		R_SplitAxialBSPLeaves( model, model->node, bounds );	// more than four brushes have split the root already
 	}
 
 	FinishModel( model );

@@ -167,6 +167,7 @@ private:
 	bool						parsedOutsideLevelLoad;	// these decls will never be purged
 	bool						everReferenced;			// set to true if the decl was ever used
 	bool						referencedThisLevel;	// set to true when the decl is used for the current level
+	bool						purgedDefault;			// Purge left the default data in self and nothing has parsed since
 	bool						redefinedInReload;		// used during file reloading to make sure a decl that has
 	// its source removed will be defaulted
 	idDeclLocal* 				nextInFile;				// next decl in the decl file
@@ -1477,27 +1478,36 @@ void idDeclManagerLocal::BeginLevelLoad()
 	for( int i = 0; i < DECL_MAX_TYPES; i++ )
 	{
 		int	num = linearLists[i].Num();
+		// a decl that no Find has parsed since the last load's purge still holds its default data: parsing the default text
+		// again changes nothing in it. The first purge of each type is always made, for what a type's default parse touches
+		// ( the default sound sample, model and material are referenced in this load by it ); every later one of the type
+		// would touch the same
+		bool defaultParsed = false;
 		for( int j = 0 ; j < num ; j++ )
 		{
 			idDeclLocal* decl = linearLists[i][j];
+			bool purge = true;
 			if( keep )
 			{
 				if( decl->referencedThisLevel )
 				{
 					decl->lastUseLoad = declLevelLoadCount - 1;
 				}
-				if( declLevelLoadCount - decl->lastUseLoad > keepLoads )
-				{
-					decl->Purge();
-				}
-				else
-				{
-					decl->referencedThisLevel = false;
-				}
+				purge = ( declLevelLoadCount - decl->lastUseLoad > keepLoads );
+			}
+			if( !purge || decl->parsedOutsideLevelLoad )
+			{
+				// kept; one parsed outside a level load keeps its flag, as Purge leaves it
+				decl->referencedThisLevel = purge ? decl->referencedThisLevel : false;
+			}
+			else if( defaultParsed && decl->purgedDefault && decl->declState == DS_UNPARSED )
+			{
+				decl->referencedThisLevel = false;
 			}
 			else
 			{
 				decl->Purge();
+				defaultParsed = true;
 			}
 		}
 	}
@@ -3928,8 +3938,10 @@ void idDeclManagerLocal::ExportEntityDefsToTrenchBroom_f( const idCmdArgs& args 
 
 			if( idStr::Icmp( decl->GetName(), "light" ) == 0 ||
 					idStr::Icmp( decl->GetName(), "misc_model" ) == 0 ||
+					idStr::Icmp( decl->GetName(), "func_animate" ) == 0 ||
 					idStr::Icmp( decl->GetName(), "func_bobbing_model" ) == 0 ||
 					idStr::Icmp( decl->GetName(), "func_door_model" ) == 0 ||
+					idStr::Icmp( decl->GetName(), "func_elevator_model" ) == 0 ||
 					idStr::Icmp( decl->GetName(), "func_mover_model" ) == 0 ||
 					idStr::Icmp( decl->GetName(), "func_mover_amodel" ) == 0 ||
 					idStr::Icmp( decl->GetName(), "func_plat_model" ) == 0 ||
@@ -4019,6 +4031,7 @@ void idDeclManagerLocal::ExportEntityDefsToTrenchBroom_f( const idCmdArgs& args 
 
 			if( idStr::Icmp( decl->GetName(), "light" ) != 0 &&
 					idStr::Icmp( decl->GetName(), "misc_model" ) != 0 &&
+					idStr::Icmp( decl->GetName(), "func_animate" ) != 0 &&
 					idStr::Icmp( decl->GetName(), "func_bobbing_model" ) != 0 &&
 					idStr::Icmp( decl->GetName(), "func_door_model" ) != 0 &&
 					idStr::Icmp( decl->GetName(), "func_elevator_model" ) != 0 &&
@@ -4070,6 +4083,7 @@ void idDeclManagerLocal::ExportEntityDefsToTrenchBroom_f( const idCmdArgs& args 
 			if( writeModel && !exportedModelFileName.IsEmpty() && !solidClass )
 			{
 				file->Printf( "model({ \"path\": \"%s\" }) ", FGD_CleanString( exportedModelFileName ).c_str() );
+				totalModelsCount++;
 			}
 			else if( idStr::Icmp( decl->GetName(), "misc_model" ) == 0 ||
 					 idStr::Icmp( decl->GetName(), "func_animate" ) == 0 ||
@@ -5897,6 +5911,7 @@ idDeclLocal* idDeclManagerLocal::FindTypeWithoutParsing( declType_t type, const 
 
 	idDeclLocal* decl = new( TAG_DECL ) idDeclLocal;
 	decl->self = NULL;
+	decl->purgedDefault = false;
 	decl->name = canonicalName;
 	decl->type = type;
 	decl->declState = DS_UNPARSED;
@@ -6128,6 +6143,7 @@ idDeclLocal::idDeclLocal()
 	type = DECL_ENTITYDEF;
 	index = 0;
 	declState = DS_UNPARSED;
+	purgedDefault = false;
 	parsedOutsideLevelLoad = false;
 	referencedThisLevel = false;
 	lastUseLoad = 0;
@@ -6635,6 +6651,7 @@ void idDeclLocal::ParseLocal()
 	declParsedCount++;
 	bool generatedDefaultText = false;
 
+	purgedDefault = false;
 	AllocateSelf();
 
 	// always free data before parsing
@@ -6698,6 +6715,7 @@ void idDeclLocal::Purge()
 
 	// the next Find() for this will re-parse the real data
 	declState = DS_UNPARSED;
+	purgedDefault = true;
 }
 
 /*

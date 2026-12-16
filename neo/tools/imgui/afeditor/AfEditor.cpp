@@ -205,7 +205,7 @@ void AfEditor::Draw()
 	{
 		SetReleaseToolMouse( true );
 
-		if( decl && ( decl->GetRevision() != declRevision || bodyEditors.Num() != decl->bodies.Num() || constraintEditors.Num() != decl->constraints.Num() ) )
+		if( decl && ( decl->GetRevision() != declRevision || decl->model != declModel || bodyEditors.Num() != decl->bodies.Num() || constraintEditors.Num() != decl->constraints.Num() ) )
 		{
 			OnNewDecl( decl );
 		}
@@ -642,10 +642,12 @@ void AfEditor::OnNewDecl( idDeclAF* newDecl )
 	if( !decl )
 	{
 		declRevision = 0;
+		declModel.Clear();
 		return;
 	}
 
 	declRevision = decl->GetRevision();
+	declModel = decl->model;
 	propertyEditor = new AfPropertyEditor( decl );
 
 	for( int i = 0; i < decl->bodies.Num(); i++ )

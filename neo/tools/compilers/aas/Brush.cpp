@@ -1542,6 +1542,7 @@ idBrushList* idBrushList::Copy() const
 	{
 		list->AddToTail( brush->Copy() );
 	}
+	list->numBrushSides = numBrushSides;	// Merge leaves another number than the sum of the sides, and the BSP's splitters are chosen by it
 	return list;
 }
 
@@ -1777,37 +1778,62 @@ idBrushList::Merge
 void idBrushList::Merge( bool ( *MergeAllowed )( idBrush* b1, idBrush* b2 ) )
 {
 	idPlaneSet planeList;
-	idBrush* b1, *b2, *nextb2;
-	int numMerges;
+	idBrush* b;
+	int i, j, numMerges;
+	idList<idBrush*> brushes;	// the list's, in its order; NULL when merged into another
+	idList<idBounds> bounds;	// theirs side by side, cleared when merged: nearly every pair fails at its bounds
 
 	common->Printf( "[Brush Merge]\n" );
 	common->Printf( "%6d original brushes\n", Num() );
 
 	CreatePlaneList( planeList );
 
-	numMerges = 0;
-	for( b1 = Head(); b1; b1 = b1->next )
+	brushes.Resize( Num() );
+	bounds.Resize( Num() );
+	for( b = Head(); b; b = b->Next() )
 	{
+		brushes.Append( b );
+		bounds.Append( b->GetBounds() );
+	}
 
-		for( b2 = Head(); b2; b2 = nextb2 )
+	numMerges = 0;
+	for( i = 0; i < brushes.Num(); i++ )
+	{
+		if( brushes[i] == NULL )
 		{
-			nextb2 = b2->Next();
+			continue;
+		}
 
-			if( b2 == b1 )
+		for( j = 0; j < brushes.Num(); j++ )
+		{
+			// as TryMerge
+			const idBounds& b1 = bounds[i];
+			const idBounds& b2 = bounds[j];
+			if( b1[0].x > b2[1].x + 0.1f || b1[1].x < b2[0].x - 0.1f ||
+					b1[0].y > b2[1].y + 0.1f || b1[1].y < b2[0].y - 0.1f ||
+					b1[0].z > b2[1].z + 0.1f || b1[1].z < b2[0].z - 0.1f )
 			{
 				continue;
 			}
 
-			if( MergeAllowed && !MergeAllowed( b1, b2 ) )
+			if( i == j )
 			{
 				continue;
 			}
 
-			if( b1->TryMerge( b2, planeList ) )
+			if( MergeAllowed && !MergeAllowed( brushes[i], brushes[j] ) )
 			{
-				Delete( b2 );
+				continue;
+			}
+
+			if( brushes[i]->TryMerge( brushes[j], planeList ) )
+			{
+				Delete( brushes[j] );
+				brushes[j] = NULL;
+				bounds[j].Clear();
+				bounds[i] = brushes[i]->GetBounds();
 				DisplayRealTimeString( "\r%6d", ++numMerges );
-				nextb2 = Head();
+				j = -1;		// from the list's head again
 			}
 		}
 	}

@@ -324,6 +324,120 @@ static const char* NEEDS_SPECAA = "Needs Highlight Antialiasing on.";		// MS ( T
 static const char* NEEDS_NORMAL_VARIANCE = "Needs Distant Bump Roughness on.";		// TRACK J ( WP-J12b )
 // ---- END MS ----
 
+#ifdef _WIN32
+static const char* DisabledNotVulkan()
+{
+	return idStr::Icmp( cvarSystem->GetCVarString( "r_graphicsAPI" ), "vulkan" ) != 0 ? "Needs Graphics API set to Vulkan." : NULL;
+}
+
+static const char* DisabledNotDX12()
+{
+	return idStr::Icmp( cvarSystem->GetCVarString( "r_graphicsAPI" ), "vulkan" ) == 0 ? "Needs Graphics API set to DirectX 12." : NULL;
+}
+#endif
+
+static int GtaoQuality()
+{
+	return idMath::ClampInt( 0, 3, cvarSystem->GetCVarInteger( "r_gtaoQuality" ) );
+}
+
+static int GtaoUsedResolution()
+{
+	const int res = cvarSystem->GetCVarInteger( "r_gtaoResolution" );
+	if( res >= 0 )
+	{
+		return idMath::ClampInt( 0, 2, res );
+	}
+	const int q = GtaoQuality();
+	return ( q == 0 ) ? 2 : ( ( q == 1 ) ? 1 : 0 );
+}
+
+static const char* DisabledGtaoBitmask()
+{
+	const int bm = cvarSystem->GetCVarInteger( "r_gtaoBitmask" );
+	const bool on = ( bm >= 0 ) ? ( bm != 0 ) : ( GtaoQuality() == 3 );
+	return on ? NULL : "Needs Search at Visibility Bitmasks ( or Quality Ultra ).";
+}
+
+static const char* DisabledGtaoQuarter()
+{
+	return ( GtaoUsedResolution() == 2 ) ? NULL : "Needs Quarter resolution ( or Quality Low ).";
+}
+
+static const char* DisabledGtaoSpatialKernel()
+{
+	const int denoise = cvarSystem->GetCVarInteger( "r_gtaoDenoise" );
+	const bool spatial = ( denoise >= 0 ) ? ( ( denoise & 1 ) != 0 ) : true;
+	if( !spatial )
+	{
+		return "Needs spatial denoising.";
+	}
+	const bool temporal = ( denoise >= 0 ) ? ( ( denoise & 2 ) != 0 ) : true;
+	const int rawPasses = cvarSystem->GetCVarInteger( "r_gtaoSpatialPasses" );
+	const int passes = ( rawPasses > 0 ) ? idMath::ClampInt( 1, 3, rawPasses ) : ( ( GtaoQuality() == 3 ) ? 2 : 1 );
+	if( GtaoUsedResolution() == 1 && temporal && passes < 2 )
+	{
+		return "Needs Full or Quarter resolution, or Spatial Strength at Medium or Soft.";
+	}
+	return NULL;
+}
+
+static const char* GtaoSpatialPassesUnavailable( const int value )
+{
+	const int denoise = cvarSystem->GetCVarInteger( "r_gtaoDenoise" );
+	const bool spatial = ( denoise >= 0 ) ? ( ( denoise & 1 ) != 0 ) : true;
+	const bool temporal = ( denoise >= 0 ) ? ( ( denoise & 2 ) != 0 ) : true;
+	if( value == 1 && spatial && !temporal && GtaoUsedResolution() == 1 )
+	{
+		return "Half resolution without temporal denoising runs at least Medium ( 2 passes ).";
+	}
+	return NULL;
+}
+
+static const char* GtaoAutoCountBox( const int value )
+{
+	if( value > 0 )
+	{
+		return PanelText( "%d", value );
+	}
+	const int q = GtaoQuality();
+	const int used = ( q == 3 ) ? 4 : ( ( q == 2 ) ? 3 : 2 );
+	return PanelText( "Auto: %d", used );
+}
+
+static int FogUsedColumnPixels( const int wanted )
+{
+	const int width = ( renderSystem != NULL ) ? Max( 1, renderSystem->GetWidth() ) : 1920;
+	const int height = ( renderSystem != NULL ) ? Max( 1, renderSystem->GetHeight() ) : 1080;
+	const int slices = idMath::ClampInt( 8, 256, cvarSystem->GetCVarInteger( "r_volumetricFogSlices" ) );
+	int col = idMath::ClampInt( 4, 64, wanted );
+	while( col < 64 && ( int64 )( ( width + col - 1 ) / col ) * ( ( height + col - 1 ) / col ) * slices > ( 4 << 20 ) )
+	{
+		col++;
+	}
+	return col;
+}
+
+static const char* FogColumnBox( const int value )
+{
+	const int used = FogUsedColumnPixels( value );
+	return ( used != value ) ? PanelText( "%d \xE2\x86\x92 %d", value, used ) : PanelText( "%d", value );
+}
+
+static const char* FogColumnNote()
+{
+	const int wanted = cvarSystem->GetCVarInteger( "r_volumetricFogColumnPixels" );
+	const int used = FogUsedColumnPixels( wanted );
+	return ( used != wanted ) ? PanelText( "Runs as %d px at this resolution and slice count ( 4M-froxel cap ).", used ) : NULL;
+}
+
+static const char* TaaMotionWeightNote()
+{
+	const float newWeight = cvarSystem->GetCVarFloat( "r_taaNewFrameWeight" );
+	const float motionWeight = cvarSystem->GetCVarFloat( "r_taaMotionFrameWeight" );
+	return ( motionWeight < newWeight - 1e-4f ) ? PanelText( "Runs as %.2f ( at least the new frame's weight, 1 - TAA Strength ).", newWeight ) : NULL;
+}
+
 /*
 ========================
 BuildTable
@@ -350,11 +464,14 @@ static void BuildTable()
 	Choice( "Vertical Sync", "r_swapInterval", choicesVSync ).Summary( "VSync" )
 	.Desc( "Off: the lowest latency, and the picture may tear. Adaptive: waits for the screen, and tears when a frame is late ( on DirectX 12 it does not wait and does not tear ). On: always waits for the screen." );
 	Toggle( "Tear-Free Without VSync", "r_vkPreferFastSync" ).Flags( OPTF_RESTART | OPTF_ADVANCED ).Parent( "r_swapInterval", V( 0 ), "Needs Vertical Sync off." )
+#ifdef _WIN32
+	.Disabled( DisabledNotVulkan )
+#endif
 	.Desc( "With Vertical Sync off, Vulkan shows the newest finished frame without tearing ( mailbox ) instead of at once with tearing." );
 	Choice( "Frame Rate", "com_engineHz", choicesFrameRate ).Flags( OPTF_RESTART )
 	.Desc( "How many times a second the game runs and draws. Match the screen: 120 on a 60 Hz screen judders." );
 #ifdef _WIN32
-	SliderInt( "Max Frame Latency", "r_dxMaxFrameLatency", 0, 3, 1, "%d frames" ).Flags( OPTF_RESTART | OPTF_ADVANCED )
+	SliderInt( "Max Frame Latency", "r_dxMaxFrameLatency", 0, 3, 1, "%d frames" ).Flags( OPTF_RESTART | OPTF_ADVANCED ).Disabled( DisabledNotDX12 )
 	.Desc( "How many frames the CPU may queue ahead on DirectX 12. 1 gives the lowest input latency; 0 leaves it to the driver." );
 #endif
 	Choice( "Performance Overlay", "com_showFPS", choicesOverlay )
@@ -371,7 +488,7 @@ static void BuildTable()
 	// ( OPTF_SUMMARY_LIVE ); every row takes effect at once ( the targets are made again at the head of the next frame ) ----
 	// ---- TRACK J ( WP-J17 ): the owner's four methods, Yes ( MSAA + TAA ), MSAA, SSAA, TAA; Samples acts for Yes and MSAA,
 	// Supersampling for SSAA ----
-	Choice( "Method", "r_antiAliasing", choicesAntiAliasing ).Shown( shownAntiAliasing ).Summary( "" )
+	Choice( "Method", "r_antiAliasing", choicesAntiAliasing ).Shown( shownAntiAliasing ).Summary( "" ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "Smooths jagged edges. Yes: MSAA and TAA together, the crisp edges of MSAA with TAA's steadiness in motion. MSAA: several samples at every edge, resolved within the frame: nothing carried between frames, no blur; it smooths the edges of geometry, not the shimmer inside surfaces. SSAA: supersampling alone, the whole scene drawn at more pixels and averaged down. TAA: averages jittered frames over time, the cheapest. Off is set from the console ( r_antiAliasing 0 )." );
 	Choice( "Samples", "r_msaa", choicesMsaa ).Shown( shownMsaa ).Flags( OPTF_SUMMARY_LIVE ).Summary( "" ).Parent( "r_antiAliasing", MSAA_MODES, NEEDS_MSAA ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Available( R_MsaaCountUnavailable )
@@ -408,7 +525,7 @@ static void BuildTable()
 	.Desc( "How much of the past frames a pixel keeps: stronger is smoother and steadier, weaker is sharper in motion and shimmers more. It is 1 less the new frame's weight." );
 	Slider( "TAA Sharpening", "r_taaSharpen", 0.0f, 0.5f, 0.01f, "%.2f" ).Summary( "Sharpen" ).Parent( "r_antiAliasing", TAA_MODES, NEEDS_TAA ).Parent( "r_useTemporalAA", V( 1 ), "Off while r_useTemporalAA is 0: set it to 1 in the console." ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "A slight sharpening of what is shown, never of the history. 0.15 measured best; above about 0.35 it adds contrast the scene does not have." );
-	Slider( "Sharpness in Motion", "r_taaMotionFrameWeight", 0.0f, 0.6f, 0.01f, "%.2f" ).Flags( OPTF_ADVANCED ).Parent( "r_antiAliasing", TAA_MODES, NEEDS_TAA ).Parent( "r_useTemporalAA", V( 1 ), "Off while r_useTemporalAA is 0: set it to 1 in the console." ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
+	Slider( "Sharpness in Motion", "r_taaMotionFrameWeight", 0.0f, 0.6f, 0.01f, "%.2f" ).Flags( OPTF_ADVANCED ).Note( TaaMotionWeightNote ).Parent( "r_antiAliasing", TAA_MODES, NEEDS_TAA ).Parent( "r_useTemporalAA", V( 1 ), "Off while r_useTemporalAA is 0: set it to 1 in the console." ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "Takes more of the new frame where a moving camera reads the history between its pixels: higher is sharper while turning and less steady. Below the new frame's weight it does nothing." );
 	Slider( "Ghosting Clamp", "r_taaClampingFactor", 0.5f, 2.0f, 0.05f, "%.2f" ).Flags( OPTF_ADVANCED ).Parent( "r_antiAliasing", TAA_MODES, NEEDS_TAA ).Parent( "r_useTemporalAA", V( 1 ), "Off while r_useTemporalAA is 0: set it to 1 in the console." ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "How far the history may stray from the current frame: lower cuts ghost trails and flickers more, higher is steadier and smears moving things." );
@@ -468,7 +585,7 @@ static void BuildTable()
 	.Desc( "How bright a pixel must be to glow, in exposed units ( a lit wall is about 1, a lamp 2 to 8 ): lower makes more of the scene glow." );
 	Slider( "Threshold Softness", "r_bloomThresholdKnee", 0.0f, 1.0f, 0.05f, "%.2f" ).Flags( OPTF_ADVANCED ).Parent( "r_bloom", V( 1 ), NEEDS_BLOOM ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "A soft ramp round the threshold, as a share of it; 0 is a hard edge where surfaces pop into the glow." );
-	Toggle( "Distance Tail", "r_bloomTailDistance" ).Parent( "r_bloom", V( 1 ), NEEDS_BLOOM ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
+	Toggle( "Distance Tail", "r_bloomTailDistance" ).Parent( "r_bloom", V( 1 ), NEEDS_BLOOM ).Parent( "r_useHierarchicalDepthBuffer", V( 1 ), "Off while r_useHierarchicalDepthBuffer is 0: set it to 1 in the console." ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "Far lamps get a smaller halo than near ones, as a glow in the air would; off gives every lamp the same tail." );
 	Choice( "Weapon Glow", "r_bloomViewWeapon", choicesBloomWeapon ).Flags( OPTF_ADVANCED ).Parent( "r_bloom", V( 1 ), NEEDS_BLOOM ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "As Bloom From: under Emitters and Fog the weapon's own lights and its muzzle flash glow and its lit metal does not; under Everything Bright it gives no glow. Glows: like the world, a halo against the dark. No Glow: none at all." );
@@ -481,7 +598,7 @@ static void BuildTable()
 	// ---- END TRACK J ----
 	Choice( "CRT Filter", "r_useCRTPostFX", choicesCRT ).Summary( "CRT" )
 	.Desc( "Draws the picture as an old CRT screen: scanlines, glow and colour bleed, in three styles." );
-	Choice( "CRT Curvature", "r_crtCurvature", choicesCRTCurvature ).Parent( "r_useCRTPostFX", V( 1 ) | V( 2 ) | V( 3 ), "Needs a CRT filter." )
+	Choice( "CRT Curvature", "r_crtCurvature", choicesCRTCurvature ).Parent( "r_useCRTPostFX", V( 1 ) | V( 2 ), "Needs the Mattias or NewPixie CRT filter." )
 	.Desc( "Bends the picture like the glass of a tube, or keeps it flat." );
 	Slider( "CRT Vignette", "r_crtVignette", 0.0f, 1.0f, 0.05f, "%.2f" ).Parent( "r_useCRTPostFX", V( 2 ), "Needs the NewPixie CRT filter." )
 	.Desc( "How much the CRT picture darkens toward its borders." );
@@ -495,7 +612,7 @@ static void BuildTable()
 	.Desc( "Snaps vertices to a coarse grid, so geometry wobbles as on the PlayStation." );
 	Toggle( "PSX Affine Textures", "r_psxAffineTextures" ).Parent( "r_renderMode", V( 9 ), "Needs the Sony PSX mode." )
 	.Desc( "Textures warp across large polygons, without perspective correction, as on the PlayStation." );
-	Toggle( "Pixelated Textures", "image_pixelLook" )
+	Toggle( "Pixelated Textures", "image_pixelLook" ).Parent( "r_renderMode", V( 0 ) | V( 1 ) | V( 2 ) | V( 3 ) | V( 4 ) | V( 5 ) | V( 6 ) | V( 7 ) | V( 8 ), "Always on in the Sony PSX mode." )
 	.Desc( "Turns off texture smoothing on most surfaces, for the 90s software renderer's look." );
 
 	//
@@ -545,7 +662,7 @@ static void BuildTable()
 	.Desc( "Taps that soften each shadow's edge: more is smoother and less noisy, and costs in step with the taps for every lit pixel of a shadowed light." );
 	Slider( "Softness", "r_shadowMapJitterScale", 0.5f, 6.0f, 0.1f, "%.1f" ).Parent( "r_skipShadows", V( 0 ), NEEDS_SHADOWS )
 	.Desc( "The radius of the filter in shadow texels: higher gives softer, wider penumbras." );
-	Toggle( "Animated Noise", "r_shadowMapRandomizeJitter" ).Flags( OPTF_ADVANCED ).Parent( "r_skipShadows", V( 0 ), NEEDS_SHADOWS )
+	Toggle( "Animated Noise", "r_shadowMapRandomizeJitter" ).Flags( OPTF_ADVANCED ).Parent( "r_skipShadows", V( 0 ), NEEDS_SHADOWS ).Parent( "r_antiAliasing", TAA_MODES, NEEDS_TAA ).Parent( "r_useTemporalAA", V( 1 ), "Off while r_useTemporalAA is 0: set it to 1 in the console." ).Parent( "r_renderMode", V( 0 ), NEEDS_DOOM3_MODE )
 	.Desc( "Turns the filter's noise every frame so that TAA averages it smooth; off keeps one fixed pattern, steadier without TAA." );
 	Slider( "Detail", "r_shadowMapLodScale", 0.5f, 4.0f, 0.1f, "%.1f" ).Parent( "r_skipShadows", V( 0 ), NEEDS_SHADOWS )
 	.Desc( "Higher keeps sharper shadow maps for lights that are small or far on screen; lower drops them to coarser maps sooner. Bigger maps cost atlas space and draw time." );
@@ -576,29 +693,29 @@ static void BuildTable()
 	.Desc( "Higher deepens the occluded places; lower leaves a softer grey." );
 	Choice( "Resolution", "r_gtaoResolution", choicesGtaoResolution ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
 	.Desc( "How many pixels are searched: Half is a checkerboard filled from its neighbours in the same frame, Quarter is upscaled. Halves and quarters the search's cost." );
-	SliderInt( "Slices", "r_gtaoSlices", -1, 9, 1, "%d" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
+	SliderInt( "Slices", "r_gtaoSlices", -1, 9, 1, "%d" ).Flags( OPTF_ADVANCED | OPTF_SKIP_ZERO ).BoxText( GtaoAutoCountBox ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
 	.Desc( "Directions searched through each pixel; -1 or 0 follows Quality. More gives a smoother, steadier result for the same radius." );
-	SliderInt( "Steps", "r_gtaoSteps", -1, 16, 1, "%d" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
+	SliderInt( "Steps", "r_gtaoSteps", -1, 16, 1, "%d" ).Flags( OPTF_ADVANCED | OPTF_SKIP_ZERO ).BoxText( GtaoAutoCountBox ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
 	.Desc( "Depth samples along each side of a slice; -1 or 0 follows Quality. More finds small occluders inside the radius." );
 	Choice( "Search", "r_gtaoBitmask", choicesGtaoSearch ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
 	.Desc( "Horizons treats everything behind a depth sample as solid. Visibility Bitmasks gives each sample a thickness, so light passes behind rails, bars and pipes and they stop casting halos; it wants more steps." );
-	Slider( "Thickness", "r_gtaoThickness", 0.02f, 2.0f, 0.01f, "%.2f m" ).Flags( OPTF_LOG | OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
+	Slider( "Thickness", "r_gtaoThickness", 0.02f, 2.0f, 0.01f, "%.2f m" ).Flags( OPTF_LOG | OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." ).Disabled( DisabledGtaoBitmask )
 	.Desc( "Visibility Bitmasks: how thick each visible surface is taken to be." );
-	Choice( "Thickness Grows", "r_gtaoThicknessMode", choicesGtaoThickness ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
+	Choice( "Thickness Grows", "r_gtaoThicknessMode", choicesGtaoThickness ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." ).Disabled( DisabledGtaoBitmask )
 	.Desc( "Uniform: the same thickness everywhere. Linear: the thickness set holds at 5 m and grows with the distance from the eye." );
 	Toggle( "Falloff", "r_gtaoFalloff" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
 	.Desc( "An occluder counts less as it nears the radius. Off keeps more contrast in crevices ( meant for Visibility Bitmasks )." );
 	Choice( "Denoising", "r_gtaoDenoise", choicesGtaoDenoise ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
 	.Desc( "Spatial smooths within the frame and stops at depth edges. Temporal averages over the frames: it follows the camera, drops what was hidden, and cuts trails behind moving things." );
-	Choice( "Spatial Filter", "r_gtaoSpatialKernel", choicesGtaoKernel ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
+	Choice( "Spatial Filter", "r_gtaoSpatialKernel", choicesGtaoKernel ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." ).Disabled( DisabledGtaoSpatialKernel )
 	.Desc( "Surface-Aligned squeezes the filter to each surface's lean, so slanted floors keep their detail; it costs more." );
-	Choice( "Spatial Strength", "r_gtaoSpatialPasses", choicesGtaoPasses ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
+	Choice( "Spatial Strength", "r_gtaoSpatialPasses", choicesGtaoPasses ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." ).Parent( "r_gtaoDenoise", V( -1 ) | V( 1 ) | V( 3 ), "Needs spatial denoising." ).Available( GtaoSpatialPassesUnavailable )
 	.Desc( "Passes of the spatial filter: one, two or three." );
-	Choice( "Upscaler", "r_gtaoUpscale", choicesGtaoUpscale ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
+	Choice( "Upscaler", "r_gtaoUpscale", choicesGtaoUpscale ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." ).Disabled( DisabledGtaoQuarter )
 	.Desc( "Quarter resolution's way back: Lanczos follows the occlusion's edges with twelve depth-weighted taps, Bilateral blends the four nearest." );
 	Slider( "Least Radius on Screen", "r_gtaoMinRadiusPixels", 0.0f, 64.0f, 1.0f, "%.0f px" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
 	.Desc( "The search never shrinks under this many pixels, so distant surfaces keep some occlusion; 0 lets it shrink away." );
-	Slider( "Fade Start", "r_gtaoFadeStart", 0.0f, 200.0f, 1.0f, "%.0f m" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
+	Slider( "Fade Start", "r_gtaoFadeStart", 0.0f, 200.0f, 1.0f, "%.0f m" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." ).ParentPositive( "r_gtaoFadeEnd", "Needs Fade End above 0." )
 	.Desc( "Where the occlusion begins to fade out with distance." );
 	Slider( "Fade End", "r_gtaoFadeEnd", 0.0f, 400.0f, 1.0f, "%.0f m" ).Flags( OPTF_ADVANCED ).Parent( "r_useSSAO", V( 1 ), "Needs Ambient Occlusion on." )
 	.Desc( "Where it is gone, and no longer computed; 0 is no fade." );
@@ -633,7 +750,7 @@ static void BuildTable()
 	.Desc( "Fog lights and fog volumes become lit, shadowed fog in which light shafts show; off draws them with the classic flat fog pass. A view with no fog volume in it costs nothing." );
 	Choice( "Quality", "r_volumetricFogQuality", choicesFogQuality ).Summary( "Quality" ).Parent( "r_volumetricFog", V( 1 ), NEEDS_FOG )
 	.Desc( "The fog grid's resolution: higher gives finer shafts and edges. At 1920 x 1080: Low 19 MiB, Medium 44, High 148. Custom takes the column and slice sizes below ( as set, Medium )." );
-	SliderInt( "Column Size", "r_volumetricFogColumnPixels", 4, 32, 1, "%d px" ).Flags( OPTF_ADVANCED ).Parent( "r_volumetricFog", V( 1 ), NEEDS_FOG ).Parent( "r_volumetricFogQuality", V( -1 ), "Needs Quality Custom." )
+	SliderInt( "Column Size", "r_volumetricFogColumnPixels", 4, 32, 1, "%d px" ).Flags( OPTF_ADVANCED ).BoxText( FogColumnBox ).Note( FogColumnNote ).Parent( "r_volumetricFog", V( 1 ), NEEDS_FOG ).Parent( "r_volumetricFogQuality", V( -1 ), "Needs Quality Custom." )
 	.Desc( "Screen pixels a fog column: smaller is sharper fog, and costs memory in step with the inverse square." );
 	SliderInt( "Depth Slices", "r_volumetricFogSlices", 16, 192, 8, "%d" ).Flags( OPTF_ADVANCED ).Parent( "r_volumetricFog", V( 1 ), NEEDS_FOG ).Parent( "r_volumetricFogQuality", V( -1 ), "Needs Quality Custom." )
 	.Desc( "Depth layers of the fog grid: more keeps fog edges and shafts crisp in depth." );
@@ -679,6 +796,7 @@ static void BuildTable()
 		states[i].cvar2 = NULL;
 		states[i].saved = false;
 		states[i].openSaved = false;
+		states[i].boxDirty = false;
 		states[i].editText[0] = '\0';
 	}
 }

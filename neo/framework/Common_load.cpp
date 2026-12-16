@@ -269,6 +269,7 @@ void idCommonLocal::FinishLoadTimeline()
 idCVar com_levelKeep( "com_levelKeep", "0", CVAR_NOCHEAT | CVAR_SYSTEM | CVAR_INTEGER, "game-driven asset grace in map loads (0 = legacy purge)", 0, 1000 );
 idCVar com_levelKeepMB( "com_levelKeepMB", "0", CVAR_NOCHEAT | CVAR_SYSTEM | CVAR_INTEGER, "retained asset cap; over budget sweeps unreferenced assets once with one-load grace", 0, 16384 );
 idCVar com_levelKeepAll( "com_levelKeepAll", "0", CVAR_NOCHEAT | CVAR_SYSTEM | CVAR_BOOL, "test asset grace on console loads too" );
+idCVar com_levelKeepReload( "com_levelKeepReload", "1", CVAR_NOCHEAT | CVAR_SYSTEM | CVAR_BOOL, "a save of the map that is loaded now ( a death, a quickload ) keeps the map's images, models and sounds in memory and loads only what is missing; 0 frees and reads them all again, as the console's map command always does" );
 struct levelCacheStats_t
 {
 	int loaded, kept, purged, pinned;
@@ -324,6 +325,11 @@ void idCommonLocal::PrefetchMap( const char* name )
 
 int idCommonLocal::LevelKeepGrace() const
 {
+	if( reloadKeepsMedia )
+	{
+		// one load's grace: what this load does not reference is freed at its end, as a legacy load frees it at its start
+		return Max( 1, com_levelKeep.GetInteger() );
+	}
 	return ( IsGameDrivenLoad() || com_levelKeepAll.GetBool() ) ? com_levelKeep.GetInteger() : 0;
 }
 
@@ -449,6 +455,8 @@ extern idCVar g_demoMode;
 
 // This is for the dirty hack to get a dialog to show up before we capture the screen for autorender.
 const int NumScreenUpdatesToShowDialog = 25;
+// a save in play stood still for all 25 ( 0.4 s at 60 Hz ) before it wrote a byte; the background swaps that follow draw the icon
+idCVar com_saveScreenUpdates( "com_saveScreenUpdates", "2", CVAR_SYSTEM | CVAR_INTEGER, "frames drawn before a save in play is written, for the saving indicator to come up; 25 is the stock value", 1, 60 );
 
 
 
@@ -669,8 +677,18 @@ game is exited.
 Exits with mapSpawned = false
 ===============
 */
+static bool unloadForNextMap;	// ExecuteMapChange's own unload, inside the file system's level load
+
 void idCommonLocal::UnloadMap()
 {
+	const bool forNextMap = unloadForNextMap;
+	unloadForNextMap = false;		// here, so that an Error below leaves none behind for the Stop that follows it
+	if( !forNextMap )
+	{
+		// an error's Stop inside a load: the file system's lists of that load must not answer for the play after it
+		fileSystem->AbortLevelLoad();
+	}
+
 	// EA-14: MapShutdown's close makes no ImGui call, so a button held across the unload must not
 	// leave ImGui's mouse latches set (returns at once when ImGui is not initialised). D48: an
 	// unload never writes the light editor's lights
@@ -937,6 +955,10 @@ void idCommonLocal::ExecuteMapChange()
 	soundSystem->Render();
 
 	// extract the map name from serverinfo
+	idStr nextMapName = matchParameters.mapName;
+	nextMapName.StripFileExtension();
+	// before the unload below: the media of the map that is loaded now are all in memory only while it is spawned
+	reloadKeepsMedia = com_levelKeepReload.GetBool() && mapSpawned && mapSpawnData.savegameFile != NULL && currentMapName.Icmp( nextMapName ) == 0;
 	currentMapName = matchParameters.mapName;
 	currentMapName.StripFileExtension();
 
@@ -971,6 +993,7 @@ void idCommonLocal::ExecuteMapChange()
 	int sm = Sys_Milliseconds();
 	// shut down the existing game if it is running
 	LoadPhase( LOAD_UNLOAD );
+	unloadForNextMap = true;
 	UnloadMap();
 	// Recipe decoding is a load prerequisite, independent of loading-screen metadata.
 
@@ -1190,6 +1213,7 @@ void idCommonLocal::ExecuteMapChange()
 	}
 	LoadPhase( LOAD_END_FS );
 	fileSystem->EndLevelLoad();
+	reloadKeepsMedia = false;		// the load's sweeps are done: the grace is the cvars' again
 
 	if( !mapSpawnData.savegameFile && !IsMultiplayer() )
 	{
@@ -1775,7 +1799,7 @@ bool idCommonLocal::SaveGame( const char* saveName )
 	{
 		// Heremake sure we pump the gui enough times to show the 'saving' dialog
 		const bool captureToImage = false;
-		for( int i = 0; i < NumScreenUpdatesToShowDialog; ++i )
+		for( int i = 0; i < com_saveScreenUpdates.GetInteger(); ++i )
 		{
 			UpdateScreen( captureToImage );
 		}

@@ -1197,8 +1197,11 @@ idLight::RestoreRenderLight
 void idLight::RestoreRenderLight( idRestoreGame* savefile )
 {
 	savefile->ReadRenderLight( renderLight );
-	const float distanceScale = gameLocal.world != NULL ? gameLocal.world->spawnArgs.GetFloat( "maxVisDistScale", "1" ) : 1.0f;
-	const float pixelScale = gameLocal.world != NULL ? gameLocal.world->spawnArgs.GetFloat( "minVisPixelsScale", "1" ) : 1.0f;
+	// from the map's worldspawn: gameLocal.world is restored after every other entity, and its spawnArgs are still empty here
+	const idMapFile* loadedMap = gameLocal.GetLoadedMap();
+	const idDict* worldArgs = ( loadedMap != NULL && loadedMap->GetNumEntities() > 0 ) ? &loadedMap->GetEntity( 0 )->epairs : NULL;
+	const float distanceScale = worldArgs != NULL ? worldArgs->GetFloat( "maxVisDistScale", "1" ) : 1.0f;
+	const float pixelScale = worldArgs != NULL ? worldArgs->GetFloat( "minVisPixelsScale", "1" ) : 1.0f;
 	renderLight.maxVisDist = Max( 0.0f, spawnArgs.GetFloat( "maxVisDist", "0" ) * distanceScale );
 	renderLight.minVisPixels = Max( 0.0f, spawnArgs.GetFloat( "minVisPixels", "0" ) * pixelScale );
 	// the save stream holds none of these keys; the entity's saved dict does (no format change)
@@ -1226,6 +1229,21 @@ void idLight::RestoreRenderLight( idRestoreGame* savefile )
 	// time is spawn data, so it comes back from the restored spawnArgs instead of the constructor's 100
 	lightStyleFrameTime = spawnArgs.GetInt( "ls_frametime", "100" );
 	//puncho end
+	// the radius style is spawn data too and no row saves it: without these a styled light stood still after every load, at
+	// whatever radius the save caught. The table as Spawn fills it; the base radius as Spawn's parse of the same arguments gave it
+	lightStyle = spawnArgs.GetInt( "style", "-1" );
+	light_styles.Clear();
+	const int numStyles = spawnArgs.GetInt( "num_styles", "0" );
+	for( int i = 0; i < ( ( numStyles > 0 ) ? numStyles : 12 ); i++ )
+	{
+		light_styles.Append( spawnArgs.GetString( va( "light_style%d", i ), ( numStyles > 0 ) ? "" : predef_lightstyles[ i ] ) );
+	}
+	if( lightStyle >= 0 )
+	{
+		renderLight_t parsed;
+		gameEdit->ParseSpawnArgsToRenderLight( &spawnArgs, &parsed );
+		lightStyleBase = parsed.lightRadius;
+	}
 	renderLight.bounceSet = LightBounceSetKey( spawnArgs, spawnArgs.GetString( "name", name.c_str() ) );		// TRACK J ( WP-J29 ): the spawn's key again
 	renderLight.bounceId = LightBounceId( name.c_str() );		// TRACK J ( WP-J29 ): and its identity ( J29 review, Opus 1 )
 }

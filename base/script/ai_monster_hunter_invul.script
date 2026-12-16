@@ -858,7 +858,7 @@ float monster_hunter_invul::check_attacks_normal() {
 			
 			string anim;
 			anim = chooseAnim( ANIMCHANNEL_LEGS, "range_attack" );
-			if ( testAnimMoveTowardEnemy( anim ) ) {
+			if ( testShotMoveTowardEnemy( anim ) ) {
 				if ( canHitEnemyFromAnim( anim ) ) {
 					range_attack_anim = anim;
 					
@@ -922,7 +922,7 @@ float monster_hunter_invul::check_attacks_invul() {
 			
 			string anim;
 			anim = chooseAnim( ANIMCHANNEL_LEGS, "range_attack" );
-			if ( testAnimMoveTowardEnemy( anim ) ) {
+			if ( testShotMoveTowardEnemy( anim ) ) {
 				if ( canHitEnemyFromAnim( anim ) ) {
 					range_attack_anim = anim;
 					

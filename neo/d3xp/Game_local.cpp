@@ -39,6 +39,7 @@ extern idCVar com_concurrencyStats; //puncho - P0
 namespace ImGuiTools
 {
 void AfEditorClose();
+bool LevelChangedOnDisk( idStr& file );
 }
 
 #if defined( USE_SOUND_MIXER )
@@ -1462,7 +1463,9 @@ void idGameLocal::LoadMap( const char* mapName, int randseed )
 
 	common->UpdateLevelLoadPacifier();
 
-	if( !sameMap )
+	// also after a load of the same map: that one parses the map again ( NeedsReload ), and its brushes stayed in memory
+	// until another map was loaded
+	if( mapFile->HasPrimitiveData() )
 	{
 		mapFile->RemovePrimitiveData();
 	}
@@ -2199,6 +2202,18 @@ bool idGameLocal::InitFromSaveGame( const char* mapName, idRenderWorld* renderWo
 	savegame.EndTraceScope();	//puncho - stream-trace
 
 	savegame.RestoreObjects();
+	// MapPopulate's count is not saved and a load never ran it: it stood at 0 or at the map before's. The highest slot in use
+	// is at or above what the spawn counted ( an entity spawned in play may hold a higher one ), which keeps the floor it gives
+	// the world store's free list above every map entity
+	mapSpawnCount = MAX_CLIENTS;
+	for( int i = ENTITYNUM_FIRST_NON_REPLICATED - 1; i >= MAX_CLIENTS; i-- )
+	{
+		if( entities[ i ] != NULL )
+		{
+			mapSpawnCount = i + 1;
+			break;
+		}
+	}
 	//puncho start - P2b.2.1a: Restore read the think members directly, past the setters: the rows again from the restored
 	// entities (the ENTITY_TABLE span). The list was relinked past the mirror too, which LoadMap's clear switched off;
 	// the first RunFrame's latch rebuilds it
@@ -4380,7 +4395,7 @@ static const char* const aiProfileCsvHeader =
 	"usPassPost,usPassPrune,"
 	"l2mThinkWalk,cycThinkWalk,insThinkWalk,l2mEvents,cycEvents,insEvents,l2mPVS,l2mSort,"
 	"nestedClockCalls,"	// the clock pairs inside the walks' thinks that the summarizer nets the gross times by
-	"usPhaseSense,usPhaseDecide,usPhaseMove,usPhasePresent,phasedMonsters,phaseLateJoins\n";	// P2b.2.6: the phase block, after P2b.0.3's columns
+	"usPhaseSense,usPhaseDecide,usPhaseMove,usPhasePresent,phasedMonsters,phaseLateJoins,lungeTests,lungeSpared\n";	// P2b.2.6: the phase block, after P2b.0.3's columns
 
 /*
 ================
@@ -4634,7 +4649,7 @@ void idGameLocal::RunAIStats( int numEnts, int usTic )
 										"%d,%d,%d,%d,%d,"
 										"%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,"
 										"%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%lld,%lld,%lld,%d,%d,%d,%d,%d,"	//puncho - ai-combat (plans/ai-combat/08-PLAN-shooter-tokens.md): the shooter tokens
-										"%s,%d,%d,%d,%d,%d,%d\n",	//puncho - P2b.0.3: the pass columns; P2b.2.6: the phase block's
+										"%s,%d,%d,%d,%d,%d,%d,%d,%d\n",	//puncho - P2b.0.3: the pass columns; P2b.2.6: the phase block's
 										framenum, time, usTic, numEnts, t.thinks, t.moveTics,
 										t.usThink, t.usPerceive, t.usScript, t.usMove, t.usMovePath, t.usMoveAvoid, t.usMovePhysics, t.usPath, t.usAnimUpdate, t.usAnimCtl,
 										aiHudStats.worst.usThink, aiHudStats.worstName,
@@ -4650,7 +4665,7 @@ void idGameLocal::RunAIStats( int numEnts, int usTic )
 										t.attacksMelee, t.attacksMissile, t.attacksCharge, t.projectilesAlive, t.damageEvents, t.friendlyDamage, t.painEvents, t.deaths, t.ragdollsActive,
 										t.enemyChanges, t.enemyLost, t.noEnemy, t.canHitTraces, t.attackPosSearches, t.coverSearches, t.usCombatTraces,
 										t.usShooterTokens, t.shooterCandidates, t.shooterHolders, t.shooterGrants, t.shooterYields, t.shooterExpired, t.shooterDenied, t.shooterTests, t.shooterSniperAsks, t.dormTests, t.dormAsleep, t.dormClosedOff, t.dormFar, t.dormUnseen, t.dormWakes, t.dormSleeps, t.dormDeferred, t.dormForced, t.dormViolations, t.awakeNear2k, t.awakeNear4k, t.awakeNear8k, t.awakeFar, t.dormCatchUps, ( long long )aasBytes, ( long long )aasEvictions, ( long long )aasSaturated, t.avoidDue, t.avoidEnrolled, t.avoidHits, t.avoidMisses, t.avoidUnenrolled,	//puncho - P0: appended avoidance counts; ai-combat (plans/ai-combat/08-PLAN-shooter-tokens.md)
-										pass, t.usPhaseSense, t.usPhaseDecide, t.usPhaseMove, t.usPhasePresent, t.phasedMonsters, t.phaseLateJoins );	//puncho - P2b.0.3, P2b.2.6
+										pass, t.usPhaseSense, t.usPhaseDecide, t.usPhaseMove, t.usPhasePresent, t.phasedMonsters, t.phaseLateJoins, t.lungeTests, t.lungeSpared );	//puncho - P2b.0.3, P2b.2.6
 		if( aiProfileLen + len >= ( int )sizeof( aiProfileBuf ) )
 		{
 			FlushAIProfileLog();
@@ -5128,6 +5143,14 @@ idMapFile* idGameLocal::GetLevelMap()
 	if( !mapFileName.Length() )
 	{
 		return NULL;
+	}
+
+	// a map that another program has written since is not what this level runs: an edit goes on from the level as it was loaded,
+	// and its save is refused ( Cmd_WriteLevelMap )
+	idStr changed;
+	if( mapFile != NULL && ImGuiTools::LevelChangedOnDisk( changed ) )
+	{
+		return mapFile;
 	}
 
 	if( mapFile )

@@ -109,7 +109,15 @@ private:
 	idList<idLedge>			ledgeList;
 	idBrushMap* 			ledgeMap;
 
+	// the types of one map start from the same file and the same brushes: kept from the first for the others
+	idMapFile* 				sharedMap;
+	idBrushList* 			sharedBrushes;			// merged, and clipped by the .proc; NULL until a type needs them
+	bool					sharedBrushesPatches;	// usePatches of the type that made them
+
 private:	// map loading
+	const idMapFile* 		LoadSharedMap( const char* name );
+	void					FreeSharedMap();
+	void					FreeSharedBrushes();
 	void					ParseProcNodes( idLexer* src );
 	bool					LoadProcBSP( const char* name, ID_TIME_T minFileTime );
 	void					DeleteProcBSP();

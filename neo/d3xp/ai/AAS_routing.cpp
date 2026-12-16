@@ -516,6 +516,7 @@ void idAASLocal::DisableArea( int areaNum )
 	}
 
 	file->SetAreaTravelFlag( areaNum, TFL_INVALID );
+	areaMemoStamp++;
 	//puncho start - R2 router: its door state follows
 	if( router != NULL )
 	{
@@ -542,6 +543,7 @@ void idAASLocal::EnableArea( int areaNum )
 	}
 
 	file->RemoveAreaTravelFlag( areaNum, TFL_INVALID );
+	areaMemoStamp++;
 	//puncho start - R2 router: its door state follows
 	if( router != NULL )
 	{
@@ -1473,6 +1475,61 @@ bool idAASLocal::RouteToGoalArea( int areaNum, const idVec3 origin, int goalArea
 	travelTime = bestTime;
 
 	return true;
+}
+
+/*
+============
+idAASLocal::HasPathToGoal
+
+  WalkPathToGoal and FlyPathToGoal say no only when a route ask fails, at the first area or at a later one; what they
+  find by walking or flying the lines only shapes the path. From an area inside a cluster the first ask decides: the next
+  area is the one the caches took this area's travel time from, so it has a time as well and its ask finds a route.
+  A cluster portal is answered from the portal cache without a look at its time, so it is given a reachability toward a
+  goal that cannot be reached too: without a time the whole path is asked for. So it is with the baked router, and with
+  travel times that wrap, where a time can come out as the 0 that means no route
+============
+*/
+bool idAASLocal::HasPathToGoal( int areaNum, const idVec3& origin, int goalAreaNum, const idVec3& goalOrigin, int travelFlags, bool fly ) const
+{
+	if( file == NULL || areaNum == goalAreaNum )
+	{
+		return true;
+	}
+
+	if( router == NULL && aas_saturateTravelTime.GetBool() )
+	{
+		int travelTime;
+		idReachability* reach;
+		if( !RouteToGoalArea( areaNum, origin, goalAreaNum, travelFlags, travelTime, &reach ) || reach == NULL )
+		{
+			return false;
+		}
+		const int clusterNum = file->GetArea( areaNum ).cluster;
+		if( clusterNum > 0 )
+		{
+			return true;
+		}
+		if( clusterNum < 0 )
+		{
+			// the cache the ask has just read
+			int goalClusterNum = file->GetArea( goalAreaNum ).cluster;
+			if( goalClusterNum < 0 )
+			{
+				goalClusterNum = file->GetPortal( -goalClusterNum ).clusters[0];
+			}
+			if( GetPortalRoutingCache( goalClusterNum, goalAreaNum, travelFlags )->travelTimes[-clusterNum] != 0 )
+			{
+				return true;
+			}
+		}
+	}
+
+	aasPath_t path;
+	idVec3 org = origin;
+	idVec3 goal = goalOrigin;
+	PushPointIntoAreaNum( areaNum, org );
+	PushPointIntoAreaNum( goalAreaNum, goal );
+	return fly ? FlyPathToGoal( path, areaNum, org, goalAreaNum, goal, travelFlags ) : WalkPathToGoal( path, areaNum, org, goalAreaNum, goal, travelFlags );
 }
 
 /*

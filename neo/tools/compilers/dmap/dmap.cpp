@@ -773,18 +773,6 @@ bool Dmap( const idCmdArgs& args ) //puncho - TC1: command errors follow cleanup
 	idStr::snPrintf( path, sizeof( path ), "%s.lin", dmapGlobals.mapFileBase );
 	fileSystem->RemoveFile( path );
 
-	// delete any old generated binary proc files
-	idStr generated = va( "generated/%s.bproc", dmapGlobals.mapFileBase );
-	fileSystem->RemoveFile( generated.c_str() );
-
-	// delete any old generated binary cm v2 cache files
-	generated = va( "generated/%s.cmb", dmapGlobals.mapFileBase );
-	fileSystem->RemoveFile( generated.c_str() );
-
-	// delete any old ASCII collision files
-	idStr::snPrintf( path, sizeof( path ), "%s.cm", dmapGlobals.mapFileBase );
-	fileSystem->RemoveFile( path );
-
 	//puncho - SB1a (R-SB1a-5): noAcoustic leaves no acoustic file behind; a region compile touches none
 	if( dmapAcousticMode == DMAP_ACOUSTIC_OFF && !region )
 	{
@@ -814,12 +802,26 @@ bool Dmap( const idCmdArgs& args ) //puncho - TC1: command errors follow cleanup
 		dmapCompiled = false;
 		return true; //puncho - TC1: keep the original warning-and-return for an input failure (SB1a's E-SB2-1 had made it a failure; joined with v0001.5 the compile line's result stands)
 	}
-	CM_RemoveStaleCollisionCaches( dmapGlobals.mapFileBase, dmapGlobals.dmapFile->GetGeometryCRC() );
 
 	DmapPhaseEnd( 0, phaseStart );
 
 	if( ProcessModels() )
 	{
+		// only now: after a leak the old world stays whole
+
+		// delete any old generated binary proc files
+		idStr generated = va( "generated/%s.bproc", dmapGlobals.mapFileBase );
+		fileSystem->RemoveFile( generated.c_str() );
+
+		// delete any old generated binary cm v2 cache files
+		generated = va( "generated/%s.cmb", dmapGlobals.mapFileBase );
+		fileSystem->RemoveFile( generated.c_str() );
+
+		// delete any old ASCII collision files
+		idStr::snPrintf( path, sizeof( path ), "%s.cm", dmapGlobals.mapFileBase );
+		fileSystem->RemoveFile( path );
+		CM_RemoveStaleCollisionCaches( dmapGlobals.mapFileBase, dmapGlobals.dmapFile->GetGeometryCRC() );
+
 		phaseStart = Sys_Milliseconds();
 		failed = !WriteOutputFile(); //puncho - TC1
 		DmapPhaseEnd( 15, phaseStart );
@@ -958,7 +960,7 @@ bool Dmap( const idCmdArgs& args ) //puncho - TC1: command errors follow cleanup
 		{
 			dmapCompiled = false;
 			common->Printf( "-----------------------\n" );
-			common->Printf( "%s.map leaked and was NOT compiled. %s.proc and the AAS files, if there were any, are still those of the last compile,\n", passedName.c_str(), passedName.c_str() );
+			common->Printf( "%s.map leaked and was NOT compiled. %s.proc, its collision and its AAS files, if there were any, are still those of the last compile,\n", passedName.c_str(), passedName.c_str() );
 			common->Printf( "so the game draws the old world. The leak: %s.lin\n", passedName.c_str() );
 		}
 	}

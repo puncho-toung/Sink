@@ -301,7 +301,7 @@ float monster_demon_revenant::check_attacks() {
 			}
 
 			anim = chooseAnim( ANIMCHANNEL_LEGS, "range_attack" );
-			if ( testAnimMoveTowardEnemy( anim ) ) {
+			if ( testShotMoveTowardEnemy( anim ) ) {
 				if ( canHitEnemyFromAnim( anim ) ) {
 					range_attack_anim = anim;
 					attack_flags |= ATTACK_MISSILE;

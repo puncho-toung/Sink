@@ -75,6 +75,18 @@ enum aiThinkBranch_t
 	AI_THINK_OTHER			// any other moveType: nothing but the pain clear, as the stock switch has no case for it
 };
 extern idCVar ai_think;	// AI.cpp; the phase block tests it once per tic
+
+// ai_verifyAsks: an ask answered the short way, compared with the long way it replaced
+typedef enum
+{
+	AI_VERIFY_PATH,				// idAI::HasPathToGoal with PathToGoal
+	AI_VERIFY_AREA,				// idAASLocal::PointReachableAreaNum's remembered answer with a new one
+	AI_VERIFY_ENEMY,			// what UpdateEnemyPosition hands to SetEnemyPosition with new look-ups
+	AI_VERIFY_SHOT,				// testShotMoveTowardEnemy's refusal with canHitEnemyFromAnim
+	NUM_AI_VERIFY
+} aiVerify_t;
+
+void AI_VerifyAsk( aiVerify_t kind, bool same, const char* who );
 //puncho end
 
 // defined in script/ai_base.script.  please keep them up to date.
@@ -758,6 +770,7 @@ protected:
 	int						CanHitRetryMs();		// the decision clock's interval this tic: ai_canHitRetryMs times the tier factor (07 §A)
 	int						ShooterPool() const;	// the enemy's token pool: a player's entity number, else MAX_CLIENTS + team; -1 no enemy
 	bool					ShooterMayTest();		// the token gate of canHitEnemyFromAnim; records the ask (AI_crowd.cpp)
+	bool					ShotTestRefused();		// canHitEnemyFromAnim would say no now without a test (AI_crowd.cpp)
 	//puncho end
 	void					DeadMove();
 	void					AnimMove();
@@ -781,6 +794,7 @@ protected:
 	float					TravelDistance( const idVec3& start, const idVec3& end ) const;
 	int						PointReachableAreaNum( const idVec3& pos, const float boundsScale = 2.0f ) const;
 	bool					PathToGoal( aasPath_t& path, int areaNum, const idVec3& origin, int goalAreaNum, const idVec3& goalOrigin ) const;
+	bool					HasPathToGoal( int areaNum, const idVec3& origin, int goalAreaNum, const idVec3& goalOrigin ) const;	// PathToGoal's answer, for those who do not read the path
 	void					DrawRoute() const;
 	bool					GetMovePos( idVec3& seekPos );
 	bool					MoveDone() const;
@@ -818,7 +832,15 @@ protected:
 	// enemy management
 	void					ClearEnemy();
 	bool					EnemyPositionValid() const;
-	void					SetEnemyPosition();
+	// what UpdateEnemyPosition has just looked up, for SetEnemyPosition: nothing moves between the two
+	struct enemyLookup_t
+	{
+		idVec3				floorPos;		// the enemy's floor position; a flyer's enemy's origin
+		bool				onGround;
+		int					enemyAreaNum;	// the area at floorPos, -1 not asked for
+		int					areaNum;		// this monster's own area, -1 not asked for
+	};
+	void					SetEnemyPosition( const enemyLookup_t* lookup = NULL );
 	void					UpdateEnemyPosition();
 	void					SetEnemy( idActor* newEnemy );
 
@@ -930,7 +952,9 @@ protected:
 	void					Event_EnemyPositionValid();
 	void					Event_ChargeAttack( const char* damageDef );
 	void					Event_TestChargeAttack();
+	bool					TestAnimMoveTowardEnemy( const char* animname, bool forShot );
 	void					Event_TestAnimMoveTowardEnemy( const char* animname );
+	void					Event_TestShotMoveTowardEnemy( const char* animname );
 	void					Event_TestAnimMove( const char* animname );
 	void					Event_TestMoveToPosition( const idVec3& position );
 	void					Event_TestMeleeAttack();

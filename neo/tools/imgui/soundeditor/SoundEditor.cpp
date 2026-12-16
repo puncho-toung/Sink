@@ -3473,7 +3473,7 @@ void SoundEditor::DrawAcousticsMixerTab()
 
 	float volDb = cvarSystem->GetCVarFloat( "s_volume_dB" );
 	ImGui::SetNextItemWidth( 190.0f );
-	if( ImGui::SliderFloat( "Volume (dB)", &volDb, -40.0f, 0.0f, "%.1f dB" ) )
+	if( ImGui::SliderFloat( "Volume (dB)", &volDb, DB_SILENCE, 0.0f, "%.1f dB" ) )
 	{
 		cvarSystem->SetCVarFloat( "s_volume_dB", volDb );
 	}
@@ -3514,16 +3514,27 @@ void SoundEditor::DrawAcousticsMixerTab()
 	{
 		cvarSystem->SetCVarBool( "s_acoustics", acousticsOn );
 	}
+	ImGui::BeginDisabled( !acousticsOn );
 	bool earlyEchoes = cvarSystem->GetCVarBool( "s_acousticEarlyEchoes" );
 	if( ImGui::Checkbox( "Early Echoes", &earlyEchoes ) )
 	{
 		cvarSystem->SetCVarBool( "s_acousticEarlyEchoes", earlyEchoes );
 	}
+	if( !acousticsOn && ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) )
+	{
+		ImGui::SetTooltip( "Needs Baked Acoustics (s_acoustics) on." );
+	}
 	ImGui::SameLine();
+	ImGui::BeginDisabled( !earlyEchoes );
 	bool srcEchoes = cvarSystem->GetCVarBool( "s_acousticSourceEchoes" );
 	if( ImGui::Checkbox( "Source Echoes", &srcEchoes ) )
 	{
 		cvarSystem->SetCVarBool( "s_acousticSourceEchoes", srcEchoes );
+	}
+	ImGui::EndDisabled();
+	if( ( !acousticsOn || !earlyEchoes ) && ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) )
+	{
+		ImGui::SetTooltip( "%s", !acousticsOn ? "Needs Baked Acoustics (s_acoustics) on." : "Needs Early Echoes on." );
 	}
 
 	float revSend = cvarSystem->GetCVarFloat( "s_acousticReverbSend" );
@@ -3532,6 +3543,11 @@ void SoundEditor::DrawAcousticsMixerTab()
 	{
 		cvarSystem->SetCVarFloat( "s_acousticReverbSend", revSend );
 	}
+	if( !acousticsOn && ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) )
+	{
+		ImGui::SetTooltip( "Needs Baked Acoustics (s_acoustics) on." );
+	}
+	ImGui::EndDisabled();
 
 	ImGui::Separator();
 	ImGui::TextDisabled( "3D Viewport Debug Overlays" );
@@ -3551,6 +3567,7 @@ void SoundEditor::DrawAcousticsMixerTab()
 
 	// Bitmask toggles for s_acousticsShow
 	int showBits = cvarSystem->GetCVarInteger( "s_acousticsShow" );
+	ImGui::BeginDisabled( !acousticsOn );
 	auto ShowBit = [&]( const char* label, int bit, bool sameLine )
 	{
 		if( sameLine ) { ImGui::SameLine(); }
@@ -3560,6 +3577,10 @@ void SoundEditor::DrawAcousticsMixerTab()
 			showBits = on ? ( showBits | bit ) : ( showBits & ~bit );
 			cvarSystem->SetCVarInteger( "s_acousticsShow", showBits );
 		}
+		if( !acousticsOn && ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) )
+		{
+			ImGui::SetTooltip( "Needs Baked Acoustics (s_acoustics) on." );
+		}
 	};
 	ShowBit( "Probes", 1, false );
 	ShowBit( "Cells", 2, true );
@@ -3568,6 +3589,7 @@ void SoundEditor::DrawAcousticsMixerTab()
 	ShowBit( "Plugs", 16, false );
 	ShowBit( "Rooms", 32, true );
 	ShowBit( "Echoes", 64, true );
+	ImGui::EndDisabled();
 
 	if( ImGui::CollapsingHeader( "Master Bus DSP" ) )
 	{
@@ -3581,6 +3603,28 @@ void SoundEditor::DrawAcousticsMixerTab()
 		{
 			cvarSystem->SetCVarFloat( "s_mixEq", eq ? 1.0f : 0.0f );
 		}
+		ImGui::BeginDisabled( !eq );
+		float lowDb = cvarSystem->GetCVarFloat( "s_mixLowDb" );
+		ImGui::SetNextItemWidth( 190.0f );
+		if( ImGui::SliderFloat( "Bass Gain (s_mixLowDb)", &lowDb, -12.0f, 12.0f, "%+.1f dB" ) )
+		{
+			cvarSystem->SetCVarFloat( "s_mixLowDb", lowDb );
+		}
+		if( !eq && ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) )
+		{
+			ImGui::SetTooltip( "Needs Master Tone EQ on." );
+		}
+		float highDb = cvarSystem->GetCVarFloat( "s_mixHighDb" );
+		ImGui::SetNextItemWidth( 190.0f );
+		if( ImGui::SliderFloat( "Treble Gain (s_mixHighDb)", &highDb, -12.0f, 12.0f, "%+.1f dB" ) )
+		{
+			cvarSystem->SetCVarFloat( "s_mixHighDb", highDb );
+		}
+		if( !eq && ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) )
+		{
+			ImGui::SetTooltip( "Needs Master Tone EQ on." );
+		}
+		ImGui::EndDisabled();
 		bool comp = ( cvarSystem->GetCVarFloat( "s_mixCompress" ) != 0.0f );
 		if( ImGui::Checkbox( "Master Compressor", &comp ) )
 		{

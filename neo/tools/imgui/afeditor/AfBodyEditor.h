@@ -63,6 +63,7 @@ private:
 	int					originBoneCenterJoint2;
 	int					originJoint;
 	MultiSelectWidget	contentWidget;
+	MultiSelectWidget	clipMaskWidget;
 
 	idStr				modifiedJoint;
 	idStr				renameBody;

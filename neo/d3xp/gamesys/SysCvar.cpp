@@ -165,6 +165,7 @@ idCVar ai_profile(					"ai_profile",				"0",			CVAR_GAME | CVAR_INTEGER, "1 = ti
 idCVar g_aiStats(					"g_aiStats",				"0",			CVAR_GAME | CVAR_INTEGER, "1 = AI rows in the com_showFPS 4 window; 2 = plus one aistats: console line per second and a COMBAT_KILL line per death; 3 = plus the five slowest idAI" );
 idCVar ai_profileLog(				"ai_profileLog",			"",				CVAR_GAME, "file name: appends one CSV row per tic to <fs_savepath>/aiprofile/<name>.csv; empty closes the file" );
 //puncho end
+idCVar ai_verifyAsks(				"ai_verifyAsks",			"0",			CVAR_GAME | CVAR_BOOL | CVAR_CHEAT, "answer what monsters ask the short way and the old, long way, use the long way's answer and print every difference, and the counts every 5 seconds: whether there is a path, the area at a point, where the enemy is, and whether a blocked monster may test its shot. Costs more than the long way alone" );
 //puncho start - P2b.0.3 (plans/map-graph/stages/S2b-0-gates-measurements.md §6): the entity pass profile in ai_profileLog's
 // appended columns; host-side measurement, not archived, synced or cheat-flagged
 idCVar g_passProfile(				"g_passProfile",			"0",			CVAR_GAME | CVAR_INTEGER, "1 = time RunFrame's entity passes into ai_profileLog's pass columns, one whole tic in g_passProfileEvery entity by entity; 2 = plus L2 misses, cycles and instructions around the whole passes (Linux perf counters; falls back to 1 when they cannot open)", 0, 2 );

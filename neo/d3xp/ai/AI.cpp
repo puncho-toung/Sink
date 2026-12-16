@@ -1895,6 +1895,67 @@ bool idAI::PathToGoal( aasPath_t& path, int areaNum, const idVec3& origin, int g
 
 /*
 =====================
+idAI::HasPathToGoal
+
+PathToGoal's answer for the callers that do not read the path, which is all of them but GetMovePos: the path's points,
+tested every 8 units, were most of what a monster's path asks cost
+=====================
+*/
+bool idAI::HasPathToGoal( int areaNum, const idVec3& origin, int goalAreaNum, const idVec3& goalOrigin ) const
+{
+	bool found;
+	{
+		PROFILE_STATIC_DESC( descPath, "Path::Requests", ::Optick::Category::Navigation );
+		idAIProfileScope scopePath( gameLocal.aiStats.usPath, descPath );
+		gameLocal.aiStats.pathRequests++;
+
+		found = aas != NULL && areaNum != 0 && goalAreaNum != 0 &&
+				aas->HasPathToGoal( areaNum, origin, goalAreaNum, goalOrigin, travelFlags, move.moveType == MOVETYPE_FLY );
+		if( !found )
+		{
+			gameLocal.aiStats.pathFailed++;
+		}
+	}
+	if( ai_verifyAsks.GetBool() )
+	{
+		aasPath_t path;
+		const bool oldFound = PathToGoal( path, areaNum, origin, goalAreaNum, goalOrigin );
+		AI_VerifyAsk( AI_VERIFY_PATH, oldFound == found, va( "%s: area %d to %d, travel flags %x", name.c_str(), areaNum, goalAreaNum, travelFlags ) );
+		return oldFound;
+	}
+	return found;
+}
+
+/*
+=====================
+AI_VerifyAsk
+
+ai_verifyAsks: counts one ask that was answered both ways and prints the first 20 differences of its kind; every 5 seconds
+of game time one line with the counts
+=====================
+*/
+void AI_VerifyAsk( aiVerify_t kind, bool same, const char* who )
+{
+	static const char* const kinds[NUM_AI_VERIFY] = { "path", "area", "enemy position", "shot" };
+	static int asks[NUM_AI_VERIFY];
+	static int differences[NUM_AI_VERIFY];
+	static int lastPrint;
+
+	asks[kind]++;
+	if( !same && ++differences[kind] <= 20 )
+	{
+		gameLocal.Warning( "ai_verifyAsks: %s answered differently: %s", kinds[kind], who );
+	}
+	if( gameLocal.framenum < lastPrint || gameLocal.framenum >= lastPrint + 300 )
+	{
+		lastPrint = gameLocal.framenum;
+		gameLocal.Printf( "ai_verifyAsks: asks and differences: path %d, %d; area %d, %d; enemy position %d, %d; shot %d, %d\n",
+						  asks[0], differences[0], asks[1], differences[1], asks[2], differences[2], asks[3], differences[3] );
+	}
+}
+
+/*
+=====================
 idAI::TravelDistance
 
 Returns the approximate travel distance from one position to the goal, or if no AAS, the straight line distance.
@@ -2137,7 +2198,6 @@ idAI::MoveToEnemy
 bool idAI::MoveToEnemy()
 {
 	int			areaNum;
-	aasPath_t	path;
 	idActor*		enemyEnt = enemy.GetEntity();
 
 	if( !enemyEnt )
@@ -2167,7 +2227,7 @@ bool idAI::MoveToEnemy()
 		aas->PushPointIntoAreaNum( move.toAreaNum, pos );
 
 		areaNum	= PointReachableAreaNum( physicsObj.GetOrigin() );
-		if( !PathToGoal( path, areaNum, physicsObj.GetOrigin(), move.toAreaNum, pos ) )
+		if( !HasPathToGoal( areaNum, physicsObj.GetOrigin(), move.toAreaNum, pos ) )
 		{
 			AI_DEST_UNREACHABLE = true;
 			return false;
@@ -2220,7 +2280,6 @@ idAI::MoveToEntity
 bool idAI::MoveToEntity( idEntity* ent )
 {
 	int			areaNum;
-	aasPath_t	path;
 	idVec3		pos;
 
 	if( !ent )
@@ -2248,7 +2307,7 @@ bool idAI::MoveToEntity( idEntity* ent )
 		aas->PushPointIntoAreaNum( move.toAreaNum, pos );
 
 		areaNum	= PointReachableAreaNum( physicsObj.GetOrigin() );
-		if( !PathToGoal( path, areaNum, physicsObj.GetOrigin(), move.toAreaNum, pos ) )
+		if( !HasPathToGoal( areaNum, physicsObj.GetOrigin(), move.toAreaNum, pos ) )
 		{
 			AI_DEST_UNREACHABLE = true;
 			return false;
@@ -2426,7 +2485,6 @@ bool idAI::MoveToPosition( const idVec3& pos )
 {
 	idVec3		org;
 	int			areaNum;
-	aasPath_t	path;
 
 	if( ReachedPos( pos, move.moveCommand ) )
 	{
@@ -2442,7 +2500,7 @@ bool idAI::MoveToPosition( const idVec3& pos )
 		aas->PushPointIntoAreaNum( move.toAreaNum, org );
 
 		areaNum	= PointReachableAreaNum( physicsObj.GetOrigin() );
-		if( !PathToGoal( path, areaNum, physicsObj.GetOrigin(), move.toAreaNum, org ) )
+		if( !HasPathToGoal( areaNum, physicsObj.GetOrigin(), move.toAreaNum, org ) )
 		{
 			StopMove( MOVE_STATUS_DEST_UNREACHABLE );
 			AI_DEST_UNREACHABLE = true;
@@ -5295,13 +5353,12 @@ bool idAI::EnemyPositionValid() const
 idAI::SetEnemyPosition
 =====================
 */
-void idAI::SetEnemyPosition()
+void idAI::SetEnemyPosition( const enemyLookup_t* lookup )
 {
 	idActor*		enemyEnt = enemy.GetEntity();
 	int			enemyAreaNum;
 	int			areaNum;
 	int			lastVisibleReachableEnemyAreaNum = 0;
-	aasPath_t	path;
 	idVec3		pos;
 	bool		onGround;
 
@@ -5313,7 +5370,25 @@ void idAI::SetEnemyPosition()
 	lastVisibleReachableEnemyPos = lastReachableEnemyPos;
 	lastVisibleEnemyEyeOffset = enemyEnt->EyeOffset();
 	lastVisibleEnemyPos = enemyEnt->GetPhysics()->GetOrigin();
-	if( move.moveType == MOVETYPE_FLY )
+	if( lookup != NULL && ai_verifyAsks.GetBool() )
+	{
+		bool same = true;
+		if( move.moveType != MOVETYPE_FLY )
+		{
+			onGround = enemyEnt->GetFloorPos( 64.0f, pos );
+			same = pos == lookup->floorPos && ( onGround && !enemyEnt->OnLadder() ) == lookup->onGround;
+		}
+		same = same && ( lookup->enemyAreaNum == -1 || lookup->enemyAreaNum == PointReachableAreaNum( lookup->floorPos, 1.0f ) );
+		same = same && ( lookup->areaNum == -1 || lookup->areaNum == PointReachableAreaNum( physicsObj.GetOrigin() ) );
+		AI_VerifyAsk( AI_VERIFY_ENEMY, same, name.c_str() );
+		lookup = same ? lookup : NULL;
+	}
+	if( lookup != NULL )
+	{
+		pos = lookup->floorPos;
+		onGround = lookup->onGround;
+	}
+	else if( move.moveType == MOVETYPE_FLY )
 	{
 		pos = lastVisibleEnemyPos;
 		onGround = true;
@@ -5351,7 +5426,9 @@ void idAI::SetEnemyPosition()
 	else
 	{
 		lastVisibleReachableEnemyAreaNum = move.toAreaNum;
-		enemyAreaNum = PointReachableAreaNum( lastVisibleEnemyPos, 1.0f );
+		// an enemy on the ground is at its floor position
+		const bool known = lookup != NULL && lookup->enemyAreaNum != -1 && lookup->floorPos == lastVisibleEnemyPos;
+		enemyAreaNum = known ? lookup->enemyAreaNum : PointReachableAreaNum( lastVisibleEnemyPos, 1.0f );
 		if( !enemyAreaNum )
 		{
 			enemyAreaNum = PointReachableAreaNum( lastReachableEnemyPos, 1.0f );
@@ -5368,8 +5445,8 @@ void idAI::SetEnemyPosition()
 		else
 		{
 			const idVec3& org = physicsObj.GetOrigin();
-			areaNum = PointReachableAreaNum( org );
-			if( PathToGoal( path, areaNum, org, enemyAreaNum, pos ) )
+			areaNum = ( lookup != NULL && lookup->areaNum != -1 ) ? lookup->areaNum : PointReachableAreaNum( org );
+			if( HasPathToGoal( areaNum, org, enemyAreaNum, pos ) )
 			{
 				lastVisibleReachableEnemyPos = pos;
 				lastVisibleReachableEnemyAreaNum = enemyAreaNum;
@@ -5418,12 +5495,10 @@ idAI::UpdateEnemyPosition
 void idAI::UpdateEnemyPosition()
 {
 	idActor* enemyEnt = enemy.GetEntity();
-	int				enemyAreaNum;
-	int				areaNum;
-	aasPath_t		path;
-	predictedPath_t predictedPath;
-	idVec3			enemyPos;
-	bool			onGround;
+	enemyLookup_t	lookup;
+
+	lookup.enemyAreaNum = -1;
+	lookup.areaNum = -1;
 
 	if( !enemyEnt )
 	{
@@ -5434,36 +5509,35 @@ void idAI::UpdateEnemyPosition()
 
 	if( move.moveType == MOVETYPE_FLY )
 	{
-		enemyPos = enemyEnt->GetPhysics()->GetOrigin();
-		onGround = true;
+		lookup.floorPos = enemyEnt->GetPhysics()->GetOrigin();
+		lookup.onGround = true;
 	}
 	else
 	{
-		onGround = enemyEnt->GetFloorPos( 64.0f, enemyPos );
+		lookup.onGround = enemyEnt->GetFloorPos( 64.0f, lookup.floorPos );
 		if( enemyEnt->OnLadder() )
 		{
-			onGround = false;
+			lookup.onGround = false;
 		}
 	}
 
-	if( onGround )
+	if( lookup.onGround )
 	{
 		// when we don't have an AAS, we can't tell if an enemy is reachable or not,
 		// so just assume that he is.
 		if( !aas )
 		{
-			enemyAreaNum = 0;
-			lastReachableEnemyPos = enemyPos;
+			lastReachableEnemyPos = lookup.floorPos;
 		}
 		else
 		{
-			enemyAreaNum = PointReachableAreaNum( enemyPos, 1.0f );
-			if( enemyAreaNum )
+			lookup.enemyAreaNum = PointReachableAreaNum( lookup.floorPos, 1.0f );
+			if( lookup.enemyAreaNum )
 			{
-				areaNum = PointReachableAreaNum( org );
-				if( PathToGoal( path, areaNum, org, enemyAreaNum, enemyPos ) )
+				lookup.areaNum = PointReachableAreaNum( org );
+				if( HasPathToGoal( lookup.areaNum, org, lookup.enemyAreaNum, lookup.floorPos ) )
 				{
-					lastReachableEnemyPos = enemyPos;
+					lastReachableEnemyPos = lookup.floorPos;
 				}
 			}
 		}
@@ -5480,7 +5554,7 @@ void idAI::UpdateEnemyPosition()
 			AI_ENEMY_IN_FOV = true;
 		}
 
-		SetEnemyPosition();
+		SetEnemyPosition( &lookup );
 	}
 	else
 	{
@@ -5490,7 +5564,7 @@ void idAI::UpdateEnemyPosition()
 			float dist = ( enemyEnt->GetPhysics()->GetOrigin() - org ).LengthSqr();
 			if( dist < Square( AI_HEARING_RANGE ) )
 			{
-				SetEnemyPosition();
+				SetEnemyPosition( &lookup );
 			}
 		}
 	}

@@ -584,12 +584,17 @@ struct mapIdentity_t
 // the key that keeps idMapFile::GetRelightSourceCRC with each light of a _relight.map; it never reaches the entity
 #define RELIGHT_SOURCE_KEY	"relight_source"
 
-// the level the game loaded last, for the bakes, which write its identity into their files
+// the level the game loaded last: for the bakes, which write its identity into their files, and for the saves, which write over a
+// file only while the level in memory holds what it says
 struct loadedLevel_t
 {
 	idStr					name;		// without an extension, empty before the first load
 	mapIdentity_t			identity;
-	bool					edited;		// an editor has written the .map since: its lights are the file's now
+	bool					edited;		// an editor has written the .map or its patch since: its lights are the files' now
+	idStr					source;		// GetSourceName
+	ID_TIME_T				sourceTime;	// the times of the source, the _extra_ents.map and the _relight.map that the level
+	ID_TIME_T				patchTime;	// in memory holds: whoever writes what it holds into one of them sets the new time
+	ID_TIME_T				relightTime;
 };
 extern loadedLevel_t		loadedLevel;
 

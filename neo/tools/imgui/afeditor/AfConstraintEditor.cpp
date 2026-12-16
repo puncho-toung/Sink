@@ -76,7 +76,6 @@ namespace ImGuiTools
 {
 
 static bool BodyItemGetter( void* data, int index, const char** out );
-static bool ConstraintLimitTypeGetter( void* data, int index, const char** out );
 
 AfConstraintEditor::AfConstraintEditor( idDeclAF* newDecl, idDeclAF_Constraint* newConstraint )
 	: decl( newDecl )
@@ -110,38 +109,69 @@ bool AfConstraintEditor::Do()
 
 	if( ImGui::Button( "Rename" ) )
 	{
-		if( renameConstraint.Allocated() > 0 )
+		if( !renameConstraint.IsEmpty() )
 		{
 			decl->RenameConstraint( constraint->name, renameConstraint.c_str() );
 			renameConstraint.Clear();
+			changed = true;
 		}
-		changed = true;
 	}
 
 	if( ImGui::CollapsingHeader( "General" ) )
 	{
 		ImGui::Columns( 2, "constraintGeneral2" );
-		changed = ImGui::Combo( "Type##General", ( int* )&constraint->type, constraintTypeNames, ARRAY_COUNT( constraintTypeNames ) ) || changed;
+		const int typeIdx = idMath::ClampInt( 0, ARRAY_COUNT( constraintTypeNames ) - 1, ( int )constraint->type );
+		if( ImGui::BeginCombo( "Type##General", constraintTypeNames[typeIdx] ) )
+		{
+			for( int i = 0; i < ARRAY_COUNT( constraintTypeNames ); i++ )
+			{
+				const bool supported = ( i != DECLAF_CONSTRAINT_INVALID );
+				const bool isSelected = ( ( int )constraint->type == i );
+				ImGui::BeginDisabled( !supported );
+				if( ImGui::Selectable( constraintTypeNames[i], isSelected ) && supported )
+				{
+					constraint->type = ( declAFConstraintType_t )i;
+					changed = true;
+				}
+				ImGui::EndDisabled();
+				if( !supported && ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) )
+				{
+					ImGui::SetTooltip( "Invalid constraints cannot be saved." );
+				}
+				if( isSelected )
+				{
+					ImGui::SetItemDefaultFocus();
+				}
+			}
+			ImGui::EndCombo();
+		}
+		const bool usesFriction = ( constraint->type != DECLAF_CONSTRAINT_FIXED );
+		ImGui::BeginDisabled( !usesFriction );
 		changed = ImGui::DragFloat( "Friction##Friction", &constraint->friction ) || changed;
+		ImGui::EndDisabled();
+		if( !usesFriction && ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) )
+		{
+			ImGui::SetTooltip( "Fixed constraints have no friction." );
+		}
 
 		if( constraint->type == DECLAF_CONSTRAINT_SPRING )
 		{
-			changed = ImGui::DragFloat( "Stretch", &constraint->stretch ) || changed;
+			changed = ImGui::DragFloat( "Stretch", &constraint->stretch, 0.1f, 0.0f, 100000.0f ) || changed;
 			ImGui::SameLine();
 			HelpMarker( "Spring constant when the spring is stretched" );
-			changed = ImGui::DragFloat( "Compress", &constraint->compress, 0.001f, 0.0f, 1.0f ) || changed;
+			changed = ImGui::DragFloat( "Compress", &constraint->compress, 0.1f, 0.0f, 100000.0f ) || changed;
 			ImGui::SameLine();
 			HelpMarker( "Spring constant when the spring is compressed" );
-			changed = ImGui::DragFloat( "Damping", &constraint->damping, 0.001f, 0.0f, 1.0f ) || changed;
+			changed = ImGui::DragFloat( "Damping", &constraint->damping, 0.01f, 0.0f, 100000.0f ) || changed;
 			ImGui::SameLine();
 			HelpMarker( "Spring damping" );
-			changed = ImGui::DragFloat(	"Length", &constraint->restLength, 0.001f, 0.0f, 1.0f ) || changed;
+			changed = ImGui::DragFloat(	"Length", &constraint->restLength, 0.1f, 0.0f, 100000.0f ) || changed;
 			ImGui::SameLine();
 			HelpMarker( "Rest length of the spring" );
-			changed = ImGui::DragFloat(	"Min Length", &constraint->minLength, 0.001f, 0.0f, 1.0f ) || changed;
+			changed = ImGui::DragFloat(	"Min Length", &constraint->minLength, 0.1f, 0.0f, 100000.0f ) || changed;
 			ImGui::SameLine();
 			HelpMarker( "Minimum length of the spring" );
-			changed = ImGui::DragFloat(	"Max Length", &constraint->maxLength, 0.001f, 0.0f, 1.0f ) || changed;
+			changed = ImGui::DragFloat(	"Max Length", &constraint->maxLength, 0.1f, 0.0f, 100000.0f ) || changed;
 			ImGui::SameLine();
 			HelpMarker( "Maximum length of the spring" );
 		}
@@ -186,15 +216,32 @@ bool AfConstraintEditor::Do()
 		ImGui::Columns( 1 );
 	}
 
-	if( ImGui::CollapsingHeader( "Anchor" ) )
+	if( constraint->type != DECLAF_CONSTRAINT_FIXED && constraint->type != DECLAF_CONSTRAINT_SLIDER )
 	{
-		ImGui::PushID( "Anchor1" );
-		ImGui::Columns( 2, "anchorColumn2" );
-		changed = ImGui::Combo( "Type##anchor", ( int* )&constraint->anchor.type, afVecTypeNames, ARRAY_COUNT( afVecTypeNames ) ) || changed;
-		ImGui::NextColumn();
-		changed = InputAfVector( &constraint->anchor ) || changed;
-		ImGui::Columns( 1 );
-		ImGui::PopID();
+		if( ImGui::CollapsingHeader( "Anchor" ) )
+		{
+			ImGui::PushID( "Anchor1" );
+			ImGui::Columns( 2, "anchorColumn2" );
+			changed = ImGui::Combo( "Type##anchor", ( int* )&constraint->anchor.type, afVecTypeNames, ARRAY_COUNT( afVecTypeNames ) ) || changed;
+			ImGui::NextColumn();
+			changed = InputAfVector( &constraint->anchor ) || changed;
+			ImGui::Columns( 1 );
+			ImGui::PopID();
+		}
+	}
+
+	if( constraint->type == DECLAF_CONSTRAINT_HINGE || constraint->type == DECLAF_CONSTRAINT_SLIDER )
+	{
+		if( ImGui::CollapsingHeader( "Axis" ) )
+		{
+			ImGui::PushID( "Axis" );
+			ImGui::Columns( 2, "axisColumn2" );
+			changed = ImGui::Combo( "Type##axis", ( int* )&constraint->axis.type, afVecTypeNames, ARRAY_COUNT( afVecTypeNames ) ) || changed;
+			ImGui::NextColumn();
+			changed = InputAfVector( &constraint->axis ) || changed;
+			ImGui::Columns( 1 );
+			ImGui::PopID();
+		}
 	}
 
 	if( constraint->type == DECLAF_CONSTRAINT_SPRING )
@@ -211,20 +258,27 @@ bool AfConstraintEditor::Do()
 		}
 	}
 
-	if( constraint->type == DECLAF_CONSTRAINT_UNIVERSALJOINT )
+	if( constraint->type == DECLAF_CONSTRAINT_UNIVERSALJOINT || constraint->type == DECLAF_CONSTRAINT_BALLANDSOCKETJOINT )
 	{
+		const bool shaft1Active = ( constraint->type == DECLAF_CONSTRAINT_UNIVERSALJOINT || constraint->limit != idDeclAF_Constraint::LIMIT_NONE );
 		if( ImGui::CollapsingHeader( "Shaft 1" ) )
 		{
 			ImGui::PushID( "Shaft 1" );
+			ImGui::BeginDisabled( !shaft1Active );
 			ImGui::Columns( 2, "shaft12" );
 			changed = ImGui::Combo( "Type", ( int* )&constraint->shaft[0].type, afVecTypeNames, ARRAY_COUNT( afVecTypeNames ) ) || changed;
 			ImGui::NextColumn();
 			changed = InputAfVector( &constraint->shaft[0] ) || changed;
 			ImGui::Columns( 1 );
+			ImGui::EndDisabled();
+			if( !shaft1Active && ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) )
+			{
+				ImGui::SetTooltip( "Needs a Cone or Pyramid limit on a Ball and Socket Joint." );
+			}
 			ImGui::PopID();
 		}
 
-		if( ImGui::CollapsingHeader( "Shaft 2" ) )
+		if( constraint->type == DECLAF_CONSTRAINT_UNIVERSALJOINT && ImGui::CollapsingHeader( "Shaft 2" ) )
 		{
 			ImGui::PushID( "Shaft 2" );
 			ImGui::Columns( 2, "shaft22" );
@@ -240,7 +294,19 @@ bool AfConstraintEditor::Do()
 	{
 		if( ImGui::CollapsingHeader( "Limit Orientation" ) )
 		{
-			changed = ImGui::DragFloat3( "Limit Angles", &constraint->limitAngles[0] ) || changed;
+			bool hasLimit = ( constraint->limit == idDeclAF_Constraint::LIMIT_CONE );
+			if( ImGui::Checkbox( "Enable Limit", &hasLimit ) )
+			{
+				constraint->limit = hasLimit ? idDeclAF_Constraint::LIMIT_CONE : idDeclAF_Constraint::LIMIT_NONE;
+				changed = true;
+			}
+			ImGui::BeginDisabled( !hasLimit );
+			changed = ImGui::DragFloat3( "Limit Angles", &constraint->limitAngles[0], 1.0f, -360.0f, 360.0f ) || changed;
+			ImGui::EndDisabled();
+			if( !hasLimit && ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) )
+			{
+				ImGui::SetTooltip( "Enable Limit to apply and save Hinge limit angles." );
+			}
 			ImGui::SameLine();
 			HelpMarker( "Specifies a V-shaped limit."
 						"\nThe first angle specifies the center of the V-shaped limit."
@@ -250,23 +316,40 @@ bool AfConstraintEditor::Do()
 						"\nThe orientation of this shaft is specified with the third angle." );
 		}
 	}
-	else
+	else if( constraint->type == DECLAF_CONSTRAINT_BALLANDSOCKETJOINT || constraint->type == DECLAF_CONSTRAINT_UNIVERSALJOINT )
 	{
 		if( ImGui::CollapsingHeader( "Limit Type" ) )
 		{
 			ImGui::PushID( "LimitType" );
 			ImGui::Columns( 2, "limit2" );
-			changed = ImGui::Combo( "Type", ( int* )&constraint->limit, ConstraintLimitTypeGetter, nullptr, ARRAY_COUNT( constraintLimitTypeNames ) - 1 ) || changed;
+			const int limitIdx = idMath::ClampInt( 0, ARRAY_COUNT( constraintLimitTypeNames ) - 1, ( int )constraint->limit + 1 );
+			if( ImGui::BeginCombo( "Type", constraintLimitTypeNames[limitIdx] ) )
+			{
+				for( int i = 0; i < ARRAY_COUNT( constraintLimitTypeNames ); i++ )
+				{
+					const bool isSelected = ( limitIdx == i );
+					if( ImGui::Selectable( constraintLimitTypeNames[i], isSelected ) )
+					{
+						constraint->limit = ( decltype( constraint->limit ) )( i - 1 );
+						changed = true;
+					}
+					if( isSelected )
+					{
+						ImGui::SetItemDefaultFocus();
+					}
+				}
+				ImGui::EndCombo();
+			}
 			ImGui::NextColumn();
 			switch( constraint->limit )
 			{
 				case idDeclAF_Constraint::LIMIT_NONE:
 					break;
 				case idDeclAF_Constraint::LIMIT_CONE:
-					changed = ImGui::DragFloat3( "Cone##Limit", ( float* )&constraint->limitAngles[0], 0, -359.0f, 360.0f ) || changed;
+					changed = ImGui::DragFloat( "Cone Angle##Limit", &constraint->limitAngles[0], 1.0f, 0.0f, 360.0f ) || changed;
 					break;
 				case idDeclAF_Constraint::LIMIT_PYRAMID:
-					changed = ImGui::DragFloat3( "Pyramid##Limit", ( float* )&constraint->limitAngles[0], 0, -359.0f, 360.0f ) || changed;
+					changed = ImGui::DragFloat3( "Pyramid##Limit", &constraint->limitAngles[0], 1.0f, -359.0f, 360.0f ) || changed;
 					break;
 			}
 			ImGui::Columns( 1 );
@@ -275,12 +358,19 @@ bool AfConstraintEditor::Do()
 
 		if( ImGui::CollapsingHeader( "Limit Orientation" ) )
 		{
+			const bool hasLimit = ( constraint->limit != idDeclAF_Constraint::LIMIT_NONE );
 			ImGui::PushID( "LimitO" );
+			ImGui::BeginDisabled( !hasLimit );
 			ImGui::Columns( 2, "limitOrientation2" );
 			changed = ImGui::Combo( "Type", ( int* )&constraint->limitAxis.type, afVecTypeNames, ARRAY_COUNT( afVecTypeNames ) ) || changed;
 			ImGui::NextColumn();
 			changed = InputAfVector( &constraint->limitAxis ) || changed;
 			ImGui::Columns( 1 );
+			ImGui::EndDisabled();
+			if( !hasLimit && ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) )
+			{
+				ImGui::SetTooltip( "Needs a Cone or Pyramid limit." );
+			}
 			ImGui::PopID();
 		}
 	}
@@ -389,20 +479,6 @@ static bool BodyItemGetter( void* data, int index, const char** out )
 	}
 	idDeclAF_Body* body = decl->bodies[index];
 	*out = body->name.c_str();
-	return true;
-}
-
-bool ConstraintLimitTypeGetter( void* data, int index, const char** out )
-{
-	index += 1;
-
-	if( index < 0 || index >= ARRAY_COUNT( constraintLimitTypeNames ) )
-	{
-		*out = constraintLimitTypeNames[0];
-		return false;
-	}
-
-	*out = constraintLimitTypeNames[index];
 	return true;
 }
 

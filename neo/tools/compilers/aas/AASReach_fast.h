@@ -13,7 +13,7 @@ candidates, and the body runs the bounds test again.
 
   AAS_ReachCandidates       the bounds test for every j, on a packed copy of the bounds, four areas at a time
   AAS_ReachCheckArea        the bounds test as it was, one pair at a time, for every j, against a candidate
-                            list ( aas_reachCheck, on by default )
+                            list ( aas_reachCheck 1 )
 ===========================================================================
 */
 
@@ -29,7 +29,7 @@ candidates, and the body runs the bounds test again.
 // their FLT_EVAL_METHOD stays 0 under it ); /fp:fast of MSVC ( _M_FP_FAST ).
 // NOT seen here: single options of the fast model given without -ffast-math ( -funsafe-math-optimizations,
 // -fassociative-math and the like ). This tree's build files set none ( neo/CMakeLists.txt ).
-// In every build the check of aas_reachCheck, on by default, runs the pair function's test for every pair beside
+// For those there is the check of aas_reachCheck, off by default: in any build it runs the pair function's test for every pair beside
 // the packed one, and the map compile ends with an error when a pair that passes it is not among the candidates.
 #include <float.h>
 #if ( defined( FLT_EVAL_METHOD ) && FLT_EVAL_METHOD != 0 ) || defined( __FAST_MATH__ ) || defined( _M_FP_FAST )
@@ -273,7 +273,7 @@ ID_INLINE int AAS_ReachRawSame( const aasReachRaw_t& raw, const aasArea_t* areas
 ================
 AAS_ReachCheckArea
 
-  The check of aas_reachCheck, on by default. -1: candidates is ascending without repeats, inside [0, numAreas),
+  The check of aas_reachCheck. -1: candidates is ascending without repeats, inside [0, numAreas),
   and holds every area with AREA_REACHABLE_WALK that passes the old bounds test against area. Otherwise the
   number of the first such area that is missing, or -2 when the list is out of order or out of range.
 

@@ -2866,7 +2866,8 @@ void idBrushBSP::MeltLeafNodePortals( idBrushBSPNode* node, int skipContents, id
 
 		p1->winding->GetBounds( bounds );
 		bounds.ExpandSelf( 2 * VERTEX_MELT_HASH_SIZE * VERTEX_MELT_EPSILON );
-		vertexList.Init( bounds[0], bounds[1], VERTEX_MELT_HASH_SIZE, 128 );
+		// the hash is made anew for every portal, and a smaller one finds the same vertices: 16 * 16 * 16 ints, not 32 * 32 * 32
+		vertexList.Init( bounds[0], bounds[1], VERTEX_MELT_HASH_SIZE / 2, 128 );
 
 		// get all vertices to be considered
 		MeltFlood( node, skipContents, bounds, vertexList );	//puncho - R2 widening

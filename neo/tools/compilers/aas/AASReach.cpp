@@ -39,7 +39,7 @@ If you have questions concerning this license or the applicable additional terms
 
 idCVar aas_threads( "aas_threads", "0", CVAR_TOOL | CVAR_INTEGER, "threads of the AAS compiler's reachability pair loop: 0 = one a logical processor, 1 = no thread is started; changes no output", 0, 64 );
 idCVar aas_reachFast( "aas_reachFast", "1", CVAR_TOOL | CVAR_INTEGER, "reachability pair loop: 0 = every area against every area on one thread; 1 = the bounds test first, on a packed copy of the bounds, on aas_threads threads; changes no output", 0, 1 );
-idCVar aas_reachCheck( "aas_reachCheck", "1", CVAR_TOOL | CVAR_BOOL, "reachability pair loop with aas_reachFast: 1 = beside the loop the old bounds test is run for every pair of areas, and the compile ends with an error when an area that passes it is not among an area's candidates; 0 = no such check; changes no output" );
+idCVar aas_reachCheck( "aas_reachCheck", "0", CVAR_TOOL | CVAR_BOOL, "reachability pair loop with aas_reachFast: 1 = beside the loop the old bounds test is run for every pair of areas ( at 300000 areas about 70 seconds of processor time a type, spread over the threads ), and the compile ends with an error when an area that passes it is not among an area's candidates: a check of the compiler, for a run after a change of its code, its flags or the machine; 0 = no such check; changes no output" );
 //puncho - Phase 2C P2.6
 idCVar aas_stepNear( "aas_stepNear", "1", CVAR_TOOL | CVAR_BOOL, "1 = a walk reachability between two floor areas whose floor corners lie within 0.5 of each other seen from above but are not one vertex ( the corner of a step, or corners not welded ), where the floor faces round that point close the whole angle and lie within a step height of each other; 0 = none ( the files of aas_pointReach alone )" );
 idCVar aas_pointReach( "aas_pointReach", "1", CVAR_TOOL | CVAR_BOOL, "1 = a walk reachability between two floor areas that meet at one floor vertex and share no floor edge, where the floor faces at that vertex close the whole angle round it ( no wall, ledge or cluster portal at it ); 0 = none ( the files of builds before it )" );
@@ -2105,7 +2105,7 @@ idAASReach::BuildPairsFast
 body run only for the area's candidates ( AASReach_fast.h ). Every reachability an area gets is made by the one
 worker that has the area, in ascending order of the other area, as the loop over all areas made them; no worker
 reads or writes another area's list. So every list is the list the old loop builds, for any thread count.
-aas_reachCheck ( on by default ) runs the old bounds test for every pair of areas beside the loop and ends the
+aas_reachCheck ( off by default ) runs the old bounds test for every pair of areas beside the loop and ends the
 compile with an error when an area that passes it is not among an area's candidates.
 aas_fault ( tests only, not in a retail build ): 1 takes one candidate away, which aas_reachCheck must miss; 4, 5
 and 6 raise an error inside the loop ( 4 on a worker that is not the calling thread, 5 on the calling thread, 6 a

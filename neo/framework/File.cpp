@@ -336,7 +336,13 @@ int FS_WriteFloatString( char* buf, int bufsize, const char* fmt, va_list argPtr
 					case 'g':
 					case 'G':
 						f = va_arg( argPtr, double );
-						if( format.Length() <= 2 )
+						i = ( f > -1000000000.0 && f < 1000000000.0 ) ? ( int )f : 0;
+						if( format.Length() <= 2 && i != 0 && f == i )
+						{
+							// as below for a whole number
+							index += idStr::snPrintf( buf + index, bufsize - index, "%d", i );
+						}
+						else if( format.Length() <= 2 )
 						{
 							// high precision floating point number without trailing zeros
 							sprintf( tmp, "%1.10f", f );
@@ -410,7 +416,15 @@ int FS_WriteFloatString( char* buf, int bufsize, const char* fmt, va_list argPtr
 				fmt++;
 				break;
 			default:
-				index += idStr::snPrintf( buf + index, bufsize - index, "%c", *fmt );
+				if( index < bufsize - 1 )
+				{
+					buf[index++] = *fmt;
+					buf[index] = '\0';
+				}
+				else
+				{
+					index += idStr::snPrintf( buf + index, bufsize - index, "%c", *fmt );
+				}
 				fmt++;
 				break;
 		}

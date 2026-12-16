@@ -67,6 +67,9 @@ idAASBuild::idAASBuild()
 	numMergedLeafNodes = 0;
 	numLedgeSubdivisions = 0;
 	ledgeMap = NULL;
+	sharedMap = NULL;
+	sharedBrushes = NULL;
+	sharedBrushesPatches = false;
 }
 
 /*
@@ -77,6 +80,7 @@ idAASBuild::~idAASBuild
 idAASBuild::~idAASBuild()
 {
 	Shutdown();
+	FreeSharedMap();
 }
 
 /*
@@ -102,6 +106,57 @@ void idAASBuild::Shutdown()
 		delete ledgeMap;
 		ledgeMap = NULL;
 	}
+}
+
+/*
+================
+idAASBuild::FreeSharedBrushes
+================
+*/
+void idAASBuild::FreeSharedBrushes()
+{
+	if( sharedBrushes )
+	{
+		sharedBrushes->Free();	// the list does not free them itself
+		delete sharedBrushes;
+		sharedBrushes = NULL;
+	}
+}
+
+/*
+================
+idAASBuild::FreeSharedMap
+================
+*/
+void idAASBuild::FreeSharedMap()
+{
+	FreeSharedBrushes();
+	delete sharedMap;
+	sharedMap = NULL;
+}
+
+/*
+================
+idAASBuild::LoadSharedMap
+
+  parses the .map, unless the type before was built from the same file. NULL if it cannot be read
+================
+*/
+const idMapFile* idAASBuild::LoadSharedMap( const char* name )
+{
+	idStr mapName = name;
+	mapName.StripFileExtension();
+	if( sharedMap != NULL && mapName.Icmp( sharedMap->GetName() ) == 0 && fileSystem->GetTimestamp( sharedMap->GetSourceName() ) == sharedMap->GetFileTime() )
+	{
+		return sharedMap;
+	}
+	FreeSharedMap();
+	sharedMap = new idMapFile;
+	if( !sharedMap->Parse( name ) )
+	{
+		FreeSharedMap();
+	}
+	return sharedMap;
 }
 
 /*
@@ -858,7 +913,7 @@ idAASBuild::Build
 aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* settings, bool useSeeds, const idMapFile* compiledMap )
 {
 	int i, bit, mask, startTime;
-	idMapFile* mapFile;
+	const idMapFile* mapFile;
 	idBrushList brushList;
 	idList<idBrushList*> expandedBrushes;
 	idBrush* b;
@@ -880,10 +935,9 @@ aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* 
 	name = fileName;
 	name.SetFileExtension( "map" );
 
-	mapFile = new idMapFile;
-	if( !mapFile->Parse( name ) )
+	mapFile = LoadSharedMap( name );
+	if( mapFile == NULL )
 	{
-		delete mapFile;
 		common->Error( "Couldn't load map file: '%s'", name.c_str() );
 		return AAS_BUILD_SKIPPED;
 	}
@@ -894,7 +948,6 @@ aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* 
 		const mapIdentity_t& onDisk = mapFile->GetIdentity();
 		if( compiled.geometry != onDisk.geometry || compiled.brushes != onDisk.brushes || compiled.compiled != onDisk.compiled )
 		{
-			delete mapFile;
 			common->Warning( "%s was saved again while it was being compiled: the .proc and .cm are of the version before. Compile it again", name.c_str() );
 			return AAS_BUILD_MAP_CHANGED;
 		}
@@ -922,7 +975,6 @@ aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* 
 			common->Printf( "aas %s: areas 0\n", settings->fileExtension.c_str() );
 		}
 //puncho end - P2b.3.8
-		delete mapFile;
 		common->Printf( "no entities in map that use %s\n", settings->fileExtension.c_str() );
 		return AAS_BUILD_UNUSED;	//puncho - R2 router: nothing was written (with seeds: the file was removed)
 	}
@@ -931,25 +983,39 @@ aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* 
 	common->DmapPacifierFilename( name, "Compiling AAS" );
 	name.SetFileExtension( "map" );
 
-	// load map file brushes
-	brushList = AddBrushesForMapFile( mapFile, brushList );
-
-	// if empty map
-	if( brushList.Num() == 0 )
+	if( sharedBrushes == NULL || sharedBrushesPatches != aasSettings->usePatches )
 	{
-		delete mapFile;
-		common->Error( "%s is empty", name.c_str() );
-		return AAS_BUILD_SKIPPED;
+		FreeSharedBrushes();
+
+		// load map file brushes
+		brushList = AddBrushesForMapFile( mapFile, brushList );
+
+		// if empty map
+		if( brushList.Num() == 0 )
+		{
+			common->Error( "%s is empty", name.c_str() );
+			return AAS_BUILD_SKIPPED;
+		}
+
+		// merge as many brushes as possible before expansion
+		brushList.Merge( MergeAllowed );
+
+		// if there is a .proc file newer than the .map file
+		if( LoadProcBSP( fileName, mapFile->GetFileTime() ) )
+		{
+			ClipBrushSidesWithProcBSP( brushList );
+			DeleteProcBSP();
+		}
+
+		// a copy lacks the brushes' flags: BFL_PATCH, which only the merge above reads
+		sharedBrushes = brushList.Copy();
+		sharedBrushesPatches = aasSettings->usePatches;
 	}
-
-	// merge as many brushes as possible before expansion
-	brushList.Merge( MergeAllowed );
-
-	// if there is a .proc file newer than the .map file
-	if( LoadProcBSP( fileName, mapFile->GetFileTime() ) )
+	else
 	{
-		ClipBrushSidesWithProcBSP( brushList );
-		DeleteProcBSP();
+		idBrushList* copy = sharedBrushes->Copy();
+		brushList = *copy;		// the list does not own its brushes
+		delete copy;
 	}
 
 	//puncho - TC0
@@ -1013,7 +1079,6 @@ aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* 
 	if( !bsp.RemoveOutside( mapFile, AREACONTENTS_SOLID, entityClassNames ) )
 	{
 		bsp.LeakFile( name );
-		delete mapFile;
 		common->Printf( "%s has no outside", name.c_str() );
 		return AAS_BUILD_SKIPPED;
 	}
@@ -1121,8 +1186,6 @@ aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* 
 		DmapPhaseAdd( DP_AAS_WRITE, now - phaseStart );
 	}
 
-	// delete the map file
-	delete mapFile;
 	if( !written )
 	{
 		return AAS_BUILD_WRITE_FAILED; //puncho - TC1: distinguish output failure from a skipped type

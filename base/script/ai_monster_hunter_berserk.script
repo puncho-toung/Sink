@@ -1116,7 +1116,7 @@ float monster_hunter_berserk::check_attacks() {
 		if ( hunterState == BERSERK_STATE_NORMAL && (!canReachEnemy() || ( currentTime >= nextAttack )) ) {
 			
 			anim = chooseAnim( ANIMCHANNEL_TORSO, "ranged" );
-			if ( testAnimMoveTowardEnemy( anim ) ) {
+			if ( testShotMoveTowardEnemy( anim ) ) {
 				if ( canHitEnemyFromAnim( anim ) ) {
 					range_attack_anim = anim;
 					attack_flags |= ATTACK_MISSILE;

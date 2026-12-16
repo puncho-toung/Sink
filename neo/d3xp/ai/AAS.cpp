@@ -94,6 +94,8 @@ idAASLocal::idAASLocal()
 	flowCells = NULL;
 	flowUseCount = 0;
 	//puncho end
+	memset( areaMemo, 0, sizeof( areaMemo ) );
+	areaMemoStamp = 1;
 }
 
 /*
@@ -113,6 +115,8 @@ idAASLocal::Init
 */
 bool idAASLocal::Init( const idStr& mapName, unsigned int mapFileCRC )
 {
+	areaMemoStamp++;
+
 	//puncho start - R2 router review: a held file is kept only while the file on disk has the time of the one
 	// that was loaded (idAASFile::GetFileTime). The geometry CRC does not see a compile that changed entities,
 	// seeds or AAS settings, and the router's lists beside the file are read anew at every map start: they
@@ -316,7 +320,25 @@ int idAASLocal::PointReachableAreaNum( const idVec3& origin, const idBounds& sea
 		return 0;
 	}
 
-	return file->PointReachableAreaNum( origin, searchBounds, areaFlags, TFL_INVALID );
+	// the same monster asks for its own area several times a tic, and a crowd for that of its one enemy
+	const int hash = idMath::FloatHash( origin.ToFloatPtr(), 3 ) ^ ( int )searchBounds[1].x ^ ( areaFlags << 2 );
+	aasAreaMemo_t& memo = areaMemo[ ( hash ^ ( hash >> 8 ) ^ ( hash >> 16 ) ) & ( AAS_AREA_MEMO_SIZE - 1 ) ];
+	if( memo.stamp == areaMemoStamp && memo.areaFlags == areaFlags && memo.origin == origin && memo.bounds == searchBounds )
+	{
+		if( ai_verifyAsks.GetBool() )
+		{
+			const int areaNum = file->PointReachableAreaNum( origin, searchBounds, areaFlags, TFL_INVALID );
+			AI_VerifyAsk( AI_VERIFY_AREA, areaNum == memo.areaNum, "" );
+			return areaNum;
+		}
+		return memo.areaNum;
+	}
+	memo.origin = origin;
+	memo.bounds = searchBounds;
+	memo.areaFlags = areaFlags;
+	memo.areaNum = file->PointReachableAreaNum( origin, searchBounds, areaFlags, TFL_INVALID );
+	memo.stamp = areaMemoStamp;
+	return memo.areaNum;
 }
 
 /*

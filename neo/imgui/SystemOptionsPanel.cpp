@@ -71,7 +71,8 @@ enum optionFlags_t
 	OPTF_ADVANCED		= BIT( 7 ),		// shown only while the header's Advanced switch is on
 	OPTF_NO_VIEW		= BIT( 8 ),		// nothing to see in the game: a change does not fade the panel ( sound )
 	OPTF_QUARTERS		= BIT( 9 ),		// TRACK J ( WP-J32 ): a choice row on a float cvar, its values in quarters ( 6 = 1.5: r_supersample )
-	OPTF_SUMMARY_LIVE	= BIT( 10 )		// TRACK J ( WP-J32 ): in the header only while its parents hold ( the factor: Yes and SSAA, not TAA )
+	OPTF_SUMMARY_LIVE	= BIT( 10 ),	// TRACK J ( WP-J32 ): in the header only while its parents hold ( the factor: Yes and SSAA, not TAA )
+	OPTF_SKIP_ZERO		= BIT( 11 )		// an int bar whose -1 and 0 mean the same ( GTAO Slices and Steps ): skips 0
 };
 
 // a parent condition's mask: one bit for each value the parent may hold, from -1 up ( a fog quality of -1 is Custom )
@@ -120,6 +121,9 @@ struct optionRow_t
 	// it returns NULL for a choice that is available. NULL: every choice is available ----
 	const char*				( *choiceUnavailable )( int value );
 	// ---- END TRACK J ----
+	const char*				( *rowDisabled )();					// NULL when active, else why the row does nothing now
+	const char*				( *boxText )( int value );			// custom value-box text for an int bar ( e.g. Auto: 2, 4 -> 20 )
+	const char*				( *rowNote )();						// tooltip warning when the value is clamped at run time
 	const char*				parentCvar[MAX_PARENTS];	// the row is greyed out unless each parent's integer value is in its mask
 	int						parentMask[MAX_PARENTS];	// V( value ) bits
 	const char*				parentHint[MAX_PARENTS];	// why it is greyed out
@@ -157,6 +161,21 @@ struct optionRow_t
 		return choiceUnavailable == NULL || choiceUnavailable( value ) == NULL;
 	}
 	// ---- END TRACK J ----
+	optionRow_t&	Disabled( const char* ( *disabled )() )
+	{
+		rowDisabled = disabled;
+		return *this;
+	}
+	optionRow_t&	BoxText( const char* ( *fn )( int value ) )
+	{
+		boxText = fn;
+		return *this;
+	}
+	optionRow_t&	Note( const char* ( *note )() )
+	{
+		rowNote = note;
+		return *this;
+	}
 	optionRow_t&	Summary( const char* shortLabel )
 	{
 		flags |= OPTF_SUMMARY;
@@ -203,6 +222,7 @@ struct optionState_t
 	idStr			savedValue;
 	bool			openSaved;
 	idStr			openSavedValue;
+	bool			boxDirty;		// editText holds uncommitted typing
 	char			editText[32];	// the box's text while it is not being typed into
 };
 
@@ -251,6 +271,8 @@ static struct systemOptionsPanel_t
 	int							contextGeneration;	// the ImGui context the panel last drew in: a renderer restart makes a new one
 	int							scrollFrame;		// ImGui's frame after which scrollToSection may scroll ( the old section closes first )
 	bool						viewFocusSeen;		// this frame, the keyboard focus was in the adjusted section
+	int							editingRow;			// row whose value box has uncommitted typing, -1 = none
+	bool						editingRowActive;	// that row's box was still active when drawn this frame
 	int							heldAtOpen[8];		// keys down when the panel opened: their repeats and releases are not the panel's
 	int							numHeldAtOpen;
 	idList<displayMode_t>		displayModes;
@@ -336,6 +358,8 @@ static optionRow_t& Special( const char* label, const char* cvarName, const char
 	return row;
 }
 
+static const char* PanelText( const char* format, ... );
+
 #include "SystemOptionsTable.inl"
 
 /*
@@ -382,6 +406,15 @@ static bool RowParentsHold( const optionRow_t& row, const char** hint )
 		if( value < -1 || value > 29 || ( row.parentMask[i] & V( value ) ) == 0 )
 		{
 			*hint = row.parentHint[i];
+			return false;
+		}
+	}
+	if( row.rowDisabled != NULL )
+	{
+		const char* reason = row.rowDisabled();
+		if( reason != NULL )
+		{
+			*hint = reason;
 			return false;
 		}
 	}
@@ -506,7 +539,10 @@ static float SpecialGet( const optionRow_t& row, const optionState_t& state )
 			// the top of the bar is distance culling off, whatever r_viewDistance holds
 			return state.cvar2->GetBool() ? state.cvar->GetFloat() : row.maxValue;
 		case SPECIAL_VOLUME:
-			return 100.0f * Square( 1.0f - ( state.cvar->GetFloat() / DB_SILENCE ) );
+		{
+			const float db = Max( DB_SILENCE, state.cvar->GetFloat() );
+			return 100.0f * Square( 1.0f - ( db / DB_SILENCE ) );
+		}
 		default:
 			return 0.0f;
 	}
@@ -755,7 +791,11 @@ static bool RowStep( const optionRow_t& row, optionState_t& state, const int dir
 		case OPTION_INT:
 		{
 			const float value = ( row.kind == OPTION_INT ) ? ( float )state.cvar->GetInteger() : RowGetFloat( row, state );
-			const float stepped = StepValue( value, row.minValue, row.maxValue, row.step, direction );
+			float stepped = StepValue( value, row.minValue, row.maxValue, row.step, direction );
+			if( row.kind == OPTION_INT && ( row.flags & OPTF_SKIP_ZERO ) != 0 && idMath::Ftoi( idMath::Rint( stepped ) ) == 0 )
+			{
+				stepped = idMath::ClampFloat( row.minValue, row.maxValue, ( direction > 0 ) ? 1.0f : -1.0f );
+			}
 			if( idMath::Fabs( stepped - value ) < row.step * 0.01f )
 			{
 				return false;
@@ -1455,6 +1495,14 @@ static void RowTooltip( const optionRow_t& row, const optionState_t& state, cons
 	{
 		ImGui::TextColored( colorWarning, "%s", disabledHint );
 	}
+	else if( row.rowNote != NULL )
+	{
+		const char* note = row.rowNote();
+		if( note != NULL )
+		{
+			ImGui::TextColored( colorWarning, "%s", note );
+		}
+	}
 	if( row.flags & OPTF_RESTART )
 	{
 		ImGui::TextColored( colorWarning, "Takes effect after a restart of the game." );
@@ -1524,7 +1572,7 @@ static const char* RowValueText( const optionRow_t& row, const optionState_t& st
 		case OPTION_FLOAT:
 			return PanelText( row.format, RowGetFloat( row, state ) );
 		case OPTION_INT:
-			return PanelText( row.format, state.cvar->GetInteger() );
+			return ( row.boxText != NULL ) ? row.boxText( state.cvar->GetInteger() ) : PanelText( row.format, state.cvar->GetInteger() );
 		case OPTION_TOGGLE:
 			return state.cvar->GetBool() ? "On" : "Off";
 		case OPTION_CHOICE:
@@ -1546,35 +1594,172 @@ static const char* RowValueText( const optionRow_t& row, const optionState_t& st
 
 /*
 ========================
-ValueBox
+ParseValueBox
 
-The box beside a slider: shows the value, and takes a typed one, which counts when the box is left ( Enter, Tab,
-a click elsewhere ); Esc in the box gives the old text back
+Extracts a typed scientific number from editText, ignoring display prefixes/units ( Auto:, %, m, px, stops, -> ) and
+refusing unit-only labels such as Unlimited that hold no digits
 ========================
 */
-static bool ValueBox( optionState_t& state, const char* shown, const float width, float& typed )
+static bool ParseValueBox( const char* text, float& typed )
 {
-	ImGuiInputTextFlags flags = ImGuiInputTextFlags_CharsScientific | ImGuiInputTextFlags_AutoSelectAll;
-	ImGui::SetNextItemWidth( width );
-	const ImGuiID id = ImGui::GetID( "##value" );
-	if( ImGui::GetActiveID() != id )
+	while( *text == ' ' )
 	{
-		idStr::Copynz( state.editText, shown, sizeof( state.editText ) );
+		text++;
 	}
-	ImGui::InputText( "##value", state.editText, sizeof( state.editText ), flags );
-	if( ImGui::IsItemDeactivatedAfterEdit() )
+	if( idStr::Icmpn( text, "Auto:", 5 ) == 0 )
 	{
-		const char* text = state.editText;
+		text += 5;
 		while( *text == ' ' )
 		{
 			text++;
 		}
-		if( *text == '\0' )
+	}
+	const char* arrow = strstr( text, "\xE2\x86\x92" );
+	char clean[32];
+	int len = 0;
+	bool hasDigit = false;
+	bool prevWasNum = false;
+	for( const char* p = text; *p != '\0' && p != arrow && len < ( int )sizeof( clean ) - 1; p++ )
+	{
+		const char c = *p;
+		if( c >= '0' && c <= '9' )
 		{
-			return false;
+			clean[len++] = c;
+			hasDigit = true;
+			prevWasNum = true;
 		}
-		typed = atof( text );
-		return true;
+		else if( c == '.' )
+		{
+			clean[len++] = c;
+			prevWasNum = true;
+		}
+		else if( ( c == '+' || c == '-' ) && ( len == 0 || clean[len - 1] == 'e' || clean[len - 1] == 'E' ) )
+		{
+			clean[len++] = c;
+			prevWasNum = false;
+		}
+		else if( ( c == 'e' || c == 'E' ) && hasDigit && prevWasNum )
+		{
+			clean[len++] = c;
+			prevWasNum = false;
+		}
+		else
+		{
+			prevWasNum = false;
+		}
+	}
+	if( !hasDigit )
+	{
+		return false;
+	}
+	clean[len] = '\0';
+	char* end = NULL;
+	const double parsed = strtod( clean, &end );
+	if( end == clean )
+	{
+		return false;
+	}
+	typed = ( float )parsed;
+	return true;
+}
+
+static void ApplyTypedRow( const int rowIndex, const float typed )
+{
+	const optionRow_t& row = rows[rowIndex];
+	optionState_t& state = states[rowIndex];
+	if( state.cvar == NULL || RowLocked( state.cvar ) )
+	{
+		return;
+	}
+	if( row.kind == OPTION_INT )
+	{
+		int intVal = idMath::Ftoi( idMath::Rint( typed ) );
+		if( ( row.flags & OPTF_SKIP_ZERO ) != 0 && intVal == 0 )
+		{
+			intVal = -1;
+		}
+		RowSetInteger( row, state, intVal );
+	}
+	else if( row.kind == OPTION_FLOAT )
+	{
+		RowSetFloat( row, state, typed );
+	}
+	else
+	{
+		SpecialSet( row, state, typed );
+	}
+	RowNoteSet( row, state );
+	RowChanged();
+}
+
+static void FlushActiveEdit()
+{
+	if( panel.editingRow < 0 || panel.editingRow >= states.Num() )
+	{
+		panel.editingRow = -1;
+		return;
+	}
+	const int rowIndex = panel.editingRow;
+	optionState_t& state = states[rowIndex];
+	panel.editingRow = -1;
+	panel.editingRowActive = false;
+	if( !state.boxDirty )
+	{
+		return;
+	}
+	state.boxDirty = false;
+	float typed = 0.0f;
+	if( ParseValueBox( state.editText, typed ) )
+	{
+		ApplyTypedRow( rowIndex, typed );
+	}
+}
+
+/*
+========================
+ValueBox
+
+The box beside a slider: shows the value, and takes a typed one, which counts when the box is left ( Enter, Tab,
+a click elsewhere, or closing the panel ); Esc in the box gives the old text back
+========================
+*/
+static bool ValueBox( const int rowIndex, optionState_t& state, const char* shown, const float width, float& typed )
+{
+	ImGuiInputTextFlags flags = ImGuiInputTextFlags_CharsScientific | ImGuiInputTextFlags_AutoSelectAll;
+	ImGui::SetNextItemWidth( width );
+	const ImGuiID id = ImGui::GetID( "##value" );
+	if( ImGui::GetActiveID() != id && !state.boxDirty )
+	{
+		idStr::Copynz( state.editText, shown, sizeof( state.editText ) );
+	}
+	if( ImGui::InputText( "##value", state.editText, sizeof( state.editText ), flags ) )
+	{
+		state.boxDirty = true;
+		panel.editingRow = rowIndex;
+	}
+	const bool active = ( ImGui::GetActiveID() == id );
+	if( active && panel.editingRow == rowIndex )
+	{
+		panel.editingRowActive = true;
+	}
+	if( ImGui::IsItemDeactivatedAfterEdit() )
+	{
+		state.boxDirty = false;
+		if( panel.editingRow == rowIndex )
+		{
+			panel.editingRow = -1;
+			panel.editingRowActive = false;
+		}
+		return ParseValueBox( state.editText, typed );
+	}
+	if( !active )
+	{
+		state.boxDirty = false;
+		if( panel.editingRow == rowIndex )
+		{
+			panel.editingRow = -1;
+			panel.editingRowActive = false;
+		}
 	}
 	return false;
 }
@@ -1687,6 +1872,10 @@ static void DrawRow( const int sectionIndex, const int rowIndex )
 			int maxValue = idMath::Ftoi( row.maxValue );
 			if( OptionSlider( "##slider", ImGuiDataType_S32, &value, &minValue, &maxValue, row.format, flags, sliderWidth ) )
 			{
+				if( ( row.flags & OPTF_SKIP_ZERO ) != 0 && value == 0 )
+				{
+					value = -1;
+				}
 				RowSetInteger( row, state, value );
 				changed = true;
 			}
@@ -1721,7 +1910,7 @@ static void DrawRow( const int sectionIndex, const int rowIndex )
 		const char* shown;
 		if( row.kind == OPTION_INT )
 		{
-			shown = PanelText( "%d", state.cvar->GetInteger() );
+			shown = ( row.boxText != NULL ) ? row.boxText( state.cvar->GetInteger() ) : PanelText( "%d", state.cvar->GetInteger() );
 		}
 		else if( row.kind == OPTION_FLOAT )
 		{
@@ -1736,13 +1925,18 @@ static void DrawRow( const int sectionIndex, const int rowIndex )
 		{
 			ImGui::SetKeyboardFocusHere();		// Enter on the bar: type into its box
 		}
-		const bool boxChanged = ValueBox( state, shown, boxWidth, typed );
+		const bool boxChanged = ValueBox( rowIndex, state, shown, boxWidth, typed );
 		interacted |= ImGui::IsItemActivated();
 		if( boxChanged )
 		{
 			if( row.kind == OPTION_INT )
 			{
-				RowSetInteger( row, state, idMath::Ftoi( idMath::Rint( typed ) ) );
+				int intVal = idMath::Ftoi( idMath::Rint( typed ) );
+				if( ( row.flags & OPTF_SKIP_ZERO ) != 0 && intVal == 0 )
+				{
+					intVal = -1;
+				}
+				RowSetInteger( row, state, intVal );
 			}
 			else if( row.kind == OPTION_FLOAT )
 			{
@@ -2366,9 +2560,12 @@ Revert
 */
 static void Revert()
 {
+	panel.editingRow = -1;
+	panel.editingRowActive = false;
 	for( int i = 0; i < rows.Num(); i++ )
 	{
 		optionState_t& state = states[i];
+		state.boxDirty = false;
 		if( state.cvar == NULL || ( rows[i].flags & OPTF_NO_REVERT ) != 0 || RowLocked( state.cvar ) )
 		{
 			continue;
@@ -2399,6 +2596,12 @@ static void SetDefaults( const int sectionIndex )
 		}
 		for( int i = sections[s].firstRow; i < sections[s].firstRow + sections[s].numRows; i++ )
 		{
+			states[i].boxDirty = false;
+			if( panel.editingRow == i )
+			{
+				panel.editingRow = -1;
+				panel.editingRowActive = false;
+			}
 			RowSetDefault( rows[i], states[i] );
 		}
 	}
@@ -2675,6 +2878,7 @@ bool Open()
 		}
 		state.openSaved = state.saved;
 		state.openSavedValue = state.savedValue;
+		state.boxDirty = false;
 		state.editText[0] = '\0';
 	}
 	BuildDisplayModes();
@@ -2688,6 +2892,8 @@ bool Open()
 	panel.focusRequest = -1;
 	panel.focusedSection = -1;
 	panel.resetFocused = false;
+	panel.editingRow = -1;
+	panel.editingRowActive = false;
 	panel.previewHeld = false;
 	panel.previewButtonHeld = false;
 	panel.mouseSeen = false;
@@ -2751,6 +2957,7 @@ void Close( bool offerRestart )
 	{
 		return;
 	}
+	FlushActiveEdit();
 	panel.isOpen = false;
 
 	bool changed = false;
@@ -2961,6 +3168,7 @@ void Draw()
 	panel.viewFade = ( fadeTarget > panel.viewFade ) ? Min( fadeTarget, panel.viewFade + fadeStep ) : Max( fadeTarget, panel.viewFade - fadeStep );
 	panel.viewSectionDrawn = false;
 	panel.viewFocusSeen = false;
+	panel.editingRowActive = false;
 
 	const bool preview = panel.previewHeld || panel.previewButtonHeld;
 	const float restShare = 1.0f - 0.9f * panel.viewFade;
@@ -3054,6 +3262,11 @@ void Draw()
 	panel.firstFrame = false;
 	panel.resetFocused = false;		// a reset asked for with no row focused does nothing
 	panel.focusRequest = -1;		// one asked for a section with nothing to show does nothing
+
+	if( panel.editingRow >= 0 && !panel.editingRowActive && !panel.revertRequested && !panel.defaultsRequested )
+	{
+		FlushActiveEdit();
+	}
 
 	if( panel.revertRequested )
 	{

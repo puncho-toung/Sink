@@ -102,6 +102,8 @@ idSaveGame::idSaveGame( idFile* savefile, idFile* stringTableFile, int saveVersi
 	objects.Append( NULL );
 	//puncho - E-R4-6 (L-D1): 16,384 buckets, about two objects a bucket at 32,000 entities; the NULL is not hashed
 	objectHash.Clear( 16384, 16384 );
+	// the strings alike: at the default 1,024 buckets every WriteString compared its way down a chain of tens of strings
+	stringHash.Clear( 65536, 65536 );
 
 	curStringTableOffset = 0;
 
@@ -525,7 +527,7 @@ void idSaveGame::WriteString( const char* string )
 	if( string != NULL && *string != 0 )
 	{
 		// If we already have this string in our hash, write out of the offset in the table
-		int hash = stringHash.GenerateKey( string );
+		const int hash = idStr::Hash( string );		// not GenerateKey: its mask is the default size's until the first Add ( FindObject )
 		for( int i = stringHash.First( hash ); i != -1; i = stringHash.Next( i ) )
 		{
 			if( stringTable[i].string.Cmp( string ) == 0 )

@@ -189,6 +189,10 @@ public:
 // a new one ). All else, TrenchBroom's groups and layers too, stays as it is. False, said, when nothing was written
 bool		SaveMapEdits( const idMapFile& edited, const char* target );
 
+// whether another program, or a bake, has written the loaded level's map or a patch of it since it was loaded: a save of the
+// level in memory would take that back. file names the one
+bool		LevelChangedOnDisk( idStr& file );
+
 /*
 The frame between the pose the editor stores (the spawn dict's) and the world. idLight keeps the
 render light at the dict's pose relative to the entity frame E the same dict gives, and moves it with
@@ -333,7 +337,6 @@ private:
 	idList<LightCommit>	committed;
 	idStr				lastWarning;
 	bool				closeAsked;				// ConfirmClose has said what a close drops, and nothing was applied or saved since
-	ID_TIME_T			mapTimeAtOpen;			// the time of the .map the level was read from ( Flush: whether it changed on disk since )
 
 	// plan 3.1 easy mode; outside Reset() because a selection re-enters Init -> Reset from RunFrame,
 	// and Init resets only the per-light part (D31)
@@ -414,7 +417,6 @@ private:
 		duplicateIsNew = false;
 
 		closeAsked = false;
-		mapTimeAtOpen = FILE_NOT_FOUND_TIMESTAMP;
 
 		editorOpen = false;
 		easyMode = true;

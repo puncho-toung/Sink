@@ -3806,10 +3806,13 @@ static void LightMapAppendBlock( const LightCommit& commit, const char* eol, idS
 	out += commit.classname;
 	out += "\"";
 	out += eol;
-	out += "\"name\" \"";
-	out += commit.name;
-	out += "\"";
-	out += eol;
+	if( !commit.name.IsEmpty() )
+	{
+		out += "\"name\" \"";
+		out += commit.name;
+		out += "\"";
+		out += eol;
+	}
 
 	for( int k = 0; k < commit.dict.GetNumKeyVals(); k++ )
 	{
@@ -3841,22 +3844,51 @@ static idVec3 LightMapWrittenOrigin( const idDict& dict, const idVec3& blockOrig
 	return dict.GetVector( "origin", "0 0 0" );
 }
 
-// the time of the level's .map when the light editor or a save command wrote it last: the level in memory holds what it says
-static ID_TIME_T ownMapTime = FILE_NOT_FOUND_TIMESTAMP;
-
-// whether the .map, whose text was just read, is another one than the level read at knownTime and no editor here has written it
-static bool MapChangedOnDisk( const char* qpath, const idStr& text, ID_TIME_T knownTime )
+// LevelChangedOnDisk for the map alone
+static bool LevelSourceChanged()
 {
-	const ID_TIME_T now = fileSystem->GetTimestamp( qpath );
-	if( now == knownTime || now == ownMapTime )
+	const ID_TIME_T now = fileSystem->GetTimestamp( loadedLevel.source );
+	if( now == loadedLevel.sourceTime )
 	{
 		return false;
 	}
 #if defined( USE_SOUND_MIXER )
-	return !SoundEditor::Instance().WroteMapText( text );
-#else
-	return true;
+	// the sound editor's Save Map writes what it has put into the level in memory too ( idGameEdit::MapCommitSpeaker )
+	static ID_TIME_T readTime = FILE_NOT_FOUND_TIMESTAMP;	// the last changed file's, which is not read again
+	char* buffer = NULL;
+	if( now != readTime && fileSystem->ReadFile( loadedLevel.source, ( void** )&buffer ) >= 0 && buffer != NULL )
+	{
+		readTime = now;
+		const bool ours = SoundEditor::Instance().WroteMapText( buffer );
+		fileSystem->FreeFile( buffer );
+		if( ours )
+		{
+			loadedLevel.sourceTime = now;
+			return false;
+		}
+	}
 #endif
+	return true;
+}
+
+bool LevelChangedOnDisk( idStr& file )
+{
+	if( loadedLevel.source.IsEmpty() )
+	{
+		return false;
+	}
+	file = loadedLevel.name + "_extra_ents.map";
+	if( fileSystem->GetTimestamp( file ) != loadedLevel.patchTime )
+	{
+		return true;
+	}
+	file = loadedLevel.name + "_relight.map";
+	if( fileSystem->GetTimestamp( file ) != loadedLevel.relightTime )
+	{
+		return true;
+	}
+	file = loadedLevel.source;
+	return LevelSourceChanged();
 }
 
 // to a temporary file that takes the map's name only once every byte is in it (RenameFile replaces an existing target:
@@ -4049,16 +4081,12 @@ bool SaveMapEdits( const idMapFile& edited, const char* target )
 		text = buffer;
 		fileSystem->FreeFile( buffer );
 	}
-	if( MapChangedOnDisk( sourcePath, text, edited.GetFileTime() ) )
-	{
-		// what another program changed since would read as edits of the level and be taken back
-		common->Warning( "%s is not written: %s changed on disk since the level read it. Load the map again and make the edits there", targetPath.c_str(), sourcePath.c_str() );
-		return false;
-	}
+	// a new map has no _extra_ents.map beside it, so what that patch brought into the level is written into it
+	const bool copy = ( idStr::Icmp( target, edited.GetName() ) != 0 );
 	idMapFile before;
 	before.SetRelightMode( 0 );
 	idList<LightMapBlock> blocks;
-	if( text.IsEmpty() || !before.Parse( edited.GetName() ) || !LightMapScan( text, blocks ) || blocks.Num() == 0 )
+	if( text.IsEmpty() || !before.Parse( edited.GetName(), false, false, copy ) || !LightMapScan( text, blocks ) || blocks.Num() == 0 )
 	{
 		common->Warning( "%s is not written: %s could not be read again", targetPath.c_str(), sourcePath.c_str() );
 		return false;
@@ -4068,12 +4096,14 @@ bool SaveMapEdits( const idMapFile& edited, const char* target )
 	idList<idDict> changes;
 	idList<int> removed;
 	int skipped = 0;
+	int unnamed = 0;
 	for( int e = 1; e < before.GetNumEntities(); e++ )
 	{
 		const idDict& was = before.GetEntity( e )->epairs;
 		const char* name = was.GetString( "name" );
 		if( name[ 0 ] == '\0' )
 		{
+			unnamed++;
 			continue;	// the commands find an entity by its name
 		}
 		const idMapEntity* ent = edited.FindEntity( name );
@@ -4150,7 +4180,8 @@ bool SaveMapEdits( const idMapFile& edited, const char* target )
 	{
 		const idDict& args = edited.GetEntity( e )->epairs;
 		const char* name = args.GetString( "name" );
-		if( name[ 0 ] == '\0' || before.FindEntity( name ) != NULL )
+		// a patch's entities follow the map's own, so the unnamed ones past the map's number came from it
+		if( name[ 0 ] == '\0' ? unnamed-- > 0 : before.FindEntity( name ) != NULL )
 		{
 			continue;
 		}
@@ -4174,7 +4205,7 @@ bool SaveMapEdits( const idMapFile& edited, const char* target )
 	if( loadedLevel.name.Icmp( target ) == 0 )
 	{
 		loadedLevel.edited = true;
-		ownMapTime = fileSystem->GetTimestamp( targetPath );
+		loadedLevel.sourceTime = fileSystem->GetTimestamp( targetPath );
 	}
 	common->Printf( "wrote %s: %d entities changed, %d added%s\n", targetPath.c_str(), changes.Num(), added, skipped > 0 ? va( ", %d not written ( see above )", skipped ) : "" );
 	return true;
@@ -4305,11 +4336,12 @@ int LightEditor::Flush( const char* onlyEntity )
 	// edit. So the first save after the file changed is refused ( both its writes: the selected light's, then the others' )
 	static ID_TIME_T refusedTime = FILE_NOT_FOUND_TIMESTAMP;
 	static int refusedFrame = 0;
-	const idMapFile* loadedMap = gameEdit->MapGetLoadedFile();
-	if( MapChangedOnDisk( qpath, text, ( editorOpen || loadedMap == NULL ) ? mapTimeAtOpen : loadedMap->GetFileTime() ) )
+	static ID_TIME_T splicedTime = FILE_NOT_FOUND_TIMESTAMP;	// the changed file's, once the lights were written into it
+	const bool changed = LevelSourceChanged();
+	if( changed )
 	{
 		const ID_TIME_T now = fileSystem->GetTimestamp( qpath );
-		if( now != refusedTime || refusedFrame == idLib::frameNumber )
+		if( now != splicedTime && ( now != refusedTime || refusedFrame == idLib::frameNumber ) )
 		{
 			refusedTime = now;
 			refusedFrame = idLib::frameNumber;
@@ -4340,7 +4372,8 @@ int LightEditor::Flush( const char* onlyEntity )
 			return pending;
 		}
 		loadedLevel.edited = true;
-		ownMapTime = fileSystem->GetTimestamp( qpath );
+		// the level in memory still lacks what the other program changed: only the next save of the lights may go on
+		( changed ? splicedTime : loadedLevel.sourceTime ) = fileSystem->GetTimestamp( qpath );
 	}
 
 	// step 6: a light that is now in the file is located there by name and origin from now on; a skipped one stays pending
@@ -6572,8 +6605,6 @@ void LightEditor::Open()
 	}
 	lastWarning.Clear();
 	closeAsked = false;
-	const idMapFile* loadedMap = gameEdit->MapGetLoadedFile();
-	mapTimeAtOpen = ( loadedMap != NULL ) ? loadedMap->GetFileTime() : FILE_NOT_FOUND_TIMESTAMP;
 
 	// G0 9: a new session; Equilateral shows ticked again for an emitter omni with equal radii
 	equilateralUnticked = false;

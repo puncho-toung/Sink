@@ -1121,8 +1121,11 @@ void idEntity::Restore( idRestoreGame* savefile )
 	savefile->ReadSkin( xraySkin );
 
 	savefile->ReadRenderEntity( renderEntity );
-	const float distanceScale = gameLocal.world != NULL ? gameLocal.world->spawnArgs.GetFloat( "maxVisDistScale", "1" ) : 1.0f;
-	const float pixelScale = gameLocal.world != NULL ? gameLocal.world->spawnArgs.GetFloat( "minVisPixelsScale", "1" ) : 1.0f;
+	// from the map's worldspawn: gameLocal.world is restored after every other entity, and its spawnArgs are still empty here
+	const idMapFile* loadedMap = gameLocal.GetLoadedMap();
+	const idDict* worldArgs = ( loadedMap != NULL && loadedMap->GetNumEntities() > 0 ) ? &loadedMap->GetEntity( 0 )->epairs : NULL;
+	const float distanceScale = worldArgs != NULL ? worldArgs->GetFloat( "maxVisDistScale", "1" ) : 1.0f;
+	const float pixelScale = worldArgs != NULL ? worldArgs->GetFloat( "minVisPixelsScale", "1" ) : 1.0f;
 	renderEntity.maxVisDist = Max( 0.0f, spawnArgs.GetFloat( "maxVisDist", "0" ) * distanceScale );
 	renderEntity.minVisPixels = Max( 0.0f, spawnArgs.GetFloat( "minVisPixels", "0" ) * pixelScale );
 	renderEntity.cullShadow = spawnArgs.GetBool( "cullShadow", "0" ) ? 1 : 0;

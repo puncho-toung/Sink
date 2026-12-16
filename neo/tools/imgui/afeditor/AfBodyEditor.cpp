@@ -60,9 +60,8 @@ static const char* afVecTypeNames[] =
 	"coordinates",
 	"joint",
 	"bone center",
+	"bone direction"
 };
-
-static bool ModelTypeItemGetter( void* data, int index, const char** out );
 
 namespace ImGuiTools
 {
@@ -77,7 +76,10 @@ AfBodyEditor::AfBodyEditor( idDeclAF* newDecl, idDeclAF_Body* newBody )
 	, originBoneCenterJoint2( 0 )
 	, originJoint( 0 )
 	, contentWidget( MakePhysicsContentsSelector() )
+	, clipMaskWidget( MakePhysicsContentsSelector() )
 {
+	contentWidget.UpdateWithBitFlags( body->contents );
+	clipMaskWidget.UpdateWithBitFlags( body->clipMask );
 	InitJointLists();
 }
 
@@ -95,12 +97,12 @@ bool AfBodyEditor::Do()
 	ImGui::SameLine();
 	if( ImGui::Button( "Rename" ) )
 	{
-		if( renameBody.Allocated() > 0 )
+		if( !renameBody.IsEmpty() )
 		{
 			decl->RenameBody( body->name, renameBody.c_str() );
 			renameBody.Clear();
+			changed = true;
 		}
-		changed = true;
 	}
 
 	if( ImGui::CollapsingHeader( "Collision Model" ) )
@@ -116,7 +118,12 @@ bool AfBodyEditor::Do()
 	if( ImGui::CollapsingHeader( "Collision Detection" ) )
 	{
 		changed = ImGui::Checkbox( "Self Collision", &body->selfCollision ) || changed;
+		ImGui::BeginListBox( "Contents" );
 		changed = DoMultiSelect( &contentWidget, &body->contents ) || changed;
+		ImGui::EndListBox();
+		ImGui::BeginListBox( "Clip Mask" );
+		changed = DoMultiSelect( &clipMaskWidget, &body->clipMask ) || changed;
+		ImGui::EndListBox();
 	}
 
 	if( ImGui::CollapsingHeader( "Friction" ) )
@@ -130,10 +137,23 @@ bool AfBodyEditor::Do()
 
 	if( ImGui::CollapsingHeader( "Joints" ) )
 	{
-		if( ImGui::Combo( "Modified Joint", &comboJoint1, StringListItemGetter, &joints, joints.Num() ) )
+		if( ImGui::BeginCombo( "Modified Joint", body->jointName.c_str() ) )
 		{
-			body->jointName = joints[comboJoint1];
-			changed = true;
+			for( int n = 0; n < joints.Num(); n++ )
+			{
+				const bool isSelected = ( body->jointName.Icmp( joints[n] ) == 0 );
+				if( ImGui::Selectable( joints[n], isSelected ) )
+				{
+					body->jointName = joints[n];
+					comboJoint1 = n;
+					changed = true;
+				}
+				if( isSelected )
+				{
+					ImGui::SetItemDefaultFocus();
+				}
+			}
+			ImGui::EndCombo();
 		}
 		changed = ImGui::Combo( "Modify", ( int* )&body->jointMod, modifyJointsNames, ARRAY_COUNT( modifyJointsNames ) ) || changed;
 		changed = ImGui::InputText( "Contained Joints", &body->containedJoints ) || changed;
@@ -146,6 +166,8 @@ bool AfBodyEditor::Do()
 
 void AfBodyEditor::InitJointLists()
 {
+	joints.Clear();
+
 	const idRenderModel* model = gameEdit->ANIM_GetModelFromName( decl->model.c_str() );
 	if( !model )
 	{
@@ -156,7 +178,12 @@ void AfBodyEditor::InitJointLists()
 	for( int i = 0; i < numJoints; i++ )
 	{
 		const char* jointName = model->GetJointName( ( jointHandle_t )i );
-		joints[joints.Append( jointName )].ToLower();
+		const int idx = joints.Append( jointName );
+		joints[idx].ToLower();
+		if( joints[idx].Icmp( body->jointName ) == 0 )
+		{
+			comboJoint1 = idx;
+		}
 	}
 }
 
@@ -265,13 +292,13 @@ bool AfBodyEditor::PitchYawRoll()
 	const float widthItemLast = Max( 1.0f, ( float )( int )( w_inputs - ( widthItemOne + style.ItemInnerSpacing.x ) ) );
 
 	ImGui::SetNextItemWidth( widthItemOne );
-	changed = ImGui::DragFloat( "##p", &body->angles.pitch, 1.0f, 0.0f, 360.0f, "pitch: %.3f" ) || changed;
+	changed = ImGui::DragFloat( "##p", &body->angles.pitch, 1.0f, -360.0f, 360.0f, "pitch: %.3f" ) || changed;
 	ImGui::SameLine();
 	ImGui::SetNextItemWidth( widthItemOne );
-	changed = ImGui::DragFloat( "##y", &body->angles.yaw, 1.0f, 0.0f, 360.0f, "yaw: %.3f" ) || changed;
+	changed = ImGui::DragFloat( "##y", &body->angles.yaw, 1.0f, -360.0f, 360.0f, "yaw: %.3f" ) || changed;
 	ImGui::SameLine();
 	ImGui::SetNextItemWidth( widthItemLast );
-	changed = ImGui::DragFloat( "##r", &body->angles.roll, 1.0f, 0.0f, 360.0f, "roll: %.3f" ) || changed;
+	changed = ImGui::DragFloat( "##r", &body->angles.roll, 1.0f, -360.0f, 360.0f, "roll: %.3f" ) || changed;
 
 	return changed;
 }
@@ -283,7 +310,31 @@ bool AfBodyEditor::CollisionModel()
 	ImGui::PushID( "CollisionModel" );
 
 	ImGui::Columns( 2, "collisonColumns2" );
-	changed = ImGui::Combo( "Model Type", &body->modelType, ModelTypeItemGetter, nullptr, ARRAY_COUNT( bodyTypeNames ) ) || changed;
+	const char* modelPreview = ( body->modelType >= 0 && body->modelType < ARRAY_COUNT( bodyTypeNames ) ) ? bodyTypeNames[body->modelType] : "none";
+	if( ImGui::BeginCombo( "Model Type", modelPreview ) )
+	{
+		for( int i = 0; i < ARRAY_COUNT( bodyTypeNames ); i++ )
+		{
+			const bool supported = ( i >= TRM_BOX && i <= TRM_BONE );
+			const bool isSelected = ( body->modelType == i );
+			ImGui::BeginDisabled( !supported );
+			if( ImGui::Selectable( bodyTypeNames[i], isSelected ) && supported )
+			{
+				body->modelType = i;
+				changed = true;
+			}
+			ImGui::EndDisabled();
+			if( !supported && ImGui::IsItemHovered( ImGuiHoveredFlags_AllowWhenDisabled ) )
+			{
+				ImGui::SetTooltip( "Not supported by .af files." );
+			}
+			if( isSelected )
+			{
+				ImGui::SetItemDefaultFocus();
+			}
+		}
+		ImGui::EndCombo();
+	}
 	changed = ImGui::DragFloat( "Density", &body->density ) || changed;
 	ImGui::NextColumn();
 	changed = CollisionModelSize() || changed;
@@ -337,20 +388,79 @@ bool AfBodyEditor::CollisionModelSize()
 
 bool AfBodyEditor::InputAfVector( const char* label, idAFVector* vec )
 {
-	return ImGui::DragFloat3( label, ( float* )&vec->ToVec3() );
-}
+	bool changed = false;
 
-}
-
-
-static bool ModelTypeItemGetter( void* data, int index, const char** out )
-{
-	if( index < 0 || index >= ARRAY_COUNT( bodyTypeNames ) )
+	ImGui::PushID( label );
+	ImGui::TextUnformatted( label );
+	changed = ImGui::Combo( "Type", ( int* )&vec->type, afVecTypeNames, ARRAY_COUNT( afVecTypeNames ) ) || changed;
+	switch( vec->type )
 	{
-		return false;
+		case idAFVector::VEC_COORDS:
+			changed = ImGui::DragFloat3( "Coordinates", ( float* )&vec->ToVec3() ) || changed;
+			break;
+		case idAFVector::VEC_JOINT:
+			if( ImGui::BeginCombo( "Joint", vec->joint1.c_str() ) )
+			{
+				for( int n = 0; n < joints.Num(); n++ )
+				{
+					const bool isSelected = ( vec->joint1.Icmp( joints[n] ) == 0 );
+					if( ImGui::Selectable( joints[n], isSelected ) )
+					{
+						vec->joint1 = joints[n];
+						changed = true;
+					}
+					if( isSelected )
+					{
+						ImGui::SetItemDefaultFocus();
+					}
+				}
+				ImGui::EndCombo();
+			}
+			break;
+		case idAFVector::VEC_BONECENTER:
+		case idAFVector::VEC_BONEDIR:
+			if( ImGui::BeginCombo( "Joint 1", vec->joint1.c_str() ) )
+			{
+				for( int n = 0; n < joints.Num(); n++ )
+				{
+					const bool isSelected = ( vec->joint1.Icmp( joints[n] ) == 0 );
+					if( ImGui::Selectable( joints[n], isSelected ) )
+					{
+						vec->joint1 = joints[n];
+						changed = true;
+					}
+					if( isSelected )
+					{
+						ImGui::SetItemDefaultFocus();
+					}
+				}
+				ImGui::EndCombo();
+			}
+			if( ImGui::BeginCombo( "Joint 2", vec->joint2.c_str() ) )
+			{
+				for( int n = 0; n < joints.Num(); n++ )
+				{
+					const bool isSelected = ( vec->joint2.Icmp( joints[n] ) == 0 );
+					if( ImGui::Selectable( joints[n], isSelected ) )
+					{
+						vec->joint2 = joints[n];
+						changed = true;
+					}
+					if( isSelected )
+					{
+						ImGui::SetItemDefaultFocus();
+					}
+				}
+				ImGui::EndCombo();
+			}
+			break;
+		default:
+			ImGui::Text( "*Unknown Type*" );
+			break;
 	}
+	ImGui::PopID();
 
-	*out = bodyTypeNames[index];
+	return changed;
+}
 
-	return true;
 }

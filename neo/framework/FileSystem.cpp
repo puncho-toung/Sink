@@ -218,6 +218,7 @@ public:
 	virtual void			EnableBackgroundCache( bool enable );
 	virtual void			BeginLevelLoad( const char* name, char* _blockBuffer, int _blockBufferSize );
 	virtual void			EndLevelLoad();
+	virtual void			AbortLevelLoad();
 
 	// RB begin
 	virtual bool			InProductionMode();
@@ -694,6 +695,279 @@ int idFileSystemLocal::GetFileLength( const char* relativePath )
 }
 
 /*
+=============================================================================
+
+LEVEL LOAD DIRECTORY LISTS
+
+A level load asks for thousands of files that do not exist: an image's source in each format it could have, in every search
+path. Each is a failed open. Between BeginLevelLoad and EndLevelLoad the first probe in an OS directory lists it once, and a
+name the list does not hold is not opened. What the engine writes or renames in the meantime is added to the lists, so its own
+caches are found as before; a file another program adds during the load may be missed until the load ends. Whatever the
+lists cannot answer exactly is opened as before: a name that is not plain ASCII or that Windows would rewrite, and a
+directory that holds a non-ASCII name ( the file system's case folding maps some of those to ASCII letters ) or that could
+not be listed. A directory that does not exist is an empty list. fs_loadDirLists 2 opens anyway and prints a difference
+
+=============================================================================
+*/
+idCVar fs_loadDirLists( "fs_loadDirLists", "1", CVAR_SYSTEM | CVAR_INTEGER, "during a level load list each directory once and do not open a file its list does not hold: 0 off (every probe is an open), 1 on, 2 on, and every skipped open is made anyway and a file it finds is printed and used", 0, 2 );
+
+#if defined( _WIN32 )
+static bool FS_IsWindowsReservedName( const char* stem );
+
+struct fsDirList_t
+{
+	idStr			dir;		// as the probes spell it, separators as backslashes
+	bool			exact;		// false: the list cannot answer, every probe opens
+	idStrList		names;		// long and short names
+	idHashIndex		hash;
+};
+
+static idSysMutex				fsDirListsLock;
+static volatile bool			fsDirListsOn;		// between BeginLevelLoad and EndLevelLoad
+static idList<fsDirList_t*>		fsDirLists;
+static idHashIndex				fsDirListsHash;
+static int						fsDirListsSkipped;	// opens not made in this load
+
+// the directory part of an OS path, separators as backslashes, and its leaf. False: no directory part
+static bool FS_DirListSplit( const char* osPath, idStr& dir, const char*& leaf )
+{
+	const char* cut = NULL;
+	for( const char* c = osPath; *c != '\0'; c++ )
+	{
+		if( *c == '\\' || *c == '/' )
+		{
+			cut = c;
+		}
+	}
+	if( cut == NULL || cut == osPath )
+	{
+		return false;
+	}
+	dir.Clear();
+	dir.Append( osPath, ( int )( cut - osPath ) );
+	dir.SlashesToBackSlashes();
+	leaf = cut + 1;
+	return true;
+}
+
+// a name the lists can answer for: plain ASCII, and nothing Windows rewrites or reads as something else than a file's name
+static bool FS_DirListPlainName( const char* leaf )
+{
+	int length = 0;
+	for( const unsigned char* c = ( const unsigned char* )leaf; *c != '\0'; c++, length++ )
+	{
+		if( *c < 32 || *c > 126 || *c == '*' || *c == '?' || *c == ':' || *c == '<' || *c == '>' || *c == '"' || *c == '|' )
+		{
+			return false;
+		}
+	}
+	if( length == 0 || leaf[length - 1] == '.' || leaf[length - 1] == ' ' )
+	{
+		return false;
+	}
+	idStr stem = leaf;
+	const int dot = stem.Find( '.' );
+	if( dot >= 0 )
+	{
+		stem.CapLength( dot );
+	}
+	stem.StripTrailing( ' ' );
+	return !FS_IsWindowsReservedName( stem );
+}
+
+static void FS_DirListAddName( fsDirList_t* list, const char* name )
+{
+	const int key = list->hash.GenerateKey( name, false );
+	for( int i = list->hash.First( key ); i >= 0; i = list->hash.Next( i ) )
+	{
+		if( list->names[i].Icmp( name ) == 0 )
+		{
+			return;
+		}
+	}
+	list->hash.Add( key, list->names.Append( name ) );
+}
+
+// a wide name as ASCII; false when it holds anything else
+static bool FS_DirListNarrow( const wchar_t* wide, char* narrow, int size )
+{
+	int i = 0;
+	for( ; wide[i] != 0; i++ )
+	{
+		if( wide[i] < 32 || wide[i] > 126 || i >= size - 1 )
+		{
+			return false;
+		}
+		narrow[i] = ( char )wide[i];
+	}
+	narrow[i] = '\0';
+	return true;
+}
+
+// fsDirListsLock is held
+static fsDirList_t* FS_DirListFind( const idStr& dir )
+{
+	const int key = fsDirListsHash.GenerateKey( dir.c_str(), false );
+	for( int i = fsDirListsHash.First( key ); i >= 0; i = fsDirListsHash.Next( i ) )
+	{
+		if( fsDirLists[i]->dir.Cmp( dir ) == 0 )
+		{
+			return fsDirLists[i];
+		}
+	}
+
+	fsDirList_t* list = new( TAG_IDFILE ) fsDirList_t;
+	list->dir = dir;
+	list->exact = false;
+	list->names.SetGranularity( 256 );
+	fsDirListsHash.Add( key, fsDirLists.Append( list ) );
+
+	// through the conversion OpenOSFile uses, so that this is the directory an open of dir\name would look in
+	wchar_t* pattern = MakeWindowsLongPathW( dir + "\\*" );
+	if( pattern == NULL )
+	{
+		return list;
+	}
+	WIN32_FIND_DATAW data;
+	HANDLE find = FindFirstFileExW( pattern, FindExInfoStandard, &data, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH );
+	free( pattern );
+	if( find == INVALID_HANDLE_VALUE )
+	{
+		const DWORD error = GetLastError();
+		// no such directory: no file in it can be opened either
+		list->exact = ( error == ERROR_PATH_NOT_FOUND || error == ERROR_FILE_NOT_FOUND || error == ERROR_NO_MORE_FILES );
+		return list;
+	}
+	list->exact = true;
+	for( ;; )
+	{
+		char name[MAX_OSPATH];
+		char shortName[16];
+		if( !FS_DirListNarrow( data.cFileName, name, sizeof( name ) ) || !FS_DirListNarrow( data.cAlternateFileName, shortName, sizeof( shortName ) ) )
+		{
+			list->exact = false;
+			break;
+		}
+		FS_DirListAddName( list, name );
+		if( shortName[0] != '\0' )
+		{
+			FS_DirListAddName( list, shortName );
+		}
+		if( FindNextFileW( find, &data ) == 0 )
+		{
+			list->exact = ( GetLastError() == ERROR_NO_MORE_FILES );
+			break;
+		}
+	}
+	FindClose( find );
+	return list;
+}
+
+// false: the list of osPath's directory says that no such file is there
+static bool FS_DirListMayHold( const char* osPath )
+{
+	if( !fsDirListsOn || fs_loadDirLists.GetInteger() == 0 )
+	{
+		return true;
+	}
+	idStr dir;
+	const char* leaf;
+	if( !FS_DirListSplit( osPath, dir, leaf ) || !FS_DirListPlainName( leaf ) )
+	{
+		return true;
+	}
+	idScopedCriticalSection lock( fsDirListsLock );
+	if( !fsDirListsOn )
+	{
+		return true;
+	}
+	const fsDirList_t* list = FS_DirListFind( dir );
+	if( !list->exact )
+	{
+		return true;
+	}
+	const int key = list->hash.GenerateKey( leaf, false );
+	for( int i = list->hash.First( key ); i >= 0; i = list->hash.Next( i ) )
+	{
+		if( list->names[i].Icmp( leaf ) == 0 )
+		{
+			return true;
+		}
+	}
+	fsDirListsSkipped++;
+	return false;
+}
+
+// the engine has made or renamed a file: every list of its directory, however spelled, holds its name from now on
+static void FS_DirListWritten( const char* osPath )
+{
+	if( !fsDirListsOn )
+	{
+		return;
+	}
+	idStr dir;
+	const char* leaf;
+	if( !FS_DirListSplit( osPath, dir, leaf ) )
+	{
+		return;
+	}
+	const bool plain = FS_DirListPlainName( leaf );
+	idScopedCriticalSection lock( fsDirListsLock );
+	// the key ignores case, FS_DirListFind's compare does not
+	for( int i = fsDirListsHash.First( fsDirListsHash.GenerateKey( dir.c_str(), false ) ); i >= 0; i = fsDirListsHash.Next( i ) )
+	{
+		fsDirList_t* list = fsDirLists[i];
+		if( list->exact && list->dir.Icmp( dir ) == 0 )
+		{
+			if( plain )
+			{
+				FS_DirListAddName( list, leaf );
+			}
+			else
+			{
+				list->exact = false;
+			}
+		}
+	}
+}
+
+static void FS_DirListsEnd( bool print )
+{
+	idScopedCriticalSection lock( fsDirListsLock );
+	if( print && fsDirListsOn && fsDirLists.Num() > 0 )
+	{
+		int names = 0;
+		int inexact = 0;
+		for( int i = 0; i < fsDirLists.Num(); i++ )
+		{
+			names += fsDirLists[i]->names.Num();
+			inexact += fsDirLists[i]->exact ? 0 : 1;
+		}
+		common->Printf( "level load: %d directories listed (%d names, %d not usable), %d opens of missing files saved\n", fsDirLists.Num(), names, inexact, fsDirListsSkipped );
+	}
+	fsDirListsOn = false;
+	fsDirLists.DeleteContents( true );
+	fsDirListsHash.Free();
+	fsDirListsSkipped = 0;
+}
+
+static void FS_DirListsBegin()
+{
+	FS_DirListsEnd( false );
+	idScopedCriticalSection lock( fsDirListsLock );
+	fsDirListsOn = true;
+}
+#else
+static bool FS_DirListMayHold( const char* osPath )
+{
+	return true;
+}
+static void FS_DirListWritten( const char* osPath ) {}
+static void FS_DirListsEnd( bool print ) {}
+static void FS_DirListsBegin() {}
+#endif
+
+/*
 ================
 idFileSystemLocal::OpenOSFile
 ================
@@ -744,6 +1018,10 @@ idFileHandle idFileSystemLocal::OpenOSFile( const char* fileName, fsMode_t mode 
 	if( fp == INVALID_HANDLE_VALUE )
 	{
 		return NULL;
+	}
+	if( mode != FS_READ )
+	{
+		FS_DirListWritten( fileName );
 	}
 #else
 
@@ -937,6 +1215,7 @@ void idFileSystemLocal::BeginLevelLoad( const char* name, char* _blockBuffer, in
 	resourceBufferSize = _blockBufferSize;
 
 	manifestName = name;
+	FS_DirListsBegin();
 
 	fileManifest.Clear();
 	preloadList.Clear();
@@ -992,12 +1271,23 @@ void idFileSystemLocal::UnloadMapResources( const char* name )
 
 /*
 =================
+idFileSystemLocal::AbortLevelLoad
+=================
+*/
+void idFileSystemLocal::AbortLevelLoad()
+{
+	FS_DirListsEnd( false );
+}
+
+/*
+=================
 idFileSystemLocal::EndLevelLoad
 
 =================
 */
 void idFileSystemLocal::EndLevelLoad()
 {
+	FS_DirListsEnd( true );
 	Prefetch_EndLoad();
 	if( fs_buildResources.GetBool() )
 	{
@@ -2462,6 +2752,10 @@ bool idFileSystemLocal::RenameFile( const char* relativePath, const char* newNam
 	if( !success )
 	{
 		idLib::Warning( "RenameFile( %s, %s ) error %i", oldOSPath.c_str(), newOSPath.c_str(), err );
+	}
+	else
+	{
+		FS_DirListWritten( newOSPath );
 	}
 #else
 	const bool success = ( rename( oldOSPath.c_str(), newOSPath.c_str() ) == 0 );
@@ -4076,6 +4370,7 @@ Frees all resources and closes all files
 */
 void idFileSystemLocal::Shutdown( bool reloading )
 {
+	FS_DirListsEnd( false );
 	Prefetch_Clear();
 	gameFolder.Clear();
 
@@ -4449,7 +4744,24 @@ bool idFileSystemLocal::FindInLayer( const char* relativePath, int searchFlags, 
 					continue;
 				}
 				idStr netpath = BuildOSPath( searchPaths[sp].path, searchPaths[sp].gamedir, relativePath );
-				out.handle = OpenOSFile( netpath, FS_READ );
+				if( !FS_DirListMayHold( netpath ) )
+				{
+					// a level load's list of this directory does not hold the name
+					if( fs_loadDirLists.GetInteger() < 2 )
+					{
+						continue;
+					}
+					out.handle = OpenOSFile( netpath, FS_READ );
+					if( out.handle == NULL )
+					{
+						continue;
+					}
+					common->Warning( "fs_loadDirLists: %s is there, and its directory's list does not hold it", netpath.c_str() );
+				}
+				else
+				{
+					out.handle = OpenOSFile( netpath, FS_READ );
+				}
 				if( out.handle != NULL )
 				{
 					const int n = Min( netpath.Length(), ( int )sizeof( out.osPath ) - 1 );
@@ -5403,6 +5715,10 @@ static idFileHandle FS_OpenExplicitExact( const char* OSPath, bool createNew, in
 	{
 		osError = FS_ExplicitError();
 	}
+	else if( createNew )
+	{
+		FS_DirListWritten( OSPath );
+	}
 	free( wPath );
 	return ( h == INVALID_HANDLE_VALUE ) ? NULL : h;
 #else
@@ -5494,6 +5810,10 @@ static bool FS_RenameExplicitExact( const char* fromOSPath, const char* toOSPath
 	if( !renamed )
 	{
 		osError = FS_ExplicitError();
+	}
+	else
+	{
+		FS_DirListWritten( toOSPath );
 	}
 	free( wFrom );
 	free( wTo );

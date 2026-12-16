@@ -817,10 +817,17 @@ void idRenderWorldLocal::LoadLightGridImages( bool forceReload )
 		}
 		else
 		{
-			area->lightGrid.irradianceImage->Reload( true, commandList );
-			// ---- TRACK J ( WP-J28 ) ----
-			lightGridImagesReloaded = true;
-			// ---- END TRACK J ----
+			// a world kept over a load of its own map: the atlas is referenced in this load too, or a load that keeps its
+			// media ( idCommon::LevelKeepGrace ) frees it at its end as one that nothing uses any more
+			area->lightGrid.irradianceImage->SetReferencedInsideLevelLoad();
+			// such a load reads no medium again that it still holds; every other load reads the atlas again, as before
+			if( forceReload || tr.bake != NULL || common->LevelKeepGrace() == 0 || !area->lightGrid.irradianceImage->IsLoaded() )
+			{
+				area->lightGrid.irradianceImage->Reload( true, commandList );
+				// ---- TRACK J ( WP-J28 ) ----
+				lightGridImagesReloaded = true;
+				// ---- END TRACK J ----
+			}
 		}
 		// ---- TRACK J ( WP-J28 ) ----
 		// the bake has just written this area's file: ImageFromFile may have returned an older atlas of the same name

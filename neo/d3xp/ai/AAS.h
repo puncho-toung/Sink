@@ -161,6 +161,9 @@ public:
 	virtual bool				FlyPathToGoal( aasPath_t& path, int areaNum, const idVec3& origin, int goalAreaNum, const idVec3& goalOrigin, int travelFlags ) const = 0;
 	// Returns true if one can fly along a straight line from the origin to the goal origin.
 	virtual bool				FlyPathValid( int areaNum, const idVec3& origin, int goalAreaNum, const idVec3& goalOrigin, int travelFlags, idVec3& endPos, int& endAreaNum ) const = 0;
+	// Returns what WalkPathToGoal, or with fly FlyPathToGoal, returns for the two points pushed into their areas, without
+	// building the path: for callers that only want to know whether there is one.
+	virtual bool				HasPathToGoal( int areaNum, const idVec3& origin, int goalAreaNum, const idVec3& goalOrigin, int travelFlags, bool fly ) const = 0;
 	// Show the walk path from the origin towards the area.
 	virtual void				ShowWalkPath( const idVec3& origin, int goalAreaNum, const idVec3& goalOrigin ) const = 0;
 	// Show the fly path from the origin towards the area.

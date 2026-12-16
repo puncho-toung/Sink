@@ -2772,6 +2772,10 @@ bool idMapFile::WriteLevelEdits( const char* fileName, bool* wholeMap )
 	}
 	auto writeWhole = [&]() -> bool
 	{
+		if( relightMerged >= 0 )
+		{
+			return Write( target, ".map" );	// a map under a new name would keep the relight patch's lights: refused there, and said
+		}
 		if( wholeMap != NULL )
 		{
 			*wholeMap = true;
@@ -2782,7 +2786,27 @@ bool idMapFile::WriteLevelEdits( const char* fileName, bool* wholeMap )
 			idLib::common->Warning( "%s is not written: a whole write would move the brushes of its TrenchBroom groups and layers into the world", fileName );
 			return false;
 		}
+		if( !hasPrimitiveData )
+		{
+			idLib::common->Warning( "%s is not written: the level in memory no longer holds its brushes. Load the map again", fileName );
+			return false;
+		}
 		return Write( target, ".map" );
+	};
+	// the edits as the map's patch, a diff over the map and the patches below it
+	auto writePatch = [&]( idMapFile& below ) -> bool
+	{
+		const idStr patchName = name + "_extra_ents.map";
+		if( !below.WriteDiff( this, patchName, ".map" ) )
+		{
+			return false;
+		}
+		if( loadedLevel.name.Icmp( name ) == 0 )
+		{
+			loadedLevel.edited = true;
+			loadedLevel.patchTime = idLib::fileSystem->GetTimestamp( patchName );
+		}
+		return true;
 	};
 	// TRACK J ( WP-J22 ): whether this map was parsed with its relight patch, whatever g_relight says now ( Neon's design read B2 )
 	const bool relit = ( relightMerged >= 0 );
@@ -2801,7 +2825,7 @@ bool idMapFile::WriteLevelEdits( const char* fileName, bool* wholeMap )
 				idLib::common->Warning( "%s: couldn't parse %s to diff the edits against", fileName, sourceName.c_str() );
 				return false;
 			}
-			return below.WriteDiff( this, va( "%s_extra_ents", name.c_str() ), ".map" );
+			return writePatch( below );
 		}
 		// TRACK J end
 		if( gltfFormat )
@@ -2811,7 +2835,7 @@ bool idMapFile::WriteLevelEdits( const char* fileName, bool* wholeMap )
 			{
 				return false;
 			}
-			return origFile.WriteDiff( this, va( "%s_extra_ents", name.c_str() ), ".map" );
+			return writePatch( origFile );
 		}
 		return writeWhole();
 	}
@@ -2863,7 +2887,7 @@ bool idMapFile::WriteLevelEdits( const char* fileName, bool* wholeMap )
 		idLib::common->Warning( "%s: couldn't parse %s to diff the edits against", fileName, sourceName.c_str() );
 		return false;
 	}
-	return below.WriteDiff( this, va( "%s_extra_ents", name.c_str() ), ".map" );
+	return writePatch( below );
 }
 //puncho end
 
@@ -3060,7 +3084,11 @@ void idMapFile::SetEntityIdentity()
 	static const char* const worldKeys[] = { "chunkGrid", "dmap_smoothAngle", "inlineAllStatics", "overrideMaterial", "removeEntities*", "moveFuncGroups", NULL };
 	static const char* const inlinedKeys[] = { "classname", "model", "origin", "angle", "angles", "rotation", "modelscale", "modelscale_vec", NULL };
 	static const char* const allKeys[] = { "*", NULL };
-	static const char* const placeKeys[] = { "origin", "start_off", "bounce_set", "fog_*", "forward", "volumetric", "caustics", "num_styles", "mediaShadows", NULL };
+	static const char* const placeKeys[] =
+	{
+		"origin", "start_off", "bounce_set", "fog_*", "forward", "volumetric", "caustics", "num_styles", "mediaShadows",
+		"sun_*", "lamp_radius", "shadow_softness", NULL
+	};
 	static const char* const panelKeys[] = { "_color", "emissive_scale", "emissive_bake", NULL };
 	static const char* const hintKeys[] = { "origin", "gridSize", "limit", NULL };
 
@@ -3156,6 +3184,10 @@ void idMapFile::LevelLoaded() const
 	loadedLevel.name = name;
 	loadedLevel.identity = identity;
 	loadedLevel.edited = false;
+	loadedLevel.source = sourceName;
+	loadedLevel.sourceTime = fileTime;
+	loadedLevel.patchTime = idLib::fileSystem->GetTimestamp( name + "_extra_ents.map" );
+	loadedLevel.relightTime = idLib::fileSystem->GetTimestamp( name + "_relight.map" );
 
 	idStr mapName = name;
 	mapName.StripLeadingOnce( "maps/" );

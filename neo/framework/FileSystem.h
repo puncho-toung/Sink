@@ -254,6 +254,8 @@ public:
 	virtual void			EnableBackgroundCache( bool enable ) = 0;
 	virtual void			BeginLevelLoad( const char* name, char* _blockBuffer, int _blockBufferSize ) = 0;
 	virtual void			EndLevelLoad() = 0;
+	// a level load that an error ended: what only a load may rely on ( its directory lists ) ends with it
+	virtual void			AbortLevelLoad() = 0;
 	virtual bool			InProductionMode() = 0;
 	virtual bool			UsingResourceFiles() = 0;
 	virtual bool			UsingZipFiles() = 0; // RB

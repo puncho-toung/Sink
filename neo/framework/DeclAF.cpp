@@ -412,8 +412,8 @@ bool idDeclAF::WriteBody( idFile* f, const idDeclAF_Body& body ) const
 			break;
 		}
 		default:
-			assert( 0 );
-			break;
+			common->Warning( "idDeclAF::WriteBody: unsupported modelType %d on body '%s'", body.modelType, body.name.c_str() );
+			return false;
 	}
 	f->WriteFloatString( "\torigin " );
 	body.origin.Write( f );
@@ -438,13 +438,13 @@ bool idDeclAF::WriteBody( idFile* f, const idDeclAF_Body& body ) const
 	f->WriteFloatString( "\tcontents %s\n", ContentsToString( body.contents, str ) );
 	f->WriteFloatString( "\tclipMask %s\n", ContentsToString( body.clipMask, str ) );
 	f->WriteFloatString( "\tselfCollision %d\n", body.selfCollision );
-	if( body.frictionDirection.ToVec3() != vec3_origin )
+	if( body.frictionDirection.type != idAFVector::VEC_COORDS || body.frictionDirection.ToVec3() != vec3_origin )
 	{
 		f->WriteFloatString( "\tfrictionDirection " );
 		body.frictionDirection.Write( f );
 		f->WriteFloatString( "\n" );
 	}
-	if( body.contactMotorDirection.ToVec3() != vec3_origin )
+	if( body.contactMotorDirection.type != idAFVector::VEC_COORDS || body.contactMotorDirection.ToVec3() != vec3_origin )
 	{
 		f->WriteFloatString( "\tcontactMotorDirection " );
 		body.contactMotorDirection.Write( f );

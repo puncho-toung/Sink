@@ -671,6 +671,7 @@ private:
 	idSoundWorld* 		menuSoundWorld;			// so the game soundWorld can be muted
 
 	bool				insideExecuteMapChange;	// Enable Pacifier Updates
+	bool				reloadKeepsMedia = false;	// this load is a save of the map that is loaded now ( ExecuteMapChange, com_levelKeepReload )
 
 	// This is set if the player enables the console, which disables achievements
 	bool				consoleUsed;
