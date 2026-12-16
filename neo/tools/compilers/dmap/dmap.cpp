@@ -43,6 +43,12 @@ idCVar dmap_maxSurfaceVerts( "dmap_maxSurfaceVerts", "65535", CVAR_INTEGER | CVA
 dmapGlobals_t	dmapGlobals;
 
 idCVar dmap_phaseTimes( "dmap_phaseTimes", "1", CVAR_TOOL | CVAR_BOOL, "print summed compiler phase milliseconds" );
+extern idCVar cm_writeBinary;
+void CM_RemoveStaleCollisionCaches( const char* baseName, unsigned int mapFileCRC );
+#if defined( DMAP ) && !defined( ID_RETAIL )
+bool CM_VerifyBinary( const idCmdArgs& args );
+bool CM_DumpText( const idCmdArgs& args );
+#endif
 int dmapOptimizeGroups;
 int dmapMaxGroupTris;
 //puncho start - R1.4: componentwise compile maxima of per-group cursors
@@ -516,6 +522,17 @@ bool Dmap( const idCmdArgs& args ) //puncho - TC1: command errors follow cleanup
 	}
 #endif
 //puncho end - R2 router
+#if defined( DMAP ) && !defined( ID_RETAIL )
+	if( args.Argc() > 1 && ( !idStr::Icmp( args.Argv( 1 ), "cmVerifyBinary" ) || !idStr::Icmp( args.Argv( 1 ), "cmDumpText" ) ) )
+	{
+		idCmdArgs command;
+		for( int arg = 1; arg < args.Argc(); arg++ )
+		{
+			command.AppendArg( args.Argv( arg ) );
+		}
+		return !idStr::Icmp( args.Argv( 1 ), "cmVerifyBinary" ) ? CM_VerifyBinary( command ) : CM_DumpText( command );
+	}
+#endif
 	ResetDmapGlobals();
 	dmapAcousticMode = DMAP_ACOUSTIC_FULL;	//puncho - SB1a (R-SB1a-1)
 	dmapAcousticFast = false;
@@ -757,8 +774,8 @@ bool Dmap( const idCmdArgs& args ) //puncho - TC1: command errors follow cleanup
 	idStr generated = va( "generated/%s.bproc", dmapGlobals.mapFileBase );
 	fileSystem->RemoveFile( generated.c_str() );
 
-	// delete any old generated binary cm files
-	generated = va( "generated/%s.bcm", dmapGlobals.mapFileBase );
+	// delete any old generated binary cm v2 cache files
+	generated = va( "generated/%s.cmb", dmapGlobals.mapFileBase );
 	fileSystem->RemoveFile( generated.c_str() );
 
 	// delete any old ASCII collision files
@@ -793,6 +810,7 @@ bool Dmap( const idCmdArgs& args ) //puncho - TC1: command errors follow cleanup
 		common->Warning( "dmap: cannot read '%s' (a misspelt option is read as the map name)", passedName.c_str() );
 		return true; //puncho - TC1: keep the original warning-and-return for an input failure (SB1a's E-SB2-1 had made it a failure; joined with v0001.5 the compile line's result stands)
 	}
+	CM_RemoveStaleCollisionCaches( dmapGlobals.mapFileBase, dmapGlobals.dmapFile->GetGeometryCRC() );
 
 	DmapPhaseEnd( 0, phaseStart );
 
@@ -871,7 +889,7 @@ bool Dmap( const idCmdArgs& args ) //puncho - TC1: command errors follow cleanup
 			cmdSystem->BufferCommandText( CMD_EXEC_NOW, "disconnect" );
 #endif
 
-			common->DmapPacifierFilename( passedName, "Generating .cm collision map" );
+			common->DmapPacifierFilename( passedName, cm_writeBinary.GetBool() ? "Generating binary .cm collision map" : "Generating .cm collision map" );
 
 			// create the collision map
 			start = Sys_Milliseconds();

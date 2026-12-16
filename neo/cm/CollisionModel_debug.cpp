@@ -102,11 +102,13 @@ static idVec4 cm_color;
 idCollisionModelManagerLocal::ContentsFromString
 ================
 */
-int idCollisionModelManagerLocal::ContentsFromString( const char* string ) const
+bool idCollisionModelManagerLocal::ContentsFromString( const char* string, int& outContents, const char* fileName, int lineNum ) const
 {
-	int i, contents = 0;
-	idLexer src( string, idStr::Length( string ), "ContentsFromString" );
+	int i;
+	outContents = 0;
+	idLexer src( string, idStr::Length( string ), "ContentsFromString", LEXFL_NOERRORS | LEXFL_NOFATALERRORS );
 	idToken token;
+	idStrList unknownNames;
 
 	while( src.ReadToken( &token ) )
 	{
@@ -114,17 +116,32 @@ int idCollisionModelManagerLocal::ContentsFromString( const char* string ) const
 		{
 			continue;
 		}
+		if( token.type != TT_NAME )
+		{
+			return false;
+		}
 		for( i = 1; cm_contentsNameByIndex[i] != NULL; i++ )
 		{
 			if( token.Icmp( cm_contentsNameByIndex[i] ) == 0 )
 			{
-				contents |= cm_contentsFlagByIndex[i];
+				outContents |= cm_contentsFlagByIndex[i];
 				break;
 			}
 		}
+		if( cm_contentsNameByIndex[i] == NULL )
+		{
+			unknownNames.Append( token );
+		}
 	}
-
-	return contents;
+	if( src.HadError() )
+	{
+		return false;
+	}
+	for( i = 0; i < unknownNames.Num(); i++ )
+	{
+		common->Warning( "%s, line %d: unknown collision contents '%s'", fileName != NULL ? fileName : "ContentsFromString", lineNum, unknownNames[i].c_str() );
+	}
+	return true;
 }
 
 /*

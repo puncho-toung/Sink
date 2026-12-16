@@ -1267,13 +1267,32 @@ uint32 idMapGraphDirector::WorldDigest() const
 				if( source )
 				{
 					char header[512];
-					const int length = source->Read( header, sizeof( header ) - 1 );
+					const int length = ( source->Length() > 0 ) ? source->Read( header, sizeof( header ) - 1 ) : 0;
 					header[Max( 0, length )] = 0;
-					idLexer lexer( header, Max( 0, length ), file, LEXFL_NOERRORS | LEXFL_NOWARNINGS | LEXFL_NOFATALERRORS );
-					idToken token;
-					if( lexer.ReadToken( &token ) && lexer.ReadToken( &token ) && lexer.ReadToken( &token ) && token.type == TT_NUMBER )
+					if( a == 0 && length >= 4 && memcmp( header, "CMBF", 4 ) == 0 )
 					{
-						headerCRC = ( uint32 )strtoull( token.c_str(), NULL, 10 );
+						if( length >= 32 )
+						{
+							uint32 rawVersion = 0;
+							uint32 rawCRC = 0;
+							memcpy( &rawVersion, header + 4, sizeof( rawVersion ) );
+							memcpy( &rawCRC, header + 12, sizeof( rawCRC ) );
+							idSwap::Little( rawVersion );
+							idSwap::Little( rawCRC );
+							if( rawVersion == 2u )
+							{
+								headerCRC = rawCRC;
+							}
+						}
+					}
+					else
+					{
+						idLexer lexer( header, Max( 0, length ), file, LEXFL_NOERRORS | LEXFL_NOWARNINGS | LEXFL_NOFATALERRORS );
+						idToken token;
+						if( lexer.ReadToken( &token ) && lexer.ReadToken( &token ) && lexer.ReadToken( &token ) && token.type == TT_NUMBER )
+						{
+							headerCRC = ( uint32 )strtoull( token.c_str(), NULL, 10 );
+						}
 					}
 					fileSystem->CloseFile( source );
 				}

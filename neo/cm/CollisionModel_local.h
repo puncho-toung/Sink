@@ -40,6 +40,7 @@ If you have questions concerning this license or the applicable additional terms
 #define MIN_NODE_SIZE						64.0f
 #define MAX_NODE_POLYGONS					128
 #define CM_MAX_POLYGON_EDGES				64
+#define CM_MIN_POLYGON_EDGES				1		// for the file readers: merging zero-area triangles used to leave polygons of two edges
 #define CIRCLE_APPROXIMATION_LENGTH			64.0f
 
 //puncho start - R1.3: reserve the last slot so ordinary loads never overwrite the trace model
@@ -237,6 +238,149 @@ typedef struct cm_model_s
 	int						usedMemory;
 } cm_model_t;
 
+compile_time_assert( ( sizeof( cm_polygonBlock_t ) % alignof( cm_polygon_t ) ) == 0 );
+compile_time_assert( ( sizeof( cm_brushBlock_t ) % alignof( cm_brush_t ) ) == 0 );
+
+static ID_INLINE int CM_PolygonByteSize( int numEdges )
+{
+	const int extraEdges = ( numEdges > 1 ) ? ( numEdges - 1 ) : 0;
+	const int rawSize = ( int )sizeof( cm_polygon_t ) + extraEdges * ( int )sizeof( int );
+	return ALIGN( rawSize, ( int )alignof( cm_polygon_t ) );
+}
+
+static ID_INLINE int CM_BrushByteSize( int numPlanes )
+{
+	const int extraPlanes = ( numPlanes > 1 ) ? ( numPlanes - 1 ) : 0;
+	const int rawSize = ( int )sizeof( cm_brush_t ) + extraPlanes * ( int )sizeof( idPlane );
+	return ALIGN( rawSize, ( int )alignof( cm_brush_t ) );
+}
+
+/*
+===============================================================================
+
+Compiled binary collision format (CMBF v2 container / CMBM v2 model record)
+
+===============================================================================
+*/
+
+#define CMBF_VERSION						2u
+#define CMBM_VERSION						2u
+
+#define CMBF_FLAG_FROM_ASCII_CACHE			( 1u << 0 )
+#define CMBM_FLAG_IS_CONVEX					( 1u << 0 )
+
+#define CMBM_MAX_NAME_LEN					4096u
+#define CMBM_MAX_STRING_BYTES				( 1u << 26 )
+#define CMBM_MAX_VERTICES					( 1u << 24 )
+#define CMBM_MAX_EDGES						( 1u << 24 )
+#define CMBM_MAX_POLYGONS					( 1u << 24 )
+#define CMBM_MAX_TOTAL_POLY_EDGES			( 1u << 26 )
+#define CMBM_MAX_BRUSHES					( 1u << 24 )
+#define CMBM_MAX_BRUSH_PLANES				4096u
+#define CMBM_MAX_TOTAL_BRUSH_PLANES			( 1u << 26 )
+#define CMBM_MAX_NODES						( 1u << 24 )
+#define CMBM_MAX_REFS						( 1u << 26 )
+#define CMBM_MAX_TREE_DEPTH					1024
+
+enum cmFileKind_t
+{
+	CM_KIND_INVALID = 0,
+	CM_KIND_CMBF,
+	CM_KIND_CMBM,
+	CM_KIND_TEXT_CM,
+	CM_KIND_BCM_V100,
+	CM_KIND_BCMODEL_V100
+};
+
+cmFileKind_t	CM_SniffCollisionFile( idFile* file, const char* label, bool warnOnInvalid );
+bool			CM_ReadStringV100( idFile* file, idStr& out, int maxLen );
+void			CM_RemoveStaleCollisionCaches( const char* baseName, unsigned int mapFileCRC );
+
+typedef struct cmbfContainerHeader_s
+{
+	char					magic[4];			// 'C','M','B','F'
+	uint32					version;			// CMBF_VERSION (2)
+	uint32					flags;				// CMBF_FLAG_*
+	uint32					mapFileCRC;			// fixed byte offset 12 for O(1) header sniff
+	int64					sourceTimeStamp;	// 0 for direct .cm; ASCII .cm timestamp for generated .cmb cache
+	uint32					numModels;			// 0..CM_MODEL_MAX_NORMAL
+	uint32					numSections;		// must be 0 in version 2
+} cmbfContainerHeader_t;
+static_assert( sizeof( cmbfContainerHeader_t ) == 32, "cmbfContainerHeader_t must be 32 bytes" );
+assert_offsetof( cmbfContainerHeader_t, mapFileCRC, 12 );
+
+typedef struct cmbmModelHeader_s
+{
+	char					magic[4];			// 'C','M','B','M'
+	uint32					version;			// CMBM_VERSION (2)
+	int64					sourceTimeStamp;	// render-model timestamp in .bcmodel; 0 inside CMBF
+	float					bounds[6];			// min xyz, max xyz
+	int32					contents;			// initial aggregate contents mask
+	uint32					flags;				// bit 0 = CMBM_FLAG_IS_CONVEX
+	uint32					numVertices;
+	uint32					numEdges;
+	uint32					numPolygons;
+	uint32					totalPolyEdges;
+	uint32					numBrushes;
+	uint32					totalBrushPlanes;
+	uint32					numNodes;
+	uint32					numPolygonRefs;
+	uint32					numBrushRefs;
+	uint32					numMaterials;
+	uint32					numInternalEdges;
+	uint32					numSharpEdges;
+	uint32					numRemovedPolys;
+	uint32					numMergedPolys;
+	uint32					nameLen;			// UTF-8 model name byte count immediately following header
+	uint32					reserved;			// must be 0
+} cmbmModelHeader_t;
+static_assert( sizeof( cmbmModelHeader_t ) == 112, "cmbmModelHeader_t must be 112 bytes" );
+
+typedef struct cmDiskVertex_s
+{
+	float					p[3];
+} cmDiskVertex_t;
+static_assert( sizeof( cmDiskVertex_t ) == 12, "cmDiskVertex_t must be 12 bytes" );
+
+typedef struct cmDiskEdge_s
+{
+	int32					vertexNum[2];
+	float					normal[3];
+	uint32					internalAndUsers;	// low 16 bits = internal, high 16 bits = numUsers
+} cmDiskEdge_t;
+static_assert( sizeof( cmDiskEdge_t ) == 24, "cmDiskEdge_t must be 24 bytes" );
+
+typedef struct cmDiskPolygon_s
+{
+	int32					materialIndex;
+	int32					contents;
+	uint32					numEdges;
+	float					bounds[6];
+	float					plane[4];
+} cmDiskPolygon_t;
+static_assert( sizeof( cmDiskPolygon_t ) == 52, "cmDiskPolygon_t must be 52 bytes" );
+
+typedef struct cmDiskBrush_s
+{
+	int32					materialIndex;
+	int32					contents;
+	int32					primitiveNum;
+	uint32					numPlanes;
+	float					bounds[6];
+} cmDiskBrush_t;
+static_assert( sizeof( cmDiskBrush_t ) == 40, "cmDiskBrush_t must be 40 bytes" );
+
+typedef struct cmDiskNode_s
+{
+	int32					planeType;
+	float					planeDist;
+	uint32					firstPolyRef;
+	uint32					numPolyRefs;
+	uint32					firstBrushRef;
+	uint32					numBrushRefs;
+} cmDiskNode_t;
+static_assert( sizeof( cmDiskNode_t ) == 24, "cmDiskNode_t must be 24 bytes" );
+
 /*
 ===============================================================================
 
@@ -349,6 +493,8 @@ public:
 #if !defined( ID_RETAIL )
 	void SelfTest( int count, int seed );
 	unsigned int SelfTestDigest( int count, int seed );
+	bool			VerifyBinaryCommand( const idCmdArgs& args );
+	bool			DumpTextCommand( const idCmdArgs& args );
 #endif
 	// load collision models from a map file
 	void			LoadMap( const idMapFile* mapFile, bool ignoreOldCollisionFile );
@@ -548,31 +694,48 @@ private:			// CollisionMap_load.cpp
 	cm_model_t* 	LoadRenderModel( const char* fileName );					// ASE/LWO models
 	cm_model_t* 	LoadBinaryModel( const char* fileName, ID_TIME_T sourceTimeStamp );
 	cm_model_t* 	LoadBinaryModelFromFile( idFile* fileIn, ID_TIME_T sourceTimeStamp );
+	cm_model_t* 	LoadBinaryModelFromFile_V100( idFile* fileIn, ID_TIME_T sourceTimeStamp );
+	cm_model_t* 	ReadBinaryModelV2( idFile* fileIn, const char* debugName, ID_TIME_T sourceTimeStamp, bool checkTimeStamp, bool silentTimeStampMiss );
 	void			WriteBinaryModel( cm_model_t* model, const char* fileName, ID_TIME_T sourceTimeStamp );
 	void			WriteBinaryModelToFile( cm_model_t* model, idFile* fileOut, ID_TIME_T sourceTimeStamp );
+	bool			WriteBinaryModelV2( const cm_model_t* model, idFile* fileOut, ID_TIME_T sourceTimeStamp );
 	bool			TrmFromModel_r( idTraceModel& trm, cm_node_t* node );
 	bool			TrmFromModel( const cm_model_t* model, idTraceModel& trm );
 
 private:			// CollisionMap_files.cpp
 	// writing
+	void			FreeModelList( idList< cm_model_t*, TAG_COLLISION >& list );
+	cm_model_t* 	ModelThroughText( cm_model_t* model );
 	void			WriteNodes( idFile* fp, cm_node_t* node );
 	int				CountPolygonMemory( cm_node_t* node ) const;
 	void			WritePolygons( idFile* fp, cm_node_t* node );
 	int				CountBrushMemory( cm_node_t* node ) const;
 	void			WriteBrushes( idFile* fp, cm_node_t* node );
 	void			WriteCollisionModel( idFile* fp, cm_model_t* model );
+	bool			WriteBinaryContainerToStreamV2( idFile* fileOut, cm_model_t* const* modelList, int modelCount, unsigned int mapFileCRC, uint32 flags, ID_TIME_T sourceTimeStamp, bool throughText, idList< cm_model_t*, TAG_COLLISION >* keepParsed );
+	bool			WriteBinaryContainerV2( const char* fileName, cm_model_t* const* modelList, int modelCount, unsigned int mapFileCRC, uint32 flags, ID_TIME_T sourceTimeStamp, bool throughText = false, idList< cm_model_t*, TAG_COLLISION >* keepParsed = NULL );
+	bool			WriteCompiledModels( const char* fileName, cm_model_t* const* modelList, int modelCount, unsigned int mapFileCRC );
 	bool			WriteCollisionModelsToFile( const char* filename, int firstModel, int lastModel, unsigned int mapFileCRC );
 	// loading
-	cm_node_t* 		ParseNodes( idLexer* src, cm_model_t* model, cm_node_t* parent );
-	void			ParseVertices( idLexer* src, cm_model_t* model );
-	void			ParseEdges( idLexer* src, cm_model_t* model );
-	bool			ParsePolygons( idLexer* src, cm_model_t* model );
-	void			ParseBrushes( idLexer* src, cm_model_t* model );
-	cm_model_t* 	ParseCollisionModel( idLexer* src );
+	cm_node_t* 		ParseNodes( idLexer* src, cm_model_t* model, cm_node_t* parent, int depth = 0 );
+	bool			ParseVertices( idLexer* src, cm_model_t* model );
+	bool			ParseEdges( idLexer* src, cm_model_t* model );
+	bool			ParsePolygons( idLexer* src, cm_model_t* model, int& blockBytesLeft );
+	bool			ParseBrushes( idLexer* src, cm_model_t* model, int& blockBytesLeft );
+	cm_model_t* 	ParseCollisionModelObject( idLexer* src, int& blockBytesLeft );
+	bool			ParseTextContainerModels( const char* fileName, unsigned int mapFileCRC, int maxAllowedModels, idList< cm_model_t*, TAG_COLLISION >& outModels, uint32* outCRC = NULL );
+	bool			ReadBinaryContainerV2( idFile* fileIn, const char* debugName, unsigned int mapFileCRC, ID_TIME_T expectedTimeStamp, bool requireAsciiCacheFlag, bool silentCacheMiss, int maxAllowedModels, idList< cm_model_t*, TAG_COLLISION >& outModels, uint32* outCRC = NULL );
+	bool			ReadLegacyBcmContainerV100( idFile* fileIn, const char* debugName, unsigned int mapFileCRC, int maxAllowedModels, idList< cm_model_t*, TAG_COLLISION >& outModels, uint32* outCRC = NULL );
+	bool			TryLoadCmFile( idFile* cmFile, const char* cmFileName, const char* cmbFileName, unsigned int mapFileCRC, int maxAllowedModels, idList< cm_model_t*, TAG_COLLISION >& outModels );
+#if !defined( ID_RETAIL )
+	bool			ModelsByteEqual( const cm_model_t* a, const cm_model_t* b );
+	bool			VerifyWrittenBinaryContainer( const char* fileName, cm_model_t* const* expectedModels, int expectedCount, unsigned int expectedCRC );
+	bool			LoadContainerForTool( const char* path, bool binaryOnly, idList< cm_model_t*, TAG_COLLISION >& outModels, uint32& outCRC );
+#endif
 	bool			LoadCollisionModelFile( const char* name, unsigned int mapFileCRC );
 
 private:			// CollisionMap_debug
-	int				ContentsFromString( const char* string ) const;
+	bool			ContentsFromString( const char* string, int& outContents, const char* fileName, int lineNum ) const;
 	const char* 	StringFromContents( const int contents ) const;
 	void			DrawEdge( cm_model_t* model, int edgeNum, const idVec3& origin, const idMat3& axis );
 	void			DrawPolygon( cm_model_t* model, cm_polygon_t* p, const idVec3& origin, const idMat3& axis,
@@ -610,3 +773,8 @@ private:			// collision map data
 
 // for debugging
 extern idCVar cm_debugCollision;
+extern idCVar cm_writeBinary;
+#if !defined( ID_RETAIL )
+extern idCVar cm_binaryVerify;
+#endif
+extern idCollisionModelManagerLocal collisionModelManagerLocal;
