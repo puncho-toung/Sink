@@ -85,7 +85,15 @@ Sys_GetProcessorId
 */
 cpuid_t Sys_GetProcessorId()
 {
-	return CPUID_GENERIC;
+	int flags = CPUID_GENERIC;
+
+	// No need to ask the CPU: where the compiler defines this, the whole program already uses SSE2.
+	// CPUID_FTZ and CPUID_DAZ stay out, idSIMD::InitProcessor would change the floating-point mode for them.
+#if defined( __SSE2__ )
+	flags |= CPUID_SSE | CPUID_SSE2;
+#endif
+
+	return ( cpuid_t )flags;
 }
 
 /*

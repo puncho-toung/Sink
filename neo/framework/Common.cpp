@@ -1319,6 +1319,9 @@ void idCommonLocal::Init( int argc, const char* const* argv, const char* cmdline
 		// re-override anything from the config files with command line args
 		StartupVariable( NULL );
 
+		// again, now that the config files have set com_simdMode and com_forceGenericSIMD
+		InitSIMD();
+
 		// if any archived cvars are modified after this, we will trigger a writing of the config file
 		cvarSystem->ClearModifiedFlags( CVAR_ARCHIVE );
 
@@ -2185,6 +2188,12 @@ CONSOLE_COMMAND( testSIMD, "test SIMD code", NULL )
 {
 	idSIMD::Test_f( args );
 }
+#if !defined( ID_RETAIL )
+CONSOLE_COMMAND( simdTest, "simdTest [count] [seed]: checks the joint maths of every com_simdMode against the generic code, and times it", NULL )
+{
+	idSIMD::ParityTest_f( args );
+}
+#endif
 
 // RB begin
 CONSOLE_COMMAND( testFormattingSizes, "test printf format security", 0 )

@@ -1149,6 +1149,7 @@ void idCommonLocal::ProcessGameReturn( const gameReturn_t& ret )
 }
 
 extern idCVar com_forceGenericSIMD;
+extern idCVar com_simdMode;
 
 extern idCVar com_pause;
 extern idCVar com_activeApp;
@@ -1177,7 +1178,7 @@ void idCommonLocal::Frame()
 		//OPTICK_TAG( "N", idLib::frameNumber );
 
 		// allow changing SIMD usage on the fly
-		if( com_forceGenericSIMD.IsModified() )
+		if( com_forceGenericSIMD.IsModified() || com_simdMode.IsModified() )
 		{
 			idSIMD::InitProcessor( "doom", com_forceGenericSIMD.GetBool() );
 			com_forceGenericSIMD.ClearModified();

@@ -84,7 +84,14 @@ Sys_GetProcessorId
 */
 cpuid_t Sys_GetProcessorId()
 {
-	return CPUID_GENERIC;
+	int flags = CPUID_GENERIC;
+
+	// as in platform_linux.cpp: an Intel build already uses SSE2, an arm64 build does not define this
+#if defined( __SSE2__ )
+	flags |= CPUID_SSE | CPUID_SSE2;
+#endif
+
+	return ( cpuid_t )flags;
 }
 
 /*

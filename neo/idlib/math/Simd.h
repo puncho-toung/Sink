@@ -29,6 +29,8 @@ If you have questions concerning this license or the applicable additional terms
 #ifndef __MATH_SIMD_H__
 #define __MATH_SIMD_H__
 
+#include <atomic>
+
 /*
 ===============================================================================
 
@@ -47,6 +49,9 @@ public:
 	static void			InitProcessor( const char* module, bool forceGeneric );
 	static void			Shutdown();
 	static void			Test_f( const class idCmdArgs& args );
+#if !defined( ID_RETAIL )
+	static void			ParityTest_f( const class idCmdArgs& args );
+#endif
 };
 
 
@@ -116,7 +121,38 @@ public:
 	virtual void VPCALL UntransformJoints( idJointMat* jointMats, const int* parents, const int firstJoint, const int lastJoint ) = 0;
 };
 
-// pointer to SIMD processor
-extern idSIMDProcessor* SIMDProcessor;
+/*
+===============================================================================
+
+	Pointer to the SIMD processor in use
+
+	The main thread changes it (com_simdMode, com_forceGenericSIMD) while other
+	threads run kernels, so it is atomic. A call loads it once, and finishes on
+	the processor it loaded: none is deleted before idSIMD::Shutdown.
+
+===============================================================================
+*/
+
+class idSIMDProcessorPtr
+{
+public:
+	idSIMDProcessor*				operator->() const
+	{
+		return ptr.load( std::memory_order_acquire );
+	}
+	idSIMDProcessor*				Get() const
+	{
+		return ptr.load( std::memory_order_acquire );
+	}
+	void							Set( idSIMDProcessor* newProcessor )
+	{
+		ptr.store( newProcessor, std::memory_order_release );
+	}
+
+private:
+	std::atomic<idSIMDProcessor*>	ptr { NULL };
+};
+
+extern idSIMDProcessorPtr SIMDProcessor;
 
 #endif /* !__MATH_SIMD_H__ */
