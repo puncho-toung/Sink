@@ -452,7 +452,9 @@ float idConsoleLocal::DrawFPS( float y )
 		static ImVec4 colorGold		= ImVec4( 0.68f, 0.63f, 0.36f, 1.00f );
 		static ImVec4 colorPastelMagenta = ImVec4( 1.0f, 0.5f, 1.0f, 1.00f );
 
-		ImGui::Begin( "Performance Stats" );
+		// not in imgui.ini: the window is placed here every frame, and its rows come and go with what is on screen ( soft particles ).
+		// Each change of size had the file written 5 seconds later, inside the frame: 2 ms as a rule, 511 ms once on an external hard disk
+		ImGui::Begin( "Performance Stats", NULL, ImGuiWindowFlags_NoSavedSettings );
 
 		static const int gfxNumValues = 3;
 

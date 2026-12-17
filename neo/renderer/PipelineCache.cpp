@@ -191,8 +191,10 @@ void PipelineCache::NoteDrawn( const PipelineKey& key )
 	r.drawn = true;
 }
 
-// the state bits and the layouts' numbers are those of the headers this file was compiled with
-static const char* const PIPELINE_LIST_BUILD = __DATE__ " " __TIME__;
+// what the state bits ( GLS_* ), the layouts' numbers and the programs' ids in the file mean: raise it when one of them changes. It
+// was the time of compilation, so each new build started with an empty list and waited for every pipeline in play again. A key
+// this build does not know is passed over
+static const char* const PIPELINE_LIST_VERSION = "pipelines 1";
 
 idStr PipelineCache::ListName() const
 {
@@ -205,7 +207,7 @@ void PipelineCache::ReadList()
 
 	idLexer src( LEXFL_NOERRORS | LEXFL_NOWARNINGS | LEXFL_NOFATALERRORS | LEXFL_NOSTRINGCONCAT );
 	idToken token;
-	if( !src.LoadFile( ListName() ) || !src.ReadToken( &token ) || token != PIPELINE_LIST_BUILD )
+	if( !src.LoadFile( ListName() ) || !src.ReadToken( &token ) || token != PIPELINE_LIST_VERSION )
 	{
 		return;
 	}
@@ -255,7 +257,7 @@ void PipelineCache::WriteList( bool endOfRun )
 	{
 		return;
 	}
-	file->Printf( "\"%s\"\n", PIPELINE_LIST_BUILD );
+	file->Printf( "\"%s\"\n", PIPELINE_LIST_VERSION );
 	for( int i = 0; i < records.Num(); i++ )
 	{
 		const pipelineRecord_t& r = records[i];

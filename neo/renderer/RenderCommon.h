@@ -1677,6 +1677,8 @@ public:
 
 	virtual void			RenderCommandBuffers( const emptyCommand_t* commandBuffers );
 	virtual void			PresentFrame();
+	virtual void			SetFramePacing( framePacing_t most );	// DX12 pacing: passed on to the device manager
+	virtual framePacing_t	GetFramePacing();						// DX12 pacing: asked of the device manager
 	virtual bool			HasPendingView() const;	//puncho - E-R43-18 (2R R4.3 follow-up)
 	virtual void			TakeScreenshot( int width, int height, const char* fileName, renderView_t* ref );
 	virtual bool			IsTakingScreenshot()

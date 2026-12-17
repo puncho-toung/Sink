@@ -249,6 +249,14 @@ public:
 	}
 	virtual void ReportLiveObjects() {}
 
+	// DX12 pacing: the frame loop says before its own present what it can follow, and asks after it what the present did.
+	// Only DeviceManager_DX12 overrides these; here the loop is told FRAME_PACING_OFF and runs as it did before
+	virtual void SetFramePacing( framePacing_t most ) {}
+	virtual framePacing_t GetFramePacing()
+	{
+		return FRAME_PACING_OFF;
+	}
+
 	[[nodiscard]] uint32_t GetFrameIndex() const
 	{
 		return m_FrameIndex;

@@ -11313,6 +11313,13 @@ void idRenderBackend::ExecuteBackEndCommands( const emptyCommand_t* cmds )
 
 	if( r_coalescePostBlits.GetBool() && swapchainNeedsBlit )
 	{
+		// the commands' own GPU contexts have ended: without one here the event wrote to no command list, and a capture crashed
+		nvrhi::ObjectType commandObject = nvrhi::ObjectTypes::D3D12_GraphicsCommandList;
+		if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN )
+		{
+			commandObject = nvrhi::ObjectTypes::VK_CommandBuffer;
+		}
+		OPTICK_GPU_CONTEXT( ( void* ) commandList->getNativeObject( commandObject ) );
 		OPTICK_GPU_EVENT( "Blit_Rendered2SwapChain" );
 		renderLog.OpenBlock( "Blit_Rendered2SwapChain", colorBlue );
 

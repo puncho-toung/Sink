@@ -177,6 +177,33 @@ void idRenderSystemLocal::PresentFrame()
 	framePresented = true;
 }
 
+/*
+=============
+idRenderSystemLocal::SetFramePacing
+
+DX12 pacing: the frame loop's word to the device manager before the loop's own present
+=============
+*/
+void idRenderSystemLocal::SetFramePacing( framePacing_t most )
+{
+	if( IsInitialized() )
+	{
+		deviceManager->SetFramePacing( most );
+	}
+}
+
+/*
+=============
+idRenderSystemLocal::GetFramePacing
+
+DX12 pacing: what the frame loop's own present did; FRAME_PACING_OFF from every device manager but D3D12's
+=============
+*/
+framePacing_t idRenderSystemLocal::GetFramePacing()
+{
+	return IsInitialized() ? deviceManager->GetFramePacing() : FRAME_PACING_OFF;
+}
+
 //puncho start - E-R43-18 (2R R4.3 follow-up)
 /*
 =============

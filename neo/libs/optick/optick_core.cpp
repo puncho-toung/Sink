@@ -2062,6 +2062,9 @@ void EventStorage::GPUStorage::Clear(bool preserveMemory)
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 EventData* EventStorage::GPUStorage::Start(const EventDescription &desc)
 {
+	// a GPU event outside any OPTICK_GPU_CONTEXT has no command list to write its timestamps into
+	if (context.cmdBuffer == nullptr)
+		return nullptr;
 	if (GPUProfiler* gpuProfiler = Core::Get().gpuProfiler)
 	{
 		EventData& result = gpuBuffer[context.node][context.queue].Add();

@@ -46,6 +46,9 @@ If you have questions concerning this license or the applicable additional terms
 // inside the serial tic, and a second decision read then would skip FinishCommandBuffers and submit NULL
 static bool frameSynchronous = true;
 
+// DX12 pacing: the last frame's present waited through more than one refresh, and the frame ran the tics it owed
+static bool framePacedLate = false;
+
 // RB begin
 #if defined(USE_DOOMCLASSIC)
 	#include "../../doomclassic/doom/doomlib.h"
@@ -1307,6 +1310,19 @@ void idCommonLocal::Frame()
 		frameTiming.startSyncTime = Sys_Microseconds();
 		const emptyCommand_t* renderCommands = NULL;
 
+		// DX12 pacing: this frame's own present ( the swap below, or com_drawEarly's PresentFrame ) may wait for the monitor's
+		// refresh, and the tic count below then follows that refresh and not a timer. The loop says here what it can follow,
+		// and only the D3D12 device manager answers; with any other the frame is FRAME_PACING_OFF and runs as before. Not
+		// asked for where the loop must keep the clock it always had: a window without the focus ( 15 Hz below ),
+		// com_fixedTic, com_noSleep, a timescale. In multiplayer the present is synchronised and the tics stay on the
+		// loop's clock: two machines' monitors do not run at one rate
+		framePacing_t framePacing = FRAME_PACING_OFF;
+		if( com_activeApp.GetBool() && com_fixedTic.GetInteger() <= 0 && !com_noSleep.GetBool() && timescale.GetFloat() == 1.0f )
+		{
+			framePacing = IsMultiplayer() ? FRAME_PACING_TIMED : FRAME_PACING_REFRESH;
+		}
+		renderSystem->SetFramePacing( framePacing );
+
 		// foresthale 2014-05-12: also check com_editors as many of them are not particularly thread-safe (editLights for example)
 		frameSynchronous = !com_smp.GetBool() || com_editors != 0 || SystemOptions::IsOpen();
 		if( !frameSynchronous )
@@ -1366,7 +1382,10 @@ void idCommonLocal::Frame()
 			static int slowFrames = 0;
 			static int parallelFrames = 0;
 			const uint64 busy = ( mainFrameTiming.finishDrawTime - mainFrameTiming.startGameTime ) + GetRendererBackEndMicroseconds();
-			if( busy > ( uint64 )( 0.85f * 1000000.0f / com_engineHz_latched ) )
+			// DX12 pacing: a frame that was shown a refresh late filled its tic as well, whatever the CPU did. In this order the tics
+			// it owes run before the next back end, so the GPU starts later still and the next frame is late too ( measured: 18 in a
+			// row, each on screen for two refreshes ). The parallel order gives the GPU those milliseconds back
+			if( busy > ( uint64 )( 0.85f * 1000000.0f / com_engineHz_latched ) || framePacedLate )
 			{
 				slowFrames++;
 				if( slowFrames >= 3 )
@@ -1421,7 +1440,85 @@ void idCommonLocal::Frame()
 
 			OPTICK_CATEGORY( "Wait for Frame", Optick::Category::Wait );
 
-			for( ;; )
+			// DX12 pacing: what the frame's own present did decides the clock of its tics.
+			// FRAME_PACING_REFRESH: the present waited for the refresh that showed the last frame. That refresh is the
+			// clock: one tic for each tic's time since the last one, which is one unless a frame took more than its
+			// refresh, and no wait here. The GPU gets the frame a millisecond or two after a refresh.
+			// FRAME_PACING_TIMED: the present did not wait ( r_swapInterval 0, a refresh rate that is no whole multiple
+			// of the tic rate, a window nobody sees, multiplayer ). The loop waits as it always did, but in microseconds
+			// from a running next-tic time: steps of 16.667 ms, where whole milliseconds gave 16, 17 and 17.
+			// FRAME_PACING_OFF ( Vulkan, r_dxPaceByRefresh 0, and what the loop did not ask for above ): the loop below, untouched.
+			// Game time is FRAME_TO_MSEC of the tic's number in every case
+			framePacing = renderSystem->GetFramePacing();
+			framePacedLate = false;
+			if( framePacing != FRAME_PACING_OFF )
+			{
+				static double nextTicTime = 0.0;		// microseconds: when the next tic is due on the loop's own clock
+				static double ticsPaidTime = 0.0;		// microseconds: the real time that the tics run so far have used up
+				static int ticClockFrame = -1;			// the last frame that used it
+				const double ticTime = 1000000.0 / com_engineHz_latched;
+				const double clampTime = 1000.0 * com_deltaTimeClamp.GetInteger();
+				const int mostTics = Max( 1, ( int )( clampTime / ticTime + 0.5 ) );	// the catch-up after a long frame has an end
+				if( ticClockFrame != idLib::frameNumber - 1 )
+				{
+					// the first frame on this clock, or the first after frames on the old one: a tic is due now
+					nextTicTime = ( double )Sys_Microseconds();
+				}
+				ticClockFrame = idLib::frameNumber;
+				for( ;; )
+				{
+					const double now = ( double )Sys_Microseconds();
+					if( syncNextGameFrame )
+					{
+						// don't sleep at all
+						syncNextGameFrame = false;
+						numGameFrames = 1;
+						nextTicTime = now + ticTime;
+					}
+					else if( framePacing == FRAME_PACING_REFRESH )
+					{
+						numGameFrames = idMath::ClampInt( 1, mostTics, ( int )( ( now - ( nextTicTime - ticTime ) ) / ticTime + 0.5 ) );
+						nextTicTime = now + ticTime;
+						// the refresh is the clock only while it is no faster than the tics. On a monitor faster than the one
+						// the present was told of ( the window moved to it, its rate raised under the game ) a wait ends more
+						// than once a tic, and a tic for each would run the game fast. The tics run may be one and a half
+						// tics' time ahead of the real time: beyond that a frame runs none. A wait that returned late puts
+						// them one tic ahead, which is forgotten in a few seconds; a steady excess is not
+						ticsPaidTime = Max( ticsPaidTime, now - clampTime );
+						ticsPaidTime += ( now - ticsPaidTime ) * 0.002;
+						if( ticsPaidTime - now > 1.5 * ticTime )
+						{
+							numGameFrames = 0;
+						}
+						ticsPaidTime += numGameFrames * ticTime;
+						break;
+					}
+					else if( now >= nextTicTime )
+					{
+						if( now - nextTicTime > clampTime )
+						{
+							// a long frame: no more than com_deltaTimeClamp is caught up, and the even steps start again here
+							numGameFrames = mostTics;
+							nextTicTime = now + ticTime;
+						}
+						else
+						{
+							numGameFrames = 1 + ( int )( ( now - nextTicTime ) / ticTime );
+							nextTicTime += numGameFrames * ticTime;
+						}
+					}
+					if( numGameFrames > 0 )
+					{
+						break;
+					}
+					// this burns a core while it waits, as the loop below does and for its reason
+					Sys_Sleep( 0 );
+				}
+				gameFrame += numGameFrames;
+				gameTimeResidual = 0;
+				framePacedLate = ( framePacing == FRAME_PACING_REFRESH && numGameFrames > 1 );
+			}
+			else for( ;; )
 			{
 				const int thisFrameTime = Sys_Milliseconds();
 				static int lastFrameTime = thisFrameTime;	// initialized only the first time
@@ -1672,7 +1769,13 @@ void idCommonLocal::Frame()
 		// make sure the game / draw thread has completed
 		// This may block if the game is taking longer than the render back end
 		gameThread.WaitForThread();
-		DrainPrintRelay();
+		{
+			// DX12 pacing ( measurement support ): the game thread's prints are written out here, on the main thread, where
+			// no recording could see them. Measured with this scope: 0.25 ms a line ( a player standing on a weapon he
+			// cannot take prints "Unknown stat 'desc'" every tic, Player.cpp: 15,555 lines and 3.9 s in a 290 s fight )
+			SCOPED_PROFILE_EVENT( "DrainPrintRelay" );
+			DrainPrintRelay();
+		}
 		//puncho - L-D1 (E-R4-4): an error the game thread kept (its tic's, or one of its front end's jobs') is raised here,
 		// on the main thread, into this function's catch; the frame it was drawing is never drawn
 		gameThread.RaiseError();

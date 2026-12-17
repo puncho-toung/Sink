@@ -483,6 +483,15 @@ extern idCVar r_skinProfile;
 
 class idRenderWorld;
 
+// DX12 pacing: what the frame loop can follow at its own present ( SetFramePacing ) and what that present did
+// ( GetFramePacing ). Only the D3D12 device manager answers anything but FRAME_PACING_OFF
+enum framePacing_t
+{
+	FRAME_PACING_OFF,			// the present and the frame loop's clock as they were before the pacing
+	FRAME_PACING_TIMED,			// a synchronised present where r_swapInterval asks for one; the loop keeps its own clock, in microseconds
+	FRAME_PACING_REFRESH		// the present waited for the refresh that showed the frame: that refresh is the loop's clock
+};
+
 
 class idRenderSystem
 {
@@ -600,6 +609,12 @@ public:
 
 	// shows what RenderCommandBuffers drew now; the next SwapCommandBuffers then shows nothing ( com_drawEarly )
 	virtual void			PresentFrame() = 0;
+
+	// DX12 pacing: idCommonLocal::Frame calls SetFramePacing before its own present ( the swap, or PresentFrame ) with
+	// the most it can follow, and GetFramePacing after it for what the present did. A present nobody asked for ( a
+	// load's or a bake's screen update, a wipe ) is never paced
+	virtual void			SetFramePacing( framePacing_t most ) = 0;
+	virtual framePacing_t	GetFramePacing() = 0;
 
 	//puncho - E-R43-18 (2R R4.3 follow-up): true when the frame being built holds a 3D view that no back end has drawn yet
 	// (the game thread's frame, before the main loop's swap); a draw out of the frame's order draws it first

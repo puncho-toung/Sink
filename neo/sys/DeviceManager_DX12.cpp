@@ -50,6 +50,11 @@ using nvrhi::RefCountPtr;
 idCVar r_graphicsAdapter( "r_graphicsAdapter", "", CVAR_RENDERER | CVAR_INIT | CVAR_ARCHIVE | CVAR_NEW, "Substring in the name the DXGI graphics adapter to select a certain GPU" );
 idCVar r_dxMaxFrameLatency( "r_dxMaxFrameLatency", "2", CVAR_RENDERER | CVAR_INIT | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, "Maximum frame latency for DXGI swap chains (DX12 only)", 0, NUM_FRAME_DATA );
 idCVar r_dxUsePushConstants( "r_dxUsePushConstants", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_INIT | CVAR_NEW, "Use D3D12 root constants / push constants for DX12 renderer" );
+// DX12 pacing: the switch back, read at every present
+idCVar r_dxPaceByRefresh( "r_dxPaceByRefresh", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "DX12: 1 = with r_swapInterval 1 or 2 a frame is presented with a real sync interval, and where the refresh rate is 1 to 4 times the tic rate one frame at most is queued and the frame loop runs one tic for each refresh the present waited for; 0 = as before ( r_swapInterval 1 presents unsynchronised, the loop waits on a millisecond clock )" );
+idCVar r_dxPaceSpin( "r_dxPaceSpin", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "DX12: how the paced present waits for the refresh: 1 = it polls the swap chain and keeps its core busy, as the frame loop's timed wait always did; 0 = the thread sleeps until the swap chain wakes it, and the processor lowers its clock in the gap ( i9-10900K, measured 2026-12-16: the 99th percentile of the tic rose from 1.7 to 6.4 ms, of the front end from 0.9 to 3.2, of the back end from 1.7 to 7.0, and one frame in 300 was late for its refresh )" );
+idCVar r_dxPaceAssumeHz( "r_dxPaceAssumeHz", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "DX12, developer: the refresh rate the pacing takes the monitor to have, 0 = the monitor's own. For testing what a wrong one does: with com_engineHz 30 and this at 30 on a 60 Hz monitor the waits end twice a tic, and the game must still run 30 tics a second" );
+idCVar r_dxPaceReport( "r_dxPaceReport", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "DX12: 1 = prints once a second what the pacing did ( presents paced by the refresh, timed, waits that ran out, the longest wait ), 2 = a line for every present", 0, 2 );
 
 class DeviceManager_DX12 : public DeviceManager
 {
@@ -72,6 +77,25 @@ class DeviceManager_DX12 : public DeviceManager
 
 	std::string                                 m_RendererString;
 
+	// DX12 pacing: see Present
+	framePacing_t                               m_PaceMost = FRAME_PACING_OFF;		// what the frame loop can follow at its next present
+	framePacing_t                               m_PaceDid = FRAME_PACING_OFF;		// what the loop's last present did
+	bool                                        m_PaceLocked = false;				// maximum frame latency 1: a present's wait ends with that present on the screen
+	bool                                        m_LatencyLost = false;				// a wait ran out or a present was refused: the count starts again
+	int                                         m_PaceHold = 0;						// presents to go before a lock is tried again, after a wait that ran out
+	int                                         m_PaceFailed = 0;					// lock waits that ran out in a row
+	int                                         m_LatencySignals = 0;				// signals the frame latency object holds or will get: its allowance, plus presents, less answered waits
+	struct paceReport_t
+	{
+		uint64                                  lastPrint;
+		uint64                                  longestWait;
+		int                                     byRefresh;
+		int                                     timed;
+		int                                     asBefore;
+		int                                     ranOut;
+		int                                     notShown;
+	}                                           m_PaceReport = {};
+
 public:
 	const char* GetRendererString() const override
 	{
@@ -90,6 +114,19 @@ public:
 		return nvrhi::GraphicsAPI::D3D12;
 	}
 
+	// DX12 pacing: the frame loop's word before its own present, and the answer after it. Without a present in between
+	// ( com_drawEarly's order in a frame that drew nothing ) the loop keeps its microsecond clock
+	void SetFramePacing( framePacing_t most ) override
+	{
+		m_PaceMost = r_dxPaceByRefresh.GetBool() ? most : FRAME_PACING_OFF;
+		m_PaceDid = ( m_PaceMost == FRAME_PACING_OFF ) ? FRAME_PACING_OFF : FRAME_PACING_TIMED;
+	}
+	framePacing_t GetFramePacing() override
+	{
+		m_PaceMost = FRAME_PACING_OFF;
+		return m_PaceDid;
+	}
+
 protected:
 	bool CreateDeviceAndSwapChain() override;
 	void DestroyDeviceAndSwapChain() override;
@@ -105,6 +142,7 @@ protected:
 private:
 	bool CreateRenderTargets();
 	void ReleaseRenderTargets();
+	bool WaitFrameLatency( const DWORD milliseconds, const bool spin );	// DX12 pacing
 };
 
 // Find an adapter whose name contains the given string.
@@ -443,6 +481,9 @@ bool DeviceManager_DX12::CreateDeviceAndSwapChain()
 		HR_RETURN( hr );
 
 		m_frameLatencyWaitableObject = m_SwapChain->GetFrameLatencyWaitableObject();
+
+		// DX12 pacing: the object starts with one signal for each frame of latency ( measured: 2 at latency 2 )
+		m_LatencySignals = r_dxMaxFrameLatency.GetInteger();
 	}
 
 	nvrhi::d3d12::DeviceDesc deviceDesc;
@@ -712,12 +753,75 @@ void DeviceManager_DX12::EndFrame()
 	OPTICK_CATEGORY( "DX12_EndFrame", Optick::Category::Wait );
 }
 
+/*
+=============
+DeviceManager_DX12::WaitFrameLatency
+
+DX12 pacing: one wait for the swap chain's frame latency object. It has an end and is not alertable ( the wait it
+replaces was INFINITE and alertable: an APC ended it early, and its assert was gone from Release builds ). True when
+the object answered. spin: the object is polled between Sys_Sleep( 0 ), which burns a core as the frame loop's timed
+wait does and for its reason: asleep for 14 ms of every frame, the processor lowers its clock ( r_dxPaceSpin )
+=============
+*/
+bool DeviceManager_DX12::WaitFrameLatency( const DWORD milliseconds, const bool spin )
+{
+	if( !spin )
+	{
+		return WaitForSingleObjectEx( m_frameLatencyWaitableObject, milliseconds, FALSE ) == WAIT_OBJECT_0;
+	}
+	const uint64 end = Sys_Microseconds() + ( uint64 )milliseconds * 1000;
+	for( ;; )
+	{
+		const DWORD result = WaitForSingleObjectEx( m_frameLatencyWaitableObject, 0, FALSE );
+		if( result != WAIT_TIMEOUT )
+		{
+			return result == WAIT_OBJECT_0;
+		}
+		if( Sys_Microseconds() >= end )
+		{
+			return false;
+		}
+		Sys_Sleep( 0 );
+	}
+}
+
+/*
+=============
+DeviceManager_DX12::Present
+
+DX12 pacing ( 2026-12-16 ). Before, r_swapInterval 1 presented with sync interval 0 and no tearing flag, and the frame
+loop waited on a millisecond clock that knew nothing of the monitor: a frame whose GPU work ended a moment after a
+refresh was shown a refresh late and the next one dropped ( about 400 held pictures in 150 s on an RTX 3090 ).
+
+Now the frame loop says before its own present what it can follow ( SetFramePacing ). For that present, with
+r_swapInterval 1 or 2 and r_dxPaceByRefresh 1:
+- the sync interval is real: one refresh a tic at 60 Hz, 2 at 120, up to 4; 1 where the refresh rate is no whole
+  multiple of the tic rate ( 144 Hz, 75 Hz ), and the loop keeps its own clock there;
+- where it is a whole multiple and the loop can follow ( FRAME_PACING_REFRESH ), the swap chain is locked: maximum frame
+  latency 1, and the wait after the present ends when that present is on the screen. The loop then runs its tic at
+  once, and the GPU gets the frame a millisecond or two after a refresh, with the rest of the refresh to draw it.
+Every other present ( a load's or a bake's screen update, a wipe, r_swapInterval 0, r_dxPaceByRefresh 0, Vulkan ) is as
+it was.
+
+The frame latency object counts: it starts with as many signals as the maximum frame latency and gets one more each
+time a present leaves the queue for the screen ( measured, as is all of this, on Windows 10 19044 ). A wait after every
+present, as this function always did, therefore ends with an earlier present, and r_dxMaxFrameLatency frames stay in
+flight. m_LatencySignals keeps count: the lock takes every signal the object holds or will get, the present's own last,
+so that its wait ends with that present on the screen, and only then lowers the latency to 1; and when the lock is let
+go, the presents that follow do not wait until r_dxMaxFrameLatency of them are in flight again, which is the state this
+function always kept.
+=============
+*/
 void DeviceManager_DX12::Present()
 {
 	if( !m_windowVisible )
 	{
 		return;
 	}
+
+	// DX12 pacing: one word of the frame loop serves one present, its own
+	const framePacing_t asked = m_PaceMost;
+	m_PaceMost = FRAME_PACING_OFF;
 
 	UINT presentFlags = 0;
 
@@ -727,20 +831,169 @@ void DeviceManager_DX12::Present()
 		presentFlags |= DXGI_PRESENT_ALLOW_TEARING;
 	}
 
+	// DX12 pacing: the sync interval and whether this present locks the loop to the refresh
+	// SRS - Don't change m_DeviceParams.vsyncEnabled here, simply test for vsync mode 2 to set DXGI SyncInterval
+	UINT syncInterval = ( m_DeviceParams.vsyncEnabled == 2 ) ? 1 : 0;
+	bool lock = false;
+	if( asked != FRAME_PACING_OFF && m_DeviceParams.vsyncEnabled != 0 )
+	{
+		const float refreshesPerTic = ( r_dxPaceAssumeHz.GetInteger() > 0 ? r_dxPaceAssumeHz.GetInteger() : glConfig.displayFrequency ) / com_engineHz_latched;
+		const int whole = idMath::Ftoi( refreshesPerTic + 0.5f );
+		// within 2%: a 59.94 Hz mode is reported as 59, and the game then runs a thousandth slow
+		const bool multiple = ( whole >= 1 && whole <= 4 && idMath::Fabs( refreshesPerTic - whole ) <= 0.02f * whole );
+		syncInterval = multiple ? whole : 1;
+		lock = multiple && asked == FRAME_PACING_REFRESH && m_frameLatencyWaitableObject != NULL && m_PaceHold == 0;
+	}
+	if( m_PaceHold > 0 )
+	{
+		m_PaceHold--;
+	}
+
+	// DX12 pacing: the lock is let go: r_dxMaxFrameLatency again. Raising the latency adds the difference to the object's
+	// signals ( measured on Windows 10 19044: 1 to 2 added one ). They are taken out again, so that the count is right
+	// whatever a Windows does there
+	if( !lock && m_PaceLocked )
+	{
+		m_SwapChain->SetMaximumFrameLatency( r_dxMaxFrameLatency.GetInteger() );
+		for( int i = 0; i < 16 && WaitFrameLatency( 0, false ); i++ )
+		{
+		}
+		m_PaceLocked = false;
+		if( r_dxPaceReport.GetInteger() != 0 )
+		{
+			common->Printf( "pace: frame %d, the swap chain is let go ( latency %d )\n", idLib::frameNumber, r_dxMaxFrameLatency.GetInteger() );
+		}
+	}
+
 	OPTICK_GPU_FLIP( m_SwapChain.Get(), idLib::frameNumber - 1 );
 	OPTICK_CATEGORY( "DX12_Present", Optick::Category::Wait );
 	OPTICK_TAG( "Frame", idLib::frameNumber - 1 );
 
-	// SRS - Don't change m_DeviceParams.vsyncEnabled here, simply test for vsync mode 2 to set DXGI SyncInterval
-	m_SwapChain->Present( m_DeviceParams.vsyncEnabled == 2 ? 1 : 0, presentFlags );
+	const HRESULT presented = m_SwapChain->Present( syncInterval, presentFlags );
 
+	uint64 waited = 0;
+	bool answered = true;
 	if( m_frameLatencyWaitableObject )
 	{
 		OPTICK_CATEGORY( "DX12_Sync1", Optick::Category::Wait );
 
-		// SRS - When m_frameLatencyWaitableObject active, sync first on earlier present
-		DWORD result = WaitForSingleObjectEx( m_frameLatencyWaitableObject, INFINITE, true );
-		assert( result == WAIT_OBJECT_0 );
+		const uint64 start = Sys_Microseconds();
+		if( m_LatencyLost )
+		{
+			// DX12 pacing: after a wait that ran out or a present that was refused the count cannot be trusted: what the
+			// object holds is taken, and the count starts from none
+			for( int i = 0; i < 16 && WaitFrameLatency( 0, false ); i++ )
+			{
+			}
+			m_LatencySignals = 0;
+			m_LatencyLost = false;
+		}
+		if( presented != S_OK )
+		{
+			// DX12 pacing: anything but S_OK ( DXGI_STATUS_OCCLUDED from a window nobody sees ) is no paced frame, and no
+			// signal can be counted on for it. No wait: the frame loop keeps its own clock, and the game does not run fast
+			answered = false;
+			m_PaceHold = Max( m_PaceHold, 60 );
+		}
+		else if( !lock )
+		{
+			// SRS - When m_frameLatencyWaitableObject active, sync first on earlier present
+			// DX12 pacing: as it was, but with an end
+			m_LatencySignals++;
+			if( m_LatencySignals > r_dxMaxFrameLatency.GetInteger() )
+			{
+				answered = WaitFrameLatency( 1000, false );
+				m_LatencySignals--;
+			}
+		}
+		else
+		{
+			// DX12 pacing, the lock: the last of these waits ends when the present above is on the screen, at a refresh.
+			// In a steady run it is the only one; after a change to the lock those before it take what the object held.
+			// A wait that the object answers at once was no wait for a refresh, and one that runs out neither: the
+			// frame loop keeps its own clock for that frame
+			const DWORD most = ( syncInterval + 4 ) * ( 1000 / Max( 30, glConfig.displayFrequency ) + 1 );
+			const bool spin = r_dxPaceSpin.GetBool();
+			uint64 last = start;
+			m_LatencySignals++;
+			while( answered && m_LatencySignals > 0 )
+			{
+				last = Sys_Microseconds();
+				answered = WaitFrameLatency( most, spin );
+				m_LatencySignals -= answered ? 1 : 0;
+			}
+			if( answered )
+			{
+				if( Sys_Microseconds() - last >= 1000 )
+				{
+					m_PaceDid = FRAME_PACING_REFRESH;
+				}
+				if( !m_PaceLocked )
+				{
+					// one frame queued while the refresh is the clock. Lowered only now, with the queue empty and no signal
+					// in the object ( lowering it took none on Windows 10 19044; here there is none to take )
+					m_SwapChain->SetMaximumFrameLatency( 1 );
+					m_PaceLocked = true;
+					if( r_dxPaceReport.GetInteger() != 0 )
+					{
+						common->Printf( "pace: frame %d, the swap chain is locked to the refresh ( latency 1 ) after %.1f ms\n", idLib::frameNumber, ( Sys_Microseconds() - start ) * 0.001f );
+					}
+				}
+				m_PaceFailed = 0;
+			}
+			else
+			{
+				// the lock is left alone for a second, then for two, four and so on up to a minute: a display path on
+				// which this wait does not work is not asked every second, and the game runs on with synchronised
+				// presents and its own clock
+				m_PaceHold = 60 << Min( m_PaceFailed, 6 );
+				m_PaceFailed++;
+			}
+		}
+		if( !answered )
+		{
+			// DX12 pacing: the count starts again at the next present
+			m_LatencyLost = true;
+		}
+		waited = Sys_Microseconds() - start;
+	}
+
+	// DX12 pacing: r_dxPaceReport
+	if( r_dxPaceReport.GetInteger() != 0 )
+	{
+		paceReport_t& report = m_PaceReport;
+		UINT last = 0;
+		DXGI_FRAME_STATISTICS statistics = {};
+		const bool known = m_SwapChain->GetLastPresentCount( &last ) == S_OK && m_SwapChain->GetFrameStatistics( &statistics ) == S_OK;
+		const int notShown = known ? ( int )( last - statistics.PresentCount ) : 0;
+		if( asked == FRAME_PACING_OFF )
+		{
+			report.asBefore++;
+		}
+		else if( m_PaceDid == FRAME_PACING_REFRESH )
+		{
+			report.byRefresh++;
+		}
+		else
+		{
+			report.timed++;
+		}
+		report.ranOut += answered ? 0 : 1;
+		report.notShown += ( lock && notShown > 0 ) ? 1 : 0;
+		report.longestWait = Max( report.longestWait, waited );
+		if( r_dxPaceReport.GetInteger() == 2 )
+		{
+			common->Printf( "pace: frame %d asked %d lock %d interval %u hr 0x%08x signals %d waited %.2f ms did %d notShown %d refresh %u\n",
+							idLib::frameNumber, ( int )asked, ( int )lock, syncInterval, ( unsigned int )presented, m_LatencySignals, waited * 0.001f, ( int )m_PaceDid, notShown, statistics.SyncRefreshCount );
+		}
+		const uint64 now = Sys_Microseconds();
+		if( now - report.lastPrint >= 1000000 )
+		{
+			common->Printf( "pace: in the last second %d presents by refresh, %d timed, %d as before; %d waits ran out or presents refused, %d waits ended before their present was shown; longest wait %.2f ms; interval %u, latency %d\n",
+							report.byRefresh, report.timed, report.asBefore, report.ranOut, report.notShown, report.longestWait * 0.001f, syncInterval, m_PaceLocked ? 1 : r_dxMaxFrameLatency.GetInteger() );
+			report = {};
+			report.lastPrint = now;
+		}
 	}
 
 	if constexpr( NUM_FRAME_DATA > 2 )

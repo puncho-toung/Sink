@@ -462,7 +462,7 @@ static void BuildTable()
 	.Desc( "The graphics API the engine starts with." );
 #endif
 	Choice( "Vertical Sync", "r_swapInterval", choicesVSync ).Summary( "VSync" )
-	.Desc( "Off: the lowest latency, and the picture may tear. Adaptive: waits for the screen, and tears when a frame is late ( on DirectX 12 it does not wait and does not tear ). On: always waits for the screen." );
+	.Desc( "Off: the lowest latency, and the picture may tear. Adaptive: waits for the screen, and tears when a frame is late ( DirectX 12 has no such mode: it waits for the screen as On does, and never tears ). On: always waits for the screen." );
 	Toggle( "Tear-Free Without VSync", "r_vkPreferFastSync" ).Flags( OPTF_RESTART | OPTF_ADVANCED ).Parent( "r_swapInterval", V( 0 ), "Needs Vertical Sync off." )
 #ifdef _WIN32
 	.Disabled( DisabledNotVulkan )

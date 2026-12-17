@@ -704,6 +704,13 @@ void Framebuffer::ResizeFramebuffers( bool reloadImages )
 			.addColorAttachment( globalImages->accumImage->texture ) );
 
 	Framebuffer::Unbind();
+
+	// ClearCaches threw the pipelines away with the framebuffers they name. In a level they are made again here, where the picture
+	// stands still anyway ( a switch to full screen, vid_restart ), not one by one at the draws that follow
+	if( tr.levelReadyFrame < INT_MAX - 2 )
+	{
+		backEnd.WarmUpPipelines();
+	}
 }
 
 void Framebuffer::ReloadImages()
