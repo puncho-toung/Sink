@@ -241,8 +241,10 @@ void idRenderBackend::Init()
 	ssrRtDebugOverlay = false;
 	// ---- TRACK J ( WP-J17 ) ----
 	MsaaClearCaches();
+	ObjMvClearCaches();
 	msaaLastSamples = 1;
 	msaaLastSeeded = false;
+	msaaLastDepthResolved = false;
 	msaaSubviewDrew = false;
 	msaaSubviewRect.Clear();
 	// ---- END TRACK J ----
@@ -636,6 +638,41 @@ bool idRenderBackend::ResolveDrawSurfBuffers( const drawSurf_t* surf, nvrhi::IBu
 	outIOffset = indexOffset;
 	outIndexFormat = nvrhi::Format::R16_UINT;
 	return true;
+}
+
+/*
+=============
+idRenderBackend::ResolveJointBufferHandle
+=============
+*/
+bool idRenderBackend::ResolveJointBufferHandle( vertCacheHandle_t jointHandle, nvrhi::IBuffer*& outBuffer, uint& outOffset ) const
+{
+	if( jointHandle == 0 )
+	{
+		return false;
+	}
+
+	const idUniformBuffer* jointBuffer = nullptr;
+	uint offset = 0;
+	if( vertexCache.CacheIsStatic( jointHandle ) )
+	{
+		jointBuffer = &vertexCache.staticData.jointBuffer;
+		offset = static_cast<uint>( idVertexCache::CacheStaticOffsetBytes( jointHandle ) );
+	}
+	else
+	{
+		const uint64 frameNum = static_cast<uint64>( jointHandle >> VERTCACHE_FRAME_SHIFT ) & VERTCACHE_FRAME_MASK;
+		if( frameNum != ( ( vertexCache.currentFrame - 1 ) & VERTCACHE_FRAME_MASK ) )
+		{
+			return false;
+		}
+		jointBuffer = &vertexCache.frameData[vertexCache.drawListNum].jointBuffer;
+		offset = static_cast<uint>( idVertexCache::CacheFrameOffsetBytes( jointHandle ) );
+	}
+
+	outBuffer = jointBuffer->GetAPIObject();
+	outOffset = offset;
+	return ( outBuffer != nullptr ) && ( ( offset % sizeof( idVec4 ) ) == 0 );
 }
 
 /*
@@ -4413,6 +4450,9 @@ void idRenderBackend::MsaaClearCaches()
 	msaaResolveVS = nullptr;
 	for( int c = 0; c < 3; c++ )
 	{
+		msaaDepthResolvePS[c] = nullptr;
+		msaaDepthResolvePipeline[c] = nullptr;
+		msaaDepthResolvePipelineFailed[c] = false;
 		for( int i = 0; i < 2; i++ )
 		{
 			msaaResolvePS[c][i] = nullptr;
@@ -4424,7 +4464,9 @@ void idRenderBackend::MsaaClearCaches()
 		}
 	}
 	msaaResolveLayout = nullptr;
+	msaaDepthResolveLayout = nullptr;
 	msaaCopyTarget = NULL;		// deleted with the framebuffer list
+	msaaDepthResolveTarget = NULL;
 	msaaActive = false;
 	ssrColorPrebuiltMips = 0;
 	depthFillMask = 0;
@@ -4628,6 +4670,7 @@ void idRenderBackend::ClearCaches()
 	// ---- TRACK J ( WP-J17 ): MSAA's resolve and copy: their pipelines name framebuffers a resize makes again; the shaders
 	// are found and the pipelines made again at their next use ----
 	MsaaClearCaches();
+	ObjMvClearCaches();
 	// ---- END TRACK J ----
 
 	currentVertexBuffer = nullptr;
@@ -4890,8 +4933,10 @@ idRenderBackend::idRenderBackend()
 	froxelFogParmsWindowWritten = false;
 	// ---- TRACK J ( WP-J17 ) ----
 	MsaaClearCaches();
+	ObjMvClearCaches();
 	msaaLastSamples = 1;
 	msaaLastSeeded = false;
+	msaaLastDepthResolved = false;
 	msaaSubviewDrew = false;
 	msaaSubviewRect.Clear();
 	// ---- END TRACK J ----
@@ -5073,6 +5118,7 @@ void idRenderBackend::ResetPipelineCache()
 	// ---- END TRACK S ----
 	// ---- TRACK J ( WP-J17 ): and MSAA's resolve and copy ( reloadShaders; found and made again at their next use ) ----
 	MsaaClearCaches();
+	ObjMvClearCaches();
 	// ---- END TRACK J ----
 	// ---- TRACK F: and the heatmap's; DBG_LightLists makes them again at its next use ----
 	lightListHeatmapVS = nullptr;

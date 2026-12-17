@@ -87,7 +87,7 @@ public:
 	VolumetricFogPass( nvrhi::IDevice* device, CommonRenderPasses* commonPasses );
 	~VolumetricFogPass();
 
-	void	DrawSkyMask( nvrhi::ICommandList* commandList, const viewDef_t* viewDef );	// opens no main block
+	void	DrawSkyMask( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, bool msaaDepthResolved = false );	// opens no main block
 	void	Render( nvrhi::ICommandList* commandList, const viewDef_t* viewDef );		// inject, resolve, integrate
 	void	Apply( nvrhi::ICommandList* commandList, const viewDef_t* viewDef );		// the composite
 	void	DebugTools( nvrhi::ICommandList* commandList, const viewDef_t* viewDef );	// track V's debug overlay, called from DBG_RenderDebugTools
@@ -140,6 +140,7 @@ private:
 	void	ZoneEnd( nvrhi::ICommandList* commandList, fogZone_t zone );
 	void	BoundsBox( const viewDef_t* viewDef, const froxelConstants_t& constants, int viewWidth, int viewHeight, int fillWidth, int fillHeight );	// V8 ( B0, B2, B4 ): the box of the view's bounded media
 	void	BuildFogParms( const viewDef_t* viewDef, froxelFogParms_t& out ) const;
+	bool	ResolveSkyMaskFromMsaa( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, nvrhi::ITexture* mask, nvrhi::ITexture* maskMsaa, int sampleCount );
 
 	nvrhi::DeviceHandle				m_Device;
 	CommonRenderPasses*				commonRenderPasses;
@@ -287,6 +288,12 @@ private:
 	bool							m_SkyMaskEmpty;		// the mask is known to hold no mark: no clear is needed
 	bool							m_SkyMaskMsaaEmpty;
 	int								m_SkyMaskMsaaSerial;
+	// Track B.1a: resolve 1x _fogSkyMask from _fogSkyMaskMsaa when Pass-2 depth prepass is skipped
+	nvrhi::ShaderHandle				m_SkyMaskResolvePS[3];
+	nvrhi::BindingLayoutHandle		m_SkyMaskResolveLayout;
+	nvrhi::FramebufferHandle		m_SkyMaskResolveTarget;
+	nvrhi::ITexture*				m_SkyMaskResolveColor;
+	nvrhi::GraphicsPipelineHandle	m_SkyMaskResolvePipelines[3];
 
 	// the probe ( the console command fogProbe ): three columns of the integrated volume and the centre pixel of the
 	// fogged picture, read back and printed

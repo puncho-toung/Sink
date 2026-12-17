@@ -62,7 +62,40 @@ idRenderEntityLocal::idRenderEntityLocal()
 	firstInteraction		= NULL;
 	lastInteraction			= NULL;
 	surfLights				= NULL;		// track F ( F7 )
+	prevJoints				= NULL;
+	stagedJoints			= NULL;
+	prevJointCap			= 0;
+	stagedJointCap			= 0;
+	prevJointCount			= 0;
+	stagedJointCount		= 0;
+	prevJointFrame			= -1;
+	stagedJointFrame		= -1;
 	needsPortalSky			= false;
+}
+
+idRenderEntityLocal::~idRenderEntityLocal()
+{
+	FreeJointHistory();
+}
+
+void idRenderEntityLocal::FreeJointHistory()
+{
+	if( prevJoints != NULL )
+	{
+		Mem_Free( prevJoints );
+		prevJoints = NULL;
+	}
+	if( stagedJoints != NULL )
+	{
+		Mem_Free( stagedJoints );
+		stagedJoints = NULL;
+	}
+	prevJointCap = 0;
+	stagedJointCap = 0;
+	prevJointCount = 0;
+	stagedJointCount = 0;
+	prevJointFrame = -1;
+	stagedJointFrame = -1;
 }
 
 void idRenderEntityLocal::FreeRenderEntity()

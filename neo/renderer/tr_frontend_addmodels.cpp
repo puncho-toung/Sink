@@ -337,6 +337,102 @@ void R_SetupDrawSurfJoints( drawSurf_t* drawSurf, const srfTriangles_t* tri, con
 
 /*
 ===================
+R_TrackSkinnedMotionHistory
+
+Track A.5 (Phase 2): advance on-demand heap joint history at most once per entityDef
+per main-view frame and upload previous-frame joints only when joints actually changed.
+===================
+*/
+static void R_TrackSkinnedMotionHistory( idRenderEntityLocal* entityDef, viewEntity_t* vEntity, const viewDef_t* viewDef,
+		const idRenderModelStatic* model, vertCacheHandle_t currJointCache )
+{
+	if( entityDef == NULL || vEntity == NULL || viewDef == NULL || model == NULL || currJointCache == 0 )
+	{
+		return;
+	}
+	const int jointCount = model->numInvertedJoints;
+	if( model->jointsInverted == NULL || jointCount <= 0 )
+	{
+		return;
+	}
+	const int frameCount = viewDef->taaFrameCount;
+	const size_t jointBytes = ( size_t )jointCount * sizeof( idJointMat );
+
+	if( entityDef->stagedJointFrame != frameCount )
+	{
+		if( entityDef->stagedJoints != NULL && entityDef->stagedJointFrame == ( frameCount - 1 ) && entityDef->stagedJointCount == jointCount )
+		{
+			idJointMat* tmpPtr = entityDef->prevJoints;
+			entityDef->prevJoints = entityDef->stagedJoints;
+			entityDef->stagedJoints = tmpPtr;
+
+			const int tmpCap = entityDef->prevJointCap;
+			entityDef->prevJointCap = entityDef->stagedJointCap;
+			entityDef->stagedJointCap = tmpCap;
+
+			entityDef->prevJointFrame = entityDef->stagedJointFrame;
+			entityDef->prevJointCount = entityDef->stagedJointCount;
+		}
+		else
+		{
+			entityDef->prevJointFrame = -1;
+			entityDef->prevJointCount = 0;
+		}
+
+		if( entityDef->stagedJointCap < jointCount )
+		{
+			if( entityDef->stagedJoints != NULL )
+			{
+				Mem_Free( entityDef->stagedJoints );
+				entityDef->stagedJoints = NULL;
+				entityDef->stagedJointCap = 0;
+			}
+			entityDef->stagedJoints = ( idJointMat* )Mem_Alloc16( jointBytes, TAG_JOINTMAT );
+			entityDef->stagedJointCap = ( entityDef->stagedJoints != NULL ) ? jointCount : 0;
+		}
+		if( entityDef->stagedJoints != NULL && entityDef->stagedJointCap >= jointCount )
+		{
+			memcpy( entityDef->stagedJoints, model->jointsInverted, jointBytes );
+			entityDef->stagedJointCount = jointCount;
+			entityDef->stagedJointFrame = frameCount;
+		}
+		else
+		{
+			entityDef->stagedJointCount = 0;
+			entityDef->stagedJointFrame = -1;
+		}
+	}
+
+	if( entityDef->prevJointFrame == ( frameCount - 1 ) && entityDef->prevJointCount == jointCount && entityDef->prevJoints != NULL )
+	{
+		if( memcmp( entityDef->prevJoints, model->jointsInverted, jointBytes ) != 0 )
+		{
+			if( jointBytes <= ( size_t )VERTCACHE_SIZE_MASK )
+			{
+				const int alignedJointBytes = ALIGN( ( int )jointBytes, vertexCache.uniformBufferOffsetAlignment );
+				const geoBufferSet_t& vcs = vertexCache.frameData[vertexCache.listNum];
+				const int64 alloced = vcs.jointBuffer.GetAllocedSize();
+				const int64 reserve = Min<int64>( 65536, alloced / 4 );
+				if( alloced > reserve && ( ( int64 )vcs.jointMemUsed.GetValue() + alignedJointBytes ) <= ( alloced - reserve ) )
+				{
+					vEntity->prevJointCache = vertexCache.AllocJoint( entityDef->prevJoints, entityDef->prevJointCount, sizeof( idJointMat ) );
+					if( vEntity->prevJointCache != 0 )
+					{
+						vEntity->skinMotionChanged = true;
+					}
+				}
+			}
+		}
+		else if( vEntity->rigidMotionChanged )
+		{
+			vEntity->prevJointCache = currJointCache;
+			vEntity->skinMotionChanged = true;
+		}
+	}
+}
+
+/*
+===================
 R_GrowContactedLights
 
 Track F ( F1 ): an entity that touches more lights than its two arrays hold moves both to frame memory at twice
@@ -932,6 +1028,55 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 		vEntity->modelMatrixRel[3 * 4 + 1] = float( double( vEntity->modelMatrixAbs[3 * 4 + 1] ) - renderOrigin.y );
 		vEntity->modelMatrixRel[3 * 4 + 2] = float( double( vEntity->modelMatrixAbs[3 * 4 + 2] ) - renderOrigin.z );
 	}
+
+	// Track A.5 (Phase 1..3): per-object previous modelMatrix/joints tracking, advanced only on main non-subview non-capture views
+	vEntity->hasPrevModelMatrix = false;
+	vEntity->rigidMotionChanged = false;
+	vEntity->prevJointCache = 0;
+	vEntity->skinMotionChanged = false;
+	const bool isMainViewEligible = viewDef->isMainView && !viewDef->isSubview && !viewDef->is2Dgui
+									&& viewDef->targetRender == NULL
+									&& !( viewDef->renderView.rdflags & ( RDF_NOAMBIENT | RDF_IRRADIANCE ) );
+	const bool isMainMotionView = isMainViewEligible
+								  && r_objectMotionVectors.GetBool()
+								  && ( viewDef->taaJittered || r_motionBlur.GetInteger() > 0 );
+	if( isMainViewEligible && !isMainMotionView && ( entityDef->prevJoints != NULL || entityDef->stagedJoints != NULL ) )
+	{
+		entityDef->FreeJointHistory();
+	}
+	const bool isMotionTrackedEntity = renderEntity->callback == NULL
+									   && ( ( renderEntity->joints == NULL && renderEntity->numJoints == 0 && ( renderEntity->entityFlags & RE_FLAG_GPU_CLOTH ) == 0 )
+											|| ( renderEntity->joints != NULL && renderEntity->numJoints > 0 )
+											|| ( renderEntity->entityFlags & RE_FLAG_GPU_CLOTH ) != 0 );
+	if( isMainMotionView && isMotionTrackedEntity )
+	{
+		if( entityDef->stagedModelFrame != viewDef->taaFrameCount )
+		{
+			if( entityDef->hasStagedModelMatrix && entityDef->stagedModelFrame == ( viewDef->taaFrameCount - 1 ) )
+			{
+				memcpy( entityDef->prevModelMatrix, entityDef->stagedModelMatrix, sizeof( entityDef->prevModelMatrix ) );
+				entityDef->prevModelFrame = entityDef->stagedModelFrame;
+				entityDef->hasPrevModelMatrix = true;
+			}
+			else
+			{
+				entityDef->prevModelFrame = -1;
+				entityDef->hasPrevModelMatrix = false;
+			}
+			memcpy( entityDef->stagedModelMatrix, vEntity->modelMatrixAbs, sizeof( entityDef->stagedModelMatrix ) );
+			entityDef->stagedModelFrame = viewDef->taaFrameCount;
+			entityDef->hasStagedModelMatrix = true;
+		}
+		if( entityDef->hasPrevModelMatrix && entityDef->prevModelFrame == ( viewDef->taaFrameCount - 1 ) )
+		{
+			memcpy( vEntity->prevModelMatrix, entityDef->prevModelMatrix, sizeof( vEntity->prevModelMatrix ) );
+			vEntity->hasPrevModelMatrix = true;
+			vEntity->rigidMotionChanged = ( memcmp( vEntity->modelMatrixAbs, vEntity->prevModelMatrix, sizeof( vEntity->modelMatrixAbs ) ) != 0 );
+		}
+	}
+	bool skinHistoryResolved = false;
+	const idRenderModelStatic* overlaySkinModel = NULL;
+	vertCacheHandle_t overlayJointCache = 0;
 	R_MatrixMultiply( vEntity->modelMatrixRel, viewDef->worldSpace.modelViewMatrix, vEntity->modelViewMatrix );
 
 	idRenderMatrix viewMat;
@@ -1082,6 +1227,11 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 				drawSurf_t* overlayDrawSurf = entityDef->overlays->CreateOverlayDrawSurf( vEntity, model, i );
 				if( overlayDrawSurf != NULL )
 				{
+					if( overlaySkinModel == NULL && overlayDrawSurf->jointCache != 0 && overlayDrawSurf->frontEndGeo != NULL && overlayDrawSurf->frontEndGeo->staticModelWithJoints != NULL )
+					{
+						overlaySkinModel = overlayDrawSurf->frontEndGeo->staticModelWithJoints;
+						overlayJointCache = overlayDrawSurf->jointCache;
+					}
 					overlayDrawSurf->linkChain = NULL;
 					overlayDrawSurf->nextOnLight = vEntity->drawSurfs;
 					vEntity->drawSurfs = overlayDrawSurf;
@@ -1489,6 +1639,11 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 				}
 
 				R_SetupDrawSurfJoints( baseDrawSurf, tri, shader );
+				if( isMainMotionView && isMotionTrackedEntity && !skinHistoryResolved && baseDrawSurf->jointCache != 0 && tri->staticModelWithJoints != NULL )
+				{
+					R_TrackSkinnedMotionHistory( entityDef, vEntity, viewDef, tri->staticModelWithJoints, baseDrawSurf->jointCache );
+					skinHistoryResolved = true;
+				}
 
 				baseDrawSurf->numIndexes = tri->numIndexes;
 				baseDrawSurf->ambientCache = tri->ambientCache;
@@ -1966,6 +2121,12 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 		{
 			R_LightListFinishSurface( viewDef, baseDrawSurf );		// track F: the run becomes an ascending set and the path is chosen, here on the job
 		}
+	}
+
+	if( isMainMotionView && isMotionTrackedEntity && !skinHistoryResolved && overlaySkinModel != NULL && overlayJointCache != 0 )
+	{
+		R_TrackSkinnedMotionHistory( entityDef, vEntity, viewDef, overlaySkinModel, overlayJointCache );
+		skinHistoryResolved = true;
 	}
 
 	// WP-G2: emit shadow drawSurfs from coarser shadowModel when r_shadowModelLodBias chose one

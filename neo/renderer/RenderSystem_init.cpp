@@ -94,6 +94,8 @@ idCVar r_supersample( "r_supersample", "1.5", CVAR_RENDERER | CVAR_ARCHIVE | CVA
 idCVar r_supersampleMaxPixels( "r_supersampleMaxPixels", "34000000", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "developer: the most render pixels supersampling draws; the factor is lowered a quarter at a time until the render size fits it and 16384 ( or the device's largest texture ) a side", 1, 1 << 28 );
 idCVar r_msaa( "r_msaa", "4", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, "MSAA's samples a pixel: 2, 4 or 8 ( the System Options panel's Samples ); 3 counts as 2, 5 to 7 as 4. Acts at r_antiAliasing 3 ( Yes: MSAA + TAA ) and 4 ( MSAA alone ); a count the graphics card cannot make falls back to its largest, said once on the console", 2, 8 );
 idCVar r_msaaAlphaToCoverage( "r_msaaAlphaToCoverage", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "developer, WP-J17: under MSAA the depth prepass draws alpha-tested surfaces ( grates, foliage ) with alpha to coverage; 0 cuts them by the alpha test alone, as without MSAA" );
+idCVar r_msaaDepthResolve( "r_msaaDepthResolve", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE | CVAR_NEW, "Track B.1a: replace the single-sampled Pass-2 depth prepass under MSAA with a depth resolve from _msaaDepth when G-buffer and motion vectors are not needed: 0 = always run Pass-2 FillDepthBufferFast, 1 = resolve _currentDepth from _msaaDepth (default)", 0, 2 );
+idCVar r_msaaDepthResolveDebug( "r_msaaDepthResolveDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "developer, Track B.1a: MSAA depth resolve diagnostics (0 = off, 1 = log mode/fallback transitions, 2 = periodic status)", 0, 2 );
 // ---- END TRACK J ----
 // RB end
 idCVar r_vidMode( "r_vidMode", "0", CVAR_ARCHIVE | CVAR_RENDERER | CVAR_INTEGER, "fullscreen video mode number" );
@@ -453,6 +455,7 @@ idCVar r_taaClampingFactor( "r_taaClampingFactor", "1.0", CVAR_RENDERER | CVAR_F
 idCVar r_taaNewFrameWeight( "r_taaNewFrameWeight", "0.1", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "" );
 idCVar r_taaMaxRadiance( "r_taaMaxRadiance", "10000", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "" );
 idCVar r_taaMotionVectors( "r_taaMotionVectors", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "" );
+idCVar r_objectMotionVectors( "r_objectMotionVectors", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "Emit per-object motion vectors for moving rigid surfaces" );
 // ---- TAA REPAIR: 0, 0.1, 9 and 0 give the resolve of before, bit for bit ----
 idCVar r_taaClampCenter( "r_taaClampCenter", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "the history clamp's box takes in the pixel's own colour; 0 = the box of before" );
 idCVar r_taaMotionFrameWeight( "r_taaMotionFrameWeight", "0.25", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the new frame's weight where the history is read half way between two of its pixels ( a camera in motion ); higher = sharper in motion and less steady; at or below r_taaNewFrameWeight it changes nothing", 0.0f, 1.0f );
@@ -1091,9 +1094,9 @@ CONSOLE_COMMAND( supersampleInfo, "prints supersampling's sizes: the factor the 
 CONSOLE_COMMAND( msaaInfo, "MSAA: the count the frame asks for, the count the multisampled targets were made with ( size, format, read from the textures ), the counts the graphics card makes, and the count the last main view drew with", NULL )
 {
 	const uint32_t mask = ( deviceManager != NULL ) ? deviceManager->GetMsaaSampleMask() : 1u;
-	common->Printf( "msaaInfo: r_antiAliasing %d r_msaa %d frame %d held %d made %d device %s%s%s lastMainView %d seeded %d\n", r_antiAliasing.GetInteger(), r_msaa.GetInteger(),
+	common->Printf( "msaaInfo: r_antiAliasing %d r_msaa %d frame %d held %d made %d device %s%s%s lastMainView %d seeded %d depthResolve %d (cvar %d)\n", r_antiAliasing.GetInteger(), r_msaa.GetInteger(),
 					R_MsaaFrameInUse(), R_MsaaHeldSamples(), Max( globalFramebuffers.msaaSamples, 1 ), ( mask & 2 ) ? "2" : "-", ( mask & 4 ) ? "4" : "-", ( mask & 8 ) ? "8" : "-",
-					backEnd.msaaLastSamples, backEnd.msaaLastSeeded ? 1 : 0 );
+					backEnd.msaaLastSamples, backEnd.msaaLastSeeded ? 1 : 0, backEnd.msaaLastDepthResolved ? 1 : 0, r_msaaDepthResolve.GetInteger() );
 	nvrhi::ITexture* textures[3] = { globalFramebuffers.msaaColor, globalFramebuffers.msaaDepth, globalFramebuffers.msaaGlowMask };
 	const char* names[3] = { "color", "depth", "glow" };
 	for( int i = 0; i < 3; i++ )

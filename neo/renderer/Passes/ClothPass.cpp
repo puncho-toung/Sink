@@ -728,6 +728,8 @@ ClothPass::ClothPass( nvrhi::IDevice* device, bool publishLive )
 	for( int s = 0; s < MAX_SLOTS; s++ )
 	{
 		m_Slots[s].lastSimFrame = -1;
+		m_Slots[s].lastWriteBank = -1;
+		m_Slots[s].lastWriteFrame = -1;
 	}
 	if( m_PublishLive )
 	{
@@ -774,6 +776,11 @@ void ClothPass::UnregisterSlotHandles()
 			R_GxReleaseBuffer( m_Slots[s].handleBack );
 			m_Slots[s].handleBack = 0;
 		}
+		m_Slots[s].lastWriteBank = -1;
+		m_Slots[s].lastWriteFrame = -1;
+		m_Slots[s].lastVertOffsetFront = 0;
+		m_Slots[s].lastVertOffsetBack = 0;
+		m_Slots[s].lastNumVerts = 0;
 	}
 }
 
@@ -804,6 +811,8 @@ void ClothPass::ReleaseGpuResources()
 	for( int s = 0; s < MAX_SLOTS; s++ )
 	{
 		m_Slots[s].lastSimFrame = -1;
+		m_Slots[s].lastWriteBank = -1;
+		m_Slots[s].lastWriteFrame = -1;
 	}
 }
 
@@ -1204,13 +1213,24 @@ bool ClothPass::PreViewUpdate( nvrhi::ICommandList* commandList, const viewDef_t
 			rt.uploadedCols = src.cols;
 			rt.uploadedRows = src.rows;
 			rt.indexUploaded = true;
+			rt.lastWriteBank = -1;
+			rt.lastWriteFrame = -1;
+			rt.lastVertOffsetFront = 0;
+			rt.lastVertOffsetBack = 0;
+			rt.lastNumVerts = 0;
 		}
 
 		const bool panelChanged = ( !rt.restUploaded || rt.boundPanelId != src.panelId );
 		if( panelChanged )
 		{
+			rt.lastWriteBank = -1;
+			rt.lastWriteFrame = -1;
+			rt.lastVertOffsetFront = 0;
+			rt.lastVertOffsetBack = 0;
+			rt.lastNumVerts = 0;
 			if( !localHasRestVerts[s] )
 			{
+				rt.hasValidState = false;
 				continue;
 			}
 			UploadSlotRestVerts( commandList, s, localRestVerts[s], vCount );
@@ -1305,6 +1325,11 @@ bool ClothPass::PreViewUpdate( nvrhi::ICommandList* commandList, const viewDef_t
 		{
 			rt.previousH = h;
 		}
+		const bool canAttachPrev = rt.hasValidState && !reset
+								   && rt.lastWriteBank >= 0 && rt.lastWriteBank != writeBank
+								   && rt.lastWriteFrame == ( frameSeq - 1 )
+								   && rt.lastNumVerts == ( uint32 )vCount
+								   && m_ClothVertBank[rt.lastWriteBank] != nullptr;
 		rt.lastOrigin = src.origin;
 		rt.lastAxis = src.axis;
 		rt.lastRootWorld = rootWorld;
@@ -1321,6 +1346,12 @@ bool ClothPass::PreViewUpdate( nvrhi::ICommandList* commandList, const viewDef_t
 			fb.numIndexes = ( uint32 )triIdxCount;
 			fb.vertexStride = sizeof( idDrawVert );
 			fb.index32Bit = true;
+			if( canAttachPrev )
+			{
+				fb.prevVertexBuffer = m_ClothVertBank[rt.lastWriteBank];
+				fb.prevVertexOffset = rt.lastVertOffsetFront;
+				fb.hasPrevVertexBuffer = true;
+			}
 			R_GxUpdateBuffer( rt.handleFront, fb );
 		}
 		if( src.hasBackSide && rt.handleBack != 0 )
@@ -1334,8 +1365,19 @@ bool ClothPass::PreViewUpdate( nvrhi::ICommandList* commandList, const viewDef_t
 			bb.numIndexes = ( uint32 )triIdxCount;
 			bb.vertexStride = sizeof( idDrawVert );
 			bb.index32Bit = true;
+			if( canAttachPrev )
+			{
+				bb.prevVertexBuffer = m_ClothVertBank[rt.lastWriteBank];
+				bb.prevVertexOffset = rt.lastVertOffsetBack;
+				bb.hasPrevVertexBuffer = true;
+			}
 			R_GxUpdateBuffer( rt.handleBack, bb );
 		}
+		rt.lastWriteBank = writeBank;
+		rt.lastWriteFrame = frameSeq;
+		rt.lastVertOffsetFront = gp.offsets[0];
+		rt.lastVertOffsetBack = gp.offsets[1];
+		rt.lastNumVerts = ( uint32 )vCount;
 	}
 
 	if( numDispatches <= 0 )

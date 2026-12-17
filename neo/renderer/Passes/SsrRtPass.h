@@ -93,11 +93,13 @@ struct ssrRtConstants_t
 	idVec4	probePos[3];	// viewDef->probePositionsRel[0..2]
 	idVec4	probeSh[9];		// viewDef->shIrradiance[0..8]
 	idVec4	pprPlanes[8];	// opaquePlanes[0..min(n,8)-1] normal.xyz + dist in .w
-	idVec4	shadeParms;		// x = aoMicroShadowStrength, y = depthCubeActive (1/0), z = decalNormalsStrength (0 when off), w = flags: 1 shades a hit as the eye sees it ( r_ssrRtEyeShade ), 2 the colour chain is bound ( r_ssrRtScreenBounce )
+	idVec4	shadeParms;		// x = aoMicroShadowStrength, y = depthCubeActive (1/0), z = decalNormalsStrength (0 when off), w = flags: 1 shades a hit as the eye sees it ( r_ssrRtEyeShade ), 2 the colour chain is bound ( r_ssrRtScreenBounce ), 4 shadow atlases are bound ( r_ssrRtShadowAtlas )
 	idVec4	decalBoundsMin;	// xyz = world-rel min of active decal instances, w = reserved
 	idVec4	decalBoundsMax;	// xyz = world-rel max of active decal instances, w = reserved
+	idVec4	shadowBias;		// x = sunBiasScale, y = regBiasScale, z = numCascades (0 when atlas disabled), w = sunFade
+	idVec4	shadowFilter;	// x = desiredSamples, y = invAtlasSize, z = invCacheSize, w = jitterScale
 };
-static_assert( sizeof( ssrRtConstants_t ) == 512, "ssrRtConstants_t size mismatch" );
+static_assert( sizeof( ssrRtConstants_t ) == 544, "ssrRtConstants_t size mismatch" );
 
 struct rtLightCull_t
 {
@@ -421,9 +423,13 @@ private:
 	nvrhi::SamplerHandle			m_LightBorderSampler;
 	nvrhi::SamplerHandle			m_LinearClampSampler;
 	nvrhi::SamplerHandle			m_ZeroAlphaSampler;
+	nvrhi::SamplerHandle			m_ShadowCompareSampler;
+	nvrhi::BufferHandle				m_DummyShadowRowsBuf;
 	nvrhi::TextureHandle			m_DummyCube;
 	nvrhi::TextureHandle			m_DummyDebug;
+	nvrhi::TextureHandle			m_DummyShadowTex;
 	bool							m_DummyCubeInitialized;
+	bool							m_DummyShadowInitialized;
 
 	// Shared buffers
 	nvrhi::BufferHandle				m_RtConstants;
@@ -560,7 +566,7 @@ private:
 	int								m_TableMaxWritten[SSR_RT_RING_SLOTS];
 
 	nvrhi::BindingSetHandle			m_MissBindingSet[SSR_RT_RING_SLOTS][SSR_RT_FOG_SLOTS];
-	void*							m_MissSetKeys[SSR_RT_RING_SLOTS][SSR_RT_FOG_SLOTS][42];
+	void*							m_MissSetKeys[SSR_RT_RING_SLOTS][SSR_RT_FOG_SLOTS][46];
 	uint32							m_MissSetStamp[SSR_RT_RING_SLOTS][SSR_RT_FOG_SLOTS];
 	uint32							m_MissSetStampSeq;
 

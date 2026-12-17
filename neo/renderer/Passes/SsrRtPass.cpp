@@ -72,6 +72,7 @@ idCVar r_ssrRtAnimHalfRateDist( "r_ssrRtAnimHalfRateDist", "0.0", CVAR_RENDERER 
 idCVar r_ssrRtAnimMaxNewPerFrame( "r_ssrRtAnimMaxNewPerFrame", "4", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "Milestone 2: maximum newly admitted animated RT entities per frame (nearest first)", 1, 32 );
 idCVar r_ssrRtPlayerBody( "r_ssrRtPlayerBody", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Milestone 2: include suppressSurfaceInViewID third-person player body in RT reflections" );
 idCVar r_ssrRtAnimProtoCount( "r_ssrRtAnimProtoCount", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "Milestone 2 scaling benchmark: duplicate first animated RT entity up to N instances (0 = disabled)", 0, 32 );
+idCVar r_ssrRtShadowAtlas( "r_ssrRtShadowAtlas", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE, "Reuse raster shadow atlases in SSR/PPR RT miss shading before tracing RtShadowRay" );
 
 // External render helpers verified in tr_frontend_lightlists.cpp / RenderBackend.cpp
 extern void R_LightListBakeRecord( const viewLight_t* vLight, float lightScale, recordLight_t& rec );
@@ -278,6 +279,7 @@ struct ssrRtLightSnapshot_t
 	idImage*	projImage;
 	idImage*	falloffImage;
 	bool		isEmitter;
+	int			recordUniqueId;
 };
 
 struct ssrRtView_t
@@ -1091,7 +1093,9 @@ bool SsrRtPass::IsDeviceSupported()
 
 bool SsrRtPass::ScreenBounceEnabled()
 {
-	return r_ssrRtScreenBounce.GetBool();
+	return r_ssrRtScreenBounce.GetBool() && r_ssrRtFallback.GetBool()
+		   && !r_ssrTestHitPosition.GetBool()
+		   && backEnd.ssrRtPass != nullptr && backEnd.ssrRtPass->IsValid();
 }
 
 void SsrRtPass::QueueInvalidateWorld( const idRenderWorldLocal* world )
@@ -2326,6 +2330,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 				L.meta[0] = ( stFlags & 0xFFFFu ) | spectrumBits;
 				L.meta[1] = blendLight ? ( uint32 )blendWord : ( uint32 )ldef->parms.lightId;
 				cand.snap.isEmitter = emitter;
+				cand.snap.recordUniqueId = blendLight ? 0 : ldef->uniqueId;
 				if( emitter )
 				{
 					cand.snap.projImage = NULL;
@@ -2631,6 +2636,7 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 	, m_FrameExecIndex( 0 )
 	, m_FrameExecSeq( -1 )
 	, m_DummyCubeInitialized( false )
+	, m_DummyShadowInitialized( false )
 	, m_MissListCapacity( 0 )
 	, m_VertUploaded( 0 )
 	, m_TriVertUploaded( 0 )
@@ -2758,9 +2764,12 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 		sd = nvrhi::SamplerDesc();
 		sd.setAllFilters( true ).setAllAddressModes( nvrhi::SamplerAddressMode::ClampToBorder ).setBorderColor( nvrhi::Color( 0.0f, 0.0f, 0.0f, 0.0f ) );
 		m_ZeroAlphaSampler = m_Device->createSampler( sd );
+		sd = nvrhi::SamplerDesc();
+		sd.setAllFilters( true ).setAllAddressModes( nvrhi::SamplerAddressMode::ClampToBorder ).setBorderColor( nvrhi::Color( 0.0f, 0.0f, 0.0f, 1.0f ) ).setReductionType( nvrhi::SamplerReductionType::Comparison );
+		m_ShadowCompareSampler = m_Device->createSampler( sd );
 	}
 
-	// Stand-in 1x1 cube texture for unused t_SkyCube0..3 slots + 1x1 UAV dummy debug texture
+	// Stand-in 1x1 cube texture for unused t_SkyCube0..3 slots + 1x1 UAV dummy debug texture + 1x1 shadow fallbacks
 	{
 		nvrhi::TextureDesc cd;
 		cd.width = 1;
@@ -2783,6 +2792,19 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 		dd.initialState = nvrhi::ResourceStates::ShaderResource;
 		dd.keepInitialState = true;
 		m_DummyDebug = m_Device->createTexture( dd );
+
+		nvrhi::TextureDesc sdTex;
+		sdTex.width = 1;
+		sdTex.height = 1;
+		sdTex.dimension = nvrhi::TextureDimension::Texture2D;
+		sdTex.format = nvrhi::Format::D32;
+		sdTex.isRenderTarget = true;
+		sdTex.debugName = "SsrRt/DummyShadow";
+		sdTex.initialState = nvrhi::ResourceStates::DepthWrite;
+		sdTex.keepInitialState = true;
+		m_DummyShadowTex = m_Device->createTexture( sdTex );
+
+		m_DummyShadowRowsBuf = RtCreateStructBuffer( m_Device, "SsrRt/DummyShadowRows", 1, sizeof( shadowRow_t ) );
 	}
 
 	// Bindless layout created & checked before descriptor tables
@@ -2892,10 +2914,14 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 			nvrhi::BindingLayoutItem::Texture_SRV( 35 ),
 			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 36 ),
 			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 37 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 38 ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 39 ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 40 ),
 			nvrhi::BindingLayoutItem::Sampler( 0 ),
 			nvrhi::BindingLayoutItem::Sampler( 1 ),
 			nvrhi::BindingLayoutItem::Sampler( 2 ),
 			nvrhi::BindingLayoutItem::Sampler( 3 ),
+			nvrhi::BindingLayoutItem::Sampler( 4 ),
 			nvrhi::BindingLayoutItem::Sampler( 5 ),
 			nvrhi::BindingLayoutItem::Texture_UAV( 0 ),
 			nvrhi::BindingLayoutItem::Texture_UAV( 1 )
@@ -2995,8 +3021,9 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 
 	m_Valid = tablesOk &&
 			  m_ClassifyPipeline && m_FinalizePipeline && m_MissPipeline && m_SkinPipeline &&
-			  m_DummyCube && m_DummyDebug && m_RtConstants && m_IndirectArgs && m_MissCounter && m_FinalizeSet && m_SkinConstBuf &&
-			  m_MaterialSampler && m_LightBorderSampler && m_LinearClampSampler && m_ZeroAlphaSampler;
+			  m_DummyCube && m_DummyDebug && m_DummyShadowTex && m_DummyShadowRowsBuf &&
+			  m_RtConstants && m_IndirectArgs && m_MissCounter && m_FinalizeSet && m_SkinConstBuf &&
+			  m_MaterialSampler && m_LightBorderSampler && m_LinearClampSampler && m_ZeroAlphaSampler && m_ShadowCompareSampler;
 }
 
 SsrRtPass::~SsrRtPass()
@@ -4936,6 +4963,15 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 		}
 		m_DummyCubeInitialized = true;
 	}
+	if( !m_DummyShadowInitialized )
+	{
+		commandList->clearDepthStencilTexture( m_DummyShadowTex, nvrhi::AllSubresources, true, 1.0f, false, 0 );
+		shadowRow_t zeroRow;
+		memset( &zeroRow, 0, sizeof( zeroRow ) );
+		zeroRow.atlasRect.z = -1.0f;
+		commandList->writeBuffer( m_DummyShadowRowsBuf, &zeroRow, sizeof( zeroRow ) );
+		m_DummyShadowInitialized = true;
+	}
 
 	const int traceW = ssrConst.viewOrigin[2];
 	const int traceH = ssrConst.viewOrigin[3];
@@ -5339,6 +5375,81 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 		return false;
 	}
 
+	// Resolve raster shadow atlases and match viewDef->recordLights before packing frame lights
+	nvrhi::ITexture* const rawShadowAtlasTex = ( globalImages != NULL && globalImages->shadowAtlasImage != NULL && globalImages->shadowAtlasImage->IsLoaded() )
+		? globalImages->shadowAtlasImage->GetTextureHandle().Get() : NULL;
+	nvrhi::ITexture* const rawShadowCacheTex = ( backEnd.GetShadowCacheAtlasViewTexture() != NULL )
+		? backEnd.GetShadowCacheAtlasViewTexture() : rawShadowAtlasTex;
+	const bool shadowAtlasEnabled = r_ssrRtShadowAtlas.GetBool()
+		&& !r_skipShadows.GetBool()
+		&& ( r_useShadowAtlas.GetInteger() != 0 )
+		&& ( backEnd.shadowRowsBuffer != NULL )
+		&& viewDef->listsBuilt
+		&& ( viewDef->recordLights != NULL )
+		&& ( viewDef->numRecordLights > 0 )
+		&& ( viewDef->numShadowRows > 0 )
+		&& ( rawShadowAtlasTex != NULL )
+		&& ( rawShadowAtlasTex->getDesc().width > 0 );
+	nvrhi::ITexture* const shadowAtlasTex = shadowAtlasEnabled ? rawShadowAtlasTex : m_DummyShadowTex.Get();
+	nvrhi::ITexture* const shadowCacheAtlasTex = ( shadowAtlasEnabled && rawShadowCacheTex != NULL && rawShadowCacheTex->getDesc().width > 0 ) ? rawShadowCacheTex : shadowAtlasTex;
+	nvrhi::IBuffer* const shadowRowsSrv = shadowAtlasEnabled ? backEnd.shadowRowsBuffer.Get() : m_DummyShadowRowsBuf.Get();
+	nvrhi::ISampler* const shadowCompareSampler = backEnd.GetCommonPasses().m_LinearClampCompareSampler
+		? backEnd.GetCommonPasses().m_LinearClampCompareSampler.Get() : m_ShadowCompareSampler.Get();
+
+	static const int REC_HASH_SIZE = 2048;
+	uint16 recHash[REC_HASH_SIZE];
+	int maxShadowRows = 0;
+	int sunRec = -1;
+	float sunFade = 0.0f;
+	int sunHalvings = 0;
+	int numCascades = 0;
+	if( shadowAtlasEnabled )
+	{
+		memset( recHash, 0, sizeof( recHash ) );
+		const int recCount = Min( viewDef->numRecordLights, REC_HASH_SIZE - 1 );
+		maxShadowRows = Min( viewDef->numShadowRows, MAX_RECORD_LIGHTS * 6 );
+		for( int r = 0; r < recCount; r++ )
+		{
+			const recordLight_t& rec = viewDef->recordLights[r];
+			if( sunRec < 0 && ( rec.flags & RLF_PARALLEL ) != 0u )
+			{
+				sunRec = r;
+			}
+			const int uid = rec.uniqueId;
+			if( uid <= 0 )
+			{
+				continue;
+			}
+			uint32 slotIdx = ( ( uint32 )uid * 2654435761u ) & ( REC_HASH_SIZE - 1 );
+			for( int probe = 0; probe < REC_HASH_SIZE; probe++ )
+			{
+				if( recHash[slotIdx] == 0u )
+				{
+					recHash[slotIdx] = ( uint16 )( r + 1 );
+					break;
+				}
+				slotIdx = ( slotIdx + 1u ) & ( REC_HASH_SIZE - 1 );
+			}
+		}
+		if( sunRec >= 0 && viewDef->lightListView != NULL )
+		{
+			const int sunFirst = viewDef->recordLights[sunRec].shadowRow;
+			if( sunFirst >= 0 && sunFirst < maxShadowRows )
+			{
+				numCascades = Min( ( int )viewDef->lightListView->rowsOfRecord[sunRec], maxShadowRows - sunFirst );
+			}
+			for( const viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
+			{
+				if( vLight->recordNumber == sunRec )
+				{
+					sunFade = vLight->shadowFadeOut;
+					sunHalvings = vLight->parallel ? vLight->shadowSoftHalvings : 0;
+					break;
+				}
+			}
+		}
+	}
+
 	// Build lights + compact matching light-area masks when images are skipped on overflow
 	const int totalSnapLights = rtView->numLights + rtView->numBlendLights;
 	const uint32 lightAreaWords = rtView->lightAreaWords;
@@ -5368,10 +5479,58 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 			L.meta[2] = projIdx;
 			L.meta[3] = fallIdx;
 		}
-		m_FrameLights.Append( L );
+		int shadowRow = -1;
+		uint32 recFlags = 0u;
+		if( shadowAtlasEnabled && i < rtView->numLights && ( L.meta[0] & SSR_RT_LIGHT_SHADOWS ) != 0u && srcL.recordUniqueId > 0 )
+		{
+			const int uid = srcL.recordUniqueId;
+			uint32 slotIdx = ( ( uint32 )uid * 2654435761u ) & ( REC_HASH_SIZE - 1 );
+			for( int probe = 0; probe < REC_HASH_SIZE; probe++ )
+			{
+				const uint16 entry = recHash[slotIdx];
+				if( entry == 0u )
+				{
+					break;
+				}
+				const int r = ( int )entry - 1;
+				const recordLight_t& rec = viewDef->recordLights[r];
+				if( rec.uniqueId == uid )
+				{
+					const bool parallelRec = ( rec.flags & RLF_PARALLEL ) != 0u;
+					const bool pointRec = !parallelRec && ( rec.flags & RLF_POINT ) != 0u;
+					const int neededRows = parallelRec ? numCascades : ( pointRec ? 6 : 1 );
+					if( ( rec.flags & RLF_SHADOW_BODY ) != 0u && neededRows > 0 && rec.shadowRow >= 0 && rec.shadowRow + neededRows <= maxShadowRows )
+					{
+						shadowRow = rec.shadowRow;
+						recFlags = rec.flags;
+						L.spotDir = rec.spotDir;
+					}
+					break;
+				}
+				slotIdx = ( slotIdx + 1u ) & ( REC_HASH_SIZE - 1 );
+			}
+		}
+		const int dstLightIdx = m_FrameLights.Append( L );
+		uint32 atlasFlags = 0u;
+		if( ( recFlags & RLF_SHADOW_BODY ) != 0u )
+		{
+			atlasFlags |= 1u;
+		}
+		if( ( recFlags & RLF_PARALLEL ) != 0u )
+		{
+			atlasFlags |= 2u;
+		}
+		if( ( recFlags & RLF_POINT ) != 0u )
+		{
+			atlasFlags |= 4u;
+		}
+		m_FrameLights[dstLightIdx].boundsMin.w = ( shadowRow >= 0 ) ? float( shadowRow ) : -1.0f;
+		m_FrameLights[dstLightIdx].boundsMax.w = float( atlasFlags );
 		rtLightCull_t lc;
 		lc.boundsMin = L.boundsMin;
 		lc.boundsMax = L.boundsMax;
+		lc.boundsMin.w = 0.0f;
+		lc.boundsMax.w = 0.0f;
 		lc.meta[0] = L.meta[0];
 		lc.meta[1] = ( lightAreaWords > 0u ) ? rtView->lightAreas[( size_t )i * ( size_t )lightAreaWords] : 0xFFFFFFFFu;
 		lc.meta[2] = 0u;
@@ -5612,9 +5771,21 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 	// screen shows on it ( ssr_rt_miss.cs.hlsl, RtScreenBounce ). It is whole, and described in the trace's constants, only
 	// in a view whose screen-space trace ran ( the caller's chainWhole ); elsewhere the shader keeps the probe
 	nvrhi::ITexture* const chainColor = ssrPass->GetColor();
-	const bool useChain = chainWhole && chainColor != NULL && r_ssrRtScreenBounce.GetBool();
-	const float shadeFlags = ( r_ssrRtEyeShade.GetBool() ? 1.0f : 0.0f ) + ( useChain ? 2.0f : 0.0f );
+	const bool useChain = chainWhole && chainColor != NULL && ScreenBounceEnabled();
+	const float shadeFlags = ( r_ssrRtEyeShade.GetBool() ? 1.0f : 0.0f ) + ( useChain ? 2.0f : 0.0f ) + ( shadowAtlasEnabled ? 4.0f : 0.0f );
 	rtConst.shadeParms.Set( idMath::ClampFloat( 0.0f, 1.0f, r_aoMicroShadows.GetFloat() ), depthCubeValid ? 1.0f : 0.0f, decalNormStrength, shadeFlags );
+	const float invShadowAtlas = 1.0f / ( float )Max( 1u, shadowAtlasTex->getDesc().width );
+	const float invShadowCache = 1.0f / ( float )Max( 1u, shadowCacheAtlasTex->getDesc().width );
+	rtConst.shadowBias.Set(
+		R_SoftShadowBiasScale( r_shadowMapSunDepthBiasScale.GetFloat(), sunHalvings ),
+		r_shadowMapRegularDepthBiasScale.GetFloat(),
+		( shadowAtlasEnabled && numCascades > 0 ) ? ( float )numCascades : 0.0f,
+		sunFade );
+	rtConst.shadowFilter.Set(
+		shadowAtlasEnabled ? ( float )r_shadowMapSamples.GetInteger() : 0.0f,
+		invShadowAtlas,
+		invShadowCache,
+		r_shadowMapJitterScale.GetFloat() );
 
 	commandList->writeBuffer( m_RtConstants, &rtConst, sizeof( rtConst ) );
 
@@ -5691,10 +5862,28 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 			brdfTex = globalImages->whiteImage->GetTextureHandle().Get();
 		}
 	}
-	// the chain's slot is never left empty: the BRDF image stands in where the shader will not read it
-	nvrhi::ITexture* const chainTex = useChain ? chainColor : brdfTex;
+	nvrhi::ITexture* blackTex = NULL;
+	if( globalImages != NULL && globalImages->blackImage != NULL )
+	{
+		if( !globalImages->blackImage->IsLoaded() )
+		{
+			globalImages->blackImage->ActuallyLoadImage( true, commandList );
+		}
+		nvrhi::ITexture* tex = globalImages->blackImage->GetTextureHandle().Get();
+		if( tex != NULL && globalImages->blackImage->GetOpts().textureType == DTT_2D && !globalImages->blackImage->GetOpts().isRenderTarget && globalImages->blackImage->GetOpts().samples <= 1 )
+		{
+			blackTex = tex;
+		}
+	}
+	// the chain's slot is never left empty: blackImage (or the BRDF LUT) stands in where !useChain or _ssrColor is unallocated
+	nvrhi::ITexture* const dummyChainTex = ( blackTex != NULL ) ? blackTex : brdfTex;
+	nvrhi::ITexture* const chainTex = ( useChain && chainColor != NULL ) ? chainColor : dummyChainTex;
+	if( brdfTex == NULL || chainTex == NULL )
+	{
+		return false;
+	}
 	nvrhi::IBuffer* const animVertSrv = m_AnimVertBuf ? m_AnimVertBuf.Get() : m_VertBuf.Get();
-	void* keys[42] =
+	void* keys[46] =
 	{
 		m_Tlas[slot].Get(), ssrConstBuf, fogParmsBuf, hiZ, normals,
 		fogVolume, fogResolved, traceTex, debugTex,
@@ -5705,7 +5894,8 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 		m_VertBuf.Get(), m_TriVertBuf.Get(), m_TriBuf.Get(), m_SurfaceBuf.Get(), m_InterBuf.Get(),
 		m_AlphaBuf.Get(), m_StageBuf.Get(), m_DualLayerBuf.Get(), m_MissList.Get(), m_MissCounter.Get(),
 		skyTex( 0 ), skyTex( 1 ), skyTex( 2 ), skyTex( 3 ),
-		radTex( 0 ), radTex( 1 ), radTex( 2 ), brdfTex, depthCubeTex, chainTex, animVertSrv
+		radTex( 0 ), radTex( 1 ), radTex( 2 ), brdfTex, depthCubeTex, chainTex, animVertSrv,
+		shadowRowsSrv, shadowAtlasTex, shadowCacheAtlasTex, shadowCompareSampler
 	};
 	static_assert( sizeof( m_MissSetKeys[0][0] ) == sizeof( keys ), "m_MissSetKeys size mismatch" );
 
@@ -5766,10 +5956,14 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 			nvrhi::BindingSetItem::Texture_SRV( 35, chainTex ),
 			nvrhi::BindingSetItem::StructuredBuffer_SRV( 36, m_LightCullBuf[slot] ),
 			nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, animVertSrv ),
+			nvrhi::BindingSetItem::StructuredBuffer_SRV( 38, shadowRowsSrv ),
+			nvrhi::BindingSetItem::Texture_SRV( 39, shadowAtlasTex ),
+			nvrhi::BindingSetItem::Texture_SRV( 40, shadowCacheAtlasTex ),
 			nvrhi::BindingSetItem::Sampler( 0, m_MaterialSampler ),
 			nvrhi::BindingSetItem::Sampler( 1, m_LightBorderSampler ),
 			nvrhi::BindingSetItem::Sampler( 2, m_LinearClampSampler ),
 			nvrhi::BindingSetItem::Sampler( 3, m_ZeroAlphaSampler ),
+			nvrhi::BindingSetItem::Sampler( 4, shadowCompareSampler ),
 			nvrhi::BindingSetItem::Sampler( 5, m_LinearClampSampler ),
 			nvrhi::BindingSetItem::Texture_UAV( 0, traceTex ),
 			nvrhi::BindingSetItem::Texture_UAV( 1, debugTex )
@@ -5818,6 +6012,13 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 	}
 	nvrhi::utils::BufferUavBarrier( commandList, m_IndirectArgs );
 	ProfileZoneEnd( commandList, SSR_RT_ZONE_CLASSIFY );
+
+	commandList->setTextureState( shadowAtlasTex, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ), nvrhi::ResourceStates::ShaderResource );
+	if( shadowCacheAtlasTex != shadowAtlasTex )
+	{
+		commandList->setTextureState( shadowCacheAtlasTex, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ), nvrhi::ResourceStates::ShaderResource );
+	}
+	commandList->commitBarriers();
 
 	// 3. Inline RayQuery trace + shading + froxel fog for classified pixels
 	ProfileZoneBegin( commandList, SSR_RT_ZONE_MISS );

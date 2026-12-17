@@ -114,9 +114,11 @@ struct ssrRtConstants_t
 	float4	probePos[3];	// viewDef->probePositionsRel[0..2]
 	float4	probeSh[9];		// viewDef->shIrradiance[0..8]
 	float4	pprPlanes[8];	// opaquePlanes[0..min(n,8)-1] normal.xyz + dist in .w
-	float4	shadeParms;		// x = aoMicroShadowStrength, y = depthCubeActive (1/0), z = decalNormalsStrength (0 when off), w = flags: 1 shades a hit as the eye sees it ( r_ssrRtEyeShade ), 2 the colour chain is bound ( r_ssrRtScreenBounce )
+	float4	shadeParms;		// x = aoMicroShadowStrength, y = depthCubeActive (1/0), z = decalNormalsStrength (0 when off), w = flags: 1 shades a hit as the eye sees it ( r_ssrRtEyeShade ), 2 the colour chain is bound ( r_ssrRtScreenBounce ), 4 shadow atlases are bound ( r_ssrRtShadowAtlas )
 	float4	decalBoundsMin;	// xyz = world-rel min of active decal instances, w = reserved
 	float4	decalBoundsMax;	// xyz = world-rel max of active decal instances, w = reserved
+	float4	shadowBias;		// x = sunBiasScale, y = regBiasScale, z = numCascades (0 when atlas disabled), w = sunFade
+	float4	shadowFilter;	// x = desiredSamples, y = invAtlasSize, z = invCacheSize, w = jitterScale
 };
 
 struct rtLightCull_t
@@ -207,8 +209,8 @@ struct rtLight_t
 	float4	color;				// rgb * scale (or RGBA for blend light), w = lamp radius
 	float4	spotDir;			// x..w
 	uint4	meta;				// x = RT_LIGHT_* | (spectrum << 16), y = lightId (or blendWord for blend light), z = projImage, w = falloffImage
-	float4	boundsMin;			// rel AABB min
-	float4	boundsMax;			// rel AABB max
+	float4	boundsMin;			// xyz = rel AABB min, w = shadowRow as float (< -0.5 when none)
+	float4	boundsMax;			// xyz = rel AABB max, w = atlasFlags as float (1=shadowBody, 2=parallel, 4=point)
 	float4	lightProject[4];	// S, T, Q, falloff in rel space
 	float4	volumeS;			// un-matrixed S when RT_LIGHT_MATRIX
 	float4	volumeT;			// un-matrixed T when RT_LIGHT_MATRIX

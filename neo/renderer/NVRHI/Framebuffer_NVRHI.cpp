@@ -508,6 +508,8 @@ void Framebuffer::ReleaseCaptureTarget( idImage* image, bool purgeImage, bool dr
 void Framebuffer::Shutdown()
 {
 	R_CaptureTargetsFree();
+	globalFramebuffers.taaMotionVectorsFBO = nullptr;
+	globalFramebuffers.taaMotionVectorsDepthFBO = nullptr;
 	framebuffers.DeleteContents( true );
 	ldrDepthTexture = nullptr;		// TRACK J ( WP-J32 )
 	// ---- TRACK J ( WP-J17 ): MSAA's targets; the count decided again when they are made next ----
@@ -637,6 +639,21 @@ void Framebuffer::ResizeFramebuffers( bool reloadImages )
 	globalFramebuffers.taaMotionVectorsFBO = new Framebuffer( "_taaMotionVectors",
 			nvrhi::FramebufferDesc()
 			.addColorAttachment( globalImages->taaMotionVectorsImage->texture ) );
+
+	globalFramebuffers.taaMotionVectorsDepthFBO = nullptr;
+	if( globalImages->taaMotionVectorsImage && globalImages->taaMotionVectorsImage->texture
+			&& globalImages->currentDepthImage && globalImages->currentDepthImage->texture )
+	{
+		const nvrhi::TextureDesc& mvDesc = globalImages->taaMotionVectorsImage->texture->getDesc();
+		const nvrhi::TextureDesc& depthDesc = globalImages->currentDepthImage->texture->getDesc();
+		if( mvDesc.width == depthDesc.width && mvDesc.height == depthDesc.height && mvDesc.sampleCount == depthDesc.sampleCount )
+		{
+			globalFramebuffers.taaMotionVectorsDepthFBO = new Framebuffer( "_taaMotionVectorsDepth",
+					nvrhi::FramebufferDesc()
+					.addColorAttachment( globalImages->taaMotionVectorsImage->texture )
+					.setDepthAttachment( globalImages->currentDepthImage->texture ) );
+		}
+	}
 
 	globalFramebuffers.taaResolvedFBO = new Framebuffer( "_taaResolved",
 			nvrhi::FramebufferDesc()

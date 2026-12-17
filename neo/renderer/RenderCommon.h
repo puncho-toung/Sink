@@ -41,6 +41,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "Font.h"
 #include "Framebuffer.h"
 
+extern idCVar r_motionBlur;
+
 // maximum texture units
 const int MAX_PROG_TEXTURE_PARMS	= 20;
 
@@ -313,6 +315,7 @@ class idRenderEntityLocal : public idRenderEntity
 {
 public:
 	idRenderEntityLocal();
+	virtual ~idRenderEntityLocal();
 	bool transitionInteractionMember = false;
 
 	virtual void			FreeRenderEntity();
@@ -370,6 +373,26 @@ public:
 	idInteraction* 			firstInteraction;		// doubly linked list
 	idInteraction* 			lastInteraction;
 	entitySurfLights_t* 	surfLights;				// track F ( F7 ): each surface's lights, while any has one ( Interaction.cpp )
+
+	// Track A.5: previous main-view rigid model transform tracking (in absolute world coords, like entityDef->modelMatrix)
+	float					prevModelMatrix[16] = {};
+	float					stagedModelMatrix[16] = {};
+	int						prevModelFrame = -1;
+	int						stagedModelFrame = -1;
+	bool					hasPrevModelMatrix = false;
+	bool					hasStagedModelMatrix = false;
+
+	// Track A.5 (Phase 2): on-demand heap joint history for skinned MD5/glTF motion vectors
+	idJointMat*				prevJoints = NULL;
+	idJointMat*				stagedJoints = NULL;
+	int						prevJointCap = 0;
+	int						stagedJointCap = 0;
+	int						prevJointCount = 0;
+	int						stagedJointCount = 0;
+	int						prevJointFrame = -1;
+	int						stagedJointFrame = -1;
+
+	void					FreeJointHistory();
 
 	bool					needsPortalSky;
 };
@@ -669,6 +692,11 @@ struct viewEntity_t
 
 	idRenderMatrix			mvp;
 	idRenderMatrix			unjitteredMVP;			// no TAA subpixel jittering
+	float					prevModelMatrix[16];	// Track A.5: previous frame's absolute modelMatrix for rigid per-object MVs
+	bool					hasPrevModelMatrix;
+	bool					rigidMotionChanged;
+	vertCacheHandle_t		prevJointCache;			// Track A.5 (Phase 2): previous frame's joint matrices handle
+	bool					skinMotionChanged;
 
 	// parallelAddModels will build a chain of surfaces here that will need to
 	// be linked to the lights or added to the drawsurf list in a serial code section
@@ -2233,6 +2261,7 @@ extern idCVar r_taaClampingFactor;
 extern idCVar r_taaNewFrameWeight;
 extern idCVar r_taaMaxRadiance;
 extern idCVar r_taaMotionVectors;
+extern idCVar r_objectMotionVectors;
 // ---- TAA REPAIR ----
 extern idCVar r_taaClampCenter;
 extern idCVar r_taaMotionFrameWeight;
@@ -3088,12 +3117,15 @@ struct gxBufferBinding_t
 {
 	nvrhi::BufferHandle	vertexBuffer;
 	nvrhi::BufferHandle	indexBuffer;
+	nvrhi::BufferHandle	prevVertexBuffer;
 	uint32				vertexOffset = 0;
 	uint32				indexOffset = 0;
+	uint32				prevVertexOffset = 0;
 	uint32				numVerts = 0;
 	uint32				numIndexes = 0;
 	uint32				vertexStride = 0;
 	bool				index32Bit = false;
+	bool				hasPrevVertexBuffer = false;
 };
 typedef bool ( *gxPreViewSimCallback_t )( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, void* userData );
 uint16						R_GxRegisterBuffer( const gxBufferBinding_t& binding );

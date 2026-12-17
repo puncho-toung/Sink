@@ -81,6 +81,13 @@ static bool GxValidateBinding( const gxBufferBinding_t& binding )
 	{
 		return false;
 	}
+	if( binding.hasPrevVertexBuffer )
+	{
+		if( binding.prevVertexBuffer.Get() == nullptr || ( binding.prevVertexOffset % sizeof( idDrawVert ) ) != 0 )
+		{
+			return false;
+		}
+	}
 	return true;
 }
 

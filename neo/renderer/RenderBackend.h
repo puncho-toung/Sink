@@ -59,6 +59,9 @@ class PprPass;
 class SsrRtPass;
 class idRenderWorldLocal;
 
+extern idCVar r_msaaDepthResolve;
+extern idCVar r_msaaDepthResolveDebug;
+
 struct tmu_t
 {
 	unsigned int	current2DMap;
@@ -192,6 +195,11 @@ public:
 	static void			ImGui_RenderDrawLists( ImDrawData* draw_data );
 
 	bool				ResolveDrawSurfBuffers( const drawSurf_t* surf, nvrhi::IBuffer*& outVB, uint& outVOffset, nvrhi::IBuffer*& outIB, uint& outIOffset, nvrhi::Format& outIndexFormat ) const;
+	bool				ResolveJointBufferHandle( vertCacheHandle_t jointHandle, nvrhi::IBuffer*& outBuffer, uint& outOffset ) const;
+	bool				HasValidMotionHistory() const
+	{
+		return !viewHistoryCut && prevViewsValid;
+	}
 	void				DrawElementsWithCounters( const drawSurf_t* surf, bool shadowCounter = false );
 	void				ResetGraphicsStateCache();
 	void				DropBindingSets();
@@ -408,6 +416,7 @@ public:
 	// multisampled targets ( the G-buffer's, the stage loop's glow framebuffer and the fog's sky mask pick theirs by it ) ----
 	int					msaaLastSamples;
 	bool				msaaLastSeeded;
+	bool				msaaLastDepthResolved;
 	bool				msaaActive;
 	// ---- END TRACK J ----
 
@@ -526,6 +535,7 @@ private:
 	// program. All three are set at the start of every view and are false in every view that is not the main view ----
 	SsrPass*						ssrPass;
 	SsrRtPass*						ssrRtPass;
+	friend class SsrRtPass;
 	bool							ssrRtDebugOverlay;
 	bool							ssrView;
 	bool							ssrCensusView;
@@ -628,9 +638,12 @@ private:
 	nvrhi::ShaderHandle				msaaResolveVS;
 	nvrhi::ShaderHandle				msaaResolvePS[3][2];
 	nvrhi::ShaderHandle				msaaCopyPS[3][2];			// [count][r_msaaCopy: 0 sample 0, 1 the plain mean]
+	nvrhi::ShaderHandle				msaaDepthResolvePS[3];		// Track B.1a: [count]
 	nvrhi::BindingLayoutHandle		msaaResolveLayout;
+	nvrhi::BindingLayoutHandle		msaaDepthResolveLayout;
 	nvrhi::GraphicsPipelineHandle	msaaResolvePipeline[3][2];
 	nvrhi::GraphicsPipelineHandle	msaaCopyPipeline[3][2];
+	nvrhi::GraphicsPipelineHandle	msaaDepthResolvePipeline[3];
 	int								ssrColorPrebuiltMips;			// Wave 5B (M6): mips already written into _ssrColor this view (0 or 4)
 	bool							ssrColorCapturedPreTrans;		// pre-translucent _ssrColor captured after VolumetricFogPass::Apply
 	bool							pprPrevCapturedPreTrans;		// pre-translucent _pprPrevColor captured after VolumetricFogPass::Apply
@@ -639,7 +652,9 @@ private:
 	// reloadShaders ), and its plain resolve's line is printed once for each such failure ( the Fable review of phase B, 7 )
 	bool							msaaResolvePipelineFailed[3][2];
 	bool							msaaCopyPipelineFailed[3][2];
+	bool							msaaDepthResolvePipelineFailed[3];
 	Framebuffer*					msaaCopyTarget;				// the framebuffer msaaCopyPipeline was made for
+	Framebuffer*					msaaDepthResolveTarget;		// the framebuffer msaaDepthResolvePipeline was made for
 	// GLS_COLORMASK | GLS_ALPHAMASK while a multisampled main view's single-sampled prepass draws ( it is kept for its depth
 	// alone: the colour resolve overwrites the view's _currentRenderHDR before anything reads it ), else 0; the depth fill's
 	// draws take it into their state ( FillDepthBufferFast, FillDepthBufferGeneric )
@@ -656,11 +671,45 @@ private:
 	void							MsaaClearCaches();
 	void							MsaaCopyColor( const viewDef_t* _viewDef, Framebuffer* target );
 	void							MsaaResolveColor( const viewDef_t* _viewDef );
+	bool							MsaaResolveDepth( const viewDef_t* _viewDef );
 	bool							CanFuseSsrColor( nvrhi::ITexture* frame, const viewDef_t* _viewDef ) const;
 	void							BuildHierarchicalDepth();
 	bool							MotionVectorsWanted() const;
 	void							DrawMotionVectorMask();
 	// ---- END TRACK J ----
+	// ---- Track A.5: per-object motion vectors (0: rigid, 1: skinned, 2: cloth dual-stream; lazily created per mode x cull) ----
+	static const int				OBJ_MV_NUM_MODES = 3;
+	static const int				OBJ_MV_MAX_SKINNED_BINDING_SETS = 16;
+	struct objMvSkinnedBinding_t
+	{
+		nvrhi::IBuffer*				currBuffer;
+		nvrhi::IBuffer*				prevBuffer;
+		nvrhi::BindingSetHandle		bindingSet;
+	};
+	bool							objMvSharedTried;
+	bool							objMvSharedFailed;
+	nvrhi::ShaderHandle				objMvPS;
+	nvrhi::BufferHandle				objMvCB;
+	bool							objMvModeTried[OBJ_MV_NUM_MODES];
+	bool							objMvModeFailed[OBJ_MV_NUM_MODES];
+	nvrhi::ShaderHandle				objMvVS[OBJ_MV_NUM_MODES];
+	nvrhi::InputLayoutHandle		objMvInputLayout[OBJ_MV_NUM_MODES];
+	nvrhi::BindingLayoutHandle		objMvSimpleLayout;
+	nvrhi::BindingSetHandle			objMvSimpleBindingSet;
+	nvrhi::BindingLayoutHandle		objMvSkinnedLayout;
+	objMvSkinnedBinding_t			objMvSkinnedBindings[OBJ_MV_MAX_SKINNED_BINDING_SETS];
+	int								objMvNumSkinnedBindings;
+	int								objMvSkinnedNextEvict;
+	nvrhi::GraphicsPipelineHandle	objMvPipelines[OBJ_MV_NUM_MODES][3];	// [mode][cullIdx: 0=front, 1=back, 2=two-sided]
+	bool							objMvPipelineFailed[OBJ_MV_NUM_MODES][3];
+	Framebuffer*					objMvPipelineTarget;
+	void							ObjMvClearCaches();
+	bool							ObjMvEnsureShared();
+	bool							ObjMvEnsureMode( int mode );
+	nvrhi::IBindingSet*				ObjMvGetSkinnedBindingSet( nvrhi::IBuffer* currJointBuf, nvrhi::IBuffer* prevJointBuf );
+	nvrhi::IGraphicsPipeline*		ObjMvGetPipeline( int mode, int cullIdx, Framebuffer* target );
+	void							DrawObjectMotionVectors();
+	// ---- END Track A.5 ----
 	// ---- TRACK S: shadow cache members ----
 	nvrhi::ShaderHandle				shadowCacheCopyVS;
 	nvrhi::ShaderHandle				shadowCacheCopyPS;

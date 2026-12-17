@@ -28,6 +28,8 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #include "BRDF.inc.hlsl"
 #include "emitter.inc.hlsl"
 #include "lightkeys.inc.hlsl"
+#include "lightlists.inc.hlsl"
+#include "vogel.inc.hlsl"
 #include "froxel_fog.inc.hlsl"
 #include "builtin/rt/ssr_rt_common.inc.hlsl"
 
@@ -79,12 +81,16 @@ StructuredBuffer<rtDualLayer_t>	t_DynDualLayers	: register( t34 VK_DESCRIPTOR_SE
 Texture2D<float4>				t_Chain			: register( t35 VK_DESCRIPTOR_SET( 0 ) );	// _ssrColor: last frame's picture, 6 levels ( read only when shadeParms.w holds 2: RtScreenBounce )
 StructuredBuffer<rtLightCull_t>	t_RtLightCull	: register( t36 VK_DESCRIPTOR_SET( 0 ) );
 StructuredBuffer<rtVertex_t>	t_AnimVertexes	: register( t37 VK_DESCRIPTOR_SET( 0 ) );
+StructuredBuffer<shadowRow_t>	t_ShadowRows	: register( t38 VK_DESCRIPTOR_SET( 0 ) );
+Texture2D						t_ShadowAtlas	: register( t39 VK_DESCRIPTOR_SET( 0 ) );
+Texture2D						t_ShadowCacheAtlas : register( t40 VK_DESCRIPTOR_SET( 0 ) );
 #define NUM_RADIANCE_MIPS 10
 
 SamplerState					s_Material		: register( s0 VK_DESCRIPTOR_SET( 0 ) );
 SamplerState					s_LightBorder	: register( s1 VK_DESCRIPTOR_SET( 0 ) );
 SamplerState					s_LinearClamp	: register( s2 VK_DESCRIPTOR_SET( 0 ) );
 SamplerState					s_ZeroAlpha		: register( s3 VK_DESCRIPTOR_SET( 0 ) );
+SamplerComparisonState			s_ShadowCompare	: register( s4 VK_DESCRIPTOR_SET( 0 ) );
 
 VK_IMAGE_FORMAT( "rgba16f" ) RWTexture2D<float4> u_Trace : register( u0 VK_DESCRIPTOR_SET( 0 ) );
 VK_IMAGE_FORMAT( "rgba8" )   RWTexture2D<float4> u_Debug : register( u1 VK_DESCRIPTOR_SET( 0 ) );
@@ -644,6 +650,171 @@ bool RtLightCullReachesInstance( uint lightIdx, rtLightCull_t lc, rtInstanceData
 		return wordIdx < words && ( t_LightAreas[lightIdx * words + wordIdx] & ( 1u << ( singleArea & 31u ) ) ) != 0u;
 	}
 	return RtLightReachesInstance( lightIdx, inst );
+}
+
+uint RtPointLightFace( float3 toLight )
+{
+	float best = -toLight.x;
+	uint face = 0u;
+	if( toLight.x > best )
+	{
+		best = toLight.x;
+		face = 1u;
+	}
+	if( -toLight.y > best )
+	{
+		best = -toLight.y;
+		face = 2u;
+	}
+	if( toLight.y > best )
+	{
+		best = toLight.y;
+		face = 3u;
+	}
+	if( -toLight.z > best )
+	{
+		best = -toLight.z;
+		face = 4u;
+	}
+	if( toLight.z > best )
+	{
+		best = toLight.z;
+		face = 5u;
+	}
+	return face;
+}
+
+bool RtTryAtlasShadow( rtLight_t L, float3 hitPos, float3 worldGeomN, float3 toLight, float3 Lvec, int2 pixel, out float outShadow )
+{
+	outShadow = 1.0;
+	if( ( uint( g_Rt.shadeParms.w + 0.5 ) & 4u ) == 0u )
+	{
+		return false;
+	}
+	if( L.boundsMin.w < -0.5 )
+	{
+		return false;
+	}
+	const uint atlasFlags = uint( L.boundsMax.w + 0.5 );
+	if( ( atlasFlags & 1u ) == 0u )
+	{
+		return false;
+	}
+
+	// Frontend drops casters whose shadow bounds miss the main view frustum, so only
+	// frustum-interior hits are guaranteed complete shadow coverage in the raster atlas.
+	const float4 viewClip = SsrRtClip( g_Ssr, hitPos );
+	if( viewClip.w < g_Ssr.eye.w || abs( viewClip.x ) > viewClip.w || abs( viewClip.y ) > viewClip.w || viewClip.z < 0.0 )
+	{
+		return false;
+	}
+
+	uint row = uint( L.boundsMin.w + 0.5 );
+	const bool parallel = ( atlasFlags & 2u ) != 0u;
+	if( parallel )
+	{
+		const uint cascades = uint( g_Rt.shadowBias.z + 0.5 );
+		if( cascades == 0u )
+		{
+			return false;
+		}
+		const float viewDepth = viewClip.w;
+		uint c = 0u;
+		while( c + 1u < cascades && viewDepth >= t_ShadowRows[row + c].atlasRect.w )
+		{
+			c++;
+		}
+		row += c;
+		if( viewDepth > t_ShadowRows[row].atlasRect.w )
+		{
+			return false;
+		}
+	}
+	else if( ( atlasFlags & 4u ) != 0u )
+	{
+		row += RtPointLightFace( toLight );
+	}
+
+	const shadowRow_t R = t_ShadowRows[row];
+	if( R.atlasRect.z < 0.0 )
+	{
+		return false;
+	}
+
+	const float gdotL = dot( worldGeomN, Lvec );
+	const float3 Pshadow = hitPos + worldGeomN * ( ( gdotL > 0.0 ) ? g_Rt.rtParms1.x : 0.0 );
+	const float4 P4 = float4( Pshadow, 1.0 );
+	float4 proj;
+	proj.x = dot( P4, R.worldToShadow[0] );
+	proj.y = dot( P4, R.worldToShadow[1] );
+	proj.z = dot( P4, R.worldToShadow[2] );
+	proj.w = dot( P4, R.worldToShadow[3] );
+	if( proj.w <= 1e-6 )
+	{
+		return false;
+	}
+	const float3 coord = proj.xyz / proj.w;
+	if( coord.z <= 0.0 || coord.z >= 1.0 )
+	{
+		return false;
+	}
+
+	const bool useCache = ( R.atlasRect.x >= 1.5 );
+	const float2 rectOrigin = float2( useCache ? ( R.atlasRect.x - 2.0 ) : R.atlasRect.x, R.atlasRect.y );
+	const float texelSize = useCache ? g_Rt.shadowFilter.z : g_Rt.shadowFilter.y;
+	const float clampPad = 0.55 * texelSize;
+	if( R.atlasRect.z <= 2.0 * clampPad )
+	{
+		return false;
+	}
+	const float2 atlasUV = coord.xy * R.atlasRect.z + rectOrigin;
+	const float2 tileMin = rectOrigin + clampPad;
+	const float2 tileMax = rectOrigin + R.atlasRect.z - clampPad;
+	if( any( atlasUV < tileMin ) || any( atlasUV > tileMax ) )
+	{
+		return false;
+	}
+
+	const float receiver = coord.z * ( parallel ? g_Rt.shadowBias.x : g_Rt.shadowBias.y );
+	const float desiredSamples = ( L.spotDir.x > 0.0 ) ? L.spotDir.x : g_Rt.shadowFilter.x;
+	const float stepScale = ( L.spotDir.w > 0.0 ) ? L.spotDir.w : 1.0;
+	const float filterStep = texelSize * g_Rt.shadowFilter.w * stepScale;
+	float shadow = 0.0;
+	if( desiredSamples <= 1.5 || filterStep <= 0.0 )
+	{
+		shadow = useCache
+			? t_ShadowCacheAtlas.SampleCmpLevelZero( s_ShadowCompare, atlasUV, receiver )
+			: t_ShadowAtlas.SampleCmpLevelZero( s_ShadowCompare, atlasUV, receiver );
+	}
+	else
+	{
+		const float ign = frac( 52.9829189 * frac( dot( float2( pixel ), float2( 0.06711056, 0.00583715 ) ) ) );
+		float sinPhi, cosPhi;
+		sincos( ign * 6.2831853, sinPhi, cosPhi );
+		if( useCache )
+		{
+			[unroll]
+			for( uint si = 0u; si < 4u; ++si )
+			{
+				const float2 tapUV = clamp( atlasUV + VogelDiskOffset( si, 0.5, sinPhi, cosPhi ) * filterStep, tileMin, tileMax );
+				shadow += t_ShadowCacheAtlas.SampleCmpLevelZero( s_ShadowCompare, tapUV, receiver );
+			}
+		}
+		else
+		{
+			[unroll]
+			for( uint si = 0u; si < 4u; ++si )
+			{
+				const float2 tapUV = clamp( atlasUV + VogelDiskOffset( si, 0.5, sinPhi, cosPhi ) * filterStep, tileMin, tileMax );
+				shadow += t_ShadowAtlas.SampleCmpLevelZero( s_ShadowCompare, tapUV, receiver );
+			}
+		}
+		shadow *= 0.25;
+	}
+
+	const float fade = parallel ? g_Rt.shadowBias.w : R.atlasRect.w;
+	outShadow = saturate( max( shadow, fade ) );
+	return true;
 }
 
 bool RtShadowRay( float3 shadowOrigin, float3 Ldir, float maxDist, uint lightId )
@@ -1600,7 +1771,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 					diffLight *= saturate( 1.0 - F );
 				}
 				const float microShadow = ( microCone > 0.0 ) ? LK_MicroShadow( microCone, vdotN, ldotN, g_Rt.shadeParms.x ) : 1.0;
-				const float3 contrib = ( diffLight + specLight ) * ( facingGate * microShadow ) * lightColor * vcolMod;
+				float3 contrib = ( diffLight + specLight ) * ( facingGate * microShadow ) * lightColor * vcolMod;
 				if( max( contrib.r, max( contrib.g, contrib.b ) ) < 0.002 )
 				{
 					continue;
@@ -1608,27 +1779,39 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 
 				if( ( L.meta.x & RT_LIGHT_SHADOWS ) != 0u )
 				{
-					const float grazingLift = ( gdotL < 0.0 ) ? ( -gdotL * 16.0 ) : 0.0;
-					const float3 shadowOffset = worldGeomN * ( g_Rt.rtParms1.y + grazingLift );
-					const float3 shadowOrigin = hitPos + shadowOffset;
-					float maxSDist;
-					if( parallel )
+					float atlasShadow = 1.0;
+					if( RtTryAtlasShadow( L, hitPos, worldGeomN, toLight, Lvec, pixel, atlasShadow ) )
 					{
-						maxSDist = RtRayBoxExit( shadowOrigin, Lvec, L.boundsMin.xyz, L.boundsMax.xyz );
+						if( atlasShadow <= 0.001 )
+						{
+							continue;
+						}
+						contrib *= atlasShadow;
 					}
 					else
 					{
-						float endMargin = g_Rt.rtParms1.y;
-						if( isPointLight )
+						const float grazingLift = ( gdotL < 0.0 ) ? ( -gdotL * 16.0 ) : 0.0;
+						const float3 shadowOffset = worldGeomN * ( g_Rt.rtParms1.y + grazingLift );
+						const float3 shadowOrigin = hitPos + shadowOffset;
+						float maxSDist;
+						if( parallel )
 						{
-							const float dom = max( max( abs( Lvec.x ), abs( Lvec.y ) ), max( abs( Lvec.z ), 1e-4 ) );
-							endMargin = max( endMargin, ( 8.0 / 0.999 ) / dom );
+							maxSDist = RtRayBoxExit( shadowOrigin, Lvec, L.boundsMin.xyz, L.boundsMax.xyz );
 						}
-						maxSDist = max( lightDist - dot( shadowOffset, Lvec ) - endMargin, 0.0 );
-					}
-					if( !RtShadowRay( shadowOrigin, Lvec, maxSDist, L.meta.y ) )
-					{
-						continue;
+						else
+						{
+							float endMargin = g_Rt.rtParms1.y;
+							if( isPointLight )
+							{
+								const float dom = max( max( abs( Lvec.x ), abs( Lvec.y ) ), max( abs( Lvec.z ), 1e-4 ) );
+								endMargin = max( endMargin, ( 8.0 / 0.999 ) / dom );
+							}
+							maxSDist = max( lightDist - dot( shadowOffset, Lvec ) - endMargin, 0.0 );
+						}
+						if( !RtShadowRay( shadowOrigin, Lvec, maxSDist, L.meta.y ) )
+						{
+							continue;
+						}
 					}
 				}
 

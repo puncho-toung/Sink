@@ -624,10 +624,19 @@ void idRenderWorldLocal::UpdateEntityDef( qhandle_t entityHandle, const renderEn
 		if( def->parms.hModel == re->hModel )
 		{
 			R_FreeEntityDefDerivedData( def, true, true );
+			if( ( re->joints == NULL || re->numJoints <= 0 ) && ( def->prevJoints != NULL || def->stagedJoints != NULL ) )
+			{
+				def->FreeJointHistory();
+			}
 		}
 		else
 		{
 			R_FreeEntityDefDerivedData( def, false, false );
+			def->prevModelFrame = -1;
+			def->stagedModelFrame = -1;
+			def->hasPrevModelMatrix = false;
+			def->hasStagedModelMatrix = false;
+			def->FreeJointHistory();
 		}
 	}
 	else
@@ -693,6 +702,7 @@ void idRenderWorldLocal::FreeEntityDef( qhandle_t entityHandle )
 	R_VolumetricFogCasterChanged( def );
 	// ---- END TRACK V ----
 	R_FreeEntityDefDerivedData( def, false, false );
+	def->FreeJointHistory();
 
 	// if we are playing a demo, these will have been freed
 	// in R_FreeEntityDefDerivedData(), otherwise the gui

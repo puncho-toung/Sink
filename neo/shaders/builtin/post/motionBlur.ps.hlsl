@@ -89,6 +89,7 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	if( prevClipPos.w <= 0 )
 	{
+		discard;
 		return;
 	}
 
@@ -97,15 +98,16 @@ void main( PS_IN fragment, out PS_OUT result )
 	prevTexCoord.x = 0.5 + ( prevClipPos.x / prevClipPos.w ) * 0.5;
 	prevTexCoord.y = 0.5 - ( prevClipPos.y / prevClipPos.w ) * 0.5;
 
-	// sample along the line from prevTexCoord to fragment.texcoord0
-
-	float2 delta = ( fragment.texcoord0 - prevTexCoord );
+	// sample along the line from prevTexCoord to unjittered current screen coord
+	float2 currTexCoord = fragment.texcoord0 - pc.rpScreenCorrectionFactor.zw;
+	float2 delta = ( currTexCoord - prevTexCoord );
 
 #if VECTORS_ONLY
 	float2 prevWindowPos = prevTexCoord * pc.rpWindowCoord.zw;
+	float2 currWindowPos = fragment.texcoord0 * pc.rpWindowCoord.zw - pc.rpScreenCorrectionFactor.xy;
 
-	float2 deltaPos = prevWindowPos - fragment.position.xy;
-	float2 deltaUV = prevTexCoord - fragment.texcoord0;
+	float2 deltaPos = prevWindowPos - currWindowPos;
+	float2 deltaUV = prevTexCoord - currTexCoord;
 
 	result.color = float4( deltaPos, 0.0, 1.0 );
 #else

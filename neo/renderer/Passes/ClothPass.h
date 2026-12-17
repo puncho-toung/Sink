@@ -76,6 +76,11 @@ private:
 		int					uploadedRows;
 		int					lastSimFrame;
 		int					lastSimTimeMs;
+		int					lastWriteBank;
+		int					lastWriteFrame;
+		uint32				lastVertOffsetFront;
+		uint32				lastVertOffsetBack;
+		uint32				lastNumVerts;
 		float				previousH;
 		idVec3				lastOrigin;
 		idMat3				lastAxis;

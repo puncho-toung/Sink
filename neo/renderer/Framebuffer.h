@@ -157,6 +157,7 @@ struct globalFramebuffers_t
 	Framebuffer*				ldrFBO;
 	Framebuffer*				postProcFBO; // HDR16 used by 3D effects like heatHaze
 	Framebuffer*				taaMotionVectorsFBO;
+	Framebuffer*				taaMotionVectorsDepthFBO;
 	Framebuffer*				taaResolvedFBO;
 	Framebuffer*				envprobeFBO;
 	Framebuffer*				glowFBO[MAX_GLOW_BUFFERS];	// unused
