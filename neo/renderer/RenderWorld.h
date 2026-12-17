@@ -36,6 +36,9 @@ If you have questions concerning this license or the applicable additional terms
 // ---- TRACK M ( WP-M1b ): placed fog volumes ( renderMedia_t ) ----
 #include "MediaVolume.h"
 // ---- TRACK M end ----
+// ---- WP-SPRITE-FX ( Stage 4 ): placeable 3D FX volumes & 2-slot HDR FX sandwich ----
+#include "FxVolume.h"
+// ---- END WP-SPRITE-FX ----
 
 /*
 ===============================================================================
@@ -428,6 +431,7 @@ const int RDF_IRRADIANCE	= BIT( 2 ); // render into 256^2 HDR render target for 
 const int RDF_UNDERWATER	= BIT( 3 ); // TODO enable automatic underwater caustics and fog
 const int RDF_MAINVIEW		= BIT( 4 ); // the player's main 3D view: the only view that stores previous-frame state (motion vectors, TAA history)
 const int RDF_NOFOG			= BIT( 5 ); // no froxel fog in this view ( the portal sky view ); set by the game
+const int RDF_PORTALSKY		= BIT( 6 ); // portal sky capture view: copies linear HDR into _portalSkyRender without TAA/tonemap
 
 typedef struct renderView_s
 {
@@ -569,6 +573,14 @@ public:
 		AddFieldEvent( ev );
 	}
 	// ---- TRACK M end ----
+
+	// ---- WP-SPRITE-FX ( Stage 4 ): placeable 3D FX volumes ( FxVolume.h ); client-only, never saved ----
+	virtual	qhandle_t		AddFxVolumeDef( const renderFxVolume_t* vol ) = 0;
+	virtual	void			UpdateFxVolumeDef( qhandle_t volHandle, const renderFxVolume_t* vol ) = 0;
+	virtual	void			FreeFxVolumeDef( qhandle_t volHandle ) = 0;
+	virtual const renderFxVolume_t* GetRenderFxVolume( qhandle_t volHandle ) const = 0;
+	virtual int				GetNumFxVolumeDefs() const = 0;
+	// ---- END WP-SPRITE-FX ----
 
 	// Force the generation of all light / surface interactions at the start of a level
 	// If this isn't called, they will all be dynamically generated

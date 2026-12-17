@@ -483,6 +483,14 @@ public:
 		// TRACK K ( WP-K5 ): and the trace and the resolve
 		return stats_backend.gpuSsrDepthMicroSec + stats_backend.gpuSsrColorMicroSec + stats_backend.gpuSsrTraceMicroSec + stats_backend.gpuSsrResolveMicroSec;
 	}
+	uint64		GetRendererGpuSsrColorPreTransMicroseconds() const
+	{
+		return stats_backend.c_ssrColorPreTrans ? stats_backend.gpuSsrColorMicroSec : 0;
+	}
+	const uint64*	GetRendererGpuSsrRtZoneMicroseconds() const
+	{
+		return stats_backend.gpuSsrRtZoneMicroSec;
+	}
 	// ---- TRACK K end ----
 	// ---- END X0 ----
 	// ---- TRACK J ( WP-J32 ): the shrink's block ----

@@ -200,7 +200,8 @@ static srfTriangles_t* R_CreateInteractionLightTris( const idRenderEntityLocal* 
 	// it is debatable if non-shadowing lights should light back faces. we aren't at the moment
 	// RB: now we do, so don't cull back faces if we have smooth shadowing enabled
 	if( r_lightAllBackFaces.GetBool() || light->lightShader->LightEffectsBackSides()
-			|| shader->ReceivesLightingOnBackSides() || ent->parms.noSelfShadow || ent->parms.noShadow )
+			|| shader->ReceivesLightingOnBackSides() || ent->parms.noSelfShadow || ent->parms.noShadow
+			|| ( ( ent->parms.entityFlags & RE_FLAG_GPU_CLOTH ) != 0 ) )
 	{
 		includeBackFaces = true;
 	}

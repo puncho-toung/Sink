@@ -138,7 +138,7 @@ bool FroxelSliceMaskAllows( Texture2D<uint4> sliceMask, uint3 froxelId )
 // neighbours ( the apply's filter reads the neighbouring columns ), and one slice more ( it reads the two slices round a
 // pixel's depth ). columns is the columns kernel's texture ( froxel_columns.cs.hlsl; V4: shared by the inject and the
 // media pass )
-float FroxelColumnReach( Texture2D<float2> columns, uint2 column )
+float FroxelColumnReach( Texture2D<float4> columns, uint2 column )
 {
 	return columns.Load( int3( column, 0 ) ).g;
 }

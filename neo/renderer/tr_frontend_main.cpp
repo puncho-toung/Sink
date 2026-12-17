@@ -1201,6 +1201,8 @@ void R_RenderView( viewDef_t* parms )
 	parms->shadowCacheView = NULL;
 	parms->lightListView = NULL;
 	parms->froxelView = NULL;
+	parms->fogMediaList = NULL;
+	parms->lightFroxelView = NULL;
 	parms->mediaView = NULL;		// TRACK M ( WP-M1b )
 	parms->mediaFallback = NULL;		// TRACK M ( WP-B1, review L-1 )
 	parms->mediaFallbackStamps = NULL;
@@ -1219,6 +1221,7 @@ void R_RenderView( viewDef_t* parms )
 	// ---- TRACK K ( WP-K4 ): set again by this view's own surfaces ( R_LinkDrawSurfToView ); a subview is a copy of its parent ----
 	parms->ssrSurfaces = false;
 	parms->ssrBlood = false;		// WP-K6
+	parms->ssrGlass = false;
 	parms->hasBumpyEnv2 = false;
 	parms->hasDecalNormals = false;
 	parms->hasDecalRoughness = false;
@@ -1227,6 +1230,7 @@ void R_RenderView( viewDef_t* parms )
 	parms->pprView = NULL;
 	parms->ssrRtView = NULL;
 	parms->hasSssSurfaces = false;
+	parms->hasFractalSurfaces = false;
 	parms->readsCurrentRender = false;
 	// ---- WP-J15 & WP-J25 ( Wave 4C ): reset per-view refract flags; preserve isRefractMirror set on subview parms ----
 	parms->hasRefractSurfaces = false;
@@ -1356,6 +1360,18 @@ void R_RenderView( viewDef_t* parms )
 	// ---- TRACK M ( WP-M1b ): the view's placed fog volumes, before the records, whose fog predicates ask for them ----
 	R_MediaVolumesCullView( tr.viewDef );
 	// ---- TRACK M end ----
+
+	// ---- TRACK L ( WP-L1 ): snapshot light-froxel eligibility, uniqueIds, and V4 media list once on frontend ----
+	R_LightFroxelPrepareView( tr.viewDef );
+	// ---- END TRACK L ----
+
+	// ---- WP-SPRITE-FX ( Stage 4 ): cull visible 3D FX volumes into viewDef->fxVolumes (0 B / 0 us idle) ----
+	R_FxVolumesCullView( tr.viewDef );
+	// ---- END WP-SPRITE-FX ----
+
+	// ---- GX1 / GX1-3: admit visible GPU cloth panels (nearest panel exempt from pixel cap) ----
+	R_ClothAdmitView( tr.viewDef );
+	// ---- END GX1 ----
 
 	R_NumberRecordLights();		// F1: numbers the lights that get a record ( a view with lists, or the fog's records )
 	R_VolumetricFogGatherLightGridAreas( tr.viewDef );	// WP-R5: up to 4 visible portal-area LightGrids for volumetric GI

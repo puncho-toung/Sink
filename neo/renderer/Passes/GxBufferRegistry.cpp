@@ -26,6 +26,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #pragma hdrstop
 
 #include <stddef.h>
+#include <memory>
 
 #include "renderer/RenderCommon.h"
 #include "sys/DeviceManager.h"
@@ -39,15 +40,20 @@ namespace
 {
 struct gxBufferSlot_t
 {
-	bool				active;
-	bool				pendingRelease;
-	uint64				releaseFrame;
+	bool				active = false;
+	bool				pendingRelease = false;
+	uint64				releaseFrame = 0;
 	gxBufferBinding_t	binding;
 };
 
-static idSysMutex			s_gxMutex;
-static gxBufferSlot_t		s_gxBindings[GX_MAX_BUFFER_HANDLES];
-static uint64				s_gxFrameCounter = 0;
+struct gxBufferRegistryState_t
+{
+	gxBufferSlot_t		slots[GX_MAX_BUFFER_HANDLES];
+	uint64				frameCounter = 0;
+};
+
+static idSysMutex				s_gxMutex;
+static gxBufferRegistryState_t	s_gxState;
 
 static const int MAX_PRE_VIEW_GPU_SIMS = 16;
 
@@ -62,7 +68,7 @@ static int					s_numPreViewSims = 0;
 
 static bool GxValidateBinding( const gxBufferBinding_t& binding )
 {
-	if( binding.vertexBuffer == nullptr || binding.indexBuffer == nullptr )
+	if( binding.vertexBuffer.Get() == nullptr || binding.indexBuffer.Get() == nullptr )
 	{
 		return false;
 	}
@@ -75,7 +81,97 @@ static bool GxValidateBinding( const gxBufferBinding_t& binding )
 	{
 		return false;
 	}
+	if( binding.hasPrevVertexBuffer )
+	{
+		if( binding.prevVertexBuffer.Get() == nullptr || ( binding.prevVertexOffset % sizeof( idDrawVert ) ) != 0 )
+		{
+			return false;
+		}
+	}
 	return true;
+}
+
+static uint16 GxRegisterBufferIn( gxBufferRegistryState_t& state, const gxBufferBinding_t& binding )
+{
+	if( !GxValidateBinding( binding ) )
+	{
+		common->Warning( "R_GxRegisterBuffer: invalid binding (vb=%p, ib=%p, stride=%u, voff=%u, ioff=%u, idx32=%d)",
+						 binding.vertexBuffer.Get(), binding.indexBuffer.Get(), binding.vertexStride,
+						 binding.vertexOffset, binding.indexOffset, ( int )binding.index32Bit );
+		return 0;
+	}
+
+	for( int i = 0; i < GX_MAX_BUFFER_HANDLES; i++ )
+	{
+		if( !state.slots[i].active && !state.slots[i].pendingRelease )
+		{
+			state.slots[i].active = true;
+			state.slots[i].pendingRelease = false;
+			state.slots[i].releaseFrame = 0;
+			state.slots[i].binding = binding;
+			return static_cast<uint16>( i + 1 );
+		}
+	}
+
+	common->Warning( "R_GxRegisterBuffer: registry full (%d handles)", GX_MAX_BUFFER_HANDLES );
+	return 0;
+}
+
+static bool GxUpdateBufferIn( gxBufferRegistryState_t& state, uint16 handle, const gxBufferBinding_t& binding )
+{
+	if( handle == 0 || handle > GX_MAX_BUFFER_HANDLES || !GxValidateBinding( binding ) )
+	{
+		return false;
+	}
+	gxBufferSlot_t& slot = state.slots[handle - 1];
+	if( !slot.active || slot.pendingRelease )
+	{
+		return false;
+	}
+	slot.binding = binding;
+	return true;
+}
+
+static void GxReleaseBufferIn( gxBufferRegistryState_t& state, uint16 handle )
+{
+	if( handle == 0 || handle > GX_MAX_BUFFER_HANDLES )
+	{
+		return;
+	}
+	gxBufferSlot_t& slot = state.slots[handle - 1];
+	if( slot.active && !slot.pendingRelease )
+	{
+		slot.pendingRelease = true;
+		slot.releaseFrame = state.frameCounter;
+	}
+}
+
+static bool GxGetBufferIn( const gxBufferRegistryState_t& state, uint16 handle, gxBufferBinding_t& outBinding )
+{
+	if( handle == 0 || handle > GX_MAX_BUFFER_HANDLES )
+	{
+		return false;
+	}
+	const gxBufferSlot_t& slot = state.slots[handle - 1];
+	if( !slot.active )
+	{
+		return false;
+	}
+	outBinding = slot.binding;
+	return true;
+}
+
+static void GxAdvanceFrameIn( gxBufferRegistryState_t& state )
+{
+	state.frameCounter++;
+	for( int i = 0; i < GX_MAX_BUFFER_HANDLES; i++ )
+	{
+		gxBufferSlot_t& slot = state.slots[i];
+		if( slot.pendingRelease && ( state.frameCounter - slot.releaseFrame ) >= NUM_FRAME_DATA )
+		{
+			slot = gxBufferSlot_t();
+		}
+	}
 }
 } // namespace
 
@@ -86,29 +182,8 @@ R_GxRegisterBuffer
 */
 uint16 R_GxRegisterBuffer( const gxBufferBinding_t& binding )
 {
-	if( !GxValidateBinding( binding ) )
-	{
-		common->Warning( "R_GxRegisterBuffer: invalid binding (vb=%p, ib=%p, stride=%u, voff=%u, ioff=%u, idx32=%d)",
-						 binding.vertexBuffer, binding.indexBuffer, binding.vertexStride,
-						 binding.vertexOffset, binding.indexOffset, ( int )binding.index32Bit );
-		return 0;
-	}
-
 	idScopedCriticalSection lock( s_gxMutex );
-	for( int i = 0; i < GX_MAX_BUFFER_HANDLES; i++ )
-	{
-		if( !s_gxBindings[i].active && !s_gxBindings[i].pendingRelease )
-		{
-			s_gxBindings[i].active = true;
-			s_gxBindings[i].pendingRelease = false;
-			s_gxBindings[i].releaseFrame = 0;
-			s_gxBindings[i].binding = binding;
-			return static_cast<uint16>( i + 1 );
-		}
-	}
-
-	common->Warning( "R_GxRegisterBuffer: registry full (%d handles)", GX_MAX_BUFFER_HANDLES );
-	return 0;
+	return GxRegisterBufferIn( s_gxState, binding );
 }
 
 /*
@@ -118,18 +193,8 @@ R_GxUpdateBuffer
 */
 bool R_GxUpdateBuffer( uint16 handle, const gxBufferBinding_t& binding )
 {
-	if( handle == 0 || handle > GX_MAX_BUFFER_HANDLES || !GxValidateBinding( binding ) )
-	{
-		return false;
-	}
 	idScopedCriticalSection lock( s_gxMutex );
-	gxBufferSlot_t& slot = s_gxBindings[handle - 1];
-	if( !slot.active || slot.pendingRelease )
-	{
-		return false;
-	}
-	slot.binding = binding;
-	return true;
+	return GxUpdateBufferIn( s_gxState, handle, binding );
 }
 
 /*
@@ -139,17 +204,8 @@ R_GxReleaseBuffer
 */
 void R_GxReleaseBuffer( uint16 handle )
 {
-	if( handle == 0 || handle > GX_MAX_BUFFER_HANDLES )
-	{
-		return;
-	}
 	idScopedCriticalSection lock( s_gxMutex );
-	gxBufferSlot_t& slot = s_gxBindings[handle - 1];
-	if( slot.active && !slot.pendingRelease )
-	{
-		slot.pendingRelease = true;
-		slot.releaseFrame = s_gxFrameCounter;
-	}
+	GxReleaseBufferIn( s_gxState, handle );
 }
 
 /*
@@ -159,18 +215,8 @@ R_GxGetBuffer
 */
 bool R_GxGetBuffer( uint16 handle, gxBufferBinding_t& outBinding )
 {
-	if( handle == 0 || handle > GX_MAX_BUFFER_HANDLES )
-	{
-		return false;
-	}
 	idScopedCriticalSection lock( s_gxMutex );
-	const gxBufferSlot_t& slot = s_gxBindings[handle - 1];
-	if( !slot.active )
-	{
-		return false;
-	}
-	outBinding = slot.binding;
-	return true;
+	return GxGetBufferIn( s_gxState, handle, outBinding );
 }
 
 /*
@@ -181,15 +227,7 @@ R_GxAdvanceFrame
 void R_GxAdvanceFrame()
 {
 	idScopedCriticalSection lock( s_gxMutex );
-	s_gxFrameCounter++;
-	for( int i = 0; i < GX_MAX_BUFFER_HANDLES; i++ )
-	{
-		gxBufferSlot_t& slot = s_gxBindings[i];
-		if( slot.pendingRelease && ( s_gxFrameCounter - slot.releaseFrame ) >= NUM_FRAME_DATA )
-		{
-			memset( &slot, 0, sizeof( slot ) );
-		}
-	}
+	GxAdvanceFrameIn( s_gxState );
 }
 
 /*
@@ -200,10 +238,13 @@ R_GxResetAll
 void R_GxResetAll()
 {
 	idScopedCriticalSection lock( s_gxMutex );
-	memset( s_gxBindings, 0, sizeof( s_gxBindings ) );
+	for( int i = 0; i < GX_MAX_BUFFER_HANDLES; i++ )
+	{
+		s_gxState.slots[i] = gxBufferSlot_t();
+	}
 	memset( s_preViewSims, 0, sizeof( s_preViewSims ) );
 	s_numPreViewSims = 0;
-	s_gxFrameCounter = 0;
+	s_gxState.frameCounter = 0;
 }
 
 /*
@@ -344,8 +385,8 @@ CONSOLE_COMMAND( gxSocketTest, "self-test H6 gxBufferHandle R32_UINT registry & 
 	}
 
 	gxBufferBinding_t badVtxOff = {};
-	badVtxOff.vertexBuffer = testVB.Get();
-	badVtxOff.indexBuffer = testIB.Get();
+	badVtxOff.vertexBuffer = testVB;
+	badVtxOff.indexBuffer = testIB;
 	badVtxOff.vertexOffset = 4;
 	badVtxOff.indexOffset = 0;
 	badVtxOff.numVerts = 3;
@@ -357,17 +398,19 @@ CONSOLE_COMMAND( gxSocketTest, "self-test H6 gxBufferHandle R32_UINT registry & 
 	badIdxOff.vertexOffset = 0;
 	badIdxOff.indexOffset = 2;
 
-	const bool alignRejectOk = ( R_GxRegisterBuffer( badVtxOff ) == 0 ) && ( R_GxRegisterBuffer( badIdxOff ) == 0 );
+	// Exercise the registry against an isolated instance so live handles and frameCounter are never disturbed
+	std::unique_ptr<gxBufferRegistryState_t> testState( new gxBufferRegistryState_t() );
+	const bool alignRejectOk = ( GxRegisterBufferIn( *testState, badVtxOff ) == 0 ) && ( GxRegisterBufferIn( *testState, badIdxOff ) == 0 );
 
 	gxBufferBinding_t binding = badVtxOff;
 	binding.vertexOffset = 0;
 	binding.indexOffset = 0;
 
-	const uint16 handle = R_GxRegisterBuffer( binding );
+	const uint16 handle = GxRegisterBufferIn( *testState, binding );
 	gxBufferBinding_t zeroGot = {};
 	gxBufferBinding_t got = {};
-	const bool regOk = ( handle != 0 ) && !R_GxGetBuffer( 0, zeroGot ) && R_GxGetBuffer( handle, got ) &&
-					   ( got.vertexBuffer == testVB.Get() ) && ( got.indexBuffer == testIB.Get() ) &&
+	const bool regOk = ( handle != 0 ) && !GxGetBufferIn( *testState, 0, zeroGot ) && GxGetBufferIn( *testState, handle, got ) &&
+					   ( got.vertexBuffer.Get() == testVB.Get() ) && ( got.indexBuffer.Get() == testIB.Get() ) &&
 					   ( got.vertexStride == sizeof( idDrawVert ) ) && got.index32Bit;
 
 	struct testSimState_t
@@ -403,17 +446,32 @@ CONSOLE_COMMAND( gxSocketTest, "self-test H6 gxBufferHandle R32_UINT registry & 
 			simRanOk = R_RunPreViewGpuSim( testCmd.Get(), NULL ) && simState.called;
 		}
 		testCmd->close();
+		dev->executeCommandList( testCmd );
+		dev->waitForIdle();
+		testCmd.Reset();
 	}
 	R_UnregisterPreViewGpuSim( testCallback, &simState );
 
-	R_GxReleaseBuffer( handle );
+	GxReleaseBufferIn( *testState, handle );
 	gxBufferBinding_t afterRelease = {};
-	const bool stillLiveOk = R_GxGetBuffer( handle, afterRelease ) && !R_GxUpdateBuffer( handle, binding );
+	const bool stillLiveOk = GxGetBufferIn( *testState, handle, afterRelease ) && !GxUpdateBufferIn( *testState, handle, binding );
 	for( uint32 f = 0; f < NUM_FRAME_DATA; f++ )
 	{
-		R_GxAdvanceFrame();
+		GxAdvanceFrameIn( *testState );
 	}
-	const bool reclaimedOk = !R_GxGetBuffer( handle, afterRelease );
+	const bool reclaimedOk = !GxGetBufferIn( *testState, handle, afterRelease );
+
+	testState.reset();
+	badVtxOff = gxBufferBinding_t();
+	badIdxOff = gxBufferBinding_t();
+	binding = gxBufferBinding_t();
+	zeroGot = gxBufferBinding_t();
+	got = gxBufferBinding_t();
+	afterRelease = gxBufferBinding_t();
+	testVB.Reset();
+	testIB.Reset();
+	dev->waitForIdle();
+	dev->runGarbageCollection();
 
 	const bool allPass = sizeOk && offsetOk && alignRejectOk && regOk && simRegOk && simRanOk && stillLiveOk && reclaimedOk;
 	common->Printf( "gxSocketTest: %s\n", allPass ? "PASS" : "FAIL" );

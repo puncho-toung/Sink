@@ -7,8 +7,16 @@
 #include "froxel_fog.inc.hlsl"
 
 // *INDENT-OFF*
+#if defined( USE_MSAA_DEPTH ) && USE_MSAA_DEPTH
+Texture2DMS<float> t_SceneDepth : register( t0 );		// per-sample MSAA depth buffer
+#else
 Texture2D<float> t_SceneDepth : register( t0 );		// mip 0 of the Hi-Z pyramid; the depth image where the pyramid is off
+#endif
+#if defined( USE_MSAA_SKY ) && USE_MSAA_SKY
+Texture2DMS<float> t_SkyMask : register( t1 );		// 1 where the view shows a sky surface (MSAA)
+#else
 Texture2D<float> t_SkyMask : register( t1 );		// 1 where the view shows a sky surface
+#endif
 
 struct PS_IN
 {
@@ -17,14 +25,27 @@ struct PS_IN
 };
 // *INDENT-ON*
 
-float4 main( PS_IN fragment ) : SV_Target
+float4 main( PS_IN fragment
+#if defined( USE_MSAA_DEPTH ) && USE_MSAA_DEPTH
+	, uint sampleIdx : SV_SampleIndex
+#endif
+) : SV_Target
 {
-	const int3 pixel = int3( int2( fragment.posClip.xy ), 0 );
-	const float depth = t_SceneDepth.Load( pixel ).r;
+	const int2 pix = int2( fragment.posClip.xy );
+#if defined( USE_MSAA_DEPTH ) && USE_MSAA_DEPTH
+	const float depth = t_SceneDepth.Load( pix, int( sampleIdx ) ).r;
+#else
+	const float depth = t_SceneDepth.Load( int3( pix, 0 ) ).r;
+#endif
 
 	float viewDepth = FroxelFogViewDepth( depth );
 	// a sky surface writes depth, but what it shows is infinitely far ( the pass's sky mask )
-	if( t_SkyMask.Load( pixel ).r > 0.5 )
+#if defined( USE_MSAA_SKY ) && USE_MSAA_SKY
+	const float sky = t_SkyMask.Load( pix, int( sampleIdx ) ).r;
+#else
+	const float sky = t_SkyMask.Load( int3( pix, 0 ) ).r;
+#endif
+	if( sky > 0.5 )
 	{
 		viewDepth = 1e30;
 	}

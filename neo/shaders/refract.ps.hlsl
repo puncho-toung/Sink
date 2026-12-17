@@ -106,10 +106,11 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float  projZOffset = pc.rpSlotParms.y;
 	const float2 frostMaxUV  = pc.rpSlotParms.zw;
 
-	const bool   isLiquid         = ( flagsMask & 1u ) != 0u;
-	const bool   hasFrostTex      = ( flagsMask & 2u ) != 0u;
-	const bool   hasDstAlphaStage = ( flagsMask & 4u ) != 0u;
-	const uint   debugMode        = ( flagsMask >> 4u ) & 7u;
+	const bool   isLiquid           = ( flagsMask & 1u ) != 0u;
+	const bool   hasFrostTex        = ( flagsMask & 2u ) != 0u;
+	const bool   hasDstAlphaStage   = ( flagsMask & 4u ) != 0u;
+	const bool   skipRefractFresnel = ( flagsMask & 8u ) != 0u;
+	const uint   debugMode          = ( flagsMask >> 4u ) & 7u;
 
 	const float  timeSec      = pc.rpAmbientColor.x;
 	const float2 sceneMinUV   = float2( pc.rpAmbientColor.y, pc.rpTexGen0T.x );
@@ -264,7 +265,8 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float ndotv = saturate( dot( n_vs, v_vs ) );
 	const float F = tir ? 1.0 : saturate( f0 + ( 1.0 - f0 ) * pow( 1.0 - ndotv, 5.0 ) );
 
-	float3 finalRgb = bgColor * absorb * ( 1.0 - F ) * ( 1.0 - saturate( user3.w ) );
+	const float T_scene = ( skipRefractFresnel ? 1.0 : ( 1.0 - F ) ) * ( 1.0 - saturate( user3.w ) );
+	float3 finalRgb = bgColor * absorb * T_scene;
 	float m = 0.0;
 
 #if USE_MIRROR
@@ -279,8 +281,17 @@ void main( PS_IN fragment, out PS_OUT result )
 #if USE_FROXEL_FOG
 		const float4 fog = FroxelFogSamplePixel( fragment.position.xy, zSurf );
 		mirrorRgb = mirrorRgb * fog.a + fog.rgb;
-#endif
+		const float3 T_total = absorb * T_scene;
+		finalRgb += mirrorRgb * ( F * m ) + max( 1.0 - T_total - F * m, 0.0 ) * fog.rgb;
+#else
 		finalRgb += mirrorRgb * ( F * m );
+#endif
+	}
+#elif USE_FROXEL_FOG
+	{
+		const float3 T_total = absorb * T_scene;
+		const float4 fog = FroxelFogSamplePixel( fragment.position.xy, zSurf );
+		finalRgb += ( 1.0 - T_total ) * fog.rgb;
 	}
 #endif
 

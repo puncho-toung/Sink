@@ -61,7 +61,9 @@ public:
 	static Framebuffer*		Find( const char* name );
 	static void				ResizeFramebuffers( bool reloadImages = true );
 	static void				ReloadImages();
+	static void				ReleaseSmaaBlend();
 	static nvrhi::IFramebuffer* CaptureTargetFBO( idImage* image, int width, int height, bool linearHdr = false );
+	static void				ReleaseCaptureTarget( idImage* image, bool purgeImage, bool dropBindings = true );
 
 	void					Bind();
 	bool					IsBound();
@@ -155,6 +157,7 @@ struct globalFramebuffers_t
 	Framebuffer*				ldrFBO;
 	Framebuffer*				postProcFBO; // HDR16 used by 3D effects like heatHaze
 	Framebuffer*				taaMotionVectorsFBO;
+	Framebuffer*				taaMotionVectorsDepthFBO;
 	Framebuffer*				taaResolvedFBO;
 	Framebuffer*				envprobeFBO;
 	Framebuffer*				glowFBO[MAX_GLOW_BUFFERS];	// unused
@@ -162,9 +165,10 @@ struct globalFramebuffers_t
 	Framebuffer*				gtaoMaskFBO;				// GTAO ( 2026-12-03 ): _gtaoMask against the prepass depth
 	Framebuffer*				csDepthFBO[MAX_HIERARCHICAL_ZBUFFERS];
 	Framebuffer*				geometryBufferFBO;
-	// ---- TRACK J ( WP-J32 ): SMAA's input and edges framebuffers removed ( plan row 367 ); smaaBlendFBO stays, the
-	// owner's "Only the image": the filmic and CRT passes copy the LDR picture into it ----
+	// ---- TRACK J ( WP-J32 ): SMAA's input and edges framebuffers removed ( plan row 367 ); _smaaBlend is lazy-allocated
+	// on first use by retro / CRT post-FX passes ( 0 B at default settings ) ----
 	Framebuffer*				smaaBlendFBO;
+	idImage*					smaaBlendImage;
 	// ---- END TRACK J ----
 	Framebuffer*				guiRenderTargetFBO;
 	Framebuffer*				accumFBO;

@@ -837,3 +837,522 @@ void idDxtDecoder::DecomposeImageDXT5( const byte* inBuf, byte* colorIndices, by
 	}
 }
 
+/*
+================================================================================================
+
+	BC7 ( BPTC unorm ) decoder
+
+	Khronos Data Format Specification, "BPTC Compressed Texture Image Formats" ( BC7 ), which is the same format as
+	D3D11's BC7. A 16-byte block holds a 128-bit little-endian bit stream read LSB first:
+
+		mode ( m zero bits and a one bit for mode m ), partition, rotation, index selection,
+		endpoints R ( all endpoints ), G, B, A, P-bits, primary indices, secondary indices
+
+================================================================================================
+*/
+
+struct bc7ModeInfo_t
+{
+	int		ns;		// number of subsets
+	int		pb;		// partition bits
+	int		rb;		// rotation bits
+	int		isb;	// index selection bits
+	int		cb;		// color bits per endpoint channel ( without P-bit )
+	int		ab;		// alpha bits per endpoint ( without P-bit ), 0 = opaque
+	int		epb;	// one P-bit per endpoint
+	int		spb;	// one P-bit per subset, shared by its two endpoints
+	int		ib;		// primary index bits
+	int		ib2;	// secondary index bits, 0 = none
+};
+
+static const bc7ModeInfo_t bc7ModeInfo[8] =
+{
+	//	ns	pb	rb	isb	cb	ab	epb	spb	ib	ib2
+	{	3,	4,	0,	0,	4,	0,	1,	0,	3,	0	},	// mode 0
+	{	2,	6,	0,	0,	6,	0,	0,	1,	3,	0	},	// mode 1
+	{	3,	6,	0,	0,	5,	0,	0,	0,	2,	0	},	// mode 2
+	{	2,	6,	0,	0,	7,	0,	1,	0,	2,	0	},	// mode 3
+	{	1,	0,	2,	1,	5,	6,	0,	0,	2,	3	},	// mode 4
+	{	1,	0,	2,	0,	7,	8,	0,	0,	2,	2	},	// mode 5
+	{	1,	0,	0,	0,	7,	7,	1,	0,	4,	0	},	// mode 6
+	{	2,	6,	0,	0,	5,	5,	1,	0,	2,	0	},	// mode 7
+};
+
+// interpolation weights for 2, 3 and 4 index bits
+static const int bc7Weights2[4] = { 0, 21, 43, 64 };
+static const int bc7Weights3[8] = { 0, 9, 18, 27, 37, 46, 55, 64 };
+static const int bc7Weights4[16] = { 0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64 };
+
+// subset of each texel ( row-major ) for the 64 two-subset partitions
+static const byte bc7Partition2[64][16] =
+{
+	{ 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1 },
+	{ 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1 },
+	{ 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1 },
+	{ 0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 1, 1, 1 },
+	{ 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 1 },
+	{ 0, 0, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1 },
+	{ 0, 0, 0, 1, 0, 0, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1 },
+	{ 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 1, 0, 1, 1, 1 },
+	{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 1 },
+	{ 0, 0, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 },
+	{ 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1 },
+	{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1 },
+	{ 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 },
+	{ 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1 },
+	{ 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 },
+	{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1 },
+	{ 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 0, 1, 1, 1, 1 },
+	{ 0, 1, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0 },
+	{ 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 0 },
+	{ 0, 1, 1, 1, 0, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0 },
+	{ 0, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0 },
+	{ 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 0 },
+	{ 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0 },
+	{ 0, 1, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 0, 1 },
+	{ 0, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0 },
+	{ 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0 },
+	{ 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0 },
+	{ 0, 0, 1, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1, 1, 0, 0 },
+	{ 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1, 0, 0, 0 },
+	{ 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0 },
+	{ 0, 1, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 1, 1, 1, 0 },
+	{ 0, 0, 1, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 1, 0, 0 },
+	{ 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1 },
+	{ 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1 },
+	{ 0, 1, 0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 0 },
+	{ 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 0, 0 },
+	{ 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0 },
+	{ 0, 1, 0, 1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1, 0 },
+	{ 0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 0, 0, 1 },
+	{ 0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1, 0, 0, 1, 0, 1 },
+	{ 0, 1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 0 },
+	{ 0, 0, 0, 1, 0, 0, 1, 1, 1, 1, 0, 0, 1, 0, 0, 0 },
+	{ 0, 0, 1, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 1, 0, 0 },
+	{ 0, 0, 1, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1, 1, 0, 0 },
+	{ 0, 1, 1, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 1, 1, 0 },
+	{ 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1 },
+	{ 0, 1, 1, 0, 0, 1, 1, 0, 1, 0, 0, 1, 1, 0, 0, 1 },
+	{ 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0 },
+	{ 0, 1, 0, 0, 1, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0 },
+	{ 0, 0, 1, 0, 0, 1, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0 },
+	{ 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 1, 1, 0, 0, 1, 0 },
+	{ 0, 0, 0, 0, 0, 1, 0, 0, 1, 1, 1, 0, 0, 1, 0, 0 },
+	{ 0, 1, 1, 0, 1, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 1 },
+	{ 0, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 0, 1, 0, 0, 1 },
+	{ 0, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0, 1, 1, 1, 0, 0 },
+	{ 0, 0, 1, 1, 1, 0, 0, 1, 1, 1, 0, 0, 0, 1, 1, 0 },
+	{ 0, 1, 1, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 1 },
+	{ 0, 1, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 0, 0, 1 },
+	{ 0, 1, 1, 1, 1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 1 },
+	{ 0, 0, 0, 1, 1, 0, 0, 0, 1, 1, 1, 0, 0, 1, 1, 1 },
+	{ 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1 },
+	{ 0, 0, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0 },
+	{ 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0 },
+	{ 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 0, 1, 1, 1 },
+};
+
+// subset of each texel ( row-major ) for the 64 three-subset partitions
+static const byte bc7Partition3[64][16] =
+{
+	{ 0, 0, 1, 1, 0, 0, 1, 1, 0, 2, 2, 1, 2, 2, 2, 2 },
+	{ 0, 0, 0, 1, 0, 0, 1, 1, 2, 2, 1, 1, 2, 2, 2, 1 },
+	{ 0, 0, 0, 0, 2, 0, 0, 1, 2, 2, 1, 1, 2, 2, 1, 1 },
+	{ 0, 2, 2, 2, 0, 0, 2, 2, 0, 0, 1, 1, 0, 1, 1, 1 },
+	{ 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 1, 1, 2, 2 },
+	{ 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 2, 2, 0, 0, 2, 2 },
+	{ 0, 0, 2, 2, 0, 0, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1 },
+	{ 0, 0, 1, 1, 0, 0, 1, 1, 2, 2, 1, 1, 2, 2, 1, 1 },
+	{ 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2 },
+	{ 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2 },
+	{ 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2 },
+	{ 0, 0, 1, 2, 0, 0, 1, 2, 0, 0, 1, 2, 0, 0, 1, 2 },
+	{ 0, 1, 1, 2, 0, 1, 1, 2, 0, 1, 1, 2, 0, 1, 1, 2 },
+	{ 0, 1, 2, 2, 0, 1, 2, 2, 0, 1, 2, 2, 0, 1, 2, 2 },
+	{ 0, 0, 1, 1, 0, 1, 1, 2, 1, 1, 2, 2, 1, 2, 2, 2 },
+	{ 0, 0, 1, 1, 2, 0, 0, 1, 2, 2, 0, 0, 2, 2, 2, 0 },
+	{ 0, 0, 0, 1, 0, 0, 1, 1, 0, 1, 1, 2, 1, 1, 2, 2 },
+	{ 0, 1, 1, 1, 0, 0, 1, 1, 2, 0, 0, 1, 2, 2, 0, 0 },
+	{ 0, 0, 0, 0, 1, 1, 2, 2, 1, 1, 2, 2, 1, 1, 2, 2 },
+	{ 0, 0, 2, 2, 0, 0, 2, 2, 0, 0, 2, 2, 1, 1, 1, 1 },
+	{ 0, 1, 1, 1, 0, 1, 1, 1, 0, 2, 2, 2, 0, 2, 2, 2 },
+	{ 0, 0, 0, 1, 0, 0, 0, 1, 2, 2, 2, 1, 2, 2, 2, 1 },
+	{ 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 2, 2, 0, 1, 2, 2 },
+	{ 0, 0, 0, 0, 1, 1, 0, 0, 2, 2, 1, 0, 2, 2, 1, 0 },
+	{ 0, 1, 2, 2, 0, 1, 2, 2, 0, 0, 1, 1, 0, 0, 0, 0 },
+	{ 0, 0, 1, 2, 0, 0, 1, 2, 1, 1, 2, 2, 2, 2, 2, 2 },
+	{ 0, 1, 1, 0, 1, 2, 2, 1, 1, 2, 2, 1, 0, 1, 1, 0 },
+	{ 0, 0, 0, 0, 0, 1, 1, 0, 1, 2, 2, 1, 1, 2, 2, 1 },
+	{ 0, 0, 2, 2, 1, 1, 0, 2, 1, 1, 0, 2, 0, 0, 2, 2 },
+	{ 0, 1, 1, 0, 0, 1, 1, 0, 2, 0, 0, 2, 2, 2, 2, 2 },
+	{ 0, 0, 1, 1, 0, 1, 2, 2, 0, 1, 2, 2, 0, 0, 1, 1 },
+	{ 0, 0, 0, 0, 2, 0, 0, 0, 2, 2, 1, 1, 2, 2, 2, 1 },
+	{ 0, 0, 0, 0, 0, 0, 0, 2, 1, 1, 2, 2, 1, 2, 2, 2 },
+	{ 0, 2, 2, 2, 0, 0, 2, 2, 0, 0, 1, 2, 0, 0, 1, 1 },
+	{ 0, 0, 1, 1, 0, 0, 1, 2, 0, 0, 2, 2, 0, 2, 2, 2 },
+	{ 0, 1, 2, 0, 0, 1, 2, 0, 0, 1, 2, 0, 0, 1, 2, 0 },
+	{ 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 0, 0, 0, 0 },
+	{ 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0 },
+	{ 0, 1, 2, 0, 2, 0, 1, 2, 1, 2, 0, 1, 0, 1, 2, 0 },
+	{ 0, 0, 1, 1, 2, 2, 0, 0, 1, 1, 2, 2, 0, 0, 1, 1 },
+	{ 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 0, 0, 0, 0, 1, 1 },
+	{ 0, 1, 0, 1, 0, 1, 0, 1, 2, 2, 2, 2, 2, 2, 2, 2 },
+	{ 0, 0, 0, 0, 0, 0, 0, 0, 2, 1, 2, 1, 2, 1, 2, 1 },
+	{ 0, 0, 2, 2, 1, 1, 2, 2, 0, 0, 2, 2, 1, 1, 2, 2 },
+	{ 0, 0, 2, 2, 0, 0, 1, 1, 0, 0, 2, 2, 0, 0, 1, 1 },
+	{ 0, 2, 2, 0, 1, 2, 2, 1, 0, 2, 2, 0, 1, 2, 2, 1 },
+	{ 0, 1, 0, 1, 2, 2, 2, 2, 2, 2, 2, 2, 0, 1, 0, 1 },
+	{ 0, 0, 0, 0, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1 },
+	{ 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 2, 2, 2, 2 },
+	{ 0, 2, 2, 2, 0, 1, 1, 1, 0, 2, 2, 2, 0, 1, 1, 1 },
+	{ 0, 0, 0, 2, 1, 1, 1, 2, 0, 0, 0, 2, 1, 1, 1, 2 },
+	{ 0, 0, 0, 0, 2, 1, 1, 2, 2, 1, 1, 2, 2, 1, 1, 2 },
+	{ 0, 2, 2, 2, 0, 1, 1, 1, 0, 1, 1, 1, 0, 2, 2, 2 },
+	{ 0, 0, 0, 2, 1, 1, 1, 2, 1, 1, 1, 2, 0, 0, 0, 2 },
+	{ 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 2, 2, 2, 2 },
+	{ 0, 0, 0, 0, 0, 0, 0, 0, 2, 1, 1, 2, 2, 1, 1, 2 },
+	{ 0, 1, 1, 0, 0, 1, 1, 0, 2, 2, 2, 2, 2, 2, 2, 2 },
+	{ 0, 0, 2, 2, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 2, 2 },
+	{ 0, 0, 2, 2, 1, 1, 2, 2, 1, 1, 2, 2, 0, 0, 2, 2 },
+	{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 1, 1, 2 },
+	{ 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 1 },
+	{ 0, 2, 2, 2, 1, 2, 2, 2, 0, 2, 2, 2, 1, 2, 2, 2 },
+	{ 0, 1, 0, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2 },
+	{ 0, 1, 1, 1, 2, 0, 1, 1, 2, 2, 0, 1, 2, 2, 2, 0 },
+};
+
+// anchor texel of subset 1 for the two-subset partitions ( the anchor of subset 0 is always texel 0 )
+static const byte bc7Anchor2[64] =
+{
+	15, 15, 15, 15, 15, 15, 15, 15,
+	15, 15, 15, 15, 15, 15, 15, 15,
+	15,  2,  8,  2,  2,  8,  8, 15,
+	 2,  8,  2,  2,  8,  8,  2,  2,
+	15, 15,  6,  8,  2,  8, 15, 15,
+	 2,  8,  2,  2,  2, 15, 15,  6,
+	 6,  2,  6,  8, 15, 15,  2,  2,
+	15, 15, 15, 15, 15,  2,  2, 15,
+};
+
+// anchor texel of subset 1 for the three-subset partitions
+static const byte bc7Anchor3_2[64] =
+{
+	 3,  3, 15, 15,  8,  3, 15, 15,
+	 8,  8,  6,  6,  6,  5,  3,  3,
+	 3,  3,  8, 15,  3,  3,  6, 10,
+	 5,  8,  8,  6,  8,  5, 15, 15,
+	 8, 15,  3,  5,  6, 10,  8, 15,
+	15,  3, 15,  5, 15, 15, 15, 15,
+	 3, 15,  5,  5,  5,  8,  5, 10,
+	 5, 10,  8, 13, 15, 12,  3,  3,
+};
+
+// anchor texel of subset 2 for the three-subset partitions
+static const byte bc7Anchor3_3[64] =
+{
+	15,  8,  8,  3, 15, 15,  3,  8,
+	15, 15, 15, 15, 15, 15, 15,  8,
+	15,  8, 15,  3, 15,  8, 15,  8,
+	 3, 15,  6, 10, 15, 15, 10,  8,
+	15,  3, 15, 10, 10,  8,  9, 10,
+	 6, 15,  8, 15,  3,  6,  6,  8,
+	15,  3, 15, 15, 15, 15, 15, 15,
+	15, 15, 15, 15,  3, 15, 15,  8,
+};
+
+/*
+========================
+BC7_ReadBits
+
+reads count ( 0..8 ) bits LSB first from the 128-bit block, starting at bit pos
+========================
+*/
+static ID_INLINE int BC7_ReadBits( const uint64 bits[2], int& pos, int count )
+{
+	if( count == 0 )
+	{
+		return 0;
+	}
+	uint64 v;
+	if( pos >= 64 )
+	{
+		v = bits[1] >> ( pos - 64 );
+	}
+	else if( pos + count <= 64 )
+	{
+		v = bits[0] >> pos;
+	}
+	else
+	{
+		v = ( bits[0] >> pos ) | ( bits[1] << ( 64 - pos ) );
+	}
+	pos += count;
+	return ( int )( v & ( ( 1u << count ) - 1u ) );
+}
+
+/*
+========================
+BC7_Unquantize
+
+expands a precision-bit endpoint value ( P-bit included ) to 8 bits by bit replication
+========================
+*/
+static ID_INLINE int BC7_Unquantize( int v, int precision )
+{
+	if( precision >= 8 )
+	{
+		return v;
+	}
+	return ( v << ( 8 - precision ) ) | ( v >> ( 2 * precision - 8 ) );
+}
+
+/*
+========================
+BC7_Interpolate
+========================
+*/
+static ID_INLINE int BC7_Interpolate( int e0, int e1, int weight )
+{
+	return ( ( 64 - weight ) * e0 + weight * e1 + 32 ) >> 6;
+}
+
+/*
+========================
+BC7_Weight
+========================
+*/
+static ID_INLINE int BC7_Weight( int indexBits, int index )
+{
+	if( indexBits == 2 )
+	{
+		return bc7Weights2[index];
+	}
+	if( indexBits == 3 )
+	{
+		return bc7Weights3[index];
+	}
+	return bc7Weights4[index];
+}
+
+/*
+========================
+idDxtDecoder::DecompressBlockBC7
+
+decodes one 16-byte BC7 block into 4x4 RGBA texels ( 64 bytes, texel i = row i / 4, column i % 4 )
+========================
+*/
+void idDxtDecoder::DecompressBlockBC7( const byte* block, byte* rgbaOut )
+{
+	// the mode is the number of zero bits before the first one bit; none in the first byte is the reserved mode
+	int mode = 0;
+	while( mode < 8 && ( block[0] & ( 1 << mode ) ) == 0 )
+	{
+		mode++;
+	}
+	if( mode >= 8 )
+	{
+		memset( rgbaOut, 0, 16 * 4 );
+		return;
+	}
+
+	uint64 bits[2];
+	bits[0] = 0;
+	bits[1] = 0;
+	for( int i = 0; i < 8; i++ )
+	{
+		bits[0] |= ( uint64 )block[i] << ( 8 * i );
+		bits[1] |= ( uint64 )block[8 + i] << ( 8 * i );
+	}
+
+	const bc7ModeInfo_t& mi = bc7ModeInfo[mode];
+	int pos = mode + 1;
+
+	const int partition = BC7_ReadBits( bits, pos, mi.pb );
+	const int rotation = BC7_ReadBits( bits, pos, mi.rb );
+	const int indexSelection = BC7_ReadBits( bits, pos, mi.isb );
+
+	const int numEndpoints = mi.ns * 2;
+	int endpoints[6][4];
+
+	// endpoints: all R, then all G, then all B, then all A
+	for( int c = 0; c < 3; c++ )
+	{
+		for( int e = 0; e < numEndpoints; e++ )
+		{
+			endpoints[e][c] = BC7_ReadBits( bits, pos, mi.cb );
+		}
+	}
+	for( int e = 0; e < numEndpoints; e++ )
+	{
+		endpoints[e][3] = ( mi.ab > 0 ) ? BC7_ReadBits( bits, pos, mi.ab ) : 0;
+	}
+
+	// P-bits: the low bit of every channel of an endpoint ( alpha too, where the mode has alpha )
+	const int numChannels = ( mi.ab > 0 ) ? 4 : 3;
+	if( mi.epb )
+	{
+		for( int e = 0; e < numEndpoints; e++ )
+		{
+			const int p = BC7_ReadBits( bits, pos, 1 );
+			for( int c = 0; c < numChannels; c++ )
+			{
+				endpoints[e][c] = ( endpoints[e][c] << 1 ) | p;
+			}
+		}
+	}
+	if( mi.spb )
+	{
+		for( int s = 0; s < mi.ns; s++ )
+		{
+			const int p = BC7_ReadBits( bits, pos, 1 );
+			for( int e = s * 2; e < s * 2 + 2; e++ )
+			{
+				for( int c = 0; c < numChannels; c++ )
+				{
+					endpoints[e][c] = ( endpoints[e][c] << 1 ) | p;
+				}
+			}
+		}
+	}
+
+	const int pBit = ( mi.epb || mi.spb ) ? 1 : 0;
+	const int colorPrecision = mi.cb + pBit;
+	const int alphaPrecision = mi.ab + pBit;
+	for( int e = 0; e < numEndpoints; e++ )
+	{
+		for( int c = 0; c < 3; c++ )
+		{
+			endpoints[e][c] = BC7_Unquantize( endpoints[e][c], colorPrecision );
+		}
+		// the opaque modes decode to alpha 255
+		endpoints[e][3] = ( mi.ab > 0 ) ? BC7_Unquantize( endpoints[e][3], alphaPrecision ) : 255;
+	}
+
+	// subset of each texel and the anchor texels, whose index has one bit less ( the implicit high bit is 0 )
+	const byte* subsets = NULL;
+	int anchor1 = -1;
+	int anchor2 = -1;
+	if( mi.ns == 2 )
+	{
+		subsets = bc7Partition2[partition];
+		anchor1 = bc7Anchor2[partition];
+	}
+	else if( mi.ns == 3 )
+	{
+		subsets = bc7Partition3[partition];
+		anchor1 = bc7Anchor3_2[partition];
+		anchor2 = bc7Anchor3_3[partition];
+	}
+
+	int indices[16];
+	for( int i = 0; i < 16; i++ )
+	{
+		const bool isAnchor = ( i == 0 || i == anchor1 || i == anchor2 );
+		indices[i] = BC7_ReadBits( bits, pos, isAnchor ? mi.ib - 1 : mi.ib );
+	}
+
+	// second index set ( modes 4 and 5 ), one subset: only texel 0 is an anchor
+	int indices2[16];
+	if( mi.ib2 > 0 )
+	{
+		for( int i = 0; i < 16; i++ )
+		{
+			indices2[i] = BC7_ReadBits( bits, pos, ( i == 0 ) ? mi.ib2 - 1 : mi.ib2 );
+		}
+	}
+	else
+	{
+		memset( indices2, 0, sizeof( indices2 ) );
+	}
+
+	for( int i = 0; i < 16; i++ )
+	{
+		const int s = ( subsets != NULL ) ? subsets[i] : 0;
+		const int* e0 = endpoints[s * 2 + 0];
+		const int* e1 = endpoints[s * 2 + 1];
+
+		int colorWeight;
+		int alphaWeight;
+		if( mi.ib2 == 0 )
+		{
+			colorWeight = BC7_Weight( mi.ib, indices[i] );
+			alphaWeight = colorWeight;
+		}
+		else if( indexSelection == 0 )
+		{
+			colorWeight = BC7_Weight( mi.ib, indices[i] );
+			alphaWeight = BC7_Weight( mi.ib2, indices2[i] );
+		}
+		else
+		{
+			// mode 4 with index selection 1: the colors use the 3-bit set, alpha the 2-bit set
+			colorWeight = BC7_Weight( mi.ib2, indices2[i] );
+			alphaWeight = BC7_Weight( mi.ib, indices[i] );
+		}
+
+		int rgba[4];
+		rgba[0] = BC7_Interpolate( e0[0], e1[0], colorWeight );
+		rgba[1] = BC7_Interpolate( e0[1], e1[1], colorWeight );
+		rgba[2] = BC7_Interpolate( e0[2], e1[2], colorWeight );
+		rgba[3] = BC7_Interpolate( e0[3], e1[3], alphaWeight );
+
+		// rotation ( modes 4 and 5 ), after interpolation: 1 swaps R and A, 2 swaps G and A, 3 swaps B and A
+		if( rotation > 0 )
+		{
+			const int t = rgba[3];
+			rgba[3] = rgba[rotation - 1];
+			rgba[rotation - 1] = t;
+		}
+
+		rgbaOut[i * 4 + 0] = ( byte )rgba[0];
+		rgbaOut[i * 4 + 1] = ( byte )rgba[1];
+		rgbaOut[i * 4 + 2] = ( byte )rgba[2];
+		rgbaOut[i * 4 + 3] = ( byte )rgba[3];
+	}
+}
+
+/*
+========================
+idDxtDecoder::DecompressImageBC7
+
+blocks in raster order, ( width + 3 ) / 4 by ( height + 3 ) / 4 of them; the texels outside width x height of the
+right and bottom edge blocks are dropped
+========================
+*/
+void idDxtDecoder::DecompressImageBC7( const byte* inBuf, byte* outBuf, int width, int height )
+{
+	this->width = width;
+	this->height = height;
+	this->inData = inBuf;
+
+	if( width < 1 || height < 1 || inBuf == NULL || outBuf == NULL )
+	{
+		return;
+	}
+
+	const int blocksX = ( width + 3 ) / 4;
+	const int blocksY = ( height + 3 ) / 4;
+	byte blockRGBA[16 * 4];
+
+	for( int by = 0; by < blocksY; by++ )
+	{
+		for( int bx = 0; bx < blocksX; bx++ )
+		{
+			DecompressBlockBC7( inBuf + ( ( size_t )by * blocksX + bx ) * 16, blockRGBA );
+
+			const int x0 = bx * 4;
+			const int columns = Min( 4, width - x0 );
+			for( int y = 0; y < 4; y++ )
+			{
+				const int py = by * 4 + y;
+				if( py >= height )
+				{
+					break;
+				}
+				memcpy( outBuf + ( ( size_t )py * width + x0 ) * 4, blockRGBA + y * 16, columns * 4 );
+			}
+		}
+	}
+
+	this->inData = inBuf + ( size_t )blocksX * blocksY * 16;
+}

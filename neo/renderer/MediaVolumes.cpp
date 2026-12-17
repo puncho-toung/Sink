@@ -989,6 +989,7 @@ static void R_MediaTestUpdate( idRenderWorldLocal* world, int gameTimeMs )
 	if( r_volumetricMediaTestElements.IsModified() || ( elementsWorld != world && r_volumetricMediaTestElements.GetString()[0] != '\0' ) )
 	{
 		elementsWorld = world;
+		world->mediaElementDeclSerial = 0;		// force R_MediaSyncElements to restore decl elements once test cvar is cleared
 		// M1c: the test's element table, index 0 up; the rest emptied
 		r_volumetricMediaTestElements.ClearModified();
 		idStr all( r_volumetricMediaTestElements.GetString() );
@@ -1369,6 +1370,10 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 	// review S2-A10: only the views the froxel fog runs in read a list ( mirrors, cameras, GUI worlds and captures never draw it )
 	if( !R_LightListFogEligible( viewDef ) )
 	{
+		if( viewDef->isMainView || ( !viewDef->isSubview && world != tr.primaryWorld ) )
+		{
+			world->pendingFieldEvents.Clear();
+		}
 		return;
 	}
 	float stirDt = 0.0f;
@@ -1651,9 +1656,12 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 	bool anyLook = false;
 	// WP-R5b / H2 & WP-M2: gather Rankine swirl eddies ( r_steerableSwirlTest + active decaying STIR eddies )
 	swirlEddy_t parsed[MAX_MEDIA_SWIRL_EDDIES];
+	swirlEddy_t parsedWorld[MAX_MEDIA_SWIRL_EDDIES];
 	swirlEddy_t* eddyOut = NULL;
+	swirlEddy_t* eddyWorldOut = NULL;
 	int numEddies = 0;
-	uint32 eddyHash = 0;
+	int numStaticEddies = 0;
+	uint32 staticEddyHash = 0;
 	if( r_steerableNoise.GetBool() && r_steerableSwirlTest.GetString()[0] != '\0' )
 	{
 		idStr all( r_steerableSwirlTest.GetString() );
@@ -1681,15 +1689,18 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 						parsed[numEddies].centerRadius.Set( ( float )( ex - viewDef->renderOrigin.x ), ( float )( ey - viewDef->renderOrigin.y ),
 															( float )( ez - viewDef->renderOrigin.z ), useR );
 						parsed[numEddies].axisStrength.Set( axis.x, axis.y, axis.z, str );
+						parsedWorld[numEddies].centerRadius.Set( ( float )ex, ( float )ey, ( float )ez, useR );
+						parsedWorld[numEddies].axisStrength.Set( axis.x, axis.y, axis.z, str );
 						const double worldVals[8] = { ex, ey, ez, ( double )useR, ( double )str, ( double )axis.x, ( double )axis.y, ( double )axis.z };
-						eddyHash ^= idStr::Hash( ( const char* )worldVals, sizeof( worldVals ) );
-						eddyHash = ( eddyHash << 5 ) | ( eddyHash >> 27 );
+						staticEddyHash ^= idStr::Hash( ( const char* )worldVals, sizeof( worldVals ) );
+						staticEddyHash = ( staticEddyHash << 5 ) | ( staticEddyHash >> 27 );
 						numEddies++;
 					}
 				}
 				start = i + 1;
 			}
 		}
+		numStaticEddies = numEddies;
 	}
 	// WP-M2: advance/prune decaying dynamic STIR eddies and drain queued field events on main non-subview views
 	if( r_mediaStir.GetBool() && !viewDef->isSubview )
@@ -1733,10 +1744,10 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 												( float )( ( double )d.worldOrigin.y - viewDef->renderOrigin.y ),
 												( float )( ( double )d.worldOrigin.z - viewDef->renderOrigin.z ), d.radius );
 			parsed[numEddies].axisStrength.Set( d.axis.x, d.axis.y, d.axis.z, d.strength );
-			const double worldVals[8] = { ( double )d.worldOrigin.x, ( double )d.worldOrigin.y, ( double )d.worldOrigin.z, ( double )d.radius,
-										  ( double )d.strength, ( double )d.axis.x, ( double )d.axis.y, ( double )d.axis.z };
-			eddyHash ^= idStr::Hash( ( const char* )worldVals, sizeof( worldVals ) );
-			eddyHash = ( eddyHash << 5 ) | ( eddyHash >> 27 );
+			parsedWorld[numEddies].centerRadius.Set( d.worldOrigin.x, d.worldOrigin.y, d.worldOrigin.z, d.radius );
+			parsedWorld[numEddies].axisStrength.Set( d.axis.x, d.axis.y, d.axis.z, d.strength );
+			// Dynamic eddies are kept out of staticEddyHash so decaying stirs do not discard map-wide fog history;
+			// FroxelMediaLayers::Begin emits localized reach boxes for [numStaticSwirlEddies .. numSwirlEddies).
 			numEddies++;
 		}
 	}
@@ -1744,9 +1755,13 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 	{
 		eddyOut = ( swirlEddy_t* )R_FrameAlloc( numEddies * sizeof( swirlEddy_t ), FRAME_ALLOC_UNKNOWN );
 		memcpy( eddyOut, parsed, numEddies * sizeof( swirlEddy_t ) );
+		eddyWorldOut = ( swirlEddy_t* )R_FrameAlloc( numEddies * sizeof( swirlEddy_t ), FRAME_ALLOC_UNKNOWN );
+		memcpy( eddyWorldOut, parsedWorld, numEddies * sizeof( swirlEddy_t ) );
 	}
 	mv->swirlEddies = eddyOut;
+	mv->swirlEddiesWorld = eddyWorldOut;
 	mv->numSwirlEddies = numEddies;
+	mv->numStaticSwirlEddies = numStaticEddies;
 	mv->stirDt = stirDt;
 	mv->stirViewTimeMs = viewDef->renderView.time[0];
 	for( int c = 0; c < numCand; c++ )
@@ -1809,7 +1824,13 @@ void R_MediaVolumesCullView( viewDef_t* viewDef )
 			world->DebugBounds( colorYellow, def->worldBounds );
 		}
 		mv->ids[c] = def->index;
-		mv->stamps[c] = def->changeCount + 7919 * world->mediaElementStamp + ( quiet[c] ? 104729 : 0 ) + ( r_steerableNoise.GetBool() ? 209717 : 0 ) + 13007 * numEddies + ( int )( eddyHash * 2654435761u );
+		const uint32 stamp = ( uint32 )def->changeCount
+							 + 7919u * ( uint32 )world->mediaElementStamp
+							 + ( quiet[c] ? 104729u : 0u )
+							 + ( r_steerableNoise.GetBool() ? 209717u : 0u )
+							 + 13007u * ( uint32 )numStaticEddies
+							 + staticEddyHash * 2654435761u;
+		mv->stamps[c] = ( int )stamp;
 		mv->worldBounds[c] = def->worldBounds;
 	}
 	mv->numVolumes = numCand;

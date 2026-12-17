@@ -3,10 +3,9 @@
 // ( lightrecord.inc.hlsl, included as it is under LL_BAKE_RAYTRACE ), with the surface filled as forward.ps.hlsl fills it
 // ( its main, the light loop's LL_SURFACE ) from the hit's vertex attributes and the material's images.
 //
-// Two forms, as the capture's two interaction programs: USE_PBR 0 shades the interactions whose specular image is not
-// _rmao / _rmaod, USE_PBR 1 the others ( DrawSingleInteraction's choice, per interaction ). Both in the _def set
-// ( USE_SHADING_EXT 2 ): a grid capture draws its interactions there at the default cvars ( NOTES.md C.2 ). The USE_PBR 0
-// pass writes the ray's radiance, the USE_PBR 1 pass adds to it.
+// One form, as the capture's one interaction program ( every specular image is _rmao / _rmaod: WP-DROP-LEGACY-PBR ), in
+// the _def set ( USE_SHADING_EXT 2 ): a grid capture draws its interactions there at the default cvars ( NOTES.md C.2 ).
+// One pass writes the ray's radiance: every interaction, the "ambient" lights, then the unlit stages and blend lights.
 //
 // Per interaction of the hit's surface ( RenderInteractions' slow path: a bump, a diffuse and a specular stage, each with
 // its texture matrix and colour, the diffuse stage's vertex colour ) the surface is filled once and every light of the
@@ -58,12 +57,10 @@ bool LL_BakeShadowBody( recordLight_t L )
 
 // ---- TRACK J ( WP-J9 at the GTAO merge ): the AO microshadow's strength, r_aoMicroShadows clamped to [ 0, 1 ] by the C++
 // ( bakeConstants_t.extra.z ), the value a capture view writes to rpPSXDistortions.w for its legacy interaction programs ----
-#if USE_PBR
 float LL_BakeMicroShadowStrength()
 {
 	return asfloat( bc.extra.z );
 }
-#endif
 // ---- END TRACK J ----
 
 // the shadow by one ray from the hit to the light: casters by the engine's rule ( RB_MASK_CASTER ), an alpha-tested caster's
@@ -172,8 +169,8 @@ float4 RB_LightImages( recordLight_t L, uint projImage, uint falloffImage, float
 		   t_Tex2D[NonUniformResourceIndex( falloffImage )].SampleGrad( smp, fallUV, fallDx, fallDy );
 }
 
-// bite 8: an "ambient" light as interactionAmbient.ps.hlsl draws it ( bound for every interaction, PBR or not, with the black
-// specular image, so no highlight ): the diffuse image times the stage and light colours, the light's images, the vertex colour
+// bite 8: an "ambient" light as interactionAmbient.ps.hlsl draws it ( bound for every interaction, with no specular
+// image, so no highlight ): the diffuse image times the stage and light colours, the light's images, the vertex colour
 float3 RB_AmbientLight( uint r, LL_SURFACE s, uint projImage, uint falloffImage )
 {
 	float projS, projT, projQ, fallS;
@@ -194,11 +191,8 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 	const uint index = probe * bc.batch.w + r;
 
 	g_rbShadowRays = 0;
-#if USE_PBR
-	float3 radiance = u_Radiance[index].rgb;
-#else
+	// the one pass writes the ray's radiance from 0 ( u_Radiance is reused across probe batches: never read it back here )
 	float3 radiance = float3( 0.0, 0.0, 0.0 );
-#endif
 
 	const uint4 hit = t_Hits[index];
 	if( hit.x != RB_NO_HIT )
@@ -208,13 +202,8 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 		const bakeSurface_t surf = t_Surfaces[asuint( triRec.w )];
 		const uint numInter = surf.lights.w & RB_SURF_COUNT;
 		const uint sflags = surf.lights.w;
-#if USE_PBR
-		// this pass: the PBR interactions, then the unlit stages and blend lights of every hit
-		const bool work = ( numInter > 0 && surf.lights.y > 0 && ( sflags & RB_SURF_PBR ) != 0 ) || surf.extra.w > 0 || ( sflags & RB_SURF_BLEND_LIGHT ) != 0;
-#else
-		// this pass: the other interactions, and the "ambient" lights of all of them
-		const bool work = numInter > 0 && surf.lights.y > 0 && ( sflags & ( RB_SURF_PLAIN | RB_SURF_AMBIENT_LIGHT ) ) != 0;
-#endif
+		// the one pass: every interaction ( and the "ambient" lights ), then the unlit stages and blend lights of every hit
+		const bool work = ( numInter > 0 && surf.lights.y > 0 ) || surf.extra.w > 0 || ( sflags & RB_SURF_BLEND_LIGHT ) != 0;
 		if( work )
 		{
 			// the ray, the hit and its plane
@@ -286,19 +275,6 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 			for( uint g = surf.lights.z; g < lastInter; g++ )
 			{
 				const bakeInter_t I = t_Inters[g];
-				// the other program's interaction: the USE_PBR 0 pass still draws its "ambient" lights ( their program is not PBR )
-				const bool mine = ( ( I.images.w & RB_INTER_PBR ) != 0 ) == ( USE_PBR != 0 );
-#if USE_PBR
-				if( !mine )
-				{
-					continue;
-				}
-#else
-				if( !mine && ( sflags & RB_SURF_AMBIENT_LIGHT ) == 0 )
-				{
-					continue;		// a PBR interaction, and the surface has no "ambient" light
-				}
-#endif
 
 				// forward.ps.hlsl's main: the three images, decoded
 				const float2 bumpUV = RB_StageUV( st, I.bumpS, I.bumpT );
@@ -312,7 +288,8 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 									 float2( dot( I.diffuseS.xy, stDx ), dot( I.diffuseT.xy, stDx ) ), float2( dot( I.diffuseS.xy, stDy ), dot( I.diffuseT.xy, stDy ) ) );
 				const float4 specMapSRGB = t_Tex2D[NonUniformResourceIndex( I.images.z )].SampleGrad( s_Material, specUV,
 										   float2( dot( I.specularS.xy, stDx ), dot( I.specularT.xy, stDx ) ), float2( dot( I.specularS.xy, stDy ), dot( I.specularT.xy, stDy ) ) );
-				const float3 diffuseMap = sRGBToLinearRGB( ConvertYCoCgToRGB( YCoCG ) );
+				// RB_INTER_DIFFUSE_BC7: BC7_SRGB, hardware-linearized on sample ( no YCoCg decode, no sRGB conversion )
+				const float3 diffuseMap = ( ( I.images.w & RB_INTER_DIFFUSE_BC7 ) != 0 ) ? YCoCG.rgb : sRGBToLinearRGB( ConvertYCoCgToRGB( YCoCG ) );
 
 				float3 localNormal;
 				localNormal.xy = bumpMap.wy - 0.5;
@@ -343,31 +320,23 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 				s.nShadowed = s.nPlain;
 				s.vdotNPlain = clamp( dot( s.viewTS, s.nPlain ), 0.0, 1.0 );
 				s.vdotNShadowed = clamp( dot( s.viewTS, s.nShadowed ), 0.0, 1.0 );
-#if USE_PBR
 				const float llRoughness = ApplySpecularAA( max( 0.045, specMapSRGB.r ), xSpecAdd );
-				const float llMetallic = specMapSRGB.g;
+				const float llMetallic = ( ( I.images.w & uint( RB_INTER_SCALAR_METALLIC ) ) != 0u )
+					? ( float( ( I.images.w >> 8u ) & 255u ) * ( 1.0 / 255.0 ) )
+					: specMapSRGB.g;
 				s.diffuseColor = diffuseMap * ( 1.0 - llMetallic );
 				s.diffuseNoSpecular = diffuseMap;
 				s.specularColor = lerp( _float3( 0.04 ), diffuseMap, llMetallic );
-#else
-				float llRoughness;
-				s.diffuseColor = diffuseMap;
-				s.diffuseNoSpecular = diffuseMap;
-				PBRFromSpecmap( specMapSRGB.rgb, s.specularColor, llRoughness, 0.3 );		// the _def rows' metal ramp: r_legacyMetalRamp's default
-				llRoughness = ApplySpecularAA( llRoughness, xSpecAdd );
-#endif
 				s.rr = llRoughness * llRoughness;
 				const float llRrrr = s.rr * s.rr;
 				// ---- TRACK J ( WP-J9 at the GTAO merge ): the microshadow's cone, forward.ps.hlsl's fill ( a capture's
 				// interaction.ps / interactionSM.ps form the same cone from the same texel and roughness ) ----
-#if USE_PBR
 				s.microCone = 0.0;
 				[branch]
 				if( LL_BakeMicroShadowStrength() > 0.0 )
 				{
 					s.microCone = LK_MicroShadowCone( specMapSRGB.b, llRrrr );
 				}
-#endif
 				// ---- END TRACK J ----
 				s.energyFactor = 1.0 / max( EnvBRDFEnergyApprox( llRoughness, 0.0 ), 1e-3 ) - 1.0;
 				s.diffuseStage = I.diffuseColor.rgb;
@@ -400,13 +369,7 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 					}
 					if( ( lflags & RB_LIGHT_AMBIENT ) != 0 )
 					{
-#if !USE_PBR
 						lit += RB_AmbientLight( rec, s, BL.ext.x, BL.ext.y );
-#endif
-						continue;
-					}
-					if( !mine )
-					{
 						continue;
 					}
 					g_rbProjImage = BL.ext.x;
@@ -418,8 +381,7 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 				}
 				radiance += lit;
 			}
-#if USE_PBR
-			// bite 8, after every interaction of both programs: the unlit stages ( DrawShaderPasses ), the additive surfaces in
+			// bite 8, after every interaction: the unlit stages ( DrawShaderPasses ), the additive surfaces in
 			// front ( drawn after them ), then the blend and fog lights ( FogAllLights, last ). Part D: a light filter's pass
 			// ( RB_EXTRA_LIGHTS_ONLY ) takes the lights alone through the chain, by its slope
 			const bool lightsOnly = ( bc.extra.w & RB_EXTRA_LIGHTS_ONLY ) != 0;
@@ -476,20 +438,16 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 				const float4 bsrc = sRGBAToLinearRGBA( c * L.color );
 				radiance = lightsOnly ? radiance * RB_BlendSlope( bsrc, BL.ext.w ) : RB_Blend( radiance, bsrc, BL.ext.w );
 			}
-#endif
 		}
-#if USE_PBR
 		else
 		{
-			radiance *= t_Additive[index * 2 + 1].rgb;		// part E: the filters over the other pass's colour
+			radiance *= t_Additive[index * 2 + 1].rgb;		// part E: the filters ( over the 0 of a hit nothing lit )
 			if( ( bc.extra.w & RB_EXTRA_LIGHTS_ONLY ) == 0 )
 			{
 				radiance += t_Additive[index * 2].rgb;
 			}
 		}
-#endif
 	}
-#if USE_PBR
 	else if( ( bc.extra.w & RB_EXTRA_LIGHTS_ONLY ) == 0 )
 	{
 		radiance += t_Additive[index * 2].rgb;		// a miss: the additive surfaces the ray crossed
@@ -503,7 +461,6 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 		const float3 fslope = RB_FogVolumes( t_Probes[probe].xyz, fdir, RB_FaceAxis( fside ), asfloat( hit.y ), fadd );
 		radiance = radiance * fslope + ( ( ( bc.extra.w & RB_EXTRA_LIGHTS_ONLY ) != 0 ) ? float3( 0.0, 0.0, 0.0 ) : fadd );
 	}
-#endif
 
 	u_Radiance[index] = float4( radiance, 0.0 );
 

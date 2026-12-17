@@ -123,8 +123,8 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float outLen2 = dot( outN, outN );
 	outN = ( outLen2 > 1e-8 ) ? ( outN * rsqrt( outLen2 ) ) : dstN;
 
-	// alpha >= 2.0 marks an MF_PPR planar-reflection surface storing ( 2 + roughness ); preserve that >= 2.0 tag while blending roughness
-	const float outA = ( dst.a >= 2.0 ) ? ( 2.0f + lerp( dst.a - 2.0f, pc.rpSpecularMatrixS.y, alpha ) ) : lerp( dst.a, pc.rpSpecularMatrixS.y, alpha );
+	// alpha >= 1.75 marks an MF_PPR planar-reflection surface storing ( 2 + roughness ) with FP16 complement-blend margin; preserve that tag while blending roughness
+	const float outA = ( dst.a >= 1.75 ) ? ( 2.0f + lerp( max( dst.a - 2.0f, 0.0f ), pc.rpSpecularMatrixS.y, alpha ) ) : lerp( dst.a, pc.rpSpecularMatrixS.y, alpha );
 	result.color = float4( outN * 0.5f + 0.5f, outA );
 #endif
 }

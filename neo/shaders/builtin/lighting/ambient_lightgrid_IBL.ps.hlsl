@@ -32,6 +32,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "renderParmSet9.inc.hlsl"
 
 #include "BRDF.inc.hlsl"
+#if MS_LIVE
+#include "material_slots.inc.hlsl"
+#endif
 
 
 // *INDENT-OFF*
@@ -67,99 +70,7 @@ SamplerState s_LinearClamp		: register( s1 VK_DESCRIPTOR_SET( 3 ) ); // (Clamp) 
 #endif
 // ---- TRACK K end ----
 
-float3 ParallaxCorrectAndOcclude(float3 worldPos, float3 reflDir, float3 probeCentre,
-								  float probeFarDist, float roughness, bool roughMarchCap, out float occlusion, out float hitDist)
-{
-    occlusion = 1.0;
-    hitDist = probeFarDist;
-
-    int steps = (int) lerp(16.0, 4.0, roughness);
-    if( roughMarchCap )
-    {
-        steps = max( 2, (int) lerp( 16.0, 2.0, saturate( roughness / 0.75 ) ) );
-    }
-    const float rawStep = probeFarDist / max((float) steps, 1.0);
-    const float seedDist = min( rawStep * 0.5, probeFarDist * 0.03 );
-    const float stepLen = ( probeFarDist - seedDist ) / max((float) steps, 1.0);
-
-    float3 rayPos = worldPos + reflDir * seedDist;
-    const float3 dSeed = rayPos - probeCentre;
-    const float seedLen = length(dSeed);
-    float prevDiff = seedLen - t_DepthCubeMap.SampleLevel(s_LinearClamp, dSeed / max(seedLen, 1e-5), 0).r;
-
-    const int bisectSteps = ( roughness < 0.5 ) ? 4 : 3;
-    const float bw = stepLen * exp2( -float( bisectSteps ) );
-    const float maxJump = min( max( bw * 6.0, probeFarDist * 0.03 ), probeFarDist * 0.15 );
-
-	[loop]
-    for (int i = 0; i < steps; i++)
-    {
-        float3 nextPos = rayPos + reflDir * stepLen;
-        float3 d = nextPos - probeCentre;
-        float rayDist = length(d);
-        float scnDist = t_DepthCubeMap.SampleLevel(s_LinearClamp, d / max(rayDist, 1e-5), 0).r;
-        float diff = rayDist - scnDist;
-
-        // Require front-to-back crossing and reject foreground occluder depth cliffs
-        if (prevDiff <= 0.0 && diff > 0.0)
-        {
-            float3 loPos = rayPos;
-            float3 hiPos = nextPos;
-            float loDiff = prevDiff;
-            float hiDiff = diff;
-
-            [loop]
-            for (int b = 0; b < bisectSteps; b++)
-            {
-                float3 midPos = 0.5 * ( loPos + hiPos );
-                float3 dm = midPos - probeCentre;
-                float midLen = length( dm );
-                float midScn = t_DepthCubeMap.SampleLevel(s_LinearClamp, dm / max(midLen, 1e-5), 0).r;
-                float midDiff = midLen - midScn;
-                if( midDiff > 0.0 )
-                {
-                    hiPos = midPos;
-                    hiDiff = midDiff;
-                }
-                else
-                {
-                    loPos = midPos;
-                    loDiff = midDiff;
-                }
-            }
-
-            if ( ( hiDiff - loDiff ) <= maxJump )
-            {
-                float t = saturate( loDiff / min( loDiff - hiDiff, -1e-4 ) );
-                float3 hitPos = lerp( loPos, hiPos, t );
-
-                hitDist = length( hitPos - worldPos );
-                occlusion = saturate( hitDist / ( probeFarDist * 0.5 ) );
-                float3 hitD = hitPos - probeCentre;
-                return hitD / max( length( hitD ), 1e-5 );
-            }
-        }
-
-        rayPos = nextPos;
-        prevDiff = diff;
-    }
-    return reflDir;
-}
-
-// ---------------------------------------------------------------------------
-// can this probe see worldPos? 1 = fully visible, -> 0 = behind geometry.
-// Bias keeps points lying ON a surface visible; fade softens the wall transition.
-// ---------------------------------------------------------------------------
-float ProbeVisibility(TextureCube depthCube, float3 worldPos, float3 probePos, float probeFarDist)
-{
-    float3 toP = worldPos - probePos;
-    float dP = length(toP);
-    float scn = depthCube.SampleLevel(s_LinearClamp, normalize(toP), 0).r;
-
-    const float bias = probeFarDist * 0.02; // tunable
-    const float fade = probeFarDist * 0.10; // tunable
-    return saturate(1.0 - (dP - scn - bias) / fade);
-}
+#include "builtin/lighting/probe_parallax.inc.hlsl"
 
 struct PS_IN
 {
@@ -380,9 +291,10 @@ void main( PS_IN fragment, out PS_OUT result )
 	float4 YCoCG =		t_BaseColor.Sample( s_Material, baseUV );
 	float4 specMapSRGB =	t_Specular.Sample( s_Material, specUV );
 #endif
-	float4 specMap =		sRGBAToLinearRGBA( specMapSRGB );
 
-	float3 diffuseMap = sRGBToLinearRGB( ConvertYCoCgToRGB( YCoCG ) );
+	// rpShading.z bit 9 ( 512 ): the base color is BC7_SRGB, hardware-linearized on sample ( no YCoCg decode, no sRGB conversion )
+	const bool baseColorIsLinearBC7 = ( uint( pc.rpShading.z + 0.5 ) & 512u ) != 0u;
+	float3 diffuseMap = baseColorIsLinearBC7 ? YCoCG.rgb : sRGBToLinearRGB( ConvertYCoCgToRGB( YCoCG ) );
 
 	float3 localNormal;
 #if defined(USE_NORMAL_FMT_RGB8)
@@ -396,7 +308,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	// the forward pass's kernel from the same normal ( the decoded one, before the contrast ), so a surface's probe
 	// reflection widens alike on both paths ( Opus review 4, Neon review 5 ); above every exit, in uniform flow
 #if MS_LIVE
-	const uint shadingSwitches = uint( pc.rpShading.z );
+	const uint shadingSwitches = uint( round( pc.rpShading.z ) );
 	const bool t1On = ( shadingSwitches & 8u ) != 0u;
 	const bool nvOn = ( shadingSwitches & 16u ) != 0u;
 	const bool specAAOn = t1On || nvOn;
@@ -500,21 +412,28 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	float vDotN = saturate( dot3( globalView, globalNormal ) );
 
-#if USE_PBR
-	const float metallic = specMapSRGB.g;
-	// ---- MS ( T1; review fix ) ----
 #if MS_LIVE
-	float roughness = specMapSRGB.r;
+	const uint specGMode = MatSlotSpecGMode( shadingSwitches );
+	float3 baseColor = diffuseMap;
+	float wearRoughShift;
+	float retroMask;
+	MatSlotApplyDiffuse( shadingSwitches, pc.rpDiffuseSlotParms, YCoCG.a, baseColor, wearRoughShift, retroMask );
+	const float metallic = MatSlotResolveMetallic( shadingSwitches, pc.rpSpecGParms, specMapSRGB.g );
+	const float slotSpecGMask = specMapSRGB.g;
+	float roughness = saturate( specMapSRGB.r + wearRoughShift );
 	if( specAAOn )
 	{
 		roughness = ApplySpecularAA( roughness, xSpecAdd );
 	}
 #elif MS_DEF
+	const float metallic = specMapSRGB.g;
 	const float roughness = ApplySpecularAA( specMapSRGB.r, xSpecAdd );		// the _def rows: J12 on by ruling
+	const float3 baseColor = diffuseMap;
 #else
+	const float metallic = specMapSRGB.g;
 	const float roughness = specMapSRGB.r;
+	const float3 baseColor = diffuseMap;
 #endif
-	// ---- END MS ----
 	const float glossiness = 1.0 - roughness;
 	float ao = specMapSRGB.b;
 
@@ -524,77 +443,11 @@ void main( PS_IN fragment, out PS_OUT result )
 	// approximate non-metals with linear RGB 0.04 which is 0.08 * 0.5 (default in UE4)
 	const float3 dielectricColor = _float3( 0.04 );
 
-	// derive diffuse and specular from albedo(m) base color
-	const float3 baseColor = diffuseMap;
-
 	float3 diffuseColor = baseColor * ( 1.0 - metallic );
 	float3 specularColor = lerp( dielectricColor, baseColor, metallic );
 
-#if defined( DEBUG_PBR )
-	diffuseColor = float3( 0.0, 0.0, 0.0 );
-	specularColor = float3( 0.0, 1.0, 0.0 );
-#endif
-
 	float3 kS = Fresnel_SchlickRoughness( specularColor, vDotN, roughness );
 	float3 kD = ( float3( 1.0, 1.0, 1.0 ) - kS );
-
-#else
-
-	float ao = 1.0;
-
-// legacy fudgefactor spec+bump wrangling into "PBR", leave it alone unless touching backwards compat
-#if KENNY_PBR
-	float3 diffuseColor = diffuseMap;
-	float3 specularColor;
-	float roughness;
-
-	// ---- MS ( S4 ) ----
-#if MS_LIVE || MS_DEF
-	PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness, pc.rpShadingTune.z );
-#else
-	PBRFromSpecmap( specMapSRGB.rgb, specularColor, roughness );
-#endif
-	// ---- END MS ----
-	// ---- MS ( T1; review fix ) ----
-#if MS_LIVE
-	if( specAAOn )
-	{
-		roughness = ApplySpecularAA( roughness, xSpecAdd );
-	}
-#elif MS_DEF
-	roughness = ApplySpecularAA( roughness, xSpecAdd );		// the _def rows: J12 on by ruling
-#endif
-	// ---- END MS ----
-#else
-	// ---- MS ( T1; review fix ) ----
-#if MS_LIVE
-	float roughness = EstimateLegacyRoughness( specMapSRGB.rgb );
-	if( specAAOn )
-	{
-		roughness = ApplySpecularAA( roughness, xSpecAdd );
-	}
-#elif MS_DEF
-	const float roughness = ApplySpecularAA( EstimateLegacyRoughness( specMapSRGB.rgb ), xSpecAdd );		// the _def rows: J12 on
-#else
-	const float roughness = EstimateLegacyRoughness( specMapSRGB.rgb );
-#endif
-	// ---- END MS ----
-
-	float3 diffuseColor = diffuseMap;
-	float3 specularColor = specMap.rgb;
-#endif
-
-#if defined( DEBUG_PBR )
-	diffuseColor = float3( 0.0, 0.0, 0.0 );
-	specularColor = float3( 1.0, 0.0, 0.0 );
-#endif
-
-	float3 kS = Fresnel_SchlickRoughness( specularColor, vDotN, roughness );
-
-	// NOTE: metalness is missing
-	float3 kD = ( float3( 1.0, 1.0, 1.0 ) - kS );
-
-#endif
 
 	//diffuseColor = float3( 1.0, 1.0, 1.0 );
 	//diffuseColor = float3( 0.0, 0.0, 0.0 );
@@ -839,6 +692,38 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 	float3 diffuseLight = ( diffuseEnergy * irradiance * diffuseColor ) * diffuseAO * ( pc.rpDiffuseModifier.xyz * 1.0 );
 	// ---- END TRACK J ----
+	// ---- WP-BC7-SLOTS ( Stage 2 ): specSlot sheen / clearcoat on ambient IBL ----
+#if MS_LIVE
+	float coatMask = 0.0;
+	float coatRough = 1.0;
+	float coatFresnel = 0.0;
+	[branch]
+	if( specGMode == MAT_SLOT_SPECG_SHEEN )
+	{
+		float3 sheenColor;
+		float sheenRough;
+		float sheenStr;
+		MatSlotUnpackSheen( pc.rpSpecGParms, sheenColor, sheenRough, sheenStr );
+		const float sheenMask = saturate( slotSpecGMask * sheenStr );
+		diffuseLight = diffuseLight * MatSlotSheenDiffuseAtten( sheenColor, sheenMask, vDotN, sheenRough )
+					   + MatSlotEvalSheenIBL( sheenColor, sheenRough, sheenMask, vDotN, irradiance ) * ao * pc.rpDiffuseModifier.xyz;
+	}
+	else if( specGMode == MAT_SLOT_SPECG_CLEARCOAT )
+	{
+		const float coatMaskRaw = saturate( slotSpecGMask * pc.rpSpecGParms.x );
+		[branch]
+		if( coatMaskRaw > 0.001 )
+		{
+			coatMask = coatMaskRaw;
+			coatRough = MatSlotCoatRoughness( pc.rpSpecGParms, specAAOn, xSpecAdd );
+			coatFresnel = MatSlotCoatFresnel( vDotN );
+			const float coatAttenIbl = MatSlotCoatIBLAtten( coatMask, vDotN );
+			diffuseLight *= coatAttenIbl;
+			specularScatterMat *= coatAttenIbl;
+		}
+	}
+#endif
+	// ---- END WP-BC7-SLOTS ----
 
 	// ---- TRACK J ( noLSAO ): the large-scale depth AO ( LargeScaleDepthAO: six taps of the nearest probe's depth cube, the diffuse ambient times lerp( 1, largeAO, 0.5 ) ) is removed by the owner's ruling 35 of 2026-12-03 ----
 
@@ -871,7 +756,8 @@ void main( PS_IN fragment, out PS_OUT result )
 		retroOn,
 		retroWeight,
 		retroAtten,
-		retroRay );
+		retroRay,
+		retroMask );
 	const bool retroFull = retroOn && ( retroWeight >= 0.995 );
 	// ---- END WP-RETRO ----
 	#define MS_REFL_RAY reflRay
@@ -898,12 +784,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float specGateThreshold = 0.005;
 	float specGate = smoothstep( 0.0, specGateThreshold, irradianceLum );
 	// Gate dielectric IBL specular to kill bleed in dim areas,
-#if USE_PBR
 	float specVisibility = lerp( specGate, 1.0, metallic );
-#else
-	float metalnessSignal = saturate( ( max( max( specularColor.r, specularColor.g ), specularColor.b ) - 0.04 ) / 0.96 );
-	float specVisibility = lerp( specGate, 1.0, metalnessSignal );
-#endif
 	[branch]
 	if( ( ambientFlags & 5u ) == 1u )	// TRACK J ( WP-J35 ): D2 as built, while J35 is off
 	{
@@ -982,6 +863,10 @@ void main( PS_IN fragment, out PS_OUT result )
 	const half horizonFade = 1.3;
 	half horiz = saturate( 1.0 + horizonFade * min( dot3( reflectionVector, globalNormal ), dot3( reflectionVector, Ng ) ) );
 	horiz *= horiz;
+#if MS_LIVE
+	const float coatHoriz = float( horiz );
+	const float coatSpecAO = ( coatMask > 0.0 ) ? ComputeSpecularAO( vDotN, ao, coatRough ) : 0.0;
+#endif
 	// ---- WP-RETRO ( Wave 1A ): involutory ray horizon fade and grazing attenuation ----
 #if MS_LIVE
 	half retroHoriz = 1.0;
@@ -1044,15 +929,18 @@ void main( PS_IN fragment, out PS_OUT result )
 #else
 	const float probeCullSpecAO = specAO;
 #endif
-	const float3 maxProbeW_A = specularScatterMat * pc.rpSpecularModifier.xyz * probeHorizShare * fragment.color.rgb * ( specVisibility * j35Upper * probeCullSpecAO );
+	float3 maxProbeW_A = specularScatterMat * pc.rpSpecularModifier.xyz * probeHorizShare * fragment.color.rgb * ( specVisibility * j35Upper * probeCullSpecAO );
+#if MS_LIVE
+	maxProbeW_A += pc.rpSpecularModifier.xyz * fragment.color.rgb * ( coatMask * coatFresnel * coatSpecAO * coatHoriz * probeShare * specVisibility * j35Upper );
+#endif
 	const bool passStageA = !probeCullOn || ( max( maxProbeW_A.r, max( maxProbeW_A.g, maxProbeW_A.b ) ) > probeCullThresh );
 	// ---- Stage B: the probes' visibility, the exact guard, then the march and the three taps ----
 	[branch]
 	if( passStageA && probesActive && needProbeSample )
 	{
-		float v1 = ( pc.rpTexGen0S.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap, fragment.texcoord7.xyz, pc.rpTexGen0S.xyz, probeFarDist ) : 1.0;
-		float v2 = ( pc.rpTexGen0T.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap2, fragment.texcoord7.xyz, pc.rpTexGen0T.xyz, probeFarDist ) : 1.0;
-		float v3 = ( pc.rpTexGen0Q.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap3, fragment.texcoord7.xyz, pc.rpTexGen0Q.xyz, probeFarDist ) : 1.0;
+		float v1 = ( pc.rpTexGen0S.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap, s_LinearClamp, fragment.texcoord7.xyz, pc.rpTexGen0S.xyz, probeFarDist ) : 1.0;
+		float v2 = ( pc.rpTexGen0T.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap2, s_LinearClamp, fragment.texcoord7.xyz, pc.rpTexGen0T.xyz, probeFarDist ) : 1.0;
+		float v3 = ( pc.rpTexGen0Q.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap3, s_LinearClamp, fragment.texcoord7.xyz, pc.rpTexGen0Q.xyz, probeFarDist ) : 1.0;
 		float3 w = blend * float3( v1, v2, v3 );
 		float s = w.x + w.y + w.z;
 		blend = ( s > 0.02 ) ? ( w / s ) : blend;
@@ -1062,9 +950,16 @@ void main( PS_IN fragment, out PS_OUT result )
 	{
 		specVisibility *= J35_ProbeReflectionGuardFromE( irradianceLum, j35E, j35EBlendRaw, blend, pc.rpLocalLightOrigin.xyz, ( ambientFlags & 1u ) != 0u, j35RawRatio );
 	}
-	const float3 maxProbeW_B = specularScatterMat * pc.rpSpecularModifier.xyz * probeHorizShare * fragment.color.rgb * ( specVisibility * probeCullSpecAO );
+	float3 maxProbeW_B = specularScatterMat * pc.rpSpecularModifier.xyz * probeHorizShare * fragment.color.rgb * ( specVisibility * probeCullSpecAO );
+#if MS_LIVE
+	maxProbeW_B += pc.rpSpecularModifier.xyz * fragment.color.rgb * ( coatMask * coatFresnel * coatSpecAO * coatHoriz * probeShare * specVisibility );
+#endif
 	const bool passStageB = passStageA && ( !probeCullOn || ( max( maxProbeW_B.r, max( maxProbeW_B.g, maxProbeW_B.b ) ) > probeCullThresh ) );
 	float3 radiance = float3( 0.0, 0.0, 0.0 );
+#if MS_LIVE
+	float3 coatRadiance = float3( 0.0, 0.0, 0.0 );
+	float coatOcclusion = 1.0;
+#endif
 	[branch]
 	if( passStageB && ssrProbeShare )
 	{
@@ -1072,10 +967,15 @@ void main( PS_IN fragment, out PS_OUT result )
 		if( probesActive )
 		{
 			float reflHitDist;
+#if MS_LIVE
+			const float marchRough = ( coatMask > 0.01 ) ? min( roughness, lerp( roughness, coatRough, coatMask ) ) : roughness;
+#else
+			const float marchRough = roughness;
+#endif
 			// march the depth cube from its capture origin (rpTexGen0S); the box only sizes the march
-			reflDir = ParallaxCorrectAndOcclude( fragment.texcoord7.xyz, probeReflRay, pc.rpTexGen0S.xyz, probeFarDist, roughness, roughMarchCap, reflOcclusion, reflHitDist );
+			reflDir = ParallaxCorrectAndOcclude( t_DepthCubeMap, s_LinearClamp, fragment.texcoord7.xyz, probeReflRay, pc.rpTexGen0S.xyz, probeFarDist, marchRough, roughMarchCap, reflOcclusion, reflHitDist );
 			// distant reflected geometry blurs with roughness (optional)
-			mip = min( MAX_REFLECTION_LOD, baseMip + roughness * saturate( reflHitDist / probeFarDist ) * 2.0 );
+			mip = min( MAX_REFLECTION_LOD, baseMip + roughness * saturate( reflHitDist / max( probeFarDist, 1e-4 ) ) * 2.0 );
 			// the march walked along the reflection ray from the fragment, so hitPos sits on that ray; re-project it into each probe
 			float3 hitPos = fragment.texcoord7.xyz + probeReflRay * reflHitDist;
 #undef MS_REFL_RAY
@@ -1086,6 +986,18 @@ void main( PS_IN fragment, out PS_OUT result )
 		radiance = t_RadianceCubeMap1.SampleLevel( s_LinearClamp, dir1, mip ).rgb * blend.x;
 		radiance += t_RadianceCubeMap2.SampleLevel( s_LinearClamp, dir2, mip ).rgb * blend.y;
 		radiance += t_RadianceCubeMap3.SampleLevel( s_LinearClamp, dir3, mip ).rgb * blend.z;
+#if MS_LIVE
+		[branch]
+		if( coatMask > 0.001 )
+		{
+			const bool coatOnMarch = all( probeReflRay == reflectionVector );
+			const float coatMip = coatRough * MAX_REFLECTION_LOD;
+			coatOcclusion = coatOnMarch ? reflOcclusion : 1.0;
+			coatRadiance = t_RadianceCubeMap1.SampleLevel( s_LinearClamp, coatOnMarch ? dir1 : reflectionVector, coatMip ).rgb * blend.x;
+			coatRadiance += t_RadianceCubeMap2.SampleLevel( s_LinearClamp, coatOnMarch ? dir2 : reflectionVector, coatMip ).rgb * blend.y;
+			coatRadiance += t_RadianceCubeMap3.SampleLevel( s_LinearClamp, coatOnMarch ? dir3 : reflectionVector, coatMip ).rgb * blend.z;
+		}
+#endif
 	}
 
 	// ---- WP-RETRO ( Wave 1A ): a blended material: the involutory ray's own parallax-corrected probe tap ( a full-weight
@@ -1104,8 +1016,8 @@ void main( PS_IN fragment, out PS_OUT result )
 		if( probesActive )
 		{
 			float retroHitDist;
-			const float3 rDir = ParallaxCorrectAndOcclude( fragment.texcoord7.xyz, retroRay, pc.rpTexGen0S.xyz, probeFarDist, roughness, roughMarchCap, retroOcclusion, retroHitDist );
-			retroMip = min( MAX_REFLECTION_LOD, baseMip + roughness * saturate( retroHitDist / probeFarDist ) * 2.0 );
+			const float3 rDir = ParallaxCorrectAndOcclude( t_DepthCubeMap, s_LinearClamp, fragment.texcoord7.xyz, retroRay, pc.rpTexGen0S.xyz, probeFarDist, roughness, roughMarchCap, retroOcclusion, retroHitDist );
+			retroMip = min( MAX_REFLECTION_LOD, baseMip + roughness * saturate( retroHitDist / max( probeFarDist, 1e-4 ) ) * 2.0 );
 			const float3 retroHitPos = fragment.texcoord7.xyz + retroRay * retroHitDist;
 			rDir1 = ( pc.rpTexGen0S.w > 0.0 ) ? normalize( retroHitPos - pc.rpTexGen0S.xyz ) : rDir;
 			rDir2 = ( pc.rpTexGen0T.w > 0.0 ) ? normalize( retroHitPos - pc.rpTexGen0T.xyz ) : rDir;
@@ -1128,6 +1040,10 @@ void main( PS_IN fragment, out PS_OUT result )
 	// ( probe x occlusion for track K's WP-K5 ), weighted here by specularScatter * specAO * rpSpecularModifier; specularLight
 	// is today's whole probe reflection, and the fade horiz multiplies it below
 	float3 specularLight = radiance * specularScatterMat * specAO * specVisibility * reflOcclusion * pc.rpSpecularModifier.xyz;
+#if MS_LIVE
+	const float3 coatWeight = ( coatMask * coatFresnel * coatHoriz ) * pc.rpSpecularModifier.xyz;
+	const float3 coatProbeOccluded = coatRadiance * ( specVisibility * coatOcclusion * coatSpecAO );
+#endif
 
 	//float3 lightColor = sRGBToLinearRGB( pc.rpAmbientColor.rgb );
     float3 lightColor = (pc.rpAmbientColor.rgb);
@@ -1151,6 +1067,17 @@ void main( PS_IN fragment, out PS_OUT result )
 		const float3 specRetro = retroRadiance * specularScatterMat * retroSpecAO * specVisibility * retroOcclusion * pc.rpSpecularModifier.xyz * fragment.color.rgb;
 		ssrSpec = lerp( ssrSpec, specRetro * retroHoriz * retroAtten, retroWeight );
 	}
+	[branch]
+	if( coatMask > 0.001 )
+	{
+#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
+		ssrSpec += slotUseSsr
+			? SsrTapSpecularFrom( ssrTap, coatWeight * fragment.color.rgb, coatProbeOccluded )
+			: ( ( coatWeight * coatProbeOccluded ) * fragment.color.rgb );
+#else
+		ssrSpec += SsrTapSpecularFrom( ssrTap, coatWeight * fragment.color.rgb, coatProbeOccluded );
+#endif
+	}
 	#endif
 	result.color.rgb = diffuseLight * lightColor * fragment.color.rgb + ssrSpec;
 #else
@@ -1168,6 +1095,13 @@ void main( PS_IN fragment, out PS_OUT result )
 		result.color.rgb = (diffuseLight * lightColor + specularLight * horiz) * fragment.color.rgb;
 	}
 	// ---- END WP-RETRO ----
+#if MS_LIVE
+	[branch]
+	if( coatMask > 0.001 )
+	{
+		result.color.rgb += ( coatWeight * coatProbeOccluded ) * fragment.color.rgb;
+	}
+#endif
 #endif
 	// ---- TRACK K end ----
 	//result.color.rgb = localNormal.xyz * 0.5 + 0.5;

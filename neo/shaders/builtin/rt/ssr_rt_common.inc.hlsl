@@ -35,17 +35,22 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 
 // Surface flags stored in rtSurface_t.info.y high 16 bits
 #define RT_SURF_COUNT_MASK		0x0000FFFFu
-#define RT_SURF_PBR				( 1u << 16 )
+// bit 16 ( once the PBR surface flag ) is retired: every surface is PBR ( WP-DROP-LEGACY-PBR )
 #define RT_SURF_TWO_SIDED		( 1u << 17 )
 #define RT_SURF_SKY				( 1u << 18 )
 #define RT_SURF_RECEIVES_LIGHT	( 1u << 19 )
 
 // Bit 31 selects dynamic per-instance surface map / dynamic surface records
 #define RT_DYN_BIT				0x80000000u
+// Bit 31 set in rtInstanceData_t.extra.w when instance's bucket actually contains a live alpha surface
+#define RT_INST_IS_ALPHA		0x80000000u
+// Bit 31 set in rtInstanceData_t.meta.y when instance reads skinned vertices from t_AnimVertexes (t37) and computes worldGeomN on the fly
+#define RT_ANIM_VERT_BIT		0x80000000u
 
-// Stage & interaction flags matching raybake.inc.hlsl
-#define RT_INTER_PBR			1u
+// Stage & interaction flags matching raybake.inc.hlsl ( interaction bit 0, once the PBR flag, is retired )
 #define RT_INTER_SSR			2u
+#define RT_INTER_DIFFUSE_BC7	4u		// the diffuse is BC7_SRGB ( hardware-linearized RGB: no YCoCg decode, no sRGBToLinearRGB )
+#define RT_INTER_SCALAR_METALLIC 8u		// bit 3: blanket scalar metallic (or non-metallic specSlot zero) packed in ( images.w >> 8u ) & 255u
 #define RT_STAGE_CUBE			( 1u << 12 )
 #define RT_STAGE_EMISSIVE		( 1u << 13 )
 
@@ -97,7 +102,7 @@ struct SsrTraceConstants
 
 struct ssrRtConstants_t
 {
-	float4	rtParms0;		// x = maxRoughness, y = confThreshold, z = maxRayDist, w = debugMode (as int float)
+	float4	rtParms0;		// x = maxRoughness, y = confThreshold, z = maxRayDist, w = debugMode (as int float): r_ssrRtDebug's 0 .. 3, or 4, 5 for r_pprRays 1, 2 ( planar floors from rays alone; 5 traces every second half-size texel )
 	float4	rtParms1;		// x = rayBiasMin, y = shadowBias, z = ambientFallback, w = ambientScale
 	float4	renderOrigin;	// xyz = viewDef->renderOrigin, w = emissiveScale
 	uint4	counts;			// x = numLights, y = numGridAreas, z = maxMissPixels, w = numSkyCubes
@@ -109,13 +114,24 @@ struct ssrRtConstants_t
 	float4	probePos[3];	// viewDef->probePositionsRel[0..2]
 	float4	probeSh[9];		// viewDef->shIrradiance[0..8]
 	float4	pprPlanes[8];	// opaquePlanes[0..min(n,8)-1] normal.xyz + dist in .w
-	float4	shadeParms;		// x = aoMicroShadowStrength, y = depthCubeActive (1/0), z = decalNormalsStrength (0 when off), w = 0
+	float4	shadeParms;		// x = aoMicroShadowStrength, y = depthCubeActive (1/0), z = decalNormalsStrength (0 when off), w = flags: 1 shades a hit as the eye sees it ( r_ssrRtEyeShade ), 2 the colour chain is bound ( r_ssrRtScreenBounce ), 4 shadow atlases are bound ( r_ssrRtShadowAtlas )
+	float4	decalBoundsMin;	// xyz = world-rel min of active decal instances, w = reserved
+	float4	decalBoundsMax;	// xyz = world-rel max of active decal instances, w = reserved
+	float4	shadowBias;		// x = sunBiasScale, y = regBiasScale, z = numCascades (0 when atlas disabled), w = sunFade
+	float4	shadowFilter;	// x = desiredSamples, y = invAtlasSize, z = invCacheSize, w = jitterScale
+};
+
+struct rtLightCull_t
+{
+	float4	boundsMin;
+	float4	boundsMax;
+	uint4	meta;			// x = RT_LIGHT_* | (spectrum << 16), y = lightAreaWord0 (areas 0..31; ~0u when empty), zw = reserved
 };
 
 struct rtInstanceData_t
 {
-	uint4	meta;				// x = firstTriangle, y = firstVertex, z = areaIndex (0xFFFF = none), w = suppressLightId (32-bit)
-	uint4	extra;				// x = staticSurfaceBase, y = dynSurfMapOffset | RT_DYN_BIT, z = firstInstArea, w = numInstAreas
+	uint4	meta;				// x = firstTriangle, y = firstVertex | RT_ANIM_VERT_BIT, z = areaIndex (low 16) | (singleArea << 16), w = suppressLightId (32-bit)
+	uint4	extra;				// x = staticSurfaceBase, y = dynSurfMapOffset | RT_DYN_BIT, z = firstInstArea, w = numInstAreas | RT_INST_IS_ALPHA
 	float4	modelToWorld[3];	// 3x4 affine transform relative to viewDef->renderOrigin
 };
 
@@ -147,7 +163,7 @@ struct rtDualLayer_t
 
 struct rtInter_t
 {
-	uint4	images;			// x = bump, y = diffuse, z = specular, w = RT_INTER_*
+	uint4	images;			// x = bump, y = diffuse, z = specular, w = RT_INTER_* ( RT_INTER_SSR, RT_INTER_DIFFUSE_BC7 )
 	float4	vertexColor;	// x = modulate, y = add, z = diffMaxDim, w = bumpMaxDim
 	float4	bumpS;
 	float4	bumpT;
@@ -193,8 +209,8 @@ struct rtLight_t
 	float4	color;				// rgb * scale (or RGBA for blend light), w = lamp radius
 	float4	spotDir;			// x..w
 	uint4	meta;				// x = RT_LIGHT_* | (spectrum << 16), y = lightId (or blendWord for blend light), z = projImage, w = falloffImage
-	float4	boundsMin;			// rel AABB min
-	float4	boundsMax;			// rel AABB max
+	float4	boundsMin;			// xyz = rel AABB min, w = shadowRow as float (< -0.5 when none)
+	float4	boundsMax;			// xyz = rel AABB max, w = atlasFlags as float (1=shadowBody, 2=parallel, 4=point)
 	float4	lightProject[4];	// S, T, Q, falloff in rel space
 	float4	volumeS;			// un-matrixed S when RT_LIGHT_MATRIX
 	float4	volumeT;			// un-matrixed T when RT_LIGHT_MATRIX

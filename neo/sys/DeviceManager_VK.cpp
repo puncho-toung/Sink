@@ -294,7 +294,7 @@ private:
 	vk::DebugReportCallbackEXT m_DebugReportCallback;
 
 	vk::PhysicalDevice m_VulkanPhysicalDevice;
-	bool m_RayBufferDeviceAddress = false;	// TRACK J ( WP-J33 ): the ray-query set is on ( r_bakeRayTracing, checked by createDevice ): NVRHI's bufferDeviceAddressSupported
+	bool m_RayBufferDeviceAddress = false;	// TRACK J ( WP-J33 ) + WP-RTSSR: the ray-query set is on ( r_rayTracing / r_bakeRayTracing, checked by createDevice ): NVRHI's bufferDeviceAddressSupported
 	int m_GraphicsQueueFamily = -1;
 	int m_ComputeQueueFamily = -1;
 	int m_TransferQueueFamily = -1;
@@ -873,39 +873,73 @@ bool DeviceManager_VK::createDevice()
 	// figure out which optional extensions are supported
 	auto deviceExtensions = m_VulkanPhysicalDevice.enumerateDeviceExtensionProperties();
 
-	// ---- TRACK J ( WP-J33 ) ----
-	// the switch ( r_bakeRayTracing ) asks the ray-query set only, all or nothing: acceleration structures, deferred host
-	// operations and ray query, each extension present AND its feature reported, with Vulkan 1.2's bufferDeviceAddress
-	// ( acceleration structures need it ). The ray pipeline and its library stay off, so their features
-	// ( rayTraversalPrimitiveCulling among them ) are never requested. A device that lacks any of it keeps today's set
+	// ---- TRACK J ( WP-J33 ) + WP-RTSSR ----
+	// r_rayTracing / r_bakeRayTracing ask for the ray-query set all-or-nothing: acceleration structures, deferred host
+	// operations, ray query, and ray-tracing pipeline, each extension present AND its feature reported, with Vulkan 1.2's
+	// bufferDeviceAddress ( acceleration structures need it ). VK_KHR_ray_tracing_pipeline ( rayTracingPipeline = true,
+	// rayTraversalPrimitiveCulling = false ) is required alongside ray queries because upstream NVRHI maps
+	// ResourceStates::AccelStructRead barriers to eRayTracingShaderKHR ( VUID 07946 ) and SBT buffer usages; a device
+	// that lacks any of them ( including ray-query-only GPUs without rayTracingPipeline ) disables the whole RT set.
+	// VK_KHR_pipeline_library stays off ( not required by Vulkan spec for VK_KHR_ray_tracing_pipeline and unused here ).
 	bool rayQuerySet = false;
 	if( m_DeviceParams.enableRayTracingExtensions )
 	{
-		int found = 0;
+		bool hasAccelStructExt = false;
+		bool hasDeferredHostOpsExt = false;
+		bool hasRayQueryExt = false;
+		bool hasRayPipelineExt = false;
 		for( const auto& ext : deviceExtensions )
 		{
 			const std::string name = ext.extensionName;
-			if( name == VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME || name == VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME || name == VK_KHR_RAY_QUERY_EXTENSION_NAME )
+			if( name == VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME )
 			{
-				found++;
+				hasAccelStructExt = true;
+			}
+			else if( name == VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME )
+			{
+				hasDeferredHostOpsExt = true;
+			}
+			else if( name == VK_KHR_RAY_QUERY_EXTENSION_NAME )
+			{
+				hasRayQueryExt = true;
+			}
+			else if( name == VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME )
+			{
+				hasRayPipelineExt = true;
 			}
 		}
-		if( found == 3 )
+		bool hasRayQueryFeatures = false;
+		bool hasRayPipelineFeatures = false;
+		if( hasAccelStructExt && hasDeferredHostOpsExt && hasRayQueryExt )
 		{
 			// the feature structs may be chained only once their extensions are known to be there
 			vk::PhysicalDeviceRayQueryFeaturesKHR queriedRayQuery;
 			vk::PhysicalDeviceAccelerationStructureFeaturesKHR queriedAccelStruct;
+			vk::PhysicalDeviceRayTracingPipelineFeaturesKHR queriedRayPipeline;
 			vk::PhysicalDeviceVulkan12Features queried12;
+			if( hasRayPipelineExt )
+			{
+				queriedRayQuery.pNext = &queriedRayPipeline;
+			}
 			queriedAccelStruct.pNext = &queriedRayQuery;
 			queried12.pNext = &queriedAccelStruct;
 			vk::PhysicalDeviceFeatures2 queried;
 			queried.pNext = &queried12;
 			m_VulkanPhysicalDevice.getFeatures2( &queried );
-			rayQuerySet = queriedAccelStruct.accelerationStructure && queriedRayQuery.rayQuery && queried12.bufferDeviceAddress;
+			hasRayQueryFeatures = queriedAccelStruct.accelerationStructure && queriedRayQuery.rayQuery && queried12.bufferDeviceAddress;
+			hasRayPipelineFeatures = hasRayPipelineExt && queriedRayPipeline.rayTracingPipeline;
+			rayQuerySet = hasRayQueryFeatures && hasRayPipelineFeatures;
 		}
 		if( !rayQuerySet )
 		{
-			common->Warning( "r_rayTracing / r_bakeRayTracing: the device lacks ray queries, acceleration structures or buffer device addresses; the device is made without them" );
+			if( hasRayQueryFeatures && !hasRayPipelineFeatures )
+			{
+				common->Warning( "r_rayTracing / r_bakeRayTracing: the device has ray queries without VK_KHR_ray_tracing_pipeline (required by NVRHI acceleration-structure barriers); the device is made without ray tracing" );
+			}
+			else
+			{
+				common->Warning( "r_rayTracing / r_bakeRayTracing: the device lacks ray queries, acceleration structures, ray-tracing pipeline or buffer device addresses; the device is made without them" );
+			}
 		}
 	}
 	// ---- END TRACK J ----
@@ -918,9 +952,10 @@ bool DeviceManager_VK::createDevice()
 			enabledExtensions.device.insert( name );
 		}
 
-		// TRACK J ( WP-J33 ): rayQuerySet above
+		// TRACK J ( WP-J33 ) + WP-RTSSR: rayQuerySet above already verified VK_KHR_ray_tracing_pipeline so
+		// NVRHI's AccelStructRead stage barriers (VUID 07946) and SBT usages satisfy Vulkan validation
 		if( rayQuerySet && m_RayTracingExtensions.find( name ) != m_RayTracingExtensions.end() &&
-				name != VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME && name != VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME )
+				name != VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME )
 		{
 			enabledExtensions.device.insert( name );
 		}
@@ -1011,7 +1046,7 @@ bool DeviceManager_VK::createDevice()
 							   .setAccelerationStructure( true );
 	auto rayPipelineFeatures = vk::PhysicalDeviceRayTracingPipelineFeaturesKHR()
 							   .setRayTracingPipeline( true )
-							   .setRayTraversalPrimitiveCulling( true );
+							   .setRayTraversalPrimitiveCulling( false );
 	auto rayQueryFeatures = vk::PhysicalDeviceRayQueryFeaturesKHR()
 							.setRayQuery( true );
 	auto meshletFeatures = vk::PhysicalDeviceMeshShaderFeaturesNV()
@@ -1065,8 +1100,10 @@ bool DeviceManager_VK::createDevice()
 						  // WP-J21: the _hdrGlow pipelines give the glow mask its own blend and write mask
 						  .setIndependentBlend( actualDeviceFeatures2.features.independentBlend )
 						  // Wave 4D ( AVBOIT ): fragment shader UAV stores and image atomics
-						  .setFragmentStoresAndAtomics( actualDeviceFeatures2.features.fragmentStoresAndAtomics );
+						  .setFragmentStoresAndAtomics( actualDeviceFeatures2.features.fragmentStoresAndAtomics )
+						  .setSampleRateShading( actualDeviceFeatures2.features.sampleRateShading );
 	m_DeviceParams.independentBlend = ( actualDeviceFeatures2.features.independentBlend != VK_FALSE );
+	m_DeviceParams.sampleRateShading = ( actualDeviceFeatures2.features.sampleRateShading != VK_FALSE );
 
 	auto vulkan12features = vk::PhysicalDeviceVulkan12Features()
 							.setDescriptorIndexing( true )
@@ -1479,16 +1516,17 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
 	deviceDesc.numInstanceExtensions = vecInstanceExt.size();
 	deviceDesc.deviceExtensions = vecDeviceExt.data();
 	deviceDesc.numDeviceExtensions = vecDeviceExt.size();
-	deviceDesc.bufferDeviceAddressSupported = m_RayBufferDeviceAddress;	// TRACK J ( WP-J33 ): false without r_bakeRayTracing, as before ( the KHR name still informs NVRHI )
+	deviceDesc.bufferDeviceAddressSupported = m_RayBufferDeviceAddress;	// TRACK J ( WP-J33 ) + WP-RTSSR: true when the ray-query set is active ( r_rayTracing / r_bakeRayTracing ); the KHR name still informs NVRHI
 
 	m_NvrhiDevice = nvrhi::vulkan::createDevice( deviceDesc );
 
-	// ---- TRACK J ( WP-J33 ) ----
+	// ---- TRACK J ( WP-J33 ) + WP-RTSSR ----
 	if( m_DeviceParams.enableRayTracingExtensions && m_NvrhiDevice )
 	{
-		common->Printf( "r_rayTracing: ray query %s, acceleration structures %s, buffer device address %s\n",
+		common->Printf( "r_rayTracing: ray query %s, acceleration structures %s, ray pipeline %s, buffer device address %s\n",
 						m_NvrhiDevice->queryFeatureSupport( nvrhi::Feature::RayQuery ) ? "yes" : "NO",
 						m_NvrhiDevice->queryFeatureSupport( nvrhi::Feature::RayTracingAccelStruct ) ? "yes" : "NO",
+						IsVulkanDeviceExtensionEnabled( VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME ) ? "yes" : "NO",
 						m_RayBufferDeviceAddress ? "yes" : "NO" );
 	}
 	// ---- END TRACK J ----

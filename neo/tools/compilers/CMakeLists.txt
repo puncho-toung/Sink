@@ -70,6 +70,7 @@ set(MC_RENDERER_INCLUDES
 	../../renderer/BinaryImage.h
 	../../renderer/Color/ColorSpace.h
 	../../renderer/Emitter.h
+	../../renderer/FxVolume.h
 	../../renderer/Image.h
 	../../renderer/Material.h
 	#../../renderer/VertexCache.h

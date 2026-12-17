@@ -49,6 +49,11 @@
 #if defined( USE_SSS ) && USE_SSS && !defined( LL_BAKE_RAYTRACE )
 #include "sss_transmission.inc.hlsl"
 #endif
+// ---- WP-BC7-SLOTS ( Stage 2 ): diffuseSlot / specSlot in the light loop ( the _ext rows; the bake by rays compiles as _def ) ----
+#if MS_LIVE && !defined( LL_BAKE_RAYTRACE )
+#include "material_slots.inc.hlsl"
+#endif
+// ---- END WP-BC7-SLOTS ----
 
 // what a light needs of the pixel, set up once in main and not once per light
 struct LL_SURFACE
@@ -93,6 +98,13 @@ struct LL_SURFACE
 	float	chanFbExp;
 #endif
 	// ---- END WP-R2 ----
+	// ---- WP-BC7-SLOTS ( Stage 2 ): the slots' per-pixel masks in ONE register across the loop ( MatSlotPackSurfaceMasks:
+	// spec.g 12 bits, the diffuseSlot retroreflective mask 10 bits, the clearcoat's widened roughness 10 bits; the loop has no
+	// screen derivatives for T1, so the coat's widening is formed in main ). The switches and parms stay uniform ( pc ) ----
+#if MS_LIVE && !defined( LL_BAKE_RAYTRACE )
+	uint	matSlotMasks;
+#endif
+	// ---- END WP-BC7-SLOTS ----
 	float3	diffuseStage;			// the surface's stage colours: the legacy modifiers without the light's colour
 	float3	specularStage;
 	float3	vertexColor;
@@ -112,14 +124,12 @@ struct LL_SURFACE
 #endif
 // ---- END TRACK J ----
 	// ---- TRACK J ( WP-J9 ) ----
-#if USE_PBR
-	// the PBR programs only ( the others have no occlusion map ): the material's half of the AO microshadow, the cosine of
+	// every program ( all are PBR ): the material's half of the AO microshadow, the cosine of
 	// its opening cone's half angle ( LK_MicroShadowCone ). 0 where the term is off: r_aoMicroShadows 0, a white map, a glossy
 	// surface. It doubles as the switch, so the loop carries one value and tests it once a light. Any other includer that
 	// fills an LL_SURFACE sets it too: 0 for no term ( HLSL gives a struct's field no default ), or forward.ps.hlsl's fill
 	// for the term the forward pass draws ( a capture view draws it at the same strength as the main view )
 	float	microCone;
-#endif
 	// ---- END TRACK J ----
 #if defined( USE_SLOT_MODE ) && USE_SLOT_MODE == 2
 	float2	slotUv;
@@ -160,9 +170,13 @@ bool LL_RecordShadowBody( int shadowRow )
 // along the view axis, which picks the sun's cascade; vogelInvSqrtSamples, vogelSinPhi and vogelCosPhi are the filter's
 // set-up at the pixel ( LL_SURFACE ). A function of its own so that a pass without a surface can take a light's shadow
 // alone ( not the froxel inject, which cannot include this file )
-#if !( defined( USE_SSS ) && USE_SSS )
-float LL_RecordShadow( int shadowRow, uint flags, float4 P, float3 toLight, float viewDepth, float vogelInvSqrtSamples, float vogelSinPhi, float vogelCosPhi, float4 spotDir )
+float LL_RecordShadowEx( int shadowRow, uint flags, float4 P, float3 toLight, float viewDepth, float vogelInvSqrtSamples, float vogelSinPhi, float vogelCosPhi, float4 spotDir, out float outRaw, out bool outTapped, out float outFade, out uint outRow, out bool outBeyond )
 {
+	outRaw = 1.0;
+	outTapped = false;
+	outFade = 0.0;
+	outRow = 0u;
+	outBeyond = false;
 	// the shadow rows: one for a projected light, six for a point light, one per cascade for the sun. A row without a
 	// place leaves the light unshadowed there; a light none of whose maps has a place is on the plain body, as the
 	// legacy pass binds the plain program then
@@ -192,11 +206,14 @@ float LL_RecordShadow( int shadowRow, uint flags, float4 P, float3 toLight, floa
 		{
 			row += LL_PointLightFace( toLight );
 		}
+		outRow = row;
+		outBeyond = beyondCascades;
 		const shadowRow_t R = t_ShadowRows[ row ];
 		// The body follows the LIGHT, as the legacy pass binds its program per light: -2 marks a row whose own face
 		// or cascade was not drawn while the light's maps have places. The shadow-map body then, unshadowed
 		if( R.atlasRect.z >= 0.0 && !beyondCascades )
 		{
+			outTapped = true;
 			const bool useCache = LL_ShadowRowUsesCache( R );
 			const float2 rectOrigin = LL_ShadowRowOrigin( R );
 			// the receiver's depth times the legacy pass's bias scale, the sun's or every other light's
@@ -252,7 +269,7 @@ float LL_RecordShadow( int shadowRow, uint flags, float4 P, float3 toLight, floa
 					{
 						const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
 						float2 tapUV = shadowTexcoordAtlas + jitter * filterStep;
-						if( tileClamp )
+						if( needsClamp )
 						{
 							tapUV = clamp( tapUV, clampMin, clampMax );
 						}
@@ -291,7 +308,7 @@ float LL_RecordShadow( int shadowRow, uint flags, float4 P, float3 toLight, floa
 					{
 						const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
 						float2 tapUV = shadowTexcoordAtlas + jitter * filterStep;
-						if( tileClamp )
+						if( needsClamp )
 						{
 							tapUV = clamp( tapUV, clampMin, clampMax );
 						}
@@ -301,109 +318,9 @@ float LL_RecordShadow( int shadowRow, uint flags, float4 P, float3 toLight, floa
 			}
 			shadow *= stepSize;
 			// ---- END MS ----
+			outRaw = shadow;
 			// the fade of a light on its last shadow LOD: a row's w, but a sun's rows hold their cascade's far end
 			// there, and the sun's fade comes in rpShadowBias.w ( the legacy pass's rpJitterTexScale.z )
-			shadow = saturate( max( shadow, parallel ? pc.rpShadowBias.w : R.atlasRect.w ) );
-		}
-	}
-	return shadow;
-}
-#else
-float LL_RecordShadowEx( int shadowRow, uint flags, float4 P, float3 toLight, float viewDepth, float vogelInvSqrtSamples, float vogelSinPhi, float vogelCosPhi, float4 spotDir, out float outRaw, out bool outTapped, out float outFade, out uint outRow, out bool outBeyond )
-{
-	outRaw = 1.0;
-	outTapped = false;
-	outFade = 0.0;
-	outRow = 0u;
-	outBeyond = false;
-	float shadow = 1.0;
-	if( shadowRow >= 0 )
-	{
-		uint row = uint( shadowRow );
-		const bool parallel = ( flags & RLF_PARALLEL ) != 0;
-		bool beyondCascades = false;
-		if( parallel )
-		{
-			const uint cascades = uint( pc.rpShadowBias.z );
-			uint c = 0;
-			while( c + 1 < cascades && viewDepth >= t_ShadowRows[ row + c ].atlasRect.w )
-			{
-				c++;
-			}
-			row += c;
-			beyondCascades = viewDepth > t_ShadowRows[ row ].atlasRect.w;
-		}
-		else if( ( flags & RLF_POINT ) != 0 )
-		{
-			row += LL_PointLightFace( toLight );
-		}
-		outRow = row;
-		outBeyond = beyondCascades;
-		const shadowRow_t R = t_ShadowRows[ row ];
-		if( R.atlasRect.z >= 0.0 && !beyondCascades )
-		{
-			outTapped = true;
-			const bool useCache = LL_ShadowRowUsesCache( R );
-			const float2 rectOrigin = LL_ShadowRowOrigin( R );
-			const float3 shadowCoord = LL_ShadowRowCoord( R, P, parallel ? pc.rpShadowBias.x : pc.rpShadowBias.y );
-			const float receiver = shadowCoord.z;
-			const float2 shadowTexcoordAtlas = shadowCoord.xy;
-			const bool useRecordSamples = ( spotDir.x > 0.0 );
-			const uint sampleCount = useRecordSamples ? min( uint( spotDir.x ), 64u ) : min( uint( pc.rpShadowFilter.x ), 64u );
-			const float invSqrtSamples = useRecordSamples ? spotDir.y : vogelInvSqrtSamples;
-			const float stepSize = 1.0 / max( float( sampleCount ), 1.0 );
-			float filterStep = pc.rpShadowFilter.y * spotDir.w;
-			if( useCache )
-			{
-				filterStep *= pc.rpRecordCounts.x;
-			}
-			const bool tileClamp = ( pc.rpRecordCounts.w > 0.5 );
-			bool needsClamp = false;
-			if( tileClamp )
-			{
-				const float clampPad = useCache ? pc.rpRecordCounts.z : pc.rpRecordCounts.y;
-				const float clampMargin = filterStep * 1.001 + clampPad;
-				needsClamp = !( all( shadowTexcoordAtlas >= rectOrigin + clampMargin )
-							 && all( shadowTexcoordAtlas <= rectOrigin + R.atlasRect.z - clampMargin ) );
-			}
-			shadow = 0.0;
-			[branch]
-			if( useCache )
-			{
-				const float clampPad = pc.rpRecordCounts.z;
-				const float2 clampMin = rectOrigin + clampPad;
-				const float2 clampMax = rectOrigin + R.atlasRect.z - clampPad;
-				[loop]
-				for( uint si = 0u; si < sampleCount; ++si )
-				{
-					const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
-					float2 tapUV = shadowTexcoordAtlas + jitter * filterStep;
-					if( tileClamp && needsClamp )
-					{
-						tapUV = clamp( tapUV, clampMin, clampMax );
-					}
-					shadow += t_ShadowCacheAtlas.SampleCmpLevelZero( s_Shadow, tapUV, receiver );
-				}
-			}
-			else
-			{
-				const float clampPad = pc.rpRecordCounts.y;
-				const float2 clampMin = rectOrigin + clampPad;
-				const float2 clampMax = rectOrigin + R.atlasRect.z - clampPad;
-				[loop]
-				for( uint si = 0u; si < sampleCount; ++si )
-				{
-					const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
-					float2 tapUV = shadowTexcoordAtlas + jitter * filterStep;
-					if( tileClamp && needsClamp )
-					{
-						tapUV = clamp( tapUV, clampMin, clampMax );
-					}
-					shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, tapUV, receiver );
-				}
-			}
-			shadow *= stepSize;
-			outRaw = shadow;
 			outFade = parallel ? pc.rpShadowBias.w : R.atlasRect.w;
 			shadow = saturate( max( shadow, outFade ) );
 		}
@@ -418,6 +335,8 @@ float LL_RecordShadow( int shadowRow, uint flags, float4 P, float3 toLight, floa
 	uint unusedRow;
 	return LL_RecordShadowEx( shadowRow, flags, P, toLight, viewDepth, vogelInvSqrtSamples, vogelSinPhi, vogelCosPhi, spotDir, unusedRaw, unusedTapped, unusedFade, unusedRow, unusedBeyond );
 }
+
+#if defined( USE_SSS ) && USE_SSS
 
 float3 LL_EvalLightColorSSS( recordLight_t L, LL_SURFACE s, float4 P, float projS, float projT, float projQ, float fallS, bool emOn, out bool outCausticDbg, out float3 outCausticVal )
 {
@@ -485,9 +404,7 @@ float3 LL_EvalLightColorSSS( recordLight_t L, LL_SURFACE s, float4 P, float proj
 // the bake's own ( declared here, defined by the bake program after this file ): the body and the shadow by a ray
 bool LL_BakeShadowBody( recordLight_t L );
 float LL_BakeShadow( recordLight_t L, LL_SURFACE s, float3 toLight );
-#if USE_PBR
 float LL_BakeMicroShadowStrength();		// WP-J9 at the GTAO merge: r_aoMicroShadows, from the bake's constants
-#endif
 #endif
 // ---- END TRACK J ----
 
@@ -711,7 +628,7 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	// ---- MS ( S2 ) ----
 #if MS_LIVE
 	float facingGate = 1.0;
-	if( ( uint( pc.rpShading.z ) & 1u ) != 0u )
+	if( ( uint( round( pc.rpShading.z ) ) & 1u ) != 0u )
 	{
 		facingGate = saturate( 1.0 + MS_FACING_STEEPNESS * lightVector.z );
 		if( facingGate <= 0.0 )
@@ -951,13 +868,20 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	// the modifiers of the legacy draw: the light stage's colour ( the record's ) times the surface stage's
 	const float3 diffuseModifier = L.color.rgb * s.diffuseStage;
 	const float3 specularModifier = ( ( L.flags & ( RLF_NOSPECULAR | RLF_BOUNCE_NOSPEC ) ) != 0 ) ? float3( 0.0, 0.0, 0.0 ) : L.color.rgb * s.specularStage;
+	// ---- WP-BC7-SLOTS ( Stage 2 ): the draw's slot switches ( uniform ) and the pixel's masks ----
+#if MS_LIVE && !defined( LL_BAKE_RAYTRACE )
+	const uint matSlotSw = uint( round( pc.rpShading.z ) );
+	const uint specGMode = MatSlotSpecGMode( matSlotSw );
+	const float specGMask = MatSlotSurfaceSpecGMask( s.matSlotMasks );
+#endif
+	// ---- END WP-BC7-SLOTS ----
 
 	// ---- MS ( A2 ) ----
 #if MS_LIVE
 	float D;
 	float Vis;
 	// the draw's anisotropy is uniform: read here, it stays out of the per-pixel record
-	const float aniso = ( ( uint( pc.rpShading.z ) & 4u ) != 0u ) ? pc.rpSpecularModifier.w : 0.0;
+	const float aniso = ( ( uint( round( pc.rpShading.z ) ) & 4u ) != 0u ) ? pc.rpSpecularModifier.w : 0.0;
 	// WP-J12b: the stretched pair, decided per pixel ( LL_SURFACE )
 	const bool nvStretched = ( s.nvAlphaX != s.nvAlphaY );
 	// ---- TRACK J ( WP-J10 ): the lamp's half vector for the arms below ( N and L are live here in the _ext rows ) ----
@@ -1067,22 +991,14 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 #endif
 	// ---- END MS ----
 	const float3 F = Fresnel_Schlick( s.specularColor, vdotH );
-#if KENNY_PBR
-	float3 specularLight = D * Vis * F * ldotN * PI * specularModifier;
-#else
 	float3 specularLight = D * Vis * F * ldotN * specularModifier;
-#endif
 	// ---- TRACK J ( WP-J10 ): a lamp's highlight takes the Fresnel of its own microfacet, the product formed again in its branch so
 	// that today's line above stays as it was ( the form the byte gates passed; in the legacy programs a new variable for F, with
 	// V.H' carried out of an earlier branch, moved one _ext pixel ); the diffuse share ( S3 ) keeps F ----
 	[branch]
 	if( lampOn )
 	{
-#if KENNY_PBR
-		specularLight = D * Vis * Fresnel_Schlick( s.specularColor, lampVdotH ) * ldotN * PI * specularModifier;
-#else
 		specularLight = D * Vis * Fresnel_Schlick( s.specularColor, lampVdotH ) * ldotN * specularModifier;
-#endif
 	}
 	// ---- END TRACK J ----
 	// ---- MS ( S-a F3 ) ----
@@ -1091,25 +1007,21 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	// ---- WP-RETRO ( Wave 1A ) ----
 #if MS_LIVE && !defined( LL_BAKE_RAYTRACE )
 	[branch]
-	if( ( ( uint( pc.rpShading.z ) & 64u ) != 0u ) && ( pc.rpDiffuseModifier.w >= 1.0 ) )
+	if( ( ( uint( round( pc.rpShading.z ) ) & 64u ) != 0u ) && ( pc.rpDiffuseModifier.w >= 1.0 ) )
 	{
-#if KENNY_PBR
-		const float retroKenny = PI;
-#else
 		const float retroKenny = 1.0;
-#endif
 		specularLight = RetroDirectSpecular(
 			specularLight, n, lightVector, s.viewTS, vdotN, ldotN,
 			Vis, s.rr, rrrr, s.specularColor, specularModifier, ( 1.0 + s.specularColor * s.energyFactor ),
-			shadowBody ? PI : 3.14159f, retroKenny, lampOn, lampS, aniso, nvStretched, s.nvAlphaX, s.nvAlphaY, pc.rpDiffuseModifier.w );
+			shadowBody ? PI : 3.14159f, retroKenny, lampOn, lampS, aniso, nvStretched, s.nvAlphaX, s.nvAlphaY, pc.rpDiffuseModifier.w,
+			( MatSlotDiffuseMode( matSlotSw ) == MAT_SLOT_DIFFUSE_RETRO ) ? MatSlotSurfaceRetroMask( s.matSlotMasks ) : 1.0 );
 	}
 #endif
 	// ---- END WP-RETRO ----
-	// A light with nospecular: the legacy pass skips the surface's specular stage for it, draws the interaction with
-	// the black image as its specular map and so, that image's usage not being a PBR one, with the program that is
-	// NOT PBR, whose diffuse colour is the base colour with no metal share taken out. Kept, so that the two passes
-	// light alike ( on a material that is not PBR the two colours are the same ). Only on the legacy pass's slow path,
-	// the default ( r_skipInteractionFastPath 1 ): its fast path keeps the PBR image and program and zeroes the
+	// A light with nospecular: the legacy pass skips the surface's specular stage for it and draws the interaction with
+	// the default specular map ( _defaultRmao: metal 0, WP-DROP-LEGACY-PBR ), whose diffuse colour is the base colour
+	// with no metal share taken out. Kept, so that the two passes light alike. Only on the legacy pass's slow path,
+	// the default ( r_skipInteractionFastPath 1 ): its fast path keeps the material's own image and zeroes the
 	// specular modifier, so there a metallic PBR material is brighter here by 1 / ( 1 - metal ) ( review O1-2 of F4 )
 	const float3 diffuseColor = ( ( L.flags & RLF_NOSPECULAR ) != 0 ) ? s.diffuseNoSpecular : s.diffuseColor;
 	// ---- MS ( S1 ) ----
@@ -1127,7 +1039,25 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	{
 		sssDiffFactor = SssFrontSlotWrap( n, lightVector, s.sssSlotAlpha, slotSssStr, slotSssBleed, ldotNDiff );
 	}
+	// ---- WP-BC7-SLOTS: specSlot sss on spec.g where slot sss is not live ( the parser keeps slot sss when both are given ) ----
+	else if( specGMode == MAT_SLOT_SPECG_SSS )
+	{
+		sssDiffFactor = SssFrontSlotWrap( n, lightVector, specGMask, pc.rpSpecGParms.x, pc.rpSpecGParms.y, ldotNDiff );
+	}
 	float3 diffuseLight = diffuseColor * sssDiffFactor * diffuseModifier;
+#elif !defined( LL_BAKE_RAYTRACE )
+	// ---- WP-BC7-SLOTS: specSlot sss, the SL-4 wrap on spec.g ( spec.a free for pom / offset ); under a nospecular light too,
+	// as slot sss ----
+	float3 diffuseLight;
+	[branch]
+	if( specGMode == MAT_SLOT_SPECG_SSS )
+	{
+		diffuseLight = diffuseColor * SssFrontSlotWrap( n, lightVector, specGMask, pc.rpSpecGParms.x, pc.rpSpecGParms.y, ldotNDiff ) * diffuseModifier;
+	}
+	else
+	{
+		diffuseLight = diffuseColor * ldotNDiff * diffuseModifier;
+	}
 #else
 	float3 diffuseLight = diffuseColor * ldotNDiff * diffuseModifier;
 #endif
@@ -1155,13 +1085,13 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 #endif
 	// ---- END MS ----
 	// ---- MS ( S3 ) ----
-#if MS_LIVE && USE_PBR
+#if MS_LIVE
 	// as the per-light shaders: only where a highlight is drawn ( a nospecular light's modifier is 0 above )
-	if( ( ( uint( pc.rpShading.z ) & 2u ) != 0u ) && ( diffuseModel < 3 ) && any( specularModifier > 0.0 ) )
+	if( ( ( uint( round( pc.rpShading.z ) ) & 2u ) != 0u ) && ( diffuseModel < 3 ) && any( specularModifier > 0.0 ) )
 	{
 		diffuseLight *= saturate( 1.0 - F );
 	}
-#elif MS_DEF && USE_PBR
+#elif MS_DEF
 	// the _def rows: S3 on by ruling, the diffuse model Lambert
 	if( any( specularModifier > 0.0 ) )
 	{
@@ -1169,6 +1099,41 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	}
 #endif
 	// ---- END MS ----
+	// ---- WP-BC7-SLOTS ( Stage 2 ): the specSlot sheen / clearcoat lobes, only where a highlight is drawn ( a nospecular or
+	// bounce-nospec light's modifier is 0 above, so it draws the base alone, as S3 ). S2's gate and WP-J9's microshadow below
+	// take the sum ----
+#if MS_LIVE && !defined( LL_BAKE_RAYTRACE )
+	[branch]
+	if( specGMode == MAT_SLOT_SPECG_SHEEN && any( specularModifier > 0.0 ) )
+	{
+		float3 sheenColor;
+		float sheenRough;
+		float sheenStr;
+		MatSlotUnpackSheen( pc.rpSpecGParms, sheenColor, sheenRough, sheenStr );
+		const float sheenMask = saturate( specGMask * sheenStr );
+		[branch]
+		if( sheenMask > 0.0 )
+		{
+			diffuseLight *= MatSlotSheenDiffuseAtten( sheenColor, sheenMask, vdotN, sheenRough );
+			specularLight += MatSlotEvalSheenDirect( sheenColor, sheenRough, sheenMask, hdotN, ldotN, vdotN ) * ldotN * specularModifier;
+		}
+	}
+	else if( specGMode == MAT_SLOT_SPECG_CLEARCOAT && any( specularModifier > 0.0 ) )
+	{
+		const float coatMask = saturate( specGMask * pc.rpSpecGParms.x );
+		[branch]
+		if( coatMask > 0.001 )
+		{
+			// the coat's roughness, widened by T1 / J12 in main ( MatSlotPackSurfaceMasks )
+			const float coatRough = MatSlotSurfaceCoatRough( s.matSlotMasks );
+			const float coatAtten = MatSlotCoatDirectAtten( coatMask, vdotN, ldotN );
+			diffuseLight *= coatAtten;
+			specularLight *= coatAtten;
+			specularLight += MatSlotEvalCoatDirect( coatMask, coatRough, hdotN, ldotN, vdotN, vdotH, lampOn, lampHdotN, lampVdotH, lampS, shadowBody ? PI : 3.14159f ) * ldotN * specularModifier;
+		}
+	}
+#endif
+	// ---- END WP-BC7-SLOTS ----
 	// ---- MS ( S2 ) ----
 #if MS_LIVE
 	diffuseLight *= facingGate;
@@ -1184,7 +1149,6 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 
 	// ---- TRACK J ( WP-J9 ): the AO microshadow, on the light's diffuse and specular alike, behind its shadow. The product of
 	// today's line is formed first and as it was; with the term off ( microCone 0 ) it is what returns ----
-#if USE_PBR
 	[branch]
 	if( s.microCone > 0.0 )
 	{
@@ -1199,7 +1163,6 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 #endif
 // ---- END TRACK J ----
 	}
-#endif
 	// ---- END TRACK J ----
 	return ( diffuseLight + specularLight ) * lightColor * s.vertexColor * shadow;
 }

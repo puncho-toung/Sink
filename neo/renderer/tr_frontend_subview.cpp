@@ -881,7 +881,7 @@ void R_PprClearExternalPlanes()
 }
 
 static bool R_PprCheckSurfacePlanarity( const srfTriangles_t* tri, const idJointMat* joints, const float modelMatrixRel[16],
-										float scaleMin, float scaleMax, float eps, bool isTwoSided, const char* matName )
+										float scaleMin, float scaleMax, float eps, bool isTwoSided, bool isStaticGeo, const char* matName )
 {
 	if( tri == NULL || tri->verts == NULL || tri->indexes == NULL || tri->numVerts < 3 || tri->numIndexes < 3 )
 	{
@@ -892,7 +892,7 @@ static bool R_PprCheckSurfacePlanarity( const srfTriangles_t* tri, const idJoint
 	const bool isUniform = ( scaleMax > 1e-4f ) && ( scaleMin >= scaleMax * 0.999f );
 	const int cacheShift = isTwoSided ? 2 : 0;
 	const byte cached = ( tri->pprPlanarityCache >> cacheShift ) & 3;
-	const bool canCache = ( joints == NULL ) && isUniformUnit && ( idMath::Fabs( eps - 0.25f ) < 1e-3f );
+	const bool canCache = isStaticGeo && ( joints == NULL ) && isUniformUnit && ( idMath::Fabs( eps - 0.25f ) < 1e-3f );
 	if( canCache && cached == 2 )
 	{
 		return false;
@@ -1091,19 +1091,8 @@ static bool R_PprClipSurfaceScissor( const drawSurf_t* surf, const viewDef_t* vi
 	return outScissor[0] <= outScissor[2] && outScissor[1] <= outScissor[3];
 }
 
-static bool R_PprClipBoundsScissor( const idBounds& bounds, const viewDef_t* viewDef, const idPlane& nearClipPlane, int vw, int vh, int outScissor[4] )
+static bool R_PprClipBoxCornersScissor( const idVec3 corners[8], const viewDef_t* viewDef, const idPlane& nearClipPlane, int vw, int vh, int outScissor[4] )
 {
-	if( bounds.IsCleared() )
-	{
-		return false;
-	}
-	const idVec3& b0 = bounds[0];
-	const idVec3& b1 = bounds[1];
-	const idVec3 corners[8] =
-	{
-		idVec3( b0.x, b0.y, b0.z ), idVec3( b1.x, b0.y, b0.z ), idVec3( b1.x, b1.y, b0.z ), idVec3( b0.x, b1.y, b0.z ),
-		idVec3( b0.x, b0.y, b1.z ), idVec3( b1.x, b0.y, b1.z ), idVec3( b1.x, b1.y, b1.z ), idVec3( b0.x, b1.y, b1.z )
-	};
 	static const int faces[6][4] =
 	{
 		{ 0, 1, 2, 3 }, { 7, 6, 5, 4 },
@@ -1138,24 +1127,135 @@ static bool R_PprClipBoundsScissor( const idBounds& bounds, const viewDef_t* vie
 	return outScissor[0] <= outScissor[2] && outScissor[1] <= outScissor[3];
 }
 
-struct pprCluster_t
+static bool R_PprClipBoundsScissor( const idBounds& bounds, const viewDef_t* viewDef, const idPlane& nearClipPlane, int vw, int vh, int outScissor[4] )
 {
-	idPlane					relPlane;
-	idVec3					origin;
-	idVec3					axisU;
-	idVec3					axisV;
-	float					minU, maxU;
-	float					minV, maxV;
-	int						scissor[4];
-	uint32					flags;
-	idList< drawSurf_t* >	surfs;
+	if( bounds.IsCleared() )
+	{
+		return false;
+	}
+	const idVec3& b0 = bounds[0];
+	const idVec3& b1 = bounds[1];
+	const idVec3 corners[8] =
+	{
+		idVec3( b0.x, b0.y, b0.z ), idVec3( b1.x, b0.y, b0.z ), idVec3( b1.x, b1.y, b0.z ), idVec3( b0.x, b1.y, b0.z ),
+		idVec3( b0.x, b0.y, b1.z ), idVec3( b1.x, b0.y, b1.z ), idVec3( b1.x, b1.y, b1.z ), idVec3( b0.x, b1.y, b1.z )
+	};
+	return R_PprClipBoxCornersScissor( corners, viewDef, nearClipPlane, vw, vh, outScissor );
+}
+
+struct pprSurfNode_t
+{
+	drawSurf_t*		surf;
+	pprSurfNode_t*	next;
 };
 
-static int R_PprInsertCluster( idList< pprCluster_t >& clusters, const idPlane& relPlane, const int scissor[4], float eps, uint32 flags )
+struct pprCluster_t
 {
-	for( int i = 0; i < clusters.Num(); i++ )
+	idPlane			relPlane;
+	idVec3			origin;
+	idVec3			axisU;
+	idVec3			axisV;
+	float			minU, maxU;
+	float			minV, maxV;
+	int				scissor[4];
+	uint32			flags;
+	pprSurfNode_t*	surfHead;
+};
+
+struct pprClusterList_t
+{
+	pprCluster_t*	items;
+	int				num;
+	int				cap;
+};
+
+static void R_PprAccumulateBoxSlabExtents( pprCluster_t& cluster, const idPlane& relPlane, const idVec3 cornersRel[8], float eps )
+{
+	auto addPt = [&]( const idVec3& pt )
 	{
-		pprCluster_t& c = clusters[i];
+		const idVec3 d = pt - cluster.origin;
+		const float u = d * cluster.axisU;
+		const float vv = d * cluster.axisV;
+		cluster.minU = Min( cluster.minU, u );
+		cluster.maxU = Max( cluster.maxU, u );
+		cluster.minV = Min( cluster.minV, vv );
+		cluster.maxV = Max( cluster.maxV, vv );
+	};
+
+	const float slabEps = eps + 1e-3f;
+	float dCorner[8];
+	bool allInSlab = true;
+	for( int c = 0; c < 8; c++ )
+	{
+		dCorner[c] = relPlane.Distance( cornersRel[c] );
+		if( idMath::Fabs( dCorner[c] ) > slabEps )
+		{
+			allInSlab = false;
+		}
+	}
+	if( allInSlab )
+	{
+		for( int c = 0; c < 8; c++ )
+		{
+			addPt( cornersRel[c] );
+		}
+		return;
+	}
+
+	static const int boxEdges[12][2] =
+	{
+		{ 0, 1 }, { 1, 2 }, { 2, 3 }, { 3, 0 },
+		{ 4, 5 }, { 5, 6 }, { 6, 7 }, { 7, 4 },
+		{ 0, 4 }, { 1, 5 }, { 2, 6 }, { 3, 7 }
+	};
+
+	bool anyAdded = false;
+	for( int c = 0; c < 8; c++ )
+	{
+		if( idMath::Fabs( dCorner[c] ) <= slabEps )
+		{
+			addPt( cornersRel[c] );
+			anyAdded = true;
+		}
+	}
+	for( int e = 0; e < 12; e++ )
+	{
+		const int a = boxEdges[e][0];
+		const int b = boxEdges[e][1];
+		const float dA = dCorner[a];
+		const float dB = dCorner[b];
+		const float denom = dB - dA;
+		if( idMath::Fabs( denom ) <= 1e-6f )
+		{
+			continue;
+		}
+		if( ( dA < -slabEps && dB > -slabEps ) || ( dA > -slabEps && dB < -slabEps ) )
+		{
+			const float t = ( -slabEps - dA ) / denom;
+			addPt( cornersRel[a] + ( cornersRel[b] - cornersRel[a] ) * t );
+			anyAdded = true;
+		}
+		if( ( dA < slabEps && dB > slabEps ) || ( dA > slabEps && dB < slabEps ) )
+		{
+			const float t = ( slabEps - dA ) / denom;
+			addPt( cornersRel[a] + ( cornersRel[b] - cornersRel[a] ) * t );
+			anyAdded = true;
+		}
+	}
+	if( !anyAdded )
+	{
+		for( int c = 0; c < 8; c++ )
+		{
+			addPt( cornersRel[c] );
+		}
+	}
+}
+
+static int R_PprInsertCluster( pprClusterList_t& clusters, const idPlane& relPlane, const int scissor[4], float eps, uint32 flags )
+{
+	for( int i = 0; i < clusters.num; i++ )
+	{
+		pprCluster_t& c = clusters.items[i];
 		if( ( c.relPlane.Normal() * relPlane.Normal() ) > 0.9998f && idMath::Fabs( c.relPlane[3] - relPlane[3] ) <= eps )
 		{
 			c.scissor[0] = Min( c.scissor[0], scissor[0] );
@@ -1166,7 +1266,18 @@ static int R_PprInsertCluster( idList< pprCluster_t >& clusters, const idPlane& 
 			return i;
 		}
 	}
-	pprCluster_t& nc = clusters.Alloc();
+	if( clusters.num >= clusters.cap )
+	{
+		const int newCap = ( clusters.cap > 0 ) ? ( clusters.cap * 2 ) : ( PPR_MAX_PLANES * 4 );
+		pprCluster_t* newItems = ( pprCluster_t* )R_FrameAlloc( newCap * ( int )sizeof( pprCluster_t ) );
+		if( clusters.num > 0 )
+		{
+			memcpy( newItems, clusters.items, ( size_t )clusters.num * sizeof( pprCluster_t ) );
+		}
+		clusters.items = newItems;
+		clusters.cap = newCap;
+	}
+	pprCluster_t& nc = clusters.items[ clusters.num++ ];
 	nc.relPlane = relPlane;
 	nc.origin = relPlane.Normal() * -relPlane[3];
 	relPlane.Normal().NormalVectors( nc.axisU, nc.axisV );
@@ -1178,21 +1289,21 @@ static int R_PprInsertCluster( idList< pprCluster_t >& clusters, const idPlane& 
 	nc.maxV = -1e30f;
 	memcpy( nc.scissor, scissor, sizeof( nc.scissor ) );
 	nc.flags = flags;
-	return clusters.Num() - 1;
+	nc.surfHead = NULL;
+	return clusters.num - 1;
 }
 
-static void R_PprFinalizeClusters( idList< pprCluster_t >& clusters, int maxKeep, bool assignPanelId, bool fallbackDropped, bool& outAnyFallback,
+static void R_PprFinalizeClusters( pprClusterList_t& clusters, int maxKeep, bool assignPanelId, bool fallbackDropped, bool& outAnyFallback,
 								   pprPlane_t outPlanes[ PPR_MAX_PLANES ], int& outCount )
 {
 	outAnyFallback = false;
-	const int total = clusters.Num();
+	const int total = clusters.num;
 	if( total <= 0 )
 	{
 		outCount = 0;
 		return;
 	}
-	idList< int > order;
-	order.SetNum( total );
+	int* order = ( int* )R_FrameAlloc( total * ( int )sizeof( int ) );
 	for( int i = 0; i < total; i++ )
 	{
 		order[i] = i;
@@ -1204,9 +1315,9 @@ static void R_PprFinalizeClusters( idList< pprCluster_t >& clusters, int maxKeep
 	for( int i = 1; i < total; i++ )
 	{
 		const int key = order[i];
-		const int64 keyArea = areaOf( clusters[ key ] );
+		const int64 keyArea = areaOf( clusters.items[ key ] );
 		int j = i - 1;
-		while( j >= 0 && areaOf( clusters[ order[j] ] ) < keyArea )
+		while( j >= 0 && areaOf( clusters.items[ order[j] ] ) < keyArea )
 		{
 			order[ j + 1 ] = order[j];
 			j--;
@@ -1217,7 +1328,7 @@ static void R_PprFinalizeClusters( idList< pprCluster_t >& clusters, int maxKeep
 	outCount = Min( total, maxKeep );
 	for( int k = 0; k < outCount; k++ )
 	{
-		pprCluster_t& c = clusters[ order[k] ];
+		pprCluster_t& c = clusters.items[ order[k] ];
 		const float centerU = ( c.minU <= c.maxU ) ? 0.5f * ( c.minU + c.maxU ) : 0.0f;
 		const float centerV = ( c.minV <= c.maxV ) ? 0.5f * ( c.minV + c.maxV ) : 0.0f;
 		const float halfExtU = ( c.minU <= c.maxU ) ? Max( 0.01f, 0.5f * ( c.maxU - c.minU ) ) : 1e4f;
@@ -1237,9 +1348,9 @@ static void R_PprFinalizeClusters( idList< pprCluster_t >& clusters, int maxKeep
 
 		if( assignPanelId )
 		{
-			for( int s = 0; s < c.surfs.Num(); s++ )
+			for( pprSurfNode_t* node = c.surfHead; node != NULL; node = node->next )
 			{
-				c.surfs[s]->pprPanelId = ( byte )( k + 1 );
+				node->surf->pprPanelId = ( byte )( k + 1 );
 			}
 		}
 	}
@@ -1247,10 +1358,10 @@ static void R_PprFinalizeClusters( idList< pprCluster_t >& clusters, int maxKeep
 	{
 		for( int k = outCount; k < total; k++ )
 		{
-			pprCluster_t& c = clusters[ order[k] ];
-			for( int s = 0; s < c.surfs.Num(); s++ )
+			pprCluster_t& c = clusters.items[ order[k] ];
+			for( pprSurfNode_t* node = c.surfHead; node != NULL; node = node->next )
 			{
-				c.surfs[s]->pprPanelId = 0xFF;
+				node->surf->pprPanelId = 0xFF;
 				outAnyFallback = true;
 			}
 		}
@@ -1348,8 +1459,8 @@ void R_ExtractPprPlanes( viewDef_t* viewDef )
 	const float zNear = Max( r_znear.GetFloat(), 0.1f );
 	nearClipPlane[3] = -( nearClipPlane.Normal() * ( viewDef->renderView.vieworg + nearClipPlane.Normal() * zNear ) );
 
-	idList< pprCluster_t > opaqueClusters;
-	idList< pprCluster_t > translucentClusters;
+	pprClusterList_t opaqueClusters = { NULL, 0, 0 };
+	pprClusterList_t translucentClusters = { NULL, 0, 0 };
 
 	for( int i = 0; i < viewDef->numDrawSurfs; i++ )
 	{
@@ -1363,7 +1474,8 @@ void R_ExtractPprPlanes( viewDef_t* viewDef )
 			continue;
 		}
 		// H7: skip non-structural debris shards
-		if( surf->space->entityDef != NULL && ( surf->space->entityDef->parms.entityFlags & RE_FLAG_DEBRIS_PIECE ) != 0 )
+		const idRenderEntityLocal* entityDef = surf->space->entityDef;
+		if( entityDef != NULL && ( entityDef->parms.entityFlags & RE_FLAG_DEBRIS_PIECE ) != 0 )
 		{
 			continue;
 		}
@@ -1382,6 +1494,11 @@ void R_ExtractPprPlanes( viewDef_t* viewDef )
 		const bool isTwoSided = ( cullType == CT_TWO_SIDED );
 		const bool isBackSided = ( cullType == CT_BACK_SIDED );
 		const idJointMat* joints = ( tri->staticModelWithJoints != NULL && r_useGPUSkinning.GetBool() ) ? tri->staticModelWithJoints->jointsInverted : NULL;
+		const bool isStaticGeo = ( entityDef != NULL && entityDef->parms.hModel != NULL
+								   && entityDef->parms.hModel->IsDynamicModel() == DM_STATIC
+								   && entityDef->parms.callback == NULL
+								   && ( entityDef->parms.entityFlags & RE_FLAG_GPU_CLOTH ) == 0
+								   && surf->material->Deform() == DFRM_NONE );
 
 		const float* mAbs = surf->space->modelMatrixAbs;
 		float minColSq = 0.0f;
@@ -1403,7 +1520,7 @@ void R_ExtractPprPlanes( viewDef_t* viewDef )
 		const float scaleMin = idMath::Sqrt( minColSq );
 		const float scaleMax = idMath::Sqrt( maxColSq );
 
-		if( !R_PprCheckSurfacePlanarity( tri, joints, surf->space->modelMatrixRel, scaleMin, scaleMax, eps, isTwoSided, surf->material->GetName() ) )
+		if( !R_PprCheckSurfacePlanarity( tri, joints, surf->space->modelMatrixRel, scaleMin, scaleMax, eps, isTwoSided, isStaticGeo, surf->material->GetName() ) )
 		{
 			if( !isTranslucent )
 			{
@@ -1438,28 +1555,67 @@ void R_ExtractPprPlanes( viewDef_t* viewDef )
 			continue;
 		}
 
+		const bool useBoundsFastPath = ( joints == NULL && !tri->bounds.IsCleared() && surf->material->Deform() == DFRM_NONE );
+		idVec3 localCorners[8];
+		idVec3 cornersAbs[8];
 		int scissor[4];
-		if( !R_PprClipSurfaceScissor( surf, viewDef, joints, nearClipPlane, cullType, vw, vh, scissor ) )
+		if( useBoundsFastPath )
+		{
+			const idVec3& b0 = tri->bounds[0];
+			const idVec3& b1 = tri->bounds[1];
+			localCorners[0].Set( b0.x, b0.y, b0.z );
+			localCorners[1].Set( b1.x, b0.y, b0.z );
+			localCorners[2].Set( b1.x, b1.y, b0.z );
+			localCorners[3].Set( b0.x, b1.y, b0.z );
+			localCorners[4].Set( b0.x, b0.y, b1.z );
+			localCorners[5].Set( b1.x, b0.y, b1.z );
+			localCorners[6].Set( b1.x, b1.y, b1.z );
+			localCorners[7].Set( b0.x, b1.y, b1.z );
+			for( int c = 0; c < 8; c++ )
+			{
+				R_LocalPointToGlobal( surf->space->modelMatrixAbs, localCorners[c], cornersAbs[c] );
+			}
+			if( !R_PprClipBoxCornersScissor( cornersAbs, viewDef, nearClipPlane, vw, vh, scissor ) )
+			{
+				continue;
+			}
+		}
+		else if( !R_PprClipSurfaceScissor( surf, viewDef, joints, nearClipPlane, cullType, vw, vh, scissor ) )
 		{
 			continue;
 		}
 
-		idList< pprCluster_t >& dstList = isTranslucent ? translucentClusters : opaqueClusters;
+		pprClusterList_t& dstList = isTranslucent ? translucentClusters : opaqueClusters;
 		const int cIdx = R_PprInsertCluster( dstList, relPlane, scissor, eps, isTranslucent ? 1u : 0u );
-		pprCluster_t& cluster = dstList[ cIdx ];
-		for( int v = 0; v < tri->numVerts; v++ )
+		pprCluster_t& cluster = dstList.items[ cIdx ];
+		if( useBoundsFastPath )
 		{
-			idVec3 vRel;
-			R_LocalPointToGlobal( surf->space->modelMatrixRel, idDrawVert::GetSkinnedDrawVertPosition( tri->verts[v], joints ), vRel );
-			const idVec3 d = vRel - cluster.origin;
-			const float u = d * cluster.axisU;
-			const float vv = d * cluster.axisV;
-			cluster.minU = Min( cluster.minU, u );
-			cluster.maxU = Max( cluster.maxU, u );
-			cluster.minV = Min( cluster.minV, vv );
-			cluster.maxV = Max( cluster.maxV, vv );
+			idVec3 cornersRel[8];
+			for( int c = 0; c < 8; c++ )
+			{
+				R_LocalPointToGlobal( surf->space->modelMatrixRel, localCorners[c], cornersRel[c] );
+			}
+			R_PprAccumulateBoxSlabExtents( cluster, relPlane, cornersRel, eps );
 		}
-		cluster.surfs.Append( surf );
+		else
+		{
+			for( int v = 0; v < tri->numVerts; v++ )
+			{
+				idVec3 vRel;
+				R_LocalPointToGlobal( surf->space->modelMatrixRel, idDrawVert::GetSkinnedDrawVertPosition( tri->verts[v], joints ), vRel );
+				const idVec3 d = vRel - cluster.origin;
+				const float u = d * cluster.axisU;
+				const float vv = d * cluster.axisV;
+				cluster.minU = Min( cluster.minU, u );
+				cluster.maxU = Max( cluster.maxU, u );
+				cluster.minV = Min( cluster.minV, vv );
+				cluster.maxV = Max( cluster.maxV, vv );
+			}
+		}
+		pprSurfNode_t* node = ( pprSurfNode_t* )R_FrameAlloc( ( int )sizeof( pprSurfNode_t ) );
+		node->surf = surf;
+		node->next = cluster.surfHead;
+		cluster.surfHead = node;
 	}
 
 	// H4: ingest external fluid / basin planes registered for this frame/view
@@ -1493,10 +1649,10 @@ void R_ExtractPprPlanes( viewDef_t* viewDef )
 			continue;
 		}
 
-		idList< pprCluster_t >& dstList = reg.translucent ? translucentClusters : opaqueClusters;
+		pprClusterList_t& dstList = reg.translucent ? translucentClusters : opaqueClusters;
 		const uint32 flags = ( reg.translucent ? 1u : 0u ) | 2u;
 		const int cIdx = R_PprInsertCluster( dstList, relPlane, scissor, eps, flags );
-		pprCluster_t& cluster = dstList[ cIdx ];
+		pprCluster_t& cluster = dstList.items[ cIdx ];
 		const idVec3 b0 = reg.worldBounds[0] - ro;
 		const idVec3 b1 = reg.worldBounds[1] - ro;
 		for( int c = 0; c < 8; c++ )
@@ -1513,7 +1669,7 @@ void R_ExtractPprPlanes( viewDef_t* viewDef )
 	}
 	s_numPprExtPlanes = extWriteIdx;
 
-	if( opaqueClusters.Num() == 0 && translucentClusters.Num() == 0 )
+	if( opaqueClusters.num == 0 && translucentClusters.num == 0 )
 	{
 		return;
 	}

@@ -35,8 +35,10 @@ If you have questions concerning this license or the applicable additional terms
 Texture2D t_CurrentRender				: register( t0 VK_DESCRIPTOR_SET( 0 ) );
 Texture2D t_NormalMap					: register( t1 VK_DESCRIPTOR_SET( 0 ) );
 Texture3D<float> t_AvboitTransmittance	: register( t3 VK_DESCRIPTOR_SET( 0 ) );
+Texture2D<float> t_Depth				: register( t4 VK_DESCRIPTOR_SET( 0 ) );
 
 SamplerState LinearSampler				: register( s0 VK_DESCRIPTOR_SET( 1 ) );
+SamplerState MaterialSampler			: register( s1 VK_DESCRIPTOR_SET( 1 ) );
 
 struct PS_IN {
 	float4 position		: SV_Position;
@@ -52,7 +54,7 @@ struct PS_OUT {
 void main( PS_IN fragment, out PS_OUT result )
 {
 	// load the filtered normal map and convert to -1 to 1 range
-	float4 bumpMap = ( t_NormalMap.Sample( LinearSampler, fragment.texcoord0.xy ) * 2.0f ) - 1.0f;
+	float4 bumpMap = ( t_NormalMap.Sample( MaterialSampler, fragment.texcoord0.xy ) * 2.0f ) - 1.0f;
 	float2 localNormal = bumpMap.wy;
 
 	// calculate the screen texcoord in the 0.0 to 1.0 range
@@ -65,8 +67,26 @@ void main( PS_IN fragment, out PS_OUT result )
 		const float trans = lerp( 1.0f, t_AvboitTransmittance.SampleLevel( LinearSampler, float3( saturate( screenTexCoord ) * pc.rpAlphaTest.zw, wCoord ), 0.0f ), saturate( s ) );
 		distortion *= trans;
 	}
+	const float2 screenTexCoord0 = saturate( screenTexCoord );
 	screenTexCoord += distortion;
 	screenTexCoord = saturate( screenTexCoord );
+	if( pc.rpEnableSkinning.y > 0.5f )
+	{
+		const int2 maxPx = max( int2( pc.rpWindowCoord.zw ) - int2( 1, 1 ), int2( 0, 0 ) );
+		const int2 px1 = clamp( int2( screenTexCoord * pc.rpWindowCoord.zw ), int2( 0, 0 ), maxPx );
+		const float tapDepth = t_Depth.Load( int3( px1, 0 ) );
+#if ID_REVERSED_Z
+		const float depthEps = clamp( fragment.position.z * fragment.position.z * 0.16f, 1e-7f, 1e-2f );
+		if( tapDepth > fragment.position.z + depthEps )
+#else
+		const float invZ = max( 1.0f - fragment.position.z, 1e-4f );
+		const float depthEps = clamp( invZ * invZ * 0.16f, 1e-7f, 1e-2f );
+		if( tapDepth < fragment.position.z - depthEps )
+#endif
+		{
+			screenTexCoord = screenTexCoord0;
+		}
+	}
 
 	// load the screen render
 	result.color = ( t_CurrentRender.Sample( LinearSampler, screenTexCoord.xy ) );

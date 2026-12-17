@@ -73,6 +73,7 @@ public:
 									   const float* regs,
 									   uint64 stageGLState ) const;
 
+	void				BeginFrame();
 	void				BeginView( const viewDef_t* viewDef );
 	bool				HasCandidateSurfaces( const viewDef_t* viewDef,
 											  const drawSurf_t* const* drawSurfs,
@@ -149,8 +150,12 @@ private:
 	bool						m_LayoutsCreated;
 	bool						m_ActiveForView;
 	bool						m_HasAlphaThisView;
+	bool						m_SawAlphaThisFrame;
+	bool						m_SawAnyDrawThisFrame;
 	bool						m_AllocHalfRes;
 
+	int							m_IdleAlphaFrames;
+	int							m_IdleFrames;
 	int							m_AllocWidth;
 	int							m_AllocHeight;
 	int							m_AllocGridW;

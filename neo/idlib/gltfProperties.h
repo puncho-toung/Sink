@@ -781,6 +781,35 @@ public:
 		}
 		return data[index];
 	}
+	int GetDataSize( int index ) const
+	{
+		if( index < 0 || index >= dataSizes.Num() )
+		{
+			return 0;
+		}
+		return dataSizes[index];
+	}
+	const byte* GetDataSlice( int index, int viewOffset, int viewLength, int accessorOffset, int& outSliceLength ) const
+	{
+		if( index < 0 || index >= data.Num() || index >= dataSizes.Num() )
+		{
+			outSliceLength = 0;
+			return nullptr;
+		}
+		const int chunkSize = dataSizes[index];
+		if( chunkSize < 0 || viewOffset < 0 || viewLength < 0 || accessorOffset < 0 )
+		{
+			outSliceLength = 0;
+			return nullptr;
+		}
+		if( ( uint64 )viewOffset + ( uint64 )viewLength > ( uint64 )chunkSize || accessorOffset > viewLength )
+		{
+			outSliceLength = 0;
+			return nullptr;
+		}
+		outSliceLength = viewLength - accessorOffset;
+		return data[index] + viewOffset + accessorOffset;
+	}
 	void FileName( const idStr& file, int hash )
 	{
 		fileName = file;
@@ -1556,6 +1585,7 @@ private:
 
 	byte* json;
 	idList<byte*> data;
+	idList<int> dataSizes;
 	int jsonDataLength;
 	int totalChunks;
 

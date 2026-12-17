@@ -41,9 +41,17 @@ This is where the Binary image headers go that are also included by external too
 // Values are big endien to reduce effort on consoles.
 static const unsigned int BIMAGE_VERSION_BFG = 10;
 static const unsigned int BIMAGE_VERSION_BC6 = 11;
+static const unsigned int BIMAGE_VERSION_BC7 = 12;
 
 static const unsigned int BIMAGE_MAGIC_BFG = ( 'B' << 0 ) | ( 'I' << 8 ) | ( 'M' << 16 ) | ( BIMAGE_VERSION_BFG << 24 );
-static const unsigned int BIMAGE_MAGIC = ( 'B' << 0 ) | ( 'I' << 8 ) | ( 'M' << 16 ) | ( BIMAGE_VERSION_BC6 << 24 );
+static const unsigned int BIMAGE_MAGIC_BC6 = ( 'B' << 0 ) | ( 'I' << 8 ) | ( 'M' << 16 ) | ( BIMAGE_VERSION_BC6 << 24 );
+static const unsigned int BIMAGE_MAGIC = BIMAGE_MAGIC_BC6;
+static const unsigned int BIMAGE_MAGIC_BC7 = ( 'B' << 0 ) | ( 'I' << 8 ) | ( 'M' << 16 ) | ( BIMAGE_VERSION_BC7 << 24 );
+
+static ID_INLINE unsigned int BImageMagicForFormat( bool isBc7 )
+{
+	return isBc7 ? BIMAGE_MAGIC_BC7 : BIMAGE_MAGIC_BC6;
+}
 
 struct bimageImage_t
 {

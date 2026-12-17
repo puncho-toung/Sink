@@ -456,7 +456,7 @@ void idPlayerView::SingleView( const renderView_t* view, idMenuHandler_HUD* hudM
 	{
 		renderView_t portalView = hackedView;
 		// X0 ( D28, D41 ): the sky box view takes no froxel fog
-		portalView.rdflags |= RDF_NOFOG;
+		portalView.rdflags |= RDF_NOFOG | RDF_PORTALSKY;
 		idEntity* skyEnt = gameLocal.portalSkyEnt.GetEntity();
 		if( skyEnt->IsType( idPortalSky::Type ) )
 		{

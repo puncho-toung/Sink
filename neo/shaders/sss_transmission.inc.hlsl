@@ -45,6 +45,10 @@ void SssDecodeJ14( float4 slotParms, out int cls, out float str, out float thick
 	thick = max( slotParms.w, 0.0 );
 }
 
+// WP-BC7-SLOTS: material_slots.inc.hlsl holds the same body under the same guard ( specSlot sss runs it on spec.g in the
+// _ext / _xpom rows, no USE_SSS ), so the two files include in either order without a redefinition
+#ifndef SSS_FRONT_SLOT_WRAP_DEFINED
+#define SSS_FRONT_SLOT_WRAP_DEFINED
 // Form A (SL-4): channel-softened diffuse wrap over lit side, faded cleanly to 0 at lightTS.z <= 0
 float3 SssFrontSlotWrap( float3 bumpN, float3 lightTS, float slotAlpha, float strength, float bleed, float ldotN )
 {
@@ -57,6 +61,7 @@ float3 SssFrontSlotWrap( float3 bumpN, float3 lightTS, float slotAlpha, float st
 	const float3 w = mask * saturate( bleed ) * saturate( lightTS.z * 8.0 ) * smoothstep( 0.0, 0.20, d ) * float3( 1.0, 0.4, 0.15 );
 	return saturate( ( d.xxx + w ) / ( 1.0 + 2.0 * w ) );
 }
+#endif
 
 // Deterministic 4-tap clamped Load ignoring far clear texels (z >= 0.99999) on Texture2D atlas tiles
 float SssSampleShadowDepthBilinear( Texture2D tex, float2 uv, float2 rectOrigin, float2 rectSize, out bool valid )

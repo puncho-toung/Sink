@@ -41,6 +41,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "Font.h"
 #include "Framebuffer.h"
 
+extern idCVar r_motionBlur;
+
 // maximum texture units
 const int MAX_PROG_TEXTURE_PARMS	= 20;
 
@@ -313,6 +315,7 @@ class idRenderEntityLocal : public idRenderEntity
 {
 public:
 	idRenderEntityLocal();
+	virtual ~idRenderEntityLocal();
 	bool transitionInteractionMember = false;
 
 	virtual void			FreeRenderEntity();
@@ -370,6 +373,26 @@ public:
 	idInteraction* 			firstInteraction;		// doubly linked list
 	idInteraction* 			lastInteraction;
 	entitySurfLights_t* 	surfLights;				// track F ( F7 ): each surface's lights, while any has one ( Interaction.cpp )
+
+	// Track A.5: previous main-view rigid model transform tracking (in absolute world coords, like entityDef->modelMatrix)
+	float					prevModelMatrix[16] = {};
+	float					stagedModelMatrix[16] = {};
+	int						prevModelFrame = -1;
+	int						stagedModelFrame = -1;
+	bool					hasPrevModelMatrix = false;
+	bool					hasStagedModelMatrix = false;
+
+	// Track A.5 (Phase 2): on-demand heap joint history for skinned MD5/glTF motion vectors
+	idJointMat*				prevJoints = NULL;
+	idJointMat*				stagedJoints = NULL;
+	int						prevJointCap = 0;
+	int						stagedJointCap = 0;
+	int						prevJointCount = 0;
+	int						stagedJointCount = 0;
+	int						prevJointFrame = -1;
+	int						stagedJointFrame = -1;
+
+	void					FreeJointHistory();
 
 	bool					needsPortalSky;
 };
@@ -460,10 +483,14 @@ struct viewLight_t
 	//puncho start - moved here from after scissorRect, into the padding after parallel
 	// R_AddSingleLight() determined that the light isn't actually needed
 	bool					removeFromList;
-	// E-R4-3 (L-D1): the definition's noSpecular flags, copied by R_SetLightDefViewLight: the back end must not read lightDef,
-	// which a game tic may free while this frame waits for the back end. In the same 1-byte slot
-	static const byte		VLSF_NO_SPECULAR	= BIT( 0 );
-	static const byte		VLSF_BOUNCE_NOSPEC	= BIT( 1 );
+	// E-R4-3 (L-D1): the definition's per-view light flags, copied on the front end so the back end never reads lightDef,
+	// which a game tic may free while this frame waits for the back end. Packed in the same 1-byte slot (sizeof == 1264)
+	static const byte		VLSF_NO_SPECULAR			= BIT( 0 );
+	static const byte		VLSF_BOUNCE_NOSPEC			= BIT( 1 );
+	static const byte		VLSF_NOSPEC_MASK			= VLSF_NO_SPECULAR | VLSF_BOUNCE_NOSPEC;
+	static const byte		VLSF_FAST_PCF				= BIT( 2 );
+	static const byte		VLSF_MEDIA_SHADOWS			= BIT( 3 );
+	static const byte		VLSF_LIGHTFROXEL_ELIGIBLE	= BIT( 4 );
 	byte					noSpecular;
 	//puncho end
 	idVec3					lightCenter;				// offset the lighting direction for shading and
@@ -665,6 +692,11 @@ struct viewEntity_t
 
 	idRenderMatrix			mvp;
 	idRenderMatrix			unjitteredMVP;			// no TAA subpixel jittering
+	float					prevModelMatrix[16];	// Track A.5: previous frame's absolute modelMatrix for rigid per-object MVs
+	bool					hasPrevModelMatrix;
+	bool					rigidMotionChanged;
+	vertCacheHandle_t		prevJointCache;			// Track A.5 (Phase 2): previous frame's joint matrices handle
+	bool					skinMotionChanged;
 
 	// parallelAddModels will build a chain of surfaces here that will need to
 	// be linked to the lights or added to the drawsurf list in a serial code section
@@ -1102,12 +1134,18 @@ struct viewDef_t
 	// ---- TRACK K ( WP-K4 ) ----
 	bool				ssrSurfaces;			// a surface of the view has a material with the keyword "ssr" and is not translucent ( set by R_LinkDrawSurfToView, cleared by R_RenderView )
 	bool				ssrBlood;				// WP-K6: a surface of the view draws the blood stage ( reflect2 over bump ), which reads the chain ( the same )
+	bool				ssrGlass;				// Dedicated forward glass SSR: a translucent glass surface draws BumpyEnvironment2[_SSR]
 	bool				hasBumpyEnv2;			// any active bumpyenvironment2 stage (including weapon/probe) that may sample _currentNormals
 	// ---- TRACK K end ----
 	// ---- WP-DEC1 ( Wave 3A / H5 ): set by R_LinkDrawSurfToView when a drawSurf material uses decalNormals ----
 	bool				hasDecalNormals;
 	bool				hasDecalRoughness;
 	// ---- END WP-DEC1 ----
+	// ---- WP-DL1 ( Wave 3D ): frame-memory decalProj snapshot built on frontend; backend never reads renderWorld ----
+	bool								hasDecalProjSurfaces;
+	const struct decalProjRuntime_t*	decalProjRuntimes;
+	int									numDecalProjRuntimes;
+	// ---- END WP-DL1 ----
 	// ---- WP-PPR0..2 ( Wave 3C ): cleared in R_RenderView, set by R_LinkDrawSurfToView / R_ExtractPprPlanes ----
 	bool				pprOpaqueSurfaces;
 	bool				pprTranslucentSurfaces;
@@ -1117,6 +1155,9 @@ struct viewDef_t
 	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): set by R_LinkDrawSurfToView when an MF_SSS drawSurf is visible ----
 	bool				hasSssSurfaces;
 	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- GX6: set by R_LinkDrawSurfToView when a fractalMap drawSurf is visible ----
+	bool				hasFractalSurfaces;
+	// ---- END GX6 ----
 	// ---- WP-J15 & WP-J25 ( Wave 4C ): refractive / frosted / hero mirror view flags ----
 	bool				isRefractMirror;			// true only on the opt-in hero planar mirror subview (WP-J25)
 	bool				hasRefractSurfaces;			// at least one MF_REFRACT drawSurf linked in this view
@@ -1205,7 +1246,10 @@ struct viewDef_t
 	struct shadowCacheView_t* 	shadowCacheView;	// S, frame memory
 	struct lightListView_t* 	lightListView;		// F, frame memory
 	struct froxelView_t* 		froxelView;			// V, frame memory
+	struct fogMediaList_t*		fogMediaList;		// TRACK L / V4: per-view V4 media list built once on frontend (frame memory); NULL = build on demand
+	struct lightFroxelView_t*	lightFroxelView;	// TRACK L ( WP-L1 ): frontend snapshot of eligible lights & uniqueIds (frame memory); NULL = none
 	struct mediaView_t* 		mediaView;			// TRACK M ( WP-M1b ): the view's placed fog volumes, frame memory ( R_MediaVolumesCullView ); NULL = none
+	struct fxVolumeView_t*		fxVolumes;			// WP-SPRITE-FX ( Stage 4 ): visible 3D FX volumes, frame memory ( R_FxVolumesCullView ); NULL = none
 	struct fogMedium_t*			mediaFallback;		// TRACK M ( WP-B1, review L-1 ): r_fieldFog 0: the placed volumes as V4's boxes, sigma unscaled, frame memory ( R_MediaVolumesCullView ); NULL = none
 	int*						mediaFallbackStamps;	// [ numMediaFallback ] what each box adds to the list's stamp sum
 	int							numMediaFallback;
@@ -1591,6 +1635,9 @@ enum bindingLayoutType_t
 	BINDING_LAYOUT_REFRACT_FOG,
 	BINDING_LAYOUT_REFRACT_SKINNED_FOG,
 	// ---- END WP-J15 & WP-J25 ----
+	// Unified Source-caliber + 3D volumetric glass (5-set Forward+ + SSR + FroxelFog layout)
+	BINDING_LAYOUT_GLASS_PBR,
+	BINDING_LAYOUT_GLASS_PBR_SKINNED,
 	NUM_BINDING_LAYOUTS
 };
 
@@ -2088,6 +2135,7 @@ extern idCVar r_pprDebug;
 extern idCVar r_dualLayerPbr;
 extern idCVar r_decalBrushBlend;
 extern idCVar r_slotMode;
+extern idCVar r_materialSlots;		// WP-BC7-SLOTS ( Stage 2 )
 extern idCVar r_pomMaxSteps;
 extern idCVar r_pomShadow;
 extern idCVar r_caustics;
@@ -2103,6 +2151,14 @@ extern idCVar r_refractFrost;
 extern idCVar r_refractDispersion;
 extern idCVar r_refractDebug;
 extern idCVar r_heroMirrors;
+extern idCVar r_glassPbr;
+extern idCVar r_glassEnvBoost;
+extern idCVar r_glassEnvContrast;
+extern idCVar r_glassSpecBoost;
+extern idCVar r_glassDustStrength;
+extern idCVar r_glassWaveAmp;
+extern idCVar r_glassVolumeStrength;
+extern idCVar r_glassDebug;
 extern idCVar r_mirrorMaxRes;
 extern idCVar r_particleOIT;
 extern idCVar r_particleOITDebug;
@@ -2169,9 +2225,6 @@ extern idCVar r_lightFacingGate;
 // ---- MS ( S3 ) ----
 extern idCVar r_diffuseSpecularShare;
 // ---- END MS ----
-// ---- MS ( S4 ) ----
-extern idCVar r_legacyMetalRamp;
-// ---- END MS ----
 // ---- MS ( T1 ) ----
 extern idCVar r_specularAA;
 extern idCVar r_specularAAStrength;
@@ -2208,6 +2261,7 @@ extern idCVar r_taaClampingFactor;
 extern idCVar r_taaNewFrameWeight;
 extern idCVar r_taaMaxRadiance;
 extern idCVar r_taaMotionVectors;
+extern idCVar r_objectMotionVectors;
 // ---- TAA REPAIR ----
 extern idCVar r_taaClampCenter;
 extern idCVar r_taaMotionFrameWeight;
@@ -2340,6 +2394,8 @@ void R_ForgetBoundImage( idImage* image );
 // deleted at Shutdown ( Framebuffer_NVRHI.cpp ). NULL where the device could not make it ----
 class Framebuffer* R_PortalSkyCopy();
 void R_PortalSkyFree( bool deleteImage );
+class Framebuffer* R_SmaaBlendFBO();
+void R_SmaaBlendFree( bool deleteImage );
 // ---- TRACK K end ----
 // ---- TRACK J ( WP-J28 ) ----
 // whether a light-grid atlas was reloaded since the last time asked ( RenderWorld_lightgrid.cpp ); the back end drops the
@@ -2819,6 +2875,19 @@ int  R_MediaFallbackList( const viewDef_t* viewDef, fogMedium_t* out, int room, 
 void R_MediaFallbackToCore( const fogMedium_t& box, struct mediaLayerCore_t& out );			// a fallback box as the CPU twin's layer ( fogProbe )
 // ---- TRACK M end ----
 
+// ---- WP-SPRITE-FX ( Stage 4 ): placeable 3D FX volumes ( FxVolumes.cpp ) ----
+extern idCVar r_fxVolumes;
+extern idCVar r_fxVolumesDebug;
+extern idCVar r_fractalQuality;
+extern idCVar r_clothQuality;
+void R_FxVolumesCullView( viewDef_t* viewDef );
+void R_FxVolumesWorldFreed( class idRenderWorldLocal* world );
+uint32 R_FxVolumesWorldSerial();
+void R_FxVolumeSet_f( const idCmdArgs& args );
+void R_ResolveEffectiveFxVolumeSpec( const renderFxVolume_t& vol, fxVolumeSpec_t& out );
+// ---- END WP-SPRITE-FX ----
+void R_LightFroxelPrepareView( viewDef_t* viewDef );
+
 /*
 ============================================================
 
@@ -2923,9 +2992,7 @@ struct decalProjRuntime_t
 	idImage*					diffuseImage;
 	idVec3						diffuseColor;
 	idVec3						specularColor;
-	bool						usePbrB;
 	bool						hasRmaodB;
-	bool						diffuseBIsYCoCg;
 };
 // ---- END WP-DL1 ----
 
@@ -3016,6 +3083,7 @@ int					R_TriSurfMemory( const srfTriangles_t* tri );
 void				R_BoundTriSurf( srfTriangles_t* tri );
 void				R_RemoveDuplicatedTriangles( srfTriangles_t* tri );
 void				R_CreateSilIndexes( srfTriangles_t* tri );
+void				R_CreateDupVerts( srfTriangles_t* tri );
 void				R_CreateMaskedOcclusionCullingTris( srfTriangles_t* tri, bool forceRefresh = false ); // RB
 void				R_RemoveDegenerateTriangles( srfTriangles_t* tri );
 void				R_RemoveUnusedVerts( srfTriangles_t* tri );
@@ -3047,14 +3115,17 @@ void				R_InitDrawSurfFromTri( drawSurf_t& ds, srfTriangles_t& tri, nvrhi::IComm
 static const int GX_MAX_BUFFER_HANDLES = 512;
 struct gxBufferBinding_t
 {
-	nvrhi::IBuffer*	vertexBuffer;
-	nvrhi::IBuffer*	indexBuffer;
-	uint32			vertexOffset;
-	uint32			indexOffset;
-	uint32			numVerts;
-	uint32			numIndexes;
-	uint32			vertexStride;
-	bool			index32Bit;
+	nvrhi::BufferHandle	vertexBuffer;
+	nvrhi::BufferHandle	indexBuffer;
+	nvrhi::BufferHandle	prevVertexBuffer;
+	uint32				vertexOffset = 0;
+	uint32				indexOffset = 0;
+	uint32				prevVertexOffset = 0;
+	uint32				numVerts = 0;
+	uint32				numIndexes = 0;
+	uint32				vertexStride = 0;
+	bool				index32Bit = false;
+	bool				hasPrevVertexBuffer = false;
 };
 typedef bool ( *gxPreViewSimCallback_t )( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, void* userData );
 uint16						R_GxRegisterBuffer( const gxBufferBinding_t& binding );
@@ -3067,6 +3138,12 @@ bool						R_RegisterPreViewGpuSim( gxPreViewSimCallback_t fn, void* userData );
 void						R_UnregisterPreViewGpuSim( gxPreViewSimCallback_t fn, void* userData );
 bool						R_RunPreViewGpuSim( nvrhi::ICommandList* commandList, const viewDef_t* viewDef );
 // ---- END H6 ----
+
+// ---- GX1 / GX1-2 / GX1-3: GPU-simulated cloth panels ----
+#include "ClothBridge.h"
+void						R_ClothAdmitView( const viewDef_t* viewDef );
+uint16						R_ClothResolveGxHandleForEntity( int entityNum, int frameSeq, int surfaceIndex );
+// ---- END GX1 ----
 #endif
 
 // For static surfaces, the indexes, ambient, and shadow buffers can be pre-created at load
@@ -3157,7 +3234,7 @@ TR_BACKEND_DRAW
 
 typedef idVec4 rpMinimalSet[8];			// 128 bytes for minimal Vulkan push / DX12 root constant sizes
 typedef idVec4 rpNominalSet[16];		// 256 bytes for nominal Vulkan push / DX12 root constant sizes
-typedef idVec4 rpMaximalSet[80];		// 1280 bytes ( Set 11 = 72, Set 9 = 54 )
+typedef idVec4 rpMaximalSet[80];		// 1280 bytes, 80 entries ( Set 11 = 75, Set 9 = 63, Set 10 = 30 since WP-BC7-SLOTS )
 
 struct renderParmSet_t
 {

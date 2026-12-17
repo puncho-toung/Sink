@@ -44,6 +44,8 @@ class idImage;
 class idCinematic;
 class idUserInterface;
 
+#include "FxVolume.h"
+
 // moved from image.h for default parm
 typedef enum
 {
@@ -433,6 +435,7 @@ typedef enum
 	MF_CAUSTICS					= BIT( 23 ),
 	MF_SLOT						= BIT( 24 ),
 	// ---- END WP-J16 & WP-SLOT ----
+	MF_GLASS_PBR				= BIT( 25 ), // Unified Source-caliber + 3D volumetric PBR glass
 	// ---- WP-RETRO ( Wave 1A ): the keyword "retroreflective" ( Portsmouth et al., JCGT 2026 ): the material's
 	// specular takes the minimal retroreflective microfacet lobe when r_retroreflective is on ----
 	MF_RETROREFLECTIVE			= BIT( 26 ),
@@ -450,6 +453,46 @@ enum materialSlotMode_t : byte
 	SLOT_SSS		= 5	// parsed & stored in Wave 4A, activated in Wave 4B (WP-SSS0)
 };
 
+// ---- WP-BC7-SLOTS ( Stage 2 ): blanket `metallic`, `diffuseSlot` & `specSlot` ----
+/*
+ * 3-Slot PBR Channel Architecture (Preset A BC7):
+ *   t_BaseColor.a (BC7_UNORM_SRGB linear alpha) -> diffuseSlot:
+ *     Albedo-aligned post-POM masks (tint, wear, retroreflective mask).
+ *     Opaque materials with diffuseSlot=none encode as RGB-only BC7 for max color precision.
+ *     NOTE: alphaTest cutouts still use TD_COVERAGE so they never collide with diffuseSlot.
+ *
+ *   t_Specular.a  (BC7_UNORM alpha) -> slot (WP-SLOT):
+ *     Pre-UV relief & geometric masks (offset, pom, curvature, caustics, sss).
+ *     Evaluated first because offset/pom warps UVs for all other textures.
+ *
+ *   t_Specular.g  (BC7_UNORM green, shares RGB block with R=roughness & B=AO) -> specSlot:
+ *     Smooth/spatially-correlated surface-response scalars (metallic [default], sheen, sss, clearcoat).
+ *     Avoid noisy/uncorrelated masks here to prevent cross-channel bleed into glossy roughness.
+ *
+ * Metallic Precedence:
+ *   1) If `metallic <0..1>` is set -> shader uses that blanket scalar (lets spec.g hold sheen/sss/clearcoat).
+ *   2) Else if specSlot == metallic (default) -> shader reads t_Specular.g (legacy & glTF compatible).
+ *   3) Else (specSlot != metallic and no scalar keyword) -> shader defaults metallic to 0.0 (dielectric).
+ */
+// diffuseSlot: what t_BaseColor.a means ( rpShading.z bits 10..11 )
+enum diffuseSlotMode_t : byte
+{
+	DIFFUSE_SLOT_NONE	= 0,	// .a ignored
+	DIFFUSE_SLOT_TINT	= 1,	// rpDiffuseSlotParms = ( linear tint rgb, strength )
+	DIFFUSE_SLOT_WEAR	= 2,	// rpDiffuseSlotParms = ( linear wear rgb, float( ( strQ << 12 ) | shiftQ ) )
+	DIFFUSE_SLOT_RETRO	= 3		// .a scales the WP-RETRO lobe's retroWeight; needs `retroreflective`
+};
+
+// specSlot: what t_Specular.g means ( rpShading.z bits 12..13 )
+enum specGSlotMode_t : byte
+{
+	SPEC_G_SLOT_METALLIC	= 0,	// classic metalness mask ( default, _rmao / _rmaod / glTF )
+	SPEC_G_SLOT_SHEEN		= 1,	// Charlie sheen mask; rpSpecGParms = ( (rQ<<12)|gQ, (bQ<<12)|roughQ, strength, metal )
+	SPEC_G_SLOT_SSS			= 2,	// front SSS wrap mask; rpSpecGParms = ( strength, bleed, 0, metal )
+	SPEC_G_SLOT_CLEARCOAT	= 3		// clearcoat mask; rpSpecGParms = ( strength, coat roughness, 0, metal )
+};
+// ---- END WP-BC7-SLOTS ----
+
 // WP-J14 ( Wave 4B ): four backlit thin-surface transmission classes
 enum materialTransClass_t : byte
 {
@@ -458,6 +501,56 @@ enum materialTransClass_t : byte
 	TRANS_LEAF	= 2,
 	TRANS_THIN	= 3,
 	TRANS_GLASS	= 4
+};
+
+// Unified Source-caliber + 3D volumetric architectural glass regimes & collapsed stage metadata
+enum glassNormalRegime_t : byte
+{
+	GLASS_NORM_NONE			= 0, // *_nvp flat pane without a refraction normal map
+	GLASS_NORM_VP1_ARCH		= 1, // legacy textures/sfx/vp1 on glass -> analytic float-glass bow + smudge micro-relief
+	GLASS_NORM_CRACK_SHARD	= 2, // breakyglass1..3 -> crack/facet normal refraction + fracture glints
+	GLASS_NORM_CUSTOM_WARP	= 3  // glasswarp / custom glass normal map
+};
+
+enum glassMaskEncoding_t : byte
+{
+	GLASS_MASK_NONE			= 0,
+	GLASS_MASK_MAKEALPHA	= 1, // Image_program makeAlpha(): RGB=1, smudge luminance in .a (glass1/glass2)
+	GLASS_MASK_CRACK_ALPHA	= 2, // makeAlpha() of a crack normal map (breakyglass1..3): edge-derived roughness/scatter
+	GLASS_MASK_RMAO			= 3  // PBR _rmao texture: .r = roughness
+};
+
+enum glassDirtMode_t : byte
+{
+	GLASS_DIRT_NONE			= 0,
+	GLASS_DIRT_FILTER		= 1, // blend filter grime stage (outdoor_glass1fx)
+	GLASS_DIRT_DIFFUSE		= 2  // folded SL_DIFFUSE tint/pattern stage (glass3 chiglass1blue_d, gridglass*)
+};
+
+struct glassPbrParms_t
+{
+	idImage*			normalImage;
+	idImage*			maskImage;
+	idImage*			dirtImage;
+	idImage*			vertexMaskImage;
+	idImage*			customCubeImage;
+	uint32				collapsedStageMask;	// bitmask (stage < 32) absorbed into unified glass draw
+	int8				primaryStage;		// refractStageIndex (Pattern A) or reflectStage (Pattern B *_nvp)
+	int8				normalStageIndex;
+	int8				maskStageIndex;
+	int8				dirtStageIndex;
+	int8				tintStageIndex;		// stage carrying Parm0..2 / vertexColor
+	float				slabThickness;
+	float				ior;
+	float				dispersion;
+	float				normalScale;
+	float				baseRoughness;
+	glassNormalRegime_t	normalRegime;
+	glassMaskEncoding_t	maskEncoding;
+	glassDirtMode_t		dirtMode;
+	bool				hasRefractStage;	// true = heatHaze/refract glass, false = *_nvp non-refract
+	bool				useVertexColor;		// true when shards/reflect stage uses vertexColor
+	bool				useCustomCube;		// true for custom non-generic cubemap (e.g. env/mc_scanner2)
 };
 
 // WP-SSS0/1 ( Wave 4B ): Kulla-Conty CPU-precomputed subsurface profile matching GPU t_SssProfiles ( 64 bytes )
@@ -469,6 +562,36 @@ struct sssProfile_t
 	idVec4	color_mode;		// xyz = artist diffuse scatter color (Cr, Cg, Cb), w = 1.0 when subsurface active else 0.0
 };
 static_assert( sizeof( sssProfile_t ) == 64, "sssProfile_t must be 64 bytes" );
+
+// ---- GX6: GPU procedural fractal material declaration ( 24 bytes, nullable pointer on idMaterial ) ----
+enum fractalMode_t : byte
+{
+	FRACTAL_MODE_JULIA		= 0,
+	FRACTAL_MODE_MANDELBROT	= 1
+};
+
+enum fractalPalette_t : byte
+{
+	FRACTAL_PALETTE_EMBER	= 0,
+	FRACTAL_PALETTE_MONO	= 1
+};
+
+struct fractalDecl_t
+{
+	int16	a[2];			// Julia start endpoint C_A in Q12 ([-4096, 4096])
+	int16	b[2];			// Julia end endpoint C_B in Q12 ([-4096, 4096])
+	int16	center[2];		// Complex plane center in Q12 ([-8192, 8192])
+	uint16	halfSpan;		// Complex plane half-span in Q12 ([16, 8192])
+	uint16	periodMs;		// Ping-pong period in ms: 0 or 200..60000 (step 200)
+	uint16	stageIndex;		// Resolved unique ordinary ambient stage index
+	byte	mode;			// fractalMode_t
+	byte	palette;		// fractalPalette_t
+	byte	iterations;		// Iteration limit [1, 32]
+	byte	zero;			// 0 when valid; non-zero sentinel during parse failure cleanup
+	uint16	zeroTail;
+};
+static_assert( sizeof( fractalDecl_t ) == 24, "fractalDecl_t must be 24 bytes" );
+// ---- END GX6 ----
 
 // contents flags, NOTE: make sure to keep the defines in doom_defs.script up to date with these!
 typedef enum
@@ -760,6 +883,9 @@ public:
 	// get the first bump map stage, or NULL if not present.
 	// used for bumpy-specular
 	const shaderStage_t* GetBumpStage() const;
+
+	// get the first specular / RMAO map stage, or NULL if not present.
+	const shaderStage_t* GetSpecularStage() const;
 
 	// returns true if the material will draw anything at all.  Triggers, portals,
 	// etc, will not have anything to draw.  A not drawn surface can still castShadow,
@@ -1205,7 +1331,6 @@ public:
 		idVec4			diffuseMatrix[2];
 		float			heightSharpness;
 		float			heightBias;
-		bool			usePbrB;
 		bool			hasRmaodB;
 		bool			blendFromRed;
 	};
@@ -1226,6 +1351,19 @@ public:
 	float				GetTransThickness() const { return transThickness; }
 	bool				HasSlotSss() const { return slotMode == SLOT_SSS; }
 	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-BC7-SLOTS ( Stage 2 ): see the 3-slot channel block above diffuseSlotMode_t ----
+	diffuseSlotMode_t	GetDiffuseSlotMode() const { return diffuseSlotMode; }
+	specGSlotMode_t		GetSpecGSlotMode() const { return specGSlotMode; }
+	float				GetMetallicOverride() const { return metallicOverride; }	// < 0 = no `metallic` keyword
+	const idVec4&		GetDiffuseSlotParms() const { return diffuseSlotParms; }	// rpDiffuseSlotParms, packed at parse time
+	const idVec4&		GetSpecGSlotParms() const { return specGSlotParms; }		// rpSpecGParms, .w = GetResolvedScalarMetallic()
+	// the shader must not read t_Specular.g as metalness: it reads the blanket scalar instead ( rpShading.z bit 14 )
+	bool				HasRepurposedSpecG() const { return specGSlotMode != SPEC_G_SLOT_METALLIC || metallicOverride >= 0.0f; }
+	// any of the three keywords is live: keeps the material off the interaction fast paths and on _ext
+	bool				HasMaterialSlots() const { return diffuseSlotMode != DIFFUSE_SLOT_NONE || HasRepurposedSpecG(); }
+	// the metalness bit 14 hands the shader: the `metallic` keyword, else 0.0 ( dielectric; precedence rule 3 )
+	float				GetResolvedScalarMetallic() const { return ( metallicOverride >= 0.0f ) ? metallicOverride : 0.0f; }
+	// ---- END WP-BC7-SLOTS ----
 	// ---- WP-J15 & WP-J25 ( Wave 4C ): refractive / frosted glass, liquids & hero planar mirror ----
 	bool				IsRefract() const { return TestMaterialFlag( MF_REFRACT ); }
 	bool				IsRefractLiquid() const { return refractIsLiquid; }
@@ -1235,6 +1373,9 @@ public:
 	int					GetRefractMirrorWidth() const { return refractMirrorWidth; }
 	int					GetRefractMirrorHeight() const { return refractMirrorHeight; }
 	// ---- END WP-J15 & WP-J25 ----
+	// ---- WP-SPRITE-FX ( Stage 4 ) ----
+	const fxVolumeSpec_t* GetFxVolumeSpec() const { return fxVolumeSpec; }
+	// ---- END WP-SPRITE-FX ----
 
 	float				GetSurfaceArea() const
 	{
@@ -1346,12 +1487,42 @@ public:
 		return ssrBloodStage;
 	}
 	bool				HasActiveSsrBloodStage( const float* regs ) const;
+	bool				HasSsrGlassStage() const
+	{
+		return ssrGlassStage;
+	}
+	bool				HasActiveSsrGlassStage( const float* regs ) const;
+	// Dedicated forward glass SSR: translucent SURFTYPE_GLASS with 'ssr' routes reflect/reflect2 stages through BumpyEnvironment2[_SSR]
+	bool				IsGlassSsr() const
+	{
+		return GetSurfaceType() == SURFTYPE_GLASS && TestMaterialFlag( MF_SSR ) && Coverage() == MC_TRANSLUCENT;
+	}
+	// Unified Source-caliber + 3D volumetric PBR glass
+	bool				IsGlassPbr() const
+	{
+		return TestMaterialFlag( MF_GLASS_PBR );
+	}
+	const glassPbrParms_t& GetGlassPbrParms() const
+	{
+		return glassPbrParms;
+	}
 	// ---- TRACK K end ----
 	// WP-J21: the material's own glow word ( glowKey_t ); each stage's mark is in shaderStage_t::glowMark
 	int					GetGlowKey() const
 	{
 		return glowKey;
 	};
+	// ---- GX6: GPU fractal map declaration ----
+	bool				HasFractalMap() const
+	{
+		return fractalDecl != NULL && fractalDecl->zero == 0;
+	}
+	const fractalDecl_t* GetFractalDecl() const
+	{
+		return HasFractalMap() ? fractalDecl : NULL;
+	}
+	static int			GetLoadedFractalMaterialCount();
+	// ---- END GX6 ----
 	void				AddReference();
 
 	// motorsep 11-23-2014; material LOD keys that define what LOD iteration the surface falls into
@@ -1381,7 +1552,7 @@ private:
 	bool				MatchToken( idLexer& src, const char* match );
 	void				ParseSort( idLexer& src );
 	void				ParseStereoEye( idLexer& src );
-	void				ParseBlend( idLexer& src, shaderStage_t* stage );
+	void				ParseBlend( idLexer& src, shaderStage_t* stage, bool* explicitRmao = NULL );
 	void				ParseVertexParm( idLexer& src, newShaderStage_t* newStage );
 	void				ParseVertexParm2( idLexer& src, newShaderStage_t* newStage );
 	bool				ParseFragmentMap( idLexer& src, newShaderStage_t* newStage );
@@ -1495,6 +1666,7 @@ private:
 	bool				readsSceneCopy;		// TRACK J ( WP-J32 ): ReadsSceneCopy
 	bool				readsCurrentRender;	// stage references _currentRender
 	bool				ssrBloodStage;		// TRACK K ( WP-K6 ): HasSsrBloodStage
+	bool				ssrGlassStage;		// Dedicated forward glass SSR: HasSsrGlassStage
 	bool				canForwardList;		// F11 Phase 1: single static interaction eligible for forward light lists
 	int					refCount;
 	int					glowKey;			// WP-J21: the material's word, glowKey_t
@@ -1538,6 +1710,13 @@ private:
 	float				transStrength;			// [0..1]
 	float				transThickness;			// [0.05..16.0] world units (0 for glass)
 	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-BC7-SLOTS ( Stage 2 ) ----
+	diffuseSlotMode_t	diffuseSlotMode;		// t_BaseColor.a usage
+	specGSlotMode_t		specGSlotMode;			// t_Specular.g usage
+	float				metallicOverride;		// `metallic <0..1>`, or -1.0f when absent
+	idVec4				diffuseSlotParms;		// packed rpDiffuseSlotParms ( tint / wear; zero for none / retro )
+	idVec4				specGSlotParms;			// packed rpSpecGParms ( sheen / sss / clearcoat ), .w = resolved scalar metal
+	// ---- END WP-BC7-SLOTS ----
 	// ---- WP-J15 & WP-J25 ( Wave 4C ) ----
 	bool				refractIsLiquid;
 	bool				refractUsesFrost;
@@ -1546,6 +1725,13 @@ private:
 	short				refractMirrorWidth;
 	short				refractMirrorHeight;
 	// ---- END WP-J15 & WP-J25 ----
+	glassPbrParms_t		glassPbrParms;
+	// ---- WP-SPRITE-FX ( Stage 4 ) ----
+	fxVolumeSpec_t*		fxVolumeSpec;			// NULL for normal materials; freed in FreeData()
+	// ---- END WP-SPRITE-FX ----
+	// ---- GX6: GPU fractal material ----
+	fractalDecl_t*		fractalDecl;			// NULL for normal materials; freed in FreeData()
+	// ---- END GX6 ----
 };
 
 typedef idList<const idMaterial*, TAG_MATERIAL> idMatList;

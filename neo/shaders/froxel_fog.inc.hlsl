@@ -32,7 +32,7 @@ struct froxelFogParms_t
 	float4 boundsRect;		// xy = the top-left, zw = the bottom-right corner, in the fog view's screen UV, of the rectangle outside which the lookup reads only clear air
 	float4 boundsParms;		// x = 1 where the lookup tests the rectangle and the first slice, y = the slice coordinate nearer than which it reads only clear air, z = 1 / FROXEL_STORE_SCALE, w = r_ssrFogAttenuate ( 1 / 0 )
 	// WP-R4: guard-sliced piecewise log-depth warp ( matches VolumetricFogPass_cb.h )
-	float4 warpParms;		// x = active segment count ( <= 0 = uniform log ), y = sliceBias, z = sliceStep, w = 0
+	float4 warpParms;		// x = active segment count ( <= 0 = uniform log ), y = sliceBias, z = sliceStep, w = max reflected-ray fog steps ( r_ssrFogSteps, 1..4; 0 = caller default )
 	float4 warpSeg[9];		// [i]: x = uStart, y = dStart, z = stepL, w = 1 / stepL
 	// Shared reflected-ray froxel + analytic fog fallback ( matches VolumetricFogPass_cb.h )
 	float4 clipFromWorld[4];
@@ -200,7 +200,8 @@ void FroxelMarchReflectedSegment( Texture3D<float4> froxelResolved, float3 p0, f
 		dot( froxelFogParms.clipFromWorld[2], h1 ),
 		dot( froxelFogParms.clipFromWorld[3], h1 ) );
 
-	const int steps = max( numSteps, 1 );
+	const int maxSteps = ( froxelFogParms.warpParms.w > 0.5 ) ? int( froxelFogParms.warpParms.w + 0.5 ) : max( numSteps, 1 );
+	const int steps = max( min( numSteps, maxSteps ), 1 );
 	const float wNear = max( abs( froxelFogParms.depthParms.z ) * 1.01, 1e-3 );
 	const float ds = rayLen / float( steps );
 	const float invStoreScale = froxelFogParms.boundsParms.z;

@@ -1540,6 +1540,7 @@ struct envprobeEncodeJob_t
 	halfFloat_t*					scratch;
 	const char*						error;			// a static string; NULL when the job succeeded
 	unsigned int					mxcsr;			// review J34-r1 ( Neon 9 ): the main thread's SSE controls ( FTZ, DAZ ), set in the job
+	bool							hq;
 };
 
 static idList<envprobeEncodeJob_t*>	epEncodeJobs;
@@ -1604,7 +1605,7 @@ static void R_EnvprobeEncodeJob( envprobeEncodeJob_t* job )
 	{
 		job->error = "out of memory for the image";
 	}
-	else if( !job->image->LoadCubeMipchainBC6HJob( faceSize, ( const byte* const* )job->faceMips, numLevels, job->scratch, &job->error ) )
+	else if( !job->image->LoadCubeMipchainBC6HJob( faceSize, ( const byte* const* )job->faceMips, numLevels, job->scratch, &job->error, job->hq ) )
 	{
 		delete job->image;
 		job->image = NULL;
@@ -2018,16 +2019,17 @@ static int R_EnvprobePrintAreasWithoutGrid( idRenderWorldLocal* world )
 
 // ---- review J34-r2 ( stage 2, 1 ): what a bake's bytes rest on, on record ( one line at the start of both bakes ), and the
 // shading set a bounce probe bake needs ----
-static const char* const bakeSettingsCVars[] =
+static constexpr const char* const bakeSettingsCVars[] =
 {
 	// the shading set ( the ambient pass of a bounce capture reads it too )
 	"r_diffuseModel", "r_diffuseOrenNayarScale", "r_diffuseMinnaertK", "r_diffuseChanRetro", "r_diffuseBurleyRenorm",
 	"r_normalContrastScale", "r_horizonBendStrength", "r_horizonBendOffset", "r_lightFacingGate", "r_diffuseSpecularShare",
-	"r_specularAA", "r_specularAAStrength", "image_normalVariance", "r_normalVarianceAniso", "r_legacyMetalRamp",
+	"r_specularAA", "r_specularAAStrength", "image_normalVariance", "r_normalVarianceAniso",
 	"r_anisotropicSpecular", "r_aoMicroShadows", "r_shadingExtForce", "r_skipDiffuse", "r_skipBump",	// r_aoMicroShadows: WP-J9 at the GTAO merge ( a capture's interactions draw it; the only AO cvar a capture rests on: GTAO skips capture views and the ambient pass binds white there )
 	// ---- WP-J34 ( Wave 1B ): the shading cvars the bake is now ruled to keep at its default. r_emissiveScale and r_bakeEmissiveScale come with Phase 2: until then Find returns NULL, so the settings line prints ? for them and R_BakeShadingOffDefaults skips them ----
 	"r_emissiveScale", "r_bakeEmissiveScale", "r_shHemisphereOcclusion", "r_lightGridConeSteer",
 	// ---- END WP-J34 ----
+	"r_materialSlots",	// WP-BC7-SLOTS ( Stage 2 ): diffuseSlot / specSlot lobes in the captures' interactions
 	// the light, the grid and the bake
 	"r_lightScale", "r_forceAmbient", "r_useLightGrid", "r_lightGridDirGain", "r_lightGridBounces", "r_lightGridAtlasEdgeRule",
 	"image_highQualityCompression", "r_bakeRayTracing",
@@ -2046,7 +2048,14 @@ static const char* const bakeSettingsCVars[] =
 	"com_waitPerFrame", "com_fixedTic", "com_engineHz", "timescale", "g_stopTime", "r_bakeSoundLevel", "r_shadowCache"
 	// ---- END TRACK J ----
 };
-static const int bakeShadingCVarCount = 24;	// the first entries: the shading set and the two skips it shares
+static constexpr int bakeShadingCVarCount = 24;	// the first entries: the shading set and the two skips it shares
+static constexpr bool R_BakeCVarNameEq( const char* a, const char* b )
+{
+	return ( *a == *b ) && ( *a == '\0' || R_BakeCVarNameEq( a + 1, b + 1 ) );
+}
+static_assert( bakeShadingCVarCount < ( int )( sizeof( bakeSettingsCVars ) / sizeof( bakeSettingsCVars[0] ) )
+			   && R_BakeCVarNameEq( bakeSettingsCVars[bakeShadingCVarCount], "r_lightScale" ),
+			   "bakeShadingCVarCount must stop right before r_lightScale" );
 // ---- TRACK J ( bake prep, Neon's review e ): more of what a capture or a ray bake reads ( drawing, culling, shadows, LOD,
 // occlusion, image loading, the subviews' finish ), on a second line: one print holds 4,096 bytes ----
 static const char* const bakeSettingsCVars2[] =
@@ -2582,13 +2591,7 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 	}
 	// ---- END TRACK J ----
 
-	// ---- TRACK J ( WP-J34 ): the high-quality BC6H encoder stops the engine ( CompressImageR11G11B10_BC6HQ is not
-	// written ); refused here, before any job ----
-	if( image_highQualityCompression.GetBool() )
-	{
-		common->Printf( "bakeEnvironmentProbes: refused with image_highQualityCompression 1 ( its BC6H encoder is not written and stops the engine )\n" );
-		return;
-	}
+	// ---- TRACK J ( WP-J34 ) ----
 	// review J34-r1 had a refusal here away from r_lightScale 3; since the integration with WP-J33 ( 2026-12-03 ) a bounce
 	// capture's direct light is fixed at 3 by R_LightScaleForView, as PB-3 fixes its ambient at 1.5 = 3 x 0.5: both kinds
 	// of capture light at 3 whatever the player's setting
@@ -3177,6 +3180,7 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 			memset( ej, 0, sizeof( *ej ) );
 			ej->probe = job;
 			ej->halfToFloat = halfToFloat;
+			ej->hq = image_highQualityCompression.GetBool();
 #if defined( USE_INTRINSICS_SSE )
 			ej->mxcsr = _mm_getcsr();	// review J34-r1 ( Neon 9 )
 #endif
@@ -3324,8 +3328,25 @@ CONSOLE_COMMAND_SHIP( bakeEnvironmentProbes, "Bake environment probes", NULL )
 		}
 		else												
 		{
+			idStrStatic< MAX_OSPATH > origAmbFile = job->filename;
 			R_BakeImageName( job->filename );
 			R_WriteEXR(job->filename, (byte*)job->outBuffer, 3, job->outWidth, job->outHeight, "fs_basepath");
+			// Remove cached _amb .bimage under both unfolded origAmbFile and lowercased job->filename (POSIX case-sensitive dirs)
+			idStrStatic< MAX_OSPATH > ambGenName = origAmbFile;
+			ambGenName.StripFileExtension();
+			idImage::GetGeneratedName( ambGenName, TD_HDR_LIGHTPROBE, CF_2D_PACKED_MIPCHAIN );
+			idStr ambBimageFile;
+			idBinaryImage::GetGeneratedFileName( ambBimageFile, ambGenName );
+			fileSystem->RemoveFile( ambBimageFile );
+			if( origAmbFile.Cmp( job->filename ) != 0 )
+			{
+				idStrStatic< MAX_OSPATH > lowerAmbGenName = job->filename;
+				lowerAmbGenName.StripFileExtension();
+				idImage::GetGeneratedName( lowerAmbGenName, TD_HDR_LIGHTPROBE, CF_2D_PACKED_MIPCHAIN );
+				idStr lowerAmbBimageFile;
+				idBinaryImage::GetGeneratedFileName( lowerAmbBimageFile, lowerAmbGenName );
+				fileSystem->RemoveFile( lowerAmbBimageFile );
+			}
 			stageTime = R_BakeStage( bake, BAKE_STAGE_WRITE, stageTime );	//puncho - concurrency TB0
 			globalImages->ImageFromFile(job->filename, TF_LINEAR, TR_CLAMP, TD_HDR_LIGHTPROBE, CF_2D_PACKED_MIPCHAIN);
 			stageTime = R_BakeStage( bake, BAKE_STAGE_RELOAD, stageTime );	//puncho - concurrency TB0

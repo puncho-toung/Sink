@@ -192,7 +192,7 @@ void idRenderProgManager::LoadShader( shader_t& shader )
 		common->FatalError( "Unsupported graphics api" );
 	}
 
-	ShaderBlob shaderBlob = GetBytecode( adjustedName, cacheSlot );
+	ShaderBlob shaderBlob = GetBytecode( adjustedName, cacheSlot, shader.optional );
 
 	if( !shaderBlob.data )
 	{
@@ -240,7 +240,7 @@ void idRenderProgManager::LoadShader( shader_t& shader )
 idRenderProgManager::GetBytecode
 ================================================================================================
 */
-ShaderBlob idRenderProgManager::GetBytecode( const char* fileName, int cacheSlot )
+ShaderBlob idRenderProgManager::GetBytecode( const char* fileName, int cacheSlot, bool optional )
 {
 	// ---- TRACK V ( V6, row 179 ): in a load pass, on its thread, the kept blob of this stage when it is this file ----
 	const bool cached = cacheSlot >= 0 && cacheSlot < 3 && blobCacheThread != 0 && blobCacheThread == Sys_GetCurrentThreadID();
@@ -266,6 +266,12 @@ ShaderBlob idRenderProgManager::GetBytecode( const char* fileName, int cacheSlot
 
 	if( !blob.data )
 	{
+		if( optional )
+		{
+			common->Warning( "Optional shader binary %s not found; effect will fall back", fileName );
+			blob.size = 0;
+			return blob;
+		}
 		common->FatalError( "Couldn't read the binary file for shader %s", fileName );
 	}
 

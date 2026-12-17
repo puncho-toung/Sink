@@ -98,9 +98,18 @@ public:
 	nvrhi::ITexture*	DrawDebug( nvrhi::ICommandList* commandList, int mode, const idScreenRect& viewport, const pprView_t* pprView,
 								   nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, nvrhi::ITexture* ssrResolved, bool hasOpaque = true );
 
+	bool				HasOpaqueImages() const
+	{
+		return m_Intermediate != nullptr || m_PrevColor != nullptr || m_Debug != nullptr;
+	}
+	bool				HasPrevColor() const
+	{
+		return m_PrevColor != nullptr;
+	}
 	void				ReleaseImages();
 	void				ReleaseOpaqueImages();
 	void				ReleaseTranslucentImages();
+	void				UpdateOpaqueHysteresis( bool opaqueWanted );
 	void				ClearFogCache();
 	void				ClearSsrCache();
 
@@ -109,8 +118,11 @@ public:
 	static void			ImagesCommand();
 
 private:
-	bool				MakeOpaqueImages( int renderWidth, int renderHeight );
+	bool				MakePrevColorImage( int renderWidth, int renderHeight );
+	bool				MakeIntermediateBuffer( int renderWidth, int renderHeight );
 	bool				MakeTranslucentImages( int renderWidth, int renderHeight, uint32_t needElems, int viewWidth, int viewHeight );
+	void				ReleaseOpaqueHistoryImages();
+	void				ReleaseDebugImage();
 
 	nvrhi::DeviceHandle				m_Device;
 	bool							m_Valid;
@@ -136,7 +148,7 @@ private:
 
 	static const int				REFLECT_SLOTS = 4;			// matches VolumetricFogPass m_Resolved[0..1] + _ssrDepth[0..1]
 	nvrhi::BindingSetHandle			m_ReflectSets[REFLECT_SLOTS];
-	nvrhi::ITexture*				m_ReflectInputs[REFLECT_SLOTS][8];	// hiZ, normals, ssrColor, fogVol, fogRes, ssrResolved, depthPyr, prevDepthPyr
+	void*							m_ReflectInputs[REFLECT_SLOTS][10];	// hiZ, normals, interBuf, prevColor, ssrColor, fogVol, fogRes, ssrResolved, depthPyr, prevDepthPyr
 	int								m_ReflectNextSlot;
 
 	nvrhi::BindingSetHandle			m_DebugSet;
@@ -146,6 +158,7 @@ private:
 	nvrhi::BufferHandle				m_Constants;
 	nvrhi::BufferHandle				m_FogParms;
 	nvrhi::BufferHandle				m_PlanesBuffer;
+	nvrhi::BufferHandle				m_DummyIntermediate;
 	nvrhi::SamplerHandle			m_LinearClamp;
 	nvrhi::SamplerHandle			m_PointClamp;
 
@@ -162,7 +175,10 @@ private:
 	int								m_PrevColorFrame;
 	bool							m_PrevColorUnfogged;
 	int								m_PrevColorViewport[4];
-	bool							m_FreshOpaque;
+	bool							m_FreshPrevColor;
+	bool							m_FreshIntermediate;
+	int								m_OpaqueIdleFrames;
+	int								m_DebugIdleFrames;
 };
 
 #endif // RENDERER_PASSES_PPRPASS_H_

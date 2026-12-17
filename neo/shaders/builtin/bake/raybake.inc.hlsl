@@ -25,7 +25,7 @@
 #define RB_SHADE_STANDIN	0
 #define RB_SHADE_DISTANCE	1
 #define RB_SHADE_NOSHADOW	2
-#define RB_SHADE_FULL		3		// part C: the shade programs ( lightgrid_shade.cs, USE_PBR 0 and 1 )
+#define RB_SHADE_FULL		3		// part C: the shade program ( lightgrid_shade.cs, one PBR pass )
 #define RB_SHADE_BOUNCE		4		// part D: a later bounce by the shortcut ( lightgrid_bounce.cs alone: the slope of the chain x the bounce term )
 
 #define RB_EXTRA_LIGHTS_ONLY	1	// bc.extra.w: a light filter's pass ( WP-J29 ): the lights alone, no unlit stage, additive surface or fog colour adds
@@ -73,25 +73,26 @@ float2 RB_HitBarycentrics( uint z )
 	return float2( z & 0xFFFF, z >> 16 ) * ( 1.0 / 65535.0 );
 }
 
-// bakeInter_t flags ( the interaction's .images.w )
-#define RB_INTER_PBR		1		// the specular image is _rmao or _rmaod: the PBR program ( lightgrid_shade USE_PBR 1 )
+// bakeInter_t flags ( the interaction's .images.w ): RB_INTER_DIFFUSE_BLACK, RB_INTER_DIFFUSE_BC7, RB_INTER_SCALAR_METALLIC below ( bit 0, once the PBR
+// flag, is retired: every interaction is drawn by the one PBR program )
 
-// bakeSurface_t.lights.w: the interaction count in the low 16 bits, the surface's flags above ( the shades' early outs )
+// bakeSurface_t.lights.w: the interaction count in the low 16 bits, the surface's flags above ( the shades' early outs;
+// bits 16 and 17, once the PBR / plain program flags, are retired )
 #define RB_SURF_COUNT			0xFFFFu
-#define RB_SURF_PBR				( 1u << 16 )
-#define RB_SURF_PLAIN			( 1u << 17 )
 #define RB_SURF_AMBIENT_LIGHT	( 1u << 18 )
 #define RB_SURF_BLEND_LIGHT		( 1u << 19 )
 #define RB_SURF_POLYGON_OFFSET	( 1u << 21 )	// part E: a filter surface with a polygon offset ( may lie a little behind the hit )
 #define RB_SURF_TWO_SIDED		( 1u << 20 )	// part D: an unlit two-sided surface ( the census's front faces )
 #define RB_INTER_DIFFUSE_BLACK	2				// part D: bakeInter_t.images.w: the ambient pass skips it ( lightgrid_bounce.cs )
+#define RB_INTER_DIFFUSE_BC7	4				// bakeInter_t.images.w: the diffuse is BC7_SRGB ( hardware-linearized RGB: no YCoCg decode, no sRGBToLinearRGB )
+#define RB_INTER_SCALAR_METALLIC 8				// WP-BC7-SLOTS: scalar metallic (or non-metallic specSlot 0) in ( images.w >> 8u ) & 255u
 
 struct bakeConstants_t
 {
 	uint4	batch;		// x face size F, y sub-rays a texel side, z probes in the batch, w rays a probe ( 6 F F sub sub )
 	uint4	mode;		// x shade ( RB_SHADE_* ), y trace flags ( RB_TRACE_* ), z lights, w texels a probe ( 6 F F )
 	float4	parms;		// x near plane ( > 0: rayCompare ), y the shadow ray's start offset, z a sub-ray's angular step ( 2 / ( F sub ) ), w the bounce gain ( part D )
-	uint4	extra;		// part D: x the BRDF table's image ( texture table ), y fog lights ( t_Fogs ), z asuint( r_aoMicroShadows ) ( the GTAO merge: WP-J9's strength, the shade's PBR pass ), w RB_EXTRA_* flags
+	uint4	extra;		// part D: x the BRDF table's image ( texture table ), y fog lights ( t_Fogs ), z asuint( r_aoMicroShadows ) ( the GTAO merge: WP-J9's strength in the shade ), w RB_EXTRA_* flags
 };
 
 struct bakeLight_t

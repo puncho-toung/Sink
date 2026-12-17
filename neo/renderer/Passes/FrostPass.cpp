@@ -32,6 +32,8 @@ FrostPass::FrostPass( nvrhi::IDevice* device, CommonRenderPasses* commonPasses )
 	, m_ChainFormat( nvrhi::Format::RGBA16_FLOAT )
 	, m_Dead( false )
 	, m_ChainFresh( false )
+	, m_UsedThisFrame( false )
+	, m_IdleFrames( 0 )
 	, m_SrcTexW( 0 )
 	, m_SrcTexH( 0 )
 	, m_CachedSource( NULL )
@@ -75,11 +77,12 @@ FrostPass::FrostPass( nvrhi::IDevice* device, CommonRenderPasses* commonPasses )
 
 FrostPass::~FrostPass()
 {
-	ReleaseImages();
+	ReleaseChain( false );
 }
 
-void FrostPass::ReleaseImages()
+void FrostPass::ReleaseChain( bool dropBackendBindings )
 {
+	const bool hadTexture = ( m_Texture != nullptr );
 	m_FirstSet.Reset();
 	m_CachedSource = NULL;
 	for( int m = 0; m < FROST_MIP_LEVELS - 1; m++ )
@@ -93,14 +96,30 @@ void FrostPass::ReleaseImages()
 		m_MipH[m] = 0;
 	}
 	m_Texture.Reset();
-	m_FirstPipeline.Reset();
-	for( int m = 0; m < FROST_MIP_LEVELS - 1; m++ )
-	{
-		m_DownPipelines[m].Reset();
-	}
 	m_SrcTexW = 0;
 	m_SrcTexH = 0;
 	m_ChainFresh = false;
+	m_IdleFrames = 0;
+	if( hadTexture && dropBackendBindings )
+	{
+		backEnd.DropBindingSets();
+	}
+}
+
+void FrostPass::ReleaseImages()
+{
+	if( !m_Texture && !m_FirstSet && !m_Frames[0] )
+	{
+		m_IdleFrames = 0;
+		return;
+	}
+	ReleaseChain( true );
+}
+
+void FrostPass::BeginFrame()
+{
+	m_UsedThisFrame = false;
+	m_IdleFrames = 0;
 }
 
 bool FrostPass::EnsureChain( int srcTexW, int srcTexH )
@@ -109,19 +128,21 @@ bool FrostPass::EnsureChain( int srcTexW, int srcTexH )
 	{
 		return false;
 	}
-	if( srcTexW == m_SrcTexW && srcTexH == m_SrcTexH )
+	if( m_Texture != nullptr && srcTexW <= m_SrcTexW && srcTexH <= m_SrcTexH )
 	{
-		return m_Texture != nullptr;
+		return true;
 	}
 
+	const int allocW = Max( srcTexW, m_SrcTexW );
+	const int allocH = Max( srcTexH, m_SrcTexH );
 	ReleaseImages();
-	m_SrcTexW = srcTexW;
-	m_SrcTexH = srcTexH;
+	m_SrcTexW = allocW;
+	m_SrcTexH = allocH;
 
 	// Exact power-of-two sizing anchored at mip 2 so m_MipW[0]/m_MipW[1]/m_MipW[2] hold exact 4:2:1 ratios
 	// and mip steps stay pixel-locked across non-multiple-of-8 viewports.
-	m_MipW[FROST_MIP_LEVELS - 1] = Max( 1, ( srcTexW + 7 ) >> 3 );
-	m_MipH[FROST_MIP_LEVELS - 1] = Max( 1, ( srcTexH + 7 ) >> 3 );
+	m_MipW[FROST_MIP_LEVELS - 1] = Max( 1, ( allocW + 7 ) >> 3 );
+	m_MipH[FROST_MIP_LEVELS - 1] = Max( 1, ( allocH + 7 ) >> 3 );
 	for( int m = FROST_MIP_LEVELS - 2; m >= 0; m-- )
 	{
 		m_MipW[m] = m_MipW[m + 1] * 2;
@@ -178,32 +199,46 @@ bool FrostPass::EnsureChain( int srcTexW, int srcTexH )
 		}
 	}
 
-	nvrhi::GraphicsPipelineDesc psoDesc;
-	psoDesc.VS = m_VS;
-	psoDesc.primType = nvrhi::PrimitiveType::TriangleStrip;
-	psoDesc.renderState.rasterState.setCullNone();
-	psoDesc.renderState.depthStencilState.depthTestEnable = false;
-	psoDesc.renderState.depthStencilState.depthWriteEnable = false;
-	psoDesc.renderState.depthStencilState.stencilEnable = false;
-	psoDesc.bindingLayouts = { m_Layout };
-	psoDesc.PS = m_FirstPS;
-	m_FirstPipeline = m_Device->createGraphicsPipeline( psoDesc, m_Frames[0] );
-	psoDesc.PS = m_DownPS;
-	bool pipelinesReady = ( m_FirstPipeline != nullptr );
-	for( int m = 1; m < FROST_MIP_LEVELS; m++ )
+	bool needPipelines = ( !m_FirstPipeline );
+	for( int m = 1; m < FROST_MIP_LEVELS && !needPipelines; m++ )
 	{
-		m_DownPipelines[m - 1] = m_Device->createGraphicsPipeline( psoDesc, m_Frames[m] );
-		if( !m_DownPipelines[m - 1] )
-		{
-			pipelinesReady = false;
-		}
+		needPipelines = ( !m_DownPipelines[m - 1] );
 	}
-	if( !pipelinesReady )
+	if( needPipelines )
 	{
-		ReleaseImages();
-		m_SrcTexW = srcTexW;
-		m_SrcTexH = srcTexH;
-		return false;
+		nvrhi::GraphicsPipelineDesc psoDesc;
+		psoDesc.VS = m_VS;
+		psoDesc.primType = nvrhi::PrimitiveType::TriangleStrip;
+		psoDesc.renderState.rasterState.setCullNone();
+		psoDesc.renderState.depthStencilState.depthTestEnable = false;
+		psoDesc.renderState.depthStencilState.depthWriteEnable = false;
+		psoDesc.renderState.depthStencilState.stencilEnable = false;
+		psoDesc.bindingLayouts = { m_Layout };
+		if( !m_FirstPipeline )
+		{
+			psoDesc.PS = m_FirstPS;
+			m_FirstPipeline = m_Device->createGraphicsPipeline( psoDesc, m_Frames[0] );
+		}
+		psoDesc.PS = m_DownPS;
+		bool pipelinesReady = ( m_FirstPipeline != nullptr );
+		for( int m = 1; m < FROST_MIP_LEVELS; m++ )
+		{
+			if( !m_DownPipelines[m - 1] )
+			{
+				m_DownPipelines[m - 1] = m_Device->createGraphicsPipeline( psoDesc, m_Frames[m] );
+			}
+			if( !m_DownPipelines[m - 1] )
+			{
+				pipelinesReady = false;
+			}
+		}
+		if( !pipelinesReady )
+		{
+			ReleaseImages();
+			m_SrcTexW = srcTexW;
+			m_SrcTexH = srcTexH;
+			return false;
+		}
 	}
 
 	m_ChainFresh = true;
@@ -360,5 +395,6 @@ nvrhi::ITexture* FrostPass::Render( nvrhi::ICommandList* commandList,
 	outValidMaxUV.y = ( rawMinV <= rawMaxV ) ? rawMaxV : 0.5f * ( rawMinV + rawMaxV );
 	outMip0InvSize.Set( 1.0f / ( float )m_MipW[0], 1.0f / ( float )m_MipH[0] );
 
+	m_UsedThisFrame = true;
 	return m_Texture.Get();
 }

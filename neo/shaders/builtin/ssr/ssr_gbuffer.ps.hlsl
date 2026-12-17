@@ -30,7 +30,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 //   rgb  the world normal exactly as gbuffer.ps.hlsl writes it ( the normal map through the image's own sampler ), so every
 //        reader of _currentNormals' colour ( SSAO, the blood stage ) sees what the plain program writes;
 //   a    the roughness the forward program ( and the two ambient programs ) use for the probe term of the same pixel: the
-//        specular map's red ( RMAO ) or PBRFromSpecmap's ( a legacy map ), widened in the _def and _ext sets as those
+//        specular map's red ( RMAO / RMAOD ), widened in the _def and _ext sets as those
 //        programs widen it, from the same samples through the same sampler ( s_Material ) at the same coordinates ( the
 //        forward vertex stage's, ssr_gbuffer.vs.hlsl ). Every other material keeps the plain program's 1.
 // USE_SHADING_EXT picks the set as global_inc.hlsl defines it: 0 plain, 1 _ext ( the switches live ), 2 _def.
@@ -40,13 +40,14 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #include "global_inc.hlsl"
 #include "renderParmSet9.inc.hlsl"
 #include "BRDF.inc.hlsl"
+#if MS_LIVE
+#include "material_slots.inc.hlsl"
+#endif
 
 // *INDENT-OFF*
 Texture2D t_Normal				: register( t0 VK_DESCRIPTOR_SET( 1 ) );
 Texture2D t_Specular			: register( t1 VK_DESCRIPTOR_SET( 1 ) );
-#if SSR_CENSUS
 Texture2D t_BaseColor			: register( t2 VK_DESCRIPTOR_SET( 1 ) );
-#endif
 SamplerState s_Image			: register( s0 VK_DESCRIPTOR_SET( 2 ) );	// the normal map's own sampler, as gbuffer.ps.hlsl's s_Sampler
 SamplerState s_Material			: register( s1 VK_DESCRIPTOR_SET( 2 ) );	// the forward's s_Material: anisotropic wrap ( point wrap in the pixelated look )
 #if SSR_CENSUS
@@ -60,9 +61,7 @@ struct PS_IN
 {
 	float4 position		: SV_Position;
 	float4 texcoord0	: TEXCOORD0_centroid;
-#if SSR_CENSUS
 	float4 texcoord1	: TEXCOORD1_centroid;
-#endif
 	float4 texcoord2	: TEXCOORD2_centroid;
 	centroid float4 texcoord4	: TEXCOORD4_centroid;
 	centroid float4 texcoord5	: TEXCOORD5_centroid;
@@ -92,18 +91,14 @@ void main( PS_IN fragment, out PS_OUT result )
 {
 	float2 bumpUV = fragment.texcoord0.xy;
 	float2 specUV = fragment.texcoord2.xy;
-#if SSR_CENSUS
 	float2 baseUV = fragment.texcoord1.xy;
-#endif
 
 	// PSX affine texture mapping
 	if( pc.rpPSXDistortions.z > 0.0 )
 	{
 		bumpUV /= fragment.texcoord0.z;
 		specUV /= fragment.texcoord0.z;
-#if SSR_CENSUS
 		baseUV /= fragment.texcoord0.z;
-#endif
 	}
 
 	// ---- WP-R0 ( Wave 1A ): keep exact legacy path when r_gbufferNormalFix == 0 ( w >= 0.0 );
@@ -120,7 +115,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	fwdLocalNormal = normalize( fwdLocalNormal );
 
 #if MS_LIVE
-	const uint shadingSwitches = uint( pc.rpShading.z );
+	const uint shadingSwitches = uint( round( pc.rpShading.z ) );
 	const bool t1On = ( shadingSwitches & 8u ) != 0u;
 	const bool nvOn = ( shadingSwitches & 16u ) != 0u;
 	const bool specAAOn = t1On || nvOn;
@@ -140,43 +135,56 @@ void main( PS_IN fragment, out PS_OUT result )
 	xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
 #endif
 
-#if USE_PBR
 #if MS_LIVE
-	float roughness = specMapSRGB.r;
+	const uint specGMode = MatSlotSpecGMode( shadingSwitches );
+	const uint diffSlotMode = MatSlotDiffuseMode( shadingSwitches );
+#if SSR_CENSUS
+	const float4 YCoCG = t_BaseColor.Sample( s_Material, baseUV );
+	const bool baseColorIsLinearBC7 = ( ( shadingSwitches & MAT_SLOT_SW_DIFFUSE_BC7 ) != 0u );
+	float3 slotBaseColor = baseColorIsLinearBC7 ? YCoCG.rgb : sRGBToLinearRGB( ConvertYCoCgToRGB( YCoCG ) );
+	const float baseAlpha = YCoCG.a;
+#else
+	float3 slotBaseColor = float3( 1.0, 1.0, 1.0 );
+	float baseAlpha = 0.0;
+	[branch]
+	if( diffSlotMode == MAT_SLOT_DIFFUSE_WEAR )
+	{
+		baseAlpha = t_BaseColor.Sample( s_Material, baseUV ).a;
+	}
+#endif
+	float wearRoughShift;
+	float unusedRetroMask;
+	MatSlotApplyDiffuse( shadingSwitches, pc.rpDiffuseSlotParms, baseAlpha, slotBaseColor, wearRoughShift, unusedRetroMask );
+	float roughness = saturate( specMapSRGB.r + wearRoughShift );
 	if( specAAOn )
 	{
 		roughness = ApplySpecularAA( roughness, xSpecAdd );
+	}
+	float gbufRoughness = roughness;
+	[branch]
+	if( specGMode == MAT_SLOT_SPECG_CLEARCOAT )
+	{
+		const float coatMask = saturate( specMapSRGB.g * pc.rpSpecGParms.x );
+		if( coatMask > 0.01 )
+		{
+			const float coatRough = MatSlotCoatRoughness( pc.rpSpecGParms, specAAOn, xSpecAdd );
+			gbufRoughness = min( roughness, lerp( roughness, coatRough, coatMask ) );
+		}
 	}
 #elif MS_DEF
 	const float roughness = ApplySpecularAA( specMapSRGB.r, xSpecAdd );
+	const float gbufRoughness = roughness;
 #else
 	const float roughness = specMapSRGB.r;
-#endif
-#else
-	// KENNY_PBR is defined off PBR ( BRDF.inc.hlsl ): the legacy map's roughness; the metal ramp of the _ext set moves F0, not it
-	float3 specularColorL;
-	float roughness;
-#if MS_LIVE
-	PBRFromSpecmap( specMapSRGB.rgb, specularColorL, roughness, pc.rpShadingTune.z );
-	if( specAAOn )
-	{
-		roughness = ApplySpecularAA( roughness, xSpecAdd );
-	}
-#elif MS_DEF
-	// the _def rows: the metal ramp on ( the owner's defaults of 2026-12-05 ), its width in the _ext arm's lane
-	PBRFromSpecmap( specMapSRGB.rgb, specularColorL, roughness, pc.rpShadingTune.z );
-	roughness = ApplySpecularAA( roughness, xSpecAdd );
-#else
-	PBRFromSpecmap( specMapSRGB.rgb, specularColorL, roughness );
-#endif
+	const float gbufRoughness = roughness;
 #endif
 
 #if SSR_CENSUS
 	// a census draws every lit material: only a tagged one in a view that traces ( or an opaque PPR surface ) writes its roughness ( rpLocalLightOrigin.z / .w ),
 	// every other keeps the plain program's 1, so a census frame's alpha is the frame's as without it
-	const float alphaOut = ( pc.rpLocalLightOrigin.z > 0.5 || pc.rpLocalLightOrigin.w > 0.5 ) ? roughness : 1.0;
+	const float alphaOut = ( pc.rpLocalLightOrigin.z > 0.5 || pc.rpLocalLightOrigin.w > 0.5 ) ? gbufRoughness : 1.0;
 #else
-	const float alphaOut = roughness;
+	const float alphaOut = gbufRoughness;
 #endif
 
 	float3 globalNormal;
@@ -253,7 +261,7 @@ void main( PS_IN fragment, out PS_OUT result )
 		const float w = ( pc.rpPSXDistortions.w < -1.5 ) ? saturate( dot( fragment.color.rgb, float3( 0.2126, 0.7152, 0.0722 ) ) ) : 1.0;
 		const float pprBias = ( pc.rpLocalLightOrigin.w > 0.5 ) ? 2.0 : 0.0;
 		result.color.rgb = ( globalNormal * 0.5 + 0.5 ) * w;
-		result.color.a = ( pprBias > 0.0 ) ? ( 2.0 + alphaOut ) : ( alphaOut * w );
+		result.color.a = ( alphaOut + pprBias ) * w;
 	}
 	// ---- END WP-R0 ----
 
@@ -307,20 +315,35 @@ void main( PS_IN fragment, out PS_OUT result )
 	reflectionVector = normalize( ( reflectionVector * 2.0f ) - globalView );
 	const float vDotN = saturate( dot3( globalView, cNormal ) );
 
-#if USE_PBR
-	const float metallic = specMapSRGB.g;
-	const float3 baseColor = sRGBToLinearRGB( ConvertYCoCgToRGB( t_BaseColor.Sample( s_Material, baseUV ) ) );
-	const float3 specularColor = lerp( _float3( 0.04 ), baseColor, metallic );
+#if MS_LIVE
+	const float metallic = MatSlotResolveMetallic( shadingSwitches, pc.rpSpecGParms, specMapSRGB.g );
+	const float3 baseColor = slotBaseColor;
 #else
-	const float3 specularColor = specularColorL;
+	const float metallic = specMapSRGB.g;
+	// rpShading.z bit 9 ( 512 ): the base color is BC7_SRGB, hardware-linearized on sample ( no YCoCg decode, no sRGB conversion )
+	const bool baseColorIsLinearBC7 = ( uint( round( pc.rpShading.z ) ) & 512u ) != 0u;
+	const float4 YCoCG = t_BaseColor.Sample( s_Material, baseUV );
+	const float3 baseColor = baseColorIsLinearBC7 ? YCoCG.rgb : sRGBToLinearRGB( ConvertYCoCgToRGB( YCoCG ) );
 #endif
+	const float3 specularColor = lerp( _float3( 0.04 ), baseColor, metallic );
 	const float2 envBRDF = t_BrdfLut.SampleLevel( s_LinearClamp, float2( max( vDotN, 0.0 ), roughness ), 0 ).rg;
 	const float3 singleScatterSpec = specularColor * envBRDF.x + envBRDF.y;
 	const float singleScatterEnergy = envBRDF.x + envBRDF.y;
 	const float multiScatterEnergy = 1.0 - singleScatterEnergy;
 	const float3 averageFresnel = specularColor + ( 1.0 - specularColor ) * ( 1.0 / 21.0 );
 	const float3 multiScatterSpec = singleScatterSpec * averageFresnel / ( 1.0 - multiScatterEnergy * averageFresnel );
-	const float3 specularScatter = singleScatterSpec + multiScatterSpec * multiScatterEnergy;
+	float3 specularScatter = singleScatterSpec + multiScatterSpec * multiScatterEnergy;
+#if MS_LIVE
+	float coatMaskCensus = 0.0;
+	if( specGMode == MAT_SLOT_SPECG_CLEARCOAT )
+	{
+		coatMaskCensus = saturate( specMapSRGB.g * pc.rpSpecGParms.x );
+		if( coatMaskCensus > 0.001 )
+		{
+			specularScatter *= MatSlotCoatIBLAtten( coatMaskCensus, vDotN );
+		}
+	}
+#endif
 
 	const float3 rawNg = float3( fragment.texcoord4.z, fragment.texcoord5.z, fragment.texcoord6.z );
 	const float lenNg = length( rawNg );
@@ -328,10 +351,17 @@ void main( PS_IN fragment, out PS_OUT result )
 	float horiz = saturate( 1.0 + 1.3 * min( dot3( reflectionVector, cNormal ), dot3( reflectionVector, Ng ) ) );
 	horiz *= horiz;
 
-	const float3 W = specularScatter * pc.rpSpecularModifier.xyz * horiz * fragment.color.rgb;
+	float3 W = specularScatter * pc.rpSpecularModifier.xyz * horiz * fragment.color.rgb;
+#if MS_LIVE
+	if( coatMaskCensus > 0.001 )
+	{
+		const float3 coatW = ( coatMaskCensus * MatSlotCoatFresnel( vDotN ) * horiz ) * pc.rpSpecularModifier.xyz * fragment.color.rgb;
+		W = max( W, coatW );
+	}
+#endif
 	const uint slot = uint( pc.rpLocalLightOrigin.y + 0.5 ) * 16u;
 	u_Census.InterlockedAdd( slot + 0u, 1u );
-	if( roughness < SSR_CENSUS_CUTOFF )
+	if( gbufRoughness < SSR_CENSUS_CUTOFF )
 	{
 		u_Census.InterlockedAdd( slot + 4u, 1u );
 	}

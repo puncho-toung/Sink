@@ -145,7 +145,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID, uint groupIndex : SV_GroupInd
 				}
 			}
 		}
-		else
+		else if( !( debugMode == 5 && ( ( ( h.x + h.y ) & 1 ) != 0 ) ) )
 		{
 			// Opaque MF_PPR path (_currentNormals.a = 2.0 + roughness): check coverage BEFORE unproject & 8-plane search
 			bool hasAnyPpr = false;
@@ -157,18 +157,22 @@ void main( uint3 dispatchId : SV_DispatchThreadID, uint groupIndex : SV_GroupInd
 			{
 				const int2 p = min( h * 2 + int2( int( sub & 1u ), int( sub >> 1u ) ), viewDim - 1 );
 				const float4 nr = ( sub == 0u ) ? nr0 : SsrRtLoadNormalRoughness( g_Ssr, t_Normals, p );
-				if( !( nr.w >= 2.0 ) )
+				if( !( nr.w >= 1.75 ) )
 				{
 					continue;
 				}
-				const float r = nr.w - 2.0;
+				const float r = max( nr.w - 2.0, 0.0 );
 				if( !( r < maxRough ) || dot( nr.xyz, nr.xyz ) <= 0.25 )
 				{
 					continue;
 				}
 				const float roughFade = 1.0 - smoothstep( max( ssrCutoff - fadeWidth, 0.0 ), ssrCutoff, r );
-				const float4 pprVal = t_Resolved.Load( int3( g_Ssr.viewOrigin.xy + p, 0 ) );
-				const float pprCov = ( roughFade > 1e-4 ) ? saturate( pprVal.a / roughFade ) : 1.0;
+				// the planar pass's coverage; in modes 4 and 5 the resolved image holds nothing of this frame and is not read
+				float pprCov = 1.0;
+				if( roughFade > 1e-4 )
+				{
+					pprCov = ( debugMode >= 4 ) ? 0.0 : saturate( t_Resolved.Load( int3( g_Ssr.viewOrigin.xy + p, 0 ) ).a / roughFade );
+				}
 				const bool candMiss = ( pprCov < pprThresh ) || ( debugMode == 2 ) || ( debugMode == 3 );
 				if( !candMiss )
 				{
@@ -192,7 +196,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID, uint groupIndex : SV_GroupInd
 				if( g_Rt.counts2.z > 0u )
 				{
 					const uint numPlanes = min( g_Rt.counts2.z, 8u );
-					float bestDist = 2.0;
+					float bestDist = max( 2.0, 0.005 * SsrRtDistance( g_Ssr, zp ) );
 					float3 bestPlaneN = nr.xyz;
 					bool foundPlane = false;
 					for( uint pi = 0u; pi < numPlanes; ++pi )
@@ -219,6 +223,10 @@ void main( uint3 dispatchId : SV_DispatchThreadID, uint groupIndex : SV_GroupInd
 				hasAnyPpr = true;
 				bestCov = pprCov;
 				chosenSub = int( sub );
+				if( debugMode >= 4 )
+				{
+					break;
+				}
 			}
 
 			if( chosenSub >= 0 )

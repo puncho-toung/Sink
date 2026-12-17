@@ -241,8 +241,10 @@ void idRenderBackend::Init()
 	ssrRtDebugOverlay = false;
 	// ---- TRACK J ( WP-J17 ) ----
 	MsaaClearCaches();
+	ObjMvClearCaches();
 	msaaLastSamples = 1;
 	msaaLastSeeded = false;
+	msaaLastDepthResolved = false;
 	msaaSubviewDrew = false;
 	msaaSubviewRect.Clear();
 	// ---- END TRACK J ----
@@ -284,11 +286,13 @@ void idRenderBackend::Init()
 	// ---- END TRACK T ----
 	// ---- WP-R6 / WP-DEC1 ( Wave 3A / H5 ) ----
 	gtaoBentNormalForView = false;
+	aoImageIsRgba8ForView = false;
 	aoDumpIsRGBA8 = false;
 	decalNormalsScratch = nullptr;
 	// ---- END WP-R6 / WP-DEC1 ----
 	// ---- WP-R7 ( Wave 3B ) ----
 	brdfConeLut.Reset();
+	brdfConeLutTried = false;
 	// ---- END WP-R7 ----
 	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ) ----
 	sssProfilesBuffer.Reset();
@@ -297,13 +301,26 @@ void idRenderBackend::Init()
 	refractSceneTex = nullptr;
 	refractFrostTex = nullptr;
 	refractPassDrew = false;
+	glassSavedViewParmsValid = false;
+	heroMirrorUsedThisFrame = false;
+	heroMirrorIdleFrames = -1;
 	// ---- END WP-J15 & WP-J25 ----
 	// ---- WP-R8 ( Wave 4D ) ----
 	avboitPass = nullptr;
+	hiZValidThisView = false;
 	avboitRanThisView = false;
 	avboitDistortionValid = false;
 	avboitDistortionParms.Zero();
 	// ---- END WP-R8 ----
+	// ---- WP-SPRITE-FX ( Stage 4 ) ----
+	fxVolumePass = nullptr;
+	// ---- END WP-SPRITE-FX ----
+	// ---- GX6 ----
+	fractalMaterialPass = nullptr;
+	// ---- END GX6 ----
+	// ---- GX1 ----
+	clothPass = nullptr;
+	// ---- END GX1 ----
 	sssDummyBuffer.Reset();
 	sssViewMaterials.Clear();
 	// ---- END WP-SSS0/1 + WP-J14 ----
@@ -363,6 +380,10 @@ void idRenderBackend::Init()
 
 	prevMVP[0] = renderMatrix_identity;
 	prevMVP[1] = renderMatrix_identity;
+	prevJitteredMVP[0] = renderMatrix_identity;
+	prevJitteredMVP[1] = renderMatrix_identity;
+	prevJitterShiftPx[0].Zero();
+	prevJitterShiftPx[1].Zero();
 	prevRenderOrigin[0].Zero();
 	prevRenderOrigin[1].Zero();
 	prevViewsValid = false;
@@ -438,6 +459,7 @@ void idRenderBackend::Shutdown()
 	// ---- END WP-DEC1 ----
 	// ---- WP-R7 ( Wave 3B ) ----
 	brdfConeLut.Reset();
+	brdfConeLutTried = false;
 	// ---- END WP-R7 ----
 	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ) ----
 	sssProfilesBuffer.Reset();
@@ -450,6 +472,9 @@ void idRenderBackend::Shutdown()
 	refractSceneTex = nullptr;
 	refractFrostTex = nullptr;
 	refractPassDrew = false;
+	glassSavedViewParmsValid = false;
+	heroMirrorUsedThisFrame = false;
+	heroMirrorIdleFrames = -1;
 	// ---- END WP-J15 & WP-J25 ----
 	// ---- WP-R8 ( Wave 4D ) ----
 	if( avboitPass )
@@ -457,11 +482,33 @@ void idRenderBackend::Shutdown()
 		delete avboitPass;
 		avboitPass = nullptr;
 	}
+	hiZValidThisView = false;
 	avboitRanThisView = false;
 	avboitDistortionValid = false;
 	avboitDistortionParms.Zero();
+	// ---- GX1: unregister pre-view callback and release gxHandles BEFORE R_GxResetAll() ----
+	if( clothPass )
+	{
+		delete clothPass;
+		clothPass = nullptr;
+	}
+	// ---- END GX1 ----
 	R_GxResetAll();
 	// ---- END WP-R8 ----
+	// ---- WP-SPRITE-FX ( Stage 4 ) ----
+	if( fxVolumePass )
+	{
+		delete fxVolumePass;
+		fxVolumePass = nullptr;
+	}
+	// ---- END WP-SPRITE-FX ----
+	// ---- GX6 ----
+	if( fractalMaterialPass )
+	{
+		delete fractalMaterialPass;
+		fractalMaterialPass = nullptr;
+	}
+	// ---- END GX6 ----
 	sssDummyBuffer.Reset();
 	sssViewMaterials.Clear();
 	// ---- END WP-SSS0/1 + WP-J14 ----
@@ -517,7 +564,7 @@ bool idRenderBackend::ResolveDrawSurfBuffers( const drawSurf_t* surf, nvrhi::IBu
 	if( surf->gxBufferHandle != 0 )
 	{
 		gxBufferBinding_t binding;
-		if( !R_GxGetBuffer( surf->gxBufferHandle, binding ) || binding.vertexBuffer == nullptr || binding.indexBuffer == nullptr || binding.vertexStride != sizeof( idDrawVert ) )
+		if( !R_GxGetBuffer( surf->gxBufferHandle, binding ) || binding.vertexBuffer.Get() == nullptr || binding.indexBuffer.Get() == nullptr || binding.vertexStride != sizeof( idDrawVert ) )
 		{
 			static bool s_warnedInvalidGx = false;
 			if( !s_warnedInvalidGx )
@@ -527,9 +574,9 @@ bool idRenderBackend::ResolveDrawSurfBuffers( const drawSurf_t* surf, nvrhi::IBu
 			}
 			return false;
 		}
-		outVB = binding.vertexBuffer;
+		outVB = binding.vertexBuffer.Get();
 		outVOffset = binding.vertexOffset;
-		outIB = binding.indexBuffer;
+		outIB = binding.indexBuffer.Get();
 		outIOffset = binding.indexOffset;
 		outIndexFormat = binding.index32Bit ? nvrhi::Format::R32_UINT : nvrhi::Format::R16_UINT;
 		return true;
@@ -591,6 +638,41 @@ bool idRenderBackend::ResolveDrawSurfBuffers( const drawSurf_t* surf, nvrhi::IBu
 	outIOffset = indexOffset;
 	outIndexFormat = nvrhi::Format::R16_UINT;
 	return true;
+}
+
+/*
+=============
+idRenderBackend::ResolveJointBufferHandle
+=============
+*/
+bool idRenderBackend::ResolveJointBufferHandle( vertCacheHandle_t jointHandle, nvrhi::IBuffer*& outBuffer, uint& outOffset ) const
+{
+	if( jointHandle == 0 )
+	{
+		return false;
+	}
+
+	const idUniformBuffer* jointBuffer = nullptr;
+	uint offset = 0;
+	if( vertexCache.CacheIsStatic( jointHandle ) )
+	{
+		jointBuffer = &vertexCache.staticData.jointBuffer;
+		offset = static_cast<uint>( idVertexCache::CacheStaticOffsetBytes( jointHandle ) );
+	}
+	else
+	{
+		const uint64 frameNum = static_cast<uint64>( jointHandle >> VERTCACHE_FRAME_SHIFT ) & VERTCACHE_FRAME_MASK;
+		if( frameNum != ( ( vertexCache.currentFrame - 1 ) & VERTCACHE_FRAME_MASK ) )
+		{
+			return false;
+		}
+		jointBuffer = &vertexCache.frameData[vertexCache.drawListNum].jointBuffer;
+		offset = static_cast<uint>( idVertexCache::CacheFrameOffsetBytes( jointHandle ) );
+	}
+
+	outBuffer = jointBuffer->GetAPIObject();
+	outOffset = offset;
+	return ( outBuffer != nullptr ) && ( ( offset % sizeof( idVec4 ) ) == 0 );
 }
 
 /*
@@ -918,6 +1000,36 @@ nvrhi::ITexture* R_ShadowCacheAtlasTexture()
 	return ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
 }
 
+static void CopyBindingSetDescInPlace( nvrhi::BindingSetDesc& dst, const nvrhi::BindingSetDesc& src, size_t extraSlots = 0 )
+{
+	const size_t baseCount = src.bindings.size();
+	dst.bindings.resize( baseCount + extraSlots );
+	for( size_t i = 0; i < baseCount; i++ )
+	{
+		dst.bindings[i] = src.bindings[i];
+	}
+	dst.trackLiveness = src.trackLiveness;
+}
+
+static void SetFogBindingSetInPlace( nvrhi::BindingSetDesc& fogSet, nvrhi::IBuffer* froxelFogParms, nvrhi::ITexture* froxelVolume, nvrhi::ISampler* linearClamp )
+{
+	if( fogSet.bindings.empty() )
+	{
+		fogSet.bindings =
+		{
+			nvrhi::BindingSetItem::ConstantBuffer( 1, froxelFogParms ),
+			nvrhi::BindingSetItem::Texture_SRV( 15, froxelVolume ),
+			nvrhi::BindingSetItem::Sampler( 5, linearClamp )
+		};
+	}
+	else
+	{
+		fogSet.bindings[0].resourceHandle = froxelFogParms;
+		fogSet.bindings[1].resourceHandle = froxelVolume;
+		fogSet.bindings[2].resourceHandle = linearClamp;
+	}
+}
+
 void idRenderBackend::GetCurrentBindingLayout( int type )
 {
 	constexpr auto numBoneMatrices = 768;
@@ -955,24 +1067,104 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		GetCurrentBindingLayout( baseType );
 		const auto& baseDesc = pendingBindingSetDescs[baseType];
 		auto& ssrDesc = pendingBindingSetDescs[type];
+		const bool hasFroxelRes = ( type == BINDING_LAYOUT_FORWARD_SSR || type == BINDING_LAYOUT_FORWARD_SSR_SKINNED );
 		for( int i = 0; i < baseDesc.Num(); i++ )
 		{
-			ssrDesc[i] = baseDesc[i];
+			CopyBindingSetDescInPlace( ssrDesc[i], baseDesc[i], ( i == 2 ) ? ( hasFroxelRes ? 2 : 1 ) : 0 );
 		}
+		const size_t baseSet2Count = baseDesc[2].bindings.size();
 		nvrhi::ITexture* resolved = ( ssrPass != NULL ) ? ssrPass->GetResolved() : NULL;
 		if( resolved == NULL )
 		{
 			resolved = ( nvrhi::ITexture* )globalImages->blackImage->GetTextureID();
 		}
-		ssrDesc[2].bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 26, resolved ) );
-		if( type == BINDING_LAYOUT_FORWARD_SSR || type == BINDING_LAYOUT_FORWARD_SSR_SKINNED )
+		ssrDesc[2].bindings[baseSet2Count] = nvrhi::BindingSetItem::Texture_SRV( 26, resolved );
+		if( hasFroxelRes )
 		{
 			nvrhi::ITexture* froxelRes = ( volumetricFogPass != NULL && volumetricFogPass->GetResolved() != NULL ) ? volumetricFogPass->GetResolved() : froxelDummyVolume.Get();
-			ssrDesc[2].bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 36, froxelRes ) );
+			ssrDesc[2].bindings[baseSet2Count + 1] = nvrhi::BindingSetItem::Texture_SRV( 36, froxelRes );
 		}
 		return;
 	}
 	// ---- TRACK K end ----
+	// Unified Source-caliber + 3D volumetric glass (Sets 0,2,3,4 copied from FORWARD_SSR[_SKINNED]; Set 1 holds 10 glass/scene SRVs)
+	if( type == BINDING_LAYOUT_GLASS_PBR || type == BINDING_LAYOUT_GLASS_PBR_SKINNED )
+	{
+		const bool skinned = ( type == BINDING_LAYOUT_GLASS_PBR_SKINNED );
+		const int baseType = skinned ? BINDING_LAYOUT_FORWARD_SSR_SKINNED : BINDING_LAYOUT_FORWARD_SSR;
+		GetCurrentBindingLayout( baseType );
+		const auto& baseDesc = pendingBindingSetDescs[baseType];
+		auto& glassDesc = pendingBindingSetDescs[type];
+		for( int i = 0; i < baseDesc.Num(); i++ )
+		{
+			if( i != 1 )
+			{
+				CopyBindingSetDescInPlace( glassDesc[i], baseDesc[i], 0 );
+			}
+		}
+
+		nvrhi::ITexture* blackTex = ( nvrhi::ITexture* )globalImages->blackImage->GetTextureID();
+		nvrhi::ITexture* whiteTex = ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
+		nvrhi::ITexture* flatNormTex = ( nvrhi::ITexture* )globalImages->flatNormalMap->GetTextureID();
+		nvrhi::ITexture* defaultCubeTex = ( globalImages->defaultUACRadianceCube != NULL && globalImages->defaultUACRadianceCube->IsLoaded()
+										  && globalImages->defaultUACRadianceCube->GetCubeFiles() != CF_2D )
+										  ? ( nvrhi::ITexture* )globalImages->defaultUACRadianceCube->GetTextureID()
+										  : blackTex;
+
+		idImage* img0 = GetImageAt( 0 );
+		idImage* img1 = GetImageAt( 1 );
+		idImage* img2 = GetImageAt( 2 );
+		idImage* img16 = GetImageAt( 16 );
+		idImage* img17 = GetImageAt( 17 );
+
+		nvrhi::ITexture* normTex = ( img0 != nullptr && img0->IsLoaded() ) ? ( nvrhi::ITexture* )img0->GetTextureID() : flatNormTex;
+		nvrhi::ITexture* maskTex = ( img1 != nullptr && img1->IsLoaded() ) ? ( nvrhi::ITexture* )img1->GetTextureID() : blackTex;
+		nvrhi::ITexture* dirtTex = ( img2 != nullptr && img2->IsLoaded() ) ? ( nvrhi::ITexture* )img2->GetTextureID() : whiteTex;
+		nvrhi::ITexture* vtxMaskTex = ( img16 != nullptr && img16->IsLoaded() ) ? ( nvrhi::ITexture* )img16->GetTextureID() : whiteTex;
+		nvrhi::ITexture* sceneTex = ( refractSceneTex != nullptr ) ? refractSceneTex : blackTex;
+		const bool hasHiZ = ( globalImages->hierarchicalZbufferImage != nullptr && globalImages->hierarchicalZbufferImage->IsLoaded() );
+		nvrhi::ITexture* hiZTex = hasHiZ ? ( nvrhi::ITexture* )globalImages->hierarchicalZbufferImage->GetTextureID() : blackTex;
+		nvrhi::ITexture* frostTex = ( refractFrostTex != nullptr ) ? refractFrostTex : sceneTex;
+		nvrhi::ITexture* ssrColTex = ( ssrPass != NULL && ssrPass->GetColor() != NULL ) ? ssrPass->GetColor() : blackTex;
+		nvrhi::ITexture* cubeTex = ( img17 != nullptr && img17->IsLoaded() ) ? ( nvrhi::ITexture* )img17->GetTextureID() : defaultCubeTex;
+		nvrhi::ITexture* avboitTex = ( avboitPass != NULL ) ? avboitPass->GetTransmittanceOrDummy() : froxelDummyVolume.Get();
+
+		const nvrhi::BindingSetItem hiZItem = hasHiZ
+											  ? nvrhi::BindingSetItem::Texture_SRV( 31, hiZTex, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ) )
+											  : nvrhi::BindingSetItem::Texture_SRV( 31, blackTex );
+
+		if( glassDesc[1].bindings.empty() )
+		{
+			glassDesc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, normTex ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, maskTex ),
+				nvrhi::BindingSetItem::Texture_SRV( 2, dirtTex ),
+				nvrhi::BindingSetItem::Texture_SRV( 27, vtxMaskTex ),
+				nvrhi::BindingSetItem::Texture_SRV( 30, sceneTex ),
+				hiZItem,
+				nvrhi::BindingSetItem::Texture_SRV( 32, frostTex ),
+				nvrhi::BindingSetItem::Texture_SRV( 33, ssrColTex ),
+				nvrhi::BindingSetItem::Texture_SRV( 34, cubeTex ),
+				nvrhi::BindingSetItem::Texture_SRV( 35, avboitTex )
+			};
+		}
+		else
+		{
+			auto& b = glassDesc[1].bindings;
+			b[0].resourceHandle = normTex;
+			b[1].resourceHandle = maskTex;
+			b[2].resourceHandle = dirtTex;
+			b[3].resourceHandle = vtxMaskTex;
+			b[4].resourceHandle = sceneTex;
+			b[5] = hiZItem;
+			b[6].resourceHandle = frostTex;
+			b[7].resourceHandle = ssrColTex;
+			b[8].resourceHandle = cubeTex;
+			b[9].resourceHandle = avboitTex;
+		}
+		return;
+	}
 	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): Forward+ SSS layout (+t27 StructuredBuffer<sssProfile_t> in Set 2) ----
 	if( type == BINDING_LAYOUT_FORWARD_SSS || type == BINDING_LAYOUT_FORWARD_SSS_SKINNED )
 	{
@@ -982,9 +1174,9 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		auto& sssDesc = pendingBindingSetDescs[type];
 		for( int i = 0; i < baseDesc.Num(); i++ )
 		{
-			sssDesc[i] = baseDesc[i];
+			CopyBindingSetDescInPlace( sssDesc[i], baseDesc[i], ( i == 2 ) ? 1 : 0 );
 		}
-		sssDesc[2].bindings.push_back( nvrhi::BindingSetItem::StructuredBuffer_SRV( 27, GetSssProfileBuffer() ) );
+		sssDesc[2].bindings[baseDesc[2].bindings.size()] = nvrhi::BindingSetItem::StructuredBuffer_SRV( 27, GetSssProfileBuffer() );
 		return;
 	}
 	// ---- END WP-SSS0/1 + WP-J14 ----
@@ -997,8 +1189,9 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		auto& pprDesc = pendingBindingSetDescs[type];
 		for( int i = 0; i < baseDesc.Num(); i++ )
 		{
-			pprDesc[i] = baseDesc[i];
+			CopyBindingSetDescInPlace( pprDesc[i], baseDesc[i], ( i == 2 ) ? 5 : 0 );
 		}
+		const size_t baseSet2Count = baseDesc[2].bindings.size();
 		nvrhi::ITexture* hiZ = ( globalImages->hierarchicalZbufferImage != NULL ) ? globalImages->hierarchicalZbufferImage->GetTextureHandle().Get() : NULL;
 		if( hiZ == NULL )
 		{
@@ -1016,11 +1209,11 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			common->FatalError( "BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR bound without allocated _pprTransAtlas / _pprTransData" );
 		}
 		nvrhi::ITexture* froxelRes = ( volumetricFogPass != NULL && volumetricFogPass->GetResolved() != NULL ) ? volumetricFogPass->GetResolved() : froxelDummyVolume.Get();
-		pprDesc[2].bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 26, hiZ, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ) ) );
-		pprDesc[2].bindings.push_back( nvrhi::BindingSetItem::RawBuffer_SRV( 33, transAtlas ) );
-		pprDesc[2].bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 34, sceneCol ) );
-		pprDesc[2].bindings.push_back( nvrhi::BindingSetItem::StructuredBuffer_SRV( 35, transData ) );
-		pprDesc[2].bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 36, froxelRes ) );
+		pprDesc[2].bindings[baseSet2Count + 0] = nvrhi::BindingSetItem::Texture_SRV( 26, hiZ, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ) );
+		pprDesc[2].bindings[baseSet2Count + 1] = nvrhi::BindingSetItem::RawBuffer_SRV( 33, transAtlas );
+		pprDesc[2].bindings[baseSet2Count + 2] = nvrhi::BindingSetItem::Texture_SRV( 34, sceneCol );
+		pprDesc[2].bindings[baseSet2Count + 3] = nvrhi::BindingSetItem::StructuredBuffer_SRV( 35, transData );
+		pprDesc[2].bindings[baseSet2Count + 4] = nvrhi::BindingSetItem::Texture_SRV( 36, froxelRes );
 		return;
 	}
 	// ---- END WP-PPR2 ----
@@ -1031,23 +1224,35 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		GetCurrentBindingLayout( BINDING_LAYOUT_SSR_GBUFFER );
 		const auto& baseDesc = pendingBindingSetDescs[BINDING_LAYOUT_SSR_GBUFFER];
 		auto& dualDesc = pendingBindingSetDescs[type];
-		dualDesc[0] = baseDesc[0];
-		dualDesc[2] = baseDesc[2];
+		CopyBindingSetDescInPlace( dualDesc[0], baseDesc[0] );
+		CopyBindingSetDescInPlace( dualDesc[2], baseDesc[2] );
 		idImage* bumpA = GetImageAt( 0 ) ? GetImageAt( 0 ) : globalImages->flatNormalMap;
-		idImage* specA = GetImageAt( 1 ) ? GetImageAt( 1 ) : globalImages->blackImage;
+		idImage* specA = GetImageAt( 1 ) ? GetImageAt( 1 ) : globalImages->defaultRmaoImage;
 		idImage* diffA = GetImageAt( 2 ) ? GetImageAt( 2 ) : globalImages->whiteImage;
 		idImage* bumpB = GetImageAt( 16 ) ? GetImageAt( 16 ) : globalImages->flatNormalMap;
-		idImage* specB = GetImageAt( 17 ) ? GetImageAt( 17 ) : globalImages->blackImage;
+		idImage* specB = GetImageAt( 17 ) ? GetImageAt( 17 ) : globalImages->defaultRmaoImage;
 		idImage* diffB = GetImageAt( 18 ) ? GetImageAt( 18 ) : globalImages->whiteImage;
-		dualDesc[1].bindings =
+		if( dualDesc[1].bindings.empty() )
 		{
-			nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )bumpA->GetTextureID() ),
-			nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )specA->GetTextureID() ),
-			nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )diffA->GetTextureID() ),
-			nvrhi::BindingSetItem::Texture_SRV( 30, ( nvrhi::ITexture* )bumpB->GetTextureID() ),
-			nvrhi::BindingSetItem::Texture_SRV( 31, ( nvrhi::ITexture* )specB->GetTextureID() ),
-			nvrhi::BindingSetItem::Texture_SRV( 32, ( nvrhi::ITexture* )diffB->GetTextureID() )
-		};
+			dualDesc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )bumpA->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )specA->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )diffA->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 30, ( nvrhi::ITexture* )bumpB->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 31, ( nvrhi::ITexture* )specB->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 32, ( nvrhi::ITexture* )diffB->GetTextureID() )
+			};
+		}
+		else
+		{
+			dualDesc[1].bindings[0].resourceHandle = ( nvrhi::ITexture* )bumpA->GetTextureID();
+			dualDesc[1].bindings[1].resourceHandle = ( nvrhi::ITexture* )specA->GetTextureID();
+			dualDesc[1].bindings[2].resourceHandle = ( nvrhi::ITexture* )diffA->GetTextureID();
+			dualDesc[1].bindings[3].resourceHandle = ( nvrhi::ITexture* )bumpB->GetTextureID();
+			dualDesc[1].bindings[4].resourceHandle = ( nvrhi::ITexture* )specB->GetTextureID();
+			dualDesc[1].bindings[5].resourceHandle = ( nvrhi::ITexture* )diffB->GetTextureID();
+		}
 		return;
 	}
 	if( type == BINDING_LAYOUT_FORWARD_DUAL )
@@ -1057,14 +1262,15 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		auto& dualDesc = pendingBindingSetDescs[type];
 		for( int i = 0; i < baseDesc.Num(); i++ )
 		{
-			dualDesc[i] = baseDesc[i];
+			CopyBindingSetDescInPlace( dualDesc[i], baseDesc[i], ( i == 1 ) ? 3 : 0 );
 		}
+		const size_t baseSet1Count = baseDesc[1].bindings.size();
 		idImage* bumpB = GetImageAt( 16 ) ? GetImageAt( 16 ) : globalImages->flatNormalMap;
-		idImage* specB = GetImageAt( 17 ) ? GetImageAt( 17 ) : globalImages->blackImage;
+		idImage* specB = GetImageAt( 17 ) ? GetImageAt( 17 ) : globalImages->defaultRmaoImage;
 		idImage* diffB = GetImageAt( 18 ) ? GetImageAt( 18 ) : globalImages->whiteImage;
-		dualDesc[1].bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 30, ( nvrhi::ITexture* )bumpB->GetTextureID() ) );
-		dualDesc[1].bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 31, ( nvrhi::ITexture* )specB->GetTextureID() ) );
-		dualDesc[1].bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 32, ( nvrhi::ITexture* )diffB->GetTextureID() ) );
+		dualDesc[1].bindings[baseSet1Count + 0] = nvrhi::BindingSetItem::Texture_SRV( 30, ( nvrhi::ITexture* )bumpB->GetTextureID() );
+		dualDesc[1].bindings[baseSet1Count + 1] = nvrhi::BindingSetItem::Texture_SRV( 31, ( nvrhi::ITexture* )specB->GetTextureID() );
+		dualDesc[1].bindings[baseSet1Count + 2] = nvrhi::BindingSetItem::Texture_SRV( 32, ( nvrhi::ITexture* )diffB->GetTextureID() );
 		return;
 	}
 	// ---- END WP-DL0 ----
@@ -1082,13 +1288,14 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		auto& lfDesc = pendingBindingSetDescs[type];
 		for( int i = 0; i < baseDesc.Num(); i++ )
 		{
-			lfDesc[i] = baseDesc[i];
+			CopyBindingSetDescInPlace( lfDesc[i], baseDesc[i], ( i == 2 ) ? 2 : ( ( i == 3 ) ? 1 : 0 ) );
 		}
 		nvrhi::IBuffer* rowsBuf = ( lightFroxelRows != NULL ) ? lightFroxelRows : lightFroxelDummyRows.Get();
 		nvrhi::ITexture* atlasTex = ( lightFroxelAtlas != NULL ) ? lightFroxelAtlas : lightFroxelDummyAtlas.Get();
-		lfDesc[2].bindings.push_back( nvrhi::BindingSetItem::StructuredBuffer_SRV( 8, rowsBuf ) );
-		lfDesc[2].bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 9, atlasTex ) );
-		lfDesc[3].bindings.push_back( nvrhi::BindingSetItem::Sampler( 4, commonPasses.m_LinearClampSampler ) );
+		const size_t baseSet2Count = baseDesc[2].bindings.size();
+		lfDesc[2].bindings[baseSet2Count + 0] = nvrhi::BindingSetItem::StructuredBuffer_SRV( 8, rowsBuf );
+		lfDesc[2].bindings[baseSet2Count + 1] = nvrhi::BindingSetItem::Texture_SRV( 9, atlasTex );
+		lfDesc[3].bindings[baseDesc[3].bindings.size()] = nvrhi::BindingSetItem::Sampler( 4, commonPasses.m_LinearClampSampler );
 		return;
 	}
 	// ---- TRACK L end ----
@@ -1105,9 +1312,9 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		auto& sssDesc = pendingBindingSetDescs[type];
 		for( int i = 0; i < baseDesc.Num(); i++ )
 		{
-			sssDesc[i] = baseDesc[i];
+			CopyBindingSetDescInPlace( sssDesc[i], baseDesc[i], ( i == 2 ) ? 1 : 0 );
 		}
-		sssDesc[2].bindings.push_back( nvrhi::BindingSetItem::StructuredBuffer_SRV( 27, GetSssProfileBuffer() ) );
+		sssDesc[2].bindings[baseDesc[2].bindings.size()] = nvrhi::BindingSetItem::StructuredBuffer_SRV( 27, GetSssProfileBuffer() );
 		return;
 	}
 	// ---- END WP-SSS0/1 + WP-J14 ----
@@ -1604,12 +1811,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		// ---- TRACK V ( V5 ): the fog twin's fog set, 4 - written whole on every call ( see BINDING_LAYOUT_FORWARD ) ----
 		if( type == BINDING_LAYOUT_DRAW_INTERACTION_FOG )
 		{
-			desc[4].bindings =
-			{
-				nvrhi::BindingSetItem::ConstantBuffer( 1, froxelFogParms ),
-				nvrhi::BindingSetItem::Texture_SRV( 15, froxelVolume ),
-				nvrhi::BindingSetItem::Sampler( 5, commonPasses.m_LinearClampSampler )
-			};
+			SetFogBindingSetInPlace( desc[4], froxelFogParms, froxelVolume, commonPasses.m_LinearClampSampler );
 		}
 		// ---- END TRACK V ----
 	}
@@ -1701,12 +1903,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		// ---- TRACK V ( V5 ): the fog twin's fog set, 4 - written whole on every call ( see BINDING_LAYOUT_FORWARD ) ----
 		if( type == BINDING_LAYOUT_DRAW_INTERACTION_SKINNED_FOG )
 		{
-			desc[4].bindings =
-			{
-				nvrhi::BindingSetItem::ConstantBuffer( 1, froxelFogParms ),
-				nvrhi::BindingSetItem::Texture_SRV( 15, froxelVolume ),
-				nvrhi::BindingSetItem::Sampler( 5, commonPasses.m_LinearClampSampler )
-			};
+			SetFogBindingSetInPlace( desc[4], froxelFogParms, froxelVolume, commonPasses.m_LinearClampSampler );
 		}
 		// ---- END TRACK V ----
 	}
@@ -2101,6 +2298,13 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		nvrhi::ITexture* avboitTransTex = ( avboitDistortionValid && avboitPass != NULL )
 										  ? avboitPass->GetTransmittanceOrDummy()
 										  : froxelDummyVolume.Get();
+		nvrhi::ITexture* blackTex = ( nvrhi::ITexture* )globalImages->blackImage->GetTextureID();
+		nvrhi::ITexture* hiZTex = ( globalImages->hierarchicalZbufferImage != NULL && globalImages->hierarchicalZbufferImage->IsLoaded() )
+								  ? globalImages->hierarchicalZbufferImage->GetTextureHandle().Get()
+								  : NULL;
+		nvrhi::BindingSetItem hiZItem = ( hiZTex != NULL )
+										? nvrhi::BindingSetItem::Texture_SRV( 4, hiZTex, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ) )
+										: nvrhi::BindingSetItem::Texture_SRV( 4, blackTex );
 		if( desc[0].bindings.empty() )
 		{
 			desc[0].bindings =
@@ -2109,7 +2313,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
 				nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() ),
 				nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID() ),
-				nvrhi::BindingSetItem::Texture_SRV( 3, avboitTransTex )
+				nvrhi::BindingSetItem::Texture_SRV( 3, avboitTransTex ),
+				hiZItem
 			};
 		}
 		else
@@ -2119,35 +2324,23 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[0].bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID();
 			desc[0].bindings[3].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID();
 			desc[0].bindings[4].resourceHandle = avboitTransTex;
+			desc[0].bindings[5] = hiZItem;
 		}
 
-		if( R_UsePixelatedLook() )
+		nvrhi::ISampler* clampSamp = R_UsePixelatedLook() ? commonPasses.m_PointClampSampler : commonPasses.m_LinearClampSampler;
+		nvrhi::ISampler* wrapSamp = R_UsePixelatedLook() ? commonPasses.m_PointWrapSampler : commonPasses.m_AnisotropicWrapSampler;
+		if( desc[1].bindings.empty() )
 		{
-			if( desc[1].bindings.empty() )
+			desc[1].bindings =
 			{
-				desc[1].bindings =
-				{
-					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_PointClampSampler )
-				};
-			}
-			else
-			{
-				desc[1].bindings[0].resourceHandle = commonPasses.m_PointClampSampler;
-			}
+				nvrhi::BindingSetItem::Sampler( 0, clampSamp ),
+				nvrhi::BindingSetItem::Sampler( 1, wrapSamp )
+			};
 		}
 		else
 		{
-			if( desc[1].bindings.empty() )
-			{
-				desc[1].bindings =
-				{
-					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_LinearClampSampler )
-				};
-			}
-			else
-			{
-				desc[1].bindings[0].resourceHandle = commonPasses.m_LinearClampSampler;
-			}
+			desc[1].bindings[0].resourceHandle = clampSamp;
+			desc[1].bindings[1].resourceHandle = wrapSamp;
 		}
 	}
 	else if( type == BINDING_LAYOUT_POST_PROCESS_FINAL )
@@ -2405,6 +2598,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			}
 		}
 
+		idImage* glassRmaoImg = GetImageAt( 7 ) ? GetImageAt( 7 ) : globalImages->defaultRmaoImage;
 		if( desc[1].bindings.empty() )
 		{
 			desc[1].bindings =
@@ -2415,7 +2609,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 				nvrhi::BindingSetItem::Texture_SRV( 3, ( nvrhi::ITexture* )GetImageAt( 3 )->GetTextureID() ),
 				nvrhi::BindingSetItem::Texture_SRV( 4, ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID() ),
 				nvrhi::BindingSetItem::Texture_SRV( 5, ( nvrhi::ITexture* )GetImageAt( 5 )->GetTextureID() ),
-				nvrhi::BindingSetItem::Texture_SRV( 6, ( nvrhi::ITexture* )GetImageAt( 6 )->GetTextureID() )
+				nvrhi::BindingSetItem::Texture_SRV( 6, ( nvrhi::ITexture* )GetImageAt( 6 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 7, ( nvrhi::ITexture* )glassRmaoImg->GetTextureID() )
 			};
 		}
 		else
@@ -2428,6 +2623,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			bindings[4].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID();
 			bindings[5].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 5 )->GetTextureID();
 			bindings[6].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 6 )->GetTextureID();
+			bindings[7].resourceHandle = ( nvrhi::ITexture* )glassRmaoImg->GetTextureID();
 		}
 		// ---- TRACK K ( WP-K6 ): the blood stage's SSR form reads WP-K5's colour chain at t1 ( PrepareStageTexturing names it
 		// while the stage is drawn; the pass clears the engine's binding cache when the chain dies ) ----
@@ -2697,14 +2893,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			}
 		}
 
-		// fog: 4 - written whole on every call: track V swaps froxelVolume between the dummy and the real
-		// volume, so the set must pick up the current one whenever it is rebuilt
-		desc[4].bindings =
-		{
-			nvrhi::BindingSetItem::ConstantBuffer( 1, froxelFogParms ),
-			nvrhi::BindingSetItem::Texture_SRV( 15, froxelVolume ),
-			nvrhi::BindingSetItem::Sampler( 5, commonPasses.m_LinearClampSampler )
-		};
+		// fog: 4 - update in-place (track V swaps froxelVolume between dummy and real volume)
+		SetFogBindingSetInPlace( desc[4], froxelFogParms, froxelVolume, commonPasses.m_LinearClampSampler );
 	}
 	else if( type == BINDING_LAYOUT_FORWARD_SKINNED )
 	{
@@ -2847,13 +3037,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			}
 		}
 
-		// fog: 4 - written whole on every call ( see BINDING_LAYOUT_FORWARD )
-		desc[4].bindings =
-		{
-			nvrhi::BindingSetItem::ConstantBuffer( 1, froxelFogParms ),
-			nvrhi::BindingSetItem::Texture_SRV( 15, froxelVolume ),
-			nvrhi::BindingSetItem::Sampler( 5, commonPasses.m_LinearClampSampler )
-		};
+		// fog: 4 - update in-place
+		SetFogBindingSetInPlace( desc[4], froxelFogParms, froxelVolume, commonPasses.m_LinearClampSampler );
 		// ---- END TRACK F ----
 	}
 	else if( type == BINDING_LAYOUT_TEXTURE_FOG )
@@ -3007,15 +3192,13 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		{
 			desc[0].bindings = { uniformsBindingSetItem };
 		}
+		idImage* ssrDiff = GetImageAt( 2 ) ? GetImageAt( 2 ) : globalImages->whiteImage;
 		desc[1].bindings =
 		{
 			nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
-			nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() )
+			nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() ),
+			nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )ssrDiff->GetTextureID() )
 		};
-		if( census )
-		{
-			desc[1].bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID() ) );
-		}
 		// s0 the normal image's own sampler, as the plain G-buffer program binds it; s1 the forward's material sampler
 		desc[2].bindings =
 		{
@@ -3264,13 +3447,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			}
 		}
 
-		// fog: 4 - written whole on every call ( see BINDING_LAYOUT_FORWARD )
-		desc[4].bindings =
-		{
-			nvrhi::BindingSetItem::ConstantBuffer( 1, froxelFogParms ),
-			nvrhi::BindingSetItem::Texture_SRV( 15, froxelVolume ),
-			nvrhi::BindingSetItem::Sampler( 5, commonPasses.m_LinearClampSampler )
-		};
+		// fog: 4 - update in-place
+		SetFogBindingSetInPlace( desc[4], froxelFogParms, froxelVolume, commonPasses.m_LinearClampSampler );
 	}
 	else if( type == BINDING_LAYOUT_INTERACTION_SM_SKINNED_FOG )
 	{
@@ -3378,13 +3556,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			}
 		}
 
-		// fog: 4 - written whole on every call ( see BINDING_LAYOUT_FORWARD )
-		desc[4].bindings =
-		{
-			nvrhi::BindingSetItem::ConstantBuffer( 1, froxelFogParms ),
-			nvrhi::BindingSetItem::Texture_SRV( 15, froxelVolume ),
-			nvrhi::BindingSetItem::Sampler( 5, commonPasses.m_LinearClampSampler )
-		};
+		// fog: 4 - update in-place
+		SetFogBindingSetInPlace( desc[4], froxelFogParms, froxelVolume, commonPasses.m_LinearClampSampler );
 	}
 	else
 	{
@@ -3411,10 +3584,11 @@ Smith heightfield cone visibility at slice level and unoccluded GGX at z=0.
 */
 void idRenderBackend::EnsureBrdfConeLut()
 {
-	if( brdfConeLut )
+	if( brdfConeLut || brdfConeLutTried )
 	{
 		return;
 	}
+	brdfConeLutTried = true;
 
 	const int sizeX = 32;
 	const int sizeY = 32;
@@ -3443,12 +3617,34 @@ void idRenderBackend::EnsureBrdfConeLut()
 		return float( bits ) * 2.3283064365386963e-10f;
 	};
 
+	float xi1Tab[sampleCount];
+	float cosPhiTab[sampleCount];
+	for( int i = 0; i < sampleCount; i++ )
+	{
+		const float xi0 = ( float )i / ( float )sampleCount;
+		xi1Tab[i] = radicalInverseVdC( ( uint32 )i );
+		cosPhiTab[i] = idMath::Cos( 2.0f * idMath::PI * xi0 );
+	}
+
+	float hxTab[sampleCount];
+	float hzTab[sampleCount];
+
 	for( int y = 0; y < sizeY; y++ )
 	{
 		const float roughness = Max( ( float )y / float( sizeY - 1 ), 1.0f / 512.0f );
 		const float a = roughness * roughness;
 		const double a2d = ( double )a * ( double )a;
 		const float k = a * 0.5f;
+
+		for( int i = 0; i < sampleCount; i++ )
+		{
+			const double xi1d = ( double )xi1Tab[i];
+			const double denom = 1.0 + ( a2d - 1.0 ) * xi1d;
+			const float ct = idMath::Sqrt( ( float )Max( 0.0, ( 1.0 - xi1d ) / denom ) );
+			const float st = idMath::Sqrt( ( float )Max( 0.0, ( a2d * xi1d ) / denom ) );
+			hxTab[i] = st * cosPhiTab[i];
+			hzTab[i] = ct;
+		}
 
 		for( int x = 0; x < sizeX; x++ )
 		{
@@ -3462,14 +3658,8 @@ void idRenderBackend::EnsureBrdfConeLut()
 
 			for( int i = 0; i < sampleCount; i++ )
 			{
-				const float xi0 = ( float )i / ( float )sampleCount;
-				const float xi1 = radicalInverseVdC( ( uint32 )i );
-				const float phi = 2.0f * idMath::PI * xi0;
-				const double denom = 1.0 + ( a2d - 1.0 ) * ( double )xi1;
-				const float ct = ( float )sqrt( Max( 0.0, ( 1.0 - ( double )xi1 ) / denom ) );
-				const float st = ( float )sqrt( Max( 0.0, ( a2d * ( double )xi1 ) / denom ) );
-				const float Hx = st * idMath::Cos( phi );
-				const float Hz = ct;
+				const float Hx = hxTab[i];
+				const float Hz = hzTab[i];
 				const float VdotH = Vx * Hx + Vz * Hz;
 				const float NdotL = 2.0f * VdotH * Hz - Vz;
 
@@ -3477,7 +3667,9 @@ void idRenderBackend::EnsureBrdfConeLut()
 				{
 					const float gL = NdotL / ( NdotL * ( 1.0f - k ) + k );
 					const float G_Vis = ( gV * gL * VdotH ) / ( Hz * NdotV );
-					const float Fc = idMath::Pow( Max( 0.0f, 1.0f - VdotH ), 5.0f );
+					const float omVH = Max( 0.0f, 1.0f - VdotH );
+					const float omVH2 = omVH * omVH;
+					const float Fc = omVH2 * omVH2 * omVH;
 					const float dA = ( 1.0f - Fc ) * G_Vis;
 					const float dB = Fc * G_Vis;
 
@@ -3705,18 +3897,97 @@ void idRenderBackend::GL_StartFrame()
 	{
 		pprPass->ReleaseImages();
 	}
-	if( frostPass && ( !r_refract.GetBool() || r_refractFrost.GetFloat() <= 0.0f ) )
+	if( frostPass )
 	{
-		frostPass->ReleaseImages();
+		if( !r_refract.GetBool() || r_refractFrost.GetFloat() <= 0.0f )
+		{
+			frostPass->ReleaseImages();
+		}
+		else
+		{
+			frostPass->BeginFrame();
+		}
+	}
+	// WP-J25: release _mirrorRender0 once idle strictly past in-flight GPU frames (0 us / 0 B when unused)
+	if( heroMirrorUsedThisFrame )
+	{
+		heroMirrorUsedThisFrame = false;
+		heroMirrorIdleFrames = 0;
+	}
+	else if( heroMirrorIdleFrames >= 0 )
+	{
+		heroMirrorIdleFrames++;
+		static const int HERO_MIRROR_IDLE_RELEASE_FRAMES = 60;
+		static const int HERO_MIRROR_DISABLED_RELEASE_FRAMES = NUM_FRAME_DATA + 2;
+		compile_time_assert( HERO_MIRROR_IDLE_RELEASE_FRAMES > NUM_FRAME_DATA );
+		compile_time_assert( HERO_MIRROR_DISABLED_RELEASE_FRAMES > NUM_FRAME_DATA );
+		const bool featureOn = r_refract.GetBool() && r_heroMirrors.GetBool();
+		const int threshold = featureOn ? HERO_MIRROR_IDLE_RELEASE_FRAMES : HERO_MIRROR_DISABLED_RELEASE_FRAMES;
+		if( heroMirrorIdleFrames >= threshold )
+		{
+			if( globalImages != NULL )
+			{
+				Framebuffer::ReleaseCaptureTarget( globalImages->GetImage( "_mirrorRender0" ), true );
+			}
+			heroMirrorIdleFrames = -1;
+		}
+	}
+	if( fxVolumePass )
+	{
+		if( !r_fxVolumes.GetBool() )
+		{
+			fxVolumePass->ReleaseImages();
+		}
+		else
+		{
+			fxVolumePass->BeginFrame( R_FxVolumesWorldSerial() );
+		}
 	}
 	if( !avboitPass && r_particleOIT.GetInteger() > 0 && deviceManager != NULL
 		&& deviceManager->GetFragmentStoresAndAtomicsSupported() && deviceManager->GetIndependentBlendSupported() )
 	{
 		avboitPass = new AvboitPass( deviceManager->GetDevice() );
 	}
-	if( avboitPass && r_particleOIT.GetInteger() <= 0 )
+	if( avboitPass )
 	{
-		avboitPass->ReleaseImages();
+		if( r_particleOIT.GetInteger() <= 0 )
+		{
+			avboitPass->ReleaseImages();
+		}
+		else
+		{
+			avboitPass->BeginFrame();
+		}
+	}
+	if( r_renderMode.GetInteger() <= 0 && r_useCRTPostFX.GetInteger() <= 0 )
+	{
+		Framebuffer::ReleaseSmaaBlend();
+	}
+	// ---- GX6: lazy fractal material pass (0 us / 0 B idle when r_fractalQuality == 0 or no fractal materials loaded) ----
+	if( r_fractalQuality.GetInteger() > 0 && idMaterial::GetLoadedFractalMaterialCount() > 0 && deviceManager != NULL )
+	{
+		if( !fractalMaterialPass )
+		{
+			fractalMaterialPass = new FractalMaterialPass( deviceManager->GetDevice() );
+		}
+		fractalMaterialPass->BeginFrame();
+	}
+	else if( fractalMaterialPass )
+	{
+		fractalMaterialPass->ReleaseImages();
+	}
+	// ---- GX1: lazy GPU cloth simulation pass (0 us / 0 B idle when r_clothQuality == 0 or no cloth panels) ----
+	if( ( r_clothQuality.GetInteger() > 0 && R_ClothHasRegisteredPanels() ) && deviceManager != NULL )
+	{
+		if( !clothPass )
+		{
+			clothPass = new ClothPass( deviceManager->GetDevice() );
+		}
+		clothPass->BeginFrame();
+	}
+	else if( clothPass )
+	{
+		clothPass->BeginFrame();
 	}
 	R_GxAdvanceFrame();
 	// ---- TRACK K end ----
@@ -3835,6 +4106,11 @@ void idRenderBackend::GL_EndFrame()
 
 	// SRS - execute after EndFrame() to avoid need for barrier command list on Vulkan
 	deviceManager->GetDevice()->executeCommandList( commandList );
+
+	if( fractalMaterialPass )
+	{
+		fractalMaterialPass->CommitSubmitted();
+	}
 
 	// update jitter for perspective matrix
 	taaPass->AdvanceFrame();
@@ -4175,6 +4451,9 @@ void idRenderBackend::MsaaClearCaches()
 	msaaResolveVS = nullptr;
 	for( int c = 0; c < 3; c++ )
 	{
+		msaaDepthResolvePS[c] = nullptr;
+		msaaDepthResolvePipeline[c] = nullptr;
+		msaaDepthResolvePipelineFailed[c] = false;
 		for( int i = 0; i < 2; i++ )
 		{
 			msaaResolvePS[c][i] = nullptr;
@@ -4186,7 +4465,9 @@ void idRenderBackend::MsaaClearCaches()
 		}
 	}
 	msaaResolveLayout = nullptr;
+	msaaDepthResolveLayout = nullptr;
 	msaaCopyTarget = NULL;		// deleted with the framebuffer list
+	msaaDepthResolveTarget = NULL;
 	msaaActive = false;
 	ssrColorPrebuiltMips = 0;
 	depthFillMask = 0;
@@ -4204,6 +4485,10 @@ resources are released promptly, and resets cached graphics state.
 void idRenderBackend::DropBindingSets()
 {
 	bindingCache.Clear();
+	if( fxVolumePass )
+	{
+		fxVolumePass->ClearBindingCache();
+	}
 	for( int i = 0; i < currentBindingSets.Num(); i++ )
 	{
 		currentBindingSets[i] = nullptr;
@@ -4309,10 +4594,17 @@ void idRenderBackend::ClearCaches()
 		pprPass = nullptr;
 	}
 	// ---- END WP-PPR0..2 ----
-	// ---- WP-J15 & WP-J25 ( Wave 4C ): release FrostPass and refract texture aliases ----
+	// ---- WP-J15 & WP-J25 ( Wave 4C ): release FrostPass, _mirrorRender0 target, and refract texture aliases ----
 	refractSceneTex = nullptr;
 	refractFrostTex = nullptr;
 	refractPassDrew = false;
+	glassSavedViewParmsValid = false;
+	heroMirrorUsedThisFrame = false;
+	heroMirrorIdleFrames = -1;
+	if( globalImages != NULL )
+	{
+		Framebuffer::ReleaseCaptureTarget( globalImages->GetImage( "_mirrorRender0" ), true, false );
+	}
 	if( frostPass )
 	{
 		delete frostPass;
@@ -4320,6 +4612,7 @@ void idRenderBackend::ClearCaches()
 	}
 	// ---- END WP-J15 & WP-J25 ----
 	// ---- WP-R8 ( Wave 4D ) ----
+	hiZValidThisView = false;
 	avboitRanThisView = false;
 	avboitDistortionValid = false;
 	avboitDistortionParms.Zero();
@@ -4329,6 +4622,27 @@ void idRenderBackend::ClearCaches()
 		avboitPass = nullptr;
 	}
 	// ---- END WP-R8 ----
+	// ---- WP-SPRITE-FX ( Stage 4 ) ----
+	if( fxVolumePass )
+	{
+		delete fxVolumePass;
+		fxVolumePass = nullptr;
+	}
+	// ---- END WP-SPRITE-FX ----
+	// ---- GX6 ----
+	if( fractalMaterialPass )
+	{
+		delete fractalMaterialPass;
+		fractalMaterialPass = nullptr;
+	}
+	// ---- END GX6 ----
+	// ---- GX1 ----
+	if( clothPass )
+	{
+		delete clothPass;
+		clothPass = nullptr;
+	}
+	// ---- END GX1 ----
 	// ---- TRACK K ( WP-K4 ): its sets name the scene's images, which a resize makes again ----
 	SsrRtClearSsrCache();
 	if( ssrPass )
@@ -4345,6 +4659,7 @@ void idRenderBackend::ClearCaches()
 	ssrBloodChainLast = NULL;
 	bloodViewCached = NULL;
 	bloodPrevClipComputed = false;
+	bloodPrevClipIsPreTrans = false;
 	portalSkyCaptured = false;
 	portalSkyValid = false;
 	ResetGraphicsStateCache();
@@ -4356,6 +4671,7 @@ void idRenderBackend::ClearCaches()
 	// ---- TRACK J ( WP-J17 ): MSAA's resolve and copy: their pipelines name framebuffers a resize makes again; the shaders
 	// are found and the pipelines made again at their next use ----
 	MsaaClearCaches();
+	ObjMvClearCaches();
 	// ---- END TRACK J ----
 
 	currentVertexBuffer = nullptr;
@@ -4555,6 +4871,10 @@ idRenderBackend::idRenderBackend()
 	gtaoPass = nullptr;		// GTAO ( 2026-12-03 )
 	aoDumpStaging = nullptr;
 	aoDumpFrame = -1;
+	aoDumpIsRGBA8 = false;
+	gtaoBentNormalForView = false;
+	aoImageIsRgba8ForView = false;
+	brdfConeLutTried = false;
 	volumetricFogPass = nullptr;
 	lightFroxelPass = nullptr;	// TRACK L ( WP-L1 )
 	lightFroxelRows = nullptr;
@@ -4578,6 +4898,7 @@ idRenderBackend::idRenderBackend()
 	ssrBloodChainLast = NULL;	// WP-K6
 	bloodViewCached = NULL;
 	bloodPrevClipComputed = false;
+	bloodPrevClipIsPreTrans = false;
 	ssrFrameIndex = 0;
 	// ---- TRACK K end ----
 	// ---- WP-PPR0..2 ( Wave 3C ) ----
@@ -4590,18 +4911,33 @@ idRenderBackend::idRenderBackend()
 	refractSceneTex = nullptr;
 	refractFrostTex = nullptr;
 	refractPassDrew = false;
+	glassSavedViewParmsValid = false;
+	heroMirrorUsedThisFrame = false;
+	heroMirrorIdleFrames = -1;
 	// ---- END WP-J15 & WP-J25 ----
 	// ---- WP-R8 ( Wave 4D ) ----
 	avboitPass = nullptr;
+	hiZValidThisView = false;
 	avboitRanThisView = false;
 	avboitDistortionValid = false;
 	avboitDistortionParms.Zero();
 	// ---- END WP-R8 ----
+	// ---- WP-SPRITE-FX ( Stage 4 ) ----
+	fxVolumePass = nullptr;
+	// ---- END WP-SPRITE-FX ----
+	// ---- GX6 ----
+	fractalMaterialPass = nullptr;
+	// ---- END GX6 ----
+	// ---- GX1 ----
+	clothPass = nullptr;
+	// ---- END GX1 ----
 	froxelFogParmsWindowWritten = false;
 	// ---- TRACK J ( WP-J17 ) ----
 	MsaaClearCaches();
+	ObjMvClearCaches();
 	msaaLastSamples = 1;
 	msaaLastSeeded = false;
+	msaaLastDepthResolved = false;
 	msaaSubviewDrew = false;
 	msaaSubviewRect.Clear();
 	// ---- END TRACK J ----
@@ -4783,6 +5119,7 @@ void idRenderBackend::ResetPipelineCache()
 	// ---- END TRACK S ----
 	// ---- TRACK J ( WP-J17 ): and MSAA's resolve and copy ( reloadShaders; found and made again at their next use ) ----
 	MsaaClearCaches();
+	ObjMvClearCaches();
 	// ---- END TRACK J ----
 	// ---- TRACK F: and the heatmap's; DBG_LightLists makes them again at its next use ----
 	lightListHeatmapVS = nullptr;

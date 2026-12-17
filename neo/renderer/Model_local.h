@@ -122,6 +122,14 @@ public:
 	{
 		return hasOccluderSurfaces;
 	};
+	virtual bool				ModelHasShadowProxySurfaces() const
+	{
+		return hasShadowProxySurfaces;
+	};
+	void						SetHasShadowProxySurfaces( bool has )
+	{
+		hasShadowProxySurfaces = has;
+	}
 
 	void						MakeDefaultModel();
 
@@ -173,6 +181,7 @@ protected:
 	bool						hasInteractingSurfaces;
 	bool						hasShadowCastingSurfaces;
 	bool						hasOccluderSurfaces;
+	bool						hasShadowProxySurfaces;
 	ID_TIME_T					timeStamp;
 	ID_TIME_T					declTimeStamp;			// RB: only != 0 if initialized from modelDef
 	idStr						declModelDefName;		// RB
@@ -257,6 +266,9 @@ public:
 	const char* 		GetJointName( jointHandle_t handle ) const override;
 	const idJointQuat* 	GetDefaultPose() const override;
 	int					NearestJoint( int surfaceNum, int a, int b, int c ) const override;
+	int					NumRtSkinSurfaces() const override;
+	bool				GetRtSkinSurface( int index, rtSkinSurface_t& out ) const override;
+	const idJointMat*	GetInvertedDefaultPose() const override;
 
 	bool				SupportsBinaryModel() override
 	{

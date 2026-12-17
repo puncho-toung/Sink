@@ -337,6 +337,102 @@ void R_SetupDrawSurfJoints( drawSurf_t* drawSurf, const srfTriangles_t* tri, con
 
 /*
 ===================
+R_TrackSkinnedMotionHistory
+
+Track A.5 (Phase 2): advance on-demand heap joint history at most once per entityDef
+per main-view frame and upload previous-frame joints only when joints actually changed.
+===================
+*/
+static void R_TrackSkinnedMotionHistory( idRenderEntityLocal* entityDef, viewEntity_t* vEntity, const viewDef_t* viewDef,
+		const idRenderModelStatic* model, vertCacheHandle_t currJointCache )
+{
+	if( entityDef == NULL || vEntity == NULL || viewDef == NULL || model == NULL || currJointCache == 0 )
+	{
+		return;
+	}
+	const int jointCount = model->numInvertedJoints;
+	if( model->jointsInverted == NULL || jointCount <= 0 )
+	{
+		return;
+	}
+	const int frameCount = viewDef->taaFrameCount;
+	const size_t jointBytes = ( size_t )jointCount * sizeof( idJointMat );
+
+	if( entityDef->stagedJointFrame != frameCount )
+	{
+		if( entityDef->stagedJoints != NULL && entityDef->stagedJointFrame == ( frameCount - 1 ) && entityDef->stagedJointCount == jointCount )
+		{
+			idJointMat* tmpPtr = entityDef->prevJoints;
+			entityDef->prevJoints = entityDef->stagedJoints;
+			entityDef->stagedJoints = tmpPtr;
+
+			const int tmpCap = entityDef->prevJointCap;
+			entityDef->prevJointCap = entityDef->stagedJointCap;
+			entityDef->stagedJointCap = tmpCap;
+
+			entityDef->prevJointFrame = entityDef->stagedJointFrame;
+			entityDef->prevJointCount = entityDef->stagedJointCount;
+		}
+		else
+		{
+			entityDef->prevJointFrame = -1;
+			entityDef->prevJointCount = 0;
+		}
+
+		if( entityDef->stagedJointCap < jointCount )
+		{
+			if( entityDef->stagedJoints != NULL )
+			{
+				Mem_Free( entityDef->stagedJoints );
+				entityDef->stagedJoints = NULL;
+				entityDef->stagedJointCap = 0;
+			}
+			entityDef->stagedJoints = ( idJointMat* )Mem_Alloc16( jointBytes, TAG_JOINTMAT );
+			entityDef->stagedJointCap = ( entityDef->stagedJoints != NULL ) ? jointCount : 0;
+		}
+		if( entityDef->stagedJoints != NULL && entityDef->stagedJointCap >= jointCount )
+		{
+			memcpy( entityDef->stagedJoints, model->jointsInverted, jointBytes );
+			entityDef->stagedJointCount = jointCount;
+			entityDef->stagedJointFrame = frameCount;
+		}
+		else
+		{
+			entityDef->stagedJointCount = 0;
+			entityDef->stagedJointFrame = -1;
+		}
+	}
+
+	if( entityDef->prevJointFrame == ( frameCount - 1 ) && entityDef->prevJointCount == jointCount && entityDef->prevJoints != NULL )
+	{
+		if( memcmp( entityDef->prevJoints, model->jointsInverted, jointBytes ) != 0 )
+		{
+			if( jointBytes <= ( size_t )VERTCACHE_SIZE_MASK )
+			{
+				const int alignedJointBytes = ALIGN( ( int )jointBytes, vertexCache.uniformBufferOffsetAlignment );
+				const geoBufferSet_t& vcs = vertexCache.frameData[vertexCache.listNum];
+				const int64 alloced = vcs.jointBuffer.GetAllocedSize();
+				const int64 reserve = Min<int64>( 65536, alloced / 4 );
+				if( alloced > reserve && ( ( int64 )vcs.jointMemUsed.GetValue() + alignedJointBytes ) <= ( alloced - reserve ) )
+				{
+					vEntity->prevJointCache = vertexCache.AllocJoint( entityDef->prevJoints, entityDef->prevJointCount, sizeof( idJointMat ) );
+					if( vEntity->prevJointCache != 0 )
+					{
+						vEntity->skinMotionChanged = true;
+					}
+				}
+			}
+		}
+		else if( vEntity->rigidMotionChanged )
+		{
+			vEntity->prevJointCache = currJointCache;
+			vEntity->skinMotionChanged = true;
+		}
+	}
+}
+
+/*
+===================
 R_GrowContactedLights
 
 Track F ( F1 ): an entity that touches more lights than its two arrays hold moves both to frame memory at twice
@@ -483,6 +579,24 @@ static int R_SoftParticleCullNearIndexes( drawSurf_t* ds, const srfTriangles_t* 
 static bool R_ModelHasShadowProxy( const idRenderModel* m, const renderEntity_t* renderEntity, const idMaterial* globalMaterial )
 {
 	if( m == NULL )
+	{
+		return false;
+	}
+	if( globalMaterial != NULL )
+	{
+		if( !globalMaterial->IsShadowProxy() )
+		{
+			return false;
+		}
+	}
+	else if( renderEntity->customShader != NULL )
+	{
+		if( !renderEntity->customShader->IsShadowProxy() )
+		{
+			return false;
+		}
+	}
+	else if( renderEntity->customSkin == NULL && !m->ModelHasShadowProxySurfaces() )
 	{
 		return false;
 	}
@@ -900,7 +1014,7 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 	vEntity->skipMotionBlur = renderEntity->skipMotionBlur;
 	vEntity->bloomStyle = renderEntity->bloomStyle;		// WP-J27: the source's own bloom, for the stage loop
 	vEntity->noGlow = renderEntity->noGlow;				// WP-J21: the glow switch, read there too
-	vEntity->isBeamOrMd3 = baseGeometry->UsesLegacyModelParms();	// WP-E1 ( Wave 2C )
+	vEntity->isBeamOrMd3 = source->UsesLegacyModelParms();	// WP-E1 ( Wave 2C )
 
 	// the absolute matrix for the frontend, and the matrix relative to the render origin for the
 	// model view and the backend; at a zero origin both are the def's matrix
@@ -914,6 +1028,55 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 		vEntity->modelMatrixRel[3 * 4 + 1] = float( double( vEntity->modelMatrixAbs[3 * 4 + 1] ) - renderOrigin.y );
 		vEntity->modelMatrixRel[3 * 4 + 2] = float( double( vEntity->modelMatrixAbs[3 * 4 + 2] ) - renderOrigin.z );
 	}
+
+	// Track A.5 (Phase 1..3): per-object previous modelMatrix/joints tracking, advanced only on main non-subview non-capture views
+	vEntity->hasPrevModelMatrix = false;
+	vEntity->rigidMotionChanged = false;
+	vEntity->prevJointCache = 0;
+	vEntity->skinMotionChanged = false;
+	const bool isMainViewEligible = viewDef->isMainView && !viewDef->isSubview && !viewDef->is2Dgui
+									&& viewDef->targetRender == NULL
+									&& !( viewDef->renderView.rdflags & ( RDF_NOAMBIENT | RDF_IRRADIANCE ) );
+	const bool isMainMotionView = isMainViewEligible
+								  && r_objectMotionVectors.GetBool()
+								  && ( viewDef->taaJittered || r_motionBlur.GetInteger() > 0 );
+	if( isMainViewEligible && !isMainMotionView && ( entityDef->prevJoints != NULL || entityDef->stagedJoints != NULL ) )
+	{
+		entityDef->FreeJointHistory();
+	}
+	const bool isMotionTrackedEntity = renderEntity->callback == NULL
+									   && ( ( renderEntity->joints == NULL && renderEntity->numJoints == 0 && ( renderEntity->entityFlags & RE_FLAG_GPU_CLOTH ) == 0 )
+											|| ( renderEntity->joints != NULL && renderEntity->numJoints > 0 )
+											|| ( renderEntity->entityFlags & RE_FLAG_GPU_CLOTH ) != 0 );
+	if( isMainMotionView && isMotionTrackedEntity )
+	{
+		if( entityDef->stagedModelFrame != viewDef->taaFrameCount )
+		{
+			if( entityDef->hasStagedModelMatrix && entityDef->stagedModelFrame == ( viewDef->taaFrameCount - 1 ) )
+			{
+				memcpy( entityDef->prevModelMatrix, entityDef->stagedModelMatrix, sizeof( entityDef->prevModelMatrix ) );
+				entityDef->prevModelFrame = entityDef->stagedModelFrame;
+				entityDef->hasPrevModelMatrix = true;
+			}
+			else
+			{
+				entityDef->prevModelFrame = -1;
+				entityDef->hasPrevModelMatrix = false;
+			}
+			memcpy( entityDef->stagedModelMatrix, vEntity->modelMatrixAbs, sizeof( entityDef->stagedModelMatrix ) );
+			entityDef->stagedModelFrame = viewDef->taaFrameCount;
+			entityDef->hasStagedModelMatrix = true;
+		}
+		if( entityDef->hasPrevModelMatrix && entityDef->prevModelFrame == ( viewDef->taaFrameCount - 1 ) )
+		{
+			memcpy( vEntity->prevModelMatrix, entityDef->prevModelMatrix, sizeof( vEntity->prevModelMatrix ) );
+			vEntity->hasPrevModelMatrix = true;
+			vEntity->rigidMotionChanged = ( memcmp( vEntity->modelMatrixAbs, vEntity->prevModelMatrix, sizeof( vEntity->modelMatrixAbs ) ) != 0 );
+		}
+	}
+	bool skinHistoryResolved = false;
+	const idRenderModelStatic* overlaySkinModel = NULL;
+	vertCacheHandle_t overlayJointCache = 0;
 	R_MatrixMultiply( vEntity->modelMatrixRel, viewDef->worldSpace.modelViewMatrix, vEntity->modelViewMatrix );
 
 	idRenderMatrix viewMat;
@@ -1064,6 +1227,11 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 				drawSurf_t* overlayDrawSurf = entityDef->overlays->CreateOverlayDrawSurf( vEntity, model, i );
 				if( overlayDrawSurf != NULL )
 				{
+					if( overlaySkinModel == NULL && overlayDrawSurf->jointCache != 0 && overlayDrawSurf->frontEndGeo != NULL && overlayDrawSurf->frontEndGeo->staticModelWithJoints != NULL )
+					{
+						overlaySkinModel = overlayDrawSurf->frontEndGeo->staticModelWithJoints;
+						overlayJointCache = overlayDrawSurf->jointCache;
+					}
 					overlayDrawSurf->linkChain = NULL;
 					overlayDrawSurf->nextOnLight = vEntity->drawSurfs;
 					vEntity->drawSurfs = overlayDrawSurf;
@@ -1101,8 +1269,13 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 	}
 	int numStaticSlots = 0;
 	int numDynamicSlots = 0;
+	bool hasShadowCastingLight = false;
 	for( int i = 0; i < numContactedLights; i++ )
 	{
+		if( contactedLights[i]->lightDef->LightCastsShadows() )
+		{
+			hasShadowCastingLight = true;
+		}
 		const idInteraction* interaction = staticInteractions[i];
 		if( surfLights != NULL && interaction > INTERACTION_EMPTY && interaction->staticInteraction )
 		{
@@ -1122,11 +1295,12 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 	//---------------------------
 	// add all the model surfaces
 	//---------------------------
-	const bool modelHasShadowProxy = R_ModelHasShadowProxy( model, renderEntity, tr.primaryRenderView.globalMaterial );
+	const bool entityMayCastShadow = hasShadowCastingLight && !entityDef->parms.noShadow;
+	const bool modelHasShadowProxy = entityMayCastShadow && R_ModelHasShadowProxy( model, renderEntity, tr.primaryRenderView.globalMaterial );
 
 	// WP-G2: resolve coarser shadow LOD on uncached/dynamic casters in non-bake views when no explicit proxy exists
 	idRenderModel* shadowModel = model;
-	if( source->NumLods() > 0 && !renderEntity->weaponDepthHack && renderEntity->modelDepthHack == 0.0f &&
+	if( entityMayCastShadow && source->NumLods() > 0 && !renderEntity->weaponDepthHack && renderEntity->modelDepthHack == 0.0f &&
 			r_shadowModelLodBias.GetInteger() > 0 && ( viewDef->renderView.rdflags & RDF_IRRADIANCE ) == 0 &&
 			!modelHasShadowProxy && !R_ShadowCacheEntityCacheable( entityDef ) )
 	{
@@ -1292,6 +1466,9 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 		const bool surfCastsShadow = ( shadowModel == model ) &&
 									 ( !modelHasShadowProxy || isShadowProxy ) &&
 									 ( shader->SurfaceCastsShadow() || ( r_forceShadowMapsOnAlphaTestedSurfaces.GetBool() && shader->Coverage() == MC_PERFORATED ) );
+		const uint16 clothGxHandle = ( ( entityDef->parms.entityFlags & RE_FLAG_GPU_CLOTH ) != 0 && shader->Deform() == DFRM_NONE )
+									 ? R_ClothResolveGxHandleForEntity( entityDef->parms.entityNum, viewDef->taaFrameCount, surfaceNum )
+									 : 0;
 
 		//puncho - a fixed name: the profiler makes one description a call site, so a model's or a material's name passed here
 		// labelled every later one with the first's
@@ -1416,7 +1593,7 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 			baseDrawSurf->extraGLState = 0;
 			// ---- TRACK T ( WP-T1 ) ----
 			baseDrawSurf->softParticle = tri->particleQuads ? 1 : 0;
-			baseDrawSurf->gxBufferHandle = 0;
+			baseDrawSurf->gxBufferHandle = clothGxHandle;
 			baseDrawSurf->decalProjId = surfDecalProjId;
 			baseDrawSurf->surfFlags = ( ( surfDecalProjId != 0 ) ? SURF_FLAG_DECAL_PROJ : 0 ) | ( tri->particleQuads ? SURF_FLAG_PARTICLE_QUAD : 0 );
 			baseDrawSurf->pprPanelId = 0;
@@ -1462,6 +1639,11 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 				}
 
 				R_SetupDrawSurfJoints( baseDrawSurf, tri, shader );
+				if( isMainMotionView && isMotionTrackedEntity && !skinHistoryResolved && baseDrawSurf->jointCache != 0 && tri->staticModelWithJoints != NULL )
+				{
+					R_TrackSkinnedMotionHistory( entityDef, vEntity, viewDef, tri->staticModelWithJoints, baseDrawSurf->jointCache );
+					skinHistoryResolved = true;
+				}
 
 				baseDrawSurf->numIndexes = tri->numIndexes;
 				baseDrawSurf->ambientCache = tri->ambientCache;
@@ -1684,7 +1866,7 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 					{
 						// create a drawSurf for this interaction
 						drawSurf_t* lightDrawSurf = ( drawSurf_t* )R_FrameAlloc( sizeof( *lightDrawSurf ), FRAME_ALLOC_DRAW_SURFACE );
-						lightDrawSurf->gxBufferHandle = 0;
+						lightDrawSurf->gxBufferHandle = clothGxHandle;
 						lightDrawSurf->decalProjId = 0;
 						lightDrawSurf->surfFlags = 0;
 						lightDrawSurf->pprPanelId = 0;
@@ -1693,7 +1875,16 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 							lightDrawSurf->lightList = ( lightListSurface_t* )&lightListTwinMark;	// track F: the difference view's copy of a listed pair ( D49 ); read only
 						}
 
-						if( surfInter != NULL )
+						if( clothGxHandle != 0 )
+						{
+							if( !vertexCache.CacheIsCurrent( tri->indexCache ) )
+							{
+								tri->indexCache = vertexCache.AllocIndex( tri->indexes, tri->numIndexes );
+							}
+							lightDrawSurf->numIndexes = tri->numIndexes;
+							lightDrawSurf->indexCache = tri->indexCache;
+						}
+						else if( surfInter != NULL )
 						{
 							// optimized static interaction
 							lightDrawSurf->numIndexes = surfInter->numLightTrisIndexes;
@@ -1831,12 +2022,21 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 				{
 					// create a drawSurf for this interaction
 					drawSurf_t* shadowDrawSurf = ( drawSurf_t* )R_FrameAlloc( sizeof( *shadowDrawSurf ), FRAME_ALLOC_DRAW_SURFACE );
-					shadowDrawSurf->gxBufferHandle = 0;
+					shadowDrawSurf->gxBufferHandle = clothGxHandle;
 					shadowDrawSurf->decalProjId = 0;
 					shadowDrawSurf->surfFlags = 0;
 					shadowDrawSurf->pprPanelId = 0;
 
-					if( surfInter != NULL )
+					if( clothGxHandle != 0 )
+					{
+						if( !vertexCache.CacheIsCurrent( tri->indexCache ) )
+						{
+							tri->indexCache = vertexCache.AllocIndex( tri->indexes, tri->numIndexes );
+						}
+						shadowDrawSurf->numIndexes = tri->numIndexes;
+						shadowDrawSurf->indexCache = tri->indexCache;
+					}
+					else if( surfInter != NULL )
 					{
 						// optimized static interaction
 						shadowDrawSurf->numIndexes = surfInter->numLightTrisIndexes;
@@ -1923,6 +2123,12 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 		}
 	}
 
+	if( isMainMotionView && isMotionTrackedEntity && !skinHistoryResolved && overlaySkinModel != NULL && overlayJointCache != 0 )
+	{
+		R_TrackSkinnedMotionHistory( entityDef, vEntity, viewDef, overlaySkinModel, overlayJointCache );
+		skinHistoryResolved = true;
+	}
+
 	// WP-G2: emit shadow drawSurfs from coarser shadowModel when r_shadowModelLodBias chose one
 	if( shadowModel != model && !entityDef->parms.noShadow && numContactedLights > 0 )
 	{
@@ -1976,6 +2182,9 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 			{
 				continue;
 			}
+			const uint16 shadowClothGxHandle = ( ( entityDef->parms.entityFlags & RE_FLAG_GPU_CLOTH ) != 0 && shader->Deform() == DFRM_NONE )
+											   ? R_ClothResolveGxHandleForEntity( entityDef->parms.entityNum, viewDef->taaFrameCount, surfaceNum )
+											   : 0;
 			const float* shadowRegs = NULL;
 			for( int lightIdx = 0; lightIdx < numContactedLights; lightIdx++ )
 			{
@@ -2011,7 +2220,7 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 					tri->ambientCache = vertexCache.AllocVertex( tri->verts, tri->numVerts );
 				}
 				drawSurf_t* shadowDrawSurf = ( drawSurf_t* )R_FrameAlloc( sizeof( *shadowDrawSurf ), FRAME_ALLOC_DRAW_SURFACE );
-				shadowDrawSurf->gxBufferHandle = 0;
+				shadowDrawSurf->gxBufferHandle = shadowClothGxHandle;
 				shadowDrawSurf->decalProjId = 0;
 				shadowDrawSurf->surfFlags = 0;
 				shadowDrawSurf->pprPanelId = 0;
@@ -2098,17 +2307,33 @@ void R_LinkDrawSurfToView( drawSurf_t* drawSurf, viewDef_t* viewDef )
 	{
 		viewDef->ssrSurfaces = true;
 	}
-	// WP-K6: the blood stage reads the chain, so a view that draws it builds the chain ( not a GUI's )
+	// WP-K6: the blood / glass SSR stage reads the chain, so a view that draws it builds the chain ( not a GUI's )
 	// review K-b ( Neon's K6 review, 10 ): nor a depth-hacked one, which the back end draws in the probe form
 	extern idCVar r_stagePassOptimize;
-	if( drawSurf->material != NULL
-			&& ( r_stagePassOptimize.GetBool() ? drawSurf->material->HasActiveSsrBloodStage( drawSurf->shaderRegisters ) : drawSurf->material->HasSsrBloodStage() ) )
+	if( drawSurf->material != NULL )
 	{
-		viewDef->hasBumpyEnv2 = true;
-		if( drawSurf->space != NULL && !drawSurf->space->isGuiSurface
-				&& !drawSurf->space->weaponDepthHack && drawSurf->space->modelDepthHack == 0.0f )
+		const bool optStages = r_stagePassOptimize.GetBool();
+		const bool activeBlood = optStages ? drawSurf->material->HasActiveSsrBloodStage( drawSurf->shaderRegisters ) : drawSurf->material->HasSsrBloodStage();
+		const bool activeGlass = optStages ? drawSurf->material->HasActiveSsrGlassStage( drawSurf->shaderRegisters ) : drawSurf->material->HasSsrGlassStage();
+		const bool activeGlassPbr = r_glassPbr.GetBool() && drawSurf->material->IsGlassPbr() && !drawSurf->material->GetGlassPbrParms().useCustomCube;
+		if( activeBlood || activeGlass || activeGlassPbr )
 		{
-			viewDef->ssrBlood = true;
+			if( activeBlood || activeGlass )
+			{
+				viewDef->hasBumpyEnv2 = true;
+			}
+			if( drawSurf->space != NULL && !drawSurf->space->isGuiSurface
+					&& !drawSurf->space->weaponDepthHack && drawSurf->space->modelDepthHack == 0.0f )
+			{
+				if( activeBlood )
+				{
+					viewDef->ssrBlood = true;
+				}
+				if( activeGlass || activeGlassPbr )
+				{
+					viewDef->ssrGlass = true;
+				}
+			}
 		}
 	}
 	// ---- TRACK K end ----
@@ -2150,19 +2375,59 @@ void R_LinkDrawSurfToView( drawSurf_t* drawSurf, viewDef_t* viewDef )
 	}
 	// ---- END WP-SSS0/1 + WP-J14 ----
 	// ---- WP-J15 & WP-J25 ( Wave 4C ): track refractive / frosted / hero-mirror surfaces ----
-	if( drawSurf->material != NULL && drawSurf->material->TestMaterialFlag( MF_REFRACT ) )
+	if( drawSurf->material != NULL && drawSurf->material->TestMaterialFlag( MF_REFRACT )
+			&& drawSurf->numIndexes > 0
+			&& drawSurf->material->GetSort() >= SS_FAR
+			&& !drawSurf->material->SuppressInSubview()
+			&& !drawSurf->material->IsPortalSky() )
 	{
-		viewDef->hasRefractSurfaces = true;
-		if( drawSurf->material->RefractUsesFrost() )
+		const int refractIdx = drawSurf->material->GetRefractStageIndex();
+		const bool canEvalCond = r_stagePassOptimize.GetBool() && drawSurf->shaderRegisters != NULL
+								 && refractIdx >= 0 && refractIdx < drawSurf->material->GetNumStages();
+		const shaderStage_t* refractStage = canEvalCond ? drawSurf->material->GetStage( refractIdx ) : NULL;
+		if( !canEvalCond || drawSurf->shaderRegisters[refractStage->conditionRegister] != 0.0f )
 		{
-			viewDef->hasRefractFrostSurfaces = true;
-		}
-		if( drawSurf->material->HasRefractMirror() )
-		{
-			viewDef->hasRefractMirrorSurfaces = true;
+			viewDef->hasRefractSurfaces = true;
+			if( drawSurf->material->RefractUsesFrost() )
+			{
+				bool frostActive = true;
+				if( canEvalCond && refractStage->newStage != NULL && refractStage->newStage->numVertexParms > 1 )
+				{
+					const int fReg = refractStage->newStage->vertexParms[1][3];
+					if( fReg >= 0 )
+					{
+						frostActive = ( drawSurf->shaderRegisters[fReg] > 0.0f );
+					}
+				}
+				if( r_glassPbr.GetBool() && drawSurf->material->IsGlassPbr() )
+				{
+					const glassPbrParms_t& gp = drawSurf->material->GetGlassPbrParms();
+					frostActive = ( gp.maskEncoding != GLASS_MASK_NONE || gp.dirtMode == GLASS_DIRT_FILTER || gp.normalRegime == GLASS_NORM_CRACK_SHARD );
+				}
+				if( frostActive )
+				{
+					viewDef->hasRefractFrostSurfaces = true;
+				}
+			}
+			if( drawSurf->material->HasRefractMirror() )
+			{
+				viewDef->hasRefractMirrorSurfaces = true;
+			}
 		}
 	}
 	// ---- END WP-J15 & WP-J25 ----
+	// ---- GX6: track views with at least one fractalMap surface for O(1) idle skip ----
+	if( drawSurf->material != NULL && drawSurf->material->HasFractalMap() )
+	{
+		viewDef->hasFractalSurfaces = true;
+	}
+	// ---- END GX6 ----
+	// ---- WP-DL1 ( Wave 3D ): flag views carrying brush-blended decal projections for frame snapshot ----
+	if( ( drawSurf->surfFlags & SURF_FLAG_DECAL_PROJ ) != 0 && drawSurf->decalProjId != 0 )
+	{
+		viewDef->hasDecalProjSurfaces = true;
+	}
+	// ---- END WP-DL1 ----
 }
 
 /*
@@ -2230,11 +2495,18 @@ void R_AddModels()
 	tr.viewDef->maxDrawSurfs = 0;	// will be set to INITIAL_DRAWSURFS on R_LinkDrawSurfToView
 	tr.viewDef->readsSceneCopy = false;	// TRACK J ( WP-J32 ): set again by R_LinkDrawSurfToView ( a subview copies its parent's )
 	tr.viewDef->readsCurrentRender = false;
+	tr.viewDef->ssrBlood = false;
+	tr.viewDef->ssrGlass = false;
 	tr.viewDef->hasBumpyEnv2 = false;
 	// ---- WP-DEC1 ( Wave 3A / H5 ): set again by R_LinkDrawSurfToView ----
 	tr.viewDef->hasDecalNormals = false;
 	tr.viewDef->hasDecalRoughness = false;
 	// ---- END WP-DEC1 ----
+	// ---- WP-DL1 ( Wave 3D ): reset before linking so subviews never inherit parent snapshot ----
+	tr.viewDef->hasDecalProjSurfaces = false;
+	tr.viewDef->decalProjRuntimes = NULL;
+	tr.viewDef->numDecalProjRuntimes = 0;
+	// ---- END WP-DL1 ----
 	// ---- WP-PPR0..2 ( Wave 3C ): set again by R_LinkDrawSurfToView ----
 	tr.viewDef->pprOpaqueSurfaces = false;
 	tr.viewDef->pprTranslucentSurfaces = false;
@@ -2242,6 +2514,9 @@ void R_AddModels()
 	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ) ----
 	tr.viewDef->hasSssSurfaces = false;
 	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- GX6 ----
+	tr.viewDef->hasFractalSurfaces = false;
+	// ---- END GX6 ----
 
 	for( viewEntity_t* vEntity = tr.viewDef->viewEntitys; vEntity != NULL; vEntity = vEntity->next )
 	{
@@ -2299,5 +2574,77 @@ void R_AddModels()
 		}
 
 		vEntity->drawSurfs = NULL;
+	}
+
+	// ---- WP-DL1 ( Wave 3D ): snapshot referenced decalProjRuntime_t entries into frame memory so backend never reads renderWorld ----
+	if( tr.viewDef->hasDecalProjSurfaces && tr.viewDef->renderWorld != NULL )
+	{
+		uint16 maxWorldId = 0;
+		for( int i = 0; i < tr.viewDef->numDrawSurfs; i++ )
+		{
+			const drawSurf_t* surf = tr.viewDef->drawSurfs[i];
+			if( ( surf->surfFlags & SURF_FLAG_DECAL_PROJ ) != 0 && surf->decalProjId > maxWorldId )
+			{
+				maxWorldId = surf->decalProjId;
+			}
+		}
+		if( maxWorldId > 0 )
+		{
+			uint16* remap = ( uint16* )R_ClearedFrameAlloc( ( ( int )maxWorldId + 1 ) * ( int )sizeof( uint16 ), FRAME_ALLOC_UNKNOWN );
+			int uniqueCount = 0;
+			for( int i = 0; i < tr.viewDef->numDrawSurfs; i++ )
+			{
+				const drawSurf_t* surf = tr.viewDef->drawSurfs[i];
+				if( ( surf->surfFlags & SURF_FLAG_DECAL_PROJ ) == 0 || surf->decalProjId == 0 )
+				{
+					continue;
+				}
+				const uint16 worldId = surf->decalProjId;
+				if( remap[worldId] == 0 && tr.viewDef->renderWorld->GetDecalProjRuntime( worldId ) != NULL )
+				{
+					remap[worldId] = ( uint16 )( ++uniqueCount );
+				}
+			}
+			if( uniqueCount > 0 )
+			{
+				decalProjRuntime_t* runtimes = ( decalProjRuntime_t* )R_FrameAlloc( uniqueCount * ( int )sizeof( decalProjRuntime_t ), FRAME_ALLOC_UNKNOWN );
+				bool* copied = ( bool* )R_ClearedFrameAlloc( uniqueCount * ( int )sizeof( bool ), FRAME_ALLOC_UNKNOWN );
+				for( int i = 0; i < tr.viewDef->numDrawSurfs; i++ )
+				{
+					drawSurf_t* surf = tr.viewDef->drawSurfs[i];
+					if( ( surf->surfFlags & SURF_FLAG_DECAL_PROJ ) == 0 || surf->decalProjId == 0 )
+					{
+						continue;
+					}
+					const uint16 viewId = remap[ surf->decalProjId ];
+					if( viewId == 0 )
+					{
+						surf->decalProjId = 0;
+						surf->surfFlags &= ~SURF_FLAG_DECAL_PROJ;
+						continue;
+					}
+					if( !copied[ viewId - 1 ] )
+					{
+						runtimes[ viewId - 1 ] = *tr.viewDef->renderWorld->GetDecalProjRuntime( surf->decalProjId );
+						copied[ viewId - 1 ] = true;
+					}
+					surf->decalProjId = viewId;
+				}
+				tr.viewDef->decalProjRuntimes = runtimes;
+				tr.viewDef->numDecalProjRuntimes = uniqueCount;
+			}
+			else
+			{
+				for( int i = 0; i < tr.viewDef->numDrawSurfs; i++ )
+				{
+					drawSurf_t* surf = tr.viewDef->drawSurfs[i];
+					if( ( surf->surfFlags & SURF_FLAG_DECAL_PROJ ) != 0 )
+					{
+						surf->decalProjId = 0;
+						surf->surfFlags &= ~SURF_FLAG_DECAL_PROJ;
+					}
+				}
+			}
+		}
 	}
 }

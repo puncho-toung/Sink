@@ -282,6 +282,14 @@ public:
 	int										lastStirTimeMs = -1;	// WP-M2: last view time[0] stepped (paused/still views have dt = 0)
 	// ---- TRACK M end ----
 
+	// ---- WP-SPRITE-FX ( Stage 4 ): placeable 3D FX volumes ( FxVolumes.cpp ) ----
+	virtual	qhandle_t		AddFxVolumeDef( const renderFxVolume_t* vol );
+	virtual	void			UpdateFxVolumeDef( qhandle_t volHandle, const renderFxVolume_t* vol );
+	virtual	void			FreeFxVolumeDef( qhandle_t volHandle );
+	virtual const renderFxVolume_t* GetRenderFxVolume( qhandle_t volHandle ) const;
+	virtual int				GetNumFxVolumeDefs() const;
+	// ---- END WP-SPRITE-FX ----
+
 	virtual bool			CheckAreaForPortalSky( int areaNum );
 
 	virtual	void			GenerateAllInteractions();
@@ -354,6 +362,7 @@ public:
 	lightSetsWorld_t*		lightSets;		// TRACK J ( WP-J29 ): the map's light sets ( RenderWorld_lightsets.cpp ), NULL: none
 	idList<RenderEnvprobeLocal*, TAG_ENVPROBE>		envprobeDefs; // RB
 	idList<struct idRenderMediaLocal*, TAG_RENDER>	mediaDefs;		// TRACK M ( WP-M1b ): placed fog volumes, NULL where freed
+	idList<struct idRenderFxVolumeLocal*, TAG_RENDER> fxVolumeDefs;	// WP-SPRITE-FX ( Stage 4 ): placeable 3D FX volumes, NULL where freed
 
 	int						nextUniqueId;			// X0 ( D44 ): source of the defs' uniqueId; 1 in the constructor, never reset by InitFromMap
 	int						shadowCacheWorldSerial;	// Wave 4: incremented in FreeDefs() so same-map/same-world reloads flush shadow cache state

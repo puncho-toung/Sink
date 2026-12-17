@@ -624,10 +624,19 @@ void idRenderWorldLocal::UpdateEntityDef( qhandle_t entityHandle, const renderEn
 		if( def->parms.hModel == re->hModel )
 		{
 			R_FreeEntityDefDerivedData( def, true, true );
+			if( ( re->joints == NULL || re->numJoints <= 0 ) && ( def->prevJoints != NULL || def->stagedJoints != NULL ) )
+			{
+				def->FreeJointHistory();
+			}
 		}
 		else
 		{
 			R_FreeEntityDefDerivedData( def, false, false );
+			def->prevModelFrame = -1;
+			def->stagedModelFrame = -1;
+			def->hasPrevModelMatrix = false;
+			def->hasStagedModelMatrix = false;
+			def->FreeJointHistory();
 		}
 	}
 	else
@@ -693,6 +702,7 @@ void idRenderWorldLocal::FreeEntityDef( qhandle_t entityHandle )
 	R_VolumetricFogCasterChanged( def );
 	// ---- END TRACK V ----
 	R_FreeEntityDefDerivedData( def, false, false );
+	def->FreeJointHistory();
 
 	// if we are playing a demo, these will have been freed
 	// in R_FreeEntityDefDerivedData(), otherwise the gui
@@ -1189,7 +1199,8 @@ void idRenderWorldLocal::ProjectDecalOntoWorld( const idFixedWinding& winding, c
 	int areas[10];
 	int numAreas = BoundsInAreas( globalParms.projectionBounds, areas, 10 );
 
-	idList<const idRenderEntityLocal*> seenEntities;
+	idStaticList<const idRenderEntityLocal*, 64> seenEntities;
+	idList<const idRenderEntityLocal*> seenOverflow;
 
 	// check all areas for models
 	for( int i = 0; i < numAreas; i++ )
@@ -1201,15 +1212,6 @@ void idRenderWorldLocal::ProjectDecalOntoWorld( const idFixedWinding& winding, c
 		for( const areaReference_t* ref = area->entityRefs.areaNext; ref != &area->entityRefs; ref = ref->areaNext )
 		{
 			idRenderEntityLocal* def = ref->entity;
-
-			if( numAreas > 1 )
-			{
-				if( seenEntities.FindIndex( def ) >= 0 )
-				{
-					continue;
-				}
-				seenEntities.Append( def );
-			}
 
 			if( def->parms.noOverlays )
 			{
@@ -1236,6 +1238,22 @@ void idRenderWorldLocal::ProjectDecalOntoWorld( const idFixedWinding& winding, c
 			if( !globalParms.projectionBounds.IntersectsBounds( bounds ) )
 			{
 				continue;
+			}
+
+			if( numAreas > 1 )
+			{
+				if( seenEntities.FindIndex( def ) >= 0 || seenOverflow.FindIndex( def ) >= 0 )
+				{
+					continue;
+				}
+				if( seenEntities.Num() < seenEntities.Max() )
+				{
+					seenEntities.Append( def );
+				}
+				else
+				{
+					seenOverflow.Append( def );
+				}
 			}
 
 			// transform the bounding planes, fade planes and texture axis into local space

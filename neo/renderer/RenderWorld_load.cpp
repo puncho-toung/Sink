@@ -161,6 +161,7 @@ idRenderModel* idRenderWorldLocal::ReadBinaryModel( idFile* fileIn )
 	{
 		return model;
 	}
+	renderModelManager->FreeModel( model );
 	return NULL;
 }
 
@@ -381,6 +382,7 @@ idRenderModel* idRenderWorldLocal::ParseModel( idLexer* src, const char* mapName
 			adjTris[vertTriCursor[indexes[t + 2]]++] = t;
 		}
 
+		idTempArray<int> queue( Max( tri->numIndexes / 3, 1 ) );
 		for( int j = 0; j < tri->numIndexes; j += 3 )
 		{
 			if( trisVisited[j] )
@@ -394,11 +396,12 @@ idRenderModel* idRenderWorldLocal::ParseModel( idLexer* src, const char* mapName
 			vertIslands[indexes[j + 2]] = islandNum;
 			trisVisited[j] = true;
 
-			idList<int> queue;
-			queue.Append( j );
-			for( int n = 0; n < queue.Num(); n++ )
+			int queueHead = 0;
+			int queueTail = 0;
+			queue[queueTail++] = j;
+			while( queueHead < queueTail )
 			{
-				const int t = queue[n];
+				const int t = queue[queueHead++];
 				for( int c = 0; c < 3; c++ )
 				{
 					const int v = indexes[t + c];
@@ -413,37 +416,54 @@ idRenderModel* idRenderWorldLocal::ParseModel( idLexer* src, const char* mapName
 						vertIslands[indexes[k + 1]] = islandNum;
 						vertIslands[indexes[k + 2]] = islandNum;
 						trisVisited[k] = true;
-						queue.Append( k );
+						queue[queueTail++] = k;
 					}
 				}
 			}
 		}
 
 		// center the texture coordinates for each island for maximum 16-bit precision
-		for( int j = 1; j <= numIslands; j++ )
+		if( numIslands > 0 )
 		{
-			float minS = idMath::INFINITUM;
-			float minT = idMath::INFINITUM;
-			float maxS = -idMath::INFINITUM;
-			float maxT = -idMath::INFINITUM;
+			struct islandUvBounds_t
+			{
+				float	minS, maxS;
+				float	minT, maxT;
+			};
+			idTempArray<islandUvBounds_t> islandBounds( numIslands + 1 );
+			for( int j = 1; j <= numIslands; j++ )
+			{
+				islandBounds[j].minS = idMath::INFINITUM;
+				islandBounds[j].minT = idMath::INFINITUM;
+				islandBounds[j].maxS = -idMath::INFINITUM;
+				islandBounds[j].maxT = -idMath::INFINITUM;
+			}
 			for( int k = 0; k < tri->numVerts; k++ )
 			{
-				if( vertIslands[k] == j )
+				const int island = vertIslands[k];
+				if( island >= 1 && island <= numIslands )
 				{
-					minS = Min( minS, verts[k * floatsPerVert + 3] );
-					maxS = Max( maxS, verts[k * floatsPerVert + 3] );
-					minT = Min( minT, verts[k * floatsPerVert + 4] );
-					maxT = Max( maxT, verts[k * floatsPerVert + 4] );
+					islandUvBounds_t& b = islandBounds[island];
+					const float s = verts[k * floatsPerVert + 3];
+					const float t = verts[k * floatsPerVert + 4];
+					b.minS = Min( b.minS, s );
+					b.maxS = Max( b.maxS, s );
+					b.minT = Min( b.minT, t );
+					b.maxT = Max( b.maxT, t );
 				}
 			}
-			const float averageS = idMath::Ftoi( ( minS + maxS ) * 0.5f );
-			const float averageT = idMath::Ftoi( ( minT + maxT ) * 0.5f );
+			for( int j = 1; j <= numIslands; j++ )
+			{
+				islandBounds[j].minS = ( float )idMath::Ftoi( ( islandBounds[j].minS + islandBounds[j].maxS ) * 0.5f );
+				islandBounds[j].minT = ( float )idMath::Ftoi( ( islandBounds[j].minT + islandBounds[j].maxT ) * 0.5f );
+			}
 			for( int k = 0; k < tri->numVerts; k++ )
 			{
-				if( vertIslands[k] == j )
+				const int island = vertIslands[k];
+				if( island >= 1 && island <= numIslands )
 				{
-					verts[k * floatsPerVert + 3] -= averageS;
-					verts[k * floatsPerVert + 4] -= averageT;
+					verts[k * floatsPerVert + 3] -= islandBounds[island].minS;
+					verts[k * floatsPerVert + 4] -= islandBounds[island].minT;
 				}
 			}
 		}
@@ -1021,6 +1041,32 @@ void idRenderWorldLocal::ParseEmissivePanels( idLexer* src, idFile* fileOut )
 	}
 }
 
+static bool R_ReadBoundedBinaryString( idFile* file, int64 chunkEnd, idStr& out )
+{
+	const int pos = file->Tell();
+	if( pos < 0 || ( int64 )pos + ( int64 )sizeof( int ) > chunkEnd )
+	{
+		return false;
+	}
+	int len = 0;
+	if( file->ReadInt( len ) != ( int )sizeof( len ) || len < 0
+			|| ( int64 )pos + ( int64 )sizeof( len ) + ( int64 )len > chunkEnd )
+	{
+		return false;
+	}
+	out.Clear();
+	if( len > 0 )
+	{
+		out.Fill( ' ', len );
+		if( file->Read( &out[0], len ) != len )
+		{
+			out.Clear();
+			return false;
+		}
+	}
+	return true;
+}
+
 bool idRenderWorldLocal::ReadBinaryEmissivePanels( idFile* file )
 {
 	emissivePanels.Clear();
@@ -1032,7 +1078,8 @@ bool idRenderWorldLocal::ReadBinaryEmissivePanels( idFile* file )
 	}
 	const int startPos = file->Tell();
 	const int fileLen = file->Length();
-	if( startPos < 0 || fileLen < 0 || ( int64 )startPos + ( int64 )chunkBytes > ( int64 )fileLen )
+	const int64 chunkEnd = ( int64 )startPos + ( int64 )chunkBytes;
+	if( startPos < 0 || fileLen < 0 || chunkEnd > ( int64 )fileLen )
 	{
 		common->Warning( "ReadBinaryEmissivePanels: chunk exceeds file bounds" );
 		return false;
@@ -1050,7 +1097,7 @@ bool idRenderWorldLocal::ReadBinaryEmissivePanels( idFile* file )
 	{
 		emissivePanel_t& p = emissivePanels[i];
 		int numSurfs = 0;
-		if( file->ReadString( p.name ) < 0
+		if( !R_ReadBoundedBinaryString( file, chunkEnd, p.name )
 				|| file->ReadBig( p.geometryCRC ) != sizeof( p.geometryCRC )
 				|| file->ReadBig( numSurfs ) != sizeof( numSurfs )
 				|| numSurfs < 0 || ( int64 )numSurfs > ( int64 )( chunkBytes / 8 ) )
@@ -1371,7 +1418,8 @@ bool idRenderWorldLocal::ReadBinaryDecalProjs( idFile* file )
 	}
 	const int startPos = file->Tell();
 	const int fileLen = file->Length();
-	if( startPos < 0 || fileLen < 0 || ( int64 )startPos + ( int64 )chunkBytes > ( int64 )fileLen )
+	const int64 chunkEnd = ( int64 )startPos + ( int64 )chunkBytes;
+	if( startPos < 0 || fileLen < 0 || chunkEnd > ( int64 )fileLen )
 	{
 		common->Warning( "ReadBinaryDecalProjs: chunk exceeds file bounds" );
 		return false;
@@ -1390,8 +1438,8 @@ bool idRenderWorldLocal::ReadBinaryDecalProjs( idFile* file )
 		decalProj_t& dp = decalProjs[i];
 		idVec4 normInv;
 		int numSurfs = 0;
-		if( file->ReadString( dp.name ) < 0
-				|| file->ReadString( dp.materialName ) < 0
+		if( !R_ReadBoundedBinaryString( file, chunkEnd, dp.name )
+				|| !R_ReadBoundedBinaryString( file, chunkEnd, dp.materialName )
 				|| !R_ReadBinaryVec4( file, dp.sPlane )
 				|| !R_ReadBinaryVec4( file, dp.tPlane )
 				|| !R_ReadBinaryVec4( file, dp.farFadePlane )
@@ -1491,6 +1539,7 @@ void idRenderWorldLocal::RebuildDecalProjLookup()
 		return areaMap[surfNum];
 	};
 
+	bool hitRuntimeLimit = false;
 	for( int pIdx = 0; pIdx < decalProjs.Num(); pIdx++ )
 	{
 		const decalProj_t& dp = decalProjs[pIdx];
@@ -1499,9 +1548,7 @@ void idRenderWorldLocal::RebuildDecalProjLookup()
 		idImage* specImg = NULL;
 		idImage* diffImg = NULL;
 		idImage* ambImg = NULL;
-		bool usePbrB = false;
 		bool hasRmaodB = false;
-		bool diffuseBIsYCoCg = false;
 
 		if( mat != NULL )
 		{
@@ -1535,30 +1582,22 @@ void idRenderWorldLocal::RebuildDecalProjLookup()
 		{
 			bumpImg = globalImages->flatNormalMap;
 		}
-		if( specImg != NULL )
+		const bool hasAuthoredSpec = ( specImg != NULL && specImg != globalImages->blackImage );
+		if( hasAuthoredSpec )
 		{
 			const textureUsage_t u = specImg->GetUsage();
 			if( u == TD_SPECULAR_PBR_RMAOD )
 			{
-				usePbrB = true;
 				hasRmaodB = true;
-			}
-			else if( u == TD_SPECULAR_PBR_RMAO )
-			{
-				usePbrB = true;
 			}
 		}
 		else
 		{
-			specImg = globalImages->blackImage;
+			specImg = globalImages->defaultRmaoImage;
 		}
 
 		idImage* chosenDiff = ( diffImg != NULL ) ? diffImg : ambImg;
-		if( chosenDiff != NULL )
-		{
-			diffuseBIsYCoCg = ( chosenDiff->GetUsage() == TD_DIFFUSE );
-		}
-		else
+		if( chosenDiff == NULL )
 		{
 			chosenDiff = globalImages->whiteImage;
 		}
@@ -1588,6 +1627,7 @@ void idRenderWorldLocal::RebuildDecalProjLookup()
 				if( decalProjRuntimes.Num() >= 0xFFFF )
 				{
 					common->Warning( "RebuildDecalProjLookup: reached 65535 decalProj runtime limit" );
+					hitRuntimeLimit = true;
 					break;
 				}
 				const idVec3 chunkOrigin = ( areaNum < areaChunks.Num() ) ? areaChunks[areaNum].origin : vec3_zero;
@@ -1608,10 +1648,15 @@ void idRenderWorldLocal::RebuildDecalProjLookup()
 				rt.specularImage = specImg;
 				rt.diffuseImage = chosenDiff;
 				rt.diffuseColor.Set( 1.0f, 1.0f, 1.0f );
-				rt.specularColor.Set( 1.0f, 1.0f, 1.0f );
-				rt.usePbrB = usePbrB;
+				if( hasAuthoredSpec )
+				{
+					rt.specularColor.Set( 1.0f, 1.0f, 1.0f );
+				}
+				else
+				{
+					rt.specularColor.Zero();
+				}
 				rt.hasRmaodB = hasRmaodB;
-				rt.diffuseBIsYCoCg = diffuseBIsYCoCg;
 
 				runtimeId = decalProjRuntimes.Num();	// 1-based!
 				areaToRuntime.Append( idVec2i( areaNum, runtimeId ) );
@@ -1627,7 +1672,31 @@ void idRenderWorldLocal::RebuildDecalProjLookup()
 			{
 				continue;
 			}
-			ensureSlot( areaNum, surfNum ) = -1;
+			if( hitRuntimeLimit )
+			{
+				bool areaHasRuntime = false;
+				for( int k = 0; k < areaToRuntime.Num(); k++ )
+				{
+					if( areaToRuntime[k].x == areaNum )
+					{
+						areaHasRuntime = true;
+						break;
+					}
+				}
+				if( !areaHasRuntime )
+				{
+					continue;
+				}
+			}
+			int& slot = ensureSlot( areaNum, surfNum );
+			if( slot == 0 )
+			{
+				slot = -1;
+			}
+		}
+		if( hitRuntimeLimit )
+		{
+			break;
 		}
 	}
 }
@@ -1758,6 +1827,18 @@ void idRenderWorldLocal::FreeDefs()
 	lastStirTimeMs = -1;
 	R_MediaVolumesWorldFreed( this );
 	// ---- TRACK M end ----
+
+	// ---- WP-SPRITE-FX ( Stage 4 ): free all placed 3D FX volumes ----
+	for( int i = 0; i < fxVolumeDefs.Num(); i++ )
+	{
+		if( fxVolumeDefs[i] != NULL )
+		{
+			FreeFxVolumeDef( i );
+		}
+	}
+	fxVolumeDefs.Clear();
+	R_FxVolumesWorldFreed( this );
+	// ---- END WP-SPRITE-FX ----
 
 	// Reset decals and overlays
 	for( int i = 0; i < decals.Num(); i++ )
@@ -2007,7 +2088,11 @@ bool idRenderWorldLocal::InitFromMap( const char* name )
 		const bool loadPhaseTimes = dmap_phaseTimes.GetBool();
 		const int loadPhaseStart = loadPhaseTimes ? Sys_Milliseconds() : 0;
 
-		// a .bproc that failed part way may have recorded some areas or panels; the parse records them all
+		// a .bproc that failed part way may have recorded some models, areas or panels; free any partial state before reparsing
+		if( localModels.Num() > 0 || portalAreas != NULL || doublePortals != NULL || areaNodes != NULL )
+		{
+			FreeWorld();
+		}
 		areaChunks.Clear();
 		emissivePanels.Clear();
 		areaSurfaceToPanel.Clear();

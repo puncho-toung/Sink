@@ -74,7 +74,11 @@ VK_IMAGE_FORMAT( "r32f" ) RWTexture2D<float> u_Out2 : register( u2 );
 #if PASS == 8
 #define FROXEL_FOG_SET 0
 #include "froxel_fog.inc.hlsl"
+#if defined( MSAA_SAMPLES )
+Texture2DMS<float4> t_Source : register( t0 );	// a multisampled main view's colour, read in place of its copy
+#else
 Texture2D<float4> t_Source : register( t0 );
+#endif
 Texture2D<float> t_Depth0 : register( t1 );
 Texture2D<float> t_SkyMask : register( t2 );
 VK_IMAGE_FORMAT( "r11g11b10f" ) RWTexture2D<float3> u_Out0 : register( u0 );
@@ -475,7 +479,18 @@ void main( uint3 dispatchId : SV_DispatchThreadID
 	if( p.x < vw && p.y < vh )
 	{
 		const int2 srcPx = g_Reduce.origin.xy + p;
+#if defined( MSAA_SAMPLES )
+		// the plain mean of the samples as msaa_copy.ps.hlsl ( COPY_MEAN ) writes it, rounded to the half floats of the copy
+		float4 msSum = float4( 0.0, 0.0, 0.0, 0.0 );
+		[unroll]
+		for( int s = 0; s < MSAA_SAMPLES; s++ )
+		{
+			msSum += t_Source.Load( srcPx, s );
+		}
+		float3 v = f16tof32( f32tof16( msSum.rgb * ( 1.0 / MSAA_SAMPLES ) ) );
+#else
 		float3 v = t_Source.Load( int3( srcPx, 0 ) ).rgb;
+#endif
 		if( g_Reduce.testScrub > 0.0 && p.y == 0 && ( p.x == 0 || p.x == 2 || p.x == 4 ) )
 		{
 			const float t = ( p.x == 0 ) ? asfloat( 0x7FC00000u ) : ( ( p.x == 2 ) ? asfloat( 0x7F800000u ) : -1.0 );

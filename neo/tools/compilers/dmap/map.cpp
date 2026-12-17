@@ -131,13 +131,13 @@ static void SetBrushContents( uBrush_t* b )
 			contents |= c2;
 		}
 
-		if( s->material->Coverage() != MC_OPAQUE )
+		if( s->material->Coverage() != MC_OPAQUE || s->material->IsShadowProxy() )
 		{
 			b->opaque = false;
 		}
 	}
 
-	if( b->opaque && b->sides[0].material->Coverage() != MC_OPAQUE )
+	if( b->opaque && ( b->sides[0].material->Coverage() != MC_OPAQUE || b->sides[0].material->IsShadowProxy() ) )
 	{
 		b->opaque = false;
 		c_side0NonOpaque++;

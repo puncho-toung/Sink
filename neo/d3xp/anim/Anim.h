@@ -220,6 +220,7 @@ private:
 	// RB
 	idImportOptions			importOptions;
 	idStr					skeletonModelName;
+	idStr					cacheKey;
 
 public:
 	idMD5Anim();
@@ -248,6 +249,14 @@ public:
 	int						NumJoints() const;
 	const idVec3&			TotalMovementDelta() const;
 	const char*				Name() const;
+	void					SetCacheKey( const char* key )
+	{
+		cacheKey = key;
+	}
+	const char*				CacheKey() const
+	{
+		return cacheKey.IsEmpty() ? name.c_str() : cacheKey.c_str();
+	}
 
 	void					GetFrameBlend( int framenum, frameBlend_t& frame ) const;	// frame 1 is first frame
 	void					ConvertTimeToFrame( int time, int cyclecount, frameBlend_t& frame ) const;

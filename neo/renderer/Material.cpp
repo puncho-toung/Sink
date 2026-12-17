@@ -33,6 +33,14 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "RenderCommon.h"
+#include <atomic>
+
+static std::atomic<int> s_LoadedFractalMaterials( 0 );
+
+int idMaterial::GetLoadedFractalMaterialCount()
+{
+	return s_LoadedFractalMaterials.load( std::memory_order_relaxed );
+}
 
 idCVar r_useConstantMaterials( "r_useConstantMaterials", "1", CVAR_RENDERER | CVAR_BOOL, "use pre-calculated material registers if possible" );
 
@@ -86,9 +94,74 @@ typedef struct mtrParsingData_s
 	// ---- END WP-E1 ----
 	bool			hasSlot;								// WP-SLOT: reject duplicate "slot" lines per material
 	bool			hasDecalInfo;							// WP-SLOT: decalInfo was parsed (decalInfo.stayTime defaults to 10000 in CommonInit!)
+	bool			preScanDiffuseSlot;						// WP-BC7-SLOTS: token pre-scan saw active diffuseSlot without alphaTest/incompatible flags
+	int				heatHazeCandidateStage;					// -1 = none; >= 0 = first candidate stage index deferred until post-parse
+	bool			heatHazeDisqualified;					// true if multiple heatHaze stages or explicit refract seen
+	int				heatHazeOrigScrollU;
+	int				heatHazeOrigScrollV;
+	int				heatHazeOrigMagReg;
+	bool			heatHazeStageUsesFrost;
+	bool			heatHazeWasVertex;
+	char			heatHazeVertProg[64];
+	char			heatHazeFragProg[64];
 } mtrParsingData_t;
 
 idCVar r_forceSoundOpAmplitude( "r_forceSoundOpAmplitude", "0", CVAR_FLOAT, "Don't call into the sound system for amplitudes" );
+idCVar r_heatHazeUpgrade( "r_heatHazeUpgrade", "1", CVAR_RENDERER | CVAR_BOOL, "Auto-upgrade unmasked legacy heatHaze glass/water/ice stages to unified program refract (requires reloadDecls)" );
+
+static void ClassifyHeatHazeProgram( const idToken& token, bool& isSimple, bool& isMask, bool& isVertex, bool& isOther )
+{
+	if( !token.Icmp( "heatHaze.vfp" ) || !token.Icmp( "heatHaze" )
+			|| !token.Icmp( "heatHaze_smf.vfp" ) || !token.Icmp( "heatHaze_smf" ) )
+	{
+		isSimple = true;
+	}
+	else if( !token.Icmp( "heatHazeWithMask.vfp" ) || !token.Icmp( "heatHazeWithMask" ) )
+	{
+		isMask = true;
+	}
+	else if( !token.Icmp( "heatHazeWithMaskAndVertex.vfp" ) || !token.Icmp( "heatHazeWithMaskAndVertex" ) )
+	{
+		isVertex = true;
+	}
+	else
+	{
+		isOther = true;
+	}
+}
+
+static const char* ResolveLegacyHeatHazeShader( const char* name )
+{
+	if( !idStr::Icmp( name, "heatHaze_smf.vfp" ) || !idStr::Icmp( name, "heatHaze_smf" ) )
+	{
+		return "heatHaze.vfp";
+	}
+	return name;
+}
+
+static const float s_refractDefaults[4][4] =
+{
+	{ 1.5f, 0.0f, 0.5f, 1.0f },
+	{ 0.0f, 0.0f, 0.0f, 0.0f },
+	{ 0.0f, 0.0f, 0.0f, 0.0f },
+	{ 0.0f, 0.0f, 0.0f, 0.0f }
+};
+
+#if !defined( DMAP )
+static void CompileLegacyPostProgram( const char* matName, const char* vertProg, const char* fragProg, const char* usePushConstants, newShaderStage_t& stage )
+{
+	const idList<shaderMacro_t> macros = { { "USE_GPU_SKINNING", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants } };
+	if( vertProg != NULL && vertProg[0] != '\0' )
+	{
+		stage.vertexProgram = renderProgManager.FindShader( ResolveLegacyHeatHazeShader( vertProg ), SHADER_STAGE_VERTEX, "", macros, false );
+	}
+	if( fragProg != NULL && fragProg[0] != '\0' )
+	{
+		stage.fragmentProgram = renderProgManager.FindShader( ResolveLegacyHeatHazeShader( fragProg ), SHADER_STAGE_FRAGMENT, "", macros, false );
+	}
+	stage.glslProgram = renderProgManager.FindProgram( matName, stage.vertexProgram, stage.fragmentProgram, BINDING_LAYOUT_POST_PROCESS_INGAME );
+}
+#endif
 
 // ---- TRACK J ( bake prep, the owner's ruling 12 of 2026-12-03: "Sound-driven lights: bake them at a fixed level" ): the
 // value of every `sound` expression that has a sound emitter while a bake draws or traces, set by R_BakeBegin from
@@ -157,6 +230,7 @@ void idMaterial::CommonInit()
 	readsSceneCopy = false;		// TRACK J ( WP-J32 )
 	readsCurrentRender = false;
 	ssrBloodStage = false;		// TRACK K ( WP-K6 )
+	ssrGlassStage = false;		// Dedicated forward glass SSR
 	glowKey = GLOW_KEY_NONE;		// WP-J21
 	// ---- TRACK T ( WP-T2 ) ----
 	softParticleDistance = 0.0f;
@@ -195,7 +269,6 @@ void idMaterial::CommonInit()
 	dualLayer.diffuseMatrix[1].Set( 0.0f, 1.0f, 0.0f, 0.0f );
 	dualLayer.heightSharpness = 0.15f;
 	dualLayer.heightBias = 0.0f;
-	dualLayer.usePbrB = false;
 	dualLayer.hasRmaodB = false;
 	dualLayer.blendFromRed = false;
 	// ---- END WP-DL0 ----
@@ -217,6 +290,13 @@ void idMaterial::CommonInit()
 	transStrength = 0.0f;
 	transThickness = 0.0f;
 	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-BC7-SLOTS ( Stage 2 ) ----
+	diffuseSlotMode = DIFFUSE_SLOT_NONE;
+	specGSlotMode = SPEC_G_SLOT_METALLIC;
+	metallicOverride = -1.0f;
+	diffuseSlotParms.Zero();
+	specGSlotParms.Zero();
+	// ---- END WP-BC7-SLOTS ----
 	// ---- WP-J15 & WP-J25 ( Wave 4C ) ----
 	refractIsLiquid = false;
 	refractUsesFrost = false;
@@ -225,6 +305,23 @@ void idMaterial::CommonInit()
 	refractMirrorWidth = 0;
 	refractMirrorHeight = 0;
 	// ---- END WP-J15 & WP-J25 ----
+	memset( &glassPbrParms, 0, sizeof( glassPbrParms ) );
+	glassPbrParms.primaryStage = -1;
+	glassPbrParms.normalStageIndex = -1;
+	glassPbrParms.maskStageIndex = -1;
+	glassPbrParms.dirtStageIndex = -1;
+	glassPbrParms.tintStageIndex = -1;
+	glassPbrParms.slabThickness = 0.28f;
+	glassPbrParms.ior = 1.515f;
+	glassPbrParms.dispersion = 0.0f;
+	glassPbrParms.normalScale = 1.0f;
+	glassPbrParms.baseRoughness = 0.038f;
+	// ---- WP-SPRITE-FX ( Stage 4 ) ----
+	fxVolumeSpec = NULL;
+	// ---- END WP-SPRITE-FX ----
+	// ---- GX6: GPU fractal material ----
+	fractalDecl = NULL;
+	// ---- END GX6 ----
 
 	decalInfo.stayTime = 10000;
 	decalInfo.fadeTime = 4000;
@@ -312,6 +409,20 @@ void idMaterial::FreeData()
 	{
 		R_StaticFree( ops );
 		ops = NULL;
+	}
+	if( fxVolumeSpec != NULL )
+	{
+		Mem_Free( fxVolumeSpec );
+		fxVolumeSpec = NULL;
+	}
+	if( fractalDecl != NULL )
+	{
+		if( fractalDecl->zero == 0 && fractalDecl->stageIndex != 0xFFFF )
+		{
+			s_LoadedFractalMaterials.fetch_sub( 1, std::memory_order_relaxed );
+		}
+		Mem_Free( fractalDecl );
+		fractalDecl = NULL;
 	}
 	dmapArgs.Clear();
 }
@@ -567,7 +678,7 @@ static infoParm_t	infoParms[] =
 	// mirrors, or autosprites
 	{"noFragment",	0,	SURF_NOFRAGMENT,	0 },
 	{"occlusion",	0,	SURF_OCCLUSION,	0 },		// RB: surface becomes vis blocker in software depth buffer
-	{"shadowProxy",	0,	SURF_SHADOW_PROXY,	0 },		// WP-G2: shadow-only proxy surface
+	{"shadowProxy",	1,	SURF_SHADOW_PROXY,	0 },		// WP-G2: shadow-only proxy surface
 
 	{"slick",		0,	SURF_SLICK,		0 },
 	{"collision",	0,	SURF_COLLISION,	0 },
@@ -1306,7 +1417,7 @@ int idMaterial::NameToDstBlendMode( const idStr& name )
 idMaterial::ParseBlend
 ================
 */
-void idMaterial::ParseBlend( idLexer& src, shaderStage_t* stage )
+void idMaterial::ParseBlend( idLexer& src, shaderStage_t* stage, bool* explicitRmao )
 {
 	idToken token;
 	int		srcBlend, dstBlend;
@@ -1353,6 +1464,10 @@ void idMaterial::ParseBlend( idLexer& src, shaderStage_t* stage )
 	if( !token.Icmp( "specularmap" ) ||  !token.Icmp( "rmaomap" ) )
 	{
 		stage->lighting = SL_SPECULAR;
+		if( explicitRmao != NULL && !token.Icmp( "rmaomap" ) )
+		{
+			*explicitRmao = true;
+		}
 		return;
 	}
 
@@ -1909,7 +2024,14 @@ void idMaterial::ParseStage( idLexer& src, const textureRepeat_t trpDefault )
 		}
 	}
 	bool isRefractProgram = false;
+	bool isHeatHazeSimple = false;
+	bool isHeatHazeMask = false;
+	bool isHeatHazeVertex = false;
+	bool isOtherProgram = false;
+	idStr vertexProgName;
+	idStr fragmentProgName;
 	bool stageUsesFrost = false;
+	bool stageExplicitRmao = false;
 
 	ss = &pd->parseStages[numStages];
 	ts = &ss->texture;
@@ -1944,7 +2066,7 @@ void idMaterial::ParseStage( idLexer& src, const textureRepeat_t trpDefault )
 		// image options
 		if( !token.Icmp( "blend" ) )
 		{
-			ParseBlend( src, ss );
+			ParseBlend( src, ss, &stageExplicitRmao );
 			continue;
 		}
 
@@ -2457,10 +2579,6 @@ void idMaterial::ParseStage( idLexer& src, const textureRepeat_t trpDefault )
 			continue;
 		}
 
-#if !defined( DMAP )
-		const char* usePushConstants = renderProgManager.layoutTypeAttributes[BINDING_LAYOUT_POST_PROCESS_INGAME].pcEnabled ? "1" : "0";
-#endif
-
 		if( !token.Icmp( "program" ) )
 		{
 			if( src.ReadTokenOnLine( &token ) )
@@ -2469,14 +2587,12 @@ void idMaterial::ParseStage( idLexer& src, const textureRepeat_t trpDefault )
 				{
 					isRefractProgram = true;
 				}
-#if !defined( DMAP )
 				else
 				{
-					idList<shaderMacro_t> macros = { { "USE_GPU_SKINNING", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants } };
-					newStage.vertexProgram = renderProgManager.FindShader( token.c_str(), SHADER_STAGE_VERTEX, "", macros, false );
-					newStage.fragmentProgram = renderProgManager.FindShader( token.c_str(), SHADER_STAGE_FRAGMENT, "", macros, false );
+					ClassifyHeatHazeProgram( token, isHeatHazeSimple, isHeatHazeMask, isHeatHazeVertex, isOtherProgram );
+					vertexProgName = token;
+					fragmentProgName = token;
 				}
-#endif
 			}
 			continue;
 		}
@@ -2484,10 +2600,8 @@ void idMaterial::ParseStage( idLexer& src, const textureRepeat_t trpDefault )
 		{
 			if( src.ReadTokenOnLine( &token ) )
 			{
-#if !defined( DMAP )
-				idList<shaderMacro_t> macros = { { "USE_GPU_SKINNING", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants } };
-				newStage.fragmentProgram = renderProgManager.FindShader( token.c_str(), SHADER_STAGE_FRAGMENT, "", macros, false );
-#endif
+				ClassifyHeatHazeProgram( token, isHeatHazeSimple, isHeatHazeMask, isHeatHazeVertex, isOtherProgram );
+				fragmentProgName = token;
 			}
 			continue;
 		}
@@ -2495,10 +2609,8 @@ void idMaterial::ParseStage( idLexer& src, const textureRepeat_t trpDefault )
 		{
 			if( src.ReadTokenOnLine( &token ) )
 			{
-#if !defined( DMAP )
-				idList<shaderMacro_t> macros = { { "USE_GPU_SKINNING", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants } };
-				newStage.vertexProgram = renderProgManager.FindShader( token.c_str(), SHADER_STAGE_VERTEX, "", macros, false );
-#endif
+				ClassifyHeatHazeProgram( token, isHeatHazeSimple, isHeatHazeMask, isHeatHazeVertex, isOtherProgram );
+				vertexProgName = token;
 			}
 			continue;
 		}
@@ -2541,6 +2653,7 @@ void idMaterial::ParseStage( idLexer& src, const textureRepeat_t trpDefault )
 	// if we are using newStage, allocate a copy of it
 	if( isRefractProgram )
 	{
+		pd->heatHazeDisqualified = true;
 		if( refractStageIndex >= 0 )
 		{
 			common->Warning( "material '%s': duplicate 'program refract' stage ignored", GetName() );
@@ -2549,23 +2662,27 @@ void idMaterial::ParseStage( idLexer& src, const textureRepeat_t trpDefault )
 				Mem_Free( ss->stencilStage );
 				ss->stencilStage = NULL;
 			}
-			ClearStage( ss );
+			if( ts->cinematic != NULL )
+			{
+#if !defined( DMAP )
+				delete ts->cinematic;
+#endif
+				ts->cinematic = NULL;
+			}
+			memset( ss, 0, sizeof( *ss ) );
+			if( numStages < MAX_SHADER_STAGES )
+			{
+				pd->stageColorExplicit[numStages] = false;
+			}
 			return;
 		}
-		static const float refractDefaults[4][4] =
-		{
-			{ 1.5f, 0.0f, 0.5f, 1.0f },
-			{ 0.0f, 0.0f, 0.0f, 0.0f },
-			{ 0.0f, 0.0f, 0.0f, 0.0f },
-			{ 0.0f, 0.0f, 0.0f, 0.0f }
-		};
 		for( int p = 0; p < 4; p++ )
 		{
 			for( int k = 0; k < 4; k++ )
 			{
 				if( newStage.vertexParms[p][k] < 0 )
 				{
-					newStage.vertexParms[p][k] = GetExpressionConstant( refractDefaults[p][k] );
+					newStage.vertexParms[p][k] = GetExpressionConstant( s_refractDefaults[p][k] );
 				}
 			}
 		}
@@ -2597,8 +2714,11 @@ void idMaterial::ParseStage( idLexer& src, const textureRepeat_t trpDefault )
 		ss->newStage = ( newShaderStage_t* )Mem_Alloc( sizeof( newStage ), TAG_MATERIAL );
 		*( ss->newStage ) = newStage;
 	}
-	else if( newStage.fragmentProgram || newStage.vertexProgram )
+	else if( !vertexProgName.IsEmpty() || !fragmentProgName.IsEmpty() )
 	{
+		const int origScrollU = newStage.vertexParms[0][0];
+		const int origScrollV = newStage.vertexParms[0][1];
+		const int origMagReg = newStage.vertexParms[1][0];
 		for( int p = 0; p < newStage.numVertexParms; p++ )
 		{
 			for( int k = 0; k < 4; k++ )
@@ -2609,9 +2729,40 @@ void idMaterial::ParseStage( idLexer& src, const textureRepeat_t trpDefault )
 				}
 			}
 		}
+
+		const bool isGlassStageCandidate = ( GetSurfaceType() == SURFTYPE_GLASS ) || ( idStr::FindText( GetName(), "glass", false ) != -1 );
+		const bool hasNoMask = ( MAX_FRAGMENT_IMAGES > 2 && newStage.fragmentProgramImages[2] == NULL );
+		const bool deferHeatHaze = ( ( ( isHeatHazeSimple || isHeatHazeMask ) && !isHeatHazeVertex && hasNoMask )
+									 || ( ( isHeatHazeSimple || isHeatHazeMask || isHeatHazeVertex ) && isGlassStageCandidate ) )
+								   && !isOtherProgram
+								   && ss->lighting == SL_AMBIENT && !ss->hasAlphaTest && ss->stencilStage == NULL;
+		if( deferHeatHaze && !pd->heatHazeDisqualified && pd->heatHazeCandidateStage < 0 && refractStageIndex < 0 )
+		{
+			// Defer heatHaze -> refract decision until idMaterial::Parse finishes parsing all top-level keywords
+			// and stage sorting, avoiding eager FindShader loads and supporting clean !R_UseHiZ()/r_refract 0 fallback.
+			pd->heatHazeCandidateStage = numStages;
+			pd->heatHazeOrigScrollU = origScrollU;
+			pd->heatHazeOrigScrollV = origScrollV;
+			pd->heatHazeOrigMagReg = origMagReg;
+			pd->heatHazeStageUsesFrost = stageUsesFrost;
+			pd->heatHazeWasVertex = isHeatHazeVertex;
+			idStr::Copynz( pd->heatHazeVertProg, vertexProgName.c_str(), sizeof( pd->heatHazeVertProg ) );
+			idStr::Copynz( pd->heatHazeFragProg, fragmentProgName.c_str(), sizeof( pd->heatHazeFragProg ) );
+			newStage.vertexProgram = -1;
+			newStage.fragmentProgram = -1;
+			newStage.glslProgram = -1;
+		}
+		else
+		{
+			if( isHeatHazeSimple || isHeatHazeMask || isHeatHazeVertex )
+			{
+				pd->heatHazeDisqualified = true;
+			}
 #if !defined( DMAP )
-		newStage.glslProgram = renderProgManager.FindProgram( GetName(), newStage.vertexProgram, newStage.fragmentProgram, BINDING_LAYOUT_POST_PROCESS_INGAME );
+			const char* usePushConstants = renderProgManager.layoutTypeAttributes[BINDING_LAYOUT_POST_PROCESS_INGAME].pcEnabled ? "1" : "0";
+			CompileLegacyPostProgram( GetName(), vertexProgName.c_str(), fragmentProgName.c_str(), usePushConstants, newStage );
 #endif
+		}
 		ss->newStage = ( newShaderStage_t* )Mem_Alloc( sizeof( newStage ), TAG_MATERIAL );
 		*( ss->newStage ) = newStage;
 	}
@@ -2635,7 +2786,7 @@ void idMaterial::ParseStage( idLexer& src, const textureRepeat_t trpDefault )
 				{
 					td = TD_SPECULAR_PBR_RMAOD;
 				}
-				else if( idStr::FindText( imageName, "_rmao", false ) != -1 )
+				else if( stageExplicitRmao || idStr::FindText( imageName, "_rmao", false ) != -1 )
 				{
 					td = TD_SPECULAR_PBR_RMAO;
 				}
@@ -2649,6 +2800,16 @@ void idMaterial::ParseStage( idLexer& src, const textureRepeat_t trpDefault )
 		}
 	}
 
+	// ---- WP-BC7-SLOTS ( Stage 2 ): a lit diffuse stage of a diffuseSlot material keeps its linear .a mask in 4-channel
+	// BC7 under its own usage. alphaTest stages never do ( TD_COVERAGE owns their cutout and Parse rejects the slot when any
+	// stage carries alphaTest ); preScanDiffuseSlot handles post-stage `diffuseSlot` lines on first load, and Parse keeps
+	// the post-parse fixup for rejection edge cases ----
+	if( td == TD_DIFFUSE && ( diffuseSlotMode != DIFFUSE_SLOT_NONE || pd->preScanDiffuseSlot ) && !ss->hasAlphaTest )
+	{
+		td = TD_DIFFUSE_SLOT;
+	}
+	// ---- END WP-BC7-SLOTS ----
+
 	// create a new coverage stage on the fly - copy all data from the current stage
 	if( ( td == TD_DIFFUSE ) && ss->hasAlphaTest )
 	{
@@ -2658,6 +2819,9 @@ void idMaterial::ParseStage( idLexer& src, const textureRepeat_t trpDefault )
 
 		// copy it
 		*newCoverageStage = *ss;
+		newCoverageStage->newStage = NULL;
+		newCoverageStage->stencilStage = NULL;
+		newCoverageStage->texture.cinematic = NULL;
 
 		// toggle alphatest off for the current stage so it doesn't get called during the depth fill pass
 		ss->hasAlphaTest = false;
@@ -2703,6 +2867,10 @@ void idMaterial::ParseStage( idLexer& src, const textureRepeat_t trpDefault )
 		{
 			ts->image = globalImages->defaultImage;
 		}
+	}
+	else if( ts->texgen == TG_REFLECT_CUBE2 )
+	{
+		ts->image = globalImages->whiteImage;
 	}
 	else if( !ts->cinematic && !ts->dynamic && !ss->newStage )
 	{
@@ -2944,6 +3112,15 @@ void idMaterial::SortInteractionStages()
 					{
 						refractStageIndex = ( short )k;
 					}
+
+					if( pd->heatHazeCandidateStage == k )
+					{
+						pd->heatHazeCandidateStage = k + 1;
+					}
+					else if( pd->heatHazeCandidateStage == k + 1 )
+					{
+						pd->heatHazeCandidateStage = k;
+					}
 				}
 			}
 		}
@@ -3007,6 +3184,753 @@ static bool ReadOptionalClampedFloatOnLine( idLexer& src, const char* matName, c
 	return true;
 }
 // ---- END WP-SLOT & WP-J16 ----
+
+// ---- WP-BC7-SLOTS ( Stage 2 ): .mtr colours are authored in sRGB ( like a colour picker's 0 .. 1 ) and turned into the
+// linear RGB the shaders blend with once, here, at parse time: the exact sRGB EOTF on [0, 1] ----
+static float R_MaterialColorSRGBToLinear( float c )
+{
+	c = idMath::ClampFloat( 0.0f, 1.0f, c );
+	return ( c <= 0.04045f ) ? ( c * ( 1.0f / 12.92f ) ) : idMath::Pow( ( c + 0.055f ) * ( 1.0f / 1.055f ), 2.4f );
+}
+
+// the mandatory sRGB "r g b" of diffuseSlot tint / wear and specSlot sheen, as linear RGB; false ( nothing written ) when
+// one is missing or not a number
+static bool ReadMaterialColorSRGBOnLine( idLexer& src, const char* matName, const char* keyName, idVec3& outLinear )
+{
+	float rgb[3] = { 0.0f, 0.0f, 0.0f };
+	const char* names[3] = { "r", "g", "b" };
+	for( int k = 0; k < 3; k++ )
+	{
+		if( !ReadOptionalClampedFloatOnLine( src, matName, keyName, names[k], 0.0f, 1.0f, rgb[k] ) )
+		{
+			return false;
+		}
+	}
+	outLinear.Set( R_MaterialColorSRGBToLinear( rgb[0] ), R_MaterialColorSRGBToLinear( rgb[1] ), R_MaterialColorSRGBToLinear( rgb[2] ) );
+	return true;
+}
+
+// a keyword line read in full: anything left on it ( a misspelt parm, a word where a number goes ) is reported and dropped,
+// so it never reads as the next keyword
+static void DrainMaterialLineWarnTrailing( idLexer& src, const char* matName, const char* keyName )
+{
+	idToken tok;
+	if( !src.ReadTokenOnLine( &tok ) )
+	{
+		return;
+	}
+	if( tok == "{" || tok == "}" )
+	{
+		src.UnreadToken( &tok );
+		return;
+	}
+	common->Warning( "material '%s': unexpected '%s' after %s; rest of line ignored", matName, tok.c_str(), keyName );
+	DrainMaterialLine( src );
+}
+
+// 12-bit unsigned quantisation of a 0 .. 1 value, for the exact-in-float pairs of rpDiffuseSlotParms.w / rpSpecGParms.xy
+static uint32 R_MaterialSlotQuant12( float v, float maxQ )
+{
+	return ( uint32 )idMath::Ftoi( idMath::ClampFloat( 0.0f, 1.0f, v ) * maxQ + 0.5f );
+}
+// ---- END WP-BC7-SLOTS ----
+
+// ---- WP-SPRITE-FX ( Stage 4 ): material decl parsing for fxSprite / fxBottom / fxTop / fxBlend ----
+static fxVolumeSpec_t* R_EnsureFxVolumeSpec( fxVolumeSpec_t*& spec )
+{
+	if( spec == NULL )
+	{
+		spec = ( fxVolumeSpec_t* )Mem_Alloc( sizeof( fxVolumeSpec_t ), TAG_MATERIAL );
+		R_InitDefaultFxVolumeSpec( *spec );
+	}
+	return spec;
+}
+
+static bool R_ParseFxSpriteLine( idLexer& src, const char* matName, fxVolumeSpec_t& spec )
+{
+	idToken tok;
+	if( !src.ReadTokenOnLine( &tok ) )
+	{
+		common->Warning( "material '%s': 'fxSprite' missing image path; ignored", matName );
+		return false;
+	}
+	if( tok == "{" || tok == "}" )
+	{
+		src.UnreadToken( &tok );
+		common->Warning( "material '%s': 'fxSprite' missing image path; ignored", matName );
+		return false;
+	}
+	src.UnreadToken( &tok );
+	const idStr imgName = R_ParsePastImageProgram( src );
+	spec.spriteImage = globalImages->ImageFromFile( imgName.c_str(), TF_DEFAULT, TR_CLAMP, TD_DIFFUSE_SLOT );
+
+	bool hasExplicitFrames = false;
+	while( src.ReadTokenOnLine( &tok ) )
+	{
+		if( tok == "{" || tok == "}" )
+		{
+			src.UnreadToken( &tok );
+			break;
+		}
+		if( !tok.Icmp( "cols" ) )
+		{
+			float v = ( float )spec.cols;
+			if( ReadOptionalClampedFloatOnLine( src, matName, "fxSprite", "cols", 1.0f, 64.0f, v ) )
+			{
+				spec.cols = idMath::ClampInt( 1, 64, idMath::Ftoi( v + 0.5f ) );
+			}
+		}
+		else if( !tok.Icmp( "rows" ) )
+		{
+			float v = ( float )spec.rows;
+			if( ReadOptionalClampedFloatOnLine( src, matName, "fxSprite", "rows", 1.0f, 64.0f, v ) )
+			{
+				spec.rows = idMath::ClampInt( 1, 64, idMath::Ftoi( v + 0.5f ) );
+			}
+		}
+		else if( !tok.Icmp( "frames" ) )
+		{
+			float v = ( float )spec.frameCount;
+			if( ReadOptionalClampedFloatOnLine( src, matName, "fxSprite", "frames", 1.0f, 4096.0f, v ) )
+			{
+				spec.frameCount = Max( 1, idMath::Ftoi( v + 0.5f ) );
+				hasExplicitFrames = true;
+			}
+		}
+		else if( !tok.Icmp( "fps" ) )
+		{
+			ReadOptionalClampedFloatOnLine( src, matName, "fxSprite", "fps", -240.0f, 240.0f, spec.fps );
+		}
+		else if( !tok.Icmp( "phase" ) )
+		{
+			ReadOptionalClampedFloatOnLine( src, matName, "fxSprite", "phase", -4096.0f, 4096.0f, spec.phase );
+		}
+		else if( !tok.Icmp( "mode" ) )
+		{
+			idToken modeTok;
+			if( !src.ReadTokenOnLine( &modeTok ) )
+			{
+				common->Warning( "material '%s': fxSprite 'mode' missing argument", matName );
+			}
+			else if( !modeTok.Icmp( "loop" ) )
+			{
+				spec.playMode = FX_PLAY_LOOP;
+			}
+			else if( !modeTok.Icmp( "pingpong" ) )
+			{
+				spec.playMode = FX_PLAY_PINGPONG;
+			}
+			else if( !modeTok.Icmp( "once" ) )
+			{
+				spec.playMode = FX_PLAY_ONCE;
+			}
+			else if( !modeTok.Icmp( "shaderParm" ) )
+			{
+				spec.playMode = FX_PLAY_SHADERVAR;
+			}
+			else
+			{
+				common->Warning( "material '%s': unknown fxSprite mode '%s'", matName, modeTok.c_str() );
+			}
+		}
+		else if( !tok.Icmp( "parm" ) )
+		{
+			float v = ( float )spec.scrubParm;
+			if( ReadOptionalClampedFloatOnLine( src, matName, "fxSprite", "parm", 0.0f, 7.0f, v ) )
+			{
+				spec.scrubParm = idMath::ClampInt( 0, 7, idMath::Ftoi( v + 0.5f ) );
+			}
+		}
+		else if( !tok.Icmp( "crossfade" ) )
+		{
+			float v = spec.crossFade ? 1.0f : 0.0f;
+			if( ReadOptionalClampedFloatOnLine( src, matName, "fxSprite", "crossfade", 0.0f, 1.0f, v ) )
+			{
+				spec.crossFade = ( v >= 0.5f );
+			}
+			else
+			{
+				spec.crossFade = true;
+			}
+		}
+		else if( !tok.Icmp( "size" ) || !tok.Icmp( "spriteSize" ) )
+		{
+			float sx = spec.spriteSize.x, sy = spec.spriteSize.y;
+			if( ReadOptionalClampedFloatOnLine( src, matName, "fxSprite", "size x", 0.01f, 64.0f, sx )
+					&& ReadOptionalClampedFloatOnLine( src, matName, "fxSprite", "size y", 0.01f, 64.0f, sy ) )
+			{
+				spec.spriteSize.Set( sx, sy );
+			}
+		}
+		else
+		{
+			common->Warning( "material '%s': unknown fxSprite option '%s'; ignored", matName, tok.c_str() );
+		}
+	}
+
+	const int maxFrames = spec.cols * spec.rows;
+	spec.frameCount = hasExplicitFrames ? idMath::ClampInt( 1, maxFrames, spec.frameCount ) : maxFrames;
+	return true;
+}
+
+static bool R_ParseFxLayerLine( idLexer& src, const char* matName, const char* keyName, fxLayerSpec_t& layer )
+{
+	idToken tok;
+	if( !src.ReadTokenOnLine( &tok ) )
+	{
+		common->Warning( "material '%s': '%s' missing type (none | grade | heatHaze | refraction); ignored", matName, keyName );
+		return false;
+	}
+	if( tok == "{" || tok == "}" )
+	{
+		src.UnreadToken( &tok );
+		common->Warning( "material '%s': '%s' missing type; ignored", matName, keyName );
+		return false;
+	}
+
+	fxLayerType_t parsedType = FX_LAYER_NONE;
+	if( !tok.Icmp( "none" ) )
+	{
+		parsedType = FX_LAYER_NONE;
+	}
+	else if( !tok.Icmp( "grade" ) )
+	{
+		parsedType = FX_LAYER_GRADE;
+	}
+	else if( !tok.Icmp( "heatHaze" ) )
+	{
+		parsedType = FX_LAYER_HEATHAZE;
+	}
+	else if( !tok.Icmp( "refraction" ) )
+	{
+		parsedType = FX_LAYER_REFRACTION;
+	}
+	else
+	{
+		common->Warning( "material '%s': unknown %s type '%s'; ignored", matName, keyName, tok.c_str() );
+		DrainMaterialLine( src );
+		return false;
+	}
+
+	R_InitDefaultFxLayerSpec( layer );
+	layer.type = parsedType;
+	idStr mapName;
+
+	while( src.ReadTokenOnLine( &tok ) )
+	{
+		if( tok == "{" || tok == "}" )
+		{
+			src.UnreadToken( &tok );
+			break;
+		}
+		if( !tok.Icmp( "map" ) )
+		{
+			idToken pathTok;
+			if( !src.ReadTokenOnLine( &pathTok ) || pathTok == "{" || pathTok == "}" )
+			{
+				if( pathTok == "{" || pathTok == "}" )
+				{
+					src.UnreadToken( &pathTok );
+				}
+				common->Warning( "material '%s': %s 'map' missing image path", matName, keyName );
+			}
+			else
+			{
+				src.UnreadToken( &pathTok );
+				mapName = R_ParsePastImageProgram( src );
+			}
+		}
+		else if( !tok.Icmp( "feed" ) )
+		{
+			idToken feedTok;
+			if( !src.ReadTokenOnLine( &feedTok ) )
+			{
+				common->Warning( "material '%s': %s 'feed' missing channel", matName, keyName );
+			}
+			else if( !feedTok.Icmp( "rgba" ) )
+			{
+				layer.feed = FX_FEED_RGBA;
+			}
+			else if( !feedTok.Icmp( "basecolor" ) || !feedTok.Icmp( "basecolor_rgb" ) )
+			{
+				layer.feed = FX_FEED_BASECOLOR_RGB;
+			}
+			else if( !feedTok.Icmp( "basecolor_a" ) )
+			{
+				layer.feed = FX_FEED_BASECOLOR_A;
+			}
+			else if( !feedTok.Icmp( "normal" ) )
+			{
+				layer.feed = FX_FEED_NORMAL;
+			}
+			else if( !feedTok.Icmp( "roughness" ) )
+			{
+				layer.feed = FX_FEED_ROUGHNESS;
+			}
+			else if( !feedTok.Icmp( "metallic" ) )
+			{
+				layer.feed = FX_FEED_METALLIC;
+			}
+			else if( !feedTok.Icmp( "ao" ) )
+			{
+				layer.feed = FX_FEED_AO;
+			}
+			else if( !feedTok.Icmp( "slot_a" ) )
+			{
+				layer.feed = FX_FEED_SLOT_A;
+			}
+			else if( !feedTok.Icmp( "emissive" ) )
+			{
+				layer.feed = FX_FEED_EMISSIVE;
+			}
+			else
+			{
+				common->Warning( "material '%s': unknown %s feed '%s'", matName, keyName, feedTok.c_str() );
+			}
+		}
+		else if( !tok.Icmp( "size" ) || !tok.Icmp( "spriteSize" ) )
+		{
+			float sx = layer.size.x, sy = layer.size.y;
+			if( ReadOptionalClampedFloatOnLine( src, matName, keyName, "size x", 0.01f, 64.0f, sx )
+					&& ReadOptionalClampedFloatOnLine( src, matName, keyName, "size y", 0.01f, 64.0f, sy ) )
+			{
+				layer.size.Set( sx, sy );
+			}
+		}
+		else if( !tok.Icmp( "scroll" ) )
+		{
+			float su = layer.scroll.x, sv = layer.scroll.y;
+			if( ReadOptionalClampedFloatOnLine( src, matName, keyName, "scroll u", -64.0f, 64.0f, su )
+					&& ReadOptionalClampedFloatOnLine( src, matName, keyName, "scroll v", -64.0f, 64.0f, sv ) )
+			{
+				layer.scroll.Set( su, sv );
+			}
+		}
+		else if( !tok.Icmp( "distort" ) )
+		{
+			if( ReadOptionalClampedFloatOnLine( src, matName, keyName, "distort strength", -16.0f, 16.0f, layer.distortStrength ) )
+			{
+				ReadOptionalClampedFloatOnLine( src, matName, keyName, "distort freq", 0.01f, 64.0f, layer.distortFreq );
+			}
+		}
+		else if( !tok.Icmp( "exposure" ) )
+		{
+			ReadOptionalClampedFloatOnLine( src, matName, keyName, "exposure", -8.0f, 8.0f, layer.exposure );
+		}
+		else if( !tok.Icmp( "contrast" ) )
+		{
+			ReadOptionalClampedFloatOnLine( src, matName, keyName, "contrast", 0.0f, 4.0f, layer.contrast );
+		}
+		else if( !tok.Icmp( "saturation" ) )
+		{
+			ReadOptionalClampedFloatOnLine( src, matName, keyName, "saturation", 0.0f, 4.0f, layer.saturation );
+		}
+		else if( !tok.Icmp( "hue" ) )
+		{
+			ReadOptionalClampedFloatOnLine( src, matName, keyName, "hue", -360.0f, 360.0f, layer.hue );
+		}
+		else if( !tok.Icmp( "curves" ) )
+		{
+			float lift = layer.curve.x, gamma = layer.curve.y, gain = layer.curve.z;
+			if( ReadOptionalClampedFloatOnLine( src, matName, keyName, "curves lift", -1.0f, 1.0f, lift )
+					&& ReadOptionalClampedFloatOnLine( src, matName, keyName, "curves gamma", 0.1f, 4.0f, gamma )
+					&& ReadOptionalClampedFloatOnLine( src, matName, keyName, "curves gain", 0.0f, 4.0f, gain ) )
+			{
+				layer.curve.Set( lift, gamma, gain );
+			}
+		}
+		else
+		{
+			common->Warning( "material '%s': unknown %s option '%s'; ignored", matName, keyName, tok.c_str() );
+		}
+	}
+
+	if( !mapName.IsEmpty() )
+	{
+		textureUsage_t usage = TD_DIFFUSE_SLOT;
+		switch( layer.feed )
+		{
+			case FX_FEED_NORMAL:
+				usage = TD_BUMP;
+				break;
+			case FX_FEED_ROUGHNESS:
+			case FX_FEED_METALLIC:
+			case FX_FEED_AO:
+				usage = TD_SPECULAR_PBR_RMAO;
+				break;
+			case FX_FEED_SLOT_A:
+				usage = TD_SPECULAR_PBR_RMAOD;
+				break;
+			case FX_FEED_BASECOLOR_RGB:
+				usage = TD_DIFFUSE;
+				break;
+			case FX_FEED_BASECOLOR_A:
+			case FX_FEED_RGBA:
+			case FX_FEED_EMISSIVE:
+			default:
+				usage = TD_DIFFUSE_SLOT;
+				break;
+		}
+		layer.image = globalImages->ImageFromFile( mapName.c_str(), TF_DEFAULT, TR_REPEAT, usage );
+	}
+	return true;
+}
+
+static bool R_ParseFxBlendLine( idLexer& src, const char* matName, fxVolumeSpec_t& spec )
+{
+	idToken tok;
+	if( !src.ReadTokenOnLine( &tok ) )
+	{
+		common->Warning( "material '%s': 'fxBlend' missing mode (add | subtract | overlay | addsub); ignored", matName );
+		return false;
+	}
+	if( tok == "{" || tok == "}" )
+	{
+		src.UnreadToken( &tok );
+		common->Warning( "material '%s': 'fxBlend' missing mode; ignored", matName );
+		return false;
+	}
+	if( !tok.Icmp( "add" ) )
+	{
+		spec.blendMode = FX_BLEND_ADD;
+	}
+	else if( !tok.Icmp( "subtract" ) )
+	{
+		spec.blendMode = FX_BLEND_SUBTRACT;
+	}
+	else if( !tok.Icmp( "overlay" ) )
+	{
+		spec.blendMode = FX_BLEND_OVERLAY;
+	}
+	else if( !tok.Icmp( "addsub" ) )
+	{
+		spec.blendMode = FX_BLEND_ADDSUB;
+	}
+	else
+	{
+		common->Warning( "material '%s': unknown fxBlend mode '%s'; ignored", matName, tok.c_str() );
+		DrainMaterialLine( src );
+		return false;
+	}
+
+	while( src.ReadTokenOnLine( &tok ) )
+	{
+		if( tok == "{" || tok == "}" )
+		{
+			src.UnreadToken( &tok );
+			break;
+		}
+		if( !tok.Icmp( "opacity" ) )
+		{
+			ReadOptionalClampedFloatOnLine( src, matName, "fxBlend", "opacity", 0.0f, 1.0f, spec.opacity );
+		}
+		else if( !tok.Icmp( "topWarpsBottom" ) )
+		{
+			ReadOptionalClampedFloatOnLine( src, matName, "fxBlend", "topWarpsBottom", 0.0f, 2.0f, spec.topWarpsBottom );
+		}
+		else if( !tok.Icmp( "depthFeather" ) )
+		{
+			ReadOptionalClampedFloatOnLine( src, matName, "fxBlend", "depthFeather", 0.0f, 1024.0f, spec.depthFeather );
+		}
+		else if( !tok.Icmp( "edgeFeather" ) )
+		{
+			ReadOptionalClampedFloatOnLine( src, matName, "fxBlend", "edgeFeather", 0.0f, 0.5f, spec.edgeFeather );
+		}
+		else if( !tok.Icmp( "billboard" ) )
+		{
+			float v = spec.billboard ? 1.0f : 0.0f;
+			if( ReadOptionalClampedFloatOnLine( src, matName, "fxBlend", "billboard", 0.0f, 1.0f, v ) )
+			{
+				spec.billboard = ( v >= 0.5f );
+			}
+			else
+			{
+				spec.billboard = true;
+			}
+		}
+		else
+		{
+			common->Warning( "material '%s': unknown fxBlend option '%s'; ignored", matName, tok.c_str() );
+		}
+	}
+	return true;
+}
+
+// ---- GX6: GPU procedural fractal material declaration parser ----
+static bool R_ReadStrictLiteralFloatOnLine( idLexer& src, float& outVal )
+{
+	idToken tok;
+	if( !src.ReadTokenOnLine( &tok ) )
+	{
+		return false;
+	}
+	if( tok == "{" || tok == "}" )
+	{
+		src.UnreadToken( &tok );
+		return false;
+	}
+	float sign = 1.0f;
+	if( tok.type == TT_PUNCTUATION && ( tok == "-" || tok == "+" ) )
+	{
+		sign = ( tok == "-" ) ? -1.0f : 1.0f;
+		if( !src.ReadTokenOnLine( &tok ) )
+		{
+			return false;
+		}
+		if( tok == "{" || tok == "}" )
+		{
+			src.UnreadToken( &tok );
+			return false;
+		}
+	}
+	if( tok.type != TT_NUMBER )
+	{
+		return false;
+	}
+	const float v = sign * tok.GetFloatValue();
+	if( !( v == v ) || v > 1e9f || v < -1e9f )
+	{
+		return false;
+	}
+	outVal = v;
+	return true;
+}
+
+static bool R_ReadStrictLiteralIntOnLine( idLexer& src, int& outVal )
+{
+	float f = 0.0f;
+	if( !R_ReadStrictLiteralFloatOnLine( src, f ) )
+	{
+		return false;
+	}
+	const float r = floorf( f + 0.5f );
+	if( fabsf( f - r ) > 1e-5f )
+	{
+		return false;
+	}
+	outVal = ( int )r;
+	return true;
+}
+
+static int R_QuantizeQ12RoundEven( double v )
+{
+	const double scaled = v * 4096.0;
+	const double f = floor( scaled );
+	const double frac = scaled - f;
+	int64 q = ( int64 )f;
+	if( frac > 0.5 || ( frac == 0.5 && ( q & 1LL ) != 0 ) )
+	{
+		q++;
+	}
+	if( q < -32768LL )
+	{
+		q = -32768LL;
+	}
+	if( q > 32767LL )
+	{
+		q = 32767LL;
+	}
+	return ( int )q;
+}
+
+static void R_ParseFractalMapLine( idLexer& src, const char* matName, fractalDecl_t*& decl )
+{
+	if( decl != NULL )
+	{
+		if( decl->zero == 0 )
+		{
+			common->Warning( "material '%s': duplicate 'fractalMap' ignored", matName );
+			decl->zero = 1;
+		}
+		DrainMaterialLine( src );
+		return;
+	}
+
+	auto rejectLine = [&]( const char* reason )
+	{
+		common->Warning( "material '%s': invalid 'fractalMap' (%s); ignored", matName, reason );
+		DrainMaterialLine( src );
+		decl = ( fractalDecl_t* )Mem_Alloc( sizeof( fractalDecl_t ), TAG_MATERIAL );
+		memset( decl, 0, sizeof( fractalDecl_t ) );
+		decl->stageIndex = 0xFFFF;
+		decl->zero = 1;
+	};
+
+	idToken modeTok;
+	if( !src.ReadTokenOnLine( &modeTok ) || modeTok == "{" || modeTok == "}" )
+	{
+		if( modeTok == "{" || modeTok == "}" )
+		{
+			src.UnreadToken( &modeTok );
+		}
+		rejectLine( "missing mode (julia | mandelbrot)" );
+		return;
+	}
+
+	fractalDecl_t parsed = {};
+	parsed.stageIndex = 0xFFFF;
+	parsed.zero = 0;
+
+	if( !modeTok.Icmp( "julia" ) )
+	{
+		parsed.mode = FRACTAL_MODE_JULIA;
+		float ax = 0.0f, ay = 0.0f, bx = 0.0f, by = 0.0f;
+		int periodMs = 0;
+		if( !R_ReadStrictLiteralFloatOnLine( src, ax ) ||
+				!R_ReadStrictLiteralFloatOnLine( src, ay ) ||
+				!R_ReadStrictLiteralFloatOnLine( src, bx ) ||
+				!R_ReadStrictLiteralFloatOnLine( src, by ) ||
+				!R_ReadStrictLiteralIntOnLine( src, periodMs ) )
+		{
+			rejectLine( "expected: julia Ax Ay Bx By periodMs iterations palette [centerX centerY halfSpan]" );
+			return;
+		}
+		const int qax = R_QuantizeQ12RoundEven( ( double )ax );
+		const int qay = R_QuantizeQ12RoundEven( ( double )ay );
+		const int qbx = R_QuantizeQ12RoundEven( ( double )bx );
+		const int qby = R_QuantizeQ12RoundEven( ( double )by );
+		if( qax < -4096 || qax > 4096 || qay < -4096 || qay > 4096 ||
+				qbx < -4096 || qbx > 4096 || qby < -4096 || qby > 4096 )
+		{
+			rejectLine( "Julia endpoints must be in [-1, 1]" );
+			return;
+		}
+		if( periodMs != 0 && ( periodMs < 200 || periodMs > 60000 || ( periodMs % 200 ) != 0 ) )
+		{
+			rejectLine( "periodMs must be 0 or a multiple of 200 in [200, 60000]" );
+			return;
+		}
+		parsed.a[0] = ( int16 )qax;
+		parsed.a[1] = ( int16 )qay;
+		if( periodMs == 0 )
+		{
+			parsed.b[0] = parsed.a[0];
+			parsed.b[1] = parsed.a[1];
+			parsed.periodMs = 0;
+		}
+		else if( qbx == qax && qby == qay )
+		{
+			parsed.b[0] = parsed.a[0];
+			parsed.b[1] = parsed.a[1];
+			parsed.periodMs = 0;
+		}
+		else
+		{
+			parsed.b[0] = ( int16 )qbx;
+			parsed.b[1] = ( int16 )qby;
+			parsed.periodMs = ( uint16 )periodMs;
+		}
+	}
+	else if( !modeTok.Icmp( "mandelbrot" ) )
+	{
+		parsed.mode = FRACTAL_MODE_MANDELBROT;
+		parsed.a[0] = 0;
+		parsed.a[1] = 0;
+		parsed.b[0] = 0;
+		parsed.b[1] = 0;
+		parsed.periodMs = 0;
+	}
+	else
+	{
+		rejectLine( "unknown mode (expected julia or mandelbrot)" );
+		return;
+	}
+
+	int iterations = 0;
+	if( !R_ReadStrictLiteralIntOnLine( src, iterations ) || iterations < 1 || iterations > 32 )
+	{
+		rejectLine( "iterations must be an integer in [1, 32]" );
+		return;
+	}
+	parsed.iterations = ( byte )iterations;
+
+	idToken palTok;
+	if( !src.ReadTokenOnLine( &palTok ) || palTok == "{" || palTok == "}" )
+	{
+		if( palTok == "{" || palTok == "}" )
+		{
+			src.UnreadToken( &palTok );
+		}
+		rejectLine( "missing palette (ember | mono)" );
+		return;
+	}
+	if( !palTok.Icmp( "ember" ) )
+	{
+		parsed.palette = FRACTAL_PALETTE_EMBER;
+	}
+	else if( !palTok.Icmp( "mono" ) )
+	{
+		parsed.palette = FRACTAL_PALETTE_MONO;
+	}
+	else
+	{
+		rejectLine( "unknown palette (expected ember or mono)" );
+		return;
+	}
+
+	// Default complex viewport
+	int qcx = ( parsed.mode == FRACTAL_MODE_MANDELBROT ) ? -2048 : 0;
+	int qcy = 0;
+	int qhs = 6144; // 1.5 in Q12
+
+	idToken optTok;
+	if( src.ReadTokenOnLine( &optTok ) )
+	{
+		if( optTok == "{" || optTok == "}" )
+		{
+			src.UnreadToken( &optTok );
+		}
+		else
+		{
+			src.UnreadToken( &optTok );
+			float cx = 0.0f, cy = 0.0f, hs = 0.0f;
+			if( !R_ReadStrictLiteralFloatOnLine( src, cx ) ||
+					!R_ReadStrictLiteralFloatOnLine( src, cy ) ||
+					!R_ReadStrictLiteralFloatOnLine( src, hs ) )
+			{
+				rejectLine( "optional view triple requires centerX centerY halfSpan" );
+				return;
+			}
+			qcx = R_QuantizeQ12RoundEven( ( double )cx );
+			qcy = R_QuantizeQ12RoundEven( ( double )cy );
+			qhs = R_QuantizeQ12RoundEven( ( double )hs );
+			if( qcx < -8192 || qcx > 8192 || qcy < -8192 || qcy > 8192 )
+			{
+				rejectLine( "center components must be in [-2, 2]" );
+				return;
+			}
+			if( qhs < 16 || qhs > 8192 )
+			{
+				rejectLine( "halfSpan must quantize to [16, 8192] Q12 ([1/256, 2.0])" );
+				return;
+			}
+		}
+	}
+
+	// Reject trailing tokens on the same line
+	idToken extraTok;
+	if( src.ReadTokenOnLine( &extraTok ) )
+	{
+		if( extraTok == "{" || extraTok == "}" )
+		{
+			src.UnreadToken( &extraTok );
+		}
+		else
+		{
+			rejectLine( "unexpected trailing token" );
+			return;
+		}
+	}
+
+	parsed.center[0] = ( int16 )qcx;
+	parsed.center[1] = ( int16 )qcy;
+	parsed.halfSpan = ( uint16 )qhs;
+
+	decl = ( fractalDecl_t* )Mem_Alloc( sizeof( fractalDecl_t ), TAG_MATERIAL );
+	*decl = parsed;
+}
+// ---- END GX6 ----
+// ---- END WP-SPRITE-FX ----
 
 /*
 =================
@@ -3544,6 +4468,199 @@ void idMaterial::ParseMaterial( idLexer& src )
 			continue;
 		}
 		// ---- END WP-SLOT ----
+		// ---- WP-BC7-SLOTS ( Stage 2 ): blanket metallic, BaseColor.a diffuseSlot & RMAO.g specSlot ( Material.h has the
+		// 3-slot channel block ). Colours r g b are sRGB 0 .. 1 ( as a colour picker shows them ) and stored linear;
+		// every float is clamped with a warning; a missing mandatory parm warns and ignores the whole line.
+		//   metallic <0..1>
+		//     Blanket scalar metalness; required when using specSlot sheen|sss|clearcoat on metallic surfaces ( car paint,
+		//     dusty cast iron, lacquered brass ). Also overrides .g if used with specSlot metallic.
+		//   diffuseSlot <none | tint r g b [str] | wear r g b [roughShift] [str] | retroreflective>
+		//     Requires BC7 source diffuse ( !YCoCg ); tint / wear modify albedo ( and wear raw roughness ) before the
+		//     metallic F0 split and Specular AA. diffuseSlot retroreflective requires retroreflective on the material.
+		//     Defaults: tint str 1.0; wear roughShift +0.35 ( -1 .. 1 ), str 1.0. Rejected on alphaTest materials.
+		//   specSlot <metallic | sheen r g b [rough] [str] | sss [str] [bleed] | clearcoat [str] [rough]>
+		//     specSlot sss allows combining SSS on .g with POM/offset on .a; conflicts with slot sss ( warn and keep
+		//     slot sss, likewise subsurface / body transmission ). Defaults: sheen rough 0.5 ( 0.05 .. 1 ), str 1.0;
+		//     sss str 1.0, bleed 0.3; clearcoat str 1.0, rough 0.08 ( 0.045 .. 1 ).
+		//     A sheen / sss / clearcoat strength of 0 stays that mode: spec.g is still not metalness.
+		// Parse re-checks all three against the final material ( translucent, unlit, dual-layer, decal normals, refract,
+		// no diffuse / specular stage ) ----
+		else if( !token.Icmp( "metallic" ) )
+		{
+			float metal = 0.0f;
+			if( !ReadOptionalClampedFloatOnLine( src, GetName(), "metallic", "value", 0.0f, 1.0f, metal ) )
+			{
+				common->Warning( "material '%s': 'metallic' expects a number in 0 .. 1; ignored", GetName() );
+				DrainMaterialLine( src );
+				continue;
+			}
+			metallicOverride = metal;
+			DrainMaterialLineWarnTrailing( src, GetName(), "metallic" );
+			continue;
+		}
+		else if( !token.Icmp( "diffuseSlot" ) )
+		{
+			if( !src.ReadTokenOnLine( &token ) )
+			{
+				common->Warning( "material '%s': 'diffuseSlot' missing mode ( none | tint | wear | retroreflective ); ignored", GetName() );
+				continue;
+			}
+			if( !token.Icmp( "none" ) )
+			{
+				diffuseSlotMode = DIFFUSE_SLOT_NONE;
+				diffuseSlotParms.Zero();
+				DrainMaterialLineWarnTrailing( src, GetName(), "diffuseSlot none" );
+			}
+			else if( !token.Icmp( "tint" ) )
+			{
+				idVec3 tintLinear;
+				if( !ReadMaterialColorSRGBOnLine( src, GetName(), "diffuseSlot tint", tintLinear ) )
+				{
+					common->Warning( "material '%s': 'diffuseSlot tint' expects r g b ( sRGB 0 .. 1 ) [strength]; ignored", GetName() );
+					DrainMaterialLine( src );
+					continue;
+				}
+				float strength = 1.0f;
+				ReadOptionalClampedFloatOnLine( src, GetName(), "diffuseSlot tint", "strength", 0.0f, 1.0f, strength );
+				diffuseSlotMode = DIFFUSE_SLOT_TINT;
+				diffuseSlotParms.Set( tintLinear.x, tintLinear.y, tintLinear.z, strength );
+				DrainMaterialLineWarnTrailing( src, GetName(), "diffuseSlot tint" );
+			}
+			else if( !token.Icmp( "wear" ) )
+			{
+				idVec3 wearLinear;
+				if( !ReadMaterialColorSRGBOnLine( src, GetName(), "diffuseSlot wear", wearLinear ) )
+				{
+					common->Warning( "material '%s': 'diffuseSlot wear' expects r g b ( sRGB 0 .. 1 ) [roughShift] [strength]; ignored", GetName() );
+					DrainMaterialLine( src );
+					continue;
+				}
+				float roughShift = 0.35f;
+				float strength = 1.0f;
+				if( ReadOptionalClampedFloatOnLine( src, GetName(), "diffuseSlot wear", "roughShift", -1.0f, 1.0f, roughShift ) )
+				{
+					ReadOptionalClampedFloatOnLine( src, GetName(), "diffuseSlot wear", "strength", 0.0f, 1.0f, strength );
+				}
+				// w = float( ( strQ << 12 ) | shiftQ ), exact in float ( < 2^24 ). shiftQ maps -1 .. 1 onto 0 .. 4094 so a
+				// shift of 0.0 lands on 2047 exactly ( 4095 would put 0.0 between two codes )
+				const uint32 strQ = R_MaterialSlotQuant12( strength, 4095.0f );
+				const uint32 shiftQ = R_MaterialSlotQuant12( roughShift * 0.5f + 0.5f, 4094.0f );
+				diffuseSlotMode = DIFFUSE_SLOT_WEAR;
+				diffuseSlotParms.Set( wearLinear.x, wearLinear.y, wearLinear.z, ( float )( ( strQ << 12u ) | shiftQ ) );
+				DrainMaterialLineWarnTrailing( src, GetName(), "diffuseSlot wear" );
+			}
+			else if( !token.Icmp( "retroreflective" ) )
+			{
+				// weight / falloff / dispersion come from the material's own `retroreflective` line
+				diffuseSlotMode = DIFFUSE_SLOT_RETRO;
+				diffuseSlotParms.Zero();
+				DrainMaterialLineWarnTrailing( src, GetName(), "diffuseSlot retroreflective" );
+			}
+			else
+			{
+				common->Warning( "material '%s': unknown diffuseSlot mode '%s'; ignored", GetName(), token.c_str() );
+				DrainMaterialLine( src );
+			}
+			continue;
+		}
+		else if( !token.Icmp( "specSlot" ) )
+		{
+			if( !src.ReadTokenOnLine( &token ) )
+			{
+				common->Warning( "material '%s': 'specSlot' missing mode ( metallic | sheen | sss | clearcoat ); ignored", GetName() );
+				continue;
+			}
+			if( !token.Icmp( "metallic" ) )
+			{
+				specGSlotMode = SPEC_G_SLOT_METALLIC;
+				specGSlotParms.Zero();
+				DrainMaterialLineWarnTrailing( src, GetName(), "specSlot metallic" );
+			}
+			else if( !token.Icmp( "sheen" ) )
+			{
+				idVec3 sheenLinear;
+				if( !ReadMaterialColorSRGBOnLine( src, GetName(), "specSlot sheen", sheenLinear ) )
+				{
+					common->Warning( "material '%s': 'specSlot sheen' expects r g b ( sRGB 0 .. 1 ) [roughness] [strength]; ignored", GetName() );
+					DrainMaterialLine( src );
+					continue;
+				}
+				float rough = 0.5f;
+				float strength = 1.0f;
+				if( ReadOptionalClampedFloatOnLine( src, GetName(), "specSlot sheen", "roughness", 0.05f, 1.0f, rough ) )
+				{
+					ReadOptionalClampedFloatOnLine( src, GetName(), "specSlot sheen", "strength", 0.0f, 1.0f, strength );
+				}
+				// x = float( ( rQ << 12 ) | gQ ), y = float( ( bQ << 12 ) | roughQ ), z = strength, w = scalar metal ( Parse )
+				const uint32 rQ = R_MaterialSlotQuant12( sheenLinear.x, 4095.0f );
+				const uint32 gQ = R_MaterialSlotQuant12( sheenLinear.y, 4095.0f );
+				const uint32 bQ = R_MaterialSlotQuant12( sheenLinear.z, 4095.0f );
+				const uint32 roughQ = R_MaterialSlotQuant12( idMath::ClampFloat( 0.05f, 1.0f, rough ), 4095.0f );
+				specGSlotMode = SPEC_G_SLOT_SHEEN;
+				specGSlotParms.Set( ( float )( ( rQ << 12u ) | gQ ), ( float )( ( bQ << 12u ) | roughQ ), strength, 0.0f );
+				DrainMaterialLineWarnTrailing( src, GetName(), "specSlot sheen" );
+			}
+			else if( !token.Icmp( "sss" ) )
+			{
+				float strength = 1.0f;
+				float bleed = 0.3f;
+				if( ReadOptionalClampedFloatOnLine( src, GetName(), "specSlot sss", "strength", 0.0f, 1.0f, strength ) )
+				{
+					ReadOptionalClampedFloatOnLine( src, GetName(), "specSlot sss", "bleed", 0.0f, 1.0f, bleed );
+				}
+				specGSlotMode = SPEC_G_SLOT_SSS;
+				specGSlotParms.Set( strength, bleed, 0.0f, 0.0f );
+				DrainMaterialLineWarnTrailing( src, GetName(), "specSlot sss" );
+			}
+			else if( !token.Icmp( "clearcoat" ) )
+			{
+				float strength = 1.0f;
+				float rough = 0.08f;
+				if( ReadOptionalClampedFloatOnLine( src, GetName(), "specSlot clearcoat", "strength", 0.0f, 1.0f, strength ) )
+				{
+					ReadOptionalClampedFloatOnLine( src, GetName(), "specSlot clearcoat", "roughness", 0.045f, 1.0f, rough );
+				}
+				specGSlotMode = SPEC_G_SLOT_CLEARCOAT;
+				specGSlotParms.Set( strength, idMath::ClampFloat( 0.045f, 1.0f, rough ), 0.0f, 0.0f );
+				DrainMaterialLineWarnTrailing( src, GetName(), "specSlot clearcoat" );
+			}
+			else
+			{
+				common->Warning( "material '%s': unknown specSlot mode '%s'; ignored", GetName(), token.c_str() );
+				DrainMaterialLine( src );
+			}
+			continue;
+		}
+		// ---- END WP-BC7-SLOTS ----
+		// ---- WP-SPRITE-FX ( Stage 4 ): 2-slot FX sandwich & animated 2D sprite sheet ----
+		else if( !token.Icmp( "fxSprite" ) )
+		{
+			R_ParseFxSpriteLine( src, GetName(), *R_EnsureFxVolumeSpec( fxVolumeSpec ) );
+			continue;
+		}
+		else if( !token.Icmp( "fxBottom" ) )
+		{
+			R_ParseFxLayerLine( src, GetName(), "fxBottom", R_EnsureFxVolumeSpec( fxVolumeSpec )->bottom );
+			continue;
+		}
+		else if( !token.Icmp( "fxTop" ) )
+		{
+			R_ParseFxLayerLine( src, GetName(), "fxTop", R_EnsureFxVolumeSpec( fxVolumeSpec )->top );
+			continue;
+		}
+		else if( !token.Icmp( "fxBlend" ) )
+		{
+			R_ParseFxBlendLine( src, GetName(), *R_EnsureFxVolumeSpec( fxVolumeSpec ) );
+			continue;
+		}
+		// ---- END WP-SPRITE-FX ----
+		// ---- GX6: GPU procedural fractal material directive ----
+		else if( !token.Icmp( "fractalMap" ) )
+		{
+			R_ParseFractalMapLine( src, GetName(), fractalDecl );
+			continue;
+		}
+		// ---- END GX6 ----
 		// ---- WP-J16 ( Wave 4A ): top-level water/transmitter surface "caustics [amp]" ----
 		else if( !token.Icmp( "caustics" ) )
 		{
@@ -3945,18 +5062,15 @@ void idMaterial::ParseMaterial( idLexer& src )
 			if( idStr::FindText( imgName, "_rmaod", false ) != -1 )
 			{
 				td2 = TD_SPECULAR_PBR_RMAOD;
-				dualLayer.usePbrB = true;
 				dualLayer.hasRmaodB = true;
 			}
 			else if( isRmaoKeyword || idStr::FindText( imgName, "_rmao", false ) != -1 )
 			{
 				td2 = TD_SPECULAR_PBR_RMAO;
-				dualLayer.usePbrB = true;
 				dualLayer.hasRmaodB = false;
 			}
 			else
 			{
-				dualLayer.usePbrB = false;
 				dualLayer.hasRmaodB = false;
 			}
 			dualLayer.specularImage = globalImages->ImageFromFile( imgName, TF_DEFAULT, TR_REPEAT, td2 );
@@ -4040,7 +5154,7 @@ void idMaterial::ParseMaterial( idLexer& src )
 				}
 				const float v = sign * t.GetFloatValue();
 				ok = true;
-				return ( v == v ) ? v : defaultVal;
+				return ( v == v && v <= 1e6f && v >= -1e6f ) ? v : defaultVal;
 			};
 			bool okS = false, okT = false;
 			const float sx = readFloatOnLine( 1.0f, okS );
@@ -4068,7 +5182,7 @@ void idMaterial::ParseMaterial( idLexer& src )
 				if( token.type == TT_NUMBER )
 				{
 					const float v = token.GetFloatValue();
-					col[c] = ( v == v ) ? Max( 0.0f, v ) : 1.0f;
+					col[c] = ( v == v && v <= 1e6f && v >= -1e6f ) ? Max( 0.0f, v ) : 1.0f;
 				}
 				else
 				{
@@ -4186,7 +5300,7 @@ void idMaterial::ParseMaterial( idLexer& src )
 	{
 		for( i = 0 ; i < numStages ; i++ )
 		{
-			if( pd->parseStages[i].lighting != SL_AMBIENT || pd->parseStages[i].texture.texgen != TG_EXPLICIT )
+			if( pd->parseStages[i].lighting != SL_AMBIENT || pd->parseStages[i].texture.texgen != TG_EXPLICIT || pd->parseStages[i].newStage != NULL )
 			{
 				if( cullType == CT_TWO_SIDED )
 				{
@@ -4448,6 +5562,261 @@ CONSOLE_COMMAND( listGlowSources, "writes glow_sources.txt: each material that p
 					materials, parsed, counts[1], counts[2], counts[3], counts[4] );
 }
 
+static bool R_EvaluateCanForwardList( const shaderStage_t* stageArray, int stageCount, const expOp_t* opArray, int opCount, const float* regArray, int regCount )
+{
+	if( stageCount <= 0 || stageArray == NULL || regCount <= 0 || regArray == NULL )
+	{
+		return false;
+	}
+
+	// Side-effect-free constant propagation matching EvaluateRegistersMode without reading
+	// dynamic tables, sounds, entity parms, global parms, or time.
+	idTempArray<byte> regConst( regCount );
+	idTempArray<float> regVal( regCount );
+	const int predefCount = Min( ( int )EXP_REG_NUM_PREDEFINED, regCount );
+	for( int r = 0; r < predefCount; r++ )
+	{
+		regConst[r] = 0;
+		regVal[r] = 0.0f;
+	}
+	for( int r = predefCount; r < regCount; r++ )
+	{
+		regConst[r] = 1;
+		regVal[r] = regArray[r];
+	}
+
+	if( opArray != NULL )
+	{
+		for( int i = 0; i < opCount; i++ )
+		{
+			const expOp_t& op = opArray[i];
+			if( op.c < 0 || op.c >= regCount )
+			{
+				continue;
+			}
+			if( op.opType == OP_TYPE_SOUND || op.opType == OP_TYPE_TABLE )
+			{
+				regConst[op.c] = 0;
+				continue;
+			}
+			if( op.a < 0 || op.a >= regCount || op.b < 0 || op.b >= regCount
+					|| !regConst[op.a] || !regConst[op.b] )
+			{
+				regConst[op.c] = 0;
+				continue;
+			}
+			const float va = regVal[op.a];
+			const float vb = regVal[op.b];
+			float res = 0.0f;
+			switch( op.opType )
+			{
+				case OP_TYPE_ADD:
+					res = va + vb;
+					break;
+				case OP_TYPE_SUBTRACT:
+					res = va - vb;
+					break;
+				case OP_TYPE_MULTIPLY:
+					res = va * vb;
+					break;
+				case OP_TYPE_DIVIDE:
+					if( vb == 0.0f )
+					{
+						regConst[op.c] = 0;
+						continue;
+					}
+					res = va / vb;
+					break;
+				case OP_TYPE_MOD:
+				{
+					if( !( idMath::Fabs( va ) < 2147483520.0f && idMath::Fabs( vb ) < 2147483520.0f ) )
+					{
+						regConst[op.c] = 0;
+						continue;
+					}
+					int b = ( int )vb;
+					b = ( b != 0 ) ? b : 1;
+					res = ( float )( ( int )va % b );
+					break;
+				}
+				case OP_TYPE_GT:
+					res = ( va > vb ) ? 1.0f : 0.0f;
+					break;
+				case OP_TYPE_GE:
+					res = ( va >= vb ) ? 1.0f : 0.0f;
+					break;
+				case OP_TYPE_LT:
+					res = ( va < vb ) ? 1.0f : 0.0f;
+					break;
+				case OP_TYPE_LE:
+					res = ( va <= vb ) ? 1.0f : 0.0f;
+					break;
+				case OP_TYPE_EQ:
+					res = ( va == vb ) ? 1.0f : 0.0f;
+					break;
+				case OP_TYPE_NE:
+					res = ( va != vb ) ? 1.0f : 0.0f;
+					break;
+				case OP_TYPE_AND:
+					res = ( va && vb ) ? 1.0f : 0.0f;
+					break;
+				case OP_TYPE_OR:
+					res = ( va || vb ) ? 1.0f : 0.0f;
+					break;
+				default:
+					regConst[op.c] = 0;
+					continue;
+			}
+			regConst[op.c] = 1;
+			regVal[op.c] = res;
+		}
+	}
+
+	int bumpCount = 0;
+	int diffuseCount = 0;
+	int specCount = 0;
+	for( int stageIdx = 0; stageIdx < stageCount; stageIdx++ )
+	{
+		const shaderStage_t* s = &stageArray[stageIdx];
+		if( s->lighting == SL_AMBIENT || s->lighting == SL_COVERAGE )
+		{
+			continue;
+		}
+		if( s->newStage != NULL || s->texture.image == NULL || s->texture.cinematic != NULL
+				|| s->texture.dynamic != DI_STATIC || s->texture.texgen != TG_EXPLICIT
+				|| s->texture.hasMatrix || s->vertexColor != SVC_IGNORE )
+		{
+			return false;
+		}
+		if( s->conditionRegister < 0 || s->conditionRegister >= regCount
+				|| !regConst[s->conditionRegister]
+				|| !( regVal[s->conditionRegister] == regVal[s->conditionRegister] && regVal[s->conditionRegister] != 0.0f ) )
+		{
+			return false;
+		}
+		for( int c = 0; c < 4; c++ )
+		{
+			const int reg = s->color.registers[c];
+			if( reg < 0 || reg >= regCount || !regConst[reg]
+					|| !( idMath::Fabs( regVal[reg] - 1.0f ) <= 0.1f ) )
+			{
+				return false;
+			}
+		}
+		switch( s->lighting )
+		{
+			case SL_BUMP:
+				if( bumpCount != 0 || diffuseCount != 0 || specCount != 0 )
+				{
+					return false;
+				}
+				bumpCount++;
+				break;
+			case SL_DIFFUSE:
+				if( bumpCount != 1 || diffuseCount != 0 )
+				{
+					return false;
+				}
+				diffuseCount++;
+				break;
+			case SL_SPECULAR:
+				if( bumpCount != 1 || specCount != 0 )
+				{
+					return false;
+				}
+				specCount++;
+				break;
+			default:
+				return false;
+		}
+	}
+	return ( bumpCount == 1 && diffuseCount == 1 && specCount <= 1 );
+}
+
+static bool R_PreScanHasActiveDiffuseSlot( const char* text, const int textLength, const char* fileName, int lineNum )
+{
+	if( text == NULL || textLength <= 0 || idStr::FindText( text, "diffuseSlot", false, 0, textLength ) == -1 )
+	{
+		return false;
+	}
+	idLexer scan;
+	scan.LoadMemory( text, textLength, fileName, lineNum );
+	scan.SetFlags( DECL_LEXER_FLAGS );
+	if( !scan.SkipUntilString( "{" ) )
+	{
+		return false;
+	}
+	idToken tok;
+	int depth = 0;
+	bool sawDiffuseSlot = false;
+	bool rejected = false;
+	while( scan.ReadToken( &tok ) )
+	{
+		if( tok == "{" )
+		{
+			depth++;
+			continue;
+		}
+		if( tok == "}" )
+		{
+			depth--;
+			if( depth < 0 )
+			{
+				break;
+			}
+			continue;
+		}
+		if( depth == 0 )
+		{
+			if( !tok.Icmp( "diffuseSlot" ) )
+			{
+				idToken modeTok;
+				if( scan.ReadTokenOnLine( &modeTok ) )
+				{
+					if( !modeTok.Icmp( "tint" ) || !modeTok.Icmp( "wear" ) || !modeTok.Icmp( "retroreflective" ) )
+					{
+						sawDiffuseSlot = true;
+					}
+					else if( !modeTok.Icmp( "none" ) )
+					{
+						sawDiffuseSlot = false;
+					}
+					if( modeTok == "{" || modeTok == "}" )
+					{
+						scan.UnreadToken( &modeTok );
+					}
+				}
+			}
+			else if( !tok.Icmp( "translucent" ) || !tok.Icmp( "unlit" ) || !tok.Icmp( "dualHeightBlend" ) || !tok.Icmp( "decalNormals" ) )
+			{
+				rejected = true;
+			}
+		}
+		else if( depth == 1 && ( !tok.Icmp( "alphaTest" ) || !tok.Icmp( "_currentRender" ) ) )
+		{
+			rejected = true;
+		}
+		if( ( depth == 0 || depth == 1 ) && ( !tok.Icmp( "program" ) || !tok.Icmp( "vertexProgram" ) || !tok.Icmp( "fragmentProgram" ) ) )
+		{
+			idToken progTok;
+			if( scan.ReadTokenOnLine( &progTok ) )
+			{
+				bool hhSimple = false, hhMask = false, hhVert = false, hhOther = false;
+				ClassifyHeatHazeProgram( progTok, hhSimple, hhMask, hhVert, hhOther );
+				if( !progTok.Icmp( "refract" ) || hhSimple || hhMask || hhVert )
+				{
+					rejected = true;
+				}
+				if( progTok == "{" || progTok == "}" )
+				{
+					scan.UnreadToken( &progTok );
+				}
+			}
+		}
+	}
+	return sawDiffuseSlot && !rejected;
+}
+
 bool idMaterial::Parse( const char* text, const int textLength, bool allowBinaryVersion )
 {
 	idLexer	src;
@@ -4462,6 +5831,11 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 	CommonInit();
 
 	memset( &parsingData, 0, sizeof( parsingData ) );
+	parsingData.preScanDiffuseSlot = R_PreScanHasActiveDiffuseSlot( text, textLength, GetFileName(), GetLineNum() );
+	parsingData.heatHazeCandidateStage = -1;
+	parsingData.heatHazeOrigScrollU = -1;
+	parsingData.heatHazeOrigScrollV = -1;
+	parsingData.heatHazeOrigMagReg = -1;
 
 	pd = &parsingData;	// this is only valid during parse
 
@@ -4486,6 +5860,140 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 		}
 	}
 
+	// Resolve deferred legacy heatHaze -> WP-J15 refract upgrade after all top-level keywords and stage sorting complete.
+	if( pd->heatHazeCandidateStage >= 0 && pd->heatHazeCandidateStage < numStages
+			&& pd->parseStages[pd->heatHazeCandidateStage].newStage != NULL )
+	{
+		const int candIdx = pd->heatHazeCandidateStage;
+		newShaderStage_t* ns = pd->parseStages[candIdx].newStage;
+#if !defined( DMAP )
+		const bool refractAvailable = r_refract.GetBool() && R_UseHiZ();
+#else
+		const bool refractAvailable = false;
+#endif
+		const bool isCandidateSurface = ( GetSurfaceType() == SURFTYPE_GLASS )
+										|| ( GetSurfaceType() == SURFTYPE_LIQUID )
+										|| ( idStr::FindText( GetName(), "glass", false ) != -1 )
+										|| ( idStr::FindText( GetName(), "water", false ) != -1 )
+										|| ( idStr::FindText( GetName(), "vpice", false ) != -1 );
+		const bool upgradeNow = r_heatHazeUpgrade.GetBool()
+								&& refractAvailable
+								&& !pd->heatHazeDisqualified
+								&& !TestMaterialFlag( MF_REFRACT )
+								&& refractStageIndex < 0
+								&& deform == DFRM_NONE
+								&& coverage == MC_TRANSLUCENT
+								&& isCandidateSurface;
+		if( upgradeNow )
+		{
+			const int origMagReg = pd->heatHazeOrigMagReg;
+			float origMag = 0.5f;
+			const bool dynamicMag = ( origMagReg >= 0 ) && ( origMagReg < EXP_REG_NUM_PREDEFINED || ( origMagReg < numRegisters && pd->registerIsTemporary[origMagReg] ) );
+			if( !dynamicMag && origMagReg >= EXP_REG_NUM_PREDEFINED && origMagReg < numRegisters )
+			{
+				origMag = Max( 0.0f, pd->shaderRegisters[origMagReg] );
+			}
+
+			for( int p = 0; p < MAX_VERTEX_PARMS; p++ )
+			{
+				for( int k = 0; k < 4; k++ )
+				{
+					ns->vertexParms[p][k] = -1;
+				}
+			}
+
+			const bool isWater = ( GetSurfaceType() == SURFTYPE_LIQUID ) || ( idStr::FindText( GetName(), "water", false ) != -1 );
+			const bool isIce = ( idStr::FindText( GetName(), "vpice", false ) != -1 );
+			const bool isFrosted = isIce || ( idStr::FindText( GetName(), "fridge", false ) != -1 );
+
+			if( isWater )
+			{
+				ns->vertexParms[0][0] = GetExpressionConstant( 1.333f );
+				ns->vertexParms[0][1] = GetExpressionConstant( 0.015f );
+				ns->vertexParms[0][2] = GetExpressionConstant( 0.0f );
+				ns->vertexParms[0][3] = dynamicMag
+										? EmitOp( origMagReg, GetExpressionConstant( 0.45f ), OP_TYPE_MULTIPLY )
+										: GetExpressionConstant( idMath::ClampFloat( 0.35f, 1.0f, origMag * 0.45f ) );
+				ns->vertexParms[1][0] = GetExpressionConstant( 0.008f );
+				ns->vertexParms[1][1] = GetExpressionConstant( 0.002f );
+				ns->vertexParms[1][2] = GetExpressionConstant( 0.001f );
+				ns->vertexParms[1][3] = GetExpressionConstant( 0.0f );
+				ns->vertexParms[2][0] = GetExpressionConstant( 12.0f );
+				ns->vertexParms[2][1] = GetExpressionConstant( 32.0f );
+				ns->vertexParms[2][2] = GetExpressionConstant( 1.0f );
+			}
+			else if( isIce )
+			{
+				ns->vertexParms[0][0] = GetExpressionConstant( 1.309f );
+				ns->vertexParms[0][1] = GetExpressionConstant( 0.025f );
+				ns->vertexParms[0][2] = GetExpressionConstant( 8.0f );
+				ns->vertexParms[0][3] = dynamicMag
+										? EmitOp( origMagReg, GetExpressionConstant( 0.9f ), OP_TYPE_MULTIPLY )
+										: GetExpressionConstant( idMath::ClampFloat( 0.45f, 1.1f, origMag * 0.9f ) );
+				ns->vertexParms[1][0] = GetExpressionConstant( 0.015f );
+				ns->vertexParms[1][1] = GetExpressionConstant( 0.005f );
+				ns->vertexParms[1][2] = GetExpressionConstant( 0.0f );
+				ns->vertexParms[1][3] = GetExpressionConstant( 0.05f );
+			}
+			else
+			{
+				ns->vertexParms[0][0] = GetExpressionConstant( 1.5f );
+				ns->vertexParms[0][1] = GetExpressionConstant( 0.02f );
+				ns->vertexParms[0][2] = GetExpressionConstant( dynamicMag ? 6.0f : idMath::ClampFloat( 4.0f, 12.0f, origMag * 12.0f ) );
+				ns->vertexParms[0][3] = dynamicMag
+										? EmitOp( origMagReg, GetExpressionConstant( 1.1f ), OP_TYPE_MULTIPLY )
+										: GetExpressionConstant( idMath::ClampFloat( 0.45f, 1.1f, origMag * 1.1f ) );
+				ns->vertexParms[1][3] = GetExpressionConstant( isFrosted ? 0.08f : 0.0f );
+			}
+
+			if( pd->heatHazeOrigScrollU >= 0 )
+			{
+				ns->vertexParms[3][0] = pd->heatHazeOrigScrollU;
+			}
+			if( pd->heatHazeOrigScrollV >= 0 )
+			{
+				ns->vertexParms[3][1] = pd->heatHazeOrigScrollV;
+			}
+
+			for( int p = 0; p < 4; p++ )
+			{
+				for( int k = 0; k < 4; k++ )
+				{
+					if( ns->vertexParms[p][k] < 0 )
+					{
+						ns->vertexParms[p][k] = GetExpressionConstant( s_refractDefaults[p][k] );
+					}
+				}
+			}
+			ns->numVertexParms = Max( ns->numVertexParms, 4 );
+			ns->vertexProgram = -1;
+			ns->fragmentProgram = -1;
+			ns->glslProgram = -1;
+
+			refractStageIndex = ( short )candIdx;
+			SetMaterialFlag( MF_REFRACT );
+			SetMaterialFlag( MF_NOSHADOWS );
+
+			const int fReg = ns->vertexParms[1][3];
+			const bool dynamicOrPosFrost = ( fReg < EXP_REG_NUM_PREDEFINED )
+										   || ( fReg < MAX_EXPRESSION_REGISTERS && ( pd->registerIsTemporary[fReg] || pd->shaderRegisters[fReg] > 0.0f ) );
+			if( pd->heatHazeStageUsesFrost || dynamicOrPosFrost )
+			{
+				refractUsesFrost = true;
+			}
+		}
+		else
+		{
+			ns->vertexProgram = 0;
+			ns->fragmentProgram = 0;
+			ns->glslProgram = -1;
+#if !defined( DMAP )
+			const char* usePushConstants = renderProgManager.layoutTypeAttributes[BINDING_LAYOUT_POST_PROCESS_INGAME].pcEnabled ? "1" : "0";
+			CompileLegacyPostProgram( GetName(), pd->heatHazeVertProg, pd->heatHazeFragProg, usePushConstants, *ns );
+#endif
+		}
+	}
+
 	// WP-J15 ( Wave 4C ): derive liquid refraction mode from SURFTYPE_LIQUID (parsed by CheckSurfaceParm)
 	// so retail non-refract materials using 'liquid' keep SURFTYPE_LIQUID untouched, and validate exclusions.
 	if( TestMaterialFlag( MF_REFRACT ) )
@@ -4498,10 +6006,18 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 		{
 			sort = SS_MEDIUM;
 		}
-		if( TestMaterialFlag( MF_PPR ) || TestMaterialFlag( MF_SSR ) )
+		if( TestMaterialFlag( MF_PPR ) )
 		{
-			common->Warning( "material '%s': 'program refract' is mutually exclusive with 'ppr'/'ssr'; 'ppr'/'ssr' ignored", GetName() );
+			common->Warning( "material '%s': 'program refract' is mutually exclusive with 'ppr'%s; ignored", GetName(), ( GetSurfaceType() != SURFTYPE_GLASS && TestMaterialFlag( MF_SSR ) ) ? "/'ssr'" : "" );
 			ClearMaterialFlag( MF_PPR );
+			if( GetSurfaceType() != SURFTYPE_GLASS )
+			{
+				ClearMaterialFlag( MF_SSR );
+			}
+		}
+		else if( TestMaterialFlag( MF_SSR ) && GetSurfaceType() != SURFTYPE_GLASS )
+		{
+			common->Warning( "material '%s': 'program refract' is mutually exclusive with 'ssr'; 'ssr' ignored", GetName() );
 			ClearMaterialFlag( MF_SSR );
 		}
 		if( TestMaterialFlag( MF_DUAL_LAYER ) || TestMaterialFlag( MF_DECAL_NORMALS ) )
@@ -4509,18 +6025,6 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 			common->Warning( "material '%s': 'program refract' is mutually exclusive with 'dualHeightBlend'/'decalNormals'; ignored", GetName() );
 			ClearMaterialFlag( MF_DUAL_LAYER );
 			ClearMaterialFlag( MF_DECAL_NORMALS );
-		}
-		if( refractStageIndex >= 0 && refractStageIndex < numStages && pd->parseStages[refractStageIndex].newStage != NULL && !refractIsLiquid )
-		{
-			const newShaderStage_t* ns = pd->parseStages[refractStageIndex].newStage;
-			const int thickReg = ns->vertexParms[0][2];
-			const int waveReg = ns->vertexParms[2][0];
-			const bool constZeroWave = ( waveReg >= EXP_REG_NUM_PREDEFINED && waveReg < numRegisters && !pd->registerIsTemporary[waveReg] && pd->shaderRegisters[waveReg] <= 0.0f );
-			const bool constZeroThick = ( thickReg >= EXP_REG_NUM_PREDEFINED && thickReg < numRegisters && !pd->registerIsTemporary[thickReg] && pd->shaderRegisters[thickReg] <= 0.0f );
-			if( constZeroWave && constZeroThick )
-			{
-				common->Warning( "material '%s': refract thickness 0 without 'liquid' or waves; clamping thickness to 0.5", GetName() );
-			}
 		}
 	}
 
@@ -4578,12 +6082,193 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 		coverage = MC_TRANSLUCENT;
 	}
 
+	// Unified Source-caliber + 3D volumetric architectural glass classifier.
+	// Unconditional metadata classification enables live r_glassPbr 0/1 toggling without reloadDecls.
+	if( !refractIsLiquid
+			&& !refractHasMirror
+			&& !TestMaterialFlag( MF_PPR )
+			&& coverage == MC_TRANSLUCENT
+			&& deform == DFRM_NONE
+			&& numStages <= 32
+			&& GetSurfaceType() != SURFTYPE_LIQUID
+			&& idStr::FindText( GetName(), "vpice", false ) == -1 )
+	{
+		int maskStage = -1;
+		int reflectStage = -1;
+		int filterStage = -1;
+		int diffuseStage = -1;
+		idImage* rmaoSpecImg = NULL;
+		for( i = 0; i < numStages; i++ )
+		{
+			const shaderStage_t& st = pd->parseStages[i];
+			if( st.lighting == SL_AMBIENT && st.newStage == NULL )
+			{
+				if( maskStage < 0 && ( st.drawStateBits & GLS_COLORMASK ) == GLS_COLORMASK && st.texture.image != NULL )
+				{
+					maskStage = i;
+				}
+				if( reflectStage < 0
+						&& ( st.texture.texgen == TG_REFLECT_CUBE || st.texture.texgen == TG_REFLECT_CUBE2 )
+						&& ( st.drawStateBits & GLS_SRCBLEND_BITS ) == GLS_SRCBLEND_DST_ALPHA )
+				{
+					reflectStage = i;
+				}
+				if( filterStage < 0
+						&& st.texture.texgen == TG_EXPLICIT
+						&& ( st.drawStateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) == ( GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_ZERO )
+						&& st.texture.image != NULL )
+				{
+					filterStage = i;
+				}
+			}
+			else if( st.lighting == SL_DIFFUSE && st.newStage == NULL && diffuseStage < 0 && st.texture.image != NULL )
+			{
+				diffuseStage = i;
+			}
+			else if( st.lighting == SL_SPECULAR && st.newStage == NULL && rmaoSpecImg == NULL && st.texture.image != NULL
+					 && idStr::FindText( st.texture.image->GetName(), "_rmao", false ) != -1 )
+			{
+				rmaoSpecImg = st.texture.image;
+			}
+		}
+
+		const bool isPatternA = TestMaterialFlag( MF_REFRACT ) && refractStageIndex >= 0 && refractStageIndex < numStages
+								&& pd->parseStages[refractStageIndex].newStage != NULL;
+		const bool isPatternB = !TestMaterialFlag( MF_REFRACT )
+								&& ( GetSurfaceType() == SURFTYPE_GLASS || idStr::FindText( GetName(), "glass", false ) != -1 );
+
+		if( maskStage >= 0 && reflectStage >= 0 && ( isPatternA || isPatternB ) )
+		{
+			SetMaterialFlag( MF_GLASS_PBR );
+			glassPbrParms.hasRefractStage = isPatternA;
+			glassPbrParms.primaryStage = ( int8 )( isPatternA ? refractStageIndex : reflectStage );
+			glassPbrParms.collapsedStageMask = ( 1u << ( uint32 )maskStage ) | ( 1u << ( uint32 )reflectStage );
+			if( !isPatternA && pd->heatHazeCandidateStage >= 0 && pd->heatHazeCandidateStage < numStages && pd->heatHazeCandidateStage < 32 )
+			{
+				glassPbrParms.collapsedStageMask |= ( 1u << ( uint32 )pd->heatHazeCandidateStage );
+			}
+			if( filterStage >= 0 )
+			{
+				glassPbrParms.collapsedStageMask |= ( 1u << ( uint32 )filterStage );
+				glassPbrParms.dirtMode = GLASS_DIRT_FILTER;
+				glassPbrParms.dirtImage = pd->parseStages[filterStage].texture.image;
+				glassPbrParms.dirtStageIndex = ( int8 )filterStage;
+			}
+			else if( diffuseStage >= 0 )
+			{
+				glassPbrParms.collapsedStageMask |= ( 1u << ( uint32 )diffuseStage );
+				glassPbrParms.dirtMode = GLASS_DIRT_DIFFUSE;
+				glassPbrParms.dirtImage = pd->parseStages[diffuseStage].texture.image;
+				glassPbrParms.dirtStageIndex = ( int8 )diffuseStage;
+			}
+			glassPbrParms.tintStageIndex = ( int8 )reflectStage;
+			glassPbrParms.useVertexColor = ( pd->parseStages[reflectStage].vertexColor != SVC_IGNORE ) || pd->heatHazeWasVertex;
+
+			idImage* reflectImg = pd->parseStages[reflectStage].texture.image;
+			if( reflectImg != NULL )
+			{
+				const char* cubeName = reflectImg->GetName();
+				if( idStr::FindText( cubeName, "env/gen", false ) == -1
+						&& idStr::FindText( cubeName, "env/bland", false ) == -1
+						&& !TestMaterialFlag( MF_SSR ) )
+				{
+					glassPbrParms.useCustomCube = true;
+					glassPbrParms.customCubeImage = reflectImg;
+				}
+			}
+
+			idImage* refrNorm = isPatternA ? pd->parseStages[refractStageIndex].newStage->fragmentProgramImages[1] : NULL;
+			const char* normName = ( refrNorm != NULL ) ? refrNorm->GetName() : "";
+			if( !isPatternA )
+			{
+				glassPbrParms.normalRegime = GLASS_NORM_NONE;
+				glassPbrParms.normalImage = NULL;
+				glassPbrParms.slabThickness = 0.28f;
+				glassPbrParms.ior = 1.515f;
+				glassPbrParms.dispersion = 0.0f;
+				glassPbrParms.normalScale = 0.0f;
+			}
+			else if( idStr::Icmp( normName, "textures/sfx/vp1" ) == 0 || !idStr::Icmpn( normName, "textures/sfx/vp1.", 17 ) )
+			{
+				glassPbrParms.normalRegime = GLASS_NORM_VP1_ARCH;
+				glassPbrParms.normalImage = NULL;
+				glassPbrParms.normalStageIndex = ( int8 )refractStageIndex;
+				glassPbrParms.slabThickness = 0.28f;
+				glassPbrParms.ior = 1.515f;
+				glassPbrParms.dispersion = 0.004f;
+				glassPbrParms.normalScale = 1.0f;
+			}
+			else if( idStr::FindText( normName, "breakyglass", false ) != -1 || idStr::FindText( GetName(), "breakyglass", false ) != -1 )
+			{
+				glassPbrParms.normalRegime = GLASS_NORM_CRACK_SHARD;
+				glassPbrParms.normalImage = refrNorm;
+				glassPbrParms.normalStageIndex = ( int8 )refractStageIndex;
+				glassPbrParms.slabThickness = 0.65f;
+				glassPbrParms.ior = 1.52f;
+				glassPbrParms.dispersion = 0.022f;
+				glassPbrParms.normalScale = 0.72f;
+			}
+			else
+			{
+				glassPbrParms.normalRegime = GLASS_NORM_CUSTOM_WARP;
+				glassPbrParms.normalImage = refrNorm;
+				glassPbrParms.normalStageIndex = ( int8 )refractStageIndex;
+				glassPbrParms.slabThickness = 0.50f;
+				glassPbrParms.ior = 1.515f;
+				glassPbrParms.dispersion = 0.012f;
+				glassPbrParms.normalScale = 0.45f;
+			}
+
+			glassPbrParms.maskImage = pd->parseStages[maskStage].texture.image;
+			glassPbrParms.maskStageIndex = ( int8 )maskStage;
+			if( rmaoSpecImg != NULL )
+			{
+				glassPbrParms.maskEncoding = GLASS_MASK_RMAO;
+				glassPbrParms.maskImage = rmaoSpecImg;
+			}
+			else if( glassPbrParms.normalRegime == GLASS_NORM_CRACK_SHARD
+					 || ( glassPbrParms.maskImage != NULL && idStr::FindText( glassPbrParms.maskImage->GetName(), "breakyglass", false ) != -1 )
+					 || idStr::FindText( GetName(), "breakyglass", false ) != -1 )
+			{
+				glassPbrParms.maskEncoding = GLASS_MASK_CRACK_ALPHA;
+			}
+			else
+			{
+				glassPbrParms.maskEncoding = GLASS_MASK_MAKEALPHA;
+			}
+
+			if( isPatternA && MAX_FRAGMENT_IMAGES > 2 && pd->parseStages[refractStageIndex].newStage->fragmentProgramImages[2] != NULL )
+			{
+				glassPbrParms.vertexMaskImage = pd->parseStages[refractStageIndex].newStage->fragmentProgramImages[2];
+			}
+
+			if( isPatternA )
+			{
+				refractUsesFrost = true;
+			}
+		}
+	}
+
+	if( TestMaterialFlag( MF_REFRACT ) && !TestMaterialFlag( MF_GLASS_PBR )
+			&& refractStageIndex >= 0 && refractStageIndex < numStages && pd->parseStages[refractStageIndex].newStage != NULL && !refractIsLiquid )
+	{
+		const newShaderStage_t* ns = pd->parseStages[refractStageIndex].newStage;
+		const int thickReg = ns->vertexParms[0][2];
+		const int waveReg = ns->vertexParms[2][0];
+		const bool constZeroWave = ( waveReg >= EXP_REG_NUM_PREDEFINED && waveReg < numRegisters && !pd->registerIsTemporary[waveReg] && pd->shaderRegisters[waveReg] <= 0.0f );
+		const bool constZeroThick = ( thickReg >= EXP_REG_NUM_PREDEFINED && thickReg < numRegisters && !pd->registerIsTemporary[thickReg] && pd->shaderRegisters[thickReg] <= 0.0f );
+		if( constZeroWave && constZeroThick )
+		{
+			common->Warning( "material '%s': refract thickness 0 without 'liquid' or waves; clamping thickness to 0.5", GetName() );
+		}
+	}
+
 	// translucent automatically implies noshadows
 	if( coverage == MC_TRANSLUCENT )
 	{
 		SetMaterialFlag( MF_NOSHADOWS );
 	}
-	else
+	else if( !IsShadowProxy() )
 	{
 		// mark the contents as opaque
 		contentFlags |= CONTENTS_OPAQUE;
@@ -4653,7 +6338,7 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 		}
 	}
 
-	if( TestMaterialFlag( MF_REFRACT ) && ( sort < SS_FAR || sort >= SS_POST_PROCESS ) )
+	if( ( TestMaterialFlag( MF_REFRACT ) || TestMaterialFlag( MF_GLASS_PBR ) ) && ( sort < SS_FAR || sort >= SS_POST_PROCESS ) )
 	{
 		sort = SS_MEDIUM;
 	}
@@ -4686,14 +6371,10 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 	// and a reflect2 stage over a bump stage, the one stage the back end binds _currentRender for itself
 	// ( PrepareStageTexturing ) ----
 	{
-		bool hasBump = false;
-		bool hasReflect2 = false;
 		bool readsCurrent = false;
 		for( i = 0 ; i < numStages ; i++ )
 		{
 			const shaderStage_t* pStage = &pd->parseStages[i];
-			hasBump |= ( pStage->lighting == SL_BUMP );
-			hasReflect2 |= ( pStage->texture.texgen == TG_REFLECT_CUBE2 );
 			if( i == refractStageIndex )
 			{
 				continue;
@@ -4713,7 +6394,7 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 		// nor is a portal sky a reader of the first copy: it reads the sky room's view, which PlayerView captures into
 		// _currentRender before the main view, and the first copy overwrote that capture with the main view's half-drawn frame.
 		// No material reads the first copy any more; r_supersampleCopyAlways still makes it ( a test switch ) ----
-		ssrBloodStage = hasReflect2 && hasBump;
+		// ssrBloodStage / ssrGlassStage are computed below after all MF_SSR / MF_PPR flag clears.
 		readsSceneCopy = false;
 		readsCurrentRender = readsCurrent;
 		// ---- TRACK K end ----
@@ -4754,7 +6435,10 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 	// dropped there, with a warning ----
 	if( TestMaterialFlag( MF_SSR ) && coverage == MC_TRANSLUCENT )
 	{
-		common->Warning( "material '%s': the keyword 'ssr' does nothing on a translucent material", GetName() );
+		if( GetSurfaceType() != SURFTYPE_GLASS )
+		{
+			common->Warning( "material '%s': the keyword 'ssr' does nothing on a translucent material", GetName() );
+		}
 	}
 	else if( TestMaterialFlag( MF_SSR ) )
 	{
@@ -4793,11 +6477,12 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 	// ---- WP-DL0 ( Wave 3D ): dual-layer Form (c) validation ( opaque/perforated 1-interaction Forward+ only; SSR allowed ) ----
 	if( TestMaterialFlag( MF_DUAL_LAYER ) )
 	{
+		bool dualLayerOk = true;
 		const bool retroActive = TestMaterialFlag( MF_RETROREFLECTIVE ) && retroWeight > 0.0f;
 		if( coverage == MC_TRANSLUCENT || TestMaterialFlag( MF_UNLIT ) || TestMaterialFlag( MF_DECAL_NORMALS ) || TestMaterialFlag( MF_PPR ) || retroActive )
 		{
 			common->Warning( "material '%s': dual-layer PBR requires an opaque/perforated lit material without 'ppr', 'decalNormals', or 'retroreflective'; ignored", GetName() );
-			ClearMaterialFlag( MF_DUAL_LAYER );
+			dualLayerOk = false;
 		}
 		else
 		{
@@ -4811,26 +6496,39 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 			if( counts[0] > 1 || counts[1] > 1 || counts[2] > 1 || ( counts[0] + counts[1] + counts[2] == 0 ) )
 			{
 				common->Warning( "material '%s': dual-layer PBR needs one Layer-A interaction ( %i bump, %i diffuse, %i specular ); ignored", GetName(), counts[0], counts[1], counts[2] );
-				ClearMaterialFlag( MF_DUAL_LAYER );
+				dualLayerOk = false;
 			}
-			else
+			else if( deform != DFRM_NONE || !R_EvaluateCanForwardList( pd->parseStages, numStages, pd->shaderOps, numOps, pd->shaderRegisters, numRegisters ) )
 			{
-				SetMaterialFlag( MF_FORWARD );
-#if !defined( DMAP )
-				if( dualLayer.bumpImage == NULL )
-				{
-					dualLayer.bumpImage = globalImages->flatNormalMap;
-				}
-				if( dualLayer.diffuseImage == NULL )
-				{
-					dualLayer.diffuseImage = globalImages->whiteImage;
-				}
-				if( dualLayer.specularImage == NULL )
-				{
-					dualLayer.specularImage = globalImages->blackImage;
-				}
-#endif
+				common->Warning( "material '%s': dual-layer PBR requires Forward+-eligible single-interaction Layer A without deform or Layer-A vertexColor/texmatrix; ignored", GetName() );
+				dualLayerOk = false;
 			}
+		}
+		if( !dualLayerOk )
+		{
+			ClearMaterialFlag( MF_DUAL_LAYER );
+			dualLayer.bumpImage = NULL;
+			dualLayer.diffuseImage = NULL;
+			dualLayer.specularImage = NULL;
+		}
+		else
+		{
+			SetMaterialFlag( MF_FORWARD );
+#if !defined( DMAP )
+			if( dualLayer.bumpImage == NULL )
+			{
+				dualLayer.bumpImage = globalImages->flatNormalMap;
+			}
+			if( dualLayer.diffuseImage == NULL )
+			{
+				dualLayer.diffuseImage = globalImages->whiteImage;
+			}
+			if( dualLayer.specularImage == NULL || dualLayer.specularImage == globalImages->blackImage )
+			{
+				dualLayer.specularImage = globalImages->defaultRmaoImage;
+				dualLayer.specularColor.Zero();
+			}
+#endif
 		}
 	}
 	// ---- END WP-DL0 ----
@@ -5010,6 +6708,128 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 	}
 	// ---- END WP-SSS0/1 + WP-J14 ----
 
+	// ---- TRACK K ( WP-K6 ): compute ssrBloodStage and ssrGlassStage AFTER all MF_SSR / MF_PPR clears
+	// ( ppr precedence, retroreflective, subsurface/transmission ) so cleared flags never mismatch IsGlassSsr() ----
+	{
+		bool hasBump = false;
+		bool hasReflect = false;
+		bool hasReflect2 = false;
+		for( i = 0; i < numStages; i++ )
+		{
+			const shaderStage_t* pStage = &pd->parseStages[i];
+			hasBump |= ( pStage->lighting == SL_BUMP );
+			hasReflect |= ( pStage->lighting == SL_AMBIENT && pStage->texture.texgen == TG_REFLECT_CUBE );
+			hasReflect2 |= ( pStage->lighting == SL_AMBIENT && pStage->texture.texgen == TG_REFLECT_CUBE2 );
+		}
+		const bool glassSsr = IsGlassSsr() && !TestMaterialFlag( MF_PPR );
+		ssrBloodStage = !glassSsr && hasReflect2 && hasBump;
+		ssrGlassStage = glassSsr && ( hasReflect || hasReflect2 );
+	}
+	// ---- TRACK K end ----
+
+	// ---- WP-BC7-SLOTS ( Stage 2 ): validate metallic / diffuseSlot / specSlot against the final material ----
+	{
+		bool anyAlphaTest = false;
+		bool hasDiffuseStage = false;
+		bool hasSpecStage = false;
+		for( i = 0; i < numStages; i++ )
+		{
+			const shaderStage_t& ss = pd->parseStages[i];
+			// ParseStage moves an alphaTest diffuse's test onto a synthetic SL_COVERAGE copy ( hasAlphaTest false on the
+			// diffuse stage itself ), so the coverage stage is what marks the cutout
+			if( ss.hasAlphaTest || ss.lighting == SL_COVERAGE )
+			{
+				anyAlphaTest = true;
+			}
+			if( ss.lighting == SL_DIFFUSE )
+			{
+				hasDiffuseStage = true;
+			}
+			if( ss.lighting == SL_SPECULAR )
+			{
+				hasSpecStage = true;
+			}
+		}
+		const bool anySlotKeyword = diffuseSlotMode != DIFFUSE_SLOT_NONE || specGSlotMode != SPEC_G_SLOT_METALLIC || metallicOverride >= 0.0f;
+		if( anySlotKeyword && ( coverage == MC_TRANSLUCENT || TestMaterialFlag( MF_UNLIT ) || TestMaterialFlag( MF_DUAL_LAYER )
+								|| TestMaterialFlag( MF_DECAL_NORMALS ) || TestMaterialFlag( MF_REFRACT ) ) )
+		{
+			common->Warning( "material '%s': 'metallic' / 'diffuseSlot' / 'specSlot' require an opaque/perforated lit PBR material without 'unlit', 'dualHeightBlend', 'decalNormals', or 'program refract'; ignored", GetName() );
+			diffuseSlotMode = DIFFUSE_SLOT_NONE;
+			specGSlotMode = SPEC_G_SLOT_METALLIC;
+			metallicOverride = -1.0f;
+			diffuseSlotParms.Zero();
+			specGSlotParms.Zero();
+		}
+		if( diffuseSlotMode != DIFFUSE_SLOT_NONE )
+		{
+			if( anyAlphaTest || !hasDiffuseStage )
+			{
+				common->Warning( "material '%s': 'diffuseSlot' needs a diffuse stage and no alphaTest ( TD_COVERAGE owns the cutout, BaseColor.a the slot ); ignored", GetName() );
+				diffuseSlotMode = DIFFUSE_SLOT_NONE;
+				diffuseSlotParms.Zero();
+			}
+			else if( diffuseSlotMode == DIFFUSE_SLOT_RETRO && !( TestMaterialFlag( MF_RETROREFLECTIVE ) && retroWeight > 0.0f ) )
+			{
+				common->Warning( "material '%s': 'diffuseSlot retroreflective' requires 'retroreflective' with a weight above 0; ignored", GetName() );
+				diffuseSlotMode = DIFFUSE_SLOT_NONE;
+				diffuseSlotParms.Zero();
+			}
+		}
+		// without a specular stage the backend binds the fallback RMAO ( R_IsFallbackSpecular ), whose .g is neither a mask nor
+		// the material's metal: no slot and no scalar there
+		if( ( specGSlotMode != SPEC_G_SLOT_METALLIC || metallicOverride >= 0.0f ) && !hasSpecStage )
+		{
+			common->Warning( "material '%s': 'metallic' / 'specSlot' need a specularmap / rmaomap stage; ignored", GetName() );
+			specGSlotMode = SPEC_G_SLOT_METALLIC;
+			specGSlotParms.Zero();
+			metallicOverride = -1.0f;
+		}
+		// one subsurface scatter per surface: slot sss, subsurface or body transmission win over specSlot sss
+		if( specGSlotMode == SPEC_G_SLOT_SSS && ( slotMode == SLOT_SSS || hasSubsurface || ( transClass >= TRANS_SKIN && transClass <= TRANS_THIN ) ) )
+		{
+			common->Warning( "material '%s': 'specSlot sss' conflicts with 'slot sss' / 'subsurface' / body 'transmission'; specSlot sss ignored", GetName() );
+			specGSlotMode = SPEC_G_SLOT_METALLIC;
+			specGSlotParms.Zero();
+		}
+		// NOTE: a sheen / sss / clearcoat strength of 0 deliberately stays in its mode ( .g is still not metalness )
+
+#if !defined( DMAP )
+		// order-independent usage fixup: a `diffuseSlot` line read after the diffuse stage, or one rejected above, leaves
+		// stages whose picture was loaded under the other usage; re-request the same picture under the right one
+		const textureUsage_t wantDiffuseUsage = ( diffuseSlotMode != DIFFUSE_SLOT_NONE ) ? TD_DIFFUSE_SLOT : TD_DIFFUSE;
+		for( i = 0; i < numStages; i++ )
+		{
+			shaderStage_t& ss = pd->parseStages[i];
+			idImage* img = ss.texture.image;
+			if( ss.lighting != SL_DIFFUSE || img == NULL || ss.texture.cinematic != NULL || ss.texture.dynamic != DI_STATIC )
+			{
+				continue;
+			}
+			const textureUsage_t haveUsage = img->GetUsage();
+			if( ( haveUsage != TD_DIFFUSE && haveUsage != TD_DIFFUSE_SLOT ) || haveUsage == wantDiffuseUsage )
+			{
+				continue;
+			}
+			// built-ins ( _default, _white, ... ) match any usage, and only 2D pictures take TD_DIFFUSE_SLOT
+			const char* imgName = img->GetName();
+			if( imgName == NULL || imgName[0] == '\0' || imgName[0] == '_' || img->GetCubeFiles() != CF_2D )
+			{
+				continue;
+			}
+			idImage* fixed = globalImages->ImageFromFile( imgName, img->GetFilter(), img->GetRepeat(), wantDiffuseUsage, CF_2D );
+			if( fixed != NULL )
+			{
+				ss.texture.image = fixed;
+			}
+		}
+#endif
+
+		// the scalar bit 14 hands the shader ( 0.0 dielectric unless `metallic` was set )
+		specGSlotParms.w = GetResolvedScalarMetallic();
+	}
+	// ---- END WP-BC7-SLOTS ----
+
 	// determine if this surface will accept overlays / decals
 
 	if( pd->forceOverlays )
@@ -5019,7 +6839,7 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 	}
 	else
 	{
-		if( !IsDrawn() )
+		if( !IsDrawn() || IsShadowProxy() )
 		{
 			allowOverlays = false;
 		}
@@ -5159,6 +6979,66 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 	}
 	// ---- END WP-J21 ----
 
+	// ---- GX6: post-stage validation & unique ambient stage resolution ----
+	if( fractalDecl != NULL )
+	{
+		if( fractalDecl->zero != 0 )
+		{
+			Mem_Free( fractalDecl );
+			fractalDecl = NULL;
+		}
+		else
+		{
+			int targetIdx = -1;
+			int eligibleAmbientCount = 0;
+			const bool materialEligible = !hasSubview && !portalSky &&
+										  sort != SS_SUBVIEW && sort != SS_PORTAL_SKY && sort < SS_POST_PROCESS &&
+										  !TestMaterialFlag( MF_REFRACT ) && !TestMaterialFlag( MF_DUAL_LAYER ) && !TestMaterialFlag( MF_DECAL_NORMALS ) &&
+										  numStages > 0 && numStages <= 255 && numAmbientStages == 1;
+			if( materialEligible )
+			{
+				for( i = 0; i < numStages; i++ )
+				{
+					const shaderStage_t& ss = pd->parseStages[i];
+					if( ss.lighting != SL_AMBIENT )
+					{
+						continue;
+					}
+					const uint64 src = ss.drawStateBits & GLS_SRCBLEND_BITS;
+					const uint64 dst = ss.drawStateBits & GLS_DSTBLEND_BITS;
+					const uint64 bop = ss.drawStateBits & GLS_BLENDOP_BITS;
+					const bool blendOk = ( bop == GLS_BLENDOP_ADD ) &&
+										 ( ( src == GLS_SRCBLEND_ONE && dst == GLS_DSTBLEND_ZERO ) ||
+										   ( dst == GLS_DSTBLEND_ONE && ( src == GLS_SRCBLEND_ONE || src == GLS_SRCBLEND_SRC_ALPHA ) ) );
+					const bool stageOk = !ss.hasAlphaTest && ss.stencilStage == NULL && ss.newStage == NULL &&
+										 ss.texture.texgen == TG_EXPLICIT && ss.texture.dynamic == DI_STATIC &&
+										 ss.texture.cinematic == NULL && blendOk
+#if !defined( DMAP )
+										 && ss.texture.image != NULL
+#endif
+										 ;
+					if( stageOk )
+					{
+						targetIdx = i;
+						eligibleAmbientCount++;
+					}
+				}
+			}
+			if( !materialEligible || eligibleAmbientCount != 1 || targetIdx < 0 )
+			{
+				common->Warning( "material '%s': 'fractalMap' requires a unique ordinary static ambient stage (no alphaTest/stencil/custom program/texgen/subview/portalSky); ignored", GetName() );
+				Mem_Free( fractalDecl );
+				fractalDecl = NULL;
+			}
+			else
+			{
+				fractalDecl->stageIndex = ( uint16 )targetIdx;
+				s_LoadedFractalMaterials.fetch_add( 1, std::memory_order_relaxed );
+			}
+		}
+	}
+	// ---- END GX6 ----
+
 	if( numStages )
 	{
 		stages = ( shaderStage_t* )R_StaticAlloc( numStages * sizeof( stages[0] ), TAG_MATERIAL );
@@ -5184,11 +7064,6 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 	// See if the material is trivial for the fast path
 	SetFastPathImages();
 	SetCanForwardList();
-	if( TestMaterialFlag( MF_DUAL_LAYER ) && ( !CanForwardList() || Deform() != DFRM_NONE ) )
-	{
-		common->Warning( "material '%s': dual-layer PBR requires Forward+-eligible single-interaction Layer A without deform or Layer-A vertexColor/texmatrix; ignored", GetName() );
-		ClearMaterialFlag( MF_DUAL_LAYER );
-	}
 
 	pd = NULL;	// the pointer will be invalid after exiting this function
 
@@ -5236,7 +7111,7 @@ int idMaterial::ResolveEmissiveMask( idImage** outImage, float& outStrength ) co
 		return emissiveMaskMode;
 	}
 	// AUTO: an RMAO map's red is roughness, so it masks by gloss; any other map's red is the specular strength
-	if( emissiveSpecImage->GetUsage() == TD_SPECULAR_PBR_RMAO || emissiveSpecImage->GetUsage() == TD_SPECULAR_PBR_RMAOD )
+	if( emissiveSpecImage->GetUsage() == TD_SPECULAR || emissiveSpecImage->GetUsage() == TD_SPECULAR_PBR_RMAO || emissiveSpecImage->GetUsage() == TD_SPECULAR_PBR_RMAOD )
 	{
 		return EMISSIVE_MASK_GLOSS;
 	}
@@ -5890,6 +7765,23 @@ const shaderStage_t* idMaterial::GetBumpStage() const
 
 /*
 ===================
+idMaterial::GetSpecularStage
+===================
+*/
+const shaderStage_t* idMaterial::GetSpecularStage() const
+{
+	for( int i = 0 ; i < numStages ; i++ )
+	{
+		if( stages[i].lighting == SL_SPECULAR )
+		{
+			return &stages[i];
+		}
+	}
+	return NULL;
+}
+
+/*
+===================
 idMaterial::ReloadImages
 ===================
 */
@@ -5926,6 +7818,21 @@ void idMaterial::ReloadImages( bool force, nvrhi::ICommandList* commandList ) co
 		if( dualLayer.specularImage )
 		{
 			dualLayer.specularImage->Reload( force, commandList );
+		}
+	}
+	if( fxVolumeSpec != NULL )
+	{
+		if( fxVolumeSpec->spriteImage != NULL )
+		{
+			fxVolumeSpec->spriteImage->Reload( force, commandList );
+		}
+		if( fxVolumeSpec->bottom.image != NULL )
+		{
+			fxVolumeSpec->bottom.image->Reload( force, commandList );
+		}
+		if( fxVolumeSpec->top.image != NULL )
+		{
+			fxVolumeSpec->top.image->Reload( force, commandList );
 		}
 	}
 }
@@ -6026,7 +7933,7 @@ void idMaterial::SetFastPathImages()
 	}
 	if( fastPathSpecularImage == NULL )
 	{
-		fastPathSpecularImage = globalImages->blackImage;
+		fastPathSpecularImage = globalImages->defaultRmaoImage;
 	}
 	return;
 
@@ -6049,7 +7956,32 @@ bool idMaterial::HasActiveSsrBloodStage( const float* regs ) const
 	for( int i = 0; i < numStages; i++ )
 	{
 		const shaderStage_t* pStage = &stages[i];
-		if( pStage->lighting == SL_AMBIENT && pStage->texture.texgen == TG_REFLECT_CUBE2
+		if( pStage->lighting == SL_AMBIENT
+				&& pStage->texture.texgen == TG_REFLECT_CUBE2
+				&& regs[pStage->conditionRegister] != 0.0f
+				&& ( pStage->drawStateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) != ( GLS_SRCBLEND_ZERO | GLS_DSTBLEND_ONE ) )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool idMaterial::HasActiveSsrGlassStage( const float* regs ) const
+{
+	if( !ssrGlassStage )
+	{
+		return false;
+	}
+	if( regs == NULL )
+	{
+		return true;
+	}
+	for( int i = 0; i < numStages; i++ )
+	{
+		const shaderStage_t* pStage = &stages[i];
+		if( pStage->lighting == SL_AMBIENT
+				&& ( pStage->texture.texgen == TG_REFLECT_CUBE2 || pStage->texture.texgen == TG_REFLECT_CUBE )
 				&& regs[pStage->conditionRegister] != 0.0f
 				&& ( pStage->drawStateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) != ( GLS_SRCBLEND_ZERO | GLS_DSTBLEND_ONE ) )
 		{
@@ -6072,179 +8004,7 @@ SetFastPathImages() is kept unchanged for legacy interaction passes.
 */
 void idMaterial::SetCanForwardList()
 {
-	canForwardList = false;
-	if( fastPathBumpImage != NULL )
-	{
-		canForwardList = true;
-		return;
-	}
-	if( numStages <= 0 || stages == NULL || numRegisters <= 0 || expressionRegisters == NULL )
-	{
-		return;
-	}
-
-	// Side-effect-free constant propagation matching EvaluateRegistersMode without reading
-	// dynamic tables, sounds, entity parms, global parms, or time.
-	idTempArray<byte> regConst( numRegisters );
-	idTempArray<float> regVal( numRegisters );
-	const int predefCount = Min( ( int )EXP_REG_NUM_PREDEFINED, numRegisters );
-	for( int r = 0; r < predefCount; r++ )
-	{
-		regConst[r] = 0;
-		regVal[r] = 0.0f;
-	}
-	for( int r = predefCount; r < numRegisters; r++ )
-	{
-		regConst[r] = 1;
-		regVal[r] = expressionRegisters[r];
-	}
-
-	for( int i = 0; i < numOps; i++ )
-	{
-		const expOp_t& op = ops[i];
-		if( op.c < 0 || op.c >= numRegisters )
-		{
-			continue;
-		}
-		if( op.opType == OP_TYPE_SOUND || op.opType == OP_TYPE_TABLE )
-		{
-			regConst[op.c] = 0;
-			continue;
-		}
-		if( op.a < 0 || op.a >= numRegisters || op.b < 0 || op.b >= numRegisters
-				|| !regConst[op.a] || !regConst[op.b] )
-		{
-			regConst[op.c] = 0;
-			continue;
-		}
-		const float va = regVal[op.a];
-		const float vb = regVal[op.b];
-		float res = 0.0f;
-		switch( op.opType )
-		{
-			case OP_TYPE_ADD:
-				res = va + vb;
-				break;
-			case OP_TYPE_SUBTRACT:
-				res = va - vb;
-				break;
-			case OP_TYPE_MULTIPLY:
-				res = va * vb;
-				break;
-			case OP_TYPE_DIVIDE:
-				if( vb == 0.0f )
-				{
-					regConst[op.c] = 0;
-					continue;
-				}
-				res = va / vb;
-				break;
-			case OP_TYPE_MOD:
-			{
-				if( !( idMath::Fabs( va ) < 2147483520.0f && idMath::Fabs( vb ) < 2147483520.0f ) )
-				{
-					regConst[op.c] = 0;
-					continue;
-				}
-				int b = ( int )vb;
-				b = ( b != 0 ) ? b : 1;
-				res = ( float )( ( int )va % b );
-				break;
-			}
-			case OP_TYPE_GT:
-				res = ( va > vb ) ? 1.0f : 0.0f;
-				break;
-			case OP_TYPE_GE:
-				res = ( va >= vb ) ? 1.0f : 0.0f;
-				break;
-			case OP_TYPE_LT:
-				res = ( va < vb ) ? 1.0f : 0.0f;
-				break;
-			case OP_TYPE_LE:
-				res = ( va <= vb ) ? 1.0f : 0.0f;
-				break;
-			case OP_TYPE_EQ:
-				res = ( va == vb ) ? 1.0f : 0.0f;
-				break;
-			case OP_TYPE_NE:
-				res = ( va != vb ) ? 1.0f : 0.0f;
-				break;
-			case OP_TYPE_AND:
-				res = ( va && vb ) ? 1.0f : 0.0f;
-				break;
-			case OP_TYPE_OR:
-				res = ( va || vb ) ? 1.0f : 0.0f;
-				break;
-			default:
-				regConst[op.c] = 0;
-				continue;
-		}
-		regConst[op.c] = 1;
-		regVal[op.c] = res;
-	}
-
-	int bumpCount = 0;
-	int diffuseCount = 0;
-	int specCount = 0;
-	for( int stageIdx = 0; stageIdx < numStages; stageIdx++ )
-	{
-		const shaderStage_t* s = &stages[stageIdx];
-		if( s->lighting == SL_AMBIENT || s->lighting == SL_COVERAGE )
-		{
-			continue;
-		}
-		if( s->newStage != NULL || s->texture.image == NULL || s->texture.cinematic != NULL
-				|| s->texture.dynamic != DI_STATIC || s->texture.texgen != TG_EXPLICIT
-				|| s->texture.hasMatrix || s->vertexColor != SVC_IGNORE )
-		{
-			return;
-		}
-		if( s->conditionRegister < 0 || s->conditionRegister >= numRegisters
-				|| !regConst[s->conditionRegister]
-				|| !( regVal[s->conditionRegister] == regVal[s->conditionRegister] && regVal[s->conditionRegister] != 0.0f ) )
-		{
-			return;
-		}
-		for( int c = 0; c < 4; c++ )
-		{
-			const int reg = s->color.registers[c];
-			if( reg < 0 || reg >= numRegisters || !regConst[reg]
-					|| !( idMath::Fabs( regVal[reg] - 1.0f ) <= 0.1f ) )
-			{
-				return;
-			}
-		}
-		switch( s->lighting )
-		{
-			case SL_BUMP:
-				if( bumpCount != 0 || diffuseCount != 0 || specCount != 0 )
-				{
-					return;
-				}
-				bumpCount++;
-				break;
-			case SL_DIFFUSE:
-				if( bumpCount != 1 || diffuseCount != 0 )
-				{
-					return;
-				}
-				diffuseCount++;
-				break;
-			case SL_SPECULAR:
-				if( bumpCount != 1 || specCount != 0 )
-				{
-					return;
-				}
-				specCount++;
-				break;
-			default:
-				return;
-		}
-	}
-	if( bumpCount == 1 && diffuseCount == 1 && specCount <= 1 )
-	{
-		canForwardList = true;
-	}
+	canForwardList = ( fastPathBumpImage != NULL ) || R_EvaluateCanForwardList( stages, numStages, ops, numOps, expressionRegisters, numRegisters );
 }
 
 // RB begin
@@ -6757,6 +8517,12 @@ void idMaterial::TouchMedia()
 		globalImages->TouchImage( dualLayer.bumpImage );
 		globalImages->TouchImage( dualLayer.diffuseImage );
 		globalImages->TouchImage( dualLayer.specularImage );
+	}
+	if( fxVolumeSpec != NULL )
+	{
+		globalImages->TouchImage( fxVolumeSpec->spriteImage );
+		globalImages->TouchImage( fxVolumeSpec->bottom.image );
+		globalImages->TouchImage( fxVolumeSpec->top.image );
 	}
 	if( gui != NULL )
 	{

@@ -42,7 +42,7 @@ struct froxelFogParms_t
 	idVec4	boundsRect;		// xy = the top-left, zw = the bottom-right corner, in the fog view's screen UV, of the rectangle outside which the lookup reads only clear air ( the columns and rows a medium's centre can be in and two more each side, BoundsBox )
 	idVec4	boundsParms;	// x = 1 where the lookup tests the rectangle and the first slice, y = the slice coordinate nearer than which it reads only clear air ( the box's first slice, less one ), z = 1 / FROXEL_STORE_SCALE, w = r_ssrFogAttenuate ( 1 / 0 )
 	// WP-R4: guard-sliced piecewise log-depth warp ( matching froxel_fog.inc.hlsl )
-	idVec4	warpParms;		// x = active segment count ( <= 0 = uniform log ), y = sliceBias, z = sliceStep, w = 0
+	idVec4	warpParms;		// x = active segment count ( <= 0 = uniform log ), y = sliceBias, z = sliceStep, w = max reflected-ray fog steps ( r_ssrFogSteps, 1..4; 0 = caller default )
 	idVec4	warpSeg[9];		// [i]: x = uStart, y = dStart, z = stepL, w = 1 / stepL
 	// Shared reflected-ray froxel + analytic fog fallback ( matching froxel_fog.inc.hlsl )
 	idVec4	clipFromWorld[4];	// viewDef->worldSpace.mvp rows ( render-origin-relative )

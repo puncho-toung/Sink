@@ -87,7 +87,7 @@ public:
 	VolumetricFogPass( nvrhi::IDevice* device, CommonRenderPasses* commonPasses );
 	~VolumetricFogPass();
 
-	void	DrawSkyMask( nvrhi::ICommandList* commandList, const viewDef_t* viewDef );	// opens no main block
+	void	DrawSkyMask( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, bool msaaDepthResolved = false );	// opens no main block
 	void	Render( nvrhi::ICommandList* commandList, const viewDef_t* viewDef );		// inject, resolve, integrate
 	void	Apply( nvrhi::ICommandList* commandList, const viewDef_t* viewDef );		// the composite
 	void	DebugTools( nvrhi::ICommandList* commandList, const viewDef_t* viewDef );	// track V's debug overlay, called from DBG_RenderDebugTools
@@ -102,7 +102,8 @@ public:
 	// WP-R7 ( Wave 3B ): pre-Apply integrated & resolved volumes and parms snapshot for post-fog SsrTraceView
 	nvrhi::ITexture* GetIntegrated() const { return m_Integrated.Get(); }
 	nvrhi::ITexture* GetResolved() const { return m_Resolved[ m_ResolvedIndex ].Get(); }
-	nvrhi::ITexture* GetSkyMask() const { return m_SkyMask; }
+	nvrhi::ITexture* GetSkyMask( const viewDef_t* viewDef ) const { return ( m_SkyMaskView == viewDef ) ? m_SkyMask : NULL; }
+	void	ClearSkyMask();
 	bool	GetCurrentFogParms( const viewDef_t* viewDef, froxelFogParms_t& out ) const;
 	static void FillRtFogFallback( const viewDef_t* viewDef, idVec4& outFallback0, idVec4& outFallback1 );
 
@@ -126,7 +127,7 @@ private:
 	bool	CheckVolumes( int gridWidth, int gridHeight, int gridSlices );
 	bool	CheckInjectSet( nvrhi::ITexture* const lgTex[4], nvrhi::IBuffer* lfRowsBuf, nvrhi::ITexture* lfAtlasTex, int lfSlot );
 	void	BuildDepthWarp( const viewDef_t* viewDef, froxelConstants_t& constants, bool allowWarp, float farEnd, int gridSlices, bool historyValid );
-	bool	CheckSliceMask( int gridWidth, int gridHeight, bool wantMask );	// WP-R3: lazy 128-bit per-column slice occupancy mask ( froxel_slice_mask.cs.hlsl )
+	bool	CheckSliceMask( int gridWidth, int gridHeight, bool wantMask, bool allowKeep );	// WP-R3: lazy 128-bit per-column slice occupancy mask ( froxel_slice_mask.cs.hlsl )
 	void	RebuildSliceMaskSets();				// WP-R3: rebuild resolve/integrate sets after mask allocation or release
 	nvrhi::ITexture* SliceMaskTexture() const;	// WP-R3: the mask when active, else the dummy
 	void	ReleaseVolume();
@@ -139,6 +140,7 @@ private:
 	void	ZoneEnd( nvrhi::ICommandList* commandList, fogZone_t zone );
 	void	BoundsBox( const viewDef_t* viewDef, const froxelConstants_t& constants, int viewWidth, int viewHeight, int fillWidth, int fillHeight );	// V8 ( B0, B2, B4 ): the box of the view's bounded media
 	void	BuildFogParms( const viewDef_t* viewDef, froxelFogParms_t& out ) const;
+	bool	ResolveSkyMaskFromMsaa( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, nvrhi::ITexture* mask, nvrhi::ITexture* maskMsaa, int sampleCount );
 
 	nvrhi::DeviceHandle				m_Device;
 	CommonRenderPasses*				commonRenderPasses;
@@ -249,14 +251,18 @@ private:
 	// light images, the shadow atlas, the list of vanished lights ( V3 ), the shadow cache atlas, slice mask, lightGrid,
 	// and WP-L1 light-froxel rows + ping-pong atlas
 	nvrhi::IResource*				m_InjectSetKey[2][17];
+	int								m_LastLightGridArea[4];
+	const void*						m_LastLightGridWorld;
 
 	// the apply: one triangle over the view, blended into the view's colour target
 	nvrhi::ShaderHandle				m_ApplyVS;
 	nvrhi::ShaderHandle				m_ApplyPS;
+	nvrhi::ShaderHandle				m_ApplyPSMsaa;
+	nvrhi::ShaderHandle				m_ApplyPSMsaaSky;
 	nvrhi::BindingLayoutHandle		m_ApplyLayout;
 	nvrhi::FramebufferHandle		m_ApplyTarget;		// the colour attachment of the view's framebuffer alone
 	nvrhi::ITexture*				m_ApplyColor;		// the texture that target was made for
-	nvrhi::GraphicsPipelineHandle	m_ApplyPipeline;
+	nvrhi::GraphicsPipelineHandle	m_ApplyPipelines[3];
 
 	const viewDef_t*				m_RenderedView;		// the view Render() filled the volumes for: its apply alone may read them
 	bool							m_RenderedFogLights;	// V5: and whether its inject took fog lights
@@ -277,8 +283,17 @@ private:
 	// the sky mask: 1 where the fog view shows a sky surface, which the apply fogs as infinitely far ( D52 ). The
 	// texture belongs to the engine framebuffer "_fogSkyMask"; the pointer is good for the frame of m_SkyMaskView
 	nvrhi::ITexture*				m_SkyMask;
+	nvrhi::ITexture*				m_SkyMaskMsaa;
 	const viewDef_t*				m_SkyMaskView;
 	bool							m_SkyMaskEmpty;		// the mask is known to hold no mark: no clear is needed
+	bool							m_SkyMaskMsaaEmpty;
+	int								m_SkyMaskMsaaSerial;
+	// Track B.1a: resolve 1x _fogSkyMask from _fogSkyMaskMsaa when Pass-2 depth prepass is skipped
+	nvrhi::ShaderHandle				m_SkyMaskResolvePS[3];
+	nvrhi::BindingLayoutHandle		m_SkyMaskResolveLayout;
+	nvrhi::FramebufferHandle		m_SkyMaskResolveTarget;
+	nvrhi::ITexture*				m_SkyMaskResolveColor;
+	nvrhi::GraphicsPipelineHandle	m_SkyMaskResolvePipelines[3];
 
 	// the probe ( the console command fogProbe ): three columns of the integrated volume and the centre pixel of the
 	// fogged picture, read back and printed

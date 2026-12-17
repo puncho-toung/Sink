@@ -35,7 +35,6 @@ If you have questions concerning this license or the applicable additional terms
 // ---- TRACK V: the froxel fog's frontend hooks ----
 #include "VolumetricFog.h"
 // ---- END TRACK V ----
-#include "Passes/LightFroxelPass.h"		// WP-L1: R_LightFroxelEligible
 
 /*
 ==========================================================================================
@@ -1558,9 +1557,6 @@ void R_NumberRecordLights()
 	const bool emitterDebug = r_showEmitters.GetInteger() != 0;
 
 	// viewLight_t -> the builder's flat input
-	lightFroxelViewMedia_t lfMedia = { false, false };
-	R_LightFroxelComputeViewMedia( viewDef, lfMedia );
-
 	int n = 0;
 	for( viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
 	{
@@ -1594,7 +1590,7 @@ void R_NumberRecordLights()
 		// shadowed: exactly the lights R_BuildLightLists gives shadow rows
 		L.features = ( uint16 )( ( ( vLight->shadowLOD != -1 ) ? LLF_SHADOWED : 0 )
 								 | ( ( flags & RLF_EMITTER ) ? LLF_EMITTER : 0 ) | ( ( flags & RLF_POINT ) ? LLF_POINT : LLF_PROJECTED )
-								 | ( R_LightFroxelEligible( viewDef, vLight, lfMedia ) ? LLF_LIGHTFROXEL : 0 ) );
+								 | ( ( vLight->noSpecular & viewLight_t::VLSF_LIGHTFROXEL_ELIGIBLE ) != 0 ? LLF_LIGHTFROXEL : 0 ) );
 		L.clustered = ( flags & RLF_CLUSTERED ) ? 1 : 0;
 		L.primarySun = vLight->isPrimarySun ? 1 : 0;
 		llv->lightOfInput[n] = vLight;
@@ -1615,7 +1611,32 @@ void R_NumberRecordLights()
 			float		planeZ;
 			float		amp;
 		};
-		idList<causticCand_t, TAG_TEMP> cands;
+		const int maxCaustics = idMath::ClampInt( 1, MAX_CAUSTIC_ROWS, r_causticsLights.GetInteger() );
+		causticCand_t cands[ MAX_CAUSTIC_ROWS ];
+		int numCands = 0;
+		auto insertCand = [&]( const causticCand_t& cand )
+		{
+			// Maintain the smallest maxCaustics entries by uniqueId ascending (stable on ties)
+			if( numCands == maxCaustics && cand.uniqueId >= cands[ maxCaustics - 1 ].uniqueId )
+			{
+				return;
+			}
+			int pos = numCands;
+			if( numCands < maxCaustics )
+			{
+				numCands++;
+			}
+			else
+			{
+				pos = maxCaustics - 1;
+			}
+			while( pos > 0 && cands[ pos - 1 ].uniqueId > cand.uniqueId )
+			{
+				cands[ pos ] = cands[ pos - 1 ];
+				pos--;
+			}
+			cands[ pos ] = cand;
+		};
 		const idList<idRenderWorldLocal::causticSurface_t, TAG_RENDER>& waterSurfs = viewDef->renderWorld->causticSurfaces;
 		for( int i = 0; i < n; i++ )
 		{
@@ -1637,7 +1658,7 @@ void R_NumberRecordLights()
 				cand.waterBounds.Clear();
 				cand.planeZ = 0.0f;
 				cand.amp = ( vLight->lightDef->parms.causticAmp8 > 0 ) ? ( vLight->lightDef->parms.causticAmp8 / 64.0f ) : 1.0f;
-				cands.Append( cand );
+				insertCand( cand );
 			}
 			else if( waterSurfs.Num() > 0 )
 			{
@@ -1669,24 +1690,11 @@ void R_NumberRecordLights()
 					cand.waterBounds = cs.bounds;
 					cand.planeZ = cs.planeZ;
 					cand.amp = cs.amp;
-					cands.Append( cand );
+					insertCand( cand );
 				}
 			}
 		}
-		// Sort deterministically by uniqueId ascending so camera movement never reorders or pops caustic slots
-		for( int a = 1; a < cands.Num(); a++ )
-		{
-			const causticCand_t key = cands[a];
-			int b = a - 1;
-			while( b >= 0 && cands[b].uniqueId > key.uniqueId )
-			{
-				cands[b + 1] = cands[b];
-				b--;
-			}
-			cands[b + 1] = key;
-		}
-		const int maxCaustics = idMath::ClampInt( 1, MAX_CAUSTIC_ROWS, r_causticsLights.GetInteger() );
-		const int numCaustic = Min( cands.Num(), maxCaustics );
+		const int numCaustic = numCands;
 		if( numCaustic > 0 )
 		{
 			shadowRow_t* crows = ( shadowRow_t* )R_ClearedFrameAlloc( numCaustic * sizeof( shadowRow_t ), FRAME_ALLOC_UNKNOWN );
@@ -2293,7 +2301,7 @@ static void R_LightListCapture( const lightListView_t* llv )
 ====================
 R_LightListDump_f
 
-"lightListDump <file>": the captured input as a versioned binary ( "LLD2", parms, count, lights ): the flat structs
+"lightListDump <file>": the captured input as a versioned binary ( "LLD3", parms, count, lights ): the flat structs
 as they are, so an offline harness replays the view with no serializer.
 ====================
 */
@@ -2311,7 +2319,7 @@ static void R_LightListDump_f( const idCmdArgs& args )
 		return;
 	}
 	const int n = lightListCaptureLights.Num();
-	f->Write( "LLD2", 4 );
+	f->Write( "LLD3", 4 );
 	f->Write( &lightListCaptureParms, sizeof( lightListCaptureParms ) );
 	f->Write( &n, sizeof( n ) );
 	f->Write( lightListCaptureLights.Ptr(), n * sizeof( lightListLight_t ) );

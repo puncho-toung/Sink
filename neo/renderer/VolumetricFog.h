@@ -130,6 +130,17 @@ ID_INLINE bool R_FogLightsScatter( const recordLight_t* records, int numRecords 
 // RLF_FOG_CASTERMOVED ( FroxelInCasterBoxes )
 const int FOG_CASTER_BOXES = 4;			// FROXEL_CASTER_BOXES of shaders/builtin/volumetrics/froxel_lights.inc.hlsl must be the same
 const int FOG_MAX_LIGHTGRID_AREAS = 4;	// WP-R5: max visible portal-area LightGrids bound to froxel_inject ( t25..t28 )
+struct froxelLightGridArea_t
+{
+	int			areaNum;
+	int			gridBounds[3];
+	idVec4		origin;			// xyz = lightGridOrigin - viewDef->renderOrigin, w = 1 / ( bounds.x * bounds.z )
+	idVec4		invSize;		// xyz = 1 / lightGridSize, w = 1 / bounds.y
+	idVec4		tileParms;		// R_LightGridTileParms( lg, ... )
+	idVec4		aabbMin;		// xyz = area.globalBounds[0] - renderOrigin, w = 0
+	idVec4		aabbMax;		// xyz = area.globalBounds[1] - renderOrigin, w = aabbVol
+	idImage*	bakedImage;		// baked frontend-owned lg.irradianceImage
+};
 struct froxelView_t
 {
 	idVec4*		casterBoxes;		// [ records * 2 * FOG_CASTER_BOXES ] or NULL
@@ -139,8 +150,8 @@ struct froxelView_t
 	// union a view without a map-wide medium holds clear air ( the pass's box, VolumetricFogPass::BoundsBox )
 	idVec4*		fogBounds;			// [ 2 * numFogBounds ] or NULL
 	int			numFogBounds;
-	// WP-R5: top visible portal-area LightGrids gathered in frontend ( camera area, media/foglight areas, screen coverage )
-	int			lightGridAreas[ FOG_MAX_LIGHTGRID_AREAS ];
+	// WP-R5: top visible portal-area LightGrids snapshotted in frontend ( camera area, media/foglight areas, screen coverage )
+	froxelLightGridArea_t	lightGridData[ FOG_MAX_LIGHTGRID_AREAS ];
 	int			numLightGridAreas;
 };
 

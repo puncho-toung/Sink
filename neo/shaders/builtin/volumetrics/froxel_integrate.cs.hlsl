@@ -20,6 +20,7 @@ Texture3D<float> t_NoGlow : register( t1 );
 VK_IMAGE_FORMAT( "r32f" ) RWTexture3D<float> u_NoGlowIntegrated : register( u1 );
 #endif
 Texture2D<uint4> t_SliceMask : register( t2 );		// WP-R3: the 128-bit per-column slice mask ( froxel_slice_mask.cs.hlsl ); read only where froxel.r3Parms.x > 0.0
+Texture2D<float4> t_Columns : register( t3 );		// V3: tight 3x3 primary reach in .b
 // *INDENT-ON*
 
 [numthreads( 8, 8, 1 )]
@@ -39,7 +40,11 @@ void main( uint3 columnId : SV_DispatchThreadID )
 	const bool boxed = froxel.boxMin.w > 0.0;
 	const bool besideBox = boxed && ( any( float2( columnId.xy ) < froxel.boxMin.xy ) || any( float2( columnId.xy ) > froxel.boxMax.xy ) );
 	const uint readFirst = besideBox ? grid.z : ( boxed ? uint( froxel.boxMin.z ) : 0 );
-	const uint readLast = boxed ? uint( froxel.boxMax.z ) : grid.z - 1;
+	uint readLast = boxed ? uint( froxel.boxMax.z ) : grid.z - 1;
+	if( froxel.skipParms.x > 0.0 )
+	{
+		readLast = min( readLast, uint( max( floor( t_Columns.Load( int3( columnId.xy, 0 ) ).b ), 0.0 ) ) );
+	}
 
 	float3 inScatter = float3( 0.0, 0.0, 0.0 );
 	float transmittance = 1.0;

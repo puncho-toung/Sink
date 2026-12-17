@@ -2144,6 +2144,13 @@ void idRestoreGame::ReadModel( idRenderModel*& model )
 	{
 		model = NULL;
 	}
+	else if( name.IcmpPrefix( "_gxcloth_" ) == 0 )
+	{
+		// GX1-2: idFuncCloth::Restore rebuilds its dynamic clothModel from the captured map record.
+		// Hand back the built-in default model so idEntity::Restore's AddEntityDef has a valid hModel
+		// without synthesizing a per-cloth placeholder model or warning on names containing '.'.
+		model = renderModelManager->DefaultModel();
+	}
 	else
 	{
 		model = renderModelManager->FindModel( name );

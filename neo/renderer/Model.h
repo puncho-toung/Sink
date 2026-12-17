@@ -134,6 +134,15 @@ struct modelSurface_t
 	srfTriangles_t* 			geometry;
 };
 
+struct rtSkinSurface_t
+{
+	const idMaterial*			shader;
+	const idDrawVert*			verts;
+	const triIndex_t*			indexes;
+	int							numVerts;
+	int							numIndexes;
+};
+
 enum dynamicModel_t
 {
 	DM_STATIC,		// never creates a dynamic model
@@ -322,6 +331,11 @@ public:
 	// Returns number of the joint nearest to the given triangle.
 	virtual int					NearestJoint( int surfaceNum, int a, int c, int b ) const = 0;
 
+	// Unified RT skeletal skinning archetype accessors (MD5 + rigged glTF)
+	virtual int					NumRtSkinSurfaces() const { return 0; }
+	virtual bool				GetRtSkinSurface( int index, rtSkinSurface_t& out ) const { ( void )index; ( void )out; return false; }
+	virtual const idJointMat*	GetInvertedDefaultPose() const { return NULL; }
+
 	// if false, the model doesn't need to be linked into the world, because it
 	// can't contribute visually -- triggers, etc
 	virtual bool				ModelHasDrawingSurfaces() const
@@ -346,6 +360,12 @@ public:
 	virtual bool				ModelHasOccluderSurfaces() const
 	{
 		return false;
+	};
+
+	// returns true if the model has any shadow-proxy surfaces (or unknown for non-static subclasses)
+	virtual bool				ModelHasShadowProxySurfaces() const
+	{
+		return true;
 	};
 };
 

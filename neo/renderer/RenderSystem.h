@@ -405,6 +405,7 @@ struct backEndCounters_t
 	// ---- TRACK K ( WP-K5 ) ----
 	uint64	gpuSsrTraceMicroSec;
 	uint64	gpuSsrResolveMicroSec;
+	uint64	gpuSsrRtZoneMicroSec[6];
 	// ---- TRACK L ( WP-L1 ) ----
 	uint64	gpuLightFroxelsMicroSec;
 	// ---- TRACK L end ----
@@ -416,6 +417,7 @@ struct backEndCounters_t
 	int		c_ssrImageKiB;				// the pass's images and buffers
 	int		c_ssrSceneCopies;			// first copies of the screen into _currentRender, the frame's 3D views
 	int		c_ssrSceneCopiesSkipped;	// views that made none ( no portal sky reads it )
+	int		c_ssrColorPreTrans;			// 1 when CaptureReflectionHistory ran MRB_SSR_COLOR inside DrawShaderPasses
 	// ---- TRACK K end ----
 	uint64	gpuMicroSec;
 

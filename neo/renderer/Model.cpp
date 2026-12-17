@@ -78,6 +78,7 @@ idRenderModelStatic::idRenderModelStatic()
 	hasInteractingSurfaces = true;
 	hasShadowCastingSurfaces = true;
 	hasOccluderSurfaces = false;
+	hasShadowProxySurfaces = false;
 	timeStamp = 0;
 	declTimeStamp = 0;
 	numInvertedJoints = 0;
@@ -640,6 +641,7 @@ bool idRenderModelStatic::LoadBinaryModel( idFile* file, const ID_TIME_T sourceT
 	file->ReadBig( hasShadowCastingSurfaces );
 
 	hasOccluderSurfaces = false;
+	hasShadowProxySurfaces = false;
 	for( int i = 0; i < surfaces.Num(); i++ )
 	{
 		srfTriangles_t* tri = surfaces[i].geometry;
@@ -651,6 +653,10 @@ bool idRenderModelStatic::LoadBinaryModel( idFile* file, const ID_TIME_T sourceT
 		if( isOcc )
 		{
 			hasOccluderSurfaces = true;
+		}
+		if( surfaces[i].shader != NULL && surfaces[i].shader->IsShadowProxy() )
+		{
+			hasShadowProxySurfaces = true;
 		}
 		if( isStaticWorldModel || isOcc )
 		{
@@ -1001,6 +1007,10 @@ void idRenderModelStatic::AddSurface( modelSurface_t surface )
 	{
 		hasOccluderSurfaces = true;
 	}
+	if( surface.shader != NULL && surface.shader->IsShadowProxy() )
+	{
+		hasShadowProxySurfaces = true;
+	}
 }
 
 /*
@@ -1309,6 +1319,7 @@ void idRenderModelStatic::FinishSurfaces( bool useMikktspace )
 	hasInteractingSurfaces = false;
 	hasShadowCastingSurfaces = false;
 	hasOccluderSurfaces = false;
+	hasShadowProxySurfaces = false;
 	purged = false;
 
 	// make sure we don't have a huge bounds even if we don't finish everything
@@ -1448,6 +1459,10 @@ void idRenderModelStatic::FinishSurfaces( bool useMikktspace )
 		{
 			hasOccluderSurfaces = true;
 		}
+		if( surf->shader->IsShadowProxy() )
+		{
+			hasShadowProxySurfaces = true;
+		}
 		if( strstr( surf->shader->GetName(), "trigger" ) )
 		{
 			static int breakHere;
@@ -1552,14 +1567,14 @@ materials (flares, autosprites) and r_mergeModelSurfaces 0 never merge.
 ================
 */
 static int GetStagingGroup( idList<stagingGroup_t, TAG_MODEL>& groups, idHashIndex& shaderHash,
-		const idMaterial* shader, bool mergeGroups )
+		const idMaterial* shader, bool mergeGroups, bool generateNormals )
 {
 	if( mergeGroups && !shader->IsDiscrete() )
 	{
 		const int key = ( int )( ( uintptr_t )shader ^ ( ( uintptr_t )shader >> 16 ) );
 		for( int i = shaderHash.First( key ); i != -1; i = shaderHash.Next( i ) )
 		{
-			if( groups[i].shader == shader )
+			if( groups[i].shader == shader && groups[i].generateNormals == generateNormals )
 			{
 				return i;
 			}
@@ -1567,15 +1582,62 @@ static int GetStagingGroup( idList<stagingGroup_t, TAG_MODEL>& groups, idHashInd
 		const int index = groups.Num();
 		stagingGroup_t& group = groups.Alloc();
 		group.shader = shader;
-		group.generateNormals = false;
+		group.generateNormals = generateNormals;
 		shaderHash.Add( key, index );
 		return index;
 	}
 	const int index = groups.Num();
 	stagingGroup_t& group = groups.Alloc();
 	group.shader = shader;
-	group.generateNormals = false;
+	group.generateNormals = generateNormals;
 	return index;
+}
+
+/*
+================
+AppendToStagingGroup
+
+Append one welded object's vertices and indexes into a staging group in amortized
+O(N) using geometric capacity growth instead of idList's granularity-16 Append.
+================
+*/
+static void AppendToStagingGroup( stagingGroup_t& group, const idList<idDrawVert, TAG_MODEL>& objVerts,
+		const idList<int, TAG_MODEL>& objIndexes )
+{
+	const int vertBase = group.verts.Num();
+	const int addV = objVerts.Num();
+	if( addV > 0 )
+	{
+		const int needV = vertBase + addV;
+		const int capV = group.verts.NumAllocated();
+		if( needV > capV )
+		{
+			const int growV = ( capV > 0 && capV <= INT_MAX / 2 ) ? Max( needV, capV * 2 ) : needV;
+			group.verts.Resize( growV );
+		}
+		group.verts.SetNum( needV );
+		memcpy( group.verts.Ptr() + vertBase, objVerts.Ptr(), ( size_t )addV * sizeof( idDrawVert ) );
+	}
+
+	const int idxBase = group.indexes.Num();
+	const int addI = objIndexes.Num();
+	if( addI > 0 )
+	{
+		const int needI = idxBase + addI;
+		const int capI = group.indexes.NumAllocated();
+		if( needI > capI )
+		{
+			const int growI = ( capI > 0 && capI <= INT_MAX / 2 ) ? Max( needI, capI * 2 ) : needI;
+			group.indexes.Resize( growI );
+		}
+		group.indexes.SetNum( needI );
+		int* dst = group.indexes.Ptr() + idxBase;
+		const int* src = objIndexes.Ptr();
+		for( int i = 0; i < addI; i++ )
+		{
+			dst[i] = src[i] + vertBase;
+		}
+	}
 }
 
 /*
@@ -1650,8 +1712,6 @@ bool idRenderModelStatic::ConvertOBJToModelSurfaces( const objModel_t* model )
 
 		im1 = declManager->FindMaterial( mesh->material );
 
-		const int groupNum = GetStagingGroup( groups, shaderHash, im1, mergeGroups );
-
 		bool normalsParsed = mesh->normals.Num();
 
 		// completely ignore any explict normals on surfaces with a renderbump command
@@ -1661,6 +1721,8 @@ bool idRenderModelStatic::ConvertOBJToModelSurfaces( const objModel_t* model )
 		{
 			normalsParsed = false;
 		}
+
+		const int groupNum = GetStagingGroup( groups, shaderHash, im1, mergeGroups, !normalsParsed );
 
 		// It seems like the tools our artists are using often generate
 		// verts and texcoords slightly separated that should be merged
@@ -1738,6 +1800,7 @@ bool idRenderModelStatic::ConvertOBJToModelSurfaces( const objModel_t* model )
 		// material group may exceed the 16-bit triIndex_t limit before finalization)
 		idList<idDrawVert, TAG_MODEL>	objVerts;
 		idList<int, TAG_MODEL>			objIndexes;
+		objIndexes.Resize( mesh->indexes.Num() );
 		int								numObjVerts = 0;
 
 		// init default normal, color and tex coord index
@@ -1874,17 +1937,7 @@ bool idRenderModelStatic::ConvertOBJToModelSurfaces( const objModel_t* model )
 		R_StaticFree( vRemap );
 
 		// append this object's welded geometry into its material group's staging pair
-		stagingGroup_t& group = groups[groupNum];
-		if( group.indexes.Num() == 0 )
-		{
-			group.generateNormals = !normalsParsed;
-		}
-		const int vertBase = group.verts.Num();
-		group.verts.Append( objVerts );
-		for( int k = 0; k < objIndexes.Num(); k++ )
-		{
-			group.indexes.Append( objIndexes[k] + vertBase );
-		}
+		AppendToStagingGroup( groups[groupNum], objVerts, objIndexes );
 	}
 
 	// one pass over the whole file's timestamp decides mikktspace, as in InitFromFile
@@ -1960,8 +2013,6 @@ bool idRenderModelStatic::ConvertASEToModelSurfaces( const struct aseModel_s* as
 			im1 = declManager->FindMaterial( material ? material->name : NULL );
 		}
 
-		const int groupNum = GetStagingGroup( groups, shaderHash, im1, mergeGroups || ase->materials.Num() == 0 );
-
 		bool normalsParsed = mesh->normalsParsed;
 
 		// completely ignore any explict normals on surfaces with a renderbump command
@@ -1971,6 +2022,8 @@ bool idRenderModelStatic::ConvertASEToModelSurfaces( const struct aseModel_s* as
 		{
 			normalsParsed = false;
 		}
+
+		const int groupNum = GetStagingGroup( groups, shaderHash, im1, mergeGroups || ase->materials.Num() == 0, !normalsParsed );
 
 		// It seems like the tools our artists are using often generate
 		// verts and texcoords slightly separated that should be merged
@@ -2041,6 +2094,7 @@ bool idRenderModelStatic::ConvertASEToModelSurfaces( const struct aseModel_s* as
 
 		idList<idDrawVert, TAG_MODEL>	objVerts;
 		idList<int, TAG_MODEL>			objIndexes;
+		objIndexes.Resize( mesh->numFaces * 3 );
 		int								numObjVerts = 0;
 
 		// init default normal, color and tex coord index
@@ -2187,17 +2241,7 @@ bool idRenderModelStatic::ConvertASEToModelSurfaces( const struct aseModel_s* as
 		R_StaticFree( tvRemap );
 		R_StaticFree( vRemap );
 
-		stagingGroup_t& group = groups[groupNum];
-		if( group.indexes.Num() == 0 )
-		{
-			group.generateNormals = !normalsParsed;
-		}
-		const int vertBase = group.verts.Num();
-		group.verts.Append( objVerts );
-		for( int idx = 0; idx < objIndexes.Num(); idx++ )
-		{
-			group.indexes.Append( objIndexes[idx] + vertBase );
-		}
+		AppendToStagingGroup( groups[groupNum], objVerts, objIndexes );
 	}
 
 	FinalizeStagingGroups( this, groups, timeStamp > 1451638800, fastLoad );
@@ -2381,17 +2425,38 @@ bool idRenderModelStatic::ConvertLWOToModelSurfaces( const struct st_lwObject* l
 		const int key = ( int )( ( uintptr_t )lwoSurf ^ ( ( uintptr_t )lwoSurf >> 16 ) );
 		lwoSurfHash.Add( key, i );
 	}
+	idTempArray<int> polySurf( layer->polygon.count );
+	idTempArray<int> surfPolyCounts( numLwoSurfs );
+	surfPolyCounts.Zero();
 	for( j = 0; j < layer->polygon.count; j++ )
 	{
 		lwSurface* ptr = ( lwSurface* )layer->polygon.pol[j].surf.ptr;
 		const int key = ( int )( ( uintptr_t )ptr ^ ( ( uintptr_t )ptr >> 16 ) );
+		int foundIdx = -1;
 		for( int idx = lwoSurfHash.First( key ); idx != -1; idx = lwoSurfHash.Next( idx ) )
 		{
 			if( lwoSurfPtrs[idx] == ptr )
 			{
-				surfPolys[idx].Append( j );
+				foundIdx = idx;
+				surfPolyCounts[idx]++;
 				break;
 			}
+		}
+		polySurf[j] = foundIdx;
+	}
+	for( i = 0; i < numLwoSurfs; i++ )
+	{
+		if( surfPolyCounts[i] > 0 )
+		{
+			surfPolys[i].Resize( surfPolyCounts[i] );
+		}
+	}
+	for( j = 0; j < layer->polygon.count; j++ )
+	{
+		const int idx = polySurf[j];
+		if( idx >= 0 )
+		{
+			surfPolys[idx].Append( j );
 		}
 	}
 
@@ -2399,7 +2464,6 @@ bool idRenderModelStatic::ConvertLWOToModelSurfaces( const struct st_lwObject* l
 	for( lwoSurf = lwo->surf, i = 0; lwoSurf; lwoSurf = lwoSurf->next, i++ )
 	{
 		im1 = declManager->FindMaterial( lwoSurf->name );
-		const int groupNum = GetStagingGroup( groups, shaderHash, im1, mergeGroups );
 
 		bool normalsParsed = true;
 
@@ -2410,6 +2474,8 @@ bool idRenderModelStatic::ConvertLWOToModelSurfaces( const struct st_lwObject* l
 		{
 			normalsParsed = false;
 		}
+
+		const int groupNum = GetStagingGroup( groups, shaderHash, im1, mergeGroups, !normalsParsed );
 
 		const idList<int, TAG_MODEL>& polyIdxList = surfPolys[i];
 		const int maxSurfIndexes = Max( 1, polyIdxList.Num() * 3 );
@@ -2422,6 +2488,7 @@ bool idRenderModelStatic::ConvertLWOToModelSurfaces( const struct st_lwObject* l
 
 		idList<idDrawVert, TAG_MODEL>	objVerts;
 		idList<int, TAG_MODEL>			objIndexes;
+		objIndexes.Resize( polyIdxList.Num() * 3 );
 		int								numObjVerts = 0;
 
 		// find all the unique combinations
@@ -2573,17 +2640,7 @@ bool idRenderModelStatic::ConvertLWOToModelSurfaces( const struct st_lwObject* l
 		R_StaticFree( mvTable );
 		R_StaticFree( mvHash );
 
-		stagingGroup_t& group = groups[groupNum];
-		if( group.indexes.Num() == 0 )
-		{
-			group.generateNormals = !normalsParsed;
-		}
-		const int vertBase = group.verts.Num();
-		group.verts.Append( objVerts );
-		for( int idx = 0; idx < objIndexes.Num(); idx++ )
-		{
-			group.indexes.Append( objIndexes[idx] + vertBase );
-		}
+		AppendToStagingGroup( groups[groupNum], objVerts, objIndexes );
 	}
 
 	R_StaticFree( tvRemap );
@@ -2856,8 +2913,6 @@ bool idRenderModelStatic::ConvertMAToModelSurfaces( const struct maModel_s* ma )
 			im1 = declManager->FindMaterial( material->name );
 		}
 
-		const int groupNum = GetStagingGroup( groups, shaderHash, im1, mergeGroups || ma->materials.Num() == 0 );
-
 		bool normalsParsed = mesh->normalsParsed;
 
 		// completely ignore any explict normals on surfaces with a renderbump command
@@ -2867,6 +2922,8 @@ bool idRenderModelStatic::ConvertMAToModelSurfaces( const struct maModel_s* ma )
 		{
 			normalsParsed = false;
 		}
+
+		const int groupNum = GetStagingGroup( groups, shaderHash, im1, mergeGroups || ma->materials.Num() == 0, !normalsParsed );
 
 		// It seems like the tools our artists are using often generate
 		// verts and texcoords slightly separated that should be merged
@@ -2937,6 +2994,7 @@ bool idRenderModelStatic::ConvertMAToModelSurfaces( const struct maModel_s* ma )
 
 		idList<idDrawVert, TAG_MODEL>	objVerts;
 		idList<int, TAG_MODEL>			objIndexes;
+		objIndexes.Resize( mesh->numFaces * 3 );
 		int								numObjVerts = 0;
 
 		// init default normal, color and tex coord index
@@ -3083,17 +3141,7 @@ bool idRenderModelStatic::ConvertMAToModelSurfaces( const struct maModel_s* ma )
 		R_StaticFree( tvRemap );
 		R_StaticFree( vRemap );
 
-		stagingGroup_t& group = groups[groupNum];
-		if( group.indexes.Num() == 0 )
-		{
-			group.generateNormals = !normalsParsed;
-		}
-		const int vertBase = group.verts.Num();
-		group.verts.Append( objVerts );
-		for( int idx = 0; idx < objIndexes.Num(); idx++ )
-		{
-			group.indexes.Append( objIndexes[idx] + vertBase );
-		}
+		AppendToStagingGroup( groups[groupNum], objVerts, objIndexes );
 	}
 
 	FinalizeStagingGroups( this, groups, timeStamp > 1451638800, fastLoad );
@@ -3233,6 +3281,7 @@ void idRenderModelStatic::PurgeModel()
 	}
 	surfaces.Clear();
 	hasOccluderSurfaces = false;
+	hasShadowProxySurfaces = false;
 
 	if( jointsInverted != NULL )
 	{

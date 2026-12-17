@@ -267,6 +267,13 @@ static const optionChoice_t choicesFogQuality[] =
 	{ 2, "High" },
 };
 
+static const optionChoice_t choicesGxTier[] =
+{
+	{ 0, "Off" },
+	{ 1, "Low" },
+	{ 2, "Full" },
+};
+
 // greyed-out reasons, shared by many rows
 static const char* NEEDS_DOOM3_MODE = "Needs the render mode Doom 3 ( Retro Looks ).";
 static const char* NEEDS_TAA = "Needs Yes or TAA.";		// TRACK J ( WP-J32 ): Yes runs TAA too
@@ -527,9 +534,6 @@ static void BuildTable()
 	Toggle( "Light Grid Ambient", "r_useLightGrid" )
 	.Desc( "Uses the baked 3D light grid for local indirect lighting instead of room-wide environment probes alone." );
 	// ---- MS ( P1 ) ----
-	Slider( "Doom 3 Metal Blend", "r_legacyMetalRamp", 0.0f, 0.3f, 0.01f, "%.2f" )
-	.Desc( "Softens the Doom 3 specular-map metal threshold into a smooth ramp of this half-width so surfaces do not flip sharply across mips; 0.3, the widest, is the default; 0 is the old hard step." );
-	// ---- END MS ----
 	Slider( "View-Dependent Bump Contrast", "r_normalContrastScale", 0.0f, 2.0f, 0.05f, "%.2f" )
 	.Desc( "Scales how much bump contrast changes from head-on to grazing ( not a plain bump strength ): 0, the default, removes the view dependence ( a flat 1 ); 1 is the old contrast, 2 doubles it ( flatter head-on, stronger at grazing )." );
 	Slider( "Horizon Bend Strength", "r_horizonBendStrength", 0.0f, 5.0f, 0.1f, "%.1f" )
@@ -653,6 +657,12 @@ static void BuildTable()
 	.Desc( "Glass, particles and other see-through surfaces are fogged at their own depth; off draws them unfogged in front of the fog." );
 	Toggle( "Jitter", "r_volumetricFogJitter" ).Flags( OPTF_ADVANCED ).Parent( "r_volumetricFog", V( 1 ), NEEDS_FOG )
 	.Desc( "Moves the fog's light samples inside each cell from frame to frame, so that the smoothing averages away the grid's blocks." );
+
+	AddSection( "Surface Effects", 1 );
+	Choice( "Fractal Materials", "r_fractalQuality", choicesGxTier ).Summary( "" )
+	.Desc( "Procedural GPU fractal textures on materials with fractalMap (Off: static fallback texture, Low: 128 px, Full: 256 px 5-mip)." );
+	Choice( "Cloth Simulation", "r_clothQuality", choicesGxTier ).Summary( "" )
+	.Desc( "GPU cloth simulation for hanging banners and curtains (Off: flat rest pose, Low: 2 panels, Full: 4 panels)." );
 
 	AddSection( "View Distance", 1 );
 	//puncho - renderer join v0001.3w: R7.2's range ( r_viewDistance 1024 to 65536, default 65536 with the distance cull on ) and

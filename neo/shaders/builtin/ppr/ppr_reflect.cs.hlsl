@@ -265,14 +265,22 @@ float3 PprSampleChainSafe( float2 srcCrd, float hitZ, int2 srcInt, float2 prevPx
 
 	float3 sumC = float3( 0.0, 0.0, 0.0 );
 	float sumW = 0.0;
-	static const int VOGEL_TAPS = 8;
+	// Precomputed 8-tap Vogel disk (xy = cos/sin(k * goldenAngle) * sqrt((k + 0.5) / 8), z = exp(-2 * (k + 0.5) / 8))
+	static const float3 kVogel8[8] = {
+		float3(  0.25000000,  0.00000000,  0.88249690 ),
+		float3( -0.31929009,  0.29249588,  0.68728928 ),
+		float3(  0.04887247, -0.55687654,  0.53526143 ),
+		float3(  0.40244448,  0.52491756,  0.41686202 ),
+		float3( -0.73853511, -0.13063646,  0.32465247 ),
+		float3(  0.69960493, -0.44503139,  0.25283960 ),
+		float3( -0.23400416,  0.87048380,  0.19691168 ),
+		float3( -0.44627131, -0.85926825,  0.15335497 )
+	};
 	[loop]
-	for( int k = 0; k < VOGEL_TAPS; ++k )
+	for( int k = 0; k < 8; ++k )
 	{
-		const float fracK = ( float( k ) + 0.5 ) / float( VOGEL_TAPS );
-		const float r = diskRadius * sqrt( fracK );
-		const float theta = float( k ) * 2.39996323;
-		const float2 off = float2( cos( theta ) * horizScale, sin( theta ) ) * r;
+		const float3 tap = kVogel8[k];
+		const float2 off = float2( tap.x * horizScale, tap.y ) * diskRadius;
 		const float2 srcTap = srcCrd + off;
 		if( srcTap.x < 0.0 || srcTap.y < 0.0 || srcTap.x >= g_Ppr.viewSize.x || srcTap.y >= g_Ppr.viewSize.y )
 		{
@@ -315,7 +323,7 @@ float3 PprSampleChainSafe( float2 srcCrd, float hitZ, int2 srcInt, float2 prevPx
 			cTap = tap4.rgb;
 		}
 
-		const float w = exp( -2.0 * fracK );
+		const float w = tap.z;
 		sumC += cTap * w;
 		sumW += w;
 	}
@@ -361,7 +369,7 @@ uint PprReadIntermediate( int2 px, int vw, int vh )
 uint PprReadPprNeighbor( int2 px, int vw, int vh )
 {
 	const int2 c = clamp( px, int2( 0, 0 ), int2( vw - 1, vh - 1 ) );
-	if( !( t_Normals.Load( int3( g_Ppr.viewOrigin.xy + c, 0 ) ).a >= 2.0 ) )
+	if( !( t_Normals.Load( int3( g_Ppr.viewOrigin.xy + c, 0 ) ).a >= 1.75 ) )
 	{
 		return PPR_CLEAR_VALUE;
 	}
@@ -387,10 +395,10 @@ void main( uint3 dispatchId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
 	float3 dbg = float3( 0.02, 0.02, 0.05 );
 	if( mode == 1 )
 	{
-		const bool isPpr = hasOpaque && ( nr.a >= 2.0 );
+		const bool isPpr = hasOpaque && ( nr.a >= 1.75 );
 		if( isPpr )
 		{
-			const float r = nr.a - 2.0;
+			const float r = max( nr.a - 2.0, 0.0 );
 			dbg = float3( 0.15, 0.45 + 0.4 * ( 1.0 - saturate( r ) ), 0.15 );
 		}
 		const int numPlanes = min( g_Ppr.viewOrigin.z, PPR_MAX_PLANES );
@@ -431,7 +439,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
 				const float3 basisTint = ( b == 0u ) ? float3( 1.0, 0.3, 0.3 ) : ( ( b == 1u ) ? float3( 0.3, 1.0, 0.3 ) : ( ( b == 2u ) ? float3( 0.3, 0.5, 1.0 ) : float3( 1.0, 0.9, 0.2 ) ) );
 				dbg = basisTint * saturate( 0.2 + 2.0 * mag );
 			}
-			else if( nr.a >= 2.0 )
+			else if( nr.a >= 1.75 )
 			{
 				dbg = float3( 0.25, 0.0, 0.25 );
 			}
@@ -466,9 +474,9 @@ void main( uint3 dispatchId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
 	if( inView )
 	{
 		nr = t_Normals.Load( int3( outCoord, 0 ) );
-		if( nr.a >= 2.0 )
+		if( nr.a >= 1.75 )
 		{
-			roughness = nr.a - 2.0;
+			roughness = max( nr.a - 2.0, 0.0 );
 			const float cutoff = g_Ppr.parms0.x;
 			const float fadeWidth = max( g_Ppr.parms0.y, 1e-4 );
 			roughFade = 1.0 - smoothstep( max( cutoff - fadeWidth, 0.0 ), cutoff, roughness );
@@ -514,7 +522,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID, uint3 groupId : SV_GroupID, u
 			if( p.x >= 0 && p.y >= 0 && p.x < vw && p.y < vh )
 			{
 				if( PprReadIntermediate( p, vw, vh ) == PPR_CLEAR_VALUE
-						&& t_Normals.Load( int3( g_Ppr.viewOrigin.xy + p, 0 ) ).a >= 2.0 )
+						&& t_Normals.Load( int3( g_Ppr.viewOrigin.xy + p, 0 ) ).a >= 1.75 )
 				{
 					InterlockedOr( gs_HoleRow[ ty ], 1u << uint( tx ) );
 					InterlockedOr( gs_AnyHole, 1u );

@@ -215,8 +215,10 @@ struct mediaView_t
 	int*				screenRects;		// [ 4 numVolumes ] each placement's screen box from the portal areas ( x1 > x2: none, its bounds alone ), as blanketRect
 	idVec2				blanketPlan;		// WP-B1b: the blanket's plan origin in the world ( its frame is recentred on the render origin; its noise is not )
 	// WP-R5b / H2: kinematic Rankine swirl eddies ( t8 )
-	swirlEddy_t*		swirlEddies;		// [ numSwirlEddies ], NULL when idle
+	swirlEddy_t*		swirlEddies;		// [ numSwirlEddies ] view-relative, NULL when idle
+	swirlEddy_t*		swirlEddiesWorld;	// [ numSwirlEddies ] world-space (for camera-invariant billow map dirty checks), NULL when idle
 	int					numSwirlEddies;
+	int					numStaticSwirlEddies;	// static r_steerableSwirlTest prefix; [numStaticSwirlEddies .. numSwirlEddies) are decaying dynamic eddies
 	// WP-M2 / B2: interactive stir events queued for FroxelMediaLayers ( frame-allocated )
 	const renderFieldEvent_t*	fieldEvents;
 	int							numFieldEvents;

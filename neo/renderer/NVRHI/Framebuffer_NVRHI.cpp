@@ -277,10 +277,9 @@ Framebuffer* R_SupersampleSceneCopy()
 // ( idRenderBackend::SetCurrentImage ) in the frame it was captured, black in any other. _currentRender's form ( its size and
 // format, R_HDR_RGBA16FImage_ResNative ), so the sky's picture is the one the capture into _currentRender gave. Made at the
 // first capture, so a map without a portal sky pays nothing; the object kept until Shutdown so no pointer to it dangles ----
-void R_PortalSkyFree( const bool deleteImage )
+static void R_LazyCaptureFree( Framebuffer*& fbo, idImage*& image, idImage** aliasPtr, const bool deleteImage )
 {
-	idImage* image = globalFramebuffers.portalSkyImage;
-	globalFramebuffers.portalSkyFBO = NULL;		// deleted with the framebuffer list, or here
+	fbo = NULL;		// deleted with the framebuffer list, or here
 	if( image == NULL )
 	{
 		return;
@@ -289,7 +288,11 @@ void R_PortalSkyFree( const bool deleteImage )
 	if( deleteImage )
 	{
 		delete image;
-		globalFramebuffers.portalSkyImage = NULL;
+		image = NULL;
+		if( aliasPtr != NULL )
+		{
+			*aliasPtr = NULL;
+		}
 	}
 	else
 	{
@@ -297,26 +300,86 @@ void R_PortalSkyFree( const bool deleteImage )
 	}
 }
 
-Framebuffer* R_PortalSkyCopy()
+static Framebuffer* R_LazyCaptureFBO( Framebuffer*& fbo, idImage*& image, idImage** aliasPtr,
+		const char* imageName, const char* fboName, int width, int height,
+		textureFilter_t filter, textureUsage_t usage )
 {
-	if( globalFramebuffers.portalSkyFBO != NULL )
+	if( fbo != NULL )
 	{
-		return globalFramebuffers.portalSkyFBO;
+		return fbo;
 	}
-	if( globalFramebuffers.portalSkyImage == NULL )
+	if( image == NULL )
 	{
-		globalFramebuffers.portalSkyImage = new idImage( "_portalSkyRender" );
-		globalFramebuffers.portalSkyImage->DeferredPurgeImage();		// made here, never loaded from a file
+		image = new idImage( imageName );
+		image->DeferredPurgeImage();		// made here, never loaded from a file
 	}
-	globalFramebuffers.portalSkyImage->GenerateImage( NULL, renderSystem->GetWidth(), renderSystem->GetHeight(), TF_NEAREST, TR_CLAMP, TD_RGBA16F, nullptr, true );
-	if( !globalFramebuffers.portalSkyImage->GetTextureHandle() )
+	if( aliasPtr != NULL )
+	{
+		*aliasPtr = image;
+	}
+	image->GenerateImage( NULL, width, height, filter, TR_CLAMP, usage, nullptr, true );
+	if( !image->GetTextureHandle() )
 	{
 		return NULL;
 	}
-	globalFramebuffers.portalSkyFBO = new Framebuffer( "_portalSky",
+	fbo = new Framebuffer( fboName,
 			nvrhi::FramebufferDesc()
-			.addColorAttachment( globalFramebuffers.portalSkyImage->GetTextureHandle() ) );
-	return globalFramebuffers.portalSkyFBO;
+			.addColorAttachment( image->GetTextureHandle() ) );
+	return fbo;
+}
+
+void R_PortalSkyFree( const bool deleteImage )
+{
+	R_LazyCaptureFree( globalFramebuffers.portalSkyFBO, globalFramebuffers.portalSkyImage, NULL, deleteImage );
+}
+
+Framebuffer* R_PortalSkyCopy()
+{
+	return R_LazyCaptureFBO( globalFramebuffers.portalSkyFBO, globalFramebuffers.portalSkyImage, NULL,
+			"_portalSkyRender", "_portalSky", renderSystem->GetWidth(), renderSystem->GetHeight(),
+			TF_NEAREST, TD_RGBA16F );
+}
+
+void R_SmaaBlendFree( const bool deleteImage )
+{
+	R_LazyCaptureFree( globalFramebuffers.smaaBlendFBO, globalFramebuffers.smaaBlendImage, &globalImages->smaaBlendImage, deleteImage );
+}
+
+Framebuffer* R_SmaaBlendFBO()
+{
+	return R_LazyCaptureFBO( globalFramebuffers.smaaBlendFBO, globalFramebuffers.smaaBlendImage, &globalImages->smaaBlendImage,
+			"_smaaBlend", "_smaaBlend", renderSystem->GetWidth(), renderSystem->GetHeight(),
+			TF_LINEAR, TD_LOOKUP_TABLE_RGBA );
+}
+
+void Framebuffer::ReleaseSmaaBlend()
+{
+	Framebuffer* fbo = globalFramebuffers.smaaBlendFBO;
+	idImage* img = globalFramebuffers.smaaBlendImage;
+	if( fbo == NULL && ( img == NULL || !img->GetTextureHandle() ) )
+	{
+		return;
+	}
+
+	if( fbo != NULL )
+	{
+		if( backEnd.currentFrameBuffer == fbo )
+		{
+			backEnd.currentFrameBuffer = NULL;
+			backEnd.currentPipeline = nullptr;
+		}
+		if( backEnd.lastFrameBuffer == fbo )
+		{
+			backEnd.lastFrameBuffer = NULL;
+		}
+		framebuffers.Remove( fbo );
+		delete fbo;
+		globalFramebuffers.smaaBlendFBO = NULL;
+	}
+
+	backEnd.pipelineCache.Clear();
+	backEnd.DropBindingSets();
+	R_SmaaBlendFree( false );
 }
 // ---- TRACK K end ----
 
@@ -405,9 +468,48 @@ nvrhi::IFramebuffer* Framebuffer::CaptureTargetFBO( idImage* image, int width, i
 	return entry.fb.Get();
 }
 
+void Framebuffer::ReleaseCaptureTarget( idImage* image, bool purgeImage, bool dropBindings )
+{
+	if( image == NULL )
+	{
+		return;
+	}
+
+	bool removed = false;
+	for( int i = captureTargetCache.Num() - 1; i >= 0; i-- )
+	{
+		if( captureTargetCache[i].image == image )
+		{
+			captureTargetCache.RemoveIndex( i );
+			removed = true;
+		}
+	}
+
+	const bool hadTexture = ( image->GetTextureID() != NULL ) || image->IsLoaded();
+	if( !removed && !hadTexture )
+	{
+		return;
+	}
+
+	R_ForgetBoundImage( image );
+	if( purgeImage )
+	{
+		image->PurgeImage();
+		image->DeferredPurgeImage();
+		image->opts.format = FMT_NONE;
+		image->opts.colorFormat = CFM_DEFAULT;
+	}
+	if( dropBindings )
+	{
+		backEnd.DropBindingSets();
+	}
+}
+
 void Framebuffer::Shutdown()
 {
 	R_CaptureTargetsFree();
+	globalFramebuffers.taaMotionVectorsFBO = nullptr;
+	globalFramebuffers.taaMotionVectorsDepthFBO = nullptr;
 	framebuffers.DeleteContents( true );
 	ldrDepthTexture = nullptr;		// TRACK J ( WP-J32 )
 	// ---- TRACK J ( WP-J17 ): MSAA's targets; the count decided again when they are made next ----
@@ -420,6 +522,7 @@ void Framebuffer::Shutdown()
 	R_SupersampleResetHeld();
 	// ---- END TRACK J ----
 	R_PortalSkyFree( true );		// TRACK K ( review K-b, stage 2, 4 )
+	R_SmaaBlendFree( true );
 }
 
 void Framebuffer::ResizeFramebuffers( bool reloadImages )
@@ -444,6 +547,7 @@ void Framebuffer::ResizeFramebuffers( bool reloadImages )
 	R_SupersampleImagesMade();
 	// ---- END TRACK J ----
 	R_PortalSkyFree( false );		// TRACK K ( review K-b, stage 2, 4 ): made again at the next capture, at the new size
+	R_SmaaBlendFree( false );
 
 	uint32_t backBufferCount = deviceManager->GetBackBufferCount();
 	globalFramebuffers.swapFramebuffers.Resize( backBufferCount );
@@ -536,6 +640,21 @@ void Framebuffer::ResizeFramebuffers( bool reloadImages )
 			nvrhi::FramebufferDesc()
 			.addColorAttachment( globalImages->taaMotionVectorsImage->texture ) );
 
+	globalFramebuffers.taaMotionVectorsDepthFBO = nullptr;
+	if( globalImages->taaMotionVectorsImage && globalImages->taaMotionVectorsImage->texture
+			&& globalImages->currentDepthImage && globalImages->currentDepthImage->texture )
+	{
+		const nvrhi::TextureDesc& mvDesc = globalImages->taaMotionVectorsImage->texture->getDesc();
+		const nvrhi::TextureDesc& depthDesc = globalImages->currentDepthImage->texture->getDesc();
+		if( mvDesc.width == depthDesc.width && mvDesc.height == depthDesc.height && mvDesc.sampleCount == depthDesc.sampleCount )
+		{
+			globalFramebuffers.taaMotionVectorsDepthFBO = new Framebuffer( "_taaMotionVectorsDepth",
+					nvrhi::FramebufferDesc()
+					.addColorAttachment( globalImages->taaMotionVectorsImage->texture )
+					.setDepthAttachment( globalImages->currentDepthImage->texture ) );
+		}
+	}
+
 	globalFramebuffers.taaResolvedFBO = new Framebuffer( "_taaResolved",
 			nvrhi::FramebufferDesc()
 			.addColorAttachment( globalImages->taaResolvedImage->texture ) );
@@ -566,13 +685,7 @@ void Framebuffer::ResizeFramebuffers( bool reloadImages )
 			.addColorAttachment( globalImages->gbufferNormalsRoughnessImage->texture )
 			.setDepthAttachment( globalImages->currentDepthImage->texture ) );
 
-	// ---- TRACK J ( WP-J32 ): SMAA's _smaaInput and _smaaEdges framebuffers removed ( plan row 367 ); _smaaBlend's stays, the
-	// owner's "Only the image": the filmic and CRT passes use it ----
-	// ---- END TRACK J ----
-
-	globalFramebuffers.smaaBlendFBO = new Framebuffer( "_smaaBlend",
-			nvrhi::FramebufferDesc()
-			.addColorAttachment( globalImages->smaaBlendImage->texture ) );
+	// ---- TRACK J ( WP-J32 ): SMAA's _smaaInput and _smaaEdges removed; _smaaBlend is lazy in R_SmaaBlendFBO() ----
 
 	globalFramebuffers.guiRenderTargetFBO = new Framebuffer( "_guiEdit",
 			nvrhi::FramebufferDesc()
@@ -603,8 +716,7 @@ void Framebuffer::ReloadImages()
 	globalImages->taaResolvedImage->Reload( false, backEnd.commandList );
 	globalImages->glowMaskImage->Reload( false, backEnd.commandList );		// WP-J21
 
-	// ---- TRACK J ( WP-J32 ): _smaaInput's and _smaaEdges' reloads removed with SMAA; _smaaBlend's stays ----
-	globalImages->smaaBlendImage->Reload( false, backEnd.commandList );
+	// ---- TRACK J ( WP-J32 ): _smaaInput's and _smaaEdges' reloads removed with SMAA; _smaaBlend is lazy ----
 	// ---- END TRACK J ----
 
 	globalImages->shadowAtlasImage->Reload( false, backEnd.commandList );

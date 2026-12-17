@@ -194,85 +194,6 @@ float Visibility_SmithGGXHammon(float vdotN, float ldotN, float alpha)
     return (0.5 / max(denom, 1e-4));
 }
 
-// RB: HACK calculate roughness from D3 gloss maps
-float EstimateLegacyRoughness( float3 specMapSRGB )
-{
-	float Y = dot( LUMINANCE_SRGB.rgb, specMapSRGB );
-
-	//float glossiness = clamp( 1.0 - specMapSRGB.r, 0.0, 0.98 );
-	float glossiness = clamp( pow( Y, 1.0 / 2.0 ), 0.0, 0.98 );
-
-	float roughness = 1.0 - glossiness;
-
-	return roughness;
-}
-
-#if !defined(USE_PBR) || !USE_PBR
-// legacy fudgefactor spec+bump wrangling into "PBR", leave it alone unless touching backwards compat
-#define KENNY_PBR 1
-#endif
-
-// Kennedith98 begin
-// takes a gamma-space specular texture
-// outputs F0 color and roughness for PBR
-// ---- MS ( S4 ); the _def rows take the ramp too since the owner's defaults of 2026-12-05 ( r_legacyMetalRamp 0.3 ) ----
-#if MS_LIVE || MS_DEF
-void PBRFromSpecmap( float3 specMap, out float3 F0, out float roughness, float metalRamp )
-#else
-void PBRFromSpecmap( float3 specMap, out float3 F0, out float roughness )
-#endif
-// ---- END MS ----
-{
-	// desaturate specular
-	//float specLum = max( specMap.r, max( specMap.g, specMap.b ) );
-	float specLum = dot( LUMINANCE_SRGB.rgb, specMap );
-
-	// fresnel base
-	F0 = _float3( 0.04 );
-
-	// fresnel contrast (will tighten low spec and broaden high spec, stops specular looking too flat or shiny)
-	float contrastMid = 0.214;
-	float contrastAmount = 2.0;
-	float contrast = saturate( ( specLum - contrastMid ) / ( 1 - contrastMid ) ); //high spec
-	contrast += saturate( specLum / contrastMid ) - 1.0; //low spec
-	contrast = exp2( contrastAmount * contrast );
-	F0 *= contrast;
-
-	// reverse blinn BRDF to perfectly match vanilla specular brightness
-	// fresnel is affected when specPow is 0, experimentation is desmos showed that happens at F0/4
-	float linearBrightness = Linear1( 2.0 * specLum );
-	float specPow = max( 0.0, ( ( 8 * linearBrightness ) / F0.y ) - 2.0 );
-	F0 *= min( 1.0, linearBrightness / ( F0.y * 0.25 ) );
-
-	// specular power to roughness
-	roughness = sqrt( 2.0 / ( specPow + 2.0 ) );
-
-#if 1
-	// RB: try to distinct between dielectrics and metal materials
-	float glossiness = saturate( 1.0 - roughness );
-// ---- MS ( S4 ) ----
-#if MS_LIVE
-	const float metalW = clamp( metalRamp, 0.0, 0.3 );
-	float metallic = ( metalW > 0.0 ) ? smoothstep( 0.7 - metalW, 0.7 + metalW, glossiness ) : step( 0.7, glossiness );
-#elif MS_DEF
-	// the _def rows: the ramp on ( the backend binds them only at a width above 0 ); the width is the caller's, the lane the
-	// _ext arm reads ( rpShadingTune.z ), so the defaults draw the _ext arm's arithmetic
-	const float metalW = clamp( metalRamp, 0.0, 0.3 );
-	float metallic = smoothstep( 0.7 - metalW, 0.7 + metalW, glossiness );
-#else
-	float metallic = step( 0.7, glossiness );
-#endif
-// ---- END MS ----
-
-	float3 glossColor = Linear3( specMap.rgb );
-	F0 = lerp( F0, glossColor, metallic );
-#endif
-
-	// RB: do another sqrt because PBR shader squares it
-	roughness = sqrt( roughness );
-}
-// Kennedith98 end
-
 // https://yusuketokuyoshi.com/papers/2021/Tokuyoshi2021SAA.pdf
 
 float2x2 NonAxisAlignedNDFFiltering( float3 halfvectorTS, float2 roughness2 )
@@ -683,6 +604,8 @@ float3 RetroFresnelAtten( float3 F0, float vpDotBr, float falloff )
 }
 
 // Evaluate and blend the direct MRM retroreflective specular lobe into specularLight (Portsmouth et al., JCGT 2026).
+// WP-BC7-SLOTS: retroMask ( diffuseSlot retroreflective, material_slots.inc.hlsl ) scales the material's weight per pixel
+// before any test reads it; 1 ( the default ) is the material's weight as before, 0 returns specularFwd untouched
 float3 RetroDirectSpecular(
 	float3 specularFwd,
 	float3 n,
@@ -704,12 +627,20 @@ float3 RetroDirectSpecular(
 	bool nvAniso,
 	float nvAlphaX,
 	float nvAlphaY,
-	float packedRetro )
+	float packedRetro,
+	float retroMask = 1.0 )
 {
 	float retroWeight;
 	float retroFalloff;
 	float retroDisp;
 	RetroDecodeParms( packedRetro, retroWeight, retroFalloff, retroDisp );
+	retroWeight *= saturate( retroMask );
+	[branch]
+	if( retroWeight <= 0.0 )
+	{
+		// an unmasked texel of a diffuseSlot retroreflective material: the forward lobe alone
+		return specularFwd;
+	}
 
 	// Fade retroreflective contribution cleanly as vdotN -> 0 (matches LampGrazingFade) so
 	// back-facing bump normals with clamped vdotN == 0 cannot mirror V to -V and cause backlit HDR fireflies.
@@ -837,6 +768,8 @@ float3 RetroDirectSpecular(
 }
 
 // Compute forward and involutory probe rays for MS_LIVE ambient/forward IBL passes.
+// WP-BC7-SLOTS: retroMask ( diffuseSlot retroreflective ) scales the decoded weight before the full-weight test; a texel the
+// mask leaves at 0 is no retro texel at all ( outRetroOn false, outReflRay the forward ray, outRetroAtten 1 )
 void RetroComputeIBLRays(
 	float3 globalNormal,
 	float3 rawT,
@@ -852,7 +785,8 @@ void RetroComputeIBLRays(
 	out bool outRetroOn,
 	out float outRetroWeight,
 	out float outRetroAtten,
-	out float3 outRetroRay )
+	out float3 outRetroRay,
+	float retroMask = 1.0 )
 {
 	outReflRay = reflectionVector;
 	outRetroOn = retroEnabledView && ( packedRetro >= 1.0 );
@@ -875,17 +809,28 @@ void RetroComputeIBLRays(
 		float retroFalloff;
 		float retroDisp;
 		RetroDecodeParms( packedRetro, outRetroWeight, retroFalloff, retroDisp );
+		outRetroWeight *= saturate( retroMask );
+		// the mask's test only: a material whose own weight is 0 keeps today's path ( retroOn, the blended probe pricing )
 		[branch]
-		if( anisoAmb != 0.0 )
+		if( outRetroWeight <= 0.0 && saturate( retroMask ) < 1.0 )
 		{
-			outRetroRay = AnisoBentReflection( globalNormal, anisoT, anisoB, reflectionVector, roughness, anisoAmb );
+			outRetroOn = false;
+			outRetroWeight = 0.0;
 		}
-		const float retroG = 1.0 - Pow5( 1.0 - saturate( vDotN ) );
-		outRetroAtten = lerp( 1.0, retroG * retroG, retroFalloff );
-		[branch]
-		if( outRetroWeight >= 0.995 )
+		else
 		{
-			outReflRay = outRetroRay;
+			[branch]
+			if( anisoAmb != 0.0 )
+			{
+				outRetroRay = AnisoBentReflection( globalNormal, anisoT, anisoB, reflectionVector, roughness, anisoAmb );
+			}
+			const float retroG = 1.0 - Pow5( 1.0 - saturate( vDotN ) );
+			outRetroAtten = lerp( 1.0, retroG * retroG, retroFalloff );
+			[branch]
+			if( outRetroWeight >= 0.995 )
+			{
+				outReflRay = outRetroRay;
+			}
 		}
 	}
 }

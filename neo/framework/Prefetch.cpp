@@ -257,11 +257,7 @@ static void Prefetch_AddPreload( const preloadEntry_s& p )
 	else if( p.resType == PRELOAD_MODEL )
 	{
 		if( renderModelManager->IsResident( p.resourceName ) ) { return; }
-		name = "generated/rendermodels/";
-		name += p.resourceName;
-		idStr extension;
-		name.ExtractFileExtension( extension );
-		name.SetFileExtension( va( "b%s", extension.c_str() ) );
+		renderModelManager->GetPreloadCacheFileName( p.resourceName, name );
 	}
 	else if( p.resType == PRELOAD_SAMPLE )
 	{

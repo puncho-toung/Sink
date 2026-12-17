@@ -958,15 +958,20 @@ void R_DeriveNormalsAndTangents( srfTriangles_t* tri )
 
 		// area sign bit
 		const float area = d0[3] * d1[4] - d0[4] * d1[3];
-		unsigned int signBit = ( *( unsigned int* )&area ) & ( 1 << 31 );
+		unsigned int areaBits;
+		memcpy( &areaBits, &area, sizeof( areaBits ) );
+		const unsigned int signBit = areaBits & ( 1u << 31 );
 
 		idVec3 tangent;
 		tangent[0] = d0[0] * d1[4] - d0[4] * d1[0];
 		tangent[1] = d0[1] * d1[4] - d0[4] * d1[1];
 		tangent[2] = d0[2] * d1[4] - d0[4] * d1[2];
 
-		const float f1 = idMath::InvSqrt( tangent.x * tangent.x + tangent.y * tangent.y + tangent.z * tangent.z );
-		*( unsigned int* )&f1 ^= signBit;
+		float f1 = idMath::InvSqrt( tangent.x * tangent.x + tangent.y * tangent.y + tangent.z * tangent.z );
+		unsigned int f1Bits;
+		memcpy( &f1Bits, &f1, sizeof( f1Bits ) );
+		f1Bits ^= signBit;
+		memcpy( &f1, &f1Bits, sizeof( f1 ) );
 
 		tangent.x *= f1;
 		tangent.y *= f1;
@@ -977,8 +982,11 @@ void R_DeriveNormalsAndTangents( srfTriangles_t* tri )
 		bitangent[1] = d0[3] * d1[1] - d0[1] * d1[3];
 		bitangent[2] = d0[3] * d1[2] - d0[2] * d1[3];
 
-		const float f2 = idMath::InvSqrt( bitangent.x * bitangent.x + bitangent.y * bitangent.y + bitangent.z * bitangent.z );
-		*( unsigned int* )&f2 ^= signBit;
+		float f2 = idMath::InvSqrt( bitangent.x * bitangent.x + bitangent.y * bitangent.y + bitangent.z * bitangent.z );
+		unsigned int f2Bits;
+		memcpy( &f2Bits, &f2, sizeof( f2Bits ) );
+		f2Bits ^= signBit;
+		memcpy( &f2, &f2Bits, sizeof( f2 ) );
 
 		bitangent.x *= f2;
 		bitangent.y *= f2;
@@ -2297,13 +2305,21 @@ static void R_StagingSilRemap( const idList<idDrawVert, TAG_MODEL>& verts, idLis
 		return;
 	}
 
-	idHashIndex hash( 1024, numVerts );
+	idHashIndex hash( idMath::CeilPowerOfTwo( Max( numVerts, 1024 ) ), numVerts );
 
 	for( int i = 0; i < numVerts; i++ )
 	{
 		const idDrawVert& v1 = verts[i];
 
-		const int hashKey = hash.GenerateKey( v1.xyz );
+		// Canonicalize -0.0f to +0.0f so vertices equal under IEEE == always share the same bucket
+		const float cx = ( v1.xyz[0] == 0.0f ) ? 0.0f : v1.xyz[0];
+		const float cy = ( v1.xyz[1] == 0.0f ) ? 0.0f : v1.xyz[1];
+		const float cz = ( v1.xyz[2] == 0.0f ) ? 0.0f : v1.xyz[2];
+		unsigned int bits[3];
+		memcpy( &bits[0], &cx, sizeof( cx ) );
+		memcpy( &bits[1], &cy, sizeof( cy ) );
+		memcpy( &bits[2], &cz, sizeof( cz ) );
+		const int hashKey = ( int )( bits[0] * 73856093u ^ bits[1] * 19349663u ^ bits[2] * 83492791u );
 		int j;
 		for( j = hash.First( hashKey ); j >= 0; j = hash.Next( j ) )
 		{
@@ -2365,12 +2381,21 @@ static void R_StagingDuplicateMirroredVertexes( idList<idDrawVert, TAG_MODEL>& v
 		return;
 	}
 
+	// reserve exact final size up front so Append never reallocates quadratically
+	if( totalVerts > verts.NumAllocated() )
+	{
+		verts.Resize( totalVerts );
+	}
+	if( totalVerts > silRemap.NumAllocated() )
+	{
+		silRemap.Resize( totalVerts );
+	}
+
 	// append the duplicates ( the mirror of i gets i's silRemap entry )
 	for( int i = 0; i < numVerts; i++ )
 	{
 		if( tverts[i].negativeRemap )
 		{
-			// copy to a local first: Append may grow the list and move its buffer
 			const idDrawVert dup = verts[i];
 			const int silDup = silRemap[i];
 			verts.Append( dup );
@@ -2457,15 +2482,20 @@ static void R_StagingDeriveNormalsAndTangents( idList<idDrawVert, TAG_MODEL>& ve
 
 		// area sign bit
 		const float area = d0[3] * d1[4] - d0[4] * d1[3];
-		unsigned int signBit = ( *( unsigned int* )&area ) & ( 1 << 31 );
+		unsigned int areaBits;
+		memcpy( &areaBits, &area, sizeof( areaBits ) );
+		const unsigned int signBit = areaBits & ( 1u << 31 );
 
 		idVec3 tangent;
 		tangent[0] = d0[0] * d1[4] - d0[4] * d1[0];
 		tangent[1] = d0[1] * d1[4] - d0[4] * d1[1];
 		tangent[2] = d0[2] * d1[4] - d0[4] * d1[2];
 
-		const float f1 = idMath::InvSqrt( tangent.x * tangent.x + tangent.y * tangent.y + tangent.z * tangent.z );
-		*( unsigned int* )&f1 ^= signBit;
+		float f1 = idMath::InvSqrt( tangent.x * tangent.x + tangent.y * tangent.y + tangent.z * tangent.z );
+		unsigned int f1Bits;
+		memcpy( &f1Bits, &f1, sizeof( f1Bits ) );
+		f1Bits ^= signBit;
+		memcpy( &f1, &f1Bits, sizeof( f1 ) );
 
 		tangent.x *= f1;
 		tangent.y *= f1;
@@ -2476,8 +2506,11 @@ static void R_StagingDeriveNormalsAndTangents( idList<idDrawVert, TAG_MODEL>& ve
 		bitangent[1] = d0[3] * d1[1] - d0[1] * d1[3];
 		bitangent[2] = d0[3] * d1[2] - d0[2] * d1[3];
 
-		const float f2 = idMath::InvSqrt( bitangent.x * bitangent.x + bitangent.y * bitangent.y + bitangent.z * bitangent.z );
-		*( unsigned int* )&f2 ^= signBit;
+		float f2 = idMath::InvSqrt( bitangent.x * bitangent.x + bitangent.y * bitangent.y + bitangent.z * bitangent.z );
+		unsigned int f2Bits;
+		memcpy( &f2Bits, &f2, sizeof( f2Bits ) );
+		f2Bits ^= signBit;
+		memcpy( &f2, &f2Bits, sizeof( f2 ) );
 
 		bitangent.x *= f2;
 		bitangent.y *= f2;
@@ -3026,13 +3059,25 @@ static void R_FinalizeStagingPass( idList<idDrawVert, TAG_MODEL>& verts, idList<
 		R_StagingDuplicateMirroredVertexes( verts, indexes, silRemap );
 
 		// dupVerts pairs (i, silRemap[i]) for the normal smoothing below
-		idList<int, TAG_MODEL> dupVerts;
+		int dupCount = 0;
 		for( int i = 0; i < verts.Num(); i++ )
 		{
 			if( silRemap[i] != i )
 			{
-				dupVerts.Append( i );
-				dupVerts.Append( silRemap[i] );
+				dupCount++;
+			}
+		}
+		idList<int, TAG_MODEL> dupVerts;
+		if( dupCount > 0 )
+		{
+			dupVerts.Resize( dupCount * 2 );
+			for( int i = 0; i < verts.Num(); i++ )
+			{
+				if( silRemap[i] != i )
+				{
+					dupVerts.Append( i );
+					dupVerts.Append( silRemap[i] );
+				}
 			}
 		}
 
@@ -3141,6 +3186,8 @@ static void R_FinalizeStagingPass( idList<idDrawVert, TAG_MODEL>& verts, idList<
 
 	idList<idDrawVert, TAG_MODEL> chunkVerts;
 	idList<int, TAG_MODEL> chunkIndexes;
+	chunkVerts.Resize( Min( verts.Num(), MAX_CHUNK_VERTS ) );
+	chunkIndexes.Resize( Min( indexes.Num(), 65536 ) );
 	int chunkTris = 0;
 
 	idList<srfTriangles_t*, TAG_MODEL> emitted;
@@ -3175,8 +3222,8 @@ static void R_FinalizeStagingPass( idList<idDrawVert, TAG_MODEL>& verts, idList<
 				|| ( chunkIndexes.Num() + 3 ) * ( int )sizeof( triIndex_t ) > STAGING_MAX_BLOCK_BYTES ) )
 		{
 			emitted.Append( R_EmitStagingSurface( chunkVerts, chunkIndexes, !fastLoad ) );
-			chunkVerts.Clear();
-			chunkIndexes.Clear();
+			chunkVerts.SetNum( 0 );
+			chunkIndexes.SetNum( 0 );
 			chunkTris = 0;
 			stamp++;
 
@@ -3199,6 +3246,13 @@ static void R_FinalizeStagingPass( idList<idDrawVert, TAG_MODEL>& verts, idList<
 		for( int k = 0; k < nNew; k++ )
 		{
 			chunkVerts.Append( verts[newV[k]] );
+		}
+		const int needIdx = chunkIndexes.Num() + 3;
+		const int capIdx = chunkIndexes.NumAllocated();
+		if( needIdx > capIdx )
+		{
+			const int growIdx = ( capIdx > 0 && capIdx <= INT_MAX / 2 ) ? Max( needIdx, capIdx * 2 ) : needIdx;
+			chunkIndexes.Resize( growIdx );
 		}
 		chunkIndexes.Append( r[0] );
 		chunkIndexes.Append( r[1] );

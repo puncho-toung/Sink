@@ -178,8 +178,8 @@ void main( uint2 threadId : SV_DispatchThreadID )
 				float history = dot( weights, float4( h00.x, h10.x, h01.x, h11.x ) ) / weightSum;
 				frames = dot( weights, float4( h00.y, h10.y, h01.y, h11.y ) ) / weightSum;
 
-				// the history's length, cut by the screen motion
-				const float motion = length( prevPosition - position );
+				// the history's length, cut by the screen motion ( subtract TAA jitter delta so still cameras have 0 motion )
+				const float motion = length( ( prevPosition - position ) - g_Gtao.jitterParms.xy );
 				const float mostFrames = lerp( g_Gtao.temporalParms.x, g_Gtao.mipParms.z, saturate( motion * g_Gtao.temporalParms.w ) );
 				frames = min( frames, mostFrames );
 

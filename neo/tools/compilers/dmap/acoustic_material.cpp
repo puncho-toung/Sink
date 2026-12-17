@@ -70,7 +70,7 @@ M9 glass, grate, or foliage type in (even if perforated/translucent); M10 out.
 */
 bool AcousticMaterialPasses( const idMaterial* material, int& source, int& preset )
 {
-	if( material == NULL )
+	if( material == NULL || material->IsShadowProxy() )
 	{
 		return false;
 	}

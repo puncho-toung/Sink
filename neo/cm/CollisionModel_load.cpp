@@ -4498,7 +4498,7 @@ void idCollisionModelManagerLocal::WriteBinaryModel( cm_model_t* model, const ch
 
 static idStr CM_BuildGeneratedCollisionFileName( const char* modelName )
 {
-	idStrStatic< MAX_OSPATH > generatedFileName = "generated/collision/";
+	idStr generatedFileName = "generated/collision/";
 	if( gltfManager::IsGltfFile( modelName ) )
 	{
 		idStr baseFile = modelName;
@@ -4530,11 +4530,11 @@ static idStr CM_BuildGeneratedCollisionFileName( const char* modelName )
 		}
 		generatedFileName += ".";
 		generatedFileName += CMODEL_BINARYFILE_EXT;
-		return idStr( generatedFileName.c_str() );
+		return generatedFileName;
 	}
 	generatedFileName.AppendPath( modelName );
 	generatedFileName.SetFileExtension( CMODEL_BINARYFILE_EXT );
-	return idStr( generatedFileName.c_str() );
+	return generatedFileName;
 }
 
 /*

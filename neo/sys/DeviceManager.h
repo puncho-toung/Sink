@@ -135,6 +135,9 @@ struct DeviceCreationParameters
 	// Wave 4D ( AVBOIT ): fragment/pixel shader stores and R32_UINT storage image / typed UAV atomics
 	bool fragmentStoresAndAtomics = false;
 
+	// Per-sample MSAA shading ( SV_SampleIndex )
+	bool sampleRateShading = false;
+
 	// ---- TRACK J ( WP-J17 ): the MSAA sample counts the device makes for every format of the main view's multisampled
 	// targets ( colour RGBA16F, depth D32S8 or D24S8, glow mask RG16F ) as render target and shader resource: bit N for N
 	// samples ( 1 always ). Queried during device init ( Vulkan's image format properties, D3D12's quality levels ) ----
@@ -283,6 +286,10 @@ public:
 	bool GetFragmentStoresAndAtomicsSupported() const
 	{
 		return m_DeviceParams.fragmentStoresAndAtomics;
+	}
+	bool GetSampleRateShadingSupported() const
+	{
+		return m_DeviceParams.sampleRateShading;
 	}
 	// TRACK J ( WP-J17 ): bit N set where the device makes N-sample targets of all of MSAA's formats
 	uint32_t GetMsaaSampleMask() const

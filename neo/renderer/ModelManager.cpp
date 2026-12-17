@@ -35,6 +35,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "Model_gltf.h"
 #include "Model_local.h"
 #include "RenderCommon.h"	// just for R_FreeWorldInteractions and R_CreateWorldInteractions
+#include "../framework/Prefetch.h"
 
 #if !defined( DMAP )
 	#include <sys/DeviceManager.h>
@@ -45,11 +46,30 @@ extern idCVar r_vkUploadBufferSizeMB;
 
 idCVar binaryLoadRenderModels( "binaryLoadRenderModels", "1", CVAR_NEW, "enable binary load/write of render models" );
 idCVar preload_MapModels( "preload_MapModels", "1", CVAR_SYSTEM | CVAR_BOOL, "preload models during begin or end levelload" );
-idCVar r_preferGltf( "r_preferGltf", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE, "prefer .glb/.gltf replacement models over legacy model files when present" );
+idCVar r_preferGltf( "r_preferGltf", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE, "prefer .glb/.gltf replacement models over legacy model files when present" );
 
 // RB begin
 idCVar postLoadExportModels( "postLoadExportModels", "0", CVAR_BOOL | CVAR_RENDERER | CVAR_NEW, "export models after loading to OBJ model format" );
 // RB end
+
+static bool R_IsGltfPath( const char* path )
+{
+	if( path == NULL || path[0] == '\0' )
+	{
+		return false;
+	}
+	const char* hashPos = strchr( path, '#' );
+	const size_t len = ( hashPos != NULL ) ? ( size_t )( hashPos - path ) : strlen( path );
+	if( len >= 4 && idStr::Icmpn( path + len - 4, ".glb", 4 ) == 0 )
+	{
+		return true;
+	}
+	if( len >= 5 && idStr::Icmpn( path + len - 5, ".gltf", 5 ) == 0 )
+	{
+		return true;
+	}
+	return false;
+}
 
 static bool R_IsGltfReplaceableExtension( const idStr& ext )
 {
@@ -144,6 +164,7 @@ public:
 	virtual idRenderModel* 	FindModelLegacy( const char* modelName ) override;
 	virtual idRenderModel* 	CheckModelLegacy( const char* modelName ) override;
 	virtual bool			IsResident( const char* modelName ) const;
+	virtual void			GetPreloadCacheFileName( const char* modelName, idStr& outFileName ) const;
 	virtual idRenderModel* 	DefaultModel();
 	virtual void			AddModel( idRenderModel* model );
 	virtual void			RemoveModel( idRenderModel* model );
@@ -171,6 +192,7 @@ private:
 	idList<idRenderModelGLTF*, TAG_MODEL>	gltfPtrs;
 	idList<idStr, TAG_MODEL>				modelLookupKeys;
 	idHashIndex								hash;
+	idHashIndex								nameHash;				// parallel to hash, keyed on model->Name() for IsResident()
 	idRenderModel* 							defaultModel;
 	idRenderModel* 							beamModel;
 	idRenderModel* 							spriteModel;
@@ -207,43 +229,49 @@ Resident-only lookup: no reload or reference side effects.
 */
 bool idRenderModelManagerLocal::IsResident( const char* modelName ) const
 {
-	auto isResidentExact = [&]( const char* candidate ) -> bool
+	if( modelName == NULL || modelName[0] == '\0' )
 	{
-		const int key = hash.GenerateKey( candidate, false );
-		for( int i = hash.First( key ); i != -1; i = hash.Next( i ) )
+		return false;
+	}
+
+	auto isResidentByName = [&]( const char* candidate ) -> bool
+	{
+		const int key = nameHash.GenerateKey( candidate, false );
+		for( int i = nameHash.First( key ); i != -1; i = nameHash.Next( i ) )
 		{
 			idRenderModel* model = models[i];
-			if( !idStr::Icmp( candidate, model->Name() ) )
+			if( !idStr::Icmp( candidate, model->Name() ) && model->IsLoaded() )
 			{
-				return model->IsLoaded();
+				return true;
 			}
 		}
 		return false;
 	};
 
-	if( isResidentExact( modelName ) )
+	if( isResidentByName( modelName ) )
 	{
 		return true;
 	}
 
-	if( r_preferGltf.GetBool() && modelName != NULL && modelName[0] != '\0' )
+	if( r_preferGltf.GetBool() )
 	{
-		idStr ext;
-		idStr stem = modelName;
+		idStrStatic< MAX_OSPATH > stem = modelName;
+		idStrStatic< 16 > ext;
 		stem.ExtractFileExtension( ext );
 		if( R_IsGltfReplaceableExtension( ext ) )
 		{
 			stem.StripFileExtension();
-			const idStr cands[4] =
-			{
-				stem + "." + ext + ".glb",
-				stem + "." + ext + ".gltf",
-				stem + ".glb",
-				stem + ".gltf"
-			};
+			idStrStatic< MAX_OSPATH > cand;
 			for( int c = 0; c < 4; c++ )
 			{
-				if( isResidentExact( cands[c].c_str() ) )
+				switch( c )
+				{
+					case 0: cand.Format( "%s.%s.%s", stem.c_str(), ext.c_str(), GLTF_GLB_EXT ); break;
+					case 1: cand.Format( "%s.%s.%s", stem.c_str(), ext.c_str(), GLTF_EXT ); break;
+					case 2: cand.Format( "%s.%s", stem.c_str(), GLTF_GLB_EXT ); break;
+					default: cand.Format( "%s.%s", stem.c_str(), GLTF_EXT ); break;
+				}
+				if( isResidentByName( cand.c_str() ) )
 				{
 					return true;
 				}
@@ -252,6 +280,57 @@ bool idRenderModelManagerLocal::IsResident( const char* modelName ) const
 	}
 
 	return false;
+}
+
+/*
+==============
+idRenderModelManagerLocal::GetPreloadCacheFileName
+
+Builds the generated binary model cache path for prefetch/preload using the same
+glTF identifier and cached r_preferGltf redirect rules as GetModel (in-memory only;
+no filesystem probes so it stays within Prefetch_Pump's per-frame microsecond budget).
+==============
+*/
+void idRenderModelManagerLocal::GetPreloadCacheFileName( const char* modelName, idStr& outFileName ) const
+{
+	if( modelName == NULL || modelName[0] == '\0' )
+	{
+		outFileName.Clear();
+		return;
+	}
+
+	idStrStatic< MAX_OSPATH > canonical = modelName;
+	canonical.ToLower();
+
+	bool isGLTF = R_IsGltfPath( canonical.c_str() );
+	idStrStatic< MAX_OSPATH > extPath = canonical;
+	if( isGLTF )
+	{
+		gltfManager::StripIdentifier( extPath );
+	}
+	idStrStatic< 16 > ext;
+	extPath.ExtractFileExtension( ext );
+
+	const char* resolvedSource = NULL;
+	if( !isGLTF && r_preferGltf.GetBool() && R_IsGltfReplaceableExtension( ext ) )
+	{
+		const int rKey = gltfRedirectHash.GenerateKey( canonical, false );
+		for( int i = gltfRedirectHash.First( rKey ); i != -1; i = gltfRedirectHash.Next( i ) )
+		{
+			if( gltfRedirectCache[i].requestedName.Icmp( canonical ) == 0 )
+			{
+				if( !gltfRedirectCache[i].resolvedSource.IsEmpty() )
+				{
+					resolvedSource = gltfRedirectCache[i].resolvedSource.c_str();
+					ext = gltfRedirectCache[i].resolvedExt.c_str();
+					isGLTF = true;
+				}
+				break;
+			}
+		}
+	}
+
+	outFileName = R_BuildGeneratedModelFileName( canonical, ext, isGLTF, 0, resolvedSource );
 }
 
 /*
@@ -468,6 +547,7 @@ void idRenderModelManagerLocal::Shutdown()
 	gltfRedirectCache.Clear();
 	gltfRedirectHash.Free();
 	hash.Free();
+	nameHash.Free();
 	commandList.Reset();
 }
 
@@ -548,24 +628,47 @@ idRenderModel* idRenderModelManagerLocal::GetModel( const char* _modelName, bool
 	idStrStatic< MAX_OSPATH > canonical = _modelName;
 	canonical.ToLower();
 
-	idStrStatic< MAX_OSPATH > extension;
-	{
-		idStr extPath = canonical;
-		gltfManager::StripIdentifier( extPath );
-		extPath.ExtractFileExtension( extension );
-	}
-
-	bool isGLTF = gltfManager::IsGltfFile( canonical.c_str() );
+	bool isGLTF = R_IsGltfPath( canonical.c_str() );
 	const uint64 optHash = ( options != NULL && !options->commandLine.IsEmpty() ) ? R_ComputeGltfOptionsHash( options->commandLine.c_str() ) : 0;
 
-	idStr lookupKey;
+	idStrStatic< MAX_OSPATH > extension;
+	bool extensionExtracted = false;
+	auto ensureExtension = [&]()
+	{
+		if( !extensionExtracted )
+		{
+			idStrStatic< MAX_OSPATH > extPath = canonical;
+			if( isGLTF )
+			{
+				gltfManager::StripIdentifier( extPath );
+			}
+			extPath.ExtractFileExtension( extension );
+			extensionExtracted = true;
+		}
+	};
+
+	idStrStatic< MAX_OSPATH + 24 > lookupKey;
 	if( !allowGltfRedirect && !isGLTF )
 	{
-		lookupKey = canonical + "?legacy";
+		lookupKey = canonical;
+		lookupKey += "?legacy";
 	}
-	else if( optHash != 0 && ( isGLTF || ( allowGltfRedirect && r_preferGltf.GetBool() && R_IsGltfReplaceableExtension( extension ) ) ) )
+	else if( optHash != 0 )
 	{
-		lookupKey = va( "%s@%016llx", canonical.c_str(), ( unsigned long long )optHash );
+		bool useOptKey = isGLTF;
+		if( !useOptKey && allowGltfRedirect && r_preferGltf.GetBool() )
+		{
+			ensureExtension();
+			useOptKey = R_IsGltfReplaceableExtension( extension );
+		}
+		if( useOptKey )
+		{
+			lookupKey.Format( "%s@%016llx", canonical.c_str(), ( unsigned long long )optHash );
+		}
+		else
+		{
+			lookupKey = canonical;
+		}
 	}
 	else
 	{
@@ -601,29 +704,34 @@ idRenderModel* idRenderModelManagerLocal::GetModel( const char* _modelName, bool
 	if( cachedIdx != -1 )
 	{
 		idRenderModel* model = models[cachedIdx];
-		idRenderModelGLTF* cachedGltf = gltfPtrs[cachedIdx];
-		const bool entryIsGLTF = ( cachedGltf != NULL );
-		idStr resolvedSrc = entryIsGLTF ? cachedGltf->GetResolvedGltfSource() : idStr();
-		idStr entryExt = extension;
-		if( entryIsGLTF && !resolvedSrc.IsEmpty() )
-		{
-			idStr extSrc = resolvedSrc;
-			gltfManager::StripIdentifier( extSrc );
-			extSrc.ExtractFileExtension( entryExt );
-		}
-
 		if( !model->IsLoaded() )
 		{
 			// a purged model's first reference this load: binary load, else parse
 			idScopedLoadSpan modelSpan( SPAN_MDL_LOAD );
 
-			idStr generatedFileName = R_BuildGeneratedModelFileName( canonical.c_str(), entryExt.c_str(), entryIsGLTF,
-				entryIsGLTF ? optHash : 0, resolvedSrc.c_str() );
+			idRenderModelGLTF* cachedGltf = gltfPtrs[cachedIdx];
+			const bool entryIsGLTF = ( cachedGltf != NULL );
+			const char* resolvedSrcPtr = entryIsGLTF ? cachedGltf->GetResolvedGltfSource().c_str() : "";
+			idStrStatic< MAX_OSPATH > entryExt;
+			if( entryIsGLTF && resolvedSrcPtr[0] != '\0' )
+			{
+				idStrStatic< MAX_OSPATH > extSrc = resolvedSrcPtr;
+				gltfManager::StripIdentifier( extSrc );
+				extSrc.ExtractFileExtension( entryExt );
+			}
+			else
+			{
+				ensureExtension();
+				entryExt = extension;
+			}
+
+			idStr generatedFileName = R_BuildGeneratedModelFileName( canonical, entryExt, entryIsGLTF,
+				entryIsGLTF ? optHash : 0, resolvedSrcPtr );
 
 			ID_TIME_T sourceTimeStamp;
 			if( entryIsGLTF )
 			{
-				idStr gltfFileName = !resolvedSrc.IsEmpty() ? resolvedSrc : idStr( canonical );
+				idStrStatic< MAX_OSPATH > gltfFileName = ( resolvedSrcPtr[0] != '\0' ) ? resolvedSrcPtr : canonical.c_str();
 				int gltfMeshId = -1;
 				idStr gltfMeshName;
 				gltfManager::ExtractIdentifier( gltfFileName, gltfMeshId, gltfMeshName );
@@ -688,8 +796,10 @@ idRenderModel* idRenderModelManagerLocal::GetModel( const char* _modelName, bool
 		return model;
 	}
 
+	ensureExtension();
+
 	// On cache miss, consult per-level redirect cache when r_preferGltf is active
-	idStr resolvedGltfSource;
+	idStrStatic< MAX_OSPATH > resolvedGltfSource;
 	if( !isGLTF && allowGltfRedirect && r_preferGltf.GetBool() && R_IsGltfReplaceableExtension( extension ) )
 	{
 		if( r_preferGltf.IsModified() )
@@ -718,20 +828,21 @@ idRenderModel* idRenderModelManagerLocal::GetModel( const char* _modelName, bool
 			idStrStatic< MAX_OSPATH > stem = canonical;
 			stem.StripFileExtension();
 
-			const idStr cands[4] =
-			{
-				idStr( stem.c_str() ) + "." + extension.c_str() + "." + GLTF_GLB_EXT,
-				idStr( stem.c_str() ) + "." + extension.c_str() + "." + GLTF_EXT,
-				idStr( stem.c_str() ) + "." + GLTF_GLB_EXT,
-				idStr( stem.c_str() ) + "." + GLTF_EXT
-			};
 			const char* candExts[4] = { GLTF_GLB_EXT, GLTF_EXT, GLTF_GLB_EXT, GLTF_EXT };
-
+			idStrStatic< MAX_OSPATH > cand;
+			resolvedFile_t resolved;
 			for( int c = 0; c < 4; c++ )
 			{
-				if( fileSystem->ReadFile( cands[c].c_str(), NULL ) >= 0 )
+				switch( c )
 				{
-					entry.resolvedSource = cands[c];
+					case 0: cand.Format( "%s.%s.%s", stem.c_str(), extension.c_str(), GLTF_GLB_EXT ); break;
+					case 1: cand.Format( "%s.%s.%s", stem.c_str(), extension.c_str(), GLTF_EXT ); break;
+					case 2: cand.Format( "%s.%s", stem.c_str(), GLTF_GLB_EXT ); break;
+					default: cand.Format( "%s.%s", stem.c_str(), GLTF_EXT ); break;
+				}
+				if( fileSystem->LocateFile( cand.c_str(), resolved, FSFLAG_SEARCH_DIRS ) )
+				{
+					entry.resolvedSource = cand.c_str();
 					entry.resolvedExt = candExts[c];
 					break;
 				}
@@ -760,8 +871,8 @@ idRenderModel* idRenderModelManagerLocal::GetModel( const char* _modelName, bool
 	if( isGLTF )
 	{
 		gltfModel = new( TAG_MODEL ) idRenderModelGLTF;
-		const idStr gltfSource = !resolvedGltfSource.IsEmpty() ? resolvedGltfSource : idStr( canonical.c_str() );
-		gltfModel->SetRequestedNameAndSource( canonical.c_str(), gltfSource.c_str() );
+		const char* gltfSource = !resolvedGltfSource.IsEmpty() ? resolvedGltfSource.c_str() : canonical.c_str();
+		gltfModel->SetRequestedNameAndSource( canonical.c_str(), gltfSource );
 		model = gltfModel;
 	}
 	// RB: Wavefront OBJ
@@ -805,7 +916,7 @@ idRenderModel* idRenderModelManagerLocal::GetModel( const char* _modelName, bool
 
 		if( isGLTF )
 		{
-			idStr gltfFileName = !resolvedGltfSource.IsEmpty() ? resolvedGltfSource : idStr( canonical.c_str() );
+			idStrStatic< MAX_OSPATH > gltfFileName = !resolvedGltfSource.IsEmpty() ? resolvedGltfSource.c_str() : canonical.c_str();
 			int gltfMeshId = -1;
 			idStr gltfMeshName;
 			gltfManager::ExtractIdentifier( gltfFileName, gltfMeshId, gltfMeshName );
@@ -1046,6 +1157,7 @@ void idRenderModelManagerLocal::AddModelInternal( idRenderModel* model, idRender
 	const idStr keyStr = ( lookupKey != NULL && lookupKey[0] != '\0' ) ? idStr( lookupKey ) : idStr( model->Name() );
 	const int idx = models.Append( model );
 	hash.Add( hash.GenerateKey( keyStr, false ), idx );
+	nameHash.Add( nameHash.GenerateKey( model->Name(), false ), idx );
 	gltfPtrs.Append( gltfModel );
 	modelLookupKeys.Append( keyStr );
 	lodResolvedLoad.Append( 0 );
@@ -1072,6 +1184,7 @@ void idRenderModelManagerLocal::RemoveModel( idRenderModel* model )
 	if( index != -1 )
 	{
 		hash.RemoveIndex( hash.GenerateKey( modelLookupKeys[index], false ), index );
+		nameHash.RemoveIndex( nameHash.GenerateKey( models[index]->Name(), false ), index );
 		models.RemoveIndex( index );
 		gltfPtrs.RemoveIndex( index );
 		modelLookupKeys.RemoveIndex( index );
@@ -1291,18 +1404,50 @@ void idRenderModelManagerLocal::Preload( const idPreloadManifest& manifest )
 			idStrStatic< MAX_OSPATH > filename;
 			if( p.resType == PRELOAD_MODEL )
 			{
-				const bool isGLTF = gltfManager::IsGltfFile( p.resourceName );
-				idStrStatic< MAX_OSPATH > basePath = p.resourceName;
+				idStrStatic< MAX_OSPATH > canonical = p.resourceName;
+				canonical.ToLower();
+				const bool isGLTF = R_IsGltfPath( canonical.c_str() );
+				idStrStatic< MAX_OSPATH > basePath = canonical;
 				if( isGLTF )
 				{
-					idStr tmpPath = basePath.c_str();
-					gltfManager::StripIdentifier( tmpPath );
-					basePath = tmpPath.c_str();
+					gltfManager::StripIdentifier( basePath );
 				}
 				idStrStatic< 16 > ext;
 				basePath.ExtractFileExtension( ext );
-				idStr built = R_BuildGeneratedModelFileName( p.resourceName, ext.c_str(), isGLTF );
-				filename = built.c_str();
+
+				bool foundRedirectEntry = false;
+				if( !isGLTF && r_preferGltf.GetBool() && R_IsGltfReplaceableExtension( ext ) )
+				{
+					idStrStatic< MAX_OSPATH > stem = canonical;
+					stem.StripFileExtension();
+					const char* candExts[4] = { GLTF_GLB_EXT, GLTF_EXT, GLTF_GLB_EXT, GLTF_EXT };
+					idStrStatic< MAX_OSPATH > cand;
+					for( int c = 0; c < 4; c++ )
+					{
+						switch( c )
+						{
+							case 0: cand.Format( "%s.%s.%s", stem.c_str(), ext.c_str(), GLTF_GLB_EXT ); break;
+							case 1: cand.Format( "%s.%s.%s", stem.c_str(), ext.c_str(), GLTF_EXT ); break;
+							case 2: cand.Format( "%s.%s", stem.c_str(), GLTF_GLB_EXT ); break;
+							default: cand.Format( "%s.%s", stem.c_str(), GLTF_EXT ); break;
+						}
+						idStr candCache = R_BuildGeneratedModelFileName( canonical, candExts[c], true, 0, cand.c_str() );
+						if( fileSystem->GetResourceCacheEntry( candCache, rc ) )
+						{
+							preloadSort_t ps = {};
+							ps.idx = i;
+							ps.ofs = rc.offset;
+							preloadSort.Append( ps );
+							foundRedirectEntry = true;
+							break;
+						}
+					}
+				}
+				if( !foundRedirectEntry )
+				{
+					idStr built = R_BuildGeneratedModelFileName( canonical, ext, isGLTF );
+					filename = built.c_str();
+				}
 			}
 			if( p.resType == PRELOAD_PARTICLE )
 			{

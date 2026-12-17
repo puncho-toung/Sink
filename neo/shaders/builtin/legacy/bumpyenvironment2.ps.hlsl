@@ -36,7 +36,8 @@ If you have questions concerning this license or the applicable additional terms
 // form, reached through rpShadowMatrices[ 8..11 ] ( this view's camera space -> last frame's clip, the render origin's move
 // folded in ) and rpJitterTexOffset ( the chain's view size, 1 / ( 2 x the image's size ) ), as ssr_trace.cs.hlsl reads it.
 // The radiance images are cube maps in this fork ( defect 12 ). rpJitterTexScale: x the march's steps ( r_ssrMaxSteps,
-// defect 2 ), y 1 on a translucent material ( defect 6 ), z the frame ( defect 10 ), w the strength's form ( r_ssrBloodTone ) ----
+// defect 2 ), y: 0 opaque blood, 1 translucent blood ( defect 6 ), 2 glass SSR without RMAO, 3 glass SSR with RMAO on t7,
+// z the frame ( defect 10 ), w the strength's form ( r_ssrBloodTone ) ----
 // *INDENT-OFF*
 Texture2D t_NormalMap			: register( t0 VK_DESCRIPTOR_SET( 1 ) );
 Texture2D t_ScreenColor			: register( t1 VK_DESCRIPTOR_SET( 1 ) );
@@ -45,6 +46,7 @@ Texture2D t_Depth				: register( t3 VK_DESCRIPTOR_SET( 1 ) );
 TextureCube t_RadianceCubeMap1	: register( t4 VK_DESCRIPTOR_SET( 1 ) );
 TextureCube t_RadianceCubeMap2	: register( t5 VK_DESCRIPTOR_SET( 1 ) );
 TextureCube t_RadianceCubeMap3	: register( t6 VK_DESCRIPTOR_SET( 1 ) );
+Texture2D t_GlassRmao			: register( t7 VK_DESCRIPTOR_SET( 1 ) );
 // ---- TRACK K end ----
 
 SamplerState s_Material			: register( s0 VK_DESCRIPTOR_SET( 2 ) );
@@ -582,6 +584,21 @@ float3 ProbeRadiance( float3 globalPosition, float3 reflectionVector, float mip 
 
 void main( PS_IN fragment, out PS_OUT result )
 {
+	const bool isGlass = ( pc.rpJitterTexScale.y > 1.5 );
+	const bool hasGlassRmao = ( pc.rpJitterTexScale.y > 2.5 );
+	const bool blendDeferredNormals = ( pc.rpJitterTexScale.y > 0.5 ) && !isGlass;
+
+	// globalPosition, rpGlobalEyePos and the probe parms (rpWobbleSky*, rpTexGen0*) are relative
+	// to the render origin (eye-centred world axes)
+	float3 globalPosition = fragment.texcoord5.xyz;
+	float3 globalView = normalize( globalPosition - pc.rpGlobalEyePos.xyz );
+	const float3 toEyeWS = -globalView;
+
+	// Material.cpp converts twoSided reflection materials to CT_FRONT_SIDED with shouldCreateBackSides, so back-side
+	// triangles already have reversed winding, negated normals, and re-derived tangents; do not flip interpolated normals
+	// per-pixel (which creates a reflection seam and Specular AA ring on curved glass silhouettes).
+	const float3 geoNormalWS = normalize( float3( fragment.texcoord2.z, fragment.texcoord3.z, fragment.texcoord4.z ) );
+
 	float4 bump = t_NormalMap.Sample( s_Material, fragment.texcoord0 ) * 2.0f - 1.0f;
 
 	// RB begin
@@ -602,9 +619,10 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	// ---- TRACK K ( WP-K6 ): defect 6. An opaque material wrote this pixel's G-buffer normal itself: its own normal, not a
 	// blend of it with itself. A translucent one ( the blood decals ) blends its bump onto the surface beneath in its own
-	// tangent frame ( whiteout there ); the world-space whiteout was exact on level floors only and flipped ceilings ----
+	// tangent frame ( whiteout there ); the world-space whiteout was exact on level floors only and flipped ceilings.
+	// Dedicated glass SSR skips blending background opaque G-buffer normals onto the glass pane. ----
 	globalNormal = normalize( globalNormal );
-	if( pc.rpJitterTexScale.y > 0.0 )
+	if( blendDeferredNormals )
 	{
 		// review K-b ( Neon's K6 review, 4 ): a pixel without a G-buffer normal holds 0, which decodes to ( -1, -1, -1 ), not to
 		// nothing: the stored value is tested before the decode, as the hit's and the start's normals are
@@ -622,12 +640,10 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 	// ---- TRACK K end ----
 
-
-	// globalPosition, rpGlobalEyePos and the probe parms (rpWobbleSky*, rpTexGen0*) are relative
-	// to the render origin (eye-centred world axes)
-	float3 globalPosition = fragment.texcoord5.xyz;
-
-	float3 globalView = normalize( globalPosition - pc.rpGlobalEyePos.xyz );
+	// Glass roughness from RMAO .r (clean fallback 0.045 when no RMAO stage is bound); blood keeps 0.04 base roughness
+	const float baseRoughness = isGlass
+								? ( hasGlassRmao ? clamp( t_GlassRmao.Sample( s_Material, fragment.texcoord0 ).r, 0.045, 0.98 ) : 0.045 )
+								: 0.04;
 
 	float3 reflectionVector = reflect( globalView, globalNormal );
 	reflectionVector = normalize( reflectionVector );
@@ -636,13 +652,13 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	// TRACK K ( bloodcost, C3 ): the probe's colour is taken after the screen trace ( ProbeRadiance, the same arithmetic ), so
 	// its three values are not held through the march
-	float3 rayStart;
 
 #if USE_SSR
 	// Screen Space Reflections
 	// ---- TRACK K ( WP-K6 ): the stage's own trace ( the blood is translucent: not in the G-buffer, so WP-K5's resolved
 	// reflection under it is the floor's ), repaired; the hit's colour from WP-K5's chain, last frame's picture ----
 
+	float3 rayStart;
 	float3 rayDir;
 
 	float3 viewNormal;
@@ -656,9 +672,15 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	const float2 viewOrigin = float2( pc.rpWobbleSkyY.w, pc.rpWobbleSkyZ.w );
 	const float2 viewPixel = fragment.position.xy - viewOrigin;
-	rayStart = ReconstructPositionCS( int2( viewPixel ) );
-	// the sky, or a multisampled edge pixel whose single-sampled centre is the sky, traces nothing ( Neon's design read, B3, G2 )
-	const bool startOnSurface = texelFetch( t_Depth, int2( fragment.position.xy ), 0 ).r > 0.0;
+	// Glass reconstructs its ray origin from its own rasterized fragment depth rather than background opaque t_Depth
+	rayStart = isGlass
+			   ? CameraOfClip( ClipOfDepth( int2( viewPixel ), fragment.position.z ) )
+			   : ReconstructPositionCS( int2( viewPixel ) );
+	// the sky, or a multisampled edge pixel whose single-sampled centre is the sky, traces nothing ( Neon's design read, B3, G2 );
+	// glass panes may sit in front of sky and are valid whenever their own fragment depth is finite
+	const bool startOnSurface = isGlass
+								? ( fragment.position.z != DEPTH_CONVENTION_CLEAR )
+								: ( texelFetch( t_Depth, int2( fragment.position.xy ), 0 ).r != DEPTH_CONVENTION_CLEAR );
 
 	float3 V;
 	V = normalize( rayStart );
@@ -690,10 +712,10 @@ void main( PS_IN fragment, out PS_OUT result )
 	// TRACK K ( review K-b, 4a ): the plane is the decal's own geometric normal ( its triangle lies on that surface ), not the
 	// G-buffer's: the surface beneath writes its BUMPED normal there, which tilts the plane by the bump, so self-hits on a
 	// bumped floor passed the test and true hits failed it. The march goes on past samples on this plane
-	const float3 geoNormalWS = normalize( float3( fragment.texcoord2.z, fragment.texcoord3.z, fragment.texcoord4.z ) );
 	const float3 startNormal = normalize( float3( dot3( pc.rpModelViewMatrixX, geoNormalWS ), dot3( pc.rpModelViewMatrixY, geoNormalWS ), dot3( pc.rpModelViewMatrixZ, geoNormalWS ) ) );
 	const float planeTolerance = 1.0 + 0.01 * length( rayStart );
-	if( vDotR <= 0 && startOnSurface && dot( rayDir, startNormal ) > 0.02 )
+	const float glassSsrFade = isGlass ? saturate( ( 0.60 - baseRoughness ) / 0.15 ) : 1.0;
+	if( vDotR <= 0 && startOnSurface && dot( rayDir, startNormal ) > 0.02 && glassSsrFade > 0.0 )
 	{
 		intersection = TraceScreenSpaceRay(
 						   rayStart,
@@ -714,7 +736,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	// Specular AA (Tokuyoshi T1 normal variance + reflection divergence): computed post-march in uniform
 	// control flow so bloodRoughness/reflSpread are not held live across the SSR ray-march loop.
 	const float specAASigma2 = pc.rpLocalLightOrigin.w;
-	float bloodRoughness = 0.0;
+	float bloodRoughness = isGlass ? baseRoughness : 0.0;
 	float reflSpread = 0.0;
 	if( specAASigma2 > 0.0 )
 	{
@@ -724,7 +746,7 @@ void main( PS_IN fragment, out PS_OUT result )
 		const float3 rDx = ddx( mirrorWS );
 		const float3 rDy = ddy( mirrorWS );
 		reflSpread = sqrt( max( dot( rDx, rDx ) + dot( rDy, rDy ), 0.0 ) );
-		const float r0 = 0.04;
+		const float r0 = baseRoughness;
 		const float r0_4 = r0 * r0 * r0 * r0;
 		bloodRoughness = sqrt( sqrt( saturate( r0_4 + specAAKernel ) ) );
 	}
@@ -738,12 +760,14 @@ void main( PS_IN fragment, out PS_OUT result )
 	if( intersection )
 	{
 		const bool inViewport = all( hitPixel >= 0.0 ) && all( hitPixel < pc.rpWindowCoord.zw );
-		if( inViewport && texelFetch( t_Depth, hitTexel, 0 ).r > 0.0 )
+		if( inViewport && texelFetch( t_Depth, hitTexel, 0 ).r != DEPTH_CONVENTION_CLEAR )
 		{
 			hitPoint = ReconstructPositionCS( int2( floor( hitPixel ) ) );
 			// in front of the start's own plane by more than a unit and a hundredth of the distance, else a self-hit;
-			// review K-b, stage 2, 1: or lower, on a surface that does not face as that plane ( a body in the pool, a wall's foot )
-			intersection = !OnStartSurface( hitPoint, floor( hitPixel ), rayStart, startNormal, planeTolerance, geoNormalWS );
+			// review K-b, stage 2, 1: or lower, on a surface that does not face as that plane ( a body in the pool, a wall's foot ).
+			// For glass, also reject hits strictly behind the pane's plane so background geometry cannot bleed into reflections.
+			intersection = !OnStartSurface( hitPoint, floor( hitPixel ), rayStart, startNormal, planeTolerance, geoNormalWS )
+						   && ( !isGlass || dot( hitPoint - rayStart, startNormal ) > 0.0 );
 		}
 		else
 		{
@@ -779,10 +803,10 @@ void main( PS_IN fragment, out PS_OUT result )
 			const float frontFace = ( !hasNormal || dot( hitNormal, rayDir ) < 0.0 ) ? 1.0 : 0.0;
 			// rays near the camera plane fade out rather than end at it ( only rays away from the camera are traced )
 			const float awayFade = saturate( -rayDir.z * 10.0 );
-			const float weight = edge * edge * ( 3.0 - 2.0 * edge ) * distanceFade * frontFace * awayFade;
+			const float weight = edge * edge * ( 3.0 - 2.0 * edge ) * distanceFade * frontFace * awayFade * glassSsrFade;
 
 			float colorMip = 0.0;
-			if( specAASigma2 > 0.0 )
+			if( specAASigma2 > 0.0 || isGlass )
 			{
 				const float alpha = bloodRoughness * bloodRoughness;
 				const float tanHalf = alpha * sqrt( 0.41421356 / max( 1.0 - 1.41421356 * alpha * alpha, 0.05 ) );
@@ -802,13 +826,13 @@ void main( PS_IN fragment, out PS_OUT result )
 	// ---- TRACK K end ----
 #else
 	const float specAASigma2 = pc.rpLocalLightOrigin.w;
-	float bloodRoughness = 0.0;
+	float bloodRoughness = isGlass ? baseRoughness : 0.0;
 	if( specAASigma2 > 0.0 )
 	{
 		const float3 gnDx = ddx( globalNormal );
 		const float3 gnDy = ddy( globalNormal );
 		const float specAAKernel = min( 2.0 * specAASigma2 * ( dot( gnDx, gnDx ) + dot( gnDy, gnDy ) ), 0.18 );
-		const float r0 = 0.04;
+		const float r0 = baseRoughness;
 		const float r0_4 = r0 * r0 * r0 * r0;
 		bloodRoughness = sqrt( sqrt( saturate( r0_4 + specAAKernel ) ) );
 	}
@@ -820,20 +844,35 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	// ---- TRACK K ( WP-K6 ): the strength ( defect 5 ). r_ssrBloodTone 1 ( default ): the reflection is weighted as the forward
 	// shader weights any non-metal's: Schlick's Fresnel with F0 0.04 ( capped at 0.85 ), on the linear radiance, nothing clamped. 0: upstream's
-	// curve, sRGBToLinearRGB on linear radiance ( clamped at 1 ) ----
-	if( pc.rpJitterTexScale.w > 0.5 )
+	// curve, sRGBToLinearRGB on linear radiance ( clamped at 1 ). Glass SSR always uses linear Schlick Fresnel weighted by bloodRoughness. ----
+	float glassFresnelHoriz = 1.0;
+	if( isGlass || pc.rpJitterTexScale.w > 0.5 )
 	{
-		// Schlick's Fresnel with its roughness form ( BRDF.inc.hlsl Fresnel_SchlickRoughness ) at a wet surface's roughness 0.15:
-		// 0.04 seen from above, at most 0.85 at a grazing angle ( under WP-K5's bound 0.9: the blood feeds the next frame's chain );
+		// Schlick's Fresnel with its roughness form ( BRDF.inc.hlsl Fresnel_SchlickRoughness ):
+		// blood ( r_ssrBloodTone 1 ) uses wet roughness 0.15 ( 0.04 seen from above, at most 0.85 at grazing );
+		// glass uses per-pixel bloodRoughness from t_GlassRmao so clean glass reflects crisply while grime attenuates grazing Fresnel;
 		// and the forward shader's horizon fade on the geometric normal, so no ray turned under the surface reflects
-		const float3 toEye = normalize( pc.rpGlobalEyePos.xyz - globalPosition );
-		const float cosTheta = saturate( dot( toEye, globalNormal ) );
+		const float cosTheta = saturate( dot( toEyeWS, globalNormal ) );
 		const float m = 1.0 - cosTheta;
-		const float fresnel = 0.04 + ( max( 1.0 - 0.15, 0.04 ) - 0.04 ) * ( m * m ) * ( m * m ) * m;
-		const float3 geoNormal = normalize( float3( fragment.texcoord2.z, fragment.texcoord3.z, fragment.texcoord4.z ) );
-		float horiz = saturate( 1.0 + dot( mirrorWS, geoNormal ) );
+		const float fresnelRoughness = isGlass ? bloodRoughness : 0.15;
+		const float f1 = 0.04 + ( max( 1.0 - fresnelRoughness, 0.04 ) - 0.04 ) * ( m * m ) * ( m * m ) * m;
+		const float fresnel = isGlass ? ( ( 2.0 * f1 ) / ( 1.0 + f1 ) ) : f1;
+		float horiz = saturate( 1.0 + dot( mirrorWS, geoNormalWS ) );
 		horiz *= horiz;
-		radiance *= fresnel * horiz;
+		const float fresnelHoriz = fresnel * horiz;
+		radiance *= fresnelHoriz;
+		if( isGlass )
+		{
+			glassFresnelHoriz = fresnelHoriz;
+			// Chroma-gated volumetric tint scatter for colored/glowing glass tubes (e.g. alphalabs2 bio-tubes with
+			// _color cyan on glass1 + makealpha dst_alpha blend). Neutral clear windows (Parm0..2 = 1,1,1 -> chroma 0)
+			// add 0 so outdoor_glass1 stays crystal-clear with pure SSR; fading shards (vertexColor -> 0) fade to 0.
+			const float3 tintRgb = max( fragment.color.rgb, float3( 0.0, 0.0, 0.0 ) );
+			const float tintChroma = max( tintRgb.r, max( tintRgb.g, tintRgb.b ) )
+								   - min( tintRgb.r, min( tintRgb.g, tintRgb.b ) );
+			const float glassTintGlow = 0.22 * saturate( tintChroma * 2.5 ) * ( 0.25 + 0.75 * fresnel ) * horiz;
+			radiance += glassTintGlow * tintRgb;
+		}
 	}
 	else
 	{
@@ -845,5 +884,15 @@ void main( PS_IN fragment, out PS_OUT result )
 	// TRACK K ( WP-K6 ): the blood is drawn before TAA and the chain: only finite, non-negative colour reaches the frame
 	// ( Neon's review, 1; a positive test, so a NaN fails it )
 	radiance = ( all( radiance >= 0.0 ) && all( radiance <= 65504.0 ) ) ? radiance : float3( 0.0, 0.0, 0.0 );
-	result.color = float4( radiance, 1.0 ) * fragment.color;
+	if( isGlass )
+	{
+		// Premultiplied Fresnel over-blend (blend gl_one, gl_one_minus_src_alpha): dst*(1 - F*horiz*vAlpha) + F*horiz*L*vRGB
+		const float safeFresnelHoriz = ( glassFresnelHoriz >= 0.0 && glassFresnelHoriz <= 1.0 ) ? glassFresnelHoriz : 0.0;
+		const float outAlpha = saturate( safeFresnelHoriz * fragment.color.a );
+		result.color = float4( radiance * fragment.color.rgb, outAlpha );
+	}
+	else
+	{
+		result.color = float4( radiance, 1.0 ) * fragment.color;
+	}
 }

@@ -67,10 +67,13 @@ struct renderParmSet10_t
     float4 rpUser1; // emitter: (k, inner, squareness, penumbra)
     float4 rpUser2; // emitter: (patternStrength, patternScale, patternPhase, energyClamp)
 	// ---- MS ( S-b1 EXT ) ----
-	float4 rpShading;			// x = diffuse model (0..4), y = model value, z = switch bits (1 S2, 2 S3, 4 A2, 8 T1), w = bump contrast scale
-	float4 rpShadingTune;		// x = horizon bend strength, y = horizon bend offset, z = S4 metal ramp half-width, w = T1's filter variance ( 0.159 x r_specularAAStrength; S2's steepness is MS_FACING_STEEPNESS )
+	float4 rpShading;			// x = diffuse model (0..4), y = model value, z = switch bits (1 S2, 2 S3, 4 A2, 8 T1; per draw: 128 slot inline SSR, 256 bounce no-spec, 512 base color is BC7_SRGB ( linear, no YCoCg ), 1024..2048 diffuseSlot ( ( z >> 10 ) & 3: 0 none, 1 tint, 2 wear, 3 retroreflective ), 4096..8192 specSlot ( ( z >> 12 ) & 3: 0 metallic, 1 sheen, 2 sss, 3 clearcoat ), 16384 blanket scalar metallic in rpSpecGParms.w; see material_slots.inc.hlsl), w = bump contrast scale
+	float4 rpShadingTune;		// x = horizon bend strength, y = horizon bend offset, z = unused ( was S4's legacy metal ramp half-width, retired with WP-DROP-LEGACY-PBR ), w = T1's filter variance ( 0.159 x r_specularAAStrength; S2's steepness is MS_FACING_STEEPNESS )
 	// ---- END MS ----
 	float4 rpSlotParms;			// WP-SLOT ( Wave 4A ): packed float4 slot parms (x,y,z,w)
+	// ---- WP-BC7-SLOTS ( Stage 2 ): diffuseSlot / specSlot / blanket metallic parms ( material_slots.inc.hlsl decodes both ) ----
+	float4 rpDiffuseSlotParms;	// tint: xyz linear tint, w strength 0..1; wear: xyz linear wear albedo, w = float( ( strQ << 12 ) | shiftQ ) ( 12-bit strength, 12-bit roughness shift, 2047 = 0 ); none / retroreflective: unused
+	float4 rpSpecGParms;		// w = blanket scalar metallic 0..1 ( read when rpShading.z bit 14 ); sheen: x = ( R12 << 12 ) | G12, y = ( B12 << 12 ) | rough12, z = strength; sss: x strength, y bleed; clearcoat: x strength, y coat roughness 0.045..1
 };
 
 #if USE_PUSH_CONSTANTS

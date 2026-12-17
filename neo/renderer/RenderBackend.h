@@ -48,6 +48,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "Passes/PprPass.h"				// WP-PPR0..2 ( Wave 3C )
 #include "Passes/FrostPass.h"			// WP-J15 ( Wave 4C )
 #include "Passes/AvboitPass.h"			// WP-R8 ( Wave 4D )
+#include "Passes/FxVolumePass.h"		// WP-SPRITE-FX ( Stage 4 )
+#include "Passes/FractalMaterialPass.h"	// GX6: procedural fractal material
+#include "Passes/ClothPass.h"			// GX1: GPU XPBD cloth pass
 #include "Passes/GtaoPass.h"			// GTAO ( 2026-12-03 )
 
 #include "PipelineCache.h"
@@ -55,6 +58,9 @@ If you have questions concerning this license or the applicable additional terms
 class PprPass;
 class SsrRtPass;
 class idRenderWorldLocal;
+
+extern idCVar r_msaaDepthResolve;
+extern idCVar r_msaaDepthResolveDebug;
 
 struct tmu_t
 {
@@ -189,6 +195,11 @@ public:
 	static void			ImGui_RenderDrawLists( ImDrawData* draw_data );
 
 	bool				ResolveDrawSurfBuffers( const drawSurf_t* surf, nvrhi::IBuffer*& outVB, uint& outVOffset, nvrhi::IBuffer*& outIB, uint& outIOffset, nvrhi::Format& outIndexFormat ) const;
+	bool				ResolveJointBufferHandle( vertCacheHandle_t jointHandle, nvrhi::IBuffer*& outBuffer, uint& outOffset ) const;
+	bool				HasValidMotionHistory() const
+	{
+		return !viewHistoryCut && prevViewsValid;
+	}
 	void				DrawElementsWithCounters( const drawSurf_t* surf, bool shadowCounter = false );
 	void				ResetGraphicsStateCache();
 	void				DropBindingSets();
@@ -405,6 +416,7 @@ public:
 	// multisampled targets ( the G-buffer's, the stage loop's glow framebuffer and the fog's sky mask pick theirs by it ) ----
 	int					msaaLastSamples;
 	bool				msaaLastSeeded;
+	bool				msaaLastDepthResolved;
 	bool				msaaActive;
 	// ---- END TRACK J ----
 
@@ -434,6 +446,8 @@ private:
 	bool				currentRenderCopied;	// true if any material has already referenced _currentRender
 
 	idRenderMatrix		prevMVP[2];				// world MVP from previous frame for motion blur
+	idRenderMatrix		prevJitteredMVP[2];		// previous frame jittered MVP for GTAO temporal reprojection
+	idVec2				prevJitterShiftPx[2];	// previous frame TAA subpixel shift (-0.5*vw*P8, +0.5*vh*P9)
 	idVec3d				prevRenderOrigin[2];	// the render origin prevMVP is relative to, per eye like prevMVP
 	bool				prevViewsValid;
 
@@ -481,12 +495,14 @@ private:
 	int								aoDumpSize[2];
 	bool							aoDumpIsRGBA8;			// WP-R6: extract .a when dumping RGBA8_UNORM bent-normal _ao0
 	bool							gtaoBentNormalForView;	// WP-R6: true when _ao0 holds valid bent normals for the active view
+	bool							aoImageIsRgba8ForView;	// WP-R6: cached _ao0 RGBA8_UNORM format check latched per view
 	// ---- GTAO end ----
 	// ---- WP-DEC1 ( Wave 3A / H5 ): lazy scratch copy for roughness read-modify-write decal stamps ----
 	nvrhi::TextureHandle			decalNormalsScratch;
 	// ---- END WP-DEC1 ----
 	// ---- WP-R7 ( Wave 3B ): 32x32x8 RG16F 3D cone EnvBRDF LUT bound at t25 ----
 	nvrhi::TextureHandle			brdfConeLut;
+	bool							brdfConeLutTried;
 	void							EnsureBrdfConeLut();
 	// ---- END WP-R7 ----
 	// ---- X0: renderer upgrade seams ----
@@ -519,16 +535,19 @@ private:
 	// program. All three are set at the start of every view and are false in every view that is not the main view ----
 	SsrPass*						ssrPass;
 	SsrRtPass*						ssrRtPass;
+	friend class SsrRtPass;
 	bool							ssrRtDebugOverlay;
 	bool							ssrView;
 	bool							ssrCensusView;
 	bool							ssrRoughSurf;
 	bool							ssrChainView;			// WP-K6: ssrView, or a view whose blood stage reads the chain ( the pyramid and the chain, no trace )
+	bool							ssrWantColorChain;		// true when _ssrColor is actually read by SSR, PPR, RT screen bounce, blood, or dump
 	nvrhi::ITexture*				ssrBloodChain;			// WP-K6: the chain the blood stage in hand binds at t1 ( PrepareStageTexturing ), else NULL
 	nvrhi::ITexture*				ssrBloodChainLast;		// WP-K6: the t1 the last blood draw named; a change forces the sets to be built again
 	// Wave 4 (H8a): per-view cached blood SSR matrices/parms (cleared on DrawViewInternal entry)
 	const viewDef_t*				bloodViewCached;
 	bool							bloodPrevClipComputed;
+	bool							bloodPrevClipIsPreTrans;
 	idVec4							bloodProbeMins;
 	idVec4							bloodProbeMaxs;
 	idVec4							bloodProbeCenter;
@@ -541,6 +560,9 @@ private:
 	int								ssrFrameIndex;			// the back end's count of main views that ran the pass's frame logic
 	void							SsrViewBegin( const viewDef_t* _viewDef, bool is3D );
 	void							SsrViewEnd( const viewDef_t* _viewDef );
+	bool							SsrUsesPlanarRays( const viewDef_t* _viewDef ) const;
+	bool							SsrUsesAllRays( const viewDef_t* _viewDef ) const;
+	bool							SsrWantsWholeColorChain( const viewDef_t* _viewDef ) const;
 	nvrhi::ITexture*				SsrFrameTexture( const viewDef_t* _viewDef ) const;
 	void							CaptureReflectionHistory( const viewDef_t* _viewDef, bool capturePpr, bool captureSsr, bool unfogged, bool cacheForRefract );
 	// ---- TRACK K end ----
@@ -552,11 +574,12 @@ private:
 	PprPass*						pprPass;
 	friend class PprPass;
 	bool							pprOpaqueView;			// WP-PPR1: main view has >= 1 planar opaque MF_PPR plane
+	bool							pprWantPrevColor;		// true when _pprPrevColor may be read by PprTraceOpaque
 	bool							pprTranslucentView;		// WP-PPR2: main view has >= 1 planar translucent MF_PPR plane
 	bool							pprTranslucentReady;	// WP-PPR2: CaptureSceneColorForRefractPpr + ExecuteTranslucent succeeded
 	nvrhi::ITexture*				pprCapturedSceneColor;	// H3: shared scene-color capture for translucent PPR & future refraction
 	nvrhi::ITexture*				CaptureSceneColorForRefractPpr( const viewDef_t* _viewDef );
-	bool							PprTraceOpaque( const viewDef_t* _viewDef );
+	bool							PprTraceOpaque( const viewDef_t* _viewDef, bool rtFallbackAllowed = true );
 	void							PprTraceTranslucent( const viewDef_t* _viewDef );
 	// ---- END WP-PPR0..2 ----
 	// ---- WP-J15 & WP-J25 ( Wave 4C ): unified refractive / frosted glass, liquids, hero planar mirror ----
@@ -565,15 +588,37 @@ private:
 	nvrhi::ITexture*				refractSceneTex;
 	nvrhi::ITexture*				refractFrostTex;
 	bool							refractPassDrew;
+	bool							glassSavedViewParmsValid;
+	float							glassSavedProjMatrixW[4];
+	float							glassSavedPsxDistortions[4];
+	float							glassSavedShading[4];
+	float							glassSavedShadingTune[4];
+	bool							heroMirrorUsedThisFrame;	// WP-J25: _mirrorRender0 captured or sampled this frame
+	int								heroMirrorIdleFrames;		// WP-J25: consecutive frames without _mirrorRender0 use before purge
 	bool							DrawRefractPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, const int stereoEye, const idVec2& frostMinUV, const idVec2& frostMaxUV, const idVec2& frostMip0InvSize, const idVec2& frostUvScale );
+	void							RestoreGlassSavedViewParms();
+	void							SetupGlassPbrViewParms( const viewDef_t* viewDef, const idVec2& frostMinUV, const idVec2& frostMaxUV, const idVec2& frostMip0InvSize, const idVec2& frostUvScale, bool& outListsActive, bool& outSsrActive, bool& outProbesActive );
+	void							DrawGlassPbrSurface( const drawSurf_t* surf, const int stereoEye, bool noSceneCopy, bool listsActive, bool ssrActive, bool probesActive );
 	// ---- END WP-J15 & WP-J25 ----
 	// ---- WP-R8 ( Wave 4D ): scoped monochrome particleQuads AVBOIT ----
 	AvboitPass*						avboitPass;
 	friend class AvboitPass;
 	bool							avboitRanThisView;
 	bool							avboitDistortionValid;
+	bool							hiZValidThisView;
 	idVec4							avboitDistortionParms;
 	// ---- END WP-R8 ----
+	// ---- WP-SPRITE-FX ( Stage 4 ): placeable 3D FX volumes & post-Forward+ distortion pass ----
+	FxVolumePass*					fxVolumePass;
+	friend class FxVolumePass;
+	void							DrawFxVolumePass( const viewDef_t* _viewDef, bool hiZBuiltThisView );
+	// ---- END WP-SPRITE-FX ----
+	// ---- GX6: 5-mip GPU fractal material pass ----
+	FractalMaterialPass*			fractalMaterialPass;
+	// ---- END GX6 ----
+	// ---- GX1: GPU XPBD cloth simulation pass ----
+	ClothPass*						clothPass;
+	// ---- END GX1 ----
 	// ---- TRACK K ( review K-b, stage 2, 4 ): a portal sky was captured into its own picture in this frame ( CopyRender;
 	// cleared at the frame's start ), the picture holds a capture of this map ( portalSkyValid: cleared at a map load whose
 	// frame captured none ), and the stage being bound belongs to a material of sort portalSky: its _currentRender is that
@@ -593,9 +638,12 @@ private:
 	nvrhi::ShaderHandle				msaaResolveVS;
 	nvrhi::ShaderHandle				msaaResolvePS[3][2];
 	nvrhi::ShaderHandle				msaaCopyPS[3][2];			// [count][r_msaaCopy: 0 sample 0, 1 the plain mean]
+	nvrhi::ShaderHandle				msaaDepthResolvePS[3];		// Track B.1a: [count]
 	nvrhi::BindingLayoutHandle		msaaResolveLayout;
+	nvrhi::BindingLayoutHandle		msaaDepthResolveLayout;
 	nvrhi::GraphicsPipelineHandle	msaaResolvePipeline[3][2];
 	nvrhi::GraphicsPipelineHandle	msaaCopyPipeline[3][2];
+	nvrhi::GraphicsPipelineHandle	msaaDepthResolvePipeline[3];
 	int								ssrColorPrebuiltMips;			// Wave 5B (M6): mips already written into _ssrColor this view (0 or 4)
 	bool							ssrColorCapturedPreTrans;		// pre-translucent _ssrColor captured after VolumetricFogPass::Apply
 	bool							pprPrevCapturedPreTrans;		// pre-translucent _pprPrevColor captured after VolumetricFogPass::Apply
@@ -604,7 +652,9 @@ private:
 	// reloadShaders ), and its plain resolve's line is printed once for each such failure ( the Fable review of phase B, 7 )
 	bool							msaaResolvePipelineFailed[3][2];
 	bool							msaaCopyPipelineFailed[3][2];
+	bool							msaaDepthResolvePipelineFailed[3];
 	Framebuffer*					msaaCopyTarget;				// the framebuffer msaaCopyPipeline was made for
+	Framebuffer*					msaaDepthResolveTarget;		// the framebuffer msaaDepthResolvePipeline was made for
 	// GLS_COLORMASK | GLS_ALPHAMASK while a multisampled main view's single-sampled prepass draws ( it is kept for its depth
 	// alone: the colour resolve overwrites the view's _currentRenderHDR before anything reads it ), else 0; the depth fill's
 	// draws take it into their state ( FillDepthBufferFast, FillDepthBufferGeneric )
@@ -621,11 +671,45 @@ private:
 	void							MsaaClearCaches();
 	void							MsaaCopyColor( const viewDef_t* _viewDef, Framebuffer* target );
 	void							MsaaResolveColor( const viewDef_t* _viewDef );
+	bool							MsaaResolveDepth( const viewDef_t* _viewDef );
 	bool							CanFuseSsrColor( nvrhi::ITexture* frame, const viewDef_t* _viewDef ) const;
 	void							BuildHierarchicalDepth();
 	bool							MotionVectorsWanted() const;
 	void							DrawMotionVectorMask();
 	// ---- END TRACK J ----
+	// ---- Track A.5: per-object motion vectors (0: rigid, 1: skinned, 2: cloth dual-stream; lazily created per mode x cull) ----
+	static const int				OBJ_MV_NUM_MODES = 3;
+	static const int				OBJ_MV_MAX_SKINNED_BINDING_SETS = 16;
+	struct objMvSkinnedBinding_t
+	{
+		nvrhi::IBuffer*				currBuffer;
+		nvrhi::IBuffer*				prevBuffer;
+		nvrhi::BindingSetHandle		bindingSet;
+	};
+	bool							objMvSharedTried;
+	bool							objMvSharedFailed;
+	nvrhi::ShaderHandle				objMvPS;
+	nvrhi::BufferHandle				objMvCB;
+	bool							objMvModeTried[OBJ_MV_NUM_MODES];
+	bool							objMvModeFailed[OBJ_MV_NUM_MODES];
+	nvrhi::ShaderHandle				objMvVS[OBJ_MV_NUM_MODES];
+	nvrhi::InputLayoutHandle		objMvInputLayout[OBJ_MV_NUM_MODES];
+	nvrhi::BindingLayoutHandle		objMvSimpleLayout;
+	nvrhi::BindingSetHandle			objMvSimpleBindingSet;
+	nvrhi::BindingLayoutHandle		objMvSkinnedLayout;
+	objMvSkinnedBinding_t			objMvSkinnedBindings[OBJ_MV_MAX_SKINNED_BINDING_SETS];
+	int								objMvNumSkinnedBindings;
+	int								objMvSkinnedNextEvict;
+	nvrhi::GraphicsPipelineHandle	objMvPipelines[OBJ_MV_NUM_MODES][3];	// [mode][cullIdx: 0=front, 1=back, 2=two-sided]
+	bool							objMvPipelineFailed[OBJ_MV_NUM_MODES][3];
+	Framebuffer*					objMvPipelineTarget;
+	void							ObjMvClearCaches();
+	bool							ObjMvEnsureShared();
+	bool							ObjMvEnsureMode( int mode );
+	nvrhi::IBindingSet*				ObjMvGetSkinnedBindingSet( nvrhi::IBuffer* currJointBuf, nvrhi::IBuffer* prevJointBuf );
+	nvrhi::IGraphicsPipeline*		ObjMvGetPipeline( int mode, int cullIdx, Framebuffer* target );
+	void							DrawObjectMotionVectors();
+	// ---- END Track A.5 ----
 	// ---- TRACK S: shadow cache members ----
 	nvrhi::ShaderHandle				shadowCacheCopyVS;
 	nvrhi::ShaderHandle				shadowCacheCopyPS;

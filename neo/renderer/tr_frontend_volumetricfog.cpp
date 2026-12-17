@@ -33,6 +33,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "VolumetricFog.h"
 #include "MediaVolume.h"
 
+extern idCVar r_volumetricFog;
 idCVar r_volumetricFogLightGrid( "r_volumetricFogLightGrid", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R5: sample up to 4 visible portal-area LightGrids via wave-LDS prefetch for volumetric fog ambient GI; 0 = global SH ambient baseline" );
 
 /*
@@ -1081,9 +1082,34 @@ Priority: camera enclosing area, areas touching fog lights or placed media bound
 */
 void R_VolumetricFogGatherLightGridAreas( viewDef_t* viewDef )
 {
-	if( !r_volumetricFogLightGrid.GetBool() || viewDef == NULL || viewDef->isSubview || viewDef->renderWorld == NULL || viewDef->renderWorld->numPortalAreas <= 0 )
+	if( !r_volumetricFog.GetBool() || !r_volumetricFogLightGrid.GetBool() || viewDef == NULL || viewDef->isSubview
+			|| !R_LightListFogEligible( viewDef ) || viewDef->renderWorld == NULL || viewDef->renderWorld->numPortalAreas <= 0 )
 	{
 		return;
+	}
+	const idBounds* fogLightBounds[64];
+	int numFogLights = 0;
+	bool fogLightOverflow = false;
+	for( const viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
+	{
+		if( vLight->lightShader != NULL && vLight->lightShader->IsFogLight() && vLight->lightDef != NULL )
+		{
+			if( numFogLights < 64 )
+			{
+				fogLightBounds[numFogLights++] = &vLight->lightDef->globalLightBounds;
+			}
+			else
+			{
+				fogLightOverflow = true;
+			}
+		}
+	}
+	if( R_VolumetricFogMayIdle() && !R_VolumetricFogViewHasVolumes( viewDef ) )
+	{
+		if( numFogLights == 0 || ( fogViewFrame == tr.frameCount && fogLiveFrame != tr.frameCount ) )
+		{
+			return;
+		}
 	}
 	const idRenderWorldLocal* world = viewDef->renderWorld;
 	struct lgCandidate_t
@@ -1124,12 +1150,26 @@ void R_VolumetricFogGatherLightGridAreas( viewDef_t* viewDef )
 			score += 1e12;
 		}
 		bool touchesFog = false;
-		for( const viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
+		if( !fogLightOverflow )
 		{
-			if( vLight->lightShader != NULL && vLight->lightShader->IsFogLight() && vLight->lightDef != NULL && ab.IntersectsBounds( vLight->lightDef->globalLightBounds ) )
+			for( int f = 0; f < numFogLights; f++ )
 			{
-				touchesFog = true;
-				break;
+				if( ab.IntersectsBounds( *fogLightBounds[f] ) )
+				{
+					touchesFog = true;
+					break;
+				}
+			}
+		}
+		else
+		{
+			for( const viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
+			{
+				if( vLight->lightShader != NULL && vLight->lightShader->IsFogLight() && vLight->lightDef != NULL && ab.IntersectsBounds( vLight->lightDef->globalLightBounds ) )
+				{
+					touchesFog = true;
+					break;
+				}
 			}
 		}
 		if( !touchesFog && viewDef->mediaView != NULL )
@@ -1203,6 +1243,30 @@ void R_VolumetricFogGatherLightGridAreas( viewDef_t* viewDef )
 	viewDef->froxelView->numLightGridAreas = bestCount;
 	for( int i = 0; i < bestCount; i++ )
 	{
-		viewDef->froxelView->lightGridAreas[i] = best[i].area;
+		const int areaIdx = best[i].area;
+		const portalArea_t& area = world->portalAreas[ areaIdx ];
+		const LightGrid& lg = area.lightGrid;
+		froxelLightGridArea_t& dst = viewDef->froxelView->lightGridData[i];
+		dst.areaNum = areaIdx;
+		dst.gridBounds[0] = lg.lightGridBounds[0];
+		dst.gridBounds[1] = lg.lightGridBounds[1];
+		dst.gridBounds[2] = lg.lightGridBounds[2];
+		const idVec3d gridOriginRel = idVec3d( lg.lightGridOrigin ) - viewDef->renderOrigin;
+		dst.origin.Set( ( float )gridOriginRel.x, ( float )gridOriginRel.y, ( float )gridOriginRel.z,
+						1.0f / ( float )( lg.lightGridBounds[0] * lg.lightGridBounds[2] ) );
+		dst.invSize.Set( 1.0f / lg.lightGridSize.x, 1.0f / lg.lightGridSize.y, 1.0f / lg.lightGridSize.z,
+						 1.0f / ( float )lg.lightGridBounds[1] );
+		R_LightGridTileParms( lg, dst.tileParms );
+		const float extX = Max( 0.0f, ( float )( area.globalBounds[1].x - area.globalBounds[0].x ) );
+		const float extY = Max( 0.0f, ( float )( area.globalBounds[1].y - area.globalBounds[0].y ) );
+		const float extZ = Max( 0.0f, ( float )( area.globalBounds[1].z - area.globalBounds[0].z ) );
+		const float aabbVol = Max( 1.0f, extX * extY * extZ );
+		dst.aabbMin.Set( ( float )( area.globalBounds[0].x - viewDef->renderOrigin.x ),
+						 ( float )( area.globalBounds[0].y - viewDef->renderOrigin.y ),
+						 ( float )( area.globalBounds[0].z - viewDef->renderOrigin.z ), 0.0f );
+		dst.aabbMax.Set( ( float )( area.globalBounds[1].x - viewDef->renderOrigin.x ),
+						 ( float )( area.globalBounds[1].y - viewDef->renderOrigin.y ),
+						 ( float )( area.globalBounds[1].z - viewDef->renderOrigin.z ), aabbVol );
+		dst.bakedImage = lg.irradianceImage;
 	}
 }

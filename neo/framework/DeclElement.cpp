@@ -416,20 +416,6 @@ bool idDeclReaction::ValidateSemantics() const
 		common->Warning( "reaction '%s': violates liquid/bed conservation (%d gives > %d uses)", GetName(), totalGives, usesA + usesB );
 		return false;
 	}
-	const int nReact = declManager->GetNumDecls( DECL_REACTION );
-	for( int i = 0; i < nReact; i++ )
-	{
-		const idDecl* d = declManager->DeclByIndex( DECL_REACTION, i, true );
-		if( d != NULL && d->GetState() == DS_PARSED )
-		{
-			const idDeclReaction* other = static_cast<const idDeclReaction*>( d );
-			if( ConflictsWithOther( other ) )
-			{
-				common->Warning( "reaction '%s': zero-deadband cycle with '%s'", GetName(), other->GetName() );
-				return false;
-			}
-		}
-	}
 	return true;
 }
 
@@ -542,7 +528,66 @@ bool idDeclReaction::Parse( const char* text, const int textLength, bool allowBi
 		return false;
 	}
 	valid = true;
-	return true;
+
+	// Parse sibling reactions iteratively (bounded depth 1) and reject both members of any
+	// zero-deadband cycle deterministically so the outcome never depends on lookup order.
+	static thread_local bool inReactionConflictCheck = false;
+	if( !inReactionConflictCheck )
+	{
+		struct reactionConflictGuard_t
+		{
+			bool& flag;
+			explicit reactionConflictGuard_t( bool& f ) : flag( f ) { flag = true; }
+			~reactionConflictGuard_t() { flag = false; }
+		};
+		reactionConflictGuard_t guard( inReactionConflictCheck );
+
+		const int nReact = declManager->GetNumDecls( DECL_REACTION );
+		for( int i = 0; i < nReact; i++ )
+		{
+			declManager->DeclByIndex( DECL_REACTION, i, true );
+		}
+
+		idList<idDeclReaction*> conflicting;
+		for( int i = 0; i < nReact; i++ )
+		{
+			const idDecl* di = declManager->DeclByIndex( DECL_REACTION, i, false );
+			if( di == NULL || di->GetState() != DS_PARSED )
+			{
+				continue;
+			}
+			const idDeclReaction* ri = static_cast<const idDeclReaction*>( di );
+			if( !ri->IsValidReaction() )
+			{
+				continue;
+			}
+			for( int j = i + 1; j < nReact; j++ )
+			{
+				const idDecl* dj = declManager->DeclByIndex( DECL_REACTION, j, false );
+				if( dj == NULL || dj->GetState() != DS_PARSED )
+				{
+					continue;
+				}
+				const idDeclReaction* rj = static_cast<const idDeclReaction*>( dj );
+				if( !rj->IsValidReaction() )
+				{
+					continue;
+				}
+				if( ri->ConflictsWithOther( rj ) )
+				{
+					common->Warning( "reaction '%s': zero-deadband cycle with '%s'", ri->GetName(), rj->GetName() );
+					conflicting.AddUnique( const_cast<idDeclReaction*>( ri ) );
+					conflicting.AddUnique( const_cast<idDeclReaction*>( rj ) );
+				}
+			}
+		}
+		for( int i = 0; i < conflicting.Num(); i++ )
+		{
+			conflicting[i]->MakeDefault();
+		}
+	}
+
+	return valid;
 }
 
 void idDeclReaction::Print() const

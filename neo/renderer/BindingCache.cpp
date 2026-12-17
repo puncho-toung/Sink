@@ -133,6 +133,14 @@ void BindingCache::Clear()
 	mutex.Unlock();
 }
 
+int BindingCache::Num()
+{
+	mutex.Lock();
+	const int n = bindingSets.Num();
+	mutex.Unlock();
+	return n;
+}
+
 void SamplerCache::Init( nvrhi::IDevice* _device )
 {
 	device = _device;

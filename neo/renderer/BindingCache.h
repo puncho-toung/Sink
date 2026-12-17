@@ -37,6 +37,7 @@ public:
 
 	void                    Init( nvrhi::IDevice* _device );
 	void                    Clear();
+	int                     Num();
 
 	nvrhi::BindingSetHandle GetCachedBindingSet( const nvrhi::BindingSetDesc& desc, nvrhi::IBindingLayout* layout );
 	nvrhi::BindingSetHandle GetOrCreateBindingSet( const nvrhi::BindingSetDesc& desc, nvrhi::IBindingLayout* layout );

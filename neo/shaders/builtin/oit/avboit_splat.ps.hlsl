@@ -1,5 +1,5 @@
 // avboit_splat.ps.hlsl - Wave 4D ( AVBOIT ) Pass 1:
-// 1/8-resolution particle extinction splat with 4-tap conservative depth occlusion test against
+// 1/8-resolution particle extinction splat with 4-tap corner-sampled tile depth occlusion test against
 // _currentDepth and fixed-point InterlockedAdd into R32_UINT 3D extinction volume.
 
 #include "builtin/oit/avboit_common.inc.hlsl"
@@ -31,7 +31,17 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	const AvboitDrawData draw = t_Draws[ pcAvboit.drawIndex ];
 
-	// Conservative 4-tap depth test across the 8x8 tile corresponding to fragment.position.xy
+	// Compute UV and screen-space gradients before conditional depth discard (Vulkan 1.2 OpKill terminates helper lanes)
+	float2 uv = fragment.texcoord0.xy;
+	if( g_AvboitView.psxDistortions.z > 0.0 )
+	{
+		uv /= fragment.texcoord0.z;
+	}
+	const float2 uvDdx = ddx( uv );
+	const float2 uvDdy = ddy( uv );
+
+	// Approximate 4-tap corner-sampled depth test across the 8x8 tile corresponding to fragment.position.xy
+	// (samples the four tile corners rather than a full 8x8 Hi-Z reduction, since r_hiZFastDispatch skips mip 3 on standard views)
 	const int2 tile = int2( fragment.position.xy );
 	const int2 vpMin = g_AvboitView.viewOriginSize.xy;
 	const int2 vpMax = vpMin + g_AvboitView.viewOriginSize.zw - 1;
@@ -55,13 +65,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 #endif
 
-	float2 uv = fragment.texcoord0.xy;
-	if( g_AvboitView.psxDistortions.z > 0.0 )
-	{
-		uv /= fragment.texcoord0.z;
-	}
-
-	const float4 rawColor = t_BaseColor.Sample( s_Material, uv ) * fragment.color;
+	const float4 rawColor = t_BaseColor.SampleGrad( s_Material, uv, uvDdx, uvDdy ) * fragment.color;
 	clip( rawColor.a - draw.alphaTestParms.x );
 	float4 color = sRGBAToLinearRGBA( rawColor );
 

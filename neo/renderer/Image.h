@@ -122,6 +122,7 @@ enum textureFormat_t
 	FMT_R8F,			// 8 bpp, RT only
 	FMT_DEPTH_STENCIL,  // 32 bpp, RT only
 	FMT_RGBA16S,		// 64 bpp, RT only
+	FMT_BC7_SRGB,		// 8 bpp
 };
 
 int BitsForFormat( textureFormat_t format );
@@ -259,6 +260,8 @@ typedef enum
 	TD_LDR,					// SP: RT only, added for SRGB render target when tonemapping
 	TD_DEPTH_STENCIL,       // SP: RT only, depth buffer and stencil buffer
 	TD_R11G11B10F,			// TRACK J ( WP-J29 ): RT and UAV only, the light sets' live atlas in its packed test form ( r_lightSetsFormat 1 )
+	TD_DIFFUSE_SLOT,		// WP-BC7-SLOTS ( value 28 ): TD_DIFFUSE whose material carries diffuseSlot tint/wear/retroreflective;
+							// BC7_UNORM_SRGB like TD_DIFFUSE, but 4-channel BC7 keeping the linear .a mask ( own #__2800 .bimage name )
 } textureUsage_t;
 
 // NOTE: be very careful when editing these because it might break older .bimage files or the lookup name
@@ -284,6 +287,7 @@ typedef void ( *ImageGeneratorFunction )( idImage* image, nvrhi::ICommandList* c
 
 // ---- MS ( M-name ) ----
 extern idCVar image_mipFilter;
+extern idCVar image_highPrecisionNormals;
 
 ID_INLINE bool R_UseMipFilterFor2D( textureUsage_t usage, cubeFiles_t cubeFiles, textureFilter_t filter )
 {
@@ -410,12 +414,41 @@ public:
 
 	bool		IsCompressed() const
 	{
-		return ( opts.format == FMT_DXT1 || opts.format == FMT_DXT5 || opts.format == FMT_BC6H || opts.format == FMT_BC7 );
+		return ( opts.format == FMT_DXT1 || opts.format == FMT_DXT5 || opts.format == FMT_BC6H || opts.format == FMT_BC7 || opts.format == FMT_BC7_SRGB );
 	}
 
 	textureUsage_t GetUsage() const
 	{
 		return usage;
+	}
+	// WP-BC7-SLOTS: sampler / cube state, so a material can re-request the same picture under another usage
+	textureFilter_t GetFilter() const
+	{
+		return filter;
+	}
+	textureRepeat_t GetRepeat() const
+	{
+		return repeat;
+	}
+	cubeFiles_t GetCubeFiles() const
+	{
+		return cubeFiles;
+	}
+	bool		IsSlotFallbackBaseColor() const
+	{
+		return slotFallbackBaseColor;
+	}
+	bool		IsSlotWarnedNoAlpha() const
+	{
+		return slotWarnedNoAlpha;
+	}
+	void		MarkSlotWarnedNoAlpha()
+	{
+		slotWarnedNoAlpha = true;
+	}
+	void		SetUsage( textureUsage_t u )
+	{
+		usage = u;
 	}
 
 	// Wait-free CPU bounce average (packed bits: 63 = valid, 0..29 = raw 3x10-bit, 30..59 = linear 3x10-bit)
@@ -494,6 +527,10 @@ public:
 	{
 		return normalVariancePackFailed;
 	}
+	bool		IsHighPrecisionNormal() const
+	{
+		return highPrecisionNormalOn;
+	}
 	// ---- END TRACK J ----
 
 	bool				IsLoaded() const;
@@ -515,6 +552,7 @@ public:
 
 	// ---- MS ( M-name ) ----
 	static void	GetGeneratedName( idStr& _name, const textureUsage_t& _usage, const cubeFiles_t& _cube, int _mipFilter = 0, byte _coverageThreshold = 0 );
+	static void	GetGeneratedName( idStr& _name, const textureUsage_t& _usage, const cubeFiles_t& _cube, int _mipFilter, byte _coverageThreshold, bool _highPrecisionNormal );
 	// ---- END MS ----
 
 	// used by callback functions to specify the actual data
@@ -616,6 +654,8 @@ private:
 	bool				normalVariancePackFailed = false;	// review fix F4: a pack in place failed this session
 	bool				reloadAtLevelLoad = false;		// purged by BeginLevelLoad for a setting, loaded again by LoadLevelImages
 	// ---- END TRACK J ----
+	bool				slotFallbackBaseColor = false;	// WP-BC7-SLOTS: loaded via #__0100 retail fallback ( no guaranteed slot .a )
+	bool				slotWarnedNoAlpha = false;		// WP-BC7-SLOTS: YCoCg / fallback diffuseSlot warning already emitted
 	std::atomic<uint64>	bounceAveragePacked { 0 };
 	bool				defaulted;				// true if the default image was generated because a file couldn't be loaded
 	ID_TIME_T			sourceFileTime;			// the most recent of all images used in creation, for reloadImages command
@@ -663,7 +703,18 @@ public:
 		preloadingMapImages = false;
 		cacheImages = false;
 		commandList = nullptr;
+		cacheImagesForce = false;
+		cacheBakeOutcome = CACHE_BAKE_UP_TO_DATE;
+		cacheBakeNvPacked = false;
 	}
+
+	enum cacheBakeOutcome_t
+	{
+		CACHE_BAKE_UP_TO_DATE = 0,
+		CACHE_BAKE_BAKED = 1,
+		CACHE_BAKE_MISSING = 2,
+		CACHE_BAKE_FAILED = 3
+	};
 
 	void TouchImage( idImage* image );
 	void PurgeUnusedLevelCache();
@@ -768,6 +819,7 @@ public:
 
 	idImage* 			chromeSpecImage;				// only for the PBR color checker chart
 	idImage* 			plasticSpecImage;				// only for the PBR color checker chart
+	idImage*			defaultRmaoImage;				// PBR-only safe fallback: R=255 (roughness=1.0), G=0 (metallic=0.0), B=255 (AO=1.0), A=128 (neutral height)
 	idImage*			brdfLutImage;
 	idImage*			defaultUACIrradianceCube;
 	idImage*			defaultUACRadianceCube;
@@ -795,6 +847,7 @@ private:
 	idHashIndex								imageHash;
 
 	static void			CacheGlobalIlluminationData_f( const idCmdArgs& args ); // RB
+	static void			CacheMaterialImages_f( const idCmdArgs& args );
 	static void			R_ListImages_f( const idCmdArgs& args );
 
 	// Transient list of images to load on the main thread to the gpu. Freed after images are loaded.
@@ -805,6 +858,10 @@ private:
 	bool									cacheImages;				// similar to preload but surpresses prints
 
 	nvrhi::CommandListHandle				commandList;
+
+	bool									cacheImagesForce;			// force-rebinarize from source during cacheMaterialImages
+	cacheBakeOutcome_t						cacheBakeOutcome;			// outcome of last ActuallyLoadImage during cacheMaterialImages
+	bool									cacheBakeNvPacked;			// last ActuallyLoadImage during cacheMaterialImages has packed NV trailer
 };
 
 extern idImageManager*	globalImages;		// pointer to global list for the rest of the system

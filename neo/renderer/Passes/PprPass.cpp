@@ -44,7 +44,10 @@ PprPass::PprPass( nvrhi::IDevice* device )
 	, m_TransAtlasElems( 0 )
 	, m_PrevColorFrame( -1 )
 	, m_PrevColorUnfogged( false )
-	, m_FreshOpaque( false )
+	, m_FreshPrevColor( false )
+	, m_FreshIntermediate( false )
+	, m_OpaqueIdleFrames( 0 )
+	, m_DebugIdleFrames( 0 )
 {
 	m_RenderSize[0] = m_RenderSize[1] = 0;
 	m_TransRenderSize[0] = m_TransRenderSize[1] = 0;
@@ -181,6 +184,14 @@ PprPass::PprPass( nvrhi::IDevice* device )
 	planeDesc.keepInitialState = true;
 	m_PlanesBuffer = m_Device->createBuffer( planeDesc );
 
+	nvrhi::BufferDesc dummyInterDesc;
+	dummyInterDesc.byteSize = 16;
+	dummyInterDesc.debugName = "_pprDummyInter";
+	dummyInterDesc.canHaveRawViews = true;
+	dummyInterDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+	dummyInterDesc.keepInitialState = true;
+	m_DummyIntermediate = m_Device->createBuffer( dummyInterDesc );
+
 	nvrhi::SamplerDesc linDesc;
 	linDesc.setAllFilters( true );
 	linDesc.setAllAddressModes( nvrhi::SamplerAddressMode::Clamp );
@@ -192,7 +203,7 @@ PprPass::PprPass( nvrhi::IDevice* device )
 	m_PointClamp = m_Device->createSampler( ptDesc );
 
 	if( !m_CopyPipeline || !m_ProjectPipelines[0] || !m_ProjectPipelines[1] || !m_ReflectPipelines[0] || !m_ReflectPipelines[1]
-			|| !m_Constants || !m_FogParms || !m_PlanesBuffer || !m_LinearClamp || !m_PointClamp )
+			|| !m_Constants || !m_FogParms || !m_PlanesBuffer || !m_DummyIntermediate || !m_LinearClamp || !m_PointClamp )
 	{
 		common->Warning( "PprPass: pipeline/buffer initialization failed; planar PPR disabled" );
 		return;
@@ -212,11 +223,14 @@ bool PprPass::PrevColorValidFor( int frameIndex, int renderWidth, int renderHeig
 		   && m_RenderSize[0] == renderWidth && m_RenderSize[1] == renderHeight && m_PrevColor;
 }
 
-void PprPass::ReleaseOpaqueImages()
+static const int PPR_IDLE_RELEASE_FRAMES = 60;
+compile_time_assert( PPR_IDLE_RELEASE_FRAMES > NUM_FRAME_DATA );
+
+void PprPass::ReleaseOpaqueHistoryImages()
 {
+	const bool hadPrevColor = ( m_PrevColor != nullptr );
 	m_Intermediate = nullptr;
 	m_PrevColor = nullptr;
-	m_Debug = nullptr;
 	m_CopySet = nullptr;
 	m_CopySrcInput = NULL;
 	m_CopyHiZInput = NULL;
@@ -224,15 +238,71 @@ void PprPass::ReleaseOpaqueImages()
 	m_ProjectHiZInput = NULL;
 	ClearFogCache();
 	ClearSsrCache();
-	if( backEnd.ssrPass != NULL )
+	if( hadPrevColor && backEnd.ssrPass != NULL )
 	{
 		backEnd.ssrPass->ClearCaptureFusedCache();
 	}
-	m_RenderSize[0] = m_RenderSize[1] = 0;
 	m_PrevColorFrame = -1;
 	m_PrevColorUnfogged = false;
 	memset( m_PrevColorViewport, 0, sizeof( m_PrevColorViewport ) );
-	m_FreshOpaque = false;
+	m_FreshPrevColor = false;
+	m_FreshIntermediate = false;
+	m_OpaqueIdleFrames = 0;
+	if( !m_Debug )
+	{
+		m_RenderSize[0] = m_RenderSize[1] = 0;
+	}
+}
+
+void PprPass::ReleaseDebugImage()
+{
+	const bool hadDebug = ( m_Debug != nullptr );
+	m_Debug = nullptr;
+	m_DebugSet = nullptr;
+	memset( m_DebugInputs, 0, sizeof( m_DebugInputs ) );
+	m_DebugInterInput = NULL;
+	m_DebugIdleFrames = 0;
+	if( hadDebug )
+	{
+		backEnd.bindingCache.Clear();
+		for( int i = 0; i < backEnd.currentBindingSets.Num(); i++ )
+		{
+			backEnd.currentBindingSets[i] = nullptr;
+		}
+		backEnd.ResetGraphicsStateCache();
+	}
+	if( !m_Intermediate && !m_PrevColor )
+	{
+		m_RenderSize[0] = m_RenderSize[1] = 0;
+	}
+}
+
+void PprPass::ReleaseOpaqueImages()
+{
+	ReleaseOpaqueHistoryImages();
+	ReleaseDebugImage();
+	m_RenderSize[0] = m_RenderSize[1] = 0;
+}
+
+void PprPass::UpdateOpaqueHysteresis( bool opaqueWanted )
+{
+	if( opaqueWanted || ( !m_Intermediate && !m_PrevColor ) )
+	{
+		m_OpaqueIdleFrames = 0;
+	}
+	else if( ++m_OpaqueIdleFrames >= PPR_IDLE_RELEASE_FRAMES )
+	{
+		ReleaseOpaqueHistoryImages();
+	}
+
+	if( r_pprDebug.GetInteger() > 0 || !m_Debug )
+	{
+		m_DebugIdleFrames = 0;
+	}
+	else if( ++m_DebugIdleFrames >= PPR_IDLE_RELEASE_FRAMES )
+	{
+		ReleaseDebugImage();
+	}
 }
 
 void PprPass::ReleaseTranslucentImages()
@@ -283,26 +353,20 @@ void PprPass::ClearSsrCache()
 	m_DebugInterInput = NULL;
 }
 
-bool PprPass::MakeOpaqueImages( int renderWidth, int renderHeight )
+bool PprPass::MakePrevColorImage( int renderWidth, int renderHeight )
 {
-	if( m_RenderSize[0] == renderWidth && m_RenderSize[1] == renderHeight && m_Intermediate && m_PrevColor )
-	{
-		return true;
-	}
-	ReleaseOpaqueImages();
 	if( renderWidth < 2 || renderHeight < 2 )
 	{
 		return false;
 	}
-
-	nvrhi::BufferDesc interDesc;
-	interDesc.byteSize = uint64( renderWidth ) * uint64( renderHeight ) * sizeof( uint32_t );
-	interDesc.debugName = "_pprIntermediate";
-	interDesc.canHaveUAVs = true;
-	interDesc.canHaveRawViews = true;
-	interDesc.initialState = nvrhi::ResourceStates::UnorderedAccess;
-	interDesc.keepInitialState = true;
-	m_Intermediate = m_Device->createBuffer( interDesc );
+	if( m_RenderSize[0] > 0 && ( m_RenderSize[0] != renderWidth || m_RenderSize[1] != renderHeight ) )
+	{
+		ReleaseOpaqueImages();
+	}
+	if( m_PrevColor )
+	{
+		return true;
+	}
 
 	nvrhi::TextureDesc colDesc;
 	colDesc.dimension = nvrhi::TextureDimension::Texture2D;
@@ -315,17 +379,63 @@ bool PprPass::MakeOpaqueImages( int renderWidth, int renderHeight )
 	colDesc.keepInitialState = true;
 	colDesc.debugName = "_pprPrevColor";
 	m_PrevColor = m_Device->createTexture( colDesc );
-
-	if( !m_Intermediate || !m_PrevColor )
+	if( !m_PrevColor )
 	{
-		common->Warning( "PprPass: failed to create opaque images ( %i x %i )", renderWidth, renderHeight );
-		ReleaseOpaqueImages();
+		common->Warning( "PprPass: failed to create _pprPrevColor ( %i x %i )", renderWidth, renderHeight );
 		return false;
 	}
 
+	m_CopySet = nullptr;
+	m_CopySrcInput = NULL;
+	m_CopyHiZInput = NULL;
+	ClearFogCache();
+	if( backEnd.ssrPass != NULL )
+	{
+		backEnd.ssrPass->ClearCaptureFusedCache();
+	}
 	m_RenderSize[0] = renderWidth;
 	m_RenderSize[1] = renderHeight;
-	m_FreshOpaque = true;
+	m_FreshPrevColor = true;
+	m_OpaqueIdleFrames = 0;
+	return true;
+}
+
+bool PprPass::MakeIntermediateBuffer( int renderWidth, int renderHeight )
+{
+	if( renderWidth < 2 || renderHeight < 2 )
+	{
+		return false;
+	}
+	if( m_RenderSize[0] > 0 && ( m_RenderSize[0] != renderWidth || m_RenderSize[1] != renderHeight ) )
+	{
+		ReleaseOpaqueImages();
+	}
+	if( m_Intermediate )
+	{
+		return true;
+	}
+
+	nvrhi::BufferDesc interDesc;
+	interDesc.byteSize = uint64( renderWidth ) * uint64( renderHeight ) * sizeof( uint32_t );
+	interDesc.debugName = "_pprIntermediate";
+	interDesc.canHaveUAVs = true;
+	interDesc.canHaveRawViews = true;
+	interDesc.initialState = nvrhi::ResourceStates::UnorderedAccess;
+	interDesc.keepInitialState = true;
+	m_Intermediate = m_Device->createBuffer( interDesc );
+	if( !m_Intermediate )
+	{
+		common->Warning( "PprPass: failed to create _pprIntermediate ( %i x %i )", renderWidth, renderHeight );
+		return false;
+	}
+
+	m_ProjectSet = nullptr;
+	m_ProjectHiZInput = NULL;
+	ClearSsrCache();
+	m_RenderSize[0] = renderWidth;
+	m_RenderSize[1] = renderHeight;
+	m_FreshIntermediate = true;
+	m_OpaqueIdleFrames = 0;
 	return true;
 }
 
@@ -389,15 +499,15 @@ bool PprPass::CopyPrevColor( nvrhi::ICommandList* commandList, nvrhi::ITexture* 
 		return false;
 	}
 	const nvrhi::TextureDesc& fDesc = frame->getDesc();
-	if( !MakeOpaqueImages( fDesc.width, fDesc.height ) )
+	if( !MakePrevColorImage( fDesc.width, fDesc.height ) )
 	{
 		return false;
 	}
-	if( m_FreshOpaque )
+	m_OpaqueIdleFrames = 0;
+	if( m_FreshPrevColor )
 	{
 		commandList->clearTextureFloat( m_PrevColor, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
-		commandList->clearBufferUInt( m_Intermediate, 0xFFFFFFFFu );
-		m_FreshOpaque = false;
+		m_FreshPrevColor = false;
 	}
 	const int vw = viewport.x2 - viewport.x1 + 1;
 	const int vh = viewport.y2 - viewport.y1 + 1;
@@ -453,15 +563,15 @@ bool PprPass::CopyPrevColor( nvrhi::ICommandList* commandList, nvrhi::ITexture* 
 
 nvrhi::ITexture* PprPass::PreparePrevColorForFusedCapture( nvrhi::ICommandList* commandList, int renderWidth, int renderHeight )
 {
-	if( !m_Valid || !MakeOpaqueImages( renderWidth, renderHeight ) )
+	if( !m_Valid || !MakePrevColorImage( renderWidth, renderHeight ) )
 	{
 		return NULL;
 	}
-	if( m_FreshOpaque )
+	m_OpaqueIdleFrames = 0;
+	if( m_FreshPrevColor )
 	{
 		commandList->clearTextureFloat( m_PrevColor, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
-		commandList->clearBufferUInt( m_Intermediate, 0xFFFFFFFFu );
-		m_FreshOpaque = false;
+		m_FreshPrevColor = false;
 	}
 	return m_PrevColor.Get();
 }
@@ -485,31 +595,42 @@ bool PprPass::ExecuteOpaque( nvrhi::ICommandList* commandList, pprConstants_t& c
 	{
 		return false;
 	}
-	const nvrhi::TextureDesc& hiZDesc = hiZ->getDesc();
-	if( !MakeOpaqueImages( hiZDesc.width, hiZDesc.height ) )
-	{
-		return false;
-	}
-	if( m_FreshOpaque )
-	{
-		commandList->clearTextureFloat( m_PrevColor, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
-		commandList->clearBufferUInt( m_Intermediate, 0xFFFFFFFFu );
-		m_FreshOpaque = false;
-	}
 	const int vw = ( int )constants.viewSize[0];
 	const int vh = ( int )constants.viewSize[1];
 	if( vw < 2 || vh < 2 )
 	{
 		return false;
 	}
+	const nvrhi::TextureDesc& hiZDesc = hiZ->getDesc();
+	const bool prevValid = ( constants.viewOrigin[3] != 0 && m_PrevColor != nullptr
+							 && m_RenderSize[0] == ( int )hiZDesc.width && m_RenderSize[1] == ( int )hiZDesc.height );
+	const bool needProject = prevValid || ( r_pprDebug.GetInteger() == 2 );
+	if( needProject )
+	{
+		if( !MakeIntermediateBuffer( hiZDesc.width, hiZDesc.height ) )
+		{
+			return false;
+		}
+		m_OpaqueIdleFrames = 0;
+	}
+
+	nvrhi::ITexture* blackTex = ( globalImages != NULL && globalImages->blackImage != NULL ) ? globalImages->blackImage->GetTextureHandle().Get() : NULL;
+	nvrhi::ITexture* prevColorTex = m_PrevColor ? m_PrevColor.Get() : blackTex;
+	nvrhi::IBuffer* interBuf = m_Intermediate ? m_Intermediate.Get() : m_DummyIntermediate.Get();
+	if( prevColorTex == NULL || interBuf == NULL )
+	{
+		return false;
+	}
 
 	const int numPlanes = Min( pprView->numOpaquePlanes, PPR_MAX_PLANES );
+	const int scaleW = ( m_RenderSize[0] > 0 ) ? m_RenderSize[0] : ( int )Max( 1u, hiZDesc.width );
+	const int scaleH = ( m_RenderSize[1] > 0 ) ? m_RenderSize[1] : ( int )Max( 1u, hiZDesc.height );
 	constants.viewOrigin[2] = numPlanes;
-	constants.viewOrigin[3] = ( constants.viewOrigin[3] != 0 && m_PrevColor ) ? 1 : 0;
+	constants.viewOrigin[3] = prevValid ? 1 : 0;
 	constants.prevScale[0] = ( float )Max( m_PrevColorViewport[2], 1 );
 	constants.prevScale[1] = ( float )Max( m_PrevColorViewport[3], 1 );
-	constants.prevScale[2] = 1.0f / ( float )m_RenderSize[0];
-	constants.prevScale[3] = 1.0f / ( float )m_RenderSize[1];
+	constants.prevScale[2] = 1.0f / ( float )scaleW;
+	constants.prevScale[3] = 1.0f / ( float )scaleH;
 	constants.parms1[3] = Max( 0.0f, r_pprExtentMargin.GetFloat() );
 
 	commandList->writeBuffer( m_PlanesBuffer, pprView->opaquePlanes, sizeof( pprPlane_t ) * numPlanes );
@@ -526,7 +647,7 @@ bool PprPass::ExecuteOpaque( nvrhi::ICommandList* commandList, pprConstants_t& c
 	}
 	commandList->writeBuffer( m_FogParms, &localFogParms, sizeof( localFogParms ) );
 
-	if( !m_ProjectSet || m_ProjectHiZInput != hiZ )
+	if( needProject && ( !m_ProjectSet || m_ProjectHiZInput != hiZ ) )
 	{
 		nvrhi::BindingSetDesc projSetDesc;
 		projSetDesc.bindings =
@@ -545,13 +666,11 @@ bool PprPass::ExecuteOpaque( nvrhi::ICommandList* commandList, pprConstants_t& c
 	nvrhi::ITexture* prevDepthPyr = ( ssrPrevDepth != NULL ) ? ssrPrevDepth : depthPyr;
 	const nvrhi::TextureSubresourceSet prevDepthPyrSubres = ( ssrPrevDepth != NULL ) ? nvrhi::AllSubresources : depthPyrSubres;
 
+	void* reflKeys[10] = { hiZ, normals, interBuf, prevColorTex, ssrColor, fogVolume, fogResolved, ssrResolved, depthPyr, prevDepthPyr };
 	nvrhi::IBindingSet* reflectSet = NULL;
 	for( int s = 0; s < REFLECT_SLOTS; s++ )
 	{
-		if( m_ReflectSets[s] && m_ReflectInputs[s][0] == hiZ && m_ReflectInputs[s][1] == normals
-				&& m_ReflectInputs[s][2] == ssrColor && m_ReflectInputs[s][3] == fogVolume
-				&& m_ReflectInputs[s][4] == fogResolved && m_ReflectInputs[s][5] == ssrResolved
-				&& m_ReflectInputs[s][6] == depthPyr && m_ReflectInputs[s][7] == prevDepthPyr )
+		if( m_ReflectSets[s] && memcmp( m_ReflectInputs[s], reflKeys, sizeof( reflKeys ) ) == 0 )
 		{
 			reflectSet = m_ReflectSets[s].Get();
 			break;
@@ -568,8 +687,8 @@ bool PprPass::ExecuteOpaque( nvrhi::ICommandList* commandList, pprConstants_t& c
 			nvrhi::BindingSetItem::ConstantBuffer( 1, m_FogParms ),
 			nvrhi::BindingSetItem::Texture_SRV( 0, hiZ, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ) ),
 			nvrhi::BindingSetItem::Texture_SRV( 1, normals ),
-			nvrhi::BindingSetItem::RawBuffer_SRV( 2, m_Intermediate ),
-			nvrhi::BindingSetItem::Texture_SRV( 3, m_PrevColor ),
+			nvrhi::BindingSetItem::RawBuffer_SRV( 2, interBuf ),
+			nvrhi::BindingSetItem::Texture_SRV( 3, prevColorTex ),
 			nvrhi::BindingSetItem::Texture_SRV( 4, ssrColor ),
 			nvrhi::BindingSetItem::StructuredBuffer_SRV( 5, m_PlanesBuffer ),
 			nvrhi::BindingSetItem::Texture_SRV( 6, depthPyr, nvrhi::Format::UNKNOWN, depthPyrSubres ),
@@ -582,33 +701,30 @@ bool PprPass::ExecuteOpaque( nvrhi::ICommandList* commandList, pprConstants_t& c
 			nvrhi::BindingSetItem::Texture_UAV( 0, ssrResolved )
 		};
 		m_ReflectSets[slot] = m_Device->createBindingSet( reflSetDesc, m_ReflectLayout );
-		m_ReflectInputs[slot][0] = hiZ;
-		m_ReflectInputs[slot][1] = normals;
-		m_ReflectInputs[slot][2] = ssrColor;
-		m_ReflectInputs[slot][3] = fogVolume;
-		m_ReflectInputs[slot][4] = fogResolved;
-		m_ReflectInputs[slot][5] = ssrResolved;
-		m_ReflectInputs[slot][6] = depthPyr;
-		m_ReflectInputs[slot][7] = prevDepthPyr;
+		memcpy( m_ReflectInputs[slot], reflKeys, sizeof( reflKeys ) );
 		reflectSet = m_ReflectSets[slot].Get();
 	}
 
-	if( !m_ProjectSet || reflectSet == NULL )
+	if( ( needProject && !m_ProjectSet ) || reflectSet == NULL )
 	{
 		return false;
 	}
 
 	commandList->beginMarker( "PPR_Opaque" );
-	commandList->clearBufferUInt( m_Intermediate, 0xFFFFFFFFu );
-
 	const uint32_t gx = ( uint32_t )( ( vw + 7 ) / 8 );
 	const uint32_t gy = ( uint32_t )( ( vh + 7 ) / 8 );
 
-	nvrhi::ComputeState projState;
-	projState.pipeline = m_ProjectPipelines[0];
-	projState.bindings = { m_ProjectSet };
-	commandList->setComputeState( projState );
-	commandList->dispatch( gx, gy, 1 );
+	if( needProject )
+	{
+		commandList->clearBufferUInt( m_Intermediate, 0xFFFFFFFFu );
+		m_FreshIntermediate = false;
+
+		nvrhi::ComputeState projState;
+		projState.pipeline = m_ProjectPipelines[0];
+		projState.bindings = { m_ProjectSet };
+		commandList->setComputeState( projState );
+		commandList->dispatch( gx, gy, 1 );
+	}
 
 	nvrhi::ComputeState reflState;
 	reflState.pipeline = m_ReflectPipelines[0];
@@ -717,26 +833,23 @@ nvrhi::ITexture* PprPass::DrawDebug( nvrhi::ICommandList* commandList, int mode,
 		return NULL;
 	}
 	const nvrhi::TextureDesc& hiZDesc = hiZ->getDesc();
-	if( hasOpaque )
+	if( m_RenderSize[0] > 0 && ( m_RenderSize[0] != ( int )hiZDesc.width || m_RenderSize[1] != ( int )hiZDesc.height ) )
 	{
-		if( !MakeOpaqueImages( hiZDesc.width, hiZDesc.height ) )
-		{
-			return NULL;
-		}
-		if( m_FreshOpaque )
-		{
-			commandList->clearTextureFloat( m_PrevColor, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
-			commandList->clearBufferUInt( m_Intermediate, 0xFFFFFFFFu );
-			m_FreshOpaque = false;
-		}
+		ReleaseOpaqueImages();
 	}
-	nvrhi::IBuffer* dbgInter = hasOpaque ? m_Intermediate.Get() : ( m_TransAtlas ? m_TransAtlas.Get() : m_Intermediate.Get() );
+	if( hasOpaque && m_Intermediate && m_FreshIntermediate )
+	{
+		commandList->clearBufferUInt( m_Intermediate, 0xFFFFFFFFu );
+		m_FreshIntermediate = false;
+	}
+	nvrhi::IBuffer* dbgInter = ( hasOpaque && m_Intermediate ) ? m_Intermediate.Get() : ( m_TransAtlas ? m_TransAtlas.Get() : ( m_Intermediate ? m_Intermediate.Get() : m_DummyIntermediate.Get() ) );
 	if( dbgInter == NULL )
 	{
 		return NULL;
 	}
 	if( !m_Debug || ( int )m_Debug->getDesc().width != ( int )hiZDesc.width || ( int )m_Debug->getDesc().height != ( int )hiZDesc.height )
 	{
+		const bool hadOldDebug = ( m_Debug != nullptr );
 		nvrhi::TextureDesc dbgDesc;
 		dbgDesc.dimension = nvrhi::TextureDimension::Texture2D;
 		dbgDesc.width = hiZDesc.width;
@@ -749,11 +862,28 @@ nvrhi::ITexture* PprPass::DrawDebug( nvrhi::ICommandList* commandList, int mode,
 		dbgDesc.debugName = "_pprDebug";
 		m_Debug = m_Device->createTexture( dbgDesc );
 		m_DebugSet = nullptr;
+		memset( m_DebugInputs, 0, sizeof( m_DebugInputs ) );
+		m_DebugInterInput = NULL;
+		if( m_Debug )
+		{
+			m_RenderSize[0] = hiZDesc.width;
+			m_RenderSize[1] = hiZDesc.height;
+		}
+		if( hadOldDebug )
+		{
+			backEnd.bindingCache.Clear();
+			for( int i = 0; i < backEnd.currentBindingSets.Num(); i++ )
+			{
+				backEnd.currentBindingSets[i] = nullptr;
+			}
+			backEnd.ResetGraphicsStateCache();
+		}
 	}
 	if( !m_Debug )
 	{
 		return NULL;
 	}
+	m_DebugIdleFrames = 0;
 	const int vw = viewport.x2 - viewport.x1 + 1;
 	const int vh = viewport.y2 - viewport.y1 + 1;
 	if( vw < 2 || vh < 2 )
@@ -784,7 +914,7 @@ nvrhi::ITexture* PprPass::DrawDebug( nvrhi::ICommandList* commandList, int mode,
 	c.viewOrigin[0] = viewport.x1;
 	c.viewOrigin[1] = viewport.y1;
 	c.viewOrigin[2] = numDebugPlanes;
-	c.viewOrigin[3] = hasOpaque ? 1 : 0;
+	c.viewOrigin[3] = ( hasOpaque && ( mode != 2 || m_Intermediate != nullptr ) ) ? 1 : 0;
 	c.parms1[2] = ( float )mode;
 	commandList->writeBuffer( m_Constants, &c, sizeof( c ) );
 	froxelFogParms_t zeroFogParms;

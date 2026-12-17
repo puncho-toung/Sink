@@ -1178,10 +1178,24 @@ bool R_GetMaterialBounceAlbedo( const idMaterial* material, float timeSec, const
 
 	idVec3 rmao;
 	if( specular != NULL && specular->texture.image != NULL &&
-		( specular->texture.image->GetUsage() == TD_SPECULAR_PBR_RMAO || specular->texture.image->GetUsage() == TD_SPECULAR_PBR_RMAOD ) &&
-		specular->texture.image->GetBounceAverage( rmao ) )
+		specular->texture.image != globalImages->defaultRmaoImage &&
+		!specular->texture.image->IsDefaulted() &&
+		( specular->texture.image->GetUsage() == TD_SPECULAR || specular->texture.image->GetUsage() == TD_SPECULAR_PBR_RMAO || specular->texture.image->GetUsage() == TD_SPECULAR_PBR_RMAOD ) )
 	{
-		outMetallic = R_BounceClampUnit( rmao.y );
+		// WP-BC7-SLOTS ( Stage 2 ): the shaders' metallic precedence ( Material.h ): the blanket `metallic` keyword, else
+		// dielectric when specSlot repurposes .g ( sheen / sss / clearcoat mask ), else the map's .g ( independent of CPU GetBounceAverage )
+		if( material->GetMetallicOverride() >= 0.0f )
+		{
+			outMetallic = R_BounceClampUnit( material->GetMetallicOverride() );
+		}
+		else if( material->GetSpecGSlotMode() != SPEC_G_SLOT_METALLIC )
+		{
+			outMetallic = 0.0f;
+		}
+		else if( specular->texture.image->GetBounceAverage( rmao ) )
+		{
+			outMetallic = R_BounceClampUnit( rmao.y );
+		}
 	}
 
 	return outAlbedo.x > 0.0f || outAlbedo.y > 0.0f || outAlbedo.z > 0.0f;

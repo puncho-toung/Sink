@@ -35,6 +35,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "afeditor/AfEditor.h"
 #include "lighteditor/LightEditor.h"
+#include "FxVolumeEditor.h"
 
 #if defined( USE_SOUND_MIXER )
 #include "soundeditor/SoundEditor.h"	// puncho - DLE2d (R-DLE-2): the in-game sound editor panel
@@ -57,7 +58,7 @@ void SetReleaseToolMouse( bool doRelease )
 bool AreEditorsActive()
 {
 	// FIXME: this is not exactly clean and must be changed if we ever support game dlls
-	return g_editEntityMode.GetInteger() > 0 || com_editors != 0;
+	return g_editEntityMode.GetInteger() > 0 || com_editors != 0 || FxVolumeEditor::Instance().IsShown();
 }
 
 bool ReleaseMouseForTools()
@@ -88,6 +89,11 @@ void DrawToolWindows()
 		SoundEditor::Instance().Draw();
 	}
 #endif
+
+	if( FxVolumeEditor::Instance().IsShown() )
+	{
+		FxVolumeEditor::Instance().Draw();
+	}
 }
 
 void LightEditorInit( const idDict* dict, idEntity* ent )
@@ -218,6 +224,18 @@ void AfEditorInit()
 {
 	AfEditor::Instance().ShowIt( true );
 	SetReleaseToolMouse( true );
+}
+
+void Cmd_EditFxVolumes_f( const idCmdArgs& args )
+{
+	( void )args;
+	const bool show = !FxVolumeEditor::Instance().IsShown();
+	FxVolumeEditor::Instance().ShowIt( show );
+}
+
+void FxVolumeEditorClose()
+{
+	FxVolumeEditor::Instance().Close();
 }
 
 } //namespace ImGuiTools

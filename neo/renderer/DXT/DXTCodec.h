@@ -116,6 +116,15 @@ public:
 #endif
 	// RB end
 
+	// BC7 compression ( ISPCTextureCompressor ), 4-byte RGBA input, width and height must be multiples of 4
+	// RGB variants ignore the input alpha: the decoded alpha is not reliable ( mode 6 blocks decode to 254 even for an
+	// opaque input ), so sample those textures as RGB only; RGBA variants encode the alpha channel
+	// Fast uses the ISPC "fast" profiles, HQ the "slow" profiles; large images are encoded on several std::threads
+	void	CompressImageRGB_BC7Fast( const byte* inBuf, byte* outBuf, int width, int height );
+	void	CompressImageRGB_BC7HQ( const byte* inBuf, byte* outBuf, int width, int height );
+	void	CompressImageRGBA_BC7Fast( const byte* inBuf, byte* outBuf, int width, int height );
+	void	CompressImageRGBA_BC7HQ( const byte* inBuf, byte* outBuf, int width, int height );
+
 	// high quality CTX1 compression, uses exhaustive search to find a line through 2D space and is very slow
 	void	CompressImageCTX1HQ( const byte* inBuf, byte* outBuf, int width, int height );
 
@@ -331,6 +340,8 @@ private:
 
 	// RB
 	void				EncodeBC6HMode11( const float* block, byte* outBlock, float& msle );
+
+	void				CompressImageBC7_Internal( const byte* inBuf, byte* outBuf, int width, int height, bool useAlpha, bool hq );
 };
 
 /*
@@ -622,6 +633,12 @@ public:
 	// decompose a DXT image into indices and two images with colors
 	void	DecomposeImageDXT1( const byte* inBuf, byte* colorIndices, byte* pic1, byte* pic2, int width, int height );
 	void	DecomposeImageDXT5( const byte* inBuf, byte* colorIndices, byte* alphaIndices, byte* pic1, byte* pic2, int width, int height );
+
+	// BC7 ( BPTC unorm ) decompression of one 16-byte block into 4x4 RGBA texels ( 64 bytes, row-major )
+	void	DecompressBlockBC7( const byte* block, byte* rgbaOut );
+
+	// BC7 ( BPTC unorm ) decompression, any width / height >= 1 ( partial edge blocks are clipped )
+	void	DecompressImageBC7( const byte* inBuf, byte* outBuf, int width, int height );
 
 private:
 	int					width;

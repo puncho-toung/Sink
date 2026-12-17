@@ -338,6 +338,7 @@ void idGameLocal::Clear()
 	smokeParticles = NULL;
 	editEntities = NULL;
 	dynamicBounce.Clear();
+	clothBrushes.Clear();
 	entityHash.Clear( 1024, MAX_GENTITIES );
 	cinematicSkipTime = 0;
 	cinematicStopTime = 0;
@@ -1240,6 +1241,11 @@ void idGameLocal::LoadMap( const char* mapName, int randseed )
 
 	// map-only helpers (idDeclEntityDef::IsMapOnlyClass) lose their primitives; func_emissive folds into
 	// worldspawn so .cm matches dmap, and passes its per-panel dials (stored CRC handles retained mapFile restarts)
+	if( !sameMap || ( mapFile && mapFile->NeedsReload() ) )
+	{
+		R_ClothClearAllPanels();
+	}
+	GX_CaptureClothBrushes( mapFile, clothBrushes );
 	if( gameRenderWorld != NULL )
 	{
 		gameRenderWorld->ResetEmissivePanelDials();
@@ -2314,6 +2320,8 @@ void idGameLocal::MapShutdown()
 	}
 	worldStore.CommitCurrentMap();
 	idProjectile::ClearSimulationQueue();
+	clothBrushes.Clear();
+	R_ClothClearAllPanels();
 	Printf( "--------- Game Map Shutdown ----------\n" );
 
 	gamestate = GAMESTATE_SHUTDOWN;
@@ -2365,6 +2373,7 @@ void idGameLocal::MapShutdown()
 	// holds commits too); D48: it never writes, it only warns about panel Applies left unsaved, and
 	// it is idempotent
 	ImGuiTools::LightEditorClose();
+	ImGuiTools::FxVolumeEditorClose();
 
 	// RB: kill ingame editors to prevent crashes during shutdown
 	if( com_editors != 0 )
@@ -5154,6 +5163,22 @@ idGameLocal::GetMapName
 const char* idGameLocal::GetMapName() const
 {
 	return mapFileName.c_str();
+}
+
+const gxClothBrush_t* idGameLocal::FindClothBrush( const char* name ) const
+{
+	if( name == NULL || name[0] == '\0' )
+	{
+		return NULL;
+	}
+	for( int i = 0; i < clothBrushes.Num(); i++ )
+	{
+		if( idStr::Icmp( clothBrushes[i].name, name ) == 0 )
+		{
+			return &clothBrushes[i];
+		}
+	}
+	return NULL;
 }
 
 /*

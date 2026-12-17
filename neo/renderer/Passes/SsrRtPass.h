@@ -39,16 +39,22 @@ static const uint32 SSR_RT_MASK_ALPHA			= 0x02u;
 static const uint32 SSR_RT_MASK_CASTER			= 0x04u;
 static const uint32 SSR_RT_MASK_DECAL			= 0x08u;
 
-static const uint32 SSR_RT_SURF_PBR				= ( 1u << 16 );
 static const uint32 SSR_RT_SURF_TWO_SIDED		= ( 1u << 17 );
 static const uint32 SSR_RT_SURF_SKY				= ( 1u << 18 );
 static const uint32 SSR_RT_SURF_RECEIVES_LIGHT	= ( 1u << 19 );
 
 // Bit 31 set in rtInstanceData_t::extra.y and t_DynSurfMap entries to select dynamic tables
 static const uint32 SSR_RT_DYN_BIT				= 0x80000000u;
+// Bit 31 set in rtInstanceData_t::extra[3] when the instance's bucket actually contains a live alpha-tested surface
+static const uint32 SSR_RT_INST_IS_ALPHA		= 0x80000000u;
+// Bit 31 set in rtInstanceData_t::meta[1] when the instance reads skinned vertices from t_AnimVertexes (t37) and computes worldGeomN on the fly
+static const uint32 SSR_RT_ANIM_VERT_BIT		= 0x80000000u;
 
-static const uint32 SSR_RT_INTER_PBR			= 1u;
 static const uint32 SSR_RT_INTER_SSR			= 2u;
+static const uint32 SSR_RT_INTER_DIFFUSE_BC7	= 4u;	// the diffuse is BC7_SRGB: hardware-linearized RGB, no YCoCg decode / sRGB conversion
+// WP-BC7-SLOTS ( Stage 2 ): the material's RMAO.g is not metalness ( `metallic` keyword or specSlot sheen / sss / clearcoat ):
+// metal is the 8-bit scalar in bits 8..15 of the same word ( ( images.w >> 8 ) & 255 ) / 255. Bits 0, 3 and 8..15 were free
+static const uint32 SSR_RT_INTER_SCALAR_METALLIC	= 8u;
 static const uint32 SSR_RT_STAGE_CUBE			= ( 1u << 12 );
 static const uint32 SSR_RT_STAGE_EMISSIVE		= ( 1u << 13 );
 
@@ -87,14 +93,26 @@ struct ssrRtConstants_t
 	idVec4	probePos[3];	// viewDef->probePositionsRel[0..2]
 	idVec4	probeSh[9];		// viewDef->shIrradiance[0..8]
 	idVec4	pprPlanes[8];	// opaquePlanes[0..min(n,8)-1] normal.xyz + dist in .w
-	idVec4	shadeParms;		// x = aoMicroShadowStrength, y = depthCubeActive (1/0), z = decalNormalsStrength (0 when off), w = 0
+	idVec4	shadeParms;		// x = aoMicroShadowStrength, y = depthCubeActive (1/0), z = decalNormalsStrength (0 when off), w = flags: 1 shades a hit as the eye sees it ( r_ssrRtEyeShade ), 2 the colour chain is bound ( r_ssrRtScreenBounce ), 4 shadow atlases are bound ( r_ssrRtShadowAtlas )
+	idVec4	decalBoundsMin;	// xyz = world-rel min of active decal instances, w = reserved
+	idVec4	decalBoundsMax;	// xyz = world-rel max of active decal instances, w = reserved
+	idVec4	shadowBias;		// x = sunBiasScale, y = regBiasScale, z = numCascades (0 when atlas disabled), w = sunFade
+	idVec4	shadowFilter;	// x = desiredSamples, y = invAtlasSize, z = invCacheSize, w = jitterScale
 };
-static_assert( sizeof( ssrRtConstants_t ) == 480, "ssrRtConstants_t size mismatch" );
+static_assert( sizeof( ssrRtConstants_t ) == 544, "ssrRtConstants_t size mismatch" );
+
+struct rtLightCull_t
+{
+	idVec4	boundsMin;
+	idVec4	boundsMax;
+	uint32	meta[4];		// x = RT_LIGHT_* | (spectrum << 16), y = lightAreaWord0 (areas 0..31; ~0u when empty), zw = reserved
+};
+static_assert( sizeof( rtLightCull_t ) == 48, "rtLightCull_t size mismatch" );
 
 struct rtInstanceData_t
 {
-	uint32	meta[4];			// x = firstTriangle, y = firstVertex, z = areaIndex, w = suppressLightId (full 32-bit)
-	uint32	extra[4];			// x = staticSurfaceBase, y = dynSurfMapOffset | SSR_RT_DYN_BIT (if dynamic), z = firstInstArea, w = numInstAreas
+	uint32	meta[4];			// x = firstTriangle, y = firstVertex, z = areaIndex (low 16) | (singleArea << 16), w = suppressLightId (full 32-bit)
+	uint32	extra[4];			// x = staticSurfaceBase, y = dynSurfMapOffset | SSR_RT_DYN_BIT (if dynamic), z = firstInstArea, w = numInstAreas | SSR_RT_INST_IS_ALPHA
 	idVec4	modelToWorld[3];	// 3x4 affine transform relative to viewDef->renderOrigin
 };
 static_assert( sizeof( rtInstanceData_t ) == 80, "rtInstanceData_t size mismatch" );
@@ -108,6 +126,32 @@ struct rtVertex_t
 	idVec4	bitangent;
 };
 static_assert( sizeof( rtVertex_t ) == 64, "rtVertex_t size mismatch" );
+
+struct rtSkinVert_t
+{
+	idVec3	pos;
+	uint32	jointsPacked;
+	idVec4	normalS;
+	idVec4	tangentT;
+	uint32	weightsPacked;
+	float	bitangentSign;
+	uint32	pad0;
+	uint32	pad1;
+};
+static_assert( sizeof( rtSkinVert_t ) == 64, "rtSkinVert_t size mismatch" );
+
+struct rtSkinJob_t
+{
+	uint32	dispatchStart;
+	uint32	srcFirstVert;
+	uint32	dstFirstVert;
+	uint32	vertCount;
+	uint32	jointFloat4Off;
+	uint32	pad0;
+	uint32	pad1;
+	uint32	pad2;
+};
+static_assert( sizeof( rtSkinJob_t ) == 32, "rtSkinJob_t size mismatch" );
 
 struct rtSurface_t
 {
@@ -199,6 +243,17 @@ struct ssrRtBuiltKey_t
 
 struct ssrRtModelPayload_t;
 
+enum ssrRtProfileZone_t
+{
+	SSR_RT_ZONE_HIZ_TRACE = 0,
+	SSR_RT_ZONE_BLAS,
+	SSR_RT_ZONE_TLAS,
+	SSR_RT_ZONE_CLASSIFY,
+	SSR_RT_ZONE_MISS,
+	SSR_RT_ZONE_SKIN,
+	SSR_RT_ZONE_COUNT
+};
+
 class SsrRtPass
 {
 public:
@@ -207,13 +262,17 @@ public:
 
 	static void	SetDeviceSupported( bool supported );
 	static bool	IsDeviceSupported();
+	static bool	ScreenBounceEnabled();
 	static void	BeginBackendFrame( SsrRtPass* pass, int frameIndex, bool featureEnabled );
 	static void	QueueInvalidateWorld( const idRenderWorldLocal* world );
 	static void	QueueInvalidateImages();
 	static void	QueueInvalidateModel( uint64 modelId, uint32 geomGen );
 
 	bool	IsValid() const { return m_Valid; }
-	bool	Execute( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, SsrPass* ssrPass, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, nvrhi::ITexture* fogVolume, nvrhi::ITexture* fogResolved, int frameIndex );
+	bool	PrebuildNewModels( nvrhi::ICommandList* commandList, const viewDef_t* viewDef );
+	bool	Execute( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, SsrPass* ssrPass, nvrhi::ITexture* hiZ, nvrhi::ITexture* normals, nvrhi::ITexture* fogVolume, nvrhi::ITexture* fogResolved, int frameIndex, bool chainWhole, int planarRayLevel );
+	void	ProfileZoneBegin( nvrhi::ICommandList* commandList, ssrRtProfileZone_t zone );
+	void	ProfileZoneEnd( nvrhi::ICommandList* commandList, ssrRtProfileZone_t zone );
 
 	void	InvalidateWorld( bool waitIdle = false );
 	void	InvalidateImages( bool waitIdle = false );
@@ -231,10 +290,12 @@ private:
 	struct rtModelBucket_t
 	{
 		nvrhi::rt::AccelStructHandle	blas;
-		nvrhi::BufferHandle				blasVertBuf;
-		nvrhi::BufferHandle				blasIndexBuf;
+		nvrhi::BufferHandle				blasIndexBuf;	// kept for animated buckets only; static build inputs are retired post-build
+		idBounds						localBounds;
+		idList<uint32, TAG_RENDER>		localSurfaces;
 		uint32							firstTriangle;
 		uint32							firstVertex;
+		uint32							animLocalVertOffset;
 		uint32							vertCount;
 		uint32							triCount;
 		bool							valid;
@@ -258,13 +319,64 @@ private:
 		uint32					poolStages;
 		uint32					poolDualLayers;
 		rtModelBucket_t			buckets[SSR_RT_NUM_BUCKETS];
+		uint32					totalAnimVerts;
+		bool					isAnimated;
 		bool					hasAnyGeometry;
 	};
 
+	struct rtAnimSpan_t
+	{
+		uint32	start;
+		uint32	count;
+		uint64	bufGen;
+	};
+
+	struct rtAnimBlasPoolEntry_t
+	{
+		nvrhi::rt::AccelStructHandle	blas;
+		uint32							capTris;
+		uint32							capVerts;
+		int								buildMode;
+		bool							isAlpha;
+	};
+
+	struct rtAnimEntityBucket_t
+	{
+		int								bucketIdx;
+		nvrhi::rt::AccelStructHandle	blas[NUM_FRAME_DATA];
+		uint32							capTris;
+		uint32							capVerts;
+		uint32							triCount;
+		uint32							vertCount;
+		bool							isAlpha;
+		bool							blasBuilt[NUM_FRAME_DATA];
+		uint32							refitCount[NUM_FRAME_DATA];
+	};
+
+	struct rtAnimEntity_t
+	{
+		int										entityUniqueId;
+		uint64									modelId;
+		uint32									geomGen;
+		const idMaterial*						customShader;
+		const idDeclSkin*						customSkin;
+		int										buildMode;
+		uint32									totalAnimVerts;
+		uint32									vertBase[NUM_FRAME_DATA];
+		bool									hasVertBase[NUM_FRAME_DATA];
+		int										activeSubSlot;
+		uint64									poseHash;
+		int										lastUsedFrame;
+		int										lastUpdatedFrame;
+		bool									forceRebuild;
+		idList<rtAnimEntityBucket_t, TAG_RENDER> buckets;
+	};
+
+	void			ReadProfileQueries( int frameIndex );
 	uint32			RegisterImage( idImage* image, idImage* fallback, nvrhi::ICommandList* commandList, bool strictFallback );
 	int				RegisterCube( idImage* image, nvrhi::ICommandList* commandList );
 	int				FindCachedModel( uint64 modelId, uint32 geomGen, const idMaterial* customShader, const idDeclSkin* customSkin ) const;
-	rtModelEntry_t*	BuildModelFromPayload( const ssrRtModelPayload_t& payload, nvrhi::ICommandList* commandList );
+	rtModelEntry_t*	BuildModelFromPayload( const ssrRtModelPayload_t& payload, nvrhi::ICommandList* commandList, int retireSlot );
 	void			RetireRetiredSlot( int slot );
 	bool			UploadScenePools( nvrhi::ICommandList* commandList );
 	bool			EnsurePerFrameBuffers( uint32 maxMissPixels, uint32 instCount, uint32 lightCount, uint32 gridAreaCount,
@@ -274,6 +386,14 @@ private:
 	void			RetireBuffer( int slot, nvrhi::BufferHandle& buf );
 	void			RetireAccelStruct( int slot, nvrhi::rt::AccelStructHandle& as );
 	void			RetireBindingSet( int slot, nvrhi::BindingSetHandle& bs );
+	uint32			AllocAnimVertSpan( uint32 count );
+	void			FreeAnimVertSpan( uint32 start, uint32 count );
+	nvrhi::rt::AccelStructHandle	AcquireAnimBlas( uint32 triCount, uint32 vertCount, int buildMode, bool isAlpha, uint32& outCapTris, uint32& outCapVerts );
+	void			ReleaseAnimBlas( int retireSlot, nvrhi::rt::AccelStructHandle& blas, uint32 capTris, uint32 capVerts, int buildMode, bool isAlpha );
+	void			RetireAnimEntity( int retireSlot, rtAnimEntity_t* ent, bool poolBlas );
+	rtAnimEntity_t*	FindAnimEntity( int entityUniqueId ) const;
+	void			RebuildAnimEntityHash();
+	void			ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const ssrRtView_t* rtView, int frameIndex, int baseSlot, int slot, bool firstExecInFrame );
 
 	nvrhi::IDevice*					m_Device;
 	bool							m_Valid;
@@ -287,22 +407,29 @@ private:
 	nvrhi::ShaderHandle				m_ClassifyShader;
 	nvrhi::ShaderHandle				m_FinalizeShader;
 	nvrhi::ShaderHandle				m_MissShader;
+	nvrhi::ShaderHandle				m_SkinShader;
 	nvrhi::BindingLayoutHandle		m_ClassifyLayout;
 	nvrhi::BindingLayoutHandle		m_FinalizeLayout;
 	nvrhi::BindingLayoutHandle		m_MissLayout;
 	nvrhi::BindingLayoutHandle		m_TableLayout;
+	nvrhi::BindingLayoutHandle		m_SkinLayout;
 	nvrhi::ComputePipelineHandle	m_ClassifyPipeline;
 	nvrhi::ComputePipelineHandle	m_FinalizePipeline;
 	nvrhi::ComputePipelineHandle	m_MissPipeline;
+	nvrhi::ComputePipelineHandle	m_SkinPipeline;
 
 	// Samplers & fallback textures
 	nvrhi::SamplerHandle			m_MaterialSampler;
 	nvrhi::SamplerHandle			m_LightBorderSampler;
 	nvrhi::SamplerHandle			m_LinearClampSampler;
 	nvrhi::SamplerHandle			m_ZeroAlphaSampler;
+	nvrhi::SamplerHandle			m_ShadowCompareSampler;
+	nvrhi::BufferHandle				m_DummyShadowRowsBuf;
 	nvrhi::TextureHandle			m_DummyCube;
 	nvrhi::TextureHandle			m_DummyDebug;
+	nvrhi::TextureHandle			m_DummyShadowTex;
 	bool							m_DummyCubeInitialized;
+	bool							m_DummyShadowInitialized;
 
 	// Shared buffers
 	nvrhi::BufferHandle				m_RtConstants;
@@ -310,6 +437,9 @@ private:
 	nvrhi::BufferHandle				m_MissCounter;
 	nvrhi::BufferHandle				m_MissList;
 	uint32							m_MissListCapacity;
+	nvrhi::BufferHandle				m_SkinConstBuf;
+	nvrhi::BindingSetHandle			m_SkinSet[NUM_FRAME_DATA];
+	void*							m_SkinSetKeys[NUM_FRAME_DATA][4];
 
 	// Classify & finalize binding sets (per stereo/ring slot for classify)
 	nvrhi::BindingSetHandle			m_ClassifySet[SSR_RT_RING_SLOTS];
@@ -344,6 +474,10 @@ private:
 	nvrhi::BufferHandle				m_AlphaBuf;
 	nvrhi::BufferHandle				m_StageBuf;
 	nvrhi::BufferHandle				m_DualLayerBuf;
+	idList<rtSkinVert_t, TAG_RENDER> m_SkinSrcVerts;
+	uint32							m_SkinSrcUploaded;
+	nvrhi::BufferHandle				m_SkinSrcBuf;
+	uint32							m_SkinSrcCap;
 	uint32							m_VertCap;
 	uint32							m_TriVertCap;
 	uint32							m_TriCap;
@@ -352,6 +486,23 @@ private:
 	uint32							m_AlphaCap;
 	uint32							m_StageCap;
 	uint32							m_DualLayerCap;
+
+	// Animated RT skinning output pool, per-frame uploads, entity table, and BLAS pool
+	nvrhi::BufferHandle				m_AnimVertBuf;
+	uint32							m_AnimVertCap;
+	uint32							m_AnimVertHighWater;
+	uint64							m_AnimVertBufGen;
+	idList<rtAnimSpan_t, TAG_RENDER> m_AnimVertFree;
+	idList<rtAnimSpan_t, TAG_RENDER> m_RetiredAnimSpans[SSR_RT_RING_SLOTS];
+	nvrhi::BufferHandle				m_AnimJointBuf[NUM_FRAME_DATA];
+	uint32							m_AnimJointCap[NUM_FRAME_DATA];
+	nvrhi::BufferHandle				m_SkinJobBuf[NUM_FRAME_DATA];
+	uint32							m_SkinJobCap[NUM_FRAME_DATA];
+	idList<rtAnimEntity_t*, TAG_RENDER>	m_AnimEntities;
+	idHashIndex						m_AnimEntityHash;
+	idList<rtAnimBlasPoolEntry_t, TAG_RENDER> m_AnimBlasPool;
+	uint64							m_AnimUpdateEpoch;
+	int								m_LastAnimBuildMode;
 
 	// Model cache & world tracking
 	uint64							m_CachedWorldKey;
@@ -371,13 +522,25 @@ private:
 	// Ring buffers (NUM_FRAME_DATA * 2 for stereo/double-eye isolation within a frame)
 	uint64							m_BlasEpoch;
 	nvrhi::rt::AccelStructHandle	m_Tlas[SSR_RT_RING_SLOTS];
+	nvrhi::rt::AccelStructBuildFlags m_TlasBuildFlags[SSR_RT_RING_SLOTS];
 	uint32							m_TlasCapacity[SSR_RT_RING_SLOTS];
-	uint64							m_TlasHash[SSR_RT_RING_SLOTS];
+	uint64							m_TlasBlasEpoch[SSR_RT_RING_SLOTS];
+	uint64							m_TlasAnimEpoch[SSR_RT_RING_SLOTS];
+	idList<nvrhi::rt::InstanceDesc, TAG_RENDER> m_TlasInstCache[SSR_RT_RING_SLOTS];
 	bool							m_TlasBuilt[SSR_RT_RING_SLOTS];
+
+	// Stage 0 per-subpass GPU timer queries (lazy-allocated when r_ssrRtProfile 1)
+	nvrhi::TimerQueryHandle			m_ProfileQueries[NUM_FRAME_DATA][SSR_RT_ZONE_COUNT];
+	bool							m_ProfileUsed[NUM_FRAME_DATA][SSR_RT_ZONE_COUNT];
+	bool							m_ProfileOpen[SSR_RT_ZONE_COUNT];
+	int								m_ProfileFrame[NUM_FRAME_DATA];
+	int								m_ProfileFrameSlot;
 	nvrhi::BufferHandle				m_InstanceBuf[SSR_RT_RING_SLOTS];
 	uint32							m_InstanceCap[SSR_RT_RING_SLOTS];
 	nvrhi::BufferHandle				m_LightBuf[SSR_RT_RING_SLOTS];
 	uint32							m_LightCap[SSR_RT_RING_SLOTS];
+	nvrhi::BufferHandle				m_LightCullBuf[SSR_RT_RING_SLOTS];
+	uint32							m_LightCullCap[SSR_RT_RING_SLOTS];
 	nvrhi::BufferHandle				m_GridAreaBuf[SSR_RT_RING_SLOTS];
 	uint32							m_GridAreaCap[SSR_RT_RING_SLOTS];
 	nvrhi::BufferHandle				m_DynSurfMapBuf[SSR_RT_RING_SLOTS];
@@ -403,7 +566,7 @@ private:
 	int								m_TableMaxWritten[SSR_RT_RING_SLOTS];
 
 	nvrhi::BindingSetHandle			m_MissBindingSet[SSR_RT_RING_SLOTS][SSR_RT_FOG_SLOTS];
-	void*							m_MissSetKeys[SSR_RT_RING_SLOTS][SSR_RT_FOG_SLOTS][39];
+	void*							m_MissSetKeys[SSR_RT_RING_SLOTS][SSR_RT_FOG_SLOTS][46];
 	uint32							m_MissSetStamp[SSR_RT_RING_SLOTS][SSR_RT_FOG_SLOTS];
 	uint32							m_MissSetStampSeq;
 
@@ -415,6 +578,7 @@ private:
 	idList<nvrhi::rt::InstanceDesc, TAG_RENDER>	m_FrameInstances;
 	idList<rtInstanceData_t, TAG_RENDER>		m_FrameInstanceData;
 	idList<rtLight_t, TAG_RENDER>				m_FrameLights;
+	idList<rtLightCull_t, TAG_RENDER>			m_FrameLightCull;
 	idList<rtGridArea_t, TAG_RENDER>			m_FrameGridAreas;
 	idList<uint32, TAG_RENDER>					m_FrameDynSurfMap;
 	idList<rtSurface_t, TAG_RENDER>				m_FrameDynSurfaces;
@@ -423,6 +587,8 @@ private:
 	idList<rtStage_t, TAG_RENDER>				m_FrameDynStages;
 	idList<rtDualLayer_t, TAG_RENDER>			m_FrameDynDualLayers;
 	idList<uint32, TAG_RENDER>					m_FrameLightAreas;
+	idList<idVec4, TAG_RENDER>					m_FrameAnimJoints;
+	idList<rtSkinJob_t, TAG_RENDER>				m_FrameSkinJobs;
 };
 
 #endif // RENDERER_PASSES_SSR_RT_PASS_H_

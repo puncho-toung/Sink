@@ -33,7 +33,7 @@ cbuffer c_Layers : register( b0 )
 {
 	froxelLayerConstants_t layerConstants;
 };
-Texture2D<float2> t_Columns : register( t1 );						// the farthest surface of each column ( froxel_columns.cs.hlsl )
+Texture2D<float4> t_Columns : register( t1 );						// the farthest surface of each column ( froxel_columns.cs.hlsl )
 StructuredBuffer<mediaGpuVolume_t> t_Volumes : register( t2 );		// the view's placed volumes ( renderer/MediaVolume.h )
 #if MEDIA_LAYERS_LOOK
 StructuredBuffer<mediaLayerStored_t> t_Layers : register( t3 );		// their layers ( the look bite: the M1c stride )

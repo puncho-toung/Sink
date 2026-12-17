@@ -18,7 +18,7 @@
 
 // *INDENT-OFF*
 StructuredBuffer<fogMedium_t> t_Media : register( t0 );	// the view's media ( mediaParms.w of them )
-Texture2D<float2> t_Columns : register( t1 );				// the farthest surface of each column ( froxel_columns.cs.hlsl )
+Texture2D<float4> t_Columns : register( t1 );				// the farthest surface of each column ( froxel_columns.cs.hlsl )
 VK_IMAGE_FORMAT( "rgba16f" ) RWTexture3D<float4> u_Media : register( u0 );
 // *INDENT-ON*
 

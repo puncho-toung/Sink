@@ -40,6 +40,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "cgltf.h"
 
+#include <cmath>
 #include <ctype.h>
 #include <math.h>
 #include <stdlib.h>
@@ -83,40 +84,50 @@ static cgltf_result VfsCgltfRead( const cgltf_memory_options* memOpts, const cgl
 		return cgltf_result_file_not_found;
 	}
 
-	void* fileBuf = NULL;
-	int fileLen = fileSystem->ReadFile( path, &fileBuf, NULL );
-	if( fileLen <= 0 || fileBuf == NULL )
+	idFileLocal file( fileSystem->OpenFileRead( path ) );
+	if( file == NULL )
 	{
-		if( fileBuf != NULL )
-		{
-			fileSystem->FreeFile( fileBuf );
-		}
+		return cgltf_result_file_not_found;
+	}
+
+	const int fileLen = file->Length();
+	if( fileLen <= 0 )
+	{
 		return cgltf_result_file_not_found;
 	}
 
 	if( size && *size != 0 && ( cgltf_size )fileLen < *size )
 	{
-		fileSystem->FreeFile( fileBuf );
 		return cgltf_result_data_too_short;
 	}
 
-	const cgltf_size copyLen = ( size && *size != 0 ) ? *size : ( cgltf_size )fileLen;
+	const cgltf_size readLen = ( size && *size != 0 ) ? *size : ( cgltf_size )fileLen;
 	void* ( *allocFn )( void*, cgltf_size ) = ( memOpts && memOpts->alloc ) ? memOpts->alloc : NULL;
-	void* copy = allocFn ? allocFn( memOpts->user_data, copyLen ) : malloc( ( size_t )copyLen );
-	if( !copy )
+	void ( *freeFn )( void*, void* ) = ( memOpts && memOpts->free ) ? memOpts->free : NULL;
+	void* buf = allocFn ? allocFn( memOpts->user_data, readLen ) : malloc( ( size_t )readLen );
+	if( !buf )
 	{
-		fileSystem->FreeFile( fileBuf );
 		return cgltf_result_out_of_memory;
 	}
 
-	memcpy( copy, fileBuf, ( size_t )copyLen );
-	fileSystem->FreeFile( fileBuf );
+	if( file->Read( buf, ( int )readLen ) != ( int )readLen )
+	{
+		if( freeFn )
+		{
+			freeFn( memOpts->user_data, buf );
+		}
+		else
+		{
+			free( buf );
+		}
+		return cgltf_result_io_error;
+	}
 
 	if( size )
 	{
-		*size = copyLen;
+		*size = readLen;
 	}
-	*data = copy;
+	*data = buf;
 	return cgltf_result_success;
 }
 
@@ -180,6 +191,36 @@ static bool LoadCgltfFromVfs( const char* gltfPath, cgltf_data** outData )
 	return true;
 }
 
+static ID_TIME_T ComputeSourceTimestampFromCgltf( const char* gltfPath, const cgltf_data* data )
+{
+	if( !gltfPath || !gltfPath[0] )
+	{
+		return FILE_NOT_FOUND_TIMESTAMP;
+	}
+	ID_TIME_T maxTs = fileSystem->GetTimestamp( gltfPath );
+	if( maxTs == FILE_NOT_FOUND_TIMESTAMP || data == NULL )
+	{
+		return maxTs;
+	}
+	idStrStatic< MAX_OSPATH > baseDir = gltfPath;
+	baseDir.StripFilename();
+	for( cgltf_size b = 0; b < data->buffers_count; b++ )
+	{
+		const char* uri = data->buffers[b].uri;
+		if( uri != NULL && uri[0] != '\0' && idStr::Icmpn( uri, "data:", 5 ) != 0 )
+		{
+			idStrStatic< MAX_OSPATH > bufPath = baseDir;
+			bufPath.AppendPath( uri );
+			ID_TIME_T bTs = fileSystem->GetTimestamp( bufPath.c_str() );
+			if( bTs != FILE_NOT_FOUND_TIMESTAMP && bTs > maxTs )
+			{
+				maxTs = bTs;
+			}
+		}
+	}
+	return maxTs;
+}
+
 ID_TIME_T idRenderModelGLTF::GetSourceTimestamp( const char* gltfPath )
 {
 	if( !gltfPath || !gltfPath[0] )
@@ -191,8 +232,8 @@ ID_TIME_T idRenderModelGLTF::GetSourceTimestamp( const char* gltfPath )
 	{
 		return FILE_NOT_FOUND_TIMESTAMP;
 	}
-	idStr ext;
-	idStr( gltfPath ).ExtractFileExtension( ext );
+	idStrStatic< 16 > ext;
+	idStrStatic< MAX_OSPATH >( gltfPath ).ExtractFileExtension( ext );
 	if( ext.Icmp( "gltf" ) == 0 )
 	{
 		cgltf_options opts;
@@ -201,22 +242,7 @@ ID_TIME_T idRenderModelGLTF::GetSourceTimestamp( const char* gltfPath )
 		cgltf_data* data = NULL;
 		if( cgltf_parse_file( &opts, gltfPath, &data ) == cgltf_result_success && data != NULL )
 		{
-			idStr baseDir = gltfPath;
-			baseDir.StripFilename();
-			for( cgltf_size b = 0; b < data->buffers_count; b++ )
-			{
-				const char* uri = data->buffers[b].uri;
-				if( uri != NULL && uri[0] != '\0' && idStr::Icmpn( uri, "data:", 5 ) != 0 )
-				{
-					idStr bufPath = baseDir;
-					bufPath.AppendPath( uri );
-					ID_TIME_T bTs = fileSystem->GetTimestamp( bufPath.c_str() );
-					if( bTs != FILE_NOT_FOUND_TIMESTAMP && bTs > maxTs )
-					{
-						maxTs = bTs;
-					}
-				}
-			}
+			maxTs = ComputeSourceTimestampFromCgltf( gltfPath, data );
 			cgltf_free( data );
 		}
 	}
@@ -862,9 +888,9 @@ static bool ParseClipExtrasFromJson( const cgltf_data* data, const char* clipNam
 		else if( key == "rbdoom_fps" )
 		{
 			float v = parseNumber( p );
-			if( v > 0.0f && outFps <= 0.0f )
+			if( std::isfinite( v ) && v > 0.0f && outFps <= 0.0f )
 			{
-				outFps = v;
+				outFps = idMath::ClampFloat( 1.0f, 1000.0f, v );
 			}
 		}
 		else if( key == "rbdoom_clips" && *p == '{' && clipName && clipName[0] )
@@ -915,12 +941,18 @@ static bool ParseClipExtrasFromJson( const cgltf_data* data, const char* clipNam
 						if( ck == "fps" )
 						{
 							float v = parseNumber( p );
-							if( v > 0.0f ) outFps = v;
+							if( std::isfinite( v ) && v > 0.0f )
+							{
+								outFps = idMath::ClampFloat( 1.0f, 1000.0f, v );
+							}
 						}
 						else if( ck == "frames" )
 						{
-							int n = ( int )parseNumber( p );
-							if( n > 0 ) outFrames = n;
+							float v = parseNumber( p );
+							if( std::isfinite( v ) && v >= 1.0f )
+							{
+								outFrames = ( int )Min( v, 1000000.0f );
+							}
 						}
 						else
 						{
@@ -1133,7 +1165,14 @@ static void AppendCgltfPrimitiveToStaging( const char* debugModelName, const cgl
 
 	const int numVerts = ( int )posAcc->count;
 	const int vertBase = group.verts.Num();
-	group.verts.SetNum( vertBase + numVerts );
+	const int needVerts = vertBase + numVerts;
+	const int capVerts = group.verts.NumAllocated();
+	if( needVerts > capVerts )
+	{
+		const int growVerts = ( capVerts > 0 && capVerts <= INT_MAX / 2 ) ? Max( needVerts, capVerts * 2 ) : needVerts;
+		group.verts.Resize( growVerts );
+	}
+	group.verts.SetNum( needVerts );
 	bool primAllTangents = ( tanAcc != NULL );
 	const int safeFallbackJoint = ( numTargetJoints > 0 ) ? idMath::ClampInt( 0, numTargetJoints - 1, fallbackJoint ) : 0;
 
@@ -1176,7 +1215,11 @@ static void AppendCgltfPrimitiveToStaging( const char* debugModelName, const cgl
 					{
 						return;
 					}
-					for( int k = 0; k < 4; k++ ) jv[k] = ( cgltf_uint )Max( 0.0f, jf[k] + 0.5f );
+					for( int k = 0; k < 4; k++ )
+					{
+						const float jval = ( std::isfinite( jf[k] ) && jf[k] > 0.0f ) ? Min( jf[k] + 0.5f, 65535.0f ) : 0.0f;
+						jv[k] = ( cgltf_uint )jval;
+					}
 				}
 				if( !readFloatAttr( wAcc, sparseW, i, wv, 4 ) )
 				{
@@ -1184,7 +1227,7 @@ static void AppendCgltfPrimitiveToStaging( const char* debugModelName, const cgl
 				}
 				for( int k = 0; k < 4; k++ )
 				{
-					if( wv[k] > 0.0f && count < 8 )
+					if( std::isfinite( wv[k] ) && wv[k] > 0.0f && count < 8 )
 					{
 						int rawS = ( int )jv[k];
 						int mapped = safeFallbackJoint;
@@ -1381,7 +1424,14 @@ static void AppendCgltfPrimitiveToStaging( const char* debugModelName, const cgl
 	const int numIndices = ( prim->indices != NULL ) ? ( int )prim->indices->count : numVerts;
 	const int triCount = numIndices / 3;
 	const int idxBase = group.indexes.Num();
-	group.indexes.SetNum( idxBase + triCount * 3 );
+	const int needIndexes = idxBase + triCount * 3;
+	const int capIndexes = group.indexes.NumAllocated();
+	if( needIndexes > capIndexes )
+	{
+		const int growIndexes = ( capIndexes > 0 && capIndexes <= INT_MAX / 2 ) ? Max( needIndexes, capIndexes * 2 ) : needIndexes;
+		group.indexes.Resize( growIndexes );
+	}
+	group.indexes.SetNum( needIndexes );
 
 	bool warnedBadIndex = false;
 	for( int t = 0; t < triCount; t++ )
@@ -1484,7 +1534,7 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 		return;
 	}
 
-	timeStamp = idRenderModelGLTF::GetSourceTimestamp( gltfFileName.c_str() );
+	timeStamp = ComputeSourceTimestampFromCgltf( gltfFileName.c_str(), cdata );
 
 	// Locate target skin and/or root node
 	const cgltf_skin* targetSkin = NULL;
@@ -1742,9 +1792,12 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 
 		if( useOptions != NULL )
 		{
-			if( useOptions->keepjoints.Num() > 0 )
+			if( useOptions->keepjoints.Num() > 0 && !MatchesKeepList( cdata, useOptions->keepjoints, jointEntries ) )
 			{
-				MatchesKeepList( cdata, useOptions->keepjoints, jointEntries );
+				common->Warning( "idRenderModelGLTF::InitFromFile: keepjoints matched no joints in '%s'", fileName );
+				cgltf_free( cdata );
+				MakeDefaultModel();
+				return;
 			}
 			if( useOptions->addOrigin && jointEntries.Num() > 0 && idStr::Icmp( jointEntries[0].name.c_str(), "origin" ) != 0 )
 			{
@@ -1981,6 +2034,7 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 	ParseClipExtrasFromJson( cdata, NULL, unusedExtraFps, unusedExtraFrames, &legacyDoomTangents );
 	const bool useMikktspace = ( useOptions != NULL && useOptions->noMikktspace ) ? false : !legacyDoomTangents;
 
+	const bool effectiveSkinned = isSkinned && ( numJoints > 0 );
 	for( int m = 0; m < meshNodes.Num(); m++ )
 	{
 		const cgltf_node* mn = meshNodes[m];
@@ -1990,7 +2044,7 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 		}
 
 		idMat4 primTransform = globalTransform;
-		if( mn->skin == NULL )
+		if( mn->skin == NULL || !effectiveSkinned )
 		{
 			cgltf_float wm[16];
 			cgltf_node_transform_world( mn, wm );
@@ -1998,7 +2052,7 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 		}
 
 		int fallbackJoint = 0;
-		if( isSkinned && numJoints > 0 )
+		if( effectiveSkinned )
 		{
 			const cgltf_node* anc = mn;
 			while( anc != NULL )
@@ -2023,7 +2077,7 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 
 		const idList<int>* useSkinRemap = NULL;
 		const idList<idMat4>* useSkinBind = NULL;
-		if( mn->skin != NULL )
+		if( mn->skin != NULL && effectiveSkinned )
 		{
 			for( int u = 0; u < usedSkins.Num(); u++ )
 			{
@@ -2042,7 +2096,7 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 				fileName,
 				&mn->mesh->primitives[p],
 				primTransform,
-				isSkinned,
+				effectiveSkinned,
 				useSkinRemap,
 				useSkinBind,
 				fallbackJoint,
@@ -2072,6 +2126,7 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 					{
 						srfTriangles_t* backTri = R_CopyStaticTriSurf( tri );
 						R_ReverseTriangles( backTri );
+						R_CleanupTriangles( backTri, backTri->generateNormals, true, g.shader->UseUnsmoothedTangents(), useMikktspace || g.shader->UseMikkTSpace() );
 						modelSurface_t backSurf;
 						backSurf.id = nextSurfId++;
 						backSurf.shader = g.shader;
@@ -2081,6 +2136,7 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 					R_RangeCheckIndexes( tri );
 					R_CreateSilIndexes( tri );
 					R_RemoveDegenerateTriangles( tri );
+					R_CreateDupVerts( tri );
 					R_BoundTriSurf( tri );
 					tri->tangentsCalculated = true;
 				}
@@ -2978,7 +3034,7 @@ idFile_Memory* idRenderModelGLTF::GetAnimBin( const idStr& animName, const ID_TI
 	{
 		frameRate = Max( 1, options->framerate );
 	}
-	frameRate = Max( 1, frameRate );
+	frameRate = idMath::ClampInt( 1, 1000, frameRate );
 
 	float minTime = 0.0f;
 	float maxTime = 0.0f;
@@ -3010,12 +3066,30 @@ idFile_Memory* idRenderModelGLTF::GetAnimBin( const idStr& animName, const ID_TI
 	}
 
 	const bool useExtraFrames = ( extraFrames > 0 && extraFps > 0.0f && idMath::Fabs( ( float )frameRate - extraFps ) < 0.01f );
-	int numFrames = useExtraFrames ? extraFrames : Max( 1, idMath::Ftoi( ( maxTime - minTime ) * ( float )frameRate + 0.5f ) + 1 );
+	int numFrames = 1;
+	if( useExtraFrames )
+	{
+		numFrames = extraFrames;
+	}
+	else
+	{
+		const double timeSpan = ( double )maxTime - ( double )minTime;
+		const double scaledFrames = timeSpan * ( double )frameRate;
+		if( !std::isfinite( scaledFrames ) || scaledFrames < 0.0 || scaledFrames > 1000000.0 )
+		{
+			numFrames = 1000001;
+		}
+		else
+		{
+			numFrames = Max( 1, ( int )( scaledFrames + 0.5 ) + 1 );
+		}
+	}
 	int frameStart = 0;
 	if( options != NULL && options->startframe >= 0 && options->endframe >= options->startframe )
 	{
 		frameStart = options->startframe;
-		numFrames = Max( 1, options->endframe - options->startframe + 1 );
+		const int64 spanFrames = ( int64 )options->endframe - ( int64 )options->startframe + 1LL;
+		numFrames = ( spanFrames > 1000000LL ) ? 1000001 : Max( 1, ( int )spanFrames );
 	}
 
 	if( numFrames > 1000000 || ( int64 )numFrames * ( int64 )numJoints > ( int64 )100000000 )
@@ -3026,7 +3100,7 @@ idFile_Memory* idRenderModelGLTF::GetAnimBin( const idStr& animName, const ID_TI
 		return NULL;
 	}
 
-	const int animLength = ( numFrames > 1 ) ? ( ( numFrames - 1 ) * 1000 + frameRate - 1 ) / frameRate : 0;
+	const int animLength = ( numFrames > 1 ) ? ( int )( ( ( int64 )( numFrames - 1 ) * 1000LL + ( int64 )frameRate - 1LL ) / ( int64 )frameRate ) : 0;
 
 	idMat4 globalTransform;
 	idMat3 globalRotMat;
@@ -3461,12 +3535,12 @@ static void TransformVertsAndTangents_GLTF( idDrawVert* targetVerts, const int n
 }
 #endif
 
-void idRenderModelGLTF::UpdateSurface( const struct renderEntity_s* ent, const idJointMat* entJoints,
+void idRenderModelGLTF::UpdateSurface( const struct renderEntity_s* ent, const idBounds& jointBounds,
 									   const idJointMat* entJointsInverted, modelSurface_t* surf, const modelSurface_t& sourceSurf )
 {
 #if defined( DMAP )
 	( void )ent;
-	( void )entJoints;
+	( void )jointBounds;
 	( void )entJointsInverted;
 	( void )surf;
 	( void )sourceSurf;
@@ -3508,7 +3582,7 @@ void idRenderModelGLTF::UpdateSurface( const struct renderEntity_s* ent, const i
 #if !defined( DMAP )
 	if( r_useGPUSkinning.GetBool() )
 	{
-		if( tri->verts != NULL && tri->verts != verts )
+		if( tri->verts != NULL && tri->verts != verts && !tri->referencedVerts )
 		{
 			R_FreeStaticTriSurfVerts( tri );
 		}
@@ -3531,17 +3605,56 @@ void idRenderModelGLTF::UpdateSurface( const struct renderEntity_s* ent, const i
 	}
 	tri->tangentsCalculated = true;
 	tri->isAutoChunked = sourceSurf.geometry->isAutoChunked;
-
-	tri->bounds.Clear();
-	for( int i = 0; i < md5joints.Num(); i++ )
-	{
-		tri->bounds.AddPoint( entJoints[i].GetTranslation() );
-	}
-	tri->bounds.ExpandSelf( maxJointVertDist );
+	tri->pprPlanarityCache = 0;
+	tri->bounds = jointBounds;
 #endif
 }
 
 #if !defined( DMAP )
+static void CalculateJointBounds_GLTF( const idJointMat* entJoints, int numJoints, float expandDist, idBounds& bounds )
+{
+#if defined(USE_INTRINSICS_SSE)
+	__m128 minX = _mm_set1_ps( idMath::INFINITUM );
+	__m128 minY = _mm_set1_ps( idMath::INFINITUM );
+	__m128 minZ = _mm_set1_ps( idMath::INFINITUM );
+	__m128 maxX = _mm_set1_ps( -idMath::INFINITUM );
+	__m128 maxY = _mm_set1_ps( -idMath::INFINITUM );
+	__m128 maxZ = _mm_set1_ps( -idMath::INFINITUM );
+	for( int i = 0; i < numJoints; i++ )
+	{
+		const idJointMat& joint = entJoints[i];
+		__m128 x = _mm_load_ps( joint.ToFloatPtr() + 0 * 4 );
+		__m128 y = _mm_load_ps( joint.ToFloatPtr() + 1 * 4 );
+		__m128 z = _mm_load_ps( joint.ToFloatPtr() + 2 * 4 );
+		minX = _mm_min_ps( minX, x );
+		minY = _mm_min_ps( minY, y );
+		minZ = _mm_min_ps( minZ, z );
+		maxX = _mm_max_ps( maxX, x );
+		maxY = _mm_max_ps( maxY, y );
+		maxZ = _mm_max_ps( maxZ, z );
+	}
+	__m128 expand = _mm_splat_ps( _mm_load_ss( &expandDist ), 0 );
+	minX = _mm_sub_ps( minX, expand );
+	minY = _mm_sub_ps( minY, expand );
+	minZ = _mm_sub_ps( minZ, expand );
+	maxX = _mm_add_ps( maxX, expand );
+	maxY = _mm_add_ps( maxY, expand );
+	maxZ = _mm_add_ps( maxZ, expand );
+	_mm_store_ss( bounds.ToFloatPtr() + 0, _mm_splat_ps( minX, 3 ) );
+	_mm_store_ss( bounds.ToFloatPtr() + 1, _mm_splat_ps( minY, 3 ) );
+	_mm_store_ss( bounds.ToFloatPtr() + 2, _mm_splat_ps( minZ, 3 ) );
+	_mm_store_ss( bounds.ToFloatPtr() + 3, _mm_splat_ps( maxX, 3 ) );
+	_mm_store_ss( bounds.ToFloatPtr() + 4, _mm_splat_ps( maxY, 3 ) );
+	_mm_store_ss( bounds.ToFloatPtr() + 5, _mm_splat_ps( maxZ, 3 ) );
+#else
+	bounds.Clear();
+	for( int i = 0; i < numJoints; i++ )
+	{
+		bounds.AddPoint( entJoints[i].GetTranslation() );
+	}
+	bounds.ExpandSelf( expandDist );
+#endif
+}
 static void TransformJointsFast( idJointMat* __restrict outJoints, const int numJoints,
 								 const idJointMat* __restrict inJoints1, const idJointMat* __restrict inJoints2 )
 {
@@ -3718,18 +3831,64 @@ idRenderModel* idRenderModelGLTF::InstantiateDynamicModel( const struct renderEn
 
 	TransformJointsFast( staticModel->jointsInverted, md5joints.Num(), ent->joints, invertedDefaultPose.Ptr() );
 
+	idBounds jointBounds;
+	CalculateJointBounds_GLTF( ent->joints, md5joints.Num(), maxJointVertDist, jointBounds );
+
 	const int numSrcSurfs = surfaces.Num();
-	idTempArray<int> surfIndexById( numSrcSurfs );
-	idTempArray<bool> keepSurf( staticModel->surfaces.Num() );
-	idTempArray<bool> active( numSrcSurfs );
+	const int numStaticSurfs = staticModel->surfaces.Num();
+
+	// Steady-state fast path: zero allocations when every source surface already maps 1:1 and stays active
+	bool fastPath = ( numStaticSurfs == numSrcSurfs );
+	for( int i = 0; fastPath && i < numSrcSurfs; i++ )
+	{
+		if( staticModel->surfaces[i].id != i )
+		{
+			fastPath = false;
+			break;
+		}
+		const idMaterial* shader = R_RemapShaderBySkin( surfaces[i].shader, ent->customSkin, ent->customShader );
+		if( !shader || ( !shader->IsDrawn() && !shader->SurfaceCastsShadow() ) )
+		{
+			fastPath = false;
+			break;
+		}
+	}
+
+	if( fastPath )
+	{
+		for( int i = 0; i < numSrcSurfs; i++ )
+		{
+			modelSurface_t* surf = &staticModel->surfaces[i];
+			surf->shader = surfaces[i].shader;
+			UpdateSurface( ent, jointBounds, staticModel->jointsInverted, surf, surfaces[i] );
+			assert( surf->geometry != NULL );
+			surf->geometry->staticModelWithJoints = staticModel;
+		}
+		if( numSrcSurfs > 0 )
+		{
+			staticModel->bounds = jointBounds;
+		}
+		staticModel->SetHasShadowProxySurfaces( hasShadowProxySurfaces );
+		return staticModel;
+	}
+
+	// General path (first instantiation or custom-skin visibility change): stack buffers with thread-safe R_FrameAlloc fallback (zero heap allocs)
+	static const int STACK_SURFS = 64;
+	int  surfIndexByIdStack[STACK_SURFS];
+	byte keepSurfStack[STACK_SURFS];
+	byte activeStack[STACK_SURFS];
+
+	int*  surfIndexById = ( numSrcSurfs <= STACK_SURFS ) ? surfIndexByIdStack : ( int* )R_FrameAlloc( numSrcSurfs * ( int )sizeof( int ), FRAME_ALLOC_UNKNOWN );
+	byte* keepSurf = ( numStaticSurfs <= STACK_SURFS ) ? keepSurfStack : ( byte* )R_FrameAlloc( numStaticSurfs * ( int )sizeof( byte ), FRAME_ALLOC_UNKNOWN );
+	byte* active = ( numSrcSurfs <= STACK_SURFS ) ? activeStack : ( byte* )R_FrameAlloc( numSrcSurfs * ( int )sizeof( byte ), FRAME_ALLOC_UNKNOWN );
 
 	for( int i = 0; i < numSrcSurfs; i++ )
 	{
 		surfIndexById[i] = -1;
 	}
-	for( int s = 0; s < staticModel->surfaces.Num(); s++ )
+	for( int s = 0; s < numStaticSurfs; s++ )
 	{
-		keepSurf[s] = true;
+		keepSurf[s] = 1;
 		const int id = staticModel->surfaces[s].id;
 		if( id >= 0 && id < numSrcSurfs )
 		{
@@ -3743,26 +3902,26 @@ idRenderModel* idRenderModelGLTF::InstantiateDynamicModel( const struct renderEn
 		const idMaterial* shader = R_RemapShaderBySkin( surfaces[i].shader, ent->customSkin, ent->customShader );
 		if( !shader || ( !shader->IsDrawn() && !shader->SurfaceCastsShadow() ) )
 		{
-			active[i] = false;
+			active[i] = 0;
 			const int s = surfIndexById[i];
 			if( s >= 0 )
 			{
 				R_FreeStaticTriSurf( staticModel->surfaces[s].geometry );
 				staticModel->surfaces[s].geometry = NULL;
-				keepSurf[s] = false;
+				keepSurf[s] = 0;
 				anyDeleted = true;
 			}
 		}
 		else
 		{
-			active[i] = true;
+			active[i] = 1;
 		}
 	}
 
 	if( anyDeleted )
 	{
 		int writeIdx = 0;
-		for( int s = 0; s < staticModel->surfaces.Num(); s++ )
+		for( int s = 0; s < numStaticSurfs; s++ )
 		{
 			if( !keepSurf[s] )
 			{
@@ -3811,12 +3970,13 @@ idRenderModel* idRenderModelGLTF::InstantiateDynamicModel( const struct renderEn
 		}
 		surf->shader = surfaces[i].shader;
 
-		UpdateSurface( ent, ent->joints, staticModel->jointsInverted, surf, surfaces[i] );
+		UpdateSurface( ent, jointBounds, staticModel->jointsInverted, surf, surfaces[i] );
 		assert( surf->geometry != NULL );
 		surf->geometry->staticModelWithJoints = staticModel;
 		staticModel->bounds.AddBounds( surf->geometry->bounds );
 	}
 
+	staticModel->SetHasShadowProxySurfaces( hasShadowProxySurfaces );
 	return staticModel;
 #endif
 }
@@ -3945,6 +4105,30 @@ int idRenderModelGLTF::NearestJoint( int surfaceNum, int a, int b, int c ) const
 		}
 	}
 	return bestJoint;
+}
+
+int idRenderModelGLTF::NumRtSkinSurfaces() const
+{
+	return ( purged || model_state == DM_STATIC || md5joints.Num() <= 0 ) ? 0 : surfaces.Num();
+}
+
+bool idRenderModelGLTF::GetRtSkinSurface( int index, rtSkinSurface_t& out ) const
+{
+	if( purged || model_state == DM_STATIC || md5joints.Num() <= 0 || index < 0 || index >= surfaces.Num() )
+	{
+		return false;
+	}
+	const modelSurface_t& s = surfaces[index];
+	if( s.geometry == NULL || s.shader == NULL || s.geometry->verts == NULL || s.geometry->indexes == NULL || s.geometry->numVerts <= 0 || s.geometry->numIndexes < 3 )
+	{
+		return false;
+	}
+	out.shader = s.shader;
+	out.verts = s.geometry->verts;
+	out.indexes = s.geometry->indexes;
+	out.numVerts = s.geometry->numVerts;
+	out.numIndexes = s.geometry->numIndexes;
+	return true;
 }
 
 idBounds idRenderModelGLTF::Bounds( const struct renderEntity_s* ent ) const

@@ -47,9 +47,7 @@ struct VS_OUT
 {
 	float4 position		: SV_Position;
 	float4 texcoord0	: TEXCOORD0_centroid;
-#if SSR_CENSUS
 	float4 texcoord1	: TEXCOORD1_centroid;
-#endif
 	float4 texcoord2	: TEXCOORD2_centroid;
 	centroid float4 texcoord4	: TEXCOORD4_centroid;
 	centroid float4 texcoord5	: TEXCOORD5_centroid;
@@ -135,11 +133,9 @@ void main( VS_IN vertex, out VS_OUT result )
 	result.texcoord0.x = dot4( vertex.texcoord.xy, pc.rpBumpMatrixS );
 	result.texcoord0.y = dot4( vertex.texcoord.xy, pc.rpBumpMatrixT );
 
-#if SSR_CENSUS
 	result.texcoord1 = defaultTexCoord;
 	result.texcoord1.x = dot4( vertex.texcoord.xy, pc.rpDiffuseMatrixS );
 	result.texcoord1.y = dot4( vertex.texcoord.xy, pc.rpDiffuseMatrixT );
-#endif
 
 	result.texcoord2 = defaultTexCoord;
 	result.texcoord2.x = dot4( vertex.texcoord.xy, pc.rpSpecularMatrixS );
@@ -152,9 +148,7 @@ void main( VS_IN vertex, out VS_OUT result )
 
 		result.texcoord0.z = warp;
 		result.texcoord0.xy *= warp;
-#if SSR_CENSUS
 		result.texcoord1.xy *= warp;
-#endif
 		result.texcoord2.xy *= warp;
 	}
 

@@ -1,6 +1,6 @@
 // light_froxel_fill.cs.hlsl - Track L (WP-L1 + WP-L2): Light Froxel Media Shadow Atlas Fill
 // Marches front-to-back along each allocated 2D tile ray through active Track M volumes,
-// blanket, swirl/stir fields, V4 media, and global uniform fog into a 512x512x32 R16F ping-pong atlas.
+// blanket, swirl/stir fields, V4 media, and global uniform fog into a single 512x512x32 R16F UAV atlas (in-place temporal EMA).
 
 #include "vulkan.hlsli"
 
@@ -40,7 +40,6 @@ cbuffer c_Fill : register( b0 )
 StructuredBuffer<float4>			t_Rows			: register( t0 );
 StructuredBuffer<float4>			t_FillExtra		: register( t1 );
 StructuredBuffer<uint4>				t_TileWork		: register( t2 );	// x = rowIdx, y = (localTileX<<16)|localTileY, z = (atlasOriginX<<16)|atlasOriginY, w = hemi (0 or 1)
-Texture3D<float>					t_AtlasPrev		: register( t3 );
 StructuredBuffer<mediaGpuVolume_t>	t_Volumes		: register( t4 );
 StructuredBuffer<mediaLayerStored_t> t_Layers		: register( t5 );
 StructuredBuffer<mediaGpuElement_t>	t_Elements		: register( t6 );
@@ -424,7 +423,7 @@ void main( uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID )
 		float out0 = T0;
 		if( ( flags & LFR_TEMPORAL_VALID ) != 0u && temporalAlpha < 0.999 )
 		{
-			const float prevT0 = LF_SanitizeTransmittance( t_AtlasPrev.Load( int4( atlasXY, 0, 0 ) ) );
+			const float prevT0 = LF_SanitizeTransmittance( u_AtlasCur[ uint3( atlasXY, 0u ) ] );
 			out0 = LF_SanitizeTransmittance( lerp( prevT0, T0, temporalAlpha ) );
 		}
 		u_AtlasCur[ uint3( atlasXY, 0u ) ] = out0;
@@ -459,7 +458,7 @@ void main( uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID )
 		float T_out = T_cur;
 		if( ( flags & LFR_TEMPORAL_VALID ) != 0u && temporalAlpha < 0.999 )
 		{
-			const float T_prev = LF_SanitizeTransmittance( t_AtlasPrev.Load( int4( atlasXY, z, 0 ) ) );
+			const float T_prev = LF_SanitizeTransmittance( u_AtlasCur[ uint3( atlasXY, z ) ] );
 			T_out = LF_SanitizeTransmittance( lerp( T_prev, T_cur, temporalAlpha ) );
 		}
 		u_AtlasCur[ uint3( atlasXY, z ) ] = T_out;

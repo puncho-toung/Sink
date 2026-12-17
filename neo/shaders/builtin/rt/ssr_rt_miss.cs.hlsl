@@ -28,6 +28,8 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #include "BRDF.inc.hlsl"
 #include "emitter.inc.hlsl"
 #include "lightkeys.inc.hlsl"
+#include "lightlists.inc.hlsl"
+#include "vogel.inc.hlsl"
 #include "froxel_fog.inc.hlsl"
 #include "builtin/rt/ssr_rt_common.inc.hlsl"
 
@@ -76,12 +78,19 @@ Texture2D						t_BrdfLut		: register( t31 VK_DESCRIPTOR_SET( 0 ) );
 TextureCube						t_DepthCube0	: register( t32 VK_DESCRIPTOR_SET( 0 ) );
 StructuredBuffer<rtDualLayer_t>	t_DualLayers	: register( t33 VK_DESCRIPTOR_SET( 0 ) );
 StructuredBuffer<rtDualLayer_t>	t_DynDualLayers	: register( t34 VK_DESCRIPTOR_SET( 0 ) );
+Texture2D<float4>				t_Chain			: register( t35 VK_DESCRIPTOR_SET( 0 ) );	// _ssrColor: last frame's picture, 6 levels ( read only when shadeParms.w holds 2: RtScreenBounce )
+StructuredBuffer<rtLightCull_t>	t_RtLightCull	: register( t36 VK_DESCRIPTOR_SET( 0 ) );
+StructuredBuffer<rtVertex_t>	t_AnimVertexes	: register( t37 VK_DESCRIPTOR_SET( 0 ) );
+StructuredBuffer<shadowRow_t>	t_ShadowRows	: register( t38 VK_DESCRIPTOR_SET( 0 ) );
+Texture2D						t_ShadowAtlas	: register( t39 VK_DESCRIPTOR_SET( 0 ) );
+Texture2D						t_ShadowCacheAtlas : register( t40 VK_DESCRIPTOR_SET( 0 ) );
 #define NUM_RADIANCE_MIPS 10
 
 SamplerState					s_Material		: register( s0 VK_DESCRIPTOR_SET( 0 ) );
 SamplerState					s_LightBorder	: register( s1 VK_DESCRIPTOR_SET( 0 ) );
 SamplerState					s_LinearClamp	: register( s2 VK_DESCRIPTOR_SET( 0 ) );
 SamplerState					s_ZeroAlpha		: register( s3 VK_DESCRIPTOR_SET( 0 ) );
+SamplerComparisonState			s_ShadowCompare	: register( s4 VK_DESCRIPTOR_SET( 0 ) );
 
 VK_IMAGE_FORMAT( "rgba16f" ) RWTexture2D<float4> u_Trace : register( u0 VK_DESCRIPTOR_SET( 0 ) );
 VK_IMAGE_FORMAT( "rgba8" )   RWTexture2D<float4> u_Debug : register( u1 VK_DESCRIPTOR_SET( 0 ) );
@@ -124,6 +133,35 @@ rtSurface_t RtResolveSurface( rtInstanceData_t inst, uint localSurf, out bool is
 	return t_Surfaces[inst.extra.x + localSurf];
 }
 
+rtVertex_t RtLoadVertex( uint firstVertexMeta, uint localVert )
+{
+	const uint baseVert = firstVertexMeta & ~RT_ANIM_VERT_BIT;
+	if( ( firstVertexMeta & RT_ANIM_VERT_BIT ) != 0u )
+	{
+		return t_AnimVertexes[baseVert + localVert];
+	}
+	return t_Vertexes[baseVert + localVert];
+}
+
+float3 RtComputeWorldGeomNormal( rtInstanceData_t inst, uint tri, float3 staticLocalN )
+{
+	if( ( inst.meta.y & RT_ANIM_VERT_BIT ) == 0u )
+	{
+		return RtTransformNormal( inst.modelToWorld, staticLocalN );
+	}
+	const uint3 vi = t_TriVerts[tri].xyz;
+	const uint baseVert = inst.meta.y & ~RT_ANIM_VERT_BIT;
+	const float3 p0 = t_AnimVertexes[baseVert + vi.x].pos;
+	const float3 p1 = t_AnimVertexes[baseVert + vi.y].pos;
+	const float3 p2 = t_AnimVertexes[baseVert + vi.z].pos;
+	const float3 localGn = cross( p2 - p0, p1 - p0 );
+	if( dot( localGn, localGn ) > 1e-20 )
+	{
+		return RtTransformNormal( inst.modelToWorld, localGn );
+	}
+	return RtTransformNormal( inst.modelToWorld, t_AnimVertexes[baseVert + vi.x].normalS.xyz );
+}
+
 float4 RtSampleTex2D( uint image, uint samplerCode, float2 uv, float lod )
 {
 	if( samplerCode == 1u )
@@ -141,7 +179,7 @@ float4 RtSampleTex2D( uint image, uint samplerCode, float2 uv, float lod )
 	return t_Tex2D[NonUniformResourceIndex( image )].SampleLevel( s_Material, uv, lod );
 }
 
-bool RtAlphaPasses( bool isDyn, uint alphaIndex, uint firstVertex, uint tri, float2 bary, float footprint )
+bool RtAlphaPasses( bool isDyn, uint alphaIndex, uint firstVertex, float4 modelToWorld[3], uint tri, float2 bary, float footprint )
 {
 	if( alphaIndex == RT_NO_INDEX )
 	{
@@ -158,9 +196,9 @@ bool RtAlphaPasses( bool isDyn, uint alphaIndex, uint firstVertex, uint tri, flo
 	}
 	const uint3 vi = t_TriVerts[tri].xyz;
 	const float3 b = RtBary3( bary );
-	const rtVertex_t v0 = t_Vertexes[firstVertex + vi.x];
-	const rtVertex_t v1 = t_Vertexes[firstVertex + vi.y];
-	const rtVertex_t v2 = t_Vertexes[firstVertex + vi.z];
+	const rtVertex_t v0 = RtLoadVertex( firstVertex, vi.x );
+	const rtVertex_t v1 = RtLoadVertex( firstVertex, vi.y );
+	const rtVertex_t v2 = RtLoadVertex( firstVertex, vi.z );
 	const float2 st0 = float2( v0.normalS.w, v0.tangentT.w );
 	const float2 st1 = float2( v1.normalS.w, v1.tangentT.w );
 	const float2 st2 = float2( v2.normalS.w, v2.tangentT.w );
@@ -169,7 +207,9 @@ bool RtAlphaPasses( bool isDyn, uint alphaIndex, uint firstVertex, uint tri, flo
 	float lod = 0.0;
 	if( footprint > 0.0 )
 	{
-		const float worldArea = length( cross( v1.pos - v0.pos, v2.pos - v0.pos ) );
+		const float3 e1W = RtTransformVector( modelToWorld, v1.pos - v0.pos );
+		const float3 e2W = RtTransformVector( modelToWorld, v2.pos - v0.pos );
+		const float worldArea = length( cross( e1W, e2W ) );
 		const float2 uv0 = RtStageUV( st0, A.s, A.t );
 		const float2 uv1 = RtStageUV( st1, A.s, A.t );
 		const float2 uv2 = RtStageUV( st2, A.s, A.t );
@@ -316,6 +356,10 @@ float3 RtEvaluateLightGrid( rtGridArea_t G, float3 hitPosRel, float3 worldN )
 			{
 				factor *= ( 1.0 - fracCoord[j] );
 			}
+		}
+		if( factor <= 1e-4 )
+		{
+			continue;
 		}
 		float2 atlasOffset;
 		atlasOffset.x = float( gc.x * step0 + gc.z * step1 ) * invXZ;
@@ -569,12 +613,13 @@ float RtRayBoxExit( float3 ro, float3 rd, float3 bmin, float3 bmax )
 bool RtLightReachesInstance( uint lightIdx, rtInstanceData_t inst )
 {
 	const uint words = g_Rt.counts2.y;
-	if( words == 0u || inst.extra.w == 0u )
+	const uint numInstAreas = inst.extra.w & 0x7FFFFFFFu;
+	if( words == 0u || numInstAreas == 0u )
 	{
 		return true;
 	}
 	const uint lightBase = lightIdx * words;
-	for( uint ai = 0u; ai < inst.extra.w; ai++ )
+	for( uint ai = 0u; ai < numInstAreas; ai++ )
 	{
 		const uint areaIdx = t_InstAreas[inst.extra.z + ai];
 		const uint wordIdx = areaIdx >> 5u;
@@ -584,6 +629,192 @@ bool RtLightReachesInstance( uint lightIdx, rtInstanceData_t inst )
 		}
 	}
 	return false;
+}
+
+bool RtLightCullReachesInstance( uint lightIdx, rtLightCull_t lc, rtInstanceData_t inst )
+{
+	const uint words = g_Rt.counts2.y;
+	const uint numInstAreas = inst.extra.w & 0x7FFFFFFFu;
+	if( words == 0u || numInstAreas == 0u )
+	{
+		return true;
+	}
+	const uint singleArea = inst.meta.z >> 16u;
+	if( singleArea != RT_AREA_NONE )
+	{
+		const uint wordIdx = singleArea >> 5u;
+		if( wordIdx == 0u )
+		{
+			return ( lc.meta.y & ( 1u << singleArea ) ) != 0u;
+		}
+		return wordIdx < words && ( t_LightAreas[lightIdx * words + wordIdx] & ( 1u << ( singleArea & 31u ) ) ) != 0u;
+	}
+	return RtLightReachesInstance( lightIdx, inst );
+}
+
+uint RtPointLightFace( float3 toLight )
+{
+	float best = -toLight.x;
+	uint face = 0u;
+	if( toLight.x > best )
+	{
+		best = toLight.x;
+		face = 1u;
+	}
+	if( -toLight.y > best )
+	{
+		best = -toLight.y;
+		face = 2u;
+	}
+	if( toLight.y > best )
+	{
+		best = toLight.y;
+		face = 3u;
+	}
+	if( -toLight.z > best )
+	{
+		best = -toLight.z;
+		face = 4u;
+	}
+	if( toLight.z > best )
+	{
+		best = toLight.z;
+		face = 5u;
+	}
+	return face;
+}
+
+bool RtTryAtlasShadow( rtLight_t L, float3 hitPos, float3 worldGeomN, float3 toLight, float3 Lvec, int2 pixel, out float outShadow )
+{
+	outShadow = 1.0;
+	if( ( uint( g_Rt.shadeParms.w + 0.5 ) & 4u ) == 0u )
+	{
+		return false;
+	}
+	if( L.boundsMin.w < -0.5 )
+	{
+		return false;
+	}
+	const uint atlasFlags = uint( L.boundsMax.w + 0.5 );
+	if( ( atlasFlags & 1u ) == 0u )
+	{
+		return false;
+	}
+
+	// Frontend drops casters whose shadow bounds miss the main view frustum, so only
+	// frustum-interior hits are guaranteed complete shadow coverage in the raster atlas.
+	const float4 viewClip = SsrRtClip( g_Ssr, hitPos );
+	if( viewClip.w < g_Ssr.eye.w || abs( viewClip.x ) > viewClip.w || abs( viewClip.y ) > viewClip.w || viewClip.z < 0.0 )
+	{
+		return false;
+	}
+
+	uint row = uint( L.boundsMin.w + 0.5 );
+	const bool parallel = ( atlasFlags & 2u ) != 0u;
+	if( parallel )
+	{
+		const uint cascades = uint( g_Rt.shadowBias.z + 0.5 );
+		if( cascades == 0u )
+		{
+			return false;
+		}
+		const float viewDepth = viewClip.w;
+		uint c = 0u;
+		while( c + 1u < cascades && viewDepth >= t_ShadowRows[row + c].atlasRect.w )
+		{
+			c++;
+		}
+		row += c;
+		if( viewDepth > t_ShadowRows[row].atlasRect.w )
+		{
+			return false;
+		}
+	}
+	else if( ( atlasFlags & 4u ) != 0u )
+	{
+		row += RtPointLightFace( toLight );
+	}
+
+	const shadowRow_t R = t_ShadowRows[row];
+	if( R.atlasRect.z < 0.0 )
+	{
+		return false;
+	}
+
+	const float gdotL = dot( worldGeomN, Lvec );
+	const float3 Pshadow = hitPos + worldGeomN * ( ( gdotL > 0.0 ) ? g_Rt.rtParms1.x : 0.0 );
+	const float4 P4 = float4( Pshadow, 1.0 );
+	float4 proj;
+	proj.x = dot( P4, R.worldToShadow[0] );
+	proj.y = dot( P4, R.worldToShadow[1] );
+	proj.z = dot( P4, R.worldToShadow[2] );
+	proj.w = dot( P4, R.worldToShadow[3] );
+	if( proj.w <= 1e-6 )
+	{
+		return false;
+	}
+	const float3 coord = proj.xyz / proj.w;
+	if( coord.z <= 0.0 || coord.z >= 1.0 )
+	{
+		return false;
+	}
+
+	const bool useCache = ( R.atlasRect.x >= 1.5 );
+	const float2 rectOrigin = float2( useCache ? ( R.atlasRect.x - 2.0 ) : R.atlasRect.x, R.atlasRect.y );
+	const float texelSize = useCache ? g_Rt.shadowFilter.z : g_Rt.shadowFilter.y;
+	const float clampPad = 0.55 * texelSize;
+	if( R.atlasRect.z <= 2.0 * clampPad )
+	{
+		return false;
+	}
+	const float2 atlasUV = coord.xy * R.atlasRect.z + rectOrigin;
+	const float2 tileMin = rectOrigin + clampPad;
+	const float2 tileMax = rectOrigin + R.atlasRect.z - clampPad;
+	if( any( atlasUV < tileMin ) || any( atlasUV > tileMax ) )
+	{
+		return false;
+	}
+
+	const float receiver = coord.z * ( parallel ? g_Rt.shadowBias.x : g_Rt.shadowBias.y );
+	const float desiredSamples = ( L.spotDir.x > 0.0 ) ? L.spotDir.x : g_Rt.shadowFilter.x;
+	const float stepScale = ( L.spotDir.w > 0.0 ) ? L.spotDir.w : 1.0;
+	const float filterStep = texelSize * g_Rt.shadowFilter.w * stepScale;
+	float shadow = 0.0;
+	if( desiredSamples <= 1.5 || filterStep <= 0.0 )
+	{
+		shadow = useCache
+			? t_ShadowCacheAtlas.SampleCmpLevelZero( s_ShadowCompare, atlasUV, receiver )
+			: t_ShadowAtlas.SampleCmpLevelZero( s_ShadowCompare, atlasUV, receiver );
+	}
+	else
+	{
+		const float ign = frac( 52.9829189 * frac( dot( float2( pixel ), float2( 0.06711056, 0.00583715 ) ) ) );
+		float sinPhi, cosPhi;
+		sincos( ign * 6.2831853, sinPhi, cosPhi );
+		if( useCache )
+		{
+			[unroll]
+			for( uint si = 0u; si < 4u; ++si )
+			{
+				const float2 tapUV = clamp( atlasUV + VogelDiskOffset( si, 0.5, sinPhi, cosPhi ) * filterStep, tileMin, tileMax );
+				shadow += t_ShadowCacheAtlas.SampleCmpLevelZero( s_ShadowCompare, tapUV, receiver );
+			}
+		}
+		else
+		{
+			[unroll]
+			for( uint si = 0u; si < 4u; ++si )
+			{
+				const float2 tapUV = clamp( atlasUV + VogelDiskOffset( si, 0.5, sinPhi, cosPhi ) * filterStep, tileMin, tileMax );
+				shadow += t_ShadowAtlas.SampleCmpLevelZero( s_ShadowCompare, tapUV, receiver );
+			}
+		}
+		shadow *= 0.25;
+	}
+
+	const float fade = parallel ? g_Rt.shadowBias.w : R.atlasRect.w;
+	outShadow = saturate( max( shadow, fade ) );
+	return true;
 }
 
 bool RtShadowRay( float3 shadowOrigin, float3 Ldir, float maxDist, uint lightId )
@@ -609,11 +840,17 @@ bool RtShadowRay( float3 shadowOrigin, float3 Ldir, float maxDist, uint lightId 
 			{
 				continue;
 			}
+			if( ( cInst.extra.w & RT_INST_IS_ALPHA ) == 0u )
+			{
+				sq.CommitNonOpaqueTriangleHit();
+				continue;
+			}
 			const uint cTri = cInst.meta.x + sq.CandidatePrimitiveIndex();
 			const uint cLocalSurf = asuint( t_Tris[cTri].w );
 			bool cIsDyn = false;
 			const rtSurface_t cSurf = RtResolveSurface( cInst, cLocalSurf, cIsDyn );
-			if( RtAlphaPasses( cIsDyn, cSurf.info.z, cInst.meta.y, cTri, sq.CandidateTriangleBarycentrics(), 0.0 ) )
+			// Shadow rays keep mip 0 (footprint = 0.0, matching lightgrid_shade.cs.hlsl) to preserve crisp alpha-tested grate/foliage cutouts
+			if( RtAlphaPasses( cIsDyn, cSurf.info.z, cInst.meta.y, cInst.modelToWorld, cTri, sq.CandidateTriangleBarycentrics(), 0.0 ) )
 			{
 				sq.CommitNonOpaqueTriangleHit();
 			}
@@ -669,7 +906,7 @@ bool RtTracePrimary( RayDesc ray, out uint outInstanceId, out uint outPrimitiveI
 			bool cIsDyn = false;
 			const rtSurface_t cSurf = RtResolveSurface( cInst, cLocalSurf, cIsDyn );
 			const float cFoot = q.CandidateTriangleRayT() * 0.01;
-			if( RtAlphaPasses( cIsDyn, cSurf.info.z, cInst.meta.y, cTri, q.CandidateTriangleBarycentrics(), cFoot ) )
+			if( RtAlphaPasses( cIsDyn, cSurf.info.z, cInst.meta.y, cInst.modelToWorld, cTri, q.CandidateTriangleBarycentrics(), cFoot ) )
 			{
 				q.CommitNonOpaqueTriangleHit();
 			}
@@ -722,7 +959,7 @@ bool RtQueryDecals(
 		const rtInstanceData_t dInst = t_Instances[dq.CandidateInstanceID()];
 		const uint dTriIdx = dInst.meta.x + dq.CandidatePrimitiveIndex();
 		const float4 dTriRec = t_Tris[dTriIdx];
-		const float3 dGeomN = RtTransformNormal( dInst.modelToWorld, dTriRec.xyz );
+		const float3 dGeomN = RtComputeWorldGeomNormal( dInst, dTriIdx, dTriRec.xyz );
 		if( abs( dot( dGeomN, worldGeomN ) ) < 0.7 )
 		{
 			continue;
@@ -742,9 +979,9 @@ bool RtQueryDecals(
 		}
 		const float3 dB = RtBary3( dq.CandidateTriangleBarycentrics() );
 		const uint3 dVi = t_TriVerts[dTriIdx].xyz;
-		const rtVertex_t dv0 = t_Vertexes[dInst.meta.y + dVi.x];
-		const rtVertex_t dv1 = t_Vertexes[dInst.meta.y + dVi.y];
-		const rtVertex_t dv2 = t_Vertexes[dInst.meta.y + dVi.z];
+		const rtVertex_t dv0 = RtLoadVertex( dInst.meta.y, dVi.x );
+		const rtVertex_t dv1 = RtLoadVertex( dInst.meta.y, dVi.y );
+		const rtVertex_t dv2 = RtLoadVertex( dInst.meta.y, dVi.z );
 		const float2 dst0 = float2( dv0.normalS.w, dv0.tangentT.w );
 		const float2 dst1 = float2( dv1.normalS.w, dv1.tangentT.w );
 		const float2 dst2 = float2( dv2.normalS.w, dv2.tangentT.w );
@@ -799,6 +1036,114 @@ bool RtQueryDecals(
 	return anyHit;
 }
 
+float RtEdgeFade( float2 px, float2 size )		// ssr_trace.cs.hlsl's SsrEdgeFade
+{
+	const float border = max( g_Ssr.parms1.z * size.y, 1e-3 );
+	return smoothstep( 0.0, border, px.x ) * ( 1.0 - smoothstep( size.x - border, size.x, px.x ) ) *
+		   smoothstep( 0.0, border, px.y ) * ( 1.0 - smoothstep( size.y - border, size.y, px.y ) );
+}
+
+// ---- TRACK K ( 2026-12-13 ): the reflection a reflecting hit shows in the picture ----
+// A hit on a material that takes screen-space reflections ( keyword ssr ) shows, on the screen, last frame's picture along
+// its own mirror direction; the fill gave it the baked probe instead, so a glossy wall behind an object came out with
+// another reflection than the same wall beside the gap. The fill takes that reflection as the tracer does: one more ray
+// finds the point the hit reflects; where the depth buffer holds that very point its colour is last frame's chain, at the
+// level of the hit's roughness lobe over the ray's length ( ssr_trace.cs.hlsl, the blur ). Returns the share that colour
+// takes: 0 where the point is hidden or off the view ( the caller keeps the probe there ). outPoint is the point and
+// outPixel its view pixel and the depth there, for the fog on the way to it.
+// Known limit ( Neon's review, 2026-12-13 ): only this frame's depth is tested, not last frame's as the tracer tests it, so
+// a point that something covered a frame ago shows that thing's colour for one frame
+float RtScreenBounce( float3 hitPos, float3 geomN, float3 mirrorDir, float hitRoughness, out float3 outColour, out float3 outPoint, out float3 outPixel )
+{
+	outColour = float3( 0.0, 0.0, 0.0 );
+	outPoint = hitPos;
+	outPixel = float3( 0.0, 0.0, 0.0 );
+	RayDesc ray2;
+	ray2.Origin = hitPos + geomN * g_Rt.rtParms1.x;
+	ray2.Direction = mirrorDir;
+	ray2.TMin = 0.02;
+	ray2.TMax = min( g_Rt.rtParms0.z, g_Ssr.parms0.x );		// the tracer's longest ray, with its fade at the end
+	uint inst2;
+	uint prim2;
+	float2 bary2;
+	float t2;
+	if( !RtTracePrimary( ray2, inst2, prim2, bary2, t2 ) )
+	{
+		return 0.0;
+	}
+	const float3 x = ray2.Origin + ray2.Direction * t2;
+	outPoint = x;
+	const float4 clip = SsrRtClip( g_Ssr, x );
+	if( !( clip.w > g_Ssr.eye.w * 1.01 ) )
+	{
+		return 0.0;								// behind the eye
+	}
+	const float2 px = float2( ( clip.x / clip.w * 0.5 + 0.5 ) * g_Ssr.viewSize.x, ( 0.5 - clip.y / clip.w * 0.5 ) * g_Ssr.viewSize.y );
+	if( !( px.x >= 0.0 && px.y >= 0.0 && px.x < g_Ssr.viewSize.x && px.y < g_Ssr.viewSize.y ) )
+	{
+		return 0.0;								// off the view
+	}
+	const int2 pixel = int2( px );
+	const float sceneZ = SsrRtLoadDepth0( g_Ssr, t_Depth0, pixel );
+	if( !( sceneZ > SSR_DEPTH_FAR ) )
+	{
+		return 0.0;
+	}
+	// on the screen where the depth pixel's point lies on the plane of the triangle the ray hit: a surface seen at a slant
+	// changes its depth by many units a pixel, its distance from its own plane by none ( half the tracer's thickness )
+	const rtInstanceData_t hitInst2 = t_Instances[inst2];
+	const float3 n2 = RtComputeWorldGeomNormal( hitInst2, hitInst2.meta.x + prim2, t_Tris[hitInst2.meta.x + prim2].xyz );
+	// the eye must look at the side of the triangle the ray met ( a two-sided sheet shows its other face to the eye ), and
+	// not along it: seen edge-on, a point far in front of the plane still lies near it ( Neon's review, 2026-12-13 )
+	const float3 toX = x - g_Ssr.eye.xyz;
+	const float eyeCos = dot( n2, toX ) * rsqrt( max( dot( toX, toX ), 1e-8 ) );
+	if( !( dot( n2, ray2.Direction ) * eyeCos > 0.0 ) )
+	{
+		return 0.0;
+	}
+	const float3 seen = SsrRtUnproject( g_Ssr, float3( float2( pixel ) + 0.5, sceneZ ) );
+	const float sceneDist = SsrRtDistance( g_Ssr, sceneZ );
+	const float tolerance = 0.5 * ( g_Ssr.parms0.w + g_Ssr.parms1.x * sceneDist );
+	if( !( abs( sceneDist - clip.w ) <= tolerance / max( abs( eyeCos ), 0.15 ) ) )
+	{
+		return 0.0;								// hidden: the depth there is another surface's, however near the plane
+	}
+	const float onScreen = ( 1.0 - smoothstep( 0.5 * tolerance, tolerance, abs( dot( seen - x, n2 ) ) ) ) * smoothstep( 0.05, 0.15, abs( eyeCos ) );
+	if( !( onScreen > 0.0 ) )
+	{
+		return 0.0;								// hidden: another surface stands at that pixel
+	}
+	// last frame's picture: through last frame's matrix into the chain's view
+	const float4 x1 = float4( x, 1.0 );
+	const float4 prevClip = float4( dot( g_Ssr.prevClipFromWorld[0], x1 ), dot( g_Ssr.prevClipFromWorld[1], x1 ),
+									dot( g_Ssr.prevClipFromWorld[2], x1 ), dot( g_Ssr.prevClipFromWorld[3], x1 ) );
+	if( !( prevClip.w > g_Ssr.eye.w * 1.01 ) )
+	{
+		return 0.0;								// behind last frame's near plane
+	}
+	const float2 q = float2( ( prevClip.x / prevClip.w * 0.5 + 0.5 ) * g_Ssr.chain.x, ( 0.5 - prevClip.y / prevClip.w * 0.5 ) * g_Ssr.chain.y );
+	if( !( q.x >= 0.0 && q.y >= 0.0 && q.x <= g_Ssr.chain.x && q.y <= g_Ssr.chain.y ) )
+	{
+		return 0.0;
+	}
+	// one edge fade ( the nearer of this frame's and last frame's edges ) and the fade at the ray's end, as the tracer;
+	// tested before the chain is read
+	const float ending = 1.0 - smoothstep( 1.0 - max( g_Ssr.parms1.w, 1e-4 ), 1.0, t2 / max( g_Ssr.parms0.x, 1e-4 ) );
+	const float share = onScreen * ending * min( RtEdgeFade( px, g_Ssr.viewSize.xy ), RtEdgeFade( q, g_Ssr.chain.xy ) );
+	if( !( share > 0.0 ) )
+	{
+		return 0.0;
+	}
+	outPixel = float3( px, sceneZ );
+	const float alpha = hitRoughness * hitRoughness;
+	const float tanHalf = alpha * sqrt( g_Ssr.parms2.z / max( 1.0 - 1.41421356 * alpha * alpha, 0.05 ) );
+	const float tanLobe = 2.0 * tanHalf / max( 1.0 - tanHalf * tanHalf, 0.05 );
+	const float radiusPixels = t2 * tanLobe * g_Ssr.parms2.w * ( g_Ssr.chain.y * g_Ssr.viewSize.w ) / max( prevClip.w, 1e-3 );
+	const float level = clamp( log2( max( 2.0 * radiusPixels, 1.0 ) ) - 1.0, 0.0, float( g_Ssr.parms3.w ) );
+	outColour = t_Chain.SampleLevel( s_LinearClamp, clamp( q, float2( 0.5, 0.5 ), g_Ssr.chain.xy - 0.5 ) * g_Ssr.chain.zw, level ).rgb;
+	return share;
+}
+
 [numthreads( 32, 1, 1 )]
 void main( uint3 dispatchId : SV_DispatchThreadID )
 {
@@ -832,7 +1177,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 	if( isPpr && g_Rt.counts2.z > 0u )
 	{
 		const uint numPlanes = min( g_Rt.counts2.z, 8u );
-		float bestDist = 2.0;
+		float bestDist = max( 2.0, 0.005 * distance0 );
 		float3 bestPlaneN = surfNormal;
 		for( uint pi = 0u; pi < numPlanes; ++pi )
 		{
@@ -883,8 +1228,8 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 		{
 			const rtInstanceData_t firstInst = t_Instances[hitInstId];
 			const uint firstTri = firstInst.meta.x + hitPrimIdx;
-			const float3 firstHitGeomN = RtTransformNormal( firstInst.modelToWorld, t_Tris[firstTri].xyz );
-			if( abs( dot( firstHitGeomN, surfNormal ) ) > 0.95 )
+			const float3 firstHitGeomN = RtComputeWorldGeomNormal( firstInst, firstTri, t_Tris[firstTri].xyz );
+			if( abs( dot( firstHitGeomN, originN ) ) > 0.95 )
 			{
 				const float nextTMin = tHit + max( 0.02, 0.001 * tHit );
 				if( nextTMin < ray.TMax )
@@ -913,7 +1258,10 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 		}
 		else if( debugMode == 2 || isPpr )
 		{
-			u_Trace[h] = float4( 0.0, 0.0, 0.0, 0.0 );
+			// where every planar texel is traced ( modes 4, 5: r_pprRays ) "the ray found nothing" is a result and carries a
+			// trace of coverage, so that the resolve weighs it with its neighbours; left at 0 it was skipped as untraced and
+			// a hit beside it spread 2 to 3 pixels into the empty part ( Neon's review, 2026-12-13 )
+			u_Trace[h] = ( isPpr && debugMode >= 4 ) ? float4( 0.0, 0.0, 0.0, 1e-4 ) : float4( 0.0, 0.0, 0.0, 0.0 );
 		}
 		return;
 	}
@@ -933,9 +1281,9 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 
 	const float3 b = RtBary3( hitBary );
 	const uint3 vi = t_TriVerts[tri].xyz;
-	const rtVertex_t v0 = t_Vertexes[inst.meta.y + vi.x];
-	const rtVertex_t v1 = t_Vertexes[inst.meta.y + vi.y];
-	const rtVertex_t v2 = t_Vertexes[inst.meta.y + vi.z];
+	const rtVertex_t v0 = RtLoadVertex( inst.meta.y, vi.x );
+	const rtVertex_t v1 = RtLoadVertex( inst.meta.y, vi.y );
+	const rtVertex_t v2 = RtLoadVertex( inst.meta.y, vi.z );
 
 	const float2 st0 = float2( v0.normalS.w, v0.tangentT.w );
 	const float2 st1 = float2( v1.normalS.w, v1.tangentT.w );
@@ -946,7 +1294,8 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 	const float3 p0W = RtTransformPoint( inst.modelToWorld, v0.pos );
 	const float3 p1W = RtTransformPoint( inst.modelToWorld, v1.pos );
 	const float3 p2W = RtTransformPoint( inst.modelToWorld, v2.pos );
-	const float worldArea = length( cross( p1W - p0W, p2W - p0W ) );
+	const float3 crossW = cross( p1W - p0W, p2W - p0W );
+	const float worldArea = length( crossW );
 	const float uvArea = abs( ( st1.x - st0.x ) * ( st2.y - st0.y ) - ( st2.x - st0.x ) * ( st1.y - st0.y ) );
 	const float stPerUnit = sqrt( uvArea / max( worldArea, 1e-12 ) );
 	const float rAlpha = normalRoughness.w * normalRoughness.w;
@@ -958,24 +1307,61 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 	const float3 localT = b.x * v0.tangentT.xyz + b.y * v1.tangentT.xyz + b.z * v2.tangentT.xyz;
 	const float3 localB = b.x * v0.bitangent.xyz + b.y * v1.bitangent.xyz + b.z * v2.bitangent.xyz;
 	const float3 localN = b.x * v0.normalS.xyz + b.y * v1.normalS.xyz + b.z * v2.normalS.xyz;
-	float3 worldGeomN = RtTransformNormal( inst.modelToWorld, triRec.xyz );
+	const float3 wVN = RtTransformNormal( inst.modelToWorld, localN );
+	float3 worldGeomN;
+	if( ( inst.meta.y & RT_ANIM_VERT_BIT ) != 0u )
+	{
+		const float3 animGn = -crossW;
+		const float animGnLen2 = dot( animGn, animGn );
+		worldGeomN = ( animGnLen2 > 1e-20 ) ? ( animGn * rsqrt( animGnLen2 ) ) : wVN;
+	}
+	else
+	{
+		worldGeomN = RtTransformNormal( inst.modelToWorld, triRec.xyz );
+	}
 	if( dot( worldGeomN, dir ) > 0.0 )
 	{
 		worldGeomN = -worldGeomN;
 	}
-	const float3 wVN = RtTransformNormal( inst.modelToWorld, localN );
 	const bool flipNormal = ( dot( wVN, worldGeomN ) < 0.0 );
+
+	// The fill stands beside screen-space reflections, and those show every surface as the EYE sees it: its highlights, its
+	// Fresnel and its own reflections are the eye's, copied from the picture. A hit shaded from the reflected ray ( the mirror's
+	// own view ) is the truer mirror image but does not match its neighbours: a glossy wall or a mover's side came out with a
+	// highlight the picture beside it has not ( 2026-12-13, r_ssrRtEyeShade ). So a hit that faces the eye is shaded from the
+	// eye; one that faces away from it ( an underside only the mirror sees ) keeps the ray's view, there being no eye's view of it
+	const uint shadeFlags = uint( g_Rt.shadeParms.w + 0.5 );		// 1 the eye's view, 2 the chain is bound and whole
+	const bool useChain = ( shadeFlags & 2u ) != 0u;
+	float3 shadeV = -dir;
+	if( ( shadeFlags & 1u ) != 0u )
+	{
+		const float3 toEye = g_Ssr.eye.xyz - hitPos;
+		const float toEyeLen2 = dot( toEye, toEye );
+		if( toEyeLen2 > 1e-8 )
+		{
+			const float3 eyeDir = toEye * rsqrt( toEyeLen2 );
+			// the ray's view never lies behind the face and the eye's lies in front of it wherever the weight is above 0, so
+			// their blend is never the zero vector. Two cases keep the ray's view ( Neon's review, 2026-12-13 ): the two views
+			// nearly opposed along the face ( their blend would swing through the face's normal in a thin strip ), and a hit
+			// behind the eye's plane ( it is in no screen-space reflection, so there is nothing beside it to match )
+			float eyeFacing = saturate( dot( worldGeomN, eyeDir ) * 8.0 );
+			eyeFacing *= smoothstep( -0.75, -0.25, dot( -dir, eyeDir ) );
+			eyeFacing *= smoothstep( 0.0, g_Ssr.eye.w * 4.0, SsrRtClip( g_Ssr, hitPos ).w );
+			shadeV = normalize( lerp( -dir, eyeDir, eyeFacing ) );
+		}
+	}
 
 	float3 hitColor = float3( 0.0, 0.0, 0.0 );
 	float3 debugNormal = worldGeomN;
 
 	const uint numInter = surf.info.y & RT_SURF_COUNT_MASK;
 	const bool receivesLight = ( surf.info.y & RT_SURF_RECEIVES_LIGHT ) != 0u;
-	const uint areaIdx = inst.meta.z;
+	const uint areaIdx = inst.meta.z & 0xFFFFu;
 	const uint surfSpectrum = surf.extra.y & 0xFFFFu;
 	const uint lastInter = surf.info.x + numInter;
 
-	const bool decalEligible = ( g_Rt.counts2.w != 0u ) && ( ( surf.info.y & RT_SURF_SKY ) == 0u ) && ( numInter > 0u ) && ( tHit <= 512.0 );
+	const bool decalEligible = ( g_Rt.counts2.w != 0u ) && ( ( surf.info.y & RT_SURF_SKY ) == 0u ) && ( numInter > 0u )
+		&& all( hitPos >= g_Rt.decalBoundsMin.xyz ) && all( hitPos <= g_Rt.decalBoundsMax.xyz );	// no distance cut: a decal 512 units along the ray dropped out of the fill and drew the occluder's outline ( 2026-12-13 )
 	float decalRoughRemain = 1.0;
 	float decalRoughTerm = 0.0;
 	bool decalColorNeeded = decalEligible;
@@ -1007,38 +1393,26 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 		const float4 bumpMap = t_Tex2D[NonUniformResourceIndex( I.images.x )].SampleLevel( s_Material, bumpUV, bumpLod );
 		const float4 YCoCG = t_Tex2D[NonUniformResourceIndex( I.images.y )].SampleLevel( s_Material, baseUV, texLod );
 		const float4 specMapSRGB = t_Tex2D[NonUniformResourceIndex( I.images.z )].SampleLevel( s_Material, specUV, texLod );
-		const float3 diffuseMap = sRGBToLinearRGB( ConvertYCoCgToRGB( YCoCG ) );
+		// RT_INTER_DIFFUSE_BC7: BC7_SRGB, hardware-linearized on sample ( no YCoCg decode, no sRGB conversion )
+		const float3 diffuseMap = ( ( I.images.w & RT_INTER_DIFFUSE_BC7 ) != 0u ) ? YCoCG.rgb : sRGBToLinearRGB( ConvertYCoCgToRGB( YCoCG ) );
 
 		float3 localBump;
 		localBump.xy = bumpMap.wy - 0.5;
 		localBump.z = sqrt( abs( dot( localBump.xy, localBump.xy ) - 0.25 ) );
 		localBump = normalize( localBump );
 
-		const bool isPBR = ( I.images.w & RT_INTER_PBR ) != 0u;
-		float3 diffuseColor;
 		float3 diffuseNoSpec = diffuseMap;
-		float3 specularColor;
-		float baseRough;
-		float metallic;
-		if( isPBR )
-		{
-			baseRough = max( 0.045, specMapSRGB.r );
-			metallic = specMapSRGB.g;
-			diffuseColor = diffuseMap * ( 1.0 - metallic );
-			specularColor = lerp( float3( 0.04, 0.04, 0.04 ), diffuseMap, metallic );
-		}
-		else
-		{
-			diffuseColor = diffuseMap;
-			PBRFromSpecmap( specMapSRGB.rgb, specularColor, baseRough, 0.3 );
-			metallic = saturate( ( max( specularColor.r, max( specularColor.g, specularColor.b ) ) - 0.04 ) / 0.96 );
-		}
-		float hitAO = isPBR ? specMapSRGB.b : 1.0;
+		float baseRough = max( 0.045, specMapSRGB.r );
+		float metallic = ( ( I.images.w & RT_INTER_SCALAR_METALLIC ) != 0u )
+			? ( float( ( I.images.w >> 8u ) & 255u ) * ( 1.0 / 255.0 ) )
+			: specMapSRGB.g;
+		float3 diffuseColor = diffuseMap * ( 1.0 - metallic );
+		float3 specularColor = lerp( float3( 0.04, 0.04, 0.04 ), diffuseMap, metallic );
+		float hitAO = specMapSRGB.b;
 
 		const bool hasDualLayer = ( surf.extra.z != RT_NO_INDEX );
 		float3 effDiffStage = I.diffuseColor.rgb;
 		float3 effSpecStage = I.specularColor.rgb;
-		float pbrSpecWeight = isPBR ? 1.0 : 0.0;
 		float bumpVar = bumpMap.x;
 		if( hasDualLayer )
 		{
@@ -1053,9 +1427,9 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 			}
 			const bool dlHasRmaodB = ( DL.images.w & 1u ) != 0u;
 			const bool dlBlendFromRed = ( DL.images.w & 4u ) != 0u;
-			const bool dlUsePbrB = ( DL.images.w & 8u ) != 0u;
 			const bool dlHasRmaodA = ( DL.images.w & 16u ) != 0u;
 			const bool dlDiffBIsYCoCg = ( DL.images.w & 32u ) != 0u;
+			const bool dlDiffBIsLinearBC7 = ( DL.images.w & 64u ) != 0u;
 
 			const float2 bumpBUV = RtStageUV( st, DL.bumpS, DL.bumpT );
 			const float2 diffBUV = RtStageUV( st, DL.diffuseS, DL.diffuseT );
@@ -1071,7 +1445,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 			const float4 bumpMapB = t_Tex2D[NonUniformResourceIndex( DL.images.x )].SampleLevel( s_Material, bumpBUV, bumpLodB );
 			const float4 diffRawB = t_Tex2D[NonUniformResourceIndex( DL.images.y )].SampleLevel( s_Material, diffBUV, texLodB );
 			const float4 specMapBSRGB = t_Tex2D[NonUniformResourceIndex( DL.images.z )].SampleLevel( s_Material, diffBUV, texLodB );
-			const float3 diffuseMapB = dlDiffBIsYCoCg ? sRGBToLinearRGB( ConvertYCoCgToRGB( diffRawB ) ) : sRGBToLinearRGB( diffRawB.rgb );
+			const float3 diffuseMapB = dlDiffBIsLinearBC7 ? diffRawB.rgb : ( dlDiffBIsYCoCg ? sRGBToLinearRGB( ConvertYCoCgToRGB( diffRawB ) ) : sRGBToLinearRGB( diffRawB.rgb ) );
 
 			float3 localBumpB;
 			localBumpB.xy = bumpMapB.wy - 0.5;
@@ -1086,24 +1460,11 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 			localBump = normalize( lerp( localBump, localBumpB, dlW ) );
 			bumpVar = lerp( bumpVar, bumpMapB.x, dlW );
 
-			float3 diffuseColorB;
-			float3 specularColorB;
-			float baseRoughB;
-			float metallicB;
-			if( dlUsePbrB )
-			{
-				baseRoughB = max( 0.045, specMapBSRGB.r );
-				metallicB = specMapBSRGB.g;
-				diffuseColorB = diffuseMapB * ( 1.0 - metallicB );
-				specularColorB = lerp( float3( 0.04, 0.04, 0.04 ), diffuseMapB, metallicB );
-			}
-			else
-			{
-				diffuseColorB = diffuseMapB;
-				PBRFromSpecmap( specMapBSRGB.rgb, specularColorB, baseRoughB, 0.3 );
-				metallicB = saturate( ( max( specularColorB.r, max( specularColorB.g, specularColorB.b ) ) - 0.04 ) / 0.96 );
-			}
-			const float hitAOB = dlUsePbrB ? specMapBSRGB.b : 1.0;
+			const float baseRoughB = max( 0.045, specMapBSRGB.r );
+			const float metallicB = specMapBSRGB.g;
+			const float3 diffuseColorB = diffuseMapB * ( 1.0 - metallicB );
+			const float3 specularColorB = lerp( float3( 0.04, 0.04, 0.04 ), diffuseMapB, metallicB );
+			const float hitAOB = specMapBSRGB.b;
 
 			diffuseColor = lerp( diffuseColor, diffuseColorB, dlW );
 			diffuseNoSpec = lerp( diffuseNoSpec, diffuseMapB, dlW );
@@ -1113,7 +1474,6 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 			hitAO = lerp( hitAO, hitAOB, dlW );
 			effDiffStage = lerp( effDiffStage, DL.diffuseColor.rgb, dlW );
 			effSpecStage = lerp( effSpecStage, DL.specularColor.rgb, dlW );
-			pbrSpecWeight = lerp( pbrSpecWeight, dlUsePbrB ? 1.0 : 0.0, dlW );
 		}
 
 		float3 nModel = localBump.x * localT + localBump.y * localB + localBump.z * localN;
@@ -1135,7 +1495,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 		const float energyFactor = 1.0 / max( EnvBRDFEnergyApprox( hitRoughness, 0.0 ), 1e-3 ) - 1.0;
 		const float3 vcolMod = vcol.rgb * I.vertexColor.x + I.vertexColor.y;
 
-		const float3 V = -dir;
+		const float3 V = shadeV;
 		const float vdotN = clamp( dot( worldN, V ), 0.001, 1.0 );
 		const float2 envBRDF = t_BrdfLut.SampleLevel( s_LinearClamp, float2( max( vdotN, 0.0 ), hitRoughness ), 0.0 ).rg;
 		const float3 singleScatterSpec = specularColor * envBRDF.x + envBRDF.y;
@@ -1202,7 +1562,24 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 					probeSpecWeight = min( probeSpecWeight, float3( 0.9, 0.9, 0.9 ) );
 				}
 				const float3 effProbeW = probeSpecWeight * ( specVisibility * specAO_hit );
-				const bool doSecondBounce = max( effProbeW.r, max( effProbeW.g, effProbeW.b ) ) > 0.015;
+
+				// the hit's own screen-space reflection ( RtScreenBounce ), under the tracer's roughness cutoff and its fade;
+				// its share comes off the probe's, as in the forward shader's tap ( ssr_tap.inc.hlsl )
+				float screenShare = 0.0;
+				float3 screenColour = float3( 0.0, 0.0, 0.0 );
+				float3 screenPoint = hitPos;
+				float3 screenPixel = float3( 0.0, 0.0, 0.0 );
+				if( useChain && isSsrMat && max( probeSpecWeight.r, max( probeSpecWeight.g, probeSpecWeight.b ) ) > 0.015 )
+				{
+					const float bounceFade = 1.0 - smoothstep( g_Ssr.parms0.y - g_Ssr.parms0.z, g_Ssr.parms0.y, hitRoughness );
+					if( bounceFade > 0.0 )
+					{
+						screenShare = bounceFade * RtScreenBounce( hitPos, worldGeomN, rSafe, hitRoughness, screenColour, screenPoint, screenPixel );
+					}
+				}
+				// the probe's march and its taps are skipped where the screen covers the reflection
+				const bool needProbe = ( screenShare < 0.999 );
+				const bool doSecondBounce = needProbe && max( effProbeW.r, max( effProbeW.g, effProbeW.b ) ) > 0.015;
 
 				const float MAX_REFLECTION_LOD = float( NUM_RADIANCE_MIPS - 1 );
 				float mip = hitRoughness * MAX_REFLECTION_LOD;
@@ -1226,15 +1603,15 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 				const float3 dir2 = ( doSecondBounce && g_Rt.probePos[2].w > 0.0 && d2Len2 > 1e-8 ) ? ( d2 * rsqrt( d2Len2 ) ) : parDir;
 
 				float3 radiance = float3( 0.0, 0.0, 0.0 );
-				if( g_Rt.probeParms0.y > 0.0 )
+				if( needProbe && g_Rt.probeParms0.y > 0.0 )
 				{
 					radiance += t_RadianceCube0.SampleLevel( s_LinearClamp, dir0, mip ).rgb * g_Rt.probeParms0.y;
 				}
-				if( g_Rt.probeParms0.z > 0.0 )
+				if( needProbe && g_Rt.probeParms0.z > 0.0 )
 				{
 					radiance += t_RadianceCube1.SampleLevel( s_LinearClamp, dir1, mip ).rgb * g_Rt.probeParms0.z;
 				}
-				if( g_Rt.probeParms0.w > 0.0 )
+				if( needProbe && g_Rt.probeParms0.w > 0.0 )
 				{
 					radiance += t_RadianceCube2.SampleLevel( s_LinearClamp, dir2, mip ).rgb * g_Rt.probeParms0.w;
 				}
@@ -1246,7 +1623,28 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 					FroxelMarchReflectedSegment( t_FroxelResolved, hitPos, probeHitPos, 4, probeFogIn2, probeFogT2 );
 				}
 
-				hitColor += ( radiance * specVisibility * reflOcc2 * probeFogT2 + probeFogIn2 ) * specAO_hit * probeSpecWeight;
+				const float3 probeTerm = ( radiance * specVisibility * reflOcc2 * probeFogT2 + probeFogIn2 ) * specAO_hit;
+				float3 screenTerm = screenColour;
+				if( screenShare > 0.0 && froxelFogParms.fogParms.x > 0.0 && froxelFogParms.boundsParms.w > 0.0 && froxelFogParms.fogParms.y == 0.0 )
+				{
+					// the fog between the hit and the point, as the tracer treats its own hit ( ssr_trace.cs.hlsl, WP-R7 ): added to
+					// a chain that holds last frame's picture without its fog ( boundsParms.w 2 ); a chain that kept its fog has the
+					// eye's fog to the point taken out first ( Neon's review, 2026-12-13 )
+					float3 bounceFogIn = float3( 0.0, 0.0, 0.0 );
+					float bounceFogT = 1.0;
+					FroxelMarchReflectedSegment( t_FroxelResolved, hitPos, screenPoint, 4, bounceFogIn, bounceFogT );
+					if( froxelFogParms.boundsParms.w > 1.5 )
+					{
+						screenTerm = bounceFogIn + screenTerm * bounceFogT;
+					}
+					else
+					{
+						const float4 fogAtPoint = FroxelFogSample( saturate( screenPixel.xy * g_Ssr.viewSize.zw ), FroxelFogViewDepth( screenPixel.z ) );
+						const float unfogScale = min( bounceFogT / max( fogAtPoint.a, 0.02 ), 12.0 );
+						screenTerm = bounceFogIn + max( screenTerm - fogAtPoint.rgb, 0.0 ) * unfogScale;
+					}
+				}
+				hitColor += lerp( probeTerm, screenTerm, screenShare ) * probeSpecWeight;
 			}
 			else
 			{
@@ -1267,15 +1665,20 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 
 			for( uint li = 0u; li < g_Rt.counts.x && lightHits < RT_MAX_LIGHTS_PER_HIT; li++ )
 			{
+				const rtLightCull_t lc = t_RtLightCull[li];
+				if( ( lc.meta.x >> 16u ) != surfSpectrum )
+				{
+					continue;
+				}
+				if( any( hitPos < lc.boundsMin.xyz ) || any( hitPos > lc.boundsMax.xyz ) )
+				{
+					continue;
+				}
+				if( !RtLightCullReachesInstance( li, lc, inst ) )
+				{
+					continue;
+				}
 				const rtLight_t L = t_RtLights[li];
-				if( ( L.meta.x >> 16u ) != surfSpectrum )
-				{
-					continue;
-				}
-				if( any( hitPos < L.boundsMin.xyz ) || any( hitPos > L.boundsMax.xyz ) )
-				{
-					continue;
-				}
 				const bool isAmbient = ( L.meta.x & RT_LIGHT_AMBIENT ) != 0u;
 				const bool parallel = ( L.meta.x & RT_LIGHT_PARALLEL ) != 0u;
 				const bool isPointLight = ( L.meta.x & RT_LIGHT_POINT ) != 0u && !parallel;
@@ -1297,10 +1700,6 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 					{
 						continue;
 					}
-				}
-				if( !RtLightReachesInstance( li, inst ) )
-				{
-					continue;
 				}
 				const float projS = dot( P4, L.lightProject[0] );
 				const float projT = dot( P4, L.lightProject[1] );
@@ -1356,7 +1755,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 				const float D = Distribution_GGX( hdotN, rr );
 				const float Vis = Visibility_SmithGGXHammon( vdotN, ldotN, rr );
 				const float3 F = Fresnel_Schlick( specularColor, vdotH );
-				float3 specLight = D * Vis * F * ldotN * effSpecStage * lerp( PI, 1.0, pbrSpecWeight );
+				float3 specLight = D * Vis * F * ldotN * effSpecStage;
 				specLight = min( specLight * ( 1.0 + specularColor * energyFactor ), float3( 64.0, 64.0, 64.0 ) );
 
 				const bool legacyNoSpec = ( L.meta.x & RT_LIGHT_NOSPECULAR ) != 0u;
@@ -1369,10 +1768,10 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 				float3 diffLight = dCol * ldotN * effDiffStage;
 				if( !legacyNoSpec && !bounceNoSpec && any( effSpecStage > 0.0 ) )
 				{
-					diffLight *= lerp( float3( 1.0, 1.0, 1.0 ), saturate( 1.0 - F ), pbrSpecWeight );
+					diffLight *= saturate( 1.0 - F );
 				}
 				const float microShadow = ( microCone > 0.0 ) ? LK_MicroShadow( microCone, vdotN, ldotN, g_Rt.shadeParms.x ) : 1.0;
-				const float3 contrib = ( diffLight + specLight ) * ( facingGate * microShadow ) * lightColor * vcolMod;
+				float3 contrib = ( diffLight + specLight ) * ( facingGate * microShadow ) * lightColor * vcolMod;
 				if( max( contrib.r, max( contrib.g, contrib.b ) ) < 0.002 )
 				{
 					continue;
@@ -1380,27 +1779,39 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 
 				if( ( L.meta.x & RT_LIGHT_SHADOWS ) != 0u )
 				{
-					const float grazingLift = ( gdotL < 0.0 ) ? ( -gdotL * 16.0 ) : 0.0;
-					const float3 shadowOffset = worldGeomN * ( g_Rt.rtParms1.y + grazingLift );
-					const float3 shadowOrigin = hitPos + shadowOffset;
-					float maxSDist;
-					if( parallel )
+					float atlasShadow = 1.0;
+					if( RtTryAtlasShadow( L, hitPos, worldGeomN, toLight, Lvec, pixel, atlasShadow ) )
 					{
-						maxSDist = RtRayBoxExit( shadowOrigin, Lvec, L.boundsMin.xyz, L.boundsMax.xyz );
+						if( atlasShadow <= 0.001 )
+						{
+							continue;
+						}
+						contrib *= atlasShadow;
 					}
 					else
 					{
-						float endMargin = g_Rt.rtParms1.y;
-						if( isPointLight )
+						const float grazingLift = ( gdotL < 0.0 ) ? ( -gdotL * 16.0 ) : 0.0;
+						const float3 shadowOffset = worldGeomN * ( g_Rt.rtParms1.y + grazingLift );
+						const float3 shadowOrigin = hitPos + shadowOffset;
+						float maxSDist;
+						if( parallel )
 						{
-							const float dom = max( max( abs( Lvec.x ), abs( Lvec.y ) ), max( abs( Lvec.z ), 1e-4 ) );
-							endMargin = max( endMargin, ( 8.0 / 0.999 ) / dom );
+							maxSDist = RtRayBoxExit( shadowOrigin, Lvec, L.boundsMin.xyz, L.boundsMax.xyz );
 						}
-						maxSDist = max( lightDist - dot( shadowOffset, Lvec ) - endMargin, 0.0 );
-					}
-					if( !RtShadowRay( shadowOrigin, Lvec, maxSDist, L.meta.y ) )
-					{
-						continue;
+						else
+						{
+							float endMargin = g_Rt.rtParms1.y;
+							if( isPointLight )
+							{
+								const float dom = max( max( abs( Lvec.x ), abs( Lvec.y ) ), max( abs( Lvec.z ), 1e-4 ) );
+								endMargin = max( endMargin, ( 8.0 / 0.999 ) / dom );
+							}
+							maxSDist = max( lightDist - dot( shadowOffset, Lvec ) - endMargin, 0.0 );
+						}
+						if( !RtShadowRay( shadowOrigin, Lvec, maxSDist, L.meta.y ) )
+						{
+							continue;
+						}
 					}
 				}
 
@@ -1410,6 +1821,9 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 		}
 	}
 
+	// a cube stage looks along the view: the eye's, like the lit stages, except on the sky, which lies at no place and is
+	// seen along the ray itself ( Neon's review, 2026-12-13 )
+	const float3 stageDir = ( ( surf.info.y & RT_SURF_SKY ) != 0u ) ? dir : -shadeV;
 	const uint lastStage = surf.info.w + surf.extra.x;
 	for( uint si = surf.info.w; si < lastStage; si++ )
 	{
@@ -1422,7 +1836,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 		{
 			S = t_Stages[si];
 		}
-		const float4 src = RtEvaluateStage( S, st, stPerUnit, rayFootprint, vcol, dir );
+		const float4 src = RtEvaluateStage( S, st, stPerUnit, rayFootprint, vcol, stageDir );
 		hitColor = RtBlend( hitColor, src, S.image.y );
 	}
 
@@ -1433,19 +1847,20 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 		const float4 P4 = float4( hitPos, 1.0 );
 		for( uint bi = g_Rt.counts.x; bi < totalLights; bi++ )
 		{
+			const rtLightCull_t lc = t_RtLightCull[bi];
+			if( ( lc.meta.x >> 16u ) != surfSpectrum )
+			{
+				continue;
+			}
+			if( any( hitPos < lc.boundsMin.xyz ) || any( hitPos > lc.boundsMax.xyz ) )
+			{
+				continue;
+			}
+			if( !RtLightCullReachesInstance( bi, lc, inst ) )
+			{
+				continue;
+			}
 			const rtLight_t BL = t_RtLights[bi];
-			if( ( BL.meta.x >> 16u ) != surfSpectrum )
-			{
-				continue;
-			}
-			if( any( hitPos < BL.boundsMin.xyz ) || any( hitPos > BL.boundsMax.xyz ) )
-			{
-				continue;
-			}
-			if( !RtLightReachesInstance( bi, inst ) )
-			{
-				continue;
-			}
 			const float projS = dot( P4, BL.lightProject[0] );
 			const float projT = dot( P4, BL.lightProject[1] );
 			const float projQ = dot( P4, BL.lightProject[2] );

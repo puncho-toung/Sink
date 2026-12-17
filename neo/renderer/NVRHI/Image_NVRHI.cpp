@@ -397,6 +397,14 @@ void idImage::AllocImage()
 			format = nvrhi::Format::BC6H_UFLOAT;
 			break;
 
+		case FMT_BC7:
+			format = nvrhi::Format::BC7_UNORM;
+			break;
+
+		case FMT_BC7_SRGB:
+			format = nvrhi::Format::BC7_UNORM_SRGB;
+			break;
+
 		case FMT_DEPTH:
 			format = nvrhi::Format::D32;
 			break;
@@ -676,6 +684,8 @@ void idImage::PurgeImage()
 	sampler.Reset();
 	isLoaded = false;
 	defaulted = false;
+	slotFallbackBaseColor = false;
+	slotWarnedNoAlpha = false;
 }
 
 /*
