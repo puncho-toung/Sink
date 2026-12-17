@@ -1,0 +1,4395 @@
+diff --git a/neo/compileshaders.cmake b/neo/compileshaders.cmake
+index 3c3034e..ab5a02d 100644
+--- a/neo/compileshaders.cmake
++++ b/neo/compileshaders.cmake
+@@ -20,17 +20,28 @@
+ # DEALINGS IN THE SOFTWARE.
+ 
+ 
++# Shader debug data ( D3-Sink, N-6 ). It used to follow the C++ configuration: $<CONFIG:Debug> passed --embedPDB or --PDB to
++# the shader compiler and every other configuration --stripReflection, while all of them write the one folder
++# ( base/renderprogs2 ). ShaderMake compiles a shader again only when its source is newer than its blob, so the blobs of
++# the configuration that was built first stayed: after a Debug build a Release exe ran on blobs up to seven times larger,
++# and no later build put that right. Every configuration now builds the same stripped blobs.
++# Debug data has a switch of its own: with SHADER_DEBUG_DATA ON, compile_shaders also builds each set it is given a
++# *_DEBUG folder for, with the flags Debug used to pass, into that folder ( base/renderprogs2_debug/<api> for the game's
++# shaders ), and the game loads a shader from there with +set r_shaderDebugBlobs 1 ( renderer/NVRHI/RenderProgs_NVRHI.cpp ).
++option(SHADER_DEBUG_DATA "Also build the game's shaders with debug data into base/renderprogs2_debug ( loaded with +set r_shaderDebugBlobs 1 )" OFF)
++
+ # generates a build target that will compile shaders for a given config file
+ #
+ # usage: compile_shaders(TARGET <generated build target name>
+ #                        CONFIG <shader-config-file>
+ #                        [DXIL <dxil-output-path>]
+ #                        [DXBC <dxbc-output-path>]
+-#                        [SPIRV_DXC <spirv-output-path>])
++#                        [SPIRV_DXC <spirv-output-path>]
++#                        [DXIL_DEBUG <path>] [DXBC_DEBUG <path>] [SPIRV_DXC_DEBUG <path>])	the same set with debug data, built with SHADER_DEBUG_DATA ON only
+ 
+ function(compile_shaders)
+     set(options "")
+-    set(oneValueArgs TARGET CONFIG FOLDER DXIL DXBC SPIRV_DXC CFLAGS SHADER_INCLUDE_DIR)
++    set(oneValueArgs TARGET CONFIG FOLDER DXIL DXBC SPIRV_DXC DXIL_DEBUG DXBC_DEBUG SPIRV_DXC_DEBUG CFLAGS SHADER_INCLUDE_DIR)
+     set(multiValueArgs SOURCES)
+     cmake_parse_arguments(params "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
+ 
+@@ -69,10 +80,13 @@ function(compile_shaders)
+             message(FATAL_ERROR "compile_shaders: DXC not found --- please set DXC_PATH to the full path to the DXC binary")
+         endif()
+ 
++        # the same flags in every configuration ( N-6, above ); the debug set's are what Debug used to pass
+         if (NOT params_CFLAGS)
+-            set(CFLAGS $<IF:$<CONFIG:Debug>,--embedPDB,--stripReflection> --shaderModel=6_0 -O3 --WX --matrixRowMajor)
++            set(CFLAGS --stripReflection --shaderModel=6_0 -O3 --WX --matrixRowMajor)
++            set(CFLAGS_DEBUG --embedPDB --shaderModel=6_0 -O3 --WX --matrixRowMajor)
+         else()
+             set(CFLAGS ${params_CFLAGS})
++            set(CFLAGS_DEBUG --embedPDB ${params_CFLAGS})
+         endif()
+ 
+         add_custom_command(TARGET ${params_TARGET} PRE_BUILD
+@@ -86,6 +100,20 @@ function(compile_shaders)
+                                    -D ${DEPTH_CONVENTION_DEFINE}
+                                    ${CFLAGS}
+                                    --compiler=${DXC_PATH})
++
++        if (SHADER_DEBUG_DATA AND params_DXIL_DEBUG)
++            add_custom_command(TARGET ${params_TARGET} PRE_BUILD
++                              COMMAND ShaderMake
++                                       --config=${params_CONFIG}
++                                       --out=${params_DXIL_DEBUG}
++                                       --platform=DXIL
++                                       --binaryBlob
++                                       --outputExt=.bin
++                                       -I ${SHADER_INCLUDE_DIR}
++                                       -D ${DEPTH_CONVENTION_DEFINE}
++                                       ${CFLAGS_DEBUG}
++                                       --compiler=${DXC_PATH})
++        endif()
+     endif()
+ 
+     if (params_DXBC AND (USE_DX11 OR (USE_DX12 AND NOT USE_DXIL_ON_DX12)))
+@@ -94,9 +122,11 @@ function(compile_shaders)
+         endif()
+ 
+         if (NOT params_CFLAGS)
+-            set(CFLAGS $<IF:$<CONFIG:Debug>,--PDB,--stripReflection> --shaderModel=6_0 -O3 --WX --matrixRowMajor)
++            set(CFLAGS --stripReflection --shaderModel=6_0 -O3 --WX --matrixRowMajor)
++            set(CFLAGS_DEBUG --PDB --shaderModel=6_0 -O3 --WX --matrixRowMajor)
+         else()
+             set(CFLAGS ${params_CFLAGS})
++            set(CFLAGS_DEBUG --PDB ${params_CFLAGS})
+         endif()
+ 
+         add_custom_command(TARGET ${params_TARGET} PRE_BUILD
+@@ -110,6 +140,20 @@ function(compile_shaders)
+                                    -D ${DEPTH_CONVENTION_DEFINE}
+                                    ${CFLAGS}
+                                    --compiler=${FXC_PATH})
++
++        if (SHADER_DEBUG_DATA AND params_DXBC_DEBUG)
++            add_custom_command(TARGET ${params_TARGET} PRE_BUILD
++                              COMMAND ShaderMake
++                                       --config=${params_CONFIG}
++                                       --out=${params_DXBC_DEBUG}
++                                       --platform=DXBC
++                                       --binaryBlob
++                                       --outputExt=.bin
++                                       -I ${SHADER_INCLUDE_DIR}
++                                       -D ${DEPTH_CONVENTION_DEFINE}
++                                       ${CFLAGS_DEBUG}
++                                       --compiler=${FXC_PATH})
++        endif()
+     endif()
+ 
+     if (params_SPIRV_DXC AND USE_VULKAN)
+@@ -118,9 +162,11 @@ function(compile_shaders)
+         endif()
+ 
+         if (NOT params_CFLAGS)
+-			set(CFLAGS $<IF:$<CONFIG:Debug>,--PDB,> --vulkanVersion=1.2 --shaderModel=6_0 -O3 --WX --matrixRowMajor --tRegShift=0 --sRegShift=128 --bRegShift=256 --uRegShift=384)
++			set(CFLAGS --vulkanVersion=1.2 --shaderModel=6_0 -O3 --WX --matrixRowMajor --tRegShift=0 --sRegShift=128 --bRegShift=256 --uRegShift=384)
++			set(CFLAGS_DEBUG --PDB ${CFLAGS})
+         else()
+             set(CFLAGS ${params_CFLAGS})
++            set(CFLAGS_DEBUG --PDB ${params_CFLAGS})
+         endif()
+ 
+         add_custom_command(TARGET ${params_TARGET} PRE_BUILD
+@@ -136,6 +182,22 @@ function(compile_shaders)
+                                    -D ${DEPTH_CONVENTION_DEFINE}
+                                    ${CFLAGS}
+                                    --compiler=${DXC_SPIRV_PATH})
++
++        if (SHADER_DEBUG_DATA AND params_SPIRV_DXC_DEBUG)
++            add_custom_command(TARGET ${params_TARGET} PRE_BUILD
++                              COMMAND ShaderMake
++                                       --config=${params_CONFIG}
++                                       --out=${params_SPIRV_DXC_DEBUG}
++                                       --platform=SPIRV
++                                       --binaryBlob
++                                       --outputExt=.bin
++                                       --retryCount=20
++                                       -I ${SHADER_INCLUDE_DIR}
++                                       -D SPIRV
++                                       -D ${DEPTH_CONVENTION_DEFINE}
++                                       ${CFLAGS_DEBUG}
++                                       --compiler=${DXC_SPIRV_PATH})
++        endif()
+     endif()
+ 
+     if(params_FOLDER)
+@@ -150,7 +212,8 @@ endfunction()
+ 
+ function(compile_shaders_all_platforms)
+     set(options "")
+-    set(oneValueArgs TARGET CONFIG FOLDER OUTPUT_BASE CFLAGS)
++    # OUTPUT_BASE_DEBUG: where the same set with debug data goes when SHADER_DEBUG_DATA is ON ( N-6 ); without it none is built
++    set(oneValueArgs TARGET CONFIG FOLDER OUTPUT_BASE OUTPUT_BASE_DEBUG CFLAGS)
+     set(multiValueArgs SOURCES)
+     cmake_parse_arguments(params "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
+ 
+@@ -172,6 +235,14 @@ function(compile_shaders_all_platforms)
+         set(DEPTH_CONVENTION_SUFFIX "")
+     endif()
+ 
++    if (params_OUTPUT_BASE_DEBUG)
++        set(DEBUG_SETS DXBC_DEBUG ${params_OUTPUT_BASE_DEBUG}/dxbc${DEPTH_CONVENTION_SUFFIX}
++                       DXIL_DEBUG ${params_OUTPUT_BASE_DEBUG}/dxil${DEPTH_CONVENTION_SUFFIX}
++                       SPIRV_DXC_DEBUG ${params_OUTPUT_BASE_DEBUG}/spirv${DEPTH_CONVENTION_SUFFIX})
++    else()
++        set(DEBUG_SETS "")
++    endif()
++
+     compile_shaders(TARGET ${params_TARGET}
+                     CONFIG ${params_CONFIG}
+                     FOLDER ${params_FOLDER}
+@@ -179,6 +250,7 @@ function(compile_shaders_all_platforms)
+                     DXBC ${params_OUTPUT_BASE}/dxbc${DEPTH_CONVENTION_SUFFIX}
+                     DXIL ${params_OUTPUT_BASE}/dxil${DEPTH_CONVENTION_SUFFIX}
+                     SPIRV_DXC ${params_OUTPUT_BASE}/spirv${DEPTH_CONVENTION_SUFFIX}
++                    ${DEBUG_SETS}
+                     SOURCES ${params_SOURCES})
+ 
+ endfunction()
+diff --git a/neo/extern/nvrhi/src/d3d12/d3d12-compute.cpp b/neo/extern/nvrhi/src/d3d12/d3d12-compute.cpp
+index ee13d8c..d5d6e86 100644
+--- a/neo/extern/nvrhi/src/d3d12/d3d12-compute.cpp
++++ b/neo/extern/nvrhi/src/d3d12/d3d12-compute.cpp
+@@ -81,6 +81,11 @@ namespace nvrhi::d3d12
+     ComputePipelineHandle Device::createComputePipeline(const ComputePipelineDesc& desc)
+     {
+         RefCountPtr<RootSignature> pRS = getRootSignature(desc.bindingLayouts, false);
++
++        // DX12 ( D3-Sink ): no root signature, no pipeline ( createPipelineState reads it )
++        if (!pRS)
++            return nullptr;
++
+         RefCountPtr<ID3D12PipelineState> pPSO = createPipelineState(desc, pRS);
+ 
+         if (pPSO == nullptr)
+diff --git a/neo/extern/nvrhi/src/d3d12/d3d12-graphics.cpp b/neo/extern/nvrhi/src/d3d12/d3d12-graphics.cpp
+index c1a22d0..75bdc8f 100644
+--- a/neo/extern/nvrhi/src/d3d12/d3d12-graphics.cpp
++++ b/neo/extern/nvrhi/src/d3d12/d3d12-graphics.cpp
+@@ -182,6 +182,10 @@ namespace nvrhi::d3d12
+     {
+         RefCountPtr<RootSignature> pRS = getRootSignature(desc.bindingLayouts, desc.inputLayout != nullptr);
+ 
++        // DX12 ( D3-Sink ): no root signature, no pipeline ( createPipelineState reads it )
++        if (!pRS)
++            return nullptr;
++
+         RefCountPtr<ID3D12PipelineState> pPSO = createPipelineState(desc, pRS, fb->getFramebufferInfo());
+ 
+         return createHandleForNativeGraphicsPipeline(pRS, pPSO, desc, fb->getFramebufferInfo());
+diff --git a/neo/extern/nvrhi/src/d3d12/d3d12-meshlets.cpp b/neo/extern/nvrhi/src/d3d12/d3d12-meshlets.cpp
+index 8a48901..cc2f924 100644
+--- a/neo/extern/nvrhi/src/d3d12/d3d12-meshlets.cpp
++++ b/neo/extern/nvrhi/src/d3d12/d3d12-meshlets.cpp
+@@ -159,6 +159,10 @@ namespace nvrhi::d3d12
+     {
+         RefCountPtr<RootSignature> pRS = getRootSignature(desc.bindingLayouts, false);
+ 
++        // DX12 ( D3-Sink ): no root signature, no pipeline ( createPipelineState reads it )
++        if (!pRS)
++            return nullptr;
++
+         RefCountPtr<ID3D12PipelineState> pPSO = createPipelineState(desc, pRS, fb->getFramebufferInfo());
+ 
+         return createHandleForNativeMeshletPipeline(pRS, pPSO, desc, fb->getFramebufferInfo());
+diff --git a/neo/extern/nvrhi/src/d3d12/d3d12-resource-bindings.cpp b/neo/extern/nvrhi/src/d3d12/d3d12-resource-bindings.cpp
+index 83d7ce5..3373912 100644
+--- a/neo/extern/nvrhi/src/d3d12/d3d12-resource-bindings.cpp
++++ b/neo/extern/nvrhi/src/d3d12/d3d12-resource-bindings.cpp
+@@ -750,6 +750,15 @@ namespace nvrhi::d3d12
+         {
+             // Does not exist - build a new one, take ownership
+             rootsig = checked_cast<RootSignature*>(buildRootSignature(pipelineLayouts, allowInputLayout, false).Get());
++
++            // DX12 ( D3-Sink ): buildRootSignature answers null where the device refuses the signature ( its error went to
++            // the message callback ). It was dereferenced here: an access violation wherever the callback does not end the
++            // program ( the pipeline warm-ups, which pass a refused pipeline over ). The callers are told instead
++            if (!rootsig)
++            {
++                m_Resources.rootsigCache.erase(hash);
++                return nullptr;
++            }
+             rootsig->hash = hash;
+ 
+             m_Resources.rootsigCache[hash] = rootsig;
+diff --git a/neo/framework/Common.cpp b/neo/framework/Common.cpp
+index a693192..b24bff0 100644
+--- a/neo/framework/Common.cpp
++++ b/neo/framework/Common.cpp
+@@ -101,6 +101,11 @@ idCVar net_inviteOnly( "net_inviteOnly", "1", CVAR_BOOL | CVAR_ARCHIVE, "whether
+ idCVar com_pause( "com_pause", "0", CVAR_BOOL | CVAR_SYSTEM | CVAR_NOCHEAT, "set to 1 to pause game, to 0 to unpause again" );
+ // DG end
+ idCVar com_activeApp( "com_activeApp", "1", CVAR_BOOL | CVAR_SYSTEM | CVAR_NOCHEAT, "this is set to 0 if running in background" );
++// One definition for the window code of every platform ( sys/win32/win_wndproc.cpp, sys/sdl/sdl_events.cpp ). A game whose window
++// loses the focus is paused ( com_pause 1 ) and its loop slowed to the background's 15 Hz ( com_activeApp 0 ): right for a
++// player, wrong for a test rig that runs games side by side, where every game that starts takes the focus from the others
++// and a cfg's frame waits then run on over a game that stands still. With 0 the loss of the focus is not passed on
++idCVar com_pauseInBackground( "com_pauseInBackground", "1", CVAR_BOOL | CVAR_SYSTEM | CVAR_NOCHEAT, "1 = a game whose window loses the focus is paused and runs its loop at the background's 15 Hz until the focus is back ( com_pause and com_activeApp follow the window ), 0 = it runs on as if it had the focus ( its sound and its mouse still follow the window ): for test rigs that run several games side by side" );
+ //puncho - MP-A4 (plans/phase1/00-PLAN.md K26): fixed at startup, an overflow names it; the map-end line shows the peaks
+ idCVar com_gameScratchKB( "com_gameScratchKB", "4096", CVAR_INTEGER | CVAR_SYSTEM | CVAR_INIT, "size in KB of the game's scratch arena for query lists, set at startup", 256, 262144 );
+ 
+diff --git a/neo/framework/common_frame.cpp b/neo/framework/common_frame.cpp
+index d683d7d..b220e2b 100644
+--- a/neo/framework/common_frame.cpp
++++ b/neo/framework/common_frame.cpp
+@@ -214,9 +214,14 @@ static char mapRowsName[128];
+ static char mapRowsBuffer[65536];
+ static int mapRowsUsed;
+ static int mapRowsFlushTime;
+-// the age of the input in the picture: from the start of the tic that a frame draws to the end of its Present
++// the age of the input in the picture: from the start of the tic that a frame draws to the end of its Present.
++// The end of a present is the picture only where the present waits for it: on D3D12, paced by the refresh, the wait in
++// the present ends at the refresh that shows the frame, and showAgeToPicture says so in the CSV ( 1 ). In every other case
++// ( Vulkan, r_swapInterval 0, a refresh rate that is no multiple of the tic rate ) the present returns before the GPU
++// has drawn the frame, and the picture comes later by what this number does not hold
+ static uint64 drawnListGameStart;		// of the list the back end drew last; 0 once it was shown
+ static int64 showAge;
++static bool showAgeToPicture;
+ static unsigned int mapMainAllocations;
+ 
+ //puncho start - P0: one captured switch for the frame's diagnostic sites
+@@ -351,7 +356,7 @@ void idCommonLocal::LogMapRows( int tics, bool concurrencyStats ) //puncho - P0
+ 			mapRowsFile->Printf( ",sceneCopies,sceneCopiesSkipped" );
+ 			// Stage 0 RT reflection profiling zones (r_ssrRtProfile 1)
+ 			mapRowsFile->Printf( ",gpuSsrHiZTrace,gpuSsrRtBlas,gpuSsrRtTlas,gpuSsrRtClassify,gpuSsrRtMiss,gpuSsrRtSkin" );
+-			mapRowsFile->Printf( ",usShowAge" );
++			mapRowsFile->Printf( ",usShowAge,showAgeToPicture" );
+ 			// ---- END MS ----
+ 			mapRowsFile->Printf( "\n" );
+ 			//puncho end
+@@ -550,7 +555,7 @@ void idCommonLocal::LogMapRows( int tics, bool concurrencyStats ) //puncho - P0
+ 	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%llu,%llu,%llu,%llu,%llu,%llu",
+ 							   ( unsigned long long )rtZone[0], ( unsigned long long )rtZone[1], ( unsigned long long )rtZone[2],
+ 							   ( unsigned long long )rtZone[3], ( unsigned long long )rtZone[4], ( unsigned long long )rtZone[5] );
+-	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%lld", ( long long )showAge );
++	length += idStr::snPrintf( row + length, sizeof( row ) - length, ",%lld,%d", ( long long )showAge, showAgeToPicture ? 1 : 0 );
+ 	// ---- END MS ----
+ 	// review CN1-3: about 3.65 KB at most since F7a; V6's 22 columns ( V6h: fogIdle ) add at most 22 x 21; WP-J32's one and
+ 	// WP-J17's twelve ( phase B ) at most 13 x 21: about 4.4 KB of the 8 KB ( MS S-0's one column: 21 more )
+@@ -1310,6 +1315,32 @@ void idCommonLocal::Frame()
+ 		frameTiming.startSyncTime = Sys_Microseconds();
+ 		const emptyCommand_t* renderCommands = NULL;
+ 
++		// DX12 pacing: the frame's tic rate is set here, before the pacing's word, and no longer after the swap: the present
++		// takes its sync interval from it. Set after the swap, the first frame with the focus back still had the background's
++		// 15 Hz, and that present was told to stay up for four refreshes ( in the log of every return of the focus ). Nothing
++		// between the two places reads the rate: the game thread is idle, and the back end does not know it
++		// RB: slow down engine in background so it does not eat up so many resources along other 3D tools
++		if( !com_activeApp.GetBool() && !IsServer() /* and not VR */ )
++		{
++			const float backgroundEngineHz = 15.0f;
++			com_engineHz_denominator = 100LL * backgroundEngineHz;
++			com_engineHz_latched = backgroundEngineHz;
++		}
++#if defined(USE_DOOMCLASSIC)
++		else if( IsPlayingDoomClassic() )
++		{
++			com_engineHz_denominator = 100LL * DOOM_CLASSIC_HZ;
++			com_engineHz_latched = DOOM_CLASSIC_HZ;
++		}
++#endif
++		else
++		{
++			// allow com_engineHz to be changed between map loads
++			com_engineHz_denominator = 100LL * com_engineHz.GetFloat();
++			com_engineHz_latched = com_engineHz.GetFloat();
++		}
++		// RB end
++
+ 		// DX12 pacing: this frame's own present ( the swap below, or com_drawEarly's PresentFrame ) may wait for the monitor's
+ 		// refresh, and the tic count below then follows that refresh and not a timer. The loop says here what it can follow,
+ 		// and only the D3D12 device manager answers; with any other the frame is FRAME_PACING_OFF and runs as before. Not
+@@ -1346,28 +1377,6 @@ void idCommonLocal::Frame()
+ 		}
+ 		const int frameAtSwap = renderSystem->GetFrameCount();	//puncho - E-R43-18: the swap's frame, tested before the list is drawn
+ 
+-		// RB: slow down engine in background so it does not eat up so many resources along other 3D tools
+-		if( !com_activeApp.GetBool() && !IsServer() /* and not VR */ )
+-		{
+-			const float backgroundEngineHz = 15.0f;
+-			com_engineHz_denominator = 100LL * backgroundEngineHz;
+-			com_engineHz_latched = backgroundEngineHz;
+-		}
+-#if defined(USE_DOOMCLASSIC)
+-		else if( IsPlayingDoomClassic() )
+-		{
+-			com_engineHz_denominator = 100LL * DOOM_CLASSIC_HZ;
+-			com_engineHz_latched = DOOM_CLASSIC_HZ;
+-		}
+-#endif
+-		else
+-		{
+-			// allow com_engineHz to be changed between map loads
+-			com_engineHz_denominator = 100LL * com_engineHz.GetFloat();
+-			com_engineHz_latched = com_engineHz.GetFloat();
+-		}
+-		// RB end
+-
+ 		//--------------------------------------------
+ 		// com_drawEarly: the list the swap returned was finished a wait ago. Drawn and shown here, before the wait for the
+ 		// next tic, its picture holds input about 10 ms younger than when it is drawn beside that tic. The two orders need
+@@ -1442,20 +1451,26 @@ void idCommonLocal::Frame()
+ 
+ 			// DX12 pacing: what the frame's own present did decides the clock of its tics.
+ 			// FRAME_PACING_REFRESH: the present waited for the refresh that showed the last frame. That refresh is the
+-			// clock: one tic for each tic's time since the last one, which is one unless a frame took more than its
+-			// refresh, and no wait here. The GPU gets the frame a millisecond or two after a refresh.
++			// clock: the present counts the refreshes since the last one, so many of them make a tic, and what does not
++			// make a whole tic is kept for the next frame. One tic a frame unless a frame took more than its share, and
++			// no wait here. The GPU gets the frame a millisecond or two after a refresh.
+ 			// FRAME_PACING_TIMED: the present did not wait ( r_swapInterval 0, a refresh rate that is no whole multiple
+ 			// of the tic rate, a window nobody sees, multiplayer ). The loop waits as it always did, but in microseconds
+ 			// from a running next-tic time: steps of 16.667 ms, where whole milliseconds gave 16, 17 and 17.
+ 			// FRAME_PACING_OFF ( Vulkan, r_dxPaceByRefresh 0, and what the loop did not ask for above ): the loop below, untouched.
+ 			// Game time is FRAME_TO_MSEC of the tic's number in every case
+-			framePacing = renderSystem->GetFramePacing();
++			int paceRefreshes = 0;
++			int paceRefreshesPerTic = 0;
++			framePacing = renderSystem->GetFramePacing( paceRefreshes, paceRefreshesPerTic );
++			showAgeToPicture = ( framePacing == FRAME_PACING_REFRESH );
+ 			framePacedLate = false;
+ 			if( framePacing != FRAME_PACING_OFF )
+ 			{
+ 				static double nextTicTime = 0.0;		// microseconds: when the next tic is due on the loop's own clock
+ 				static double ticsPaidTime = 0.0;		// microseconds: the real time that the tics run so far have used up
+ 				static int ticClockFrame = -1;			// the last frame that used it
++				static int refreshClockFrame = -1;		// the last frame whose tics the refreshes counted
++				static int refreshesOwed = 0;			// refreshes counted that have not made a whole tic yet
+ 				const double ticTime = 1000000.0 / com_engineHz_latched;
+ 				const double clampTime = 1000.0 * com_deltaTimeClamp.GetInteger();
+ 				const int mostTics = Max( 1, ( int )( clampTime / ticTime + 0.5 ) );	// the catch-up after a long frame has an end
+@@ -1475,15 +1490,44 @@ void idCommonLocal::Frame()
+ 						numGameFrames = 1;
+ 						nextTicTime = now + ticTime;
+ 					}
+-					else if( framePacing == FRAME_PACING_REFRESH )
++					else if( framePacing == FRAME_PACING_REFRESH && paceRefreshesPerTic > 0 )
+ 					{
+-						numGameFrames = idMath::ClampInt( 1, mostTics, ( int )( ( now - ( nextTicTime - ticTime ) ) / ticTime + 0.5 ) );
++						if( refreshClockFrame == idLib::frameNumber - 1 )
++						{
++							// the refreshes are the clock. What they leave over is kept: rounded away frame by frame, as it
++							// was at first, a monitor of 3 or 4 refreshes a tic lost a part of a tic with every late frame
++							// and the game ran slow ( measured: 12.3 tics a second for 15 ), and one of 2 gained half a tic
++							refreshesOwed += paceRefreshes;
++							numGameFrames = refreshesOwed / paceRefreshesPerTic;
++							refreshesOwed -= numGameFrames * paceRefreshesPerTic;
++						}
++						else
++						{
++							// the first frame on the refreshes' clock: what the loop's own clock says is due
++							numGameFrames = ( int )( ( now - ( nextTicTime - ticTime ) ) / ticTime + 0.5 );
++							refreshesOwed = 0;
++						}
++						refreshClockFrame = idLib::frameNumber;
++						if( numGameFrames < 1 )
++						{
++							// a frame the monitor shows runs a tic. The count fell short: the one before took this refresh
++							// already ( a wait that ended most of a refresh late ), or the monitor is faster than the present
++							// was told; the guard below bounds what that adds
++							numGameFrames = 1;
++							refreshesOwed = 0;
++						}
++						else if( numGameFrames > mostTics )
++						{
++							// a long frame: the catch-up has an end, and nothing is owed after it
++							numGameFrames = mostTics;
++							refreshesOwed = 0;
++						}
+ 						nextTicTime = now + ticTime;
+ 						// the refresh is the clock only while it is no faster than the tics. On a monitor faster than the one
+ 						// the present was told of ( the window moved to it, its rate raised under the game ) a wait ends more
+ 						// than once a tic, and a tic for each would run the game fast. The tics run may be one and a half
+-						// tics' time ahead of the real time: beyond that a frame runs none. A wait that returned late puts
+-						// them one tic ahead, which is forgotten in a few seconds; a steady excess is not
++						// tics' time ahead of the real time: beyond that a frame runs none. A count that fell short ( above )
++						// puts them one tic ahead, which is forgotten in a few seconds; a steady excess is not
+ 						ticsPaidTime = Max( ticsPaidTime, now - clampTime );
+ 						ticsPaidTime += ( now - ticsPaidTime ) * 0.002;
+ 						if( ticsPaidTime - now > 1.5 * ticTime )
+diff --git a/neo/libs/optick/optick_core.cpp b/neo/libs/optick/optick_core.cpp
+index 6bc49b3..fcba1ac 100644
+--- a/neo/libs/optick/optick_core.cpp
++++ b/neo/libs/optick/optick_core.cpp
+@@ -1544,6 +1544,18 @@ bool Core::UnRegisterThread(ThreadID threadID, bool keepAlive)
+ 			}
+ 			else
+ 			{
++				// D3-Sink: a thread that ends while a capture runs keeps its entry until the capture is written, and the
++				// entry kept the address of the thread's own storage pointer, which dies with the thread. ~ThreadEntry
++				// wrote NULL through it later, from CleanupThreadsAndFibers or from Shutdown: into freed memory, and where
++				// that memory was gone, an access violation ( the crash on quitting of 2026-12-16 14:35:50: Core::Shutdown,
++				// mov qword ptr [rax], 0 with rax the entry's threadTLS ). The engine's save file threads end like that at
++				// every save. This runs on the ending thread itself ( UnRegisterThread( bool ) passes its own id ), where
++				// the pointer is still good: it is cleared here and forgotten
++				if (entry->threadTLS != nullptr && entry->description.threadID == Platform::GetThreadID())
++				{
++					*entry->threadTLS = nullptr;
++				}
++				entry->threadTLS = nullptr;
+ 				entry->isAlive = false;
+ 				return true;
+ 			}
+@@ -2079,6 +2091,10 @@ EventData* EventStorage::GPUStorage::Start(const EventDescription &desc)
+ ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+ void EventStorage::GPUStorage::Stop(EventData& data)
+ {
++	// D3-Sink: as in Start: an event that ends after its OPTICK_GPU_CONTEXT did has no command list to write into
++	// ( the D3D12 profiler calls EndQuery on it unchecked )
++	if (context.cmdBuffer == nullptr)
++		return;
+ 	if (GPUProfiler* gpuProfiler = Core::Get().gpuProfiler)
+ 	{
+ 		gpuProfiler->QueryTimestamp(context.cmdBuffer, &data.finish);
+diff --git a/neo/renderer/BindingCache.cpp b/neo/renderer/BindingCache.cpp
+index 483434f..02fdca1 100644
+--- a/neo/renderer/BindingCache.cpp
++++ b/neo/renderer/BindingCache.cpp
+@@ -43,6 +43,12 @@ BindingCache::BindingCache()
+ 	, sweep( 0 )
+ 	, numMade( 0 )
+ 	, numDropped( 0 )
++	, usMade( 0 )
++	, frameMade( 0 )
++	, frameUs( 0 )
++	, mostMade( 0 )
++	, mostUs( 0 )
++	, mostFrame( 0 )
+ {
+ 	bindingSets.SetGranularity( 1024 );
+ }
+@@ -115,7 +121,9 @@ nvrhi::BindingSetHandle BindingCache::GetOrCreateBindingSet( const nvrhi::Bindin
+ 
+ 	if( !result )
+ 	{
++		const uint64 createStart = Sys_Microseconds();
+ 		nvrhi::BindingSetHandle created = device->createBindingSet( desc, layout );
++		const int64 createUs = ( int64 )( Sys_Microseconds() - createStart );
+ 		if( !created )
+ 		{
+ 			return nullptr;
+@@ -123,6 +131,10 @@ nvrhi::BindingSetHandle BindingCache::GetOrCreateBindingSet( const nvrhi::Bindin
+ 
+ 		mutex.Lock();
+ 
++		usMade += createUs;
++		frameMade++;
++		frameUs += createUs;
++
+ 		const int madeMeanwhile = FindIndex( desc, layout, key );
+ 		if( madeMeanwhile != -1 )
+ 		{
+@@ -175,12 +187,26 @@ void BindingCache::Clear()
+ 	sweep = 0;
+ 	numMade = 0;
+ 	numDropped = 0;
++	usMade = 0;
++	frameMade = 0;
++	frameUs = 0;
++	mostMade = 0;
++	mostUs = 0;
++	mostFrame = 0;
+ 	mutex.Unlock();
+ }
+ 
+ void BindingCache::EndFrame()
+ {
+ 	mutex.Lock();
++	if( frameMade > mostMade )
++	{
++		mostMade = frameMade;
++		mostUs = frameUs;
++		mostFrame = frame;
++	}
++	frameMade = 0;
++	frameUs = 0;
+ 	frame++;
+ 	for( int i = 0; i < BINDING_SET_SWEEP && bindingSets.Num() > 0; i++ )
+ 	{
+@@ -217,6 +243,35 @@ void BindingCache::GetStats( int& numSets, int& numBuckets, int& made, int& drop
+ 	dropped = numDropped;
+ }
+ 
++/*
++========================
++BindingCache::PrintCost
++
++The frame counted is the cache's own ( one a back-end frame ). The most made in one frame starts again here, so two calls
++bracket a stretch of play.
++========================
++*/
++void BindingCache::PrintCost( const char* name )
++{
++	mutex.Lock();
++	const int held = bindingSets.Num();
++	const int made = numMade;
++	const int dropped = numDropped;
++	const int64 us = usMade;
++	const int most = mostMade;
++	const int64 mostMicroseconds = mostUs;
++	const int framesAgo = frame - mostFrame;
++	mostMade = 0;
++	mostUs = 0;
++	mostFrame = frame;
++	mutex.Unlock();
++
++	common->Printf( "binding sets ( %s ): %d held, %d made in %.2f ms and %d let go since the cache was cleared ( kept %d frames unused )\n",
++					name, held, made, us * 0.001f, dropped, BINDING_SET_KEEP_FRAMES );
++	common->Printf( "binding sets ( %s ): the most made in one frame since the last print: %d in %.2f ms, %d frames ago\n",
++					name, most, mostMicroseconds * 0.001f, framesAgo );
++}
++
+ void SamplerCache::Init( nvrhi::IDevice* _device )
+ {
+ 	device = _device;
+diff --git a/neo/renderer/BindingCache.h b/neo/renderer/BindingCache.h
+index 31103e0..00a5c3a 100644
+--- a/neo/renderer/BindingCache.h
++++ b/neo/renderer/BindingCache.h
+@@ -45,6 +45,9 @@ public:
+ 	// in the frame's buffer, so a fight makes new ones for as long as the map lasts ( 4 KB each )
+ 	void                    EndFrame();
+ 	void                    GetStats( int& numSets, int& numBuckets, int& made, int& dropped ) const;
++	// listBindingSets: what the sets cost to make since the cache was cleared, and the most made in one frame since the last print
++	// ( which starts that count again ): the cost of a view that asks for sets the cache has let go
++	void                    PrintCost( const char* name );
+ 
+ private:
+ 	struct bindingSetEntry_t
+@@ -64,6 +67,12 @@ private:
+ 	int								sweep;			// the entry EndFrame looks at next
+ 	int								numMade;		// since Clear, for skinCensus
+ 	int								numDropped;
++	int64							usMade;			// microseconds in the device's createBindingSet, since Clear
++	int								frameMade;		// made in the frame that is running, and their microseconds
++	int64							frameUs;
++	int								mostMade;		// the most made in one frame since the last PrintCost, its microseconds and its frame
++	int64							mostUs;
++	int								mostFrame;
+ };
+ 
+ class SamplerCache
+diff --git a/neo/renderer/Image.h b/neo/renderer/Image.h
+index 96bde89..504838a 100644
+--- a/neo/renderer/Image.h
++++ b/neo/renderer/Image.h
+@@ -663,6 +663,8 @@ public:
+ 		preloadingMapImages = false;
+ 		cacheImages = false;
+ 		commandList = nullptr;
++		uploadBytes = 0;
++		uploadExecutions = 0;
+ 	}
+ 
+ 	void TouchImage( idImage* image );
+@@ -719,6 +721,11 @@ public:
+ 
+ 	void				LoadDeferredImages( nvrhi::ICommandList* commandList = nullptr );
+ 
++	// the manager's own upload list, for the length of one load ( ImageManager.cpp: BeginUploads )
++	void				BeginUploads();
++	void				CountUpload( const idImage* image );
++	void				EndUploads();
++
+ 	// built-in images
+ 	void				CreateIntrinsicImages();
+ 	idImage* 			defaultImage;
+@@ -805,6 +812,8 @@ private:
+ 	bool									cacheImages;				// similar to preload but surpresses prints
+ 
+ 	nvrhi::CommandListHandle				commandList;
++	int64									uploadBytes;				// image bytes recorded into commandList since it was executed last
++	int										uploadExecutions;			// of the load in hand
+ };
+ 
+ extern idImageManager*	globalImages;		// pointer to global list for the rest of the system
+diff --git a/neo/renderer/ImageManager.cpp b/neo/renderer/ImageManager.cpp
+index 79d2e39..01fc086 100644
+--- a/neo/renderer/ImageManager.cpp
++++ b/neo/renderer/ImageManager.cpp
+@@ -77,10 +77,9 @@ void R_ReloadImages_f( const idCmdArgs& args )
+ 		}
+ 	}
+ 
+-	tr.commandList->open();
+-	globalImages->ReloadImages( all, tr.commandList );
+-	tr.commandList->close();
+-	deviceManager->GetDevice()->executeCommandList( tr.commandList );
++	// with the image manager's own upload list ( BeginUploads ). It was the front end's command list, whose upload buffers
++	// then held every reloaded image's bytes until the game ended
++	globalImages->ReloadImages( all, NULL );
+ 
+ 	// Images (including the framebuffer images) were reloaded, reinitialize the framebuffers.
+ 	Framebuffer::ResizeFramebuffers();
+@@ -693,19 +692,123 @@ void idImageManager::PurgeAllImages()
+ ReloadImages
+ ===============
+ */
+-void idImageManager::ReloadImages( bool all, nvrhi::ICommandList* commandList )
++void idImageManager::ReloadImages( bool all, nvrhi::ICommandList* _commandList )
+ {
+ #if !defined( DMAP )
+ 	backEnd.SsrRtInvalidateImages();
++
++	// no list given ( reloadImages ): the manager's own, for the length of this call
++	const bool ownList = ( _commandList == NULL );
++	if( ownList )
++	{
++		BeginUploads();
++		_commandList = commandList;
++	}
+ #endif
+ 	for( int i = 0 ; i < images.Num() ; i++ )
+ 	{
+-		images[ i ]->Reload( all, commandList );
++		const bool wasLoaded = images[ i ]->IsLoaded();
++		images[ i ]->Reload( all, _commandList );
++#if !defined( DMAP )
++		if( ownList && ( all || !wasLoaded ) )
++		{
++			CountUpload( images[ i ] );
++		}
++#endif
+ 	}
+ 
+-	LoadDeferredImages( commandList );
++	LoadDeferredImages( _commandList );
++#if !defined( DMAP )
++	if( ownList )
++	{
++		EndUploads();
++	}
++#endif
+ }
+ 
++#if !defined( DMAP )
++/*
++===============
++idImageManager::BeginUploads, CountUpload, EndUploads
++
++The manager's own command list, for the uploads of one load ( a level's images, reloadImages, the deferred images ).
++
++NVRHI keeps a command list's upload buffers for as long as the list lives, and can use one again only once the list was
++executed and the GPU is done with it. The list lived as long as the game and took a whole level in one recording, so
++every byte of every image had an upload buffer of its own that was never used again and never freed: about 275 MB of
++system memory after alphalabs4 ( measured: dxMemInfo ). On D3D12 it also had NVRHI's own chunk size of 64 KiB, which
++made a buffer for every mip above that, thousands a level.
++
++Now the list is made when a load begins and let go when its last recording was executed ( a recording in flight holds
++the buffers it uses by itself ), it is executed each time IMAGE_UPLOAD_FLUSH_MB of images wait in it, as the model
++manager's static uploads are ( idVertexCache::FlushStaticUploads ), so that the few buffers it has go round; and on D3D12
++its chunks are as large as on Vulkan. The same on both APIs, but for the chunk size, which Vulkan had
++===============
++*/
++static const int IMAGE_UPLOAD_FLUSH_MB = 32;
++
++void idImageManager::BeginUploads()
++{
++	if( !commandList )
++	{
++		nvrhi::CommandListParameters params = {};
++		params.enableImmediateExecution = false;
++		if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN )
++		{
++			// SRS - set upload buffer size to avoid Vulkan staging buffer fragmentation
++			size_t maxBufferSize = ( size_t )( r_vkUploadBufferSizeMB.GetInteger() * 1024 * 1024 );
++			params.setUploadChunkSize( maxBufferSize );
++		}
++		else
++		{
++			// DX12: as the model manager's list has it ( ModelManager.cpp )
++			params.setUploadChunkSize( ( size_t )idMath::ClampInt( 1, 1024, r_vkUploadBufferSizeMB.GetInteger() ) * 1024 * 1024 );
++		}
++		commandList = deviceManager->GetDevice()->createCommandList( params );
++	}
++	uploadBytes = 0;
++	uploadExecutions = 0;
++	commandList->open();
++}
++
++void idImageManager::CountUpload( const idImage* image )
++{
++	uploadBytes += image->IsLoaded() ? image->StorageSize() : 0;
++	if( uploadBytes < ( ( int64 )IMAGE_UPLOAD_FLUSH_MB << 20 ) )
++	{
++		return;
++	}
++	// One part in flight at a time. The part executed before this one is waited for and collected first, so that its upload
++	// buffer and its command buffer are free for the part recorded next: two of each go round. The GPU has had the time
++	// it took to read and record this part, so the wait ends at once unless the GPU is a whole part behind, and the GPU
++	// still copies while the next images are read.
++	// Without the wait every part still in flight took another of each. The upload buffers went with the list; but on
++	// Vulkan NVRHI's queue keeps every command buffer it ever needed at one time, each with a command pool of its own,
++	// for the life of the device ( extern/nvrhi/src/vulkan/vulkan-queue.cpp, getOrCreateCommandBuffer ), and the driver
++	// keeps each at the size of its largest recording: measured, 26 MB more host memory after thirty level loads
++	nvrhi::IDevice* device = deviceManager->GetDevice();
++	commandList->close();
++	if( !device->waitForIdle() )
++	{
++		common->FatalError( "idImageManager::CountUpload: the graphics device was lost" );
++	}
++	device->runGarbageCollection();
++	device->executeCommandList( commandList );
++	commandList->open();
++	uploadBytes = 0;
++	uploadExecutions++;
++}
++
++void idImageManager::EndUploads()
++{
++	commandList->close();
++	deviceManager->GetDevice()->executeCommandList( commandList );
++	// the list goes, and its upload buffers with it once the GPU has done the copies out of them
++	commandList.Reset();
++	uploadBytes = 0;
++}
++#endif
++
+ /*
+ ===============
+ R_CombineCubeImages_f
+@@ -985,22 +1088,9 @@ idImageManager::LoadLevelImages
+ #if !defined( DMAP )
+ int idImageManager::LoadLevelImages( bool pacifier )
+ {
+-	if( !commandList )
+-	{
+-		nvrhi::CommandListParameters params = {};
+-		params.enableImmediateExecution = false;
+-		if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN )
+-		{
+-			// SRS - set upload buffer size to avoid Vulkan staging buffer fragmentation
+-			size_t maxBufferSize = ( size_t )( r_vkUploadBufferSizeMB.GetInteger() * 1024 * 1024 );
+-			params.setUploadChunkSize( maxBufferSize );
+-		}
+-		commandList = deviceManager->GetDevice()->createCommandList( params );
+-	}
+-
+ 	//common->UpdateLevelLoadPacifier();
+ 
+-	commandList->open();
++	BeginUploads();
+ 
+ 	if( pacifier )
+ 	{
+@@ -1030,6 +1120,7 @@ int idImageManager::LoadLevelImages( bool pacifier )
+ 			loadCount++;
+ 			settingsReloads += image->reloadAtLevelLoad ? 1 : 0;
+ 			image->ActuallyLoadImage( false, commandList );
++			CountUpload( image );
+ 		}
+ 		image->reloadAtLevelLoad = false;
+ 		// ---- END TRACK J ----
+@@ -1044,9 +1135,12 @@ int idImageManager::LoadLevelImages( bool pacifier )
+ 	}
+ 	// ---- END TRACK J ----
+ 
+-	commandList->close();
+-
+-	deviceManager->GetDevice()->executeCommandList( commandList );
++	const int executions = uploadExecutions;
++	EndUploads();
++	if( loadCount > 0 )
++	{
++		common->DPrintf( "idImageManager::LoadLevelImages: %d images, the upload list executed %d times before its last\n", loadCount, executions );
++	}
+ 
+ 	common->UpdateLevelLoadPacifier();
+ 
+@@ -1169,24 +1263,18 @@ void idImageManager::LoadDeferredImages( nvrhi::ICommandList* _commandList )
+ 	}
+ 
+ #if !defined( DMAP )
+-	if( !commandList )
++	// no list given: the manager's own, for the length of this call; none at all where nothing waits
++	if( !_commandList && imagesToLoad.Num() == 0 )
+ 	{
+-		nvrhi::CommandListParameters params = {};
+-		params.enableImmediateExecution = false;
+-		if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN )
+-		{
+-			// SRS - set upload buffer size to avoid Vulkan staging buffer fragmentation
+-			size_t maxBufferSize = ( size_t )( r_vkUploadBufferSizeMB.GetInteger() * 1024 * 1024 );
+-			params.setUploadChunkSize( maxBufferSize );
+-		}
+-		commandList = deviceManager->GetDevice()->createCommandList( params );
++		return;
+ 	}
+-
++	// the caller's list is the manager's own where LoadLevelImages or ReloadImages calls: its uploads are counted then
++	const bool countUploads = ( !_commandList || _commandList == commandList.Get() );
+ 	nvrhi::ICommandList* thisCmdList = _commandList;
+ 	if( !_commandList )
+ 	{
++		BeginUploads();
+ 		thisCmdList = commandList;
+-		thisCmdList->open();
+ 	}
+ 
+ 	bool preloadPacifier = common->LoadPacifierRunning();
+@@ -1200,6 +1288,10 @@ void idImageManager::LoadDeferredImages( nvrhi::ICommandList* _commandList )
+ 	{
+ 		// This is a "deferred" load of textures to the gpu.
+ 		globalImages->imagesToLoad[i]->ActuallyLoadImage( false, thisCmdList );
++		if( countUploads )
++		{
++			CountUpload( globalImages->imagesToLoad[i] );
++		}
+ 
+ 		if( !preloadPacifier )
+ 		{
+@@ -1220,8 +1312,7 @@ void idImageManager::LoadDeferredImages( nvrhi::ICommandList* _commandList )
+ #if !defined( DMAP )
+ 	if( !_commandList )
+ 	{
+-		thisCmdList->close();
+-		deviceManager->GetDevice()->executeCommandList( thisCmdList );
++		EndUploads();
+ 	}
+ #endif
+ 
+diff --git a/neo/renderer/NVRHI/Framebuffer_NVRHI.cpp b/neo/renderer/NVRHI/Framebuffer_NVRHI.cpp
+index 73c2f8e..3aff2b0 100644
+--- a/neo/renderer/NVRHI/Framebuffer_NVRHI.cpp
++++ b/neo/renderer/NVRHI/Framebuffer_NVRHI.cpp
+@@ -709,6 +709,7 @@ void Framebuffer::ResizeFramebuffers( bool reloadImages )
+ 	// stands still anyway ( a switch to full screen, vid_restart ), not one by one at the draws that follow
+ 	if( tr.levelReadyFrame < INT_MAX - 2 )
+ 	{
++		pipelineKeeper.WarmUp();		// nothing to make unless a line of the list lacked a part at the level's load and has it now
+ 		backEnd.WarmUpPipelines();
+ 	}
+ }
+diff --git a/neo/renderer/NVRHI/RenderBackend_NVRHI.cpp b/neo/renderer/NVRHI/RenderBackend_NVRHI.cpp
+index 2cf5f7c..18a7e8e 100644
+--- a/neo/renderer/NVRHI/RenderBackend_NVRHI.cpp
++++ b/neo/renderer/NVRHI/RenderBackend_NVRHI.cpp
+@@ -395,6 +395,7 @@ void idRenderBackend::Shutdown()
+ 	// SRS - Clean up NVRHI resources before Sys_Quit(), otherwise non-zero exit code (destructors too late)
+ 
+ 	pipelineCache.WriteList( true );
++	pipelineKeeper.WriteList( true );
+ 
+ 	// Clear all cached pipeline data
+ 	backEnd.ClearCaches();
+@@ -494,6 +495,9 @@ void idRenderBackend::Shutdown()
+ 	// Delete immediate mode buffer objects
+ 	fhImmediateMode::Shutdown();
+ 
++	// the shaders, layouts and pipelines the device's keeper holds, now that nothing draws with them
++	pipelineKeeper.Shutdown();
++
+ #if defined( VULKAN_USE_PLATFORM_SDL )
+ 	VKimp_Shutdown( true );		// SRS - shutdown SDL on quit
+ #else
+@@ -4338,6 +4342,7 @@ void idRenderBackend::ClearCaches( bool keepPipelines )
+ 	if( keepPipelines )
+ 	{
+ 		pipelineCache.WriteList( false );
++		pipelineKeeper.WriteList( false );
+ 	}
+ 	else
+ 	{
+diff --git a/neo/renderer/NVRHI/RenderProgs_NVRHI.cpp b/neo/renderer/NVRHI/RenderProgs_NVRHI.cpp
+index 360e464..5330cbc 100644
+--- a/neo/renderer/NVRHI/RenderProgs_NVRHI.cpp
++++ b/neo/renderer/NVRHI/RenderProgs_NVRHI.cpp
+@@ -134,6 +134,74 @@ nvrhi::ShaderHandle createShaderPermutation( nvrhi::IDevice* device, const nvrhi
+ 	return nullptr;
+ }
+ 
++// N-6: the blobs with debug data ( a graphics debugger shows the HLSL with them ) are a set of their own, built with the
++// CMake option SHADER_DEBUG_DATA into base/renderprogs2_debug ( compileshaders.cmake ): the blobs in renderprogs2 are the
++// same in every C++ configuration. Read where a shader's file is named, at start and at every later load, so it is set on
++// the command line and stays
++idCVar r_shaderDebugBlobs( "r_shaderDebugBlobs", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_INIT | CVAR_NEW, "1 = load each shader from base/renderprogs2_debug ( built with the CMake option SHADER_DEBUG_DATA: the same code with debug data, for a graphics debugger ) where its file is there; a shader without one is loaded from renderprogs2 as always" );
++
++/*
++================================================================================================
++R_ShaderBlobName
++
++the file of a shader's blob for this build and API; empty for an API that has none
++================================================================================================
++*/
++static idStr R_ShaderBlobName( const char* name, const char* stage )
++{
++	idStr adjustedName = name;
++	adjustedName.StripFileExtension();
++	const char* apiFolder = NULL;
++#if ID_REVERSED_Z
++	// the reversed-Z blobs have their own directories ( compileshaders.cmake ), so a reversed build
++	// given forward blobs stops at GetBytecode's missing-file FatalError instead of rendering wrong
++	if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::D3D12 )
++	{
++		apiFolder = "dxil_rz";
++	}
++	else if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN )
++	{
++		apiFolder = "spirv_rz";
++	}
++#else
++	if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::D3D12 )
++	{
++		apiFolder = "dxil";
++	}
++	else if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN )
++	{
++		apiFolder = "spirv";
++	}
++#endif
++	if( apiFolder == NULL )
++	{
++		return idStr();
++	}
++	const idStr file = idStr( apiFolder ) + "/" + adjustedName + "." + stage + ".bin";
++	if( r_shaderDebugBlobs.GetBool() )
++	{
++		// N-6: the same file of the set with debug data, where it was built
++		const idStr debugFile = idStr( "renderprogs2_debug/" ) + file;
++		if( fileSystem->ReadFile( debugFile.c_str(), NULL, NULL ) > 0 )
++		{
++			static bool said = false;
++			if( !said )
++			{
++				said = true;
++				common->Printf( "r_shaderDebugBlobs: shaders are loaded from renderprogs2_debug ( the first: %s )\n", debugFile.c_str() );
++			}
++			return debugFile;
++		}
++		static bool told = false;
++		if( !told )
++		{
++			told = true;
++			common->Warning( "r_shaderDebugBlobs: no %s ( the set with debug data is built with the CMake option SHADER_DEBUG_DATA ); this shader and any other without one are loaded from renderprogs2", debugFile.c_str() );
++		}
++	}
++	return idStr( "renderprogs2/" ) + file;
++}
++
+ /*
+ ================================================================================================
+ idRenderProgManager::LoadGLSLShader
+@@ -164,30 +232,8 @@ void idRenderProgManager::LoadShader( shader_t& shader )
+ 		cacheSlot = 2;
+ 	}
+ 
+-	idStr adjustedName = shader.name;
+-	adjustedName.StripFileExtension();
+-#if ID_REVERSED_Z
+-	// the reversed-Z blobs have their own directories ( compileshaders.cmake ), so a reversed build
+-	// given forward blobs stops at GetBytecode's missing-file FatalError instead of rendering wrong
+-	if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::D3D12 )
+-	{
+-		adjustedName = idStr( "renderprogs2/dxil_rz/" ) + adjustedName + "." + stage + ".bin";
+-	}
+-	else if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN )
+-	{
+-		adjustedName = idStr( "renderprogs2/spirv_rz/" ) + adjustedName + "." + stage + ".bin";
+-	}
+-#else
+-	if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::D3D12 )
+-	{
+-		adjustedName = idStr( "renderprogs2/dxil/" ) + adjustedName + "." + stage + ".bin";
+-	}
+-	else if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN )
+-	{
+-		adjustedName = idStr( "renderprogs2/spirv/" ) + adjustedName + "." + stage + ".bin";
+-	}
+-#endif
+-	else
++	const idStr adjustedName = R_ShaderBlobName( shader.name, stage );
++	if( adjustedName.IsEmpty() )
+ 	{
+ 		common->FatalError( "Unsupported graphics api" );
+ 	}
+@@ -231,10 +277,140 @@ void idRenderProgManager::LoadShader( shader_t& shader )
+ 
+ 	shader.handle = shaderHandle;
+ 
++	// the pipeline keeper writes its list by this name: the stage, the file, the suffix and the macros that pick the
++	// permutation, which is all LoadShadersByIdentity needs to make the same shader in another run
++	if( shaderHandle )
++	{
++		idStr identity = stage + "|" + shader.name + "|" + shader.nameOutSuffix + "|";
++		for( int i = 0; i < shader.macros.Num(); i++ )
++		{
++			identity += shader.macros[i].name + "=" + shader.macros[i].definition + ";";
++		}
++		pipelineKeeper.NoteShader( shaderHandle, identity );
++	}
++
+ 	// SRS - Free the shader blob data, otherwise a leak will occur
+ 	ReleaseBytecode( shaderBlob );		// TRACK V ( V6 ): unless the load pass keeps it
+ }
+ 
++/*
++================================================================================================
++idRenderProgManager::LoadShadersByIdentity
++
++The pipeline keeper's list names its shaders as LoadShader does above. The ones no pass has asked for yet in this run
++are made here, at a level load, straight through the device and not into this manager's table: the keeper holds them,
++and the pass that asks later gets the same object, as the bytes are the same. A name whose file or permutation is gone
++makes nothing, and neither ends the game: the list is a cache
++================================================================================================
++*/
++class idSort_ShaderIdentity : public idSort_Quick< idStr, idSort_ShaderIdentity >
++{
++public:
++	int Compare( const idStr& a, const idStr& b ) const
++	{
++		return a.Cmp( b );
++	}
++};
++
++void idRenderProgManager::LoadShadersByIdentity( const idStrList& identities )
++{
++	// by name, so that the permutations of one file follow each other and read it once
++	idStrList sorted = identities;
++	sorted.SortWithTemplate( idSort_ShaderIdentity() );
++	idStr blobName;
++	void* blob = NULL;
++	int blobSize = 0;
++	for( int n = 0; n < sorted.Num(); n++ )
++	{
++		// stage|name|suffix|macro=definition;...
++		const idStr& identity = sorted[n];
++		const int bar1 = identity.Find( '|' );
++		const int bar2 = ( bar1 >= 0 ) ? identity.Find( '|', bar1 + 1 ) : -1;
++		const int bar3 = ( bar2 >= 0 ) ? identity.Find( '|', bar2 + 1 ) : -1;
++		if( bar3 < 0 )
++		{
++			continue;
++		}
++		const idStr stage = identity.Left( bar1 );
++		const idStr name = identity.Mid( bar1 + 1, bar2 - bar1 - 1 );
++		const idStr suffix = identity.Mid( bar2 + 1, bar3 - bar2 - 1 );
++		nvrhi::ShaderType shaderType;
++		if( stage == "vs" )
++		{
++			shaderType = nvrhi::ShaderType::Vertex;
++		}
++		else if( stage == "ps" )
++		{
++			shaderType = nvrhi::ShaderType::Pixel;
++		}
++		else if( stage == "cs" )
++		{
++			shaderType = nvrhi::ShaderType::Compute;
++		}
++		else
++		{
++			continue;
++		}
++
++		idList<shaderMacro_t> macros;
++		bool good = true;
++		for( int at = bar3 + 1; good && at < identity.Length(); )
++		{
++			const int equals = identity.Find( '=', at );
++			const int end = ( equals >= 0 ) ? identity.Find( ';', equals + 1 ) : -1;
++			good = ( end >= 0 );
++			if( good )
++			{
++				macros.Append( shaderMacro_t( identity.Mid( at, equals - at ), identity.Mid( equals + 1, end - equals - 1 ) ) );
++				at = end + 1;
++			}
++		}
++		if( !good )
++		{
++			continue;
++		}
++
++		const idStr fileName = R_ShaderBlobName( name, stage );
++		if( fileName.IsEmpty() )
++		{
++			continue;
++		}
++		if( fileName != blobName )
++		{
++			if( blob != NULL )
++			{
++				fileSystem->FreeFile( blob );
++				blob = NULL;
++			}
++			blobName = fileName;
++			blobSize = fileSystem->ReadFile( fileName, &blob );
++		}
++		if( blob == NULL || blobSize <= 0 )
++		{
++			continue;
++		}
++
++		idList<ShaderMake::ShaderConstant> constants;
++		for( int i = 0; i < macros.Num(); i++ )
++		{
++			constants.Append( ShaderMake::ShaderConstant { macros[i].name.c_str(), macros[i].definition.c_str() } );
++		}
++		// as LoadShader describes it, so that the keeper takes the two for one
++		nvrhi::ShaderDesc desc = nvrhi::ShaderDesc( shaderType );
++		desc.debugName = ( name + suffix ).c_str();
++		desc.entryName = "main";
++		nvrhi::ShaderHandle shaderHandle = createShaderPermutation( device, desc, blob, blobSize, ( constants.Num() > 0 ) ? &constants[0] : NULL, uint32_t( constants.Num() ), false );
++		if( shaderHandle )
++		{
++			pipelineKeeper.NoteShader( shaderHandle, identity );
++		}
++	}
++	if( blob != NULL )
++	{
++		fileSystem->FreeFile( blob );
++	}
++}
++
+ /*
+ ================================================================================================
+ idRenderProgManager::GetBytecode
+@@ -346,6 +522,14 @@ void idRenderProgManager::LoadProgram( const int programIndex, const int vertexS
+ 	renderProg_t& prog = renderProgs[programIndex];
+ 	prog.fragmentShaderIndex = fragmentShaderIndex;
+ 	prog.vertexShaderIndex = vertexShaderIndex;
++	// asked for at every post-process stage's draw while particles distort ( CurrentProgramIsBuiltInHeatHaze ), where it
++	// was three string compares each time: decided here, once for each program
++	prog.builtInHeatHaze = false;
++	if( fragmentShaderIndex >= 0 && fragmentShaderIndex < shaders.Num() )
++	{
++		const idStr& name = shaders[fragmentShaderIndex].name;
++		prog.builtInHeatHaze = name.Icmp( "heathaze" ) == 0 || name.Icmp( "heatHazeWithMask" ) == 0 || name.Icmp( "heatHazeWithMaskAndVertex" ) == 0;
++	}
+ 	if( prog.vertexLayout != LAYOUT_UNKNOWN )
+ 	{
+ 		prog.inputLayout = device->createInputLayout(
+diff --git a/neo/renderer/PipelineCache.cpp b/neo/renderer/PipelineCache.cpp
+index 0c8b899..e30ae5d 100644
+--- a/neo/renderer/PipelineCache.cpp
++++ b/neo/renderer/PipelineCache.cpp
+@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
+ #include "renderer/RenderCommon.h"
+ #include "PipelineCache.h"
+ #include "sys/DeviceManager.h"
++#include <nvrhi/utils.h>
+ 
+ extern DeviceManager* deviceManager;
+ 
+@@ -53,7 +54,9 @@ PipelineCache::PipelineCache()
+ bool R_SlowCreate( uint64 startMicroSec, float& milliseconds )
+ {
+ 	milliseconds = ( Sys_Microseconds() - startMicroSec ) * 0.001f;
+-	return milliseconds > 2.0f && tr.frameCount > tr.levelReadyFrame + 2;
++	// half a millisecond: a frame has about 14 ms from its refresh to the next for the CPU's and the GPU's work together,
++	// and a wait of a millisecond or two, which the 2 ms this was did not name, makes a frame that was near the end late
++	return milliseconds > 0.5f && tr.frameCount > tr.levelReadyFrame + 2;
+ }
+ 
+ void PipelineCache::Init( nvrhi::DeviceHandle deviceHandle )
+@@ -828,3 +831,2073 @@ nvrhi::DepthStencilState::StencilOpDesc PipelineCache::GetStencilOpState( uint64
+ 
+ 	return stencilOp;
+ }
++
++/*
++=========================================================================================================
++
++idPipelineKeeper ( PipelineCache.h has what it is for )
++
++=========================================================================================================
++*/
++
++idCVar r_pipelineKeep( "r_pipelineKeep", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "the device makes each shader, layout and pipeline once and hands it out again to whoever asks with the same content, and a level load makes the pipelines earlier runs asked for ( generated/pipelines2_*.txt; r_pipelineWarmUp ); 0 = every request goes to the driver, as before" );
++idCVar r_pipelineReport( "r_pipelineReport", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "1 = prints each pipeline, shader and layout the driver was asked for after a level's load had ended ( a draw waited for it ), 2 = each one at any time; listPipelineCreates prints the counts", 0, 2 );
++
++idPipelineKeeper pipelineKeeper;
++
++// what the serialised content below means. NVRHI's header version is in it: a struct of NVRHI that gains a field must gain
++// it here too ( Keeper_WriteGraphicsState and its neighbours ), or two pipelines that differ in the new field alone would be
++// taken for one. The two asserts stop the build when NVRHI changes, until that was looked at
++static const char* const KEEPER_LIST_VERSION = "pipelines2 2 nvrhi14";
++static_assert( nvrhi::c_HeaderVersion == 14, "NVRHI changed: check that the pipeline keeper's serialisation still covers every field of GraphicsPipelineDesc, RenderState, VariableRateShadingState, FramebufferInfo, ComputePipelineDesc, BindingLayoutDesc, BindlessLayoutDesc, VertexAttributeDesc and ShaderDesc; then raise this number and KEEPER_LIST_VERSION" );
++static_assert( sizeof( nvrhi::RenderState ) == 144 && sizeof( nvrhi::BindingLayoutItem ) == 8 && sizeof( nvrhi::VariableRateShadingState ) == 4, "NVRHI's pipeline state changed size: see the assert above" );
++
++enum keptKind_t
++{
++	KEPT_SHADER,
++	KEPT_INPUT_LAYOUT,
++	KEPT_BINDING_LAYOUT,
++	KEPT_GRAPHICS,
++	KEPT_COMPUTE,
++	KEPT_OTHER,				// what is not kept: shader specialisations, meshlet and ray tracing pipelines
++	KEPT_NUM
++};
++
++static const char* const keptKindNames[KEPT_NUM] = { "shader", "input layout", "binding layout", "graphics pipeline", "compute pipeline", "pipeline of a kind that is not kept" };
++
++enum keptPhase_t
++{
++	KEPT_PHASE_LOAD,		// the engine's start, a level load, and the frames before the first level
++	KEPT_PHASE_WARMUP,		// WarmUp itself
++	KEPT_PHASE_PLAY,		// after a level's load ended: a draw waits
++	KEPT_PHASE_NUM
++};
++
++// a shader, an input layout or a binding layout
++struct keptPart_t
++{
++	idList<byte>							key;			// its content, serialised: two with the same key are one
++	nvrhi::RefCountPtr<nvrhi::IResource>	object;			// NULL: a line of the list that nothing has made yet
++	idStr									identity;		// a shader: the render program manager's name for it; empty: its pipelines are not written
++	idStr									label;			// for the report
++	int										runsUnused = 0;
++	bool									asked = false;	// by the engine, in this run
++	bool									stale = false;	// a part of the list that this run could not make: a shader whose file gives other bytes now
++};
++
++struct keptPipeline_t
++{
++	bool									compute = false;
++	int										shaders[5] = { -1, -1, -1, -1, -1 };	// VS HS DS GS PS, or CS in [0]: index into the shaders, -1 none
++	int										inputLayout = -1;
++	int										numLayouts = 0;
++	int										layouts[nvrhi::c_MaxBindingLayouts] = {};
++	idList<byte>							state;								// graphics: primitive, render state, the framebuffer's formats
++	nvrhi::RefCountPtr<nvrhi::IResource>	object;								// NULL: a line of the list not made yet
++	int										runsUnused = 0;
++	bool									asked = false;						// by the engine, in this run
++	bool									refused = false;					// the device made none of it at the warm-up
++};
++
++struct keptPointer_t
++{
++	const void*								pointer;
++	int										kind;
++	int										index;
++};
++
++static struct keeperLocal_t
++{
++	idSysMutex								mutex;
++	nvrhi::IDevice*							inner = NULL;		// the wrapping device holds the reference
++	idList<keptPart_t>						parts[3];			// KEPT_SHADER, KEPT_INPUT_LAYOUT, KEPT_BINDING_LAYOUT
++	idHashIndex								partHash[3];
++	idList<keptPipeline_t>					pipelines;
++	idHashIndex								pipelineHash;
++	idList<keptPointer_t>					pointers;			// a kept object's address to its place above
++	idHashIndex								pointerHash;
++	bool									listRead = false;
++	bool									levelLoaded = false;				// a level's load has ended in this run: what is made from now on, outside a load, a draw waits for
++	int										made[KEPT_NUM][KEPT_PHASE_NUM];		// reached the driver
++	int										handedOut[KEPT_NUM];				// answered with a kept object
++	int										notKept;							// pipelines with a part from outside
++	float									madeMilliseconds[KEPT_PHASE_NUM];
++	int										lastPlayFrame = -1;
++	float									lastPlayFrameMilliseconds = 0.0f;
++	float									worstPlayFrameMilliseconds = 0.0f;
++} keeper;
++
++/*
++========================
++Keeper_Digest
++
++MurmurHash3 x64 128 ( Austin Appleby, public domain ): a shader is known by 128 bits of its bytes, its size and its entry
++========================
++*/
++static ID_INLINE uint64 Keeper_Rotl64( uint64 x, int r )
++{
++	return ( x << r ) | ( x >> ( 64 - r ) );
++}
++
++static ID_INLINE uint64 Keeper_Fmix64( uint64 k )
++{
++	k ^= k >> 33;
++	k *= 0xff51afd7ed558ccdULL;
++	k ^= k >> 33;
++	k *= 0xc4ceb9fe1a85ec53ULL;
++	k ^= k >> 33;
++	return k;
++}
++
++static void Keeper_Digest( const void* data, const size_t size, uint64 out[2] )
++{
++	const byte* bytes = ( const byte* )data;
++	const size_t blocks = size / 16;
++	const uint64 c1 = 0x87c37b91114253d5ULL;
++	const uint64 c2 = 0x4cf5ad432745937fULL;
++	uint64 h1 = 0x9e3779b97f4a7c15ULL;
++	uint64 h2 = 0x9e3779b97f4a7c15ULL;
++
++	for( size_t i = 0; i < blocks; i++ )
++	{
++		uint64 k1, k2;
++		memcpy( &k1, bytes + i * 16, 8 );
++		memcpy( &k2, bytes + i * 16 + 8, 8 );
++		k1 *= c1;
++		k1 = Keeper_Rotl64( k1, 31 );
++		k1 *= c2;
++		h1 ^= k1;
++		h1 = Keeper_Rotl64( h1, 27 );
++		h1 += h2;
++		h1 = h1 * 5 + 0x52dce729;
++		k2 *= c2;
++		k2 = Keeper_Rotl64( k2, 33 );
++		k2 *= c1;
++		h2 ^= k2;
++		h2 = Keeper_Rotl64( h2, 31 );
++		h2 += h1;
++		h2 = h2 * 5 + 0x38495ab5;
++	}
++
++	const byte* tail = bytes + blocks * 16;
++	uint64 k1 = 0;
++	uint64 k2 = 0;
++	for( size_t i = size & 15; i > 8; i-- )
++	{
++		k2 ^= ( uint64 )tail[i - 1] << ( ( i - 9 ) * 8 );
++	}
++	if( ( size & 15 ) > 8 )
++	{
++		k2 *= c2;
++		k2 = Keeper_Rotl64( k2, 33 );
++		k2 *= c1;
++		h2 ^= k2;
++	}
++	for( size_t i = Min( size & 15, ( size_t )8 ); i > 0; i-- )
++	{
++		k1 ^= ( uint64 )tail[i - 1] << ( ( i - 1 ) * 8 );
++	}
++	if( ( size & 15 ) > 0 )
++	{
++		k1 *= c1;
++		k1 = Keeper_Rotl64( k1, 31 );
++		k1 *= c2;
++		h1 ^= k1;
++	}
++
++	h1 ^= size;
++	h2 ^= size;
++	h1 += h2;
++	h2 += h1;
++	h1 = Keeper_Fmix64( h1 );
++	h2 = Keeper_Fmix64( h2 );
++	h1 += h2;
++	h2 += h1;
++	out[0] = h1;
++	out[1] = h2;
++}
++
++/*
++========================
++keeperWriter_t, keeperReader_t
++
++Content goes into bytes field by field, in a fixed order and width: the structs' own bytes have padding in them
++========================
++*/
++struct keeperWriter_t
++{
++	idList<byte>&	bytes;
++
++	keeperWriter_t( idList<byte>& _bytes ) : bytes( _bytes )
++	{
++		bytes.SetGranularity( 256 );
++	}
++	void U8( const uint32 v )
++	{
++		bytes.Append( ( byte )v );
++	}
++	void U32( const uint32 v )
++	{
++		for( int i = 0; i < 4; i++ )
++		{
++			bytes.Append( ( byte )( v >> ( i * 8 ) ) );
++		}
++	}
++	void F32( const float v )
++	{
++		uint32 bits;
++		memcpy( &bits, &v, sizeof( bits ) );
++		U32( bits );
++	}
++	void Raw( const void* data, const int size )
++	{
++		for( int i = 0; i < size; i++ )
++		{
++			bytes.Append( ( ( const byte* )data )[i] );
++		}
++	}
++	void Str( const char* text )
++	{
++		const int length = ( int )strlen( text );
++		U32( length );
++		Raw( text, length );
++	}
++};
++
++struct keeperReader_t
++{
++	const byte*		data;
++	int				size;
++	int				at;
++	bool			good;
++
++	keeperReader_t( const idList<byte>& bytes ) : data( bytes.Ptr() ), size( bytes.Num() ), at( 0 ), good( true )
++	{
++	}
++	uint32 U8()
++	{
++		if( at + 1 > size )
++		{
++			good = false;
++			return 0;
++		}
++		return data[at++];
++	}
++	uint32 U32()
++	{
++		if( at + 4 > size )
++		{
++			good = false;
++			at = size;
++			return 0;
++		}
++		uint32 v = 0;
++		for( int i = 0; i < 4; i++ )
++		{
++			v |= ( uint32 )data[at++] << ( i * 8 );
++		}
++		return v;
++	}
++	float F32()
++	{
++		const uint32 bits = U32();
++		float v;
++		memcpy( &v, &bits, sizeof( v ) );
++		return v;
++	}
++	void Raw( void* out, const int count )
++	{
++		if( count < 0 || at + count > size )
++		{
++			good = false;
++			at = size;
++			memset( out, 0, Max( count, 0 ) );
++			return;
++		}
++		memcpy( out, data + at, count );
++		at += count;
++	}
++	bool Str( idStr& text )
++	{
++		const int length = ( int )U32();
++		if( !good || length < 0 || length > 4096 || at + length > size )
++		{
++			good = false;
++			return false;
++		}
++		text.Clear();
++		text.Append( ( const char* )( data + at ), length );
++		at += length;
++		return true;
++	}
++	bool Done() const
++	{
++		return good && at == size;
++	}
++};
++
++/*
++========================
++the content of the parts and of a graphics pipeline, written and read back
++========================
++*/
++static void Keeper_WriteInputLayout( keeperWriter_t& w, const nvrhi::VertexAttributeDesc* attributes, const uint32_t count )
++{
++	w.U32( count );
++	for( uint32_t i = 0; i < count; i++ )
++	{
++		const nvrhi::VertexAttributeDesc& a = attributes[i];
++		w.Str( a.name.c_str() );
++		w.U32( ( uint32 )a.format );
++		w.U32( a.arraySize );
++		w.U32( a.bufferIndex );
++		w.U32( a.offset );
++		w.U32( a.elementStride );
++		w.U8( a.isInstanced );
++	}
++}
++
++static bool Keeper_ReadInputLayout( keeperReader_t& r, idList<nvrhi::VertexAttributeDesc>& attributes )
++{
++	const uint32 count = r.U32();
++	if( !r.good || count > nvrhi::c_MaxVertexAttributes )
++	{
++		return false;
++	}
++	for( uint32 i = 0; i < count; i++ )
++	{
++		nvrhi::VertexAttributeDesc a;
++		idStr name;
++		if( !r.Str( name ) )
++		{
++			return false;
++		}
++		a.name = name.c_str();
++		a.format = ( nvrhi::Format )r.U32();
++		a.arraySize = r.U32();
++		a.bufferIndex = r.U32();
++		a.offset = r.U32();
++		a.elementStride = r.U32();
++		a.isInstanced = r.U8() != 0;
++		attributes.Append( a );
++	}
++	return r.Done();
++}
++
++static void Keeper_WriteLayoutItem( keeperWriter_t& w, const nvrhi::BindingLayoutItem& item )
++{
++	w.U32( item.slot );
++	w.U8( ( uint32 )item.type );
++	w.U32( item.size );
++}
++
++static nvrhi::BindingLayoutItem Keeper_ReadLayoutItem( keeperReader_t& r )
++{
++	nvrhi::BindingLayoutItem item = {};
++	item.slot = r.U32();
++	item.type = ( nvrhi::ResourceType )r.U8();
++	item.size = ( uint16_t )r.U32();
++	return item;
++}
++
++static void Keeper_WriteBindingLayout( keeperWriter_t& w, const nvrhi::BindingLayoutDesc& desc )
++{
++	w.U8( 'L' );
++	w.U32( ( uint32 )desc.visibility );
++	w.U32( desc.registerSpace );
++	w.U8( desc.registerSpaceIsDescriptorSet );
++	w.U32( ( uint32 )desc.bindings.size() );
++	for( const nvrhi::BindingLayoutItem& item : desc.bindings )
++	{
++		Keeper_WriteLayoutItem( w, item );
++	}
++	w.U32( desc.bindingOffsets.shaderResource );
++	w.U32( desc.bindingOffsets.sampler );
++	w.U32( desc.bindingOffsets.constantBuffer );
++	w.U32( desc.bindingOffsets.unorderedAccess );
++}
++
++static void Keeper_WriteBindlessLayout( keeperWriter_t& w, const nvrhi::BindlessLayoutDesc& desc )
++{
++	w.U8( 'B' );
++	w.U32( ( uint32 )desc.visibility );
++	w.U32( desc.firstSlot );
++	w.U32( desc.maxCapacity );
++	w.U32( ( uint32 )desc.registerSpaces.size() );
++	for( const nvrhi::BindingLayoutItem& item : desc.registerSpaces )
++	{
++		Keeper_WriteLayoutItem( w, item );
++	}
++}
++
++// makes the layout a key describes; NULL where the key is not this build's or the device refuses it
++static nvrhi::BindingLayoutHandle Keeper_MakeLayout( nvrhi::IDevice* device, const idList<byte>& key )
++{
++	keeperReader_t r( key );
++	const uint32 kind = r.U8();
++	if( kind == 'L' )
++	{
++		nvrhi::BindingLayoutDesc desc;
++		desc.visibility = ( nvrhi::ShaderType )r.U32();
++		desc.registerSpace = r.U32();
++		desc.registerSpaceIsDescriptorSet = r.U8() != 0;
++		const uint32 count = r.U32();
++		if( !r.good || count > nvrhi::c_MaxBindingsPerLayout )
++		{
++			return nullptr;
++		}
++		for( uint32 i = 0; i < count; i++ )
++		{
++			desc.bindings.push_back( Keeper_ReadLayoutItem( r ) );
++		}
++		desc.bindingOffsets.shaderResource = r.U32();
++		desc.bindingOffsets.sampler = r.U32();
++		desc.bindingOffsets.constantBuffer = r.U32();
++		desc.bindingOffsets.unorderedAccess = r.U32();
++		return r.Done() ? device->createBindingLayout( desc ) : nullptr;
++	}
++	if( kind == 'B' )
++	{
++		nvrhi::BindlessLayoutDesc desc;
++		desc.visibility = ( nvrhi::ShaderType )r.U32();
++		desc.firstSlot = r.U32();
++		desc.maxCapacity = r.U32();
++		const uint32 count = r.U32();
++		if( !r.good || count > 16 )
++		{
++			return nullptr;
++		}
++		for( uint32 i = 0; i < count; i++ )
++		{
++			desc.registerSpaces.push_back( Keeper_ReadLayoutItem( r ) );
++		}
++		return r.Done() ? device->createBindlessLayout( desc ) : nullptr;
++	}
++	return nullptr;
++}
++
++static void Keeper_WriteStencilOp( keeperWriter_t& w, const nvrhi::DepthStencilState::StencilOpDesc& op )
++{
++	w.U8( ( uint32 )op.failOp );
++	w.U8( ( uint32 )op.depthFailOp );
++	w.U8( ( uint32 )op.passOp );
++	w.U8( ( uint32 )op.stencilFunc );
++}
++
++static void Keeper_ReadStencilOp( keeperReader_t& r, nvrhi::DepthStencilState::StencilOpDesc& op )
++{
++	op.failOp = ( nvrhi::StencilOp )r.U8();
++	op.depthFailOp = ( nvrhi::StencilOp )r.U8();
++	op.passOp = ( nvrhi::StencilOp )r.U8();
++	op.stencilFunc = ( nvrhi::ComparisonFunc )r.U8();
++}
++
++// everything of a graphics pipeline but its shaders and layouts: the primitive, the render state, and of the framebuffer what
++// a pipeline is made for ( its formats and sample count: FramebufferInfo, and whether it has a shading rate attachment )
++static void Keeper_WriteGraphicsState( keeperWriter_t& w, const nvrhi::GraphicsPipelineDesc& desc, const nvrhi::FramebufferInfo& fb, const bool shadingRateAttachment )
++{
++	w.U8( ( uint32 )desc.primType );
++	w.U32( desc.patchControlPoints );
++
++	const nvrhi::BlendState& blend = desc.renderState.blendState;
++	for( uint32_t i = 0; i < nvrhi::c_MaxRenderTargets; i++ )
++	{
++		const nvrhi::BlendState::RenderTarget& t = blend.targets[i];
++		w.U8( t.blendEnable );
++		w.U8( ( uint32 )t.srcBlend );
++		w.U8( ( uint32 )t.destBlend );
++		w.U8( ( uint32 )t.blendOp );
++		w.U8( ( uint32 )t.srcBlendAlpha );
++		w.U8( ( uint32 )t.destBlendAlpha );
++		w.U8( ( uint32 )t.blendOpAlpha );
++		w.U8( ( uint32 )t.colorWriteMask );
++	}
++	w.U8( blend.alphaToCoverageEnable );
++
++	const nvrhi::DepthStencilState& ds = desc.renderState.depthStencilState;
++	w.U8( ds.depthTestEnable );
++	w.U8( ds.depthWriteEnable );
++	w.U8( ( uint32 )ds.depthFunc );
++	w.U8( ds.stencilEnable );
++	w.U8( ds.stencilReadMask );
++	w.U8( ds.stencilWriteMask );
++	w.U8( ds.stencilRefValue );
++	w.U8( ds.dynamicStencilRef );
++	Keeper_WriteStencilOp( w, ds.frontFaceStencil );
++	Keeper_WriteStencilOp( w, ds.backFaceStencil );
++
++	const nvrhi::RasterState& raster = desc.renderState.rasterState;
++	w.U8( ( uint32 )raster.fillMode );
++	w.U8( ( uint32 )raster.cullMode );
++	w.U8( raster.frontCounterClockwise );
++	w.U8( raster.depthClipEnable );
++	w.U8( raster.scissorEnable );
++	w.U8( raster.multisampleEnable );
++	w.U8( raster.antialiasedLineEnable );
++	w.U32( ( uint32 )raster.depthBias );
++	w.F32( raster.depthBiasClamp );
++	w.F32( raster.slopeScaledDepthBias );
++	w.U8( raster.forcedSampleCount );
++	w.U8( raster.programmableSamplePositionsEnable );
++	w.U8( raster.conservativeRasterEnable );
++	w.U8( raster.quadFillEnable );
++	w.Raw( raster.samplePositionsX, sizeof( raster.samplePositionsX ) );
++	w.Raw( raster.samplePositionsY, sizeof( raster.samplePositionsY ) );
++
++	const nvrhi::SinglePassStereoState& stereo = desc.renderState.singlePassStereo;
++	w.U8( stereo.enabled );
++	w.U8( stereo.independentViewportMask );
++	w.U32( stereo.renderTargetIndexOffset );
++
++	const nvrhi::VariableRateShadingState& rate = desc.shadingRateState;
++	w.U8( rate.enabled );
++	w.U8( ( uint32 )rate.shadingRate );
++	w.U8( ( uint32 )rate.pipelinePrimitiveCombiner );
++	w.U8( ( uint32 )rate.imageCombiner );
++
++	w.U32( ( uint32 )fb.colorFormats.size() );
++	for( const nvrhi::Format format : fb.colorFormats )
++	{
++		w.U32( ( uint32 )format );
++	}
++	w.U32( ( uint32 )fb.depthFormat );
++	w.U32( fb.sampleCount );
++	w.U32( fb.sampleQuality );
++	w.U8( shadingRateAttachment );
++}
++
++static bool Keeper_ReadGraphicsState( const idList<byte>& state, nvrhi::GraphicsPipelineDesc& desc, nvrhi::FramebufferInfo& fb, bool& shadingRateAttachment )
++{
++	keeperReader_t r( state );
++	desc.primType = ( nvrhi::PrimitiveType )r.U8();
++	desc.patchControlPoints = r.U32();
++
++	nvrhi::BlendState& blend = desc.renderState.blendState;
++	for( uint32_t i = 0; i < nvrhi::c_MaxRenderTargets; i++ )
++	{
++		nvrhi::BlendState::RenderTarget& t = blend.targets[i];
++		t.blendEnable = r.U8() != 0;
++		t.srcBlend = ( nvrhi::BlendFactor )r.U8();
++		t.destBlend = ( nvrhi::BlendFactor )r.U8();
++		t.blendOp = ( nvrhi::BlendOp )r.U8();
++		t.srcBlendAlpha = ( nvrhi::BlendFactor )r.U8();
++		t.destBlendAlpha = ( nvrhi::BlendFactor )r.U8();
++		t.blendOpAlpha = ( nvrhi::BlendOp )r.U8();
++		t.colorWriteMask = ( nvrhi::ColorMask )r.U8();
++	}
++	blend.alphaToCoverageEnable = r.U8() != 0;
++
++	nvrhi::DepthStencilState& ds = desc.renderState.depthStencilState;
++	ds.depthTestEnable = r.U8() != 0;
++	ds.depthWriteEnable = r.U8() != 0;
++	ds.depthFunc = ( nvrhi::ComparisonFunc )r.U8();
++	ds.stencilEnable = r.U8() != 0;
++	ds.stencilReadMask = ( uint8_t )r.U8();
++	ds.stencilWriteMask = ( uint8_t )r.U8();
++	ds.stencilRefValue = ( uint8_t )r.U8();
++	ds.dynamicStencilRef = r.U8() != 0;
++	Keeper_ReadStencilOp( r, ds.frontFaceStencil );
++	Keeper_ReadStencilOp( r, ds.backFaceStencil );
++
++	nvrhi::RasterState& raster = desc.renderState.rasterState;
++	raster.fillMode = ( nvrhi::RasterFillMode )r.U8();
++	raster.cullMode = ( nvrhi::RasterCullMode )r.U8();
++	raster.frontCounterClockwise = r.U8() != 0;
++	raster.depthClipEnable = r.U8() != 0;
++	raster.scissorEnable = r.U8() != 0;
++	raster.multisampleEnable = r.U8() != 0;
++	raster.antialiasedLineEnable = r.U8() != 0;
++	raster.depthBias = ( int )r.U32();
++	raster.depthBiasClamp = r.F32();
++	raster.slopeScaledDepthBias = r.F32();
++	raster.forcedSampleCount = ( uint8_t )r.U8();
++	raster.programmableSamplePositionsEnable = r.U8() != 0;
++	raster.conservativeRasterEnable = r.U8() != 0;
++	raster.quadFillEnable = r.U8() != 0;
++	r.Raw( raster.samplePositionsX, sizeof( raster.samplePositionsX ) );
++	r.Raw( raster.samplePositionsY, sizeof( raster.samplePositionsY ) );
++
++	nvrhi::SinglePassStereoState& stereo = desc.renderState.singlePassStereo;
++	stereo.enabled = r.U8() != 0;
++	stereo.independentViewportMask = r.U8() != 0;
++	stereo.renderTargetIndexOffset = ( uint16_t )r.U32();
++
++	nvrhi::VariableRateShadingState& rate = desc.shadingRateState;
++	rate.enabled = r.U8() != 0;
++	rate.shadingRate = ( nvrhi::VariableShadingRate )r.U8();
++	rate.pipelinePrimitiveCombiner = ( nvrhi::ShadingRateCombiner )r.U8();
++	rate.imageCombiner = ( nvrhi::ShadingRateCombiner )r.U8();
++
++	const uint32 colors = r.U32();
++	if( !r.good || colors > nvrhi::c_MaxRenderTargets )
++	{
++		return false;
++	}
++	for( uint32 i = 0; i < colors; i++ )
++	{
++		fb.colorFormats.push_back( ( nvrhi::Format )r.U32() );
++	}
++	fb.depthFormat = ( nvrhi::Format )r.U32();
++	fb.sampleCount = r.U32();
++	fb.sampleQuality = r.U32();
++	shadingRateAttachment = r.U8() != 0;
++	return r.Done();
++}
++
++/*
++========================
++the tables
++========================
++*/
++static int Keeper_HashBytes( const idList<byte>& bytes, int seed )
++{
++	// FNV-1a over the content
++	uint32 h = 2166136261u ^ ( uint32 )seed;
++	for( int i = 0; i < bytes.Num(); i++ )
++	{
++		h = ( h ^ bytes[i] ) * 16777619u;
++	}
++	return ( int )( h & 0x7fffffff );
++}
++
++static bool Keeper_SameBytes( const idList<byte>& a, const idList<byte>& b )
++{
++	return a.Num() == b.Num() && ( a.Num() == 0 || memcmp( a.Ptr(), b.Ptr(), a.Num() ) == 0 );
++}
++
++static int Keeper_FindPart( const int kind, const idList<byte>& key )
++{
++	const int h = Keeper_HashBytes( key, kind );
++	for( int i = keeper.partHash[kind].First( h ); i != -1; i = keeper.partHash[kind].Next( i ) )
++	{
++		if( Keeper_SameBytes( keeper.parts[kind][i].key, key ) )
++		{
++			return i;
++		}
++	}
++	return -1;
++}
++
++static int Keeper_AddPart( const int kind, const idList<byte>& key, const char* label )
++{
++	keeper.parts[kind].SetGranularity( 256 );
++	keptPart_t& part = keeper.parts[kind].Alloc();
++	part.key = key;
++	part.label = label;
++	const int index = keeper.parts[kind].Num() - 1;
++	keeper.partHash[kind].Add( Keeper_HashBytes( key, kind ), index );
++	return index;
++}
++
++static int Keeper_PointerKey( const void* pointer )
++{
++	return ( int )( ( ( uintptr_t )pointer >> 4 ) & 0x7fffffff );
++}
++
++static void Keeper_AddPointer( const void* pointer, const int kind, const int index )
++{
++	keeper.pointers.SetGranularity( 1024 );
++	const keptPointer_t entry = { pointer, kind, index };
++	keeper.pointerHash.Add( Keeper_PointerKey( pointer ), keeper.pointers.Append( entry ) );
++}
++
++// the place of a kept object of this kind: -1 for NULL, -2 for an object that did not come from here
++static int Keeper_FindPointer( const void* pointer, const int kind )
++{
++	if( pointer == NULL )
++	{
++		return -1;
++	}
++	for( int i = keeper.pointerHash.First( Keeper_PointerKey( pointer ) ); i != -1; i = keeper.pointerHash.Next( i ) )
++	{
++		if( keeper.pointers[i].pointer == pointer && keeper.pointers[i].kind == kind )
++		{
++			return keeper.pointers[i].index;
++		}
++	}
++	return -2;
++}
++
++static int Keeper_PipelineHash( const keptPipeline_t& p )
++{
++	uint32 h = ( uint32 )Keeper_HashBytes( p.state, p.compute ? 7 : 3 );
++	for( int i = 0; i < 5; i++ )
++	{
++		h = ( h ^ ( uint32 )( p.shaders[i] + 2 ) ) * 16777619u;
++	}
++	h = ( h ^ ( uint32 )( p.inputLayout + 2 ) ) * 16777619u;
++	for( int i = 0; i < p.numLayouts; i++ )
++	{
++		h = ( h ^ ( uint32 )( p.layouts[i] + 2 ) ) * 16777619u;
++	}
++	return ( int )( h & 0x7fffffff );
++}
++
++static bool Keeper_SamePipeline( const keptPipeline_t& a, const keptPipeline_t& b )
++{
++	if( a.compute != b.compute || a.inputLayout != b.inputLayout || a.numLayouts != b.numLayouts )
++	{
++		return false;
++	}
++	for( int i = 0; i < 5; i++ )
++	{
++		if( a.shaders[i] != b.shaders[i] )
++		{
++			return false;
++		}
++	}
++	for( int i = 0; i < a.numLayouts; i++ )
++	{
++		if( a.layouts[i] != b.layouts[i] )
++		{
++			return false;
++		}
++	}
++	return Keeper_SameBytes( a.state, b.state );
++}
++
++static int Keeper_FindPipeline( const keptPipeline_t& probe )
++{
++	const int h = Keeper_PipelineHash( probe );
++	for( int i = keeper.pipelineHash.First( h ); i != -1; i = keeper.pipelineHash.Next( i ) )
++	{
++		if( Keeper_SamePipeline( keeper.pipelines[i], probe ) )
++		{
++			return i;
++		}
++	}
++	return -1;
++}
++
++static int Keeper_AddPipeline( const keptPipeline_t& probe )
++{
++	keeper.pipelines.SetGranularity( 256 );
++	const int index = keeper.pipelines.Append( probe );
++	keeper.pipelineHash.Add( Keeper_PipelineHash( probe ), index );
++	return index;
++}
++
++/*
++========================
++Keeper_Phase, Keeper_Made
++
++every object the driver was asked for is counted here, and printed where r_pipelineReport asks
++========================
++*/
++static keptPhase_t Keeper_Phase()
++{
++	if( pipelineKeeper.IsWarmingUp() )
++	{
++		return KEPT_PHASE_WARMUP;
++	}
++	// levelReadyFrame is past every frame while a level loads; before the first level's load ended there is no play either
++	// ( the engine's start ends a "level load" of its own, with no level: RenderSystem_init.cpp )
++	return ( !keeper.levelLoaded || tr.levelReadyFrame > tr.frameCount ) ? KEPT_PHASE_LOAD : KEPT_PHASE_PLAY;
++}
++
++static void Keeper_Made( const int kind, const uint64 startMicroSec, const char* label )
++{
++	const float milliseconds = ( Sys_Microseconds() - startMicroSec ) * 0.001f;
++	const keptPhase_t phase = Keeper_Phase();
++	keeper.made[kind][phase]++;
++	keeper.madeMilliseconds[phase] += milliseconds;
++	if( phase == KEPT_PHASE_PLAY )
++	{
++		if( keeper.lastPlayFrame != idLib::frameNumber )
++		{
++			keeper.lastPlayFrame = idLib::frameNumber;
++			keeper.lastPlayFrameMilliseconds = 0.0f;
++		}
++		keeper.lastPlayFrameMilliseconds += milliseconds;
++		keeper.worstPlayFrameMilliseconds = Max( keeper.worstPlayFrameMilliseconds, keeper.lastPlayFrameMilliseconds );
++	}
++	if( r_pipelineReport.GetInteger() >= 2 || ( r_pipelineReport.GetInteger() == 1 && phase == KEPT_PHASE_PLAY ) )
++	{
++		if( phase == KEPT_PHASE_PLAY )
++		{
++			common->Printf( "pipelines: frame %d, IN PLAY ( %d frames after the load ): a %s was made in %.2f ms: %s\n", idLib::frameNumber, tr.frameCount - tr.levelReadyFrame, keptKindNames[kind], milliseconds, label );
++		}
++		else
++		{
++			common->Printf( "pipelines: frame %d, %s: a %s was made in %.2f ms: %s\n", idLib::frameNumber, ( phase == KEPT_PHASE_WARMUP ) ? "warm-up" : "loading", keptKindNames[kind], milliseconds, label );
++		}
++	}
++}
++
++static idStr Keeper_FramebufferLabel( const nvrhi::FramebufferInfo& fb )
++{
++	idStr label;
++	for( const nvrhi::Format format : fb.colorFormats )
++	{
++		label += va( "%s ", nvrhi::utils::FormatToString( format ) );
++	}
++	if( fb.depthFormat != nvrhi::Format::UNKNOWN )
++	{
++		label += va( "depth %s ", nvrhi::utils::FormatToString( fb.depthFormat ) );
++	}
++	label += va( "x%u", fb.sampleCount );
++	return label;
++}
++
++static const char* Keeper_PartLabel( const int kind, const int index )
++{
++	return ( index >= 0 ) ? keeper.parts[kind][index].label.c_str() : "-";
++}
++
++static idStr Keeper_PipelineLabel( const keptPipeline_t& p )
++{
++	if( p.compute )
++	{
++		return va( "cs %s", Keeper_PartLabel( KEPT_SHADER, p.shaders[0] ) );
++	}
++	nvrhi::GraphicsPipelineDesc desc;
++	nvrhi::FramebufferInfo fb;
++	bool shadingRateAttachment = false;
++	Keeper_ReadGraphicsState( p.state, desc, fb, shadingRateAttachment );
++	return va( "vs %s ps %s into %s", Keeper_PartLabel( KEPT_SHADER, p.shaders[0] ), Keeper_PartLabel( KEPT_SHADER, p.shaders[4] ), Keeper_FramebufferLabel( fb ).c_str() );
++}
++
++/*
++========================
++idPipelineKeeperDevice
++
++The device the engine draws through. Every call goes on to the real device; of the six kept kinds the same content is
++answered with the object of the first call
++========================
++*/
++class idPipelineKeeperDevice : public nvrhi::RefCounter<nvrhi::IDevice>
++{
++public:
++	idPipelineKeeperDevice( nvrhi::IDevice* _inner ) : inner( _inner )
++	{
++	}
++	~idPipelineKeeperDevice() override
++	{
++		// what is kept belongs to the inner device and goes before it
++		pipelineKeeper.Shutdown();
++		keeper.inner = NULL;
++	}
++
++	nvrhi::Object getNativeObject( nvrhi::ObjectType objectType ) override
++	{
++		return inner->getNativeObject( objectType );
++	}
++
++	// ---- the kept kinds ----
++	nvrhi::ShaderHandle createShader( const nvrhi::ShaderDesc& d, const void* binary, size_t binarySize ) override;
++	nvrhi::InputLayoutHandle createInputLayout( const nvrhi::VertexAttributeDesc* d, uint32_t attributeCount, nvrhi::IShader* vertexShader ) override;
++	nvrhi::BindingLayoutHandle createBindingLayout( const nvrhi::BindingLayoutDesc& desc ) override;
++	nvrhi::BindingLayoutHandle createBindlessLayout( const nvrhi::BindlessLayoutDesc& desc ) override;
++	nvrhi::GraphicsPipelineHandle createGraphicsPipeline( const nvrhi::GraphicsPipelineDesc& desc, nvrhi::IFramebuffer* fb ) override;
++	nvrhi::ComputePipelineHandle createComputePipeline( const nvrhi::ComputePipelineDesc& desc ) override;
++
++	// ---- made as before, and counted ----
++	nvrhi::ShaderHandle createShaderSpecialization( nvrhi::IShader* baseShader, const nvrhi::ShaderSpecialization* constants, uint32_t numConstants ) override
++	{
++		const uint64 start = Sys_Microseconds();
++		nvrhi::ShaderHandle shader = inner->createShaderSpecialization( baseShader, constants, numConstants );
++		Keeper_Made( KEPT_OTHER, start, "a shader specialisation" );
++		return shader;
++	}
++	nvrhi::MeshletPipelineHandle createMeshletPipeline( const nvrhi::MeshletPipelineDesc& desc, nvrhi::IFramebuffer* fb ) override
++	{
++		const uint64 start = Sys_Microseconds();
++		nvrhi::MeshletPipelineHandle pipeline = inner->createMeshletPipeline( desc, fb );
++		Keeper_Made( KEPT_OTHER, start, "a meshlet pipeline" );
++		return pipeline;
++	}
++	nvrhi::rt::PipelineHandle createRayTracingPipeline( const nvrhi::rt::PipelineDesc& desc ) override
++	{
++		const uint64 start = Sys_Microseconds();
++		nvrhi::rt::PipelineHandle pipeline = inner->createRayTracingPipeline( desc );
++		Keeper_Made( KEPT_OTHER, start, "a ray tracing pipeline" );
++		return pipeline;
++	}
++
++	// ---- handed on ----
++	nvrhi::HeapHandle createHeap( const nvrhi::HeapDesc& d ) override
++	{
++		return inner->createHeap( d );
++	}
++	nvrhi::TextureHandle createTexture( const nvrhi::TextureDesc& d ) override
++	{
++		return inner->createTexture( d );
++	}
++	nvrhi::MemoryRequirements getTextureMemoryRequirements( nvrhi::ITexture* texture ) override
++	{
++		return inner->getTextureMemoryRequirements( texture );
++	}
++	bool bindTextureMemory( nvrhi::ITexture* texture, nvrhi::IHeap* heap, uint64_t offset ) override
++	{
++		return inner->bindTextureMemory( texture, heap, offset );
++	}
++	nvrhi::TextureHandle createHandleForNativeTexture( nvrhi::ObjectType objectType, nvrhi::Object texture, const nvrhi::TextureDesc& desc ) override
++	{
++		return inner->createHandleForNativeTexture( objectType, texture, desc );
++	}
++	nvrhi::StagingTextureHandle createStagingTexture( const nvrhi::TextureDesc& d, nvrhi::CpuAccessMode cpuAccess ) override
++	{
++		return inner->createStagingTexture( d, cpuAccess );
++	}
++	void* mapStagingTexture( nvrhi::IStagingTexture* tex, const nvrhi::TextureSlice& slice, nvrhi::CpuAccessMode cpuAccess, size_t* outRowPitch ) override
++	{
++		return inner->mapStagingTexture( tex, slice, cpuAccess, outRowPitch );
++	}
++	void unmapStagingTexture( nvrhi::IStagingTexture* tex ) override
++	{
++		inner->unmapStagingTexture( tex );
++	}
++	void getTextureTiling( nvrhi::ITexture* texture, uint32_t* numTiles, nvrhi::PackedMipDesc* desc, nvrhi::TileShape* tileShape, uint32_t* subresourceTilingsNum, nvrhi::SubresourceTiling* subresourceTilings ) override
++	{
++		inner->getTextureTiling( texture, numTiles, desc, tileShape, subresourceTilingsNum, subresourceTilings );
++	}
++	void updateTextureTileMappings( nvrhi::ITexture* texture, const nvrhi::TextureTilesMapping* tileMappings, uint32_t numTileMappings, nvrhi::CommandQueue executionQueue ) override
++	{
++		inner->updateTextureTileMappings( texture, tileMappings, numTileMappings, executionQueue );
++	}
++	nvrhi::BufferHandle createBuffer( const nvrhi::BufferDesc& d ) override
++	{
++		return inner->createBuffer( d );
++	}
++	void* mapBuffer( nvrhi::IBuffer* buffer, nvrhi::CpuAccessMode cpuAccess, nvrhi::BufferRange range ) override
++	{
++		return inner->mapBuffer( buffer, cpuAccess, range );
++	}
++	void unmapBuffer( nvrhi::IBuffer* buffer ) override
++	{
++		inner->unmapBuffer( buffer );
++	}
++	nvrhi::MemoryRequirements getBufferMemoryRequirements( nvrhi::IBuffer* buffer ) override
++	{
++		return inner->getBufferMemoryRequirements( buffer );
++	}
++	bool bindBufferMemory( nvrhi::IBuffer* buffer, nvrhi::IHeap* heap, uint64_t offset ) override
++	{
++		return inner->bindBufferMemory( buffer, heap, offset );
++	}
++	nvrhi::BufferHandle createHandleForNativeBuffer( nvrhi::ObjectType objectType, nvrhi::Object buffer, const nvrhi::BufferDesc& desc ) override
++	{
++		return inner->createHandleForNativeBuffer( objectType, buffer, desc );
++	}
++	nvrhi::ShaderLibraryHandle createShaderLibrary( const void* binary, size_t binarySize ) override
++	{
++		return inner->createShaderLibrary( binary, binarySize );
++	}
++	nvrhi::SamplerHandle createSampler( const nvrhi::SamplerDesc& d ) override
++	{
++		return inner->createSampler( d );
++	}
++	nvrhi::EventQueryHandle createEventQuery() override
++	{
++		return inner->createEventQuery();
++	}
++	void setEventQuery( nvrhi::IEventQuery* query, nvrhi::CommandQueue queue ) override
++	{
++		inner->setEventQuery( query, queue );
++	}
++	bool pollEventQuery( nvrhi::IEventQuery* query ) override
++	{
++		return inner->pollEventQuery( query );
++	}
++	void waitEventQuery( nvrhi::IEventQuery* query ) override
++	{
++		inner->waitEventQuery( query );
++	}
++	void resetEventQuery( nvrhi::IEventQuery* query ) override
++	{
++		inner->resetEventQuery( query );
++	}
++	nvrhi::TimerQueryHandle createTimerQuery() override
++	{
++		return inner->createTimerQuery();
++	}
++	bool pollTimerQuery( nvrhi::ITimerQuery* query ) override
++	{
++		return inner->pollTimerQuery( query );
++	}
++	float getTimerQueryTime( nvrhi::ITimerQuery* query ) override
++	{
++		return inner->getTimerQueryTime( query );
++	}
++	void resetTimerQuery( nvrhi::ITimerQuery* query ) override
++	{
++		inner->resetTimerQuery( query );
++	}
++	nvrhi::GraphicsAPI getGraphicsAPI() override
++	{
++		return inner->getGraphicsAPI();
++	}
++	nvrhi::FramebufferHandle createFramebuffer( const nvrhi::FramebufferDesc& desc ) override
++	{
++		return inner->createFramebuffer( desc );
++	}
++	nvrhi::BindingSetHandle createBindingSet( const nvrhi::BindingSetDesc& desc, nvrhi::IBindingLayout* layout ) override
++	{
++		return inner->createBindingSet( desc, layout );
++	}
++	nvrhi::DescriptorTableHandle createDescriptorTable( nvrhi::IBindingLayout* layout ) override
++	{
++		return inner->createDescriptorTable( layout );
++	}
++	void resizeDescriptorTable( nvrhi::IDescriptorTable* descriptorTable, uint32_t newSize, bool keepContents ) override
++	{
++		inner->resizeDescriptorTable( descriptorTable, newSize, keepContents );
++	}
++	bool writeDescriptorTable( nvrhi::IDescriptorTable* descriptorTable, const nvrhi::BindingSetItem& item ) override
++	{
++		return inner->writeDescriptorTable( descriptorTable, item );
++	}
++	nvrhi::rt::OpacityMicromapHandle createOpacityMicromap( const nvrhi::rt::OpacityMicromapDesc& desc ) override
++	{
++		return inner->createOpacityMicromap( desc );
++	}
++	nvrhi::rt::AccelStructHandle createAccelStruct( const nvrhi::rt::AccelStructDesc& desc ) override
++	{
++		return inner->createAccelStruct( desc );
++	}
++	nvrhi::MemoryRequirements getAccelStructMemoryRequirements( nvrhi::rt::IAccelStruct* as ) override
++	{
++		return inner->getAccelStructMemoryRequirements( as );
++	}
++	nvrhi::rt::cluster::OperationSizeInfo getClusterOperationSizeInfo( const nvrhi::rt::cluster::OperationParams& params ) override
++	{
++		return inner->getClusterOperationSizeInfo( params );
++	}
++	bool bindAccelStructMemory( nvrhi::rt::IAccelStruct* as, nvrhi::IHeap* heap, uint64_t offset ) override
++	{
++		return inner->bindAccelStructMemory( as, heap, offset );
++	}
++	nvrhi::CommandListHandle createCommandList( const nvrhi::CommandListParameters& params ) override
++	{
++		return inner->createCommandList( params );
++	}
++	uint64_t executeCommandLists( nvrhi::ICommandList* const* pCommandLists, size_t numCommandLists, nvrhi::CommandQueue executionQueue ) override
++	{
++		return inner->executeCommandLists( pCommandLists, numCommandLists, executionQueue );
++	}
++	void queueWaitForCommandList( nvrhi::CommandQueue waitQueue, nvrhi::CommandQueue executionQueue, uint64_t instance ) override
++	{
++		inner->queueWaitForCommandList( waitQueue, executionQueue, instance );
++	}
++	bool waitForIdle() override
++	{
++		return inner->waitForIdle();
++	}
++	void runGarbageCollection() override
++	{
++		inner->runGarbageCollection();
++	}
++	bool queryFeatureSupport( nvrhi::Feature feature, void* pInfo, size_t infoSize ) override
++	{
++		return inner->queryFeatureSupport( feature, pInfo, infoSize );
++	}
++	nvrhi::FormatSupport queryFormatSupport( nvrhi::Format format ) override
++	{
++		return inner->queryFormatSupport( format );
++	}
++	nvrhi::Object getNativeQueue( nvrhi::ObjectType objectType, nvrhi::CommandQueue queue ) override
++	{
++		return inner->getNativeQueue( objectType, queue );
++	}
++	nvrhi::IMessageCallback* getMessageCallback() override
++	{
++		return inner->getMessageCallback();
++	}
++	bool isAftermathEnabled() override
++	{
++		return inner->isAftermathEnabled();
++	}
++	nvrhi::AftermathCrashDumpHelper& getAftermathCrashDumpHelper() override
++	{
++		return inner->getAftermathCrashDumpHelper();
++	}
++
++private:
++	nvrhi::DeviceHandle		inner;
++};
++
++nvrhi::ShaderHandle idPipelineKeeperDevice::createShader( const nvrhi::ShaderDesc& d, const void* binary, size_t binarySize )
++{
++	// a shader with pointers in its description ( NVAPI's custom semantics ) is not one that content alone names
++	const bool keep = r_pipelineKeep.GetBool() && binary != NULL && binarySize > 0 && d.pCustomSemantics == NULL && d.pCoordinateSwizzling == NULL;
++	if( !keep )
++	{
++		const uint64 start = Sys_Microseconds();
++		nvrhi::ShaderHandle shader = inner->createShader( d, binary, binarySize );
++		Keeper_Made( KEPT_SHADER, start, d.debugName.c_str() );
++		return shader;
++	}
++
++	idList<byte> key;
++	keeperWriter_t w( key );
++	uint64 digest[2];
++	Keeper_Digest( binary, binarySize, digest );
++	w.U32( ( uint32 )d.shaderType );
++	w.Str( d.entryName.c_str() );
++	w.U32( ( uint32 )binarySize );
++	w.Raw( digest, sizeof( digest ) );
++	w.U32( ( uint32 )d.hlslExtensionsUAV );
++	w.U8( d.useSpecificShaderExt );
++	w.U32( ( uint32 )d.fastGSFlags );
++
++	idScopedCriticalSection lock( keeper.mutex );
++	int index = Keeper_FindPart( KEPT_SHADER, key );
++	if( index >= 0 && keeper.parts[KEPT_SHADER][index].object )
++	{
++		// not when the warm-up loads it: asked means by the engine
++		keeper.parts[KEPT_SHADER][index].asked = keeper.parts[KEPT_SHADER][index].asked || !pipelineKeeper.IsWarmingUp();
++		keeper.handedOut[KEPT_SHADER]++;
++		return static_cast<nvrhi::IShader*>( keeper.parts[KEPT_SHADER][index].object.Get() );
++	}
++	const uint64 start = Sys_Microseconds();
++	nvrhi::ShaderHandle shader = inner->createShader( d, binary, binarySize );
++	Keeper_Made( KEPT_SHADER, start, d.debugName.c_str() );
++	if( !shader )
++	{
++		return shader;
++	}
++	if( index < 0 )
++	{
++		index = Keeper_AddPart( KEPT_SHADER, key, d.debugName.c_str() );
++	}
++	keptPart_t& part = keeper.parts[KEPT_SHADER][index];
++	part.object = shader.Get();
++	part.label = d.debugName.c_str();
++	part.asked = part.asked || !pipelineKeeper.IsWarmingUp();
++	Keeper_AddPointer( shader.Get(), KEPT_SHADER, index );
++	return shader;
++}
++
++nvrhi::InputLayoutHandle idPipelineKeeperDevice::createInputLayout( const nvrhi::VertexAttributeDesc* d, uint32_t attributeCount, nvrhi::IShader* vertexShader )
++{
++	if( !r_pipelineKeep.GetBool() || attributeCount > nvrhi::c_MaxVertexAttributes )
++	{
++		const uint64 start = Sys_Microseconds();
++		nvrhi::InputLayoutHandle layout = inner->createInputLayout( d, attributeCount, vertexShader );
++		Keeper_Made( KEPT_INPUT_LAYOUT, start, "" );
++		return layout;
++	}
++
++	// the vertex shader is needed by D3D11 alone, and is no part of the content
++	idList<byte> key;
++	keeperWriter_t w( key );
++	Keeper_WriteInputLayout( w, d, attributeCount );
++
++	idScopedCriticalSection lock( keeper.mutex );
++	int index = Keeper_FindPart( KEPT_INPUT_LAYOUT, key );
++	if( index >= 0 && keeper.parts[KEPT_INPUT_LAYOUT][index].object )
++	{
++		keeper.parts[KEPT_INPUT_LAYOUT][index].asked = true;
++		keeper.handedOut[KEPT_INPUT_LAYOUT]++;
++		return static_cast<nvrhi::IInputLayout*>( keeper.parts[KEPT_INPUT_LAYOUT][index].object.Get() );
++	}
++	const idStr label = va( "%u attributes", attributeCount );
++	const uint64 start = Sys_Microseconds();
++	nvrhi::InputLayoutHandle layout = inner->createInputLayout( d, attributeCount, vertexShader );
++	Keeper_Made( KEPT_INPUT_LAYOUT, start, label.c_str() );
++	if( !layout )
++	{
++		return layout;
++	}
++	if( index < 0 )
++	{
++		index = Keeper_AddPart( KEPT_INPUT_LAYOUT, key, label.c_str() );
++	}
++	keeper.parts[KEPT_INPUT_LAYOUT][index].object = layout.Get();
++	keeper.parts[KEPT_INPUT_LAYOUT][index].asked = true;
++	Keeper_AddPointer( layout.Get(), KEPT_INPUT_LAYOUT, index );
++	return layout;
++}
++
++// a binding layout or a bindless one, by its key
++static nvrhi::BindingLayoutHandle Keeper_Layout( nvrhi::IDevice* inner, const idList<byte>& key, const nvrhi::BindingLayoutDesc* desc, const nvrhi::BindlessLayoutDesc* bindless )
++{
++	idScopedCriticalSection lock( keeper.mutex );
++	int index = Keeper_FindPart( KEPT_BINDING_LAYOUT, key );
++	if( index >= 0 && keeper.parts[KEPT_BINDING_LAYOUT][index].object )
++	{
++		keeper.parts[KEPT_BINDING_LAYOUT][index].asked = true;
++		keeper.handedOut[KEPT_BINDING_LAYOUT]++;
++		return static_cast<nvrhi::IBindingLayout*>( keeper.parts[KEPT_BINDING_LAYOUT][index].object.Get() );
++	}
++	const idStr label = ( desc != NULL ) ? va( "%d bindings, space %u", ( int )desc->bindings.size(), desc->registerSpace ) : va( "bindless, %u slots", bindless->maxCapacity );
++	const uint64 start = Sys_Microseconds();
++	nvrhi::BindingLayoutHandle layout = ( desc != NULL ) ? inner->createBindingLayout( *desc ) : inner->createBindlessLayout( *bindless );
++	Keeper_Made( KEPT_BINDING_LAYOUT, start, label.c_str() );
++	if( !layout )
++	{
++		return layout;
++	}
++	if( index < 0 )
++	{
++		index = Keeper_AddPart( KEPT_BINDING_LAYOUT, key, label.c_str() );
++	}
++	keeper.parts[KEPT_BINDING_LAYOUT][index].object = layout.Get();
++	keeper.parts[KEPT_BINDING_LAYOUT][index].asked = true;
++	Keeper_AddPointer( layout.Get(), KEPT_BINDING_LAYOUT, index );
++	return layout;
++}
++
++nvrhi::BindingLayoutHandle idPipelineKeeperDevice::createBindingLayout( const nvrhi::BindingLayoutDesc& desc )
++{
++	if( !r_pipelineKeep.GetBool() )
++	{
++		const uint64 start = Sys_Microseconds();
++		nvrhi::BindingLayoutHandle layout = inner->createBindingLayout( desc );
++		Keeper_Made( KEPT_BINDING_LAYOUT, start, "" );
++		return layout;
++	}
++	idList<byte> key;
++	keeperWriter_t w( key );
++	Keeper_WriteBindingLayout( w, desc );
++	return Keeper_Layout( inner, key, &desc, NULL );
++}
++
++nvrhi::BindingLayoutHandle idPipelineKeeperDevice::createBindlessLayout( const nvrhi::BindlessLayoutDesc& desc )
++{
++	if( !r_pipelineKeep.GetBool() )
++	{
++		const uint64 start = Sys_Microseconds();
++		nvrhi::BindingLayoutHandle layout = inner->createBindlessLayout( desc );
++		Keeper_Made( KEPT_BINDING_LAYOUT, start, "bindless" );
++		return layout;
++	}
++	idList<byte> key;
++	keeperWriter_t w( key );
++	Keeper_WriteBindlessLayout( w, desc );
++	return Keeper_Layout( inner, key, NULL, &desc );
++}
++
++// fills the places of a pipeline's layouts; false where one did not come from this device
++static bool Keeper_LayoutPlaces( const nvrhi::BindingLayoutVector& layouts, keptPipeline_t& probe )
++{
++	probe.numLayouts = ( int )layouts.size();
++	for( int i = 0; i < probe.numLayouts; i++ )
++	{
++		probe.layouts[i] = Keeper_FindPointer( layouts[i].Get(), KEPT_BINDING_LAYOUT );
++		if( probe.layouts[i] < 0 )
++		{
++			return false;		// a pipeline has no empty layout either
++		}
++	}
++	return true;
++}
++
++nvrhi::GraphicsPipelineHandle idPipelineKeeperDevice::createGraphicsPipeline( const nvrhi::GraphicsPipelineDesc& desc, nvrhi::IFramebuffer* fb )
++{
++	if( r_pipelineKeep.GetBool() && fb != NULL )
++	{
++		idScopedCriticalSection lock( keeper.mutex );
++		keptPipeline_t probe;
++		nvrhi::IShader* const shaders[5] = { desc.VS.Get(), desc.HS.Get(), desc.DS.Get(), desc.GS.Get(), desc.PS.Get() };
++		bool known = true;
++		for( int i = 0; i < 5; i++ )
++		{
++			probe.shaders[i] = Keeper_FindPointer( shaders[i], KEPT_SHADER );
++			known = known && probe.shaders[i] != -2;
++		}
++		probe.inputLayout = Keeper_FindPointer( desc.inputLayout.Get(), KEPT_INPUT_LAYOUT );
++		known = known && probe.inputLayout != -2 && Keeper_LayoutPlaces( desc.bindingLayouts, probe );
++		if( known )
++		{
++			keeperWriter_t w( probe.state );
++			Keeper_WriteGraphicsState( w, desc, fb->getFramebufferInfo(), fb->getDesc().shadingRateAttachment.valid() );
++
++			int index = Keeper_FindPipeline( probe );
++			if( index >= 0 && keeper.pipelines[index].object )
++			{
++				keeper.pipelines[index].asked = true;
++				keeper.handedOut[KEPT_GRAPHICS]++;
++				return static_cast<nvrhi::IGraphicsPipeline*>( keeper.pipelines[index].object.Get() );
++			}
++			const uint64 start = Sys_Microseconds();
++			nvrhi::GraphicsPipelineHandle pipeline = inner->createGraphicsPipeline( desc, fb );
++			Keeper_Made( KEPT_GRAPHICS, start, Keeper_PipelineLabel( probe ).c_str() );
++			if( !pipeline )
++			{
++				return pipeline;
++			}
++			if( index < 0 )
++			{
++				index = Keeper_AddPipeline( probe );
++			}
++			keeper.pipelines[index].object = pipeline.Get();
++			keeper.pipelines[index].asked = true;
++			return pipeline;
++		}
++		keeper.notKept++;
++	}
++	const uint64 start = Sys_Microseconds();
++	nvrhi::GraphicsPipelineHandle pipeline = inner->createGraphicsPipeline( desc, fb );
++	Keeper_Made( KEPT_GRAPHICS, start, va( "not kept: vs %s ps %s", desc.VS ? desc.VS->getDesc().debugName.c_str() : "-", desc.PS ? desc.PS->getDesc().debugName.c_str() : "-" ) );
++	return pipeline;
++}
++
++nvrhi::ComputePipelineHandle idPipelineKeeperDevice::createComputePipeline( const nvrhi::ComputePipelineDesc& desc )
++{
++	if( r_pipelineKeep.GetBool() )
++	{
++		idScopedCriticalSection lock( keeper.mutex );
++		keptPipeline_t probe;
++		probe.compute = true;
++		probe.shaders[0] = Keeper_FindPointer( desc.CS.Get(), KEPT_SHADER );
++		for( int i = 1; i < 5; i++ )
++		{
++			probe.shaders[i] = -1;
++		}
++		if( probe.shaders[0] >= 0 && Keeper_LayoutPlaces( desc.bindingLayouts, probe ) )
++		{
++			int index = Keeper_FindPipeline( probe );
++			if( index >= 0 && keeper.pipelines[index].object )
++			{
++				keeper.pipelines[index].asked = true;
++				keeper.handedOut[KEPT_COMPUTE]++;
++				return static_cast<nvrhi::IComputePipeline*>( keeper.pipelines[index].object.Get() );
++			}
++			const uint64 start = Sys_Microseconds();
++			nvrhi::ComputePipelineHandle pipeline = inner->createComputePipeline( desc );
++			Keeper_Made( KEPT_COMPUTE, start, Keeper_PipelineLabel( probe ).c_str() );
++			if( !pipeline )
++			{
++				return pipeline;
++			}
++			if( index < 0 )
++			{
++				index = Keeper_AddPipeline( probe );
++			}
++			keeper.pipelines[index].object = pipeline.Get();
++			keeper.pipelines[index].asked = true;
++			return pipeline;
++		}
++		keeper.notKept++;
++	}
++	const uint64 start = Sys_Microseconds();
++	nvrhi::ComputePipelineHandle pipeline = inner->createComputePipeline( desc );
++	Keeper_Made( KEPT_COMPUTE, start, va( "not kept: cs %s", desc.CS ? desc.CS->getDesc().debugName.c_str() : "-" ) );
++	return pipeline;
++}
++
++/*
++========================
++idPipelineKeeper::WrapDevice
++========================
++*/
++static void R_ListPipelineCreates_f( const idCmdArgs& args )
++{
++	pipelineKeeper.PrintCounts();
++}
++
++nvrhi::DeviceHandle idPipelineKeeper::WrapDevice( nvrhi::IDevice* inner )
++{
++	memset( keeper.made, 0, sizeof( keeper.made ) );
++	memset( keeper.handedOut, 0, sizeof( keeper.handedOut ) );
++	memset( keeper.madeMilliseconds, 0, sizeof( keeper.madeMilliseconds ) );
++	keeper.notKept = 0;
++	keeper.inner = inner;
++	cmdSystem->AddCommand( "listPipelineCreates", R_ListPipelineCreates_f, CMD_FL_RENDERER, "prints how many pipelines, shaders and layouts the driver was asked for: while loading, in the warm-up, and in play" );
++	return nvrhi::DeviceHandle::Create( new idPipelineKeeperDevice( inner ) );
++}
++
++/*
++========================
++idPipelineKeeper::NoteShader
++========================
++*/
++void idPipelineKeeper::NoteShader( nvrhi::IShader* shader, const char* identity )
++{
++	idScopedCriticalSection lock( keeper.mutex );
++	const int index = Keeper_FindPointer( shader, KEPT_SHADER );
++	// a tab or a line end in it would break the list's lines
++	if( index >= 0 && strpbrk( identity, "\t\r\n" ) == NULL )
++	{
++		keeper.parts[KEPT_SHADER][index].identity = identity;
++	}
++}
++
++/*
++========================
++idPipelineKeeper::Shutdown
++========================
++*/
++void idPipelineKeeper::Shutdown()
++{
++	idScopedCriticalSection lock( keeper.mutex );
++	keeper.pipelines.Clear();
++	keeper.pipelineHash.Clear();
++	for( int kind = 0; kind < 3; kind++ )
++	{
++		keeper.parts[kind].Clear();
++		keeper.partHash[kind].Clear();
++	}
++	keeper.pointers.Clear();
++	keeper.pointerHash.Clear();
++	keeper.listRead = false;
++}
++
++/*
++========================
++idPipelineKeeper::PrintCounts
++========================
++*/
++void idPipelineKeeper::PrintCounts() const
++{
++	idScopedCriticalSection lock( keeper.mutex );
++	common->Printf( "pipelines, shaders and layouts the driver was asked for ( r_pipelineKeep %d ):\n", r_pipelineKeep.GetInteger() );
++	common->Printf( "  %-36s %8s %8s %8s %10s\n", "", "loading", "warm-up", "IN PLAY", "handed out" );
++	int play = 0;
++	for( int kind = 0; kind < KEPT_NUM; kind++ )
++	{
++		common->Printf( "  %-36s %8d %8d %8d %10d\n", keptKindNames[kind], keeper.made[kind][KEPT_PHASE_LOAD], keeper.made[kind][KEPT_PHASE_WARMUP], keeper.made[kind][KEPT_PHASE_PLAY], keeper.handedOut[kind] );
++		play += keeper.made[kind][KEPT_PHASE_PLAY];
++	}
++	common->Printf( "  time in the driver: %.1f ms loading, %.1f ms in the warm-up, %.1f ms in play ( most in one frame %.1f ms )\n", keeper.madeMilliseconds[KEPT_PHASE_LOAD], keeper.madeMilliseconds[KEPT_PHASE_WARMUP], keeper.madeMilliseconds[KEPT_PHASE_PLAY], keeper.worstPlayFrameMilliseconds );
++	int kept = 0;
++	int waiting = 0;
++	for( int i = 0; i < keeper.pipelines.Num(); i++ )
++	{
++		kept += keeper.pipelines[i].object ? 1 : 0;
++		waiting += keeper.pipelines[i].object ? 0 : 1;
++	}
++	common->Printf( "  %d pipelines kept, %d lines of the list not made, %d pipelines with a part from outside not kept\n", kept, waiting, keeper.notKept );
++	common->Printf( "pipelines: made in play: %d\n", play );
++}
++
++/*
++========================
++the list
++========================
++*/
++static idStr Keeper_ListName()
++{
++	return va( "generated/pipelines2_%s.txt", ( keeper.inner != NULL && keeper.inner->getGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN ) ? "vulkan" : "dx12" );
++}
++
++static void Keeper_WriteHex( idFile* file, const idList<byte>& bytes )
++{
++	static const char digits[] = "0123456789abcdef";
++	idTempArray<char> text( bytes.Num() * 2 + 1 );
++	for( int i = 0; i < bytes.Num(); i++ )
++	{
++		text[i * 2] = digits[bytes[i] >> 4];
++		text[i * 2 + 1] = digits[bytes[i] & 15];
++	}
++	text[bytes.Num() * 2] = '\0';
++	file->Write( text.Ptr(), bytes.Num() * 2 );
++}
++
++static bool Keeper_ReadHex( const char* text, idList<byte>& bytes )
++{
++	const int length = ( int )strlen( text );
++	if( ( length & 1 ) != 0 )
++	{
++		return false;
++	}
++	bytes.SetNum( length / 2 );
++	for( int i = 0; i < length; i++ )
++	{
++		const char c = text[i];
++		const int v = ( c >= '0' && c <= '9' ) ? ( c - '0' ) : ( c >= 'a' && c <= 'f' ) ? ( c - 'a' + 10 ) : -1;
++		if( v < 0 )
++		{
++			return false;
++		}
++		bytes[i / 2] = ( byte )( ( i & 1 ) ? ( bytes[i / 2] | v ) : ( v << 4 ) );
++	}
++	return true;
++}
++
++// a pipeline whose every part can be made again in another run
++static bool Keeper_Writable( const keptPipeline_t& p )
++{
++	for( int i = 0; i < 5; i++ )
++	{
++		if( p.shaders[i] >= 0 && keeper.parts[KEPT_SHADER][p.shaders[i]].identity.IsEmpty() )
++		{
++			return false;
++		}
++	}
++	return true;
++}
++
++/*
++========================
++idPipelineKeeper::WriteList
++
++One line each, the fields parted by tabs:
++  s  runs-unused  identity  key     a shader: the render program manager's name for it, and its content's key
++  i  runs-unused  key               an input layout
++  l  runs-unused  key               a binding layout
++  g  runs-unused  input-layout  vs hs ds gs ps  count  layout...  state
++  c  runs-unused  cs  count  layout...
++A pipeline names its parts by their place among the lines of their kind, from 1; 0 is none. Every shader and layout the
++engine asked for is written, also one no pipeline was made of yet: a pass makes its shaders and layouts when it is made
++itself, which may be in play, and the list lets the next run make them at its load
++========================
++*/
++void idPipelineKeeper::WriteList( bool endOfRun )
++{
++	idScopedCriticalSection lock( keeper.mutex );
++	// before the first level's warm-up the file's own lines are not read yet, and writing would lose them
++	if( !keeper.listRead || !r_pipelineWarmUp.GetBool() || !r_pipelineKeep.GetBool() )
++	{
++		return;
++	}
++
++	idList<int> place[3];		// a part's line among its kind, from 1; 0: not written
++	for( int kind = 0; kind < 3; kind++ )
++	{
++		place[kind].SetNum( keeper.parts[kind].Num() );
++		for( int i = 0; i < place[kind].Num(); i++ )
++		{
++			place[kind][i] = 0;
++		}
++	}
++	idList<int> written;
++	int count[3] = { 0, 0, 0 };
++	for( int kind = 0; kind < 3; kind++ )
++	{
++		for( int i = 0; i < keeper.parts[kind].Num(); i++ )
++		{
++			const keptPart_t& part = keeper.parts[kind][i];
++			const int runsUnused = part.asked ? 0 : ( part.runsUnused + ( endOfRun ? 1 : 0 ) );
++			if( runsUnused <= 10 && ( kind != KEPT_SHADER || !part.identity.IsEmpty() ) )
++			{
++				place[kind][i] = ++count[kind];
++			}
++		}
++	}
++	for( int i = 0; i < keeper.pipelines.Num(); i++ )
++	{
++		const keptPipeline_t& p = keeper.pipelines[i];
++		const int runsUnused = p.asked ? 0 : ( p.runsUnused + ( endOfRun ? 1 : 0 ) );
++		if( runsUnused > 10 || !Keeper_Writable( p ) )
++		{
++			continue;
++		}
++		written.Append( i );
++		for( int s = 0; s < 5; s++ )
++		{
++			if( p.shaders[s] >= 0 && place[KEPT_SHADER][p.shaders[s]] == 0 )
++			{
++				place[KEPT_SHADER][p.shaders[s]] = ++count[KEPT_SHADER];
++			}
++		}
++		if( p.inputLayout >= 0 && place[KEPT_INPUT_LAYOUT][p.inputLayout] == 0 )
++		{
++			place[KEPT_INPUT_LAYOUT][p.inputLayout] = ++count[KEPT_INPUT_LAYOUT];
++		}
++		for( int l = 0; l < p.numLayouts; l++ )
++		{
++			if( place[KEPT_BINDING_LAYOUT][p.layouts[l]] == 0 )
++			{
++				place[KEPT_BINDING_LAYOUT][p.layouts[l]] = ++count[KEPT_BINDING_LAYOUT];
++			}
++		}
++	}
++
++	idFile* file = fileSystem->OpenFileWrite( Keeper_ListName(), "fs_savepath" );
++	if( file == NULL )
++	{
++		return;
++	}
++	file->Printf( "%s\n", KEEPER_LIST_VERSION );
++	static const char tags[3] = { 's', 'i', 'l' };
++	for( int kind = 0; kind < 3; kind++ )
++	{
++		// in the order of their places
++		idList<int> order;
++		order.SetNum( count[kind] );
++		for( int i = 0; i < place[kind].Num(); i++ )
++		{
++			if( place[kind][i] > 0 )
++			{
++				order[place[kind][i] - 1] = i;
++			}
++		}
++		for( int i = 0; i < order.Num(); i++ )
++		{
++			const keptPart_t& part = keeper.parts[kind][order[i]];
++			file->Printf( "%c\t%d\t", tags[kind], part.asked ? 0 : ( part.runsUnused + ( endOfRun ? 1 : 0 ) ) );
++			if( kind == KEPT_SHADER )
++			{
++				file->Printf( "%s\t", part.identity.c_str() );
++			}
++			Keeper_WriteHex( file, part.key );
++			file->Printf( "\n" );
++		}
++	}
++	for( int i = 0; i < written.Num(); i++ )
++	{
++		const keptPipeline_t& p = keeper.pipelines[written[i]];
++		const int runsUnused = p.asked ? 0 : ( p.runsUnused + ( endOfRun ? 1 : 0 ) );
++		if( p.compute )
++		{
++			file->Printf( "c\t%d\t%d\t%d", runsUnused, place[KEPT_SHADER][p.shaders[0]], p.numLayouts );
++		}
++		else
++		{
++			file->Printf( "g\t%d\t%d", runsUnused, ( p.inputLayout >= 0 ) ? place[KEPT_INPUT_LAYOUT][p.inputLayout] : 0 );
++			for( int s = 0; s < 5; s++ )
++			{
++				file->Printf( "\t%d", ( p.shaders[s] >= 0 ) ? place[KEPT_SHADER][p.shaders[s]] : 0 );
++			}
++			file->Printf( "\t%d", p.numLayouts );
++		}
++		for( int l = 0; l < p.numLayouts; l++ )
++		{
++			file->Printf( "\t%d", place[KEPT_BINDING_LAYOUT][p.layouts[l]] );
++		}
++		if( !p.compute )
++		{
++			file->Printf( "\t" );
++			Keeper_WriteHex( file, p.state );
++		}
++		file->Printf( "\n" );
++	}
++	fileSystem->CloseFile( file );
++}
++
++/*
++========================
++Keeper_ReadLine
++
++one line of the list, its fields parted by tabs; false where it is not as this build writes it
++========================
++*/
++static bool Keeper_ReadLine( char* line, idList<int> place[3] )
++{
++	const int MAX_FIELDS = 10 + nvrhi::c_MaxBindingLayouts;
++	const char* fields[MAX_FIELDS];
++	int numFields = 0;
++	for( char* field = line; field != NULL; )
++	{
++		if( numFields == MAX_FIELDS )
++		{
++			return false;
++		}
++		fields[numFields++] = field;
++		field = strchr( field, '\t' );
++		if( field != NULL )
++		{
++			*field++ = '\0';
++		}
++	}
++	if( numFields < 2 || fields[0][0] == '\0' || fields[0][1] != '\0' )
++	{
++		return false;
++	}
++	const char tag = fields[0][0];
++	if( tag == 's' || tag == 'i' || tag == 'l' )
++	{
++		const int kind = ( tag == 's' ) ? KEPT_SHADER : ( tag == 'i' ) ? KEPT_INPUT_LAYOUT : KEPT_BINDING_LAYOUT;
++		idList<byte> key;
++		if( numFields != ( ( kind == KEPT_SHADER ) ? 4 : 3 ) || !Keeper_ReadHex( fields[numFields - 1], key ) )
++		{
++			return false;
++		}
++		const int runsUnused = atoi( fields[1] );
++		int index = Keeper_FindPart( kind, key );
++		if( index < 0 )
++		{
++			index = Keeper_AddPart( kind, key, ( kind == KEPT_SHADER ) ? fields[2] : "of the list" );
++			keeper.parts[kind][index].runsUnused = runsUnused;
++		}
++		if( kind == KEPT_SHADER && keeper.parts[kind][index].identity.IsEmpty() )
++		{
++			keeper.parts[kind][index].identity = fields[2];
++		}
++		place[kind].Append( index );
++		return true;
++	}
++	if( tag != 'g' && tag != 'c' )
++	{
++		return false;
++	}
++
++	keptPipeline_t p;
++	p.compute = ( tag == 'c' );
++	const int head = p.compute ? 4 : 9;		// the fields before the layouts
++	if( numFields < head )
++	{
++		return false;
++	}
++	int f = 1;
++	p.runsUnused = atoi( fields[f++] );
++	if( !p.compute )
++	{
++		const int inputLayout = atoi( fields[f++] );
++		if( inputLayout < 0 || inputLayout > place[KEPT_INPUT_LAYOUT].Num() )
++		{
++			return false;
++		}
++		p.inputLayout = ( inputLayout > 0 ) ? place[KEPT_INPUT_LAYOUT][inputLayout - 1] : -1;
++	}
++	for( int s = 0; s < ( p.compute ? 1 : 5 ); s++ )
++	{
++		const int shader = atoi( fields[f++] );
++		if( shader < 0 || shader > place[KEPT_SHADER].Num() )
++		{
++			return false;
++		}
++		p.shaders[s] = ( shader > 0 ) ? place[KEPT_SHADER][shader - 1] : -1;
++	}
++	p.numLayouts = atoi( fields[f++] );
++	if( p.numLayouts < 0 || p.numLayouts > ( int )nvrhi::c_MaxBindingLayouts || numFields != head + p.numLayouts + ( p.compute ? 0 : 1 ) )
++	{
++		return false;
++	}
++	for( int l = 0; l < p.numLayouts; l++ )
++	{
++		const int layout = atoi( fields[f++] );
++		if( layout < 1 || layout > place[KEPT_BINDING_LAYOUT].Num() )
++		{
++			return false;
++		}
++		p.layouts[l] = place[KEPT_BINDING_LAYOUT][layout - 1];
++	}
++	if( p.compute ? ( p.shaders[0] < 0 ) : !Keeper_ReadHex( fields[f], p.state ) )
++	{
++		return false;
++	}
++	const int index = Keeper_FindPipeline( p );
++	if( index < 0 )
++	{
++		Keeper_AddPipeline( p );
++	}
++	else
++	{
++		keeper.pipelines[index].runsUnused = Min( keeper.pipelines[index].runsUnused, p.runsUnused );
++	}
++	return true;
++}
++
++/*
++========================
++Keeper_ReadList
++
++A line that does not read as this build writes it ends the reading: what was read before it stands
++========================
++*/
++static void Keeper_ReadList()
++{
++	keeper.listRead = true;
++
++	char* text = NULL;
++	const int length = fileSystem->ReadFile( Keeper_ListName(), ( void** )&text );
++	if( length <= 0 || text == NULL )
++	{
++		return;
++	}
++
++	idList<int> place[3];		// a line of a kind to its part here
++	bool first = true;
++	bool good = true;
++	for( char* line = text; good && line != NULL && *line != '\0'; )
++	{
++		char* next = strchr( line, '\n' );
++		if( next != NULL )
++		{
++			*next++ = '\0';
++		}
++		const int lineLength = ( int )strlen( line );
++		if( lineLength > 0 && line[lineLength - 1] == '\r' )
++		{
++			line[lineLength - 1] = '\0';
++		}
++		if( first )
++		{
++			good = ( idStr::Cmp( line, KEEPER_LIST_VERSION ) == 0 );
++			first = false;
++		}
++		else if( *line != '\0' )
++		{
++			good = Keeper_ReadLine( line, place );
++		}
++		line = next;
++	}
++	fileSystem->FreeFile( text );
++}
++
++/*
++========================
++Keeper_WarmUpFramebuffer
++
++a framebuffer of the formats and sample count a pipeline of the list was made for: 4 by 4 texels, for the length of the warm-up
++========================
++*/
++struct keeperFramebuffer_t
++{
++	idList<byte>				info;
++	nvrhi::FramebufferHandle	framebuffer;
++};
++
++static nvrhi::IFramebuffer* Keeper_WarmUpFramebuffer( idList<keeperFramebuffer_t>& framebuffers, const nvrhi::FramebufferInfo& fb )
++{
++	idList<byte> info;
++	keeperWriter_t w( info );
++	w.U32( ( uint32 )fb.colorFormats.size() );
++	for( const nvrhi::Format format : fb.colorFormats )
++	{
++		w.U32( ( uint32 )format );
++	}
++	w.U32( ( uint32 )fb.depthFormat );
++	w.U32( fb.sampleCount );
++	w.U32( fb.sampleQuality );
++	for( int i = 0; i < framebuffers.Num(); i++ )
++	{
++		if( Keeper_SameBytes( framebuffers[i].info, info ) )
++		{
++			return framebuffers[i].framebuffer.Get();
++		}
++	}
++
++	nvrhi::FramebufferDesc desc;
++	nvrhi::TextureDesc textureDesc;
++	textureDesc.width = 4;
++	textureDesc.height = 4;
++	textureDesc.sampleCount = fb.sampleCount;
++	textureDesc.sampleQuality = fb.sampleQuality;
++	textureDesc.dimension = ( fb.sampleCount > 1 ) ? nvrhi::TextureDimension::Texture2DMS : nvrhi::TextureDimension::Texture2D;
++	textureDesc.isRenderTarget = true;
++	textureDesc.keepInitialState = true;
++	textureDesc.debugName = "PipelineWarmUp";
++	// a framebuffer's description holds its textures by plain pointer: they are held here until the framebuffer, which
++	// keeps them from then on, is made
++	nvrhi::TextureHandle textures[nvrhi::c_MaxRenderTargets + 1];
++	int numTextures = 0;
++	bool made = true;
++	for( const nvrhi::Format format : fb.colorFormats )
++	{
++		textureDesc.format = format;
++		textureDesc.initialState = nvrhi::ResourceStates::RenderTarget;
++		textures[numTextures] = keeper.inner->createTexture( textureDesc );
++		made = made && textures[numTextures];
++		desc.addColorAttachment( textures[numTextures] );
++		numTextures++;
++	}
++	if( fb.depthFormat != nvrhi::Format::UNKNOWN )
++	{
++		textureDesc.format = fb.depthFormat;
++		textureDesc.initialState = nvrhi::ResourceStates::DepthWrite;
++		textures[numTextures] = keeper.inner->createTexture( textureDesc );
++		made = made && textures[numTextures];
++		desc.setDepthAttachment( textures[numTextures] );
++		numTextures++;
++	}
++	keeperFramebuffer_t& entry = framebuffers.Alloc();
++	entry.info = info;
++	if( made && numTextures > 0 )
++	{
++		entry.framebuffer = keeper.inner->createFramebuffer( desc );
++	}
++	return entry.framebuffer.Get();
++}
++
++/*
++========================
++idPipelineKeeper::WarmUp
++
++Makes the list's pipelines that nothing has made yet. A shader of the list is loaded by the render program manager under
++the name it was written with; where its file gives other bytes now, its key is another and its lines stay unmade ( and
++are dropped after ten runs ). Input and binding layouts are made from their keys
++========================
++*/
++void idPipelineKeeper::WarmUp()
++{
++	keeper.levelLoaded = true;		// called at the end of a level's load, and in a level only
++	if( keeper.inner == NULL || !r_pipelineKeep.GetBool() )
++	{
++		return;
++	}
++	if( !keeper.listRead )
++	{
++		idScopedCriticalSection lock( keeper.mutex );
++		Keeper_ReadList();
++	}
++	if( !r_pipelineWarmUp.GetBool() )
++	{
++		return;
++	}
++
++	// the list's shaders first, outside the lock: the render program manager makes them through the device, which fills
++	// their places here. One whose file gives other bytes fills another place, and is asked for once only
++	idStrList identities;
++	{
++		idScopedCriticalSection lock( keeper.mutex );
++		for( int i = 0; i < keeper.parts[KEPT_SHADER].Num(); i++ )
++		{
++			keptPart_t& part = keeper.parts[KEPT_SHADER][i];
++			if( !part.object && !part.stale && !part.identity.IsEmpty() )
++			{
++				part.stale = true;		// until the load below fills it
++				identities.Append( part.identity );
++			}
++		}
++	}
++	const uint64 start = Sys_Microseconds();
++	warmingUp = true;
++	DefaultMessageCallback::GetInstance().BeginSoftErrors();	// what the device refuses is made, or refused, at its draw
++	renderProgManager.LoadShadersByIdentity( identities );
++
++	int made = 0;
++	int passedOver = 0;
++	{
++		idScopedCriticalSection lock( keeper.mutex );
++		for( int i = 0; i < keeper.parts[KEPT_SHADER].Num(); i++ )
++		{
++			keptPart_t& part = keeper.parts[KEPT_SHADER][i];
++			part.stale = part.stale && !part.object;
++		}
++
++		// the list's layouts, from their keys: a pass that is made in play asks for its layouts then
++		for( int i = 0; i < keeper.parts[KEPT_INPUT_LAYOUT].Num(); i++ )
++		{
++			keptPart_t& part = keeper.parts[KEPT_INPUT_LAYOUT][i];
++			if( part.object || part.stale )
++			{
++				continue;
++			}
++			idList<nvrhi::VertexAttributeDesc> attributes;
++			keeperReader_t r( part.key );
++			if( Keeper_ReadInputLayout( r, attributes ) )
++			{
++				const uint64 partStart = Sys_Microseconds();
++				nvrhi::InputLayoutHandle layout = keeper.inner->createInputLayout( attributes.Ptr(), attributes.Num(), NULL );
++				Keeper_Made( KEPT_INPUT_LAYOUT, partStart, part.label.c_str() );
++				if( layout )
++				{
++					part.object = layout.Get();
++					Keeper_AddPointer( layout.Get(), KEPT_INPUT_LAYOUT, i );
++				}
++			}
++			part.stale = !part.object;		// not asked of the device again in this run
++		}
++		for( int i = 0; i < keeper.parts[KEPT_BINDING_LAYOUT].Num(); i++ )
++		{
++			keptPart_t& part = keeper.parts[KEPT_BINDING_LAYOUT][i];
++			if( part.object || part.stale )
++			{
++				continue;
++			}
++			const uint64 partStart = Sys_Microseconds();
++			nvrhi::BindingLayoutHandle layout = Keeper_MakeLayout( keeper.inner, part.key );
++			Keeper_Made( KEPT_BINDING_LAYOUT, partStart, part.label.c_str() );
++			if( layout )
++			{
++				part.object = layout.Get();
++				Keeper_AddPointer( layout.Get(), KEPT_BINDING_LAYOUT, i );
++			}
++			part.stale = !part.object;
++		}
++
++		// Every pipeline of the list is made here, however long the driver takes: with the driver's own cache empty ( a
++		// new driver, a new exe ) that is seconds, and what a time limit left over was made at its first draw instead, the
++		// wait this list is kept to prevent ( measured with a 3 s limit: 19 pipelines left for play, 355 ms of waits in
++		// draws, 259 ms in one frame ). The list is bounded: a pipeline no run has asked for in ten runs leaves it.
++		// The pipelines asked for most lately first
++		idList<keeperFramebuffer_t> framebuffers;
++		for( int age = 0; age <= 10; age++ )
++		{
++			for( int i = 0; i < keeper.pipelines.Num(); i++ )
++			{
++				if( keeper.pipelines[i].object || keeper.pipelines[i].refused || keeper.pipelines[i].runsUnused != age )
++				{
++					continue;
++				}
++				// the parts
++				bool parts = true;
++				for( int s = 0; s < 5; s++ )
++				{
++					const int shader = keeper.pipelines[i].shaders[s];
++					parts = parts && ( shader < 0 || keeper.parts[KEPT_SHADER][shader].object );
++				}
++				const int inputLayout = keeper.pipelines[i].inputLayout;
++				parts = parts && ( inputLayout < 0 || keeper.parts[KEPT_INPUT_LAYOUT][inputLayout].object );
++				for( int l = 0; parts && l < keeper.pipelines[i].numLayouts; l++ )
++				{
++					parts = parts && keeper.parts[KEPT_BINDING_LAYOUT][keeper.pipelines[i].layouts[l]].object;
++				}
++				if( !parts )
++				{
++					passedOver++;
++					continue;
++				}
++
++				keptPipeline_t& p = keeper.pipelines[i];
++				nvrhi::BindingLayoutVector layouts;
++				for( int l = 0; l < p.numLayouts; l++ )
++				{
++					layouts.push_back( static_cast<nvrhi::IBindingLayout*>( keeper.parts[KEPT_BINDING_LAYOUT][p.layouts[l]].object.Get() ) );
++				}
++				const uint64 pipelineStart = Sys_Microseconds();
++				if( p.compute )
++				{
++					nvrhi::ComputePipelineDesc desc;
++					desc.CS = static_cast<nvrhi::IShader*>( keeper.parts[KEPT_SHADER][p.shaders[0]].object.Get() );
++					desc.bindingLayouts = layouts;
++					nvrhi::ComputePipelineHandle pipeline = keeper.inner->createComputePipeline( desc );
++					Keeper_Made( KEPT_COMPUTE, pipelineStart, Keeper_PipelineLabel( p ).c_str() );
++					p.object = pipeline.Get();
++				}
++				else
++				{
++					nvrhi::GraphicsPipelineDesc desc;
++					nvrhi::FramebufferInfo fb;
++					bool shadingRateAttachment = false;
++					nvrhi::IFramebuffer* framebuffer = NULL;
++					if( Keeper_ReadGraphicsState( p.state, desc, fb, shadingRateAttachment ) && !shadingRateAttachment )
++					{
++						framebuffer = Keeper_WarmUpFramebuffer( framebuffers, fb );
++					}
++					if( framebuffer != NULL )
++					{
++						nvrhi::IShader* shaders[5];
++						for( int s = 0; s < 5; s++ )
++						{
++							shaders[s] = ( p.shaders[s] >= 0 ) ? static_cast<nvrhi::IShader*>( keeper.parts[KEPT_SHADER][p.shaders[s]].object.Get() ) : NULL;
++						}
++						desc.VS = shaders[0];
++						desc.HS = shaders[1];
++						desc.DS = shaders[2];
++						desc.GS = shaders[3];
++						desc.PS = shaders[4];
++						if( p.inputLayout >= 0 )
++						{
++							desc.inputLayout = static_cast<nvrhi::IInputLayout*>( keeper.parts[KEPT_INPUT_LAYOUT][p.inputLayout].object.Get() );
++						}
++						desc.bindingLayouts = layouts;
++						nvrhi::GraphicsPipelineHandle pipeline = keeper.inner->createGraphicsPipeline( desc, framebuffer );
++						Keeper_Made( KEPT_GRAPHICS, pipelineStart, Keeper_PipelineLabel( p ).c_str() );
++						p.object = pipeline.Get();
++					}
++				}
++				if( p.object )
++				{
++					made++;
++				}
++				else
++				{
++					p.refused = true;		// not asked of the device again in this run
++					passedOver++;
++				}
++
++				// The load screen and the session, as every long loop of a level load keeps them going ( it does nothing
++				// outside a level load, and by itself no more than every 50 ms ). Its frames ask the device for what
++				// they draw with, so the lock is open and the device's errors are fatal again for that call, and the
++				// lists may have grown when it comes back: nothing of an entry is held across it ( p is not used again )
++				keeper.mutex.Unlock();
++				DefaultMessageCallback::GetInstance().EndSoftErrors();
++				common->UpdateLevelLoadPacifier();
++				DefaultMessageCallback::GetInstance().BeginSoftErrors();
++				keeper.mutex.Lock();
++			}
++		}
++	}
++	DefaultMessageCallback::GetInstance().EndSoftErrors();
++	warmingUp = false;
++
++	if( made > 0 || passedOver > 0 )
++	{
++		common->Printf( "pipelines: the keeper made %d before play in %d ms, %d of its list passed over\n", made, ( int )( ( Sys_Microseconds() - start ) / 1000 ), passedOver );
++	}
++}
+diff --git a/neo/renderer/PipelineCache.h b/neo/renderer/PipelineCache.h
+index 2fb6193..67bc7d1 100644
+--- a/neo/renderer/PipelineCache.h
++++ b/neo/renderer/PipelineCache.h
+@@ -65,8 +65,8 @@ struct std::hash<PipelineKey>
+ //puncho
+ extern idCVar r_usePipelineMemo;
+ 
+-// With developer 1 a pipeline or an image whose making held up a frame of play is named: true where more than 2 ms went by since
+-// the start and the level's first frames, whose hitch the load hides, are over
++// With developer 1 a pipeline or an image whose making held up a frame of play is named: true where more than half a millisecond
++// went by since the start and the level's first frames, whose hitch the load hides, are over
+ bool R_SlowCreate( uint64 startMicroSec, float& milliseconds );
+ 
+ /*
+@@ -146,5 +146,59 @@ private:
+ 	bool															listRead;
+ };
+ 
++/*
++================
++idPipelineKeeper
++
++PipelineCache above keeps the pipelines of the render programs. About a hundred more places make pipelines for
++themselves ( every pass has its own, by cull side, fog, glow, sample count ), each at its first use: the first particle
++of a run waited 37 to 79 ms for six of them, and so again after every vid_restart and map load, which delete the
++passes. No list of those places can be kept right: the next pass is not on it.
++
++So the keeping is done where no pass can go round it: in the device. WrapDevice returns a device that hands every call
++on to the real one, and that is the device the engine gets ( DeviceManager::GetDevice ). Of shaders, input layouts,
++binding layouts and pipelines it makes each once: a second request with the same content gets the object of the first,
++whoever asks. A pass that is deleted and made again, or a new pass that nobody told of this file, gets its pipelines back
++without a call into the driver.
++
++What was asked for is written to a list ( generated/pipelines2_<api>.txt under the save path: every pipeline by its
++content, its shaders by the render program manager's names ), and a level load makes the list's pipelines before play
++( WarmUp ). It is a cache, as the list above is: a line this build cannot make is passed over, a pipeline not asked for
++in ten runs is dropped, a shader whose file changed makes its lines stale.
++
++Not kept: a pipeline one of whose parts did not come through this device's own calls ( a shader specialisation, a ray
++tracing or meshlet pipeline ). They are made as before and counted.
++
++r_pipelineReport prints what reached the real device, with the frame and whether a level was loading; listPipelineCreates
++prints the counts.
++================
++*/
++class idPipelineKeeper
++{
++public:
++	// the device the engine draws through; inner is the API's device ( or NVRHI's validation layer over it )
++	nvrhi::DeviceHandle	WrapDevice( nvrhi::IDevice* inner );
++
++	// the render program manager says which of its shaders this is: its line in the list is written by that name
++	void				NoteShader( nvrhi::IShader* shader, const char* identity );
++
++	void				WarmUp();					// at the end of a level load: the list's pipelines are made
++	void				WriteList( bool endOfRun );
++	void				Shutdown();					// everything kept is let go, before the device goes
++	void				PrintCounts() const;
++
++	bool				IsWarmingUp() const
++	{
++		return warmingUp;
++	}
++
++private:
++	friend class idPipelineKeeperDevice;
++
++	bool				warmingUp = false;
++};
++
++extern idPipelineKeeper pipelineKeeper;
++
+ 
+ #endif
+diff --git a/neo/renderer/RenderBackend.cpp b/neo/renderer/RenderBackend.cpp
+index 070b9eb..63e3289 100644
+--- a/neo/renderer/RenderBackend.cpp
++++ b/neo/renderer/RenderBackend.cpp
+@@ -8043,13 +8043,20 @@ bool idRenderBackend::CurrentProgramIsBuiltInHeatHaze() const
+ 	{
+ 		return false;
+ 	}
+-	const int fragIdx = renderProgManager.renderProgs[renderProgManager.currentIndex].fragmentShaderIndex;
+-	if( fragIdx < 0 || fragIdx >= renderProgManager.shaders.Num() )
++	// by the pixel shader's file name, compared once when the program was loaded ( idRenderProgManager::LoadProgram )
++#if defined( _DEBUG )
+ 	{
+-		return false;
++		const int fragIdx = renderProgManager.renderProgs[renderProgManager.currentIndex].fragmentShaderIndex;
++		bool byName = false;
++		if( fragIdx >= 0 && fragIdx < renderProgManager.shaders.Num() )
++		{
++			const idStr& name = renderProgManager.shaders[fragIdx].name;
++			byName = name.Icmp( "heathaze" ) == 0 || name.Icmp( "heatHazeWithMask" ) == 0 || name.Icmp( "heatHazeWithMaskAndVertex" ) == 0;
++		}
++		assert( byName == renderProgManager.renderProgs[renderProgManager.currentIndex].builtInHeatHaze );
+ 	}
+-	const idStr& name = renderProgManager.shaders[fragIdx].name;
+-	return name.Icmp( "heathaze" ) == 0 || name.Icmp( "heatHazeWithMask" ) == 0 || name.Icmp( "heatHazeWithMaskAndVertex" ) == 0;
++#endif
++	return renderProgManager.renderProgs[renderProgManager.currentIndex].builtInHeatHaze;
+ }
+ 
+ /*
+diff --git a/neo/renderer/RenderBackend.h b/neo/renderer/RenderBackend.h
+index b6767d3..3ea11e3 100644
+--- a/neo/renderer/RenderBackend.h
++++ b/neo/renderer/RenderBackend.h
+@@ -859,6 +859,10 @@ public:
+ 	{
+ 		bindingCache.GetStats( numSets, numBuckets, made, dropped );
+ 	}
++	void				PrintBindingSetCost()
++	{
++		bindingCache.PrintCost( "back end" );
++	}
+ 	void				SsrRtInvalidateModel( uint64 modelId, uint32 geomGen );
+ 	void				SsrRtClearSsrCache();
+ 	friend void			R_SsrRtPublish();
+diff --git a/neo/renderer/RenderCommon.h b/neo/renderer/RenderCommon.h
+index 898cc6c..d30887e 100644
+--- a/neo/renderer/RenderCommon.h
++++ b/neo/renderer/RenderCommon.h
+@@ -1678,7 +1678,7 @@ public:
+ 	virtual void			RenderCommandBuffers( const emptyCommand_t* commandBuffers );
+ 	virtual void			PresentFrame();
+ 	virtual void			SetFramePacing( framePacing_t most );	// DX12 pacing: passed on to the device manager
+-	virtual framePacing_t	GetFramePacing();						// DX12 pacing: asked of the device manager
++	virtual framePacing_t	GetFramePacing( int& refreshes, int& refreshesPerTic );	// DX12 pacing: asked of the device manager
+ 	virtual bool			HasPendingView() const;	//puncho - E-R43-18 (2R R4.3 follow-up)
+ 	virtual void			TakeScreenshot( int width, int height, const char* fileName, renderView_t* ref );
+ 	virtual bool			IsTakingScreenshot()
+diff --git a/neo/renderer/RenderProgs.h b/neo/renderer/RenderProgs.h
+index 90f2302..136f059 100644
+--- a/neo/renderer/RenderProgs.h
++++ b/neo/renderer/RenderProgs.h
+@@ -2338,6 +2338,7 @@ private:
+ 			computeShaderIndex( -1 ),
+ 			builtin( true ),
+ 			usesJoints( false ),
++			builtInHeatHaze( false ),
+ 			vertexLayout( LAYOUT_UNKNOWN ),
+ 			bindingLayoutType( BINDING_LAYOUT_DEFAULT ),
+ 			inputLayout( nullptr ),
+@@ -2351,6 +2352,7 @@ private:
+ 		int							computeShaderIndex;
+ 		bool						builtin;
+ 		bool						usesJoints;
++		bool						builtInHeatHaze;	// its pixel shader is one of the three heat haze files: set by LoadProgram ( idRenderBackend::CurrentProgramIsBuiltInHeatHaze )
+ 		vertexLayoutType_t			vertexLayout;
+ 		bindingLayoutType_t			bindingLayoutType;
+ 		nvrhi::InputLayoutHandle	inputLayout;
+@@ -2359,6 +2361,11 @@ private:
+ 
+ 	void	LoadShader( shader_t& shader );
+ 
++public:
++	// the pipeline keeper's ( PipelineCache.h ): the shaders its list names are made, where their files still give them
++	void	LoadShadersByIdentity( const idStrList& identities );
++
++private:
+ 	struct layoutTypeAttributes_t
+ 	{
+ 		renderParmSubSet_t	rpSubSet;
+diff --git a/neo/renderer/RenderSystem.cpp b/neo/renderer/RenderSystem.cpp
+index bb28910..c0318e5 100644
+--- a/neo/renderer/RenderSystem.cpp
++++ b/neo/renderer/RenderSystem.cpp
+@@ -199,9 +199,11 @@ idRenderSystemLocal::GetFramePacing
+ DX12 pacing: what the frame loop's own present did; FRAME_PACING_OFF from every device manager but D3D12's
+ =============
+ */
+-framePacing_t idRenderSystemLocal::GetFramePacing()
++framePacing_t idRenderSystemLocal::GetFramePacing( int& refreshes, int& refreshesPerTic )
+ {
+-	return IsInitialized() ? deviceManager->GetFramePacing() : FRAME_PACING_OFF;
++	refreshes = 0;
++	refreshesPerTic = 0;
++	return IsInitialized() ? deviceManager->GetFramePacing( refreshes, refreshesPerTic ) : FRAME_PACING_OFF;
+ }
+ 
+ //puncho start - E-R43-18 (2R R4.3 follow-up)
+diff --git a/neo/renderer/RenderSystem.h b/neo/renderer/RenderSystem.h
+index ed2e696..18dac17 100644
+--- a/neo/renderer/RenderSystem.h
++++ b/neo/renderer/RenderSystem.h
+@@ -613,8 +613,11 @@ public:
+ 	// DX12 pacing: idCommonLocal::Frame calls SetFramePacing before its own present ( the swap, or PresentFrame ) with
+ 	// the most it can follow, and GetFramePacing after it for what the present did. A present nobody asked for ( a
+ 	// load's or a bake's screen update, a wipe ) is never paced
++	// With FRAME_PACING_REFRESH the answer carries the clock: refreshes is how many refreshes of the monitor went by from
++	// the end of the last such present's wait to the end of this one's ( 0 where the count of the frame before took this
++	// one's refresh already ), refreshesPerTic how many of them make a game tic. Both are 0 with any other answer
+ 	virtual void			SetFramePacing( framePacing_t most ) = 0;
+-	virtual framePacing_t	GetFramePacing() = 0;
++	virtual framePacing_t	GetFramePacing( int& refreshes, int& refreshesPerTic ) = 0;
+ 
+ 	//puncho - E-R43-18 (2R R4.3 follow-up): true when the frame being built holds a 3D view that no back end has drawn yet
+ 	// (the game thread's frame, before the main loop's swap); a draw out of the frame's order draws it first
+diff --git a/neo/renderer/RenderSystem_init.cpp b/neo/renderer/RenderSystem_init.cpp
+index 66a2d21..3736151 100644
+--- a/neo/renderer/RenderSystem_init.cpp
++++ b/neo/renderer/RenderSystem_init.cpp
+@@ -3079,6 +3079,18 @@ void R_TouchGui_f( const idCmdArgs& args )
+ 
+ 
+ 
++/*
++=================
++R_ListBindingSets_f
++
++What the back end's binding sets cost to make, and the most made in one frame since the last call ( BindingCache::PrintCost )
++=================
++*/
++static void R_ListBindingSets_f( const idCmdArgs& args )
++{
++	backEnd.PrintBindingSetCost();
++}
++
+ /*
+ =================
+ R_InitCommands
+@@ -3112,6 +3124,7 @@ void R_InitCommands()
+ 	cmdSystem->AddCommand( "listModes", R_ListModes_f, CMD_FL_RENDERER, "lists all video modes" );
+ 	cmdSystem->AddCommand( "reloadSurface", R_ReloadSurface_f, CMD_FL_RENDERER, "reloads the decl and images for selected surface" );
+ 	cmdSystem->AddCommand( "skinCensus", R_SkinCensus_f, CMD_FL_RENDERER, "prints skinning and animation telemetry census: skinCensus [reset|N]" );
++	cmdSystem->AddCommand( "listBindingSets", R_ListBindingSets_f, CMD_FL_RENDERER, "prints how many binding sets the back end holds, what they cost to make, and the most made in one frame since the last call" );
+ 	R_LightListInitCommands();		// F1: the light lists' commands
+ }
+ 
+@@ -4345,6 +4358,7 @@ void idRenderSystemLocal::EndLevelLoad()
+ 		// not the engine's start, which ends here too with no level loaded
+ 		if( !worlds[i]->mapName.IsEmpty() )
+ 		{
++			pipelineKeeper.WarmUp();		// first: what it makes, the render programs' own warm-up below is handed
+ 			backEnd.WarmUpPipelines();
+ 			break;
+ 		}
+diff --git a/neo/renderer/VertexCache.cpp b/neo/renderer/VertexCache.cpp
+index 29544b9..df6813b 100644
+--- a/neo/renderer/VertexCache.cpp
++++ b/neo/renderer/VertexCache.cpp
+@@ -42,7 +42,7 @@ idCVar r_showVertexCacheTimings( "r_showVertexCacheTimings", "0", CVAR_RENDERER
+ 
+ //puncho start - static arena (P2b.1.8)
+ idCVar r_staticArenaSplit( "r_staticArenaSplit", "0", CVAR_RENDERER | CVAR_BOOL, "1: two-ended static sets; a game-driven load at com_levelKeep >= 1 keeps the persistent models' static buffers (latched at each level load)" );
+-//puncho start - static index (2R R3.3): the caps of the two static sets. A set starts at its old fixed size and grows by copy when a
++//puncho start - static index (2R R3.3): the caps of the two static sets. A set starts at STATIC_SET_START_MB and grows by copy when a
+ // level needs more, up to its cap; it never shrinks while the process runs. Not CVAR_ARCHIVE: a cap lowered for a test would stay
+ // in the config file and end the next large level in the cap's fatal error
+ idCVar r_staticIndexMB( "r_staticIndexMB", "4095", CVAR_RENDERER | CVAR_INTEGER | CVAR_NOCHEAT, "the most MiB of static index data a level may hold (read at each level load; the buffer grows up to it and never shrinks: a smaller buffer needs a restart)", STATIC_SET_MIN_MB, STATIC_SET_MAX_MB );
+@@ -320,11 +320,11 @@ void idVertexCache::Init( int _uniformBufferOffsetAlignment, nvrhi::ICommandList
+ 			idLib::FatalError( "idVertexCache::Init: frame set %d: %s buffer of %lld bytes refused", i, failedKind, ( long long )failedBytes );
+ 		}
+ 	}
+-	//puncho - static index (2R R3.3): a static set starts at its old fixed size, or at its cap when that is smaller, and grows from
++	//puncho - static index (2R R3.3): a static set starts at STATIC_SET_START_MB, or at its cap when that is smaller, and grows from
+ 	// there (GrowStaticSet). The sets are BU_STATIC only: a mapped set could not grow, its mapped base pointers would have
+ 	// to move with the buffer (the BU_DYNAMIC variant that stood here under #else was dead code)
+-	const int64 staticVertexBytes = Min( ( int64 )StaticCapCvarMB( CACHE_VERTEX ) << 20, ( int64 )STATIC_VERTEX_MEMORY );
+-	const int64 staticIndexBytes = Min( ( int64 )StaticCapCvarMB( CACHE_INDEX ) << 20, ( int64 )STATIC_INDEX_MEMORY );
++	const int64 staticVertexBytes = Min( ( int64 )StaticCapCvarMB( CACHE_VERTEX ) << 20, ( int64 )STATIC_SET_START_MB << 20 );
++	const int64 staticIndexBytes = Min( ( int64 )StaticCapCvarMB( CACHE_INDEX ) << 20, ( int64 )STATIC_SET_START_MB << 20 );
+ 	if( !AllocGeoBufferSet( staticData, staticVertexBytes, staticIndexBytes, 0, BU_STATIC, commandList, failedKind, failedBytes ) )
+ 	{
+ 		Shutdown();
+@@ -1072,7 +1072,6 @@ void idVertexCache::EndStaticLoad()
+ 	}
+ #endif
+ 	staticPhase = "top-up";
+-	const int64 quantum = ( int64 )STATIC_GROW_QUANTUM_MB << 20;
+ 	for( int type = CACHE_VERTEX; type <= CACHE_INDEX; type++ )
+ 	{
+ 		staticArenaStats_t& set = staticSets[ type ];
+@@ -1089,7 +1088,7 @@ void idVertexCache::EndStaticLoad()
+ 			idLib::Printf( "static %s top-up: %lld bytes wanted, skipped: %s\n", StaticSetName( ( cacheType_t )type ), ( long long )need, ( need > cap ) ? "over the cap" : "r_staticArenaSplit 1" );
+ 			continue;
+ 		}
+-		GrowStaticSet( ( cacheType_t )type, Min( cap, ( need + quantum - 1 ) / quantum * quantum ), NULL, false );
++		GrowStaticSet( ( cacheType_t )type, StaticGrowTarget( ( cacheType_t )type, need ), NULL, false );
+ 	}
+ 	staticWindow = STATIC_WINDOW_CLOSED;
+ 	staticPhase = "closed";
+@@ -1271,8 +1270,8 @@ window (no level load and no interaction slice is running, or this is not the ma
+ replaced now), split (at r_staticArenaSplit 1 a set is sized once, when the load begins), uploads waiting in another
+ command list than the caller's (the growth flushes the caller's list only; no caller in the engine does this), device
+ (the larger buffer was refused). Each is a fatal error. Its text stays under 80 characters, all the Windows error box
+-shows; the line printed before it has every figure. Otherwise the set grows to the next multiple of 256 MiB that holds
+-the block, at most to its cap, and the caller goes on.
++shows; the line printed before it has every figure. Otherwise the set grows to the next multiple of its step that holds
++the block (StaticGrowTarget), at most to its cap, and the caller goes on.
+ ==============
+ */
+ void idVertexCache::EnsureStaticRoom( cacheType_t type, int64 need, int bytes, int alignedBytes, nvrhi::ICommandList* commandList )
+@@ -1306,14 +1305,36 @@ void idVertexCache::EnsureStaticRoom( cacheType_t type, int64 need, int bytes, i
+ 		// the growth flushes the caller's list only: a write that waits in another list would reach the old buffer after the copy
+ 		idLib::FatalError( "static %s set: uploads wait in another command list", name );
+ 	}
+-	const int64 quantum = ( int64 )STATIC_GROW_QUANTUM_MB << 20;
+-	const int64 newBytes = Min( cap, ( need + quantum - 1 ) / quantum * quantum );
++	const int64 newBytes = StaticGrowTarget( type, need );
+ 	if( !GrowStaticSet( type, newBytes, commandList, true ) )
+ 	{
+ 		idLib::FatalError( "static %s device: growing %lld to %lld MiB was refused", name, ( long long )( size >> 20 ), ( long long )( newBytes >> 20 ) );
+ 	}
+ }
+ 
++/*
++==============
++idVertexCache::StaticGrowTarget
++
++The size a set grows to when it must hold need bytes: the next multiple of its step, at most its cap ( the callers have
++refused a need over the cap ). The step is the largest power of two the set holds now, at least STATIC_GROW_MIN_MB and at
++most STATIC_GROW_QUANTUM_MB: a set about doubles while it is small, so a level reaches its size in a few growths and no
++set is left more than twice what was asked of it, and from 256 MiB on it grows by 256 MiB as it did before the sets
++started small. Every step is a multiple of both alignments.
++==============
++*/
++int64 idVertexCache::StaticGrowTarget( cacheType_t type, int64 need ) const
++{
++	const int64 size = StaticSizeBytes( type );
++	const int64 most = ( int64 )STATIC_GROW_QUANTUM_MB << 20;
++	int64 step = ( int64 )STATIC_GROW_MIN_MB << 20;
++	while( step < most && step * 2 <= size )
++	{
++		step *= 2;
++	}
++	return Min( StaticCapBytes( type ), ( need + step - 1 ) / step * step );
++}
++
+ /*
+ ==============
+ idVertexCache::CountStaleHandle
+diff --git a/neo/renderer/VertexCache.h b/neo/renderer/VertexCache.h
+index a866cb8..3a94f75 100644
+--- a/neo/renderer/VertexCache.h
++++ b/neo/renderer/VertexCache.h
+@@ -48,6 +48,8 @@ If you have questions concerning this license or the applicable additional terms
+ 	// index lists that reference existing vertexes
+ 	//puncho - vertex cache (P2 review): only the index set had a measured need (178 MB on the 64K fixture); vertices
+ 	// used 13 MB there, so their set stays at the 124 MB this fork had
++	// Since the sets start small ( STATIC_SET_START_MB, below ) these two are the least a set is given at r_staticArenaSplit 1,
++	// where a set cannot grow while a level loads ( BeginStaticLoad ); at split 0, the default, they are not used
+ 	const int STATIC_INDEX_MEMORY = 256 * 1024 * 1024;
+ 	const int STATIC_VERTEX_MEMORY = 4 * 31 * 1024 * 1024;	// make sure it fits in VERTCACHE_OFFSET_MASK!
+ 
+@@ -82,17 +84,25 @@ If you have questions concerning this license or the applicable additional terms
+ 	compile_time_assert( VERTCACHE_JOINT_MEMORY_PER_FRAME <= VERTCACHE_OFFSET_MASK + 1 );
+ 	//puncho end
+ 
+-	//puncho start - static index (2R R3.3): a static set starts at STATIC_INDEX_MEMORY or STATIC_VERTEX_MEMORY (at its cap when that
+-	// is smaller) and grows by copy in steps of STATIC_GROW_QUANTUM_MB up to its cap, the cvars r_staticIndexMB and
+-	// r_staticVertexMB. The largest cap leaves 1 MiB under 4 GiB: a set's byte size then fits the handle's 28 bits of
+-	// 16-byte units and the 32-bit buffer view sizes of D3D12
++	//puncho start - static index (2R R3.3): a static set starts at STATIC_SET_START_MB (at its cap when that is smaller) and
++	// grows by copy up to its cap, the cvars r_staticIndexMB and r_staticVertexMB. The largest cap leaves 1 MiB under
++	// 4 GiB: a set's byte size then fits the handle's 28 bits of 16-byte units and the 32-bit buffer view sizes of D3D12.
++	// The start was 256 MiB of indexes and 124 MiB of vertices, video memory held from the first frame for the 2.5 and
++	// 6.1 MB a stock level puts there. A set now grows to what its level needs, by a step of about its own size
++	// ( idVertexCache::StaticGrowTarget: the largest power of two the set holds, from STATIC_GROW_MIN_MB to
++	// STATIC_GROW_QUANTUM_MB ), so a large level reaches its size in a few growths, each a copy on the GPU while the level
++	// loads, and from 256 MiB on a set grows as it always did
+ 	const int STATIC_SET_MIN_MB = 8;
+ 	const int STATIC_SET_MAX_MB = 4095;
++	const int STATIC_SET_START_MB = 16;
++	const int STATIC_GROW_MIN_MB = 16;
+ 	const int STATIC_GROW_QUANTUM_MB = 256;
+ 	const int STATIC_UPLOAD_FLUSH_MB = 32;		// an upload loop executes its command list each time this much static data waits in it (FlushStaticUploads)
+ 	compile_time_assert( ( ( uint64 )STATIC_SET_MAX_MB << 20 ) <= ( ( uint64 )VERTCACHE_OFFSET_MASK + 1 ) << STATIC_OFFSET_UNIT_BITS );
+ 	compile_time_assert( ( ( uint64 )STATIC_SET_MAX_MB << 20 ) < ( ( uint64 )1 << 32 ) );
+ 	compile_time_assert( ( STATIC_INDEX_MEMORY >> 20 ) >= STATIC_SET_MIN_MB && ( STATIC_VERTEX_MEMORY >> 20 ) >= STATIC_SET_MIN_MB );
++	compile_time_assert( STATIC_SET_START_MB >= STATIC_SET_MIN_MB && STATIC_SET_START_MB <= ( STATIC_INDEX_MEMORY >> 20 ) && STATIC_SET_START_MB <= ( STATIC_VERTEX_MEMORY >> 20 ) );
++	compile_time_assert( STATIC_GROW_MIN_MB >= 1 && STATIC_GROW_MIN_MB <= STATIC_GROW_QUANTUM_MB );
+ 	//puncho end
+ 
+ 
+@@ -562,6 +572,7 @@ public:
+ 	//puncho start - static index (2R R3.3): AllocStaticArena's cold path (the block does not fit: grow the set or refuse), the growth
+ 	// itself, and the test fill
+ 	void			EnsureStaticRoom( cacheType_t type, int64 need, int bytes, int alignedBytes, nvrhi::ICommandList* commandList );
++	int64			StaticGrowTarget( cacheType_t type, int64 need ) const;		// the size a set that must hold need bytes grows to
+ 	bool			GrowStaticSet( cacheType_t type, int64 newBytes, nvrhi::ICommandList* callerList, bool demanded );
+ 	void			StaticTestFill( int64 marginBytes, nvrhi::ICommandList* commandList );
+ 	//puncho end
+diff --git a/neo/shaders/CMakeLists.txt b/neo/shaders/CMakeLists.txt
+index 0f9cf72..bfb1162 100644
+--- a/neo/shaders/CMakeLists.txt
++++ b/neo/shaders/CMakeLists.txt
+@@ -46,6 +46,7 @@ if(STANDALONE)
+         TARGET Shaders
+         CONFIG ${CMAKE_CURRENT_SOURCE_DIR}/shaders.cfg
+         OUTPUT_BASE ${CMAKE_CURRENT_SOURCE_DIR}/../../content/renderprogs2
++        OUTPUT_BASE_DEBUG ${CMAKE_CURRENT_SOURCE_DIR}/../../content/renderprogs2_debug	# N-6: built with SHADER_DEBUG_DATA ON only
+         SHADER_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}
+         SOURCES ${shaders}
+     )
+@@ -54,6 +55,7 @@ else()
+         TARGET Shaders
+         CONFIG ${CMAKE_CURRENT_SOURCE_DIR}/shaders.cfg
+         OUTPUT_BASE ${CMAKE_CURRENT_SOURCE_DIR}/../../base/renderprogs2 # This path scheme is a bit odd.
++        OUTPUT_BASE_DEBUG ${CMAKE_CURRENT_SOURCE_DIR}/../../base/renderprogs2_debug	# N-6: built with SHADER_DEBUG_DATA ON only
+         SHADER_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}
+         SOURCES ${shaders}
+     )
+@@ -81,6 +83,7 @@ compile_shaders(
+     TARGET ShadersBake
+     CONFIG ${CMAKE_CURRENT_SOURCE_DIR}/bake.cfg
+     SPIRV_DXC ${BAKE_OUTPUT_BASE}/spirv${BAKE_DEPTH_SUFFIX}
++    SPIRV_DXC_DEBUG ${BAKE_OUTPUT_BASE}_debug/spirv${BAKE_DEPTH_SUFFIX}	# N-6: the game loads these by the same names
+     SHADER_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}
+     SOURCES ${bakeshaders} ${CMAKE_CURRENT_SOURCE_DIR}/bake.cfg
+ )
+@@ -97,6 +100,7 @@ compile_shaders(
+     TARGET ShadersRT
+     CONFIG ${CMAKE_CURRENT_SOURCE_DIR}/rt.cfg
+     SPIRV_DXC ${BAKE_OUTPUT_BASE}/spirv${BAKE_DEPTH_SUFFIX}
++    SPIRV_DXC_DEBUG ${BAKE_OUTPUT_BASE}_debug/spirv${BAKE_DEPTH_SUFFIX}	# N-6
+     SHADER_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}
+     SOURCES ${rtshaders} ${CMAKE_CURRENT_SOURCE_DIR}/rt.cfg
+ )
+diff --git a/neo/sys/DeviceManager.cpp b/neo/sys/DeviceManager.cpp
+index 2481e9e..bb3ecad 100644
+--- a/neo/sys/DeviceManager.cpp
++++ b/neo/sys/DeviceManager.cpp
+@@ -130,11 +130,13 @@ void DefaultMessageCallback::message( nvrhi::MessageSeverity severity, const cha
+ {
+ 	switch( severity )
+ 	{
++		// the text is NVRHI's and holds the names of the game's own resources: never a format string ( a '%' in it read
++		// arguments that were not passed )
+ 		case nvrhi::MessageSeverity::Info:
+-			common->Printf( messageText );
++			common->Printf( "%s", messageText );
+ 			break;
+ 		case nvrhi::MessageSeverity::Warning:
+-			common->Warning( messageText );
++			common->Warning( "%s", messageText );
+ 			break;
+ 		case nvrhi::MessageSeverity::Error:
+ 			//puncho start - static index (2R R3.3): not fatal between BeginSoftErrors and EndSoftErrors (the growth of a static set)
+diff --git a/neo/sys/DeviceManager.h b/neo/sys/DeviceManager.h
+index f08aae4..b7fcb5b 100644
+--- a/neo/sys/DeviceManager.h
++++ b/neo/sys/DeviceManager.h
+@@ -252,8 +252,10 @@ public:
+ 	// DX12 pacing: the frame loop says before its own present what it can follow, and asks after it what the present did.
+ 	// Only DeviceManager_DX12 overrides these; here the loop is told FRAME_PACING_OFF and runs as it did before
+ 	virtual void SetFramePacing( framePacing_t most ) {}
+-	virtual framePacing_t GetFramePacing()
++	virtual framePacing_t GetFramePacing( int& refreshes, int& refreshesPerTic )
+ 	{
++		refreshes = 0;
++		refreshesPerTic = 0;
+ 		return FRAME_PACING_OFF;
+ 	}
+ 
+diff --git a/neo/sys/DeviceManager_DX12.cpp b/neo/sys/DeviceManager_DX12.cpp
+index 016b6dc..a91d73a 100644
+--- a/neo/sys/DeviceManager_DX12.cpp
++++ b/neo/sys/DeviceManager_DX12.cpp
+@@ -31,6 +31,7 @@
+ #include <sys/DeviceManager.h>
+ 
+ #include <Windows.h>
++#include <psapi.h>
+ #include <dxgi1_5.h>
+ #include <dxgidebug.h>
+ 
+@@ -54,7 +55,9 @@ idCVar r_dxUsePushConstants( "r_dxUsePushConstants", "0", CVAR_RENDERER | CVAR_B
+ idCVar r_dxPaceByRefresh( "r_dxPaceByRefresh", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "DX12: 1 = with r_swapInterval 1 or 2 a frame is presented with a real sync interval, and where the refresh rate is 1 to 4 times the tic rate one frame at most is queued and the frame loop runs one tic for each refresh the present waited for; 0 = as before ( r_swapInterval 1 presents unsynchronised, the loop waits on a millisecond clock )" );
+ idCVar r_dxPaceSpin( "r_dxPaceSpin", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "DX12: how the paced present waits for the refresh: 1 = it polls the swap chain and keeps its core busy, as the frame loop's timed wait always did; 0 = the thread sleeps until the swap chain wakes it, and the processor lowers its clock in the gap ( i9-10900K, measured 2026-12-16: the 99th percentile of the tic rose from 1.7 to 6.4 ms, of the front end from 0.9 to 3.2, of the back end from 1.7 to 7.0, and one frame in 300 was late for its refresh )" );
+ idCVar r_dxPaceAssumeHz( "r_dxPaceAssumeHz", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "DX12, developer: the refresh rate the pacing takes the monitor to have, 0 = the monitor's own. For testing what a wrong one does: with com_engineHz 30 and this at 30 on a 60 Hz monitor the waits end twice a tic, and the game must still run 30 tics a second" );
+-idCVar r_dxPaceReport( "r_dxPaceReport", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "DX12: 1 = prints once a second what the pacing did ( presents paced by the refresh, timed, waits that ran out, the longest wait ), 2 = a line for every present", 0, 2 );
++idCVar r_dxPaceReport( "r_dxPaceReport", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "DX12: 1 = prints once a second what the pacing did ( presents paced by the refresh, timed, waits that ran out, the longest wait, the game tics run ), 2 = a line for every present", 0, 2 );
++// DX12 pacing: the two branches no monitor here takes by itself, run by hand
++idCVar r_dxPaceTest( "r_dxPaceTest", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "DX12, developer: 1 = the next wait of a locked present counts as run out, 2 = the next present of the frame loop counts as refused ( DXGI_STATUS_OCCLUDED ); goes back to 0 by itself. For testing that the pacing gets back in step after either", 0, 2 );
+ 
+ class DeviceManager_DX12 : public DeviceManager
+ {
+@@ -85,6 +88,10 @@ class DeviceManager_DX12 : public DeviceManager
+ 	int                                         m_PaceHold = 0;						// presents to go before a lock is tried again, after a wait that ran out
+ 	int                                         m_PaceFailed = 0;					// lock waits that ran out in a row
+ 	int                                         m_LatencySignals = 0;				// signals the frame latency object holds or will get: its allowance, plus presents, less answered waits
++	bool                                        m_PaceGridValid = false;			// the frame loop's last present ended a locked wait at a refresh: m_PaceGrid is that refresh
++	double                                      m_PaceGrid = 0.0;					// microseconds: when the refresh was that ended the last locked wait, as the waits' ends tell it
++	int                                         m_PaceRefreshes = 0;				// refreshes from the locked wait before to the last one
++	int                                         m_PaceRefreshesPerTic = 0;			// the last locked present's sync interval: so many refreshes make a tic
+ 	struct paceReport_t
+ 	{
+ 		uint64                                  lastPrint;
+@@ -94,6 +101,7 @@ class DeviceManager_DX12 : public DeviceManager
+ 		int                                     asBefore;
+ 		int                                     ranOut;
+ 		int                                     notShown;
++		int                                     gameFrame;
+ 	}                                           m_PaceReport = {};
+ 
+ public:
+@@ -121,9 +129,18 @@ public:
+ 		m_PaceMost = r_dxPaceByRefresh.GetBool() ? most : FRAME_PACING_OFF;
+ 		m_PaceDid = ( m_PaceMost == FRAME_PACING_OFF ) ? FRAME_PACING_OFF : FRAME_PACING_TIMED;
+ 	}
+-	framePacing_t GetFramePacing() override
++	framePacing_t GetFramePacing( int& refreshes, int& refreshesPerTic ) override
+ 	{
++		if( m_PaceMost != FRAME_PACING_OFF )
++		{
++			// no present took the loop's word ( com_drawEarly's order in a frame that drew nothing ): the count of
++			// refreshes starts again at the next one
++			m_PaceGridValid = false;
++		}
+ 		m_PaceMost = FRAME_PACING_OFF;
++		const bool byRefresh = ( m_PaceDid == FRAME_PACING_REFRESH );
++		refreshes = byRefresh ? m_PaceRefreshes : 0;
++		refreshesPerTic = byRefresh ? m_PaceRefreshesPerTic : 0;
+ 		return m_PaceDid;
+ 	}
+ 
+@@ -142,7 +159,12 @@ protected:
+ private:
+ 	bool CreateRenderTargets();
+ 	void ReleaseRenderTargets();
++public:
++	void TestRemoveDevice();												// DX12, developer
++	void PrintMemory();													// DX12: dxMemInfo
++private:
+ 	bool WaitFrameLatency( const DWORD milliseconds, const bool spin );	// DX12 pacing
++	void PresentFailed( const HRESULT presented );						// DX12
+ };
+ 
+ // Find an adapter whose name contains the given string.
+@@ -252,6 +274,93 @@ void DeviceManager_DX12::ReportLiveObjects()
+ 	}
+ }
+ 
++/*
++=============
++DX12_PrintWindowProcedure
++
++DX12, developer: which module the window's procedure is in. DXGI answers Alt+Enter by itself when it watches a window's
++messages, and it watches them by putting a procedure of its own before the window's
++=============
++*/
++static void DX12_PrintWindowProcedure( HWND hWnd, const char* when )
++{
++	const LONG_PTR procedure = GetWindowLongPtr( hWnd, GWLP_WNDPROC );
++	HMODULE module = NULL;
++	char name[MAX_PATH] = "an unknown module";
++	if( GetModuleHandleExA( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, ( LPCSTR )procedure, &module ) )
++	{
++		GetModuleFileNameA( module, name, sizeof( name ) );
++	}
++	common->DPrintf( "DX12: the window's procedure %s is at %p in %s\n", when, ( void* )procedure, name );
++}
++
++/*
++=============
++DeviceManager_DX12::TestRemoveDevice, DX12_TestRemoveDevice_f
++
++DX12, developer: the device is taken away as a driver's reset or update takes it ( ID3D12Device5::RemoveDevice: every
++call after it fails, and Present answers DXGI_ERROR_DEVICE_REMOVED ), to see how the engine ends
++=============
++*/
++void DeviceManager_DX12::TestRemoveDevice()
++{
++	RefCountPtr<ID3D12Device5> device5;
++	if( m_Device12 == NULL || FAILED( m_Device12->QueryInterface( IID_PPV_ARGS( &device5 ) ) ) )
++	{
++		common->Printf( "dxTestRemoveDevice: this Windows has no ID3D12Device5\n" );
++		return;
++	}
++	common->Printf( "dxTestRemoveDevice: the device is removed at frame %d\n", idLib::frameNumber );
++	device5->RemoveDevice();
++}
++
++/*
++=============
++DeviceManager_DX12::PrintMemory, DX12_MemInfo_f
++
++DX12: what DXGI counts for this process in the adapter's two memory segments, and the process's own committed memory.
++The local segment is the card's memory ( textures, static buffers ); the non-local one is system memory the device uses:
++upload buffers and the frame's mapped vertex, index and joint buffers. The HUD's one number is the sum of the two
++=============
++*/
++void DeviceManager_DX12::PrintMemory()
++{
++	DXGI_QUERY_VIDEO_MEMORY_INFO local = {};
++	DXGI_QUERY_VIDEO_MEMORY_INFO nonLocal = {};
++	if( m_DxgiAdapter != NULL )
++	{
++		m_DxgiAdapter->QueryVideoMemoryInfo( 0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local );
++		m_DxgiAdapter->QueryVideoMemoryInfo( 0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &nonLocal );
++	}
++	PROCESS_MEMORY_COUNTERS_EX counters = {};
++	counters.cb = sizeof( counters );
++	GetProcessMemoryInfo( GetCurrentProcess(), ( PROCESS_MEMORY_COUNTERS* )&counters, sizeof( counters ) );
++	DX12_PrintWindowProcedure( ( HWND )windowHandle, "now" );
++	common->Printf( "dxMemInfo: frame %d: card %llu bytes ( %.1f MB ), system memory used by the device %llu bytes ( %.1f MB ), process committed %llu bytes ( %.1f MB )\n",
++					idLib::frameNumber,
++					( unsigned long long )local.CurrentUsage, local.CurrentUsage / 1048576.0f,
++					( unsigned long long )nonLocal.CurrentUsage, nonLocal.CurrentUsage / 1048576.0f,
++					( unsigned long long )counters.PrivateUsage, counters.PrivateUsage / 1048576.0f );
++}
++
++extern DeviceManager* deviceManager;
++
++static void DX12_MemInfo_f( const idCmdArgs& args )
++{
++	if( deviceManager != NULL && deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::D3D12 )
++	{
++		static_cast<DeviceManager_DX12*>( deviceManager )->PrintMemory();
++	}
++}
++
++static void DX12_TestRemoveDevice_f( const idCmdArgs& args )
++{
++	if( deviceManager != NULL && deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::D3D12 )
++	{
++		static_cast<DeviceManager_DX12*>( deviceManager )->TestRemoveDevice();
++	}
++}
++
+ std::wstring StrToWS( const std::string& str )
+ {
+ 	int sizeNeeded = MultiByteToWideChar( CP_UTF8, 0, &str[0], ( int )str.size(), NULL, 0 );
+@@ -468,9 +577,13 @@ bool DeviceManager_DX12::CreateDeviceAndSwapChain()
+ 	m_FullScreenDesc.Scaling = DXGI_MODE_SCALING_UNSPECIFIED;
+ 	m_FullScreenDesc.Windowed = !m_DeviceParams.startFullscreen;
+ 
++	DX12_PrintWindowProcedure( ( HWND )windowHandle, "before the swap chain is made" );
+ 	RefCountPtr<IDXGISwapChain1> pSwapChain1;
+ 	hr = pDxgiFactory->CreateSwapChainForHwnd( m_GraphicsQueue, ( HWND )windowHandle, &m_SwapChainDesc, &m_FullScreenDesc, nullptr, &pSwapChain1 );
+ 	HR_RETURN( hr );
++	DX12_PrintWindowProcedure( ( HWND )windowHandle, "after the swap chain is made" );
++	cmdSystem->AddCommand( "dxMemInfo", DX12_MemInfo_f, CMD_FL_RENDERER, "DX12: prints the memory DXGI counts for the game on the card and in system memory, and the process's committed memory" );
++	cmdSystem->AddCommand( "dxTestRemoveDevice", DX12_TestRemoveDevice_f, CMD_FL_RENDERER | CMD_FL_CHEAT, "DX12, developer: removes the graphics device as a driver's reset does; the game ends with the reason" );
+ 
+ 	hr = pSwapChain1->QueryInterface( IID_PPV_ARGS( &m_SwapChain ) );
+ 	HR_RETURN( hr );
+@@ -501,6 +614,10 @@ bool DeviceManager_DX12::CreateDeviceAndSwapChain()
+ 		m_NvrhiDevice = nvrhi::validation::createValidationLayer( m_NvrhiDevice );
+ 	}
+ 
++	// the device every pass makes its shaders, layouts and pipelines through: each is made once ( PipelineCache.h ). The
++	// same on Vulkan
++	m_NvrhiDevice = pipelineKeeper.WrapDevice( m_NvrhiDevice );
++
+ 	// SRS - Determine maxPushConstantSize for DX12 device (enabled based on r_dxUsePushConstants cvar setting)
+ 	if( r_dxUsePushConstants.GetBool() )
+ 	{
+@@ -785,6 +902,61 @@ bool DeviceManager_DX12::WaitFrameLatency( const DWORD milliseconds, const bool
+ 	}
+ }
+ 
++/*
++=============
++DeviceManager_DX12::PresentFailed
++
++DX12: a present that failed. Its result was thrown away: a removed device ended the game a frame later with NVRHI's
++"Device Removed!" and no reason, and any other failure showed a still picture with nothing in the log.
++
++A removed or reset device ( a driver update while the game runs, a GPU that hung, an adapter taken away ) cannot be drawn
++with again, and nothing in the engine makes a device a second time: every image, buffer and pipeline would have to be
++made again on the new one. So the game ends here, with the reason Windows gives. Any other failure is named once a
++second, and the frame loop keeps its own clock ( Present )
++=============
++*/
++void DeviceManager_DX12::PresentFailed( const HRESULT presented )
++{
++	const HRESULT reason = m_Device12->GetDeviceRemovedReason();
++	if( reason != S_OK || presented == DXGI_ERROR_DEVICE_REMOVED || presented == DXGI_ERROR_DEVICE_RESET || presented == DXGI_ERROR_DEVICE_HUNG || presented == DXGI_ERROR_DRIVER_INTERNAL_ERROR )
++	{
++		const char* text = "no reason given";
++		switch( reason )
++		{
++			case DXGI_ERROR_DEVICE_HUNG:
++				text = "DXGI_ERROR_DEVICE_HUNG: the device took too long over the commands it was sent";
++				break;
++			case DXGI_ERROR_DEVICE_REMOVED:
++				text = "DXGI_ERROR_DEVICE_REMOVED: the adapter was taken away, or its driver was updated or stopped";
++				break;
++			case DXGI_ERROR_DEVICE_RESET:
++				text = "DXGI_ERROR_DEVICE_RESET: the device was reset, by a fault of this or of another program";
++				break;
++			case DXGI_ERROR_DRIVER_INTERNAL_ERROR:
++				text = "DXGI_ERROR_DRIVER_INTERNAL_ERROR: the driver failed";
++				break;
++			case DXGI_ERROR_INVALID_CALL:
++				text = "DXGI_ERROR_INVALID_CALL: the device was sent a call it refuses";
++				break;
++			case E_OUTOFMEMORY:
++				text = "E_OUTOFMEMORY: the device ran out of memory";
++				break;
++		}
++		// into the log first: a fatal error's own text goes to the error window only
++		common->Printf( "DX12: the graphics device was removed at frame %d: Present 0x%08x, reason 0x%08x, %s\n", idLib::frameNumber, ( unsigned int )presented, ( unsigned int )reason, text );
++		common->FatalError( "The graphics device was removed ( Present 0x%08x, reason 0x%08x, %s ). The game cannot draw any more and must be started again.",
++							( unsigned int )presented, ( unsigned int )reason, text );
++	}
++
++	static uint64 lastWarning = 0;
++	const uint64 now = Sys_Microseconds();
++	if( lastWarning == 0 || now - lastWarning >= 1000000 )
++	{
++		lastWarning = now;
++		common->Warning( "DX12: Present failed with 0x%08x ( frame %d ): the picture is not shown", ( unsigned int )presented, idLib::frameNumber );
++	}
++}
++
+ /*
+ =============
+ DeviceManager_DX12::Present
+@@ -869,7 +1041,17 @@ void DeviceManager_DX12::Present()
+ 	OPTICK_CATEGORY( "DX12_Present", Optick::Category::Wait );
+ 	OPTICK_TAG( "Frame", idLib::frameNumber - 1 );
+ 
+-	const HRESULT presented = m_SwapChain->Present( syncInterval, presentFlags );
++	HRESULT presented = m_SwapChain->Present( syncInterval, presentFlags );
++	if( r_dxPaceTest.GetInteger() == 2 && asked != FRAME_PACING_OFF )
++	{
++		// DX12 pacing ( r_dxPaceTest ): the present was made and will be shown; the pacing is told it was refused
++		presented = DXGI_STATUS_OCCLUDED;
++		r_dxPaceTest.SetInteger( 0 );
++	}
++	if( FAILED( presented ) )
++	{
++		PresentFailed( presented );
++	}
+ 
+ 	uint64 waited = 0;
+ 	bool answered = true;
+@@ -919,6 +1101,13 @@ void DeviceManager_DX12::Present()
+ 			while( answered && m_LatencySignals > 0 )
+ 			{
+ 				last = Sys_Microseconds();
++				if( r_dxPaceTest.GetInteger() == 1 )
++				{
++					// DX12 pacing ( r_dxPaceTest ): this wait counts as run out; its signal comes all the same
++					answered = false;
++					r_dxPaceTest.SetInteger( 0 );
++					break;
++				}
+ 				answered = WaitFrameLatency( most, spin );
+ 				m_LatencySignals -= answered ? 1 : 0;
+ 			}
+@@ -927,6 +1116,35 @@ void DeviceManager_DX12::Present()
+ 				if( Sys_Microseconds() - last >= 1000 )
+ 				{
+ 					m_PaceDid = FRAME_PACING_REFRESH;
++
++					// DX12 pacing: how many refreshes this wait ended after the last locked one: the frame loop's clock. A
++					// wait ends at a refresh or some time after it ( the thread is woken late about once a second, by up to
++					// 10 ms: measured ), never before. So the refreshes are counted on a grid that follows the earliest ends,
++					// one refresh being the tic's time through the sync interval, and an end up to three quarters of a
++					// refresh late still counts for its own refresh. Counted from the end before, as it was first, an end
++					// more than half a tic late made two tics of one refresh and none was ever taken back; and the tics
++					// were rounded frame by frame, so that at 3 or 4 refreshes a tic every late frame lost a part of one
++					// ( 12.3 tics a second where 15 were due: measured with com_engineHz 15 on the 60 Hz monitor )
++					const double wake = ( double )Sys_Microseconds();
++					const double refreshTime = 1000000.0 / ( ( double )com_engineHz_latched * syncInterval );
++					int refreshes = ( int )syncInterval;
++					if( m_PaceGridValid )
++					{
++						// never negative ( the grid is never after an end ): the cast rounds down
++						refreshes = ( int )Min( ( wake - m_PaceGrid ) / refreshTime + 0.25, 1048576.0 );
++					}
++					else
++					{
++						m_PaceGrid = wake - refreshes * refreshTime;
++					}
++					m_PaceGrid += refreshes * refreshTime;
++					// an end before the grid's refresh: the grid was late. One after it: this end was late, or the monitor's
++					// refresh is a little longer than the tic's share ( 59.94 Hz ): the grid follows slowly
++					const double late = wake - m_PaceGrid;
++					m_PaceGrid += ( late < 0.0 ) ? late : late * 0.125;
++					m_PaceGridValid = true;
++					m_PaceRefreshes = refreshes;
++					m_PaceRefreshesPerTic = ( int )syncInterval;
+ 				}
+ 				if( !m_PaceLocked )
+ 				{
+@@ -957,6 +1175,11 @@ void DeviceManager_DX12::Present()
+ 		}
+ 		waited = Sys_Microseconds() - start;
+ 	}
++	if( asked == FRAME_PACING_OFF || m_PaceDid != FRAME_PACING_REFRESH )
++	{
++		// DX12 pacing: no locked wait ended at a refresh here: the count of refreshes starts again at the next that does
++		m_PaceGridValid = false;
++	}
+ 
+ 	// DX12 pacing: r_dxPaceReport
+ 	if( r_dxPaceReport.GetInteger() != 0 )
+@@ -981,18 +1204,24 @@ void DeviceManager_DX12::Present()
+ 		report.ranOut += answered ? 0 : 1;
+ 		report.notShown += ( lock && notShown > 0 ) ? 1 : 0;
+ 		report.longestWait = Max( report.longestWait, waited );
++		const uint64 now = Sys_Microseconds();
+ 		if( r_dxPaceReport.GetInteger() == 2 )
+ 		{
+-			common->Printf( "pace: frame %d asked %d lock %d interval %u hr 0x%08x signals %d waited %.2f ms did %d notShown %d refresh %u\n",
+-							idLib::frameNumber, ( int )asked, ( int )lock, syncInterval, ( unsigned int )presented, m_LatencySignals, waited * 0.001f, ( int )m_PaceDid, notShown, statistics.SyncRefreshCount );
++			BOOL fullScreenState = FALSE;
++			m_SwapChain->GetFullscreenState( &fullScreenState, NULL );
++			common->Printf( "pace: frame %d asked %d lock %d interval %u hr 0x%08x signals %d waited %.2f ms did %d notShown %d refresh %u shown %u at %u last %u gameFrame %d us %llu fse %d n %d\n",
++							idLib::frameNumber, ( int )asked, ( int )lock, syncInterval, ( unsigned int )presented, m_LatencySignals, waited * 0.001f, ( int )m_PaceDid, notShown, statistics.SyncRefreshCount,
++							statistics.PresentCount, statistics.PresentRefreshCount, last, commonLocal.GetGameFrame(), ( unsigned long long )now, ( int )fullScreenState,
++							( m_PaceDid == FRAME_PACING_REFRESH && asked != FRAME_PACING_OFF ) ? m_PaceRefreshes : -1 );
+ 		}
+-		const uint64 now = Sys_Microseconds();
+ 		if( now - report.lastPrint >= 1000000 )
+ 		{
+-			common->Printf( "pace: in the last second %d presents by refresh, %d timed, %d as before; %d waits ran out or presents refused, %d waits ended before their present was shown; longest wait %.2f ms; interval %u, latency %d\n",
+-							report.byRefresh, report.timed, report.asBefore, report.ranOut, report.notShown, report.longestWait * 0.001f, syncInterval, m_PaceLocked ? 1 : r_dxMaxFrameLatency.GetInteger() );
++			common->Printf( "pace: in the last second %d presents by refresh, %d timed, %d as before; %d waits ran out or presents refused, %d waits ended before their present was shown; longest wait %.2f ms; interval %u, latency %d; %d tics in %.3f s\n",
++							report.byRefresh, report.timed, report.asBefore, report.ranOut, report.notShown, report.longestWait * 0.001f, syncInterval, m_PaceLocked ? 1 : r_dxMaxFrameLatency.GetInteger(),
++							commonLocal.GetGameFrame() - report.gameFrame, ( now - report.lastPrint ) * 0.000001f );
+ 			report = {};
+ 			report.lastPrint = now;
++			report.gameFrame = commonLocal.GetGameFrame();
+ 		}
+ 	}
+ 
+diff --git a/neo/sys/DeviceManager_VK.cpp b/neo/sys/DeviceManager_VK.cpp
+index f5ed292..99c8f6e 100644
+--- a/neo/sys/DeviceManager_VK.cpp
++++ b/neo/sys/DeviceManager_VK.cpp
+@@ -53,6 +53,10 @@
+ #include <nvrhi/validation.h>
+ #include <libs/optick/optick.h>
+ 
++#if defined( _WIN32 )
++	#include <psapi.h>		// vkMemInfo: the process's committed memory
++#endif
++
+ #if defined( USE_AMD_ALLOCATOR )
+ 	#define VMA_IMPLEMENTATION
+ 	#define VMA_STATIC_VULKAN_FUNCTIONS 0
+@@ -100,8 +104,14 @@ static bool optickStateChangedCallback( Optick::State::Type state )
+ class DeviceManager_VK : public DeviceManager
+ {
+ public:
++	void PrintMemory();		// vkMemInfo
++
+ 	[[nodiscard]] nvrhi::IDevice* GetDevice() const override
+ 	{
++		if( m_KeeperDevice )
++		{
++			return m_KeeperDevice;
++		}
+ 		if( m_ValidationLayer )
+ 		{
+ 			return m_ValidationLayer;
+@@ -322,6 +332,7 @@ private:
+ 
+ 	nvrhi::vulkan::DeviceHandle m_NvrhiDevice;
+ 	nvrhi::DeviceHandle m_ValidationLayer;
++	nvrhi::DeviceHandle m_KeeperDevice;		// the device the engine draws through: makes each shader, layout and pipeline once ( PipelineCache.h )
+ 
+ 	//nvrhi::CommandListHandle m_BarrierCommandList;		// SRS - no longer needed
+ 	std::queue<vk::Semaphore> m_PresentSemaphoreQueue;
+@@ -1372,6 +1383,8 @@ bool DeviceManager_VK::createSwapChain()
+ 	return true;
+ }
+ 
++static void VK_MemInfo_f( const idCmdArgs& args );
++
+ bool DeviceManager_VK::CreateDeviceAndSwapChain()
+ {
+ 	// RB: control these through the cmdline
+@@ -1514,6 +1527,12 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
+ 		m_ValidationLayer = nvrhi::validation::createValidationLayer( m_NvrhiDevice );
+ 	}
+ 
++	// the device every pass makes its shaders, layouts and pipelines through: each is made once ( PipelineCache.h ). The
++	// same on D3D12
++	m_KeeperDevice = pipelineKeeper.WrapDevice( m_ValidationLayer ? m_ValidationLayer.Get() : static_cast<nvrhi::IDevice*>( m_NvrhiDevice.Get() ) );
++
++	cmdSystem->AddCommand( "vkMemInfo", VK_MemInfo_f, CMD_FL_RENDERER, "Vulkan: prints the memory the driver counts for the game on the card and in system memory, and the process's committed memory" );
++
+ 	//puncho - R1 close: one property query serves the push-constant limit and the volatile-buffer alignment
+ 	const auto deviceProperties = m_VulkanPhysicalDevice.getProperties();
+ 
+@@ -1601,6 +1620,7 @@ void DeviceManager_VK::DestroyDeviceAndSwapChain()
+ 
+ 	destroySwapChain();
+ 
++	m_KeeperDevice = nullptr;
+ 	m_NvrhiDevice = nullptr;
+ 	m_ValidationLayer = nullptr;
+ 	m_RendererString.clear();
+@@ -1643,6 +1663,59 @@ void DeviceManager_VK::DestroyDeviceAndSwapChain()
+ 	}
+ }
+ 
++/*
++========================
++DeviceManager_VK::PrintMemory, VK_MemInfo_f
++
++vkMemInfo: what the driver counts for the process in the card's heaps and in the others ( VK_EXT_memory_budget, as BeginFrame
++reads it for the HUD ), and the process's committed memory: the three figures dxMemInfo prints on DX12, so that one load test
++reads both.
++========================
++*/
++void DeviceManager_VK::PrintMemory()
++{
++	vk::PhysicalDeviceMemoryProperties2 memoryProperties2;
++	vk::PhysicalDeviceMemoryBudgetPropertiesEXT memoryBudget;
++	memoryProperties2.pNext = &memoryBudget;
++	m_VulkanPhysicalDevice.getMemoryProperties2( &memoryProperties2 );
++
++	uint64 card = 0;
++	uint64 other = 0;
++	for( uint32_t i = 0; i < memoryProperties2.memoryProperties.memoryHeapCount; i++ )
++	{
++		if( memoryProperties2.memoryProperties.memoryHeaps[i].flags & vk::MemoryHeapFlagBits::eDeviceLocal )
++		{
++			card += memoryBudget.heapUsage[i];
++		}
++		else
++		{
++			other += memoryBudget.heapUsage[i];
++		}
++	}
++	uint64 committed = 0;
++#if defined( _WIN32 )
++	PROCESS_MEMORY_COUNTERS_EX counters = {};
++	counters.cb = sizeof( counters );
++	GetProcessMemoryInfo( GetCurrentProcess(), ( PROCESS_MEMORY_COUNTERS* )&counters, sizeof( counters ) );
++	committed = counters.PrivateUsage;
++#endif
++	common->Printf( "vkMemInfo: frame %d: card %llu bytes ( %.1f MB ), system memory used by the device %llu bytes ( %.1f MB ), process committed %llu bytes ( %.1f MB )\n",
++					idLib::frameNumber,
++					( unsigned long long )card, card / 1048576.0f,
++					( unsigned long long )other, other / 1048576.0f,
++					( unsigned long long )committed, committed / 1048576.0f );
++}
++
++extern DeviceManager* deviceManager;
++
++static void VK_MemInfo_f( const idCmdArgs& args )
++{
++	if( deviceManager != NULL && deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN )
++	{
++		static_cast<DeviceManager_VK*>( deviceManager )->PrintMemory();
++	}
++}
++
+ void DeviceManager_VK::BeginFrame()
+ {
+ 	OPTICK_CATEGORY( "Vulkan_BeginFrame", Optick::Category::Wait );
+diff --git a/neo/sys/sdl/sdl_events.cpp b/neo/sys/sdl/sdl_events.cpp
+index 3864267..3faf439 100644
+--- a/neo/sys/sdl/sdl_events.cpp
++++ b/neo/sys/sdl/sdl_events.cpp
+@@ -45,6 +45,7 @@ If you have questions concerning this license or the applicable additional terms
+ #include "../posix/posix_public.h"
+ 
+ // DG: those are needed for moving/resizing windows
++extern idCVar com_pauseInBackground;		// framework/Common.cpp
+ extern idCVar r_windowX;
+ extern idCVar r_windowY;
+ extern idCVar r_windowWidth;
+@@ -459,8 +460,13 @@ sysEvent_t Sys_GetEvent()
+ 
+ 					case SDL_WINDOWEVENT_FOCUS_LOST:
+ 						// DG: pause the game when focus is lost, that also un-grabs the input
+-						cvarSystem->SetCVarBool( "com_pause", true );
+-						cvarSystem->SetCVarBool( "com_activeApp", false );
++						// With com_pauseInBackground 0 the loss of the focus is not passed on ( as in sys/win32/win_wndproc.cpp ):
++						// the game is neither paused nor slowed to the background's 15 Hz
++						if( com_pauseInBackground.GetBool() )
++						{
++							cvarSystem->SetCVarBool( "com_pause", true );
++							cvarSystem->SetCVarBool( "com_activeApp", false );
++						}
+ 						// DG end
+ 						break;
+ 
+diff --git a/neo/sys/win32/win_glimp.cpp b/neo/sys/win32/win_glimp.cpp
+index 96ef56a..d7db9a4 100644
+--- a/neo/sys/win32/win_glimp.cpp
++++ b/neo/sys/win32/win_glimp.cpp
+@@ -998,6 +998,34 @@ static int GetDisplayFrequency( glimpParms_t parms )
+ 	return devmode.dmDisplayFrequency;
+ }
+ 
++/*
++===================
++GLimp_UpdateDisplayFrequency
++
++DX12 pacing: glConfig.displayFrequency was read when the window was made and at vid_restart only. A window dragged to
++another monitor, or a monitor whose rate was changed under the game, left the old one in it, and the paced present took its
++sync interval from that: on a slower monitor two refreshes a frame where one was due ( half the pictures ), on a faster
++one a wait that ends more than once a tic ( which the frame loop's guard bounds ). The window procedure calls this when
++the display mode changes and when the window comes to be on another monitor. The number is also what the frame rate
++row of the HUD takes for its cap, on Vulkan too
++===================
++*/
++void GLimp_UpdateDisplayFrequency()
++{
++	if( win32.hWnd == NULL )
++	{
++		return;
++	}
++	glimpParms_t parms = {};
++	parms.displayHz = glConfig.displayFrequency;		// kept where the monitor does not answer
++	const int displayFrequency = GetDisplayFrequency( parms );
++	if( displayFrequency != glConfig.displayFrequency )
++	{
++		common->Printf( "The monitor's refresh rate is %d Hz ( was %d )\n", displayFrequency, glConfig.displayFrequency );
++		glConfig.displayFrequency = displayFrequency;
++	}
++}
++
+ /*
+ ===================
+ GLimp_Init
+diff --git a/neo/sys/win32/win_input.cpp b/neo/sys/win32/win_input.cpp
+index 75b657b..9a1c293 100644
+--- a/neo/sys/win32/win_input.cpp
++++ b/neo/sys/win32/win_input.cpp
+@@ -782,13 +782,17 @@ static int	threadPacket[256];
+ static int	threadCount;
+ void JoystickSamplingThread( void* data )
+ {
+-	static int prevTime = 0;
++	// the clock counts microseconds since the PC started and is kept whole: as an int it changed sign every 35.8 minutes,
++	// and after each change back to positive a slot without a controller was not asked again until the next change ( its
++	// nextCheck had been set from a negative time, 2^64 - x as a uint64 ): a controller plugged in then was not seen for
++	// up to 35.8 minutes
++	static uint64 prevTime = 0;
+ 	static uint64 nextCheck[MAX_JOYSTICKS] = { 0 };
+ 	const uint64 waitTime = 5000000; // poll every 5 seconds to see if a controller was connected
+ 	while( 1 )
+ 	{
+ 		// hopefully we see close to 4000 usec each loop
+-		int	now = Sys_Microseconds();
++		const uint64 now = Sys_Microseconds();
+ 		int	delta;
+ 		if( prevTime == 0 )
+ 		{
+@@ -796,7 +800,7 @@ void JoystickSamplingThread( void* data )
+ 		}
+ 		else
+ 		{
+-			delta = now - prevTime;
++			delta = ( int )( now - prevTime );
+ 		}
+ 		prevTime = now;
+ 		threadTimeDeltas[threadCount & 255] = delta;
+diff --git a/neo/sys/win32/win_wndproc.cpp b/neo/sys/win32/win_wndproc.cpp
+index 92350f1..bba20f0 100644
+--- a/neo/sys/win32/win_wndproc.cpp
++++ b/neo/sys/win32/win_wndproc.cpp
+@@ -40,6 +40,7 @@ LONG WINAPI MainWndProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam );
+ 
+ static bool s_alttab_disabled;
+ 
++extern idCVar com_pauseInBackground;		// framework/Common.cpp
+ extern idCVar r_windowX;
+ extern idCVar r_windowY;
+ extern idCVar r_windowWidth;
+@@ -165,6 +166,7 @@ void WIN_Sizing( WORD side, RECT* rect )
+ }
+ 
+ extern DeviceManager* deviceManager;
++void GLimp_UpdateDisplayFrequency();		// DX12 pacing ( win_glimp.cpp )
+ 
+ /*
+ ====================
+@@ -204,6 +206,22 @@ LONG WINAPI MainWndProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam )
+ 						ImGuiHook::NotifyDisplaySizeChanged( glConfig.nativeScreenWidth, glConfig.nativeScreenHeight );
+ 					}
+ 				}
++
++				// DX12 pacing: the window is on another monitor now: its refresh rate is the pacing's
++				static HMONITOR lastMonitor = NULL;
++				const HMONITOR monitor = MonitorFromWindow( hWnd, MONITOR_DEFAULTTOPRIMARY );
++				if( monitor != lastMonitor )
++				{
++					lastMonitor = monitor;
++					GLimp_UpdateDisplayFrequency();
++				}
++			}
++			break;
++		case WM_DISPLAYCHANGE:
++			// DX12 pacing: the monitor's mode changed under the game
++			if( renderSystem->IsInitialized() && win32.hDC != NULL )
++			{
++				GLimp_UpdateDisplayFrequency();
+ 			}
+ 			break;
+ 		case WM_MOVE:
+@@ -295,8 +313,14 @@ LONG WINAPI MainWndProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam )
+ 			soundSystem->SetMute( !win32.activeApp );
+ 			// DG: set com_pause so game pauses when focus is lost
+ 			// and continues when focus is regained
+-			cvarSystem->SetCVarBool( "com_pause", !win32.activeApp );
+-			cvarSystem->SetCVarBool( "com_activeApp", win32.activeApp );
++			// With com_pauseInBackground 0 the loss of the focus is not passed on: the game is neither paused nor slowed to
++			// the background's 15 Hz and runs on as it did ( a test rig's games side by side ). Getting the focus is as it
++			// was, and the sound's mute above and the mouse follow the window in either case
++			if( win32.activeApp || com_pauseInBackground.GetBool() )
++			{
++				cvarSystem->SetCVarBool( "com_pause", !win32.activeApp );
++				cvarSystem->SetCVarBool( "com_activeApp", win32.activeApp );
++			}
+ 			// DG end
+ 
+ 			// we do not actually grab or release the mouse here,

@@ -1,0 +1,20 @@
+# fix-4: a rotation step that starts at an angle turns the trace model's polygon normals with its vertices
+--- a/neo/cm/CollisionModel_rotate.cpp
++++ b/neo/cm/CollisionModel_rotate.cpp
+@@ -1710,6 +1710,16 @@
+ 			poly->plane *= invModelAxis;
+ 		}
+ 	}
++	// the vertices were turned to startAngle above; the polygons' normals turn with them before each plane is fitted
++	// through a turned vertex below
++	if( startAngle != 0.0f )
++	{
++		const idMat3& startAxis = startRotation.ToMat3();
++		for( poly = tw.polys, i = 0; i < tw.numPolys; i++, poly++ )
++		{
++			poly->plane.SetNormal( poly->plane.Normal() * startAxis );
++		}
++	}
+ 
+ 	// setup trm polygons
+ 	for( poly = tw.polys, i = 0; i < tw.numPolys; i++, poly++ )

@@ -1,0 +1,2 @@
+# patches must keep their bytes: they hold the line ends of the files they change
+*.diff -text

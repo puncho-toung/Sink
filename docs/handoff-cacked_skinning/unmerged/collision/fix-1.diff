@@ -1,0 +1,72 @@
+# fix-1: PointContents tests the brushes linked on the leaf's ancestors too
+--- a/neo/cm/CollisionModel_contents.cpp
++++ b/neo/cm/CollisionModel_contents.cpp
+@@ -479,39 +479,43 @@
+ 	cm_brush_t* b;
+ 	idPlane* plane;
+ 
+-	node = idCollisionModelManagerLocal::PointNode( p, idCollisionModelManagerLocal::models[model] );
+-	for( bref = node->brushes; bref; bref = bref->next )
++	// a brush that straddles every split below a node is linked on that node (R_FilterBrushIntoTree), so the brushes that
++	// can hold the point are the leaf's and those of every node above it
++	for( node = idCollisionModelManagerLocal::PointNode( p, idCollisionModelManagerLocal::models[model] ); node != NULL; node = node->parent )
+ 	{
+-		b = bref->b;
+-		// test if the point is within the brush bounds
+-		for( i = 0; i < 3; i++ )
++		for( bref = node->brushes; bref; bref = bref->next )
+ 		{
+-			if( p[i] < b->bounds[0][i] )
++			b = bref->b;
++			// test if the point is within the brush bounds
++			for( i = 0; i < 3; i++ )
+ 			{
+-				break;
++				if( p[i] < b->bounds[0][i] )
++				{
++					break;
++				}
++				if( p[i] > b->bounds[1][i] )
++				{
++					break;
++				}
+ 			}
+-			if( p[i] > b->bounds[1][i] )
++			if( i < 3 )
+ 			{
+-				break;
++				continue;
+ 			}
+-		}
+-		if( i < 3 )
+-		{
+-			continue;
+-		}
+-		// test if the point is inside the brush
+-		plane = b->planes;
+-		for( i = 0; i < b->numPlanes; i++, plane++ )
+-		{
+-			d = plane->Distance( p );
+-			if( d >= 0.0f )
++			// test if the point is inside the brush
++			plane = b->planes;
++			for( i = 0; i < b->numPlanes; i++, plane++ )
+ 			{
+-				break;
++				d = plane->Distance( p );
++				if( d >= 0.0f )
++				{
++					break;
++				}
++			}
++			if( i >= b->numPlanes )
++			{
++				return b->contents;
+ 			}
+-		}
+-		if( i >= b->numPlanes )
+-		{
+-			return b->contents;
+ 		}
+ 	}
+ 	return 0;

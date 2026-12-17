@@ -1,0 +1,21 @@
+# fix-5: an edge pair whose lines first meet off the edges is tried at their second meeting within the rotation
+--- a/neo/cm/CollisionModel_rotate.cpp
++++ b/neo/cm/CollisionModel_rotate.cpp
+@@ -645,7 +645,16 @@
+ 		if( !CollisionBetweenEdgeBounds( tw, trmEdge->start, trmEdge->end, v1->p, v2->p,
+ 										 tanHalfAngle, collisionPoint, collisionNormal ) )
+ 		{
+-			continue;
++			// a rotating line meets another line twice a turn: where the first meeting is off the edges, the second one,
++			// within the rotation, can be on both. The next root is the first one above this root's float
++			float secondTan;
++			if( !RotateEdgeThroughEdge( tw, trmEdge->plzaxis, v1->p + epsDir, v2->p + epsDir, std::nextafter( idMath::Fabs( tanHalfAngle ), idMath::INFINITUM ), secondTan ) ||
++					idMath::Fabs( secondTan ) >= tw->maxTan ||
++					!CollisionBetweenEdgeBounds( tw, trmEdge->start, trmEdge->end, v1->p, v2->p, secondTan, collisionPoint, collisionNormal ) )
++			{
++				continue;
++			}
++			tanHalfAngle = secondTan;
+ 		}
+ 
+ 		// allow rotation if the rotation axis goes through the collisionPoint

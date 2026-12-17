@@ -1,0 +1,99 @@
+# fix-9: a combat model is linked only with its render entity, and a load links them after the restored entities are presented
+--- a/neo/d3xp/AFEntity.cpp
++++ b/neo/d3xp/AFEntity.cpp
+@@ -548,7 +548,16 @@
+ 
+ 	if( combatModel )
+ 	{
+-		combatModel->Link( gameLocal.clip, this, 0, renderEntity.origin, renderEntity.axis, modelDefHandle );
++		// a combat model is the render model: without a render entity it names nothing to collide with, and idClip would
++		// take it for the world model ( idClipModel::Handle )
++		if( modelDefHandle == -1 )
++		{
++			combatModel->Unlink();
++		}
++		else
++		{
++			combatModel->Link( gameLocal.clip, this, 0, renderEntity.origin, renderEntity.axis, modelDefHandle );
++		}
+ 	}
+ }
+ 
+@@ -969,7 +978,16 @@
+ 	}
+ 	if( combatModel )
+ 	{
+-		combatModel->Link( gameLocal.clip, this, 0, renderEntity.origin, renderEntity.axis, modelDefHandle );
++		// a combat model is the render model: without a render entity it names nothing to collide with, and idClip would
++		// take it for the world model ( idClipModel::Handle )
++		if( modelDefHandle == -1 )
++		{
++			combatModel->Unlink();
++		}
++		else
++		{
++			combatModel->Link( gameLocal.clip, this, 0, renderEntity.origin, renderEntity.axis, modelDefHandle );
++		}
+ 	}
+ }
+ 
+@@ -1738,7 +1756,16 @@
+ 
+ 	if( combatModel )
+ 	{
+-		combatModel->Link( gameLocal.clip, this, 0, renderEntity.origin, renderEntity.axis, modelDefHandle );
++		// a combat model is the render model: without a render entity it names nothing to collide with, and idClip would
++		// take it for the world model ( idClipModel::Handle )
++		if( modelDefHandle == -1 )
++		{
++			combatModel->Unlink();
++		}
++		else
++		{
++			combatModel->Link( gameLocal.clip, this, 0, renderEntity.origin, renderEntity.axis, modelDefHandle );
++		}
+ 	}
+ 	headEnt = head.GetEntity();
+ 	if( headEnt )
+--- a/neo/d3xp/Actor.cpp
++++ b/neo/d3xp/Actor.cpp
+@@ -1813,7 +1813,16 @@
+ 
+ 	if( combatModel )
+ 	{
+-		combatModel->Link( gameLocal.clip, this, 0, renderEntity.origin, renderEntity.axis, modelDefHandle );
++		// a combat model is the render model: without a render entity it names nothing to collide with, and idClip would
++		// take it for the world model ( idClipModel::Handle )
++		if( modelDefHandle == -1 )
++		{
++			combatModel->Unlink();
++		}
++		else
++		{
++			combatModel->Link( gameLocal.clip, this, 0, renderEntity.origin, renderEntity.axis, modelDefHandle );
++		}
+ 	}
+ 	headEnt = head.GetEntity();
+ 	if( headEnt )
+--- a/neo/d3xp/gamesys/SaveGame.cpp
++++ b/neo/d3xp/gamesys/SaveGame.cpp
+@@ -1531,6 +1531,19 @@
+ 			ent->Present();
+ 		}
+ 	}
++	// the restores linked the combat models before any entity was presented: one whose entity had no render entity in the
++	// save was left unlinked (LinkCombat); now that the render entities exist, link them
++	for( i = 1; i < objects.Num(); i++ )
++	{
++		if( objects[ i ]->IsType( idAFEntity_Base::Type ) )
++		{
++			static_cast<idAFEntity_Base*>( objects[ i ] )->LinkCombat();
++		}
++		else if( objects[ i ]->IsType( idAFAttachment::Type ) )
++		{
++			static_cast<idAFAttachment*>( objects[ i ] )->LinkCombat();
++		}
++	}
+ 
+ #ifdef ID_DEBUG_MEMORY
+ 	idStr gameState = file->GetName();

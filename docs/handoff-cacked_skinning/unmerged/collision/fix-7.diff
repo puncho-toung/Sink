@@ -1,0 +1,36 @@
+# fix-7: a contact of a model vertex on a trace model polygon is where the vertex is (translation) and has the normal of the polygon as turned (rotation)
+--- a/neo/cm/CollisionModel_translate.cpp
++++ b/neo/cm/CollisionModel_translate.cpp
+@@ -522,13 +522,16 @@
+ 		tw->trace.fraction = f;
+ 		// collision plane is the inverse trm polygon plane
+ 		tw->trace.c.normal = -trmpoly->plane.Normal();
+-		tw->trace.c.dist = -trmpoly->plane.Dist();
++		// the model vertex does not move: the contact is where it is, and the plane goes through it. ( v->p moved by
++		// fraction * ( endp - v->p ) and the trm polygon's own plane are where they would be had the trace model stayed
++		// at its start: off by the distance it travelled )
++		tw->trace.c.dist = tw->trace.c.normal * v->p;
+ 		tw->trace.c.contents = poly->contents;
+ 		tw->trace.c.material = poly->material;
+ 		tw->trace.c.type = CONTACT_MODELVERTEX;
+ 		tw->trace.c.modelFeature = v - tw->model->vertices;
+ 		tw->trace.c.trmFeature = trmpoly - tw->polys;
+-		tw->trace.c.point = v->p + tw->trace.fraction * ( endp - v->p );
++		tw->trace.c.point = v->p;
+ 		// if retrieving contacts
+ 		if( tw->getContacts )
+ 		{
+--- a/neo/cm/CollisionModel_rotate.cpp
++++ b/neo/cm/CollisionModel_rotate.cpp
+@@ -1162,8 +1162,10 @@
+ 			}
+ 		}
+ 		tw->maxTan = idMath::Fabs( tanHalfAngle );
+-		// collision plane is the flipped trm polygon plane
++		// collision plane is the flipped trm polygon plane as the trace model has turned at the contact: the model vertex
++		// was turned by tanHalfAngle to meet the polygon as it was, so the normal turns the other way
+ 		tw->trace.c.normal = -trmpoly->plane.Normal();
++		CM_RotatePoint( tw->trace.c.normal, vec3_origin, tw->axis, -tanHalfAngle );
+ 		tw->trace.c.dist = tw->trace.c.normal * v->p;
+ 		tw->trace.c.contents = poly->contents;
+ 		tw->trace.c.material = poly->material;

@@ -1,0 +1,54 @@
+# fix-3 ( proposal ): F5 and F6: md5anim frame rate 0 and md5mesh weights outside their list are load errors, as other broken input
+--- a/neo/d3xp/anim/Anim.cpp
++++ b/neo/d3xp/anim/Anim.cpp
+@@ -440,7 +440,8 @@
+ 	// parse frame rate
+ 	parser.ExpectTokenString( "frameRate" );
+ 	frameRate = parser.ParseInt();
+-	if( frameRate < 0 )
++	// the length and every time-to-frame conversion divide by it
++	if( frameRate <= 0 )
+ 	{
+ 		parser.Error( "Invalid frame rate: %d", frameRate );
+ 	}
+@@ -641,6 +642,12 @@
+ 	file->ReadBig( animLength );
+ 	file->ReadBig( numJoints );
+ 	file->ReadBig( numAnimatedComponents );
++
++	// what the text parser refuses, the binary copy must not bring in: the text then decides
++	if( ( frameRate <= 0 ) || ( numFrames <= 0 ) || ( numJoints <= 0 ) || ( numAnimatedComponents < 0 ) )
++	{
++		return false;
++	}
+ 
+ 	int num;
+ 	file->ReadBig( num );
+--- a/neo/renderer/Model_md5.cpp
++++ b/neo/renderer/Model_md5.cpp
+@@ -161,9 +161,14 @@
+ 		firstWeightForVertex[ i ]	= parser.ParseInt();
+ 		numWeightsForVertex[ i ]	= parser.ParseInt();
+ 
+-		if( !numWeightsForVertex[ i ] )
++		if( numWeightsForVertex[ i ] <= 0 )
+ 		{
+ 			parser.Error( "Vertex without any joint weights." );
++		}
++		// a negative first weight would be read before the list, a negative count would write before weightIndex
++		if( firstWeightForVertex[ i ] < 0 )
++		{
++			parser.Error( "Vertex %d: first weight %d below 0", i, firstWeightForVertex[ i ] );
+ 		}
+ 
+ 		numWeights += numWeightsForVertex[ i ];
+@@ -208,7 +213,8 @@
+ 
+ 	if( maxweight > count )
+ 	{
+-		parser.Warning( "Vertices reference out of range weights in model (%d of %d weights).", maxweight, count );
++		// the weights past the list would be read below, and their joint numbers turned into offsets into the joints
++		parser.Error( "Vertices reference out of range weights in model (%d of %d weights).", maxweight, count );
+ 	}
+ 
+ 	idList<vertexWeight_t> tempWeights;

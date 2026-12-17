@@ -1,0 +1,75 @@
+# fix-2: the rotation quadratics take the root that does not cancel (RotateEdgeThroughEdge, EdgeFurthestFromEdge, RotatePointThroughPlane, PointFurthestFromPlane)
+--- a/neo/cm/CollisionModel_rotate.cpp
++++ b/neo/cm/CollisionModel_rotate.cpp
+@@ -332,13 +332,15 @@
+ 			return false;
+ 		}
+ 		sqrtd = sqrt( d );
++		// q = -( b + sign( b ) * sqrt( d ) ): the two terms have one sign, so q does not cancel to 0 and c / q keeps the
++		// second root (with c == 0, -b + sqrtd was exactly 0 and the root 0 / 0)
+ 		if( b > 0.0f )
+ 		{
+-			q = - b + sqrtd;
++			q = - b - sqrtd;
+ 		}
+ 		else
+ 		{
+-			q = - b - sqrtd;
++			q = - b + sqrtd;
+ 		}
+ 		frac1 = q / a;
+ 		frac2 = c / q;
+@@ -470,13 +472,15 @@
+ 			return false;
+ 		}
+ 		sqrtd = sqrt( d );
++		// q = -( b + sign( b ) * sqrt( d ) ): the two terms have one sign, so q does not cancel to 0 and c / q keeps the
++		// second root (with c == 0, -b + sqrtd was exactly 0 and the root 0 / 0)
+ 		if( b > 0.0f )
+ 		{
+-			q = - b + sqrtd;
++			q = - b - sqrtd;
+ 		}
+ 		else
+ 		{
+-			q = - b - sqrtd;
++			q = - b + sqrtd;
+ 		}
+ 		frac1 = q / a;
+ 		frac2 = c / q;
+@@ -758,13 +762,15 @@
+ 			return false;
+ 		}
+ 		sqrtd = sqrt( d );
++		// q = -( b + sign( b ) * sqrt( d ) ): the two terms have one sign, so q does not cancel to 0 and c / q keeps the
++		// second root (with c == 0, -b + sqrtd was exactly 0 and the root 0 / 0)
+ 		if( b > 0.0f )
+ 		{
+-			q = - b + sqrtd;
++			q = - b - sqrtd;
+ 		}
+ 		else
+ 		{
+-			q = - b - sqrtd;
++			q = - b + sqrtd;
+ 		}
+ 		frac1 = q / a;
+ 		frac2 = c / q;
+@@ -877,13 +883,15 @@
+ 			return false;
+ 		}
+ 		sqrtd = sqrt( d );
++		// q = -( b + sign( b ) * sqrt( d ) ): the two terms have one sign, so q does not cancel to 0 and c / q keeps the
++		// second root (with c == 0, -b + sqrtd was exactly 0 and the root 0 / 0)
+ 		if( b > 0.0f )
+ 		{
+-			q = - b + sqrtd;
++			q = - b - sqrtd;
+ 		}
+ 		else
+ 		{
+-			q = - b - sqrtd;
++			q = - b + sqrtd;
+ 		}
+ 		frac1 = q / a;
+ 		frac2 = c / q;

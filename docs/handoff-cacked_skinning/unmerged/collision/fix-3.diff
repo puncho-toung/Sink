@@ -1,0 +1,74 @@
+# fix-3: rotations whose axis passes through a convex trace model no longer skip polygons, edges and vertices behind a plane
+--- a/neo/cm/CollisionModel_rotate.cpp
++++ b/neo/cm/CollisionModel_rotate.cpp
+@@ -525,15 +525,8 @@
+ 	idPluecker epsPl;
+ 	idBounds bounds;
+ 
+-	// if the trm is convex and the rotation axis intersects the trm
+-	if( tw->isConvex && tw->axisIntersectsTrm )
+-	{
+-		// if both points are behind the polygon the edge cannot collide within a 180 degrees rotation
+-		if( tw->vertices[trmEdge->vertexNum[0]].polygonSide & tw->vertices[trmEdge->vertexNum[1]].polygonSide )
+-		{
+-			return;
+-		}
+-	}
++	// no cull of an edge behind the polygon when the axis passes through the trace model: a point behind a plane whose
++	// circle's centre is behind it too can cross to the front and back again within less than 180 degrees
+ 
+ 	// if the trace model edge rotation bounds do not intersect the polygon bounds
+ 	if( !trmEdge->rotationBounds.IntersectsBounds( poly->bounds ) )
+@@ -1036,11 +1029,8 @@
+ 	idVec3 endDir, collisionPoint;
+ 	idPluecker pl;
+ 
+-	// if the trm vertex is behind the polygon plane it cannot collide with the polygon within a 180 degrees rotation
+-	if( tw->isConvex && tw->axisIntersectsTrm && v->polygonSide )
+-	{
+-		return;
+-	}
++	// no cull of a trm vertex behind the polygon plane when the axis passes through the trace model (see
++	// RotateTrmEdgeThroughPolygon)
+ 
+ 	// if the trace model vertex rotation bounds do not intersect the polygon bounds
+ 	if( !v->rotationBounds.IntersectsBounds( poly->bounds ) )
+@@ -1108,11 +1098,8 @@
+ 	idPluecker pl;
+ 	cm_trmEdge_t* edge;
+ 
+-	// if the polygon vertex is behind the trm plane it cannot collide with the trm polygon within a 180 degrees rotation
+-	if( tw->isConvex && tw->axisIntersectsTrm && trmpoly->plane.Distance( v->p ) < 0.0f )
+-	{
+-		return;
+-	}
++	// no cull of a polygon vertex behind the trm plane when the axis passes through the trace model (see
++	// RotateTrmEdgeThroughPolygon)
+ 
+ 	// if the model vertex is outside the trm polygon rotation bounds
+ 	if( !trmpoly->rotationBounds.ContainsPoint( v->p ) )
+@@ -1217,18 +1204,12 @@
+ 		// if the center of the convex trm is behind the polygon plane
+ 		if( p->plane.Distance( tw->start ) < 0.0f )
+ 		{
+-			// if the rotation axis intersects the trace model
+-			if( tw->axisIntersectsTrm )
+-			{
+-				return false;
+-			}
+-			else
+-			{
+-				// if the direction of motion at the start and end position of the
+-				// center of the trm both go towards or away from the polygon plane
+-				// or if the intersections of the rotation axis with the expanded heart planes
+-				// are both in front of the polygon plane
+-			}
++			// a trace model whose centre is behind the plane can still reach in front of it when the rotation axis passes
++			// through it, so nothing is culled here (it was: if the rotation axis intersects the trace model, return false).
++			// Otherwise (stock note, never written): if the direction of motion at the start and end position of the
++			// center of the trm both go towards or away from the polygon plane
++			// or if the intersections of the rotation axis with the expanded heart planes
++			// are both in front of the polygon plane
+ 		}
+ 	}
+ 

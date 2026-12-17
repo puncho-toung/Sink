@@ -1,0 +1,75 @@
+# fix-1 ( proposal ): F1 and F3: BlendAnim decodes only clips of the model's joint count, each synced clip with its own frames; CheckModelHierarchy compares the joints both have
+--- a/neo/d3xp/anim/Anim_Blend.cpp
++++ b/neo/d3xp/anim/Anim_Blend.cpp
+@@ -2692,6 +2692,12 @@
+ 	if( numAnims == 1 )
+ 	{
+ 		md5anim = anim->MD5Anim( 0 );
++		if( md5anim->NumJoints() != numJoints )
++		{
++			// decoded at this model's joint numbers, a clip of another joint count ( one reloaded since it started to play )
++			// would be read and written past its own lists
++			return false;
++		}
+ 		if( frame )
+ 		{
+ #if !defined( DMAP )
+@@ -2700,7 +2706,8 @@
+ 				t_animFrameAcc->explicitSingleFrames++;
+ 			}
+ #endif
+-			md5anim->GetSingleFrame( frame - 1, jointFrame, modelDef->GetChannelJoints( channel ), modelDef->NumJointsOnChannel( channel ) );
++			// SetFrame clamped the frame to the clip's frame count when it started; a reload may have shortened the clip
++			md5anim->GetSingleFrame( Min( ( int )frame, md5anim->NumFrames() ) - 1, jointFrame, modelDef->GetChannelJoints( channel ), modelDef->NumJointsOnChannel( channel ) );
+ 		}
+ 		else
+ 		{
+@@ -2725,11 +2732,13 @@
+ 		mixWeight = 0.0f;
+ 		for( i = 0; i < numAnims; i++ )
+ 		{
+-			if( animWeights[ i ] > 0.0f )
++			md5anim = anim->MD5Anim( i );
++			// ParseAnim and SetFrame check clip 0 alone: a synced clip of another joint count would be decoded at this
++			// model's joint numbers, past its own lists, so it adds nothing
++			if( ( animWeights[ i ] > 0.0f ) && ( md5anim->NumJoints() == numJoints ) )
+ 			{
+ 				mixWeight += animWeights[ i ];
+ 				lerp = animWeights[ i ] / mixWeight;
+-				md5anim = anim->MD5Anim( i );
+ 				if( frame )
+ 				{
+ #if !defined( DMAP )
+@@ -2738,11 +2747,15 @@
+ 						t_animFrameAcc->explicitSingleFrames++;
+ 					}
+ #endif
+-					md5anim->GetSingleFrame( frame - 1, ptr, modelDef->GetChannelJoints( channel ), modelDef->NumJointsOnChannel( channel ) );
++					// the frame is clip 0's; a clip of fewer frames shows its last
++					md5anim->GetSingleFrame( Min( ( int )frame, md5anim->NumFrames() ) - 1, ptr, modelDef->GetChannelJoints( channel ), modelDef->NumJointsOnChannel( channel ) );
+ 				}
+ 				else
+ 				{
+-					md5anim->GetInterpolatedFrame( frametime, ptr, modelDef->GetChannelJoints( channel ), modelDef->NumJointsOnChannel( channel ) );
++					// synced clips share a length in ms, not a frame rate: each turns the time into its own frames
++					frameBlend_t clipFrame = { 0 };
++					md5anim->ConvertTimeToFrame( time, cycle, clipFrame );
++					md5anim->GetInterpolatedFrame( clipFrame, ptr, modelDef->GetChannelJoints( channel ), modelDef->NumJointsOnChannel( channel ) );
+ 				}
+ 
+ 				// only blend after the first anim is mixed in
+--- a/neo/d3xp/anim/Anim.cpp
++++ b/neo/d3xp/anim/Anim.cpp
+@@ -1301,8 +1301,11 @@
+ 		}
+ 	}
+ 
++	// the names and parents of the joints both have; past the shorter list there is nothing to compare ( and BlendAnim
++	// skips a clip of another joint count )
+ 	const idMD5Joint* modelJoints = model->GetJoints();
+-	for( int i = 0; i < jointInfo.Num(); i++ )
++	const int numCommon = Min( jointInfo.Num(), model->NumJoints() );
++	for( int i = 0; i < numCommon; i++ )
+ 	{
+ 		int jointNum = jointInfo[ i ].nameIndex;
+ 		if( modelJoints[ i ].name != animationLib.JointName( jointNum ) )

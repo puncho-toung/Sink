@@ -1,0 +1,13 @@
+# fix-2 ( proposal ): F4: setSyncedAnimWeight refuses clip numbers past the alias's clips
+--- a/neo/d3xp/anim/Anim_Blend.cpp
++++ b/neo/d3xp/anim/Anim_Blend.cpp
+@@ -2067,7 +2067,8 @@
+ 		return false;
+ 	}
+ 
+-	if( ( num < 0 ) || ( num > anim->NumAnims() ) )
++	// animWeights holds NumAnims() weights; the members after it ( cycle, frame ) are not one
++	if( ( num < 0 ) || ( num >= anim->NumAnims() ) )
+ 	{
+ 		return false;
+ 	}

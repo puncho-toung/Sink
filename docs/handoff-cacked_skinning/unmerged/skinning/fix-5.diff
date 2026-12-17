@@ -1,0 +1,45 @@
+# fix-5 ( proposal ): F2: a kept skinned snapshot built in the other r_useGPUSkinning mode is built again
+--- a/neo/renderer/RenderCommon.h
++++ b/neo/renderer/RenderCommon.h
+@@ -343,6 +343,8 @@
+ 	int						dynamicModelFrameCount;	// continuously animating dynamic models will recreate
+ 	// dynamicModel if this doesn't == tr.viewCount
+ 	idRenderModel* 			cachedDynamicModel;
++	bool					dynamicModelGpuSkinned;	// r_useGPUSkinning when dynamicModel was built: its vertices are the bind pose
++	// for the shader or the pose skinned on the CPU, and every reader asks the cvar how to draw them
+ 	idRenderModel*			lodDynamicModel[3];				// a snapshot per sibling level ( idRenderModel::Lod 1-3 )
+ 	int						lodDynamicModelFrameCount[3];	// tr.frameCount of each, like dynamicModelFrameCount
+ 	int						lodLevel;
+--- a/neo/renderer/RenderEntity.cpp
++++ b/neo/renderer/RenderEntity.cpp
+@@ -44,6 +44,7 @@
+ 	dynamicModel			= NULL;
+ 	dynamicModelFrameCount	= 0;
+ 	cachedDynamicModel		= NULL;
++	dynamicModelGpuSkinned	= false;
+ 	for( int i = 0; i < 3; i++ )
+ 	{
+ 		lodDynamicModel[i] = NULL;
+--- a/neo/renderer/tr_frontend_addmodels.cpp
++++ b/neo/renderer/tr_frontend_addmodels.cpp
+@@ -194,6 +194,12 @@
+ 	{
+ 		R_ClearEntityDefDynamicModel( def );
+ 	}
++	// a kept snapshot of a skinned model built in the other skinning mode would be drawn in its bind pose, or skinned
++	// twice: build it again. The cvar changes only between frames ( console commands run before the game thread starts )
++	else if( def->dynamicModel != NULL && def->parms.numJoints > 0 && def->dynamicModelGpuSkinned != r_useGPUSkinning.GetBool() )
++	{
++		R_ClearEntityDefDynamicModel( def );
++	}
+ 
+ 	// if we don't have a snapshot of the dynamic model, generate it now
+ 	if( def->dynamicModel == NULL )
+@@ -202,6 +208,7 @@
+ 
+ 		// instantiate the snapshot of the dynamic model, possibly reusing memory from the cached snapshot
+ 		def->cachedDynamicModel = model->InstantiateDynamicModel( &def->parms, tr.viewDef, def->cachedDynamicModel );
++		def->dynamicModelGpuSkinned = r_useGPUSkinning.GetBool();
+ 
+ 		if( def->cachedDynamicModel != NULL && r_checkBounds.GetBool() )
+ 		{

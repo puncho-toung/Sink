@@ -1,0 +1,32 @@
+# fix-6: a vertex stopped where it is furthest from a plane is tested against the polygon along the plane's normal
+--- a/neo/cm/CollisionModel_rotate.cpp
++++ b/neo/cm/CollisionModel_rotate.cpp
+@@ -971,6 +971,7 @@
+ 	}
+ 
+ 	// if the start position is in the epsilon range
++	bool atFurthest = false;	// stopped where the vertex is furthest from the plane
+ 	d = epsPlane.Distance( point );
+ 	if( d <= CM_PL_RANGE_EPSILON )
+ 	{
+@@ -997,6 +998,7 @@
+ 			if( !RotatePointThroughPlane( tw, point, epsPlane, angle, idMath::Fabs( startTan ), tanHalfAngle ) )
+ 			{
+ 				tanHalfAngle = startTan;
++				atFurthest = true;
+ 			}
+ 		}
+ 	}
+@@ -1021,6 +1023,12 @@
+ 	{
+ 		endDir = -endDir;
+ 	}
++	// where the vertex is furthest from the plane it moves along it, so the callers' test whether it moves between the
++	// polygon's edges would test a line parallel to the polygon; it is over the polygon if its foot is: the normal's line
++	if( atFurthest )
++	{
++		endDir = -epsPlane.Normal();
++	}
+ 	return true;
+ }
+ 

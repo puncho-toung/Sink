@@ -1,0 +1,37 @@
+# fix-4 ( proposal ): F7: ConvertTimeToFrame in 64 bits
+--- a/neo/d3xp/anim/Anim.cpp
++++ b/neo/d3xp/anim/Anim.cpp
+@@ -827,8 +827,10 @@
+ */
+ void idMD5Anim::ConvertTimeToFrame( int time, int cyclecount, frameBlend_t& frame ) const
+ {
+-	int frameTime;
+-	int frameNum;
++	// in 64 bits: a one-shot anim held at its end keeps a growing time ( AnimTime wraps looping blends only ), and
++	// time * frameRate passes 2^31 after 24.9 hours at 24 fps, which gave frames before the anim's start
++	int64 frameTime;
++	int64 frameNum;
+ 
+ 	if( numFrames <= 1 )
+ 	{
+@@ -850,9 +852,9 @@
+ 		return;
+ 	}
+ 
+-	frameTime			= time * frameRate;
++	frameTime			= ( int64 )time * frameRate;
+ 	frameNum			= frameTime / 1000;
+-	frame.cycleCount	= frameNum / ( numFrames - 1 );
++	frame.cycleCount	= ( int )( frameNum / ( numFrames - 1 ) );
+ 
+ 	if( ( cyclecount > 0 ) && ( frame.cycleCount >= cyclecount ) )
+ 	{
+@@ -864,7 +866,7 @@
+ 		return;
+ 	}
+ 
+-	frame.frame1 = frameNum % ( numFrames - 1 );
++	frame.frame1 = ( int )( frameNum % ( numFrames - 1 ) );
+ 	frame.frame2 = frame.frame1 + 1;
+ 	if( frame.frame2 >= numFrames )
+ 	{
