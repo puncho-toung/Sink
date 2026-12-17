@@ -1038,11 +1038,14 @@ ID_INLINE void idStr::Append( const char* text, int l )
 	{
 		newLen = len + l;
 		EnsureAlloced( newLen + 1 );
-		for( i = 0; text[ i ] && i < l; i++ )
+		// the length first: text[ l ] is past a buffer of exactly l characters that has no zero ( a name read from a
+		// file, a string that runs to the end of a packet ). And the string grows by what was copied: where the text
+		// ended before l, the length took in bytes that were never written.
+		for( i = 0; i < l && text[ i ]; i++ )
 		{
 			data[ len + i ] = text[ i ];
 		}
-		len = newLen;
+		len += i;
 		data[ len ] = '\0';
 	}
 }

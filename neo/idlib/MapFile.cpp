@@ -3158,7 +3158,17 @@ bool idMapFile::ReadMadeFrom( const char* fileName, mapIdentity_t& madeFrom )
 	const int length = f->Read( start, sizeof( start ) - 1 );
 	idLib::fileSystem->CloseFile( f );
 	start[ Max( 0, length ) ] = '\0';
-	const char* line = strstr( start, MADE_FROM_TAG );
+	return ParseMadeFrom( start, madeFrom );
+}
+
+/*
+===============
+idMapFile::ParseMadeFrom
+===============
+*/
+bool idMapFile::ParseMadeFrom( const char* text, mapIdentity_t& madeFrom )
+{
+	const char* line = strstr( text, MADE_FROM_TAG );
 	return line != NULL && sscanf( line + idStr::Length( MADE_FROM_TAG ), "geometry %x brushes %x compiled %x drawn %x lights %x",
 								   &madeFrom.geometry, &madeFrom.brushes, &madeFrom.compiled, &madeFrom.drawn, &madeFrom.lights ) == 5;
 }

@@ -325,6 +325,12 @@ public:
 		return fileTime;
 	}
 	//puncho end - R2 router review
+	// the brushes value ( idMapFile::GetIdentity ) of the map this file was loaded for: with GetCRC, what a held file is
+	// kept by. GetCRC alone is the map's plain checksum, in which a material put on a whole brush cancels itself out.
+	unsigned int				GetMapBrushes() const
+	{
+		return mapBrushes;
+	}
 
 	int							GetNumPlanes() const
 	{
@@ -452,6 +458,7 @@ public:
 protected:
 	idStr						name;
 	unsigned int				crc;
+	unsigned int				mapBrushes;		// see GetMapBrushes
 	ID_TIME_T				fileTime;		//puncho - R2 router review: see GetFileTime
 
 	idPlaneSet					planeList;

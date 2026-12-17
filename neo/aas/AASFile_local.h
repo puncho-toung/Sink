@@ -64,8 +64,10 @@ public:
 	virtual int					MemorySize() const;
 
 public:
-	bool						Load( const idStr& fileName, unsigned int mapFileCRC );
-	bool						Write( const idStr& fileName, unsigned int mapFileCRC );
+	// mapFileCRC 0 = take the file whatever map it was made from
+	bool						Load( const idStr& fileName, unsigned int mapFileCRC, unsigned int mapBrushesNow );
+	// madeFrom: the identity of the map it was compiled from, written where older readers do not look; NULL = none
+	bool						Write( const idStr& fileName, unsigned int mapFileCRC, const mapIdentity_t* madeFrom );
 
 	void						ReportRoutingEfficiency() const;
 	void						Optimize();

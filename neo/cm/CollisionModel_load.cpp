@@ -203,6 +203,8 @@ void idCollisionModelManagerLocal::Clear()
 	maxModels = 0;
 	numModels = 0;
 	models = NULL;
+	modelNameHash.Free();
+	numModelsHashed = 0;
 	memset( trmPolygons, 0, sizeof( trmPolygons ) );
 	trmBrushes[0] = NULL;
 	trmMaterial = NULL;
@@ -487,7 +489,9 @@ void idCollisionModelManagerLocal::FreeMap()
 	idScopedLoadSpan freeSpan( SPAN_FREE_CM );
 	int i;
 
-	if( !loaded )
+	// by the table, not by "loaded": LoadModel makes a table of its own when it is asked before any map is there ( a def
+	// that names a mesh, parsed in the level load's first steps ), and Clear() alone dropped that table and its models
+	if( models == NULL )
 	{
 		Clear();
 		return;
@@ -5366,21 +5370,57 @@ cm_model_t* idCollisionModelManagerLocal::LoadBinaryModelFromFile( idFile* file,
 idCollisionModelManagerLocal::LoadBinaryModel
 ================
 */
-cm_model_t* idCollisionModelManagerLocal::LoadBinaryModel( const char* fileName, ID_TIME_T sourceTimeStamp )
+static idStr CM_BuildGeneratedCollisionFileName( const char* modelName, const bool olderName );
+
+/*
+================
+idCollisionModelManagerLocal::LoadBinaryModel
+
+  The model's cache file under this build's name, then under the name older builds and the stock archives use.
+  Two sources can share the older name ( binder2.lwo and binder2.ase, two glTF meshes whose names differ in a replaced
+  character ), so a file is only taken when the model in it carries the name asked for: taken without that test, the
+  second source was served the first one's geometry under the first one's name, FindModel never found it, and every
+  spawn loaded one more copy until the model table was full.
+================
+*/
+cm_model_t* idCollisionModelManagerLocal::LoadBinaryModel( const char* modelName, ID_TIME_T sourceTimeStamp )
 {
-	idFileLocal file( fileSystem->OpenFileReadMemory( fileName ) );
-	if( file == NULL )
+	idStr thisBuildsName;
+	for( int olderName = 0; olderName < 2; olderName++ )
 	{
-		return NULL;
+		const idStr fileName = CM_BuildGeneratedCollisionFileName( modelName, olderName != 0 );
+		if( olderName == 0 )
+		{
+			thisBuildsName = fileName;
+		}
+		else if( fileName.Icmp( thisBuildsName ) == 0 )
+		{
+			break;	// a name without an extension has one cache name
+		}
+		idFileLocal file( fileSystem->OpenFileReadMemory( fileName ) );
+		if( file == NULL )
+		{
+			continue;
+		}
+		cm_model_t* model = LoadBinaryModelFromFile( file, sourceTimeStamp );
+		if( model == NULL )
+		{
+			continue;
+		}
+		if( model->name.IcmpPath( modelName ) != 0 )
+		{
+			FreeModel( model );
+			continue;
+		}
+		if( !fileSystem->InProductionMode() && sourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP && sourceTimeStamp != 0 && !CM_SourceMaterialsAreSame( file ) )
+		{
+			// a .mtr made a surface of the source solid, nonsolid or a collision surface since
+			FreeModel( model );
+			continue;
+		}
+		return model;
 	}
-	cm_model_t* model = LoadBinaryModelFromFile( file, sourceTimeStamp );
-	if( model != NULL && !fileSystem->InProductionMode() && sourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP && sourceTimeStamp != 0 && !CM_SourceMaterialsAreSame( file ) )
-	{
-		// a .mtr made a surface of the source solid, nonsolid or a collision surface since
-		FreeModel( model );
-		return NULL;
-	}
-	return model;
+	return NULL;
 }
 
 //puncho start - TC1b: hashes only find indices; the list still assigns first-encounter numbering.
@@ -5458,6 +5498,16 @@ bool idCollisionModelManagerLocal::WriteBinaryModelV2( const cm_model_t* model, 
 	idList< cmDiskNode_t, TAG_COLLISION > diskNodes;
 	idList< int32, TAG_COLLISION > nodePolyRefs;
 	idList< int32, TAG_COLLISION > nodeBrushRefs;
+
+	// the model's own counts size the lists once: grown 16 at a time, a world model ( alphalabs4: 31,102 polygons, 73,843
+	// polygon refs ) cost 13,558 reallocations and 1.5 GB of copying a write. The counts are only a first size: the second
+	// argument is the step a list grows by, so a count that is short ( a built model's numNodes leaves out the root ) costs
+	// one more step and never a wrong file. The bytes written do not change.
+	polys.Resize( Max( 16, model->numPolygons ), Max( 16, model->numPolygons ) );
+	brushes.Resize( Max( 16, model->numBrushes ), Max( 16, model->numBrushes ) );
+	diskNodes.Resize( Max( 16, model->numNodes + 1 ), Max( 16, model->numNodes + 1 ) );
+	nodePolyRefs.Resize( Max( 16, model->numPolygonRefs ), Max( 16, model->numPolygonRefs ) );
+	nodeBrushRefs.Resize( Max( 16, model->numBrushRefs ), Max( 16, model->numBrushRefs ) );
 
 	idList< const cm_node_t*, TAG_COLLISION > nodeStack;
 	nodeStack.Append( model->node );
@@ -5722,7 +5772,20 @@ void idCollisionModelManagerLocal::WriteBinaryModel( cm_model_t* model, const id
 	}
 }
 
-static idStr CM_BuildGeneratedCollisionFileName( const char* modelName )
+/*
+================
+CM_BuildGeneratedCollisionFileName
+
+  olderName: generated/collision/<model without its extension>.bcmodel, as older builds and the stock archives name the
+  file. It drops the source's extension and turns eleven characters of a glTF mesh name into '_', so x.lwo and x.ase, or
+  the meshes "Cube 1" and "Cube_1", meet in one file. It is only read ( LoadBinaryModel ), never written.
+
+  This build's name keeps the extension ( x.lwo.bcmodel ) and, where a character of a mesh name was replaced, adds a hash
+  of the name as it was. Nothing rests on that hash being unique: LoadBinaryModel compares the name stored in the file,
+  and two names that did meet would only rewrite each other's file.
+================
+*/
+static idStr CM_BuildGeneratedCollisionFileName( const char* modelName, const bool olderName )
 {
 	idStrStatic< MAX_OSPATH > generatedFileName = "generated/collision/";
 	if( gltfManager::IsGltfFile( modelName ) )
@@ -5731,23 +5794,38 @@ static idStr CM_BuildGeneratedCollisionFileName( const char* modelName )
 		int meshId = -1;
 		idStr meshName;
 		const bool hasIdent = gltfManager::ExtractIdentifier( baseFile, meshId, meshName );
-		baseFile.StripFileExtension();
+		if( olderName )
+		{
+			baseFile.StripFileExtension();
+		}
 		generatedFileName.AppendPath( baseFile );
 		if( hasIdent )
 		{
 			if( !meshName.IsEmpty() )
 			{
 				idStr safeName = meshName;
+				bool replaced = false;
 				for( int c = 0; c < safeName.Length(); c++ )
 				{
 					const char ch = safeName[c];
 					if( ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?' || ch == '\"' || ch == '<' || ch == '>' || ch == '|' || ch == '#' || ch == ' ' )
 					{
 						safeName[c] = '_';
+						replaced = true;
 					}
 				}
 				generatedFileName += ".";
 				generatedFileName += safeName;
+				if( replaced && !olderName )
+				{
+					// FNV-1a over the name without case: model names are compared without case, and so are file names here
+					uint32 hash = 2166136261u;
+					for( int c = 0; c < meshName.Length(); c++ )
+					{
+						hash = ( hash ^ ( byte )idStr::ToLower( meshName[c] ) ) * 16777619u;
+					}
+					generatedFileName += va( "~%08x", hash );
+				}
 			}
 			else if( meshId >= 0 )
 			{
@@ -5759,7 +5837,15 @@ static idStr CM_BuildGeneratedCollisionFileName( const char* modelName )
 		return idStr( generatedFileName.c_str() );
 	}
 	generatedFileName.AppendPath( modelName );
-	generatedFileName.SetFileExtension( CMODEL_BINARYFILE_EXT );
+	if( olderName )
+	{
+		generatedFileName.SetFileExtension( CMODEL_BINARYFILE_EXT );
+	}
+	else
+	{
+		generatedFileName += ".";
+		generatedFileName += CMODEL_BINARYFILE_EXT;
+	}
 	return idStr( generatedFileName.c_str() );
 }
 
@@ -5768,7 +5854,7 @@ static idStr CM_BuildGeneratedCollisionFileName( const char* modelName )
 idCollisionModelManagerLocal::LoadRenderModel
 ================
 */
-cm_model_t* idCollisionModelManagerLocal::LoadRenderModel( const char* fileName )
+cm_model_t* idCollisionModelManagerLocal::LoadRenderModel( const char* fileName, ID_TIME_T cacheAskedWith )
 {
 	int i, j;
 	idRenderModel* renderModel;
@@ -5798,13 +5884,18 @@ cm_model_t* idCollisionModelManagerLocal::LoadRenderModel( const char* fileName 
 		return NULL;
 	}
 
-	idStr generatedFileName = CM_BuildGeneratedCollisionFileName( fileName );
+	idStr generatedFileName = CM_BuildGeneratedCollisionFileName( fileName, false );
 
 	ID_TIME_T sourceTimeStamp = renderModel->Timestamp();
-	model = LoadBinaryModel( generatedFileName, sourceTimeStamp );
-	if( model != NULL )
+	if( sourceTimeStamp != cacheAskedWith )
 	{
-		return model;
+		// LoadModel asked the cache with the source file's own time; the render model knows another ( it came from a
+		// binary of its own ): ask with that. With equal times the answer was the same refusal, read from disk again.
+		model = LoadBinaryModel( fileName, sourceTimeStamp );
+		if( model != NULL )
+		{
+			return model;
+		}
 	}
 	idLib::Printf( "Writing %s\n", generatedFileName.c_str() );
 
@@ -6066,24 +6157,59 @@ cm_model_t* idCollisionModelManagerLocal::CollisionModelForMapEntity( const idMa
 idCollisionModelManagerLocal::FindModel
 ================
 */
+// The key of a model name: as idStr::IcmpPath compares, the case of a letter and the direction of a slash do not count.
+static int CM_ModelNameKey( const char* name )
+{
+	int key = 0;
+	for( int i = 0; name[i] != '\0'; i++ )
+	{
+		const int c = ( name[i] == '\\' ) ? '/' : idStr::ToLower( name[i] );
+		key += c * ( i + 119 );
+	}
+	return key;
+}
+
 cmHandle_t idCollisionModelManagerLocal::FindModel( const char* name )
 {
-	int i;
-
-	// check if this model is already loaded
-	for( i = 0; i < numModels; i++ )
+	// A model name is an entity's name or a file's path. models\x.lwo and models/x.lwo are one file and have one cache
+	// file, so they are one model here too: compared with Icmp, the second spelling was not found, and every LoadModel
+	// for it loaded the cache file again into one more slot. The plain walk compared up to 783 names an alphalabs4
+	// lookup, three lookups an entity at a load.
+	if( numModelsHashed <= 0 || numModelsHashed > numModels )
 	{
-		if( !models[i]->name.Icmp( name ) )
+		// nothing is listed, or models were taken out behind the index: build it again from nothing. The 0 is what
+		// whoever takes a model out sets ( CollisionModel_local.h ); idHashIndex::Add must never see an index twice,
+		// it would close that index's chain into a ring and the walk below would not end.
+		modelNameHash.Clear();
+		numModelsHashed = 0;
+	}
+	for( ; numModelsHashed < numModels; numModelsHashed++ )
+	{
+		modelNameHash.Add( CM_ModelNameKey( models[numModelsHashed]->name.c_str() ), numModelsHashed );
+	}
+
+	// the lowest handle of the name, as the walk from the front gave it
+	int found = -1;
+	for( int i = modelNameHash.First( CM_ModelNameKey( name ) ); i != -1; i = modelNameHash.Next( i ) )
+	{
+		if( ( found == -1 || i < found ) && models[i]->name.IcmpPath( name ) == 0 )
 		{
-			break;
+			found = i;
 		}
 	}
-	// if the model is already loaded
-	if( i < numModels )
+#ifdef _DEBUG
+	// the index must answer as the walk does: it does not if a model left models[] or was renamed without numModelsHashed = 0
+	int walked = -1;
+	for( int i = 0; i < numModels && walked == -1; i++ )
 	{
-		return i;
+		if( models[i]->name.IcmpPath( name ) == 0 )
+		{
+			walked = i;
+		}
 	}
-	return -1;
+	assert( walked == found );
+#endif
+	return found;
 }
 
 /*
@@ -6223,6 +6349,28 @@ void idCollisionModelManagerLocal::ListModels()
 
 /*
 ================
+CM_MapCollisionCRC
+
+  What a map's collision file carries to say which state of the map it was made from.
+  idMapFile::GetGeometryCRC alone cannot say it: it is an XOR of plane floats and of a weak string value, in which equal
+  values cancel. A centred box made larger, or a box given another material on all six sides ( solid to nonsolid ), kept
+  its value, and the game went on with the old collision without a word. The identity's brushes value is a sum of
+  CRC32s over every primitive's planes, points and materials and the entity that owns it ( idMapFile::SetGeometryCRC ),
+  the value the .proc is already compared by.
+
+  Files written before this carry the plain value and cannot be written again ( the stock archives ), so the readers
+  take either: an older file is as current as it was, a file of this build is never taken for a changed map.
+  0 tells every reader not to compare, so it is never the value of a map.
+================
+*/
+static unsigned int CM_MapCollisionCRC( const idMapFile* mapFile )
+{
+	const unsigned int crc = mapFile->GetGeometryCRC() ^ mapFile->GetIdentity().brushes;
+	return ( crc != 0 ) ? crc : 1;
+}
+
+/*
+================
 idCollisionModelManagerLocal::BuildModels
 ================
 */
@@ -6235,7 +6383,9 @@ bool idCollisionModelManagerLocal::BuildModels( const idMapFile* mapFile, bool i
 	idTimer timer;
 	timer.Start();
 
-	if( ignoreOldCollisionFile || !LoadCollisionModelFile( mapFile->GetName(), mapFile->GetGeometryCRC() ) )
+	const unsigned int plainCRC = mapFile->GetGeometryCRC();
+	const unsigned int mapCRC = CM_MapCollisionCRC( mapFile );
+	if( ignoreOldCollisionFile || !LoadCollisionModelFile( mapFile->GetName(), mapCRC, plainCRC ) )
 	{
 		if( !mapFile->GetNumEntities() )
 		{
@@ -6285,10 +6435,50 @@ bool idCollisionModelManagerLocal::BuildModels( const idMapFile* mapFile, bool i
 			phaseStart = now;
 		}
 		// write the collision models to a file
-		written = WriteCollisionModelsToFile( mapFile->GetName(), 0, numModels, mapFile->GetGeometryCRC() ); //puncho - TC1
+		written = WriteCollisionModelsToFile( mapFile->GetName(), 0, numModels, mapCRC, plainCRC ); //puncho - TC1
 		if( phaseTimes )
 		{
 			DmapPhaseAdd( DP_CM_WRITE, Sys_Milliseconds() - phaseStart );
+		}
+
+		// The session that built the models went on with them as built, and every later session with what the parser
+		// makes of the file written here. The two are not the same models: the text form holds no node lists, the
+		// parser files each polygon into the tree anew and puts each reference first, so every node's list comes out
+		// in reverse file order, and the polygons are numbered by walking those lists. No trace ended elsewhere for
+		// it ( 0 of 2,000 ), but 362 named another polygon id and 3 ties fell the other way, and a game saved in the
+		// building session stored contact ids that no later session has. So the game goes on with what it wrote.
+		// The compiler does not: it frees everything on its next line.
+		if( written && !ignoreOldCollisionFile )
+		{
+			idList< cm_model_t*, TAG_COLLISION > built;
+			built.SetNum( numModels );
+			for( i = 0; i < numModels; i++ )
+			{
+				built[i] = models[i];
+				models[i] = NULL;
+			}
+			numModels = 0;
+			numModelsHashed = 0;
+			// read into the empty table; only the value just written counts, no older cache may stand in for the file
+			if( LoadCollisionModelFile( mapFile->GetName(), mapCRC, mapCRC ) )
+			{
+				for( i = 0; i < built.Num(); i++ )
+				{
+					FreeModel( built[i] );
+				}
+			}
+			else
+			{
+				// a failed read appends nothing. Every later session will be refused this file too: a .cm in a search
+				// path ahead of the one written shadows it, or the text cannot be read back
+				common->Warning( "idCollisionModelManagerLocal::BuildModels: %s was written but cannot be read back; this session keeps the models as built", mapFile->GetName() );
+				for( i = 0; i < built.Num(); i++ )
+				{
+					models[i] = built[i];
+				}
+				numModels = built.Num();
+				numModelsHashed = 0;
+			}
 		}
 	}
 
@@ -6395,8 +6585,9 @@ bool idCollisionModelManagerLocal::LoadMapChecked( const idMapFile* mapFile, boo
 			}
 			common->DPrintf( "Reloading modified map\n" );
 		}
-		FreeMap();
 	}
+	// also with no map loaded: models asked for before the first map sit in a table that FreeMap frees
+	FreeMap();
 
 	// clear the collision map
 	Clear();
@@ -6592,8 +6783,6 @@ bool idCollisionModelManagerLocal::LoadModel( const char* modelName, const bool 
 		return false;
 	}
 
-	idStr generatedFileName = CM_BuildGeneratedCollisionFileName( modelName );
-
 	ID_TIME_T sourceTimeStamp;
 
 	if( gltfManager::IsGltfFile( modelName ) )
@@ -6603,7 +6792,10 @@ bool idCollisionModelManagerLocal::LoadModel( const char* modelName, const bool 
 		idStr file = modelName;
 		gltfManager::ExtractIdentifier( file, id, tmp );
 
-		sourceTimeStamp = fileSystem->GetTimestamp( file );
+		// the time the render model has and the cache file stores: the newest of the .gltf and its buffer files. With the
+		// .gltf's own time a newer .bin made every load refuse the file here and take it in LoadRenderModel, and a later
+		// change of the .bin alone was never noticed.
+		sourceTimeStamp = idRenderModelGLTF::GetSourceTimestamp( file );
 	}
 	else
 	{
@@ -6620,7 +6812,7 @@ bool idCollisionModelManagerLocal::LoadModel( const char* modelName, const bool 
 
 	// Check companion .cm (or stripped .cmb / legacy .bcm) first so binary .cm loads directly without stale .bcmodel drift.
 	const int firstModel = numModels;
-	if( LoadCollisionModelFile( modelName, 0 ) )
+	if( LoadCollisionModelFile( modelName, 0, 0 ) )
 	{
 		handle = FindModel( modelName );
 		if( handle >= 0 && handle < numModels )
@@ -6641,10 +6833,11 @@ bool idCollisionModelManagerLocal::LoadModel( const char* modelName, const bool 
 				FreeModel( models[--numModels] );
 				models[numModels] = NULL;
 			}
+			numModelsHashed = 0;	// FindModel listed them above
 		}
 	}
 
-	models[ numModels ] = LoadBinaryModel( generatedFileName, sourceTimeStamp );
+	models[ numModels ] = LoadBinaryModel( modelName, sourceTimeStamp );
 	if( models[ numModels ] != NULL )
 	{
 		numModels++;
@@ -6657,14 +6850,22 @@ bool idCollisionModelManagerLocal::LoadModel( const char* modelName, const bool 
 		return true;
 	}
 
-	// if only precaching .cm files do not waste memory converting render models
-	if( precache )
+	// A shipped game cannot convert a render model at the precache, and need not: its cache files are in the archives.
+	// A tree of loose files can and must: left for the first LoadModel that is not a precache, a model whose cache file is
+	// missing or old was built and written in the game tic of its first spawn ( the write alone 0.7 to 1.8 ms, and two
+	// of 180 measured took 68 and 84 ms ).
+	// The price: a static mesh under a model* key is now converted, written and from then on loaded at each level load
+	// that names it, also where no spawn takes its collision from the mesh ( a def with size, mins and maxs or a
+	// clipmodel of its own; a key like model_gib ): at most 84 of the 1,107 def-named meshes of the stock game, each
+	// one model slot and one conversion a tree. No rule at the precache can tell the two kinds apart: a map entity's
+	// keys are cached before its def is merged, and every entity class has its own rule.
+	if( precache && fileSystem->InProductionMode() )
 	{
 		return false;
 	}
 
 	// try to load a .ASE or .LWO model and convert it to a collision model
-	models[ numModels ] = LoadRenderModel( modelName );
+	models[ numModels ] = LoadRenderModel( modelName, sourceTimeStamp );
 	if( models[ numModels ] != NULL )
 	{
 		numModels++;
@@ -6700,7 +6901,10 @@ bool idCollisionModelManagerLocal::TrmFromModel_r( idTraceModel& trm, cm_node_t*
 
 			p->checkcount = checkCount;
 
-			if( trm.numPolys >= MAX_TRACEMODEL_POLYS )
+			// a collision polygon may have up to CM_MAX_POLYGON_EDGES ( 64 ) edges, a trace model polygon holds
+			// MAX_TRACEMODEL_POLYEDGES ( 16 ): a flat two-sided plate of 19 to 32 corners passed the vertex and edge
+			// totals and was copied past traceModelPoly_t::edges into the next polygon and past the trace model
+			if( trm.numPolys >= MAX_TRACEMODEL_POLYS || p->numEdges > MAX_TRACEMODEL_POLYEDGES )
 			{
 				return false;
 			}
@@ -6832,11 +7036,13 @@ bool idCollisionModelManagerLocal::TrmFromModel( const cm_model_t* model, idTrac
 	NextCheckCount();
 	if( !TrmFromModel_r( trm, model->node ) )
 	{
+		// TrmFromModel_r stops at the first polygon that does not fit: with room left for a polygon, it was its edge count
+		const char* reason = ( trm.numPolys >= MAX_TRACEMODEL_POLYS ) ? "too many polygons" : "a polygon with too many edges";
 		const char* backSidedMat = CM_FindBackSidedMaterial_r( model->node );
-		common->Printf( "idCollisionModelManagerLocal::TrmFromModel: model %s has too many polygons%s%s.\n", model->name.c_str(),
+		common->Printf( "idCollisionModelManagerLocal::TrmFromModel: model %s has %s%s%s.\n", model->name.c_str(), reason,
 						backSidedMat ? " (twoSided/acousticThin material: " : "", backSidedMat ? va( "%s)", backSidedMat ) : "" );
 		PrintModelInfo( model );
-		return SetupFallbackTraceModel( model, trm, "too many polygons" );
+		return SetupFallbackTraceModel( model, trm, reason );
 	}
 
 	// copy vertices

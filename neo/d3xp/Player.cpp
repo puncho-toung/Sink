@@ -1091,9 +1091,10 @@ bool idInventory::Give( idPlayer* owner, const idDict& spawnArgs, const char* st
 		}
 		return tookWeapon;
 	}
-	else if( !idStr::Icmp( statname, "item" ) || !idStr::Icmp( statname, "icon" ) || !idStr::Icmp( statname, "name" ) )
+	else if( !idStr::Icmp( statname, "item" ) || !idStr::Icmp( statname, "icon" ) || !idStr::Icmp( statname, "name" ) || !idStr::Icmp( statname, "desc" ) )
 	{
-		// ignore these as they're handled elsewhere
+		// ignore these as they're handled elsewhere ( inv_desc: idWeapon reads it from the weapon's def. Left out here, it
+		// warned on every tic the player stood on a weapon he could not take, 0.25 ms a line )
 		return false;
 	}
 	else

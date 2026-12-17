@@ -310,6 +310,9 @@ if(MSVC)
     add_executable(rbdmap ${MC_SOURCES_ALL} ${MC_INCLUDES_ALL})
 	add_dependencies(rbdmap idlib  ${ISPC_TEXCOMP_LIBRARY})
 	target_link_libraries(rbdmap idlib winmm imtui-pdcurses Shlwapi ${ZLIB_LIBRARY} ${ISPC_TEXCOMP_LIBRARY})
+	# the same stack as the game ( see the game target in ../../CMakeLists.txt ): the compiler is the game's own code,
+	# written for a 16 MB reserve, and its tree builders recurse by the depth of the map
+	set_property(TARGET rbdmap APPEND_STRING PROPERTY LINK_FLAGS " /STACK:16777216,65536")
 
 	# set MSVC default debug directory on executable	
 	if(CMAKE_MAJOR_VERSION EQUAL 3 AND CMAKE_MINOR_VERSION GREATER_EQUAL 8)

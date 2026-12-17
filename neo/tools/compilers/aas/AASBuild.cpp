@@ -1177,7 +1177,7 @@ aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* 
 	name.SetFileExtension( aasSettings->fileExtension );
 	RemoveRouterFiles( name );	//puncho - R2 router: what was made from the old file goes before the file changes
 	//puncho - TC1: propagate checked completion.
-	const bool written = file->Write( name, mapFile->GetGeometryCRC() );
+	const bool written = file->Write( name, mapFile->GetGeometryCRC(), &mapFile->GetIdentity() );
 
 	//puncho - TC0
 	if( phaseTimes )
@@ -1228,7 +1228,7 @@ aasBuildResult_t idAASBuild::BuildReachability( const idStr& fileName, const idA
 	file = new idAASFileLocal();
 
 	name.SetFileExtension( aasSettings->fileExtension );
-	if( !file->Load( name, 0 ) )
+	if( !file->Load( name, 0, 0 ) )
 	{
 		delete mapFile;
 		common->Error( "Couldn't load AAS file: '%s'", name.c_str() );
@@ -1246,7 +1246,7 @@ aasBuildResult_t idAASBuild::BuildReachability( const idStr& fileName, const idA
 	// write the file
 	RemoveRouterFiles( name );	//puncho - R2 router: what was made from the old file goes before the file changes
 	//puncho - TC1
-	const bool written = file->Write( name, mapFile->GetGeometryCRC() );
+	const bool written = file->Write( name, mapFile->GetGeometryCRC(), &mapFile->GetIdentity() );
 
 	// delete the map file
 	delete mapFile;
@@ -1886,7 +1886,7 @@ static bool WriteRouterFiles( const idStr& mapName, bool bake, bool keepMaps, co
 		name.SetFileExtension( kv->GetValue().c_str() );
 
 		idAASFileLocal* file = new idAASFileLocal();
-		if( !file->Load( name, 0 ) )
+		if( !file->Load( name, 0, 0 ) )
 		{
 			common->Printf( "routerMap: no AAS file %s\n", name.c_str() );
 		}

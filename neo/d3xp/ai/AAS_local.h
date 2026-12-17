@@ -143,7 +143,7 @@ class idAASLocal : public idAAS
 public:
 	idAASLocal();
 	virtual						~idAASLocal();
-	virtual bool				Init( const idStr& mapName, unsigned int mapFileCRC );
+	virtual bool				Init( const idStr& mapName, unsigned int mapFileCRC, unsigned int mapBrushes );
 	virtual void				Shutdown();
 	virtual void				Stats() const;
 	virtual void				GetRoutingStats( int& bytes, int& evictions, int& saturated ) const;

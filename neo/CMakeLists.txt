@@ -1433,6 +1433,13 @@ if(MSVC)
 		${CMAKE_DL_LIBS}
 		)
 		
+	# The stock code is written for the stack of the original project: a 16 MB reserve with a 64 KB commit
+	# ( idlib/sys/win32/win_thread.cpp says so ). Left at the linker's 1 MB, idFileSystemLocal::WriteResourcePacks
+	# ( 1.3 MB of locals, the buildGame command ) could not be entered at all, and idRenderProgManager::Init used
+	# 748 KB of it at every start. A reserve is address space, not memory; the commit stays small because every
+	# thread would be charged it. The engine's own threads pass their reserve themselves and are not changed.
+	set_property(TARGET ${APP_NAME} APPEND_STRING PROPERTY LINK_FLAGS " /STACK:16777216,65536")
+	
 	# set MSVC default debug directory on executable	
 	if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.8")
 		set_target_properties(${APP_NAME} PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/..")

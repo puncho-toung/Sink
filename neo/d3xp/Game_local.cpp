@@ -1424,7 +1424,7 @@ void idGameLocal::LoadMap( const char* mapName, int randseed )
 			common->LoadSpanName( aasSpan, va( "AAS_%s", aasNames[ i ].c_str() ) );
 		}
 		idScopedLoadSpan aasScope( aasSpan );
-		aasList[ i ]->Init( idStr( mapFileName ).SetFileExtension( aasNames[ i ] ).c_str(), mapFile->GetGeometryCRC() );
+		aasList[ i ]->Init( idStr( mapFileName ).SetFileExtension( aasNames[ i ] ).c_str(), mapFile->GetGeometryCRC(), mapFile->GetIdentity().brushes );
 	}
 
 	common->LoadPhase( LOAD_MEDIA );
@@ -2582,6 +2582,12 @@ void idGameLocal::CacheDictionaryMedia( const idDict* dict )
 {
 	const idKeyValue* kv;
 
+	if( dict == NULL )
+	{
+		// the finishBuild command passes NULL ( once the signal to write out what a build had gathered ) and stopped here
+		return;
+	}
+
 	kv = dict->MatchPrefix( "model" );
 	while( kv )
 	{
@@ -2605,6 +2611,17 @@ void idGameLocal::CacheDictionaryMedia( const idDict* dict )
 			}
 		}
 		kv = dict->MatchPrefix( "model", kv );
+	}
+
+	// A clip model of its own. Every user of the key loads it in full when the entity spawns ( idClipModel, TrmFromModel ),
+	// which for a projectile, a dropped item or a piece of debris is in the middle of play. A shipped game has it loaded
+	// by now from the map's .preload list; a tree of loose files has no such list.
+	kv = dict->FindKey( "clipmodel" );
+	if( kv != NULL && kv->GetValue().Length() )
+	{
+		declManager->MediaPrint( "Precaching clip model %s\n", kv->GetValue().c_str() );
+		cmHandle_t precached;
+		collisionModelManager->LoadModel( kv->GetValue(), false, precached );
 	}
 
 	kv = dict->FindKey( "s_shader" );

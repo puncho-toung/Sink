@@ -692,8 +692,8 @@ private:			// CollisionMap_load.cpp
 	bool			BuildModels( const idMapFile* mapFile, bool ignoreOldCollisionFile );
 	cmHandle_t		FindModel( const char* name );
 	cm_model_t* 	CollisionModelForMapEntity( const idMapEntity* mapEnt );	// brush/patch model from .map
-	cm_model_t* 	LoadRenderModel( const char* fileName );					// ASE/LWO models
-	cm_model_t* 	LoadBinaryModel( const char* fileName, ID_TIME_T sourceTimeStamp );
+	cm_model_t* 	LoadRenderModel( const char* fileName, ID_TIME_T cacheAskedWith );	// ASE/LWO models
+	cm_model_t* 	LoadBinaryModel( const char* modelName, ID_TIME_T sourceTimeStamp );	// from the model's cache file
 	cm_model_t* 	LoadBinaryModelFromFile( idFile* fileIn, ID_TIME_T sourceTimeStamp );
 	cm_model_t* 	LoadBinaryModelFromFile_V100( idFile* fileIn, ID_TIME_T sourceTimeStamp );
 	// changedMaterials: the polygons' materials whose contents are no longer those the file was made with
@@ -716,8 +716,9 @@ private:			// CollisionMap_files.cpp
 	void			WriteCollisionModel( idFile* fp, cm_model_t* model );
 	bool			WriteBinaryContainerToStreamV2( idFile* fileOut, cm_model_t* const* modelList, int modelCount, unsigned int mapFileCRC, uint32 flags, ID_TIME_T sourceTimeStamp, bool throughText, idList< cm_model_t*, TAG_COLLISION >* keepParsed );
 	bool			WriteBinaryContainerV2( const char* fileName, cm_model_t* const* modelList, int modelCount, unsigned int mapFileCRC, uint32 flags, ID_TIME_T sourceTimeStamp, bool throughText = false, idList< cm_model_t*, TAG_COLLISION >* keepParsed = NULL );
-	bool			WriteCompiledModels( const char* fileName, cm_model_t* const* modelList, int modelCount, unsigned int mapFileCRC );
-	bool			WriteCollisionModelsToFile( const char* filename, int firstModel, int lastModel, unsigned int mapFileCRC );
+	bool			WriteCompiledModels( const char* fileName, cm_model_t* const* modelList, int modelCount, unsigned int mapFileCRC, unsigned int olderCRC );
+	// mapFileCRC is written; olderCRC is the plain geometry checksum that loaders before this one compare ( see CM_MapCollisionCRC )
+	bool			WriteCollisionModelsToFile( const char* filename, int firstModel, int lastModel, unsigned int mapFileCRC, unsigned int olderCRC );
 	// loading
 	cm_node_t* 		ParseNodes( idLexer* src, cm_model_t* model, cm_node_t* parent, int depth = 0 );
 	bool			ParseVertices( idLexer* src, cm_model_t* model );
@@ -725,16 +726,17 @@ private:			// CollisionMap_files.cpp
 	bool			ParsePolygons( idLexer* src, cm_model_t* model, int& blockBytesLeft );
 	bool			ParseBrushes( idLexer* src, cm_model_t* model, int& blockBytesLeft );
 	cm_model_t* 	ParseCollisionModelObject( idLexer* src, int& blockBytesLeft );
-	bool			ParseTextContainerModels( const char* fileName, unsigned int mapFileCRC, int maxAllowedModels, idList< cm_model_t*, TAG_COLLISION >& outModels, uint32* outCRC = NULL );
-	bool			ReadBinaryContainerV2( idFile* fileIn, const char* debugName, unsigned int mapFileCRC, ID_TIME_T expectedTimeStamp, bool requireAsciiCacheFlag, bool silentCacheMiss, int maxAllowedModels, idList< cm_model_t*, TAG_COLLISION >& outModels, uint32* outCRC = NULL );
-	bool			ReadLegacyBcmContainerV100( idFile* fileIn, const char* debugName, unsigned int mapFileCRC, int maxAllowedModels, idList< cm_model_t*, TAG_COLLISION >& outModels, uint32* outCRC = NULL );
-	bool			TryLoadCmFile( idFile* cmFile, const char* cmFileName, const char* cmbFileName, unsigned int mapFileCRC, int maxAllowedModels, idList< cm_model_t*, TAG_COLLISION >& outModels );
+	// the readers take a file that carries mapFileCRC or olderCRC; mapFileCRC 0 = any
+	bool			ParseTextContainerModels( const char* fileName, unsigned int mapFileCRC, unsigned int olderCRC, int maxAllowedModels, idList< cm_model_t*, TAG_COLLISION >& outModels, uint32* outCRC = NULL );
+	bool			ReadBinaryContainerV2( idFile* fileIn, const char* debugName, unsigned int mapFileCRC, unsigned int olderCRC, ID_TIME_T expectedTimeStamp, bool requireAsciiCacheFlag, bool silentCacheMiss, int maxAllowedModels, idList< cm_model_t*, TAG_COLLISION >& outModels, uint32* outCRC = NULL );
+	bool			ReadLegacyBcmContainerV100( idFile* fileIn, const char* debugName, unsigned int mapFileCRC, unsigned int olderCRC, int maxAllowedModels, idList< cm_model_t*, TAG_COLLISION >& outModels, uint32* outCRC = NULL );
+	bool			TryLoadCmFile( idFile* cmFile, const char* cmFileName, const char* cmbFileName, unsigned int mapFileCRC, unsigned int olderCRC, int maxAllowedModels, idList< cm_model_t*, TAG_COLLISION >& outModels );
 #if !defined( ID_RETAIL )
 	bool			ModelsByteEqual( const cm_model_t* a, const cm_model_t* b );
 	bool			VerifyWrittenBinaryContainer( const char* fileName, cm_model_t* const* expectedModels, int expectedCount, unsigned int expectedCRC );
 	bool			LoadContainerForTool( const char* path, bool binaryOnly, idList< cm_model_t*, TAG_COLLISION >& outModels, uint32& outCRC );
 #endif
-	bool			LoadCollisionModelFile( const char* name, unsigned int mapFileCRC );
+	bool			LoadCollisionModelFile( const char* name, unsigned int mapFileCRC, unsigned int olderCRC );
 
 private:			// CollisionMap_debug
 	bool			ContentsFromString( const char* string, int& outContents, const char* fileName, int lineNum ) const;
@@ -759,6 +761,10 @@ private:			// collision map data
 	int				maxModels;
 	int				numModels;
 	cm_model_t** 	models;
+	// FindModel's index of models[] by name. FindModel brings it up to date itself: whoever appends to models[] has nothing
+	// to do, whoever takes a model out of models[] or changes a listed model's name sets numModelsHashed to 0.
+	idHashIndex		modelNameHash;
+	int				numModelsHashed;	// models[0 .. numModelsHashed) are in modelNameHash
 	// polygons and brush for trm model
 	cm_polygonRef_t* trmPolygons[MAX_TRACEMODEL_POLYS];
 	cm_brushRef_t* 	trmBrushes[1];

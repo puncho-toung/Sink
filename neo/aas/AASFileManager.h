@@ -42,7 +42,8 @@ class idAASFileManager
 public:
 	virtual						~idAASFileManager() {}
 
-	virtual idAASFile* 			LoadAAS( const char* fileName, unsigned int mapFileCRC ) = 0;
+	// mapFileCRC and mapBrushes: idMapFile::GetGeometryCRC and GetIdentity().brushes of the map as it is now
+	virtual idAASFile* 			LoadAAS( const char* fileName, unsigned int mapFileCRC, unsigned int mapBrushes ) = 0;
 	virtual void				FreeAAS( idAASFile* file ) = 0;
 };
 

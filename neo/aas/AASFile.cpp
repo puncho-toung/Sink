@@ -710,6 +710,7 @@ idAASFileLocal::idAASFileLocal()
 	portalIndex.SetGranularity( AAS_INDEX_GRANULARITY );
 	clusters.SetGranularity( AAS_LIST_GRANULARITY );
 	fileTime = 0;	//puncho - R2 router review: no file was read
+	mapBrushes = 0;
 }
 
 /*
@@ -767,7 +768,7 @@ void idAASFileLocal::Clear()
 idAASFileLocal::Write
 ================
 */
-bool idAASFileLocal::Write( const idStr& fileName, unsigned int mapFileCRC )
+bool idAASFileLocal::Write( const idStr& fileName, unsigned int mapFileCRC, const mapIdentity_t* madeFrom )
 {
 	int i, num;
 	idFile* aasFile;
@@ -793,6 +794,13 @@ bool idAASFileLocal::Write( const idStr& fileName, unsigned int mapFileCRC )
 
 	aasFile->WriteFloatString( "%s \"%s\"\n\n", AAS_FILEID, AAS_FILEVERSION );
 	aasFile->WriteFloatString( "%u\n\n", mapFileCRC );
+	if( madeFrom != NULL )
+	{
+		// What the map was when this was compiled, as the .proc says it: in a comment, which every older reader skips.
+		// The number above is idMapFile::GetGeometryCRC, an XOR in which equal values cancel: a material put on a whole
+		// brush ( a wall made non-solid ) does not change it, and by it alone the file was taken as current.
+		idMapFile::WriteMadeFrom( aasFile, *madeFrom );
+	}
 
 	// write out the settings
 	aasFile->WriteFloatString( "settings\n" );
@@ -1332,7 +1340,7 @@ void idAASFileLocal::FinishAreas()
 idAASFileLocal::Load
 ================
 */
-bool idAASFileLocal::Load( const idStr& fileName, unsigned int mapFileCRC )
+bool idAASFileLocal::Load( const idStr& fileName, unsigned int mapFileCRC, unsigned int mapBrushesNow )
 {
 	idLexer src( LEXFL_NOFATALERRORS | LEXFL_NOSTRINGESCAPECHARS | LEXFL_NOSTRINGCONCAT | LEXFL_ALLOWPATHNAMES );
 	idToken token;
@@ -1341,6 +1349,7 @@ bool idAASFileLocal::Load( const idStr& fileName, unsigned int mapFileCRC )
 
 	name = fileName;
 	crc = mapFileCRC;
+	mapBrushes = mapBrushesNow;
 
 	common->Printf( "[Load AAS]\n" );
 	common->Printf( "loading %s\n", name.c_str() );
@@ -1380,11 +1389,27 @@ bool idAASFileLocal::Load( const idStr& fileName, unsigned int mapFileCRC )
 	Clear();
 
 	// parse the file
+	bool firstSection = true;
 	while( 1 )
 	{
 		if( !src.ReadToken( &token ) )
 		{
 			break;
+		}
+
+		if( firstSection )
+		{
+			// the comment Write puts after the checksum is in the white space the lexer skipped to get here. A file that
+			// has it is judged by it; a file from before it by the checksum above, as it always was.
+			firstSection = false;
+			idStr skipped;
+			mapIdentity_t madeFrom;
+			src.GetLastWhiteSpace( skipped );
+			if( mapFileCRC && idMapFile::ParseMadeFrom( skipped.c_str(), madeFrom ) && ( madeFrom.geometry != mapFileCRC || madeFrom.brushes != mapBrushesNow ) )
+			{
+				common->Warning( "AAS file '%s' is out of date", name.c_str() );
+				return false;
+			}
 		}
 
 		if( token == "settings" )

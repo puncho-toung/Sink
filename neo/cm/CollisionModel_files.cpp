@@ -45,7 +45,11 @@ extern idCVar dmap_phaseTimes; //puncho - TC0
 #if defined( DMAP )
 	#define CM_WRITE_BINARY_DEFAULT "1"
 #else
-	#define CM_WRITE_BINARY_DEFAULT "0"		// a rebuild at load must stay readable by older builds on the same folder
+	// A rebuild at load writes text: a build from before the binary container stops at a binary .cm ( "expected 'CM'" ),
+	// and reads the text. It does not take the file as current, though: since the map checksum in a collision file is
+	// the geometry value joined with the brushes value ( CM_MapCollisionCRC ), every build from before that finds this
+	// build's file out of date, rebuilds the map once and writes its own, which this build then takes by the plain value.
+	#define CM_WRITE_BINARY_DEFAULT "0"
 #endif
 
 idCVar cm_writeBinary( "cm_writeBinary", CM_WRITE_BINARY_DEFAULT, CVAR_SYSTEM | CVAR_TOOL | CVAR_BOOL, "write compiled binary CMBF v2 .cm collision files (0 = legacy ASCII .cm)" );
@@ -275,6 +279,7 @@ static ID_INLINE void CM_SwapContainerHeaderLittle( cmbfContainerHeader_t& hdr )
 }
 
 // Removes any stale v2 .cmb cache; leaves an old v100 .bcm alone if the pre-CQ6 loader would safely refuse it by CRC, else removes it.
+// mapFileCRC is the map's plain idMapFile::GetGeometryCRC: the value that loader compares.
 void CM_RemoveStaleCollisionCaches( const char* baseName, unsigned int mapFileCRC )
 {
 	if( baseName == NULL || baseName[0] == '\0' )
@@ -448,7 +453,7 @@ idCollisionModelManagerLocal::WriteCompiledModels
 The binary <fileName>.cm of models that were just built, as their text form would load.
 ================
 */
-bool idCollisionModelManagerLocal::WriteCompiledModels( const char* fileName, cm_model_t* const* modelList, int modelCount, unsigned int mapFileCRC )
+bool idCollisionModelManagerLocal::WriteCompiledModels( const char* fileName, cm_model_t* const* modelList, int modelCount, unsigned int mapFileCRC, unsigned int olderCRC )
 {
 	idStr name = fileName;
 	name.SetFileExtension( CM_FILE_EXT );
@@ -461,7 +466,7 @@ bool idCollisionModelManagerLocal::WriteCompiledModels( const char* fileName, cm
 	bool ok = WriteBinaryContainerV2( name, modelList, modelCount, mapFileCRC, 0u, 0, true, verify ? &parsed : NULL );
 	if( ok )
 	{
-		CM_RemoveStaleCollisionCaches( fileName, mapFileCRC );
+		CM_RemoveStaleCollisionCaches( fileName, olderCRC );
 	}
 	else
 	{
@@ -482,7 +487,7 @@ bool idCollisionModelManagerLocal::WriteCompiledModels( const char* fileName, cm
 idCollisionModelManagerLocal::WriteCollisionModelsToFile
 ================
 */
-bool idCollisionModelManagerLocal::WriteCollisionModelsToFile( const char* filename, int firstModel, int lastModel, unsigned int mapFileCRC )
+bool idCollisionModelManagerLocal::WriteCollisionModelsToFile( const char* filename, int firstModel, int lastModel, unsigned int mapFileCRC, unsigned int olderCRC )
 {
 	int i;
 	idFile* fp;
@@ -495,7 +500,7 @@ bool idCollisionModelManagerLocal::WriteCollisionModelsToFile( const char* filen
 
 	if( cm_writeBinary.GetBool() )
 	{
-		return WriteCompiledModels( filename, models + firstModel, lastModel - firstModel, mapFileCRC );
+		return WriteCompiledModels( filename, models + firstModel, lastModel - firstModel, mapFileCRC, olderCRC );
 	}
 
 	fp = fileSystem->OpenFileWrite( name, "fs_basepath" );
@@ -528,7 +533,7 @@ bool idCollisionModelManagerLocal::WriteCollisionModelsToFile( const char* filen
 		return false;
 	}
 
-	CM_RemoveStaleCollisionCaches( filename, mapFileCRC );
+	CM_RemoveStaleCollisionCaches( filename, olderCRC );
 
 	return true;
 }
@@ -559,7 +564,7 @@ bool idCollisionModelManagerLocal::WriteCollisionModelForMapEntity( const idMapE
 
 	if( cm_writeBinary.GetBool() )
 	{
-		if( !WriteCompiledModels( filename, &model, 1, 0u ) )
+		if( !WriteCompiledModels( filename, &model, 1, 0u, 0u ) )
 		{
 			FreeModel( model );
 			return false;
@@ -1055,7 +1060,7 @@ cm_model_t* idCollisionModelManagerLocal::ParseCollisionModelObject( idLexer* sr
 idCollisionModelManagerLocal::ParseTextContainerModels
 ================
 */
-bool idCollisionModelManagerLocal::ParseTextContainerModels( const char* fileName, unsigned int mapFileCRC, int maxAllowedModels, idList< cm_model_t*, TAG_COLLISION >& outModels, uint32* outCRC )
+bool idCollisionModelManagerLocal::ParseTextContainerModels( const char* fileName, unsigned int mapFileCRC, unsigned int olderCRC, int maxAllowedModels, idList< cm_model_t*, TAG_COLLISION >& outModels, uint32* outCRC )
 {
 	outModels.Clear();
 	idLexer src( fileName, LEXFL_NOSTRINGCONCAT | LEXFL_NODOLLARPRECOMPILE | LEXFL_NOERRORS | LEXFL_NOFATALERRORS );
@@ -1086,7 +1091,7 @@ bool idCollisionModelManagerLocal::ParseTextContainerModels( const char* fileNam
 	{
 		*outCRC = crc;
 	}
-	if( mapFileCRC != 0 && crc != mapFileCRC )
+	if( mapFileCRC != 0 && crc != mapFileCRC && crc != olderCRC )
 	{
 		common->Printf( "%s is out of date\n", fileName );
 		return false;
@@ -1136,7 +1141,7 @@ bool idCollisionModelManagerLocal::ParseTextContainerModels( const char* fileNam
 idCollisionModelManagerLocal::ReadBinaryContainerV2
 ================
 */
-bool idCollisionModelManagerLocal::ReadBinaryContainerV2( idFile* fileIn, const char* debugName, unsigned int mapFileCRC, ID_TIME_T expectedTimeStamp, bool requireAsciiCacheFlag, bool silentCacheMiss, int maxAllowedModels, idList< cm_model_t*, TAG_COLLISION >& outModels, uint32* outCRC )
+bool idCollisionModelManagerLocal::ReadBinaryContainerV2( idFile* fileIn, const char* debugName, unsigned int mapFileCRC, unsigned int olderCRC, ID_TIME_T expectedTimeStamp, bool requireAsciiCacheFlag, bool silentCacheMiss, int maxAllowedModels, idList< cm_model_t*, TAG_COLLISION >& outModels, uint32* outCRC )
 {
 	outModels.Clear();
 	const char* label = ( debugName != NULL && debugName[0] != '\0' ) ? debugName : ( fileIn != NULL ? fileIn->GetName() : "<memory>" );
@@ -1194,7 +1199,7 @@ bool idCollisionModelManagerLocal::ReadBinaryContainerV2( idFile* fileIn, const 
 	{
 		*outCRC = hdr.mapFileCRC;
 	}
-	if( mapFileCRC != 0 && hdr.mapFileCRC != mapFileCRC )
+	if( mapFileCRC != 0 && hdr.mapFileCRC != mapFileCRC && hdr.mapFileCRC != olderCRC )
 	{
 		if( !silentCacheMiss )
 		{
@@ -1259,7 +1264,7 @@ idCollisionModelManagerLocal::ReadLegacyBcmContainerV100
 Kept solely for reading version 100 .bcm collision files inside stock .resources archives when no .cm exists.
 ================
 */
-bool idCollisionModelManagerLocal::ReadLegacyBcmContainerV100( idFile* fileIn, const char* debugName, unsigned int mapFileCRC, int maxAllowedModels, idList< cm_model_t*, TAG_COLLISION >& outModels, uint32* outCRC )
+bool idCollisionModelManagerLocal::ReadLegacyBcmContainerV100( idFile* fileIn, const char* debugName, unsigned int mapFileCRC, unsigned int olderCRC, int maxAllowedModels, idList< cm_model_t*, TAG_COLLISION >& outModels, uint32* outCRC )
 {
 	outModels.Clear();
 	const char* label = ( debugName != NULL && debugName[0] != '\0' ) ? debugName : ( fileIn != NULL ? fileIn->GetName() : "<memory>" );
@@ -1288,7 +1293,7 @@ bool idCollisionModelManagerLocal::ReadLegacyBcmContainerV100( idFile* fileIn, c
 	{
 		*outCRC = crc;
 	}
-	if( mapFileCRC != 0 && crc != mapFileCRC )
+	if( mapFileCRC != 0 && crc != mapFileCRC && crc != olderCRC )
 	{
 		common->Printf( "%s is out of date\n", label );
 		return false;
@@ -1318,7 +1323,7 @@ bool idCollisionModelManagerLocal::ReadLegacyBcmContainerV100( idFile* fileIn, c
 idCollisionModelManagerLocal::TryLoadCmFile
 ================
 */
-bool idCollisionModelManagerLocal::TryLoadCmFile( idFile* cmFile, const char* cmFileName, const char* cmbFileName, unsigned int mapFileCRC, int maxAllowedModels, idList< cm_model_t*, TAG_COLLISION >& outModels )
+bool idCollisionModelManagerLocal::TryLoadCmFile( idFile* cmFile, const char* cmFileName, const char* cmbFileName, unsigned int mapFileCRC, unsigned int olderCRC, int maxAllowedModels, idList< cm_model_t*, TAG_COLLISION >& outModels )
 {
 	outModels.Clear();
 	const cmFileKind_t kind = CM_SniffCollisionFile( cmFile, cmFileName, true );
@@ -1334,7 +1339,7 @@ bool idCollisionModelManagerLocal::TryLoadCmFile( idFile* cmFile, const char* cm
 			return false;
 		}
 		binaryFile.MakeReadOnly();
-		return ReadBinaryContainerV2( &binaryFile, cmFileName, mapFileCRC, 0, false, false, maxAllowedModels, outModels );
+		return ReadBinaryContainerV2( &binaryFile, cmFileName, mapFileCRC, olderCRC, 0, false, false, maxAllowedModels, outModels );
 	}
 	if( kind != CM_KIND_TEXT_CM )
 	{
@@ -1351,7 +1356,7 @@ bool idCollisionModelManagerLocal::TryLoadCmFile( idFile* cmFile, const char* cm
 		idFileLocal cmbFile( fileSystem->OpenFileReadMemory( cmbFileName ) );
 		if( cmbFile != NULL && CM_SniffCollisionFile( cmbFile, cmbFileName, false ) == CM_KIND_CMBF )
 		{
-			if( ReadBinaryContainerV2( cmbFile, cmbFileName, mapFileCRC, cmTimeStamp, true, true, maxAllowedModels, outModels ) )
+			if( ReadBinaryContainerV2( cmbFile, cmbFileName, mapFileCRC, olderCRC, cmTimeStamp, true, true, maxAllowedModels, outModels ) )
 			{
 				return true;
 			}
@@ -1362,12 +1367,13 @@ bool idCollisionModelManagerLocal::TryLoadCmFile( idFile* cmFile, const char* cm
 	const int loadPhaseStart = loadPhaseTimes ? Sys_Milliseconds() : 0;
 
 	uint32 parsedCRC = 0;
-	if( !ParseTextContainerModels( cmFileName, mapFileCRC, maxAllowedModels, outModels, &parsedCRC ) )
+	if( !ParseTextContainerModels( cmFileName, mapFileCRC, olderCRC, maxAllowedModels, outModels, &parsedCRC ) )
 	{
 		return false;
 	}
 
-	const uint32 cacheCRC = ( mapFileCRC != 0 ) ? ( uint32 )mapFileCRC : parsedCRC;
+	// the cache carries what its text carries, and so is taken exactly when the text would be
+	const uint32 cacheCRC = parsedCRC;
 	WriteBinaryContainerV2( cmbFileName, outModels.Ptr(), outModels.Num(), cacheCRC, CMBF_FLAG_FROM_ASCII_CACHE, cmTimeStamp );
 
 	if( loadPhaseTimes )
@@ -1382,7 +1388,7 @@ bool idCollisionModelManagerLocal::TryLoadCmFile( idFile* cmFile, const char* cm
 idCollisionModelManagerLocal::LoadCollisionModelFile
 ================
 */
-bool idCollisionModelManagerLocal::LoadCollisionModelFile( const char* name, unsigned int mapFileCRC )
+bool idCollisionModelManagerLocal::LoadCollisionModelFile( const char* name, unsigned int mapFileCRC, unsigned int olderCRC )
 {
 	idStrStatic< MAX_OSPATH > baseFileName = name;
 	if( gltfManager::IsGltfFile( baseFileName ) )
@@ -1417,7 +1423,7 @@ bool idCollisionModelManagerLocal::LoadCollisionModelFile( const char* name, uns
 		idFileLocal cmFile( fileSystem->OpenFileRead( cmFileName ) );
 		if( cmFile != NULL )
 		{
-			if( TryLoadCmFile( cmFile, cmFileName, cmbFileName, mapFileCRC, maxAllowed, loadedModels ) )
+			if( TryLoadCmFile( cmFile, cmFileName, cmbFileName, mapFileCRC, olderCRC, maxAllowed, loadedModels ) )
 			{
 				for( int i = 0; i < loadedModels.Num(); i++ )
 				{
@@ -1430,6 +1436,9 @@ bool idCollisionModelManagerLocal::LoadCollisionModelFile( const char* name, uns
 			{
 				return false;
 			}
+			// the map's own .cm is there and is not of this map: a cache that agrees in the plain checksum alone
+			// ( the stock .bcm of an edited stock map ) proves nothing more. Only the full value from here on
+			olderCRC = mapFileCRC;
 		}
 	}
 
@@ -1443,7 +1452,7 @@ bool idCollisionModelManagerLocal::LoadCollisionModelFile( const char* name, uns
 		if( cmbFile != NULL )
 		{
 			const cmFileKind_t cmbKind = CM_SniffCollisionFile( cmbFile, cmbFileName, true );
-			if( cmbKind == CM_KIND_CMBF && ReadBinaryContainerV2( cmbFile, cmbFileName, mapFileCRC, 0, false, false, maxAllowed, loadedModels ) )
+			if( cmbKind == CM_KIND_CMBF && ReadBinaryContainerV2( cmbFile, cmbFileName, mapFileCRC, olderCRC, 0, false, false, maxAllowed, loadedModels ) )
 			{
 				for( int i = 0; i < loadedModels.Num(); i++ )
 				{
@@ -1479,7 +1488,7 @@ bool idCollisionModelManagerLocal::LoadCollisionModelFile( const char* name, uns
 		}
 		return false;
 	}
-	if( !ReadLegacyBcmContainerV100( bcmFile, bcmFileName, mapFileCRC, maxAllowed, loadedModels ) )
+	if( !ReadLegacyBcmContainerV100( bcmFile, bcmFileName, mapFileCRC, olderCRC, maxAllowed, loadedModels ) )
 	{
 		return false;
 	}
@@ -1538,7 +1547,7 @@ bool idCollisionModelManagerLocal::VerifyWrittenBinaryContainer( const char* fil
 	idList< cm_model_t*, TAG_COLLISION > roundTrip;
 	uint32 readCRC = 0;
 	if( CM_SniffCollisionFile( file, fileName, true ) != CM_KIND_CMBF ||
-		!ReadBinaryContainerV2( file, fileName, expectedCRC, 0, false, false, CM_MODEL_MAX_NORMAL, roundTrip, &readCRC ) )
+		!ReadBinaryContainerV2( file, fileName, expectedCRC, expectedCRC, 0, false, false, CM_MODEL_MAX_NORMAL, roundTrip, &readCRC ) )
 	{
 		common->Warning( "cm_binaryVerify: failed reading back %s", fileName );
 		return false;
@@ -1579,7 +1588,7 @@ bool idCollisionModelManagerLocal::LoadContainerForTool( const char* path, bool 
 	switch( CM_SniffCollisionFile( file, path, true ) )
 	{
 		case CM_KIND_CMBF:
-			return ReadBinaryContainerV2( file, path, 0, 0, false, false, CM_MODEL_MAX_NORMAL, outModels, &outCRC );
+			return ReadBinaryContainerV2( file, path, 0, 0, 0, false, false, CM_MODEL_MAX_NORMAL, outModels, &outCRC );
 
 		case CM_KIND_CMBM:
 		{
@@ -1593,7 +1602,7 @@ bool idCollisionModelManagerLocal::LoadContainerForTool( const char* path, bool 
 		}
 
 		case CM_KIND_BCM_V100:
-			return ReadLegacyBcmContainerV100( file, path, 0, CM_MODEL_MAX_NORMAL, outModels, &outCRC );
+			return ReadLegacyBcmContainerV100( file, path, 0, 0, CM_MODEL_MAX_NORMAL, outModels, &outCRC );
 
 		case CM_KIND_BCMODEL_V100:
 		{
@@ -1612,7 +1621,7 @@ bool idCollisionModelManagerLocal::LoadContainerForTool( const char* path, bool 
 				common->Warning( "%s: expected binary collision file, found ASCII CM", path );
 				return false;
 			}
-			return ParseTextContainerModels( path, 0, CM_MODEL_MAX_NORMAL, outModels, &outCRC );
+			return ParseTextContainerModels( path, 0, 0, CM_MODEL_MAX_NORMAL, outModels, &outCRC );
 
 		default:
 			return false;

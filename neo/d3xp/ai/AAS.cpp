@@ -113,7 +113,7 @@ idAASLocal::~idAASLocal()
 idAASLocal::Init
 ============
 */
-bool idAASLocal::Init( const idStr& mapName, unsigned int mapFileCRC )
+bool idAASLocal::Init( const idStr& mapName, unsigned int mapFileCRC, unsigned int mapBrushes )
 {
 	areaMemoStamp++;
 
@@ -124,7 +124,7 @@ bool idAASLocal::Init( const idStr& mapName, unsigned int mapFileCRC )
 	// load would take the file's bytes out of the prefetch store (com_prefetch), and the load would then read
 	// the disk again.
 	bool keep = false;
-	if( file && mapName.Icmp( file->GetName() ) == 0 && mapFileCRC == file->GetCRC() )
+	if( file && mapName.Icmp( file->GetName() ) == 0 && mapFileCRC == file->GetCRC() && mapBrushes == file->GetMapBrushes() )
 	{
 		ID_TIME_T diskTime = FILE_NOT_FOUND_TIMESTAMP;
 		fileSystem->ReadFile( mapName, NULL, &diskTime );	// without a buffer: nothing is kept; the time is what is wanted
@@ -152,7 +152,7 @@ bool idAASLocal::Init( const idStr& mapName, unsigned int mapFileCRC )
 	{
 		Shutdown();
 
-		file = AASFileManager->LoadAAS( mapName, mapFileCRC );
+		file = AASFileManager->LoadAAS( mapName, mapFileCRC, mapBrushes );
 		if( !file )
 		{
 			common->DWarning( "Couldn't load AAS file: '%s'", mapName.c_str() );

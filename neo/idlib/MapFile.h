@@ -669,6 +669,8 @@ public:
 	static void				WriteMadeFrom( idFile* f, const mapIdentity_t& madeFrom );
 	// false when the file is missing or says nothing ( a stock file, or one from before the comment )
 	static bool				ReadMadeFrom( const char* fileName, mapIdentity_t& madeFrom );
+	// the same from text that is already in memory ( the start of a file, the white space a lexer skipped ); false = no such comment
+	static bool				ParseMadeFrom( const char* text, mapIdentity_t& madeFrom );
 	// true when the .proc beside the map says that it was made from other brushes
 	bool					ProcIsOld() const;
 	// for the game's load: names each file beside the map that says it was made from another version of it, and the command
