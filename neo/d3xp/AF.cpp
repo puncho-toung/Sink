@@ -1193,6 +1193,34 @@ void idAF::StartFromCurrentPose( int inheritVelocityTime )
 
 /*
 ================
+idAF::StartFromSavedPose
+
+  Activates the articulated figure directly from body world origins/axes already written
+  onto physicsObj, skipping the bind-pose SetupPose() and TestSolid() sweeps.
+================
+*/
+void idAF::StartFromSavedPose()
+{
+	if( !IsLoaded() )
+	{
+		return;
+	}
+
+	physicsObj.UpdateClipModels();
+
+	Start();
+
+	UpdateAnimation();
+
+	// update the render entity origin and axis
+	self->UpdateModel();
+
+	// make sure the renderer gets the updated origin and axis
+	self->Present();
+}
+
+/*
+================
 idAF::Stop
 ================
 */

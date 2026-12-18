@@ -470,6 +470,8 @@ public:
 private:
 	// Returns whether or not the thread is finished operating, should only be called by the savegame manager
 	bool					IsThreadFinished();
+	// Waits up to timeoutMs for the thread to signal completion without consuming the signal for Pump()
+	bool					WaitForThread( int timeoutMs );
 
 protected:
 	idSaveLoadParms		parms;

@@ -2661,6 +2661,41 @@ void idGameLocal::CacheDictionaryMedia( const idDict* dict )
 		kv = dict->MatchPrefix( "inv_icon", kv );
 	}
 
+	// handles weapon / HUD / PDA icons
+	static const char* const iconKeys[] = { "icon", "hudIcon", "pdaIcon" };
+	for( int i = 0; i < 3; i++ )
+	{
+		kv = dict->FindKey( iconKeys[i] );
+		if( kv != NULL && kv->GetValue().Length() )
+		{
+			declManager->FindMaterial( kv->GetValue() );
+		}
+	}
+
+	// handles breakable replacement models (e.g. idDamagable / idMoveable "broken")
+	kv = dict->FindKey( "broken" );
+	if( kv != NULL && kv->GetValue().Length() && !kv->GetValue().IsNumeric() )
+	{
+		if( declManager->FindType( DECL_MODELDEF, kv->GetValue(), false ) == NULL )
+		{
+			renderModelManager->CheckModel( kv->GetValue() );
+		}
+	}
+
+	// handles decal_* material keys while skipping numeric parameters like decal_size / decal_scale
+	kv = dict->MatchPrefix( "decal_", NULL );
+	while( kv != NULL )
+	{
+		if( kv->GetValue().Length()
+				&& idStr::Icmp( kv->GetKey(), "decal_size" ) != 0
+				&& idStr::Icmp( kv->GetKey(), "decal_scale" ) != 0
+				&& !kv->GetValue().IsNumeric() )
+		{
+			declManager->FindMaterial( kv->GetValue(), false );
+		}
+		kv = dict->MatchPrefix( "decal_", kv );
+	}
+
 	// handles teleport fx.. this is not ideal but the actual decision on which fx to use
 	// is handled by script code based on the teleport number
 	kv = dict->MatchPrefix( "teleport", NULL );

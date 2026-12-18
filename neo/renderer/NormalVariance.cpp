@@ -1591,6 +1591,8 @@ bool R_NormalVarianceLoadBaseFrom( idBinaryImage& image, idFile* file, ID_TIME_T
 	baseFile.cut = false;
 	baseFile.crcChecked = false;
 	baseFile.damaged = false;
+	baseFile.trailerCrc = 0;
+	baseFile.hasTrailer = false;
 	baseFile.length = file->Length();
 	baseFile.fullPath = file->GetFullPath();
 	if( !image.LoadFromGeneratedFile( file, sourceFileTime ) )
@@ -1630,6 +1632,8 @@ bool R_NormalVarianceLoadBaseFrom( idBinaryImage& image, idFile* file, ID_TIME_T
 		baseFile.damaged = true;
 		return true;
 	}
+	baseFile.trailerCrc = crc;
+	baseFile.hasTrailer = true;
 	if( !verifyCrc )
 	{
 		baseFile.packVersion = version;

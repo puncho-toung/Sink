@@ -93,11 +93,13 @@ struct nvBaseFile_t
 	bool	cut;			// the file ends inside its levels: LoadFromGeneratedFile accepts a short last read
 	bool	crcChecked;		// review fix F6: the trailer's CRC was checked against the chain ( verifyCrc )
 	bool	damaged;		// review fix F7: a whole trailer whose CRC fails ( crcChecked ), or whose version is not above 0
+	uint32	trailerCrc;		// big-endian swapped CRC read from a whole trailer
+	bool	hasTrailer;		// whole trailer with valid magics and version > 0 was read
 	int		length;			// the file's length
 	idStr	fullPath;		// the file's own path ( idFile::GetFullPath ): an OS path for a loose file, the relative
 							// name for a pack's entry or a file the prefetch store served
 
-	nvBaseFile_t() : packVersion( 0 ), levelsWhole( false ), cut( false ), crcChecked( false ), damaged( false ), length( 0 ) { }
+	nvBaseFile_t() : packVersion( 0 ), levelsWhole( false ), cut( false ), crcChecked( false ), damaged( false ), trailerCrc( 0 ), hasTrailer( false ), length( 0 ) { }
 };
 
 // a generated file into image through LoadFromGeneratedFile, then, for a 2D DXT5 CFM_NORMAL_DXT5 chain, its trailer and

@@ -1091,7 +1091,7 @@ bool idInventory::Give( idPlayer* owner, const idDict& spawnArgs, const char* st
 		}
 		return tookWeapon;
 	}
-	else if( !idStr::Icmp( statname, "item" ) || !idStr::Icmp( statname, "icon" ) || !idStr::Icmp( statname, "name" ) )
+	else if( !idStr::Icmp( statname, "item" ) || !idStr::Icmp( statname, "icon" ) || !idStr::Icmp( statname, "name" ) || !idStr::Icmp( statname, "desc" ) )
 	{
 		// ignore these as they're handled elsewhere
 		return false;
@@ -1364,7 +1364,7 @@ bool idInventory::CanGive( idPlayer* owner, const idDict& spawnArgs, const char*
 			return true;
 		}
 	}
-	else if( !idStr::Icmp( statname, "item" ) || !idStr::Icmp( statname, "icon" ) || !idStr::Icmp( statname, "name" ) )
+	else if( !idStr::Icmp( statname, "item" ) || !idStr::Icmp( statname, "icon" ) || !idStr::Icmp( statname, "name" ) || !idStr::Icmp( statname, "desc" ) )
 	{
 		// ignore these as they're handled elsewhere
 		//These items should not be considered as succesful gives because it messes up the max ammo items

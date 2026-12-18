@@ -155,6 +155,9 @@ idImage::~idImage
 idImage::~idImage()
 {
 	PurgeImage();
+#if !defined( DMAP )
+	FreePendingUpload();
+#endif
 
 	// SRS - if image found in deferred load list, remove it now to avoid problems later
 	DeferredPurgeImage();
@@ -668,6 +671,9 @@ idImage::PurgeImage
 */
 void idImage::PurgeImage()
 {
+#if !defined( DMAP )
+	FreePendingUpload();
+#endif
 	texture.Reset();
 
 #if defined( USE_AMD_ALLOCATOR )

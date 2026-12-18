@@ -1787,11 +1787,15 @@ bool idCommonLocal::SaveGame( const char* saveName )
 	}
 	else
 	{
-		// Heremake sure we pump the gui enough times to show the 'saving' dialog
-		const bool captureToImage = false;
-		for( int i = 0; i < com_saveScreenUpdates.GetInteger(); ++i )
+		// Skip the blocking v-sync screen pump for mid-play autosaves; BeginAutomaticBackgroundSwaps still shows the icon.
+		if( idStr::Icmp( saveName, "autosave" ) != 0 )
 		{
-			UpdateScreen( captureToImage );
+			// Heremake sure we pump the gui enough times to show the 'saving' dialog
+			const bool captureToImage = false;
+			for( int i = 0; i < com_saveScreenUpdates.GetInteger(); ++i )
+			{
+				UpdateScreen( captureToImage );
+			}
 		}
 		renderSystem->BeginAutomaticBackgroundSwaps( AUTORENDER_DIALOGICON );
 	}

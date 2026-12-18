@@ -82,6 +82,7 @@ public:
 	int						EntitiesTouchingAF( idScratchScope& scratch, afTouch_t*& touchList ) const;
 	void					Start();
 	void					StartFromCurrentPose( int inheritVelocityTime );
+	void					StartFromSavedPose();
 	void					Stop();
 	void					Rest();
 	bool					IsActive() const

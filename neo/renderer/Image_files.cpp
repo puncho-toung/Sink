@@ -565,15 +565,21 @@ static void LoadEXR( const char* filename, unsigned char** pic, int* width, int*
 		return;
 	}
 
-	float* rgba;
-	const char* err;
+	float* rgba = NULL;
+	const char* err = NULL;
 
 	{
 		int ret = LoadEXRFromMemory( &rgba, width, height, fbuffer, fileSize, &err );
 		if( ret != 0 )
 		{
-			common->Error( "LoadEXR( %s ): %s\n", filename, err );
+			idStr errMsg = err ? err : "unknown error";
 			FreeEXRErrorMessage( err );
+			Mem_Free( ( void* )fbuffer );
+			if( timestamp )
+			{
+				*timestamp = FILE_NOT_FOUND_TIMESTAMP;
+			}
+			common->Warning( "LoadEXR( %s ): %s\n", filename, errMsg.c_str() );
 			return;
 		}
 	}
@@ -926,13 +932,31 @@ static void LoadHDR( const char* filename, unsigned char** pic, int* width, int*
 		return;
 	}
 
-	int32 numChannels;
+	int32 numChannels = 0;
 
 	float* rgb = stbi_loadf_from_memory( ( stbi_uc const* ) fbuffer, fileSize, width, height, &numChannels, 0 );
 
+	if( !rgb )
+	{
+		common->Warning( "LoadHDR( %s ): %s\n", filename, stbi_failure_reason() );
+		Mem_Free( ( void* )fbuffer );
+		if( timestamp )
+		{
+			*timestamp = FILE_NOT_FOUND_TIMESTAMP;
+		}
+		return;
+	}
+
 	if( numChannels != 3 )
 	{
-		common->Error( "LoadHDR( %s ): HDR has not 3 channels\n", filename );
+		stbi_image_free( rgb );
+		Mem_Free( ( void* )fbuffer );
+		if( timestamp )
+		{
+			*timestamp = FILE_NOT_FOUND_TIMESTAMP;
+		}
+		common->Warning( "LoadHDR( %s ): HDR has %d channels (expected 3)\n", filename, numChannels );
+		return;
 	}
 
 	if( rgb )
@@ -1193,7 +1217,7 @@ bool R_LoadCubeImages( const char* imgName, cubeFiles_t extensions, byte* pics[6
 
 	const char**	sides;
 	char	fullName[MAX_IMAGE_NAME];
-	int		width, height, size = 0;
+	int		width = 0, height = 0, size = 0;
 
 	if( extensions == CF_CAMERA )
 	{
@@ -1224,9 +1248,11 @@ bool R_LoadCubeImages( const char* imgName, cubeFiles_t extensions, byte* pics[6
 
 	if( extensions == CF_SINGLE && cubeMapSize != 0 )
 	{
-		ID_TIME_T thisTime;
+		ID_TIME_T thisTime = FILE_NOT_FOUND_TIMESTAMP;
 		byte* thisPic[1];
 		thisPic[0] = nullptr;
+		width = 0;
+		height = 0;
 
 		if( pics )
 		{
@@ -1238,9 +1264,13 @@ bool R_LoadCubeImages( const char* imgName, cubeFiles_t extensions, byte* pics[6
 			R_LoadImageProgram( imgName, nullptr, &width, &height, &thisTime );
 		}
 
-
-		if( thisTime == FILE_NOT_FOUND_TIMESTAMP )
+		// R_LoadImageProgram leaves *timestamps at 0 (not FILE_NOT_FOUND_TIMESTAMP) when the source file is missing.
+		if( thisTime == FILE_NOT_FOUND_TIMESTAMP || thisTime == 0 || ( pics && ( thisPic[0] == nullptr || width <= 0 || height <= 0 ) ) )
 		{
+			if( thisPic[0] != nullptr )
+			{
+				R_StaticFree( thisPic[0] );
+			}
 			return false;
 		}
 
@@ -1254,32 +1284,60 @@ bool R_LoadCubeImages( const char* imgName, cubeFiles_t extensions, byte* pics[6
 
 		if( pics )
 		{
-			*outSize = cubeMapSize;
-
-			for( int i = 0; i < 6; i++ )
+			if( width < 4 * cubeMapSize || height < 3 * cubeMapSize )
 			{
-				pics[i] = R_GenerateCubeMapSideFromSingleImage( thisPic[0], width, height, cubeMapSize, i );
-				switch( i )
+				common->Warning( "Cube map '%s' single image %dx%d is too small for cubeMapSize %d", imgName, width, height, cubeMapSize );
+				R_StaticFree( thisPic[0] );
+				if( timestamp )
+				{
+					*timestamp = 0;
+				}
+				return false;
+			}
+
+			if( outSize )
+			{
+				*outSize = cubeMapSize;
+			}
+
+			for( int side = 0; side < 6; side++ )
+			{
+				pics[side] = R_GenerateCubeMapSideFromSingleImage( thisPic[0], width, height, cubeMapSize, side );
+				if( pics[side] == nullptr )
+				{
+					for( j = 0; j < side; j++ )
+					{
+						R_StaticFree( pics[j] );
+						pics[j] = nullptr;
+					}
+					R_StaticFree( thisPic[0] );
+					if( timestamp )
+					{
+						*timestamp = 0;
+					}
+					return false;
+				}
+				switch( side )
 				{
 					case 0:	// forward
-						R_RotatePic( pics[i], cubeMapSize );
+						R_RotatePic( pics[side], cubeMapSize );
 						break;
 					case 1:	// back
-						R_RotatePic( pics[i], cubeMapSize );
-						R_HorizontalFlip( pics[i], cubeMapSize, cubeMapSize );
-						R_VerticalFlip( pics[i], cubeMapSize, cubeMapSize );
+						R_RotatePic( pics[side], cubeMapSize );
+						R_HorizontalFlip( pics[side], cubeMapSize, cubeMapSize );
+						R_VerticalFlip( pics[side], cubeMapSize, cubeMapSize );
 						break;
 					case 2:	// left
-						R_VerticalFlip( pics[i], cubeMapSize, cubeMapSize );
+						R_VerticalFlip( pics[side], cubeMapSize, cubeMapSize );
 						break;
 					case 3:	// right
-						R_HorizontalFlip( pics[i], cubeMapSize, cubeMapSize );
+						R_HorizontalFlip( pics[side], cubeMapSize, cubeMapSize );
 						break;
 					case 4:	// up
-						R_RotatePic( pics[i], cubeMapSize );
+						R_RotatePic( pics[side], cubeMapSize );
 						break;
 					case 5: // down
-						R_RotatePic( pics[i], cubeMapSize );
+						R_RotatePic( pics[side], cubeMapSize );
 						break;
 				}
 			}
@@ -1292,9 +1350,11 @@ bool R_LoadCubeImages( const char* imgName, cubeFiles_t extensions, byte* pics[6
 
 	if( extensions == CF_PANORAMA )
 	{
-		ID_TIME_T thisTime;
+		ID_TIME_T thisTime = FILE_NOT_FOUND_TIMESTAMP;
 		byte* thisPic[1];
 		thisPic[0] = nullptr;
+		width = 0;
+		height = 0;
 
 		if( pics )
 		{
@@ -1306,9 +1366,13 @@ bool R_LoadCubeImages( const char* imgName, cubeFiles_t extensions, byte* pics[6
 			R_LoadImageProgram( imgName, nullptr, &width, &height, &thisTime );
 		}
 
-
-		if( thisTime == FILE_NOT_FOUND_TIMESTAMP )
+		// R_LoadImageProgram leaves *timestamps at 0 (not FILE_NOT_FOUND_TIMESTAMP) when the source file is missing.
+		if( thisTime == FILE_NOT_FOUND_TIMESTAMP || thisTime == 0 || ( pics && ( thisPic[0] == nullptr || width <= 0 || height <= 0 ) ) )
 		{
+			if( thisPic[0] != nullptr )
+			{
+				R_StaticFree( thisPic[0] );
+			}
 			return false;
 		}
 
@@ -1323,11 +1387,28 @@ bool R_LoadCubeImages( const char* imgName, cubeFiles_t extensions, byte* pics[6
 		if( pics )
 		{
 			cubeMapSize = 1024;
-			*outSize = cubeMapSize;
-
-			for( int i = 0; i < 6; i++ )
+			if( outSize )
 			{
-				pics[i] = R_GenerateCubeMapSideFromPanoramaImage( thisPic[0], width, height, cubeMapSize, i );
+				*outSize = cubeMapSize;
+			}
+
+			for( int side = 0; side < 6; side++ )
+			{
+				pics[side] = R_GenerateCubeMapSideFromPanoramaImage( thisPic[0], width, height, cubeMapSize, side );
+				if( pics[side] == nullptr )
+				{
+					for( j = 0; j < side; j++ )
+					{
+						R_StaticFree( pics[j] );
+						pics[j] = nullptr;
+					}
+					R_StaticFree( thisPic[0] );
+					if( timestamp )
+					{
+						*timestamp = 0;
+					}
+					return false;
+				}
 			}
 
 			R_StaticFree( thisPic[0] );
@@ -1340,7 +1421,9 @@ bool R_LoadCubeImages( const char* imgName, cubeFiles_t extensions, byte* pics[6
 	{
 		idStr::snPrintf( fullName, sizeof( fullName ), "%s%s", imgName, sides[i] );
 
-		ID_TIME_T thisTime;
+		ID_TIME_T thisTime = FILE_NOT_FOUND_TIMESTAMP;
+		width = 0;
+		height = 0;
 		if( !pics )
 		{
 			// just checking timestamps
@@ -1351,7 +1434,7 @@ bool R_LoadCubeImages( const char* imgName, cubeFiles_t extensions, byte* pics[6
 			R_LoadImageProgram( fullName, &pics[i], &width, &height, &thisTime );
 		}
 
-		if( thisTime == FILE_NOT_FOUND_TIMESTAMP )
+		if( thisTime == FILE_NOT_FOUND_TIMESTAMP || thisTime == 0 || ( pics && ( pics[i] == nullptr || width <= 0 || height <= 0 ) ) )
 		{
 			break;
 		}
@@ -1405,9 +1488,13 @@ bool R_LoadCubeImages( const char* imgName, cubeFiles_t extensions, byte* pics[6
 		// we had an error, so free everything
 		if( pics )
 		{
-			for( j = 0 ; j < i ; j++ )
+			for( j = 0 ; j < 6 ; j++ )
 			{
-				R_StaticFree( pics[j] );
+				if( pics[j] != nullptr )
+				{
+					R_StaticFree( pics[j] );
+					pics[j] = nullptr;
+				}
 			}
 		}
 

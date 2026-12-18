@@ -448,6 +448,22 @@ bool idSaveGameProcessor::IsThreadFinished()
 
 /*
 ========================
+idSaveGameProcessor::WaitForThread
+========================
+*/
+bool idSaveGameProcessor::WaitForThread( int timeoutMs )
+{
+	if( parms.callbackSignal.Wait( timeoutMs ) )
+	{
+		// callbackSignal is auto-reset; re-raise so the next Pump()'s IsThreadFinished() observes completion.
+		parms.callbackSignal.Raise();
+		return true;
+	}
+	return false;
+}
+
+/*
+========================
 idSaveGameProcessor::AddCompletedCallback
 ========================
 */
@@ -540,9 +556,9 @@ saveGameHandle_t idSaveGameManager::ExecuteProcessor( idSaveGameProcessor* proce
 idSaveGameManager::ExecuteProcessorAndWait
 ========================
 */
-saveGameHandle_t idSaveGameManager::ExecuteProcessorAndWait( idSaveGameProcessor* processor )
+saveGameHandle_t idSaveGameManager::ExecuteProcessorAndWait( idSaveGameProcessor* proc )
 {
-	saveGameHandle_t handle = ExecuteProcessor( processor );
+	saveGameHandle_t handle = ExecuteProcessor( proc );
 	if( handle == 0 )
 	{
 		return 0;
@@ -551,7 +567,18 @@ saveGameHandle_t idSaveGameManager::ExecuteProcessorAndWait( idSaveGameProcessor
 	while( !IsSaveGameCompletedFromHandle( handle ) )
 	{
 		Pump();
-		Sys_Sleep( 10 );
+		if( IsSaveGameCompletedFromHandle( handle ) )
+		{
+			break;
+		}
+		if( !IsWorking() && processorQueue.Num() == 0 )
+		{
+			break;
+		}
+		if( this->processor != NULL )
+		{
+			this->processor->WaitForThread( 1 );
+		}
 	}
 
 	// One more pump to get the completed callback

@@ -302,6 +302,11 @@ ID_INLINE bool R_UseMipFilterFor2D( textureUsage_t usage, cubeFiles_t cubeFiles,
 extern idCVar image_normalVariance;		// NormalVariance.cpp, the engine's only: rbdmap neither defines nor reads it
 // ---- END TRACK J ----
 
+#if !defined( DMAP )
+struct idImagePendingUpload;
+struct nvBaseFile_t;
+#endif
+
 #define	MAX_IMAGE_NAME	256
 
 class idImage
@@ -541,7 +546,7 @@ public:
 	// RB
 	bool				IsDefaulted() const
 	{
-		return defaulted;
+		return defaulted.load( std::memory_order_acquire );
 	}
 
 	//puncho - P2b.0.2: GetMapBytes' generated kind
@@ -628,6 +633,14 @@ private:
 	bool				PrepareSettingsReload();
 	// ---- END TRACK J ----
 
+#if !defined( DMAP )
+	bool				FreePendingUpload();
+	void				UploadBinaryImage( bool fromBackEnd, nvrhi::ICommandList* commandList,
+										   const idBinaryImage& im, const idBinaryImage& packed, bool packedBaked,
+										   const nvBaseFile_t& baseFile, const char* generatedName,
+										   bool hasSource, bool loadedSlotFallback );
+#endif
+
 	// parameters that define this image
 	idStr					imgName;			// game path, including extension (except for cube maps), may be an image program
 	cubeFiles_t				cubeFiles;			// If this is a cube map, and if so, what kind
@@ -640,7 +653,7 @@ private:
 	textureFilter_t		filter;
 	textureRepeat_t		repeat;
 
-	bool				isLoaded;
+	std::atomic<bool>	isLoaded { false };
 	bool				referencedOutsideLevelLoad;
 	bool				levelLoadReferenced;	// for determining if it needs to be purged
 	int					lastUseLoad = 0;
@@ -657,7 +670,11 @@ private:
 	bool				slotFallbackBaseColor = false;	// WP-BC7-SLOTS: loaded via #__0100 retail fallback ( no guaranteed slot .a )
 	bool				slotWarnedNoAlpha = false;		// WP-BC7-SLOTS: YCoCg / fallback diffuseSlot warning already emitted
 	std::atomic<uint64>	bounceAveragePacked { 0 };
-	bool				defaulted;				// true if the default image was generated because a file couldn't be loaded
+#if !defined( DMAP )
+	std::atomic<idImagePendingUpload*>	pendingUpload { nullptr };
+	std::atomic<bool>	commandListUploading { false };
+#endif
+	std::atomic<bool>	defaulted { false };				// true if the default image was generated because a file couldn't be loaded
 	ID_TIME_T			sourceFileTime;			// the most recent of all images used in creation, for reloadImages command
 	ID_TIME_T			binaryFileTime;			// the time stamp of the binary file
 

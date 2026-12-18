@@ -950,6 +950,15 @@ void idImageManager::BeginLevelLoad()
 			//idLib::Printf( "not purging %s\n", image->GetName() );
 		}
 
+#if !defined( DMAP )
+		// Drop any unconsumed lazy CPU payload from the previous level so unused images never hold RAM across reloads.
+		if( !image->IsLoaded() && image->FreePendingUpload() )
+		{
+			image->opts.format = FMT_NONE;
+			image->opts.numLevels = 0;
+		}
+#endif
+
 		image->levelLoadReferenced = false;
 	}
 

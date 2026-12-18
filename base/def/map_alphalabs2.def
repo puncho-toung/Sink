@@ -21,7 +21,7 @@ model alphalabs2_maggot {
 		frame 12						sound snd_footstep
 		frame 20						sound snd_footstep
 		frame 39						sound snd_rattlecage
-		frame 71						sound snd_bendcage
+//		frame 71						sound snd_bendcage	// omitted from stock entityDef alphalabs2_maggot; no matching sound shader
 		frame 87						sound snd_sight2
 		frame 92						sound snd_footstep
 		frame 99						sound snd_footstep
@@ -31,7 +31,7 @@ model alphalabs2_maggot {
 		frame 116						sound snd_footstep
 		frame 119						sound snd_footstep
 		frame 123						sound snd_footstep
-		frame 130						sound snd_slip
+//		frame 130						sound snd_slip	// omitted from stock entityDef alphalabs2_maggot; no matching sound shader
 		frame 141						sound snd_sight
 		frame 144						sound snd_footstep
 		frame 148						sound snd_thud

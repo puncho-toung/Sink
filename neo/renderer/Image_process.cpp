@@ -1392,6 +1392,11 @@ int R_CalculateUsedAtlasPixels( int dimensions )
 // SP begin
 byte* R_GenerateCubeMapSideFromSingleImage( const byte* in, int srcWidth, int srcHeight, int size, int side )
 {
+	if( in == nullptr || size <= 0 || srcWidth < 4 * size || srcHeight < 3 * size )
+	{
+		return nullptr;
+	}
+
 	size_t x = 0, y = 0;
 	switch( side )
 	{
@@ -1698,7 +1703,7 @@ static inline void VecToTexelCoord( float& _u, float& _v, uint8_t& _faceIdx, con
 static inline void LatLongFromVec( float& _u, float& _v, const float _vec[3] )
 {
 	const float phi = atan2f( _vec[0], _vec[2] );
-	const float theta = acosf( _vec[1] );
+	const float theta = acosf( idMath::ClampFloat( -1.0f, 1.0f, _vec[1] ) );
 
 	_u = ( idMath::PI + phi ) * ( 0.5f / idMath::PI );
 	_v = theta * CMFT_RPI;
@@ -1716,14 +1721,16 @@ static inline void VecFromLatLong( float _vec[3], float _u, float _v )
 
 byte* R_GenerateCubeMapSideFromPanoramaImage( const byte* in, int srcWidth, int srcHeight, int cubeWidth, int side )
 {
-	size_t x = 0, y = 0;
+	if( in == nullptr || srcWidth <= 0 || srcHeight <= 0 || cubeWidth <= 0 )
+	{
+		return nullptr;
+	}
 
 	const uint32 bytesPerPixel = 4;
 
 	const int copySize = cubeWidth * cubeWidth * bytesPerPixel;
 
 	byte* out = ( byte* )R_StaticAlloc( copySize, TAG_IMAGE );
-	uint32_t* out_p = ( uint32_t* )out;
 
 	const uint32 dstFaceSize = cubeWidth;
 	const uint32 dstPitch = dstFaceSize * bytesPerPixel;
@@ -1739,10 +1746,10 @@ byte* R_GenerateCubeMapSideFromPanoramaImage( const byte* in, int srcWidth, int 
 	const idMat4 toDoomTransform( idAngles( -90, 0, -90 ).ToMat3(), vec3_origin );
 
 	byte* dstFaceData = ( byte* )out;// + face * dstFaceDataSize;
-	for( int y = 0; y < dstFaceSize; y++ )
+	for( uint32 y = 0; y < dstFaceSize; y++ )
 	{
 		byte* dstRowData = ( byte* )dstFaceData + y * dstPitch;
-		for( int  x = 0; x < dstFaceSize; x++ )
+		for( uint32 x = 0; x < dstFaceSize; x++ )
 		{
 			// Cubemap (u,v) on current face.
 			const float uu = 2.0f * x * invDstFaceSizef - 1.0f;
@@ -1762,9 +1769,9 @@ byte* R_GenerateCubeMapSideFromPanoramaImage( const byte* in, int srcWidth, int 
 			xSrcf *= srcWidthMinusOne;
 			ySrcf *= srcHeightMinusOne;
 
-			const int32 xSrc = int32( idMath::Fabs( idMath::Rint( xSrcf ) ) );
-			const int32 ySrc = int32( idMath::Fabs( idMath::Rint( ySrcf ) ) );
-			const byte* src = ( const byte* )in + ySrc * srcPitch + xSrc * bytesPerPixel ;
+			const int32 xSrc = idMath::ClampInt( 0, srcWidth - 1, int32( idMath::Fabs( idMath::Rint( xSrcf ) ) ) );
+			const int32 ySrc = idMath::ClampInt( 0, srcHeight - 1, int32( idMath::Fabs( idMath::Rint( ySrcf ) ) ) );
+			const byte* src = ( const byte* )in + ( size_t )ySrc * srcPitch + ( size_t )xSrc * bytesPerPixel ;
 
 			byte* dstColumnData = ( uint8_t* )dstRowData + x * bytesPerPixel;
 			dstColumnData[0] = src[0];

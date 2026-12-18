@@ -635,13 +635,21 @@ void idRenderBackend::BindVariableStageImage( const textureStage_t* texture, con
 	{
 		if( texture->image != NULL )
 		{
-			if( texture->image->IsLoaded() && !texture->image->IsDefaulted() )
+			if( !texture->image->IsDefaulted() )
 			{
 				texture->image->Bind();
 			}
-			else
+			if( texture->image->IsDefaulted() )
 			{
-				globalImages->defaultImage->Bind();
+				const cubeFiles_t cf = texture->image->GetCubeFiles();
+				if( cf != CF_2D && cf != CF_2D_ARRAY && cf != CF_2D_PACKED_MIPCHAIN )
+				{
+					globalImages->defaultUACRadianceCube->Bind();
+				}
+				else
+				{
+					globalImages->defaultImage->Bind();
+				}
 			}
 		}
 	}

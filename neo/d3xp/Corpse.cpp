@@ -218,8 +218,11 @@ bool idCorpse::Build( const idDeclEntityDef* source, idFile_Memory& pose )
 	{
 		SetSkin( declManager->FindSkin( spawnArgs.GetString( "skin" ) ) );
 	}
+	const idMat3 yawAxis = idAngles( 0, yaw, 0 ).ToMat3();
+	spawnOrigin = origin;
+	spawnAxis = yawAxis;
 	SetOrigin( origin );
-	SetAxis( idAngles( 0, yaw, 0 ).ToMat3() );
+	SetAxis( yawAxis );
 	if( kind == 1 )
 	{
 		byte count;
@@ -227,11 +230,13 @@ bool idCorpse::Build( const idDeclEntityDef* source, idFile_Memory& pose )
 		{
 			return false;
 		}
-		af.StartFromCurrentPose( 0 );
-		if( count != af.GetPhysics()->GetNumBodies() )
+		const int numBodies = af.GetPhysics()->GetNumBodies();
+		if( count != numBodies )
 		{
-			CorpsePoseWarning( va( "its ragdoll has %d bodies now, the stored pose %d", af.GetPhysics()->GetNumBodies(), count ) );
+			CorpsePoseWarning( va( "its ragdoll has %d bodies now, the stored pose %d", numBodies, count ) );
 		}
+		idVec3 bodyOrigins[20];
+		idMat3 bodyAxes[20];
 		for( int i = 0; i < count; i++ )
 		{
 			byte body;
@@ -239,8 +244,10 @@ bool idCorpse::Build( const idDeclEntityDef* source, idFile_Memory& pose )
 			idVec3 offset;
 			idCQuat axis;
 			pose.ReadUnsignedChar( body );
-			if( body != i || body >= af.GetPhysics()->GetNumBodies() )
+			if( body != i || body >= numBodies )
 			{
+				af.Stop();
+				SetPhysics( NULL );
 				return false;
 			}
 			for( int j = 0; j < 3; j++ )
@@ -253,9 +260,16 @@ bool idCorpse::Build( const idDeclEntityDef* source, idFile_Memory& pose )
 				pose.ReadShort( value );
 				axis[j] = value * ( 1.0f / 32767.0f );
 			}
-			af.GetPhysics()->SetOrigin( origin + offset, body );
-			af.GetPhysics()->SetAxis( axis.ToMat3(), body );
+			bodyOrigins[i] = origin + offset;
+			bodyAxes[i] = axis.ToMat3();
 		}
+		for( int i = 0; i < count; i++ )
+		{
+			idAFBody* afBody = af.GetPhysics()->GetBody( i );
+			afBody->SetWorldOrigin( bodyOrigins[i] );
+			afBody->SetWorldAxis( bodyAxes[i] );
+		}
+		af.StartFromSavedPose();
 		af.GetPhysics()->PutToRest();
 		//puncho - P2.4 (bug review 2026-10-28): the pose is static. An impulse (RadiusPush, a projectile) woke the AF and
 		// moved the body away from the static head render entity, made the corpse a thinker and left poseBytes, the

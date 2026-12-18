@@ -1081,6 +1081,157 @@ static bool R_ImageTakesMipFilter( const idStr& name, textureUsage_t usage, cube
 }
 // ---- END MS ----
 
+#if !defined( DMAP )
+struct idImagePendingUpload
+{
+	idBinaryImage*	image;
+	idImageOpts		opts;
+	textureRepeat_t	repeat;
+	ID_TIME_T		sourceFileTime;
+	ID_TIME_T		binaryFileTime;
+	idStr			generatedName;
+	nvBaseFile_t	baseFile;
+	bool			packedBaked;
+	bool			loadedSlotFallback;
+	bool			hasSource;
+	bool			useMipFilter;
+	bool			useHighPrecisionNormal;
+
+	idImagePendingUpload()
+		: image( NULL )
+		, repeat( TR_REPEAT )
+		, sourceFileTime( FILE_NOT_FOUND_TIMESTAMP )
+		, binaryFileTime( FILE_NOT_FOUND_TIMESTAMP )
+		, packedBaked( false )
+		, loadedSlotFallback( false )
+		, hasSource( false )
+		, useMipFilter( false )
+		, useHighPrecisionNormal( false )
+	{
+	}
+
+	~idImagePendingUpload()
+	{
+		delete image;
+		image = NULL;
+	}
+};
+
+bool idImage::FreePendingUpload()
+{
+	idImagePendingUpload* p = pendingUpload.exchange( nullptr, std::memory_order_acq_rel );
+	delete p;
+	return p != nullptr;
+}
+
+void idImage::UploadBinaryImage( bool fromBackEnd, nvrhi::ICommandList* commandList,
+								 const idBinaryImage& im, const idBinaryImage& packed, bool packedBaked,
+								 const nvBaseFile_t& baseFile, const char* generatedName,
+								 bool hasSource, bool loadedSlotFallback )
+{
+	// ---- TRACK J ( WP-J12, WP-J12c ) ----
+	// a normal map's levels carry the bumpiness they lost in red and blue, which the shaders read only with
+	// image_normalVariance on. Three states ( the director's decision 8 ):
+	// - packed: the base holds them itself ( a conversion of this build, or a trailer of this bake or a later one ), and
+	//   is uploaded as it is with the setting on or off, opts.colorFormat CFM_NORMAL_DXT5;
+	// - side file: with the setting on, its _nv2 side file is uploaded in place of the base it was derived from ( same
+	//   header, sizes, x and y ), opts.colorFormat CFM_NORMAL_DXT5_NV;
+	// - plain: the base as it is.
+	// With the setting on, in this order ( decision 6 ): a packed base is uploaded; a plain base with a source, on the main
+	// thread, read from exactly the loose file under fs_basepath a rewrite replaces, is packed in place; anything else ( a
+	// pack, a copy under fs_savepath, no source, production mode, a damaged base, a base the prefetch store served ) takes
+	// its side file, which the backend's first bind only reads ( review fix F1 of J-c ): with none it uploads the base and
+	// marks the image, and the next level load or reloadImages loads it again on the main thread, which packs it or makes
+	// the side file. With the setting off, a base converted plain where packing may not write ( review fix F2 ) is packed
+	// in place the same way. A pack in place that fails is not tried again this session ( review fix F4 ). On any failure
+	// the base as it is
+	idBinaryImage nv( "" );
+	idBinaryImage inPlace( "" );
+	normalVarianceOn = image_normalVariance.GetBool();
+	normalVarianceWanted = false;
+	normalVariancePacked = false;
+	normalVariancePackedChecked = false;
+	nvSideFile_t sideFile = NVS_BASE;
+	const idBinaryImage* uploadFrom = &im;
+	if( usage == TD_BUMP && opts.textureType == DTT_2D && ( opts.format == FMT_DXT5 || opts.format == FMT_RGBA8 || opts.format == FMT_BC7 ) && opts.colorFormat == CFM_NORMAL_DXT5 && opts.numLevels > 1 )
+	{
+		if( packedBaked )
+		{
+			// review fix F1: baked by this conversion, uploaded from memory whether its write succeeded or not
+			normalVariancePacked = true;
+			normalVariancePackedChecked = true;
+			uploadFrom = &packed;
+		}
+		else if( baseFile.packVersion >= NORMAL_VARIANCE_PACK_VERSION )
+		{
+			normalVariancePacked = true;		// a later bake's too: never rewritten by this one ( decision 2 )
+			normalVariancePackedChecked = baseFile.crcChecked;
+		}
+		else
+		{
+			const bool showPacifier = !fromBackEnd && !globalImages->cacheImages && common->LoadPacifierRunning();
+			if( ( normalVarianceOn || normalVariancePackOwed ) && !fromBackEnd && hasSource && !normalVariancePackFailed && R_NormalVarianceBaseMayPack( baseFile )
+					&& R_NormalVarianceEligible( im ) && R_NormalVarianceBaseIsLoose( baseFile, generatedName ) )
+			{
+				normalVariancePacked = R_PackNormalVarianceInPlace( im, generatedName, inPlace, showPacifier );
+				normalVariancePackFailed = !normalVariancePacked;
+				if( normalVariancePacked )
+				{
+					normalVariancePackedChecked = true;
+					uploadFrom = &inPlace;
+				}
+			}
+			if( !normalVariancePacked && normalVarianceOn )
+			{
+				sideFile = R_LoadNormalVarianceSideFile( im, generatedName, nv, !fromBackEnd, showPacifier );
+			}
+		}
+		// review fix F2: a main-thread load settles a pack owed, packed or not ( a base it may not pack for a lasting
+		// reason, under fs_savepath, in a pack, found by case folding, without a source, ineligible, or after a failed
+		// pack, is not purged again for it ); the backend's first bind leaves it for the next level load, and so does
+		// ( fix check 2 ) a load whose base the prefetch store served
+		if( normalVariancePacked || ( !fromBackEnd && !R_NormalVarianceBaseFromStore( baseFile, generatedName ) ) )
+		{
+			normalVariancePackOwed = false;
+		}
+	}
+	normalVarianceWanted = ( sideFile == NVS_WANTED );
+	if( sideFile == NVS_SIDE )
+	{
+		opts.colorFormat = CFM_NORMAL_DXT5_NV;
+		uploadFrom = &nv;
+	}
+	const idBinaryImage& upload = *uploadFrom;
+	// ---- END TRACK J ----
+
+	highPrecisionNormalOn = ( usage == TD_BUMP ) ? image_highPrecisionNormals.GetBool() : false;
+
+	AllocImage();
+	slotFallbackBaseColor = loadedSlotFallback;
+	slotWarnedNoAlpha = false;
+
+#if defined( USE_NVRHI )
+	commandList->beginTrackingTextureState( texture, nvrhi::AllSubresources, nvrhi::ResourceStates::Common );
+
+	// ---- TRACK J ( WP-J12 ) ----
+	for( int i = 0; i < upload.NumImages(); i++ )
+	{
+		const bimageImage_t& img = upload.GetImageHeader( i );
+		const byte* pic = upload.GetImageData( i );
+
+		commandList->writeTexture( texture, img.destZ, img.level, pic, GetRowPitch( opts.format, img.width ) );
+	}
+	// ---- END TRACK J ----
+	commandList->setPermanentTextureState( texture, nvrhi::ResourceStates::ShaderResource );
+	commandList->commitBarriers();
+	backEnd.ResetGraphicsStateCache();
+	R_BounceKeepFromUpload( this, upload, opts );
+#endif
+
+	isLoaded.store( true, std::memory_order_release );
+}
+#endif
+
 /*
 ===============
 ActuallyLoadImage
@@ -1111,7 +1262,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	}
 
 	// RB: might have been called doubled by nested LoadDeferredImages
-	if( isLoaded )
+	if( isLoaded.load( std::memory_order_acquire ) )
 	{
 		return;
 	}
@@ -1130,10 +1281,102 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	}
 
 #if !defined( DMAP )
+	if( !commandList && !globalImages->cacheImages
+		&& ( pendingUpload.load( std::memory_order_acquire ) != nullptr
+			 || commandListUploading.load( std::memory_order_acquire )
+			 || isLoaded.load( std::memory_order_acquire ) ) )
+	{
+		return;
+	}
+
 	if( globalImages->cacheImages && !fromBackEnd )
 	{
 		globalImages->cacheBakeOutcome = idImageManager::CACHE_BAKE_UP_TO_DATE;
 		globalImages->cacheBakeNvPacked = false;
+	}
+
+	struct commandListUploadGuard_t
+	{
+		std::atomic<bool>* flag;
+		explicit commandListUploadGuard_t( std::atomic<bool>* f ) : flag( f )
+		{
+			if( flag != nullptr )
+			{
+				flag->store( true, std::memory_order_release );
+			}
+		}
+		~commandListUploadGuard_t()
+		{
+			if( flag != nullptr )
+			{
+				flag->store( false, std::memory_order_release );
+			}
+		}
+	};
+	commandListUploadGuard_t uploadGuard( ( commandList != NULL && !globalImages->cacheImages ) ? &commandListUploading : nullptr );
+
+	// If a prior front-end lazy load staged the ready-to-upload binary payload in RAM, consume it directly
+	// on the first commandList load instead of reopening and re-reading the .bimage from disk.
+	if( commandList != NULL && !globalImages->cacheImages )
+	{
+		struct pendingUploadGuard_t
+		{
+			idImagePendingUpload* ptr;
+			explicit pendingUploadGuard_t( idImagePendingUpload* p ) : ptr( p ) {}
+			~pendingUploadGuard_t() { delete ptr; }
+		};
+
+		pendingUploadGuard_t consumedGuard( pendingUpload.exchange( nullptr, std::memory_order_acq_rel ) );
+		if( consumedGuard.ptr != nullptr && consumedGuard.ptr->image != NULL )
+		{
+			idImagePendingUpload& pend = *consumedGuard.ptr;
+			const bool curMipFilter = R_ImageTakesMipFilter( imgName, usage, cubeFiles, filter );
+			const bool curHighPrecisionNormal = ( usage == TD_BUMP ) && image_highPrecisionNormals.GetBool();
+			bool canConsume = ( pend.useMipFilter == curMipFilter && pend.useHighPrecisionNormal == curHighPrecisionNormal );
+
+			if( canConsume && usage == TD_BUMP )
+			{
+				if( image_normalVariance.GetBool() && pend.baseFile.hasTrailer && !pend.baseFile.crcChecked )
+				{
+					pend.baseFile.crcChecked = true;
+					if( pend.baseFile.trailerCrc != R_NormalVarianceBaseCRC( *pend.image ) )
+					{
+						pend.baseFile.packVersion = 0;
+						pend.baseFile.damaged = true;
+						if( R_NormalVarianceBaseStale( pend.baseFile, pend.hasSource ) )
+						{
+							canConsume = false;
+						}
+					}
+				}
+				if( canConsume && !fromBackEnd && pend.hasSource && !pend.packedBaked
+					&& !normalVariancePackFailed && ( image_normalVariance.GetBool() || normalVariancePackOwed )
+					&& pend.image->GetFileHeader().format == FMT_BC7 && pend.image->GetFileHeader().colorFormat == CFM_NORMAL_DXT5
+					&& R_NormalVarianceBaseMayPack( pend.baseFile ) && R_NormalVarianceEligible( *pend.image )
+					&& R_NormalVarianceBaseIsLoose( pend.baseFile, pend.generatedName )
+					&& R_NormalVarianceProbeWritable( pend.generatedName ) )
+				{
+					canConsume = false; // fall through to lossless bc7RepackFromSource
+				}
+			}
+
+			if( canConsume )
+			{
+				opts = pend.opts;
+				repeat = pend.repeat;
+				sourceFileTime = pend.sourceFileTime;
+				binaryFileTime = pend.binaryFileTime;
+				UploadBinaryImage( fromBackEnd, commandList,
+								   *pend.image, *pend.image, pend.packedBaked,
+								   pend.baseFile, pend.generatedName.c_str(),
+								   pend.hasSource, pend.loadedSlotFallback );
+				imageSpan.imageBytes = StorageSize();
+				imageLoadBytes.fetch_add( ( uint64 )imageSpan.imageBytes, std::memory_order_relaxed );
+				return;
+			}
+			opts.format = FMT_NONE;
+			opts.numLevels = 0;
+		}
 	}
 #endif
 
@@ -1233,7 +1476,30 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	//}
 
 	// RB: try to load the .bimage and skip if sourceFileTime is newer
+#if !defined( DMAP )
+	const bool canStashPending = ( commandList == NULL && !globalImages->cacheImages );
+	struct stagedBinaryGuard_t
+	{
+		idBinaryImage* im;
+		idBinaryImage* packed;
+		stagedBinaryGuard_t( idBinaryImage* a, idBinaryImage* b ) : im( a ), packed( b ) {}
+		~stagedBinaryGuard_t()
+		{
+			delete im;
+			delete packed;
+		}
+	};
+	stagedBinaryGuard_t stagedGuard(
+		canStashPending ? new( TAG_IMAGE ) idBinaryImage( generatedName ) : NULL,
+		canStashPending ? new( TAG_IMAGE ) idBinaryImage( "" ) : NULL );
+	idBinaryImage localIm( canStashPending ? "" : generatedName.c_str() );
+	idBinaryImage localPacked( "" );
+	idBinaryImage& im = canStashPending ? *stagedGuard.im : localIm;
+	idBinaryImage& packed = canStashPending ? *stagedGuard.packed : localPacked;
+#else
 	idBinaryImage im( generatedName );
+	idBinaryImage packed( "" );			// a conversion's packed base
+#endif
 	// ---- TRACK J ( WP-J12c ) ----
 	// a normal map's base through a file the loader opens itself, so the trailer after its levels and its length are read
 	// with it ( the director's decision 2 ); every other image as before.
@@ -1253,7 +1519,6 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	const bool mayWritePacked = ( ( commandList != NULL ) || globalImages->cacheImages ) && !fromBackEnd;
 #endif
 	nvBaseFile_t baseFile;
-	idBinaryImage packed( "" );			// a conversion's packed base
 	bool packedBaked = false;			// review fix F1: baked, written or not
 	binaryFileTime = ( usage == TD_BUMP ) ? R_NormalVarianceLoadBase( im, sourceFileTime, baseFile, verifyTrailer ) : im.LoadFromGeneratedFile( sourceFileTime );
 	// ---- END TRACK J ----
@@ -1486,10 +1751,10 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 		baseFile = nvBaseFile_t();
 		// ---- END TRACK J ----
 
-		if( cubeFiles == CF_NATIVE || cubeFiles == CF_CAMERA || cubeFiles == CF_QUAKE1 || cubeFiles == CF_SINGLE ||  cubeFiles == CF_PANORAMA )
+		if( cubeFiles == CF_NATIVE || cubeFiles == CF_NATIVE_HDR || cubeFiles == CF_CAMERA || cubeFiles == CF_QUAKE1 || cubeFiles == CF_SINGLE || cubeFiles == CF_PANORAMA )
 		{
-			int size;
-			byte* pics[6];
+			int size = 0;
+			byte* pics[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
 
 			if( !R_LoadCubeImages( GetName(), cubeFiles, pics, &size, &sourceFileTime, cubeMapSize ) || size == 0 )
 			{
@@ -1780,6 +2045,45 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 #if !defined( DMAP )
 	if( !commandList )
 	{
+		if( !globalImages->cacheImages )
+		{
+			idBinaryImage* readyImage = packedBaked ? stagedGuard.packed : stagedGuard.im;
+			if( readyImage != NULL && readyImage->NumImages() > 0
+				&& !isLoaded.load( std::memory_order_acquire )
+				&& !commandListUploading.load( std::memory_order_acquire ) )
+			{
+				idImagePendingUpload* pending = new( TAG_IMAGE ) idImagePendingUpload();
+				pending->image = readyImage;
+				if( packedBaked )
+				{
+					stagedGuard.packed = NULL;
+				}
+				else
+				{
+					stagedGuard.im = NULL;
+				}
+				pending->opts = opts;
+				pending->repeat = repeat;
+				pending->sourceFileTime = sourceFileTime;
+				pending->binaryFileTime = binaryFileTime;
+				pending->generatedName = generatedName;
+				pending->baseFile = baseFile;
+				pending->packedBaked = packedBaked;
+				pending->loadedSlotFallback = loadedSlotFallback;
+				pending->hasSource = hasSource;
+				pending->useMipFilter = useMipFilter;
+				pending->useHighPrecisionNormal = useHighPrecisionNormal;
+
+				idImagePendingUpload* prev = pendingUpload.exchange( pending, std::memory_order_acq_rel );
+				delete prev;
+				if( isLoaded.load( std::memory_order_acquire ) || commandListUploading.load( std::memory_order_acquire ) )
+				{
+					FreePendingUpload();
+				}
+			}
+			return;
+		}
+
 		if( globalImages->cacheImages && !fromBackEnd && globalImages->cacheBakeOutcome == idImageManager::CACHE_BAKE_UP_TO_DATE
 				&& usage == TD_BUMP && opts.textureType == DTT_2D && ( opts.format == FMT_DXT5 || opts.format == FMT_RGBA8 || opts.format == FMT_BC7 )
 				&& opts.colorFormat == CFM_NORMAL_DXT5 && opts.numLevels > 1 )
@@ -1807,116 +2111,15 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 		return;
 	}
 
-	// ---- TRACK J ( WP-J12, WP-J12c ) ----
-	// a normal map's levels carry the bumpiness they lost in red and blue, which the shaders read only with
-	// image_normalVariance on. Three states ( the director's decision 8 ):
-	// - packed: the base holds them itself ( a conversion of this build, or a trailer of this bake or a later one ), and
-	//   is uploaded as it is with the setting on or off, opts.colorFormat CFM_NORMAL_DXT5;
-	// - side file: with the setting on, its _nv2 side file is uploaded in place of the base it was derived from ( same
-	//   header, sizes, x and y ), opts.colorFormat CFM_NORMAL_DXT5_NV;
-	// - plain: the base as it is.
-	// With the setting on, in this order ( decision 6 ): a packed base is uploaded; a plain base with a source, on the main
-	// thread, read from exactly the loose file under fs_basepath a rewrite replaces, is packed in place; anything else ( a
-	// pack, a copy under fs_savepath, no source, production mode, a damaged base, a base the prefetch store served ) takes
-	// its side file, which the backend's first bind only reads ( review fix F1 of J-c ): with none it uploads the base and
-	// marks the image, and the next level load or reloadImages loads it again on the main thread, which packs it or makes
-	// the side file. With the setting off, a base converted plain where packing may not write ( review fix F2 ) is packed
-	// in place the same way. A pack in place that fails is not tried again this session ( review fix F4 ). On any failure
-	// the base as it is
-	idBinaryImage nv( "" );
-	idBinaryImage inPlace( "" );
-	normalVarianceOn = image_normalVariance.GetBool();
-	normalVarianceWanted = false;
-	normalVariancePacked = false;
-	normalVariancePackedChecked = false;
-	nvSideFile_t sideFile = NVS_BASE;
-	const idBinaryImage* uploadFrom = &im;
-	if( usage == TD_BUMP && opts.textureType == DTT_2D && ( opts.format == FMT_DXT5 || opts.format == FMT_RGBA8 || opts.format == FMT_BC7 ) && opts.colorFormat == CFM_NORMAL_DXT5 && opts.numLevels > 1 )
-	{
-		if( packedBaked )
-		{
-			// review fix F1: baked by this conversion, uploaded from memory whether its write succeeded or not
-			normalVariancePacked = true;
-			normalVariancePackedChecked = true;
-			uploadFrom = &packed;
-		}
-		else if( baseFile.packVersion >= NORMAL_VARIANCE_PACK_VERSION )
-		{
-			normalVariancePacked = true;		// a later bake's too: never rewritten by this one ( decision 2 )
-			normalVariancePackedChecked = baseFile.crcChecked;
-		}
-		else
-		{
-			const bool showPacifier = !fromBackEnd && !globalImages->cacheImages && common->LoadPacifierRunning();
-			if( ( normalVarianceOn || normalVariancePackOwed ) && !fromBackEnd && hasSource && !normalVariancePackFailed && R_NormalVarianceBaseMayPack( baseFile )
-					&& R_NormalVarianceEligible( im ) && R_NormalVarianceBaseIsLoose( baseFile, generatedName ) )
-			{
-				normalVariancePacked = R_PackNormalVarianceInPlace( im, generatedName, inPlace, showPacifier );
-				normalVariancePackFailed = !normalVariancePacked;
-				if( normalVariancePacked )
-				{
-					normalVariancePackedChecked = true;
-					uploadFrom = &inPlace;
-				}
-			}
-			if( !normalVariancePacked && normalVarianceOn )
-			{
-				sideFile = R_LoadNormalVarianceSideFile( im, generatedName, nv, !fromBackEnd, showPacifier );
-			}
-		}
-		// review fix F2: a main-thread load settles a pack owed, packed or not ( a base it may not pack for a lasting
-		// reason, under fs_savepath, in a pack, found by case folding, without a source, ineligible, or after a failed
-		// pack, is not purged again for it ); the backend's first bind leaves it for the next level load, and so does
-		// ( fix check 2 ) a load whose base the prefetch store served
-		if( normalVariancePacked || ( !fromBackEnd && !R_NormalVarianceBaseFromStore( baseFile, generatedName ) ) )
-		{
-			normalVariancePackOwed = false;
-		}
-	}
-	normalVarianceWanted = ( sideFile == NVS_WANTED );
-	if( sideFile == NVS_SIDE )
-	{
-		opts.colorFormat = CFM_NORMAL_DXT5_NV;
-		uploadFrom = &nv;
-	}
-	const idBinaryImage& upload = *uploadFrom;
-	// ---- END TRACK J ----
-#endif
-
+	UploadBinaryImage( fromBackEnd, commandList, im, packed, packedBaked, baseFile, generatedName.c_str(), hasSource, loadedSlotFallback );
+#else
 	highPrecisionNormalOn = ( usage == TD_BUMP ) ? image_highPrecisionNormals.GetBool() : false;
 
 	AllocImage();
 	slotFallbackBaseColor = loadedSlotFallback;
 	slotWarnedNoAlpha = false;
-
-#if defined( USE_NVRHI ) && !defined( DMAP )
-	commandList->beginTrackingTextureState( texture, nvrhi::AllSubresources, nvrhi::ResourceStates::Common );
-
-	// ---- TRACK J ( WP-J12 ) ----
-	for( int i = 0; i < upload.NumImages(); i++ )
-	{
-		const bimageImage_t& img = upload.GetImageHeader( i );
-		const byte* pic = upload.GetImageData( i );
-
-		commandList->writeTexture( texture, img.destZ, img.level, pic, GetRowPitch( opts.format, img.width ) );
-	}
-	// ---- END TRACK J ----
-	commandList->setPermanentTextureState( texture, nvrhi::ResourceStates::ShaderResource );
-	commandList->commitBarriers();
-	backEnd.ResetGraphicsStateCache();
-	R_BounceKeepFromUpload( this, upload, opts );
-#else
-	/*
-	for( int i = 0; i < im.NumImages(); i++ )
-	{
-		const bimageImage_t& img = im.GetImageHeader( i );
-		const byte* data = im.GetImageData( i );
-		SubImageUpload( img.level, 0, 0, img.destZ, img.width, img.height, data );
-	}
-	*/
-#endif
-
 	isLoaded = true;
+#endif
 	imageSpan.imageBytes = StorageSize();
 	imageLoadBytes.fetch_add( ( uint64 )imageSpan.imageBytes, std::memory_order_relaxed );
 }
@@ -2256,7 +2459,7 @@ void idImage::Reload( bool force, nvrhi::ICommandList* commandList )
 	if( !force && !settingsChanged )
 	{
 		ID_TIME_T current;
-		if( cubeFiles == CF_NATIVE || cubeFiles == CF_CAMERA || cubeFiles == CF_QUAKE1 || cubeFiles == CF_SINGLE || cubeFiles == CF_PANORAMA )
+		if( cubeFiles == CF_NATIVE || cubeFiles == CF_NATIVE_HDR || cubeFiles == CF_CAMERA || cubeFiles == CF_QUAKE1 || cubeFiles == CF_SINGLE || cubeFiles == CF_PANORAMA )
 		{
 			R_LoadCubeImages( imgName, cubeFiles, NULL, NULL, &current );
 		}

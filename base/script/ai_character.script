@@ -183,7 +183,9 @@ void character::Legs_Idle() {
 	}
 	
 	allowMovement( false );
-	idleAnim( ANIMCHANNEL_LEGS, "stand" );
+	if ( hasAnim( ANIMCHANNEL_LEGS, "stand" ) ) {
+		idleAnim( ANIMCHANNEL_LEGS, "stand" );
+	}
 
 	eachFrame {
 		if ( AI_FORWARD ) {
@@ -642,7 +644,9 @@ void character::endHeadAnim( float blend_out ) {
 		stopAnim( ANIMCHANNEL_HEAD, blend_out );
 	}
 	setBlendFrames( ANIMCHANNEL_LEGS, blend_out );
-	idleAnim( ANIMCHANNEL_LEGS, "stand" );
+	if ( hasAnim( ANIMCHANNEL_LEGS, "stand" ) ) {
+		idleAnim( ANIMCHANNEL_LEGS, "stand" );
+	}
 
 	animState( ANIMCHANNEL_LEGS, "Legs_Idle", blend_out );
 	if ( getHead() ) {
@@ -662,7 +666,9 @@ float character::playHeadAnim( string animname, float blend_frames ) {
 
 	animState( ANIMCHANNEL_LEGS, "Anim_Disable", blend_frames );
 	setBlendFrames( ANIMCHANNEL_LEGS, blend_frames );
-	idleAnim( ANIMCHANNEL_LEGS, "stand" );
+	if ( hasAnim( ANIMCHANNEL_LEGS, "stand" ) ) {
+		idleAnim( ANIMCHANNEL_LEGS, "stand" );
+	}
 	waitFrame();
 
 	anim = chooseAnim( ANIMCHANNEL_HEAD, animname );
@@ -691,7 +697,9 @@ float character::playHeadAnim( string animname, float blend_frames ) {
 		}
 		anim = chooseAnim( ANIMCHANNEL_LEGS, animname );
 		if ( anim == "" ) {
-			playAnim( ANIMCHANNEL_LEGS, "stand" );
+			if ( hasAnim( ANIMCHANNEL_LEGS, "stand" ) ) {
+				playAnim( ANIMCHANNEL_LEGS, "stand" );
+			}
 		} else {
 			playAnim( ANIMCHANNEL_LEGS, animname );
 		}
