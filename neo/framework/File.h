@@ -502,6 +502,18 @@ protected:
 	idFile* file;	// The managed file pointer.
 };
 
+// P2-1: bounds helpers a binary cache reader checks before trusting counts or strings read from disk
+ID_INLINE int64 CacheFile_BytesLeft( idFile* file )
+{
+	return ( int64 )file->Length() - ( int64 )file->Tell();
+}
 
+ID_INLINE bool CacheFile_Fits( idFile* file, int64 count, int64 elementBytes, int64 maxCount )
+{
+	const int64 left = CacheFile_BytesLeft( file );
+	return left >= 0 && count >= 0 && count <= maxCount && elementBytes >= 0 && ( elementBytes == 0 || count <= left / elementBytes );
+}
+
+bool		CacheFile_ReadString( idFile* file, idStr& out, int maxLength );
 
 #endif /* !__FILE_H__ */

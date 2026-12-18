@@ -49,8 +49,9 @@ public:
 		sysHeight = height;
 	}
 
-	void Start();
+	void Start( bool updateScreen = true );
 	void Increment( bool updateScreen );
+	void IncrementBatch( int delta, bool updateScreen );
 
 	void Reset();
 	void Reset( int expected );

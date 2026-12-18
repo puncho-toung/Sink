@@ -1035,6 +1035,12 @@ void idFile_Memory::TakeDataOwnership()
 		mode = ( 1 << FS_READ );
 		allocated = fileSize;
 	}
+	else if( fileSize == 0 )
+	{
+		// P2-1: an empty (0-byte) file read into memory must still be in read mode so binary cache readers
+		// see EOF cleanly instead of hitting FatalError("not opened in read mode").
+		mode = ( 1 << FS_READ );
+	}
 }
 
 /*
@@ -2498,4 +2504,33 @@ CONSOLE_COMMAND( testListFiles, "Tests the list files function", 0 )
 	}
 
 	fileSystem->FreeFileList( files );
+}
+
+/*
+========================
+CacheFile_ReadString
+========================
+*/
+bool CacheFile_ReadString( idFile* file, idStr& out, int maxLength )
+{
+	int length = 0;
+	out.Clear();
+	if( CacheFile_BytesLeft( file ) < ( int64 )sizeof( length ) || file->ReadInt( length ) != sizeof( length ) )
+	{
+		return false;
+	}
+	if( length < 0 || length > maxLength || length > CacheFile_BytesLeft( file ) )
+	{
+		return false;
+	}
+	if( length > 0 )
+	{
+		out.Fill( ' ', length );
+		if( file->Read( &out[ 0 ], length ) != length )
+		{
+			out.Clear();
+			return false;
+		}
+	}
+	return true;
 }

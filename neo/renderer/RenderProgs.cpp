@@ -261,13 +261,15 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 
 	bindingLayouts.SetNum( NUM_BINDING_LAYOUTS );
 
-	// SRS - Check to make sure renderparm subsets are within push constant size limits
-	if( rpMinimalSet0.Num() * sizeof( idVec4 )  > sizeof( rpMinimalSet ) ||
+	// SRS - Check to make sure renderparm subsets are within push constant / staging buffer size limits
+	// F9: rpMinimalSet0 grew to 9 vec4s (144 B, fits rpNominalSet / D3D12 & Vulkan push constants);
+	//     rpNominalSet3/4/5 grew to 17 vec4s (272 B, fits rpMaximalSet / renderParmSet_t union; uses volatile CB)
+	if( rpMinimalSet0.Num() * sizeof( idVec4 )  > sizeof( rpNominalSet ) ||
 			rpMinimalSet1.Num() * sizeof( idVec4 )  > sizeof( rpMinimalSet ) ||
 			rpMinimalSet2.Num() * sizeof( idVec4 )  > sizeof( rpMinimalSet ) ||
-			rpNominalSet3.Num() * sizeof( idVec4 )  > sizeof( rpNominalSet ) ||
-			rpNominalSet4.Num() * sizeof( idVec4 )  > sizeof( rpNominalSet ) ||
-			rpNominalSet5.Num() * sizeof( idVec4 )  > sizeof( rpNominalSet ) ||
+			rpNominalSet3.Num() * sizeof( idVec4 )  > sizeof( rpMaximalSet ) ||
+			rpNominalSet4.Num() * sizeof( idVec4 )  > sizeof( rpMaximalSet ) ||
+			rpNominalSet5.Num() * sizeof( idVec4 )  > sizeof( rpMaximalSet ) ||
 			rpNominalSet6.Num() * sizeof( idVec4 )  > sizeof( rpNominalSet ) ||
 			rpNominalSet7.Num() * sizeof( idVec4 )  > sizeof( rpNominalSet ) ||
 			rpNominalSet8.Num() * sizeof( idVec4 )  > sizeof( rpNominalSet ) ||
@@ -2533,6 +2535,21 @@ idRenderProgManager::SetRenderParm
 */
 void idRenderProgManager::SetRenderParm( renderParm_t rp, const float value[4] )
 {
+	if( rp == RENDERPARM_JOINT_OFFSET )
+	{
+		// F9: .x carries raw uint32 vec4-offset bits (typically IEEE-754 subnormals 0..~262144);
+		// compare and copy bitwise so CPU DAZ/FTZ (enabled in idSIMD::InitProcessor) cannot
+		// treat non-zero subnormals as equal to 0.0f and drop the uniform update.
+		if( memcmp( uniforms[rp].ToFloatPtr(), value, sizeof( idVec4 ) ) != 0 )
+		{
+			memcpy( uniforms[rp].ToFloatPtr(), value, sizeof( idVec4 ) );
+			for( int i = 0; i < renderParmLayoutTypes[rp].Num(); i++ )
+			{
+				uniformsChanged[renderParmLayoutTypes[rp][i]] = true;
+			}
+		}
+		return;
+	}
 	SetUniformValue( rp, value );
 }
 

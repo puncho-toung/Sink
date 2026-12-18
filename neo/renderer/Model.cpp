@@ -400,53 +400,151 @@ bool idRenderModelStatic::LoadBinaryModel( idFile* file, const ID_TIME_T sourceT
 		return false;
 	}
 
+	struct staticBinaryFields_t
+	{
+		idStr		name;
+		idStr		declModelDefName;
+		idBounds	bounds;
+		ID_TIME_T	timeStamp;
+		ID_TIME_T	declTimeStamp;
+		int			overlaysAdded;
+		int			lastModifiedFrame;
+		int			lastArchivedFrame;
+		bool		isStaticWorldModel;
+		bool		defaulted;
+		bool		purged;
+		bool		fastLoad;
+		bool		reloadable;
+		bool		levelLoadReferenced;
+		bool		hasDrawingSurfaces;
+		bool		hasInteractingSurfaces;
+		bool		hasShadowCastingSurfaces;
+		bool		hasOccluderSurfaces;
+		bool		hasShadowProxySurfaces;
+	};
+	const staticBinaryFields_t before =
+	{
+		name, declModelDefName, bounds, timeStamp, declTimeStamp,
+		overlaysAdded, lastModifiedFrame, lastArchivedFrame,
+		isStaticWorldModel, defaulted, purged, fastLoad, reloadable,
+		levelLoadReferenced, hasDrawingSurfaces, hasInteractingSurfaces,
+		hasShadowCastingSurfaces, hasOccluderSurfaces, hasShadowProxySurfaces
+	};
+	auto restoreBefore = [&]()
+	{
+		name = before.name;
+		declModelDefName = before.declModelDefName;
+		bounds = before.bounds;
+		timeStamp = before.timeStamp;
+		declTimeStamp = before.declTimeStamp;
+		overlaysAdded = before.overlaysAdded;
+		lastModifiedFrame = before.lastModifiedFrame;
+		lastArchivedFrame = before.lastArchivedFrame;
+		isStaticWorldModel = before.isStaticWorldModel;
+		defaulted = before.defaulted;
+		purged = before.purged;
+		fastLoad = before.fastLoad;
+		reloadable = before.reloadable;
+		levelLoadReferenced = before.levelLoadReferenced;
+		hasDrawingSurfaces = before.hasDrawingSurfaces;
+		hasInteractingSurfaces = before.hasInteractingSurfaces;
+		hasShadowCastingSurfaces = before.hasShadowCastingSurfaces;
+		hasOccluderSurfaces = before.hasOccluderSurfaces;
+		hasShadowProxySurfaces = before.hasShadowProxySurfaces;
+	};
+
 	unsigned int magic = 0;
-	file->ReadBig( magic );
+	if( file->ReadBig( magic ) != sizeof( magic ) )
+	{
+		return false;
+	}
 	if( magic != BRM_MAGIC_BFG && magic != BRM_MAGIC )
 	{
 		return false;
 	}
 
+	if( CacheFile_BytesLeft( file ) < ( int64 )sizeof( timeStamp ) )
+	{
+		common->Warning( "binary model %s: cut short in its header: the cache is not used", file->GetName() );
+		return false;
+	}
 	file->ReadBig( timeStamp );
 
 	// RB: source might be from .resources, so we ignore the time stamp and assume a release build
 	if( !fileSystem->InProductionMode() && ( sourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP ) && ( sourceTimeStamp != 0 ) && ( sourceTimeStamp != timeStamp ) )
 	{
+		restoreBefore();
 		return false;
 	}
 	// RB end
 
 	common->UpdateLevelLoadPacifier();
 
-	int numSurfaces;
-	file->ReadBig( numSurfaces );
-	surfaces.SetNum( numSurfaces );
-	for( int i = 0; i < surfaces.Num(); i++ )
+	// P2-1: validate every count and index against remaining bytes and hard limits before allocating or reading
+	const int MAX_SURFACES = 1 << 16;
+	const int MAX_VERTS = 1 << 24;
+	const int MAX_INDEXES = 1 << 26;
+	const int MAX_NAME = 1024;
+	auto readBool = [&]( bool& out ) -> bool
 	{
-		file->ReadBig( surfaces[i].id );
-		idStr materialName;
-		file->ReadString( materialName );
-		if( materialName.IsEmpty() )
+		byte b = 0;
+		if( CacheFile_BytesLeft( file ) < 1 || file->Read( &b, 1 ) != 1 || b > 1 )
 		{
+			return false;
+		}
+		out = ( b != 0 );
+		return true;
+	};
+	auto readSurfaces = [&]() -> const char*
+	{
+		int numSurfaces = 0;
+		if( CacheFile_BytesLeft( file ) < 4 )
+		{
+			return "cut short before its surfaces";
+		}
+		file->ReadBig( numSurfaces );
+		if( !CacheFile_Fits( file, numSurfaces, 9, MAX_SURFACES ) )
+		{
+			return "a surface count out of range";
+		}
+		surfaces.SetNum( numSurfaces );
+		for( int i = 0; i < surfaces.Num(); i++ )
+		{
+			surfaces[i].geometry = NULL;
 			surfaces[i].shader = NULL;
 		}
-		else
+		for( int i = 0; i < surfaces.Num(); i++ )
 		{
-			surfaces[i].shader = declManager->FindMaterial( materialName );
-		}
+			if( CacheFile_BytesLeft( file ) < 4 )
+			{
+				return "cut short in a surface";
+			}
+			file->ReadBig( surfaces[i].id );
+			idStr materialName;
+			if( !CacheFile_ReadString( file, materialName, MAX_NAME ) )
+			{
+				return "a material name out of range";
+			}
+			surfaces[i].shader = materialName.IsEmpty() ? NULL : declManager->FindMaterial( materialName );
 
-		bool isGeometry;
-		file->ReadBig( isGeometry );
-		surfaces[i].geometry = NULL;
-		if( isGeometry )
-		{
-			bool temp;
+			bool isGeometry = false;
+			if( !readBool( isGeometry ) )
+			{
+				return "a surface's geometry flag is not 0 or 1";
+			}
+			if( !isGeometry )
+			{
+				continue;
+			}
 
 			surfaces[i].geometry = R_AllocStaticTriSurf();
-
-			// Read the contents of srfTriangles_t
 			srfTriangles_t& tri = *surfaces[i].geometry;
 
+			const int64 headerBytes = 24 + ( magic == BRM_MAGIC_BFG ? 4 + 4 : 5 ) + 8;
+			if( CacheFile_BytesLeft( file ) < headerBytes )
+			{
+				return "cut short in a surface's header";
+			}
 			file->ReadVec3( tri.bounds[0] );
 			file->ReadVec3( tri.bounds[1] );
 
@@ -455,26 +553,31 @@ bool idRenderModelStatic::LoadBinaryModel( idFile* file, const ID_TIME_T sourceT
 				int ambientViewCount = 0;
 				file->ReadBig( ambientViewCount );
 			}
-			file->ReadBig( tri.generateNormals );
-			file->ReadBig( tri.tangentsCalculated );
-			file->ReadBig( tri.perfectHull );
-			file->ReadBig( tri.referencedIndexes );
-			// WP-G1: isAutoChunked was added after BRM_MAGIC_BFG; old v108 caches have none
-			if( magic == BRM_MAGIC_BFG )
+			if( !readBool( tri.generateNormals ) || !readBool( tri.tangentsCalculated ) || !readBool( tri.perfectHull ) || !readBool( tri.referencedIndexes ) )
 			{
-				tri.isAutoChunked = false;
+				return "a surface flag is not 0 or 1";
 			}
-			else
+			// WP-G1: isAutoChunked was added after BRM_MAGIC_BFG; old v108 caches have none
+			tri.isAutoChunked = false;
+			if( magic != BRM_MAGIC_BFG && !readBool( tri.isAutoChunked ) )
 			{
-				file->ReadBig( tri.isAutoChunked );
+				return "a surface flag is not 0 or 1";
 			}
 
-			file->ReadBig( tri.numVerts );
-			tri.verts = NULL;
 			int numInFile = 0;
+			file->ReadBig( tri.numVerts );
 			file->ReadBig( numInFile );
+			if( tri.numVerts < 0 || tri.numVerts > MAX_VERTS || ( numInFile != 0 && numInFile != tri.numVerts ) )
+			{
+				return "a vertex count out of range";
+			}
+			tri.verts = NULL;
 			if( numInFile > 0 )
 			{
+				if( !CacheFile_Fits( file, tri.numVerts, 32, MAX_VERTS ) )
+				{
+					return "more vertices than bytes";
+				}
 				R_AllocStaticTriSurfVerts( &tri, tri.numVerts );
 				assert( tri.verts != NULL );
 				for( int j = 0; j < tri.numVerts; j++ )
@@ -491,82 +594,160 @@ bool idRenderModelStatic::LoadBinaryModel( idFile* file, const ID_TIME_T sourceT
 			if( magic == BRM_MAGIC_BFG )
 			{
 				// jmarshall - keep compatibility.
-				file->ReadBig( numInFile );
-				if( numInFile == 0 )
+				int numShadowVerts = 0;
+				if( CacheFile_BytesLeft( file ) < 4 )
 				{
-					//tri.preLightShadowVertexes = NULL;
+					return "cut short in a surface";
 				}
-				else
+				file->ReadBig( numShadowVerts );
+				if( !CacheFile_Fits( file, numShadowVerts, 16, MAX_VERTS ) )
 				{
-
-					//R_AllocStaticTriSurfPreLightShadowVerts( &tri, numInFile );
-					//for( int j = 0; j < numInFile; j++ )
-					//{
-					//	file->ReadVec4( tri.preLightShadowVertexes[ j ].xyzw );
-					//}
-					for( int j = 0; j < numInFile; j++ )
-					{
-						idVec4 stub;
-						file->ReadVec4( stub );
-					}
+					return "a shadow vertex count out of range";
+				}
+				for( int j = 0; j < numShadowVerts; j++ )
+				{
+					idVec4 stub;
+					file->ReadVec4( stub );
 				}
 				// jmarshall end
 			}
 
+			auto readIndexes = [&]( triIndex_t* list, int count, int below ) -> bool
+			{
+				file->ReadBigArray( list, count );
+				for( int j = 0; j < count; j++ )
+				{
+					if( ( int )list[j] >= below )
+					{
+						return false;
+					}
+				}
+				return true;
+			};
+
+			if( CacheFile_BytesLeft( file ) < 4 )
+			{
+				return "cut short in a surface";
+			}
 			file->ReadBig( tri.numIndexes );
 			tri.indexes = NULL;
 			tri.silIndexes = NULL;
+			if( !CacheFile_Fits( file, tri.numIndexes, sizeof( triIndex_t ), MAX_INDEXES ) || ( tri.numIndexes % 3 ) != 0 )
+			{
+				return "an index count out of range";
+			}
 			if( tri.numIndexes > 0 )
 			{
 				R_AllocStaticTriSurfIndexes( &tri, tri.numIndexes );
-				file->ReadBigArray( tri.indexes, tri.numIndexes );
+				if( !readIndexes( tri.indexes, tri.numIndexes, tri.numVerts ) )
+				{
+					return "an index past the vertices";
+				}
+			}
+			if( CacheFile_BytesLeft( file ) < 4 )
+			{
+				return "cut short in a surface";
 			}
 			file->ReadBig( numInFile );
+			if( numInFile != 0 && numInFile != tri.numIndexes )
+			{
+				return "a silhouette index count out of range";
+			}
 			if( numInFile > 0 )
 			{
+				if( !CacheFile_Fits( file, tri.numIndexes, sizeof( triIndex_t ), MAX_INDEXES ) )
+				{
+					return "more silhouette indexes than bytes";
+				}
 				R_AllocStaticTriSurfSilIndexes( &tri, tri.numIndexes );
-				file->ReadBigArray( tri.silIndexes, tri.numIndexes );
+				if( !readIndexes( tri.silIndexes, tri.numIndexes, tri.numVerts ) )
+				{
+					return "a silhouette index past the vertices";
+				}
 			}
 
+			if( CacheFile_BytesLeft( file ) < 4 )
+			{
+				return "cut short in a surface";
+			}
 			file->ReadBig( tri.numMirroredVerts );
 			tri.mirroredVerts = NULL;
+			if( !CacheFile_Fits( file, tri.numMirroredVerts, sizeof( int ), tri.numVerts ) )
+			{
+				return "a mirrored vertex count out of range";
+			}
 			if( tri.numMirroredVerts > 0 )
 			{
 				R_AllocStaticTriSurfMirroredVerts( &tri, tri.numMirroredVerts );
 				file->ReadBigArray( tri.mirroredVerts, tri.numMirroredVerts );
+				for( int j = 0; j < tri.numMirroredVerts; j++ )
+				{
+					if( tri.mirroredVerts[j] < 0 || tri.mirroredVerts[j] >= tri.numVerts )
+					{
+						return "a mirrored vertex out of range";
+					}
+				}
 			}
 
+			if( CacheFile_BytesLeft( file ) < 4 )
+			{
+				return "cut short in a surface";
+			}
 			file->ReadBig( tri.numDupVerts );
 			tri.dupVerts = NULL;
+			if( !CacheFile_Fits( file, tri.numDupVerts, 2 * sizeof( int ), tri.numVerts ) )
+			{
+				return "a duplicated vertex count out of range";
+			}
 			if( tri.numDupVerts > 0 )
 			{
 				R_AllocStaticTriSurfDupVerts( &tri, tri.numDupVerts );
 				file->ReadBigArray( tri.dupVerts, tri.numDupVerts * 2 );
+				for( int j = 0; j < tri.numDupVerts * 2; j++ )
+				{
+					if( tri.dupVerts[j] < 0 || tri.dupVerts[j] >= tri.numVerts )
+					{
+						return "a duplicated vertex out of range";
+					}
+				}
 			}
 
 			if( magic == BRM_MAGIC_BFG )
 			{
 				// jmarshall - keep compatibility.
 				int numSilEdges = 0;
-				file->ReadBig( numSilEdges );
-				if( numSilEdges > 0 )
+				if( CacheFile_BytesLeft( file ) < 4 )
 				{
-					for( int j = 0; j < numSilEdges; j++ )
-					{
-						triIndex_t stub;
-						file->ReadBig( stub );
-						file->ReadBig( stub );
-						file->ReadBig( stub );
-						file->ReadBig( stub );
-					}
+					return "cut short in a surface";
+				}
+				file->ReadBig( numSilEdges );
+				if( !CacheFile_Fits( file, numSilEdges, 4 * sizeof( triIndex_t ), MAX_INDEXES ) )
+				{
+					return "a silhouette edge count out of range";
+				}
+				for( int j = 0; j < numSilEdges; j++ )
+				{
+					triIndex_t stub;
+					file->ReadBig( stub );
+					file->ReadBig( stub );
+					file->ReadBig( stub );
+					file->ReadBig( stub );
 				}
 				// jmarshall end
 			}
 
-			file->ReadBig( temp );
-			tri.dominantTris = NULL;
-			if( temp )
+			bool hasDominantTris = false;
+			if( !readBool( hasDominantTris ) )
 			{
+				return "a surface flag is not 0 or 1";
+			}
+			tri.dominantTris = NULL;
+			if( hasDominantTris )
+			{
+				if( !CacheFile_Fits( file, tri.numVerts, 2 * sizeof( triIndex_t ) + 3 * sizeof( float ), MAX_VERTS ) )
+				{
+					return "more dominant triangles than bytes";
+				}
 				R_AllocStaticTriSurfDominantTris( &tri, tri.numVerts );
 				assert( tri.dominantTris != NULL );
 				for( int j = 0; j < tri.numVerts; j++ )
@@ -576,12 +757,20 @@ bool idRenderModelStatic::LoadBinaryModel( idFile* file, const ID_TIME_T sourceT
 					file->ReadFloat( tri.dominantTris[j].normalizationScale[0] );
 					file->ReadFloat( tri.dominantTris[j].normalizationScale[1] );
 					file->ReadFloat( tri.dominantTris[j].normalizationScale[2] );
+					if( ( int )tri.dominantTris[j].v2 >= tri.numVerts || ( int )tri.dominantTris[j].v3 >= tri.numVerts )
+					{
+						return "a dominant triangle past the vertices";
+					}
 				}
 			}
 
 			if( magic == BRM_MAGIC_BFG )
 			{
 				// jmarshall - keep compatibility.
+				if( CacheFile_BytesLeft( file ) < 12 )
+				{
+					return "cut short in a surface";
+				}
 				int stub;
 				file->ReadBig( stub );
 				file->ReadBig( stub );
@@ -590,13 +779,20 @@ bool idRenderModelStatic::LoadBinaryModel( idFile* file, const ID_TIME_T sourceT
 			}
 
 			// RB: read MOC data
+			tri.mocVerts = NULL;
+			tri.mocIndexes = NULL;
 			if( magic == BRM_MAGIC )
 			{
-				tri.mocVerts = NULL;
-				tri.mocIndexes = NULL;
-
-				int numMocVerts;
+				int numMocVerts = 0;
+				if( CacheFile_BytesLeft( file ) < 4 )
+				{
+					return "cut short in a surface";
+				}
 				file->ReadBig( numMocVerts );
+				if( !CacheFile_Fits( file, numMocVerts, sizeof( idVec4 ), MAX_VERTS ) )
+				{
+					return "an occluder vertex count out of range";
+				}
 				if( numMocVerts > 0 )
 				{
 					R_AllocStaticTriSurfMocVerts( &tri, numMocVerts );
@@ -606,12 +802,27 @@ bool idRenderModelStatic::LoadBinaryModel( idFile* file, const ID_TIME_T sourceT
 					}
 				}
 
-				int numMocIndexes;
+				int numMocIndexes = 0;
+				if( CacheFile_BytesLeft( file ) < 4 )
+				{
+					return "cut short in a surface";
+				}
 				file->ReadBig( numMocIndexes );
+				if( !CacheFile_Fits( file, numMocIndexes, sizeof( tri.mocIndexes[0] ), MAX_INDEXES ) )
+				{
+					return "an occluder index count out of range";
+				}
 				if( numMocIndexes > 0 )
 				{
 					R_AllocStaticTriSurfMocIndexes( &tri, numMocIndexes );
 					file->ReadBigArray( tri.mocIndexes, numMocIndexes );
+					for( int j = 0; j < numMocIndexes; j++ )
+					{
+						if( tri.mocIndexes[j] >= ( unsigned int )numMocVerts )
+						{
+							return "an occluder index past its vertices";
+						}
+					}
 				}
 			}
 			// RB end
@@ -621,24 +832,38 @@ bool idRenderModelStatic::LoadBinaryModel( idFile* file, const ID_TIME_T sourceT
 			tri.indexCache = 0;
 			tri.ambientCache = 0;
 		}
+
+		if( CacheFile_BytesLeft( file ) < 24 + 12 )
+		{
+			return "cut short after its surfaces";
+		}
+		file->ReadVec3( bounds[0] );
+		file->ReadVec3( bounds[1] );
+
+		file->ReadBig( overlaysAdded );
+		file->ReadBig( lastModifiedFrame );
+		file->ReadBig( lastArchivedFrame );
+		if( !CacheFile_ReadString( file, name, MAX_NAME ) )
+		{
+			return "a model name out of range";
+		}
+		if( !readBool( isStaticWorldModel ) || !readBool( defaulted ) || !readBool( purged ) || !readBool( fastLoad ) || !readBool( reloadable )
+				|| !readBool( levelLoadReferenced ) || !readBool( hasDrawingSurfaces ) || !readBool( hasInteractingSurfaces ) || !readBool( hasShadowCastingSurfaces ) )
+		{
+			return "a model flag is not 0 or 1";
+		}
+		purged = false;
+		return NULL;
+	};
+
+	const char* refusal = readSurfaces();
+	if( refusal != NULL )
+	{
+		common->Warning( "binary model %s: %s: the cache is not used", file->GetName(), refusal );
+		restoreBefore();
+		idRenderModelStatic::PurgeModel();
+		return false;
 	}
-
-	file->ReadVec3( bounds[0] );
-	file->ReadVec3( bounds[1] );
-
-	file->ReadBig( overlaysAdded );
-	file->ReadBig( lastModifiedFrame );
-	file->ReadBig( lastArchivedFrame );
-	file->ReadString( name );
-	file->ReadBig( isStaticWorldModel );
-	file->ReadBig( defaulted );
-	file->ReadBig( purged );
-	file->ReadBig( fastLoad );
-	file->ReadBig( reloadable );
-	file->ReadBig( levelLoadReferenced );		// should this actually be saved/loaded?
-	file->ReadBig( hasDrawingSurfaces );
-	file->ReadBig( hasInteractingSurfaces );
-	file->ReadBig( hasShadowCastingSurfaces );
 
 	hasOccluderSurfaces = false;
 	hasShadowProxySurfaces = false;

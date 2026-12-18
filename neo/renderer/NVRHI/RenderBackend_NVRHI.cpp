@@ -774,13 +774,23 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 			offset = static_cast<uint>( idVertexCache::CacheFrameOffsetBytes( jointHandle ) );
 		}
 
-		if( currentJointBuffer != jointBuffer->GetAPIObject() || currentJointOffset != offset )
+		// F9: only a different joint buffer object requires a binding-set / state change;
+		// dynamic allocation offsets within the same buffer travel via RENDERPARM_JOINT_OFFSET.
+		if( currentJointBuffer != jointBuffer->GetAPIObject() )
 		{
 			changeState = true;
 		}
 
 		currentJointBuffer = jointBuffer->GetAPIObject();
 		currentJointOffset = offset;
+
+		// F9: upload the joint-buffer vec4 base offset (raw uint32 bits in .x, decoded via asuint() in HLSL)
+		// Only set for skinned draws so unskinned transitions do not dirty unskinned layouts.
+		assert( ( currentJointOffset % sizeof( idVec4 ) ) == 0 );
+		const uint32_t jointVecOffset = static_cast<uint32_t>( currentJointOffset / sizeof( idVec4 ) );
+		idVec4 jointOffsetParm( 0.0f, 0.0f, 0.0f, 0.0f );
+		memcpy( &jointOffsetParm.x, &jointVecOffset, sizeof( jointVecOffset ) );
+		renderProgManager.SetRenderParm( RENDERPARM_JOINT_OFFSET, jointOffsetParm.ToFloatPtr() );
 	}
 	else
 	{
@@ -1034,23 +1044,9 @@ static void SetFogBindingSetInPlace( nvrhi::BindingSetDesc& fogSet, nvrhi::IBuff
 
 void idRenderBackend::GetCurrentBindingLayout( int type )
 {
-	constexpr auto numBoneMatrices = 768;
-	const uint64 maxJointBytes = static_cast<uint64>( sizeof( idVec4 ) ) * numBoneMatrices;
-	nvrhi::BufferRange jointBufferRange( currentJointOffset, maxJointBytes );
-	if( currentJointBuffer != nullptr )
-	{
-		const uint64 jointBufferBytes = currentJointBuffer->getDesc().byteSize;
-		if( currentJointOffset < jointBufferBytes )
-		{
-			const uint64 remainingJointBytes = jointBufferBytes - currentJointOffset;
-			jointBufferRange.byteSize = ( remainingJointBytes < maxJointBytes ) ? remainingJointBytes : maxJointBytes;
-		}
-		else
-		{
-			// Degenerate offset: keep range in bounds with non-zero byteSize when buffer is non-empty.
-			jointBufferRange = nvrhi::BufferRange( 0, ( jointBufferBytes < maxJointBytes ) ? jointBufferBytes : maxJointBytes );
-		}
-	}
+	// F9: bind the entire joint buffer once per buffer handle; per-draw vec4 base offset
+	// is supplied through RENDERPARM_JOINT_OFFSET instead of per-offset BindingSets.
+	const nvrhi::BufferRange jointBufferRange = nvrhi::EntireBuffer;
 	auto& desc = pendingBindingSetDescs[type];
 
 	if( desc.Num() == 0 )

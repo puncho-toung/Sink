@@ -78,25 +78,26 @@ void main( VS_IN vertex, out VS_OUT result )
 	const float w3 = vertex.color2.w;
 
 	float4 matX, matY, matZ;	// must be float4 for vec4
+	const uint jointBase = asuint( pc.rpJointOffset.x );
 	int joint = int( vertex.color.x * 255.1 * 3.0 );
-	matX = matrices[int( joint + 0 )] * w0;
-	matY = matrices[int( joint + 1 )] * w0;
-	matZ = matrices[int( joint + 2 )] * w0;
+	matX = matrices[jointBase + uint( joint + 0 )] * w0;
+	matY = matrices[jointBase + uint( joint + 1 )] * w0;
+	matZ = matrices[jointBase + uint( joint + 2 )] * w0;
 
 	joint = int( vertex.color.y * 255.1 * 3.0 );
-	matX += matrices[int( joint + 0 )] * w1;
-	matY += matrices[int( joint + 1 )] * w1;
-	matZ += matrices[int( joint + 2 )] * w1;
+	matX += matrices[jointBase + uint( joint + 0 )] * w1;
+	matY += matrices[jointBase + uint( joint + 1 )] * w1;
+	matZ += matrices[jointBase + uint( joint + 2 )] * w1;
 
 	joint = int( vertex.color.z * 255.1 * 3.0 );
-	matX += matrices[int( joint + 0 )] * w2;
-	matY += matrices[int( joint + 1 )] * w2;
-	matZ += matrices[int( joint + 2 )] * w2;
+	matX += matrices[jointBase + uint( joint + 0 )] * w2;
+	matY += matrices[jointBase + uint( joint + 1 )] * w2;
+	matZ += matrices[jointBase + uint( joint + 2 )] * w2;
 
 	joint = int( vertex.color.w * 255.1 * 3.0 );
-	matX += matrices[int( joint + 0 )] * w3;
-	matY += matrices[int( joint + 1 )] * w3;
-	matZ += matrices[int( joint + 2 )] * w3;
+	matX += matrices[jointBase + uint( joint + 0 )] * w3;
+	matY += matrices[jointBase + uint( joint + 1 )] * w3;
+	matZ += matrices[jointBase + uint( joint + 2 )] * w3;
 
 	float3 normal;
 	normal.x = dot3( matX, vNormal );

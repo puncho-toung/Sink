@@ -137,6 +137,7 @@ void idMD5Anim::Free()
 
 	jointInfo.Clear();
 	bounds.Clear();
+	baseFrame.Clear();
 	componentFrames.Clear();
 	skeletonModelName.Clear();
 }
@@ -221,7 +222,7 @@ idMD5Anim::Allocated
 */
 size_t idMD5Anim::Allocated() const
 {
-	size_t	size = bounds.Allocated() + jointInfo.Allocated() + componentFrames.Allocated() + name.Allocated() + cacheKey.Allocated();
+	size_t	size = bounds.Allocated() + jointInfo.Allocated() + baseFrame.Allocated() + componentFrames.Allocated() + name.Allocated() + cacheKey.Allocated();
 	return size;
 }
 
@@ -354,7 +355,7 @@ bool idMD5Anim::LoadAnim( const char* filename, const idImportOptions* options, 
 				idLib::Printf( "Writing %s\n", generatedFileName.c_str() );
 				fileptr->Seek( 0, FS_SEEK_SET );
 				idFile_Memory* memFile = static_cast<idFile_Memory*>( fileptr );
-				fileSystem->WriteFile( generatedFileName, memFile->GetDataPtr(), memFile->GetAllocated(), "fs_basepath" );
+				fileSystem->WriteFile( generatedFileName, memFile->GetDataPtr(), memFile->Length(), "fs_basepath" );
 			}
 		}
 	}
@@ -374,7 +375,7 @@ bool idMD5Anim::LoadAnim( const char* filename, const idImportOptions* options, 
 				idLib::Printf( "Writing %s\n", generatedFileName.c_str() );
 				regenPtr->Seek( 0, FS_SEEK_SET );
 				idFile_Memory* memFile = static_cast<idFile_Memory*>( regenPtr );
-				fileSystem->WriteFile( generatedFileName, memFile->GetDataPtr(), memFile->GetAllocated(), "fs_basepath" );
+				fileSystem->WriteFile( generatedFileName, memFile->GetDataPtr(), memFile->Length(), "fs_basepath" );
 			}
 		}
 	}
@@ -616,13 +617,17 @@ bool idMD5Anim::LoadBinary( idFile* file, ID_TIME_T sourceTimeStamp )
 	}
 
 	unsigned int magic = 0;
-	file->ReadBig( magic );
-	if( magic != B_ANIM_MD5_MAGIC )
+	if( file->ReadBig( magic ) != sizeof( magic ) || magic != B_ANIM_MD5_MAGIC )
 	{
 		return false;
 	}
 
-	ID_TIME_T loadedTimeStamp;
+	ID_TIME_T loadedTimeStamp = 0;
+	if( CacheFile_BytesLeft( file ) < ( int64 )sizeof( loadedTimeStamp ) )
+	{
+		common->Warning( "binary anim %s: cut short in its header: the cache is not used", file->GetName() );
+		return false;
+	}
 	file->ReadBig( loadedTimeStamp );
 
 	// RB: source might be from .resources, so we ignore the time stamp and assume a release build
@@ -632,73 +637,142 @@ bool idMD5Anim::LoadBinary( idFile* file, ID_TIME_T sourceTimeStamp )
 	}
 	// RB end
 
-	file->ReadBig( numFrames );
-	file->ReadBig( frameRate );
-	file->ReadBig( animLength );
-	file->ReadBig( numJoints );
-	file->ReadBig( numAnimatedComponents );
-
-	// what the text parser refuses, the binary copy must not bring in: the text then decides
-	if( ( frameRate <= 0 ) || ( numFrames <= 0 ) || ( numJoints <= 0 ) || ( numAnimatedComponents < 0 ) )
+	// P2-1: what the text parser refuses, the binary copy must not bring in, and every count and index is validated
+	// against the remaining file bytes before allocating or reading.
+	auto readAnim = [&]() -> const char*
 	{
+		if( CacheFile_BytesLeft( file ) < 5 * 4 )
+		{
+			return "cut short in its header";
+		}
+		file->ReadBig( numFrames );
+		file->ReadBig( frameRate );
+		file->ReadBig( animLength );
+		file->ReadBig( numJoints );
+		file->ReadBig( numAnimatedComponents );
+		if( ( frameRate <= 0 ) || ( numFrames <= 0 ) || ( numJoints <= 0 ) || ( numJoints > 256 ) || ( numAnimatedComponents < 0 ) || ( numAnimatedComponents > numJoints * 6 ) )
+		{
+			return "a header value out of range";
+		}
+		if( animLength != ( int )( ( ( int64 )( numFrames - 1 ) * 1000 + frameRate - 1 ) / frameRate ) )
+		{
+			return "a length that is not its frames'";
+		}
+
+		int num = 0;
+		if( CacheFile_BytesLeft( file ) < 4 )
+		{
+			return "cut short before its bounds";
+		}
+		file->ReadBig( num );
+		if( num != numFrames || !CacheFile_Fits( file, num, sizeof( idBounds ), num ) )
+		{
+			return "bounds of another frame count";
+		}
+		bounds.SetNum( num );
+		for( int i = 0; i < num; i++ )
+		{
+			idBounds& b = bounds[i];
+			file->ReadBig( b[0] );
+			file->ReadBig( b[1] );
+		}
+
+		if( CacheFile_BytesLeft( file ) < 4 )
+		{
+			return "cut short before its joints";
+		}
+		file->ReadBig( num );
+		if( num != numJoints || !CacheFile_Fits( file, num, 4 + 3 * 4, num ) )
+		{
+			return "joints of another count";
+		}
+		jointInfo.SetNum( num );
+		for( int i = 0; i < num; i++ )
+		{
+			jointAnimInfo_t& j = jointInfo[i];
+
+			idStr jointName;
+			if( !CacheFile_ReadString( file, jointName, 1024 ) || jointName.IsEmpty() || CacheFile_BytesLeft( file ) < 3 * 4 )
+			{
+				return "a joint name out of range";
+			}
+			j.nameIndex = animationLib.JointIndex( jointName.c_str() );
+
+			file->ReadBig( j.parentNum );
+			file->ReadBig( j.animBits );
+			file->ReadBig( j.firstComponent );
+
+			int componentsOfJoint = 0;
+			for( int bit = 0; bit < 6; bit++ )
+			{
+				componentsOfJoint += ( j.animBits >> bit ) & 1;
+			}
+			if( ( i == 0 ) ? ( j.parentNum != -1 ) : ( j.parentNum < 0 || j.parentNum >= i ) )
+			{
+				return "a joint parent out of order";
+			}
+			// (avoid signed overflow in firstComponent + componentsOfJoint)
+			if( j.animBits < 0 || j.animBits > ( ANIM_TX | ANIM_TY | ANIM_TZ | ANIM_QX | ANIM_QY | ANIM_QZ ) || j.firstComponent < 0
+					|| j.firstComponent > numAnimatedComponents - componentsOfJoint )
+			{
+				return "a joint's components out of range";
+			}
+		}
+
+		if( CacheFile_BytesLeft( file ) < 4 )
+		{
+			return "cut short before its base frame";
+		}
+		file->ReadBig( num );
+		if( num != numJoints || !CacheFile_Fits( file, num, 7 * sizeof( float ), num ) )
+		{
+			return "a base frame of another joint count";
+		}
+		baseFrame.SetNum( num );
+		for( int i = 0; i < num; i++ )
+		{
+			idJointQuat& j = baseFrame[i];
+			file->ReadBig( j.q.x );
+			file->ReadBig( j.q.y );
+			file->ReadBig( j.q.z );
+			file->ReadBig( j.q.w );
+			file->ReadVec3( j.t );
+			j.w = 0.0f;
+		}
+
+		if( CacheFile_BytesLeft( file ) < 4 )
+		{
+			return "cut short before its frames";
+		}
+		file->ReadBig( num );
+		if( ( int64 )num != ( int64 )numFrames * numAnimatedComponents
+				|| !CacheFile_Fits( file, ( int64 )num + JOINT_FRAME_PAD, sizeof( float ), ( int64 )num + JOINT_FRAME_PAD ) )
+		{
+			return "frames of another size";
+		}
+		componentFrames.SetNum( num + JOINT_FRAME_PAD );
+		for( int i = 0; i < componentFrames.Num(); i++ )
+		{
+			file->ReadFloat( componentFrames[i] );
+		}
+
+		//file->ReadString( name );
+		if( CacheFile_BytesLeft( file ) < ( int64 )( 3 * sizeof( float ) ) )
+		{
+			return "cut short at its end";
+		}
+		file->ReadVec3( totaldelta );
+		//file->ReadBig( ref_count );
+		return NULL;
+	};
+
+	const char* refusal = readAnim();
+	if( refusal != NULL )
+	{
+		common->Warning( "binary anim %s: %s: the cache is not used", file->GetName(), refusal );
+		Free();
 		return false;
 	}
-
-	int num;
-	file->ReadBig( num );
-	bounds.SetNum( num );
-	for( int i = 0; i < num; i++ )
-	{
-		idBounds& b = bounds[i];
-		file->ReadBig( b[0] );
-		file->ReadBig( b[1] );
-	}
-
-	file->ReadBig( num );
-	jointInfo.SetNum( num );
-	for( int i = 0; i < num; i++ )
-	{
-		jointAnimInfo_t& j = jointInfo[i];
-
-		idStr jointName;
-		file->ReadString( jointName );
-		if( jointName.IsEmpty() )
-		{
-			j.nameIndex = -1;
-		}
-		else
-		{
-			j.nameIndex = animationLib.JointIndex( jointName.c_str() );
-		}
-
-		file->ReadBig( j.parentNum );
-		file->ReadBig( j.animBits );
-		file->ReadBig( j.firstComponent );
-	}
-
-	file->ReadBig( num );
-	baseFrame.SetNum( num );
-	for( int i = 0; i < num; i++ )
-	{
-		idJointQuat& j = baseFrame[i];
-		file->ReadBig( j.q.x );
-		file->ReadBig( j.q.y );
-		file->ReadBig( j.q.z );
-		file->ReadBig( j.q.w );
-		file->ReadVec3( j.t );
-		j.w = 0.0f;
-	}
-
-	file->ReadBig( num );
-	componentFrames.SetNum( num + JOINT_FRAME_PAD );
-	for( int i = 0; i < componentFrames.Num(); i++ )
-	{
-		file->ReadFloat( componentFrames[i] );
-	}
-
-	//file->ReadString( name );
-	file->ReadVec3( totaldelta );
-	//file->ReadBig( ref_count );
 
 	return true;
 }
@@ -1260,11 +1334,14 @@ void idMD5Anim::GetSingleFrame( int framenum, idJointQuat* joints, const int* in
 	// copy the baseframe
 	SIMDProcessor->Memcpy( joints, baseFrame.Ptr(), baseFrame.Num() * sizeof( baseFrame[ 0 ] ) );
 
-	if( framenum == 0 || numAnimatedComponents == 0 )
+	// M1: frame 0 is decoded from componentFrames too (glTF & modern exporters may store bind pose in baseFrame)
+	if( numAnimatedComponents == 0 || numFrames <= 0 )
 	{
 		// just use the base frame
 		return;
 	}
+
+	framenum = idMath::ClampInt( 0, numFrames - 1, framenum );
 
 	const float* frame = &componentFrames[framenum * numAnimatedComponents];
 

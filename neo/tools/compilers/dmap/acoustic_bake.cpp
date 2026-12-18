@@ -1010,6 +1010,7 @@ static const float ACOUSTIC_LEAK_FAIL = 1.0e-02f;
 
 // R-SB2-27: changes no output (patch 0001, R-SB0-9), so it is a cvar and never written
 idCVar dmap_acousticThreads( "dmap_acousticThreads", "0", CVAR_TOOL | CVAR_INTEGER, "threads of the acoustic bake, 0 = every logical core; changes no output", 0.0f, 64.0f );
+idCVar dmap_acousticScoutRays( "dmap_acousticScoutRays", "2048", CVAR_INTEGER | CVAR_ARCHIVE, "Stage B acoustics: rays for the durationAuto scout pass before the final bake (0 = legacy full two-pass)", 0.0f, 32768.0f );
 #ifdef USE_SOUND_MIXER
 //puncho - TE1 (TE-DESIGN, the TE1 row): the echo finder's per-probe print; like the threads it changes no output, so it is
 // a cvar and never written. The summary line is printed whatever it holds
@@ -1394,7 +1395,7 @@ buffer of the pass released by the scope as on any return; the caller runs the s
 ==================
 */
 static bool AcousticBake_Run( const char* mapName, const acousticBakeMesh_t& mesh, const sndSettings_t& settings, const sndBakeKeys_t& keys,
-							  const float fieldDuration, float* needDuration )
+							  const float fieldDuration, float* needDuration, bool scoutOnly = false )
 {
 	//puncho start - SB2-B
 	// declared in this order so that the run is released (scope) before the log it may still flush is destroyed
@@ -1430,8 +1431,16 @@ static bool AcousticBake_Run( const char* mapName, const acousticBakeMesh_t& mes
 
 	// R-SB2-30, the start line
 	//puncho - NPA: (A4) the field this pass bakes: the duration asked unless it is the second pass
-	common->Printf( "bakeAcoustics: %s %s %i rays ceiling %i %.2f s, %i probes, %i tris, %i threads\n", mapName, ( settings.preset == 1 ) ? "fast" : "final",
-					settings.rays, settings.bounces, fieldDuration, mesh.numProbes, mesh.numTris, numThreads );
+	if( scoutOnly )
+	{
+		common->Printf( "bakeAcoustics: %s scout %i rays ceiling %i %.2f s, %i probes, %i tris, %i threads\n", mapName,
+						settings.rays, settings.bounces, fieldDuration, mesh.numProbes, mesh.numTris, numThreads );
+	}
+	else
+	{
+		common->Printf( "bakeAcoustics: %s %s %i rays ceiling %i %.2f s, %i probes, %i tris, %i threads\n", mapName, ( settings.preset == 1 ) ? "fast" : "final",
+						settings.rays, settings.bounces, fieldDuration, mesh.numProbes, mesh.numTris, numThreads );
+	}
 
 	// R-SB2-7: the loader checks the patch level; its error is the reason
 	if( !PhononApi_Load( run.api, reason ) )
@@ -1587,49 +1596,53 @@ static bool AcousticBake_Run( const char* mapName, const acousticBakeMesh_t& mes
 	}
 
 	// R-SB2-12 to R-SB2-14, the leak gate: per area in area order (its probes are a contiguous range, R-SB2-5)
-	bool leak = false;
-	for( int a = 0; a < mesh.numAreas; a++ )
+	// Skipped during scoutOnly so low-ray variance neither removes an existing .sndbake nor fails before the full-ray pass enforces the exact leak gate
+	if( !scoutOnly )
 	{
-		const sndMeshArea_t& area = mesh.areas[a];
-		uint64 escaped = 0;
-		int worst = -1;		// the probe with the most escaped rays, the lowest index on a tie
-		for( int p = area.firstProbe; p < area.firstProbe + area.probeCount; p++ )
+		bool leak = false;
+		for( int a = 0; a < mesh.numAreas; a++ )
 		{
-			const IPLBakeProbeStats& stats = run.stats[p];
-			escaped += stats.escapedRays;
-			if( stats.escapedRays > 0 )
+			const sndMeshArea_t& area = mesh.areas[a];
+			uint64 escaped = 0;
+			int worst = -1;		// the probe with the most escaped rays, the lowest index on a tie
+			for( int p = area.firstProbe; p < area.firstProbe + area.probeCount; p++ )
 			{
-				run.probeFlags[p] |= ACOUSTIC_PROBE_ESCAPED;
-				if( worst == -1 || stats.escapedRays > run.stats[worst].escapedRays )
+				const IPLBakeProbeStats& stats = run.stats[p];
+				escaped += stats.escapedRays;
+				if( stats.escapedRays > 0 )
 				{
-					worst = p;
+					run.probeFlags[p] |= ACOUSTIC_PROBE_ESCAPED;
+					if( worst == -1 || stats.escapedRays > run.stats[worst].escapedRays )
+					{
+						worst = p;
+					}
 				}
 			}
+			if( escaped == 0 )
+			{
+				continue;
+			}
+			const uint64 cast = ( uint64 )settings.rays * ( uint64 )area.probeCount;
+			const double limit = Max( 8.0, ( double )ACOUSTIC_LEAK_FAIL * ( double )cast );
+			if( ( double )escaped > limit )
+			{
+				leak = true;
+			}
+			// R-SB2-13: the worst probe's lowest-key escape, back in engine units (the inverse of R-SB2-8)
+			const IPLBakeProbeStats& stats = run.stats[worst];
+			common->Printf( "bakeAcoustics: WARNING area %i: %llu of %llu rays escaped (%.1e); first from ( %.0f %.0f %.0f ) toward ( %.2f %.2f %.2f )\n", a,
+							( unsigned long long )escaped, ( unsigned long long )cast, ( double )escaped / ( double )cast,
+							-stats.escapeOrigin.z * METERS_TO_DOOM, -stats.escapeOrigin.x * METERS_TO_DOOM, stats.escapeOrigin.y * METERS_TO_DOOM,
+							-stats.escapeDirection.z, -stats.escapeDirection.x, stats.escapeDirection.y );
 		}
-		if( escaped == 0 )
+		if( leak )
 		{
-			continue;
+			// R-SB2-14: no earlier bake of a cracked mesh stays usable
+			// B5-3: RemoveFile reports nothing; a read-only, locked or shadowed old file is named in the FAILED line
+			const idStr oldBake = va( "maps/%s.sndbake", mapName );
+			fileSystem->RemoveFile( oldBake.c_str() );
+			return AcousticBake_Fail( mapName, AcousticBake_Gone( oldBake.c_str() ) ? "leak" : "leak; the old .sndbake could not be removed" );
 		}
-		const uint64 cast = ( uint64 )settings.rays * ( uint64 )area.probeCount;
-		const double limit = Max( 8.0, ( double )ACOUSTIC_LEAK_FAIL * ( double )cast );
-		if( ( double )escaped > limit )
-		{
-			leak = true;
-		}
-		// R-SB2-13: the worst probe's lowest-key escape, back in engine units (the inverse of R-SB2-8)
-		const IPLBakeProbeStats& stats = run.stats[worst];
-		common->Printf( "bakeAcoustics: WARNING area %i: %llu of %llu rays escaped (%.1e); first from ( %.0f %.0f %.0f ) toward ( %.2f %.2f %.2f )\n", a,
-						( unsigned long long )escaped, ( unsigned long long )cast, ( double )escaped / ( double )cast,
-						-stats.escapeOrigin.z * METERS_TO_DOOM, -stats.escapeOrigin.x * METERS_TO_DOOM, stats.escapeOrigin.y * METERS_TO_DOOM,
-						-stats.escapeDirection.z, -stats.escapeDirection.x, stats.escapeDirection.y );
-	}
-	if( leak )
-	{
-		// R-SB2-14: no earlier bake of a cracked mesh stays usable
-		// B5-3: RemoveFile reports nothing; a read-only, locked or shadowed old file is named in the FAILED line
-		const idStr oldBake = va( "maps/%s.sndbake", mapName );
-		fileSystem->RemoveFile( oldBake.c_str() );
-		return AcousticBake_Fail( mapName, AcousticBake_Gone( oldBake.c_str() ) ? "leak" : "leak; the old .sndbake could not be removed" );
 	}
 
 	// step 7: one energy field; each probe's field in index order, channel 0 of the three bands, the bin count the
@@ -1750,7 +1763,7 @@ static bool AcousticBake_Run( const char* mapName, const acousticBakeMesh_t& mes
 		roomsIn.numDoors = mesh.numDoors;
 		roomsIn.openingsAll = keys.openingsAll;	//puncho - NPA: (A1)
 		//puncho - NPA r1: (AXNPA-N-3, -N-5) a first pass a second may replace measures its openings only once it is kept (below)
-		roomsIn.deferOpenings = ( keys.durationAuto != 0 && needDuration != NULL ) ? 1 : 0;
+		roomsIn.deferOpenings = ( scoutOnly || ( keys.durationAuto != 0 && needDuration != NULL ) ) ? 1 : 0;
 		//puncho start - PB4 (D9): the room limits from the .sndmesh's MSH_SETTINGS (the defaults without the keys), logged
 		// as used when the rooms are cut by rays
 		sndRoomLimits_t roomLimits;
@@ -1791,6 +1804,36 @@ static bool AcousticBake_Run( const char* mapName, const acousticBakeMesh_t& mes
 		run.roomRecords = ( sndReverb_t* )Mem_ClearedAlloc( ( size_t )Max( run.rooms.numRooms, 1 ) * sizeof( sndReverb_t ), TAG_TOOLS );
 		run.roomShapes = ( byte* )Mem_ClearedAlloc( ( size_t )Max( run.rooms.numRooms, 1 ) * ( 16 + 12 * ( size_t )Max( numBins, 1 ) ), TAG_TOOLS );
 		AcousticRooms_Records( roomsIn, run.rooms, run.roomRecords, run.roomShapes );
+		if( scoutOnly )
+		{
+			double longest = 0.0;
+			int longestRoom = -1;
+			int longestBand = 0;
+			for( int r = 0; r < run.rooms.numRooms; r++ )
+			{
+				for( int b = 0; b < SND_NUM_BANDS && run.rooms.rooms[r].probeCount >= 8; b++ )
+				{
+					if( ( double )run.roomRecords[r].decayTime[b] > longest )
+					{
+						longest = run.roomRecords[r].decayTime[b];
+						longestRoom = r;
+						longestBand = b;
+					}
+				}
+			}
+			const double windowEnd = 0.42 * longest + 0.1;
+			const double projectedEnd = 0.42 * ( 1.15 * longest ) + 0.1;
+			const double wanted = Min( ceil( projectedEnd / 0.8 / 0.5 - 1e-9 ) * 0.5, 4.0 );
+			const float chosen = ( windowEnd > 0.75 * fieldDuration && wanted > fieldDuration ) ? ( float )wanted : fieldDuration;
+			if( needDuration != NULL )
+			{
+				*needDuration = chosen;
+			}
+			common->Printf( "bakeAcoustics: %s scout %.2f s: longest decay %.4f s (room %i, band %i), window %.3f s (%.0f%%) -> chosen field %.2f s (%.1f s)\n",
+							mapName, fieldDuration, longest, longestRoom, longestBand, windowEnd, 100.0 * windowEnd / fieldDuration, chosen,
+							( Sys_Milliseconds() - run.startMs ) * 0.001 );
+			return true;
+		}
 		//puncho - PB2b (AXPB2AC-3, AXPB2AP-2): the log's rooms after their records, each room's decay and late as the file
 		// holds them
 		//puncho - NPA r1: printed after the field's test and the deferred openings (below), so a kept first pass prints its
@@ -1969,6 +2012,15 @@ static bool AcousticBake_Run( const char* mapName, const acousticBakeMesh_t& mes
 		run.roomStats = NULL;
 	}
 	//puncho end
+#else
+	if( scoutOnly )
+	{
+		if( needDuration != NULL )
+		{
+			*needDuration = fieldDuration;
+		}
+		return true;
+	}
 #endif
 	run.zoneReverb = ( sndReverb_t* )Mem_ClearedAlloc( ( size_t )numZones * sizeof( sndReverb_t ), TAG_TOOLS );
 	idList<int> isolatedAreas;
@@ -2522,13 +2574,35 @@ bool BakeAcoustics( const char* mapName, bool fast )
 
 	//puncho - NPA: (A4) the first pass at the duration asked; one second pass when it asks for a longer field (every buffer of
 	// the first released as it returned: its scope)
+#ifdef USE_SOUND_MIXER
+	const int scoutRays = dmap_acousticScoutRays.GetInteger();
+	if( keys.durationAuto != 0 && scoutRays > 0 && settings.rays > Max( scoutRays, 32 ) )
+	{
+		sndSettings_t scoutSettings = settings;
+		scoutSettings.rays = Max( scoutRays, 32 );
+		scoutSettings.diffuseSamples = Min( settings.diffuseSamples, 256 );
+		float scoutDuration = settings.duration;
+		if( !AcousticBake_Run( map.c_str(), mesh, scoutSettings, keys, settings.duration, &scoutDuration, true ) )
+		{
+			return false;
+		}
+		const float chosenDuration = Max( scoutDuration, settings.duration );
+		float needDuration = 0.0f;
+		const bool baked = AcousticBake_Run( map.c_str(), mesh, settings, keys, chosenDuration, ( chosenDuration < 4.0f ) ? &needDuration : NULL, false );
+		if( needDuration <= 0.0f )
+		{
+			return baked;
+		}
+		return AcousticBake_Run( map.c_str(), mesh, settings, keys, needDuration, NULL, false );
+	}
+#endif
 	float needDuration = 0.0f;
-	const bool baked = AcousticBake_Run( map.c_str(), mesh, settings, keys, settings.duration, &needDuration );
+	const bool baked = AcousticBake_Run( map.c_str(), mesh, settings, keys, settings.duration, &needDuration, false );
 	if( needDuration <= 0.0f )
 	{
 		return baked;
 	}
-	return AcousticBake_Run( map.c_str(), mesh, settings, keys, needDuration, NULL );
+	return AcousticBake_Run( map.c_str(), mesh, settings, keys, needDuration, NULL, false );
 }
 
 #else // !USE_STEAMAUDIO_BAKE

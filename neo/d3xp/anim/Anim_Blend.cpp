@@ -3918,7 +3918,7 @@ idDeclModelDef::GetJoint
 */
 const jointInfo_t* idDeclModelDef::GetJoint( int jointHandle ) const
 {
-	if( ( jointHandle < 0 ) || ( jointHandle > joints.Num() ) )
+	if( ( jointHandle < 0 ) || ( jointHandle >= joints.Num() ) )
 	{
 		gameLocal.Error( "idDeclModelDef::GetJoint : joint handle out of range" );
 	}
@@ -3939,9 +3939,14 @@ const char* idDeclModelDef::GetJointName( int jointHandle ) const
 		return NULL;
 	}
 
-	if( ( jointHandle < 0 ) || ( jointHandle > joints.Num() ) )
+	if( ( jointHandle < 0 ) || ( jointHandle >= joints.Num() ) )
 	{
 		gameLocal.Error( "idDeclModelDef::GetJointName : joint handle out of range" );
+	}
+
+	if( jointHandle >= modelHandle->NumJoints() )
+	{
+		return NULL;
 	}
 
 	joint = modelHandle->GetJoints();
@@ -5393,14 +5398,17 @@ bool idAnimator::CreateFrame( int currentTime, bool force )
 	}
 
 	// init the joint buffer
+	int defaultPoseNumJoints = 0;
 	if( AFPoseJoints.Num() )
 	{
 		// initialize with AF pose anim for the case where there are no other animations and no AF pose joint modifications
 		defaultPose = AFPoseJointFrame.Ptr();
+		defaultPoseNumJoints = AFPoseJointFrame.Num();
 	}
 	else
 	{
 		defaultPose = modelDef->GetDefaultPose();
+		defaultPoseNumJoints = modelDef->ModelHandle() ? modelDef->ModelHandle()->NumJoints() : 0;
 	}
 
 	if( !defaultPose )
@@ -5411,7 +5419,18 @@ bool idAnimator::CreateFrame( int currentTime, bool force )
 
 	numJoints = modelDef->Joints().Num();
 	idJointQuat* jointFrame = ( idJointQuat* )_alloca16( numJoints * sizeof( jointFrame[0] ) );
-	SIMDProcessor->Memcpy( jointFrame, defaultPose, numJoints * sizeof( jointFrame[0] ) );
+	// P2-2: guard against hot-reload swapping in a rig with fewer joints than modelDef->Joints()
+	const int copyJoints = Min( numJoints, defaultPoseNumJoints );
+	if( copyJoints > 0 )
+	{
+		SIMDProcessor->Memcpy( jointFrame, defaultPose, copyJoints * sizeof( jointFrame[0] ) );
+	}
+	for( int initIdx = copyJoints; initIdx < numJoints; initIdx++ )
+	{
+		jointFrame[ initIdx ].q.Set( 0.0f, 0.0f, 0.0f, 1.0f );
+		jointFrame[ initIdx ].t.Zero();
+		jointFrame[ initIdx ].w = 0.0f;
+	}
 
 	hasAnim = false;
 
@@ -5563,6 +5582,46 @@ bool idAnimator::CreateFrame( int currentTime, bool force )
 
 		parentNum = jointParent[i];
 
+		if( parentNum < 0 )
+		{
+			// P2-2: multi-root safety — second root joint has identity parent (never index joints[-1])
+			switch( jointMod->transform_axis )
+			{
+				case JOINTMOD_NONE:
+					break;
+
+				case JOINTMOD_LOCAL:
+					joints[i].SetRotation( jointMod->mat * joints[i].ToMat3() );
+					break;
+
+				case JOINTMOD_WORLD:
+					joints[i].SetRotation( joints[i].ToMat3() * jointMod->mat );
+					break;
+
+				case JOINTMOD_LOCAL_OVERRIDE:
+				case JOINTMOD_WORLD_OVERRIDE:
+					joints[i].SetRotation( jointMod->mat );
+					break;
+			}
+
+			switch( jointMod->transform_pos )
+			{
+				case JOINTMOD_NONE:
+					break;
+
+				case JOINTMOD_LOCAL:
+				case JOINTMOD_WORLD:
+					joints[i].SetTranslation( joints[i].ToVec3() + jointMod->pos );
+					break;
+
+				case JOINTMOD_LOCAL_OVERRIDE:
+				case JOINTMOD_WORLD_OVERRIDE:
+					joints[i].SetTranslation( jointMod->pos );
+					break;
+			}
+			continue;
+		}
+
 		// modify the axis
 		switch( jointMod->transform_axis )
 		{
@@ -5683,7 +5742,7 @@ bool idAnimator::GetJointLocalTransform( jointHandle_t jointHandle, int currentT
 	CreateFrame( currentTime, false );
 
 	// RB: long neck GCC compiler bug workaround from dhewm3 ...
-	if( jointHandle == 0 )
+	if( jointHandle == 0 || modelJoints[ jointHandle ].parentNum < 0 )
 	{
 		offset = joints[ jointHandle ].ToVec3();
 		axis = joints[ jointHandle ].ToMat3();

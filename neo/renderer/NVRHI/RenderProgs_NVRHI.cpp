@@ -496,7 +496,7 @@ void idRenderProgManager::SelectUniforms( renderParmSet_t* renderParmSet, int bi
 		{
 			for( int i = 0; i < rpMinimalSet0.Num(); i++ )
 			{
-				memcpy( &renderParmSet->minimalSet[i], &uniforms[rpMinimalSet0[i]], sizeof( idVec4 ) );
+				memcpy( &renderParmSet->nominalSet[i], &uniforms[rpMinimalSet0[i]], sizeof( idVec4 ) );
 			}
 			break;
 		}
@@ -523,7 +523,7 @@ void idRenderProgManager::SelectUniforms( renderParmSet_t* renderParmSet, int bi
 		{
 			for( int i = 0; i < rpNominalSet3.Num(); i++ )
 			{
-				memcpy( &renderParmSet->nominalSet[i], &uniforms[rpNominalSet3[i]], sizeof( idVec4 ) );
+				memcpy( &renderParmSet->maximalSet[i], &uniforms[rpNominalSet3[i]], sizeof( idVec4 ) );
 			}
 			break;
 		}
@@ -532,7 +532,7 @@ void idRenderProgManager::SelectUniforms( renderParmSet_t* renderParmSet, int bi
 		{
 			for( int i = 0; i < rpNominalSet4.Num(); i++ )
 			{
-				memcpy( &renderParmSet->nominalSet[i], &uniforms[rpNominalSet4[i]], sizeof( idVec4 ) );
+				memcpy( &renderParmSet->maximalSet[i], &uniforms[rpNominalSet4[i]], sizeof( idVec4 ) );
 			}
 			break;
 		}
@@ -541,7 +541,7 @@ void idRenderProgManager::SelectUniforms( renderParmSet_t* renderParmSet, int bi
 		{
 			for( int i = 0; i < rpNominalSet5.Num(); i++ )
 			{
-				memcpy( &renderParmSet->nominalSet[i], &uniforms[rpNominalSet5[i]], sizeof( idVec4 ) );
+				memcpy( &renderParmSet->maximalSet[i], &uniforms[rpNominalSet5[i]], sizeof( idVec4 ) );
 			}
 			break;
 		}

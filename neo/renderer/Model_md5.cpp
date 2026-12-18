@@ -293,8 +293,10 @@ void idMD5Mesh::ParseMesh( idLexer& parser, int numJoints, const idJointMat* joi
 	// build the weights and bone indexes into the verts, so they will be duplicated
 	// as necessary at mirror seems
 
-	static int maxWeightsPerVert;
-	static float maxResidualWeight;
+	// M3: track dropped >4-weight counts per mesh (was unprinted function-local statics)
+	int maxWeightsPerVert = 0;
+	float maxResidualWeight = 0.0f;
+	int numVertsOverFour = 0;
 
 	const int MAX_VERTEX_WEIGHTS = 4;
 
@@ -354,6 +356,10 @@ void idMD5Mesh::ParseMesh( idLexer& parser, int numJoints, const idJointMat* joi
 		if( numWeights > maxWeightsPerVert )
 		{
 			maxWeightsPerVert = numWeights;
+		}
+		if( numWeights > MAX_VERTEX_WEIGHTS )
+		{
+			numVertsOverFour++;
 		}
 
 		assert( totalWeight > 0.999f && totalWeight < 1.001f );
@@ -432,6 +438,12 @@ void idMD5Mesh::ParseMesh( idLexer& parser, int numJoints, const idJointMat* joi
 				maxJointVertDist = dist;
 			}
 		}
+	}
+
+	if( numVertsOverFour > 0 )
+	{
+		parser.Warning( "%d vertices have more than %d weights ( up to %d ): the %d largest are kept and renormalised, up to %.1f%% of a vertex's weight is dropped",
+						numVertsOverFour, MAX_VERTEX_WEIGHTS, maxWeightsPerVert, MAX_VERTEX_WEIGHTS, maxResidualWeight * 100.0f );
 	}
 
 	meshJoints = ( byte* ) Mem_Alloc( numMeshJoints * sizeof( meshJoints[0] ), TAG_MODEL );
@@ -736,127 +748,285 @@ idRenderModelMD5::LoadBinaryModel
 */
 bool idRenderModelMD5::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTimeStamp, const ID_TIME_T declSourceTimeStamp )
 {
+	struct md5BinaryFields_t
+	{
+		idStr		name;
+		idStr		declModelDefName;
+		idBounds	bounds;
+		ID_TIME_T	timeStamp;
+		ID_TIME_T	declTimeStamp;
+		int			overlaysAdded;
+		int			lastModifiedFrame;
+		int			lastArchivedFrame;
+		bool		isStaticWorldModel;
+		bool		defaulted;
+		bool		purged;
+		bool		fastLoad;
+		bool		reloadable;
+		bool		levelLoadReferenced;
+		bool		hasDrawingSurfaces;
+		bool		hasInteractingSurfaces;
+		bool		hasShadowCastingSurfaces;
+		bool		hasOccluderSurfaces;
+		bool		hasShadowProxySurfaces;
+	};
+	const md5BinaryFields_t before =
+	{
+		name, declModelDefName, bounds, timeStamp, declTimeStamp,
+		overlaysAdded, lastModifiedFrame, lastArchivedFrame,
+		isStaticWorldModel, defaulted, purged, fastLoad, reloadable,
+		levelLoadReferenced, hasDrawingSurfaces, hasInteractingSurfaces,
+		hasShadowCastingSurfaces, hasOccluderSurfaces, hasShadowProxySurfaces
+	};
+	auto refuse = [&]()
+	{
+		name = before.name;
+		declModelDefName = before.declModelDefName;
+		bounds = before.bounds;
+		timeStamp = before.timeStamp;
+		declTimeStamp = before.declTimeStamp;
+		overlaysAdded = before.overlaysAdded;
+		lastModifiedFrame = before.lastModifiedFrame;
+		lastArchivedFrame = before.lastArchivedFrame;
+		isStaticWorldModel = before.isStaticWorldModel;
+		defaulted = before.defaulted;
+		purged = before.purged;
+		fastLoad = before.fastLoad;
+		reloadable = before.reloadable;
+		levelLoadReferenced = before.levelLoadReferenced;
+		hasDrawingSurfaces = before.hasDrawingSurfaces;
+		hasInteractingSurfaces = before.hasInteractingSurfaces;
+		hasShadowCastingSurfaces = before.hasShadowCastingSurfaces;
+		hasOccluderSurfaces = before.hasOccluderSurfaces;
+		hasShadowProxySurfaces = before.hasShadowProxySurfaces;
+		idRenderModelStatic::PurgeModel();
+		PurgeModel();
+	};
+
 	if( !idRenderModelStatic::LoadBinaryModel( file, sourceTimeStamp, declSourceTimeStamp ) )
 	{
 		return false;
 	}
+	if( !before.name.IsEmpty() )
+	{
+		name = before.name;
+	}
 
 	unsigned int magic = 0;
-	file->ReadBig( magic );
-	if( magic != MD5B_MAGIC )
+	if( file->ReadBig( magic ) != sizeof( magic ) || magic != MD5B_MAGIC )
 	{
+		refuse();
 		return false;
 	}
 
-	int tempNum;
-	file->ReadBig( tempNum );
-	joints.SetNum( tempNum );
-	for( int i = 0; i < joints.Num(); i++ )
+	// P2-1: validate every count and index against remaining bytes and hard limits before allocating or reading
+	const int MAX_NAME = 1024;
+	auto readMD5 = [&]() -> const char*
 	{
-		file->ReadString( joints[i].name );
-		int offset;
-		file->ReadBig( offset );
-		if( offset >= 0 )
+		if( surfaces.Num() != 0 )
 		{
-			joints[i].parent = joints.Ptr() + offset;
+			return "static surfaces in an md5 model";
 		}
-		else
+		int numJoints = 0;
+		if( CacheFile_BytesLeft( file ) < 4 )
 		{
-			joints[i].parent = NULL;
+			return "cut short before its joints";
 		}
-	}
-
-	file->ReadBig( tempNum );
-	defaultPose.SetNum( tempNum );
-	for( int i = 0; i < defaultPose.Num(); i++ )
-	{
-		file->ReadBig( defaultPose[i].q.x );
-		file->ReadBig( defaultPose[i].q.y );
-		file->ReadBig( defaultPose[i].q.z );
-		file->ReadBig( defaultPose[i].q.w );
-		file->ReadVec3( defaultPose[i].t );
-	}
-
-	file->ReadBig( tempNum );
-	invertedDefaultPose.SetNum( tempNum );
-	for( int i = 0; i < invertedDefaultPose.Num(); i++ )
-	{
-		file->ReadBigArray( invertedDefaultPose[ i ].ToFloatPtr(), JOINTMAT_TYPESIZE );
-	}
-	SIMD_INIT_LAST_JOINT( invertedDefaultPose.Ptr(), joints.Num() );
-
-	file->ReadBig( tempNum );
-	meshes.SetNum( tempNum );
-	for( int i = 0; i < meshes.Num(); i++ )
-	{
-
-		idStr materialName;
-		file->ReadString( materialName );
-		if( materialName.IsEmpty() )
+		file->ReadBig( numJoints );
+		if( !CacheFile_Fits( file, numJoints, 8, 256 ) )
 		{
-			meshes[i].shader = NULL;
+			return "a joint count out of range";
 		}
-		else
+		joints.SetNum( numJoints );
+		for( int i = 0; i < joints.Num(); i++ )
 		{
-			meshes[i].shader = declManager->FindMaterial( materialName );
+			if( !CacheFile_ReadString( file, joints[i].name, MAX_NAME ) || CacheFile_BytesLeft( file ) < 4 )
+			{
+				return "a joint name out of range";
+			}
+			int offset = -1;
+			file->ReadBig( offset );
+			if( ( i == 0 ) ? ( offset != -1 ) : ( offset < -1 || offset >= i ) )
+			{
+				return "a joint parent out of order";
+			}
+			joints[i].parent = ( offset >= 0 ) ? ( joints.Ptr() + offset ) : NULL;
 		}
 
-		file->ReadBig( meshes[i].numVerts );
-		file->ReadBig( meshes[i].numTris );
-
-		file->ReadBig( meshes[i].numMeshJoints );
-		meshes[i].meshJoints = ( byte* ) Mem_Alloc( meshes[i].numMeshJoints * sizeof( meshes[i].meshJoints[0] ), TAG_MODEL );
-		file->ReadBigArray( meshes[i].meshJoints, meshes[i].numMeshJoints );
-		file->ReadBig( meshes[i].maxJointVertDist );
-
-		meshes[i].deformInfo = ( deformInfo_t* )R_ClearedStaticAlloc( sizeof( deformInfo_t ) );
-		deformInfo_t& deform = *meshes[i].deformInfo;
-
-		file->ReadBig( deform.numSourceVerts );
-		file->ReadBig( deform.numOutputVerts );
-		file->ReadBig( deform.numIndexes );
-		file->ReadBig( deform.numMirroredVerts );
-		file->ReadBig( deform.numDupVerts );
-
-		int numSilEdges;
-		file->ReadBig( numSilEdges );
-
-		srfTriangles_t	tri;
-		memset( &tri, 0, sizeof( srfTriangles_t ) );
-
-		if( deform.numOutputVerts > 0 )
+		int num = 0;
+		if( CacheFile_BytesLeft( file ) < 4 )
 		{
-			R_AllocStaticTriSurfVerts( &tri, deform.numOutputVerts );
-			deform.verts = tri.verts;
-			file->ReadBigArray( deform.verts, deform.numOutputVerts );
+			return "cut short before its default pose";
+		}
+		file->ReadBig( num );
+		if( num != joints.Num() || !CacheFile_Fits( file, num, 7 * sizeof( float ), 256 ) )
+		{
+			return "a default pose of another joint count";
+		}
+		defaultPose.SetNum( num );
+		for( int i = 0; i < defaultPose.Num(); i++ )
+		{
+			file->ReadBig( defaultPose[i].q.x );
+			file->ReadBig( defaultPose[i].q.y );
+			file->ReadBig( defaultPose[i].q.z );
+			file->ReadBig( defaultPose[i].q.w );
+			file->ReadVec3( defaultPose[i].t );
+			defaultPose[i].w = 0.0f;
 		}
 
-		if( deform.numIndexes > 0 )
+		if( CacheFile_BytesLeft( file ) < 4 )
 		{
-			R_AllocStaticTriSurfIndexes( &tri, deform.numIndexes );
-			R_AllocStaticTriSurfSilIndexes( &tri, deform.numIndexes );
-			deform.indexes = tri.indexes;
-			deform.silIndexes = tri.silIndexes;
-			file->ReadBigArray( deform.indexes, deform.numIndexes );
-			file->ReadBigArray( deform.silIndexes, deform.numIndexes );
+			return "cut short before its inverted pose";
 		}
+		file->ReadBig( num );
+		if( num != SIMD_ROUND_JOINTS( joints.Num() ) || !CacheFile_Fits( file, num, JOINTMAT_TYPESIZE * sizeof( float ), SIMD_ROUND_JOINTS( 256 ) ) )
+		{
+			return "an inverted pose of another joint count";
+		}
+		invertedDefaultPose.SetNum( num );
+		for( int i = 0; i < invertedDefaultPose.Num(); i++ )
+		{
+			file->ReadBigArray( invertedDefaultPose[ i ].ToFloatPtr(), JOINTMAT_TYPESIZE );
+		}
+		SIMD_INIT_LAST_JOINT( invertedDefaultPose.Ptr(), joints.Num() );
 
-		if( deform.numMirroredVerts > 0 )
+		if( CacheFile_BytesLeft( file ) < 4 )
 		{
-			R_AllocStaticTriSurfMirroredVerts( &tri, deform.numMirroredVerts );
-			deform.mirroredVerts = tri.mirroredVerts;
-			file->ReadBigArray( deform.mirroredVerts, deform.numMirroredVerts );
+			return "cut short before its meshes";
 		}
+		file->ReadBig( num );
+		if( !CacheFile_Fits( file, num, 4 + 12 + 4 + 24 + 4, 1 << 12 ) )
+		{
+			return "a mesh count out of range";
+		}
+		meshes.SetNum( num );
+		for( int i = 0; i < meshes.Num(); i++ )
+		{
+			idMD5Mesh& mesh = meshes[i];
+			idStr materialName;
+			if( !CacheFile_ReadString( file, materialName, MAX_NAME ) )
+			{
+				return "a material name out of range";
+			}
+			mesh.shader = materialName.IsEmpty() ? NULL : declManager->FindMaterial( materialName );
 
-		if( deform.numDupVerts > 0 )
-		{
-			R_AllocStaticTriSurfDupVerts( &tri, deform.numDupVerts );
-			deform.dupVerts = tri.dupVerts;
-			file->ReadBigArray( deform.dupVerts, deform.numDupVerts * 2 );
-		}
-// jmarshall - compatibility
-		if( numSilEdges > 0 )
-		{
+			if( CacheFile_BytesLeft( file ) < 12 )
+			{
+				return "cut short in a mesh";
+			}
+			file->ReadBig( mesh.numVerts );
+			file->ReadBig( mesh.numTris );
+			file->ReadBig( mesh.numMeshJoints );
+			if( !CacheFile_Fits( file, mesh.numMeshJoints, 1, joints.Num() ) )
+			{
+				return "a mesh joint count out of range";
+			}
+			mesh.meshJoints = ( byte* ) Mem_Alloc( Max( mesh.numMeshJoints, 1 ) * sizeof( mesh.meshJoints[0] ), TAG_MODEL );
+			file->ReadBigArray( mesh.meshJoints, mesh.numMeshJoints );
+			for( int j = 0; j < mesh.numMeshJoints; j++ )
+			{
+				if( mesh.meshJoints[j] >= joints.Num() )
+				{
+					return "a mesh joint past the joints";
+				}
+			}
+			if( CacheFile_BytesLeft( file ) < 4 + 24 )
+			{
+				return "cut short in a mesh";
+			}
+			file->ReadBig( mesh.maxJointVertDist );
+
+			mesh.deformInfo = ( deformInfo_t* )R_ClearedStaticAlloc( sizeof( deformInfo_t ) );
+			deformInfo_t& deform = *mesh.deformInfo;
+			int numSilEdges = 0;
+			file->ReadBig( deform.numSourceVerts );
+			file->ReadBig( deform.numOutputVerts );
+			file->ReadBig( deform.numIndexes );
+			file->ReadBig( deform.numMirroredVerts );
+			file->ReadBig( deform.numDupVerts );
+			file->ReadBig( numSilEdges );
+
+			// Bound every count before any addition or multiplication to prevent signed overflow
+			if( mesh.numVerts < 0 || mesh.numVerts > 65536 || mesh.numTris < 0 || mesh.numTris > ( 1 << 24 )
+					|| deform.numSourceVerts != mesh.numVerts || deform.numMirroredVerts < 0 || deform.numMirroredVerts > 65536
+					|| deform.numOutputVerts != deform.numSourceVerts + deform.numMirroredVerts || deform.numOutputVerts > 65536
+					|| deform.numIndexes != mesh.numTris * 3 || deform.numDupVerts < 0 || deform.numDupVerts > deform.numOutputVerts
+					|| numSilEdges < 0 || numSilEdges > ( 1 << 24 ) )
+			{
+				return "a mesh count out of range";
+			}
+			const int64 meshBytes = ( int64 )deform.numOutputVerts * sizeof( idDrawVert ) + ( int64 )deform.numIndexes * 2 * sizeof( triIndex_t )
+									+ ( int64 )deform.numMirroredVerts * sizeof( int ) + ( int64 )deform.numDupVerts * 2 * sizeof( int )
+									+ ( int64 )numSilEdges * 4 * sizeof( triIndex_t ) + sizeof( int );
+			if( meshBytes > CacheFile_BytesLeft( file ) )
+			{
+				return "more mesh data than bytes";
+			}
+
+			srfTriangles_t tri;
+			memset( &tri, 0, sizeof( srfTriangles_t ) );
+
+			if( deform.numOutputVerts > 0 )
+			{
+				R_AllocStaticTriSurfVerts( &tri, deform.numOutputVerts );
+				deform.verts = tri.verts;
+				file->ReadBigArray( deform.verts, deform.numOutputVerts );
+				for( int v = 0; v < deform.numOutputVerts; v++ )
+				{
+					const idDrawVert& dv = deform.verts[v];
+					if( dv.color[0] >= joints.Num() || dv.color[1] >= joints.Num() || dv.color[2] >= joints.Num() || dv.color[3] >= joints.Num()
+							|| dv.color2[0] + dv.color2[1] + dv.color2[2] + dv.color2[3] != 255 )
+					{
+						return "a vertex weight past the joints";
+					}
+				}
+			}
+
+			if( deform.numIndexes > 0 )
+			{
+				R_AllocStaticTriSurfIndexes( &tri, deform.numIndexes );
+				R_AllocStaticTriSurfSilIndexes( &tri, deform.numIndexes );
+				deform.indexes = tri.indexes;
+				deform.silIndexes = tri.silIndexes;
+				file->ReadBigArray( deform.indexes, deform.numIndexes );
+				file->ReadBigArray( deform.silIndexes, deform.numIndexes );
+				for( int j = 0; j < deform.numIndexes; j++ )
+				{
+					if( ( int )deform.indexes[j] >= deform.numOutputVerts || ( int )deform.silIndexes[j] >= deform.numOutputVerts )
+					{
+						return "an index past the vertices";
+					}
+				}
+			}
+
+			if( deform.numMirroredVerts > 0 )
+			{
+				R_AllocStaticTriSurfMirroredVerts( &tri, deform.numMirroredVerts );
+				deform.mirroredVerts = tri.mirroredVerts;
+				file->ReadBigArray( deform.mirroredVerts, deform.numMirroredVerts );
+				for( int j = 0; j < deform.numMirroredVerts; j++ )
+				{
+					if( deform.mirroredVerts[j] < 0 || deform.mirroredVerts[j] >= deform.numSourceVerts )
+					{
+						return "a mirrored vertex out of range";
+					}
+				}
+			}
+
+			if( deform.numDupVerts > 0 )
+			{
+				R_AllocStaticTriSurfDupVerts( &tri, deform.numDupVerts );
+				deform.dupVerts = tri.dupVerts;
+				file->ReadBigArray( deform.dupVerts, deform.numDupVerts * 2 );
+				for( int j = 0; j < deform.numDupVerts * 2; j++ )
+				{
+					if( deform.dupVerts[j] < 0 || deform.dupVerts[j] >= deform.numOutputVerts )
+					{
+						return "a duplicated vertex out of range";
+					}
+				}
+			}
+			// jmarshall - compatibility
 			for( int j = 0; j < numSilEdges; j++ )
 			{
 				triIndex_t stub;
@@ -865,10 +1035,23 @@ bool idRenderModelMD5::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTime
 				file->ReadBig( stub );
 				file->ReadBig( stub );
 			}
-		}
-// jmarshall end
+			// jmarshall end
 
-		file->ReadBig( meshes[i].surfaceNum );
+			file->ReadBig( mesh.surfaceNum );
+		}
+		if( CacheFile_BytesLeft( file ) != 0 )
+		{
+			return "bytes after the model";
+		}
+		return NULL;
+	};
+
+	const char* refusal = readMD5();
+	if( refusal != NULL )
+	{
+		common->Warning( "binary model %s: %s: the cache is not used", file->GetName(), refusal );
+		refuse();
+		return false;
 	}
 
 	hasOccluderSurfaces = false;
@@ -1766,6 +1949,7 @@ void idRenderModelMD5::PurgeModel()
 	hasShadowProxySurfaces = false;
 	joints.Clear();
 	defaultPose.Clear();
+	invertedDefaultPose.Clear();
 	meshes.Clear();
 }
 

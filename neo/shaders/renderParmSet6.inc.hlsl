@@ -49,6 +49,8 @@ struct renderParmSet6_t
 	float4 rpJitterTexScale;
 	float4 rpJitterTexOffset;
 	float4 rpCascadeDistances;
+
+	float4 rpJointOffset;
 };
 
 #if USE_PUSH_CONSTANTS

@@ -48,6 +48,8 @@ struct renderParmSet7_t
 	float4 rpTexGen1T;
 
 	float4 rpPSXDistortions;
+
+	float4 rpJointOffset;
 };
 
 #if USE_PUSH_CONSTANTS

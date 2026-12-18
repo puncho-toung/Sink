@@ -34,7 +34,7 @@
 // ---- TRACK J ( WP-J33 ) & WP-RTSSR ----
 // read once, when the window's device is made ( sdl_vkimp.cpp, win_glimp.cpp ): 0 leaves the Vulkan device without RT extensions
 idCVar r_rayTracing( "r_rayTracing", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_INIT | CVAR_NEW, "Vulkan: enable ray queries and acceleration structures on the device at startup ( for hybrid SSR+RT reflections and ray bakes )" );
-idCVar r_bakeRayTracing( "r_bakeRayTracing", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_INIT | CVAR_NEW, "Vulkan: enable ray queries and acceleration structures on the device, for bakeLightGrids rays ( startup only )" );
+idCVar r_bakeRayTracing( "r_bakeRayTracing", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_INIT | CVAR_NEW, "Vulkan: enable ray queries and acceleration structures on the device for bakeLightGrids rays ( enabled by default alongside r_rayTracing; startup only )" );
 // ---- END TRACK J ----
 
 DeviceManager* DeviceManager::Create( nvrhi::GraphicsAPI api )

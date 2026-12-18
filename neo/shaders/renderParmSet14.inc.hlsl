@@ -70,6 +70,7 @@ struct renderParmSet14_t
 	float4 rpVertexColorModulate;
 	float4 rpVertexColorAdd;
 	// RB end
+	float4 rpJointOffset;		// F9: raw uint32 vec4 base offset in .x ( decoded via asuint() )
 };
 
 #if USE_PUSH_CONSTANTS

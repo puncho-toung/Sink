@@ -2411,6 +2411,7 @@ struct rayAreaBounce_t
 	int						areaNum;
 	int*					testBatches;	// part F: the bounce's batches so far, for r_bakeRayTestFail ( Neon F3: no statics )
 	const byte*				probeMask;		// TRACK J ( WP-J29 ): a light set's pass: only the points marked here ( by grid index ), no census; NULL: every valid point
+	int*					progressLastMs;	// shared 10 Hz screen-update throttle timestamp across Start() and ray batches
 };
 
 // an area's probes by rays, in the capture's order and through its stream: jobs made, faces traced in batches of
@@ -2480,6 +2481,11 @@ static void R_LightGridRayArea( portalArea_t* area, const int gridStep[3], light
 		}
 		ab.census->ms += ( Sys_Microseconds() - censusStart ) * 0.001;
 		stageTime = R_BakeStage( bake, BAKE_STAGE_BACKEND, stageTime );
+		if( ab.rayValid && over > 0 )
+		{
+			progressBar.IncrementBatch( over, false );
+			stageTime = R_BakeStage( bake, BAKE_STAGE_PROGRESS, stageTime );
+		}
 	}
 	int order = 0;		// the probe's place in the area, the same ( i, j, k ) order every bounce
 
@@ -2512,18 +2518,15 @@ static void R_LightGridRayArea( portalArea_t* area, const int gridStep[3], light
 			{
 				common->Error( "bakeLightGrids rays: the trace failed" );
 			}
-			// review stage 1 ( Carbon C9 ): the bar's screen update swaps and waits for the display ( up to 50 a bar ), which was
-			// a third of a ray bake's time; a batch takes milliseconds, so the screen is updated at most ten times a second
-			static int rayProgressLastMs = 0;
+			// review stage 1 ( Carbon C9 ): batch the bar's console stars into one Printf per GPU batch (avoiding per-star
+			// Win32 SendMessage / logfile Flush stalls) and swap the screen at most once per 500 ms using a post-swap timestamp
+			progressBar.IncrementBatch( numPending, false );
 			const int rayProgressNowMs = Sys_Milliseconds();
-			const bool rayProgressUpdate = ( rayProgressNowMs - rayProgressLastMs ) >= 100;
-			for( int p = 0; p < numPending; p++ )
+			if( ab.progressLastMs != NULL && ( rayProgressNowMs - *ab.progressLastMs ) >= 500 )
 			{
-				progressBar.Increment( rayProgressUpdate );
-			}
-			if( rayProgressUpdate )
-			{
-				rayProgressLastMs = rayProgressNowMs;
+				common->UpdateScreen( false );
+				tr.SwapCommandBuffers( NULL, NULL, NULL, NULL, NULL, NULL );
+				*ab.progressLastMs = Sys_Milliseconds();
 			}
 			numPending = 0;
 			stageTime = R_BakeStage( bake, BAKE_STAGE_PROGRESS, stageTime );
@@ -3214,6 +3217,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	bool exactStream = false;		// TB2: capture the whole area, then run its jobs, as today
 	// ---- TRACK J ( WP-J33 ) ----
 	bool useRays = false;			// rays: the faces by ray queries ( RenderWorld_lightgrid_rays.cpp ); capture: today's source
+	bool explicitMode = false;		// true when rays or capture was passed explicitly
 	int rayFace = 64;				// rayFace<s>: the ray faces' size ( 32, 64, 128, 256 )
 	int raySub = 0;					// raySub<k>: sub-rays a texel side for bounce 0; 0 = 256 rays a face side ( part G, the director's ruling on gate 5: 4 at the default rayFace64; was 2 )
 	bool rayInfo = false;			// rayInfo: the scene's counts and sizes and the timed trial; no bake
@@ -3357,10 +3361,12 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		else if( option.Icmp( "rays" ) == 0 )
 		{
 			useRays = true;
+			explicitMode = true;
 		}
 		else if( option.Icmp( "capture" ) == 0 )
 		{
 			useRays = false;
+			explicitMode = true;
 		}
 		else if( option.Icmp( "rayInfo" ) == 0 )
 		{
@@ -3503,7 +3509,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		idLib::Printf( " fastReadback : read a probe's six captured faces with one wait instead of one wait a face\n" );
 		idLib::Printf( " exactStream : capture a whole area before running its jobs instead of batches of %i probes\n", LIGHTGRID_STREAM_BATCH );
 		// ---- TRACK J ( WP-J33 ) ----
-		idLib::Printf( " rays : fill the probes' faces by ray queries ( Vulkan, the engine started with +set r_bakeRayTracing 1 ): every light kind, fog and blend lights, the materials' lit and unlit stages; later bounces by the shortcut ( bounce 0's tile kept, the bounce term traced alone )\n" );
+		idLib::Printf( " rays : fill the probes' faces by ray queries ( default when Vulkan ray queries are available; enabled via r_rayTracing / r_bakeRayTracing ): every light kind, fog and blend lights, the materials' lit and unlit stages; later bounces by the shortcut ( bounce 0's tile kept, the bounce term traced alone )\n" );
 		idLib::Printf( " rayBounceBC6H : a later bounce reads the BC6H atlases a capture reads ( default: the bake's own atlases at full precision )\n" );
 		idLib::Printf( " rayNoShortcut : a later bounce is traced and shaded in full ( shadow rays again ), not by the shortcut\n" );
 		idLib::Printf( " rayNoFilter : the filter surfaces ( stain decals: unlit stages that only multiply what lies below ) are not drawn\n" );
@@ -3515,7 +3521,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		idLib::Printf( " rayValid : a probe whose rays hit back faces more than a quarter of the time ( inside a prop or a wall ) is marked invalid; the census is printed either way\n" );
 		idLib::Printf( " rayBatch[num] : at most num probes a GPU batch ( default: as many as fit, up to 32 )\n" );
 		idLib::Printf( " rayLight[num] : the light filter: only the world's light def num ( repeatable ), the lights alone ( no unlit stage, additive surface or fog colour adds ); blend and fog lights always\n" );
-		idLib::Printf( " capture : the faces by six engine renders a probe ( the default )\n" );
+		idLib::Printf( " capture : the faces by six engine renders a probe ( explicit opt-in when Vulkan ray queries are available; fallback otherwise )\n" );
 		idLib::Printf( " noLightSets : with rays, every light in the base bake as before; by default the light sets ( lights that change: bounce_set, d3xp/Light.cpp ) are left out of it and baked apart, each alone at its reference strength, into area<N>_sets.bin ( WP-J29 )\n" );
 		// ---- WP-R2 ( Wave 1B ) ----
 		idLib::Printf( " lightSetWindow[num] : L2 band windowing factor 0 .. 1 for baked light sets ( default 1.0, recommended 0.8 )\n" );
@@ -3552,6 +3558,11 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	}
 
 	// ---- TRACK J ( WP-J33 ) ----
+	if( !explicitMode && !rayInfo && rayCompare <= 0 && R_RayBakeAvailable( false ) )
+	{
+		useRays = true;
+		common->Printf( "bakeLightGrids: defaulting to Vulkan ray queries (pass 'capture' for raster cubemaps)\n" );
+	}
 	// rayInfo and rayCompare trace too; each refusal comes before the bake starts, so nothing needs undoing
 	const bool traces = useRays || rayInfo || rayCompare > 0;
 	if( traces )
@@ -3958,6 +3969,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	heldAtlases.SetNum( tr.primaryWorld->NumAreas() );
 	heldNames.SetNum( tr.primaryWorld->NumAreas() );
 	heldSizes.SetNum( tr.primaryWorld->NumAreas() );
+	int rayProgressLastMs = Sys_Milliseconds();
 	auto runBounces = [&]( lightSetPass_t* setPass )
 	{
 	if( setPass != NULL )
@@ -4061,7 +4073,20 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			idLib::Printf( "Shooting %i grid probes in area %i...\n", numGridPoints, a );
 
 			CommandlineProgressBar progressBar( numGridPoints, sysWidth, sysHeight );
-			progressBar.Start();
+			if( useRays )
+			{
+				const int progressNowMs = Sys_Milliseconds();
+				const bool progressUpdate = ( progressNowMs - rayProgressLastMs ) >= 500;
+				progressBar.Start( progressUpdate );
+				if( progressUpdate )
+				{
+					rayProgressLastMs = Sys_Milliseconds();
+				}
+			}
+			else
+			{
+				progressBar.Start( true );
+			}
 
 			stageTime = R_BakeStage( bake, BAKE_STAGE_PROGRESS, stageTime );	//puncho - concurrency TB0
 
@@ -4128,6 +4153,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 				ab.areaNum = a;
 				ab.testBatches = &rayTestBatches;
 				ab.probeMask = ( setPass != NULL ) ? setPass->masks[a].Ptr() : NULL;		// TRACK J ( WP-J29 )
+				ab.progressLastMs = &rayProgressLastMs;
 				R_LightGridRayArea( area, gridStep, lgStream, bake, streamJobs, numThreads, rayParms, progressBar, rayTimes, stageTime, ab );
 			}
 			else

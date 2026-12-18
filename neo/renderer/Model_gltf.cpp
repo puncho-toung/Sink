@@ -328,6 +328,26 @@ static void ComputeGlobalTransform( const idImportOptions* opts, idMat4& outFull
 	outFullTransform = idMat4( outRotMat * scaleMat, vec3_origin );
 }
 
+// M4: how far a glTF node's world transform is from rigid: the largest | column length - 1 |. md5 joints are rigid
+// ( idJointQuat ), so OrthonormalizeToRigidJointMat drops any scale; the loader warns once per model and once per anim
+static float GltfScaleDeviation( const idMat4& m, float& outScale )
+{
+	float worst = 0.0f;
+	outScale = 1.0f;
+	for( int c = 0; c < 3; c++ )
+	{
+		const float len = idVec3( m[0][c], m[1][c], m[2][c] ).Length();
+		if( idMath::Fabs( len - 1.0f ) > worst )
+		{
+			worst = idMath::Fabs( len - 1.0f );
+			outScale = len;
+		}
+	}
+	return worst;
+}
+
+static const float GLTF_SCALE_WARN_EPSILON = 1e-3f;
+
 static idJointMat OrthonormalizeToRigidJointMat( const idMat4& m, float* outAvgScale = NULL )
 {
 	idVec3 c0( m[0][0], m[1][0], m[2][0] );
@@ -1055,7 +1075,8 @@ static void AppendCgltfPrimitiveToStaging( const char* debugModelName, const cgl
 										   const idList<int>* skinToDoomJoint, const idList<idMat4>* skinBindDoom,
 										   int fallbackJoint, int numTargetJoints,
 										   idList<gltfStagingGroup_t, TAG_MODEL>& groups, idHashIndex& shaderHash,
-										   bool mergeGroups )
+										   bool mergeGroups,
+										   int* outClampedJointRefs = NULL, int* outMaxClampedJoint = NULL )
 {
 	if( prim->type != cgltf_primitive_type_triangles )
 	{
@@ -1174,7 +1195,8 @@ static void AppendCgltfPrimitiveToStaging( const char* debugModelName, const cgl
 	}
 	group.verts.SetNum( needVerts );
 	bool primAllTangents = ( tanAcc != NULL );
-	const int safeFallbackJoint = ( numTargetJoints > 0 ) ? idMath::ClampInt( 0, numTargetJoints - 1, fallbackJoint ) : 0;
+	const int maxJointIdxLimit = ( numTargetJoints > 0 ) ? Min( 255, numTargetJoints - 1 ) : 255;
+	const int safeFallbackJoint = ( numTargetJoints > 0 ) ? idMath::ClampInt( 0, maxJointIdxLimit, fallbackJoint ) : 0;
 
 	for( int i = 0; i < numVerts; i++ )
 	{
@@ -1241,6 +1263,18 @@ static void AppendCgltfPrimitiveToStaging( const char* debugModelName, const cgl
 						else
 						{
 							mapped = rawS;
+						}
+						if( mapped > 255 )
+						{
+							if( outClampedJointRefs != NULL )
+							{
+								( *outClampedJointRefs )++;
+							}
+							if( outMaxClampedJoint != NULL && mapped > *outMaxClampedJoint )
+							{
+								*outMaxClampedJoint = mapped;
+							}
+							mapped = maxJointIdxLimit;
 						}
 						if( mapped < 0 || ( numTargetJoints > 0 && mapped >= numTargetJoints ) )
 						{
@@ -1336,9 +1370,20 @@ static void AppendCgltfPrimitiveToStaging( const char* debugModelName, const cgl
 					byte finalW[4] = { 0, 0, 0, 0 };
 					byte finalJ[4] = { 0, 0, 0, 0 };
 					int intSum = 0;
-					const int maxJointIdx = ( numTargetJoints > 0 ) ? Min( 255, numTargetJoints - 1 ) : 255;
+					const int maxJointIdx = maxJointIdxLimit;
 					for( int k = 0; k < mergedCount; k++ )
 					{
+						if( mergedJoint[k] > 255 )
+						{
+							if( outClampedJointRefs != NULL )
+							{
+								( *outClampedJointRefs )++;
+							}
+							if( outMaxClampedJoint != NULL && mergedJoint[k] > *outMaxClampedJoint )
+							{
+								*outMaxClampedJoint = mergedJoint[k];
+							}
+						}
 						finalJ[k] = ( byte )idMath::ClampInt( 0, maxJointIdx, mergedJoint[k] );
 						finalW[k] = idMath::Ftob( ( mergedWeight[k] / rawWeightSum ) * 255.0f );
 						intSum += finalW[k];
@@ -1905,6 +1950,8 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 		idTempArray<idJointMat> poseMat( numJoints );
 		invertedDefaultPose.SetNum( SIMD_ROUND_JOINTS( numJoints ) );
 
+		int scaledJoint = -1;
+		float scaledBy = 1.0f, scaledWorst = 0.0f;
 		for( int j = 0; j < numJoints; j++ )
 		{
 			idMat4 nodeWorld = mat4_identity;
@@ -1913,6 +1960,14 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 				cgltf_float wm[16];
 				cgltf_node_transform_world( jointEntries[j].node, wm );
 				nodeWorld = ColumnMajorToIdMat4( wm );
+			}
+			float jointScale;
+			const float deviation = GltfScaleDeviation( nodeWorld, jointScale );
+			if( deviation > GLTF_SCALE_WARN_EPSILON && deviation > scaledWorst )
+			{
+				scaledWorst = deviation;
+				scaledBy = jointScale;
+				scaledJoint = j;
 			}
 			const idMat4 doomWorld = globalTransform * nodeWorld;
 			poseMat[j] = OrthonormalizeToRigidJointMat( doomWorld );
@@ -1935,6 +1990,11 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 			invertedDefaultPose[j].Invert();
 		}
 		SIMD_INIT_LAST_JOINT( invertedDefaultPose.Ptr(), numJoints );
+		if( scaledJoint >= 0 )
+		{
+			common->Warning( "idRenderModelGLTF: '%s': joint '%s' is scaled by %.3f in the rest pose; md5 joints are rigid, so the scale is dropped",
+							 fileName, jointEntries[scaledJoint].name.c_str(), scaledBy );
+		}
 	}
 
 	// Build per-skin joint remap and exact Doom bind-pose skinning matrices
@@ -2093,6 +2153,21 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 	const bool useMikktspace = ( useOptions != NULL && useOptions->noMikktspace ) ? false : !legacyDoomTangents;
 
 	const bool effectiveSkinned = isSkinned && ( numJoints > 0 );
+	int maxSkinJointCount = 0;
+	for( int u = 0; u < usedSkins.Num(); u++ )
+	{
+		if( usedSkins[u] != NULL && ( int )usedSkins[u]->joints_count > maxSkinJointCount )
+		{
+			maxSkinJointCount = ( int )usedSkins[u]->joints_count;
+		}
+	}
+	if( maxSkinJointCount > 256 )
+	{
+		common->Warning( "idRenderModelGLTF: '%s': skin has %d joints (>256 uint8 joint-index limit); vertex joint indices are remapped/clamped to [0..%d]",
+						 fileName, maxSkinJointCount, Max( 0, Min( 255, numJoints - 1 ) ) );
+	}
+	int clampedJointRefs = 0;
+	int maxClampedJoint = 0;
 	for( int m = 0; m < meshNodes.Num(); m++ )
 	{
 		const cgltf_node* mn = meshNodes[m];
@@ -2161,8 +2236,15 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 				numJoints,
 				groups,
 				shaderHash,
-				mergeGroups );
+				mergeGroups,
+				&clampedJointRefs,
+				&maxClampedJoint );
 		}
+	}
+	if( clampedJointRefs > 0 )
+	{
+		common->Warning( "idRenderModelGLTF: '%s': %d vertex joint indices exceeded 255 (max %d) and were clamped to avoid uint8 wraparound",
+						 fileName, clampedJointRefs, maxClampedJoint );
 	}
 
 	int nextSurfId = this->NumSurfaces();
@@ -2282,8 +2364,69 @@ void idRenderModelGLTF::PurgeModel()
 
 bool idRenderModelGLTF::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTimeStamp, const ID_TIME_T declSourceTimeStamp )
 {
-	const idStr savedName = name;
+	struct gltfBinaryFields_t
+	{
+		idStr		name;
+		idStr		declModelDefName;
+		idBounds	bounds;
+		ID_TIME_T	timeStamp;
+		ID_TIME_T	declTimeStamp;
+		int			overlaysAdded;
+		int			lastModifiedFrame;
+		int			lastArchivedFrame;
+		bool		isStaticWorldModel;
+		bool		defaulted;
+		bool		purged;
+		bool		fastLoad;
+		bool		reloadable;
+		bool		levelLoadReferenced;
+		bool		hasDrawingSurfaces;
+		bool		hasInteractingSurfaces;
+		bool		hasShadowCastingSurfaces;
+		bool		hasOccluderSurfaces;
+		bool		hasShadowProxySurfaces;
+	};
+	const gltfBinaryFields_t before =
+	{
+		name, declModelDefName, bounds, timeStamp, declTimeStamp,
+		overlaysAdded, lastModifiedFrame, lastArchivedFrame,
+		isStaticWorldModel, defaulted, purged, fastLoad, reloadable,
+		levelLoadReferenced, hasDrawingSurfaces, hasInteractingSurfaces,
+		hasShadowCastingSurfaces, hasOccluderSurfaces, hasShadowProxySurfaces
+	};
 	const idStr savedResolvedSource = resolvedGltfSource;
+	const idStr savedGltfFileName = gltfFileName;
+	const idStr savedRootName = rootName;
+	const idStr savedCommandLine = commandLine;
+	const int savedRootID = rootID;
+	auto refuse = [&]()
+	{
+		name = before.name;
+		declModelDefName = before.declModelDefName;
+		bounds = before.bounds;
+		timeStamp = before.timeStamp;
+		declTimeStamp = before.declTimeStamp;
+		overlaysAdded = before.overlaysAdded;
+		lastModifiedFrame = before.lastModifiedFrame;
+		lastArchivedFrame = before.lastArchivedFrame;
+		isStaticWorldModel = before.isStaticWorldModel;
+		defaulted = before.defaulted;
+		purged = before.purged;
+		fastLoad = before.fastLoad;
+		reloadable = before.reloadable;
+		levelLoadReferenced = before.levelLoadReferenced;
+		hasDrawingSurfaces = before.hasDrawingSurfaces;
+		hasInteractingSurfaces = before.hasInteractingSurfaces;
+		hasShadowCastingSurfaces = before.hasShadowCastingSurfaces;
+		hasOccluderSurfaces = before.hasOccluderSurfaces;
+		hasShadowProxySurfaces = before.hasShadowProxySurfaces;
+		resolvedGltfSource = savedResolvedSource;
+		gltfFileName = savedGltfFileName;
+		rootName = savedRootName;
+		commandLine = savedCommandLine;
+		rootID = savedRootID;
+		PurgeModel();
+	};
 
 	hasAnimations = false;
 	maxJointVertDist = 1.0f;
@@ -2293,100 +2436,163 @@ bool idRenderModelGLTF::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTim
 		return false;
 	}
 
-	if( !savedName.IsEmpty() )
+	if( !before.name.IsEmpty() )
 	{
-		name = savedName;
+		name = before.name;
 	}
 
 	unsigned int magic = 0;
-	file->ReadBig( magic );
-	if( magic != GLMB_MAGIC )
+	if( file->ReadBig( magic ) != sizeof( magic ) || magic != GLMB_MAGIC )
 	{
-		PurgeModel();
+		refuse();
 		return false;
 	}
 
+	if( CacheFile_BytesLeft( file ) < ( int64 )sizeof( declTimeStamp ) )
+	{
+		refuse();
+		return false;
+	}
 	file->ReadBig( declTimeStamp );
-	file->ReadString( declModelDefName );
-	file->ReadString( commandLine );
-	file->ReadBig( model_state );
-	file->ReadBig( rootID );
-	file->ReadBig( hasAnimations );
-	file->ReadFloat( maxJointVertDist );
-	file->ReadString( gltfFileName );
-	file->ReadString( rootName );
-	file->ReadString( resolvedGltfSource );
-	if( !savedResolvedSource.IsEmpty() )
+	if( !fileSystem->InProductionMode() && ( declSourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP ) && ( declSourceTimeStamp != 0 ) && ( declSourceTimeStamp != declTimeStamp ) )
 	{
-		resolvedGltfSource = savedResolvedSource;
-	}
-
-	int tempNum = 0;
-	file->ReadBig( tempNum );
-	if( tempNum < 0 || tempNum > 256 )
-	{
-		PurgeModel();
+		refuse();
 		return false;
 	}
-	md5joints.SetNum( tempNum );
-	for( int i = 0; i < md5joints.Num(); i++ )
-	{
-		file->ReadString( md5joints[i].name );
-		int offset = -1;
-		file->ReadBig( offset );
-		md5joints[i].parent = ( offset >= 0 && offset < md5joints.Num() ) ? ( md5joints.Ptr() + offset ) : NULL;
-	}
 
-	file->ReadBig( tempNum );
-	if( tempNum != md5joints.Num() )
+	// P2-1: validate every count and index against remaining bytes and hard limits before allocating or reading
+	const int MAX_NAME = 4096;
+	auto readGLTF = [&]() -> const char*
 	{
-		PurgeModel();
-		return false;
-	}
-	defaultPose.SetNum( tempNum );
-	for( int i = 0; i < defaultPose.Num(); i++ )
-	{
-		file->ReadBig( defaultPose[i].q.x );
-		file->ReadBig( defaultPose[i].q.y );
-		file->ReadBig( defaultPose[i].q.z );
-		file->ReadBig( defaultPose[i].q.w );
-		file->ReadVec3( defaultPose[i].t );
-		defaultPose[i].w = 0.0f;
-	}
-
-	file->ReadBig( tempNum );
-	const int reqInverted = SIMD_ROUND_JOINTS( md5joints.Num() );
-	if( tempNum < reqInverted || tempNum > SIMD_ROUND_JOINTS( 256 ) )
-	{
-		PurgeModel();
-		return false;
-	}
-	invertedDefaultPose.SetNum( tempNum );
-	for( int i = 0; i < invertedDefaultPose.Num(); i++ )
-	{
-		file->ReadBigArray( invertedDefaultPose[i].ToFloatPtr(), JOINTMAT_TYPESIZE );
-	}
-	if( md5joints.Num() > 0 )
-	{
-		SIMD_INIT_LAST_JOINT( invertedDefaultPose.Ptr(), md5joints.Num() );
-		// Ensure baked vertex joint indices never exceed md5joints.Num()
-		for( int s = 0; s < surfaces.Num(); s++ )
+		if( !CacheFile_ReadString( file, declModelDefName, MAX_NAME ) || !CacheFile_ReadString( file, commandLine, MAX_NAME ) )
 		{
-			srfTriangles_t* tri = surfaces[s].geometry;
-			if( tri != NULL && tri->verts != NULL )
+			return "a name out of range";
+		}
+		if( CacheFile_BytesLeft( file ) < 4 + 4 + 1 + 4 )
+		{
+			return "cut short in its header";
+		}
+		int state = 0;
+		file->ReadBig( state );
+		if( state != DM_STATIC && state != DM_CACHED && state != DM_CONTINUOUS )
+		{
+			return "a model state out of range";
+		}
+		model_state = ( dynamicModel_t )state;
+		file->ReadBig( rootID );
+		byte animated = 0;
+		file->Read( &animated, 1 );
+		if( animated > 1 )
+		{
+			return "a flag is not 0 or 1";
+		}
+		hasAnimations = ( animated != 0 );
+		file->ReadFloat( maxJointVertDist );
+		if( !CacheFile_ReadString( file, gltfFileName, MAX_NAME ) || !CacheFile_ReadString( file, rootName, MAX_NAME )
+				|| !CacheFile_ReadString( file, resolvedGltfSource, MAX_NAME ) )
+		{
+			return "a name out of range";
+		}
+		if( !savedResolvedSource.IsEmpty() )
+		{
+			resolvedGltfSource = savedResolvedSource;
+		}
+
+		int num = 0;
+		if( CacheFile_BytesLeft( file ) < 4 )
+		{
+			return "cut short before its joints";
+		}
+		file->ReadBig( num );
+		if( !CacheFile_Fits( file, num, 8, 256 ) )
+		{
+			return "a joint count out of range";
+		}
+		md5joints.SetNum( num );
+		for( int i = 0; i < md5joints.Num(); i++ )
+		{
+			if( !CacheFile_ReadString( file, md5joints[i].name, MAX_NAME ) || CacheFile_BytesLeft( file ) < 4 )
 			{
+				return "a joint name out of range";
+			}
+			int offset = -1;
+			file->ReadBig( offset );
+			if( ( i == 0 ) ? ( offset != -1 ) : ( offset < 0 || offset >= i ) )
+			{
+				return "a joint parent out of order";
+			}
+			md5joints[i].parent = ( offset >= 0 ) ? ( md5joints.Ptr() + offset ) : NULL;
+		}
+
+		if( CacheFile_BytesLeft( file ) < 4 )
+		{
+			return "cut short before its default pose";
+		}
+		file->ReadBig( num );
+		if( num != md5joints.Num() || !CacheFile_Fits( file, num, 7 * sizeof( float ), 256 ) )
+		{
+			return "a default pose of another joint count";
+		}
+		defaultPose.SetNum( num );
+		for( int i = 0; i < defaultPose.Num(); i++ )
+		{
+			file->ReadBig( defaultPose[i].q.x );
+			file->ReadBig( defaultPose[i].q.y );
+			file->ReadBig( defaultPose[i].q.z );
+			file->ReadBig( defaultPose[i].q.w );
+			file->ReadVec3( defaultPose[i].t );
+			defaultPose[i].w = 0.0f;
+		}
+
+		if( CacheFile_BytesLeft( file ) < 4 )
+		{
+			return "cut short before its inverted pose";
+		}
+		file->ReadBig( num );
+		if( num != SIMD_ROUND_JOINTS( md5joints.Num() ) || !CacheFile_Fits( file, num, JOINTMAT_TYPESIZE * sizeof( float ), SIMD_ROUND_JOINTS( 256 ) ) )
+		{
+			return "an inverted pose of another joint count";
+		}
+		invertedDefaultPose.SetNum( num );
+		for( int i = 0; i < invertedDefaultPose.Num(); i++ )
+		{
+			file->ReadBigArray( invertedDefaultPose[i].ToFloatPtr(), JOINTMAT_TYPESIZE );
+		}
+		if( CacheFile_BytesLeft( file ) != 0 )
+		{
+			return "bytes after the model";
+		}
+
+		if( md5joints.Num() > 0 )
+		{
+			SIMD_INIT_LAST_JOINT( invertedDefaultPose.Ptr(), md5joints.Num() );
+			for( int s = 0; s < surfaces.Num(); s++ )
+			{
+				const srfTriangles_t* tri = surfaces[s].geometry;
+				if( tri == NULL || tri->verts == NULL )
+				{
+					continue;
+				}
 				for( int v = 0; v < tri->numVerts; v++ )
 				{
-					for( int k = 0; k < 4; k++ )
+					const idDrawVert& dv = tri->verts[v];
+					if( dv.color[0] >= md5joints.Num() || dv.color[1] >= md5joints.Num() || dv.color[2] >= md5joints.Num() || dv.color[3] >= md5joints.Num()
+							|| dv.color2[0] + dv.color2[1] + dv.color2[2] + dv.color2[3] != 255 )
 					{
-						if( tri->verts[v].color[k] >= md5joints.Num() )
-						{
-							tri->verts[v].color[k] = 0;
-						}
+						return "a vertex weight past the joints";
 					}
 				}
 			}
 		}
+		return NULL;
+	};
+
+	const char* refusal = readGLTF();
+	if( refusal != NULL )
+	{
+		common->Warning( "binary model %s: %s: the cache is not used", file->GetName(), refusal );
+		refuse();
+		return false;
 	}
 
 	model_state = ( md5joints.Num() > 0 ) ? DM_CACHED : DM_STATIC;
@@ -3062,6 +3268,12 @@ idFile_Memory* idRenderModelGLTF::GetAnimBin( const idStr& animName, const ID_TI
 		cgltf_free( cdata );
 		return NULL;
 	}
+	if( numJoints > 256 )
+	{
+		common->Warning( "idRenderModelGLTF::GetAnimBin: '%s' has %d joints (max 256)", animName.c_str(), numJoints );
+		cgltf_free( cdata );
+		return NULL;
+	}
 
 	// Determine frame rate and duration
 	float extraFps = 0.0f;
@@ -3234,6 +3446,8 @@ idFile_Memory* idRenderModelGLTF::GetAnimBin( const idStr& animName, const ID_TI
 	idList<idVec3> frameRootRawT;
 	frameRootRawT.SetNum( numFrames );
 	idTempArray<idJointMat> worldDoom( numJoints );
+	int animScaledJoint = -1, animScaledFrame = 0;
+	float animScaledBy = 1.0f, animScaledWorst = 0.0f;
 
 	for( int f = 0; f < numFrames; f++ )
 	{
@@ -3273,6 +3487,15 @@ idFile_Memory* idRenderModelGLTF::GetAnimBin( const idStr& animName, const ID_TI
 			if( nIdx >= 0 )
 			{
 				idMat4 wGltf = computeNodeWorldMat( nIdx, computeNodeWorldMat );
+				float jointScale;
+				const float deviation = GltfScaleDeviation( wGltf, jointScale );
+				if( deviation > GLTF_SCALE_WARN_EPSILON && deviation > animScaledWorst )
+				{
+					animScaledWorst = deviation;
+					animScaledBy = jointScale;
+					animScaledJoint = j;
+					animScaledFrame = f;
+				}
 				idMat4 wDoom = globalTransform * wGltf;
 				worldDoom[j] = OrthonormalizeToRigidJointMat( wDoom );
 			}
@@ -3338,6 +3561,11 @@ idFile_Memory* idRenderModelGLTF::GetAnimBin( const idStr& animName, const ID_TI
 			}
 		}
 		frameBounds[f].ExpandSelf( maxJointVertDistEst );
+	}
+	if( animScaledJoint >= 0 )
+	{
+		common->Warning( "idRenderModelGLTF::GetAnimBin: '%s': joint '%s' is scaled by %.3f in frame %d; md5 joints are rigid, so the scale is dropped",
+						 animName.c_str(), animJoints[animScaledJoint].doomName.c_str(), animScaledBy, animScaledFrame );
 	}
 
 	cgltf_free( cdata );

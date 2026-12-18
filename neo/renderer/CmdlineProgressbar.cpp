@@ -33,34 +33,67 @@ If you have questions concerning this license or the applicable additional terms
 #include "CmdlineProgressbar.h"
 
 
-void CommandlineProgressBar::Start()
+void CommandlineProgressBar::Start( bool updateScreen )
 {
-	common->Printf( "0%%  10   20   30   40   50   60   70   80   90   100%%\n" );
-	common->Printf( "|----|----|----|----|----|----|----|----|----|----|\n" );
+	common->Printf( "0%%  10   20   30   40   50   60   70   80   90   100%%\n|----|----|----|----|----|----|----|----|----|----|\n" );
 
-	common->UpdateScreen( false );
+	if( updateScreen )
+	{
+		common->UpdateScreen( false );
+	}
 }
 
 void CommandlineProgressBar::Increment( bool updateScreen )
 {
-	if( ( count + 1 ) >= nextTicCount )
-	{
-		size_t ticsNeeded = ( size_t )( ( ( double )( count + 1 ) / expectedCount ) * 50.0 );
+	IncrementBatch( 1, updateScreen );
+}
 
-		do
+void CommandlineProgressBar::IncrementBatch( int delta, bool updateScreen )
+{
+	if( delta <= 0 || expectedCount <= 0 || count >= expectedCount )
+	{
+		return;
+	}
+
+	const int newCount = ( delta >= expectedCount - count ) ? expectedCount : ( count + delta );
+	if( newCount >= ( int )nextTicCount || newCount == expectedCount )
+	{
+		char buf[64];
+		int len = 0;
+
+		size_t ticsNeeded = ( size_t )( ( ( double )newCount / expectedCount ) * 50.0 );
+		if( ticsNeeded > 50 )
 		{
-			common->Printf( "*" );
+			ticsNeeded = 50;
 		}
-		while( ++tics < ticsNeeded );
+
+		if( newCount >= ( int )nextTicCount && tics < 50 )
+		{
+			do
+			{
+				if( len < ( int )sizeof( buf ) - 3 )
+				{
+					buf[len++] = '*';
+				}
+			}
+			while( ++tics < ticsNeeded );
+		}
 
 		nextTicCount = ( size_t )( ( tics / 50.0 ) * expectedCount );
-		if( count == ( expectedCount - 1 ) )
+		if( newCount == expectedCount )
 		{
-			if( tics < 51 )
+			while( tics < 51 && len < ( int )sizeof( buf ) - 2 )
 			{
-				common->Printf( "*" );
+				buf[len++] = '*';
+				tics++;
 			}
-			common->Printf( "\n" );
+			buf[len++] = '\n';
+		}
+
+		if( len > 0 )
+		{
+			buf[len] = '\0';
+			common->Printf( "%s", buf );
 		}
 
 		if( updateScreen )
@@ -72,7 +105,7 @@ void CommandlineProgressBar::Increment( bool updateScreen )
 		}
 	}
 
-	count++;
+	count = newCount;
 }
 
 void CommandlineProgressBar::Reset()

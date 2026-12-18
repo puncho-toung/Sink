@@ -54,6 +54,8 @@ struct renderParmSet5_t
 	float4 rpWobbleSkyZ;
 
 	float4 rpPSXDistortions;
+
+	float4 rpJointOffset;
 };
 
 #if USE_PUSH_CONSTANTS

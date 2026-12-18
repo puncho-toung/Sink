@@ -8,6 +8,15 @@
 
 #include "acoustic.h"
 
+idCVar dmap_acousticMaxHeightAboveGeo( "dmap_acousticMaxHeightAboveGeo", "640", CVAR_INTEGER | CVAR_ARCHIVE, "Stage A acoustics: keep probes within this height above non-sky surfaces (0 = full volume)", 0.0f, 16384.0f );
+
+static int AcousticProbes_PopCount32( uint32 x )
+{
+	x = x - ( ( x >> 1 ) & 0x55555555u );
+	x = ( x & 0x33333333u ) + ( ( x >> 2 ) & 0x33333333u );
+	return ( int )( ( ( ( x + ( x >> 4 ) ) & 0x0F0F0F0Fu ) * 0x01010101u ) >> 24 );
+}
+
 // R-SB1b-7: the worldspawn defaults and bounds (DR-55)
 static const int	ACOUSTIC_SPACING_DEFAULT	= 160;
 static const int	ACOUSTIC_CLEARANCE_DEFAULT	= 16;
@@ -962,6 +971,9 @@ bool AcousticProbes( const acousticMesh_t& mesh, sndMeshSettings_t& settings, id
 	settings.probeSpacing = S;
 	settings.probeSpacingZ = Sz;
 	settings.probeClearance = C;
+	const int maxHeight = ( worldspawn.FindKey( "acoustic_maxHeightAboveGeo" ) != NULL )
+						  ? AcousticProbes_ReadSetting( worldspawn, "acoustic_maxHeightAboveGeo", dmap_acousticMaxHeightAboveGeo.GetInteger(), 0, 16384 )
+						  : dmap_acousticMaxHeightAboveGeo.GetInteger();
 
 	acousticProbeWork_t work;
 	work.mesh = &mesh;
@@ -1115,6 +1127,124 @@ bool AcousticProbes( const acousticMesh_t& mesh, sndMeshSettings_t& settings, id
 				}
 			}
 		}
+	}
+
+	if( maxHeight > 0 && marks.Num() > 0 )
+	{
+		idList<uint32> geoNear;
+		geoNear.SetNum( marks.Num() );
+		memset( geoNear.Ptr(), 0, geoNear.Num() * sizeof( uint32 ) );
+
+		const int upCells = Max( 2, ( int )ceilf( ( float )maxHeight / work.spacing[2] ) );
+		auto stampCells = [&]( int minX, int maxX, int minY, int maxY, int minZ, int maxZ )
+		{
+			minX = Max( minX, box.mins[0] );
+			maxX = Min( maxX, box.maxs[0] );
+			minY = Max( minY, box.mins[1] );
+			maxY = Min( maxY, box.maxs[1] );
+			minZ = Max( minZ, box.mins[2] );
+			maxZ = Min( maxZ, box.maxs[2] );
+			if( minX > maxX || minY > maxY || minZ > maxZ )
+			{
+				return;
+			}
+			for( int z = minZ; z <= maxZ; z++ )
+			{
+				const int zBase = dimY * ( z - box.mins[2] );
+				for( int y = minY; y <= maxY; y++ )
+				{
+					const int yBase = dimX * ( ( y - box.mins[1] ) + zBase );
+					for( int x = minX; x <= maxX; x++ )
+					{
+						const int bit = ( x - box.mins[0] ) + yBase;
+						geoNear[bit >> 5] |= 1u << ( bit & 31 );
+					}
+				}
+			}
+		};
+
+		// 1) Non-sky geometry: walkable/horizontal surfaces stamp upward by upCells, vertical walls stamp +-1 cell
+		for( int t = 0; t < mesh.tris.Num(); t++ )
+		{
+			const acousticTri_t& tri = mesh.tris[t];
+			if( mesh.materials[tri.material].preset == ACOUSTIC_PRESET_SKY )
+			{
+				continue;
+			}
+			const idVec3& v0 = mesh.verts[tri.v[0]];
+			const idVec3& v1 = mesh.verts[tri.v[1]];
+			const idVec3& v2 = mesh.verts[tri.v[2]];
+			idBounds triBounds;
+			triBounds.Clear();
+			triBounds.AddPoint( v0 );
+			triBounds.AddPoint( v1 );
+			triBounds.AddPoint( v2 );
+			acousticCellBox_t triBox;
+			if( !AcousticProbes_CellBox( triBounds, work.spacing, triBox ) )
+			{
+				continue;
+			}
+			const idVec3 n = ( v2 - v0 ).Cross( v1 - v0 );
+			const float nLen = n.Length();
+			if( nLen > 1e-6f && fabsf( n.z ) > 0.25f * nLen )
+			{
+				stampCells( triBox.mins[0] - 1, triBox.maxs[0] + 1, triBox.mins[1] - 1, triBox.maxs[1] + 1, triBox.mins[2] - 1, triBox.maxs[2] + upCells );
+			}
+			else
+			{
+				stampCells( triBox.mins[0] - 1, triBox.maxs[0] + 1, triBox.mins[1] - 1, triBox.maxs[1] + 1, triBox.mins[2] - 1, triBox.maxs[2] + 1 );
+			}
+		}
+
+		// 2) Map entities: keep a local cell neighborhood around every placed entity origin
+		const int numEntities = mesh.mapFile->GetNumEntities();
+		for( int e = 1; e < numEntities; e++ )
+		{
+			const idDict& ep = mesh.mapFile->GetEntity( e )->epairs;
+			if( ep.FindKey( "origin" ) == NULL )
+			{
+				continue;
+			}
+			idVec3 origin;
+			ep.GetVector( "origin", "", origin );
+			if( !( origin.x >= -ACOUSTIC_MAX_COORD && origin.x <= ACOUSTIC_MAX_COORD &&
+				   origin.y >= -ACOUSTIC_MAX_COORD && origin.y <= ACOUSTIC_MAX_COORD &&
+				   origin.z >= -ACOUSTIC_MAX_COORD && origin.z <= ACOUSTIC_MAX_COORD ) )
+			{
+				continue;
+			}
+			int c[3];
+			AcousticProbes_Cell( origin, work.spacing, c );
+			stampCells( c[0] - 1, c[0] + 1, c[1] - 1, c[1] + 1, c[2] - 1, c[2] + 2 );
+		}
+
+		// 3) Inter-area portals: keep contiguous cells across every portal opening
+		for( int p = 0; p < interAreaPortals.Num(); p++ )
+		{
+			const interAreaPortal_t& iap = interAreaPortals[p];
+			const idWinding* pw = ( iap.side != NULL ) ? iap.side->winding : &iap.w;
+			if( pw != NULL && pw->GetNumPoints() > 0 )
+			{
+				idBounds pb;
+				pw->GetBounds( pb );
+				acousticCellBox_t pBox;
+				if( AcousticProbes_CellBox( pb, work.spacing, pBox ) )
+				{
+					stampCells( pBox.mins[0] - 1, pBox.maxs[0] + 1, pBox.mins[1] - 1, pBox.maxs[1] + 1, pBox.mins[2] - 1, pBox.maxs[2] + 2 );
+				}
+			}
+		}
+
+		int64 beforeCells = 0;
+		int64 afterCells = 0;
+		for( int i = 0; i < marks.Num(); i++ )
+		{
+			beforeCells += AcousticProbes_PopCount32( marks[i] );
+			marks[i] &= geoNear[i];
+			afterCells += AcousticProbes_PopCount32( marks[i] );
+		}
+		geoNear.Clear();
+		common->Printf( "acoustics: floor-band cull (%i u): kept %lld / %lld lattice cells\n", maxHeight, ( long long )afterCells, ( long long )beforeCells );
 	}
 
 	// R-SB1b-12: one pass, z then y then x; per cell at most one probe per area, the first candidate that passes

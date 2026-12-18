@@ -67,6 +67,7 @@ void R_LightListBakeRecord( const viewLight_t* vLight, float lightScale, recordL
 void RB_GetShaderTextureMatrix( const float* shaderRegisters, const textureStage_t* texture, float matrix[16] );
 void RB_BakeTextureMatrixIntoTexgen( idPlane lightProject[3], const float* textureMatrix );
 extern idCVar r_skipInteractionFastPath;
+extern idCVar r_rayTracing;
 extern idCVar r_bakeRayTracing;
 extern idCVar r_forceShadowMapsOnAlphaTestedSurfaces;
 extern idCVar r_lodMaterialDistance;
@@ -528,8 +529,9 @@ bool R_RayBakeAvailable( bool printWhy )
 	{
 		if( printWhy )
 		{
-			common->Printf( "rays: the device has no ray queries ( ray query %s, acceleration structures %s ); start the engine with +set r_bakeRayTracing 1%s\n",
-							rayQuery ? "yes" : "no", accel ? "yes" : "no", r_bakeRayTracing.GetBool() ? " ( it is set: the driver lacks them )" : "" );
+			const bool rtRequested = r_rayTracing.GetBool() || r_bakeRayTracing.GetBool();
+			common->Printf( "rays: the device has no ray queries ( ray query %s, acceleration structures %s ); start the engine with +set r_rayTracing 1 or +set r_bakeRayTracing 1%s\n",
+							rayQuery ? "yes" : "no", accel ? "yes" : "no", rtRequested ? " ( it is set: the driver lacks them )" : "" );
 		}
 		return false;
 	}

@@ -49,6 +49,8 @@ struct renderParmSet8_t
 	float4 rpUser0;
 	float4 rpUser1;
 	float4 rpUser2;
+
+	float4 rpJointOffset;
 };
 
 #if USE_PUSH_CONSTANTS

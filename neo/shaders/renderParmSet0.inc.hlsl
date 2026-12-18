@@ -43,6 +43,8 @@ struct renderParmSet0_t
 	float4 rpProjectionMatrixW;
 
 	float4 rpPSXDistortions;
+
+	float4 rpJointOffset;
 };
 
 #if USE_PUSH_CONSTANTS
