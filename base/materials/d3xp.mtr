@@ -7,16 +7,17 @@
 
 models/weapons/artifact/artifact_tech
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump		-size 512 512 -aa 2 -colormap models/weapons/artifact/artifact_tech_local.tga models/weapons/artifact/work/artifact_tech_hp.lwo
 	noselfshadow
 	noshadows
-	bumpmap			addnormals (models/weapons/artifact/artifact_tech_local, heightmap (models/weapons/artifact/artifact_tech_bmp,4 ) )
+	bumpmap			textures/_baked_bump/artifact_tech_local_9499b95c.png
     {
 		blend		diffusemap
 		map			models/weapons/artifact/artifact_tech
 		alphatest	.5
 	}
-	specularmap		models/weapons/artifact/artifact_tech_s
+	rmaomap		models/weapons/artifact/artifact_tech_rmao.png
 }
 
 textures/sfx/spotlight2
@@ -33,72 +34,80 @@ textures/sfx/spotlight2
 
 textures/caves/d3xp_door2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/caves/d3xp_door2
 	bumpmap			models/mapobjects/hellhole/d3xp_door2_local
 	diffusemap		models/mapobjects/hellhole/d3xp_door2
-	specularmap		models/mapobjects/hellhole/d3xp_door2_s
+	rmaomap		models/mapobjects/hellhole/d3xp_door2_rmao.png
 }
 
 models/mapobjects/hellhole/d3xp_orbholder
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	renderbump  -size 512 512 -aa 2 -trace .2 models/mapobjects/hellhole/d3xp_orbholder_local.tga models/mapobjects/hellhole/work/d3xp_orbholder_hp.lwo
 	bumpmap		models/mapobjects/hellhole/d3xp_orbholder_local
 	diffusemap	models/mapobjects/hellhole/d3xp_orbholder
-	specularmap	models/mapobjects/hellhole/d3xp_orbholder_s
+	rmaomap	models/mapobjects/hellhole/d3xp_orbholder_rmao.png
 }
 
 models/mapobjects/hellhole/d3xp_arch
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	renderbump  -size 256 512 -aa 2 models/mapobjects/hellhole/d3xp_arch_local.tga models/mapobjects/hellhole/work/d3xp_arch_hp.lwo
 	bumpmap		models/mapobjects/hellhole/d3xp_arch_local
 	diffusemap	models/mapobjects/hellhole/d3xp_arch
-	specularmap	models/mapobjects/hellhole/d3xp_arch_s
+	rmaomap	models/mapobjects/hellhole/d3xp_arch_rmao.png
 }
 
 models/mapobjects/hellhole/d3xp_shrinedeco2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	renderbump  -size 256 256 -aa 2 models/mapobjects/hellhole/d3xp_shrinedeco2_local.tga models/mapobjects/hellhole/work/d3xp_shrinedeco2_hp.lwo
 	bumpmap		models/mapobjects/hellhole/d3xp_shrinedeco2_local
 	diffusemap	models/mapobjects/hellhole/d3xp_shrinedeco2
-	specularmap	models/mapobjects/hellhole/d3xp_shrinedeco2_s
+	rmaomap	models/mapobjects/hellhole/d3xp_shrinedeco2_rmao.png
 }
 
 models/mapobjects/hellhole/d3xp_shrinedeco
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	renderbump  -size 512 512 -aa 2 -colormap models/mapobjects/hellhole/d3xp_shrinedeco_local.tga models/mapobjects/hellhole/work/d3xp_shrinedeco_hp.lwo
 	{
 		blend	bumpmap
 		map		models/mapobjects/hellhole/d3xp_shrinedeco_local
 	}
 	diffusemap	models/mapobjects/hellhole/d3xp_shrinedeco
-	specularmap	models/mapobjects/hellhole/d3xp_shrinedeco_s
+	rmaomap	models/mapobjects/hellhole/d3xp_shrinedeco_rmao.png
 }
 
 models/mapobjects/hellhole/d3xp_shrine
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	renderbump  -size 256 512 -aa 2 -colormap models/mapobjects/hellhole/d3xp_shrine_local.tga models/mapobjects/hellhole/work/d3xp_shrine_hp.lwo
 	{
 		blend	bumpmap
 		map		models/mapobjects/hellhole/d3xp_shrine_local
 	}
 	diffusemap	models/mapobjects/hellhole/d3xp_shrine
-	specularmap	models/mapobjects/hellhole/d3xp_shrine_s
+	rmaomap	models/mapobjects/hellhole/d3xp_shrine_rmao.png
 }
 
 models/mapobjects/hellhole/d3xp_pillar
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump  -size 256 512 -aa 2 -colormap models/mapobjects/hellhole/d3xp_pillar_local.tga models/mapobjects/hellhole/work/d3xp_pillar_hp.lwo
 	{
 		blend	bumpmap
-		map		addnormals (models/mapobjects/hellhole/d3xp_pillar_local, heightmap (models/mapobjects/hellhole/d3xp_pillar_bmp.tga, 2) )
+		map		textures/_baked_bump/d3xp_pillar_local_fedbaed0.png
 	}
 	diffusemap	models/mapobjects/hellhole/d3xp_pillar
-	specularmap	models/mapobjects/hellhole/d3xp_pillar_s
+	rmaomap	models/mapobjects/hellhole/d3xp_pillar_rmao.png
 }
 
 
 models/mapobjects/hellhole/d3xp_deco4
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	renderbump  -size 256 512 -aa 2 -colormap models/mapobjects/hellhole/d3xp_deco4_local.tga models/mapobjects/hellhole/work/d3xp_deco4_hp.lwo
 	bumpmap		models/mapobjects/hellhole/d3xp_deco4_local
 	//{
@@ -106,11 +115,12 @@ models/mapobjects/hellhole/d3xp_deco4
 	//	map		addnormals (models/mapobjects/hellhole/d3xp_deco4_local, heightmap (models/mapobjects/hellhole/d3xp_deco4_bmp, 4) )
 	//}
 	diffusemap	models/mapobjects/hellhole/d3xp_deco4
-	specularmap	models/mapobjects/hellhole/d3xp_deco4_s
+	rmaomap	models/mapobjects/hellhole/d3xp_deco4_rmao.png
 }
 
 models/mapobjects/hellhole/d3xp_deco1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noselfshadow
 	renderbump  -size 512 512 -aa 2 -colormap models/mapobjects/hellhole/d3xp_deco1_local.tga models/mapobjects/hellhole/work/d3xp_deco1_hp.lwo
 	bumpmap		models/mapobjects/hellhole/d3xp_deco1_local
@@ -119,16 +129,17 @@ models/mapobjects/hellhole/d3xp_deco1
 	//	map		addnormals (models/mapobjects/hellhole/d3xp_deco1_local, heightmap (models/mapobjects/hellhole/d3xp_deco1_bmp, 4) )
 	//}
 	diffusemap	models/mapobjects/hellhole/d3xp_deco1
-	specularmap	models/mapobjects/hellhole/d3xp_deco1_s
+	rmaomap	models/mapobjects/hellhole/d3xp_deco1_rmao.png
 }
 
 models/mapobjects/hellhole/d3xp_pillartop
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noselfshadow
 	renderbump  -size 128 128 -aa 2 -colormap models/mapobjects/hellhole/d3xp_pillartop_local.tga models/mapobjects/hellhole/work/d3xp_pillartop_hp.lwo
 	bumpmap		models/mapobjects/hellhole/d3xp_pillartop_local
 	diffusemap	models/mapobjects/hellhole/d3xp_pillartop
-	specularmap	models/mapobjects/hellhole/d3xp_pillartop_s
+	rmaomap	models/mapobjects/hellhole/d3xp_pillartop_rmao.png
 }
 
 //************************************************************************************************
@@ -140,11 +151,12 @@ models/mapobjects/hellhole/d3xp_pillartop
 
 textures/caves/d3xp_shrinetrim
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	stone
 	qer_editorimage		textures/caves/d3xp_shrinetrim
 	bumpmap				textures/caves/d3xp_shrinetrim_local
 	diffusemap			textures/caves/d3xp_shrinetrim
-	specularmap			textures/caves/d3xp_shrinetrim_s
+	rmaomap			textures/caves/d3xp_shrinetrim_rmao.png
 }
 
 textures/rock/sharprock_red
@@ -179,6 +191,7 @@ textures/rock/layerrock
 
 textures/caves/rubble_sharprock
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/caves/rubble_sharprock
 	stone
 	{
@@ -194,7 +207,7 @@ textures/caves/rubble_sharprock
 	}
 	{
 		blend		bumpmap
-		map			addnormals (textures/rock/sharprock_local, heightmap (textures/rock/newdarkrock_bmp.tga, 10) )
+		map			textures/_baked_bump/sharprock_local_1301687e.png
 	}
 	{
 		blend		diffusemap
@@ -202,44 +215,48 @@ textures/caves/rubble_sharprock
 		inverseVertexColor
 	}
 	{
-		blend		specularmap
-		map			textures/rock/sharprock_s
+		blend		rmaomap
+		map			textures/rock/sharprock_rmao.png
 		inverseVertexColor
 	}
 }
 
 textures/caves/sbricks6
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/caves/sbricks6
 	{
 		blend		bumpmap
-		map			addnormals (textures/caves/sbricks6_local.tga, heightmap (textures/caves/sbricks6_bmp.tga, 4) )
+		map			textures/_baked_bump/sbricks6_local_6ab929c5.png
 	}
     //bumpmap			textures/caves/sbricks6_local
 	diffusemap		textures/caves/sbricks6_d
-	specularmap		textures/caves/sbricks6_s
+	rmaomap		textures/caves/sbricks6_rmao.png
 }
 
 textures/caves/sbricks5
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/caves/sbricks5
 	bumpmap		textures/caves/sbricks5_local
 	diffusemap		textures/caves/sbricks5_d
-	specularmap		textures/caves/sbricks5_s
+	rmaomap		textures/caves/sbricks5_rmao.png
 }
 
 textures/caves/d3xp_shrine_roof
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/caves/d3xp_shrine_roof
 	bumpmap			textures/caves/d3xp_shrine_roof_local
 	diffusemap		textures/caves/d3xp_shrine_roof_d
-	specularmap		textures/caves/d3xp_shrine_roof_s
+	rmaomap		textures/caves/d3xp_shrine_roof_rmao.png
 }
 
 
 // DHM - slime water
 textures/liquid/erebus5_slime
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/hell/lava1movenoshadow.tga
 	nonsolid
 	noimpact
@@ -248,7 +265,7 @@ textures/liquid/erebus5_slime
 	deform particle slimepuffs
 	{
 		blend			bumpmap
-		map				addnormals( textures/hell/lava1_local.tga, heightmap( textures/pat/slime1.tga, 20 ) )
+		map				textures/_baked_bump/lava1_local_d6f322af.png
 		translate	time * 0 , time * -0.02
 	}
 	{
@@ -262,8 +279,8 @@ textures/liquid/erebus5_slime
 		translate	time * 0 , time * -0.02
 	}
 	{
-		blend 		specularmap
-		map		textures/hell/lava1_s.tga
+		blend 		rmaomap
+		map		textures/hell/lava1_rmao.png
 		translate	time * -0.02 , time * 0.05
 	}
 	{
@@ -299,29 +316,31 @@ textures/liquid/invisible_slime
 
 models/weapons/doublebarrel/doublebarrel
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noselfshadow
 	renderbump  -size 1024 512 -aa 2 -trace .05 models/weapons/doublebarrel/doublebarrel_local.tga models/weapons/doublebarrel/work/doublebarrel_hp.lwo
-	bumpmap		addnormals (models/weapons/doublebarrel/doublebarrel_local, heightmap (models/weapons/doublebarrel/doublebarrel_bmp.tga, 2) )
+	bumpmap		textures/_baked_bump/doublebarrel_local_fcb0f29b.png
 	{
 		blend	diffusemap
 		map		models/weapons/doublebarrel/doublebarrel
 		rgb		.3
 	}
-	specularmap	models/weapons/doublebarrel/doublebarrel_s
+	rmaomap	models/weapons/doublebarrel/doublebarrel_rmao.png
 
 }
 
 models/weapons/doublebarrel/doublebarrel_invis
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noShadows
 	noselfShadow
 	unsmoothedTangents
 	translucent
 
-    bumpmap addnormals (models/weapons/doublebarrel/doublebarrel_local, heightmap (models/weapons/doublebarrel/doublebarrel_bmp.tga, 2) )
+    bumpmap textures/_baked_bump/doublebarrel_local_fcb0f29b.png
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 		translate	0, time * 0.6
 	}
 

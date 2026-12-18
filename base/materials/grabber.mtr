@@ -10,10 +10,11 @@
  */
  models/weapons/grabber/grabber_world
  {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
  	renderbump	-size 256 128 -aa 2 models/weapons/grabber/grabber_world_local.tga models/weapons/grabber/grabber_world_hi.ase
  	diffusemap	models/weapons/grabber/grabber_world_d.tga
- 	bumpmap	addnormals(models/weapons/grabber/grabber_world_local.tga, heightmap(models/weapons/grabber/grabber_world_h.tga, 1 ) )
- 	specularmap	models/weapons/grabber/grabber_world_s.tga
+ 	bumpmap	textures/_baked_bump/grabber_world_local_ed913210.png
+ 	rmaomap	models/weapons/grabber/grabber_world_rmao.png
  }
 
 /*
@@ -22,13 +23,14 @@
 */
 models/weapons/grabber/grabber
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump	-size 512 512 -aa 2 models/weapons/grabber/grabber_local.tga models/weapons/grabber/grabber_hi.ase
 	unsmoothedTangents
  	noSelfShadow
  	
 	diffusemap	models/weapons/grabber/grabber.tga
-	bumpmap	addnormals(models/weapons/grabber/grabber_local.tga, heightmap(models/weapons/grabber/grabber_h.tga, 2 ) )
-	specularmap	models/weapons/grabber/grabber_s.tga
+	bumpmap	textures/_baked_bump/grabber_local_6f009018.png
+	rmaomap	models/weapons/grabber/grabber_rmao.png
 	{
 		name	"Stage 4"
 		map	models/weapons/grabber/grabber_l.tga
@@ -39,15 +41,16 @@ models/weapons/grabber/grabber
 
 models/weapons/grabber/grabber_invis
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noShadows
 	noselfShadow
 	unsmoothedTangents
 	translucent
 
-	bumpmap	addnormals(models/weapons/grabber/grabber_local.tga, heightmap(models/weapons/grabber/grabber_h.tga, 2 ) )
+	bumpmap	textures/_baked_bump/grabber_local_6f009018.png
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 		translate	0, time * 0.6
 	}
 }
@@ -220,13 +223,14 @@ lights/grabberguilightred
 */
 models/weapons/grabber/grabber_redteam
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump	-size 512 512 -aa 2 models/weapons/grabber/grabber_local.tga models/weapons/grabber/grabber_hi.ase
 	unsmoothedTangents
  	noSelfShadow
 
 	diffusemap	models/weapons/grabber/grabber_redteam_d.tga
-	bumpmap	addnormals(models/weapons/grabber/grabber_local.tga, heightmap(models/weapons/grabber/grabber_h.tga, 2 ) )
-	specularmap	models/weapons/grabber/grabber_s.tga
+	bumpmap	textures/_baked_bump/grabber_local_6f009018.png
+	rmaomap	models/weapons/grabber/grabber_rmao.png
 	{
 		name	"Stage 4"
 		map	models/weapons/grabber/grabber_l.tga
@@ -242,13 +246,14 @@ models/weapons/grabber/grabber_redteam
 */
 models/weapons/grabber/grabber_blueteam
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump	-size 512 512 -aa 2 models/weapons/grabber/grabber_local.tga models/weapons/grabber/grabber_hi.ase
 	unsmoothedTangents
  	noSelfShadow
 
 	diffusemap	models/weapons/grabber/grabber_blueteam_d.tga
-	bumpmap	addnormals(models/weapons/grabber/grabber_local.tga, heightmap(models/weapons/grabber/grabber_h.tga, 2 ) )
-	specularmap	models/weapons/grabber/grabber_s.tga
+	bumpmap	textures/_baked_bump/grabber_local_6f009018.png
+	rmaomap	models/weapons/grabber/grabber_rmao.png
 	{
 		name	"Stage 4"
 		map	models/weapons/grabber/grabber_l.tga

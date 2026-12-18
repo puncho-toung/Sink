@@ -18,10 +18,11 @@ models/mapobjects/artifacts/artifacts_beetle
 */
 models/mapobjects/artifacts/artifacts_tome2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump	-size 512 512 -aa 0   models/mapobjects/artifacts/artifacts_tome_local.tga models/mapobjects/artifacts/artifacts_tome_hi.lwo
 	diffusemap	models/mapobjects/artifacts/artifacts_tome2_d.tga
-	specularmap	models/mapobjects/artifacts/artifacts_tome2_s.tga
-	bumpmap	addnormals(models/mapobjects/artifacts/artifacts_tome_local.tga, heightmap(models/mapobjects/artifacts/artifacts_tome2_h.tga, 8 ) )
+	rmaomap	models/mapobjects/artifacts/artifacts_tome2_rmao.png
+	bumpmap	textures/_baked_bump/artifacts_tome_local_cd402b85.png
 }
 
 
@@ -83,6 +84,7 @@ models/mapobjects/artifacts/artifacts_tablet2
 */
 models/mapobjects/artifacts/artifacts_crate1
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump	-size 256 256 -aa 1   models/mapobjects/artifacts/artifacts_crate1_local.tga models\mapobjects\artifacts\artifact_crates_hi.lwo
 	qer_editorimage	models/mapobjects/artifacts/artifacts_crate1_d.tga
 	{
@@ -90,8 +92,8 @@ models/mapobjects/artifacts/artifacts_crate1
 		map	models/mapobjects/artifacts/artifacts_crate1_d.tga
 		blend	diffusemap
 	}
-	specularmap	models/mapobjects/artifacts/artifacts_crate1_s.tga
-	bumpmap	addnormals(models/mapobjects/artifacts/artifacts_crate1_local.tga, heightmap(models/mapobjects/artifacts/artifacts_crate1_h.tga, 2 ) )
+	rmaomap	models/mapobjects/artifacts/artifacts_crate1_rmao.png
+	bumpmap	textures/_baked_bump/artifacts_crate1_local_7ee344cf.png
 }
 
 /*
@@ -100,6 +102,7 @@ models/mapobjects/artifacts/artifacts_crate1
 */
 models/mapobjects/artifacts/artifacts_crate2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump	-size 256 256 -aa 1   models/mapobjects/artifacts/artifacts_crate1_local.tga models\mapobjects\artifacts\artifact_crates_hi.lwo
 	qer_editorimage	models/mapobjects/artifacts/artifacts_crate2_d.tga
 	{
@@ -107,8 +110,8 @@ models/mapobjects/artifacts/artifacts_crate2
 		map	models/mapobjects/artifacts/artifacts_crate2_d.tga
 		blend	diffusemap
 	}
-	specularmap	models/mapobjects/artifacts/artifacts_crate2_s.tga
-	bumpmap	addnormals(models/mapobjects/artifacts/artifacts_crate2_local.tga, heightmap(models/mapobjects/artifacts/artifacts_crate1_h.tga, 2 ) )
+	rmaomap	models/mapobjects/artifacts/artifacts_crate2_rmao.png
+	bumpmap	textures/_baked_bump/artifacts_crate2_local_78fee538.png
 }
 
 
@@ -137,6 +140,7 @@ models/mapobjects/artifacts/artifacts_crate3
 */
 models/mapobjects/artifacts/artifacts_crates_artifacts
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump	-size 256 256 -aa 1   models/mapobjects/artifacts/artifacts_crate1_local.tga models\mapobjects\artifacts\artifact_crates_hi.lwo
 	qer_editorimage	models/mapobjects/artifacts/artifacts_crateartifacts1_d.tga
 	{
@@ -144,8 +148,8 @@ models/mapobjects/artifacts/artifacts_crates_artifacts
 		map	models/mapobjects/artifacts/artifacts_crateartifacts1_d.tga
 		blend	diffusemap
 	}
-	specularmap	models/mapobjects/artifacts/artifacts_crateartifacts1_s.tga
-	bumpmap	addnormals(models/mapobjects/artifacts/artifacts_crateartifacts1_local.tga, heightmap(models/mapobjects/artifacts/artifacts_crateartifacts1_h.tga, 2 ) )
+	rmaomap	models/mapobjects/artifacts/artifacts_crateartifacts1_rmao.png
+	bumpmap	textures/_baked_bump/artifacts_crateartifacts1_local_de02c92b.png
 }
 
 
@@ -155,6 +159,7 @@ models/mapobjects/artifacts/artifacts_crates_artifacts
 */
 models/mapobjects/artifacts/artifacts_crate64
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump	-size 256 256 -aa 1   models/mapobjects/artifacts/artifacts_crate1_local.tga models\mapobjects\artifacts\artifact_crates_hi.lwo
 	qer_editorimage	models/mapobjects/artifacts/artifacts_crate64_d.tga
 	{
@@ -162,8 +167,8 @@ models/mapobjects/artifacts/artifacts_crate64
 		map	models/mapobjects/artifacts/artifacts_crate64_d.tga
 		blend	diffusemap
 	}
-	specularmap	models/mapobjects/artifacts/artifacts_crate1_s.tga
-	bumpmap	addnormals(models/mapobjects/artifacts/artifacts_crate1_local.tga, heightmap(models/mapobjects/artifacts/artifacts_crate1_h.tga, 2 ) )
+	rmaomap	models/mapobjects/artifacts/artifacts_crate1_rmao.png
+	bumpmap	textures/_baked_bump/artifacts_crate1_local_7ee344cf.png
 } 
 
 /*

@@ -4,11 +4,12 @@
 textures/base_light/striplight3_notbreakable
 	// shader for not breakable lights
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2.5
 	qer_editorimage		textures/base_light/striplight3.tga
 	bumpmap			textures/base_light/striplight3_local.tga
 	diffusemap		textures/base_light/striplight3_d.tga
-	specularmap		textures/base_light/striplight3_s.tga
+	rmaomap		textures/base_light/striplight3_rmao.png
 	{
 		blend		add
 		map		textures/base_light/striplight3_add_nobreakable.tga
@@ -20,11 +21,12 @@ textures/base_light/striplight3_notbreakable
 textures/base_light/stehalllight_notbreakable
 // shader for not breakable lights
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2.5
 	qer_editorimage		textures/base_light/stehalllight.tga
 	bumpmap			textures/base_light/stehalllight_local.tga
 	diffusemap		textures/base_light/stehalllight_d.tga
-	specularmap		textures/base_light/stehalllight_s.tga
+	rmaomap		textures/base_light/stehalllight_rmao.png
 	{
 		blend 		add
 		map		textures/base_light/stehalllight_add_nobreakable.tga
@@ -79,12 +81,13 @@ lights/fragchamber_fadeLight3
 
 textures/base_light/stehalllight_global_d3dm3
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2.5
 	description 		"uses global parms"
 	qer_editorimage		textures/base_light/stehalllight_global.tga
 	bumpmap			textures/base_light/stehalllight_local.tga
 	diffusemap		textures/base_light/stehalllight_d.tga
-	specularmap		textures/base_light/stehalllight_s.tga
+	rmaomap		textures/base_light/stehalllight_rmao.png
 	{
 		blend 		add
 		map		textures/base_light/stehalllight_add.tga
@@ -96,12 +99,13 @@ textures/base_light/stehalllight_global_d3dm3
 
 textures/base_wall/gotbpanel2light_global_d3dm3
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2.5
 	description 		"uses global parms"
 	qer_editorimage		textures/base_wall/gotbpanel2light.tga
 	bumpmap			textures/base_wall/gotbpanel2light_local.tga
 	diffusemap		textures/base_wall/gotbpanel2light_d.tga
-	specularmap		textures/base_wall/gotbpanel2light_s.tga
+	rmaomap		textures/base_wall/gotbpanel2light_rmao.png
 	{
 		blend 		add
 		map		textures/base_wall/gotbpanel2light_add.tga
@@ -137,6 +141,7 @@ textures/base_light/sterlightdecal_global_d3dm3
 
 textures/mcity/mcityc29_global_d3dm3
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2.5
 	description 		"uses global parms"
 
@@ -147,7 +152,7 @@ textures/mcity/mcityc29_global_d3dm3
 		map		textures/mcity/mcityc29_d
 		alphatest	.5
 	}
-	specularmap		textures/mcity/mcityc29_s
+	rmaomap		textures/mcity/mcityc29_rmao.png
 	{
 		blend		add
 		map		textures/mcity/mcityc29_add
@@ -159,6 +164,7 @@ textures/mcity/mcityc29_global_d3dm3
 
 textures/base_wall/sopanel19_global_d3dm3
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2.5
 	description 		"uses global parms"
 
@@ -169,8 +175,8 @@ textures/base_wall/sopanel19_global_d3dm3
 		map		textures/base_wall/sopanel19_local.tga
 	}
 	{
-		blend		specularmap
-		map		textures/base_wall/sopanel19_s.tga
+		blend		rmaomap
+		map		textures/base_wall/sopanel19_rmao.png
 	}
 	{
 		red		parm0 * global0
@@ -183,6 +189,7 @@ textures/base_wall/sopanel19_global_d3dm3
 
 textures/base_wall/sopanel19a_global_d3dm3
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2.5
 	description 		"uses global parms"
 	qer_editorimage		textures/base_wall/sopanel19a.tga
@@ -192,8 +199,8 @@ textures/base_wall/sopanel19a_global_d3dm3
 		map		textures/base_wall/sopanel19_local.tga
 	}
 	{
-		blend		specularmap
-		map		textures/base_wall/sopanel19_s.tga
+		blend		rmaomap
+		map		textures/base_wall/sopanel19_rmao.png
 	}
 	{
 		red		parm0 * global0
@@ -206,6 +213,7 @@ textures/base_wall/sopanel19a_global_d3dm3
 
 textures/base_light/bluetex4a_ed_global_d3dm3
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2.5
 	description 		"uses global parms"
 
@@ -220,18 +228,19 @@ textures/base_light/bluetex4a_ed_global_d3dm3
 		green		parm1 * global0
 		blue		parm2 * global0
 	}
-	specularmap		textures/base_light/bluetex4aspec.tga
+	rmaomap		textures/base_light/bluetex4aspec_rmao.png
 }
 
 textures/base_light/striplight3_global_d3dm3
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2.5
 	description 		"uses global parms"
 
 	qer_editorimage		textures/base_light/striplight3.tga
 	bumpmap			textures/base_light/striplight3_local.tga
 	diffusemap		textures/base_light/striplight3_d.tga
-	specularmap		textures/base_light/striplight3_s.tga
+	rmaomap		textures/base_light/striplight3_rmao.png
 	{
 		blend		add
 		map		textures/base_light/striplight3_add.tga
@@ -243,12 +252,13 @@ textures/base_light/striplight3_global_d3dm3
 
 textures/base_light/mallight_global_d3dm3
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2.5
 	description 		"uses global parms"
 
 	qer_editorimage 	textures/base_light/mallight.tga
 	diffusemap		textures/base_light/mallight_d.tga
-	specularmap		textures/base_light/mallight_s.tga
+	rmaomap		textures/base_light/mallight_rmao.png
         bumpmap	        	textures/base_light/mallight_local.tga
 	{
                 colored
@@ -265,11 +275,12 @@ textures/base_light/mallight_global_d3dm3
 //===============================================================================
 textures/base_light/striplightxl1_global0
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	emissive		2.5
 	qer_editorimage		textures/base_light/striplightxl1_d.tga
-	bumpmap			addnormals (textures/base_light/striplightxl1_local.tga, heightmap (textures/base_light/striplightxl1_bmp.tga, 4 ) )
+	bumpmap			textures/_baked_bump/striplightxl1_local_5f7d5e7b.png
 	diffusemap		textures/base_light/striplightxl1_d.tga
-	specularmap		textures/base_light/striplightxl1_s.tga
+	rmaomap		textures/base_light/striplightxl1_rmao.png
 	{
 		blend		add
 		map		textures/base_light/striplightxl1_add.tga
@@ -281,11 +292,12 @@ textures/base_light/striplightxl1_global0
 
 textures/base_light/striplightxl1_global1
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	emissive		2.5
 	qer_editorimage		textures/base_light/striplightxl1_d.tga
-	bumpmap			addnormals (textures/base_light/striplightxl1_local.tga, heightmap (textures/base_light/striplightxl1_bmp.tga, 4 ) )
+	bumpmap			textures/_baked_bump/striplightxl1_local_5f7d5e7b.png
 	diffusemap		textures/base_light/striplightxl1_d.tga
-	specularmap		textures/base_light/striplightxl1_s.tga
+	rmaomap		textures/base_light/striplightxl1_rmao.png
 	{
 		blend		add
 		map		textures/base_light/striplightxl1_add.tga

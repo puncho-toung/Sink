@@ -68,26 +68,29 @@ textures/ctf/arrow
 //-----------
 textures/base_wall/gotbflat1_red
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_wall/gotbflat1_red.tga
 	bumpmap		textures/base_wall/gotbflat1_local.tga
 	diffusemap		textures/base_wall/gotbflat1_red_d.tga
-	specularmap		textures/base_wall/gotbflat1_s.tga
+	rmaomap		textures/base_wall/gotbflat1_rmao.png
 }
 
 textures/base_wall/gotbflat1a_red
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_wall/gotbflat1a_red.tga
 	bumpmap		textures/base_wall/gotbflat1a_local.tga
 	diffusemap		textures/base_wall/gotbflat1a_red_d.tga
-	specularmap		textures/base_wall/gotbflat1a_red_s.tga
+	rmaomap		textures/base_wall/gotbflat1a_red_rmao.png
 }
 
 textures/base_wall/gotbflat3_red
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_wall/gotbflat3_red.tga
 	bumpmap		textures/base_wall/gotbflat3_local.tga
 	diffusemap		textures/base_wall/gotbflat3_red_d.tga
-	specularmap		textures/base_wall/gotbflat3_s.tga
+	rmaomap		textures/base_wall/gotbflat3_rmao.png
 	{
 		blend 	gl_one,gl_one
 		map 	textures/base_wall/gotbflat3_add.tga
@@ -97,42 +100,47 @@ textures/base_wall/gotbflat3_red
 
 textures/base_wall/gotbwall2_red
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/base_wall/gotbwall2_red.tga
-	bumpmap			addnormals (textures/base_wall/gotbwall2_local.tga,heightmap (textures/base_wall/gotbwall2_bmp.tga, 3 ))	
+	bumpmap			textures/_baked_bump/gotbwall2_local_9ba1ee5c.png	
         diffusemap		textures/base_wall/gotbwall2_red_d.tga
-	specularmap		textures/base_wall/gotbwall2_s.tga
+	rmaomap		textures/base_wall/gotbwall2_rmao.png
 }
 
 textures/base_wall/gotbwall5_red
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/base_wall/gotbwall5_red.tga
-	bumpmap			addnormals (textures/base_wall/gotbwall5_local.tga,heightmap (textures/base_wall/gotbwall5_bmp.tga, 3 ))	
+	bumpmap			textures/_baked_bump/gotbwall5_local_2e6daadd.png	
         diffusemap		textures/base_wall/gotbwall5_red_d.tga
-	specularmap		textures/base_wall/gotbwall5_s.tga
+	rmaomap		textures/base_wall/gotbwall5_rmao.png
 }
 
 textures/base_wall/gotcbar1_red
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_wall/gotcbar1_red.tga
 	bumpmap			textures/base_wall/gotcbar1_local.tga
 	diffusemap		textures/base_wall/gotcbar1_red_d.tga
-	specularmap		textures/base_wall/gotcbar1_s.tga
+	rmaomap		textures/base_wall/gotcbar1_rmao.png
 }
 
 textures/base_wall/stepanel5ared
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_wall/stepanel5ared.tga
 	bumpmap			textures/base_wall/stepanel5a_local.tga
 	diffusemap		textures/base_wall/stepanel5ared_d.tga
-	specularmap		textures/base_wall/stepanel5a_s.tga
+	rmaomap		textures/base_wall/stepanel5a_metal_rmao.png
 }
 
 textures/base_wall/steribwall1redlight2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_wall/steribwall1redlight2_d.tga
 	bumpmap			textures/base_wall/steribwall1grnlight2_local.tga
 	diffusemap		textures/base_wall/steribwall1redlight2_d.tga
-	specularmap		textures/base_wall/steribwall1grnlight2_s.tga
+	rmaomap		textures/base_wall/steribwall1grnlight2_rmao.png
 	{
 		blend 	add
 		map		textures/base_wall/steribwall1redlight2_add.tga
@@ -141,10 +149,11 @@ textures/base_wall/steribwall1redlight2
 }
 textures/base_wall/steribwall1blulight2_blue
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_wall/steribwall1blulight2_d.tga
 	bumpmap			textures/base_wall/steribwall1grnlight2_local.tga
 	diffusemap		textures/base_wall/steribwall1blulight2_d.tga
-	specularmap		textures/base_wall/steribwall1grnlight2_s.tga
+	rmaomap		textures/base_wall/steribwall1grnlight2_rmao.png
 	{
 		blend 	add
 		map		textures/base_wall/steribwall1blulight2_add.tga
@@ -182,12 +191,13 @@ textures/ctf/flagfx/blue
 // Flag stands
 models/ctf/flagstand_blue_diff
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 
 	noSelfShadow
 
-	bumpmap		addnormals (models/ctf/flagstand_normal.tga, heightmap (models/ctf/flagstand_bump.tga, 2) )
+	bumpmap		textures/_baked_bump/flagstand_bump_local_bb637d33.png
 	diffusemap	models/ctf/flagstand_blue_diff.tga
-	specularmap	models/ctf/flagstand_blue_spec.tga
+	rmaomap	models/ctf/flagstand_blue_spec_rmao.png
 
 	{
 		if (parm7 == 0)
@@ -206,12 +216,13 @@ models/ctf/flagstand_blue_diff
 
 models/ctf/flagstand_red_diff
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 
 	noSelfShadow
 
-	bumpmap		addnormals (models/ctf/flagstand_normal.tga, heightmap (models/ctf/flagstand_bump.tga, 2) )
+	bumpmap		textures/_baked_bump/flagstand_bump_local_bb637d33.png
 	diffusemap	models/ctf/flagstand_red_diff.tga
-	specularmap	models/ctf/flagstand_red_spec.tga
+	rmaomap	models/ctf/flagstand_red_spec_rmao.png
 
 	{
 		if (parm7 == 0)
@@ -230,11 +241,12 @@ models/ctf/flagstand_red_diff
 // White flag
 models/ctf/flag_diff
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 
-	bumpmap		addnormals (models/ctf/flag_normal.tga, heightmap (models/ctf/flag_bump.tga, 2) )
+	bumpmap		textures/_baked_bump/flag_bump_local_a99e1888.png
 	diffusemap	models/ctf/flag_diff.tga
-	specularmap	models/ctf/flag_spec.tga
+	rmaomap	models/ctf/flag_spec_rmao.png
 
 	{
 		blend add
@@ -297,6 +309,8 @@ models/ctf/flag_holo
 
 models/ctf/flag_glass
 {
+	// convert_legacy_spec_to_rmao: glass-v2
+	ssr
 	noSelfShadow
 	noshadows
 	//twosided
@@ -382,6 +396,8 @@ models/ctf/flag_blue_holo
 
 models/ctf/flag_blue_glass
 {
+	// convert_legacy_spec_to_rmao: glass-v2
+	ssr
 	noSelfShadow
 	noshadows
 	//twosided
@@ -504,22 +520,24 @@ models/ctf/flag_red_glass
 // d3ctf3's powerup machine
 models/ctf/d3ctf3/hpm_turbine_base
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	clamp
 
 	bumpmap		models/ctf/d3ctf3/hpm_turbine_normal.tga
 	diffusemap	models/ctf/d3ctf3/hpm_turbine_base.tga
-	specularmap	models/ctf/d3ctf3/hpm_turbine_spec.tga
+	rmaomap	models/ctf/d3ctf3/hpm_turbine_spec_rmao.png
 }
 models/ctf/d3ctf3/hpm_base
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	clamp
 
 	//bumpmap		addnormals (models/ctf/d3ctf3/hpm_normal.tga, heightmap (models/ctf/d3ctf3/hpm_bump.tga, 2) )
 	bumpmap		models/ctf/d3ctf3/hpm_normal.tga
 	diffusemap	models/ctf/d3ctf3/hpm_base.tga
-	specularmap	models/ctf/d3ctf3/hpm_spec.tga
+	rmaomap	models/ctf/d3ctf3/hpm_spec_rmao.png
 
 	{
 		blend add
@@ -529,34 +547,37 @@ models/ctf/d3ctf3/hpm_base
 }
 models/ctf/d3ctf3/hpm_arm1_base
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	clamp
 
 	//bumpmap		addnormals (models/ctf/d3ctf3/hpm_arm1_normal.tga, heightmap (models/ctf/d3ctf3/hpm_arm1_bump, 2) )
 	bumpmap		models/ctf/d3ctf3/hpm_arm1_normal.tga
 	diffusemap	models/ctf/d3ctf3/hpm_arm1_base.tga
-	specularmap	models/ctf/d3ctf3/hpm_arm1_spec.tga
+	rmaomap	models/ctf/d3ctf3/hpm_arm1_spec_rmao.png
 
 }
 models/ctf/d3ctf3/hpm_arm2_base
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	clamp
 
 	//bumpmap		addnormals (models/ctf/d3ctf3/hpm_arm2_normal.tga, heightmap (models/ctf/d3ctf3/hpm_arm2_bump, 2) )
 	bumpmap		models/ctf/d3ctf3/hpm_arm2_normal.tga
 	diffusemap	models/ctf/d3ctf3/hpm_arm2_base.tga
-	specularmap	models/ctf/d3ctf3/hpm_arm2_spec.tga
+	rmaomap	models/ctf/d3ctf3/hpm_arm2_spec_rmao.png
 }
 models/ctf/d3ctf3/hpm_connectorhead_base
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	clamp
 
 	//bumpmap		addnormals (models/ctf/d3ctf3/hpm_connectorhead_normal.tga, heightmap (models/ctf/d3ctf3/hpm_connectorhead_bump.tga, 2) )
 	bumpmap		models/ctf/d3ctf3/hpm_connectorhead_normal.tga
 	diffusemap	models/ctf/d3ctf3/hpm_connectorhead_base.tga
-	specularmap	models/ctf/d3ctf3/hpm_connectorhead_spec.tga
+	rmaomap	models/ctf/d3ctf3/hpm_connectorhead_spec_rmao.png
 }
 
 // Geoff's Machines
@@ -621,39 +642,43 @@ models/ctf/misc/filter_cube2_red
 // Blue door textures for d3ctf2
 models/mapobjects/doors/hazdoor1/hazdoor1lf_blue
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
                 diffusemap	models/mapobjects/doors/hazdoor1/hazdoor1lf_blue_d.tga
 		bumpmap		models/mapobjects/doors/hazdoor1/hazdoor1lf_local.tga
-                specularmap	models/mapobjects/doors/hazdoor1/hazdoor1lf_s.tga
+                rmaomap	models/mapobjects/doors/hazdoor1/hazdoor1lf_rmao.png
 }
 
 models/mapobjects/doors/hazdoor1/hazdoor1rt_blue
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
                 diffusemap	models/mapobjects/doors/hazdoor1/hazdoor1rt_blue_d.tga
-		bumpmap		addnormals (models/mapobjects/doors/hazdoor1/hazdoor1rt_local.tga, heightmap (models/mapobjects/doors/hazdoor1/hazdoor1rt_bmp.tga, 3) )
-                specularmap	models/mapobjects/doors/hazdoor1/hazdoor1rt_s.tga
+		bumpmap		textures/_baked_bump/hazdoor1rt_local_c9faf860.png
+                rmaomap	models/mapobjects/doors/hazdoor1/hazdoor1rt_rmao.png
 }
 
 // Red door textures for d3ctf2
 models/mapobjects/doors/hazdoor1/hazdoor1lf_red
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
                 diffusemap	models/mapobjects/doors/hazdoor1/hazdoor1lf_red_d.tga
 		bumpmap		models/mapobjects/doors/hazdoor1/hazdoor1lf_local.tga
-                specularmap	models/mapobjects/doors/hazdoor1/hazdoor1lf_s.tga
+                rmaomap	models/mapobjects/doors/hazdoor1/hazdoor1lf_rmao.png
 }
 
 models/mapobjects/doors/hazdoor1/hazdoor1rt_red
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
                 diffusemap	models/mapobjects/doors/hazdoor1/hazdoor1rt_red_d.tga
-		bumpmap		addnormals (models/mapobjects/doors/hazdoor1/hazdoor1rt_local.tga, heightmap (models/mapobjects/doors/hazdoor1/hazdoor1rt_bmp.tga, 3) )
-                specularmap	models/mapobjects/doors/hazdoor1/hazdoor1rt_s.tga
+		bumpmap		textures/_baked_bump/hazdoor1rt_local_c9faf860.png
+                rmaomap	models/mapobjects/doors/hazdoor1/hazdoor1rt_rmao.png
 }
 
 // door frame for d3ctf3
@@ -673,15 +698,16 @@ textures/base_door/doorlight_blue
 // Blue hazard light
 models/mapobjects/lights/klaxon/klaxon_blue
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	translucent
-	bumpmap		heightmap (models/mapobjects/lights/klaxon/klaxon_blue_bmp, 1) 
+	bumpmap		textures/_baked_bump/klaxon_blue_bmp_local_cd260fb4.png 
 	{
 		blend		diffusemap
 		map			models/mapobjects/lights/klaxon/klaxon_blue
 	}
 	{
-		blend		specularmap	
-		map			_white
+		blend		rmaomap	
+		map			textures/converted/white_spec_metal_rmao.png
 		red			.4
 		green		.4
 		blue		.4

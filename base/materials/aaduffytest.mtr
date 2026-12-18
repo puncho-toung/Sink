@@ -1027,6 +1027,7 @@ material textures/effects/vagarysonic {
 }
 
 material particles/flowingblood {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	//noShadows
 	//twosided
@@ -1050,8 +1051,8 @@ material particles/flowingblood {
 	}
 
 	{
-			blend specularmap
-			map models/mapobjects/teleporter/telecolon1_s.tga
+			blend rmaomap
+			map models/mapobjects/teleporter/telecolon1_rmao.png
 
 			//scale 1 , 3
 			scroll	time * 0 , time * -.01	

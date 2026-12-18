@@ -16,6 +16,7 @@ table guardianglow_table { { .1, .1,.125,.125,.25,.125,.125,.125,.125,.125,.125,
 
 models/monsters/imp/imp
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	unsmoothedTangents
 	//noselfshadow
 	flesh
@@ -42,15 +43,16 @@ models/monsters/imp/imp
 		alphaTest 0.3 * (time - parm7)
 	}
 	forceOverlays	
-	bumpmap	addnormals (models/monsters/imp/imp_local, heightmap (models/monsters/imp/imp_bmp.tga, 6) )
+	bumpmap	textures/_baked_bump/imp_local_efba10ce.png
 	diffusemap models/monsters/imp/imp_d
-	specularmap	models/monsters/imp/imp_s
+	rmaomap	models/monsters/imp/imp_rmao.png
 }	
 
 
 models/monsters/wraith/wraith
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     noselfShadow
 	unsmoothedtangents
 	flesh
@@ -79,13 +81,14 @@ models/monsters/wraith/wraith
 	}
 		forceoverlays	
 	    diffusemap	   models/monsters/wraith/wraith.tga
-		bumpmap		addnormals(models/monsters/wraith/wraith_local.tga, heightmap(models/monsters/wraith/wraith_h.tga, 3 ) )
-		specularmap		models/monsters/wraith/wraith_s.tga
+		bumpmap		textures/_baked_bump/wraith_local_b8959aba.png
+		rmaomap		models/monsters/wraith/wraith_rmao.png
 
 }
 
 models/monsters/ticks/tick
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noSelfShadow
 	flesh
 	clamp
@@ -117,11 +120,12 @@ models/monsters/ticks/tick
 	
         diffusemap	models/monsters/ticks/tick_d.tga
 	bumpmap	        models/monsters/ticks/tick_local.tga 
-        specularmap	models/monsters/ticks/tick_s.tga
+        rmaomap	models/monsters/ticks/tick_rmao.png
 }
 
 models/monsters/ticks/tleg
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noSelfShadow
 	noshadows
 	flesh
@@ -142,8 +146,8 @@ models/monsters/ticks/tleg
 	} 
 	{       
    		if ( parm7 == 0 )
-      	blend	specularmap
-	    map	models/monsters/ticks/tleg_s.tga
+      	blend	rmaomap
+	    map	models/monsters/ticks/tleg_rmao.png
 	     
 	}   
 	        
@@ -153,6 +157,7 @@ models/monsters/ticks/tleg
 
 models/monsters/maledict/mtongue
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noSelfShadow
 		//noshadows
 		clamp
@@ -163,14 +168,15 @@ models/monsters/maledict/mtongue
 
 
 	diffusemap 	models/monsters/maledict/mtongue.tga
-    bumpmap		addnormals(models/monsters/maledict/mtongue_local.tga, heightmap( models/monsters/maledict/mtongue_h.tga, 3 ) )
-    specularmap	models/monsters/maledict/mtongue_s.tga
+    bumpmap		textures/_baked_bump/mtongue_local_4335ab69.png
+    rmaomap	models/monsters/maledict/mtongue_rmao.png
 }
 
 
 
 models/monsters/maledict/maledict
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noSelfShadow
 		clamp
 		unsmoothedtangents
@@ -185,8 +191,8 @@ models/monsters/maledict/maledict
 	     map	models/monsters/maledict/maledict_d.tga
 	     alphaTest 0.5
 	}
-        bumpmap		addnormals(models/monsters/maledict/maledict_local.tga, heightmap( models/monsters/maledict/maledict_h.tga, 3 ) )
-        specularmap	models/monsters/maledict/maledict_s.tga
+        bumpmap		textures/_baked_bump/maledict_local_a608c52a.png
+        rmaomap	models/monsters/maledict/maledict_rmao.png
 }
 
 
@@ -241,6 +247,7 @@ models/mapobjects/corpses/adrian
 models/monsters/zombie/morgue/morgue
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     noselfShadow
      unsmoothedtangents
 	flesh
@@ -257,13 +264,14 @@ models/monsters/zombie/morgue/morgue
 	renderbump  -size 1024 1024 -trace 0.03 -colorMap -aa 2  models/monsters/zombie/morgue/morgue_local.tga models/monsters/zombie/morgue/morgue_hi.lwo
  		forceoverlays
 	     diffusemap	   models/monsters/zombie/morgue/morgue_d.tga
-	     bumpmap	   addnormals(models/monsters/zombie/morgue/morgue_local.tga, heightmap(models/monsters/zombie/morgue/morgue_h.tga, 3 ) )
-	     specularmap   models/monsters/zombie/morgue/morgue_s.tga
+	     bumpmap	   textures/_baked_bump/morgue_local_81bcbe28.png
+	     rmaomap   models/monsters/zombie/morgue/morgue_rmao.png
 
 }
 
 models/monsters/zombie/sawyer/sawyer
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
        noSelfShadow
 		unsmoothedTangents
 		flesh
@@ -284,15 +292,16 @@ models/monsters/zombie/sawyer/sawyer
 
 		{
  		  blend bumpmap
-          map   addnormals(models/monsters/zombie/sawyer/sawyer_local.tga, heightmap(models/monsters/zombie/sawyer/sawyer_h.tga, 6 ) )
+          map   textures/_baked_bump/sawyer_local_8f2fda5a.png
      	}
-		 specularmap   models/monsters/zombie/sawyer/sawyer_s.tga
+		 rmaomap   models/monsters/zombie/sawyer/sawyer_rmao.png
 }
 
 
 models/monsters/sabaoth/treads
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noSelfShadow
         noshadows
 		ricochet
@@ -312,8 +321,8 @@ models/monsters/sabaoth/treads
      }
 
      {
-	blend	specularmap
-	map	models/monsters/sabaoth/treads_s.tga
+	blend	rmaomap
+	map	models/monsters/sabaoth/treads_rmao.png
 	translate	time * 0 , time * 2
      }
       
@@ -321,6 +330,7 @@ models/monsters/sabaoth/treads
 
 models/monsters/sabaoth/treads_slow
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noSelfShadow
         noshadows
 		ricochet
@@ -339,8 +349,8 @@ models/monsters/sabaoth/treads_slow
      }
 
      {
-	blend	specularmap
-	map	models/monsters/sabaoth/treads_s.tga
+	blend	rmaomap
+	map	models/monsters/sabaoth/treads_rmao.png
 	translate	time * 0 , time * 2
      }
       
@@ -348,6 +358,7 @@ models/monsters/sabaoth/treads_slow
 
 models/monsters/sabaoth/treads_stopped
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noSelfShadow
         noshadows
 		ricochet
@@ -364,8 +375,8 @@ models/monsters/sabaoth/treads_stopped
      }
 
      {
-	blend	specularmap
-	map	models/monsters/sabaoth/treads_s.tga
+	blend	rmaomap
+	map	models/monsters/sabaoth/treads_rmao.png
      }
       
 }
@@ -374,6 +385,7 @@ models/monsters/sabaoth/treads_stopped
 models/monsters/sabaoth/gear3
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noSelfShadow
         noshadows
 		ricochet
@@ -394,8 +406,8 @@ models/monsters/sabaoth/gear3
      }
 
      {
-	blend	specularmap
-	map	models/monsters/sabaoth/gear3_s.tga
+	blend	rmaomap
+	map	models/monsters/sabaoth/gear3_rmao.png
 	//rotate	time * -.45
 	clamp
      }
@@ -406,6 +418,7 @@ models/monsters/sabaoth/gear3
 
 models/monsters/sabaoth/gear2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noSelfShadow
         noshadows
 		ricochet
@@ -426,8 +439,8 @@ models/monsters/sabaoth/gear2
      }
 
      {
-	blend	specularmap
-	map	models/monsters/sabaoth/gear2_s.tga
+	blend	rmaomap
+	map	models/monsters/sabaoth/gear2_rmao.png
 	//rotate	time * -.45
 	clamp
      }
@@ -437,6 +450,7 @@ models/monsters/sabaoth/gear2
 models/monsters/sabaoth/gear1
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noSelfShadow
         noshadows
 		ricochet
@@ -457,8 +471,8 @@ models/monsters/sabaoth/gear1
      }
 
      {
-	blend	specularmap
-	map	models/monsters/sabaoth/gear1_s.tga
+	blend	rmaomap
+	map	models/monsters/sabaoth/gear1_rmao.png
 	//rotate	time * .45
 	clamp
      }
@@ -468,6 +482,7 @@ models/monsters/sabaoth/gear1
 
 models/monsters/sabaoth/sabaoth
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noSelfShadow
 		flesh
 		clamp
@@ -487,13 +502,13 @@ models/monsters/sabaoth/sabaoth
 
 
 
-	bumpmap		addnormals(models/monsters/sabaoth/sabaoth_local.tga, heightmap( models/monsters/sabaoth/sabaoth_h.tga, 3 ) )
+	bumpmap		textures/_baked_bump/sabaoth_local_54c9a12c.png
         
 
 	{
 	
-		blend	specularmap	
-		map	models/monsters/sabaoth/sabaoth_s.tga
+		blend	rmaomap	
+		map	models/monsters/sabaoth/sabaoth_rmao.png
 		red 	.45
 		green 	.45
 		blue 	.45
@@ -530,6 +545,7 @@ models/monsters/vagary/eyes
 
 models/monsters/vagary/vagary
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noSelfShadow
 		flesh
 		unsmoothedtangents
@@ -559,12 +575,13 @@ models/monsters/vagary/vagary
 	forceOverlays	
 	renderbump  -size 1024 1024 -trace 0.1 -colorMap -aa 2  models/monsters/vagary/vagary_local.tga models/monsters/vagary/vagary_hi.lwo
 	diffusemap	models/monsters/vagary/vagary.tga
-	bumpmap		addnormals(models/monsters/vagary/vagary_local.tga, heightmap( models/monsters/vagary/vagary_h.tga, 9 ) )
-        specularmap	models/monsters/vagary/vagary_s.tga
+	bumpmap		textures/_baked_bump/vagary_local_84e301e6.png
+        rmaomap	models/monsters/vagary/vagary_rmao.png
 }
 
 models/monsters/vagary/sac
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noSelfShadow
 		noshadows
 		translucent
@@ -587,12 +604,12 @@ models/monsters/vagary/sac
 	   {	
 		if ( parm7 == 0 )
 		blend		bumpmap
-		map		addnormals( models/monsters/vagary/sac_local.tga, heightmap( models/monsters/vagary/sac_h.tga, 8 ) )
+		map		textures/_baked_bump/sac_local_48cbcab7.png
 	   }	 
        	   {
 		if ( parm7 == 0 )
-      		blend	specularmap
-		map		models/monsters/vagary/sac_s.tga
+      		blend	rmaomap
+		map		models/monsters/vagary/sac_rmao.png
 		//scroll	time * 0 , time * -0.1
 	    }
 
@@ -769,6 +786,7 @@ models/monsters/zombie/bernie/jerky1
 
 models/monsters/zombie/bernie/bernie
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
        noSelfShadow
 		flesh
 		clamp
@@ -785,8 +803,8 @@ models/monsters/zombie/bernie/bernie
 	renderbump  -size 1024 1024 -trace 0.1 -colorMap -aa 2  models/monsters/zombie/bernie/bernie_local.tga models/monsters/zombie/bernie/bernie_hi.lwo
 		forceoverlays
 	    diffusemap	   models/monsters/zombie/bernie/bernie_d.tga
-		bumpmap		addnormals(models/monsters/zombie/bernie/bernie_local.tga, heightmap(models/monsters/zombie/bernie/bernie_h.tga, 10 ) )
-		specularmap		models/monsters/zombie/bernie/bernie_s.tga
+		bumpmap		textures/_baked_bump/bernie_local_9857e386.png
+		rmaomap		models/monsters/zombie/bernie/bernie_rmao.png
 }
 
 
@@ -794,6 +812,7 @@ models/monsters/zombie/bernie/bernie
 models/monsters/wraith/wing
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
  	flesh
 	noselfShadow
 	translucent
@@ -808,13 +827,13 @@ models/monsters/wraith/wing
 	{ 
 		if ( parm7 == 0 )
 		 blend  bumpmap	
-		 map    heightmap (models/monsters/wraith/wing_h.tga, 10)
+		 map    textures/_baked_bump/wing_h_local_b0e4bbf9.png
 
 	}  
 	{
 		if ( parm7 == 0 )
-		blend		specularmap
-		map 	models/monsters/wraith/wing_s.tga 
+		blend		rmaomap
+		map 	models/monsters/wraith/wing_rmao.png 
 	}
 
 }
@@ -846,6 +865,7 @@ models/monsters/wraith/weyes
 models/gibs/pork
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     noselfShadow
 	unsmoothedTangents
 	nonsolid
@@ -870,14 +890,15 @@ models/gibs/pork
 		//alphaTest parm6
 	    } 	
 
-		bumpmap		addnormals(models/gibs/pork_local.tga, heightmap(models/gibs/pork_h.tga, 10 ) )
-		specularmap		models/gibs/pork_s.tga
+		bumpmap		textures/_baked_bump/pork_local_373f350c.png
+		rmaomap		models/gibs/pork_rmao.png
 
 }
 
 models/monsters/skeleton/skeleton01head
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump  -size 1024 1024 -trace 0.02 -colorMap -aa 2  models/monsters/skeleton/skeleton01_local.tga models/monsters/skeleton/skeleton_hi.lwo
 
  	noselfShadow
@@ -904,8 +925,8 @@ models/monsters/skeleton/skeleton01head
 			map models/monsters/skeleton/skeleton01_d.tga
 			//alphaTest parm7 // .5 + 0.5 * sintable [ time * .2  ]
 		}
-            specularmap 	models/monsters/skeleton/skeleton01_s.tga	
-	        bumpmap		addnormals(models/monsters/skeleton/skeleton01_local.tga, heightmap(models/monsters/skeleton/skeleton01_h.tga, 6 ) )
+            rmaomap 	models/monsters/skeleton/skeleton01_rmao.png	
+	        bumpmap		textures/_baked_bump/skeleton01_local_6a5fcbef.png
        
 
 }
@@ -916,6 +937,7 @@ models/monsters/skeleton/skeleton01head
 models/monsters/skeleton/skeleton01
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump  -size 1024 1024 -trace 0.02 -colorMap -aa 2  models/monsters/skeleton/skeleton01_local.tga models/monsters/skeleton/skeleton_hi.lwo
 
  	noselfShadow
@@ -942,8 +964,8 @@ models/monsters/skeleton/skeleton01
 			map models/monsters/skeleton/skeleton01_d.tga
 			//alphaTest parm7 // .5 + 0.5 * sintable [ time * .2  ]
 	}
-            specularmap 	models/monsters/skeleton/skeleton01_s.tga	
-	        bumpmap		addnormals(models/monsters/skeleton/skeleton01_local.tga, heightmap(models/monsters/skeleton/skeleton01_h.tga, 6 ) )
+            rmaomap 	models/monsters/skeleton/skeleton01_rmao.png	
+	        bumpmap		textures/_baked_bump/skeleton01_local_6a5fcbef.png
        
 
 }
@@ -951,6 +973,7 @@ models/monsters/skeleton/skeleton01
 models/monsters/skeleton/skragdoll
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump  -size 1024 1024 -trace 0.02 -colorMap -aa 2  models/monsters/skeleton/skeleton01_local.tga models/monsters/skeleton/skeleton_hi.lwo
 
  	noselfShadow
@@ -966,8 +989,8 @@ models/monsters/skeleton/skragdoll
 			map models/monsters/skeleton/skeleton01_d.tga
 			alphaTest  .1 
 	}
-            specularmap 	models/monsters/skeleton/skeleton01_s.tga	
-	        bumpmap		addnormals(models/monsters/skeleton/skeleton01_local.tga, heightmap(models/monsters/skeleton/skeleton01_h.tga, 6 ) )
+            rmaomap 	models/monsters/skeleton/skeleton01_rmao.png	
+	        bumpmap		textures/_baked_bump/skeleton01_local_6a5fcbef.png
        
 
 }
@@ -975,6 +998,7 @@ models/monsters/skeleton/skragdoll
 models/monsters/skeleton/skeleton02_d
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump  -size 1024 1024 -trace 0.02 -colorMap -aa 2  models/monsters/skeleton/skeleton01_local.tga models/monsters/skeleton/skeleton_hi.lwo
 
  	noselfShadow
@@ -990,8 +1014,8 @@ models/monsters/skeleton/skeleton02_d
 			map models/monsters/skeleton/skeleton02_d.tga
 			alphaTest  .1 
 	}
-            specularmap 	models/monsters/skeleton/skeleton02_s.tga	
-	        bumpmap		addnormals(models/monsters/skeleton/skeleton01_local.tga, heightmap(models/monsters/skeleton/skeleton01_h.tga, 6 ) )
+            rmaomap 	models/monsters/skeleton/skeleton02_rmao.png	
+	        bumpmap		textures/_baked_bump/skeleton01_local_6a5fcbef.png
        
 
 }
@@ -1045,6 +1069,7 @@ models/monsters/lost/lostfx
 models/monsters/zsecurity/dzsechead2
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     noselfShadow
 	unsmoothedTangents 	
 	metal
@@ -1052,7 +1077,7 @@ models/monsters/zsecurity/dzsechead2
 	nooverlays
 	    diffusemap	    models/monsters/zsecurity/dzsechead2.tga
 		bumpmap		    models/monsters/zsecurity/zsechead2_local.tga
-		specularmap		models/monsters/zsecurity/dzsechead2_s.tga
+		rmaomap		models/monsters/zsecurity/dzsechead2_rmao.png
 
 }
 
@@ -1280,6 +1305,7 @@ models/monsters/spawn/redspawn1
 
 models/monsters/gseeker/gseeker
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	flesh
 	unsmoothedtangents
@@ -1308,8 +1334,8 @@ models/monsters/gseeker/gseeker
 	}	
 
 	diffusemap		models/monsters/gseeker/gseeker.tga
-	bumpmap			addnormals( models/monsters/gseeker/gseeker_local.tga, heightmap( models/monsters/gseeker/gseeker_h.tga, 14 ) )
-	specularmap		models/monsters/gseeker/gseeker_s.tga
+	bumpmap			textures/_baked_bump/gseeker_local_0dd9426e.png
+	rmaomap		models/monsters/gseeker/gseeker_rmao.png
 }
 
 
@@ -1317,15 +1343,17 @@ models/monsters/gseeker/gseeker
 
 models/monsters/guardian/tongue
 
-{	
+{
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
+	
 	
     	flesh
 	clamp
 	unsmoothedTangents
  	//	diffusemap	    models/monsters/guardian/tongue.tga
 	diffusemap	    models/monsters/guardian/tongue_new.tga
-	bumpmap		addnormals(models/monsters/hellknight/tongue_local.tga, heightmap(models/monsters/hellknight/tongue_h.tga, 4 ) )
-	specularmap		models/monsters/hellknight/tongue_s.tga
+	bumpmap		textures/_baked_bump/tongue_local_ae57afab.png
+	rmaomap		models/monsters/hellknight/tongue_rmao.png
 
 }
 
@@ -1351,6 +1379,7 @@ models/monsters/guardian/guardianfx
 
 models/monsters/guardian/guardian
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	flesh
 	clamp 
 	noselfShadow  		//	added by kc
@@ -1383,8 +1412,8 @@ models/monsters/guardian/guardian
 			rgb		guardianglow_table[ time * .125 ]
 		}
 		
-		bumpmap addnormals( models/monsters/guardian/guardian_local.tga, heightmap( models/monsters/guardian/guardian_new_h.tga, 3 ) ) 
-		specularmap models/monsters/guardian/guardian_new_s.tga
+		bumpmap textures/_baked_bump/guardian_local_7b0d0866.png 
+		rmaomap models/monsters/guardian/guardian_new_rmao.png
 	
 }
 
@@ -1446,6 +1475,7 @@ models/monsters/zsecurity/id_badge
 
 models/monsters/zombie/fatty/fatty
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
        noSelfShadow
 		unsmoothedTangents
 		flesh
@@ -1463,13 +1493,14 @@ models/monsters/zombie/fatty/fatty
 	renderbump  -size 1024 1024 -trace 0.02 -aa 2  models/monsters/zombie/fatty/fatty_local.tga models/monsters/zombie/fatty/fatty_hi.lwo
 		forceoverlays
         diffusemap	  models/monsters/zombie/fatty/fatty_d.tga
-		bumpmap		addnormals( models/monsters/zombie/fatty/fatty_local.tga, heightmap( models/monsters/zombie/fatty/fatty_h.tga, 7 ) )
-        specularmap	models/monsters/zombie/fatty/fatty_s.tga
+		bumpmap		textures/_baked_bump/fatty_local_aa7d9117.png
+        rmaomap	models/monsters/zombie/fatty/fatty_rmao.png
 }
 
 
 models/monsters/zombie/fatty/fattydamage
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
        noSelfShadow
 		unsmoothedTangents
 		flesh
@@ -1487,8 +1518,8 @@ models/monsters/zombie/fatty/fattydamage
 	renderbump  -size 1024 1024 -trace 0.02 -aa 2  models/monsters/zombie/fatty/fatty_local.tga models/monsters/zombie/fatty/fatty_hi.lwo
 		forceoverlays
         diffusemap	  models/monsters/zombie/fatty/fatty_d.tga
-		bumpmap		addnormals( models/monsters/zombie/fatty/fatty_local.tga, heightmap( models/monsters/zombie/fatty/fatty_h.tga, 7 ) )
-        specularmap	models/monsters/zombie/fatty/fatty_s.tga
+		bumpmap		textures/_baked_bump/fatty_local_aa7d9117.png
+        rmaomap	models/monsters/zombie/fatty/fatty_rmao.png
 }
 
 
@@ -1526,6 +1557,7 @@ models/monsters/bruiser/bruiser
 
 models/monsters/revenant/revenant
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     flesh
 	clamp
 	unsmoothedTangents
@@ -1554,13 +1586,14 @@ models/monsters/revenant/revenant
 	}	
 		forceOverlays
 	    diffusemap	models/monsters/revenant/revenant.tga
-		bumpmap		addnormals(models/monsters/revenant/revenant_local.tga, heightmap(models/monsters/revenant/revenant_h.tga, 2 ) )
-		specularmap		models/monsters/revenant/revenant_s.tga
+		bumpmap		textures/_baked_bump/revenant_local_d686cdb0.png
+		rmaomap		models/monsters/revenant/revenant_rmao.png
 
 }
 
 models/monsters/revenant/revenant2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
    	noselfShadow
 	noShadows
 	translucent
@@ -1586,8 +1619,8 @@ models/monsters/revenant/revenant2
 
 	   {
 			if ( parm7 == 0 )
-			blend	 specularmap
-			map	models/monsters/revenant/revenant2_s.tga
+			blend	 rmaomap
+			map	models/monsters/revenant/revenant2_rmao.png
 			translate	time * -.02 , time * 0.2
 			//rotate	time * 0.05
 			//rgb		rev2table[ time * .1 ]
@@ -1600,6 +1633,7 @@ models/monsters/revenant/revenant2
 
 models/monsters/lost/lost
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noSelfShadow
 		unsmoothedTangents
 		flesh
@@ -1628,12 +1662,13 @@ models/monsters/lost/lost
 
 
         	diffusemap	models/monsters/lost/lost.tga
-		bumpmap		addnormals( models/monsters/lost/lost_local.tga, heightmap( models/monsters/lost/lost_b.tga, 9 ) )
-        specularmap	models/monsters/lost/lost_s.tga
+		bumpmap		textures/_baked_bump/lost_local_e9a491bd.png
+        rmaomap	models/monsters/lost/lost_rmao.png
 }
 
 models/monsters/mancubus/mancubus
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     noselfShadow
 	flesh
 	clamp
@@ -1660,12 +1695,13 @@ models/monsters/mancubus/mancubus
 	}
 	forceOverlays
 	diffusemap models/monsters/mancubus/mancubus.tga
-	bumpmap addnormals(models/monsters/mancubus/mancubus_local.tga, heightmap(models/monsters/mancubus/mancubus_h.tga, 5 ) )
-	specularmap	models/monsters/mancubus/mancubus_s.tga
+	bumpmap textures/_baked_bump/mancubus_local_aa3d7ab1.png
+	rmaomap	models/monsters/mancubus/mancubus_rmao.png
 }
 
 models/monsters/mancubus/mancubus_metal
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	nooverlays
     noselfShadow
 	metal
@@ -1693,13 +1729,14 @@ models/monsters/mancubus/mancubus_metal
 	}
 	forceOverlays
         	diffusemap	models/monsters/mancubus/mancubus.tga
-	bumpmap		addnormals(models/monsters/mancubus/mancubus_local.tga, heightmap(models/monsters/mancubus/mancubus_h.tga, 5 ) )
-                  specularmap	models/monsters/mancubus/mancubus_s.tga
+	bumpmap		textures/_baked_bump/mancubus_local_aa3d7ab1.png
+                  rmaomap	models/monsters/mancubus/mancubus_rmao.png
 }
 
 
 models/monsters/sentry/sentry
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		unsmoothedTangents
 		ricochet
@@ -1708,13 +1745,14 @@ models/monsters/sentry/sentry
 
 
         	diffusemap	models/monsters/sentry/sentry_d.tga
-		bumpmap		addnormals( models/monsters/sentry/sentry_local.tga, heightmap( models/monsters/sentry/sentry_h.tga, 3 ) )
-        specularmap	models/monsters/sentry/sentry_s.tga
+		bumpmap		textures/_baked_bump/sentry_local_73e28af0.png
+        rmaomap	models/monsters/sentry/sentry_rmao.png
 }
 
 models/monsters/maggot/magspine
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     noselfShadow
 	noshadows
 	metal
@@ -1727,7 +1765,7 @@ models/monsters/maggot/magspine
 	   		alphaTest 0.5
 	}
 		bumpmap			models/monsters/maggot/magspine_local.tga
-		specularmap		models/monsters/maggot/magspine_s.tga
+		rmaomap		models/monsters/maggot/magspine_rmao.png
 
 }
 
@@ -1735,13 +1773,14 @@ models/monsters/maggot/magspine
 models/monsters/maggot/magtongue
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     noselfShadow
 	//unsmoothedTangents
 	flesh
 	clamp
 	    diffusemap	    models/monsters/maggot/magtongue.tga
-		bumpmap		addnormals(models/monsters/maggot/magtongue_local.tga, heightmap(models/monsters/maggot/magtongue_h.tga, 9 ) )
-	    specularmap  models/monsters/maggot/magtongue_s.tga
+		bumpmap		textures/_baked_bump/magtongue_local_081e7eec.png
+	    rmaomap  models/monsters/maggot/magtongue_rmao.png
 	
 
 
@@ -1768,6 +1807,7 @@ models/monsters/maggot/mageyes
 models/monsters/maggot/maggot3
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     	noselfShadow
 	unsmoothedTangents
 	flesh
@@ -1797,8 +1837,8 @@ models/monsters/maggot/maggot3
 	forceOverlays 
 
 	    diffusemap	    models/monsters/maggot/maggot3_d.tga
-		bumpmap		addnormals(models/monsters/maggot/maggot3_local.tga, heightmap(models/monsters/maggot/maggot3_h.tga, 9 ) )
-	    specularmap  models/monsters/maggot/maggot3_s.tga
+		bumpmap		textures/_baked_bump/maggot3_local_94ef53ba.png
+	    rmaomap  models/monsters/maggot/maggot3_rmao.png
 	
 
 
@@ -1828,6 +1868,7 @@ models/monsters/vulgar/vulgar_eyes
 models/monsters/vulgar/vulgar
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     noselfShadow
 	unsmoothedTangents
 	flesh
@@ -1857,8 +1898,8 @@ models/monsters/vulgar/vulgar
 	forceOverlays 
  	
 	    diffusemap	    models/monsters/vulgar/vulgar.tga
-		bumpmap		addnormals(models/monsters/vulgar/vulgar_local.tga, heightmap(models/monsters/vulgar/vulgar_h.tga, 30 ) )
-	    specularmap  models/monsters/vulgar/vulgar_s.tga
+		bumpmap		textures/_baked_bump/vulgar_local_664723e4.png
+	    rmaomap  models/monsters/vulgar/vulgar_rmao.png
 	
 
 
@@ -1868,6 +1909,7 @@ models/monsters/vulgar/vulgar
 models/monsters/vulgar/vtail
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     noselfShadow
 	unsmoothedTangents
 	flesh
@@ -1880,7 +1922,7 @@ models/monsters/vulgar/vtail
 	   		alphaTest 0.5
 	}
 		bumpmap			models/monsters/vulgar/vtail_local.tga
-		specularmap		models/monsters/vulgar/vtail_s.tga
+		rmaomap		models/monsters/vulgar/vtail_rmao.png
 
 }
 
@@ -1892,6 +1934,7 @@ models/monsters/vulgar/vtail
 models/monsters/zsecurity/zsheild_glass
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
  	translucent
 	twosided
 	//nonsolid
@@ -1904,7 +1947,7 @@ models/monsters/zsecurity/zsheild_glass
     		  		 blend	filter
 				     map	models/monsters/zsecurity/zsheild_glass.tga
 		}
-	   specularmap  	 models/monsters/zsecurity/zsheild_glass.tga
+	   rmaomap  	 models/monsters/zsecurity/zsheild_glass_rmao.png
 		
 	{
 		blend add
@@ -1918,6 +1961,7 @@ models/monsters/zsecurity/zsheild_glass
 models/monsters/zsecurity/zsheild
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump  -size 512 512 -trace 0.07 -colorMap -aa 2  models/monsters/zsecurity/zsheild_local.tga models/monsters/zsecurity/zsheild_hi.lwo
 
  	noselfShadow
@@ -1930,8 +1974,8 @@ models/monsters/zsecurity/zsheild
 	 map	models/monsters/zsecurity/zsheild.tga
 	   alphaTest 0.5
 	}
-	specularmap 	models/monsters/zsecurity/zsheild_s.tga	
-	bumpmap		addnormals(models/monsters/zsecurity/zsheild_local.tga, heightmap(models/monsters/zsecurity/zsheild_h.tga, 10 ) )
+	rmaomap 	models/monsters/zsecurity/zsheild_rmao.png	
+	bumpmap		textures/_baked_bump/zsheild_local_ae255071.png
 
        
 
@@ -1962,6 +2006,7 @@ models/monsters/zsecurity/zsecurity
 models/monsters/zsecurity/zsechead3
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     noselfShadow
 	unsmoothedTangents
 	metal
@@ -1971,16 +2016,17 @@ models/monsters/zsecurity/zsechead3
 	    diffusemap	    models/monsters/zsecurity/zsechead3.tga
 		{
  		   blend bumpmap
-           map  addnormals(models/monsters/zsecurity/zsechead3_local.tga, heightmap(models/monsters/zsecurity/zsechead3_h.tga, 4 ) )
+           map  textures/_baked_bump/zsechead3_local_9bd1cde0.png
  		   
      	}
 	
-		specularmap		models/monsters/zsecurity/zsechead3_s.tga
+		rmaomap		models/monsters/zsecurity/zsechead3_rmao.png
 
 }
 models/monsters/zsecurity/dzsechead3
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 		noselfshadow
 		metal
 		clamp
@@ -1988,7 +2034,7 @@ models/monsters/zsecurity/dzsechead3
 
 	{
 		blend 		bumpmap
-		map		addnormals(models/monsters/zsecurity/zsechead3_local.tga, heightmap(models/monsters/zsecurity/zsechead3_h.tga, 4 ) )
+		map		textures/_baked_bump/zsechead3_local_9bd1cde0.png
 	
 	}
 	{
@@ -1997,8 +2043,8 @@ models/monsters/zsecurity/dzsechead3
 		rgb		1-death_fade[(time+Parm4)*.5]
 	}
 	{
-		blend		specularmap
-		map		models/monsters/zsecurity/zsechead3_s.tga
+		blend		rmaomap
+		map		models/monsters/zsecurity/zsechead3_rmao.png
 		rgb		1-death_fade[(time+Parm4)*.5]
 	}
 	{
@@ -2039,6 +2085,7 @@ models/monsters/zsecurity/zsechelm
 models/monsters/zsecurity/zsechead
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     noselfShadow
 	unsmoothedTangents
 	metal
@@ -2046,14 +2093,15 @@ models/monsters/zsecurity/zsechead
 	renderbump  -size 512 512 -trace 0.07 -colorMap -aa 2  models/monsters/zsecurity/zsechead_local.tga models/monsters/zsecurity/zsechead_hi.lwo
  	
 	                  diffusemap	models/monsters/zsecurity/zsechead.tga
-		bumpmap		addnormals(models/monsters/zsecurity/zsechead_local.tga, heightmap(models/monsters/zsecurity/zsechead_h.tga,7 ) )
-		specularmap		models/monsters/zsecurity/zsechead_s.tga
+		bumpmap		textures/_baked_bump/zsechead_local_2120975d.png
+		rmaomap		models/monsters/zsecurity/zsechead_rmao.png
 
 }
 
 models/monsters/zsecurity/zsechead2
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     noselfShadow
 	unsmoothedTangents
 	metal
@@ -2063,7 +2111,7 @@ models/monsters/zsecurity/zsechead2
  	
 	    diffusemap	    models/monsters/zsecurity/zsechead2.tga
 		bumpmap		    models/monsters/zsecurity/zsechead2_local.tga
-		specularmap		models/monsters/zsecurity/zsechead2_s.tga
+		rmaomap		models/monsters/zsecurity/zsechead2_rmao.png
 
 }
 
@@ -2071,6 +2119,7 @@ models/monsters/zsecurity/zsechead2
 models/monsters/zsecurity/zsechead4
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     noselfShadow
 	//unsmoothedTangents
 	flesh
@@ -2080,11 +2129,11 @@ models/monsters/zsecurity/zsechead4
 	    diffusemap	    models/monsters/zsecurity/zsechead4.tga
 		{
  		   blend bumpmap
-           map  addnormals(models/monsters/zsecurity/zsechead4_local.tga, heightmap(models/monsters/zsecurity/zsechead4_h.tga, 8 ) )
+           map  textures/_baked_bump/zsechead4_local_f51388c4.png
  		   
      	}
 	
-		specularmap		models/monsters/zsecurity/zsechead4_s.tga
+		rmaomap		models/monsters/zsecurity/zsechead4_rmao.png
 
 }
 
@@ -2110,6 +2159,7 @@ models/monsters/archvile/archvilehand2
 models/monsters/archvile/archvile2
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     noselfShadow
 	unsmoothedTangents
 	flesh
@@ -2138,8 +2188,8 @@ models/monsters/archvile/archvile2
 	}
 	forceOverlays
 	    diffusemap	    models/monsters/archvile/archvile2.tga
-		bumpmap		addnormals(models/monsters/archvile/archvile2_local.tga, heightmap(models/monsters/archvile/archvile2_h.tga, 3) )
-	    specularmap  models/monsters/archvile/archvile2_s.tga
+		bumpmap		textures/_baked_bump/archvile2_local_71dd83b7.png
+	    rmaomap  models/monsters/archvile/archvile2_rmao.png
 	
 
 
@@ -2149,6 +2199,7 @@ models/monsters/archvile/archvile2
 
 models/monsters/tentacle/dp_tentacle
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noSelfShadow
 		clamp
 		flesh
@@ -2177,13 +2228,14 @@ models/monsters/tentacle/dp_tentacle
 
 		renderbump  -size 128 256  -aa 2  models/monsters/tentacle/dp_tentacle_local.tga models/monsters/tentacle/dp_tentacle_hi.lwo
         	diffusemap	models/monsters/tentacle/dp_tentacle.tga
-		bumpmap		addnormals( models/monsters/tentacle/dp_tentacle_local.tga, heightmap( models/monsters/tentacle/dp_tentacle_h.tga, 7 ) )
-       		specularmap	models/monsters/tentacle/dp_tentacle_s.tga
+		bumpmap		textures/_baked_bump/dp_tentacle_local_047ea7b6.png
+       		rmaomap	models/monsters/tentacle/dp_tentacle_rmao.png
 
 }
 
 models/monsters/zombie/commando/teeth
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noSelfShadow
 	noshadows
 	twoSided
@@ -2217,8 +2269,8 @@ models/monsters/zombie/commando/teeth
 			 alphaTest 0.5
 		}	
 
-		bumpmap	   heightmap(models/monsters/zombie/commando/teeth_b.tga , 6 )
-		specularmap models/monsters/zombie/commando/teeth_s.tga
+		bumpmap	   textures/_baked_bump/teeth_b_local_4de29661.png
+		rmaomap models/monsters/zombie/commando/teeth_rmao.png
         	
 }
 
@@ -2236,6 +2288,7 @@ models/monsters/zombie/commando/com1_eye
 
 models/monsters/zombie/commando/com1_d
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noSelfShadow
 		unsmoothedTangents
 		flesh
@@ -2267,12 +2320,13 @@ renderbump  -size 1024 1024 -trace 0.05 -colorMap -aa 2 models/monsters/zombie/c
 
 
         	diffusemap	models/monsters/zombie/commando/com1_d.tga
-		bumpmap		addnormals( models/monsters/zombie/commando/com1_local.tga, heightmap( models/monsters/zombie/commando/com1_h.tga, 7 ) )
-        specularmap	models/monsters/zombie/commando/com1_s.tga
+		bumpmap		textures/_baked_bump/com1_local_e920ff7d.png
+        rmaomap	models/monsters/zombie/commando/com1_rmao.png
 }
 
 models/monsters/pinky/pinky_d
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 
 	flesh
 	noSelfShadow
@@ -2280,13 +2334,14 @@ models/monsters/pinky/pinky_d
 	clamp
 	renderbump  -size 1024 1024 -trace 0.05 -colorMap -aa 2 models/monsters/pinky/pinky_local.tga models/monsters/pinky/zpinky_hi.lwo
 
-	bumpmap	addnormals( models/monsters/pinky/pinky_local.tga, heightmap( models/monsters/pinky/pinky_b.tga, 9 ) )
+	bumpmap	textures/_baked_bump/pinky_local_68d5d80c.png
 	diffusemap	models/monsters/pinky/pinky_d.tga	
-	specularmap	models/monsters/pinky/pinky_s.tga
+	rmaomap	models/monsters/pinky/pinky_rmao.png
 }
 
 models/monsters/pinky/pinky
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	unsmoothedTangents
 	flesh
@@ -2314,13 +2369,14 @@ models/monsters/pinky/pinky
 		alphaTest 0.3 * (time - parm7)
 	}
 	forceOverlays
-	bumpmap	addnormals( models/monsters/pinky/pinky_local.tga, heightmap( models/monsters/pinky/pinky_b.tga, 4 ) )
+	bumpmap	textures/_baked_bump/pinky_local_db4cb7b7.png
 	diffusemap	models/monsters/pinky/pinky_d.tga	
-	specularmap	models/monsters/pinky/pinky_s.tga
+	rmaomap	models/monsters/pinky/pinky_rmao.png
 }
 
 models/monsters/pinky/pinkyns
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	unsmoothedTangents
 	flesh
@@ -2328,13 +2384,14 @@ models/monsters/pinky/pinkyns
 
 
 
-	bumpmap	addnormals( models/monsters/pinky/pinky_local.tga, heightmap( models/monsters/pinky/pinky_b.tga, 9 ) )
+	bumpmap	textures/_baked_bump/pinky_local_68d5d80c.png
 	diffusemap	models/monsters/pinky/pinky_d.tga	
-	specularmap	models/monsters/pinky/pinky_s.tga
+	rmaomap	models/monsters/pinky/pinky_rmao.png
 }
 
 models/monsters/pinky/pinky_metal
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 
    	forceOverlays
 	noSelfShadow
@@ -2364,20 +2421,21 @@ models/monsters/pinky/pinky_metal
 	}
 
 	
-	bumpmap	addnormals( models/monsters/pinky/pinky_local.tga, heightmap( models/monsters/pinky/pinky_b.tga, 9 ) )
+	bumpmap	textures/_baked_bump/pinky_local_68d5d80c.png
 	diffusemap	models/monsters/pinky/pinky_d.tga	
-	specularmap	models/monsters/pinky/pinky_s.tga
+	rmaomap	models/monsters/pinky/pinky_rmao.png
 }
 
 
 
 models/monsters/pinky/film
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noselfShadow
 	noShadows
 	translucent
-	bumpmap 		heightmap(models/monsters/pinky/film_b.tga, 4 ) 
-						specularmap		models/monsters/pinky/film_s.tga
+	bumpmap 		textures/_baked_bump/film_b_local_063aa847.png 
+						rmaomap		models/monsters/pinky/film_rmao.png
 
  }
 
@@ -2388,6 +2446,7 @@ models/monsters/cacodemon/cacodemon
 // EXPLANATION: This means there will be three locals maps that need to be combined when it's all thru rendering. 
 // EXPLANATION: You have to comment out each of the renderbumps on cacodemon, because you can't run them both at once.
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	unsmoothedTangents
 	//renderbump  -size 512 512 -aa 2 -colormap models/monsters/cacodemon/cacodemon_foot_local.tga models/monsters/cacodemon/work/cacodemon_hp_foot.lwo
 	renderbump  -size 512 512 -aa 2 -colormap models/monsters/cacodemon/cacodemon_jaw_local.tga models/monsters/cacodemon/work/cacodemon_hp_jaw.lwo
@@ -2419,7 +2478,7 @@ models/monsters/cacodemon/cacodemon
 
 	{
 		blend	bumpmap
-		map	addnormals(models/monsters/cacodemon/cacodemon_local.tga, heightmap(models/monsters/cacodemon/cacodemon_h.tga, 6) )
+		map	textures/_baked_bump/cacodemon_local_218a4ecf.png
 	}
 	{
 		if ( parm7 == 0 )
@@ -2433,11 +2492,12 @@ models/monsters/cacodemon/cacodemon
 		map		models/monsters/cacodemon/cacodemon_d
 	}
 	
-	specularmap	models/monsters/cacodemon/cacodemon_s
+	rmaomap	models/monsters/cacodemon/cacodemon_rmao.png
 }
 
 models/monsters/cacodemon/cacodemon_mouth
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	unsmoothedTangents
 	//renderbump  -size 512 512 -aa 2 -colormap models/monsters/cacodemon/cacodemon_mouth_local.tga models/monsters/cacodemon/work/cacodemon_hp_jaw.lwo
 	noselfshadow
@@ -2466,7 +2526,7 @@ models/monsters/cacodemon/cacodemon_mouth
 	}	
 	{
 		blend	bumpmap
-		map	addnormals(models/monsters/cacodemon/cacodemon_local.tga, heightmap(models/monsters/cacodemon/cacodemon_h.tga, 6) )
+		map	textures/_baked_bump/cacodemon_local_218a4ecf.png
 	}
 	{
 		if ( parm7 == 0 )
@@ -2480,8 +2540,8 @@ models/monsters/cacodemon/cacodemon_mouth
 		map		models/monsters/cacodemon/cacodemon_d
 	}
 	{	
-		blend	specularmap
-		map	models/monsters/cacodemon/cacodemon_s
+		blend	rmaomap
+		map	models/monsters/cacodemon/cacodemon_rmao.png
 	}
 }	
 
@@ -2516,6 +2576,7 @@ models/monsters/cacodemon/cacobrain
 
 models/monsters/cherub/teeth
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noSelfShadow
 	    noshadows
 		clamp
@@ -2529,12 +2590,12 @@ models/monsters/cherub/teeth
 		{
 			if ( parm7 == 0 )
 			blend bumpmap
-			map	   heightmap(models/monsters/cherub/teeth_h.tga , 4 )
+			map	   textures/_baked_bump/teeth_h_local_00c57d3e.png
 		}
 		{
 			if ( parm7 == 0 )
-			blend specularmap
-			map models/monsters/cherub/teeth_s.tga
+			blend rmaomap
+			map models/monsters/cherub/teeth_rmao.png
 		}
         	
 }
@@ -2558,6 +2619,7 @@ models/monsters/cherub/wing
 
 models/monsters/cherub/wingfx
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noselfShadow
 	noShadows
 	translucent
@@ -2566,14 +2628,14 @@ models/monsters/cherub/wingfx
 
 	{       
 			if ( parm7 == 0 )
-      	 blend specularmap
-	 map	models/monsters/cherub/wing_s.tga
+      	 blend rmaomap
+	 map	models/monsters/cherub/wing_rmao.png
 			 
 	}
 	{       
 			if ( parm7 == 0 )
       	 blend bumpmap
-	 map	heightmap(models/monsters/cherub/wing_h.tga, 7 ) 
+	 map	textures/_baked_bump/wing_h_local_38d73f81.png 
 			 
 	}
 	
@@ -2584,6 +2646,7 @@ models/monsters/cherub/wingfx
 
 models/monsters/spectre/dis
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     noselfShadow
 	clamp	
 			{
@@ -2592,8 +2655,8 @@ models/monsters/spectre/dis
 			map models/monsters/spectre/dis.tga
 			alphaTest .5 + 0.5 * sintable [ time * .2  ]
 			}          
-		bumpmap		addnormals(models/characters/male_npc/jumpsuit/jumpsuit_local.tga, heightmap(models/characters/male_npc/jumpsuit/jumpsuit_h.tga, 5 ) )
-		specularmap	models/characters/male_npc/jumpsuit/jumpsuit_s.tga
+		bumpmap		textures/_baked_bump/jumpsuit_local_d03f6e94.png
+		rmaomap	models/characters/male_npc/jumpsuit/jumpsuit_rmao.png
 }
 
 models/monsters/spectre/dis2
@@ -2634,6 +2697,7 @@ models/monsters/spectre/spectre
 
 models/monsters/zombie/zombie02/zombie02
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		//unsmoothedTangents
 		 flesh
@@ -2654,11 +2718,11 @@ models/monsters/zombie/zombie02/zombie02
 
 		{
  		  blend bumpmap
-          map  addnormals(models/characters/male_npc/jumpsuit/jumpsuit_local.tga, heightmap(models/monsters/zombie/zombie02/zombie02_h.tga, 12 ) )
+          map  textures/_baked_bump/jumpsuit_local_f24449f9.png
  		  
      	}
 		
-                  specularmap	models/monsters/zombie/zombie02/zombie02_s.tga
+                  rmaomap	models/monsters/zombie/zombie02/zombie02_rmao.png
 }
 
 
@@ -2666,6 +2730,7 @@ models/monsters/zombie/zombie02/zombie02
 models/monsters/zombie/zombie02/zhead02
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     noselfShadow
 	unsmoothedTangents
 	forceoverlays
@@ -2674,8 +2739,8 @@ models/monsters/zombie/zombie02/zhead02
 	renderbump  -size 512 512 -trace 0.05 -colorMap -aa 2  models/monsters/zombie/zombie02/zhead02_local.tga models/monsters/zombie/zombie02/zhead02_hi.lwo
  	
 	    diffusemap	    models/monsters/zombie/zombie02/zhead02.tga
-		bumpmap		addnormals(models/monsters/zombie/zombie02/zhead02_local.tga, heightmap(models/monsters/zombie/zombie02/zhead02_h.tga, 9 ) )
-	    specularmap  models/monsters/zombie/zombie02/zhead02_s.tga
+		bumpmap		textures/_baked_bump/zhead02_local_2e382d24.png
+	    rmaomap  models/monsters/zombie/zombie02/zhead02_rmao.png
 	
 
 
@@ -2710,6 +2775,7 @@ models/monsters/trite/strand
 models/monsters/trite/trite
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     noselfShadow
 	//unsmoothedTangents
 	flesh
@@ -2728,7 +2794,7 @@ models/monsters/trite/trite
 	forceOverlays	
     diffusemap	    models/monsters/trite/trite.tga
 	bumpmap	    models/monsters/trite/trite_local.tga
-    specularmap     models/monsters/trite/trite_s.tga
+    rmaomap     models/monsters/trite/trite_rmao.png
 	
 
 
@@ -3014,6 +3080,7 @@ models/monsters/spawn/spawn1
 models/gibs/gibmaster
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     noselfShadow
 	unsmoothedTangents
 	nonsolid
@@ -3024,8 +3091,8 @@ models/gibs/gibmaster
 	renderbump  -size 512 512 -trace 0.02 -colorMap -aa 2  models/gibs/gibmaster_local.tga models/gibs/gibmaster_hi.lwo
  	
 	    diffusemap	    models/gibs/gibmaster.tga
-		bumpmap		addnormals(models/gibs/gibmaster_local.tga, heightmap(models/gibs/gibmaster_h.tga, 10 ) )
-		specularmap		models/gibs/gibmaster_s.tga
+		bumpmap		textures/_baked_bump/gibmaster_local_935c29c1.png
+		rmaomap		models/gibs/gibmaster_rmao.png
 
 }
 
@@ -3066,6 +3133,7 @@ models/monsters/ghostskull/ghostskull3emit
 models/monsters/ghostskull/ghostskull3
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 
    	 noselfShadow
 	noShadows
@@ -3078,8 +3146,8 @@ models/monsters/ghostskull/ghostskull3
 
 	diffusemap	    models/monsters/ghostskull/ghostskull3.tga
 	   {
-			blend	 specularmap
-			map	models/monsters/ghostskull/ghostskull3_s.tga
+			blend	 rmaomap
+			map	models/monsters/ghostskull/ghostskull3_rmao.png
 			scroll	time * -.5 , time * 0
 	   }
 	   {
@@ -3123,6 +3191,7 @@ models/monsters/ghostskull/ghostskull
 models/monsters/hellknight/tongue
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     flesh
 	unsmoothedTangents
 	renderbump  -size 128 256 -trace 0.1 -colorMap -aa 2  models/monsters/hellknight/tongue_local.tga models/monsters/hellknight/tongue_hi.lwo
@@ -3148,8 +3217,8 @@ models/monsters/hellknight/tongue
 	}
 	forceOverlays
 	    diffusemap	    models/monsters/hellknight/tongue.tga
-		bumpmap		addnormals(models/monsters/hellknight/tongue_local.tga, heightmap(models/monsters/hellknight/tongue_h.tga, 4 ) )
-		specularmap		models/monsters/hellknight/tongue_s.tga
+		bumpmap		textures/_baked_bump/tongue_local_ae57afab.png
+		rmaomap		models/monsters/hellknight/tongue_rmao.png
 
 }
 
@@ -3158,19 +3227,21 @@ models/monsters/hellknight/tongue
 models/monsters/hellknight/gob2
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     noselfShadow
     noshadows	
 	//twosided
 	translucent
 	               
- 						bumpmap 		heightmap(models/monsters/hellknight/gob2_h.tga, 4 ) 
-						specularmap		models/monsters/hellknight/gob2_s.tga
+ 						bumpmap 		textures/_baked_bump/gob2_h_local_3461961a.png 
+						rmaomap		models/monsters/hellknight/gob2_rmao.png
 
 }
 
 models/monsters/hellknight/gob
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     noselfShadow
     noshadows	
 	//twosided
@@ -3178,11 +3249,11 @@ models/monsters/hellknight/gob
 	               
 		{
 						blend bumpmap 	
-						map heightmap(models/monsters/hellknight/gob_h.tga, 4 ) 
+						map textures/_baked_bump/gob_h_local_fd1c0d6b.png 
 						translate	time * 0 , time * -1
 		}
 
-						specularmap		models/monsters/hellknight/gob_s.tga
+						rmaomap		models/monsters/hellknight/gob_rmao.png
 
 }
 
@@ -3204,6 +3275,7 @@ models/monsters/hellknight/bighellknight
 models/monsters/hellknight/hellknight
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     flesh
 	unsmoothedTangents
 	clamp
@@ -3231,8 +3303,8 @@ models/monsters/hellknight/hellknight
 	}
 	forceOverlays
 	    diffusemap	    models/monsters/hellknight/hellknight.tga
-		bumpmap		addnormals(models/monsters/hellknight/hellknight_local.tga, heightmap(models/monsters/hellknight/hellknight_h.tga, 10 ) )
-		specularmap		models/monsters/hellknight/hellknight_s.tga
+		bumpmap		textures/_baked_bump/hellknight_local_93c90d81.png
+		rmaomap		models/monsters/hellknight/hellknight_rmao.png
 
 }
 
@@ -3341,6 +3413,7 @@ models/monsters/zsecurity/marsec
 models/monsters/zsecurity/zsgogs
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     noselfShadow
 
 	renderbump  -size 256	256 -trace 0.07 -colorMap -aa 2  models/monsters/zsecurity/zsgogs_local.tga models/monsters/zsecurity/zsgogs_hi.lwo
@@ -3354,13 +3427,14 @@ models/monsters/zsecurity/zsgogs
 		}
 	
 						bumpmap		models/monsters/zsecurity/zsgogs_local.tga
-						specularmap		models/monsters/zsecurity/zsgogs_s.tga
+						rmaomap		models/monsters/zsecurity/zsgogs_rmao.png
 
 }
 
 models/monsters/zsecurity/zsgogs2damage
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
  	translucent
 	twosided
 	nonsolid
@@ -3372,9 +3446,9 @@ models/monsters/zsecurity/zsgogs2damage
     		  		 blend	filter
 				     map	models/monsters/zsecurity/zsgogs2damage.tga
 		}
-	bumpmap		addnormals(models/monsters/zsecurity/zsgogs2_local.tga, heightmap(models/monsters/zsecurity/zsgogs2_h.tga,7 ) )
+	bumpmap		textures/_baked_bump/zsgogs2_local_9a6f00ff.png
 	
-	   specularmap  	 models/monsters/zsecurity/zsgogs2damage_s.tga
+	   rmaomap  	 models/monsters/zsecurity/zsgogs2damage_rmao.png
 
 }
 
@@ -3406,6 +3480,7 @@ models/monsters/zsecurity/zsgogs2bloody
 models/monsters/zsecurity/zsgogs2
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
  	translucent
 	twosided
 	nonsolid
@@ -3422,7 +3497,7 @@ models/monsters/zsecurity/zsgogs2
 				     map	models/monsters/zsecurity/zsgogs2.tga
 		}
 		bumpmap		models/monsters/zsecurity/zsgogs2_local.tga	
-	   specularmap  	 models/monsters/zsecurity/zsgogs2_s.tga
+	   rmaomap  	 models/monsters/zsecurity/zsgogs2_rmao.png
 
 	{
 		blend add
@@ -3609,6 +3684,7 @@ models/gibs/sweetmeat
 
 models/gibs/heart
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     noselfShadow
 	flesh
 	clamp
@@ -3616,11 +3692,12 @@ models/gibs/heart
 
         		diffusemap	models/gibs/heart.tga
 				bumpmap		models/gibs/heart_local.tga
-              specularmap	models/gibs/heart_s.tga
+              rmaomap	models/gibs/heart_rmao.png
 }
 
 models/gibs/spine
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     noselfShadow
 	flesh
 	clamp
@@ -3628,7 +3705,7 @@ models/gibs/spine
 
         		diffusemap	models/gibs/spine.tga
 				bumpmap		models/gibs/spine_local.tga
-              specularmap	models/gibs/spine_s.tga
+              rmaomap	models/gibs/spine_rmao.png
 }
 
 
@@ -3636,6 +3713,7 @@ models/gibs/spine
 
 models/monsters/mancubus/mpipe_fx
  {
+	// convert_legacy_spec_to_rmao: spec-v2
 	 noselfShadow
 	{	// burning corpse effect
 		if	parm7			// only when dead
@@ -3672,8 +3750,8 @@ models/monsters/mancubus/mpipe_fx
 	}
 	{
 
-                 	Blend 	specularmap	
-	map		 models/monsters/mancubus/mpipe_s.tga
+                 	Blend 	rmaomap	
+	map		 models/monsters/mancubus/mpipe_rmao.png
 
 	}
 }
@@ -3681,6 +3759,7 @@ models/monsters/mancubus/mpipe_fx
 
 models/monsters/mancubus/mpipe
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noselfShadow
 	renderbump  -size 256 256 -aa 2  models/monsters/mancubus/mpipe_local.tga models/monsters/mancubus/mpipe_hi.lwo
 
@@ -3703,8 +3782,8 @@ models/monsters/mancubus/mpipe
 
 	{
 		 if ( parm7 == 0 )
-                 Blend 	specularmap	
-		 map		 models/monsters/mancubus/mpipe_s.tga
+                 Blend 	rmaomap	
+		 map		 models/monsters/mancubus/mpipe_rmao.png
 
 	}
 
@@ -3714,6 +3793,7 @@ models/monsters/mancubus/mpipe
 
 models/monsters/zombie/zombie01/zback01
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 
 	noShadows
 	nonsolid
@@ -3738,7 +3818,7 @@ models/monsters/zombie/zombie01/zback01
       	 blend	filter
 	 map	models/monsters/zombie/zombie01/zback01.tga
 	}
-	 specularmap models/monsters/zombie/zombie01/zback01_s.tga
+	 rmaomap models/monsters/zombie/zombie01/zback01_rmao.png
 
  }
 
@@ -3826,6 +3906,7 @@ models/monsters/zombie/zombie01/eyes/blue
 models/gibs/brain
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     noselfShadow
 	flesh
 	nonsolid
@@ -3850,7 +3931,7 @@ models/gibs/brain
 	    } 	
 
 				bumpmap		models/gibs/brain_local.tga
-                specularmap	models/gibs/brain_s.tga
+                rmaomap	models/gibs/brain_rmao.png
 
 }
 
@@ -4073,6 +4154,7 @@ models/monsters/zombie/zombie01/zlarms02
 
 models/monsters/zombie/zombie01/zarms01
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		forceoverlays
 		flesh
@@ -4090,12 +4172,13 @@ models/monsters/zombie/zombie01/zarms01
 	renderbump  -size 512 512 -aa 2  models/monsters/zombie/zombie01/zarms01_local.tga models/monsters/zombie/zombie01/zarms01_hi.lwo
 
         	diffusemap	models/monsters/zombie/zombie01/zarms01.tga
-	bumpmap		addnormals(models/monsters/zombie/zombie01/zarms01_local.tga, heightmap(models/monsters/zombie/zombie01/zarms01_h.tga, 5 ) )
-                  specularmap	models/monsters/zombie/zombie01/zarms01_s.tga
+	bumpmap		textures/_baked_bump/zarms01_local_1534db6b.png
+                  rmaomap	models/monsters/zombie/zombie01/zarms01_rmao.png
 }
 
 models/monsters/zombie/zombie01/zarms01b
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		flesh
 		clamp
@@ -4112,12 +4195,13 @@ models/monsters/zombie/zombie01/zarms01b
 	renderbump  -size 512 512 -aa 2  models/monsters/zombie/zombie01/zarms01_local.tga models/monsters/zombie/zombie01/zarms01_hi.lwo
 
         	diffusemap	models/monsters/zombie/zombie01/zarms01b.tga
-	bumpmap		addnormals(models/monsters/zombie/zombie01/zarms01_local.tga, heightmap(models/monsters/zombie/zombie01/zarms01_h.tga, 5 ) )
-                  specularmap	models/monsters/zombie/zombie01/zarms01_s.tga
+	bumpmap		textures/_baked_bump/zarms01_local_1534db6b.png
+                  rmaomap	models/monsters/zombie/zombie01/zarms01_rmao.png
 }
 
 models/monsters/zombie/zombie01/zrarms01
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		flesh
 		clamp
@@ -4134,12 +4218,13 @@ models/monsters/zombie/zombie01/zrarms01
 	renderbump  -size 512 512 -aa 2  models/monsters/zombie/zombie01/zarms01_local.tga models/monsters/zombie/zombie01/zarms01_hi.lwo
 
         	diffusemap	models/monsters/zombie/zombie01/zarms01.tga
-	bumpmap		addnormals(models/monsters/zombie/zombie01/zarms01_local.tga, heightmap(models/monsters/zombie/zombie01/zarms01_h.tga, 5 ) )
-                  specularmap	models/monsters/zombie/zombie01/zarms01_s.tga
+	bumpmap		textures/_baked_bump/zarms01_local_1534db6b.png
+                  rmaomap	models/monsters/zombie/zombie01/zarms01_rmao.png
 }
 
 models/monsters/zombie/zombie01/zlarms01
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		flesh
 		clamp
@@ -4156,8 +4241,8 @@ models/monsters/zombie/zombie01/zlarms01
 	renderbump  -size 512 512 -aa 2  models/monsters/zombie/zombie01/zarms01_local.tga models/monsters/zombie/zombie01/zarms01_hi.lwo
 
         	diffusemap	models/monsters/zombie/zombie01/zarms01.tga
-	bumpmap		addnormals(models/monsters/zombie/zombie01/zarms01_local.tga, heightmap(models/monsters/zombie/zombie01/zarms01_h.tga, 5 ) )
-                  specularmap	models/monsters/zombie/zombie01/zarms01_s.tga
+	bumpmap		textures/_baked_bump/zarms01_local_1534db6b.png
+                  rmaomap	models/monsters/zombie/zombie01/zarms01_rmao.png
 }
 
 
@@ -4210,6 +4295,7 @@ models/monsters/zombie/zombie01/ztorso02
 
 models/monsters/zombie/zombie01/ztorso01
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		forceoverlays
 		flesh
@@ -4227,13 +4313,14 @@ models/monsters/zombie/zombie01/ztorso01
 	renderbump  -size 512 512 -aa 2  models/monsters/zombie/zombie01/ztorso01_local.tga models/monsters/zombie/zombie01/ztorso01_hi.lwo
 
         	diffusemap	models/monsters/zombie/zombie01/ztorso01.tga
-	bumpmap		addnormals(models/monsters/zombie/zombie01/ztorso01_local.tga, heightmap(models/monsters/zombie/zombie01/ztorso01_h.tga, 5 ) )
-                  specularmap	models/monsters/zombie/zombie01/ztorso01_s.tga
+	bumpmap		textures/_baked_bump/ztorso01_local_f7fbd2a9.png
+                  rmaomap	models/monsters/zombie/zombie01/ztorso01_rmao.png
 }
 
 
 models/monsters/zombie/zombie01/ztorso01b
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		flesh
 		clamp
@@ -4250,13 +4337,14 @@ models/monsters/zombie/zombie01/ztorso01b
 	renderbump  -size 512 512 -aa 2  models/monsters/zombie/zombie01/ztorso01_local.tga models/monsters/zombie/zombie01/ztorso01_hi.lwo
 
         	diffusemap	models/monsters/zombie/zombie01/ztorso01b.tga
-	bumpmap		addnormals(models/monsters/zombie/zombie01/ztorso01_local.tga, heightmap(models/monsters/zombie/zombie01/ztorso01b_h.tga, 5 ) )
-                  specularmap	models/monsters/zombie/zombie01/ztorso01b_s.tga
+	bumpmap		textures/_baked_bump/ztorso01_local_651be068.png
+                  rmaomap	models/monsters/zombie/zombie01/ztorso01b_rmao.png
 }
 
 
 models/monsters/zombie/zombie01/zhead03
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		forceoverlays
 		flesh
@@ -4274,12 +4362,13 @@ models/monsters/zombie/zombie01/zhead03
 	renderbump  -size 512 512 -aa 2  models/monsters/zombie/zombie01/zhead03_local.tga models/monsters/zombie/zombie01/zhead03_hi.lwo
 
         	diffusemap	models/monsters/zombie/zombie01/zhead03.tga
-	bumpmap		addnormals(models/monsters/zombie/zombie01/zhead03_local.tga, heightmap(models/monsters/zombie/zombie01/zhead03_h.tga, 9 ) )
-                  specularmap	models/monsters/zombie/zombie01/zhead03_s.tga
+	bumpmap		textures/_baked_bump/zhead03_local_3f9dc742.png
+                  rmaomap	models/monsters/zombie/zombie01/zhead03_rmao.png
 }
 
 models/monsters/zombie/zombie01/zhead02
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		forceoverlays
 		flesh
@@ -4297,12 +4386,13 @@ models/monsters/zombie/zombie01/zhead02
 	renderbump  -size 512 512 -aa 2  models/monsters/zombie/zombie01/zhead02_local.tga models/monsters/zombie/zombie01/zhead02_hi.lwo
 
         	diffusemap	models/monsters/zombie/zombie01/zhead02.tga
-	bumpmap		addnormals(models/monsters/zombie/zombie01/zhead02_local.tga, heightmap(models/monsters/zombie/zombie01/zhead02_h.tga, 3 ) )
-                  specularmap	models/monsters/zombie/zombie01/zhead02_s.tga
+	bumpmap		textures/_baked_bump/zhead02_local_db6d1129.png
+                  rmaomap	models/monsters/zombie/zombie01/zhead02_rmao.png
 }
 
 models/monsters/zombie/zombie01/zhead02b
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		flesh
 		clamp
@@ -4319,13 +4409,14 @@ models/monsters/zombie/zombie01/zhead02b
 	renderbump  -size 512 512 -aa 2  models/monsters/zombie/zombie01/zhead02_local.tga models/monsters/zombie/zombie01/zhead02_hi.lwo
 
         	diffusemap	models/monsters/zombie/zombie01/zhead02b.tga
-	bumpmap		addnormals(models/monsters/zombie/zombie01/zhead02_local.tga, heightmap(models/monsters/zombie/zombie01/zhead02b_h.tga, 3 ) )
-                  specularmap	models/monsters/zombie/zombie01/zhead02b_s.tga
+	bumpmap		textures/_baked_bump/zhead02_local_238c65f3.png
+                  rmaomap	models/monsters/zombie/zombie01/zhead02b_rmao.png
 }
 
 
 models/monsters/zombie/zombie01/zlegs01
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		forceoverlays
 		flesh
@@ -4344,13 +4435,14 @@ models/monsters/zombie/zombie01/zlegs01
 
 
 	diffusemap	models/monsters/zombie/zombie01/zlegs01.tga
-	bumpmap		addnormals(models/monsters/zombie/zombie01/zlegs01_local.tga, heightmap(models/monsters/zombie/zombie01/zlegs01_h.tga, 5 ) )
-                  specularmap	models/monsters/zombie/zombie01/zlegs01_s.tga
+	bumpmap		textures/_baked_bump/zlegs01_local_fda3d8a7.png
+                  rmaomap	models/monsters/zombie/zombie01/zlegs01_rmao.png
 }
 
 
 models/monsters/zombie/zombie01/zlegs01b
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		flesh
 		clamp
@@ -4368,8 +4460,8 @@ models/monsters/zombie/zombie01/zlegs01b
 
 
 	diffusemap	models/monsters/zombie/zombie01/zlegs01b.tga
-	bumpmap		addnormals(models/monsters/zombie/zombie01/zlegs01_local.tga, heightmap(models/monsters/zombie/zombie01/zlegs01_h.tga, 5 ) )
-                  specularmap	models/monsters/zombie/zombie01/zlegs01b_s.tga
+	bumpmap		textures/_baked_bump/zlegs01_local_fda3d8a7.png
+                  rmaomap	models/monsters/zombie/zombie01/zlegs01b_rmao.png
 }
 
 models/monsters/zombie/zombie01/zjaw01
@@ -4393,6 +4485,7 @@ models/monsters/zombie/zombie01/zjaw01
 
 models/monsters/zombie/zombie01/zhead01
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		flesh
 		clamp
@@ -4412,8 +4505,8 @@ models/monsters/zombie/zombie01/zhead01
 
 
         	diffusemap	models/monsters/zombie/zombie01/zhead01.tga
-	bumpmap		addnormals(models/monsters/zombie/zombie01/zhead01_local.tga, heightmap(models/monsters/zombie/zombie01/zhead01_h.tga, 5 ) )
-                  specularmap	models/monsters/zombie/zombie01/zhead01_s.tga
+	bumpmap		textures/_baked_bump/zhead01_local_b8c6c6f6.png
+                  rmaomap	models/monsters/zombie/zombie01/zhead01_rmao.png
 }
 
 
@@ -4438,6 +4531,7 @@ models/gibs/meat_strand
 
 models/monsters/sentry/adriansentry
 {
+	// convert_legacy_spec_to_rmao: bump-v2
         noselfShadow
 		ricochet
 		clamp
@@ -4465,7 +4559,7 @@ models/monsters/sentry/adriansentry
 	}
 
         diffusemap	models/monsters/sentry/adriansentry_d.tga
-		bumpmap		addnormals( models/monsters/sentry/sentry_local.tga, heightmap( models/monsters/sentry/adriansentry_h.tga, 3 ) )
+		bumpmap		textures/_baked_bump/sentry_local_e2e136d9.png
         specularmap	models/monsters/sentry/adriansentry_s.tga
 }
 
@@ -4473,6 +4567,7 @@ models/monsters/sentry/adriansentry
 
 models/monsters/sentry/spiston_d
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 
 	noShadows
 	{
@@ -4487,7 +4582,7 @@ models/monsters/sentry/spiston_d
 	 alphaTest 0.5
 	}
 
-	specularmap	models/monsters/sentry/spiston_s.tga
+	rmaomap	models/monsters/sentry/spiston_rmao.png
         
 
  }
@@ -4495,6 +4590,7 @@ models/monsters/sentry/spiston_d
 
 models/monsters/sentry/sflap_d
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 
 	noShadows
 
@@ -4508,7 +4604,7 @@ models/monsters/sentry/sflap_d
 	 alphaTest 0.5
 	}
 
-	specularmap	models/monsters/sentry/sflap_s.tga
+	rmaomap	models/monsters/sentry/sflap_rmao.png
        	
 
  }
@@ -4518,6 +4614,7 @@ models/monsters/sentry/sflap_d
 
 models/monsters/zombie/fatty/bloodyfatty
 {
+	// convert_legacy_spec_to_rmao: bump-v2
      flesh
 	clamp
 
@@ -4533,7 +4630,7 @@ models/monsters/zombie/fatty/bloodyfatty
 
 
         	diffusemap	models/monsters/zombie/fatty/bloodyfatty_d.tga
-		bumpmap		addnormals( models/monsters/zombie/fatty/fatty_local.tga, heightmap( models/monsters/zombie/fatty/fatty_h.tga, 7 ) )
+		bumpmap		textures/_baked_bump/fatty_local_aa7d9117.png
         specularmap	models/monsters/zombie/fatty/bloodyfatty_s.tga
 }
 
@@ -4573,6 +4670,7 @@ models/monsters/lost/lost_fx
 
 models/monsters/lost/lost_teeth
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noSelfShadow
 	noshadows
 	twoSided
@@ -4582,13 +4680,14 @@ models/monsters/lost/lost_teeth
 			 alphaTest 0.5
 		}	
 
-		bumpmap	   heightmap(models/monsters/lost/lost_teeth_b.tga , 4 )
-		specularmap models/monsters/lost/lost_teeth_s.tga
+		bumpmap	   textures/_baked_bump/lost_teeth_b_local_2c967081.png
+		rmaomap models/monsters/lost/lost_teeth_rmao.png
         	
 }
 
 models/monsters/pinky/teeth
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noSelfShadow
 	twoSided
 		
@@ -4621,8 +4720,8 @@ models/monsters/pinky/teeth
 		alphaTest 0.5
 	}
 
-	bumpmap	   heightmap(models/monsters/pinky/teeth_b.tga , 6 )
-	specularmap models/monsters/pinky/teeth_s.tga
+	bumpmap	   textures/_baked_bump/teeth_b_local_fee044a8.png
+	rmaomap models/monsters/pinky/teeth_rmao.png
         	
 }
 
@@ -4791,6 +4890,7 @@ models/monsters/zombie/zombie01
 
 models/monsters/zombie/boney/adrianboney01
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
        noSelfShadow
 		unsmoothedTangents
 		flesh
@@ -4810,13 +4910,14 @@ models/monsters/zombie/boney/adrianboney01
 
 		{
  		  blend bumpmap
-          map  addnormals(models/monsters/zombie/boney/a_boney_localhell02.tga, heightmap(models/monsters/zombie/boney/a_boney_bhell01.tga, 6 ) )
+          map  textures/_baked_bump/a_boney_bhell01_local_829a5138.png
      	}
-		specularmap	models/monsters/zombie/boney/a_boney_shell01.tga
+		rmaomap	models/monsters/zombie/boney/a_boney_shell01_rmao.png
 }
 
 models/monsters/zombie/boney/adrianboney02
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
        noSelfShadow
 		unsmoothedTangents
 		flesh
@@ -4836,9 +4937,9 @@ models/monsters/zombie/boney/adrianboney02
 
 		{
  		  blend bumpmap
-          map  addnormals(models/monsters/zombie/boney/boney_local.tga, heightmap(models/monsters/zombie/boney/a_boney_bhell02.tga, 3 ) )
+          map  textures/_baked_bump/boney_local_31581757.png
      	}
-		specularmap	models/monsters/zombie/boney/a_boney_shell02.tga
+		rmaomap	models/monsters/zombie/boney/a_boney_shell02_rmao.png
 }
 
 models/monsters/hellknight/a_hk_cutter
@@ -4879,6 +4980,7 @@ models/monsters/hellknight/a_hk_cutter
 models/monsters/hellknight/a_hk_branded
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     flesh
 	unsmoothedTangents
 	noselfShadow
@@ -4906,14 +5008,15 @@ models/monsters/hellknight/a_hk_branded
 	}
 	forceOverlays
 	    diffusemap	    models/monsters/hellknight/a_hk_branded_02b.tga
-		bumpmap		addnormals(models/monsters/hellknight/hellknight_local.tga, heightmap(models/monsters/hellknight/a_hk_branded_b01.tga, 10 ) )
-		specularmap	      models/monsters/hellknight/a_hk_branded_s02b.tga
+		bumpmap		textures/_baked_bump/hellknight_local_3a73b3d9.png
+		rmaomap	      models/monsters/hellknight/a_hk_branded_s02b_rmao.png
 
 
 }
 
 models/monsters/imp/a_hellimp
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	unsmoothedTangents
 	//noselfshadow
 	flesh
@@ -4940,9 +5043,9 @@ models/monsters/imp/a_hellimp
 		alphaTest 0.3 * (time - parm7)
 	}
 	forceOverlays	
-	bumpmap	      addnormals(models/monsters/imp/imp_local.tga, heightmap(models/monsters/imp/a_imp_b08a, 10 ) )
+	bumpmap	      textures/_baked_bump/imp_local_d1e906f5.png
 	diffusemap        models/monsters/imp/a_imp_d08a
-      specularmap	      models/monsters/imp/a_imp_s08a
+      rmaomap	      models/monsters/imp/a_imp_s08a_rmao.png
 
 	
 }	

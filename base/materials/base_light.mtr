@@ -38,12 +38,13 @@ textures/base_door/doorlight
 
 textures/base_door/doorlightcav
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		1.2
  	//noShadows
 	qer_editorimage	textures/base_door/doorlightcav.tga
 	bumpmap		textures/base_door/doorlightcav_local.tga
        	diffusemap	textures/base_door/doorlightcav_d.tga
-	specularmap	textures/base_door/doorlightcav_s.tga
+	rmaomap	textures/base_door/doorlightcav_rmao.png
 	{
 		blend 	add
 		map		textures/base_door/doorlightcav_yel_add.tga
@@ -93,11 +94,12 @@ textures/base_light/gottubelight2
 
 textures/base_light/striplight3
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2.5
 	qer_editorimage		textures/base_light/striplight3.tga
 	bumpmap			textures/base_light/striplight3_local.tga
 	diffusemap		textures/base_light/striplight3_d.tga
-	specularmap		textures/base_light/striplight3_s.tga
+	rmaomap		textures/base_light/striplight3_rmao.png
 	{
 		blend		add
 		map			textures/base_light/striplight3_add.tga
@@ -109,12 +111,13 @@ textures/base_light/striplight3
 
 textures/base_light/striplight3noshadow
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2.5
 	noShadows
 	qer_editorimage		textures/base_light/striplight3.tga
 	bumpmap			textures/base_light/striplight3_local.tga
 	diffusemap		textures/base_light/striplight3_d.tga
-	specularmap		textures/base_light/striplight3_s.tga
+	rmaomap		textures/base_light/striplight3_rmao.png
 	{
 		blend		add
 		map			textures/base_light/striplight3_add.tga
@@ -126,11 +129,12 @@ textures/base_light/striplight3noshadow
 
 textures/base_light/striplight3_cave_group1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2.5
 	qer_editorimage		textures/base_light/striplight3.tga
 	bumpmap			textures/base_light/striplight3_local.tga
 	diffusemap		textures/base_light/striplight3_d.tga
-	specularmap		textures/base_light/striplight3_s.tga
+	rmaomap		textures/base_light/striplight3_rmao.png
 	{
 		blend		add
 		map			textures/base_light/striplight3_add.tga
@@ -142,11 +146,12 @@ textures/base_light/striplight3_cave_group1
 
 textures/base_light/striplight3_cave_group2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2.5
 	qer_editorimage		textures/base_light/striplight3.tga
 	bumpmap			textures/base_light/striplight3_local.tga
 	diffusemap		textures/base_light/striplight3_d.tga
-	specularmap		textures/base_light/striplight3_s.tga
+	rmaomap		textures/base_light/striplight3_rmao.png
 	{
 		blend		add
 		map			textures/base_light/striplight3_add.tga
@@ -158,11 +163,12 @@ textures/base_light/striplight3_cave_group2
 
 textures/base_light/striplight3_cave_group3
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2.5
 	qer_editorimage		textures/base_light/striplight3.tga
 	bumpmap			textures/base_light/striplight3_local.tga
 	diffusemap		textures/base_light/striplight3_d.tga
-	specularmap		textures/base_light/striplight3_s.tga
+	rmaomap		textures/base_light/striplight3_rmao.png
 	{
 		blend		add
 		map			textures/base_light/striplight3_add.tga
@@ -174,11 +180,12 @@ textures/base_light/striplight3_cave_group3
 
 textures/base_light/striplight3_delta1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2.5
 	qer_editorimage	textures/base_light/striplight3_delta1.tga
 	bumpmap		textures/base_light/striplight3_local.tga
 	diffusemap		textures/base_light/striplight3_d.tga
-	specularmap		textures/base_light/striplight3_s.tga
+	rmaomap		textures/base_light/striplight3_rmao.png
 	{
 		blend		add
 		map			textures/base_light/striplight3_add.tga
@@ -190,11 +197,12 @@ textures/base_light/striplight3_delta1
 
 textures/base_light/striplight3_delta1b
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2.5
 	qer_editorimage	textures/base_light/striplight3_delta1.tga
 	bumpmap		textures/base_light/striplight3_local.tga
 	diffusemap		textures/base_light/striplight3_d.tga
-	specularmap		textures/base_light/striplight3_s.tga
+	rmaomap		textures/base_light/striplight3_rmao.png
 	{
 		blend		add
 		map		textures/base_light/striplight3_add.tga
@@ -206,6 +214,7 @@ textures/base_light/striplight3_delta1b
 
 textures/base_light/striplight3_break
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	emissive		1.5
 	qer_editorimage	textures/base_light/striplight3_break.tga
 
@@ -218,8 +227,8 @@ textures/base_light/striplight3_break
 		map		textures/base_light/striplight3_d.tga
 	}
 	{if ( parm7 == 0 )
-		blend		specularmap
-		map		textures/base_light/striplight3_s.tga
+		blend		rmaomap
+		map		textures/base_light/striplight3_rmao.png
 	}
 	{if ( parm7 == 0 )
 		blend		gl_one,gl_one
@@ -231,15 +240,15 @@ textures/base_light/striplight3_break
 
 	{if ( parm7 != 0 )
 		blend		bumpmap
-		map		addnormals (textures/base_light/striplight3_local.tga, heightmap (textures/base_light/striplight3break_bmp.tga, 4) )
+		map		textures/_baked_bump/striplight3_local_47f6181a.png
 	}
 	{if ( parm7 != 0 )
 		blend		diffusemap
 		map		textures/base_light/striplight3break_d.tga
 	}
 	{if ( parm7 != 0 )
-		blend		specularmap
-		map		textures/base_light/striplight3break_s.tga
+		blend		rmaomap
+		map		textures/base_light/striplight3break_rmao.png
 	}
 	{if ( parm7 != 0 )
 		blend		gl_one,gl_one
@@ -252,10 +261,11 @@ textures/base_light/striplight3_break
 
 textures/base_light/striplight3_broken
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/base_light/striplight3.tga
-	bumpmap			addnormals (textures/base_light/striplight3_local.tga, heightmap (textures/base_light/striplight6break_b.tga, 2))
+	bumpmap			textures/_baked_bump/striplight3_local_cc828989.png
 	diffusemap		textures/base_light/striplight3break_d.tga
-	specularmap		textures/base_light/striplight3break_s.tga
+	rmaomap		textures/base_light/striplight3break_rmao.png
 
 }
 
@@ -276,11 +286,12 @@ textures/base_light/lampgrill
 
 textures/base_light/striplight_ed
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2.5
 	qer_editorimage	textures/base_light/striplight_ed.tga
 	bumpmap		textures/base_light/striplight_local.tga
 	diffusemap		textures/base_light/striplightdif.tga
-	specularmap		textures/base_light/striplightspec.tga
+	rmaomap		textures/base_light/striplightspec_rmao.png
 	{
 		blend		gl_one,gl_one
 		map			textures/base_light/striplightadd.tga
@@ -292,11 +303,12 @@ textures/base_light/striplight_ed
 
 textures/base_light/striplight_ed_noflare
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2.5
 	qer_editorimage	textures/base_light/striplight_ed_noflare.tga
 	bumpmap		textures/base_light/striplight_local.tga
 	diffusemap		textures/base_light/striplightdif.tga
-	specularmap		textures/base_light/striplightspec.tga
+	rmaomap		textures/base_light/striplightspec_rmao.png
 	{
 		blend gl_one,gl_one
 		map textures/base_light/striplightadd.tga
@@ -308,11 +320,12 @@ textures/base_light/striplight_ed_noflare
 
 textures/base_light/striplight2_ed
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		1.5
 	qer_editorimage		textures/base_light/striplight2_ed.tga
 	bumpmap			textures/base_light/striplight2_local.tga
 	diffusemap		textures/base_light/striplight2dif.tga
-	specularmap		textures/base_light/striplight2spec.tga
+	rmaomap		textures/base_light/striplight2spec_rmao.png
 	{
 		blend		gl_one,gl_one
 		map		textures/base_light/striplight2add.tga
@@ -324,6 +337,7 @@ textures/base_light/striplight2_ed
 
 textures/base_light/striplight2_break
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	emissive		1.5
 	sort 2
 	qer_editorimage	textures/base_light/striplight2_break.tga
@@ -337,8 +351,8 @@ textures/base_light/striplight2_break
 		map		textures/base_light/striplight2break_d.tga
 	}
 	{if ( parm7 == 0 )
-		blend		specularmap
-		map		textures/base_light/striplight2spec.tga
+		blend		rmaomap
+		map		textures/base_light/striplight2spec_rmao.png
 	}
 	{if ( parm7 == 0 )
 		blend		gl_one,gl_one
@@ -350,15 +364,15 @@ textures/base_light/striplight2_break
 
 	{if ( parm7 != 0 )
 		blend		bumpmap
-		map		addnormals (textures/base_light/striplight2_local.tga, heightmap (textures/base_light/striplight2_brokenbmp.tga, 4) )
+		map		textures/_baked_bump/striplight2_local_02ab7d4e.png
 	}
 	{if ( parm7 != 0 )
 		blend		diffusemap
 		map		textures/base_light/striplight2dif2.tga
 	}
 	{if ( parm7 != 0 )
-		blend		specularmap
-		map		textures/base_light/striplight2spec2.tga
+		blend		rmaomap
+		map		textures/base_light/striplight2spec2_rmao.png
 	}
 	{if ( parm7 != 0 )
 		blend		gl_one,gl_one
@@ -371,12 +385,13 @@ textures/base_light/striplight2_break
 
 textures/base_light/striplight2_ed_noshadow
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		1.5
 	noshadows
 	qer_editorimage		textures/base_light/striplight2_ed_noshadow.tga
 	bumpmap			textures/base_light/striplight2_local.tga
 	diffusemap		textures/base_light/striplight2dif.tga
-	specularmap		textures/base_light/striplight2spec.tga
+	rmaomap		textures/base_light/striplight2spec_rmao.png
 	{
 		blend		gl_one,gl_one
 		map		textures/base_light/striplight2add.tga
@@ -388,12 +403,13 @@ textures/base_light/striplight2_ed_noshadow
 
 textures/base_light/striplight2a_ed_noshadow
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		1.5
 	noshadows
 	qer_editorimage		textures/base_light/striplight2a2_ed_noshadow.tga
 	bumpmap			textures/base_light/striplight2_local.tga
 	diffusemap		textures/base_light/striplight2adif.tga
-	specularmap		textures/base_light/striplight2spec.tga
+	rmaomap		textures/base_light/striplight2spec_rmao.png
 	{
 		blend		gl_one,gl_one
 		map		textures/base_light/striplight2a2add.tga
@@ -405,11 +421,12 @@ textures/base_light/striplight2a_ed_noshadow
 
 textures/base_light/striplight2a2_ed
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		1.5
 	qer_editorimage		textures/base_light/striplight2a2_ed.tga
 	bumpmap			textures/base_light/striplight2_local.tga
 	diffusemap		textures/base_light/striplight2adif.tga
-	specularmap		textures/base_light/striplight2spec.tga
+	rmaomap		textures/base_light/striplight2spec_rmao.png
 	{
 		blend 		gl_one, gl_one
 		map 		textures/base_light/striplight2a2add.tga
@@ -421,11 +438,12 @@ textures/base_light/striplight2a2_ed
 
 textures/base_light/striplight2a_ed
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		1.5
 	qer_editorimage		textures/base_light/striplight2a_ed.tga
 	bumpmap			textures/base_light/striplight2_local.tga
 	diffusemap		textures/base_light/striplight2adif.tga
-	specularmap		textures/base_light/striplight2spec.tga
+	rmaomap		textures/base_light/striplight2spec_rmao.png
 	{
 		blend 		gl_one, gl_one
 		map 		textures/base_light/striplight2aadd.tga
@@ -438,11 +456,12 @@ textures/base_light/striplight2a_ed
 
 textures/base_light/striplight2b_ed
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		1.5
 	qer_editorimage		textures/base_light/striplight2b_ed.tga
 	bumpmap			textures/base_light/striplight2_local.tga
 	diffusemap		textures/base_light/striplight2bdif.tga
-	specularmap		textures/base_light/striplight2spec.tga
+	rmaomap		textures/base_light/striplight2spec_rmao.png
 	{
 		blend		gl_one,gl_one
 		map		textures/base_light/striplight2badd.tga
@@ -455,11 +474,12 @@ textures/base_light/striplight2b_ed
 
 textures/base_light/striplight5a_ed
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	emissive		1.5
 	qer_editorimage		textures/base_light/striplight5a_ed.tga
-	bumpmap			addnormals (textures/base_light/striplight2_local.tga, heightmap (textures/base_light/striplight5a_b.tga, 3))
+	bumpmap			textures/_baked_bump/striplight2_local_792a4afc.png
 	diffusemap		textures/base_light/striplight5a_d.tga
-	specularmap		textures/base_light/striplight5a_s.tga
+	rmaomap		textures/base_light/striplight5a_rmao.png
 	{
 		blend 		gl_one, gl_one
 		map 		textures/base_light/striplight5aadd.tga
@@ -471,11 +491,12 @@ textures/base_light/striplight5a_ed
 
 textures/base_light/striplight6_ed
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	emissive		1.5
 	qer_editorimage		textures/base_light/striplight6_ed.tga
-	bumpmap			addnormals (textures/base_light/striplight2_local.tga, heightmap (textures/base_light/striplight5a_b.tga, 2))
+	bumpmap			textures/_baked_bump/striplight2_local_2c4087e3.png
 	diffusemap		textures/base_light/striplight6_d.tga
-	specularmap		textures/base_light/striplight5a_s.tga
+	rmaomap		textures/base_light/striplight5a_rmao.png
 	{
 		blend 		gl_one, gl_one
 		map 		textures/base_light/striplight6add.tga
@@ -487,6 +508,7 @@ textures/base_light/striplight6_ed
 
 textures/base_light/striplight6_break
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	emissive		1.5
 
 	qer_editorimage	textures/base_light/striplight6_break.tga
@@ -500,8 +522,8 @@ textures/base_light/striplight6_break
 		map		textures/base_light/striplight6_d.tga
 	}
 	{if ( parm7 == 0 )
-		blend		specularmap
-		map		textures/base_light/striplight5a_s.tga
+		blend		rmaomap
+		map		textures/base_light/striplight5a_rmao.png
 	}
 	{if ( parm7 == 0 )
 		blend		gl_one,gl_one
@@ -513,15 +535,15 @@ textures/base_light/striplight6_break
 
 	{if ( parm7 != 0 )
 		blend		bumpmap
-		map		addnormals (textures/base_light/striplight2_local.tga, heightmap (textures/base_light/striplight6break_b.tga, 2) )
+		map		textures/_baked_bump/striplight2_local_c7175af1.png
 	}
 	{if ( parm7 != 0 )
 		blend		diffusemap
 		map		textures/base_light/striplight6break_d.tga
 	}
 	{if ( parm7 != 0 )
-		blend		specularmap
-		map		textures/base_light/striplight6break_s.tga
+		blend		rmaomap
+		map		textures/base_light/striplight6break_rmao.png
 	}
 	{if ( parm7 != 0 )
 		blend		gl_one,gl_one
@@ -534,16 +556,18 @@ textures/base_light/striplight6_break
 
 textures/base_light/striplight6_broken
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/base_light/striplight6_break.tga
-	bumpmap			addnormals (textures/base_light/striplight2_local.tga, heightmap (textures/base_light/striplight6break_b.tga, 2))
+	bumpmap			textures/_baked_bump/striplight2_local_c7175af1.png
 	diffusemap		textures/base_light/striplight6break_d.tga
-	specularmap		textures/base_light/striplight6break_s.tga
+	rmaomap		textures/base_light/striplight6break_rmao.png
 
 }
 
 
 textures/base_light/bluetex4a_ed
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2.5
 	qer_editorimage	textures/base_light/bluetex4a_ed.tga
 	bumpmap		textures/base_light/bluetex4a_local.tga
@@ -556,12 +580,13 @@ textures/base_light/bluetex4a_ed
 		green		parm1
 		blue		parm2
 	}
-	specularmap		textures/base_light/bluetex4aspec.tga
+	rmaomap		textures/base_light/bluetex4aspec_rmao.png
 }
 
 
 textures/base_light/bluetex4b_ed
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		1.5
 	qer_editorimage	textures/base_light/bluetex4b_ed.tga
 	bumpmap		textures/base_light/bluetex4b_local.tga
@@ -573,11 +598,12 @@ textures/base_light/bluetex4b_ed
 		green		parm1 * 2
 		blue		parm2 * 2
 	}
-	specularmap		textures/base_light/bluetex4bspec.tga
+	rmaomap		textures/base_light/bluetex4bspec_rmao.png
 }
 
 textures/base_light/bluetex4b_mb
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		1.5
 	noshadows
 	qer_editorimage		textures/base_light/bluetex4b_ed.tga
@@ -590,7 +616,7 @@ textures/base_light/bluetex4b_mb
 		green		parm1 * 2
 		blue		parm2 * 2
 	}
-	specularmap		textures/base_light/bluetex4bspec.tga
+	rmaomap		textures/base_light/bluetex4bspec_rmao.png
 }
 
 textures/base_light/smrdlt
@@ -665,12 +691,13 @@ textures/base_light/testglow
 
 textures/base_light/bulb03
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2
 	noshadows
 	qer_editorimage textures/base_light/bulb03.tga
 
 	diffusemap	textures/base_light/bulb_d.tga
-	specularmap	textures/base_light/bulb_s.tga
+	rmaomap	textures/base_light/bulb_rmao.png
         bumpmap	        textures/base_light/bulb_local.tga
 	{
 		blend gl_one,gl_one
@@ -682,12 +709,13 @@ textures/base_light/bulb03
 
 textures/base_light/bulb02
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2
 	noshadows
 	qer_editorimage textures/base_light/bulb02.tga
 
 	diffusemap	textures/base_light/bulb_d.tga
-	specularmap	textures/base_light/bulb_s.tga
+	rmaomap	textures/base_light/bulb_rmao.png
         bumpmap	        textures/base_light/bulb_local.tga
 	{
 		blend gl_one,gl_one
@@ -699,23 +727,25 @@ textures/base_light/bulb02
 
 textures/base_light/bulb02_static
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noshadows
 	qer_editorimage textures/base_light/bulb02.tga
 
 	diffusemap	textures/base_light/bulb_d.tga
-	specularmap	textures/base_light/bulb_s.tga
+	rmaomap	textures/base_light/bulb_rmao.png
         bumpmap	        textures/base_light/bulb_local.tga
 
 }
 
 textures/base_light/bulb_on
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		1.5
 	noshadows
 	qer_editorimage textures/base_light/bulb_on.tga
 
 	diffusemap	textures/base_light/bulb_d.tga
-	specularmap	textures/base_light/bulb_s.tga
+	rmaomap	textures/base_light/bulb_rmao.png
         bumpmap	        textures/base_light/bulb_local.tga
 	{
 		blend 		gl_one,gl_one
@@ -730,12 +760,13 @@ textures/base_light/bulb_on
 
 textures/base_light/bulb
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2
 	noshadows
 	qer_editorimage textures/base_light/bulb.tga
 
 	diffusemap	textures/base_light/bulb_d.tga
-	specularmap	textures/base_light/bulb_s.tga
+	rmaomap	textures/base_light/bulb_rmao.png
         bumpmap	        textures/base_light/bulb_local.tga
 	{
 		blend 	gl_one,gl_one
@@ -747,11 +778,12 @@ textures/base_light/bulb
 
 textures/base_light/trilight
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2
 	qer_editorimage textures/base_light/trilight.tga
 
 	diffusemap	textures/base_light/trilight_d.tga
-	specularmap	textures/base_light/trilight_s.tga
+	rmaomap	textures/base_light/trilight_rmao.png
         bumpmap	        textures/base_light/trilight_local.tga
 	{
 		blend 	gl_one,gl_one
@@ -762,11 +794,12 @@ textures/base_light/trilight
 }
 textures/base_light/trilight2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2
 	qer_editorimage textures/base_light/trilight2.tga
 
 	diffusemap	textures/base_light/trilight_d.tga
-	specularmap	textures/base_light/trilight_s.tga
+	rmaomap	textures/base_light/trilight_rmao.png
         bumpmap	        textures/base_light/trilight_local.tga
 	{
 		blend 	gl_one,gl_one
@@ -781,11 +814,12 @@ textures/base_light/trilight2
 
 textures/base_light/mallight
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		1.5
 	qer_editorimage textures/base_light/mallight.tga
 
 	diffusemap	textures/base_light/mallight_d.tga
-	specularmap	textures/base_light/mallight_s.tga
+	rmaomap	textures/base_light/mallight_rmao.png
         bumpmap	        textures/base_light/mallight_local.tga
 	{
                                 colored
@@ -801,11 +835,12 @@ textures/base_light/mallight
 
 textures/base_light/mallight02_d
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		1.5
 	qer_editorimage textures/base_light/mallight02_d.tga
 
 	diffusemap	textures/base_light/mallight02_d.tga
-	specularmap	textures/base_light/mallight02_s.tga
+	rmaomap	textures/base_light/mallight02_rmao.png
         bumpmap	        textures/base_light/mallight02_local.tga
 	{
                                 colored
@@ -823,11 +858,12 @@ textures/base_light/mallight02_d
 
 textures/base_light/trimlight
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2
 	qer_editorimage textures/base_light/trimlight.tga
 
 	diffusemap	textures/base_light/trimlight_d.tga
-	specularmap	textures/base_light/trimlight_s.tga
+	rmaomap	textures/base_light/trimlight_rmao.png
         bumpmap	        textures/base_light/trimlight_local.tga
 	{
 		blend 	gl_one,gl_one
@@ -839,11 +875,12 @@ textures/base_light/trimlight
 
 textures/base_light/a_trimlight_01_fin
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2
 	qer_editorimage textures/base_light/a_trimlight_01_fin.tga
 
 	diffusemap	textures/base_light/a_trimlight_d01_fin.tga
-	specularmap	textures/base_light/a_trimlight_s01_fin.tga
+	rmaomap	textures/base_light/a_trimlight_s01_fin_rmao.png
        bumpmap	        textures/base_light/a_trimlight_local.tga
 	   // bumpmap		addnormals( textures/base_light/a_trimlight_local.tga  , heightmap( textures/base_light/a_trimlight_b01_fin.tga, 2 ) )
 	{
@@ -856,11 +893,12 @@ textures/base_light/a_trimlight_01_fin
 
 textures/base_light/a_trimlight_01b_fin
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_light/a_trimlight_01b_fin.tga
 
 	diffusemap	textures/base_light/a_trimlight_d01b_fin.tga
-	specularmap	textures/base_light/a_trimlight_s01b_fin.tga
-     bumpmap		addnormals( textures/base_light/a_trimlight_local_b.tga  , heightmap( textures/base_light/a_trimlight_b01b_fin.tga, 2 ) )
+	rmaomap	textures/base_light/a_trimlight_s01b_fin_rmao.png
+     bumpmap		textures/_baked_bump/a_trimlight_local_b_local_a856ff56.png
 }
 
 
@@ -882,12 +920,13 @@ textures/base_light/a_trimlight_02_fin
 
 textures/base_light/a_trimlight_04_fin
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	emissive		2
 	qer_editorimage textures/base_light/a_trimlight_04_fin.tga
 
 	diffusemap	textures/base_light/a_trimlight_d04_fin.tga
-	specularmap	textures/base_light/a_trimlight_s04_fin.tga
-     bumpmap		addnormals( textures/base_light/a_trimlight_local.tga  , heightmap( textures/base_light/a_trimlight_b04_fin.tga, 2 ) )
+	rmaomap	textures/base_light/a_trimlight_s04_fin_rmao.png
+     bumpmap		textures/_baked_bump/a_trimlight_local_ab8b7ae0.png
 	{
 		blend 	gl_one,gl_one
 		map 	textures/base_light/trimlight_fx.tga
@@ -898,11 +937,12 @@ textures/base_light/a_trimlight_04_fin
 
 textures/base_light/a_trimlight_04b_fin
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_light/a_trimlight_04b_fin.tga
 
 	diffusemap	textures/base_light/a_trimlight_d04b_fin.tga
-	specularmap	textures/base_light/a_trimlight_s04b_fin.tga
-     bumpmap		addnormals( textures/base_light/a_trimlight_local_b.tga  , heightmap( textures/base_light/a_trimlight_b04b_fin.tga, 2 ) )
+	rmaomap	textures/base_light/a_trimlight_s04b_fin_rmao.png
+     bumpmap		textures/_baked_bump/a_trimlight_local_b_local_54a4f513.png
 }
 
 textures/base_light/a_trimlight_06_fin
@@ -939,12 +979,13 @@ textures/base_light/a_trimlight_07_fin
 
 textures/base_light/a_trimlight_08_fin
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	emissive		2
 	qer_editorimage textures/base_light/a_trimlight_08_fin.tga
 
 	diffusemap	textures/base_light/a_trimlight_d08_fin.tga
-	specularmap	textures/base_light/a_trimlight_s08_fin.tga
-     bumpmap		addnormals( textures/base_light/a_trimlight_local.tga  , heightmap( textures/base_light/a_trimlight_b08_fin.tga, 3 ) )
+	rmaomap	textures/base_light/a_trimlight_s08_fin_rmao.png
+     bumpmap		textures/_baked_bump/a_trimlight_local_e153ba3b.png
 	{
 		blend 	gl_one,gl_one
 		map 	textures/base_light/trimlight_fx.tga
@@ -955,20 +996,22 @@ textures/base_light/a_trimlight_08_fin
 
 textures/base_light/trimlightrim
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/base_light/trimlightrim.tga
 	diffusemap	textures/base_light/trimlightrim_d.tga
-	specularmap	textures/base_light/trimlightrim_s.tga
+	rmaomap	textures/base_light/trimlightrim_rmao.png
         bumpmap	        textures/base_light/trimlightrim_local.tga
 }
 
 
 textures/base_light/trimlightblink
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2
 	qer_editorimage textures/base_light/trimlightblink.tga
 
 	diffusemap	textures/base_light/trimlight_d.tga
-	specularmap	textures/base_light/trimlight_s.tga
+	rmaomap	textures/base_light/trimlight_rmao.png
         bumpmap	        textures/base_light/trimlight_local.tga
 	{
 		blend 	gl_one,gl_one
@@ -979,11 +1022,12 @@ textures/base_light/trimlightblink
 }
 textures/base_light/trimlight2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		1.5
 	qer_editorimage textures/base_light/trimlight2.tga
 
 	diffusemap	textures/base_light/trimlight_d.tga
-	specularmap	textures/base_light/trimlight_s.tga
+	rmaomap	textures/base_light/trimlight_rmao.png
         bumpmap	        textures/base_light/trimlight_local.tga
 	{
 		blend 	gl_one,gl_one
@@ -997,11 +1041,12 @@ textures/base_light/trimlight2
 
 textures/base_light/trimlight2blink
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2
 	qer_editorimage textures/base_light/trimlight2blink.tga
 
 	diffusemap	textures/base_light/trimlight_d.tga
-	specularmap	textures/base_light/trimlight_s.tga
+	rmaomap	textures/base_light/trimlight_rmao.png
         bumpmap	        textures/base_light/trimlight_local.tga
 	{
 		blend 	gl_one,gl_one
@@ -1014,19 +1059,21 @@ textures/base_light/trimlight2blink
 
 textures/base_light/dlight01
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/base_light/dlight01.tga
 
 	diffusemap	textures/base_light/dlight01_d.tga
-	specularmap	textures/base_light/dlight01_s.tga
+	rmaomap	textures/base_light/dlight01_rmao.png
         bumpmap	        textures/base_light/dlight01.tga
 }
 
 textures/base_light/tlight01
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		1.5
 	qer_editorimage textures/base_light/tlight01.tga
 	diffusemap	textures/base_light/tlight01_d.tga
-	specularmap	textures/base_light/tlight01_s.tga
+	rmaomap	textures/base_light/tlight01_rmao.png
         bumpmap	       	textures/base_light/tlight01_h.tga
 	{
 		blend 	add
@@ -1039,10 +1086,11 @@ textures/base_light/tlight01
 
 textures/base_light/tlight01blue
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		1.5
 	qer_editorimage textures/base_light/tlight01blue.tga
 	diffusemap	textures/base_light/tlight01blue_d.tga
-	specularmap	textures/base_light/tlight01blue_s.tga
+	rmaomap	textures/base_light/tlight01blue_rmao.png
         bumpmap	       	textures/base_light/tlight01blue_h.tga
 	{
 		blend 	add
@@ -1055,21 +1103,23 @@ textures/base_light/tlight01blue
 
 textures/base_light/tltrim
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_light/tltrim.tga
 
 	diffusemap	textures/base_light/tltrim_d.tga
-	specularmap	textures/base_light/trimlightrim_s.tga
-        bumpmap		addnormals( textures/base_light/trimlightrim_local.tga  , heightmap( textures/base_light/tltrim_b.tga, 3 ) )
+	rmaomap	textures/base_light/trimlightrim_rmao.png
+        bumpmap		textures/_baked_bump/trimlightrim_local_32d8a7f4.png
 
 }
 
 textures/base_light/striplight_ed_global
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2.5
 	qer_editorimage	textures/base_light/striplight_ed_noflare.tga
 	bumpmap		textures/base_light/striplight_local.tga
 	diffusemap		textures/base_light/striplightdif.tga
-	specularmap		textures/base_light/striplightspec.tga
+	rmaomap		textures/base_light/striplightspec_rmao.png
 	{
 		blend gl_one,gl_one
 		map textures/base_light/striplightadd.tga
@@ -1081,12 +1131,13 @@ textures/base_light/striplight_ed_global
 
 textures/base_light/a_reactorlight1_d1c
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	emissive		2.5
 	qer_editorimage	textures/base_light/a_reactorlight1_d1c.tga
 	
 	
 	diffusemap		textures/base_light/a_reactorlight1_d1c.tga
-	specularmap		textures/base_light/a_reactorlight1_s1c.tga	
+	rmaomap		textures/base_light/a_reactorlight1_s1c_rmao.png	
 	bumpmap		textures/base_light/a_reactorlight1_local1c.tga
 	{
 		colored

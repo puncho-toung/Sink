@@ -1,5 +1,6 @@
 textures/base_wall/bj_sopanel19a
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_wall/sopanel19a.tga
 	{if ( parm7 == 0 )
 			blend	bumpmap
@@ -10,8 +11,8 @@ textures/base_wall/bj_sopanel19a
 		map			textures/base_wall/bj_sopanel19a.tga
 	}
 	{if ( parm7 == 0 )
-		blend		specularmap
-		map			textures/base_wall/sopanel19_s.tga
+		blend		rmaomap
+		map			textures/base_wall/sopanel19_rmao.png
 	}
 	{if ( parm7 == 0 )
 		blend		add
@@ -28,8 +29,8 @@ textures/base_wall/bj_sopanel19a
 		map			textures/base_wall/sopanel19a2.tga
 	}
 	{if ( parm7 != 0 )
-		blend		specularmap
-		map			textures/base_wall/sopanel19a2_s.tga
+		blend		rmaomap
+		map			textures/base_wall/sopanel19a2_rmao.png
 	}
 	{if ( parm7 != 0 )
 		blend		add
@@ -111,150 +112,165 @@ textures/base_door/d3xp_doorlight
 
 models/mapobjects/lab/diamondbox2/diamondbox_sm_red
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	{
 		blend		bumpmap
-		map		addnormals (models/mapobjects/lab/diamondbox/diamondbox_sm_local, heightmap (models/mapobjects/lab/diamondbox/diamondbox_sm_bmp.tga, 4 ) )
+		map		textures/_baked_bump/diamondbox_sm_local_ff49b419.png
 	}
 	diffusemap		models/mapobjects/lab/diamondbox2/diamondbox_sm_red
-	specularmap		models/mapobjects/lab/diamondbox/diamondbox_sm_s
+	rmaomap		models/mapobjects/lab/diamondbox/diamondbox_sm_rmao.png
 }
 
 models/mapobjects/lab/diamondbox2/diamondbox_sm_red_e
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	{
 		blend		bumpmap
-		map		addnormals (models/mapobjects/lab/diamondbox/diamondbox_sm_local, heightmap (models/mapobjects/lab/diamondbox/diamondbox_sm_bmp.tga, 4 ) )
+		map		textures/_baked_bump/diamondbox_sm_local_ff49b419.png
 	}
 	diffusemap		models/mapobjects/lab/diamondbox2/diamondbox_sm_red_e
-	specularmap		models/mapobjects/lab/diamondbox/diamondbox_sm_s
+	rmaomap		models/mapobjects/lab/diamondbox/diamondbox_sm_rmao.png
 }
 
 models/mapobjects/lab/diamondbox2/diamondbox_sm_red_p
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	{
 		blend		bumpmap
-		map		addnormals (models/mapobjects/lab/diamondbox/diamondbox_sm_local, heightmap (models/mapobjects/lab/diamondbox/diamondbox_sm_bmp.tga, 4 ) )
+		map		textures/_baked_bump/diamondbox_sm_local_ff49b419.png
 	}
 	diffusemap		models/mapobjects/lab/diamondbox2/diamondbox_sm_red_p
-	specularmap		models/mapobjects/lab/diamondbox/diamondbox_sm_s
+	rmaomap		models/mapobjects/lab/diamondbox/diamondbox_sm_rmao.png
 }
 
 models/mapobjects/lab/diamondbox2/diamondbox_sm_blue
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	{
 		blend		bumpmap
-		map		addnormals (models/mapobjects/lab/diamondbox/diamondbox_sm_local, heightmap (models/mapobjects/lab/diamondbox/diamondbox_sm_bmp.tga, 4 ) )
+		map		textures/_baked_bump/diamondbox_sm_local_ff49b419.png
 	}
 	diffusemap		models/mapobjects/lab/diamondbox2/diamondbox_sm_blue
-	specularmap		models/mapobjects/lab/diamondbox/diamondbox_sm_s
+	rmaomap		models/mapobjects/lab/diamondbox/diamondbox_sm_rmao.png
 }
 
 models/mapobjects/lab/diamondbox2/diamondbox_sm_blue_e
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	{
 		blend		bumpmap
-		map		addnormals (models/mapobjects/lab/diamondbox/diamondbox_sm_local, heightmap (models/mapobjects/lab/diamondbox/diamondbox_sm_bmp.tga, 4 ) )
+		map		textures/_baked_bump/diamondbox_sm_local_ff49b419.png
 	}
 	diffusemap		models/mapobjects/lab/diamondbox2/diamondbox_sm_blue_e
-	specularmap		models/mapobjects/lab/diamondbox/diamondbox_sm_s
+	rmaomap		models/mapobjects/lab/diamondbox/diamondbox_sm_rmao.png
 }
 
 models/mapobjects/lab/diamondbox2/diamondbox_sm_blue_p
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	{
 		blend		bumpmap
-		map		addnormals (models/mapobjects/lab/diamondbox/diamondbox_sm_local, heightmap (models/mapobjects/lab/diamondbox/diamondbox_sm_bmp.tga, 4 ) )
+		map		textures/_baked_bump/diamondbox_sm_local_ff49b419.png
 	}
 	diffusemap		models/mapobjects/lab/diamondbox2/diamondbox_sm_blue_p
-	specularmap		models/mapobjects/lab/diamondbox/diamondbox_sm_s
+	rmaomap		models/mapobjects/lab/diamondbox/diamondbox_sm_rmao.png
 }
 
 models/mapobjects/lab/diamondbox2/diamondbox_sm_green
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	{
 		blend		bumpmap
-		map		addnormals (models/mapobjects/lab/diamondbox/diamondbox_sm_local, heightmap (models/mapobjects/lab/diamondbox/diamondbox_sm_bmp.tga, 4 ) )
+		map		textures/_baked_bump/diamondbox_sm_local_ff49b419.png
 	}
 	diffusemap		models/mapobjects/lab/diamondbox2/diamondbox_sm_green
-	specularmap		models/mapobjects/lab/diamondbox/diamondbox_sm_s
+	rmaomap		models/mapobjects/lab/diamondbox/diamondbox_sm_rmao.png
 }
 
 models/mapobjects/lab/diamondbox2/diamondbox_sm_green_e
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	{
 		blend		bumpmap
-		map		addnormals (models/mapobjects/lab/diamondbox/diamondbox_sm_local, heightmap (models/mapobjects/lab/diamondbox/diamondbox_sm_bmp.tga, 4 ) )
+		map		textures/_baked_bump/diamondbox_sm_local_ff49b419.png
 	}
 	diffusemap		models/mapobjects/lab/diamondbox2/diamondbox_sm_green_e
-	specularmap		models/mapobjects/lab/diamondbox/diamondbox_sm_s
+	rmaomap		models/mapobjects/lab/diamondbox/diamondbox_sm_rmao.png
 }
 
 models/mapobjects/lab/diamondbox2/diamondbox_sm_green_p
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	{
 		blend		bumpmap
-		map		addnormals (models/mapobjects/lab/diamondbox/diamondbox_sm_local, heightmap (models/mapobjects/lab/diamondbox/diamondbox_sm_bmp.tga, 4 ) )
+		map		textures/_baked_bump/diamondbox_sm_local_ff49b419.png
 	}
 	diffusemap		models/mapobjects/lab/diamondbox2/diamondbox_sm_green_p
-	specularmap		models/mapobjects/lab/diamondbox/diamondbox_sm_s
+	rmaomap		models/mapobjects/lab/diamondbox/diamondbox_sm_rmao.png
 }
 
 models/mapobjects/lab/diamondbox2/diamondbox_sm_orange
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	{
 		blend		bumpmap
-		map		addnormals (models/mapobjects/lab/diamondbox/diamondbox_sm_local, heightmap (models/mapobjects/lab/diamondbox/diamondbox_sm_bmp.tga, 4 ) )
+		map		textures/_baked_bump/diamondbox_sm_local_ff49b419.png
 	}
 	diffusemap		models/mapobjects/lab/diamondbox2/diamondbox_sm_orange
-	specularmap		models/mapobjects/lab/diamondbox/diamondbox_sm_s
+	rmaomap		models/mapobjects/lab/diamondbox/diamondbox_sm_rmao.png
 }
 
 models/mapobjects/lab/diamondbox2/diamondbox_sm_orange_e
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	{
 		blend		bumpmap
-		map		addnormals (models/mapobjects/lab/diamondbox/diamondbox_sm_local, heightmap (models/mapobjects/lab/diamondbox/diamondbox_sm_bmp.tga, 4 ) )
+		map		textures/_baked_bump/diamondbox_sm_local_ff49b419.png
 	}
 	diffusemap		models/mapobjects/lab/diamondbox2/diamondbox_sm_orange_e
-	specularmap		models/mapobjects/lab/diamondbox/diamondbox_sm_s
+	rmaomap		models/mapobjects/lab/diamondbox/diamondbox_sm_rmao.png
 }
 
 models/mapobjects/lab/diamondbox2/diamondbox_sm_orange_p
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	{
 		blend		bumpmap
-		map		addnormals (models/mapobjects/lab/diamondbox/diamondbox_sm_local, heightmap (models/mapobjects/lab/diamondbox/diamondbox_sm_bmp.tga, 4 ) )
+		map		textures/_baked_bump/diamondbox_sm_local_ff49b419.png
 	}
 	diffusemap		models/mapobjects/lab/diamondbox2/diamondbox_sm_orange_p
-	specularmap		models/mapobjects/lab/diamondbox/diamondbox_sm_s
+	rmaomap		models/mapobjects/lab/diamondbox/diamondbox_sm_rmao.png
 }
 
 models/mapobjects/lab/diamondbox2/diamondbox_sm_yellow
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	{
 		blend		bumpmap
-		map		addnormals (models/mapobjects/lab/diamondbox/diamondbox_sm_local, heightmap (models/mapobjects/lab/diamondbox/diamondbox_sm_bmp.tga, 4 ) )
+		map		textures/_baked_bump/diamondbox_sm_local_ff49b419.png
 	}
 	diffusemap		models/mapobjects/lab/diamondbox2/diamondbox_sm_yellow
-	specularmap		models/mapobjects/lab/diamondbox/diamondbox_sm_s
+	rmaomap		models/mapobjects/lab/diamondbox/diamondbox_sm_rmao.png
 }
 
 models/mapobjects/lab/diamondbox2/diamondbox_sm_yellow_e
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	{
 		blend		bumpmap
-		map		addnormals (models/mapobjects/lab/diamondbox/diamondbox_sm_local, heightmap (models/mapobjects/lab/diamondbox/diamondbox_sm_bmp.tga, 4 ) )
+		map		textures/_baked_bump/diamondbox_sm_local_ff49b419.png
 	}
 	diffusemap		models/mapobjects/lab/diamondbox2/diamondbox_sm_yellow_e
-	specularmap		models/mapobjects/lab/diamondbox/diamondbox_sm_s
+	rmaomap		models/mapobjects/lab/diamondbox/diamondbox_sm_rmao.png
 }
 
 models/mapobjects/lab/diamondbox2/diamondbox_sm_yellow_p
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	{
 		blend		bumpmap
-		map		addnormals (models/mapobjects/lab/diamondbox/diamondbox_sm_local, heightmap (models/mapobjects/lab/diamondbox/diamondbox_sm_bmp.tga, 4 ) )
+		map		textures/_baked_bump/diamondbox_sm_local_ff49b419.png
 	}
 	diffusemap		models/mapobjects/lab/diamondbox2/diamondbox_sm_yellow_p
-	specularmap		models/mapobjects/lab/diamondbox/diamondbox_sm_s
+	rmaomap		models/mapobjects/lab/diamondbox/diamondbox_sm_rmao.png
 }

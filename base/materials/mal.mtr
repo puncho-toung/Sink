@@ -179,41 +179,45 @@ lights/alarm_strobe
 
 textures/base_trim/comptrim2_ns
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noShadows
 	qer_editorimage		textures/base_trim/comptrim2.tga
 	bumpmap				textures/base_trim/comptrim2_local.tga
 	diffusemap			textures/base_trim/comptrim2_d.tga
-	specularmap			textures/base_trim/comptrim2_s.tga
+	rmaomap			textures/base_trim/comptrim2_rmao.png
 }
 
 textures/base_trim/a_reactorpipe_02blackb_fin_ns.tga
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	nonsolid
 	qer_editorimage	textures/base_trim/a_reactorpipe_02blackb_fin.tga
 	diffusemap		textures/base_trim/a_reactorpipe_d02blackb_fin.tga    
-	specularmap		textures/base_trim/a_reactorpipe_s02blackb_fin.tga         
-    bumpmap	        addnormals( textures/base_trim/a_reactorpipe_local_fin, heightmap( textures/base_trim/a_reactorpipe_b02blackb_fin, 3 ) )
+	rmaomap		textures/base_trim/a_reactorpipe_s02blackb_fin_metal_rmao.png         
+    bumpmap	        textures/_baked_bump/a_reactorpipe_b02blackb_fin_local_8a232c1d.png
     description    	"non solid warning stripes, etc."
 
 }
 
 textures/base_trim/stesilverswatch_ns
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noShadows
 	qer_editorimage	textures/base_trim/stesilverswatch.tga
 	bumpmap			textures/base_trim/stesilverswatch_local.tga
 	diffusemap		textures/base_trim/stesilverswatch_d.tga
-	specularmap		textures/base_trim/stesilverswatch_s.tga
+	rmaomap		textures/base_trim/stesilverswatch_rmao.png
 }
 
 textures/base_trim/stesilverswatch_noshadow_ns
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noShadows
 	nonsolid
 	qer_editorimage	textures/base_trim/stesilverswatch.tga
 	bumpmap			textures/base_trim/stesilverswatch_local.tga
 	diffusemap		textures/base_trim/stesilverswatch_d.tga
-	specularmap		textures/base_trim/stesilverswatch_s.tga
+	rmaomap		textures/base_trim/stesilverswatch_rmao.png
 }
 
 
@@ -248,12 +252,13 @@ lights/floorvent01ax_cv
 
 textures/rock/rockblend
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 		noshadows
 		stone
 // blended part
 	{
 		blend 		bumpmap
-		map		heightmap (textures/rock/rock02_h.tga, 24)
+		map		textures/_baked_bump/rock02_h_local_3cb3f163.png
 	}
 	{
 		blend 		diffusemap
@@ -261,14 +266,14 @@ textures/rock/rockblend
 		vertexColor
 	}
 	{
-		blend		specularmap
-		map		textures/rock/rock02_s.tga
+		blend		rmaomap
+		map		textures/rock/rock02_rmao.png
 		vertexColor
 	}
 // inverse blended part
 	{
 		blend		bumpmap
-		map		heightmap (textures/rock/skysand1_bmp.tga, 4)
+		map		textures/_baked_bump/skysand1_bmp_local_e60b459f.png
 	}
 	{
 		blend		diffusemap

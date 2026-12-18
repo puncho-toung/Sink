@@ -52,20 +52,22 @@ textures/recyc_wall/girders02_fin.tga
  
 textures/recyc_wall/girders02d128_fin
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/recyc_wall/girders02d128_fin.tga
         diffusemap	textures/recyc_wall/girders02d128_fin_d.tga      
-	specularmap	textures/recyc_wall/girders02d128_fin_s.tga        
-        bumpmap	        addnormals( textures/recyc_wall/girders02d128_fin_local.tga  , heightmap( textures/recyc_wall/girders02d128_fin_b.tga, 5 ) )
+	rmaomap	textures/recyc_wall/girders02d128_fin_rmao.png        
+        bumpmap	        textures/_baked_bump/girders02d128_fin_local_48c50b1d.png
 
        
 }          
 
 textures/recyc_wall/girders02e128_fin
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/recyc_wall/girders02e128_fin.tga
         diffusemap	textures/recyc_wall/girders02e128_fin_d.tga      
-	specularmap	textures/recyc_wall/girders02e128_fin_s.tga        
-        bumpmap	        addnormals( textures/recyc_wall/girders02e128_fin_local.tga  , heightmap( textures/recyc_wall/girders02e128_fin_b.tga, 5 ) )
+	rmaomap	textures/recyc_wall/girders02e128_fin_rmao.png        
+        bumpmap	        textures/_baked_bump/girders02e128_fin_local_1a921072.png
 
        
 }          
@@ -92,10 +94,11 @@ textures/recyc_wall/maldoor_org01_d
 
 textures/recyc_wall/maldoor_org02_d
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage   textures/recyc_wall/maldoor_org02_d.tga
       diffusemap	      textures/recyc_wall/maldoor_org02_d.tga      
-	specularmap	      textures/recyc_wall/maldoor_org02_s.tga      
-      bumpmap	      addnormals( textures/recyc_wall/maldoor_org02_local.tga  , heightmap( textures/recyc_wall/maldoor_org02_b.tga, 2 ) )
+	rmaomap	      textures/recyc_wall/maldoor_org02_rmao.png      
+      bumpmap	      textures/_baked_bump/maldoor_org02_local_1d687777.png
 
        
 }          
@@ -152,10 +155,11 @@ textures/recyc_wall/asupport06_fin
 
 textures/recyc_wall/asupport07_fin
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/recyc_wall/asupport07_fin.tga
         diffusemap	textures/recyc_wall/asupport07_d_fin.tga      
-	specularmap	textures/recyc_wall/asupport07_s_fin.tga         
-        bumpmap	        addnormals( textures/recyc_wall/asupport07_local_fin.tga, heightmap( textures/recyc_wall/asupport07_b_fin.tga, 4 ) )
+	rmaomap	textures/recyc_wall/asupport07_s_fin_rmao.png         
+        bumpmap	        textures/_baked_bump/asupport07_b_fin_local_e84d3b99.png
 
        
 } 
@@ -172,30 +176,33 @@ textures/recyc_wall/asupport07b_fin
 
 textures/recyc_wall/asupport07c_fin
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/recyc_wall/asupport07c_fin.tga
         diffusemap	textures/recyc_wall/asupport07c_d_fin.tga      
-	specularmap	textures/recyc_wall/asupport07c_s_fin.tga         
-        bumpmap	        addnormals( textures/recyc_wall/asupport07c_local_fin.tga, heightmap( textures/recyc_wall/asupport07c_b_fin.tga, 3 ) )
+	rmaomap	textures/recyc_wall/asupport07c_s_fin_rmao.png         
+        bumpmap	        textures/_baked_bump/asupport07c_b_fin_local_8f4449ac.png
 
        
 } 
 
 textures/recyc_wall/asupport07d_fin
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/recyc_wall/asupport07d_fin.tga
         diffusemap	textures/recyc_wall/asupport07d_d_fin.tga      
-	specularmap	textures/recyc_wall/asupport07d_s_fin.tga         
-        bumpmap	        addnormals( textures/recyc_wall/asupport07d_local_fin.tga, heightmap( textures/recyc_wall/asupport07d_b_fin.tga, 3 ) )
+	rmaomap	textures/recyc_wall/asupport07d_s_fin_rmao.png         
+        bumpmap	        textures/_baked_bump/asupport07d_b_fin_local_52a02ea4.png
 
        
 } 
 
 textures/recyc_wall/girders2pipesb_fin
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/recyc_wall/girders2pipesb_fin.tga
         diffusemap	textures/recyc_wall/girders2pipesb_d_fin.tga      
-	specularmap	textures/recyc_wall/girders2pipesb_s_fin.tga         
-        bumpmap	        addnormals( textures/recyc_wall/girders2pipesb_local_fin.tga, heightmap( textures/recyc_wall/girders2pipesb_b_fin.tga, 4 ) )
+	rmaomap	textures/recyc_wall/girders2pipesb_s_fin_rmao.png         
+        bumpmap	        textures/_baked_bump/girders2pipesb_b_fin_local_2b90554d.png
 
        
 } 
@@ -232,10 +239,11 @@ textures/recyc_wall/corrugated01_3_fin
 
 textures/recyc_wall/corrugated01_4_fin
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/recyc_wall/corrugated01_4_fin.tga
         diffusemap	textures/recyc_wall/corrugated01_d4_fin.tga     
-	specularmap	textures/recyc_wall/corrugated01_s4_fin.tga         
-        bumpmap	        addnormals( textures/recyc_wall/corrugated01_local4_fin.tga , heightmap( textures/recyc_wall/corrugated01_b4_fin.tga , 4 ) )
+	rmaomap	textures/recyc_wall/corrugated01_s4_fin_rmao.png         
+        bumpmap	        textures/_baked_bump/corrugated01_b4_fin_local_bda25f2f.png
 
        
 }
@@ -282,10 +290,11 @@ textures/recyc_wall/corrugated05_3_fin
 
 textures/recyc_wall/corrugated05_4_fin
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/recyc_wall/corrugated05_4_fin.tga
         diffusemap	textures/recyc_wall/corrugated05_d4_fin.tga     
-	specularmap	textures/recyc_wall/corrugated05_s4_fin.tga         
-        bumpmap	        addnormals( textures/recyc_wall/corrugated05_local4_fin.tga , heightmap( textures/recyc_wall/corrugated05_b4_fin.tga , 4 ) )
+	rmaomap	textures/recyc_wall/corrugated05_s4_fin_rmao.png         
+        bumpmap	        textures/_baked_bump/corrugated05_b4_fin_local_7dda0f51.png
 
        
 }
@@ -312,20 +321,22 @@ textures/recyc_wall/corrugated05_6_fin
 
 textures/recyc_wall/girders02e128flat_fin.tga
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/recyc_wall/girders02e128flat_fin.tga
         diffusemap	textures/recyc_wall/girders02e128flat_fin_d.tga    
-	specularmap	textures/recyc_wall/girders02e128flat_fin_s.tga         
-        bumpmap	        heightmap( textures/recyc_wall/girders02e128flat_fin_b.tga , 4 ) 
+	rmaomap	textures/recyc_wall/girders02e128flat_fin_rmao.png         
+        bumpmap	        textures/_baked_bump/girders02e128flat_fin_b_local_fed05ac7.png 
 
        
 }
 
 textures/recyc_wall/girders02e128flat2_fin.tga
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/recyc_wall/girders02e128flat2_fin.tga
         diffusemap	textures/recyc_wall/girders02e128flat2_fin_d.tga    
-	specularmap	textures/recyc_wall/girders02e128flat2_fin_s.tga         
-        bumpmap	        heightmap( textures/recyc_wall/girders02e128flat2_fin_b.tga , 4 ) 
+	rmaomap	textures/recyc_wall/girders02e128flat2_fin_rmao.png         
+        bumpmap	        textures/_baked_bump/girders02e128flat2_fin_b_local_10af8235.png 
 
        
 }
@@ -352,10 +363,11 @@ textures/recyc_wall/girders02eorgflat2_fin.tga
 
 textures/recyc_wall/corrugated01b_fin
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/recyc_wall/corrugated01b_fin.tga
         diffusemap	textures/recyc_wall/corrugated01b_d_fin.tga     
-	specularmap	textures/recyc_wall/corrugated01b_s_fin.tga         
-        bumpmap	        heightmap( textures/recyc_wall/corrugated01b_b_fin.tga , 5 ) 
+	rmaomap	textures/recyc_wall/corrugated01b_s_fin_rmao.png         
+        bumpmap	        textures/_baked_bump/corrugated01b_b_fin_local_3608aaae.png 
 
        
 }
@@ -410,10 +422,11 @@ textures/recyc_wall/dirtypipe01_02_fin
 
 textures/recyc_wall/dirtypipe01_03_fin
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/recyc_wall/dirtypipe01_03_fin.tga
         diffusemap	textures/recyc_wall/dirtypipe01_d03_fin.tga     
-	specularmap	textures/recyc_wall/dirtypipe01_s03_fin.tga         
-        bumpmap heightmap    (textures/recyc_wall/dirtypipe01_b03_fin.tga , 4) 
+	rmaomap	textures/recyc_wall/dirtypipe01_s03_fin_rmao.png         
+        bumpmap textures/_baked_bump/dirtypipe01_b03_fin_local_bbdfd667.png 
         description     "dirty, painted surface for pipes, connector,HALF ME"    
 }
 
@@ -446,19 +459,21 @@ textures/recyc_wall/shinypipe01_02_fin
 
 textures/recyc_wall/shinypipe01_02b_fin
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/recyc_wall/shinypipe01_02b_fin.tga
         diffusemap	textures/recyc_wall/shinypipe01_d02b_fin.tga     
-	specularmap	textures/recyc_wall/shinypipe01_s02b_fin.tga         
-        bumpmap heightmap (textures/recyc_wall/shinypipe01_b02b_fin.tga , 4) 
+	rmaomap	textures/recyc_wall/shinypipe01_s02b_fin_rmao.png         
+        bumpmap textures/_baked_bump/shinypipe01_b02b_fin_local_d759d25f.png 
         description     "lettering, maroon, painted surface for pipes"    
 }
 
 textures/recyc_wall/shinypipe01_02c_fin
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/recyc_wall/shinypipe01_02c_fin.tga
         diffusemap	textures/recyc_wall/shinypipe01_d02c_fin.tga     
-	specularmap	textures/recyc_wall/shinypipe01_s02c_fin.tga         
-        bumpmap heightmap (textures/recyc_wall/shinypipe01_b02c_fin.tga , 4) 
+	rmaomap	textures/recyc_wall/shinypipe01_s02c_fin_rmao.png         
+        bumpmap textures/_baked_bump/shinypipe01_b02c_fin_local_f72e0d25.png 
         description     "256 wide, lettering, maroon, painted surface for pipes"    
 }
 

@@ -9,14 +9,15 @@ models/monsters/bruiser/gui
 
 models/monsters/bruiser/bruiser3
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	    noSelfShadow
 		flesh
 		unsmoothedtangents
 		clamp
 
 	diffusemap	models/monsters/d3xp_bruiser/ted_bruiser_d.tga
-	bumpmap	addnormals (models/monsters/d3xp_bruiser/ted_bruiser_local.tga, heightmap (models/monsters/d3xp_bruiser/ted_bruiser_h.tga, 1) )
-	specularmap	models/monsters/d3xp_bruiser/ted_bruiser_s.tga
+	bumpmap	textures/_baked_bump/ted_bruiser_local_b7fb88f5.png
+	rmaomap	models/monsters/d3xp_bruiser/ted_bruiser_rmao.png
 	{
 		name	"Stage 4"
 		map	models/monsters/d3xp_bruiser/ted_bruiser_l.tga
@@ -47,13 +48,14 @@ models/monsters/bruiser/bruiser3
 
 models/monsters/bruiser/bhead
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	    noSelfShadow
 		metal
 		unsmoothedtangents
 		clamp
 
 	bumpmap	models/monsters/d3xp_bruiser/ted_bruiser_head_local.tga
-	specularmap	models/monsters/d3xp_bruiser/ted_bruiser_head_s.tga
+	rmaomap	models/monsters/d3xp_bruiser/ted_bruiser_head_rmao.png
 	{
 		name	"Stage 3"
 		map	models/monsters/d3xp_bruiser/ted_bruiser_head_d.tga

@@ -519,10 +519,11 @@ textures/researchoutpost/sd_rock_snow04
 
 textures/adam/encyl3_opaque
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/enpro/encyl3
 	bumpmap			textures/enpro/encyl3_local
 	diffusemap		textures/enpro/encyl3
-	specularmap		textures/enpro/encyl3_s
+	rmaomap		textures/enpro/encyl3_rmao.png
 }
 
 textures/adam/outside_rods1

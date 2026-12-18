@@ -17,19 +17,21 @@ table slowblink { { .6, .8, .4, .6, 1} }
 
 textures/phobos/pj_enwall1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/phobos/pj_enwall1
 	bumpmap			textures/enpro/enwall13_local
 	diffusemap		textures/phobos/pj_enwall1
-	specularmap		textures/enpro/enwall13a_s
+	rmaomap		textures/enpro/enwall13a_rmao.png
 }
 
 
 textures/phobos/pj_sflgrate2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/phobos/pj_sflgrate2a_d
 	bumpmap			textures/base_floor/sflgrate2_local
 	diffusemap		textures/phobos/pj_sflgrate2a_d
-	specularmap		textures/phobos/pj_sflgrate2a_s
+	rmaomap		textures/phobos/pj_sflgrate2a_rmao.png
 }
 
 
@@ -45,27 +47,30 @@ textures/phobos/pj_sflgrate2adiag
 
 textures/phobos/pj_mcityc13
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/phobos/pj_mcityc13_d
 	bumpmap			textures/mcity/mcityc13_local
 	diffusemap		textures/phobos/pj_mcityc13_d
-	specularmap		textures/mcity/mcityc13a_s
+	rmaomap		textures/mcity/mcityc13a_rmao.png
 }
 
 
 textures/phobos/pj_enwall7
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/phobos/pj_enwall7_d
 	bumpmap			textures/enpro/enwall7_local
 	diffusemap		textures/phobos/pj_enwall7_d
-	specularmap		textures/phobos/pj_enwall7_s
+	rmaomap		textures/phobos/pj_enwall7_rmao.png
 }
 
 textures/phobos/pj_diafloor
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/phobos/pj_diafloor_d
 	bumpmap			textures/base_floor/diafloor_local
 	diffusemap		textures/phobos/pj_diafloor_d
-	specularmap		textures/phobos/pj_diafloor_s
+	rmaomap		textures/phobos/pj_diafloor_rmao.png
 }
 
 textures/phobos/pj_enwall14
@@ -79,133 +84,148 @@ textures/phobos/pj_enwall14
 
 textures/phobos/pj_a_enwall21
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/phobos/pj_a_enwall21a
 	bumpmap			textures/base_wall/snpanel17_local
 	diffusemap		textures/phobos/pj_a_enwall21a
-	specularmap		textures/phobos/pj_a_enwall21_s
+	rmaomap		textures/phobos/pj_a_enwall21_rmao.png
 }
 
 
 textures/phobos/pj_lfwall13a
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/phobos/pj_lfwall13a_d
 	bumpmap			textures/base_wall/lfwall13a_local
 	diffusemap		textures/phobos/pj_lfwall13a_d
-	specularmap		textures/phobos/pj_lfwall13a2_s
+	rmaomap		textures/phobos/pj_lfwall13a2_rmao.png
 }
 
 textures/phobos/pj_lfwall13b
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/phobos/pj_lfwall13b_d
 	bumpmap			textures/base_wall/lfwall13b_local
 	diffusemap		textures/phobos/pj_lfwall13b_d
-	specularmap		textures/base_wall/lfwall13b2_s
+	rmaomap		textures/base_wall/lfwall13b2_rmao.png
 }
 
 textures/phobos/pj_lfwall13c
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/phobos/pj_lfwall13c_d
 	bumpmap			textures/base_wall/lfwall13c_local
 	diffusemap		textures/phobos/pj_lfwall13c_d
-	specularmap		textures/base_wall/lfwall13c2_s
+	rmaomap		textures/base_wall/lfwall13c2_rmao.png
 }
 
 textures/phobos/pj_lfwall13d
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/phobos/pj_lfwall13d_d
 	bumpmap			textures/base_wall/lfwall13d_local
 	diffusemap		textures/phobos/pj_lfwall13d_d
-	specularmap		textures/base_wall/lfwall13d2_s
+	rmaomap		textures/base_wall/lfwall13d2_rmao.png
 }
 
 
 textures/phobos/pj_lfwall17a
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/phobos/pj_lfwall17a_d
 	bumpmap			textures/base_wall/lfwall17_local
 	diffusemap		textures/phobos/pj_lfwall17a_d
-	specularmap		textures/base_wall/lfwall17a_s
+	rmaomap		textures/base_wall/lfwall17a_rmao.png
 }
 
 
 
 textures/phobos/pj_lfwall13f3
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/phobos/pj_lfwall13f3_d
 	bumpmap			textures/base_wall/lfwall13f_local
 	diffusemap		textures/phobos/pj_lfwall13f3_d
-	specularmap		textures/base_wall/lfwall13f3_s
+	rmaomap		textures/base_wall/lfwall13f3_rmao.png
 }
 
 
 textures/phobos/pj_lfwall12b2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/phobos/pj_lfwall12b2_d
 	bumpmap			textures/base_wall/lfwall12b_local
 	diffusemap		textures/phobos/pj_lfwall12b2_d
-	specularmap		textures/base_wall/lfwall12b_s
+	rmaomap		textures/base_wall/lfwall12b_rmao.png
 }
 
 
 textures/phobos/pj_lfwall12a2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/phobos/pj_lfwall12a2_d
 	bumpmap			textures/base_wall/lfwall12a_local
 	diffusemap		textures/phobos/pj_lfwall12a2_d
-	specularmap		textures/base_wall/lfwall12a_s
+	rmaomap		textures/base_wall/lfwall12a_rmao.png
 }
 
 textures/phobos/pj_lfwall13g4
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/phobos/pj_lfwall13g4_d
 	bumpmap			textures/base_wall/lfwall13g_local
 	diffusemap		textures/phobos/pj_lfwall13g4_d
-	specularmap		textures/base_wall/lfwall13g4_s
+	rmaomap		textures/base_wall/lfwall13g4_rmao.png
 }
 
 
 textures/phobos/pj_enwall22b
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/phobos/pj_enwall22b_d
 	bumpmap			textures/base_wall/snpanel18_local
 	diffusemap		textures/phobos/pj_enwall22b_d
-	specularmap		textures/phobos/pj_enwall22_s
+	rmaomap		textures/phobos/pj_enwall22_rmao.png
 }
 
 
 textures/phobos/pj_lfwall14g4
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/phobos/pj_lfwall14g4_d
 	bumpmap			textures/base_wall/lfwall14g_local
 	diffusemap		textures/phobos/pj_lfwall14g4_d
-	specularmap		textures/base_wall/lfwall14g_s
+	rmaomap		textures/base_wall/lfwall14g_rmao.png
 }
 
 
 textures/phobos/pj_lfwall21b
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/phobos/pj_lfwall21b_d
 	bumpmap			textures/base_wall/lfwall21_local
 	diffusemap		textures/phobos/pj_lfwall21b_d
-	specularmap		textures/base_wall/lfwall21b_s
+	rmaomap		textures/base_wall/lfwall21b_rmao.png
 }
 
 
 
 textures/phobos/pj_lfwall16a
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/phobos/pj_lfwall16a_d
 	bumpmap			textures/base_wall/lfwall16_local
 	diffusemap		textures/phobos/pj_lfwall16a_d
-	specularmap		textures/base_wall/lfwall16a_s
+	rmaomap		textures/base_wall/lfwall16a_rmao.png
 }
 
 textures/phobos/pj_enwall20d
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/phobos/pj_enwall20d_d
 	bumpmap			textures/enpro/enwall20_local
 	diffusemap		textures/phobos/pj_enwall20d_d
-	specularmap		textures/enpro/enwall20_s
+	rmaomap		textures/enpro/enwall20_rmao.png
 }
 
 textures/pat/ice1
@@ -225,6 +245,7 @@ textures/phobos/ice2
 }
 textures/pat/ice1_d
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow	
 	qer_editorimage	textures/pat/ice1_d.tga
 	
@@ -279,8 +300,8 @@ textures/pat/ice1_d
 	}
 	{
 		inverseVertexColor
-		blend	specularmap
-		map	textures/pat/sharprock_ice_s.tga
+		blend	rmaomap
+		map	textures/pat/sharprock_ice_rmao.png
 	}
 }
 
@@ -498,10 +519,11 @@ textures/phobos/pj_mcityb11_ice
 
 textures/phobos/pj_a_reactorpipe64_03b_fin_ice
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/phobos/pj_a_reactorpipe64_03b_fin_ice.tga
 	bumpmap			textures/base_trim/a_reactorpipe64_local02b_fin.tga
 	diffusemap		textures/phobos/pj_a_reactorpipe64_03b_fin_ice.tga
-	specularmap		textures/base_trim/a_reactorpipe64_s03_fin.tga
+	rmaomap		textures/base_trim/a_reactorpipe64_s03_fin_rmao.png
 }
 
 textures/phobos/pj_enwall20f_ice
@@ -538,10 +560,11 @@ textures/phobos/pj_outfactory11_ice
 
 textures/phobos/pj_asupport07d_fin_ice
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/phobos/pj_asupport07d_fin_ice.tga
 	bumpmap			textures/recyc_wall/asupport07d_local_fin.tga
 	diffusemap		textures/phobos/pj_asupport07d_fin_ice.tga
-	specularmap		textures/recyc_wall/asupport07d_s_fin.tga
+	rmaomap		textures/recyc_wall/asupport07d_s_fin_rmao.png
 }
 
 textures/phobos/pj_mchangar4_ice
@@ -554,18 +577,20 @@ textures/phobos/pj_mchangar4_ice
 
 textures/phobos/pj_cavfgirder1_ice
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/phobos/pj_cavfgirder1_ice.tga
 	bumpmap			textures/caves/cavfgirder1_local.tga
 	diffusemap		textures/phobos/pj_cavfgirder1_ice.tga
-	specularmap		textures/caves/cavfgirder1_s.tga
+	rmaomap		textures/caves/cavfgirder1_rmao.png
 }
 
 textures/phobos/pj_sflgrate2_ice
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/phobos/pj_sflgrate2a_ice_d
 	bumpmap			textures/base_floor/sflgrate2_local
 	diffusemap		textures/phobos/pj_sflgrate2a_ice_d
-	specularmap		textures/phobos/pj_sflgrate2a_s
+	rmaomap		textures/phobos/pj_sflgrate2a_rmao.png
 }
 
 textures/phobos/pj_a_redskybuilding2_ice_d01
@@ -777,20 +802,22 @@ textures/pat/casethingy2
 
 textures/pat/pj_case1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	renderbump		-size 512 512 -aa 2 -colorMap textures/pat/pj_case1.tga textures/pat/pj_case1_hi.lwo
 
 	bumpmap			textures/pat/pj_case1_local
 	diffusemap		textures/pat/pj_case1
-	specularmap		textures/pat/pj_case1_s
+	rmaomap		textures/pat/pj_case1_rmao.png
 }
 
 textures/pat/pj_case1b
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	renderbump		-size 512 512 -aa 2 -colorMap textures/pat/pj_case1b.tga textures/pat/pj_case1_hi.lwo
 
 	bumpmap			textures/pat/pj_case1b_local
 	diffusemap		textures/pat/pj_case1b
-	specularmap		textures/pat/pj_case1b_s
+	rmaomap		textures/pat/pj_case1b_rmao.png
 }
 
 //////////////////////////////////////
@@ -802,11 +829,12 @@ textures/pat/pj_case1b
 
 textures/phobos/case1_glass
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	translucent
 	noshadows
 	twoSided
 	qer_editorimage			textures/phobos/phob_door_glass1_d.tga
-	specularmap			textures/phobos/phob_case_glass1s.tga
+	rmaomap			textures/phobos/phob_case_glass1s_rmao.png
 	{
 		blend			add
 		map			textures/phobos/phob_door_glass1_d.tga
@@ -826,20 +854,22 @@ textures/phobos/case1_glass
 
 textures/pat/pj_fishtank1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	renderbump		-size 512 256 -aa 2 -trace .1 -colorMap textures/pat/pj_fishtank1.tga textures/pat/pj_fishtank_hi.lwo
 
 	bumpmap			textures/pat/pj_fishtank1_local
 	diffusemap		textures/pat/pj_fishtank1_d
-	specularmap		textures/pat/pj_fishtank1_s
+	rmaomap		textures/pat/pj_fishtank1_rmao.png
 }
 
 textures/pat/pj_fishtank1b
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 //	renderbump		-size 256 128 -aa 2 -colorMap textures/pat/pj_fishtank1b.tga textures/pat/pj_fishtank_hi.lwo
 
 	bumpmap			textures/pat/pj_fishtank1b_local
 	diffusemap		textures/pat/pj_fishtank1b_d
-	specularmap		textures/pat/pj_fishtank1b_s
+	rmaomap		textures/pat/pj_fishtank1b_rmao.png
 }
 
 /////////////////////////////////
@@ -876,10 +906,11 @@ textures/pat/pj_flamp1b
 textures/pat/tram_door1
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	
 	bumpmap			textures/pat/pj_tram_door_local
 	diffusemap		textures/pat/pj_tram_door_d
-	specularmap		textures/pat/pj_tram_door_s
+	rmaomap		textures/pat/pj_tram_door_rmao.png
 }
 
 
@@ -906,10 +937,11 @@ textures/pat/tram_door_frame1
 textures/pat/tram_door_frame1_new
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	renderbump		-size 256 512 -aa 2  -colorMap textures/pat/tram_door_frame1_new.tga textures/pat/tram_door_frame_hi_new.lwo	
 	bumpmap			textures/pat/pj_tram_door_frame_new_local
 	diffusemap		textures/pat/pj_tram_door_frame_new_d
-	specularmap		textures/pat/pj_tram_door_frame_new_s
+	rmaomap		textures/pat/pj_tram_door_frame_new_rmao.png
 }
 
 //textures/pat/tram_door_frame1_snow
@@ -930,10 +962,11 @@ textures/pat/tram_door_frame1_new
 
 textures/phobos/caverock
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/rock/sharprock_dark
-	bumpmap				addnormals (textures/rock/sharprock_local, heightmap (textures/rock/newdarkrock_bmp.tga, 10) ) 
+	bumpmap				textures/_baked_bump/sharprock_local_1301687e.png 
 	diffusemap			textures/pat/sharprock_pat
-	specularmap			textures/rock/sharprock_dark_s
+	rmaomap			textures/rock/sharprock_dark_rmao.png
 }
 
 
@@ -952,6 +985,7 @@ textures/erebus/ereb_caverock
 //	specularmap			textures/rock/sharprock_dark_s
 //}
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow	
 	qer_editorimage	textures/pat/ice1_d.tga
 	
@@ -1006,8 +1040,8 @@ textures/erebus/ereb_caverock
 	}
 	{
 		inverseVertexColor
-		blend	specularmap
-		map	textures/pat/sharprock_ice_s.tga
+		blend	rmaomap
+		map	textures/pat/sharprock_ice_rmao.png
 	}
 }
 
@@ -1050,10 +1084,11 @@ textures/pat/gon_door_1
 textures/pat/gon_door_panels_1
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	
 	bumpmap			textures/pat/pj_sopanel4_local
 	diffusemap		textures/pat/pj_sopanel4_d
-	specularmap		textures/pat/pj_sopanel4_s
+	rmaomap		textures/pat/pj_sopanel4_rmao.png
 }
 
 
@@ -1065,10 +1100,11 @@ textures/pat/gon_door_panels_1
 
 textures/pat/gon_door_l_new
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	renderbump	-size 256 512 -aa 2 -trace .1 -colorMap textures/pat/gon_door_l_new.tga textures/pat/gon_door_L_hi_new.lwo
 	bumpmap		textures/pat/pj_gon_door_L_local
 	diffusemap	textures/pat/gon_door_l_new_color
-	specularmap	textures/pat/pj_gon_door_L_s
+	rmaomap	textures/pat/pj_gon_door_l_rmao.png
 }
 
 /////////////////////////////////
@@ -1079,10 +1115,11 @@ textures/pat/gon_door_l_new
 
 textures/pat/gon_shell_1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	renderbump	-size 512 512 -aa 2 -trace .1 -colorMap textures/pat/gon_shell_1.tga textures/pat/shell_half_hi.lwo
 	bumpmap		textures/pat/pj_gon_shell_local
 	diffusemap	textures/pat/pj_gon_shell_d
-	specularmap	textures/pat/pj_gon_shell_s
+	rmaomap	textures/pat/pj_gon_shell_rmao.png
 
 	{
 		
@@ -1126,10 +1163,11 @@ textures/pat/gon_glass_1
 textures/pat/gon_arm_1
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	renderbump		-size 256 512 -aa 2  -colorMap textures/pat/gon_arm_1.tga textures/pat/gon_arm_hi.lwo	
 	bumpmap			textures/pat/gon_arm_local
 	diffusemap		textures/pat/gon_arm_d
-	specularmap		textures/pat/gon_arm_s
+	rmaomap		textures/pat/gon_arm_rmao.png
 }
 
 /////////////////////////////////
@@ -1141,10 +1179,11 @@ textures/pat/gon_arm_1
 textures/pat/gon_pipe_1
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	renderbump		-size 128 256 -aa 2  -colorMap textures/pat/gon_pipe_1.tga textures/pat/gon_pipe_hi.lwo	
 	bumpmap			textures/pat/gon_pipe_local
 	diffusemap		textures/pat/gon_pipe_d
-	specularmap		textures/pat/gon_pipe_s
+	rmaomap		textures/pat/gon_pipe_rmao.png
 }
 
 /////////////////////////////////
@@ -1156,10 +1195,11 @@ textures/pat/gon_pipe_1
 textures/pat/gon_nobby_1
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	renderbump		-size 512 512 -aa 2  -colorMap textures/pat/gon_nobby_1.tga textures/pat/gon_nobby_hi.lwo	
 	bumpmap			textures/pat/gon_nobby_local
 	diffusemap		textures/pat/gon_nobby_d
-	specularmap		textures/pat/gon_nobby_s
+	rmaomap		textures/pat/gon_nobby_rmao.png
 }
 
 
@@ -1228,6 +1268,7 @@ textures/erebus/ereb_caverock2
  
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow	
 	qer_editorimage	textures/pat/ice1_d.tga
 	
@@ -1246,8 +1287,8 @@ textures/erebus/ereb_caverock2
 	}
 	{
 		VertexColor
-		blend	specularmap
-		map	textures/pat/sharprock_ice_s.tga
+		blend	rmaomap
+		map	textures/pat/sharprock_ice_rmao.png
 	}
 
 	//	ANUS
@@ -1287,6 +1328,7 @@ textures/erebus/ereb_caverock2
 textures/erebus/hell_doorway1
  
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noShadows
         noselfShadow
 	
@@ -1296,7 +1338,7 @@ textures/erebus/hell_doorway1
 	{
 
 		blend		bumpmap	 
-		map		addnormals( textures/hell/treeroots_local.tga, heightmap (textures/hell/treeroots_h.tga, 10 ) )
+		map		textures/_baked_bump/treeroots_local_b3fc87ea.png
 		translate	time *.0, time*.025
 	}
 	{
@@ -1307,8 +1349,8 @@ textures/erebus/hell_doorway1
 
 	}
 	{
-		blend		specularmap	 
-		map			textures/hell/treeroots_s.tga
+		blend		rmaomap	 
+		map			textures/hell/treeroots_rmao.png
 		translate	time*.0, time*.025
 		
 		
@@ -1322,6 +1364,7 @@ textures/erebus/hell_doorway1
 textures/erebus/hell_doorway2
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noShadows
       	noselfShadow
 	//translucent
@@ -1337,14 +1380,14 @@ textures/erebus/hell_doorway2
 	}
 	{
 		blend		bumpmap	 
-		map		addnormals( textures/hell/wrinkle2_local.tga, heightmap( textures/hell/wrinkle2_h.tga, 14 ) )
+		map		textures/_baked_bump/wrinkle2_local_aa843549.png
 		translate	time*-.02,time*-.01
 		rotate	( time * 0.002 )
 
 	}
 	{
-		blend		specularmap	 
-		map		textures/hell/wrinkle2_s.tga
+		blend		rmaomap	 
+		map		textures/hell/wrinkle2_rmao.png
 		translate	time*-.02,time*-.01
 		rotate	( time * 0.002 )
 
@@ -1381,6 +1424,7 @@ models/monsters/hunter_invul/invul_1
 
 d3xp/bloodstone/erebus_anus_fade
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	nonsolid	
 	noShadows
 	twosided	
@@ -1444,8 +1488,8 @@ d3xp/bloodstone/erebus_anus_fade
 
 	}
 	{
-		blend		specularmap
-		map			textures/hell/wrinklewall_tile_s
+		blend		rmaomap
+		map			textures/hell/wrinklewall_tile_rmao.png
 		translate 	.01*sintable[ time *.1 ],	.02*sintable[ time *.1 ]
 
 	}
@@ -1512,19 +1556,21 @@ textures/pat/tram_roof1
 textures/pat/phobos_bridge1
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 		
 	bumpmap			textures/pat/phob_bridge_hi_local
 	diffusemap		textures/pat/phob_bridge_hi_d
-	specularmap		textures/pat/phob_bridge_hi_s
+	rmaomap		textures/pat/phob_bridge_hi_rmao.png
 }
 
 textures/pat/bridge_trim1
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 		
 	bumpmap			textures/pat/pj_a_sfltrim7_local.tga
 	diffusemap		textures/pat/pj_a_sfltrim7_d.tga
-	specularmap		textures/pat/pj_a_sfltrim7_s.tga
+	rmaomap		textures/pat/pj_a_sfltrim7_rmao.png
 }
 
 
@@ -1608,10 +1654,11 @@ textures/pat/pj_cave_rock_1
 
 textures/pat/pj_mchangar13
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/mcity/mchangar13
 	bumpmap				textures/mcity/mchangar13_local
 	diffusemap			textures/pat/pj_mchangar13
-	specularmap			textures/mcity/mchangar13_s
+	rmaomap			textures/mcity/mchangar13_rmao.png
 	{
 		blend			add
 		map				textures/pat/pj_mchangar13_add
@@ -1705,6 +1752,7 @@ textures/pat/slime1
 
 textures/pat/slime2
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	qer_editorimage		textures/hell/lava1movenoshadow.tga
 	nonsolid
 	noimpact
@@ -1724,7 +1772,7 @@ textures/pat/slime2
 	} 
 	{
 		blend 		bumpmap
-		map		addnormals( textures/hell/lava1_local.tga, heightmap( textures/hell/lava1_h.tga, 9 ) )
+		map		textures/_baked_bump/lava1_local_9ccbc60c.png
 		translate	time * 0 , time * -0.1
 	} 
 	{
@@ -1771,6 +1819,7 @@ textures/pat/slime2
 
 textures/pat/slime3
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/lava1movenoshadow.tga
 	nonsolid
 	noimpact
@@ -1780,7 +1829,7 @@ textures/pat/slime3
 	deform particle slimepuffs
 	{
 		blend			bumpmap
-		map				addnormals( textures/hell/lava1_local.tga, heightmap( textures/pat/slime1.tga, 20 ) )
+		map				textures/_baked_bump/lava1_local_d6f322af.png
 		translate	time * 0 , time * -0.02
 	}
 	{
@@ -1794,8 +1843,8 @@ textures/pat/slime3
 		translate	time * 0 , time * -0.02
 	}
 	{
-		blend 		specularmap
-		map		textures/hell/lava1_s.tga
+		blend 		rmaomap
+		map		textures/hell/lava1_rmao.png
 		translate	time * -0.02 , time * 0.05
 	}   
 	{
@@ -1821,11 +1870,12 @@ textures/pat/slime3
 
 models/mapobjects/doors/pjcavedoor
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	
 
 	bumpmap			models/mapobjects/doors/cavedoor2/cavedoor2_local
 	diffusemap		models/mapobjects/doors/pjcavedoor2_d
-	specularmap		models/mapobjects/doors/pjcavedoor2_s
+	rmaomap		models/mapobjects/doors/pjcavedoor2_rmao.png
 }
 
 //////////////////////////////////
@@ -1836,6 +1886,7 @@ models/mapobjects/doors/pjcavedoor
 
 models/monsters/mancubus/mancubus_slime
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	
 	noselfShadow
     	noshadows
@@ -1866,8 +1917,8 @@ models/monsters/mancubus/mancubus_slime
 		forceOverlays
 //		bumpmap			models/monsters/mancubus/mancubus_slime_local.tga
 		diffusemap 		models/monsters/mancubus/mancubus_slime_d.tga
-		bumpmap addnormals(models/monsters/mancubus/mancubus_slime_local.tga, heightmap(models/monsters/mancubus/mancubus_slime_h.tga, 2 ) )
-		specularmap		models/monsters/mancubus/mancubus_slime_s.tga
+		bumpmap textures/_baked_bump/mancubus_slime_local_54558a5c.png
+		rmaomap		models/monsters/mancubus/mancubus_slime_rmao.png
 }
 
 
@@ -1879,7 +1930,9 @@ models/monsters/mancubus/mancubus_slime
 
 textures/base_floor/a_sflgrate2_alpha
 
-{	
+{
+	// convert_legacy_spec_to_rmao: spec-v2
+	
 	qer_editorimage		textures/base_floor/a_sflgrate2_01_fin
 	twosided
 	{       
@@ -1888,7 +1941,7 @@ textures/base_floor/a_sflgrate2_alpha
 	 	alphatest .6
 	}	
 		bumpmap		textures/base_floor/a_sflgrate2_local01_fin
-		specularmap	textures/base_floor/a_sflgrate2_s01_fin	
+		rmaomap	textures/base_floor/a_sflgrate2_s01_fin_rmao.png	
 }
 
 ///////////////////////////////////
@@ -1899,17 +1952,19 @@ textures/base_floor/a_sflgrate2_alpha
 
 models/mapobjects/fuel_barrel/exp_barrel_slime
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	{
 		blend		bumpmap			
-		map		addnormals (models/mapobjects/fuel_barrel/exp_barrel_local, heightmap (models/mapobjects/fuel_barrel/exp_barrel_slime_s, 2) ) 
+		map		textures/_baked_bump/exp_barrel_local_2aa9154c.png 
 	}
 		diffusemap	models/mapobjects/fuel_barrel/exp_barrel_slime_d
-		specularmap	models/mapobjects/fuel_barrel/exp_barrel_slime_s
+		rmaomap	models/mapobjects/fuel_barrel/exp_barrel_slime_rmao.png
 }
 
 models/mapobjects/fuel_barrel/exp_barrel_slime2a
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	noshadows
 {	// burning corpse effect
 		if	parm7			// only when dead
@@ -1921,7 +1976,7 @@ models/mapobjects/fuel_barrel/exp_barrel_slime2a
 	}
 	{
 		blend		bumpmap			
-		map		addnormals (models/mapobjects/fuel_barrel/exp_barrel_local, heightmap (models/mapobjects/fuel_barrel/exp_barrel_slime_s, 2) ) 
+		map		textures/_baked_bump/exp_barrel_local_2aa9154c.png 
 	}
 	{
 		if ( parm7 == 0 )
@@ -1941,6 +1996,7 @@ models/mapobjects/fuel_barrel/exp_barrel_slime2a
 
 models/mapobjects/fuel_barrel/exp_barrel_slime2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noshadows
 {	// burning corpse effect
 		if	parm7			// only when dead
@@ -1952,7 +2008,7 @@ models/mapobjects/fuel_barrel/exp_barrel_slime2
 	}
 	{
 		blend		bumpmap			
-		map		addnormals (models/mapobjects/fuel_barrel/exp_barrel_local, heightmap (models/mapobjects/fuel_barrel/exp_barrel_slime_s, 2) ) 
+		map		textures/_baked_bump/exp_barrel_local_2aa9154c.png 
 	}
 	{
 		if ( parm7 == 0 )
@@ -1966,7 +2022,7 @@ models/mapobjects/fuel_barrel/exp_barrel_slime2
 		map		models/mapobjects/fuel_barrel/exp_barrel_slime_d
 		// alphatest	.45
 	}
-	specularmap		models/mapobjects/fuel_barrel/exp_barrel_slime_s
+	rmaomap		models/mapobjects/fuel_barrel/exp_barrel_slime_rmao.png
 }
 
 
@@ -2002,6 +2058,7 @@ textures/pat/hellspike1
 textures/pat/hellteeth1
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     noselfShadow
     noshadows
     unsmoothedTangents
@@ -2009,11 +2066,11 @@ textures/pat/hellteeth1
 	renderbump		-size 256 256 -aa 2  -colorMap textures/pat/hellteeth.tga textures/pat/hell_teeth_hi.lwo
 {
 	blend		bumpmap
-	map		addnormals (textures/pat/hellteeth_local, heightmap (textures/pat/hellteeth_h, 4) )
+	map		textures/_baked_bump/hellteeth_local_38dd73b2.png
 }	
 //	bumpmap			textures/pat/hellteeth_local
 	diffusemap		textures/pat/hellteeth_d
-	specularmap		textures/pat/hellteeth_s
+	rmaomap		textures/pat/hellteeth_rmao.png
 }
 
 
@@ -2026,6 +2083,7 @@ textures/pat/hellteeth1
 textures/pat/stargate1
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     noselfShadow
     noshadows
     unsmoothedTangents
@@ -2033,7 +2091,7 @@ textures/pat/stargate1
 	renderbump		-size 1024 1024 -aa 2  -colorMap textures/pat/stargate.tga textures/pat/stargate_hi.lwo	
 	bumpmap			textures/pat/stargate_local
 	diffusemap		textures/pat/stargate_d
-	specularmap		textures/pat/stargate_s
+	rmaomap		textures/pat/stargate_rmao.png
 }
 
 ///////////////////////////////////
@@ -2044,10 +2102,11 @@ textures/pat/stargate1
 
 textures/pat/tumbler
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/pat/tumbler_local
 	bumpmap			textures/pat/tumbler_local
 	diffusemap		textures/pat/tumbler_d
-	specularmap		textures/pat/tumbler_s
+	rmaomap		textures/pat/tumbler_rmao.png
 }
 
 /////////////////////////////////
@@ -2059,6 +2118,7 @@ textures/pat/tumbler
 textures/pat/dumpster1
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     noselfShadow
     noshadows
 //    unsmoothedTangents
@@ -2066,7 +2126,7 @@ textures/pat/dumpster1
 	renderbump		-size 256 256 -aa 3   -colorMap textures/pat/dumpster.tga models/patj/dumpster_hi.lwo	
 	bumpmap			textures/pat/dumpster_local
 	diffusemap		textures/pat/dumpster_d
-	specularmap		textures/pat/dumpster_s
+	rmaomap		textures/pat/dumpster_rmao.png
 }
 
 
@@ -2080,6 +2140,7 @@ textures/pat/dumpster1
 textures/pat/grinder1
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     noselfShadow
     noshadows
 //    unsmoothedTangents
@@ -2088,7 +2149,7 @@ textures/pat/grinder1
 	qer_editorimage		textures/pat/grinder_local	
 	bumpmap			textures/pat/grinder_local
 	diffusemap		textures/pat/grinder_d
-	specularmap		textures/pat/grinder_s
+	rmaomap		textures/pat/grinder_rmao.png
 }
 
 
@@ -2101,6 +2162,7 @@ textures/pat/grinder1
 textures/pat/reactor1
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     noselfShadow
     noshadows
 //    unsmoothedTangents
@@ -2109,7 +2171,7 @@ textures/pat/reactor1
 	qer_editorimage		textures/pat/reactor1_local	
 	bumpmap			textures/pat/reactor1_local
 	diffusemap		textures/pat/reactor1_d
-	specularmap		textures/pat/reactor1_s
+	rmaomap		textures/pat/reactor1_rmao.png
 
 	{
 		blend 	add
@@ -2130,6 +2192,7 @@ textures/pat/reactor1
 textures/pat/reactor2
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     noselfShadow
     noshadows
 //    unsmoothedTangents
@@ -2138,7 +2201,7 @@ textures/pat/reactor2
 	qer_editorimage		textures/pat/reactor2_local	
 	bumpmap			textures/pat/reactor2_local
 	diffusemap		textures/pat/reactor2_d
-	specularmap		textures/pat/reactor2_s
+	rmaomap		textures/pat/reactor2_rmao.png
 }
 /////////////////////////////////
 //
@@ -2149,6 +2212,7 @@ textures/pat/reactor2
 textures/pat/reactor3
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     noselfShadow
     noshadows
 //    unsmoothedTangents
@@ -2157,7 +2221,7 @@ textures/pat/reactor3
 	qer_editorimage		textures/pat/reactor3_local	
 	bumpmap			textures/pat/reactor3_local
 	diffusemap		textures/pat/reactor3_d
-	specularmap		textures/pat/reactor3_s
+	rmaomap		textures/pat/reactor3_rmao.png
 }
 /////////////////////////////////
 //
@@ -2168,6 +2232,7 @@ textures/pat/reactor3
 textures/pat/reactor4
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     noselfShadow
     noshadows
 //    unsmoothedTangents
@@ -2176,7 +2241,7 @@ textures/pat/reactor4
 	qer_editorimage		textures/pat/reactor4_local	
 	bumpmap			textures/pat/reactor4_local
 	diffusemap		textures/pat/reactor4_d
-	specularmap		textures/pat/reactor4_s
+	rmaomap		textures/pat/reactor4_rmao.png
 }
 
 /////////////////////////////////
@@ -2188,6 +2253,7 @@ textures/pat/reactor4
 textures/pat/tram_floor1
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     noselfShadow
     noshadows
 //    unsmoothedTangents
@@ -2196,7 +2262,7 @@ textures/pat/tram_floor1
 	qer_editorimage		textures/pat/tramfloor_local	
 	bumpmap			textures/pat/tramfloor_local
 	diffusemap		textures/pat/tramfloor_d
-	specularmap		textures/pat/tramfloor_s
+	rmaomap		textures/pat/tramfloor_rmao.png
 }
 
 
@@ -2209,16 +2275,18 @@ textures/pat/tram_floor1
 textures/pat/tram_dash1
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	renderbump		-size 512 512 -aa 2  -colorMap textures/pat/tram_dash1.tga textures/pat/tram_dash_hi.lwo	
 	bumpmap			textures/pat/tram_dash_local
 	diffusemap		textures/pat/tram_dash_d
-	specularmap		textures/pat/tram_dash_s
+	rmaomap		textures/pat/tram_dash_rmao.png
 }
 
 
 
 models/outdoors/tram/pj_tram_gui
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     renderbump  	-size 256 256 -colorMap -aa 2 models/outdoors/tram/tram_gui_local.tga models/outdoors/tram/work/tram_gui_hp.lwo
 	{
 		blend			bumpmap
@@ -2226,7 +2294,7 @@ models/outdoors/tram/pj_tram_gui
 		
 	}
 		diffusemap		textures/pat/pj_tram_gui
-		specularmap		models/outdoors/tram/tram_gui_s
+		rmaomap		models/outdoors/tram/tram_gui_rmao.png
 }
 
 /////////////////////////////////
@@ -2238,11 +2306,12 @@ models/outdoors/tram/pj_tram_gui
 textures/pat/tram_seats1
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 
 	renderbump		-size 512 512 -aa 2  -colorMap textures/pat/tram_seats1.tga textures/pat/tram_seats_hi.lwo	
 	bumpmap			textures/pat/tram_seats_local
 	diffusemap		textures/pat/tram_seats_d
-	specularmap		textures/pat/tram_seats_s
+	rmaomap		textures/pat/tram_seats_rmao.png
 }
 
 
@@ -2255,13 +2324,14 @@ textures/pat/tram_seats1
 textures/pat/pj_grabber1
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     noselfShadow
     //noshadows
 	//unsmoothedtangents
 	renderbump		-size 512 512 -aa 2  -colorMap textures/pat/pj_grabber1.tga models/weapons/grabber/grabber_world_hi.ase	
-	bumpmap			addnormals(textures/pat/pj_grabber_local.tga, heightmap(textures/pat/ta_grabber_h.tga, 4 ) )
+	bumpmap			textures/_baked_bump/pj_grabber_local_7190ca4e.png
 	diffusemap		textures/pat/ta_grabber_d.tga
-	specularmap		textures/pat/ta_grabber_s.tga
+	rmaomap		textures/pat/ta_grabber_rmao.png
 	{
 			name	"Stage 3"
 			map	textures/pat/ta_grabber_l.tga
@@ -2272,15 +2342,16 @@ textures/pat/pj_grabber1
 
 textures/pat/pj_grabber1_invis
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noShadows
 	noselfShadow
 	unsmoothedTangents
 	translucent
 
-	bumpmap	addnormals(textures/pat/pj_grabber_local.tga, heightmap(textures/pat/ta_grabber_h.tga, 4 ) )
+	bumpmap	textures/_baked_bump/pj_grabber_local_7190ca4e.png
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_rmao.png
 		translate	0, time * 0.6
 	}
 }
@@ -2293,17 +2364,18 @@ textures/pat/pj_grabber1_invis
 
 textures/pat/pj_web
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	translucent
 	noshadows
 	twosided
 	nonsolid
 	flesh
 	sort	5
-	bumpmap			heightmap (textures/pat/pj_web.tga, 2)
+	bumpmap			textures/_baked_bump/pj_web_local_4437024e.png
     diffusemap		textures/pat/pj_web.tga
 	{
-		blend		specularmap	
-		map		textures/pat/pj_web.tga
+		blend		rmaomap	
+		map		textures/pat/pj_web_rmao.png
 		red		.25
 		green		.25
 		blue		.2
@@ -2320,6 +2392,7 @@ textures/pat/pj_web
 
 textures/pat/star1
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 // 	noShadows
 	twosided
 	qer_editorimage	textures/pat/star_local.tga
@@ -2331,8 +2404,8 @@ textures/pat/star1
 	}
 		
 //		bumpmap		textures/pat/star_local.tga
-		bumpmap		addnormals(textures/pat/star_local.tga, heightmap(textures/pat/star_h.tga, 20 ) )
-		specularmap	textures/pat/star_s.tga
+		bumpmap		textures/_baked_bump/star_local_a7b9541c.png
+		rmaomap	textures/pat/star_rmao.png
 
 
 
@@ -2365,6 +2438,7 @@ textures/pat/berg_con1
 textures/pat/reactor_top1
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/pat/reactor_top_local.tga
 	noselfShadow
    	noshadows
@@ -2372,7 +2446,7 @@ textures/pat/reactor_top1
 	renderbump		-size 512 512 -aa 2 -trace .1 -colorMap textures/pat/reactor_top1.tga textures/pat/reactor_top_hi.lwo	
 	bumpmap			textures/pat/reactor_top_local
 	diffusemap		textures/pat/reactor_top_d
-	specularmap		textures/pat/reactor_top_s
+	rmaomap		textures/pat/reactor_top_rmao.png
 
 	{
 		blend 	add
@@ -2617,6 +2691,7 @@ models/items/powerups/hastefx
 textures/pat/desk_viewer
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/pat/desk_viewer_local.tga
 	noselfShadow
    	noshadows
@@ -2624,7 +2699,7 @@ textures/pat/desk_viewer
 	renderbump		-size 512 512 -aa 2  -colorMap textures/pat/desk_viewer1.tga textures/pat/viewer_desk_hi.lwo	
 	bumpmap			textures/pat/desk_viewer_local
 	diffusemap		textures/pat/desk_viewer_d
-	specularmap		textures/pat/desk_viewer_s
+	rmaomap		textures/pat/desk_viewer_rmao.png
 	{
 		blend 	add
 		map		textures/pat/desk_viewer_glow.tga
@@ -2642,6 +2717,7 @@ textures/pat/desk_viewer
 textures/pat/desk_screen
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/pat/desk_screen_local.tga
 	noselfShadow
    	noshadows
@@ -2649,7 +2725,7 @@ textures/pat/desk_screen
 	renderbump		-size 512 512 -aa 2  -colorMap textures/pat/desk_screen1.tga textures/pat/viewer_screen_hi.lwo	
 	bumpmap			textures/pat/desk_screen_local
 	diffusemap		textures/pat/desk_screen_d
-	specularmap		textures/pat/desk_screen_s
+	rmaomap		textures/pat/desk_screen_rmao.png
 
 
 }
@@ -2664,6 +2740,7 @@ textures/pat/desk_screen
 textures/pat/desk_screen2
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/pat/desk_screen_local.tga
 	noselfShadow
    	noshadows
@@ -2671,7 +2748,7 @@ textures/pat/desk_screen2
 	renderbump		-size 512 512 -aa 2  -colorMap textures/pat/desk_screen1.tga textures/pat/viewer_screen_hi.lwo	
 	bumpmap			textures/pat/desk_screen_local
 	diffusemap		textures/pat/desk_screen_dgray
-	specularmap		textures/pat/desk_screen_s
+	rmaomap		textures/pat/desk_screen_rmao.png
 
 
 }
@@ -2686,6 +2763,7 @@ textures/pat/desk_screen2
 models/mapobjects/teleporter/pjtelecolon2
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	noShadows
 	translucent
@@ -2701,8 +2779,8 @@ models/mapobjects/teleporter/pjtelecolon2
 
 
 	{
-			blend specularmap
-			map models/mapobjects/teleporter/telecolon2_s.tga
+			blend rmaomap
+			map models/mapobjects/teleporter/telecolon2_rmao.png
 			scale 4,4
 //			scroll	time * 2 , time * .5
 			scroll	time * .1 , time * .1
@@ -2714,6 +2792,7 @@ models/mapobjects/teleporter/pjtelecolon2
 models/mapobjects/teleporter/pjtelecolon1
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	noShadows
 	//deform particle delta2a_telecolon_fx
@@ -2738,8 +2817,8 @@ models/mapobjects/teleporter/pjtelecolon1
 	}
 
 	{
-			blend specularmap
-			map models/mapobjects/teleporter/telecolon1_s.tga
+			blend rmaomap
+			map models/mapobjects/teleporter/telecolon1_rmao.png
 
 			//scale 1 , 3
 			scale 4,4
@@ -2797,6 +2876,8 @@ textures/pat/bioscanbeam_blue
 
 textures/pat/gridglass1
  {
+	// convert_legacy_spec_to_rmao: glass-v2
+	ssr
 	noSelfShadow
 	noshadows
 	twosided
@@ -2847,6 +2928,8 @@ textures/pat/gridglass1
 
 textures/pat/gridglassbrown
  {
+	// convert_legacy_spec_to_rmao: glass-v2
+	ssr
 	noSelfShadow
 	noshadows
 	twosided
@@ -2896,12 +2979,13 @@ textures/pat/gridglassbrown
 
 models/patj/wallmonitor1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 
 qer_editorimage textures/pat/wallmonitor1_d.tga
 
 	bumpmap			textures/pat/wallmonitor1_local.tga
 	diffusemap		textures/pat/wallmonitor1_d.tga
-	specularmap		textures/pat/wallmonitor1_s.tga
+	rmaomap		textures/pat/wallmonitor1_rmao.png
 
 	{
 		blend	add
@@ -3242,12 +3326,13 @@ gui/thermal/nospin
 
 models/mapobjects/phobos/envirotank
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
  	renderbump  -size 512 512 -aa 2 -trace 0.005 -colorMap models/items/aircannister/aircannister_local.tga models/items/aircannister/aircannister_hi.lwo
 	
 	bumpmap			models/mapobjects/phobos/envirotank_local.tga
 	diffusemap		models/mapobjects/phobos/envirotank_d.tga
-	specularmap		models/mapobjects/phobos/envirotank_s.tga
+	rmaomap		models/mapobjects/phobos/envirotank_rmao.png
 	{
 			blend	add
 			map	models/mapobjects/phobos/envirotank_glow.tga
@@ -3264,13 +3349,14 @@ models/mapobjects/phobos/envirotank
 
 textures/rock/no_sharprockblend  
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/rock/sharprockblend
 	stone
 
 	noselfShadow
 	{
 		blend 		bumpmap
-		map			addnormals (textures/rock/skysand1_local.tga, heightmap (textures/rock/skysand1_bmp.tga, 4))
+		map			textures/_baked_bump/skysand1_local_ea1932c5.png
 	}
 	{
 		blend 		diffusemap
@@ -3279,7 +3365,7 @@ textures/rock/no_sharprockblend
 	}
 	{
 		blend		bumpmap
-		map			addnormals (textures/rock/sharprock_local, heightmap (textures/rock/newdarkrock_bmp.tga, 10) )
+		map			textures/_baked_bump/sharprock_local_1301687e.png
 	}
 	{
 		blend		diffusemap
@@ -3287,8 +3373,8 @@ textures/rock/no_sharprockblend
 		inverseVertexColor
 	}
 	{
-		blend		specularmap
-		map			textures/rock/sharprock_s
+		blend		rmaomap
+		map			textures/rock/sharprock_rmao.png
 		inverseVertexColor
 	}
 }
@@ -3351,6 +3437,7 @@ textures/decals/bloodyfilmred_d3xp
 
 textures/phobos/encyl3_grate
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/phobos/encyl3_grate_d
 	noshadows
 	twosided
@@ -3360,7 +3447,7 @@ textures/phobos/encyl3_grate
 		map				textures/phobos/encyl3_grate_d
 		alphatest		.65
 	}
-	specularmap			textures/phobos/encyl3_grate_s
+	rmaomap			textures/phobos/encyl3_grate_rmao.png
 }
 
 
@@ -3377,13 +3464,14 @@ textures/pat/meteor1
 	
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/hell/cracked2_local.tga
 	noselfShadow
 	noshadows
 
 	{
 		blend 		bumpmap
-		map		    addnormals( textures/hell/cracked2b_local.tga, heightmap( textures/hell/cracked2_h.tga, 9 ) )
+		map		    textures/_baked_bump/cracked2b_local_d75c35ec.png
 	}
 	{
 		blend 		diffusemap
@@ -3391,13 +3479,13 @@ textures/pat/meteor1
 		vertexColor
 	}
 	{
-		blend		specularmap
-		map			textures/hell/cracked2lava_s.tga
+		blend		rmaomap
+		map			textures/hell/cracked2lava_rmao.png
 		vertexColor
 	}
 	{//black verts
 		blend		bumpmap
-		map		    addnormals( textures/hell/lava1_local.tga, heightmap( textures/hell/lava1_h.tga, 9 ) )
+		map		    textures/_baked_bump/lava1_local_9ccbc60c.png
 	}
 	{
 		blend		diffusemap
@@ -3409,8 +3497,8 @@ textures/pat/meteor1
 		maskcolor
 	}
 	{
-		blend 		specularmap
-		map			textures/hell/lava1_s.tga
+		blend 		rmaomap
+		map			textures/hell/lava1_rmao.png
 		translate	time * .02 , time * -0.05
 		inverseVertexColor
 	}   
@@ -3489,10 +3577,11 @@ models/patj/meteor_fx
 textures/phobos/mcneil_shutters
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/phobos/mcneil_shutters_local.tga
 	bumpmap			textures/phobos/mcneil_shutters_local.tga
 	diffusemap		textures/phobos/mcneil_shutters_d.tga
-	specularmap		textures/phobos/mcneil_shutters_s.tga
+	rmaomap		textures/phobos/mcneil_shutters_rmao.png
 }
 
 

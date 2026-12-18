@@ -2,6 +2,7 @@
 
 models/weapons/artifact/artifact
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
      noselfShadow
      unsmoothedTangents
 
@@ -11,11 +12,11 @@ models/weapons/artifact/artifact
         	diffusemap  models/weapons/artifact/artifact.tga
 	{
  		blend bumpmap
-                map  addnormals(models/weapons/artifact/artifact_local.tga, heightmap(models/weapons/artifact/artifact_h.tga, 2 ) )
+                map  textures/_baked_bump/artifact_local_1be1d57a.png
  		  
      	}
 	
-            	specularmap	models/weapons/artifact/artifact_s.tga
+            	rmaomap	models/weapons/artifact/artifact_rmao.png
 
 	{
 		if parm9
@@ -157,6 +158,7 @@ models/weapons/artifact/artifactfx3
 
 models/characters/player/deadarm2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		noShadows
 		clamp
@@ -166,7 +168,7 @@ models/characters/player/deadarm2
 	clamp
 	{
 		blend 		bumpmap
-	        map  addnormals(models/characters/player/arm2_local.tga, heightmap(models/characters/player/arm2_h.tga, 3 ) )
+	        map  textures/_baked_bump/arm2_local_4f03dafa.png
 	// note that you do NOT put vertexColor on the bumpmap
 	}
 	{
@@ -177,15 +179,15 @@ models/characters/player/deadarm2
 		rgb		1-death_fade[(time+Parm4)*.3]
 	}
 	{
-		blend		specularmap
-		map		models/characters/player/arm2_s
+		blend		rmaomap
+		map		models/characters/player/arm2_rmao.png
 		//rgb		(sinTable [(time*.2)]+1)*0.5
 		rgb		1-death_fade[(time+Parm4)*.3]
 	}
 // inverse blended part
 	{
 		blend		bumpmap
-		map  addnormals(models/characters/player/deadarm2_local.tga, heightmap(models/characters/player/arm2_h.tga, 3 ) )
+		map  textures/_baked_bump/deadarm2_local_0e046fb5.png
 	}
 	{
 		blend		diffusemap
@@ -195,8 +197,8 @@ models/characters/player/deadarm2
 		rgb		death_fade[(time+Parm4)*.3]
 	}
 	{
-		blend 		specularmap
-		map	     models/characters/player/deadarm2_s
+		blend 		rmaomap
+		map	     models/characters/player/deadarm2_rmao.png
 		//rgb		1-(sinTable [(time*.2)]+1)*0.5
 		rgb		death_fade[(time+Parm4)*.3]
 	}

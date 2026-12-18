@@ -346,6 +346,7 @@ models/mapobjects/ruins/balcony_c2
 
 models/mapobjects/ruins/balcony_e
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
  	noShadows
 	qer_editorimage		models/mapobjects/ruins/balcony_e.tga
@@ -358,7 +359,7 @@ models/mapobjects/ruins/balcony_e
 	}
 
 	bumpmap			models/mapobjects/ruins/balcony_e_local.tga
-	specularmap		models/mapobjects/ruins/balcony_e_s.tga
+	rmaomap		models/mapobjects/ruins/balcony_e_rmao.png
 }
 
 

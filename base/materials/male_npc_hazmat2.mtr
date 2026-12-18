@@ -6,6 +6,7 @@
 */
 models/monsters/zombie/hazmat_zombie/hazmat_slimed_d
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	unsmoothedTangents
 	flesh
@@ -21,9 +22,9 @@ models/monsters/zombie/hazmat_zombie/hazmat_slimed_d
 		alphaTest 0.05 + 1.5 * (time - parm7)
 	}
 
-	bumpmap	addnormals( models/monsters/zombie/hazmat_zombie/hazmat_slimed_local.tga, heightmap( models/monsters/zombie/hazmat_zombie/hazmat_slimed_h.tga, 2 ) )
+	bumpmap	textures/_baked_bump/hazmat_slimed_local_5a3f1c36.png
 	diffusemap	models/monsters/zombie/hazmat_zombie/hazmat_slimed_d.tga
-	specularmap	models/monsters/zombie/hazmat_zombie/hazmat_slimed_s.tga
+	rmaomap	models/monsters/zombie/hazmat_zombie/hazmat_slimed_rmao.png
 }
 
 
@@ -33,6 +34,7 @@ models/monsters/zombie/hazmat_zombie/hazmat_slimed_d
 */
 models/monsters/zombie/hazmat_zombie/light_d
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	unsmoothedTangents
 	flesh
@@ -51,8 +53,8 @@ models/monsters/zombie/hazmat_zombie/light_d
 	renderbump	-size 256 256 -aa 2 -colormap models/monsters/zombie/hazmat_zombie/light_local.tga  models/monsters/zombie/hazmat_zombie/light_hi.lwo
 	unsmoothedTangents	
 	diffusemap	models/monsters/zombie/hazmat_zombie/light_d.tga
-	bumpmap	addnormals( models/monsters/zombie/hazmat_zombie/light_local.tga, heightmap( models/monsters/zombie/hazmat_zombie/light_h.tga, 2 ) )
-	specularmap	models/monsters/zombie/hazmat_zombie/light_s.tga
+	bumpmap	textures/_baked_bump/light_local_509494b4.png
+	rmaomap	models/monsters/zombie/hazmat_zombie/light_rmao.png
 	{
 		name	"Stage 4"
 		map	models/monsters/zombie/hazmat_zombie/light_l.tga

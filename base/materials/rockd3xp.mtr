@@ -106,6 +106,7 @@ textures/rockd3xp/ice_a
 
 textures/rockd3xp/lfwall15_lanrock1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	
 
     noShadows
@@ -120,8 +121,8 @@ textures/rockd3xp/lfwall15_lanrock1
 		vertexColor
 	}
 	{
-		blend		specularmap	 
-		map		textures/base_wall/gotcgate_s.tga
+		blend		rmaomap	 
+		map		textures/base_wall/gotcgate_rmao.png
 		vertexColor
 	}
 	{
@@ -419,6 +420,7 @@ textures/rockd3xp/frozenrock2_icesheet_blend
 textures/rockd3xp/frozenrock2_blend
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	noshadows
 
@@ -439,8 +441,8 @@ textures/rockd3xp/frozenrock2_blend
 	}
 
 	{
-		blend		specularmap
-		map			textures/hell/wrinklewall_tile_s
+		blend		rmaomap
+		map			textures/hell/wrinklewall_tile_rmao.png
 		translate 	.01*sintable[ time *.1 ],	.02*sintable[ time *.1 ]
 		inverseVertexColor
 	}

@@ -14,6 +14,7 @@
 
 textures/ctf/tw_bolt
 {
+	// convert_legacy_spec_to_rmao: spec-v2
  	noShadows
 	noSelfShadow
 	nonsolid
@@ -25,7 +26,7 @@ textures/ctf/tw_bolt
 		map	textures/ctf/tw_bolt_01_d.tga
 	 	alphaTest 0.5
 	}
-	specularmap	textures/ctf/tw_bolt_01_s.tga
+	rmaomap	textures/ctf/tw_bolt_01_rmao.png
 
 	{
  
@@ -37,6 +38,7 @@ textures/ctf/tw_bolt
 textures/ctf/tw_bolt_02
 //bolt cracked 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
  	noShadows
 	noSelfShadow
 	nonsolid
@@ -48,12 +50,12 @@ textures/ctf/tw_bolt_02
 		map	textures/ctf/tw_bolt_02_d.tga
 		alphaTest 0.5
 	}
-	specularmap	textures/ctf/tw_bolt_02_s.tga
+	rmaomap	textures/ctf/tw_bolt_02_rmao.png
 
 	{
  
 		blend 		bumpmap
-		map		addnormals (textures/ctf/tw_bolt_01_local.tga, heightmap (textures/ctf/tw_bolt_02_b.tga, 2) )
+		map		textures/_baked_bump/tw_bolt_01_local_8d0beeb8.png
 	}
 }
 
@@ -61,6 +63,7 @@ textures/ctf/tw_bolt_02
 textures/ctf/tw_bolt_03
 //bolt dirty
 {
+	// convert_legacy_spec_to_rmao: spec-v2
  	noShadows
 	noSelfShadow
 	nonsolid
@@ -72,7 +75,7 @@ textures/ctf/tw_bolt_03
 		map	textures/ctf/tw_bolt_03_d.tga
 		alphaTest 0.5
 	}
-	specularmap	textures/ctf/tw_bolt_01_s.tga
+	rmaomap	textures/ctf/tw_bolt_01_rmao.png
 
 	{
  
@@ -84,6 +87,7 @@ textures/ctf/tw_bolt_03
 textures/ctf/tw_hammer
 //hammer_clean
 {
+	// convert_legacy_spec_to_rmao: spec-v2
      
  	noShadows
 	noSelfShadow
@@ -96,7 +100,7 @@ textures/ctf/tw_hammer
 		map	textures/ctf/tw_hammer_01_d.tga
 		alphaTest 0.5
 	}
-	specularmap	textures/ctf/tw_hammer_01_s.tga
+	rmaomap	textures/ctf/tw_hammer_01_rmao.png
 	{
  
 		blend 		bumpmap
@@ -108,6 +112,7 @@ textures/ctf/tw_hammer
 textures/ctf/tw_hammer_02
 //hammer cracked 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noShadows
 	noSelfShadow
 	nonsolid
@@ -119,11 +124,11 @@ textures/ctf/tw_hammer_02
 	 	map	textures/ctf/tw_hammer_02_d.tga
 		alphaTest 0.5
 	}
-	specularmap	textures/ctf/tw_hammer_02_s.tga
+	rmaomap	textures/ctf/tw_hammer_02_rmao.png
 	{
  
 		blend 		bumpmap
-		map		addnormals (textures/ctf/tw_hammer_01_local.tga, heightmap (textures/ctf/tw_hammer_02_b.tga, 2) )
+		map		textures/_baked_bump/tw_hammer_01_local_d29046be.png
 	}
 }
 
@@ -131,6 +136,7 @@ textures/ctf/tw_hammer_02
 textures/ctf/tw_hammer_03
 //hammer dirty
 {
+	// convert_legacy_spec_to_rmao: spec-v2
  	noShadows
 	noSelfShadow
 	nonsolid
@@ -142,7 +148,7 @@ textures/ctf/tw_hammer_03
 		map		textures/ctf/tw_hammer_03_d.tga
 		alphaTest	0.5
 	}
-	specularmap	textures/ctf/tw_hammer_01_s.tga
+	rmaomap	textures/ctf/tw_hammer_01_rmao.png
 
 	{
  
@@ -231,10 +237,11 @@ textures/ctf/arrow_03
 // d3ctf3's spotlight
 models/ctf/d3ctf3/spotlight_diff
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     zeroclamp
 	noSelfShadow
 	bumpmap		models/ctf/d3ctf3/spotlight_local.tga
-	specularmap	models/ctf/d3ctf3/spotlight_spec.tga
+	rmaomap	models/ctf/d3ctf3/spotlight_spec_rmao.png
 	
 	{
 		blend 	diffusemap
@@ -270,22 +277,24 @@ models/ctf/d3ctf2/rockface_d
 // ctf bolt 3d
 models/ctf/logos/bolt_3d_diff
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
      
 	noSelfShadow
     	zeroclamp
-	bumpmap		heightmap (models/ctf/logos/bolt_3d_bump.tga, 2)
-	specularmap	models/ctf/logos/bolt_3d_spec.tga
+	bumpmap		textures/_baked_bump/bolt_3d_bump_local_e80a4c7f.png
+	rmaomap	models/ctf/logos/bolt_3d_spec_rmao.png
 	diffusemap	models/ctf/logos/bolt_3d_diff.tga
 }
 
 // ctf hammer 3d
 models/ctf/logos/hammer3d_diff
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
      
 	noSelfShadow
     	zeroclamp
-	bumpmap		heightmap (models/ctf/logos/hammer3d_bump.tga, 2)
-	specularmap	models/ctf/logos/hammer3d_spec.tga
+	bumpmap		textures/_baked_bump/hammer3d_bump_local_49599ebc.png
+	rmaomap	models/ctf/logos/hammer3d_spec_rmao.png
 	diffusemap	models/ctf/logos/hammer3d_diff.tga
 }
 

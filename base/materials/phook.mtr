@@ -1,5 +1,6 @@
 textures/mcity/mcitya12_2_break
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/mcity/mcitya12_2
 
 	{ if( parm7 == 0 )
@@ -11,8 +12,8 @@ textures/mcity/mcitya12_2_break
 		map textures/mcity/mcitya12_d
 	}
 	{ if( parm7 == 0 )
-		blend specularmap
-		map textures/mcity/mcitya12_s
+		blend rmaomap
+		map textures/mcity/mcitya12_rmao.png
 	}
 	{ if( parm7 == 0 )
 		blend gl_one, gl_one
@@ -31,8 +32,8 @@ textures/mcity/mcitya12_2_break
 		map textures/mcity/mcitya12_broke_d
 	}
 	{ if( parm7 != 0 )
-		blend specularmap
-		map textures/mcity/mcitya12_broke_s
+		blend rmaomap
+		map textures/mcity/mcitya12_broke_rmao.png
 	}
 	{ if( parm7 != 0 )
 		blend gl_one, gl_one

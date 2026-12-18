@@ -2,6 +2,7 @@ table breathtable { { 0,0,0,0,.6,1,1,1,.9,.8,.7,.6,.5,.4,.3,.2,.1  } }
 
 models/characters/scientist/head05/head05dead
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noselfShadow
 		  //noShadows
 		//unsmoothedTangents
@@ -17,18 +18,19 @@ models/characters/scientist/head05/head05dead
  		  
      	}
 		
-                  specularmap	models/characters/scientist/head05/head05dead_s.tga
+                  rmaomap	models/characters/scientist/head05/head05dead_rmao.png
 }
 
 models/characters/player/player_phantasm
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 		noselfshadow
 		clamp
 // blended part
 	
 	{
 		blend 		bumpmap
-		map  addnormals(models/characters/player/playerhead_local.tga, heightmap(models/characters/player/playerhead_h.tga, 3 ) )
+		map  textures/_baked_bump/playerhead_local_536824d2.png
 	// note that you do NOT put vertexColor on the bumpmap
 	}
 	{
@@ -37,14 +39,14 @@ models/characters/player/player_phantasm
 		rgb		1-death_fade[(time+Parm4)*.4]
 	}
 	{
-		blend		specularmap
-		map		models/characters/player/playerhead_s.tga
+		blend		rmaomap
+		map		models/characters/player/playerhead_rmao.png
 		rgb		1-death_fade[(time+Parm4)*.4]
 	}
 // inverse blended part
 	{
 		blend		bumpmap
-		map  addnormals(models/characters/player/playerheaddead_local.tga, heightmap(models/characters/player/playerhead_h.tga, 8 ) )
+		map  textures/_baked_bump/playerheaddead_local_441c3704.png
 	}
 	{
 		blend		diffusemap
@@ -52,8 +54,8 @@ models/characters/player/player_phantasm
         rgb		death_fade[(time+Parm4)*.4]
 	}
 	{
-		blend 		specularmap
-		map		models/characters/player/playerheaddead_s.tga
+		blend 		rmaomap
+		map		models/characters/player/playerheaddead_rmao.png
 		rgb		death_fade[(time+Parm4)*.4]
 	}
 
@@ -64,12 +66,13 @@ models/characters/player/player_phantasm
 models/characters/scientist/head05/head05bad
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 		noselfshadow
 // blended part
 	clamp
 	{
 		blend 		bumpmap
-		map   addnormals(models/characters/scientist/head05/head05_local.tga, heightmap(models/characters/scientist/head05/head05_h.tga, 5 ) )
+		map   textures/_baked_bump/head05_local_b155bb99.png
 	// note that you do NOT put vertexColor on the bumpmap
 	}
 	{
@@ -80,15 +83,15 @@ models/characters/scientist/head05/head05bad
 		rgb		1-death_fade[(time+Parm4)*.5]
 	}
 	{
-		blend		specularmap
-		map			  models/characters/scientist/head05/head05_s
+		blend		rmaomap
+		map			  models/characters/scientist/head05/head05_rmao.png
 		//rgb		(sinTable [(time*.2)]+1)*0.5
 		rgb		1-death_fade[(time+Parm4)*.5]
 	}
 // inverse blended part
 	{
 		blend		bumpmap
-		map   addnormals(models/characters/scientist/head05/head05dead_local.tga, heightmap(models/characters/scientist/head05/head05_h.tga, 10 ) )
+		map   textures/_baked_bump/head05dead_local_92fcf7a4.png
 	}
 	{
 		blend		diffusemap
@@ -98,8 +101,8 @@ models/characters/scientist/head05/head05bad
 		rgb		death_fade[(time+Parm4)*.5]
 	}
 	{
-		blend 		specularmap
-		map	     models/characters/scientist/head05/head05dead_s
+		blend 		rmaomap
+		map	     models/characters/scientist/head05/head05dead_rmao.png
 		//rgb		1-(sinTable [(time*.2)]+1)*0.5
 		rgb		death_fade[(time+Parm4)*.5]
 	}
@@ -112,13 +115,14 @@ models/characters/scientist/head05/head05bad
 models/characters/player/playergoestohell
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 		noselfshadow
 		clamp
 // blended part
 	
 	{
 		blend 		bumpmap
-		map  addnormals(models/characters/player/playerhead_local.tga, heightmap(models/characters/player/playerhead_h.tga, 3 ) )
+		map  textures/_baked_bump/playerhead_local_536824d2.png
 	// note that you do NOT put vertexColor on the bumpmap
 	}
 	{
@@ -128,14 +132,14 @@ models/characters/player/playergoestohell
 		//alphaTest .5 + 0.5 * sintable [ time * .1  ]
 	}
 	{
-		blend		specularmap
-		map		models/characters/player/playerhead_s.tga
+		blend		rmaomap
+		map		models/characters/player/playerhead_rmao.png
 		rgb		(sinTable [(time*.2)]+1)*0.5
 	}
 // inverse blended part
 	{
 		blend		bumpmap
-		map  addnormals(models/characters/player/playerheaddead_local.tga, heightmap(models/characters/player/playerhead_h.tga, 8 ) )
+		map  textures/_baked_bump/playerheaddead_local_441c3704.png
 	}
 	{
 		blend		diffusemap
@@ -144,8 +148,8 @@ models/characters/player/playergoestohell
 		//alphaTest .5 + 0.5 * sintable [ time * .1  ]
 	}
 	{
-		blend 		specularmap
-		map		models/characters/player/playerheaddead_s.tga
+		blend 		rmaomap
+		map		models/characters/player/playerheaddead_rmao.png
 		rgb		1-(sinTable [(time*.2)]+1)*0.5
 	}
 
@@ -156,6 +160,7 @@ models/characters/player/playergoestohell
 
 models/characters/player/playerheaddead
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noselfShadow
 		noShadows
 		clamp
@@ -171,7 +176,7 @@ models/characters/player/playerheaddead
           map  addnormals(models/characters/player/playerheaddead_local.tga, heightmap(models/characters/player/playerheaddead_h.tga, 3 ) )
  		  
      	}	
-          specularmap	 models/characters/player/playerheaddead_s.tga
+          rmaomap	 models/characters/player/playerheaddead_rmao.png
 }
 
 
@@ -179,6 +184,7 @@ models/characters/player/playerheaddead
 models/characters/swann/frame
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     noselfShadow
 	noshadows
  renderbump  -size 256 128 -trace 0.07 -colorMap -aa 2   models/characters/swann/frame_local.tga models/characters/swann/frame_hi.lwo	
@@ -188,12 +194,13 @@ models/characters/swann/frame
 	   		alphaTest 0.5
 	}
 		bumpmap			models/characters/swann/frame_local.tga
-		specularmap		models/characters/swann/frame_s.tga
+		rmaomap		models/characters/swann/frame_rmao.png
 
 }
 
 models/characters/female_npc/poppy/poppyfx3
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     noselfShadow
 	clamp
 	flesh
@@ -203,12 +210,13 @@ models/characters/female_npc/poppy/poppyfx3
 			map models/characters/female_npc/poppy/poppyfx1.tga
 			alphaTest .2   //+ 0.5 * sintable [ time * .2  ] 
 			}          
-		bumpmap		addnormals(models/characters/female_npc/poppy/poppy_local.tga, heightmap(models/characters/female_npc/poppy/poppyfx1_h.tga, 6 ) )
-		specularmap	models/characters/female_npc/poppy/poppyfx1_s.tga
+		bumpmap		textures/_baked_bump/poppy_local_30b2832e.png
+		rmaomap	models/characters/female_npc/poppy/poppyfx1_rmao.png
 }
 
 models/characters/female_npc/poppy/poppyfx2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     noselfShadow
 	clamp
 	flesh
@@ -218,8 +226,8 @@ models/characters/female_npc/poppy/poppyfx2
 			map models/characters/female_npc/poppy/poppyfx2.tga
 			alphaTest .2   //+ 0.5 * sintable [ time * .2  ] 
 			}          
-		bumpmap		addnormals(models/characters/female_npc/poppy/poppy_local.tga, heightmap(models/characters/female_npc/poppy/poppyfx1_h.tga, 6 ) )
-		specularmap	models/characters/female_npc/poppy/poppyfx2_s.tga
+		bumpmap		textures/_baked_bump/poppy_local_30b2832e.png
+		rmaomap	models/characters/female_npc/poppy/poppyfx2_rmao.png
 }
 
 //////////////////////////////////////////
@@ -289,6 +297,7 @@ models/characters/female_npc/poppy/poppyfx2
 models/characters/female_npc/poppy/poppyfx1
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noselfshadow
 	clamp
 	
@@ -296,7 +305,7 @@ models/characters/female_npc/poppy/poppyfx1
 	{
 		if ( parm7 == 0 )
 		blend 		bumpmap
-		map  addnormals(models/characters/female_npc/poppy/poppy_512_local.tga, heightmap(models/characters/female_npc/poppy/poppy_512_h.tga, 1 ) )
+		map  textures/_baked_bump/poppy_512_local_c82c95bc.png
 	}
 	
 	{
@@ -309,8 +318,8 @@ models/characters/female_npc/poppy/poppyfx1
 	
 	{
 		if ( parm7 == 0 )
-		blend		specularmap
-		map		models/characters/female_npc/poppy/poppy_512_s.tga
+		blend		rmaomap
+		map		models/characters/female_npc/poppy/poppy_512_rmao.png
 		rgb		1-death_fade[(time+Parm4)*.5]
 	}
 	
@@ -318,7 +327,7 @@ models/characters/female_npc/poppy/poppyfx1
 	{
 		if ( parm7 == 0 )
 		blend		bumpmap
-		map  addnormals(models/characters/female_npc/poppy/poppy_local.tga, heightmap(models/characters/female_npc/poppy/poppyfx1_h.tga, 6 ) )
+		map  textures/_baked_bump/poppy_local_30b2832e.png
 	}
 	
 	{
@@ -330,8 +339,8 @@ models/characters/female_npc/poppy/poppyfx1
 	
 	{
 		if ( parm7 == 0 )
-		blend 		specularmap
-		map		models/characters/female_npc/poppy/poppyfx1_s.tga
+		blend 		rmaomap
+		map		models/characters/female_npc/poppy/poppyfx1_rmao.png
 		rgb		death_fade[(time+Parm4)*.5]
 	}
 
@@ -393,6 +402,7 @@ models/characters/female_npc/poppy/poppyfx1
 models/characters/female_npc/poppy/poppyfx1test
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 		noselfshadow
 		clamp
 	{
@@ -405,13 +415,13 @@ models/characters/female_npc/poppy/poppyfx1test
 		rgb		(sinTable [(time*.2)]+1)*0.5
 	}
 	{
-		blend		specularmap
-		map		models/characters/female_npc/poppy/poppy_512_s.tga
+		blend		rmaomap
+		map		models/characters/female_npc/poppy/poppy_512_rmao.png
 		rgb		(sinTable [(time*.2)]+1)*0.5
 	}
 	{
 		blend		bumpmap
-		map  addnormals(models/characters/female_npc/poppy/poppy_local.tga, heightmap(models/characters/female_npc/poppy/poppyfx1_h.tga, 6 ) )
+		map  textures/_baked_bump/poppy_local_30b2832e.png
 	}
 	{
 		blend		diffusemap
@@ -419,8 +429,8 @@ models/characters/female_npc/poppy/poppyfx1test
 		rgb		1-(sinTable [(time*.2)]+1)*0.5
 	}
 	{
-		blend 		specularmap
-		map		models/characters/female_npc/poppy/poppyfx1_s.tga
+		blend 		rmaomap
+		map		models/characters/female_npc/poppy/poppyfx1_rmao.png
 		rgb		1-(sinTable [(time*.2)]+1)*0.5
 	}
 }
@@ -476,6 +486,7 @@ models/characters/female_npc/poppy/poppyfx1test
 
 models/characters/female_npc/poppy/poppy
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	clamp
 	forceOverlays
@@ -500,12 +511,12 @@ models/characters/female_npc/poppy/poppy
 	
 	{
 		blend bumpmap
-		map  addnormals(models/characters/female_npc/poppy/poppy_512_local.tga, heightmap(models/characters/female_npc/poppy/poppy_512_h.tga, 1 ) )	  
+		map  textures/_baked_bump/poppy_512_local_c82c95bc.png	  
      	}	
 		
 	{
-		blend specularmap	
-		map models/characters/female_npc/poppy/poppy_512_s.tga
+		blend rmaomap	
+		map models/characters/female_npc/poppy/poppy_512_rmao.png
 		red 0.5
 		green 0.5
 		blue 0.5
@@ -580,6 +591,7 @@ models/characters/female_npc/poppy/poppy
 
 models/characters/female_npc/dress/dress
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	clamp
 	unsmoothedTangents
@@ -599,11 +611,11 @@ models/characters/female_npc/dress/dress
 
 	{
  		blend bumpmap
-		map  addnormals(models/characters/female_npc/dress/dress_new_local.tga, heightmap(models/characters/female_npc/dress/dress_new_h.tga, 1 ) )
+		map  textures/_baked_bump/dress_new_local_2d7117d6.png
  		  
      	}
 		
-		specularmap	models/characters/female_npc/dress/dress_new_s.tga
+		rmaomap	models/characters/female_npc/dress/dress_new_rmao.png
 }
 
 
@@ -617,6 +629,7 @@ models/characters/female_npc/dress/dress
 
 models/characters/male_npc/hazmat/visor
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noselfShadow
          noShadows
 	unsmoothedTangents
@@ -640,8 +653,8 @@ models/characters/male_npc/hazmat/visor
 
 		{
 		if ( parm7 == 0 )
-		blend  specularmap	
-		map models/characters/male_npc/hazmat/visor_s.tga
+		blend  rmaomap	
+		map models/characters/male_npc/hazmat/visor_rmao.png
 		}
 
 	    {
@@ -654,7 +667,9 @@ models/characters/male_npc/hazmat/visor
 }
 
 models/characters/male_npc/hazmat/dvisor
-{  
+{
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
+  
         noselfShadow
          noShadows
 	unsmoothedTangents
@@ -679,15 +694,15 @@ models/characters/male_npc/hazmat/dvisor
 	{
 	if ( parm7 == 0 )
 	blend bumpmap		
-	map  addnormals(models/characters/male_npc/hazmat/dvisor_local.tga, heightmap(models/characters/male_npc/hazmat/dvisor_h.tga, 5 ) ) 
+	map  textures/_baked_bump/dvisor_local_ca258831.png 
 	}
 
 	
 	
 	{
 	if ( parm7 == 0 )
-	 blend specularmap	
-	map models/characters/male_npc/hazmat/dvisor_s.tga
+	 blend rmaomap	
+	map models/characters/male_npc/hazmat/dvisor_rmao.png
 	}
 	
 	{
@@ -704,6 +719,7 @@ models/characters/male_npc/hazmat/dvisor
 
 models/characters/male_npc/hazmat/dhazmat
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		  clamp
 		unsmoothedTangents
@@ -724,11 +740,11 @@ models/characters/male_npc/hazmat/dhazmat
 
 		{
  		  blend bumpmap
-          map  addnormals(models/characters/male_npc/hazmat/hazmat_local.tga, heightmap(models/characters/male_npc/hazmat/dhazmat_h.tga, 2 ) )
+          map  textures/_baked_bump/hazmat_local_eff63628.png
  		  
      	}
 		
-                  specularmap	models/characters/male_npc/hazmat/dhazmat_s.tga
+                  rmaomap	models/characters/male_npc/hazmat/dhazmat_rmao.png
 }
 
 
@@ -738,6 +754,7 @@ models/characters/male_npc/hazmat/dhazmat
 
 models/characters/male_npc/hazmat/hazmat
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		  clamp
 		unsmoothedTangents
@@ -761,11 +778,11 @@ models/characters/male_npc/hazmat/hazmat
 
 		{
  		  blend bumpmap
-          map  addnormals(models/characters/male_npc/hazmat/hazmat_local.tga, heightmap(models/characters/male_npc/hazmat/hazmat_h.tga, 2 ) )
+          map  textures/_baked_bump/hazmat_local_d9391a90.png
  		  
      	}
 		
-                  specularmap	models/characters/male_npc/hazmat/hazmat_s.tga
+                  rmaomap	models/characters/male_npc/hazmat/hazmat_rmao.png
 }
 
 
@@ -773,6 +790,7 @@ models/characters/male_npc/hazmat/hazmat
 
 models/characters/male_npc/marine/stump
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		  clamp
 		//unsmoothedTangents
@@ -798,16 +816,17 @@ models/characters/male_npc/marine/stump
 
 		{
  		  blend bumpmap
-          map  addnormals(models/characters/male_npc/marine/stump_local.tga, heightmap(models/characters/male_npc/marine/stump_h.tga, 5 ) )
+          map  textures/_baked_bump/stump_local_c128e19c.png
  		  
      	}
 		
-                  specularmap	models/characters/male_npc/marine/stump_s.tga
+                  rmaomap	models/characters/male_npc/marine/stump_rmao.png
 }
 
 
 models/characters/scientist/head05/head05a
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		  clamp
 		//unsmoothedTangents
@@ -820,16 +839,17 @@ models/characters/scientist/head05/head05a
 
 		{
  		  blend bumpmap
-          map  addnormals(models/characters/scientist/head05/head05a_local.tga, heightmap(models/characters/scientist/head05/head05a_h.tga, 5 ) )
+          map  textures/_baked_bump/head05a_local_5b50a368.png
  		  
      	}
 		
-                  specularmap	models/characters/scientist/head05/head05a_s.tga
+                  rmaomap	models/characters/scientist/head05/head05a_rmao.png
 }
 
 
 models/characters/male_npc/security/dsecurity
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		  clamp
 		unsmoothedTangents
@@ -850,16 +870,17 @@ models/characters/male_npc/security/dsecurity
 
 		{
  		  blend bumpmap
-          map  addnormals(models/characters/male_npc/security/security_local.tga, heightmap(models/characters/male_npc/security/security_h.tga, 5 ) )
+          map  textures/_baked_bump/security_local_a9c7fdb4.png
  		  
      	}
-        specularmap	models/characters/male_npc/security/dsecurity_s.tga
+        rmaomap	models/characters/male_npc/security/dsecurity_rmao.png
 }
 
 
 
 models/characters/male_npc/soldier/dsoldier
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		 clamp
 		unsmoothedTangents
@@ -884,15 +905,16 @@ models/characters/male_npc/soldier/dsoldier
 
 		{
  		  blend bumpmap
-          map  addnormals(models/characters/male_npc/soldier/soldier_local.tga, heightmap(models/characters/male_npc/soldier/dsoldier_h.tga, 5 ) )
+          map  textures/_baked_bump/soldier_local_abe15dee.png
  		  
      	}
 		
-                  specularmap	models/characters/male_npc/soldier/dsoldier_s.tga
+                  rmaomap	models/characters/male_npc/soldier/dsoldier_rmao.png
 }
 
 models/characters/male_npc/marine/h_mp1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
        noSelfShadow
 		unsmoothedTangents
 		metal
@@ -911,11 +933,12 @@ models/characters/male_npc/marine/h_mp1
 
         diffusemap	  models/characters/male_npc/marine/h_mp1.tga
 		bumpmap			models/characters/sarge2/helmet_local.tga
-        specularmap		models/characters/male_npc/marine/h_mp1_s.tga
+        rmaomap		models/characters/male_npc/marine/h_mp1_rmao.png
 }
 
 models/characters/male_npc/marine/h_mp2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
        noSelfShadow
 		unsmoothedTangents
 		metal
@@ -934,11 +957,12 @@ models/characters/male_npc/marine/h_mp2
 
         diffusemap	  models/characters/male_npc/marine/h_mp2.tga
 		bumpmap			models/characters/sarge2/helmet_local.tga
-        specularmap		models/characters/male_npc/marine/h_mp1_s.tga
+        rmaomap		models/characters/male_npc/marine/h_mp1_rmao.png
 }
 
 models/characters/male_npc/marine/h_mp3
 {
+	// convert_legacy_spec_to_rmao: spec-v2
        noSelfShadow
 		unsmoothedTangents
 		metal
@@ -956,11 +980,12 @@ models/characters/male_npc/marine/h_mp3
 	}
         diffusemap	  models/characters/male_npc/marine/h_mp3.tga
 		bumpmap			models/characters/sarge2/helmet_local.tga
-        specularmap		models/characters/male_npc/marine/h_mp1_s.tga
+        rmaomap		models/characters/male_npc/marine/h_mp1_rmao.png
 }
 
 models/characters/male_npc/marine/h_mp4
 {
+	// convert_legacy_spec_to_rmao: spec-v2
        noSelfShadow
 		unsmoothedTangents
 		metal
@@ -978,11 +1003,12 @@ models/characters/male_npc/marine/h_mp4
 	}
         diffusemap	  models/characters/male_npc/marine/h_mp4.tga
 		bumpmap			models/characters/sarge2/helmet_local.tga
-        specularmap		models/characters/male_npc/marine/h_mp1_s.tga
+        rmaomap		models/characters/male_npc/marine/h_mp1_rmao.png
 }
 
 models/characters/male_npc/marine/mp1
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
        noSelfShadow
 		unsmoothedTangents
 		metal
@@ -1000,12 +1026,13 @@ models/characters/male_npc/marine/mp1
 		alphaTest 0.05 + 1.7 * (time - parm7)
 	}
         diffusemap	  models/characters/male_npc/marine/mp1.tga
-		bumpmap		  addnormals(models/characters/male_npc/marine/marine_local.tga, heightmap(models/characters/male_npc/marine/marine_h.tga, 5 ) )
-        specularmap	models/characters/male_npc/marine/mp1_s.tga
+		bumpmap		  textures/_baked_bump/marine_local_6f87484d.png
+        rmaomap	models/characters/male_npc/marine/mp1_rmao.png
 }
 
 models/characters/male_npc/marine/mp2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
        noSelfShadow
 		unsmoothedTangents
 		metal
@@ -1022,12 +1049,13 @@ models/characters/male_npc/marine/mp2
 		alphaTest 0.05 + 1.7 * (time - parm7)
 	}
         diffusemap	  models/characters/male_npc/marine/mp2.tga
-		bumpmap		  addnormals(models/characters/male_npc/marine/marine_local.tga, heightmap(models/characters/male_npc/marine/marine_h.tga, 5 ) )
-        specularmap	models/characters/male_npc/marine/mp1_s.tga
+		bumpmap		  textures/_baked_bump/marine_local_6f87484d.png
+        rmaomap	models/characters/male_npc/marine/mp1_rmao.png
 }
 
 models/characters/male_npc/marine/mp3
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
        noSelfShadow
 		unsmoothedTangents
 		metal
@@ -1044,12 +1072,13 @@ models/characters/male_npc/marine/mp3
 		alphaTest 0.05 + 1.7 * (time - parm7)
 	}
         diffusemap	  models/characters/male_npc/marine/mp3.tga
-		bumpmap		  addnormals(models/characters/male_npc/marine/marine_local.tga, heightmap(models/characters/male_npc/marine/marine_h.tga, 5 ) )
-        specularmap	models/characters/male_npc/marine/mp1_s.tga
+		bumpmap		  textures/_baked_bump/marine_local_6f87484d.png
+        rmaomap	models/characters/male_npc/marine/mp1_rmao.png
 }
 
 models/characters/male_npc/marine/mp4
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
        noSelfShadow
 		unsmoothedTangents
 		metal
@@ -1066,12 +1095,13 @@ models/characters/male_npc/marine/mp4
 		alphaTest 0.05 + 1.7 * (time - parm7)
 	}
         diffusemap	  models/characters/male_npc/marine/mp4.tga
-		bumpmap		  addnormals(models/characters/male_npc/marine/marine_local.tga, heightmap(models/characters/male_npc/marine/marine_h.tga, 5 ) )
-        specularmap	models/characters/male_npc/marine/mp1_s.tga
+		bumpmap		  textures/_baked_bump/marine_local_6f87484d.png
+        rmaomap	models/characters/male_npc/marine/mp1_rmao.png
 }
 
 models/characters/male_npc/marine/dmarine
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		unsmoothedTangents
 		clamp
@@ -1094,11 +1124,11 @@ models/characters/male_npc/marine/dmarine
 
 		{
  		  blend bumpmap
-          map  addnormals(models/characters/male_npc/marine/marine_local.tga, heightmap(models/characters/male_npc/marine/dmarine_h.tga, 5 ) )
+          map  textures/_baked_bump/marine_local_aa3213b4.png
  		  
      	}
 		
-                  specularmap	models/characters/male_npc/marine/dmarine_s.tga
+                  rmaomap	models/characters/male_npc/marine/dmarine_rmao.png
 }
 
 
@@ -1145,6 +1175,7 @@ models/characters/male_npc/marine/dmarine
 
 models/characters/male_npc/marine/marine
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
        noSelfShadow
 		unsmoothedTangents
 		flesh
@@ -1164,8 +1195,8 @@ models/characters/male_npc/marine/marine
 	renderbump  -size 1024 1024 -trace 0.07 -colorMap -aa 2  models/characters/male_npc/marine/marine_local.tga models/characters/male_npc/marine/marine_hi.lwo
 		
         diffusemap	  models/characters/male_npc/marine/marine_new.tga
-		bumpmap		  addnormals(models/characters/male_npc/marine/marine_local.tga, heightmap(models/characters/male_npc/marine/marine_h.tga, 5 ) )
-        specularmap	  models/characters/male_npc/marine/marine_new_s.tga
+		bumpmap		  textures/_baked_bump/marine_local_6f87484d.png
+        rmaomap	  models/characters/male_npc/marine/marine_new_rmao.png
 	
 
 		
@@ -1173,6 +1204,7 @@ models/characters/male_npc/marine/marine
 
 models/characters/male_npc/marine/marine2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
        noSelfShadow
 		unsmoothedTangents
 		flesh
@@ -1191,13 +1223,14 @@ models/characters/male_npc/marine/marine2
 
 	renderbump  -size 1024 1024 -trace 0.07 -colorMap -aa 2  models/characters/male_npc/marine/marine_local.tga models/characters/male_npc/marine/marine_hi.lwo
         diffusemap	  models/characters/male_npc/marine/marine.tga
-		bumpmap		  addnormals(models/characters/male_npc/marine/marine_local.tga, heightmap(models/characters/male_npc/marine/marine_h.tga, 5 ) )
-        specularmap	  models/characters/male_npc/marine/marine_s.tga
+		bumpmap		  textures/_baked_bump/marine_local_6f87484d.png
+        rmaomap	  models/characters/male_npc/marine/marine_rmao.png
 }
 
 
 models/characters/male_npc/security/gog
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	translucent
 	//twosided
 	metal
@@ -1210,7 +1243,7 @@ renderbump  -size 256 128 -trace 1.1 -colorMap -aa 2  models/characters/male_npc
 		map models/characters/male_npc/security/gog.tga
 		alphaTest 0.5
 	}
-	specularmap	models/characters/male_npc/security/gog_s.tga
+	rmaomap	models/characters/male_npc/security/gog_rmao.png
 	bumpmap	models/characters/male_npc/security/gog_local.tga
 	{
 	  blend add   // gl_dst_alpha , gl_one_minus_dst_alpha
@@ -1224,6 +1257,7 @@ renderbump  -size 256 128 -trace 1.1 -colorMap -aa 2  models/characters/male_npc
 
 models/characters/male_npc/security/dgog
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	translucent
 	//twosided
 	noshadows
@@ -1236,7 +1270,7 @@ models/characters/male_npc/security/dgog
 		map models/characters/male_npc/security/dgog.tga
 		alphaTest 0.5
 	}
-	specularmap	models/characters/male_npc/security/dgog_s.tga
+	rmaomap	models/characters/male_npc/security/dgog_rmao.png
 	bumpmap	models/characters/male_npc/security/gog_local.tga
 	{
 	  blend add   // gl_dst_alpha , gl_one_minus_dst_alpha
@@ -1248,6 +1282,7 @@ models/characters/male_npc/security/dgog
 
 models/characters/male_npc/security/security
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		  //noShadows
 		unsmoothedTangents
@@ -1274,16 +1309,17 @@ models/characters/male_npc/security/security
 
 		{
  		  blend bumpmap
-          map  addnormals(models/characters/male_npc/security/security_local.tga, heightmap(models/characters/male_npc/security/security_h.tga, 5 ) )
+          map  textures/_baked_bump/security_local_a9c7fdb4.png
  		  
      	}
 		
-                  specularmap	models/characters/male_npc/security/security_s.tga
+                  rmaomap	models/characters/male_npc/security/security_rmao.png
 }
 
 models/characters/sarge2/w_helmet
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     noselfShadow
 	unsmoothedTangents
 	forceOverlays
@@ -1306,13 +1342,14 @@ models/characters/sarge2/w_helmet
 		map  models/characters/sarge2/helmet.tga
 	} 
 			bumpmap			models/characters/sarge2/w_helmet_local.tga
-           specularmap		models/characters/sarge2/helmet_s.tga
+           rmaomap		models/characters/sarge2/helmet_rmao.png
 }
 
 
 
 models/characters/sarge2/helmet
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     noselfShadow
 	unsmoothedTangents
 	collision
@@ -1340,7 +1377,7 @@ models/characters/sarge2/helmet
 	} 
 	
 			bumpmap			models/characters/sarge2/helmet_local.tga
-           specularmap		models/characters/sarge2/helmet_s.tga
+           rmaomap		models/characters/sarge2/helmet_rmao.png
 }
 
 
@@ -1419,6 +1456,7 @@ models/characters/swann/lense
 
 models/characters/campbell/dcampbell
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		  clamp
 		//unsmoothedTangents
@@ -1435,11 +1473,11 @@ models/characters/campbell/dcampbell
 
 		{
  		  blend bumpmap
-          map  addnormals(models/characters/campbell/campbell_local.tga, heightmap(models/characters/campbell/dcampbell_h.tga, 3 ) )
+          map  textures/_baked_bump/campbell_local_6f9c39a2.png
  		  
      	}
 		
-                  specularmap	models/characters/campbell/dcampbell_s.tga
+                  rmaomap	models/characters/campbell/dcampbell_rmao.png
 }
 
 
@@ -1481,6 +1519,7 @@ models/characters/campbell/dcampbell
 
 models/characters/campbell/campbell
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	clamp
 	flesh
@@ -1496,13 +1535,13 @@ models/characters/campbell/campbell
 
 	{
 		blend bumpmap
-		map  addnormals(models/characters/campbell/campbell_512_local.tga, heightmap(models/characters/campbell/campbell_512_h.tga, 2 ) ) 		  
+		map  textures/_baked_bump/campbell_512_local_18747de9.png 		  
      	}
 		
 
 	{
-		blend specularmap
-		map	models/characters/campbell/campbell_512_s.tga
+		blend rmaomap
+		map	models/characters/campbell/campbell_512_rmao.png
 		red 0.5
 		green 0.5
 		blue 0.5
@@ -1514,6 +1553,7 @@ models/characters/campbell/campbell
 
 models/characters/betruger/betruger
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noselfShadow
 	clamp
 	flesh
@@ -1529,12 +1569,12 @@ models/characters/betruger/betruger
 
 		{
  		  	blend bumpmap
-			map  addnormals(models/characters/betruger/betrugerb_new_local.tga, heightmap(models/characters/betruger/betruger_new_h.tga, 2 ) )  
+			map  textures/_baked_bump/betrugerb_new_local_d5ddbb00.png  
      		}
 
 		{
-			blend specularmap
-			map	models/characters/betruger/betruger_new_s.tga
+			blend rmaomap
+			map	models/characters/betruger/betruger_new_rmao.png
 			red 0.5
 			green 0.5
 			blue 0.5
@@ -1585,6 +1625,7 @@ models/characters/betruger/betruger
 
 models/characters/swann/dswann
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	clamp
 	flesh
@@ -1599,13 +1640,13 @@ models/characters/swann/dswann
 
 	{
 		blend bumpmap
-		map  addnormals(models/characters/swann/dswann_512_local.tga, heightmap(models/characters/swann/dswann_512_h.tga, 1 ) )
+		map  textures/_baked_bump/dswann_512_local_3b741642.png
  		  
      	}
 
 	{
-		blend specularmap
-		map	models/characters/swann/dswann_512_s.tga
+		blend rmaomap
+		map	models/characters/swann/dswann_512_rmao.png
 		red 0.8
 		green 0.8
 		blue 0.8
@@ -1673,6 +1714,7 @@ models/characters/swann/dswann
 
 models/characters/swann/swann
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	clamp
 	//unsmoothedTangents
@@ -1688,13 +1730,13 @@ models/characters/swann/swann
 
 	{
 		blend bumpmap
-		map  addnormals(models/characters/swann/swann_new_512_local.tga, heightmap(models/characters/swann/swann_new_512_h.tga, 1 ) )
+		map  textures/_baked_bump/swann_new_512_local_66597bf3.png
  		  
      	}
 
 	{
-		blend specularmap
-		map	models/characters/swann/swann_new_512_s.tga
+		blend rmaomap
+		map	models/characters/swann/swann_new_512_rmao.png
 		red 0.6
 		green 0.6
 		blue 0.6
@@ -1741,6 +1783,7 @@ models/characters/sarge2/cigar2
 
 models/characters/scientist/head06/head06
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		  clamp
 		//unsmoothedTangents
@@ -1756,16 +1799,17 @@ models/characters/scientist/head06/head06
 
 		{
  		  blend bumpmap
-          map  addnormals(models/characters/scientist/head06/head06_local.tga, heightmap(models/characters/scientist/head06/head06_h.tga, 4 ) )
+          map  textures/_baked_bump/head06_local_cb41c992.png
  		  
      	}
 		
-                  specularmap	models/characters/scientist/head06/head06_s.tga
+                  rmaomap	models/characters/scientist/head06/head06_rmao.png
 }
 
 
 models/characters/scientist/head05/head05
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		  clamp
 		//unsmoothedTangents
@@ -1778,15 +1822,16 @@ models/characters/scientist/head05/head05
 
 		{
  		  blend bumpmap
-          map  addnormals(models/characters/scientist/head05/head05_local.tga, heightmap(models/characters/scientist/head05/head05_h.tga, 3 ) )
+          map  textures/_baked_bump/head05_local_32c52001.png
  		  
      	}
 		
-                  specularmap	models/characters/scientist/head05/head05_s.tga
+                  rmaomap	models/characters/scientist/head05/head05_rmao.png
 }
 
 models/characters/scientist/head05/head05b
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noselfShadow
 		  clamp
 		unsmoothedTangents
@@ -1803,7 +1848,7 @@ models/characters/scientist/head05/head05b
  		  
      	}
 		
-                  specularmap	models/characters/scientist/head05/head05_s.tga
+                  rmaomap	models/characters/scientist/head05/head05_rmao.png
 }
 
 
@@ -1854,6 +1899,7 @@ models/characters/scientist/head05/head05b
 
 models/characters/male_npc/suit/dsuit
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 
         noselfShadow
 	clamp
@@ -1874,11 +1920,11 @@ models/characters/male_npc/suit/dsuit
 
 	{
 		blend bumpmap
-          	map  addnormals(models/characters/male_npc/suit/dsuit_new_local.tga, heightmap(models/characters/male_npc/suit/dsuit_new_h.tga, 3 ) )
+          	map  textures/_baked_bump/dsuit_new_local_1cc6bcca.png
  		  
      	}
 		
-		specularmap	models/characters/male_npc/suit/dsuit_new_s.tga
+		rmaomap	models/characters/male_npc/suit/dsuit_new_rmao.png
 }
 
 //////////////////////////  
@@ -1930,6 +1976,7 @@ models/characters/male_npc/suit/dsuit
 
 models/characters/male_npc/suit/suit
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	clamp
 	unsmoothedTangents
@@ -1952,10 +1999,10 @@ models/characters/male_npc/suit/suit
 
 	{
  		blend bumpmap
-          	map  addnormals(models/characters/male_npc/suit/suit_local.tga, heightmap(models/characters/male_npc/suit/suit_new_h.tga, 3 ) )	  
+          	map  textures/_baked_bump/suit_local_f40dd580.png	  
      	}
 		
-		specularmap	models/characters/male_npc/suit/suit_new_s.tga
+		rmaomap	models/characters/male_npc/suit/suit_new_rmao.png
 }
 
 
@@ -2047,6 +2094,7 @@ models/characters/male_npc/suit/suit2
 
 models/characters/male_npc/soldier/soldier
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	clamp
 	unsmoothedTangents
@@ -2068,13 +2116,13 @@ models/characters/male_npc/soldier/soldier
 	
 	{
 		blend bumpmap
-		map  addnormals(models/characters/male_npc/soldier/soldier_new_local.tga, heightmap(models/characters/male_npc/soldier/soldier_new_h.tga, 1 ) )
+		map  textures/_baked_bump/soldier_new_local_ba355885.png
  		  
      	}
 		
 	{
-		blend	specularmap	
-		map	models/characters/male_npc/soldier/soldier_new_s.tga
+		blend	rmaomap	
+		map	models/characters/male_npc/soldier/soldier_new_rmao.png
 		red	.3
 		green	.3	
 		blue	.3
@@ -2091,7 +2139,9 @@ models/characters/male_npc/soldier/soldier
 
 
 models/characters/male_npc/soldier/soldier_b
-{  
+{
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
+  
         noselfShadow
 		clamp
 		unsmoothedTangents
@@ -2114,11 +2164,11 @@ models/characters/male_npc/soldier/soldier_b
 
 		{
  		  blend bumpmap
-          map  addnormals(models/characters/male_npc/soldier/soldier_local.tga, heightmap(models/characters/male_npc/soldier/soldier_b_h.tga, 5 ) )
+          map  textures/_baked_bump/soldier_local_ea8f472e.png
  		  
      	}
 		
-                  specularmap	models/characters/male_npc/soldier/soldier_b_s.tga
+                  rmaomap	models/characters/male_npc/soldier/soldier_b_rmao.png
 }
 
 
@@ -2155,6 +2205,7 @@ models/characters/male_npc/soldier/soldier_a
 
 models/characters/male_npc/labcoat/labcoat
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	clamp
 	unsmoothedTangents
@@ -2176,16 +2227,17 @@ models/characters/male_npc/labcoat/labcoat
 
 	{
  		blend	bumpmap
-		map	addnormals(models/characters/male_npc/labcoat/labcoat_local.tga, heightmap(models/characters/male_npc/labcoat/labcoat_new_h.tga, 3 ) )
+		map	textures/_baked_bump/labcoat_local_7e7b398d.png
  		  
      	}
 		
 
-		specularmap	models/characters/male_npc/labcoat/labcoat_new_s.tga
+		rmaomap	models/characters/male_npc/labcoat/labcoat_new_rmao.png
 }
 
 models/characters/male_npc/labcoat/dlabcoat
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		clamp
 	    unsmoothedTangents
@@ -2207,16 +2259,17 @@ models/characters/male_npc/labcoat/dlabcoat
 
 		{
  		  blend bumpmap
-          map  addnormals(models/characters/male_npc/labcoat/labcoat_local.tga, heightmap(models/characters/male_npc/labcoat/dlabcoat_h.tga, 5 ) )
+          map  textures/_baked_bump/labcoat_local_00939a05.png
  		  
      	}
 		
-                  specularmap	models/characters/male_npc/labcoat/dlabcoat_s.tga
+                  rmaomap	models/characters/male_npc/labcoat/dlabcoat_rmao.png
 }
 
 
 models/characters/male_npc/jumpsuit/djumpsuit
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		 clamp
 		//unsmoothedTangents
@@ -2236,16 +2289,17 @@ models/characters/male_npc/jumpsuit/djumpsuit
 
 		{
  		  blend bumpmap
-          map  addnormals(models/characters/male_npc/jumpsuit/jumpsuit_local.tga, heightmap(models/characters/male_npc/jumpsuit/djumpsuit_h.tga, 5 ) )
+          map  textures/_baked_bump/jumpsuit_local_6dbdaadb.png
  		  
      	}
 		
-                  specularmap	models/characters/male_npc/jumpsuit/djumpsuit_s.tga
+                  rmaomap	models/characters/male_npc/jumpsuit/djumpsuit_rmao.png
 }
 
 
 models/characters/male_npc/jumpsuit/jumpsuit
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		  clamp
 		//unsmoothedTangents
@@ -2271,11 +2325,11 @@ models/characters/male_npc/jumpsuit/jumpsuit
 
 		{
  		  blend bumpmap
-          map  addnormals(models/characters/male_npc/jumpsuit/jumpsuit_local.tga, heightmap(models/characters/male_npc/jumpsuit/jumpsuit_h.tga, 5 ) )
+          map  textures/_baked_bump/jumpsuit_local_d03f6e94.png
  		  
      	}
 		
-                  specularmap	models/characters/male_npc/jumpsuit/jumpsuit_s.tga
+                  rmaomap	models/characters/male_npc/jumpsuit/jumpsuit_rmao.png
 }
 
 models/characters/scientist/clipboard
@@ -2301,6 +2355,7 @@ models/characters/player/helmet
 
 models/characters/player/body
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		clamp
 		collision	
@@ -2311,15 +2366,16 @@ models/characters/player/body
 
 		{
  		  blend bumpmap
-          map  addnormals(models/characters/player/body_local.tga, heightmap(models/characters/player/body_h.tga, 5 ) )
+          map  textures/_baked_bump/body_local_27229297.png
  		  
      	}
 		
-                  specularmap	models/characters/player/body_s.tga
+                  rmaomap	models/characters/player/body_rmao.png
 }
 
 models/characters/player/body2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		noShadows
 		clamp
@@ -2331,15 +2387,16 @@ models/characters/player/body2
 
 		{
  		  blend bumpmap
-          map  addnormals(models/characters/player/body_local.tga, heightmap(models/characters/player/body_h.tga, 5 ) )
+          map  textures/_baked_bump/body_local_27229297.png
  		  
      	}
 		
-                  specularmap	models/characters/player/body_s.tga
+                  rmaomap	models/characters/player/body_rmao.png
 }
 
 models/characters/player/bodyred
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		noShadows
 		clamp
@@ -2350,15 +2407,16 @@ models/characters/player/bodyred
 
 		{
  		  blend bumpmap
-          map  addnormals(models/characters/player/body_local.tga, heightmap(models/characters/player/body_h.tga, 5 ) )
+          map  textures/_baked_bump/body_local_27229297.png
  		  
      	}
 		
-                  specularmap	models/characters/player/body_s.tga
+                  rmaomap	models/characters/player/body_rmao.png
 }
 
 models/characters/player/bodyblue
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		noShadows
 		clamp
@@ -2369,11 +2427,11 @@ models/characters/player/bodyblue
 
 		{
  		  blend bumpmap
-          map  addnormals(models/characters/player/body_local.tga, heightmap(models/characters/player/body_h.tga, 5 ) )
+          map  textures/_baked_bump/body_local_27229297.png
  		  
      	}
 		
-                  specularmap	models/characters/player/body_s.tga
+                  rmaomap	models/characters/player/body_rmao.png
 }
 
 
@@ -2398,6 +2456,7 @@ models/characters/player/arm1
 
 models/characters/player/arm2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		noShadows
 		clamp
@@ -2408,14 +2467,15 @@ models/characters/player/arm2
         	diffusemap	models/characters/player/arm2.tga
 		{
  		  blend bumpmap
-          map  addnormals(models/characters/player/arm2_local.tga, heightmap(models/characters/player/arm2_h.tga, 3 ) )
+          map  textures/_baked_bump/arm2_local_4f03dafa.png
  		  
      	}
-                  specularmap	models/characters/player/arm2_s.tga
+                  rmaomap	models/characters/player/arm2_rmao.png
 }
 
 models/characters/player/arm2_invis
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noselfShadow
 	noShadows
 	renderbump  -size 1024 2048 -trace 0.1 -colorMap   models/characters/player/arm2_local.tga models/characters/player/arm1_hi.lwo
@@ -2424,11 +2484,11 @@ models/characters/player/arm2_invis
 	clamp
 	{
 		blend bumpmap
-		map  addnormals(models/characters/player/arm2_local.tga, heightmap(models/characters/player/arm2_h.tga, 3 ) )
+		map  textures/_baked_bump/arm2_local_4f03dafa.png
 	}
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_rmao.png
 		translate	time * 0 , time * 0.6
 	}
 }
@@ -2476,6 +2536,7 @@ models/characters/player/arm2_invis
 
 models/characters/player/playerhead
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	noOverlays
 	flesh
@@ -2493,12 +2554,12 @@ models/characters/player/playerhead
 
 	{
 		blend bumpmap
-		map  addnormals(models/characters/player/playerhead_512_local.tga, heightmap(models/characters/player/playerhead_512_h.tga, 1 ) )	  
+		map  textures/_baked_bump/playerhead_512_local_803a588d.png	  
      	}	
 		
 	{	
-		blend	specularmap	 
-		map	models/characters/player/playerhead_512_s.tga
+		blend	rmaomap	 
+		map	models/characters/player/playerhead_512_rmao.png
 		red	.4
 		green	.4
 		blue	.4
@@ -2536,6 +2597,7 @@ models/characters/player/coophead
 
 models/characters/player/bodycin
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         //noselfShadow
 		//noShadows
 		clamp
@@ -2546,15 +2608,16 @@ models/characters/player/bodycin
 
 		{
  		  blend bumpmap
-          map  addnormals(models/characters/player/body_local.tga, heightmap(models/characters/player/body_h.tga, 5 ) )
+          map  textures/_baked_bump/body_local_27229297.png
  		  
      	}
 		
-                  specularmap	models/characters/player/body_s.tga
+                  rmaomap	models/characters/player/body_rmao.png
 }
 
 models/characters/player/body2cin
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         //noselfShadow
 		//noShadows
 		clamp
@@ -2565,15 +2628,16 @@ models/characters/player/body2cin
 
 		{
  		  blend bumpmap
-          map  addnormals(models/characters/player/body_local.tga, heightmap(models/characters/player/body_h.tga, 5 ) )
+          map  textures/_baked_bump/body_local_27229297.png
  		  
      	}
 		
-                  specularmap	models/characters/player/body_s.tga
+                  rmaomap	models/characters/player/body_rmao.png
 }
 
 models/characters/player/bodyredcin
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         //noselfShadow
 		//noShadows
 		clamp
@@ -2584,15 +2648,16 @@ models/characters/player/bodyredcin
 
 		{
  		  blend bumpmap
-          map  addnormals(models/characters/player/body_local.tga, heightmap(models/characters/player/body_h.tga, 5 ) )
+          map  textures/_baked_bump/body_local_27229297.png
  		  
      	}
 		
-                  specularmap	models/characters/player/body_s.tga
+                  rmaomap	models/characters/player/body_rmao.png
 }
 
 models/characters/player/bodybluecin
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         //noselfShadow
 		//noShadows
 		clamp
@@ -2603,11 +2668,11 @@ models/characters/player/bodybluecin
 
 		{
  		  blend bumpmap
-          map  addnormals(models/characters/player/body_local.tga, heightmap(models/characters/player/body_h.tga, 5 ) )
+          map  textures/_baked_bump/body_local_27229297.png
  		  
      	}
 		
-                  specularmap	models/characters/player/body_s.tga
+                  rmaomap	models/characters/player/body_rmao.png
 }
 
 
@@ -2631,6 +2696,7 @@ models/characters/player/arm1cin
 
 models/characters/player/arm2cin
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         //noselfShadow
 		//noShadows
 		clamp
@@ -2641,14 +2707,15 @@ models/characters/player/arm2cin
         	diffusemap	models/characters/player/arm2.tga
 		{
  		  blend bumpmap
-          map  addnormals(models/characters/player/arm2_local.tga, heightmap(models/characters/player/arm2_h.tga, 3 ) )
+          map  textures/_baked_bump/arm2_local_4f03dafa.png
  		  
      	}
-                  specularmap	models/characters/player/arm2_s.tga
+                  rmaomap	models/characters/player/arm2_rmao.png
 }
 
 models/characters/player/playerheadcin
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         //noselfShadow
 		noOverlays
 		clamp
@@ -2662,7 +2729,7 @@ models/characters/player/playerheadcin
           map  addnormals(models/characters/player/playerhead_local.tga, heightmap(models/characters/player/playerhead_h.tga, 5 ) )
  		  
      	}	
-          specularmap	 models/characters/player/playerhead_s.tga
+          rmaomap	 models/characters/player/playerhead_rmao.png
 }
 
 models/characters/sarge2/arm2new
@@ -2779,6 +2846,7 @@ models/characters/sarge2/arm1
 
 models/characters/sarge2/hsarge
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	clamp
 	flesh
@@ -2788,11 +2856,11 @@ models/characters/sarge2/hsarge
 
 
         	diffusemap	models/characters/sarge2/hsarge_512.tga
-		bumpmap		addnormals(models/characters/sarge2/hsarge_512_local.tga, heightmap(models/characters/sarge2/hsarge_512_h.tga, 2 ) )
+		bumpmap		textures/_baked_bump/hsarge_512_local_1bb31c3c.png
 		
 	{
-		blend	specularmap	
-		map	models/characters/sarge2/hsarge_512_s.tga
+		blend	rmaomap	
+		map	models/characters/sarge2/hsarge_512_rmao.png
 		red	.5
 		green	.5
 		blue	.5
@@ -2801,6 +2869,7 @@ models/characters/sarge2/hsarge
 
 models/characters/scientist/head04/head04
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	clamp
 		flesh
@@ -2810,8 +2879,8 @@ models/characters/scientist/head04/head04
 
 
         	diffusemap	models/characters/scientist/head04/head04.tga
-	bumpmap		addnormals(models/characters/scientist/head04/head04_local.tga, heightmap(models/characters/scientist/head04/head04_h.tga, 5 ) )
-                  specularmap	models/characters/scientist/head04/head04_s.tga
+	bumpmap		textures/_baked_bump/head04_local_c8e5cc01.png
+                  rmaomap	models/characters/scientist/head04/head04_rmao.png
 }
 
 
@@ -2912,19 +2981,21 @@ models/characters/scientist/head03/r_hair
 
 models/characters/scientist/head03/dhead03
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	clamp
 		flesh
 		forceOverlays
         	diffusemap	models/characters/scientist/head03/dhead03.tga
-	bumpmap		addnormals(models/characters/scientist/head03/head03_local.tga, heightmap(models/characters/scientist/head03/dhead03_h.tga, 3 ) )
-                  specularmap	models/characters/scientist/head03/dhead03_s.tga
+	bumpmap		textures/_baked_bump/head03_local_587e74ea.png
+                  rmaomap	models/characters/scientist/head03/dhead03_rmao.png
 }
 
 
 
 models/characters/scientist/head03/head03
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	clamp
 		flesh
@@ -2935,8 +3006,8 @@ models/characters/scientist/head03/head03
         	blend diffusemap
 			map models/characters/scientist/head03/head03.tga
 			}
-	bumpmap		addnormals(models/characters/scientist/head03/head03_local.tga, heightmap(models/characters/scientist/head03/head03_h.tga, 4 ) )
-                  specularmap	models/characters/scientist/head03/head03_s.tga
+	bumpmap		textures/_baked_bump/head03_local_959583d2.png
+                  rmaomap	models/characters/scientist/head03/head03_rmao.png
 }
 
 
@@ -2975,6 +3046,7 @@ models/characters/scientist/head02/glasses2_fx
 
 models/characters/scientist/head02/glasses2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noselfShadow
 	//twosided
 	forceoverlays
@@ -2988,7 +3060,7 @@ models/characters/scientist/head02/glasses2
 			 alphaTest 0.4
 		}
 		bumpmap		models/characters/scientist/head02/glasses2_local.tga
-                 	                  specularmap	models/characters/scientist/head02/glasses2_s.tga
+                 	                  rmaomap	models/characters/scientist/head02/glasses2_rmao.png
 	
 
 }
@@ -3046,18 +3118,20 @@ models/characters/scientist/head02/hair
 
 models/characters/scientist/head02/oldscihead02
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		clamp
 		flesh
 		forceOverlays
 
         	diffusemap	models/characters/scientist/head02/oldscihead02.tga
-	bumpmap		addnormals(models/characters/scientist/head02/scihead02_local.tga, heightmap( models/characters/scientist/head02/oldscihead02_h.tga, 2 ) )
-                  specularmap	models/characters/scientist/head02/oldscihead02_s.tga
+	bumpmap		textures/_baked_bump/scihead02_local_b3084efd.png
+                  rmaomap	models/characters/scientist/head02/oldscihead02_rmao.png
 }
 
 models/characters/scientist/head02/scihead02
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		clamp
 		flesh
@@ -3072,10 +3146,10 @@ models/characters/scientist/head02/scihead02
 			}
 			{
         		blend bumpmap		
-				map addnormals(models/characters/scientist/head02/scihead02_local.tga, heightmap( models/characters/scientist/head02/scihead02_h.tga, 2 ) )
+				map textures/_baked_bump/scihead02_local_89d481f4.png
 				
 			}
-                specularmap	models/characters/scientist/head02/scihead02_s.tga
+                rmaomap	models/characters/scientist/head02/scihead02_rmao.png
 				
 }
 
@@ -3128,6 +3202,7 @@ models/characters/scientist/sci01
 
 models/characters/scientist/head01/scihead01
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		clamp
 		flesh
@@ -3138,13 +3213,13 @@ models/characters/scientist/head01/scihead01
 	
 	{
  		blend bumpmap
-		map  addnormals( models/characters/scientist/head01/scihead01_local.tga, heightmap( models/characters/scientist/head01/scihead01_h.tga, 4 ) )
+		map  textures/_baked_bump/scihead01_local_ce02f5df.png
  		  
      	}	
                   
 	{
-		blend specularmap
-		map	models/characters/scientist/head01/scihead01_s.tga
+		blend rmaomap
+		map	models/characters/scientist/head01/scihead01_rmao.png
 		red 0.4
 		green 0.4
 		blue 0.4
@@ -3246,6 +3321,7 @@ models/characters/uac_marine/uac_marine
 
 models/characters/male_npc/marine/h_mp2_invis
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     noselfShadow
 	unsmoothedTangents
 	collision
@@ -3261,11 +3337,12 @@ models/characters/male_npc/marine/h_mp2_invis
 	}
 */	
 			bumpmap			models/characters/sarge2/helmet_local.tga
-            specularmap		models/characters/male_npc/marine/h_mp1_s.tga
+            rmaomap		models/characters/male_npc/marine/h_mp1_rmao.png
 }
 
 models/characters/male_npc/marine/h_mp3_invis
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     noselfShadow
 	unsmoothedTangents
 	collision
@@ -3280,11 +3357,12 @@ models/characters/male_npc/marine/h_mp3_invis
 	}
 */	
 	bumpmap			models/characters/sarge2/helmet_local.tga
-	specularmap		models/characters/male_npc/marine/h_mp1_s.tga
+	rmaomap		models/characters/male_npc/marine/h_mp1_rmao.png
 }
 
 models/characters/male_npc/marine/h_mp4_invis
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     noselfShadow
 	unsmoothedTangents
 	collision
@@ -3299,13 +3377,14 @@ models/characters/male_npc/marine/h_mp4_invis
 	}
 */
 		bumpmap			models/characters/sarge2/helmet_local.tga
-        specularmap		models/characters/male_npc/marine/h_mp1_s.tga
+        rmaomap		models/characters/male_npc/marine/h_mp1_rmao.png
 }
 
 
 
 models/characters/male_npc/marine/mp4_invis
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		  //noShadows
 		unsmoothedTangents
@@ -3323,16 +3402,17 @@ models/characters/male_npc/marine/mp4_invis
 */
 		{
  		  blend bumpmap
-          map  addnormals(models/characters/male_npc/marine/marine_local.tga, heightmap(models/characters/male_npc/marine/marine_h.tga, 5 ) )
+          map  textures/_baked_bump/marine_local_6f87484d.png
  		  
      	}
 		
-                  specularmap	models/characters/male_npc/marine/mp1_s.tga
+                  rmaomap	models/characters/male_npc/marine/mp1_rmao.png
 }
 
 
 models/characters/male_npc/marine/mp3_invis
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		  //noShadows
 		unsmoothedTangents
@@ -3349,16 +3429,17 @@ models/characters/male_npc/marine/mp3_invis
 */
 		{
  		  blend bumpmap
-          map  addnormals(models/characters/male_npc/marine/marine_local.tga, heightmap(models/characters/male_npc/marine/marine_h.tga, 5 ) )
+          map  textures/_baked_bump/marine_local_6f87484d.png
  		  
      	}
 		
-                 specularmap	models/characters/male_npc/marine/mp1_s.tga
+                 rmaomap	models/characters/male_npc/marine/mp1_rmao.png
 }
 
 
 models/characters/male_npc/marine/mp2_invis
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		  //noShadows
 		unsmoothedTangents
@@ -3376,15 +3457,16 @@ models/characters/male_npc/marine/mp2_invis
 */
 		{
  		  blend bumpmap
-          map  addnormals(models/characters/male_npc/marine/marine_local.tga, heightmap(models/characters/male_npc/marine/marine_h.tga, 5 ) )
+          map  textures/_baked_bump/marine_local_6f87484d.png
  		  
      	}
 		
-                  specularmap	models/characters/male_npc/marine/mp1_s.tga
+                  rmaomap	models/characters/male_npc/marine/mp1_rmao.png
 }
 
 models/characters/male_npc/marine/h_mp1_invis
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noselfShadow
 	unsmoothedTangents
 	collision
@@ -3401,14 +3483,15 @@ models/characters/male_npc/marine/h_mp1_invis
                // fragmentMap             2       textures/particles/vpring1_alpha.tga   // the distortion blend map
     }
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_rmao.png
 		translate	time * 0 , time * 0.6
 	}
 }
 
 models/characters/male_npc/marine/mp1_invis
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noselfShadow
 	//noShadows
 	unsmoothedTangents
@@ -3430,8 +3513,8 @@ models/characters/male_npc/marine/mp1_invis
 		map	models/characters/male_npc/marine/marine_local.tga		
 	}
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_rmao.png
 		translate	time * 0 , time * 0.6
 	}
 }

@@ -2,6 +2,7 @@
 
 models/characters/male_npc/marine2/h_mp5
 {
+	// convert_legacy_spec_to_rmao: spec-v2
        noSelfShadow
 		unsmoothedTangents
 		metal
@@ -20,11 +21,12 @@ models/characters/male_npc/marine2/h_mp5
 
         diffusemap	  models/characters/male_npc/marine2/h_mp5.tga
 		bumpmap			models/characters/sarge2/helmet_local.tga
-        specularmap		models/characters/male_npc/marine/h_mp1_s.tga
+        rmaomap		models/characters/male_npc/marine/h_mp1_rmao.png
 }
 
 models/characters/male_npc/marine2/h_mp6
 {
+	// convert_legacy_spec_to_rmao: spec-v2
        noSelfShadow
 		unsmoothedTangents
 		metal
@@ -43,11 +45,12 @@ models/characters/male_npc/marine2/h_mp6
 
         diffusemap	  models/characters/male_npc/marine2/h_mp6.tga
 		bumpmap			models/characters/sarge2/helmet_local.tga
-        specularmap		models/characters/male_npc/marine/h_mp1_s.tga
+        rmaomap		models/characters/male_npc/marine/h_mp1_rmao.png
 }
 
 models/characters/male_npc/marine2/h_mp7
 {
+	// convert_legacy_spec_to_rmao: spec-v2
        noSelfShadow
 		unsmoothedTangents
 		metal
@@ -65,11 +68,12 @@ models/characters/male_npc/marine2/h_mp7
 	}
         diffusemap	  models/characters/male_npc/marine2/h_mp7.tga
 		bumpmap			models/characters/sarge2/helmet_local.tga
-        specularmap		models/characters/male_npc/marine/h_mp1_s.tga
+        rmaomap		models/characters/male_npc/marine/h_mp1_rmao.png
 }
 
 models/characters/male_npc/marine2/h_mp8
 {
+	// convert_legacy_spec_to_rmao: spec-v2
        noSelfShadow
 		unsmoothedTangents
 		metal
@@ -87,11 +91,12 @@ models/characters/male_npc/marine2/h_mp8
 	}
         diffusemap	  models/characters/male_npc/marine2/h_mp8.tga
 		bumpmap			models/characters/sarge2/helmet_local.tga
-        specularmap		models/characters/male_npc/marine/h_mp1_s.tga
+        rmaomap		models/characters/male_npc/marine/h_mp1_rmao.png
 }
 
 models/characters/male_npc/marine2/mp5
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
        noSelfShadow
 		unsmoothedTangents
 		metal
@@ -109,12 +114,13 @@ models/characters/male_npc/marine2/mp5
 		alphaTest 0.05 + 1.7 * (time - parm7)
 	}
         diffusemap	  models/characters/male_npc/marine2/mp5.tga
-		bumpmap		  addnormals(models/characters/male_npc/marine/marine_local.tga, heightmap(models/characters/male_npc/marine/marine_h.tga, 5 ) )
-        specularmap	models/characters/male_npc/marine/mp1_s.tga
+		bumpmap		  textures/_baked_bump/marine_local_6f87484d.png
+        rmaomap	models/characters/male_npc/marine/mp1_rmao.png
 }
 
 models/characters/male_npc/marine2/mp6
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
        noSelfShadow
 		unsmoothedTangents
 		metal
@@ -131,12 +137,13 @@ models/characters/male_npc/marine2/mp6
 		alphaTest 0.05 + 1.7 * (time - parm7)
 	}
         diffusemap	  models/characters/male_npc/marine2/mp6.tga
-		bumpmap		  addnormals(models/characters/male_npc/marine/marine_local.tga, heightmap(models/characters/male_npc/marine/marine_h.tga, 5 ) )
-        specularmap	models/characters/male_npc/marine/mp1_s.tga
+		bumpmap		  textures/_baked_bump/marine_local_6f87484d.png
+        rmaomap	models/characters/male_npc/marine/mp1_rmao.png
 }
 
 models/characters/male_npc/marine2/mp7
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
        noSelfShadow
 		unsmoothedTangents
 		metal
@@ -153,12 +160,13 @@ models/characters/male_npc/marine2/mp7
 		alphaTest 0.05 + 1.7 * (time - parm7)
 	}
         diffusemap	  models/characters/male_npc/marine2/mp7.tga
-		bumpmap		  addnormals(models/characters/male_npc/marine/marine_local.tga, heightmap(models/characters/male_npc/marine/marine_h.tga, 5 ) )
-        specularmap	models/characters/male_npc/marine/mp1_s.tga
+		bumpmap		  textures/_baked_bump/marine_local_6f87484d.png
+        rmaomap	models/characters/male_npc/marine/mp1_rmao.png
 }
 
 models/characters/male_npc/marine2/mp8
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
        noSelfShadow
 		unsmoothedTangents
 		metal
@@ -175,6 +183,6 @@ models/characters/male_npc/marine2/mp8
 		alphaTest 0.05 + 1.7 * (time - parm7)
 	}
         diffusemap	  models/characters/male_npc/marine2/mp8.tga
-		bumpmap		  addnormals(models/characters/male_npc/marine/marine_local.tga, heightmap(models/characters/male_npc/marine/marine_h.tga, 5 ) )
-        specularmap	models/characters/male_npc/marine/mp1_s.tga
+		bumpmap		  textures/_baked_bump/marine_local_6f87484d.png
+        rmaomap	models/characters/male_npc/marine/mp1_rmao.png
 }

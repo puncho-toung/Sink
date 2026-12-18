@@ -54,6 +54,8 @@ textures/particles/bug_goo3
 
 textures/sfx/puzzglass
  {
+	// convert_legacy_spec_to_rmao: glass-v2
+	ssr
 	noSelfShadow
 	noshadows
 	translucent
@@ -84,6 +86,8 @@ textures/sfx/puzzglass
 
 textures/sfx/fridgeglass1
  {
+	// convert_legacy_spec_to_rmao: glass-v2
+	ssr
 	translucent
 	twoSided
 	noshadows
@@ -115,6 +119,9 @@ textures/sfx/fridgeglass1
 
 textures/sfx/mc_medglass
  {
+	// convert_legacy_spec_to_rmao: glass-v2
+	glass
+	ssr
 	translucent
 	twoSided
 	noshadows
@@ -975,6 +982,7 @@ textures/particles/bfgballsac2
 
 textures/particles/hellmaggot
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	noshadows
 	translucent
@@ -997,8 +1005,8 @@ textures/particles/hellmaggot
 
 	}
 	{
-	    blend  specularmap
-	    map    textures/particles/hellmaggot_s.tga
+	    blend  rmaomap
+	    map    textures/particles/hellmaggot_rmao.png
 		vertexcolor
 
 	}
@@ -1007,6 +1015,7 @@ textures/particles/hellmaggot
 
 textures/particles/hellmaggotsolid
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	noshadows
 	nonsolid
@@ -1029,8 +1038,8 @@ textures/particles/hellmaggotsolid
 
 	}
 	{
-	    blend  specularmap
-	    map    textures/particles/hellmaggot_s.tga
+	    blend  rmaomap
+	    map    textures/particles/hellmaggot_rmao.png
 		clamp
 		vertexcolor
 
@@ -1041,6 +1050,7 @@ textures/particles/hellmaggotsolid
 
 textures/particles/soul4
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	noshadows
 	translucent
@@ -1063,8 +1073,8 @@ textures/particles/soul4
 
 	}
 	{
-	    blend  specularmap
-	    map    textures/particles/soul4_s.tga
+	    blend  rmaomap
+	    map    textures/particles/soul4_rmao.png
 		vertexcolor
 
 	}
@@ -1074,6 +1084,7 @@ textures/particles/soul4
 
 textures/particles/soul3
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	noshadows
 	translucent
@@ -1096,8 +1107,8 @@ textures/particles/soul3
 
 	}
 	{
-	    blend  specularmap
-	    map    textures/particles/soul3_s.tga
+	    blend  rmaomap
+	    map    textures/particles/soul3_rmao.png
 		vertexcolor
 
 	}
@@ -1107,6 +1118,7 @@ textures/particles/soul3
 
 textures/particles/soul
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	noshadows
 	translucent
@@ -1129,8 +1141,8 @@ textures/particles/soul
 
 	}
 	{
-	    blend  specularmap
-	    map    textures/particles/soul_s.tga
+	    blend  rmaomap
+	    map    textures/particles/soul_rmao.png
 		vertexcolor
 
 	}
@@ -2992,6 +3004,8 @@ textures/sfx/act1glass3
 
 textures/sfx/purpleglass
 {
+	// convert_legacy_spec_to_rmao: glass-v2
+	ssr
 	translucent
 	twoSided
 	noshadows
@@ -3016,6 +3030,8 @@ textures/sfx/purpleglass
 
 textures/sfx/redglass
 {
+	// convert_legacy_spec_to_rmao: glass-v2
+	ssr
 	translucent
 	twoSided
 	noshadows
@@ -3040,6 +3056,8 @@ textures/sfx/redglass
 
 textures/sfx/blueglass
 {
+	// convert_legacy_spec_to_rmao: glass-v2
+	ssr
 	translucent
 	twoSided
 	noshadows
@@ -3080,6 +3098,8 @@ textures/sfx/blueshard
 }
 textures/sfx/amberglass
 {
+	// convert_legacy_spec_to_rmao: glass-v2
+	ssr
 	translucent
 	twoSided
 	noshadows
@@ -3159,6 +3179,7 @@ textures/sfx/depthtest
 textures/sfx/bevglass01
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     noselfShadow
     noshadows	
 	twosided
@@ -3171,8 +3192,8 @@ textures/sfx/bevglass01
 				     map	textures/sfx/bevglass01.tga
 
 		}
-						bumpmap		addnormals(textures/sfx/bevglass01_local.tga, heightmap(textures/sfx/bevglass01_h.tga, 2 ) )
-						specularmap		textures/sfx/bevglass01_s.tga
+						bumpmap		textures/_baked_bump/bevglass01_local_220296c3.png
+						rmaomap		textures/sfx/bevglass01_rmao.png
 	//{
 	//	blend add
 	//	cubeMap		env/bland
@@ -3198,6 +3219,7 @@ textures/sfx/desertdust2
 textures/sfx/monitor_glass2
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     noselfShadow
     noshadows	
 	translucent
@@ -3205,7 +3227,7 @@ textures/sfx/monitor_glass2
 	               
 	
 						bumpmap		textures/sfx/monitor_glass_local.tga
-						specularmap		textures/sfx/monitor_glass_s.tga
+						rmaomap		textures/sfx/monitor_glass_rmao.png
 	//{
 	//	blend add
 	//	cubeMap		env/bland
@@ -3218,6 +3240,7 @@ textures/sfx/monitor_glass2
 textures/sfx/monitor_glass
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     noselfShadow
     noshadows	
 	translucent
@@ -3232,7 +3255,7 @@ textures/sfx/monitor_glass
 		}
 	
 						bumpmap		textures/sfx/monitor_glass_local.tga
-						specularmap		textures/sfx/monitor_glass_s.tga
+						rmaomap		textures/sfx/monitor_glass_rmao.png
 	//{
 	//	blend add
 	//	cubeMap		env/bland
@@ -3679,6 +3702,8 @@ textures/sfx/pane//1
 
 textures/sfx/paneglass2
 {
+	// convert_legacy_spec_to_rmao: glass-v2
+	ssr
 	translucent
 	//nonsolid
 	//noimpact
@@ -3705,6 +3730,9 @@ textures/sfx/paneglass2
 
 textures/sfx/shatterglass01
 {
+	// convert_legacy_spec_to_rmao: glass-v2
+	glass
+	ssr
 	translucent
 	//nonsolid
 	//noimpact
@@ -3801,6 +3829,8 @@ textures/sfx/smoke_a
 
 textures/sfx/techglass1
 {
+	// convert_legacy_spec_to_rmao: glass-v2
+	ssr
 	translucent
 	//nonsolid
 	//noimpact
@@ -3857,6 +3887,8 @@ textures/sfx/chiglass1blue
 
 textures/sfx/chiglass1blue_sort_close
 {
+	// convert_legacy_spec_to_rmao: glass-v2
+	ssr
 	translucent
 	twoSided
 	noshadows
@@ -3939,6 +3971,8 @@ textures/sfx/chiglass1bluex
 
 textures/sfx/chiglass1
 {
+	// convert_legacy_spec_to_rmao: glass-v2
+	ssr
 	translucent
 	//nonsolid
 	//noimpact

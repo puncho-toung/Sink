@@ -156,6 +156,7 @@ textures/decals2/uacphoboslogo1a
 
 textures/decals2/techdoor_phobos
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	nonsolid
 	noimpact
 	noShadows
@@ -166,7 +167,7 @@ textures/decals2/techdoor_phobos
 		blend	diffusemap
 		alphatest	0.5
 	}
-	specularmap	textures/decals2/techdoor_phobos_logo_s.tga
+	rmaomap	textures/decals2/techdoor_phobos_logo_rmao.png
 	bumpmap	textures/decals2/techdoor_phobos_logo_local.tga
 }
 
@@ -176,6 +177,7 @@ textures/decals2/techdoor_phobos
 */
 textures/decals2/techdoor_erebus
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	nonsolid
 	noimpact
 	noShadows
@@ -186,7 +188,7 @@ textures/decals2/techdoor_erebus
 		blend	diffusemap
 		alphatest	0.5
 	}
-	specularmap	textures/decals2/techdoor_phobos_logo_s.tga
+	rmaomap	textures/decals2/techdoor_phobos_logo_rmao.png
 	bumpmap	addnormals(textures/decals2/techdoor_phobos_logo_local.tga, heightmap ( textures/decals2/techdoor_erebus_logo_h.tga, 1 ))
 }
 
@@ -198,6 +200,7 @@ textures/decals2/techdoor_erebus
 */
 textures/decals2/techdoor_erebus2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	nonsolid
 	noimpact
 	noShadows
@@ -208,7 +211,7 @@ textures/decals2/techdoor_erebus2
 		blend	diffusemap
 		alphatest	0.5
 	}
-	specularmap	textures/decals2/techdoor_erebus_logo_s.tga
+	rmaomap	textures/decals2/techdoor_erebus_logo_rmao.png
 	bumpmap	textures/decals2/techdoor_phobos_logo_local.tga
 }
 

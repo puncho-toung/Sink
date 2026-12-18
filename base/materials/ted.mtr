@@ -245,6 +245,9 @@ textures/researchoutpost/ice4a
 */
 textures/researchoutpost/blueglass_frost
 {
+	// convert_legacy_spec_to_rmao: glass-v2
+	glass
+	ssr
 	translucent
 	twoSided
 	noShadows
@@ -524,10 +527,11 @@ textures/researchoutpost/techdoor_glass1
 */
 textures/researchoutpost/techdoor_window3
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	models\mapobjects\techdoor_window\techdoor_window3_color.tga
 	bumpmap	models\mapobjects\techdoor_window\techdoor_window3_local.tga
 	diffusemap	models\mapobjects\techdoor_window\techdoor_window3_color.tga
-	specularmap	models\mapobjects\techdoor_window\techdoor_window3_s.tga
+	rmaomap	models/mapobjects/techdoor_window/techdoor_window3_rmao.png
 	{
 		name	"Stage 4"
 		map	models\mapobjects\techdoor_window\techdoor_window3_Lights.tga
@@ -545,10 +549,11 @@ textures/researchoutpost/techdoor_window3
 */
 textures/researchoutpost/techdoor_window3red
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	models\mapobjects\techdoor_window\techdoor_window3red_color.tga
 	bumpmap	models\mapobjects\techdoor_window\techdoor_window3_local.tga
 	diffusemap	models\mapobjects\techdoor_window\techdoor_window3red_color.tga
-	specularmap	models\mapobjects\techdoor_window\techdoor_window3_s.tga
+	rmaomap	models/mapobjects/techdoor_window/techdoor_window3_rmao.png
 	{
 		name	"Stage 4"
 		map	models\mapobjects\techdoor_window\techdoor_window3_Lights.tga
@@ -563,10 +568,11 @@ textures/researchoutpost/techdoor_window3red
 */
 textures/researchoutpost/techdoor_window3green
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	models\mapobjects\techdoor_window\techdoor_window3grn_color.tga
 	bumpmap	models\mapobjects\techdoor_window\techdoor_window3_local.tga
 	diffusemap	models\mapobjects\techdoor_window\techdoor_window3grn_color.tga
-	specularmap	models\mapobjects\techdoor_window\techdoor_window3_s.tga
+	rmaomap	models/mapobjects/techdoor_window/techdoor_window3_rmao.png
 	{
 		name	"Stage 4"
 		map	models\mapobjects\techdoor_window\techdoor_window3_Lights.tga
@@ -580,10 +586,11 @@ textures/researchoutpost/techdoor_window3green
 */
 textures/researchoutpost/techdoor_window3blue
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	models\mapobjects\techdoor_window\techdoor_window3blue_color.tga
 	bumpmap	models\mapobjects\techdoor_window\techdoor_window3_local.tga
 	diffusemap	models\mapobjects\techdoor_window\techdoor_window3blue_color.tga
-	specularmap	models\mapobjects\techdoor_window\techdoor_window3_s.tga
+	rmaomap	models/mapobjects/techdoor_window/techdoor_window3_rmao.png
 	{
 		name	"Stage 4"
 		map	models\mapobjects\techdoor_window\techdoor_window3_Lights.tga
@@ -655,10 +662,11 @@ textures/researchoutpost/fog_puff
 */
 textures/dirty/lfwall17a_dirty
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/dirty/lfwall17a_dirty_d.tga
 	diffusemap	textures/dirty/lfwall17a_dirty_d.tga
-	specularmap	textures/dirty/lfwall17a_dirty_s.tga
-	bumpmap	addnormals(textures/dirty/lfwall17a_dirty_local.tga, heightmap(textures/dirty/lfwall17a_dirty_h.tga, 1 ) )
+	rmaomap	textures/dirty/lfwall17a_dirty_rmao.png
+	bumpmap	textures/_baked_bump/lfwall17a_dirty_local_1067ed02.png
 }
 
 
@@ -680,6 +688,7 @@ textures/dirty/sflpanel6_dirty
 */
 models/mapobjects/cargo_lift/cargo_lift
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	renderbump	-size 512 512 -aa 1   models/mapobjects/cargo_lift/cargo_lift_local.tga models/mapobjects/cargo_lift/cargo_lift_hi.lwo
 	{
@@ -687,8 +696,8 @@ models/mapobjects/cargo_lift/cargo_lift
 		map	models/mapobjects/cargo_lift/cargo_lift_d2.tga
 		blend	diffusemap
 	}
-	specularmap	models/mapobjects/cargo_lift/cargo_lift_s2.tga
-	bumpmap	addnormals(models/mapobjects/cargo_lift/cargo_lift_local.tga, heightmap(models/mapobjects/cargo_lift/cargo_lift_h2.tga, 2 ) )
+	rmaomap	models/mapobjects/cargo_lift/cargo_lift_s2_rmao.png
+	bumpmap	textures/_baked_bump/cargo_lift_local_30bb85c2.png
 	{
 		name	"Stage 4"
 		map	models/mapobjects/cargo_lift/cargo_lift_l.tga
@@ -751,10 +760,11 @@ models/mapobjects/no_mirror_delev/delev3_left
 */
 textures/dirty/stepanel5a_dirty
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/dirty/stepanel5a_dirty_d.tga
 	bumpmap	textures/base_wall/stepanel5a_local.tga
 	diffusemap	textures/dirty/stepanel5a_dirty_d.tga
-	specularmap	textures/base_wall/stepanel5a_s.tga
+	rmaomap	textures/base_wall/stepanel5a_rmao.png
 }
 
 
@@ -764,10 +774,11 @@ textures/dirty/stepanel5a_dirty
 */
 textures/dirty/stecolumn1_dirty
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/dirty/stecolumn1_dirty_d.tga
 	bumpmap	textures/base_wall/stecolumn1_local.tga
 	diffusemap	textures/dirty/stecolumn1_dirty_d.tga
-	specularmap	textures/base_wall/stecolumn1_s.tga
+	rmaomap	textures/base_wall/stecolumn1_rmao.png
 }
 
 
@@ -777,10 +788,11 @@ textures/dirty/stecolumn1_dirty
 */
 textures/dirty/stecolumn2_dirty
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/dirty/stecolumn2_dirty_d.tga
 	bumpmap	textures/base_wall/stecolumn2_local.tga
 	diffusemap	textures/dirty/stecolumn2_dirty_d.tga
-	specularmap	textures/base_wall/stecolumn2_s.tga
+	rmaomap	textures/base_wall/stecolumn2_rmao.png
 }
 
 
@@ -790,10 +802,11 @@ textures/dirty/stecolumn2_dirty
 */
 textures/dirty/stewall1_dirty
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/dirty/stewall1_dirty_d.tga
 	bumpmap	textures/base_wall/stewall1_local.tga
 	diffusemap	textures/dirty/stewall1_dirty_d.tga
-	specularmap	textures/base_wall/stewall1_s.tga
+	rmaomap	textures/base_wall/stewall1_rmao.png
 }
 
 
@@ -803,10 +816,11 @@ textures/dirty/stewall1_dirty
 */
 textures/dirty/stewall2_dirty
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/dirty/stewall2_dirty_d.tga
 	bumpmap	textures/base_wall/stewall2_local.tga
 	diffusemap	textures/dirty/stewall2_dirty_d.tga
-	specularmap	textures/base_wall/stewall2_s.tga
+	rmaomap	textures/base_wall/stewall2_rmao.png
 }
 
 
@@ -816,10 +830,11 @@ textures/dirty/stewall2_dirty
 */
 textures/dirty/stewall2a_dirty
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/dirty/stewall2a_dirty_d.tga
 	bumpmap	textures/base_wall/stewall2a_local.tga
 	diffusemap	textures/dirty/stewall2a_dirty_d.tga
-	specularmap	textures/base_wall/stewall2a_s.tga
+	rmaomap	textures/base_wall/stewall2a_rmao.png
 }
 
 
@@ -829,10 +844,11 @@ textures/dirty/stewall2a_dirty
 */
 textures/dirty/stewall3_dirty
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/dirty/stewall3_dirty_d.tga
 	bumpmap	textures/base_wall/stewall3_local.tga
 	diffusemap	textures/dirty/stewall3_dirty_d.tga
-	specularmap	textures/base_wall/stewall3_s.tga
+	rmaomap	textures/base_wall/stewall3_rmao.png
 }
 
 
@@ -842,10 +858,11 @@ textures/dirty/stewall3_dirty
 */
 textures/dirty/object/tecserver3_dirty
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/dirty/tecserver3_dirty_d.tga
 	bumpmap	textures/object/tecserver3_local.tga
 	diffusemap	textures/dirty/tecserver3_dirty_d.tga
-	specularmap	textures/object/tecserver3_s.tga
+	rmaomap	textures/object/tecserver3_rmao.png
 }
 
 
@@ -855,14 +872,15 @@ textures/dirty/object/tecserver3_dirty
 */
 textures/dirty/floor/stectile1quad2_dirty
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/dirty/stectile1quad2_dirty_d.tga
 	{
 		name	"Stage 1"
-		map	addnormals (textures/base_floor/stectile1quad2_local.tga, heightmap (textures/base_floor/stectile1quad2_bmp, 4) )
+		map	textures/_baked_bump/stectile1quad2_local_4230502d.png
 		blend	bumpmap
 	}
 	diffusemap	textures/dirty/stectile1quad2_dirty_d.tga
-	specularmap	textures/base_floor/stectile1quad2_s.tga
+	rmaomap	textures/base_floor/stectile1quad2_rmao.png
 }
 
 
@@ -913,12 +931,13 @@ textures/dirty/stains/metal_stain
 */
 textures/dirty/a_reactorpipe_red
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	description	"non solid warning stripes, etc."
 	nonsolid
 	qer_editorimage	textures/dirty/a_reactorpipe_red1_d.tga
 	diffusemap	textures/dirty/a_reactorpipe_red1_d.tga
-	specularmap	textures/base_trim/a_reactorpipe_s02blackb_fin.tga
-	bumpmap	addnormals( textures/base_trim/a_reactorpipe_local_fin, heightmap( textures/base_trim/a_reactorpipe_b02blackb_fin, 3 ) )
+	rmaomap	textures/base_trim/a_reactorpipe_s02blackb_fin_rmao.png
+	bumpmap	textures/_baked_bump/a_reactorpipe_b02blackb_fin_local_8a232c1d.png
 }
 
 
@@ -928,12 +947,13 @@ textures/dirty/a_reactorpipe_red
 */
 textures/dirty/a_reactorpipe_blue
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	description	"non solid warning stripes, etc."
 	nonsolid
 	qer_editorimage	textures/dirty/a_reactorpipe_blue1_d.tga
 	diffusemap	textures/dirty/a_reactorpipe_blue1_d.tga
-	specularmap	textures/base_trim/a_reactorpipe_s02blackb_fin.tga
-	bumpmap	addnormals( textures/base_trim/a_reactorpipe_local_fin, heightmap( textures/base_trim/a_reactorpipe_b02blackb_fin, 3 ) )
+	rmaomap	textures/base_trim/a_reactorpipe_s02blackb_fin_rmao.png
+	bumpmap	textures/_baked_bump/a_reactorpipe_b02blackb_fin_local_8a232c1d.png
 }
 
 /*
@@ -1069,14 +1089,15 @@ models/monsters/zombie/frostyfatty
 */
 models/mapobjects/phobos/powercellgenerator
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	unsmoothedTangents
 	bumpmap	models\mapobjects\exgen\d3xp_genexplode_local.tga
 	diffusemap	models\mapobjects\exgen\d3xp_genexplode_d.tga
 	{
 		name	"Stage 4"
-		map	models\mapobjects\exgen\d3xp_genexplode_s.tga
-		blend	specularmap
+		map	models/mapobjects/exgen/d3xp_genexplode_rmao.png
+		blend	rmaomap
 		highquality
 	}
 }
@@ -1088,10 +1109,11 @@ models/mapobjects/phobos/powercellgenerator
 */
 models/mapobjects/phobos/powercellcase2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	bumpmap	models\mapobjects\exgen\d3xp_genduocase_local.tga
 	diffusemap	models\mapobjects\exgen\d3xp_genduocase_d.tga
-	specularmap	models\mapobjects\exgen\d3xp_genduocase_s.tga
+	rmaomap	models/mapobjects/exgen/d3xp_genduocase_rmao.png
 }
 
 
@@ -1101,10 +1123,11 @@ models/mapobjects/phobos/powercellcase2
 */
 models/mapobjects/phobos/powercellcase1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	bumpmap	models\mapobjects\exgen\d3xp_genunocase_local.tga
 	diffusemap	models\mapobjects\exgen\d3xp_genunocase_d.tga
-	specularmap	models\mapobjects\exgen\d3xp_genunocase_s.tga
+	rmaomap	models/mapobjects/exgen/d3xp_genunocase_rmao.png
 }
 
 
@@ -1292,6 +1315,7 @@ models/monsters/demon/frosty_imp/frosty_imps
 */
 models/monsters/demon/frosty_caco/frosty_caco
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	collision
 	noSelfShadow
 	forceOverlays
@@ -1313,7 +1337,7 @@ models/monsters/demon/frosty_caco/frosty_caco
 	}
 	{
 		name	"Stage 3"
-		map	addnormals(models/monsters/cacodemon/cacodemon_local.tga, heightmap(models/monsters/cacodemon/cacodemon_h.tga, 6) )
+		map	textures/_baked_bump/cacodemon_local_218a4ecf.png
 		blend	bumpmap
 	}
 	{
@@ -1359,9 +1383,10 @@ models/monsters/zombie/hellgrowthzombie/hellgrowthzombie
 */
 models/mapobjects/gon_light_half/gon_light_half
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	renderbump	-size 256 256 -aa 1   models/mapobjects/phobos/ta_gon_light_half_local.tga models/mapobjects/phobos/ta_gon_light_half_hi.lwo
-	bumpmap	addnormals(models/mapobjects/phobos/ta_gon_light_half_local.tga, heightmap(models/mapobjects/phobos/ta_gon_light_half_h.tga, 2 ) )
+	bumpmap	textures/_baked_bump/ta_gon_light_half_local_5b5ee880.png
 	diffusemap	models/mapobjects/phobos/ta_gon_light_half_d.tga
 	{
 		name	"Stage 4"
@@ -1369,7 +1394,7 @@ models/mapobjects/gon_light_half/gon_light_half
 		blend	add
 		rgb	flickertable [ time * 2 ]
 	}
-	specularmap	models/mapobjects/phobos/ta_gon_light_half_s.tga
+	rmaomap	models/mapobjects/phobos/ta_gon_light_half_rmao.png
 }
 
 
@@ -1379,11 +1404,12 @@ models/mapobjects/gon_light_half/gon_light_half
 */
 models/mapobjects/erebus/erebus4_fan
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	renderbump	-size 256 256 -aa 1   models/mapobjects/erebus/erebus4_fan_local.tga models/mapobjects/erebus/erebus4_fan_hi.lwo
 	bumpmap	models/mapobjects/erebus/erebus4_fan_local.tga
 	diffusemap	models/mapobjects/erebus/erebus4_fan_d.tga
-	specularmap	models/mapobjects/erebus/erebus4_fan_s.tga
+	rmaomap	models/mapobjects/erebus/erebus4_fan_rmao.png
 }
 
 /*
@@ -1392,11 +1418,12 @@ models/mapobjects/erebus/erebus4_fan
 */
 models/mapobjects/not_a_keg/not_a_keg
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	renderbump	-size 256 256 -aa 1   models/mapobjects/fuel_barrel4/not_a_keg_local.tga models/mapobjects/fuel_barrel4/not_a_keg_hi.lwo
-	bumpmap	addnormals(models/mapobjects/fuel_barrel4/not_a_keg_local.tga, heightmap(models/mapobjects/fuel_barrel4/not_a_keg_h.tga, 3 ) )
+	bumpmap	textures/_baked_bump/not_a_keg_local_99e923d5.png
 	diffusemap	models/mapobjects/fuel_barrel4/not_a_keg_d.tga
-	specularmap	models/mapobjects/fuel_barrel4/not_a_keg_s.tga
+	rmaomap	models/mapobjects/fuel_barrel4/not_a_keg_rmao.png
 }
 
 
@@ -1409,11 +1436,12 @@ models/mapobjects/not_a_keg/not_a_keg
 */
 models/weapons/ta_grabber1
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noShadows
 	noSelfShadow
 	renderbump	-size 512 512 -aa 2  -colorMap textures/pat/pj_grabber1.tga models/weapons/grabber/grabber_world_hi.ase
 	unsmoothedTangents
-	bumpmap	addnormals(textures/pat/pj_grabber_local.tga, heightmap(textures/pat/ta_grabber_h.tga, 4 ) )
+	bumpmap	textures/_baked_bump/pj_grabber_local_7190ca4e.png
 	diffusemap	textures/pat/ta_grabber_d.tga
 	{
 		name	"Stage 3"
@@ -1421,7 +1449,7 @@ models/weapons/ta_grabber1
 		blend	add
 		rgb	flickertable [ time * 2 ]
 	}
-	specularmap	textures/pat/ta_grabber_s.tga
+	rmaomap	textures/pat/ta_grabber_metal_rmao.png
 }
 
 /*
@@ -1430,11 +1458,12 @@ models/weapons/ta_grabber1
 */
 models/mapobjects/not_a_keg/not_a_keg2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	renderbump	-size 256 256 -aa 1   models/mapobjects/fuel_barrel4/not_a_keg_local.tga models/mapobjects/fuel_barrel4/not_a_keg_hi.lwo
-	bumpmap	addnormals(models/mapobjects/fuel_barrel4/not_a_keg_local.tga, heightmap(models/mapobjects/fuel_barrel4/not_a_keg2_h.tga, 3 ) )
+	bumpmap	textures/_baked_bump/not_a_keg_local_1d127c0b.png
 	diffusemap	models/mapobjects/fuel_barrel4/not_a_keg2_d.tga
-	specularmap	models/mapobjects/fuel_barrel4/not_a_keg_s.tga
+	rmaomap	models/mapobjects/fuel_barrel4/not_a_keg_rmao.png
 }
 
 
@@ -1455,13 +1484,14 @@ models/mapobjects/paper123/paper123
 */
 models/characters/male_npc/zombified_npc_head
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump	-size 512 512 -aa 1  models/characters/male_npc/zombified_jumpsuit/zombified_npc_head_local.tga models/characters/male_npc/zombified_jumpsuit/zombified_npc_head_hi.lwo
 
 	noSelfShadow
 
-	bumpmap	addnormals( models/characters/male_npc/zombified_jumpsuit/zombified_npc_head_local.tga, heightmap( models/characters/male_npc/zombified_jumpsuit/zombified_npc_head_h.tga, 4 ) )
+	bumpmap	textures/_baked_bump/zombified_npc_head_local_57a1009d.png
 	diffusemap	models/characters/male_npc/zombified_jumpsuit/zombified_npc_head_d.tga
-	specularmap	models/characters/male_npc/zombified_jumpsuit/zombified_npc_head_s.tga
+	rmaomap	models/characters/male_npc/zombified_jumpsuit/zombified_npc_head_rmao.png
 }
 
 /*
@@ -1470,11 +1500,12 @@ models/characters/male_npc/zombified_npc_head
 */
 models/characters/male_npc/zombified_npc_headfx1
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	{
 		name	"Stage 1"
 		if	( parm7 == 0 )
-		map	addnormals(models/characters/scientist/head03/head03_local.tga, heightmap(models/characters/scientist/head03/head03_h.tga, 4 ) )
+		map	textures/_baked_bump/head03_local_959583d2.png
 		blend	bumpmap
 	}
 	{
@@ -1487,14 +1518,14 @@ models/characters/male_npc/zombified_npc_headfx1
 	{
 		name	"Stage 3"
 		if	( parm7 == 0 )
-		map	models/characters/scientist/head03/head03_s.tga
-		blend	specularmap
+		map	models/characters/scientist/head03/head03_rmao.png
+		blend	rmaomap
 		rgb	1-death_fade[(time+Parm4)*.08]
 	}
 	{
 		name	"Stage 4"
 		if	( parm7 == 0 )
-		map	addnormals( models/characters/male_npc/zombified_jumpsuit/zombified_npc_head_local.tga, heightmap( models/characters/male_npc/zombified_jumpsuit/zombified_npc_head_h.tga, 4 ) )
+		map	textures/_baked_bump/zombified_npc_head_local_57a1009d.png
 		blend	bumpmap
 	}
 	{
@@ -1507,8 +1538,8 @@ models/characters/male_npc/zombified_npc_headfx1
 	{
 		name	"Stage 6"
 		if	( parm7 == 0 )
-		map	models/characters/male_npc/zombified_jumpsuit/zombified_npc_head_s.tga
-		blend	specularmap
+		map	models/characters/male_npc/zombified_jumpsuit/zombified_npc_head_rmao.png
+		blend	rmaomap
 		rgb	death_fade[(time+Parm4)*.08]
 	}
 }
@@ -1520,10 +1551,11 @@ models/characters/male_npc/zombified_npc_headfx1
 */
 models/characters/male_npc/zombified_npc_head1test
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	{
 		name	"Stage 1"
-		map	addnormals(models/characters/scientist/head03/head03_local.tga, heightmap(models/characters/scientist/head03/head03_h.tga, 4 ) )
+		map	textures/_baked_bump/head03_local_959583d2.png
 		blend	bumpmap
 	}
 	{
@@ -1534,13 +1566,13 @@ models/characters/male_npc/zombified_npc_head1test
 	}
 	{
 		name	"Stage 3"
-		map	models/characters/scientist/head03/head03_s.tga
-		blend	specularmap
+		map	models/characters/scientist/head03/head03_rmao.png
+		blend	rmaomap
 		rgb	(sinTable [(time*.2)]+1)*0.5
 	}
 	{
 		name	"Stage 4"
-		map	addnormals( models/characters/male_npc/zombified_jumpsuit/zombified_npc_head_local.tga, heightmap( models/characters/male_npc/zombified_jumpsuit/zombified_npc_head_h.tga, 4 ) )
+		map	textures/_baked_bump/zombified_npc_head_local_57a1009d.png
 		blend	bumpmap
 	}
 	{
@@ -1551,8 +1583,8 @@ models/characters/male_npc/zombified_npc_head1test
 	}
 	{
 		name	"Stage 6"
-		map	models/characters/male_npc/zombified_jumpsuit/zombified_npc_head_s.tga
-		blend	specularmap
+		map	models/characters/male_npc/zombified_jumpsuit/zombified_npc_head_rmao.png
+		blend	rmaomap
 		rgb	1-(sinTable [(time*.2)]+1)*0.5
 	}
 }
@@ -1596,12 +1628,13 @@ models/items/mp_haste
 */
 models/mapobjects/dead_sentry/dead_sentry
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	renderbump	-size 1024 1024 -trace 0.07 -colorMap -aa 2  models/monsters/sentry/sentry_local.tga models/monsters/sentry/sentry_hi.lwo
 	unsmoothedTangents
 	diffusemap	models/monsters/sentry/sentry_d.tga
-	bumpmap	addnormals( models/monsters/sentry/sentry_local.tga, heightmap( models/monsters/sentry/adriansentry_h.tga, 3 ) )
-	specularmap	models/monsters/sentry/sentry_s.tga
+	bumpmap	textures/_baked_bump/sentry_local_e2e136d9.png
+	rmaomap	models/monsters/sentry/sentry_rmao.png
 	{
 		name	"Stage 4"
 		map	models/mapobjects/dead_sentry/sentry_l.tga
@@ -1641,6 +1674,7 @@ models/items/mp_invuln
 
 models/characters/male_npc/bot_tech/bot_tech_head
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	forceOverlays
 	renderbump	-size 512 512 -aa 2  models/characters/scientist/head02/scihead02_local.tga models/characters/scientist/head02/sci02_hi.ase
@@ -1651,10 +1685,10 @@ models/characters/male_npc/bot_tech/bot_tech_head
 	}
 	{
 		name	"Stage 2"
-		map	addnormals(models/characters/scientist/head02/scihead02_local.tga, heightmap( models/characters/male_npc/bot_tech/bot_tech_head_h.tga, 2 ) )
+		map	textures/_baked_bump/scihead02_local_50f935e5.png
 		blend	bumpmap
 	}
-	specularmap	models/characters/male_npc/bot_tech/bot_tech_head_s.tga
+	rmaomap	models/characters/male_npc/bot_tech/bot_tech_head_rmao.png
 }
 
 /*
@@ -1663,6 +1697,7 @@ models/characters/male_npc/bot_tech/bot_tech_head
 */
 models/characters/male_npc/bot_tech/bot_tech_body
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	forceOverlays
 	renderbump	-size 1024 1024 -trace 0.03 -colorMap -aa 2  models/characters/male_npc/soldier/soldier_local.tga models/characters/male_npc/soldier/soldier_hi.lwo
@@ -1677,10 +1712,10 @@ models/characters/male_npc/bot_tech/bot_tech_body
 	diffusemap	models/characters/male_npc/bot_tech/bot_tech_body.tga
 	{
 		name	"Stage 3"
-		map	addnormals(models/characters/male_npc/soldier/soldier_local.tga, heightmap(models/characters/male_npc/bot_tech/bot_tech_body_h.tga, 5 ) )
+		map	textures/_baked_bump/soldier_local_628c8680.png
 		blend	bumpmap
 	}
-	specularmap	models/characters/male_npc/bot_tech/bot_tech_body_s.tga
+	rmaomap	models/characters/male_npc/bot_tech/bot_tech_body_rmao.png
 }
 
 /*
@@ -1759,17 +1794,18 @@ models/mapobjects/reactor/reactor_pj
 */
 models/mapobjects/e6_smokestack/e6_smokestack
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	twoSided
 	noSelfShadow
 	renderbump	-size 1024 1024 -trace 0.25 -aa 2  models/mapobjects/e6_smokestack/e6_smokestack_local.tga models/mapobjects/e6_smokestack/e6_smokestack_hi.lwo
-	bumpmap	addnormals( models/mapobjects/e6_smokestack/e6_smokestack_local.tga, heightmap( models/mapobjects/e6_smokestack/e6_smokestack_h.tga, 2 ) )
+	bumpmap	textures/_baked_bump/e6_smokestack_local_eb8d6738.png
 	{
 		name	"Stage 3"
 		map	models/mapobjects/e6_smokestack/e6_smokestack_l.tga
 		blend	add
 		rgb	strobetable [ time * 1 ]
 	}
-	specularmap	models/mapobjects/e6_smokestack/e6_smokestack_s.tga
+	rmaomap	models/mapobjects/e6_smokestack/e6_smokestack_rmao.png
 	{
 		name	"Stage 4"
 		map	models/mapobjects/e6_smokestack/e6_smokestack_d.tga
@@ -1895,16 +1931,17 @@ models/mapobjects/not_a_keg/not_a_keg_shrapnel2
 */
 models/characters/male_npc/younger_sci/younger_scihead01
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	forceOverlays
 	renderbump	-size 512 512 -aa 2 models/characters/scientist/head01/scihead01_local.tga models/characters/scientist/head01/head1_hi.lwo
 	diffusemap	models/characters/male_npc/younger_sci/younger_sci_d.tga
 	{
 		name	"Stage 2"
-		map	addnormals( models/characters/male_npc/younger_sci/younger_sci_local.tga, heightmap(models/characters/male_npc/younger_sci/younger_sci_h.tga, 7 ) )
+		map	textures/_baked_bump/younger_sci_local_fd433bb9.png
 		blend	bumpmap
 	}
-	specularmap	models/characters/male_npc/younger_sci/younger_sci_s.tga
+	rmaomap	models/characters/male_npc/younger_sci/younger_sci_rmao.png
 }
 
 /*
@@ -1986,10 +2023,11 @@ models/characters/male_npc/cloud/hairy_bits
 */
 models/mapobjects/labwheels
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	twoSided
 	noSelfShadow
-	bumpmap	addnormals(models/mapobjects/labcart_wheel/poppawheely_local.tga, heightmap(models/mapobjects/labcart_wheel/poppawheely_h.tga, 4 ) )
-	specularmap	models/mapobjects/labcart_wheel/poppawheely_s.tga
+	bumpmap	textures/_baked_bump/poppawheely_local_324c30d2.png
+	rmaomap	models/mapobjects/labcart_wheel/poppawheely_rmao.png
 	{
 		name	"Stage 3"
 		map	models/mapobjects/labcart_wheel/poppawheely_d.tga
@@ -2037,10 +2075,11 @@ models/mapobjects/broken_soda/broken_add2
 */
 models/mapobjects/broken_soda/broken_base
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
-	bumpmap	addnormals(models/mapobjects/dietsoda/broken_machine_local.tga, heightmap(models/mapobjects/dietsoda/broken_machine_h.tga, 8 ) )
+	bumpmap	textures/_baked_bump/broken_machine_local_313db1ab.png
 	diffusemap	models/mapobjects/dietsoda/broken_machine_d.tga
-	specularmap	models/mapobjects/dietsoda/broken_machine_s.tga
+	rmaomap	models/mapobjects/dietsoda/broken_machine_rmao.png
 	{
 		name	"Stage 4"
 		map	models/mapobjects/dietsoda/broken_machine_l.tga
@@ -2071,10 +2110,11 @@ models/mapobjects/broken_soda/broken_add
 */
 models/mapobjects/broken_soda/broken_base2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	bumpmap	models/mapobjects/dietsoda/broken_machine_local.tga
 	diffusemap	models/mapobjects/dietsoda/broken_machine2_d.tga
-	specularmap	models/mapobjects/dietsoda/broken_machine2_s.tga
+	rmaomap	models/mapobjects/dietsoda/broken_machine2_rmao.png
 	{
 		name	"Stage 4"
 		map	models/mapobjects/dietsoda/broken_machine_l.tga
@@ -2089,10 +2129,11 @@ models/mapobjects/broken_soda/broken_base2
 */
 models/mapobjects/tablets/tablet1
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	diffusemap	models/mapobjects/d3xptablets/tablet1_d.tga
-	specularmap	models/mapobjects/d3xptablets/tablet1_s.tga
-	bumpmap	heightmap(models/mapobjects/d3xptablets/tablet1_h.tga, 4 )
+	rmaomap	models/mapobjects/d3xptablets/tablet1_rmao.png
+	bumpmap	textures/_baked_bump/tablet1_h_local_6ed1d9ae.png
 }
 
 
@@ -2102,10 +2143,11 @@ models/mapobjects/tablets/tablet1
 */
 models/mapobjects/tablets/tablet3
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	diffusemap	models/mapobjects/d3xptablets/tablet3_d.tga
-	specularmap	models/mapobjects/d3xptablets/tablet3_s.tga
-	bumpmap	heightmap(models/mapobjects/d3xptablets/tablet3_h.tga, 4 )
+	rmaomap	models/mapobjects/d3xptablets/tablet3_rmao.png
+	bumpmap	textures/_baked_bump/tablet3_h_local_e4889e26.png
 }
 
 
@@ -2115,10 +2157,11 @@ models/mapobjects/tablets/tablet3
 */
 models/mapobjects/tablets/tablet1a
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	diffusemap	models/mapobjects/d3xptablets/tablet1_d.tga
-	specularmap	models/mapobjects/d3xptablets/tablet1_s.tga
-	bumpmap	heightmap(models/mapobjects/d3xptablets/tablet1_h.tga, 4 )
+	rmaomap	models/mapobjects/d3xptablets/tablet1_rmao.png
+	bumpmap	textures/_baked_bump/tablet1_h_local_6ed1d9ae.png
 }
 
 
@@ -2128,10 +2171,11 @@ models/mapobjects/tablets/tablet1a
 */
 models/mapobjects/tablets/tablet2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	diffusemap	models/mapobjects/d3xptablets/tablet2_d.tga
-	specularmap	models/mapobjects/d3xptablets/tablet2_s.tga
-	bumpmap	heightmap(models/mapobjects/d3xptablets/tablet2_h.tga, 4 )
+	rmaomap	models/mapobjects/d3xptablets/tablet2_rmao.png
+	bumpmap	textures/_baked_bump/tablet2_h_local_54dba0a6.png
 }
 
 
@@ -2197,10 +2241,11 @@ textures/freedomfries/ff_walltest
 */
 models/mapobjects/tablets/tiny_tablet
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	diffusemap	models/mapobjects/d3xptablets/tiny_tablet_d.tga
-	specularmap	models/mapobjects/d3xptablets/tiny_tablet_s.tga
-	bumpmap	heightmap(models/mapobjects/d3xptablets/tiny_tablet_h.tga, 4 )
+	rmaomap	models/mapobjects/d3xptablets/tiny_tablet_rmao.png
+	bumpmap	textures/_baked_bump/tiny_tablet_h_local_6afb57ae.png
 }
 
 
@@ -2287,10 +2332,11 @@ models/characters/male_npc/cloud/cloud_labcoat
 */
 textures/caves/temdoor_hunters
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/caves/tembrick2_local.tga
 	bumpmap	addnormals (textures/caves/tembrick2_local.tga, heightmap (textures/caves/temdoorhunter_bmp.tga, 3 ))
 	diffusemap	textures/caves/tembrick2_d.tga
-	specularmap	textures/caves/tembrick2_s.tga
+	rmaomap	textures/caves/tembrick2_rmao.png
 	{
 		name	"Stage 4"
 		map	textures/caves/temdoorhunter_add.tga
@@ -2459,10 +2505,11 @@ guis/civ_fragment_text_whole
 */
 models/mapobjects/skeleton_gibs/skull_gib
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	renderbump	-size 256 256  -trace 1  -aa 2   models/mapobjects/skeleton_gibs/skull_local.tga models/mapobjects/skeleton_gibs/skull_hi.lwo
-	bumpmap	addnormals(models/mapobjects/skeleton_gibs/skull_local.tga, heightmap(models/monsters/skeleton/skeleton01_h.tga, 6 ) )
-	specularmap	models/mapobjects/skeleton_gibs/skull_s.tga
+	bumpmap	textures/_baked_bump/skull_local_19586c98.png
+	rmaomap	models/mapobjects/skeleton_gibs/skull_rmao.png
 	{
 		name	"Stage 2"
 		map	models/mapobjects/skeleton_gibs/skull_d.tga
@@ -2484,10 +2531,11 @@ models/mapobjects/skeleton_gibs/skull_gib
 */
 models/mapobjects/skeleton_gibs/generibone_gib
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	renderbump	-size 256 256  -aa 2   models/mapobjects/skeleton_gibs/generibone_local.tga models/mapobjects/skeleton_gibs/generibone_hi.lwo
-	bumpmap	addnormals(models/mapobjects/skeleton_gibs/generibone_local.tga, heightmap(models/monsters/skeleton/skeleton01_h.tga, 6 ) )
-	specularmap	models/mapobjects/skeleton_gibs/generibone_s.tga
+	bumpmap	textures/_baked_bump/generibone_local_f149a40a.png
+	rmaomap	models/mapobjects/skeleton_gibs/generibone_rmao.png
 	{
 		name	"Stage 2"
 		map	models/mapobjects/skeleton_gibs/generibone_d.tga
@@ -2509,11 +2557,12 @@ models/mapobjects/skeleton_gibs/generibone_gib
 */
 models/mapobjects/skeleton_gibs/rib_gib
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	twoSided
 	noSelfShadow
 	renderbump	-size 256 256  -aa 2   models/mapobjects/skeleton_gibs/rib_gib_local.tga models/mapobjects/skeleton_gibs/rib_gib_hi.lwo
-	bumpmap	addnormals(models/mapobjects/skeleton_gibs/rib_gib_local.tga, heightmap(models/monsters/skeleton/skeleton01_h.tga, 6 ) )
-	specularmap	models/mapobjects/skeleton_gibs/rib_gib_s.tga
+	bumpmap	textures/_baked_bump/rib_gib_local_06f1ce42.png
+	rmaomap	models/mapobjects/skeleton_gibs/rib_gib_rmao.png
 	{
 		name	"Stage 2"
 		map	models/mapobjects/skeleton_gibs/rib_gib_d.tga
@@ -2536,10 +2585,11 @@ models/mapobjects/skeleton_gibs/rib_gib
 */
 models/mapobjects/tablets/tablet4
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	diffusemap	models/mapobjects/d3xptablets/tablet4_d.tga
-	specularmap	models/mapobjects/d3xptablets/tablet4_s.tga
-	bumpmap	heightmap(models/mapobjects/d3xptablets/tablet4_h.tga, 4 )
+	rmaomap	models/mapobjects/d3xptablets/tablet4_rmao.png
+	bumpmap	textures/_baked_bump/tablet4_h_local_50d76062.png
 }
 
 
@@ -2549,10 +2599,11 @@ models/mapobjects/tablets/tablet4
 */
 models/mapobjects/tablets/tablet5
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	diffusemap	models/mapobjects/d3xptablets/tablet5_d.tga
-	specularmap	models/mapobjects/d3xptablets/tablet5_s.tga
-	bumpmap	heightmap(models/mapobjects/d3xptablets/tablet5_h.tga, 4 )
+	rmaomap	models/mapobjects/d3xptablets/tablet5_rmao.png
+	bumpmap	textures/_baked_bump/tablet5_h_local_705ba7ae.png
 }
 
 
@@ -2562,9 +2613,10 @@ models/mapobjects/tablets/tablet5
 */
 models/mapobjects/explosivedevice/explosives_1
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	renderbump	-size 256 256 -aa 1   models/mapobjects/explosivedevice/explosives_local.tga models/mapobjects/explosivedevice/explosives_hi.lwo
-	bumpmap	addnormals(models/mapobjects/explosivedevice/explosives_local.tga, heightmap(models/mapobjects/explosivedevice/explosives_h.tga, 4 ) )
+	bumpmap	textures/_baked_bump/explosives_local_1ff9e9db.png
 	{
 		name	"Stage 2"
 		map	models/mapobjects/explosivedevice/explosives_d.tga
@@ -2577,7 +2629,7 @@ models/mapobjects/explosivedevice/explosives_1
 		blend	add
 		rgb	flickertable [time*.5]
 	}
-	specularmap	models/mapobjects/explosivedevice/explosives_s.tga
+	rmaomap	models/mapobjects/explosivedevice/explosives_rmao.png
 }
 
 
@@ -2587,9 +2639,10 @@ models/mapobjects/explosivedevice/explosives_1
 */
 models/mapobjects/explosivedevice/explosives_d
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	renderbump	-size 256 256 -aa 1   models/mapobjects/explosivedevice/explosives_local.tga models/mapobjects/explosivedevice/explosives_hi.lwo
-	bumpmap	addnormals(models/mapobjects/explosivedevice/explosives_local.tga, heightmap(models/mapobjects/explosivedevice/explosives_h.tga, 4 ) )
+	bumpmap	textures/_baked_bump/explosives_local_1ff9e9db.png
 	{
 		name	"Stage 2"
 		map	models/mapobjects/explosivedevice/explosives_d.tga
@@ -2602,7 +2655,7 @@ models/mapobjects/explosivedevice/explosives_d
 		blend	add
 		rgb	flickertable [time*.5]
 	}
-	specularmap	models/mapobjects/explosivedevice/explosives_s.tga
+	rmaomap	models/mapobjects/explosivedevice/explosives_rmao.png
 }
 
 
@@ -2612,11 +2665,12 @@ models/mapobjects/explosivedevice/explosives_d
 */
 models/mapobjects/not_a_keg/not_a_keg3
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	renderbump	-size 256 256 -aa 1   models/mapobjects/fuel_barrel4/not_a_keg_local.tga models/mapobjects/fuel_barrel4/not_a_keg_hi.lwo
-	bumpmap	addnormals(models/mapobjects/fuel_barrel4/not_a_keg_local.tga, heightmap(models/mapobjects/fuel_barrel4/not_a_keg2_h.tga, 3 ) )
+	bumpmap	textures/_baked_bump/not_a_keg_local_1d127c0b.png
 	diffusemap	models/mapobjects/fuel_barrel4/not_a_keg3_d.tga
-	specularmap	models/mapobjects/fuel_barrel4/not_a_keg_s.tga
+	rmaomap	models/mapobjects/fuel_barrel4/not_a_keg_rmao.png
 }
 
 
@@ -2668,6 +2722,7 @@ guis/new_ad3
 */
 models/monsters/vulgar/vtail_branded
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	forceOverlays
 	renderbump	-size 1024 128 -trace 0.02   models/monsters/vulgar/vtail_local.tga models/monsters/vulgar/vtail_hi.lwo
@@ -2688,7 +2743,7 @@ models/monsters/vulgar/vtail_branded
 	}
 	diffusemap	models/monsters/vulgar/vulgar_tail_branded_d.tga
 	bumpmap	models/monsters/vulgar/vtail_local.tga
-	specularmap	models/monsters/vulgar/vtail_s.tga
+	rmaomap	models/monsters/vulgar/vtail_rmao.png
 }
 
 
@@ -2699,6 +2754,7 @@ models/monsters/vulgar/vtail_branded
 */
 models/monsters/vulgar/vulgar_branded
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	forceOverlays
 	renderbump	-size 1024 1024 -trace 0.02 -colorMap -aa 2  models/monsters/vulgar/vulgar_local.tga models/monsters/vulgar/vulgar_hi.lwo
@@ -2725,8 +2781,8 @@ models/monsters/vulgar/vulgar_branded
 	forceOverlays
 	// ADDED BY BJ
 	diffusemap	models/monsters/vulgar/vulgar_branded_d.tga
-	bumpmap	addnormals(models/monsters/vulgar/vulgar_local.tga, heightmap(models/monsters/vulgar/vulgar_branded_h.tga, 30 ) )
-	specularmap	models/monsters/vulgar/vulgar_branded_s.tga
+	bumpmap	textures/_baked_bump/vulgar_local_6fce1872.png
+	rmaomap	models/monsters/vulgar/vulgar_branded_rmao.png
 }
 
 /*
@@ -2773,16 +2829,17 @@ models/monsters/hellknight/a_hk_branded
 */
 models/weapons/artifact/artifact_petrified
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	renderbump	-size 1024 1024 -aa 2  models/weapons/artifact/artifact_local.tga models/weapons/artifact/artifact_hi.lwo
 	unsmoothedTangents
 	diffusemap	models/weapons/artifact/artifact_petrified_d.tga
 	{
 		name	"Stage 2"
-		map	addnormals(models/weapons/artifact/artifact_local.tga, heightmap(models/weapons/artifact/artifact_petrified_h.tga, 4 ) )
+		map	textures/_baked_bump/artifact_local_c839902d.png
 		blend	bumpmap
 	}
-	specularmap	models/weapons/artifact/artifact_petrified_s.tga
+	rmaomap	models/weapons/artifact/artifact_petrified_rmao.png
 	{
 		name	"Stage 4"
 		if	parm9
@@ -2813,11 +2870,12 @@ models/weapons/artifact/artifact_petrified
 */
 models/weapons/artifact/artifact3rd_petrified
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	renderbump	-size 512 512 -aa 2   models/weapons/artifact/artifact3rd.tga  models/weapons/artifact/artifact_hi.lwo
 	diffusemap	models/weapons/artifact/artifact3rd_petrified_d.tga
-	specularmap	models/weapons/artifact/artifact3rd_s.tga
-	bumpmap	addnormals(models/weapons/artifact/artifact3rd.tga, heightmap(models/weapons/artifact/artifact3rd_petrified_h.tga, 4 ) )
+	rmaomap	models/weapons/artifact/artifact3rd_rmao.png
+	bumpmap	textures/_baked_bump/artifact3rd_petrified_h_local_3116d4ca.png
 }
 
 /*
@@ -2826,11 +2884,12 @@ models/weapons/artifact/artifact3rd_petrified
 */
 models/weapons/artifact/artifact_petrified_fx1
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	{
 		name	"Stage 1"
 		if	( parm7 == 0 )
-		map	addnormals(models/weapons/artifact/artifact3rd.tga, heightmap(models/weapons/artifact/artifact3rd_petrified_h.tga, 4 ) )
+		map	textures/_baked_bump/artifact3rd_petrified_h_local_3116d4ca.png
 		blend	bumpmap
 	}
 	{
@@ -2843,8 +2902,8 @@ models/weapons/artifact/artifact_petrified_fx1
 	{
 		name	"Stage 3"
 		if	( parm7 == 0 )
-		map	models/weapons/artifact/artifact3rd_petrified_s.tga
-		blend	specularmap
+		map	models/weapons/artifact/artifact3rd_petrified_rmao.png
+		blend	rmaomap
 		rgb	1-death_fade[(time+Parm4)*.4]
 	}
 	{
@@ -2863,8 +2922,8 @@ models/weapons/artifact/artifact_petrified_fx1
 	{
 		name	"Stage 6"
 		if	( parm7 == 0 )
-		map	models/weapons/artifact/artifact3rd_s.tga
-		blend	specularmap
+		map	models/weapons/artifact/artifact3rd_rmao.png
+		blend	rmaomap
 		rgb	death_fade[(time+Parm4)*.4]
 	}
 	{
@@ -2881,9 +2940,10 @@ models/weapons/artifact/artifact_petrified_fx1
 */
 models/mapobjects/explosivedevice/expgui_panel_unarmed
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	bumpmap	models/mapobjects/explosivedevice/EXPgui_panel_local.tga
-	specularmap	models/mapobjects/explosivedevice/EXPgui_panel_s.tga
+	rmaomap	models/mapobjects/explosivedevice/expgui_panel_rmao.png
 	{
 		name	"Stage 3"
 		map	models/mapobjects/explosivedevice/EXPgui_panel_d.tga
@@ -2905,9 +2965,10 @@ models/mapobjects/explosivedevice/expgui_panel_unarmed
 */
 models/mapobjects/explosivedevice/expgui_panel_armed
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	bumpmap	models/mapobjects/explosivedevice/EXPgui_panel_local.tga
-	specularmap	models/mapobjects/explosivedevice/EXPgui_panel_s.tga
+	rmaomap	models/mapobjects/explosivedevice/expgui_panel_rmao.png
 	{
 		name	"Stage 3"
 		map	models/mapobjects/explosivedevice/EXPgui_panel_d.tga
@@ -2930,11 +2991,12 @@ models/mapobjects/explosivedevice/expgui_panel_armed
 */
 models/mapobjects/exgen/d3xp_ccase1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	renderbump	-size 512 512 -aa 2  models/mapobjects/exgen/d3xp_ccase_local.tga models/mapobjects/exgen/d3xp_ccase_hi.lwo
 	diffusemap	models/mapobjects/exgen/d3xp_ccase_d2.tga
 	bumpmap	addnormals (models/mapobjects/exgen/d3xp_ccase_local2.tga, heightmap (models/mapobjects/exgen/d3xp_ccase_bmp.tga, 3) )
-	specularmap	models/mapobjects/exgen/d3xp_ccase_s.tga
+	rmaomap	models/mapobjects/exgen/d3xp_ccase_rmao.png
 }
 
 /*
@@ -2943,11 +3005,12 @@ models/mapobjects/exgen/d3xp_ccase1
 */
 models/mapobjects/shotgunplaque/shotgunplaque
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	renderbump	-size 256 256 -aa 1   models\mapobjects\double_barrel_plaque\db_plaque_local.tga models\mapobjects\double_barrel_plaque\db_plaque_hi.lwo
-	bumpmap	addnormals(models/mapobjects/double_barrel_plaque/db_plaque_local.tga, heightmap(models/mapobjects/double_barrel_plaque/db_plaque_h.tga, 3 ) )
+	bumpmap	textures/_baked_bump/db_plaque_local_a415d013.png
 	diffusemap	models/mapobjects/double_barrel_plaque/db_plaque_d.tga
-	specularmap	models/mapobjects/double_barrel_plaque/db_plaque_s.tga
+	rmaomap	models/mapobjects/double_barrel_plaque/db_plaque_rmao.png
 }
 
 
@@ -2957,11 +3020,12 @@ models/mapobjects/shotgunplaque/shotgunplaque
 */
 models/weapons/artifact/artifact_petrified_fx2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	{
 		name	"Stage 1"
 		if	( parm7 == 0 )
-		map	addnormals(models/weapons/artifact/artifact3rd.tga, heightmap(models/weapons/artifact/artifact3rd_petrified_h.tga, 4 ) )
+		map	textures/_baked_bump/artifact3rd_petrified_h_local_3116d4ca.png
 		blend	bumpmap
 	}
 	{
@@ -2974,8 +3038,8 @@ models/weapons/artifact/artifact_petrified_fx2
 	{
 		name	"Stage 3"
 		if	( parm7 == 0 )
-		map	models/weapons/artifact/artifact3rd_s.tga
-		blend	specularmap
+		map	models/weapons/artifact/artifact3rd_rmao.png
+		blend	rmaomap
 		rgb	1-death_fade[(time+Parm4)*.4]
 	}
 	{
@@ -2994,8 +3058,8 @@ models/weapons/artifact/artifact_petrified_fx2
 	{
 		name	"Stage 6"
 		if	( parm7 == 0 )
-		map	models/weapons/artifact/artifact3rd_s.tga
-		blend	specularmap
+		map	models/weapons/artifact/artifact3rd_rmao.png
+		blend	rmaomap
 		rgb	death_fade[(time+Parm4)*.4]
 	}
 	{
@@ -3019,11 +3083,12 @@ models/weapons/artifact/artifact_petrified_fx2
 */
 models/weapons/artifact/artifact_petrified_fx3
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	{
 		name	"Stage 1"
 		if	( parm7 == 0 )
-		map	addnormals(models/weapons/artifact/artifact3rd.tga, heightmap(models/weapons/artifact/artifact3rd_petrified_h.tga, 4 ) )
+		map	textures/_baked_bump/artifact3rd_petrified_h_local_3116d4ca.png
 		blend	bumpmap
 	}
 	{
@@ -3036,8 +3101,8 @@ models/weapons/artifact/artifact_petrified_fx3
 	{
 		name	"Stage 3"
 		if	( parm7 == 0 )
-		map	models/weapons/artifact/artifact3rd_s.tga
-		blend	specularmap
+		map	models/weapons/artifact/artifact3rd_rmao.png
+		blend	rmaomap
 		rgb	1-death_fade[(time+Parm4)*.4]
 	}
 	{
@@ -3056,8 +3121,8 @@ models/weapons/artifact/artifact_petrified_fx3
 	{
 		name	"Stage 6"
 		if	( parm7 == 0 )
-		map	models/weapons/artifact/artifact3rd_s.tga
-		blend	specularmap
+		map	models/weapons/artifact/artifact3rd_rmao.png
+		blend	rmaomap
 		rgb	death_fade[(time+Parm4)*.4]
 	}
 	{
@@ -3083,9 +3148,10 @@ models/weapons/artifact/artifact_petrified_fx3
 */
 models/weapons/artifact/artifact_fx2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	diffusemap	models/weapons/artifact/artifact3rd_d.tga
-	specularmap	models/weapons/artifact/artifact3rd_s.tga
+	rmaomap	models/weapons/artifact/artifact3rd_rmao.png
 	bumpmap	models/weapons/artifact/artifact3rd.tga
 	{
 		name	"Stage 7"
@@ -3101,9 +3167,10 @@ models/weapons/artifact/artifact_fx2
 */
 models/weapons/artifact/artifact_fx3
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	diffusemap	models/weapons/artifact/artifact3rd_d.tga
-	specularmap	models/weapons/artifact/artifact3rd_s.tga
+	rmaomap	models/weapons/artifact/artifact3rd_rmao.png
 	bumpmap	models/weapons/artifact/artifact3rd.tga
 	{
 		name	"Stage 7"
@@ -3118,6 +3185,7 @@ models/weapons/artifact/artifact_fx3
 */
 models/monsters/maledict_burning/maledict_burning
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	renderbump	-size 2048 2048 -trace 0.01 -colorMap -aa 1  models/monsters/maledict/maledict_local.tga models/monsters/maledict/maledict_hi.lwo
 	unsmoothedTangents
@@ -3127,8 +3195,8 @@ models/monsters/maledict_burning/maledict_burning
 		blend	diffusemap
 		alphatest	0.5
 	}
-	bumpmap	addnormals(models/monsters/d3xp_maledict/maledict_beatup_local.tga, heightmap( models/monsters/d3xp_maledict/maledict_beatup_h.tga, 3 ) )
-	specularmap	models/monsters/d3xp_maledict/maledict_beatup_s.tga
+	bumpmap	textures/_baked_bump/maledict_beatup_local_a7377d04.png
+	rmaomap	models/monsters/d3xp_maledict/maledict_beatup_rmao.png
 	{
 		name	"Stage 4"
 		map	models/monsters/d3xp_maledict/maledict_beatup_l.tga

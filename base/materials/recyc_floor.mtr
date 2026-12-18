@@ -1,9 +1,10 @@
 textures/recyc_floor/recycfloor1_1_fin
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/recyc_floor/recycfloor1_1_fin.tga
         diffusemap	textures/recyc_floor/recycfloor1_d1_fin.tga      
-	specularmap	textures/recyc_floor/recycfloor1_s1_fin.tga        
-        bumpmap	        addnormals( textures/recyc_floor/recycfloor1_local1_fin.tga  , heightmap( textures/recyc_floor/recycfloor1_b1_fin.tga, 5 ) )
+	rmaomap	textures/recyc_floor/recycfloor1_s1_fin_rmao.png        
+        bumpmap	        textures/_baked_bump/recycfloor1_b1_fin_local_bbe98be3.png
 
 
 }  
@@ -65,10 +66,11 @@ textures/recyc_floor/a_sen_techgrate_01_fin
 
 textures/recyc_floor/a_sen_techgrate_02_fin
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/recyc_floor/a_sen_techgrate_02_fin.tga
         diffusemap	textures/recyc_floor/a_sen_techgrate_d02_fin.tga      
-	specularmap	textures/recyc_floor/a_sen_techgrate_s02_fin.tga        
-        bumpmap	        addnormals( textures/recyc_floor/a_sen_techgrate_local02_fin.tga  , heightmap( textures/recyc_floor/a_sen_techgrate_b02_fin.tga, 5 ) )
+	rmaomap	textures/recyc_floor/a_sen_techgrate_s02_fin_rmao.png        
+        bumpmap	        textures/_baked_bump/a_sen_techgrate_b02_fin_local_6b395a14.png
 
        
 }

@@ -782,6 +782,7 @@ textures/particles/billow2_glow
 
 textures/hell/spinalcrap_Hell1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/hell/spinalcrap_Hell1.tga
 
     	noselfShadow
@@ -797,8 +798,8 @@ textures/hell/spinalcrap_Hell1
 		translate	time*.03, time*.02
 	}
 	{
-		blend		specularmap	 
-		map			textures/hell/spinalcrap2_s.tga
+		blend		rmaomap	 
+		map			textures/hell/spinalcrap2_rmao.png
 		translate	time*.03, time*.02
 	}
 
@@ -867,12 +868,13 @@ models/mapobjects/hellarch/hellarch
 
 models/mapobjects/hellarch2/hellarch2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noShadows
         noselfShadow
 	
-	bumpmap	addnormals( models/mapobjects/hellarch2/hellarch2_local.tga, heightmap( models/mapobjects/hellarch2/hellarch2_h.tga, 7 ) )
+	bumpmap	textures/_baked_bump/hellarch2_local_1ad397f6.png
 	diffusemap		models/mapobjects/hellarch2/a_hellarch2_d07f.tga
-	specularmap		models/mapobjects/hellarch2/hellarch2b_s.tga
+	rmaomap		models/mapobjects/hellarch2/hellarch2b_rmao.png
   
 }
 
@@ -1008,6 +1010,7 @@ models/mapobjects/hellpillar/hellpillar_
 
 models/mapobjects/hellpillar_2/hellpillar_2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	//noShadows
       	  noselfShadow
 	//twosided
@@ -1015,8 +1018,8 @@ models/mapobjects/hellpillar_2/hellpillar_2
 	
 
         	diffusemap	 models/mapobjects/hellpillar_2/hellpillar_2.tga
-		bumpmap	 addnormals( models/mapobjects/hellpillar_2/hellpillar_local_2.tga, heightmap( models/mapobjects/hellpillar_2/hellpillar_h_2.tga, 14 ) )
-		specularmap	 models/mapobjects/hellpillar_2/hellpillar_s_2.tga
+		bumpmap	 textures/_baked_bump/hellpillar_h_2_local_61cc9bf7.png
+		rmaomap	 models/mapobjects/hellpillar_2/hellpillar_s_2_rmao.png
 }
 
 models/mapobjects/Hellarch/HellarchWall_
@@ -1149,19 +1152,21 @@ models/mapobjects/meathead/horn
 }
 models/mapobjects/Hellhorn/hellhorn
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noShadows
       	noselfShadow
 
 		renderbump  -size 512 512 -colorMap -aa 1 -trace .1 models/mapobjects/Hellhorn/hellhorn_local.tga models/mapobjects/Hellhorn/hellhorn_hi.ase
 
 		diffusemap	 models/mapobjects/Hellhorn/hellhorn.tga
-		bumpmap	 addnormals( models/mapobjects/Hellhorn/hellhorn_local.tga, heightmap( models/mapobjects/Hellhorn/hellhorn_h.tga, 14 ) )
-		specularmap	 models/mapobjects/Hellhorn/hellhorn_s.tga
+		bumpmap	 textures/_baked_bump/hellhorn_local_aeadf5e1.png
+		rmaomap	 models/mapobjects/hellhorn/hellhorn_rmao.png
 
 
 }
 textures/hell/clouds
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/hell/clouds.tga
 
     	noselfShadow
@@ -1178,8 +1183,8 @@ textures/hell/clouds
 		translate	time*.03, time*.02
 	}
 	{
-		blend		specularmap	 
-		map			textures/hell/clouds_s.tga
+		blend		rmaomap	 
+		map			textures/hell/clouds_rmao.png
 		translate	time*.03, time*.02
 	}
 	{
@@ -1208,6 +1213,7 @@ textures/hell/anustube
 
 textures/hell/anustubescroll
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/hell/anustubescroll.tga
     
 	
@@ -1227,14 +1233,15 @@ textures/hell/anustubescroll
 		
 	}
 	{
-		blend		specularmap	 
-		map		textures/hell/anustubescroll_s.tga
+		blend		rmaomap	 
+		map		textures/hell/anustubescroll_rmao.png
 		translate	time*-.01,time*-.025
 	}
 
 }
 textures/hell/anustubescrollblend
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	   noSelfShadow
 	   noshadows
 
@@ -1254,8 +1261,8 @@ qer_editorimage		textures/hell/anustubescrollblend.tga
 		VertexColor
 	}
 	{
-		blend		specularmap
-		map	     	textures/hell/anustubescroll_s.tga
+		blend		rmaomap
+		map	     	textures/hell/anustubescroll_rmao.png
 		translate	time*-.01,time*-.025
 		VertexColor
 	}
@@ -1273,8 +1280,8 @@ qer_editorimage		textures/hell/anustubescrollblend.tga
 		inversevertexColor
 	}
 	{
-		blend		specularmap
-		map	     	textures/hell/anustubescroll_dark_s.tga
+		blend		rmaomap
+		map	     	textures/hell/anustubescroll_dark_rmao.png
 		translate	time*-.01,time*-.025
 		inversevertexColor
 
@@ -1312,6 +1319,7 @@ models\mapobjects\hell\maggotroom\wormsteam
 
 textures/hell/wrinkles
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/hell/wrinkles.tga
     
 	noselfShadow
@@ -1319,7 +1327,7 @@ textures/hell/wrinkles
 
 	{
 		blend		bumpmap	 
-		map		addnormals( textures/hell/wrinkles_local.tga, heightmap( textures/hell/wrinkles_h.tga, 14 ) )
+		map		textures/_baked_bump/wrinkles_local_259c0b54.png
 		translate	time*.00,time*.01
 	}
 	{
@@ -1328,8 +1336,8 @@ textures/hell/wrinkles
 		translate	time*.00,time*.01
 	}
 	{
-		blend		specularmap	 
-		map			textures/hell/wrinkles_s.tga
+		blend		rmaomap	 
+		map			textures/hell/wrinkles_rmao.png
 		translate	time*.00,time*.01
 	}
 	
@@ -1352,6 +1360,7 @@ textures/hell/wrinkle
 
 textures/hell/wrinkle2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noShadows
       	noselfShadow
 	//translucent
@@ -1367,14 +1376,14 @@ textures/hell/wrinkle2
 	}
 	{
 		blend		bumpmap	 
-		map		addnormals( textures/hell/wrinkle2_local.tga, heightmap( textures/hell/wrinkle2_h.tga, 14 ) )
+		map		textures/_baked_bump/wrinkle2_local_aa843549.png
 		translate	time*-.02,time*-.01
 		rotate	( time * 0.002 )
 
 	}
 	{
-		blend		specularmap	 
-		map		textures/hell/wrinkle2_s.tga
+		blend		rmaomap	 
+		map		textures/hell/wrinkle2_rmao.png
 		translate	time*-.02,time*-.01
 		rotate	( time * 0.002 )
 
@@ -1417,6 +1426,7 @@ textures/hell/wrinkle3
 
 textures/hell/hellanustube2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/hell/hellanustube2.tga
 
     	noselfShadow
@@ -1424,13 +1434,14 @@ textures/hell/hellanustube2
 
 	bumpmap			textures/hell/hellanustube2_local.tga
 	diffusemap		textures/hell/hellanustube2.tga
-	specularmap		textures/hell/hellanustube2_s.tga
+	rmaomap		textures/hell/hellanustube2_rmao.png
 }
 
 
 
 textures/hell/hellanustube2scroll
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 
     	noselfShadow
 	noshadows
@@ -1449,8 +1460,8 @@ textures/hell/hellanustube2scroll
 		
 	}
 	{
-		blend		specularmap	 
-		map			textures/hell/hellanustube2_s.tga
+		blend		rmaomap	 
+		map			textures/hell/hellanustube2_rmao.png
 		translate	time*.01,time*-0.1
 	}
 
@@ -1924,18 +1935,20 @@ models/mapobjects/demonmuseum/demonmuseum_b
 
 models/mapobjects/demonmuseum/demonmuseum_c
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	//noShadows
       	//noselfShadow
 	
 
 		diffusemap	 models/mapobjects/demonmuseum/Deadimp_d.tga
-		bumpmap	 addnormals( models/mapobjects/demonmuseum/Deadimp_local.tga, heightmap( models/mapobjects/demonmuseum/Deadimp_h.tga, 7 ) )
-		specularmap	 models/mapobjects/demonmuseum/Deadimp_s.tga
+		bumpmap	 textures/_baked_bump/deadimp_local_f3b59f11.png
+		rmaomap	 models/mapobjects/demonmuseum/deadimp_rmao.png
 }
 
 
 textures/sfx/radiogoop_d
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/sfx/radiogoop_d.tga
 	deform turbulent	sinTable 0.02 (time*0.1) 10
     noShadows
@@ -1952,8 +1965,8 @@ textures/sfx/radiogoop_d
 		rgb			.5
 	}
 	{
-		blend		specularmap	 
-		map			models/mapobjects/radiogoop/radiogoopflow_s.tga
+		blend		rmaomap	 
+		map			models/mapobjects/radiogoop/radiogoopflow_rmao.png
 		translate	1,time*0.02
 	}
 	{
@@ -1973,6 +1986,7 @@ textures/sfx/radiogoop_d
 
 textures/sfx/radiogoopflow_d
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/sfx/radiogoopflow_d.tga
 
     	noselfShadow
@@ -1989,8 +2003,8 @@ textures/sfx/radiogoopflow_d
 		translate	1,time*	.8
 	}
 	{
-		blend		specularmap	 
-		map			models/mapobjects/radiogoop/radiogoopflow_s.tga
+		blend		rmaomap	 
+		map			models/mapobjects/radiogoop/radiogoopflow_rmao.png
 		translate	1,time*	.8
 	}
 	{
@@ -2008,6 +2022,7 @@ textures/sfx/radiogoopflow_d
 
 textures/sfx/radiogoopflow2_d
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/sfx/radiogoopflow_d.tga
 
     	noselfShadow
@@ -2024,8 +2039,8 @@ textures/sfx/radiogoopflow2_d
 		translate	1,time*	.4
 	}
 	{
-		blend		specularmap	 
-		map			models/mapobjects/radiogoop/radiogoopflow_s.tga
+		blend		rmaomap	 
+		map			models/mapobjects/radiogoop/radiogoopflow_rmao.png
 		translate	1,time*	.4
 	}
 
@@ -2036,6 +2051,7 @@ textures/sfx/radiogoopflow2_d
 textures/sfx/radiogoop_mix
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/sfx/radiogoop_mix.tga
 
     noShadows
@@ -2054,8 +2070,8 @@ textures/sfx/radiogoop_mix
 		vertexColor
 	}
 	{
-		blend		specularmap	 
-		map			models/mapobjects/radiogoop/radiogoopflow_s.tga
+		blend		rmaomap	 
+		map			models/mapobjects/radiogoop/radiogoopflow_rmao.png
 		translate	1,time*.2
 		vertexColor
 	}
@@ -2075,8 +2091,8 @@ textures/sfx/radiogoop_mix
 
 	}
 	{
-		blend		specularmap	 
-		map			models/mapobjects/radiogoop/radiogoopflow_s.tga
+		blend		rmaomap	 
+		map			models/mapobjects/radiogoop/radiogoopflow_rmao.png
 		translate	.2,time*	.5
 		inversevertexColor
 		
@@ -2086,12 +2102,13 @@ textures/sfx/radiogoop_mix
 
 models/mapobjects/radiogoop/nukerock_
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noshadows 
     	noselfShadow
 
 	bumpmap			models/mapobjects/radiogoop/nukerock_local.tga
 	diffusemap		models/mapobjects/radiogoop/nukerock_d.tga
-	specularmap		models/mapobjects/radiogoop/nukerock_s.tga
+	rmaomap		models/mapobjects/radiogoop/nukerock_rmao.png
 
 
 
@@ -2100,6 +2117,7 @@ models/mapobjects/radiogoop/nukerock_
 
 models/mapobjects/radiogoop/nukewall
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noShadows
       	noselfShadow
 	//translucent		
@@ -2115,8 +2133,8 @@ models/mapobjects/radiogoop/nukewall
 		map addnormals( models/mapobjects/radiogoop/nukewall_local.tga, heightmap( models/mapobjects/radiogoop/nukewall_h.tga, 3 ) )		
 		}
 		{
-			blend	 specularmap
-			map	models/mapobjects/radiogoop/nukerock_s.tga
+			blend	 rmaomap
+			map	models/mapobjects/radiogoop/nukerock_rmao.png
 		}
 		
 
@@ -2151,19 +2169,21 @@ models/mapobjects/deltacrane/boxb_d
 
 models/mapobjects/deltacrane/cranebase
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	//noShadows
       	//noselfShadow
 
 	renderbump  -size 512 512 -colorMap -aa 1 -trace .1 models/mapobjects/deltacrane/cranebase_local.tga models/mapobjects/deltacrane/cranebase_hi.lwo
 
 		diffusemap	 models/mapobjects/deltacrane/cranebase.tga
-		bumpmap	 addnormals( models/mapobjects/deltacrane/cranebase_local.tga, heightmap( models/mapobjects/deltacrane/cranebase_h.tga, 7 ) )
-		specularmap	 models/mapobjects/deltacrane/cranebase_s.tga
+		bumpmap	 textures/_baked_bump/cranebase_local_36b1102c.png
+		rmaomap	 models/mapobjects/deltacrane/cranebase_rmao.png
 }
 
 
 models/mapobjects/deltacrane/Cranebody/Cranebody
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	//noShadows
       	//noselfShadow
 
@@ -2172,8 +2192,8 @@ models/mapobjects/deltacrane/Cranebody/Cranebody
 
 
 		diffusemap	 models/mapobjects/deltacrane/Cranebody/Cranebody.tga
-		bumpmap	 addnormals( models/mapobjects/deltacrane/Cranebody/Cranebody_local.tga, heightmap( models/mapobjects/deltacrane/Cranebody/Cranebody_h.tga, 7 ) )
-		specularmap	 models/mapobjects/deltacrane/Cranebody/Cranebody_s.tga
+		bumpmap	 textures/_baked_bump/cranebody_local_45a67a23.png
+		rmaomap	 models/mapobjects/deltacrane/cranebody/cranebody_rmao.png
 
 
 
@@ -2183,6 +2203,7 @@ models/mapobjects/deltacrane/Cranebody/Cranebody
 
 textures/hell/warprockbblend
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	   noSelfShadow
 	   noshadows
 
@@ -2191,7 +2212,7 @@ qer_editorimage		textures/hell/warprockbblend.tga
 
 	{
 		blend 		bumpmap
-		map		addnormals( textures/hell/warprockb_local.tga, heightmap( textures/hell/warprockb_h.tga, 10 ) )
+		map		textures/_baked_bump/warprockb_local_be115ecb.png
 		
 	}
 	{
@@ -2200,13 +2221,13 @@ qer_editorimage		textures/hell/warprockbblend.tga
 		inverseVertexColor
 	}
 	{
-		blend		specularmap
-		map	      textures/hell/warprockb_s.tga
+		blend		rmaomap
+		map	      textures/hell/warprockb_rmao.png
 		inverseVertexColor
 	}
 	{
 		blend		bumpmap
-		map	addnormals( textures/hell/rockwall_local.tga, heightmap( textures/hell/rockwall_h.tga, 10 ) )
+		map	textures/_baked_bump/rockwall_local_6316c1c8.png
 		
 		
 	}
@@ -2216,8 +2237,8 @@ qer_editorimage		textures/hell/warprockbblend.tga
 		vertexColor
 	}
 	{
-		blend 	specularmap
-		map		textures/hell/rockwall_s.tga
+		blend 	rmaomap
+		map		textures/hell/rockwall_rmao.png
 		vertexColor
 
 	}
@@ -2227,14 +2248,15 @@ qer_editorimage		textures/hell/warprockbblend.tga
 
 textures/hell/rockbase
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 		noSelfShadow
 		noshadows
 
 		qer_editorimage		textures/hell/rockbase.tga
 
 	    	diffusemap		textures/hell/rockbase.tga
-		bumpmap		addnormals( textures/hell/rockbase_local.tga, heightmap( textures/hell/rockbase_h.tga, 10 ) )
-		specularmap	    	textures/hell/rockbase_s.tga
+		bumpmap		textures/_baked_bump/rockbase_local_7b7fa649.png
+		rmaomap	    	textures/hell/rockbase_rmao.png
 
 
 }
@@ -2242,14 +2264,15 @@ textures/hell/rockbase
 
 textures/hell/rockwall
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 		noSelfShadow
 		noshadows
 
 		qer_editorimage		textures/hell/rockwall.tga
 
 	    	diffusemap		textures/hell/rockwall.tga
-		bumpmap		addnormals( textures/hell/rockwall_local.tga, heightmap( textures/hell/rockwall_h.tga, 10 ) )
-		specularmap	    	textures/hell/rockwall_s.tga
+		bumpmap		textures/_baked_bump/rockwall_local_6316c1c8.png
+		rmaomap	    	textures/hell/rockwall_rmao.png
 
 
 }
@@ -2270,14 +2293,15 @@ textures/hell/warprocka
 
 textures/hell/warprockb
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 		noSelfShadow
 		noshadows
 
 		qer_editorimage		textures/hell/warprockb.tga
 
 	    	diffusemap		textures/hell/warprockb.tga
-		bumpmap		addnormals( textures/hell/warprockb_local.tga, heightmap( textures/hell/warprockb_h.tga, 10 ) )
-		specularmap	    	textures/hell/warprockb_s.tga
+		bumpmap		textures/_baked_bump/warprockb_local_be115ecb.png
+		rmaomap	    	textures/hell/warprockb_rmao.png
 
 
 }
@@ -2299,14 +2323,15 @@ models/mapobjects/hell/warprockb
 
 textures/hell/warprockc_d
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 		noSelfShadow
 		noshadows
 
 	qer_editorimage		textures/hell/warprockc.tga
 
 	    	diffusemap		textures/hell/warprockc_d.tga
-		bumpmap		addnormals( textures/hell/warprockc_local.tga, heightmap( textures/hell/warprockc_h.tga, 10 ) )
-		specularmap	    	textures/hell/warprockc_s.tga
+		bumpmap		textures/_baked_bump/warprockc_local_59b1adf5.png
+		rmaomap	    	textures/hell/warprockc_rmao.png
 	
 }
 
@@ -2314,13 +2339,14 @@ textures/hell/warprockc_d
 
 textures/hell/warprockd
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 		noSelfShadow
 		noshadows
 
 	qer_editorimage		textures/hell/warprockd_d.tga
 
 	    	diffusemap		textures/hell/warprockd_d.tga
-		bumpmap		addnormals( textures/hell/warprockb_local.tga, heightmap( textures/hell/warprockb_h.tga, 10 ) )
+		bumpmap		textures/_baked_bump/warprockb_local_be115ecb.png
 		specularmap	    	textures/hell/warprockd_s.tga
   	 {
 			blend	 add
@@ -2334,6 +2360,7 @@ textures/hell/warprockd
 
 textures/hell/lavatube
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/lava1movenoshadow.tga
 	 noSelfShadow
 	    noshadows
@@ -2349,12 +2376,12 @@ textures/hell/lavatube
 	} 
 	{
 		blend 		bumpmap
-		map		addnormals( textures/hell/lava1_local.tga, heightmap( textures/hell/lava1_h.tga, 9 ) )
+		map		textures/_baked_bump/lava1_local_9ccbc60c.png
 		translate	time * 0 , time * -0.1
 	} 
 	{
-		blend 		specularmap
-		map		textures/hell/lava1_s.tga
+		blend 		rmaomap
+		map		textures/hell/lava1_rmao.png
 	}   
 	{
 		maskcolor
@@ -2383,6 +2410,7 @@ textures/hell/lavatube
 
 textures/hell/warprockd_lava_blend
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	   noSelfShadow
 	   noshadows
 
@@ -2402,7 +2430,7 @@ qer_editorimage		textures/hell/warprockd_lava_blend.tga
 	} 
 	{
 		blend 		bumpmap
-		map		addnormals( textures/hell/lava1_local.tga, heightmap( textures/hell/lava1_h.tga, 9 ) )
+		map		textures/_baked_bump/lava1_local_9ccbc60c.png
 		translate	time * 0 , time * -0.1
 	}   
 	{
@@ -2417,7 +2445,7 @@ qer_editorimage		textures/hell/warprockd_lava_blend.tga
 	}
 	{
 		blend 		bumpmap
-		map		addnormals( textures/hell/warprockb_local.tga, heightmap( textures/hell/warprockb_h.tga, 10 ) )
+		map		textures/_baked_bump/warprockb_local_be115ecb.png
 		
 	}	
 	{
@@ -2438,25 +2466,27 @@ qer_editorimage		textures/hell/warprockd_lava_blend.tga
 
 models/mapobjects/skullgate/skullgate3
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noselfshadow
 	noshadows
 
 	
 	  bumpmap 	models/mapobjects/skullgate/skullgate3_local.tga
 	  diffusemap	models/mapobjects/skullgate/skullgate3.tga
-	  specularmap 	models/mapobjects/skullgate/skullgate3_s.tga
+	  rmaomap 	models/mapobjects/skullgate/skullgate3_rmao.png
 
 }
 
 models/mapobjects/skullgate/skullgate3b
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noselfshadow
 	noshadows
 
 	
 	  bumpmap 	models/mapobjects/skullgate/skullgate3b_local.tga
 	  diffusemap	models/mapobjects/skullgate/skullgate3b.tga
-	  specularmap 	models/mapobjects/skullgate/skullgate3b_s.tga
+	  rmaomap 	models/mapobjects/skullgate/skullgate3b_rmao.png
 
 }
 
@@ -2516,6 +2546,7 @@ textures/hell/rockpores
 
 textures/hell/treeroots
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noShadows
         noselfShadow
 	
@@ -2525,7 +2556,7 @@ textures/hell/treeroots
 	{
 
 		blend		bumpmap	 
-		map		addnormals( textures/hell/treeroots_local.tga, heightmap (textures/hell/treeroots_h.tga, 10 ) )
+		map		textures/_baked_bump/treeroots_local_b3fc87ea.png
 		translate	time *.0, time*.025
 	}
 	{
@@ -2536,8 +2567,8 @@ textures/hell/treeroots
 
 	}
 	{
-		blend		specularmap	 
-		map			textures/hell/treeroots_s.tga
+		blend		rmaomap	 
+		map			textures/hell/treeroots_rmao.png
 		translate	time*.0, time*.025
 		
 		
@@ -2547,6 +2578,7 @@ textures/hell/treeroots
 }
 textures/hell/treeroots2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noShadows
         noselfShadow
 	
@@ -2556,7 +2588,7 @@ textures/hell/treeroots2
 	{
 
 		blend		bumpmap	 
-		map		addnormals( textures/hell/treeroots_local.tga, heightmap (textures/hell/treeroots_h.tga, 10 ) )
+		map		textures/_baked_bump/treeroots_local_b3fc87ea.png
 		translate	time *.0, time*.025
 	}
 	{
@@ -2567,8 +2599,8 @@ textures/hell/treeroots2
 
 	}
 	{
-		blend		specularmap	 
-		map			textures/hell/treeroots2_s.tga
+		blend		rmaomap	 
+		map			textures/hell/treeroots2_rmao.png
 		translate	time*.0, time*.025
 		
 		
@@ -2578,6 +2610,7 @@ textures/hell/treeroots2
 }
 textures/hell/treerootsgrey
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noShadows
         noselfShadow
 	
@@ -2587,7 +2620,7 @@ textures/hell/treerootsgrey
 	{
 
 		blend		bumpmap	 
-		map		addnormals( textures/hell/treeroots_local.tga, heightmap (textures/hell/treeroots_h.tga, 10 ) )
+		map		textures/_baked_bump/treeroots_local_b3fc87ea.png
 		translate	time *.0, time*.025
 	}
 	{
@@ -2598,8 +2631,8 @@ textures/hell/treerootsgrey
 
 	}
 	{
-		blend		specularmap	 
-		map			textures/hell/treeroots_s.tga
+		blend		rmaomap	 
+		map			textures/hell/treeroots_rmao.png
 		translate	time*.0, time*.025
 		
 		
@@ -2784,6 +2817,7 @@ textures/decals/splat20
 
 textures/hell/veins_d
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noShadows
       	noselfShadow
 	
@@ -2798,8 +2832,8 @@ textures/hell/veins_d
 			map	textures/hell/veins_local.tga
   	   }
  	   {
-			blend	 specularmap
-			map	textures/hell/veins_s.tga
+			blend	 rmaomap
+			map	textures/hell/veins_rmao.png
 	   }
 
 }
@@ -2826,6 +2860,7 @@ textures/hell/canyonb
 models/mapobjects/hell/Site3/archviletemple/candle_a
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 		noShadows
       		noselfShadow
 
@@ -2837,7 +2872,7 @@ models/mapobjects/hell/Site3/archviletemple/candle_a
 					 
 		diffusemap		models/mapobjects/hell/Site3/archviletemple/candle_a.tga
 		bumpmap			models/mapobjects/hell/Site3/archviletemple/candle_a_local.tga
-		specularmap	 	models/mapobjects/hell/Site3/archviletemple/candle_a_s.tga
+		rmaomap	 	models/mapobjects/hell/site3/archviletemple/candle_a_rmao.png
 
 	   {
 			blend	 add
@@ -2853,6 +2888,7 @@ models/mapobjects/hell/Site3/archviletemple/candle_a
 models/mapobjects/hell/Site3/archviletemple/candle_b
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 		noShadows
       		noselfShadow
 
@@ -2864,7 +2900,7 @@ models/mapobjects/hell/Site3/archviletemple/candle_b
 					 
 		diffusemap		models/mapobjects/hell/Site3/archviletemple/candle_b.tga
 		bumpmap			models/mapobjects/hell/Site3/archviletemple/candle_b_local.tga
-		specularmap	 	models/mapobjects/hell/Site3/archviletemple/candle_b_s.tga
+		rmaomap	 	models/mapobjects/hell/site3/archviletemple/candle_b_rmao.png
 	 {
 			blend	 add
 			map	models/mapobjects/hell/Site3/archviletemple/candle_b_add.tga
@@ -2875,6 +2911,7 @@ models/mapobjects/hell/Site3/archviletemple/candle_b
 models/mapobjects/hell/Site3/archviletemple/candle_c
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 		noShadows
       		noselfShadow
 
@@ -2883,7 +2920,7 @@ models/mapobjects/hell/Site3/archviletemple/candle_c
 					 
 		diffusemap		models/mapobjects/hell/Site3/archviletemple/candle_c.tga
 		bumpmap			models/mapobjects/hell/Site3/archviletemple/candle_c_local.tga
-		specularmap	 	models/mapobjects/hell/Site3/archviletemple/candle_c_s.tga
+		rmaomap	 	models/mapobjects/hell/site3/archviletemple/candle_c_rmao.png
 	   {
 			blend	 add
 			map	models/mapobjects/hell/Site3/archviletemple/candle_c_add.tga
@@ -2894,6 +2931,7 @@ models/mapobjects/hell/Site3/archviletemple/candle_c
 models/mapobjects/hell/Site3/archviletemple/candle_d
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 		noShadows
       		noselfShadow
 
@@ -2905,7 +2943,7 @@ models/mapobjects/hell/Site3/archviletemple/candle_d
 					 
 		diffusemap		models/mapobjects/hell/Site3/archviletemple/candle_d.tga
 		bumpmap			models/mapobjects/hell/Site3/archviletemple/candle_d_local.tga
-		specularmap	 	models/mapobjects/hell/Site3/archviletemple/candle_d_s.tga
+		rmaomap	 	models/mapobjects/hell/site3/archviletemple/candle_d_rmao.png
    	   {
 			blend	 add
 			map	models/mapobjects/hell/Site3/archviletemple/candle_d_add.tga
@@ -2922,6 +2960,7 @@ models/mapobjects/hell/Site3/archviletemple/candle_d
 textures/hell/wires2_d
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noShadows
         noselfShadow
 	
@@ -2929,12 +2968,13 @@ textures/hell/wires2_d
 
 		diffusemap		textures/hell/wires2_d.tga
 		bumpmap			textures/hell/wires2_local.tga	
-		specularmap	    	textures/hell/wires2_s.tga
+		rmaomap	    	textures/hell/wires2_rmao.png
 		
 }
 
 textures/hell/wirestreerootsgrey_blend
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	   noSelfShadow
 	   noshadows
 
@@ -2952,8 +2992,8 @@ qer_editorimage		textures/hell/wirestreerootsgrey_blend.tga
 		inverseVertexColor
 	}
 	{
-		blend		specularmap
-		map	        textures/hell/wires2_s.tga
+		blend		rmaomap
+		map	        textures/hell/wires2_rmao.png
 		inverseVertexColor
 	}
 	{
@@ -2970,8 +3010,8 @@ qer_editorimage		textures/hell/wirestreerootsgrey_blend.tga
 		vertexColor
 	}
 	{
-		blend 	specularmap
-		map		textures/hell/treeroots_s.tga
+		blend 	rmaomap
+		map		textures/hell/treeroots_rmao.png
 		translate	time*.0, time*.025
 		vertexColor
 
@@ -2983,6 +3023,7 @@ qer_editorimage		textures/hell/wirestreerootsgrey_blend.tga
 
 textures/hell/treeroots_blend
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	   noSelfShadow
 	   noshadows
 
@@ -3002,8 +3043,8 @@ qer_editorimage		textures/hell/treeroots_blend.tga
 		inverseVertexColor
 	}
 	{
-		blend		specularmap
-		map	      textures/hell/treeroots_s.tga
+		blend		rmaomap
+		map	      textures/hell/treeroots_rmao.png
 		translate	time*.0, time*.025
 		inverseVertexColor
 	}
@@ -3021,8 +3062,8 @@ qer_editorimage		textures/hell/treeroots_blend.tga
 		vertexColor
 	}
 	{
-		blend 	specularmap
-		map		textures/hell/treeroots_s.tga
+		blend 	rmaomap
+		map		textures/hell/treeroots_rmao.png
 		translate	time*.0, time*.025
 		vertexColor
 
@@ -3094,6 +3135,7 @@ models/mapobjects/hell/Site3/stoneroom/fingers
 models/mapobjects/hell/Site3/stoneroom/imhorny_d
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 		noShadows
       		noselfShadow
 
@@ -3104,8 +3146,8 @@ models/mapobjects/hell/Site3/stoneroom/imhorny_d
 		
 					 
 		diffusemap		models/mapobjects/hell/Site3/stoneroom/imhorny_d.tga
-		bumpmap			addnormals( models/mapobjects/hell/Site3/stoneroom/imhorny_local.tga, heightmap (models/mapobjects/hell/Site3/stoneroom/imhorny_h.tga, 10 ) )
-		specularmap	 	models/mapobjects/hell/Site3/stoneroom/imhorny_s.tga
+		bumpmap			textures/_baked_bump/imhorny_local_3ea5baec.png
+		rmaomap	 	models/mapobjects/hell/site3/stoneroom/imhorny_rmao.png
 		
 		
 }
@@ -3133,6 +3175,7 @@ models/mapobjects/hell/Site3/stoneroom/dingle
 
 textures/hell/anustubescrollblend2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	   noSelfShadow
 	   noshadows
 
@@ -3150,8 +3193,8 @@ textures/hell/anustubescrollblend2
 		
 	}
 	{
-		blend		specularmap	 
-		map		textures/hell/anustubescroll_s.tga
+		blend		rmaomap	 
+		map		textures/hell/anustubescroll_rmao.png
 		translate	time*-.01,time*-.025
 		VertexColor
 	}
@@ -3169,8 +3212,8 @@ textures/hell/anustubescrollblend2
 	}
 	{
 
-		blend		specularmap	 
-		map		textures/hell/bacteria_3_s.tga
+		blend		rmaomap	 
+		map		textures/hell/bacteria_3_rmao.png
 		translate	time *.02, time*-.03
 		inverseVertexColor
 	}
@@ -3179,6 +3222,7 @@ textures/hell/anustubescrollblend2
   
 textures/hell/bacteriablend
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	   noSelfShadow
 	   noshadows
 
@@ -3196,8 +3240,8 @@ textures/hell/bacteriablend
 		
 	}
 	{
-		blend		specularmap	 
-		map		textures/hell/anustubescroll_s.tga
+		blend		rmaomap	 
+		map		textures/hell/anustubescroll_rmao.png
 		translate	time*-.01,time*-.025
 		VertexColor
 	}
@@ -3215,8 +3259,8 @@ textures/hell/bacteriablend
 	}
 	{
 
-		blend		specularmap	 
-		map		textures/hell/bacteria_3_s.tga
+		blend		rmaomap	 
+		map		textures/hell/bacteria_3_rmao.png
 		translate	time *.02, time*-.03
 		inverseVertexColor
 	}
@@ -3227,6 +3271,7 @@ textures/hell/bacteriablend
 
 textures/hell/burnedflyblend
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	   noSelfShadow
 	   noshadows
 	
@@ -3248,8 +3293,8 @@ textures/hell/burnedflyblend
 	}
 	{
 
-		blend		specularmap	 
-		map		textures/hell/burnedfly_s.tga
+		blend		rmaomap	 
+		map		textures/hell/burnedfly_rmao.png
 		translate	time *.01, time*.05
 		vertexcolor
 
@@ -3268,8 +3313,8 @@ textures/hell/burnedflyblend
 	}
 	{
 
-		blend		specularmap	 
-		map		textures/hell/bacteria_6_s.tga
+		blend		rmaomap	 
+		map		textures/hell/bacteria_6_rmao.png
 		translate	time *.02, time*-.03
 		inverseVertexColor
 	}
@@ -3314,6 +3359,7 @@ textures/hell/blood_stream2_d
 models/mapobjects/hell/Site3/archviletemple/candlestand
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 		//noShadows
       		//noselfShadow
 
@@ -3324,8 +3370,8 @@ models/mapobjects/hell/Site3/archviletemple/candlestand
 		
 					 
 		diffusemap		models/mapobjects/hell/Site3/archviletemple/candlestand.tga
-		bumpmap			addnormals( models/mapobjects/hell/Site3/archviletemple/candlestand_local.tga, heightmap (models/mapobjects/hell/Site3/archviletemple/candlestand_h.tga, 8 ) )
-		specularmap	 	models/mapobjects/hell/Site3/archviletemple/candlestand_s.tga
+		bumpmap			textures/_baked_bump/candlestand_local_e93e5291.png
+		rmaomap	 	models/mapobjects/hell/site3/archviletemple/candlestand_rmao.png
 		
 		
 }
@@ -3401,6 +3447,7 @@ textures/decals/spawn2
 
 textures/hell/wrinklewall_tile
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noselfShadow
 	
 	qer_editorimage textures/hell/wrinklewall_tile
@@ -3427,8 +3474,8 @@ textures/hell/wrinklewall_tile
 
 	}
 	{
-		blend		specularmap
-		map			textures/hell/wrinklewall_tile_s
+		blend		rmaomap
+		map			textures/hell/wrinklewall_tile_rmao.png
 		translate 	.01*sintable[ time *.1 ],	.02*sintable[ time *.1 ]
 
 	}
@@ -3438,6 +3485,7 @@ textures/hell/wrinklewall_tile
 
 textures/hell/wrinklewall_blendb
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	   noSelfShadow
 	   noshadows
 
@@ -3458,8 +3506,8 @@ textures/hell/wrinklewall_blendb
 		VertexColor
 	}
 	{
-		blend		specularmap
-		map		textures/hell/wrinklewall_tile_s
+		blend		rmaomap
+		map		textures/hell/wrinklewall_tile_rmao.png
 		translate 	.01*sintable[ time *.1 ],	.02*sintable[ time *.1 ]
 		VertexColor
 	}
@@ -3478,8 +3526,8 @@ textures/hell/wrinklewall_blendb
 	}
 	{
 
-		blend		specularmap	 
-		map		textures/hell/bacteria_3_s.tga
+		blend		rmaomap	 
+		map		textures/hell/bacteria_3_rmao.png
 		
 		inversevertexcolor
 	}	
@@ -3553,6 +3601,7 @@ textures/sfx/purpleglassb
 
 textures/hell/anustubescrollblend3
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	   noSelfShadow
 	   noshadows
 
@@ -3573,8 +3622,8 @@ textures/hell/anustubescrollblend3
 		
 	}
 	{
-		blend		specularmap	 
-		map		textures/hell/anustubescroll_s.tga
+		blend		rmaomap	 
+		map		textures/hell/anustubescroll_rmao.png
 		translate	time*-.01,time*-.025
 		VertexColor
 	}
@@ -3592,8 +3641,8 @@ textures/hell/anustubescrollblend3
 	}
 	{
 
-		blend		specularmap	 
-		map		textures/hell/bacteria_3_s.tga
+		blend		rmaomap	 
+		map		textures/hell/bacteria_3_rmao.png
 		translate	time *.01, time*.05
 		inverseVertexColor
 
@@ -3605,6 +3654,7 @@ textures/hell/anustubescrollblend3
 
 textures/hell/anustubescrollblend4
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	   noSelfShadow
 	   noshadows
 
@@ -3625,8 +3675,8 @@ textures/hell/anustubescrollblend4
 		
 	}
 	{
-		blend		specularmap	 
-		map		textures/hell/anustubescroll_s.tga
+		blend		rmaomap	 
+		map		textures/hell/anustubescroll_rmao.png
 		translate	time*-.01,time*-.025
 		inverseVertexColor
 	}
@@ -3643,8 +3693,8 @@ textures/hell/anustubescrollblend4
 	}
 	{
 
-		blend		specularmap	 
-		map		textures/base_trim/a_reactorpipe_s02black_fin.tga 
+		blend		rmaomap	 
+		map		textures/base_trim/a_reactorpipe_s02black_fin_rmao.png 
 		VertexColor
 
 	}
@@ -3685,6 +3735,7 @@ textures/hell/gizpool
 
 textures/hell/gizpool2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noShadows
         noselfShadow
 	nonsolid
@@ -3703,8 +3754,8 @@ textures/hell/gizpool2
 		
 	}
 	{
-		blend		specularmap	 
-		map		textures/hell/gizpool2_s.tga
+		blend		rmaomap	 
+		map		textures/hell/gizpool2_rmao.png
 		translate	time*.0,time*-.05
 		
 	}
@@ -3714,6 +3765,7 @@ textures/hell/gizpool2
 
 textures/hell/gizpoolblend
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noShadows
         noselfShadow
 	nonsolid
@@ -3749,8 +3801,8 @@ textures/hell/gizpoolblend
 		
 	}
 	{
-		blend		specularmap	 
-		map		textures/hell/gizpool2_s.tga
+		blend		rmaomap	 
+		map		textures/hell/gizpool2_rmao.png
 		translate	time*.0,time*-.05
 		
 	}
@@ -3813,6 +3865,7 @@ textures/hell/eyeskin2
 
  models/mapobjects/hell/delta5/doora/eyeskin_d
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noShadows
       	noselfShadow
 	
@@ -3822,8 +3875,8 @@ textures/hell/eyeskin2
 
 
 	    	diffusemap		 models/mapobjects/hell/delta5/doora/eyeskin_d
-		bumpmap			 addnormals( models/mapobjects/hell/delta5/doora/eyeskin_local, heightmap(models/mapobjects/hell/delta5/doora/eyeskin_h, 10 ))
-		specularmap	    	 models/mapobjects/hell/delta5/doora/eyeskin_s.tga
+		bumpmap			 textures/_baked_bump/eyeskin_local_a6607dfc.png
+		rmaomap	    	 models/mapobjects/hell/delta5/doora/eyeskin_rmao.png
 
 }
 
@@ -3865,6 +3918,7 @@ textures/hell/slimefade
 
 models/mapobjects/hell/delta5/doorb/hornskin
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noShadows
       	noselfShadow
 	
@@ -3873,8 +3927,8 @@ models/mapobjects/hell/delta5/doorb/hornskin
 
 
 	    	diffusemap		 models/mapobjects/hell/delta5/doorb/hornskin_d.tga
-		bumpmap			 addnormals(models/mapobjects/hell/delta5/doorb/hornskin_local, heightmap( models/mapobjects/hell/delta5/doorb/hornskin_h, 10 ))
-		specularmap	    	 models/mapobjects/hell/delta5/doorb/hornskin_s.tga
+		bumpmap			 textures/_baked_bump/hornskin_local_a5225015.png
+		rmaomap	    	 models/mapobjects/hell/delta5/doorb/hornskin_rmao.png
 
 }
 
@@ -4101,6 +4155,7 @@ textures/decals/airlock
 
  models/mapobjects/demonmuseum/zombie
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noShadows
       	noselfShadow
 	
@@ -4109,34 +4164,36 @@ textures/decals/airlock
 		renderbump  -size 512 512 -colorMap -aa 1 -trace .08	models/mapobjects/demonmuseum/zombie_local.tga models/mapobjects/demonmuseum/zombie_hi.lwo
 
 	    	diffusemap	 models/mapobjects/demonmuseum/zombie_d.tga
-		bumpmap		addnormals(models/mapobjects/demonmuseum/zombie_local.tga, heightmap(models/mapobjects/demonmuseum/zombie_h.tga, 8 ))
-		specularmap	 models/mapobjects/demonmuseum/zombie_s
+		bumpmap		textures/_baked_bump/zombie_local_e71dbac1.png
+		rmaomap	 models/mapobjects/demonmuseum/zombie_rmao.png
 
 }
 
 models/mapobjects/demonmuseum/Hellknight_spinetex
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noShadows
         noselfShadow
 	
 	renderbump  -size 256 256 -colorMap -aa 1 -trace .125 models/mapobjects/demonmuseum/Hellknight_spinetex_local.tga models/mapobjects/demonmuseum/work/Hellknight_spinetex_hi.lwo
 
-	bumpmap			addnormals(models/mapobjects/demonmuseum/Hellknight_spinetex_local.tga, heightmap( models/mapobjects/demonmuseum/Hellknight_spinetex_h.tga, 7 ) )
+	bumpmap			textures/_baked_bump/hellknight_spinetex_local_a10c2646.png
 	diffusemap		models/mapobjects/demonmuseum/Hellknight_spinetex_d.tga
-	specularmap		models/mapobjects/demonmuseum/Hellknight_spinetex_s.tga
+	rmaomap		models/mapobjects/demonmuseum/hellknight_spinetex_rmao.png
   
 }
 
 models/mapobjects/demonmuseum/Hellknight_headtex
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noShadows
         noselfShadow
 	
 	renderbump  -size 256 256 -colorMap -aa 1 -trace .125 models/mapobjects/demonmuseum/Hellknight_headtex_local.tga models/mapobjects/demonmuseum/work/Hellknight_headtex_hi.lwo
 
-	bumpmap			addnormals(models/mapobjects/demonmuseum/Hellknight_headtex_local.tga, heightmap( models/mapobjects/demonmuseum/Hellknight_headtex_h.tga, 7 ) )
+	bumpmap			textures/_baked_bump/hellknight_headtex_local_e4c497fd.png
 	diffusemap		models/mapobjects/demonmuseum/Hellknight_headtex_d.tga
-	specularmap		models/mapobjects/demonmuseum/Hellknight_headtex_s.tga
+	rmaomap		models/mapobjects/demonmuseum/hellknight_headtex_rmao.png
   
 }
 
@@ -4193,11 +4250,12 @@ textures/hell/dirtywaterb
 
 models/mapobjects/hell/delta2b/labimp
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	
 
-	bumpmap			addnormals(models/mapobjects/hell/delta2b/labimp_local.tga, heightmap( models/mapobjects/hell/delta2b/labimp_h.tga, 7 ) )
+	bumpmap			textures/_baked_bump/labimp_local_c02ff549.png
 	diffusemap		models/mapobjects/hell/delta2b/labimp_d.tga
-	specularmap		models/mapobjects/hell/delta2b/labimp_s.tga
+	rmaomap		models/mapobjects/hell/delta2b/labimp_rmao.png
   
 }
 
@@ -4206,14 +4264,15 @@ models/mapobjects/hell/delta2b/labimp
 
 models/mapobjects/demonmuseum/deadimp
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noShadows
         noselfShadow
 	
 	renderbump  -size 256 256 -colorMap -aa 2 -trace .125 models/mapobjects/demonmuseum/deadimp_local.tga models/mapobjects/demonmuseum/deadimp_hi.lwo
 
-	bumpmap			addnormals(models/mapobjects/demonmuseum/deadimp_local.tga, heightmap( models/mapobjects/demonmuseum/deadimp_h.tga, 7 ) )
+	bumpmap			textures/_baked_bump/deadimp_local_f3b59f11.png
 	diffusemap		models/mapobjects/demonmuseum/deadimp_d.tga
-	specularmap		models/mapobjects/demonmuseum/deadimp_s.tga
+	rmaomap		models/mapobjects/demonmuseum/deadimp_rmao.png
   
 }
 
@@ -4221,14 +4280,15 @@ models/mapobjects/demonmuseum/deadimp
 models/mapobjects/hell/delta2b/labimpskin
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noShadows
         noselfShadow
 	
 	renderbump  -size 256 256 -colorMap -aa 2 -trace .05 models/mapobjects/hell/delta2b/labimpskin_local.tga models/mapobjects/hell/delta2b/labimpskin_hi.lwo
 
-	bumpmap			addnormals(models/mapobjects/hell/delta2b/labimpskin_local.tga, heightmap( models/mapobjects/hell/delta2b/labimpskin_h.tga, 7 ) )
+	bumpmap			textures/_baked_bump/labimpskin_local_3c3b0abe.png
 	diffusemap		models/mapobjects/hell/delta2b/labimpskin_d.tga
-	specularmap		models/mapobjects/hell/delta2b/labimpskin_s.tga
+	rmaomap		models/mapobjects/hell/delta2b/labimpskin_rmao.png
  
 
  
@@ -4257,14 +4317,15 @@ models/mapobjects/hell/delta2b/labtable
 models/mapobjects/base/chairs/chair3
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	//noShadows
         noselfShadow
 	
 	renderbump  -size 256 256 -colorMap -aa 2 -trace .05 models/mapobjects/base/chairs/work/chair3_local.tga models/mapobjects/base/chairs/work/chair_hi.lwo
 
-	bumpmap			addnormals(models/mapobjects/base/chairs/chair3_local.tga, heightmap( models/mapobjects/base/chairs/chair3_h.tga, 7 ) )
+	bumpmap			textures/_baked_bump/chair3_local_983690c6.png
 	diffusemap		models/mapobjects/base/chairs/chair3_d.tga
-	specularmap		models/mapobjects/base/chairs/chair3_s.tga
+	rmaomap		models/mapobjects/base/chairs/chair3_rmao.png
  
 
  

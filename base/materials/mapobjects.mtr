@@ -5,12 +5,13 @@ table kiosktable { { 1, .5 } }
 models/mapobjects/washroom/toilet
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	renderbump  -size 512 512 -trace 0.1 -aa 2 models/mapobjects/washroom/toilet_local.tga models/mapobjects/washroom/toilet_hi.lwo
 
-	bumpmap	addnormals ( models/mapobjects/washroom/toilet_local.tga, heightmap (models/mapobjects/washroom/toilet_b.tga, 5) )
+	bumpmap	textures/_baked_bump/toilet_local_20d8811d.png
 	diffusemap	models/mapobjects/washroom/toilet.tga
-	specularmap	models/mapobjects/washroom/toilet_s.tga
+	rmaomap	models/mapobjects/washroom/toilet_rmao.png
 }
 
 
@@ -32,6 +33,7 @@ models/items/bfg_ammo/bfg_prt
 
 models/mapobjects/hell/tallroom/tooth
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	noShadows
 	clamp
@@ -39,11 +41,12 @@ models/mapobjects/hell/tallroom/tooth
 	
 	bumpmap			models/mapobjects/hell/tallroom/tooth_local
 	diffusemap		models/mapobjects/hell/tallroom/tooth
-	specularmap		models/mapobjects/hell/tallroom/tooth_s
+	rmaomap		models/mapobjects/hell/tallroom/tooth_rmao.png
 }
 
 models/mapobjects/hell/skulls/skull4
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	//noShadows
 	clamp
@@ -51,13 +54,14 @@ models/mapobjects/hell/skulls/skull4
 	
 	bumpmap			models/mapobjects/hell/skulls/skull4_local
 	diffusemap		models/mapobjects/hell/skulls/skull4
-	specularmap		models/mapobjects/hell/skulls/skull4_s
+	rmaomap		models/mapobjects/hell/skulls/skull4_rmao.png
 }
 
 
 
 models/mapobjects/hell/skulls/skull3
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	noShadows
 	clamp
@@ -65,12 +69,13 @@ models/mapobjects/hell/skulls/skull3
 	
 	bumpmap			models/mapobjects/hell/skulls/skull3_local
 	diffusemap		models/mapobjects/hell/skulls/skull3
-	specularmap		models/mapobjects/hell/skulls/skull3_s
+	rmaomap		models/mapobjects/hell/skulls/skull3_rmao.png
 }
 
 
 models/mapobjects/hell/skulls/skull2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	//noShadows
 	clamp
@@ -78,12 +83,13 @@ models/mapobjects/hell/skulls/skull2
 	
 	bumpmap			models/mapobjects/hell/skulls/skull2_local
 	diffusemap		models/mapobjects/hell/skulls/skull2
-	specularmap		models/mapobjects/hell/skulls/skull2_s
+	rmaomap		models/mapobjects/hell/skulls/skull2_rmao.png
 }
 
 
 models/mapobjects/hell/skulls/skull1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	//noShadows
 	clamp
@@ -91,19 +97,20 @@ models/mapobjects/hell/skulls/skull1
 	
 	bumpmap			models/mapobjects/hell/skulls/skull1_local
 	diffusemap		models/mapobjects/hell/skulls/skull1
-	specularmap		models/mapobjects/hell/skulls/skull1_s
+	rmaomap		models/mapobjects/hell/skulls/skull1_rmao.png
 }
 
 models/mapobjects/hell/torches/torso
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	//noShadows
 	clamp
 	renderbump  -size 512 512 -trace 0.1 -aa 2 models/mapobjects/hell/torches/torso_local.tga models/mapobjects/hell/torches/torso_hi.lwo
 	
-	bumpmap			addnormals (models/mapobjects/hell/torches/torso_local, heightmap (models/mapobjects/hell/torches/torso_h, 2) )
+	bumpmap			textures/_baked_bump/torso_local_f1a56d7f.png
 	diffusemap		models/mapobjects/hell/torches/torso
-	specularmap		models/mapobjects/hell/torches/torso_s
+	rmaomap		models/mapobjects/hell/torches/torso_rmao.png
 }
 
 models/mapobjects/hell/torches/torso_fx
@@ -149,6 +156,7 @@ models/mapobjects/hell/torches/torsoflame
 
 models/mapobjects/hell/torches/jethroskull
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	//noShadows
 	clamp
@@ -156,7 +164,7 @@ models/mapobjects/hell/torches/jethroskull
 	
 	bumpmap			models/mapobjects/hell/torches/jethroskull_local
 	diffusemap		models/mapobjects/hell/torches/jethroskull
-	specularmap		models/mapobjects/hell/torches/jethroskull_s
+	rmaomap		models/mapobjects/hell/torches/jethroskull_rmao.png
 }
 
 models\mapobjects\delta2\demonpork\wizard
@@ -172,17 +180,19 @@ models\mapobjects\delta2\demonpork\wizard
 
 models\mapobjects\delta2\demonpork\monkeyskull
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	//noShadows
 	renderbump  -size 256 256 -trace 0.1 -aa 2 models\mapobjects\delta2\demonpork\monkeyskull_local.tga models\mapobjects\delta2\demonpork\monkeyskull_hi.lwo
 	
 	bumpmap			models\mapobjects\delta2\demonpork\monkeyskull_local
 	diffusemap		models\mapobjects\delta2\demonpork\monkeyskull
-	specularmap		models\mapobjects\delta2\demonpork\monkeyskull_s
+	rmaomap		models/mapobjects/delta2/demonpork/monkeyskull_rmao.png
 }
 
 models\mapobjects\delta2\demonpork\puddle
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	//noShadows
 	renderbump  -size 256 256 -trace 0.1 -colorMap -aa 2 models\mapobjects\delta2\demonpork\puddle_local.tga models\mapobjects\delta2\demonpork\puddle_hi.lwo
@@ -193,11 +203,12 @@ models\mapobjects\delta2\demonpork\puddle
 			    map	models\mapobjects\delta2\demonpork\puddle
 			    alphaTest 0.5
 		}
-	specularmap		models\mapobjects\delta2\demonpork\puddle_s
+	rmaomap		models/mapobjects/delta2/demonpork/puddle_rmao.png
 }
 
 models/mapobjects/hell/evilmeat/evilmeat2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	//noShadows
 	clamp
@@ -205,11 +216,12 @@ models/mapobjects/hell/evilmeat/evilmeat2
 	
 	bumpmap			models/mapobjects/hell/evilmeat/evilmeat2_local
 	diffusemap		models/mapobjects/hell/evilmeat/evilmeat2
-	specularmap		models/mapobjects/hell/evilmeat/evilmeat2_s
+	rmaomap		models/mapobjects/hell/evilmeat/evilmeat2_rmao.png
 }
 
 models/mapobjects/hell/evilmeat/evilmeat1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	//noShadows
 	clamp
@@ -217,7 +229,7 @@ models/mapobjects/hell/evilmeat/evilmeat1
 	
 	bumpmap			models/mapobjects/hell/evilmeat/evilmeat1_local
 	diffusemap		models/mapobjects/hell/evilmeat/evilmeat1
-	specularmap		models/mapobjects/hell/evilmeat/evilmeat1_s
+	rmaomap		models/mapobjects/hell/evilmeat/evilmeat1_rmao.png
 }
 
 
@@ -258,62 +270,68 @@ models/mapobjects/dropship/dbeam2
 
 models/mapobjects/hell/mancroom/hellarchtop
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	//noSelfShadow
 	//noShadows	
 	clamp
 	bumpmap			models/mapobjects/hell/mancroom/hellarchtop_local
 	diffusemap		models/mapobjects/hell/mancroom/hellarchtop.tga
-	specularmap		models/mapobjects/hell/mancroom/hellarchtop_s.tga
+	rmaomap		models/mapobjects/hell/mancroom/hellarchtop_rmao.png
 }
 
 models/mapobjects/hell/mancroom/hellarchbum
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	//noSelfShadow
 	//noShadows	
 	clamp
 	bumpmap			models/mapobjects/hell/mancroom/hellarchbum_local
 	diffusemap		models/mapobjects/hell/mancroom/hellarchbum.tga
-	specularmap		models/mapobjects/hell/mancroom/hellarchbum_s.tga
+	rmaomap		models/mapobjects/hell/mancroom/hellarchbum_rmao.png
 }
 
 
 
 models/mapobjects/hell/mancroom/oldskull
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	//noShadows
 	renderbump  -size 512 512 -trace 0.3 -aa 2 models/mapobjects/hell/mancroom/oldskull_local.tga models/mapobjects/hell/mancroom/oldskull_hi.lwo
 	
 	bumpmap			models/mapobjects/hell/mancroom/oldskull_local
 	diffusemap		models/mapobjects/hell/mancroom/oldskull.tga
-	specularmap		models/mapobjects/hell/mancroom/oldskull_s.tga
+	rmaomap		models/mapobjects/hell/mancroom/oldskull_rmao.png
 }
 
 
 models/mapobjects/hell/mancroom/mancskull
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	//noShadows
 	renderbump  -size 512 512 -trace 0.3 -aa 2 models/mapobjects/hell/mancroom/mancskull_local.tga models/mapobjects/hell/mancroom/mancskull_hi.lwo
 	
-	bumpmap			addnormals (models/mapobjects/hell/mancroom/mancskull_local, heightmap (models/mapobjects/hell/mancroom/mancskull_h, 4) )
+	bumpmap			textures/_baked_bump/mancskull_local_58d7317a.png
 	diffusemap		models/mapobjects/hell/mancroom/mancskull.tga
-	specularmap		models/mapobjects/hell/mancroom/mancskull_s.tga
+	rmaomap		models/mapobjects/hell/mancroom/mancskull_rmao.png
 }
 
 
 models/mapobjects/delta2/puzzcage/puzzcage
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump  -size 512 512 -aa 2 models/mapobjects/delta2/puzzcage/puzzcage_local.tga models/mapobjects/delta2/puzzcage/puzzcage_hi.lwo
 	
-	bumpmap			addnormals (models/mapobjects/delta2/puzzcage/puzzcage_local, heightmap (models/mapobjects/delta2/puzzcage/puzzcage_bmp, 4) )
+	bumpmap			textures/_baked_bump/puzzcage_local_f2582100.png
 	diffusemap		models/mapobjects/delta2/puzzcage/puzzcage_d.tga
-	specularmap		models/mapobjects/delta2/puzzcage/puzzcage_s.tga
+	rmaomap		models/mapobjects/delta2/puzzcage/puzzcage_rmao.png
 }
 
 
 models/mapobjects/lights/doublegood/doublegood
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	renderbump  	-size 256 256 -aa 2 models/mapobjects/lights/doublegood/doublegood_local models/mapobjects/lights/doublegood/doublegood_hi.lwo
 	noselfshadow
 	bumpmap			models/mapobjects/lights/doublegood/doublegood_local.tga
@@ -323,11 +341,12 @@ models/mapobjects/lights/doublegood/doublegood
 		colored
 		}
 	diffusemap		models/mapobjects/lights/doublegood/doublegood_d
-	specularmap		models/mapobjects/lights/doublegood/doublegood_s
+	rmaomap		models/mapobjects/lights/doublegood/doublegood_rmao.png
 }
 
 models/mapobjects/lights/klaxon/klaxon2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	renderbump  	-size 128 128 -aa 2 models/mapobjects/lights/klaxon/klaxon2_local models/mapobjects/lights/klaxon/klaxon2_hi.lwo
 	noselfshadow
 	{
@@ -336,7 +355,7 @@ models/mapobjects/lights/klaxon/klaxon2
 		
 	}
 	diffusemap		models/mapobjects/lights/klaxon/klaxon2
-	specularmap		models/mapobjects/lights/klaxon/klaxon2_s
+	rmaomap		models/mapobjects/lights/klaxon/klaxon2_rmao.png
 }
 
 models/mapobjects/dropship/dropshipfx
@@ -360,6 +379,7 @@ models/mapobjects/dropship/dropship_stickerns
 
 models/mapobjects/dropship/dropshipglassns
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/sfx/paneglass1.tga
 	noselfshadow
 	noshadows
@@ -374,19 +394,20 @@ models/mapobjects/dropship/dropshipglassns
 		texgen		reflect
 	}
 	{
-		blend		specularmap
-		map			models/mapobjects/dropship/dropship_glass
+		blend		rmaomap
+		map			models/mapobjects/dropship/dropship_glass_rmao.png
 		
 	}	
 }
 
 models/mapobjects/dropship/dropshipns
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noselfshadow
 	noshadows
 	{
 		blend		bumpmap			
-		map			addnormals (models/mapobjects/dropship/dropship_local, heightmap (models/mapobjects/dropship/dropship_bmp, 4) ) 
+		map			textures/_baked_bump/dropship_local_4a502a59.png 
 		//
 	}
 	{
@@ -395,8 +416,8 @@ models/mapobjects/dropship/dropshipns
 		//
 	}
 	{
-		blend		specularmap		
-		map			models/mapobjects/dropship/dropship_s
+		blend		rmaomap		
+		map			models/mapobjects/dropship/dropship_rmao.png
 		//
 	}
 }
@@ -404,37 +425,39 @@ models/mapobjects/dropship/dropshipns
 
 models/mapobjects/skullgate/helltower
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noselfshadow
 	noshadows
 
 	renderbump -size 2048 2048 -trace 0.03  -colorMap models/mapobjects/skullgate/helltower_local.tga models/mapobjects/skullgate/helltower_hi.lwo
 
 
-	  bumpmap 	    addnormals (models/mapobjects/skullgate/helltower_local.tga, heightmap (models/mapobjects/skullgate/helltower_h.tga, 18) )
+	  bumpmap 	    textures/_baked_bump/helltower_local_779f07e5.png
 	    {       
       			 blend	diffusemap
 			    map	models/mapobjects/skullgate/helltower.tga
 			   
 		}	
-	  specularmap 	models/mapobjects/skullgate/helltower_s.tga
+	  rmaomap 	models/mapobjects/skullgate/helltower_rmao.png
 }
 
 
 models/mapobjects/skullgate/hound
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noselfshadow
 	noshadows
 
 	renderbump -size 1024 1024 -trace 0.03 -aa 2 -colorMap models/mapobjects/skullgate/hound_local.tga models/mapobjects/skullgate/hound_hi.lwo
 
 
-	  bumpmap 	    addnormals (models/mapobjects/skullgate/hound_local.tga, heightmap (models/mapobjects/skullgate/hound_h.tga, 8) )
+	  bumpmap 	    textures/_baked_bump/hound_local_da87f002.png
 	    {       
       			 blend	diffusemap
 			    map	models/mapobjects/skullgate/hound.tga
 			   
 		}	
-	  specularmap 	models/mapobjects/skullgate/hound_s.tga
+	  rmaomap 	models/mapobjects/skullgate/hound_rmao.png
 }
 
 models/mapobjects/skullgate/houndfx
@@ -470,6 +493,7 @@ models/mapobjects/skullgate/houndfx
 
 models/mapobjects/corpses/hangingman03
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noselfshadow
 	//noshadows
 	clamp
@@ -477,54 +501,58 @@ models/mapobjects/corpses/hangingman03
 	renderbump  -size 1024 1024 -trace 0.05 -aa 2 -colorMap models/mapobjects/corpses/hangingman03_local.tga models/mapobjects/corpses/hangingman03_hi.lwo
 
 
-	  bumpmap 	    addnormals (models/mapobjects/corpses/hangingman03_local.tga, heightmap (models/mapobjects/corpses/hangingman03_h.tga, 8) )
+	  bumpmap 	    textures/_baked_bump/hangingman03_local_9b9f40b7.png
 	    {       
       			 blend	diffusemap
 			    map	models/mapobjects/corpses/hangingman03.tga
 			    alphaTest 0.5
 		}	
-	  specularmap 	models/mapobjects/corpses/hangingman03_s.tga
+	  rmaomap 	models/mapobjects/corpses/hangingman03_rmao.png
 }
 
 
 models/mapobjects/filler/mkeyboard
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
  	renderbump  -size 256 256 -aa 2 -colorMap  models/mapobjects/filler/mkeyboard_local.tga models/mapobjects/filler/mkeyboard_hi.lwo
 	
 	bumpmap			models/mapobjects/filler/mkeyboard_local.tga
 	diffusemap		models/mapobjects/filler/mkeyboard.tga
-	specularmap		models/mapobjects/filler/mkeyboard_s.tga
+	rmaomap		models/mapobjects/filler/mkeyboard_rmao.png
 }
 
 models/mapobjects/filler/mkeyboard2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow	
 	bumpmap			models/mapobjects/filler/mkeyboard_local.tga
 	diffusemap		models/mapobjects/filler/mkeyboard2.tga
-	specularmap		models/mapobjects/filler/mkeyboard_s.tga
+	rmaomap		models/mapobjects/filler/mkeyboard_rmao.png
 }
 
 
 
 models/items/bfg_case/bfg_case
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
  	renderbump  -size 512 512 -aa 2 -colorMap -trace 0.05 models/items/bfg_case/bfg_case_local.tga models/items/bfg_case/bfg_case_hi.lwo
 	
 	bumpmap			models/items/bfg_case/bfg_case_local.tga
 	diffusemap		models/items/bfg_case/bfg_case.tga
-	specularmap		models/items/bfg_case/bfg_case_s.tga
+	rmaomap		models/items/bfg_case/bfg_case_rmao.png
 }
 
 models/items/aircannister/aircannister
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
  	renderbump  -size 512 512 -aa 2 -trace 0.005 -colorMap models/items/aircannister/aircannister_local.tga models/items/aircannister/aircannister_hi.lwo
 	
 	bumpmap			models/items/aircannister/aircannister_local.tga
 	diffusemap		models/items/aircannister/aircannister_d.tga
-	specularmap		models/items/aircannister/aircannister_s.tga
+	rmaomap		models/items/aircannister/aircannister_rmao.png
 }
 
 models/mapobjects/enpro/dispenser_light
@@ -540,27 +568,32 @@ models/mapobjects/enpro/dispenser_light
 
 models/mapobjects/healthgui/healthguidirty
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
    	renderbump  	-size 256 256 colorMap -aa 2 models/mapobjects/healthgui/healthgui_local.tga	models/mapobjects/healthgui/work/healthgui_hp.lwo
 	diffusemap		models/mapobjects/healthgui/healthguidirty
-	bumpmap		addnormals (models/mapobjects/healthgui/healthgui_local.tga, heightmap (models/mapobjects/healthgui/healthguidirty_b.tga, 3) )
-	specularmap		models/mapobjects/healthgui/healthguidirty_s
+	bumpmap		textures/_baked_bump/healthgui_local_f28611c5.png
+	rmaomap		models/mapobjects/healthgui/healthguidirty_rmao.png
 }
 
 
 models/mapobjects/filler/lunchbag
-{	renderbump  -size 512 512 -aa 2  -trace 0.1 models/mapobjects/filler/lunchbag_local.tga models/mapobjects/filler/lunchbag_hi.lwo
+{
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
+	renderbump  -size 512 512 -aa 2  -trace 0.1 models/mapobjects/filler/lunchbag_local.tga models/mapobjects/filler/lunchbag_hi.lwo
          
                 diffusemap	models/mapobjects/filler/lunchbag_d.tga
-		bumpmap		addnormals (models/mapobjects/filler/lunchbag_local.tga, heightmap (models/mapobjects/filler/lunchbag_bmp.tga, 3) )
-                specularmap	models/mapobjects/filler/lunchbag_s.tga
+		bumpmap		textures/_baked_bump/lunchbag_local_05419677.png
+                rmaomap	models/mapobjects/filler/lunchbag_rmao.png
 }
 
 models/mapobjects/filler/lunchbaggrant
-{	renderbump  -size 512 512 -aa 2  -trace 0.1 models/mapobjects/filler/lunchbag_local.tga models/mapobjects/filler/lunchbag_hi.lwo
+{
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
+	renderbump  -size 512 512 -aa 2  -trace 0.1 models/mapobjects/filler/lunchbag_local.tga models/mapobjects/filler/lunchbag_hi.lwo
          
                 diffusemap	models/mapobjects/filler/lunchbaggrant_d.tga
-		bumpmap		addnormals (models/mapobjects/filler/lunchbag_local.tga, heightmap (models/mapobjects/filler/lunchbag_bmp.tga, 3) )
-                specularmap	models/mapobjects/filler/lunchbag_s.tga
+		bumpmap		textures/_baked_bump/lunchbag_local_05419677.png
+                rmaomap	models/mapobjects/filler/lunchbag_rmao.png
 }
 
 models/mapobjects/filler/kitchknife
@@ -572,79 +605,94 @@ models/mapobjects/filler/kitchknife
 }
 
 models/mapobjects/filler/burgereat
-{	renderbump  -size 512 512 -aa 2 models/mapobjects/filler/burgereat_local.tga models/mapobjects/filler/burgereat_hi.lwo
+{
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
+	renderbump  -size 512 512 -aa 2 models/mapobjects/filler/burgereat_local.tga models/mapobjects/filler/burgereat_hi.lwo
          
                 diffusemap	models/mapobjects/filler/burgereat_d.tga
-		bumpmap		addnormals (models/mapobjects/filler/burgereat_local.tga, heightmap (models/mapobjects/filler/burgereat_bmp.tga, 3) )
-                specularmap	models/mapobjects/filler/burgereat_s.tga
+		bumpmap		textures/_baked_bump/burgereat_local_6c97acc9.png
+                rmaomap	models/mapobjects/filler/burgereat_rmao.png
 }
 
 models/mapobjects/rideodeath/rod_mystbox
-{	renderbump  -size 512 512 -aa 2 models/mapobjects/rideodeath/rod_mystbox_local.tga models/mapobjects/rideodeath/rod_mystbox_hi.lwo
+{
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
+	renderbump  -size 512 512 -aa 2 models/mapobjects/rideodeath/rod_mystbox_local.tga models/mapobjects/rideodeath/rod_mystbox_hi.lwo
          
                 diffusemap	models/mapobjects/rideodeath/rod_mystbox_d.tga
-		bumpmap		addnormals (models/mapobjects/rideodeath/rod_mystbox_local.tga, heightmap (models/mapobjects/rideodeath/rod_mystbox_bmp.tga, 3) )
-                specularmap	models/mapobjects/rideodeath/rod_mystbox_s.tga
+		bumpmap		textures/_baked_bump/rod_mystbox_local_d517b29d.png
+                rmaomap	models/mapobjects/rideodeath/rod_mystbox_rmao.png
 }
 
 models/mapobjects/rideodeath/turnstile
-{	renderbump  -size 512 512 -aa 2 models/mapobjects/rideodeath/turnstile_local.tga models/mapobjects/rideodeath/turnstile_hi.lwo
+{
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
+	renderbump  -size 512 512 -aa 2 models/mapobjects/rideodeath/turnstile_local.tga models/mapobjects/rideodeath/turnstile_hi.lwo
          
                 diffusemap	models/mapobjects/rideodeath/turnstile_d.tga
-		bumpmap		addnormals (models/mapobjects/rideodeath/turnstile_local.tga, heightmap (models/mapobjects/rideodeath/turnstile_bmp.tga, 3) )
-                specularmap	models/mapobjects/rideodeath/turnstile_s.tga
+		bumpmap		textures/_baked_bump/turnstile_local_55232979.png
+                rmaomap	models/mapobjects/rideodeath/turnstile_rmao.png
 }
 
 models/mapobjects/rideodeath/welder/welderfrag
-{	renderbump  -size 512 512 -aa 2 -trace 0.05 models/mapobjects/rideodeath/welder/welderfrag_local.tga models/mapobjects/rideodeath/welder/welderfrag_hi.lwo
+{
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
+	renderbump  -size 512 512 -aa 2 -trace 0.05 models/mapobjects/rideodeath/welder/welderfrag_local.tga models/mapobjects/rideodeath/welder/welderfrag_hi.lwo
          
                 diffusemap	models/mapobjects/rideodeath/welder/welderfrag.tga
-		bumpmap		addnormals (models/mapobjects/rideodeath/welder/welderfrag_local.tga, heightmap (models/mapobjects/rideodeath/welder/welderfrag_bmp.tga, 3) )
-                specularmap	models/mapobjects/rideodeath/welder/welderfrag_s.tga
+		bumpmap		textures/_baked_bump/welderfrag_local_0971c999.png
+                rmaomap	models/mapobjects/rideodeath/welder/welderfrag_rmao.png
 }
 
 models/mapobjects/rideodeath/welder/weldercage
-{	renderbump  -size 512 512 -aa 2 models/mapobjects/rideodeath/welder/weldercage_local.tga models/mapobjects/rideodeath/welder/weldercage_hi.lwo
+{
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
+	renderbump  -size 512 512 -aa 2 models/mapobjects/rideodeath/welder/weldercage_local.tga models/mapobjects/rideodeath/welder/weldercage_hi.lwo
          
                 diffusemap	models/mapobjects/rideodeath/welder/weldercage.tga
-		bumpmap		addnormals (models/mapobjects/rideodeath/welder/weldercage_local.tga, heightmap (models/mapobjects/rideodeath/welder/weldercage_bmp.tga, 3) )
-                specularmap	models/mapobjects/rideodeath/welder/weldercage_s.tga
+		bumpmap		textures/_baked_bump/weldercage_local_82fc294e.png
+                rmaomap	models/mapobjects/rideodeath/welder/weldercage_rmao.png
 }
 
 models/mapobjects/rideodeath/welder/welderbox
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	unsmoothedtangents
 	renderbump  -size 512 512 -aa 2 models/mapobjects/rideodeath/welder/welderbox_local.tga models/mapobjects/rideodeath/welder/welderbox_hi.lwo
          
                 diffusemap	models/mapobjects/rideodeath/welder/welderbox.tga
-		bumpmap		addnormals (models/mapobjects/rideodeath/welder/welderbox_local.tga, heightmap (models/mapobjects/rideodeath/welder/welderbox_bmp.tga, 3) )
-                specularmap	models/mapobjects/rideodeath/welder/welderbox_s.tga
+		bumpmap		textures/_baked_bump/welderbox_local_233102dd.png
+                rmaomap	models/mapobjects/rideodeath/welder/welderbox_rmao.png
 }
 
 models/mapobjects/guiobjects/mc_constand/mc_constand
-{	renderbump  -size 512 512 -aa 2 models/mapobjects/guiobjects/mc_constand/mc_constand_local.tga models/mapobjects/guiobjects/mc_constand/mc_constand_hi.lwo
+{
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
+	renderbump  -size 512 512 -aa 2 models/mapobjects/guiobjects/mc_constand/mc_constand_local.tga models/mapobjects/guiobjects/mc_constand/mc_constand_hi.lwo
          
                 diffusemap	models/mapobjects/guiobjects/mc_constand/mc_constand_d.tga
-		bumpmap		addnormals (models/mapobjects/guiobjects/mc_constand/mc_constand_local.tga, heightmap (models/mapobjects/guiobjects/mc_constand/mc_constand_bmp.tga, 3) )
+		bumpmap		textures/_baked_bump/mc_constand_local_e155c1ba.png
 	{
 		blend 	add
 		map		models/mapobjects/guiobjects/mc_constand/mc_constand_add.tga
 		colored
 	}                
-	specularmap	models/mapobjects/guiobjects/mc_constand/mc_constand_s.tga
+	rmaomap	models/mapobjects/guiobjects/mc_constand/mc_constand_rmao.png
 }
 
 models/mapobjects/guiobjects/flatmonitor/flatmonitor
-{	renderbump  -size 512 512 -aa 2 models/mapobjects/guiobjects/flatmonitor/flatmonitor_local.tga models/mapobjects/guiobjects/flatmonitor/flatmonitor_hi.lwo
+{
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
+	renderbump  -size 512 512 -aa 2 models/mapobjects/guiobjects/flatmonitor/flatmonitor_local.tga models/mapobjects/guiobjects/flatmonitor/flatmonitor_hi.lwo
          
                 diffusemap	models/mapobjects/guiobjects/flatmonitor/flatmonitor_d.tga
-		bumpmap		addnormals (models/mapobjects/guiobjects/flatmonitor/flatmonitor_local.tga, heightmap (models/mapobjects/guiobjects/flatmonitor/flatmonitor_bmp.tga, 3) )
+		bumpmap		textures/_baked_bump/flatmonitor_local_08db7787.png
 	{
 		blend 	add
 		map		models/mapobjects/guiobjects/flatmonitor/flatmonitor_add.tga
 		colored
 	}                
-	specularmap	models/mapobjects/guiobjects/flatmonitor/flatmonitor_s.tga
+	rmaomap	models/mapobjects/guiobjects/flatmonitor/flatmonitor_rmao.png
 }
 
 
@@ -657,46 +705,55 @@ models/items/keycard/keycard2
 }
 
 models/items/keycard/keycard3
-{	renderbump  -size 512 512 -aa 2 models/items/keycard/keycard3_local.tga models/items/keycard/keycard3_hi.lwo
+{
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
+	renderbump  -size 512 512 -aa 2 models/items/keycard/keycard3_local.tga models/items/keycard/keycard3_hi.lwo
          
                 diffusemap	models/items/keycard/keycard3_d.tga
-		bumpmap		addnormals (models/items/keycard/keycard3_local.tga, heightmap (models/items/keycard/keycard3_bmp.tga, 3) )
-                specularmap	models/items/keycard/keycard3_s.tga
+		bumpmap		textures/_baked_bump/keycard3_local_b83a1228.png
+                rmaomap	models/items/keycard/keycard3_rmao.png
 }
 
 models/mapobjects/guiobjects/alphalabcon/alphalabcon
-{	renderbump  -size 512 512 -aa 2 models/mapobjects/guiobjects/alphalabcon/alphalabcon_local.tga models/mapobjects/guiobjects/alphalabcon/alphalabcon_hi.lwo
+{
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
+	renderbump  -size 512 512 -aa 2 models/mapobjects/guiobjects/alphalabcon/alphalabcon_local.tga models/mapobjects/guiobjects/alphalabcon/alphalabcon_hi.lwo
          
                 diffusemap	models/mapobjects/guiobjects/alphalabcon/alphalabcon_d.tga
-		bumpmap		addnormals (models/mapobjects/guiobjects/alphalabcon/alphalabcon_local.tga, heightmap (models/mapobjects/guiobjects/alphalabcon/alphalabcon_bmp.tga, 3) )
-                specularmap	models/mapobjects/guiobjects/alphalabcon/alphalabcon_s.tga
+		bumpmap		textures/_baked_bump/alphalabcon_local_7bdb8313.png
+                rmaomap	models/mapobjects/guiobjects/alphalabcon/alphalabcon_rmao.png
 }
 
 
 models/mapobjects/caves/jackhammer/jackhammer
-{	renderbump  -size 256 256 -aa 2 models/mapobjects/caves/jackhammer/jackhammer_local.tga models/mapobjects/caves/jackhammer/jackhammer_hi.lwo
+{
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
+	renderbump  -size 256 256 -aa 2 models/mapobjects/caves/jackhammer/jackhammer_local.tga models/mapobjects/caves/jackhammer/jackhammer_hi.lwo
          
                 diffusemap	models/mapobjects/caves/jackhammer/jackhammer_d.tga
-		bumpmap		addnormals (models/mapobjects/caves/jackhammer/jackhammer_local.tga, heightmap (models/mapobjects/caves/jackhammer/jackhammer_bmp.tga, 3) )
-                specularmap	models/mapobjects/caves/jackhammer/jackhammer_s.tga
+		bumpmap		textures/_baked_bump/jackhammer_local_5beecee7.png
+                rmaomap	models/mapobjects/caves/jackhammer/jackhammer_rmao.png
 }
 
 models/mapobjects/caves/digtools/digtools
-{	renderbump  -size 256 256 -aa 2 models/mapobjects/caves/digtools/digtools_local.tga models/mapobjects/caves/digtools/digtools_hi.lwo
+{
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
+	renderbump  -size 256 256 -aa 2 models/mapobjects/caves/digtools/digtools_local.tga models/mapobjects/caves/digtools/digtools_hi.lwo
          
                 diffusemap	models/mapobjects/caves/digtools/digtools_d.tga
-		bumpmap		addnormals (models/mapobjects/caves/digtools/digtools_local.tga, heightmap (models/mapobjects/caves/digtools/digtools_bmp.tga, 3) )
-                specularmap	models/mapobjects/caves/digtools/digtools_s.tga
+		bumpmap		textures/_baked_bump/digtools_local_e8b7dbd2.png
+                rmaomap	models/mapobjects/caves/digtools/digtools_rmao.png
 }
 
 
 models/mapobjects/teleporterxl/teleporterxl_top
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          renderbump  -size 1024 1024 -aa 2 models/mapobjects/teleporterxl/teleporterxl_top_local.tga models/mapobjects/teleporterxl/teleporterxl_top_hi.lwo
                
 		diffusemap	models/mapobjects/teleporterxl/teleporterxl_top_d.tga
-		bumpmap		addnormals (models/mapobjects/teleporterxl/teleporterxl_top_local.tga, heightmap (models/mapobjects/teleporterxl/teleporterxl_top_bmp.tga, 3) )
-                specularmap	models/mapobjects/teleporterxl/teleporterxl_top_s.tga
+		bumpmap		textures/_baked_bump/teleporterxl_top_local_4dd8ed49.png
+                rmaomap	models/mapobjects/teleporterxl/teleporterxl_top_rmao.png
 	 	{
 		blend 	add
 		map		models/mapobjects/teleporterxl/teleporterxl_top_add.tga
@@ -706,10 +763,11 @@ models/mapobjects/teleporterxl/teleporterxl_top
 
 models/mapobjects/teleporterxl/teleporterxl_bot
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          renderbump  -size 512 512 -aa 2 models/mapobjects/teleporterxl/teleporterxl_bot_local.tga models/mapobjects/teleporterxl/teleporterxl_bot_hi.lwo
                 diffusemap	models/mapobjects/teleporterxl/teleporterxl_bot_d.tga
-		bumpmap		addnormals (models/mapobjects/teleporterxl/teleporterxl_bot_local.tga, heightmap (models/mapobjects/teleporterxl/teleporterxl_bot_bmp.tga, 3) )
-                specularmap	models/mapobjects/teleporterxl/teleporterxl_bot_s.tga
+		bumpmap		textures/_baked_bump/teleporterxl_bot_local_6b09a20a.png
+                rmaomap	models/mapobjects/teleporterxl/teleporterxl_bot_rmao.png
 }
 
 models/mapobjects/enpro/dispenser
@@ -735,12 +793,13 @@ models/mapobjects/kiosk/infokiosk2fx
 
 models/mapobjects/kiosk/infokiosk2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          
 	renderbump  -size 512 512 -aa 2 -colorMap models/mapobjects/kiosk/infokiosk2_local.tga models/mapobjects/kiosk/infokiosk2_hi.lwo
 
                 diffusemap	models/mapobjects/kiosk/infokiosk2.tga
-		bumpmap		addnormals (models/mapobjects/kiosk/infokiosk2_local.tga, heightmap (models/mapobjects/kiosk/infokiosk2_h.tga, 3) )
-                specularmap	models/mapobjects/kiosk/infokiosk2_s.tga
+		bumpmap		textures/_baked_bump/infokiosk2_local_aa0353ea.png
+                rmaomap	models/mapobjects/kiosk/infokiosk2_rmao.png
 }
 
 models/mapobjects/lavaballs/oneball
@@ -764,23 +823,25 @@ models/mapobjects/lavaballs/oneball
 
 models/mapobjects/deltadecon/deltadecon
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          
 	renderbump  -size 512 512 -aa 2  models/mapobjects/deltadecon/deltadecon_local.tga models/mapobjects/deltadecon/deltadecon_hi.lwo
 
                 diffusemap	models/mapobjects/deltadecon/deltadecon_d.tga
-		bumpmap		addnormals (models/mapobjects/deltadecon/deltadecon_local.tga, heightmap (models/mapobjects/deltadecon/deltadecon_bmp.tga, 3) )
-                specularmap	models/mapobjects/deltadecon/deltadecon_s.tga
+		bumpmap		textures/_baked_bump/deltadecon_local_2db9d23b.png
+                rmaomap	models/mapobjects/deltadecon/deltadecon_rmao.png
 	
 }
 
 models/mapobjects/deltakiosk/deltakiosk
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          
 	renderbump  -size 512 512 -aa 2  models/mapobjects/deltakiosk/deltakiosk_local.tga models/mapobjects/deltakiosk/deltakiosk_hi.lwo
 
                 diffusemap	models/mapobjects/deltakiosk/deltakiosk_d.tga
-		bumpmap		addnormals (models/mapobjects/deltakiosk/deltakiosk_local.tga, heightmap (models/mapobjects/deltakiosk/deltakiosk_bmp.tga, 3) )
-                specularmap	models/mapobjects/deltakiosk/deltakiosk_s.tga
+		bumpmap		textures/_baked_bump/deltakiosk_local_e7fa93f8.png
+                rmaomap	models/mapobjects/deltakiosk/deltakiosk_rmao.png
 	{
 		blend 	add
 		map		models/mapobjects/deltakiosk/deltakiosk_add.tga
@@ -790,40 +851,44 @@ models/mapobjects/deltakiosk/deltakiosk
 
 models/mapobjects/com/modconsole6cart
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noshadows
 	renderbump  -size 512 512 -aa 2  models/mapobjects/com/modconsole6cart_local.tga models/mapobjects/com/modconsole6cart_hi.lwo
 	qer_editorimage		models/mapobjects/com/modconsole6cart_local.tga
 	bumpmap			models/mapobjects/com/modconsole6cart_local.tga
 	diffusemap		models/mapobjects/com/modconsole6cart_d.tga
-	specularmap		models/mapobjects/com/modconsole6cart_s.tga
+	rmaomap		models/mapobjects/com/modconsole6cart_rmao.png
 }
 
 models/mapobjects/loadtrans/loadtransdoor
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		models/mapobjects/loadtrans/loadtransdoor_local.tga
 	bumpmap			models/mapobjects/loadtrans/loadtransdoor_local.tga
 	diffusemap		models/mapobjects/loadtrans/loadtransdoor_d.tga
-	specularmap		models/mapobjects/loadtrans/loadtransdoor_s.tga
+	rmaomap		models/mapobjects/loadtrans/loadtransdoor_rmao.png
 }
 
 models/mapobjects/loadtrans/loadtranscab
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          
 	renderbump  -size 512 512 -aa 2  models/mapobjects/loadtrans/loadtranscab_local.tga models/mapobjects/loadtrans/loadtranscab_hi.lwo
 
                 diffusemap	models/mapobjects/loadtrans/loadtranscab_d.tga
-		bumpmap		addnormals (models/mapobjects/loadtrans/loadtranscab_local.tga, heightmap (models/mapobjects/loadtrans/loadtranscab_bmp.tga, 3) )
-                specularmap	models/mapobjects/loadtrans/loadtranscab_s.tga
+		bumpmap		textures/_baked_bump/loadtranscab_local_f4f67f8b.png
+                rmaomap	models/mapobjects/loadtrans/loadtranscab_rmao.png
 }
 
 models/mapobjects/loadtrans/loadtranscorners
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          
 	renderbump  -size 512 512 -aa 2  models/mapobjects/loadtrans/loadtranscorners_local.tga models/mapobjects/loadtrans/loadtranscorners_hi.lwo
 
                 diffusemap	models/mapobjects/loadtrans/loadtranscorners_d.tga
 		bumpmap		models/mapobjects/loadtrans/loadtranscorners_local.tga
-                specularmap	models/mapobjects/loadtrans/loadtranscorners_s.tga
+                rmaomap	models/mapobjects/loadtrans/loadtranscorners_rmao.png
 	{
 		blend 	add
 		map		models/mapobjects/loadtrans/loadtranscorners_add.tga
@@ -834,122 +899,134 @@ models/mapobjects/loadtrans/loadtranscorners
 
 models/mapobjects/loadtrans/loadtransbase
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          
 	renderbump  -size 512 512 -aa 2  models/mapobjects/loadtrans/loadtransbase_local.tga models/mapobjects/loadtrans/loadtransbase_hi.lwo
 
                 diffusemap	models/mapobjects/loadtrans/loadtransbase_d.tga
-		bumpmap		addnormals (models/mapobjects/loadtrans/loadtransbase_local.tga, heightmap (models/mapobjects/loadtrans/loadtransbase_bmp.tga, 3) )
-                specularmap	models/mapobjects/loadtrans/loadtransbase_s.tga
+		bumpmap		textures/_baked_bump/loadtransbase_local_a6f36935.png
+                rmaomap	models/mapobjects/loadtrans/loadtransbase_rmao.png
 }
 
 models/mapobjects/com/joint/joint
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          
 	renderbump  -size 512 512 -aa 2  models/mapobjects/com/joint/joint_local.tga models/mapobjects/com/joint/joint_hi.lwo
 
                 diffusemap	models/mapobjects/com/joint/joint_d.tga
 		bumpmap		models/mapobjects/com/joint/joint_local.tga
-                specularmap	models/mapobjects/com/joint/joint_s.tga
+                rmaomap	models/mapobjects/com/joint/joint_rmao.png
 }
 
 models/mapobjects/storagecab/storagecab
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          
 	renderbump  -size 512 512 -aa 2  models/mapobjects/storagecab/storagecab_local.tga models/mapobjects/storagecab/storagecab_hi.lwo
 
                 diffusemap	models/mapobjects/storagecab/storagecab.tga
-		bumpmap		addnormals (models/mapobjects/storagecab/storagecab_local.tga, heightmap (models/mapobjects/storagecab/storagecab_bmp.tga, 3) )
-                specularmap	models/mapobjects/storagecab/storagecab_s.tga
+		bumpmap		textures/_baked_bump/storagecab_local_838a1a45.png
+                rmaomap	models/mapobjects/storagecab/storagecab_rmao.png
 }
 
 models/mapobjects/storagecab/storagecabdirt
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          
 	renderbump  -size 512 512 -aa 2  models/mapobjects/storagecab/storagecab_local.tga models/mapobjects/storagecab/storagecab_hi.lwo
 
                 diffusemap	models/mapobjects/storagecab/storagecabdirt.tga
-		bumpmap		addnormals (models/mapobjects/storagecab/storagecab_local.tga, heightmap (models/mapobjects/storagecab/storagecab_bmp.tga, 3) )
-                specularmap	models/mapobjects/storagecab/storagecabdirt_s.tga
+		bumpmap		textures/_baked_bump/storagecab_local_838a1a45.png
+                rmaomap	models/mapobjects/storagecab/storagecabdirt_rmao.png
 }
 
 models/mapobjects/storagecab/storagecabblood
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          
 	renderbump  -size 512 512 -aa 2  models/mapobjects/storagecab/storagecab_local.tga models/mapobjects/storagecab/storagecab_hi.lwo
 
                 diffusemap	models/mapobjects/storagecab/storagecabblood.tga
-		bumpmap		addnormals (models/mapobjects/storagecab/storagecab_local.tga, heightmap (models/mapobjects/storagecab/storagecab_bmp.tga, 3) )
-                specularmap	models/mapobjects/storagecab/storagecab_s.tga
+		bumpmap		textures/_baked_bump/storagecab_local_838a1a45.png
+                rmaomap	models/mapobjects/storagecab/storagecab_rmao.png
 }
 
 models/mapobjects/storagecab/wallcabinet/wallcabinetdoor
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          
 	renderbump  -size 512 512 -aa 2  models/mapobjects/storagecab/wallcabinet/wallcabinetdoor_local.tga models/mapobjects/storagecab/wallcabinet/wallcabinetdoor_hi.lwo
 
                 diffusemap	models/mapobjects/storagecab/wallcabinet/wallcabinetdoor.tga
 		bumpmap		models/mapobjects/storagecab/wallcabinet/wallcabinetdoor_local.tga
-                specularmap	models/mapobjects/storagecab/wallcabinet/wallcabinetdoor_s.tga
+                rmaomap	models/mapobjects/storagecab/wallcabinet/wallcabinetdoor_rmao.png
 }
 
 models/mapobjects/storagecab/wallcabinet/wallcabinetdoor_dirt
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          
 	renderbump  -size 512 512 -aa 2  models/mapobjects/storagecab/wallcabinet/wallcabinetdoor_local.tga models/mapobjects/storagecab/wallcabinet/wallcabinetdoor_hi.lwo
 
                 diffusemap	models/mapobjects/storagecab/wallcabinet/wallcabinetdoor_dirt.tga
 		bumpmap		models/mapobjects/storagecab/wallcabinet/wallcabinetdoor_local.tga
-                specularmap	models/mapobjects/storagecab/wallcabinet/wallcabinetdoor_s.tga
+                rmaomap	models/mapobjects/storagecab/wallcabinet/wallcabinetdoor_rmao.png
 }
 
 models/mapobjects/storagecab/gunrack/gunracksides
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          
 	renderbump  -size 512 512 -aa 2  models/mapobjects/storagecab/gunrack/gunracksides_local.tga models/mapobjects/storagecab/gunrack/gunracksides_hi.lwo
 
                 diffusemap	models/mapobjects/storagecab/gunrack/gunracksides.tga
 		bumpmap		models/mapobjects/storagecab/gunrack/gunracksides_local.tga
-                specularmap	models/mapobjects/storagecab/gunrack/gunracksides_s.tga
+                rmaomap	models/mapobjects/storagecab/gunrack/gunracksides_rmao.png
 }
 
 models/mapobjects/storagecab/gunrack/gunrackshelf
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          
 	renderbump  -size 512 512 -aa 2  models/mapobjects/storagecab/gunrack/gunrackshelf_local.tga models/mapobjects/storagecab/gunrack/gunrackshelf_hi.lwo
 
                 diffusemap	models/mapobjects/storagecab/gunrack/gunrackshelf.tga
 		bumpmap		models/mapobjects/storagecab/gunrack/gunrackshelf_local.tga
-                specularmap	models/mapobjects/storagecab/gunrack/gunrackshelf_s.tga
+                rmaomap	models/mapobjects/storagecab/gunrack/gunrackshelf_rmao.png
 }
 
 models/mapobjects/storagecab/gunrack/gunrackshelfxl
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          
 	renderbump  -size 512 512 -aa 2  models/mapobjects/storagecab/gunrack/gunrackshelfxl_local.tga models/mapobjects/storagecab/gunrack/gunrackshelfxl_hi.lwo
 
                 diffusemap	models/mapobjects/storagecab/gunrack/gunrackshelfxl.tga
 		bumpmap		models/mapobjects/storagecab/gunrack/gunrackshelfxl_local.tga
-                specularmap	models/mapobjects/storagecab/gunrack/gunrackshelfxl_s.tga
+                rmaomap	models/mapobjects/storagecab/gunrack/gunrackshelfxl_rmao.png
 }
 
 models/mapobjects/com/platguistand/platguistand
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          
 	renderbump  -size 512 512 -aa 2  models/mapobjects/com/platguistand/platguistand_local.tga models/mapobjects/com/platguistand/platguistand_hi.lwo
 
                 diffusemap	models/mapobjects/com/platguistand/platguistand_d.tga
 		bumpmap		models/mapobjects/com/platguistand/platguistand_local.tga
-                specularmap	models/mapobjects/com/platguistand/platguistand_s.tga
+                rmaomap	models/mapobjects/com/platguistand/platguistand_rmao.png
 }
 
 models/mapobjects/com/elevguistand/elevguistand
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          
 	renderbump  -size 512 512 -aa 2  models/mapobjects/com/elevguistand/elevguistand_local.tga models/mapobjects/com/elevguistand/elevguistand_hi.lwo
 
                 diffusemap	models/mapobjects/com/elevguistand/elevguistand_d.tga
 		bumpmap		models/mapobjects/com/elevguistand/elevguistand_local.tga
-                specularmap	models/mapobjects/com/elevguistand/elevguistand_s.tga
+                rmaomap	models/mapobjects/com/elevguistand/elevguistand_rmao.png
 }
 
 models/mapobjects/com/elevguistand/a_elevguistand_d02
@@ -965,33 +1042,36 @@ models/mapobjects/com/elevguistand/a_elevguistand_d02
 
 models/mapobjects/com/callstation/callstationrails
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          
 	renderbump  -size 512 512 -aa 2  models/mapobjects/com/callstation/callstationrails_local.tga models/mapobjects/com/callstation/callstationrails_hi.lwo
 
                 diffusemap	models/mapobjects/com/callstation/callstationrails_d.tga
 		bumpmap		models/mapobjects/com/callstation/callstationrails_local.tga
-                specularmap	models/mapobjects/com/callstation/callstationrails_s.tga
+                rmaomap	models/mapobjects/com/callstation/callstationrails_rmao.png
 }
 
 models/mapobjects/com/callstation/callstationbase
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          
 	renderbump  -size 512 512 -aa 2  models/mapobjects/com/callstation/callstationbase_local.tga models/mapobjects/com/callstation/callstationbase_hi.lwo
 
                 diffusemap	models/mapobjects/com/callstation/callstationbase_d.tga
 		bumpmap		models/mapobjects/com/callstation/callstationbase_local.tga
-                specularmap	models/mapobjects/com/callstation/callstationbase_s.tga
+                rmaomap	models/mapobjects/com/callstation/callstationbase_rmao.png
 }
 
 
 models/mapobjects/signs/ceilingsign
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          
 	renderbump  -size 512 512 -aa 2  models/mapobjects/signs/ceilingsign/ceilingsign_local.tga models/mapobjects/signs/ceilingsign/ceilingsign_hi.lwo
 
                 diffusemap	models/mapobjects/signs/ceilingsign/ceilingsign_d.tga
 		bumpmap		models/mapobjects/signs/ceilingsign/ceilingsign_local.tga
-                specularmap	models/mapobjects/signs/ceilingsign/ceilingsign_s.tga
+                rmaomap	models/mapobjects/signs/ceilingsign/ceilingsign_rmao.png
 }
 
 models/mapobjects/signs/nameplate/nameplate
@@ -1006,80 +1086,88 @@ models/mapobjects/signs/nameplate/nameplate
 
 models/mapobjects/airlock/airlockhallgui
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          
 	renderbump  -size 512 512 -aa 2  models/mapobjects/airlock/airlockhallgui_local.tga models/mapobjects/airlock/airlockhallgui_hi.lwo
 
                 diffusemap	models/mapobjects/airlock/airlockhallgui_d.tga
 		bumpmap		models/mapobjects/airlock/airlockhallgui_local.tga
-                specularmap	models/mapobjects/airlock/airlockhallgui_s.tga
+                rmaomap	models/mapobjects/airlock/airlockhallgui_rmao.png
 }
 
 models/mapobjects/airlock/airlockdoorgui
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          
 	renderbump  -size 512 512 -aa 2  models/mapobjects/airlock/airlockdoorgui_local.tga models/mapobjects/airlock/airlockdoorgui_hi.lwo
 
                 diffusemap	models/mapobjects/airlock/airlockdoorgui_d.tga
 		bumpmap		models/mapobjects/airlock/airlockdoorgui_local.tga
-                specularmap	models/mapobjects/airlock/airlockdoorgui_s.tga
+                rmaomap	models/mapobjects/airlock/airlockdoorgui_rmao.png
 }
 
 models/mapobjects/airlock/airlockhall
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          
 	renderbump  -size 512 512 -aa 2  models/mapobjects/airlock/airlockhall_local.tga models/mapobjects/airlock/airlockhall_hi.lwo
 
                 diffusemap	models/mapobjects/airlock/airlockhall_d.tga
-		bumpmap		addnormals (models/mapobjects/airlock/airlockhall_local.tga, heightmap (models/mapobjects/airlock/airlockhall_bmp.tga, 3) )
-                specularmap	models/mapobjects/airlock/airlockhall_s.tga
+		bumpmap		textures/_baked_bump/airlockhall_local_7d4ed23c.png
+                rmaomap	models/mapobjects/airlock/airlockhall_rmao.png
 }
 
 models/mapobjects/airlock/airlockdoor
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	unsmoothedtangents
          
 	renderbump  -size 512 512 -aa 2  models/mapobjects/airlock/airlockdoor_local.tga models/mapobjects/airlock/airlockdoor_hi.lwo
 
                 diffusemap	models/mapobjects/airlock/airlockdoor_d.tga
 		bumpmap		models/mapobjects/airlock/airlockdoor_local.tga
-                specularmap	models/mapobjects/airlock/airlockdoor_s.tga
+                rmaomap	models/mapobjects/airlock/airlockdoor_rmao.png
 }
 
 models/mapobjects/airlock/airlockvertlock
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/airlock/airlockvertlock_local.tga models/mapobjects/airlock/airlockvertlock_hi.lwo
 
                 diffusemap	models/mapobjects/airlock/airlockvertlock_d.tga
 		bumpmap		models/mapobjects/airlock/airlockvertlock_local.tga
-                specularmap	models/mapobjects/airlock/airlockvertlock_s.tga
+                rmaomap	models/mapobjects/airlock/airlockvertlock_rmao.png
 }
 
 models/mapobjects/airlock/airlockbrace
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/airlock/airlockbrace_local.tga models/mapobjects/airlock/airlockbrace_hi.lwo
 
                 diffusemap	models/mapobjects/airlock/airlockbrace_d.tga
 		bumpmap		models/mapobjects/airlock/airlockbrace_local.tga
-                specularmap	models/mapobjects/airlock/airlockbrace_s.tga
+                rmaomap	models/mapobjects/airlock/airlockbrace_rmao.png
 }
 
 models/mapobjects/airlock/airlockhood
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          
 	renderbump  -size 512 512 -aa 2  models/mapobjects/airlock/airlockhood_local.tga models/mapobjects/airlock/airlockhood_hi.lwo
 
                 diffusemap	models/mapobjects/airlock/airlockhood_d.tga
 		bumpmap		models/mapobjects/airlock/airlockhood_local.tga
-                specularmap	models/mapobjects/airlock/airlockhood_s.tga
+                rmaomap	models/mapobjects/airlock/airlockhood_rmao.png
 }
 
 models/mapobjects/teleporter/telegoo2
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	noShadows
 	//twosided
@@ -1101,8 +1189,8 @@ models/mapobjects/teleporter/telegoo2
 	}
 
 	{
-			blend specularmap
-			map models/mapobjects/teleporter/telecolon1_s.tga
+			blend rmaomap
+			map models/mapobjects/teleporter/telecolon1_rmao.png
 
 			//scale 1 , 3
 			scroll	time * 0 , time * -.01	
@@ -1113,6 +1201,7 @@ models/mapobjects/teleporter/telegoo2
 models/mapobjects/teleporter/telegoo
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	noShadows
 	//twosided
@@ -1134,8 +1223,8 @@ models/mapobjects/teleporter/telegoo
 	}
 
 	{
-			blend specularmap
-			map models/mapobjects/teleporter/telecolon1_s.tga
+			blend rmaomap
+			map models/mapobjects/teleporter/telecolon1_rmao.png
 
 			//scale 1 , 3
 			scroll	time * 0 , time * -.01	
@@ -1270,6 +1359,7 @@ models/mapobjects/teleporter/goo1
 models/mapobjects/teleporter/telecolon2
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	noShadows
 	translucent
@@ -1283,8 +1373,8 @@ models/mapobjects/teleporter/telecolon2
 
 
 	{
-			blend specularmap
-			map models/mapobjects/teleporter/telecolon2_s.tga
+			blend rmaomap
+			map models/mapobjects/teleporter/telecolon2_rmao.png
 			scroll	time * 2 , time * .5
 			
 	}
@@ -1294,6 +1384,7 @@ models/mapobjects/teleporter/telecolon2
 models/mapobjects/teleporter/telecolon1
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	noShadows
 	//deform particle delta2a_telecolon_fx
@@ -1314,8 +1405,8 @@ models/mapobjects/teleporter/telecolon1
 	}
 
 	{
-			blend specularmap
-			map models/mapobjects/teleporter/telecolon1_s.tga
+			blend rmaomap
+			map models/mapobjects/teleporter/telecolon1_rmao.png
 
 			//scale 1 , 3
 			scroll	time * -0.9 , time * 1	
@@ -1359,25 +1450,27 @@ models/mapobjects/teleporter/tfx1
 
 models/mapobjects/com/snail/snailclawfinger
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/com/snail/snailclawfinger_local.tga models/mapobjects/com/snail/snailclawfinger_hi.lwo
 
                 diffusemap	models/mapobjects/com/snail/snailclawfinger_d.tga
 		bumpmap		models/mapobjects/com/snail/snailclawfinger_local.tga
-                specularmap	models/mapobjects/com/snail/snailclawfinger_s.tga
+                rmaomap	models/mapobjects/com/snail/snailclawfinger_rmao.png
 }
 
 
 models/mapobjects/swinglights/juglamp/juglamp
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/swinglights/juglamp/juglamp_local.tga models/mapobjects/swinglights/juglamp/juglamp_hi.lwo
 
                 diffusemap	models/mapobjects/swinglights/juglamp/juglamp_d.tga
 		bumpmap		models/mapobjects/swinglights/juglamp/juglamp_local.tga
-                specularmap	models/mapobjects/swinglights/juglamp/juglamp_s.tga
+                rmaomap	models/mapobjects/swinglights/juglamp/juglamp_rmao.png
 	{
 		blend 	add
 		map		models/mapobjects/swinglights/juglamp/juglamp_add.tga
@@ -1387,13 +1480,14 @@ models/mapobjects/swinglights/juglamp/juglamp
 
 models/mapobjects/swinglights/saucerlamp/saucerlamp
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/swinglights/saucerlamp/saucerlamp_local.tga models/mapobjects/swinglights/saucerlamp/saucerlamp_hi.lwo
 
                 diffusemap	models/mapobjects/swinglights/saucerlamp/saucerlamp_d.tga
 		bumpmap		models/mapobjects/swinglights/saucerlamp/saucerlamp_local.tga
-                specularmap	models/mapobjects/swinglights/saucerlamp/saucerlamp_s.tga
+                rmaomap	models/mapobjects/swinglights/saucerlamp/saucerlamp_rmao.png
 	{
 		blend 	add
 		map		models/mapobjects/swinglights/saucerlamp/saucerlamp_add.tga
@@ -1403,80 +1497,87 @@ models/mapobjects/swinglights/saucerlamp/saucerlamp
 
 models/mapobjects/com/snail/snailclawhand
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/com/snail/snailclawhand_local.tga models/mapobjects/com/snail/snailclawhand_hi.lwo
 
                 diffusemap	models/mapobjects/com/snail/snailclawhand_d.tga
 		bumpmap		models/mapobjects/com/snail/snailclawhand_local.tga
-                specularmap	models/mapobjects/com/snail/snailclawhand_s.tga
+                rmaomap	models/mapobjects/com/snail/snailclawhand_rmao.png
 }
 
 models/mapobjects/com/snail/snailshell1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noselfshadow
         ricochet
 	renderbump  -size 512 512 -aa 2  models/mapobjects/com/snail/snailshell1_local.tga models/mapobjects/com/snail/snailshell1_hi.lwo
 
                 diffusemap	models/mapobjects/com/snail/snailshell1_d.tga
 		bumpmap		models/mapobjects/com/snail/snailshell1_local.tga
-                specularmap	models/mapobjects/com/snail/snailshell1_s.tga
+                rmaomap	models/mapobjects/com/snail/snailshell1_rmao.png
 }
 
 models/mapobjects/com/snail/snailshell2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noselfshadow
 	ricochet
 	renderbump  -size 512 512 -aa 2  models/mapobjects/com/snail/snailshell2_local.tga models/mapobjects/com/snail/snailshell2_hi.lwo
 
                 diffusemap	models/mapobjects/com/snail/snailshell2_d.tga
 		bumpmap		models/mapobjects/com/snail/snailshell2_local.tga
-                specularmap	models/mapobjects/com/snail/snailshell2_s.tga
+                rmaomap	models/mapobjects/com/snail/snailshell2_rmao.png
 }
 
 models/mapobjects/com/snail/snailshell3
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noselfshadow
 	ricochet
 	renderbump  -size 512 512 -aa 2  models/mapobjects/com/snail/snailshell3_local.tga models/mapobjects/com/snail/snailshell3_hi.lwo
 
                 diffusemap	models/mapobjects/com/snail/snailshell3_d.tga
 		bumpmap		models/mapobjects/com/snail/snailshell3_local.tga
-                specularmap	models/mapobjects/com/snail/snailshell3_s.tga
+                rmaomap	models/mapobjects/com/snail/snailshell3_rmao.png
 }
 
 models/mapobjects/com/snail/snailbody
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 		ricochet
 	renderbump  -size 512 512 -aa 2  models/mapobjects/com/snail/snailbody_local.tga models/mapobjects/com/snail/snailbody_hi.lwo
 
                 diffusemap	models/mapobjects/com/snail/snailbody_d.tga
-		bumpmap		addnormals (models/mapobjects/com/snail/snailbody_local.tga, heightmap (models/mapobjects/com/snail/snailbody_bmp.tga, 3) )
-                specularmap	models/mapobjects/com/snail/snailbody_s.tga
+		bumpmap		textures/_baked_bump/snailbody_local_4f1c6651.png
+                rmaomap	models/mapobjects/com/snail/snailbody_rmao.png
 }
 
 
 models/mapobjects/com/snail/snailguts
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/com/snail/snailguts_local.tga models/mapobjects/com/snail/snailguts_hi.lwo
 
                 diffusemap	models/mapobjects/com/snail/snailguts_d.tga
-		bumpmap		addnormals (models/mapobjects/com/snail/snailguts_local.tga, heightmap (models/mapobjects/com/snail/snailguts_bmp.tga, 3) )
-                specularmap	models/mapobjects/com/snail/snailguts_s.tga
+		bumpmap		textures/_baked_bump/snailguts_local_9ca03bae.png
+                rmaomap	models/mapobjects/com/snail/snailguts_rmao.png
 }
 
 models/mapobjects/mcity/bioscanner/bioscanner
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/mcity/bioscanner/bioscanner_local.tga models/mapobjects/mcity/bioscanner/bioscanner_hi.lwo
 
                 diffusemap	models/mapobjects/mcity/bioscanner/bioscanner_d.tga
-		bumpmap		addnormals (models/mapobjects/mcity/bioscanner/bioscanner_local.tga, heightmap (models/mapobjects/mcity/bioscanner/bioscanner_bmp.tga, 3) )
-                specularmap	models/mapobjects/mcity/bioscanner/bioscanner_s.tga
+		bumpmap		textures/_baked_bump/bioscanner_local_1da113c8.png
+                rmaomap	models/mapobjects/mcity/bioscanner/bioscanner_rmao.png
 	{
 		blend 	add
 		map		models/mapobjects/mcity/bioscanner/bioscanner_add.tga
@@ -1486,13 +1587,14 @@ models/mapobjects/mcity/bioscanner/bioscanner
 
 models/mapobjects/mcity/bioscanner/bioscannereye
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
 	renderbump  -size 256 256 -aa 2  models/mapobjects/mcity/bioscanner/bioscannereye_local.tga models/mapobjects/mcity/bioscanner/bioscannereye_hi.lwo
 
                 diffusemap	models/mapobjects/mcity/bioscanner/bioscannereye_d.tga
 		bumpmap		models/mapobjects/mcity/bioscanner/bioscannereye_local.tga
-                specularmap	models/mapobjects/mcity/bioscanner/bioscannereye_s.tga
+                rmaomap	models/mapobjects/mcity/bioscanner/bioscannereye_rmao.png
 	{
 		blend 	add
 		map		models/mapobjects/mcity/bioscanner/bioscannereye_add.tga
@@ -1502,13 +1604,14 @@ models/mapobjects/mcity/bioscanner/bioscannereye
 
 models/mapobjects/mcity/deskcomp/deskcompbase
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -trace 0.05 -aa 2  models/mapobjects/mcity/deskcomp/deskcompbase_local.tga models/mapobjects/mcity/deskcomp/deskcompbase_hi.lwo
 
                 diffusemap	models/mapobjects/mcity/deskcomp/deskcompbase_d.tga
-		bumpmap		addnormals (models/mapobjects/mcity/deskcomp/deskcompbase_local.tga, heightmap (models/mapobjects/mcity/deskcomp/deskcompbase_bmp.tga, 3) )
-                specularmap	models/mapobjects/mcity/deskcomp/deskcompbase_s.tga
+		bumpmap		textures/_baked_bump/deskcompbase_local_0b0a84e5.png
+                rmaomap	models/mapobjects/mcity/deskcomp/deskcompbase_rmao.png
 	{
 		blend 	add
 		map		models/mapobjects/mcity/deskcomp/deskcompbase_add.tga
@@ -1518,13 +1621,14 @@ models/mapobjects/mcity/deskcomp/deskcompbase
 
 models/mapobjects/filler/laptop
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -trace 0.1 -aa 2  models/mapobjects/filler/laptop_local.tga models/mapobjects/filler/laptop_hi.lwo
 
                 diffusemap	models/mapobjects/filler/laptop_d.tga
-		bumpmap		addnormals (models/mapobjects/filler/laptop_local.tga, heightmap (models/mapobjects/filler/laptop_bmp.tga, 3) )
-                specularmap	models/mapobjects/filler/laptop_s.tga
+		bumpmap		textures/_baked_bump/laptop_local_a1e4f652.png
+                rmaomap	models/mapobjects/filler/laptop_rmao.png
 	{
 		blend 	add
 		map		models/mapobjects/filler/laptop_add.tga
@@ -1534,36 +1638,39 @@ models/mapobjects/filler/laptop
 
 models/mapobjects/mcity/deskcomp/deskcompscreen
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -trace 0.05 -aa 2  models/mapobjects/mcity/deskcomp/deskcompscreen_local.tga models/mapobjects/mcity/deskcomp/deskcompscreen_hi.lwo
 
                 diffusemap	models/mapobjects/mcity/deskcomp/deskcompscreen_d.tga
-		bumpmap		addnormals (models/mapobjects/mcity/deskcomp/deskcompscreen_local.tga, heightmap (models/mapobjects/mcity/deskcomp/deskcompscreen_bmp.tga, 3) )
-                specularmap	models/mapobjects/mcity/deskcomp/deskcompscreen_s.tga
+		bumpmap		textures/_baked_bump/deskcompscreen_local_5f7f91e4.png
+                rmaomap	models/mapobjects/mcity/deskcomp/deskcompscreen_rmao.png
 }
 
 models/mapobjects/mcity/deskcomp/deskcomparm1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -trace 0.01 -aa 2  models/mapobjects/mcity/deskcomp/deskcomparm1_local.tga models/mapobjects/mcity/deskcomp/deskcomparm1_hi.lwo
 
                 diffusemap	models/mapobjects/mcity/deskcomp/deskcomparm1_d.tga
 		bumpmap		models/mapobjects/mcity/deskcomp/deskcomparm1_local.tga
-                specularmap	models/mapobjects/mcity/deskcomp/deskcomparm1_s.tga
+                rmaomap	models/mapobjects/mcity/deskcomp/deskcomparm1_rmao.png
 }
 
 models/mapobjects/caves/crane/cranecab
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	unsmoothedtangents
          noselfshadow
 
 	renderbump  -size 512 512 -trace 0.01 -aa 2  models/mapobjects/caves/crane/cranecab_local.tga models/mapobjects/caves/crane/cranecab_hi.lwo
 
                 diffusemap	models/mapobjects/caves/crane/cranecab_d.tga
-		bumpmap		addnormals (models/mapobjects/caves/crane/cranecab_local.tga, heightmap (models/mapobjects/caves/crane/cranecab_bmp.tga, 3) )
-                specularmap	models/mapobjects/caves/crane/cranecab_s.tga
+		bumpmap		textures/_baked_bump/cranecab_local_c0fe72bd.png
+                rmaomap	models/mapobjects/caves/crane/cranecab_rmao.png
 	{
 		blend 	add
 		map		models/mapobjects/caves/crane/cranecab_add.tga
@@ -1573,79 +1680,86 @@ models/mapobjects/caves/crane/cranecab
 
 models/mapobjects/caves/crane/cranemast
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 256 256 -trace 0.05 -aa 0  models/mapobjects/caves/crane/cranemast_local.tga models/mapobjects/caves/crane/cranemast_hi.lwo
 
                 diffusemap	models/mapobjects/caves/crane/cranemast_d.tga
-		bumpmap		addnormals (models/mapobjects/caves/crane/cranemast_local.tga, heightmap (models/mapobjects/caves/crane/cranemast_bmp.tga, 3) )
-                specularmap	models/mapobjects/caves/crane/cranemast_s.tga
+		bumpmap		textures/_baked_bump/cranemast_local_eb3cb62d.png
+                rmaomap	models/mapobjects/caves/crane/cranemast_rmao.png
 }
 
 models/mapobjects/caves/crane/craneback
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/caves/crane/craneback_local.tga models/mapobjects/caves/crane/craneback_hi.lwo
 
                 diffusemap	models/mapobjects/caves/crane/craneback_d.tga
-		bumpmap		addnormals (models/mapobjects/caves/crane/craneback_local.tga, heightmap (models/mapobjects/caves/crane/craneback_bmp.tga, 3) )
-                specularmap	models/mapobjects/caves/crane/craneback_s.tga
+		bumpmap		textures/_baked_bump/craneback_local_2decf210.png
+                rmaomap	models/mapobjects/caves/crane/craneback_rmao.png
 }
 
 models/mapobjects/caves/crane/craneguard
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/caves/crane/craneguard_local.tga models/mapobjects/caves/crane/craneguard_hi.lwo
 
                 diffusemap	models/mapobjects/caves/crane/craneguard_d.tga
-		bumpmap		addnormals (models/mapobjects/caves/crane/craneguard_local.tga, heightmap (models/mapobjects/caves/crane/craneguard_bmp.tga, 3) )
-                specularmap	models/mapobjects/caves/crane/craneguard_s.tga
+		bumpmap		textures/_baked_bump/craneguard_local_17a996d7.png
+                rmaomap	models/mapobjects/caves/crane/craneguard_rmao.png
 }
 
 models/mapobjects/mcity/mc_underarm/underarmbase
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/mcity/mc_underarm/underarmbase_local.tga models/mapobjects/mcity/mc_underarm/underarmbase_hi.lwo
 
                 diffusemap	models/mapobjects/mcity/mc_underarm/underarmbase_d.tga
-		bumpmap		addnormals (models/mapobjects/mcity/mc_underarm/underarmbase_local.tga, heightmap (models/mapobjects/mcity/mc_underarm/underarmbase_bmp.tga, 3) )
-                specularmap	models/mapobjects/mcity/mc_underarm/underarmbase_s.tga
+		bumpmap		textures/_baked_bump/underarmbase_local_434af199.png
+                rmaomap	models/mapobjects/mcity/mc_underarm/underarmbase_rmao.png
 }
 
 models/mapobjects/mcity/mc_underarm/underarmarm
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/mcity/mc_underarm/underarmarm_local.tga models/mapobjects/mcity/mc_underarm/underarmarm_hi.lwo
 
                 diffusemap	models/mapobjects/mcity/mc_underarm/underarmarm_d.tga
-		bumpmap		addnormals (models/mapobjects/mcity/mc_underarm/underarmarm_local.tga, heightmap (models/mapobjects/mcity/mc_underarm/underarmarm_bmp.tga, 3) )
-                specularmap	models/mapobjects/mcity/mc_underarm/underarmarm_s.tga
+		bumpmap		textures/_baked_bump/underarmarm_local_f89b58dd.png
+                rmaomap	models/mapobjects/mcity/mc_underarm/underarmarm_rmao.png
 }
 
 models/mapobjects/mcity/mc_underarm/underarmfingers
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/mcity/mc_underarm/underarmfingers_local.tga models/mapobjects/mcity/mc_underarm/underarmfingers_hi.lwo
 
                 diffusemap	models/mapobjects/mcity/mc_underarm/underarmfingers_d.tga
-		bumpmap		addnormals (models/mapobjects/mcity/mc_underarm/underarmfingers_local.tga, heightmap (models/mapobjects/mcity/mc_underarm/underarmfingers_bmp.tga, 3) )
-                specularmap	models/mapobjects/mcity/mc_underarm/underarmfingers_s.tga
+		bumpmap		textures/_baked_bump/underarmfingers_local_9fdd9993.png
+                rmaomap	models/mapobjects/mcity/mc_underarm/underarmfingers_rmao.png
 }
 
 models/mapobjects/mcity/mc_underarm/underarmhand
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/mcity/mc_underarm/underarmhand_local.tga models/mapobjects/mcity/mc_underarm/underarmhand_hi.lwo
 
                 diffusemap	models/mapobjects/mcity/mc_underarm/underarmhand_d.tga
-		bumpmap		addnormals (models/mapobjects/mcity/mc_underarm/underarmhand_local.tga, heightmap (models/mapobjects/mcity/mc_underarm/underarmhand_bmp.tga, 3) )
-                specularmap	models/mapobjects/mcity/mc_underarm/underarmhand_s.tga
+		bumpmap		textures/_baked_bump/underarmhand_local_74b7b248.png
+                rmaomap	models/mapobjects/mcity/mc_underarm/underarmhand_rmao.png
 	{
 		blend 	add
 		map		models/mapobjects/mcity/mc_underarm/underarmhand_add.tga
@@ -1655,13 +1769,14 @@ models/mapobjects/mcity/mc_underarm/underarmhand
 
 models/mapobjects/lab/alphaarm/alphaarm
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/lab/alphaarm/alphaarm_local.tga models/mapobjects/lab/alphaarm/alphaarm_hi.lwo
 
                 diffusemap	models/mapobjects/lab/alphaarm/alphaarm_d.tga
-		bumpmap		addnormals (models/mapobjects/lab/alphaarm/alphaarm_local.tga, heightmap (models/mapobjects/lab/alphaarm/alphaarm_bmp.tga, 3) )
-                specularmap	models/mapobjects/lab/alphaarm/alphaarm_s.tga
+		bumpmap		textures/_baked_bump/alphaarm_local_fe0561a1.png
+                rmaomap	models/mapobjects/lab/alphaarm/alphaarm_rmao.png
 	{
 		blend 	add
 		map		models/mapobjects/lab/alphaarm/alphaarm_add.tga
@@ -1671,35 +1786,38 @@ models/mapobjects/lab/alphaarm/alphaarm
 
 models/mapobjects/lab/mfscomp/mfschamber
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/lab/mfscomp/mfschamber_local.tga models/mapobjects/lab/mfscomp/mfschamber_hi.lwo
 
                 diffusemap	models/mapobjects/lab/mfscomp/mfschamber_d.tga
-		bumpmap		addnormals (models/mapobjects/lab/mfscomp/mfschamber_local.tga, heightmap (models/mapobjects/lab/mfscomp/mfschamber_bmp.tga, 3) )
-                specularmap	models/mapobjects/lab/mfscomp/mfschamber_s.tga
+		bumpmap		textures/_baked_bump/mfschamber_local_5147f56d.png
+                rmaomap	models/mapobjects/lab/mfscomp/mfschamber_rmao.png
 }
 
 models/mapobjects/lab/mfscomp/mfsclamp
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/lab/mfscomp/mfsclamp_local.tga models/mapobjects/lab/mfscomp/mfsclamp_hi.lwo
 
                 diffusemap	models/mapobjects/lab/mfscomp/mfsclamp_d.tga
-		bumpmap		addnormals (models/mapobjects/lab/mfscomp/mfsclamp_local.tga, heightmap (models/mapobjects/lab/mfscomp/mfsclamp_bmp.tga, 3) )
-                specularmap	models/mapobjects/lab/mfscomp/mfsclamp_s.tga
+		bumpmap		textures/_baked_bump/mfsclamp_local_f24ee9d4.png
+                rmaomap	models/mapobjects/lab/mfscomp/mfsclamp_rmao.png
 }
 
 models/mapobjects/lab/mfscomp/mfscompmain
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/lab/mfscomp/mfscompmain_local.tga models/mapobjects/lab/mfscomp/mfscompmain_hi.lwo
 
                 diffusemap	models/mapobjects/lab/mfscomp/mfscompmain_d.tga
-		bumpmap		addnormals (models/mapobjects/lab/mfscomp/mfscompmain_local.tga, heightmap (models/mapobjects/lab/mfscomp/mfscompmain_bmp.tga, 3) )
-                specularmap	models/mapobjects/lab/mfscomp/mfscompmain_s.tga
+		bumpmap		textures/_baked_bump/mfscompmain_local_b800f042.png
+                rmaomap	models/mapobjects/lab/mfscomp/mfscompmain_rmao.png
 	{
 		blend 	add
 		map		models/mapobjects/lab/mfscomp/mfscompmain_add.tga
@@ -1709,25 +1827,27 @@ models/mapobjects/lab/mfscomp/mfscompmain
 
 models/mapobjects/lab/mfscomp/mfscompbase
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/lab/mfscomp/mfscompbase_local.tga models/mapobjects/lab/mfscomp/mfscompbase_hi.lwo
 
                 diffusemap	models/mapobjects/lab/mfscomp/mfscompbase_d.tga
-		bumpmap		addnormals (models/mapobjects/lab/mfscomp/mfscompbase_local.tga, heightmap (models/mapobjects/lab/mfscomp/mfscompbase_bmp.tga, 3) )
-                specularmap	models/mapobjects/lab/mfscomp/mfscompbase_s.tga
+		bumpmap		textures/_baked_bump/mfscompbase_local_6b6930f4.png
+                rmaomap	models/mapobjects/lab/mfscomp/mfscompbase_rmao.png
 }
 
 
 models/mapobjects/lab/mfscomp/mfscompcell
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/lab/mfscomp/mfscompcell_local.tga models/mapobjects/lab/mfscomp/mfscompcell_hi.lwo
 
                 diffusemap	models/mapobjects/lab/mfscomp/mfscompcell_d.tga
-		bumpmap		addnormals (models/mapobjects/lab/mfscomp/mfscompcell_local.tga, heightmap (models/mapobjects/lab/mfscomp/mfscompcell_bmp.tga, 3) )
-                specularmap	models/mapobjects/lab/mfscomp/mfscompcell_s.tga
+		bumpmap		textures/_baked_bump/mfscompcell_local_125c03a3.png
+                rmaomap	models/mapobjects/lab/mfscomp/mfscompcell_rmao.png
 	{
 		blend 	add
 		map		models/mapobjects/lab/mfscomp/mfscompcell_add.tga
@@ -1737,91 +1857,99 @@ models/mapobjects/lab/mfscomp/mfscompcell
 
 models/items/tablet/tablet
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noselfShadow
 	renderbump  -size 512 512  -colorMap -aa 2  models/items/tablet/tablet_local.tga models/items/tablet/tablet_hi.lwo
 
         	diffusemap	models/items/tablet/tablet.tga
 			 bumpmap     models/items/tablet/tablet_local.tga
-           specularmap	 models/items/tablet/tablet_s.tga
+           rmaomap	 models/items/tablet/tablet_rmao.png
 }
 
 
 models/mapobjects/lab/cscope/cscopehand1
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/lab/cscope/cscopehand1_local.tga models/mapobjects/lab/cscope/cscopehand1_hi.lwo
 
                 diffusemap	models/mapobjects/lab/cscope/cscopehand1_d.tga
-		bumpmap		addnormals (models/mapobjects/lab/cscope/cscopehand1_local.tga, heightmap (models/mapobjects/lab/cscope/cscopehand1_bmp.tga, 3) )
-                specularmap	models/mapobjects/lab/cscope/cscopehand1_s.tga
+		bumpmap		textures/_baked_bump/cscopehand1_local_841b9763.png
+                rmaomap	models/mapobjects/lab/cscope/cscopehand1_rmao.png
 }
 
 models/mapobjects/lab/cscope/cscopehand2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/lab/cscope/cscopehand2_local.tga models/mapobjects/lab/cscope/cscopehand2_hi.lwo
 
                 diffusemap	models/mapobjects/lab/cscope/cscopehand2_d.tga
-		bumpmap		addnormals (models/mapobjects/lab/cscope/cscopehand2_local.tga, heightmap (models/mapobjects/lab/cscope/cscopehand2_bmp.tga, 3) )
-                specularmap	models/mapobjects/lab/cscope/cscopehand2_s.tga
+		bumpmap		textures/_baked_bump/cscopehand2_local_bb921bd4.png
+                rmaomap	models/mapobjects/lab/cscope/cscopehand2_rmao.png
 }
 
 models/mapobjects/lab/cscope/cscopearm
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/lab/cscope/cscopearm_local.tga models/mapobjects/lab/cscope/cscopearm_hi.lwo
 
                 diffusemap	models/mapobjects/lab/cscope/cscopearm_d.tga
-		bumpmap		addnormals (models/mapobjects/lab/cscope/cscopearm_local.tga, heightmap (models/mapobjects/lab/cscope/cscopearm_bmp.tga, 3) )
-                specularmap	models/mapobjects/lab/cscope/cscopearm_s.tga
+		bumpmap		textures/_baked_bump/cscopearm_local_bf92dc58.png
+                rmaomap	models/mapobjects/lab/cscope/cscopearm_rmao.png
 }
 
 models/mapobjects/lab/cscope/cscopeshoulder
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 256 256 -aa 2  models/mapobjects/lab/cscope/cscopeshoulder_local.tga models/mapobjects/lab/cscope/cscopeshoulder_hi.lwo
 
                 diffusemap	models/mapobjects/lab/cscope/cscopeshoulder_d.tga
-		bumpmap		addnormals (models/mapobjects/lab/cscope/cscopeshoulder_local.tga, heightmap (models/mapobjects/lab/cscope/cscopeshoulder_bmp.tga, 3) )
-                specularmap	models/mapobjects/lab/cscope/cscopeshoulder_s.tga
+		bumpmap		textures/_baked_bump/cscopeshoulder_local_4ee8cb10.png
+                rmaomap	models/mapobjects/lab/cscope/cscopeshoulder_rmao.png
 }
 
 models/mapobjects/lab/cscope/cscopepivot
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 256 256 -aa 2  models/mapobjects/lab/cscope/cscopepivot_local.tga models/mapobjects/lab/cscope/cscopepivot_hi.lwo
 
                 diffusemap	models/mapobjects/lab/cscope/cscopepivot_d.tga
-		bumpmap		addnormals (models/mapobjects/lab/cscope/cscopepivot_local.tga, heightmap (models/mapobjects/lab/cscope/cscopepivot_bmp.tga, 3) )
-                specularmap	models/mapobjects/lab/cscope/cscopepivot_s.tga
+		bumpmap		textures/_baked_bump/cscopepivot_local_8b98b4df.png
+                rmaomap	models/mapobjects/lab/cscope/cscopepivot_rmao.png
 }
 
 
 models/mapobjects/lab/cscope/cscopetop
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/lab/cscope/cscopetop_local.tga models/mapobjects/lab/cscope/cscopetop_hi.lwo
 
                 diffusemap	models/mapobjects/lab/cscope/cscopetop_d.tga
-		bumpmap		addnormals (models/mapobjects/lab/cscope/cscopetop_local.tga, heightmap (models/mapobjects/lab/cscope/cscopetop_bmp.tga, 3) )
-                specularmap	models/mapobjects/lab/cscope/cscopetop_s.tga
+		bumpmap		textures/_baked_bump/cscopetop_local_55233e65.png
+                rmaomap	models/mapobjects/lab/cscope/cscopetop_rmao.png
 }
 
 models/mapobjects/lab/cscope/cscopeback
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/lab/cscope/cscopeback_local.tga models/mapobjects/lab/cscope/cscopeback_hi.lwo
 
                 diffusemap	models/mapobjects/lab/cscope/cscopeback_d.tga
-		bumpmap		addnormals (models/mapobjects/lab/cscope/cscopeback_local.tga, heightmap (models/mapobjects/lab/cscope/cscopeback_bmp.tga, 3) )
-                specularmap	models/mapobjects/lab/cscope/cscopeback_s.tga
+		bumpmap		textures/_baked_bump/cscopeback_local_896e5550.png
+                rmaomap	models/mapobjects/lab/cscope/cscopeback_rmao.png
 	{
 		blend 	add
 		map		models/mapobjects/lab/cscope/cscopeback_add.tga
@@ -1832,13 +1960,14 @@ models/mapobjects/lab/cscope/cscopeback
 
 models/mapobjects/lab/cscope/cscopebase
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/lab/cscope/cscopebase_local.tga models/mapobjects/lab/cscope/cscopebase_hi.lwo
 
                 diffusemap	models/mapobjects/lab/cscope/cscopebase_d.tga
-		bumpmap		addnormals (models/mapobjects/lab/cscope/cscopebase_local.tga, heightmap (models/mapobjects/lab/cscope/cscopebase_bmp.tga, 3) )
-                specularmap	models/mapobjects/lab/cscope/cscopebase_s.tga
+		bumpmap		textures/_baked_bump/cscopebase_local_b3a39652.png
+                rmaomap	models/mapobjects/lab/cscope/cscopebase_rmao.png
 	{
 		blend 	add
 		map		models/mapobjects/lab/cscope/cscopebase_add.tga
@@ -1870,35 +1999,38 @@ models/mapobjects/caves/generator/genlid
 
 models/mapobjects/caves/generator/genmain
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/caves/generator/genmain_local.tga models/mapobjects/caves/generator/genmain_hi.lwo
 
                 diffusemap	models/mapobjects/caves/generator/genmain_d.tga
-		bumpmap		addnormals (models/mapobjects/caves/generator/genmain_local.tga, heightmap (models/mapobjects/caves/generator/genmain_bmp.tga, 3) )
-                specularmap	models/mapobjects/caves/generator/genmain_s.tga
+		bumpmap		textures/_baked_bump/genmain_local_8d05c5e7.png
+                rmaomap	models/mapobjects/caves/generator/genmain_rmao.png
 }
 
 models/mapobjects/caves/generator/genmonitor
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/caves/generator/genmonitor_local.tga models/mapobjects/caves/generator/genmonitor_hi.lwo
 
                 diffusemap	models/mapobjects/caves/generator/genmonitor_d.tga
 		bumpmap		models/mapobjects/caves/generator/genmonitor_local.tga
-                specularmap	models/mapobjects/caves/generator/genmonitor_s.tga
+                rmaomap	models/mapobjects/caves/generator/genmonitor_rmao.png
 }
 
 models/mapobjects/lights/emerlight1/emerlight1
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 256 256 -aa 2  models/mapobjects/lights/emerlight1/emerlight1_local.tga models/mapobjects/lights/emerlight1/emerlight1_hi.lwo
 
                 diffusemap	models/mapobjects/lights/emerlight1/emerlight1_d.tga
-		bumpmap		addnormals (models/mapobjects/lights/emerlight1/emerlight1_local.tga, heightmap (models/mapobjects/lights/emerlight1/emerlight1_bmp.tga, 3) )
-                specularmap	models/mapobjects/lights/emerlight1/emerlight1_s.tga
+		bumpmap		textures/_baked_bump/emerlight1_local_7f0e465f.png
+                rmaomap	models/mapobjects/lights/emerlight1/emerlight1_rmao.png
   	{
 		blend 	add
 		map		models/mapobjects/lights/emerlight1/emerlight1_add.tga
@@ -1908,14 +2040,15 @@ models/mapobjects/lights/emerlight1/emerlight1
 
 models/mapobjects/lights/cagelight/cagelight
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfshadow
 	noshadows
 
 	renderbump  -size 256 256 -aa 2  models/mapobjects/lights/cagelight/cagelight_local.tga models/mapobjects/lights/cagelight/cagelight_hi.lwo
 
                 diffusemap	models/mapobjects/lights/cagelight/cagelight_d.tga
-		bumpmap		addnormals (models/mapobjects/lights/cagelight/cagelight_local.tga, heightmap (models/mapobjects/lights/cagelight/cagelight_bmp.tga, 3) )
-                specularmap	models/mapobjects/lights/cagelight/cagelight_s.tga
+		bumpmap		textures/_baked_bump/cagelight_local_dcb25eac.png
+                rmaomap	models/mapobjects/lights/cagelight/cagelight_rmao.png
   	{
 		blend 	add
 		map		models/mapobjects/lights/cagelight/cagelight_add.tga
@@ -1925,15 +2058,16 @@ models/mapobjects/lights/cagelight/cagelight
 
 models/mapobjects/corpses/hm02
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noselfshadow
 	//noshadows
 
 	renderbump  -size 1024 1024 -trace 0.1 -colorMap models/mapobjects/corpses/hm02_local.tga models/mapobjects/corpses/hangingman02_hi.lwo
 
 
-	  bumpmap 	    addnormals (models/mapobjects/corpses/hm02_local.tga, heightmap (models/mapobjects/corpses/hm02_h.tga, 5) )
+	  bumpmap 	    textures/_baked_bump/hm02_local_ac60e887.png
 	  diffusemap	models/mapobjects/corpses/hm02.tga
-	  specularmap 	models/mapobjects/corpses/hm02_s.tga
+	  rmaomap 	models/mapobjects/corpses/hm02_rmao.png
 }
 
 models/mapobjects/skullgate/orb03
@@ -2042,15 +2176,16 @@ models/mapobjects/skullgate/skullgate2
 
 models/mapobjects/skullgate/skullgate
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noselfshadow
 	noshadows
 
 	renderbump  -size 2048 2048 -trace 0.04 -colorMap models/mapobjects/skullgate/skullgate_local.tga models/mapobjects/skullgate/skullgate_hi.lwo
 
 
-	  bumpmap 	    addnormals (models/mapobjects/skullgate/skullgate_local.tga, heightmap (models/mapobjects/skullgate/skullgate_h.tga, 6) )
+	  bumpmap 	    textures/_baked_bump/skullgate_local_d4474e1a.png
 	  diffusemap	models/mapobjects/skullgate/skullgate.tga
-	  specularmap 	models/mapobjects/skullgate/skullgate_s.tga
+	  rmaomap 	models/mapobjects/skullgate/skullgate_rmao.png
 }
 
 
@@ -2255,13 +2390,14 @@ rgb 3
 
 models/mapobjects/pentagram/pentagram
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noselfshadow
 	renderbump  -size 1024 1024 -aa 2 -trace 0.05 -colorMap models/mapobjects/pentagram/pentagram_local.tga models/mapobjects/pentagram/pentagram_hi.lwo
 
 
-	  bumpmap 	addnormals (models/mapobjects/pentagram/pentagram_local.tga, heightmap (models/mapobjects/pentagram/pentagram_h.tga, 5) )
+	  bumpmap 	textures/_baked_bump/pentagram_local_2cd91c06.png
 	diffusemap	models/mapobjects/pentagram/pentagram.tga
-	specularmap 	models/mapobjects/pentagram/pentagram_s.tga
+	rmaomap 	models/mapobjects/pentagram/pentagram_rmao.png
 }
 
 
@@ -2270,12 +2406,13 @@ models/mapobjects/pentagram/pentagram
 
 models/mapobjects/washroom/bsink
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	ricochet
 	renderbump  -size 512 512 -aa 2 -trace 0.1 -colorMap models/mapobjects/washroom/bsink_local.tga models/mapobjects/washroom/bsink_hi.lwo
 
 	bumpmap 	models/mapobjects/washroom/bsink_local.tga
 	diffusemap	models/mapobjects/washroom/bsink.tga
-	specularmap	models/mapobjects/washroom/bsink_s.tga
+	rmaomap	models/mapobjects/washroom/bsink_rmao.png
 }
 
 
@@ -2285,14 +2422,16 @@ table camblinktable { { 0.2, 1 } }
 
 models/mapobjects/monitors/a_hangingmonitor
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	bumpmap		models/mapobjects/monitors/hangingmonitor_local.tga
 	diffusemap		models/mapobjects/monitors/a_hangingmonitor_d.tga
-	specularmap		models/mapobjects/monitors/a_hangingmonitor_s.tga
+	rmaomap		models/mapobjects/monitors/a_hangingmonitor_rmao.png
 }
 
 
 models/mapobjects/monitors/a_hangingmonitorpiece
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	twoSided
 	{
 		blend		diffusemap
@@ -2300,19 +2439,21 @@ models/mapobjects/monitors/a_hangingmonitorpiece
 		alphaTest	0.5
 	}	
 	bumpmap			models/mapobjects/monitors/hangingmonitorpiece_local.tga
-	specularmap		models/mapobjects/monitors/hangingmonitorpiece_s.tga
+	rmaomap		models/mapobjects/monitors/hangingmonitorpiece_rmao.png
 }
 
 models/mapobjects/monitors/a_hangingmonitor04
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	bumpmap		models/mapobjects/monitors/hangingmonitor_local.tga
 	diffusemap		models/mapobjects/monitors/a_hangingmonitor_d04.tga
-	specularmap		models/mapobjects/monitors/a_hangingmonitor_s04.tga
+	rmaomap		models/mapobjects/monitors/a_hangingmonitor_s04_rmao.png
 }
 
 
 models/mapobjects/monitors/a_hangingmonitorpiece04
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	twoSided
 	{
 		blend		diffusemap
@@ -2320,7 +2461,7 @@ models/mapobjects/monitors/a_hangingmonitorpiece04
 		alphaTest	0.5
 	}	
 	bumpmap			models/mapobjects/monitors/hangingmonitorpiece_local.tga
-	specularmap		models/mapobjects/monitors/a_hangingmonitorpiece_s04.tga
+	rmaomap		models/mapobjects/monitors/a_hangingmonitorpiece_s04_rmao.png
 }
 
 
@@ -2353,156 +2494,170 @@ models/mapobjects/matt_test/mattsimple
 
 models/mapobjects/signs/marquee
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/signs/marquee/marquee_local.tga models/mapobjects/signs/marquee/marquee_hi.lwo
 
                 diffusemap	models/mapobjects/signs/marquee/marquee_d.tga
-		bumpmap		addnormals (models/mapobjects/signs/marquee/marquee_local.tga, heightmap (models/mapobjects/signs/marquee/marquee_bmp.tga, 3) )
-                specularmap	models/mapobjects/signs/marquee/marquee_s.tga
+		bumpmap		textures/_baked_bump/marquee_local_8a8adeb4.png
+                rmaomap	models/mapobjects/signs/marquee/marquee_rmao.png
 }
 
 models/mapobjects/signs/marqueerust
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/signs/marquee/marquee_local.tga models/mapobjects/signs/marquee/marquee_hi.lwo
 
                 diffusemap	models/mapobjects/signs/marquee/marqueerust_d.tga
-		bumpmap		addnormals (models/mapobjects/signs/marquee/marquee_local.tga, heightmap (models/mapobjects/signs/marquee/marquee_bmp.tga, 3) )
-                specularmap	models/mapobjects/signs/marquee/marqueerust_s.tga
+		bumpmap		textures/_baked_bump/marquee_local_8a8adeb4.png
+                rmaomap	models/mapobjects/signs/marquee/marqueerust_rmao.png
 }
 
 models/mapobjects/crane/clawcable
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/crane/clawcable_local.tga models/mapobjects/crane/clawcable_hi.lwo
 
                 diffusemap	models/mapobjects/crane/clawcable_d.tga
-		bumpmap		addnormals (models/mapobjects/crane/clawcable_local.tga, heightmap (models/mapobjects/crane/clawcable_bmp.tga, 3) )
-                specularmap	models/mapobjects/crane/clawcable_s.tga
+		bumpmap		textures/_baked_bump/clawcable_local_ef40e78a.png
+                rmaomap	models/mapobjects/crane/clawcable_rmao.png
 }
 
 models/mapobjects/crane/clawfinger
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/crane/clawfinger_local.tga models/mapobjects/crane/clawfinger_hi.lwo
 
                 diffusemap	models/mapobjects/crane/clawfinger_d.tga
 		bumpmap		models/mapobjects/crane/clawfinger_local.tga
-                specularmap	models/mapobjects/crane/clawfinger_s.tga
+                rmaomap	models/mapobjects/crane/clawfinger_rmao.png
 }
 
 models/mapobjects/crane/clawbase
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/crane/clawbase_local.tga models/mapobjects/crane/clawbase_hi.lwo
 
                 diffusemap	models/mapobjects/crane/clawbase_d.tga
 		bumpmap		models/mapobjects/crane/clawbase_local.tga
-                specularmap	models/mapobjects/crane/clawbase_s.tga
+                rmaomap	models/mapobjects/crane/clawbase_rmao.png
 }
 
 models/mapobjects/recycle/groovetank/groovetank
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          
 	ricochet
 	renderbump  -size 512 512 -aa 2  models/mapobjects/recycle/groovetank/groovetank_local.tga models/mapobjects/recycle/groovetank/groovetank_hi.lwo
 
                 diffusemap	models/mapobjects/recycle/groovetank/groovetank_d.tga
 		bumpmap		models/mapobjects/recycle/groovetank/groovetank_local.tga
-                specularmap	models/mapobjects/recycle/groovetank/groovetank_s.tga
+                rmaomap	models/mapobjects/recycle/groovetank/groovetank_rmao.png
 }
 
 models/mapobjects/recycle/pipetank/pipetank
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     ricochet
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/recycle/pipetank/pipetank_local.tga models/mapobjects/recycle/pipetank/pipetank_hi.lwo
 
                 diffusemap	models/mapobjects/recycle/pipetank/pipetank_d.tga
-		bumpmap		addnormals (models/mapobjects/recycle/pipetank/pipetank_local.tga, heightmap (models/mapobjects/recycle/pipetank/pipetank_bmp.tga, 3) )
-                specularmap	models/mapobjects/recycle/pipetank/pipetank_s.tga
+		bumpmap		textures/_baked_bump/pipetank_local_c110e76c.png
+                rmaomap	models/mapobjects/recycle/pipetank/pipetank_rmao.png
 }
 
 models/mapobjects/recycle/pipetank/pipetank2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     ricochet
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/recycle/pipetank/pipetank_local.tga models/mapobjects/recycle/pipetank/pipetank_hi.lwo
 
                 diffusemap	models/mapobjects/recycle/pipetank/pipetank2.tga
-		bumpmap		addnormals (models/mapobjects/recycle/pipetank/pipetank_local.tga, heightmap (models/mapobjects/recycle/pipetank/pipetank_bmp.tga, 3) )
-                specularmap	models/mapobjects/recycle/pipetank/pipetank_s.tga
+		bumpmap		textures/_baked_bump/pipetank_local_c110e76c.png
+                rmaomap	models/mapobjects/recycle/pipetank/pipetank_rmao.png
 }
 
 models/mapobjects/recycle/pipetank/pipetank3
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     ricochet
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/recycle/pipetank/pipetank_local.tga models/mapobjects/recycle/pipetank/pipetank_hi.lwo
 
                 diffusemap	models/mapobjects/recycle/pipetank/pipetank3.tga
-		bumpmap		addnormals (models/mapobjects/recycle/pipetank/pipetank_local.tga, heightmap (models/mapobjects/recycle/pipetank/pipetank_bmp.tga, 3) )
-                specularmap	models/mapobjects/recycle/pipetank/pipetank_s.tga
+		bumpmap		textures/_baked_bump/pipetank_local_c110e76c.png
+                rmaomap	models/mapobjects/recycle/pipetank/pipetank_rmao.png
 }
 
 models/mapobjects/recycle/pump/pumparm
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          
 
 	renderbump  -size 512 512 -aa 2 -trace 0.01 models/mapobjects/recycle/pump/pumparm_local.tga models/mapobjects/recycle/pump/pumparm_hi.lwo
 
                 diffusemap	models/mapobjects/recycle/pump/pumparm_d.tga
-		bumpmap		addnormals (models/mapobjects/recycle/pump/pumparm_local.tga, heightmap (models/mapobjects/recycle/pump/pumparm_bmp.tga, 3) )
-                specularmap	models/mapobjects/recycle/pump/pumparm_s.tga
+		bumpmap		textures/_baked_bump/pumparm_local_ab19e6ef.png
+                rmaomap	models/mapobjects/recycle/pump/pumparm_rmao.png
 }
 
 models/mapobjects/recycle/pump/pumpnozzle
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          
 
 	renderbump  -size 256 256 -aa 2 models/mapobjects/recycle/pump/pumpnozzle_local.tga models/mapobjects/recycle/pump/pumpnozzle_hi.lwo
 
                 diffusemap	models/mapobjects/recycle/pump/pumpnozzle_d.tga
 		bumpmap		models/mapobjects/recycle/pump/pumpnozzle_local.tga
-                specularmap	models/mapobjects/recycle/pump/pumpnozzle_s.tga
+                rmaomap	models/mapobjects/recycle/pump/pumpnozzle_rmao.png
 }
 
 models/mapobjects/recycle/pump/pumpspinner
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          
 
 	renderbump  -size 512 512 -aa 2 models/mapobjects/recycle/pump/pumpspinner_local.tga models/mapobjects/recycle/pump/pumpspinner_hi.lwo
 
                 diffusemap	models/mapobjects/recycle/pump/pumpspinner_d.tga
-		bumpmap		addnormals (models/mapobjects/recycle/pump/pumpspinner_local.tga, heightmap (models/mapobjects/recycle/pump/pumpspinner_bmp.tga, 3) )
-                specularmap	models/mapobjects/recycle/pump/pumpspinner_s.tga
+		bumpmap		textures/_baked_bump/pumpspinner_local_b4e10ca2.png
+                rmaomap	models/mapobjects/recycle/pump/pumpspinner_rmao.png
 }
 
 models/mapobjects/recycle/pump/pumptumbler
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          
 
 	renderbump  -size 256 256 -aa 2 models/mapobjects/recycle/pump/pumptumbler_local.tga models/mapobjects/recycle/pump/pumptumbler_hi.lwo
 
                 diffusemap	models/mapobjects/recycle/pump/pumptumbler_d.tga
-		bumpmap		addnormals (models/mapobjects/recycle/pump/pumptumbler_local.tga, heightmap (models/mapobjects/recycle/pump/pumptumbler_bmp.tga, 3) )
-                specularmap	models/mapobjects/recycle/pump/pumptumbler_s.tga
+		bumpmap		textures/_baked_bump/pumptumbler_local_2425465b.png
+                rmaomap	models/mapobjects/recycle/pump/pumptumbler_rmao.png
 }
 
 models/mapobjects/recycle/whistletip/whistletip
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/recycle/whistletip/whistletip_local.tga models/mapobjects/recycle/whistletip/whistletip_hi.lwo
 
                 diffusemap	models/mapobjects/recycle/whistletip/whistletip_d.tga
-		bumpmap		addnormals (models/mapobjects/recycle/whistletip/whistletip_local.tga, heightmap (models/mapobjects/recycle/whistletip/whistletip_bmp.tga, 3) )
-                specularmap	models/mapobjects/recycle/whistletip/whistletip_s.tga
+		bumpmap		textures/_baked_bump/whistletip_local_90acb84e.png
+                rmaomap	models/mapobjects/recycle/whistletip/whistletip_rmao.png
 }
 
 models/mapobjects/tables/bunkbed/pillow
@@ -2529,195 +2684,213 @@ models/mapobjects/tables/bunkbed/blanket
 
 models/mapobjects/tables/bunkbed/mattress
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 256 256 -aa 2  models/mapobjects/tables/bunkbed/mattress_local.tga models/mapobjects/tables/bunkbed/mattress_hi.lwo
 
                 diffusemap	models/mapobjects/tables/bunkbed/mattress_d.tga
-		bumpmap		addnormals (models/mapobjects/tables/bunkbed/mattress_local.tga, heightmap (models/mapobjects/tables/bunkbed/mattress_bmp.tga, 3) )
-                specularmap	models/mapobjects/tables/bunkbed/mattress_s.tga
+		bumpmap		textures/_baked_bump/mattress_local_05fda768.png
+                rmaomap	models/mapobjects/tables/bunkbed/mattress_rmao.png
 }
 
 models/mapobjects/tables/bunkbed/bunkbed
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 256 256 -aa 2  models/mapobjects/tables/bunkbed/bunkbed_local.tga models/mapobjects/tables/bunkbed/bunkbed_hi.lwo
 
                 diffusemap	models/mapobjects/tables/bunkbed/bunkbed_d.tga
-		bumpmap		addnormals (models/mapobjects/tables/bunkbed/bunkbed_local.tga, heightmap (models/mapobjects/tables/bunkbed/bunkbed_bmp.tga, 3) )
-                specularmap	models/mapobjects/tables/bunkbed/bunkbed_s.tga
+		bumpmap		textures/_baked_bump/bunkbed_local_21a5efb8.png
+                rmaomap	models/mapobjects/tables/bunkbed/bunkbed_rmao.png
 }
 
 models/mapobjects/tables/cot/cot
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 256 256 -aa 2  models/mapobjects/tables/cot/cot_local.tga models/mapobjects/tables/cot/cot_hi.lwo
 
                 diffusemap	models/mapobjects/tables/cot/cot_d.tga
-		bumpmap		addnormals (models/mapobjects/tables/cot/cot_local.tga, heightmap (models/mapobjects/tables/cot/cot_bmp.tga, 3) )
-                specularmap	models/mapobjects/tables/cot/cot_s.tga
+		bumpmap		textures/_baked_bump/cot_local_d522485a.png
+                rmaomap	models/mapobjects/tables/cot/cot_rmao.png
 }
 
 
 models/mapobjects/recycle/spintank/spintank
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/recycle/spintank/spintank_local.tga models/mapobjects/recycle/spintank/spintank_hi.lwo
 
                 diffusemap	models/mapobjects/recycle/spintank/spintank_d.tga
-		bumpmap		addnormals (models/mapobjects/recycle/spintank/spintank_local.tga, heightmap (models/mapobjects/recycle/spintank/spintank_bmp.tga, 3) )
-                specularmap	models/mapobjects/recycle/spintank/spintank_s.tga
+		bumpmap		textures/_baked_bump/spintank_local_2cfe8a32.png
+                rmaomap	models/mapobjects/recycle/spintank/spintank_rmao.png
 }
 
 models/mapobjects/recycle/goovent/goovent
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/recycle/goovent/goovent_local.tga models/mapobjects/recycle/goovent/goovent_hi.lwo
 
                 diffusemap	models/mapobjects/recycle/goovent/goovent_d.tga
-		bumpmap		addnormals (models/mapobjects/recycle/goovent/goovent_local.tga, heightmap (models/mapobjects/recycle/goovent/goovent_bmp.tga, 3) )
-                specularmap	models/mapobjects/recycle/goovent/goovent_s.tga
+		bumpmap		textures/_baked_bump/goovent_local_31e12498.png
+                rmaomap	models/mapobjects/recycle/goovent/goovent_rmao.png
 }
 
 models/mapobjects/utility/inhaler/inhaler
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 	ricochet
 	renderbump  -size 512 512 -aa 2  models/mapobjects/utility/inhaler/inhaler_local.tga models/mapobjects/utility/inhaler/inhaler_hi.lwo
 
                 diffusemap	models/mapobjects/utility/inhaler/inhaler_d.tga
 		bumpmap		models/mapobjects/utility/inhaler/inhaler_local.tga
-                specularmap	models/mapobjects/utility/inhaler/inhaler_s.tga
+                rmaomap	models/mapobjects/utility/inhaler/inhaler_rmao.png
 }
 
 models/mapobjects/utility/inhaler/inhaler_red
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 	ricochet
 	renderbump  -size 512 512 -aa 2  models/mapobjects/utility/inhaler/inhaler_local.tga models/mapobjects/utility/inhaler/inhaler_hi.lwo
 
                 diffusemap	models/mapobjects/utility/inhaler/inhaler_red_d.tga
 		bumpmap		models/mapobjects/utility/inhaler/inhaler_local.tga
-                specularmap	models/mapobjects/utility/inhaler/inhaler_s.tga
+                rmaomap	models/mapobjects/utility/inhaler/inhaler_rmao.png
 }
 
 models/mapobjects/utility/trapbra/trapbra
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
 	renderbump  -size 32 32 -aa 0  models/mapobjects/utility/trapbra/trapbra_local.tga models/mapobjects/utility/trapbra/trapbra_hi.lwo
 
                 diffusemap	models/mapobjects/utility/trapbra/trapbra_d.tga
 		bumpmap		models/mapobjects/utility/trapbra/trapbra_local.tga
-                specularmap	models/mapobjects/utility/trapbra/trapbra_s.tga
+                rmaomap	models/mapobjects/utility/trapbra/trapbra_rmao.png
 }
 
 models/mapobjects/utility/tecknob1/tecknob1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
 	renderbump  -size 256 256 -aa 2  models/mapobjects/utility/tecknob1/tecknob1_local.tga models/mapobjects/utility/tecknob1/tecknob1_hi.lwo
 
                 diffusemap	models/mapobjects/utility/tecknob1/tecknob1_d.tga
 		bumpmap		models/mapobjects/utility/tecknob1/tecknob1_local.tga
-                specularmap	models/mapobjects/utility/tecknob1/tecknob1_s.tga
+                rmaomap	models/mapobjects/utility/tecknob1/tecknob1_rmao.png
 }
 
 models/mapobjects/utility/tecknob1/tecknob1yel
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
 	renderbump  -size 256 256 -aa 2  models/mapobjects/utility/tecknob1/tecknob1_local.tga models/mapobjects/utility/tecknob1/tecknob1_hi.lwo
 
                 diffusemap	models/mapobjects/utility/tecknob1/tecknob1yel_d.tga
 		bumpmap		models/mapobjects/utility/tecknob1/tecknob1_local.tga
-                specularmap	models/mapobjects/utility/tecknob1/tecknob1_s.tga
+                rmaomap	models/mapobjects/utility/tecknob1/tecknob1_rmao.png
 }
 
 models/mapobjects/utility/tecknob2/tecknob2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
 	renderbump  -size 256 256 -aa 2  models/mapobjects/utility/tecknob2/tecknob2_local.tga models/mapobjects/utility/tecknob2/tecknob2_hi.lwo
 
                 diffusemap	models/mapobjects/utility/tecknob2/tecknob2_d.tga
 		bumpmap		models/mapobjects/utility/tecknob2/tecknob2_local.tga
-                specularmap	models/mapobjects/utility/tecknob2/tecknob2_s.tga
+                rmaomap	models/mapobjects/utility/tecknob2/tecknob2_rmao.png
 }
 
 models/mapobjects/utility/tecknob2/tecknob2dirt
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
 	renderbump  -size 256 256 -aa 2  models/mapobjects/utility/tecknob2/tecknob2_local.tga models/mapobjects/utility/tecknob2/tecknob2_hi.lwo
 
                 diffusemap	models/mapobjects/utility/tecknob2/tecknob2dirt_d.tga
 		bumpmap		models/mapobjects/utility/tecknob2/tecknob2_local.tga
-                specularmap	models/mapobjects/utility/tecknob2/tecknob2dirt_s.tga
+                rmaomap	models/mapobjects/utility/tecknob2/tecknob2dirt_rmao.png
 }
 
 models/mapobjects/utility/tecknob3/tecknob3
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
 	renderbump  -size 256 256 -aa 2  models/mapobjects/utility/tecknob3/tecknob3_local.tga models/mapobjects/utility/tecknob3/tecknob3_hi.lwo
 
                 diffusemap	models/mapobjects/utility/tecknob3/tecknob3_d.tga
 		bumpmap		models/mapobjects/utility/tecknob3/tecknob3_local.tga
-                specularmap	models/mapobjects/utility/tecknob3/tecknob3_s.tga
+                rmaomap	models/mapobjects/utility/tecknob3/tecknob3_rmao.png
 }
 
 models/mapobjects/guiobjects/techdrpanel1/techdrpanel1
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          
 	renderbump  -size 256 256 -aa 2  models/mapobjects/guiobjects/techdrpanel1/techdrpanel1_local.tga models/mapobjects/guiobjects/techdrpanel1/techdrpanel1_hi.lwo
         diffusemap	models/mapobjects/guiobjects/techdrpanel1/techdrpanel1_d.tga
-        bumpmap 	addnormals (models/mapobjects/guiobjects/techdrpanel1/techdrpanel1_local.tga, heightmap (models/mapobjects/guiobjects/techdrpanel1/techdrpanel1_bmp.tga, 3) )
-        specularmap	models/mapobjects/guiobjects/techdrpanel1/techdrpanel1_s.tga
+        bumpmap 	textures/_baked_bump/techdrpanel1_local_bb7da06b.png
+        rmaomap	models/mapobjects/guiobjects/techdrpanel1/techdrpanel1_rmao.png
 }
 
 models/mapobjects/guiobjects/techdrpanel1/techdrpanel1rust
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          
 	renderbump  -size 256 256 -aa 2  models/mapobjects/guiobjects/techdrpanel1/techdrpanel1_local.tga models/mapobjects/guiobjects/techdrpanel1/techdrpanel1_hi.lwo
         diffusemap	models/mapobjects/guiobjects/techdrpanel1/techdrpanel1rust_d.tga
-        bumpmap 	addnormals (models/mapobjects/guiobjects/techdrpanel1/techdrpanel1_local.tga, heightmap (models/mapobjects/guiobjects/techdrpanel1/techdrpanel1_bmp.tga, 3) )
-        specularmap	models/mapobjects/guiobjects/techdrpanel1/techdrpanel1_s.tga
+        bumpmap 	textures/_baked_bump/techdrpanel1_local_bb7da06b.png
+        rmaomap	models/mapobjects/guiobjects/techdrpanel1/techdrpanel1_rmao.png
 }
 
 models/mapobjects/guiobjects/recconpanel1/recconpanel1
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/guiobjects/recconpanel1/recconpanel1_local.tga models/mapobjects/guiobjects/recconpanel1/recconpanel1_hi.lwo
         diffusemap	models/mapobjects/guiobjects/recconpanel1/recconpanel1_d.tga
-        bumpmap 	addnormals (models/mapobjects/guiobjects/recconpanel1/recconpanel1_local.tga, heightmap (models/mapobjects/guiobjects/recconpanel1/recconpanel1_bmp.tga, 3) )
-        specularmap	models/mapobjects/guiobjects/recconpanel1/recconpanel1_s.tga
+        bumpmap 	textures/_baked_bump/recconpanel1_local_3cb7d6c3.png
+        rmaomap	models/mapobjects/guiobjects/recconpanel1/recconpanel1_rmao.png
 }
 
 models/mapobjects/guiobjects/recconpanel1/recconpanel1alpha
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/guiobjects/recconpanel1/recconpanel1_local.tga models/mapobjects/guiobjects/recconpanel1/recconpanel1_hi.lwo
         diffusemap	models/mapobjects/guiobjects/recconpanel1/recconpanel1alpha_d.tga
         bumpmap 	models/mapobjects/guiobjects/recconpanel1/recconpanel1_local.tga
-        specularmap	models/mapobjects/guiobjects/recconpanel1/recconpanel1alpha_s.tga
+        rmaomap	models/mapobjects/guiobjects/recconpanel1/recconpanel1alpha_rmao.png
 }
 
 models/mapobjects/doors/cavedoor1/cavedoor1frm
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/doors/cavedoor1/cavedoor1frm_local.tga models/mapobjects/doors/cavedoor1/cavedoor1frm_hi.lwo
 
                 diffusemap	models/mapobjects/doors/cavedoor1/cavedoor1frm_d.tga
 		bumpmap		models/mapobjects/doors/cavedoor1/cavedoor1frm_local.tga
-                specularmap	models/mapobjects/doors/cavedoor1/cavedoor1frm_s.tga
+                rmaomap	models/mapobjects/doors/cavedoor1/cavedoor1frm_rmao.png
        {
 		blend 	add
 		map		models/mapobjects/doors/cavedoor1/cavedoor1frm_add.tga
@@ -2743,13 +2916,14 @@ models/mapobjects/doors/cavedoor1/a_cavedoor1frm_d01
 
 models/mapobjects/doors/cavedoor1/a_cavedoor1frm_d02
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/doors/cavedoor1/a_cavedoor1frm_local.tga models/mapobjects/doors/cavedoor1/cavedoor1frm_hi.lwo
 
                 diffusemap	models/mapobjects/doors/cavedoor1/a_cavedoor1frm_d02.tga
-		bumpmap		addnormals (models/mapobjects/doors/cavedoor1/a_cavedoor1frm_local.tga, heightmap (models/mapobjects/doors/cavedoor1/a_cavedoor1frm_b02.tga, 1) )
-                specularmap	models/mapobjects/doors/cavedoor1/a_cavedoor1frm_s02.tga
+		bumpmap		textures/_baked_bump/a_cavedoor1frm_local_a4fffa72.png
+                rmaomap	models/mapobjects/doors/cavedoor1/a_cavedoor1frm_s02_rmao.png
        {
 		blend 	add
 		map		models/mapobjects/doors/cavedoor1/a_cavedoor1frm_add.tga
@@ -2778,69 +2952,75 @@ models/mapobjects/doors/cavedoor1/a_cavedoor1frm_d03
 
 models/mapobjects/doors/cavedoor1/cavedoor1up
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/doors/cavedoor1/cavedoor1up_local.tga models/mapobjects/doors/cavedoor1/cavedoor1up_hi.lwo
 
                 diffusemap	models/mapobjects/doors/cavedoor1/cavedoor1up_d.tga
-		bumpmap 	addnormals (models/mapobjects/doors/cavedoor1/cavedoor1up_local.tga, heightmap (models/mapobjects/doors/cavedoor1/cavedoor1up_bmp.tga, 3) )
-                specularmap	models/mapobjects/doors/cavedoor1/cavedoor1up_s.tga
+		bumpmap 	textures/_baked_bump/cavedoor1up_local_303086f1.png
+                rmaomap	models/mapobjects/doors/cavedoor1/cavedoor1up_rmao.png
 }
 
 models/mapobjects/doors/cavedoor1/a_cavedoor1up_org01_d
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/doors/cavedoor1/cavedoor1up_local.tga models/mapobjects/doors/cavedoor1/cavedoor1up_hi.lwo
 
                 diffusemap	models/mapobjects/doors/cavedoor1/a_cavedoor1up_org01_d.tga
-		bumpmap 	addnormals (models/mapobjects/doors/cavedoor1/cavedoor1up_local.tga, heightmap (models/mapobjects/doors/cavedoor1/cavedoor1up_bmp.tga, 3) )
-                specularmap	models/mapobjects/doors/cavedoor1/cavedoor1up_s.tga
+		bumpmap 	textures/_baked_bump/cavedoor1up_local_303086f1.png
+                rmaomap	models/mapobjects/doors/cavedoor1/cavedoor1up_rmao.png
 }
 
 
 models/mapobjects/doors/cavedoor1/cavedoor1dn
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/doors/cavedoor1/cavedoor1dn_local.tga models/mapobjects/doors/cavedoor1/cavedoor1dn_hi.lwo
 
                 diffusemap	models/mapobjects/doors/cavedoor1/cavedoor1dn_d.tga
-		bumpmap 	addnormals (models/mapobjects/doors/cavedoor1/cavedoor1dn_local.tga, heightmap (models/mapobjects/doors/cavedoor1/cavedoor1dn_bmp.tga, 3) )
-                specularmap	models/mapobjects/doors/cavedoor1/cavedoor1dn_s.tga
+		bumpmap 	textures/_baked_bump/cavedoor1dn_local_289ce106.png
+                rmaomap	models/mapobjects/doors/cavedoor1/cavedoor1dn_rmao.png
 }
 
 models/mapobjects/doors/cavedoor1/a_cavedoor1dn_org01_d
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/doors/cavedoor1/cavedoor1dn_local.tga models/mapobjects/doors/cavedoor1/cavedoor1dn_hi.lwo
 
                 diffusemap	models/mapobjects/doors/cavedoor1/a_cavedoor1dn_org01_d.tga
-		    bumpmap 	addnormals (models/mapobjects/doors/cavedoor1/cavedoor1dn_local.tga, heightmap (models/mapobjects/doors/cavedoor1/cavedoor1dn_bmp.tga, 3) )
-                specularmap	models/mapobjects/doors/cavedoor1/cavedoor1dn_s.tga
+		    bumpmap 	textures/_baked_bump/cavedoor1dn_local_289ce106.png
+                rmaomap	models/mapobjects/doors/cavedoor1/cavedoor1dn_rmao.png
 }
 
 
 models/mapobjects/doors/hazdoor1/hazdoor1frm
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/doors/hazdoor1/hazdoor1frm_local.tga models/mapobjects/doors/hazdoor1/hazdoor1frm_hi.lwo
 
                 diffusemap	models/mapobjects/doors/hazdoor1/hazdoor1frm_d.tga
 		bumpmap		models/mapobjects/doors/hazdoor1/hazdoor1frm_local.tga
-                specularmap	models/mapobjects/doors/hazdoor1/hazdoor1frm_s.tga
+                rmaomap	models/mapobjects/doors/hazdoor1/hazdoor1frm_rmao.png
 }
 
 models/mapobjects/doors/recycledoor2/recycledoor2frm
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 	renderbump  -size 512 512 -aa 2  models/mapobjects/doors/recycledoor2/recycledoor2_local.tga models/mapobjects/doors/recycledoor2/recycledoor2_hi.lwo
 
                 diffusemap	models/mapobjects/doors/recycledoor2/recycledoor2frm_d.tga
-		bumpmap		addnormals (models/mapobjects/doors/recycledoor2/recycledoor2frm_local.tga, heightmap (models/mapobjects/doors/recycledoor2/recycledoor2frm_bmp.tga, 3) )
-                specularmap	models/mapobjects/doors/recycledoor2/recycledoor2frm_s.tga
+		bumpmap		textures/_baked_bump/recycledoor2frm_local_a479681a.png
+                rmaomap	models/mapobjects/doors/recycledoor2/recycledoor2frm_rmao.png
 }
 
 models/mapobjects/doors/cavedoor2/cavedoor2win
@@ -2856,69 +3036,75 @@ models/mapobjects/doors/cavedoor2/cavedoor2win
 
 models/mapobjects/doors/cavedoor2/cavedoor2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/doors/cavedoor2/cavedoor2_local.tga models/mapobjects/doors/cavedoor2/cavedoor2_hi.lwo
 
                 diffusemap	models/mapobjects/doors/cavedoor2/cavedoor2_d.tga
-		bumpmap 	addnormals (models/mapobjects/doors/cavedoor2/cavedoor2_local.tga, heightmap (models/mapobjects/doors/cavedoor2/cavedoor2_bmp.tga, 3) )
-                specularmap	models/mapobjects/doors/cavedoor2/cavedoor2_s.tga
+		bumpmap 	textures/_baked_bump/cavedoor2_local_58f5a69c.png
+                rmaomap	models/mapobjects/doors/cavedoor2/cavedoor2_rmao.png
 }
 
 models/mapobjects/doors/cavedoor2/a_cavedoor2_org01_d
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/doors/cavedoor2/cavedoor2_local.tga models/mapobjects/doors/cavedoor2/cavedoor2_hi.lwo
 
                 diffusemap	models/mapobjects/doors/cavedoor2/a_cavedoor2_org01_d.tga
-		bumpmap 	addnormals (models/mapobjects/doors/cavedoor2/cavedoor2_local.tga, heightmap (models/mapobjects/doors/cavedoor2/cavedoor2_bmp.tga, 3) )
-                specularmap	models/mapobjects/doors/cavedoor2/a_cavedoor2_org01_s.tga
+		bumpmap 	textures/_baked_bump/cavedoor2_local_58f5a69c.png
+                rmaomap	models/mapobjects/doors/cavedoor2/a_cavedoor2_org01_rmao.png
 }
 
 
 models/mapobjects/doors/recycledoor2/recycdoor2lf
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/doors/hazdoor1/hazdoor1lf_local.tga models/mapobjects/doors/hazdoor1/hazdoor1lf_hi.lwo
 
                 diffusemap	models/mapobjects/doors/recycledoor2/recycdoor2lf_d.tga
 		bumpmap		models/mapobjects/doors/hazdoor1/hazdoor1lf_local.tga
-                specularmap	models/mapobjects/doors/hazdoor1/hazdoor1lf_s.tga
+                rmaomap	models/mapobjects/doors/hazdoor1/hazdoor1lf_rmao.png
 }
 
 models/mapobjects/doors/recycledoor2/recycdoor2rt
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/doors/hazdoor1/hazdoor1lf_local.tga models/mapobjects/doors/hazdoor1/hazdoor1lf_hi.lwo
 
                 diffusemap	models/mapobjects/doors/recycledoor2/recycdoor2rt_d.tga
-		bumpmap		addnormals (models/mapobjects/doors/hazdoor1/hazdoor1rt_local.tga, heightmap (models/mapobjects/doors/hazdoor1/hazdoor1rt_bmp.tga, 3) )
-                specularmap	models/mapobjects/doors/hazdoor1/hazdoor1rt_s.tga
+		bumpmap		textures/_baked_bump/hazdoor1rt_local_c9faf860.png
+                rmaomap	models/mapobjects/doors/hazdoor1/hazdoor1rt_rmao.png
 }
 
 models/mapobjects/doors/hazdoor1/hazdoor1lf
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/doors/hazdoor1/hazdoor1lf_local.tga models/mapobjects/doors/hazdoor1/hazdoor1lf_hi.lwo
 
                 diffusemap	models/mapobjects/doors/hazdoor1/hazdoor1lf_d.tga
 		bumpmap		models/mapobjects/doors/hazdoor1/hazdoor1lf_local.tga
-                specularmap	models/mapobjects/doors/hazdoor1/hazdoor1lf_s.tga
+                rmaomap	models/mapobjects/doors/hazdoor1/hazdoor1lf_rmao.png
 }
 
 models/mapobjects/doors/hazdoor1/hazdoor1rt
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2  models/mapobjects/doors/hazdoor1/hazdoor1rt_local.tga models/mapobjects/doors/hazdoor1/hazdoor1rt_hi.lwo
 
                 diffusemap	models/mapobjects/doors/hazdoor1/hazdoor1rt_d.tga
-		bumpmap		addnormals (models/mapobjects/doors/hazdoor1/hazdoor1rt_local.tga, heightmap (models/mapobjects/doors/hazdoor1/hazdoor1rt_bmp.tga, 3) )
-                specularmap	models/mapobjects/doors/hazdoor1/hazdoor1rt_s.tga
+		bumpmap		textures/_baked_bump/hazdoor1rt_local_c9faf860.png
+                rmaomap	models/mapobjects/doors/hazdoor1/hazdoor1rt_rmao.png
 }
 
 models/mapobjects/doors/techdoor1/techdframe1
@@ -2943,57 +3129,63 @@ models/mapobjects/doors/techdoor1/techdframe1_red
 
 models/mapobjects/doors/techdoor2/techdr2frame
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          
 	renderbump  -size 512 512 -trace 0.1 -aa 2 models/mapobjects/doors/techdoor2/techdr2frame_local.tga models/mapobjects/doors/techdoor2/techdr2frame_hi.lwo
 
                 diffusemap	models/mapobjects/doors/techdoor2/techdr2frame_d.tga
 		bumpmap		models/mapobjects/doors/techdoor2/techdr2frame_local.tga
-                specularmap	models/mapobjects/doors/techdoor2/techdr2frame_s.tga
+                rmaomap	models/mapobjects/doors/techdoor2/techdr2frame_rmao.png
 }
 
 models/mapobjects/doors/techdoor2/techdr2frame_grease
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          
 	renderbump  -size 512 512 -trace 0.1 -aa 2 models/mapobjects/doors/techdoor2/techdr2frame_local.tga models/mapobjects/doors/techdoor2/techdr2frame_hi.lwo
 
                 diffusemap	models/mapobjects/doors/techdoor2/techdr2frame_grease_d.tga
 		bumpmap		models/mapobjects/doors/techdoor2/techdr2frame_local.tga
-                specularmap	models/mapobjects/doors/techdoor2/techdr2frame_grease_s.tga
+                rmaomap	models/mapobjects/doors/techdoor2/techdr2frame_grease_rmao.png
 }
 
 
 models/mapobjects/doors/techdoor2/techdr2frame_red
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          
 	renderbump  -size 512 512 -trace 0.1 -aa 2 models/mapobjects/doors/techdoor2/techdr2frame_local.tga models/mapobjects/doors/techdoor2/techdr2frame_hi.lwo
 
                 diffusemap	models/mapobjects/doors/techdoor2/techdr2frame_red_d.tga
 		bumpmap		models/mapobjects/doors/techdoor2/techdr2frame_local.tga
-                specularmap	models/mapobjects/doors/techdoor2/techdr2frame_s.tga
+                rmaomap	models/mapobjects/doors/techdoor2/techdr2frame_rmao.png
 }
 
 models/mapobjects/doors/techdoor2/techdr2frame_mcu
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          
 	renderbump  -size 512 512 -trace 0.1 -aa 2 models/mapobjects/doors/techdoor2/techdr2frame_local.tga models/mapobjects/doors/techdoor2/techdr2frame_hi.lwo
 
                 diffusemap	models/mapobjects/doors/techdoor2/techdr2frame_mcu_d.tga
 		bumpmap		models/mapobjects/doors/techdoor2/techdr2frame_local.tga
-                specularmap	models/mapobjects/doors/techdoor2/techdr2frame_cop_s.tga
+                rmaomap	models/mapobjects/doors/techdoor2/techdr2frame_cop_rmao.png
 }
 
 models/mapobjects/doors/techdoor2/sotechdr2frame
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          
 	renderbump  -size 512 512 -trace 0.1 -aa 2 models/mapobjects/doors/techdoor2/techdr2frame_local.tga models/mapobjects/doors/techdoor2/techdr2frame_hi.lwo
 
                 diffusemap	models/mapobjects/doors/techdoor2/sotechdr2frame_d.tga
 		bumpmap		models/mapobjects/doors/techdoor2/techdr2frame_local.tga
-                specularmap	models/mapobjects/doors/techdoor2/sotechdr2frame_s.tga
+                rmaomap	models/mapobjects/doors/techdoor2/sotechdr2frame_rmao.png
 }
 
 models/mapobjects/doors/techdoor2/techdr2frame_cop
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	renderbump		-size 512 512 -trace 0.1 -aa 2 models/mapobjects/doors/techdoor2/techdr2frame_local.tga models/mapobjects/doors/techdoor2/techdr2frame_hi.lwo
 	{
 		blend		bumpmap			
@@ -3001,11 +3193,12 @@ models/mapobjects/doors/techdoor2/techdr2frame_cop
 		
 	}
 	diffusemap		models/mapobjects/doors/techdoor2/techdr2frame_cop_d.tga
-	specularmap		models/mapobjects/doors/techdoor2/techdr2frame_cop_s.tga
+	rmaomap		models/mapobjects/doors/techdoor2/techdr2frame_cop_rmao.png
 }
 
 models/mapobjects/doors/techdoor2/techdr2lft_cop
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	//using renderbump will only render the left half of door.  
 	renderbump		-size 512 512 -trace 0.1 models/mapobjects/doors/techdoor2/techdr2lft_local.tga models/mapobjects/doors/techdoor2/techdr2lft_hi.lwo
 	{
@@ -3014,59 +3207,63 @@ models/mapobjects/doors/techdoor2/techdr2lft_cop
 		
 	}
         diffusemap	models/mapobjects/doors/techdoor2/techdr2cb_cop_d.tga
-        specularmap	models/mapobjects/doors/techdoor2/techdr2cb_cop_s.tga
+        rmaomap	models/mapobjects/doors/techdoor2/techdr2cb_cop_rmao.png
 }
 
 models/mapobjects/doors/techdoor2/techdr2lft
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	//using renderbump will only render the left half of door.  
 	renderbump		-size 512 512 -trace 0.1 models/mapobjects/doors/techdoor2/techdr2lft_local.tga models/mapobjects/doors/techdoor2/techdr2lft_hi.lwo
 	{
 		blend		bumpmap
-        map			addnormals (models/mapobjects/doors/techdoor2/techdr2cb_local.tga, heightmap (models/mapobjects/doors/techdoor2/techdr2cb_bmp.tga, 3) )
+        map			textures/_baked_bump/techdr2cb_local_305e38a7.png
 		
 	}
         diffusemap	models/mapobjects/doors/techdoor2/techdr2cb_d.tga
-        specularmap	models/mapobjects/doors/techdoor2/techdr2cb_s.tga
+        rmaomap	models/mapobjects/doors/techdoor2/techdr2cb_rmao.png
 }
 
 models/mapobjects/doors/techdoor2/techdr2lft_red
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	//using renderbump will only render the left half of door.  
 	renderbump		-size 512 512 -trace 0.1 models/mapobjects/doors/techdoor2/techdr2lft_local.tga models/mapobjects/doors/techdoor2/techdr2lft_hi.lwo
 	{
 		blend		bumpmap
-        map			addnormals (models/mapobjects/doors/techdoor2/techdr2cb_local.tga, heightmap (models/mapobjects/doors/techdoor2/techdr2cb_bmp.tga, 3) )
+        map			textures/_baked_bump/techdr2cb_local_305e38a7.png
 		
 	}
         diffusemap	models/mapobjects/doors/techdoor2/techdr2cb_red_d.tga
-        specularmap	models/mapobjects/doors/techdoor2/techdr2cb_s.tga
+        rmaomap	models/mapobjects/doors/techdoor2/techdr2cb_rmao.png
 }
 
 models/mapobjects/doors/techdoor2/techdr2lft_reddirt
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	//using renderbump will only render the left half of door.  
 	renderbump		-size 512 512 -trace 0.1 models/mapobjects/doors/techdoor2/techdr2lft_local.tga models/mapobjects/doors/techdoor2/techdr2lft_hi.lwo
 	{
 		blend		bumpmap
-        map			addnormals (models/mapobjects/doors/techdoor2/techdr2cb_local.tga, heightmap (models/mapobjects/doors/techdoor2/techdr2cb_bmp.tga, 3) )
+        map			textures/_baked_bump/techdr2cb_local_305e38a7.png
 		
 	}
         diffusemap	models/mapobjects/doors/techdoor2/techdr2cb_reddirt_d.tga
-        specularmap	models/mapobjects/doors/techdoor2/techdr2cb_s.tga
+        rmaomap	models/mapobjects/doors/techdoor2/techdr2cb_rmao.png
 }
 
 models/mapobjects/doors/techdoor2/techdr2lft_mcu
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	//using renderbump will only render the left half of door.  
 	renderbump		-size 512 512 -trace 0.1 models/mapobjects/doors/techdoor2/techdr2lft_local.tga models/mapobjects/doors/techdoor2/techdr2lft_hi.lwo
 	{
 		blend		bumpmap
-        map			addnormals (models/mapobjects/doors/techdoor2/techdr2cb_local.tga, heightmap (models/mapobjects/doors/techdoor2/techdr2cb_bmp.tga, 3) )
+        map			textures/_baked_bump/techdr2cb_local_305e38a7.png
 		
 	}
         diffusemap	models/mapobjects/doors/techdoor2/techdr2lft_mcu_d.tga
-        specularmap	models/mapobjects/doors/techdoor2/techdr2cb_cop_s.tga
+        rmaomap	models/mapobjects/doors/techdoor2/techdr2cb_cop_rmao.png
 }
 
 models/mapobjects/doors/techdoor2/sotechdr2lft
@@ -3084,43 +3281,48 @@ models/mapobjects/doors/techdoor2/sotechdr2lft
 
 models/mapobjects/doors/techdoor1/techdr1frame
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         	renderbump  -size 512 512 -trace 0.1 -aa 2  models/mapobjects/doors/techdoor1/techdr1frame_local.tga models/mapobjects/doors/techdoor1/techdr1frame_hi.lwo
 
                 diffusemap	models/mapobjects/doors/techdoor1/techdr1frame_d.tga
 		bumpmap		models/mapobjects/doors/techdoor1/techdr1frame_local.tga
-                specularmap	models/mapobjects/doors/techdoor1/techdr1frame_s.tga
+                rmaomap	models/mapobjects/doors/techdoor1/techdr1frame_rmao.png
 }
 
 
 models/mapobjects/doors/techdoor1/techdr1frame_red
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         	renderbump  -size 512 512 -trace 0.1 -aa 2  models/mapobjects/doors/techdoor1/techdr1frame_local.tga models/mapobjects/doors/techdoor1/techdr1frame_hi.lwo
 
                 diffusemap	models/mapobjects/doors/techdoor1/techdr1frame_red_d.tga
 		bumpmap		models/mapobjects/doors/techdoor1/techdr1frame_local.tga
-                specularmap	models/mapobjects/doors/techdoor1/techdr1frame_s.tga
+                rmaomap	models/mapobjects/doors/techdoor1/techdr1frame_rmao.png
 }
 
 models/mapobjects/doors/techdoor1/techdr1frame_mcu
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         	renderbump  -size 512 512 -trace 0.1 -aa 2  models/mapobjects/doors/techdoor1/techdr1frame_local.tga models/mapobjects/doors/techdoor1/techdr1frame_hi.lwo
 
                 diffusemap	models/mapobjects/doors/techdoor1/techdr1frame_mcu_d.tga
 		bumpmap		models/mapobjects/doors/techdoor1/techdr1frame_local.tga
-                specularmap	models/mapobjects/doors/techdoor1/techdr1frame_cop_s.tga
+                rmaomap	models/mapobjects/doors/techdoor1/techdr1frame_cop_rmao.png
 }
 
 models/mapobjects/doors/techdoor1/sotechdr1frame
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         	renderbump  -size 512 512 -trace 0.1 -aa 2  models/mapobjects/doors/techdoor1/techdr1frame_local.tga models/mapobjects/doors/techdoor1/techdr1frame_hi.lwo
 
                 diffusemap	models/mapobjects/doors/techdoor1/sotechdr1frame_d.tga
 		bumpmap		models/mapobjects/doors/techdoor1/techdr1frame_local.tga
-                specularmap	models/mapobjects/doors/techdoor1/sotechdr1frame_s.tga
+                rmaomap	models/mapobjects/doors/techdoor1/sotechdr1frame_rmao.png
 }
 
 models/mapobjects/doors/techdoor1/techdr1frame_cop
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     renderbump		-size 512 512 -trace 0.1 -aa 2  models/mapobjects/doors/techdoor1/techdr1frame_local.tga models/mapobjects/doors/techdoor1/techdr1frame_hi.lwo
 	{
 		blend		bumpmap			
@@ -3128,71 +3330,79 @@ models/mapobjects/doors/techdoor1/techdr1frame_cop
 		
 	}
 		diffusemap		models/mapobjects/doors/techdoor1/techdr1frame_cop_d.tga
-		specularmap		models/mapobjects/doors/techdoor1/techdr1frame_cop_s.tga
+		rmaomap		models/mapobjects/doors/techdoor1/techdr1frame_cop_rmao.png
 }
 
 models/mapobjects/doors/techdoor1/techdr1lft
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         	renderbump  -size 256 256 -trace 0.1 -aa 1  models/mapobjects/doors/techdoor1/techdr1lft_local.tga models/mapobjects/doors/techdoor1/techdr1lft_hi.lwo
 
                 diffusemap	models/mapobjects/doors/techdoor1/techdr1lft_d.tga
 		bumpmap		models/mapobjects/doors/techdoor1/techdr1lft_local.tga
-                specularmap	models/mapobjects/doors/techdoor1/techdr1lft_s.tga
+                rmaomap	models/mapobjects/doors/techdoor1/techdr1lft_rmao.png
 }
 
 models/mapobjects/doors/techdoor1/sotechdr1lft
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         	renderbump  -size 256 256 -trace 0.1 -aa 1  models/mapobjects/doors/techdoor1/techdr1lft_local.tga models/mapobjects/doors/techdoor1/techdr1lft_hi.lwo
 
                 diffusemap	models/mapobjects/doors/techdoor1/sotechdr1lft_d.tga
 		bumpmap		models/mapobjects/doors/techdoor1/techdr1lft_local.tga
-                specularmap	models/mapobjects/doors/techdoor1/sotechdr1lft_s.tga
+                rmaomap	models/mapobjects/doors/techdoor1/sotechdr1lft_rmao.png
 }
 
 
 
 models/mapobjects/doors/techdoor1/techdr1lft_cop
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	renderbump  -size 256 256 -trace 0.1 -aa 1  models/mapobjects/doors/techdoor1/techdr1lft_local.tga models/mapobjects/doors/techdoor1/techdr1lft_hi.lwo
 	bumpmap		models/mapobjects/doors/techdoor1/techdr1lft_local.tga
 	diffusemap	models/mapobjects/doors/techdoor1/techdr1lft_cop_d.tga
-    	specularmap	models/mapobjects/doors/techdoor1/techdr1lft_cop_s.tga
+    	rmaomap	models/mapobjects/doors/techdoor1/techdr1lft_cop_rmao.png
 }
 
 models/mapobjects/doors/techdoor1/sotechdr1rt
-{       
+{
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
+       
  	       
 		renderbump  -size 512 512 -trace 0.08 -aa 1 models/mapobjects/doors/techdoor1/techdr1rt_local.tga models/mapobjects/doors/techdoor1/techdr1rt_hi.lwo
 
                 diffusemap	models/mapobjects/doors/techdoor1/sotechdr1rt_d.tga
 	{
 		blend bumpmap
-                map		addnormals (models/mapobjects/doors/techdoor1/techdr1rt_local.tga, heightmap (models/mapobjects/doors/techdoor1/sotechdr1rt_bmp.tga, 3) )
+                map		textures/_baked_bump/techdr1rt_local_a20ea573.png
 		
 	}
-                specularmap	models/mapobjects/doors/techdoor1/sotechdr1rt_s.tga
+                rmaomap	models/mapobjects/doors/techdoor1/sotechdr1rt_rmao.png
 }
 
 
 
 models/mapobjects/doors/techdoor1/techdr1rt
-{       
+{
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
+       
  	       
 		renderbump  -size 512 512 -trace 0.08 -aa 1 models/mapobjects/doors/techdoor1/techdr1rt_local.tga models/mapobjects/doors/techdoor1/techdr1rt_hi.lwo
 
                 diffusemap	models/mapobjects/doors/techdoor1/techdr1rt_d.tga
 	{
 		blend bumpmap
-                map		addnormals (models/mapobjects/doors/techdoor1/techdr1rt_local.tga, heightmap (models/mapobjects/doors/techdoor1/techdr1rt_bmp.tga, 3) )
+                map		textures/_baked_bump/techdr1rt_local_53e46dd7.png
 		
 	}
-                specularmap	models/mapobjects/doors/techdoor1/techdr1rt_s.tga
+                rmaomap	models/mapobjects/doors/techdoor1/techdr1rt_rmao.png
 }
 
 
 
 models/mapobjects/doors/techdoor1/techdr1rt_cop
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	renderbump		-size 512 512 -trace 0.08 -aa 1 models/mapobjects/doors/techdoor1/techdr1rt_local.tga models/mapobjects/doors/techdoor1/techdr1rt_hi.lwo
 	{
 		blend		bumpmap
@@ -3200,11 +3410,12 @@ models/mapobjects/doors/techdoor1/techdr1rt_cop
 		
 	}
 	diffusemap		models/mapobjects/doors/techdoor1/techdr1rt_cop_d.tga
-	specularmap		models/mapobjects/doors/techdoor1/techdr1rt_cop_s.tga
+	rmaomap		models/mapobjects/doors/techdoor1/techdr1rt_cop_rmao.png
 }
 
 models/mapobjects/doors/techdoor1/techdr1rt_mcu
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	renderbump		-size 512 512 -trace 0.08 -aa 1 models/mapobjects/doors/techdoor1/techdr1rt_local.tga models/mapobjects/doors/techdoor1/techdr1rt_hi.lwo
 	{
 		blend		bumpmap
@@ -3212,65 +3423,70 @@ models/mapobjects/doors/techdoor1/techdr1rt_mcu
 		
 	}
 	diffusemap		models/mapobjects/doors/techdoor1/techdr1rt_mcu_d.tga
-	specularmap		models/mapobjects/doors/techdoor1/techdr1rt_cop_s.tga
+	rmaomap		models/mapobjects/doors/techdoor1/techdr1rt_cop_rmao.png
 }
 
 
 models/mapobjects/doors/techdoor1/techdr1rt_grn
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
                 
 		renderbump  -size 512 512 -trace 0.08 -aa 1 models/mapobjects/doors/techdoor1/techdr1rt_local.tga models/mapobjects/doors/techdoor1/techdr1rt_hi.lwo
 
                 diffusemap	models/mapobjects/doors/techdoor1/techdr1rt_grn_d.tga
 	{
 		blend bumpmap
-                map		addnormals (models/mapobjects/doors/techdoor1/techdr1rt_local.tga, heightmap (models/mapobjects/doors/techdoor1/techdr1rt_bmp.tga, 3) )
+                map		textures/_baked_bump/techdr1rt_local_53e46dd7.png
 		
 	}
-                specularmap	models/mapobjects/doors/techdoor1/techdr1rt_s.tga
+                rmaomap	models/mapobjects/doors/techdoor1/techdr1rt_rmao.png
 }
 
 models/mapobjects/doors/techdoor1/techdr1rt_red
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
                
 		renderbump  -size 512 512 -trace 0.08 -aa 1 models/mapobjects/doors/techdoor1/techdr1rt_local.tga models/mapobjects/doors/techdoor1/techdr1rt_hi.lwo
 
                 diffusemap	models/mapobjects/doors/techdoor1/techdr1rt_red_d.tga
 	{
 		blend bumpmap
-                map		addnormals (models/mapobjects/doors/techdoor1/techdr1rt_local.tga, heightmap (models/mapobjects/doors/techdoor1/techdr1rt_bmp.tga, 3) )
+                map		textures/_baked_bump/techdr1rt_local_53e46dd7.png
 		
 	}
-                specularmap	models/mapobjects/doors/techdoor1/techdr1rt_s.tga
+                rmaomap	models/mapobjects/doors/techdoor1/techdr1rt_rmao.png
 }
 
 models/mapobjects/doors/techdoor1/techdr1rt_blu
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         
         	renderbump  -size 512 512 -trace 0.08 -aa 1 models/mapobjects/doors/techdoor1/techdr1rt_local.tga models/mapobjects/doors/techdoor1/techdr1rt_hi.lwo
 
                 diffusemap	models/mapobjects/doors/techdoor1/techdr1rt_blu_d.tga
 	{
 		blend bumpmap
-                map		addnormals (models/mapobjects/doors/techdoor1/techdr1rt_local.tga, heightmap (models/mapobjects/doors/techdoor1/techdr1rt_bmp.tga, 3) )
+                map		textures/_baked_bump/techdr1rt_local_53e46dd7.png
 		
 	}
-                specularmap	models/mapobjects/doors/techdoor1/techdr1rt_s.tga
+                rmaomap	models/mapobjects/doors/techdoor1/techdr1rt_rmao.png
 }
 
 models/mapobjects/lab/electromic/electromic
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -trace 0.06 -aa 2  models/mapobjects/lab/electromic/electromic_local.tga models/mapobjects/lab/electromic/electromic_hi.lwo
 
                 diffusemap	models/mapobjects/lab/electromic/electromic_d.tga
 		bumpmap		models/mapobjects/lab/electromic/electromic_local.tga
-                specularmap	models/mapobjects/lab/electromic/electromic_s.tga
+                rmaomap	models/mapobjects/lab/electromic/electromic_rmao.png
 }
 
 models/mapobjects/lab/hydrocon/hydrocon
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
          ricochet
 
@@ -3279,14 +3495,15 @@ models/mapobjects/lab/hydrocon/hydrocon
                 diffusemap	models/mapobjects/lab/hydrocon/hydrocon_d.tga
 	{
 		blend bumpmap
-                map		addnormals (models/mapobjects/lab/hydrocon/hydrocon_local.tga, heightmap (models/mapobjects/lab/hydrocon/hydrocon_bmp.tga, 3) )
+                map		textures/_baked_bump/hydrocon_local_4877ca9a.png
 		
 	}
-                specularmap	models/mapobjects/lab/hydrocon/hydrocon_s.tga
+                rmaomap	models/mapobjects/lab/hydrocon/hydrocon_rmao.png
 }
 
 models/mapobjects/lab/hydrocon/hydroconplug
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
          ricochet
 
@@ -3295,14 +3512,15 @@ models/mapobjects/lab/hydrocon/hydroconplug
                 diffusemap	models/mapobjects/lab/hydrocon/hydroconplug_d.tga
 	{
 		blend bumpmap
-                map		addnormals (models/mapobjects/lab/hydrocon/hydroconplug_local.tga, heightmap (models/mapobjects/lab/hydrocon/hydroconplug_bmp.tga, 3) )
+                map		textures/_baked_bump/hydroconplug_local_c9248d5b.png
 		
 	}
-                specularmap	models/mapobjects/lab/hydrocon/hydroconplug_s.tga
+                rmaomap	models/mapobjects/lab/hydrocon/hydroconplug_rmao.png
 }
 
 models/mapobjects/lab/hydrocon/hydroconring
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
          ricochet
 
@@ -3314,34 +3532,37 @@ models/mapobjects/lab/hydrocon/hydroconring
                 map		models/mapobjects/lab/hydrocon/hydroconring_local.tga
 		
 	}
-                specularmap	models/mapobjects/lab/hydrocon/hydroconring_s.tga
+                rmaomap	models/mapobjects/lab/hydrocon/hydroconring_rmao.png
 }
 
 
 models/mapobjects/lab/destab/epdbell
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -aa 2 models/mapobjects/lab/destab/epdbell_local.tga models/mapobjects/lab/destab/epdbell_hi.lwo
 
                 diffusemap	models/mapobjects/lab/destab/epdbell_d.tga
-		bumpmap		addnormals (models/mapobjects/lab/destab/epdbell_local.tga, heightmap (models/mapobjects/lab/destab/epdbell_bmp.tga, 3) )
-                specularmap	models/mapobjects/lab/destab/epdbell_s.tga
+		bumpmap		textures/_baked_bump/epdbell_local_b7b842ef.png
+                rmaomap	models/mapobjects/lab/destab/epdbell_rmao.png
 }
 
 models/mapobjects/lab/destab/destabase
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -trace 0.1 -aa 2  models/mapobjects/lab/destab/destabase_local.tga models/mapobjects/lab/destab/destabase_hi.lwo
 
                 diffusemap	models/mapobjects/lab/destab/destabase_d.tga
 		bumpmap		models/mapobjects/lab/destab/destabase_local.tga
-                specularmap	models/mapobjects/lab/destab/destabase_s.tga
+                rmaomap	models/mapobjects/lab/destab/destabase_rmao.png
 }
 
 models/mapobjects/lab/destab/destabarrel
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -trace 0.1 -aa 2  models/mapobjects/lab/destab/destabarrel_local.tga models/mapobjects/lab/destab/destabarrel_hi.lwo
@@ -3352,33 +3573,36 @@ models/mapobjects/lab/destab/destabarrel
                 map		models/mapobjects/lab/destab/destabarrel_local.tga
 		
 	}
-                specularmap	models/mapobjects/lab/destab/destabarrel_s.tga
+                rmaomap	models/mapobjects/lab/destab/destabarrel_rmao.png
 }
 
 models/mapobjects/lab/destab/destabmain
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          noselfshadow
 
 	renderbump  -size 512 512 -trace 0.1 -aa 2  models/mapobjects/lab/destab/destabmain_local.tga models/mapobjects/lab/destab/destabmain_hi.lwo
 
                 diffusemap	models/mapobjects/lab/destab/destabmain_d.tga
-		bumpmap 	addnormals ( models/mapobjects/lab/destab/destabmain_local.tga, heightmap (models/mapobjects/lab/destab/destabmain_bmp.tga, 3) ) 
-                specularmap	models/mapobjects/lab/destab/destabmain_s.tga
+		bumpmap 	textures/_baked_bump/destabmain_local_07cc113a.png 
+                rmaomap	models/mapobjects/lab/destab/destabmain_rmao.png
 }
 
 models/mapobjects/lab/destab/shaftcap
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
          
 
 	renderbump  -size 512 512 -trace 0.08 -aa 2 models/mapobjects/lab/destab/shaftcap_local.tga models/mapobjects/lab/destab/shaftcap_hi.lwo
 
                 diffusemap	models/mapobjects/lab/destab/shaftcap_d.tga
-		bumpmap 	addnormals ( models/mapobjects/lab/destab/shaftcap_local.tga, heightmap (models/mapobjects/lab/destab/shaftcap_bmp.tga, 3) )  
-                specularmap	models/mapobjects/lab/destab/shaftcap_s.tga
+		bumpmap 	textures/_baked_bump/shaftcap_local_c41b8689.png  
+                rmaomap	models/mapobjects/lab/destab/shaftcap_rmao.png
 }
 
 models/mapobjects/utility/trihatch/trihatch
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
          ricochet
 
@@ -3386,7 +3610,7 @@ models/mapobjects/utility/trihatch/trihatch
            	
 		diffusemap	models/mapobjects/utility/trihatch/trihatch_d.tga
 		bumpmap		models/mapobjects/utility/trihatch/trihatch_local.tga
-                specularmap	models/mapobjects/utility/trihatch/trihatch_s.tga
+                rmaomap	models/mapobjects/utility/trihatch/trihatch_rmao.png
 }
 
 models/mapobjects/utility/trihatch/trihatch2
@@ -3402,33 +3626,36 @@ models/mapobjects/utility/trihatch/trihatch2
 
 models/mapobjects/utility/vent/vent
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
 	renderbump  -size 256 256 -trace 0.1 -aa 2  models/mapobjects/utility/vent/vent_local.tga models/mapobjects/utility/vent/vent_hi.lwo
 
                 diffusemap	models/mapobjects/utility/vent/vent_d.tga
 		bumpmap		models/mapobjects/utility/vent/vent_local.tga
-                specularmap	models/mapobjects/utility/vent/vent_s.tga
+                rmaomap	models/mapobjects/utility/vent/vent_rmao.png
 }
 
 models/mapobjects/utility/binplug/binplug_c
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 	ricochet
 	renderbump  -size 512 512 -trace 0.1 -aa 2  models/mapobjects/utility/binplug/binplug_c_local.tga models/mapobjects/utility/binplug/binplug_c_hi.lwo
         diffusemap   	models/mapobjects/utility/binplug/binplug_c_d.tga
 	bumpmap		models/mapobjects/utility/binplug/binplug_c_local.tga
-        specularmap	models/mapobjects/utility/binplug/binplug_c_s.tga
+        rmaomap	models/mapobjects/utility/binplug/binplug_c_rmao.png
 }
 
 models/mapobjects/utility/binplug/binplug_o
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 	ricochet
 	renderbump  -size 512 512 -trace 0.1 -aa 2  models/mapobjects/utility/binplug/binplug_o_local.tga models/mapobjects/utility/binplug/binplug_o_hi.lwo
         diffusemap   	models/mapobjects/utility/binplug/binplug_o_d.tga
 	bumpmap		models/mapobjects/utility/binplug/binplug_o_local.tga
-        specularmap	models/mapobjects/utility/binplug/binplug_o_s.tga
+        rmaomap	models/mapobjects/utility/binplug/binplug_o_rmao.png
 }
 
 models/mapobjects/lab/showerhead/showerhead
@@ -3444,86 +3671,94 @@ models/mapobjects/lab/showerhead/showerhead
 
 models/mapobjects/lab/tray/tray
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
 	renderbump  -size 128 128 -aa 2  models/mapobjects/lab/tray/tray_local.tga models/mapobjects/lab/tray/tray_hi.lwo
 
                 diffusemap	models/mapobjects/lab/tray/tray_d.tga
 		bumpmap		models/mapobjects/lab/tray/tray_local.tga
-                specularmap	models/mapobjects/lab/tray/tray_s.tga
+                rmaomap	models/mapobjects/lab/tray/tray_rmao.png
 }
 
 models/mapobjects/lab/roboarm1/roboarm1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
 	renderbump  -size 256 256 -aa 2  models/mapobjects/lab/roboarm1/roboarm1_local.tga models/mapobjects/lab/roboarm1/roboarm1_hi.lwo
 
                 diffusemap	models/mapobjects/lab/roboarm1/roboarm1_d.tga
 		bumpmap		models/mapobjects/lab/roboarm1/roboarm1_local.tga
-                specularmap	models/mapobjects/lab/roboarm1/roboarm1_s.tga
+                rmaomap	models/mapobjects/lab/roboarm1/roboarm1_rmao.png
 }
 
 
 models/mapobjects/lab/bottle1/bottle1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
 	renderbump  -size 128 128 -aa 2  models/mapobjects/lab/bottle1/bottle1_local.tga models/mapobjects/lab/bottle1/bottle1_hi.lwo
 
                 diffusemap	models/mapobjects/lab/bottle1/bottle1_d.tga
 		bumpmap		models/mapobjects/lab/bottle1/bottle1_local.tga
-                specularmap	models/mapobjects/lab/bottle1/bottle1_s.tga
+                rmaomap	models/mapobjects/lab/bottle1/bottle1_rmao.png
 }
 
 models/mapobjects/lab/plasticjar1/plasticjar1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 	plastic
 	renderbump  -size 128 128 -aa 2  models/mapobjects/lab/plasticjar1/plasticjar1_local.tga models/mapobjects/lab/plasticjar1/plasticjar1_hi.lwo
 
                 diffusemap	models/mapobjects/lab/plasticjar1/plasticjar1_d.tga
 		bumpmap		models/mapobjects/lab/plasticjar1/plasticjar1_local.tga
-                specularmap	models/mapobjects/lab/plasticjar1/plasticjar1_s.tga
+                rmaomap	models/mapobjects/lab/plasticjar1/plasticjar1_rmao.png
 }
 
 
 
 models/mapobjects/lab/plasticjar1/plasticjar1b
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 	plastic
 	renderbump  -size 128 128 -aa 2  models/mapobjects/lab/plasticjar1/plasticjar1_local.tga models/mapobjects/lab/plasticjar1/plasticjar1_hi.lwo
 
                 diffusemap	models/mapobjects/lab/plasticjar1/plasticjar1b_d.tga
 		bumpmap		models/mapobjects/lab/plasticjar1/plasticjar1_local.tga
-                specularmap	models/mapobjects/lab/plasticjar1/plasticjar1_s.tga
+                rmaomap	models/mapobjects/lab/plasticjar1/plasticjar1_rmao.png
 }
 
 models/mapobjects/lab/plasticjar1/plasticjar1g
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 	plastic
 	renderbump  -size 128 128 -aa 2  models/mapobjects/lab/plasticjar1/plasticjar1_local.tga models/mapobjects/lab/plasticjar1/plasticjar1_hi.lwo
 
                 diffusemap	models/mapobjects/lab/plasticjar1/plasticjar1g_d.tga
 		bumpmap		models/mapobjects/lab/plasticjar1/plasticjar1_local.tga
-                specularmap	models/mapobjects/lab/plasticjar1/plasticjar1_s.tga
+                rmaomap	models/mapobjects/lab/plasticjar1/plasticjar1_rmao.png
 }
 
 models/mapobjects/lab/plasticjar1/plasticjar1y
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 	plastic
 	renderbump  -size 128 128 -aa 2  models/mapobjects/lab/plasticjar1/plasticjar1_local.tga models/mapobjects/lab/plasticjar1/plasticjar1_hi.lwo
 
                 diffusemap	models/mapobjects/lab/plasticjar1/plasticjar1y_d.tga
 		bumpmap		models/mapobjects/lab/plasticjar1/plasticjar1_local.tga
-                specularmap	models/mapobjects/lab/plasticjar1/plasticjar1_s.tga
+                rmaomap	models/mapobjects/lab/plasticjar1/plasticjar1_rmao.png
 }
 
 models/mapobjects/lab/plasticjar2/plasticjar2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 	plastic
 	renderbump  -size 128 128 -aa 2  models/mapobjects/lab/plasticjar2/plasticjar2_local.tga models/mapobjects/lab/plasticjar2/plasticjar2_hi.lwo
@@ -3531,11 +3766,12 @@ models/mapobjects/lab/plasticjar2/plasticjar2
 
         	diffusemap	models/mapobjects/lab/plasticjar2/plasticjar2_d.tga
 		bumpmap		models/mapobjects/lab/plasticjar2/plasticjar2_local.tga
-                specularmap	models/mapobjects/lab/plasticjar2/plasticjar2_s.tga
+                rmaomap	models/mapobjects/lab/plasticjar2/plasticjar2_rmao.png
 }
 
 models/mapobjects/lab/plasticjar2/plasticjar2o
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 	plastic
 	renderbump  -size 128 128 -aa 2  models/mapobjects/lab/plasticjar2/plasticjar2_local.tga models/mapobjects/lab/plasticjar2/plasticjar2_hi.lwo
@@ -3543,11 +3779,12 @@ models/mapobjects/lab/plasticjar2/plasticjar2o
 
         	diffusemap	models/mapobjects/lab/plasticjar2/plasticjar2o_d.tga
 		bumpmap		models/mapobjects/lab/plasticjar2/plasticjar2_local.tga
-                specularmap	models/mapobjects/lab/plasticjar2/plasticjar2_s.tga
+                rmaomap	models/mapobjects/lab/plasticjar2/plasticjar2_rmao.png
 }
 
 models/mapobjects/lab/plasticjar2/plasticjar2b
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 	plastic
 	renderbump  -size 128 128 -aa 2  models/mapobjects/lab/plasticjar2/plasticjar2_local.tga models/mapobjects/lab/plasticjar2/plasticjar2_hi.lwo
@@ -3555,11 +3792,12 @@ models/mapobjects/lab/plasticjar2/plasticjar2b
 
         	diffusemap	models/mapobjects/lab/plasticjar2/plasticjar2b_d.tga
 		bumpmap		models/mapobjects/lab/plasticjar2/plasticjar2_local.tga
-                specularmap	models/mapobjects/lab/plasticjar2/plasticjar2_s.tga
+                rmaomap	models/mapobjects/lab/plasticjar2/plasticjar2_rmao.png
 }
 
 models/mapobjects/lab/plasticjar2/plasticjar2c
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 	plastic
 	renderbump  -size 128 128 -aa 2  models/mapobjects/lab/plasticjar2/plasticjar2_local.tga models/mapobjects/lab/plasticjar2/plasticjar2_hi.lwo
@@ -3567,11 +3805,12 @@ models/mapobjects/lab/plasticjar2/plasticjar2c
 
         	diffusemap	models/mapobjects/lab/plasticjar2/plasticjar2c_d.tga
 		bumpmap		models/mapobjects/lab/plasticjar2/plasticjar2_local.tga
-                specularmap	models/mapobjects/lab/plasticjar2/plasticjar2_s.tga
+                rmaomap	models/mapobjects/lab/plasticjar2/plasticjar2_rmao.png
 }
 
 models/mapobjects/lab/plasticjar2/plasticjar2w
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 	plastic
 	renderbump  -size 128 128 -aa 2  models/mapobjects/lab/plasticjar2/plasticjar2_local.tga models/mapobjects/lab/plasticjar2/plasticjar2_hi.lwo
@@ -3579,11 +3818,12 @@ models/mapobjects/lab/plasticjar2/plasticjar2w
 
         	diffusemap	models/mapobjects/lab/plasticjar2/plasticjar2w_d.tga
 		bumpmap		models/mapobjects/lab/plasticjar2/plasticjar2_local.tga
-                specularmap	models/mapobjects/lab/plasticjar2/plasticjar2_s.tga
+                rmaomap	models/mapobjects/lab/plasticjar2/plasticjar2_rmao.png
 }
 
 models/mapobjects/lab/plasticjar2/plasticjar2r
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 	plastic
 	renderbump  -size 128 128 -aa 2  models/mapobjects/lab/plasticjar2/plasticjar2_local.tga models/mapobjects/lab/plasticjar2/plasticjar2_hi.lwo
@@ -3591,51 +3831,55 @@ models/mapobjects/lab/plasticjar2/plasticjar2r
 
         	diffusemap	models/mapobjects/lab/plasticjar2/plasticjar2r_d.tga
 		bumpmap		models/mapobjects/lab/plasticjar2/plasticjar2_local.tga
-                specularmap	models/mapobjects/lab/plasticjar2/plasticjar2_s.tga
+                rmaomap	models/mapobjects/lab/plasticjar2/plasticjar2_rmao.png
 }
 
 models/mapobjects/lab/plasticbin/plasticbin
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 	plastic
 	renderbump  -size 128 128 -aa 2  models/mapobjects/lab/plasticbin/plasticbin_local.tga models/mapobjects/lab/plasticbin/plasticbin_hi.lwo
 
                 diffusemap	models/mapobjects/lab/plasticbin/plasticbin_d.tga
 		bumpmap		models/mapobjects/lab/plasticbin/plasticbin_local.tga
-                specularmap	models/mapobjects/lab/plasticbin/plasticbin_s.tga
+                rmaomap	models/mapobjects/lab/plasticbin/plasticbin_rmao.png
 }
 
 models/mapobjects/lab/plasticbinmini/plasticbinmini
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 	plastic
 	renderbump  -size 128 128 -aa 2  models/mapobjects/lab/plasticbinmini/plasticbinmini_local.tga models/mapobjects/lab/plasticbinmini/plasticbinmini_hi.lwo
 
         	diffusemap	models/mapobjects/lab/plasticbinmini/plasticbinmini_d.tga
 		bumpmap		models/mapobjects/lab/plasticbinmini/plasticbinmini_local.tga
-                specularmap	models/mapobjects/lab/plasticbinmini/plasticbinmini_s.tga
+                rmaomap	models/mapobjects/lab/plasticbinmini/plasticbinmini_rmao.png
 }
 
 models/mapobjects/lab/spigotcan/spigotcan
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         
 
 	renderbump  -size 128 128 -aa 2  models/mapobjects/lab/spigotcan/spigotcan_local.tga models/mapobjects/lab/spigotcan/spigotcan_hi.lwo
 
         	diffusemap	models/mapobjects/lab/spigotcan/spigotcan_d.tga
 		bumpmap		models/mapobjects/lab/spigotcan/spigotcan_local.tga
-                specularmap	models/mapobjects/lab/spigotcan/spigotcan_s.tga
+                rmaomap	models/mapobjects/lab/spigotcan/spigotcan_rmao.png
 }
 
 models/mapobjects/lab/gizmo1/gizmo1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
 	renderbump  -size 128 128 -aa 2  models/mapobjects/lab/gizmo1/gizmo1_local.tga models/mapobjects/lab/gizmo1/gizmo1_hi.lwo
 
         	diffusemap	models/mapobjects/lab/gizmo1/gizmo1_d.tga
 		bumpmap		models/mapobjects/lab/gizmo1/gizmo1_local.tga
-                specularmap	models/mapobjects/lab/gizmo1/gizmo1_s.tga
+                rmaomap	models/mapobjects/lab/gizmo1/gizmo1_rmao.png
                 {
 		blend 	add
 		map		models/mapobjects/lab/gizmo1/gizmo1_add.tga
@@ -3645,13 +3889,14 @@ models/mapobjects/lab/gizmo1/gizmo1
 
 models/mapobjects/lab/gizmo2/gizmo2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
 	renderbump  -size 128 128 -aa 2  models/mapobjects/lab/gizmo2/gizmo2_local.tga models/mapobjects/lab/gizmo2/gizmo2_hi.lwo
 
         	diffusemap	models/mapobjects/lab/gizmo2/gizmo2_d.tga
 		bumpmap		models/mapobjects/lab/gizmo2/gizmo2_local.tga
-                specularmap	models/mapobjects/lab/gizmo2/gizmo2_s.tga
+                rmaomap	models/mapobjects/lab/gizmo2/gizmo2_rmao.png
                 {
 		blend 	add
 		map		models/mapobjects/lab/gizmo2/gizmo2_add.tga
@@ -3661,13 +3906,14 @@ models/mapobjects/lab/gizmo2/gizmo2
 
 models/mapobjects/lab/gizmo3/gizmo3
 {
+	// convert_legacy_spec_to_rmao: spec-v2
          noselfshadow
 
 	renderbump  -size 128 128 -aa 2  models/mapobjects/lab/gizmo3/gizmo3_local.tga models/mapobjects/lab/gizmo3/gizmo3_hi.lwo
 
         	diffusemap	models/mapobjects/lab/gizmo3/gizmo3_d.tga
 		bumpmap		models/mapobjects/lab/gizmo3/gizmo3_local.tga
-                specularmap	models/mapobjects/lab/gizmo3/gizmo3_s.tga
+                rmaomap	models/mapobjects/lab/gizmo3/gizmo3_rmao.png
                 {
 		blend 	add
 		map		models/mapobjects/lab/gizmo3/gizmo3_add.tga
@@ -3715,26 +3961,29 @@ models/mapobjects/corpses/corpse1
 
 models/mapobjects/base/chairs/chair2_d
 {
-	bumpmap		addnormals( models/mapobjects/base/chairs/chair2_local.tga, heightmap (models/mapobjects/base/chairs/chair2_h.tga, 7) )
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
+	bumpmap		textures/_baked_bump/chair2_local_db20a0f6.png
 	diffusemap		models/mapobjects/base/chairs/chair2_d.tga
-	specularmap		models/mapobjects/base/chairs/chair2_s.tga
+	rmaomap		models/mapobjects/base/chairs/chair2_rmao.png
 
 }
 
 models/mapobjects/base/chairs/chair2_nodecal
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	nooverlays
-	bumpmap		addnormals( models/mapobjects/base/chairs/chair2_local.tga, heightmap (models/mapobjects/base/chairs/chair2_h.tga, 7) )
+	bumpmap		textures/_baked_bump/chair2_local_db20a0f6.png
 	diffusemap		models/mapobjects/base/chairs/chair2_d.tga
-	specularmap		models/mapobjects/base/chairs/chair2_s.tga
+	rmaomap		models/mapobjects/base/chairs/chair2_rmao.png
 
 }
 
 models/mapobjects/washroom/turn
 {
-	bumpmap		addnormals( models/mapobjects/washroom/turn_local.tga, heightmap ( models/mapobjects/washroom/turn_h.tga, 7) )
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
+	bumpmap		textures/_baked_bump/turn_local_30d91abe.png
 	diffusemap		models/mapobjects/washroom/turn.tga
-	specularmap		models/mapobjects/washroom/turn_s.tga
+	rmaomap		models/mapobjects/washroom/turn_rmao.png
 
 }
 
@@ -3834,10 +4083,11 @@ models/mapobjects/kiosk/kiosk
 
 models/seneca/xianroom/xianroom1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	renderbump  -size 256 512 -aa 2 models/seneca/xianroom/xianroom1_local.tga models/seneca/xianroom/xianroom1_hp.lwo
 	bumpmap		models/seneca/xianroom/xianroom1_local.tga
 	diffusemap	models/seneca/xianroom/xianroom1_d.tga
-	specularmap	models/seneca/xianroom/xianroom1_s.tga
+	rmaomap	models/seneca/xianroom/xianroom1_rmao.png
 	{
 		blend gl_one,gl_one
 		map models/seneca/xianroom/xianroom1_add.tga
@@ -3891,34 +4141,38 @@ models/seneca/xianroom/xbridge1_add
 
 models/seneca/xianroom/xbridge3
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	renderbump		-size 512 256 -aa 2 models/seneca/xianroom/xbridge3_local.tga models/seneca/xianroom/xbridge3_hp.lwo
 	bumpmap			models/seneca/xianroom/xbridge3_local.tga
 	diffusemap		models/seneca/xianroom/xbridge3_d.tga
-	specularmap		models/seneca/xianroom/xbridge3_s.tga
+	rmaomap		models/seneca/xianroom/xbridge3_rmao.png
 }
 
 models/seneca/xianroom/xbridge2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	bumpmap			models/seneca/xianroom/xbridge2_local
 	diffusemap		models/seneca/xianroom/xbridge2_d
-	specularmap		models/seneca/xianroom/xbridge2_s
+	rmaomap		models/seneca/xianroom/xbridge2_rmao.png
 }
 
 models/seneca/xianroom/xbridge1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	renderbump		-size 226 512 -aa 2 models/seneca/xianroom/xbridge1_local.tga models/seneca/xianroom/xbridge1_hp.lwo
 	bumpmap			models/seneca/xianroom/xbridge1_local.tga
 	diffusemap		models/seneca/xianroom/xbridge1_d.tga
-	specularmap 	models/seneca/xianroom/xbridge1_s.tga
+	rmaomap 	models/seneca/xianroom/xbridge1_rmao.png
 }
 
 models/seneca/reactor/reactorspinner
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noshadows
 	noselfshadow
 	bumpmap 		models/seneca/reactor/reactorspinner_local.tga
 	diffusemap		models/seneca/reactor/reactorspinner_d.tga	
-	specularmap		models/seneca/reactor/reactorspinner_s.tga	
+	rmaomap		models/seneca/reactor/reactorspinner_rmao.png	
 }
 
 models/mapobjects/filler/tbox8
@@ -3937,53 +4191,60 @@ models/mapobjects/filler/tbox8_med
 
 models/mapobjects/filler/tbox7
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	cardboard
-	bumpmap 		addnormals ( models/mapobjects/filler/tbox7_local.tga, heightmap (models/mapobjects/filler/tbox7_bmp.tga, 3) ) 
+	bumpmap 		textures/_baked_bump/tbox7_local_48f70b18.png 
 	diffusemap		models/mapobjects/filler/tbox7_d.tga	
 }
 
 models/mapobjects/filler/tbox6
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	cardboard
-	bumpmap 		addnormals ( models/mapobjects/filler/tbox_local.tga, heightmap (models/mapobjects/filler/tbox6_bmp.tga, 3) ) 
+	bumpmap 		textures/_baked_bump/tbox_local_064c47e8.png 
 	diffusemap		models/mapobjects/filler/tbox6_d.tga	
 }
 
 models/mapobjects/filler/tbox5
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	cardboard
-	bumpmap 		addnormals ( models/mapobjects/filler/tbox_local.tga, heightmap (models/mapobjects/filler/tbox5_bmp.tga, 3) ) 
+	bumpmap 		textures/_baked_bump/tbox_local_72aa6e38.png 
 	diffusemap		models/mapobjects/filler/tbox5_d.tga	
 }
 
 models/mapobjects/filler/tbox4
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	cardboard
-	bumpmap 		addnormals ( models/mapobjects/filler/tbox_local.tga, heightmap (models/mapobjects/filler/tbox4_bmp.tga, 3) ) 
+	bumpmap 		textures/_baked_bump/tbox_local_9d021a05.png 
 	diffusemap		models/mapobjects/filler/tbox4_d.tga	
 }
 
 
 models/mapobjects/filler/tbox3
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	cardboard
-	bumpmap 		addnormals ( models/mapobjects/filler/tbox3_local.tga, heightmap (models/mapobjects/filler/tbox3_bmp.tga, 3) ) 
+	bumpmap 		textures/_baked_bump/tbox3_local_aed36050.png 
 	diffusemap		models/mapobjects/filler/tbox3_d.tga	
 }
 
 models/mapobjects/filler/tbox2
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	cardboard
-	bumpmap 		addnormals ( models/mapobjects/filler/tbox_local.tga, heightmap (models/mapobjects/filler/tbox2_bmp.tga, 3) ) 
+	bumpmap 		textures/_baked_bump/tbox_local_6d4fc439.png 
 	diffusemap		models/mapobjects/filler/tbox2_d.tga	
 }
 
 models/mapobjects/filler/tbox1
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	cardboard
-	bumpmap 		addnormals ( models/mapobjects/filler/tbox_local.tga, heightmap (models/mapobjects/filler/tbox1_bmp.tga, 3) ) 
+	bumpmap 		textures/_baked_bump/tbox_local_4af56018.png 
 	diffusemap		models/mapobjects/filler/tbox1_d.tga	
-	specularmap		models/mapobjects/filler/tbox1_s.tga
+	rmaomap		models/mapobjects/filler/tbox1_rmao.png
 }
 
 models/mapobjects/filler/storagecloset3
@@ -4002,28 +4263,31 @@ models/mapobjects/filler/storagecloset2
 
 models/mapobjects/filler/storagecloset
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	ricochet
 	bumpmap			models/mapobjects/filler/storagecloset_local.tga
 	diffusemap			models/mapobjects/filler/storagecloset_d.tga
-	specularmap 		models/mapobjects/filler/storagecloset_s.tga
+	rmaomap 		models/mapobjects/filler/storagecloset_rmao.png
 }
 
 models/mapobjects/filler/a_storagecloset_d
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     ricochet
       qer_editorimage         models/mapobjects/filler/a_storagecloset_d.tga
 	bumpmap			models/mapobjects/filler/a_storagecloset_local.tga
 	diffusemap			models/mapobjects/filler/a_storagecloset_d.tga
-	specularmap 		models/mapobjects/filler/a_storagecloset_s.tga
+	rmaomap 		models/mapobjects/filler/a_storagecloset_rmao.png
 }
 
 
 models/mapobjects/filler/storageclosetsil
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	ricochet
 	bumpmap			models/mapobjects/filler/storagecloset_local.tga
 	diffusemap		models/mapobjects/filler/storageclosetsil_d.tga
-	specularmap 		models/mapobjects/filler/storagecloset_s.tga
+	rmaomap 		models/mapobjects/filler/storagecloset_rmao.png
 }
 
 models/mapobjects/camera/camlight
@@ -4046,11 +4310,12 @@ models/mapobjects/camera/camlight
 models/mapobjects/camera/camera01
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	//noSelfShadow
 	ricochet
-	bumpmap	addnormals ( models/mapobjects/camera/camera01_local.tga, heightmap (models/mapobjects/camera/camera01_h.tga, 9) )
+	bumpmap	textures/_baked_bump/camera01_local_5b542c0c.png
 	diffusemap	models/mapobjects/camera/camera01.tga
-	specularmap	models/mapobjects/camera/camera01_s.tga
+	rmaomap	models/mapobjects/camera/camera01_rmao.png
 }
 
 
@@ -4069,12 +4334,13 @@ models/mapobjects/storage/meat
 
 models/mapobjects/lamps/cagelight
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 
 	noSelfShadow
 
 	bumpmap 	models/mapobjects/lamps/cagelight_local.tga
 	diffusemap	models/mapobjects/lamps/cagelight.tga
-	specularmap	models/mapobjects/lamps/cagelight_s.tga
+	rmaomap	models/mapobjects/lamps/cagelight_rmao.png
 
 	{
 		blend gl_one,gl_one
@@ -4099,6 +4365,7 @@ models/mapobjects/fuel_barrel/gbarrel
 models/mapobjects/washroom/twist_d
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
  	noShadows
 	//polygonOffset
 	nonsolid
@@ -4108,7 +4375,7 @@ models/mapobjects/washroom/twist_d
 	 map	models/mapobjects/washroom/twist_d.tga
 	 alphaTest 0.5
 	}
-	specularmap	models/mapobjects/washroom/twist_s.tga
+	rmaomap	models/mapobjects/washroom/twist_rmao.png
 	bumpmap 	models/mapobjects/washroom/twist_local.tga
        
 
@@ -4116,29 +4383,32 @@ models/mapobjects/washroom/twist_d
 
 models/mapobjects/washroom/soap
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	plastic
 	bumpmap 	models/mapobjects/washroom/soap_local.tga
 	diffusemap	models/mapobjects/washroom/soap.tga
-	specularmap	models/mapobjects/washroom/soap_s.tga
+	rmaomap	models/mapobjects/washroom/soap_rmao.png
 }
 
 
 models/mapobjects/washroom/dryer
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 
 	bumpmap 	models/mapobjects/washroom/dryer_local.tga
 	diffusemap	models/mapobjects/washroom/dryer.tga
-	specularmap	models/mapobjects/washroom/dryer_s.tga
+	rmaomap	models/mapobjects/washroom/dryer_rmao.png
 }
 
 
 
 models/mapobjects/washroom/tp
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	cardboard
 	bumpmap 	models/mapobjects/washroom/tp_local.tga
 	diffusemap	models/mapobjects/washroom/tp.tga
-	specularmap	models/mapobjects/washroom/tp_s.tga
+	rmaomap	models/mapobjects/washroom/tp_rmao.png
 }
 
 models/mapobjects/washroom/pipes
@@ -4185,15 +4455,17 @@ models/mapobjects/washroom/blamp2_d
 models/mapobjects/washroom/urn2_b
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 
-	bumpmap	addnormals ( models/mapobjects/washroom/urn2_local.tga, heightmap (models/mapobjects/washroom/urn2_b.tga, 5) )
+	bumpmap	textures/_baked_bump/urn2_local_dc694bce.png
 	diffusemap	models/mapobjects/washroom/urn2_d.tga
-	specularmap	models/mapobjects/washroom/urn2_s.tga
+	rmaomap	models/mapobjects/washroom/urn2_rmao.png
 }
 
 models/seneca/reactor/reactorlaser1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	renderbump  -size 512 512 -aa 3 models/seneca/reactor/reactorlaser1_local.tga models/seneca/reactor/work/reactorlaser1_hp.lwo
 	{
 		blend	bumpmap	
@@ -4201,7 +4473,7 @@ models/seneca/reactor/reactorlaser1
 		
 	}
 	diffusemap	models/seneca/reactor/reactorlaser1_d.tga	
-	specularmap	models/seneca/reactor/reactorlaser1_s.tga
+	rmaomap	models/seneca/reactor/reactorlaser1_rmao.png
 }
 
 models/mapobjects/washroom/blamp_d
@@ -4219,10 +4491,11 @@ models/mapobjects/washroom/blamp_d
 
 models/mapobjects/washroom/clamp
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 
 	bumpmap 	models/mapobjects/washroom/clamp_local.tga
 	diffusemap	models/mapobjects/washroom/clamp.tga
-	specularmap	textures/washroom/redge_s.tga
+	rmaomap	textures/washroom/redge_rmao.png
 }
 
 models/mapobjects/washroom/urn_d
@@ -4257,6 +4530,7 @@ models/seneca/reactor/reactortubeglow
 
 models/seneca/reactor/reactortube
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noshadows
 	noSelfShadow
 	{
@@ -4265,22 +4539,24 @@ models/seneca/reactor/reactortube
 		
 	}
 	diffusemap		models/seneca/reactor/reactortube_d.tga
-	specularmap		models/seneca/reactor/reactortube_s.tga
+	rmaomap		models/seneca/reactor/reactortube_rmao.png
 }
 
 models/mapobjects/washroom/trashcan01
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	plastic
 	noSelfShadow
 
-	bumpmap	addnormals ( models/mapobjects/washroom/trashcan01_local.tga, heightmap (models/mapobjects/washroom/trashcan01_b.tga, 10) )
+	bumpmap	textures/_baked_bump/trashcan01_local_075fe190.png
 	diffusemap	models/mapobjects/washroom/trashcan01.tga
-	specularmap	models/mapobjects/washroom/trashcan01_s.tga
+	rmaomap	models/mapobjects/washroom/trashcan01_rmao.png
 }
 
 
 models/mapobjects/filler/phone
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	plastic
 	{
 		blend		bumpmap		
@@ -4288,7 +4564,7 @@ models/mapobjects/filler/phone
 		
 	}
 	diffusemap		models/mapobjects/filler/phone_d.tga
-	specularmap		models/mapobjects/filler/phone_s.tga
+	rmaomap		models/mapobjects/filler/phone_rmao.png
 }
 
 models/mapobjects/filler/paper4
@@ -4317,18 +4593,21 @@ models/mapobjects/filler/paper1
 
 models/mapobjects/filler/cola2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noselfshadow
-	bumpmap		addnormals (models/mapobjects/filler/cola2_local.tga, heightmap (models/mapobjects/filler/cola2_bmp.tga, 4) ) 
+	bumpmap		textures/_baked_bump/cola2_local_c463a83e.png 
 	diffusemap		models/mapobjects/filler/cola1_d.tga
-	specularmap		models/mapobjects/filler/cola1_s.tga
+	rmaomap		models/mapobjects/filler/cola1_rmao.png
 }
 
 models/mapobjects/filler/cola1
-{	
+{
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
+	
 	noselfshadow
-	bumpmap		addnormals (models/mapobjects/filler/cola1_local.tga, heightmap (models/mapobjects/filler/cola1_bmp.tga, 4) ) 
+	bumpmap		textures/_baked_bump/cola1_local_f4092519.png 
 	diffusemap		models/mapobjects/filler/cola1_d.tga
-	specularmap		models/mapobjects/filler/cola1_s.tga
+	rmaomap		models/mapobjects/filler/cola1_rmao.png
 }
 
 models/mapobjects/filler/cone4
@@ -4339,9 +4618,10 @@ models/mapobjects/filler/cone4
 
 models/mapobjects/filler/cone3
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	bumpmap			models/mapobjects/filler/cone3_local.tga
 	diffusemap		models/mapobjects/filler/cone1_d.tga
-	specularmap		models/mapobjects/filler/cone3_s.tga
+	rmaomap		models/mapobjects/filler/cone3_rmao.png
 }
 
 models/mapobjects/filler/cone2
@@ -4363,9 +4643,10 @@ models/mapobjects/filler/binder1
 
 models/mapobjects/filler/monitor1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	bumpmap		models/mapobjects/filler/monitor_local.tga
 	diffusemap		models/mapobjects/filler/monitor_d.tga
-	specularmap		models/mapobjects/filler/monitor_s.tga
+	rmaomap		models/mapobjects/filler/monitor_rmao.png
 	{
 		blend gl_one,gl_one
 		map models/mapobjects/filler/monitor_add.tga
@@ -4373,9 +4654,10 @@ models/mapobjects/filler/monitor1
 }
 models/mapobjects/filler/monitor_d
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	bumpmap			models/mapobjects/filler/monitor_local.tga
 	diffusemap		models/mapobjects/filler/monitor_d.tga
-	specularmap		models/mapobjects/filler/monitor_s.tga
+	rmaomap		models/mapobjects/filler/monitor_rmao.png
 	//{
 	//	blend gl_one,gl_one
 	//	map models/mapobjects/filler/monitor_add.tga
@@ -4384,22 +4666,24 @@ models/mapobjects/filler/monitor_d
 
 models/mapobjects/filler/pc1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	bumpmap			models/mapobjects/filler/pc1_local.tga
 	diffusemap		models/mapobjects/filler/pc1_d.tga
 	{
-		blend		specularmap
-		map			models/mapobjects/filler/pc1_d.tga
+		blend		rmaomap
+		map			models/mapobjects/filler/pc1_d_rmao.png
 		rgb			.3
 	}
 }
 
 models/mapobjects/cannister/cannister
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	ricochet
 	bumpmap 	models/mapobjects/cannister/cannister_local.tga
 	diffusemap	models/mapobjects/cannister/cannister.tga
-	specularmap	models/mapobjects/cannister/cannister_s.tga
+	rmaomap	models/mapobjects/cannister/cannister_rmao.png
 }
 
 models/mapobjects/techsign/techsignmon
@@ -4443,11 +4727,12 @@ models/mapobjects/handrail/handrail
 
 models/mapobjects/morgue/mlight
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 
 	bumpmap 	models/mapobjects/morgue/mlight_local.tga
 	diffusemap	models/mapobjects/morgue/mlight.tga
-	specularmap	models/mapobjects/morgue/mlight_s.tga
+	rmaomap	models/mapobjects/morgue/mlight_rmao.png
 	{
 		blend gl_one,gl_one
 		map models/mapobjects/morgue/mlight_fx.tga
@@ -4484,9 +4769,10 @@ models/mapobjects/base/tech/spintower
 
 models/mapobjects/base/misc/emerlight_light
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	bumpmap		models/mapobjects/base/misc/emerlight_light_local.tga
 	diffusemap		models/mapobjects/base/misc/emerlight_light_d.tga
-	specularmap		models/mapobjects/base/misc/emerlight_light_s.tga
+	rmaomap		models/mapobjects/base/misc/emerlight_light_rmao.png
 }
 
 models/mapobjects/base/misc/emerlight
@@ -4541,10 +4827,11 @@ models/mapobjects/base/misc/firealarm2
 
 models/mapobjects/base/misc/fireext
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	ricochet
-	bumpmap	addnormals ( models/mapobjects/base/misc/fireext_local.tga, heightmap (models/mapobjects/base/misc/fireext_bmp.tga, 10) )
+	bumpmap	textures/_baked_bump/fireext_local_a5294311.png
 	diffusemap	models/mapobjects/base/misc/fireext_d.tga
-	specularmap	models/mapobjects/base/misc/fireext_s.tga
+	rmaomap	models/mapobjects/base/misc/fireext_rmao.png
 }
 
 models/mapobjects/base/misc/firebell
@@ -4564,11 +4851,12 @@ models/mapobjects/fuel_barrel/pbarrel_flare
 
 models/mapobjects/fuel_barrel/pbarrel
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 
      noSelfShadow  
-	 bumpmap		addnormals( models/mapobjects/fuel_barrel/pbarrel_b.tga, heightmap( models/mapobjects/fuel_barrel/pbarrel_add.tga, 2 ) )
+	 bumpmap		textures/_baked_bump/pbarrel_b_local_d99e33a3.png
         diffusemap	models/mapobjects/fuel_barrel/pbarrel.tga
-        specularmap	models/mapobjects/fuel_barrel/pbarrel_s.tga
+        rmaomap	models/mapobjects/fuel_barrel/pbarrel_rmao.png
 	
         
 }
@@ -4705,40 +4993,44 @@ models/mapobjects/recycle/wst_cnt/ind_logo1
 
 models/mapobjects/steve_temp/edoor01
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
         renderbump      -trace .3 -size 512 512 -aa 1 models/mapobjects/steve_temp/edoor01_local.tga models/mapobjects/steve_temp/edoor01hi.ase
-	bumpmap	        addnormals (models/mapobjects/steve_temp/edoor01_local.tga, heightmap (models/mapobjects/steve_temp/edoor01_b.tga, 2))
+	bumpmap	        textures/_baked_bump/edoor01_local_654057bf.png
 	diffusemap	models/mapobjects/steve_temp/edoor01_d.tga
-	specularmap	models/mapobjects/steve_temp/edoor01_s.tga
+	rmaomap	models/mapobjects/steve_temp/edoor01_rmao.png
 }
 
 models/mapobjects/recycle/ecage1
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
-	bumpmap	        addnormals (models/mapobjects/recycle/ecage1_local.tga, heightmap (models/mapobjects/recycle/ecage1_b.tga, 2))
+	bumpmap	        textures/_baked_bump/ecage1_local_5ef04b18.png
 	diffusemap	models/mapobjects/recycle/ecage1_d.tga
-	specularmap	models/mapobjects/recycle/ecage1_s.tga
+	rmaomap	models/mapobjects/recycle/ecage1_rmao.png
 }
 
 models/mapobjects/steve_temp/nozzle01
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	
         noSelfShadow
         renderbump      -trace .2 -size 256 256 -aa 2 -colorMap models/mapobjects/steve_temp/nozzle01_local.tga models/mapobjects/steve_temp/nozzle01hi.ase
-        bumpmap	        addnormals (models/mapobjects/steve_temp/nozzle01_local.tga, heightmap (models/mapobjects/steve_temp/nozzle01_b.tga, 3))
+        bumpmap	        textures/_baked_bump/nozzle01_local_749d3921.png
 	diffusemap	models/mapobjects/steve_temp/nozzle01_d.tga
-	specularmap	models/mapobjects/steve_temp/nozzle01_s.tga
+	rmaomap	models/mapobjects/steve_temp/nozzle01_rmao.png
         
 }
 
 models/mapobjects/base/chairs/chair5
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	
         noSelfShadow
         renderbump      -trace .2 -size 512 512 -aa 2 -colorMap models/mapobjects/base/chairs/chair5_local.tga models/mapobjects/base/chairs/chair5hi.ase
-        bumpmap	        addnormals (models/mapobjects/base/chairs/chair5_local.tga, heightmap (models/mapobjects/base/chairs/chair5_b.tga, 3))
+        bumpmap	        textures/_baked_bump/chair5_local_bdd3e15d.png
 	diffusemap	models/mapobjects/base/chairs/chair5.tga
-	specularmap	models/mapobjects/base/chairs/chair5_s.tga
+	rmaomap	models/mapobjects/base/chairs/chair5_rmao.png
         
 }
 
@@ -4754,20 +5046,22 @@ models/mapobjects/steve_temp/site3_walldeco
 
 models/mapobjects/recycle/recyclight
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	
-        bumpmap	        addnormals (models/mapobjects/recycle/recyclight_local.tga, heightmap (models/mapobjects/recycle/recyclight_b.tga, 2))
+        bumpmap	        textures/_baked_bump/recyclight_local_257de5c5.png
 	diffusemap	models/mapobjects/recycle/recyclight_d.tga
-	specularmap	models/mapobjects/recycle/recyclight_s.tga
+	rmaomap	models/mapobjects/recycle/recyclight_rmao.png
         
 }
 
 models/mapobjects/steve_temp/boxvent1
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	
         noSelfShadow
-        bumpmap	        addnormals (models/mapobjects/steve_temp/boxvent1_local.tga, heightmap (models/mapobjects/steve_temp/boxvent1_b.tga, 2))
+        bumpmap	        textures/_baked_bump/boxvent1_local_e3ba82af.png
 	diffusemap	models/mapobjects/steve_temp/boxvent1_d.tga
-	specularmap	models/mapobjects/steve_temp/boxvent1_s.tga
+	rmaomap	models/mapobjects/steve_temp/boxvent1_rmao.png
         
 }
 
@@ -4781,11 +5075,12 @@ models/mapobjects/recycle/rec1terrain1
 
 models/mapobjects/recycle/rec1bpump
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	
         noSelfShadow
-        bumpmap	        addnormals (models/mapobjects/recycle/rec1bpump_local.tga, heightmap (models/mapobjects/recycle/rec1bpump_b.tga, 2))
+        bumpmap	        textures/_baked_bump/rec1bpump_local_b49f462d.png
 	diffusemap	models/mapobjects/recycle/rec1bpump_d.tga
-	specularmap	models/mapobjects/recycle/rec1bpump_s.tga
+	rmaomap	models/mapobjects/recycle/rec1bpump_rmao.png
         
 }
 
@@ -4802,21 +5097,23 @@ models/mapobjects/recycle/rec1btank
 
 models/mapobjects/recycle/rec1armhose
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	
         noSelfShadow
-        bumpmap	        addnormals (models/mapobjects/recycle/rec1armhose_local.tga, heightmap (models/mapobjects/recycle/rec1armhose_b.tga, 2))
+        bumpmap	        textures/_baked_bump/rec1armhose_local_13649694.png
 	diffusemap	models/mapobjects/recycle/rec1armhose_d.tga
-	specularmap	models/mapobjects/recycle/rec1armhose_s.tga
+	rmaomap	models/mapobjects/recycle/rec1armhose_rmao.png
         
 }
 
 models/mapobjects/machineroom/railpiece
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	
         noSelfShadow
         bumpmap	        models/mapobjects/machineroom/railpiece_local.tga
 	diffusemap	models/mapobjects/machineroom/railpiece.tga
-	specularmap	models/mapobjects/machineroom/railpiece_s.tga
+	rmaomap	models/mapobjects/machineroom/railpiece_rmao.png
         
 }
 
@@ -4831,51 +5128,56 @@ models/mapobjects/doors/a_smalldoor
 
 models/mapobjects/doors/a_smalldoor_02
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	models/mapobjects/doors/a_smalldoor_02.tga
 	renderbump  	-size 256 256 -aa 2 models/mapobjects/doors/a_smalldoor_local.tga models/mapobjects/doors/a_smalldoor_hp.lwo
-	bumpmap		addnormals (models/mapobjects/doors/a_smalldoor_local.tga, heightmap (models/mapobjects/doors/a_smalldoor_b02.tga, 3))
+	bumpmap		textures/_baked_bump/a_smalldoor_local_13650abe.png
 	diffusemap	models/mapobjects/doors/a_smalldoor_d02.tga
-	specularmap	models/mapobjects/doors/a_smalldoor_s02.tga
+	rmaomap	models/mapobjects/doors/a_smalldoor_s02_rmao.png
 }
 
 models/mapobjects/doors/a_smalldoor_04
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	models/mapobjects/doors/a_smalldoor_04.tga
 	renderbump  	-size 256 256 -aa 2 models/mapobjects/doors/a_smalldoor_local.tga models/mapobjects/doors/a_smalldoor_hp.lwo
-	bumpmap		addnormals (models/mapobjects/doors/a_smalldoor_local.tga, heightmap (models/mapobjects/doors/a_smalldoor_b04.tga, 3))
+	bumpmap		textures/_baked_bump/a_smalldoor_local_a4a6d8f8.png
 	diffusemap	models/mapobjects/doors/a_smalldoor_d04.tga
-	specularmap	models/mapobjects/doors/a_smalldoor_s04.tga
+	rmaomap	models/mapobjects/doors/a_smalldoor_s04_rmao.png
 }
 
 models/mapobjects/skmachines/a_skcube_03
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump  	-size 256 256 -aa 2 models/mapobjects/skmachines/skcube_local.tga models/mapobjects/skmachines/work/skcube_hp.lwo
 
-	bumpmap		addnormals (models/mapobjects/skmachines/a_skcube_local.tga, heightmap (models/mapobjects/skmachines/a_skcube_b03.tga, 2))
+	bumpmap		textures/_baked_bump/a_skcube_local_5ab4f15c.png
 
 	diffusemap	models/mapobjects/skmachines/a_skcube_d03.tga 
-	specularmap	models/mapobjects/skmachines/a_skcube_s03.tga 
+	rmaomap	models/mapobjects/skmachines/a_skcube_s03_rmao.png 
 }
 
 models/mapobjects/skmachines/a_skcube_04
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump  	-size 256 256 -aa 2 models/mapobjects/skmachines/skcube_local.tga models/mapobjects/skmachines/work/skcube_hp.lwo
 
-	bumpmap		addnormals (models/mapobjects/skmachines/a_skcube_local.tga, heightmap (models/mapobjects/skmachines/a_skcube_b04.tga, 2))
+	bumpmap		textures/_baked_bump/a_skcube_local_9e01a74d.png
 
 	diffusemap	models/mapobjects/skmachines/a_skcube_d04.tga 
-	specularmap	models/mapobjects/skmachines/a_skcube_s06.tga 
+	rmaomap	models/mapobjects/skmachines/a_skcube_s06_rmao.png 
 	//specularmap	models/mapobjects/skmachines/a_skcube_s04.tga 
 }
 
 models/mapobjects/skmachines/a_skcube_05
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump  	-size 256 256 -aa 2 models/mapobjects/skmachines/skcube_local.tga models/mapobjects/skmachines/work/skcube_hp.lwo
 
-	bumpmap		addnormals (models/mapobjects/skmachines/a_skcube_local.tga, heightmap (models/mapobjects/skmachines/a_skcube_b05.tga, 2))
+	bumpmap		textures/_baked_bump/a_skcube_local_196e002f.png
 
 	diffusemap	models/mapobjects/skmachines/a_skcube_d05.tga 
-	specularmap	models/mapobjects/skmachines/a_skcube_s05.tga 
+	rmaomap	models/mapobjects/skmachines/a_skcube_s05_rmao.png 
 }
 
 models/mapobjects/shipping_crates/a_shipping_crates_d02

@@ -82,6 +82,7 @@ models/characters/common/leftzsarge
 
 models/characters/common/teethdeadb
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noShadows
 		noselfshadow
 		unsmoothedTangents
@@ -93,7 +94,7 @@ models/characters/common/teethdeadb
 		}
 		bumpmap	   models/characters/common/teeth_local.tga
 
-		specularmap models/characters/common/teeth_s.tga
+		rmaomap models/characters/common/teeth_rmao.png
         	
 }
 
@@ -103,6 +104,7 @@ models/characters/common/teethdeadb
 
 models/characters/common/teethdead
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noShadows
 		noselfshadow
 		unsmoothedTangents
@@ -114,12 +116,13 @@ models/characters/common/teethdead
 		}
 		bumpmap	   models/characters/common/teeth_local.tga
 
-		specularmap models/characters/common/teeth_s.tga
+		rmaomap models/characters/common/teeth_rmao.png
         	
 }
 
 models/characters/common/teethhead01
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noShadows
 		noselfshadow
 		unsmoothedTangents
@@ -131,12 +134,13 @@ models/characters/common/teethhead01
 		}
 		bumpmap	   models/characters/common/teeth_local.tga
 
-		specularmap models/characters/common/teeth_s.tga
+		rmaomap models/characters/common/teeth_rmao.png
         	
 }
 
 models/characters/common/teethhead02
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noShadows
 		//noselfshadow
 		unsmoothedTangents
@@ -147,12 +151,13 @@ models/characters/common/teethhead02
 		}
 		bumpmap	   models/characters/common/teeth_local.tga
 
-		specularmap models/characters/common/teeth_s.tga
+		rmaomap models/characters/common/teeth_rmao.png
         	
 }
 
 models/characters/common/teethhead03
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noShadows
 		//noselfshadow
 		unsmoothedTangents
@@ -163,12 +168,13 @@ models/characters/common/teethhead03
 		}
 		bumpmap	   models/characters/common/teeth_local.tga
 
-		specularmap models/characters/common/teeth_s.tga
+		rmaomap models/characters/common/teeth_rmao.png
         	
 }
 
 models/characters/common/teethhead04
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noShadows
 		noselfshadow
 		unsmoothedTangents
@@ -179,12 +185,13 @@ models/characters/common/teethhead04
 		}
 		bumpmap	   models/characters/common/teeth_local.tga
 
-		specularmap models/characters/common/teeth_s.tga
+		rmaomap models/characters/common/teeth_rmao.png
         	
 }
 
 models/characters/common/teethhead05
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noShadows
 		noselfshadow
 		unsmoothedTangents
@@ -195,7 +202,7 @@ models/characters/common/teethhead05
 		}
 		bumpmap	   models/characters/common/teeth_local.tga
 
-		specularmap models/characters/common/teeth_s.tga
+		rmaomap models/characters/common/teeth_rmao.png
         	
 }
 
@@ -231,6 +238,7 @@ models/characters/common/teethhead05
 
 models/characters/common/teethpoppy
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         	noShadows
 		noselfshadow
 		unsmoothedTangents
@@ -243,15 +251,16 @@ models/characters/common/teethpoppy
 		}
 		{
 			blend	bumpmap	   
-			map	addnormals (models/characters/common/teeth_local.tga, heightmap(models/characters/common/teeth_new_h.tga, 3 ) )
+			map	textures/_baked_bump/teeth_local_52aa8dc9.png
 		}
-			specularmap models/characters/common/teeth_new_s.tga
+			rmaomap models/characters/common/teeth_new_rmao.png
         	
 }
 
 
 models/characters/common/teethhead06
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noShadows
 		noselfshadow
 		unsmoothedTangents
@@ -262,12 +271,13 @@ models/characters/common/teethhead06
 		}
 		bumpmap	   models/characters/common/teeth_local.tga
 
-		specularmap models/characters/common/teeth_s.tga
+		rmaomap models/characters/common/teeth_rmao.png
         	
 }
 
 models/characters/common/teethplayer
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noShadows
 		noselfshadow
 		unsmoothedTangents
@@ -278,13 +288,14 @@ models/characters/common/teethplayer
 		}
 		bumpmap	   models/characters/common/teeth_local.tga
 
-		specularmap models/characters/common/teeth_s.tga
+		rmaomap models/characters/common/teeth_rmao.png
         	
 }
 
 
 models/characters/common/teethbet
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noShadows
 		noselfshadow
 		unsmoothedTangents
@@ -295,7 +306,7 @@ models/characters/common/teethbet
 		}
 
 		bumpmap	   models/characters/common/teeth_local.tga
-		specularmap models/characters/common/teethbet_new_s.tga
+		rmaomap models/characters/common/teethbet_new_rmao.png
         	
 }
 
@@ -323,6 +334,7 @@ models/characters/common/teethbet
 
 models/characters/common/teethswann
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         	noShadows
 		noselfshadow
 		unsmoothedTangents
@@ -335,9 +347,9 @@ models/characters/common/teethswann
 		}
 		{
 			blend	bumpmap	   
-			map	addnormals (models/characters/common/teeth_local.tga, heightmap(models/characters/common/teeth_new_h.tga, 2 ) )
+			map	textures/_baked_bump/teeth_local_bd8441ee.png
 		}
-			specularmap models/characters/common/teeth_new_s.tga        	
+			rmaomap models/characters/common/teeth_new_rmao.png        	
 }
 
 
@@ -373,6 +385,7 @@ models/characters/common/teethswann
 
 models/characters/common/teethsarge
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noShadows
 	noselfshadow
 	unsmoothedTangents
@@ -386,12 +399,12 @@ models/characters/common/teethsarge
 		}
 		{
 			blend	bumpmap	   
-			map	addnormals (models/characters/common/teeth_local.tga, heightmap(models/characters/common/teeth_new_h.tga, 0 ) )
+			map	textures/_baked_bump/teeth_local_93d7afbf.png
 		}
 			
 		{	
-			blend specularmap 
-			map	models/characters/common/teeth_new_s.tga
+			blend rmaomap 
+			map	models/characters/common/teeth_new_rmao.png
 			red	.85
 			green	.85
 			blue	.85
@@ -401,6 +414,7 @@ models/characters/common/teethsarge
 
 models/characters/common/teethsecurity
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noShadows
 		noselfshadow
 		unsmoothedTangents
@@ -411,7 +425,7 @@ models/characters/common/teethsecurity
 		}
 		bumpmap	   models/characters/common/teeth_local.tga
 
-		specularmap models/characters/common/teeth_s.tga
+		rmaomap models/characters/common/teeth_rmao.png
         	
 }
 
@@ -440,6 +454,7 @@ models/characters/common/teethsecurity
 
 models/characters/common/teethcampbell
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         	noShadows
 		noselfshadow
 		unsmoothedTangents
@@ -452,9 +467,9 @@ models/characters/common/teethcampbell
 		}
 		{
 			blend	bumpmap	   
-			map	addnormals (models/characters/common/teeth_local.tga, heightmap(models/characters/common/teeth_new_h.tga, 2 ) )
+			map	textures/_baked_bump/teeth_local_bd8441ee.png
 		}
-			specularmap models/characters/common/teeth_new_s.tga        	
+			rmaomap models/characters/common/teeth_new_rmao.png        	
 }
 
 
@@ -1135,14 +1150,15 @@ models/characters/common/lefthead06
 models/characters/common/tongue
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     noselfShadow
 	noshadows
 	unsmoothedTangents
 	renderbump  -size 128 256 -trace 0.1 -colorMap -aa 2  models/characters/common/tongue_local.tga models/characters/common/tongue_hi.lwo
  	
 	    diffusemap	    models/characters/common/tongue.tga
-		bumpmap		addnormals(models/characters/common/tongue_local.tga, heightmap(models/characters/common/tongue_h.tga, 4 ) )
-		specularmap		models/characters/common/tongue_s.tga
+		bumpmap		textures/_baked_bump/tongue_local_2b2fe5af.png
+		rmaomap		models/characters/common/tongue_rmao.png
 
 }
 

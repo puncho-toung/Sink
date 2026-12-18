@@ -69,11 +69,13 @@ __test/blink223
 }
 
 textures/lab/duffyblah
-{	
+{
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
+	
 	qer_editorimage 	textures/lab/medtile01_d.tga
-	bumpmap 		heightmap	(textures/lab/medtile01_b.tga, 3)
+	bumpmap 		textures/_baked_bump/medtile01_b_local_a720cfd2.png
 	diffusemap	 	textures/lab/medtile01_d.tga
-	specularmap		textures/lab/medtile01_s.tga
+	rmaomap		textures/lab/medtile01_rmao.png
 }
 
 

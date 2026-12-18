@@ -6,11 +6,12 @@
 */
 models/monsters/hunter_berzerk/berzerker
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow	
 	renderbump	-size 1024 1024 -aa 2 -colormap models/monsters/hunter_berzerk/berzerker_local.tga models/monsters/hunter_berzerk/berzerker_hi.lwo
 	diffusemap	models/monsters/hunter_berzerk/berzerker_d.tga
-	bumpmap	addnormals(models/monsters/hunter_berzerk/berzerker_local.tga, heightmap(models/monsters/hunter_berzerk/berzerker_h.tga, 8 ) )
-	specularmap	models/monsters/hunter_berzerk/berzerker_s.tga
+	bumpmap	textures/_baked_bump/berzerker_local_a105ad78.png
+	rmaomap	models/monsters/hunter_berzerk/berzerker_rmao.png
 	{
 		name	"Stage 4"
 		map	models/monsters/hunter_berzerk/berzerker_l.tga
@@ -30,9 +31,10 @@ models/monsters/hunter_berzerk/berzerker
 */
 models/monsters/hunter_berzerk/bhunter_enrage
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	metal
-	bumpmap	addnormals(models/monsters/hunter_berzerk/berzerker_local.tga, heightmap(models/monsters/hunter_berzerk/berzerker_enraged_h.tga, 2 ) )
-	specularmap	models/monsters/hunter_berzerk/berzerker_enraged_s.tga
+	bumpmap	textures/_baked_bump/berzerker_local_aeacc529.png
+	rmaomap	models/monsters/hunter_berzerk/berzerker_enraged_rmao.png
 	diffusemap	models/monsters/hunter_berzerk/berzerker_enraged_d.tga
 	{
 		name	"Stage 3"
@@ -51,6 +53,7 @@ models/monsters/hunter_berzerk/bhunter_enrage
 
 models/monsters/hunter_berzerk/bhunter_toberserk
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noselfshadow
 	clamp
 	metal
@@ -58,7 +61,7 @@ models/monsters/hunter_berzerk/bhunter_toberserk
 // blended part
 	{
 		blend 		bumpmap
-		map			addnormals(models/monsters/hunter_berzerk/berzerker_local.tga, heightmap(models/monsters/hunter_berzerk/berzerker_h.tga, 2 ) )
+		map			textures/_baked_bump/berzerker_local_dac4cd1e.png
 		// note that you do NOT put vertexColor on the bumpmap
 	}
 	{
@@ -67,15 +70,15 @@ models/monsters/hunter_berzerk/bhunter_toberserk
 		rgb			1-death_fade[(time+Parm4)*.5]
 	}
 	{
-		blend		specularmap
-		map			models/monsters/hunter_berzerk/berzerker_s.tga
+		blend		rmaomap
+		map			models/monsters/hunter_berzerk/berzerker_rmao.png
 		rgb			1-death_fade[(time+Parm4)*.5]
  
 	}
 // inverse blended part
 	{
 		blend		bumpmap
-		map			addnormals(models/monsters/hunter_berzerk/berzerker_local.tga, heightmap(models/monsters/hunter_berzerk/berzerker_enraged_h.tga, 2 ) )
+		map			textures/_baked_bump/berzerker_local_aeacc529.png
 	}
 	{
 		blend		diffusemap
@@ -84,8 +87,8 @@ models/monsters/hunter_berzerk/bhunter_toberserk
 
 			}
 	{
-		blend 		specularmap
-		map			models/monsters/hunter_berzerk/berzerker_enraged_s.tga
+		blend 		rmaomap
+		map			models/monsters/hunter_berzerk/berzerker_enraged_rmao.png
 		rgb			death_fade[(time+Parm4)*.5]
 
 	}
@@ -101,6 +104,7 @@ models/monsters/hunter_berzerk/bhunter_toberserk
 
 models/monsters/hunter_berzerk/bhunter_cinematic
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noselfshadow
 	clamp
 	metal
@@ -108,7 +112,7 @@ models/monsters/hunter_berzerk/bhunter_cinematic
 // blended part
 	{
 		blend 		bumpmap
-		map			addnormals(models/monsters/hunter_berzerk/berzerker_local.tga, heightmap(models/monsters/hunter_berzerk/berzerker_h.tga, 2 ) )
+		map			textures/_baked_bump/berzerker_local_dac4cd1e.png
 		// note that you do NOT put vertexColor on the bumpmap
 	}
 	{
@@ -117,15 +121,15 @@ models/monsters/hunter_berzerk/bhunter_cinematic
 		rgb			1-death_fade[(time+Parm4)*.3]
 	}
 	{
-		blend		specularmap
-		map			models/monsters/hunter_berzerk/berzerker_s.tga
+		blend		rmaomap
+		map			models/monsters/hunter_berzerk/berzerker_rmao.png
 		rgb			1-death_fade[(time+Parm4)*.3]
  
 	}
 // inverse blended part
 	{
 		blend		bumpmap
-		map			addnormals(models/monsters/hunter_berzerk/berzerker_local.tga, heightmap(models/monsters/hunter_berzerk/berzerker_enraged_h.tga, 2 ) )
+		map			textures/_baked_bump/berzerker_local_aeacc529.png
 	}
 	{
 		blend		diffusemap
@@ -134,8 +138,8 @@ models/monsters/hunter_berzerk/bhunter_cinematic
 
 			}
 	{
-		blend 		specularmap
-		map			models/monsters/hunter_berzerk/berzerker_enraged_s.tga
+		blend 		rmaomap
+		map			models/monsters/hunter_berzerk/berzerker_enraged_rmao.png
 		rgb			death_fade[(time+Parm4)*.3]
 
 	}
@@ -150,6 +154,7 @@ models/monsters/hunter_berzerk/bhunter_cinematic
 
 models/monsters/hunter_berzerk/bhunter_tonormal
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noselfshadow
 	clamp
 	
@@ -157,7 +162,7 @@ models/monsters/hunter_berzerk/bhunter_tonormal
 // blended part
 	{
 		blend 		bumpmap
-		map			addnormals(models/monsters/hunter_berzerk/berzerker_local.tga, heightmap(models/monsters/hunter_berzerk/berzerker_h.tga, 2 ) )
+		map			textures/_baked_bump/berzerker_local_dac4cd1e.png
 		// note that you do NOT put vertexColor on the bumpmap
 	}
 	{
@@ -166,14 +171,14 @@ models/monsters/hunter_berzerk/bhunter_tonormal
 		rgb			death_fade[(time+Parm4)*.5]
 	}
 	{
-		blend		specularmap
-		map			models/monsters/hunter_berzerk/berzerker_s.tga
+		blend		rmaomap
+		map			models/monsters/hunter_berzerk/berzerker_rmao.png
 		rgb			death_fade[(time+Parm4)*.5]
 	}
 // inverse blended part
 	{
 		blend		bumpmap
-		map			addnormals(models/monsters/hunter_berzerk/berzerker_local.tga, heightmap(models/monsters/hunter_berzerk/berzerker_enraged_h.tga, 2 ) )
+		map			textures/_baked_bump/berzerker_local_aeacc529.png
 	}
 	{
 		blend		diffusemap
@@ -181,8 +186,8 @@ models/monsters/hunter_berzerk/bhunter_tonormal
 		rgb			1-death_fade[(time+Parm4)*.5]
 	}
 	{
-		blend 		specularmap
-		map			models/monsters/hunter_berzerk/berzerker_enraged_s.tga
+		blend 		rmaomap
+		map			models/monsters/hunter_berzerk/berzerker_enraged_rmao.png
 		rgb			1-death_fade[(time+Parm4)*.5]
 	}
 	{
@@ -217,13 +222,14 @@ models/monsters/hunter_berzerk/heart
 
 models/monsters/hunter_berzerk/b_claw1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     noselfShadow
 	
 	renderbump  -size 64 128 -aa 2  models/monsters/hunter_berzerk/b_claw_local.tga models/monsters/hunter_berzerk/b_claw_hi.lwo
 	
     diffusemap	models/monsters/hunter_berzerk/b_claw_d.tga
     bumpmap	models/monsters/hunter_berzerk/b_claw_local.tga
-    specularmap	models/monsters/hunter_berzerk/b_claw_s.tga
+    rmaomap	models/monsters/hunter_berzerk/b_claw_rmao.png
 }
 
 /*
@@ -232,11 +238,12 @@ models/monsters/hunter_berzerk/b_claw1
 */
 models/monsters/hunter/berzerkerenraged2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow	
 	renderbump	-size 1024 1024 -aa 2 -colormap models/monsters/hunter_berzerk/berzerker_local.tga models/monsters/hunter_berzerk/berzerker_hi.lwo
 	diffusemap	models/monsters/hunter_berzerk/berzerker_enraged_d.tga
 	bumpmap	addnormals(models/monsters/hunter_berzerk/berzerker_local.tga, heightmap(models/monsters/hunter_berzerk/berzerker_enraged_h.tga, 8 ) )
-	specularmap	models/monsters/hunter_berzerk/berzerker_enraged_s.tga
+	rmaomap	models/monsters/hunter_berzerk/berzerker_enraged_rmao.png
 	{
 		name	"Stage 4"
 		map	models/monsters/hunter_berzerk/berzerker_enraged_l.tga
@@ -286,8 +293,9 @@ models/monsters/hunter_berzerker/berzerker2_heart
 
 models/monsters/hunter_berzerk/bhunter_enrage_burn
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	metal
-	bumpmap	addnormals(models/monsters/hunter_berzerk/berzerker_local.tga, heightmap(models/monsters/hunter_berzerk/berzerker_enraged_h.tga, 2 ) )
+	bumpmap	textures/_baked_bump/berzerker_local_aeacc529.png
 	
 	{	// burning corpse effect
 		if	parm7			// only when dead
@@ -311,7 +319,7 @@ models/monsters/hunter_berzerk/bhunter_enrage_burn
 	}
 	
 	
-	specularmap	models/monsters/hunter_berzerk/berzerker_enraged_s.tga
+	rmaomap	models/monsters/hunter_berzerk/berzerker_enraged_rmao.png
 	diffusemap	models/monsters/hunter_berzerk/berzerker_enraged_d.tga
 	{
 		name	"Stage 3"
@@ -363,6 +371,7 @@ models/monsters/hunter_berzerker/berzerker2_heart_burn
 
 models/monsters/hunter_berzerk/b_claw1_burn
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     noselfShadow
 	
 	renderbump  -size 64 128 -aa 2  models/monsters/hunter_berzerk/b_claw_local.tga models/monsters/hunter_berzerk/b_claw_hi.lwo
@@ -388,5 +397,5 @@ models/monsters/hunter_berzerk/b_claw1_burn
 	}
     diffusemap	models/monsters/hunter_berzerk/b_claw_d.tga
     bumpmap	models/monsters/hunter_berzerk/b_claw_local.tga
-    specularmap	models/monsters/hunter_berzerk/b_claw_s.tga
+    rmaomap	models/monsters/hunter_berzerk/b_claw_rmao.png
 }

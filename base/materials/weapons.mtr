@@ -118,6 +118,7 @@ models/weapons/soulcube/soulcube3fx5
 
 textures/particles/soulknifetex
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noselfShadow
 		noshadows
 
@@ -127,12 +128,13 @@ textures/particles/soulknifetex
 			alphaTest .5 
 		} 
  			bumpmap       models/weapons/soulcube/soulknifetex_local
-	        specularmap	  models/weapons/soulcube/soulknifetex_s
+	        rmaomap	  models/weapons/soulcube/soulknifetex_rmao.png
 }
 
 
 textures/particles/soulring
 {
+	// convert_legacy_spec_to_rmao: spec-v2
        noShadows
        noselfShadow	
 	{       
@@ -148,8 +150,8 @@ textures/particles/soulring
 
 	}
 	{       
-      	 blend	specularmap
-		 map	            models/weapons/soulcube/soulring_s
+      	 blend	rmaomap
+		 map	            models/weapons/soulcube/soulring_rmao.png
 	}
 
 
@@ -158,6 +160,7 @@ textures/particles/soulring
 
 models/weapons/soulcube/soulring
 {
+	// convert_legacy_spec_to_rmao: spec-v2
        noShadows
        noselfShadow	
 	{       
@@ -173,8 +176,8 @@ models/weapons/soulcube/soulring
 		 rotate	time * 1
 	}
 	{       
-      	 blend	specularmap
-		 map	            models/weapons/soulcube/soulring_s
+      	 blend	rmaomap
+		 map	            models/weapons/soulcube/soulring_metal_rmao.png
 		 rotate	time * 1
 	}
 
@@ -184,6 +187,7 @@ models/weapons/soulcube/soulring
 
 models/weapons/soulcube/soulring2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
        noShadows
        noselfShadow	
 	{       
@@ -199,8 +203,8 @@ models/weapons/soulcube/soulring2
 		 rotate	time * 1.75
 	}
 	{       
-      	 blend	specularmap
-		 map	            models/weapons/soulcube/soulring_s
+      	 blend	rmaomap
+		 map	            models/weapons/soulcube/soulring_metal_rmao.png
 		 rotate	time * 1.75
 	}
 
@@ -209,6 +213,7 @@ models/weapons/soulcube/soulring2
 
 models/weapons/soulcube/soulring3
 {
+	// convert_legacy_spec_to_rmao: spec-v2
        noShadows
        noselfShadow	
 	{       
@@ -224,8 +229,8 @@ models/weapons/soulcube/soulring3
 		 rotate	time * 1.5
 	}
 	{       
-      	 blend	specularmap
-		 map	            models/weapons/soulcube/soulring_s
+      	 blend	rmaomap
+		 map	            models/weapons/soulcube/soulring_metal_rmao.png
 		 rotate	time * 1.5
 	}
 
@@ -234,6 +239,7 @@ models/weapons/soulcube/soulring3
 
 models/weapons/soulcube/soulknifetex
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noselfShadow
 		noshadows
 
@@ -243,11 +249,12 @@ models/weapons/soulcube/soulknifetex
 			alphaTest .5 
 		} 
  			bumpmap       models/weapons/soulcube/soulknifetex_local
-	        specularmap	  models/weapons/soulcube/soulknifetex_s
+	        rmaomap	  models/weapons/soulcube/soulknifetex_metal_rmao.png
 }
 
 models/weapons/soulcube/soulknife4
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		noshadows
 		unsmoothedTangents
@@ -261,15 +268,16 @@ models/weapons/soulcube/soulknife4
 		} 
 		{
  		    blend bumpmap
-            map  addnormals(models/weapons/soulcube/soulknife_local.tga, heightmap(models/weapons/soulcube/soulknife_h.tga, 6 ) )
+            map  textures/_baked_bump/soulknife_local_42882bcc.png
  		    //
      	}
 	
-            specularmap	models/weapons/soulcube/soulknife_s.tga
+            rmaomap	models/weapons/soulcube/soulknife_rmao.png
 }
 
 models/weapons/soulcube/soulknife3
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		noshadows
 		unsmoothedTangents
@@ -283,15 +291,16 @@ models/weapons/soulcube/soulknife3
 		}
 		{
  		    blend bumpmap
-            map  addnormals(models/weapons/soulcube/soulknife_local.tga, heightmap(models/weapons/soulcube/soulknife_h.tga, 6 ) )
+            map  textures/_baked_bump/soulknife_local_42882bcc.png
  		    //
      	}
 	
-            specularmap	models/weapons/soulcube/soulknife_s.tga
+            rmaomap	models/weapons/soulcube/soulknife_rmao.png
 }
 
 models/weapons/soulcube/soulknife2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		noshadows
 		unsmoothedTangents
@@ -305,15 +314,16 @@ models/weapons/soulcube/soulknife2
 		}
 		{
  		    blend bumpmap
-            map  addnormals(models/weapons/soulcube/soulknife_local.tga, heightmap(models/weapons/soulcube/soulknife_h.tga, 6 ) )
+            map  textures/_baked_bump/soulknife_local_42882bcc.png
  		    //
      	}
 	
-            specularmap	models/weapons/soulcube/soulknife_s.tga
+            rmaomap	models/weapons/soulcube/soulknife_rmao.png
 }
 
 models/weapons/soulcube/soulknife
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		noshadows
 		unsmoothedTangents
@@ -327,15 +337,16 @@ models/weapons/soulcube/soulknife
 		}
 		{
  		    blend bumpmap
-            map  addnormals(models/weapons/soulcube/soulknife_local.tga, heightmap(models/weapons/soulcube/soulknife_h.tga, 6 ) )
+            map  textures/_baked_bump/soulknife_local_42882bcc.png
  		    //
      	}
 	
-            specularmap	models/weapons/soulcube/soulknife_s.tga
+            rmaomap	models/weapons/soulcube/soulknife_rmao.png
 }
 
 models/weapons/soulcube/w_soulcube3
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noselfShadow
 		noshadows
 		unsmoothedTangents
@@ -344,13 +355,14 @@ models/weapons/soulcube/w_soulcube3
 
         	diffusemap	models/weapons/soulcube/w_soulcube3_d.tga
 			bumpmap     models/weapons/soulcube/w_soulcube3_local.tga
-	        specularmap	models/weapons/soulcube/w_soulcube3_s.tga
+	        rmaomap	models/weapons/soulcube/w_soulcube3_rmao.png
 }
 
 
 
 models/weapons/soulcube/soulcube3
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		noshadows
 		unsmoothedTangents
@@ -360,11 +372,11 @@ models/weapons/soulcube/soulcube3
         	diffusemap	models/weapons/soulcube/soulcube3_d.tga
 		{
  		    blend bumpmap
-            map  addnormals(models/weapons/soulcube/soulcube3_local.tga, heightmap(models/weapons/soulcube/soulcube3_h.tga, 6 ) )
+            map  textures/_baked_bump/soulcube3_local_d7cecb22.png
  		    //
      	}
 	
-            specularmap	models/weapons/soulcube/soulcube3_s.tga
+            rmaomap	models/weapons/soulcube/soulcube3_rmao.png
 }
 
 
@@ -391,6 +403,7 @@ models/weapons/bfg/boomboom
 
 models/items/powerups/megasphere
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	translucent
 	//twosided
 	noShadows
@@ -402,8 +415,8 @@ models/items/powerups/megasphere
 		bumpmap         models/items/powerups/megasphere_local.tga     	
   	
 		{
-		blend specularmap
-		map models/items/powerups/megasphere.tga
+		blend rmaomap
+		map models/items/powerups/megasphere_rmao.png
 		rgb mgTable[ time * .3 ] 
 	        }
 		{
@@ -534,6 +547,7 @@ models/items/powerups/irgoggles2
 
 models/items/powerups/backpack
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 		//noShadows
        noselfShadow
 	renderbump  -size 512 512  -colorMap -aa 2 -trace .1  models/items/powerups/backpack_local.tga models/items/powerups/backpack_hi.lwo
@@ -541,27 +555,29 @@ models/items/powerups/backpack
         	diffusemap      models/items/powerups/backpack.tga
 		{
 	 	blend bumpmap
-		map addnormals(models/items/powerups/backpack_local.tga, heightmap(models/items/powerups/backpack_h.tga, 3 ) )
+		map textures/_baked_bump/backpack_local_b489019c.png
 		}    	
-	        specularmap	models/items/powerups/backpack_s.tga
+	        rmaomap	models/items/powerups/backpack_rmao.png
 
 }
 
 models/items/powerups/invis3
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 		//noShadows
        noselfShadow
 	renderbump  -size 256 256  -colorMap -aa 2 -trace .5  models/items/powerups/invis3_local.tga models/items/powerups/invis3_hi.lwo
 
         	diffusemap      models/items/powerups/invis3.tga
 		bumpmap         models/items/powerups/invis3_local.tga     	
-	        specularmap	models/items/powerups/invis3_s.tga
+	        rmaomap	models/items/powerups/invis3_rmao.png
 
 }
 
 
 models/items/powerups/invisbrain
 {
+	// convert_legacy_spec_to_rmao: spec-v2
        	translucent
 	//twosided
 	noShadows
@@ -571,8 +587,8 @@ models/items/powerups/invisbrain
  
 	bumpmap		models/gibs/brain_local.tga
 		{
-		blend specularmap
-		map models/items/powerups/invisbrain.tga
+		blend rmaomap
+		map models/items/powerups/invisbrain_rmao.png
 		translate	time * 0.1 , time * 0.8
 		//rgb mgTable[ time * .2 ]
 	        }
@@ -587,6 +603,7 @@ models/items/powerups/invisbrain
 
 models/items/powerups/invis1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	translucent
 	//twosided
 	noShadows
@@ -595,8 +612,8 @@ models/items/powerups/invis1
 
         	bumpmap         models/items/powerups/invis1_local.tga     	
 		{
-		blend specularmap
-		map models/items/powerups/invis1_s.tga
+		blend rmaomap
+		map models/items/powerups/invis1_rmao.png
 		rgb mgTable[ time * .3 ] 
 	        }
 				{
@@ -609,6 +626,7 @@ models/items/powerups/invis1
 
 models/items/powerups/invis2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	translucent
 	//twosided
        noShadows
@@ -619,8 +637,8 @@ models/items/powerups/invis2
 		bumpmap         models/items/powerups/invis2_local.tga     	
 	        //specularmap	models/items/powerups/invis2_s.tga
 		{
-		blend specularmap
-		map models/items/powerups/invis2_s.tga
+		blend rmaomap
+		map models/items/powerups/invis2_rmao.png
 		rgb mgTable[ time * .2 ] +.3
 	        }
 		{
@@ -635,13 +653,14 @@ models/items/powerups/invis2
 
 models/items/powerups/adrenalin
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 		//noShadows
        noselfShadow
 	renderbump  -size 128 512  -colorMap -aa 2 -trace .07  models/items/powerups/adrenalin_local.tga models/items/powerups/adrenalin_hi.lwo
 
         	diffusemap      models/items/powerups/adrenalin.tga
 		bumpmap         models/items/powerups/adrenalin_local.tga     	
-	        specularmap	models/items/powerups/adrenalin_s.tga
+	        rmaomap	models/items/powerups/adrenalin_rmao.png
 
 }
 
@@ -729,6 +748,7 @@ models/items/flashlight/bdisc
 }
 models/items/flashlight/flashlight2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		unsmoothedTangents
 		renderbump  -size 1024 1024 -colorMap -aa 2  models/items/flashlight/flashlight2_local.tga models/items/flashlight/flashlight2_hi.lwo
@@ -736,16 +756,17 @@ models/items/flashlight/flashlight2
         	diffusemap	models/items/flashlight/flashlight2.tga
 		{
  		    blend bumpmap
-            map  addnormals(models/items/flashlight/flashlight2_local.tga, heightmap(models/items/flashlight/flashlight2_h.tga, 2 ) )
+            map  textures/_baked_bump/flashlight2_local_6601285a.png
  		    //
      	}
 	
-            specularmap	 models/items/flashlight/flashlight2_s.tga
+            rmaomap	 models/items/flashlight/flashlight2_rmao.png
 }
 
 models/items/flashlight/flashlight2_invis
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noselfShadow
 	unsmoothedTangents
 
@@ -755,12 +776,12 @@ models/items/flashlight/flashlight2_invis
     
   	{
  		    blend bumpmap
-            map  addnormals(models/items/flashlight/flashlight2_local.tga, heightmap(models/items/flashlight/flashlight2_h.tga, 2 ) )
+            map  textures/_baked_bump/flashlight2_local_6601285a.png
  		    
      }
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 		translate	time * 0 , time * 0.6
 	}
 }
@@ -769,6 +790,7 @@ models/items/flashlight/flashlight2_invis
 models/weapons/chaingun/band
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noshadows
 	noselfShadow
 	{       
@@ -778,13 +800,14 @@ models/weapons/chaingun/band
 	}
 
  		  bumpmap       models/weapons/chaingun/band_local.tga					
-	     specularmap	models/weapons/chaingun/band_s.tga
+	     rmaomap	models/weapons/chaingun/band_rmao.png
 }
 
 
 models/weapons/chaingun/w_chaingun
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 		ricochet
        	noselfShadow
 		unsmoothedTangents
@@ -795,12 +818,13 @@ models/weapons/chaingun/w_chaingun
 
         diffusemap	 models/weapons/chaingun/w_chaingun.tga
         bumpmap          models/weapons/chaingun/w_chaingun_local.tga
-	 specularmap	 models/weapons/chaingun/w_chaingun_s.tga
+	 rmaomap	 models/weapons/chaingun/w_chaingun_rmao.png
 }
 
 models/weapons/chaingun/w_chaingun_invis
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noselfShadow
 	unsmoothedTangents
 
@@ -810,8 +834,8 @@ models/weapons/chaingun/w_chaingun_invis
     
     bumpmap          models/weapons/chaingun/w_chaingun_local.tga
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 		translate	time * 0 , time * 0.6
 	}
 }
@@ -1189,6 +1213,7 @@ models/items/powerups/blite1
 
 models/items/powerups/berserker
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 		//noShadows
        // noselfShadow
 	renderbump  -size 512 512  -colorMap -aa 2 -trace .07  models/items/powerups/berserker_local.tga models/items/powerups/berserker_hi.lwo
@@ -1196,11 +1221,11 @@ models/items/powerups/berserker
         	diffusemap	models/items/powerups/berserker.tga
 		{
  		  blend bumpmap
-          map  addnormals(models/items/powerups/berserker_local.tga, heightmap(models/items/powerups/berserker_h.tga, 5 ) )
+          map  textures/_baked_bump/berserker_local_5bef39fd.png
  		  
      	}
 	
-           specularmap	 models/items/powerups/berserker_s.tga
+           rmaomap	 models/items/powerups/berserker_rmao.png
 
 }
 
@@ -1418,6 +1443,7 @@ models/items/armor/armor_shard_fx
 
 models/items/armor/armor_shard
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 
     	//noShadows
 	noselfShadow
@@ -1425,7 +1451,7 @@ models/items/armor/armor_shard
 
         	diffusemap	models/items/armor/armor_shard.tga
             bumpmap     models/items/armor/armor_shard_local.tga     	
-            specularmap	models/items/armor/armor_shard_s.tga
+            rmaomap	models/items/armor/armor_shard_rmao.png
 }
 
 
@@ -1485,13 +1511,14 @@ models/weapons/plasmagun/p3x
 
 models/weapons/plasmagun/plasmagun
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	unsmoothedTangents
 	noSelfShadow
 	noShadows
 	renderbump  -size 512 512 -aa 2 -trace .045 models/weapons/plasmagun/plasmagun_local.tga models/weapons/plasmagun/work/plasmagun_hp.lwo
 		{
  		  blend bumpmap
-          map  addnormals(models/weapons/plasmagun/plasmagun_local.tga, heightmap(models/weapons/plasmagun/plasmagun_h.tga, 5 ) )
+          map  textures/_baked_bump/plasmagun_local_0b119d03.png
  		  
      	}
 	{
@@ -1500,11 +1527,12 @@ models/weapons/plasmagun/plasmagun
 		
 		alphatest	.5
 	}
-	specularmap	models/weapons/plasmagun/plasmagun_s.tga
+	rmaomap	models/weapons/plasmagun/plasmagun_rmao.png
 }
 
 models/weapons/plasmagun/plasmagun_invis
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	unsmoothedTangents
 	noSelfShadow
 	noShadows
@@ -1513,8 +1541,8 @@ models/weapons/plasmagun/plasmagun_invis
 
     bumpmap      models/weapons/plasmagun/plasmagun_local.tga
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 		translate	time * 0 , time * 0.6
 	}
 
@@ -1593,6 +1621,7 @@ models/weapons/plasmagun/plasmagun_ventglow
 
 models/weapons/rocketlauncher/w_rocketlauncher
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	ricochet
 	//noShadows
         noselfShadow
@@ -1601,12 +1630,13 @@ models/weapons/rocketlauncher/w_rocketlauncher
 
         	diffusemap	 models/weapons/rocketlauncher/w_rocketlauncher.tga
 		    bumpmap      models/weapons/rocketlauncher/w_rocketlauncher_local.tga
-		    specularmap	 models/weapons/rocketlauncher/w_rocketlauncher_s.tga
+		    rmaomap	 models/weapons/rocketlauncher/w_rocketlauncher_rmao.png
 
 }
 
 models/weapons/rocketlauncher/w_rocketlauncher_invis
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	//noShadows
         noselfShadow
 	unsmoothedTangents
@@ -1614,8 +1644,8 @@ models/weapons/rocketlauncher/w_rocketlauncher_invis
 		translucent
 		    bumpmap      models/weapons/rocketlauncher/w_rocketlauncher_local.tga
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 		translate	time * 0 , time * 0.6
 	}
 
@@ -1625,6 +1655,7 @@ models/weapons/rocketlauncher/w_rocketlauncher_invis
 
 models/weapons/shotgun/w_shotgun2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	ricochet
 	//noShadows
         noselfShadow
@@ -1633,12 +1664,13 @@ models/weapons/shotgun/w_shotgun2
 
         	diffusemap	 models/weapons/shotgun/w_shotgun2.tga
 		    bumpmap      models/weapons/shotgun/w_shotgun2_local.tga
-		    specularmap	 models/weapons/shotgun/w_shotgun2_s.tga
+		    rmaomap	 models/weapons/shotgun/w_shotgun2_rmao.png
 
 }
 
 models/weapons/shotgun/w_shotgun2_invis
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	//noShadows
         noselfShadow
 	unsmoothedTangents
@@ -1648,8 +1680,8 @@ models/weapons/shotgun/w_shotgun2_invis
 
     bumpmap      models/weapons/shotgun/w_shotgun2_local.tga
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 		translate	time * 0 , time * 0.6
 	}
 
@@ -1658,6 +1690,7 @@ models/weapons/shotgun/w_shotgun2_invis
 
 models/weapons/shotgun/shotgun2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noShadows
         noselfShadow
 	unsmoothedTangents
@@ -1666,16 +1699,17 @@ models/weapons/shotgun/shotgun2
         	diffusemap	models/weapons/shotgun/shotgun2.tga
 		{
  		  blend bumpmap
-          map  addnormals(models/weapons/shotgun/shotgun2_local.tga, heightmap(models/weapons/shotgun/shotgun2_h.tga, 5 ) )
+          map  textures/_baked_bump/shotgun2_local_ba8e2d5b.png
  		  
      	}
 	
-           specularmap	 models/weapons/shotgun/shotgun2_s.tga
+           rmaomap	 models/weapons/shotgun/shotgun2_rmao.png
 
 }
 
 models/weapons/shotgun/shotgun2_invis
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 		noShadows
         noselfShadow
 		unsmoothedTangents
@@ -1684,8 +1718,8 @@ models/weapons/shotgun/shotgun2_invis
 
    	 bumpmap models/weapons/shotgun/shotgun2_local.tga
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 		translate	time * 0 , time * 0.6
 	}
 
@@ -1694,6 +1728,7 @@ models/weapons/shotgun/shotgun2_invis
 
 models/items/dufflebag/dufflebag
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 
    	//noShadows
 	noselfShadow
@@ -1702,9 +1737,9 @@ models/items/dufflebag/dufflebag
         	diffusemap	models/items/dufflebag/dufflebag.tga
 		{
  		    blend bumpmap
-            map  addnormals(models/items/dufflebag/dufflebag_local.tga, heightmap(models/items/dufflebag/dufflebag_h.tga, 5 ) )
+            map  textures/_baked_bump/dufflebag_local_c40ef56f.png
      	}     	
-            specularmap	models/items/dufflebag/dufflebag_s.tga
+            rmaomap	models/items/dufflebag/dufflebag_rmao.png
 }
 
 
@@ -1750,17 +1785,19 @@ models/items/lantern/lanternflare
 
 models/items/lantern/lanternworld
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 
 	renderbump  -size 512 512 -colorMap -aa 2 -trace .1 models/items/lantern/lantern_local.tga models/items/lantern/lantern_hi.lwo
 
         	diffusemap	models/items/lantern/lantern.tga
             bumpmap     models/items/lantern/lantern_local.tga     	
-            specularmap	models/items/lantern/lantern_s.tga
+            rmaomap	models/items/lantern/lantern_rmao.png
 }
 
 
 models/items/lantern/lantern
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 
     	noShadows
 	noselfShadow
@@ -1768,7 +1805,7 @@ models/items/lantern/lantern
 
         	diffusemap	models/items/lantern/lantern.tga
             bumpmap     models/items/lantern/lantern_local.tga     	
-            specularmap	models/items/lantern/lantern_s.tga
+            rmaomap	models/items/lantern/lantern_rmao.png
 }
 
 
@@ -1787,6 +1824,7 @@ models/items/medkit/medlight
 
 models/items/medkit/medkit_small
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 
     	//noShadows
 	noselfShadow
@@ -1794,11 +1832,12 @@ models/items/medkit/medkit_small
 
         	diffusemap	models/items/medkit/medkit_small.tga
             bumpmap     models/items/medkit/medkit_small_local.tga     	
-            specularmap	models/items/medkit/medkit_small_s.tga
+            rmaomap	models/items/medkit/medkit_small_rmao.png
 }
 
 models/items/medkit/medkit_large
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 
     	//noShadows
 	noselfShadow
@@ -1806,13 +1845,14 @@ models/items/medkit/medkit_large
 
         	diffusemap	models/items/medkit/medkit_large.tga
             bumpmap     models/items/medkit/medkit_large_local.tga     	
-            specularmap	models/items/medkit/medkit_large_s.tga
+            rmaomap	models/items/medkit/medkit_large_rmao.png
 }
 
 
 
 models/weapons/pistol/pistol
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 
     	noShadows
 	noselfShadow
@@ -1822,10 +1862,10 @@ models/weapons/pistol/pistol
           diffusemap	models/weapons/pistol/pistol.tga
 		{
  		  blend bumpmap
-          map  addnormals(models/weapons/pistol/pistol_local.tga, heightmap(models/weapons/pistol/pistol_h.tga, 5 ) )
+          map  textures/_baked_bump/pistol_local_eab5134b.png
  		  
      	}
-          specularmap	models/weapons/pistol/pistol_s.tga
+          rmaomap	models/weapons/pistol/pistol_rmao.png
 
 
 
@@ -1833,6 +1873,7 @@ models/weapons/pistol/pistol
 
 models/weapons/pistol/pistol_invis
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 
     	noShadows
 	noselfShadow
@@ -1843,18 +1884,19 @@ models/weapons/pistol/pistol_invis
           
 		{
  		  blend bumpmap
-          map  addnormals(models/weapons/pistol/pistol_local.tga, heightmap(models/weapons/pistol/pistol_h.tga, 5 ) )
+          map  textures/_baked_bump/pistol_local_eab5134b.png
  		  
      	}
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 		translate	time * 0 , time * 0.6
 	}
 }
 
 models/weapons/machinegun/machinegun
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	unsmoothedTangents
 	renderbump  -size 1024 1024 -trace 0.05 -colorMap -aa 2 models/weapons/machinegun/machinegun_local.tga models/weapons/machinegun/machinegun_hi.lwo
@@ -1862,15 +1904,16 @@ models/weapons/machinegun/machinegun
         	diffusemap	models/weapons/machinegun/machinegun.tga
 		{
  		  blend bumpmap
-          map  addnormals(models/weapons/machinegun/machinegun_local.tga, heightmap(models/weapons/machinegun/machinegun_h.tga, 6 ) )
+          map  textures/_baked_bump/machinegun_local_036433c9.png
  		  
      	}
 				
-           specularmap	 models/weapons/machinegun/machinegun_s.tga
+           rmaomap	 models/weapons/machinegun/machinegun_rmao.png
 }
 
 models/weapons/machinegun/machinegun_invis
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	unsmoothedTangents
 	renderbump  -size 1024 1024 -trace 0.05 -colorMap -aa 2 models/weapons/machinegun/machinegun_local.tga models/weapons/machinegun/machinegun_hi.lwo
@@ -1878,13 +1921,13 @@ models/weapons/machinegun/machinegun_invis
 
 		{
  		  blend bumpmap
-          map  addnormals(models/weapons/machinegun/machinegun_local.tga, heightmap(models/weapons/machinegun/machinegun_h.tga, 6 ) )
+          map  textures/_baked_bump/machinegun_local_036433c9.png
  		  
      	}
 				
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 		translate	time * 0 , time * 0.6
 	}
 }
@@ -1892,6 +1935,7 @@ models/weapons/machinegun/machinegun_invis
 
 models/weapons/chainsaw/w_chainsaw
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noselfShadow
 	metal
 	//unsmoothedTangents
@@ -1900,11 +1944,12 @@ models/weapons/chainsaw/w_chainsaw
 
         	diffusemap	models/weapons/chainsaw/w_chainsaw.tga
              bumpmap   models/weapons/chainsaw/w_chainsaw_local.tga	
-           specularmap	 models/weapons/chainsaw/w_chainsaw_s.tga
+           rmaomap	 models/weapons/chainsaw/w_chainsaw_rmao.png
 }
 
 models/weapons/chainsaw/w_chainsaw_invis
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noselfShadow
 	ricochet
 	//unsmoothedTangents
@@ -1915,8 +1960,8 @@ models/weapons/chainsaw/w_chainsaw_invis
         diffusemap	models/weapons/chainsaw/w_chainsaw.tga
              bumpmap   models/weapons/chainsaw/w_chainsaw_local.tga	
          {
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 		translate	time * 0 , time * 0.6
 	}
 }
@@ -1926,6 +1971,7 @@ models/weapons/chainsaw/w_chainsaw_invis
 
 models/weapons/berserk/fist
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	noShadows
 	renderbump  -size 1024 2048 -trace 0.03 -colorMap   models/weapons/berserk/fist_local.tga models/weapons/berserk/fist_hi.lwo
@@ -1935,26 +1981,27 @@ models/weapons/berserk/fist
         diffusemap	models/weapons/berserk/fist.tga
 		{
  		  blend bumpmap
-        map  addnormals(models/weapons/berserk/fist_local.tga, heightmap(models/weapons/berserk/fist_h.tga, 3 ) )
+        map  textures/_baked_bump/fist_local_e5777af6.png
  		  
      	}
-                  specularmap	models/weapons/berserk/fist_s.tga
+                  rmaomap	models/weapons/berserk/fist_rmao.png
 }
 
 models/weapons/berserk/fist_invis
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	noShadows
 	renderbump  -size 1024 2048 -trace 0.03 -colorMap   models/weapons/berserk/fist_local.tga models/weapons/berserk/fist_hi.lwo
 	translucent
 	{
 		blend bumpmap
-		map  addnormals(models/weapons/berserk/fist_local.tga, heightmap(models/weapons/berserk/fist_h.tga, 3 ) )
+		map  textures/_baked_bump/fist_local_e5777af6.png
 		
    	}
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_rmao.png
 		translate	time * 0 , time * 0.6
 	}
 }
@@ -1966,6 +2013,7 @@ models/weapons/berserk/fist_invis
 
 models/items/flashlight/flashlight
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	unsmoothedTangents
 	renderbump  -size 1024 1024 -colorMap -aa 2  models/items/flashlight/flashlight_local.tga models/items/flashlight/flashlight_hi.lwo
@@ -1973,17 +2021,18 @@ models/items/flashlight/flashlight
         	diffusemap	models/items/flashlight/flashlight.tga
 		{
  		    blend bumpmap
-            map  addnormals(models/items/flashlight/flashlight_local.tga, heightmap(models/items/flashlight/flashlight_h.tga, 14 ) )
+            map  textures/_baked_bump/flashlight_local_9deca654.png
  		    //
      	}
 	
-            specularmap	 models/items/flashlight/flashlight_s.tga
+            rmaomap	 models/items/flashlight/flashlight_rmao.png
 }
 
 
 
 models/weapons/bfg/bfg_world
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noselfShadow
 	renderbump  	-size 512 256 -aa 2 models/weapons/bfg/bfg_world_local models/weapons/bfg/work/bfg_world_hp.lwo
 		{
@@ -1992,11 +2041,12 @@ models/weapons/bfg/bfg_world
 			
 		}
 		diffusemap		models/weapons/bfg/bfg_world
-        specularmap		models/weapons/bfg/bfg_world_s
+        rmaomap		models/weapons/bfg/bfg_world_rmao.png
 }
 
 models/weapons/bfg/bfg_world_invis
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noselfShadow
 	renderbump  	-size 512 256 -aa 2 models/weapons/bfg/bfg_world_local models/weapons/bfg/work/bfg_world_hp.lwo
 	translucent
@@ -2006,8 +2056,8 @@ models/weapons/bfg/bfg_world_invis
 			
 		}
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 		translate	time * 0 , time * 0.6
 	}
 }
@@ -2024,6 +2074,7 @@ models/weapons/bfg/bfg_screen
 
 models/weapons/bfg/bfg
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noselfShadow
 	noshadows
 	unsmoothedTangents
@@ -2032,19 +2083,20 @@ models/weapons/bfg/bfg
 		{
 			blend		bumpmap			
 			map			models/weapons/bfg/bfg_local
-			map  addnormals(models/weapons/bfg/bfg_local.tga, heightmap(models/weapons/bfg/bfg_h.tga, 1 ) )
+			map  textures/_baked_bump/bfg_local_248985b1.png
 			
 			
 		}
 		
 		
 		diffusemap		models/weapons/bfg/bfg
-        	specularmap		models/weapons/bfg/bfg_s
+        	rmaomap		models/weapons/bfg/bfg_rmao.png
 	
 }
 
 models/weapons/bfg/bfg_invis
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noselfShadow
 	noshadows
 	unsmoothedTangents
@@ -2057,8 +2109,8 @@ models/weapons/bfg/bfg_invis
 		}
 
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 		translate	time * 0 , time * 0.6
 	}
 }
@@ -2066,6 +2118,7 @@ models/weapons/bfg/bfg_invis
 
 models/items/armor/armor
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 
     	//noShadows
 	noselfShadow
@@ -2073,7 +2126,7 @@ models/items/armor/armor
 
         	diffusemap	models/items/armor/armor.tga
             bumpmap     models/items/armor/armor_local.tga     	
-            specularmap	models/items/armor/armor_s.tga
+            rmaomap	models/items/armor/armor_rmao.png
 }
 
 
@@ -2081,6 +2134,7 @@ models/items/armor/armor
 
 models/items/grenade_ammo/grenade
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 
     	//noShadows
 	noselfShadow
@@ -2088,7 +2142,7 @@ models/items/grenade_ammo/grenade
 
         	diffusemap	models/items/grenade_ammo/grenade.tga
             bumpmap     models/items/grenade_ammo/grenade_local.tga     	
-            specularmap	models/items/grenade_ammo/grenade_s.tga
+            rmaomap	models/items/grenade_ammo/grenade_rmao.png
 }
 
 
@@ -2096,6 +2150,7 @@ models/items/grenade_ammo/grenade
 
 models/items/rocket_ammo/rocket_large
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 
     	//noShadows
 	noselfShadow
@@ -2103,13 +2158,14 @@ models/items/rocket_ammo/rocket_large
 
         	diffusemap	models/items/rocket_ammo/rocket_large.tga
             bumpmap     models/items/rocket_ammo/rocket_large_local.tga     	
-            specularmap	models/items/rocket_ammo/rocket_large_s.tga
+            rmaomap	models/items/rocket_ammo/rocket_large_rmao.png
 }
 
 
 
 models/items/rocket_ammo/rocket_small
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 
     	//noShadows
 	noselfShadow
@@ -2117,13 +2173,14 @@ models/items/rocket_ammo/rocket_small
 
         	diffusemap	models/items/rocket_ammo/rocket_small.tga
             bumpmap     models/items/rocket_ammo/rocket_small_local.tga     	
-            specularmap	models/items/rocket_ammo/rocket_small_s.tga
+            rmaomap	models/items/rocket_ammo/rocket_small_rmao.png
 }
 
 
 
 models/items/belt_ammo/belt
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 
     	//noShadows
 	noselfShadow
@@ -2131,13 +2188,14 @@ models/items/belt_ammo/belt
 
         	diffusemap	models/items/belt_ammo/belt.tga
             bumpmap     models/items/belt_ammo/belt_local.tga     	
-            specularmap	models/items/belt_ammo/belt_s.tga
+            rmaomap	models/items/belt_ammo/belt_rmao.png
 }
 
 
 
 models/items/clip_ammo/clip_large
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 
    	//noShadows
 	noselfShadow
@@ -2145,12 +2203,13 @@ models/items/clip_ammo/clip_large
 
         	diffusemap	models/items/clip_ammo/clip_large.tga
             bumpmap     models/items/clip_ammo/clip_large_local.tga     	
-            specularmap	models/items/clip_ammo/clip_large_s.tga
+            rmaomap	models/items/clip_ammo/clip_large_rmao.png
 }
 
 
 models/items/clip_ammo/clip_small
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 
     	//noShadows
 	noselfShadow
@@ -2158,12 +2217,13 @@ models/items/clip_ammo/clip_small
 
         	diffusemap	models/items/clip_ammo/clip_small.tga
             bumpmap     models/items/clip_ammo/clip_small_local.tga     	
-            specularmap	models/items/clip_ammo/clip_small_s.tga
+            rmaomap	models/items/clip_ammo/clip_small_rmao.png
 }
 
 
 models/items/shells_ammo/shells_large
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 
     	//noShadows
 	noselfShadow
@@ -2171,12 +2231,13 @@ models/items/shells_ammo/shells_large
 
         	diffusemap	models/items/shells_ammo/shells_large.tga
             bumpmap     models/items/shells_ammo/shells_large_local.tga     	
-            specularmap	models/items/shells_ammo/shells_large_s.tga
+            rmaomap	models/items/shells_ammo/shells_large_rmao.png
 }
 
 
 models/items/shells_ammo/shells_small
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 
    	//noShadows
 	noselfShadow
@@ -2184,44 +2245,47 @@ models/items/shells_ammo/shells_small
 
         	diffusemap	models/items/shells_ammo/shells_small.tga
             bumpmap     models/items/shells_ammo/shells_small_local.tga     	
-            specularmap	models/items/shells_ammo/shells_small_s.tga
+            rmaomap	models/items/shells_ammo/shells_small_rmao.png
 }
 
 
 models/items/bullet_ammo/bullet_small
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 
    	//noShadows
 	noselfShadow
         	diffusemap	models/weapons/pistol/pistol.tga
 		{
  		  blend bumpmap
-          map  addnormals(models/weapons/pistol/pistol_local.tga, heightmap(models/weapons/pistol/pistol_h.tga, 5 ) )
+          map  textures/_baked_bump/pistol_local_eab5134b.png
  
      	}
-        specularmap	models/weapons/pistol/pistol_s.tga
+        rmaomap	models/weapons/pistol/pistol_rmao.png
 }
 
 
 models/items/bullet_ammo/bullet_large
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	renderbump  -size 256 256 -colorMap -aa 2  models/items/bullet_ammo/bullet_large_local.tga models/items/bullet_ammo/bullet_large_hi.lwo
 
         	diffusemap	models/items/bullet_ammo/bullet_large.tga
 		{
  		  blend bumpmap
-          map  addnormals(models/items/bullet_ammo/bullet_large_local.tga, heightmap(models/items/bullet_ammo/bullet_large_h.tga, 14 ) )
+          map  textures/_baked_bump/bullet_large_local_f214f57f.png
  		
      	}
 	
-           specularmap	 models/items/bullet_ammo/bullet_large_s.tga
+           rmaomap	 models/items/bullet_ammo/bullet_large_rmao.png
 }
 
 
 
 models/weapons/chaingun/cbar
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noselfShadow
 	noshadows
 	unsmoothedTangents
@@ -2229,11 +2293,12 @@ models/weapons/chaingun/cbar
 
         	diffusemap	models/weapons/chaingun/cbar.tga
  		    bumpmap models/weapons/chaingun/cbar_local.tga 		  
-            specularmap	 models/weapons/chaingun/cbar_s.tga
+            rmaomap	 models/weapons/chaingun/cbar_rmao.png
 }
 
 models/weapons/chaingun/cbar_invis
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     	noselfShadow
 	noshadows
 	unsmoothedTangents
@@ -2241,8 +2306,8 @@ models/weapons/chaingun/cbar_invis
 	translucent
 	bumpmap models/weapons/chaingun/cbar_local.tga 		  
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 		translate	time * 0 , time * 0.6
 	}
 }
@@ -2250,6 +2315,7 @@ models/weapons/chaingun/cbar_invis
 
 models/weapons/chaingun/chaingun
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	noshadows
 	unsmoothedTangents
@@ -2258,15 +2324,16 @@ models/weapons/chaingun/chaingun
         	diffusemap	models/weapons/chaingun/chaingun.tga
 		{
  		  blend bumpmap
-          map  addnormals(models/weapons/chaingun/chaingun_local.tga, heightmap(models/weapons/chaingun/chaingun_h.tga, 14 ) )
+          map  textures/_baked_bump/chaingun_local_66d790cf.png
  		  //
      	}
 	
-           specularmap	 models/weapons/chaingun/chaingun_s.tga
+           rmaomap	 models/weapons/chaingun/chaingun_rmao.png
 }
 
 models/weapons/chaingun/chaingun_invis
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	noshadows
 	unsmoothedTangents
@@ -2275,13 +2342,13 @@ models/weapons/chaingun/chaingun_invis
 	translucent
 		{
  		  blend bumpmap
-          map  addnormals(models/weapons/chaingun/chaingun_local.tga, heightmap(models/weapons/chaingun/chaingun_h.tga, 14 ) )
+          map  textures/_baked_bump/chaingun_local_66d790cf.png
  		  //
      	}
 	
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 		translate	time * 0 , time * 0.6
 	}
 }
@@ -2355,6 +2422,7 @@ models/weapons/soulcube/triangle
 
 models/weapons/chaingun/barrel
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	noshadows
 	unsmoothedTangents
@@ -2363,15 +2431,16 @@ models/weapons/chaingun/barrel
         	diffusemap	models/weapons/chaingun/barrel.tga
 		{
  		  blend bumpmap
-          map  addnormals(models/weapons/chaingun/barrel_local.tga, heightmap(models/weapons/chaingun/barrel_h.tga, 14 ) )
+          map  textures/_baked_bump/barrel_local_acc35997.png
  		  //
      	}
 	
-           specularmap	 models/weapons/chaingun/barrel_s.tga
+           rmaomap	 models/weapons/chaingun/barrel_rmao.png
 }
 
 models/weapons/chaingun/barrel_invis
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	noshadows
 	unsmoothedTangents
@@ -2379,13 +2448,13 @@ models/weapons/chaingun/barrel_invis
 	translucent
 		{
  		  blend bumpmap
-          map  addnormals(models/weapons/chaingun/barrel_local.tga, heightmap(models/weapons/chaingun/barrel_h.tga, 14 ) )
+          map  textures/_baked_bump/barrel_local_acc35997.png
  		  //
      	}
 	
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 		translate	time * 0 , time * 0.6
 	}
 }
@@ -2527,19 +2596,21 @@ models/weapons/soulcube/soulcube
 
 models/weapons/rocketlauncher/rshell4
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
         diffusemap	models/weapons/rocketlauncher/rshell1.tga
 		{
  		  blend bumpmap
-          map  addnormals(models/weapons/rocketlauncher/rshell1_local.tga, heightmap(models/weapons/rocketlauncher/rshell1_h.tga, 7 ) )
+          map  textures/_baked_bump/rshell1_local_a1c68340.png
  		  //
      	}
 	
-           specularmap	 models/weapons/rocketlauncher/rshell1_s.tga
+           rmaomap	 models/weapons/rocketlauncher/rshell1_rmao.png
 }
 
 models/weapons/rocketlauncher/rshell4_invis
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	//noShadows
         noselfShadow
 	unsmoothedTangents
@@ -2554,8 +2625,8 @@ models/weapons/rocketlauncher/rshell4_invis
      	}
 	
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 		translate	time * 0 , time * 0.6
 	}
 }
@@ -2565,19 +2636,21 @@ models/weapons/rocketlauncher/rshell4_invis
 
 models/weapons/rocketlauncher/rshell3
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
         	diffusemap	models/weapons/rocketlauncher/rshell1.tga
 		{
  		  blend bumpmap
-          map  addnormals(models/weapons/rocketlauncher/rshell1_local.tga, heightmap(models/weapons/rocketlauncher/rshell1_h.tga, 7 ) )
+          map  textures/_baked_bump/rshell1_local_a1c68340.png
  		  //
      	}
 	
-           specularmap	 models/weapons/rocketlauncher/rshell1_s.tga
+           rmaomap	 models/weapons/rocketlauncher/rshell1_rmao.png
 }
 
 models/weapons/rocketlauncher/rshell3_invis
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	//noShadows
         noselfShadow
 	unsmoothedTangents
@@ -2592,8 +2665,8 @@ models/weapons/rocketlauncher/rshell3_invis
      	}
 	
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 		translate	time * 0 , time * 0.6
 	}
 }
@@ -2601,20 +2674,22 @@ models/weapons/rocketlauncher/rshell3_invis
 
 models/weapons/rocketlauncher/rshell2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 
         	diffusemap	models/weapons/rocketlauncher/rshell1.tga
 		{
  		  blend bumpmap
-          map  addnormals(models/weapons/rocketlauncher/rshell1_local.tga, heightmap(models/weapons/rocketlauncher/rshell1_h.tga, 7 ) )
+          map  textures/_baked_bump/rshell1_local_a1c68340.png
  		  //
      	}
 	
-           specularmap	 models/weapons/rocketlauncher/rshell1_s.tga
+           rmaomap	 models/weapons/rocketlauncher/rshell1_rmao.png
 }
 
 models/weapons/rocketlauncher/rshell2_invis
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	//noShadows
         noselfShadow
 	unsmoothedTangents
@@ -2629,8 +2704,8 @@ models/weapons/rocketlauncher/rshell2_invis
      	}
 	
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 		translate	time * 0 , time * 0.6
 	}
 }
@@ -2638,6 +2713,7 @@ models/weapons/rocketlauncher/rshell2_invis
 
 models/weapons/rocketlauncher/rshell1
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	unsmoothedTangents
 	renderbump  -size 256 256 -trace 0.1 -colorMap -aa 2  models/weapons/rocketlauncher/rshell1_local.tga models/weapons/rocketlauncher/rshell1_hi.lwo
@@ -2645,15 +2721,16 @@ models/weapons/rocketlauncher/rshell1
         	diffusemap	models/weapons/rocketlauncher/rshell1.tga
 		{
  		  blend bumpmap
-          map  addnormals(models/weapons/rocketlauncher/rshell1_local.tga, heightmap(models/weapons/rocketlauncher/rshell1_h.tga, 7 ) )
+          map  textures/_baked_bump/rshell1_local_a1c68340.png
  		  //
      	}
 	
-           specularmap	 models/weapons/rocketlauncher/rshell1_s.tga
+           rmaomap	 models/weapons/rocketlauncher/rshell1_rmao.png
 }
 
 models/weapons/rocketlauncher/rshell1_invis
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	//noShadows
         noselfShadow
 	unsmoothedTangents
@@ -2668,8 +2745,8 @@ models/weapons/rocketlauncher/rshell1_invis
      	}
 	
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 		translate	time * 0 , time * 0.6
 	}
 }
@@ -2679,6 +2756,7 @@ models/weapons/rocketlauncher/rshell1_invis
 
 models/weapons/rocketlauncher/rocketlauncher
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	unsmoothedTangents
 	renderbump  -size 1024 1024 -trace 0.01 -colorMap -aa 2  models/weapons/rocketlauncher/rocketlauncher_local.tga models/weapons/rocketlauncher/rocketlauncher_hi.lwo
@@ -2686,15 +2764,16 @@ models/weapons/rocketlauncher/rocketlauncher
         	diffusemap	models/weapons/rocketlauncher/rocketlauncher.tga
 		{
  		  blend bumpmap
-          map  addnormals(models/weapons/rocketlauncher/rocketlauncher_local.tga, heightmap(models/weapons/rocketlauncher/rocketlauncher_h.tga, 7 ) )
+          map  textures/_baked_bump/rocketlauncher_local_d436c9ac.png
  		  //
      	}
 	
-           specularmap	 models/weapons/rocketlauncher/rocketlauncher_s.tga
+           rmaomap	 models/weapons/rocketlauncher/rocketlauncher_rmao.png
 }
 
 models/weapons/rocketlauncher/rocketlauncher_invis
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	unsmoothedTangents
 	renderbump  -size 1024 1024 -trace 0.01 -colorMap -aa 2  models/weapons/rocketlauncher/rocketlauncher_local.tga models/weapons/rocketlauncher/rocketlauncher_hi.lwo
@@ -2702,13 +2781,13 @@ models/weapons/rocketlauncher/rocketlauncher_invis
 	translucent
 		{
  		  blend bumpmap
-          map  addnormals(models/weapons/rocketlauncher/rocketlauncher_local.tga, heightmap(models/weapons/rocketlauncher/rocketlauncher_h.tga, 7 ) )
+          map  textures/_baked_bump/rocketlauncher_local_d436c9ac.png
  		  //
      	}
 	
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 		translate	time * 0 , time * 0.6
 	}
 
@@ -2770,6 +2849,7 @@ models/weapons/grenades/grenades_world
 
 models/weapons/grenades/grenades_world_invis
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noselfShadow
 	renderbump  -size 512 512 -colorMap -aa 2  models/weapons/grenades/grenades_world_local.tga models/weapons/grenades/grenades_world_hi.lwo
 
@@ -2781,8 +2861,8 @@ models/weapons/grenades/grenades_world_invis
      	}
 	
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 		translate	time * 0 , time * 0.6
 	}
 
@@ -2816,6 +2896,7 @@ models/weapons/grenades/grenades_fx1
 
 models/weapons/grenades/grenades3
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		unsmoothedTangents
 	renderbump  -size 1024 1024 -trace 0.1 -colorMap -aa 2  models/weapons/grenades/grenades3_local.tga models/weapons/grenades/grenades3_hi.lwo
@@ -2823,15 +2904,16 @@ models/weapons/grenades/grenades3
         	diffusemap	models/weapons/grenades/grenades3.tga
 		{
  		  blend bumpmap
-          map  addnormals(models/weapons/grenades/grenades3_local.tga, heightmap(models/weapons/grenades/grenades3_h.tga, 7 ) )
+          map  textures/_baked_bump/grenades3_local_b8875677.png
  		  
      	}
 	
-           specularmap	 models/weapons/grenades/grenades3_s.tga
+           rmaomap	 models/weapons/grenades/grenades3_rmao.png
 }
 
 models/weapons/grenades/grenades3_invis
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	unsmoothedTangents
 	translucent
@@ -2839,12 +2921,12 @@ models/weapons/grenades/grenades3_invis
 
 		{
  		  blend bumpmap
-          map  addnormals(models/weapons/grenades/grenades3_local.tga, heightmap(models/weapons/grenades/grenades3_h.tga, 7 ) )
+          map  textures/_baked_bump/grenades3_local_b8875677.png
  		  
      	}
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 		translate	time * 0 , time * 0.6
 	}
 }
@@ -2903,6 +2985,7 @@ models/weapons/grenades/grenades
 
 models/weapons/grenades/grenades_invis
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noselfShadow
 	renderbump  -size 1024 1024 -trace 0.1 -colorMap -aa 2  models/weapons/grenades/grenades_local.tga models/weapons/grenades/grenades_hi.lwo
 
@@ -2914,8 +2997,8 @@ models/weapons/grenades/grenades_invis
      	}
 	
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 		translate	time * 0 , time * 0.6
 	}
 
@@ -2943,6 +3026,7 @@ models/items/pda/redlight
 models/items/pda/cd2fx
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	translucent
         noselfShadow
 	noshadows
@@ -2955,8 +3039,8 @@ models/items/pda/cd2fx
 		
 	}
 	{
-    	Blend specularMap
-		Map models/items/pda/cd2fx.tga
+    	Blend rmaomap
+		Map models/items/pda/cd2fx_rmao.png
 	    rotate	time * -1.33
 		zeroclamp
 		
@@ -2969,6 +3053,7 @@ models/items/pda/cd2fx
 models/items/pda/cd2
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	translucent
         noselfShadow
 	noshadows
@@ -2987,8 +3072,8 @@ models/items/pda/cd2
 		
 	}
 	{
-    	Blend specularMap
-		Map models/items/pda/cd2_s.tga
+    	Blend rmaomap
+		Map models/items/pda/cd2_rmao.png
 	    //rotate	time * -.13
 		zeroclamp
 		
@@ -3000,6 +3085,7 @@ models/items/pda/cd2
 
 models/items/pda/cd1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noselfShadow
 	noshadows
 	{       
@@ -3009,7 +3095,7 @@ models/items/pda/cd1
 	}
 
 	bumpmap		models/items/pda/cd1_local.tga
-	specularmap	models/items/pda/cd1_s.tga
+	rmaomap	models/items/pda/cd1_rmao.png
 }
 
 
@@ -3028,17 +3114,19 @@ models/items/pda/gui
 
 models/items/pda/pda_world
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noselfShadow
 	renderbump  -size 512 512  -colorMap -aa 2  models/items/pda/pda_world_local.tga models/items/pda/pda_world_hi.lwo
 
         	diffusemap	models/items/pda/pda_world.tga
 			 bumpmap     models/items/pda/pda_world_local.tga
-           specularmap	 models/items/pda/pda_world_s.tga
+           rmaomap	 models/items/pda/pda_world_rmao.png
 }
 
 
 models/items/pda/pda
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	unsmoothedTangents
 	renderbump  -size 1024 1024 -trace 0.1 -colorMap -aa 2  models/items/pda/pda_local.tga models/items/pda/pda_hi.lwo
@@ -3046,16 +3134,17 @@ models/items/pda/pda
         	diffusemap	models/items/pda/pda.tga
 		{
  		  blend bumpmap
-          map  addnormals(models/items/pda/pda_local.tga, heightmap(models/items/pda/pda_h.tga, 7 ) )
+          map  textures/_baked_bump/pda_local_a384965e.png
  		  
      	}
 	
-           specularmap	 models/items/pda/pda_s.tga
+           rmaomap	 models/items/pda/pda_rmao.png
 }
 
 
 models/weapons/chainsaw/chainsaw
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	unsmoothedTangents
 		
@@ -3064,15 +3153,16 @@ models/weapons/chainsaw/chainsaw
         	diffusemap	models/weapons/chainsaw/chainsaw.tga
 		{
  		  blend bumpmap
-          map  addnormals(models/weapons/chainsaw/chainsaw_local.tga, heightmap(models/weapons/chainsaw/chainsaw_h.tga, 7 ) )
+          map  textures/_baked_bump/chainsaw_local_adc06c2c.png
  		  
      	}
 	
-           specularmap	 models/weapons/chainsaw/chainsaw_s.tga
+           rmaomap	 models/weapons/chainsaw/chainsaw_rmao.png
 }
 
 models/weapons/chainsaw/chainsaw_invis
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	unsmoothedTangents
 	translucent
@@ -3082,13 +3172,13 @@ models/weapons/chainsaw/chainsaw_invis
         	diffusemap	models/weapons/chainsaw/chainsaw.tga
 		{
  		  blend bumpmap
-          map  addnormals(models/weapons/chainsaw/chainsaw_local.tga, heightmap(models/weapons/chainsaw/chainsaw_h.tga, 7 ) )
+          map  textures/_baked_bump/chainsaw_local_adc06c2c.png
  		  
      	}
 	
 		{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 		translate	time * 0 , time * 0.6
 		}
 }
@@ -3100,6 +3190,7 @@ models/weapons/chainsaw/chainsaw_invis
 models/weapons/chainsaw/chain_stop
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     	noselfShadow
 	//unsmoothedTangents
 
@@ -3117,8 +3208,8 @@ models/weapons/chainsaw/chain_stop
 		//scroll	time * 0 , time * -10
 	}
 	{
-		blend Specularmap
-		map		models/weapons/chainsaw/chain_s.tga
+		blend rmaomap
+		map		models/weapons/chainsaw/chain_rmao.png
 		//scroll time * 0 , time * -10
 	}
 
@@ -3127,6 +3218,7 @@ models/weapons/chainsaw/chain_stop
 models/weapons/chainsaw/chain_stop_invis
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     	noselfShadow
 	//unsmoothedTangents
 	translucent
@@ -3144,8 +3236,8 @@ models/weapons/chainsaw/chain_stop_invis
 		//scroll	time * 0 , time * -10
 	}
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 		//scroll time * 0 , time * -10
 		translate	time * 0 , time * 0.6
 	}
@@ -3156,6 +3248,7 @@ models/weapons/chainsaw/chain_stop_invis
 models/weapons/chainsaw/chain
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     	noselfShadow
 	//unsmoothedTangents
 	renderbump  -size 128 256  -colorMap models/weapons/chainsaw/chain_local.tga models/weapons/chainsaw/chain_hi.lwo
@@ -3173,8 +3266,8 @@ models/weapons/chainsaw/chain
 		scroll	time * 0 , time * -4
 	}
 	{
-		blend Specularmap
-		map		models/weapons/chainsaw/chain_s.tga
+		blend rmaomap
+		map		models/weapons/chainsaw/chain_rmao.png
 		scroll time * 0 , time * -4
 	}
 
@@ -3183,6 +3276,7 @@ models/weapons/chainsaw/chain
 models/weapons/chainsaw/chain_invis
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
    	noselfShadow
 	//unsmoothedTangents
 	translucent
@@ -3201,8 +3295,8 @@ models/weapons/chainsaw/chain_invis
 		scroll	time * 0 , time * -4
 	}
 	{
-		blend Specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 
 
 		translate	time * 0 , time * 0.6
@@ -3214,6 +3308,7 @@ models/weapons/chainsaw/chain_invis
 models/weapons/chainsaw/chain_fast
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
    	noselfShadow
 	//unsmoothedTangents
  	
@@ -3230,8 +3325,8 @@ models/weapons/chainsaw/chain_fast
 		scroll	time * 0 , time * -10
 	}
 	{
-		blend Specularmap
-		map		models/weapons/chainsaw/chain_s.tga
+		blend rmaomap
+		map		models/weapons/chainsaw/chain_rmao.png
 		scroll time * 0 , time * -10
 	}
 
@@ -3240,6 +3335,7 @@ models/weapons/chainsaw/chain_fast
 models/weapons/chainsaw/chain_fast_invis
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     	noselfShadow
 	//unsmoothedTangents
 	translucent
@@ -3257,8 +3353,8 @@ models/weapons/chainsaw/chain_fast_invis
 		scroll	time * 0 , time * -10
 	}
 	{
-		blend Specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 		scroll time * 0 , time * -10
 		translate	time * 0 , time * 0.6
 	}
@@ -3292,14 +3388,15 @@ models/weapons/mflash/f_pistol1
 
 models/weapons/shell1/sshell_invis
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noShadows
 	renderbump  -size 256 256 -trace 0.1 -colorMap -aa 2  models/weapons/shell1/sshell_local.tga models/weapons/shell1/sshell_hi.lwo
     	translucent
 
 			bumpmap		 models/weapons/shell1/sshell_local.tga
    	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 		translate	time * 0 , time * 0.6
 	}
 
@@ -3308,12 +3405,13 @@ models/weapons/shell1/sshell_invis
 
 models/weapons/shell1/sshell
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noShadows
 	renderbump  -size 256 256 -trace 0.1 -colorMap -aa 2  models/weapons/shell1/sshell_local.tga models/weapons/shell1/sshell_hi.lwo
 
 			diffusemap	 models/weapons/shell1/sshell.tga
 			bumpmap		 models/weapons/shell1/sshell_local.tga
-           specularmap	 models/weapons/shell1/sshell_s.tga
+           rmaomap	 models/weapons/shell1/sshell_rmao.png
 
 }
 
@@ -3334,12 +3432,13 @@ models/weapons/shotgun/gui
 
 models/weapons/shotgun/shotgui
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noselfShadow
 	renderbump  -size 256 256 -trace 0.1 -colorMap -aa 2  models/weapons/shotgun/shotgui_local.tga models/weapons/shotgun/shotgui_hi.lwo
 
         	diffusemap	models/weapons/shotgun/shotgui.tga
 			bumpmap		models/weapons/shotgun/shotgui_local.tga
-           specularmap	 models/weapons/shotgun/shotgui_s.tga
+           rmaomap	 models/weapons/shotgun/shotgui_rmao.png
 }
 
 models/weapons/shotgun/w_shotgun
@@ -3355,6 +3454,7 @@ models/weapons/shotgun/w_shotgun
 
 models/weapons/shotgun/shotgun
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	unsmoothedTangents
 	renderbump  -size 1024 1024 -trace 0.02 -colorMap -aa 2  models/weapons/shotgun/shotgun_local.tga models/weapons/shotgun/shotgun_hi.lwo
@@ -3362,11 +3462,11 @@ models/weapons/shotgun/shotgun
         	diffusemap	models/weapons/shotgun/shotgun.tga
 		{
  		  blend bumpmap
-          map  addnormals(models/weapons/shotgun/shotgun_local.tga, heightmap(models/weapons/shotgun/shotgun_h.tga, 5 ) )
+          map  textures/_baked_bump/shotgun_local_e33a0c87.png
  		  
      	}
 	
-           specularmap	 models/weapons/shotgun/shotgun_s.tga
+           rmaomap	 models/weapons/shotgun/shotgun_rmao.png
 
 }
 
@@ -3639,12 +3739,13 @@ models/weapons/bruiserfireball/bruiserfireball
 
 models/weapons/shell1/mshell
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noShadows
 	renderbump  -size 128 128 -aa 4  models/weapons/shell1/mshell_local.tga models/weapons/shell1/mshell_hi.lwo
 
         	diffusemap	models/weapons/shell1/mshell.tga
 			bumpmap		models/weapons/shell1/mshell_local.tga
-           specularmap	 models/weapons/shell1/mshell_s.tga
+           rmaomap	 models/weapons/shell1/mshell_rmao.png
 }
 
 
@@ -3793,6 +3894,7 @@ models/weapons/machinegun/m_gui
 
 models/weapons/machinegun/w_machinegun
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 		ricochet
         noselfShadow
 	renderbump  -size 512 512 -aa 2  models/weapons/machinegun/w_machinegun_local.tga models/weapons/machinegun/w_machinegun_hi.lwo
@@ -3800,11 +3902,12 @@ models/weapons/machinegun/w_machinegun
         	diffusemap	models/weapons/machinegun/w_machinegun.tga
 			bumpmap		models/weapons/machinegun/w_machinegun_local.tga
 			
-           specularmap	 models/weapons/machinegun/w_machinegun_s.tga
+           rmaomap	 models/weapons/machinegun/w_machinegun_rmao.png
 }
 
 models/weapons/machinegun/w_machinegun_invis
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noselfShadow
 	renderbump  -size 512 512 -aa 2  models/weapons/machinegun/w_machinegun_local.tga models/weapons/machinegun/w_machinegun_hi.lwo
 
@@ -3812,8 +3915,8 @@ models/weapons/machinegun/w_machinegun_invis
 			bumpmap		models/weapons/machinegun/w_machinegun_local.tga
 			
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 		translate	time * 0 , time * 0.6
 	}
 
@@ -3879,25 +3982,27 @@ models/weapons/ammobox1/ammobox2
 
 models/weapons/pistol/w_pistol
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 		ricochet
         noselfShadow
 	renderbump  -size 128 128 -aa 4  models/weapons/pistol/w_pistol_local.tga models/weapons/pistol/w_pistol_hi.lwo
 
         	diffusemap	models/weapons/pistol/w_pistol.tga
 			bumpmap		models/weapons/pistol/w_pistol_local.tga
-           specularmap	 models/weapons/pistol/w_pistol_s.tga
+           rmaomap	 models/weapons/pistol/w_pistol_rmao.png
 }
 
 models/weapons/pistol/w_pistol_invis
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noselfShadow
 	renderbump  -size 128 128 -aa 4  models/weapons/pistol/w_pistol_local.tga models/weapons/pistol/w_pistol_hi.lwo
 	translucent
         	//diffusemap	models/weapons/pistol/w_pistol.tga
 			bumpmap		models/weapons/pistol/w_pistol_local.tga
 	{
-		blend specularmap
-		map	models/invis_s.tga
+		blend rmaomap
+		map	models/invis_metal_rmao.png
 		translate	time * 0 , time * 0.6
 	}
 			
@@ -3907,6 +4012,7 @@ models/weapons/pistol/w_pistol_invis
 
 models/weapons/pistol/pistol_clip
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 
     noShadows
 	noselfShadow
@@ -3915,10 +4021,10 @@ models/weapons/pistol/pistol_clip
         	diffusemap	models/weapons/pistol/pistol.tga
 		{
  		  blend bumpmap
-          map  addnormals(models/weapons/pistol/pistol_local.tga, heightmap(models/weapons/pistol/pistol_h.tga, 5 ) )
+          map  textures/_baked_bump/pistol_local_eab5134b.png
  		  
      	}
-        specularmap	models/weapons/pistol/pistol_s.tga
+        rmaomap	models/weapons/pistol/pistol_rmao.png
 }
 
 
@@ -4109,15 +4215,19 @@ models/weapons/shotgun
 }
 
 models/weapons/hands/hand_stest 
-{	
+{
+	// convert_legacy_spec_to_rmao: spec-v2
+	
     	//noSelfShadow
         bumpmap		addnormals( models/weapons/hands/hand_local.tga, heightmap( models/seneca/testshitmodels/testhandbmp.tga, 3 ) )
         diffusemap	models/seneca/testshitmodels/testhandspec.tga
-        specularmap	models/weapons/hands/hand_sp.tga
+        rmaomap	models/weapons/hands/hand_sp_rmao.png
 }
 
 models/weapons/hands/hand
-{	
+{
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
+	
     	noSelfShadow
 		noshadows
 		
@@ -4126,15 +4236,17 @@ models/weapons/hands/hand
 
 		{
  		  blend bumpmap
-          map  addnormals( models/weapons/hands/hand_local.tga, heightmap( models/weapons/hands/hand_add.tga, 3 ) )
+          map  textures/_baked_bump/hand_local_9b13617d.png
  		  
      	}
 
-        specularmap	models/weapons/hands/hand_sp.tga
+        rmaomap	models/weapons/hands/hand_sp_rmao.png
 }
 
 models/weapons/hands/hand_invis
-{	
+{
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
+	
     	noSelfShadow
 		noshadows
 		
@@ -4144,9 +4256,9 @@ models/weapons/hands/hand_invis
 
 		{
  		  blend bumpmap
-          map  addnormals( models/weapons/hands/hand_local.tga, heightmap( models/weapons/hands/hand_add.tga, 3 ) )
+          map  textures/_baked_bump/hand_local_9b13617d.png
  		  
      	}
 
-        specularmap	models/weapons/hands/hand_sp.tga
+        rmaomap	models/weapons/hands/hand_sp_rmao.png
 }

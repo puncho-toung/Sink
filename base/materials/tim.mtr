@@ -127,12 +127,13 @@ lights/square_builduplight2
 
 textures/base_light/bulb_breakable
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noshadows
 	qer_editorimage textures/base_light/bulb.tga
 	description "breakable bulb when you shoot it"
 
 	diffusemap	textures/base_light/bulb_d.tga
-	specularmap	textures/base_light/bulb_s.tga
+	rmaomap	textures/base_light/bulb_rmao.png
         bumpmap	        textures/base_light/bulb_local.tga
 
 	{if ( parm7 == 0 )
@@ -210,6 +211,7 @@ lights/swinglight_breakable_off_1
 
 textures/base_light/extended_light
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/base_light/striplight2_ed.tga
 	{if ( parm7 == 0 )
 		blend		gl_one,gl_one
@@ -227,22 +229,22 @@ textures/base_light/extended_light
 		map		textures/base_light/striplight2dif.tga
 	}
 	{if ( parm7 == 0 )
-		blend		specularmap
-		map		textures/base_light/striplight2spec.tga
+		blend		rmaomap
+		map		textures/base_light/striplight2spec_rmao.png
 	}
 
 
 	{if ( parm7 != 0 )
 		blend		bumpmap
-		map		addnormals (textures/base_light/striplight2_local.tga, heightmap (textures/base_light/striplight2_brokenbmp.tga, 4) )
+		map		textures/_baked_bump/striplight2_local_02ab7d4e.png
 	}
 	{if ( parm7 != 0 )
 		blend		diffusemap
 		map		textures/base_light/striplight2dif2.tga
 	}
 	{if ( parm7 != 0 )
-		blend		specularmap
-		map		textures/base_light/striplight2spec2.tga
+		blend		rmaomap
+		map		textures/base_light/striplight2spec2_rmao.png
 	}
 	{if ( parm7 != 0 )
 		blend		gl_one,gl_one
@@ -327,11 +329,12 @@ textures/sfx/lab_glass_reflective
 
 textures/base_light/colored_strip
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_light/reactorlight1.tga
 	
 	
 	diffusemap		textures/base_light/reactorlight1b.tga
-	specularmap		textures/base_light/reactorlight1_sb.tga	
+	rmaomap		textures/base_light/reactorlight1_sb_rmao.png	
 	bumpmap		textures/base_light/reactorlight1_localb.tga
 	{
 		colored

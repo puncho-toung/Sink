@@ -348,6 +348,7 @@ textures/particles/jb_pent1fx
 */
 models/monsters/maledict_burning/maledict_burning2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	renderbump	-size 2048 2048 -trace 0.01 -colorMap -aa 1  models/monsters/maledict/maledict_local.tga models/monsters/maledict/maledict_hi.lwo
 	unsmoothedTangents
@@ -358,8 +359,8 @@ models/monsters/maledict_burning/maledict_burning2
 		blend	diffusemap
 		alphatest	0.5
 	}
-	bumpmap	addnormals(models/monsters/d3xp_maledict/maledict_beatup_local.tga, heightmap( models/monsters/d3xp_maledict/maledict_beatup_h.tga, 3 ) )
-	specularmap	models/monsters/d3xp_maledict/maledict_beatup_s.tga
+	bumpmap	textures/_baked_bump/maledict_beatup_local_a7377d04.png
+	rmaomap	models/monsters/d3xp_maledict/maledict_beatup_rmao.png
 	{
 		name	"Stage 4"
 		map	models/monsters/d3xp_maledict/maledict_beatup_l.tga

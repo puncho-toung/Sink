@@ -1,57 +1,62 @@
 textures/rock/sharprock_dark_ns
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/rock/sharprock_dark
 	stone
 	noshadows
 	noselfshadow
-	bumpmap				addnormals (textures/rock/sharprock_local, heightmap (textures/rock/newdarkrock_bmp.tga, 10) ) 
+	bumpmap				textures/_baked_bump/sharprock_local_1301687e.png 
 	diffusemap			textures/rock/sharprock_dark
-	specularmap			textures/rock/sharprock_dark_s
+	rmaomap			textures/rock/sharprock_dark_rmao.png
 }
 
 textures/rock/dirt03
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	stone
 	qer_editorimage		textures/rock/dirt03.tga
 	    diffusemap		textures/rock/dirt03.tga
-		bumpmap		    addnormals( textures/hell/dirt02_local.tga, heightmap( textures/hell/dirt02_h.tga, 8 ) )
-		specularmap	    textures/rock/dirt03_s.tga
+		bumpmap		    textures/_baked_bump/dirt02_local_091b3c82.png
+		rmaomap	    textures/rock/dirt03_rmao.png
 }
 
 
 textures/rock/lanrock1
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	noshadows
 	stone
 	qer_editorimage		textures/rock/lanrock1.tga
 
 	    diffusemap		textures/rock/lanrock1_d.tga
-	     bumpmap		addnormals( textures/rock/lanrock1_local.tga, heightmap( textures/rock/lanrock1_h.tga, 8 ) )
-		specularmap	    textures/rock/lanrock1_s.tga
+	     bumpmap		textures/_baked_bump/lanrock1_local_aefa50d0.png
+		rmaomap	    textures/rock/lanrock1_rmao.png
 }
 textures/rock/lanrock2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	
 	qer_editorimage		textures/rock/lanrock2.tga
 	stone
 
 	    diffusemap		textures/rock/lanrock2_d.tga
-	     bumpmap		addnormals( textures/rock/lanrock1_local.tga, heightmap( textures/rock/lanrock1_h.tga, 8 ) )
-		specularmap	    textures/rock/lanrock1_s.tga
+	     bumpmap		textures/_baked_bump/lanrock1_local_aefa50d0.png
+		rmaomap	    textures/rock/lanrock1_rmao.png
 }
 
 
 textures/rock/sharprock3
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	//noSelfShadow
 	qer_editorimage		textures/rock/sharprock3.tga
 	stone
 
 	    diffusemap		textures/rock/sharprock3.tga
-	     bumpmap		addnormals( textures/hell/sharprock2_local.tga, heightmap( textures/hell/sharprock2_h.tga, 8 ) )
-		specularmap	    textures/rock/sharprock3_s.tga
+	     bumpmap		textures/_baked_bump/sharprock2_local_f6590393.png
+		rmaomap	    textures/rock/sharprock3_rmao.png
 }
 
 
@@ -66,11 +71,12 @@ textures/rock/skysand2b
 
 textures/rock/rock03_skysand1
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	stone
         
 	{
 		blend 		bumpmap
-		map		heightmap (textures/rock/skysand1_bmp.tga, 4)
+		map		textures/_baked_bump/skysand1_bmp_local_e60b459f.png
 	}
 	{
 		blend 		diffusemap
@@ -103,6 +109,7 @@ textures/rock/rock03_skysand1
 textures/rock/lanrock2_skysand2b
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 //             noSelfShadow
 	stone
         
@@ -122,7 +129,7 @@ textures/rock/lanrock2_skysand2b
 	}
 	{
 		blend		bumpmap
-		map		addnormals( textures/rock/lanrock1_local.tga, heightmap( textures/rock/lanrock1_h.tga, 8 ) )
+		map		textures/_baked_bump/lanrock1_local_aefa50d0.png
 		
 	}
 	{
@@ -139,12 +146,13 @@ textures/rock/lanrock2_skysand2b
 
 textures/rock/dirt03_sharprock3
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 //             noSelfShadow
 	stone
          qer_editorimage textures/rock/dirt03_sharprock3.tga  
 	{
 		blend 		bumpmap
-		map		    addnormals( textures/hell/dirt02_local.tga, heightmap( textures/hell/dirt02_h.tga, 8 ) )
+		map		    textures/_baked_bump/dirt02_local_091b3c82.png
 	}
 	{
 		blend 		diffusemap
@@ -152,13 +160,13 @@ textures/rock/dirt03_sharprock3
 		vertexColor
 	}
 	{
-		blend		specularmap
-		map		textures/rock/dirt03_s.tga
+		blend		rmaomap
+		map		textures/rock/dirt03_rmao.png
 		vertexColor
 	}
 	{
 		blend		bumpmap
-		map		addnormals( textures/hell/sharprock2_local.tga, heightmap( textures/hell/sharprock2_h.tga, 8 ) )
+		map		textures/_baked_bump/sharprock2_local_f6590393.png
 	}
 	{
 		blend		diffusemap
@@ -166,8 +174,8 @@ textures/rock/dirt03_sharprock3
 		inverseVertexColor
 	}
 	{
-		blend 		specularmap
-		map		textures/rock/sharprock3_s.tga
+		blend 		rmaomap
+		map		textures/rock/sharprock3_rmao.png
 		inverseVertexColor
 	}
 }
@@ -175,12 +183,13 @@ textures/rock/dirt03_sharprock3
 
 textures/rock/skysand1_sharprock2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
              noSelfShadow
     stone
          qer_editorimage textures/rock/skysand1_sharprock2.tga       
 	{
 		blend 		bumpmap
-		map		heightmap (textures/rock/skysand1_bmp.tga, 4)
+		map		textures/_baked_bump/skysand1_bmp_local_e60b459f.png
 	}
 	{
 		blend 		diffusemap
@@ -194,7 +203,7 @@ textures/rock/skysand1_sharprock2
 	}
 	{
 		blend		bumpmap
-		map		addnormals( textures/hell/sharprock2_local.tga, heightmap( textures/hell/sharprock2_h.tga, 8 ) )
+		map		textures/_baked_bump/sharprock2_local_f6590393.png
 	}
 	{
 		blend		diffusemap
@@ -202,19 +211,20 @@ textures/rock/skysand1_sharprock2
 		inverseVertexColor
 	}
 	{
-		blend 		specularmap
-		map		textures/hell/sharprock2_s.tga
+		blend 		rmaomap
+		map		textures/hell/sharprock2_rmao.png
 		inverseVertexColor
 	}
 }
 
 textures/rock/skysand1_rock04
 {
+	// convert_legacy_spec_to_rmao: bump-v2
            noSelfShadow
     stone
 	{
 		blend 		bumpmap
-		map		heightmap (textures/rock/skysand1_bmp.tga, 4)
+		map		textures/_baked_bump/skysand1_bmp_local_e60b459f.png
 	}
 	{
 		blend 		diffusemap
@@ -244,10 +254,11 @@ textures/rock/skysand1_rock04
 
 textures/rock/skysand1_hillside1
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	stone        
 	{
 		blend 		bumpmap
-		map		heightmap (textures/rock/skysand1_bmp.tga, 4)
+		map		textures/_baked_bump/skysand1_bmp_local_e60b459f.png
 	}
 	{
 		blend 		diffusemap
@@ -295,21 +306,23 @@ textures/rock/rock03
 
 textures/rock/rock02
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/rock/rock02.tga
 	stone
 	diffusemap	textures/rock/rock02_d.tga
-	specularmap	textures/rock/rock02_s.tga
-        bumpmap	        heightmap (textures/rock/rock02_h.tga, 24)
+	rmaomap	textures/rock/rock02_rmao.png
+        bumpmap	        textures/_baked_bump/rock02_h_local_3cb3f163.png
 }
 
 
 textures/rock/rock01
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/rock/rock01.tga
 	stone
-	bumpmap				heightmap (textures/rock/rock01_h.tga, 24)
+	bumpmap				textures/_baked_bump/rock01_h_local_caa966db.png
 	diffusemap			textures/rock/rock01_d.tga
-	specularmap			textures/rock/rock01_s.tga
+	rmaomap			textures/rock/rock01_rmao.png
 }
 
 textures/rock/hillside1

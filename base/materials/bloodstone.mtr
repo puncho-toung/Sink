@@ -7,6 +7,7 @@
 */
 d3xp/bloodstone/spectrumdecal
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	translucent
 	twoSided
 	nonsolid
@@ -23,8 +24,8 @@ d3xp/bloodstone/spectrumdecal
 		blue	(fireballtable[ time * .2]) * parm2
 	}
 	{
-		map	textures/decals/symbol06.tga
-		blend	specularmap
+		map	_defaultRmao
+		blend	rmaomap
 	}
 }
 
@@ -51,6 +52,7 @@ lights/d3xp/lights/bloodstonelight
 
 d3xp/bloodstone/sbricks1_fade
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	nonsolid
 	noShadows
 	qer_editorimage	textures/caves/sbricks1.tga
@@ -106,8 +108,8 @@ d3xp/bloodstone/sbricks1_fade
 	}
 	{
 		name	"Stage 3"
-		map	textures/caves/sbricks1_s.tga
-		blend	specularmap
+		map	textures/caves/sbricks1_rmao.png
+		blend	rmaomap
 	}
 	/*{
 		name	"AlphaTestStage"
@@ -245,6 +247,7 @@ d3xp/bloodstone/newmaterial1
 */
 models/characters/male_npc/soldier_harvest/dsoldier_harvest
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	renderbump	-size 1024 1024 -trace 0.03 -colorMap -aa 2  models/characters/male_npc/soldier/soldier_local.tga models/characters/male_npc/soldier/soldier_hi.lwo
 	unsmoothedTangents
@@ -252,11 +255,11 @@ models/characters/male_npc/soldier_harvest/dsoldier_harvest
 	diffusemap	models/characters/male_npc/soldier/dsoldier.tga
 	{
 		name	"Stage 2"
-		map	addnormals(models/characters/male_npc/soldier/soldier_local.tga, heightmap(models/characters/male_npc/soldier/dsoldier_h.tga, 5 ) )
+		map	textures/_baked_bump/soldier_local_abe15dee.png
 		blend	bumpmap
 		highquality
 	}
-	specularmap	models/characters/male_npc/soldier/dsoldier_s.tga
+	rmaomap	models/characters/male_npc/soldier/dsoldier_rmao.png
 }
 
 /*
@@ -265,6 +268,7 @@ models/characters/male_npc/soldier_harvest/dsoldier_harvest
 */
 models/characters/male_npc/soldier_harvest/dsoldier_harvest_burn
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	renderbump	-size 1024 1024 -trace 0.03 -colorMap -aa 2  models/characters/male_npc/soldier/soldier_local.tga models/characters/male_npc/soldier/soldier_hi.lwo
 	unsmoothedTangents
@@ -291,17 +295,18 @@ models/characters/male_npc/soldier_harvest/dsoldier_harvest_burn
 	diffusemap	models/characters/male_npc/soldier/dsoldier.tga
 	{
 		name	"Stage 2"
-		map	addnormals(models/characters/male_npc/soldier/soldier_local.tga, heightmap(models/characters/male_npc/soldier/dsoldier_h.tga, 5 ) )
+		map	textures/_baked_bump/soldier_local_abe15dee.png
 		blend	bumpmap
 		highquality
 	}
-	specularmap	models/characters/male_npc/soldier/dsoldier_s.tga
+	rmaomap	models/characters/male_npc/soldier/dsoldier_rmao.png
 }
 
 /* MARINE WITH A HELMET TO HARVEST BY BJAMES */
 
 models/characters/male_npc/marine/dmarine_harvest
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 		noSelfShadow
 		clamp
 		unsmoothedTangents
@@ -331,14 +336,15 @@ models/characters/male_npc/marine/dmarine_harvest
 		diffusemap	models/characters/male_npc/marine/dmarine.tga
 		{
 			blend bumpmap
-			map  addnormals(models/characters/male_npc/marine/marine_local.tga, heightmap(models/characters/male_npc/marine/dmarine_h.tga, 5 ) )
+			map  textures/_baked_bump/marine_local_aa3213b4.png
 
 		}
-		specularmap	models/characters/male_npc/marine/dmarine_s.tga
+		rmaomap	models/characters/male_npc/marine/dmarine_rmao.png
 }
 
 models/characters/male_npc/marine/dmarine_harvest_burn
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 		noSelfShadow
 		clamp
 		unsmoothedTangents
@@ -368,14 +374,15 @@ models/characters/male_npc/marine/dmarine_harvest_burn
 		diffusemap	models/characters/male_npc/marine/dmarine.tga
 		{
 			blend bumpmap
-			map  addnormals(models/characters/male_npc/marine/marine_local.tga, heightmap(models/characters/male_npc/marine/dmarine_h.tga, 5 ) )
+			map  textures/_baked_bump/marine_local_aa3213b4.png
 
 		}
-		specularmap	models/characters/male_npc/marine/dmarine_s.tga
+		rmaomap	models/characters/male_npc/marine/dmarine_rmao.png
 }
 
 models/characters/male_npc/marine_harvest/harvest_helmet
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 		noSelfShadow
 		collision
 		clamp
@@ -409,12 +416,13 @@ models/characters/male_npc/marine_harvest/harvest_helmet
 		}
 
 		bumpmap			models/characters/sarge2/helmet_local.tga
-		specularmap		models/characters/sarge2/helmet_s.tga
+		rmaomap		models/characters/sarge2/helmet_rmao.png
 
 }
 
 models/characters/male_npc/marine_harvest/harvest_helmet_burn
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 		noSelfShadow
 		collision
 		clamp
@@ -448,12 +456,13 @@ models/characters/male_npc/marine_harvest/harvest_helmet_burn
 		}
 
 		bumpmap			models/characters/sarge2/helmet_local.tga
-		specularmap		models/characters/sarge2/helmet_s.tga
+		rmaomap		models/characters/sarge2/helmet_rmao.png
 
 }
 
 models/characters/male_npc/labcoat_harvest/dlabcoat_harvest
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	clamp
 	unsmoothedTangents
@@ -475,15 +484,16 @@ models/characters/male_npc/labcoat_harvest/dlabcoat_harvest
 
 	{
  		blend bumpmap
-          	map  addnormals(models/characters/male_npc/labcoat/labcoat_local.tga, heightmap(models/characters/male_npc/labcoat/dlabcoat_h.tga, 5 ) )
+          	map  textures/_baked_bump/labcoat_local_00939a05.png
 
      	}
 
-        specularmap	models/characters/male_npc/labcoat/dlabcoat_s.tga
+        rmaomap	models/characters/male_npc/labcoat/dlabcoat_rmao.png
 }
 
 models/characters/male_npc/labcoat_harvest/dlabcoat_harvest_burn
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	clamp
 	unsmoothedTangents
@@ -503,17 +513,18 @@ models/characters/male_npc/labcoat_harvest/dlabcoat_harvest_burn
 
 	{
  		blend bumpmap
-          	map  addnormals(models/characters/male_npc/labcoat/labcoat_local.tga, heightmap(models/characters/male_npc/labcoat/dlabcoat_h.tga, 5 ) )
+          	map  textures/_baked_bump/labcoat_local_00939a05.png
 
      	}
 
-        specularmap	models/characters/male_npc/labcoat/dlabcoat_s.tga
+        rmaomap	models/characters/male_npc/labcoat/dlabcoat_rmao.png
 }
 
 // Erebus6 Bottech Harvest
 
 models/characters/male_npc/bot_tech/bot_tech_head_harvest
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	deform particle soulharvest_embers
 	noSelfShadow
 	forceOverlays
@@ -525,14 +536,15 @@ models/characters/male_npc/bot_tech/bot_tech_head_harvest
 	}
 	{
 		name	"Stage 2"
-		map	addnormals(models/characters/scientist/head02/scihead02_local.tga, heightmap( models/characters/male_npc/bot_tech/bot_tech_head_h.tga, 2 ) )
+		map	textures/_baked_bump/scihead02_local_50f935e5.png
 		blend	bumpmap
 	}
-	specularmap	models/characters/male_npc/bot_tech/bot_tech_head_s.tga
+	rmaomap	models/characters/male_npc/bot_tech/bot_tech_head_rmao.png
 }
 
 models/characters/male_npc/bot_tech/bot_tech_head_burn
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	{	// burning corpse effect
 		if	parm7			// only when dead
 
@@ -560,14 +572,15 @@ models/characters/male_npc/bot_tech/bot_tech_head_burn
 	}
 	{
 		name	"Stage 2"
-		map	addnormals(models/characters/scientist/head02/scihead02_local.tga, heightmap( models/characters/male_npc/bot_tech/bot_tech_head_h.tga, 2 ) )
+		map	textures/_baked_bump/scihead02_local_50f935e5.png
 		blend	bumpmap
 	}
-	specularmap	models/characters/male_npc/bot_tech/bot_tech_head_s.tga
+	rmaomap	models/characters/male_npc/bot_tech/bot_tech_head_rmao.png
 }
 
 models/characters/male_npc/bot_tech/bot_tech_body_harvest
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	collision
 	clamp
@@ -598,13 +611,14 @@ models/characters/male_npc/bot_tech/bot_tech_body_harvest
 	diffusemap	models/characters/male_npc/bot_tech/bot_tech_body.tga
 	{
 		blend	bumpmap
-		map	addnormals(models/characters/male_npc/soldier/soldier_local.tga, heightmap(models/characters/male_npc/bot_tech/bot_tech_body_h.tga, 5 ) )
+		map	textures/_baked_bump/soldier_local_628c8680.png
 	}
-	specularmap	models/characters/male_npc/bot_tech/bot_tech_body_s.tga
+	rmaomap	models/characters/male_npc/bot_tech/bot_tech_body_rmao.png
 }
 
 models/characters/male_npc/bot_tech/bot_tech_body_burn
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	clamp
 	unsmoothedTangents
@@ -633,15 +647,16 @@ models/characters/male_npc/bot_tech/bot_tech_body_burn
 	diffusemap	models/characters/male_npc/bot_tech/bot_tech_body.tga
 	{
 		blend	bumpmap
-		map	addnormals(models/characters/male_npc/soldier/soldier_local.tga, heightmap(models/characters/male_npc/bot_tech/bot_tech_body_h.tga, 5 ) )
+		map	textures/_baked_bump/soldier_local_628c8680.png
 	}
-	specularmap	models/characters/male_npc/bot_tech/bot_tech_body_s.tga
+	rmaomap	models/characters/male_npc/bot_tech/bot_tech_body_rmao.png
 }
 
 /* MAINT WORKER TO HARVEST BY BJAMES */
 
 models/characters/male_npc/maint_harvest/djumpsuit_harvest
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	collision
 	clamp
@@ -672,14 +687,15 @@ models/characters/male_npc/maint_harvest/djumpsuit_harvest
 	diffusemap	models/characters/male_npc/jumpsuit/djumpsuit.tga
 	{
  		blend bumpmap
-         	map  addnormals(models/characters/male_npc/jumpsuit/jumpsuit_local.tga, heightmap(models/characters/male_npc/jumpsuit/djumpsuit_h.tga, 5 ) )
+         	map  textures/_baked_bump/jumpsuit_local_6dbdaadb.png
 
      	}
-	specularmap	models/characters/male_npc/jumpsuit/djumpsuit_s.tga
+	rmaomap	models/characters/male_npc/jumpsuit/djumpsuit_rmao.png
 }
 
 models/characters/male_npc/maint_harvest/djumpsuit_harvest_burn
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	collision
 	clamp
@@ -710,14 +726,15 @@ models/characters/male_npc/maint_harvest/djumpsuit_harvest_burn
 	diffusemap	models/characters/male_npc/jumpsuit/djumpsuit.tga
 	{
  		blend bumpmap
-         	map  addnormals(models/characters/male_npc/jumpsuit/jumpsuit_local.tga, heightmap(models/characters/male_npc/jumpsuit/djumpsuit_h.tga, 5 ) )
+         	map  textures/_baked_bump/jumpsuit_local_6dbdaadb.png
 
      	}
-	specularmap	models/characters/male_npc/jumpsuit/djumpsuit_s.tga
+	rmaomap	models/characters/male_npc/jumpsuit/djumpsuit_rmao.png
 }
 
 models/characters/male_npc/hazmat_harvest/dhazmat_harvest
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     noselfShadow
     collision
 	clamp
@@ -736,14 +753,15 @@ models/characters/male_npc/hazmat_harvest/dhazmat_harvest
 	diffusemap	  models/characters/male_npc/hazmat/dhazmat.tga
 	{
  		blend bumpmap
-        map  addnormals(models/characters/male_npc/hazmat/hazmat_local.tga, heightmap(models/characters/male_npc/hazmat/dhazmat_h.tga, 2 ) )
+        map  textures/_baked_bump/hazmat_local_eff63628.png
 
     }
-    specularmap	models/characters/male_npc/hazmat/dhazmat_s.tga
+    rmaomap	models/characters/male_npc/hazmat/dhazmat_rmao.png
 }
 
 models/characters/male_npc/hazmat_harvest/dhazmat_harvest_burn
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 	clamp
 	unsmoothedTangents
@@ -772,13 +790,14 @@ models/characters/male_npc/hazmat_harvest/dhazmat_harvest_burn
 	diffusemap	  models/characters/male_npc/hazmat/dhazmat.tga
 	{
  		blend bumpmap
-        map  addnormals(models/characters/male_npc/hazmat/hazmat_local.tga, heightmap(models/characters/male_npc/hazmat/dhazmat_h.tga, 2 ) )
+        map  textures/_baked_bump/hazmat_local_eff63628.png
      }
-    specularmap	models/characters/male_npc/hazmat/dhazmat_s.tga
+    rmaomap	models/characters/male_npc/hazmat/dhazmat_rmao.png
 }
 
 models/characters/male_npc/hazmat_harvest/dvisor_harvest
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
         noShadows
 	unsmoothedTangents
@@ -798,12 +817,12 @@ models/characters/male_npc/hazmat_harvest/dvisor_harvest
 	{
 		if ( parm7 == 0 )
 		blend bumpmap
-		map  addnormals(models/characters/male_npc/hazmat/dvisor_local.tga, heightmap(models/characters/male_npc/hazmat/dvisor_h.tga, 5 ) )
+		map  textures/_baked_bump/dvisor_local_ca258831.png
 	}
 	{
 		if ( parm7 == 0 )
-	 	blend specularmap
-		map models/characters/male_npc/hazmat/dvisor_s.tga
+	 	blend rmaomap
+		map models/characters/male_npc/hazmat/dvisor_rmao.png
 	}
 	{
 		if ( parm7 == 0 )
@@ -820,6 +839,7 @@ models/characters/male_npc/hazmat_harvest/dvisor_harvest
 */
 models/characters/scientist/head03/dhead031_harvest
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	{	// burning corpse effect
 		if	parm7			// only when dead
@@ -842,8 +862,8 @@ models/characters/scientist/head03/dhead031_harvest
 		alphaTest 0.3 * (time - parm7)
 	}
 	diffusemap	models/characters/scientist/head03/dhead03.tga
-	bumpmap	addnormals(models/characters/scientist/head03/head03_local.tga, heightmap(models/characters/scientist/head03/dhead03_h.tga, 7 ) )
-	specularmap	models/characters/scientist/head03/dhead03_s.tga
+	bumpmap	textures/_baked_bump/head03_local_0bb09bf0.png
+	rmaomap	models/characters/scientist/head03/dhead03_rmao.png
 }
 
 /*
@@ -852,6 +872,7 @@ models/characters/scientist/head03/dhead031_harvest
 */
 models/characters/scientist/head03/dhead031_harvest_burn
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	{	// burning corpse effect
 		if	parm7			// only when dead
@@ -874,14 +895,15 @@ models/characters/scientist/head03/dhead031_harvest_burn
 		alphaTest 0.3 * (time - parm7)
 	}
 	diffusemap	models/characters/scientist/head03/dhead03.tga
-	bumpmap	addnormals(models/characters/scientist/head03/head03_local.tga, heightmap(models/characters/scientist/head03/dhead03_h.tga, 7 ) )
-	specularmap	models/characters/scientist/head03/dhead03_s.tga
+	bumpmap	textures/_baked_bump/head03_local_0bb09bf0.png
+	rmaomap	models/characters/scientist/head03/dhead03_rmao.png
 }
 
 
 
 textures/particles/d3xp/soul4
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	noshadows
 	translucent
@@ -905,8 +927,8 @@ textures/particles/d3xp/soul4
 
 	}
 	{
-	    blend  specularmap
-	    map    textures/particles/soul4_s.tga
+	    blend  rmaomap
+	    map    textures/particles/soul4_rmao.png
 		colored
 
 	}
@@ -916,6 +938,7 @@ textures/particles/d3xp/soul4
 
 textures/particles/d3xp/soul3
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	noshadows
 	translucent
@@ -939,8 +962,8 @@ textures/particles/d3xp/soul3
 
 	}
 	{
-	    blend  specularmap
-	    map    textures/particles/soul3_s.tga
+	    blend  rmaomap
+	    map    textures/particles/soul3_rmao.png
 		colored
 
 	}
@@ -950,6 +973,7 @@ textures/particles/d3xp/soul3
 
 textures/particles/d3xp/soul
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	noshadows
 	translucent
@@ -973,8 +997,8 @@ textures/particles/d3xp/soul
 
 	}
 	{
-	    blend  specularmap
-	    map    textures/particles/soul_s.tga
+	    blend  rmaomap
+	    map    textures/particles/soul_rmao.png
 		colored
 
 	}
@@ -990,6 +1014,7 @@ models/characters/male_npc/labcoat/labcoat_cloud_harvest
 
 models/characters/male_npc/younger_sci/younger_scihead01_harvest
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	deform particle soulharvest_embers
 	noSelfShadow
 	forceOverlays
@@ -997,14 +1022,15 @@ models/characters/male_npc/younger_sci/younger_scihead01_harvest
 	diffusemap	models/characters/male_npc/younger_sci/younger_sci_d.tga
 	{
 		name	"Stage 2"
-		map	addnormals( models/characters/male_npc/younger_sci/younger_sci_local.tga, heightmap(models/characters/male_npc/younger_sci/younger_sci_h.tga, 7 ) )
+		map	textures/_baked_bump/younger_sci_local_fd433bb9.png
 		blend	bumpmap
 	}
-	specularmap	models/characters/male_npc/younger_sci/younger_sci_s.tga
+	rmaomap	models/characters/male_npc/younger_sci/younger_sci_rmao.png
 }
 
 models/characters/male_npc/younger_sci/younger_scihead01_burn
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	{	// burning corpse effect
 		if	parm7			// only when dead
 
@@ -1028,10 +1054,10 @@ models/characters/male_npc/younger_sci/younger_scihead01_burn
 	diffusemap	models/characters/male_npc/younger_sci/younger_sci_d.tga
 	{
 		name	"Stage 2"
-		map	addnormals( models/characters/male_npc/younger_sci/younger_sci_local.tga, heightmap(models/characters/male_npc/younger_sci/younger_sci_h.tga, 7 ) )
+		map	textures/_baked_bump/younger_sci_local_fd433bb9.png
 		blend	bumpmap
 	}
-	specularmap	models/characters/male_npc/younger_sci/younger_sci_s.tga
+	rmaomap	models/characters/male_npc/younger_sci/younger_sci_rmao.png
 }
 
 models/characters/male_npc/younger_sci/combover1_burn
@@ -1158,6 +1184,7 @@ models/characters/common/lefthead01_burn
 
 models/characters/common/teethhead01_burn
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noShadows
 		noselfshadow
 		unsmoothedTangents
@@ -1189,12 +1216,13 @@ models/characters/common/teethhead01_burn
 			//alphaTest 0.2
 		}
 		bumpmap	   models/characters/common/teeth_local.tga
-		specularmap models/characters/common/teeth_s.tga
+		rmaomap models/characters/common/teeth_rmao.png
 
 }
 
 models/characters/scientist/head01/scihead01_burn
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noselfShadow
 		clamp
 		flesh
@@ -1227,7 +1255,7 @@ models/characters/scientist/head01/scihead01_burn
  		blend bumpmap
 		map  addnormals( models/characters/scientist/head01/scihead01_local.tga, heightmap( models/characters/scientist/head01/scihead01_h.tga, 7 ) )
 	}
-    specularmap	models/characters/scientist/head01/scihead01_s.tga
+    rmaomap	models/characters/scientist/head01/scihead01_rmao.png
 }
 
 models/characters/scientist/head02/glasses2_fx_burn
@@ -1269,6 +1297,7 @@ models/characters/scientist/head02/glasses2_fx_burn
 
 models/characters/scientist/head02/glasses2_burn
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noselfShadow
 	//twosided
 	forceoverlays
@@ -1302,7 +1331,7 @@ models/characters/scientist/head02/glasses2_burn
 
 
 		bumpmap		models/characters/scientist/head02/glasses2_local.tga
-        specularmap	models/characters/scientist/head02/glasses2_s.tga
+        rmaomap	models/characters/scientist/head02/glasses2_rmao.png
 
 
 }

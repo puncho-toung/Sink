@@ -22,13 +22,14 @@ textures/base_trim/mintrim2
 
 textures/base_trim/lftrim3a
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/lftrim3a.tga
 	{
 		blend		bumpmap			
-		map		addnormals (textures/base_trim/lftrim3a_local.tga, heightmap (textures/base_trim/lftrim3_bmp.tga, 4) ) 
+		map		textures/_baked_bump/lftrim3a_local_07aaaa49.png 
 	}
 	diffusemap		textures/base_trim/lftrim3a.tga
-	specularmap		textures/base_trim/lftrim3a_s.tga
+	rmaomap		textures/base_trim/lftrim3a_rmao.png
 }
 
 
@@ -80,51 +81,57 @@ textures/base_trim/fleshpipe
 
 textures/base_trim/fitpanel
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noshadows
 	qer_editorimage	textures/base_trim/fitpanel.tga
 	diffusemap		textures/base_trim/fitpanel_d.tga
 	bumpmap		textures/base_trim/fitpanel_local.tga
-	specularmap		textures/base_trim/fitpanel_s.tga
+	rmaomap		textures/base_trim/fitpanel_rmao.png
 }
 
 textures/base_trim/strim
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_trim/strim.tga
 	diffusemap		textures/base_trim/strim_d.tga
-	specularmap		textures/base_trim/strim_s.tga
+	rmaomap		textures/base_trim/strim_rmao.png
 }
 
 textures/base_trim/strim_noshadow
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noshadows
 	qer_editorimage	textures/base_trim/strim_noshadow.tga
 	diffusemap		textures/base_trim/strim_d.tga
-	specularmap		textures/base_trim/strim_s.tga
+	rmaomap		textures/base_trim/strim_rmao.png
 }
 
 textures/base_trim/strim_ns
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	nonsolid
 	qer_editorimage	textures/base_trim/strim_noshadow.tga
 	diffusemap		textures/base_trim/strim_d.tga
-	specularmap		textures/base_trim/strim_s.tga
+	rmaomap		textures/base_trim/strim_rmao.png
 }
 
 textures/base_trim/strim_noshadow_ns
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noshadows
 	nonsolid
 	qer_editorimage	textures/base_trim/strim_noshadow.tga
 	diffusemap		textures/base_trim/strim_d.tga
-	specularmap		textures/base_trim/strim_s.tga
+	rmaomap		textures/base_trim/strim_rmao.png
 }
 
 
 textures/base_trim/red1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_trim/red1.tga
 	diffusemap		textures/base_trim/red1dif.tga
-	specularmap		textures/base_trim/red1spec.tga
+	rmaomap		textures/base_trim/red1spec_rmao.png
 }
 
 textures/base_trim/asp2
@@ -210,28 +217,31 @@ textures/base_trim/bluetex4m_ed
 
 textures/base_trim/bluetex4n_ed
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_trim/bluetex4n_ed.tga
 	bumpmap		textures/base_trim/bluetex4n_local.tga
 	diffusemap		textures/base_trim/bluetex4ndif.tga
-	specularmap		textures/base_trim/bluetex4nspec.tga
+	rmaomap		textures/base_trim/bluetex4nspec_rmao.png
 }
 
 //made for apple demo no shadows
 textures/base_trim/bluetex4n_ed_ns
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noshadows
 	qer_editorimage	textures/base_trim/bluetex4n_ed_ns.tga
 	bumpmap		textures/base_trim/bluetex4n_local.tga
 	diffusemap		textures/base_trim/bluetex4ndif.tga
-	specularmap		textures/base_trim/bluetex4nspec.tga
+	rmaomap		textures/base_trim/bluetex4nspec_rmao.png
 }
 
 textures/base_trim/bluetex4o_ed
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_trim/bluetex4o_ed.tga
 	bumpmap		textures/base_trim/bluetex4o_local.tga
 	diffusemap		textures/base_trim/bluetex4odif.tga
-	specularmap		textures/base_trim/bluetex4ospec.tga
+	rmaomap		textures/base_trim/bluetex4ospec_rmao.png
 }
 
 textures/base_trim/bluetex4p_ed
@@ -244,24 +254,27 @@ textures/base_trim/bluetex4p_ed
 
 textures/base_trim/bluetex4q_ed
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_trim/bluetex4q_ed.tga
 	diffusemap		textures/base_trim/bluetex4qdif.tga
-	specularmap		textures/base_trim/bluetex4qspec.tga
+	rmaomap		textures/base_trim/bluetex4qspec_rmao.png
 }
 
 
 textures/base_trim/bluetex4r_ed
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_trim/bluetex4r_ed.tga
 	diffusemap		textures/base_trim/bluetex4rdif.tga
-	specularmap		textures/base_trim/bluetex4rspec.tga
+	rmaomap		textures/base_trim/bluetex4rspec_rmao.png
 }
 
 textures/base_trim/bluetex4s_ed
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_trim/bluetex4s_ed.tga
 	diffusemap		textures/base_trim/bluetex4sdif.tga
-	specularmap		textures/base_trim/bluetex4rspec.tga
+	rmaomap		textures/base_trim/bluetex4rspec_rmao.png
 }
 
 textures/base_trim/bluetex4f_ed
@@ -300,50 +313,56 @@ textures/base_trim/bluetex3h_ed
 
 textures/base_trim/bluetex3i_ed
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_trim/bluetex3i_ed.tga
 	bumpmap		textures/base_trim/bluetex3i_local.tga
 	diffusemap		textures/base_trim/bluetex3idif.tga
-	specularmap		textures/base_trim/bluetex3ispec.tga
+	rmaomap		textures/base_trim/bluetex3ispec_rmao.png
 }
 
 textures/base_trim/bluetex3j_ed
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/base_trim/bluetex3j_ed.tga
-	bumpmap		addnormals( textures/base_trim/bluetex3j_local.tga, heightmap( textures/base_trim/bluetex3jbmp.tga, 6 ) )
+	bumpmap		textures/_baked_bump/bluetex3j_local_d9e5d313.png
 	diffusemap		textures/base_trim/bluetex3jdif.tga
-	specularmap		textures/base_trim/bluetex3jspec.tga
+	rmaomap		textures/base_trim/bluetex3jspec_rmao.png
 }
 
 textures/base_trim/bluetex3k2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_trim/bluetex3k2.tga
 	bumpmap		textures/base_trim/bluetex3k2_local.tga
 	diffusemap		textures/base_trim/bluetex3k2_d.tga
-	specularmap		textures/base_trim/bluetex3k2_s.tga
+	rmaomap		textures/base_trim/bluetex3k2_rmao.png
 }
 
 textures/base_trim/a_bluetex3k2_01
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/base_trim/a_bluetex3k2_01.tga
-	bumpmap		addnormals (textures/base_trim/a_bluetex3k2_local.tga, heightmap (textures/base_trim/a_bluetex3k2_b01.tga, 3 )) 
+	bumpmap		textures/_baked_bump/a_bluetex3k2_local_e535ba31.png 
 	diffusemap		textures/base_trim/a_bluetex3k2_d01.tga
-	specularmap		textures/base_trim/a_bluetex3k2_s01.tga
+	rmaomap		textures/base_trim/a_bluetex3k2_s01_rmao.png
 }
 
 textures/base_trim/a_bluetex3k2_01_red
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/base_trim/a_bluetex3k2_01.tga
-	bumpmap		addnormals (textures/base_trim/a_bluetex3k2_local.tga, heightmap (textures/base_trim/a_bluetex3k2_b01.tga, 3 )) 
+	bumpmap		textures/_baked_bump/a_bluetex3k2_local_e535ba31.png 
 	diffusemap		textures/base_trim/a_bluetex3k2_d01_red.tga
-	specularmap		textures/base_trim/a_bluetex3k2_s01.tga
+	rmaomap		textures/base_trim/a_bluetex3k2_s01_rmao.png
 }
 
 textures/base_trim/a_bluetex4j_01
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/base_trim/a_bluetex4j_01.tga
-	bumpmap		addnormals( textures/base_trim/a_bluetex4j_local.tga, heightmap( textures/base_trim/a_bluetex4j_b01.tga, 3 ) )
+	bumpmap		textures/_baked_bump/a_bluetex4j_local_d76c4155.png
 	diffusemap		textures/base_trim/a_bluetex4j_d01.tga
-	specularmap		textures/base_trim/a_bluetex4j_s01.tga
+	rmaomap		textures/base_trim/a_bluetex4j_s01_rmao.png
 }
 
 textures/base_trim/a_bluetex3k2_02
@@ -364,10 +383,11 @@ textures/base_trim/a_bluetex4j_02
 
 textures/base_trim/a_bluetex3k2_03
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/base_trim/a_bluetex3k2_03.tga
-	bumpmap		addnormals (textures/base_trim/a_bluetex3k2_local.tga, heightmap (textures/base_trim/a_bluetex3k2_b03.tga, 3 )) 
+	bumpmap		textures/_baked_bump/a_bluetex3k2_local_ff0de83b.png 
 	diffusemap		textures/base_trim/a_bluetex3k2_d03.tga
-	specularmap		textures/base_trim/a_bluetex3k2_s03.tga
+	rmaomap		textures/base_trim/a_bluetex3k2_s03_rmao.png
 }
 
 textures/base_trim/a_bluetex4j_03
@@ -380,10 +400,11 @@ textures/base_trim/a_bluetex4j_03
 
 textures/base_trim/a_bluetex3k2_04
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/base_trim/a_bluetex3k2_04.tga
-	bumpmap		addnormals (textures/base_trim/a_bluetex3k2_local.tga, heightmap (textures/base_trim/a_bluetex3k2_b04.tga, 3 )) 
+	bumpmap		textures/_baked_bump/a_bluetex3k2_local_6c101f63.png 
 	diffusemap		textures/base_trim/a_bluetex3k2_d04.tga
-	specularmap		textures/base_trim/a_bluetex3k2_s04.tga
+	rmaomap		textures/base_trim/a_bluetex3k2_s04_rmao.png
 }
 
 textures/base_trim/a_bluetex3k2_05
@@ -412,10 +433,11 @@ textures/base_trim/a_bluetex4j_06
 
 textures/base_trim/a_bluetex3k2_07
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/base_trim/a_bluetex3k2_07.tga
-	bumpmap		addnormals (textures/base_trim/a_bluetex3k2_local.tga, heightmap (textures/base_trim/a_bluetex3k2_b07.tga, 3 )) 
+	bumpmap		textures/_baked_bump/a_bluetex3k2_local_336205f2.png 
 	diffusemap		textures/base_trim/a_bluetex3k2_d07.tga
-	specularmap		textures/base_trim/a_bluetex3k2_s07.tga
+	rmaomap		textures/base_trim/a_bluetex3k2_s07_rmao.png
 }
 
 textures/base_trim/a_bluetex4j_07
@@ -430,88 +452,99 @@ textures/base_trim/a_bluetex4j_07
 
 textures/base_trim/bluetex3k_ed
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_trim/bluetex3k_ed.tga
 	bumpmap		textures/base_trim/bluetex3k_local.tga
 	diffusemap		textures/base_trim/bluetex3kdif.tga
-	specularmap		textures/base_trim/bluetex3kspec.tga
+	rmaomap		textures/base_trim/bluetex3kspec_rmao.png
 }
 
 textures/base_trim/bluetex3l_ed
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_trim/bluetex3l_ed.tga
 	bumpmap		textures/base_trim/bluetex3l_local.tga
 	diffusemap		textures/base_trim/bluetex3ldif.tga
-	specularmap		textures/base_trim/bluetex3lspec.tga
+	rmaomap		textures/base_trim/bluetex3lspec_rmao.png
 }
 
 textures/base_trim/yelhaz1
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	qer_editorimage	textures/base_trim/yelhaz1.tga
 	diffusemap 		textures/base_trim/yelhaz1dif.tga
-	bumpmap		heightmap (textures/base_trim/yelhaz1bmp, 6)
+	bumpmap		textures/_baked_bump/yelhaz1bmp_local_e65bedf6.png
 }
 
 textures/base_trim/yelhaz2
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	qer_editorimage	textures/base_trim/yelhaz2.tga
 	diffusemap 		textures/base_trim/yelhaz2dif.tga
-	bumpmap		heightmap (textures/base_trim/yelhaz2bmp, 6)
+	bumpmap		textures/_baked_bump/yelhaz2bmp_local_f56ef0fa.png
 }
 
 textures/base_trim/yelhaz2_ns
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	nonsolid
 	qer_editorimage	textures/base_trim/yelhaz2.tga
 	diffusemap 		textures/base_trim/yelhaz2dif.tga
-	bumpmap		heightmap (textures/base_trim/yelhaz2bmp, 6)
+	bumpmap		textures/_baked_bump/yelhaz2bmp_local_f56ef0fa.png
 }
 
 textures/base_trim/yelhaz2_noshadow
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	noshadows
 	qer_editorimage	textures/base_trim/yelhaz2.tga
 	diffusemap 		textures/base_trim/yelhaz2dif.tga
-	bumpmap		heightmap (textures/base_trim/yelhaz2bmp, 6)
+	bumpmap		textures/_baked_bump/yelhaz2bmp_local_f56ef0fa.png
 }
 
 textures/base_trim/yelhaz2_noshadow_ns
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	noshadows
 	nonsolid
 	qer_editorimage	textures/base_trim/yelhaz2.tga
 	diffusemap 		textures/base_trim/yelhaz2dif.tga
-	bumpmap		heightmap (textures/base_trim/yelhaz2bmp, 6)
+	bumpmap		textures/_baked_bump/yelhaz2bmp_local_f56ef0fa.png
 }
 
 
 textures/base_trim/redhaz1
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	qer_editorimage	textures/base_trim/redhaz1.tga
 	diffusemap 		textures/base_trim/redhaz1dif.tga
-	bumpmap		heightmap (textures/base_trim/yelhaz1bmp, 6)
+	bumpmap		textures/_baked_bump/yelhaz1bmp_local_e65bedf6.png
 }
 
 textures/base_trim/redhaz2
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	qer_editorimage	textures/base_trim/redhaz2.tga
 	diffusemap 		textures/base_trim/redhaz2dif.tga
-	bumpmap		heightmap (textures/base_trim/yelhaz2bmp, 6)
+	bumpmap		textures/_baked_bump/yelhaz2bmp_local_f56ef0fa.png
 }
 
 textures/base_trim/talltrim1_ed
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/base_trim/talltrim1_ed.tga
-	bumpmap		addnormals( textures/base_trim/talltrim1_local.tga, heightmap( textures/base_trim/talltrim1_bmp.tga, 6 ) )
+	bumpmap		textures/_baked_bump/talltrim1_local_4c0c226f.png
 	diffusemap		textures/base_trim/talltrim1_d.tga
-	specularmap		textures/base_trim/talltrim1_s.tga
+	rmaomap		textures/base_trim/talltrim1_rmao.png
 }
 
 textures/base_trim/talltrim2_ed
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/base_trim/talltrim2_ed.tga
-	bumpmap		addnormals( textures/base_trim/talltrim2_local.tga, heightmap( textures/base_trim/talltrim2_bmp.tga, 6 ) )
+	bumpmap		textures/_baked_bump/talltrim2_local_34902f54.png
 	diffusemap		textures/base_trim/talltrim2_d.tga
-	specularmap		textures/base_trim/talltrim2_s.tga
+	rmaomap		textures/base_trim/talltrim2_rmao.png
 }
 
 textures/base_trim/nlab1
@@ -531,6 +564,7 @@ textures/base_trim/nlab2
 
 textures/base_trim/grate1ashiny
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_trim/grate1a_shiny.tga
 	noshadows
 	twoSided
@@ -544,8 +578,8 @@ textures/base_trim/grate1ashiny
 		alphaTest 0.5
 	}
 	{
-		blend specularmap
-		map models/seneca/textures/grate1a_s.tga
+		blend rmaomap
+		map models/seneca/textures/grate1a_rmao.png
 	}
 }
 
@@ -588,6 +622,7 @@ textures/base_trim/grate1
 
 textures/base_trim/railgate1b
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_trim/railgate1b.tga
 	noshadows
 	twoSided
@@ -601,8 +636,8 @@ textures/base_trim/railgate1b
 		alphaTest 0.5
 	}
 	{
-		blend specularmap
-		map models/seneca/textures/railgate1b_s.tga
+		blend rmaomap
+		map models/seneca/textures/railgate1b_rmao.png
 	}
 }
 
@@ -656,12 +691,13 @@ textures/base_trim/railgate2b
 
 textures/base_trim/railgate2a
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	qer_editorimage	textures/base_trim/railgrate2a.tga
 	noshadows
 	twoSided
 	{
 		blend bumpmap
-		map addnormals( models/seneca/textures/railgate2_local.tga, heightmap ( models/seneca/textures/railgrate2a_bmp.tga, 1) )
+		map textures/_baked_bump/railgate2_local_d815ca06.png
 	}
 	{
 		blend diffusemap
@@ -825,12 +861,13 @@ textures/base_trim/srail2
 
 textures/base_trim/sgirder1a
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	qer_editorimage	textures/base_trim/sgirder1a.tga
 	noshadows
 	twoSided
 	{
 		blend bumpmap
-		map addnormals (models/seneca/textures/sgirder1_local.tga, heightmap (models/seneca/textures/sgirder1a_bmp.tga, 2) )
+		map textures/_baked_bump/sgirder1_local_0f4c5d5a.png
 	}
 	{
 		blend diffusemap
@@ -841,12 +878,13 @@ textures/base_trim/sgirder1a
 
 textures/base_trim/a_sgirder2_01
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/base_trim/a_sgirder2_01.tga
 	noshadows
 	twoSided
 	{
 		blend bumpmap
-		map addnormals (textures/base_trim/a_sgirder2_local.tga, heightmap (textures/base_trim/a_sgirder2_b01.tga, 2) )
+		map textures/_baked_bump/a_sgirder2_local_254d1c8f.png
 	}
 	{
 		blend diffusemap
@@ -854,23 +892,24 @@ textures/base_trim/a_sgirder2_01
 		alphaTest 0.5
 	}
         {
-		blend	specularmap
-		map textures/base_trim/a_sgirder2_s01.tga
+		blend	rmaomap
+		map textures/base_trim/a_sgirder2_s01_rmao.png
 	}
 }
 
 textures/base_trim/a_sgirder2cav
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/base_trim/a_sgirder2_01.tga
 	noshadows
 	twoSided
-	bumpmap			addnormals (textures/base_trim/a_sgirder2_local.tga, heightmap (textures/base_trim/a_sgirder2cav_bmp.tga, 4))
+	bumpmap			textures/_baked_bump/a_sgirder2_local_dd58b642.png
 	{
 		blend diffusemap
 		map textures/base_trim/a_sgirder2cav_d.tga
 		alphaTest 0.5
 	}
-        specularmap		textures/base_trim/a_sgirder2cav_s.tga
+        rmaomap		textures/base_trim/a_sgirder2cav_rmao.png
 	
 }
 
@@ -908,6 +947,7 @@ textures/base_trim/sgirder2a
 
 textures/base_trim/sgirder2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_trim/sgirder2.tga
 	noshadows
 	twoSided
@@ -922,7 +962,7 @@ textures/base_trim/sgirder2
 	}
 
 	
-	specularmap		models/seneca/textures/sgirder2_s.tga
+	rmaomap		models/seneca/textures/sgirder2_rmao.png
 }
 
 textures/base_trim/panel1
@@ -941,6 +981,7 @@ textures/base_trim/walkside
 
 textures/base_trim/strip1a2_dark
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_trim/strip1a2_dark.tga
 	{
 		blend	bumpmap
@@ -952,13 +993,14 @@ textures/base_trim/strip1a2_dark
 		rgb .5
 	}
 	{
-		blend	specularmap
-		map			models/seneca/textures/strip1a_s.tga
+		blend	rmaomap
+		map			models/seneca/textures/strip1a_rmao.png
 	}
 }
 
 textures/base_trim/strip1a_dark
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_trim/strip1a_dark.tga
 	{
 		blend	bumpmap
@@ -970,8 +1012,8 @@ textures/base_trim/strip1a_dark
 		rgb .5
 	}
 	{
-		blend specularmap
-		map models/seneca/textures/strip1a_s.tga
+		blend rmaomap
+		map models/seneca/textures/strip1a_rmao.png
 	}
 }
 
@@ -995,26 +1037,29 @@ textures/base_trim/strip1_dark
 
 textures/base_trim/strip1a3
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_trim/strip1a3.tga
 	bumpmap			models/seneca/textures/strip1a3_local.tga
 	diffusemap			models/seneca/textures/strip1a_d.tga
-	specularmap			models/seneca/textures/strip1a_s.tga
+	rmaomap			models/seneca/textures/strip1a_rmao.png
 }
 
 textures/base_trim/strip1a2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_trim/strip1a2.tga
 	bumpmap			models/seneca/textures/strip1a2_local.tga
 	diffusemap			models/seneca/textures/strip1a_d.tga
-	specularmap			models/seneca/textures/strip1a_s.tga
+	rmaomap			models/seneca/textures/strip1a_rmao.png
 }
 
 textures/base_trim/strip1a
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_trim/strip1a.tga
 	bumpmap			models/seneca/textures/strip1a_local.tga
 	diffusemap 			models/seneca/textures/strip1a_d.tga
-	specularmap 		models/seneca/textures/strip1a_s.tga
+	rmaomap 		models/seneca/textures/strip1a_rmao.png
 }
 
 textures/base_trim/strip1
@@ -1027,10 +1072,11 @@ textures/base_trim/strip1
 
 textures/base_trim/greenpanel1trim
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_trim/greenpanel1trim.tga
 	bumpmap			models/seneca/textures/greenpanel1trim_local.tga
 	diffusemap			models/seneca/textures/greenpanel1trim_d.tga
-	specularmap			models/seneca/textures/greenpanel1trim_s.tga
+	rmaomap			models/seneca/textures/greenpanel1trim_rmao.png
 }
 
 textures/base_trim/lobbytrim1a
@@ -1106,10 +1152,11 @@ textures/base_trim/spipe
 
 textures/base_trim/ppipe
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/base_trim/ppipe.tga
 
 	diffusemap	textures/base_trim/ppipe_d.tga
-	specularmap	textures/base_trim/ppipe_s.tga
+	rmaomap	textures/base_trim/ppipe_rmao.png
 	bumpmap	        textures/base_trim/ppipe_local.tga
 }
 
@@ -1134,6 +1181,7 @@ textures/base_trim/ladder
 
 textures/base_trim/ridbeam
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 
 	qer_editorimage textures/base_trim/ridbeam.tga
 
@@ -1147,8 +1195,8 @@ textures/base_trim/ridbeam
 	diffusemap	textures/base_trim/ridbeam_d.tga
 
 	{
-        	blend specularmap
-		map	textures/base_trim/ridbeam_s.tga
+        	blend rmaomap
+		map	textures/base_trim/ridbeam_rmao.png
 		scale 1 , 32
 	}
 
@@ -1159,30 +1207,33 @@ textures/base_trim/ridbeam
 
 textures/base_trim/treadpanel
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/base_trim/treadpanel.tga
 
 	diffusemap	textures/base_trim/treadpanel_d.tga
-	specularmap	textures/base_trim/treadpanel_s.tga
+	rmaomap	textures/base_trim/treadpanel_rmao.png
         bumpmap	        textures/base_trim/treadpanel_local.tga
         
 }
 
 textures/base_trim/a_treadpanel_d02
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/base_trim/a_treadpanel_d02.tga
 
 	diffusemap	textures/base_trim/a_treadpanel_d02.tga
-	specularmap	textures/base_trim/a_treadpanel_s02.tga
+	rmaomap	textures/base_trim/a_treadpanel_s02_rmao.png
         bumpmap	        textures/base_trim/a_treadpanel_local.tga
         
 }
 
 textures/base_trim/a_treadpanel_d03
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/base_trim/a_treadpanel_d03.tga
 
 	diffusemap	textures/base_trim/a_treadpanel_d03.tga
-	specularmap	textures/base_trim/a_treadpanel_s02.tga
+	rmaomap	textures/base_trim/a_treadpanel_s02_rmao.png
         bumpmap	        textures/base_trim/a_treadpanel_local.tga
         
 }
@@ -1208,11 +1259,12 @@ textures/base_trim/hangpipe
 
 textures/base_trim/rustrim
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/rustrim.tga
 
 	diffusemap	textures/base_trim/rustrim_d.tga
-	specularmap	textures/base_trim/rustrim_s.tga
-        bumpmap		addnormals( textures/base_trim/rustrim_local.tga  , heightmap( textures/base_trim/rustrim_b.tga, 4 ) )
+	rmaomap	textures/base_trim/rustrim_rmao.png
+        bumpmap		textures/_baked_bump/rustrim_local_4e165277.png
         
 }
 
@@ -1288,17 +1340,19 @@ textures/base_trim/brail
 
 textures/base_trim/cautionsign01
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/base_trim/cautionsign01.tga
 	diffusemap		textures/base_trim/cautionsign01.tga
-      bumpmap	      heightmap (textures/base_trim/cautionsign01_b.tga, 3)
-	specularmap		textures/base_trim/cautionsign01_s.tga
+      bumpmap	      textures/_baked_bump/cautionsign01_b_local_aba9b028.png
+	rmaomap		textures/base_trim/cautionsign01_rmao.png
 }
 
 textures/base_trim/bluetex4r_danger_d
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_trim/bluetex4r_danger_d.tga
 	diffusemap		textures/base_trim/bluetex4r_danger_d.tga
-	specularmap		textures/base_trim/bluetex4rspec.tga
+	rmaomap		textures/base_trim/bluetex4rspec_rmao.png
 }
 
 textures/base_trim/arm_cable_d
@@ -1341,41 +1395,45 @@ textures/base_trim/sub_trim01
 
 textures/base_trim/ytrim01
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/ytrim01.tga
 
 	diffusemap	textures/base_trim/ytrim_d.tga
-	specularmap	textures/base_trim/ytrim_s.tga
-        bumpmap	        heightmap (textures/base_trim/ytrim_b.tga, 3)
+	rmaomap	textures/base_trim/ytrim_rmao.png
+        bumpmap	        textures/_baked_bump/ytrim_b_local_a0f3f97b.png
        
 }
 
 textures/base_trim/ytrim01a
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/ytrim01.tga
 
 	diffusemap	textures/base_trim/ytrim_d.tga
-	specularmap	textures/base_trim/ytrim_s.tga
-        bumpmap	        heightmap (textures/base_trim/ytrim_b.tga, 3)
+	rmaomap	textures/base_trim/ytrim_rmao.png
+        bumpmap	        textures/_baked_bump/ytrim_b_local_a0f3f97b.png
        
 }
 
 textures/base_trim/btrim01
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/btrim01.tga
 
 	diffusemap	textures/base_trim/btrim_d.tga
-	specularmap	textures/base_trim/btrim_s.tga
-        bumpmap	        heightmap (textures/base_trim/ytrim_b.tga, 5)
+	rmaomap	textures/base_trim/btrim_rmao.png
+        bumpmap	        textures/_baked_bump/ytrim_b_local_bd16209b.png
        
 }
 
 textures/base_trim/dangertrim01
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/dangertrim01.tga
 
 	diffusemap	textures/base_trim/dangertrim_d.tga
-	specularmap	textures/base_trim/dangertrim_s.tga
-        bumpmap	        heightmap (textures/base_trim/dangertrim_b.tga, 3)
+	rmaomap	textures/base_trim/dangertrim_rmao.png
+        bumpmap	        textures/_baked_bump/dangertrim_b_local_bdff6f8a.png
        
 }
 
@@ -1391,41 +1449,45 @@ textures/base_trim/flatyellow01_fin.tga
 
 textures/base_trim/a_reactorpipe_01_fin.tga
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/a_reactorpipe_01_fin.tga
     diffusemap	textures/base_trim/a_reactorpipe_d01_fin.tga    
-	specularmap	textures/base_trim/a_reactorpipe_s01_fin.tga         
-    bumpmap	        addnormals( textures/base_trim/a_reactorpipe_local_fin, heightmap( textures/base_trim/a_reactorpipe_b01_fin, 3 ) )
+	rmaomap	textures/base_trim/a_reactorpipe_s01_fin_rmao.png         
+    bumpmap	        textures/_baked_bump/a_reactorpipe_b01_fin_local_72c26366.png
     description    "rusty, metal"
 }
 
 textures/base_trim/a_reactorpipe_01_fin_noshadows.tga
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noshadows
 	qer_editorimage textures/base_trim/a_reactorpipe_01_fin.tga
     diffusemap	textures/base_trim/a_reactorpipe_d01_fin.tga    
-	specularmap	textures/base_trim/a_reactorpipe_s01_fin.tga         
-    bumpmap	        addnormals( textures/base_trim/a_reactorpipe_local_fin, heightmap( textures/base_trim/a_reactorpipe_b01_fin, 3 ) )
+	rmaomap	textures/base_trim/a_reactorpipe_s01_fin_rmao.png         
+    bumpmap	        textures/_baked_bump/a_reactorpipe_b01_fin_local_72c26366.png
     description    "rusty, metal"
 }
 
 
 textures/base_trim/a_reactorpipe_02b_fin.tga
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/a_reactorpipe_02b_fin.tga
         diffusemap	textures/base_trim/a_reactorpipe_d02b_fin.tga    
-	specularmap	textures/base_trim/a_reactorpipe_s02b_fin.tga         
-        bumpmap	        addnormals( textures/base_trim/a_reactorpipe_local_fin, heightmap( textures/base_trim/a_reactorpipe_b02b_fin, 3 ) )
+	rmaomap	textures/base_trim/a_reactorpipe_s02b_fin_rmao.png         
+        bumpmap	        textures/_baked_bump/a_reactorpipe_b02b_fin_local_4127b1e2.png
         description    "dirty, metal, some shine"
        
 }
 
 textures/base_trim/a_reactorpipe64_02b_fin.tga
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/a_reactorpipe64_02b_fin.tga
         diffusemap	textures/base_trim/a_reactorpipe64_d02b_fin.tga    
-	specularmap	textures/base_trim/a_reactorpipe64_s02b_fin.tga
+	rmaomap	textures/base_trim/a_reactorpipe64_s02b_fin_rmao.png
 
-        bumpmap	        addnormals( textures/base_trim/a_reactorpipe64_local02b_fin, heightmap( textures/base_trim/a_reactorpipe64_b02b_fin, 3 ) )
+        bumpmap	        textures/_baked_bump/a_reactorpipe64_b02b_fin_local_efdd4035.png
          
         
        
@@ -1434,20 +1496,22 @@ textures/base_trim/a_reactorpipe64_02b_fin.tga
 
 textures/base_trim/a_reactorpipe_02black_fin.tga
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/a_reactorpipe_02black_fin.tga
         diffusemap	textures/base_trim/a_reactorpipe_d02black_fin.tga    
-	specularmap	textures/base_trim/a_reactorpipe_s02black_fin.tga         
-        bumpmap	        addnormals( textures/base_trim/a_reactorpipe_local_fin, heightmap( textures/base_trim/a_reactorpipe_b02black_fin, 3 ) )
+	rmaomap	textures/base_trim/a_reactorpipe_s02black_fin_metal_rmao.png         
+        bumpmap	        textures/_baked_bump/a_reactorpipe_b02black_fin_local_c12bd7df.png
         description    "very dark, painted black metal fittings,rubber or metal pipe"
        
 }
 
 textures/base_trim/a_reactorpipe_02blackb_fin.tga
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/a_reactorpipe_02blackb_fin.tga
         diffusemap	textures/base_trim/a_reactorpipe_d02blackb_fin.tga    
-	specularmap	textures/base_trim/a_reactorpipe_s02blackb_fin.tga         
-        bumpmap	        addnormals( textures/base_trim/a_reactorpipe_local_fin, heightmap( textures/base_trim/a_reactorpipe_b02blackb_fin, 3 ) )
+	rmaomap	textures/base_trim/a_reactorpipe_s02blackb_fin_metal_rmao.png         
+        bumpmap	        textures/_baked_bump/a_reactorpipe_b02blackb_fin_local_8a232c1d.png
         description    "warning stripes, etc."
 
 }
@@ -1456,50 +1520,55 @@ textures/base_trim/a_reactorpipe_02blackb_fin.tga
 
 textures/base_trim/a_reactorpipe_03_fin.tga
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/a_reactorpipe_03_fin.tga
         diffusemap	textures/base_trim/a_reactorpipe_d03_fin.tga    
-	specularmap	textures/base_trim/a_reactorpipe_s03_fin.tga         
-        bumpmap	        addnormals( textures/base_trim/a_reactorpipe_local_fin, heightmap( textures/base_trim/a_reactorpipe_b03_fin, 4 ) )
+	rmaomap	textures/base_trim/a_reactorpipe_s03_fin_rmao.png         
+        bumpmap	        textures/_baked_bump/a_reactorpipe_b03_fin_local_5de919d5.png
         description    "old dried algae covered reactorpipe"
        
 }
 
 textures/base_trim/a_reactorpipe64_03_fin.tga
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/a_reactorpipe64_03_fin.tga
         diffusemap	textures/base_trim/a_reactorpipe64_d03_fin.tga    
-	specularmap	textures/base_trim/a_reactorpipe64_s03_fin.tga         
-        bumpmap		heightmap (textures/base_trim/a_reactorpipe64_b03_fin, 3) 
+	rmaomap	textures/base_trim/a_reactorpipe64_s03_fin_rmao.png         
+        bumpmap		textures/_baked_bump/a_reactorpipe64_b03_fin_local_ee27a288.png 
         description    "old dried algae covered reactorpipe"
        
 }
 
 textures/base_trim/a_reactorpipe_03b_fin.tga
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/a_reactorpipe_03b_fin.tga
         diffusemap	textures/base_trim/a_reactorpipe_d03b_fin.tga    
-	specularmap	textures/base_trim/a_reactorpipe_s03b_fin.tga         
-        bumpmap	        addnormals( textures/base_trim/a_reactorpipe_local_fin, heightmap( textures/base_trim/a_reactorpipe_b03b_fin, 5 ) )
+	rmaomap	textures/base_trim/a_reactorpipe_s03b_fin_rmao.png         
+        bumpmap	        textures/_baked_bump/a_reactorpipe_b03b_fin_local_42ed278e.png
         description    "very wet algae covered reactorpipe"
        
 }
 
 textures/base_trim/a_reactorpipe64_03b_fin.tga
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/a_reactorpipe64_03b_fin.tga
         diffusemap	textures/base_trim/a_reactorpipe64_d03b_fin.tga    
-	specularmap	textures/base_trim/a_reactorpipe64_s03b_fin.tga         
-        bumpmap		heightmap (textures/base_trim/a_reactorpipe64_b03b_fin, 3) 
+	rmaomap	textures/base_trim/a_reactorpipe64_s03b_fin_rmao.png         
+        bumpmap		textures/_baked_bump/a_reactorpipe64_b03b_fin_local_bc6b2b84.png 
         description    "very wet algae covered reactorpipe"
        
 }
 
 textures/base_trim/a_reactorpipe_03c_fin.tga
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/a_reactorpipe_03c_fin.tga
         diffusemap	textures/base_trim/a_reactorpipe_d03c_fin.tga    
-	specularmap	textures/base_trim/a_reactorpipe_s03c_fin.tga         
-        bumpmap	        addnormals( textures/base_trim/a_reactorpipe_local_fin, heightmap( textures/base_trim/a_reactorpipe_b03c_fin, 4 ) )
+	rmaomap	textures/base_trim/a_reactorpipe_s03c_fin_rmao.png         
+        bumpmap	        textures/_baked_bump/a_reactorpipe_b03c_fin_local_38351945.png
         description    "wet algae covered reactorpipe with rust"
        
 }
@@ -1516,30 +1585,33 @@ textures/base_trim/a_reactorpipe_04_fin.tga
 
 textures/base_trim/a_reactorpipe_05_fin.tga
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/a_reactorpipe_05_fin.tga
         diffusemap	textures/base_trim/a_reactorpipe_d05_fin.tga    
-	specularmap	textures/base_trim/a_reactorpipe_s05_fin.tga         
-        bumpmap	        addnormals( textures/base_trim/a_reactorpipe_local_fin, heightmap( textures/base_trim/a_reactorpipe_b05_fin, 3 ) )
+	rmaomap	textures/base_trim/a_reactorpipe_s05_fin_rmao.png         
+        bumpmap	        textures/_baked_bump/a_reactorpipe_b05_fin_local_3b4c8223.png
         description    "slightly patined copper"
        
 }
 
 textures/base_trim/a_reactorpipe64_05_fin.tga
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/a_reactorpipe64_05_fin.tga
         diffusemap	textures/base_trim/a_reactorpipe64_d05_fin.tga    
-	specularmap	textures/base_trim/a_reactorpipe64_s05_fin.tga         
-        bumpmap		heightmap (textures/base_trim/a_reactorpipe64_b05_fin, 3) 
+	rmaomap	textures/base_trim/a_reactorpipe64_s05_fin_rmao.png         
+        bumpmap		textures/_baked_bump/a_reactorpipe64_b05_fin_local_6bfc1d6b.png 
         
        
 }
 
 textures/base_trim/a_reactorpipe_05b_fin.tga
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/a_reactorpipe_05b_fin.tga
         diffusemap	textures/base_trim/a_reactorpipe_d05b_fin.tga    
-	specularmap	textures/base_trim/a_reactorpipe_s05b_fin.tga         
-        bumpmap	        addnormals( textures/base_trim/a_reactorpipe_local_fin, heightmap( textures/base_trim/a_reactorpipe_b05b_fin, 3 ) )
+	rmaomap	textures/base_trim/a_reactorpipe_s05b_fin_rmao.png         
+        bumpmap	        textures/_baked_bump/a_reactorpipe_b05b_fin_local_f7ea9524.png
         description    "very patined copper with drip line for the bottom"
        
 }
@@ -1556,110 +1628,122 @@ textures/base_trim/a_reactorpipe_06blood_fin.tga
 
 textures/base_trim/hose01
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/hose01.tga
         diffusemap	textures/base_trim/hose01_d.tga    
-	specularmap	textures/base_trim/hose01_s.tga         
-        bumpmap	        addnormals (textures/base_trim/hose01_local.tga, heightmap (textures/base_trim/hose01_b.tga, 4 )) 
+	rmaomap	textures/base_trim/hose01_rmao.png         
+        bumpmap	        textures/_baked_bump/hose01_local_4cd75b2a.png 
 
        
 }
 
 textures/base_trim/steslashtrim2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/base_trim/steslashtrim2.tga
 	diffusemap textures/base_trim/steslashtrim2_d.tga    
-	specularmap textures/base_trim/steslashtrim2_s.tga         
+	rmaomap textures/base_trim/steslashtrim2_rmao.png         
 	bumpmap textures/base_trim/steslashtrim_local.tga 
 }
 
 textures/base_trim/ghoventtrim2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/base_trim/ghoventtrim2.tga
 	diffusemap textures/base_trim/ghoventtrim2_d.tga    
-	specularmap	textures/base_trim/ghoventtrim2_s.tga         
+	rmaomap	textures/base_trim/ghoventtrim2_rmao.png         
 	bumpmap textures/base_trim/ghoventtrim1_local.tga 
 }
 
 textures/base_trim/a_sfltrim3yel_d
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/a_sfltrim3yel_d.tga
         diffusemap	textures/base_trim/a_sfltrim3yel_d.tga    
-	specularmap	textures/base_trim/a_sfltrim3yel_s.tga         
-        bumpmap 	heightmap (textures/base_trim/a_sfltrim3yel_b.tga, 2) 
+	rmaomap	textures/base_trim/a_sfltrim3yel_rmao.png         
+        bumpmap 	textures/_baked_bump/a_sfltrim3yel_b_local_4b7b1b18.png 
 
        
 }
 
 textures/base_trim/a_sfltrim3yel_d02b
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/a_sfltrim3yel_d02b.tga
 	diffusemap	textures/base_trim/a_sfltrim3yel_d02b.tga    
-	specularmap	textures/base_trim/a_sfltrim3yel_s02b.tga         
-	bumpmap heightmap (textures/base_trim/a_sfltrim3yel_b02b.tga, 2) 
+	rmaomap	textures/base_trim/a_sfltrim3yel_s02b_rmao.png         
+	bumpmap textures/_baked_bump/a_sfltrim3yel_b02b_local_f23fa61d.png 
 }
 
 textures/base_trim/a_sfltrim3yel_d02bdark
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/a_sfltrim3yel_d02bdark.tga
 	diffusemap textures/base_trim/a_sfltrim3yel_d02bdark.tga    
-	specularmap textures/base_trim/a_sfltrim3yel_s02b.tga         
-	bumpmap heightmap (textures/base_trim/a_sfltrim3yel_b02b.tga, 2) 
+	rmaomap textures/base_trim/a_sfltrim3yel_s02b_rmao.png         
+	bumpmap textures/_baked_bump/a_sfltrim3yel_b02b_local_f23fa61d.png 
 }
 
 textures/base_trim/a_sfltrim3yel_d02bdark_noshadows
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noShadows
 	qer_editorimage textures/base_trim/a_sfltrim3yel_d02bdark.tga
 	diffusemap textures/base_trim/a_sfltrim3yel_d02bdark.tga    
-	specularmap textures/base_trim/a_sfltrim3yel_s02b.tga         
-	bumpmap heightmap (textures/base_trim/a_sfltrim3yel_b02b.tga, 2) 
+	rmaomap textures/base_trim/a_sfltrim3yel_s02b_rmao.png         
+	bumpmap textures/_baked_bump/a_sfltrim3yel_b02b_local_f23fa61d.png 
 }
 
 textures/base_trim/a_sfltrim3yel_d02bdark_ns
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	nonsolid
 	qer_editorimage textures/base_trim/a_sfltrim3yel_d02bdark.tga
 	diffusemap textures/base_trim/a_sfltrim3yel_d02bdark.tga    
-	specularmap textures/base_trim/a_sfltrim3yel_s02b.tga         
-	bumpmap heightmap (textures/base_trim/a_sfltrim3yel_b02b.tga, 2) 
+	rmaomap textures/base_trim/a_sfltrim3yel_s02b_rmao.png         
+	bumpmap textures/_baked_bump/a_sfltrim3yel_b02b_local_f23fa61d.png 
 }
 
 textures/base_trim/a_sfltrim3yel_d02bdark_noshadows_ns
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noShadows
 	nonsolid
 	qer_editorimage textures/base_trim/a_sfltrim3yel_d02bdark.tga
 	diffusemap textures/base_trim/a_sfltrim3yel_d02bdark.tga    
-	specularmap textures/base_trim/a_sfltrim3yel_s02b.tga         
-	bumpmap heightmap (textures/base_trim/a_sfltrim3yel_b02b.tga, 2) 
+	rmaomap textures/base_trim/a_sfltrim3yel_s02b_rmao.png         
+	bumpmap textures/_baked_bump/a_sfltrim3yel_b02b_local_f23fa61d.png 
 }
 
 textures/base_trim/a_sfltrim3yel_d02c
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/a_sfltrim3yel_d02c.tga
         diffusemap	textures/base_trim/a_sfltrim3yel_d02c.tga    
-	specularmap	textures/base_trim/a_sfltrim3yel_s02c.tga         
-        bumpmap 	heightmap (textures/base_trim/a_sfltrim3yel_b02c.tga, 2) 
+	rmaomap	textures/base_trim/a_sfltrim3yel_s02c_rmao.png         
+        bumpmap 	textures/_baked_bump/a_sfltrim3yel_b02c_local_da03aa1a.png 
 
        
 }
 
 textures/base_trim/a_sfltrim3yel_d02d
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/a_sfltrim3yel_d02d.tga
         diffusemap	textures/base_trim/a_sfltrim3yel_d02d.tga    
-	specularmap	textures/base_trim/a_sfltrim3yel_s02d.tga         
-        bumpmap 	heightmap (textures/base_trim/a_sfltrim3yel_b02d.tga, 2) 
+	rmaomap	textures/base_trim/a_sfltrim3yel_s02d_rmao.png         
+        bumpmap 	textures/_baked_bump/a_sfltrim3yel_b02d_local_4d834f75.png 
 
        
 }
 
 textures/base_trim/a_sfltrim3yel_d03b
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/a_sfltrim3yel_d03b.tga
         diffusemap	textures/base_trim/a_sfltrim3yel_d03b.tga    
-	specularmap	textures/base_trim/a_sfltrim3yel_s03b.tga         
-        bumpmap 	heightmap (textures/base_trim/a_sfltrim3yel_b03b.tga, 2) 
+	rmaomap	textures/base_trim/a_sfltrim3yel_s03b_rmao.png         
+        bumpmap 	textures/_baked_bump/a_sfltrim3yel_b03b_local_60de4c79.png 
 
        
 }
@@ -1686,19 +1770,21 @@ textures/base_trim/a_sfltrim3yel_d03d
 
 textures/base_trim/a_sfltrim3yel_d03e
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/a_sfltrim3yel_d03e.tga
         diffusemap	textures/base_trim/a_sfltrim3yel_d03e.tga    
-	specularmap	textures/base_trim/a_sfltrim3yel_s03e.tga         
-        bumpmap 	heightmap (textures/base_trim/a_sfltrim3yel_b03e.tga, 2) 
+	rmaomap	textures/base_trim/a_sfltrim3yel_s03e_rmao.png         
+        bumpmap 	textures/_baked_bump/a_sfltrim3yel_b03e_local_12aee983.png 
 
        
 }
 
 textures/base_trim/a_sfltrim3red_d01
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage  textures/base_trim/a_sfltrim3red_d01.tga
       diffusemap	     textures/base_trim/a_sfltrim3red_d01.tga    
-	specularmap	     textures/base_trim/a_sfltrim3red_s01.tga         
+	rmaomap	     textures/base_trim/a_sfltrim3red_s01_rmao.png         
         
 
        
@@ -1718,70 +1804,77 @@ textures/base_trim/a_sfltrim3reddirty_d01
 
 textures/base_trim/a_sfltrim5_d01
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/a_sfltrim5_d01.tga
         diffusemap	textures/base_trim/a_sfltrim5_d01.tga    
-	specularmap	textures/base_trim/a_sfltrim5_s01.tga         
-        bumpmap 	addnormals (textures/base_trim/a_sfltrim5_local.tga, heightmap (textures/base_trim/a_sfltrim5_b01.tga, 2 )) 
+	rmaomap	textures/base_trim/a_sfltrim5_s01_rmao.png         
+        bumpmap 	textures/_baked_bump/a_sfltrim5_local_c310aa7a.png 
 
        
 }
 
 textures/base_trim/a_sfltrim5_d02
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/a_sfltrim5_d02.tga
         diffusemap	textures/base_trim/a_sfltrim5_d02.tga    
-	specularmap	textures/base_trim/a_sfltrim5_s02.tga         
-        bumpmap 	addnormals (textures/base_trim/a_sfltrim5_local.tga, heightmap (textures/base_trim/a_sfltrim5_b02.tga, 2 )) 
+	rmaomap	textures/base_trim/a_sfltrim5_s02_rmao.png         
+        bumpmap 	textures/_baked_bump/a_sfltrim5_local_cad6601e.png 
 
        
 }
 
 textures/base_trim/a_sfltrim5_d02b
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	qer_editorimage textures/base_trim/a_sfltrim5_d02b.tga
         diffusemap	textures/base_trim/a_sfltrim5_d02b.tga    
 	specularmap	textures/base_trim/a_sfltrim5_s02b.tga         
-        bumpmap 	addnormals (textures/base_trim/a_sfltrim5_local.tga, heightmap (textures/base_trim/a_sfltrim5_b02.tga, 2 )) 
+        bumpmap 	textures/_baked_bump/a_sfltrim5_local_cad6601e.png 
 
        
 }
 
 textures/base_trim/a_sfltrim5_d03
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/a_sfltrim5_d03.tga
         diffusemap	textures/base_trim/a_sfltrim5_d03.tga    
-	specularmap	textures/base_trim/a_sfltrim5_s03.tga         
-        bumpmap 	addnormals (textures/base_trim/a_sfltrim5_local.tga, heightmap (textures/base_trim/a_sfltrim5_b03.tga, 2 )) 
+	rmaomap	textures/base_trim/a_sfltrim5_s03_rmao.png         
+        bumpmap 	textures/_baked_bump/a_sfltrim5_local_80946174.png 
 
        
 }
 
 textures/base_trim/a_sfltrim5_d04
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/a_sfltrim5_d04.tga
         diffusemap	textures/base_trim/a_sfltrim5_d04.tga    
-	specularmap	textures/base_trim/a_sfltrim5_s04.tga         
-        bumpmap 	addnormals (textures/base_trim/a_sfltrim5_local02.tga, heightmap (textures/base_trim/a_sfltrim5_b04.tga, 2 )) 
+	rmaomap	textures/base_trim/a_sfltrim5_s04_rmao.png         
+        bumpmap 	textures/_baked_bump/a_sfltrim5_b04_local_f51f0784.png 
 
        
 }
 
 textures/base_trim/a_sfltrim5_d05a
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/a_sfltrim5_d05a.tga
         diffusemap	textures/base_trim/a_sfltrim5_d05a.tga    
-	specularmap	textures/base_trim/a_sfltrim5_s05a.tga         
-        bumpmap 	addnormals (textures/base_trim/a_sfltrim5_local02.tga, heightmap (textures/base_trim/a_sfltrim5_b05a.tga, 2 )) 
+	rmaomap	textures/base_trim/a_sfltrim5_s05a_rmao.png         
+        bumpmap 	textures/_baked_bump/a_sfltrim5_b05a_local_aad391b2.png 
 
        
 }
 
 textures/base_trim/a_sfltrim5_d05b
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/a_sfltrim5_d05b.tga
         diffusemap	textures/base_trim/a_sfltrim5_d05b.tga    
-	specularmap	textures/base_trim/a_sfltrim5_s05b.tga         
-        bumpmap 	addnormals (textures/base_trim/a_sfltrim5_local02.tga, heightmap (textures/base_trim/a_sfltrim5_b05b.tga, 2 )) 
+	rmaomap	textures/base_trim/a_sfltrim5_s05b_rmao.png         
+        bumpmap 	textures/_baked_bump/a_sfltrim5_b05b_local_10a8252b.png 
 
        
 }
@@ -1809,20 +1902,22 @@ textures/base_trim/a_sfltrim5red_d01
 
 textures/base_trim/a_sfltrim7_d01
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/a_sfltrim7_d01.tga
         diffusemap	textures/base_trim/a_sfltrim7_d01.tga    
-	specularmap	textures/base_trim/a_sfltrim7_s01.tga         
-        bumpmap 	addnormals (textures/base_trim/a_sfltrim7_local.tga, heightmap (textures/base_trim/a_sfltrim7_b01.tga, 2 )) 
+	rmaomap	textures/base_trim/a_sfltrim7_s01_rmao.png         
+        bumpmap 	textures/_baked_bump/a_sfltrim7_local_dc19739b.png 
 
        
 }
 
 textures/base_trim/a_sfltrim7_d02
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/a_sfltrim7_d02.tga
         diffusemap	textures/base_trim/a_sfltrim7_d02.tga    
-	specularmap	textures/base_trim/a_sfltrim7_s02.tga         
-        bumpmap 	addnormals (textures/base_trim/a_sfltrim7_local.tga, heightmap (textures/base_trim/a_sfltrim7_b02.tga, 2 )) 
+	rmaomap	textures/base_trim/a_sfltrim7_s02_rmao.png         
+        bumpmap 	textures/_baked_bump/a_sfltrim7_local_e45552e9.png 
 
        
 }
@@ -1847,19 +1942,21 @@ textures/base_trim/latpipe1
 
 textures/base_trim/latpipe2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_trim/latpipe2.tga
 	bumpmap			textures/base_trim/latpipe2_local.tga
 	diffusemap		textures/base_trim/latpipe2.tga
-	specularmap		textures/base_trim/latpipe2_s.tga
+	rmaomap		textures/base_trim/latpipe2_rmao.png
 }
 
 
 textures/base_trim/a_diamondstairs_d01m
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/base_trim/a_diamondstairs_d01m.tga
         diffusemap	textures/base_trim/a_diamondstairs_d01m.tga    
-	specularmap	textures/base_trim/a_diamondstairs_s01m.tga         
-        bumpmap 	addnormals (textures/base_trim/a_diamondstairs_local03.tga, heightmap (textures/base_trim/a_diamondstairs_b01m.tga, 2 )) 
+	rmaomap	textures/base_trim/a_diamondstairs_s01m_rmao.png         
+        bumpmap 	textures/_baked_bump/a_diamondstairs_b01m_local_bd76ecbc.png 
 
        
 }

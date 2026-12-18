@@ -1,9 +1,10 @@
 textures/david/cavsolarmap
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/caves/cavsolarmap_d.tga
-	bumpmap		addnormals (textures/caves/cavsolarmap_local.tga, heightmap (textures/caves/cavsolarmap_bmp.tga, 3 ))
+	bumpmap		textures/_baked_bump/cavsolarmap_local_d77c441c.png
 	diffusemap	textures/caves/cavsolarmap_d.tga
-	specularmap	textures/caves/cavsolarmap_s.tga
+	rmaomap	textures/caves/cavsolarmap_rmao.png
 
 	{
 	blend 		add
@@ -14,6 +15,7 @@ textures/david/cavsolarmap
 
 textures/david/ribwallsharprock2noshadow
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	noshadows
 	qer_editorimage	textures/david/ribwallsharprock2noshadow.tga
@@ -34,7 +36,7 @@ textures/david/ribwallsharprock2noshadow
 	}
 	{
 	blend		bumpmap
-	map		addnormals( textures/hell/sharprock2_local.tga, heightmap( textures/hell/sharprock2_h.tga, 8 ) )
+	map		textures/_baked_bump/sharprock2_local_f6590393.png
 	}
 	{
 	blend		diffusemap
@@ -42,21 +44,22 @@ textures/david/ribwallsharprock2noshadow
 	inverseVertexColor
 	}
 	{
-	blend 		specularmap
-	map		textures/hell/sharprock2_s.tga
+	blend 		rmaomap
+	map		textures/hell/sharprock2_rmao.png
 	inverseVertexColor
 	}
 }
 
 textures/david/dirt02cbrick2noshadow
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	noshadows
 	qer_editorimage	textures/david/dirt02cbrick2noshadow.tga
 
 	{
 	blend 		bumpmap
-	map		addnormals( textures/hell/dirt02_local.tga, heightmap( textures/hell/dirt02_h.tga, 8 ) )
+	map		textures/_baked_bump/dirt02_local_091b3c82.png
 	}
 	{
 	blend 		diffusemap
@@ -64,13 +67,13 @@ textures/david/dirt02cbrick2noshadow
 	vertexColor
 	}
 	{
-	blend		specularmap
-	map	      	textures/hell/dirt02_s.tga
+	blend		rmaomap
+	map	      	textures/hell/dirt02_rmao.png
 	vertexColor
 	}
 	{
 	blend		bumpmap
-	map		addnormals( textures/hell/cbrick2_local.tga, heightmap( textures/hell/breakage1_h.tga, 3 ) )
+	map		textures/_baked_bump/cbrick2_local_962d9cc4.png
 	}
 	{
 	blend		diffusemap
@@ -78,21 +81,22 @@ textures/david/dirt02cbrick2noshadow
 	inverseVertexColor
 	}
 	{
-	blend 		specularmap
-	map		textures/hell/cbrick2_s.tga
+	blend 		rmaomap
+	map		textures/hell/cbrick2_rmao.png
 	inverseVertexColor
 	}
 } 
 
 textures/david/cracked2lavasharprock2noshadow
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	noshadows
 	qer_editorimage	textures/david/cracked2lavasharprock2noshadow.tga
 
 	{
 	blend 		bumpmap
-	map		addnormals( textures/hell/cracked2b_local.tga, heightmap( textures/hell/cracked2_h.tga, 9 ) )
+	map		textures/_baked_bump/cracked2b_local_d75c35ec.png
 	}
 	{
 	blend 		diffusemap
@@ -100,8 +104,8 @@ textures/david/cracked2lavasharprock2noshadow
 	vertexColor
 	}
 	{
-	blend		specularmap
-	map	      	textures/hell/cracked2lava_s.tga
+	blend		rmaomap
+	map	      	textures/hell/cracked2lava_rmao.png
 	vertexColor
 	}
 	{
@@ -112,7 +116,7 @@ textures/david/cracked2lavasharprock2noshadow
 	}
 	{
 	blend		bumpmap
-	map		addnormals( textures/hell/sharprock2_local.tga, heightmap( textures/hell/sharprock2_h.tga, 8 ) )
+	map		textures/_baked_bump/sharprock2_local_f6590393.png
 	}
 	{
 	blend		diffusemap
@@ -120,14 +124,15 @@ textures/david/cracked2lavasharprock2noshadow
 	inverseVertexColor
 	}
 	{
-	blend 		specularmap
-	map		textures/hell/sharprock2_s.tga
+	blend 		rmaomap
+	map		textures/hell/sharprock2_rmao.png
 	inverseVertexColor
 	}
 }
 
 textures/david/lava1movesharprock2noshadow
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/david/lava1movesharprock2noshadow.tga
 	noSelfShadow
 	noshadows
@@ -135,12 +140,12 @@ textures/david/lava1movesharprock2noshadow
 
 	{
 	blend 		bumpmap
-	map		addnormals( textures/hell/lava1_local.tga, heightmap( textures/hell/lava1_h.tga, 9 ) )
+	map		textures/_baked_bump/lava1_local_9ccbc60c.png
 	translate	time * 0 , time * -0.1
 	}
 	{
-	blend		specularmap
-	map	      	textures/hell/dirt02_s.tga
+	blend		rmaomap
+	map	      	textures/hell/dirt02_rmao.png
 	vertexColor
 	}
 	{
@@ -165,7 +170,7 @@ textures/david/lava1movesharprock2noshadow
 	}
 	{
 	blend		bumpmap
-	map		addnormals( textures/hell/sharprock2_local.tga, heightmap( textures/hell/sharprock2_h.tga, 8 ) )
+	map		textures/_baked_bump/sharprock2_local_f6590393.png
 	}
 	{
 	blend		diffusemap
@@ -173,29 +178,30 @@ textures/david/lava1movesharprock2noshadow
 	inverseVertexColor
 	}
 	{
-	blend 		specularmap
-	map		textures/hell/sharprock2_s.tga
+	blend 		rmaomap
+	map		textures/hell/sharprock2_rmao.png
 	inverseVertexColor
 	}
 }
 
 textures/caves/sbricks1b_666
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	translucent
 	spectrum	666
 	qer_editorimage	textures/caves/sbricks1b
 
 	{
 	blend		bumpmap				
-	map		addnormals (textures/caves/sbricks1b_local, heightmap (textures/caves/sbricks1b_bmp, 4) ) 
+	map		textures/_baked_bump/sbricks1b_local_20fc4322.png 
 	}
 	{
 	blend		diffusemap
 	map		textures/caves/sbricks1b
 	}
 	{
-	blend		specularmap			
-	map		textures/caves/sbricks1_s
+	blend		rmaomap			
+	map		textures/caves/sbricks1_rmao.png
 	scale		1,2
 	}
 }
@@ -211,27 +217,29 @@ textures/caves/rubble3_666
 
 textures/caves/tembrick2smoo_666
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	translucent
 	spectrum	666
 	qer_editorimage	textures/caves/tembrick2smoo.tga
 
 	{
 	blend		bumpmap 		
-	map		addnormals (textures/caves/tembrick1crum_local.tga, heightmap (textures/caves/tembrick2smoo_bmp.tga, 4) ) 
+	map		textures/_baked_bump/tembrick1crum_local_3dd56e06.png 
 	}
 	diffusemap	textures/caves/tembrick2smoo_d.tga
-	specularmap	textures/caves/tembrick2smoo_s.tga
+	rmaomap	textures/caves/tembrick2smoo_rmao.png
 }
 
 textures/caves/sbricks2_666
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	translucent
 	spectrum	666
 	qer_editorimage	textures/caves/sbricks2
 
 	{
 	blend		bumpmap				
-	map		addnormals (textures/caves/sbricks2_local, heightmap (textures/caves/sbricks1_bmp, 4) ) 
+	map		textures/_baked_bump/sbricks2_local_87eb502f.png 
 	}
 	diffusemap	textures/caves/sbricks2
 //	specularmap	textures/caves/sbricks1_s
@@ -239,13 +247,14 @@ textures/caves/sbricks2_666
 
 textures/david/sharprock2lava1noshadow
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	noshadows
 	qer_editorimage	textures/david/sharprock2lava1noshadow.tga
 
 {
 	blend		bumpmap
-	map		addnormals( textures/hell/sharprock2_local.tga, heightmap( textures/hell/sharprock2_h.tga, 8 ) )
+	map		textures/_baked_bump/sharprock2_local_f6590393.png
 	}
 	{
 	blend		diffusemap
@@ -253,8 +262,8 @@ textures/david/sharprock2lava1noshadow
 	VertexColor
 	}
 	{
-	blend 		specularmap
-	map		textures/hell/sharprock2_s.tga
+	blend 		rmaomap
+	map		textures/hell/sharprock2_rmao.png
 	VertexColor
 	}
 	{
@@ -273,14 +282,15 @@ textures/david/sharprock2lava1noshadow
         inversevertexColor
 	}
 	{
-	blend		specularmap
-	map	      	textures/hell/lava1_s.tga
+	blend		rmaomap
+	map	      	textures/hell/lava1_rmao.png
 	inversevertexColor
 	}
 }
 
 textures/david/lava1movelava1noshadow
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/david/lava1movelava1noshadow.tga
 	noSelfShadow
 	noshadows
@@ -288,12 +298,12 @@ textures/david/lava1movelava1noshadow
 
 	{
 	blend 		bumpmap
-	map		addnormals( textures/hell/lava1_local.tga, heightmap( textures/hell/lava1_h.tga, 9 ) )
+	map		textures/_baked_bump/lava1_local_9ccbc60c.png
 	translate	time * 0 , time * -0.1
 	}
 	{
-	blend		specularmap
-	map	      	textures/hell/dirt02_s.tga
+	blend		rmaomap
+	map	      	textures/hell/dirt02_rmao.png
 	vertexColor
 	}
 	{
@@ -332,18 +342,19 @@ textures/david/lava1movelava1noshadow
         inversevertexColor
 	}
 	{
-	blend 		specularmap
-	map		textures/hell/lava1_s.tga
+	blend 		rmaomap
+	map		textures/hell/lava1_rmao.png
 	inverseVertexColor
 	}
 }
 
 textures/david/skysandnew_sharprock_dark
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/david/skysandnew_sharprock_dark
 	{
 	blend 		bumpmap
-	map		addnormals (textures/rock/skysand1_local.tga, heightmap (textures/rock/skysand2_bmp.tga, 4))
+	map		textures/_baked_bump/skysand1_local_c5241931.png
 	}
 	{
 	blend 		diffusemap
@@ -352,7 +363,7 @@ textures/david/skysandnew_sharprock_dark
 	}
 	{
 	blend		bumpmap
-	map		addnormals (textures/rock/sharprock_local, heightmap (textures/rock/newdarkrock_bmp.tga, 10) )
+	map		textures/_baked_bump/sharprock_local_1301687e.png
 	}
 	{
 	blend		diffusemap
@@ -360,14 +371,15 @@ textures/david/skysandnew_sharprock_dark
 	inverseVertexColor
 	}
 	{
-	blend		specularmap
-	map		textures/rock/sharprock_dark_s
+	blend		rmaomap
+	map		textures/rock/sharprock_dark_rmao.png
 	inverseVertexColor
 	}
 }
 
 textures/david/lavasharprock_dark
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/david/lavasharprock_dark.tga
 	noSelfShadow
 	noshadows
@@ -379,8 +391,8 @@ textures/david/lavasharprock_dark
 	scale 		.35, .35
 	}
 	{
-	blend 		specularmap
-	map		textures/hell/hhlava_s.tga
+	blend 		rmaomap
+	map		textures/hell/hhlava_rmao.png
 	translate	time * 0 , time * -0.02
 	scale 		.35, .35
 	vertexColor
@@ -395,7 +407,7 @@ textures/david/lavasharprock_dark
 	}
 	{
 	blend		bumpmap
-	map		addnormals (textures/rock/sharprock_local, heightmap (textures/rock/newdarkrock_bmp.tga, 10) )
+	map		textures/_baked_bump/sharprock_local_1301687e.png
 	}
 	{
 	blend		diffusemap
@@ -403,8 +415,8 @@ textures/david/lavasharprock_dark
 	inverseVertexColor
 	}
 	{
-	blend 		specularmap
-	map		textures/rock/sharprock_dark_s
+	blend 		rmaomap
+	map		textures/rock/sharprock_dark_rmao.png
 	inverseVertexColor
 	}
 }
@@ -448,11 +460,12 @@ textures/david/ice3a_ice1d
 
 textures/david/g2_lavascroll
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/david/g2_lavascroll
 
 	{
 	blend 		bumpmap
-	map		addnormals (textures/hell/greenrocks_local, heightmap (textures/hell/greenrocks_bmp.tga,8) )
+	map		textures/_baked_bump/greenrocks_local_d368855d.png
 	}
 	{
 	blend 		diffusemap
@@ -460,13 +473,13 @@ textures/david/g2_lavascroll
 	vertexColor
 	}
 	{
-	blend		specularmap
-	map		textures/hell/greenrocks_s
+	blend		rmaomap
+	map		textures/hell/greenrocks_rmao.png
 	vertexColor
 	}
 	{
 	blend		bumpmap
-	map		addnormals( textures/hell/lava1_local.tga, heightmap( textures/hell/lava1_h.tga, 9 ) )
+	map		textures/_baked_bump/lava1_local_9ccbc60c.png
 	scale		2,2
 	}
 	{
@@ -481,8 +494,8 @@ textures/david/g2_lavascroll
 	maskcolor
 	}
 	{
-	blend 		specularmap
-	map		textures/hell/lava1_s.tga
+	blend 		rmaomap
+	map		textures/hell/lava1_rmao.png
 	scale		2,2
 	translate	time * .02 , time * -0.05
 	inverseVertexColor
@@ -511,30 +524,33 @@ textures/david/g2_lavascroll
 
 textures/david/g2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/david/g2
 	stone
-	bumpmap		addnormals (textures/hell/greenrocks_local, heightmap (textures/hell/greenrocks_bmp.tga,8) ) 
+	bumpmap		textures/_baked_bump/greenrocks_local_d368855d.png 
 	diffusemap	textures/hell/greenrocks
-	specularmap	textures/hell/greenrocks_s
+	rmaomap	textures/hell/greenrocks_rmao.png
 }
 
 textures/david/sharprock_dark_xp
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/david/sharprock_dark_xp
 	stone
-	bumpmap		addnormals (textures/rock/sharprock_local, heightmap (textures/rock/newdarkrock_bmp.tga, 10) ) 
+	bumpmap		textures/_baked_bump/sharprock_local_1301687e.png 
 	diffusemap	textures/rock/sharprock_dark
-	specularmap	textures/rock/sharprock_dark_s
+	rmaomap	textures/rock/sharprock_dark_rmao.png
 }
 
 textures/david/sharprock_dark_dirt02noshadow_xp
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/david/sharprock_dark_dirt02noshadow_xp
 	stone
 
 	{
 	blend 		bumpmap
-	map		addnormals( textures/hell/dirt02_local.tga, heightmap( textures/hell/dirt02_h.tga, 8 ) )
+	map		textures/_baked_bump/dirt02_local_091b3c82.png
 	scale		2,2
 
 	}
@@ -545,14 +561,14 @@ textures/david/sharprock_dark_dirt02noshadow_xp
 	vertexColor
 	}
 	{
-	blend		specularmap
-	map		textures/hell/dirt02_s.tga
+	blend		rmaomap
+	map		textures/hell/dirt02_rmao.png
 	scale		2,2
 	vertexColor
 	}
 	{
 	blend		bumpmap
-	map		addnormals (textures/rock/sharprock_local, heightmap (textures/rock/newdarkrock_bmp.tga, 10) ) 
+	map		textures/_baked_bump/sharprock_local_1301687e.png 
 	}
 	{
 	blend		diffusemap
@@ -560,19 +576,20 @@ textures/david/sharprock_dark_dirt02noshadow_xp
 	inverseVertexColor
 	}
 	{
-	blend 		specularmap
-	map		textures/rock/sharprock_dark_s
+	blend 		rmaomap
+	map		textures/rock/sharprock_dark_rmao.png
 	inverseVertexColor
 	}   
 }
 
 textures/david/sharprock_dark_lavascroll_xp
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/david/sharprock_dark_lavascroll_xp
 	stone
 	{
 	blend 		bumpmap
-	map		addnormals (textures/rock/sharprock_local, heightmap (textures/rock/newdarkrock_bmp.tga, 10) ) 
+	map		textures/_baked_bump/sharprock_local_1301687e.png 
 	}
 	{
 	blend 		diffusemap
@@ -580,13 +597,13 @@ textures/david/sharprock_dark_lavascroll_xp
 	vertexColor
 	}
 	{
-	blend		specularmap
-	map		textures/rock/sharprock_dark_s
+	blend		rmaomap
+	map		textures/rock/sharprock_dark_rmao.png
 	vertexColor
 	}
 	{
 	blend		bumpmap
-	map		addnormals( textures/hell/lava1_local.tga, heightmap( textures/hell/lava1_h.tga, 9 ) )
+	map		textures/_baked_bump/lava1_local_9ccbc60c.png
 	scale		2,2
 	}
 	{
@@ -601,8 +618,8 @@ textures/david/sharprock_dark_lavascroll_xp
 	maskcolor
 	}
 	{
-	blend 		specularmap
-	map		textures/hell/lava1_s.tga
+	blend 		rmaomap
+	map		textures/hell/lava1_rmao.png
 	scale		2,2
 	translate	time * .02 , time * -0.05
 	inverseVertexColor
@@ -639,6 +656,7 @@ textures/david/emitfrompoly_smallersparks_xp
 
 textures/david/lavascroll_lava21hell_hub_xp
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/david/lavascroll_lava21hell_hub_xp
 	{//white verts
 	blend 		bumpmap
@@ -652,8 +670,8 @@ textures/david/lavascroll_lava21hell_hub_xp
 	vertexColor
 	}
 	{
-	blend		specularmap
-	map		textures/hell/hhlava_s.tga
+	blend		rmaomap
+	map		textures/hell/hhlava_rmao.png
 	translate	time * 0 , time * -0.02
 	//scale 	.35, .35
 	vertexColor
@@ -669,7 +687,7 @@ textures/david/lavascroll_lava21hell_hub_xp
 
 	{//black verts
 	blend		bumpmap
-	map		addnormals( textures/hell/lava1_local.tga, heightmap( textures/hell/lava1_h.tga, 9 ) )
+	map		textures/_baked_bump/lava1_local_9ccbc60c.png
 	scale		2,2
 	}
 	{
@@ -684,8 +702,8 @@ textures/david/lavascroll_lava21hell_hub_xp
 	maskcolor
 	}
 	{
-	blend 		specularmap
-	map		textures/hell/lava1_s.tga
+	blend 		rmaomap
+	map		textures/hell/lava1_rmao.png
 	scale		2,2
 	translate	time * .02 , time * -0.05
 	inverseVertexColor
@@ -710,10 +728,11 @@ textures/david/lavascroll_lava21hell_hub_xp
 
 textures/david/lavascroll_xp
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/david/lavascroll_xp.tga
 	{
 	blend		bumpmap
-	map		addnormals( textures/hell/lava1_local.tga, heightmap( textures/hell/lava1_h.tga, 9 ) )
+	map		textures/_baked_bump/lava1_local_9ccbc60c.png
 	scale		2,2
 	}
 	{
@@ -727,8 +746,8 @@ textures/david/lavascroll_xp
 	maskcolor
 	}
 	{
-	blend 		specularmap
-	map		textures/hell/lava1_s.tga
+	blend 		rmaomap
+	map		textures/hell/lava1_rmao.png
 	scale		2,2
 	translate	time * -0.02 , time * 0.05
 	}   
@@ -754,11 +773,12 @@ textures/david/lavascroll_xp
 
 textures/david/greenrocks2lava
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/david/greenrocks2lava
 	stone
 	{
 	blend		bumpmap
-	map		addnormals( textures/hell/lava1_local.tga, heightmap( textures/hell/lava1_h.tga, 9 ) )
+	map		textures/_baked_bump/lava1_local_9ccbc60c.png
 	scale		2,2
 	}
 	{
@@ -773,8 +793,8 @@ textures/david/greenrocks2lava
 	maskcolor
 	}
 	{
-	blend 		specularmap
-	map		textures/hell/lava1_s.tga
+	blend 		rmaomap
+	map		textures/hell/lava1_rmao.png
 	scale		2,2
 	translate	time * .02 , time * -0.05
 	VertexColor
@@ -797,7 +817,7 @@ textures/david/greenrocks2lava
 	}
 	{
 	blend 		bumpmap
-	map		addnormals (textures/hell/greenrocks_local, heightmap (textures/hell/greenrocks_bmp.tga,8) )
+	map		textures/_baked_bump/greenrocks_local_d368855d.png
 	}
 	{
 	blend 		diffusemap
@@ -805,19 +825,20 @@ textures/david/greenrocks2lava
 	inverseVertexColor
 	}
 	{
-	blend		specularmap
-	map		textures/hell/greenrocks_s
+	blend		rmaomap
+	map		textures/hell/greenrocks_rmao.png
 	inverseVertexColor
 	}
 }
 
 textures/david/sharprock_dark_greenrocks2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/david/sharprock_dark_greenrocks2
 	stone
 	{
 	blend 		bumpmap
-	map		addnormals (textures/rock/sharprock_local, heightmap (textures/rock/newdarkrock_bmp.tga, 10) ) 
+	map		textures/_baked_bump/sharprock_local_1301687e.png 
 	}
 	{
 	blend 		diffusemap
@@ -825,13 +846,13 @@ textures/david/sharprock_dark_greenrocks2
 	vertexColor
 	}
 	{
-	blend		specularmap
-	map		textures/rock/sharprock_dark_s
+	blend		rmaomap
+	map		textures/rock/sharprock_dark_rmao.png
 	vertexColor
 	}
 	{
 	blend 		bumpmap
-	map		addnormals (textures/hell/greenrocks_local, heightmap (textures/hell/greenrocks_bmp.tga,8) )
+	map		textures/_baked_bump/greenrocks_local_d368855d.png
 	}
 	{
 	blend 		diffusemap
@@ -839,19 +860,20 @@ textures/david/sharprock_dark_greenrocks2
 	inverseVertexColor
 	}
 	{
-	blend		specularmap
-	map		textures/hell/greenrocks_s
+	blend		rmaomap
+	map		textures/hell/greenrocks_rmao.png
 	inverseVertexColor
 	}
 }
 
 textures/david/skullgate3_sharprock_dark
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/david/skullgate3_sharprock_dark
 	stone
 	{
 	blend 		bumpmap
-	map		addnormals (textures/rock/sharprock_local, heightmap (textures/rock/newdarkrock_bmp.tga, 10) ) 
+	map		textures/_baked_bump/sharprock_local_1301687e.png 
 	}
 	{
 	blend 		diffusemap
@@ -859,8 +881,8 @@ textures/david/skullgate3_sharprock_dark
 	vertexColor
 	}
 	{
-	blend		specularmap
-	map		textures/rock/sharprock_dark_s
+	blend		rmaomap
+	map		textures/rock/sharprock_dark_rmao.png
 	vertexColor
 	}
 	{
@@ -873,21 +895,22 @@ textures/david/skullgate3_sharprock_dark
 	inverseVertexColor
 	}
 	{
-	blend		specularmap
-	map		models/mapobjects/skullgate/skullgate3_s.tga
+	blend		rmaomap
+	map		models/mapobjects/skullgate/skullgate3_rmao.png
 	inverseVertexColor
 	}
 }
 
 textures/david/sharprock_dark_lavascroll_ns_xp
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/david/sharprock_dark_lavascroll_ns_xp
 	noSelfShadow
 	noshadows
 
 	{
 	blend 		bumpmap
-	map		addnormals (textures/rock/sharprock_local, heightmap (textures/rock/newdarkrock_bmp.tga, 10) ) 
+	map		textures/_baked_bump/sharprock_local_1301687e.png 
 	}
 	{
 	blend 		diffusemap
@@ -895,13 +918,13 @@ textures/david/sharprock_dark_lavascroll_ns_xp
 	vertexColor
 	}
 	{
-	blend		specularmap
-	map		textures/rock/sharprock_dark_s
+	blend		rmaomap
+	map		textures/rock/sharprock_dark_rmao.png
 	vertexColor
 	}
 	{
 	blend		bumpmap
-	map		addnormals( textures/hell/lava1_local.tga, heightmap( textures/hell/lava1_h.tga, 9 ) )
+	map		textures/_baked_bump/lava1_local_9ccbc60c.png
 	scale		2,2
 	}
 	{
@@ -916,8 +939,8 @@ textures/david/sharprock_dark_lavascroll_ns_xp
 	maskcolor
 	}
 	{
-	blend 		specularmap
-	map		textures/hell/lava1_s.tga
+	blend 		rmaomap
+	map		textures/hell/lava1_rmao.png
 	scale		2,2
 	translate	time * .02 , time * -0.05
 	inverseVertexColor
@@ -942,6 +965,7 @@ textures/david/sharprock_dark_lavascroll_ns_xp
 
 textures/david/skull1_xp
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	//noShadows
 	clamp
@@ -949,7 +973,7 @@ textures/david/skull1_xp
 	
 	bumpmap		models/mapobjects/hell/skulls/skull1_local
 	diffusemap	models/mapobjects/hell/skulls/skull1
-	specularmap	models/mapobjects/hell/skulls/skull1_s
+	rmaomap	models/mapobjects/hell/skulls/skull1_rmao.png
 }
 
 textures/skies/polar
@@ -986,6 +1010,7 @@ textures/skies/polar2
 
 textures/david/ice3a_sharprock
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow	
 	qer_editorimage	textures/david/ice3a_sharprock.tga
 	
@@ -1016,19 +1041,20 @@ textures/david/ice3a_sharprock
 	}
 	{
 	inverseVertexColor
-	blend		specularmap
-	map		textures/pat/sharprock_ice_s.tga
+	blend		rmaomap
+	map		textures/pat/sharprock_ice_rmao.png
 	}
 }
 
 textures/david/sharprock_sharprock_ice
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow	
 	qer_editorimage	textures/david/sharprock_sharprock_ice.tga
 	
 	{
 	blend 		bumpmap
-	map		addnormals (textures/rock/sharprock_local, heightmap (textures/rock/newdarkrock_bmp.tga, 10) ) 
+	map		textures/_baked_bump/sharprock_local_1301687e.png 
 	}
 	{
 	blend 		diffusemap
@@ -1036,8 +1062,8 @@ textures/david/sharprock_sharprock_ice
 	vertexColor
 	}
 	{
-	blend		specularmap
-	map		textures/rock/sharprock_dark_s
+	blend		rmaomap
+	map		textures/rock/sharprock_dark_rmao.png
 	vertexColor
 	}
 	{
@@ -1052,18 +1078,19 @@ textures/david/sharprock_sharprock_ice
 	}
 	{
 	inverseVertexColor
-	blend		specularmap
-	map		textures/pat/sharprock_ice_s.tga
+	blend		rmaomap
+	map		textures/pat/sharprock_ice_rmao.png
 	}
 }
 
 textures/david/sharprock_dark_wrinklewall
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/david/sharprock_dark_wrinklewall
 	stone
 	{
 	blend 		bumpmap
-	map		addnormals (textures/rock/sharprock_local, heightmap (textures/rock/newdarkrock_bmp.tga, 10) ) 
+	map		textures/_baked_bump/sharprock_local_1301687e.png 
 	vertexcolor
 	}
 	{
@@ -1072,8 +1099,8 @@ textures/david/sharprock_dark_wrinklewall
 	vertexColor
 	}
 	{
-	blend		specularmap
-	map		textures/rock/sharprock_dark_s
+	blend		rmaomap
+	map		textures/rock/sharprock_dark_rmao.png
 	vertexColor
 	}
 	{
@@ -1095,8 +1122,8 @@ textures/david/sharprock_dark_wrinklewall
 	inverseVertexColor
 	}
 	{
-	blend		specularmap
-	map		textures/hell/wrinklewall_tile_s
+	blend		rmaomap
+	map		textures/hell/wrinklewall_tile_rmao.png
 	translate 	.01*sintable[ time *.1 ],	.02*sintable[ time *.1 ]
 	inverseVertexColor
 	}
@@ -1104,6 +1131,7 @@ textures/david/sharprock_dark_wrinklewall
 
 textures/david/dropshipglass_xp
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/sfx/paneglass1.tga
 	noselfshadow
 	noshadows
@@ -1118,8 +1146,8 @@ textures/david/dropshipglass_xp
 		texgen		reflect
 	}
 	{
-		blend		specularmap
-		map			models/mapobjects/dropship/dropship_glass
+		blend		rmaomap
+		map			models/mapobjects/dropship/dropship_glass_rmao.png
 		
 	}	
 }
@@ -1138,11 +1166,12 @@ textures/david/emitfrompoly_sparks_xp
 
 textures/david/greenrocks2_lavascroll_xp
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/david/greenrocks2_lavascroll_xp
 
 	{
 		blend 			bumpmap
-		map				addnormals (textures/hell/greenrocks_local, heightmap (textures/hell/greenrocks_bmp.tga,8) )
+		map				textures/_baked_bump/greenrocks_local_d368855d.png
 	}
 	{
 		blend 			diffusemap
@@ -1150,13 +1179,13 @@ textures/david/greenrocks2_lavascroll_xp
 		vertexColor
 	}
 	{
-		blend			specularmap
-		map				textures/hell/greenrocks_s
+		blend			rmaomap
+		map				textures/hell/greenrocks_rmao.png
 		vertexColor
 	}
 	{
 		blend			bumpmap
-		map				addnormals( textures/hell/lava1_local.tga, heightmap( textures/hell/lava1_h.tga, 9 ) )
+		map				textures/_baked_bump/lava1_local_9ccbc60c.png
 		scale			2,2
 	}
 	{
@@ -1171,8 +1200,8 @@ textures/david/greenrocks2_lavascroll_xp
 		maskcolor
 	}
 	{
-		blend 		specularmap
-		map			textures/hell/lava1_s.tga
+		blend 		rmaomap
+		map			textures/hell/lava1_rmao.png
 		scale		2,2
 		translate	time * .02 , time * -0.05
 		inverseVertexColor
@@ -1202,6 +1231,7 @@ textures/david/greenrocks2_lavascroll_xp
 textures/david/telecolon2_david
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	noShadows
 	translucent
@@ -1215,8 +1245,8 @@ textures/david/telecolon2_david
 
 
 	{
-			blend specularmap
-			map models/mapobjects/teleporter/telecolon2_s.tga
+			blend rmaomap
+			map models/mapobjects/teleporter/telecolon2_rmao.png
 			scroll	time * 2 , time * .5
 			
 	}
@@ -1226,6 +1256,7 @@ textures/david/telecolon2_david
 textures/david/telecolon1_david
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	noShadows
 	//deform particle delta2a_telecolon_fx
@@ -1246,8 +1277,8 @@ textures/david/telecolon1_david
 	}
 
 	{
-			blend specularmap
-			map models/mapobjects/teleporter/telecolon1_s.tga
+			blend rmaomap
+			map models/mapobjects/teleporter/telecolon1_rmao.png
 
 			//scale 1 , 3
 			scroll	time * -0.9 , time * 1	

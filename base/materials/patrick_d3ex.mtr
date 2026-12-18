@@ -26,10 +26,11 @@ textures/rock/ice_a
 }
 textures/base_wall/a_lfwall15_
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	
 	bumpmap			textures/base_wall/lfwall15_local
 	diffusemap		textures/base_wall/lfwall15a_alpha
-	specularmap		textures/base_wall/lfwall15_s
+	rmaomap		textures/base_wall/lfwall15_rmao.png
 }
 
 textures/sfx/water
@@ -53,6 +54,7 @@ textures/sfx/water
 
 textures/rock/lfwall15_lanrock1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	
 
     noShadows
@@ -67,8 +69,8 @@ textures/rock/lfwall15_lanrock1
 		vertexColor
 	}
 	{
-		blend		specularmap	 
-		map		textures/base_wall/gotcgate_s.tga
+		blend		rmaomap	 
+		map		textures/base_wall/gotcgate_rmao.png
 		vertexColor
 	}
 	{
@@ -83,8 +85,8 @@ textures/rock/lfwall15_lanrock1
 
 	}
 	{
-		blend		specularmap	 
-		map		textures/rock/lanrock1_s.tga
+		blend		rmaomap	 
+		map		textures/rock/lanrock1_rmao.png
 		inversevertexColor
 	}
 
@@ -366,6 +368,7 @@ textures/rock/frozenrock2_icesheet_blend
 textures/rock/frozenrock2_blend
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	noshadows
 
@@ -386,8 +389,8 @@ textures/rock/frozenrock2_blend
 	}
 
 	{
-		blend		specularmap
-		map			textures/hell/wrinklewall_tile_s
+		blend		rmaomap
+		map			textures/hell/wrinklewall_tile_rmao.png
 		translate 	.01*sintable[ time *.1 ],	.02*sintable[ time *.1 ]
 		inverseVertexColor
 	}
@@ -523,6 +526,7 @@ textures/hell/bacteria_2_d
 
 textures/hell/bacteria_3_d
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noShadows
         noselfShadow
 	
@@ -542,8 +546,8 @@ textures/hell/bacteria_3_d
 	}
 	{
 
-		blend		specularmap	 
-		map		textures/hell/bacteria_3_s.tga
+		blend		rmaomap	 
+		map		textures/hell/bacteria_3_rmao.png
 		translate	time *.02, time*-.03
 	}
 
@@ -553,6 +557,7 @@ textures/hell/bacteria_3_d
 
 textures/hell/bacteria_4
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noShadows
         noselfShadow
 	
@@ -572,8 +577,8 @@ textures/hell/bacteria_4
 	}
 	{
 
-		blend		specularmap	 
-		map		textures/hell/bacteria_4_s.tga
+		blend		rmaomap	 
+		map		textures/hell/bacteria_4_rmao.png
 		translate	time *.01, time*.05
 
 	}		    
@@ -581,6 +586,7 @@ textures/hell/bacteria_4
 }
 textures/hell/bacteria_5
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noShadows
         noselfShadow
 	
@@ -600,8 +606,8 @@ textures/hell/bacteria_5
 	}
 	{
 
-		blend		specularmap	 
-		map		textures/hell/bacteria_3_s.tga
+		blend		rmaomap	 
+		map		textures/hell/bacteria_3_rmao.png
 		translate	time *.01, time*.05
 
 	}		    
@@ -611,6 +617,7 @@ textures/hell/bacteria_5
 
 textures/hell/bacteria_6
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noShadows
         noselfShadow
 	
@@ -630,8 +637,8 @@ textures/hell/bacteria_6
 	}
 	{
 
-		blend		specularmap	 
-		map		textures/hell/bacteria_6_s.tga
+		blend		rmaomap	 
+		map		textures/hell/bacteria_6_rmao.png
 		translate	time *.01, time*.05
 
 	}		    
@@ -641,6 +648,7 @@ textures/hell/bacteria_6
 
 textures/hell/burnedfly
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noShadows
         noselfShadow
 	
@@ -660,8 +668,8 @@ textures/hell/burnedfly
 	}
 	{
 
-		blend		specularmap	 
-		map		textures/hell/burnedfly_s.tga
+		blend		rmaomap	 
+		map		textures/hell/burnedfly_rmao.png
 		translate	time *.01, time*.05
 
 	}		    
@@ -694,18 +702,20 @@ textures/rock/icesheet
 
 textures/rock/sharprock_d3xp
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noselfShadow
 	qer_editorimage		textures/rock/sharprock_dark
 	stone
 
-	bumpmap				addnormals (textures/rock/sharprock_local, heightmap (textures/rock/newdarkrock_bmp.tga, 10) ) 
+	bumpmap				textures/_baked_bump/sharprock_local_1301687e.png 
 	diffusemap			textures/rock/sharprock_dark
-	specularmap			textures/rock/sharprock_dark_s
+	rmaomap			textures/rock/sharprock_dark_rmao.png
 }
 
 
 textures/rock/sharprock_bacteria_5
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 
 	noShadows
         noselfShadow
@@ -714,7 +724,7 @@ textures/rock/sharprock_bacteria_5
 
 	{
 		blend 		bumpmap
-		map			addnormals (textures/rock/sharprock_local, heightmap (textures/rock/newdarkrock_bmp.tga, 10) ) 
+		map			textures/_baked_bump/sharprock_local_1301687e.png 
 		scale 2,1
 	}
 	{
@@ -724,8 +734,8 @@ textures/rock/sharprock_bacteria_5
 		scale 2,1
 	}
 	{
-		blend		specularmap
-		map			textures/rock/sharprock_dark_s
+		blend		rmaomap
+		map			textures/rock/sharprock_dark_rmao.png
 		inversevertexColor
 		scale 2,1
 	}
@@ -743,8 +753,8 @@ textures/rock/sharprock_bacteria_5
 	}
 	{
 
-		blend		specularmap	 
-		map		textures/hell/bacteria_3_s.tga
+		blend		rmaomap	 
+		map		textures/hell/bacteria_3_rmao.png
 		translate	time *.01, time*.05
 		vertexColor
 

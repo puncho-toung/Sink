@@ -67,8 +67,9 @@ specialcase/delta1/square_blast
 
 specialcase/delta1/xiantex1
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage	textures/base_wall/xiantex1.tga
-	bumpmap		addnormals( models/seneca/xianroom/xiantex1_local.tga, heightmap( models/seneca/xianroom/xiantex1_bmp.tga, 12 ) )
+	bumpmap		textures/_baked_bump/xiantex1_local_cc43115b.png
 	{
 		blend	diffusemap
 		map	models/seneca/xianroom/xiantex1_d.tga
@@ -76,7 +77,7 @@ specialcase/delta1/xiantex1
 		green	parm3
 		blue	parm3
 	}
-	specularmap		models/seneca/xianroom/xiantex1_s.tga
+	rmaomap		models/seneca/xianroom/xiantex1_rmao.png
 	{
 		if ( global0 == 0 )
 		blend gl_one,gl_one
@@ -112,6 +113,7 @@ specialcase/delta1/newlabtex2
 
 specialcase/delta1/striplight_ed_noflare
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_light/striplight_ed_noflare.tga
 	{
 		blend bumpmap
@@ -122,8 +124,8 @@ specialcase/delta1/striplight_ed_noflare
 		map	textures/base_light/bluetex4aspec.tga
 	}
 	{
-		blend specularmap
-		map	textures/base_light/striplightspec.tga
+		blend rmaomap
+		map	textures/base_light/striplightspec_rmao.png
 	}
 	{
 		if (global0 == 0 )
@@ -164,10 +166,11 @@ specialcase/delta1/labwall1d
 
 specialcase/delta1/striplight2_ed
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_light/striplight2_ed.tga
 	bumpmap		textures/base_light/striplight2_local.tga
 	diffusemap		textures/base_light/striplight2dif.tga
-	specularmap		textures/base_light/striplight2spec.tga
+	rmaomap		textures/base_light/striplight2spec_rmao.png
 	{
 		if (global0 == 0 )
 		blend	gl_one,gl_one
@@ -183,11 +186,12 @@ specialcase/delta1/striplight2_ed
 
 specialcase/delta1/striplight2_ed_noshadow
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noshadows
 	qer_editorimage	textures/base_light/striplight2_ed_noshadow.tga
 	bumpmap		textures/base_light/striplight2_local.tga
 	diffusemap		textures/base_light/striplight2dif.tga
-	specularmap		textures/base_light/striplight2spec.tga
+	rmaomap		textures/base_light/striplight2spec_rmao.png
 	{
 		if (global0 == 0 )
 		blend	gl_one,gl_one
@@ -240,6 +244,7 @@ specialcase/delta1/labwall1e
 
 specialcase/delta1/bluetex4a_ed
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_light/bluetex4a_ed.tga
 	bumpmap		textures/base_light/bluetex4a_local.tga
 	diffusemap		textures/base_light/bluetex4adif.tga
@@ -254,15 +259,16 @@ specialcase/delta1/bluetex4a_ed
 		map textures/base_light/bluetex4aadd.tga
 		rgb		acceleratortextable[ ( time - global1 ) / 7 ]
 	}
-	specularmap		textures/base_light/bluetex4aspec.tga
+	rmaomap		textures/base_light/bluetex4aspec_rmao.png
 }
 
 specialcase/delta1/reactorlight1
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_light/reactorlight1.tga
 	bumpmap		textures/base_light/reactorlight1_local.tga
 	diffusemap		textures/base_light/reactorlight1_d.tga
-	specularmap		textures/base_light/reactorlight1_s.tga
+	rmaomap		textures/base_light/reactorlight1_rmao.png
 	{
 		if (global0 == 0 )
 		blend gl_one, gl_one
@@ -278,10 +284,11 @@ specialcase/delta1/reactorlight1
 
 specialcase/delta1/trimlight
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/base_light/trimlight.tga
 
 	diffusemap	textures/base_light/trimlight_d.tga
-	specularmap	textures/base_light/trimlight_s.tga
+	rmaomap	textures/base_light/trimlight_rmao.png
         bumpmap	        textures/base_light/trimlight_local.tga
 	{
 		if (global0 == 0 )

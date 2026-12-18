@@ -12,10 +12,11 @@
 
 textures/base_door/bighangardoors_red
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage			textures/base_door/bighangardoors_red
 	bumpmap				textures/base_door/bighangardoors_local
 	diffusemap			textures/base_door/bighangardoors_red
-	specularmap			textures/base_door/bighangardoors_red_s
+	rmaomap			textures/base_door/bighangardoors_red_rmao.png
 }
 
 
@@ -69,10 +70,11 @@ textures/base_door/jumbofrm_hangar_red
 
 textures/base_wall/a_mcityb3_03_gray
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 		qer_editorimage	        textures/base_wall/a_mcityb3_03_gray.tga
 		bumpmap			textures/base_wall/a_mcityb3_local03.tga
 		diffusemap		textures/base_wall/a_mcityb3_d03_gray.tga
-                specularmap	        textures/base_wall/a_mcityb3_s03_gray.tga
+                rmaomap	        textures/base_wall/a_mcityb3_s03_gray_rmao.png
 }
 
 
@@ -121,19 +123,21 @@ textures/base_wall/smpanel1_red
 
 textures/base_wall/snpanel2e_gray
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_wall/snpanel2e_gray.tga
 	bumpmap			textures/base_wall/snpanel2_local.tga
 	diffusemap		textures/base_wall/snpanel2e_gray.tga
-	specularmap		textures/base_wall/snpanel2a_s.tga
+	rmaomap		textures/base_wall/snpanel2a_rmao.png
 }
 
 
 textures/base_wall/snpanel2e_red
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_wall/snpanel2e_red.tga
 	bumpmap			textures/base_wall/snpanel2_local.tga
 	diffusemap		textures/base_wall/snpanel2e_red.tga
-	specularmap		textures/base_wall/snpanel2a_s.tga
+	rmaomap		textures/base_wall/snpanel2a_rmao.png
 }
 
 
@@ -257,18 +261,20 @@ textures/mcity/mcityb7a_gray
 
 textures/mcity/mcityb11b_red
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 		qer_editorimage	textures/mcity/mcityb11b_red
 		bumpmap			textures/mcity/mcityb11_local
 		diffusemap		textures/mcity/mcityb11b_red
-		specularmap		textures/mcity/mcityb11a_s
+		rmaomap		textures/mcity/mcityb11a_rmao.png
 }
 
 textures/mcity/mcityb11b_gray
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 		qer_editorimage	textures/mcity/mcityb11b_gray
 		bumpmap			textures/mcity/mcityb11_local
 		diffusemap		textures/mcity/mcityb11b_gray
-		specularmap		textures/mcity/mcityb11a_s
+		rmaomap		textures/mcity/mcityb11a_rmao.png
 }
 
 
@@ -306,18 +312,20 @@ textures/mcity/mcityb17b_gray
 
 textures/mcity/mcityb18a_red
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 		qer_editorimage	textures/mcity/mcityb18a_red
 		bumpmap			textures/mcity/mcityb18_local
 		diffusemap		textures/mcity/mcityb18a_red
-		specularmap		textures/mcity/mcityb18a_s
+		rmaomap		textures/mcity/mcityb18a_rmao.png
 }
 
 textures/mcity/mcityb18a_gray
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 		qer_editorimage	textures/mcity/mcityb18a_gray
 		bumpmap			textures/mcity/mcityb18_local
 		diffusemap		textures/mcity/mcityb18a_gray
-		specularmap		textures/mcity/mcityb18a_s
+		rmaomap		textures/mcity/mcityb18a_rmao.png
 }
 
 
@@ -333,18 +341,20 @@ textures/mcity/mcityb18a_gray
 
 textures/mcity/mcityb20_red
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 		qer_editorimage	textures/mcity/mcityb20_red
 		bumpmap			textures/mcity/mcityb20_local
 		diffusemap		textures/mcity/mcityb20_red
-		specularmap		textures/mcity/mcityb20_s
+		rmaomap		textures/mcity/mcityb20_rmao.png
 }
 
 textures/mcity/mcityb20_gray
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 		qer_editorimage	textures/mcity/mcityb20_gray
 		bumpmap			textures/mcity/mcityb20_local
 		diffusemap		textures/mcity/mcityb20_gray
-		specularmap		textures/mcity/mcityb20_s
+		rmaomap		textures/mcity/mcityb20_rmao.png
 }
 
 
@@ -357,18 +367,20 @@ textures/mcity/mcityb20_gray
 
 textures/mcity/mcityb20c_red
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 		qer_editorimage	textures/mcity/mcityb20c_red
 		bumpmap			textures/mcity/mcityb20_local
 		diffusemap		textures/mcity/mcityb20c_red
-		specularmap		textures/mcity/mcityb20_s
+		rmaomap		textures/mcity/mcityb20_rmao.png
 }
 
 textures/mcity/mcityb20c_gray
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 		qer_editorimage	textures/mcity/mcityb20c_gray
 		bumpmap			textures/mcity/mcityb20_local
 		diffusemap		textures/mcity/mcityb20c_gray
-		specularmap		textures/mcity/mcityb20_s
+		rmaomap		textures/mcity/mcityb20_rmao.png
 }
 
 
@@ -385,20 +397,22 @@ textures/mcity/mcityb20c_gray
 
 textures/mcity/mchangar1_red
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/mcity/mchangar1_red
 	bumpmap				textures/mcity/mcityb11_local
 	diffusemap			textures/mcity/mchangar1_red
-	specularmap			textures/mcity/mchangar1_s
+	rmaomap			textures/mcity/mchangar1_rmao.png
 }
 
 
 
 textures/mcity/mchangar1_gray
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/mcity/mchangar1_gray
 	bumpmap				textures/mcity/mcityb11_local
 	diffusemap			textures/mcity/mchangar1_gray
-	specularmap			textures/mcity/mchangar1_s
+	rmaomap			textures/mcity/mchangar1_rmao.png
 }
 
 
@@ -413,16 +427,18 @@ textures/mcity/mchangar1_gray
 
 textures/mcity/mchangar2_red
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/mcity/mchangar2_red
 	diffusemap			textures/mcity/mchangar2_red
-	specularmap			textures/mcity/mchangar2_s
+	rmaomap			textures/mcity/mchangar2_rmao.png
 }
 
 textures/mcity/mchangar2_gray
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/mcity/mchangar2_gray
 	diffusemap			textures/mcity/mchangar2_gray
-	specularmap			textures/mcity/mchangar2_s
+	rmaomap			textures/mcity/mchangar2_rmao.png
 }
 
 
@@ -437,20 +453,22 @@ textures/mcity/mchangar2_gray
 textures/mcity/mchangar2ns_red
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/mcity/mchangar2_red
 	noselfshadow
 	diffusemap			textures/mcity/mchangar2_red
-	specularmap			textures/mcity/mchangar2_s
+	rmaomap			textures/mcity/mchangar2_rmao.png
 }
 
 
 textures/mcity/mchangar2ns_gray
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/mcity/mchangar2_gray
 	noselfshadow
 	diffusemap			textures/mcity/mchangar2_gray
-	specularmap			textures/mcity/mchangar2_s
+	rmaomap			textures/mcity/mchangar2_rmao.png
 }
 
 
@@ -465,19 +483,21 @@ textures/mcity/mchangar2ns_gray
 
 textures/mcity/mchangar3_red
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/mcity/mchangar3_red
 	bumpmap				textures/mcity/mchangar3_local
 	diffusemap			textures/mcity/mchangar3_d_red
-	specularmap			textures/mcity/mchangar3_s
+	rmaomap			textures/mcity/mchangar3_rmao.png
 }
 
 
 textures/mcity/mchangar3_gray
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/mcity/mchangar3_gray
 	bumpmap				textures/mcity/mchangar3_local
 	diffusemap			textures/mcity/mchangar3_d_gray
-	specularmap			textures/mcity/mchangar3_s
+	rmaomap			textures/mcity/mchangar3_rmao.png
 }
 
 
@@ -490,18 +510,20 @@ textures/mcity/mchangar3_gray
 
 textures/mcity/mchangar6_red
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/mcity/mchangar6_red
 	bumpmap				textures/mcity/mcityb18_local
 	diffusemap			textures/mcity/mchangar6_red
-	specularmap			textures/mcity/mchangar6_s
+	rmaomap			textures/mcity/mchangar6_rmao.png
 }
 
 textures/mcity/mchangar6_gray
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/mcity/mchangar6_gray
 	bumpmap				textures/mcity/mcityb18_local
 	diffusemap			textures/mcity/mchangar6_gray
-	specularmap			textures/mcity/mchangar6_s
+	rmaomap			textures/mcity/mchangar6_rmao.png
 }
 
 
@@ -515,18 +537,20 @@ textures/mcity/mchangar6_gray
 
 textures/mcity/mchangar7_red
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/mcity/mchangar7_red
 	bumpmap				textures/mcity/mchangar7_local
 	diffusemap			textures/mcity/mchangar7_red
-	specularmap			textures/mcity/mchangar7_s
+	rmaomap			textures/mcity/mchangar7_rmao.png
 }
 
 textures/mcity/mchangar7_gray
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/mcity/mchangar7_gray
 	bumpmap				textures/mcity/mchangar7_local
 	diffusemap			textures/mcity/mchangar7_gray
-	specularmap			textures/mcity/mchangar7_s
+	rmaomap			textures/mcity/mchangar7_rmao.png
 }
 
 
@@ -539,19 +563,21 @@ textures/mcity/mchangar7_gray
 
 textures/mcity/mchangar9_red
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/mcity/mchangar9_red
 	bumpmap				textures/mcity/mchangar9_local
 	diffusemap			textures/mcity/mchangar9_red
-	specularmap			textures/mcity/mchangar9_s
+	rmaomap			textures/mcity/mchangar9_rmao.png
 }
 
 
 textures/mcity/mchangar9_gray
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/mcity/mchangar9_gray
 	bumpmap				textures/mcity/mchangar9_local
 	diffusemap			textures/mcity/mchangar9_gray
-	specularmap			textures/mcity/mchangar9_s
+	rmaomap			textures/mcity/mchangar9_rmao.png
 }
 
 
@@ -564,19 +590,21 @@ textures/mcity/mchangar9_gray
 
 textures/mcity/mchangar10_red
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/mcity/mchangar10_red
 	bumpmap				textures/mcity/mchangar10_local
 	diffusemap			textures/mcity/mchangar10_red
-	specularmap			textures/mcity/mchangar10_s
+	rmaomap			textures/mcity/mchangar10_rmao.png
 }
 
 
 textures/mcity/mchangar10_gray
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/mcity/mchangar10_gray
 	bumpmap				textures/mcity/mchangar10_local
 	diffusemap			textures/mcity/mchangar10_gray
-	specularmap			textures/mcity/mchangar10_s
+	rmaomap			textures/mcity/mchangar10_rmao.png
 }
 
 
@@ -591,10 +619,11 @@ textures/mcity/mchangar10_gray
 
 textures/mcity/mchangar13_red
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/mcity/mchangar13_red
 	bumpmap				textures/mcity/mchangar13_local
 	diffusemap			textures/mcity/mchangar13_red
-	specularmap			textures/mcity/mchangar13_s
+	rmaomap			textures/mcity/mchangar13_rmao.png
 	{
 		blend			add
 		map				textures/mcity/mchangar13_add
@@ -605,10 +634,11 @@ textures/mcity/mchangar13_red
 
 textures/mcity/mchangar13_gray
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/mcity/mchangar13
 	bumpmap				textures/mcity/mchangar13_local
 	diffusemap			textures/mcity/mchangar13_gray
-	specularmap			textures/mcity/mchangar13_s
+	rmaomap			textures/mcity/mchangar13_rmao.png
 	{
 		blend			add
 		map				textures/mcity/mchangar13_add
@@ -627,20 +657,22 @@ textures/mcity/mchangar13_gray
 
 textures/mcity/mchangar14_red
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/mcity/mchangar14_red
 	bumpmap				textures/mcity/mcityb10_local
 	diffusemap			textures/mcity/mchangar14_red
-	specularmap			textures/mcity/mchangar14_s
+	rmaomap			textures/mcity/mchangar14_rmao.png
 }
 
 
 
 textures/mcity/mchangar14_gray
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/mcity/mchangar14_gray
 	bumpmap				textures/mcity/mcityb10_local
 	diffusemap			textures/mcity/mchangar14_gray
-	specularmap			textures/mcity/mchangar14_s
+	rmaomap			textures/mcity/mchangar14_rmao.png
 }
 
 
@@ -656,20 +688,22 @@ textures/mcity/mchangar14_gray
 
 textures/mcity/mchangar15_red
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/mcity/mchangar15_red
 	bumpmap				textures/mcity/mcityb22_local
 	diffusemap			textures/mcity/mchangar15_red
-	specularmap			textures/mcity/mchangar15_s
+	rmaomap			textures/mcity/mchangar15_rmao.png
 }
 
 
 
 textures/mcity/mchangar15_gray
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/mcity/mchangar15_gray
 	bumpmap				textures/mcity/mcityb22_local
 	diffusemap			textures/mcity/mchangar15_gray
-	specularmap			textures/mcity/mchangar15_s
+	rmaomap			textures/mcity/mchangar15_rmao.png
 }
 
 
@@ -685,18 +719,21 @@ textures/mcity/mchangar15_gray
 
 textures/mcity/mcityc23d_red
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 		qer_editorimage	textures/mcity/mcityc23d_red
 		bumpmap			textures/mcity/mcityc23_local
 		diffusemap		textures/mcity/mcityc23d_red
-		specularmap		textures/mcity/mcityc23_s
+		rmaomap		textures/mcity/mcityc23_rmao.png
 }
 
 textures/mcity/mcityc23d_gray
 
-{		qer_editorimage	textures/mcity/mcityc23d_gray
+{
+	// convert_legacy_spec_to_rmao: spec-v2
+		qer_editorimage	textures/mcity/mcityc23d_gray
 		bumpmap			textures/mcity/mcityc23_local
 		diffusemap		textures/mcity/mcityc23d_gray
-		specularmap		textures/mcity/mcityc23_s
+		rmaomap		textures/mcity/mcityc23_rmao.png
 }
 
 
@@ -710,18 +747,20 @@ textures/mcity/mcityc23d_gray
 
 textures/enpro/enwall13b_gray
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/enpro/enwall13b_gray
 	bumpmap				textures/enpro/enwall13_local
 	diffusemap			textures/enpro/enwall13b_gray
-	specularmap			textures/enpro/enwall13a_s
+	rmaomap			textures/enpro/enwall13a_rmao.png
 }
 
 textures/enpro/enwall13b_red
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/enpro/enwall13b_red
 	bumpmap				textures/enpro/enwall13_local
 	diffusemap			textures/enpro/enwall13b_red
-	specularmap			textures/enpro/enwall13a_s
+	rmaomap			textures/enpro/enwall13a_rmao.png
 }
 
 
@@ -733,18 +772,20 @@ textures/enpro/enwall13b_red
 
 textures/enpro/enwall20a_gray
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/enpro/enwall20a_gray
 	bumpmap				textures/enpro/enwall20_local
 	diffusemap			textures/enpro/enwall20a_gray
-	specularmap			textures/enpro/enwall20a_s
+	rmaomap			textures/enpro/enwall20a_rmao.png
 }
 
 textures/enpro/enwall20a_red
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/enpro/enwall20a_red
 	bumpmap				textures/enpro/enwall20_local
 	diffusemap			textures/enpro/enwall20a_red
-	specularmap			textures/enpro/enwall20a_s
+	rmaomap			textures/enpro/enwall20a_rmao.png
 }
 
 
@@ -765,12 +806,13 @@ textures/enpro/enwall20a_red
 
 textures/base_floor/sflgrate5_rusty
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/base_floor/sflgrate5_rusty_d
-	bumpmap				addnormals (textures/base_floor/sflgrate5_rusty_local.tga, heightmap (textures/base_floor/sflgrate5_rusty_bmp.tga, 2) )
+	bumpmap				textures/_baked_bump/sflgrate5_rusty_local_f4cb8a1b.png
 	diffusemap			textures/base_floor/sflgrate5_rusty_d
 	{
-		blend	specularmap
-		map	textures/base_floor/sflgrate5_rusty_s
+		blend	rmaomap
+		map	textures/base_floor/sflgrate5_rusty_rmao.png
 		red	.2
 		green	.2	
 		blue	.2
@@ -803,10 +845,11 @@ textures/caves/cavwall1_clean
 
 textures/caves/cavwall2_clean
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/caves/cavwall2_clean_d.tga
-	bumpmap			addnormals (textures/caves/cavwall2_local.tga, heightmap (textures/caves/cavwall2_clean_bmp.tga, 1 ))
+	bumpmap			textures/_baked_bump/cavwall2_local_4b8fd574.png
 	diffusemap		textures/caves/cavwall2_clean_d.tga
-	specularmap		textures/caves/cavwall2_clean_s.tga
+	rmaomap		textures/caves/cavwall2_clean_rmao.png
 }
 
 
@@ -822,18 +865,20 @@ textures/caves/cavwall4_clean
 
 textures/caves/cavvac1_clean
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/caves/cavvac1_clean.tga
-	bumpmap 		addnormals (textures/caves/cavvac1_local.tga, heightmap (textures/caves/cavvac1_clean_bmp.tga, 1 ))
+	bumpmap 		textures/_baked_bump/cavvac1_local_1ecb0319.png
 	diffusemap		textures/caves/cavvac1_clean_d.tga
-	specularmap		textures/caves/cavvac1_clean_s.tga
+	rmaomap		textures/caves/cavvac1_clean_rmao.png
 }
 
 textures/caves/cavvac1a_clean
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/caves/cavvac1_local.tga
 	bumpmap 		addnormals (textures/caves/cavvac1_local.tga, heightmap (textures/caves/cavvac1a_clean_bmp.tga, 1 ))
 	diffusemap		textures/caves/cavvac1a_clean_d.tga
-	specularmap		textures/caves/cavvac1_clean_s.tga
+	rmaomap		textures/caves/cavvac1_clean_rmao.png
 }
 
 
@@ -867,10 +912,11 @@ textures/caves/cavvac4_clean
 
 textures/caves/cavpanel1_clean
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/caves/cavpanel1_clean.tga
-	bumpmap			addnormals (textures/caves/cavpanel1_local.tga, heightmap (textures/caves/cavpanel1_clean_bmp.tga, 1 ))
+	bumpmap			textures/_baked_bump/cavpanel1_local_0e8d8cc5.png
 	diffusemap		textures/caves/cavpanel1_clean_d.tga
-	specularmap		textures/caves/cavpanel1_clean_s.tga
+	rmaomap		textures/caves/cavpanel1_clean_rmao.png
 }
 
 
@@ -883,18 +929,20 @@ textures/caves/cavpanel1_clean
 
 textures/base_wall/steribpanel4_silver
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_wall/steribpanel4_silver.tga
 	bumpmap			textures/base_wall/steribpanel4_clean_local.tga
 	diffusemap		textures/base_wall/steribpanel4_silver_d.tga
-	specularmap		textures/base_wall/steribpanel4_silver_s.tga
+	rmaomap		textures/base_wall/steribpanel4_silver_rmao.png
 }
 
 textures/base_wall/steribpanel6_silver
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_wall/steribpanel6_silver.tga
 	bumpmap			textures/base_wall/steribpanel6_clean_local.tga
 	diffusemap		textures/base_wall/steribpanel6_silver_d.tga
-	specularmap		textures/base_wall/steribpanel6_silver_s.tga
+	rmaomap		textures/base_wall/steribpanel6_silver_rmao.png
 }
 
 
@@ -910,19 +958,21 @@ textures/base_wall/steribpanel6_silver
 
 textures/base_trim/stesilvertrim_rust
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_trim/stesilvertrim_rust.tga
 	bumpmap		textures/base_trim/stesilvertrim_rust_local.tga
 	diffusemap		textures/base_trim/stesilvertrim_rust_d.tga
-	specularmap		textures/base_trim/stesilvertrim_rust_s.tga
+	rmaomap		textures/base_trim/stesilvertrim_rust_rmao.png
 }
 
 
 textures/base_trim/stesilvertrim2_rust
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/base_trim/stesilvertrim2_rust.tga
 	bumpmap			textures/base_trim/stesilvertrim2_rust_local.tga
 	diffusemap		textures/base_trim/stesilvertrim2_rust_d.tga
-	specularmap		textures/base_trim/stesilvertrim2_rust_s.tga
+	rmaomap		textures/base_trim/stesilvertrim2_rust_rmao.png
 }
 
 textures/base_trim/stesilvertrim3_rust
@@ -935,10 +985,11 @@ textures/base_trim/stesilvertrim3_rust
 
 textures/base_trim/stemettrim_rust
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_trim/stemettrim_rust.tga
 	bumpmap		textures/base_trim/stemettrim_rust_local.tga
 	diffusemap		textures/base_trim/stemettrim_rust_d.tga
-	specularmap		textures/base_trim/stemettrim_rust_s.tga
+	rmaomap		textures/base_trim/stemettrim_rust_rmao.png
 }
 
 
@@ -951,9 +1002,10 @@ textures/base_trim/stemettrim_rust
 
 textures/caves/wardoortrim3
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/caves/wardoortrim3.tga
-	bumpmap 		addnormals (textures/caves/wardoortrim2_local.tga, heightmap (textures/caves/warshutter1_bmp.tga, 3 ))
+	bumpmap 		textures/_baked_bump/wardoortrim2_local_4dd5136a.png
 	diffusemap		textures/caves/wardoortrim3_d.tga
-	specularmap		textures/caves/wardoortrim3_s.tga
+	rmaomap		textures/caves/wardoortrim3_rmao.png
 }
 

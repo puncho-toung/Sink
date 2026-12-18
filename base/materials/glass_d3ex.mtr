@@ -3,6 +3,9 @@
 
 textures/d3exglass/outdoor_glass1
  {
+	// convert_legacy_spec_to_rmao: glass-v2
+	glass
+	ssr
 	noSelfShadow
 	twosided
 	translucent

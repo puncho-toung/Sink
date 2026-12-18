@@ -24,25 +24,28 @@ models/monsters/hunter_helltime/helltime
 models/monsters/hunter_helltime/helltime1
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump	-size 1024 1024 -aa 2  -colorMap textures/pat/helltime1.tga textures/pat/helltime_half_hi_z.lwo
 	noselfShadow
     noshadows
 	flesh
 	unsmoothedTangents	
-	bumpmap	addnormals(models/monsters/hunter_helltime/helltime1_local.tga, heightmap(models/monsters/hunter_helltime/helltime1_h.tga, 4 ) )
+	bumpmap	textures/_baked_bump/helltime1_local_f38bf453.png
 	diffusemap	models/monsters/hunter_helltime/helltime1_d
-	specularmap	models/monsters/hunter_helltime/helltime1_s
+	rmaomap	models/monsters/hunter_helltime/helltime1_rmao.png
 }
 
 models/monsters/hunter_helltime/helltime_meat
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	diffusemap	models/monsters/hunter_helltime/helltime_meat.tga
-	bumpmap	addnormals(models/monsters/hunter_helltime/helltime_meat_local.tga, heightmap(models/monsters/hunter_helltime/helltime_meat_h.tga, 1 ) )
-	specularmap	models/monsters/hunter_helltime/helltime_meat_s.tga
+	bumpmap	textures/_baked_bump/helltime_meat_local_42a94d66.png
+	rmaomap	models/monsters/hunter_helltime/helltime_meat_rmao.png
 }
 
 models/monsters/hunter_helltime/helltime_meat_burn
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	{
 		name	"Stage 1"
 		if	parm7   // only when dead
@@ -58,12 +61,13 @@ models/monsters/hunter_helltime/helltime_meat_burn
 		alphatest	0.3 * (time - parm7)
 	}
 	diffusemap	models/monsters/hunter_helltime/helltime_meat.tga
-	bumpmap	addnormals(models/monsters/hunter_helltime/helltime_meat_local.tga, heightmap(models/monsters/hunter_helltime/helltime_meat_h.tga, 1 ) )
-	specularmap	models/monsters/hunter_helltime/helltime_meat_s.tga
+	bumpmap	textures/_baked_bump/helltime_meat_local_42a94d66.png
+	rmaomap	models/monsters/hunter_helltime/helltime_meat_rmao.png
 }
 
 models/monsters/hunter_helltime/helltime1_burn
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump	-size 1024 1024 -aa 2  -colorMap textures/pat/helltime1.tga textures/pat/helltime_half_hi_z.lwo
 	noselfShadow
 	noshadows
@@ -92,8 +96,8 @@ models/monsters/hunter_helltime/helltime1_burn
      	}
 		{
  		  blend bumpmap
-          map  addnormals(models/monsters/hunter_helltime/helltime_local.tga, heightmap(models/monsters/hunter_helltime/helltime1_h.tga, 4 ) )	
+          map  textures/_baked_bump/helltime_local_c1518b09.png	
  		  
      	}
-	specularmap	models/monsters/hunter_helltime/helltime1_s.tga
+	rmaomap	models/monsters/hunter_helltime/helltime1_rmao.png
 }

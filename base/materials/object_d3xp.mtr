@@ -1,27 +1,30 @@
 textures/object/offlocker1side_spooked
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	ricochet
 	qer_editorimage		textures/object/offlocker1side.tga
 	bumpmap			textures/object/offlocker1side_local.tga
 	diffusemap		textures/object/offlocker1side_d.tga
-	specularmap		textures/object/offlocker1side_s.tga
+	rmaomap		textures/object/offlocker1side_rmao.png
 }
 
 
 textures/object/a_offlocker1_d02_spooked
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	ricochet
 	qer_editorimage		textures/object/a_offlocker1_d02.tga
-	bumpmap			addnormals (textures/object/a_offlocker1_local2.tga, heightmap (textures/object/a_offlocker1_b02.tga, 2 ) ) 
+	bumpmap			textures/_baked_bump/a_offlocker1_b02_local_5735aaaa.png 
 	diffusemap		      textures/object/a_offlocker1_d02.tga
-	specularmap		      textures/object/a_offlocker1_s02.tga
+	rmaomap		      textures/object/a_offlocker1_s02_rmao.png
 }
 
 textures/base_floor/grill_floor5_spooked
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	ricochet
 	qer_editorimage textures/base_floor/grill_floor5.tga
-	bumpmap		addnormals(  textures/base_floor/grill_floor3_local.tga, heightmap(  textures/base_floor/grill_floor5_b.tga, 5 ) )
+	bumpmap		textures/_baked_bump/grill_floor3_local_f9c75d29.png
 	diffusemap	textures/base_floor/grill_floor5_d.tga
-	specularmap	textures/base_floor/grill_floor5_s.tga
+	rmaomap	textures/base_floor/grill_floor5_rmao.png
 }

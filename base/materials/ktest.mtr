@@ -112,11 +112,12 @@ textures/ktest/bluetiletest
 
 textures/ktest/bluemet
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/ktest/bluemet_d.tga
 
 	diffusemap	textures/ktest/bluemet_d.tga
-	specularmap	textures/ktest/bluemet_s.tga
-	bumpmap heightmap (textures/ktest/bluemet_b.tga, 1 )
+	rmaomap	textures/ktest/bluemet_rmao.png
+	bumpmap textures/_baked_bump/bluemet_b_local_379e5914.png
         
 }
 
@@ -140,11 +141,12 @@ textures/recyc_wall/rustpipe
 }
 textures/ktest/metalvent
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/ktest/metalvent_d.tga
 
 	diffusemap	textures/ktest/metalvent_d.tga
-	specularmap	textures/ktest/metalvent_s.tga
-	bumpmap heightmap (textures/ktest/metalvent_b.tga, 1 )
+	rmaomap	textures/ktest/metalvent_rmao.png
+	bumpmap textures/_baked_bump/metalvent_b_local_9ad0973a.png
         
 }
 textures/recyc_wall/metaltrain
@@ -160,11 +162,12 @@ textures/recyc_wall/metaltrain
 
 textures/ktest/concretetest
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/ktest/concretetest_d.tga
 
 	diffusemap	textures/ktest/concretetest_d.tga
-	specularmap	textures/ktest/concretetest_s.tga
-	bumpmap heightmap (textures/ktest/concretetest_b.tga, 1 )
+	rmaomap	textures/ktest/concretetest_rmao.png
+	bumpmap textures/_baked_bump/concretetest_b_local_94e6791e.png
         
 }
 
@@ -183,11 +186,12 @@ textures/ktest/concretetest2
 
 textures/ktest/dirtmetal
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/ktest/dirtmetal_d.tga
 
 	diffusemap	textures/ktest/dirtmetal_d.tga
-	specularmap	textures/ktest/dirtmetal_s.tga
-	bumpmap heightmap (textures/ktest/dirtmetal_b.tga, 1 )
+	rmaomap	textures/ktest/dirtmetal_rmao.png
+	bumpmap textures/_baked_bump/dirtmetal_b_local_764f9c43.png
         
 }
 
@@ -212,10 +216,11 @@ textures/ktest/galvanizetrim
 
 textures/ktest/enginevent
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/ktest/enginevent.tga
 	diffusemap	textures/ktest/enginevent_d.tga
-	specularmap	textures/ktest/enginevent_s.tga
-	bumpmap	addnormals ( textures/ktest/enginevent_local.tga  , heightmap ( textures/ktest/enginevent_b.tga, 1 ) )
+	rmaomap	textures/ktest/enginevent_rmao.png
+	bumpmap	textures/_baked_bump/enginevent_local_1c14ccf9.png
 }
 
 
@@ -277,38 +282,42 @@ textures/ktest/malwall3
 
 textures/ktest/techpuzzle
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/ktest/techpuzzle_d.tga
 
-	bumpmap	addnormals ( textures/ktest/techpuzzle_local.tga, heightmap ( textures/ktest/techpuzzle_b.tga, 1 ) )
+	bumpmap	textures/_baked_bump/techpuzzle_local_cb1a6aa1.png
 	diffusemap	textures/ktest/techpuzzle_d.tga
-	specularmap	textures/ktest/techpuzzle_s.tga
+	rmaomap	textures/ktest/techpuzzle_rmao.png
 }
 
 textures/ktest/techpuzzle2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/ktest/techpuzzle2_d.tga
 
-	bumpmap	addnormals ( textures/ktest/techpuzzle_local.tga, heightmap ( textures/ktest/techpuzzle_b.tga, 1 ) )
+	bumpmap	textures/_baked_bump/techpuzzle_local_cb1a6aa1.png
 	diffusemap	textures/ktest/techpuzzle2_d.tga
-	specularmap	textures/ktest/techpuzzle_s.tga
+	rmaomap	textures/ktest/techpuzzle_rmao.png
 }
 
 textures/ktest/techpuzzle3
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/ktest/techpuzzle3_d.tga
 
-	bumpmap	addnormals ( textures/ktest/techpuzzle_local.tga, heightmap ( textures/ktest/techpuzzle_b.tga, 1 ) )
+	bumpmap	textures/_baked_bump/techpuzzle_local_cb1a6aa1.png
 	diffusemap	textures/ktest/techpuzzle3_d.tga
-	specularmap	textures/ktest/techpuzzle_s.tga
+	rmaomap	textures/ktest/techpuzzle_rmao.png
 }
 
 textures/ktest/techpuzzle4
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/ktest/techpuzzle4_d.tga
 
-	bumpmap	addnormals ( textures/ktest/techpuzzle_local.tga, heightmap ( textures/ktest/techpuzzle_b.tga, 1 ) )
+	bumpmap	textures/_baked_bump/techpuzzle_local_cb1a6aa1.png
 	diffusemap	textures/ktest/techpuzzle4_d.tga
-	specularmap	textures/ktest/techpuzzle_s.tga
+	rmaomap	textures/ktest/techpuzzle_rmao.png
 }
 
 textures/ktest/mtexture2

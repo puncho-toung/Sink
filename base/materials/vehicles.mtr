@@ -29,16 +29,17 @@ models/md5/vehicles/buggy/buggy
 
 models/md5/vehicles/buggy/gun
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	unsmoothedTangents
 	//	renderbump  -size 1024 1024 -colorMap -aa 2  models/weapons/chaingun/barrel_local.tga models/md5/weapons/chaingun/barrel_hi.lwo
 
 	diffusemap	models/weapons/chaingun/barrel.tga
 	{
 		blend bumpmap
-		map  addnormals(models/weapons/chaingun/barrel_local.tga, heightmap(models/weapons/chaingun/barrel_h.tga, 14 ) )
+		map  textures/_baked_bump/barrel_local_acc35997.png
 		//
 	}
-	specularmap	 models/weapons/chaingun/barrel_s.tga
+	rmaomap	 models/weapons/chaingun/barrel_rmao.png
 }
 
 models/md5/vehicles/buggy/turret

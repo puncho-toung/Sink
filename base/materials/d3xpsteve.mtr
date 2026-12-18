@@ -1,11 +1,12 @@
 
 textures/hell/qfloor2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	stone
 	qer_editorimage	textures/hell/qfloor_ed
-	bumpmap			addnormals( textures/hell/qfloor_local.tga, heightmap( textures/hell/qfloor_h.tga, 5 ) )
+	bumpmap			textures/_baked_bump/qfloor_local_e526e3ad.png
 	diffusemap		textures/hell/qfloor2.tga
-	specularmap		textures/hell/qfloor_s.tga
+	rmaomap		textures/hell/qfloor_rmao.png
 
    
 }

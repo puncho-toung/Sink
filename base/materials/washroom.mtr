@@ -3,6 +3,7 @@ table blighttable { { .9, 1, .86, .95, .87, 1, .9, .9, .9, .9, .9, 1, .9, 1, .9,
 
 textures/washroom/rffloorgrate01
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	twosided
 	noshadows
 	qer_editorimage 	textures/washroom/rffloorgrate01.tga
@@ -13,26 +14,28 @@ textures/washroom/rffloorgrate01
 			 alphaTest 0.5
 		}
 
-	specularmap		textures/washroom/rffloorgrate01_s.tga
+	rmaomap		textures/washroom/rffloorgrate01_rmao.png
 	bumpmap 		textures/washroom/rffloorgrate01_local.tga
 }	
 
 
 textures/washroom/rftrim01
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage 	textures/washroom/rftrim01.tga
 	bumpmap 		textures/washroom/rftrim01_local.tga
 	diffusemap		textures/washroom/rftrim01.tga
-	specularmap		textures/washroom/rftrim01_s.tga
+	rmaomap		textures/washroom/rftrim01_rmao.png
 
 }
 
 textures/washroom/rfwallpanel04
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage 	textures/washroom/rfwallpanel04.tga
-	bumpmap 		addnormals(textures/washroom/rfwallpanel04_local.tga, heightmap(textures/washroom/rfwallpanel04_h.tga, 5 ) )
+	bumpmap 		textures/_baked_bump/rfwallpanel04_local_4c5267dd.png
 	diffusemap		textures/washroom/rfwallpanel04.tga
-	specularmap		textures/washroom/rfwallpanel04_s.tga
+	rmaomap		textures/washroom/rfwallpanel04_rmao.png
 
 }
 
@@ -40,60 +43,66 @@ textures/washroom/rfwallpanel04
 
 textures/washroom/rfwallpanel03
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage 	textures/washroom/rfwallpanel03.tga
-	bumpmap 		addnormals(textures/washroom/rfwallpanel03_local.tga, heightmap(textures/washroom/rfwallpanel03_h.tga, 5 ) )
+	bumpmap 		textures/_baked_bump/rfwallpanel03_local_d005f83d.png
 	diffusemap		textures/washroom/rfwallpanel03.tga
-	specularmap		textures/washroom/rfwallpanel03_s.tga
+	rmaomap		textures/washroom/rfwallpanel03_rmao.png
 
 }
 
 
 textures/washroom/rfwallpanel02
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage 	textures/washroom/rfwallpanel02.tga
-	bumpmap 		addnormals(textures/washroom/rfwallpanel02_local.tga, heightmap(textures/washroom/rfwallpanel02_h.tga, 5 ) )
+	bumpmap 		textures/_baked_bump/rfwallpanel02_local_4d57beef.png
 	diffusemap		textures/washroom/rfwallpanel02.tga
-	specularmap		textures/washroom/rfwallpanel02_s.tga
+	rmaomap		textures/washroom/rfwallpanel02_rmao.png
 
 }
 
 
 textures/washroom/rfthinbeam01
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage 	textures/washroom/rfthinbeam01.tga
 	bumpmap 		textures/washroom/rfthinbeam01_local.tga
 	diffusemap		textures/washroom/rfthinbeam01.tga
-	specularmap		textures/washroom/rfthinbeam01_s.tga
+	rmaomap		textures/washroom/rfthinbeam01_rmao.png
 
 }
 
 
 textures/washroom/rfcorner01
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage 	textures/washroom/rfcorner01.tga
-	bumpmap 		addnormals(textures/washroom/rfcorner01_local.tga, heightmap(textures/washroom/rfcorner01_h.tga, 5 ) )
+	bumpmap 		textures/_baked_bump/rfcorner01_local_3d11b03a.png
 	diffusemap		textures/washroom/rfcorner01.tga
-	specularmap		textures/washroom/rfcorner01_s.tga
+	rmaomap		textures/washroom/rfcorner01_rmao.png
 
 }
 
 textures/washroom/rfcorner01ns
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage 	textures/washroom/rfcorner01.tga
 	noshadows
 	noselfshadow
-	bumpmap 		addnormals(textures/washroom/rfcorner01_local.tga, heightmap(textures/washroom/rfcorner01_h.tga, 5 ) )
+	bumpmap 		textures/_baked_bump/rfcorner01_local_3d11b03a.png
 	diffusemap		textures/washroom/rfcorner01.tga
-	specularmap		textures/washroom/rfcorner01_s.tga
+	rmaomap		textures/washroom/rfcorner01_rmao.png
 
 }
 
 textures/washroom/rfwallpanel01
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage 	textures/washroom/rfwallpanel01.tga
-	bumpmap 		addnormals(textures/washroom/rfwallpanel01_local.tga, heightmap(textures/washroom/rfwallpanel01_h.tga, 5 ) )
+	bumpmap 		textures/_baked_bump/rfwallpanel01_local_8a131831.png
 	diffusemap		textures/washroom/rfwallpanel01.tga
-	specularmap		textures/washroom/rfwallpanel01_s.tga
+	rmaomap		textures/washroom/rfwallpanel01_rmao.png
 
 }
 
@@ -101,6 +110,7 @@ textures/washroom/rfwallpanel01
 textures/washroom/rfceilingtile01
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 		qer_editorimage	textures/washroom/rfceilingtile01.tga
 	{
 		blend diffusemap
@@ -109,12 +119,12 @@ textures/washroom/rfceilingtile01
 	}
 	{
 		blend bumpmap
-		map   addnormals(textures/washroom/rfceilingtile01_local.tga, heightmap(textures/washroom/rfceilingtile01_h.tga, 10 ) )
+		map   textures/_baked_bump/rfceilingtile01_local_7ba74a20.png
 		scale 2, -2
 	}
 	{
-		blend specularmap
-		map   textures/washroom/rfceilingtile01_s.tga
+		blend rmaomap
+		map   textures/washroom/rfceilingtile01_rmao.png
 		scale 2, -2
 	}
 
@@ -186,15 +196,17 @@ textures/washroom/bpipe2
 
 textures/washroom/bpipe
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage 	textures/washroom/bpipe.tga
 	bumpmap 		textures/washroom/bpipe_local.tga
 	diffusemap		textures/washroom/bpipe_d.tga
-	specularmap		textures/washroom/bpipe_s.tga
+	rmaomap		textures/washroom/bpipe_rmao.png
 
 }	
 
 textures/washroom/bvent01
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	
 	//translucent
 	twosided
@@ -209,7 +221,7 @@ textures/washroom/bvent01
 	 alphaTest 0.5
 	}
 	
-	specularmap		textures/washroom/bvent_s.tga
+	rmaomap		textures/washroom/bvent_rmao.png
 	
 	bumpmap 		textures/washroom/bvent_local.tga
 }	
@@ -217,6 +229,7 @@ textures/washroom/bvent01
 
 textures/washroom/nosmoking01
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/washroom/nosmoking01.tga
 
 	{       
@@ -224,8 +237,8 @@ textures/washroom/nosmoking01
 	 map	textures/washroom/nosmoking.tga
 	 alphaTest 0.5
 	}
-	specularmap	textures/washroom/nosmoking_s.tga
-        bumpmap 	heightmap(textures/washroom/nosmoking_b.tga, 3 ) 
+	rmaomap	textures/washroom/nosmoking_rmao.png
+        bumpmap 	textures/_baked_bump/nosmoking_b_local_5ea46be6.png 
 
 }
 
@@ -246,11 +259,12 @@ textures/washroom/blight_fx
 textures/washroom/blight
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
  	noShadows
 	qer_editorimage textures/washroom/blight.tga
 	{
-		blend	specularmap
-		map	textures/washroom/blight_s.tga
+		blend	rmaomap
+		map	textures/washroom/blight_rmao.png
 	}
 	{       
 		blend	diffusemap
@@ -296,12 +310,13 @@ textures/washroom/mirror
 
 textures/washroom/plaingreen
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage 	textures/washroom/plaingreen.tga
 	
 	{
 
 	blend bumpmap	
-	map 			heightmap	(textures/lab/green_plain_b.tga,3)
+	map 			textures/_baked_bump/green_plain_b_local_897e5b59.png
 	scale	 4 , 4
 	}		
  		
@@ -313,8 +328,8 @@ textures/washroom/plaingreen
 	}	
 	{
 
-	blend specularmap	
-	map 			textures/lab/green_plain_s.tga
+	blend rmaomap	
+	map 			textures/lab/green_plain_rmao.png
 	scale	 2 , 2
 
 	}		
@@ -338,6 +353,7 @@ textures/washroom/lightburn01
 
 textures/washroom/sign2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/washroom/sign2.tga
 
 	{       
@@ -345,8 +361,8 @@ textures/washroom/sign2
 	 map	textures/washroom/sign2_d.tga
 	 alphaTest 0.5
 	}
-	specularmap	textures/washroom/sign2_s.tga
-        bumpmap 	heightmap(textures/washroom/sign2_b.tga, 3 ) 
+	rmaomap	textures/washroom/sign2_rmao.png
+        bumpmap 	textures/_baked_bump/sign2_b_local_68137e33.png 
 
 }
 textures/washroom/btiletrim
@@ -359,14 +375,15 @@ textures/washroom/btiletrim
 
 textures/washroom/blackbtile01
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage 	textures/washroom/blackbtile01.tga
 	bumpmap 		textures/washroom/btile_local.tga
 	diffusemap		textures/washroom/blackbtile_d.tga
 	//specularmap		textures/washroom/btile_s.tga
 	{
 
-	blend specularmap	
-	map 			textures/washroom/btile_s.tga
+	blend rmaomap	
+	map 			textures/washroom/btile_rmao.png
 	scale	 2, 2
 
 	}
@@ -375,13 +392,14 @@ textures/washroom/blackbtile01
 
 textures/washroom/greenbtile01
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage 	textures/washroom/greenbtile01.tga
 	bumpmap 		textures/washroom/btile_local.tga
 	diffusemap		textures/washroom/greenbtile_d.tga
 	{
 
-	blend specularmap	
-	map 			textures/washroom/btile_s.tga
+	blend rmaomap	
+	map 			textures/washroom/btile_rmao.png
 	scale	 2, 2
 
 	}
@@ -390,13 +408,14 @@ textures/washroom/greenbtile01
 
 textures/washroom/btile01
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage 	textures/washroom/btile01.tga
 	bumpmap 		textures/washroom/btile_local.tga
 	diffusemap		textures/washroom/btile_d.tga
 	{
 
-	blend specularmap	
-	map 			textures/washroom/btile_s.tga
+	blend rmaomap	
+	map 			textures/washroom/btile_rmao.png
 	scale	 2, 2
 
 	}
@@ -404,8 +423,9 @@ textures/washroom/btile01
 
 textures/washroom/redge
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage 	textures/washroom/redge.tga
 	bumpmap 		textures/washroom/redge_local.tga
 	diffusemap		textures/washroom/redge_d.tga
-	specularmap		textures/washroom/redge_s.tga
+	rmaomap		textures/washroom/redge_rmao.png
 }	

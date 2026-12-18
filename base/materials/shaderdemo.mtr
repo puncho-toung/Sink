@@ -173,9 +173,10 @@ shaderdemos/testZeroClamp {
 
 
 shaderdemos/testBlendOverLight {
-	bumpmap	addnormals( textures/base_wall/panel01_local.tga  , heightmap( textures/base_wall/panel01_add.tga, 6 ) )
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
+	bumpmap	textures/_baked_bump/panel01_local_16bc4249.png
 	diffusemap	textures/base_wall/panel01_d.tga
-	specularmap textures/base_wall/panel01_s.tga
+	rmaomap textures/base_wall/panel01_rmao.png
 	{
 		blend	add
 		color	0.25 * scaleTable[ time ] , 0.2, 0.2, 1
@@ -260,9 +261,10 @@ shaderdemos/testAlphaTest {
 
 
 shaderdemos/testScrollingBump {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	{
 		blend	bumpmap
-		map		addnormals( textures/base_wall/panel01_local.tga  , heightmap( textures/base_wall/panel01_add.tga, 6 ) )
+		map		textures/_baked_bump/panel01_local_16bc4249.png
 		translate	time * 0.1 , time * 0.2
 	}
 	{
@@ -270,15 +272,16 @@ shaderdemos/testScrollingBump {
 		map		textures/base_wall/panel01_d.tga
 	}
 	{
-		blend	specularmap
-		map		textures/base_wall/panel01_s.tga
+		blend	rmaomap
+		map		textures/base_wall/panel01_rmao.png
 	}
 }
 
 shaderdemos/testScrollingColor {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	{
 		blend	bumpmap
-		map		addnormals( textures/base_wall/panel01_local.tga  , heightmap( textures/base_wall/panel01_add.tga, 6 ) )
+		map		textures/_baked_bump/panel01_local_16bc4249.png
 	}
 	{
 		blend	diffusemap
@@ -286,17 +289,18 @@ shaderdemos/testScrollingColor {
 		translate	time * 0.1 , time * 0.2
 	}
 	{
-		blend	specularmap
-		map		textures/base_wall/panel01_s.tga
+		blend	rmaomap
+		map		textures/base_wall/panel01_rmao.png
 		translate	time * 0.1 , time * 0.2
 	}
 }
 
 
 shaderdemos/testBlendingColor {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	{
 		blend	bumpmap
-		map		addnormals( textures/base_wall/panel01_local.tga  , heightmap( textures/base_wall/panel01_add.tga, 6 ) )
+		map		textures/_baked_bump/panel01_local_16bc4249.png
 	}
 	{
 		blend	diffusemap
@@ -309,8 +313,8 @@ shaderdemos/testBlendingColor {
 		map		lights/window.tga
 	}
 	{
-		blend	specularmap
-		map		textures/base_wall/panel01_s.tga
+		blend	rmaomap
+		map		textures/base_wall/panel01_rmao.png
 	}
 }
 
@@ -716,11 +720,12 @@ shaderDemos/ambientVertexBlend
 
 shaderDemos/blendBumpMap
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	// blended part
 
 	{
 		blend bumpmap
-		map		heightmap (textures/rock/skysand1_bmp.tga, 4)
+		map		textures/_baked_bump/skysand1_bmp_local_e60b459f.png
 		// note that you do NOT put vertexColor on the bumpmap
 	}
 	{
@@ -807,13 +812,15 @@ shaderDemos/invertedScratchMaterial
 
 
 shaderDemos/remoteCamera
-{	
+{
+	// convert_legacy_spec_to_rmao: spec-v2
+	
 	qer_editorimage	textures/editor/camera.tga
 	noshadows
 	forceOpaque
 
 	bumpmap		textures/sfx/monitor_glass_local.tga
-	specularmap		textures/sfx/monitor_glass_s.tga
+	rmaomap		textures/sfx/monitor_glass_rmao.png
 	diffusemap	_black
 	{
 		blend add
@@ -923,6 +930,7 @@ lights/spectrumLight
 
 shaderDemos/spectrumDecal
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/decals/symbol06.tga
 	DECAL_MACRO
 	noShadows
@@ -939,8 +947,8 @@ shaderDemos/spectrumDecal
 		blue	(fireballtable[ time * .2]) * parm2
 	}
 	{       
-      	blend	specularmap
-		map		textures/decals/symbol06.tga
+      	blend	rmaomap
+		map		_defaultRmao
 	}
 }
 

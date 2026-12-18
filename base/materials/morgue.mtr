@@ -87,11 +87,12 @@ textures/morgue/mtrim
 
 textures/morgue/floorvent01
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/morgue/floorvent01.tga
 
 	diffusemap	textures/morgue/floorvent01_d.tga
-	specularmap	textures/morgue/floorvent01_s.tga
-       	bumpmap		addnormals(  textures/morgue/floorvent01_local.tga, heightmap(  textures/morgue/floorvent01_h.tga, 3 ) )
+	rmaomap	textures/morgue/floorvent01_rmao.png
+       	bumpmap		textures/_baked_bump/floorvent01_local_144c7464.png
 
 //	{
 //		blend add

@@ -46,6 +46,7 @@ textures/helld3xp/lava1_greenrocks_b
 
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	  	noSelfShadow
 	    	noshadows
 	    	stone
@@ -72,8 +73,8 @@ textures/helld3xp/lava1_greenrocks_b
                 vertexColor
 	}
 	{
-		blend		specularmap
-		map	      textures/hell/lava1_s.tga
+		blend		rmaomap
+		map	      textures/hell/lava1_rmao.png
 		translate	time *.012,time *.02		
 		vertexColor
 	}

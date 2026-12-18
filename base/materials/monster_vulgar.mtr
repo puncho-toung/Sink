@@ -19,6 +19,7 @@ models/monsters/vulgar/vulgar_eyes2
 models/monsters/vulgar/vulgar2
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     noselfShadow
 	unsmoothedTangents
 	flesh
@@ -48,8 +49,8 @@ models/monsters/vulgar/vulgar2
 	forceOverlays 
  	
 	    diffusemap	    models/monsters/vulgar/vulgar.tga
-		bumpmap		addnormals(models/monsters/vulgar/vulgar_local.tga, heightmap(models/monsters/vulgar/vulgar_h.tga, 30 ) )
-	    specularmap  models/monsters/vulgar/vulgar_s.tga
+		bumpmap		textures/_baked_bump/vulgar_local_664723e4.png
+	    rmaomap  models/monsters/vulgar/vulgar_rmao.png
 	
 
 
@@ -58,6 +59,7 @@ models/monsters/vulgar/vulgar2
 models/monsters/vulgar/vtail2
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     noselfShadow
 	unsmoothedTangents
 	flesh
@@ -88,6 +90,6 @@ models/monsters/vulgar/vtail2
 
 		diffusemap		models/monsters/vulgar/vtail.tga
 		bumpmap			models/monsters/vulgar/vtail_local.tga
-		specularmap		models/monsters/vulgar/vtail_s.tga
+		rmaomap		models/monsters/vulgar/vtail_rmao.png
 
 }

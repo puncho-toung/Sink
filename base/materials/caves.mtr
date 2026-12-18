@@ -12,50 +12,55 @@ textures/caves/a_cavfgirder2_d01
 
 textures/caves/a_cavfgirder2_d02
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/caves/a_cavfgirder2_d02.tga
         diffusemap	textures/caves/a_cavfgirder2_d02.tga    
-	specularmap	textures/caves/a_cavfgirder2_s02.tga         
-        bumpmap 	addnormals (textures/caves/a_cavfgirder1_local.tga, heightmap (textures/caves/a_cavfgirder2_b02.tga, 2 )) 
+	rmaomap	textures/caves/a_cavfgirder2_s02_rmao.png         
+        bumpmap 	textures/_baked_bump/a_cavfgirder1_local_0ff6fd88.png 
 
        
 }
 
 textures/caves/a_cavfgirder2_d02b
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/caves/a_cavfgirder2_d02b.tga
         diffusemap	textures/caves/a_cavfgirder2_d02b.tga    
-	specularmap	textures/caves/a_cavfgirder2_s02b.tga         
-        bumpmap 	addnormals (textures/caves/a_cavfgirder1_local.tga, heightmap (textures/caves/a_cavfgirder2_b02b.tga, 2 )) 
+	rmaomap	textures/caves/a_cavfgirder2_s02b_rmao.png         
+        bumpmap 	textures/_baked_bump/a_cavfgirder1_local_222c89ae.png 
 
        
 }
 
 textures/caves/a_cavfgirder2_d03
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/caves/a_cavfgirder2_d03.tga
         diffusemap	textures/caves/a_cavfgirder2_d03.tga    
-	specularmap	textures/caves/a_cavfgirder2_s03.tga         
-        bumpmap 	addnormals (textures/caves/a_cavfgirder1_local.tga, heightmap (textures/caves/a_cavfgirder2_b03.tga, 2 )) 
+	rmaomap	textures/caves/a_cavfgirder2_s03_rmao.png         
+        bumpmap 	textures/_baked_bump/a_cavfgirder1_local_8cbf3009.png 
 
        
 }
 
 textures/caves/a_cavfgirder2_d03b
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/caves/a_cavfgirder2_d03b.tga
         diffusemap	textures/caves/a_cavfgirder2_d03b.tga    
-	specularmap	textures/caves/a_cavfgirder2_s03b.tga         
-        bumpmap 	addnormals (textures/caves/a_cavfgirder1_local.tga, heightmap (textures/caves/a_cavfgirder2_b03b.tga, 2 )) 
+	rmaomap	textures/caves/a_cavfgirder2_s03b_rmao.png         
+        bumpmap 	textures/_baked_bump/a_cavfgirder1_local_6bf5eb89.png 
 
        
 }
 
 textures/caves/a_cavfgirder2_d04
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/caves/a_cavfgirder2_d04.tga
         diffusemap	textures/caves/a_cavfgirder2_d04.tga    
-	specularmap	textures/caves/a_cavfgirder2_s04.tga         
-        bumpmap 	addnormals (textures/caves/a_cavfgirder1_local02.tga, heightmap (textures/caves/a_cavfgirder2_b04.tga, 2 )) 
+	rmaomap	textures/caves/a_cavfgirder2_s04_rmao.png         
+        bumpmap 	textures/_baked_bump/a_cavfgirder2_b04_local_7f202544.png 
 
        
 }
@@ -73,30 +78,33 @@ textures/caves/a_cavfgirder2red_d01
 
 textures/caves/a_diamondstairs_d01i
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/caves/a_diamondstairs_d01i.tga
         diffusemap	textures/caves/a_diamondstairs_d01k.tga    
-	specularmap	textures/caves/a_diamondstairs_s01i.tga         
-        bumpmap 	addnormals (textures/caves/a_diamondstairs_local03.tga, heightmap (textures/caves/a_diamondstairs_b01i.tga, 2 )) 
+	rmaomap	textures/caves/a_diamondstairs_s01i_rmao.png         
+        bumpmap 	textures/_baked_bump/a_diamondstairs_b01i_local_0b011b7a.png 
 
        
 }
 
 textures/caves/a_diamondstairs_d01l
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/caves/a_diamondstairs_d01l.tga
         diffusemap	textures/caves/a_diamondstairs_d01l.tga    
-	specularmap	textures/caves/a_diamondstairs_s01l.tga         
-        bumpmap 	addnormals (textures/caves/a_diamondstairs_local03.tga, heightmap (textures/caves/a_diamondstairs_b01l.tga, 2 )) 
+	rmaomap	textures/caves/a_diamondstairs_s01l_rmao.png         
+        bumpmap 	textures/_baked_bump/a_diamondstairs_b01l_local_5acc0b2e.png 
 
        
 }
 
 textures/caves/a_diamondstairs_d01h
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/caves/a_diamondstairs_d01h.tga
         diffusemap	textures/caves/a_diamondstairs_d01h.tga    
-	specularmap	textures/caves/a_diamondstairs_s01h.tga         
-        bumpmap 	addnormals (textures/caves/a_diamondstairs_local03.tga, heightmap (textures/caves/a_diamondstairs_b01h.tga, 2 )) 
+	rmaomap	textures/caves/a_diamondstairs_s01h_rmao.png         
+        bumpmap 	textures/_baked_bump/a_diamondstairs_b01h_local_d8fdc89e.png 
 
        
 }

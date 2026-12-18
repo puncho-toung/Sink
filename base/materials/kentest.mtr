@@ -310,6 +310,7 @@ textures/particles/barrelpoof_sort
 
 textures/decals/fly
 {
+	// convert_legacy_spec_to_rmao: spec-v2
         noSelfShadow
 	noshadows
 	nonsolid
@@ -322,7 +323,7 @@ textures/decals/fly
 	 
 	}
 	bumpmap	textures/decals/fly_local.tga
-  	specularmap	textures/decals/fly_s.tga   
+  	rmaomap	textures/decals/fly_rmao.png   
 
 }
 
@@ -358,6 +359,7 @@ models/monsters/gseeker/gwhizz
 models/monsters/cherub/cherub2
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
     noselfShadow
 	flesh
 	renderbump  -size 1024 1024 -trace 0.01 -colorMap -aa 2  models/monsters/cherub/cherub_local.tga models/monsters/cherub/zcherub_hi.lwo
@@ -384,7 +386,7 @@ models/monsters/cherub/cherub2
 	forceOverlays
 	    diffusemap	    models/monsters/cherub/cherub.tga
 		bumpmap		addnormals(models/monsters/cherub/cherub_local.tga, heightmap(models/monsters/cherub/cherub_h.tga, 0) )
-	    specularmap  models/monsters/cherub/cherub_s.tga
+	    rmaomap  models/monsters/cherub/cherub_rmao.png
 	
 
 }
@@ -392,6 +394,7 @@ models/monsters/cherub/cherub2
 models/monsters/cherub/cherub
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
     noselfShadow
 	flesh
 	renderbump  -size 1024 1024 -trace 0.05 -colorMap -aa 2  models/monsters/cherub/cherub_local.tga models/monsters/cherub/zcherub_hi.lwo
@@ -418,8 +421,8 @@ models/monsters/cherub/cherub
 	}
 	forceOverlays
 	    diffusemap	    models/monsters/cherub/cherub.tga
-		bumpmap		addnormals(models/monsters/cherub/cherub_local.tga, heightmap(models/monsters/cherub/cherub_h.tga, 4) )
-	    specularmap  models/monsters/cherub/cherub_s.tga
+		bumpmap		textures/_baked_bump/cherub_local_9a084913.png
+	    rmaomap  models/monsters/cherub/cherub_rmao.png
 	
 
 }
@@ -543,6 +546,7 @@ textures/sfx/roqtest
 
 models/monsters/zombie/boney/boney
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
        noSelfShadow
 		flesh
 		unsmoothedTangents
@@ -562,9 +566,9 @@ models/monsters/zombie/boney/boney
 
 		{
  		  blend bumpmap
-          map  addnormals(models/monsters/zombie/boney/boney_local.tga, heightmap(models/monsters/zombie/boney/boney_h.tga, 8 ) )
+          map  textures/_baked_bump/boney_local_de39f2aa.png
      	}
-		specularmap	models/monsters/zombie/boney/boney_s.tga
+		rmaomap	models/monsters/zombie/boney/boney_rmao.png
 }
 
 

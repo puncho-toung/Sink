@@ -22,6 +22,7 @@ lights/grate6_snd
 
 textures/phook/sbricks1b_fade
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	nonsolid	
 	noShadows	
 	qer_editorimage	textures/caves/sbricks1b
@@ -67,21 +68,22 @@ textures/phook/sbricks1b_fade
 	}
 	{
 	blend		bumpmap				
-	map		addnormals (textures/caves/sbricks1b_local, heightmap (textures/caves/sbricks1b_bmp, 4) ) 
+	map		textures/_baked_bump/sbricks1b_local_20fc4322.png 
 	}
 	{
 	blend		diffusemap
 	map		textures/caves/sbricks1b
 	}
 	{
-	blend		specularmap			
-	map		textures/caves/sbricks1_s
+	blend		rmaomap			
+	map		textures/caves/sbricks1_rmao.png
 	scale		1,2
 	}
 }
 
 textures/phook/sbricks2_fade
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	nonsolid	
 	noShadows	
 	qer_editorimage		textures/caves/sbricks2
@@ -128,7 +130,7 @@ textures/phook/sbricks2_fade
 	}
 	{
 		blend			bumpmap				
-		map				addnormals (textures/caves/sbricks2_local, heightmap (textures/caves/sbricks1_bmp, 4) ) 
+		map				textures/_baked_bump/sbricks2_local_87eb502f.png 
 	}
 		diffusemap		textures/caves/sbricks2
 	//	specularmap			textures/caves/sbricks1_s
@@ -148,6 +150,7 @@ lights/phook/helltimepuzzlelight
 
 textures/phook/dm3_slime
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage textures/hell/lava1movenoshadow.tga
 	nonsolid
 	noimpact
@@ -156,7 +159,7 @@ textures/phook/dm3_slime
 	deform particle slimepuffs
 	{
 		blend			bumpmap
-		map				addnormals( textures/hell/lava1_local.tga, heightmap( textures/pat/slime1.tga, 20 ) )
+		map				textures/_baked_bump/lava1_local_d6f322af.png
 		translate	time * 0 , time * -0.02
 	}
 	{
@@ -170,8 +173,8 @@ textures/phook/dm3_slime
 		translate	time * 0 , time * -0.02
 	}
 	{
-		blend 		specularmap
-		map		textures/hell/lava1_s.tga
+		blend 		rmaomap
+		map		textures/hell/lava1_rmao.png
 		translate	time * -0.02 , time * 0.05
 	}
 	{

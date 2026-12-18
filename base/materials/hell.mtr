@@ -1,12 +1,13 @@
 textures/rock/sharprock_dark_lavascroll_ns
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/rock/sharprock_dark_lava1
 		noSelfShadow
 	    noshadows
 
 	{
 		blend 		bumpmap
-		map			addnormals (textures/rock/sharprock_local, heightmap (textures/rock/newdarkrock_bmp.tga, 10) ) 
+		map			textures/_baked_bump/sharprock_local_1301687e.png 
 	}
 	{
 		blend 		diffusemap
@@ -14,13 +15,13 @@ textures/rock/sharprock_dark_lavascroll_ns
 		vertexColor
 	}
 	{
-		blend		specularmap
-		map			textures/rock/sharprock_dark_s
+		blend		rmaomap
+		map			textures/rock/sharprock_dark_rmao.png
 		vertexColor
 	}
 	{
 		blend		bumpmap
-		map		    addnormals( textures/hell/lava1_local.tga, heightmap( textures/hell/lava1_h.tga, 9 ) )
+		map		    textures/_baked_bump/lava1_local_9ccbc60c.png
 		scale		2,2
 	}
 	{
@@ -35,8 +36,8 @@ textures/rock/sharprock_dark_lavascroll_ns
 		maskcolor
 	}
 	{
-		blend 		specularmap
-		map			textures/hell/lava1_s.tga
+		blend 		rmaomap
+		map			textures/hell/lava1_rmao.png
 		scale		2,2
 		translate	time * .02 , time * -0.05
 		inverseVertexColor
@@ -64,12 +65,13 @@ textures/rock/sharprock_dark_lavascroll_ns
 
 textures/hell/lavascroll_ns
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	 noSelfShadow
 	    noshadows
 	qer_editorimage		textures/hell/lava1.tga
 	{
 		blend			bumpmap
-		map				addnormals( textures/hell/lava1_local.tga, heightmap( textures/hell/lava1_h.tga, 9 ) )
+		map				textures/_baked_bump/lava1_local_9ccbc60c.png
 		scale			2,2
 	}
 	{
@@ -83,8 +85,8 @@ textures/hell/lavascroll_ns
 		maskcolor
 	}
 	{
-		blend 		specularmap
-		map		textures/hell/lava1_s.tga
+		blend 		rmaomap
+		map		textures/hell/lava1_rmao.png
 		scale			2,2
 		translate	time * -0.02 , time * 0.05
 	}   
@@ -107,11 +109,12 @@ textures/hell/lavascroll_ns
 
 textures/hell/qfloor
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	stone
 	qer_editorimage	textures/hell/qfloor_ed
-	bumpmap			addnormals( textures/hell/qfloor_local.tga, heightmap( textures/hell/qfloor_h.tga, 5 ) )
+	bumpmap			textures/_baked_bump/qfloor_local_e526e3ad.png
 	diffusemap		textures/hell/qfloor.tga
-	specularmap		textures/hell/qfloor_s.tga
+	rmaomap		textures/hell/qfloor_rmao.png
 
    
 }
@@ -127,39 +130,43 @@ textures/hell/hhtrim1
 
 textures/hell/bartrim
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 
 	bumpmap			textures/hell/bartrim_local.tga
 	diffusemap		textures/hell/bartrim.tga
-	specularmap		textures/hell/bartrim_s.tga
+	rmaomap		textures/hell/bartrim_rmao.png
 
    
 }
 
 textures/hell/tinnytrim
 {
-	bumpmap			addnormals( textures/hell/tinnytrim_local.tga, heightmap( textures/hell/tinnytrim_h.tga, 5 ) )
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
+	bumpmap			textures/_baked_bump/tinnytrim_local_8255206a.png
 	diffusemap		textures/hell/tinnytrim.tga
-	specularmap		textures/hell/tinnytrim_s.tga
+	rmaomap		textures/hell/tinnytrim_rmao.png
 
    
 }
 
 textures/hell/nuckletrim
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 
 	bumpmap			textures/hell/nuckletrim_local.tga
 	diffusemap		textures/hell/nuckletrim.tga
-	specularmap		textures/hell/nuckletrim_s.tga
+	rmaomap		textures/hell/nuckletrim_rmao.png
 
    
 }
 textures/hell/pillarbase
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	//noSelfShadow
 	noshadows	
 	bumpmap			textures/hell/pillarbase_local.tga
 	diffusemap		textures/hell/pillarbase.tga
-	specularmap		textures/hell/pillarbase_s.tga
+	rmaomap		textures/hell/pillarbase_rmao.png
 
    
 }
@@ -176,17 +183,19 @@ textures/hell/apillar
 }
 textures/hell/vpillar
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow
 	//noshadows	
 	bumpmap			textures/hell/vpillar_local.tga
 	diffusemap		textures/hell/vpillar.tga
-	specularmap		textures/hell/vpillar_s.tga
+	rmaomap		textures/hell/vpillar_rmao.png
 
    
 }
 
 textures/hell/lavalanrockblend
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	stone
 	   noSelfShadow
 	    noshadows
@@ -199,8 +208,8 @@ textures/hell/lavalanrockblend
 		//translate	time * 0 , time * 0.01
 	}
 	{
-		blend 		specularmap
-		map		textures/hell/lava1_s.tga
+		blend 		rmaomap
+		map		textures/hell/lava1_rmao.png
 		scale 3,3
 		translate	time * 0 , time * 0.01
 		vertexColor
@@ -214,7 +223,7 @@ textures/hell/lavalanrockblend
 	}
 	{
 		blend		bumpmap
-		map	addnormals( textures/rock/lanrock1_local.tga, heightmap( textures/rock/lanrock1_h.tga, 8 ) )	
+		map	textures/_baked_bump/lanrock1_local_aefa50d0.png	
 	}
 	{
 		blend		diffusemap
@@ -222,8 +231,8 @@ textures/hell/lavalanrockblend
 		inverseVertexColor
 	}
 	{
-		blend 		specularmap
-		map		textures/rock/lanrock1_s.tga
+		blend 		rmaomap
+		map		textures/rock/lanrock1_rmao.png
 		inverseVertexColor
 		
 	}
@@ -232,6 +241,7 @@ textures/hell/lavalanrockblend
 
 textures/hell/sandylanrockblend
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	stone
 	   noSelfShadow
 	    noshadows
@@ -239,7 +249,7 @@ textures/hell/sandylanrockblend
 
 	{
 		blend 		bumpmap
-		map		addnormals( textures/hell/dirt02_local.tga, heightmap( textures/hell/dirt02_h.tga, 8 ) )
+		map		textures/_baked_bump/dirt02_local_091b3c82.png
 	}
 	{
 		blend 		diffusemap
@@ -247,13 +257,13 @@ textures/hell/sandylanrockblend
 		vertexColor
 	}
 	{
-		blend		specularmap
-		map	      textures/hell/dirt02_s.tga
+		blend		rmaomap
+		map	      textures/hell/dirt02_rmao.png
 		vertexColor
 	}
 	{
 		blend		bumpmap
-		map	addnormals( textures/rock/lanrock1_local.tga, heightmap( textures/rock/lanrock1_h.tga, 8 ) )	
+		map	textures/_baked_bump/lanrock1_local_aefa50d0.png	
 	}
 	{
 		blend		diffusemap
@@ -261,8 +271,8 @@ textures/hell/sandylanrockblend
 		inverseVertexColor
 	}
 	{
-		blend 		specularmap
-		map		textures/rock/lanrock1_s.tga
+		blend 		rmaomap
+		map		textures/rock/lanrock1_rmao.png
 		inverseVertexColor
 		
 	}
@@ -270,69 +280,75 @@ textures/hell/sandylanrockblend
 
 textures/hell/cbrick_single
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	  //noSelfShadow
 	   // noshadows
 		clamp
 		stone
 	qer_editorimage		textures/hell/cbrick_single
 	    diffusemap		textures/hell/cbrick_single
-		bumpmap		    addnormals( textures/hell/cbrick_single_local.tga, heightmap(textures/hell/cbrick_single_h.tga, 8 ) )
-		specularmap	    textures/hell/cbrick_single_s.tga
+		bumpmap		    textures/_baked_bump/cbrick_single_local_e5fa1013.png
+		rmaomap	    textures/hell/cbrick_single_rmao.png
 }
 
 textures/hell/bustage
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	   noSelfShadow
 	    noshadows
 
 	qer_editorimage		textures/hell/bustage
 	    diffusemap		textures/hell/bustage
 		bumpmap		    textures/hell/bustage_local
-		specularmap	    textures/hell/bustage_s
+		rmaomap	    textures/hell/bustage_rmao.png
 }
 
 textures/hell/dirt02sand
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	   noSelfShadow
 	    noshadows
 	stone
 	qer_editorimage		textures/hell/dirt02sand.tga
 	    diffusemap		textures/hell/dirt02sand.tga
-		bumpmap		    addnormals( textures/hell/dirt02_local.tga, heightmap( textures/hell/dirt02_h.tga, 8 ) )
-		specularmap	    textures/hell/dirt02_s.tga
+		bumpmap		    textures/_baked_bump/dirt02_local_091b3c82.png
+		rmaomap	    textures/hell/dirt02_rmao.png
 }
 
 
 textures/hell/boney
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	  noSelfShadow
 	    noshadows
 	    stone
 	qer_editorimage		textures/hell/boney.tga
 	    diffusemap		textures/hell/boney.tga
-		bumpmap		    addnormals( textures/hell/boney_local.tga, heightmap( textures/hell/boney_h.tga, 8 ) )
-		specularmap	    textures/hell/boney_s.tga
+		bumpmap		    textures/_baked_bump/boney_local_0689cbff.png
+		rmaomap	    textures/hell/boney_rmao.png
 }
 
 textures/hell/hhbricks
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	  noSelfShadow
 	  stone
 	    //noshadows
 	qer_editorimage		textures/hell/hhbricks
 	    diffusemap		textures/hell/hhbricks
-		bumpmap		    addnormals( textures/hell/hhbricks_local.tga, heightmap( textures/hell/hhbricks_h.tga, 8 ) )
-		specularmap	    textures/hell/hhbricks_s.tga
+		bumpmap		    textures/_baked_bump/hhbricks_local_f1e3d933.png
+		rmaomap	    textures/hell/hhbricks_rmao.png
 }
 
 textures/hell/htorch
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	  noSelfShadow
 	    noshadows
 	qer_editorimage		textures/hell/htorch.tga
 	    diffusemap		textures/hell/htorch.tga
 		bumpmap		    textures/hell/htorch_local.tga
-		specularmap	    textures/hell/htorch_s.tga
+		rmaomap	    textures/hell/htorch_rmao.png
 	{
 		maskcolor
 		map makealpha(textures/hell/htorch_mask.tga)
@@ -362,6 +378,7 @@ textures/hell/htorch
 
 textures/hell/lava21hell_hub
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/hell/lava1movenoshadow.tga
 	 noSelfShadow
             noimpact
@@ -375,8 +392,8 @@ textures/hell/lava21hell_hub
 		scale .35, .35
 	} 
 	{
-		blend 		specularmap
-		map		textures/hell/hhlava_s.tga
+		blend 		rmaomap
+		map		textures/hell/hhlava_rmao.png
 		translate	time * 0 , time * -0.02
 		scale .35, .35
 	}   
@@ -395,6 +412,7 @@ textures/hell/lava21hell_hub
 
 textures/hell/lavasharpyblend2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	   qer_editorimage		textures/hell/lavaboneyblend.tga
 	   noSelfShadow
 	    noshadows
@@ -406,8 +424,8 @@ textures/hell/lavasharpyblend2
 		scale .35, .35
 	}
 	{
-		blend 		specularmap
-		map		textures/hell/hhlava_s.tga
+		blend 		rmaomap
+		map		textures/hell/hhlava_rmao.png
 		translate	time * 0 , time * -0.02
 		scale .35, .35
 		vertexColor
@@ -422,7 +440,7 @@ textures/hell/lavasharpyblend2
 	}
 	{
 		blend		bumpmap
-		map	addnormals( textures/hell/sharprock2_local.tga, heightmap( textures/hell/sharprock2_h.tga, 8 ) )
+		map	textures/_baked_bump/sharprock2_local_f6590393.png
 	}
 	{
 		blend		diffusemap
@@ -430,8 +448,8 @@ textures/hell/lavasharpyblend2
 		inverseVertexColor
 	}
 	{
-		blend 		specularmap
-		map		textures/hell/sharprock2_s.tga
+		blend 		rmaomap
+		map		textures/hell/sharprock2_rmao.png
 		inverseVertexColor
 	}
 } 
@@ -439,6 +457,7 @@ textures/hell/lavasharpyblend2
 
 textures/hell/lavasharpyblend
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	   qer_editorimage		textures/hell/lavaboneyblend.tga
 	   noSelfShadow
 	    noshadows
@@ -450,8 +469,8 @@ textures/hell/lavasharpyblend
 		scale .35, .35
 	}
 	{
-		blend 		specularmap
-		map		textures/hell/hhlava_s.tga
+		blend 		rmaomap
+		map		textures/hell/hhlava_rmao.png
 		translate	time * 0 , time * -0.02
 		scale .35, .35
 		vertexColor
@@ -466,7 +485,7 @@ textures/hell/lavasharpyblend
 	}
 	{
 		blend		bumpmap
-		map	addnormals( textures/hell/sharprock2_local.tga, heightmap( textures/hell/sharprock2_h.tga, 8 ) )
+		map	textures/_baked_bump/sharprock2_local_f6590393.png
 	}
 	{
 		blend		diffusemap
@@ -474,14 +493,15 @@ textures/hell/lavasharpyblend
 		inverseVertexColor
 	}
 	{
-		blend 		specularmap
-		map		textures/hell/sharprock2_s.tga
+		blend 		rmaomap
+		map		textures/hell/sharprock2_rmao.png
 		inverseVertexColor
 	}
 } 
 
 textures/hell/dirtyboneyblend
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	   noSelfShadow
 	    noshadows
 	    stone
@@ -489,7 +509,7 @@ textures/hell/dirtyboneyblend
 
 	{
 		blend 		bumpmap
-		map		addnormals( textures/hell/dirt02_local.tga, heightmap( textures/hell/dirt02_h.tga, 8 ) )
+		map		textures/_baked_bump/dirt02_local_091b3c82.png
 	}
 	{
 		blend 		diffusemap
@@ -497,13 +517,13 @@ textures/hell/dirtyboneyblend
 		vertexColor
 	}
 	{
-		blend		specularmap
-		map	      textures/hell/dirt02_s.tga
+		blend		rmaomap
+		map	      textures/hell/dirt02_rmao.png
 		vertexColor
 	}
 	{
 		blend		bumpmap
-		map	addnormals( textures/hell/boney_local.tga, heightmap( textures/hell/boney_h.tga, 8 ) )
+		map	textures/_baked_bump/boney_local_0689cbff.png
 		scale 2, 2
 	}
 	{
@@ -513,8 +533,8 @@ textures/hell/dirtyboneyblend
 		inverseVertexColor
 	}
 	{
-		blend 		specularmap
-		map		textures/hell/boney_s.tga
+		blend 		rmaomap
+		map		textures/hell/boney_rmao.png
 		scale 2, 2
 		inverseVertexColor
 		
@@ -524,6 +544,7 @@ textures/hell/dirtyboneyblend
 
 textures/hell/dirtysharpyblend
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	   noSelfShadow
 	    noshadows
 	    stone
@@ -531,7 +552,7 @@ textures/hell/dirtysharpyblend
 
 	{
 		blend 		bumpmap
-		map		addnormals( textures/hell/dirt02_local.tga, heightmap( textures/hell/dirt02_h.tga, 8 ) )
+		map		textures/_baked_bump/dirt02_local_091b3c82.png
 	}
 	{
 		blend 		diffusemap
@@ -539,13 +560,13 @@ textures/hell/dirtysharpyblend
 		inversevertexColor
 	}
 	{
-		blend		specularmap
-		map	      textures/hell/dirt02_s.tga
+		blend		rmaomap
+		map	      textures/hell/dirt02_rmao.png
 		inversevertexColor
 	}
 	{
 		blend		bumpmap
-		map	addnormals( textures/hell/sharprock2_local.tga, heightmap( textures/hell/sharprock2_h.tga, 8 ) )
+		map	textures/_baked_bump/sharprock2_local_f6590393.png
 	}
 	{
 		blend		diffusemap
@@ -553,8 +574,8 @@ textures/hell/dirtysharpyblend
 		VertexColor
 	}
 	{
-		blend 		specularmap
-		map		textures/hell/sharprock2_s.tga
+		blend 		rmaomap
+		map		textures/hell/sharprock2_rmao.png
 		VertexColor
 	}
 } 
@@ -562,6 +583,7 @@ textures/hell/dirtysharpyblend
 
 textures/hell/lavaboneyblend
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	   qer_editorimage		textures/hell/lavaboneyblend.tga
 	   noSelfShadow
 	    noshadows
@@ -574,8 +596,8 @@ textures/hell/lavaboneyblend
 		scale .25, .25
 	}
 	{
-		blend 		specularmap
-		map		textures/hell/hhlava_s.tga
+		blend 		rmaomap
+		map		textures/hell/hhlava_rmao.png
 		translate	time * 0 , time * -0.02
 		scale .25, .25
 		vertexColor
@@ -590,7 +612,7 @@ textures/hell/lavaboneyblend
 	}
 	{
 		blend		bumpmap
-		map	addnormals( textures/hell/boney_local.tga, heightmap( textures/hell/boney_h.tga, 8 ) )
+		map	textures/_baked_bump/boney_local_0689cbff.png
 	}
 	{
 		blend		diffusemap
@@ -598,8 +620,8 @@ textures/hell/lavaboneyblend
 		inverseVertexColor
 	}
 	{
-		blend 		specularmap
-		map		textures/hell/boney_s.tga
+		blend 		rmaomap
+		map		textures/hell/boney_rmao.png
 		inverseVertexColor
 	}
 } 
@@ -607,6 +629,7 @@ textures/hell/lavaboneyblend
 
 textures/hell/boney_hellhub
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	  noSelfShadow
 	    noshadows
 	qer_editorimage		textures/hell/boney.tga
@@ -617,12 +640,12 @@ textures/hell/boney_hellhub
 		}
 		{
 		blend bumpmap
-		map	 addnormals( textures/hell/boney_local.tga, heightmap( textures/hell/boney_h.tga, 8 ) )
+		map	 textures/_baked_bump/boney_local_0689cbff.png
 		scale 2, 2
 		}
 		{
-		blend specularmap
-		map	textures/hell/boney_s.tga
+		blend rmaomap
+		map	textures/hell/boney_rmao.png
 		scale 2, 2
 		}
 			   
@@ -642,13 +665,14 @@ textures/hell/hhstone
 
 textures/hell/hhstairs
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	  noSelfShadow
 	    noshadows
 	    stone
 	qer_editorimage		textures/hell/hhstairs
 	    diffusemap		textures/hell/hhstairs
-		bumpmap		    addnormals( textures/hell/hhstairs_local.tga, heightmap( textures/hell/hhstairs_h.tga, 8 ) )
-		specularmap	    textures/hell/hhstairs_s
+		bumpmap		    textures/_baked_bump/hhstairs_local_52960ffc.png
+		rmaomap	    textures/hell/hhstairs_rmao.png
 }
 
 textures/hell/hbranches
@@ -670,46 +694,50 @@ textures/hell/hbranches
 
 textures/hell/hhconcrete
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	  noSelfShadow
 	    noshadows
 	    stone
 	qer_editorimage		textures/hell/hhconcrete
 	    diffusemap		textures/hell/hhconcrete
-		bumpmap		    addnormals( textures/hell/hhconcrete_local.tga, heightmap( textures/hell/hhconcrete_h.tga, 8 ) )
-		specularmap	    textures/hell/hhconcrete_s
+		bumpmap		    textures/_baked_bump/hhconcrete_local_ab4f2ec1.png
+		rmaomap	    textures/hell/hhconcrete_rmao.png
 }
 
 textures/hell/hhstairs2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	  noSelfShadow
 	    noshadows
 	    stone
 	qer_editorimage		textures/hell/hhstairs2
 	    diffusemap		textures/hell/hhstairs2
-		bumpmap		    addnormals( textures/hell/hhstairs2_local.tga, heightmap( textures/hell/hhstairs_h.tga, 8 ) )
-		specularmap	    textures/hell/hhstairs2_s
+		bumpmap		    textures/_baked_bump/hhstairs2_local_ef328dc2.png
+		rmaomap	    textures/hell/hhstairs2_rmao.png
 }
 
 textures/hell/hhrubble
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	  noSelfShadow
 	    noshadows
 	    stone
 	qer_editorimage		textures/hell/hhrubble
 	    diffusemap		textures/hell/hhrubble
-		bumpmap		    addnormals( textures/hell/hhrubble_local.tga, heightmap( textures/hell/hhrubble_h.tga, 8 ) )
-		specularmap	    textures/hell/hhrubble_s
+		bumpmap		    textures/_baked_bump/hhrubble_local_41ba6882.png
+		rmaomap	    textures/hell/hhrubble_rmao.png
 }
 
 textures/hell/hhbannister
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	  noSelfShadow
 	    noshadows
 	    stone
 	qer_editorimage		textures/hell/hhbannister
 	    diffusemap		textures/hell/hhbannister
 		bumpmap		    textures/hell/hhbannister_local
-		specularmap	    textures/hell/hhbannister_s
+		rmaomap	    textures/hell/hhbannister_rmao.png
 }
 
 
@@ -726,17 +754,19 @@ textures/hell/spinalcrap
 
 textures/hell/spinalcrap2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	  noSelfShadow
 	    noshadows
 	    stone
 	qer_editorimage		textures/hell/spinalcrap2.tga
 	    diffusemap		textures/hell/spinalcrap2.tga
-		bumpmap		    addnormals( textures/hell/spinalcrap2_local.tga, heightmap( textures/hell/spinalcrap2_h.tga, 8 ) )
-		specularmap	    textures/hell/spinalcrap2_s.tga
+		bumpmap		    textures/_baked_bump/spinalcrap2_local_083d300a.png
+		rmaomap	    textures/hell/spinalcrap2_rmao.png
 }
 
 textures/hell/spinalcrap2alpha
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	  noSelfShadow
 	    noshadows
 	    stone
@@ -747,8 +777,8 @@ textures/hell/spinalcrap2alpha
 			map  textures/hell/spinalcrap2.tga
 			alphatest .5
         }
-		bumpmap		    addnormals( textures/hell/spinalcrap2_local.tga, heightmap( textures/hell/spinalcrap2_h.tga, 8 ) )
-		specularmap	    textures/hell/spinalcrap2_s.tga
+		bumpmap		    textures/_baked_bump/spinalcrap2_local_083d300a.png
+		rmaomap	    textures/hell/spinalcrap2_rmao.png
 }
 
 textures/hell/skullspinalcrap
@@ -764,13 +794,14 @@ textures/hell/skullspinalcrap
 
 textures/hell/hellbark
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	  noSelfShadow
 	    noshadows
 	    wood
 	qer_editorimage		textures/hell/hellbark.tga
 	    diffusemap		textures/hell/hellbark.tga
 		bumpmap		    textures/hell/hellbark_local.tga
-		specularmap	    textures/hell/hellbark_s.tga
+		rmaomap	    textures/hell/hellbark_rmao.png
 }
 
 
@@ -779,13 +810,14 @@ textures/hell/hellbark
 
 textures/hell/pentabase2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	   noSelfShadow
 	    noshadows
 		stone
 	qer_editorimage		textures/hell/pentabase.tga
 	    diffusemap		textures/hell/pentabase.tga
-		bumpmap		    addnormals( textures/hell/pentabase_local.tga, heightmap( textures/hell/pentabase_h.tga, 4 ) )
-		specularmap	    textures/hell/pentabase_s.tga
+		bumpmap		    textures/_baked_bump/pentabase_local_f2a6a79d.png
+		rmaomap	    textures/hell/pentabase_rmao.png
 	{
 		maskcolor
 		map makealpha(textures/hell/pentastic1.tga)
@@ -845,14 +877,15 @@ textures/hell/pentabase_decal
 
 textures/hell/pentabase
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	   noSelfShadow
 	    noshadows
 	    stone
 
 	qer_editorimage		textures/hell/pentabase.tga
 	    diffusemap		textures/hell/pentabase.tga
-		bumpmap		    addnormals( textures/hell/pentabase_local.tga, heightmap( textures/hell/pentabase_h.tga, 4 ) )
-		specularmap	    textures/hell/pentabase_s.tga
+		bumpmap		    textures/_baked_bump/pentabase_local_f2a6a79d.png
+		rmaomap	    textures/hell/pentabase_rmao.png
 	{
 		maskcolor
 		map makealpha(textures/hell/pentastic1.tga)
@@ -1029,6 +1062,7 @@ textures/hell/peekaboo
 
 textures/hell/lava1sharprock02noshadow
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	   noSelfShadow
 	    noshadows
 	    stone
@@ -1051,13 +1085,13 @@ textures/hell/lava1sharprock02noshadow
                 vertexColor
 	}
 	{
-		blend		specularmap
-		map	      textures/hell/lava1_s.tga
+		blend		rmaomap
+		map	      textures/hell/lava1_rmao.png
 		vertexColor
 	}
 	{
 		blend		bumpmap
-		map	addnormals( textures/hell/sharprock2_local.tga, heightmap( textures/hell/sharprock2_h.tga, 8 ) )
+		map	textures/_baked_bump/sharprock2_local_f6590393.png
 	}
 	{
 		blend		diffusemap
@@ -1065,14 +1099,15 @@ textures/hell/lava1sharprock02noshadow
 		inverseVertexColor
 	}
 	{
-		blend 		specularmap
-		map		textures/hell/sharprock2_s.tga
+		blend 		rmaomap
+		map		textures/hell/sharprock2_rmao.png
 		inverseVertexColor
 	}
 }
 
 textures/hell/lava1move2sharprock02noshadow
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	   qer_editorimage		textures/hell/lava1move2sharprock02noshadow.tga
 	   noSelfShadow
 	    noshadows
@@ -1080,12 +1115,12 @@ textures/hell/lava1move2sharprock02noshadow
 
 	{
 		blend 		bumpmap
-		map		addnormals( textures/hell/lava1_local.tga, heightmap( textures/hell/lava1_h.tga, 9 ) )
+		map		textures/_baked_bump/lava1_local_9ccbc60c.png
 		translate	time * 0 , time * -0.1
 	}
 	{
-		blend		specularmap
-		map	      textures/hell/dirt02_s.tga
+		blend		rmaomap
+		map	      textures/hell/dirt02_rmao.png
 		vertexColor
 	}
 	{
@@ -1110,7 +1145,7 @@ textures/hell/lava1move2sharprock02noshadow
 	}
 	{
 		blend		bumpmap
-		map	addnormals( textures/hell/sharprock2_local.tga, heightmap( textures/hell/sharprock2_h.tga, 8 ) )
+		map	textures/_baked_bump/sharprock2_local_f6590393.png
 	}
 	{
 		blend		diffusemap
@@ -1118,14 +1153,15 @@ textures/hell/lava1move2sharprock02noshadow
 		inverseVertexColor
 	}
 	{
-		blend 		specularmap
-		map		textures/hell/sharprock2_s.tga
+		blend 		rmaomap
+		map		textures/hell/sharprock2_rmao.png
 		inverseVertexColor
 	}
 } 
 
 textures/hell/lava1move3sharprock02ns
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	   qer_editorimage		textures/hell/lava1move3sharprock02ns.tga
 	   noSelfShadow
 	    noshadows
@@ -1134,12 +1170,12 @@ textures/hell/lava1move3sharprock02ns
 
 	{
 		blend 		bumpmap
-		map		addnormals( textures/hell/lava1_local.tga, heightmap( textures/hell/lava1_h.tga, 9 ) )
+		map		textures/_baked_bump/lava1_local_9ccbc60c.png
 		translate	time * 0 , time * -0.03
 	}
 	{
-		blend		specularmap
-		map	      textures/hell/dirt02_s.tga
+		blend		rmaomap
+		map	      textures/hell/dirt02_rmao.png
 		vertexColor
 	}
 	{
@@ -1164,7 +1200,7 @@ textures/hell/lava1move3sharprock02ns
 	}
 	{
 		blend		bumpmap
-		map	addnormals( textures/hell/sharprock2_local.tga, heightmap( textures/hell/sharprock2_h.tga, 8 ) )
+		map	textures/_baked_bump/sharprock2_local_f6590393.png
 	}
 	{
 		blend		diffusemap
@@ -1172,14 +1208,15 @@ textures/hell/lava1move3sharprock02ns
 		inverseVertexColor
 	}
 	{
-		blend 		specularmap
-		map		textures/hell/sharprock2_s.tga
+		blend 		rmaomap
+		map		textures/hell/sharprock2_rmao.png
 		inverseVertexColor
 	}
 } 
 
 textures/hell/lava1movenoshadow
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/lava1movenoshadow.tga
 	 noSelfShadow
 	    noshadows
@@ -1191,12 +1228,12 @@ textures/hell/lava1movenoshadow
 	} 
 	{
 		blend 		bumpmap
-		map		addnormals( textures/hell/lava1_local.tga, heightmap( textures/hell/lava1_h.tga, 9 ) )
+		map		textures/_baked_bump/lava1_local_9ccbc60c.png
 		translate	time * 0 , time * -0.1
 	} 
 	{
-		blend 		specularmap
-		map		textures/hell/lava1_s.tga
+		blend 		rmaomap
+		map		textures/hell/lava1_rmao.png
 	}   
 	{
 		maskcolor
@@ -1251,6 +1288,7 @@ textures/hell/lava1movenoshadow
 
 textures/hell/dirt02sharprock02noshadow
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	   noSelfShadow
 	    noshadows
 	    stone
@@ -1258,7 +1296,7 @@ textures/hell/dirt02sharprock02noshadow
 
 	{
 		blend 		bumpmap
-		map		addnormals( textures/hell/dirt02_local.tga, heightmap( textures/hell/dirt02_h.tga, 8 ) )
+		map		textures/_baked_bump/dirt02_local_091b3c82.png
 	}
 	{
 		blend 		diffusemap
@@ -1266,13 +1304,13 @@ textures/hell/dirt02sharprock02noshadow
 		vertexColor
 	}
 	{
-		blend		specularmap
-		map	      textures/hell/dirt02_s.tga
+		blend		rmaomap
+		map	      textures/hell/dirt02_rmao.png
 		vertexColor
 	}
 	{
 		blend		bumpmap
-		map	addnormals( textures/hell/sharprock2_local.tga, heightmap( textures/hell/sharprock2_h.tga, 8 ) )
+		map	textures/_baked_bump/sharprock2_local_f6590393.png
 	}
 	{
 		blend		diffusemap
@@ -1280,45 +1318,48 @@ textures/hell/dirt02sharprock02noshadow
 		inverseVertexColor
 	}
 	{
-		blend 		specularmap
-		map		textures/hell/sharprock2_s.tga
+		blend 		rmaomap
+		map		textures/hell/sharprock2_rmao.png
 		inverseVertexColor
 	}
 } 
 
 textures/hell/dirt02noshadow
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	   noSelfShadow
 	    noshadows
 	    stone
 
 	qer_editorimage		textures/hell/dirt02.tga
 	    diffusemap		textures/hell/dirt02.tga
-		bumpmap		    addnormals( textures/hell/dirt02_local.tga, heightmap( textures/hell/dirt02_h.tga, 8 ) )
-		specularmap	    textures/hell/dirt02_s.tga
+		bumpmap		    textures/_baked_bump/dirt02_local_091b3c82.png
+		rmaomap	    textures/hell/dirt02_rmao.png
 }
 
 
 textures/hell/sharprock2noshadow
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	  noSelfShadow
 	    noshadows
 	    stone
 	qer_editorimage		textures/hell/sharprock2noshadow.tga
 	    diffusemap		textures/hell/sharprock2.tga
-		bumpmap		    addnormals( textures/hell/sharprock2_local.tga, heightmap( textures/hell/sharprock2_h.tga, 8 ) )
-		specularmap	    textures/hell/sharprock2_s.tga
+		bumpmap		    textures/_baked_bump/sharprock2_local_f6590393.png
+		rmaomap	    textures/hell/sharprock2_rmao.png
 }
 
 
 
 textures/hell/pentagram2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/pentagram2.tga
 	stone
 	    diffusemap		textures/hell/pentagram2.tga
-		bumpmap		    addnormals( textures/hell/pentagram2_local.tga, heightmap( textures/hell/pentagram2_h.tga, 8 ) )
-		specularmap	    textures/hell/pentagram2_s.tga
+		bumpmap		    textures/_baked_bump/pentagram2_local_b5b4aae0.png
+		rmaomap	    textures/hell/pentagram2_rmao.png
 		{
 				blend add
 				map     textures/hell/pentagramfx.tga
@@ -1359,12 +1400,13 @@ textures/hell/lava2
 
 textures/hell/lava1
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/lava1.tga
 	    diffusemap		textures/hell/lava1.tga
-		bumpmap		    addnormals( textures/hell/lava1_local.tga, heightmap( textures/hell/lava1_h.tga, 9 ) )
+		bumpmap		    textures/_baked_bump/lava1_local_9ccbc60c.png
 	{
-		blend 		specularmap
-		map		textures/hell/lava1_s.tga
+		blend 		rmaomap
+		map		textures/hell/lava1_rmao.png
 		translate	time * .02 , time * -0.05
 
 
@@ -1378,6 +1420,7 @@ textures/hell/lava1
 
 textures/hell/lava1move
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/lava1move.tga
 	deform particle lava1move    	
 	{
@@ -1387,12 +1430,12 @@ textures/hell/lava1move
 	} 
 	{
 		blend 		bumpmap
-		map		addnormals( textures/hell/lava1_local.tga, heightmap( textures/hell/lava1_h.tga, 9 ) )
+		map		textures/_baked_bump/lava1_local_9ccbc60c.png
 		translate	time * 0 , time * -0.1
 	} 
 	{
-		blend 		specularmap
-		map		textures/hell/lava1_s.tga
+		blend 		rmaomap
+		map		textures/hell/lava1_rmao.png
 	}   
 	{
 		blend add
@@ -1405,11 +1448,12 @@ textures/hell/lava1move
 
 textures/hell/dirt02
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/dirt02.tga
 	stone
 	    diffusemap		textures/hell/dirt02.tga
-		bumpmap		    addnormals( textures/hell/dirt02_local.tga, heightmap( textures/hell/dirt02_h.tga, 8 ) )
-		specularmap	    textures/hell/dirt02_s.tga
+		bumpmap		    textures/_baked_bump/dirt02_local_091b3c82.png
+		rmaomap	    textures/hell/dirt02_rmao.png
 }
 
 
@@ -1437,11 +1481,12 @@ textures/hell/qbrick1
 
 textures/hell/sharpbreakblend
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	stone
 	qer_editorimage textures/hell/sharpbreakblend.tga
 	{
 		blend 		bumpmap
-		map		addnormals( textures/hell/breakage1_local.tga, heightmap( textures/hell/breakage1_h.tga, 8 ) )
+		map		textures/_baked_bump/breakage1_local_56fccd22.png
 	}
 	{
 		blend 		diffusemap
@@ -1449,8 +1494,8 @@ textures/hell/sharpbreakblend
 		vertexColor
 	}
 	{
-		blend		specularmap
-		map	      textures/hell/breakage1_s.tga
+		blend		rmaomap
+		map	      textures/hell/breakage1_rmao.png
 		vertexColor
 	}
 	{
@@ -1472,6 +1517,7 @@ textures/hell/sharpbreakblend
 
 textures/hell/cracksharpblend
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/hell/cracksharpblend.tga
 	stone
 	{
@@ -1484,8 +1530,8 @@ textures/hell/cracksharpblend
 		vertexColor
 	}
 	{
-		blend		specularmap
-		map	      textures/hell/cracked1_s.tga
+		blend		rmaomap
+		map	      textures/hell/cracked1_rmao.png
 		vertexColor
 	}
 	{
@@ -1547,6 +1593,7 @@ textures/hell/breakageblend
 
 textures/hell/bloodsharpblend
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/bloodsharpblend.tga
 
 	{
@@ -1565,7 +1612,7 @@ textures/hell/bloodsharpblend
 	}
     {
 		blend		bumpmap
-		map	heightmap(textures/hell/blood_stream1_h.tga, 8 )
+		map	textures/_baked_bump/blood_stream1_h_local_55f8fdfb.png
 		translate	time * -.01 , time * -0.01
 	}
 		{
@@ -1575,8 +1622,8 @@ textures/hell/bloodsharpblend
 		inverseVertexColor
 	}
 	{
-		blend 		specularmap
-		map		textures/hell/blood_stream1_s.tga
+		blend 		rmaomap
+		map		textures/hell/blood_stream1_rmao.png
 		translate	time * .02 , time * -0.05
 		inverseVertexColor
 
@@ -1586,6 +1633,7 @@ textures/hell/bloodsharpblend
 
 textures/hell/bloodcrackblend
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/bloodsharpblend.tga
 
 	{
@@ -1598,8 +1646,8 @@ textures/hell/bloodcrackblend
 		vertexColor
 	}
 	{
-		blend		specularmap
-		map	      textures/hell/cracked1_s.tga
+		blend		rmaomap
+		map	      textures/hell/cracked1_rmao.png
 		vertexColor
 	}
 
@@ -1612,12 +1660,12 @@ textures/hell/bloodcrackblend
 	}
     {
 		blend		bumpmap
-		map	heightmap(textures/hell/blood_stream1_h.tga, 8 )
+		map	textures/_baked_bump/blood_stream1_h_local_55f8fdfb.png
 		translate	time * -.01 , time * -0.01
 	}
 	{
-		blend 		specularmap
-		map		textures/hell/blood_stream1_s.tga
+		blend 		rmaomap
+		map		textures/hell/blood_stream1_rmao.png
 		translate	time * .02 , time * -0.05
 		inverseVertexColor
 
@@ -1627,6 +1675,7 @@ textures/hell/bloodcrackblend
 
 textures/hell/blood_stream1
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/blood_stream1.tga
 	      
 	{
@@ -1636,12 +1685,12 @@ textures/hell/blood_stream1
 	}
     {
 		blend		bumpmap
-		map	heightmap(textures/hell/blood_stream1_h.tga, 8 )
+		map	textures/_baked_bump/blood_stream1_h_local_55f8fdfb.png
 		translate	time * -.01 , time * -0.01
 	}
 	{
-		blend 		specularmap
-		map		textures/hell/blood_stream1_s.tga
+		blend 		rmaomap
+		map		textures/hell/blood_stream1_rmao.png
 		translate	time * .02 , time * -0.05
 
 	}
@@ -1720,44 +1769,48 @@ renderbump  -size 2048 1024 -trace .2  -colorMap -aa 2 models/kenneth/tunnel_loc
 
 textures/hell/wood1
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	wood
 	qer_editorimage		textures/hell/wood1.tga
 	    diffusemap		textures/hell/wood1.tga
-		bumpmap		    addnormals( textures/hell/wood1_local.tga, heightmap( textures/hell/wood1_h.tga, 4 ) )
-		specularmap	    textures/hell/wood1_s.tga
+		bumpmap		    textures/_baked_bump/wood1_local_1e98482f.png
+		rmaomap	    textures/hell/wood1_rmao.png
 }
 
 
 
 textures/hell/breakage1
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 		noSelfShadow
 	qer_editorimage		textures/hell/breakage1.tga
 	    diffusemap		textures/hell/breakage1.tga
-		bumpmap		    addnormals( textures/hell/breakage1_local.tga, heightmap( textures/hell/breakage1_h.tga, 8 ) )
-		specularmap	    textures/hell/breakage1_s.tga
+		bumpmap		    textures/_baked_bump/breakage1_local_56fccd22.png
+		rmaomap	    textures/hell/breakage1_rmao.png
 }
 
 textures/hell/stone1nsf
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noselfshadow
 	noshadows
 	stone
 	qer_editorimage		textures/hell/stone1.tga
 
 	    diffusemap		textures/hell/stone1.tga
-		bumpmap		    addnormals( textures/hell/stone1_local.tga, heightmap( textures/hell/stone1_h.tga, 5 ) )
-		specularmap	    textures/hell/stone1_s.tga
+		bumpmap		    textures/_baked_bump/stone1_local_81414e87.png
+		rmaomap	    textures/hell/stone1_rmao.png
 }
 
 
 textures/hell/stone1
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/stone1.tga
 	stone
 	    diffusemap		textures/hell/stone1.tga
-		bumpmap		    addnormals( textures/hell/stone1_local.tga, heightmap( textures/hell/stone1_h.tga, 5 ) )
-		specularmap	    textures/hell/stone1_s.tga
+		bumpmap		    textures/_baked_bump/stone1_local_81414e87.png
+		rmaomap	    textures/hell/stone1_rmao.png
 }
 
 textures/hell/stone2
@@ -1804,10 +1857,11 @@ textures/hell/stone2fx
 
 textures/hell/cracked2lava
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/cracked2lava.tga
 	    diffusemap		textures/hell/cracked2lava.tga
-		bumpmap		    addnormals( textures/hell/cracked2b_local.tga, heightmap( textures/hell/cracked2_h.tga, 9 ) )
-		specularmap	    textures/hell/cracked2lava_s.tga
+		bumpmap		    textures/_baked_bump/cracked2b_local_d75c35ec.png
+		rmaomap	    textures/hell/cracked2lava_rmao.png
 	{
 		blend add
 		map textures/hell/cracked2fx.tga
@@ -1817,18 +1871,20 @@ textures/hell/cracked2lava
 
 textures/hell/cracked2
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	qer_editorimage		textures/hell/cracked2.tga
 	    diffusemap		textures/hell/cracked2.tga
-		bumpmap		    addnormals( textures/hell/cracked2b_local.tga, heightmap( textures/hell/cracked2_h.tga, 9 ) )
+		bumpmap		    textures/_baked_bump/cracked2b_local_d75c35ec.png
 		specularmap	    textures/hell/cracked2_s.tga
 }
 
 textures/hell/cracked1
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/cracked1.tga
 	    diffusemap		textures/hell/cracked1.tga
-		bumpmap		    addnormals( textures/hell/cracked1_local.tga, heightmap( textures/hell/cracked1_h.tga, 6 ) )
-		specularmap	    textures/hell/cracked1_s.tga
+		bumpmap		    textures/_baked_bump/cracked1_local_66e060e6.png
+		rmaomap	    textures/hell/cracked1_rmao.png
 }
 
 textures/hell/sharprock3
@@ -1846,12 +1902,13 @@ textures/hell/sharprock3
 
 textures/hell/sharprock2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	//noSelfShadow
 	stone
 	qer_editorimage		textures/hell/sharprock2.tga
 	    diffusemap		textures/hell/sharprock2.tga
-		bumpmap		    addnormals( textures/hell/sharprock2_local.tga, heightmap( textures/hell/sharprock2_h.tga, 8 ) )
-		specularmap	    textures/hell/sharprock2_s.tga
+		bumpmap		    textures/_baked_bump/sharprock2_local_f6590393.png
+		rmaomap	    textures/hell/sharprock2_rmao.png
 }
 
 
@@ -1880,11 +1937,12 @@ textures/hell/cbrick4
 
 textures/hell/cbrick3
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/cbrick3.tga
 	stone
 	    diffusemap		textures/hell/cbrick3.tga
-		bumpmap		    addnormals( textures/hell/cbrick3b_local.tga, heightmap( textures/hell/cbrick3_h.tga, 8 ) )
-		specularmap	    textures/hell/cbrick3_s.tga
+		bumpmap		    textures/_baked_bump/cbrick3b_local_92f450d3.png
+		rmaomap	    textures/hell/cbrick3_rmao.png
 }
 
 
@@ -1899,64 +1957,71 @@ textures/hell/cbrick1
 
 textures/hell/cbrick2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/cbrick2.tga
 	stone
 	    diffusemap		textures/hell/cbrick2.tga
-		bumpmap		    addnormals( textures/hell/cbrick2_local.tga, heightmap( textures/hell/breakage1_h.tga, 3 ) )
-		specularmap	    textures/hell/cbrick2_s.tga
+		bumpmap		    textures/_baked_bump/cbrick2_local_962d9cc4.png
+		rmaomap	    textures/hell/cbrick2_rmao.png
 }
 
 textures/hell/cbrick2b
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/cbrick2b.tga
 	stone
 	    diffusemap		textures/hell/cbrick2b.tga
-		bumpmap		    addnormals( textures/hell/cbrick2b_local.tga, heightmap( textures/hell/breakage1_h.tga, 3 ) )
-		specularmap	    textures/hell/cbrick2b_s.tga
+		bumpmap		    textures/_baked_bump/cbrick2b_local_932f2fbe.png
+		rmaomap	    textures/hell/cbrick2b_rmao.png
 }
 
 textures/hell/cbrick2c
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/cbrick2c.tga
 	stone
 	    diffusemap		textures/hell/cbrick2c.tga
-		bumpmap		    addnormals( textures/hell/cbrick2c_local.tga, heightmap( textures/hell/breakage1_h.tga, 3 ) )
-		specularmap	    textures/hell/cbrick2c_s.tga
+		bumpmap		    textures/_baked_bump/cbrick2c_local_59ec04cf.png
+		rmaomap	    textures/hell/cbrick2c_rmao.png
 }
 
 textures/hell/cbrick_id
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/cbrick_id_d.tga
 	stone
 	    diffusemap		textures/hell/cbrick_id_d.tga
-		bumpmap		    addnormals( textures/hell/cbrick_id_local.tga, heightmap( textures/hell/cbrick_id_h.tga, 5 ) )
-		specularmap	    textures/hell/cbrick_id_s.tga
+		bumpmap		    textures/_baked_bump/cbrick_id_local_ffcbfe8b.png
+		rmaomap	    textures/hell/cbrick_id_rmao.png
 }
 
 textures/hell/cbrick_rage
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/cbrick_rage_d.tga
 	stone
 	    diffusemap		textures/hell/cbrick_rage_d.tga
-		bumpmap		    addnormals( textures/hell/cbrick_id_local.tga, heightmap( textures/hell/cbrick_rage_h.tga, 5 ) )
-		specularmap	    textures/hell/cbrick_id_s.tga
+		bumpmap		    textures/_baked_bump/cbrick_id_local_d32bc01d.png
+		rmaomap	    textures/hell/cbrick_id_rmao.png
 }
 
 textures/hell/cbrick2c2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/cbrick2c.tga
 	stone
 	    diffusemap		textures/hell/cbrick2c.tga
-		bumpmap		    addnormals( textures/hell/cbrick2c_local.tga, heightmap( textures/hell/breakage1_h.tga, 3 ) )
-		specularmap	    textures/hell/cbrick2c_s.tga
+		bumpmap		    textures/_baked_bump/cbrick2c_local_59ec04cf.png
+		rmaomap	    textures/hell/cbrick2c_rmao.png
 }
 textures/hell/cbrick2c3
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/cbrick2c.tga
 	stone
 	    diffusemap		textures/hell/cbrick2c.tga
-		bumpmap		    addnormals( textures/hell/cbrick2c_local.tga, heightmap( textures/hell/breakage1_h.tga, 3 ) )
-		specularmap	    textures/hell/cbrick2c_s.tga
+		bumpmap		    textures/_baked_bump/cbrick2c_local_59ec04cf.png
+		rmaomap	    textures/hell/cbrick2c_rmao.png
 }
 
 textures/helltemp/afloor1b_f
@@ -2006,18 +2071,20 @@ textures/hell/spine01a
 
 textures/hell/askin_02d
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	qer_editorimage		textures/hell/askin_02d.tga
 	flesh
 	diffusemap		textures/hell/askin_d02d.tga
-        bumpmap                 heightmap( textures/hell/askin_b02d.tga, 5)
+        bumpmap                 textures/_baked_bump/askin_b02d_local_f9fc8faf.png
 }
 
 textures/hell/askin_02e
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	qer_editorimage		textures/hell/askin_02e.tga
 	flesh
 	diffusemap		textures/hell/askin_d02e.tga
-        bumpmap                 heightmap( textures/hell/askin_b02d.tga, 5)
+        bumpmap                 textures/_baked_bump/askin_b02d_local_f9fc8faf.png
 }
 
 
@@ -2043,6 +2110,7 @@ textures/hell/askin_03c
 
 textures/hell/askin_03e
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	qer_editorimage		textures/hell/askin_03e.tga
 	flesh
 	{       
@@ -2050,7 +2118,7 @@ textures/hell/askin_03e
 	 map	textures/hell/askin_d03e.tga
 	 alphaTest 0.5
 	}
-        bumpmap                 heightmap( textures/hell/askin_b02d.tga, 5 ) 
+        bumpmap                 textures/_baked_bump/askin_b02d_local_f9fc8faf.png 
 }
 
 textures/hell/askin_d06b
@@ -2111,72 +2179,81 @@ textures/hell/slime_d05h
 
 textures/hell/slime_dblood01
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	qer_editorimage		textures/hell/slime_dblood01.tga
 	diffusemap		textures/hell/slime_dblood01.tga
         specularmap	        textures/hell/slime_sblood01.tga
-        bumpmap                 addnormals( textures/hell/hellbubbles_local.tga  , heightmap( textures/hell/slime_bblood01.tga, 6))
+        bumpmap                 textures/_baked_bump/hellbubbles_local_fc01f51c.png
 }
 
 textures/hell/slime_dblood02
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/slime_dblood02.tga
 	diffusemap		textures/hell/slime_dblood02.tga
-        specularmap	        textures/hell/slime_sblood02.tga
-        bumpmap                 addnormals( textures/hell/hellbubbles_local.tga  , heightmap( textures/hell/slime_bblood01.tga, 6))
+        rmaomap	        textures/hell/slime_sblood02_rmao.png
+        bumpmap                 textures/_baked_bump/hellbubbles_local_fc01f51c.png
 }
 
 
 textures/hell/slime_dblood03
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/slime_dblood03.tga
 	diffusemap		textures/hell/slime_dblood03.tga
-        specularmap	        textures/hell/slime_sblood02.tga
-        bumpmap                 addnormals( textures/hell/hellbubbles_local.tga  , heightmap( textures/hell/slime_bblood01.tga, 6))
+        rmaomap	        textures/hell/slime_sblood02_rmao.png
+        bumpmap                 textures/_baked_bump/hellbubbles_local_fc01f51c.png
 }
 
 textures/hell/slime_dblood04
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/slime_dblood04.tga
 	diffusemap		textures/hell/slime_dblood04.tga
-        specularmap	        textures/hell/slime_sblood02.tga
-        bumpmap                 addnormals( textures/hell/hellbubbles_local.tga  , heightmap( textures/hell/slime_bblood01.tga, 6))
+        rmaomap	        textures/hell/slime_sblood02_rmao.png
+        bumpmap                 textures/_baked_bump/hellbubbles_local_fc01f51c.png
 }
 
 
 textures/hell/slime_dblood05
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/slime_dblood05.tga
 	diffusemap		textures/hell/slime_dblood05.tga
-        specularmap	        textures/hell/slime_sblood02.tga
-        bumpmap                 addnormals( textures/hell/hellbubbles_local.tga  , heightmap( textures/hell/slime_bblood01.tga, 6))
+        rmaomap	        textures/hell/slime_sblood02_rmao.png
+        bumpmap                 textures/_baked_bump/hellbubbles_local_fc01f51c.png
 }
 
 textures/hell/slime_dblood_wall01
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/hell/slime_dblood_wall01.tga
 	diffusemap		textures/hell/slime_dblood_wall01.tga
-        specularmap	        textures/hell/slime_sblood_wall01.tga
+        rmaomap	        textures/hell/slime_sblood_wall01_rmao.png
         bumpmap                 addnormals( textures/hell/hellbubbles_local.tga  , heightmap( textures/hell/slime_b05b.tga, 6))
 }
 
 textures/hell/slime_dblood_wall02
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/hell/slime_dblood_wall02.tga
 	diffusemap		textures/hell/slime_dblood_wall02.tga
-        specularmap	        textures/hell/slime_sblood_wall01.tga
+        rmaomap	        textures/hell/slime_sblood_wall01_rmao.png
         bumpmap                 addnormals( textures/hell/hellbubbles_local.tga  , heightmap( textures/hell/slime_b05b.tga, 6))
 }
 
 textures/hell/slime_dblood_wall03
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/hell/slime_dblood_wall03.tga
 	diffusemap			textures/hell/slime_dblood_wall03.tga
-    specularmap	        textures/hell/slime_sblood_wall01.tga
+    rmaomap	        textures/hell/slime_sblood_wall01_rmao.png
     bumpmap             addnormals( textures/hell/hellbubbles_local.tga  , heightmap( textures/hell/slime_b05b.tga, 6))
 }
 
 textures/hell/spectrum_symbol_letters_01
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/decals/symbol_letters_31d.tga
 	DECAL_MACRO
 	noShadows
@@ -2193,13 +2270,14 @@ textures/hell/spectrum_symbol_letters_01
 		blue	(fireballtable[ time * .2]) * parm2
 	}
 	{       
-      	blend	specularmap
-		map		textures/decals/symbol_letters_31d.tga
+      	blend	rmaomap
+		map		_defaultRmao
 	}
 }
 
 textures/hell/spectrum_symbol_letters_02
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/decals/symbol_letters_32d.tga
 	DECAL_MACRO
 	noShadows
@@ -2216,13 +2294,14 @@ textures/hell/spectrum_symbol_letters_02
 		blue	(fireballtable[ time * .2]) * parm2
 	}
 	{       
-      	blend	specularmap
-		map		textures/decals/symbol_letters_32d.tga
+      	blend	rmaomap
+		map		_defaultRmao
 	}
 }
 
 textures/hell/symbol_spawn_d01a
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/decals/symbol_spawn_d01a.tga
 	DECAL_MACRO
 	noShadows
@@ -2239,13 +2318,14 @@ textures/hell/symbol_spawn_d01a
 		blue	(fireballtable[ time * .2]) * parm2
 	}
 	{       
-      	blend	specularmap
-		map		textures/decals/symbol_spawn_d01a.tga
+      	blend	rmaomap
+		map		_defaultRmao
 	}
 }
 
 textures/hell/symbol_spawn_d02a
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/decals/symbol_spawn_d02a.tga
 	DECAL_MACRO
 	noShadows
@@ -2262,13 +2342,14 @@ textures/hell/symbol_spawn_d02a
 		blue	(fireballtable[ time * .2]) * parm2
 	}
 	{       
-      	blend	specularmap
-		map		textures/decals/symbol_spawn_d02a.tga
+      	blend	rmaomap
+		map		_defaultRmao
 	}
 }
 
 textures/hell/symbol_spawn_d03a
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/decals/symbol_spawn_d03a.tga
 	DECAL_MACRO
 	noShadows
@@ -2285,8 +2366,8 @@ textures/hell/symbol_spawn_d03a
 		blue	(fireballtable[ time * .2]) * parm2
 	}
 	{       
-      	blend	specularmap
-		map		textures/decals/symbol_spawn_d03a.tga
+      	blend	rmaomap
+		map		_defaultRmao
 	}
 }
 
@@ -2296,6 +2377,7 @@ textures/hell/symbol_spawn_d03a
 
 textures/hell/spectrum_symbol03
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/decals/symbol03.tga
 	DECAL_MACRO
 	noShadows
@@ -2312,13 +2394,14 @@ textures/hell/spectrum_symbol03
 		blue	(fireballtable[ time * .2]) * parm2
 	}
 	{       
-      	blend	specularmap
-		map		textures/decals/symbol03.tga
+      	blend	rmaomap
+		map		_defaultRmao
 	}
 }
 
 textures/hell/spectrum_symbol04
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/decals/symbol04.tga
 	DECAL_MACRO
 	noShadows
@@ -2335,8 +2418,8 @@ textures/hell/spectrum_symbol04
 		blue	(fireballtable[ time * .2]) * parm2
 	}
 	{       
-      	blend	specularmap
-		map		textures/decals/symbol04.tga
+      	blend	rmaomap
+		map		_defaultRmao
 	}
 }
 
@@ -2344,6 +2427,7 @@ textures/hell/spectrum_symbol04
 
 textures/hell/spectrum_symbol05
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/decals/symbol05.tga
 	DECAL_MACRO
 	noShadows
@@ -2360,8 +2444,8 @@ textures/hell/spectrum_symbol05
 		blue	(fireballtable[ time * .2]) * parm2
 	}
 	{       
-      	blend	specularmap
-		map		textures/decals/symbol05.tga
+      	blend	rmaomap
+		map		_defaultRmao
 	}
 }
 
@@ -2369,6 +2453,7 @@ textures/hell/spectrum_symbol05
 
 textures/hell/spectrum_symbol06
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/decals/symbol06.tga
 	DECAL_MACRO
 	noShadows
@@ -2385,8 +2470,8 @@ textures/hell/spectrum_symbol06
 		blue	(fireballtable[ time * .2]) * parm2
 	}
 	{       
-      	blend	specularmap
-		map		textures/decals/symbol06.tga
+      	blend	rmaomap
+		map		_defaultRmao
 	}
 }
 
@@ -2467,20 +2552,22 @@ textures/hell/hellflesh_d01edarker
 
 textures/hell/hellbones_d07a
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	qer_editorimage		textures/hell/hellbones_d07a.tga
 	stone
 	diffusemap		      textures/hell/hellbones_d07a.tga
       specularmap	            textures/hell/hellbones_s07a.tga
-      bumpmap                 heightmap( textures/hell/hellbones_d07bbump.tga, 8)  
+      bumpmap                 textures/_baked_bump/hellbones_d07bbump_local_313c6019.png  
 }
 
 textures/hell/hellbones_d07adarker
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	qer_editorimage		textures/hell/hellbones_d07adarker.tga
 	stone
 	diffusemap		      textures/hell/hellbones_d07adarker.tga
       specularmap	            textures/hell/hellbones_s07adarker.tga
-      bumpmap                  heightmap( textures/hell/hellbones_d07bbump.tga, 8)  
+      bumpmap                  textures/_baked_bump/hellbones_d07bbump_local_313c6019.png  
 }
 
 textures/hell/hellbones_d07b
@@ -2507,20 +2594,22 @@ textures/hell/hellbones_d07bchg1
 
 textures/hell/hellbones_d07c
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	qer_editorimage		textures/hell/hellbones_d07c.tga
 	stone
 	diffusemap		      textures/hell/hellbones_d07c.tga
       specularmap	            textures/hell/hellbones_s07c.tga
-      bumpmap                 heightmap( textures/hell/hellbones_d07bbump.tga, 8)  
+      bumpmap                 textures/_baked_bump/hellbones_d07bbump_local_313c6019.png  
 }
 
 textures/hell/hellbones_d07d
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	qer_editorimage		textures/hell/hellbones_d07d.tga
 	stone
 	diffusemap		      textures/hell/hellbones_d07d.tga
       specularmap	            textures/hell/hellbones_s07d.tga
-      bumpmap                  heightmap( textures/hell/hellbones_d07bbump.tga, 8)  
+      bumpmap                  textures/_baked_bump/hellbones_d07bbump_local_313c6019.png  
 }
 
 textures/hell/hellbones_d07dchg1
@@ -2535,11 +2624,12 @@ textures/hell/hellbones_d07dchg1
 
 textures/hell/hellbones_d07e
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	qer_editorimage		textures/hell/hellbones_d07e.tga
 	stone
 	diffusemap		      textures/hell/hellbones_d07e.tga
       specularmap	            textures/hell/hellbones_s07e.tga
-      bumpmap                  heightmap( textures/hell/hellbones_d07bbump.tga, 8)  
+      bumpmap                  textures/_baked_bump/hellbones_d07bbump_local_313c6019.png  
 }
 
 textures/hell/hellbones_d07echg1
@@ -2554,20 +2644,22 @@ textures/hell/hellbones_d07echg1
 
 textures/hell/hellbones_d07f
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	qer_editorimage		textures/hell/hellbones_d07f.tga
 	stone
 	diffusemap		      textures/hell/hellbones_d07f.tga
       specularmap	            textures/hell/hellbones_s07f.tga
-      bumpmap                  heightmap( textures/hell/hellbones_d07bbump.tga, 8)  
+      bumpmap                  textures/_baked_bump/hellbones_d07bbump_local_313c6019.png  
 }
 
 textures/hell/hellbones_d07g
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	qer_editorimage		textures/hell/hellbones_d07g.tga
 	stone
 	diffusemap		      textures/hell/hellbones_d07g.tga
       specularmap	            textures/hell/hellbones_s07g.tga
-      bumpmap                  heightmap( textures/hell/hellbones_d07bbump.tga, 8)  
+      bumpmap                  textures/_baked_bump/hellbones_d07bbump_local_313c6019.png  
 }
 
 textures/hell/hellbones_d07gchg1
@@ -2581,11 +2673,12 @@ textures/hell/hellbones_d07gchg1
 
 textures/hell/hellbones_d07j
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/hellbones_d07j.tga
 	stone
 	diffusemap		      textures/hell/hellbones_d07j.tga
-      specularmap	            textures/hell/hellbones_s07j.tga
-      bumpmap                 heightmap( textures/hell/hellbones_d07jbump.tga, 8)  
+      rmaomap	            textures/hell/hellbones_s07j_rmao.png
+      bumpmap                 textures/_baked_bump/hellbones_d07jbump_local_0fe5c045.png  
 }
 
 textures/hell/hellbones_d07jchg1
@@ -2601,11 +2694,12 @@ textures/hell/hellbones_d07jchg1
 
 textures/hell/hellbones_d07k
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/hellbones_d07k.tga
 	stone
 	diffusemap		      textures/hell/hellbones_d07k.tga
-      specularmap	            textures/hell/hellbones_s07k.tga
-      bumpmap                 heightmap( textures/hell/hellbones_d07bbump.tga, 8)  
+      rmaomap	            textures/hell/hellbones_s07k_rmao.png
+      bumpmap                 textures/_baked_bump/hellbones_d07bbump_local_313c6019.png  
 }
 
 textures/hell/hellbones_d07kchg1
@@ -2643,10 +2737,11 @@ textures/hell/hellbones_d09b
 
 textures/hell/a_hellmetal_d03
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/a_hellmetal_d03.tga
 	diffusemap		      textures/hell/a_hellmetal_d03.tga
-      specularmap	            textures/hell/a_hellmetal_s03.tga
-      bumpmap                 heightmap( textures/hell/a_hellmetal_b03.tga, 2) 
+      rmaomap	            textures/hell/a_hellmetal_s03_rmao.png
+      bumpmap                 textures/_baked_bump/a_hellmetal_b03_local_ce718675.png 
 }
 
 textures/hell/a_hellmetal_d03b
@@ -2684,18 +2779,20 @@ textures/hell/a_circles_d01b
 
 textures/hell/a_circles_d01c
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/hell/a_circles_d01c.tga
 	diffusemap		      textures/hell/a_circles_d01c.tga
-      specularmap	            textures/hell/a_circles_s01c.tga
+      rmaomap	            textures/hell/a_circles_s01c_rmao.png
       bumpmap                  textures/hell/a_circles_local01a.tga 
 }
 
 
 textures/hell/a_circles_d01d
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/hell/a_circles_d01d.tga
 	diffusemap		      textures/hell/a_circles_d01d.tga
-      specularmap	            textures/hell/a_circles_s01d.tga
+      rmaomap	            textures/hell/a_circles_s01d_rmao.png
       bumpmap                  textures/hell/a_circles_local01a.tga 
 }
 
@@ -2727,17 +2824,19 @@ textures/hell/a_circles_d04b
 
 textures/hell/a_circles_d04c
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/hell/a_circles_d04c.tga
 	diffusemap		      textures/hell/a_circles_d04c.tga
-      specularmap	            textures/hell/a_circles_s01c.tga
+      rmaomap	            textures/hell/a_circles_s01c_rmao.png
       bumpmap                  textures/hell/a_circles_local01a.tga 
 }
 
 textures/hell/a_circles_d04d
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage		textures/hell/a_circles_d04d.tga
 	diffusemap		      textures/hell/a_circles_d04d.tga
-      specularmap	            textures/hell/a_circles_s01d.tga
+      rmaomap	            textures/hell/a_circles_s01d_rmao.png
       bumpmap                  textures/hell/a_circles_local01a.tga 
 }
 
@@ -2760,31 +2859,34 @@ textures/hell/a_helldoor_d01d
 
 textures/hell/a_helldoor_d02d
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/a_helldoor_d02d.tga
 	stone
 	diffusemap		      textures/hell/a_helldoor_d02d.tga
-      bumpmap                 heightmap( textures/hell/a_helldoor_b01d.tga, 8) 
-      specularmap	            textures/hell/a_helldoor_s02d.tga
+      bumpmap                 textures/_baked_bump/a_helldoor_b01d_local_273f4f5b.png 
+      rmaomap	            textures/hell/a_helldoor_s02d_rmao.png
 
 }
 
 textures/hell/a_helldoor_d03d
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/a_helldoor_d03d.tga
 	stone
 	diffusemap		      textures/hell/a_helldoor_d03d.tga
-      bumpmap                 heightmap( textures/hell/a_helldoor_b01d.tga, 8) 
-      specularmap	            textures/hell/a_helldoor_s02d.tga
+      bumpmap                 textures/_baked_bump/a_helldoor_b01d_local_273f4f5b.png 
+      rmaomap	            textures/hell/a_helldoor_s02d_rmao.png
 
 }
 
 textures/hell/a_helldoor_d03e
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	qer_editorimage		textures/hell/a_helldoor_d03e.tga
 	stone
 	diffusemap		      textures/hell/a_helldoor_d03e.tga
-      bumpmap                 heightmap( textures/hell/a_helldoor_b01d.tga, 8) 
-      specularmap	            textures/hell/a_helldoor_s02d.tga
+      bumpmap                 textures/_baked_bump/a_helldoor_b01d_local_273f4f5b.png 
+      rmaomap	            textures/hell/a_helldoor_s02d_rmao.png
 
 }
 

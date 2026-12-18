@@ -1,22 +1,24 @@
 
 textures/base_wall/skpanel17a_d_trans
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/base_wall/skpanel17a_d.tga
 	bumpmap			textures/base_wall/skpanel17_local.tga
 	diffusemap		textures/base_wall/skpanel17a_d.tga
-	specularmap		textures/base_wall/skpanel17_s.tga
+	rmaomap		textures/base_wall/skpanel17_rmao.png
 	nonsolid
 }
 
 textures/washroom/btile01_trans
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage textures/washroom/btile01.tga
 	bumpmap 		textures/washroom/btile_local.tga
 	diffusemap		textures/washroom/btile_d.tga
 	nonsolid
 	{
-		blend		specularmap	
-		map			textures/washroom/btile_s.tga
+		blend		rmaomap	
+		map			textures/washroom/btile_rmao.png
 		scale		2, 2
 	}
 }	

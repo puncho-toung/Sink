@@ -1,5 +1,6 @@
 models/monsters/forgotten/forgotten
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
         noselfShadow
 		  //noShadows
 		clamp
@@ -25,11 +26,11 @@ models/monsters/forgotten/forgotten
      	}
 		{
  		  blend bumpmap
-          map  addnormals(models/monsters/forgotten/forgotten_local.tga, heightmap(models/monsters/forgotten/forgotten_h.tga, 2 ) )
+          map  textures/_baked_bump/forgotten_local_f7918f29.png
  		  
      	}
 		
-                  specularmap	models/monsters/forgotten/forgotten_s.tga
+                  rmaomap	models/monsters/forgotten/forgotten_rmao.png
 }
 
 models/monsters/forgotten/forgotten_fx

@@ -113,14 +113,15 @@ models/mapobjects/doors/techdr2lft_windowred
 */
 models/mapobjects/erebus/sewerpump
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump	-size 512 512 -aa 1   models/mapobjects/erebus/sewerpump_local.tga models/mapobjects/erebus/sewerpump_hi.lwo
 	{
 		name	"Stage 4"
 		map	models/mapobjects/erebus/sewerpump_d.tga
 		blend	diffusemap
 	}
-	specularmap	models/mapobjects/erebus/sewerpump_s.tga
-	bumpmap	addnormals(models/mapobjects/erebus/sewerpump_local.tga, heightmap(models/mapobjects/erebus/sewerpump_h.tga, 8 ) )
+	rmaomap	models/mapobjects/erebus/sewerpump_rmao.png
+	bumpmap	textures/_baked_bump/sewerpump_local_2a923b9f.png
 	{
 		name	"Stage 4"
 		map	models/mapobjects/erebus/sewerpump_l.tga

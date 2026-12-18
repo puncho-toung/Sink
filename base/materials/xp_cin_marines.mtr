@@ -28,15 +28,16 @@ models/wipes/orb03
 models/monsters/bet_skull/bet_skull
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 
    	 noselfShadow
 	noShadows
 	//twosided
 	clamp
 
-	bumpmap		addnormals(models/monsters/bet_skull/bet_skull_local.tga, heightmap(models/monsters/bet_skull/bet_skull_h.tga, 6 ) )
+	bumpmap		textures/_baked_bump/bet_skull_local_6f9ba3c5.png
 	diffusemap	    models/monsters/bet_skull/bet_skull.tga
-	 specularmap	models/monsters/bet_skull/bet_skull_s.tga
+	 rmaomap	models/monsters/bet_skull/bet_skull_rmao.png
 
 
 
@@ -44,6 +45,7 @@ models/monsters/bet_skull/bet_skull
 
 models/monsters/bet_skull/mal_rot
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	unsmoothedTangents
 	noselfshadow
 	noshadows
@@ -64,14 +66,15 @@ models/monsters/bet_skull/mal_rot
 		alphaTest 0.3 * (time + parm4 ) 
 	}
 	forceOverlays
-	bumpmap	addnormals(models/monsters/maledict/maledict_local.tga, heightmap( models/monsters/maledict/maledict_h.tga, 3 ) )
+	bumpmap	textures/_baked_bump/maledict_local_a608c52a.png
 	diffusemap models/monsters/maledict/maledict_d.tga
-	specularmap	models/monsters/maledict/maledict_s.tga
+	rmaomap	models/monsters/maledict/maledict_rmao.png
 }
 
 
 models/monsters/bet_skull/bet_rot
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	unsmoothedTangents
 	noselfshadow
 	noshadows
@@ -92,9 +95,9 @@ models/monsters/bet_skull/bet_rot
 		alphaTest 0.2 * (time + parm4)
 	}
 	forceOverlays
-	bumpmap	addnormals(models/monsters/maledict/mtongue_local.tga, heightmap( models/monsters/maledict/mtongue_h.tga, 3 ) )
+	bumpmap	textures/_baked_bump/mtongue_local_4335ab69.png
 	diffusemap models/monsters/maledict/mtongue.tga
-	specularmap	models/monsters/maledict/mtongue_s.tga
+	rmaomap	models/monsters/maledict/mtongue_rmao.png
 }
 
 
@@ -139,6 +142,7 @@ textures/particlesd3xp/newzot
 
 models\characters\player_character\body\rotbody
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	unsmoothedTangents
 	noselfshadow
 	flesh
@@ -160,11 +164,12 @@ models\characters\player_character\body\rotbody
 	forceOverlays
 	bumpmap	models/characters/player_character/body/body_local.tga
 	diffusemap models/characters/player_character/body/body2
-	specularmap	models/characters/player_character/body/body_s
+	rmaomap	models/characters/player_character/body/body_rmao.png
 }
 
 models\characters\player_character\helmet\rothelmet
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	unsmoothedTangents
 	noselfshadow
 	flesh
@@ -186,6 +191,6 @@ models\characters\player_character\helmet\rothelmet
 	forceOverlays
 	bumpmap	models\characters\player_character\helmet\cine_helmet_local.tga
 	diffusemap models\characters\player_character\helmet\cine_helmet
-	specularmap	models\characters\player_character\helmet\cine_helmet_s
+	rmaomap	models/characters/player_character/helmet/cine_helmet_rmao.png
 }
 

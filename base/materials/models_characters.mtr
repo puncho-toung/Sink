@@ -22,17 +22,19 @@ models/characters/player_character/head/n_playerhead
 
 models/characters/player_character/head/d3xp_playerhead
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noselfshadow
 //	noshadows
 	renderbump	-size 256 256 -aa 2 -colormap models/characters/player_character/head/d3xp_playerhead_local.tga models/characters/player_character/head/d3xp_playerhead_hi.lwo
 
 	diffusemap	models/characters/player_character/head/d3xp_playerhead_dpj.tga
 	bumpmap	        models/characters/player_character/head/d3xp_playerhead_local.tga
-	specularmap	models/characters/player_character/head/d3xp_playerhead_spj.tga
+	rmaomap	models/characters/player_character/head/d3xp_playerhead_spj_rmao.png
 }
 
 models/characters/player_character/head/d3xp_playerhead_burnin
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noselfshadow
 	noshadows
 	renderbump	-size 256 256 -aa 2 -colormap models/characters/player_character/head/d3xp_playerhead_local.tga models/characters/player_character/head/d3xp_playerhead_hi.lwo
@@ -71,7 +73,7 @@ models/characters/player_character/head/d3xp_playerhead_burnin
 	
 	diffusemap	models/characters/player_character/head/d3xp_playerhead_dpj.tga
 	bumpmap		models/characters/player_character/head/d3xp_playerhead_local.tga
-	specularmap	models/characters/player_character/head/d3xp_playerhead_spj.tga
+	rmaomap	models/characters/player_character/head/d3xp_playerhead_spj_rmao.png
 }
 
 /*
@@ -80,11 +82,12 @@ models/characters/player_character/head/d3xp_playerhead_burnin
 */
 models/characters/helmet1/helmet
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump	-size 256 256 -aa 2 -colormap models/characters/player_character/helmet/helmet_local.tga  models/characters/player_character/helmet/helmet_hi.lwo
 	unsmoothedTangents
 	qer_editorimage	models/characters/player_character/helmet/helmet2.tga
-	bumpmap	addnormals(models/characters/player_character/helmet/helmet_local.tga, heightmap(models/characters/player_character/helmet/helmet3_h.tga, 4 ) )
-	specularmap	models/characters/player_character/helmet/helmet3_s.tga
+	bumpmap	textures/_baked_bump/helmet_local_f051300c.png
+	rmaomap	models/characters/player_character/helmet/helmet3_rmao.png
 	{
 		name	"Stage 4"
 		map	models/characters/player_character/helmet/helmet3_l.tga
@@ -104,12 +107,13 @@ models/characters/helmet1/helmet
 */
 models/characters/player_character/helmet/cine_helmet
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow
 	renderbump	-size 256 256 -aa 2 -colormap models/characters/player_character/helmet/cine_helmet_local.tga  models/characters/player_character/helmet/cine_helmet_hi.lwo
 	unsmoothedTangents
-	bumpmap	addnormals(models/characters/player_character/helmet/cine_helmet_local.tga, heightmap(models/characters/player_character/helmet/cine_helmet_h.tga, 2 ) )
+	bumpmap	textures/_baked_bump/cine_helmet_local_f11c9e03.png
 	diffusemap	models/characters/player_character/helmet/cine_helmet_d.tga
-	specularmap	models/characters/player_character/helmet/cine_helmet_s.tga
+	rmaomap	models/characters/player_character/helmet/cine_helmet_rmao.png
 }
 
 /*
@@ -118,6 +122,7 @@ models/characters/player_character/helmet/cine_helmet
 */
 models/characters/player_character/body/body2
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow	
 	renderbump	-size 512 512 -aa 2 -colormap models/characters/player_character/body/body_local.tga  models/characters/body/body_hi.lwo
 	unsmoothedTangents	
@@ -125,11 +130,12 @@ models/characters/player_character/body/body2
 
 	diffusemap	models/characters/player_character/body/body2.tga
 	bumpmap	models/characters/player_character/body/body_codpiecefix_local.tga
-	specularmap	models/characters/player_character/body/body_s.tga
+	rmaomap	models/characters/player_character/body/body_rmao.png
 }
 
 models/characters/player_character/body/body2_burnin
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noSelfShadow	
 	renderbump	-size 512 512 -aa 2 -colormap models/characters/player_character/body/body_local.tga  models/characters/body/body_hi.lwo
 	unsmoothedTangents	
@@ -168,11 +174,12 @@ models/characters/player_character/body/body2_burnin
 	
 	diffusemap	models/characters/player_character/body/body2.tga
 	bumpmap	models/characters/player_character/body/body_codpiecefix_local.tga
-	specularmap	models/characters/player_character/body/body_s.tga
+	rmaomap	models/characters/player_character/body/body_rmao.png
 }
 
 models/characters/player/d3xp_arm2_burnin
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noselfShadow
 	noShadows
 	clamp
@@ -213,9 +220,9 @@ models/characters/player/d3xp_arm2_burnin
 	diffusemap	models/characters/player/arm2.tga
 	{
 		blend bumpmap
-		map  addnormals(models/characters/player/arm2_local.tga, heightmap(models/characters/player/arm2_h.tga, 3 ) )
+		map  textures/_baked_bump/arm2_local_4f03dafa.png
 	}
-	specularmap	models/characters/player/arm2_s.tga
+	rmaomap	models/characters/player/arm2_rmao.png
 }
 
 /*
@@ -224,11 +231,12 @@ models/characters/player/d3xp_arm2_burnin
 */
 models/characters/body/belt
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	twoSided
         noselfshadow
 	renderbump	-size 512 512 -aa 2 -colormap models/characters/player_character/body/belt_local.tga  models/characters/body/belt_hi.lwo
-	bumpmap	addnormals(models/characters/player_character/body/belt_local.tga, heightmap(models/characters/player_character/body/belt_h.tga, 8 ) )
-	specularmap	models/characters/player_character/body/belt_s.tga
+	bumpmap	textures/_baked_bump/belt_local_c5906f5c.png
+	rmaomap	models/characters/player_character/body/belt_rmao.png
 	{
 		name	"Stage 3"
 		map	models/characters/player_character/body/belt2.tga
@@ -239,29 +247,32 @@ models/characters/body/belt
 
 models/characters/mcneil/head_d
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump	-size 256 256 -aa 2 -colormap models/characters/mcneil/head_local.tga  models/characters/mcneil/em_head_hi.lwo
 	noselfshadow
 
 	diffusemap	models/characters/mcneil/head_d.tga
-	bumpmap	addnormals(models/characters/mcneil/head_local.tga, heightmap(models/characters/mcneil/head_h.tga, 4 ) )
-	specularmap	models/characters/mcneil/head_s.tga
+	bumpmap	textures/_baked_bump/head_local_7f898fc5.png
+	rmaomap	models/characters/mcneil/head_rmao.png
 }
 
 
 models/characters/mcneil/body_d
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump	-size 512 512 -aa 2 -colormap models/characters/mcneil/body_local.tga  models/characters/mcneil/em_body_hi.lwo
 	noselfshadow
 	unsmoothedTangents
 
 	diffusemap	models/characters/mcneil/body_d.tga
-	bumpmap	addnormals(models/characters/mcneil/body_local.tga, heightmap(models/characters/mcneil/body_h.tga, 4 ) )
-	specularmap	models/characters/mcneil/body_s.tga
+	bumpmap	textures/_baked_bump/body_local_065a0bae.png
+	rmaomap	models/characters/mcneil/body_rmao.png
 }
 
 
 models/characters/mcneil/glasses_d
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	renderbump	-size 256 128 -aa 2 -colormap models/characters/mcneil/glasses_local.tga  models/characters/mcneil/em_glasses_hi.lwo
 	noselfshadow
 	unsmoothedTangents
@@ -277,8 +288,8 @@ models/characters/mcneil/glasses_d
 		map    models/characters/mcneil/glasses_local.tga
 	}
 	{
-		blend specularmap 
-		map    models/characters/mcneil/glasses_s.tga
+		blend rmaomap 
+		map    models/characters/mcneil/glasses_rmao.png
 	}
 }
 
@@ -359,12 +370,13 @@ models/characters/scientist/head01/glasses
 */
 models/characters/player_character/helmet/cine_helmet_beatup
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow	
 	renderbump	-size 256 256 -aa 2 -colormap models/characters/player_character/helmet/cine_helmet_local.tga  models/characters/player_character/helmet/cine_helmet_hi.lwo
 	unsmoothedTangents	
-	bumpmap	addnormals(models/characters/player_character/helmet/cine_helmet_local.tga, heightmap(models/characters/player_character/helmet/cine_helmet_beatup_h.tga, 2 ) )
+	bumpmap	textures/_baked_bump/cine_helmet_local_09b1b7d1.png
 	diffusemap	models/characters/player_character/helmet/cine_helmet_beatup_d.tga
-	specularmap	models/characters/player_character/helmet/cine_helmet_beatup_s.tga
+	rmaomap	models/characters/player_character/helmet/cine_helmet_beatup_rmao.png
 }
 
 
@@ -374,11 +386,12 @@ models/characters/player_character/helmet/cine_helmet_beatup
 */
 models/characters/player_character/body/body_beatup
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	noSelfShadow	
 	renderbump	-size 512 512 -aa 2 -colormap models/characters/player_character/body/body_local.tga  models/characters/body/body_hi.lwo
 	unsmoothedTangents	
 	qer_editorimage	models/characters/player_character/body/body2.tga
 	diffusemap	models/characters/player_character/body/body_beatup.tga
-	bumpmap	addnormals(models/characters/player_character/body/body_local.tga, heightmap(models/characters/player_character/body/body_beatup_h.tga, 2 ) )
-	specularmap	models/characters/player_character/body/body_beatup_s.tga
+	bumpmap	textures/_baked_bump/body_local_b47d4de9.png
+	rmaomap	models/characters/player_character/body/body_beatup_rmao.png
 }

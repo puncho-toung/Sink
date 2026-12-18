@@ -6,14 +6,15 @@
 */
 models/monsters/hunter_invul/invun_shell
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	translucent
 	nonsolid
 	noSelfShadow
 	deform particle inv_electro
 	renderbump	-size 512 1024 -aa 2 -colormap models/monsters/hunter_invul/invun_shell_local.tga models/monsters/hunter_invul/invun_shell_hi2.lwo
 	diffusemap	models/monsters/hunter_invul/invun_shell.tga
-	bumpmap	addnormals(models/monsters/hunter_invul/invun_shell_local.tga, heightmap(models/monsters/hunter_invul/invun_shell_h.tga, 4 ) )
-	specularmap	models/monsters/hunter_invul/invun_shell_s.tga
+	bumpmap	textures/_baked_bump/invun_shell_local_5650af1a.png
+	rmaomap	models/monsters/hunter_invul/invun_shell_rmao.png
 }
 
 
@@ -42,6 +43,7 @@ models/monsters/hunter_invul/invul_1_new2
 
 models/monsters/hunter_invul/invun_shell_summon
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	translucent
 	nonsolid
 	noSelfShadow
@@ -65,20 +67,21 @@ models/monsters/hunter_invul/invun_shell_summon
 		alphaTest 1.0-(0.05 + 0.3 * (time + parm4))
 	}
 */
-	bumpmap	addnormals(models/monsters/hunter_invul/invun_shell_local.tga, heightmap(models/monsters/hunter_invul/invun_shell_h.tga, 4 ) )
-	specularmap	models/monsters/hunter_invul/invun_shell_s.tga
+	bumpmap	textures/_baked_bump/invun_shell_local_5650af1a.png
+	rmaomap	models/monsters/hunter_invul/invun_shell_rmao.png
 }
 
 models/monsters/hunter_invul/invun_shell_shutdown
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	translucent
 	nonsolid
 	noSelfShadow
 	deform particle inv_electro
 	renderbump	-size 512 1024 -aa 2 -colormap models/monsters/hunter_invul/invun_shell_local.tga models/monsters/hunter_invul/invun_shell_hi2.lwo
 	diffusemap	models/monsters/hunter_invul/invun_shell.tga
-	bumpmap	addnormals(models/monsters/hunter_invul/invun_shell_local.tga, heightmap(models/monsters/hunter_invul/invun_shell_h.tga, 4 ) )
-	specularmap	models/monsters/hunter_invul/invun_shell_s.tga
+	bumpmap	textures/_baked_bump/invun_shell_local_5650af1a.png
+	rmaomap	models/monsters/hunter_invul/invun_shell_rmao.png
 
 /*	{
 		// make a burned away alpha test for the normal skin
@@ -251,13 +254,14 @@ textures/sfx/inv_lightning2d
 
 models/monsters/hunter_invul/pjinvul_1
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	renderbump		-size 1024 1024 -aa 2  -colorMap textures/pat/invul_1_new.tga textures/pat/invul_half_hi_z.lwo
 	noselfShadow
 	flesh
 	unsmoothedTangents
-	bumpmap	addnormals(models/monsters/hunter_invul/pjinvul_1_local.tga, heightmap(models/monsters/hunter_invul/pjinvul_1_h, 4 ) )
+	bumpmap	textures/_baked_bump/pjinvul_1_local_450a6b71.png
 	diffusemap		models/monsters/hunter_invul/pjinvul_1_d
-	specularmap		models/monsters/hunter_invul/pjinvul_1_s
+	rmaomap		models/monsters/hunter_invul/pjinvul_1_rmao.png
 	{
 		maskcolor
 		map makealpha(models/monsters/hunter_invul/pjinvul_1_glow.tga)
@@ -276,14 +280,15 @@ models/monsters/hunter_invul/pjinvul_1
 
 models/monsters/hunter_invul/pjinvul_2
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	deform particle inv_electro2
 	renderbump		-size 1024 1024 -aa 2  -colorMap textures/pat/invul_1_new.tga textures/pat/invul_half_hi_z.lwo
 	noselfShadow
 	flesh
 	unsmoothedTangents
-	bumpmap	addnormals(models/monsters/hunter_invul/pjinvul_1_local.tga, heightmap(models/monsters/hunter_invul/pjinvul_1_h, 4 ) )
+	bumpmap	textures/_baked_bump/pjinvul_1_local_450a6b71.png
 	diffusemap		models/monsters/hunter_invul/pjinvul_1_d
-	specularmap		models/monsters/hunter_invul/pjinvul_1_s
+	rmaomap		models/monsters/hunter_invul/pjinvul_1_rmao.png
 	{
 		maskcolor
 		map makealpha(models/monsters/hunter_invul/pjinvul_1_glow.tga)
@@ -302,6 +307,7 @@ models/monsters/hunter_invul/pjinvul_2
 
 models/monsters/hunter_invul/pjinvul_2_burn
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	deform particle inv_electro2
 	renderbump		-size 1024 1024 -aa 2  -colorMap textures/pat/invul_1_new.tga textures/pat/invul_half_hi_z.lwo
 	noselfShadow
@@ -329,9 +335,9 @@ models/monsters/hunter_invul/pjinvul_2_burn
 		alphaTest 0.3 * (time - parm7)
 	}
 
-	bumpmap	addnormals(models/monsters/hunter_invul/pjinvul_1_local.tga, heightmap(models/monsters/hunter_invul/pjinvul_1_h, 4 ) )
+	bumpmap	textures/_baked_bump/pjinvul_1_local_450a6b71.png
 	diffusemap		models/monsters/hunter_invul/pjinvul_1_d
-	specularmap		models/monsters/hunter_invul/pjinvul_1_s
+	rmaomap		models/monsters/hunter_invul/pjinvul_1_rmao.png
 	{
 		maskcolor
 		map makealpha(models/monsters/hunter_invul/pjinvul_1_glow.tga)
@@ -350,14 +356,15 @@ models/monsters/hunter_invul/pjinvul_2_burn
 
 models/monsters/hunter_invul/pjinvul_2_metal
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	deform particle inv_electro2
 	renderbump		-size 1024 1024 -aa 2  -colorMap textures/pat/invul_1_new.tga textures/pat/invul_half_hi_z.lwo
 	noselfShadow
 	metal
 	unsmoothedTangents
-	bumpmap	addnormals(models/monsters/hunter_invul/pjinvul_1_local.tga, heightmap(models/monsters/hunter_invul/pjinvul_1_h, 4 ) )
+	bumpmap	textures/_baked_bump/pjinvul_1_local_450a6b71.png
 	diffusemap		models/monsters/hunter_invul/pjinvul_1_d
-	specularmap		models/monsters/hunter_invul/pjinvul_1_s
+	rmaomap		models/monsters/hunter_invul/pjinvul_1_rmao.png
 	{
 		maskcolor
 		map makealpha(models/monsters/hunter_invul/pjinvul_1_glow.tga)

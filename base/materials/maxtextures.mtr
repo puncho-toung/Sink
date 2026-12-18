@@ -8,6 +8,7 @@ textures/decals/pressurepanel_ed
 //used on 3_bulb_light 1 of 4
 
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
  	noShadows
 	//polygonOffset
 	nonsolid
@@ -17,8 +18,8 @@ textures/decals/pressurepanel_ed
 	 map	textures/decals/pressurepanel_d.tga
 	 alphaTest 0.5
 	}
-	specularmap	textures/decals/pressurepanel_s.tga
- 	bumpmap		addnormals( textures/decals/pressurepanel_local.tga  , heightmap( textures/decals/pressurepanel_h.tga, 6 ) )
+	rmaomap	textures/decals/pressurepanel_rmao.png
+ 	bumpmap		textures/_baked_bump/pressurepanel_local_e47a1236.png
        
 
 }
@@ -36,12 +37,13 @@ textures/base_door/cold_door_ed
 
 textures/base_light/bulb_ed
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	noshadows
 	
 //used on 3_bulb_light 3 of 4
 
 	diffusemap	textures/base_light/bulb_d.tga
-	specularmap	textures/base_light/bulb_s.tga
+	rmaomap	textures/base_light/bulb_rmao.png
         bumpmap	        textures/base_light/bulb_local.tga
 	{
 		blend gl_one,gl_one
@@ -80,9 +82,10 @@ textures/base_trim/strip1a_ed
 //used on sq_light 1 of 1
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	bumpmap			models/seneca/textures/strip1a_local.tga
 	diffusemap			models/seneca/textures/strip1a_d.tga
-	specularmap			models/seneca/textures/strip1a_s.tga
+	rmaomap			models/seneca/textures/strip1a_rmao.png
 }
 
 
@@ -93,24 +96,27 @@ textures/base_trim/strip1a_ed
 
 textures/base_trim/rustrim_ed
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	diffusemap	textures/base_trim/rustrim_d.tga
-	specularmap	textures/base_trim/rustrim_s.tga
-        bumpmap		addnormals( textures/base_trim/rustrim_local.tga  , heightmap( textures/base_trim/rustrim_b.tga, 4 ) )
+	rmaomap	textures/base_trim/rustrim_rmao.png
+        bumpmap		textures/_baked_bump/rustrim_local_4e165277.png
         
 }
 
 textures/base_trim/bluetex3k2_ed
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	bumpmap		textures/base_trim/bluetex3k2_local.tga
 	diffusemap		textures/base_trim/bluetex3k2_d.tga
-	specularmap		textures/base_trim/bluetex3k2_s.tga
+	rmaomap		textures/base_trim/bluetex3k2_rmao.png
 }
 
 textures/base_light/trimlight_ed
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 
 	diffusemap	textures/base_light/trimlight_d.tga
-	specularmap	textures/base_light/trimlight_s.tga
+	rmaomap	textures/base_light/trimlight_rmao.png
         bumpmap	        textures/base_light/trimlight_local.tga
 	{
 		blend gl_one,gl_one
@@ -122,25 +128,28 @@ textures/base_light/trimlight_ed
 
 textures/base_light/trimlightrim_d
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 
 	diffusemap	textures/base_light/trimlightrim_d.tga
-	specularmap	textures/base_light/trimlightrim_s.tga
+	rmaomap	textures/base_light/trimlightrim_rmao.png
         bumpmap	        textures/base_light/trimlightrim_local.tga
 
 }
 
 textures/base_trim/yelhaz2_ed
 {
+	// convert_legacy_spec_to_rmao: bump-v2
 	qer_editorimage	textures/base_trim/yelhaz2dif.tga
 	diffusemap 		textures/base_trim/yelhaz2dif.tga
-	bumpmap		heightmap (textures/base_trim/yelhaz2bmp, 6)
+	bumpmap		textures/_baked_bump/yelhaz2bmp_local_f56ef0fa.png
 }
 
 textures/base_floor/floorvent02_ed
 {
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
 	diffusemap	textures/base_floor/floorvent02_d.tga
-	specularmap	textures/morgue/floorvent01_s.tga
-       	bumpmap		addnormals(  textures/morgue/floorvent01_local.tga, heightmap(  textures/morgue/floorvent01_h.tga, 3 ) )
+	rmaomap	textures/morgue/floorvent01_rmao.png
+       	bumpmap		textures/_baked_bump/floorvent01_local_144c7464.png
 }
 
 //***************************************************************************
@@ -150,6 +159,7 @@ textures/base_floor/floorvent02_ed
 textures/decals/sprinklercap_ed
 
 {
+	// convert_legacy_spec_to_rmao: spec-v2
  	noShadows
 	//polygonOffset
 	nonsolid
@@ -159,7 +169,7 @@ textures/decals/sprinklercap_ed
 		 map	textures/decals/sprinklercap_d.tga
 	     alphaTest 0.5
 	}
-	specularmap	textures/decals/sprinklercap_s.tga
+	rmaomap	textures/decals/sprinklercap_rmao.png
 	bumpmap 	textures/decals/sprinklercap_local.tga
        
 
@@ -188,9 +198,10 @@ textures/lab/labwall1d_ed
 
 textures/architecture/offtrim01_ed
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	diffusemap		textures/architecture/offtrim01_d.tga
 	bumpmap heightmap (textures/architecture/offtrim01_b.tga, 4)
-	specularmap		textures/ktest/concretetest_s.tga
+	rmaomap		textures/ktest/concretetest_rmao.png
 }
 
 textures/seneca/shinymonitor1_ed
@@ -211,10 +222,11 @@ textures/seneca/shinymonitor1_ed
 
 textures/architecture/testdoor
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage	textures/architecture/testdoor.tga
 
 	bumpmap		addnormals( textures/architecture/timedoorbump_local.tga , heightmap( textures/architecture/doortest_b, 10 ) )
 	diffusemap		textures/architecture/offtrim01_d.tga
-	specularmap		textures/ktest/concretetest_s.tga
+	rmaomap		textures/ktest/concretetest_rmao.png
 	
 }

@@ -153,10 +153,11 @@ textures/lab/labwall1c2
 
 textures/lab/labwall1c3
 {
+	// convert_legacy_spec_to_rmao: spec-v2
 	qer_editorimage 	textures/lab/labwall1c3.tga
 	bumpmap 		models/seneca/labtex/labwall1c_local.tga
 	diffusemap		models/seneca/labtex/labwall1c_d3.tga
-	specularmap		models/seneca/labtex/labwall1c_s3.tga
+	rmaomap		models/seneca/labtex/labwall1c_s3_rmao.png
 }	
 
 textures/lab/labwall1c4
@@ -397,19 +398,23 @@ textures/lab/whitedoor1_ed
 }
 
 textures/lab/vent1_d
-{	
+{
+	// convert_legacy_spec_to_rmao: bump-v2, spec-v2
+	
 	qer_editorimage 	textures/lab/vent1_d1.tga
-	bumpmap 		heightmap	(textures/lab/vent1_bmp.tga, 10)
+	bumpmap 		textures/_baked_bump/vent1_bmp_local_86a34242.png
 	diffusemap	 	textures/lab/vent1_d1.tga
-	specularmap		textures/lab/vent1_d1.tga
+	rmaomap		textures/lab/vent1_d1_rmao.png
 }
 
 textures/lab/vent1b_d
-{	
+{
+	// convert_legacy_spec_to_rmao: spec-v2
+	
 	qer_editorimage 	textures/lab/vent1b_d.tga
 	bumpmap 		heightmap	(textures/lab/vent1b_bmp.tga, 10)
 	diffusemap	 	textures/lab/vent1_d1.tga
-	specularmap		textures/lab/vent1_d1.tga
+	rmaomap		textures/lab/vent1_d1_rmao.png
 }
 
 textures/lab/whitegrate1_ed
@@ -437,9 +442,11 @@ textures/lab/outlet1_ed
 }
 
 textures/lab/noteboard1_d
-{	
+{
+	// convert_legacy_spec_to_rmao: bump-v2
+	
 	qer_editorimage 	textures/lab/noteboard1_d.tga
-	bumpmap 		heightmap	(textures/lab/noteboard1_bmp.tga, 10)
+	bumpmap 		textures/_baked_bump/noteboard1_bmp_local_b47a8417.png
 	diffusemap	 	textures/lab/noteboard1_d.tga
 }
 
@@ -466,11 +473,13 @@ textures/lab/whitediv_d
 }
 
 textures/lab/whiteroof_d
-{	
+{
+	// convert_legacy_spec_to_rmao: bump-v2
+	
 	emissive		2
 	emissiveMask none
 	qer_editorimage 	textures/lab/whiteroof_d.tga
-	bumpmap 		heightmap ( textures/lab/whiteroof_bmp.tga, 25)
+	bumpmap 		textures/_baked_bump/whiteroof_bmp_local_85678a8d.png
 	diffusemap	 	textures/lab/whiteroof_d.tga
 	{	
 		blend gl_one,gl_one
@@ -479,9 +488,11 @@ textures/lab/whiteroof_d
 }
 
 textures/lab/whiteroof2_d
-{	
+{
+	// convert_legacy_spec_to_rmao: bump-v2
+	
 	qer_editorimage 	textures/lab/whiteroof2_d.tga
-	bumpmap 		heightmap ( textures/lab/whiteroof2_bmp.tga, 25)
+	bumpmap 		textures/_baked_bump/whiteroof2_bmp_local_4649f28b.png
 	diffusemap	 	textures/lab/whiteroof2_d.tga
 }
 
