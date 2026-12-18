@@ -700,7 +700,81 @@ idRenderModel* idRenderModelManagerLocal::GetModel( const char* _modelName, bool
 		return -1;
 	};
 
-	const int cachedIdx = findCachedIndex();
+	// the per-level entry that says which glTF file, if any, is drawn in place of a model of a replaceable format
+	auto redirectIndex = [&]() -> int
+	{
+		ensureExtension();
+		if( r_preferGltf.IsModified() )
+		{
+			gltfRedirectCache.Clear();
+			gltfRedirectHash.Free();
+			r_preferGltf.ClearModified();
+		}
+
+		const int rKey = gltfRedirectHash.GenerateKey( canonical, false );
+		int rIdx = -1;
+		for( int i = gltfRedirectHash.First( rKey ); i != -1; i = gltfRedirectHash.Next( i ) )
+		{
+			if( gltfRedirectCache[i].requestedName.Icmp( canonical ) == 0 )
+			{
+				rIdx = i;
+				break;
+			}
+		}
+
+		if( rIdx == -1 )
+		{
+			gltfRedirectEntry_t entry;
+			entry.requestedName = canonical;
+
+			idStrStatic< MAX_OSPATH > stem = canonical;
+			stem.StripFileExtension();
+
+			const char* candExts[4] = { GLTF_GLB_EXT, GLTF_EXT, GLTF_GLB_EXT, GLTF_EXT };
+			idStrStatic< MAX_OSPATH > cand;
+			resolvedFile_t resolved;
+			for( int c = 0; c < 4; c++ )
+			{
+				switch( c )
+				{
+					case 0: cand.Format( "%s.%s.%s", stem.c_str(), extension.c_str(), GLTF_GLB_EXT ); break;
+					case 1: cand.Format( "%s.%s.%s", stem.c_str(), extension.c_str(), GLTF_EXT ); break;
+					case 2: cand.Format( "%s.%s", stem.c_str(), GLTF_GLB_EXT ); break;
+					default: cand.Format( "%s.%s", stem.c_str(), GLTF_EXT ); break;
+				}
+				if( fileSystem->LocateFile( cand.c_str(), resolved, FSFLAG_SEARCH_DIRS ) )
+				{
+					entry.resolvedSource = cand.c_str();
+					entry.resolvedExt = candExts[c];
+					break;
+				}
+			}
+
+			rIdx = gltfRedirectCache.Append( entry );
+			gltfRedirectHash.Add( rKey, rIdx );
+		}
+		return rIdx;
+	};
+
+	int cachedIdx = findCachedIndex();
+	if( cachedIdx != -1 && allowGltfRedirect && !isGLTF && !models[cachedIdx]->IsLoaded() )
+	{
+		ensureExtension();
+		if( R_IsGltfReplaceableExtension( extension ) && extension.Icmp( MD5_MESH_EXT ) != 0 )
+		{
+			// purged for this level: the glTF file may have come or gone since the last one. The old model is retired, not deleted, and
+			// its name goes to a new one. An .md5mesh keeps its model, which the modelDefs hold by pointer
+			const idStr replacement = r_preferGltf.GetBool() ? gltfRedirectCache[ redirectIndex() ].resolvedSource : idStr();
+			const idStr used = ( gltfPtrs[cachedIdx] != NULL ) ? gltfPtrs[cachedIdx]->GetResolvedGltfSource() : idStr();
+			if( replacement.Icmp( used ) != 0 )
+			{
+				hash.Remove( hash.GenerateKey( modelLookupKeys[cachedIdx], false ), cachedIdx );
+				modelLookupKeys[cachedIdx] += "?replaced";
+				hash.Add( hash.GenerateKey( modelLookupKeys[cachedIdx], false ), cachedIdx );
+				cachedIdx = -1;
+			}
+		}
+	}
 	if( cachedIdx != -1 )
 	{
 		idRenderModel* model = models[cachedIdx];
@@ -802,56 +876,7 @@ idRenderModel* idRenderModelManagerLocal::GetModel( const char* _modelName, bool
 	idStrStatic< MAX_OSPATH > resolvedGltfSource;
 	if( !isGLTF && allowGltfRedirect && r_preferGltf.GetBool() && R_IsGltfReplaceableExtension( extension ) )
 	{
-		if( r_preferGltf.IsModified() )
-		{
-			gltfRedirectCache.Clear();
-			gltfRedirectHash.Free();
-			r_preferGltf.ClearModified();
-		}
-
-		const int rKey = gltfRedirectHash.GenerateKey( canonical, false );
-		int rIdx = -1;
-		for( int i = gltfRedirectHash.First( rKey ); i != -1; i = gltfRedirectHash.Next( i ) )
-		{
-			if( gltfRedirectCache[i].requestedName.Icmp( canonical ) == 0 )
-			{
-				rIdx = i;
-				break;
-			}
-		}
-
-		if( rIdx == -1 )
-		{
-			gltfRedirectEntry_t entry;
-			entry.requestedName = canonical;
-
-			idStrStatic< MAX_OSPATH > stem = canonical;
-			stem.StripFileExtension();
-
-			const char* candExts[4] = { GLTF_GLB_EXT, GLTF_EXT, GLTF_GLB_EXT, GLTF_EXT };
-			idStrStatic< MAX_OSPATH > cand;
-			resolvedFile_t resolved;
-			for( int c = 0; c < 4; c++ )
-			{
-				switch( c )
-				{
-					case 0: cand.Format( "%s.%s.%s", stem.c_str(), extension.c_str(), GLTF_GLB_EXT ); break;
-					case 1: cand.Format( "%s.%s.%s", stem.c_str(), extension.c_str(), GLTF_EXT ); break;
-					case 2: cand.Format( "%s.%s", stem.c_str(), GLTF_GLB_EXT ); break;
-					default: cand.Format( "%s.%s", stem.c_str(), GLTF_EXT ); break;
-				}
-				if( fileSystem->LocateFile( cand.c_str(), resolved, FSFLAG_SEARCH_DIRS ) )
-				{
-					entry.resolvedSource = cand.c_str();
-					entry.resolvedExt = candExts[c];
-					break;
-				}
-			}
-
-			rIdx = gltfRedirectCache.Append( entry );
-			gltfRedirectHash.Add( rKey, rIdx );
-		}
-
+		const int rIdx = redirectIndex();
 		if( !gltfRedirectCache[rIdx].resolvedSource.IsEmpty() )
 		{
 			resolvedGltfSource = gltfRedirectCache[rIdx].resolvedSource;
@@ -1214,6 +1239,44 @@ static const idImportOptions* R_FindModelDefImportOptions( const char* modelDefN
 	return NULL;
 }
 
+#if !defined( DMAP )
+// whether a static set ( VertexCache.h ) takes that many bytes more without ending in its fatal error
+static bool StaticSetHasRoom( cacheType_t type, int64 bytes )
+{
+	const int64 limit = vertexCache.staticSplit ? vertexCache.StaticSizeBytes( type ) : vertexCache.StaticCapBytes( type );
+	return vertexCache.StaticUsedBytes( type ) + bytes <= limit;
+}
+
+// the static buffers of one model: its deform caches and its surfaces
+static void CreateStaticBuffersForModel( idRenderModel* model, nvrhi::ICommandList* commandList )
+{
+	model->CreateBuffers( commandList );
+	if( !model->IsLoaded() )
+	{
+		return;
+	}
+	if( model->IsStaticWorldModel() )
+	{
+		R_CreateStaticBuffersForAreaModel( model, commandList );		// track F ( F7k ): shared blocks
+	}
+	else if( model->IsDynamicModel() == DM_STATIC && model->NumSurfaces() >= 2 )
+	{
+		R_CreateStaticBuffersForStaticModel( model, commandList, r_staticModelBlocks.GetBool() );
+	}
+	else
+	{
+		for( int j = 0; j < model->NumSurfaces(); j++ )
+		{
+			srfTriangles_t* tri = model->Surface( j )->geometry;
+			if( tri != NULL )
+			{
+				R_CreateStaticBuffersForTri( *tri, commandList );
+			}
+		}
+	}
+}
+#endif
+
 void idRenderModelManagerLocal::ReloadModels( bool forceAll )
 {
 #if !defined( DMAP )
@@ -1229,7 +1292,10 @@ void idRenderModelManagerLocal::ReloadModels( bool forceAll )
 	gltfRedirectCache.Clear();
 	gltfRedirectHash.Free();
 
-	R_FreeDerivedData();
+	// what there is to reload first: when nothing is, the world keeps its interactions
+	idList<int, TAG_MODEL> reload;
+	idList<const idDeclModelDef*, TAG_MODEL> reloadDefs;
+	int numWithoutSource = 0;
 
 	// skip the default model at index 0
 	for( int i = 1; i < models.Num(); i++ )
@@ -1242,39 +1308,53 @@ void idRenderModelManagerLocal::ReloadModels( bool forceAll )
 		{
 			continue;
 		}
+		// B-MIN-3: skip retired glTF-redirected placeholders
+		if( modelLookupKeys[i].Find( "?replaced", false ) != -1 )
+		{
+			continue;
+		}
 
 		bool isGLTF = ( gltfModel != NULL ) || gltfManager::IsGltfFile( model->Name() );
 		idStr filename = ( gltfModel != NULL && !gltfModel->GetResolvedGltfSource().IsEmpty() ) ? gltfModel->GetResolvedGltfSource() : idStr( model->Name() );
 		const idDeclModelDef* modelDef = NULL;
 
+		// check timestamp
+		ID_TIME_T current = FILE_NOT_FOUND_TIMESTAMP;
+
+		if( isGLTF )
+		{
+			idStr meshName;
+			int meshID = -1;
+			gltfManager::ExtractIdentifier( filename, meshID, meshName );
+			current = idRenderModelGLTF::GetSourceTimestamp( filename );
+		}
+		else
+		{
+			fileSystem->ReadFile( filename, NULL, &current );
+		}
+		if( current == FILE_NOT_FOUND_TIMESTAMP )
+		{
+			// the stock models come as their caches alone: read from a source that is not there, each would turn into the
+			// default model, and a monster without its joints ends the map
+			numWithoutSource++;
+			continue;
+		}
+
+		// B-MAJ-4: always resolve the modelDef so `reloadModels all` keeps .def import options and decl timestamps
+		const char* modelDefName = model->GetModelDefName();
+		if( idStr::Cmp( modelDefName, "" ) != 0 )
+		{
+			modelDef = static_cast<const idDeclModelDef*>( declManager->FindType( DECL_MODELDEF, modelDefName, false ) );
+		}
+
 		if( !forceAll )
 		{
-			// check timestamp
-			ID_TIME_T current = FILE_NOT_FOUND_TIMESTAMP;
-
-			if( isGLTF )
+			if( modelDef != NULL )
 			{
-				idStr meshName;
-				int meshID = -1;
-				gltfManager::ExtractIdentifier( filename, meshID, meshName );
-				current = idRenderModelGLTF::GetSourceTimestamp( filename );
-			}
-			else
-			{
-				fileSystem->ReadFile( filename, NULL, &current );
-			}
-
-			const char* modelDefName = model->GetModelDefName();
-			if( idStr::Cmp( modelDefName, "" ) != 0 )
-			{
-				modelDef = static_cast<const idDeclModelDef*>( declManager->FindType( DECL_MODELDEF, modelDefName, false ) );
-				if( modelDef != NULL )
+				ID_TIME_T defCurrent = modelDef->GetSourceFileTimestamp();
+				if( current <= model->Timestamp() && defCurrent <= model->DeclTimestamp() )
 				{
-					ID_TIME_T defCurrent = modelDef->GetSourceFileTimestamp();
-					if( current <= model->Timestamp() && defCurrent <= model->DeclTimestamp() )
-					{
-						continue;
-					}
+					continue;
 				}
 			}
 			else
@@ -1285,6 +1365,25 @@ void idRenderModelManagerLocal::ReloadModels( bool forceAll )
 				}
 			}
 		}
+
+		reload.Append( i );
+		reloadDefs.Append( modelDef );
+	}
+	if( reload.Num() == 0 )
+	{
+		common->Printf( forceAll ? "no model has a source file\n" : "no model file changed\n" );
+		return;
+	}
+
+	R_FreeDerivedData();
+
+	int64 bytes = 0;
+	for( int r = 0; r < reload.Num(); r++ )
+	{
+		idRenderModel*	model = models[reload[r]];
+		idRenderModelGLTF* gltfModel = gltfPtrs[reload[r]];
+		const idDeclModelDef* modelDef = reloadDefs[r];
+		const bool isGLTF = ( gltfModel != NULL ) || gltfManager::IsGltfFile( model->Name() );
 
 		const idImportOptions* options = NULL;
 		idImportOptions localOpts;
@@ -1308,11 +1407,54 @@ void idRenderModelManagerLocal::ReloadModels( bool forceAll )
 		{
 			model->LoadModel();
 		}
+		bytes += model->Memory();
+	}
+
+	// The new geometry goes into the static buffers, as a level load puts it there: without them each surface is copied into the
+	// frame's buffers every frame, by every job that draws it. What the old geometry held there stays until the next level
+	// load, so a reload that would fill a set leaves it out. Twice the models' memory is more than either set takes
+	const bool modelsFit = StaticSetHasRoom( CACHE_VERTEX, bytes * 2 ) && StaticSetHasRoom( CACHE_INDEX, bytes * 2 );
+	if( modelsFit )
+	{
+		vertexCache.BeginStaticSlice();
+		commandList->open();
+		for( int r = 0; r < reload.Num(); r++ )
+		{
+			CreateStaticBuffersForModel( models[reload[r]], commandList );
+			vertexCache.FlushStaticUploads( commandList );
+		}
+		commandList->close();
+		deviceManager->GetDevice()->executeCommandList( commandList );
+		vertexCache.EndStaticSlice();
 	}
 
 	// we must force the world to regenerate, because models may
 	// have changed size, making their references invalid
 	R_ReCreateWorldReferences();
+
+	// and the level's interactions again, which went with the derived data: an entity with noDynamicInteractions gets no light
+	// without them. They take no more of the index set than is in it now
+	bool interactionsFit = true;
+	for( int i = 0; i < tr.worlds.Num(); i++ )
+	{
+		if( tr.worlds[i]->interactionTableHeight == 0 )
+		{
+			continue;	// no level was loaded in it
+		}
+		if( !StaticSetHasRoom( CACHE_INDEX, vertexCache.StaticUsedBytes( CACHE_INDEX ) ) )
+		{
+			interactionsFit = false;
+			continue;
+		}
+		vertexCache.BeginStaticSlice();
+		tr.worlds[i]->GenerateAllInteractions();
+		vertexCache.EndStaticSlice();
+	}
+	common->Printf( "%d models reloaded, %d have no source file and stay as they are\n", reload.Num(), numWithoutSource );
+	if( !modelsFit || !interactionsFit )
+	{
+		common->Warning( "reloadModels: the static buffers have no room for another copy of %s: drawing is slower until the map is loaded again", modelsFit ? "the level's light triangles" : "the models" );
+	}
 #endif
 }
 

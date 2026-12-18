@@ -65,6 +65,20 @@ struct std::hash<PipelineKey>
 //puncho
 extern idCVar r_usePipelineMemo;
 
+// With developer 1 a pipeline or an image whose making held up a frame of play is named: true where more than 2 ms went by since
+// the start and the level's first frames, whose hitch the load hides, are over
+bool R_SlowCreate( uint64 startMicroSec, float& milliseconds );
+
+/*
+================
+PipelineCache
+
+A pipeline is made by the first draw that needs it, on the main thread, and the driver may take tens of milliseconds over it.
+The list of what was drawn with ( generated/pipelines_<api>.txt under the save path ) lets a level load make them before play.
+It is a cache: a line that names nothing this run has is passed over, one not drawn with in ten runs is dropped, and a file
+of another build is not read, as the state bits are this build's
+================
+*/
 class PipelineCache
 {
 public:
@@ -75,6 +89,9 @@ public:
 	void Shutdown();
 
 	void Clear();
+
+	void WarmUp();							// at the end of a level load
+	void WriteList( bool endOfRun );
 
 	//puncho - keep the disabled path to one test followed by the original lookup.
 	ID_INLINE nvrhi::GraphicsPipelineHandle GetOrCreatePipeline( const PipelineKey& key )
@@ -98,9 +115,35 @@ private:
 	void GetRenderState( uint64 stateBits, PipelineKey key, nvrhi::RenderState& renderState );
 	nvrhi::DepthStencilState::StencilOpDesc GetStencilOpState( uint64 stateBits );
 
+	struct pipelineEntry_t
+	{
+		PipelineKey						key;
+		nvrhi::GraphicsPipelineHandle	pipeline;
+		bool							drawn;		// false while only WarmUp asked for it
+	};
+
+	// a key by names that hold in another run
+	struct pipelineRecord_t
+	{
+		uint64							state;
+		int								depthBias;
+		float							slopeBias;
+		idStr							framebuffer;
+		idStr							program;
+		int								runsUnused;
+		bool							drawn;		// in this run
+	};
+
+	nvrhi::GraphicsPipelineHandle MakePipeline( const PipelineKey& key );
+	void NoteDrawn( const PipelineKey& key );
+	void ReadList();
+	idStr ListName() const;
+
 	nvrhi::DeviceHandle												device;
 	idHashIndex														pipelineHash;
-	idList<std::pair<PipelineKey, nvrhi::GraphicsPipelineHandle>>	pipelines;
+	idList<pipelineEntry_t>											pipelines;
+	idList<pipelineRecord_t>										records;
+	bool															listRead;
 };
 
 

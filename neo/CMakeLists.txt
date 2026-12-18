@@ -217,6 +217,10 @@ if(CMAKE_COMPILER_IS_GNUCC OR CMAKE_C_COMPILER_ID MATCHES "Clang")
 
 	add_compile_options(-fno-strict-aliasing)
 
+	# in every configuration: a fused a * b + c rounds once where the SSE kernels round twice, and idSIMD_SSE
+	# has to give the same joints as idSIMD_Generic (an ONATIVE debug build would fuse)
+	add_compile_options(-ffp-contract=off)
+
 	# SRS - Make sure OSX can find system headers and add support for minimum OSX runtime version
     if(APPLE)
 		# SRS - CMAKE_OSX_SYSROOT and CMAKE_OSX_DEPLOYMENT_TARGET are now defined by macOS build scripts prior to execution of CMake's project() statement.
@@ -236,9 +240,9 @@ if(CMAKE_COMPILER_IS_GNUCC OR CMAKE_C_COMPILER_ID MATCHES "Clang")
     set(CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_DEBUG} -ggdb -D_DEBUG -O0")
     #set(CMAKE_C_FLAGS_DEBUGALL "${CMAKE_C_FLAGS_DEBUGALL} -g -ggdb -D_DEBUG")
     #set(CMAKE_C_FLAGS_PROFILE "${CMAKE_C_FLAGS_PROFILE} -g -ggdb -D_DEBUG -O1 -fno-omit-frame-pointer")
-	set(CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE} -O3 -ffp-contract=off -fomit-frame-pointer -fno-math-errno -fno-trapping-math")
-	set(CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_C_FLAGS_RELWITHDEBINFO} -g -O3 -ffp-contract=off -fomit-frame-pointer -fno-math-errno -fno-trapping-math")
-	set(CMAKE_C_FLAGS_MINSIZEREL "${CMAKE_C_FLAGS_MINSIZEREL} -Os -ffp-contract=off -fomit-frame-pointer -fno-math-errno -fno-trapping-math")
+	set(CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE} -O3 -fomit-frame-pointer -fno-math-errno -fno-trapping-math")
+	set(CMAKE_C_FLAGS_RELWITHDEBINFO "${CMAKE_C_FLAGS_RELWITHDEBINFO} -g -O3 -fomit-frame-pointer -fno-math-errno -fno-trapping-math")
+	set(CMAKE_C_FLAGS_MINSIZEREL "${CMAKE_C_FLAGS_MINSIZEREL} -Os -fomit-frame-pointer -fno-math-errno -fno-trapping-math")
 	
 	set(CMAKE_CXX_FLAGS_DEBUG ${CMAKE_C_FLAGS_DEBUG})
 	#set(CMAKE_CXX_FLAGS_DEBUGALL ${CMAKE_C_FLAGS_DEBUGALL})
@@ -1232,7 +1236,8 @@ if(MSVC)
 		include_directories(${DirectX_INCLUDE_DIR})
 	endif()
 	
-	if(USE_DX12)
+	# puncho - merge review G1: the NVRHI back end serves both APIs; it was left out of a build with Vulkan alone
+	if(USE_DX12 OR USE_VULKAN)
 		list(APPEND RBDOOM3_INCLUDES ${RENDERER_NVRHI_INCLUDES})
 		list(APPEND RBDOOM3_SOURCES ${RENDERER_NVRHI_SOURCES})
 	endif()
@@ -1409,6 +1414,13 @@ if(MSVC)
 		${CMAKE_DL_LIBS}
 		)
 		
+	# The stock code is written for the stack of the original project: a 16 MB reserve with a 64 KB commit
+	# ( idlib/sys/win32/win_thread.cpp says so ). Left at the linker's 1 MB, idFileSystemLocal::WriteResourcePacks
+	# ( 1.3 MB of locals, the buildGame command ) could not be entered at all, and idRenderProgManager::Init used
+	# 748 KB of it at every start. A reserve is address space, not memory; the commit stays small because every
+	# thread would be charged it. The engine's own threads pass their reserve themselves and are not changed.
+	set_property(TARGET ${APP_NAME} APPEND_STRING PROPERTY LINK_FLAGS " /STACK:16777216,65536")
+	
 	# set MSVC default debug directory on executable	
 	if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.8")
 		set_target_properties(${APP_NAME} PROPERTIES VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/..")

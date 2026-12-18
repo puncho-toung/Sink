@@ -179,8 +179,14 @@ float3 PQDecode( float3 image )
 	return L * g_TemporalAA.pqC; // returns cd/m^2
 }
 
+float TaaScrubFinite( float v )
+{
+	return ( ( asuint( v ) & 0x7FFFFFFFu ) <= 0x7F7FFFFFu ) ? max( v, 0.0 ) : 0.0;
+}
+
 float3 PQEncode( float3 image )
 {
+	image = float3( TaaScrubFinite( image.r ), TaaScrubFinite( image.g ), TaaScrubFinite( image.b ) );
 	float3 L = image * g_TemporalAA.invPqC;
 	float3 Lm = pow( max( L, 0.0 ), pq_m1 );
 	float3 N = ( pq_c1 + pq_c2 * Lm ) / ( 1.0 + pq_c3 * Lm );
@@ -343,6 +349,10 @@ void main(
 
 	float3 colorMoment1 = 0;
 	float3 colorMoment2 = 0;
+#if USE_SHARPEN
+	float3 nineMin = 1e30;
+	float3 nineMax = -1e30;
+#endif
 	float longestMVLength = -1;
 	int2 longestMVPos = 0;
 	float3 thisPixelColor = 0;
@@ -366,6 +376,10 @@ void main(
 
 			colorMoment1 += color;
 			colorMoment2 += color * color;
+#if USE_SHARPEN
+			nineMin = min( nineMin, color );
+			nineMax = max( nineMax, color );
+#endif
 
 			if( motionLength > longestMVLength )
 			{
@@ -402,6 +416,9 @@ void main(
 	float2 sourcePos = float2( outputPixelPosition.xy ) + longestMV + 0.5;
 
 	float3 resultPQ;
+#if USE_SHARPEN
+	float3 displayPQ;
+#endif
 	if( g_TemporalAA.newFrameWeight < 1.0 && all( sourcePos.xy > g_TemporalAA.outputViewOrigin )
 			&& all( sourcePos.xy < g_TemporalAA.outputViewOrigin + g_TemporalAA.outputViewSize ) )
 	{
@@ -445,51 +462,31 @@ void main(
 		// ---- END TAA REPAIR ----
 
 		resultPQ = lerp( historyClamped, thisPixelColor, blendWeight );
+#if USE_SHARPEN
+		// The resolved colour is pushed away from the mean of this frame's nine by the share `sharpen` and held within what the nine
+		// and the resolved colour span. A permutation of its own ( USE_SHARPEN ): compiled into the one shader, even behind a branch
+		// not taken, these lines changed the rounding of the lines above in a few pixels, so r_taaSharpen 0 would not be bit for bit
+		// the resolve without them
+		// ---- TAA REPAIR: sharpen what is shown ( keeping unsharpened resultPQ for history ) in one PQDecode,
+		// reusing colorMoment1 and nineMin/nineMax from the neighborhood loop above ----
+		float3 sharpened = resultPQ + ( resultPQ - colorMoment1 ) * g_TemporalAA.sharpen;
+		displayPQ = clamp( sharpened, min( nineMin, resultPQ ), max( nineMax, resultPQ ) );
+#endif
 	}
 	else
 	{
 		resultPQ = thisPixelColor;
-	}
-
-	float3 result = PQDecode( resultPQ );
-	//float3 result = resultPQ;
-
-	// ---- TAA REPAIR: a slight sharpening of what is SHOWN, at the owner's word. Where the pixel has a history, the
-	// resolved colour is pushed away from the mean of this frame's nine by the share `sharpen`, and held within
-	// what the nine and the resolved colour span, so no edge gets a rim brighter or darker than the frame itself
-	// has there. The HISTORY keeps the colour as resolved ( resultPQ below ): a sharpening that went back into the
-	// history would be sharpened again every frame.
-	// It is a permutation of its own ( USE_SHARPEN ), which the pass runs only while r_taaSharpen is above 0. Compiled
-	// into the one shader, even behind a branch that was not taken, these lines changed the rounding of the lines
-	// above in a few pixels of a frame ( one level, at most 24 pixels of two million ): without them in the
-	// program, r_taaSharpen 0 is the resolve of before bit for bit ----
 #if USE_SHARPEN
-	if( g_TemporalAA.newFrameWeight < 1.0 && all( sourcePos.xy > g_TemporalAA.outputViewOrigin )
-			&& all( sourcePos.xy < g_TemporalAA.outputViewOrigin + g_TemporalAA.outputViewSize ) )
-	{
-		float3 nineMean = 0;
-		float3 nineMin = 1e30;
-		float3 nineMax = -1e30;
-
-		[unroll]
-		for( int sy = 0; sy <= 2; sy++ )
-		{
-			[unroll]
-			for( int sx = 0; sx <= 2; sx++ )
-			{
-				float3 nineColor = s_ColorsAndLengths[inputPosShared.y + sy][inputPosShared.x + sx].rgb;
-				nineMean += nineColor;
-				nineMin = min( nineMin, nineColor );
-				nineMax = max( nineMax, nineColor );
-			}
-		}
-		nineMean /= 9.0;
-
-		float3 sharpened = resultPQ + ( resultPQ - nineMean ) * g_TemporalAA.sharpen;
-		result = PQDecode( clamp( sharpened, min( nineMin, resultPQ ), max( nineMax, resultPQ ) ) );
-	}
+		displayPQ = resultPQ;
 #endif
-	// ---- END TAA REPAIR ----
+	}
+
+#if USE_SHARPEN
+	float3 result = PQDecode( displayPQ );
+#else
+	float3 result = PQDecode( resultPQ );
+#endif
+	//float3 result = resultPQ;
 
 #if 0
 	// Show motion vectors

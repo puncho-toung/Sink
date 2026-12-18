@@ -135,11 +135,15 @@ public:
 
 	void	Init( nvrhi::IDevice* device );
 	void	Shutdown();
+	void	ResetPipelines();
 
 	void	BlitTexture( nvrhi::ICommandList* commandList, const BlitParameters& params, BindingCache* bindingCache = nullptr );
 
 	// Simplified form of BlitTexture that blits the entire source texture, mip 0 slice 0, into the entire target framebuffer using a linear sampler.
 	void	BlitTexture( nvrhi::ICommandList* commandList, nvrhi::IFramebuffer* targetFramebuffer, nvrhi::ITexture* sourceTexture, BindingCache* bindingCache = nullptr );
+
+protected:
+	void	EnsureShaders();
 };
 
 #endif

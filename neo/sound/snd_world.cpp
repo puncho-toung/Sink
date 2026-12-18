@@ -233,6 +233,7 @@ idSoundWorldLocal::idSoundWorldLocal()
 
 	//puncho - SB3 (R-SB3-32): no bake until LoadMapAcoustics passes every check
 	acoustics = NULL;
+	acousticsParked = NULL;
 	occlusion = NULL;		//puncho - SA3-E (R-SA3-23)
 	acousticsLine[0] = '\0';
 	acousticsLoadFile = NULL;		//puncho - SB3-W (W4-3): no load in progress
@@ -260,6 +261,12 @@ idSoundWorldLocal::~idSoundWorldLocal()
 		idSoundAcoustics* it = acoustics;
 		acoustics = NULL;
 		idSoundOcclusion::OnMapAcousticsFreed( *this );	//puncho - SA3-E (R-SA3-23)
+		DeleteAcoustics( it );
+	}
+	if( acousticsParked != NULL )
+	{
+		idSoundAcoustics* it = acousticsParked;
+		acousticsParked = NULL;
 		DeleteAcoustics( it );
 	}
 	ReleaseAcousticsLoad();		//puncho - SB3-W (W4-3): a load an Error unwound and nothing released since
@@ -610,13 +617,7 @@ idSoundAcoustics* idSoundWorldLocal::ListenerPass( idSoundAcoustics* current )
 
 	if( s_acoustics.GetInteger() == 0 )
 	{
-		// the free deletes the object and leaves "off (unloaded)": the line is formatted from the gate first (K5-2: no copy
-		// of the name, a buffer the size of the stored line) and written over it after
-		char line[ sizeof( acousticsLine ) ];
-		idStr::snPrintf( line, sizeof( line ), "acoustics: %s off (s_acoustics 0)", current->GetMapName() );
-		FreeMapAcoustics();
-		idStr::Copynz( acousticsLine, line, sizeof( acousticsLine ) );
-		common->Printf( "%s\n", acousticsLine );
+		ParkAcoustics( UnhookAcoustics() );
 		return NULL;
 	}
 	if( !current->armed )
@@ -1320,6 +1321,16 @@ void idSoundWorldLocal::Update()
 		fileSystem->CloseFile( smoothLogFile );
 		smoothLogFile = NULL;
 		smoothLogName[0] = '\0';
+	}
+
+	// Live s_acoustics toggle back to 1 or 2 resumes a parked bake before Update consumes its LCUT_LOAD cut
+	if( acousticsParked != NULL && soundSystemLocal.currentSoundWorld == this )
+	{
+		extern idCVar s_acoustics;
+		if( s_acoustics.GetInteger() != 0 )
+		{
+			ResumeAcoustics();
+		}
 	}
 
 	//puncho - R-E6-6: the cut raised since the last update is true for this update only; a world that is not the playing

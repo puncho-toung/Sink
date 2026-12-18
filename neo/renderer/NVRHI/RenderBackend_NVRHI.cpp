@@ -411,6 +411,8 @@ void idRenderBackend::Shutdown()
 {
 	// SRS - Clean up NVRHI resources before Sys_Quit(), otherwise non-zero exit code (destructors too late)
 
+	pipelineCache.WriteList( true );
+
 	// Clear all cached pipeline data
 	backEnd.ClearCaches();
 	if( ssrRtPass )
@@ -2295,7 +2297,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	}
 	else if( type == BINDING_LAYOUT_POST_PROCESS_INGAME )
 	{
-		nvrhi::ITexture* avboitTransTex = ( avboitDistortionValid && avboitPass != NULL )
+		nvrhi::ITexture* avboitTransTex = ( avboitDistortionValid && avboitPass != NULL && CurrentProgramIsBuiltInHeatHaze() )
 										  ? avboitPass->GetTransmittanceOrDummy()
 										  : froxelDummyVolume.Get();
 		nvrhi::ITexture* blackTex = ( nvrhi::ITexture* )globalImages->blackImage->GetTextureID();
@@ -4106,6 +4108,7 @@ void idRenderBackend::GL_EndFrame()
 
 	// SRS - execute after EndFrame() to avoid need for barrier command list on Vulkan
 	deviceManager->GetDevice()->executeCommandList( commandList );
+	bindingCache.EndFrame();
 
 	if( fractalMaterialPass )
 	{
@@ -4378,13 +4381,31 @@ void idRenderBackend::CheckCVars()
 		deviceManager->SetVsyncEnabled( r_swapInterval.GetInteger() );
 	}
 
-	// retro rendering
-	if( r_renderMode.IsModified() )
+	// retro rendering & pixelated texture look
+	const bool renderModeChanged = r_renderMode.IsModified();
+	const bool pixelLookChanged = image_pixelLook.IsModified();
+	if( renderModeChanged || pixelLookChanged )
 	{
 		r_renderMode.ClearModified();
-
-		// clear caches because PSX rendering will use nearest texture filtering instead of linear
-		ClearCaches();
+		image_pixelLook.ClearModified();
+		for( int i = 0; i < globalImages->images.Num(); i++ )
+		{
+			idImage* image = globalImages->images[i];
+			if( image != NULL )
+			{
+				image->SetSampler( nullptr );
+			}
+		}
+		if( renderModeChanged )
+		{
+			// clear caches because PSX rendering will use nearest texture filtering instead of linear
+			ClearCaches();
+		}
+		else
+		{
+			DropBindingSets();
+			samplerCache.Clear();
+		}
 	}
 
 	// ---- TRACK J ( WP-J28 ) ----
@@ -4393,6 +4414,11 @@ void idRenderBackend::CheckCVars()
 	if( R_TakeLightGridReloadFlag() )
 	{
 		DropBindingSets();
+		SsrRtInvalidateImages();
+		if( volumetricFogPass )
+		{
+			volumetricFogPass->InvalidateInjectSets();
+		}
 	}
 	// WP-J29 ( review Opus 8, Neon 5 b, Neon's third read ): each frame, a light sets' area whose baked atlas is another texture
 	// than it was filled from drops the old one and its binding set ( an area not seen since kept the old texture ); it fills
@@ -4501,11 +4527,19 @@ void idRenderBackend::DropBindingSets()
 idRenderBackend::ClearCaches
 
 Clear cached pipeline data when framebuffers get updated or images are reloaded.
+A pipeline holds no image: a level load, which makes no framebuffer anew, keeps them ( their keys hold framebuffers by pointer )
 =============
 */
-void idRenderBackend::ClearCaches()
+void idRenderBackend::ClearCaches( bool keepPipelines )
 {
-	pipelineCache.Clear();
+	if( keepPipelines )
+	{
+		pipelineCache.WriteList( false );
+	}
+	else
+	{
+		pipelineCache.Clear();
+	}
 	bindingCache.Clear();
 	samplerCache.Clear();
 
@@ -5111,9 +5145,39 @@ idImage* idRenderBackend::GetImageAt( int index )
 	return context.imageParms[index];
 }
 
+int idRenderBackend::GetNumRenderPrograms()
+{
+	return renderProgManager.renderProgs.Num();
+}
+
+idStr idRenderBackend::GetRenderProgramId( int index )
+{
+	if( index < 0 || index >= renderProgManager.renderProgs.Num() )
+	{
+		return "";
+	}
+	const auto& prog = renderProgManager.renderProgs[index];
+	idStr id = prog.name;
+	if( prog.vertexShaderIndex >= 0 && prog.vertexShaderIndex < renderProgManager.shaders.Num() )
+	{
+		id += "|v:";
+		id += renderProgManager.shaders[prog.vertexShaderIndex].name;
+		id += renderProgManager.shaders[prog.vertexShaderIndex].nameOutSuffix;
+	}
+	if( prog.fragmentShaderIndex >= 0 && prog.fragmentShaderIndex < renderProgManager.shaders.Num() )
+	{
+		id += "|f:";
+		id += renderProgManager.shaders[prog.fragmentShaderIndex].name;
+		id += renderProgManager.shaders[prog.fragmentShaderIndex].nameOutSuffix;
+	}
+	id += va( "|%d", ( int )prog.bindingLayoutType );
+	return id;
+}
+
 void idRenderBackend::ResetPipelineCache()
 {
 	pipelineCache.Clear();
+	commonPasses.ResetPipelines();
 	// ---- TRACK S: the shadow cache's copy pipeline holds the old shaders too ----
 	ShadowCacheClearCaches();
 	// ---- END TRACK S ----
@@ -5134,10 +5198,122 @@ void idRenderBackend::ResetPipelineCache()
 	extern void R_LightSetsResetPrograms();
 	R_LightSetsResetPrograms();
 	// ---- END TRACK J ----
+	if( hiZGenPass )
+	{
+		delete hiZGenPass;
+		hiZGenPass = nullptr;
+	}
+	hiZCleared = false;
+	if( gtaoPass )
+	{
+		delete gtaoPass;
+		gtaoPass = nullptr;
+	}
+	aoDumpStaging = nullptr;
+	aoDumpFrame = -1;
+	aoDumpIsRGBA8 = false;
+	decalNormalsScratch = nullptr;
+	if( volumetricFogPass )
+	{
+		delete volumetricFogPass;
+		volumetricFogPass = nullptr;
+	}
+	froxelVolume = froxelDummyVolume;
+	froxelNoGlowVolume = NULL;
+	froxelGlowView = false;
+	if( lightFroxelPass )
+	{
+		lightFroxelPass->ResetPipelines();
+	}
+	if( bloomPass )
+	{
+		delete bloomPass;
+		bloomPass = nullptr;
+	}
+	if( toneMapPass )
+	{
+		delete toneMapPass;
+		toneMapPass = nullptr;
+	}
+	if( taaPass )
+	{
+		delete taaPass;
+		taaPass = nullptr;
+	}
+	if( supersamplePass )
+	{
+		delete supersamplePass;
+		supersamplePass = nullptr;
+	}
+	pprOpaqueView = false;
+	pprTranslucentView = false;
+	pprTranslucentReady = false;
+	pprCapturedSceneColor = NULL;
+	if( pprPass )
+	{
+		delete pprPass;
+		pprPass = nullptr;
+	}
+	refractSceneTex = nullptr;
+	refractFrostTex = nullptr;
+	refractPassDrew = false;
+	glassSavedViewParmsValid = false;
+	if( frostPass )
+	{
+		delete frostPass;
+		frostPass = nullptr;
+	}
+	hiZValidThisView = false;
+	avboitRanThisView = false;
+	avboitDistortionValid = false;
+	avboitDistortionParms.Zero();
 	if( avboitPass )
 	{
-		avboitPass->ResetPipelines();
+		delete avboitPass;
+		avboitPass = nullptr;
 	}
+	// ---- WP-SPRITE-FX ( Stage 4 ) ----
+	if( fxVolumePass )
+	{
+		delete fxVolumePass;
+		fxVolumePass = nullptr;
+	}
+	// ---- END WP-SPRITE-FX ----
+	// ---- GX6 ----
+	if( fractalMaterialPass )
+	{
+		delete fractalMaterialPass;
+		fractalMaterialPass = nullptr;
+	}
+	// ---- END GX6 ----
+	// ---- GX1 ----
+	if( clothPass )
+	{
+		delete clothPass;
+		clothPass = nullptr;
+	}
+	// ---- END GX1 ----
+	SsrRtClearSsrCache();
+	if( ssrPass )
+	{
+		delete ssrPass;
+		ssrPass = nullptr;
+	}
+	if( ssrRtPass )
+	{
+		ssrRtPass->ResetPipelines();
+	}
+	ssrBloodChain = NULL;
+	ssrBloodChainLast = NULL;
+	bloodViewCached = NULL;
+	bloodPrevClipComputed = false;
+	bloodPrevClipIsPreTrans = false;
+	portalSkyCaptured = false;
+	portalSkyValid = false;
+	ssBloomView = false;
+	ssBloomMask = NULL;
+	ssBloomDepth = NULL;
+	DropBindingSets();
 }
 
 /*

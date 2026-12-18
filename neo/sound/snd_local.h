@@ -734,6 +734,7 @@ private:
 	ID_FORCE_INLINE void	UpdateBody( idSoundAcoustics* gate, bool logRows, bool mixRows );	//puncho - C3a-R: SB3-K's body, one per arm; recorder flag mirrors logRows
 public:
 	idSoundAcoustics*		acoustics;						// read by SB4's and SA3's gated lines
+	idSoundAcoustics*		acousticsParked;				// live s_acoustics 0 parks the loaded bake here for ResumeAcoustics
 	char					acousticsLine[128];				// the last console line of the load or free
 	//puncho start - SB3-T: out-of-line tools keep their locals out of Update's inlined body (D-46)
 	void					DrawAcoustics( int show );	//puncho - SB3-T (OP8-1): read the gate out of line
@@ -747,6 +748,10 @@ public:
 		placeRelabels++;	//puncho - NPB: (DR-808 3) UpdateRoomArea made a trace-free place: the next refresh walks the emitters
 	}
 private:
+	void					PublishAcoustics( idSoundAcoustics* it );
+	idSoundAcoustics*		UnhookAcoustics();
+	void					ParkAcoustics( idSoundAcoustics* it );
+	void					ResumeAcoustics();
 	static void				DeleteAcoustics( idSoundAcoustics* it );	// the one teardown of the object (L3-3)
 	// SB3-W (W4-3): what a load in progress holds, reachable from the world so that an Error inside the load leaks
 	// nothing up to step 9; NULL outside LoadMapAcoustics. ReleaseAcousticsLoad is their one release. The cover ends

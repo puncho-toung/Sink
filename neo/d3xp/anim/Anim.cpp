@@ -435,7 +435,8 @@ bool idMD5Anim::LoadAnim( const char* filename, const idImportOptions* options, 
 	// parse frame rate
 	parser.ExpectTokenString( "frameRate" );
 	frameRate = parser.ParseInt();
-	if( frameRate < 0 )
+	// the length and every time-to-frame conversion divide by it
+	if( frameRate <= 0 )
 	{
 		parser.Error( "Invalid frame rate: %d", frameRate );
 	}
@@ -637,6 +638,12 @@ bool idMD5Anim::LoadBinary( idFile* file, ID_TIME_T sourceTimeStamp )
 	file->ReadBig( numJoints );
 	file->ReadBig( numAnimatedComponents );
 
+	// what the text parser refuses, the binary copy must not bring in: the text then decides
+	if( ( frameRate <= 0 ) || ( numFrames <= 0 ) || ( numJoints <= 0 ) || ( numAnimatedComponents < 0 ) )
+	{
+		return false;
+	}
+
 	int num;
 	file->ReadBig( num );
 	bounds.SetNum( num );
@@ -822,8 +829,10 @@ idMD5Anim::ConvertTimeToFrame
 */
 void idMD5Anim::ConvertTimeToFrame( int time, int cyclecount, frameBlend_t& frame ) const
 {
-	int frameTime;
-	int frameNum;
+	// in 64 bits: a one-shot anim held at its end keeps a growing time ( AnimTime wraps looping blends only ), and
+	// time * frameRate passes 2^31 after 24.9 hours at 24 fps, which gave frames before the anim's start
+	int64 frameTime;
+	int64 frameNum;
 
 	if( numFrames <= 1 )
 	{
@@ -845,9 +854,9 @@ void idMD5Anim::ConvertTimeToFrame( int time, int cyclecount, frameBlend_t& fram
 		return;
 	}
 
-	frameTime			= time * frameRate;
+	frameTime			= ( int64 )time * frameRate;
 	frameNum			= frameTime / 1000;
-	frame.cycleCount	= frameNum / ( numFrames - 1 );
+	frame.cycleCount	= ( int )( frameNum / ( numFrames - 1 ) );
 
 	if( ( cyclecount > 0 ) && ( frame.cycleCount >= cyclecount ) )
 	{
@@ -859,7 +868,7 @@ void idMD5Anim::ConvertTimeToFrame( int time, int cyclecount, frameBlend_t& fram
 		return;
 	}
 
-	frame.frame1 = frameNum % ( numFrames - 1 );
+	frame.frame1 = ( int )( frameNum % ( numFrames - 1 ) );
 	frame.frame2 = frame.frame1 + 1;
 	if( frame.frame2 >= numFrames )
 	{
@@ -1289,8 +1298,11 @@ void idMD5Anim::CheckModelHierarchy( const idRenderModel* model ) const
 		}
 	}
 
+	// the names and parents of the joints both have; past the shorter list there is nothing to compare ( and BlendAnim
+	// skips a clip of another joint count )
 	const idMD5Joint* modelJoints = model->GetJoints();
-	for( int i = 0; i < jointInfo.Num(); i++ )
+	const int numCommon = Min( jointInfo.Num(), model->NumJoints() );
+	for( int i = 0; i < numCommon; i++ )
 	{
 		int jointNum = jointInfo[ i ].nameIndex;
 		if( modelJoints[ i ].name != animationLib.JointName( jointNum ) )

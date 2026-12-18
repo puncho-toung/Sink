@@ -107,7 +107,7 @@ public:
 	const sndMixStatus_t& GetStatus() const { return lastStatus; }
 
 	// WP-C4 supplies the reverb instances. These entry points retain today's shared face.
-	bool				SupportsReverbCarrier() const { return sink.IsOpen(); }
+	bool				SupportsReverbCarrier() const { return true; }	// the pool waits for a device: see AcquireReverbCarrier
 	bool				AcquireReverbCarrier();
 	bool				ReleaseIdleReverbGraph() { return false; }
 	//puncho - R2c (R-R2-37): the carrier is the room pool; live is any published room entry live

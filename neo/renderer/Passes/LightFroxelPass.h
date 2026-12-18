@@ -105,6 +105,7 @@ public:
 
 	void				Render( nvrhi::ICommandList* commandList, const viewDef_t* viewDef );
 	void				ReleaseResources();
+	void				ResetPipelines();
 
 	int					RowForViewLight( const viewLight_t* vLight ) const;
 	bool				RenderedForView( const viewDef_t* viewDef ) const { return m_Rendered && m_RenderedView == viewDef; }

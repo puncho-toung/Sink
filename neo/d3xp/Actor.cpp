@@ -1813,7 +1813,16 @@ void idActor::LinkCombat()
 
 	if( combatModel )
 	{
-		combatModel->Link( gameLocal.clip, this, 0, renderEntity.origin, renderEntity.axis, modelDefHandle );
+		// a combat model is the render model: without a render entity it names nothing to collide with, and idClip would
+		// take it for the world model ( idClipModel::Handle )
+		if( modelDefHandle == -1 )
+		{
+			combatModel->Unlink();
+		}
+		else
+		{
+			combatModel->Link( gameLocal.clip, this, 0, renderEntity.origin, renderEntity.axis, modelDefHandle );
+		}
 	}
 	headEnt = head.GetEntity();
 	if( headEnt )

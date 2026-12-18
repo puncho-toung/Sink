@@ -161,9 +161,14 @@ void idMD5Mesh::ParseMesh( idLexer& parser, int numJoints, const idJointMat* joi
 		firstWeightForVertex[ i ]	= parser.ParseInt();
 		numWeightsForVertex[ i ]	= parser.ParseInt();
 
-		if( !numWeightsForVertex[ i ] )
+		if( numWeightsForVertex[ i ] <= 0 )
 		{
 			parser.Error( "Vertex without any joint weights." );
+		}
+		// a negative first weight would be read before the list, a negative count would write before weightIndex
+		if( firstWeightForVertex[ i ] < 0 )
+		{
+			parser.Error( "Vertex %d: first weight %d below 0", i, firstWeightForVertex[ i ] );
 		}
 
 		numWeights += numWeightsForVertex[ i ];
@@ -208,7 +213,8 @@ void idMD5Mesh::ParseMesh( idLexer& parser, int numJoints, const idJointMat* joi
 
 	if( maxweight > count )
 	{
-		parser.Warning( "Vertices reference out of range weights in model (%d of %d weights).", maxweight, count );
+		// the weights past the list would be read below, and their joint numbers turned into offsets into the joints
+		parser.Error( "Vertices reference out of range weights in model (%d of %d weights).", maxweight, count );
 	}
 
 	idList<vertexWeight_t> tempWeights;

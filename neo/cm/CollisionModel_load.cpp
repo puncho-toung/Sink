@@ -203,6 +203,8 @@ void idCollisionModelManagerLocal::Clear()
 	maxModels = 0;
 	numModels = 0;
 	models = NULL;
+	modelNameHash.Free();
+	numModelsHashed = 0;
 	memset( trmPolygons, 0, sizeof( trmPolygons ) );
 	trmBrushes[0] = NULL;
 	trmMaterial = NULL;
@@ -464,7 +466,9 @@ void idCollisionModelManagerLocal::FreeMap()
 	idScopedLoadSpan freeSpan( SPAN_FREE_CM );
 	int i;
 
-	if( !loaded )
+	// by the table, not by "loaded": LoadModel makes a table of its own when it is asked before any map is there ( a def
+	// that names a mesh, parsed in the level load's first steps ), and Clear() alone dropped that table and its models
+	if( models == NULL )
 	{
 		Clear();
 		return;
@@ -4839,24 +4843,59 @@ cm_model_t* idCollisionModelManagerLocal::CollisionModelForMapEntity( const idMa
 idCollisionModelManagerLocal::FindModel
 ================
 */
+// The key of a model name: as idStr::IcmpPath compares, the case of a letter and the direction of a slash do not count.
+static int CM_ModelNameKey( const char* name )
+{
+	int key = 0;
+	for( int i = 0; name[i] != '\0'; i++ )
+	{
+		const int c = ( name[i] == '\\' ) ? '/' : idStr::ToLower( name[i] );
+		key += c * ( i + 119 );
+	}
+	return key;
+}
+
 cmHandle_t idCollisionModelManagerLocal::FindModel( const char* name )
 {
-	int i;
-
-	// check if this model is already loaded
-	for( i = 0; i < numModels; i++ )
+	// A model name is an entity's name or a file's path. models\x.lwo and models/x.lwo are one file and have one cache
+	// file, so they are one model here too: compared with Icmp, the second spelling was not found, and every LoadModel
+	// for it loaded the cache file again into one more slot. The plain walk compared up to 783 names an alphalabs4
+	// lookup, three lookups an entity at a load.
+	if( numModelsHashed <= 0 || numModelsHashed > numModels )
 	{
-		if( !models[i]->name.Icmp( name ) )
+		// nothing is listed, or models were taken out behind the index: build it again from nothing. The 0 is what
+		// whoever takes a model out sets ( CollisionModel_local.h ); idHashIndex::Add must never see an index twice,
+		// it would close that index's chain into a ring and the walk below would not end.
+		modelNameHash.Clear();
+		numModelsHashed = 0;
+	}
+	for( ; numModelsHashed < numModels; numModelsHashed++ )
+	{
+		modelNameHash.Add( CM_ModelNameKey( models[numModelsHashed]->name.c_str() ), numModelsHashed );
+	}
+
+	// the lowest handle of the name, as the walk from the front gave it
+	int found = -1;
+	for( int i = modelNameHash.First( CM_ModelNameKey( name ) ); i != -1; i = modelNameHash.Next( i ) )
+	{
+		if( ( found == -1 || i < found ) && models[i]->name.IcmpPath( name ) == 0 )
 		{
-			break;
+			found = i;
 		}
 	}
-	// if the model is already loaded
-	if( i < numModels )
+#ifdef _DEBUG
+	// the index must answer as the walk does: it does not if a model left models[] or was renamed without numModelsHashed = 0
+	int walked = -1;
+	for( int i = 0; i < numModels && walked == -1; i++ )
 	{
-		return i;
+		if( models[i]->name.IcmpPath( name ) == 0 )
+		{
+			walked = i;
+		}
 	}
-	return -1;
+	assert( walked == found );
+#endif
+	return found;
 }
 
 /*
@@ -5264,8 +5303,9 @@ bool idCollisionModelManagerLocal::LoadMapChecked( const idMapFile* mapFile, boo
 			}
 			common->DPrintf( "Reloading modified map\n" );
 		}
-		FreeMap();
 	}
+	// also with no map loaded: models asked for before the first map sit in a table that FreeMap frees
+	FreeMap();
 
 	// clear the collision map
 	Clear();
@@ -5501,6 +5541,7 @@ bool idCollisionModelManagerLocal::LoadModel( const char* modelName, const bool 
 	}
 
 	// try to load a .cm file
+	const int firstModel = numModels;
 	if( LoadCollisionModelFile( modelName, 0 ) )
 	{
 		handle = FindModel( modelName );
@@ -5514,6 +5555,13 @@ bool idCollisionModelManagerLocal::LoadModel( const char* modelName, const bool 
 		else
 		{
 			common->Warning( "idCollisionModelManagerLocal::LoadModel: collision file for '%s' contains different model", modelName );
+			// the file is read again for the next name it lacks (each mesh of a glTF file): keep none of its models
+			while( numModels > firstModel )
+			{
+				FreeModel( models[--numModels] );
+				models[numModels] = NULL;
+			}
+			numModelsHashed = 0;	// FindModel listed them above
 		}
 	}
 
@@ -5567,7 +5615,10 @@ bool idCollisionModelManagerLocal::TrmFromModel_r( idTraceModel& trm, cm_node_t*
 
 			p->checkcount = checkCount;
 
-			if( trm.numPolys >= MAX_TRACEMODEL_POLYS )
+			// a collision polygon may have up to CM_MAX_POLYGON_EDGES ( 64 ) edges, a trace model polygon holds
+			// MAX_TRACEMODEL_POLYEDGES ( 16 ): a flat two-sided plate of 19 to 32 corners passed the vertex and edge
+			// totals and was copied past traceModelPoly_t::edges into the next polygon and past the trace model
+			if( trm.numPolys >= MAX_TRACEMODEL_POLYS || p->numEdges > MAX_TRACEMODEL_POLYEDGES )
 			{
 				return false;
 			}
@@ -5699,11 +5750,13 @@ bool idCollisionModelManagerLocal::TrmFromModel( const cm_model_t* model, idTrac
 	NextCheckCount();
 	if( !TrmFromModel_r( trm, model->node ) )
 	{
+		// TrmFromModel_r stops at the first polygon that does not fit: with room left for a polygon, it was its edge count
+		const char* reason = ( trm.numPolys >= MAX_TRACEMODEL_POLYS ) ? "too many polygons" : "a polygon with too many edges";
 		const char* backSidedMat = CM_FindBackSidedMaterial_r( model->node );
-		common->Printf( "idCollisionModelManagerLocal::TrmFromModel: model %s has too many polygons%s%s.\n", model->name.c_str(),
+		common->Printf( "idCollisionModelManagerLocal::TrmFromModel: model %s has %s%s%s.\n", model->name.c_str(), reason,
 						backSidedMat ? " (twoSided/acousticThin material: " : "", backSidedMat ? va( "%s)", backSidedMat ) : "" );
 		PrintModelInfo( model );
-		return SetupFallbackTraceModel( model, trm, "too many polygons" );
+		return SetupFallbackTraceModel( model, trm, reason );
 	}
 
 	// copy vertices

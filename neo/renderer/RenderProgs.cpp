@@ -110,6 +110,10 @@ R_ReloadShaders
 */
 static void R_ReloadShaders( const idCmdArgs& args )
 {
+	if( deviceManager != NULL && deviceManager->GetDevice() != NULL )
+	{
+		deviceManager->GetDevice()->waitForIdle();
+	}
 	renderProgManager.KillAllShaders();
 	renderProgManager.LoadAllShaders();
 }

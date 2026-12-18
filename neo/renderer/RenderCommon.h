@@ -346,6 +346,8 @@ public:
 	int						dynamicModelFrameCount;	// continuously animating dynamic models will recreate
 	// dynamicModel if this doesn't == tr.viewCount
 	idRenderModel* 			cachedDynamicModel;
+	bool					dynamicModelGpuSkinned;	// r_useGPUSkinning when dynamicModel was built: its vertices are the bind pose
+	// for the shader or the pose skinned on the CPU, and every reader asks the cvar how to draw them
 	idRenderModel*			lodDynamicModel[3];				// a snapshot per sibling level ( idRenderModel::Lod 1-3 )
 	int						lodDynamicModelFrameCount[3];	// tr.frameCount of each, like dynamicModelFrameCount
 	int						lodLevel;
@@ -1788,6 +1790,7 @@ public:
 	// ---- END TRACK J ----
 
 	int						frameCount;		// incremented every frame
+	int						levelReadyFrame;	// frameCount at the end of the last level load ( PipelineCache / R_SlowCreate )
 	int						viewCount;		// incremented every view (twice a scene if subviewed)
 	// and every R_MarkFragments call
 

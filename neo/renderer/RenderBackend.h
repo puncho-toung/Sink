@@ -175,7 +175,13 @@ public:
 
 	void				CheckCVars();
 
-	void				ClearCaches();
+	void				ClearCaches( bool keepPipelines = false );
+	void				WarmUpPipelines()
+	{
+		pipelineCache.WarmUp();
+	}
+	static int			GetNumRenderPrograms();
+	static idStr		GetRenderProgramId( int index );
 
 	//puncho start - static index (2R R3.3): when a static set of the vertex cache grows, its buffer is replaced by a larger one. The
 	// handles and offsets of the buffers bound last must not outlive the old buffer (idVertexCache::GrowStaticSet calls
@@ -204,6 +210,7 @@ public:
 	void				ResetGraphicsStateCache();
 	void				DropBindingSets();
 	void				InvalidateBoundImageSlot( int unit );
+	bool				CurrentProgramIsBuiltInHeatHaze() const;
 
 private:
 	//puncho - callers test the flag captured by ExecuteBackEndCommands.

@@ -213,6 +213,8 @@ private:
 	uint64 retiringInstance;
 	idStr retiringDestination;
 	bool committed;
+	bool frozen;	// a loaded save's rows do not fit today's .map: no commit until the map is populated again; never saved
+	bool mapEdited;	// Restore: the .map is not the one the save's record of it was written on, so RestoreOrdinals tests the rows
 	bool applyingReset;
 	bool resetApplied;
 };

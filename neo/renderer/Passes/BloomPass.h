@@ -92,6 +92,7 @@ public:
 	// is the tonemap pass's one-value buffer. Returns the mix, or NULL when nothing was built ( the caller then draws
 	// the tonemap without bloom ).
 	const BloomMix*		Render( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, nvrhi::ITexture* sourceTexture, nvrhi::IBuffer* exposureBuffer );
+	void				ClearFogCache();
 
 private:
 	void				ReleaseChain();

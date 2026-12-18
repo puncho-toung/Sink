@@ -44,6 +44,7 @@ idRenderEntityLocal::idRenderEntityLocal()
 	dynamicModel			= NULL;
 	dynamicModelFrameCount	= 0;
 	cachedDynamicModel		= NULL;
+	dynamicModelGpuSkinned	= false;
 	for( int i = 0; i < 3; i++ )
 	{
 		lodDynamicModel[i] = NULL;

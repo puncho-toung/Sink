@@ -52,9 +52,12 @@ static bool IsTextureArray( nvrhi::TextureDimension dimension )
 		   || dimension == nvrhi::TextureDimension::TextureCubeArray;
 }
 
-void CommonRenderPasses::Init( nvrhi::IDevice* device )
+void CommonRenderPasses::EnsureShaders()
 {
-	m_Device = device;
+	if( m_RectVS && m_BlitPS && m_BlitArrayPS )
+	{
+		return;
+	}
 
 	int rectIndex = renderProgManager.FindShader( "builtin/rect", SHADER_STAGE_VERTEX, "", idList<shaderMacro_t>(), true, LAYOUT_DRAW_VERT );
 	m_RectVS = renderProgManager.GetShader( rectIndex );
@@ -67,6 +70,23 @@ void CommonRenderPasses::Init( nvrhi::IDevice* device )
 	shaderMacros[0].definition = "1";
 	blitIndex = renderProgManager.FindShader( "builtin/blit", SHADER_STAGE_FRAGMENT, "", shaderMacros, true, LAYOUT_DRAW_VERT );
 	m_BlitArrayPS = renderProgManager.GetShader( blitIndex );
+}
+
+void CommonRenderPasses::ResetPipelines()
+{
+	m_BlitPsoCache.clear();
+	m_RectVS = nullptr;
+	m_BlitPS = nullptr;
+	m_BlitArrayPS = nullptr;
+	m_SharpenPS = nullptr;
+	m_SharpenArrayPS = nullptr;
+}
+
+void CommonRenderPasses::Init( nvrhi::IDevice* device )
+{
+	m_Device = device;
+
+	EnsureShaders();
 
 	auto samplerDesc = nvrhi::SamplerDesc()
 					   .setAllFilters( false )
@@ -219,6 +239,8 @@ void CommonRenderPasses::BlitTexture( nvrhi::ICommandList* commandList, const Bl
 	assert( commandList );
 	assert( params.targetFramebuffer );
 	assert( params.sourceTexture );
+
+	EnsureShaders();
 
 	const nvrhi::FramebufferDesc& targetFramebufferDesc = params.targetFramebuffer->getDesc();
 	assert( targetFramebufferDesc.colorAttachments.size() == 1 );

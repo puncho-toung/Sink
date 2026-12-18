@@ -2712,7 +2712,7 @@ bool Open()
 SystemOptions::Close
 ========================
 */
-void Close()
+void Close( bool offerRestart )
 {
 	if( !panel.isOpen )
 	{
@@ -2757,7 +2757,7 @@ void Close()
 	}
 	ImGuiHook::ResetInputLatches();
 
-	if( restart )
+	if( offerRestart && restart )
 	{
 		idStaticList<idSWFScriptFunction*, 4> callbacks;
 		idStaticList<idStrId, 4> optionText;

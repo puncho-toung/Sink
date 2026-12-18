@@ -39,7 +39,9 @@ If you have questions concerning this license or the applicable additional terms
 
 idSIMDProcessor*		processor = NULL;			// pointer to SIMD processor
 idSIMDProcessor* 	generic = NULL;				// pointer to generic SIMD implementation
-idSIMDProcessor* 	SIMDProcessor = NULL;
+idSIMDProcessorPtr	SIMDProcessor;
+
+idCVar com_simdMode( "com_simdMode", "1", CVAR_SYSTEM | CVAR_INTEGER | CVAR_ARCHIVE, "joint maths: 0 = generic code, 1 = SSE2, with the same results", 0, 1, idCmdSystem::ArgCompletion_Integer<0, 1> );
 
 /*
 ================
@@ -51,12 +53,14 @@ void idSIMD::Init()
 	generic = new( TAG_MATH ) idSIMD_Generic;
 	generic->cpuid = CPUID_GENERIC;
 	processor = NULL;
-	SIMDProcessor = generic;
+	SIMDProcessor.Set( generic );
 }
 
 /*
 ============
 idSIMD::InitProcessor
+
+Called by the main thread at startup, and again whenever com_forceGenericSIMD or com_simdMode changes.
 ============
 */
 void idSIMD::InitProcessor( const char* module, bool forceGeneric )
@@ -66,37 +70,31 @@ void idSIMD::InitProcessor( const char* module, bool forceGeneric )
 
 	cpuid = idLib::sys->GetProcessorId();
 
-	if( forceGeneric )
+	// made by the first call and kept until Shutdown, so a change of mode only swaps the pointer
+	// and never frees a processor that another thread is inside
+	if( processor == NULL )
 	{
-
-		newProcessor = generic;
-
-	}
-	else
-	{
-
-		if( processor == NULL )
-		{
 #if defined(USE_INTRINSICS_SSE)
-			if( ( cpuid & CPUID_MMX ) && ( cpuid & CPUID_SSE ) )
-			{
-				processor = new( TAG_MATH ) idSIMD_SSE;
-			}
-			else
-#endif
-			{
-				processor = generic;
-			}
-			processor->cpuid = cpuid;
+		// the kernels need SSE2 and no MMX, which the 64-bit Windows build does not report
+		if( ( cpuid & CPUID_SSE ) && ( cpuid & CPUID_SSE2 ) )
+		{
+			processor = new( TAG_MATH ) idSIMD_SSE;
 		}
-
-		newProcessor = processor;
+		else
+#endif
+		{
+			processor = generic;
+		}
+		processor->cpuid = cpuid;
 	}
 
-	if( newProcessor != SIMDProcessor )
+	newProcessor = ( forceGeneric || com_simdMode.GetInteger() <= 0 ) ? generic : processor;
+	com_simdMode.ClearModified();
+
+	if( newProcessor != SIMDProcessor.Get() )
 	{
-		SIMDProcessor = newProcessor;
-		idLib::common->Printf( "%s using %s for SIMD processing\n", module, SIMDProcessor->GetName() );
+		SIMDProcessor.Set( newProcessor );
+		idLib::common->Printf( "%s using %s for SIMD processing\n", module, newProcessor->GetName() );
 	}
 
 	if( cpuid & CPUID_FTZ )
@@ -119,6 +117,7 @@ idSIMD::Shutdown
 */
 void idSIMD::Shutdown()
 {
+	SIMDProcessor.Set( NULL );
 	if( processor != generic )
 	{
 		delete processor;
@@ -126,7 +125,6 @@ void idSIMD::Shutdown()
 	delete generic;
 	generic = NULL;
 	processor = NULL;
-	SIMDProcessor = NULL;
 }
 
 
@@ -1390,11 +1388,11 @@ void idSIMD::Test_f( const idCmdArgs& args )
 		argString.Replace( " ", "" );
 
 #if defined(USE_INTRINSICS_SSE)
-		if( idStr::Icmp( argString, "SSE" ) == 0 )
+		if( idStr::Icmp( argString, "SSE" ) == 0 || idStr::Icmp( argString, "SSE2" ) == 0 )
 		{
-			if( !( cpuid & CPUID_MMX ) || !( cpuid & CPUID_SSE ) )
+			if( !( cpuid & CPUID_SSE ) || !( cpuid & CPUID_SSE2 ) )
 			{
-				common->Printf( "CPU does not support MMX & SSE\n" );
+				common->Printf( "CPU does not support SSE2\n" );
 				return;
 			}
 			p_simd = new( TAG_MATH ) idSIMD_SSE;
@@ -1444,3 +1442,295 @@ void idSIMD::Test_f( const idCmdArgs& args )
 #endif
 	// RB end
 }
+
+#if !defined( ID_RETAIL )
+
+//===============================================================
+//
+// Parity test
+//
+//===============================================================
+
+static const int	PARITY_MAX_JOINTS	= 256;
+static const int	PARITY_TIME_JOINTS	= 52;		// the joints of an average monster
+static const int	PARITY_TIME_POSES	= 32;
+static const int	PARITY_TIME_RUNS	= 200;
+
+enum parityKernel_t
+{
+	PARITY_BLEND_JOINTS,
+	PARITY_QUATS_TO_MATS,
+	PARITY_TRANSFORM_JOINTS,
+	PARITY_UNTRANSFORM_JOINTS,
+	PARITY_MATS_TO_QUATS,
+	NUM_PARITY_KERNELS
+};
+
+static const char* parityKernelNames[NUM_PARITY_KERNELS] =
+{
+	"BlendJoints", "ConvertJointQuatsToJointMats", "TransformJoints", "UntransformJoints", "ConvertJointMatsToJointQuats"
+};
+
+// what the kernels read
+struct parityPose_t
+{
+	idJointQuat		joints[PARITY_MAX_JOINTS];
+	idJointQuat		blendJoints[PARITY_MAX_JOINTS];
+	idJointMat		localMats[PARITY_MAX_JOINTS];	// the joints as matrices
+	idJointMat		modelMats[PARITY_MAX_JOINTS];	// the same, transformed by their parents
+	int				parents[PARITY_MAX_JOINTS];
+	int				index[PARITY_MAX_JOINTS];		// the joints to blend
+	int				numJoints;
+	int				numIndexes;
+	int				firstJoint;
+	float			lerp;
+};
+
+/*
+============
+ParityRandomPose
+
+With 'clip' the two poses are as close as two frames of an animation are, otherwise there are harder pairs too.
+============
+*/
+static void ParityRandomPose( parityPose_t& pose, idRandom2& random, const int numJoints, const int firstJoint, const float lerp, const bool clip )
+{
+	const bool allJoints = ( random.RandomInt( 2 ) == 0 ) || clip;
+
+	pose.numJoints = numJoints;
+	pose.numIndexes = 0;
+	pose.firstJoint = firstJoint;
+	pose.lerp = lerp;
+
+	for( int i = 0; i < numJoints; i++ )
+	{
+		idJointQuat* pair[2] = { &pose.joints[i], &pose.blendJoints[i] };
+		for( int j = 0; j < 2; j++ )
+		{
+			idAngles angles;
+			for( int k = 0; k < 3; k++ )
+			{
+				angles[k] = random.CRandomFloat() * 180.0f;
+				pair[j]->t[k] = random.CRandomFloat() * 10.0f;
+			}
+			pair[j]->q = angles.ToQuat();
+			pair[j]->w = 1.0f;		// BlendJoints clears it
+		}
+
+		// idQuat::Slerp costs less for equal quaternions and for those too close for an arc; the shares of both
+		// are what the monster animations of alphalabs4 have
+		const idQuat& quat = pose.joints[i].q;
+		idQuat& blendQuat = pose.blendJoints[i].q;
+		const int relation = random.RandomInt( 16 );
+		if( relation == 0 )
+		{
+			blendQuat = quat;
+		}
+		else if( relation < 5 )
+		{
+			blendQuat = quat + blendQuat * 0.0005f;
+			blendQuat.Normalize();
+		}
+		else if( relation < 9 || clip )
+		{
+			blendQuat = quat + blendQuat * 0.02f;
+			blendQuat.Normalize();
+		}
+		else if( relation < 11 )
+		{
+			blendQuat = -quat;
+		}
+
+		// mostly chains, some branches, and now and then another root
+		pose.parents[i] = i - 1;
+		if( i > 0 && random.RandomInt( 3 ) == 0 )
+		{
+			pose.parents[i] = ( random.RandomInt( 50 ) == 0 ) ? -1 : random.RandomInt( i );
+		}
+
+		if( allJoints || random.RandomInt( 2 ) == 0 )
+		{
+			pose.index[pose.numIndexes++] = i;
+		}
+	}
+
+	generic->ConvertJointQuatsToJointMats( pose.localMats, pose.joints, numJoints );
+	memcpy( pose.modelMats, pose.localMats, numJoints * sizeof( pose.modelMats[0] ) );
+	generic->TransformJoints( pose.modelMats, pose.parents, 0, numJoints - 1 );
+}
+
+/*
+============
+ParityPrepareKernel
+
+Puts the joints in place that a kernel changes.
+============
+*/
+static void ParityPrepareKernel( const int kernel, const parityPose_t& pose, idJointQuat* quats, idJointMat* mats )
+{
+	if( kernel == PARITY_BLEND_JOINTS )
+	{
+		memcpy( quats, pose.joints, pose.numJoints * sizeof( quats[0] ) );
+	}
+	else if( kernel == PARITY_TRANSFORM_JOINTS )
+	{
+		memcpy( mats, pose.localMats, pose.numJoints * sizeof( mats[0] ) );
+	}
+	else if( kernel == PARITY_UNTRANSFORM_JOINTS )
+	{
+		memcpy( mats, pose.modelMats, pose.numJoints * sizeof( mats[0] ) );
+	}
+}
+
+/*
+============
+ParityRunKernel
+============
+*/
+static void ParityRunKernel( idSIMDProcessor* simd, const int kernel, const parityPose_t& pose, idJointQuat* quats, idJointMat* mats )
+{
+	switch( kernel )
+	{
+		case PARITY_BLEND_JOINTS:
+			simd->BlendJoints( quats, pose.blendJoints, pose.lerp, pose.index, pose.numIndexes );
+			break;
+		case PARITY_QUATS_TO_MATS:
+			simd->ConvertJointQuatsToJointMats( mats, pose.joints, pose.numJoints );
+			break;
+		case PARITY_TRANSFORM_JOINTS:
+			simd->TransformJoints( mats, pose.parents, pose.firstJoint, pose.numJoints - 1 );
+			break;
+		case PARITY_UNTRANSFORM_JOINTS:
+			simd->UntransformJoints( mats, pose.parents, pose.firstJoint, pose.numJoints - 1 );
+			break;
+		case PARITY_MATS_TO_QUATS:
+			simd->ConvertJointMatsToJointQuats( quats, pose.modelMats, pose.numJoints );
+			break;
+	}
+}
+
+/*
+============
+idSIMD::ParityTest_f
+
+Runs the joint kernels of every mode on random skeletons, compares the results bit for bit with those of the generic
+code, and times them. The processors are its own, so it neither needs a com_simdMode nor changes the one in use.
+============
+*/
+void idSIMD::ParityTest_f( const idCmdArgs& args )
+{
+	static const float lerps[] = { 0.0f, 0.25f, 0.5f, 0.99f, 1.0f };
+	static const int numLerps = sizeof( lerps ) / sizeof( lerps[0] );
+
+	const int count = ( args.Argc() > 1 ) ? idMath::ClampInt( 1, 100000, atoi( args.Argv( 1 ) ) ) : 2000;
+	const int seed = ( args.Argc() > 2 ) ? atoi( args.Argv( 2 ) ) : 1;
+
+	idSIMDProcessor* modes[2] = { generic, NULL };
+	int numModes = 1;
+#if defined(USE_INTRINSICS_SSE)
+	idSIMD_SSE sse;
+	const cpuid_t cpuid = idLib::sys->GetProcessorId();
+	if( ( cpuid & CPUID_SSE ) && ( cpuid & CPUID_SSE2 ) )
+	{
+		modes[numModes++] = &sse;
+	}
+#endif
+
+	idTempArray< parityPose_t > poses( PARITY_TIME_POSES );
+	idTempArray< idJointQuat > quats( PARITY_TIME_POSES * PARITY_MAX_JOINTS );
+	idTempArray< idJointMat > mats( PARITY_TIME_POSES * PARITY_MAX_JOINTS );
+
+	// the results: the first pose's worth of quats and mats is the generic code's, the second the other mode's
+	float worst[2][NUM_PARITY_KERNELS] = {};
+	int numOtherBits[2][NUM_PARITY_KERNELS] = {};
+	int numValues[NUM_PARITY_KERNELS] = {};
+
+	idRandom2 random( seed );
+	for( int i = 0; i < count; i++ )
+	{
+		const int numJoints = 1 + i % PARITY_MAX_JOINTS;
+		const int firstJoint = ( random.RandomInt( 2 ) == 0 ) ? 0 : random.RandomInt( numJoints );
+		ParityRandomPose( poses[0], random, numJoints, firstJoint, lerps[i % numLerps], false );
+
+		for( int kernel = 0; kernel < NUM_PARITY_KERNELS; kernel++ )
+		{
+			const bool isQuats = ( kernel == PARITY_BLEND_JOINTS || kernel == PARITY_MATS_TO_QUATS );
+			const int num = numJoints * ( isQuats ? sizeof( idJointQuat ) : sizeof( idJointMat ) ) / sizeof( float );
+			const float* expected = isQuats ? quats[0].ToFloatPtr() : mats[0].ToFloatPtr();
+			const float* result = isQuats ? quats[PARITY_MAX_JOINTS].ToFloatPtr() : mats[PARITY_MAX_JOINTS].ToFloatPtr();
+
+			ParityPrepareKernel( kernel, poses[0], &quats[0], &mats[0] );
+			ParityRunKernel( generic, kernel, poses[0], &quats[0], &mats[0] );
+			numValues[kernel] += num;
+
+			for( int mode = 1; mode < numModes; mode++ )
+			{
+				ParityPrepareKernel( kernel, poses[0], &quats[PARITY_MAX_JOINTS], &mats[PARITY_MAX_JOINTS] );
+				ParityRunKernel( modes[mode], kernel, poses[0], &quats[PARITY_MAX_JOINTS], &mats[PARITY_MAX_JOINTS] );
+
+				for( int j = 0; j < num; j++ )
+				{
+					const float error = idMath::Fabs( expected[j] - result[j] );
+					if( error > worst[mode][kernel] )
+					{
+						worst[mode][kernel] = error;
+					}
+					if( memcmp( &expected[j], &result[j], sizeof( float ) ) != 0 )
+					{
+						numOtherBits[mode][kernel]++;
+					}
+				}
+			}
+		}
+	}
+
+	// the best of many runs over a set of poses, as the clock only has ticks of 100 ns on Windows
+	const double nsPerTick = 1000000000.0 / idLib::sys->ClockTicksPerSecond();
+	double nsPerCall[2][NUM_PARITY_KERNELS] = {};
+
+	for( int i = 0; i < PARITY_TIME_POSES; i++ )
+	{
+		ParityRandomPose( poses[i], random, PARITY_TIME_JOINTS, 1, 0.4f, true );
+	}
+	for( int mode = 0; mode < numModes; mode++ )
+	{
+		for( int kernel = 0; kernel < NUM_PARITY_KERNELS; kernel++ )
+		{
+			double best = idMath::INFINITUM;
+			for( int run = 0; run < PARITY_TIME_RUNS; run++ )
+			{
+				for( int i = 0; i < PARITY_TIME_POSES; i++ )
+				{
+					ParityPrepareKernel( kernel, poses[i], &quats[i * PARITY_TIME_JOINTS], &mats[i * PARITY_TIME_JOINTS] );
+				}
+				const double start = idLib::sys->GetClockTicks();
+				for( int i = 0; i < PARITY_TIME_POSES; i++ )
+				{
+					ParityRunKernel( modes[mode], kernel, poses[i], &quats[i * PARITY_TIME_JOINTS], &mats[i * PARITY_TIME_JOINTS] );
+				}
+				const double end = idLib::sys->GetClockTicks();
+				best = Min( best, end - start );
+			}
+			nsPerCall[mode][kernel] = best * nsPerTick / PARITY_TIME_POSES;
+		}
+	}
+
+	idLib::common->Printf( "simdTest: %d poses of 1 to %d joints, seed %d, in use: %s\n", count, PARITY_MAX_JOINTS, seed, SIMDProcessor->GetName() );
+	idLib::common->Printf( "%-12s %-30s %10s %20s %s\n", "mode", "kernel", "max error", "other bits", va( "ns for %d joints", PARITY_TIME_JOINTS ) );
+
+	bool passed = true;
+	for( int mode = 0; mode < numModes; mode++ )
+	{
+		for( int kernel = 0; kernel < NUM_PARITY_KERNELS; kernel++ )
+		{
+			const bool kernelPassed = ( numOtherBits[mode][kernel] == 0 );
+			passed &= kernelPassed;
+			idLib::common->Printf( "%-12s %-30s %10.2e %9d/%-10d %6.0f %5.1fX %s\n", modes[mode]->GetName(), parityKernelNames[kernel],
+								   worst[mode][kernel], numOtherBits[mode][kernel], numValues[kernel], nsPerCall[mode][kernel],
+								   nsPerCall[0][kernel] / Max( nsPerCall[mode][kernel], 0.001 ), kernelPassed ? "pass" : S_COLOR_RED "FAIL" S_COLOR_DEFAULT );
+		}
+	}
+	idLib::common->Printf( "simdTest: %s\n", passed ? "passed, every bit equal" : S_COLOR_RED "FAILED" S_COLOR_DEFAULT );
+}
+
+#endif // !ID_RETAIL

@@ -1747,7 +1747,8 @@ bool idAnimBlend::SetSyncedAnimWeight( int num, float weight )
 		return false;
 	}
 
-	if( ( num < 0 ) || ( num > anim->NumAnims() ) )
+	// animWeights holds NumAnims() weights; the members after it ( cycle, frame ) are not one
+	if( ( num < 0 ) || ( num >= anim->NumAnims() ) )
 	{
 		return false;
 	}
@@ -2372,9 +2373,16 @@ bool idAnimBlend::BlendAnim( int currentTime, int channel, int numJoints, idJoin
 	if( numAnims == 1 )
 	{
 		md5anim = anim->MD5Anim( 0 );
+		if( md5anim->NumJoints() != numJoints )
+		{
+			// decoded at this model's joint numbers, a clip of another joint count ( one reloaded since it started to play )
+			// would be read and written past its own lists
+			return false;
+		}
 		if( frame )
 		{
-			md5anim->GetSingleFrame( frame - 1, jointFrame, modelDef->GetChannelJoints( channel ), modelDef->NumJointsOnChannel( channel ) );
+			// SetFrame clamped the frame to the clip's frame count when it started; a reload may have shortened the clip
+			md5anim->GetSingleFrame( Min( ( int )frame, md5anim->NumFrames() ) - 1, jointFrame, modelDef->GetChannelJoints( channel ), modelDef->NumJointsOnChannel( channel ) );
 		}
 		else
 		{
@@ -2399,18 +2407,24 @@ bool idAnimBlend::BlendAnim( int currentTime, int channel, int numJoints, idJoin
 		mixWeight = 0.0f;
 		for( i = 0; i < numAnims; i++ )
 		{
-			if( animWeights[ i ] > 0.0f )
+			md5anim = anim->MD5Anim( i );
+			// ParseAnim and SetFrame check clip 0 alone: a synced clip of another joint count would be decoded at this
+			// model's joint numbers, past its own lists, so it adds nothing
+			if( ( animWeights[ i ] > 0.0f ) && ( md5anim->NumJoints() == numJoints ) )
 			{
 				mixWeight += animWeights[ i ];
 				lerp = animWeights[ i ] / mixWeight;
-				md5anim = anim->MD5Anim( i );
 				if( frame )
 				{
-					md5anim->GetSingleFrame( frame - 1, ptr, modelDef->GetChannelJoints( channel ), modelDef->NumJointsOnChannel( channel ) );
+					// the frame is clip 0's; a clip of fewer frames shows its last
+					md5anim->GetSingleFrame( Min( ( int )frame, md5anim->NumFrames() ) - 1, ptr, modelDef->GetChannelJoints( channel ), modelDef->NumJointsOnChannel( channel ) );
 				}
 				else
 				{
-					md5anim->GetInterpolatedFrame( frametime, ptr, modelDef->GetChannelJoints( channel ), modelDef->NumJointsOnChannel( channel ) );
+					// synced clips share a length in ms, not a frame rate: each turns the time into its own frames
+					frameBlend_t clipFrame = { 0 };
+					md5anim->ConvertTimeToFrame( time, cycle, clipFrame );
+					md5anim->GetInterpolatedFrame( clipFrame, ptr, modelDef->GetChannelJoints( channel ), modelDef->NumJointsOnChannel( channel ) );
 				}
 
 				// only blend after the first anim is mixed in
@@ -5339,9 +5353,10 @@ bool idAnimator::CreateFrame( int currentTime, bool force )
 	const jointMod_t* 	jointMod;
 	const idJointQuat* 	defaultPose;
 
-	static idCVar		r_showSkel( "r_showSkel", "0", CVAR_RENDERER | CVAR_INTEGER, "", 0, 2, idCmdSystem::ArgCompletion_Integer<0, 2> );
+	extern idCVar		r_showSkel;		// the renderer's: a static one here registered on the first call, in whatever thread, and blanked its description
 
-	if( gameLocal.inCinematic && gameLocal.skipCinematic )
+	// a forced call is a setup whose caller reads the joints next: it runs in a skipped cinematic too
+	if( !force && gameLocal.inCinematic && gameLocal.skipCinematic )
 	{
 		return false;
 	}
@@ -5369,7 +5384,7 @@ bool idAnimator::CreateFrame( int currentTime, bool force )
 	if( entity && ( ( g_debugAnim.GetInteger() == entity->entityNumber ) || ( g_debugAnim.GetInteger() == -2 ) ) )
 	{
 		debugInfo = true;
-		gameLocal.Printf( "---------------\n%d: entity '%s':\n", gameLocal.time, entity->GetName() );
+		gameLocal.Printf( "---------------\n%d: entity '%s':\n", currentTime, entity->GetName() );
 		gameLocal.Printf( "model '%s':\n", modelDef->GetModelName() );
 	}
 	else
@@ -5446,7 +5461,7 @@ bool idAnimator::CreateFrame( int currentTime, bool force )
 
 			if( debugInfo && !AFPoseJoints.Num() && !blendWeight )
 			{
-				gameLocal.Printf( "%d: %s using default pose in model '%s'\n", gameLocal.time, channelNames[ i ], modelDef->GetModelName() );
+				gameLocal.Printf( "%d: %s using default pose in model '%s'\n", currentTime, channelNames[ i ], modelDef->GetModelName() );
 			}
 		}
 	}

@@ -112,6 +112,11 @@ public:
 		return apiObject;
 	}
 
+	const char*				GetName() const
+	{
+		return fboName.c_str();
+	}
+
 #if ID_REVERSED_Z
 	nvrhi::Format			GetDepthFormat() const
 	{

@@ -72,6 +72,8 @@ idWorldStore::idWorldStore()
 	retiringInstance = 0;
 	retiringDestination.Clear();
 	committed = false;
+	frozen = false;
+	mapEdited = false;
 	applyingReset = false;
 	resetApplied = false;
 	remains = 0;
@@ -95,6 +97,8 @@ void idWorldStore::Clear()
 	retiringDestination.Clear();
 	continueNextLoad = false;
 	committed = false;
+	frozen = false;
+	mapEdited = false;
 	applyingReset = false;
 	resetApplied = false;
 	remains = 0;
@@ -124,6 +128,11 @@ void idWorldStore::BeginMap( const char* map )
 {
 	if( !continueNextLoad )
 	{
+		if( records.Num() > 0 )
+		{
+			// map, devmap and the pause menu's Restart Map are not transitions: they start a new world
+			gameLocal.Printf( "world '%s': the records of %d maps are dropped, as this map was not entered through a transition (a new world starts)\n", worldName.c_str(), records.Num() );
+		}
 		Clear();
 		if( g_worldRecords.GetBool() && !common->IsClient() )
 		{
@@ -193,6 +202,7 @@ void idWorldStore::BeginSpawn()
 	pendingBinds.Clear();	//puncho - P2b.1.3
 	memset( removed, 0, sizeof( removed ) );
 	committed = false;
+	frozen = false;
 }
 
 void idWorldStore::TrackSpawn( int ordinal, idEntity* ent )
@@ -309,6 +319,11 @@ void idWorldStore::Commit( bool leaving )
 	// The dungeon records are stored first so this commit budgets against their current size, at a map leave as
 	// much as at a save; Save() writes whatever is in the list.
 	mapGraphDirector.StoreRecord();
+	if( frozen )
+	{
+		// RestoreOrdinals said why; the rows would store one entity's state under another's name
+		return;
+	}
 	byte excluded[( MAX_GENTITIES + 7 ) / 8];
 	memset( excluded, 0, sizeof( excluded ) );
 	// Expire before sizing any row.
@@ -1335,7 +1350,8 @@ void idWorldStore::Restore( idRestoreGame* save )
 				chunk.ReadInt( mapSpawned[j].entityNumber );
 				chunk.ReadInt( mapSpawned[j].spawnId );
 				mapSpawned[j].departed = false;
-				if( loaded == NULL || ordinal >= loaded->GetNumEntities() || mapSpawned[j].entityNumber < 0 || mapSpawned[j].entityNumber >= MAX_GENTITIES || ( j > 0 && ordinal <= mapSpawned[j - 1].ordinal ) )
+				// an ordinal past the end of today's .map is an edited map, not a damaged save: RestoreOrdinals freezes the record
+				if( loaded == NULL || mapSpawned[j].entityNumber < 0 || mapSpawned[j].entityNumber >= MAX_GENTITIES || ( j > 0 && ordinal <= mapSpawned[j - 1].ordinal ) )
 				{
 					save->Error( "Invalid ORDT identity" );
 				}
@@ -1375,6 +1391,7 @@ void idWorldStore::Restore( idRestoreGame* save )
 		currentNode = 0;
 		return;
 	}
+	mapEdited = true;	// until the save's record of this map says otherwise
 	const dungeonRecipe_t& recipe = mapGraphDirector.RecipeForLoad( gameLocal.GetMapName() );
 	worldName = recipe.worldName;
 	instanceId = recipe.instanceId;
@@ -1395,6 +1412,9 @@ void idWorldStore::Restore( idRestoreGame* save )
 		if( RecordReadHeader( metadata, header, reason ) )	//puncho - P2b.1.2: framed when restored
 		{
 			remains = header.remains;
+			// PrepareSave wrote this record from the .map the save was made on
+			const idMapFile* loaded = gameLocal.GetLoadedMap();
+			mapEdited = loaded == NULL || header.entitiesCRC != loaded->GetEntitiesCRC() || ( int )header.numMapEntities != loaded->GetNumEntities();
 		}
 		break;
 	}
@@ -1402,9 +1422,25 @@ void idWorldStore::Restore( idRestoreGame* save )
 
 void idWorldStore::RestoreOrdinals()
 {
+	// The rows tie each entity to its place in the .map the save was made on. On a map edited since (an entity added,
+	// removed or moved in the file) a commit would store one entity's state under another's name and CRC, and the next
+	// visit would apply it there. Each live row is tested by name; rows of removed entities cannot be, and a corpse
+	// holds its monster's row under its own name. Only on a map whose entities changed: an unedited map is never tested
+	const idMapFile* loaded = gameLocal.GetLoadedMap();
+	const int numMapEntities = loaded != NULL ? loaded->GetNumEntities() : 0;
+	int moved = 0;
 	for( int i = 0; i < mapSpawned.Num(); i++ )
 	{
 		idEntity* ent = RecordEntity( mapSpawned[i] );
+		if( mapSpawned[i].ordinal >= numMapEntities )
+		{
+			moved++;
+		}
+		else if( mapEdited && ent != NULL && !ent->IsType( idCorpse::Type ) )
+		{
+			const char* mapName = loaded->GetEntity( mapSpawned[i].ordinal )->epairs.GetString( "name" );
+			moved += ( mapName[0] != '\0' && idStr::Icmp( mapName, ent->spawnArgs.GetString( "name" ) ) != 0 ) ? 1 : 0;
+		}
 		if( ent != NULL )
 		{
 			ent->mapSpawnIndex = i;
@@ -1414,6 +1450,13 @@ void idWorldStore::RestoreOrdinals()
 			const int ordinal = mapSpawned[i].ordinal;
 			removed[ordinal >> 3] |= 1 << ( ordinal & 7 );
 		}
+	}
+	if( moved > 0 && IsActive() )
+	{
+		frozen = true;
+		gameLocal.Warning( "world record of %s: the .map was edited since this save (%d of %d entities are not where the save has them). "
+						   "The map's record stays as saved and is not updated by saves or on leaving, until the map is entered again",
+						   gameLocal.GetMapName(), moved, mapSpawned.Num() );
 	}
 }
 

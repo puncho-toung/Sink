@@ -386,6 +386,12 @@ namespace Optick
 				prevFrameStatistics = currentFrameStatistics;
 			}
 
+			// DX12 pacing ( measurement support ): the GPU clock was matched to the CPU clock once a capture and ran 9 parts
+			// in a million ahead of it, 1.5 ms after 170 s. Matched again about once a second, a pass's time is good to
+			// far under a millisecond for the whole of a capture
+			if ((frameNumber & 63) == 0)
+				node.clock = GetClockSynchronization(currentNode);
+
 			// Preparing Next Frame
 			// Try resolve timestamps for the current frame
 			if (frameNumber >= NUM_FRAMES_DELAY && nextFrame.queryIndexCount)

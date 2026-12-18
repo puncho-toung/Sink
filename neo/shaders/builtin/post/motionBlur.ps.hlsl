@@ -89,7 +89,11 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	if( prevClipPos.w <= 0 )
 	{
+#if VECTORS_ONLY
+		result.color = float4( 0.0, 0.0, 0.0, 1.0 );
+#else
 		discard;
+#endif
 		return;
 	}
 

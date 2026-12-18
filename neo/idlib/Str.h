@@ -1034,15 +1034,33 @@ ID_INLINE void idStr::Append( const char* text, int l )
 	int newLen;
 	int i;
 
-	if( text && l )
+	if( text && l > 0 )
 	{
+		const bool aliased = ( data != NULL && text >= data && text <= data + len );
+		const ptrdiff_t aliasOffset = aliased ? ( text - data ) : 0;
+		if( aliased )
+		{
+			const int maxAliased = len - static_cast<int>( aliasOffset );
+			if( l > maxAliased )
+			{
+				l = maxAliased;
+			}
+			if( l <= 0 )
+			{
+				return;
+			}
+		}
 		newLen = len + l;
 		EnsureAlloced( newLen + 1 );
-		for( i = 0; text[ i ] && i < l; i++ )
+		if( aliased )
+		{
+			text = data + aliasOffset;
+		}
+		for( i = 0; i < l && text[ i ]; i++ )
 		{
 			data[ len + i ] = text[ i ];
 		}
-		len = newLen;
+		len += i;
 		data[ len ] = '\0';
 	}
 }

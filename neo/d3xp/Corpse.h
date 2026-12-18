@@ -13,9 +13,11 @@ public:
 	void Restore( idRestoreGame* save );
 	virtual void WriteToSnapshot( idBitMsg& msg ) const;
 	virtual void ReadFromSnapshot( const idBitMsg& msg );
+	virtual void Present();
 	bool Capture( idAI* actor );
 	static bool WriteActorPose( idAI* actor, idFile_Memory& pose );
 	bool Build( const idDeclEntityDef* source, idFile_Memory& pose );
+	void CorpsePoseWarning( const char* what ) const;
 	void WritePose( idFile* out ) const;
 	const char* SourceName() const
 	{

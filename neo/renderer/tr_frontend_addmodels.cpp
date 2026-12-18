@@ -187,6 +187,12 @@ idRenderModel* R_EntityDefDynamicModel( idRenderEntityLocal* def )
 	{
 		R_ClearEntityDefDynamicModel( def );
 	}
+	// a kept snapshot of a skinned model built in the other skinning mode would be drawn in its bind pose, or skinned
+	// twice: build it again. The cvar changes only between frames ( console commands run before the game thread starts )
+	else if( def->dynamicModel != NULL && def->parms.numJoints > 0 && def->dynamicModelGpuSkinned != r_useGPUSkinning.GetBool() )
+	{
+		R_ClearEntityDefDynamicModel( def );
+	}
 
 	// if we don't have a snapshot of the dynamic model, generate it now
 	if( def->dynamicModel == NULL )
@@ -195,6 +201,7 @@ idRenderModel* R_EntityDefDynamicModel( idRenderEntityLocal* def )
 
 		// instantiate the snapshot of the dynamic model, possibly reusing memory from the cached snapshot
 		def->cachedDynamicModel = model->InstantiateDynamicModel( &def->parms, tr.viewDef, def->cachedDynamicModel );
+		def->dynamicModelGpuSkinned = r_useGPUSkinning.GetBool();
 
 		if( def->cachedDynamicModel != NULL && r_checkBounds.GetBool() )
 		{

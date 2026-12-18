@@ -548,7 +548,16 @@ void idAFAttachment::LinkCombat()
 
 	if( combatModel )
 	{
-		combatModel->Link( gameLocal.clip, this, 0, renderEntity.origin, renderEntity.axis, modelDefHandle );
+		// a combat model is the render model: without a render entity it names nothing to collide with, and idClip would
+		// take it for the world model ( idClipModel::Handle )
+		if( modelDefHandle == -1 )
+		{
+			combatModel->Unlink();
+		}
+		else
+		{
+			combatModel->Link( gameLocal.clip, this, 0, renderEntity.origin, renderEntity.axis, modelDefHandle );
+		}
 	}
 }
 
@@ -969,7 +978,16 @@ void idAFEntity_Base::LinkCombat()
 	}
 	if( combatModel )
 	{
-		combatModel->Link( gameLocal.clip, this, 0, renderEntity.origin, renderEntity.axis, modelDefHandle );
+		// a combat model is the render model: without a render entity it names nothing to collide with, and idClip would
+		// take it for the world model ( idClipModel::Handle )
+		if( modelDefHandle == -1 )
+		{
+			combatModel->Unlink();
+		}
+		else
+		{
+			combatModel->Link( gameLocal.clip, this, 0, renderEntity.origin, renderEntity.axis, modelDefHandle );
+		}
 	}
 }
 
@@ -1142,6 +1160,12 @@ void idAFEntity_Gibbable::Restore( idRestoreGame* savefile )
 
 	InitSkeletonModel();
 
+	if( gibbed )
+	{
+		// B-NOTE-1: a saved gibbed body had renderEntity.callback cleared before Present; restore callback & visuals
+		UpdateVisuals();
+	}
+
 	if( hasCombatModel )
 	{
 		SetCombatModel();
@@ -1223,6 +1247,13 @@ void idAFEntity_Gibbable::Present()
 	// update skeleton model
 	if( gibbed && !IsHidden() && skeletonModel != NULL )
 	{
+		// the body and the skeleton are two defs with one animator, and the front-end model jobs would run their callbacks
+		// at the same time, so neither def gets one. The pose is built here, on the game thread, and forced, as in a
+		// skipped cinematic too nothing would build it later. A new pose comes with UpdateVisuals, which sets the callback
+		// again and leads back here
+		animator.CreateFrame( gameLocal.GetTimeGroupTime( renderEntity.timeGroup ), true );
+		renderEntity.callback = NULL;
+
 		skeleton = renderEntity;
 		skeleton.hModel = skeletonModel;
 		// add to refresh list
@@ -1423,6 +1454,8 @@ void idAFEntity_Gibbable::Gib( const idVec3& dir, const char* damageDefName )
 		gibbed = true;
 	}
 
+	// a body at rest does not think: without this the skeleton and the shader parms above would never be presented
+	UpdateVisuals();
 
 	PostEventSec( &EV_Gibbed, 4.0f );
 }
@@ -1729,7 +1762,16 @@ void idAFEntity_WithAttachedHead::LinkCombat()
 
 	if( combatModel )
 	{
-		combatModel->Link( gameLocal.clip, this, 0, renderEntity.origin, renderEntity.axis, modelDefHandle );
+		// a combat model is the render model: without a render entity it names nothing to collide with, and idClip would
+		// take it for the world model ( idClipModel::Handle )
+		if( modelDefHandle == -1 )
+		{
+			combatModel->Unlink();
+		}
+		else
+		{
+			combatModel->Link( gameLocal.clip, this, 0, renderEntity.origin, renderEntity.axis, modelDefHandle );
+		}
 	}
 	headEnt = head.GetEntity();
 	if( headEnt )
@@ -3431,10 +3473,11 @@ idRenderModel* idGameEdit::AF_CreateMesh( const idDict& args, idVec3& meshOrigin
 	ent.customSkin = modelDef->GetSkin();
 	ent.bounds.Clear();
 	ent.numJoints = numMD5joints;
-	ent.joints = ( idJointMat* )_alloca16( ent.numJoints * sizeof( *ent.joints ) );
+	ent.joints = ( idJointMat* )_alloca16( SIMD_ROUND_JOINTS( ent.numJoints ) * sizeof( *ent.joints ) );
 
 	// create animation from of the af_pose
 	ANIM_CreateAnimFrame( md5, MD5anim, ent.numJoints, ent.joints, 1, modelDef->GetVisualOffset(), false );
+	SIMD_INIT_LAST_JOINT( ent.joints, ent.numJoints );
 
 	// buffers to store the initial origin and axis for each body
 	bodyOrigin = ( idVec3* ) _alloca16( af->bodies.Num() * sizeof( idVec3 ) );

@@ -86,14 +86,12 @@ void main( uint2 threadId : SV_DispatchThreadID )
 	const float2 invGrid = g_Gtao.imagePixelSize.zw;
 	const float2 gatherCenter = float2( pixel ) * invGrid;
 
-	// TL T / L C of the distance; and C R / B BR too of the term
+	// TL T / L C of the distance and term; C R / B BR is gathered only when history is valid
 	const float4 depthUL = abs( t_Center.GatherRed( s_Point, gatherCenter ) );
 #if GTAO_BENT_NORMAL
 	const float4 visUL = t_AO.GatherAlpha( s_Point, gatherCenter );
-	const float4 visBR = t_AO.GatherAlpha( s_Point, gatherCenter, int2( 1, 1 ) );
 #else
 	const float4 visUL = t_AO.GatherRed( s_Point, gatherCenter );
-	const float4 visBR = t_AO.GatherRed( s_Point, gatherCenter, int2( 1, 1 ) );
 #endif
 
 	const float viewspaceZ = depthUL.y;
@@ -107,31 +105,12 @@ void main( uint2 threadId : SV_DispatchThreadID )
 	const bool filled = g_Gtao.workParms.z == GTAO_RES_CHECKER && ( ( ( pixel.x ^ pixel.y ^ g_Gtao.countParms.w ) & 1 ) != 0 );
 
 #if GTAO_BENT_NORMAL
-	// WP-R6: this frame's bent normal, and the Cartesian box ( widened by the slack ) the history may stand inside
-	const int2 aoMax = int2( round( 1.0 / invGrid ) ) - 1;
+	// WP-R6: this frame's bent normal; the 3x3 clamp box is built inside the valid-history branch below
 	const float4 currTap = t_AO.Load( int3( pixel, 0 ) );
-	float3 currN = currTap.rgb * 2.0 - 1.0;
-	const float cn2 = dot( currN, currN );
+	const float3 currRawN = currTap.rgb * 2.0 - 1.0;
+	const float cn2 = dot( currRawN, currRawN );
 	const bool currValid = ( cn2 > GTAO_BENT_ZERO_LEN2 );
-	currN = currValid ? ( currN * rsqrt( cn2 ) ) : float3( 0.0, 0.0, 0.0 );
-	float3 nMin = float3( 1.0, 1.0, 1.0 );
-	float3 nMax = float3( -1.0, -1.0, -1.0 );
-	bool hasBox = false;
-	[unroll]
-	for( int dy = -1; dy <= 1; dy++ )
-	{
-		[unroll]
-		for( int dx = -1; dx <= 1; dx++ )
-		{
-			const float3 n = t_AO.Load( int3( clamp( pixel + int2( dx, dy ), int2( 0, 0 ), aoMax ), 0 ) ).rgb * 2.0 - 1.0;
-			if( dot( n, n ) > GTAO_BENT_ZERO_LEN2 )
-			{
-				nMin = min( nMin, n );
-				nMax = max( nMax, n );
-				hasBox = true;
-			}
-		}
-	}
+	const float3 currN = currValid ? ( currRawN * rsqrt( cn2 ) ) : float3( 0.0, 0.0, 0.0 );
 	float3 resN = currN;
 #endif
 
@@ -184,6 +163,11 @@ void main( uint2 threadId : SV_DispatchThreadID )
 				frames = min( frames, mostFrames );
 
 				// inside this frame's range round the pixel
+#if GTAO_BENT_NORMAL
+				const float4 visBR = t_AO.GatherAlpha( s_Point, gatherCenter, int2( 1, 1 ) );
+#else
+				const float4 visBR = t_AO.GatherRed( s_Point, gatherCenter, int2( 1, 1 ) );
+#endif
 				const float low = min( min( min( visUL.x, visUL.y ), min( visUL.z, visUL.w ) ), min( min( visBR.x, visBR.y ), visBR.z ) ) - g_Gtao.temporalParms.y;
 				const float high = max( max( max( visUL.x, visUL.y ), max( visUL.z, visUL.w ) ), max( max( visBR.x, visBR.y ), visBR.z ) ) + g_Gtao.temporalParms.y;
 				history = clamp( history, low, high );
@@ -214,6 +198,24 @@ void main( uint2 threadId : SV_DispatchThreadID )
 				const float hn2 = dot( histN, histN );
 				if( hn2 > GTAO_BENT_ZERO_LEN2 )
 				{
+					float3 nMin = float3( 1.0, 1.0, 1.0 );
+					float3 nMax = float3( -1.0, -1.0, -1.0 );
+					bool hasBox = false;
+					[unroll]
+					for( int dy = -1; dy <= 1; dy++ )
+					{
+						[unroll]
+						for( int dx = -1; dx <= 1; dx++ )
+						{
+							const float3 n = ( dx == 0 && dy == 0 ) ? currRawN : ( t_AO.Load( int3( clamp( pixel + int2( dx, dy ), int2( 0, 0 ), gridMax ), 0 ) ).rgb * 2.0 - 1.0 );
+							if( dot( n, n ) > GTAO_BENT_ZERO_LEN2 )
+							{
+								nMin = min( nMin, n );
+								nMax = max( nMax, n );
+								hasBox = true;
+							}
+						}
+					}
 					histN *= rsqrt( hn2 );
 					if( hasBox )
 					{

@@ -218,6 +218,10 @@ void VPCALL idSIMD_Generic::TransformJoints( idJointMat* jointMats, const int* p
 	for( int i = firstJoint; i <= lastJoint; i++ )
 	{
 		assert( parents[i] < i );
+		if( parents[i] < 0 )
+		{
+			continue;	// a root has nothing above it
+		}
 		jointMats[i] *= jointMats[parents[i]];
 	}
 }
@@ -232,6 +236,10 @@ void VPCALL idSIMD_Generic::UntransformJoints( idJointMat* jointMats, const int*
 	for( int i = lastJoint; i >= firstJoint; i-- )
 	{
 		assert( parents[i] < i );
+		if( parents[i] < 0 )
+		{
+			continue;	// a root has nothing above it
+		}
 		jointMats[i] /= jointMats[parents[i]];
 	}
 }

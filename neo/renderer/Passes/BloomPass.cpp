@@ -1627,6 +1627,12 @@ bool BloomPass::FogCheckSet( nvrhi::ITexture* sourceTexture, nvrhi::IBuffer* exp
 	return true;
 }
 
+void BloomPass::ClearFogCache()
+{
+	m_FogSet = nullptr;
+	memset( m_FogSetKey, 0, sizeof( m_FogSetKey ) );
+}
+
 /*
 ================================================================================================
 

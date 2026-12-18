@@ -50,7 +50,7 @@ idCVar r_useCachedDynamicModels( "r_useCachedDynamicModels", "1", CVAR_RENDERER 
 idCVar gltf_animSampleRate( "gltf_animSampleRate", "24", CVAR_SYSTEM | CVAR_INTEGER | CVAR_NEW, "Default sample rate when converting glTF animations without clip fps metadata" );
 idCVar gltf_forceBspMeshTexture( "gltf_forceBspMeshTexture", "0", CVAR_SYSTEM | CVAR_BOOL | CVAR_NEW, "Replace glTF material names with test wall texture" );
 
-static const byte GLMB_VERSION = 108;
+static const byte GLMB_VERSION = 109;	// 109: skinned vertices and the inverted default pose from the inverse bind matrices
 static const unsigned int GLMB_MAGIC = ( 'M' << 24 ) | ( 'L' << 16 ) | ( 'G' << 8 ) | GLMB_VERSION;
 static const char* GLTF_SnapshotName = "_GLTF_Snapshot_";
 
@@ -1940,16 +1940,19 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 	// Build per-skin joint remap and exact Doom bind-pose skinning matrices
 	idList< idList<int> > skinToDoomJoints;
 	idList< idList<idMat4> > skinBindDooms;
+	idList< idList<idMat4> > skinIbms;
 	if( usedSkins.Num() > 0 && numJoints > 0 )
 	{
 		skinToDoomJoints.SetNum( usedSkins.Num() );
 		skinBindDooms.SetNum( usedSkins.Num() );
+		skinIbms.SetNum( usedSkins.Num() );
 		for( int u = 0; u < usedSkins.Num(); u++ )
 		{
 			const cgltf_skin* sk = usedSkins[u];
 			const int skJoints = ( int )sk->joints_count;
 			skinToDoomJoints[u].SetNum( skJoints );
 			skinBindDooms[u].SetNum( skJoints );
+			skinIbms[u].SetNum( skJoints );
 
 			idList<float> sparseIbm;
 			if( sk->inverse_bind_matrices != NULL && sk->inverse_bind_matrices->is_sparse && sk->inverse_bind_matrices->count > 0 )
@@ -2017,8 +2020,63 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 					}
 				}
 				skinBindDooms[u][s] = globalTransform * jWorld * ibm;
+				skinIbms[u][s] = ibm;
 			}
 		}
+
+		// A joint a skin names is bound by that skin's inverse bind matrix, not by its rest pose: the rest pose ( the
+		// default pose above ) need not be the bind pose. Its inverted default pose becomes the first such skin's IBM in the
+		// engine's space, S * IBM * G^-1 ( S the uniform import scale, which the rigid joint transforms leave out ), and
+		// that skin's vertices are taken as stored, G * v; a later skin naming the joint with another IBM is baked against
+		// the first, G * IBM_first^-1 * IBM. Skinning is then G * sum_j w_j * anim_j * IBM_j * v for every pose, as glTF
+		// defines it; with the rest pose as the bind pose this is what the rest-pose baking gave. Joints no skin names
+		// directly ( the origin, ancestors ) keep the rest-pose binding
+		idList<int> refSkin;
+		idList<int> refSkinJoint;
+		refSkin.SetNum( numJoints );
+		refSkinJoint.SetNum( numJoints );
+		for( int j = 0; j < numJoints; j++ )
+		{
+			refSkin[j] = -1;
+			refSkinJoint[j] = -1;
+		}
+		idMat4 importScale( mat4_identity );
+		importScale[0][0] = globalScale;
+		importScale[1][1] = globalScale;
+		importScale[2][2] = globalScale;
+		const idMat4 globalInverse = globalTransform.Inverse();
+		for( int u = 0; u < usedSkins.Num(); u++ )
+		{
+			const cgltf_skin* sk = usedSkins[u];
+			for( int s = 0; s < ( int )sk->joints_count; s++ )
+			{
+				const int j = skinToDoomJoints[u][s];
+				if( j < 0 || j >= numJoints || jointEntries[j].node != sk->joints[s] )
+				{
+					continue;
+				}
+				if( refSkin[j] < 0 )
+				{
+					refSkin[j] = u;
+					refSkinJoint[j] = s;
+					const idMat4 inverted = importScale * skinIbms[u][s] * globalInverse;
+					float* d = invertedDefaultPose[j].ToFloatPtr();
+					for( int r = 0; r < 3; r++ )
+					{
+						for( int c = 0; c < 4; c++ )
+						{
+							d[r * 4 + c] = inverted[r][c];
+						}
+					}
+					skinBindDooms[u][s] = globalTransform;
+				}
+				else
+				{
+					skinBindDooms[u][s] = globalTransform * skinIbms[refSkin[j]][refSkinJoint[j]].Inverse() * skinIbms[u][s];
+				}
+			}
+		}
+		SIMD_INIT_LAST_JOINT( invertedDefaultPose.Ptr(), numJoints );
 	}
 
 	model_state = ( numJoints > 0 ) ? DM_CACHED : DM_STATIC;
@@ -2157,18 +2215,6 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 	// Compute accurate maxJointVertDist for skinned/rigged culling & SSR bounds
 	if( numJoints > 0 )
 	{
-		idTempArray<idJointMat> bindMats( numJoints );
-		for( int j = 0; j < numJoints; j++ )
-		{
-			bindMats[j].SetRotation( defaultPose[j].q.ToMat3() );
-			bindMats[j].SetTranslation( defaultPose[j].t );
-			if( md5joints[j].parent != NULL )
-			{
-				int pIdx = ( int )( md5joints[j].parent - md5joints.Ptr() );
-				bindMats[j] *= bindMats[pIdx];
-			}
-		}
-
 		float computedMaxDist = 0.0f;
 		for( int s = 0; s < surfaces.Num(); s++ )
 		{
@@ -2184,7 +2230,9 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 				{
 					if( dv.color2[k] > 0 && dv.color[k] < numJoints )
 					{
-						float d = ( dv.xyz - bindMats[dv.color[k]].GetTranslation() ).Length();
+						// the vertex in its joint's space, which the joint's motion keeps ( the bind pose: where it is not the rest
+						// pose, the distance to the rest-pose joint would be another one )
+						float d = ( invertedDefaultPose[dv.color[k]] * idVec4( dv.xyz.x, dv.xyz.y, dv.xyz.z, 1.0f ) ).Length();
 						if( d > computedMaxDist )
 						{
 							computedMaxDist = d;

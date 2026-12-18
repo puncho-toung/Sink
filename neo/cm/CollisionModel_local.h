@@ -595,6 +595,10 @@ private:			// collision map data
 	int				maxModels;
 	int				numModels;
 	cm_model_t** 	models;
+	// FindModel's index of models[] by name. FindModel brings it up to date itself: whoever appends to models[] has nothing
+	// to do, whoever takes a model out of models[] or changes a listed model's name sets numModelsHashed to 0.
+	idHashIndex		modelNameHash;
+	int				numModelsHashed;	// models[0 .. numModelsHashed) are in modelNameHash
 	// polygons and brush for trm model
 	cm_polygonRef_t* trmPolygons[MAX_TRACEMODEL_POLYS];
 	cm_brushRef_t* 	trmBrushes[1];

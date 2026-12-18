@@ -684,6 +684,10 @@ void VolumetricFogPass::ReleaseVolume()
 	{
 		backEnd.pprPass->ClearFogCache();
 	}
+	if( backEnd.bloomPass != NULL )
+	{
+		backEnd.bloomPass->ClearFogCache();
+	}
 	InvalidateInjectSets();
 }
 

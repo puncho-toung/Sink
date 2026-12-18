@@ -513,6 +513,13 @@ void LightFroxelPass::ReleaseResources()
 	m_LastWorld = NULL;
 }
 
+void LightFroxelPass::ResetPipelines()
+{
+	m_FillPipeline = nullptr;
+	m_FillShader = nullptr;
+	m_FillShaderIndex = -1;
+}
+
 bool LightFroxelPass::EnsurePipeline()
 {
 	if( m_Device == nullptr )

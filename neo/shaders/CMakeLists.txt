@@ -77,6 +77,8 @@ if(STANDALONE)
 else()
     set(BAKE_OUTPUT_BASE ${CMAKE_CURRENT_SOURCE_DIR}/../../base/renderprogs2)
 endif()
+# merge review G1: without Vulkan there is no SPIR-V compiler and nothing to run them, so no empty targets stand in for them
+if(USE_VULKAN)
 compile_shaders(
     TARGET ShadersBake
     CONFIG ${CMAKE_CURRENT_SOURCE_DIR}/bake.cfg
@@ -86,11 +88,13 @@ compile_shaders(
 )
 add_dependencies(ShadersBake ShaderMake)
 add_dependencies(Shaders ShadersBake)
+endif()
 # ---- END TRACK J ----
 
 # ---- WP-RTSSR: hybrid SSR + ray-query fallback compute shaders (SPIR-V only, SM 6.0) ----
 file(GLOB rtshaders "builtin/rt/*hlsl")
 source_group("builtin/rt" FILES ${rtshaders})
+if(USE_VULKAN)
 compile_shaders(
     TARGET ShadersRT
     CONFIG ${CMAKE_CURRENT_SOURCE_DIR}/rt.cfg
@@ -100,6 +104,7 @@ compile_shaders(
 )
 add_dependencies(ShadersRT ShaderMake)
 add_dependencies(Shaders ShadersRT)
+endif()
 # ---- END WP-RTSSR ----
 
 # TRACK M ( WP-M1a ): development blobs, never loaded by the game ( the layer core's GPU test ): shaders_dev.cfg into
