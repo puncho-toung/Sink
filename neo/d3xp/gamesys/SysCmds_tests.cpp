@@ -1,0 +1,2491 @@
+/*
+===========================================================================
+
+Doom 3 BFG Edition GPL Source Code
+Copyright (C) 1993-2012 id Software LLC, a ZeniMax Media company.
+
+This file is part of the Doom 3 BFG Edition GPL Source Code ("Doom 3 BFG Edition Source Code").
+
+Doom 3 BFG Edition Source Code is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+Doom 3 BFG Edition Source Code is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/licenses/>.
+
+In addition, the Doom 3 BFG Edition Source Code is also subject to certain additional terms. You should have received a copy of these additional terms immediately following the terms and conditions of the GNU General Public License which accompanied the Doom 3 BFG Edition Source Code.  If not, please request a copy in writing from id Software at the address below.
+
+If you have questions concerning this license or the applicable additional terms, you may contact in writing id Software LLC, c/o ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
+
+===========================================================================
+*/
+
+#include "precompiled.h"
+#pragma hdrstop
+
+#include "../Game_local.h"
+#include "SysCmds_local.h"
+#include "../Corpse.h"
+#include "WorldStoreLocal.h"	//puncho - P2b.1.2: recordTest fuzz reads records as the store does
+
+//puncho start - P2b.2.7: the spawn probe (K12), test scaffolding
+#if !defined( ID_RETAIL )
+// nine significant digits tell any two floats apart, so two builds' files compare with cmp
+static void SpawnRead_MoveableMinDamageVelocity( const idEntity* ent, idStr& value )
+{
+	value = va( "%.9g", static_cast<const idMoveable*>( ent )->MinDamageVelocity() );
+}
+
+// P2b.2.3b: the members the idMoveable pilot moves
+static void SpawnRead_MoveableBrokenModel( const idEntity* ent, idStr& value )
+{
+	value = static_cast<const idMoveable*>( ent )->BrokenModel();
+}
+
+static void SpawnRead_MoveableDamage( const idEntity* ent, idStr& value )
+{
+	value = static_cast<const idMoveable*>( ent )->DamageDef();
+}
+
+static void SpawnRead_MoveableMonsterDamage( const idEntity* ent, idStr& value )
+{
+	value = static_cast<const idMoveable*>( ent )->MonsterDamageDef();
+}
+
+static void SpawnRead_MoveableFxCollide( const idEntity* ent, idStr& value )
+{
+	value = static_cast<const idMoveable*>( ent )->FxCollide();
+}
+
+static void SpawnRead_MoveableMaxDamageVelocity( const idEntity* ent, idStr& value )
+{
+	value = va( "%.9g", static_cast<const idMoveable*>( ent )->MaxDamageVelocity() );
+}
+
+static void SpawnRead_MoveableExplode( const idEntity* ent, idStr& value )
+{
+	value = va( "%d", static_cast<const idMoveable*>( ent )->Explodes() ? 1 : 0 );
+}
+
+static void SpawnRead_MoveableUnbindOnDeath( const idEntity* ent, idStr& value )
+{
+	value = va( "%d", static_cast<const idMoveable*>( ent )->UnbindOnDeath() ? 1 : 0 );
+}
+
+static void SpawnRead_MoveableAllowStep( const idEntity* ent, idStr& value )
+{
+	value = va( "%d", static_cast<const idMoveable*>( ent )->AllowStep() ? 1 : 0 );
+}
+
+static void SpawnRead_MoveableHealth( const idEntity* ent, idStr& value )
+{
+	value = va( "%d", ent->health );
+}
+
+// P2b.2.5a: the unsaved members batch a moves, and idItemTeam's nuggetName, an unsaved member its Spawn writes by hand
+// (a pointer into spawnArgs, NULL when the key is empty)
+static void SpawnRead_ItemTeamTeam( const idEntity* ent, idStr& value )
+{
+	value = va( "%d", static_cast<const idItemTeam*>( ent )->team );
+}
+
+static void SpawnRead_ItemTeamNuggetName( const idEntity* ent, idStr& value )
+{
+	const char* nuggetName = static_cast<const idItemTeam*>( ent )->NuggetName();
+	value = ( nuggetName != NULL ) ? nuggetName : "";
+}
+
+static void SpawnRead_MoveableItemRepeatSmoke( const idEntity* ent, idStr& value )
+{
+	value = va( "%d", static_cast<const idMoveableItem*>( ent )->RepeatSmoke() ? 1 : 0 );
+}
+
+// P2b.2.5b: the unsaved members batch b moves: idEntity's dormancy trio (Restore reads it again from spawnArgs), the
+// light styles (not saved) and the CTF flag trigger's team and player (the class has no Save)
+static void SpawnRead_EntityDormantRadius( const idEntity* ent, idStr& value )
+{
+	value = va( "%.9g", ent->dormantRadius );
+}
+
+static void SpawnRead_EntityDormantHysteresis( const idEntity* ent, idStr& value )
+{
+	value = va( "%.9g", ent->dormantHysteresis );
+}
+
+static void SpawnRead_EntityDormantEngagedScale( const idEntity* ent, idStr& value )
+{
+	value = va( "%.9g", ent->dormantEngagedScale );
+}
+
+static void SpawnRead_LightLightStyle( const idEntity* ent, idStr& value )
+{
+	value = va( "%d", static_cast<const idLight*>( ent )->LightStyle() );
+}
+
+static void SpawnRead_LightLightStyleFrameTime( const idEntity* ent, idStr& value )
+{
+	value = va( "%d", static_cast<const idLight*>( ent )->LightStyleFrameTime() );
+}
+
+static void SpawnRead_TriggerFlagTeam( const idEntity* ent, idStr& value )
+{
+	value = va( "%d", static_cast<const idTrigger_Flag*>( ent )->Team() );
+}
+
+static void SpawnRead_TriggerFlagPlayer( const idEntity* ent, idStr& value )
+{
+	value = va( "%d", static_cast<const idTrigger_Flag*>( ent )->Player() ? 1 : 0 );
+}
+
+// P2b.2.5c: the unsaved member batch c moves: idAI's spawnClearMoveables (Spawn's last read)
+static void SpawnRead_AISpawnClearMoveables( const idEntity* ent, idStr& value )
+{
+	value = va( "%d", static_cast<const idAI*>( ent )->SpawnClearMoveables() ? 1 : 0 );
+}
+
+typedef struct spawnReadProbe_s
+{
+	const idTypeInfo* 		type;		// the class whose Spawn writes the member; its subclasses are probed too
+	const char* 			member;
+	void	( *read )( const idEntity* ent, idStr& value );	// called only on an entity of type or a subclass, so it casts unchecked
+} spawnReadProbe_t;
+
+// one row per member a Spawn conversion moves, appended by each batch in a commit before its conversion, so the
+// build the conversion is compared against prints the same rows; a protected member gets a const accessor in its
+// class, as dumpMapState's columns do (Mover.h RecordFloor)
+static const spawnReadProbe_t spawnReadProbe[] =
+{
+	{ &idMoveable::Type,	"minDamageVelocity",	SpawnRead_MoveableMinDamageVelocity },
+	{ &idMoveable::Type,	"brokenModel",			SpawnRead_MoveableBrokenModel },
+	{ &idMoveable::Type,	"damage",				SpawnRead_MoveableDamage },
+	{ &idMoveable::Type,	"monsterDamage",		SpawnRead_MoveableMonsterDamage },
+	{ &idMoveable::Type,	"fxCollide",			SpawnRead_MoveableFxCollide },
+	{ &idMoveable::Type,	"maxDamageVelocity",	SpawnRead_MoveableMaxDamageVelocity },
+	{ &idMoveable::Type,	"explode",				SpawnRead_MoveableExplode },
+	{ &idMoveable::Type,	"unbindOnDeath",		SpawnRead_MoveableUnbindOnDeath },
+	{ &idMoveable::Type,	"allowStep",			SpawnRead_MoveableAllowStep },
+	{ &idMoveable::Type,	"health",				SpawnRead_MoveableHealth },
+	{ &idItemTeam::Type,	"team",					SpawnRead_ItemTeamTeam },
+	{ &idItemTeam::Type,	"nuggetName",			SpawnRead_ItemTeamNuggetName },
+	{ &idMoveableItem::Type,	"repeatSmoke",		SpawnRead_MoveableItemRepeatSmoke },
+	{ &idEntity::Type,		"dormantRadius",		SpawnRead_EntityDormantRadius },
+	{ &idEntity::Type,		"dormantHysteresis",	SpawnRead_EntityDormantHysteresis },
+	{ &idEntity::Type,		"dormantEngagedScale",	SpawnRead_EntityDormantEngagedScale },
+	{ &idLight::Type,		"lightStyle",			SpawnRead_LightLightStyle },
+	{ &idLight::Type,		"lightStyleFrameTime",	SpawnRead_LightLightStyleFrameTime },
+	{ &idTrigger_Flag::Type,	"team",				SpawnRead_TriggerFlagTeam },
+	{ &idTrigger_Flag::Type,	"player",			SpawnRead_TriggerFlagPlayer },
+	{ &idAI::Type,			"spawnClearMoveables",	SpawnRead_AISpawnClearMoveables },
+};
+static const int NUM_SPAWN_READ_PROBES = ARRAY_COUNT( spawnReadProbe );
+
+/*
+==================
+Cmd_TestSpawnRead_f
+
+testSpawnRead <file>: in entity number order, a line "entnum class member value" for every probe row the entity's
+class has. Run by two builds on one map at the same tic (gates-2b/streamtrace/run.sh --fresh), the files are equal
+unless a conversion changed a spawn value.
+==================
+*/
+void Cmd_TestSpawnRead_f( const idCmdArgs& args )
+{
+	if( args.Argc() < 2 )
+	{
+		gameLocal.Printf( "usage: testSpawnRead <file under fs_savepath>\n" );
+		return;
+	}
+	if( gameLocal.GameState() != GAMESTATE_ACTIVE )
+	{
+		gameLocal.Printf( "testSpawnRead: needs a map running\n" );
+		return;
+	}
+
+	idFile* out = fileSystem->OpenFileWrite( args.Argv( 1 ) );
+	if( out == NULL )
+	{
+		gameLocal.Printf( "testSpawnRead: FAIL: can't write %s\n", args.Argv( 1 ) );
+		return;
+	}
+
+	int lines = 0;
+	idStr value;
+	for( int e = 0; e < gameLocal.num_entities; e++ )
+	{
+		const idEntity* ent = gameLocal.entities[ e ];
+		if( ent == NULL )
+		{
+			continue;
+		}
+		for( int r = 0; r < NUM_SPAWN_READ_PROBES; r++ )
+		{
+			const spawnReadProbe_t& row = spawnReadProbe[ r ];
+			if( !ent->IsType( *row.type ) )
+			{
+				continue;
+			}
+			row.read( ent, value );
+			out->Printf( "%d %s %s %s\n", e, row.type->classname, row.member, value.c_str() );
+			lines++;
+		}
+	}
+
+	gameLocal.Printf( "testSpawnRead: %d lines from %d probe rows to %s\n", lines, NUM_SPAWN_READ_PROBES, out->GetFullPath() );
+	fileSystem->CloseFile( out );
+}
+#endif
+//puncho end
+
+//puncho start - identity (P1-A2)
+/*
+==================
+Cmd_TestSpawnChurn_f
+
+testSpawnChurn [spawns] [alive]: P1-A2's churn gate. Spawns and deletes idTarget, `alive` of them
+live at once, so the freed slots go round instead of one slot coming straight back. After every spawn
+each live idEntityPtr must resolve to its entity, and the pointer to the entity just deleted must
+resolve to nothing, the new occupant of its slot included. With g_slotGenFastForward on one of the
+slots it uses, the same checks cover generation MAX_SPAWN_GENERATION and the wrap.
+With a third argument `retain` (R4.1; alive must be 1) the pointer to the first entity spawned is kept for the whole
+run, and the command says after how many reuses of that entity's slot the kept pointer resolved again: the alias a
+wrapped generation allows, MAX_SPAWN_GENERATION reuses later. A run too short to reach it says so and is no result.
+==================
+*/
+void Cmd_TestSpawnChurn_f( const idCmdArgs& args )
+{
+	if( !gameLocal.CheatsOk( false ) )
+	{
+		return;
+	}
+	if( common->IsMultiplayer() )
+	{
+		gameLocal.Printf( "testSpawnChurn: single player only\n" );
+		return;
+	}
+
+	const int spawns = ( args.Argc() > 1 ) ? atoi( args.Argv( 1 ) ) : 300000;
+	const int alive = idMath::ClampInt( 1, 4096, ( args.Argc() > 2 ) ? atoi( args.Argv( 2 ) ) : 256 );
+	//puncho start - R4.1: the retain mode needs one slot going round, so that every spawn after the first reuses it
+	const bool retain = ( args.Argc() > 3 ) && idStr::Icmp( args.Argv( 3 ), "retain" ) == 0;
+	if( ( args.Argc() > 3 && !retain ) || ( retain && alive != 1 ) )
+	{
+		gameLocal.Printf( "usage: testSpawnChurn [spawns] [alive] [retain]; retain needs alive 1\n" );
+		return;
+	}
+	//puncho end
+
+	idList< idEntity* > live;
+	idList< idEntityPtr< idEntity > > livePtrs;
+	live.AssureSize( alive, NULL );
+	livePtrs.SetNum( alive );
+
+	idDict dict;
+	dict.Set( "classname", "testSpawnChurn" );	// no such entityDef: an idTarget is an idEntity with nothing added
+
+	int liveMisses = 0;
+	int staleHits = 0;
+	int wraps = 0;
+	int maxGen = 0;
+	int lowSlot = MAX_GENTITIES;
+	int highSlot = -1;
+	//puncho start - R4.1: the retain mode's state
+	idEntityPtr< idEntity > retained;
+	int retainedSlot = -1;
+	int retainedGen = 0;
+	int retainedReuses = 0;		// spawns after the first that took the retained entity's slot
+	int aliasReuses = -1;		// retainedReuses when the kept pointer first resolved again, -1 not yet
+	int aliasSpawn = -1;		// that spawn's number in the run, counted from 1
+	int offSlot = 0;			// spawns after the first that took another slot
+	//puncho end
+	const int startMs = Sys_Milliseconds();
+	for( int i = 0; i < spawns; i++ )
+	{
+		const int k = i % alive;
+		idEntityPtr< idEntity > stale;
+		int staleSlot = -1;
+		int staleGen = 0;
+		if( live[ k ] != NULL )
+		{
+			stale = livePtrs[ k ];
+			staleSlot = live[ k ]->entityNumber;
+			staleGen = gameLocal.spawnIds[ staleSlot ];
+			delete live[ k ];
+		}
+
+		idEntity* ent = gameLocal.SpawnEntityType( idTarget::Type, &dict );
+		live[ k ] = ent;
+		livePtrs[ k ] = ent;
+
+		const int slot = ent->entityNumber;
+		const int gen = gameLocal.spawnIds[ slot ];
+		if( slot == staleSlot && gen <= staleGen )
+		{
+			wraps++;
+		}
+		maxGen = Max( maxGen, gen );
+		lowSlot = Min( lowSlot, slot );
+		highSlot = Max( highSlot, slot );
+		//puncho start - R4.1: the pointer to the first spawn is kept; it resolves again when the slot's generation comes
+		// back to that entity's, MAX_SPAWN_GENERATION reuses of the slot later
+		if( retain )
+		{
+			if( i == 0 )
+			{
+				retained = ent;
+				retainedSlot = slot;
+				retainedGen = gen;
+			}
+			else if( slot != retainedSlot )
+			{
+				offSlot++;
+			}
+			else
+			{
+				retainedReuses++;
+				if( aliasReuses < 0 && retained.GetEntity() != NULL )
+				{
+					aliasReuses = retainedReuses;
+					aliasSpawn = i + 1;
+				}
+			}
+		}
+		//puncho end
+
+		if( stale.GetEntity() != NULL )
+		{
+			staleHits++;
+		}
+		for( int j = 0; j < alive; j++ )
+		{
+			if( live[ j ] != NULL && livePtrs[ j ].GetEntity() != live[ j ] )
+			{
+				liveMisses++;
+			}
+		}
+	}
+
+	for( int j = 0; j < alive; j++ )
+	{
+		delete live[ j ];
+	}
+
+	gameLocal.Printf( "testSpawnChurn: %d spawns, %d alive, slots %d-%d, highest generation %d, %d wraps seen, %d live pointers missed, %d stale pointers resolved, %d ms\n",
+					  spawns, alive, lowSlot, highSlot, maxGen, wraps, liveMisses, staleHits, Sys_Milliseconds() - startMs );
+	//puncho start - R4.1: the retained pointer's result; a run that did not reach the alias is no result
+	if( retain )
+	{
+		if( aliasReuses >= 0 )
+		{
+			gameLocal.Printf( "testSpawnChurn retain: slot %d, first generation %d, the kept pointer resolved again after %d reuses of the slot (spawn %d), %d spawns on other slots\n",
+							  retainedSlot, retainedGen, aliasReuses, aliasSpawn, offSlot );
+		}
+		else
+		{
+			gameLocal.Printf( "testSpawnChurn retain: slot %d, first generation %d, alias not reached in %d reuses of the slot (MAX_SPAWN_GENERATION %d), %d spawns on other slots\n",
+							  retainedSlot, retainedGen, retainedReuses, MAX_SPAWN_GENERATION, offSlot );
+		}
+	}
+	//puncho end
+}
+//puncho end
+
+//puncho start - R4.1: fill the entity table to a live total
+#if !defined( ID_RETAIL )
+/*
+==================
+Cmd_TestSpawnFill_f
+
+testSpawnFill <total> [prefix] [entityDef] [key value ...]: spawns entities until <total> entity slots are live. The
+count is of occupied slots, the world and the players included (ENTITYNUM_NONE never is one), not num_entities and
+not the map file's count. Each entity is named <prefix><n> (prefix "f" by default) from a counter that lasts for the
+process and skips a name already taken, so a fill after a load goes on past the loaded names. Without an entityDef
+the entity is an idTarget, which draws nothing, never thinks and binds to nothing; with one, the keys that follow go
+into its spawn args (name, classname and spawn_entnum are refused). A total at or below the live count spawns
+nothing and deletes nothing. When every ordinary slot is taken and the total asks for more, the census is printed
+with "full" and the spawn is attempted all the same: the error that follows is RegisterEntity's own refusal.
+An entityDef that spawns further entities takes more than one slot a pass: the fill then overshoots the total and its
+closing line says so. Where a freed slot below the map's spawn count is not given out again (the world store active),
+the allocator's refusal can come before the "full" line.
+==================
+*/
+struct spawnFillCensus_t
+{
+	int		live;			// occupied slots, the world and the players included
+	int		highest;		// the highest occupied slot, -1 for none
+	int		lastOrdinary;	// the highest occupied slot in [MAX_CLIENTS, ENTITYNUM_MAX_NORMAL), -1 for none
+	int		freeSlots[2];	// free ordinary slots below, and from, ENTITYNUM_FIRST_NON_REPLICATED
+};
+
+static uint64 testSpawnFillNextName = 0;	// never reset, never reused: a name's number is spent even when its spawn fails
+
+static void TestSpawnFillCensus( spawnFillCensus_t& census )
+{
+	census.live = 0;
+	census.highest = -1;
+	census.lastOrdinary = -1;
+	census.freeSlots[0] = 0;
+	census.freeSlots[1] = 0;
+	for( int n = 0; n < MAX_GENTITIES; n++ )
+	{
+		const bool ordinary = ( n >= MAX_CLIENTS && n < ENTITYNUM_MAX_NORMAL );
+		if( gameLocal.entities[ n ] == NULL )
+		{
+			if( ordinary )
+			{
+				census.freeSlots[ ( n >= ENTITYNUM_FIRST_NON_REPLICATED ) ? 1 : 0 ]++;
+			}
+			continue;
+		}
+		census.live++;
+		census.highest = n;
+		if( ordinary )
+		{
+			census.lastOrdinary = n;
+		}
+	}
+}
+
+static void TestSpawnFillPrint( const char* what, int64 total, int created, const spawnFillCensus_t& census )
+{
+	gameLocal.Printf( "testSpawnFill: %s: requested %lld, created %d, live %d, highest %d, last ordinary %d, free %d + %d, next name %llu\n",
+					  what, ( long long )total, created, census.live, census.highest, census.lastOrdinary,
+					  census.freeSlots[0], census.freeSlots[1], ( unsigned long long )testSpawnFillNextName );
+}
+
+void Cmd_TestSpawnFill_f( const idCmdArgs& args )
+{
+	if( !gameLocal.CheatsOk( false ) )
+	{
+		return;
+	}
+	if( common->IsMultiplayer() )
+	{
+		gameLocal.Printf( "testSpawnFill: single player only\n" );
+		return;
+	}
+	if( gameLocal.GameState() != GAMESTATE_ACTIVE )
+	{
+		gameLocal.Printf( "testSpawnFill: needs a map running\n" );
+		return;
+	}
+
+	// the total: decimal digits only, at most ten of them, and no more than INT_MAX
+	int64 total = 0;
+	int digits = 0;
+	const char* totalText = ( args.Argc() > 1 ) ? args.Argv( 1 ) : "";
+	for( const char* p = totalText; *p != '\0'; p++ )
+	{
+		if( *p < '0' || *p > '9' || digits == 10 )
+		{
+			digits = -1;
+			break;
+		}
+		total = total * 10 + ( *p - '0' );
+		digits++;
+	}
+	const char* prefix = ( args.Argc() > 2 ) ? args.Argv( 2 ) : "f";
+	bool prefixOk = ( prefix[0] != '\0' && idStr::Length( prefix ) <= 16 );
+	for( const char* p = prefix; *p != '\0'; p++ )
+	{
+		prefixOk &= ( ( *p >= 'a' && *p <= 'z' ) || ( *p >= 'A' && *p <= 'Z' ) || ( *p >= '0' && *p <= '9' ) || *p == '_' );
+	}
+	const char* defName = ( args.Argc() > 3 ) ? args.Argv( 3 ) : NULL;
+	bool keysOk = ( args.Argc() <= 4 ) || ( ( args.Argc() - 4 ) % 2 == 0 );
+	idDict dict;
+	for( int i = 4; i + 1 < args.Argc(); i += 2 )
+	{
+		const char* key = args.Argv( i );
+		keysOk &= ( idStr::Icmp( key, "name" ) != 0 && idStr::Icmp( key, "classname" ) != 0 && idStr::Icmp( key, "spawn_entnum" ) != 0 );
+		dict.Set( key, args.Argv( i + 1 ) );
+	}
+	if( digits <= 0 || total > 0x7fffffff || !prefixOk || !keysOk )
+	{
+		gameLocal.Printf( "usage: testSpawnFill <total> [prefix] [entityDef] [key value ...]\n" );
+		gameLocal.Printf( "  total: 0 to 2147483647 in digits; prefix: 1 to 16 of A-Z a-z 0-9 _ (default f); the keys name, classname and spawn_entnum are refused\n" );
+		return;
+	}
+	if( defName != NULL && gameLocal.FindEntityDefDict( defName, false ) == NULL )
+	{
+		gameLocal.Printf( "testSpawnFill: no entityDef '%s'\n", defName );
+		return;
+	}
+	// without an entityDef the classname names none: an idTarget is spawned by type, as testSpawnChurn does
+	dict.Set( "classname", ( defName != NULL ) ? defName : "testSpawnFill" );
+
+	spawnFillCensus_t census;
+	TestSpawnFillCensus( census );
+	const int freeAtStart = census.freeSlots[0] + census.freeSlots[1];
+	int live = census.live;
+	int created = 0;
+	bool saidFull = false;
+	const int startMs = Sys_Milliseconds();
+	while( live < total )
+	{
+		if( !saidFull && created >= freeAtStart )
+		{
+			// every ordinary slot that was free is taken (single player fills both ranges): say so with a census, then
+			// let the allocator refuse. An entityDef that spawns further entities fills the table sooner and the
+			// allocator's error comes without this line; the map's own census is then the one before the command
+			saidFull = true;
+			TestSpawnFillCensus( census );
+			TestSpawnFillPrint( "full", total, created, census );
+		}
+		idStr name;
+		do
+		{
+			if( testSpawnFillNextName == ~( uint64 )0 )
+			{
+				TestSpawnFillCensus( census );
+				TestSpawnFillPrint( "the name counter is exhausted", total, created, census );
+				return;
+			}
+			name.Format( "%s%llu", prefix, ( unsigned long long )testSpawnFillNextName++ );
+		}
+		while( gameLocal.FindEntity( name.c_str() ) != NULL );
+		dict.Set( "name", name.c_str() );
+
+		idEntity* ent = NULL;
+		if( defName != NULL )
+		{
+			gameLocal.SpawnEntityDef( dict, &ent, true );
+		}
+		else
+		{
+			ent = gameLocal.SpawnEntityType( idTarget::Type, &dict );
+		}
+		if( ent == NULL )
+		{
+			TestSpawnFillCensus( census );
+			TestSpawnFillPrint( "spawn failed", total, created, census );
+			return;
+		}
+		created++;
+		live++;
+	}
+
+	TestSpawnFillCensus( census );
+	if( census.live != live )
+	{
+		gameLocal.Printf( "testSpawnFill: %d slots are live, %d expected: the entityDef spawned further entities, or something else spawned or removed one during the fill\n", census.live, live );
+	}
+	TestSpawnFillPrint( "done", total, created, census );
+	gameLocal.Printf( "testSpawnFill: %d ms\n", Sys_Milliseconds() - startMs );
+}
+#endif
+//puncho end
+
+//puncho start - content check (P1-A3a): a test tool for the implicit decl announce table
+static idEntityPtr<idProjectile> testDeclRemapRocket;
+
+/*
+==================
+Cmd_TestDeclRemap_f
+
+Each use drives a real path of the implicit decl announce table:
+  make <prefix> <count> [reverse]	makes <count> implicit materials <prefix>/mtr_<i> and sounds <prefix>/snd_<i>, first
+									to last or last to first, so two peers number them differently
+  decode <type> <index>				a client decodes an index as a snapshot would (ClientRemapDecl), so an unannounced
+									slot shows its one warning; type is a decl type name
+  sound <name>						the host plays a sound to everyone by name: GAME_RELIABLE_MESSAGE_SOUND_INDEX
+									(idMultiplayerGame::PlayGlobalSound) and EVENT_STARTSOUNDSHADER from its player
+  rocket							the host spawns a still rocket over its player, launched so it detonates on impact
+  impact <material>					the host's rocket hits the world on a surface of that material: EVENT_DAMAGE_EFFECT
+									(idProjectile::AddDefaultDamageEffect)
+  fx <prefix> <count>				the host spawns <count> func_fx whose effect <prefix>/fx_<i> is an implicit decl, so
+									every snapshot carries them (idEntityFx::WriteToSnapshot), and announces each effect at
+									once, as an event would: a host with no peers writes no snapshots, and a joiner must find
+									the slots already taken
+  speakers <prefix> <count>			the host spawns <count> speakers whose timers all fire in one later game frame, each
+									playing its implicit sound <prefix>/snd_<i> as an entity event, so that frame's first
+									uses of the table are announced together
+net_debugDeclRemap prints the slots as the host announces them and as a client resolves them.
+==================
+*/
+void Cmd_TestDeclRemap_f( const idCmdArgs& args )
+{
+	const char* what = args.Argv( 1 );
+	if( idStr::Icmp( what, "make" ) == 0 && args.Argc() >= 4 )
+	{
+		const int count = atoi( args.Argv( 3 ) );
+		const bool reverse = ( idStr::Icmp( args.Argv( 4 ), "reverse" ) == 0 );
+		for( int n = 0; n < count; n++ )
+		{
+			const int i = reverse ? count - 1 - n : n;
+			const idMaterial* material = declManager->FindMaterial( va( "%s/mtr_%03d", args.Argv( 2 ), i ) );
+			const idSoundShader* sound = declManager->FindSound( va( "%s/snd_%03d", args.Argv( 2 ), i ) );
+			gameLocal.Printf( "testDeclRemap: material '%s' index %d%s, sound '%s' index %d%s\n", material->GetName(), material->Index(), material->IsImplicit() ? " implicit" : "", sound->GetName(), sound->Index(), sound->IsImplicit() ? " implicit" : "" );
+		}
+		return;
+	}
+	if( idStr::Icmp( what, "decode" ) == 0 && args.Argc() >= 4 && common->IsClient() )
+	{
+		const declType_t type = declManager->GetDeclTypeFromName( args.Argv( 2 ) );
+		if( type == DECL_MAX_TYPES )
+		{
+			gameLocal.Printf( "testDeclRemap: no decl type '%s'\n", args.Argv( 2 ) );
+			return;
+		}
+		const int index = atoi( args.Argv( 3 ) );
+		gameLocal.Printf( "testDeclRemap: %s %d decodes to %d\n", args.Argv( 2 ), index, gameLocal.ClientRemapDecl( type, index ) );
+		return;
+	}
+
+	if( !common->IsServer() )
+	{
+		gameLocal.Printf( "testDeclRemap: %s runs on a multiplayer host\n", what );
+		return;
+	}
+	idPlayer* player = gameLocal.GetLocalPlayer();
+	if( player == NULL )
+	{
+		gameLocal.Printf( "testDeclRemap: no local player\n" );
+		return;
+	}
+
+	if( idStr::Icmp( what, "sound" ) == 0 && args.Argc() >= 3 )
+	{
+		const idSoundShader* sound = declManager->FindSound( args.Argv( 2 ) );
+		gameLocal.Printf( "testDeclRemap: sound '%s' index %d%s\n", sound->GetName(), sound->Index(), sound->IsImplicit() ? " implicit" : "" );
+		gameLocal.mpGame.PlayGlobalSound( -1, SND_COUNT, sound->GetName() );
+		player->StartSoundShader( sound, SND_CHANNEL_ANY, 0, true, NULL );
+	}
+	else if( idStr::Icmp( what, "rocket" ) == 0 )
+	{
+		// no speed and no gravity: it hangs where it is, replicated, until impact or its fuse removes it
+		const idVec3 origin = player->GetPhysics()->GetOrigin() + idVec3( 0.0f, 0.0f, 120.0f );
+		idDict spawnArgs;
+		spawnArgs.Set( "classname", "projectile_rocket" );
+		spawnArgs.SetVector( "origin", origin );
+		spawnArgs.Set( "velocity", "0 0 0" );
+		spawnArgs.Set( "angular_velocity", "0 0 0" );
+		spawnArgs.Set( "gravity", "0" );
+		spawnArgs.Set( "thrust", "0" );
+		spawnArgs.Set( "fuse", "60" );
+		idEntity* ent = NULL;
+		if( !gameLocal.SpawnEntityDef( spawnArgs, &ent ) || ent == NULL || !ent->IsType( idProjectile::Type ) )
+		{
+			gameLocal.Printf( "testDeclRemap: no rocket\n" );
+			return;
+		}
+		idProjectile* rocket = static_cast<idProjectile*>( ent );
+		rocket->Launch( origin, idVec3( 0.0f, 0.0f, -1.0f ), vec3_origin );
+		testDeclRemapRocket = rocket;
+		gameLocal.Printf( "testDeclRemap: rocket %d at %s\n", rocket->entityNumber, origin.ToString() );
+	}
+	else if( idStr::Icmp( what, "impact" ) == 0 && args.Argc() >= 3 )
+	{
+		idProjectile* rocket = testDeclRemapRocket.GetEntity();
+		if( rocket == NULL )
+		{
+			gameLocal.Printf( "testDeclRemap: no rocket, run testDeclRemap rocket first\n" );
+			return;
+		}
+		trace_t collision;
+		memset( &collision, 0, sizeof( collision ) );
+		collision.endpos = rocket->GetPhysics()->GetOrigin();
+		collision.endAxis = rocket->GetPhysics()->GetAxis();
+		collision.c.point = collision.endpos;
+		collision.c.normal.Set( 0.0f, 0.0f, 1.0f );
+		collision.c.material = declManager->FindMaterial( args.Argv( 2 ) );
+		collision.c.entityNum = ENTITYNUM_WORLD;
+		gameLocal.Printf( "testDeclRemap: rocket %d hits '%s' index %d%s\n", rocket->entityNumber, collision.c.material->GetName(), collision.c.material->Index(), collision.c.material->IsImplicit() ? " implicit" : "" );
+		rocket->Collide( collision, idVec3( 0.0f, 0.0f, -300.0f ) );
+		testDeclRemapRocket = ( idProjectile* )NULL;
+	}
+	else if( idStr::Icmp( what, "fx" ) == 0 && args.Argc() >= 4 )
+	{
+		const int count = atoi( args.Argv( 3 ) );
+		const idVec3 origin = player->GetPhysics()->GetOrigin();
+		for( int i = 0; i < count; i++ )
+		{
+			idDict spawnArgs;
+			spawnArgs.Set( "classname", "func_fx" );
+			spawnArgs.Set( "fx", va( "%s/fx_%03d", args.Argv( 2 ), i ) );
+			spawnArgs.SetVector( "origin", origin + idVec3( 0.0f, 0.0f, 8.0f + i ) );
+			gameLocal.SpawnEntityDef( spawnArgs );
+			const idDecl* fx = declManager->FindType( DECL_FX, spawnArgs.GetString( "fx" ) );
+			gameLocal.ServerRemapDecl( -1, DECL_FX, fx->Index() );
+		}
+		gameLocal.Printf( "testDeclRemap: %d func_fx spawned\n", count );
+	}
+	else if( idStr::Icmp( what, "speakers" ) == 0 && args.Argc() >= 4 )
+	{
+		// networkSync, so each speaker exists on the clients too and they decode its sound event
+		const int count = atoi( args.Argv( 3 ) );
+		const idVec3 origin = player->GetPhysics()->GetOrigin();
+		for( int i = 0; i < count; i++ )
+		{
+			idDict spawnArgs;
+			spawnArgs.Set( "classname", "speaker" );
+			spawnArgs.Set( "s_shader", va( "%s/snd_%03d", args.Argv( 2 ), i ) );
+			spawnArgs.Set( "wait", "1" );
+			spawnArgs.Set( "networkSync", "1" );
+			spawnArgs.SetVector( "origin", origin + idVec3( 0.0f, 0.0f, 8.0f + i ) );
+			gameLocal.SpawnEntityDef( spawnArgs );
+		}
+		gameLocal.Printf( "testDeclRemap: %d speakers spawned\n", count );
+	}
+	else
+	{
+		gameLocal.Printf( "usage: testDeclRemap make <prefix> <count> [reverse] | decode <type> <index> | sound <name> | rocket | impact <material> | fx <prefix> <count> | speakers <prefix> <count>\n" );
+	}
+}
+//puncho end
+
+//puncho start - gate tools for plans/phase1/02-FIXES.md track F3
+/*
+==================
+Cmd_TestLaunch_f
+
+testLaunch <projectileDef> <target> [dmgPower]: launches a projectile from the local player's eye at the target's centre,
+spawned as idWeapon::Event_LaunchProjectiles spawns it on this peer: replicated on the host, net_skip_replication on a
+client. So a client's BFG, rocket or soul cube runs its Launch, Think, Collide and Explode on the client, with no attack
+button and no aim.
+==================
+*/
+void Cmd_TestLaunch_f( const idCmdArgs& args )
+{
+	idPlayer* player = gameLocal.GetLocalPlayer();
+	if( player == NULL || args.Argc() < 3 )
+	{
+		gameLocal.Printf( "usage: testLaunch <projectileDef> <target> [dmgPower]\n" );
+		return;
+	}
+	const idDict* def = gameLocal.FindEntityDefDict( args.Argv( 1 ), false );
+	idEntity* target = gameLocal.FindEntity( args.Argv( 2 ) );
+	if( def == NULL || target == NULL )
+	{
+		gameLocal.Printf( "testLaunch: no entityDef '%s' or no entity '%s'\n", args.Argv( 1 ), args.Argv( 2 ) );
+		return;
+	}
+	const float dmgPower = ( args.Argc() > 3 ) ? atof( args.Argv( 3 ) ) : 1.0f;
+
+	idDict projectileDict = *def;
+	projectileDict.SetBool( "net_skip_replication", common->IsClient() );	// before the spawn: it picks the slot range
+	idEntity* ent = NULL;
+	gameLocal.SpawnEntityDef( projectileDict, &ent, false );
+	if( ent == NULL || !ent->IsType( idProjectile::Type ) )
+	{
+		gameLocal.Printf( "testLaunch: '%s' is not an idProjectile\n", args.Argv( 1 ) );
+		delete ent;
+		return;
+	}
+
+	idProjectile* proj = static_cast< idProjectile* >( ent );
+	const idVec3 eye = player->GetEyePosition();
+	idVec3 dir = target->GetPhysics()->GetAbsBounds().GetCenter() - eye;
+	dir.Normalize();
+	const idVec3 start = eye + dir * 40.0f;	// outside the owner's bounds
+	proj->Create( player, start, dir );
+	proj->Launch( start, dir, vec3_origin, 0.0f, 1.0f, dmgPower );
+	gameLocal.Printf( "testLaunch: %s launched %s, entity %d, skipReplication %d, at '%s' (entity %d)\n", common->IsClient() ? "client" : "host",
+					  args.Argv( 1 ), ent->entityNumber, ent->fl.skipReplication ? 1 : 0, target->name.c_str(), target->entityNumber );
+}
+
+/*
+==================
+Cmd_TestUnspectate_f
+
+testUnspectate: on the host, every player wants to play, as pressing attack while spectating asks, so warmup can end
+==================
+*/
+void Cmd_TestUnspectate_f( const idCmdArgs& args )
+{
+	if( !common->IsServer() )
+	{
+		gameLocal.Printf( "testUnspectate: runs on a multiplayer host\n" );
+		return;
+	}
+	int players = 0;
+	for( int i = 0; i < gameLocal.numClients; i++ )
+	{
+		idEntity* ent = gameLocal.entities[ i ];
+		if( ent == NULL || !ent->IsType( idPlayer::Type ) )
+		{
+			continue;
+		}
+		idPlayer* player = static_cast< idPlayer* >( ent );
+		if( player->wantSpectate )
+		{
+			player->forceRespawn = true;
+		}
+		player->wantSpectate = false;
+		players++;
+	}
+	gameLocal.Printf( "testUnspectate: %d players want to play\n", players );
+}
+
+/*
+==================
+Cmd_TestEntState_f
+
+testEntState <entity>...: this peer's view of each entity, so a host's and a client's lines can be compared
+==================
+*/
+void Cmd_TestEntState_f( const idCmdArgs& args )
+{
+	const char* peer = common->IsClient() ? "client" : "host";
+	for( int i = 1; i < args.Argc(); i++ )
+	{
+		idEntity* ent = gameLocal.FindEntity( args.Argv( i ) );
+		if( ent == NULL )
+		{
+			gameLocal.Printf( "testEntState %s %s: gone\n", peer, args.Argv( i ) );
+			continue;
+		}
+		const renderEntity_t* re = ent->GetRenderEntity();
+		gameLocal.Printf( "testEntState %s %s: entity %d %s, health %d, takedamage %d, hidden %d, contents %d, networkSync %d, model %s, mode %g, timeOffset %g\n",
+						  peer, ent->name.c_str(), ent->entityNumber, ent->GetClassname(), ent->health, ent->fl.takedamage ? 1 : 0, ent->IsHidden() ? 1 : 0,
+						  ent->GetPhysics()->GetContents(), ent->fl.networkSync ? 1 : 0, ( re->hModel != NULL ) ? re->hModel->Name() : "none",
+						  re->shaderParms[ SHADERPARM_MODE ], re->shaderParms[ SHADERPARM_TIMEOFFSET ] );
+	}
+}
+
+/*
+==================
+Cmd_TestHitClaim_f
+
+testHitClaim <count> <victim> <joint> [damageDef]: a client sends <count> hit claims (32 at most, inside the reliable
+queue) against <victim> at <joint>, a joint name or number, with the local player as the attacker, in the layout
+idPlayer::Damage sends. A joint out of range is a bad claim; a real joint in the attacker's view is a legitimate one.
+==================
+*/
+void Cmd_TestHitClaim_f( const idCmdArgs& args )
+{
+	idPlayer* player = gameLocal.GetLocalPlayer();
+	if( !common->IsClient() || player == NULL || args.Argc() < 4 )
+	{
+		gameLocal.Printf( "usage: testHitClaim <count> <victim> <joint> [damageDef], on a client\n" );
+		return;
+	}
+	const int count = idMath::ClampInt( 1, 32, atoi( args.Argv( 1 ) ) );
+	idEntity* victim = gameLocal.FindEntity( args.Argv( 2 ) );
+	const idDeclEntityDef* damageDef = gameLocal.FindEntityDef( ( args.Argc() > 4 ) ? args.Argv( 4 ) : "damage_bullet_machinegun_mp", false );
+	if( victim == NULL || damageDef == NULL )
+	{
+		gameLocal.Printf( "testHitClaim: no entity '%s' or no damage def\n", args.Argv( 2 ) );
+		return;
+	}
+	const jointHandle_t joint = ( victim->GetAnimator() != NULL ) ? victim->GetAnimator()->GetJointHandle( args.Argv( 3 ) ) : INVALID_JOINT;
+	const int location = ( joint != INVALID_JOINT ) ? joint : atoi( args.Argv( 3 ) );
+	idVec3 dir = victim->GetPhysics()->GetAbsBounds().GetCenter() - player->GetEyePosition();
+	dir.Normalize();
+
+	idLobbyBase& lobby = session->GetActingGameStateLobbyBase();
+	for( int i = 0; i < count; i++ )
+	{
+		byte		msgBuffer[ MAX_GAME_MESSAGE_SIZE ];
+		idBitMsg	msg;
+		msg.InitWrite( msgBuffer, sizeof( msgBuffer ) );
+		msg.BeginWriting();
+		msg.WriteShort( player->entityNumber );
+		msg.WriteShort( victim->entityNumber );
+		msg.WriteVectorFloat( dir );
+		msg.WriteLong( damageDef->Index() );
+		msg.WriteFloat( 1.0f );
+		msg.WriteLong( location );
+		lobby.SendReliableToHost( GAME_RELIABLE_MESSAGE_CLIENT_HITSCAN_HIT, msg );
+	}
+	gameLocal.Printf( "testHitClaim: %d claims sent against '%s' (entity %d), joint %d, damage def %s\n", count, victim->name.c_str(), victim->entityNumber, location, damageDef->GetName() );
+}
+
+/*
+==================
+Cmd_TestSnapSubmit_f
+
+testSnapSubmit <objects> <bytes>: one synthetic snapshot of <objects> objects of <bytes> random bytes each, through the
+host's submit path (idSnapshotProcessor::SubmitPendingSnap with idLobby's 128 KB of object job memory) against an empty
+base, so every object is new. A full table is MAX_GENTITIES entity objects and the game's fixed ones; the layer's
+object numbers allow SNAPSHOT_OBJECT_END objects (sys/Snapshot_Jobs.h), and a count outside 1 to that is refused.
+A cap reached ends in idLib::Error; reaching the PASS line means the jobs took it.
+==================
+*/
+void Cmd_TestSnapSubmit_f( const idCmdArgs& args )
+{
+	if( args.Argc() < 3 )
+	{
+		gameLocal.Printf( "usage: testSnapSubmit <objects> <bytes>\n" );
+		return;
+	}
+	//puncho start - R4.2: the count in digits, 1 to SNAPSHOT_OBJECT_END; a count outside is refused, not clamped
+	int numObjects = 0;
+	for( const char* p = args.Argv( 1 ); *p != '\0' && numObjects >= 0; p++ )
+	{
+		numObjects = ( *p >= '0' && *p <= '9' && numObjects <= SNAPSHOT_OBJECT_END ) ? numObjects * 10 + ( *p - '0' ) : -1;
+	}
+	if( numObjects < 1 || numObjects > SNAPSHOT_OBJECT_END )
+	{
+		gameLocal.Printf( "testSnapSubmit: <objects> is 1 to %d, the object numbers of the snapshot layer\n", SNAPSHOT_OBJECT_END );
+		return;
+	}
+	//puncho end
+	const int objectBytes = idMath::ClampInt( 1, 4096, atoi( args.Argv( 2 ) ) );
+	const int objMemorySize = 128 * 1024;	// idLobby::SNAP_OBJ_JOB_MEMORY
+
+	idSnapShot ss;
+	idTempArray< byte > data( objectBytes );
+	idRandom random( 1 );
+	for( int i = 0; i < numObjects; i++ )
+	{
+		for( int b = 0; b < objectBytes; b++ )
+		{
+			data[ b ] = ( byte )( 1 + random.RandomInt( 254 ) );
+		}
+		ss.S_AddObject( i, ~0U, data.Ptr(), objectBytes );
+	}
+
+	idSnapshotProcessor* proc = new( TAG_NETWORKING ) idSnapshotProcessor();
+	uint8* objMemory = ( uint8* )Mem_Alloc16( objMemorySize, TAG_NETWORKING );
+	lzwCompressionData_t* lzwData = ( lzwCompressionData_t* )Mem_Alloc( sizeof( lzwCompressionData_t ), TAG_NETWORKING );
+	gameLocal.Printf( "testSnapSubmit: submitting %d objects of %d bytes\n", numObjects, objectBytes );
+	proc->TrySetPendingSnapshot( ss );
+	proc->SubmitPendingSnap( 1, objMemory, objMemorySize, lzwData );
+	gameLocal.Printf( "testSnapSubmit: PASS: %d objects of %d bytes submitted, delta ready %d\n", numObjects, objectBytes, proc->PendingSnapReadyToSend() ? 1 : 0 );
+	Mem_Free( lzwData );
+	Mem_Free16( objMemory );
+	delete proc;
+}
+//puncho end
+
+void Cmd_ListMap_f( const idCmdArgs& args )
+{
+	if( gameRenderWorld == NULL )
+	{
+		gameLocal.Printf( "listMap: no map loaded\n" );
+		return;
+	}
+	char rows[MAP_STAT_ROWS][MAP_STAT_ROW_CHARS];
+	bool high[MAP_STAT_ROWS];
+	common->FormatMapRows( rows, high );
+	for( int i = 0; i < MAP_STAT_ROWS; i++ )
+	{
+		gameLocal.Printf( "%s\n", rows[i] );
+	}
+	//puncho start - P2b.0.2: resident bytes by kind, summed here and never per frame; KB as the rows above
+	{
+		renderMapStats_t r = {};
+		renderMapBytes_t b = {};
+		renderSystem->GetMapStats( r );
+		renderSystem->GetMapBytes( b );
+		int models, samples;
+		const int64 modelBytes = renderModelManager->GetResidentBytes( models );
+		const int64 sampleBytes = soundSystem->GetSampleBytes( samples );
+		char row[1024];
+		int used = idStr::snPrintf( row, sizeof( row ), "MAP bytes gridImg %llu/%d probeImg %llu/%d genImg %llu/%d matImg %llu/%d models %lld/%d samples %lld/%d cm %lld+%lld aas",
+									( unsigned long long )( b.gridImageBytes / 1024 ), b.gridImages, ( unsigned long long )( b.probeImageBytes / 1024 ), b.probeImages,
+									( unsigned long long )( b.generatedImageBytes / 1024 ), b.generatedImages, ( unsigned long long )( b.materialImageBytes / 1024 ), b.materialImages,
+									( long long )( modelBytes / 1024 ), models, ( long long )( sampleBytes < 0 ? -1 : sampleBytes / 1024 ), samples,
+									( long long )( collisionModelManager->GetModelMemory() / 1024 ), ( long long )( collisionModelManager->GetPolygonIdMemory() / 1024 ) );
+		for( int i = 0; i < gameLocal.NumAAS(); i++ )
+		{
+			const idAAS* aas = gameLocal.GetAAS( i );	// NULL when the type's file did not load
+			int cacheBytes = 0, evictions, saturated;
+			if( aas != NULL )
+			{
+				aas->GetRoutingStats( cacheBytes, evictions, saturated );
+			}
+			used += idStr::snPrintf( row + used, sizeof( row ) - used, " %s:%d+%d+%lld", gameLocal.GetAASName( i ), ( aas != NULL ) ? aas->FileBytes() / 1024 : 0,
+									 cacheBytes / 1024, ( long long )( ( aas != NULL ) ? aas->RoutingBytes() / 1024 : 0 ) );
+		}
+		idStr::snPrintf( row + used, sizeof( row ) - used, " pvs %llu itab %llu static %llu+%llu keep %d", ( unsigned long long )( gameLocal.pvs.GetMapBytes() / 1024 ),
+						 ( unsigned long long )( r.interactionBytes / 1024 ), ( unsigned long long )( r.staticVertexBytes / 1024 ), ( unsigned long long )( r.staticIndexBytes / 1024 ), common->LevelKeepGrace() );
+		gameLocal.Printf( "%s\n", row );
+	}
+	//puncho end
+	unsigned int digest;
+	CRC32_InitChecksum( digest );
+	int open = 0;
+	for( int i = 1; i <= gameRenderWorld->NumPortals(); i++ )
+	{
+		const int state = gameRenderWorld->GetPortalState( i );
+		CRC32_UpdateChecksum( digest, &state, sizeof( state ) );
+		if( state == 0 )
+		{
+			open++;
+		}
+	}
+	CRC32_FinishChecksum( digest );
+	gameLocal.Printf( "portals %d open %d digest 0x%08x\n", gameRenderWorld->NumPortals(), open, digest );
+	int slots = 0;
+	for( int i = 0; i < idProjectile::MAX_SIMULATED_PROJECTILES; i++ )
+	{
+		if( idProjectile::projectilesToSimulate[i].projectile != NULL )
+		{
+			slots++;
+		}
+	}
+	gameLocal.Printf( "catchUp slots %d/64 dropped %d\n", slots, idProjectile::simulationDropped );
+	// The command may allocate; the per-tic and per-frame samplers never do.
+	struct classCount_t
+	{
+		const char* name;
+		int count;
+	};
+	classCount_t* classes = ( classCount_t* )Mem_ClearedAlloc( MAX_GENTITIES * sizeof( classCount_t ), TAG_GAME );
+	int count = 0;
+	for( int i = 0; i < MAX_GENTITIES; i++ )
+	{
+		idEntity* ent = gameLocal.entities[i];
+		if( ent == NULL )
+		{
+			continue;
+		}
+		const char* name = ent->GetType()->classname;
+		int j;
+		for( j = 0; j < count && idStr::Cmp( classes[j].name, name ); j++ )
+		{
+		}
+		if( j == count )
+		{
+			classes[count++].name = name;
+		}
+		classes[j].count++;
+	}
+	for( int i = 0; i < Min( 40, count ); i++ )
+	{
+		int best = i;
+		for( int j = i + 1; j < count; j++ )
+		{
+			if( classes[j].count > classes[best].count || ( classes[j].count == classes[best].count && idStr::Cmp( classes[j].name, classes[best].name ) < 0 ) )
+			{
+				best = j;
+			}
+		}
+		const classCount_t temp = classes[i];
+		classes[i] = classes[best];
+		classes[best] = temp;
+		gameLocal.Printf( "MAP class %d %s\n", classes[i].count, classes[i].name );
+	}
+	Mem_Free( classes );
+	renderSystem->ListMapLightGrids();
+}
+
+void Cmd_WorldTime_f( const idCmdArgs& args )
+{
+	gameLocal.Printf( "worldTime %lld base %lld map %s time %d\n", ( long long )gameLocal.GetWorldTime(), ( long long )gameLocal.worldTimeBase, gameLocal.GetMapName(), gameLocal.time );
+}
+
+#if !defined( ID_RETAIL )	//puncho - dev guard (P2 review): the collision and clip self-tests are test scaffolding
+void Cmd_CMSelfTest_f( const idCmdArgs& args )
+{
+	if( !gameLocal.CheatsOk() )
+	{
+		return;
+	}
+	collisionModelManager->SelfTest( args.Argc() > 1 ? atoi( args.Argv( 1 ) ) : 10000, args.Argc() > 2 ? atoi( args.Argv( 2 ) ) : 1 );
+}
+
+void Cmd_ClipSelfTest_f( const idCmdArgs& args )
+{
+	if( !gameLocal.CheatsOk() )
+	{
+		return;
+	}
+	gameLocal.clip.SelfTest( args.Argc() > 1 ? atoi( args.Argv( 1 ) ) : 10000, args.Argc() > 2 ? atoi( args.Argv( 2 ) ) : 1 );
+}
+#endif
+
+void Cmd_CheckPVSAreas_f( const idCmdArgs& args )
+{
+	int count = 0;
+	for( int i = 0; i < MAX_GENTITIES; i++ )
+	{
+		const idEntity* entity = gameLocal.entities[i];
+		if( entity == NULL || entity->GetPhysics() == NULL )
+		{
+			continue;
+		}
+		int areas[5];
+		const int touched = gameRenderWorld->BoundsInAreas( entity->GetPhysics()->GetAbsBounds(), areas, 5 );
+		if( touched > 4 )
+		{
+			gameLocal.Printf( "PVS entity %d %s touches more than four areas\n", i, entity->name.c_str() );
+			count++;
+		}
+	}
+	gameLocal.Printf( "checkPVSAreas: %d entities\n", count );
+}
+
+void Cmd_ListDormancy_f( const idCmdArgs& args )
+{
+	//puncho start - P2b.2.2b-ii: a header at either value. Under distance first every dormancy row (HOT_DORMANCY), each with
+	// its route (tier, or area under g_dormantDistance 0 or a radius of 0, where the radius columns mean nothing), its scaled
+	// radius and outer radius and its distance to the nearest source of the last SetupPlayerPVS; at 0, after the header, the
+	// authored rows as before. The radius rule is DoDormantTests' and the scale DormantDistanceTier's, copied: they change
+	// together. SetupPlayerPVS runs only on the host, so a client has no sources to measure from
+	if( common->IsClient() )
+	{
+		gameLocal.Printf( "dormancy: the sources are the host's (SetupPlayerPVS runs only there)\n" );
+		return;
+	}
+	const bool distanceFirst = g_dormantDistanceFirst.GetBool();
+	gameLocal.Printf( "dormancy: distance first %d, world radius %.0f, %d sources\n", distanceFirst ? 1 : 0, gameLocal.dormantWorldRadius,
+					  gameLocal.numDormantSources );
+	if( distanceFirst )
+	{
+		for( int i = 0; i < MAX_GENTITIES; i++ )
+		{
+			const idEntity* entity = gameLocal.entities[i];
+			if( entity == NULL || ( gameLocal.entityHot.think[ i ].bits & HOT_DORMANCY ) == 0 )
+			{
+				continue;
+			}
+			const float effectiveRadius = ( entity->dormantRadius > 0.0f ) ? entity->dormantRadius : gameLocal.dormantWorldRadius;
+			const bool tier = g_dormantDistance.GetBool() && effectiveRadius > 0.0f;
+			const float scale = Max( 0.0f, g_dormantRadiusScale.GetFloat() ) * entity->DormantRadiusScale();
+			const float radius = effectiveRadius * scale;
+			float distanceSqr = idMath::INFINITUM;
+			for( int s = 0; s < gameLocal.numDormantSources; s++ )
+			{
+				distanceSqr = Min( distanceSqr, ( entity->GetPhysics()->GetOrigin() - gameLocal.dormantSources[ s ] ).LengthSqr() );
+			}
+			gameLocal.Printf( "dormant entity %d %s %s radius %.0f outer %.0f distance %.0f asleep %d awakened %d neverDormant %d requested %d deferred %d\n",
+							  i, entity->name.c_str(), tier ? "tier" : "area", radius, radius + entity->dormantHysteresis * scale, idMath::Sqrt( distanceSqr ),
+							  entity->fl.isDormant, entity->fl.hasAwakened, entity->fl.neverDormant, entity->dormantWakeRequested, entity->dormantWakeDeferredAt );
+		}
+		return;
+	}
+	//puncho end
+	for( int i = 0; i < MAX_GENTITIES; i++ )
+	{
+		const idEntity* entity = gameLocal.entities[i];
+		if( entity != NULL && entity->dormantRadius > 0.0f )
+		{
+			gameLocal.Printf( "dormant entity %d %s radius %.0f band %.0f asleep %d requested %d deferred %d\n", i, entity->name.c_str(),
+				entity->dormantRadius, entity->dormantHysteresis, entity->fl.isDormant, entity->dormantWakeRequested, entity->dormantWakeDeferredAt );
+		}
+	}
+}
+
+void Cmd_RunScriptFunction_f( const idCmdArgs& args )
+{
+	if( args.Argc() != 2 || !gameLocal.CheatsOk() || common->IsClient() || gameLocal.GameState() != GAMESTATE_ACTIVE || gameLocal.IsMapTransitionActive() )
+	{
+		gameLocal.Printf( "runScriptFunction requires an idle server map and one function name\n" );
+		return;
+	}
+	const function_t* function = gameLocal.program.FindFunction( args.Argv( 1 ) );
+	if( function == NULL || function->eventdef != NULL || function->type == NULL || function->type->Type() != ev_function || function->type->ReturnType() == NULL || function->type->NumParameters() != 0 || function->type->ReturnType()->Type() != ev_void || function->def == NULL || function->def->scope == NULL || function->def->scope->Type() != ev_namespace )
+	{
+		gameLocal.Printf( "Unknown function or unsupported signature: %s (requires global void function with no arguments)\n", args.Argv( 1 ) );
+		return;
+	}
+	// Invoke precompiled diagnostics without modifying the program image or
+	// adding the synthetic console filename that cannot be reopened on restore.
+	idThread* thread = new idThread( function );
+	thread->Start(); // Ordinary script-thread ownership, including waits and completion.
+}
+
+#if !defined( ID_RETAIL )	//puncho - dev guard (P2b.1.1a): the record fixture is test scaffolding
+struct recordTestRow_t
+{
+	int ordinal, health;
+	unsigned int poseCRC;
+	bool present, hidden;
+	idVec3 origin;
+};
+static idList<recordTestRow_t, TAG_GAME> recordTestBaseline;
+static idStr recordTestMap;
+static int recordTestFailures;
+
+//puncho - P2b.1.2: recordTest fuzz's draws from idRandom( seed ). Its RandomInt is the low bits of a power-of-two LCG,
+// whose lowest bits alternate, which would correlate the record, the kind and the offset of a mutant: the state steps
+// as idRandom's, in unsigned arithmetic, and is mixed before it is reduced to the range
+static int RecordFuzzRandom( idRandom& rng, int limit )
+{
+	uint32 value = ( uint32 )rng.GetSeed() * 69069U + 1U;
+	rng.SetSeed( ( int )value );
+	value ^= value >> 16;
+	value *= 0x7feb352dU;
+	value ^= value >> 15;
+	value *= 0x846ca68bU;
+	value ^= value >> 16;
+	return limit > 0 ? ( int )( value % ( uint32 )limit ) : 0;
+}
+
+//puncho start - P2b.2.3a: recordTest mixedlist (K1). One list holding every kind of row a class's list holds once its
+// record rows merge in: an S row and a NOCH row, which the record expanders drop, an R row and an SR row. The test
+// records, saves and sends it as a class does: the record through idRecordOut and idRecordIn (DIFF, WRITE, framing,
+// CHECK, READ) with both R fields changed and then with Value unchanged, the save through idSaveGame and idRestoreGame
+// on memory files, the wire through an idBitMsg, where no row writes a bit
+#define RECORD_TEST_MIXED_SCHEMA( X, s ) \
+	X( s, saved,	INT,	S,		RAW,	0,	SCHEMA_STOCK,	NOKEY,	NODEF,	NOEDIT,	OBJ ) \
+	X( s, unsent,	INT,	NOCH,	RAW,	0,	SCHEMA_STOCK,	NOKEY,	NODEF,	NOEDIT,	OBJ ) \
+	X( s, Value,	HAND,	R,		RAW,	4,	SCHEMA_STOCK,	NOKEY,	NODEF,	NOEDIT,	OBJ ) \
+	X( s, Both,		HAND,	SR,		RAW,	0,	SCHEMA_STOCK,	NOKEY,	NODEF,	NOEDIT,	OBJ )
+
+static const int RECORD_TEST_MIXED_SECTION = RECORD_SECTION_IDS - 1;	// never stored, so no entry check sees the id
+
+struct recordTestMixed_t
+{
+	enum
+	{
+		RECORD_TEST_MIXED_SCHEMA( SCHEMA_INDEX, _ )
+		MIXED_FIELDS
+	};
+	enum
+	{
+		RECORD_TEST_MIXED_SCHEMA( SCHEMA_RECORD_INDEX, _ )
+		MIXED_RECORD_FIELDS
+	};
+	// SF_ numbers every row, RF_ only the rows with R
+	compile_time_assert( MIXED_FIELDS == 4 && SF_unsent == 1 && SF_Both == 3 );
+	compile_time_assert( MIXED_RECORD_FIELDS == 2 && RF_Value == 0 && RF_Both == 1 );
+
+	int			saved;
+	int			unsent;
+	int			value;
+	int			both;
+
+	void WriteRecord( idRecordOut& rec ) const
+	{
+		rec.BeginSection( RECORD_TEST_MIXED_SECTION, 1 );
+		RECORD_TEST_MIXED_SCHEMA( SCHEMA_RECORD_DIFF, ( *this ) )
+		RECORD_TEST_MIXED_SCHEMA( SCHEMA_RECORD_WRITE, ( *this ) )
+		rec.EndSection();
+	}
+	bool ApplyRecord( idRecordIn& rec )
+	{
+		if( !rec.BeginSection( RECORD_TEST_MIXED_SECTION ) )
+		{
+			return false;
+		}
+		RECORD_TEST_MIXED_SCHEMA( SCHEMA_RECORD_READ, ( *this ) )
+		rec.EndSection();
+		return rec.good;
+	}
+	static bool CheckRecordSection( idRecordIn& rec )
+	{
+		RECORD_TEST_MIXED_SCHEMA( SCHEMA_RECORD_CHECK, recordTestMixed_t )
+		return rec.good;
+	}
+	void Save( idSaveGame* savefile ) const
+	{
+		RECORD_TEST_MIXED_SCHEMA( SCHEMA_SAVE, ( *this ) )
+	}
+	void Restore( idRestoreGame* savefile )
+	{
+		RECORD_TEST_MIXED_SCHEMA( SCHEMA_RESTORE, ( *this ) )
+	}
+	void WriteToSnapshot( idBitMsg& msg ) const
+	{
+		RECORD_TEST_MIXED_SCHEMA( SCHEMA_WRITE, ( *this ) )
+	}
+	void ReadFromSnapshot( const idBitMsg& msg )
+	{
+		RECORD_TEST_MIXED_SCHEMA( SCHEMA_READ, ( *this ) )
+	}
+
+	// Value: four bytes, written when it is not 0, so a recorded 0 fails the check
+	bool RecordValueChanged( const idRecordOut& rec ) const
+	{
+		return value != 0;
+	}
+	void WriteRecordValue( idRecordOut& rec ) const
+	{
+		rec.WriteInt( value );
+	}
+	bool ApplyRecordValue( idRecordIn& rec )
+	{
+		return rec.ReadInt( value );
+	}
+	static bool CheckRecordValue( idRecordIn& rec )
+	{
+		int read;
+		return rec.ReadInt( read ) && read != 0;
+	}
+	// Both: a variable field holding one int, always written; saved as an int
+	bool RecordBothChanged( const idRecordOut& rec ) const
+	{
+		return true;
+	}
+	void WriteRecordBoth( idRecordOut& rec ) const
+	{
+		rec.WriteInt( both );
+	}
+	bool ApplyRecordBoth( idRecordIn& rec )
+	{
+		return rec.ReadInt( both );
+	}
+	static bool CheckRecordBoth( idRecordIn& rec )
+	{
+		int read;
+		return rec.ReadInt( read );
+	}
+	void SaveBoth( idSaveGame* savefile ) const
+	{
+		savefile->WriteInt( both );
+	}
+	void RestoreBoth( idRestoreGame* savefile )
+	{
+		savefile->ReadInt( both );
+	}
+};
+
+static void RecordTestMixedList()
+{
+	static const recordFrame_t frame = { CELL_ID_NONE, vec3_origin, mat3_identity, RECORD_FRAME_MAP };
+	static const idRecordMapArgs noBaseline = { NULL, NULL };
+	static const char* const names[] = { RECORD_TEST_MIXED_SCHEMA( SCHEMA_RECORD_NAME, _ ) };
+	verify_array_size( names, recordTestMixed_t::MIXED_RECORD_FIELDS );
+	int failures = ( idStr::Cmp( names[recordTestMixed_t::RF_Value], "Value" ) != 0 || idStr::Cmp( names[recordTestMixed_t::RF_Both], "Both" ) != 0 ) ? 1 : 0;
+
+	// the record: the section header, Value's four bytes when it changed, Both's length and four bytes
+	const recordTestMixed_t source[2] = { { 11, 22, 33, 44 }, { 11, 22, 0, 44 } };
+	const uint64 masks[2] = { BIT( recordTestMixed_t::RF_Value ) | BIT( recordTestMixed_t::RF_Both ), BIT( recordTestMixed_t::RF_Both ) };
+	const int lengths[2] = { RECORD_SECTION_HEADER_BYTES + 4 + 2 + 4, RECORD_SECTION_HEADER_BYTES + 2 + 4 };
+	int recordBytes[2] = { 0, 0 };
+	for( int i = 0; i < 2; i++ )
+	{
+		idRecordOut out;
+		out.Begin( frame, true, noBaseline, 0, "" );
+		source[i].WriteRecord( out );
+		recordBytes[i] = out.Length();
+		idRecordIn in;
+		int consumed;
+		in.Begin( frame, CELL_ID_NONE, true, "" );
+		bool good = !out.Overflowed() && out.NumSections() == 1 && out.Length() == lengths[i];
+		good = good && in.ReadSections( out.Data(), out.Length(), 1, consumed ) && consumed == lengths[i] && in.SectionMask( 0 ) == masks[i];
+		if( good )
+		{
+			in.BeginSectionAt( 0 );
+			good = recordTestMixed_t::CheckRecordSection( in );
+			in.EndSection();
+			good = good && in.good;
+			in.Rewind();
+			recordTestMixed_t applied = { -1, -1, -1, -1 };
+			good = good && applied.ApplyRecord( in ) && in.Done();
+			good = good && applied.saved == -1 && applied.unsent == -1 && applied.value == ( i == 0 ? 33 : -1 ) && applied.both == 44;
+		}
+		failures += good ? 0 : 1;
+	}
+
+	// the save: saved and Both, eight bytes
+	idFile_Memory saveFile( "recordTestMixed" );
+	idFile_Memory stringFile( "recordTestMixedStrings" );
+	idSaveGame save( &saveFile, &stringFile, BUILD_NUMBER );
+	source[0].Save( &save );
+	const int saveBytes = saveFile.Length();
+	save.Close();	// appends the sound commands and trace models, which this test does not read
+	idFile_Memory readFile( "recordTestMixed", ( const char* )saveFile.GetDataPtr(), saveBytes );	// the const data opens it for reading
+	idRestoreGame restore( &readFile, &stringFile, BUILD_NUMBER );
+	recordTestMixed_t restored = { -1, -1, -1, -1 };
+	restored.Restore( &restore );
+	failures += ( saveBytes != 8 || readFile.Tell() != saveBytes || restored.saved != 11 || restored.unsent != -1 || restored.value != -1 || restored.both != 44 ) ? 1 : 0;
+
+	// the wire: no W row
+	byte buffer[16];
+	idBitMsg msg;
+	msg.InitWrite( buffer, sizeof( buffer ) );
+	source[0].WriteToSnapshot( msg );
+	const int wireBytes = msg.GetSize();
+	msg.BeginReading();
+	restored.ReadFromSnapshot( msg );
+	failures += ( wireBytes != 0 || msg.GetReadCount() != 0 ) ? 1 : 0;
+
+	gameLocal.Printf( "RECORD_TEST %s mixedlist rows=%d recordRows=%d recordBytes=%d,%d saveBytes=%d wireBytes=%d failures=%d\n", failures == 0 ? "PASS" : "FAIL",
+					  recordTestMixed_t::MIXED_FIELDS, recordTestMixed_t::MIXED_RECORD_FIELDS, recordBytes[0], recordBytes[1], saveBytes, wireBytes, failures );
+}
+//puncho end
+
+//puncho start - P2b.2.3b: recordTest valuerows (K1; rev 4, goals-r1 F3). One value R row of each keyable type, with a
+// KEY and a DEFAULT, spawned through SCHEMA_SPAWN and recorded as a class records. A created entry has no baseline and
+// writes every row. An authored entry's def holds a value other than the schema DEFAULT for every key, and its map
+// entity two more: it writes nothing while the values are the spawn's, all six rows once play has changed each (three
+// of them back to their schema DEFAULT), and only FLOAT and STRING when play changed only those. Each leaves (DIFF,
+// WRITE, framing, CHECK) and returns (READ onto a fresh spawn of its baseline, or onto poisoned values for the created
+// entry); last, the check refuses a non-finite float and a bool byte past 1.
+enum recordTestValueEnum_t
+{
+	RECORD_TEST_VALUE_A,
+	RECORD_TEST_VALUE_B,
+	RECORD_TEST_VALUE_C
+};
+
+#define RECORD_TEST_VALUE_SCHEMA( X, s ) \
+	X( s, intValue,		INT,	R,	RAW,	0,	SCHEMA_STOCK,	"test_int",		"5",		NOEDIT,	OBJ ) \
+	X( s, floatValue,	FLOAT,	R,	RAW,	0,	SCHEMA_STOCK,	"test_float",	"0.25",		NOEDIT,	OBJ ) \
+	X( s, boolValue,	BOOL,	R,	RAW,	0,	SCHEMA_STOCK,	"test_bool",	"1",		NOEDIT,	OBJ ) \
+	X( s, vecValue,		VEC3,	R,	RAW,	0,	SCHEMA_STOCK,	"test_vec",		"1 2 3",	NOEDIT,	OBJ ) \
+	X( s, stringValue,	STRING,	R,	RAW,	0,	SCHEMA_STOCK,	"test_string",	"stone",	NOEDIT,	OBJ ) \
+	X( s, enumValue,	ENUM,	R,	RAW,	0,	SCHEMA_STOCK,	"test_enum",	"2",		NOEDIT,	OBJ )
+
+RECORD_TEST_VALUE_SCHEMA( SCHEMA_KEYCHECK, 0 )
+
+struct recordTestValues_t
+{
+	enum
+	{
+		RECORD_TEST_VALUE_SCHEMA( SCHEMA_RECORD_INDEX, _ )
+		VALUE_RECORD_FIELDS
+	};
+
+	int						intValue;
+	float					floatValue;
+	bool					boolValue;
+	idVec3					vecValue;
+	idStr					stringValue;
+	recordTestValueEnum_t	enumValue;
+
+	void Spawn( const idDict& spawnArgs )
+	{
+		RECORD_TEST_VALUE_SCHEMA( SCHEMA_SPAWN, ( *this ) )
+	}
+	void WriteRecord( idRecordOut& rec ) const
+	{
+		rec.BeginSection( RECORD_TEST_MIXED_SECTION, 1 );
+		RECORD_TEST_VALUE_SCHEMA( SCHEMA_RECORD_DIFF, ( *this ) )
+		RECORD_TEST_VALUE_SCHEMA( SCHEMA_RECORD_WRITE, ( *this ) )
+		rec.EndSection();
+	}
+	bool ApplyRecord( idRecordIn& rec )
+	{
+		if( !rec.BeginSection( RECORD_TEST_MIXED_SECTION ) )
+		{
+			return false;
+		}
+		RECORD_TEST_VALUE_SCHEMA( SCHEMA_RECORD_READ, ( *this ) )
+		rec.EndSection();
+		return rec.good;
+	}
+	static bool CheckRecordSection( idRecordIn& rec )
+	{
+		RECORD_TEST_VALUE_SCHEMA( SCHEMA_RECORD_CHECK, recordTestValues_t )
+		return rec.good;
+	}
+	bool Equals( const recordTestValues_t& other ) const
+	{
+		return intValue == other.intValue && floatValue == other.floatValue && boolValue == other.boolValue && vecValue == other.vecValue &&
+			   stringValue == other.stringValue && enumValue == other.enumValue;
+	}
+};
+
+// frames the entry's bytes into in and runs the section's check, as the store does before any apply
+static bool RecordTestValueCheck( const recordFrame_t& frame, const byte* data, int length, bool created, uint64 mask, idRecordIn& in )
+{
+	int consumed;
+	in.Begin( frame, CELL_ID_NONE, created, "" );
+	if( !in.ReadSections( data, length, 1, consumed ) || consumed != length || in.SectionMask( 0 ) != mask )
+	{
+		return false;
+	}
+	in.BeginSectionAt( 0 );
+	const bool good = recordTestValues_t::CheckRecordSection( in );
+	in.EndSection();
+	return good && in.good;
+}
+
+// one leave and return: the entry's bytes are length long with mask set (no section when mask is 0), pass the check,
+// and read onto returned
+static bool RecordTestValueTrip( const recordFrame_t& frame, const recordTestValues_t& left, bool created, const idRecordMapArgs& baseline, uint64 mask, int length,
+								 recordTestValues_t& returned, int& bytes )
+{
+	idRecordOut out;
+	out.Begin( frame, created, baseline, 0, "" );
+	left.WriteRecord( out );
+	bytes = out.Length();
+	if( out.Overflowed() || out.Length() != length || out.NumSections() != ( mask != 0 ? 1 : 0 ) )
+	{
+		return false;
+	}
+	if( mask == 0 )
+	{
+		return true;
+	}
+	idRecordIn in;
+	if( !RecordTestValueCheck( frame, out.Data(), out.Length(), created, mask, in ) )
+	{
+		return false;
+	}
+	in.Rewind();
+	return returned.ApplyRecord( in ) && in.Done();
+}
+
+static void RecordTestValueRows()
+{
+	static const recordFrame_t frame = { CELL_ID_NONE, vec3_origin, mat3_identity, RECORD_FRAME_MAP };
+	static const idRecordMapArgs noBaseline = { NULL, NULL };
+	const uint64 allRows = BIT( recordTestValues_t::VALUE_RECORD_FIELDS ) - 1;
+	int failures = 0;
+
+	// the created entry, spawned from no keys: the schema DEFAULTs, every row written (STRING: a length, then a str)
+	const idDict noArgs;
+	recordTestValues_t created;
+	created.Spawn( noArgs );
+	failures += ( created.intValue == 5 && created.floatValue == 0.25f && created.boolValue && created.vecValue == idVec3( 1.0f, 2.0f, 3.0f ) &&
+				  created.stringValue == "stone" && created.enumValue == RECORD_TEST_VALUE_C ) ? 0 : 1;
+	const int createdLength = RECORD_SECTION_HEADER_BYTES + 4 + 4 + 1 + 12 + ( 2 + 1 + 5 ) + 4;
+	recordTestValues_t returned = { -1, -1.0f, false, idVec3( -1.0f, -1.0f, -1.0f ), "", RECORD_TEST_VALUE_A };
+	int createdBytes = 0;
+	failures += ( RecordTestValueTrip( frame, created, true, noBaseline, allRows, createdLength, returned, createdBytes ) && returned.Equals( created ) ) ? 0 : 1;
+
+	// the authored entry: its spawnArgs are the map entity's epairs over the def's keys, as an entity spawns
+	idDict mapArgs, defArgs;
+	mapArgs.Set( "test_float", "0.5" );
+	mapArgs.Set( "test_string", "granite" );
+	defArgs.Set( "test_int", "8" );
+	defArgs.Set( "test_float", "0.75" );
+	defArgs.Set( "test_bool", "0" );
+	defArgs.Set( "test_vec", "7 8 9" );
+	defArgs.Set( "test_string", "marble" );
+	defArgs.Set( "test_enum", "1" );
+	idDict spawnArgs = mapArgs;
+	spawnArgs.SetDefaults( &defArgs );
+	const idRecordMapArgs baseline = { &mapArgs, &defArgs };
+	recordTestValues_t authored;
+	authored.Spawn( spawnArgs );
+	failures += ( authored.intValue == 8 && authored.floatValue == 0.5f && !authored.boolValue && authored.vecValue == idVec3( 7.0f, 8.0f, 9.0f ) &&
+				  authored.stringValue == "granite" && authored.enumValue == RECORD_TEST_VALUE_B ) ? 0 : 1;
+	int authoredBytes[3] = { -1, -1, -1 };
+	returned.Spawn( spawnArgs );
+	failures += ( RecordTestValueTrip( frame, authored, false, baseline, 0, 0, returned, authoredBytes[0] ) && returned.Equals( authored ) ) ? 0 : 1;
+	authored.intValue = 5;
+	authored.floatValue = 1.5f;
+	authored.boolValue = true;
+	authored.vecValue.z = 10.0f;
+	authored.stringValue = "basalt";
+	authored.enumValue = RECORD_TEST_VALUE_C;
+	returned.Spawn( spawnArgs );
+	failures += ( RecordTestValueTrip( frame, authored, false, baseline, allRows, RECORD_SECTION_HEADER_BYTES + 4 + 4 + 1 + 12 + ( 2 + 1 + 6 ) + 4, returned, authoredBytes[1] ) &&
+				  returned.Equals( authored ) ) ? 0 : 1;
+	// only FLOAT and STRING changed since the spawn: only their two bits
+	authored.Spawn( spawnArgs );
+	authored.floatValue = 1.5f;
+	authored.stringValue = "basalt";
+	const uint64 floatAndString = BIT( recordTestValues_t::RF_floatValue ) | BIT( recordTestValues_t::RF_stringValue );
+	returned.Spawn( spawnArgs );
+	failures += ( RecordTestValueTrip( frame, authored, false, baseline, floatAndString, RECORD_SECTION_HEADER_BYTES + 4 + ( 2 + 1 + 6 ), returned, authoredBytes[2] ) &&
+				  returned.Equals( authored ) ) ? 0 : 1;
+
+	// the check: the created entry with its float made infinite, then with its bool byte 2 (after the section header,
+	// the int's four bytes, the float's four, the bool's one)
+	idRecordOut out;
+	out.Begin( frame, true, noBaseline, 0, "" );
+	created.WriteRecord( out );
+	int refused = 0;
+	if( !out.Overflowed() && out.Length() == createdLength )
+	{
+		static const byte infinity[4] = { 0x00, 0x00, 0x80, 0x7f };
+		const int floatAt = RECORD_SECTION_HEADER_BYTES + 4;
+		byte bytes[createdLength];
+		idRecordIn in;
+		memcpy( bytes, out.Data(), createdLength );
+		memcpy( bytes + floatAt, infinity, sizeof( infinity ) );
+		refused += RecordTestValueCheck( frame, bytes, createdLength, true, allRows, in ) ? 0 : 1;
+		memcpy( bytes, out.Data(), createdLength );
+		bytes[floatAt + 4] = 2;
+		refused += RecordTestValueCheck( frame, bytes, createdLength, true, allRows, in ) ? 0 : 1;
+	}
+	failures += refused == 2 ? 0 : 1;
+
+	gameLocal.Printf( "RECORD_TEST %s valuerows recordRows=%d created=%d authored=%d,%d,%d refused=%d failures=%d\n", failures == 0 ? "PASS" : "FAIL",
+					  recordTestValues_t::VALUE_RECORD_FIELDS, createdBytes, authoredBytes[0], authoredBytes[1], authoredBytes[2], refused, failures );
+}
+//puncho end
+
+void Cmd_RecordTest_f( const idCmdArgs& args )
+{
+	if( !gameLocal.CheatsOk() || args.Argc() < 2 )
+	{
+		return;
+	}
+	if( idStr::Icmp( args.Argv( 1 ), "lifetime" ) == 0 && args.Argc() == 4 && idStr::Icmpn( gameLocal.GetMapName(), "maps/_test/mg/", 14 ) == 0 )
+	{
+		int changed = 0;
+		const bool corpses = idStr::Icmp( args.Argv( 2 ), "corpses" ) == 0;
+		for( int i = MAX_CLIENTS; i < MAX_GENTITIES; i++ )
+		{
+			idEntity* ent = gameLocal.entities[i];
+			if( ent != NULL && ( corpses ? ent->IsType( idCorpse::Type ) : ent->name == args.Argv( 2 ) ) && !ent->spawnArgs.GetBool( "persist_nocap" ) )
+			{
+				ent->spawnArgs.SetInt( "persist_lifetime", atoi( args.Argv( 3 ) ) );
+				changed++;
+			}
+		}
+		gameLocal.Printf( "RECORD_TEST %s lifetime targets=%d\n", changed > 0 ? "PASS" : "FAIL", changed );
+		return;
+	}
+	if( idStr::Icmp( args.Argv( 1 ), "codec" ) == 0 )
+	{
+		worldStore.TestCodec();
+		return;
+	}
+	//puncho - P2b.1.4: recordTest recipe, the recipe codec against SetMatchGameData (idMapGraphDirector::TestRecipe)
+	if( idStr::Icmp( args.Argv( 1 ), "recipe" ) == 0 )
+	{
+		mapGraphDirector.TestRecipe( gameLocal.GetMapName() );
+		return;
+	}
+	//puncho start - P2b.2.3a: recordTest mixedlist; its save closes the way a save does, with the map's sound world
+	if( idStr::Icmp( args.Argv( 1 ), "mixedlist" ) == 0 )
+	{
+		if( gameLocal.GameState() != GAMESTATE_ACTIVE )
+		{
+			gameLocal.Printf( "RECORD_TEST FAIL mixedlist needs a map\n" );
+			return;
+		}
+		RecordTestMixedList();
+		return;
+	}
+	//puncho end
+	//puncho start - P2b.2.3b: recordTest valuerows, records and dicts only
+	if( idStr::Icmp( args.Argv( 1 ), "valuerows" ) == 0 )
+	{
+		RecordTestValueRows();
+		return;
+	}
+	//puncho end
+	//puncho start - P2b.1.2: recordTest fuzz <n> <seed>. The current map committed (PrepareSave), then n mutants of the
+	// store's records from idRandom( seed ), each through the reader and the check ApplyCurrentMap runs before any apply
+	// (RecordScanChunk, the record's identity, each entry's check, an authored entry's sections against its entity).
+	// Kinds: a bit flipped, a byte overwritten, a truncation, the version, numEntries, a mask bit past the list, a
+	// reserved flag bit, a header cellId on the reserved layer that is neither 0 nor 1, a section byte count past the
+	// chunk, a MIGRATED flag that disagrees with Pose.cellId, a section id twice in an entry. VERSION/CELL/BYTES must
+	// fail scanning; MASK/FLAGS/MIGRATED/SECTION_ID must fail scanning or their targeted entry's check.
+	// ENTRIES and the untargeted kinds may survive as long as nothing crashes. Each unmutated record must
+	// round-trip byte for byte (read, then written again).
+	if( idStr::Icmp( args.Argv( 1 ), "fuzz" ) == 0 && args.Argc() == 4 )
+	{
+		const int count = Max( 0, atoi( args.Argv( 2 ) ) );
+		const int seed = atoi( args.Argv( 3 ) );
+		worldStore.PrepareSave();
+		const uint64 nextIdentity = worldStore.GetNextCreatedId();
+		bool corpusValid = true;
+		bool roundtrip = worldStore.NumMapRecords() > 0;
+		for( int i = 0; i < worldStore.NumMapRecords(); i++ )
+		{
+			const idList<byte, TAG_GAME>& bytes = worldStore.MapRecordBytes( i );
+			mrecHeader_t original;
+			idList<mrecEntry_t, TAG_GAME> originalEntries;
+			idStr originalReason;
+			if( !RecordScanChunk( bytes.Ptr(), bytes.Num(), nextIdentity, original, originalEntries, originalReason ) )
+			{
+				corpusValid = false;
+				gameLocal.Warning( "recordTest fuzz: source %d: %s", i, originalReason.c_str() );
+			}
+			for( int e = 0; e < originalEntries.Num(); e++ )
+			{
+				if( !originalEntries[e].valid )
+				{
+					corpusValid = false;
+					gameLocal.Warning( "recordTest fuzz: source %d entry %d: %s", i, e, originalEntries[e].reason.c_str() );
+				}
+			}
+			idFile_Memory rewritten;
+			roundtrip &= RecordRewriteChunk( bytes.Ptr(), bytes.Num(), nextIdentity, rewritten ) && rewritten.Length() == bytes.Num() && memcmp( rewritten.GetDataPtr(), bytes.Ptr(), bytes.Num() ) == 0;
+		}
+		enum { FUZZ_FLIP, FUZZ_BYTE, FUZZ_TRUNCATE, FUZZ_VERSION, FUZZ_ENTRIES, FUZZ_MASK, FUZZ_FLAGS, FUZZ_CELL, FUZZ_BYTES, FUZZ_MIGRATED, FUZZ_SECTION_ID, FUZZ_KINDS };
+		idRandom rng( seed );
+		int dropped = 0, accepted = 0, missed = 0, skipped = 0;
+		int kinds[FUZZ_KINDS], changed[FUZZ_KINDS];
+		memset( changed, 0, sizeof( changed ) );
+		memset( kinds, 0, sizeof( kinds ) );
+		mrecHeader_t header;
+		idList<mrecEntry_t, TAG_GAME> entries;
+		idStr reason;
+		idRecordIn rec;
+		for( int m = 0; m < count && corpusValid && worldStore.NumMapRecords() > 0; m++ )
+		{
+			const idList<byte, TAG_GAME>& source = worldStore.MapRecordBytes( RecordFuzzRandom( rng, worldStore.NumMapRecords() ) );
+			idList<byte, TAG_GAME> bytes = source;
+			const int length = bytes.Num();
+			const int kind = RecordFuzzRandom( rng, FUZZ_KINDS );
+			int offset = RecordFuzzRandom( rng, length );
+			// Locate targets only in a successfully scanned source; a malformed corpus must not become test UB.
+			if( !RecordScanChunk( source.Ptr(), length, nextIdentity, header, entries, reason ) )
+			{
+				corpusValid = false;
+				break;
+			}
+			const int worldBytes = header.world.Length(), unitBytes = header.unit.Length();
+			int target = entries.Num() > 0 ? RecordFuzzRandom( rng, entries.Num() ) : -1;
+			int newLength = length;
+			bool mustDrop = kind > FUZZ_TRUNCATE;
+			switch( kind )
+			{
+				case FUZZ_FLIP:
+					bytes[offset] ^= ( byte )( 1 << RecordFuzzRandom( rng, 8 ) );
+					break;
+				case FUZZ_BYTE:
+					bytes[offset] ^= ( byte )( 1 + RecordFuzzRandom( rng, 255 ) );
+					break;
+				case FUZZ_TRUNCATE:
+					newLength = offset;
+					break;
+				case FUZZ_VERSION:
+					offset = 0;
+					bytes[0] = ( byte )( RecordFuzzRandom( rng, 2 ) ? 2 : 4 + RecordFuzzRandom( rng, 200 ) );
+					bytes[1] = 0;
+					break;
+				case FUZZ_ENTRIES:
+				{
+					// numEntries, the header's last field: one more or one fewer may still frame; the count is not a check
+					const int at = MREC_HEADER_NUMENTRIES_OFFSET + worldBytes + unitBytes;
+					offset = at;
+					const uint32 value = ( uint32 )( header.numEntries + ( RecordFuzzRandom( rng, 2 ) ? 1 : 0xffffffffu ) );
+					for( int b = 0; b < 4; b++ )
+					{
+						bytes[at + b] = ( byte )( value >> ( b * 8 ) );
+					}
+					mustDrop = false;
+					break;
+				}
+				case FUZZ_MASK:
+				case FUZZ_BYTES:
+				{
+					// Choose among actual sections, including later class levels and created entries; REMOVED has none.
+					idList<int, TAG_GAME> sectionEntries, sectionOffsets;
+					for( int e = 0; e < entries.Num(); e++ )
+					{
+						int at = entries[e].sectionsOffset;
+						for( int s = 0; s < entries[e].numSections; s++ )
+						{
+							const int fields = RecordSectionFields( bytes[at] );
+							if( kind == FUZZ_MASK ? ( fields > 0 && fields < 64 ) : length - at - RECORD_SECTION_HEADER_BYTES < 65535 )
+							{
+								sectionEntries.Append( e );
+								sectionOffsets.Append( at );
+							}
+							at += RECORD_SECTION_HEADER_BYTES + bytes[at + 10] + ( bytes[at + 11] << 8 );
+						}
+					}
+					if( sectionOffsets.Num() == 0 )
+					{
+						mustDrop = false;
+						skipped++;
+						break;
+					}
+					const int section = RecordFuzzRandom( rng, sectionOffsets.Num() );
+					target = sectionEntries[section];
+					const int at = sectionOffsets[section];
+					if( kind == FUZZ_MASK )
+					{
+						const int fields = RecordSectionFields( bytes[at] );
+						const int bit = fields + RecordFuzzRandom( rng, 64 - fields );
+						offset = at + 2 + bit / 8;
+						bytes[offset] |= ( byte )( 1 << ( bit & 7 ) );
+					}
+					else
+					{
+						// Smallest representable size that certainly exceeds the remaining chunk, without clamping.
+						const int value = length - at - RECORD_SECTION_HEADER_BYTES + 1;
+						offset = at + 10;
+						bytes[at + 10] = ( byte )value;
+						bytes[at + 11] = ( byte )( value >> 8 );
+					}
+					break;
+				}
+				case FUZZ_FLAGS:
+				{
+					if( target < 0 )
+					{
+						mustDrop = false;
+						skipped++;
+						break;
+					}
+					offset = entries[target].sectionsOffset - 2;
+					bytes[offset] |= ( byte )( 1 << ( 2 + RecordFuzzRandom( rng, 6 ) ) );
+					break;
+				}
+				case FUZZ_MIGRATED:
+				{
+					// MIGRATED on an entry whose Pose.cellId is the record's (or that has no Pose, or is created)
+					if( target < 0 )
+					{
+						mustDrop = false;
+						skipped++;
+						break;
+					}
+					offset = entries[target].sectionsOffset - 2;
+					bytes[offset] ^= ( byte )RECORD_ENTRY_MIGRATED;
+					break;
+				}
+				case FUZZ_SECTION_ID:
+				{
+					// an earlier section's id copied into a later one of the same entry: the "section twice" rule
+					idList<int, TAG_GAME> multi;
+					for( int e = 0; e < entries.Num(); e++ )
+					{
+						if( entries[e].numSections >= 2 )
+						{
+							multi.Append( e );
+						}
+					}
+					if( multi.Num() == 0 )
+					{
+						mustDrop = false;
+						skipped++;
+						break;
+					}
+					target = multi[RecordFuzzRandom( rng, multi.Num() )];
+					idList<int, TAG_GAME> headers;
+					int at = entries[target].sectionsOffset;
+					for( int s = 0; s < entries[target].numSections; s++ )
+					{
+						headers.Append( at );
+						at += RECORD_SECTION_HEADER_BYTES + bytes[at + 10] + ( bytes[at + 11] << 8 );
+					}
+					const int later = 1 + RecordFuzzRandom( rng, headers.Num() - 1 );
+					offset = headers[later];
+					bytes[offset] = bytes[headers[RecordFuzzRandom( rng, later )]];
+					break;
+				}
+				case FUZZ_CELL:
+				{
+					const int at = MREC_HEADER_CELLID_OFFSET + worldBytes;
+					offset = at;
+					const uint32 value = 2 + ( uint32 )RecordFuzzRandom( rng, 0xfffffe );
+					for( int b = 0; b < 4; b++ )
+					{
+						bytes[at + b] = ( byte )( value >> ( b * 8 ) );
+					}
+					break;
+				}
+			}
+			kinds[kind]++;
+			changed[kind] += newLength != length || memcmp( bytes.Ptr(), source.Ptr(), length ) != 0 ? 1 : 0;
+			// The codec oracle is separate: a foreign node must not hide a missed validator in the hub record.
+			reason.Clear();
+			const bool scanned = RecordScanChunk( bytes.Ptr(), newLength, nextIdentity, header, entries, reason );
+			const bool framed = scanned && header.node == worldStore.GetCurrentNode() && header.cellId == CELL_ID_NONE;
+			int bad = framed ? 0 : 1;
+			const int targetValid = scanned && target >= 0 && target < entries.Num() ? entries[target].valid : -1;
+			for( int e = 0; framed && e < entries.Num(); e++ )
+			{
+				bool valid = entries[e].valid;
+				if( valid && !entries[e].created && !( entries[e].flags & RECORD_ENTRY_REMOVED ) )
+				{
+					const int row = worldStore.FindSpawnRow( entries[e].ordinalHint );
+					const mapSpawnRow_t* spawn = row >= 0 ? &worldStore.SpawnRow( row ) : NULL;
+					idEntity* ent = spawn != NULL ? gameLocal.entities[spawn->entityNumber] : NULL;
+					if( ent != NULL && gameLocal.GetSpawnId( ent ) == spawn->spawnId )
+					{
+						const recordFrame_t frame = RecordChunkFrame( header.cellId );
+						RecordFrameEntry( bytes.Ptr(), header.cellId, frame, entries[e], ent->GetEntityDefName(), rec );
+						valid = RecordSectionsFit( ent, rec );
+					}
+				}
+				bad += valid ? 0 : 1;
+				accepted += valid ? 1 : 0;
+			}
+			dropped += bad;
+			// VERSION/CELL/BYTES must fail scanning; unrelated invalid entries or node mismatch never satisfy them.
+			const bool hit = !scanned || ( ( kind == FUZZ_MASK || kind == FUZZ_FLAGS || kind == FUZZ_MIGRATED || kind == FUZZ_SECTION_ID ) && targetValid == 0 );
+			if( mustDrop && !hit )
+			{
+				missed++;
+				gameLocal.Printf( "RECORD_FUZZ missed mutant %d kind %d offset %d\n", m, kind, offset );
+			}
+		}
+		bool covered = true;
+		for( int k = 0; k < FUZZ_KINDS; k++ )
+		{
+			if( kinds[k] > 0 && changed[k] == 0 )
+			{
+				covered = false;
+				gameLocal.Warning( "recordTest fuzz: kind %d attempted %d times without changing bytes", k, kinds[k] );
+			}
+		}
+		const bool pass = corpusValid && covered && roundtrip && missed == 0 && count > 0;
+		gameLocal.Printf( "RECORD_FUZZ kinds flip=%d byte=%d truncate=%d version=%d entries=%d mask=%d flags=%d cell=%d bytes=%d migrated=%d section=%d skipped=%d missed=%d\n", kinds[FUZZ_FLIP], kinds[FUZZ_BYTE], kinds[FUZZ_TRUNCATE], kinds[FUZZ_VERSION], kinds[FUZZ_ENTRIES], kinds[FUZZ_MASK], kinds[FUZZ_FLAGS], kinds[FUZZ_CELL], kinds[FUZZ_BYTES], kinds[FUZZ_MIGRATED], kinds[FUZZ_SECTION_ID], skipped, missed );
+		gameLocal.Printf( "RECORD_FUZZ %s n=%d seed=%d dropped=%d accepted=%d roundtrip=%s\n", pass ? "PASS" : "FAIL", count, seed, dropped, accepted, roundtrip ? "equal" : "DIFF" );
+		return;
+	}
+	//puncho end
+	if( idStr::Icmp( args.Argv( 1 ), "pose" ) == 0 && args.Argc() == 6 )
+	{
+		idEntity* ent = gameLocal.FindEntity( args.Argv( 2 ) );
+		if( ent == NULL )
+		{
+			recordTestFailures++;
+			gameLocal.Printf( "RECORD_TEST FAIL missing pose target\n" );
+			return;
+		}
+		ent->SetOrigin( idVec3( atof( args.Argv( 3 ) ), atof( args.Argv( 4 ) ), atof( args.Argv( 5 ) ) ) );
+		ent->GetPhysics()->PutToRest();
+		return;
+	}
+	if( idStr::Icmp( args.Argv( 1 ), "exit" ) == 0 && args.Argc() == 3 )
+	{
+		if( !mapGraphDirector.RequestTransition( args.Argv( 2 ) ) )
+		{
+			recordTestFailures++;
+			gameLocal.Printf( "RECORD_TEST FAIL refused graph exit\n" );
+		}
+		return;
+	}
+	if( idStr::Icmp( args.Argv( 1 ), "corpses" ) == 0 && args.Argc() == 3 )
+	{
+		int count = 0;
+		for( idEntity* ent = gameLocal.spawnedEntities.Next(); ent != NULL; ent = ent->spawnNode.Next() )
+		{
+			count += ent->IsType( idCorpse::Type ) ? 1 : 0;
+		}
+		gameLocal.Printf( "RECORD_TEST %s corpses=%d expected=%s\n", count == atoi( args.Argv( 2 ) ) ? "PASS" : "WAIT", count, args.Argv( 2 ) );
+		return;
+	}
+	if( idStr::Icmp( args.Argv( 1 ), "flag" ) == 0 && args.Argc() == 4 )
+	{
+		const int value = mapGraphDirector.GetFlag( args.Argv( 2 ) );
+		const bool equal = value == atoi( args.Argv( 3 ) );
+		if( !equal )
+		{
+			recordTestFailures++;
+		}
+		gameLocal.Printf( "RECORD_TEST %s flag=%s value=%d expected=%s\n", equal ? "PASS" : "FAIL", args.Argv( 2 ), value, args.Argv( 3 ) );
+		return;
+	}
+	if( idStr::Icmp( args.Argv( 1 ), "node" ) == 0 && args.Argc() == 3 )
+	{
+		const bool equal = worldStore.GetCurrentNode() == atoi( args.Argv( 2 ) );
+		if( !equal )
+		{
+			recordTestFailures++;
+		}
+		gameLocal.Printf( "RECORD_TEST %s node=%d expected=%s\n", equal ? "PASS" : "FAIL", worldStore.GetCurrentNode(), args.Argv( 2 ) );
+		return;
+	}
+	if( idStr::Icmp( args.Argv( 1 ), "exists" ) == 0 && args.Argc() == 4 )
+	{
+		const bool exists = gameLocal.FindEntity( args.Argv( 2 ) ) != NULL;
+		const bool equal = exists == ( atoi( args.Argv( 3 ) ) != 0 );
+		if( !equal )
+		{
+			recordTestFailures++;
+		}
+		gameLocal.Printf( "RECORD_TEST %s entity=%s exists=%d\n", equal ? "PASS" : "FAIL", args.Argv( 2 ), exists );
+		return;
+	}
+	if( idStr::Icmp( args.Argv( 1 ), "kill" ) == 0 && args.Argc() == 3 )
+	{
+		idEntity* ent = gameLocal.FindEntity( args.Argv( 2 ) );
+		if( ent != NULL && ent->IsType( idAI::Type ) )
+		{
+			ent->Show();
+			ent->health = 1;
+			ent->Damage( gameLocal.GetLocalPlayer(), gameLocal.GetLocalPlayer(), vec3_origin, "damage_bullet_pistol", 1.0f, INVALID_JOINT );
+		}
+		else
+		{
+			recordTestFailures++;
+			gameLocal.Printf( "RECORD_TEST FAIL missing kill target\n" );
+		}
+		return;
+	}
+	if( idStr::Icmp( args.Argv( 1 ), "bind_count" ) == 0 && args.Argc() == 3 )
+	{
+		int count = 0;
+		for( idEntity* ent = gameLocal.spawnedEntities.Next(); ent != NULL; ent = ent->spawnNode.Next() )
+		{
+			if( ent->mapSpawnIndex < 0 && ent->GetBindMaster() != NULL && ent->worldCreatedId != 0 )
+			{
+				count++;
+			}
+		}
+		const bool equal = count == atoi( args.Argv( 2 ) );
+		if( !equal )
+		{
+			recordTestFailures++;
+		}
+		gameLocal.Printf( "RECORD_TEST %s created_binds=%d expected=%s\n", equal ? "PASS" : "FAIL", count, args.Argv( 2 ) );
+		return;
+	}
+	if( idStr::Icmp( args.Argv( 1 ), "capture" ) == 0 )
+	{
+		recordTestBaseline.Clear();
+		recordTestMap = gameLocal.GetMapName();
+		recordTestFailures = 0;
+		for( int i = 0; i < worldStore.NumSpawnRows(); i++ )
+		{
+			const mapSpawnRow_t& row = worldStore.SpawnRow( i );
+			idEntity* ent = gameLocal.entities[row.entityNumber];
+			recordTestRow_t expected;
+			expected.ordinal = row.ordinal;
+			expected.present = ent != NULL && gameLocal.GetSpawnId( ent ) == row.spawnId;
+			expected.health = expected.present ? ent->health : 0;
+			expected.hidden = expected.present && ent->IsHidden();
+			expected.origin = expected.present ? ent->GetPhysics()->GetOrigin() : vec3_origin;
+			expected.poseCRC = 0;
+			if( expected.present && ent->IsType( idCorpse::Type ) )
+			{
+				idFile_Memory pose;
+				static_cast<idCorpse*>( ent )->WritePose( &pose );
+				expected.poseCRC = CRC32_BlockChecksum( pose.GetDataPtr(), pose.Length() );
+			}
+			recordTestBaseline.Append( expected );
+		}
+		gameLocal.Printf( "RECORD_TEST CAPTURE %s %d rows\n", recordTestMap.c_str(), recordTestBaseline.Num() );
+		return;
+	}
+	if( idStr::Icmp( args.Argv( 1 ), "compare" ) == 0 )
+	{
+		int failures = 0;
+		if( recordTestBaseline.Num() == 0 || recordTestMap != gameLocal.GetMapName() || recordTestBaseline.Num() != worldStore.NumSpawnRows() || gameLocal.IsMapTransitionActive() )
+		{
+			failures++;
+			gameLocal.Printf( "RECORD_TEST identity mismatch expected=%s actual=%s rows=%d/%d pending=%d\n", recordTestMap.c_str(), gameLocal.GetMapName(), recordTestBaseline.Num(), worldStore.NumSpawnRows(), gameLocal.IsMapTransitionActive() );
+		}
+		for( int i = 0; i < recordTestBaseline.Num() && i < worldStore.NumSpawnRows(); i++ )
+		{
+			const recordTestRow_t& expected = recordTestBaseline[i];
+			const mapSpawnRow_t& row = worldStore.SpawnRow( i );
+			idEntity* ent = gameLocal.entities[row.entityNumber];
+			const bool present = ent != NULL && gameLocal.GetSpawnId( ent ) == row.spawnId;
+			unsigned int poseCRC = 0;
+			if( present && ent->IsType( idCorpse::Type ) )
+			{
+				idFile_Memory pose;
+				static_cast<idCorpse*>( ent )->WritePose( &pose );
+				poseCRC = CRC32_BlockChecksum( pose.GetDataPtr(), pose.Length() );
+			}
+			if( poseCRC != expected.poseCRC || row.ordinal != expected.ordinal || present != expected.present || ( present && ( ent->health != expected.health || ent->IsHidden() != expected.hidden || !ent->GetPhysics()->GetOrigin().Compare( expected.origin, 0.0001f ) ) ) )
+			{
+				failures++;
+				gameLocal.Printf( "RECORD_TEST mismatch ordinal %d present=%d/%d health=%d/%d hidden=%d/%d origin=%s/%s\n", expected.ordinal, present, expected.present, present ? ent->health : 0, expected.health, present && ent->IsHidden(), expected.hidden, present ? ent->GetPhysics()->GetOrigin().ToString() : "absent", expected.origin.ToString() );
+			}
+		}
+		recordTestFailures += failures;
+		gameLocal.Printf( "RECORD_TEST %s %s changed_rows=%d total_failures=%d\n", failures == 0 ? "PASS" : "FAIL", args.Argc() > 2 ? args.Argv( 2 ) : "compare", failures, recordTestFailures );
+		return;
+	}
+	if( idStr::Icmp( args.Argv( 1 ), "finish" ) == 0 )
+	{
+		gameLocal.Printf( "RECORD_TEST COMPLETE %s total_failures=%d\n", recordTestFailures == 0 && recordTestBaseline.Num() > 0 ? "PASS" : "FAIL", recordTestFailures );
+	}
+}
+#endif
+
+void Cmd_ListMapRecords_f( const idCmdArgs& args )
+{
+	worldStore.ListRecords();
+	//puncho start - P2b.1.3: the spawnArgs keys builds before RECORD_IDENTITY kept the world identity in
+	// (idEntity::NumLegacyWorldKeys); a load deletes them and nothing writes them, so 0
+	int legacyKeys = 0;
+	for( idEntity* ent = gameLocal.spawnedEntities.Next(); ent != NULL; ent = ent->spawnNode.Next() )
+	{
+		legacyKeys += ent->NumLegacyWorldKeys();
+	}
+	gameLocal.Printf( "record legacy keys=%d\n", legacyKeys );
+	//puncho end
+}
+
+void Cmd_SetWorldTime_f( const idCmdArgs& args )
+{
+	if( args.Argc() != 2 || !gameLocal.CheatsOk() )
+	{
+		return;
+	}
+	const int64 value = strtoll( args.Argv( 1 ), NULL, 10 );
+	if( value < 0 )
+	{
+		return;
+	}
+	gameLocal.SetWorldTimeBase( value - gameLocal.fast.time );
+}
+
+//puncho start - P2b.1.0: the reference instruments. A row after its ordinal: Phase 2's columns with their text kept, then
+// the physics axis as a compressed quaternion and the record states, each empty where the entity's class has none
+static void DumpMapStateRow( idFile* out, idEntity* ent )
+{
+	const idVec3& origin = ent->GetPhysics()->GetOrigin();
+	const idCQuat axis = ent->GetPhysics()->GetAxis().ToCQuat();
+	out->Printf( "%s,%s,%d,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,", ent->name.c_str(), ent->GetEntityDefName(), ent->health, ent->IsHidden(), origin.x, origin.y, origin.z, axis.x, axis.y, axis.z );
+	if( ent->IsType( idMover_Binary::Type ) )
+	{
+		out->Printf( "%d,%d,", static_cast<idMover_Binary*>( ent )->RecordMoverState(), ent->spawnArgs.GetInt( "locked" ) );
+	}
+	else
+	{
+		out->Printf( ",," );
+	}
+	if( ent->IsType( idDamagable::Type ) )
+	{
+		out->Printf( "%d,", static_cast<idDamagable*>( ent )->RecordBroken() );
+	}
+	else
+	{
+		out->Printf( "," );
+	}
+	if( ent->IsType( idElevator::Type ) )
+	{
+		out->Printf( "%d", static_cast<idElevator*>( ent )->RecordFloor() );
+	}
+	out->Printf( "\n" );
+}
+
+struct dumpCreatedRow_t
+{
+	uint64		id;
+	idEntity*	ent;
+};
+
+class idSortDumpCreated : public idSort_Quick<dumpCreatedRow_t, idSortDumpCreated>
+{
+public:
+	int Compare( const dumpCreatedRow_t& a, const dumpCreatedRow_t& b ) const
+	{
+		if( a.id != b.id )
+		{
+			return a.id < b.id ? -1 : 1;
+		}
+		return a.ent->entityNumber - b.ent->entityNumber;
+	}
+};
+//puncho end
+
+void Cmd_DumpMapState_f( const idCmdArgs& args )
+{
+	if( args.Argc() > 2 )
+	{
+		gameLocal.Printf( "usage: dumpMapState [tag|path]\n" );
+		return;
+	}
+	idStr outPath;
+	if( args.Argc() == 2 && ( strchr( args.Argv( 1 ), '/' ) != NULL || strchr( args.Argv( 1 ), '\\' ) != NULL ) )
+	{
+		outPath = args.Argv( 1 );
+	}
+	else
+	{
+		idStr stem = ( args.Argc() == 2 && args.Argv( 1 )[ 0 ] != '\0' ) ? idStr( args.Argv( 1 ) ) : idStr( "mapstate" );
+		stem.StripFileExtension();
+		outPath = FS_BuildDebugFilePath( "game", stem.c_str(), "csv", true, "fs_savepath" );
+	}
+	idFile* out = fileSystem->OpenFileWrite( outPath.c_str(), "fs_savepath" );
+	if( out == NULL )
+	{
+		gameLocal.Printf( "dumpMapState: can't write %s\n", outPath.c_str() );
+		return;
+	}
+	out->Printf( "ordinal,name,def,health,hidden,x,y,z,qx,qy,qz,moverPos,locked,broken,floor\n" );	//puncho - P2b.1.0: seven state columns
+	for( int i = 0; i < worldStore.NumSpawnRows(); i++ )
+	{
+		const mapSpawnRow_t& row = worldStore.SpawnRow( i );
+		idEntity* ent = gameLocal.entities[row.entityNumber];
+		if( ent == NULL || gameLocal.GetSpawnId( ent ) != row.spawnId )
+		{
+			out->Printf( "%d,REMOVED,,,,,,,,,,,,,\n", row.ordinal );
+			continue;
+		}
+		out->Printf( "%d,", row.ordinal );
+		DumpMapStateRow( out, ent );
+	}
+	//puncho start - P2b.1.0: a row per created entity, by created id, after the map rows; stamped with a created id by a
+	// carry, an authored entity keeps only its map row
+	idList<dumpCreatedRow_t, TAG_GAME> created;
+	for( idEntity* ent = gameLocal.spawnedEntities.Next(); ent != NULL; ent = ent->spawnNode.Next() )
+	{
+		const uint64 id = ent->worldCreatedId;
+		if( ent->mapSpawnIndex < 0 && id != 0 )
+		{
+			dumpCreatedRow_t& row = created.Alloc();
+			row.id = id;
+			row.ent = ent;
+		}
+	}
+	created.SortWithTemplate( idSortDumpCreated() );
+	for( int i = 0; i < created.Num(); i++ )
+	{
+		out->Printf( "C%llu,", ( unsigned long long )created[i].id );
+		DumpMapStateRow( out, created[i].ent );
+	}
+	//puncho end
+	fileSystem->CloseFile( out );
+	gameLocal.Printf( "dumpMapState: wrote %s\n", outPath.c_str() );
+}
+
+#if !defined( ID_RETAIL )
+//puncho - P2b.1.0: the world store's chunks raw and decoded, with the recipe bytes; idWorldStore::DumpRecords has the format
+void Cmd_RecordDump_f( const idCmdArgs& args )
+{
+	if( args.Argc() > 2 )
+	{
+		gameLocal.Printf( "usage: recordDump [tag|path]\n" );
+		return;
+	}
+	idStr outPath;
+	if( args.Argc() == 2 && ( strchr( args.Argv( 1 ), '/' ) != NULL || strchr( args.Argv( 1 ), '\\' ) != NULL ) )
+	{
+		outPath = args.Argv( 1 );
+	}
+	else
+	{
+		idStr stem = ( args.Argc() == 2 && args.Argv( 1 )[ 0 ] != '\0' ) ? idStr( args.Argv( 1 ) ) : idStr( "record" );
+		stem.StripFileExtension();
+		outPath = FS_BuildDebugFilePath( "game", stem.c_str(), "txt", true, "fs_savepath" );
+	}
+	idFile* out = fileSystem->OpenFileWrite( outPath.c_str(), "fs_savepath" );
+	if( out == NULL )
+	{
+		gameLocal.Printf( "recordDump: can't write %s\n", outPath.c_str() );
+		return;
+	}
+	FS_WriteDebugFileHeader( out, "// " );
+	worldStore.DumpRecords( out );
+	fileSystem->CloseFile( out );
+	gameLocal.Printf( "recordDump: wrote %s\n", outPath.c_str() );
+}
+#endif
+
+void Cmd_ListTransition_f( const idCmdArgs& args )
+{
+	gameLocal.ListTransition();
+}
+
+#if !defined( ID_RETAIL )	//puncho - dev guard (P2b.1.1a): the transition fixtures are test scaffolding
+bool QueueTransitionTestParty( const mapTransition_t& request, bool farPeer );
+
+void Cmd_TestPartyPlacement_f( const idCmdArgs& args )
+{
+	if( common->IsClient() || !gameLocal.CheatsOk() || args.Argc() != 5 )
+	{
+		gameLocal.Printf( "usage: testPartyPlacement <map> <departure> <arrival> <farPeer 0/1> (server only)\n" );
+		return;
+	}
+	if( gameLocal.mapLandmarks.FindLandmark( args.Argv( 2 ) ) == NULL )
+	{
+		gameLocal.Printf( "testPartyPlacement: missing landmark\n" );
+		return;
+	}
+	int count = 0;
+	for( int i = 0; i < MAX_CLIENTS; i++ )
+	{
+		count += gameLocal.entities[i] != NULL && gameLocal.entities[i]->IsType( idPlayer::Type );
+	}
+	if( count < 1 || count > 2 )
+	{
+		gameLocal.Printf( "testPartyPlacement: fixture requires one or two players\n" );
+		return;
+	}
+	mapTransition_t request;
+	request.nextMap = args.Argv( 1 );
+	request.departLandmark = args.Argv( 2 );
+	request.arrivalLandmark = args.Argv( 3 );
+	QueueTransitionTestParty( request, atoi( args.Argv( 4 ) ) != 0 );
+}
+
+void Cmd_TransitionTest_f( const idCmdArgs& args )
+{
+	if( args.Argc() < 3 || common->IsClient() )
+	{
+		gameLocal.Printf( "usage: transitionTest <map> <departure> [arrival] (server only)\n" );
+		return;
+	}
+	mapTransition_t request;
+	request.nextMap = args.Argv( 1 );
+	request.departLandmark = args.Argv( 2 );
+	request.arrivalLandmark = args.Argc() > 3 ? args.Argv( 3 ) : args.Argv( 2 );
+	gameLocal.BeginMapTransition( request );
+}
+#endif
+
+//puncho start - R1.1: non-retail event census and incremental pool/pass refusal fixtures
+#if !defined( ID_RETAIL )
+void Cmd_ListEvents_f( const idCmdArgs& args )
+{
+	idEvent::ListEvents();
+}
+
+static bool ParseEventDecimal( const char* s, int limit, int& out )
+{
+	if( *s == '\0' )
+	{
+		return false;
+	}
+	int n = 0;
+	for( ; *s != '\0'; s++ )
+	{
+		if( *s < '0' || *s > '9' )
+		{
+			return false;
+		}
+		const int d = *s - '0';
+		if( n > limit / 10 || ( n == limit / 10 && d > limit % 10 ) )
+		{
+			return false;
+		}
+		n = n * 10 + d;
+	}
+	out = n;
+	return true;
+}
+
+static bool EventCommandReady( const char* cmd )
+{
+	if( common->IsMultiplayer() || common->IsClient() )
+	{
+		gameLocal.Printf( "%s: authoritative single player only\n", cmd );
+		return false;
+	}
+	if( gameLocal.GameState() != GAMESTATE_ACTIVE || !idEvent::initialized )
+	{
+		gameLocal.Printf( "%s: no active map\n", cmd );
+		return false;
+	}
+	if( !idEvent::Quiescent() )
+	{
+		gameLocal.Printf( "%s: refused while an event frame is open\n", cmd );
+		return false;
+	}
+	return true;
+}
+
+static idEntity* SpawnEventTarget( const char* cmd, bool fast, const idEventDef* ev )
+{
+	idDict args;
+	args.Set( "classname", "eventTarget" );	// no such entityDef: spawn idTarget by type, as testSpawnChurn does
+	idEntity* ent = gameLocal.SpawnEntityType( idTarget::Type, &args );
+	if( ent == NULL )
+	{
+		gameLocal.Printf( "%s: target spawn failed\n", cmd );
+		return NULL;
+	}
+	if( fast )
+	{
+		ent->SetTimeGroup( TIME_GROUP2 );
+	}
+	if( !ent->RespondsTo( *ev ) )
+	{
+		gameLocal.Printf( "%s: target does not respond to '%s'\n", cmd, ev->GetName() );
+		delete ent;
+		return NULL;
+	}
+	// Retain the target for map teardown and save/load; a remove post would change admission.
+	return ent;
+}
+
+void Cmd_EventStorm_f( const idCmdArgs& args )
+{
+	if( !EventCommandReady( "eventStorm" ) )
+	{
+		return;
+	}
+	if( args.Argc() < 2 )
+	{
+		gameLocal.Printf( "usage: eventStorm <count 0..65536> [delay ms] [fast]\n" );
+		return;
+	}
+	int n;
+	if( !ParseEventDecimal( args.Argv( 1 ), 65536, n ) )
+	{
+		gameLocal.Printf( "eventStorm: count '%s' is not a decimal from 0 to 65536\n", args.Argv( 1 ) );
+		return;
+	}
+	int arg = 2;
+	int ms = 0;
+	bool fast = false;
+	if( arg < args.Argc() && idStr::Icmp( args.Argv( arg ), "fast" ) != 0 )
+	{
+		if( !ParseEventDecimal( args.Argv( arg ), INT_MAX, ms ) )
+		{
+			gameLocal.Printf( "eventStorm: delay '%s' is not a decimal from 0 to 2147483647 ms\n", args.Argv( arg ) );
+			return;
+		}
+		arg++;
+	}
+	if( arg < args.Argc() && idStr::Icmp( args.Argv( arg ), "fast" ) == 0 )
+	{
+		fast = true;
+		arg++;
+	}
+	if( arg != args.Argc() )
+	{
+		gameLocal.Printf( "usage: eventStorm <count 0..65536> [delay ms] [fast]\n" );
+		return;
+	}
+	const int now = gameLocal.GetTimeGroupTime( fast ? TIME_GROUP2 : TIME_GROUP1 );
+	if( ( int64 )now + ms > INT_MAX )
+	{
+		gameLocal.Printf( "eventStorm: %s time %d + delay %d ms passes 2147483647\n", fast ? "fast" : "slow", now, ms );
+		return;
+	}
+	if( n == 0 )
+	{
+		gameLocal.Printf( "eventStorm: posted 0 of 0 to the %s queue, no target (allocated %d)\n", fast ? "fast" : "slow", idEvent::NumAllocated() );
+		return;
+	}
+	idEntity* target = SpawnEventTarget( "eventStorm", fast, &EV_Hide );
+	if( target == NULL )
+	{
+		return;
+	}
+	if( !target->RespondsTo( EV_Show ) )
+	{
+		gameLocal.Printf( "%s: target does not respond to '%s'\n", "eventStorm", EV_Show.GetName() );
+		delete target;
+		return;
+	}
+	const int before = idEvent::NumAllocated();
+	SetTimeState ts( target->GetTimeGroup() );
+	const uint64 start = Sys_Microseconds();
+	uint64 postedAt = start;	// the last admitted post: the refusal's error has unloaded the map before the catch runs
+	int posted = 0;
+	try
+	{
+		for( ; posted < n; posted++ )
+		{
+			target->PostEventMS( ( posted & 1 ) ? &EV_Show : &EV_Hide, ms );
+			postedAt = Sys_Microseconds();
+		}
+	}
+	catch( idException& )
+	{
+		// The partial count is the E - Q oracle; preserve the allocator's refusal and unwind.
+		gameLocal.Printf( "eventStorm: posted %d of %d to the %s queue at +%d ms in %llu us before the refusal (allocated %d before)\n", posted, n, fast ? "fast" : "slow", ms, ( unsigned long long )( postedAt - start ), before );
+		throw;
+	}
+	gameLocal.Printf( "eventStorm: posted %d of %d to the %s queue at +%d ms in %llu us (allocated %d before, %d after)\n", posted, n, fast ? "fast" : "slow", ms, ( unsigned long long )( postedAt - start ), before, idEvent::NumAllocated() );
+}
+
+void Cmd_EventChain_f( const idCmdArgs& args )
+{
+	if( !EventCommandReady( "eventChain" ) )
+	{
+		return;
+	}
+	if( args.Argc() < 2 )
+	{
+		gameLocal.Printf( "usage: eventChain <count 0..65536> [fast]\n" );
+		return;
+	}
+	int n;
+	if( !ParseEventDecimal( args.Argv( 1 ), 65536, n ) )
+	{
+		gameLocal.Printf( "eventChain: count '%s' is not a decimal from 0 to 65536\n", args.Argv( 1 ) );
+		return;
+	}
+	int arg = 2;
+	bool fast = false;
+	if( arg < args.Argc() && idStr::Icmp( args.Argv( arg ), "fast" ) == 0 )
+	{
+		fast = true;
+		arg++;
+	}
+	if( arg != args.Argc() )
+	{
+		gameLocal.Printf( "usage: eventChain <count 0..65536> [fast]\n" );
+		return;
+	}
+	if( n == 0 )
+	{
+		gameLocal.Printf( "eventChain: posted no chain to the %s queue, no target (allocated %d)\n", fast ? "fast" : "slow", idEvent::NumAllocated() );
+		return;
+	}
+	idEntity* target = SpawnEventTarget( "eventChain", fast, &EV_StormChain );
+	if( target == NULL )
+	{
+		return;
+	}
+	const int before = idEvent::NumAllocated();
+	SetTimeState ts( target->GetTimeGroup() );
+	target->PostEventMS( &EV_StormChain, 0, n );
+	gameLocal.Printf( "eventChain: posted a chain of %d links to the %s queue (allocated %d before, %d after)\n", n, fast ? "fast" : "slow", before, idEvent::NumAllocated() );
+}
+#endif
+//puncho end

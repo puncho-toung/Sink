@@ -596,7 +596,12 @@ set(SOUND_INCLUDES
 	sound/snd_acousticfile.h
 	sound/snd_acoustics.h
 	sound/snd_occlusion.h
+	sound/snd_occlusion_local.h
 	sound/snd_reverb.h
+	sound/snd_reverb_local.h
+	sound/snd_emitter_local.h
+	sound/snd_world_local.h
+	sound/snd_system_local.h
 	sound/snd_convolver.h
 	sound/snd_irbuilder.h
 	sound/snd_hdr.h
@@ -611,6 +616,7 @@ set(SOUND_SOURCES
 	sound/snd_mixrecord.cpp
 	sound/snd_decoder.cpp
 	sound/snd_emitter.cpp
+	sound/snd_emitter_channel.cpp
 	sound/snd_occlusion.cpp
 	sound/snd_reverb.cpp
 	sound/snd_convolver.cpp
@@ -652,6 +658,7 @@ set(SOUND_MIXER_INCLUDES
 	sound/snd_fielddecode.h
 	sound/Mixer/MX_SoundVoice.h
 	sound/Mixer/MX_SoundHardware.h
+	sound/Mixer/MX_SoundHardware_local.h
 	sound/XAudio2/XA2_SoundSink.h
 	sound/XAudio2/XA2_SoundSample.h
 	sound/Xaudio2/XA2_CinematicAudio.h)
@@ -667,6 +674,15 @@ set(SOUND_MIXER_SOURCES
 	${HRTF_TABLE_CIPIC124}
 	sound/Mixer/MX_SoundVoice.cpp
 	sound/Mixer/MX_SoundHardware.cpp
+	sound/Mixer/MX_SoundHardware_rooms.cpp
+	sound/Mixer/MX_SoundHardware_hud.cpp
+	sound/snd_occlusion_walls.cpp
+	sound/snd_occlusion_routes.cpp
+	sound/snd_occlusion_ways.cpp
+	sound/snd_reverb_rooms.cpp
+	sound/snd_reverb_echoes.cpp
+	sound/snd_world_diag.cpp
+	sound/snd_system_distance.cpp
 	sound/XAudio2/XA2_SoundSink.cpp
 	sound/XAudio2/XA2_SoundSample.cpp
 	sound/Xaudio2/XA2_CinematicAudio.cpp)
@@ -758,6 +774,7 @@ set(GAMED3XP_INCLUDES
 	d3xp/Camera.h
 	d3xp/DynamicBounce.h
 	d3xp/Entity.h
+	d3xp/Entity_local.h
 	d3xp/EntityHot.h
 	d3xp/Game_interest.h
 	d3xp/EnvironmentProbe.h
@@ -765,6 +782,7 @@ set(GAMED3XP_INCLUDES
 	d3xp/Game.h
 	d3xp/GameEdit.h
 	d3xp/Game_local.h
+	d3xp/Game_local_priv.h
 	d3xp/Grabber.h
 	d3xp/IK.h
 	d3xp/Item.h
@@ -776,8 +794,10 @@ set(GAMED3XP_INCLUDES
 	d3xp/FuncCloth.h			# GX1-2: brush-authored GPU cloth panel
 	d3xp/Moveable.h
 	d3xp/Mover.h
+	d3xp/Mover_local.h
 	d3xp/MultiplayerGame.h
 	d3xp/Player.h
+	d3xp/Player_local.h
 	d3xp/PlayerIcon.h
 	d3xp/PlayerView.h
 	d3xp/PredictedValue.h
@@ -789,6 +809,7 @@ set(GAMED3XP_INCLUDES
 	d3xp/Target.h
 	d3xp/Trigger.h
 	d3xp/Weapon.h
+	d3xp/Weapon_local.h
 	d3xp/WorldSpawn.h)
 	
 set(GAMED3XP_SOURCES
@@ -796,11 +817,15 @@ set(GAMED3XP_SOURCES
 	d3xp/Actor.cpp
 	d3xp/AF.cpp
 	d3xp/AFEntity.cpp
+	d3xp/AFEntity_vehicles.cpp
 	d3xp/AimAssist.cpp
 	d3xp/BrittleFracture.cpp
 	d3xp/Camera.cpp
 	d3xp/DynamicBounce.cpp
 	d3xp/Entity.cpp
+	d3xp/Entity_physics.cpp
+	d3xp/Entity_events.cpp
+	d3xp/Entity_network.cpp
 	d3xp/EntityPasses.cpp
 	d3xp/EnvironmentProbe.cpp
 	d3xp/Fx.cpp
@@ -809,6 +834,9 @@ set(GAMED3XP_SOURCES
 	d3xp/GameVerify.cpp
 	d3xp/Corpse.cpp
 	d3xp/Game_local.cpp
+	d3xp/Game_local_frame.cpp
+	d3xp/Game_local_spawn.cpp
+	d3xp/Game_local_world.cpp
 	d3xp/Game_transition.cpp
 	d3xp/Game_interest.cpp
 	d3xp/Game_network.cpp
@@ -823,8 +851,15 @@ set(GAMED3XP_SOURCES
 	d3xp/FuncCloth.cpp			# GX1-2: brush-authored GPU cloth panel
 	d3xp/Moveable.cpp
 	d3xp/Mover.cpp
+	d3xp/Mover_binary.cpp
+	d3xp/Mover_periodic.cpp
 	d3xp/MultiplayerGame.cpp
 	d3xp/Player.cpp
+	d3xp/Player_inventory.cpp
+	d3xp/Player_weapon.cpp
+	d3xp/Player_move.cpp
+	d3xp/Player_combat.cpp
+	d3xp/Player_network.cpp
 	d3xp/PlayerIcon.cpp
 	d3xp/PlayerView.cpp
 	d3xp/precompiled.cpp
@@ -836,6 +871,7 @@ set(GAMED3XP_SOURCES
 	d3xp/Target.cpp
 	d3xp/Trigger.cpp
 	d3xp/Weapon.cpp
+	d3xp/Weapon_events.cpp
 	d3xp/WorldSpawn.cpp)
 
 file(GLOB GAMED3XP_AI_INCLUDES d3xp/ai/*.h)
@@ -863,6 +899,8 @@ set(GAMED3XP_GAMESYS_SOURCES
 	d3xp/gamesys/SaveGame.cpp
 	d3xp/gamesys/StreamTrace.cpp
 	d3xp/gamesys/SysCmds.cpp
+	d3xp/gamesys/SysCmds_tools.cpp
+	d3xp/gamesys/SysCmds_tests.cpp
 	d3xp/gamesys/SysCvar.cpp
 	#d3xp/gamesys/TypeInfo.cpp
 	)
@@ -990,7 +1028,7 @@ source_group("engine\\sound" FILES ${SOUND_SOURCES})
 source_group("engine\\sound\\XAudio2" FILES ${XAUDIO2_INCLUDES})
 source_group("engine\\sound\\XAudio2" FILES ${XAUDIO2_SOURCES})
 
-source_group("engine\\sound\\Mixer" FILES sound/Mixer/MX_SoundVoice.h sound/Mixer/MX_SoundHardware.h sound/Mixer/MX_SoundVoice.cpp sound/Mixer/MX_SoundHardware.cpp)
+source_group("engine\\sound\\Mixer" FILES sound/Mixer/MX_SoundVoice.h sound/Mixer/MX_SoundHardware.h sound/Mixer/MX_SoundHardware_local.h sound/Mixer/MX_SoundVoice.cpp sound/Mixer/MX_SoundHardware.cpp sound/Mixer/MX_SoundHardware_rooms.cpp sound/Mixer/MX_SoundHardware_hud.cpp)
 source_group("engine\\sound\\XAudio2" FILES sound/XAudio2/XA2_SoundSink.h sound/XAudio2/XA2_SoundSink.cpp)
 
 source_group("engine\\sound\\OpenAL" FILES ${OPENAL_INCLUDES})

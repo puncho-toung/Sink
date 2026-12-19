@@ -31,18 +31,22 @@ file(GLOB MC_CM_SOURCES ../../cm/*.cpp)
 
 set(MC_DECLS_INCLUDES
 	../../framework/DeclManager.h
+	../../framework/DeclManager_local.h
 	../../framework/DeclEntityDef.h
 	../../framework/DeclSkin.h
 	../../framework/DeclTable.h
 	../../d3xp/anim/Anim.h
+	../../d3xp/anim/Anim_Blend_local.h
 	)
 set(MC_DECLS_SOURCES
 	../../framework/DeclManager.cpp
+	../../framework/DeclManager_decl.cpp
 	../../framework/DeclEntityDef.cpp
 	../../framework/DeclSkin.cpp
 	../../framework/DeclTable.cpp
 	../../d3xp/anim/Anim.cpp
 	../../d3xp/anim/Anim_Blend.cpp
+	../../d3xp/anim/Anim_ModelDef.cpp
 	)
 
 set(MC_FRAMEWORK_INCLUDES 
@@ -53,6 +57,7 @@ set(MC_FRAMEWORK_INCLUDES
 	../../framework/File_Resource.h
 	../../framework/File_Zip.h
 	../../framework/FileSystem.h
+	../../framework/FileSystem_local.h
 	../../framework/Licensee.h
 	../../idlib/precompiled.h
 	)
@@ -64,6 +69,8 @@ set(MC_FRAMEWORK_SOURCES
 	../../framework/File_Resource.cpp
 	../../framework/File_Zip.cpp
 	../../framework/FileSystem.cpp
+	../../framework/FileSystem_resources.cpp
+	../../framework/FileSystem_open.cpp
 	)
 
 set(MC_RENDERER_INCLUDES 
@@ -78,6 +85,7 @@ set(MC_RENDERER_INCLUDES
 	../../renderer/ModelManager.h
 	../../renderer/Model.h
 	../../renderer/Model_gltf.h
+	../../renderer/Model_gltf_local.h
 	../../renderer/Model_ase.h
 	../../renderer/Model_lwo.h
 	../../renderer/Model_ma.h
@@ -110,7 +118,10 @@ set(MC_RENDERER_SOURCES
 	#../../renderer/VertexCache.cpp
 	../../renderer/ModelManager.cpp
 	../../renderer/Model.cpp
+	../../renderer/Model_convert.cpp
 	../../renderer/Model_gltf.cpp
+	../../renderer/Model_gltf_import.cpp
+	../../renderer/Model_gltf_anim.cpp
 	#../../renderer/Model_md5.cpp
 	../../renderer/Model_ase.cpp
 	../../renderer/Model_lwo.cpp
