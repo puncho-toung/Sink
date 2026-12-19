@@ -153,9 +153,10 @@ void main( in float4 position : SV_Position, out PS_OUT result )
 	alpha *= ( 1.0 / SAMPLE_COUNT );
 
 #if RESOLVE_GLOW
-	// the sample with the largest finite red, whole; whether any sample is in the mask
+	// F4: track the sample with the largest finite red and scale .rg by sub-pixel glow coverage (preserving g/r style ratio)
 	float4 glow = float4( 0.0, 0.0, 0.0, 0.0 );
-	float glowRed = -1.0;
+	float glowRed = 0.0;
+	int glowCount = 0;
 	const bool inGlowRect = all( pixel >= g_Resolve.glowRect.xy ) && all( pixel <= g_Resolve.glowRect.zw );
 	[branch]
 	if( inGlowRect )
@@ -165,14 +166,22 @@ void main( in float4 position : SV_Position, out PS_OUT result )
 		{
 			const float4 g = t_Glow.Load( pixel, s );
 			const bool finite = ( asuint( g.r ) & 0x7FFFFFFFu ) < 0x7F800000u;
-			if( finite && g.r > glowRed )
+			if( finite && g.r > 0.0 )
 			{
-				glowRed = g.r;
-				glow = g;
+				glowCount++;
+				if( g.r > glowRed )
+				{
+					glowRed = g.r;
+					glow = g;
+				}
 			}
 		}
+		if( glowCount > 0 )
+		{
+			glow.rg *= ( float( glowCount ) / float( SAMPLE_COUNT ) );
+		}
 	}
-	const bool glowing = glowRed > 0.0;
+	const bool glowing = glowCount > 0;
 #else
 	const bool glowing = false;
 #endif

@@ -269,6 +269,7 @@ typedef struct
 
 	int					fragmentProgram;
 	int					glslProgram;
+	int					glslProgramSkinned;
 	int					numFragmentProgramImages;
 	idImage* 			fragmentProgramImages[MAX_FRAGMENT_IMAGES];
 } newShaderStage_t;
@@ -541,6 +542,7 @@ struct glassPbrParms_t
 	int8				dirtStageIndex;
 	int8				tintStageIndex;		// stage carrying Parm0..2 / vertexColor
 	float				slabThickness;
+	float				refractThickness;
 	float				ior;
 	float				dispersion;
 	float				normalScale;

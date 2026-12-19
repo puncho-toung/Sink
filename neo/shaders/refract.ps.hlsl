@@ -45,13 +45,13 @@ SamplerState		s_LinearClamp	: register( s1 VK_DESCRIPTOR_SET( 2 ) );
 
 struct PS_IN
 {
-	float4 position		: SV_Position;
-	float4 texcoord0	: TEXCOORD0_centroid;	// xy = bump UV, zw = modelPosition.xy
-	float4 texcoord1	: TEXCOORD1_centroid;	// xyz = world-relative T, w = modelPosition.z
-	float4 texcoord2	: TEXCOORD2_centroid;	// xyz = world-relative B, w = linear view depth zSurf
-	float4 texcoord3	: TEXCOORD3_centroid;	// xyz = world-relative N
-	float4 texcoord4	: TEXCOORD4_centroid;	// xyz = world-relative position P_rel
-	float4 color		: COLOR0;
+	float4 position				: SV_Position;
+	centroid float4 texcoord0	: TEXCOORD0_centroid;	// xy = bump UV, zw = modelPosition.xy
+	centroid float4 texcoord1	: TEXCOORD1_centroid;	// xyz = world-relative T, w = modelPosition.z
+	centroid float4 texcoord2	: TEXCOORD2_centroid;	// xyz = world-relative B, w = linear view depth zSurf
+	centroid float4 texcoord3	: TEXCOORD3_centroid;	// xyz = world-relative N
+	centroid float4 texcoord4	: TEXCOORD4_centroid;	// xyz = world-relative position P_rel
+	float4 color				: COLOR0;
 };
 
 struct PS_OUT

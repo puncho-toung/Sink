@@ -59,7 +59,8 @@
 #define RB_COUNT_ALPHA		5		// candidates the alpha test ( or a spared light ) turned away
 #define RB_COUNT_FILTER		6		// part E: filter surfaces crossed up to a hit
 #define RB_COUNT_WORLDBACK	7		// review stage 2: primary rays ended black on a world back face
-#define RB_COUNTERS			8
+#define RB_COUNT_NONFINITE	8		// GPU cosine-bin projection: non-finite FP16 face texels scrubbed to 0
+#define RB_COUNTERS			9
 
 // review stage 2: the hit record's z, the hit's barycentrics as two 16-bit UNORMs ( u low, v high; was two halves )
 uint RB_PackBarycentrics( float2 b )

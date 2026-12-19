@@ -37,6 +37,7 @@ FrostPass::FrostPass( nvrhi::IDevice* device, CommonRenderPasses* commonPasses )
 	, m_SrcTexW( 0 )
 	, m_SrcTexH( 0 )
 	, m_CachedSource( NULL )
+	, m_CachedDepth( NULL )
 {
 	for( int m = 0; m < FROST_MIP_LEVELS; m++ )
 	{
@@ -58,6 +59,17 @@ FrostPass::FrostPass( nvrhi::IDevice* device, CommonRenderPasses* commonPasses )
 	m_DownPS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/post/frost_down", SHADER_STAGE_FRAGMENT, "", downMacros, true, LAYOUT_DRAW_VERT ) );
 	m_VS = renderProgManager.GetProgramInfo( BUILTIN_TONEMAPPING ).vs;
 
+	nvrhi::BindingLayoutDesc firstLayoutDesc;
+	firstLayoutDesc.visibility = nvrhi::ShaderType::Pixel;
+	firstLayoutDesc.bindings =
+	{
+		nvrhi::BindingLayoutItem::PushConstants( 0, sizeof( FrostDownConstants ) ),
+		nvrhi::BindingLayoutItem::Texture_SRV( 0 ),
+		nvrhi::BindingLayoutItem::Texture_SRV( 1 ),
+		nvrhi::BindingLayoutItem::Sampler( 0 )
+	};
+	m_FirstLayout = m_Device->createBindingLayout( firstLayoutDesc );
+
 	nvrhi::BindingLayoutDesc layoutDesc;
 	layoutDesc.visibility = nvrhi::ShaderType::Pixel;
 	layoutDesc.bindings =
@@ -68,7 +80,7 @@ FrostPass::FrostPass( nvrhi::IDevice* device, CommonRenderPasses* commonPasses )
 	};
 	m_Layout = m_Device->createBindingLayout( layoutDesc );
 
-	if( !m_VS || !m_FirstPS || !m_DownPS || !m_Layout )
+	if( !m_VS || !m_FirstPS || !m_DownPS || !m_FirstLayout || !m_Layout )
 	{
 		m_Dead = true;
 		common->Warning( "FrostPass: missing frost shaders or layout; frosted refraction disabled" );
@@ -85,6 +97,7 @@ void FrostPass::ReleaseChain( bool dropBackendBindings )
 	const bool hadTexture = ( m_Texture != nullptr );
 	m_FirstSet.Reset();
 	m_CachedSource = NULL;
+	m_CachedDepth = NULL;
 	for( int m = 0; m < FROST_MIP_LEVELS - 1; m++ )
 	{
 		m_DownSets[m].Reset();
@@ -213,12 +226,13 @@ bool FrostPass::EnsureChain( int srcTexW, int srcTexH )
 		psoDesc.renderState.depthStencilState.depthTestEnable = false;
 		psoDesc.renderState.depthStencilState.depthWriteEnable = false;
 		psoDesc.renderState.depthStencilState.stencilEnable = false;
-		psoDesc.bindingLayouts = { m_Layout };
+		psoDesc.bindingLayouts = { m_FirstLayout };
 		if( !m_FirstPipeline )
 		{
 			psoDesc.PS = m_FirstPS;
 			m_FirstPipeline = m_Device->createGraphicsPipeline( psoDesc, m_Frames[0] );
 		}
+		psoDesc.bindingLayouts = { m_Layout };
 		psoDesc.PS = m_DownPS;
 		bool pipelinesReady = ( m_FirstPipeline != nullptr );
 		for( int m = 1; m < FROST_MIP_LEVELS; m++ )
@@ -245,9 +259,9 @@ bool FrostPass::EnsureChain( int srcTexW, int srcTexH )
 	return true;
 }
 
-bool FrostPass::EnsureFirstSet( nvrhi::ITexture* sourceTexture )
+bool FrostPass::EnsureFirstSet( nvrhi::ITexture* sourceTexture, nvrhi::ITexture* depthTexture )
 {
-	if( m_FirstSet && m_CachedSource == sourceTexture )
+	if( m_FirstSet && m_CachedSource == sourceTexture && m_CachedDepth == depthTexture )
 	{
 		return true;
 	}
@@ -256,15 +270,18 @@ bool FrostPass::EnsureFirstSet( nvrhi::ITexture* sourceTexture )
 	{
 		nvrhi::BindingSetItem::PushConstants( 0, sizeof( FrostDownConstants ) ),
 		nvrhi::BindingSetItem::Texture_SRV( 0, sourceTexture ),
+		nvrhi::BindingSetItem::Texture_SRV( 1, depthTexture, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ) ),
 		nvrhi::BindingSetItem::Sampler( 0, m_CommonPasses->m_LinearClampSampler )
 	};
-	m_FirstSet = m_Device->createBindingSet( setDesc, m_Layout );
+	m_FirstSet = m_Device->createBindingSet( setDesc, m_FirstLayout );
 	if( !m_FirstSet )
 	{
 		m_CachedSource = NULL;
+		m_CachedDepth = NULL;
 		return false;
 	}
 	m_CachedSource = sourceTexture;
+	m_CachedDepth = depthTexture;
 	return true;
 }
 
@@ -298,6 +315,8 @@ void FrostPass::DrawMip( nvrhi::ICommandList* commandList,
 nvrhi::ITexture* FrostPass::Render( nvrhi::ICommandList* commandList,
 									const viewDef_t* viewDef,
 									nvrhi::ITexture* sourceTexture,
+									nvrhi::ITexture* depthTexture,
+									const idScreenRect* scissorRect,
 									idVec2& outValidMinUV,
 									idVec2& outValidMaxUV,
 									idVec2& outMip0InvSize,
@@ -316,7 +335,26 @@ nvrhi::ITexture* FrostPass::Render( nvrhi::ICommandList* commandList,
 	const nvrhi::TextureDesc& srcDesc = sourceTexture->getDesc();
 	const int srcW = ( int )srcDesc.width;
 	const int srcH = ( int )srcDesc.height;
-	if( !EnsureChain( srcW, srcH ) || !EnsureFirstSet( sourceTexture ) )
+
+	// A-m2: verify single-sampled 2D depth texture matches source resolution before enabling depth-aware FIRST=1 filter.
+	bool depthValid = false;
+	nvrhi::ITexture* boundDepth = NULL;
+	if( depthTexture != NULL )
+	{
+		const nvrhi::TextureDesc& depthDesc = depthTexture->getDesc();
+		if( depthDesc.dimension == nvrhi::TextureDimension::Texture2D
+				&& depthDesc.sampleCount <= 1 && ( int )depthDesc.width == srcW && ( int )depthDesc.height == srcH )
+		{
+			depthValid = true;
+			boundDepth = depthTexture;
+		}
+	}
+	if( boundDepth == NULL )
+	{
+		boundDepth = ( globalImages != NULL && globalImages->blackImage != NULL ) ? globalImages->blackImage->GetTextureHandle().Get() : sourceTexture;
+	}
+
+	if( !EnsureChain( srcW, srcH ) || !EnsureFirstSet( sourceTexture, boundDepth ) )
 	{
 		return NULL;
 	}
@@ -327,10 +365,28 @@ nvrhi::ITexture* FrostPass::Render( nvrhi::ICommandList* commandList,
 		m_ChainFresh = false;
 	}
 
-	const int vpX = idMath::ClampInt( 0, srcW - 1, viewDef->viewport.x1 );
-	const int vpY = idMath::ClampInt( 0, srcH - 1, viewDef->viewport.y1 );
-	const int vpW = idMath::ClampInt( 1, srcW - vpX, viewDef->viewport.x2 - viewDef->viewport.x1 + 1 );
-	const int vpH = idMath::ClampInt( 1, srcH - vpY, viewDef->viewport.y2 - viewDef->viewport.y1 + 1 );
+	int regX0 = idMath::ClampInt( 0, srcW - 1, viewDef->viewport.x1 );
+	int regY0 = idMath::ClampInt( 0, srcH - 1, viewDef->viewport.y1 );
+	int regX1 = idMath::ClampInt( regX0 + 1, srcW, viewDef->viewport.x2 + 1 );
+	int regY1 = idMath::ClampInt( regY0 + 1, srcH, viewDef->viewport.y2 + 1 );
+
+	// A-P1: restrict mip 0..2 downsample passes to the padded refract union rect (already clamped inside populated source rect).
+	if( scissorRect != NULL && !scissorRect->IsEmpty() )
+	{
+		const int sx0 = idMath::ClampInt( regX0, regX1 - 1, ( int )scissorRect->x1 );
+		const int sy0 = idMath::ClampInt( regY0, regY1 - 1, ( int )scissorRect->y1 );
+		const int sx1 = idMath::ClampInt( sx0 + 1, regX1, ( int )scissorRect->x2 + 1 );
+		const int sy1 = idMath::ClampInt( sy0 + 1, regY1, ( int )scissorRect->y2 + 1 );
+		regX0 = sx0;
+		regY0 = sy0;
+		regX1 = sx1;
+		regY1 = sy1;
+	}
+
+	const int vpX = regX0;
+	const int vpY = regY0;
+	const int vpW = regX1 - regX0;
+	const int vpH = regY1 - regY0;
 
 	int rx0[FROST_MIP_LEVELS], ry0[FROST_MIP_LEVELS], rx1[FROST_MIP_LEVELS], ry1[FROST_MIP_LEVELS];
 	for( int m = 0; m < FROST_MIP_LEVELS; m++ )
@@ -345,12 +401,21 @@ nvrhi::ITexture* FrostPass::Render( nvrhi::ICommandList* commandList,
 	OPTICK_GPU_EVENT( "Frost_Prefilter" );
 	renderLog.OpenBlock( "Frost_Prefilter" );
 
-	// Mip 0: 16 integer Load taps with per-texel NaN/Inf/neg scrub (no bilinear NaN spread).
+	// Mip 0: 16 integer Load taps with per-texel NaN/Inf/neg scrub + A-m2 depth/weapon rejection.
 	{
 		FrostDownConstants cb = {};
 		cb.srcRect.Set( ( float )vpX, ( float )vpY, ( float )vpW, ( float )vpH );
 		cb.srcInvSize.Set( 1.0f / ( float )srcW, 1.0f / ( float )srcH, 0.0f, 0.0f );
 		cb.srcMaxUV.Set( ( float )srcW, ( float )srcH, ( float )m_MipW[0], ( float )m_MipH[0] );
+		const float weaponThresh =
+#if ID_REVERSED_Z
+			0.75f;
+#else
+			0.25f;
+#endif
+		const float projZScale = viewDef->projectionMatrix[3 * 4 + 2];
+		const float projZOffset = viewDef->projectionMatrix[2 * 4 + 2];
+		cb.pad.Set( depthValid ? 1.0f : 0.0f, weaponThresh, projZScale, projZOffset );
 		DrawMip( commandList, m_FirstPipeline, m_FirstSet, 0, nvrhi::Rect( rx0[0], rx1[0], ry0[0], ry1[0] ), cb );
 	}
 
@@ -389,10 +454,12 @@ nvrhi::ITexture* FrostPass::Render( nvrhi::ICommandList* commandList,
 	const float rawMaxU = Min( ( float )( vpX + vpW ) / chainSpanW - halfMip2U, writtenMaxU );
 	const float rawMinV = Max( ( float )vpY / chainSpanH + halfMip2V, writtenMinV );
 	const float rawMaxV = Min( ( float )( vpY + vpH ) / chainSpanH - halfMip2V, writtenMaxV );
-	outValidMinUV.x = ( rawMinU <= rawMaxU ) ? rawMinU : 0.5f * ( rawMinU + rawMaxU );
-	outValidMaxUV.x = ( rawMinU <= rawMaxU ) ? rawMaxU : 0.5f * ( rawMinU + rawMaxU );
-	outValidMinUV.y = ( rawMinV <= rawMaxV ) ? rawMinV : 0.5f * ( rawMinV + rawMaxV );
-	outValidMaxUV.y = ( rawMinV <= rawMaxV ) ? rawMaxV : 0.5f * ( rawMinV + rawMaxV );
+	const float midU = idMath::ClampFloat( writtenMinU, Max( writtenMinU, writtenMaxU ), 0.5f * ( rawMinU + rawMaxU ) );
+	const float midV = idMath::ClampFloat( writtenMinV, Max( writtenMinV, writtenMaxV ), 0.5f * ( rawMinV + rawMaxV ) );
+	outValidMinUV.x = ( rawMinU <= rawMaxU ) ? rawMinU : midU;
+	outValidMaxUV.x = ( rawMinU <= rawMaxU ) ? rawMaxU : midU;
+	outValidMinUV.y = ( rawMinV <= rawMaxV ) ? rawMinV : midV;
+	outValidMaxUV.y = ( rawMinV <= rawMaxV ) ? rawMaxV : midV;
 	outMip0InvSize.Set( 1.0f / ( float )m_MipW[0], 1.0f / ( float )m_MipH[0] );
 
 	m_UsedThisFrame = true;

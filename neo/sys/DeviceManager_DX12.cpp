@@ -90,6 +90,21 @@ public:
 		return nvrhi::GraphicsAPI::D3D12;
 	}
 
+	int64_t QueryAvailableDeviceMemoryMB() const override
+	{
+		if( !m_DxgiAdapter )
+		{
+			return -1;
+		}
+		DXGI_QUERY_VIDEO_MEMORY_INFO memoryInfoLocal = {};
+		if( SUCCEEDED( m_DxgiAdapter->QueryVideoMemoryInfo( 0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &memoryInfoLocal ) ) )
+		{
+			const uint64_t avail = ( memoryInfoLocal.Budget > memoryInfoLocal.CurrentUsage ) ? ( memoryInfoLocal.Budget - memoryInfoLocal.CurrentUsage ) : 0;
+			return ( int64_t )( avail >> 20 );
+		}
+		return -1;
+	}
+
 protected:
 	bool CreateDeviceAndSwapChain() override;
 	void DestroyDeviceAndSwapChain() override;
@@ -276,6 +291,7 @@ bool DeviceManager_DX12::CreateDeviceAndSwapChain()
 		glConfig.vendor = getGPUVendor( aDesc.VendorId );
 		// SRS - Intel iGPUs typically allocate 128 MB for Dedicated UMA, set threshold at 512 MB to potentially handle other iGPUs (e.g. AMD APUs)
 		glConfig.gpuType = aDesc.DedicatedVideoMemory > 0x20000000 ? GPU_TYPE_DISCRETE : GPU_TYPE_OTHER;
+		m_DeviceParams.deviceLocalMemoryMB = ( uint64_t )aDesc.DedicatedVideoMemory >> 20;
 
 		// SRS - Set timestamp queries as always available on the DX12 device
 		glConfig.timerQueryAvailable = true;

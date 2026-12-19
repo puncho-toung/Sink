@@ -1552,6 +1552,7 @@ enum bindingLayoutType_t
 
 	// NO GPU SKINNING ANYMORE
 	BINDING_LAYOUT_POST_PROCESS_INGAME,
+	BINDING_LAYOUT_POST_PROCESS_INGAME_SKINNED,
 	BINDING_LAYOUT_POST_PROCESS_FINAL,
 	BINDING_LAYOUT_POST_PROCESS_FINAL2,
 	BINDING_LAYOUT_POST_PROCESS_CRT,
@@ -2160,6 +2161,7 @@ extern idCVar r_glassEnvContrast;
 extern idCVar r_glassSpecBoost;
 extern idCVar r_glassDustStrength;
 extern idCVar r_glassWaveAmp;
+extern idCVar r_glassRefractScale;
 extern idCVar r_glassVolumeStrength;
 extern idCVar r_glassDebug;
 extern idCVar r_mirrorMaxRes;

@@ -991,7 +991,8 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 #endif
 	// ---- END MS ----
 	const float3 F = Fresnel_Schlick( s.specularColor, vdotH );
-	float3 specularLight = D * Vis * F * ldotN * specularModifier;
+	const float ptGrazing = smoothstep( 0.0, 0.05, vdotN ) * smoothstep( 0.0, 0.02, ldotN );
+	float3 specularLight = ( min( D * Vis, 256.0 ) * ptGrazing ) * F * ldotN * specularModifier;
 	// ---- TRACK J ( WP-J10 ): a lamp's highlight takes the Fresnel of its own microfacet, the product formed again in its branch so
 	// that today's line above stays as it was ( the form the byte gates passed; in the legacy programs a new variable for F, with
 	// V.H' carried out of an earlier branch, moved one _ext pixel ); the diffuse share ( S3 ) keeps F ----
@@ -1009,11 +1010,10 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	[branch]
 	if( ( ( uint( round( pc.rpShading.z ) ) & 64u ) != 0u ) && ( pc.rpDiffuseModifier.w >= 1.0 ) )
 	{
-		const float retroKenny = 1.0;
 		specularLight = RetroDirectSpecular(
 			specularLight, n, lightVector, s.viewTS, vdotN, ldotN,
 			Vis, s.rr, rrrr, s.specularColor, specularModifier, ( 1.0 + s.specularColor * s.energyFactor ),
-			shadowBody ? PI : 3.14159f, retroKenny, lampOn, lampS, aniso, nvStretched, s.nvAlphaX, s.nvAlphaY, pc.rpDiffuseModifier.w,
+			shadowBody ? PI : 3.14159f, lampOn, lampS, aniso, nvStretched, s.nvAlphaX, s.nvAlphaY, pc.rpDiffuseModifier.w,
 			( MatSlotDiffuseMode( matSlotSw ) == MAT_SLOT_DIFFUSE_RETRO ) ? MatSlotSurfaceRetroMask( s.matSlotMasks ) : 1.0 );
 	}
 #endif

@@ -122,7 +122,21 @@ float3 BloomGlowPixel( float3 c, float E )
 // distance of that surface, which is drawn into the depth prepass )
 float BloomViewDistance( float deviceDepth )
 {
-	const float denominator = deviceDepth + g_Bloom.tailDepth.y;
+	// F4: un-hack weapon-range depth (idRenderMatrix::ApplyDepthHack) before view distance so emissive weapon parts get
+	// accurate nearness instead of ~3-unit max tail; tailDepth.x > 0 identifies reversed-Z independently of tailDepth.w
+	float z = deviceDepth;
+	if( g_Bloom.tailDepth.x > 0.0 )
+	{
+		if( z > 0.75 )
+		{
+			z = ( z - 0.75 ) * 4.0;
+		}
+	}
+	else if( z < 0.25 )
+	{
+		z = z * 4.0;
+	}
+	const float denominator = z + g_Bloom.tailDepth.y;
 	return ( denominator * g_Bloom.tailDepth.x > 0.0 ) ? g_Bloom.tailDepth.x / denominator : 1e30;
 }
 

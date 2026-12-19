@@ -74,7 +74,7 @@ static const uint64 GLS_DEPTHFUNC_BITS					= 3 << 13;
 static const uint64 GLS_CULL_FRONTSIDED					= 0 << 15;
 static const uint64 GLS_CULL_BACKSIDED					= 1 << 15;
 static const uint64 GLS_CULL_TWOSIDED					= 2 << 15;
-static const uint64 GLS_CULL_BITS						= 2 << 15;
+static const uint64 GLS_CULL_BITS						= 3 << 15;
 static const uint64 GLS_CULL_MASK						= GLS_CULL_FRONTSIDED | GLS_CULL_BACKSIDED | GLS_CULL_TWOSIDED;
 
 // ---- TRACK J ( WP-J17 ): alpha to coverage ( PipelineCache::GetRenderState ): the pixel's output alpha masks the samples it

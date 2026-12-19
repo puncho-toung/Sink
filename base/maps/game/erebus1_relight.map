@@ -1685,14 +1685,14 @@ Version 3
 "emitter" "1"
 "emit_shape" "omni"
 "emit_texture" "1"
-"light_center" "-32 -248 48"
-"light_radius" "544 760 560"
+"light_center" "0 -320 48"
+"light_radius" "512 832 560"
 "emit_falloff" "invsquare_clamped"
-"emit_size" "337.7778"
+"emit_size" "3328"
 "emit_start" "0"
 "emit_auto_range" "0"
-"_color" "0.3185 0.2695 0.1715"
-"color_demonic" "0.28 0 0"
+"_color" "0.1092 0.0924 0.0588"
+"color_demonic" "0.096 0 0"
 }
 // entity 132 ( omni )
 {
@@ -1914,14 +1914,14 @@ Version 3
 "name" "Gen1_Light_05"
 "emitter" "1"
 "emit_shape" "omni"
-"light_center" "0 0 0"
-"light_radius" "64 64 64"
-"emit_falloff" "invsquare_clamped"
-"emit_size" "25.6"
+"light_center" "4 -6 12"
+"light_radius" "68 70 76"
+"emit_falloff" "exponential"
+"emit_size" "152"
 "emit_start" "0"
 "emit_auto_range" "0"
-"_color" "0.754 0.635 0.5123"
-"color_demonic" "0.92 0.0736 0"
+"_color" "0.2787 0.2347 0.1893"
+"color_demonic" "0.34 0.0272 0"
 }
 // entity 149 ( omni )
 {
@@ -2318,14 +2318,14 @@ Version 3
 "name" "Gen1_Light_07"
 "emitter" "1"
 "emit_shape" "omni"
-"light_center" "0 0 0"
-"light_radius" "64 64 64"
-"emit_falloff" "invsquare_clamped"
-"emit_size" "25.6"
+"light_center" "0 0 12"
+"light_radius" "64 64 76"
+"emit_falloff" "exponential"
+"emit_size" "152"
 "emit_start" "0"
 "emit_auto_range" "0"
-"_color" "0.8045 0.6025 0.3752"
-"color_demonic" "0.92 0.0736 0"
+"_color" "0.2973 0.2227 0.1387"
+"color_demonic" "0.34 0.0272 0"
 }
 // entity 179 ( omni )
 {
@@ -2428,14 +2428,14 @@ Version 3
 "name" "light_53814"
 "emitter" "1"
 "emit_shape" "omni"
-"light_center" "0 0 0"
-"light_radius" "64 64 64"
-"emit_falloff" "exponential"
-"emit_size" "18.2857"
+"light_center" "22 22 20"
+"light_radius" "86 86 84"
+"emit_falloff" "smooth"
+"emit_size" "86"
 "emit_start" "0"
 "emit_auto_range" "0"
-"_color" "1.1098 1.0024 0.7876"
-"color_demonic" "0.895 0 0"
+"_color" "0.217 0.196 0.154"
+"color_demonic" "0.175 0 0"
 }
 // entity 187 ( omni )
 {
@@ -2605,13 +2605,13 @@ Version 3
 "name" "light_53835"
 "emitter" "1"
 "emit_shape" "omni"
-"light_center" "0 0 0"
-"light_radius" "48 64 64"
-"emit_falloff" "invsquare_clamped"
-"emit_size" "25.6"
+"light_center" "4 14 2"
+"light_radius" "52 78 66"
+"emit_falloff" "exponential"
+"emit_size" "156"
 "emit_start" "0"
 "emit_auto_range" "0"
-"_color" "0.5704 0.7176 0.7268"
+"_color" "0.2108 0.2652 0.2686"
 }
 // entity 201 ( omni )
 {

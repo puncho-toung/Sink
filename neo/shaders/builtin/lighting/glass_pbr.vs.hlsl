@@ -23,7 +23,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 ===========================================================================
 */
 
-// Unified Source-caliber + 3D volumetric architectural glass vertex stage.
+// Unified PBR + 3D volumetric architectural glass vertex stage.
 
 #include "global_inc.hlsl"
 #include "renderParmSet9.inc.hlsl"
@@ -124,6 +124,8 @@ void main( VS_IN vertex, out VS_OUT result )
 	result.position.y = dot4( modelPosition, pc.rpMVPmatrixY );
 	result.position.z = dot4( modelPosition, pc.rpMVPmatrixZ );
 	result.position.w = dot4( modelPosition, pc.rpMVPmatrixW );
+
+	result.position.xyz = psxVertexJitter( pc.rpPSXDistortions, pc.rpProjectionMatrixW, result.position );
 
 	const float4 vTex = float4( vertex.texcoord, 0.0, 1.0 );
 	result.texcoord0.x = dot4( vTex, pc.rpBumpMatrixS );

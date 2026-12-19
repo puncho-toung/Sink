@@ -73,6 +73,7 @@ extern idCVar r_forceShadowMapsOnAlphaTestedSurfaces;
 extern idCVar r_lodMaterialDistance;
 extern idCVar r_useAreasConnectedForShadowCulling;		// review stage 2: R_AddSingleLight's closed-door cull
 extern idCVar r_aoMicroShadows;		// WP-J9 at the GTAO merge ( RenderBackend.cpp ): the shade's microshadow strength
+extern idCVar r_bakeRayTestFail;		// part F: test-only abort hook on bounce N's second batch
 
 #if defined( __linux__ )
 	#include <dirent.h>
@@ -114,7 +115,7 @@ static const int RB_LIGHT_SHADOWS	= 1;
 static const int RB_LIGHT_PARALLEL	= 2;
 static const int RB_LIGHT_AMBIENT	= 4;
 
-static const int RB_COUNTERS		= 8;
+static const int RB_COUNTERS		= 9;
 static const int RB_COUNT_PRIMARY	= 0;
 static const int RB_COUNT_ADDITIVE	= 1;
 static const int RB_COUNT_HITS		= 2;
@@ -123,6 +124,7 @@ static const int RB_COUNT_SHADOW	= 4;
 static const int RB_COUNT_ALPHA		= 5;
 static const int RB_COUNT_FILTER	= 6;		// part E: filter surfaces the rays crossed before their hits
 static const int RB_COUNT_WORLDBACK	= 7;		// review stage 2: primary rays whose first world surface was a back face ( black )
+static const int RB_COUNT_NONFINITE	= 8;		// GPU cosine-bin projection: non-finite FP16 face texels scrubbed to 0
 
 static const uint32 RB_NO_INDEX		= 0xFFFFFFFFu;
 
@@ -174,9 +176,13 @@ static const uint32 RB_CUBE_SAMPLER_LINEAR	= 2;	// TF_LINEAR and the rest ( line
 // the descriptor table's size: images a bake may name ( the table grows to the scene's count, this is its first size )
 static const uint32 RB_TABLE_FIRST	= 1024;
 
-// a batch holds at most this many rays ( the hit and radiance buffers are 16 bytes a ray each )
-static const uint64 RB_BATCH_MAX_RAYS	= 4 * 1024 * 1024;
-static const int RB_BATCH_MAX_PROBES	= 32;
+// a batch holds at most this many rays ( the hit, radiance and additive buffers are 64 bytes a ray total );
+// scaled dynamically from live available GPU memory via R_RayBakeMaxRays()
+static const uint64 RB_BATCH_MAX_RAYS_FALLBACK	= 4 * 1024 * 1024;
+static const int RB_BATCH_MAX_PROBES			= 128;
+static const int RB_MAX_CHUNK_BATCHES			= 16;
+static const int RB_TILE_HALFS_PER_PROBE		= LIGHTGRID_IRRADIANCE_SIZE * LIGHTGRID_IRRADIANCE_SIZE * 3;
+static const int RB_TILE_UINTS_PER_PROBE		= RB_TILE_HALFS_PER_PROBE / 2;
 
 // the constants of shaders/builtin/bake/raybake.inc.hlsl bakeConstants_t
 struct rbConstants_t
@@ -186,6 +192,16 @@ struct rbConstants_t
 	float	parms[4];		// x near plane, y the shadow ray's start offset, z a sub-ray's angular step, w the bounce gain ( part D )
 	uint32	extra[4];		// part D: x the BRDF table's image, y fog lights, z the AO microshadow's strength as float bits ( WP-J9, the GTAO merge ), w RB_EXTRA_* flags
 };
+
+// the constants of lightgrid_bin.cs.hlsl and lightgrid_tile.cs.hlsl (64 B)
+struct rbProjectConstants_t
+{
+	uint32	dims[4];		// x numProbes, y texelsPerProbe, z tileOutBase (chunk-local), w bounce0Base (pass-global)
+	uint32	flags[4];		// x bounce0Mode, y applyDirGain, z numBins (6144), w tileTexels (256)
+	float	parms[4];		// x lowest, y dirGain, z validFloor, w 0
+	uint32	pad[4];
+};
+compile_time_assert( sizeof( rbProjectConstants_t ) == 64 );
 
 // bakeFog_t ( part D ): a fog light as FogPass draws it
 struct rbFog_t
@@ -231,6 +247,29 @@ struct rbSurface_t
 	uint32	spares;		// the light this surface's entity does not shadow ( suppressShadowInLightID ), 0 = none
 	uint32	firstStage;	// bite 8: its unlit stages ( t_Stages )
 	uint32	numStage;
+};
+
+// Cached invariant surface metadata for fast light-filter switching (R_RayBakeSetLightFilter)
+struct rbCachedSurf_t
+{
+	rbSurface_t	baseSurf;			// firstLight=0, numLights=0, numInter stripped of RB_SURF_BLEND_LIGHT | RB_SURF_AMBIENT_LIGHT
+	idBounds	bounds;
+	int			spectrum;
+	bool		canReceiveLight;
+};
+
+// Cached per-record fog / blend light (invariant across light sets)
+struct rbCachedModLight_t
+{
+	int				lightDefIndex;
+	rbLight_t		light;
+	recordLight_t	record;
+	idBounds		bounds;
+	int				spectrum;
+	bool			isFogOrBlend;
+	bool			isAmbient;
+	int				areaOffset;
+	int				areaCount;
 };
 
 // bakeStage_t ( bite 8 ): an unlit stage, an additive surface's stage or a blend light's
@@ -364,7 +403,14 @@ struct rayBakeState_t
 	nvrhi::BufferHandle				alphaBuffer;
 	nvrhi::BufferHandle				recordBuffer;
 	nvrhi::BufferHandle				stageBuffer;		// bite 8
+	int								lightListCapacity;	// grow-only element capacities for R_RayBakeSetLightFilter
+	int								lightCapacity;
+	int								recordCapacity;
+	idList<rbCachedSurf_t, TAG_RENDER>		cachedSurfs;
+	idList<rbCachedModLight_t, TAG_RENDER>	cachedModLights;
+	idList<int, TAG_RENDER>					cachedModLightAreas;
 	idList<idImage*, TAG_RENDER>	images;				// the texture table's entries ( the image manager's; not held )
+	idList<nvrhi::ITexture*, TAG_RENDER>	tableSlotTex;	// currently bound texture per bounce-atlas slot in rb.table
 	idList<const idMaterial*, TAG_RENDER>	leftOutMaterials;	// the translucent surfaces the scene leaves out, by material ( rayInfo's census )
 	idList<int, TAG_RENDER>			leftOutCounts;
 	nvrhi::rt::AccelStructHandle	blas[RB_CATEGORIES];
@@ -378,17 +424,33 @@ struct rayBakeState_t
 	nvrhi::BindingLayoutHandle		tableLayout;
 	nvrhi::DescriptorTableHandle	table;
 	nvrhi::BindingLayoutHandle		resolveLayout;
+	nvrhi::BindingLayoutHandle		binLayout;
+	nvrhi::BindingLayoutHandle		tileLayout;
 	nvrhi::ComputePipelineHandle	tracePipeline;
 	nvrhi::ComputePipelineHandle	standinPipeline;
 	nvrhi::ComputePipelineHandle	shadePipeline;
 	nvrhi::ComputePipelineHandle	resolvePipeline;
 	nvrhi::ComputePipelineHandle	bouncePipeline;		// part D: lightgrid_bounce.cs
+	nvrhi::ComputePipelineHandle	binPipeline;		// GPU cosine-bin accumulation
+	nvrhi::ComputePipelineHandle	tilePipeline;		// GPU octahedral tile + dipole + bounce-0 store/add
+
+	// GPU cosine-sum projection static tables (uploaded once per bake)
+	nvrhi::BufferHandle				cosineBinMetaBuffer;
+	nvrhi::BufferHandle				cosineSampleBuffer;
+	nvrhi::BufferHandle				cosineBinDirBuffer;
+	nvrhi::BufferHandle				tileDirBuffer;
+	int								cosineFaceSize;
+
+	// GPU bounce-0 store (grow-only, persists across bounces of a pass)
+	nvrhi::BufferHandle				bounce0GpuBuffer;
+	int								bounce0GpuCapacity;
 
 	// part D: fog lights, the bounce's grids and the surfaces' areas, the bounce-0 store, the light filter
 	nvrhi::BufferHandle				fogBuffer;			// t16
 	nvrhi::BufferHandle				gridAreaBuffer;		// t14, an entry an area of the world
 	nvrhi::BufferHandle				surfaceAreaBuffer;	// t15, an entry a surface
-	idList<nvrhi::TextureHandle, TAG_RENDER>	bounceAtlases;	// the RGBA16F copies of the previous bounce's atlases ( the table holds none )
+	idList<nvrhi::TextureHandle, TAG_RENDER>	bounceAtlases;	// the RGBA16F copies of the previous bounce's atlases (reused across bounces/sets)
+	idList<idVec2i, TAG_RENDER>					bounceAtlasSizes;
 	idList<int, TAG_RENDER>			surfaceCentreArea;	// a surface's bounds' centre's area ( -1 outside, -2 it receives no light )
 	idList<int, TAG_RENDER>			surfaceRefFirst;	// its entity's area references in surfaceRefAreas, in the entity's order
 	idList<int, TAG_RENDER>			surfaceRefCount;
@@ -405,13 +467,18 @@ struct rayBakeState_t
 	bool							worldBackAll;		// review stage 2: of any area, the probe's own too ( rayWorldBackAll )
 	idRenderWorldLocal*				world;				// review stage 2: the scene's world ( PointInArea of the probes ); NULL when released
 	idList<idImage*, TAG_RENDER>	cubes;				// part F: the sky stages' cube images, set 0 t17 on ( the image manager's; not held )
-	float*							bounce0;			// the bounce-0 store ( Mem_Alloc )
+	float*							bounce0;			// the bounce-0 store ( CPU fallback, Mem_Alloc )
 
 	// a batch's buffers, made for the largest batch asked so far
 	uint64							batchRays;
 	uint64							batchTexels;
 	int								batchProbes;
+	uint64							faceReadbackBytes;
+	int								chunkTileCapacity;	// probes held in tileBuffer / tileReadback
+	int								binFluxProbes;		// probes held in binFluxBuffer
+	int								adaptiveChunkBatches;
 	nvrhi::BufferHandle				constantBuffer;
+	nvrhi::BufferHandle				projectConstantBuffer;
 	nvrhi::BufferHandle				probeBuffer;
 	nvrhi::BufferHandle				hitBuffer;
 	nvrhi::BufferHandle				radianceBuffer;
@@ -420,13 +487,18 @@ struct rayBakeState_t
 	nvrhi::TextureHandle			dummyCube;			// part F ( Neon F1 ): the cube slots' stand-in when the scene has no sky cube ( never read )
 	nvrhi::SamplerHandle			zeroAlphaSampler;	// review stage 1 ( Neon N3 ): s3, linear, transparent black beyond the edge ( TR_CLAMP_TO_ZERO_ALPHA )
 	nvrhi::BufferHandle				faceBuffer;
-	nvrhi::BufferHandle				faceReadback;
+	nvrhi::BufferHandle				faceReadback;		// lazily allocated only for CPU face-readback paths (R_RayBakeTrace / R_RayBakeCensus)
+	nvrhi::BufferHandle				binFluxBuffer;
+	nvrhi::BufferHandle				tileBuffer;
+	nvrhi::BufferHandle				tileReadback;
 	nvrhi::BufferHandle				counterBuffer;
 	nvrhi::BufferHandle				counterReadback;
 	nvrhi::BindingSetHandle			sceneSet;		// the trace's ( u0 the hits )
 	nvrhi::BindingSetHandle			shadeSet;		// the shades' ( t2 the hits, u0 the radiance )
 	nvrhi::BindingSetHandle			resolveSet;
-	nvrhi::TimerQueryHandle			timers[3];
+	nvrhi::BindingSetHandle			binSet;
+	nvrhi::BindingSetHandle			tileSet;
+	nvrhi::TimerQueryHandle			timers[RB_MAX_CHUNK_BATCHES * 3];
 	uint64							batchBytes;
 
 	int64							gpuKiBBefore;
@@ -933,8 +1005,13 @@ static uint32 R_RayBakeImage( idImage* image, idImage* fallback )
 	}
 	// the table is untracked ( Neon, part C review 2 ): only a loaded plain 2D texture in the shader-resource state for good
 	// may go in; a render target, a cube, an array, a multisampled image or one with no texture takes the fallback
+	// If the image is not yet loaded, return false so R_RayBakeSetLightFilter falls back to a full build (which loads it)
+	if( !image->IsLoaded() )
+	{
+		return false;
+	}
 	const idImageOpts& opts = image->GetOpts();
-	if( !image->IsLoaded() || image->GetTextureHandle() == NULL || opts.textureType != DTT_2D || opts.isRenderTarget || opts.samples > 1 )
+	if( image->GetTextureHandle() == NULL || opts.textureType != DTT_2D || opts.isRenderTarget || opts.samples > 1 )
 	{
 		rb.stats.imagesRefused++;
 		if( image == fallback )
@@ -949,6 +1026,43 @@ static uint32 R_RayBakeImage( idImage* image, idImage* fallback )
 		}
 	}
 	return ( uint32 )rb.images.Append( image );
+}
+
+// Read-only table lookup matching R_RayBakeImage's NULL/refused-image fallback rules (for R_RayBakeSetLightFilter).
+// Returns false only if a valid 2D loaded image was not preloaded into rb.images.
+static bool R_RayBakeLookupImage( idImage* image, idImage* fallback, uint32& outIndex )
+{
+	if( image == NULL )
+	{
+		image = fallback;
+	}
+	int index = rb.images.FindIndex( image );
+	if( index >= 0 )
+	{
+		outIndex = ( uint32 )index;
+		return true;
+	}
+	// If the image is not yet loaded, return false so R_RayBakeSetLightFilter falls back to a full build (which loads it)
+	if( !image->IsLoaded() )
+	{
+		return false;
+	}
+	const idImageOpts& opts = image->GetOpts();
+	if( image->GetTextureHandle() == NULL || opts.textureType != DTT_2D || opts.isRenderTarget || opts.samples > 1 )
+	{
+		if( image == fallback )
+		{
+			fallback = globalImages->whiteImage;
+		}
+		index = rb.images.FindIndex( fallback );
+		if( index >= 0 )
+		{
+			outIndex = ( uint32 )index;
+			return true;
+		}
+		return false;
+	}
+	return false;
 }
 
 // the sampler a stage's image is drawn with in the capture ( its own sampler's address mode, idImage::CreateSampler ): 0 the
@@ -1234,7 +1348,7 @@ The CPU side of the scene: the categories' triangles in world space, the surface
 In the order of the render world's lists, so a bake does not depend on anything but the world.
 ==================
 */
-static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view, rbCategory_t* cats, rbGather_t& g, rbStats_t& stats, const rayBakeLightFilter_t* filter )
+static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view, rbCategory_t* cats, rbGather_t& g, rbStats_t& stats, const rayBakeLightFilter_t* filter, bool preloadAllLightImages )
 {
 	const int numAreas = world->NumAreas();
 
@@ -1261,6 +1375,23 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 		if( filter != NULL && filter->lightDefs != NULL && !lightShader->IsFogLight() && !lightShader->IsBlendLight() && filter->lightDefs->FindIndex( l ) < 0 )
 		{
 			stats.lightsFiltered++;
+			// Pillar 1 (Carbon Flaw 5): unconditionally preload all projection/falloff textures of light-set lights into rb.images
+			// without gating on R_BakeViewLight(..., false) or conditionRegister (lights off at reference=false turn on at reference=true).
+			if( preloadAllLightImages )
+			{
+				if( R_LightUsesEmitterPath( light->parms.emitter ) )
+				{
+					R_RayBakeImage( globalImages->whiteImage, globalImages->whiteImage );
+				}
+				else
+				{
+					R_RayBakeImage( light->falloffImage, globalImages->whiteImage );
+					for( int st = 0; st < lightShader->GetNumStages(); st++ )
+					{
+						R_RayBakeImage( lightShader->GetStage( st )->texture.image, globalImages->whiteImage );
+					}
+				}
+			}
 			continue;
 		}
 		if( lightShader->IsFogLight() )
@@ -1324,6 +1455,7 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 			const int areaBase = lightAreas.Num();
 			lightAreas.SetNum( areaBase + numAreas );
 			memset( lightAreas.Ptr() + areaBase, 0, numAreas );
+			const int cachedAreaStart = rb.cachedModLightAreas.Num();
 			for( const areaReference_t* ref = light->references; ref != NULL; ref = ref->ownerNext )
 			{
 				if( ref->area != NULL && ref->area->areaNum >= 0 && ref->area->areaNum < numAreas )
@@ -1335,9 +1467,24 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 						stats.lightAreasCutOff++;
 						continue;
 					}
-					lightAreas[areaBase + ref->area->areaNum] = 1;
+					if( lightAreas[areaBase + ref->area->areaNum] == 0 )
+					{
+						lightAreas[areaBase + ref->area->areaNum] = 1;
+						rb.cachedModLightAreas.Append( ref->area->areaNum );
+					}
 				}
 			}
+			rbCachedModLight_t cml;
+			cml.lightDefIndex = l;
+			cml.light = gl;
+			cml.record = none;
+			cml.bounds = fb;
+			cml.spectrum = lightShader->Spectrum();
+			cml.isFogOrBlend = true;
+			cml.isAmbient = false;
+			cml.areaOffset = cachedAreaStart;
+			cml.areaCount = rb.cachedModLightAreas.Num() - cachedAreaStart;
+			rb.cachedModLights.Append( cml );
 			continue;
 		}
 		const bool blendLight = lightShader->IsBlendLight();
@@ -1479,6 +1626,7 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 			const int areaBase = lightAreas.Num();
 			lightAreas.SetNum( areaBase + numAreas );
 			memset( lightAreas.Ptr() + areaBase, 0, numAreas );
+			const int cachedAreaStart = rb.cachedModLightAreas.Num();
 			for( const areaReference_t* ref = light->references; ref != NULL; ref = ref->ownerNext )
 			{
 				if( ref->area != NULL && ref->area->areaNum >= 0 && ref->area->areaNum < numAreas )
@@ -1490,8 +1638,29 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 						stats.lightAreasCutOff++;
 						continue;
 					}
-					lightAreas[areaBase + ref->area->areaNum] = 1;
+					if( lightAreas[areaBase + ref->area->areaNum] == 0 )
+					{
+						lightAreas[areaBase + ref->area->areaNum] = 1;
+						if( blendLight )
+						{
+							rb.cachedModLightAreas.Append( ref->area->areaNum );
+						}
+					}
 				}
+			}
+			if( blendLight )
+			{
+				rbCachedModLight_t cml;
+				cml.lightDefIndex = l;
+				cml.light = gl;
+				cml.record = rec;
+				cml.bounds = b;
+				cml.spectrum = lightShader->Spectrum();
+				cml.isFogOrBlend = true;
+				cml.isAmbient = false;
+				cml.areaOffset = cachedAreaStart;
+				cml.areaCount = rb.cachedModLightAreas.Num() - cachedAreaStart;
+				rb.cachedModLights.Append( cml );
 			}
 		}
 	}
@@ -1903,6 +2072,16 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 			rs.numStage = g.stages.Num() - rs.firstStage;
 			g.surfaces.Append( rs );
 
+			rbCachedSurf_t cs;
+			cs.baseSurf = rs;
+			cs.baseSurf.firstLight = 0;
+			cs.baseSurf.numLights = 0;
+			cs.baseSurf.numInter &= ~( RB_SURF_BLEND_LIGHT | RB_SURF_AMBIENT_LIGHT );
+			cs.bounds = bounds;
+			cs.spectrum = shader->Spectrum();
+			cs.canReceiveLight = shader->ReceivesLighting() && vis != RB_VIS_LEFTOUT && vis != RB_VIS_FILTER;
+			rb.cachedSurfs.Append( cs );
+
 			// part D: what the ambient pass's area rule needs ( tr_frontend_addmodels.cpp: the area of the surface bounds'
 			// centre if the entity references it, else the first referenced area with a grid ); a surface that receives no
 			// light gets no grid there ( -2 )
@@ -1993,6 +2172,14 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 			rs.alpha = RB_NO_INDEX;
 			rs.firstStage = g.stages.Num();
 			g.surfaces.Append( rs );
+			rbCachedSurf_t cs;
+			cs.baseSurf = rs;
+			cs.baseSurf.firstLight = 0;
+			cs.baseSurf.numLights = 0;
+			cs.bounds.Clear();
+			cs.spectrum = 0;
+			cs.canReceiveLight = false;
+			rb.cachedSurfs.Append( cs );
 			rb.surfaceCentreArea.Append( -2 );		// receives no light: no grid in a later bounce
 			rb.surfaceRefFirst.Append( rb.surfaceRefAreas.Num() );
 			rb.surfaceRefCount.Append( 0 );
@@ -2010,7 +2197,7 @@ static void R_RayBakeGather( idRenderWorldLocal* world, const renderView_t& view
 R_RayBakeBuildScene
 ==================
 */
-bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, bool printInfo, const rayBakeLightFilter_t* filter, bool drawFilters, bool drawSky, bool blockClosedPortals, int worldBackMode )
+bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, bool printInfo, const rayBakeLightFilter_t* filter, bool drawFilters, bool drawSky, bool blockClosedPortals, int worldBackMode, bool preloadAllLightImages )
 {
 	R_RayBakeRelease( false );
 
@@ -2057,7 +2244,12 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 	rb.surfaceRefFirst.Clear();
 	rb.surfaceRefCount.Clear();
 	rb.surfaceRefAreas.Clear();
-	R_RayBakeGather( world, view, cats, g, rb.stats, filter );
+	rb.cachedSurfs.Clear();
+	rb.cachedModLights.Clear();
+	rb.cachedModLightAreas.Clear();
+	rb.tableSlotTex.Clear();
+	rb.bounceAtlasSizes.Clear();
+	R_RayBakeGather( world, view, cats, g, rb.stats, filter, preloadAllLightImages );
 	// part D: the BRDF table the bounce reads ( ambient_lightgrid_IBL's t_BrdfLut ), the fog lights, the light filter
 	rb.brdfLutImage = R_RayBakeImage( globalImages->brdfLutImage, globalImages->whiteImage );
 	// part F ( Neon F1 ): the cube slots' stand-in when the scene has no sky cube: a 1 x 1 cube of the bake's own, never read
@@ -2132,14 +2324,17 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 	rb.vertexBuffer = R_RayBakeBuffer( device, "RayBake/Vertexes", numVerts * sizeof( idVec3 ), 0, false, true, nvrhi::ResourceStates::AccelStructBuildInput );
 	rb.indexBuffer = R_RayBakeBuffer( device, "RayBake/Indexes", numIndexes * sizeof( uint32 ), 0, false, true, nvrhi::ResourceStates::AccelStructBuildInput );
 	rb.triBuffer = R_RayBakeBuffer( device, "RayBake/Triangles", numTris * sizeof( idVec4 ), sizeof( idVec4 ), false, false, nvrhi::ResourceStates::ShaderResource );
+	rb.lightListCapacity = Max( 1, lightList.Num() );
+	rb.lightCapacity = Max( 1, lights.Num() );
+	rb.recordCapacity = Max( 1, g.records.Num() );
 	rb.surfaceBuffer = R_RayBakeBuffer( device, "RayBake/Surfaces", surfaces.Num() * sizeof( rbSurface_t ), sizeof( rbSurface_t ), false, false, nvrhi::ResourceStates::ShaderResource );
-	rb.lightListBuffer = R_RayBakeBuffer( device, "RayBake/LightList", lightList.Num() * sizeof( uint32 ), sizeof( uint32 ), false, false, nvrhi::ResourceStates::ShaderResource );
-	rb.lightBuffer = R_RayBakeBuffer( device, "RayBake/Lights", lights.Num() * sizeof( rbLight_t ), sizeof( rbLight_t ), false, false, nvrhi::ResourceStates::ShaderResource );
+	rb.lightListBuffer = R_RayBakeBuffer( device, "RayBake/LightList", ( uint64 )rb.lightListCapacity * sizeof( uint32 ), sizeof( uint32 ), false, false, nvrhi::ResourceStates::ShaderResource );
+	rb.lightBuffer = R_RayBakeBuffer( device, "RayBake/Lights", ( uint64 )rb.lightCapacity * sizeof( rbLight_t ), sizeof( rbLight_t ), false, false, nvrhi::ResourceStates::ShaderResource );
 	rb.triVertBuffer = R_RayBakeBuffer( device, "RayBake/TriangleVertexes", numTris * 16ull, 16, false, false, nvrhi::ResourceStates::ShaderResource );
 	rb.vertexAttribBuffer = R_RayBakeBuffer( device, "RayBake/VertexAttributes", numVerts * sizeof( rbVertex_t ), sizeof( rbVertex_t ), false, false, nvrhi::ResourceStates::ShaderResource );
 	rb.interBuffer = R_RayBakeBuffer( device, "RayBake/Interactions", g.inters.Num() * sizeof( rbInter_t ), sizeof( rbInter_t ), false, false, nvrhi::ResourceStates::ShaderResource );
 	rb.alphaBuffer = R_RayBakeBuffer( device, "RayBake/AlphaTests", g.alphas.Num() * sizeof( rbAlpha_t ), sizeof( rbAlpha_t ), false, false, nvrhi::ResourceStates::ShaderResource );
-	rb.recordBuffer = R_RayBakeBuffer( device, "RayBake/LightRecords", g.records.Num() * sizeof( recordLight_t ), sizeof( recordLight_t ), false, false, nvrhi::ResourceStates::ShaderResource );
+	rb.recordBuffer = R_RayBakeBuffer( device, "RayBake/LightRecords", ( uint64 )rb.recordCapacity * sizeof( recordLight_t ), sizeof( recordLight_t ), false, false, nvrhi::ResourceStates::ShaderResource );
 	rb.stageBuffer = R_RayBakeBuffer( device, "RayBake/Stages", g.stages.Num() * sizeof( rbStage_t ), sizeof( rbStage_t ), false, false, nvrhi::ResourceStates::ShaderResource );
 	// part D: one element at least ( R_RayBakeBuffer ); the areas' and surfaces' entries are filled for each later bounce
 	rb.fogBuffer = R_RayBakeBuffer( device, "RayBake/Fogs", g.fogs.Num() * sizeof( rbFog_t ), sizeof( rbFog_t ), false, false, nvrhi::ResourceStates::ShaderResource );
@@ -2319,6 +2514,16 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 	device->runGarbageCollection();
 	const uint64 buildEnd = Sys_Microseconds();
 
+	// Carbon Flaw 7: recreate rb.cmd with scratchChunkSize = 0 after BLAS/TLAS build to immediately release
+	// 150-400 MiB of dead eDeviceLocal scratch and geometry upload chunks before allocating ray batch buffers.
+	{
+		nvrhi::CommandListParameters traceClp;
+		traceClp.setScratchChunkSize( 0 );
+		traceClp.setUploadChunkSize( 4 * 1024 * 1024 );
+		rb.cmd = device->createCommandList( traceClp );
+		device->runGarbageCollection();
+	}
+
 	rb.accelBytes = 0;
 	for( int c = 0; c < RB_CATEGORIES; c++ )
 	{
@@ -2354,9 +2559,12 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 		device->writeDescriptorTable( rb.table, nvrhi::BindingSetItem::Texture_SRV( i, rb.images[i]->GetTextureHandle() ) );
 	}
 	// part D ( Neon D1 ): the atlas slots name a lasting image until a bounce fills them, and again before its copies go
+	nvrhi::ITexture* blackTex = globalImages->blackImage->GetTextureHandle();
+	rb.tableSlotTex.SetNum( rb.numAreas );
 	for( int a = 0; a < rb.numAreas; a++ )
 	{
-		device->writeDescriptorTable( rb.table, nvrhi::BindingSetItem::Texture_SRV( rb.atlasTableBase + a, globalImages->blackImage->GetTextureHandle() ) );
+		device->writeDescriptorTable( rb.table, nvrhi::BindingSetItem::Texture_SRV( rb.atlasTableBase + a, blackTex ) );
+		rb.tableSlotTex[a] = blackTex;
 	}
 	rb.stats.images = rb.images.Num();
 	R_RayBakeNoteGpuMemory();
@@ -2446,6 +2654,355 @@ bool R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, b
 
 /*
 ==================
+R_RayBakeSetLightFilter
+
+Pillar 1 (Carbon Flaws 1 & 5): Fast light-filter update on an already-built ray-bake scene.
+Reuses geometry, BLAS, TLAS, materials, stages, alphas, fogs, and the bindless texture table,
+re-evaluating only the active filter lights and updating {surface, lightList, light, record} buffers.
+Returns false if any referenced light texture is missing from rb.images so the caller can fall back
+to a full R_RayBakeBuildScene(..., preloadAllLightImages = true).
+==================
+*/
+bool R_RayBakeSetLightFilter( idRenderWorldLocal* world, const renderView_t& view, const rayBakeLightFilter_t* filter )
+{
+	if( !rb.built || world == NULL || filter == NULL || filter->lightDefs == NULL || rb.cachedSurfs.Num() == 0 )
+	{
+		return false;
+	}
+	nvrhi::IDevice* device = deviceManager->GetDevice();
+	const int numAreas = world->NumAreas();
+
+	// Sort requested lightDef indices ascending and deduplicate so output ordering matches R_RayBakeGather exactly.
+	idList<int, TAG_RENDER> sortedDefs;
+	sortedDefs.SetGranularity( 16 );
+	for( int i = 0; i < filter->lightDefs->Num(); i++ )
+	{
+		const int l = ( *filter->lightDefs )[i];
+		if( l < 0 || l >= world->lightDefs.Num() )
+		{
+			continue;
+		}
+		const idRenderLightLocal* light = world->lightDefs[l];
+		if( light == NULL || light->lightShader == NULL || light->parms.allowLightInViewID != 0 )
+		{
+			continue;
+		}
+		if( light->lightShader->IsFogLight() || light->lightShader->IsBlendLight() )
+		{
+			continue;	// fog & blend lights are already in rb.cachedModLights
+		}
+		sortedDefs.AddUnique( l );
+	}
+	sortedDefs.SortWithTemplate( idSort_QuickDefault<int>() );
+
+	struct rbActiveLight_t
+	{
+		int				lightDefIndex;
+		rbLight_t		light;
+		recordLight_t	record;
+		idBounds		bounds;
+		int				spectrum;
+		bool			isFogOrBlend;
+		bool			isAmbient;
+		int				areaOffset;
+		int				areaCount;
+	};
+	idList<rbActiveLight_t, TAG_RENDER> dynamicLights;
+	idList<int, TAG_RENDER> dynamicAreas;
+	idList<float, TAG_RENDER> regs;
+
+	for( int di = 0; di < sortedDefs.Num(); di++ )
+	{
+		const int l = sortedDefs[di];
+		const idRenderLightLocal* light = world->lightDefs[l];
+		const idMaterial* lightShader = light->lightShader;
+		regs.SetNum( Max( 1, lightShader->GetNumRegisters() ) );
+		viewLight_t vLight;
+		viewEmitter_t vEmitter;
+		if( !R_BakeViewLight( light, view, regs.Ptr(), &vEmitter, &vLight, filter->reference ) )
+		{
+			continue;
+		}
+		recordLight_t base;
+		R_LightListBakeRecord( &vLight, LIGHTGRID_BAKE_LIGHT_SCALE, base );
+		const bool shadows = light->LightCastsShadows();
+		base.shadowRow = shadows ? 0 : -1;
+
+		int flags = 0;
+		if( shadows )
+		{
+			flags |= RB_LIGHT_SHADOWS;
+		}
+		if( light->parms.parallel )
+		{
+			flags |= RB_LIGHT_PARALLEL;
+		}
+		const bool isAmbient = lightShader->IsAmbientLight();
+		if( isAmbient )
+		{
+			flags |= RB_LIGHT_AMBIENT;
+		}
+
+		const idBounds& b = light->globalLightBounds;
+		float radius = ( b[1] - b[0] ).Length() * 0.5f;
+		if( light->parms.parallel )
+		{
+			radius = 1e30f;
+		}
+		else if( light->parms.pointLight )
+		{
+			radius = Max( light->parms.lightRadius.x, Max( light->parms.lightRadius.y, light->parms.lightRadius.z ) );
+		}
+
+		const int lightAreaStart = dynamicAreas.Num();
+		for( const areaReference_t* ref = light->references; ref != NULL; ref = ref->ownerNext )
+		{
+			if( ref->area != NULL && ref->area->areaNum >= 0 && ref->area->areaNum < numAreas )
+			{
+				if( R_RayBakeLightAreaCutOff( world, light, ref->area->areaNum ) )
+				{
+					continue;
+				}
+				const int aNum = ref->area->areaNum;
+				bool dup = false;
+				for( int k = lightAreaStart; k < dynamicAreas.Num(); k++ )
+				{
+					if( dynamicAreas[k] == aNum )
+					{
+						dup = true;
+						break;
+					}
+				}
+				if( !dup )
+				{
+					dynamicAreas.Append( aNum );
+				}
+			}
+		}
+		const int lightAreaCount = dynamicAreas.Num() - lightAreaStart;
+
+		const bool emitter = R_LightUsesEmitterPath( &vLight );
+		for( int st = 0; st < lightShader->GetNumStages(); st++ )
+		{
+			const shaderStage_t* stage = lightShader->GetStage( st );
+			if( !regs[stage->conditionRegister] )
+			{
+				continue;
+			}
+			const int* reg = stage->color.registers;
+			if( emitter && light->parms.emitter.textureMode == EMT_COLOR && regs[reg[0]] <= 0.0f && regs[reg[1]] <= 0.0f && regs[reg[2]] <= 0.0f )
+			{
+				continue;
+			}
+			recordLight_t rec = base;
+			int stageFlags = flags;
+			rec.color.Set( LIGHTGRID_BAKE_LIGHT_SCALE * regs[reg[0]], LIGHTGRID_BAKE_LIGHT_SCALE * regs[reg[1]], LIGHTGRID_BAKE_LIGHT_SCALE * regs[reg[2]], base.color.w );
+			if( stage->texture.hasMatrix && !emitter )
+			{
+				float matrix[16];
+				RB_GetShaderTextureMatrix( regs.Ptr(), &stage->texture, matrix );
+				idPlane planes[3];
+				for( int p = 0; p < 3; p++ )
+				{
+					planes[p] = idPlane( rec.lightProject[p].x, rec.lightProject[p].y, rec.lightProject[p].z, rec.lightProject[p].w );
+				}
+				RB_BakeTextureMatrixIntoTexgen( planes, matrix );
+				for( int p = 0; p < 2; p++ )
+				{
+					rec.lightProject[p] = planes[p].ToVec4();
+				}
+				stageFlags |= RB_LIGHT_MATRIX;
+			}
+
+			uint32 projIdx = 0;
+			uint32 fallIdx = 0;
+			if( !R_RayBakeLookupImage( emitter ? globalImages->whiteImage : stage->texture.image, globalImages->whiteImage, projIdx ) ||
+					!R_RayBakeLookupImage( emitter ? globalImages->whiteImage : vLight.falloffImage, globalImages->whiteImage, fallIdx ) )
+			{
+				return false;
+			}
+
+			rbLight_t gl;
+			memset( &gl, 0, sizeof( gl ) );
+			gl.originFlags = idVec4( light->globalLightOrigin.x, light->globalLightOrigin.y, light->globalLightOrigin.z, 0.0f );
+			memcpy( &gl.originFlags.w, &stageFlags, sizeof( stageFlags ) );
+			gl.volumeS = base.lightProject[0];
+			gl.volumeT = base.lightProject[1];
+			gl.boundsMin = idVec4( b[0].x, b[0].y, b[0].z, radius );
+			gl.boundsMax = idVec4( b[1].x, b[1].y, b[1].z, 0.0f );
+			gl.color = idVec4( rec.color.x, rec.color.y, rec.color.z, 0.0f );
+			gl.ext[0] = projIdx;
+			gl.ext[1] = fallIdx;
+			gl.ext[2] = ( uint32 )light->parms.lightId;
+			gl.ext[3] = 0;
+
+			rbActiveLight_t al;
+			al.lightDefIndex = l;
+			al.light = gl;
+			al.record = rec;
+			al.bounds = b;
+			al.spectrum = lightShader->Spectrum();
+			al.isFogOrBlend = false;
+			al.isAmbient = isAmbient;
+			al.areaOffset = lightAreaStart;
+			al.areaCount = lightAreaCount;
+			dynamicLights.Append( al );
+		}
+	}
+
+	// Merge dynamicLights and rb.cachedModLights in ascending lightDefIndex order (exact R_RayBakeGather order).
+	const int totalRecs = dynamicLights.Num() + rb.cachedModLights.Num();
+	idList<rbLight_t, TAG_RENDER> lights;
+	idList<recordLight_t, TAG_RENDER> records;
+	idList<idBounds, TAG_RENDER> lightBounds;
+	idList<int, TAG_RENDER> lightSpectrums;
+	idList<byte, TAG_RENDER> lightIsFogOrBlend;
+	idList<byte, TAG_RENDER> lightIsAmbient;
+	idList<byte, TAG_RENDER> lightAreaBits;
+	lights.Resize( Max( 1, totalRecs ) );
+	records.Resize( Max( 1, totalRecs ) );
+	lightBounds.Resize( Max( 1, totalRecs ) );
+	lightSpectrums.Resize( Max( 1, totalRecs ) );
+	lightIsFogOrBlend.Resize( Max( 1, totalRecs ) );
+	lightIsAmbient.Resize( Max( 1, totalRecs ) );
+	lightAreaBits.SetNum( Max( 1, totalRecs * numAreas ) );
+	memset( lightAreaBits.Ptr(), 0, lightAreaBits.Num() );
+
+	int iDyn = 0, iMod = 0;
+	while( iDyn < dynamicLights.Num() || iMod < rb.cachedModLights.Num() )
+	{
+		const bool takeDyn = ( iMod >= rb.cachedModLights.Num() ) ||
+							 ( iDyn < dynamicLights.Num() && dynamicLights[iDyn].lightDefIndex < rb.cachedModLights[iMod].lightDefIndex );
+		const int rIdx = lights.Num();
+		if( takeDyn )
+		{
+			const rbActiveLight_t& al = dynamicLights[iDyn++];
+			lights.Append( al.light );
+			records.Append( al.record );
+			lightBounds.Append( al.bounds );
+			lightSpectrums.Append( al.spectrum );
+			lightIsFogOrBlend.Append( 0 );
+			lightIsAmbient.Append( al.isAmbient ? 1 : 0 );
+			for( int k = 0; k < al.areaCount; k++ )
+			{
+				lightAreaBits[rIdx * numAreas + dynamicAreas[al.areaOffset + k]] = 1;
+			}
+		}
+		else
+		{
+			const rbCachedModLight_t& ml = rb.cachedModLights[iMod++];
+			lights.Append( ml.light );
+			records.Append( ml.record );
+			lightBounds.Append( ml.bounds );
+			lightSpectrums.Append( ml.spectrum );
+			lightIsFogOrBlend.Append( 1 );
+			lightIsAmbient.Append( 0 );
+			for( int k = 0; k < ml.areaCount; k++ )
+			{
+				lightAreaBits[rIdx * numAreas + rb.cachedModLightAreas[ml.areaOffset + k]] = 1;
+			}
+		}
+	}
+
+	const int numSurfs = rb.cachedSurfs.Num();
+	idList<rbSurface_t, TAG_RENDER> surfaces;
+	surfaces.SetNum( numSurfs );
+	idList<uint32, TAG_RENDER> lightList;
+	lightList.SetGranularity( 256 );
+
+	const int numRecs = lights.Num();
+	for( int s = 0; s < numSurfs; s++ )
+	{
+		const rbCachedSurf_t& cs = rb.cachedSurfs[s];
+		rbSurface_t rs = cs.baseSurf;
+		rs.firstLight = ( uint32 )lightList.Num();
+		rs.numLights = 0;
+		if( cs.canReceiveLight && numRecs > 0 )
+		{
+			const int refFirst = rb.surfaceRefFirst[s];
+			const int refCount = rb.surfaceRefCount[s];
+			uint32 extraFlags = 0;
+			for( int r = 0; r < numRecs; r++ )
+			{
+				if( lightSpectrums[r] != cs.spectrum || !lightBounds[r].IntersectsBounds( cs.bounds ) )
+				{
+					continue;
+				}
+				bool shared = false;
+				const byte* row = lightAreaBits.Ptr() + r * numAreas;
+				for( int a = 0; a < refCount; a++ )
+				{
+					if( row[rb.surfaceRefAreas[refFirst + a]] != 0 )
+					{
+						shared = true;
+						break;
+					}
+				}
+				if( !shared )
+				{
+					continue;
+				}
+				lightList.Append( ( uint32 )r );
+				rs.numLights++;
+				extraFlags |= lightIsFogOrBlend[r] ? RB_SURF_BLEND_LIGHT : ( lightIsAmbient[r] ? RB_SURF_AMBIENT_LIGHT : 0 );
+			}
+			rs.numInter |= extraFlags;
+		}
+		surfaces[s] = rs;
+	}
+
+	// Grow-only buffer reuse: invalidate sceneSet/shadeSet ONLY if a buffer had to grow (Carbon Flaw 1).
+	bool grew = false;
+	if( lightList.Num() > rb.lightListCapacity )
+	{
+		rb.lightListCapacity = Max( lightList.Num(), rb.lightListCapacity * 2 );
+		rb.lightListBuffer = R_RayBakeBuffer( device, "RayBake/LightList", ( uint64 )rb.lightListCapacity * sizeof( uint32 ), sizeof( uint32 ), false, false, nvrhi::ResourceStates::ShaderResource );
+		grew = true;
+	}
+	if( lights.Num() > rb.lightCapacity )
+	{
+		rb.lightCapacity = Max( lights.Num(), rb.lightCapacity * 2 );
+		rb.lightBuffer = R_RayBakeBuffer( device, "RayBake/Lights", ( uint64 )rb.lightCapacity * sizeof( rbLight_t ), sizeof( rbLight_t ), false, false, nvrhi::ResourceStates::ShaderResource );
+		grew = true;
+	}
+	if( records.Num() > rb.recordCapacity )
+	{
+		rb.recordCapacity = Max( records.Num(), rb.recordCapacity * 2 );
+		rb.recordBuffer = R_RayBakeBuffer( device, "RayBake/LightRecords", ( uint64 )rb.recordCapacity * sizeof( recordLight_t ), sizeof( recordLight_t ), false, false, nvrhi::ResourceStates::ShaderResource );
+		grew = true;
+	}
+	if( grew )
+	{
+		if( rb.lightListBuffer == NULL || rb.lightBuffer == NULL || rb.recordBuffer == NULL )
+		{
+			return false;
+		}
+		rb.sceneSet = nullptr;
+		rb.shadeSet = nullptr;
+	}
+
+	rb.cmd->open();
+	rb.cmdOpen = true;
+	R_RayBakeWrite( rb.cmd, rb.surfaceBuffer, surfaces.Ptr(), ( uint64 )surfaces.Num() * sizeof( rbSurface_t ) );
+	R_RayBakeWrite( rb.cmd, rb.lightListBuffer, lightList.Ptr(), ( uint64 )lightList.Num() * sizeof( uint32 ) );
+	R_RayBakeWrite( rb.cmd, rb.lightBuffer, lights.Ptr(), ( uint64 )lights.Num() * sizeof( rbLight_t ) );
+	R_RayBakeWrite( rb.cmd, rb.recordBuffer, records.Ptr(), ( uint64 )records.Num() * sizeof( recordLight_t ) );
+	rb.cmd->close();
+	rb.cmdOpen = false;
+
+	device->executeCommandList( rb.cmd );
+	device->waitForIdle();
+	device->runGarbageCollection();
+
+	rb.stats.lights = records.Num();
+	rb.stats.lightsRecorded = records.Num();
+	rb.stats.lightListEntries = lightList.Num();
+	rb.lightsOnly = filter->lightsOnly;
+	return true;
+}
+
+/*
+==================
 R_RayBakePrograms, R_RayBakeBatchBuffers
 ==================
 */
@@ -2464,7 +3021,9 @@ static bool R_RayBakePrograms( nvrhi::IDevice* device )
 	nvrhi::ShaderHandle shadeCS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/bake/lightgrid_shade", SHADER_STAGE_COMPUTE, "_def", shadeMacros, true, LAYOUT_DRAW_VERT ) );
 	nvrhi::ShaderHandle resolveCS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/bake/lightgrid_resolve", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );
 	nvrhi::ShaderHandle bounceCS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/bake/lightgrid_bounce", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );	// part D
-	if( traceCS == NULL || standinCS == NULL || shadeCS == NULL || resolveCS == NULL || bounceCS == NULL )
+	nvrhi::ShaderHandle binCS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/bake/lightgrid_bin", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );
+	nvrhi::ShaderHandle tileCS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/bake/lightgrid_tile", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT ) );
+	if( traceCS == NULL || standinCS == NULL || shadeCS == NULL || resolveCS == NULL || bounceCS == NULL || binCS == NULL || tileCS == NULL )
 	{
 		common->Printf( "rays: the bake's programs did not load ( renderprogs2/spirv*/builtin/bake/ )\n" );
 		return false;
@@ -2517,6 +3076,32 @@ static bool R_RayBakePrograms( nvrhi::IDevice* device )
 	};
 	rb.resolveLayout = device->createBindingLayout( resolve );
 
+	nvrhi::BindingLayoutDesc binDesc;
+	binDesc.visibility = nvrhi::ShaderType::Compute;
+	binDesc.bindings =
+	{
+		nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 ),
+		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 0 ),		// t_Faces
+		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 1 ),		// t_BinMeta
+		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 2 ),		// t_BinSamples
+		nvrhi::BindingLayoutItem::StructuredBuffer_UAV( 0 ),		// u_BinFlux
+		nvrhi::BindingLayoutItem::StructuredBuffer_UAV( 1 )			// u_Counters
+	};
+	rb.binLayout = device->createBindingLayout( binDesc );
+
+	nvrhi::BindingLayoutDesc tileDesc;
+	tileDesc.visibility = nvrhi::ShaderType::Compute;
+	tileDesc.bindings =
+	{
+		nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 ),
+		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 0 ),		// t_BinFlux
+		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 1 ),		// t_BinDirs
+		nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 2 ),		// t_TileDirs
+		nvrhi::BindingLayoutItem::StructuredBuffer_UAV( 0 ),		// u_Tiles
+		nvrhi::BindingLayoutItem::StructuredBuffer_UAV( 1 )			// u_Bounce0
+	};
+	rb.tileLayout = device->createBindingLayout( tileDesc );
+
 	nvrhi::ComputePipelineDesc pd;
 	pd.bindingLayouts = { rb.sceneLayout, rb.tableLayout };
 	pd.CS = traceCS;
@@ -2530,16 +3115,28 @@ static bool R_RayBakePrograms( nvrhi::IDevice* device )
 	pd.bindingLayouts = { rb.resolveLayout };
 	pd.CS = resolveCS;
 	rb.resolvePipeline = device->createComputePipeline( pd );
+	pd.bindingLayouts = { rb.binLayout };
+	pd.CS = binCS;
+	rb.binPipeline = device->createComputePipeline( pd );
+	pd.bindingLayouts = { rb.tileLayout };
+	pd.CS = tileCS;
+	rb.tilePipeline = device->createComputePipeline( pd );
 
-	for( int i = 0; i < 3; i++ )
+	bool timersOk = true;
+	for( int i = 0; i < RB_MAX_CHUNK_BATCHES * 3; i++ )
 	{
 		rb.timers[i] = device->createTimerQuery();
+		if( rb.timers[i] == NULL )
+		{
+			timersOk = false;
+		}
 	}
 	// review stage 1 ( Q5-F1 ): all or nothing, so that the early out above ( the trace pipeline alone ) means every
 	// pipeline and timer exists; a partial set is dropped here, not left for a second call to bind a NULL pipeline
-	const bool ok = rb.sceneLayout != NULL && rb.resolveLayout != NULL && rb.tracePipeline != NULL && rb.standinPipeline != NULL &&
-					rb.shadePipeline != NULL && rb.resolvePipeline != NULL && rb.bouncePipeline != NULL &&
-					rb.timers[0] != NULL && rb.timers[1] != NULL && rb.timers[2] != NULL;
+	const bool ok = rb.sceneLayout != NULL && rb.resolveLayout != NULL && rb.binLayout != NULL && rb.tileLayout != NULL &&
+					rb.tracePipeline != NULL && rb.standinPipeline != NULL && rb.shadePipeline != NULL &&
+					rb.resolvePipeline != NULL && rb.bouncePipeline != NULL && rb.binPipeline != NULL && rb.tilePipeline != NULL &&
+					timersOk;
 	if( !ok )
 	{
 		common->Printf( "rays: the bake's pipelines or timer queries could not be made\n" );
@@ -2548,9 +3145,13 @@ static bool R_RayBakePrograms( nvrhi::IDevice* device )
 		rb.shadePipeline = nullptr;
 		rb.resolvePipeline = nullptr;
 		rb.bouncePipeline = nullptr;
+		rb.binPipeline = nullptr;
+		rb.tilePipeline = nullptr;
 		rb.sceneLayout = nullptr;
 		rb.resolveLayout = nullptr;
-		for( int i = 0; i < 3; i++ )
+		rb.binLayout = nullptr;
+		rb.tileLayout = nullptr;
+		for( int i = 0; i < RB_MAX_CHUNK_BATCHES * 3; i++ )
 		{
 			rb.timers[i] = nullptr;
 		}
@@ -2558,115 +3159,778 @@ static bool R_RayBakePrograms( nvrhi::IDevice* device )
 	return ok;
 }
 
+static uint64 R_RayBakeMaxRays()
+{
+	int64_t availMB = ( deviceManager != NULL ) ? deviceManager->QueryAvailableDeviceMemoryMB() : -1;
+	if( availMB < 0 && deviceManager != NULL )
+	{
+		const uint64 totalMB = deviceManager->GetDeviceParams().deviceLocalMemoryMB;
+		const uint64 usedMB = ( rb.sceneBytes + ( uint64 )rb.bounce0GpuCapacity * LIGHTGRID_BOUNCE0_FLOATS * sizeof( float ) ) >> 20;
+		const uint64 budgetMB = ( totalMB * 3 ) / 4;
+		availMB = ( budgetMB > usedMB ) ? ( int64_t )( budgetMB - usedMB ) : 0;
+	}
+	if( availMB >= 6144 )
+	{
+		return 12ull * 1024 * 1024;
+	}
+	if( availMB >= 3072 )
+	{
+		return 8ull * 1024 * 1024;
+	}
+	if( availMB >= 1024 )
+	{
+		return 4ull * 1024 * 1024;
+	}
+	return 2ull * 1024 * 1024;
+}
+
 int R_RayBakeBatchProbes( int faceSize, int sub )
 {
 	const uint64 raysPerProbe = 6ull * faceSize * faceSize * sub * sub;
-	return idMath::ClampInt( 1, RB_BATCH_MAX_PROBES, ( int )( RB_BATCH_MAX_RAYS / raysPerProbe ) );
+	const uint64 maxRays = R_RayBakeMaxRays();
+	return idMath::ClampInt( 1, RB_BATCH_MAX_PROBES, ( int )( maxRays / raysPerProbe ) );
 }
 
-static void R_RayBakeBatchBuffers( nvrhi::IDevice* device, uint64 rays, uint64 texels, int probes )
+static void R_RayBakeUpdateBatchBytes( nvrhi::IDevice* device )
 {
-	if( rays <= rb.batchRays && texels <= rb.batchTexels && probes <= rb.batchProbes && rb.hitBuffer != NULL )
-	{
-		return;
-	}
-	rb.sceneSet = nullptr;
-	rb.shadeSet = nullptr;
-	rb.resolveSet = nullptr;
-	rb.batchRays = Max( rays, rb.batchRays );
-	rb.batchTexels = Max( texels, rb.batchTexels );
-	rb.batchProbes = Max( probes, rb.batchProbes );
-
-	nvrhi::BufferDesc cbDesc;
-	cbDesc.byteSize = sizeof( rbConstants_t );
-	cbDesc.debugName = "RayBake/Constants";
-	cbDesc.isConstantBuffer = true;
-	cbDesc.isVolatile = true;
-	cbDesc.maxVersions = 16;
-	rb.constantBuffer = device->createBuffer( cbDesc );
-
-	rb.probeBuffer = R_RayBakeBuffer( device, "RayBake/Probes", rb.batchProbes * sizeof( idVec4 ), sizeof( idVec4 ), false, false, nvrhi::ResourceStates::ShaderResource );
-	rb.hitBuffer = R_RayBakeBuffer( device, "RayBake/Hits", rb.batchRays * 16, 16, true, false, nvrhi::ResourceStates::UnorderedAccess );
-	rb.radianceBuffer = R_RayBakeBuffer( device, "RayBake/Radiance", rb.batchRays * 16, 16, true, false, nvrhi::ResourceStates::UnorderedAccess );
-	rb.additiveBuffer = R_RayBakeBuffer( device, "RayBake/Additive", rb.batchRays * 32, 16, true, false, nvrhi::ResourceStates::UnorderedAccess );
-	rb.dummyUavBuffer = R_RayBakeBuffer( device, "RayBake/Unused", 64, 16, true, false, nvrhi::ResourceStates::UnorderedAccess );
-	rb.faceBuffer = R_RayBakeBuffer( device, "RayBake/Faces", rb.batchTexels * 8, 8, true, false, nvrhi::ResourceStates::UnorderedAccess );
-	rb.counterBuffer = R_RayBakeBuffer( device, "RayBake/Counters", RB_COUNTERS * sizeof( uint32 ), sizeof( uint32 ), true, false, nvrhi::ResourceStates::UnorderedAccess );
-
-	nvrhi::BufferDesc rbDesc;
-	rbDesc.byteSize = rb.batchTexels * 8;
-	rbDesc.debugName = "RayBake/FaceReadback";
-	rbDesc.cpuAccess = nvrhi::CpuAccessMode::Read;
-	rbDesc.initialState = nvrhi::ResourceStates::CopyDest;
-	rbDesc.keepInitialState = true;
-	rb.faceReadback = device->createBuffer( rbDesc );
-	rbDesc.byteSize = RB_COUNTERS * sizeof( uint32 );
-	rbDesc.debugName = "RayBake/CounterReadback";
-	rb.counterReadback = device->createBuffer( rbDesc );
-
-	nvrhi::SamplerHandle materialSampler = backEnd.GetCommonPasses().m_AnisotropicWrapSampler;
-	nvrhi::SamplerHandle lightSampler = backEnd.GetCommonPasses().m_LinearBorderSampler;
-	nvrhi::SamplerHandle clampSampler = backEnd.GetCommonPasses().m_LinearClampSampler;
-	if( rb.zeroAlphaSampler == NULL )
-	{
-		// review stage 1 ( Neon N3 ): idImage::CreateSampler's TR_CLAMP_TO_ZERO_ALPHA border, linear as the bake's other samplers
-		nvrhi::SamplerDesc zd;
-		zd.setAllFilters( true ).setAllAddressModes( nvrhi::SamplerAddressMode::ClampToBorder ).setBorderColor( nvrhi::Color( 0.f, 0.f, 0.f, 0.f ) );
-		rb.zeroAlphaSampler = device->createSampler( zd );
-	}
-	for( int pass = 0; pass < 2; pass++ )
-	{
-		nvrhi::BindingSetDesc scene;
-		scene.bindings =
-		{
-			nvrhi::BindingSetItem::ConstantBuffer( 0, rb.constantBuffer ),
-			nvrhi::BindingSetItem::RayTracingAccelStruct( 0, rb.tlas ),
-			nvrhi::BindingSetItem::StructuredBuffer_SRV( 1, rb.probeBuffer ),
-			nvrhi::BindingSetItem::StructuredBuffer_SRV( 2, pass == 0 ? rb.radianceBuffer : rb.hitBuffer ),		// the trace reads no hits: any buffer
-			nvrhi::BindingSetItem::StructuredBuffer_SRV( 3, rb.triBuffer ),
-			nvrhi::BindingSetItem::StructuredBuffer_SRV( 4, rb.surfaceBuffer ),
-			nvrhi::BindingSetItem::StructuredBuffer_SRV( 5, rb.lightListBuffer ),
-			nvrhi::BindingSetItem::StructuredBuffer_SRV( 6, rb.lightBuffer ),
-			nvrhi::BindingSetItem::StructuredBuffer_SRV( 7, rb.triVertBuffer ),
-			nvrhi::BindingSetItem::StructuredBuffer_SRV( 8, rb.vertexAttribBuffer ),
-			nvrhi::BindingSetItem::StructuredBuffer_SRV( 9, rb.alphaBuffer ),
-			nvrhi::BindingSetItem::StructuredBuffer_SRV( 10, rb.interBuffer ),
-			nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, rb.recordBuffer ),
-			nvrhi::BindingSetItem::StructuredBuffer_SRV( 12, rb.stageBuffer ),
-			nvrhi::BindingSetItem::StructuredBuffer_SRV( 13, pass == 0 ? rb.triBuffer : rb.additiveBuffer ),		// the trace reads none: any buffer
-			nvrhi::BindingSetItem::StructuredBuffer_SRV( 14, rb.gridAreaBuffer ),
-			nvrhi::BindingSetItem::StructuredBuffer_SRV( 15, rb.surfaceAreaBuffer ),
-			nvrhi::BindingSetItem::StructuredBuffer_SRV( 16, rb.fogBuffer ),
-			nvrhi::BindingSetItem::Texture_SRV( RB_CUBE_FIRST_SLOT + 0, R_RayBakeCubeSlot( 0 ) ),	// part F: the sky stages' cubes
-			nvrhi::BindingSetItem::Texture_SRV( RB_CUBE_FIRST_SLOT + 1, R_RayBakeCubeSlot( 1 ) ),
-			nvrhi::BindingSetItem::Texture_SRV( RB_CUBE_FIRST_SLOT + 2, R_RayBakeCubeSlot( 2 ) ),
-			nvrhi::BindingSetItem::Texture_SRV( RB_CUBE_FIRST_SLOT + 3, R_RayBakeCubeSlot( 3 ) ),
-			nvrhi::BindingSetItem::Sampler( 0, materialSampler ),
-			nvrhi::BindingSetItem::Sampler( 1, lightSampler ),
-			nvrhi::BindingSetItem::Sampler( 2, clampSampler ),
-			nvrhi::BindingSetItem::Sampler( 3, rb.zeroAlphaSampler ),
-			nvrhi::BindingSetItem::StructuredBuffer_UAV( 0, pass == 0 ? rb.hitBuffer : rb.radianceBuffer ),
-			nvrhi::BindingSetItem::StructuredBuffer_UAV( 1, rb.counterBuffer ),
-			nvrhi::BindingSetItem::StructuredBuffer_UAV( 2, pass == 0 ? rb.additiveBuffer : rb.dummyUavBuffer )
-		};
-		( pass == 0 ? rb.sceneSet : rb.shadeSet ) = device->createBindingSet( scene, rb.sceneLayout );
-	}
-
-	nvrhi::BindingSetDesc resolve;
-	resolve.bindings =
-	{
-		nvrhi::BindingSetItem::ConstantBuffer( 0, rb.constantBuffer ),
-		nvrhi::BindingSetItem::StructuredBuffer_SRV( 0, rb.radianceBuffer ),
-		nvrhi::BindingSetItem::StructuredBuffer_UAV( 0, rb.faceBuffer )
-	};
-	rb.resolveSet = device->createBindingSet( resolve, rb.resolveLayout );
-
-	rb.noteMemory = true;
 	rb.batchBytes = R_RayBakeBufferBytes( device, rb.probeBuffer ) + R_RayBakeBufferBytes( device, rb.hitBuffer ) +
 					R_RayBakeBufferBytes( device, rb.radianceBuffer ) + R_RayBakeBufferBytes( device, rb.faceBuffer ) +
 					R_RayBakeBufferBytes( device, rb.additiveBuffer ) + R_RayBakeBufferBytes( device, rb.dummyUavBuffer ) +
 					R_RayBakeBufferBytes( device, rb.counterBuffer ) + R_RayBakeBufferBytes( device, rb.faceReadback ) +
-					R_RayBakeBufferBytes( device, rb.counterReadback );
+					R_RayBakeBufferBytes( device, rb.counterReadback ) + R_RayBakeBufferBytes( device, rb.binFluxBuffer ) +
+					R_RayBakeBufferBytes( device, rb.tileBuffer ) + R_RayBakeBufferBytes( device, rb.tileReadback ) +
+					R_RayBakeBufferBytes( device, rb.bounce0GpuBuffer );
+}
+
+static bool R_RayBakeEnsureFaceReadback( nvrhi::IDevice* device, uint64 bytes )
+{
+	if( bytes <= rb.faceReadbackBytes && rb.faceReadback != NULL )
+	{
+		return true;
+	}
+	nvrhi::BufferDesc rbDesc;
+	rbDesc.byteSize = bytes;
+	rbDesc.debugName = "RayBake/FaceReadback";
+	rbDesc.cpuAccess = nvrhi::CpuAccessMode::Read;
+	rbDesc.initialState = nvrhi::ResourceStates::CopyDest;
+	rbDesc.keepInitialState = true;
+	DefaultMessageCallback::GetInstance().BeginSoftErrors();
+	nvrhi::BufferHandle buf = device->createBuffer( rbDesc );
+	DefaultMessageCallback::GetInstance().EndSoftErrors();
+	if( buf == NULL )
+	{
+		return false;
+	}
+	rb.faceReadback = buf;
+	rb.faceReadbackBytes = bytes;
+	R_RayBakeUpdateBatchBytes( device );
+	rb.noteMemory = true;
+	return true;
+}
+
+// Carbon Flaw 1: decoupled from buffer allocation so R_RayBakeSetLightFilter / R_RayBakeSetupCosineProject /
+// R_RayBakeAllocGpuBounce0 can invalidate individual binding sets without reallocating 256-768 MiB ray buffers.
+static bool R_RayBakeEnsureBindingSets( nvrhi::IDevice* device, bool needProjectSets )
+{
+	if( rb.sceneSet == NULL || rb.shadeSet == NULL )
+	{
+		nvrhi::SamplerHandle materialSampler = backEnd.GetCommonPasses().m_AnisotropicWrapSampler;
+		nvrhi::SamplerHandle lightSampler = backEnd.GetCommonPasses().m_LinearBorderSampler;
+		nvrhi::SamplerHandle clampSampler = backEnd.GetCommonPasses().m_LinearClampSampler;
+		if( rb.zeroAlphaSampler == NULL )
+		{
+			// review stage 1 ( Neon N3 ): idImage::CreateSampler's TR_CLAMP_TO_ZERO_ALPHA border, linear as the bake's other samplers
+			nvrhi::SamplerDesc zd;
+			zd.setAllFilters( true ).setAllAddressModes( nvrhi::SamplerAddressMode::ClampToBorder ).setBorderColor( nvrhi::Color( 0.f, 0.f, 0.f, 0.f ) );
+			rb.zeroAlphaSampler = device->createSampler( zd );
+		}
+		for( int pass = 0; pass < 2; pass++ )
+		{
+			nvrhi::BindingSetHandle& dst = ( pass == 0 ) ? rb.sceneSet : rb.shadeSet;
+			if( dst != NULL )
+			{
+				continue;
+			}
+			nvrhi::BindingSetDesc scene;
+			scene.bindings =
+			{
+				nvrhi::BindingSetItem::ConstantBuffer( 0, rb.constantBuffer ),
+				nvrhi::BindingSetItem::RayTracingAccelStruct( 0, rb.tlas ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 1, rb.probeBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 2, pass == 0 ? rb.radianceBuffer : rb.hitBuffer ),		// the trace reads no hits: any buffer
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 3, rb.triBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 4, rb.surfaceBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 5, rb.lightListBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 6, rb.lightBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 7, rb.triVertBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 8, rb.vertexAttribBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 9, rb.alphaBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 10, rb.interBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, rb.recordBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 12, rb.stageBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 13, pass == 0 ? rb.triBuffer : rb.additiveBuffer ),		// the trace reads none: any buffer
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 14, rb.gridAreaBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 15, rb.surfaceAreaBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 16, rb.fogBuffer ),
+				nvrhi::BindingSetItem::Texture_SRV( RB_CUBE_FIRST_SLOT + 0, R_RayBakeCubeSlot( 0 ) ),	// part F: the sky stages' cubes
+				nvrhi::BindingSetItem::Texture_SRV( RB_CUBE_FIRST_SLOT + 1, R_RayBakeCubeSlot( 1 ) ),
+				nvrhi::BindingSetItem::Texture_SRV( RB_CUBE_FIRST_SLOT + 2, R_RayBakeCubeSlot( 2 ) ),
+				nvrhi::BindingSetItem::Texture_SRV( RB_CUBE_FIRST_SLOT + 3, R_RayBakeCubeSlot( 3 ) ),
+				nvrhi::BindingSetItem::Sampler( 0, materialSampler ),
+				nvrhi::BindingSetItem::Sampler( 1, lightSampler ),
+				nvrhi::BindingSetItem::Sampler( 2, clampSampler ),
+				nvrhi::BindingSetItem::Sampler( 3, rb.zeroAlphaSampler ),
+				nvrhi::BindingSetItem::StructuredBuffer_UAV( 0, pass == 0 ? rb.hitBuffer : rb.radianceBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_UAV( 1, rb.counterBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_UAV( 2, pass == 0 ? rb.additiveBuffer : rb.dummyUavBuffer )
+			};
+			dst = device->createBindingSet( scene, rb.sceneLayout );
+		}
+	}
+
+	if( rb.resolveSet == NULL )
+	{
+		nvrhi::BindingSetDesc resolve;
+		resolve.bindings =
+		{
+			nvrhi::BindingSetItem::ConstantBuffer( 0, rb.constantBuffer ),
+			nvrhi::BindingSetItem::StructuredBuffer_SRV( 0, rb.radianceBuffer ),
+			nvrhi::BindingSetItem::StructuredBuffer_UAV( 0, rb.faceBuffer )
+		};
+		rb.resolveSet = device->createBindingSet( resolve, rb.resolveLayout );
+	}
+
+	if( needProjectSets )
+	{
+		if( rb.binSet == NULL )
+		{
+			nvrhi::BindingSetDesc binDesc;
+			binDesc.bindings =
+			{
+				nvrhi::BindingSetItem::ConstantBuffer( 0, rb.projectConstantBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 0, rb.faceBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 1, rb.cosineBinMetaBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 2, rb.cosineSampleBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_UAV( 0, rb.binFluxBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_UAV( 1, rb.counterBuffer )
+			};
+			rb.binSet = device->createBindingSet( binDesc, rb.binLayout );
+		}
+		if( rb.tileSet == NULL )
+		{
+			nvrhi::IBuffer* bounce0Buf = ( rb.bounce0GpuBuffer != NULL ) ? rb.bounce0GpuBuffer.Get() : rb.dummyUavBuffer.Get();
+			nvrhi::BindingSetDesc tileDesc;
+			tileDesc.bindings =
+			{
+				nvrhi::BindingSetItem::ConstantBuffer( 0, rb.projectConstantBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 0, rb.binFluxBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 1, rb.cosineBinDirBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 2, rb.tileDirBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_UAV( 0, rb.tileBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_UAV( 1, bounce0Buf )
+			};
+			rb.tileSet = device->createBindingSet( tileDesc, rb.tileLayout );
+		}
+	}
+
+	const bool coreOk = rb.sceneSet != NULL && rb.shadeSet != NULL && rb.resolveSet != NULL;
+	const bool projOk = !needProjectSets || ( rb.binSet != NULL && rb.tileSet != NULL );
+	return coreOk && projOk;
+}
+
+static void R_RayBakeDropBatchBuffers( nvrhi::IDevice* device )
+{
+	rb.sceneSet = nullptr;
+	rb.shadeSet = nullptr;
+	rb.resolveSet = nullptr;
+	rb.binSet = nullptr;
+	rb.tileSet = nullptr;
+	rb.constantBuffer = nullptr;
+	rb.projectConstantBuffer = nullptr;
+	rb.probeBuffer = nullptr;
+	rb.hitBuffer = nullptr;
+	rb.radianceBuffer = nullptr;
+	rb.additiveBuffer = nullptr;
+	rb.dummyUavBuffer = nullptr;
+	rb.faceBuffer = nullptr;
+	rb.faceReadback = nullptr;
+	rb.binFluxBuffer = nullptr;
+	rb.tileBuffer = nullptr;
+	rb.tileReadback = nullptr;
+	rb.counterBuffer = nullptr;
+	rb.counterReadback = nullptr;
+	rb.batchRays = rb.batchTexels = rb.faceReadbackBytes = 0;
+	rb.batchProbes = rb.binFluxProbes = rb.chunkTileCapacity = 0;
+	device->runGarbageCollection();
+}
+
+static bool R_RayBakeBatchBuffers( nvrhi::IDevice* device, uint64 rays, uint64 texels, int probes, bool needProject, int chunkProbes )
+{
+	bool changed = false;
+	if( rays > rb.batchRays || texels > rb.batchTexels || probes > rb.batchProbes || rb.hitBuffer == NULL )
+	{
+		rb.sceneSet = nullptr;
+		rb.shadeSet = nullptr;
+		rb.resolveSet = nullptr;
+		rb.binSet = nullptr;
+		rb.tileSet = nullptr;
+		const uint64 targetRays = Max( rays, rb.batchRays );
+		const uint64 targetTexels = Max( texels, rb.batchTexels );
+		const int targetProbes = Max( probes, rb.batchProbes );
+
+		// Release old batch buffers before allocating larger ones to avoid 2x peak VRAM spike
+		rb.constantBuffer = nullptr;
+		rb.probeBuffer = nullptr;
+		rb.hitBuffer = nullptr;
+		rb.radianceBuffer = nullptr;
+		rb.additiveBuffer = nullptr;
+		rb.dummyUavBuffer = nullptr;
+		rb.faceBuffer = nullptr;
+		rb.counterBuffer = nullptr;
+		rb.counterReadback = nullptr;
+		device->runGarbageCollection();
+
+		DefaultMessageCallback::GetInstance().BeginSoftErrors();
+
+		nvrhi::BufferDesc cbDesc;
+		cbDesc.byteSize = sizeof( rbConstants_t );
+		cbDesc.debugName = "RayBake/Constants";
+		cbDesc.isConstantBuffer = true;
+		cbDesc.isVolatile = true;
+		cbDesc.maxVersions = 64;
+		rb.constantBuffer = device->createBuffer( cbDesc );
+
+		rb.probeBuffer = R_RayBakeBuffer( device, "RayBake/Probes", ( uint64 )targetProbes * sizeof( idVec4 ), sizeof( idVec4 ), false, false, nvrhi::ResourceStates::ShaderResource );
+		rb.hitBuffer = R_RayBakeBuffer( device, "RayBake/Hits", targetRays * 16, 16, true, false, nvrhi::ResourceStates::UnorderedAccess );
+		rb.radianceBuffer = R_RayBakeBuffer( device, "RayBake/Radiance", targetRays * 16, 16, true, false, nvrhi::ResourceStates::UnorderedAccess );
+		rb.additiveBuffer = R_RayBakeBuffer( device, "RayBake/Additive", targetRays * 32, 16, true, false, nvrhi::ResourceStates::UnorderedAccess );
+		rb.dummyUavBuffer = R_RayBakeBuffer( device, "RayBake/Unused", 64, 16, true, false, nvrhi::ResourceStates::UnorderedAccess );
+		rb.faceBuffer = R_RayBakeBuffer( device, "RayBake/Faces", targetTexels * 8, 8, true, false, nvrhi::ResourceStates::UnorderedAccess );
+		rb.counterBuffer = R_RayBakeBuffer( device, "RayBake/Counters", RB_COUNTERS * sizeof( uint32 ), sizeof( uint32 ), true, false, nvrhi::ResourceStates::UnorderedAccess );
+
+		nvrhi::BufferDesc rbDesc;
+		rbDesc.byteSize = RB_COUNTERS * sizeof( uint32 );
+		rbDesc.debugName = "RayBake/CounterReadback";
+		rbDesc.cpuAccess = nvrhi::CpuAccessMode::Read;
+		rbDesc.initialState = nvrhi::ResourceStates::CopyDest;
+		rbDesc.keepInitialState = true;
+		rb.counterReadback = device->createBuffer( rbDesc );
+
+		DefaultMessageCallback::GetInstance().EndSoftErrors();
+
+		const bool allocOk = rb.constantBuffer != NULL && rb.probeBuffer != NULL && rb.hitBuffer != NULL &&
+							 rb.radianceBuffer != NULL && rb.additiveBuffer != NULL && rb.dummyUavBuffer != NULL &&
+							 rb.faceBuffer != NULL && rb.counterBuffer != NULL && rb.counterReadback != NULL;
+		if( !allocOk )
+		{
+			R_RayBakeDropBatchBuffers( device );
+			return false;
+		}
+		rb.batchRays = targetRays;
+		rb.batchTexels = targetTexels;
+		rb.batchProbes = targetProbes;
+		changed = true;
+	}
+
+	if( needProject )
+	{
+		DefaultMessageCallback::GetInstance().BeginSoftErrors();
+		if( rb.projectConstantBuffer == NULL )
+		{
+			nvrhi::BufferDesc pcb;
+			pcb.byteSize = sizeof( rbProjectConstants_t );
+			pcb.debugName = "RayBake/ProjectConstants";
+			pcb.isConstantBuffer = true;
+			pcb.isVolatile = true;
+			pcb.maxVersions = 64;
+			rb.projectConstantBuffer = device->createBuffer( pcb );
+			rb.binSet = nullptr;
+			rb.tileSet = nullptr;
+			changed = true;
+		}
+		const int needBinProbes = Max( probes, rb.batchProbes );
+		if( needBinProbes > rb.binFluxProbes || rb.binFluxBuffer == NULL )
+		{
+			rb.binSet = nullptr;
+			rb.tileSet = nullptr;
+			rb.binFluxBuffer = nullptr;
+			device->runGarbageCollection();
+			rb.binFluxBuffer = R_RayBakeBuffer( device, "RayBake/BinFlux", ( uint64 )needBinProbes * LIGHTGRID_COSINE_BINS * 16, 16, true, false, nvrhi::ResourceStates::UnorderedAccess );
+			if( rb.binFluxBuffer != NULL )
+			{
+				rb.binFluxProbes = needBinProbes;
+			}
+			changed = true;
+		}
+		const int needChunkProbes = Max( 1, chunkProbes );
+		if( needChunkProbes > rb.chunkTileCapacity || rb.tileBuffer == NULL || rb.tileReadback == NULL )
+		{
+			rb.tileSet = nullptr;
+			rb.tileBuffer = nullptr;
+			rb.tileReadback = nullptr;
+			device->runGarbageCollection();
+			const uint64 tileBytes = ( uint64 )needChunkProbes * RB_TILE_UINTS_PER_PROBE * sizeof( uint32 );
+			rb.tileBuffer = R_RayBakeBuffer( device, "RayBake/Tiles", tileBytes, sizeof( uint32 ), true, false, nvrhi::ResourceStates::UnorderedAccess );
+			nvrhi::BufferDesc trb;
+			trb.byteSize = tileBytes;
+			trb.debugName = "RayBake/TileReadback";
+			trb.cpuAccess = nvrhi::CpuAccessMode::Read;
+			trb.initialState = nvrhi::ResourceStates::CopyDest;
+			trb.keepInitialState = true;
+			rb.tileReadback = device->createBuffer( trb );
+			if( rb.tileBuffer != NULL && rb.tileReadback != NULL )
+			{
+				rb.chunkTileCapacity = needChunkProbes;
+			}
+			changed = true;
+		}
+		DefaultMessageCallback::GetInstance().EndSoftErrors();
+
+		if( rb.projectConstantBuffer == NULL || rb.binFluxBuffer == NULL || rb.tileBuffer == NULL || rb.tileReadback == NULL )
+		{
+			// Carbon MAJOR-2: free primary batch buffers so caller's step-down retry actually shrinks VRAM footprint
+			R_RayBakeDropBatchBuffers( device );
+			return false;
+		}
+	}
+
+	if( !R_RayBakeEnsureBindingSets( device, needProject ) )
+	{
+		R_RayBakeDropBatchBuffers( device );
+		return false;
+	}
+	if( changed )
+	{
+		rb.noteMemory = true;
+		R_RayBakeUpdateBatchBytes( device );
+	}
+	return true;
+}
+
+/*
+==================
+R_RayBakeSetupCosineProject, R_RayBakeAllocGpuBounce0, R_RayBakeTraceTiles
+==================
+*/
+bool R_RayBakeSetupCosineProject( const lightGridCosineTable_t* table, int faceSize, const idVec3* tileDirs )
+{
+	if( !rb.built || table == NULL || table->samples == NULL || table->numSamples <= 0 || tileDirs == NULL )
+	{
+		return false;
+	}
+	if( rb.cosineBinMetaBuffer != NULL && rb.cosineFaceSize == faceSize )
+	{
+		return true;
+	}
+	nvrhi::IDevice* device = deviceManager->GetDevice();
+
+	// Carbon Flaw 2: stable 2-pass counting sort by sample.bin so each bin [firstSample, firstSample + count)
+	// is contiguous AND preserves exact CPU R_LightGridTileByCosineSum FP32 addition order.
+	const int numSamples = table->numSamples;
+	idList<uint32, TAG_RENDER> counts;
+	counts.SetNum( LIGHTGRID_COSINE_BINS );
+	memset( counts.Ptr(), 0, LIGHTGRID_COSINE_BINS * sizeof( uint32 ) );
+	for( int i = 0; i < numSamples; i++ )
+	{
+		const int b = table->samples[i].bin;
+		if( b >= 0 && b < LIGHTGRID_COSINE_BINS )
+		{
+			counts[b]++;
+		}
+	}
+
+	struct rbUint2_t
+	{
+		uint32 x, y;
+	};
+	idList<rbUint2_t, TAG_RENDER> binMeta;
+	binMeta.SetNum( LIGHTGRID_COSINE_BINS );
+	idList<uint32, TAG_RENDER> cursor;
+	cursor.SetNum( LIGHTGRID_COSINE_BINS );
+	uint32 running = 0;
+	for( int b = 0; b < LIGHTGRID_COSINE_BINS; b++ )
+	{
+		binMeta[b].x = running;
+		binMeta[b].y = counts[b];
+		cursor[b] = running;
+		running += counts[b];
+	}
+
+	idList<rbUint2_t, TAG_RENDER> sortedSamples;
+	sortedSamples.SetNum( Max( 1u, running ) );
+	const uint32 faceTexels = ( uint32 )faceSize * ( uint32 )faceSize;
+	for( int i = 0; i < numSamples; i++ )
+	{
+		const lightGridCosineSample_t& s = table->samples[i];
+		if( s.bin < 0 || s.bin >= LIGHTGRID_COSINE_BINS )
+		{
+			continue;
+		}
+		const uint32 dst = cursor[s.bin]++;
+		sortedSamples[dst].x = ( uint32 )s.face * faceTexels + ( uint32 )( s.texel / 3 );
+		memcpy( &sortedSamples[dst].y, &s.texelArea, sizeof( float ) );
+	}
+
+	idList<idVec4, TAG_RENDER> binDirs;
+	binDirs.SetNum( LIGHTGRID_COSINE_BINS );
+	for( int b = 0; b < LIGHTGRID_COSINE_BINS; b++ )
+	{
+		binDirs[b] = idVec4( table->binDirs[b].x, table->binDirs[b].y, table->binDirs[b].z, 0.0f );
+	}
+	const int tileTexels = LIGHTGRID_IRRADIANCE_SIZE * LIGHTGRID_IRRADIANCE_SIZE;
+	idList<idVec4, TAG_RENDER> tDirs;
+	tDirs.SetNum( tileTexels );
+	for( int t = 0; t < tileTexels; t++ )
+	{
+		tDirs[t] = idVec4( tileDirs[t].x, tileDirs[t].y, tileDirs[t].z, 0.0f );
+	}
+
+	rb.binSet = nullptr;
+	rb.tileSet = nullptr;
+	rb.cosineBinMetaBuffer = R_RayBakeBuffer( device, "RayBake/CosineBinMeta", ( uint64 )LIGHTGRID_COSINE_BINS * sizeof( rbUint2_t ), sizeof( rbUint2_t ), false, false, nvrhi::ResourceStates::ShaderResource );
+	rb.cosineSampleBuffer = R_RayBakeBuffer( device, "RayBake/CosineSamples", ( uint64 )sortedSamples.Num() * sizeof( rbUint2_t ), sizeof( rbUint2_t ), false, false, nvrhi::ResourceStates::ShaderResource );
+	rb.cosineBinDirBuffer = R_RayBakeBuffer( device, "RayBake/CosineBinDirs", ( uint64 )LIGHTGRID_COSINE_BINS * sizeof( idVec4 ), sizeof( idVec4 ), false, false, nvrhi::ResourceStates::ShaderResource );
+	rb.tileDirBuffer = R_RayBakeBuffer( device, "RayBake/TileDirs", ( uint64 )tileTexels * sizeof( idVec4 ), sizeof( idVec4 ), false, false, nvrhi::ResourceStates::ShaderResource );
+	if( rb.cosineBinMetaBuffer == NULL || rb.cosineSampleBuffer == NULL || rb.cosineBinDirBuffer == NULL || rb.tileDirBuffer == NULL )
+	{
+		common->Printf( "rays: could not allocate GPU cosine-sum projection buffers\n" );
+		return false;
+	}
+
+	rb.cmd->open();
+	rb.cmdOpen = true;
+	R_RayBakeWrite( rb.cmd, rb.cosineBinMetaBuffer, binMeta.Ptr(), ( uint64 )LIGHTGRID_COSINE_BINS * sizeof( rbUint2_t ) );
+	R_RayBakeWrite( rb.cmd, rb.cosineSampleBuffer, sortedSamples.Ptr(), ( uint64 )sortedSamples.Num() * sizeof( rbUint2_t ) );
+	R_RayBakeWrite( rb.cmd, rb.cosineBinDirBuffer, binDirs.Ptr(), ( uint64 )LIGHTGRID_COSINE_BINS * sizeof( idVec4 ) );
+	R_RayBakeWrite( rb.cmd, rb.tileDirBuffer, tDirs.Ptr(), ( uint64 )tileTexels * sizeof( idVec4 ) );
+	rb.cmd->close();
+	rb.cmdOpen = false;
+	device->executeCommandList( rb.cmd );
+	device->waitForIdle();
+	device->runGarbageCollection();
+
+	rb.cosineFaceSize = faceSize;
+	return true;
+}
+
+bool R_RayBakeAllocGpuBounce0( int numProbes )
+{
+	if( !rb.built || numProbes <= 0 )
+	{
+		return true;
+	}
+	if( rb.bounce0GpuBuffer != NULL && numProbes <= rb.bounce0GpuCapacity )
+	{
+		return true;
+	}
+	nvrhi::IDevice* device = deviceManager->GetDevice();
+	rb.tileSet = nullptr;
+	rb.bounce0GpuBuffer = nullptr;
+	device->runGarbageCollection();
+
+	const uint64 bytes = ( uint64 )numProbes * LIGHTGRID_BOUNCE0_FLOATS * sizeof( float );
+	DefaultMessageCallback::GetInstance().BeginSoftErrors();
+	rb.bounce0GpuBuffer = R_RayBakeBuffer( device, "RayBake/Bounce0Gpu", bytes, sizeof( float ), true, false, nvrhi::ResourceStates::UnorderedAccess );
+	DefaultMessageCallback::GetInstance().EndSoftErrors();
+	if( rb.bounce0GpuBuffer == NULL )
+	{
+		rb.bounce0GpuCapacity = 0;
+		common->Printf( "rays: could not allocate GPU bounce-0 store ( %.2f MB for %i probes )\n", bytes / ( 1024.0 * 1024.0 ), numProbes );
+		return false;
+	}
+	rb.bounce0GpuCapacity = numProbes;
+	R_RayBakeUpdateBatchBytes( device );
+	rb.noteMemory = true;
+	return true;
+}
+
+bool R_RayBakeTraceTiles( const idVec3* origins, int numProbes, const rayBakeTraceParms_t& parms, int bounce0Mode, int bounce0Base, float dirGain, halfFloat_t* outTiles, int* nonFinite, rayBakeTimes_t* times, int* testBatches, int testBounce1Based, void ( *progressFn )( int doneDelta, void* user ), void* progressUser )
+{
+	if( numProbes <= 0 )
+	{
+		return true;
+	}
+	if( !rb.built || origins == NULL || outTiles == NULL || rb.cosineBinMetaBuffer == NULL )
+	{
+		common->Printf( "rays: scene or cosine projection tables not ready\n" );
+		return false;
+	}
+	nvrhi::IDevice* device = deviceManager->GetDevice();
+	if( !R_RayBakePrograms( device ) )
+	{
+		return false;
+	}
+
+	const int F = parms.faceSize;
+	const int S = Max( 1, parms.sub );
+	const uint64 texelsPerProbe = 6ull * F * F;
+	const uint64 raysPerProbe = texelsPerProbe * S * S;
+	if( raysPerProbe / 64 > 65535 )
+	{
+		common->Printf( "rays: rayFace%i raySub%i: %llu rays a probe, more than one dispatch row holds ( 65,535 groups of 64 )\n", F, S, ( unsigned long long )raysPerProbe );
+		return false;
+	}
+	int batch = ( parms.batchProbes > 0 ) ? Min( parms.batchProbes, R_RayBakeBatchProbes( F, S ) ) : R_RayBakeBatchProbes( F, S );
+	if( rb.adaptiveChunkBatches <= 0 )
+	{
+		rb.adaptiveChunkBatches = 4;
+	}
+	while( !R_RayBakeBatchBuffers( device, raysPerProbe * batch, texelsPerProbe * batch, batch, true, batch * RB_MAX_CHUNK_BATCHES ) )
+	{
+		if( batch <= 1 )
+		{
+			common->Printf( "rays: could not allocate GPU trace/tile batch buffers\n" );
+			return false;
+		}
+		batch = Max( 1, batch / 2 );
+		common->Printf( "rays: stepping down batch size to %i probes due to VRAM pressure\n", batch );
+	}
+
+	const float microStrength = idMath::ClampFloat( 0.0f, 1.0f, r_aoMicroShadows.GetFloat() );
+	const uint32 extraFlags = ( rb.lightsOnly ? RB_EXTRA_LIGHTS_ONLY : 0 ) | ( ( parms.shade == RAYBAKE_SHADE_FULL && parms.addBounce ) ? RB_EXTRA_BOUNCE_ADD : 0 ) |
+							  ( ( parms.shade == RAYBAKE_SHADE_DISTANCE && parms.census ) ? RB_EXTRA_CENSUS : 0 ) |
+							  ( ( rb.stats.byVisibility[RB_VIS_FILTER] > 0 && ( parms.shade == RAYBAKE_SHADE_FULL || parms.shade == RAYBAKE_SHADE_BOUNCE ) ) ? RB_EXTRA_FILTERS : 0 ) |
+							  ( ( rb.blackWorldBack && rb.stats.worldBackSurfaces > 0 && parms.cullBackFaces ) ? ( RB_EXTRA_WORLD_BACK | ( rb.worldBackAll ? RB_EXTRA_WORLD_BACK_ALL : 0 ) ) : 0 );
+	const uint32 binGroupsX = ( LIGHTGRID_COSINE_BINS + 63u ) / 64u;
+	const uint32 tileTexels = LIGHTGRID_IRRADIANCE_SIZE * LIGHTGRID_IRRADIANCE_SIZE;
+	const float lowest = ( bounce0Mode == LIGHTGRID_BOUNCE0_ADD ) ? -3.4e38f : 0.0f;
+
+	const uint64 wallStart = Sys_Microseconds();
+	for( int chunkFirst = 0; chunkFirst < numProbes; )
+	{
+		const int chunkBatches = idMath::ClampInt( 1, RB_MAX_CHUNK_BATCHES, rb.adaptiveChunkBatches );
+		const int chunkMaxProbes = Min( numProbes - chunkFirst, chunkBatches * batch );
+
+		rb.cmd->open();
+		rb.cmdOpen = true;
+		// Carbon Minor 4: clear counters once per chunk
+		rb.cmd->clearBufferUInt( rb.counterBuffer, 0 );
+
+		int activeBatches = 0;
+		int chunkDone = 0;
+		bool hitTestFail = false;
+
+		while( chunkDone < chunkMaxProbes && activeBatches < chunkBatches )
+		{
+			const int n = Min( batch, chunkMaxProbes - chunkDone );
+			const int globalFirst = chunkFirst + chunkDone;
+
+			rbConstants_t c;
+			memset( &c, 0, sizeof( c ) );
+			c.batch[0] = F;
+			c.batch[1] = S;
+			c.batch[2] = n;
+			c.batch[3] = ( uint32 )raysPerProbe;
+			c.mode[0] = parms.shade;
+			c.mode[1] = parms.cullBackFaces ? 1 : 0;
+			c.mode[2] = rb.stats.lights;
+			c.mode[3] = ( uint32 )texelsPerProbe;
+			c.parms[0] = parms.nearPlane;
+			c.parms[1] = 0.05f;
+			c.parms[2] = 2.0f / ( F * S );
+			c.parms[3] = parms.bounceGain;
+			c.extra[0] = rb.brdfLutImage;
+			c.extra[1] = ( uint32 )rb.numFogs;
+			memcpy( &c.extra[2], &microStrength, sizeof( float ) );
+			c.extra[3] = extraFlags;
+
+			// Carbon Flaw 6: probeData[p].w MUST use PointInArea(origin), never the grid area index.
+			idVec4 probeData[RB_BATCH_MAX_PROBES];
+			for( int p = 0; p < n; p++ )
+			{
+				const int probeArea = ( rb.world != NULL ) ? rb.world->PointInArea( origins[globalFirst + p] ) : -1;
+				probeData[p] = idVec4( origins[globalFirst + p].x, origins[globalFirst + p].y, origins[globalFirst + p].z, ( float )probeArea );
+			}
+
+			rbProjectConstants_t pc;
+			memset( &pc, 0, sizeof( pc ) );
+			pc.dims[0] = ( uint32 )n;
+			pc.dims[1] = ( uint32 )texelsPerProbe;
+			pc.dims[2] = ( uint32 )chunkDone;		// chunk-local tileOutBase
+			pc.dims[3] = ( bounce0Mode != LIGHTGRID_BOUNCE0_NONE && bounce0Base >= 0 ) ? ( uint32 )( bounce0Base + globalFirst ) : 0xFFFFFFFFu;		// pass-global bounce0Base
+			pc.flags[0] = ( uint32 )bounce0Mode;
+			pc.flags[1] = ( dirGain > 1.0f ) ? 1u : 0u;
+			pc.flags[2] = ( uint32 )LIGHTGRID_COSINE_BINS;
+			pc.flags[3] = tileTexels;
+			pc.parms[0] = lowest;
+			pc.parms[1] = dirGain;
+			pc.parms[2] = LIGHTGRID_VALID_FLOOR;
+
+			rb.cmd->writeBuffer( rb.constantBuffer, &c, sizeof( c ) );
+			rb.cmd->writeBuffer( rb.probeBuffer, probeData, n * sizeof( idVec4 ) );
+
+			const int tBase = activeBatches * 3;
+			nvrhi::ComputeState state;
+
+			rb.cmd->beginTimerQuery( rb.timers[tBase + 0] );
+			state.pipeline = rb.tracePipeline;
+			state.bindings = { rb.sceneSet, rb.table };
+			rb.cmd->setComputeState( state );
+			rb.cmd->dispatch( ( uint32 )( raysPerProbe / 64 ), n, 1 );
+			rb.cmd->endTimerQuery( rb.timers[tBase + 0] );
+
+			rb.cmd->beginTimerQuery( rb.timers[tBase + 1] );
+			state.bindings = { rb.shadeSet, rb.table };
+			if( parms.shade == RAYBAKE_SHADE_FULL )
+			{
+				state.pipeline = rb.shadePipeline;
+				rb.cmd->setComputeState( state );
+				rb.cmd->dispatch( ( uint32 )( raysPerProbe / 64 ), n, 1 );
+				if( parms.addBounce )
+				{
+					nvrhi::utils::BufferUavBarrier( rb.cmd, rb.radianceBuffer );
+					state.pipeline = rb.bouncePipeline;
+					rb.cmd->setComputeState( state );
+					rb.cmd->dispatch( ( uint32 )( raysPerProbe / 64 ), n, 1 );
+				}
+			}
+			else if( parms.shade == RAYBAKE_SHADE_BOUNCE )
+			{
+				state.pipeline = rb.bouncePipeline;
+				rb.cmd->setComputeState( state );
+				rb.cmd->dispatch( ( uint32 )( raysPerProbe / 64 ), n, 1 );
+			}
+			else
+			{
+				state.pipeline = rb.standinPipeline;
+				rb.cmd->setComputeState( state );
+				rb.cmd->dispatch( ( uint32 )( raysPerProbe / 64 ), n, 1 );
+			}
+			rb.cmd->endTimerQuery( rb.timers[tBase + 1] );
+
+			// Resolve + GPU cosine-bin + GPU octahedral tile projection timed under resolveMs
+			rb.cmd->beginTimerQuery( rb.timers[tBase + 2] );
+			state.pipeline = rb.resolvePipeline;
+			state.bindings = { rb.resolveSet };
+			rb.cmd->setComputeState( state );
+			rb.cmd->dispatch( ( uint32 )( texelsPerProbe / 64 ), n, 1 );
+
+			rb.cmd->writeBuffer( rb.projectConstantBuffer, &pc, sizeof( pc ) );
+			state.pipeline = rb.binPipeline;
+			state.bindings = { rb.binSet };
+			rb.cmd->setComputeState( state );
+			rb.cmd->dispatch( binGroupsX, n, 1 );
+
+			state.pipeline = rb.tilePipeline;
+			state.bindings = { rb.tileSet };
+			rb.cmd->setComputeState( state );
+			rb.cmd->dispatch( n, 1, 1 );
+			rb.cmd->endTimerQuery( rb.timers[tBase + 2] );
+
+			chunkDone += n;
+			activeBatches++;
+
+			if( testBatches != NULL && r_bakeRayTestFail.GetInteger() == testBounce1Based )
+			{
+				if( ++( *testBatches ) == 2 )
+				{
+					common->Printf( "rays: r_bakeRayTestFail %i: bounce %i's batch %i fails here ( a test )\n", r_bakeRayTestFail.GetInteger(), testBounce1Based, *testBatches );
+					hitTestFail = true;
+					break;
+				}
+			}
+		}
+
+		const uint64 tileBytes = ( uint64 )chunkDone * RB_TILE_UINTS_PER_PROBE * sizeof( uint32 );
+		rb.cmd->copyBuffer( rb.tileReadback, 0, rb.tileBuffer, 0, tileBytes );
+		rb.cmd->copyBuffer( rb.counterReadback, 0, rb.counterBuffer, 0, RB_COUNTERS * sizeof( uint32 ) );
+		rb.cmd->close();
+		rb.cmdOpen = false;
+
+		const uint64 submitStart = Sys_Microseconds();
+		device->executeCommandList( rb.cmd );
+		device->waitForIdle();
+		const double chunkWaitMs = ( Sys_Microseconds() - submitStart ) * 0.001;
+
+		const void* tileSrc = device->mapBuffer( rb.tileReadback, nvrhi::CpuAccessMode::Read );
+		if( tileSrc == NULL )
+		{
+			for( int i = 0; i < activeBatches * 3; i++ )
+			{
+				device->resetTimerQuery( rb.timers[i] );
+			}
+			device->runGarbageCollection();
+			common->Printf( "rays: the tiles' read-back could not be mapped\n" );
+			return false;
+		}
+		memcpy( outTiles + ( size_t )chunkFirst * RB_TILE_HALFS_PER_PROBE, tileSrc, ( size_t )tileBytes );
+		device->unmapBuffer( rb.tileReadback );
+
+		const uint32* counts = ( const uint32* )device->mapBuffer( rb.counterReadback, nvrhi::CpuAccessMode::Read );
+		if( counts != NULL )
+		{
+			if( nonFinite != NULL )
+			{
+				*nonFinite += ( int )counts[RB_COUNT_NONFINITE];
+			}
+			if( times != NULL )
+			{
+				times->primaryRays += counts[RB_COUNT_PRIMARY];
+				times->additiveCandidates += counts[RB_COUNT_ADDITIVE];
+				times->hits += counts[RB_COUNT_HITS];
+				times->frontHits += counts[RB_COUNT_FRONT];
+				times->shadowRays += counts[RB_COUNT_SHADOW];
+				times->alphaRejected += counts[RB_COUNT_ALPHA];
+				times->filterCrossings += counts[RB_COUNT_FILTER];
+				times->worldBackRays += counts[RB_COUNT_WORLDBACK];
+			}
+			device->unmapBuffer( rb.counterReadback );
+		}
+
+		if( times != NULL )
+		{
+			for( int b = 0; b < activeBatches; b++ )
+			{
+				times->traceMs += device->getTimerQueryTime( rb.timers[b * 3 + 0] ) * 1000.0;
+				times->shadeMs += device->getTimerQueryTime( rb.timers[b * 3 + 1] ) * 1000.0;
+				times->resolveMs += device->getTimerQueryTime( rb.timers[b * 3 + 2] ) * 1000.0;
+			}
+			times->probes += chunkDone;
+			times->batches += activeBatches;
+		}
+		// Carbon Minor 4: unconditionally reset every started timer even when times == NULL
+		for( int i = 0; i < activeBatches * 3; i++ )
+		{
+			device->resetTimerQuery( rb.timers[i] );
+		}
+
+		// Carbon Flaw 7: MUST run every chunk after waitForIdle() so Queue::m_LastFinishedID advances
+		// and volatile constant buffer versions (maxVersions = 64) are recycled.
+		device->runGarbageCollection();
+		if( rb.noteMemory )
+		{
+			R_RayBakeNoteGpuMemory();
+			rb.noteMemory = false;
+		}
+
+		// Adaptive TDR chunk sizing (safe on 8 GB GPUs/iGPUs and saturates fast discrete GPUs)
+		if( !hitTestFail && activeBatches == chunkBatches )
+		{
+			if( chunkWaitMs < 150.0 && rb.adaptiveChunkBatches < RB_MAX_CHUNK_BATCHES )
+			{
+				rb.adaptiveChunkBatches = Min( RB_MAX_CHUNK_BATCHES, rb.adaptiveChunkBatches * 2 );
+			}
+			else if( chunkWaitMs > 400.0 && rb.adaptiveChunkBatches > 1 )
+			{
+				rb.adaptiveChunkBatches = Max( 1, rb.adaptiveChunkBatches / 2 );
+			}
+		}
+
+		if( hitTestFail )
+		{
+			return false;
+		}
+		if( progressFn != NULL )
+		{
+			progressFn( chunkDone, progressUser );
+		}
+		chunkFirst += chunkDone;
+	}
+	if( times != NULL )
+	{
+		times->wallMs += ( Sys_Microseconds() - wallStart ) * 0.001;
+	}
+	return true;
 }
 
 /*
@@ -2696,8 +3960,18 @@ bool R_RayBakeTrace( const idVec3* origins, int numProbes, const rayBakeTracePar
 		common->Printf( "rays: rayFace%i raySub%i: %llu rays a probe, more than one dispatch row holds ( 65,535 groups of 64 )\n", F, S, ( unsigned long long )raysPerProbe );
 		return false;
 	}
-	const int batch = ( parms.batchProbes > 0 ) ? Min( parms.batchProbes, R_RayBakeBatchProbes( F, S ) ) : R_RayBakeBatchProbes( F, S );	// part D: rayBatch<n>
-	R_RayBakeBatchBuffers( device, raysPerProbe * batch, texelsPerProbe * batch, batch );
+	int batch = ( parms.batchProbes > 0 ) ? Min( parms.batchProbes, R_RayBakeBatchProbes( F, S ) ) : R_RayBakeBatchProbes( F, S );	// part D: rayBatch<n>
+	while( !R_RayBakeBatchBuffers( device, raysPerProbe * batch, texelsPerProbe * batch, batch, false, 0 ) ||
+			!R_RayBakeEnsureFaceReadback( device, texelsPerProbe * batch * 8 ) )
+	{
+		R_RayBakeDropBatchBuffers( device );
+		if( batch <= 1 )
+		{
+			common->Printf( "rays: could not allocate GPU trace batch buffers\n" );
+			return false;
+		}
+		batch = Max( 1, batch / 2 );
+	}
 
 	const uint64 wallStart = Sys_Microseconds();
 	for( int first = 0; first < numProbes; first += batch )
@@ -2895,7 +4169,7 @@ static bool R_RayBakeAtlasEmpty( const idList<halfFloat_t>& atlas )
 	return true;
 }
 
-bool R_RayBakeBounceSetup( idRenderWorldLocal* world, const idList<idList<halfFloat_t>, TAG_RENDER>& prevAtlases, bool useBC6H )
+bool R_RayBakeBounceSetup( idRenderWorldLocal* world, const idList<idList<halfFloat_t>, TAG_RENDER>& prevAtlases, bool useBC6H, bool quiet )
 {
 	if( !rb.built )
 	{
@@ -2907,15 +4181,29 @@ bool R_RayBakeBounceSetup( idRenderWorldLocal* world, const idList<idList<halfFl
 	{
 		return false;
 	}
-	// the previous bounce's copies go: every trace that read them has been waited for ( one wait a batch )
-	device->waitForIdle();
-	for( int a = 0; a < rb.numAreas; a++ )
+
+	if( rb.bounceAtlases.Num() != rb.numAreas )
 	{
-		device->writeDescriptorTable( rb.table, nvrhi::BindingSetItem::Texture_SRV( rb.atlasTableBase + a, globalImages->blackImage->GetTextureHandle() ) );
+		rb.bounceAtlases.SetNum( rb.numAreas );
 	}
-	rb.bounceAtlases.Clear();
-	device->runGarbageCollection();
-	rb.bounceAtlases.SetNum( rb.numAreas );
+	if( rb.bounceAtlasSizes.Num() != rb.numAreas )
+	{
+		rb.bounceAtlasSizes.SetNum( rb.numAreas );
+		for( int a = 0; a < rb.numAreas; a++ )
+		{
+			rb.bounceAtlasSizes[a].Set( 0, 0 );
+		}
+	}
+	nvrhi::ITexture* blackTex = globalImages->blackImage->GetTextureHandle();
+	if( rb.tableSlotTex.Num() != rb.numAreas )
+	{
+		rb.tableSlotTex.SetNum( rb.numAreas );
+		for( int a = 0; a < rb.numAreas; a++ )
+		{
+			device->writeDescriptorTable( rb.table, nvrhi::BindingSetItem::Texture_SRV( rb.atlasTableBase + a, blackTex ) );
+			rb.tableSlotTex[a] = blackTex;
+		}
+	}
 
 	idList<rbGridArea_t, TAG_RENDER> areas;
 	areas.SetNum( Max( 1, rb.numAreas ) );
@@ -2926,6 +4214,7 @@ bool R_RayBakeBounceSetup( idRenderWorldLocal* world, const idList<idList<halfFl
 	idList<halfFloat_t, TAG_RENDER> rgba;
 	int numValid = 0;
 	uint64 atlasBytes = 0;
+	bool createdAnyAtlas = false;
 
 	rb.cmd->open();
 	rb.cmdOpen = true;
@@ -2934,6 +4223,11 @@ bool R_RayBakeBounceSetup( idRenderWorldLocal* world, const idList<idList<halfFl
 		const LightGrid& grid = world->portalAreas[a].lightGrid;
 		if( grid.lightGridPoints.Num() == 0 )
 		{
+			if( rb.tableSlotTex[a] != blackTex )
+			{
+				device->writeDescriptorTable( rb.table, nvrhi::BindingSetItem::Texture_SRV( rb.atlasTableBase + a, blackTex ) );
+				rb.tableSlotTex[a] = blackTex;
+			}
 			continue;
 		}
 		const int w = grid.lightGridBounds[0] * grid.lightGridBounds[2] * LIGHTGRID_IRRADIANCE_SIZE;
@@ -2945,11 +4239,26 @@ bool R_RayBakeBounceSetup( idRenderWorldLocal* world, const idList<idList<halfFl
 			// rayBounceBC6H ( gate 3a ): the atlas the reload made, as a capture reads it
 			if( a < prevAtlases.Num() && R_RayBakeAtlasEmpty( prevAtlases[a] ) )
 			{
+				if( rb.tableSlotTex[a] != blackTex )
+				{
+					device->writeDescriptorTable( rb.table, nvrhi::BindingSetItem::Texture_SRV( rb.atlasTableBase + a, blackTex ) );
+					rb.tableSlotTex[a] = blackTex;
+				}
 				continue;		// Neon D3: no valid probe this bake
 			}
 			idImage* image = grid.GetIrradianceImage();
+			// Tier 1A fix: LoadLightGridImages() only sets image->deferredPurge/unload; force lazy upload if not yet loaded
+			if( image != NULL && !image->IsDefaulted() && !image->IsLoaded() )
+			{
+				image->ActuallyLoadImage( false, rb.cmd );
+			}
 			if( image == NULL || image->IsDefaulted() || !image->IsLoaded() || image->GetTextureHandle() == NULL )
 			{
+				if( rb.tableSlotTex[a] != blackTex )
+				{
+					device->writeDescriptorTable( rb.table, nvrhi::BindingSetItem::Texture_SRV( rb.atlasTableBase + a, blackTex ) );
+					rb.tableSlotTex[a] = blackTex;
+				}
 				continue;
 			}
 			tex = image->GetTextureHandle();
@@ -2961,23 +4270,43 @@ bool R_RayBakeBounceSetup( idRenderWorldLocal* world, const idList<idList<halfFl
 			// bake did not write this time has no grid here ( a capture would read whatever atlas it had loaded )
 			if( a >= prevAtlases.Num() || prevAtlases[a].Num() != w * h * 3 || R_RayBakeAtlasEmpty( prevAtlases[a] ) )
 			{
+				// Carbon Flaw 6: unbind inactive slot back to blackTex while preserving rb.bounceAtlases[a] for later reuse
+				if( rb.tableSlotTex[a] != blackTex )
+				{
+					device->writeDescriptorTable( rb.table, nvrhi::BindingSetItem::Texture_SRV( rb.atlasTableBase + a, blackTex ) );
+					rb.tableSlotTex[a] = blackTex;
+				}
 				continue;
 			}
-			nvrhi::TextureDesc desc;
-			desc.width = w;
-			desc.height = h;
-			desc.format = nvrhi::Format::RGBA16_FLOAT;
-			desc.debugName = va( "RayBake/BounceAtlas%i", a );
-			desc.initialState = nvrhi::ResourceStates::ShaderResource;
-			desc.keepInitialState = true;
-			rb.bounceAtlases[a] = device->createTexture( desc );
-			if( rb.bounceAtlases[a] == NULL )
+			if( rb.bounceAtlases[a] == NULL || rb.bounceAtlasSizes[a].x != w || rb.bounceAtlasSizes[a].y != h )
 			{
-				common->Printf( "rays: the bounce atlas of area %i could not be made\n", a );
-				rb.cmd->close();
-				rb.cmdOpen = false;
-				device->executeCommandList( rb.cmd );	// its recorded uploads end with it ( Neon, part D check 1 )
-				return false;		// Neon D1: the bake stops ( R_BakeEnd gives everything back )
+				if( rb.bounceAtlases[a] != NULL )
+				{
+					if( rb.tableSlotTex[a] != blackTex )
+					{
+						device->writeDescriptorTable( rb.table, nvrhi::BindingSetItem::Texture_SRV( rb.atlasTableBase + a, blackTex ) );
+						rb.tableSlotTex[a] = blackTex;
+					}
+					rb.bounceAtlases[a] = nullptr;
+				}
+				nvrhi::TextureDesc desc;
+				desc.width = w;
+				desc.height = h;
+				desc.format = nvrhi::Format::RGBA16_FLOAT;
+				desc.debugName = va( "RayBake/BounceAtlas%i", a );
+				desc.initialState = nvrhi::ResourceStates::ShaderResource;
+				desc.keepInitialState = true;
+				rb.bounceAtlases[a] = device->createTexture( desc );
+				if( rb.bounceAtlases[a] == NULL )
+				{
+					common->Printf( "rays: the bounce atlas of area %i could not be made\n", a );
+					rb.cmd->close();
+					rb.cmdOpen = false;
+					device->executeCommandList( rb.cmd );	// its recorded uploads end with it ( Neon, part D check 1 )
+					return false;		// Neon D1: the bake stops ( R_BakeEnd gives everything back )
+				}
+				rb.bounceAtlasSizes[a].Set( w, h );
+				createdAnyAtlas = true;
 			}
 			rgba.SetNum( w * h * 4 );
 			const halfFloat_t* src = prevAtlases[a].Ptr();
@@ -2992,7 +4321,13 @@ bool R_RayBakeBounceSetup( idRenderWorldLocal* world, const idList<idList<halfFl
 			tex = rb.bounceAtlases[a];
 			atlasBytes += ( uint64 )w * h * 8;
 		}
-		device->writeDescriptorTable( rb.table, nvrhi::BindingSetItem::Texture_SRV( rb.atlasTableBase + a, tex ) );
+		// Neon CRITICAL #2: under useBC6H, LoadLightGridImages(true) purges and recreates idImage textures whose
+		// heap address can alias the freed pointer; unconditionally refresh descriptor slots when useBC6H is active.
+		if( useBC6H || rb.tableSlotTex[a] != tex )
+		{
+			device->writeDescriptorTable( rb.table, nvrhi::BindingSetItem::Texture_SRV( rb.atlasTableBase + a, tex ) );
+			rb.tableSlotTex[a] = useBC6H ? NULL : tex;
+		}
 
 		rbGridArea_t& G = areas[a];
 		G.origin.Set( grid.lightGridOrigin.x, grid.lightGridOrigin.y, grid.lightGridOrigin.z, 1.0f );
@@ -3046,11 +4381,17 @@ bool R_RayBakeBounceSetup( idRenderWorldLocal* world, const idList<idList<halfFl
 	device->executeCommandList( rb.cmd );
 	device->waitForIdle();
 	device->runGarbageCollection();
-	R_RayBakeNoteGpuMemory();
+	if( !quiet || createdAnyAtlas )
+	{
+		R_RayBakeNoteGpuMemory();
+	}
 
-	common->Printf( "rays: bounce read: %i areas with a grid ( %s%s ), %i of %i surfaces with an area\n", numValid,
-					useBC6H ? "the BC6H atlases, rayBounceBC6H" : "RGBA16F copies of the bake's atlases, ", useBC6H ? "" : va( "%.2f MB", atlasBytes / ( 1024.0 * 1024.0 ) ),
-					withArea, numSurfaces );
+	if( !quiet )
+	{
+		common->Printf( "rays: bounce read: %i areas with a grid ( %s%s ), %i of %i surfaces with an area\n", numValid,
+						useBC6H ? "the BC6H atlases, rayBounceBC6H" : "RGBA16F copies of the bake's atlases, ", useBC6H ? "" : va( "%.2f MB", atlasBytes / ( 1024.0 * 1024.0 ) ),
+						withArea, numSurfaces );
+	}
 	return true;
 }
 
@@ -3075,55 +4416,174 @@ float* R_RayBakeBounce0Store( int64 numFloats )
 
 bool R_RayBakeCensus( const idVec3* origins, int numProbes, int* backHits, int* hits, int* leftOut, rayBakeTimes_t* times )
 {
-	rayBakeTraceParms_t p;
-	memset( &p, 0, sizeof( p ) );
-	p.faceSize = 32;
-	p.sub = 1;
-	p.shade = RAYBAKE_SHADE_DISTANCE;		// green 1 on a front face, blue 1 on a hit
-	p.cullBackFaces = false;
-	p.census = ( leftOut != NULL );		// blue's sign: the ray crossed a left-out translucent surface ( rayInfo only, Neon D11 )
-	const int F2 = 32 * 32;
-	halfFloat_t* faces[RB_BATCH_MAX_PROBES * 6];
-	for( int first = 0; first < numProbes; first += RB_BATCH_MAX_PROBES )
+	if( numProbes <= 0 )
 	{
-		const int n = Min( RB_BATCH_MAX_PROBES, numProbes - first );
-		memset( faces, 0, sizeof( faces ) );
-		const bool ok = R_RayBakeTrace( origins + first, n, p, faces, NULL, times );
-		for( int i = 0; i < n; i++ )
+		return true;
+	}
+	if( !rb.built )
+	{
+		common->Printf( "rays: no scene for the census\n" );
+		return false;
+	}
+	nvrhi::IDevice* device = deviceManager->GetDevice();
+	if( !R_RayBakePrograms( device ) )
+	{
+		return false;
+	}
+
+	// Carbon Minor 6: inspect mapped rb.faceReadback directly in batches of up to 128 probes (6 MiB at F=32),
+	// eliminating 6 * numProbes heap Mem_Alloc / Mem_Free calls.
+	const int F = 32;
+	const uint64 texelsPerProbe = 6ull * F * F;
+	const uint64 raysPerProbe = texelsPerProbe;
+	int batch = R_RayBakeBatchProbes( F, 1 );
+	while( !R_RayBakeBatchBuffers( device, raysPerProbe * batch, texelsPerProbe * batch, batch, false, 0 ) ||
+			!R_RayBakeEnsureFaceReadback( device, texelsPerProbe * batch * 8 ) )
+	{
+		R_RayBakeDropBatchBuffers( device );
+		if( batch <= 1 )
 		{
-			int back = 0, any = 0, left = 0;
-			for( int side = 0; side < 6; side++ )
-			{
-				const halfFloat_t* f = faces[i * 6 + side];
-				for( int t = 0; f != NULL && t < F2; t++ )
-				{
-					const halfFloat_t blue = f[t * 3 + 2];
-					left += ( blue & 0x8000 ) ? 1 : 0;
-					if( ( blue & 0x7FFF ) == 0x3C00 )		// 1 on a hit ( -1 through a left-out surface )
-					{
-						any++;
-						back += ( f[t * 3 + 1] == 0 ) ? 1 : 0;
-					}
-				}
-			}
-			backHits[first + i] = back;
-			hits[first + i] = any;
-			if( leftOut != NULL )
-			{
-				leftOut[first + i] = left;
-			}
-		}
-		for( int i = 0; i < n * 6; i++ )
-		{
-			if( faces[i] != NULL )
-			{
-				Mem_Free( faces[i] );
-			}
-		}
-		if( !ok )
-		{
+			common->Printf( "rays: could not allocate census batch buffers\n" );
 			return false;
 		}
+		batch = Max( 1, batch / 2 );
+	}
+
+	const uint64 wallStart = Sys_Microseconds();
+	for( int first = 0; first < numProbes; first += batch )
+	{
+		const int n = Min( batch, numProbes - first );
+
+		rbConstants_t c;
+		memset( &c, 0, sizeof( c ) );
+		c.batch[0] = F;
+		c.batch[1] = 1;
+		c.batch[2] = n;
+		c.batch[3] = ( uint32 )raysPerProbe;
+		c.mode[0] = RAYBAKE_SHADE_DISTANCE;
+		c.mode[1] = 0;		// no back-face culling
+		c.mode[2] = rb.stats.lights;
+		c.mode[3] = ( uint32 )texelsPerProbe;
+		c.parms[0] = 0.0f;
+		c.parms[1] = 0.05f;
+		c.parms[2] = 2.0f / F;
+		c.parms[3] = 0.0f;
+		c.extra[0] = rb.brdfLutImage;
+		c.extra[1] = ( uint32 )rb.numFogs;
+		c.extra[3] = ( rb.lightsOnly ? RB_EXTRA_LIGHTS_ONLY : 0 ) | ( ( leftOut != NULL ) ? RB_EXTRA_CENSUS : 0 );
+
+		idVec4 probeData[RB_BATCH_MAX_PROBES];
+		for( int p = 0; p < n; p++ )
+		{
+			const int probeArea = ( rb.world != NULL ) ? rb.world->PointInArea( origins[first + p] ) : -1;
+			probeData[p] = idVec4( origins[first + p].x, origins[first + p].y, origins[first + p].z, ( float )probeArea );
+		}
+
+		rb.cmd->open();
+		rb.cmdOpen = true;
+		rb.cmd->writeBuffer( rb.constantBuffer, &c, sizeof( c ) );
+		rb.cmd->writeBuffer( rb.probeBuffer, probeData, n * sizeof( idVec4 ) );
+		rb.cmd->clearBufferUInt( rb.counterBuffer, 0 );
+
+		nvrhi::ComputeState state;
+
+		rb.cmd->beginTimerQuery( rb.timers[0] );
+		state.pipeline = rb.tracePipeline;
+		state.bindings = { rb.sceneSet, rb.table };
+		rb.cmd->setComputeState( state );
+		rb.cmd->dispatch( ( uint32 )( raysPerProbe / 64 ), n, 1 );
+		rb.cmd->endTimerQuery( rb.timers[0] );
+
+		rb.cmd->beginTimerQuery( rb.timers[1] );
+		state.pipeline = rb.standinPipeline;
+		state.bindings = { rb.shadeSet, rb.table };
+		rb.cmd->setComputeState( state );
+		rb.cmd->dispatch( ( uint32 )( raysPerProbe / 64 ), n, 1 );
+		rb.cmd->endTimerQuery( rb.timers[1] );
+
+		rb.cmd->beginTimerQuery( rb.timers[2] );
+		state.pipeline = rb.resolvePipeline;
+		state.bindings = { rb.resolveSet };
+		rb.cmd->setComputeState( state );
+		rb.cmd->dispatch( ( uint32 )( texelsPerProbe / 64 ), n, 1 );
+		rb.cmd->endTimerQuery( rb.timers[2] );
+
+		rb.cmd->copyBuffer( rb.faceReadback, 0, rb.faceBuffer, 0, ( uint64 )n * texelsPerProbe * 8 );
+		rb.cmd->copyBuffer( rb.counterReadback, 0, rb.counterBuffer, 0, RB_COUNTERS * sizeof( uint32 ) );
+		rb.cmd->close();
+		rb.cmdOpen = false;
+
+		device->executeCommandList( rb.cmd );
+		device->waitForIdle();
+
+		const uint16* src = ( const uint16* )device->mapBuffer( rb.faceReadback, nvrhi::CpuAccessMode::Read );
+		if( src == NULL )
+		{
+			for( int i = 0; i < 3; i++ )
+			{
+				device->resetTimerQuery( rb.timers[i] );
+			}
+			device->runGarbageCollection();
+			common->Printf( "rays: the census read-back could not be mapped\n" );
+			return false;
+		}
+		for( int p = 0; p < n; p++ )
+		{
+			int back = 0, any = 0, left = 0;
+			const uint16* s = src + ( uint64 )p * texelsPerProbe * 4;
+			for( uint64 t = 0; t < texelsPerProbe; t++ )
+			{
+				uint16 r = s[t * 4 + 0], g = s[t * 4 + 1], b = s[t * 4 + 2];
+				if( ( r & 0x7C00 ) == 0x7C00 || ( g & 0x7C00 ) == 0x7C00 || ( b & 0x7C00 ) == 0x7C00 )
+				{
+					g = b = 0;
+				}
+				left += ( b & 0x8000 ) ? 1 : 0;
+				if( ( b & 0x7FFF ) == 0x3C00 )
+				{
+					any++;
+					back += ( g == 0 ) ? 1 : 0;
+				}
+			}
+			backHits[first + p] = back;
+			hits[first + p] = any;
+			if( leftOut != NULL )
+			{
+				leftOut[first + p] = left;
+			}
+		}
+		device->unmapBuffer( rb.faceReadback );
+
+		if( times != NULL )
+		{
+			const uint32* counts = ( const uint32* )device->mapBuffer( rb.counterReadback, nvrhi::CpuAccessMode::Read );
+			if( counts != NULL )
+			{
+				times->primaryRays += counts[RB_COUNT_PRIMARY];
+				times->additiveCandidates += counts[RB_COUNT_ADDITIVE];
+				times->hits += counts[RB_COUNT_HITS];
+				times->frontHits += counts[RB_COUNT_FRONT];
+				times->shadowRays += counts[RB_COUNT_SHADOW];
+				times->alphaRejected += counts[RB_COUNT_ALPHA];
+				times->filterCrossings += counts[RB_COUNT_FILTER];
+				times->worldBackRays += counts[RB_COUNT_WORLDBACK];
+				device->unmapBuffer( rb.counterReadback );
+			}
+			times->traceMs += device->getTimerQueryTime( rb.timers[0] ) * 1000.0;
+			times->shadeMs += device->getTimerQueryTime( rb.timers[1] ) * 1000.0;
+			times->resolveMs += device->getTimerQueryTime( rb.timers[2] ) * 1000.0;
+			times->probes += n;
+			times->batches++;
+		}
+		for( int i = 0; i < 3; i++ )
+		{
+			device->resetTimerQuery( rb.timers[i] );
+		}
+		device->runGarbageCollection();
+	}
+	if( times != NULL )
+	{
+		times->wallMs += ( Sys_Microseconds() - wallStart ) * 0.001;
 	}
 	return true;
 }
@@ -3165,11 +4625,19 @@ void R_RayBakeRelease( bool print )
 {
 	rb.world = NULL;		// review stage 2: never read after the bake
 	// nothing made, nothing to do: a capture bake's R_BakeEnd waits for nothing here
-	bool any = rb.cmd != NULL || rb.bouncePipeline != NULL || rb.tlas != NULL || rb.sceneLayout != NULL || rb.tableLayout != NULL || rb.table != NULL || rb.resolveLayout != NULL || rb.constantBuffer != NULL ||
-			   rb.vertexBuffer != NULL || rb.indexBuffer != NULL || rb.triBuffer != NULL || rb.surfaceBuffer != NULL || rb.lightListBuffer != NULL || rb.lightBuffer != NULL ||
-			   rb.triVertBuffer != NULL || rb.vertexAttribBuffer != NULL || rb.interBuffer != NULL || rb.alphaBuffer != NULL || rb.recordBuffer != NULL || rb.stageBuffer != NULL ||
-			   rb.hitBuffer != NULL || rb.radianceBuffer != NULL || rb.additiveBuffer != NULL || rb.faceBuffer != NULL || rb.images.Num() > 0 || rb.cubes.Num() > 0 || rb.dummyCube != NULL ||
-			   rb.fogBuffer != NULL || rb.gridAreaBuffer != NULL || rb.surfaceAreaBuffer != NULL || rb.bounceAtlases.Num() > 0 || rb.bounce0 != NULL;
+	bool any = rb.cmd != NULL || rb.bouncePipeline != NULL || rb.binPipeline != NULL || rb.tilePipeline != NULL ||
+			   rb.tlas != NULL || rb.sceneLayout != NULL || rb.tableLayout != NULL || rb.table != NULL ||
+			   rb.resolveLayout != NULL || rb.binLayout != NULL || rb.tileLayout != NULL ||
+			   rb.constantBuffer != NULL || rb.projectConstantBuffer != NULL ||
+			   rb.vertexBuffer != NULL || rb.indexBuffer != NULL || rb.triBuffer != NULL || rb.surfaceBuffer != NULL ||
+			   rb.lightListBuffer != NULL || rb.lightBuffer != NULL || rb.triVertBuffer != NULL || rb.vertexAttribBuffer != NULL ||
+			   rb.interBuffer != NULL || rb.alphaBuffer != NULL || rb.recordBuffer != NULL || rb.stageBuffer != NULL ||
+			   rb.hitBuffer != NULL || rb.radianceBuffer != NULL || rb.additiveBuffer != NULL || rb.faceBuffer != NULL ||
+			   rb.binFluxBuffer != NULL || rb.tileBuffer != NULL || rb.tileReadback != NULL ||
+			   rb.cosineBinMetaBuffer != NULL || rb.cosineSampleBuffer != NULL || rb.cosineBinDirBuffer != NULL || rb.tileDirBuffer != NULL ||
+			   rb.bounce0GpuBuffer != NULL || rb.images.Num() > 0 || rb.cubes.Num() > 0 || rb.dummyCube != NULL ||
+			   rb.fogBuffer != NULL || rb.gridAreaBuffer != NULL || rb.surfaceAreaBuffer != NULL ||
+			   rb.bounceAtlases.Num() > 0 || rb.bounce0 != NULL || rb.cachedSurfs.Num() > 0 || rb.cachedModLights.Num() > 0;
 	for( int c = 0; c < RB_CATEGORIES; c++ )
 	{
 		any = any || rb.blas[c] != NULL;
@@ -3206,24 +4674,32 @@ void R_RayBakeRelease( bool print )
 	R_RayBakeDrop( rb.sceneSet, objects, stillHeld );
 	R_RayBakeDrop( rb.shadeSet, objects, stillHeld );
 	R_RayBakeDrop( rb.resolveSet, objects, stillHeld );
+	R_RayBakeDrop( rb.binSet, objects, stillHeld );
+	R_RayBakeDrop( rb.tileSet, objects, stillHeld );
 	R_RayBakeDrop( rb.tracePipeline, objects, stillHeld );
 	R_RayBakeDrop( rb.standinPipeline, objects, stillHeld );
 	R_RayBakeDrop( rb.shadePipeline, objects, stillHeld );
 	R_RayBakeDrop( rb.resolvePipeline, objects, stillHeld );
 	R_RayBakeDrop( rb.bouncePipeline, objects, stillHeld );
+	R_RayBakeDrop( rb.binPipeline, objects, stillHeld );
+	R_RayBakeDrop( rb.tilePipeline, objects, stillHeld );
 	R_RayBakeDrop( rb.table, objects, stillHeld );
 	for( int a = 0; a < rb.bounceAtlases.Num(); a++ )
 	{
 		R_RayBakeDrop( rb.bounceAtlases[a], objects, stillHeld );
 	}
 	rb.bounceAtlases.Clear();
+	rb.bounceAtlasSizes.Clear();
+	rb.tableSlotTex.Clear();
 	R_RayBakeDrop( rb.fogBuffer, objects, stillHeld );
 	R_RayBakeDrop( rb.gridAreaBuffer, objects, stillHeld );
 	R_RayBakeDrop( rb.surfaceAreaBuffer, objects, stillHeld );
 	R_RayBakeDrop( rb.sceneLayout, objects, stillHeld );
 	R_RayBakeDrop( rb.tableLayout, objects, stillHeld );
 	R_RayBakeDrop( rb.resolveLayout, objects, stillHeld );
-	for( int i = 0; i < 3; i++ )
+	R_RayBakeDrop( rb.binLayout, objects, stillHeld );
+	R_RayBakeDrop( rb.tileLayout, objects, stillHeld );
+	for( int i = 0; i < RB_MAX_CHUNK_BATCHES * 3; i++ )
 	{
 		R_RayBakeDrop( rb.timers[i], objects, stillHeld );
 	}
@@ -3233,6 +4709,7 @@ void R_RayBakeRelease( bool print )
 		R_RayBakeDrop( rb.blas[c], objects, stillHeld );
 	}
 	R_RayBakeDrop( rb.constantBuffer, objects, stillHeld );
+	R_RayBakeDrop( rb.projectConstantBuffer, objects, stillHeld );
 	R_RayBakeDrop( rb.probeBuffer, objects, stillHeld );
 	R_RayBakeDrop( rb.hitBuffer, objects, stillHeld );
 	R_RayBakeDrop( rb.radianceBuffer, objects, stillHeld );
@@ -3242,8 +4719,16 @@ void R_RayBakeRelease( bool print )
 	R_RayBakeDrop( rb.zeroAlphaSampler, objects, stillHeld );
 	R_RayBakeDrop( rb.faceBuffer, objects, stillHeld );
 	R_RayBakeDrop( rb.faceReadback, objects, stillHeld );
+	R_RayBakeDrop( rb.binFluxBuffer, objects, stillHeld );
+	R_RayBakeDrop( rb.tileBuffer, objects, stillHeld );
+	R_RayBakeDrop( rb.tileReadback, objects, stillHeld );
 	R_RayBakeDrop( rb.counterBuffer, objects, stillHeld );
 	R_RayBakeDrop( rb.counterReadback, objects, stillHeld );
+	R_RayBakeDrop( rb.cosineBinMetaBuffer, objects, stillHeld );
+	R_RayBakeDrop( rb.cosineSampleBuffer, objects, stillHeld );
+	R_RayBakeDrop( rb.cosineBinDirBuffer, objects, stillHeld );
+	R_RayBakeDrop( rb.tileDirBuffer, objects, stillHeld );
+	R_RayBakeDrop( rb.bounce0GpuBuffer, objects, stillHeld );
 	R_RayBakeDrop( rb.vertexBuffer, objects, stillHeld );
 	R_RayBakeDrop( rb.indexBuffer, objects, stillHeld );
 	R_RayBakeDrop( rb.triBuffer, objects, stillHeld );
@@ -3280,6 +4765,18 @@ void R_RayBakeRelease( bool print )
 	{
 		common->Printf( "rays: released the bounce-0 store\n" );
 	}
+	rb.cachedSurfs.Clear();
+	rb.cachedModLights.Clear();
+	rb.cachedModLightAreas.Clear();
+	rb.lightListCapacity = 0;
+	rb.lightCapacity = 0;
+	rb.recordCapacity = 0;
+	rb.cosineFaceSize = 0;
+	rb.bounce0GpuCapacity = 0;
+	rb.faceReadbackBytes = 0;
+	rb.chunkTileCapacity = 0;
+	rb.binFluxProbes = 0;
+	rb.adaptiveChunkBatches = 0;
 	rb.surfaceCentreArea.Clear();
 	rb.surfaceRefFirst.Clear();
 	rb.surfaceRefCount.Clear();

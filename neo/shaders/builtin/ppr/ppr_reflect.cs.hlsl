@@ -45,7 +45,7 @@ struct PprConstants
 	float4	prevScale;			// xy = prevViewSize, zw = 1 / prevTexSize
 	float4	chain;				// xy = ssrColor view size, zw = 1 / ( 2 * ssrColor tex size )
 	float4	parms0;				// x = cutoff, y = fadeWidth, z = lobeConst, w = pixelsPerUnit
-	float4	parms1;				// x = edgeFade ( 0.05 ), y = maxMip ( 5 ), z = debugMode, w = maxExtentMargin
+	float4	parms1;				// x = edgeFade ( 0.05 ), y = maxMip ( 5 ), z = holeFeatherWidth ( PASS 0 ) / debugMode ( PASS 1 ), w = maxExtentMargin
 };
 cbuffer c_Ppr : register( b0 )
 {

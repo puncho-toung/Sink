@@ -110,6 +110,57 @@ public:
 		return m_NvrhiDevice;
 	}
 
+	int64_t QueryAvailableDeviceMemoryMB() const override
+	{
+		if( !m_VulkanPhysicalDevice )
+		{
+			return -1;
+		}
+		const vk::PhysicalDeviceProperties props = m_VulkanPhysicalDevice.getProperties();
+		const bool hasBudget = IsVulkanDeviceExtensionEnabled( VK_EXT_MEMORY_BUDGET_EXTENSION_NAME );
+		vk::PhysicalDeviceMemoryProperties2 memProps2;
+		vk::PhysicalDeviceMemoryBudgetPropertiesEXT memBudget = {};
+		if( hasBudget )
+		{
+			memProps2.pNext = &memBudget;
+		}
+		m_VulkanPhysicalDevice.getMemoryProperties2( &memProps2 );
+
+		const auto& memProps = memProps2.memoryProperties;
+		const bool isIntegrated = ( props.deviceType == vk::PhysicalDeviceType::eIntegratedGpu );
+		uint64_t bestAvail = 0;
+		bool anyBudgetValid = false;
+		for( uint32_t i = 0; i < memProps.memoryHeapCount; i++ )
+		{
+			const auto& heap = memProps.memoryHeaps[i];
+			const bool isDevLocal = ( heap.flags & vk::MemoryHeapFlagBits::eDeviceLocal ) == vk::MemoryHeapFlagBits::eDeviceLocal;
+			// Match NVRHI VulkanAllocator's eDeviceLocal requirement for CpuAccessMode::None buffers;
+			// ignore small <=512 MiB PCIe BAR heaps on discrete GPUs when larger device-local heaps exist.
+			if( !isDevLocal )
+			{
+				continue;
+			}
+			if( !isIntegrated && heap.size <= ( 512ull * 1024ull * 1024ull ) && memProps.memoryHeapCount > 1 )
+			{
+				continue;
+			}
+			if( hasBudget && memBudget.heapBudget[i] > 0 )
+			{
+				anyBudgetValid = true;
+				const uint64_t avail = ( memBudget.heapBudget[i] > memBudget.heapUsage[i] ) ? ( memBudget.heapBudget[i] - memBudget.heapUsage[i] ) : 0;
+				if( avail > bestAvail )
+				{
+					bestAvail = avail;
+				}
+			}
+		}
+		if( !anyBudgetValid )
+		{
+			return -1;
+		}
+		return ( int64_t )( bestAvail >> 20 );
+	}
+
 	[[nodiscard]] nvrhi::GraphicsAPI GetGraphicsAPI() const override
 	{
 		return nvrhi::GraphicsAPI::VULKAN;
@@ -1101,9 +1152,11 @@ bool DeviceManager_VK::createDevice()
 						  .setIndependentBlend( actualDeviceFeatures2.features.independentBlend )
 						  // Wave 4D ( AVBOIT ): fragment shader UAV stores and image atomics
 						  .setFragmentStoresAndAtomics( actualDeviceFeatures2.features.fragmentStoresAndAtomics )
-						  .setSampleRateShading( actualDeviceFeatures2.features.sampleRateShading );
+						  .setSampleRateShading( actualDeviceFeatures2.features.sampleRateShading )
+						  .setDepthBiasClamp( actualDeviceFeatures2.features.depthBiasClamp );
 	m_DeviceParams.independentBlend = ( actualDeviceFeatures2.features.independentBlend != VK_FALSE );
 	m_DeviceParams.sampleRateShading = ( actualDeviceFeatures2.features.sampleRateShading != VK_FALSE );
+	m_DeviceParams.depthBiasClamp = ( actualDeviceFeatures2.features.depthBiasClamp != VK_FALSE );
 
 	auto vulkan12features = vk::PhysicalDeviceVulkan12Features()
 							.setDescriptorIndexing( true )
@@ -1575,6 +1628,21 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
 	m_DeviceParams.volatileConstantBufferAlignment = Max( ( uint32_t )limits.minUniformBufferOffsetAlignment, ( uint32_t )limits.nonCoherentAtomSize );
 	//puncho end
 	m_DeviceParams.maxNonUabSampledImages = Min( ( uint32_t )limits.maxPerStageDescriptorSampledImages, ( uint32_t )limits.maxDescriptorSetSampledImages );
+	{
+		const vk::PhysicalDeviceMemoryProperties memProps = m_VulkanPhysicalDevice.getMemoryProperties();
+		uint64_t bestDevHeap = 0;
+		for( uint32_t i = 0; i < memProps.memoryHeapCount; i++ )
+		{
+			if( ( memProps.memoryHeaps[i].flags & vk::MemoryHeapFlagBits::eDeviceLocal ) == vk::MemoryHeapFlagBits::eDeviceLocal )
+			{
+				if( memProps.memoryHeaps[i].size > bestDevHeap )
+				{
+					bestDevHeap = memProps.memoryHeaps[i].size;
+				}
+			}
+		}
+		m_DeviceParams.deviceLocalMemoryMB = bestDevHeap >> 20;
+	}
 
 	CHECK( createSwapChain() );
 

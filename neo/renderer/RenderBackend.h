@@ -242,28 +242,52 @@ private:
 	void				SetupInteractionStage( const shaderStage_t* surfaceStage, const float* surfaceRegs, const float lightColor[4],
 			idVec4 matrix[2], float color[4] );
 
+	enum refractFilter_t
+	{
+		REFRACT_FILTER_NONE = 0,		// draw all surfaces (default)
+		REFRACT_FILTER_SKIP_ACTIVE,		// skip surfaces matching RB_IsActiveRefractSurface
+		REFRACT_FILTER_ONLY_ACTIVE		// draw only surfaces matching RB_IsActiveRefractSurface
+	};
+
 	void				DrawInteractions( const viewDef_t* _viewDef );
-	bool				DrawTranslucentInteractions( const viewDef_t* _viewDef );
+	bool				DrawTranslucentInteractions( const viewDef_t* _viewDef, const int stereoEye = 0,
+													 const refractFilter_t refractFilter = REFRACT_FILTER_NONE,
+													 bool* skippedActiveRefractOut = NULL );
 	//puncho start
 	void				DrawInteractionsPass( const viewDef_t* _viewDef, bool emitterPass, Framebuffer* previousFramebuffer, bool useLightDepthBounds );
 	//puncho end
 	void				DrawSingleInteraction( drawInteraction_t* din, bool useFastPath, bool useIBL, bool setInteractionShader );
 	void				SetupDualLayerParms( const drawInteraction_t* din, bool isDecalProj, const decalProjRuntime_t* rt, bool useSsr );
-	int					DrawShaderPasses( const drawSurf_t* const* const drawSurfs, const int numDrawSurfs,
-										  const float guiStereoScreenOffset, const int stereoEye, const bool stopAtFar );
+	enum drawShaderPassMode_t
+	{
+		DSP_ALL,				// stops at sort >= SS_POST_PROCESS && !currentRenderCopied
+		DSP_PRE_FAR,			// stops at sort >= SS_FAR
+		DSP_PRE_REFRACT,		// draws caller-bounded pre-refract slice skipping active MF_REFRACT surfaces
+		DSP_REFRACT_REMAINDER	// draws only active MF_REFRACT surfaces within the given slice
+	};
 
-	void				RenderInteractions( const drawSurf_t* surfList, const viewLight_t* vLight, int depthFunc, bool performStencilTest, bool useLightDepthBounds, const interactionSort_t sortFilter );
+	int					DrawShaderPasses( const drawSurf_t* const* const drawSurfs, const int numDrawSurfs,
+										  const float guiStereoScreenOffset, const int stereoEye,
+										  const drawShaderPassMode_t mode = DSP_ALL,
+										  bool* drewAnyOut = NULL, bool* skippedRefractNeedsPostOut = NULL );
+
+	void				RenderInteractions( const drawSurf_t* surfList, const viewLight_t* vLight, int depthFunc, bool performStencilTest, bool useLightDepthBounds, const interactionSort_t sortFilter,
+											const int stereoEye = 0, const refractFilter_t refractFilter = REFRACT_FILTER_NONE );
 	// track F ( F7j ): RenderInteractions' lists of a light's lit surfaces, emptied per call, their memory kept
 	idList< const drawSurf_t* >	interactionSurfaces;
 	idList< const drawSurf_t* >	interactionComplexSurfaces;
 
 	// RB
-	void				AmbientPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, bool fillGbuffer );
+	void				AmbientPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, bool fillGbuffer,
+									 const int stereoEye = 0, const refractFilter_t refractFilter = REFRACT_FILTER_NONE,
+									 const bool openMainBlock = true );
 	bool				IsComplementVertexBlend( const idMaterial* mat, const float* regs, const idVec4& diffuseColor, const idVec4& specularColor );
 	void				SetGBufferInteractionState( const drawInteraction_t& din, bool gbufNormalFix, bool hasComplementBlend, int& gbufInteractionNum );
 
 	// ---- X0: renderer upgrade seams ----
-	bool				ForwardPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, bool translucent );
+	bool				ForwardPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, bool translucent,
+									 const int stereoEye = 0, const refractFilter_t refractFilter = REFRACT_FILTER_NONE,
+									 bool* skippedActiveRefractOut = NULL, const bool openMainBlock = true );
 	// ---- END X0 ----
 
 	void				SetupShadowMapMatrices( viewLight_t* vLight, int side, idRenderMatrix& lightProjectionRenderMatrix, idRenderMatrix& lightViewRenderMatrix );

@@ -87,7 +87,7 @@ static uint8_t AvboitComputeCullIndex( const drawSurf_t* surf, const idMaterial*
 static void AvboitApplyCullMode( nvrhi::RasterState& rasterState, int cullIdx )
 {
 	rasterState.setFrontCounterClockwise( true );
-	rasterState.enableScissor();
+	rasterState.enableScissor().enableDepthClip();
 	switch( cullIdx )
 	{
 		case 1:

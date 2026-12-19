@@ -89,5 +89,9 @@ void main( VS_IN vertex, out VS_OUT result )
 	const float4 deformMagnitude = pc.rpUser1;
 	result.texcoord2 = x * deformMagnitude;
 	result.texcoord2.z = dot4( modelPosition, pc.rpMVPmatrixW );
+#if USE_GPU_SKINNING
+	result.color = float4( 1.0, 1.0, 1.0, 1.0 );
+#else
 	result.color = swizzleColor( vertex.color );
+#endif
 }

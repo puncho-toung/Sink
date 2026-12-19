@@ -189,6 +189,13 @@ void main( PS_IN fragment, out PS_OUT result )
 	localNormal.z = sqrt( abs( dot( localNormal.xy, localNormal.xy ) - 0.25 ) );
 	localNormal = normalize( localNormal );
 	// ---- MS ( T1 ) + TRACK J ( WP-J12 ) ----
+#if MS_LIVE || MS_DEF
+	// interaction.vs.hlsl transforms light/view into tangent space and has no world Ng interpolant; the tangent-space
+	// half-vector rotates with smooth TBN curvature ( |dH_ts| == |dNg| at specular highlights ), evaluated in uniform flow.
+	const float3 aaHvRaw = lightVector + viewVector;
+	const float aaHvLen2 = dot( aaHvRaw, aaHvRaw );
+	const float3 aaHalfVec = ( aaHvLen2 > 1e-8 ) ? ( aaHvRaw * rsqrt( aaHvLen2 ) ) : float3( 0.0, 0.0, 1.0 );
+#endif
 #if MS_LIVE
 	const uint shadingSwitches = uint( round( pc.rpShading.z ) );
 	const bool t1On = ( shadingSwitches & 8u ) != 0u;
@@ -198,7 +205,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	[branch]
 	if( t1On )
 	{
-		xSpecAdd = SpecularAAKernel( localNormal, pc.rpShadingTune.w );
+		xSpecAdd = min( SpecularAAKernel( localNormal, pc.rpShadingTune.w ) + SpecularAAKernel( aaHalfVec, pc.rpShadingTune.w ), 0.18 );
 	}
 	// WP-J12b: the stretched pair's widening, wx along the tangent and wy along the bitangent, decided once per pixel
 	bool nvStretched = false;
@@ -221,7 +228,7 @@ void main( PS_IN fragment, out PS_OUT result )
 #elif MS_DEF
 	// the _def rows: Distant Bump Roughness on, round ( the _ext arm's bit 16, bit 32 off; 2026-12-01 ), and T1 on ( bit 8,
 	// the owner's defaults of 2026-12-05; its strength in the lane the _ext arm reads ): the same widening, no switch read
-	float xSpecAdd = SpecularAAKernel( localNormal, pc.rpShadingTune.w );
+	float xSpecAdd = min( SpecularAAKernel( localNormal, pc.rpShadingTune.w ) + SpecularAAKernel( aaHalfVec, pc.rpShadingTune.w ), 0.18 );
 #if !USE_NORMAL_FMT_RGB8
 	xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
 #endif
@@ -468,21 +475,23 @@ void main( PS_IN fragment, out PS_OUT result )
 	// Schlick Fresnel at the micro-facet vdotH is deliberate
     float3 F = Fresnel_Schlick(specularColor, vdotH);
 
-// legacy fudgefactor spec+bump wrangling into "PBR", leave it alone unless touching backwards compat
-	// ---- TRACK J ( WP-J10 ): a lamp's highlight takes the Fresnel of its own microfacet ( specF ); the diffuse share ( S3 )
-	// keeps F. specF is picked in a branch and multiplied in today's place, and its V.H comes from lampH here, so a draw without
-	// a lamp computes today's product: a second product inside the branch, or LampSpecHalfVector's V.H carried out of the
-	// first branch, changed the compiler's code for every draw of this twin ( one pixel on alphalabs1 ) ----
+	// ---- TRACK J ( WP-J10 ): a lamp's highlight takes the Fresnel of its own microfacet; plain point lights apply the grazing firefly guard ----
 #if MS_LIVE
-	float3 specF = F;
+	float3 specularLight;
 	[branch]
 	if( lampOn )
 	{
-		specF = Fresnel_Schlick( specularColor, clamp( dot3( viewVector, lampH ), 0.0, 1.0 ) );
+		const float3 specF = Fresnel_Schlick( specularColor, clamp( dot3( viewVector, lampH ), 0.0, 1.0 ) );
+		specularLight = D * Vis * specF * ldotN * pc.rpSpecularModifier.rgb;
 	}
-    float3 specularLight = D * Vis * specF * ldotN * pc.rpSpecularModifier.rgb;
+	else
+	{
+		const float ptGrazing = smoothstep( 0.0, 0.05, vdotN ) * smoothstep( 0.0, 0.02, ldotN );
+		specularLight = ( min( D * Vis, 256.0 ) * ptGrazing ) * F * ldotN * pc.rpSpecularModifier.rgb;
+	}
 #else
-    float3 specularLight = D * Vis * F * ldotN * pc.rpSpecularModifier.rgb;
+	const float ptGrazing = smoothstep( 0.0, 0.05, vdotN ) * smoothstep( 0.0, 0.02, ldotN );
+	float3 specularLight = ( min( D * Vis, 256.0 ) * ptGrazing ) * F * ldotN * pc.rpSpecularModifier.rgb;
 #endif
 	// ---- END TRACK J ----
 
@@ -496,11 +505,10 @@ void main( PS_IN fragment, out PS_OUT result )
 	[branch]
 	if( ( ( uint( pc.rpShading.z ) & 64u ) != 0u ) && ( pc.rpDiffuseModifier.w >= 1.0 ) )
 	{
-		const float retroKenny = 1.0;
 		specularLight = RetroDirectSpecular(
 			specularLight, localNormal, lightVector, viewVector, vdotN, ldotN,
 			Vis, rr, rrrr, specularColor, pc.rpSpecularModifier.rgb, energyCompensation,
-			3.14159f, retroKenny, lampOn, lampS, aniso, nvAniso, nvAlphaX, nvAlphaY, pc.rpDiffuseModifier.w,
+			3.14159f, lampOn, lampS, aniso, nvAniso, nvAlphaX, nvAlphaY, pc.rpDiffuseModifier.w,
 			( MatSlotDiffuseMode( shadingSwitches ) == MAT_SLOT_DIFFUSE_RETRO ) ? retroMask : 1.0 );
 	}
 #endif

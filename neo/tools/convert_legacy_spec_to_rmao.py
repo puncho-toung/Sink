@@ -375,14 +375,15 @@ SPEC_ROUGH_MAX = 0.98
 SPEC_METALLIC_SCALE = 0.85
 NORMAL_MIN_NZ = 0.05
 
-SPEC_ROUGHNESS_CURVES = ("linear_2x", "sq_2x", "linear_35x", "sq_25x", "sq_3x")
-DEFAULT_ROUGHNESS_CURVE = "sq_2x"
+SPEC_ROUGHNESS_CURVES = ("linear_2x", "sq_2x", "linear_35x", "sq_25x", "sq_3x", "cal_pbr")
+DEFAULT_ROUGHNESS_CURVE = "cal_pbr"
 _ROUGHNESS_CURVE_PARAMS = {
     "linear_2x": (2.0, 1.0, 0.08, 0.98),
     "sq_2x": (2.0, 2.0, 0.08, 0.98),
     "linear_35x": (3.5, 1.0, 0.08, 0.98),
     "sq_25x": (2.5, 2.0, 0.06, 0.98),
     "sq_3x": (3.0, 2.0, 0.05, 0.98),
+    "cal_pbr": (1.6, 0.85, 0.28, 0.96),
 }
 
 # ----------------------------------------------------------------------------------------
@@ -428,6 +429,7 @@ def spec_to_rmao(
       linear_35x : R = clamp( 1 - clamp(3.5 * lum, 0, 1),        0.08, 0.98 )
       sq_25x     : R = clamp( (1 - clamp(2.5 * lum, 0, 1)) ** 2, 0.06, 0.98 )
       sq_3x      : R = clamp( (1 - clamp(3.0 * lum, 0, 1)) ** 2, 0.05, 0.98 )
+      cal_pbr    : R = clamp( 0.92 - 0.64 * clamp(1.6 * lum, 0, 1) ** 0.85, 0.28, 0.96 )
 
     Metallic (G) always uses s_metal = clamp(2.0 * lum, 0, 1):
       G = round( s_metal * 0.85 * 255 ) if is_metal else 0
@@ -437,10 +439,13 @@ def spec_to_rmao(
     spec = rgb_u8[..., :3].astype(np.float64) / 255.0
     spec_lum = 0.299 * spec[..., 0] + 0.587 * spec[..., 1] + 0.114 * spec[..., 2]
     s_rough = np.clip(gain * spec_lum, 0.0, 1.0)
-    base_r = 1.0 - s_rough
-    if power != 1.0:
-        base_r = np.power(base_r, power)
-    roughness = np.clip(base_r, r_min, r_max)
+    if roughness_curve == "cal_pbr":
+        roughness = np.clip(0.92 - 0.64 * np.power(s_rough, power), r_min, r_max)
+    else:
+        base_r = 1.0 - s_rough
+        if power != 1.0:
+            base_r = np.power(base_r, power)
+        roughness = np.clip(base_r, r_min, r_max)
     out = np.empty(spec.shape[:-1] + (4,), dtype=np.uint8)
     out[..., 0] = np.floor(roughness * 255.0 + 0.5).astype(np.uint8)
     if is_metal:
@@ -464,8 +469,11 @@ def spec_to_rmao_scalar(
     gain, power, r_min, r_max = _spec_roughness_params(roughness_curve)
     spec_lum = 0.299 * (r / 255.0) + 0.587 * (g / 255.0) + 0.114 * (b / 255.0)
     s_rough = min(max(gain * spec_lum, 0.0), 1.0)
-    base_r = (1.0 - s_rough) ** power if power != 1.0 else (1.0 - s_rough)
-    roughness = min(max(base_r, r_min), r_max)
+    if roughness_curve == "cal_pbr":
+        roughness = min(max(0.92 - 0.64 * (s_rough ** power), r_min), r_max)
+    else:
+        base_r = (1.0 - s_rough) ** power if power != 1.0 else (1.0 - s_rough)
+        roughness = min(max(base_r, r_min), r_max)
     r_u8 = int(math.floor(roughness * 255.0 + 0.5))
     s_metal = min(max(2.0 * spec_lum, 0.0), 1.0)
     g_u8 = int(math.floor(min(max(s_metal * SPEC_METALLIC_SCALE, 0.0), 1.0) * 255.0 + 0.5)) if is_metal else 0
@@ -1301,12 +1309,18 @@ class VFS:
         kind: str,
         is_metal: Optional[bool] = None,
         roots_to_check: Optional[Sequence[int]] = None,
+        roughness_curve: Optional[str] = None,
     ) -> bool:
         """True if `rel_path` already exists on disk in any checked VFS root as a tool-generated
-        output of `kind` (and matching `is_metal` when specified)."""
+        output of `kind` (and matching `is_metal` and `roughness_curve` when specified)."""
         rel = norm_key(rel_path)
-        want_tag = kind if (kind != "spec_rmao" or is_metal is None) else (
+        base_tag = kind if (kind != "spec_rmao" or is_metal is None) else (
             "spec_rmao:metal" if is_metal else "spec_rmao:dielectric"
+        )
+        want_tag = (
+            "%s:%s" % (base_tag, roughness_curve)
+            if (kind == "spec_rmao" and is_metal is not None and roughness_curve)
+            else base_tag
         )
         rlist = range(len(self.roots)) if roots_to_check is None else roots_to_check
         for ri in rlist:
@@ -1319,10 +1333,17 @@ class VFS:
                 mt = str(meta.get("tool_tag") or mk)
                 if mk == kind:
                     if kind == "spec_rmao" and is_metal is not None:
-                        if meta.get("is_metal") is not None:
-                            if bool(meta["is_metal"]) == bool(is_metal):
-                                return True
-                        elif mt == want_tag:
+                        metal_ok = (
+                            bool(meta["is_metal"]) == bool(is_metal)
+                            if meta.get("is_metal") is not None
+                            else (mt == base_tag or mt.startswith(base_tag + ":"))
+                        )
+                        curve_ok = (
+                            True
+                            if roughness_curve is None
+                            else (meta.get("roughness_curve") == roughness_curve or mt == want_tag)
+                        )
+                        if metal_ok and curve_ok:
                             return True
                     else:
                         return True
@@ -1332,7 +1353,10 @@ class VFS:
                 tag = self._png_tag_cache[full]
                 if tag is not None:
                     if kind == "spec_rmao" and is_metal is not None:
-                        if tag == want_tag:
+                        if roughness_curve is not None:
+                            if tag == want_tag:
+                                return True
+                        elif tag == base_tag or tag.startswith(base_tag + ":"):
                             return True
                     elif tag == kind or tag.startswith(kind + ":"):
                         return True
@@ -2967,7 +2991,7 @@ def convert_job(job: dict) -> dict:
                 rgb, desc = _decode_job_source(job["desc"], job["ext"])
             is_metal = bool(job.get("is_metal", False))
             roughness_curve = str(job.get("roughness_curve", DEFAULT_ROUGHNESS_CURVE))
-            tool_tag = "spec_rmao:metal" if is_metal else "spec_rmao:dielectric"
+            tool_tag = ("spec_rmao:metal:" if is_metal else "spec_rmao:dielectric:") + roughness_curve
             rmao = spec_to_rmao(rgb, is_metal=is_metal, roughness_curve=roughness_curve)
             res.update(
                 decoded=desc,
@@ -3375,9 +3399,12 @@ def _active_repack_modes(args) -> Tuple[bool, bool, bool]:
 
 
 def _effective_metallic_mode(args) -> str:
-    if getattr(args, "no_metallic", False):
+    nm = getattr(args, "no_metallic", None)
+    if nm is True:
         return "none"
-    return getattr(args, "metallic_mode", "auto")
+    if nm is False:
+        return "auto"
+    return getattr(args, "metallic_mode", "none")
 
 
 def _probe_existing_rmao_metal_mode(vfs: VFS, existing: dict) -> Optional[bool]:
@@ -3388,15 +3415,37 @@ def _probe_existing_rmao_metal_mode(vfs: VFS, existing: dict) -> Optional[bool]:
     desc = existing.get("desc")
     if ri is not None and desc is not None:
         tag = vfs.get_tool_tag(ri, desc)
-        if tag == "spec_rmao:metal":
+        if tag == "spec_rmao:metal" or (tag and tag.startswith("spec_rmao:metal:")):
             return True
-        if tag == "spec_rmao:dielectric":
+        if tag == "spec_rmao:dielectric" or (tag and tag.startswith("spec_rmao:dielectric:")):
             return False
     try:
         px, _ = decode_image_bytes(read_source(desc), existing.get("ext", ".png"))
         return bool(int(px[..., 1].max()) > 0)
     except Exception:  # noqa: BLE001
         return None
+
+
+def _probe_existing_rmao_curve(vfs: VFS, existing: dict) -> Optional[str]:
+    """If `existing` is a tool-generated spec_rmao output, return its roughness_curve name
+    (or '' for legacy tool outputs without a recorded curve). Return None for non-tool RMAOs."""
+    ri = existing.get("root_index")
+    desc = existing.get("desc")
+    if ri is None or desc is None:
+        return None
+    if isinstance(desc, tuple) and len(desc) >= 2 and desc[0] == "loose":
+        root_prefix = os.path.normcase(os.path.abspath(vfs.roots[ri]))
+        full = os.path.normcase(os.path.abspath(desc[1]))
+        if full.startswith(root_prefix + os.sep):
+            rel_key = norm_key(full[len(root_prefix) + 1:])
+            meta = vfs.generated_meta.get((ri, rel_key))
+            if meta is not None and meta.get("kind") == "spec_rmao":
+                return str(meta.get("roughness_curve") or "")
+    tag = vfs.get_tool_tag(ri, desc)
+    if tag and tag.startswith("spec_rmao:"):
+        parts = tag.split(":")
+        return parts[2] if len(parts) >= 3 else ""
+    return None
 
 
 def _job_loose_source_paths(job: dict) -> List[str]:
@@ -3549,6 +3598,11 @@ def run_convert(args) -> int:
             refs = [ref_location(d, r) for d, r in convert_refs[(s, is_m)]]
             existing = vfs.exists(tgt, include_generated=True)
             if existing is not None:
+                ex_curve = _probe_existing_rmao_curve(vfs, existing)
+                if ex_curve is not None and ex_curve != roughness_curve:
+                    # Tool-generated spec_rmao with a different (or legacy untagged) roughness curve: regenerate!
+                    existing = None
+            if existing is not None:
                 ex_is_metal = _probe_existing_rmao_metal_mode(vfs, existing)
                 if ex_is_metal is not None and ex_is_metal != is_m:
                     # P2-15: existing <stem>_rmao disagrees on metallic vs dielectric mode!
@@ -3619,7 +3673,7 @@ def run_convert(args) -> int:
             use_tga = vfs.has_tga(tgt)
             path = tgt + (".tga" if use_tga else ".png")
             spec_key_to_path[(s, is_m)] = path
-            if vfs.is_already_generated(path, "spec_rmao", is_metal=is_m):
+            if vfs.is_already_generated(path, "spec_rmao", is_metal=is_m, roughness_curve=roughness_curve):
                 skipped_already_generated += 1
                 continue
             entry = {
@@ -3632,7 +3686,7 @@ def run_convert(args) -> int:
             conversions.append(entry)
             jobs.append({
                 "kind": "spec_rmao", "target": path, "desc": src["desc"], "ext": src["ext"],
-                "is_metal": is_m, "use_tga": use_tga, "entry": entry,
+                "is_metal": is_m, "roughness_curve": roughness_curve, "use_tga": use_tga, "entry": entry,
             })
 
         # Intrinsic _white RMAO target(s)
@@ -3640,7 +3694,7 @@ def run_convert(args) -> int:
         if counts["intrinsic_white"] > 0:
             if False in white_modes or not white_has_metal:
                 w_path = WHITE_TARGET_STEM + ".png"
-                if vfs.is_already_generated(w_path, "spec_rmao", is_metal=False):
+                if vfs.is_already_generated(w_path, "spec_rmao", is_metal=False, roughness_curve=roughness_curve):
                     skipped_already_generated += 1
                 else:
                     e = {
@@ -3649,10 +3703,10 @@ def run_convert(args) -> int:
                     }
                     conversions.append(e)
                     jobs.append({"kind": "spec_rmao", "target": w_path, "solid": (255, 255, 255),
-                                 "ext": "", "is_metal": False, "use_tga": False, "entry": e})
+                                 "ext": "", "is_metal": False, "roughness_curve": roughness_curve, "use_tga": False, "entry": e})
             if white_has_metal:
                 wm_path = WHITE_METAL_TARGET_STEM + ".png"
-                if vfs.is_already_generated(wm_path, "spec_rmao", is_metal=True):
+                if vfs.is_already_generated(wm_path, "spec_rmao", is_metal=True, roughness_curve=roughness_curve):
                     skipped_already_generated += 1
                 else:
                     e = {
@@ -3661,7 +3715,7 @@ def run_convert(args) -> int:
                     }
                     conversions.append(e)
                     jobs.append({"kind": "spec_rmao", "target": wm_path, "solid": (255, 255, 255),
-                                 "ext": "", "is_metal": True, "use_tga": False, "entry": e})
+                                 "ext": "", "is_metal": True, "roughness_curve": roughness_curve, "use_tga": False, "entry": e})
 
         # Rune / spectrum decal black-floor & 2px border taper jobs (P2-15: honor protected_leaves!)
         rune_entries = []
@@ -4105,6 +4159,7 @@ def run_convert(args) -> int:
                 }
                 if j["kind"] == "spec_rmao":
                     meta_out["is_metal"] = bool(j.get("is_metal", False))
+                    meta_out["roughness_curve"] = str(res.get("roughness_curve") or j.get("roughness_curve") or roughness_curve)
                 written_outputs[norm_key(j["target"])] = meta_out
         written_mtr_rels = [m["mtr"] for m in written_mtr] + [o["mtr"] for o in written_overrides]
         if written_outputs or written_mtr_rels:
@@ -4175,8 +4230,13 @@ def run_convert(args) -> int:
         "out_root": out_root,
         "dry_run": bool(args.dry_run),
         "math": {
-            "spec_formula": "gain=%s power=%s R_range=[%s,%s]; G=round(clamp(2*lum,0,1)*0.85*255) if metal else 0; B=255"
-                            % _spec_roughness_params(roughness_curve),
+            "spec_formula": (
+                "cal_pbr: s=clamp(1.6*lum,0,1); R=clamp(0.92-0.64*s^0.85,0.28,0.96); "
+                "G=round(clamp(2*lum,0,1)*0.85*255) if metal else 0; B=255"
+                if roughness_curve == "cal_pbr" else
+                "gain=%s power=%s R_range=[%s,%s]; G=round(clamp(2*lum,0,1)*0.85*255) if metal else 0; B=255"
+                % _spec_roughness_params(roughness_curve)
+            ),
             "roughness_curve": roughness_curve,
             "metallic_mode": metallic_mode,
             "glass_default_base_spec": GLASS_DEFAULT_BASE_SPEC,
@@ -4468,7 +4528,7 @@ def _mk_ns(**overrides) -> argparse.Namespace:
     base = dict(
         game_dir=None, base_dir=[], out_dir=None, in_place=False, force=False, materialize_overlay=False,
         emit_mtr=False, all=False, repack_spec=False, repack_glass=False, repack_diffuse_normals=False,
-        metallic_mode="auto", no_metallic=False, metal_ramp=0.3, roughness_curve=DEFAULT_ROUGHNESS_CURVE,
+        metallic_mode="auto", no_metallic=None, metal_ramp=0.3, roughness_curve=DEFAULT_ROUGHNESS_CURVE,
         diffuse_usm_amount=0.15, normal_usm_amount=0.15, normal_depth_scale=1.15, usm_sigma=1.0,
         png_compress_level=3, manifest=None, verify=False, allow_missing=False,
         dry_run=False, jobs=1, loose_mtr_only=False, probe_decode=False,
@@ -4494,12 +4554,13 @@ def run_self_test() -> int:
 
     log("self-test:")
 
-    # -- 1. Direct Spec -> RMAO roughness curves (linear_2x, sq_2x, linear_35x, sq_25x, sq_3x) ----
+    # -- 1. Direct Spec -> RMAO roughness curves (linear_2x, sq_2x, linear_35x, sq_25x, sq_3x, cal_pbr) ----
     def t_math_direct2x_and_contrast():
-        # Black -> R=round(0.98*255)=250, G=0, B=255, A=255 on all curves
+        # Black -> R=round(0.98*255)=250 on legacy curves, round(0.92*255)=235 on cal_pbr
         for curve in SPEC_ROUGHNESS_CURVES:
-            assert spec_to_rmao_scalar(0, 0, 0, False, curve) == (250, 0, 255, 255), (curve, spec_to_rmao_scalar(0, 0, 0, False, curve))
-            assert spec_to_rmao_scalar(0, 0, 0, True, curve) == (250, 0, 255, 255)
+            exp_black_r = 235 if curve == "cal_pbr" else 250
+            assert spec_to_rmao_scalar(0, 0, 0, False, curve) == (exp_black_r, 0, 255, 255), (curve, spec_to_rmao_scalar(0, 0, 0, False, curve))
+            assert spec_to_rmao_scalar(0, 0, 0, True, curve) == (exp_black_r, 0, 255, 255)
         # 50% gray (~128) -> s=1.0 -> R floor (20 for 0.08, 15 for sq_25x 0.06, 13 for sq_3x 0.05), metal G=217
         assert spec_to_rmao_scalar(128, 128, 128, False, "linear_2x") == (20, 0, 255, 255)
         assert spec_to_rmao_scalar(128, 128, 128, True, "linear_2x") == (20, 217, 255, 255)
@@ -4507,6 +4568,13 @@ def run_self_test() -> int:
         assert spec_to_rmao_scalar(255, 255, 255, True, "sq_2x") == (20, 217, 255, 255)
         assert spec_to_rmao_scalar(255, 255, 255, False, "sq_25x") == (15, 0, 255, 255)
         assert spec_to_rmao_scalar(255, 255, 255, False, "sq_3x") == (13, 0, 255, 255)
+        # cal_pbr calibrated pure-PBR checkpoints: floor R=0.28 (71), ceiling at lum=0 R=0.92 (235)
+        assert spec_to_rmao_scalar(0, 0, 0, False, "cal_pbr") == (235, 0, 255, 255)
+        assert spec_to_rmao_scalar(255, 255, 255, False, "cal_pbr") == (71, 0, 255, 255)
+        assert spec_to_rmao_scalar(160, 160, 160, False, "cal_pbr") == (71, 0, 255, 255)
+        assert spec_to_rmao_scalar(51, 51, 51, False, "cal_pbr") == (173, 0, 255, 255)
+        assert spec_to_rmao_scalar(51, 51, 51, True, "cal_pbr") == (173, 87, 255, 255)
+        assert spec_to_rmao_scalar(128, 128, 128, False, "cal_pbr") == (99, 0, 255, 255)
         # Mid UAC spec (51 -> lum=0.20, 2x s=0.40):
         # - linear_2x : R=0.60 (153), metal G=round(0.40*0.85*255)=87
         # - sq_2x     : R=0.36 (92),  metal G=87 (unchanged!)
@@ -4526,7 +4594,7 @@ def run_self_test() -> int:
         g_pure = spec_to_rmao_scalar(0, 100, 0, False)
         b_pure = spec_to_rmao_scalar(0, 0, 100, False)
         assert g_pure[0] < r_pure[0] < b_pure[0], (r_pure, g_pure, b_pure)
-        # Vector matches scalar across random+gray colors x both metallic modes x all 4 curves
+        # Vector matches scalar across random+gray colors x both metallic modes x all curves
         rng = np.random.default_rng(1234)
         grays = np.repeat(np.arange(256, dtype=np.uint8)[:, None], 3, axis=1)
         rnd = rng.integers(0, 256, size=(500, 3), dtype=np.uint8)
@@ -4539,8 +4607,10 @@ def run_self_test() -> int:
                     assert tuple(int(x) for x in v[k]) == s, (curve, px[k], is_m, v[k], s)
         # Within-texture contrast on typical UAC panel range (spec 0.03..0.32)
         uac_ramp = np.repeat(np.linspace(8, 82, 100).round().astype(np.uint8)[:, None], 3, axis=1)[None]
-        uac_r = spec_to_rmao(uac_ramp, is_metal=True)[0, :, 0] / 255.0
-        assert (uac_r.max() - uac_r.min()) > 0.70 and uac_r.min() < 0.20, (uac_r.min(), uac_r.max())
+        uac_r_sq = spec_to_rmao(uac_ramp, is_metal=True, roughness_curve="sq_2x")[0, :, 0] / 255.0
+        assert (uac_r_sq.max() - uac_r_sq.min()) > 0.70 and uac_r_sq.min() < 0.20, (uac_r_sq.min(), uac_r_sq.max())
+        uac_r_cal = spec_to_rmao(uac_ramp, is_metal=False, roughness_curve="cal_pbr")[0, :, 0] / 255.0
+        assert 0.28 <= uac_r_cal.min() <= 0.60 and 0.80 <= uac_r_cal.max() <= 0.92, (uac_r_cal.min(), uac_r_cal.max())
 
     # -- 2. Def D metallic + strict Character/Monster/Fist/Organic dielectric + split ----
     def t_def_d_metallic_and_stem_split():
@@ -5330,9 +5400,10 @@ def run_self_test() -> int:
         ap = build_arg_parser()
         ns0 = ap.parse_args([])
         assert _active_repack_modes(ns0) == (True, False, False)
-        assert _effective_metallic_mode(ns0) == "auto"
+        assert _effective_metallic_mode(ns0) == "none"
         assert _effective_metallic_mode(ap.parse_args(["--no-metallic"])) == "none"
         assert _effective_metallic_mode(ap.parse_args(["--with-metallic"])) == "auto"
+        assert _effective_metallic_mode(ap.parse_args(["--metallic-mode", "auto"])) == "auto"
         assert _active_repack_modes(ap.parse_args(["--all"])) == (True, True, True)
         assert _active_repack_modes(ap.parse_args(["--repack-glass"])) == (False, True, False)
         assert ap.parse_args(["--workers", "8"]).jobs == 8
@@ -5341,6 +5412,36 @@ def run_self_test() -> int:
         assert ns0.roughness_curve == DEFAULT_ROUGHNESS_CURVE
         for curve in SPEC_ROUGHNESS_CURVES:
             assert ap.parse_args(["--roughness-curve", curve]).roughness_curve == curve
+
+    def t_curve_change_idempotency():
+        with tempfile.TemporaryDirectory() as td:
+            base = os.path.join(td, "base")
+            os.makedirs(os.path.join(base, "textures", "test"), exist_ok=True)
+            os.makedirs(os.path.join(base, "materials"), exist_ok=True)
+            spec = np.full((8, 8, 4), (100, 100, 100, 255), np.uint8)
+            Image.fromarray(spec, "RGBA").save(os.path.join(base, "textures", "test", "wall_s.png"))
+            with open(os.path.join(base, "materials", "test.mtr"), "w") as fh:
+                fh.write("textures/test/wall\n{\n\tspecularmap textures/test/wall_s.png\n}\n")
+            ns1 = _mk_ns(game_dir=base, in_place=True, emit_mtr=False, metallic_mode="none", roughness_curve="sq_25x")
+            old, sys.stdout = sys.stdout, io.StringIO()
+            try:
+                assert run_convert(ns1) == 0
+            finally:
+                sys.stdout = old
+            p_rmao = os.path.join(base, "textures", "test", "wall_rmao.png")
+            r_sq25 = int(np.asarray(Image.open(p_rmao))[0, 0, 0])
+            # Re-running with cal_pbr over an existing sq_25x tree MUST regenerate instead of skipping
+            ns2 = _mk_ns(game_dir=base, in_place=True, emit_mtr=False, metallic_mode="none", roughness_curve="cal_pbr")
+            old, sys.stdout = sys.stdout, io.StringIO()
+            try:
+                assert run_convert(ns2) == 0
+            finally:
+                sys.stdout = old
+            r_cal = int(np.asarray(Image.open(p_rmao))[0, 0, 0])
+            assert r_cal != r_sq25 and r_cal == spec_to_rmao_scalar(100, 100, 100, is_metal=False, roughness_curve="cal_pbr")[0], (r_sq25, r_cal)
+            vfs_chk = VFS([base])
+            assert vfs_chk.is_already_generated("textures/test/wall_rmao.png", "spec_rmao", is_metal=False, roughness_curve="cal_pbr")
+            assert not vfs_chk.is_already_generated("textures/test/wall_rmao.png", "spec_rmao", is_metal=False, roughness_curve="sq_25x")
 
     def t_dxt1():
         red, blue = _enc565(255, 0, 0), _enc565(0, 0, 255)
@@ -5601,6 +5702,7 @@ def run_self_test() -> int:
     check("P2-15 regressions (webs/urine sheen, makealpha leaf protection, #__0200 priority, reuse check, warn, shadow audit)",
           t_p2_15_regressions)
     check("CLI flags (--all, --repack-*, --workers/--jobs, --no-metallic, --force)", t_cli_flags)
+    check("Curve-change idempotency (sq_25x -> cal_pbr regenerates instead of skipping)", t_curve_change_idempotency)
     check("DXT1 decode (4-colour, 3-colour + punch-through, crop 6x5)", t_dxt1)
     check("DXT5 decode (8- and 6-step alpha, forced 4-colour)", t_dxt5)
     check("YCoCg-DXT5 ConvertYCoCgToRGB (500 random texels + bimage path)", t_ycocg)
@@ -5652,15 +5754,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
     # Metallic & roughness curve control
     metal_grp = ap.add_mutually_exclusive_group()
-    metal_grp.add_argument("--no-metallic", dest="no_metallic", action="store_true", default=False,
-                           help="force G = 0 dielectric everywhere (overrides Def D metallic classification)")
+    metal_grp.add_argument("--no-metallic", dest="no_metallic", action="store_true", default=None,
+                           help="force G = 0 dielectric everywhere (default)")
     metal_grp.add_argument("--with-metallic", dest="no_metallic", action="store_false", default=argparse.SUPPRESS,
-                           help="enable Def D metallic classification + strict char/monster dielectric override (default)")
-    ap.add_argument("--metallic-mode", choices=("auto", "none"), default="auto",
-                    help="metallic classification mode: auto (Def D + char/monster override) or none")
+                           help="enable Def D metallic classification + strict char/monster dielectric override")
+    ap.add_argument("--metallic-mode", choices=("auto", "none"), default="none",
+                    help="metallic classification mode: none (pure dielectric PBR, default) or auto (Def D + char/monster override)")
     ap.add_argument("--roughness-curve", choices=SPEC_ROUGHNESS_CURVES, default=DEFAULT_ROUGHNESS_CURVE,
-                    help="specular luminance -> RMAO.r roughness preset (default sq_2x): "
-                         "linear_2x=(1-2s), sq_2x=(1-2s)^2, linear_35x=(1-3.5s), sq_25x=(1-2.5s)^2, sq_3x=(1-3s)^2")
+                    help="specular luminance -> RMAO.r roughness preset (default cal_pbr): "
+                         "linear_2x=(1-2s), sq_2x=(1-2s)^2, linear_35x=(1-3.5s), sq_25x=(1-2.5s)^2, sq_3x=(1-3s)^2, "
+                         "cal_pbr=clamp(0.92-0.64*(1.6*lum)^0.85,0.28,0.96)")
     ap.add_argument("--metal-ramp", type=float, default=0.3,
                     help="deprecated compatibility flag (ignored by direct 2x spec->RMAO formula)")
 

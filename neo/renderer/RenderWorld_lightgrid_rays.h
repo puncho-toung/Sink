@@ -31,6 +31,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #define __RENDERWORLD_LIGHTGRID_RAYS_H__
 
 class idRenderWorldLocal;
+struct lightGridCosineTable_t;
 
 // what the shade pass puts in a face texel
 enum rayBakeShade_t
@@ -94,13 +95,27 @@ bool	R_RayBakeAvailable( bool printWhy );
 // attributes and the texture table, with the materials' and lights' registers at view's time and global parms ( the
 // primary view's, as a capture takes them ). Prints the counts ( always ) and the sizes and times ( printInfo ). False if
 // nothing could be built ( printed )
-bool	R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, bool printInfo, const rayBakeLightFilter_t* filter = NULL, bool drawFilters = true, bool drawSky = true, bool blockClosedPortals = true, int worldBackMode = 1 );
+bool	R_RayBakeBuildScene( idRenderWorldLocal* world, const renderView_t& view, bool printInfo, const rayBakeLightFilter_t* filter = NULL, bool drawFilters = true, bool drawSky = true, bool blockClosedPortals = true, int worldBackMode = 1, bool preloadAllLightImages = false );
+
+// Fast light-filter update on an already-built scene (reuses geometry, BLAS, TLAS, materials, and texture table).
+// Returns false if a referenced light image is missing from the table (caller falls back to R_RayBakeBuildScene).
+bool	R_RayBakeSetLightFilter( idRenderWorldLocal* world, const renderView_t& view, const rayBakeLightFilter_t* filter );
 
 // part D, bite 9: before a later bounce's trace: the previous bounce's atlas of every area the bake wrote ( prevAtlases[a],
 // the bake's RGB16F atlas; an RGBA16F copy is made of each ) or, with useBC6H, the BC6H atlases the reload made, as a capture
 // reads them; each area's grid parameters; and every surface's area by the ambient pass's rule ( the surface bounds' centre,
 // the first valid grid as fallback ). False on an error ( printed )
-bool	R_RayBakeBounceSetup( idRenderWorldLocal* world, const idList<idList<halfFloat_t>, TAG_RENDER>& prevAtlases, bool useBC6H );
+bool	R_RayBakeBounceSetup( idRenderWorldLocal* world, const idList<idList<halfFloat_t>, TAG_RENDER>& prevAtlases, bool useBC6H, bool quiet = false );
+
+// GPU cosine-sum tile projection setup: uploads sorted cosine table & 256 octahedral tile directions once per bake.
+bool	R_RayBakeSetupCosineProject( const lightGridCosineTable_t* table, int faceSize, const idVec3* tileDirs );
+
+// GPU bounce-0 store allocation (grow-only, freed in R_RayBakeRelease): holds numProbes * LIGHTGRID_BOUNCE0_FLOATS floats in VRAM.
+bool	R_RayBakeAllocGpuBounce0( int numProbes );
+
+// Traces numProbes probes in adaptive TDR-safe multi-batch chunks and projects directly to 16x16 RGB16F octahedral tiles on GPU.
+// outTiles must hold numProbes * LIGHTGRID_IRRADIANCE_SIZE * LIGHTGRID_IRRADIANCE_SIZE * 3 half-floats.
+bool	R_RayBakeTraceTiles( const idVec3* origins, int numProbes, const rayBakeTraceParms_t& parms, int bounce0Mode, int bounce0Base, float dirGain, halfFloat_t* outTiles, int* nonFinite, rayBakeTimes_t* times, int* testBatches, int testBounce1Based, void ( *progressFn )( int doneDelta, void* user ), void* progressUser );
 
 // part D, bite 9: the bounce-0 store, numFloats floats ( probes x LIGHTGRID_BOUNCE0_FLOATS ), owned by the ray source and
 // freed by R_RayBakeRelease ( R_BakeEnd, any way out ). NULL if it cannot be had

@@ -604,6 +604,7 @@ BloomPass::BloomPass( nvrhi::IDevice* device, CommonRenderPasses* commonPasses )
 	, m_GateFrame( NULL )
 	, m_GateMask( NULL )
 	, m_GateExposure( NULL )
+	, m_GateDepth( NULL )
 	, m_GatedExposure( NULL )
 	, m_GatedDepthExposure( NULL )
 	, m_GatedDepthImage( NULL )
@@ -757,6 +758,7 @@ void BloomPass::ReleaseChain()
 	m_GateFrame = NULL;
 	m_GateMask = NULL;
 	m_GateExposure = NULL;
+	m_GateDepth = NULL;
 	m_GatedSet = nullptr;
 	m_GatedExposure = NULL;
 	m_GatedDepthSet = nullptr;
@@ -1306,8 +1308,9 @@ struct BloomGateConstants
 	idVec4	slotGain;		// WP-J27: each style slot's strength
 	idVec4	slotBoost;		// WP-J27: each slot's hot boost in stops ( 0: none )
 	int		glowRect[4];	// Wave 5B (M7): inclusive view-relative [x1, y1, x2, y2] of emitting stages
+	idVec4	weaponDepth;	// F4: x weapon depth bound (BLOOM_WEAPON_DEPTH_BOUND), y sign (BLOOM_WEAPON_DEPTH_SIGN; 0 = depth unavailable), zw unused
 };
-compile_time_assert( sizeof( BloomGateConstants ) == 96 );
+compile_time_assert( sizeof( BloomGateConstants ) == 112 );
 
 // the share pass's push constants ( bloom_share.cs.hlsl's BloomShareConstants )
 struct BloomShareConstants
@@ -1387,6 +1390,7 @@ bool BloomPass::GateInit()
 		nvrhi::BindingLayoutItem::Texture_SRV( 0 ),
 		nvrhi::BindingLayoutItem::Texture_SRV( 1 ),
 		nvrhi::BindingLayoutItem::TypedBuffer_SRV( 2 ),		// WP-J27: the exposure, for the hot boost
+		nvrhi::BindingLayoutItem::Texture_SRV( 3 ),			// F4: scene depth (Hi-Z mip 0) for weapon non-dilation
 		nvrhi::BindingLayoutItem::Texture_UAV( 0 ),
 		nvrhi::BindingLayoutItem::Texture_UAV( 1 ),
 		nvrhi::BindingLayoutItem::Texture_UAV( 2 )			// WP-J27: the blocks' slot sums
@@ -1495,7 +1499,12 @@ bool BloomPass::GateCheckSets( nvrhi::ITexture* sourceTexture, nvrhi::IBuffer* e
 			return false;
 		}
 	}
-	if( !m_GateSet || m_GateFrame != sourceTexture || m_GateMask != mask || m_GateExposure != exposureBuffer )
+	nvrhi::ITexture* gateDepth = ( depthTexture != NULL ) ? depthTexture : commonRenderPasses->m_BlackTexture.Get();
+	if( gateDepth == NULL )
+	{
+		return false;
+	}
+	if( !m_GateSet || m_GateFrame != sourceTexture || m_GateMask != mask || m_GateExposure != exposureBuffer || m_GateDepth != gateDepth )
 	{
 		nvrhi::BindingSetDesc setDesc;
 		setDesc.bindings =
@@ -1504,6 +1513,7 @@ bool BloomPass::GateCheckSets( nvrhi::ITexture* sourceTexture, nvrhi::IBuffer* e
 			nvrhi::BindingSetItem::Texture_SRV( 0, sourceTexture ),
 			nvrhi::BindingSetItem::Texture_SRV( 1, mask ),
 			nvrhi::BindingSetItem::TypedBuffer_SRV( 2, exposureBuffer ),
+			nvrhi::BindingSetItem::Texture_SRV( 3, gateDepth ),
 			nvrhi::BindingSetItem::Texture_UAV( 0, m_Gated ),
 			nvrhi::BindingSetItem::Texture_UAV( 1, m_GateFlags ),
 			nvrhi::BindingSetItem::Texture_UAV( 2, m_StyleSums )
@@ -1512,6 +1522,7 @@ bool BloomPass::GateCheckSets( nvrhi::ITexture* sourceTexture, nvrhi::IBuffer* e
 		m_GateFrame = m_GateSet ? sourceTexture : NULL;
 		m_GateMask = m_GateSet ? mask : NULL;
 		m_GateExposure = m_GateSet ? exposureBuffer : NULL;
+		m_GateDepth = m_GateSet ? gateDepth : NULL;
 		if( !m_GateSet )
 		{
 			return false;
@@ -2545,7 +2556,7 @@ const BloomMix* BloomPass::Render( nvrhi::ICommandList* commandList, const viewD
 	// decision, wherever the tail or the weapon may want it, so the gate's depth set can be made ( review R1-3 )
 	const bool wantTailDistance = r_bloomTailDistance.GetBool() && n >= 2;
 	nvrhi::ITexture* depthTexture = NULL;
-	if( ( wantTailDistance || r_bloomViewWeapon.GetInteger() != 1 ) && R_UseHiZ() )
+	if( ( wantTailDistance || r_bloomViewWeapon.GetInteger() != 1 || source == 1 ) && R_UseHiZ() )
 	{
 		// TRACK J ( WP-J32 ): after a scaled view's shrink, the shrink's window-size depth ( level 0 one render pixel a pixel )
 		depthTexture = backEnd.ssBloomView ? backEnd.ssBloomDepth : ( globalImages->hierarchicalZbufferImage != NULL ) ? globalImages->hierarchicalZbufferImage->GetTextureHandle().Get() : NULL;
@@ -2843,6 +2854,10 @@ const BloomMix* BloomPass::Render( nvrhi::ICommandList* commandList, const viewD
 		{
 			boostWritten |= ( gateConstants.slotBoost[i] > 0.0f );
 		}
+		gateConstants.weaponDepth.Set(
+			( depthTexture != NULL ) ? BLOOM_WEAPON_DEPTH_BOUND : 1.0f,
+			( depthTexture != NULL ) ? BLOOM_WEAPON_DEPTH_SIGN : 0.0f,
+			0.0f, 0.0f );
 		nvrhi::ComputeState gateState;
 		gateState.pipeline = ( slotsInView > 0 ) ? m_GateStylesPipeline : m_GatePipeline;		// WP-J27
 		gateState.bindings = { m_GateSet };

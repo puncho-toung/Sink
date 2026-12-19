@@ -38,13 +38,15 @@ struct BloomGateConstants
 	float4	expo;		// x the exposure scale exp2( r_exposure + the main view's offset ), y the fallback adapted luminance ( 0.5, WP-J1; the first pass's E ); z 1 = expo.y holds constant adapted luminance; w 0
 	float4	slotGain;	// each slot's strength
 	float4	slotBoost;	// each slot's boost in stops ( 0: none )
-	int4	glowRect;	// Wave 5B (M7): inclusive view-relative [x1, y1, x2, y2] of emitting stages
+	int4	glowRect;		// Wave 5B (M7): inclusive view-relative [x1, y1, x2, y2] of emitting stages
+	float4	weaponDepth;	// F4: x weapon depth bound, y sign (0 = depth unavailable), zw unused
 };
 VK_PUSH_CONSTANT ConstantBuffer<BloomGateConstants> g_Gate : register( b0 );
 
 Texture2D t_Frame : register( t0 );
 Texture2D t_Mask : register( t1 );
 Buffer<uint> t_Exposure : register( t2 );
+Texture2D<float> t_Depth : register( t3 );
 VK_IMAGE_FORMAT( "rgba16f" ) RWTexture2D<float4> u_Gated : register( u0 );
 VK_IMAGE_FORMAT( "r32ui" ) RWTexture2D<uint> u_Flags : register( u1 );
 VK_IMAGE_FORMAT( "rgba32f" ) RWTexture2D<float4> u_Share : register( u2 );
@@ -259,23 +261,40 @@ void main( uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID )
 	uint slot = 0u;
 	if( inside )
 	{
+		bool isWeapon = false;
+		if( g_Gate.weaponDepth.y != 0.0 )
+		{
+			const float devZ = t_Depth.Load( int3( g_Gate.rect.xy + p, 0 ) );
+			isWeapon = ( devZ * g_Gate.weaponDepth.y > g_Gate.weaponDepth.x );
+		}
 		float wide = 0.0;
-		[unroll]
-		for( int wy = -1; wy <= 1; wy++ )
+		if( isWeapon )
+		{
+			// F4: do not dilate 3x3 world emitter masks onto weapon silhouette pixels; keep only the pixel's own mask
+			wide = s_Mask[own.y + 6][own.x + 6];
+#if STYLES
+			slot = s_Slot[own.y + 1][own.x + 1];
+#endif
+		}
+		else
 		{
 			[unroll]
-			for( int wx = -1; wx <= 1; wx++ )
+			for( int wy = -1; wy <= 1; wy++ )
 			{
-				const float mv = s_Mask[own.y + 6 + wy][own.x + 6 + wx];
-#if STYLES
-				if( mv > wide )
+				[unroll]
+				for( int wx = -1; wx <= 1; wx++ )
 				{
-					wide = mv;
-					slot = s_Slot[own.y + 1 + wy][own.x + 1 + wx];
-				}
+					const float mv = s_Mask[own.y + 6 + wy][own.x + 6 + wx];
+#if STYLES
+					if( mv > wide )
+					{
+						wide = mv;
+						slot = s_Slot[own.y + 1 + wy][own.x + 1 + wx];
+					}
 #else
-				wide = max( wide, mv );
+					wide = max( wide, mv );
 #endif
+				}
 			}
 		}
 		if( wide > 0.0 )

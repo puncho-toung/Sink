@@ -138,6 +138,9 @@ struct DeviceCreationParameters
 	// Per-sample MSAA shading ( SV_SampleIndex )
 	bool sampleRateShading = false;
 
+	// Hardware depthBiasClamp support (always true on D3D12; queried/enabled on Vulkan)
+	bool depthBiasClamp = false;
+
 	// ---- TRACK J ( WP-J17 ): the MSAA sample counts the device makes for every format of the main view's multisampled
 	// targets ( colour RGBA16F, depth D32S8 or D24S8, glow mask RG16F ) as render target and shader resource: bit N for N
 	// samples ( 1 always ). Queried during device init ( Vulkan's image format properties, D3D12's quality levels ) ----
@@ -146,6 +149,9 @@ struct DeviceCreationParameters
 
 	// WP-RTSSR (R1-18): Vulkan non-UPDATE_AFTER_BIND sampled image limit (min of per-stage and per-set limits; 0 = unknown)
 	uint32_t maxNonUabSampledImages = 0;
+
+	// Largest device-local GPU memory heap in MiB (diagnostics / fallback for bake batch sizing; 0 = unknown)
+	uint64_t deviceLocalMemoryMB = 0;
 };
 
 struct DefaultMessageCallback : public nvrhi::IMessageCallback
@@ -257,6 +263,12 @@ public:
 	uint32_t GetMaxPushConstantSize() const
 	{
 		return m_DeviceParams.maxPushConstantSize;
+	}
+
+	// Live available GPU memory in MiB (VK_EXT_memory_budget / DXGI QueryVideoMemoryInfo); -1 if unavailable, >= 0 (including 0 when exhausted)
+	virtual int64_t QueryAvailableDeviceMemoryMB() const
+	{
+		return -1;
 	}
 
 	// F3 ( D51 ): wave intrinsics in a pixel shader ( shader model 6.0 wave operations; Vulkan subgroup operations )

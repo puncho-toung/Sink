@@ -2394,7 +2394,7 @@ static void R_LightGridRayCensusPrint( const char* label, const rayCensus_t& c, 
 }
 
 // part F: a test-only switch ( never archived, 0 = off ): the abort's proof in a later bounce
-static idCVar r_bakeRayTestFail( "r_bakeRayTestFail", "0", CVAR_RENDERER | CVAR_INTEGER, "test only ( WP-J33 ): a ray bake's trace fails on this bounce ( 1 = the first ) at its second batch, to prove the abort releases everything; 0 = off" );
+idCVar r_bakeRayTestFail( "r_bakeRayTestFail", "0", CVAR_RENDERER | CVAR_INTEGER, "test only ( WP-J33 ): a ray bake's trace fails on this bounce ( 1 = the first ) at its second batch, to prove the abort releases everything; 0 = off" );
 
 // part D: what a bounce of an area needs besides the trace's parameters
 struct rayAreaBounce_t
@@ -3235,6 +3235,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	bool raySeeWorldBackFaces = false;	// review stage 2: the rays pass a world surface's back face ( before ); default: black as the capture
 	bool rayWorldBackAll = false;		// review stage 2: a world back face is black in the probe's own area too ( the first form )
 	bool rayNearZero = false;		// part G: the rays start at the probe ( before part G ); default: at the capture's near plane
+	bool rayCpuProject = false;		// diagnostic A/B switch: force legacy CPU cosine-sum face readback & jobs
 	// ---- END TRACK J ----
 
 	bool helpRequested = false;
@@ -3454,6 +3455,10 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		{
 			rayValid = true;
 		}
+		else if( option.Icmp( "rayCpuProject" ) == 0 )
+		{
+			rayCpuProject = true;
+		}
 		else if( option.IcmpPrefix( "rayBatch" ) == 0 )
 		{
 			option = option.Right( option.Length() - 8 );
@@ -3519,7 +3524,8 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		idLib::Printf( " rayWorldBackAll : a world back face is black in the probe's own area too\n" );
 		idLib::Printf( " rayNearZero : a bake's rays start at the probe; by default they start where the capture's near plane is ( r_znear along the face's axis; rayCompare and rayInfo keep their own start )\n" );
 		idLib::Printf( " rayValid : a probe whose rays hit back faces more than a quarter of the time ( inside a prop or a wall ) is marked invalid; the census is printed either way\n" );
-		idLib::Printf( " rayBatch[num] : at most num probes a GPU batch ( default: as many as fit, up to 32 )\n" );
+		idLib::Printf( " rayCpuProject : force legacy CPU cosine-sum face readback and worker jobs instead of GPU cosine-sum tile projection\n" );
+		idLib::Printf( " rayBatch[num] : at most num probes a GPU batch ( default: as many as fit, up to 128 )\n" );
 		idLib::Printf( " rayLight[num] : the light filter: only the world's light def num ( repeatable ), the lights alone ( no unlit stage, additive surface or fog colour adds ); blend and fog lights always\n" );
 		idLib::Printf( " capture : the faces by six engine renders a probe ( explicit opt-in when Vulkan ray queries are available; fallback otherwise )\n" );
 		idLib::Printf( " noLightSets : with rays, every light in the base bake as before; by default the light sets ( lights that change: bounce_set, d3xp/Light.cpp ) are left out of it and baked apart, each alone at its reference strength, into area<N>_sets.bin ( WP-J29 )\n" );
@@ -3619,6 +3625,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	}
 	bakeSwitches += va( " lightSets %i", setBake.sets.Num() );		// TRACK J ( WP-J29 )
 	bakeSwitches += va( " lightSetWindow %.3f", lightSetWindow );	// WP-R2 ( Wave 1B )
+	bakeSwitches += va( " rayCpuProject %i", rayCpuProject ? 1 : 0 );
 	extern void R_BakePrintSettings( const char* bakeName, const renderView_t& view, const char* switches );
 	R_BakePrintSettings( "bakeLightGrids", tr.primaryView->renderView, bakeSwitches.c_str() );
 	// ---- END TRACK J ----
@@ -3823,38 +3830,33 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	int totalProcessedAreas = 0;
 	int totalProcessedProbes = 0;
 	int	totalStart = Sys_Milliseconds();
+	const bool useRayGpuTiles = useRays && !rayInfo && rayCompare == 0 && !useHarmonics && !exactSh && !rayCpuProject;
 
-	// estimate time for bake so the user can quit and adjust parameters if needed
-	for( int bounce = 0; bounce < bounces; bounce++ )
+	// Carbon Minor 5: run SetupLightGrid once per area (not bounces times); print once when useRayGpuTiles skips per-bounce SetupLightGrid
+	for( int a = 0; a < tr.primaryWorld->NumAreas(); a++ )
 	{
-		for( int a = 0; a < tr.primaryWorld->NumAreas(); a++ )
+		portalArea_t* area = &tr.primaryWorld->portalAreas[a];
+
+		area->lightGrid.SetupLightGrid( area->globalBounds, tr.primaryWorld->mapName, tr.primaryWorld, areaGridSizes[a], a, tr.primaryWorld->NumAreas(), areaGridLimits[a], useRayGpuTiles );
+
+		//puncho - light-grid hints (P2 review): with r_lightGridAtlasEdgeRule on SetupLightGrid has already coarsened
+		// the grid to fit, so only the rule's off position reaches this; drop the points so the file stores no
+		// unbaked probes for the area, and the loaders skip its oversized bounds
+		if( LightGridAtlasTooLarge( area->lightGrid.lightGridBounds, LIGHTGRID_IRRADIANCE_SIZE ) )
 		{
-			portalArea_t* area = &tr.primaryWorld->portalAreas[a];
-
-			area->lightGrid.SetupLightGrid( area->globalBounds, tr.primaryWorld->mapName, tr.primaryWorld, areaGridSizes[a], a, tr.primaryWorld->NumAreas(), areaGridLimits[a], false );
-
-			//puncho - light-grid hints (P2 review): with r_lightGridAtlasEdgeRule on SetupLightGrid has already coarsened
-			// the grid to fit, so only the rule's off position reaches this; drop the points so the file stores no
-			// unbaked probes for the area, and the loaders skip its oversized bounds
-			if( LightGridAtlasTooLarge( area->lightGrid.lightGridBounds, LIGHTGRID_IRRADIANCE_SIZE ) )
-			{
-				idLib::Warning( "light grid area %i refused: atlas exceeds %i (lg_refused 1)", a, MAX_LIGHTGRID_ATLAS_EDGE );
-				area->lightGrid.lightGridPoints.Clear();
-				continue;
-			}
-
-			int numGridPoints = area->lightGrid.CountValidGridPoints();
-			if( numGridPoints == 0 )
-			{
-				continue;
-			}
-
-			if( bounce == 0 )
-			{
-				totalProcessedAreas++;
-				totalProcessedProbes += numGridPoints;
-			}
+			idLib::Warning( "light grid area %i refused: atlas exceeds %i (lg_refused 1)", a, MAX_LIGHTGRID_ATLAS_EDGE );
+			area->lightGrid.lightGridPoints.Clear();
+			continue;
 		}
+
+		int numGridPoints = area->lightGrid.CountValidGridPoints();
+		if( numGridPoints == 0 )
+		{
+			continue;
+		}
+
+		totalProcessedAreas++;
+		totalProcessedProbes += numGridPoints;
 	}
 
 	stageTime = R_BakeStage( bake, BAKE_STAGE_SETUP, stageTime );	//puncho - concurrency TB0
@@ -3887,7 +3889,8 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			filter.lightsOnly = false;
 			filter.quiet = true;
 		}
-		if( !R_RayBakeBuildScene( tr.primaryWorld, primary.renderView, rayInfo || rayCompare > 0, ( rayLights.Num() > 0 || setBake.sets.Num() > 0 ) ? &filter : NULL, !rayNoFilter, !rayNoSky, !raySeeClosedPortals, raySeeWorldBackFaces ? 0 : rayWorldBackAll ? 2 : 1 ) )
+		const bool preloadAllLightImages = ( setBake.sets.Num() > 0 );
+		if( !R_RayBakeBuildScene( tr.primaryWorld, primary.renderView, rayInfo || rayCompare > 0, ( rayLights.Num() > 0 || setBake.sets.Num() > 0 ) ? &filter : NULL, !rayNoFilter, !rayNoSky, !raySeeClosedPortals, raySeeWorldBackFaces ? 0 : rayWorldBackAll ? 2 : 1, preloadAllLightImages ) )
 		{
 			R_BakeEnd( true );		// releases whatever the scene made
 			return;
@@ -3928,7 +3931,133 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			areaStoreFirst[a] = -1;
 			areaStoreCount[a] = 0;
 		}
-		if( bounces > 1 && !rayNoShortcut && totalProcessedProbes > 0 )
+		if( useRayGpuTiles )
+		{
+			// Carbon Minor 5: global back-face census once across all areas before GPU bounce-0 allocation
+			const uint64 censusStart = Sys_Microseconds();
+			idList<idVec3, TAG_RENDER> censusOrigins;
+			idList<int, TAG_RENDER> censusAreas;
+			idList<int, TAG_RENDER> censusIndexes;
+			censusOrigins.Resize( Max( 1, totalProcessedProbes ) );
+			censusAreas.Resize( Max( 1, totalProcessedProbes ) );
+			censusIndexes.Resize( Max( 1, totalProcessedProbes ) );
+			for( int a = 0; a < tr.primaryWorld->NumAreas(); a++ )
+			{
+				const LightGrid& lg = tr.primaryWorld->portalAreas[a].lightGrid;
+				if( lg.lightGridPoints.Num() == 0 )
+				{
+					continue;
+				}
+				const int gs0 = 1;
+				const int gs1 = lg.lightGridBounds[0];
+				const int gs2 = lg.lightGridBounds[0] * lg.lightGridBounds[1];
+				for( int i = 0; i < lg.lightGridBounds[0]; i++ )
+				{
+					for( int j = 0; j < lg.lightGridBounds[1]; j++ )
+					{
+						for( int k = 0; k < lg.lightGridBounds[2]; k++ )
+						{
+							const int index = i * gs0 + j * gs1 + k * gs2;
+							if( lg.lightGridPoints[index].valid )
+							{
+								censusOrigins.Append( lg.lightGridPoints[index].origin );
+								censusAreas.Append( a );
+								censusIndexes.Append( index );
+							}
+						}
+					}
+				}
+			}
+			if( censusOrigins.Num() > 0 )
+			{
+				idList<int, TAG_RENDER> back, hits;
+				back.SetNum( censusOrigins.Num() );
+				hits.SetNum( censusOrigins.Num() );
+				if( !R_RayBakeCensus( censusOrigins.Ptr(), censusOrigins.Num(), back.Ptr(), hits.Ptr(), NULL, NULL ) )
+				{
+					common->Error( "bakeLightGrids rays: the census failed" );
+				}
+				int curArea = -1;
+				int overInArea = 0;
+				for( int p = 0; p < censusOrigins.Num(); p++ )
+				{
+					const int a = censusAreas[p];
+					if( a != curArea )
+					{
+						if( overInArea > 16 )
+						{
+							common->Printf( "rays: census area %i: %i more probes over a quarter\n", curArea, overInArea - 16 );
+						}
+						curArea = a;
+						overInArea = 0;
+					}
+					R_LightGridRayCensusAdd( census, back[p] );
+					if( back[p] / ( float )RAYBAKE_CENSUS_RAYS <= RAYBAKE_BACK_FACE_SHARE )
+					{
+						continue;
+					}
+					if( overInArea++ < 16 )
+					{
+						const idVec3& o = censusOrigins[p];
+						common->Printf( "rays: census area %i: probe %i at ( %.1f %.1f %.1f ): %.1f %% of its rays on back faces, %.1f %% hit%s\n", a, censusIndexes[p], o.x, o.y, o.z,
+										100.0f * back[p] / RAYBAKE_CENSUS_RAYS, 100.0f * hits[p] / RAYBAKE_CENSUS_RAYS, rayValid ? ": marked invalid" : "" );
+					}
+					if( rayValid )
+					{
+						tr.primaryWorld->portalAreas[a].lightGrid.lightGridPoints[censusIndexes[p]].valid = 0;
+						rayInvalid[a].Append( censusIndexes[p] );
+						census.marked++;
+					}
+				}
+				if( overInArea > 16 )
+				{
+					common->Printf( "rays: census area %i: %i more probes over a quarter\n", curArea, overInArea - 16 );
+				}
+				if( rayValid && census.marked > 0 )
+				{
+					totalProcessedAreas = 0;
+					totalProcessedProbes = 0;
+					for( int a = 0; a < tr.primaryWorld->NumAreas(); a++ )
+					{
+						const int validCount = tr.primaryWorld->portalAreas[a].lightGrid.CountValidGridPoints();
+						if( validCount > 0 )
+						{
+							totalProcessedAreas++;
+							totalProcessedProbes += validCount;
+						}
+					}
+				}
+			}
+			census.ms += ( Sys_Microseconds() - censusStart ) * 0.001;
+			stageTime = R_BakeStage( bake, BAKE_STAGE_BACKEND, stageTime );
+
+			idVec3 tileDirs[LIGHTGRID_IRRADIANCE_SIZE * LIGHTGRID_IRRADIANCE_SIZE];
+			for( int y = 0; y < LIGHTGRID_IRRADIANCE_SIZE; y++ )
+			{
+				for( int x = 0; x < LIGHTGRID_IRRADIANCE_SIZE; x++ )
+				{
+					const idVec2 octCoord = NormalizedOctCoord( x, y, LIGHTGRID_IRRADIANCE_SIZE );
+					tileDirs[y * LIGHTGRID_IRRADIANCE_SIZE + x].FromOctahedral( octCoord );
+				}
+			}
+			if( !R_RayBakeSetupCosineProject( bake->cosineTable, rayFace, tileDirs ) )
+			{
+				R_BakeEnd( true );
+				return;
+			}
+			if( bounces > 1 && !rayNoShortcut && totalProcessedProbes > 0 )
+			{
+				if( !R_RayBakeAllocGpuBounce0( totalProcessedProbes ) )
+				{
+					R_BakeEnd( true );
+					return;
+				}
+				common->Printf( "rays: GPU bounce-0 store: %i probes x %i floats = %.1f MB\n", totalProcessedProbes, LIGHTGRID_BOUNCE0_FLOATS,
+								totalProcessedProbes * ( double )LIGHTGRID_BOUNCE0_FLOATS * sizeof( float ) / ( 1024.0 * 1024.0 ) );
+			}
+			stageTime = R_BakeStage( bake, BAKE_STAGE_SETUP, stageTime );
+		}
+		else if( bounces > 1 && !rayNoShortcut && totalProcessedProbes > 0 )
 		{
 			bounce0Store = R_RayBakeBounce0Store( ( int64 )totalProcessedProbes * LIGHTGRID_BOUNCE0_FLOATS );
 			if( bounce0Store == NULL )
@@ -3955,6 +4084,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 
 	// ---- TRACK J ( WP-J28 ) ----
 	idList<idList<halfFloat_t>, TAG_RENDER> prevBounceAtlases;
+	idList<idList<halfFloat_t>, TAG_RENDER> baseFloorAtlases;
 	if( bounces > 1 )
 	{
 		prevBounceAtlases.SetNum( tr.primaryWorld->NumAreas() );
@@ -3970,6 +4100,20 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	heldNames.SetNum( tr.primaryWorld->NumAreas() );
 	heldSizes.SetNum( tr.primaryWorld->NumAreas() );
 	int rayProgressLastMs = Sys_Milliseconds();
+	if( useRayGpuTiles )
+	{
+		// Carbon Minor 8: pause game thread & flush swapchain once before ray baking; keep tr.takingEnvprobe = false
+		commonLocal.WaitGameThread();
+		r_useScissor.SetBool( false );
+		extern idCVar r_useParallelAddModels;
+		extern idCVar r_useParallelAddShadows;
+		extern idCVar r_useParallelAddLights;
+		r_useParallelAddModels.SetBool( false );
+		r_useParallelAddShadows.SetBool( false );
+		r_useParallelAddLights.SetBool( false );
+		tr.SwapCommandBuffers( NULL, NULL, NULL, NULL, NULL, NULL );
+		stageTime = R_BakeStage( bake, BAKE_STAGE_SETUP, stageTime );
+	}
 	auto runBounces = [&]( lightSetPass_t* setPass )
 	{
 	if( setPass != NULL )
@@ -3997,7 +4141,7 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		{
 			if( bounce > 0 )
 			{
-				if( !R_RayBakeBounceSetup( tr.primaryWorld, prevBounceAtlases, rayBounceBC6H ) )
+				if( !R_RayBakeBounceSetup( tr.primaryWorld, prevBounceAtlases, rayBounceBC6H, setPass != NULL ) )
 				{
 					common->Error( "bakeLightGrids rays: the bounce could not be set up" );
 				}
@@ -4013,6 +4157,312 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			}
 		}
 		// ---- END TRACK J ----
+
+		// Pillar 2 + Pillar 3 fast path: cross-area GPU cosine-sum tile projection & chunked trace
+		if( useRayGpuTiles )
+		{
+			struct gpuProbeRef_t
+			{
+				int area;
+				int gridIndex;
+				int coordX;
+				int coordY;
+				int coordZ;
+			};
+			idList<idVec3, TAG_RENDER> passOrigins;
+			idList<gpuProbeRef_t, TAG_RENDER> passRefs;
+			idList<int, TAG_RENDER> areaFirstRef;
+			idList<int, TAG_RENDER> areaCountRef;
+			const int numAreas = tr.primaryWorld->NumAreas();
+			areaFirstRef.SetNum( numAreas );
+			areaCountRef.SetNum( numAreas );
+			int activeAreas = 0;
+			for( int a = 0; a < numAreas; a++ )
+			{
+				areaFirstRef[a] = passRefs.Num();
+				areaCountRef[a] = 0;
+				if( setPass != NULL && ( a >= setPass->counts.Num() || setPass->counts[a] == 0 ) )
+				{
+					continue;
+				}
+				const LightGrid& lg = tr.primaryWorld->portalAreas[a].lightGrid;
+				if( lg.lightGridPoints.Num() == 0 )
+				{
+					continue;
+				}
+				const byte* mask = ( setPass != NULL ) ? setPass->masks[a].Ptr() : NULL;
+				const int gs0 = 1;
+				const int gs1 = lg.lightGridBounds[0];
+				const int gs2 = lg.lightGridBounds[0] * lg.lightGridBounds[1];
+				for( int i = 0; i < lg.lightGridBounds[0]; i++ )
+				{
+					for( int j = 0; j < lg.lightGridBounds[1]; j++ )
+					{
+						for( int k = 0; k < lg.lightGridBounds[2]; k++ )
+						{
+							const int idx = i * gs0 + j * gs1 + k * gs2;
+							if( !lg.lightGridPoints[idx].valid )
+							{
+								continue;
+							}
+							if( mask != NULL && !mask[idx] )
+							{
+								continue;
+							}
+							passOrigins.Append( lg.lightGridPoints[idx].origin );
+							gpuProbeRef_t refEntry;
+							refEntry.area = a;
+							refEntry.gridIndex = idx;
+							refEntry.coordX = i;
+							refEntry.coordY = j;
+							refEntry.coordZ = k;
+							passRefs.Append( refEntry );
+							areaCountRef[a]++;
+						}
+					}
+				}
+				if( areaCountRef[a] > 0 )
+				{
+					activeAreas++;
+				}
+			}
+			stageTime = R_BakeStage( bake, BAKE_STAGE_SETUP, stageTime );
+
+			if( passOrigins.Num() > 0 )
+			{
+				const int tileHalfs = LIGHTGRID_IRRADIANCE_SIZE * LIGHTGRID_IRRADIANCE_SIZE * 3;
+				idList<halfFloat_t, TAG_RENDER> passTiles;
+				passTiles.SetNum( passOrigins.Num() * tileHalfs );
+
+				const int bounce0Mode = ( bounces > 1 && !rayNoShortcut )
+											? ( ( bounce == 0 ) ? LIGHTGRID_BOUNCE0_STORE : LIGHTGRID_BOUNCE0_ADD )
+											: LIGHTGRID_BOUNCE0_NONE;
+
+				CommandlineProgressBar progressBar( passOrigins.Num(), sysWidth, sysHeight );
+				if( setPass == NULL )
+				{
+					idLib::Printf( "Shooting %i grid probes across %i areas (bounce %i of %i)...\n", passOrigins.Num(), activeAreas, bounce + 1, bounces );
+					progressBar.Start( false );
+				}
+				struct gpuProgressCtx_t
+				{
+					CommandlineProgressBar*	bar;
+					int*					lastMs;
+					bool					quiet;
+				};
+				gpuProgressCtx_t progressCtx;
+				progressCtx.bar = ( setPass == NULL ) ? &progressBar : NULL;
+				progressCtx.lastMs = &rayProgressLastMs;
+				progressCtx.quiet = ( setPass != NULL );
+				auto progressCb = []( int doneDelta, void* user )
+				{
+					gpuProgressCtx_t* ctx = ( gpuProgressCtx_t* )user;
+					if( !ctx->quiet && ctx->bar != NULL )
+					{
+						ctx->bar->IncrementBatch( doneDelta, false );
+					}
+					const int nowMs = Sys_Milliseconds();
+					if( ctx->lastMs != NULL && ( nowMs - *ctx->lastMs ) >= 1000 )
+					{
+						common->UpdateScreen( false );
+						tr.SwapCommandBuffers( NULL, NULL, NULL, NULL, NULL, NULL );
+						*ctx->lastMs = Sys_Milliseconds();
+					}
+				};
+
+				const int bounceStartMs = Sys_Milliseconds();
+				const bool ok = R_RayBakeTraceTiles( passOrigins.Ptr(), passOrigins.Num(), rayParms, bounce0Mode, 0, bake->activeDirGain,
+													 passTiles.Ptr(), &bake->nonFinitePixels, &rayTimes, &rayTestBatches, bounce + 1, progressCb, &progressCtx );
+				stageTime = R_BakeStage( bake, BAKE_STAGE_BACKEND, stageTime );
+				if( !ok )
+				{
+					common->Error( "bakeLightGrids rays: the trace failed" );
+				}
+				if( setPass == NULL )
+				{
+					common->Printf( "traced and projected bounce %i (%i probes across %i areas) in %5.2f seconds\n", bounce + 1, passOrigins.Num(), activeAreas, ( Sys_Milliseconds() - bounceStartMs ) * 0.001f );
+				}
+
+				if( setPass != NULL )
+				{
+					if( bounce == bounces - 1 )
+					{
+						// Pillar 3: feed flat GPU tiles directly into R_LightSetsTakeTile (no irradianceAtlas alloc/scatter)
+						for( int p = 0; p < passRefs.Num(); p++ )
+						{
+							R_LightSetsTakeTile( setPass, passRefs[p].area, passRefs[p].gridIndex, passTiles.Ptr() + ( size_t )p * tileHalfs, lightSetWindow );
+						}
+						for( int a = 0; a < prevBounceAtlases.Num(); a++ )
+						{
+							prevBounceAtlases[a].Clear();
+						}
+					}
+					else
+					{
+						// Carbon Minor 7: scatter active set tiles in-place over prebuilt baseFloorAtlases[a]
+						for( int a = 0; a < numAreas; a++ )
+						{
+							const int cnt = areaCountRef[a];
+							if( cnt == 0 )
+							{
+								continue;
+							}
+							const LightGrid& lg = tr.primaryWorld->portalAreas[a].lightGrid;
+							const int atlasWidth = lg.lightGridBounds[0] * lg.lightGridBounds[2] * LIGHTGRID_IRRADIANCE_SIZE;
+							const int gs0 = 1;
+							const int gs1 = lg.lightGridBounds[0];
+							if( bounce == 0 )
+							{
+								prevBounceAtlases[a] = baseFloorAtlases[a];
+							}
+							halfFloat_t* dstAtlas = prevBounceAtlases[a].Ptr();
+							const int firstRef = areaFirstRef[a];
+							for( int idx = 0; idx < cnt; idx++ )
+							{
+								const gpuProbeRef_t& r = passRefs[firstRef + idx];
+								const halfFloat_t* srcTile = passTiles.Ptr() + ( size_t )( firstRef + idx ) * tileHalfs;
+								const int tileX = ( r.coordX * gs0 + r.coordZ * gs1 ) * LIGHTGRID_IRRADIANCE_SIZE;
+								const int tileY = r.coordY * LIGHTGRID_IRRADIANCE_SIZE;
+								for( int y = 0; y < LIGHTGRID_IRRADIANCE_SIZE; y++ )
+								{
+									memcpy( dstAtlas + ( ( tileY + y ) * atlasWidth + tileX ) * 3,
+											srcTile + ( y * LIGHTGRID_IRRADIANCE_SIZE ) * 3,
+											LIGHTGRID_IRRADIANCE_SIZE * 3 * sizeof( halfFloat_t ) );
+								}
+							}
+						}
+					}
+					stageTime = R_BakeStage( bake, BAKE_STAGE_WRITE, stageTime );
+				}
+				else
+				{
+					// Base pass: assemble per-area atlases, report mean abs change, store prevBounceAtlases or write/hold EXR
+					for( int a = 0; a < numAreas; a++ )
+					{
+						const int cnt = areaCountRef[a];
+						if( cnt == 0 )
+						{
+							continue;
+						}
+						portalArea_t* area = &tr.primaryWorld->portalAreas[a];
+						const LightGrid& lg = area->lightGrid;
+						const int gs0 = 1;
+						const int gs1 = lg.lightGridBounds[0];
+						const int gs2 = lg.lightGridBounds[0] * lg.lightGridBounds[1];
+						const int atlasWidth = lg.lightGridBounds[0] * lg.lightGridBounds[2] * LIGHTGRID_IRRADIANCE_SIZE;
+						const int atlasHeight = lg.lightGridBounds[1] * LIGHTGRID_IRRADIANCE_SIZE;
+						const int totalHalfs = atlasWidth * atlasHeight * 3;
+
+						idTempArray<halfFloat_t> irradianceAtlas( totalHalfs );
+						memset( irradianceAtlas.Ptr(), 0, ( size_t )totalHalfs * sizeof( halfFloat_t ) );
+
+						const int firstRef = areaFirstRef[a];
+						for( int idx = 0; idx < cnt; idx++ )
+						{
+							const gpuProbeRef_t& r = passRefs[firstRef + idx];
+							const halfFloat_t* srcTile = passTiles.Ptr() + ( size_t )( firstRef + idx ) * tileHalfs;
+							const int tileX = ( r.coordX * gs0 + r.coordZ * gs1 ) * LIGHTGRID_IRRADIANCE_SIZE;
+							const int tileY = r.coordY * LIGHTGRID_IRRADIANCE_SIZE;
+							for( int y = 0; y < LIGHTGRID_IRRADIANCE_SIZE; y++ )
+							{
+								memcpy( irradianceAtlas.Ptr() + ( ( tileY + y ) * atlasWidth + tileX ) * 3,
+										srcTile + ( y * LIGHTGRID_IRRADIANCE_SIZE ) * 3,
+										LIGHTGRID_IRRADIANCE_SIZE * 3 * sizeof( halfFloat_t ) );
+							}
+						}
+
+						if( bounces > 1 )
+						{
+							if( bounce > 0 && prevBounceAtlases[a].Num() == totalHalfs )
+							{
+								const halfFloat_t* prev = prevBounceAtlases[a].Ptr();
+								const float* halfToFloat = bake->halfToFloat;
+								const int border = lg.imageBorderSize;
+								const int innerEnd = LIGHTGRID_IRRADIANCE_SIZE - border;
+								double sumAbsDiff = 0.0;
+								int64 channelCount = 0;
+
+								for( int i = 0; i < lg.lightGridBounds[0]; i++ )
+								{
+									for( int j = 0; j < lg.lightGridBounds[1]; j++ )
+									{
+										for( int k = 0; k < lg.lightGridBounds[2]; k++ )
+										{
+											const lightGridPoint_t& pt = lg.lightGridPoints[i * gs0 + j * gs1 + k * gs2];
+											if( !pt.valid )
+											{
+												continue;
+											}
+											const int tileX = ( i * gs0 + k * gs1 ) * LIGHTGRID_IRRADIANCE_SIZE;
+											const int tileY = j * LIGHTGRID_IRRADIANCE_SIZE;
+											for( int x = border; x < innerEnd; x++ )
+											{
+												for( int y = border; y < innerEnd; y++ )
+												{
+													const int base = ( ( tileY + y ) * atlasWidth + ( tileX + x ) ) * 3;
+													for( int c = 0; c < 3; c++ )
+													{
+														const float curV = ( halfToFloat != NULL ) ? halfToFloat[irradianceAtlas[base + c]] : F16toF32( irradianceAtlas[base + c] );
+														const float prvV = ( halfToFloat != NULL ) ? halfToFloat[prev[base + c]] : F16toF32( prev[base + c] );
+														sumAbsDiff += idMath::Fabs( curV - prvV );
+														channelCount++;
+													}
+												}
+											}
+										}
+									}
+								}
+								common->Printf( "bounce %i area %i: mean abs change %.6f (%lld interior channels)%s\n",
+												bounce + 1, a, ( channelCount > 0 ) ? ( sumAbsDiff / ( double )channelCount ) : 0.0, ( long long )channelCount,
+												( bounce == bounces - 1 && dirGain > 1.0f ) ? va( " ( includes D5 at dirGain %.2f )", dirGain ) : "" );
+							}
+
+							if( bounce + 1 < bounces )
+							{
+								prevBounceAtlases[a].SetNum( totalHalfs );
+								memcpy( prevBounceAtlases[a].Ptr(), irradianceAtlas.Ptr(), ( size_t )totalHalfs * sizeof( halfFloat_t ) );
+							}
+							else
+							{
+								prevBounceAtlases[a].Clear();
+							}
+						}
+
+						filename.Format( "env/%s/area%i_lightgrid_amb.exr", baseName.c_str(), a );
+						R_BakeImageName( filename );
+						const bool rayIntermediate = ( !rayBounceBC6H && bounce + 1 < bounces );
+						if( !rayIntermediate && setBake.sets.Num() > 0 )
+						{
+							heldAtlases[a].SetNum( totalHalfs );
+							memcpy( heldAtlases[a].Ptr(), irradianceAtlas.Ptr(), ( size_t )totalHalfs * sizeof( halfFloat_t ) );
+							heldNames[a] = filename;
+							heldSizes[a].Set( atlasWidth, atlasHeight );
+						}
+						else if( !rayIntermediate )
+						{
+							R_WriteEXR( filename.c_str(), irradianceAtlas.Ptr(), 3, atlasWidth, atlasHeight, "fs_basepath" );
+						}
+
+						if( !rayIntermediate && setBake.sets.Num() == 0 && lg.irradianceImage != NULL )
+						{
+							idStr cacheName = lg.irradianceImage->GetName();
+							idImage::GetGeneratedName( cacheName, TD_HDR_LIGHTPROBE, CF_2D );
+							idStr cacheFile;
+							idBinaryImage::GetGeneratedFileName( cacheFile, cacheName.c_str() );
+							fileSystem->RemoveFile( cacheFile.c_str() );
+						}
+					}
+					stageTime = R_BakeStage( bake, BAKE_STAGE_WRITE, stageTime );
+
+					if( !( !rayBounceBC6H && bounce + 1 < bounces ) && setBake.sets.Num() == 0 )
+					{
+						tr.primaryWorld->LoadLightGridImages( true );
+					}
+					stageTime = R_BakeStage( bake, BAKE_STAGE_RELOAD, stageTime );
+				}
+			}
+			continue;
+		}
 		for( int a = 0; a < tr.primaryWorld->NumAreas(); a++ )
 		{
 			portalArea_t* area = &tr.primaryWorld->portalAreas[a];
@@ -4576,7 +5026,54 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	// ---- TRACK J ( WP-J29 ): each light set alone, by rays, at its reference strength, within its reach ----
 	if( setBake.sets.Num() > 0 )
 	{
+		// Carbon Minor 7: prebuild per-area base floor atlases once (0 on invalid, floorHalf on valid)
+		if( useRayGpuTiles && bounces > 1 )
+		{
+			const int numAreas = tr.primaryWorld->NumAreas();
+			baseFloorAtlases.SetNum( numAreas );
+			const halfFloat_t floorHalf = F32toF16( LIGHTGRID_VALID_FLOOR );
+			for( int a = 0; a < numAreas; a++ )
+			{
+				const LightGrid& lg = tr.primaryWorld->portalAreas[a].lightGrid;
+				if( lg.lightGridPoints.Num() == 0 )
+				{
+					continue;
+				}
+				const int atlasWidth = lg.lightGridBounds[0] * lg.lightGridBounds[2] * LIGHTGRID_IRRADIANCE_SIZE;
+				const int atlasHeight = lg.lightGridBounds[1] * LIGHTGRID_IRRADIANCE_SIZE;
+				const int gs0 = 1;
+				const int gs1 = lg.lightGridBounds[0];
+				const int gs2 = lg.lightGridBounds[0] * lg.lightGridBounds[1];
+				baseFloorAtlases[a].SetNum( atlasWidth * atlasHeight * 3 );
+				memset( baseFloorAtlases[a].Ptr(), 0, ( size_t )baseFloorAtlases[a].Num() * sizeof( halfFloat_t ) );
+				halfFloat_t* dst = baseFloorAtlases[a].Ptr();
+				for( int p = 0; p < lg.lightGridPoints.Num(); p++ )
+				{
+					if( !lg.lightGridPoints[p].valid )
+					{
+						continue;
+					}
+					const int pi = p % gs1;
+					const int pj = ( p / gs1 ) % lg.lightGridBounds[1];
+					const int pk = p / gs2;
+					const int tileX = ( pi * gs0 + pk * gs1 ) * LIGHTGRID_IRRADIANCE_SIZE;
+					const int tileY = pj * LIGHTGRID_IRRADIANCE_SIZE;
+					for( int y = 0; y < LIGHTGRID_IRRADIANCE_SIZE; y++ )
+					{
+						halfFloat_t* row = dst + ( ( tileY + y ) * atlasWidth + tileX ) * 3;
+						for( int k = 0; k < LIGHTGRID_IRRADIANCE_SIZE * 3; k++ )
+						{
+							row[k] = floorHalf;
+						}
+					}
+				}
+			}
+			stageTime = R_BakeStage( bake, BAKE_STAGE_SETUP, stageTime );
+		}
+
 		const int setStart = Sys_Milliseconds();
+		int filterReused = 0;
+		int filterRebuilt = 0;
 		for( int s = 0; s < setBake.sets.Num(); s++ )
 		{
 			lightSetPass_t pass;
@@ -4589,10 +5086,35 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			setFilter.lightsOnly = true;
 			setFilter.reference = true;
 			setFilter.quiet = true;
-			if( !R_RayBakeBuildScene( tr.primaryWorld, primary.renderView, false, &setFilter, !rayNoFilter, !rayNoSky, !raySeeClosedPortals, raySeeWorldBackFaces ? 0 : rayWorldBackAll ? 2 : 1 ) )
+			// Pillar 1: fast light-filter update reusing BLAS/TLAS/materials/texture table; fallback passes preloadAllLightImages=true
+			if( R_RayBakeSetLightFilter( tr.primaryWorld, primary.renderView, &setFilter ) )
 			{
-				common->Error( "bakeLightGrids rays: light set %i's scene could not be built", s );
+				filterReused++;
 			}
+			else
+			{
+				filterRebuilt++;
+				if( !R_RayBakeBuildScene( tr.primaryWorld, primary.renderView, false, &setFilter, !rayNoFilter, !rayNoSky, !raySeeClosedPortals, raySeeWorldBackFaces ? 0 : rayWorldBackAll ? 2 : 1, true ) )
+				{
+					common->Error( "bakeLightGrids rays: light set %i's scene could not be built", s );
+				}
+				if( useRayGpuTiles )
+				{
+					idVec3 tileDirs[LIGHTGRID_IRRADIANCE_SIZE * LIGHTGRID_IRRADIANCE_SIZE];
+					for( int y = 0; y < LIGHTGRID_IRRADIANCE_SIZE; y++ )
+					{
+						for( int x = 0; x < LIGHTGRID_IRRADIANCE_SIZE; x++ )
+						{
+							tileDirs[y * LIGHTGRID_IRRADIANCE_SIZE + x].FromOctahedral( NormalizedOctCoord( x, y, LIGHTGRID_IRRADIANCE_SIZE ) );
+						}
+					}
+					if( !R_RayBakeSetupCosineProject( bake->cosineTable, rayFace, tileDirs ) )
+					{
+						common->Error( "bakeLightGrids rays: cosine projection setup failed after scene rebuild on light set %i", s );
+					}
+				}
+			}
+			stageTime = R_BakeStage( bake, BAKE_STAGE_SETUP, stageTime );
 			for( int a = 0; a < areaStoreFirst.Num(); a++ )
 			{
 				areaStoreFirst[a] = -1;
@@ -4603,21 +5125,50 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			bounce0Store = NULL;
 			if( bounces > 1 && !rayNoShortcut )
 			{
-				bounce0Store = R_RayBakeBounce0Store( ( int64 )pass.numProbes * LIGHTGRID_BOUNCE0_FLOATS );
-				if( bounce0Store == NULL )
+				if( useRayGpuTiles )
 				{
-					common->Error( "bakeLightGrids rays: no memory for light set %i's bounce-0 store ( %i probes )", s, pass.numProbes );
+					if( !R_RayBakeAllocGpuBounce0( pass.numProbes ) )
+					{
+						common->Error( "bakeLightGrids rays: no GPU memory for light set %i's bounce-0 store ( %i probes )", s, pass.numProbes );
+					}
+				}
+				else
+				{
+					bounce0Store = R_RayBakeBounce0Store( ( int64 )pass.numProbes * LIGHTGRID_BOUNCE0_FLOATS );
+					if( bounce0Store == NULL )
+					{
+						common->Error( "bakeLightGrids rays: no memory for light set %i's bounce-0 store ( %i probes )", s, pass.numProbes );
+					}
 				}
 			}
-			const idRenderLightLocal* first = tr.primaryWorld->lightDefs[setBake.sets[s].lights[0]];
-			common->Printf( "light set %i of %i ( key %08x, %i lights, the first #%i %s at ( %.0f %.0f %.0f ) ): %i probes in %i areas\n", s + 1, setBake.sets.Num(), ( unsigned int )setBake.sets[s].key,
-							setBake.sets[s].lights.Num(), setBake.sets[s].lights[0], first->lightShader->GetName(), first->parms.origin.x, first->parms.origin.y, first->parms.origin.z, pass.numProbes, pass.numAreas );
+			if( !useRayGpuTiles )
+			{
+				const idRenderLightLocal* first = tr.primaryWorld->lightDefs[setBake.sets[s].lights[0]];
+				common->Printf( "light set %i of %i ( key %08x, %i lights, the first #%i %s at ( %.0f %.0f %.0f ) ): %i probes in %i areas\n", s + 1, setBake.sets.Num(), ( unsigned int )setBake.sets[s].key,
+								setBake.sets[s].lights.Num(), setBake.sets[s].lights[0], first->lightShader->GetName(), first->parms.origin.x, first->parms.origin.y, first->parms.origin.z, pass.numProbes, pass.numAreas );
+			}
+			else if( ( s % 10 ) == 0 || s + 1 == setBake.sets.Num() )
+			{
+				common->Printf( "light sets: baking %i / %i (%.1fs elapsed)...\n", s + 1, setBake.sets.Num(), ( Sys_Milliseconds() - setStart ) * 0.001f );
+			}
 			runBounces( &pass );
 			R_LightSetsPassEnd( setBake, s, pass );
+
+			if( useRayGpuTiles )
+			{
+				const int nowMs = Sys_Milliseconds();
+				if( ( nowMs - rayProgressLastMs ) >= 1000 )
+				{
+					common->UpdateScreen( false );
+					tr.SwapCommandBuffers( NULL, NULL, NULL, NULL, NULL, NULL );
+					rayProgressLastMs = Sys_Milliseconds();
+				}
+			}
 		}
+		baseFloorAtlases.Clear();
 		R_RayBakeBounce0Store( 0 );
 		bounce0Store = NULL;		// review Qwen A4: the store just freed
-		common->Printf( "light sets: %i sets baked in %5.1f seconds\n", setBake.sets.Num(), ( Sys_Milliseconds() - setStart ) * 0.001f );
+		common->Printf( "light sets: %i sets baked in %5.1f seconds (scene reused %i, rebuilt %i)\n", setBake.sets.Num(), ( Sys_Milliseconds() - setStart ) * 0.001f, filterReused, filterRebuilt );
 		// review Opus 3: the files together after the last set pass. Carbon's review of the fixes 8, Neon's read of them 1: each
 		// under a temporary name first, every write checked ( an atlas's encode error reported, not raised ), then renamed into
 		// place, the .lightgrid last and only when every other file was; the world takes the new sets only then ( the sets before
@@ -4696,6 +5247,10 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 		// none: the world's sets go, and their files
 		R_LightSetsInstall( tr.primaryWorld, setBake );
 		R_LightSetsRemoveStale( tr.primaryWorld, baseName.c_str() );
+	}
+	if( useRayGpuTiles )
+	{
+		R_BakeRestoreCaptureSwitches( bake );
 	}
 	// ---- END TRACK J ----
 

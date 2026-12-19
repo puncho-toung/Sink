@@ -147,7 +147,7 @@ nvrhi::GraphicsPipelineHandle PipelineCache::MakePipeline( const PipelineKey& ke
 	pipelineDesc.primType = nvrhi::PrimitiveType::TriangleList;
 
 	// Set up default state.
-	pipelineDesc.renderState.rasterState.enableScissor();
+	pipelineDesc.renderState.rasterState.enableScissor().enableDepthClip();
 	pipelineDesc.renderState.depthStencilState.enableDepthTest().enableDepthWrite();
 	for( auto& target : pipelineDesc.renderState.blendState.targets )
 	{
@@ -366,9 +366,9 @@ void PipelineCache::GetRenderState( uint64 stateBits, PipelineKey key, nvrhi::Re
 	//
 	// culling & mirrors
 	//
-	//if( stateBits & ( GLS_CULL_BITS ) )//| GLS_MIRROR_VIEW ) )
+	//if( stateBits & ( GLS_CULL_MASK ) )//| GLS_MIRROR_VIEW ) )
 	{
-		switch( stateBits & GLS_CULL_BITS )
+		switch( stateBits & GLS_CULL_MASK )
 		{
 			case GLS_CULL_TWOSIDED:
 				rasterizationState.setCullNone();
@@ -425,6 +425,10 @@ void PipelineCache::GetRenderState( uint64 stateBits, PipelineKey key, nvrhi::Re
 		{
 			rasterizationState.depthBias = key.depthBias;
 			rasterizationState.slopeScaledDepthBias = key.slopeBias;
+#if ID_REVERSED_Z
+			const bool allowBiasClamp = ( deviceManager == NULL || deviceManager->GetGraphicsAPI() != nvrhi::GraphicsAPI::VULKAN || deviceManager->GetDeviceParams().depthBiasClamp );
+			rasterizationState.depthBiasClamp = ( allowBiasClamp && ( key.depthBias > 0 || key.slopeBias > 0.0f ) && R_IsReversedDepth( key.framebuffer ) ) ? 0.005f : 0.0f;
+#endif
 			rasterizationState.enableQuadFill();
 		}
 		else

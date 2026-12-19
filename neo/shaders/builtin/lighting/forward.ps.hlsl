@@ -251,12 +251,13 @@ float3 PprTransEvaluate( const uint surfFlags, const float2 svPosition, const fl
 	const uint v0 = PprTransLoadAtlas( hPx, pl );
 	uint packed = v0;
 	{
-		static const int2 holeOffsets[4] = { int2( 1, 0 ), int2( 0, 1 ), int2( 1, 1 ), int2( -1, 0 ) };
+		static const int2 holeOffsets[5] = { int2( 1, 0 ), int2( 0, 1 ), int2( 1, 1 ), int2( -1, 0 ), int2( 0, -1 ) };
 		const uint v1 = PprTransLoadAtlas( hPx + holeOffsets[0], pl );
 		const uint v2 = PprTransLoadAtlas( hPx + holeOffsets[1], pl );
 		const uint v3 = PprTransLoadAtlas( hPx + holeOffsets[2], pl );
 		const uint v4 = PprTransLoadAtlas( hPx + holeOffsets[3], pl );
-		const uint minv = min( min( min( v0, v1 ), min( v2, v3 ) ), v4 );
+		const uint vUp = PprTransLoadAtlas( hPx + holeOffsets[4], pl );
+		const uint minv = min( min( min( v0, v1 ), min( v2, v3 ) ), min( v4, vUp ) );
 		if( minv != PPR_CLEAR_VALUE )
 		{
 			bool allowHoleFill = ( v0 == PPR_CLEAR_VALUE );
@@ -266,7 +267,6 @@ float3 PprTransEvaluate( const uint surfFlags, const float2 svPosition, const fl
 				uint b0;
 				PPR_DecodeOffset( v0, w0, f0, b0 );
 				const float2 off0 = PPR_FromBasis( b0, w0 + f0 );
-				const uint vUp = PprTransLoadAtlas( hPx + int2( 0, -1 ), pl );
 				const uint axialV[4] = { v1, v4, v2, vUp };
 				bool axialJump[4] = { false, false, false, false };
 				int jumpCount = 0;
@@ -295,6 +295,7 @@ float3 PprTransEvaluate( const uint surfFlags, const float2 svPosition, const fl
 				else if( minv == v2 ) readHPx = hPx + holeOffsets[1];
 				else if( minv == v3 ) readHPx = hPx + holeOffsets[2];
 				else if( minv == v4 ) readHPx = hPx + holeOffsets[3];
+				else if( minv == vUp ) readHPx = hPx + holeOffsets[4];
 				readHPx = clamp( readHPx, hMin, hMax );
 				holesOffset = float2( ( readHPx - hPx ) * 2 );
 				packed = minv;
@@ -469,11 +470,11 @@ float3 PprTransEvaluate( const uint surfFlags, const float2 svPosition, const fl
 struct PS_IN
 {
 	float4 position		: SV_Position;
-	float4 texcoord0	: TEXCOORD0_centroid;
-	float4 texcoord1	: TEXCOORD1_centroid;
-	float4 texcoord2	: TEXCOORD2_centroid;
+	centroid float4 texcoord0	: TEXCOORD0_centroid;
+	centroid float4 texcoord1	: TEXCOORD1_centroid;
+	centroid float4 texcoord2	: TEXCOORD2_centroid;
 #if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
-	float4 texcoord3	: TEXCOORD3_centroid;
+	centroid float4 texcoord3	: TEXCOORD3_centroid;
 #endif
 	// ---- MS ( S-b1 C1 ): centroid: the lighting directions are taken inside the covered part of a pixel under MSAA ( a no-op without MSAA ) ----
 	centroid float4 texcoord4	: TEXCOORD4_centroid;
@@ -896,6 +897,10 @@ void main( PS_IN fragment, out PS_OUT result )
     globalNormal.z = dot3(localNormal, fragment.texcoord6);
     globalNormal = normalize(globalNormal);
 
+	const float3 rawNg = float3( fragment.texcoord4.z, fragment.texcoord5.z, fragment.texcoord6.z );
+	const float lenNg = length( rawNg );
+	const float3 Ng = ( lenNg > 1e-6 ) ? ( rawNg / lenNg ) : globalNormal;
+
 	// ---- MS ( T1 ) + TRACK J ( WP-J12 ) ----
 #if MS_LIVE
 	const uint shadingSwitches = uint( round( pc.rpShading.z ) );
@@ -906,9 +911,8 @@ void main( PS_IN fragment, out PS_OUT result )
 	[branch]
 	if( t1On )
 	{
-		// the decoded tangent-space normal before the contrast, as the per-light and ambient shaders take it, so
-		// every path widens a surface's roughness by the same kernel ( Opus review 4, Neon review 5 )
-		xSpecAdd = SpecularAAKernel( llLocalNormal, pc.rpShadingTune.w );
+		// the decoded tangent-space normal before the contrast plus geometric normal curvature, under the 0.18 cap
+		xSpecAdd = min( SpecularAAKernel( llLocalNormal, pc.rpShadingTune.w ) + SpecularAAKernel( Ng, pc.rpShadingTune.w ), 0.18 );
 	}
 	// WP-J12b: the stretched pair's widening, wx along the tangent and wy along the bitangent, decided once per pixel for
 	// the light loop ( the ambient and probe terms here stay round )
@@ -930,9 +934,9 @@ void main( PS_IN fragment, out PS_OUT result )
 #endif
 #elif MS_DEF
 	// the _def rows: Distant Bump Roughness on, round ( the _ext arm's bit 16, bit 32 off; 2026-12-01 ), and T1 on ( bit 8,
-	// the owner's defaults of 2026-12-05; its strength in the lane the _ext arm reads, from the normal before the contrast as
-	// there ): the same widening for the ambient terms and the light loop, with no switch read
-	float xSpecAdd = SpecularAAKernel( llLocalNormal, pc.rpShadingTune.w );
+	// the owner's defaults of 2026-12-05; its strength in the lane the _ext arm reads, from the normal before the contrast plus
+	// geometric normal curvature as there ): the same widening for the ambient terms and the light loop, with no switch read
+	float xSpecAdd = min( SpecularAAKernel( llLocalNormal, pc.rpShadingTune.w ) + SpecularAAKernel( Ng, pc.rpShadingTune.w ), 0.18 );
 #if !defined(USE_NORMAL_FMT_RGB8)
 	xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
 #endif
@@ -1111,10 +1115,6 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float ssaoScalar = ( ( ambientFlags & 256u ) != 0u ) ? ssaoSample.a : ssaoSample.r;
 	const float matAO = ao;
 	ao = min( ao, ssaoScalar );
-
-	const float3 rawNg = float3( fragment.texcoord4.z, fragment.texcoord5.z, fragment.texcoord6.z );
-	const float lenNg = length( rawNg );
-	const float3 Ng = ( lenNg > 1e-6 ) ? ( rawNg / lenNg ) : globalNormal;
 
 	float3 bentN = Ng;
 	float cosAlphaBent = 0.0;
@@ -1465,27 +1465,36 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float probeFarDist = probesActive ? length( pc.rpWobbleSkyY.xyz - pc.rpWobbleSkyZ.xyz ) : 0.0;
 	// ---- WP-R1 / WP-R2 ( Wave 1B ): the specular gates hoisted above the march, so Stage A can price the probe before it is fetched ----
 	float irradianceLum = dot( irradiance, float3( 0.2126, 0.7152, 0.0722 ) );
-	const float specGateThreshold = 0.005;
-	float specGate = smoothstep( 0.0, specGateThreshold, irradianceLum );
-	float specVisibility = lerp( specGate, 1.0, metallic );
 #if USE_LIGHTGRID
+	float specVisibility = 1.0;
 	[branch]
-	if( ( ambientFlags & 5u ) == 1u )	// TRACK J ( WP-J35 ): D2 as built, while J35 is off
+	if( ( ambientFlags & 4u ) == 0u )
 	{
-		float3 probeSh[9];
-		[unroll]
-		for( int shIdx = 0; shIdx < 9; shIdx++ )
+		const float specGateThreshold = 0.005;
+		const float specGate = smoothstep( 0.0, specGateThreshold, irradianceLum );
+		specVisibility = lerp( specGate, 1.0, metallic );
+		[branch]
+		if( ( ambientFlags & 1u ) != 0u )	// TRACK J ( WP-J35 ): D2 as built, while J35 is off
 		{
-			probeSh[shIdx] = pc.rpSHIrradiance[shIdx].rgb;
-		}
-		float3 probeIrradiance = max( shEvaluateDiffuseL2RGB( probeSh, globalNormal ) / 3.14159265, 0.0 );
-		float probeIrrLum = dot( probeIrradiance, float3( 0.2126, 0.7152, 0.0722 ) );
-		if( probeIrrLum > 0.0 && irradianceLum > 0.0 )
-		{
-			float probeNormRatio = saturate( irradianceLum / max( probeIrrLum, 1e-4 ) );
-			specVisibility = min( specVisibility, probeNormRatio );
+			float3 probeSh[9];
+			[unroll]
+			for( int shIdx = 0; shIdx < 9; shIdx++ )
+			{
+				probeSh[shIdx] = pc.rpSHIrradiance[shIdx].rgb;
+			}
+			float3 probeIrradiance = max( shEvaluateDiffuseL2RGB( probeSh, globalNormal ) / 3.14159265, 0.0 );
+			float probeIrrLum = dot( probeIrradiance, float3( 0.2126, 0.7152, 0.0722 ) );
+			if( probeIrrLum > 0.0 && irradianceLum > 0.0 )
+			{
+				float probeNormRatio = saturate( irradianceLum / max( probeIrrLum, 1e-4 ) );
+				specVisibility = min( specVisibility, probeNormRatio );
+			}
 		}
 	}
+#else
+	const float specGateThreshold = 0.005;
+	const float specGate = smoothstep( 0.0, specGateThreshold, irradianceLum );
+	float specVisibility = lerp( specGate, 1.0, metallic );
 #endif
 	float specAO = ComputeSpecularAO( vDotN, ao, roughness );
 #if MS_LIVE

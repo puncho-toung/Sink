@@ -148,7 +148,7 @@ static const float s_refractDefaults[4][4] =
 };
 
 #if !defined( DMAP )
-static void CompileLegacyPostProgram( const char* matName, const char* vertProg, const char* fragProg, const char* usePushConstants, newShaderStage_t& stage )
+static void CompileLegacyPostProgram( const char* matName, const char* vertProg, const char* fragProg, const char* usePushConstants, const char* usePushConstantsSkinned, newShaderStage_t& stage )
 {
 	const idList<shaderMacro_t> macros = { { "USE_GPU_SKINNING", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants } };
 	if( vertProg != NULL && vertProg[0] != '\0' )
@@ -160,6 +160,26 @@ static void CompileLegacyPostProgram( const char* matName, const char* vertProg,
 		stage.fragmentProgram = renderProgManager.FindShader( ResolveLegacyHeatHazeShader( fragProg ), SHADER_STAGE_FRAGMENT, "", macros, false );
 	}
 	stage.glslProgram = renderProgManager.FindProgram( matName, stage.vertexProgram, stage.fragmentProgram, BINDING_LAYOUT_POST_PROCESS_INGAME );
+
+	const idList<shaderMacro_t> skinnedMacros = { { "USE_GPU_SKINNING", "1" }, { "USE_PUSH_CONSTANTS", usePushConstantsSkinned } };
+	int skinnedVS = -1;
+	int skinnedFS = -1;
+	if( vertProg != NULL && vertProg[0] != '\0' )
+	{
+		skinnedVS = renderProgManager.FindShader( ResolveLegacyHeatHazeShader( vertProg ), SHADER_STAGE_VERTEX, "_skinned", skinnedMacros, false );
+	}
+	if( fragProg != NULL && fragProg[0] != '\0' )
+	{
+		skinnedFS = renderProgManager.FindShader( ResolveLegacyHeatHazeShader( fragProg ), SHADER_STAGE_FRAGMENT, "_skinned", skinnedMacros, false );
+	}
+	if( skinnedVS >= 0 && skinnedFS >= 0 )
+	{
+		stage.glslProgramSkinned = renderProgManager.FindProgram( va( "%s_skinned", matName ), skinnedVS, skinnedFS, BINDING_LAYOUT_POST_PROCESS_INGAME_SKINNED );
+	}
+	else
+	{
+		stage.glslProgramSkinned = -1;
+	}
 }
 #endif
 
@@ -2016,6 +2036,7 @@ void idMaterial::ParseStage( idLexer& src, const textureRepeat_t trpDefault )
 
 	memset( &newStage, 0, sizeof( newStage ) );
 	newStage.glslProgram = -1;
+	newStage.glslProgramSkinned = -1;
 	for( int p = 0; p < MAX_VERTEX_PARMS; p++ )
 	{
 		for( int k = 0; k < 4; k++ )
@@ -2690,6 +2711,7 @@ void idMaterial::ParseStage( idLexer& src, const textureRepeat_t trpDefault )
 		newStage.vertexProgram = -1;
 		newStage.fragmentProgram = -1;
 		newStage.glslProgram = -1;
+		newStage.glslProgramSkinned = -1;
 
 		refractStageIndex = ( short )numStages;
 		SetMaterialFlag( MF_REFRACT );
@@ -2751,6 +2773,7 @@ void idMaterial::ParseStage( idLexer& src, const textureRepeat_t trpDefault )
 			newStage.vertexProgram = -1;
 			newStage.fragmentProgram = -1;
 			newStage.glslProgram = -1;
+			newStage.glslProgramSkinned = -1;
 		}
 		else
 		{
@@ -2760,7 +2783,8 @@ void idMaterial::ParseStage( idLexer& src, const textureRepeat_t trpDefault )
 			}
 #if !defined( DMAP )
 			const char* usePushConstants = renderProgManager.layoutTypeAttributes[BINDING_LAYOUT_POST_PROCESS_INGAME].pcEnabled ? "1" : "0";
-			CompileLegacyPostProgram( GetName(), vertexProgName.c_str(), fragmentProgName.c_str(), usePushConstants, newStage );
+			const char* usePushConstantsSkinned = renderProgManager.layoutTypeAttributes[BINDING_LAYOUT_POST_PROCESS_INGAME_SKINNED].pcEnabled ? "1" : "0";
+			CompileLegacyPostProgram( GetName(), vertexProgName.c_str(), fragmentProgName.c_str(), usePushConstants, usePushConstantsSkinned, newStage );
 #endif
 		}
 		ss->newStage = ( newShaderStage_t* )Mem_Alloc( sizeof( newStage ), TAG_MATERIAL );
@@ -5939,10 +5963,10 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 			{
 				ns->vertexParms[0][0] = GetExpressionConstant( 1.5f );
 				ns->vertexParms[0][1] = GetExpressionConstant( 0.02f );
-				ns->vertexParms[0][2] = GetExpressionConstant( dynamicMag ? 6.0f : idMath::ClampFloat( 4.0f, 12.0f, origMag * 12.0f ) );
+				ns->vertexParms[0][2] = GetExpressionConstant( dynamicMag ? 6.0f : idMath::ClampFloat( 5.0f, 12.0f, origMag * 12.0f ) );
 				ns->vertexParms[0][3] = dynamicMag
-										? EmitOp( origMagReg, GetExpressionConstant( 1.1f ), OP_TYPE_MULTIPLY )
-										: GetExpressionConstant( idMath::ClampFloat( 0.45f, 1.1f, origMag * 1.1f ) );
+										? EmitOp( origMagReg, GetExpressionConstant( 1.5f ), OP_TYPE_MULTIPLY )
+										: GetExpressionConstant( idMath::ClampFloat( 0.60f, 1.15f, origMag * 1.5f ) );
 				ns->vertexParms[1][3] = GetExpressionConstant( isFrosted ? 0.08f : 0.0f );
 			}
 
@@ -5969,6 +5993,7 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 			ns->vertexProgram = -1;
 			ns->fragmentProgram = -1;
 			ns->glslProgram = -1;
+			ns->glslProgramSkinned = -1;
 
 			refractStageIndex = ( short )candIdx;
 			SetMaterialFlag( MF_REFRACT );
@@ -5987,9 +6012,11 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 			ns->vertexProgram = 0;
 			ns->fragmentProgram = 0;
 			ns->glslProgram = -1;
+			ns->glslProgramSkinned = -1;
 #if !defined( DMAP )
 			const char* usePushConstants = renderProgManager.layoutTypeAttributes[BINDING_LAYOUT_POST_PROCESS_INGAME].pcEnabled ? "1" : "0";
-			CompileLegacyPostProgram( GetName(), pd->heatHazeVertProg, pd->heatHazeFragProg, usePushConstants, *ns );
+			const char* usePushConstantsSkinned = renderProgManager.layoutTypeAttributes[BINDING_LAYOUT_POST_PROCESS_INGAME_SKINNED].pcEnabled ? "1" : "0";
+			CompileLegacyPostProgram( GetName(), pd->heatHazeVertProg, pd->heatHazeFragProg, usePushConstants, usePushConstantsSkinned, *ns );
 #endif
 		}
 	}
@@ -6177,13 +6204,25 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 				}
 			}
 
-			idImage* refrNorm = isPatternA ? pd->parseStages[refractStageIndex].newStage->fragmentProgramImages[1] : NULL;
+			const newShaderStage_t* refrNs = isPatternA ? pd->parseStages[refractStageIndex].newStage : NULL;
+			auto ReadConstReg = [&]( int reg, float fallback ) -> float
+			{
+				if( reg >= EXP_REG_NUM_PREDEFINED && reg < numRegisters && !pd->registerIsTemporary[reg] )
+				{
+					return pd->shaderRegisters[reg];
+				}
+				return fallback;
+			};
+			const float authThick = ( refrNs != NULL && refrNs->numVertexParms >= 1 ) ? Max( 0.0f, ReadConstReg( refrNs->vertexParms[0][2], 6.0f ) ) : 0.0f;
+			const float authNormScale = ( refrNs != NULL && refrNs->numVertexParms >= 1 ) ? idMath::ClampFloat( 0.25f, 1.25f, ReadConstReg( refrNs->vertexParms[0][3], 0.75f ) ) : 0.0f;
+			idImage* refrNorm = ( refrNs != NULL ) ? refrNs->fragmentProgramImages[1] : NULL;
 			const char* normName = ( refrNorm != NULL ) ? refrNorm->GetName() : "";
 			if( !isPatternA )
 			{
 				glassPbrParms.normalRegime = GLASS_NORM_NONE;
 				glassPbrParms.normalImage = NULL;
 				glassPbrParms.slabThickness = 0.28f;
+				glassPbrParms.refractThickness = 0.0f;
 				glassPbrParms.ior = 1.515f;
 				glassPbrParms.dispersion = 0.0f;
 				glassPbrParms.normalScale = 0.0f;
@@ -6191,12 +6230,13 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 			else if( idStr::Icmp( normName, "textures/sfx/vp1" ) == 0 || !idStr::Icmpn( normName, "textures/sfx/vp1.", 17 ) )
 			{
 				glassPbrParms.normalRegime = GLASS_NORM_VP1_ARCH;
-				glassPbrParms.normalImage = NULL;
+				glassPbrParms.normalImage = refrNorm;
 				glassPbrParms.normalStageIndex = ( int8 )refractStageIndex;
 				glassPbrParms.slabThickness = 0.28f;
+				glassPbrParms.refractThickness = idMath::ClampFloat( 5.0f, 10.0f, authThick );
 				glassPbrParms.ior = 1.515f;
 				glassPbrParms.dispersion = 0.004f;
-				glassPbrParms.normalScale = 1.0f;
+				glassPbrParms.normalScale = idMath::ClampFloat( 0.58f, 0.85f, authNormScale );
 			}
 			else if( idStr::FindText( normName, "breakyglass", false ) != -1 || idStr::FindText( GetName(), "breakyglass", false ) != -1 )
 			{
@@ -6204,9 +6244,10 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 				glassPbrParms.normalImage = refrNorm;
 				glassPbrParms.normalStageIndex = ( int8 )refractStageIndex;
 				glassPbrParms.slabThickness = 0.65f;
+				glassPbrParms.refractThickness = idMath::ClampFloat( 4.0f, 12.0f, authThick );
 				glassPbrParms.ior = 1.52f;
 				glassPbrParms.dispersion = 0.022f;
-				glassPbrParms.normalScale = 0.72f;
+				glassPbrParms.normalScale = Max( 0.72f, authNormScale );
 			}
 			else
 			{
@@ -6214,9 +6255,10 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 				glassPbrParms.normalImage = refrNorm;
 				glassPbrParms.normalStageIndex = ( int8 )refractStageIndex;
 				glassPbrParms.slabThickness = 0.50f;
+				glassPbrParms.refractThickness = idMath::ClampFloat( 4.0f, 12.0f, authThick );
 				glassPbrParms.ior = 1.515f;
 				glassPbrParms.dispersion = 0.012f;
-				glassPbrParms.normalScale = 0.45f;
+				glassPbrParms.normalScale = Max( 0.45f, authNormScale );
 			}
 
 			glassPbrParms.maskImage = pd->parseStages[maskStage].texture.image;
@@ -6244,7 +6286,21 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 
 			if( isPatternA )
 			{
-				refractUsesFrost = true;
+				// A-P1: only enable FrostPass when the Pattern-A glass actually has a frost/mask/dirt/roughness source (skip plain clear glass).
+				const bool hasNonTrivialMask = ( glassPbrParms.maskImage != NULL )
+											   && ( glassPbrParms.maskImage != globalImages->blackImage )
+											   && ( glassPbrParms.maskImage != globalImages->whiteImage )
+											   && ( glassPbrParms.maskImage != globalImages->flatNormalMap )
+											   && ( glassPbrParms.maskImage != globalImages->defaultImage );
+				const bool hasFrostSource = ( glassPbrParms.maskEncoding == GLASS_MASK_RMAO )
+											|| ( glassPbrParms.maskEncoding == GLASS_MASK_CRACK_ALPHA )
+											|| ( glassPbrParms.dirtMode != GLASS_DIRT_NONE && glassPbrParms.dirtImage != NULL )
+											|| ( glassPbrParms.maskEncoding == GLASS_MASK_MAKEALPHA && hasNonTrivialMask )
+											|| ( glassPbrParms.baseRoughness > 0.15f );
+				if( hasFrostSource )
+				{
+					refractUsesFrost = true;
+				}
 			}
 		}
 	}

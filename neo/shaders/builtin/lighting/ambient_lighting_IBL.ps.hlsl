@@ -196,38 +196,7 @@ void main( PS_IN fragment, out PS_OUT result )
 #endif
 	localNormal.z = sqrt( abs( dot( localNormal.xy, localNormal.xy ) - 0.25 ) );
 	localNormal = normalize( localNormal );
-	// ---- MS ( T1; review fix ) + TRACK J ( WP-J12 ) ----
-	// the forward pass's kernel from the same normal ( the decoded one, before the contrast ), so a surface's probe
-	// reflection widens alike on both paths ( Opus review 4, Neon review 5 ); above every exit, in uniform flow
-#if MS_LIVE
-	const uint shadingSwitches = uint( round( pc.rpShading.z ) );
-	const bool t1On = ( shadingSwitches & 8u ) != 0u;
-	const bool nvOn = ( shadingSwitches & 16u ) != 0u;
-	const bool specAAOn = t1On || nvOn;
-	float xSpecAdd = 0.0;
-	[branch]
-	if( t1On )
-	{
-		xSpecAdd = SpecularAAKernel( localNormal, pc.rpShadingTune.w );
-	}
-#if !defined(USE_NORMAL_FMT_RGB8)
-	// WP-J12: the bumpiness the normal map's mip lost ( red, where the decode above leaves it free ), added to T1's in
-	// GGX's alpha squared under the one cap
-	if( nvOn )
-	{
-		xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
-	}
-#endif
-#elif MS_DEF
-	// the _def rows: Distant Bump Roughness on ( the _ext arm's bit 16; 2026-12-01 ) and T1 on ( bit 8, the owner's defaults of
-	// 2026-12-05; its strength in the lane the _ext arm reads ): the same round widening of the ambient and probe roughness,
-	// with no switch read ( the stretched mode shapes the direct lights' highlights only )
-	float xSpecAdd = SpecularAAKernel( localNormal, pc.rpShadingTune.w );
-#if !defined(USE_NORMAL_FMT_RGB8)
-	xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
-#endif
-#endif
-	// ---- END MS / TRACK J ----
+	const float3 aaLocalNormal = localNormal;
 
 	// globalPosition, rpGlobalEyePos and the probe parms (rpWobbleSky*, rpTexGen0*) are relative
 	// to the render origin (eye-centred world axes)
@@ -270,6 +239,42 @@ void main( PS_IN fragment, out PS_OUT result )
     globalNormal.y = dot3(localNormal, fragment.texcoord5);
     globalNormal.z = dot3(localNormal, fragment.texcoord6);
     globalNormal = normalize(globalNormal);
+
+	const float3 rawNg = float3( fragment.texcoord4.z, fragment.texcoord5.z, fragment.texcoord6.z );
+	const float lenNg = length( rawNg );
+	const float3 Ng = ( lenNg > 1e-6 ) ? ( rawNg / lenNg ) : globalNormal;
+
+	// ---- MS ( T1; review fix ) + TRACK J ( WP-J12 ) ----
+	// the forward pass's kernel from the same pre-contrast tangent normal plus geometric normal curvature under the 0.18 cap
+#if MS_LIVE
+	const uint shadingSwitches = uint( round( pc.rpShading.z ) );
+	const bool t1On = ( shadingSwitches & 8u ) != 0u;
+	const bool nvOn = ( shadingSwitches & 16u ) != 0u;
+	const bool specAAOn = t1On || nvOn;
+	float xSpecAdd = 0.0;
+	[branch]
+	if( t1On )
+	{
+		xSpecAdd = min( SpecularAAKernel( aaLocalNormal, pc.rpShadingTune.w ) + SpecularAAKernel( Ng, pc.rpShadingTune.w ), 0.18 );
+	}
+#if !defined(USE_NORMAL_FMT_RGB8)
+	// WP-J12: the bumpiness the normal map's mip lost ( red, where the decode above leaves it free ), added to T1's in
+	// GGX's alpha squared under the one cap
+	if( nvOn )
+	{
+		xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
+	}
+#endif
+#elif MS_DEF
+	// the _def rows: Distant Bump Roughness on ( the _ext arm's bit 16; 2026-12-01 ) and T1 on ( bit 8, the owner's defaults of
+	// 2026-12-05; its strength in the lane the _ext arm reads ): the same round widening of the ambient and probe roughness,
+	// with no switch read ( the stretched mode shapes the direct lights' highlights only )
+	float xSpecAdd = min( SpecularAAKernel( aaLocalNormal, pc.rpShadingTune.w ) + SpecularAAKernel( Ng, pc.rpShadingTune.w ), 0.18 );
+#if !defined(USE_NORMAL_FMT_RGB8)
+	xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
+#endif
+#endif
+	// ---- END MS / TRACK J ----
 
 	float3 reflectionVector = globalNormal * dot3( globalView, globalNormal );
 	reflectionVector = normalize( ( reflectionVector * 2.0f ) - globalView );
@@ -354,10 +359,6 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float ssaoScalar = ( ( ambientFlags & 256u ) != 0u ) ? ssaoSample.a : ssaoSample.r;
 	const float matAO = ao;
 	ao = min( ao, ssaoScalar );
-
-	const float3 rawNg = float3( fragment.texcoord4.z, fragment.texcoord5.z, fragment.texcoord6.z );
-	const float lenNg = length( rawNg );
-	const float3 Ng = ( lenNg > 1e-6 ) ? ( rawNg / lenNg ) : globalNormal;
 
 	float3 bentN = Ng;
 	float cosAlphaBent = 0.0;

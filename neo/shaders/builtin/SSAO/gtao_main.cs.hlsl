@@ -147,11 +147,12 @@ void main( uint2 threadId : SV_DispatchThreadID )
 
 	// the sky, what lies past the fade, and what the mask keeps clear: fully visible
 	const float fade = saturate( viewspaceZ * g_Gtao.fadeParms.x + g_Gtao.fadeParms.y );
-	bool clearPixel = viewspaceZ >= g_Gtao.depthParms.y || fade >= 1.0;
+	bool maskedPixel = false;
 	if( g_Gtao.countParms.z & GTAO_FLAG_MASK )
 	{
-		clearPixel = clearPixel || t_Mask.Load( int3( ip, 0 ) ).r > 0.5;
+		maskedPixel = t_Mask.Load( int3( ip, 0 ) ).r > 0.5;
 	}
+	bool clearPixel = viewspaceZ >= g_Gtao.depthParms.y || fade >= 1.0 || maskedPixel;
 
 	// a pixel's width at this distance, and the search radius on screen, held between the least and the most pixels
 	const float pixelViewSize = viewspaceZ * g_Gtao.pixToView.x;
@@ -162,7 +163,7 @@ void main( uint2 threadId : SV_DispatchThreadID )
 	if( clearPixel )
 	{
 #if GTAO_BENT_NORMAL
-		if( viewspaceZ >= g_Gtao.depthParms.y )
+		if( viewspaceZ >= g_Gtao.depthParms.y || maskedPixel )
 		{
 			u_AO[ct] = float4( 0.5, 0.5, 0.5, 1.0 / GTAO_TERM_SCALE );
 		}

@@ -391,7 +391,7 @@ int	 idRenderProgManager::FindProgram( const char* name, int vIndex, int fIndex,
 {
 	for( int i = 0; i < renderProgs.Num(); ++i )
 	{
-		if( ( renderProgs[i].vertexShaderIndex == vIndex ) && ( renderProgs[i].fragmentShaderIndex == fIndex ) )
+		if( ( renderProgs[i].vertexShaderIndex == vIndex ) && ( renderProgs[i].fragmentShaderIndex == fIndex ) && ( renderProgs[i].bindingLayoutType == bindingType ) )
 		{
 			return i;
 		}
@@ -401,6 +401,7 @@ int	 idRenderProgManager::FindProgram( const char* name, int vIndex, int fIndex,
 	program.name = name;
 	program.vertexLayout = LAYOUT_DRAW_VERT;
 	program.bindingLayoutType = bindingType;
+	program.usesJoints = ( bindingType == BINDING_LAYOUT_POST_PROCESS_INGAME_SKINNED );
 	int index = renderProgs.Append( program );
 	LoadProgram( index, vIndex, fIndex );
 	return index;
@@ -521,7 +522,8 @@ void idRenderProgManager::SelectUniforms( renderParmSet_t* renderParmSet, int bi
 
 		case renderParmSet3:
 		{
-			for( int i = 0; i < rpNominalSet3.Num(); i++ )
+			const int count = Min( rpNominalSet3.Num(), ( int )( layoutTypeAttributes[bindingLayoutType].rpBufSize / sizeof( idVec4 ) ) );
+			for( int i = 0; i < count; i++ )
 			{
 				memcpy( &renderParmSet->maximalSet[i], &uniforms[rpNominalSet3[i]], sizeof( idVec4 ) );
 			}
@@ -530,7 +532,8 @@ void idRenderProgManager::SelectUniforms( renderParmSet_t* renderParmSet, int bi
 
 		case renderParmSet4:
 		{
-			for( int i = 0; i < rpNominalSet4.Num(); i++ )
+			const int count = Min( rpNominalSet4.Num(), ( int )( layoutTypeAttributes[bindingLayoutType].rpBufSize / sizeof( idVec4 ) ) );
+			for( int i = 0; i < count; i++ )
 			{
 				memcpy( &renderParmSet->maximalSet[i], &uniforms[rpNominalSet4[i]], sizeof( idVec4 ) );
 			}
@@ -539,7 +542,8 @@ void idRenderProgManager::SelectUniforms( renderParmSet_t* renderParmSet, int bi
 
 		case renderParmSet5:
 		{
-			for( int i = 0; i < rpNominalSet5.Num(); i++ )
+			const int count = Min( rpNominalSet5.Num(), ( int )( layoutTypeAttributes[bindingLayoutType].rpBufSize / sizeof( idVec4 ) ) );
+			for( int i = 0; i < count; i++ )
 			{
 				memcpy( &renderParmSet->maximalSet[i], &uniforms[rpNominalSet5[i]], sizeof( idVec4 ) );
 			}

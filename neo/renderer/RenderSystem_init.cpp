@@ -368,7 +368,8 @@ idCVar r_glassEnvBoost( "r_glassEnvBoost", "1.45", CVAR_RENDERER | CVAR_FLOAT | 
 idCVar r_glassEnvContrast( "r_glassEnvContrast", "0.55", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "Source-style highlight contrast shaping on probe reflections", 0.0f, 2.0f );
 idCVar r_glassSpecBoost( "r_glassSpecBoost", "1.50", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "Direct Forward+ GGX specular highlight scale on glass", 0.0f, 4.0f );
 idCVar r_glassDustStrength( "r_glassDustStrength", "0.18", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "Smudge/dust film visibility and backlit scatter strength", 0.0f, 2.0f );
-idCVar r_glassWaveAmp( "r_glassWaveAmp", "0.014", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "Float-glass roller-wave normal amplitude replacing vp1", 0.0f, 0.1f );
+idCVar r_glassWaveAmp( "r_glassWaveAmp", "0.014", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "Float-glass roller-wave normal amplitude for reflection smoothness", 0.0f, 0.1f );
+idCVar r_glassRefractScale( "r_glassRefractScale", "1.0", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "Snell refraction displacement multiplier on unified glass (0 = flat/no distortion, 1 = authored)", 0.0f, 4.0f );
 idCVar r_glassVolumeStrength( "r_glassVolumeStrength", "1.0", CVAR_RENDERER | CVAR_FLOAT | CVAR_ARCHIVE | CVAR_NEW, "3D volumetric glass thickness absorption and backlit transmission strength", 0.0f, 4.0f );
 idCVar r_glassDebug( "r_glassDebug", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "Unified glass debug: 0=off, 1=slab Fresnel, 2=reflection, 3=direct+volume scatter, 4=roughness/smudge, 5=3D volume factor", 0, 5 );
 idCVar r_heroMirrors( "r_heroMirrors", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "WP-J25: opt-in hero planar mirror subview for refract surfaces with mirrorRenderMap" );

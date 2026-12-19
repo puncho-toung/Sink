@@ -232,7 +232,7 @@ private:
 	nvrhi::ShaderHandle				m_GateCS;
 	nvrhi::ShaderHandle				m_DownGatedPS;		// bloom_down FIRST 3
 	nvrhi::ShaderHandle				m_DownGatedDepthPS;	// bloom_down FIRST 4 ( the frame's depth too )
-	nvrhi::BindingLayoutHandle		m_GateLayout;		// push constants, the frame at t0, the mask at t1, the gated light at u0, the flags at u1
+	nvrhi::BindingLayoutHandle		m_GateLayout;		// push constants, the frame at t0, the mask at t1, exposure at t2, scene depth at t3, gated light at u0, flags at u1, slot sums at u2
 	nvrhi::BindingLayoutHandle		m_GatedLayout;		// push constants, the gated light at t0, the exposure buffer at t1, the flags at t3, a sampler
 	nvrhi::BindingLayoutHandle		m_GatedDepthLayout;	// m_GatedLayout and the frame's depth at t2
 	nvrhi::ComputePipelineHandle	m_GatePipeline;
@@ -242,10 +242,11 @@ private:
 	nvrhi::TextureHandle			m_GateFlags;		// a texel a 16 x 16 tile of the frame, R32_UINT
 	nvrhi::GraphicsPipelineHandle	m_DownGatedPipeline;		// with the chain, against m_FirstFrame
 	nvrhi::GraphicsPipelineHandle	m_DownGatedDepthPipeline;
-	nvrhi::BindingSetHandle			m_GateSet;			// made again when the frame texture, the mask or the exposure buffer changes
+	nvrhi::BindingSetHandle			m_GateSet;			// made again when the frame texture, the mask, the exposure buffer or scene depth changes
 	nvrhi::ITexture*				m_GateFrame;
 	nvrhi::ITexture*				m_GateMask;
 	nvrhi::IBuffer*					m_GateExposure;
+	nvrhi::ITexture*				m_GateDepth;
 	nvrhi::BindingSetHandle			m_GatedSet;			// made again when the exposure buffer changes
 	nvrhi::IBuffer*					m_GatedExposure;
 	nvrhi::BindingSetHandle			m_GatedDepthSet;	// made again when the exposure buffer or the depth image changes

@@ -23,7 +23,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 ===========================================================================
 */
 
-// Unified Source-caliber + 3D volumetric architectural glass pixel stage (< 1 ms budget).
+// Unified PBR + 3D volumetric architectural glass pixel stage (< 1 ms budget).
 // Collapses refraction, smudge/crack masks, diffuse/filter grime, inline SSR + depth-cube parallax
 // reflections, Forward+ direct/backlit GGX + 3D volume transmission, L2 SH ambient, AVBOIT guard,
 // and single-application radiative FroxelFog into one shader pass.
@@ -116,14 +116,14 @@ static const uint GLASS_DIRT_DIFFUSE     = 2u;
 // *INDENT-OFF*
 struct PS_IN
 {
-	float4 position		: SV_Position;
-	float4 texcoord0	: TEXCOORD0_centroid;
-	float4 texcoord1	: TEXCOORD1_centroid;
-	float4 texcoord2	: TEXCOORD2_centroid;
-	float4 texcoord3	: TEXCOORD3_centroid;
-	float4 texcoord4	: TEXCOORD4_centroid;
-	float4 texcoord5	: TEXCOORD5_centroid;
-	float4 color		: COLOR0;
+	float4 position				: SV_Position;
+	centroid float4 texcoord0	: TEXCOORD0_centroid;
+	centroid float4 texcoord1	: TEXCOORD1_centroid;
+	centroid float4 texcoord2	: TEXCOORD2_centroid;
+	centroid float4 texcoord3	: TEXCOORD3_centroid;
+	centroid float4 texcoord4	: TEXCOORD4_centroid;
+	centroid float4 texcoord5	: TEXCOORD5_centroid;
+	float4 color				: COLOR0;
 };
 
 struct PS_OUT
@@ -197,17 +197,9 @@ void GlassShEvaluateL2( float3 d, out float y[9] )
 	y[8] = sqrt( 15.0 / ( 16.0 * 3.1415927 ) ) * ( x * x - yv * yv );
 }
 
-float3 GlassShEvaluateDiffuseL2RGB( float3 c[9], float3 n )
+bool GlassIsWeaponDepth( float devZ, float projZScale )
 {
-	float b[9];
-	GlassShEvaluateL2( n, b );
-	const float A0 = 3.1415927;
-	const float A1 = 3.1415927 * ( 2.0 / 3.0 );
-	const float A2 = 3.1415927 * 0.25;
-	float3 r = c[0] * b[0] * A0;
-	r += ( c[1] * b[1] + c[2] * b[2] + c[3] * b[3] ) * A1;
-	r += ( c[4] * b[4] + c[5] * b[5] + c[6] * b[6] + c[7] * b[7] + c[8] * b[8] ) * A2;
-	return r;
+	return ( projZScale > 0.0 ) ? ( devZ > 0.75 ) : ( devZ < 0.25 );
 }
 
 #define ll_tileSize		uint( pc.rpZBinParms.x )
@@ -530,6 +522,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	const bool useVtxColor     = ( flagsMask & ( 1u << 13u ) ) != 0u;
 	const bool hiZValid        = ( flagsMask & ( 1u << 14u ) ) != 0u;
 	const bool ssrAlreadyFogged = ( flagsMask & ( 1u << 15u ) ) != 0u;
+	const bool taaActive       = ( flagsMask & ( 1u << 16u ) ) != 0u;
 
 	const float3 entTint       = max( pc.rpDiffuseModifier.rgb, float3( 0.0, 0.0, 0.0 ) );
 	const float slabThickness  = max( pc.rpDiffuseModifier.w, 0.05 );
@@ -541,6 +534,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float envBoost       = max( pc.rpAmbientColor.x, 0.0 );
 	const float specBoost      = max( pc.rpAmbientColor.y, 0.0 );
 	const float dustStrength   = max( pc.rpAmbientColor.z, 0.0 );
+	const float refractThick   = max( pc.rpAmbientColor.w, 0.0 );
 
 	const float3 camRight      = pc.rpLayerBBumpMatrixS.xyz;
 	const float  projX         = pc.rpLayerBBumpMatrixS.w;
@@ -557,9 +551,9 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float2 frostUvScale  = pc.rpSpecGParms.xy;
 	const float  projZOffset   = pc.rpSpecGParms.z;
 	const float  volumeStr     = max( pc.rpSpecGParms.w, 0.0 );
-	const float2 frostMip0Inv  = pc.rpProjectionMatrixW.xy;
-	const float  waveAmp       = max( pc.rpProjectionMatrixW.z, 0.0 );
-	const float  envContrast   = max( pc.rpProjectionMatrixW.w, 0.0 );
+	const float2 frostMip0Inv  = pc.rpLightFroxelParms.xy;
+	const float  waveAmp       = max( pc.rpLightFroxelParms.z, 0.0 );
+	const float  envContrast   = max( pc.rpLightFroxelParms.w, 0.0 );
 	const float2 ssrChainSize  = pc.rpLayerBDiffuseModifier.xy;
 	const float2 ssrInv2Tex    = pc.rpLayerBDiffuseModifier.zw;
 
@@ -569,10 +563,14 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float  zSurf = max( fragment.texcoord1.z, 0.1 );
 
 	// 2. Geometry basis and distance/resolution-invariant 3D curvature
-	float3 T_ws = normalize( fragment.texcoord2.xyz );
-	float3 B_ws = normalize( fragment.texcoord3.xyz );
-	float3 geoN_ws = normalize( fragment.texcoord4.xyz );
-	const float3 V_ws = normalize( pc.rpGlobalEyePos.xyz - P_rel );
+	const float3 rawT = fragment.texcoord2.xyz;
+	const float3 rawB = fragment.texcoord3.xyz;
+	const float3 rawGeoN = fragment.texcoord4.xyz;
+	float3 T_ws = ( dot( rawT, rawT ) > 1e-10 ) ? normalize( rawT ) : float3( 1.0, 0.0, 0.0 );
+	float3 B_ws = ( dot( rawB, rawB ) > 1e-10 ) ? normalize( rawB ) : float3( 0.0, 1.0, 0.0 );
+	float3 geoN_ws = ( dot( rawGeoN, rawGeoN ) > 1e-10 ) ? normalize( rawGeoN ) : float3( 0.0, 0.0, 1.0 );
+	const float3 eyeDelta = pc.rpGlobalEyePos.xyz - P_rel;
+	const float3 V_ws = ( dot( eyeDelta, eyeDelta ) > 1e-10 ) ? normalize( eyeDelta ) : -camFwd;
 	if( dot( geoN_ws, V_ws ) < 0.0 )
 	{
 		geoN_ws = -geoN_ws;
@@ -588,15 +586,24 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float2 dirtUV = fragment.texcoord1.xy;
 
 	const float4 maskSample = hasMask ? t_GlassMask.Sample( s_Material, maskUV ) : float4( 0.0, 0.0, 0.0, 0.0 );
-	const float vtxMask = hasVertexMask ? t_VertexMask.Sample( s_Material, bumpUV ).a : 1.0;
+	// Match heatHazeWithMaskAndVertex.ps.hlsl:60-71 using unscrolled maskUV; support both .rg (textures/glass/4x4) and alpha-only masks
+	const float4 vmSamp = hasVertexMask ? t_VertexMask.Sample( s_Material, maskUV ) : float4( 1.0, 1.0, 1.0, 1.0 );
+	const float vtxMask = hasVertexMask ? min( max( vmSamp.r, vmSamp.g ), vmSamp.a ) : 1.0;
 
 	float2 nXY = float2( 0.0, 0.0 );
+	float2 nRefrXY = float2( 0.0, 0.0 );
 	if( normalRegime == GLASS_NORM_VP1_ARCH )
 	{
 		const float3 P_model = float3( fragment.texcoord2.w, fragment.texcoord3.w, fragment.texcoord4.w );
 		const float ph1 = dot( P_model, float3( 0.019, 0.014, 0.017 ) );
 		const float ph2 = dot( P_model, float3( -0.013, 0.021, 0.011 ) );
-		nXY = float2( cos( ph1 ) * 0.70 + sin( ph2 ) * 0.30, sin( ph1 * 0.85 ) * 0.65 - cos( ph2 * 1.15 ) * 0.35 ) * waveAmp;
+		const float2 rollerWave = float2( cos( ph1 ) * 0.70 + sin( ph2 ) * 0.30, sin( ph1 * 0.85 ) * 0.65 - cos( ph2 * 1.15 ) * 0.35 ) * waveAmp;
+		// Blend two smooth octaves so 64x64 textures/sfx/vp1 yields silky architectural optical waves
+		const float4 nLow  = t_Normal.SampleLevel( s_Material, bumpUV * 0.42, 1.0 );
+		const float4 nHigh = t_Normal.Sample( s_Material, bumpUV );
+		const float2 vp1XY = ( ( nLow.wy * 2.0 - 1.0 ) * 0.65 + ( nHigh.wy * 2.0 - 1.0 ) * 0.35 ) * normalScale;
+		nRefrXY = vp1XY + rollerWave;
+		nXY = rollerWave + vp1XY * 0.45; // coherent reflection + refraction normal coupling
 		if( hasMask )
 		{
 			const float2 mGrad = float2( ddx( maskSample.a ), ddy( maskSample.a ) );
@@ -607,11 +614,23 @@ void main( PS_IN fragment, out PS_OUT result )
 	{
 		const float4 nSamp = t_Normal.Sample( s_Material, bumpUV );
 		nXY = ( nSamp.wy * 2.0 - 1.0 ) * ( normalScale * vtxMask );
+		nRefrXY = nXY;
 	}
 	else if( normalRegime == GLASS_NORM_CUSTOM_WARP )
 	{
 		const float4 nSamp = t_Normal.Sample( s_Material, bumpUV );
 		nXY = ( nSamp.wy * 2.0 - 1.0 ) * normalScale;
+		nRefrXY = nXY;
+	}
+	const float nXYLenSq = dot( nXY, nXY );
+	if( nXYLenSq > ( 0.92 * 0.92 ) )
+	{
+		nXY *= 0.92 * rsqrt( nXYLenSq );
+	}
+	const float nRefrLenSq = dot( nRefrXY, nRefrXY );
+	if( nRefrLenSq > ( 0.92 * 0.92 ) )
+	{
+		nRefrXY *= 0.92 * rsqrt( nRefrLenSq );
 	}
 
 	float smudge = 0.0;
@@ -689,12 +708,32 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	const float3 n_vs = normalize( float3( dot( N_ws, camRight ), dot( N_ws, camUp ), -dot( N_ws, camFwd ) ) );
 	const float3 v_vs = float3( dot( V_ws, camRight ), dot( V_ws, camUp ), -dot( V_ws, camFwd ) );
-	const float3 refrDirVS = refract( -v_vs, n_vs, 1.0 / ior );
-	const bool tir = ( dot( refrDirVS, refrDirVS ) < 1e-6 );
+	const float3 refrDirSurfVS = refract( -v_vs, n_vs, 1.0 / ior );
 	const float cosThetaI = max( dot( n_vs, v_vs ), 0.08 );
-	const float cosThetaT = max( dot( -refrDirVS, n_vs ), 0.25 );
+	const float cosThetaT = max( dot( -refrDirSurfVS, n_vs ), 0.25 );
 	const float oneMinusCosI = saturate( 1.0 - cosThetaI );
 	const float oneMinusNdotV = saturate( 1.0 - NdotV );
+
+	// Perspective-scaled screen-space normal refraction + smooth contact fade (computed before light loop to reduce VGPR lifetime)
+	const float3 deltaN_ws = T_ws * nRefrXY.x + B_ws * nRefrXY.y;
+	float2 deltaN_screen = float2( dot( deltaN_ws, camRight ), -dot( deltaN_ws, camUp ) );
+	// Curved 3D glass cylinders/bio-tanks: add smooth geometric rim lens bend (zero on flat windows)
+	if( geoCurv > 0.05 )
+	{
+		deltaN_screen += float2( dot( geoN_ws, camRight ), -dot( geoN_ws, camUp ) ) * ( geoCurv * oneMinusNdotV * 0.50 );
+	}
+	const float iorBend = saturate( ( 1.0 - 1.0 / ior ) / 0.34 );
+	const float contactFade = hiZValid ? smoothstep( 0.0, 12.0, gap0 ) : 1.0;
+	const float perspScale = clamp( 96.0 / max( zSurf, 24.0 ), 0.35, 1.45 );
+	const float grazingBoost = 1.0 + 0.45 * oneMinusNdotV;
+	const float curvBoost = lerp( 1.0, 1.35, geoCurv );
+	const float refractAmt = ( refractThick > 1e-4 )
+		? ( 0.026 * ( refractThick / 6.0 ) * iorBend * contactFade * perspScale * grazingBoost * curvBoost )
+		: 0.0;
+	const float2 fovScale = float2( abs( projX ), abs( projY ) ) * 0.85;
+	const float2 viewFrac = pc.rpWindowCoord.zw * invSceneSize;
+	const float2 refractUvBase = clamp( -deltaN_screen * ( refractAmt * fovScale ), -0.12, 0.12 ) * viewFrac;
+	const float dispEff = ( refractAmt > 1e-5 ) ? ( dispBase * smoothstep( 0.005, 0.15, length( nRefrXY ) ) ) : 0.0;
 
 	const float dustOpAngle = saturate( dustOp * ( 0.55 + 0.45 * oneMinusNdotV ) );
 	const float R_slab_env = GlassSlabFresnelRoughness( NdotV, F0, effRoughness * 0.45 ) * ( 1.0 - 0.50 * dustOpAngle );
@@ -753,8 +792,14 @@ void main( PS_IN fragment, out PS_OUT result )
 	{
 		shCoeffs[shIdx] = pc.rpSHIrradiance[shIdx].rgb;
 	}
-	const float3 shFront = max( GlassShEvaluateDiffuseL2RGB( shCoeffs, N_ws ) * ( 1.0 / PI ), 0.0 );
-	const float3 shBack  = max( GlassShEvaluateDiffuseL2RGB( shCoeffs, -N_ws ) * ( 1.0 / PI ), 0.0 );
+	// A-P3: evaluate L2 SH basis once for N_ws and derive -N_ws by negating odd (band-1) harmonics.
+	float shBasis[9];
+	GlassShEvaluateL2( N_ws, shBasis );
+	const float3 shEven  = shCoeffs[0] * shBasis[0]
+						 + ( shCoeffs[4] * shBasis[4] + shCoeffs[5] * shBasis[5] + shCoeffs[6] * shBasis[6] + shCoeffs[7] * shBasis[7] + shCoeffs[8] * shBasis[8] ) * 0.25;
+	const float3 shOdd   = ( shCoeffs[1] * shBasis[1] + shCoeffs[2] * shBasis[2] + shCoeffs[3] * shBasis[3] ) * ( 2.0 / 3.0 );
+	const float3 shFront = max( shEven + shOdd, 0.0 );
+	const float3 shBack  = max( shEven - shOdd, 0.0 );
 	const float3 shAvg   = 0.5 * ( shFront + shBack );
 	const float3 reflWS  = reflect( -V_ws, N_ws );
 	const float horizRaw = saturate( 1.0 + 1.3 * min( dot( reflWS, N_ws ), dot( reflWS, geoN_ws ) ) );
@@ -769,28 +814,40 @@ void main( PS_IN fragment, out PS_OUT result )
 					   + shAvg * ( 0.22 * saturate( tintChroma * 2.5 ) * ( 0.30 + 0.70 * R_slab_env ) * horizFade ) * entTint
 					   + volBioGlow;
 
-	// 6. Reflections: lean 10-step IGN inline SSR + 6-step depth-cube parallax 3-probe fallback
+	// 6. Reflections: lean 10-step inline SSR + 6-step depth-cube parallax 3-probe fallback
 	float3 envRad = float3( 0.0, 0.0, 0.0 );
+	const float envVis = R_slab_env * envBoost;
 	if( useCustomCube )
 	{
-		envRad = sRGBToLinearRGB( GlassScrub3( t_CustomEnvCube.SampleLevel( s_LinearClamp, reflWS, effRoughness * 6.0 ).rgb ) );
-		envRad = ShapeGlassEnvRadiance( envRad, envContrast );
+		if( envVis >= 1e-3 )
+		{
+			envRad = sRGBToLinearRGB( GlassScrub3( t_CustomEnvCube.SampleLevel( s_LinearClamp, reflWS, effRoughness * 6.0 ).rgb ) );
+			envRad = ShapeGlassEnvRadiance( envRad, envContrast );
+		}
 	}
-	else
+	else if( envVis >= 1e-3 )
 	{
 		const float3 reflVS = float3( dot( reflWS, camRight ), dot( reflWS, camUp ), -dot( reflWS, camFwd ) );
 		float ssrConf = 0.0;
 		float ssrHitDist = 0.0;
 		float3 ssrRad = float3( 0.0, 0.0, 0.0 );
 
+		// A-P3: gate 12-tap inline SSR Hi-Z march on Fresnel / roughness cutoff; A-P4: animate IGN only when TAA is active.
 		[branch]
-		if( hiZValid && ssrActive && effRoughness < 0.40 && reflVS.z < -0.05 && ssrChainSize.x > 0.0 )
+		if( hiZValid && ssrActive && envVis >= 0.01 && effRoughness < 0.36 && reflVS.z < -0.05 && ssrChainSize.x > 0.0 )
 		{
 			const float3 dEye = P_rel - pc.rpGlobalEyePos.xyz;
 			const float3 posVS = float3( dot( dEye, camRight ), dot( dEye, camUp ), -dot( dEye, camFwd ) );
 			const float maxTraceDist = min( max( zSurf * 4.0, 180.0 ), 512.0 );
 			const float stepDist = maxTraceDist * ( 1.0 / 10.0 );
-			const float ign = frac( 52.9829189 * frac( dot( fragment.position.xy, float2( 0.06711056, 0.00583715 ) ) ) );
+			float stepOffset = 0.75;
+			if( taaActive )
+			{
+				const float frameIdx = pc.rpShadingTune.z;
+				const float2 ignPx = fragment.position.xy + float2( 5.588238 * frameIdx, 5.588238 * frameIdx );
+				const float ign = frac( 52.9829189 * frac( dot( ignPx, float2( 0.06711056, 0.00583715 ) ) ) );
+				stepOffset = 0.5 + 0.5 * ign;
+			}
 			float tPrev = 0.0;
 			float tHit = 0.0;
 			bool found = false;
@@ -798,7 +855,7 @@ void main( PS_IN fragment, out PS_OUT result )
 			[loop]
 			for( int si = 0; si < 10; si++ )
 			{
-				const float tCur = stepDist * ( float( si ) + 0.5 + 0.5 * ign );
+				const float tCur = stepDist * ( float( si ) + stepOffset );
 				const float3 pVS = posVS + reflVS * tCur;
 				const float depthRay = -pVS.z;
 				if( depthRay <= 1.0 )
@@ -814,7 +871,8 @@ void main( PS_IN fragment, out PS_OUT result )
 				float devZRay = 0.0;
 				const float depthScene = GlassDepthSample( pxRay, projZScale, projZOffset, devZRay );
 				const float diff = depthRay - depthScene;
-				if( diff > 0.0 && diff < max( 8.0, tCur * 0.25 ) && devZRay > 1e-6 && devZRay <= 0.75 )
+				const bool nonSkyRay = ( projZScale > 0.0 ) ? ( devZRay > 1e-6 ) : ( devZRay < ( 1.0 - 1e-6 ) );
+				if( diff > 0.0 && diff < max( 8.0, tCur * 0.25 ) && nonSkyRay && !GlassIsWeaponDepth( devZRay, projZScale ) )
 				{
 					tHit = tCur;
 					found = true;
@@ -837,7 +895,7 @@ void main( PS_IN fragment, out PS_OUT result )
 					const int2 pxRay = clamp( int2( viewOrigin + vUV * pc.rpWindowCoord.zw ), pxMin, pxMax );
 					float devZRay = 0.0;
 					const float depthScene = GlassDepthSample( pxRay, projZScale, projZOffset, devZRay );
-					if( depthRay > depthScene && devZRay <= 0.75 )
+					if( depthRay > depthScene && !GlassIsWeaponDepth( devZRay, projZScale ) )
 					{
 						hi = mid;
 					}
@@ -854,7 +912,7 @@ void main( PS_IN fragment, out PS_OUT result )
 						dot( pc.rpGlobalLightOrigin, hitH ),
 						dot( pc.rpJitterTexScale, hitH ),
 						dot( pc.rpJitterTexOffset, hitH ),
-						dot( pc.rpPSXDistortions, hitH ) );
+						dot( pc.rpShading, hitH ) );
 					if( clipSSR.w > 1e-3 )
 					{
 						const float2 ndcSSR = clipSSR.xy / clipSSR.w;
@@ -864,7 +922,7 @@ void main( PS_IN fragment, out PS_OUT result )
 							const float2 border = min( qSSR, ssrChainSize - qSSR );
 							const float edge = smoothstep( 0.0, max( 0.05 * ssrChainSize.y, 1.0 ), min( border.x, border.y ) );
 							const float awayFade = smoothstep( 0.05, 0.22, -reflVS.z );
-							const float roughFade = 1.0 - smoothstep( 0.22, 0.40, effRoughness );
+							const float roughFade = 1.0 - smoothstep( 0.20, 0.36, effRoughness );
 							const float mipSSR = clamp( effRoughness * 5.0, 0.0, 4.0 );
 							ssrRad = GlassScrub3( t_SsrColor.SampleLevel( s_LinearClamp, qSSR * ssrInv2Tex, mipSSR ).rgb );
 							ssrConf = edge * awayFade * roughFade;
@@ -878,8 +936,9 @@ void main( PS_IN fragment, out PS_OUT result )
 		float3 probeRad = float3( 0.0, 0.0, 0.0 );
 		const float probeFarDist = probesActive ? length( pc.rpWobbleSkyY.xyz - pc.rpWobbleSkyZ.xyz ) : 0.0;
 		float reflHitDist = probeFarDist;
+		// A-P3: skip 15-tap envprobe parallax reflection block when inline SSR already returned full coverage (>= 0.995).
 		[branch]
-		if( probesActive && ssrConf < 0.95 && probeFarDist > 1e-2 )
+		if( probesActive && ssrConf < 0.995 && probeFarDist > 1e-2 )
 		{
 			float3 blend = pc.rpLocalLightOrigin.xyz;
 			const float v1 = ( blend.x > 1e-4 && pc.rpTexGen0S.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap, s_LinearClamp, P_rel, pc.rpTexGen0S.xyz, probeFarDist ) : 1.0;
@@ -984,30 +1043,59 @@ void main( PS_IN fragment, out PS_OUT result )
 	float3 bgColor = float3( 0.0, 0.0, 0.0 );
 	if( !noSceneCopy )
 	{
-		const float effThick = min( lerp( slabThickness, max( slabThickness, 1.35 ), geoCurv ), gap0 );
-		const float3 dispVS = tir ? float3( 0.0, 0.0, 0.0 ) : ( refrDirVS + v_vs ) * ( effThick / cosThetaT );
-		const float2 viewFrac = pc.rpWindowCoord.zw * invSceneSize;
-		const float2 rawUvOffset = clamp( float2( 0.5 * dispVS.x * projX, -0.5 * dispVS.y * projY ) / max( zBehind0, zSurf ), -0.20, 0.20 ) * viewFrac * fgTrans;
-		const float2 sceneUV0 = fragment.position.xy * invSceneSize;
+		const float2 rawUvOffset = refractUvBase * fgTrans;
+		const float2 sceneUV0 = clamp( fragment.position.xy * invSceneSize, sceneMinUV, sceneMaxUV );
 		float2 sampleUV = clamp( sceneUV0 + rawUvOffset, sceneMinUV, sceneMaxUV );
-		bool guardRejected = false;
+		float guardScale = 1.0;
+		const float fgCutoff = zSurf - max( 1.5, zSurf * 0.015 );
 		if( hiZValid )
 		{
+			// 2-step progressive foreground depth guard (full -> half -> unrefracted) to prevent foreground bleeding & hard silhouette jumps
 			const int2 px1 = clamp( int2( sampleUV / invSceneSize ), pxMin, pxMax );
 			float devZ1 = 0.0;
 			const float zBehind1 = GlassDepthSample( px1, projZScale, projZOffset, devZ1 );
-			if( zBehind1 < zSurf - max( 1.5, zSurf * 0.015 ) || devZ1 > 0.75 )
+			if( zBehind1 < fgCutoff || GlassIsWeaponDepth( devZ1, projZScale ) )
 			{
-				sampleUV = clamp( sceneUV0, sceneMinUV, sceneMaxUV );
-				guardRejected = true;
+				const float2 halfUV = clamp( sceneUV0 + rawUvOffset * 0.5, sceneMinUV, sceneMaxUV );
+				const int2 pxHalf = clamp( int2( halfUV / invSceneSize ), pxMin, pxMax );
+				float devZHalf = 0.0;
+				const float zBehindHalf = GlassDepthSample( pxHalf, projZScale, projZOffset, devZHalf );
+				if( zBehindHalf < fgCutoff || GlassIsWeaponDepth( devZHalf, projZScale ) )
+				{
+					sampleUV = sceneUV0;
+					guardScale = 0.0;
+				}
+				else
+				{
+					sampleUV = halfUV;
+					guardScale = 0.5;
+				}
 			}
 		}
 
-		const float dispEff = dispBase * smoothstep( 0.04, 0.35, length( nXY ) );
-		if( dispEff >= 0.004 && !tir && !guardRejected )
+		// Engage dispersion against actual refraction normal nRefrXY; depth-guard both uvR and uvB taps per-channel.
+		if( dispEff >= 0.004 && guardScale > 0.0 )
 		{
-			const float2 uvR = clamp( sceneUV0 + rawUvOffset * ( 1.0 + dispEff ), sceneMinUV, sceneMaxUV );
-			const float2 uvB = clamp( sceneUV0 + rawUvOffset * max( 1.0 - dispEff, 0.0 ), sceneMinUV, sceneMaxUV );
+			const float2 effOffset = rawUvOffset * guardScale;
+			float2 uvR = clamp( sceneUV0 + effOffset * ( 1.0 + dispEff ), sceneMinUV, sceneMaxUV );
+			float2 uvB = clamp( sceneUV0 + effOffset * max( 1.0 - dispEff, 0.0 ), sceneMinUV, sceneMaxUV );
+			if( hiZValid )
+			{
+				const int2 pxR = clamp( int2( uvR / invSceneSize ), pxMin, pxMax );
+				float devZR = 0.0;
+				const float zBehindR = GlassDepthSample( pxR, projZScale, projZOffset, devZR );
+				if( zBehindR < fgCutoff || GlassIsWeaponDepth( devZR, projZScale ) )
+				{
+					uvR = sampleUV;
+				}
+				const int2 pxB = clamp( int2( uvB / invSceneSize ), pxMin, pxMax );
+				float devZB = 0.0;
+				const float zBehindB = GlassDepthSample( pxB, projZScale, projZOffset, devZB );
+				if( zBehindB < fgCutoff || GlassIsWeaponDepth( devZB, projZScale ) )
+				{
+					uvB = sampleUV;
+				}
+			}
 			bgColor.r = GlassScrubFinite( t_SceneColor.SampleLevel( s_LinearClamp, uvR, 0.0 ).r );
 			bgColor.g = GlassScrubFinite( t_SceneColor.SampleLevel( s_LinearClamp, sampleUV, 0.0 ).g );
 			bgColor.b = GlassScrubFinite( t_SceneColor.SampleLevel( s_LinearClamp, uvB, 0.0 ).b );
@@ -1049,7 +1137,10 @@ void main( PS_IN fragment, out PS_OUT result )
 		float3 sceneRgb = bgColor * T_total + ( 1.0 - T_total ) * fog.rgb + fog.a * surfaceAdd;
 		if( shardAlpha < 0.999 )
 		{
-			sceneRgb = lerp( bgColor, sceneRgb, shardAlpha );
+			// A-m3: fade glass shard edges toward unrefracted scene background instead of refracted bgColor.
+			const float2 bgUV0 = clamp( fragment.position.xy * invSceneSize, sceneMinUV, sceneMaxUV );
+			const float3 bgUnrefracted = GlassScrub3( t_SceneColor.SampleLevel( s_LinearClamp, bgUV0, 0.0 ).rgb );
+			sceneRgb = lerp( bgUnrefracted, sceneRgb, shardAlpha );
 		}
 		result.color = float4( GlassScrub3( sceneRgb ), 1.0 );
 	}

@@ -607,7 +607,8 @@ void R_LightSetsTakeTile( lightSetPass_t* pass, int area, int probe, const halfF
 			R_LightSetsBasis( dirs[t], bas );
 			for( int ch = 0; ch < 3; ch++ )
 			{
-				const double v = Max( 0.0f, F16toF32( tile[t * 3 + ch] ) - LIGHTGRID_VALID_FLOOR );
+				const float raw = F16toF32( tile[t * 3 + ch] );
+				const double v = ( raw > LIGHTGRID_VALID_FLOOR ) ? ( double )raw : 0.0;
 				for( int k = 0; k < LIGHTSETS_TERMS; k++ )
 				{
 					rhs[ch][k] += v * bas[k];
@@ -2007,7 +2008,12 @@ bool R_LightSetsExecute( const lightSetsCommand_t* cmd, nvrhi::ICommandList* com
 			continue;		// a live atlas keeps what it holds ( gpuApplied says what )
 		}
 		idImage* base = grid.irradianceImage;
-		if( base == NULL || base->IsDefaulted() || !base->GetTextureHandle() )
+		if( base != NULL && !base->IsDefaulted() && !base->IsLoaded() )
+		{
+			base->ActuallyLoadImage( true, commandList );
+			touched = true;
+		}
+		if( base == NULL || base->IsDefaulted() || !base->IsLoaded() || base->GetTextureHandle() == NULL )
 		{
 			continue;
 		}

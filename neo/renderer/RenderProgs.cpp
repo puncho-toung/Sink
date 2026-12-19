@@ -68,8 +68,21 @@ static const bindingLayoutType_t rpSkinnedLayoutTypes[] =
 	BINDING_LAYOUT_FORWARD_SSS_SKINNED, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG,
 	// ---- WP-J15 & WP-J25 ( Wave 4C ) ----
 	BINDING_LAYOUT_REFRACT_SKINNED, BINDING_LAYOUT_REFRACT_SKINNED_FOG,
-	BINDING_LAYOUT_GLASS_PBR_SKINNED
+	BINDING_LAYOUT_GLASS_PBR_SKINNED,
+	BINDING_LAYOUT_POST_PROCESS_INGAME_SKINNED
 };
+
+static bool R_IsSkinnedBindingLayout( bindingLayoutType_t layoutType )
+{
+	for( int j = 0; j < ( int )ARRAY_COUNT( rpSkinnedLayoutTypes ); j++ )
+	{
+		if( rpSkinnedLayoutTypes[ j ] == layoutType )
+		{
+			return true;
+		}
+	}
+	return false;
+}
 //puncho end
 
 /*
@@ -322,33 +335,42 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		}
 		else if( rpNominalSet3LayoutTypes.Find( ( bindingLayoutType_t )layoutType ) )
 		{
+			// A-P5: non-skinned Set 3 layouts omit rpJointOffset (16 vec4s = 256 B -> push constants on Vulkan);
+			// skinned Set 3 layouts keep all 17 vec4s (272 B -> volatile CB).
+			const int numParms = R_IsSkinnedBindingLayout( ( bindingLayoutType_t )layoutType ) ? rpNominalSet3.Num() : ( rpNominalSet3.Num() - 1 );
 			layoutTypeAttributes[layoutType].rpSubSet  = renderParmSet3;
-			layoutTypeAttributes[layoutType].rpBufSize = rpNominalSet3.Num() * sizeof( idVec4 );
+			layoutTypeAttributes[layoutType].rpBufSize = numParms * sizeof( idVec4 );
 			layoutTypeAttributes[layoutType].cbStatic  = false;
 
-			for( int i = 0; i < rpNominalSet3.Num(); i++ )
+			for( int i = 0; i < numParms; i++ )
 			{
 				renderParmLayoutTypes[rpNominalSet3[i]].AddUnique( ( bindingLayoutType_t )layoutType );
 			}
 		}
 		else if( rpNominalSet4LayoutTypes.Find( ( bindingLayoutType_t )layoutType ) )
 		{
+			// A-P5: non-skinned Set 4 layouts omit rpJointOffset (16 vec4s = 256 B -> push constants on Vulkan);
+			// skinned Set 4 layouts keep all 17 vec4s (272 B -> volatile CB).
+			const int numParms = R_IsSkinnedBindingLayout( ( bindingLayoutType_t )layoutType ) ? rpNominalSet4.Num() : ( rpNominalSet4.Num() - 1 );
 			layoutTypeAttributes[layoutType].rpSubSet  = renderParmSet4;
-			layoutTypeAttributes[layoutType].rpBufSize = rpNominalSet4.Num() * sizeof( idVec4 );
+			layoutTypeAttributes[layoutType].rpBufSize = numParms * sizeof( idVec4 );
 			layoutTypeAttributes[layoutType].cbStatic  = false;
 
-			for( int i = 0; i < rpNominalSet4.Num(); i++ )
+			for( int i = 0; i < numParms; i++ )
 			{
 				renderParmLayoutTypes[rpNominalSet4[i]].AddUnique( ( bindingLayoutType_t )layoutType );
 			}
 		}
 		else if( rpNominalSet5LayoutTypes.Find( ( bindingLayoutType_t )layoutType ) )
 		{
+			// A-P5: non-skinned Set 5 layouts omit rpJointOffset (16 vec4s = 256 B -> push constants on Vulkan);
+			// skinned Set 5 layouts keep all 17 vec4s (272 B -> volatile CB).
+			const int numParms = R_IsSkinnedBindingLayout( ( bindingLayoutType_t )layoutType ) ? rpNominalSet5.Num() : ( rpNominalSet5.Num() - 1 );
 			layoutTypeAttributes[layoutType].rpSubSet  = renderParmSet5;
-			layoutTypeAttributes[layoutType].rpBufSize = rpNominalSet5.Num() * sizeof( idVec4 );
+			layoutTypeAttributes[layoutType].rpBufSize = numParms * sizeof( idVec4 );
 			layoutTypeAttributes[layoutType].cbStatic  = false;
 
-			for( int i = 0; i < rpNominalSet5.Num(); i++ )
+			for( int i = 0; i < numParms; i++ )
 			{
 				renderParmLayoutTypes[rpNominalSet5[i]].AddUnique( ( bindingLayoutType_t )layoutType );
 			}
@@ -1068,6 +1090,23 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 							 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 4 ) );	// Foreground depth guard mip 0 for legacy heatHaze* stages
 
 	bindingLayouts[BINDING_LAYOUT_POST_PROCESS_INGAME] = { device->createBindingLayout( pp3DBindingLayout ), samplerTwoBindingLayout };
+
+	auto pp3DSkinnedLayoutItem = layoutTypeAttributes[BINDING_LAYOUT_POST_PROCESS_INGAME_SKINNED].cbStatic ? nvrhi::BindingLayoutItem::ConstantBuffer( 0 ) : nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 );
+	if( layoutTypeAttributes[BINDING_LAYOUT_POST_PROCESS_INGAME_SKINNED].pcEnabled )
+	{
+		pp3DSkinnedLayoutItem = nvrhi::BindingLayoutItem::PushConstants( 0, layoutTypeAttributes[BINDING_LAYOUT_POST_PROCESS_INGAME_SKINNED].rpBufSize );
+	}
+	auto pp3DSkinnedBindingLayout = nvrhi::BindingLayoutDesc()
+									.setVisibility( nvrhi::ShaderType::All )
+									.addItem( pp3DSkinnedLayoutItem )
+									.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 0 ) )		// HDR _currentRender
+									.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 1 ) )		// normal map
+									.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 2 ) )		// mask
+									.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 3 ) )		// Wave 4D (AVBOIT): optional 3D transmittance volume for heatHaze
+									.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 4 ) )		// Foreground depth guard mip 0 for legacy heatHaze* stages
+									.addItem( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 11 ) ); // F9: joint buffer
+
+	bindingLayouts[BINDING_LAYOUT_POST_PROCESS_INGAME_SKINNED] = { device->createBindingLayout( pp3DSkinnedBindingLayout ), samplerTwoBindingLayout };
 
 	auto ppFxLayoutItem = layoutTypeAttributes[BINDING_LAYOUT_POST_PROCESS_FINAL].cbStatic ? nvrhi::BindingLayoutItem::ConstantBuffer( 0 ) : nvrhi::BindingLayoutItem::VolatileConstantBuffer( 0 );
 
@@ -2564,7 +2603,7 @@ void RpPrintState( uint64 stateBits )
 
 	// culling
 	idLib::Printf( "Culling: " );
-	switch( stateBits & GLS_CULL_BITS )
+	switch( stateBits & GLS_CULL_MASK )
 	{
 		case GLS_CULL_FRONTSIDED:
 			idLib::Printf( "FRONTSIDED -> BACK" );

@@ -42,6 +42,8 @@ public:
 	nvrhi::ITexture*	Render( nvrhi::ICommandList* commandList,
 								const viewDef_t* viewDef,
 								nvrhi::ITexture* sourceTexture,
+								nvrhi::ITexture* depthTexture,
+								const idScreenRect* scissorRect,
 								idVec2& outValidMinUV,
 								idVec2& outValidMaxUV,
 								idVec2& outMip0InvSize,
@@ -51,7 +53,7 @@ public:
 private:
 	void				ReleaseChain( bool dropBackendBindings );
 	bool				EnsureChain( int srcTexW, int srcTexH );
-	bool				EnsureFirstSet( nvrhi::ITexture* sourceTexture );
+	bool				EnsureFirstSet( nvrhi::ITexture* sourceTexture, nvrhi::ITexture* depthTexture );
 	void				DrawMip( nvrhi::ICommandList* commandList,
 								 nvrhi::IGraphicsPipeline* pipeline,
 								 nvrhi::IBindingSet* bindingSet,
@@ -70,6 +72,7 @@ private:
 	nvrhi::ShaderHandle				m_VS;
 	nvrhi::ShaderHandle				m_FirstPS;
 	nvrhi::ShaderHandle				m_DownPS;
+	nvrhi::BindingLayoutHandle		m_FirstLayout;
 	nvrhi::BindingLayoutHandle		m_Layout;
 	nvrhi::GraphicsPipelineHandle	m_FirstPipeline;
 	nvrhi::GraphicsPipelineHandle	m_DownPipelines[FROST_MIP_LEVELS - 1];
@@ -82,5 +85,6 @@ private:
 	nvrhi::FramebufferHandle		m_Frames[FROST_MIP_LEVELS];
 	nvrhi::BindingSetHandle			m_FirstSet;
 	nvrhi::ITexture*				m_CachedSource;
+	nvrhi::ITexture*				m_CachedDepth;
 	nvrhi::BindingSetHandle			m_DownSets[FROST_MIP_LEVELS - 1];
 };

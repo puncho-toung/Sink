@@ -620,7 +620,6 @@ float3 RetroDirectSpecular(
 	float3 specMod,
 	float3 energyCompensation,
 	float piValue,
-	float kennyScale,
 	bool lampOn,
 	float lampS,
 	float aniso,
@@ -763,7 +762,7 @@ float3 RetroDirectSpecular(
 		DV = float3( drVis, drVis, drVis );
 	}
 
-	const float3 specRetro = DV * RetroFresnelAtten( specularColor, vpDotBr, retroFalloff ) * ldotN * specMod * kennyScale * energyCompensation * grazingFade;
+	const float3 specRetro = DV * RetroFresnelAtten( specularColor, vpDotBr, retroFalloff ) * ldotN * specMod * energyCompensation * grazingFade;
 	return ( retroWeight >= 0.995 ) ? specRetro : lerp( specularFwd, specRetro, retroWeight );
 }
 

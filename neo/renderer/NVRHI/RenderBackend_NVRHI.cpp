@@ -1104,10 +1104,41 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		nvrhi::ITexture* blackTex = ( nvrhi::ITexture* )globalImages->blackImage->GetTextureID();
 		nvrhi::ITexture* whiteTex = ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
 		nvrhi::ITexture* flatNormTex = ( nvrhi::ITexture* )globalImages->flatNormalMap->GetTextureID();
-		nvrhi::ITexture* defaultCubeTex = ( globalImages->defaultUACRadianceCube != NULL && globalImages->defaultUACRadianceCube->IsLoaded()
-										  && globalImages->defaultUACRadianceCube->GetCubeFiles() != CF_2D )
-										  ? ( nvrhi::ITexture* )globalImages->defaultUACRadianceCube->GetTextureID()
-										  : blackTex;
+		// A-m5: never fall back to a 2D image for a TextureCube slot; validate TextureCube dimension on every candidate.
+		auto ResolveCubeTex = []( idImage* img ) -> nvrhi::ITexture*
+		{
+			if( img == nullptr || !img->IsLoaded() || img->GetCubeFiles() == CF_2D )
+			{
+				return nullptr;
+			}
+			nvrhi::ITexture* tex = ( nvrhi::ITexture* )img->GetTextureID();
+			if( tex == nullptr || tex->getDesc().dimension != nvrhi::TextureDimension::TextureCube )
+			{
+				return nullptr;
+			}
+			return tex;
+		};
+		nvrhi::ITexture* defaultCubeTex = ResolveCubeTex( globalImages->defaultUACRadianceCube );
+		if( defaultCubeTex == nullptr )
+		{
+			defaultCubeTex = ResolveCubeTex( globalImages->defaultUACIrradianceCube );
+		}
+		if( defaultCubeTex == nullptr )
+		{
+			defaultCubeTex = ResolveCubeTex( GetImageAt( 8 ) ); // INTERACTION_TEXUNIT_SPECULAR_CUBE1
+		}
+		if( defaultCubeTex == nullptr )
+		{
+			defaultCubeTex = ResolveCubeTex( GetImageAt( 7 ) ); // INTERACTION_TEXUNIT_AMBIENT_CUBE1
+		}
+		if( defaultCubeTex == nullptr && baseDesc[2].bindings.size() > 3 )
+		{
+			nvrhi::ITexture* set2Cube = static_cast<nvrhi::ITexture*>( baseDesc[2].bindings[3].resourceHandle );
+			if( set2Cube != nullptr && set2Cube->getDesc().dimension == nvrhi::TextureDimension::TextureCube )
+			{
+				defaultCubeTex = set2Cube;
+			}
+		}
 
 		idImage* img0 = GetImageAt( 0 );
 		idImage* img1 = GetImageAt( 1 );
@@ -1124,7 +1155,11 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		nvrhi::ITexture* hiZTex = hasHiZ ? ( nvrhi::ITexture* )globalImages->hierarchicalZbufferImage->GetTextureID() : blackTex;
 		nvrhi::ITexture* frostTex = ( refractFrostTex != nullptr ) ? refractFrostTex : sceneTex;
 		nvrhi::ITexture* ssrColTex = ( ssrPass != NULL && ssrPass->GetColor() != NULL ) ? ssrPass->GetColor() : blackTex;
-		nvrhi::ITexture* cubeTex = ( img17 != nullptr && img17->IsLoaded() ) ? ( nvrhi::ITexture* )img17->GetTextureID() : defaultCubeTex;
+		nvrhi::ITexture* cubeTex = ResolveCubeTex( img17 );
+		if( cubeTex == nullptr )
+		{
+			cubeTex = defaultCubeTex;
+		}
 		nvrhi::ITexture* avboitTex = ( avboitPass != NULL ) ? avboitPass->GetTransmittanceOrDummy() : froxelDummyVolume.Get();
 
 		const nvrhi::BindingSetItem hiZItem = hasHiZ
@@ -2291,8 +2326,9 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[2].bindings[0].resourceHandle = commonPasses.m_LinearBorderSampler;
 		}
 	}
-	else if( type == BINDING_LAYOUT_POST_PROCESS_INGAME )
+	else if( type == BINDING_LAYOUT_POST_PROCESS_INGAME || type == BINDING_LAYOUT_POST_PROCESS_INGAME_SKINNED )
 	{
+		const bool skinnedPost = ( type == BINDING_LAYOUT_POST_PROCESS_INGAME_SKINNED );
 		nvrhi::ITexture* avboitTransTex = ( avboitDistortionValid && avboitPass != NULL && CurrentProgramIsBuiltInHeatHaze() )
 										  ? avboitPass->GetTransmittanceOrDummy()
 										  : froxelDummyVolume.Get();
@@ -2305,15 +2341,31 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 										: nvrhi::BindingSetItem::Texture_SRV( 4, blackTex );
 		if( desc[0].bindings.empty() )
 		{
-			desc[0].bindings =
+			if( skinnedPost )
 			{
-				uniformsBindingSetItem,
-				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
-				nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() ),
-				nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID() ),
-				nvrhi::BindingSetItem::Texture_SRV( 3, avboitTransTex ),
-				hiZItem
-			};
+				desc[0].bindings =
+				{
+					uniformsBindingSetItem,
+					nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+					nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() ),
+					nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID() ),
+					nvrhi::BindingSetItem::Texture_SRV( 3, avboitTransTex ),
+					hiZItem,
+					nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
+				};
+			}
+			else
+			{
+				desc[0].bindings =
+				{
+					uniformsBindingSetItem,
+					nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+					nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() ),
+					nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID() ),
+					nvrhi::BindingSetItem::Texture_SRV( 3, avboitTransTex ),
+					hiZItem
+				};
+			}
 		}
 		else
 		{
@@ -2323,6 +2375,11 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[0].bindings[3].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID();
 			desc[0].bindings[4].resourceHandle = avboitTransTex;
 			desc[0].bindings[5] = hiZItem;
+			if( skinnedPost )
+			{
+				desc[0].bindings[6].resourceHandle = currentJointBuffer;
+				desc[0].bindings[6].range = jointBufferRange;
+			}
 		}
 
 		nvrhi::ISampler* clampSamp = R_UsePixelatedLook() ? commonPasses.m_PointClampSampler : commonPasses.m_LinearClampSampler;

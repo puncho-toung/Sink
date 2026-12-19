@@ -39,7 +39,7 @@ struct pprConstants_t
 	float		prevScale[4];		// xy = prevViewSize, zw = 1 / prevTexSize
 	float		chain[4];			// xy = ssrColor view size, zw = 1 / ( 2 * ssrColor tex size )
 	float		parms0[4];			// x = cutoff, y = fadeWidth, z = lobeConst, w = pixelsPerUnit
-	float		parms1[4];			// x = edgeFade, y = maxMip, z = debugMode, w = maxExtentMargin
+	float		parms1[4];			// x = edgeFade, y = maxMip, z = holeFeatherWidth (PASS 0) / debugMode (PASS 1), w = maxExtentMargin
 };
 
 struct pprCopyConstants_t
