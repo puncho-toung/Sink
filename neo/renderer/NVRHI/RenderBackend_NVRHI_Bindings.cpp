@@ -1,0 +1,2623 @@
+/*
+===========================================================================
+
+Doom 3 BFG Edition GPL Source Code
+Copyright (C) 1993-2012 id Software LLC, a ZeniMax Media company.
+Copyright (C) 2013-2022 Robert Beckebans
+Copyright (C) 2016-2017 Dustin Land
+Copyright (C) 2022 Stephen Pridham
+
+This file is part of the Doom 3 BFG Edition GPL Source Code ("Doom 3 BFG Edition Source Code").
+
+Doom 3 BFG Edition Source Code is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+Doom 3 BFG Edition Source Code is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/licenses/>.
+
+In addition, the Doom 3 BFG Edition Source Code is also subject to certain additional terms. You should have received a copy of these additional terms immediately following the terms and conditions of the GNU General Public License which accompanied the Doom 3 BFG Edition Source Code.  If not, please request a copy in writing from id Software at the address below.
+
+If you have questions concerning this license or the applicable additional terms, you may contact in writing id Software LLC, c/o ZeniMax Media Inc., Suite 120, Rockville, Maryland 20850 USA.
+
+===========================================================================
+*/
+
+#include "precompiled.h"
+#pragma hdrstop
+
+#include "../RenderCommon.h"
+#include "../RenderBackend.h"
+#include "../Passes/LightFroxelPass.h"			// TRACK L ( WP-L1 )
+#include "../Passes/PprPass.h"				// WP-PPR0..2 ( Wave 3C )
+#include "../Passes/AvboitPass.h"			// WP-R8 ( Wave 4D )
+#include "../Passes/SsrRtPass.h"			// WP-RTSSR
+
+#include "nvrhi/utils.h"
+#include <sys/DeviceManager.h>
+#include "RenderBackend_NVRHI_local.h"
+
+void idRenderBackend::GetCurrentBindingLayout( int type )
+{
+	// F9: bind the entire joint buffer once per buffer handle; per-draw vec4 base offset
+	// is supplied through RENDERPARM_JOINT_OFFSET instead of per-offset BindingSets.
+	const nvrhi::BufferRange jointBufferRange = nvrhi::EntireBuffer;
+	auto& desc = pendingBindingSetDescs[type];
+
+	if( desc.Num() == 0 )
+	{
+		desc.SetNum( nvrhi::c_MaxBindingLayouts );
+	}
+
+	// ---- TRACK K ( WP-K5 ): an SSR twin's sets are its base's ( built by the base's branch below, item for item ) with the
+	// resolved reflections appended to set 2, as its layout appends t26 ( RenderProgs.cpp ). Only tagged draws in a view that
+	// traces bind a twin ( DrawSingleInteraction ), and the pass exists there ----
+	if( type == BINDING_LAYOUT_FORWARD_SSR || type == BINDING_LAYOUT_FORWARD_SSR_SKINNED || type == BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR || type == BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED )
+	{
+		const int baseType = ( type == BINDING_LAYOUT_FORWARD_SSR ) ? BINDING_LAYOUT_FORWARD :
+							 ( type == BINDING_LAYOUT_FORWARD_SSR_SKINNED ) ? BINDING_LAYOUT_FORWARD_SKINNED :
+							 ( type == BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR ) ? BINDING_LAYOUT_AMBIENT_LIGHTING_IBL : BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SKINNED;
+		GetCurrentBindingLayout( baseType );
+		const auto& baseDesc = pendingBindingSetDescs[baseType];
+		auto& ssrDesc = pendingBindingSetDescs[type];
+		const bool hasFroxelRes = ( type == BINDING_LAYOUT_FORWARD_SSR || type == BINDING_LAYOUT_FORWARD_SSR_SKINNED );
+		for( int i = 0; i < baseDesc.Num(); i++ )
+		{
+			CopyBindingSetDescInPlace( ssrDesc[i], baseDesc[i], ( i == 2 ) ? ( hasFroxelRes ? 2 : 1 ) : 0 );
+		}
+		const size_t baseSet2Count = baseDesc[2].bindings.size();
+		nvrhi::ITexture* resolved = ( ssrPass != NULL ) ? ssrPass->GetResolved() : NULL;
+		if( resolved == NULL )
+		{
+			resolved = ( nvrhi::ITexture* )globalImages->blackImage->GetTextureID();
+		}
+		ssrDesc[2].bindings[baseSet2Count] = nvrhi::BindingSetItem::Texture_SRV( 26, resolved );
+		if( hasFroxelRes )
+		{
+			nvrhi::ITexture* froxelRes = ( volumetricFogPass != NULL && volumetricFogPass->GetResolved() != NULL ) ? volumetricFogPass->GetResolved() : froxelDummyVolume.Get();
+			ssrDesc[2].bindings[baseSet2Count + 1] = nvrhi::BindingSetItem::Texture_SRV( 36, froxelRes );
+		}
+		return;
+	}
+	// ---- TRACK K end ----
+	// Unified Source-caliber + 3D volumetric glass (Sets 0,2,3,4 copied from FORWARD_SSR[_SKINNED]; Set 1 holds 10 glass/scene SRVs)
+	if( type == BINDING_LAYOUT_GLASS_PBR || type == BINDING_LAYOUT_GLASS_PBR_SKINNED )
+	{
+		const bool skinned = ( type == BINDING_LAYOUT_GLASS_PBR_SKINNED );
+		const int baseType = skinned ? BINDING_LAYOUT_FORWARD_SSR_SKINNED : BINDING_LAYOUT_FORWARD_SSR;
+		GetCurrentBindingLayout( baseType );
+		const auto& baseDesc = pendingBindingSetDescs[baseType];
+		auto& glassDesc = pendingBindingSetDescs[type];
+		for( int i = 0; i < baseDesc.Num(); i++ )
+		{
+			if( i != 1 )
+			{
+				CopyBindingSetDescInPlace( glassDesc[i], baseDesc[i], 0 );
+			}
+		}
+
+		nvrhi::ITexture* blackTex = ( nvrhi::ITexture* )globalImages->blackImage->GetTextureID();
+		nvrhi::ITexture* whiteTex = ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
+		nvrhi::ITexture* flatNormTex = ( nvrhi::ITexture* )globalImages->flatNormalMap->GetTextureID();
+		// A-m5: never fall back to a 2D image for a TextureCube slot; validate TextureCube dimension on every candidate.
+		auto ResolveCubeTex = []( idImage* img ) -> nvrhi::ITexture*
+		{
+			if( img == nullptr || !img->IsLoaded() || img->GetCubeFiles() == CF_2D )
+			{
+				return nullptr;
+			}
+			nvrhi::ITexture* tex = ( nvrhi::ITexture* )img->GetTextureID();
+			if( tex == nullptr || tex->getDesc().dimension != nvrhi::TextureDimension::TextureCube )
+			{
+				return nullptr;
+			}
+			return tex;
+		};
+		nvrhi::ITexture* defaultCubeTex = ResolveCubeTex( globalImages->defaultUACRadianceCube );
+		if( defaultCubeTex == nullptr )
+		{
+			defaultCubeTex = ResolveCubeTex( globalImages->defaultUACIrradianceCube );
+		}
+		if( defaultCubeTex == nullptr )
+		{
+			defaultCubeTex = ResolveCubeTex( GetImageAt( 8 ) ); // INTERACTION_TEXUNIT_SPECULAR_CUBE1
+		}
+		if( defaultCubeTex == nullptr )
+		{
+			defaultCubeTex = ResolveCubeTex( GetImageAt( 7 ) ); // INTERACTION_TEXUNIT_AMBIENT_CUBE1
+		}
+		if( defaultCubeTex == nullptr && baseDesc[2].bindings.size() > 3 )
+		{
+			nvrhi::ITexture* set2Cube = static_cast<nvrhi::ITexture*>( baseDesc[2].bindings[3].resourceHandle );
+			if( set2Cube != nullptr && set2Cube->getDesc().dimension == nvrhi::TextureDimension::TextureCube )
+			{
+				defaultCubeTex = set2Cube;
+			}
+		}
+
+		idImage* img0 = GetImageAt( 0 );
+		idImage* img1 = GetImageAt( 1 );
+		idImage* img2 = GetImageAt( 2 );
+		idImage* img16 = GetImageAt( 16 );
+		idImage* img17 = GetImageAt( 17 );
+
+		nvrhi::ITexture* normTex = ( img0 != nullptr && img0->IsLoaded() ) ? ( nvrhi::ITexture* )img0->GetTextureID() : flatNormTex;
+		nvrhi::ITexture* maskTex = ( img1 != nullptr && img1->IsLoaded() ) ? ( nvrhi::ITexture* )img1->GetTextureID() : blackTex;
+		nvrhi::ITexture* dirtTex = ( img2 != nullptr && img2->IsLoaded() ) ? ( nvrhi::ITexture* )img2->GetTextureID() : whiteTex;
+		nvrhi::ITexture* vtxMaskTex = ( img16 != nullptr && img16->IsLoaded() ) ? ( nvrhi::ITexture* )img16->GetTextureID() : whiteTex;
+		nvrhi::ITexture* sceneTex = ( refractSceneTex != nullptr ) ? refractSceneTex : blackTex;
+		const bool hasHiZ = ( globalImages->hierarchicalZbufferImage != nullptr && globalImages->hierarchicalZbufferImage->IsLoaded() );
+		nvrhi::ITexture* hiZTex = hasHiZ ? ( nvrhi::ITexture* )globalImages->hierarchicalZbufferImage->GetTextureID() : blackTex;
+		nvrhi::ITexture* frostTex = ( refractFrostTex != nullptr ) ? refractFrostTex : sceneTex;
+		nvrhi::ITexture* ssrColTex = ( ssrPass != NULL && ssrPass->GetColor() != NULL ) ? ssrPass->GetColor() : blackTex;
+		nvrhi::ITexture* cubeTex = ResolveCubeTex( img17 );
+		if( cubeTex == nullptr )
+		{
+			cubeTex = defaultCubeTex;
+		}
+		nvrhi::ITexture* avboitTex = ( avboitPass != NULL ) ? avboitPass->GetTransmittanceOrDummy() : froxelDummyVolume.Get();
+
+		const nvrhi::BindingSetItem hiZItem = hasHiZ
+											  ? nvrhi::BindingSetItem::Texture_SRV( 31, hiZTex, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ) )
+											  : nvrhi::BindingSetItem::Texture_SRV( 31, blackTex );
+
+		if( glassDesc[1].bindings.empty() )
+		{
+			glassDesc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, normTex ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, maskTex ),
+				nvrhi::BindingSetItem::Texture_SRV( 2, dirtTex ),
+				nvrhi::BindingSetItem::Texture_SRV( 27, vtxMaskTex ),
+				nvrhi::BindingSetItem::Texture_SRV( 30, sceneTex ),
+				hiZItem,
+				nvrhi::BindingSetItem::Texture_SRV( 32, frostTex ),
+				nvrhi::BindingSetItem::Texture_SRV( 33, ssrColTex ),
+				nvrhi::BindingSetItem::Texture_SRV( 34, cubeTex ),
+				nvrhi::BindingSetItem::Texture_SRV( 35, avboitTex )
+			};
+		}
+		else
+		{
+			auto& b = glassDesc[1].bindings;
+			b[0].resourceHandle = normTex;
+			b[1].resourceHandle = maskTex;
+			b[2].resourceHandle = dirtTex;
+			b[3].resourceHandle = vtxMaskTex;
+			b[4].resourceHandle = sceneTex;
+			b[5] = hiZItem;
+			b[6].resourceHandle = frostTex;
+			b[7].resourceHandle = ssrColTex;
+			b[8].resourceHandle = cubeTex;
+			b[9].resourceHandle = avboitTex;
+		}
+		return;
+	}
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): Forward+ SSS layout (+t27 StructuredBuffer<sssProfile_t> in Set 2) ----
+	if( type == BINDING_LAYOUT_FORWARD_SSS || type == BINDING_LAYOUT_FORWARD_SSS_SKINNED )
+	{
+		const int baseType = ( type == BINDING_LAYOUT_FORWARD_SSS ) ? BINDING_LAYOUT_FORWARD : BINDING_LAYOUT_FORWARD_SKINNED;
+		GetCurrentBindingLayout( baseType );
+		const auto& baseDesc = pendingBindingSetDescs[baseType];
+		auto& sssDesc = pendingBindingSetDescs[type];
+		for( int i = 0; i < baseDesc.Num(); i++ )
+		{
+			CopyBindingSetDescInPlace( sssDesc[i], baseDesc[i], ( i == 2 ) ? 1 : 0 );
+		}
+		sssDesc[2].bindings[baseDesc[2].bindings.size()] = nvrhi::BindingSetItem::StructuredBuffer_SRV( 27, GetSssProfileBuffer() );
+		return;
+	}
+	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-PPR2 ( Wave 3C ): translucent planar PPR forward layout extends BINDING_LAYOUT_FORWARD[_SKINNED] set 2 with t26, t33, t34, t35 ----
+	if( type == BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR || type == BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR_SKINNED )
+	{
+		const int baseType = ( type == BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR ) ? BINDING_LAYOUT_FORWARD : BINDING_LAYOUT_FORWARD_SKINNED;
+		GetCurrentBindingLayout( baseType );
+		const auto& baseDesc = pendingBindingSetDescs[baseType];
+		auto& pprDesc = pendingBindingSetDescs[type];
+		for( int i = 0; i < baseDesc.Num(); i++ )
+		{
+			CopyBindingSetDescInPlace( pprDesc[i], baseDesc[i], ( i == 2 ) ? 5 : 0 );
+		}
+		const size_t baseSet2Count = baseDesc[2].bindings.size();
+		nvrhi::ITexture* hiZ = ( globalImages->hierarchicalZbufferImage != NULL ) ? globalImages->hierarchicalZbufferImage->GetTextureHandle().Get() : NULL;
+		if( hiZ == NULL )
+		{
+			hiZ = ( nvrhi::ITexture* )globalImages->blackImage->GetTextureID();
+		}
+		nvrhi::ITexture* sceneCol = pprCapturedSceneColor;
+		if( sceneCol == NULL )
+		{
+			sceneCol = ( nvrhi::ITexture* )globalImages->blackImage->GetTextureID();
+		}
+		nvrhi::IBuffer* transAtlas = ( pprPass != NULL ) ? pprPass->GetTransAtlas() : NULL;
+		nvrhi::IBuffer* transData = ( pprPass != NULL ) ? pprPass->GetTransDataBuffer() : NULL;
+		if( transAtlas == NULL || transData == NULL )
+		{
+			common->FatalError( "BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR bound without allocated _pprTransAtlas / _pprTransData" );
+		}
+		nvrhi::ITexture* froxelRes = ( volumetricFogPass != NULL && volumetricFogPass->GetResolved() != NULL ) ? volumetricFogPass->GetResolved() : froxelDummyVolume.Get();
+		pprDesc[2].bindings[baseSet2Count + 0] = nvrhi::BindingSetItem::Texture_SRV( 26, hiZ, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ) );
+		pprDesc[2].bindings[baseSet2Count + 1] = nvrhi::BindingSetItem::RawBuffer_SRV( 33, transAtlas );
+		pprDesc[2].bindings[baseSet2Count + 2] = nvrhi::BindingSetItem::Texture_SRV( 34, sceneCol );
+		pprDesc[2].bindings[baseSet2Count + 3] = nvrhi::BindingSetItem::StructuredBuffer_SRV( 35, transData );
+		pprDesc[2].bindings[baseSet2Count + 4] = nvrhi::BindingSetItem::Texture_SRV( 36, froxelRes );
+		return;
+	}
+	// ---- END WP-PPR2 ----
+
+	// ---- WP-DL0 ( Wave 3D ): One-Pass Dual-Layer PBR G-buffer & Forward layouts (+t30..t32 in Set 1) ----
+	if( type == BINDING_LAYOUT_GBUFFER_DUAL )
+	{
+		GetCurrentBindingLayout( BINDING_LAYOUT_SSR_GBUFFER );
+		const auto& baseDesc = pendingBindingSetDescs[BINDING_LAYOUT_SSR_GBUFFER];
+		auto& dualDesc = pendingBindingSetDescs[type];
+		CopyBindingSetDescInPlace( dualDesc[0], baseDesc[0] );
+		CopyBindingSetDescInPlace( dualDesc[2], baseDesc[2] );
+		idImage* bumpA = GetImageAt( 0 ) ? GetImageAt( 0 ) : globalImages->flatNormalMap;
+		idImage* specA = GetImageAt( 1 ) ? GetImageAt( 1 ) : globalImages->defaultRmaoImage;
+		idImage* diffA = GetImageAt( 2 ) ? GetImageAt( 2 ) : globalImages->whiteImage;
+		idImage* bumpB = GetImageAt( 16 ) ? GetImageAt( 16 ) : globalImages->flatNormalMap;
+		idImage* specB = GetImageAt( 17 ) ? GetImageAt( 17 ) : globalImages->defaultRmaoImage;
+		idImage* diffB = GetImageAt( 18 ) ? GetImageAt( 18 ) : globalImages->whiteImage;
+		if( dualDesc[1].bindings.empty() )
+		{
+			dualDesc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )bumpA->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )specA->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )diffA->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 30, ( nvrhi::ITexture* )bumpB->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 31, ( nvrhi::ITexture* )specB->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 32, ( nvrhi::ITexture* )diffB->GetTextureID() )
+			};
+		}
+		else
+		{
+			dualDesc[1].bindings[0].resourceHandle = ( nvrhi::ITexture* )bumpA->GetTextureID();
+			dualDesc[1].bindings[1].resourceHandle = ( nvrhi::ITexture* )specA->GetTextureID();
+			dualDesc[1].bindings[2].resourceHandle = ( nvrhi::ITexture* )diffA->GetTextureID();
+			dualDesc[1].bindings[3].resourceHandle = ( nvrhi::ITexture* )bumpB->GetTextureID();
+			dualDesc[1].bindings[4].resourceHandle = ( nvrhi::ITexture* )specB->GetTextureID();
+			dualDesc[1].bindings[5].resourceHandle = ( nvrhi::ITexture* )diffB->GetTextureID();
+		}
+		return;
+	}
+	if( type == BINDING_LAYOUT_FORWARD_DUAL )
+	{
+		GetCurrentBindingLayout( BINDING_LAYOUT_FORWARD_SSR );
+		const auto& baseDesc = pendingBindingSetDescs[BINDING_LAYOUT_FORWARD_SSR];
+		auto& dualDesc = pendingBindingSetDescs[type];
+		for( int i = 0; i < baseDesc.Num(); i++ )
+		{
+			CopyBindingSetDescInPlace( dualDesc[i], baseDesc[i], ( i == 1 ) ? 3 : 0 );
+		}
+		const size_t baseSet1Count = baseDesc[1].bindings.size();
+		idImage* bumpB = GetImageAt( 16 ) ? GetImageAt( 16 ) : globalImages->flatNormalMap;
+		idImage* specB = GetImageAt( 17 ) ? GetImageAt( 17 ) : globalImages->defaultRmaoImage;
+		idImage* diffB = GetImageAt( 18 ) ? GetImageAt( 18 ) : globalImages->whiteImage;
+		dualDesc[1].bindings[baseSet1Count + 0] = nvrhi::BindingSetItem::Texture_SRV( 30, ( nvrhi::ITexture* )bumpB->GetTextureID() );
+		dualDesc[1].bindings[baseSet1Count + 1] = nvrhi::BindingSetItem::Texture_SRV( 31, ( nvrhi::ITexture* )specB->GetTextureID() );
+		dualDesc[1].bindings[baseSet1Count + 2] = nvrhi::BindingSetItem::Texture_SRV( 32, ( nvrhi::ITexture* )diffB->GetTextureID() );
+		return;
+	}
+	// ---- END WP-DL0 ----
+
+	// ---- TRACK L ( WP-L1 ): interactionSM light froxel twins (+t8/t9 in set 2, +s4 LinearClamp in set 3) ----
+	if( type == BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL || type == BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED
+			|| type == BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_FOG || type == BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED_FOG )
+	{
+		const int baseType = ( type == BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL ) ? BINDING_LAYOUT_DRAW_INTERACTION_SM :
+							 ( type == BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED ) ? BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED :
+							 ( type == BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_FOG ) ? BINDING_LAYOUT_INTERACTION_SM_FOG :
+							 BINDING_LAYOUT_INTERACTION_SM_SKINNED_FOG;
+		GetCurrentBindingLayout( baseType );
+		const auto& baseDesc = pendingBindingSetDescs[baseType];
+		auto& lfDesc = pendingBindingSetDescs[type];
+		for( int i = 0; i < baseDesc.Num(); i++ )
+		{
+			CopyBindingSetDescInPlace( lfDesc[i], baseDesc[i], ( i == 2 ) ? 2 : ( ( i == 3 ) ? 1 : 0 ) );
+		}
+		nvrhi::IBuffer* rowsBuf = ( lightFroxelRows != NULL ) ? lightFroxelRows : lightFroxelDummyRows.Get();
+		nvrhi::ITexture* atlasTex = ( lightFroxelAtlas != NULL ) ? lightFroxelAtlas : lightFroxelDummyAtlas.Get();
+		const size_t baseSet2Count = baseDesc[2].bindings.size();
+		lfDesc[2].bindings[baseSet2Count + 0] = nvrhi::BindingSetItem::StructuredBuffer_SRV( 8, rowsBuf );
+		lfDesc[2].bindings[baseSet2Count + 1] = nvrhi::BindingSetItem::Texture_SRV( 9, atlasTex );
+		lfDesc[3].bindings[baseDesc[3].bindings.size()] = nvrhi::BindingSetItem::Sampler( 4, commonPasses.m_LinearClampSampler );
+		return;
+	}
+	// ---- TRACK L end ----
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): interactionSM SSS layouts (+t27 StructuredBuffer<sssProfile_t> in Set 2) ----
+	if( type == BINDING_LAYOUT_INTERACTION_SM_SSS || type == BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED
+			|| type == BINDING_LAYOUT_INTERACTION_SM_SSS_FOG || type == BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG )
+	{
+		const int lfBaseType = ( type == BINDING_LAYOUT_INTERACTION_SM_SSS ) ? BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL :
+							   ( type == BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED ) ? BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED :
+							   ( type == BINDING_LAYOUT_INTERACTION_SM_SSS_FOG ) ? BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_FOG :
+							   BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED_FOG;
+		GetCurrentBindingLayout( lfBaseType );
+		const auto& baseDesc = pendingBindingSetDescs[lfBaseType];
+		auto& sssDesc = pendingBindingSetDescs[type];
+		for( int i = 0; i < baseDesc.Num(); i++ )
+		{
+			CopyBindingSetDescInPlace( sssDesc[i], baseDesc[i], ( i == 2 ) ? 1 : 0 );
+		}
+		sssDesc[2].bindings[baseDesc[2].bindings.size()] = nvrhi::BindingSetItem::StructuredBuffer_SRV( 27, GetSssProfileBuffer() );
+		return;
+	}
+	// ---- END WP-SSS0/1 + WP-J14 ----
+
+	nvrhi::IBuffer* paramCb = renderProgManager.ConstantBuffer();
+	auto range = nvrhi::EntireBuffer;
+
+	auto uniformsBindingSetItem = nvrhi::BindingSetItem::ConstantBuffer( 0, paramCb, range );
+	if( renderProgManager.layoutTypeAttributes[type].pcEnabled )
+	{
+		uniformsBindingSetItem = nvrhi::BindingSetItem::PushConstants( 0, renderProgManager.layoutTypeAttributes[type].rpBufSize );
+	}
+
+	// ---- WP-J15 & WP-J25 ( Wave 4C ): unified refractive / frosted / hero-mirror layouts ----
+	if( type == BINDING_LAYOUT_REFRACT || type == BINDING_LAYOUT_REFRACT_SKINNED
+			|| type == BINDING_LAYOUT_REFRACT_FOG || type == BINDING_LAYOUT_REFRACT_SKINNED_FOG )
+	{
+		const bool skinned = ( type == BINDING_LAYOUT_REFRACT_SKINNED || type == BINDING_LAYOUT_REFRACT_SKINNED_FOG );
+		const bool fog = ( type == BINDING_LAYOUT_REFRACT_FOG || type == BINDING_LAYOUT_REFRACT_SKINNED_FOG );
+		if( skinned )
+		{
+			if( desc[0].bindings.empty() )
+			{
+				desc[0].bindings =
+				{
+					uniformsBindingSetItem,
+					nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
+				};
+			}
+			else
+			{
+				desc[0].bindings[0] = uniformsBindingSetItem;
+				desc[0].bindings[1].resourceHandle = currentJointBuffer;
+				desc[0].bindings[1].range = jointBufferRange;
+			}
+		}
+		else
+		{
+			if( desc[0].bindings.empty() )
+			{
+				desc[0].bindings = { uniformsBindingSetItem };
+			}
+			else
+			{
+				desc[0].bindings[0] = uniformsBindingSetItem;
+			}
+		}
+
+		nvrhi::ITexture* blackTex = ( nvrhi::ITexture* )globalImages->blackImage->GetTextureID();
+		nvrhi::ITexture* sceneTex = ( refractSceneTex != nullptr ) ? refractSceneTex : blackTex;
+		idImage* bumpImg = GetImageAt( 1 );
+		nvrhi::ITexture* bumpTex = ( bumpImg != nullptr ) ? ( nvrhi::ITexture* )bumpImg->GetTextureID() : ( nvrhi::ITexture* )globalImages->flatNormalMap->GetTextureID();
+		const bool hasHiZ = ( globalImages->hierarchicalZbufferImage != nullptr && globalImages->hierarchicalZbufferImage->IsLoaded() );
+		nvrhi::ITexture* hiZTex = hasHiZ ? ( nvrhi::ITexture* )globalImages->hierarchicalZbufferImage->GetTextureID() : blackTex;
+		nvrhi::ITexture* frostTex = ( refractFrostTex != nullptr ) ? refractFrostTex : blackTex;
+		idImage* mirrorImg = GetImageAt( 4 );
+		nvrhi::ITexture* mirrorTex = ( mirrorImg != nullptr && mirrorImg->IsLoaded() ) ? ( nvrhi::ITexture* )mirrorImg->GetTextureID() : blackTex;
+
+		const nvrhi::BindingSetItem hiZItem = hasHiZ
+											  ? nvrhi::BindingSetItem::Texture_SRV( 2, hiZTex, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ) )
+											  : nvrhi::BindingSetItem::Texture_SRV( 2, blackTex );
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, sceneTex ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, bumpTex ),
+				hiZItem,
+				nvrhi::BindingSetItem::Texture_SRV( 3, frostTex ),
+				nvrhi::BindingSetItem::Texture_SRV( 4, mirrorTex )
+			};
+		}
+		else
+		{
+			desc[1].bindings[0].resourceHandle = sceneTex;
+			desc[1].bindings[1].resourceHandle = bumpTex;
+			desc[1].bindings[2] = hiZItem;
+			desc[1].bindings[3].resourceHandle = frostTex;
+			desc[1].bindings[4].resourceHandle = mirrorTex;
+		}
+
+		nvrhi::ISampler* wrapSamp = R_UsePixelatedLook() ? commonPasses.m_PointWrapSampler : commonPasses.m_AnisotropicWrapSampler;
+		nvrhi::ISampler* clampSamp = R_UsePixelatedLook() ? commonPasses.m_PointClampSampler : commonPasses.m_LinearClampSampler;
+		if( desc[2].bindings.empty() )
+		{
+			desc[2].bindings =
+			{
+				nvrhi::BindingSetItem::Sampler( 0, wrapSamp ),
+				nvrhi::BindingSetItem::Sampler( 1, clampSamp )
+			};
+		}
+		else
+		{
+			desc[2].bindings[0].resourceHandle = wrapSamp;
+			desc[2].bindings[1].resourceHandle = clampSamp;
+		}
+
+		if( fog )
+		{
+			desc[3].bindings =
+			{
+				nvrhi::BindingSetItem::ConstantBuffer( 1, froxelFogParms ),
+				nvrhi::BindingSetItem::Texture_SRV( 15, froxelVolume ),
+				nvrhi::BindingSetItem::Sampler( 5, commonPasses.m_LinearClampSampler )
+			};
+		}
+		return;
+	}
+	// ---- END WP-J15 & WP-J25 ----
+
+	if( type == BINDING_LAYOUT_DEFAULT || type == BINDING_LAYOUT_GBUFFER || type == BINDING_LAYOUT_TEXTURE || type == BINDING_LAYOUT_TEXGEN || type == BINDING_LAYOUT_LEGACY || type == BINDING_LAYOUT_DEBUG || type == BINDING_LAYOUT_POST_PROCESS )
+	{
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem
+			};
+		}
+		else
+		{
+			desc[0].bindings[0] = uniformsBindingSetItem;
+		}
+
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			desc[1].bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+		}
+
+		if( desc[2].bindings.empty() )
+		{
+			desc[2].bindings =
+			{
+				nvrhi::BindingSetItem::Sampler( 0, ( nvrhi::ISampler* )GetImageAt( 0 )->GetSampler( samplerCache ) )
+			};
+		}
+		else
+		{
+			desc[2].bindings[0].resourceHandle = ( nvrhi::ISampler* )GetImageAt( 0 )->GetSampler( samplerCache );
+		}
+	}
+	else if( type == BINDING_LAYOUT_DEFAULT_SKINNED || type == BINDING_LAYOUT_GBUFFER_SKINNED || type == BINDING_LAYOUT_TEXTURE_SKINNED || type == BINDING_LAYOUT_DEBUG_SKINNED )
+	{
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[0].bindings;
+			bindings[0] = uniformsBindingSetItem;
+			bindings[1].resourceHandle = currentJointBuffer;
+			bindings[1].range = jointBufferRange;
+		}
+
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			desc[1].bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+		}
+
+		if( desc[2].bindings.empty() )
+		{
+			desc[2].bindings =
+			{
+				nvrhi::BindingSetItem::Sampler( 0, ( nvrhi::ISampler* )GetImageAt( 0 )->GetSampler( samplerCache ) )
+			};
+		}
+		else
+		{
+			desc[2].bindings[0].resourceHandle = ( nvrhi::ISampler* )GetImageAt( 0 )->GetSampler( samplerCache );
+		}
+	}
+	else if( type == BINDING_LAYOUT_CONSTANT_BUFFER_ONLY )
+	{
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem
+			};
+		}
+		else
+		{
+			desc[0].bindings[0] = uniformsBindingSetItem;
+		}
+	}
+	else if( type == BINDING_LAYOUT_CONSTANT_BUFFER_ONLY_SKINNED )
+	{
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[0].bindings;
+			bindings[0] = uniformsBindingSetItem;
+			bindings[1].resourceHandle = currentJointBuffer;
+			bindings[1].range = jointBufferRange;
+		}
+	}
+	else if( type == BINDING_LAYOUT_AMBIENT_LIGHTING_IBL )
+	{
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem
+			};
+		}
+		else
+		{
+			desc[0].bindings[0] = uniformsBindingSetItem;
+		}
+
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			desc[1].bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+			desc[1].bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID();
+			desc[1].bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID();
+		}
+
+		if( desc[2].bindings.empty() )
+		{
+			desc[2].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 3, ( nvrhi::ITexture* )GetImageAt( 3 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 4, ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 7, ( nvrhi::ITexture* )GetImageAt( 7 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 8, ( nvrhi::ITexture* )GetImageAt( 8 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 9, ( nvrhi::ITexture* )GetImageAt( 9 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 10, ( nvrhi::ITexture* )GetImageAt( 10 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 12, (nvrhi::ITexture* )GetImageAt( 12 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 13, (nvrhi::ITexture* )GetImageAt( 13 )->GetTextureID() ),	
+				nvrhi::BindingSetItem::Texture_SRV( 14, (nvrhi::ITexture* )GetImageAt( 14 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 25, brdfConeLut ? brdfConeLut : froxelDummyVolume )
+			};
+		}
+		else
+		{
+			desc[2].bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 3 )->GetTextureID();
+			desc[2].bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID();
+			desc[2].bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 7 )->GetTextureID();
+			desc[2].bindings[3].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 8 )->GetTextureID();
+			desc[2].bindings[4].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 9 )->GetTextureID();
+			desc[2].bindings[5].resourceHandle = ( nvrhi::ITexture*)GetImageAt( 10 )->GetTextureID();
+			desc[2].bindings[6].resourceHandle = ( nvrhi::ITexture*)GetImageAt( 12 )->GetTextureID();
+			desc[2].bindings[7].resourceHandle = ( nvrhi::ITexture*)GetImageAt( 13 )->GetTextureID();	
+			desc[2].bindings[8].resourceHandle = ( nvrhi::ITexture*)GetImageAt( 14 )->GetTextureID();	
+			desc[2].bindings[9].resourceHandle = brdfConeLut ? brdfConeLut : froxelDummyVolume;
+		}
+
+		if( R_UsePixelatedLook() )
+		{
+			if( desc[3].bindings.empty() )
+			{
+				desc[3].bindings =
+				{
+					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_PointWrapSampler ),
+					nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearClampSampler )
+				};
+			}
+			else
+			{
+				desc[3].bindings[0].resourceHandle = commonPasses.m_PointWrapSampler;
+				desc[3].bindings[1].resourceHandle = commonPasses.m_LinearClampSampler;
+			}
+		}
+		else
+		{
+			if( desc[3].bindings.empty() )
+			{
+				desc[3].bindings =
+				{
+					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_AnisotropicWrapSampler ),
+					nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearClampSampler )
+				};
+			}
+			else
+			{
+				desc[3].bindings[0].resourceHandle = commonPasses.m_AnisotropicWrapSampler;
+				desc[3].bindings[1].resourceHandle = commonPasses.m_LinearClampSampler;
+			}
+		}
+	}
+	else if( type == BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SKINNED )
+	{
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[0].bindings;
+			bindings[0] = uniformsBindingSetItem;
+			bindings[1].resourceHandle = currentJointBuffer;
+			bindings[1].range = jointBufferRange;
+		}
+
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			desc[1].bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+			desc[1].bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID();
+			desc[1].bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID();
+		}
+
+		if( desc[2].bindings.empty() )
+		{
+			desc[2].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 3, ( nvrhi::ITexture* )GetImageAt( 3 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 4, ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 7, ( nvrhi::ITexture* )GetImageAt( 7 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 8, ( nvrhi::ITexture* )GetImageAt( 8 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 9, ( nvrhi::ITexture* )GetImageAt( 9 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 10, ( nvrhi::ITexture* )GetImageAt( 10 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 12, ( nvrhi::ITexture* )GetImageAt( 12 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 13, ( nvrhi::ITexture* )GetImageAt( 13 )->GetTextureID() ),	
+				nvrhi::BindingSetItem::Texture_SRV( 14, ( nvrhi::ITexture* )GetImageAt( 14 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 25, brdfConeLut ? brdfConeLut : froxelDummyVolume )
+			};
+		}
+		else
+		{
+			desc[2].bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 3 )->GetTextureID();
+			desc[2].bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID();
+			desc[2].bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 7 )->GetTextureID();
+			desc[2].bindings[3].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 8 )->GetTextureID();
+			desc[2].bindings[4].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 9 )->GetTextureID();
+			desc[2].bindings[5].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 10 )->GetTextureID();
+			desc[2].bindings[6].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 12 )->GetTextureID();
+			desc[2].bindings[7].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 13 )->GetTextureID();	
+			desc[2].bindings[8].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 14 )->GetTextureID();	
+			desc[2].bindings[9].resourceHandle = brdfConeLut ? brdfConeLut : froxelDummyVolume;
+		}
+
+		if( R_UsePixelatedLook() )
+		{
+			if( desc[3].bindings.empty() )
+			{
+				desc[3].bindings =
+				{
+					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_PointWrapSampler ),
+					nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearClampSampler )
+				};
+			}
+			else
+			{
+				desc[3].bindings[0].resourceHandle = commonPasses.m_PointWrapSampler;
+				desc[3].bindings[1].resourceHandle = commonPasses.m_LinearClampSampler;
+			}
+		}
+		else
+		{
+			if( desc[3].bindings.empty() )
+			{
+				desc[3].bindings =
+				{
+					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_AnisotropicWrapSampler ),
+					nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearClampSampler )
+				};
+			}
+			else
+			{
+				desc[3].bindings[0].resourceHandle = commonPasses.m_AnisotropicWrapSampler;
+				desc[3].bindings[1].resourceHandle = commonPasses.m_LinearClampSampler;
+			}
+		}
+	}
+	else if( type == BINDING_LAYOUT_DRAW_INTERACTION || type == BINDING_LAYOUT_DRAW_INTERACTION_FOG )		// TRACK V ( V5 ): and its fog twin
+	{
+		// renderparms: 0
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem
+			};
+		}
+		else
+		{
+			desc[0].bindings[0] = uniformsBindingSetItem;
+		}
+
+		// materials: 1
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			desc[1].bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+			desc[1].bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID();
+			desc[1].bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID();
+		}
+
+		// light projection: 2
+		if( desc[2].bindings.empty() )
+		{
+			desc[2].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 3, ( nvrhi::ITexture* )GetImageAt( 3 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 4, ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			desc[2].bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 3 )->GetTextureID();
+			desc[2].bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID();
+		}
+
+		// samplers: 3
+		if( R_UsePixelatedLook() )
+		{
+			if( desc[3].bindings.empty() )
+			{
+				desc[3].bindings =
+				{
+					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_PointWrapSampler ),
+					nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearBorderSampler )
+				};
+			}
+			else
+			{
+				desc[3].bindings[0].resourceHandle = commonPasses.m_PointWrapSampler;
+				desc[3].bindings[1].resourceHandle = commonPasses.m_LinearBorderSampler;
+			}
+		}
+		else
+		{
+			if( desc[3].bindings.empty() )
+			{
+				desc[3].bindings =
+				{
+					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_AnisotropicWrapSampler ),
+					nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearBorderSampler )
+				};
+			}
+			else
+			{
+				desc[3].bindings[0].resourceHandle = commonPasses.m_AnisotropicWrapSampler;
+				desc[3].bindings[1].resourceHandle = commonPasses.m_LinearBorderSampler;
+			}
+		}
+
+		// ---- TRACK V ( V5 ): the fog twin's fog set, 4 - written whole on every call ( see BINDING_LAYOUT_FORWARD ) ----
+		if( type == BINDING_LAYOUT_DRAW_INTERACTION_FOG )
+		{
+			SetFogBindingSetInPlace( desc[4], froxelFogParms, froxelVolume, commonPasses.m_LinearClampSampler );
+		}
+		// ---- END TRACK V ----
+	}
+	else if( type == BINDING_LAYOUT_DRAW_INTERACTION_SKINNED || type == BINDING_LAYOUT_DRAW_INTERACTION_SKINNED_FOG )		// TRACK V ( V5 ): and its fog twin
+	{
+		// renderparms / skinning joints: 0
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[0].bindings;
+			bindings[0] = uniformsBindingSetItem;
+			bindings[1].resourceHandle = currentJointBuffer;
+			bindings[1].range = jointBufferRange;
+		}
+
+		// materials: 1
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			desc[1].bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+			desc[1].bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID();
+			desc[1].bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID();
+		}
+
+		// light projection: 2
+		if( desc[2].bindings.empty() )
+		{
+			desc[2].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 3, ( nvrhi::ITexture* )GetImageAt( 3 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 4, ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			desc[2].bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 3 )->GetTextureID();
+			desc[2].bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID();
+		}
+
+		// samplers: 3
+		if( R_UsePixelatedLook() )
+		{
+			if( desc[3].bindings.empty() )
+			{
+				desc[3].bindings =
+				{
+					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_PointWrapSampler ),
+					nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearBorderSampler )
+				};
+			}
+			else
+			{
+				desc[3].bindings[0].resourceHandle = commonPasses.m_PointWrapSampler;
+				desc[3].bindings[1].resourceHandle = commonPasses.m_LinearBorderSampler;
+			}
+		}
+		else
+		{
+			if( desc[3].bindings.empty() )
+			{
+				desc[3].bindings =
+				{
+					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_AnisotropicWrapSampler ),
+					nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearBorderSampler )
+				};
+			}
+			else
+			{
+				desc[3].bindings[0].resourceHandle = commonPasses.m_AnisotropicWrapSampler;
+				desc[3].bindings[1].resourceHandle = commonPasses.m_LinearBorderSampler;
+			}
+		}
+
+		// ---- TRACK V ( V5 ): the fog twin's fog set, 4 - written whole on every call ( see BINDING_LAYOUT_FORWARD ) ----
+		if( type == BINDING_LAYOUT_DRAW_INTERACTION_SKINNED_FOG )
+		{
+			SetFogBindingSetInPlace( desc[4], froxelFogParms, froxelVolume, commonPasses.m_LinearClampSampler );
+		}
+		// ---- END TRACK V ----
+	}
+	else if( type == BINDING_LAYOUT_DRAW_INTERACTION_SM )
+	{
+		// renderparms: 0
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem
+			};
+		}
+		else
+		{
+			desc[0].bindings[0] = uniformsBindingSetItem;
+		}
+
+		// materials: 1
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[1].bindings;
+			bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+			bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID();
+			bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID();
+		}
+
+		// light projection: 2
+		if( desc[2].bindings.empty() )
+		{
+			auto& bindings = desc[2].bindings;
+			bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 3, ( nvrhi::ITexture* )GetImageAt( 3 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 4, ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 5, ( nvrhi::ITexture* )GetImageAt( 5 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 6, ( nvrhi::ITexture* )GetImageAt( 6 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 7, R_ShadowCacheAtlasTexture() )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[2].bindings;
+			bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 3 )->GetTextureID();
+			bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID();
+			bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 5 )->GetTextureID();
+			bindings[3].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 6 )->GetTextureID();
+			bindings[4].resourceHandle = R_ShadowCacheAtlasTexture();
+		}
+
+		// samplers: 3
+		if( R_UsePixelatedLook() )
+		{
+			if( desc[3].bindings.empty() )
+			{
+				auto& bindings = desc[3].bindings;
+				bindings =
+				{
+					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_PointWrapSampler ),
+					nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearBorderSampler ),
+					nvrhi::BindingSetItem::Sampler( 2, commonPasses.m_LinearClampCompareSampler ),
+					nvrhi::BindingSetItem::Sampler( 3, commonPasses.m_PointWrapSampler )  // blue noise
+				};
+			}
+			else
+			{
+				auto& bindings = desc[3].bindings;
+				bindings[0].resourceHandle = commonPasses.m_PointWrapSampler;
+				bindings[1].resourceHandle = commonPasses.m_LinearBorderSampler;
+				bindings[2].resourceHandle = commonPasses.m_LinearClampCompareSampler;
+				bindings[3].resourceHandle = commonPasses.m_PointWrapSampler;
+			}
+		}
+		else
+		{
+			if( desc[3].bindings.empty() )
+			{
+				auto& bindings = desc[3].bindings;
+				bindings =
+				{
+					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_AnisotropicWrapSampler ),
+					nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearBorderSampler ),
+					nvrhi::BindingSetItem::Sampler( 2, commonPasses.m_LinearClampCompareSampler ),
+					nvrhi::BindingSetItem::Sampler( 3, commonPasses.m_PointWrapSampler )  // blue noise
+				};
+			}
+			else
+			{
+				auto& bindings = desc[3].bindings;
+				bindings[0].resourceHandle = commonPasses.m_AnisotropicWrapSampler;
+				bindings[1].resourceHandle = commonPasses.m_LinearBorderSampler;
+				bindings[2].resourceHandle = commonPasses.m_LinearClampCompareSampler;
+				bindings[3].resourceHandle = commonPasses.m_PointWrapSampler;
+			}
+		}
+	}
+	else if( type == BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED )
+	{
+		// renderparms: 0
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[0].bindings;
+			bindings[0] = uniformsBindingSetItem;
+			bindings[1].resourceHandle = currentJointBuffer;
+			bindings[1].range = jointBufferRange;
+		}
+
+		// materials: 1
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[1].bindings;
+			bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+			bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID();
+			bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID();
+		}
+
+		// light projection: 2
+		if( desc[2].bindings.empty() )
+		{
+			auto& bindings = desc[2].bindings;
+			bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 3, ( nvrhi::ITexture* )GetImageAt( 3 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 4, ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 5, ( nvrhi::ITexture* )GetImageAt( 5 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 6, ( nvrhi::ITexture* )GetImageAt( 6 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 7, R_ShadowCacheAtlasTexture() )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[2].bindings;
+			bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 3 )->GetTextureID();
+			bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID();
+			bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 5 )->GetTextureID();
+			bindings[3].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 6 )->GetTextureID();
+			bindings[4].resourceHandle = R_ShadowCacheAtlasTexture();
+		}
+
+		// samplers: 3
+		if( R_UsePixelatedLook() )
+		{
+			if( desc[3].bindings.empty() )
+			{
+				auto& bindings = desc[3].bindings;
+				bindings =
+				{
+					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_PointWrapSampler ),
+					nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearBorderSampler ),
+					nvrhi::BindingSetItem::Sampler( 2, commonPasses.m_LinearClampCompareSampler ),
+					nvrhi::BindingSetItem::Sampler( 3, commonPasses.m_PointWrapSampler )  // blue noise
+				};
+			}
+			else
+			{
+				auto& bindings = desc[3].bindings;
+				bindings[0].resourceHandle = commonPasses.m_PointWrapSampler;
+				bindings[1].resourceHandle = commonPasses.m_LinearBorderSampler;
+				bindings[2].resourceHandle = commonPasses.m_LinearClampCompareSampler;
+				bindings[3].resourceHandle = commonPasses.m_PointWrapSampler;
+			}
+		}
+		else
+		{
+			if( desc[3].bindings.empty() )
+			{
+				auto& bindings = desc[3].bindings;
+				bindings =
+				{
+					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_AnisotropicWrapSampler ),
+					nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearBorderSampler ),
+					nvrhi::BindingSetItem::Sampler( 2, commonPasses.m_LinearClampCompareSampler ),
+					nvrhi::BindingSetItem::Sampler( 3, commonPasses.m_PointWrapSampler )  // blue noise
+				};
+			}
+			else
+			{
+				auto& bindings = desc[3].bindings;
+				bindings[0].resourceHandle = commonPasses.m_AnisotropicWrapSampler;
+				bindings[1].resourceHandle = commonPasses.m_LinearBorderSampler;
+				bindings[2].resourceHandle = commonPasses.m_LinearClampCompareSampler;
+				bindings[3].resourceHandle = commonPasses.m_PointWrapSampler;
+			}
+		}
+	}
+	else if( type == BINDING_LAYOUT_FOG )
+	{
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem
+			};
+		}
+		else
+		{
+			desc[0].bindings[0] = uniformsBindingSetItem;
+		}
+
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[1].bindings;
+			bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+			bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID();
+		}
+
+		if( desc[2].bindings.empty() )
+		{
+			desc[2].bindings =
+			{
+				nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_LinearClampSampler ),
+				nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearClampSampler )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[2].bindings;
+			bindings[0].resourceHandle = commonPasses.m_LinearClampSampler;
+			bindings[1].resourceHandle = commonPasses.m_LinearClampSampler;
+		}
+	}
+	else if( type == BINDING_LAYOUT_FOG_SKINNED )
+	{
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[0].bindings;
+			bindings[0] = uniformsBindingSetItem;
+			bindings[1].resourceHandle = currentJointBuffer;
+			bindings[1].range = jointBufferRange;
+		}
+
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[1].bindings;
+			bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+			bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID();
+		}
+
+		if( desc[2].bindings.empty() )
+		{
+			desc[2].bindings =
+			{
+				nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_LinearClampSampler ),
+				nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearClampSampler )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[2].bindings;
+			bindings[0].resourceHandle = commonPasses.m_LinearClampSampler;
+			bindings[1].resourceHandle = commonPasses.m_LinearClampSampler;
+		}
+	}
+	else if( type == BINDING_LAYOUT_BLENDLIGHT )
+	{
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem
+			};
+		}
+		else
+		{
+			desc[0].bindings[0] = uniformsBindingSetItem;
+		}
+
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[1].bindings;
+			bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+			bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID();
+		}
+
+		if( desc[2].bindings.empty() )
+		{
+			desc[2].bindings =
+			{
+				nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_LinearBorderSampler )
+			};
+		}
+		else
+		{
+			desc[2].bindings[0].resourceHandle = commonPasses.m_LinearBorderSampler;
+		}
+	}
+	else if( type == BINDING_LAYOUT_BLENDLIGHT_SKINNED )
+	{
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[0].bindings;
+			bindings[0] = uniformsBindingSetItem;
+			bindings[1].resourceHandle = currentJointBuffer;
+			bindings[1].range = jointBufferRange;
+		}
+
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[1].bindings;
+			bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+			bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID();
+		}
+
+		if( desc[2].bindings.empty() )
+		{
+			desc[2].bindings =
+			{
+				nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_LinearBorderSampler )
+			};
+		}
+		else
+		{
+			desc[2].bindings[0].resourceHandle = commonPasses.m_LinearBorderSampler;
+		}
+	}
+	else if( type == BINDING_LAYOUT_POST_PROCESS_INGAME || type == BINDING_LAYOUT_POST_PROCESS_INGAME_SKINNED )
+	{
+		const bool skinnedPost = ( type == BINDING_LAYOUT_POST_PROCESS_INGAME_SKINNED );
+		nvrhi::ITexture* avboitTransTex = ( avboitDistortionValid && avboitPass != NULL && CurrentProgramIsBuiltInHeatHaze() )
+										  ? avboitPass->GetTransmittanceOrDummy()
+										  : froxelDummyVolume.Get();
+		nvrhi::ITexture* blackTex = ( nvrhi::ITexture* )globalImages->blackImage->GetTextureID();
+		nvrhi::ITexture* hiZTex = ( globalImages->hierarchicalZbufferImage != NULL && globalImages->hierarchicalZbufferImage->IsLoaded() )
+								  ? globalImages->hierarchicalZbufferImage->GetTextureHandle().Get()
+								  : NULL;
+		nvrhi::BindingSetItem hiZItem = ( hiZTex != NULL )
+										? nvrhi::BindingSetItem::Texture_SRV( 4, hiZTex, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ) )
+										: nvrhi::BindingSetItem::Texture_SRV( 4, blackTex );
+		if( desc[0].bindings.empty() )
+		{
+			if( skinnedPost )
+			{
+				desc[0].bindings =
+				{
+					uniformsBindingSetItem,
+					nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+					nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() ),
+					nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID() ),
+					nvrhi::BindingSetItem::Texture_SRV( 3, avboitTransTex ),
+					hiZItem,
+					nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
+				};
+			}
+			else
+			{
+				desc[0].bindings =
+				{
+					uniformsBindingSetItem,
+					nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+					nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() ),
+					nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID() ),
+					nvrhi::BindingSetItem::Texture_SRV( 3, avboitTransTex ),
+					hiZItem
+				};
+			}
+		}
+		else
+		{
+			desc[0].bindings[0] = uniformsBindingSetItem;
+			desc[0].bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+			desc[0].bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID();
+			desc[0].bindings[3].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID();
+			desc[0].bindings[4].resourceHandle = avboitTransTex;
+			desc[0].bindings[5] = hiZItem;
+			if( skinnedPost )
+			{
+				desc[0].bindings[6].resourceHandle = currentJointBuffer;
+				desc[0].bindings[6].range = jointBufferRange;
+			}
+		}
+
+		nvrhi::ISampler* clampSamp = R_UsePixelatedLook() ? commonPasses.m_PointClampSampler : commonPasses.m_LinearClampSampler;
+		nvrhi::ISampler* wrapSamp = R_UsePixelatedLook() ? commonPasses.m_PointWrapSampler : commonPasses.m_AnisotropicWrapSampler;
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Sampler( 0, clampSamp ),
+				nvrhi::BindingSetItem::Sampler( 1, wrapSamp )
+			};
+		}
+		else
+		{
+			desc[1].bindings[0].resourceHandle = clampSamp;
+			desc[1].bindings[1].resourceHandle = wrapSamp;
+		}
+	}
+	else if( type == BINDING_LAYOUT_POST_PROCESS_FINAL )
+	{
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			desc[0].bindings[0] = uniformsBindingSetItem;
+			desc[0].bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+			desc[0].bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID();
+		}
+
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_LinearClampSampler ),
+				nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearWrapSampler )
+			};
+		}
+		else
+		{
+			desc[1].bindings[0].resourceHandle = commonPasses.m_LinearClampSampler;
+			desc[1].bindings[1].resourceHandle = commonPasses.m_LinearWrapSampler;
+		}
+	}
+	else if( type == BINDING_LAYOUT_POST_PROCESS_FINAL2 )
+	{
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 3, ( nvrhi::ITexture* )GetImageAt( 3 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			desc[0].bindings[0] = uniformsBindingSetItem;
+			desc[0].bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+			desc[0].bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID();
+			desc[0].bindings[3].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID();
+			desc[0].bindings[4].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 3 )->GetTextureID();
+		}
+
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_LinearClampSampler ),
+				nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearWrapSampler )
+			};
+		}
+		else
+		{
+			desc[1].bindings[0].resourceHandle = commonPasses.m_LinearClampSampler;
+			desc[1].bindings[1].resourceHandle = commonPasses.m_LinearWrapSampler;
+		}
+	}
+	else if( type == BINDING_LAYOUT_POST_PROCESS_CRT )
+	{
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			desc[0].bindings[0] = uniformsBindingSetItem;
+			desc[0].bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+			desc[0].bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID();
+		}
+
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_PointClampSampler ),
+				nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearWrapSampler )
+			};
+		}
+		else
+		{
+			desc[1].bindings[0].resourceHandle = commonPasses.m_PointClampSampler;
+			desc[1].bindings[1].resourceHandle = commonPasses.m_LinearWrapSampler;
+		}
+	}
+	else if( type == BINDING_LAYOUT_NORMAL_CUBE )
+	{
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem
+			};
+		}
+		else
+		{
+			desc[0].bindings[0] = uniformsBindingSetItem;
+		}
+
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[1].bindings;
+			bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+			bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID();
+		}
+
+		if( R_UsePixelatedLook() )
+		{
+			if( desc[2].bindings.empty() )
+			{
+				desc[2].bindings =
+				{
+					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_PointWrapSampler )
+				};
+			}
+			else
+			{
+				desc[2].bindings[0].resourceHandle = commonPasses.m_PointWrapSampler;
+			}
+		}
+		else
+		{
+			if( desc[2].bindings.empty() )
+			{
+				desc[2].bindings =
+				{
+					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_LinearWrapSampler )
+				};
+			}
+			else
+			{
+				desc[2].bindings[0].resourceHandle = commonPasses.m_LinearWrapSampler;
+			}
+		}
+	}
+	else if( type == BINDING_LAYOUT_NORMAL_CUBE_SKINNED )
+	{
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[0].bindings;
+			bindings[0] = uniformsBindingSetItem;
+			bindings[1].resourceHandle = currentJointBuffer;
+			bindings[1].range = jointBufferRange;
+		}
+
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[1].bindings;
+			bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+			bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID();
+		}
+
+		if( R_UsePixelatedLook() )
+		{
+			if( desc[2].bindings.empty() )
+			{
+				desc[2].bindings =
+				{
+					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_PointWrapSampler )
+				};
+			}
+			else
+			{
+				desc[2].bindings[0].resourceHandle = commonPasses.m_PointWrapSampler;
+			}
+		}
+		else
+		{
+			if( desc[2].bindings.empty() )
+			{
+				desc[2].bindings =
+				{
+					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_LinearWrapSampler )
+				};
+			}
+			else
+			{
+				desc[2].bindings[0].resourceHandle = commonPasses.m_LinearWrapSampler;
+			}
+		}
+	}
+	else if( type == BINDING_LAYOUT_OCTAHEDRON_CUBE || type == BINDING_LAYOUT_OCTAHEDRON_CUBE_SKINNED )
+	{
+		if( type == BINDING_LAYOUT_OCTAHEDRON_CUBE_SKINNED )
+		{
+			if( desc[0].bindings.empty() )
+			{
+				desc[0].bindings =
+				{
+					uniformsBindingSetItem,
+					nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
+				};
+			}
+			else
+			{
+				auto& bindings = desc[0].bindings;
+				bindings[0] = uniformsBindingSetItem;
+				bindings[1].resourceHandle = currentJointBuffer;
+				bindings[1].range = jointBufferRange;
+			}
+		}
+		else
+		{
+			if( desc[0].bindings.empty() )
+			{
+				desc[0].bindings =
+				{
+					uniformsBindingSetItem,
+				};
+			}
+			else
+			{
+				desc[0].bindings[0] = uniformsBindingSetItem;
+			}
+		}
+
+		idImage* glassRmaoImg = GetImageAt( 7 ) ? GetImageAt( 7 ) : globalImages->defaultRmaoImage;
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 3, ( nvrhi::ITexture* )GetImageAt( 3 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 4, ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 5, ( nvrhi::ITexture* )GetImageAt( 5 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 6, ( nvrhi::ITexture* )GetImageAt( 6 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 7, ( nvrhi::ITexture* )glassRmaoImg->GetTextureID() )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[1].bindings;
+			bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+			bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID();
+			bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID();
+			bindings[3].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 3 )->GetTextureID();
+			bindings[4].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID();
+			bindings[5].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 5 )->GetTextureID();
+			bindings[6].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 6 )->GetTextureID();
+			bindings[7].resourceHandle = ( nvrhi::ITexture* )glassRmaoImg->GetTextureID();
+		}
+		// ---- TRACK K ( WP-K6 ): the blood stage's SSR form reads WP-K5's colour chain at t1 ( PrepareStageTexturing names it
+		// while the stage is drawn; the pass clears the engine's binding cache when the chain dies ) ----
+		if( ssrBloodChain != NULL )
+		{
+			desc[1].bindings[1].resourceHandle = ssrBloodChain;
+		}
+		// ---- TRACK K end ----
+
+		if( R_UsePixelatedLook() )
+		{
+			if( desc[2].bindings.empty() )
+			{
+				desc[2].bindings =
+				{
+					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_PointWrapSampler ),
+					nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearBorderSampler )
+				};
+			}
+			else
+			{
+				desc[2].bindings[0].resourceHandle = commonPasses.m_PointWrapSampler;
+				desc[2].bindings[1].resourceHandle = commonPasses.m_LinearBorderSampler;
+			}
+		}
+		else
+		{
+			if( desc[2].bindings.empty() )
+			{
+				desc[2].bindings =
+				{
+					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_AnisotropicWrapSampler ),
+					nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearBorderSampler )
+				};
+			}
+			else
+			{
+				desc[2].bindings[0].resourceHandle = commonPasses.m_AnisotropicWrapSampler;
+				desc[2].bindings[1].resourceHandle = commonPasses.m_LinearBorderSampler;
+			}
+		}
+	}
+	else if( type == BINDING_LAYOUT_BINK_VIDEO )
+	{
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			desc[0].bindings[0] = uniformsBindingSetItem;
+			desc[0].bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+			desc[0].bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID();
+			desc[0].bindings[3].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID();
+		}
+
+		if( R_UsePixelatedLook() )
+		{
+			if( desc[1].bindings.empty() )
+			{
+				desc[1].bindings =
+				{
+					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_PointWrapSampler )
+				};
+			}
+			else
+			{
+				desc[1].bindings[0].resourceHandle = commonPasses.m_PointWrapSampler;
+			}
+		}
+		else
+		{
+			if( desc[1].bindings.empty() )
+			{
+				desc[1].bindings =
+				{
+					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_LinearWrapSampler )
+				};
+			}
+			else
+			{
+				desc[1].bindings[0].resourceHandle = commonPasses.m_LinearWrapSampler;
+			}
+		}
+	}
+	else if( type == BINDING_LAYOUT_TAA_MOTION_VECTORS )
+	{
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			desc[0].bindings[0] = uniformsBindingSetItem;
+			desc[0].bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+			desc[0].bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID();
+		}
+
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_LinearClampSampler )
+			};
+		}
+		else
+		{
+			desc[1].bindings[0].resourceHandle = commonPasses.m_LinearClampSampler;
+		}
+	}
+	else if( type == BINDING_LAYOUT_FORWARD )
+	{
+		// X0: each of the seven seam layouts has a branch of its own although five repeat an existing branch
+		// plus the fog set. The plan asks for it ( D35, S82a ): the shared branches serve layouts with one set
+		// fewer, and a track must be able to change its own layout's sets without touching another's.
+		// ---- TRACK F: the forward layouts' binding sets ( five sets, the fog set last ) ----
+		// X0: the forward light-list pass and the froxel-fog twins - one branch per new layout type ( D35 ).
+		// Each set supplies exactly what its bindingLayouts[...] object in RenderProgs.cpp declares, item for
+		// item in order; NVRHI compares a set with its layout positionally, so a mismatch is a draw-time fatal.
+		// F3: the uniforms set ends with the per-draw lane's push-constant range ( uniformsLayout ); the item
+		// holds no resource, so only the first item is written again
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::PushConstants( RP_SURFLIGHTS_SLOT, sizeof( idVec4 ) )
+			};
+		}
+		else
+		{
+			desc[0].bindings[0] = uniformsBindingSetItem;
+		}
+
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			desc[1].bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+			desc[1].bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID();
+			desc[1].bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID();
+		}
+
+		// the IBL images in their order, then the shadow atlas and jitter units, then the five light-list
+		// tables ( track F )
+		if( desc[2].bindings.empty() )
+		{
+			desc[2].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 3, ( nvrhi::ITexture* )GetImageAt( 3 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 4, ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 7, ( nvrhi::ITexture* )GetImageAt( 7 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 8, ( nvrhi::ITexture* )GetImageAt( 8 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 9, ( nvrhi::ITexture* )GetImageAt( 9 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 10, ( nvrhi::ITexture* )GetImageAt( 10 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 12, ( nvrhi::ITexture* )GetImageAt( 12 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 13, ( nvrhi::ITexture* )GetImageAt( 13 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 14, ( nvrhi::ITexture* )GetImageAt( 14 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 5, ( nvrhi::ITexture* )GetImageAt( 5 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 6, ( nvrhi::ITexture* )GetImageAt( 6 )->GetTextureID() ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 16, recordLightsBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 17, shadowRowsBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 18, lightPoolBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 19, zBinsBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 20, tileBitsBuffer ),
+				// ---- TRACK F: the three default light images ( D39 ) ----
+				nvrhi::BindingSetItem::Texture_SRV( 21, R_ForwardDefaultLightImage( 0 ) ),
+				nvrhi::BindingSetItem::Texture_SRV( 22, R_ForwardDefaultLightImage( 1 ) ),
+				nvrhi::BindingSetItem::Texture_SRV( 23, R_ForwardDefaultLightImage( 2 ) ),
+				// ---- END TRACK F ----
+				nvrhi::BindingSetItem::Texture_SRV( 24, R_ShadowCacheAtlasTexture() ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 28, lightFroxelRows ),
+				nvrhi::BindingSetItem::Texture_SRV( 29, lightFroxelAtlas ),
+				nvrhi::BindingSetItem::Texture_SRV( 25, brdfConeLut ? brdfConeLut : froxelDummyVolume )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[2].bindings;
+			bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 3 )->GetTextureID();
+			bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID();
+			bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 7 )->GetTextureID();
+			bindings[3].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 8 )->GetTextureID();
+			bindings[4].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 9 )->GetTextureID();
+			bindings[5].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 10 )->GetTextureID();
+			bindings[6].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 12 )->GetTextureID();
+			bindings[7].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 13 )->GetTextureID();
+			bindings[8].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 14 )->GetTextureID();
+			bindings[9].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 5 )->GetTextureID();
+			bindings[10].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 6 )->GetTextureID();
+			bindings[11].resourceHandle = recordLightsBuffer;
+			bindings[12].resourceHandle = shadowRowsBuffer;
+			bindings[13].resourceHandle = lightPoolBuffer;
+			bindings[14].resourceHandle = zBinsBuffer;
+			bindings[15].resourceHandle = tileBitsBuffer;
+			// ---- TRACK F: the three default light images ( D39 ) ----
+			bindings[16].resourceHandle = R_ForwardDefaultLightImage( 0 );
+			bindings[17].resourceHandle = R_ForwardDefaultLightImage( 1 );
+			bindings[18].resourceHandle = R_ForwardDefaultLightImage( 2 );
+			// ---- END TRACK F ----
+			bindings[19].resourceHandle = R_ShadowCacheAtlasTexture();
+			bindings[20].resourceHandle = lightFroxelRows;
+			bindings[21].resourceHandle = lightFroxelAtlas;
+			bindings[22].resourceHandle = brdfConeLut ? brdfConeLut : froxelDummyVolume;
+		}
+
+		if( R_UsePixelatedLook() )
+		{
+			if( desc[3].bindings.empty() )
+			{
+				desc[3].bindings =
+				{
+					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_PointWrapSampler ),					// material wrap
+					nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearClampSampler ),					// brdf lut, ssao
+					nvrhi::BindingSetItem::Sampler( 2, commonPasses.m_LinearClampCompareSampler ),			// shadow compare
+					nvrhi::BindingSetItem::Sampler( 3, commonPasses.m_LinearBorderSampler ),					// light images
+					nvrhi::BindingSetItem::Sampler( 4, commonPasses.m_PointWrapSampler )						// blue noise
+				};
+			}
+			else
+			{
+				desc[3].bindings[0].resourceHandle = commonPasses.m_PointWrapSampler;
+				desc[3].bindings[1].resourceHandle = commonPasses.m_LinearClampSampler;
+				desc[3].bindings[2].resourceHandle = commonPasses.m_LinearClampCompareSampler;
+				desc[3].bindings[3].resourceHandle = commonPasses.m_LinearBorderSampler;
+				desc[3].bindings[4].resourceHandle = commonPasses.m_PointWrapSampler;
+			}
+		}
+		else
+		{
+			if( desc[3].bindings.empty() )
+			{
+				desc[3].bindings =
+				{
+					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_AnisotropicWrapSampler ),
+					nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearClampSampler ),
+					nvrhi::BindingSetItem::Sampler( 2, commonPasses.m_LinearClampCompareSampler ),
+					nvrhi::BindingSetItem::Sampler( 3, commonPasses.m_LinearBorderSampler ),
+					nvrhi::BindingSetItem::Sampler( 4, commonPasses.m_PointWrapSampler )						// blue noise
+				};
+			}
+			else
+			{
+				desc[3].bindings[0].resourceHandle = commonPasses.m_AnisotropicWrapSampler;
+				desc[3].bindings[1].resourceHandle = commonPasses.m_LinearClampSampler;
+				desc[3].bindings[2].resourceHandle = commonPasses.m_LinearClampCompareSampler;
+				desc[3].bindings[3].resourceHandle = commonPasses.m_LinearBorderSampler;
+				desc[3].bindings[4].resourceHandle = commonPasses.m_PointWrapSampler;
+			}
+		}
+
+		// fog: 4 - update in-place (track V swaps froxelVolume between dummy and real volume)
+		SetFogBindingSetInPlace( desc[4], froxelFogParms, froxelVolume, commonPasses.m_LinearClampSampler );
+	}
+	else if( type == BINDING_LAYOUT_FORWARD_SKINNED )
+	{
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange ),
+				nvrhi::BindingSetItem::PushConstants( RP_SURFLIGHTS_SLOT, sizeof( idVec4 ) )	// F3: the per-draw lane, last as in uniformsLayout
+			};
+		}
+		else
+		{
+			auto& bindings = desc[0].bindings;
+			bindings[0] = uniformsBindingSetItem;
+			bindings[1].resourceHandle = currentJointBuffer;
+			bindings[1].range = jointBufferRange;
+		}
+
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			desc[1].bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+			desc[1].bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID();
+			desc[1].bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID();
+		}
+
+		if( desc[2].bindings.empty() )
+		{
+			desc[2].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 3, ( nvrhi::ITexture* )GetImageAt( 3 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 4, ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 7, ( nvrhi::ITexture* )GetImageAt( 7 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 8, ( nvrhi::ITexture* )GetImageAt( 8 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 9, ( nvrhi::ITexture* )GetImageAt( 9 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 10, ( nvrhi::ITexture* )GetImageAt( 10 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 12, ( nvrhi::ITexture* )GetImageAt( 12 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 13, ( nvrhi::ITexture* )GetImageAt( 13 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 14, ( nvrhi::ITexture* )GetImageAt( 14 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 5, ( nvrhi::ITexture* )GetImageAt( 5 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 6, ( nvrhi::ITexture* )GetImageAt( 6 )->GetTextureID() ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 16, recordLightsBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 17, shadowRowsBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 18, lightPoolBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 19, zBinsBuffer ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 20, tileBitsBuffer ),
+				// ---- TRACK F: the three default light images ( D39 ) ----
+				nvrhi::BindingSetItem::Texture_SRV( 21, R_ForwardDefaultLightImage( 0 ) ),
+				nvrhi::BindingSetItem::Texture_SRV( 22, R_ForwardDefaultLightImage( 1 ) ),
+				nvrhi::BindingSetItem::Texture_SRV( 23, R_ForwardDefaultLightImage( 2 ) ),
+				// ---- END TRACK F ----
+				nvrhi::BindingSetItem::Texture_SRV( 24, R_ShadowCacheAtlasTexture() ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 28, lightFroxelRows ),
+				nvrhi::BindingSetItem::Texture_SRV( 29, lightFroxelAtlas ),
+				nvrhi::BindingSetItem::Texture_SRV( 25, brdfConeLut ? brdfConeLut : froxelDummyVolume )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[2].bindings;
+			bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 3 )->GetTextureID();
+			bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID();
+			bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 7 )->GetTextureID();
+			bindings[3].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 8 )->GetTextureID();
+			bindings[4].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 9 )->GetTextureID();
+			bindings[5].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 10 )->GetTextureID();
+			bindings[6].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 12 )->GetTextureID();
+			bindings[7].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 13 )->GetTextureID();
+			bindings[8].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 14 )->GetTextureID();
+			bindings[9].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 5 )->GetTextureID();
+			bindings[10].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 6 )->GetTextureID();
+			bindings[11].resourceHandle = recordLightsBuffer;
+			bindings[12].resourceHandle = shadowRowsBuffer;
+			bindings[13].resourceHandle = lightPoolBuffer;
+			bindings[14].resourceHandle = zBinsBuffer;
+			bindings[15].resourceHandle = tileBitsBuffer;
+			// ---- TRACK F: the three default light images ( D39 ) ----
+			bindings[16].resourceHandle = R_ForwardDefaultLightImage( 0 );
+			bindings[17].resourceHandle = R_ForwardDefaultLightImage( 1 );
+			bindings[18].resourceHandle = R_ForwardDefaultLightImage( 2 );
+			// ---- END TRACK F ----
+			bindings[19].resourceHandle = R_ShadowCacheAtlasTexture();
+			bindings[20].resourceHandle = lightFroxelRows;
+			bindings[21].resourceHandle = lightFroxelAtlas;
+			bindings[22].resourceHandle = brdfConeLut ? brdfConeLut : froxelDummyVolume;
+		}
+
+		if( R_UsePixelatedLook() )
+		{
+			if( desc[3].bindings.empty() )
+			{
+				desc[3].bindings =
+				{
+					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_PointWrapSampler ),
+					nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearClampSampler ),
+					nvrhi::BindingSetItem::Sampler( 2, commonPasses.m_LinearClampCompareSampler ),
+					nvrhi::BindingSetItem::Sampler( 3, commonPasses.m_LinearBorderSampler ),
+					nvrhi::BindingSetItem::Sampler( 4, commonPasses.m_PointWrapSampler )						// blue noise
+				};
+			}
+			else
+			{
+				desc[3].bindings[0].resourceHandle = commonPasses.m_PointWrapSampler;
+				desc[3].bindings[1].resourceHandle = commonPasses.m_LinearClampSampler;
+				desc[3].bindings[2].resourceHandle = commonPasses.m_LinearClampCompareSampler;
+				desc[3].bindings[3].resourceHandle = commonPasses.m_LinearBorderSampler;
+				desc[3].bindings[4].resourceHandle = commonPasses.m_PointWrapSampler;
+			}
+		}
+		else
+		{
+			if( desc[3].bindings.empty() )
+			{
+				desc[3].bindings =
+				{
+					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_AnisotropicWrapSampler ),
+					nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearClampSampler ),
+					nvrhi::BindingSetItem::Sampler( 2, commonPasses.m_LinearClampCompareSampler ),
+					nvrhi::BindingSetItem::Sampler( 3, commonPasses.m_LinearBorderSampler ),
+					nvrhi::BindingSetItem::Sampler( 4, commonPasses.m_PointWrapSampler )						// blue noise
+				};
+			}
+			else
+			{
+				desc[3].bindings[0].resourceHandle = commonPasses.m_AnisotropicWrapSampler;
+				desc[3].bindings[1].resourceHandle = commonPasses.m_LinearClampSampler;
+				desc[3].bindings[2].resourceHandle = commonPasses.m_LinearClampCompareSampler;
+				desc[3].bindings[3].resourceHandle = commonPasses.m_LinearBorderSampler;
+				desc[3].bindings[4].resourceHandle = commonPasses.m_PointWrapSampler;
+			}
+		}
+
+		// fog: 4 - update in-place
+		SetFogBindingSetInPlace( desc[4], froxelFogParms, froxelVolume, commonPasses.m_LinearClampSampler );
+		// ---- END TRACK F ----
+	}
+	else if( type == BINDING_LAYOUT_TEXTURE_FOG )
+	{
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem
+			};
+		}
+		else
+		{
+			desc[0].bindings[0] = uniformsBindingSetItem;
+		}
+
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			desc[1].bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+		}
+
+		if( desc[2].bindings.empty() )
+		{
+			desc[2].bindings =
+			{
+				nvrhi::BindingSetItem::Sampler( 0, ( nvrhi::ISampler* )GetImageAt( 0 )->GetSampler( samplerCache ) )
+			};
+		}
+		else
+		{
+			desc[2].bindings[0].resourceHandle = ( nvrhi::ISampler* )GetImageAt( 0 )->GetSampler( samplerCache );
+		}
+
+		// fog: 3 - written whole on every call ( see BINDING_LAYOUT_FORWARD )
+		desc[3].bindings =
+		{
+			nvrhi::BindingSetItem::ConstantBuffer( 1, froxelFogParms ),
+			nvrhi::BindingSetItem::Texture_SRV( 15, froxelVolume ),
+			nvrhi::BindingSetItem::Sampler( 5, commonPasses.m_LinearClampSampler )
+		};
+	}
+	// ---- TRACK T ( WP-T1 ) ----
+	else if( type == BINDING_LAYOUT_TEXTURE_SOFT || type == BINDING_LAYOUT_TEXTURE_SOFT_FOG )
+	{
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings = { uniformsBindingSetItem };
+		}
+		else
+		{
+			desc[0].bindings[0] = uniformsBindingSetItem;
+		}
+
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings = { nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ) };
+		}
+		else
+		{
+			desc[1].bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+		}
+
+		if( desc[2].bindings.empty() )
+		{
+			desc[2].bindings = { nvrhi::BindingSetItem::Sampler( 0, ( nvrhi::ISampler* )GetImageAt( 0 )->GetSampler( samplerCache ) ) };
+		}
+		else
+		{
+			desc[2].bindings[0].resourceHandle = ( nvrhi::ISampler* )GetImageAt( 0 )->GetSampler( samplerCache );
+		}
+
+		int softSetIndex = 3;
+		if( type == BINDING_LAYOUT_TEXTURE_SOFT_FOG )
+		{
+			desc[3].bindings =
+			{
+				nvrhi::BindingSetItem::ConstantBuffer( 1, froxelFogParms ),
+				nvrhi::BindingSetItem::Texture_SRV( 15, froxelVolume ),
+				nvrhi::BindingSetItem::Sampler( 5, commonPasses.m_LinearClampSampler )
+			};
+			softSetIndex = 4;
+		}
+
+		// written whole every call so _cszBuffer resize / supersample rebuilds are always picked up
+		desc[softSetIndex].bindings =
+		{
+			nvrhi::BindingSetItem::ConstantBuffer( 2, softParticleParms ),
+			nvrhi::BindingSetItem::Texture_SRV( 16, globalImages->hierarchicalZbufferImage->GetTextureHandle() )
+		};
+	}
+	// ---- END TRACK T ----
+	// ---- WP-E1 ( Wave 2C ): unskinned emissive stage variants (t0 base colour, t1 specular mask) ----
+	else if( type == BINDING_LAYOUT_TEXTURE_EMISSIVE || type == BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG )
+	{
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings = { uniformsBindingSetItem };
+		}
+		else
+		{
+			desc[0].bindings[0] = uniformsBindingSetItem;
+		}
+
+		desc[1].bindings =
+		{
+			nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+			nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() )
+		};
+
+		if( desc[2].bindings.empty() )
+		{
+			desc[2].bindings = { nvrhi::BindingSetItem::Sampler( 0, ( nvrhi::ISampler* )GetImageAt( 0 )->GetSampler( samplerCache ) ) };
+		}
+		else
+		{
+			desc[2].bindings[0].resourceHandle = ( nvrhi::ISampler* )GetImageAt( 0 )->GetSampler( samplerCache );
+		}
+
+		if( type == BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG )
+		{
+			desc[3].bindings =
+			{
+				nvrhi::BindingSetItem::ConstantBuffer( 1, froxelFogParms ),
+				nvrhi::BindingSetItem::Texture_SRV( 15, froxelVolume ),
+				nvrhi::BindingSetItem::Sampler( 5, commonPasses.m_LinearClampSampler )
+			};
+		}
+	}
+	// ---- END WP-E1 ----
+	// ---- TRACK K ( WP-K4 ): the G-buffer's ROUGHNESS program ( RenderProgs.cpp ). Written whole every call; the program is
+	// bound only while the pass exists ( DrawSingleInteraction ), so its census buffer is there ----
+	else if( type == BINDING_LAYOUT_SSR_GBUFFER || type == BINDING_LAYOUT_SSR_GBUFFER_SKINNED || type == BINDING_LAYOUT_SSR_CENSUS || type == BINDING_LAYOUT_SSR_CENSUS_SKINNED )
+	{
+		const bool census = ( type == BINDING_LAYOUT_SSR_CENSUS || type == BINDING_LAYOUT_SSR_CENSUS_SKINNED );
+		if( type == BINDING_LAYOUT_SSR_GBUFFER_SKINNED || type == BINDING_LAYOUT_SSR_CENSUS_SKINNED )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
+			};
+		}
+		else
+		{
+			desc[0].bindings = { uniformsBindingSetItem };
+		}
+		idImage* ssrDiff = GetImageAt( 2 ) ? GetImageAt( 2 ) : globalImages->whiteImage;
+		desc[1].bindings =
+		{
+			nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+			nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() ),
+			nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )ssrDiff->GetTextureID() )
+		};
+		// s0 the normal image's own sampler, as the plain G-buffer program binds it; s1 the forward's material sampler
+		desc[2].bindings =
+		{
+			nvrhi::BindingSetItem::Sampler( 0, ( nvrhi::ISampler* )GetImageAt( 0 )->GetSampler( samplerCache ) ),
+			nvrhi::BindingSetItem::Sampler( 1, R_UsePixelatedLook() ? commonPasses.m_PointWrapSampler : commonPasses.m_AnisotropicWrapSampler )
+		};
+		if( census )
+		{
+			desc[3].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 3, ( nvrhi::ITexture* )globalImages->brdfLutImage->GetTextureID() ),
+				nvrhi::BindingSetItem::Sampler( 2, commonPasses.m_LinearClampSampler ),
+				nvrhi::BindingSetItem::RawBuffer_UAV( 0, ssrPass != NULL ? ssrPass->GetCensusBuffer() : NULL )
+			};
+		}
+	}
+	// ---- TRACK K end ----
+	// ---- WP-DEC1 ( Wave 3A / H5 ): decalNormals G-buffer stamp ( normal t0, mask t1, optional prev _currentNormals scratch t2 ) ----
+	else if( type == BINDING_LAYOUT_DECAL_NORMALS || type == BINDING_LAYOUT_DECAL_NORMALS_SKINNED || type == BINDING_LAYOUT_DECAL_NORMALS_RMW || type == BINDING_LAYOUT_DECAL_NORMALS_RMW_SKINNED )
+	{
+		const bool rmw = ( type == BINDING_LAYOUT_DECAL_NORMALS_RMW || type == BINDING_LAYOUT_DECAL_NORMALS_RMW_SKINNED );
+		if( type == BINDING_LAYOUT_DECAL_NORMALS_SKINNED || type == BINDING_LAYOUT_DECAL_NORMALS_RMW_SKINNED )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
+			};
+		}
+		else
+		{
+			desc[0].bindings = { uniformsBindingSetItem };
+		}
+		desc[1].bindings =
+		{
+			nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+			nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() )
+		};
+		if( rmw )
+		{
+			nvrhi::ITexture* prevTex = decalNormalsScratch.Get() != nullptr ? decalNormalsScratch.Get() : ( nvrhi::ITexture* )globalImages->flatNormalMap->GetTextureID();
+			desc[1].bindings.push_back( nvrhi::BindingSetItem::Texture_SRV( 2, prevTex ) );
+		}
+		desc[2].bindings =
+		{
+			nvrhi::BindingSetItem::Sampler( 0, ( nvrhi::ISampler* )GetImageAt( 0 )->GetSampler( samplerCache ) ),
+			nvrhi::BindingSetItem::Sampler( 1, ( nvrhi::ISampler* )GetImageAt( 1 )->GetSampler( samplerCache ) )
+		};
+	}
+	// ---- END WP-DEC1 ----
+	else if( type == BINDING_LAYOUT_TEXTURE_SKINNED_FOG )
+	{
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[0].bindings;
+			bindings[0] = uniformsBindingSetItem;
+			bindings[1].resourceHandle = currentJointBuffer;
+			bindings[1].range = jointBufferRange;
+		}
+
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			desc[1].bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+		}
+
+		if( desc[2].bindings.empty() )
+		{
+			desc[2].bindings =
+			{
+				nvrhi::BindingSetItem::Sampler( 0, ( nvrhi::ISampler* )GetImageAt( 0 )->GetSampler( samplerCache ) )
+			};
+		}
+		else
+		{
+			desc[2].bindings[0].resourceHandle = ( nvrhi::ISampler* )GetImageAt( 0 )->GetSampler( samplerCache );
+		}
+
+		// fog: 3 - written whole on every call ( see BINDING_LAYOUT_FORWARD )
+		desc[3].bindings =
+		{
+			nvrhi::BindingSetItem::ConstantBuffer( 1, froxelFogParms ),
+			nvrhi::BindingSetItem::Texture_SRV( 15, froxelVolume ),
+			nvrhi::BindingSetItem::Sampler( 5, commonPasses.m_LinearClampSampler )
+		};
+	}
+	else if( type == BINDING_LAYOUT_TEXGEN_FOG )
+	{
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem
+			};
+		}
+		else
+		{
+			desc[0].bindings[0] = uniformsBindingSetItem;
+		}
+
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			desc[1].bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+		}
+
+		if( desc[2].bindings.empty() )
+		{
+			desc[2].bindings =
+			{
+				nvrhi::BindingSetItem::Sampler( 0, ( nvrhi::ISampler* )GetImageAt( 0 )->GetSampler( samplerCache ) )
+			};
+		}
+		else
+		{
+			desc[2].bindings[0].resourceHandle = ( nvrhi::ISampler* )GetImageAt( 0 )->GetSampler( samplerCache );
+		}
+
+		// fog: 3 - written whole on every call ( see BINDING_LAYOUT_FORWARD )
+		desc[3].bindings =
+		{
+			nvrhi::BindingSetItem::ConstantBuffer( 1, froxelFogParms ),
+			nvrhi::BindingSetItem::Texture_SRV( 15, froxelVolume ),
+			nvrhi::BindingSetItem::Sampler( 5, commonPasses.m_LinearClampSampler )
+		};
+	}
+	else if( type == BINDING_LAYOUT_INTERACTION_SM_FOG )
+	{
+		// renderparms: 0
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem
+			};
+		}
+		else
+		{
+			desc[0].bindings[0] = uniformsBindingSetItem;
+		}
+
+		// materials: 1
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[1].bindings;
+			bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+			bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID();
+			bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID();
+		}
+
+		// light projection: 2
+		if( desc[2].bindings.empty() )
+		{
+			auto& bindings = desc[2].bindings;
+			bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 3, ( nvrhi::ITexture* )GetImageAt( 3 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 4, ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 5, ( nvrhi::ITexture* )GetImageAt( 5 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 6, ( nvrhi::ITexture* )GetImageAt( 6 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 7, R_ShadowCacheAtlasTexture() )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[2].bindings;
+			bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 3 )->GetTextureID();
+			bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID();
+			bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 5 )->GetTextureID();
+			bindings[3].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 6 )->GetTextureID();
+			bindings[4].resourceHandle = R_ShadowCacheAtlasTexture();
+		}
+
+		// samplers: 3
+		if( R_UsePixelatedLook() )
+		{
+			if( desc[3].bindings.empty() )
+			{
+				auto& bindings = desc[3].bindings;
+				bindings =
+				{
+					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_PointWrapSampler ),
+					nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearBorderSampler ),
+					nvrhi::BindingSetItem::Sampler( 2, commonPasses.m_LinearClampCompareSampler ),
+					nvrhi::BindingSetItem::Sampler( 3, commonPasses.m_PointWrapSampler )  // blue noise
+				};
+			}
+			else
+			{
+				auto& bindings = desc[3].bindings;
+				bindings[0].resourceHandle = commonPasses.m_PointWrapSampler;
+				bindings[1].resourceHandle = commonPasses.m_LinearBorderSampler;
+				bindings[2].resourceHandle = commonPasses.m_LinearClampCompareSampler;
+				bindings[3].resourceHandle = commonPasses.m_PointWrapSampler;
+			}
+		}
+		else
+		{
+			if( desc[3].bindings.empty() )
+			{
+				auto& bindings = desc[3].bindings;
+				bindings =
+				{
+					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_AnisotropicWrapSampler ),
+					nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearBorderSampler ),
+					nvrhi::BindingSetItem::Sampler( 2, commonPasses.m_LinearClampCompareSampler ),
+					nvrhi::BindingSetItem::Sampler( 3, commonPasses.m_PointWrapSampler )  // blue noise
+				};
+			}
+			else
+			{
+				auto& bindings = desc[3].bindings;
+				bindings[0].resourceHandle = commonPasses.m_AnisotropicWrapSampler;
+				bindings[1].resourceHandle = commonPasses.m_LinearBorderSampler;
+				bindings[2].resourceHandle = commonPasses.m_LinearClampCompareSampler;
+				bindings[3].resourceHandle = commonPasses.m_PointWrapSampler;
+			}
+		}
+
+		// fog: 4 - update in-place
+		SetFogBindingSetInPlace( desc[4], froxelFogParms, froxelVolume, commonPasses.m_LinearClampSampler );
+	}
+	else if( type == BINDING_LAYOUT_INTERACTION_SM_SKINNED_FOG )
+	{
+		// renderparms: 0
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[0].bindings;
+			bindings[0] = uniformsBindingSetItem;
+			bindings[1].resourceHandle = currentJointBuffer;
+			bindings[1].range = jointBufferRange;
+		}
+
+		// materials: 1
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[1].bindings;
+			bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+			bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID();
+			bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID();
+		}
+
+		// light projection: 2
+		if( desc[2].bindings.empty() )
+		{
+			auto& bindings = desc[2].bindings;
+			bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 3, ( nvrhi::ITexture* )GetImageAt( 3 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 4, ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 5, ( nvrhi::ITexture* )GetImageAt( 5 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 6, ( nvrhi::ITexture* )GetImageAt( 6 )->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 7, R_ShadowCacheAtlasTexture() )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[2].bindings;
+			bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 3 )->GetTextureID();
+			bindings[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 4 )->GetTextureID();
+			bindings[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 5 )->GetTextureID();
+			bindings[3].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 6 )->GetTextureID();
+			bindings[4].resourceHandle = R_ShadowCacheAtlasTexture();
+		}
+
+		// samplers: 3
+		if( R_UsePixelatedLook() )
+		{
+			if( desc[3].bindings.empty() )
+			{
+				auto& bindings = desc[3].bindings;
+				bindings =
+				{
+					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_PointWrapSampler ),
+					nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearBorderSampler ),
+					nvrhi::BindingSetItem::Sampler( 2, commonPasses.m_LinearClampCompareSampler ),
+					nvrhi::BindingSetItem::Sampler( 3, commonPasses.m_PointWrapSampler )  // blue noise
+				};
+			}
+			else
+			{
+				auto& bindings = desc[3].bindings;
+				bindings[0].resourceHandle = commonPasses.m_PointWrapSampler;
+				bindings[1].resourceHandle = commonPasses.m_LinearBorderSampler;
+				bindings[2].resourceHandle = commonPasses.m_LinearClampCompareSampler;
+				bindings[3].resourceHandle = commonPasses.m_PointWrapSampler;
+			}
+		}
+		else
+		{
+			if( desc[3].bindings.empty() )
+			{
+				auto& bindings = desc[3].bindings;
+				bindings =
+				{
+					nvrhi::BindingSetItem::Sampler( 0, commonPasses.m_AnisotropicWrapSampler ),
+					nvrhi::BindingSetItem::Sampler( 1, commonPasses.m_LinearBorderSampler ),
+					nvrhi::BindingSetItem::Sampler( 2, commonPasses.m_LinearClampCompareSampler ),
+					nvrhi::BindingSetItem::Sampler( 3, commonPasses.m_PointWrapSampler )  // blue noise
+				};
+			}
+			else
+			{
+				auto& bindings = desc[3].bindings;
+				bindings[0].resourceHandle = commonPasses.m_AnisotropicWrapSampler;
+				bindings[1].resourceHandle = commonPasses.m_LinearBorderSampler;
+				bindings[2].resourceHandle = commonPasses.m_LinearClampCompareSampler;
+				bindings[3].resourceHandle = commonPasses.m_PointWrapSampler;
+			}
+		}
+
+		// fog: 4 - update in-place
+		SetFogBindingSetInPlace( desc[4], froxelFogParms, froxelVolume, commonPasses.m_LinearClampSampler );
+	}
+	else
+	{
+		common->FatalError( "Invalid binding set %d\n", renderProgManager.BindingLayoutType() );
+	}
+}
+

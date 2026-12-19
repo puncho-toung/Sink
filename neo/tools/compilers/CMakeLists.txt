@@ -73,6 +73,7 @@ set(MC_RENDERER_INCLUDES
 	../../renderer/FxVolume.h
 	../../renderer/Image.h
 	../../renderer/Material.h
+	../../renderer/Material_local.h
 	#../../renderer/VertexCache.h
 	../../renderer/ModelManager.h
 	../../renderer/Model.h
@@ -102,6 +103,9 @@ set(MC_RENDERER_SOURCES
 	../../renderer/Image_program.cpp
 	../../stub/Image_stub.cpp
 	../../renderer/Material.cpp
+	../../renderer/Material_stages.cpp
+	../../renderer/Material_parse_keywords.cpp
+	../../renderer/Material_finalize.cpp
 	../../renderer/tr_trisurf.cpp
 	#../../renderer/VertexCache.cpp
 	../../renderer/ModelManager.cpp
