@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "../../aas/AASFile_router.h"
+#include "AAS.h"
 #include "AAS_router.h"
 
 // The runtime is plain C++ with the standard library; four names of it are macros of the Windows headers.
@@ -60,6 +61,7 @@ static_assert( NL_PREFIX_CAP == 48, "the router files are baked with a patched-p
 static_assert( nl::MOUTH_LIMIT == 8 && nl::THROUGH_LIMIT == 40, "the router files are baked with these door limits" );
 
 static idCVar aas_routerGoals( "aas_routerGoals", "32", CVAR_GAME | CVAR_INTEGER, "goal tables the baked router keeps per travel-flag set, 12 bytes per AAS area each; read when a map loads", 1, 4096 );
+idCVar aas_routerDetourExpansions( "aas_routerDetourExpansions", "512", CVAR_GAME | CVAR_INTEGER, "WP-AD4: max A* expansions for idAASRouter LocalDetour around dynamic blocks (0 = immediate stock fallback)", 0, 8192 );
 
 /*
 ===============================================================================
@@ -76,9 +78,17 @@ static idCVar aas_routerGoals( "aas_routerGoals", "32", CVAR_GAME | CVAR_INTEGER
 class idAASRouterProfile
 {
 public:
-	idAASRouterProfile() : mask( 0 ), label( NULL ), active( false ), warned( false ), numWide( 0 ), numNecks( 0 ), numAsks( 0 ), numFound( 0 )
+	idAASRouterProfile() : mask( 0 ), label( NULL ), active( false ), warned( false ), numWide( 0 ), numNecks( 0 ), numAsks( 0 ), numFound( 0 ),
+		numDynBlockedAreas( 0 ), numDynBlockedEdges( 0 ), detourCurStamp( 0 ), numDetoursFound( 0 ), numDetoursNoRoute( 0 ), numDetoursUseStock( 0 )
 	{
 	}
+
+	struct DetourHeapNode
+	{
+		nl::U f;
+		nl::U g;
+		nl::U area;
+	};
 
 	idStr							name;			// the AAS file's name, for what is printed
 	int								mask;			// the travel flags the set serves
@@ -106,7 +116,235 @@ public:
 	std::vector<uint8_t>			closedArea;
 	nl::GoalSide					goalSide;		// scratch of the asks across wide doors
 	std::vector<nl::U>				doorChange;		// scratch of a door change: the doors of the set among the changed areas
+
+	// WP-AD4 (Consult-10): Blocking-only dynamic overlay & dedicated A* detour scratch (never touches areaUpdate[])
+	std::vector<uint8_t>			dynBlockedArea;
+	std::vector<uint8_t>			dynBlockedEdge;
+	int								numDynBlockedAreas;
+	int								numDynBlockedEdges;
+	std::vector<nl::U>				reachIdToEdge;
+	std::vector<idVec3>				areaCenters;
+	std::vector<uint32_t>			detourStamp;
+	uint32_t						detourCurStamp;
+	std::vector<nl::U>				detourG;
+	std::vector<nl::U>				detourParentArea;
+	std::vector<nl::U>				detourParentEdge;
+	std::vector<DetourHeapNode>		detourHeap;
+	long long						numDetoursFound;
+	long long						numDetoursNoRoute;
+	long long						numDetoursUseStock;
 };
+
+struct routerDetourCtx_t
+{
+	idAASRouterProfile*				profile;
+	routerDetourHook_t				hook;
+	void*							hookCtx;
+};
+
+struct routerDetourHeapGreater_t
+{
+	bool operator()( const idAASRouterProfile::DetourHeapNode& a, const idAASRouterProfile::DetourHeapNode& b ) const
+	{
+		return ( a.f > b.f ) || ( a.f == b.f && a.g > b.g );
+	}
+};
+
+/*
+============
+LocalDetourCallback
+
+WP-AD4 (Consult-10 Rule 3): Standalone bounded A* detour around dynamic blocks on dedicated scratch buffers.
+Never touches idAASLocal::areaUpdate[]. Honors g.enabled, closedArea, gate->shut, dynBlockedArea, dynBlockedEdge,
+and optional C2/ALT detourHook.
+============
+*/
+static nl::GoalTable::AskResult LocalDetourCallback( void* rawCtx, nl::U startArea, nl::U goalArea, std::vector<nl::U>& outReaches )
+{
+	outReaches.clear();
+	const routerDetourCtx_t* const dctx = static_cast<const routerDetourCtx_t*>( rawCtx );
+	idAASRouterProfile* const p = dctx->profile;
+	const int maxExpansions = aas_routerDetourExpansions.GetInteger();
+	if( maxExpansions <= 0 )
+	{
+		p->numDetoursUseStock++;
+		return nl::GoalTable::AskResult::UseStock;
+	}
+
+	const nl::FlatGraph& g = p->map.g;
+	const nl::U N = g.n;
+	if( startArea >= N || goalArea >= N || startArea == goalArea )
+	{
+		p->numDetoursNoRoute++;
+		return nl::GoalTable::AskResult::NoRoute;
+	}
+
+	auto isAreaPassable = [&]( nl::U a ) -> bool
+	{
+		if( a >= N || !g.enabled[a] || p->dynBlockedArea[a] )
+		{
+			return false;
+		}
+		if( !p->closedArea.empty() && p->closedArea[a] )
+		{
+			return false;
+		}
+		if( p->gate )
+		{
+			const nl::U neck = p->gate->neckOf[a];
+			if( neck != nl::NONE && p->gate->shut[neck] )
+			{
+				return false;
+			}
+		}
+		return true;
+	};
+
+	if( !isAreaPassable( startArea ) || !isAreaPassable( goalArea ) )
+	{
+		p->numDetoursNoRoute++;
+		return nl::GoalTable::AskResult::NoRoute;
+	}
+
+	auto computeH = [&]( nl::U v, nl::U& outH ) -> bool
+	{
+		if( v == goalArea )
+		{
+			outH = 0;
+			return true;
+		}
+		const float dist = ( p->areaCenters[v] - p->areaCenters[goalArea] ).Length();
+		nl::U h = ( nl::U )( dist * 0.25f );
+		if( dctx->hook != NULL )
+		{
+			int hookH = 0;
+			if( !dctx->hook( dctx->hookCtx, ( int )v, ( int )goalArea, p->mask, hookH ) )
+			{
+				return false;
+			}
+			if( hookH > 0 && ( nl::U )hookH > h )
+			{
+				h = ( nl::U )hookH;
+			}
+		}
+		outH = h;
+		return true;
+	};
+
+	nl::U startH = 0;
+	if( !computeH( startArea, startH ) )
+	{
+		p->numDetoursNoRoute++;
+		return nl::GoalTable::AskResult::NoRoute;
+	}
+
+	if( p->detourStamp.size() < ( size_t )N )
+	{
+		p->detourStamp.assign( ( size_t )N, 0u );
+		p->detourCurStamp = 0u;
+		p->detourG.resize( ( size_t )N );
+		p->detourParentArea.resize( ( size_t )N );
+		p->detourParentEdge.resize( ( size_t )N );
+	}
+	if( ++p->detourCurStamp == 0u )
+	{
+		std::fill( p->detourStamp.begin(), p->detourStamp.end(), ( uint32_t )0u );
+		p->detourCurStamp = 1u;
+	}
+	const uint32_t stamp = p->detourCurStamp;
+
+	p->detourHeap.clear();
+	p->detourStamp[startArea] = stamp;
+	p->detourG[startArea] = 0u;
+	p->detourParentArea[startArea] = nl::NONE;
+	p->detourParentEdge[startArea] = nl::NONE;
+	p->detourHeap.push_back( { startH, 0u, startArea } );
+
+	int expansions = 0;
+	bool foundGoal = false;
+	const routerDetourHeapGreater_t cmp;
+
+	while( !p->detourHeap.empty() )
+	{
+		std::pop_heap( p->detourHeap.begin(), p->detourHeap.end(), cmp );
+		const idAASRouterProfile::DetourHeapNode cur = p->detourHeap.back();
+		p->detourHeap.pop_back();
+
+		if( cur.g != p->detourG[cur.area] )
+		{
+			continue; // stale duplicate heap entry
+		}
+		if( cur.area == goalArea )
+		{
+			foundGoal = true;
+			break;
+		}
+		if( expansions >= maxExpansions )
+		{
+			p->numDetoursUseStock++;
+			return nl::GoalTable::AskResult::UseStock;
+		}
+		expansions++;
+
+		const nl::U eBegin = g.out[cur.area];
+		const nl::U eEnd = g.out[cur.area + 1];
+		for( nl::U e = eBegin; e < eEnd; ++e )
+		{
+			if( p->dynBlockedEdge[e] )
+			{
+				continue;
+			}
+			const nl::Edge& edge = g.edges[e];
+			const nl::U v = edge.to;
+			if( !isAreaPassable( v ) )
+			{
+				continue;
+			}
+			const nl::W ng64 = ( nl::W )cur.g + ( nl::W )edge.w;
+			const nl::U ng = ( ng64 >= ( nl::W )nl::BIG ) ? nl::BIG : ( nl::U )ng64;
+			if( p->detourStamp[v] != stamp || ng < p->detourG[v] )
+			{
+				nl::U h = 0;
+				if( !computeH( v, h ) )
+				{
+					continue;
+				}
+				p->detourStamp[v] = stamp;
+				p->detourG[v] = ng;
+				p->detourParentArea[v] = cur.area;
+				p->detourParentEdge[v] = e;
+				const nl::W nf64 = ( nl::W )ng + ( nl::W )h;
+				const nl::U nf = ( nf64 >= ( nl::W )nl::NONE ) ? ( nl::NONE - 1u ) : ( nl::U )nf64;
+				p->detourHeap.push_back( { nf, ng, v } );
+				std::push_heap( p->detourHeap.begin(), p->detourHeap.end(), cmp );
+			}
+		}
+	}
+
+	if( !foundGoal )
+	{
+		p->numDetoursNoRoute++;
+		return nl::GoalTable::AskResult::NoRoute;
+	}
+
+	nl::U u = goalArea;
+	while( u != startArea )
+	{
+		const nl::U pe = p->detourParentEdge[u];
+		const nl::U pa = p->detourParentArea[u];
+		if( pe == nl::NONE || pa == nl::NONE || outReaches.size() >= ( size_t )N )
+		{
+			outReaches.clear();
+			p->numDetoursNoRoute++;
+			return nl::GoalTable::AskResult::NoRoute;
+		}
+		outReaches.push_back( pe );
+		u = pa;
+	}
+	std::reverse( outReaches.begin(), outReaches.end() );
+	p->numDetoursFound++;
+	return nl::GoalTable::AskResult::Found;
+}
 
 /*
 ============
@@ -198,6 +436,8 @@ ChangeProfileAreas
 static void ChangeProfileAreas( idAASRouterProfile* p, const int* areas, int numAreas, bool enabled, nl::Meter& m )
 {
 	p->doorChange.clear();
+	const bool obstacleFix = AAS_ObstacleFixActive();
+	bool dynChanged = false;
 	for( int i = 0; i < numAreas; i++ )
 	{
 		const int areaNum = areas[i];
@@ -207,7 +447,20 @@ static void ChangeProfileAreas( idAASRouterProfile* p, const int* areas, int num
 		}
 		if( !p->map.g.mutableArea[areaNum] )
 		{
-			if( !enabled && p->map.g.enabled[areaNum] )
+			if( obstacleFix )
+			{
+				if( p->map.g.enabled[areaNum] )
+				{
+					const uint8_t newBlocked = enabled ? 0u : 1u;
+					if( p->dynBlockedArea[areaNum] != newBlocked )
+					{
+						p->dynBlockedArea[areaNum] = newBlocked;
+						p->numDynBlockedAreas += newBlocked ? 1 : -1;
+						dynChanged = true;
+					}
+				}
+			}
+			else if( !enabled && p->map.g.enabled[areaNum] )
 			{
 				throw std::runtime_error( "an area was shut that is no door of the router files" );
 			}
@@ -215,33 +468,40 @@ static void ChangeProfileAreas( idAASRouterProfile* p, const int* areas, int num
 		}
 		p->doorChange.push_back( ( nl::U )areaNum );
 	}
-	if( p->doorChange.empty() )
+	bool tableCleared = false;
+	if( !p->doorChange.empty() )
 	{
-		return;
-	}
-	if( p->neckDoors )
-	{
-		p->neckDoors->Set( p->doorChange, enabled, m );
-		return;
-	}
-	bool necks = false;
-	for( const nl::U areaNum : p->doorChange )
-	{
-		const nl::U k = p->gate->neckOf[areaNum];
-		if( k != nl::NONE )
+		if( p->neckDoors )
 		{
-			p->gate->shut[k] = enabled ? 0 : 1;
-			p->closedArea[areaNum] = enabled ? 0 : 1;
-			necks = true;
+			p->neckDoors->Set( p->doorChange, enabled, m );
+		}
+		else
+		{
+			bool necks = false;
+			for( const nl::U areaNum : p->doorChange )
+			{
+				const nl::U k = p->gate->neckOf[areaNum];
+				if( k != nl::NONE )
+				{
+					p->gate->shut[k] = enabled ? 0 : 1;
+					p->closedArea[areaNum] = enabled ? 0 : 1;
+					necks = true;
+				}
+			}
+			if( necks )
+			{
+				p->gate->Update( m );
+				if( p->table )
+				{
+					p->table->Clear();		// any door change may change any answer
+					tableCleared = true;
+				}
+			}
 		}
 	}
-	if( necks )
+	if( dynChanged && !tableCleared && p->table )
 	{
-		p->gate->Update( m );
-		if( p->table )
-		{
-			p->table->Clear();		// any door change may change any answer
-		}
+		p->table->Clear();		// Rules 1 & 2: any dynamic block/unblock voids goal table slots
 	}
 }
 
@@ -291,6 +551,30 @@ static idAASRouterProfile* LoadProfile( idAASFile* file, const char* aasFileName
 		g.enabled.assign( built.enabled.Ptr(), built.enabled.Ptr() + built.enabled.Num() );
 		p->origin.assign( built.origin.Ptr(), built.origin.Ptr() + built.origin.Num() );
 		p->edgeReachId.assign( built.reachId.Ptr(), built.reachId.Ptr() + built.reachId.Num() );
+
+		// WP-AD4 (Consult-10): Initialize blocking-only dynamic overlay tables and area centers
+		p->dynBlockedArea.assign( ( size_t )numAreas, 0u );
+		p->dynBlockedEdge.assign( g.edges.size(), 0u );
+		p->numDynBlockedAreas = 0;
+		p->numDynBlockedEdges = 0;
+		size_t reachTableSize = ( size_t )file->GetNumReachabilities();
+		for( size_t e = 0; e < p->edgeReachId.size(); e++ )
+		{
+			if( ( size_t )p->edgeReachId[e] + 1 > reachTableSize )
+			{
+				reachTableSize = ( size_t )p->edgeReachId[e] + 1;
+			}
+		}
+		p->reachIdToEdge.assign( reachTableSize, nl::NONE );
+		for( size_t e = 0; e < p->edgeReachId.size(); e++ )
+		{
+			p->reachIdToEdge[p->edgeReachId[e]] = ( nl::U )e;
+		}
+		p->areaCenters.resize( ( size_t )numAreas );
+		for( nl::U a = 0; a < numAreas; a++ )
+		{
+			p->areaCenters[a] = file->GetArea( ( int )a ).center;
+		}
 
 		// the doors of the set: the list the files were baked with
 		g.mutableArea.assign( ( size_t )numAreas, 0 );
@@ -443,6 +727,11 @@ idAASRouter::idAASRouter()
 	profiles[1] = NULL;
 	changedEnabled = false;
 	keeping = 0;
+	reachKeeping = 0;
+	reachDirty[0] = false;
+	reachDirty[1] = false;
+	detourHook = NULL;
+	detourHookCtx = NULL;
 }
 
 /*
@@ -481,6 +770,9 @@ void idAASRouter::Shutdown()
 	profiles[1] = NULL;
 	changed.Clear();
 	keeping = 0;
+	reachKeeping = 0;
+	reachDirty[0] = false;
+	reachDirty[1] = false;
 }
 
 /*
@@ -525,6 +817,11 @@ bool idAASRouter::Route( int areaNum, int goalAreaNum, int travelFlags, bool& fo
 		nl::W time = 0;
 		if( p->neckDoors )
 		{
+			// WP-AD4 (Consult-10 Rule 5): Door-layer set falls back to stock while dynamically blocked (never SwitchOff!)
+			if( p->numDynBlockedAreas > 0 || p->numDynBlockedEdges > 0 )
+			{
+				return false;
+			}
 			const nl::DoorRoute a = p->neckDoors->Ask( ( nl::U )areaNum, ( nl::U )goalAreaNum, p->goalSide, m );
 			ok = a.found;
 			first = a.first;
@@ -535,7 +832,25 @@ bool idAASRouter::Route( int areaNum, int goalAreaNum, int travelFlags, bool& fo
 			// The game asks again at every area and every tic. Asked afresh each time the lists may loop: only the
 			// route that one ask fixes is proven. The goal's table keeps, per area, the reach of a route that was
 			// written out whole, so a walk that asks at every area follows written routes to the goal.
-			ok = p->table->Ask( ( nl::U )areaNum, ( nl::U )goalAreaNum, first, time, m );
+			const bool hasDyn = ( p->numDynBlockedAreas > 0 || p->numDynBlockedEdges > 0 );
+			nl::GoalTable::DynOverlay ov;
+			routerDetourCtx_t dctx = { p, detourHook, detourHookCtx };
+			if( hasDyn )
+			{
+				ov.blockedArea = p->dynBlockedArea.data();
+				ov.blockedEdge = p->dynBlockedEdge.data();
+				ov.detour = LocalDetourCallback;
+				ov.ctx = &dctx;
+			}
+			const nl::GoalTable::AskResult ar = p->table->Ask3( ( nl::U )areaNum, ( nl::U )goalAreaNum, first, time, m, hasDyn ? &ov : nullptr );
+			if( ar == nl::GoalTable::AskResult::UseStock )
+			{
+				found = false;
+				travelTime = 0;
+				reachId = AAS_REACH_NONE;
+				return false; // stock fallback, NEVER SwitchOff!
+			}
+			ok = ( ar == nl::GoalTable::AskResult::Found );
 		}
 		if( ok )
 		{
@@ -583,6 +898,12 @@ void idAASRouter::PrintStats() const
 		{
 			common->Printf( "AAS router: %s (%s): goal tables: %lld new pairs, %lld goals replaced, %lld times voided\n",
 							p->name.c_str(), p->label, ( long long )p->table->misses, ( long long )p->table->evictions, ( long long )p->table->clears );
+		}
+		if( p->numDynBlockedAreas > 0 || p->numDynBlockedEdges > 0 || p->numDetoursFound > 0 || p->numDetoursNoRoute > 0 || p->numDetoursUseStock > 0 )
+		{
+			common->Printf( "AAS router: %s (%s): dynBlocks areas=%d edges=%d, detours found=%lld noRoute=%lld useStock=%lld\n",
+							p->name.c_str(), p->label, p->numDynBlockedAreas, p->numDynBlockedEdges,
+							p->numDetoursFound, p->numDetoursNoRoute, p->numDetoursUseStock );
 		}
 	}
 }
@@ -664,4 +985,191 @@ void idAASRouter::MakeAreaChanges()
 		}
 	}
 	changed.SetNum( 0 );
+}
+
+/*
+============
+idAASRouter::BeginReachChanges
+============
+*/
+void idAASRouter::BeginReachChanges()
+{
+	reachKeeping++;
+}
+
+/*
+============
+idAASRouter::SetReachBlocked
+============
+*/
+void idAASRouter::SetReachBlocked( uint32 reachId, bool blocked )
+{
+	const uint8_t newBlocked = blocked ? 1u : 0u;
+	for( int i = 0; i < 2; i++ )
+	{
+		idAASRouterProfile* p = profiles[i];
+		if( p == NULL || !p->active )
+		{
+			continue;
+		}
+		if( ( size_t )reachId >= p->reachIdToEdge.size() )
+		{
+			continue;
+		}
+		const nl::U e = p->reachIdToEdge[( size_t )reachId];
+		if( e == nl::NONE || ( size_t )e >= p->dynBlockedEdge.size() )
+		{
+			continue;
+		}
+		if( p->dynBlockedEdge[( size_t )e] != newBlocked )
+		{
+			p->dynBlockedEdge[( size_t )e] = newBlocked;
+			p->numDynBlockedEdges += newBlocked ? 1 : -1;
+			reachDirty[i] = true;
+		}
+	}
+	if( reachKeeping == 0 )
+	{
+		CommitReachChanges();
+	}
+}
+
+/*
+============
+idAASRouter::EndReachChanges
+============
+*/
+void idAASRouter::EndReachChanges()
+{
+	if( reachKeeping > 0 )
+	{
+		reachKeeping--;
+	}
+	if( reachKeeping == 0 )
+	{
+		CommitReachChanges();
+	}
+}
+
+/*
+============
+idAASRouter::CommitReachChanges
+============
+*/
+void idAASRouter::CommitReachChanges()
+{
+	for( int i = 0; i < 2; i++ )
+	{
+		if( !reachDirty[i] )
+		{
+			continue;
+		}
+		reachDirty[i] = false;
+		idAASRouterProfile* p = profiles[i];
+		if( p != NULL && p->active && p->table )
+		{
+			p->table->Clear();
+		}
+	}
+}
+
+/*
+============
+idAASRouter::ClearAllDynamicReachBlocks
+============
+*/
+void idAASRouter::ClearAllDynamicReachBlocks()
+{
+	for( int i = 0; i < 2; i++ )
+	{
+		idAASRouterProfile* p = profiles[i];
+		reachDirty[i] = false;
+		if( p == NULL )
+		{
+			continue;
+		}
+		if( p->numDynBlockedEdges > 0 )
+		{
+			std::fill( p->dynBlockedEdge.begin(), p->dynBlockedEdge.end(), ( uint8_t )0u );
+			p->numDynBlockedEdges = 0;
+			if( p->active && p->table )
+			{
+				p->table->Clear();
+			}
+		}
+	}
+	reachKeeping = 0;
+}
+
+/*
+============
+idAASRouter::SetDetourHook
+============
+*/
+void idAASRouter::SetDetourHook( routerDetourHook_t fn, void* ctx )
+{
+	detourHook = fn;
+	detourHookCtx = ctx;
+}
+
+/*
+============
+idAASRouter::IsProfileActive
+============
+*/
+bool idAASRouter::IsProfileActive( int idx ) const
+{
+	if( idx < 0 || idx >= 2 )
+	{
+		return false;
+	}
+	return ( profiles[idx] != NULL && profiles[idx]->active );
+}
+
+/*
+============
+idAASRouter::GetDynamicBlockCounts
+============
+*/
+void idAASRouter::GetDynamicBlockCounts( int idx, int& areas, int& edges ) const
+{
+	areas = 0;
+	edges = 0;
+	if( idx >= 0 && idx < 2 && profiles[idx] != NULL )
+	{
+		areas = profiles[idx]->numDynBlockedAreas;
+		edges = profiles[idx]->numDynBlockedEdges;
+	}
+}
+
+/*
+============
+idAASRouter::GetDetourStats
+============
+*/
+void idAASRouter::GetDetourStats( int idx, long long& found, long long& noRoute, long long& useStock ) const
+{
+	found = 0;
+	noRoute = 0;
+	useStock = 0;
+	if( idx >= 0 && idx < 2 && profiles[idx] != NULL )
+	{
+		found = profiles[idx]->numDetoursFound;
+		noRoute = profiles[idx]->numDetoursNoRoute;
+		useStock = profiles[idx]->numDetoursUseStock;
+	}
+}
+
+/*
+============
+idAASRouter::GetTableClears
+============
+*/
+long long idAASRouter::GetTableClears( int idx ) const
+{
+	if( idx >= 0 && idx < 2 && profiles[idx] != NULL && profiles[idx]->table )
+	{
+		return ( long long )profiles[idx]->table->clears;
+	}
+	return 0;
 }

@@ -785,6 +785,7 @@ public:
 	CLASS_PROTOTYPE( idFuncAASPortal );
 
 	idFuncAASPortal();
+	~idFuncAASPortal();
 
 	void				Spawn();
 
@@ -793,6 +794,7 @@ public:
 
 private:
 	bool				state;
+	bool				warnedNoAreas;
 
 	void				Event_Activate( idEntity* activator );
 };
@@ -811,6 +813,7 @@ public:
 	CLASS_PROTOTYPE( idFuncAASObstacle );
 
 	idFuncAASObstacle();
+	~idFuncAASObstacle();
 
 	void				Spawn();
 
@@ -819,6 +822,7 @@ public:
 
 private:
 	bool				state;
+	bool				warnedNoAreas;
 
 	void				Event_Activate( idEntity* activator );
 };

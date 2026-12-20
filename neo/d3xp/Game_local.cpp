@@ -317,6 +317,9 @@ void idGameLocal::Clear()
 	memset( hitClaimRefusals, 0, sizeof( hitClaimRefusals ) );	//puncho - P0-m8
 	camera = NULL;
 	aasList.Clear();
+	aasObstacleSlots.Clear();
+	aasObstacleFreeSlots.Clear();
+	aasObstacleCapWarned = false;
 	aasNames.Clear();
 	lastAIAlertEntity = NULL;
 	lastAIAlertTime = 0;
@@ -497,6 +500,9 @@ void idGameLocal::Shutdown()
 	PassProfileShutdown();	//puncho - P2b.0.3: g_passProfile 2's counter group
 
 	aasList.DeleteContents( true );
+	aasObstacleSlots.Clear();
+	aasObstacleFreeSlots.Clear();
+	aasObstacleCapWarned = false;
 	aasNames.Clear();
 
 	idAI::FreeObstacleAvoidanceNodes();
@@ -1363,6 +1369,10 @@ void idGameLocal::LoadMap( const char* mapName, int randseed )
 	playerConnectedAreas.i = -1;
 
 	common->LoadPhase( LOAD_AAS );
+	AAS_LatchObstacleFix();
+	aasObstacleSlots.Clear();
+	aasObstacleFreeSlots.Clear();
+	aasObstacleCapWarned = false;
 	// load navigation system for all the different monster sizes
 	for( int i = 0; i < aasNames.Num(); i++ )
 	{
@@ -2228,6 +2238,12 @@ void idGameLocal::MapClear( bool clearClients )
 
 	delete[] locationEntities;
 	locationEntities = NULL;
+
+	// WP-AD4 (Fable Minor 3): Remove per-AAS obstacles before clearing allocator so LocalMapRestart leaves no orphaned slots.
+	RemoveAllAASObstacles();
+	aasObstacleSlots.Clear();
+	aasObstacleFreeSlots.Clear();
+	aasObstacleCapWarned = false;
 }
 
 /*
@@ -2341,6 +2357,9 @@ void idGameLocal::MapShutdown()
 	}
 
 	MapClear( true );
+	aasObstacleSlots.Clear();
+	aasObstacleFreeSlots.Clear();
+	aasObstacleCapWarned = false;
 	//puncho start - R6: the switches are a map's. The next map reads its own (NetInterestLatch), and a save that is
 	// loaded next, which reads none, must not inherit this map's ordinal slots
 	netInterest.ordinals = false;

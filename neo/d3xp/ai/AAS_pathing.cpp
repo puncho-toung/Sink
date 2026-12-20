@@ -45,6 +45,7 @@ const float		maxFlyPathDistance			= 500.0f;
 
 //puncho start - Phase 2C P2.6 fix round A1 ( opus/A MINOR 1 )
 idCVar ai_edge0Walls( "ai_edge0Walls", "2", CVAR_GAME | CVAR_INTEGER, "a walk reachability without an edge ( P2.6's point and near-point reachabilities, edge 0 ) crosses at a corner that the wall edges round it close for the obstacle avoidance: 0 = they stay walls ( as before this switch ); 1 = a floor edge with an end within 1 unit ( and a step ) of such a reachability's start or end in the area is no wall ( ai_edge0WallProbe 1: only where floor lies beyond it, else it is cut back from the corner ); 2 = 1, and a flow field leads a body to that start before it steps across. Set before the first monster moves ( the wall cache keeps what it built )", 0, 2 );
+static idCVar ai_flowFieldOriginFree( "ai_flowFieldOriginFree", "1", CVAR_GAME | CVAR_BOOL, "WP-AD4 (M5): pass AreaCenter(areaNum) to RouteToGoalAreaId in FlowFieldExit" );
 
 /*
 ============
@@ -59,6 +60,7 @@ int idAASLocal::EdgeEndsAtEdge0Reach( int areaNum, const int edgeNum ) const
 {
 	const aasEdge_t& edge = file->GetEdge( abs( edgeNum ) );
 	const float step = file->GetSettings().maxStepHeight;
+	const bool obsFix = AAS_ObstacleFixActive();
 	int ends = 0;
 	if( file->HasFlatReach() )
 	{
@@ -74,7 +76,8 @@ int idAASLocal::EdgeEndsAtEdge0Reach( int areaNum, const int edgeNum ) const
 			const idVec3& v = file->GetVertex( edge.vertexNum[e] );
 			for( uint32 rid = rBegin; rid < rEnd && !( ends & ( 1 << e ) ); rid++ )
 			{
-				if( EffectiveReachTravelType( rid, reachHot[rid].travelType ) == TFL_WALK && reachCold[rid].edgeNum == 0 && ( reachCold[rid].start.ToVec2() - v.ToVec2() ).LengthSqr() <= 1.0f && idMath::Fabs( reachCold[rid].start.z - v.z ) <= step )
+				const int travelType = obsFix ? ( reachHot[rid].travelType & ~TFL_INVALID ) : EffectiveReachTravelType( rid, reachHot[rid].travelType );
+				if( travelType == TFL_WALK && reachCold[rid].edgeNum == 0 && ( reachCold[rid].start.ToVec2() - v.ToVec2() ).LengthSqr() <= 1.0f && idMath::Fabs( reachCold[rid].start.z - v.z ) <= step )
 				{
 					ends |= ( 1 << e );
 				}
@@ -82,7 +85,8 @@ int idAASLocal::EdgeEndsAtEdge0Reach( int areaNum, const int edgeNum ) const
 			for( uint32 rIdx = revBegin; rIdx < revEnd && !( ends & ( 1 << e ) ); rIdx++ )
 			{
 				const uint32 rid = revHot[rIdx].reachId;
-				if( EffectiveReachTravelType( rid, revHot[rIdx].travelType ) == TFL_WALK && reachCold[rid].edgeNum == 0 && ( reachCold[rid].end.ToVec2() - v.ToVec2() ).LengthSqr() <= 1.0f && idMath::Fabs( reachCold[rid].end.z - v.z ) <= step )
+				const int travelType = obsFix ? ( revHot[rIdx].travelType & ~TFL_INVALID ) : EffectiveReachTravelType( rid, revHot[rIdx].travelType );
+				if( travelType == TFL_WALK && reachCold[rid].edgeNum == 0 && ( reachCold[rid].end.ToVec2() - v.ToVec2() ).LengthSqr() <= 1.0f && idMath::Fabs( reachCold[rid].end.z - v.z ) <= step )
 				{
 					ends |= ( 1 << e );
 				}
@@ -96,14 +100,16 @@ int idAASLocal::EdgeEndsAtEdge0Reach( int areaNum, const int edgeNum ) const
 		const idVec3& v = file->GetVertex( edge.vertexNum[e] );
 		for( const idReachability* reach = area->legacyReach; reach && !( ends & ( 1 << e ) ); reach = reach->next )
 		{
-			if( reach->travelType == TFL_WALK && reach->edgeNum == 0 && ( reach->start.ToVec2() - v.ToVec2() ).LengthSqr() <= 1.0f && idMath::Fabs( reach->start.z - v.z ) <= step )
+			const int travelType = obsFix ? ( reach->travelType & ~TFL_INVALID ) : reach->travelType;
+			if( travelType == TFL_WALK && reach->edgeNum == 0 && ( reach->start.ToVec2() - v.ToVec2() ).LengthSqr() <= 1.0f && idMath::Fabs( reach->start.z - v.z ) <= step )
 			{
 				ends |= ( 1 << e );
 			}
 		}
 		for( const idReachability* reach = area->legacyRevReach; reach && !( ends & ( 1 << e ) ); reach = reach->rev_next )
 		{
-			if( reach->travelType == TFL_WALK && reach->edgeNum == 0 && ( reach->end.ToVec2() - v.ToVec2() ).LengthSqr() <= 1.0f && idMath::Fabs( reach->end.z - v.z ) <= step )
+			const int travelType = obsFix ? ( reach->travelType & ~TFL_INVALID ) : reach->travelType;
+			if( travelType == TFL_WALK && reach->edgeNum == 0 && ( reach->end.ToVec2() - v.ToVec2() ).LengthSqr() <= 1.0f && idMath::Fabs( reach->end.z - v.z ) <= step )
 			{
 				ends |= ( 1 << e );
 			}
@@ -134,6 +140,7 @@ idAASLocal::EdgeSharedWithWalkArea
 */
 bool idAASLocal::EdgeSharedWithWalkArea( int areaNum, const int absEdgeNum, const int travelFlags ) const
 {
+	const bool obsFix = AAS_ObstacleFixActive();
 	if( file->HasFlatReach() )
 	{
 		const aasReachHot_t* const reachHot = file->GetReachHotPtr();
@@ -141,7 +148,8 @@ bool idAASLocal::EdgeSharedWithWalkArea( int areaNum, const int absEdgeNum, cons
 		const uint32 rEnd = file->GetAreaReachEnd( areaNum );
 		for( uint32 rid = rBegin; rid < rEnd; rid++ )
 		{
-			if( !( EffectiveReachTravelType( rid, reachHot[rid].travelType ) & travelFlags & TFL_WALK ) )
+			const int travelType = obsFix ? ( reachHot[rid].travelType & ~TFL_INVALID ) : EffectiveReachTravelType( rid, reachHot[rid].travelType );
+			if( !( travelType & travelFlags & TFL_WALK ) )
 			{
 				continue;
 			}
@@ -167,7 +175,8 @@ bool idAASLocal::EdgeSharedWithWalkArea( int areaNum, const int absEdgeNum, cons
 	const aasArea_t* area = &file->GetArea( areaNum );
 	for( const idReachability* reach = area->legacyReach; reach; reach = reach->next )
 	{
-		if( !( reach->travelType & travelFlags & TFL_WALK ) )
+		const int travelType = obsFix ? ( reach->travelType & ~TFL_INVALID ) : reach->travelType;
+		if( !( travelType & travelFlags & TFL_WALK ) )
 		{
 			continue;
 		}
@@ -1138,6 +1147,7 @@ int idAASLocal::GetWallEdges( int areaNum, const idBounds& bounds, int travelFla
 				}
 
 				// test if the edge is used by a reachability
+				const bool obsFix = AAS_ObstacleFixActive();
 				bool usedByReach = false;
 				if( file->HasFlatReach() )
 				{
@@ -1147,7 +1157,8 @@ int idAASLocal::GetWallEdges( int areaNum, const idBounds& bounds, int travelFla
 					const uint32 rEnd = file->GetAreaReachEnd( curArea );
 					for( uint32 rid = rBegin; rid < rEnd; rid++ )
 					{
-						if( EffectiveReachTravelType( rid, reachHot[rid].travelType ) & travelFlags )
+						const int travelType = obsFix ? ( reachHot[rid].travelType & ~TFL_INVALID ) : EffectiveReachTravelType( rid, reachHot[rid].travelType );
+						if( travelType & travelFlags )
 						{
 							if( reachCold[rid].edgeNum == absEdge1Num )
 							{
@@ -1161,7 +1172,8 @@ int idAASLocal::GetWallEdges( int areaNum, const idBounds& bounds, int travelFla
 				{
 					for( const idReachability* reach = area->legacyReach; reach; reach = reach->next )
 					{
-						if( reach->travelType & travelFlags )
+						const int travelType = obsFix ? ( reach->travelType & ~TFL_INVALID ) : reach->travelType;
+						if( travelType & travelFlags )
 						{
 							if( reach->edgeNum == absEdge1Num )
 							{
@@ -1235,6 +1247,7 @@ int idAASLocal::GetWallEdges( int areaNum, const idBounds& bounds, int travelFla
 		}
 
 		// add new areas to the queue
+		const bool obsFix = AAS_ObstacleFixActive();
 		if( file->HasFlatReach() )
 		{
 			const aasReachHot_t* const reachHot = file->GetReachHotPtr();
@@ -1242,7 +1255,8 @@ int idAASLocal::GetWallEdges( int areaNum, const idBounds& bounds, int travelFla
 			const uint32 rEnd = file->GetAreaReachEnd( curArea );
 			for( uint32 rid = rBegin; rid < rEnd; rid++ )
 			{
-				if( EffectiveReachTravelType( rid, reachHot[rid].travelType ) & travelFlags )
+				const int travelType = obsFix ? ( reachHot[rid].travelType & ~TFL_INVALID ) : EffectiveReachTravelType( rid, reachHot[rid].travelType );
+				if( travelType & travelFlags )
 				{
 					const int toArea = reachHot[rid].toAreaNum;
 					// if the area the reachability leads to hasn't been visited yet and the area bounds touch the search bounds
@@ -1258,7 +1272,8 @@ int idAASLocal::GetWallEdges( int areaNum, const idBounds& bounds, int travelFla
 		{
 			for( const idReachability* reach = area->legacyReach; reach; reach = reach->next )
 			{
-				if( reach->travelType & travelFlags )
+				const int travelType = obsFix ? ( reach->travelType & ~TFL_INVALID ) : reach->travelType;
+				if( travelType & travelFlags )
 				{
 					// if the area the reachability leads to hasn't been visited yet and the area bounds touch the search bounds
 					if( !areasVisited[reach->toAreaNum] && bounds.IntersectsBounds( file->GetArea( reach->toAreaNum ).bounds ) )
@@ -1341,6 +1356,7 @@ void idAASLocal::FlushWallCache()
 	{
 		return;
 	}
+	wallFlushCount++;
 	memset( areaWalls, 0, file->GetNumAreas() * sizeof( aasAreaWalls_t ) );
 	wallQuads.SetNum( 0 );
 }
@@ -1429,6 +1445,7 @@ void idAASLocal::BuildAreaWalls( int areaNum, int travelFlags ) const
 			}
 
 			// test if the edge is used by a reachability
+			const bool obsFix = AAS_ObstacleFixActive();
 			bool usedByReach = false;
 			if( file->HasFlatReach() )
 			{
@@ -1438,7 +1455,8 @@ void idAASLocal::BuildAreaWalls( int areaNum, int travelFlags ) const
 				const uint32 rEnd = file->GetAreaReachEnd( areaNum );
 				for( uint32 rid = rBegin; rid < rEnd; rid++ )
 				{
-					if( EffectiveReachTravelType( rid, reachHot[rid].travelType ) & travelFlags )
+					const int travelType = obsFix ? ( reachHot[rid].travelType & ~TFL_INVALID ) : EffectiveReachTravelType( rid, reachHot[rid].travelType );
+					if( travelType & travelFlags )
 					{
 						if( reachCold[rid].edgeNum == absEdge1Num )
 						{
@@ -1452,7 +1470,8 @@ void idAASLocal::BuildAreaWalls( int areaNum, int travelFlags ) const
 			{
 				for( const idReachability* reach = area->legacyReach; reach; reach = reach->next )
 				{
-					if( reach->travelType & travelFlags )
+					const int travelType = obsFix ? ( reach->travelType & ~TFL_INVALID ) : reach->travelType;
+					if( travelType & travelFlags )
 					{
 						if( reach->edgeNum == absEdge1Num )
 						{
@@ -1695,6 +1714,7 @@ int idAASLocal::GetWallQuads( int areaNum, const idBounds& bounds, int travelFla
 		}
 
 		// add new areas to the queue
+		const bool obsFix = AAS_ObstacleFixActive();
 		if( file->HasFlatReach() )
 		{
 			const aasReachHot_t* const reachHot = file->GetReachHotPtr();
@@ -1702,7 +1722,8 @@ int idAASLocal::GetWallQuads( int areaNum, const idBounds& bounds, int travelFla
 			const uint32 rEnd = file->GetAreaReachEnd( curArea );
 			for( uint32 rid = rBegin; rid < rEnd; rid++ )
 			{
-				if( EffectiveReachTravelType( rid, reachHot[rid].travelType ) & travelFlags )
+				const int travelType = obsFix ? ( reachHot[rid].travelType & ~TFL_INVALID ) : EffectiveReachTravelType( rid, reachHot[rid].travelType );
+				if( travelType & travelFlags )
 				{
 					const int toArea = reachHot[rid].toAreaNum;
 					// if the area the reachability leads to hasn't been visited yet and the area bounds touch the search bounds
@@ -1719,7 +1740,8 @@ int idAASLocal::GetWallQuads( int areaNum, const idBounds& bounds, int travelFla
 			const aasArea_t* area = &file->GetArea( curArea );
 			for( const idReachability* reach = area->legacyReach; reach; reach = reach->next )
 			{
-				if( reach->travelType & travelFlags )
+				const int travelType = obsFix ? ( reach->travelType & ~TFL_INVALID ) : reach->travelType;
+				if( travelType & travelFlags )
 				{
 					// if the area the reachability leads to hasn't been visited yet and the area bounds touch the search bounds
 					if( !areasVisited[reach->toAreaNum] && bounds.IntersectsBounds( file->GetArea( reach->toAreaNum ).bounds ) )
@@ -1793,6 +1815,9 @@ void idAASLocal::FlushFlowFields() const
 		flowFields[i].goalAreaNum = 0;
 		flowFields[i].travelFlags = 0;
 		flowFields[i].lastUse = 0;
+		flowFields[i].portalRev = 0;
+		flowFields[i].goalClusterRev = 0;
+		flowFields[i].routerRev = 0;
 	}
 }
 
@@ -1844,32 +1869,66 @@ bool idAASLocal::FlowFieldExit( int areaNum, const idVec3& origin, float radius,
 			oldest = i;
 		}
 	}
+	const bool obsFix = AAS_ObstacleFixActive();
 	if( field == NULL )
 	{
 		field = &flowFields[oldest];
-		field->goalAreaNum = goalAreaNum;
-		field->travelFlags = travelFlags;
-		// a new stamp unbuilds every cell without touching one (audit M4); the memset is at the wrap, once per INT_MAX takeovers
-		if( field->stamp == INT_MAX )
+		if( obsFix )
 		{
-			memset( field->cells, 0, file->GetNumAreas() * sizeof( aasFlowCell_t ) );
-			field->stamp = 0;
+			// Carbon M3: AdvanceGlobalEpoch() may wrap and zero all flowFields[] slots,
+			// so assign goalAreaNum/travelFlags/revs strictly AFTER AdvanceGlobalEpoch().
+			const uint32 newStamp = AdvanceGlobalEpoch();
+			field->goalAreaNum = goalAreaNum;
+			field->travelFlags = travelFlags;
+			field->stamp = newStamp;
+			field->portalRev = portalRev;
+			field->goalClusterRev = GoalClusterRev( goalAreaNum );
+			field->routerRev = routerRev;
 		}
-		field->stamp++;
+		else
+		{
+			field->goalAreaNum = goalAreaNum;
+			field->travelFlags = travelFlags;
+			// a new stamp unbuilds every cell without touching one (audit M4); the memset is at the wrap, once per UINT_MAX takeovers
+			if( field->stamp == UINT_MAX )
+			{
+				memset( field->cells, 0, file->GetNumAreas() * sizeof( aasFlowCell_t ) );
+				field->stamp = 0;
+			}
+			field->stamp++;
+		}
 		gameLocal.aiStats.flowFieldsOpened++;
+	}
+	else if( obsFix )
+	{
+		const uint32 curGoalRev = GoalClusterRev( goalAreaNum );
+		if( field->portalRev != portalRev || field->goalClusterRev != curGoalRev || field->routerRev != routerRev )
+		{
+			const uint32 newStamp = AdvanceGlobalEpoch();
+			field->goalAreaNum = goalAreaNum;
+			field->travelFlags = travelFlags;
+			field->stamp = newStamp;
+			field->portalRev = portalRev;
+			field->goalClusterRev = GoalClusterRev( goalAreaNum );
+			field->routerRev = routerRev;
+		}
 	}
 	field->lastUse = flowUseCount;
 
 	aasFlowCell_t& cell = field->cells[areaNum];
-	if( cell.stamp != field->stamp )
+	const bool cellValid = obsFix
+		? ( cell.stamp >= field->stamp && cell.stamp >= GoalClusterRev( areaNum ) )
+		: ( cell.stamp == field->stamp );
+	if( !cellValid )
 	{
 		int travelTime;
 		uint32 reachId = AAS_REACH_NONE;
 		aasReachInfo_t reachInfo;
 
-		cell.stamp = field->stamp;
+		cell.stamp = obsFix ? globalEpoch : field->stamp;
 		cell.toAreaNum = -1;
-		if( RouteToGoalAreaId( areaNum, origin, goalAreaNum, travelFlags, travelTime, reachId ) && reachId != AAS_REACH_NONE && GetReachabilityInfo( reachId, reachInfo ) && reachInfo.travelType == TFL_WALK )
+		const idVec3& routeOrigin = ai_flowFieldOriginFree.GetBool() ? file->GetArea( areaNum ).center : origin;
+		if( RouteToGoalAreaId( areaNum, routeOrigin, goalAreaNum, travelFlags, travelTime, reachId ) && reachId != AAS_REACH_NONE && GetReachabilityInfo( reachId, reachInfo ) && reachInfo.travelType == TFL_WALK )
 		{
 			if( reachInfo.edgeNum != 0 )
 			{

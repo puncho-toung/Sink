@@ -25,44 +25,90 @@
 #include "rt_gate.h"
 namespace nl {
 struct GoalTable {
-  struct Cell { U edge = NONE; U time = 0; U stamp = 0; };   // edge: the reach to take, NONE = no route; time: reach times from here to the goal; valid while stamp is its slot's
+  enum class AskResult : uint8_t { NoRoute = 0, Found = 1, UseStock = 2 };
+  struct DynOverlay {
+    const uint8_t* blockedArea = nullptr;
+    const uint8_t* blockedEdge = nullptr;
+    AskResult (*detour)(void* ctx, U area, U goal, std::vector<U>& outReaches) = nullptr;
+    void* ctx = nullptr;
+  };
+  struct Cell { U edge = NONE; U time = 0; U stamp = 0; };   // edge: the reach to take, NONE = no route, EDGE_USE_STOCK = stock fallback; time: reach times from here to the goal; valid while stamp is its slot's
   struct Slot { U goal = NONE; U stamp = 1; W used = 0; std::vector<Cell> cells; };
   const Runtime& rt; const NeckGate& gate;
   std::vector<Slot> slots; std::vector<U> slotOf;            // slotOf: per goal area its slot, or NONE
-  std::vector<U> reaches, buf, mark; U markStamp = 0; W clock = 0;
+  std::vector<U> reaches, buf, mark, detourReaches; U markStamp = 0; W clock = 0;
   W asks = 0, misses = 0, evictions = 0, clears = 0;         // counted for the caller's statistics
   GoalTable(const Runtime& rt_, const NeckGate& gate_, U goalsKept) : rt(rt_), gate(gate_) {
     const U N = rt.f.g.n; Need(goalsKept >= 1 && goalsKept <= 65536, "goal table: the number of goals kept");
+    Need(rt.f.g.edges.size() < size_t(EDGE_USE_STOCK), "goal table: edge count reaches EDGE_USE_STOCK");
     slots.resize(goalsKept); for (auto& s : slots) s.cells.resize(N); slotOf.assign(N, NONE); mark.assign(N, 0);
     reaches.resize(4 * size_t(rt.n) + 16); buf.resize(std::max<U>(rt.maxBack, 1)); }
-  size_t Bytes() const { return slots.size() * (size_t(rt.f.g.n) * sizeof(Cell)) + slotOf.size() * sizeof(U) + mark.size() * sizeof(U) + reaches.size() * sizeof(U) + buf.size() * sizeof(U); }
-  // A door changed (or anything else that may change an answer): every entry is void.
+  size_t Bytes() const { return slots.size() * (size_t(rt.f.g.n) * sizeof(Cell)) + slotOf.size() * sizeof(U) + mark.size() * sizeof(U) + reaches.size() * sizeof(U) + buf.size() * sizeof(U) + detourReaches.capacity() * sizeof(U); }
+  // A door or dynamic block changed (or anything else that may change an answer): every entry is void.
   void Clear() { ++clears; for (auto& s : slots) Void(s); }
-  // One ask. False: no route. True: `first` is the reach to take from `area`, `time` the time of the walk the table
-  // fixes from the area's centre (Origin of that reach + the reach times to the goal + 1, as the lists give it).
-  bool Ask(U area, U goal, U& first, W& time, Meter& m) {
+  // Three-state ask with optional Consult-10 blocking-only overlay.
+  AskResult Ask3(U area, U goal, U& first, W& time, Meter& m, const DynOverlay* ov = nullptr) {
     ++asks; m.Tick(3 + 3); U si = slotOf[goal];
     if (si == NONE) { si = 0; for (U i = 1; i < slots.size(); ++i) { m.Tick(2); if (slots[i].used < slots[si].used) si = i; }   // the least recently asked goal goes
       Slot& t = slots[si]; if (t.goal != NONE) { slotOf[t.goal] = NONE; ++evictions; } Void(t); t.goal = goal; slotOf[goal] = si; m.Tick(6); }
     Slot& s = slots[si]; s.used = ++clock; Cell& c = s.cells[area];
-    if (c.stamp != s.stamp) { ++misses; Fill(s, area, goal, m); }
-    if (c.edge == NONE) return false;
-    m.Tick(3); first = c.edge; time = W(rt.origin[c.edge]) + c.time + 1; return true; }
+    if (c.stamp != s.stamp) { ++misses; Fill(s, area, goal, m, ov); }
+    if (c.edge == NONE) return AskResult::NoRoute;
+    if (c.edge == EDGE_USE_STOCK) return AskResult::UseStock;
+    m.Tick(3); first = c.edge; time = W(rt.origin[c.edge]) + c.time + 1; return AskResult::Found; }
+  // One ask. False: no route. True: `first` is the reach to take from `area`, `time` the time of the walk the table
+  // fixes from the area's centre (Origin of that reach + the reach times to the goal + 1, as the lists give it).
+  bool Ask(U area, U goal, U& first, W& time, Meter& m) {
+    return Ask3(area, goal, first, time, m, nullptr) == AskResult::Found; }
 private:
   void Void(Slot& s) { if (++s.stamp == 0) { for (auto& c : s.cells) c.stamp = 0; s.stamp = 1; } }
-  void Fill(Slot& s, U area, U goal, Meter& m) {
-    Cell& c = s.cells[area]; const U sIx = rt.index[area], gIx = rt.index[goal]; Route r; bool found = false;
+  void Fill(Slot& s, U area, U goal, Meter& m, const DynOverlay* ov) {
+    Cell& c = s.cells[area];
+    if (ov != nullptr && ov->blockedArea != nullptr && (ov->blockedArea[area] || ov->blockedArea[goal])) {
+      c.edge = NONE; c.time = 0; c.stamp = s.stamp; m.Tick(3); return; }
+    const U sIx = rt.index[area], gIx = rt.index[goal]; Route r; bool found = false;
     if (sIx != NONE && gIx != NONE && gate.Open(area, goal, m)) { r = rt.Ask(sIx, gIx, m); found = r.found; }
     if (!found) { c.edge = NONE; c.time = 0; c.stamp = s.stamp; m.Tick(3); return; }
     U at = sIx; const U count = rt.Write(r, gIx, U(reaches.size()), reaches.data(), buf, at, m);
     Need(count > 0 && at == gIx, "goal table: a route does not write out whole");
-    if (++markStamp == 0) { std::fill(mark.begin(), mark.end(), 0); markStamp = 1; }
     const auto& edges = rt.f.g.edges;
-    for (U i = count; i-- > 0;) { const U e = reaches[i]; const auto& edge = edges[e]; m.Tick(4);
+    const U* routePtr = reaches.data();
+    U routeCount = count;
+    if (ov != nullptr) {
+      bool blocked = false;
+      for (U i = 0; i < count; ++i) {
+        const U e = reaches[i];
+        const auto& edge = edges[e];
+        if ((ov->blockedEdge != nullptr && ov->blockedEdge[e]) ||
+            (ov->blockedArea != nullptr && (ov->blockedArea[edge.from] || ov->blockedArea[edge.to]))) {
+          blocked = true;
+          break;
+        }
+      }
+      if (blocked) {
+        detourReaches.clear();
+        const AskResult dr = (ov->detour != nullptr) ? ov->detour(ov->ctx, area, goal, detourReaches) : AskResult::UseStock;
+        if (dr == AskResult::NoRoute) { c.edge = NONE; c.time = 0; c.stamp = s.stamp; m.Tick(3); return; }
+        if (dr == AskResult::UseStock) { c.edge = EDGE_USE_STOCK; c.time = 0; c.stamp = s.stamp; m.Tick(3); return; }
+        Need(!detourReaches.empty(), "goal table: detour returned empty route");
+        routePtr = detourReaches.data();
+        routeCount = U(detourReaches.size());
+      }
+    }
+    if (++markStamp == 0) { std::fill(mark.begin(), mark.end(), 0); markStamp = 1; }
+    for (U i = routeCount; i-- > 0;) { const U e = routePtr[i]; const auto& edge = edges[e]; m.Tick(4);
       if (mark[edge.from] == markStamp) continue;                // the route passes this area again later: that pass counted
       mark[edge.from] = markStamp; Cell& x = s.cells[edge.from];
       if (x.stamp == s.stamp) continue;                          // an entry that exists is never changed
-      U after = 0; if (edge.to != goal) { const Cell& n = s.cells[edge.to]; Need(n.stamp == s.stamp && n.edge != NONE, "goal table: the next area of a route has no entry"); after = n.time; }
+      U after = 0;
+      if (edge.to != goal) {
+        const Cell& n = s.cells[edge.to];
+        if (n.stamp == s.stamp && n.edge == EDGE_USE_STOCK) {
+          x.edge = EDGE_USE_STOCK; x.time = 0; x.stamp = s.stamp; continue;
+        }
+        Need(n.stamp == s.stamp && n.edge != NONE, "goal table: the next area of a route has no entry");
+        after = n.time;
+      }
       x.edge = e; x.time = edge.w + after; x.stamp = s.stamp; }
     Need(c.stamp == s.stamp && c.edge != NONE, "goal table: the asked area got no entry"); }
 };

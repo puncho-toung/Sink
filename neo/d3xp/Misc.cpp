@@ -3576,6 +3576,20 @@ idFuncAASPortal::idFuncAASPortal
 idFuncAASPortal::idFuncAASPortal()
 {
 	state = false;
+	warnedNoAreas = false;
+}
+
+/*
+===============
+idFuncAASPortal::~idFuncAASPortal
+===============
+*/
+idFuncAASPortal::~idFuncAASPortal()
+{
+	if( AAS_ObstacleFixActive() )
+	{
+		gameLocal.ReleaseAASAreaState( this );
+	}
 }
 
 /*
@@ -3596,7 +3610,18 @@ idFuncAASPortal::Restore
 void idFuncAASPortal::Restore( idRestoreGame* savefile )
 {
 	savefile->ReadBool( state );
-	gameLocal.SetAASAreaState( GetPhysics()->GetAbsBounds(), AREACONTENTS_CLUSTERPORTAL, state );
+	if( AAS_ObstacleFixActive() )
+	{
+		if( !gameLocal.SetAASAreaStateOwned( this, AAS_OWNER_AAS_PORTAL, GetPhysics()->GetAbsBounds(), AREACONTENTS_CLUSTERPORTAL, state ) && !warnedNoAreas )
+		{
+			warnedNoAreas = true;
+			gameLocal.DWarning( "%s '%s' at (%s) matched 0 AAS areas", GetClassname(), GetName(), GetPhysics()->GetOrigin().ToString() );
+		}
+	}
+	else
+	{
+		gameLocal.SetAASAreaState( GetPhysics()->GetAbsBounds(), AREACONTENTS_CLUSTERPORTAL, state );
+	}
 }
 
 /*
@@ -3607,7 +3632,18 @@ idFuncAASPortal::Spawn
 void idFuncAASPortal::Spawn()
 {
 	state = spawnArgs.GetBool( "start_on" );
-	gameLocal.SetAASAreaState( GetPhysics()->GetAbsBounds(), AREACONTENTS_CLUSTERPORTAL, state );
+	if( AAS_ObstacleFixActive() )
+	{
+		if( !gameLocal.SetAASAreaStateOwned( this, AAS_OWNER_AAS_PORTAL, GetPhysics()->GetAbsBounds(), AREACONTENTS_CLUSTERPORTAL, state ) && !warnedNoAreas )
+		{
+			warnedNoAreas = true;
+			gameLocal.DWarning( "%s '%s' at (%s) matched 0 AAS areas", GetClassname(), GetName(), GetPhysics()->GetOrigin().ToString() );
+		}
+	}
+	else
+	{
+		gameLocal.SetAASAreaState( GetPhysics()->GetAbsBounds(), AREACONTENTS_CLUSTERPORTAL, state );
+	}
 }
 
 /*
@@ -3618,7 +3654,18 @@ idFuncAASPortal::Event_Activate
 void idFuncAASPortal::Event_Activate( idEntity* activator )
 {
 	state ^= 1;
-	gameLocal.SetAASAreaState( GetPhysics()->GetAbsBounds(), AREACONTENTS_CLUSTERPORTAL, state );
+	if( AAS_ObstacleFixActive() )
+	{
+		if( !gameLocal.SetAASAreaStateOwned( this, AAS_OWNER_AAS_PORTAL, GetPhysics()->GetAbsBounds(), AREACONTENTS_CLUSTERPORTAL, state ) && !warnedNoAreas )
+		{
+			warnedNoAreas = true;
+			gameLocal.DWarning( "%s '%s' at (%s) matched 0 AAS areas", GetClassname(), GetName(), GetPhysics()->GetOrigin().ToString() );
+		}
+	}
+	else
+	{
+		gameLocal.SetAASAreaState( GetPhysics()->GetAbsBounds(), AREACONTENTS_CLUSTERPORTAL, state );
+	}
 }
 
 /*
@@ -3641,6 +3688,20 @@ idFuncAASObstacle::idFuncAASObstacle
 idFuncAASObstacle::idFuncAASObstacle()
 {
 	state = false;
+	warnedNoAreas = false;
+}
+
+/*
+===============
+idFuncAASObstacle::~idFuncAASObstacle
+===============
+*/
+idFuncAASObstacle::~idFuncAASObstacle()
+{
+	if( AAS_ObstacleFixActive() )
+	{
+		gameLocal.ReleaseAASAreaState( this );
+	}
 }
 
 /*
@@ -3661,7 +3722,18 @@ idFuncAASObstacle::Restore
 void idFuncAASObstacle::Restore( idRestoreGame* savefile )
 {
 	savefile->ReadBool( state );
-	gameLocal.SetAASAreaState( GetPhysics()->GetAbsBounds(), AREACONTENTS_OBSTACLE, state );
+	if( AAS_ObstacleFixActive() )
+	{
+		if( !gameLocal.SetAASAreaStateOwned( this, AAS_OWNER_AAS_OBSTACLE, GetPhysics()->GetAbsBounds(), AREACONTENTS_OBSTACLE, state ) && !warnedNoAreas )
+		{
+			warnedNoAreas = true;
+			gameLocal.DWarning( "%s '%s' at (%s) matched 0 AAS areas", GetClassname(), GetName(), GetPhysics()->GetOrigin().ToString() );
+		}
+	}
+	else
+	{
+		gameLocal.SetAASAreaState( GetPhysics()->GetAbsBounds(), AREACONTENTS_OBSTACLE, state );
+	}
 }
 
 /*
@@ -3672,7 +3744,18 @@ idFuncAASObstacle::Spawn
 void idFuncAASObstacle::Spawn()
 {
 	state = spawnArgs.GetBool( "start_on" );
-	gameLocal.SetAASAreaState( GetPhysics()->GetAbsBounds(), AREACONTENTS_OBSTACLE, state );
+	if( AAS_ObstacleFixActive() )
+	{
+		if( !gameLocal.SetAASAreaStateOwned( this, AAS_OWNER_AAS_OBSTACLE, GetPhysics()->GetAbsBounds(), AREACONTENTS_OBSTACLE, state ) && !warnedNoAreas )
+		{
+			warnedNoAreas = true;
+			gameLocal.DWarning( "%s '%s' at (%s) matched 0 AAS areas", GetClassname(), GetName(), GetPhysics()->GetOrigin().ToString() );
+		}
+	}
+	else
+	{
+		gameLocal.SetAASAreaState( GetPhysics()->GetAbsBounds(), AREACONTENTS_OBSTACLE, state );
+	}
 }
 
 /*
@@ -3683,7 +3766,18 @@ idFuncAASObstacle::Event_Activate
 void idFuncAASObstacle::Event_Activate( idEntity* activator )
 {
 	state ^= 1;
-	gameLocal.SetAASAreaState( GetPhysics()->GetAbsBounds(), AREACONTENTS_OBSTACLE, state );
+	if( AAS_ObstacleFixActive() )
+	{
+		if( !gameLocal.SetAASAreaStateOwned( this, AAS_OWNER_AAS_OBSTACLE, GetPhysics()->GetAbsBounds(), AREACONTENTS_OBSTACLE, state ) && !warnedNoAreas )
+		{
+			warnedNoAreas = true;
+			gameLocal.DWarning( "%s '%s' at (%s) matched 0 AAS areas", GetClassname(), GetName(), GetPhysics()->GetOrigin().ToString() );
+		}
+	}
+	else
+	{
+		gameLocal.SetAASAreaState( GetPhysics()->GetAbsBounds(), AREACONTENTS_OBSTACLE, state );
+	}
 }
 
 

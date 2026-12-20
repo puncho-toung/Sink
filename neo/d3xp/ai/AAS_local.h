@@ -54,6 +54,8 @@ private:
 	idRoutingCache* 			time_next;				// next in time based list
 	idRoutingCache* 			time_prev;				// previous in time based list
 	unsigned short				startTravelTime;		// travel time to start with
+	uint32						portalRev;				// WP-AD4: portalRev snapshot when portal cache was built
+	uint32						goalClusterRev;			// WP-AD4: GoalClusterRev(areaNum) snapshot when portal cache was built
 	unsigned short* 			reachabilities;			// reachabilities used for routing	//puncho - R2 widening: was unsigned char; one idReachability::number per area
 	unsigned short* 			travelTimes;			// travel time for every area
 };
@@ -109,7 +111,7 @@ typedef struct aasFlowCell_s
 	idVec3						edge[2];				// the floor edge the walk reachability out of the area crosses (both its end point when it names none)
 	idVec3						cross;					// unit direction from the reachability's start to its end: into the next area
 	int							toAreaNum;				// the area it leads to; -1 = no walk route from here
-	int							stamp;					// the field's stamp when the cell was filled: unbuilt while they differ (audit M4)
+	uint32						stamp;					// WP-AD4: monotonic globalEpoch stamp when cell was filled
 } aasFlowCell_t;
 
 typedef struct aasFlowField_s
@@ -117,9 +119,28 @@ typedef struct aasFlowField_s
 	int							goalAreaNum;			// 0 = free slot
 	int							travelFlags;
 	int							lastUse;				// flowUseCount at the last read, the LRU key: the AAS's own count, never game time (audit M5)
-	int							stamp;					// bumped on every takeover of the slot: no cell is touched until it is asked for
+	uint32						stamp;					// WP-AD4: bumped via AdvanceGlobalEpoch on takeover/invalidation
+	uint32						portalRev;				// WP-AD4: portalRev snapshot when field was validated
+	uint32						goalClusterRev;			// WP-AD4: GoalClusterRev(goalAreaNum) snapshot when field was validated
+	uint32						routerRev;				// WP-AD4 (Fable M1): router GoalTable generation when field was validated
 	aasFlowCell_t* 				cells;					// numAreas of them, a slice of flowCells (SetupFlowFields)
 } aasFlowField_t;
+
+struct aasObstacleSlot_t
+{
+	aasObstacleSlot_t() : active( false ), gen( 0 ) {}
+	bool						active;
+	uint16						gen;
+	idBounds					bounds;
+	idList<int, TAG_AAS>		areas;
+	idList<uint32, TAG_AAS>		blockedReachIds;
+};
+
+struct aasAreaBlocker_t
+{
+	aasOwnerKey_t				owner;
+	idList<int, TAG_AAS>		areas;					// sorted, deduplicated
+};
 
 const int MAX_AAS_FLOW_FIELDS = 16;
 const int MAX_AAS_ROUTING_FLAG_SETS = 4;	//puncho - Phase 2C AAS router (E-AR-1): the travel flag sets the routing cache budget counts
@@ -156,9 +177,18 @@ public:
 	virtual void				GetEdgeVertexNumbers( int edgeNum, int verts[2] ) const;
 	virtual void				GetEdge( int edgeNum, idVec3& start, idVec3& end ) const;
 	virtual bool				SetAreaState( const idBounds& bounds, const int areaContents, bool disabled );
+	virtual bool				SetAreaStateOwned( const aasOwnerKey_t& owner, const idBounds& bounds, const int areaContents, bool disabled );
+	virtual void				ReleaseAreaStateOwner( const aasOwnerKey_t& owner );
+	virtual void				ReleaseAllAreaStateForEntity( int entityNumber, int spawnId );
+	virtual void				BeginAreaStateBatch();
+	virtual void				EndAreaStateBatch();
 	virtual aasHandle_t			AddObstacle( const idBounds& bounds );
 	virtual void				RemoveObstacle( const aasHandle_t handle );
 	virtual void				RemoveAllObstacles();
+	virtual bool				AddObstacleAtSlot( uint16 slot, uint16 gen, const idBounds& bounds );
+	virtual void				RemoveObstacleAtSlot( uint16 slot, uint16 gen );
+	virtual uint32				GetAreaStateRev() const;
+	virtual uint32				GetPortalGraphRev() const;
 	virtual int					TravelTimeToGoalArea( int areaNum, const idVec3& origin, int goalAreaNum, int travelFlags ) const;
 	virtual bool				RouteToGoalAreaId( int areaNum, const idVec3 origin, int goalAreaNum, int travelFlags, int& travelTime, uint32& reachId ) const;
 	virtual bool				GetReachabilityInfo( uint32 reachId, aasReachInfo_t& out ) const;
@@ -176,6 +206,7 @@ public:
 	void						VisCommand( const idCmdArgs& args );
 	void						RunObstacleProbe( int areaOverride, float boxHalf ) const;	// WP-AD0 (R2-A12)
 	void						RunFlatVerifyTest();		// WP-AD3: automated Gate AAS-A flat vs legacy verifier
+	void						RunObstacleGateTest( const idCmdArgs& args );	// WP-AD4: automated Gates A1..A4 & om64k_bench
 #endif
 	//puncho end
 
@@ -203,17 +234,60 @@ private:	// routing data
 	bool						areaTravelTimeSaturate;	// WP-AD3: latched from aas_saturateTravelTime at CalculateAreaTravelTimes
 	mutable idList<uint32, TAG_AAS>	areaTravelTimeBase;	// per-area base offset into areaTravelTimes[] (AAS_REACH_NONE if unreachable)
 	mutable idList<byte, TAG_AAS>	areaTravelTimesFilled;	// per-area lazy fill flag (1 = filled)
-	// WP-AD3: Pre-AD4 immutable obstacle state (lazily allocated on first SetObstacleState; ZERO writes to idAASFile)
-	idList<byte, TAG_AAS>		reachDisableCount;
-	idList<byte, TAG_AAS>		reachRuntimeInvalid;
+	// WP-AD4: Dynamic reach-blocking overlay (ZERO writes to flat idAASFile)
+	idList<uint16, TAG_AAS>		reachDisableCount;
+	idList<uint64, TAG_AAS>		disabledReachBits;
+	int							activeBlockedReaches;
 	// WP-AD3: Legacy-mode (aas_flatReach 0) lookup tables (populated ONLY when !file->HasFlatReach())
 	idList<uint32, TAG_AAS>		legacyAreaReachOffset;
-	idList<const idReachability*, TAG_AAS> legacyReachById;
+	idList<idReachability*, TAG_AAS> legacyReachById;
 
+	ID_INLINE bool				IsReachDynDisabled( uint32 reachId ) const
+	{
+		return disabledReachBits.Num() != 0 && ( ( disabledReachBits[( int )( reachId >> 6 )] >> ( reachId & 63u ) ) & 1ull ) != 0;
+	}
 	ID_INLINE int				EffectiveReachTravelType( uint32 reachId, int baseTravelType ) const
 	{
-		return ( reachRuntimeInvalid.Num() != 0 && reachRuntimeInvalid[( int )reachId] ) ? ( baseTravelType | TFL_INVALID ) : baseTravelType;
+		return IsReachDynDisabled( reachId ) ? ( baseTravelType | TFL_INVALID ) : baseTravelType;
 	}
+	ID_INLINE void				SetReachDynBit( uint32 reachId )
+	{
+		disabledReachBits[( int )( reachId >> 6 )] |= ( 1ull << ( reachId & 63u ) );
+	}
+	ID_INLINE void				ClearReachDynBit( uint32 reachId )
+	{
+		disabledReachBits[( int )( reachId >> 6 )] &= ~( 1ull << ( reachId & 63u ) );
+	}
+
+	// WP-AD4: Dual-stamped revisions & monotonic globalEpoch
+	mutable idList<uint32, TAG_AAS> clusterRev;
+	mutable uint32				portalRev;
+	uint32						portalGraphRev;
+	uint32						areaStateRev;
+	uint32						routerRev;				// WP-AD4 (Fable M1): bumped whenever router GoalTable clears
+	mutable uint32				globalEpoch;
+	bool						latchedObstacleFix;		// WP-AD4: latched mode for this AAS session (forces non-keep on toggle)
+	uint32						GoalClusterRev( int areaNum ) const;
+	uint32						AdvanceGlobalEpoch() const;
+	void						ValidateSettingsAgainstDefs();
+
+	// WP-AD4: Per-owner area sets, nestable batching, generational obstacle slots & Keep reset diagnostics
+	idList<uint16, TAG_AAS>		areaOwnerCount;
+	idList<aasAreaBlocker_t, TAG_AAS> areaBlockers;
+	idList<byte, TAG_AAS>		initiallyInvalidAreas;
+	int							areaStateBatchDepth;
+	idList<int, TAG_AAS>		pendingInvalidatedAreas;
+	int							batchCommitCount;
+	idList<aasObstacleSlot_t, TAG_AAS> obstacleSlots;
+	int							activeObstacleSlotCount;
+	uint16						localSlotGen;
+	mutable int					portalCacheHits;
+	mutable int					portalCacheRebuilds;
+	bool						lastKeepResetRan;
+	int							lastKeepClearedAreas;
+	int							lastKeepClearedObstacles;
+	uint64						lastObsLineTestsRun;
+	uint64						lastObsLineTestsSkipped;
 	//puncho start - R2 widening: the start area's travel times in UpdateAreaRoutingCache were a stack array of
 	// MAX_REACH_PER_AREA zeros, read past its end by an area with more reachabilities entering it
 	unsigned short* 			zeroAreaTravelTimes;	// maxInReach zeros, never written after CalculateAreaTravelTimes
@@ -241,6 +315,7 @@ private:	// wall quads per area (ai-avoidance WP-A2), filled from const queries 
 	mutable idList<aasCachedWallQuad_t, TAG_AAS>	wallQuads;	// the pool the areas index into
 	mutable int* 				wallEdgeStamp;			// per signed edge (2 * numEdges), the query that last listed it
 	mutable int					wallQueryStamp;			// the current query
+	mutable int					wallFlushCount;			// WP-AD4: incremented by FlushWallCache() for Gate A3 verification
 	//puncho start - R2 scale guards: the two work arrays of GetWallEdges and GetWallQuads. Every call took them
 	// from the stack, 5 bytes an area: 401 KB of the 1 MB game stack at 80,225 areas, an overflow near 200,000
 	mutable byte* 				wallAreasVisited;		// one per area, all zero between wall queries: a query clears the marks it set before it returns
@@ -280,8 +355,13 @@ private:	// routing
 	void						DisableArea( int areaNum );
 	void						EnableArea( int areaNum );
 	bool						SetAreaState_r( int nodeNum, const idBounds& bounds, const int areaContents, bool disabled );
+	void						CollectAreaStateAreas_r( int nodeNum, const idBounds& bounds, const int areaContents, idList<int, TAG_AAS>& outAreas ) const;
 	void						GetBoundsAreas_r( int nodeNum, const idBounds& bounds, idList<int>& areas ) const;
 	void						SetObstacleState( const idRoutingObstacle* obstacle, bool enable );
+	int							GetTotalReachCount() const;
+	void						EnsureDynReachArrays();
+	void						InvalidateScopedAreas( const idList<int, TAG_AAS>& areas );
+	void						ResetForKeepReload();
 
 private:	// pathing
 	//puncho start - ai-avoidance (WP-A2)
@@ -321,5 +401,9 @@ private:	// debug
 	void						VisFrame( const idVec3& origin );	//puncho - Phase 2C K5.3 ( Test )
 #endif
 };
+
+#if !defined( ID_RETAIL )
+void AASObstacleTest_Command_f( const idCmdArgs& args );
+#endif
 
 #endif /* !__AAS_LOCAL_H__ */

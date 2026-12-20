@@ -105,6 +105,11 @@ idMover_Binary::~idMover_Binary
 */
 idMover_Binary::~idMover_Binary()
 {
+	if( AAS_ObstacleFixActive() )
+	{
+		gameLocal.ReleaseAASAreaState( this );
+	}
+
 	idMover_Binary* mover;
 
 	// if this is the mover master
@@ -606,6 +611,7 @@ Sets the portal associtated with this mover to be open
 */
 void idMover_Binary::Event_OpenPortal()
 {
+	scopedAASBatch_t aasBatch;
 	idMover_Binary* slave;
 
 	for( slave = moveMaster; slave != NULL; slave = slave->activateChain )
@@ -616,7 +622,14 @@ void idMover_Binary::Event_OpenPortal()
 		}
 		if( slave->playerOnly )
 		{
-			gameLocal.SetAASAreaState( slave->GetPhysics()->GetAbsBounds(), AREACONTENTS_CLUSTERPORTAL, false );
+			if( AAS_ObstacleFixActive() )
+			{
+				gameLocal.SetAASAreaStateOwned( slave, AAS_OWNER_PLAYERONLY, slave->GetPhysics()->GetAbsBounds(), AREACONTENTS_CLUSTERPORTAL, false );
+			}
+			else
+			{
+				gameLocal.SetAASAreaState( slave->GetPhysics()->GetAbsBounds(), AREACONTENTS_CLUSTERPORTAL, false );
+			}
 		}
 	}
 }
@@ -630,6 +643,7 @@ Sets the portal associtated with this mover to be closed
 */
 void idMover_Binary::Event_ClosePortal()
 {
+	scopedAASBatch_t aasBatch;
 	idMover_Binary* slave;
 
 	for( slave = moveMaster; slave != NULL; slave = slave->activateChain )
@@ -642,7 +656,14 @@ void idMover_Binary::Event_ClosePortal()
 			}
 			if( slave->playerOnly )
 			{
-				gameLocal.SetAASAreaState( slave->GetPhysics()->GetAbsBounds(), AREACONTENTS_CLUSTERPORTAL, true );
+				if( AAS_ObstacleFixActive() )
+				{
+					gameLocal.SetAASAreaStateOwned( slave, AAS_OWNER_PLAYERONLY, slave->GetPhysics()->GetAbsBounds(), AREACONTENTS_CLUSTERPORTAL, true );
+				}
+				else
+				{
+					gameLocal.SetAASAreaState( slave->GetPhysics()->GetAbsBounds(), AREACONTENTS_CLUSTERPORTAL, true );
+				}
 			}
 		}
 	}
@@ -1276,6 +1297,10 @@ idDoor::~idDoor
 */
 idDoor::~idDoor()
 {
+	if( AAS_ObstacleFixActive() )
+	{
+		gameLocal.ReleaseAASAreaState( this );
+	}
 	if( trigger )
 	{
 		delete trigger;
@@ -1327,7 +1352,14 @@ void idDoor::Restore( idRestoreGame* savefile )
 	savefile->ReadBool( crusher );
 	savefile->ReadBool( noTouch );
 	savefile->ReadBool( aas_area_closed );
+	//puncho - P2b.1.2 (review): a save comes after the 1 ms Event_StartOpen, so a start_open door's pos1 and pos2 are the
+	// swapped pair (assigned before OD-6 PLAYERONLY check so RecordAtPosition2() is accurate — Carbon M2 / Fable Minor 4)
+	startOpenSwapped = spawnArgs.GetBool( "start_open" );
 	SetAASAreaState( aas_area_closed );
+	if( AAS_ObstacleFixActive() && playerOnly && !IsHidden() && !RecordAtPosition2() )
+	{
+		gameLocal.SetAASAreaStateOwned( this, AAS_OWNER_PLAYERONLY, GetPhysics()->GetAbsBounds(), AREACONTENTS_CLUSTERPORTAL, true );
+	}
 	savefile->ReadString( buddyStr );
 	savefile->ReadInt( nextSndTriggerTime );
 
@@ -1343,10 +1375,6 @@ void idDoor::Restore( idRestoreGame* savefile )
 	savefile->ReadClipModel( sndTrigger );
 
 	savefile->ReadObject( reinterpret_cast<idClass*&>( companionDoor ) );
-
-	//puncho - P2b.1.2 (review): a save comes after the 1 ms Event_StartOpen, so a start_open door's pos1 and pos2 are the
-	// swapped pair
-	startOpenSwapped = spawnArgs.GetBool( "start_open" );
 }
 
 /*
@@ -1451,7 +1479,17 @@ void idDoor::Spawn()
 
 		if( playerOnly )
 		{
-			gameLocal.SetAASAreaState( GetPhysics()->GetAbsBounds(), AREACONTENTS_CLUSTERPORTAL, true );
+			if( AAS_ObstacleFixActive() )
+			{
+				if( !IsHidden() )
+				{
+					gameLocal.SetAASAreaStateOwned( this, AAS_OWNER_PLAYERONLY, GetPhysics()->GetAbsBounds(), AREACONTENTS_CLUSTERPORTAL, true );
+				}
+			}
+			else
+			{
+				gameLocal.SetAASAreaState( GetPhysics()->GetAbsBounds(), AREACONTENTS_CLUSTERPORTAL, true );
+			}
 		}
 	}
 
@@ -1563,7 +1601,14 @@ idDoor::SetAASAreaState
 void idDoor::SetAASAreaState( bool closed )
 {
 	aas_area_closed = closed;
-	gameLocal.SetAASAreaState( physicsObj.GetAbsBounds(), AREACONTENTS_CLUSTERPORTAL | AREACONTENTS_OBSTACLE, closed );
+	if( AAS_ObstacleFixActive() )
+	{
+		gameLocal.SetAASAreaStateOwned( this, AAS_OWNER_LOCK, physicsObj.GetAbsBounds(), AREACONTENTS_CLUSTERPORTAL | AREACONTENTS_OBSTACLE, closed );
+	}
+	else
+	{
+		gameLocal.SetAASAreaState( physicsObj.GetAbsBounds(), AREACONTENTS_CLUSTERPORTAL | AREACONTENTS_OBSTACLE, closed );
+	}
 }
 
 /*
@@ -1573,6 +1618,7 @@ idDoor::Hide
 */
 void idDoor::Hide()
 {
+	scopedAASBatch_t aasBatch;
 	idMover_Binary* slave;
 	idMover_Binary* master;
 	idDoor* slaveDoor;
@@ -1608,6 +1654,10 @@ void idDoor::Hide()
 					slaveDoor->SetPortalState( true );
 				}
 				slaveDoor->SetAASAreaState( false );
+				if( AAS_ObstacleFixActive() && slaveDoor->playerOnly )
+				{
+					gameLocal.SetAASAreaStateOwned( slaveDoor, AAS_OWNER_PLAYERONLY, slaveDoor->GetPhysics()->GetAbsBounds(), AREACONTENTS_CLUSTERPORTAL, false );
+				}
 			}
 			slave->GetPhysics()->GetClipModel()->Disable();
 			slave->idMover_Binary::Hide();
@@ -1622,6 +1672,7 @@ idDoor::Show
 */
 void idDoor::Show()
 {
+	scopedAASBatch_t aasBatch;
 	idMover_Binary* slave;
 	idMover_Binary* master;
 	idDoor* slaveDoor;
@@ -1657,6 +1708,10 @@ void idDoor::Show()
 					slaveDoor->SetPortalState( false );
 				}
 				slaveDoor->SetAASAreaState( IsLocked() || IsNoTouch() );
+				if( AAS_ObstacleFixActive() && slaveDoor->playerOnly && !slaveDoor->RecordAtPosition2() )
+				{
+					gameLocal.SetAASAreaStateOwned( slaveDoor, AAS_OWNER_PLAYERONLY, slaveDoor->GetPhysics()->GetAbsBounds(), AREACONTENTS_CLUSTERPORTAL, true );
+				}
 			}
 			slave->GetPhysics()->GetClipModel()->Enable();
 			slave->idMover_Binary::Show();
@@ -1736,6 +1791,7 @@ idDoor::Lock
 */
 void idDoor::Lock( int f )
 {
+	scopedAASBatch_t aasBatch;
 	idMover_Binary* other;
 
 	// lock all the doors on the team
@@ -2261,6 +2317,7 @@ Sets the portal associtated with this door to be open
 */
 void idDoor::Event_OpenPortal()
 {
+	scopedAASBatch_t aasBatch;
 	idMover_Binary* slave;
 	idDoor* slaveDoor;
 
@@ -2274,6 +2331,10 @@ void idDoor::Event_OpenPortal()
 				slaveDoor->SetPortalState( true );
 			}
 			slaveDoor->SetAASAreaState( false );
+			if( AAS_ObstacleFixActive() && slaveDoor->playerOnly )
+			{
+				gameLocal.SetAASAreaStateOwned( slaveDoor, AAS_OWNER_PLAYERONLY, slaveDoor->GetPhysics()->GetAbsBounds(), AREACONTENTS_CLUSTERPORTAL, false );
+			}
 		}
 	}
 }
@@ -2287,6 +2348,7 @@ Sets the portal associtated with this door to be closed
 */
 void idDoor::Event_ClosePortal()
 {
+	scopedAASBatch_t aasBatch;
 	idMover_Binary* slave;
 	idDoor* slaveDoor;
 
@@ -2302,6 +2364,10 @@ void idDoor::Event_ClosePortal()
 					slaveDoor->SetPortalState( false );
 				}
 				slaveDoor->SetAASAreaState( IsLocked() || IsNoTouch() );
+				if( AAS_ObstacleFixActive() && slaveDoor->playerOnly )
+				{
+					gameLocal.SetAASAreaStateOwned( slaveDoor, AAS_OWNER_PLAYERONLY, slaveDoor->GetPhysics()->GetAbsBounds(), AREACONTENTS_CLUSTERPORTAL, true );
+				}
 			}
 		}
 	}
@@ -2325,6 +2391,7 @@ bool idMover_Binary::RecordAtPosition2() const
 // start_open door whose lock alone changed keeps its open portal; the AAS block is ApplyRecordLock's
 void idMover_Binary::ApplyRecordState( bool spawnPosition2, bool locked )
 {
+	scopedAASBatch_t aasBatch;
 	CancelEvents( &EV_Mover_ReturnToPos1 );
 	CancelEvents( &EV_Mover_MatchTeam );
 	CancelEvents( &EV_ReachedPos );
@@ -2338,6 +2405,11 @@ void idMover_Binary::ApplyRecordState( bool spawnPosition2, bool locked )
 		// the AAS block Spawn's ClosePortal set at the bounds the door leaves, cleared before it moves (a map-locked or
 		// no_touch door left unlocked and open no longer blocks its doorway); ApplyRecordLock sets it again below
 		static_cast<idDoor*>( this )->ApplyRecordLock( false );
+	}
+	if( AAS_ObstacleFixActive() && playerOnly )
+	{
+		// WP-AD4 (Carbon M2 / Fable M3): Release PLAYERONLY at pre-move bounds before snapping origin
+		gameLocal.ReleaseAASAreaStateChannel( this, AAS_OWNER_PLAYERONLY );
 	}
 	const bool live2 = spawnPosition2 != swapped;
 	moverState = live2 ? MOVER_POS2 : MOVER_POS1;
@@ -2355,6 +2427,11 @@ void idMover_Binary::ApplyRecordState( bool spawnPosition2, bool locked )
 	if( IsType( idDoor::Type ) )
 	{
 		static_cast<idDoor*>( this )->ApplyRecordLock( locked );
+	}
+	if( AAS_ObstacleFixActive() && playerOnly )
+	{
+		// WP-AD4 (Carbon M2 / Fable M3 / OD-6): Re-derive PLAYERONLY channel at snapped pose
+		gameLocal.SetAASAreaStateOwned( this, AAS_OWNER_PLAYERONLY, GetPhysics()->GetAbsBounds(), AREACONTENTS_CLUSTERPORTAL, !spawnPosition2 && !IsHidden() );
 	}
 	UpdateVisuals();
 }

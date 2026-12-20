@@ -115,6 +115,10 @@ AASVis_ReachColor
 */
 static int AASVis_ReachColor( int travelType )
 {
+	if( travelType & TFL_INVALID )
+	{
+		return VC_RED;
+	}
 	if( travelType & TFL_FLY )
 	{
 		return VC_STEEL;

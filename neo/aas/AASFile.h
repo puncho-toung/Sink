@@ -313,6 +313,7 @@ public:
 	bool						FromParser( idLexer& src );
 	bool						FromDict( const char* name, const idDict* dict );
 	bool						WriteToFile( idFile* fp ) const;
+	uint32						ComputeHash32() const;
 	bool						ValidForBounds( const idBounds& bounds ) const;
 	bool						ValidEntity( const char* classname ) const;
 
@@ -609,6 +610,9 @@ extern aasLoadCensus_t g_aasLoadCensus;
 // WP-AD3: Flat CSR reachability storage & verification toggles (defined in AASFile.cpp)
 extern idCVar aas_flatReach;
 extern idCVar aas_flatReachVerify;
+
+// WP-AD4 (OD-1): Strict AAS settings hash validation vs aas.def (defined in AASFile.cpp)
+extern idCVar aas_strictSettings;
 
 static ID_INLINE bool AAS_FlatReachVerifyEnabled()
 {

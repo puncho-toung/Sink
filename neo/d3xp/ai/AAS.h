@@ -98,6 +98,53 @@ public:
 
 typedef int aasHandle_t;
 
+// WP-AD4: Dynamic obstacle & per-owner area-state overhaul toggle (defined in AAS_routing.cpp)
+// Latched per map load (idGameLocal::LoadMap / InitFromSaveGame) so mid-map toggles never corrupt dual representations.
+extern idCVar aas_obstacleFix;
+bool AAS_ObstacleFixActive();
+void AAS_LatchObstacleFix();
+
+enum aasOwnerChannel_t
+{
+	AAS_OWNER_LEGACY = 0,
+	AAS_OWNER_LOCK = 1,
+	AAS_OWNER_PLAYERONLY = 2,
+	AAS_OWNER_AAS_OBSTACLE = 3,
+	AAS_OWNER_AAS_PORTAL = 4,
+	AAS_OWNER_TIER2B = 5
+};
+
+struct aasOwnerKey_t
+{
+	int32						entityNumber;
+	int32						spawnId;
+	uint8						channel;
+
+	bool IsValid() const
+	{
+		return entityNumber >= 0 && channel != AAS_OWNER_LEGACY;
+	}
+	bool operator==( const aasOwnerKey_t& o ) const
+	{
+		return entityNumber == o.entityNumber && spawnId == o.spawnId && channel == o.channel;
+	}
+};
+
+static const int MAX_AAS_OBSTACLE_SLOTS = 65535;
+
+ID_INLINE aasHandle_t AAS_HandleMake( uint16 slot, uint16 gen )
+{
+	return ( aasHandle_t )( ( ( ( uint32 )gen & 0x7FFFu ) << 16 ) | ( ( uint32 )slot & 0xFFFFu ) );
+}
+ID_INLINE uint16 AAS_HandleSlot( aasHandle_t h )
+{
+	return ( uint16 )( ( uint32 )h & 0xFFFFu );
+}
+ID_INLINE uint16 AAS_HandleGen( aasHandle_t h )
+{
+	return ( uint16 )( ( ( uint32 )h >> 16 ) & 0x7FFFu );
+}
+
 class idAAS
 {
 public:
@@ -155,12 +202,22 @@ public:
 	virtual void				GetEdge( int edgeNum, idVec3& start, idVec3& end ) const = 0;
 	// Find all areas within or touching the bounds with the given contents and disable/enable them for routing.
 	virtual bool				SetAreaState( const idBounds& bounds, const int areaContents, bool disabled ) = 0;
+	// WP-AD4: Per-owner deduplicated area-state control, nestable batching, generational obstacle slots, and revision counters.
+	virtual bool				SetAreaStateOwned( const aasOwnerKey_t& owner, const idBounds& bounds, const int areaContents, bool disabled ) = 0;
+	virtual void				ReleaseAreaStateOwner( const aasOwnerKey_t& owner ) = 0;
+	virtual void				ReleaseAllAreaStateForEntity( int entityNumber, int spawnId ) = 0;
+	virtual void				BeginAreaStateBatch() = 0;
+	virtual void				EndAreaStateBatch() = 0;
 	// Add an obstacle to the routing system.
 	virtual aasHandle_t			AddObstacle( const idBounds& bounds ) = 0;
 	// Remove an obstacle from the routing system.
 	virtual void				RemoveObstacle( const aasHandle_t handle ) = 0;
 	// Remove all obstacles from the routing system.
 	virtual void				RemoveAllObstacles() = 0;
+	virtual bool				AddObstacleAtSlot( uint16 slot, uint16 gen, const idBounds& bounds ) = 0;
+	virtual void				RemoveObstacleAtSlot( uint16 slot, uint16 gen ) = 0;
+	virtual uint32				GetAreaStateRev() const = 0;
+	virtual uint32				GetPortalGraphRev() const = 0;
 	// Returns the travel time towards the goal area in 100th of a second.
 	virtual int					TravelTimeToGoalArea( int areaNum, const idVec3& origin, int goalAreaNum, int travelFlags ) const = 0;
 	// Get the travel time and first reachability ID to be used towards the goal, returns true if there is a path.

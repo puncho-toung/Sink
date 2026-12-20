@@ -84,6 +84,24 @@ idAASLocal::idAASLocal()
 	expectedAreaTravelTimes = 0;
 	lazyAreaTravelTimes = false;
 	areaTravelTimeSaturate = true;
+	activeBlockedReaches = 0;
+	portalRev = 1u;
+	portalGraphRev = 1u;
+	areaStateRev = 1u;
+	routerRev = 1u;
+	globalEpoch = 1u;
+	latchedObstacleFix = false;
+	areaStateBatchDepth = 0;
+	batchCommitCount = 0;
+	activeObstacleSlotCount = 0;
+	localSlotGen = 0;
+	portalCacheHits = 0;
+	portalCacheRebuilds = 0;
+	lastKeepResetRan = false;
+	lastKeepClearedAreas = 0;
+	lastKeepClearedObstacles = 0;
+	lastObsLineTestsRun = 0;
+	lastObsLineTestsSkipped = 0;
 	cacheListStart = NULL;
 	cacheListEnd = NULL;
 	//puncho end - R2 widening
@@ -96,6 +114,7 @@ idAASLocal::idAASLocal()
 	areaWalls = NULL;
 	wallEdgeStamp = NULL;
 	wallQueryStamp = 0;
+	wallFlushCount = 0;
 	wallAreasVisited = NULL;	//puncho - R2 scale guards
 	wallAreaQueue = NULL;		//puncho - R2 scale guards
 	memset( flowFields, 0, sizeof( flowFields ) );	// WP-A6: the cells come with the file (SetupFlowFields)
@@ -116,6 +135,73 @@ idAASLocal::~idAASLocal()
 
 /*
 ============
+idAASLocal::ValidateSettingsAgainstDefs
+
+WP-AD4 (OD-1): Validate loaded AAS settings hash against base/def/aas.def on both fresh and Keeping loads.
+============
+*/
+void idAASLocal::ValidateSettingsAgainstDefs()
+{
+	if( file == NULL )
+	{
+		return;
+	}
+	const idDict* typesDict = gameLocal.FindEntityDefDict( "aas_types", false );
+	if( typesDict == NULL )
+	{
+		return;
+	}
+	const idStr& fileExt = file->GetSettings().fileExtension;
+	for( int i = 0; i < typesDict->GetNumKeyVals(); i++ )
+	{
+		const char* defName = typesDict->GetKeyVal( i )->GetValue().c_str();
+		const idDict* defDict = gameLocal.FindEntityDefDict( defName, false );
+		if( defDict == NULL )
+		{
+			continue;
+		}
+		const char* defExt = defDict->GetString( "fileExtension", "" );
+		if( defExt[0] != '\0' && fileExt.Icmp( defExt ) == 0 )
+		{
+			// Guard required keys so malformed defs don't hard-error inside FromDict when aas_strictSettings == 0
+			if( defDict->FindKey( "mins" ) == NULL || defDict->FindKey( "maxs" ) == NULL )
+			{
+				if( aas_strictSettings.GetBool() )
+				{
+					const idStr mismatchName = file->GetName();
+					Shutdown();
+					common->Error( "AAS '%s': entityDef '%s' is missing required mins/maxs keys", mismatchName.c_str(), defName );
+				}
+				common->DWarning( "AAS '%s': entityDef '%s' is missing mins/maxs; skipping settings hash check", file->GetName(), defName );
+				break;
+			}
+			idAASSettings defSettings;
+			defSettings.FromDict( defName, defDict );
+			const uint32 fileHash = file->GetSettings().ComputeHash32();
+			const uint32 defHash = defSettings.ComputeHash32();
+			if( fileHash != defHash )
+			{
+				if( aas_strictSettings.GetBool() )
+				{
+					const idStr mismatchName = file->GetName();
+					const idStr mismatchExt = fileExt;
+					Shutdown();
+					common->Error( "AAS '%s' (%s): settings hash mismatch (file=0x%08x vs aas.def '%s'=0x%08x); recompile AAS or set aas_strictSettings 0",
+								   mismatchName.c_str(), mismatchExt.c_str(), fileHash, defName, defHash );
+				}
+				else
+				{
+					common->DWarning( "AAS '%s' (%s): settings hash mismatch (file=0x%08x vs aas.def '%s'=0x%08x)",
+									  file->GetName(), fileExt.c_str(), fileHash, defName, defHash );
+				}
+			}
+			break;
+		}
+	}
+}
+
+/*
+============
 idAASLocal::Init
 ============
 */
@@ -127,12 +213,18 @@ bool idAASLocal::Init( const idStr& mapName, unsigned int mapFileCRC )
 	// must meet the file they were baked from. The disk is asked for a held file only: an open before a fresh
 	// load would take the file's bytes out of the prefetch store (com_prefetch), and the load would then read
 	// the disk again.
+	const bool obsFixActive = AAS_ObstacleFixActive();
 	bool keep = false;
 	if( file && mapName.Icmp( file->GetName() ) == 0 && mapFileCRC == file->GetCRC() )
 	{
 		ID_TIME_T diskTime = FILE_NOT_FOUND_TIMESTAMP;
 		fileSystem->ReadFile( mapName, NULL, &diskTime );	// without a buffer: nothing is kept; the time is what is wanted
 		keep = ( diskTime == file->GetFileTime() );
+		if( keep && latchedObstacleFix != obsFixActive )
+		{
+			// WP-AD4 (Carbon M1 / Fable M2): Force clean non-keep reload when aas_obstacleFix changed between maps
+			keep = false;
+		}
 #if !defined( ID_RETAIL )
 		if( keep && AAS_FlatReachVerifyEnabled() && file->HasFlatReach() && !file->HasLegacyReach() )
 		{
@@ -144,11 +236,24 @@ bool idAASLocal::Init( const idStr& mapName, unsigned int mapFileCRC )
 	if( keep )
 	{
 		common->Printf( "Keeping %s\n", file->GetName() );
+		ValidateSettingsAgainstDefs();
+		latchedObstacleFix = obsFixActive;
 #if !defined( ID_RETAIL )
 		VisFree();	//puncho - Phase 2C K5.3: a new game on the kept file: the view floods again when it is next drawn
 #endif
-		RemoveAllObstacles();
-		FlushFlowFields();	//puncho - ai-avoidance (WP-A6, audit M5): the previous game's slots and cells go (its first asks filled them); the routing cache stays, as stock keeps it
+		if( obsFixActive )
+		{
+			// WP-AD4 (E-OMW-29): Reset obstacles, per-owner area sets, non-initial TFL_INVALID flags, caches, and revisions BEFORE SetupRouter()
+			ResetForKeepReload();
+		}
+		else
+		{
+			lastKeepResetRan = false;
+			lastKeepClearedAreas = 0;
+			lastKeepClearedObstacles = 0;
+			RemoveAllObstacles();
+			FlushFlowFields();	//puncho - ai-avoidance (WP-A6, audit M5): the previous game's slots and cells go (its first asks filled them); the routing cache stays, as stock keeps it
+		}
 		SetupRouter();	//puncho - R2 router: loaded again on a kept file; it follows the switch and starts from the file's present doors
 	}
 	else
@@ -161,6 +266,10 @@ bool idAASLocal::Init( const idStr& mapName, unsigned int mapFileCRC )
 			common->DWarning( "Couldn't load AAS file: '%s'", mapName.c_str() );
 			return false;
 		}
+
+		ValidateSettingsAgainstDefs();
+		latchedObstacleFix = obsFixActive;
+
 		SetupRouting();
 		SetupWallCache();	//puncho - ai-avoidance (WP-A2)
 		SetupFlowFields();	//puncho - ai-avoidance (WP-A6, audit M4)
@@ -278,7 +387,9 @@ int64 idAASLocal::RoutingBytes() const
 	bytes += ( int64 )areaTravelTimeBase.Allocated();
 	bytes += ( int64 )areaTravelTimesFilled.Allocated();
 	bytes += ( int64 )reachDisableCount.Allocated();
-	bytes += ( int64 )reachRuntimeInvalid.Allocated();
+	bytes += ( int64 )disabledReachBits.Allocated();
+	bytes += ( int64 )areaOwnerCount.Allocated();
+	bytes += ( int64 )clusterRev.Allocated();
 	bytes += ( int64 )file->GetNumClusters() * sizeof( idRoutingCache** );
 	bytes += ( int64 )areaCacheIndexSize * sizeof( idRoutingCache* );
 	bytes += ( int64 )portalCacheIndexSize * sizeof( idRoutingCache* );

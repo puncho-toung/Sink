@@ -40,6 +40,9 @@ aasLoadCensus_t g_aasLoadCensus = {};
 idCVar aas_flatReach( "aas_flatReach", "1", CVAR_SYSTEM | CVAR_BOOL | CVAR_INIT | CVAR_NOCHEAT, "WP-AD3: store AAS reachabilities in flat CSR hot/cold arrays (0 = legacy linked lists)" );
 idCVar aas_flatReachVerify( "aas_flatReachVerify", "0", CVAR_SYSTEM | CVAR_BOOL | CVAR_NOCHEAT, "WP-AD3: verify flat CSR reachability structures against legacy linked lists at load and runtime (non-retail only)" );
 
+// WP-AD4 (OD-1): Defined here so both game and rbdmap link cleanly.
+idCVar aas_strictSettings( "aas_strictSettings", "0", CVAR_SYSTEM | CVAR_BOOL, "WP-AD4 (OD-1): 0 = developer warning on AAS settings hash mismatch vs aas.def; 1 = hard error" );
+
 /*
 ===============================================================================
 
@@ -701,6 +704,86 @@ bool idAASSettings::WriteToFile( idFile* fp ) const
 	fp->WriteFloatString( "\ttt_startWalkOffLedge = %d\n", tt_startWalkOffLedge );
 	fp->WriteFloatString( "}\n" );
 	return true;
+}
+
+/*
+============
+idAASSettings::ComputeHash32
+
+WP-AD4 (OD-1): Canonical FNV-1a 32-bit hash over all fields written by WriteToFile.
+Normalizes -0.0f to +0.0f and lowercases fileExtension.
+============
+*/
+uint32 idAASSettings::ComputeHash32() const
+{
+	uint32 h = 2166136261u;
+	auto feedBytes = [&]( const void* data, size_t len )
+	{
+		const byte* p = ( const byte* )data;
+		for( size_t i = 0; i < len; i++ )
+		{
+			h ^= ( uint32 )p[i];
+			h *= 16777619u;
+		}
+	};
+	auto feedInt32 = [&]( int32 v )
+	{
+		feedBytes( &v, sizeof( v ) );
+	};
+	auto feedBool = [&]( bool b )
+	{
+		const uint8 v = b ? 1u : 0u;
+		feedBytes( &v, sizeof( v ) );
+	};
+	auto feedFloat = [&]( float v )
+	{
+		if( v == 0.0f )
+		{
+			v = 0.0f; // normalize -0.0f to +0.0f
+		}
+		uint32 bits = 0;
+		memcpy( &bits, &v, sizeof( bits ) );
+		feedBytes( &bits, sizeof( bits ) );
+	};
+	auto feedVec3 = [&]( const idVec3& v )
+	{
+		feedFloat( v.x );
+		feedFloat( v.y );
+		feedFloat( v.z );
+	};
+
+	const int32 numBoxes = Min( Max( numBoundingBoxes, 0 ), MAX_AAS_BOUNDING_BOXES );
+	feedInt32( numBoxes );
+	for( int32 i = 0; i < numBoxes; i++ )
+	{
+		feedVec3( boundingBoxes[i][0] );
+		feedVec3( boundingBoxes[i][1] );
+	}
+	feedBool( usePatches );
+	// Note: writeBrushMap and playerFlood are per-compile CLI flags (e.g. runAAS -playerFlood),
+	// not runtime hull/physics settings, so omit them from settingsHash32 (Fable Minor 7 / OD-1).
+	feedBool( allowSwimReachabilities );
+	feedBool( allowFlyReachabilities );
+
+	const int32 extLen = fileExtension.Length();
+	feedInt32( extLen );
+	for( int32 i = 0; i < extLen; i++ )
+	{
+		const uint8 ch = ( uint8 )idStr::ToLower( fileExtension[i] );
+		feedBytes( &ch, sizeof( ch ) );
+	}
+
+	feedVec3( gravity );
+	feedFloat( maxStepHeight );
+	feedFloat( maxBarrierHeight );
+	feedFloat( maxWaterJumpHeight );
+	feedFloat( maxFallHeight );
+	feedFloat( minFloorCos );
+	feedInt32( ( int32 )tt_barrierJump );
+	feedInt32( ( int32 )tt_startCrouching );
+	feedInt32( ( int32 )tt_waterJump );
+	feedInt32( ( int32 )tt_startWalkOffLedge );
+	return h;
 }
 
 /*

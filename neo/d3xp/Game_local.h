@@ -886,6 +886,11 @@ public:
 	idAAS* 					GetAAS( int num ) const;
 	idAAS* 					GetAAS( const char* name ) const;
 	void					SetAASAreaState( const idBounds& bounds, const int areaContents, bool closed );
+	void					BeginAASAreaStateBatch();
+	void					EndAASAreaStateBatch();
+	bool					SetAASAreaStateOwned( const idEntity* owner, aasOwnerChannel_t channel, const idBounds& bounds, const int areaContents, bool closed );
+	void					ReleaseAASAreaState( const idEntity* owner );
+	void					ReleaseAASAreaStateChannel( const idEntity* owner, aasOwnerChannel_t channel );
 	aasHandle_t				AddAASObstacle( const idBounds& bounds );
 	void					RemoveAASObstacle( const aasHandle_t handle );
 	void					RemoveAllAASObstacles();
@@ -1128,7 +1133,16 @@ private:
 	idCamera* 				camera;
 	const idMaterial* 		globalMaterial;			// for overriding everything
 
+	struct aasObstacleAllocSlot_t
+	{
+		uint16				gen;
+		bool				inUse;
+	};
+
 	idList<idAAS*>			aasList;				// area system
+	idList<aasObstacleAllocSlot_t, TAG_AAS>	aasObstacleSlots;
+	idList<uint16, TAG_AAS>	aasObstacleFreeSlots;
+	bool					aasObstacleCapWarned;
 
 	idMenuHandler_Shell* 	shellHandler;
 
@@ -1249,6 +1263,21 @@ public:
 
 extern idGameLocal			gameLocal;
 extern idAnimManager		animationLib;
+
+struct scopedAASBatch_t
+{
+	scopedAASBatch_t()
+	{
+		gameLocal.BeginAASAreaStateBatch();
+	}
+	~scopedAASBatch_t()
+	{
+		gameLocal.EndAASAreaStateBatch();
+	}
+private:
+	scopedAASBatch_t( const scopedAASBatch_t& );
+	scopedAASBatch_t& operator=( const scopedAASBatch_t& );
+};
 
 //============================================================================
 

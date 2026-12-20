@@ -580,28 +580,191 @@ void idGameLocal::SetAASAreaState( const idBounds& bounds, const int areaContent
 
 /*
 ==================
+idGameLocal::BeginAASAreaStateBatch
+==================
+*/
+void idGameLocal::BeginAASAreaStateBatch()
+{
+	for( int i = 0; i < aasList.Num(); i++ )
+	{
+		if( aasList[ i ] != NULL )
+		{
+			aasList[ i ]->BeginAreaStateBatch();
+		}
+	}
+}
+
+/*
+==================
+idGameLocal::EndAASAreaStateBatch
+==================
+*/
+void idGameLocal::EndAASAreaStateBatch()
+{
+	for( int i = 0; i < aasList.Num(); i++ )
+	{
+		if( aasList[ i ] != NULL )
+		{
+			aasList[ i ]->EndAreaStateBatch();
+		}
+	}
+}
+
+/*
+==================
+idGameLocal::SetAASAreaStateOwned
+==================
+*/
+bool idGameLocal::SetAASAreaStateOwned( const idEntity* owner, aasOwnerChannel_t channel, const idBounds& bounds, const int areaContents, bool closed )
+{
+	aasOwnerKey_t key;
+	if( owner == NULL || owner->entityNumber < 0 || owner->entityNumber >= MAX_GENTITIES )
+	{
+		key.entityNumber = -1;
+		key.spawnId = 0;
+		key.channel = ( uint8 )AAS_OWNER_LEGACY;
+	}
+	else
+	{
+		key.entityNumber = owner->entityNumber;
+		key.spawnId = spawnIds[ owner->entityNumber ];
+		key.channel = ( uint8 )channel;
+	}
+
+	int loadedCount = 0;
+	bool anyMatched = false;
+	for( int i = 0; i < aasList.Num(); i++ )
+	{
+		if( aasList[ i ] == NULL || aasList[ i ]->GetSettings() == NULL )
+		{
+			continue;
+		}
+		loadedCount++;
+		if( aasList[ i ]->SetAreaStateOwned( key, bounds, areaContents, closed ) )
+		{
+			anyMatched = true;
+		}
+	}
+	return ( loadedCount == 0 ) ? true : anyMatched;
+}
+
+/*
+==================
+idGameLocal::ReleaseAASAreaState
+==================
+*/
+void idGameLocal::ReleaseAASAreaState( const idEntity* owner )
+{
+	if( owner == NULL || owner->entityNumber < 0 || owner->entityNumber >= MAX_GENTITIES || aasList.Num() == 0 )
+	{
+		return;
+	}
+	const int entNum = owner->entityNumber;
+	const int spawnId = spawnIds[ entNum ];
+	for( int i = 0; i < aasList.Num(); i++ )
+	{
+		if( aasList[ i ] != NULL )
+		{
+			aasList[ i ]->ReleaseAllAreaStateForEntity( entNum, spawnId );
+		}
+	}
+}
+
+/*
+==================
+idGameLocal::ReleaseAASAreaStateChannel
+==================
+*/
+void idGameLocal::ReleaseAASAreaStateChannel( const idEntity* owner, aasOwnerChannel_t channel )
+{
+	if( owner == NULL || owner->entityNumber < 0 || owner->entityNumber >= MAX_GENTITIES || aasList.Num() == 0 )
+	{
+		return;
+	}
+	aasOwnerKey_t key;
+	key.entityNumber = owner->entityNumber;
+	key.spawnId = spawnIds[ owner->entityNumber ];
+	key.channel = ( uint8 )channel;
+	for( int i = 0; i < aasList.Num(); i++ )
+	{
+		if( aasList[ i ] != NULL )
+		{
+			aasList[ i ]->ReleaseAreaStateOwner( key );
+		}
+	}
+}
+
+/*
+==================
 idGameLocal::AddAASObstacle
 ==================
 */
 aasHandle_t idGameLocal::AddAASObstacle( const idBounds& bounds )
 {
-	int i;
-	aasHandle_t obstacle;
-	aasHandle_t check;
+	if( !AAS_ObstacleFixActive() )
+	{
+		int i;
+		aasHandle_t obstacle;
+		aasHandle_t check;
+
+		if( !aasList.Num() )
+		{
+			return -1;
+		}
+
+		obstacle = aasList[ 0 ]->AddObstacle( bounds );
+		for( i = 1; i < aasList.Num(); i++ )
+		{
+			check = aasList[ i ]->AddObstacle( bounds );
+			assert( check == obstacle );
+		}
+
+		return obstacle;
+	}
 
 	if( !aasList.Num() )
 	{
 		return -1;
 	}
 
-	obstacle = aasList[ 0 ]->AddObstacle( bounds );
-	for( i = 1; i < aasList.Num(); i++ )
+	uint16 slot = 0;
+	if( aasObstacleFreeSlots.Num() > 0 )
 	{
-		check = aasList[ i ]->AddObstacle( bounds );
-		assert( check == obstacle );
+		slot = aasObstacleFreeSlots[ aasObstacleFreeSlots.Num() - 1 ];
+		aasObstacleFreeSlots.SetNum( aasObstacleFreeSlots.Num() - 1 );
+	}
+	else if( aasObstacleSlots.Num() < MAX_AAS_OBSTACLE_SLOTS )
+	{
+		slot = ( uint16 )aasObstacleSlots.Num();
+		aasObstacleAllocSlot_t newSlot;
+		newSlot.gen = 0;
+		newSlot.inUse = false;
+		aasObstacleSlots.Append( newSlot );
+	}
+	else
+	{
+		if( !aasObstacleCapWarned )
+		{
+			aasObstacleCapWarned = true;
+			Warning( "idGameLocal::AddAASObstacle: reached MAX_AAS_OBSTACLE_SLOTS (%d)", MAX_AAS_OBSTACLE_SLOTS );
+		}
+		return -1;
 	}
 
-	return obstacle;
+	aasObstacleAllocSlot_t& s = aasObstacleSlots[ slot ];
+	const uint16 nextGen = ( s.gen >= 32767 ) ? 1 : ( uint16 )( s.gen + 1 );
+	s.gen = nextGen;
+	s.inUse = true;
+
+	for( int i = 0; i < aasList.Num(); i++ )
+	{
+		if( aasList[ i ] != NULL )
+		{
+			aasList[ i ]->AddObstacleAtSlot( slot, nextGen, bounds );
+		}
+	}
+
+	return AAS_HandleMake( slot, nextGen );
 }
 
 /*
@@ -611,11 +774,38 @@ idGameLocal::RemoveAASObstacle
 */
 void idGameLocal::RemoveAASObstacle( const aasHandle_t handle )
 {
-	int i;
-
-	for( i = 0; i < aasList.Num(); i++ )
+	if( !AAS_ObstacleFixActive() )
 	{
-		aasList[ i ]->RemoveObstacle( handle );
+		int i;
+
+		for( i = 0; i < aasList.Num(); i++ )
+		{
+			aasList[ i ]->RemoveObstacle( handle );
+		}
+		return;
+	}
+
+	if( handle < 0 )
+	{
+		return;
+	}
+
+	const uint16 slot = AAS_HandleSlot( handle );
+	const uint16 gen = AAS_HandleGen( handle );
+	if( ( int )slot >= aasObstacleSlots.Num() || !aasObstacleSlots[ slot ].inUse || aasObstacleSlots[ slot ].gen != gen )
+	{
+		return;
+	}
+
+	aasObstacleSlots[ slot ].inUse = false;
+	aasObstacleFreeSlots.Append( slot );
+
+	for( int i = 0; i < aasList.Num(); i++ )
+	{
+		if( aasList[ i ] != NULL )
+		{
+			aasList[ i ]->RemoveObstacleAtSlot( slot, gen );
+		}
 	}
 }
 
@@ -626,11 +816,21 @@ idGameLocal::RemoveAllAASObstacles
 */
 void idGameLocal::RemoveAllAASObstacles()
 {
-	int i;
-
-	for( i = 0; i < aasList.Num(); i++ )
+	for( int i = 0; i < aasObstacleSlots.Num(); i++ )
 	{
-		aasList[ i ]->RemoveAllObstacles();
+		if( aasObstacleSlots[ i ].inUse )
+		{
+			aasObstacleSlots[ i ].inUse = false;
+			aasObstacleFreeSlots.Append( ( uint16 )i );
+		}
+	}
+
+	for( int i = 0; i < aasList.Num(); i++ )
+	{
+		if( aasList[ i ] != NULL )
+		{
+			aasList[ i ]->RemoveAllObstacles();
+		}
 	}
 }
 

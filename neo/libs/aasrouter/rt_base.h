@@ -20,6 +20,7 @@
 namespace nl {
 using U = uint32_t; using W = uint64_t;
 constexpr U NONE = UINT32_MAX, BIG = UINT32_MAX / 4;
+constexpr U EDGE_USE_STOCK = NONE - 1;
 // A refusal. The throw is kept out of line (review OPUS-2, 9): Need is used at hundreds of places, and each
 // would otherwise carry the making of the exception inline.
 #if defined(_MSC_VER)

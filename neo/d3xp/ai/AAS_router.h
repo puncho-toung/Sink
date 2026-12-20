@@ -67,6 +67,10 @@ If you have questions concerning this license or the applicable additional terms
 
 class idAASRouterProfile;
 
+// WP-AD4: Optional heuristic/pruning hook for LocalDetour (WP-AD6 C2/ALT integration slot).
+// Return false to prune areaNum as provably unreachable from goalAreaNum; otherwise set outHeuristic >= 0.
+typedef bool ( *routerDetourHook_t )( void* ctx, int areaNum, int goalAreaNum, int travelFlags, int& outHeuristic );
+
 class idAASRouter
 {
 public:
@@ -93,13 +97,33 @@ public:
 	void					SetAreaEnabled( int areaNum, bool enabled );
 	void					EndAreaChanges();
 
+	// WP-AD4 (Consult-10): Dynamic reach-blocking overlay (batched per obstacle add/remove).
+	void					BeginReachChanges();
+	void					SetReachBlocked( uint32 reachId, bool blocked );
+	void					EndReachChanges();
+	void					ClearAllDynamicReachBlocks();
+
+	// WP-AD4: Optional C2/ALT detour heuristic/pruning callback.
+	void					SetDetourHook( routerDetourHook_t fn, void* ctx );
+
+	// WP-AD4: Read-only diagnostics for Gate A2/A4 verification.
+	bool					IsProfileActive( int idx ) const;
+	void					GetDynamicBlockCounts( int idx, int& areas, int& edges ) const;
+	void					GetDetourStats( int idx, long long& found, long long& noRoute, long long& useStock ) const;
+	long long				GetTableClears( int idx ) const;
+
 private:
 	idAASRouterProfile* 	profiles[2];	// walk, fly; NULL: not loaded
 	idList<int, TAG_AAS>	changed;		// the areas of the door change that is being kept
 	bool					changedEnabled;	// ... and what they have changed to
 	int						keeping;		// BeginAreaChanges without its EndAreaChanges
+	int						reachKeeping;	// BeginReachChanges without its EndReachChanges
+	bool					reachDirty[2];	// profile had 0 <-> 1 dynBlockedEdge change in current reach batch
+	routerDetourHook_t		detourHook;
+	void*					detourHookCtx;
 
 	void					MakeAreaChanges();
+	void					CommitReachChanges();
 };
 
 #endif /* !__AAS_ROUTER_H__ */

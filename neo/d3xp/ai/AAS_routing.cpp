@@ -52,6 +52,41 @@ static idCVar aas_routingCacheAutoMaxKB( "aas_routingCacheAutoMaxKB", "262144", 
 static idCVar aas_routeOriginFree( "aas_routeOriginFree", "1", CVAR_GAME | CVAR_BOOL, "routing from an area inside a cluster: 1 = its same-cluster answer is compared with the routes through portals without the walk from the origin, which is then added once to the answer chosen; 0 = the walk is added to the same-cluster answer only, as stock ( a monster can turn back and forth )" );
 //puncho end - Phase 2C AAS router
 static idCVar aas_routerLazyStock( "aas_routerLazyStock", "1", CVAR_GAME | CVAR_BOOL | CVAR_NOCHEAT, "WP-AD3: defer areaTravelTimes[] allocation and per-area fill until first stock routing-cache build (0 = eager fill at load)" );
+idCVar aas_obstacleFix( "aas_obstacleFix", "1", CVAR_GAME | CVAR_BOOL | CVAR_NOCHEAT, "WP-AD4: enable fixed obstacle polarity/slots, per-owner area sets, scoped dual-stamped cache invalidation, and Consult-10 router overlay (latched per map load)" );
+
+// WP-AD4 (Carbon M1 / Fable M2): Map-boundary latch for aas_obstacleFix
+static bool s_obstacleFixLatched = true;
+bool AAS_ObstacleFixActive()
+{
+	return s_obstacleFixLatched;
+}
+void AAS_LatchObstacleFix()
+{
+	s_obstacleFixLatched = ( aas_obstacleFix.GetInteger() != 0 );
+}
+
+// Process-monotonic counters for idAASLocal::areaStateRev and portalGraphRev (never repeat across map loads/keeps)
+static uint32 s_nextAreaStateRev = 1u;
+static ID_INLINE uint32 NextGlobalAreaStateRev()
+{
+	uint32 r = ++s_nextAreaStateRev;
+	if( r == 0u )
+	{
+		r = ++s_nextAreaStateRev;
+	}
+	return r;
+}
+
+static uint32 s_nextPortalGraphRev = 1u;
+static ID_INLINE uint32 NextGlobalPortalGraphRev()
+{
+	uint32 r = ++s_nextPortalGraphRev;
+	if( r == 0u )
+	{
+		r = ++s_nextPortalGraphRev;
+	}
+	return r;
+}
 
 unsigned short idAASLocal::ClampTravelTime( int value, bool saturate ) const
 {
@@ -118,6 +153,8 @@ idRoutingCache::idRoutingCache( int size )
 	time_next = time_prev = NULL;
 	travelFlags = 0;
 	startTravelTime = 0;
+	portalRev = 0u;
+	goalClusterRev = 0u;
 	type = 0;
 	this->size = size;
 	reachabilities = new( TAG_AAS ) unsigned short[size];	//puncho - R2 widening: was byte
@@ -440,7 +477,8 @@ void idAASLocal::CalculateAreaTravelTimes()
 	const uint64 startUs = census ? Sys_Microseconds() : 0;
 
 	reachDisableCount.Clear();
-	reachRuntimeInvalid.Clear();
+	disabledReachBits.Clear();
+	activeBlockedReaches = 0;
 	areaTravelTimeBase.Clear();
 	areaTravelTimesFilled.Clear();
 	legacyAreaReachOffset.Clear();
@@ -867,7 +905,8 @@ void idAASLocal::DeleteAreaTravelTimes()
 	areaTravelTimeBase.Clear();
 	areaTravelTimesFilled.Clear();
 	reachDisableCount.Clear();
-	reachRuntimeInvalid.Clear();
+	disabledReachBits.Clear();
+	activeBlockedReaches = 0;
 	legacyAreaReachOffset.Clear();
 	legacyReachById.Clear();
 	//puncho start - R2 widening
@@ -925,6 +964,45 @@ void idAASLocal::SetupRoutingCache()
 	totalCacheMemory = 0;
 	cacheEvictions = 0;
 	travelSaturated = 0;
+
+	// WP-AD4: Initialize dual-stamped revisions, per-owner area sets, batching, and obstacle slots
+	const int numClusters = file->GetNumClusters();
+	clusterRev.SetNum( numClusters );
+	for( i = 0; i < numClusters; i++ )
+	{
+		clusterRev[i] = 1u;
+	}
+	portalRev = 1u;
+	portalGraphRev = NextGlobalPortalGraphRev();
+	routerRev = 1u;
+	globalEpoch = 1u;
+	areaStateRev = NextGlobalAreaStateRev();
+	portalCacheHits = 0;
+	portalCacheRebuilds = 0;
+
+	const int numAreas = file->GetNumAreas();
+	areaOwnerCount.SetNum( numAreas );
+	initiallyInvalidAreas.SetNum( numAreas );
+	if( numAreas > 0 )
+	{
+		memset( areaOwnerCount.Ptr(), 0, ( size_t )numAreas * sizeof( uint16 ) );
+		for( i = 0; i < numAreas; i++ )
+		{
+			initiallyInvalidAreas[i] = ( file->GetArea( i ).travelFlags & TFL_INVALID ) ? 1 : 0;
+		}
+	}
+	areaBlockers.Clear();
+	areaStateBatchDepth = 0;
+	pendingInvalidatedAreas.Clear();
+	batchCommitCount = 0;
+	obstacleSlots.Clear();
+	activeObstacleSlotCount = 0;
+	localSlotGen = 0;
+	lastKeepResetRan = false;
+	lastKeepClearedAreas = 0;
+	lastKeepClearedObstacles = 0;
+	lastObsLineTestsRun = 0;
+	lastObsLineTestsSkipped = 0;
 }
 
 /*
@@ -1013,6 +1091,22 @@ void idAASLocal::ShutdownRoutingCache()
 	travelSaturated = 0;
 	routingCacheAutoBytes = 0;	//puncho - Phase 2C AAS router
 	numRoutingFlagSets = 0;		//puncho - Phase 2C AAS router (E-AR-1)
+
+	clusterRev.Clear();
+	portalRev = 1u;
+	portalGraphRev = 1u;
+	globalEpoch = 1u;
+	portalCacheHits = 0;
+	portalCacheRebuilds = 0;
+	areaOwnerCount.Clear();
+	areaBlockers.Clear();
+	initiallyInvalidAreas.Clear();
+	areaStateBatchDepth = 0;
+	pendingInvalidatedAreas.Clear();
+	batchCommitCount = 0;
+	obstacleSlots.Clear();
+	activeObstacleSlotCount = 0;
+	localSlotGen = 0;
 }
 
 /*
@@ -1077,12 +1171,446 @@ void idAASLocal::RoutingStats() const
 
 /*
 ============
+idAASLocal::GetAreaStateRev
+============
+*/
+uint32 idAASLocal::GetAreaStateRev() const
+{
+	return areaStateRev;
+}
+
+/*
+============
+idAASLocal::GetPortalGraphRev
+============
+*/
+uint32 idAASLocal::GetPortalGraphRev() const
+{
+	return portalGraphRev;
+}
+
+/*
+============
+idAASLocal::GoalClusterRev
+============
+*/
+uint32 idAASLocal::GoalClusterRev( int areaNum ) const
+{
+	if( file == NULL || areaNum <= 0 || areaNum >= file->GetNumAreas() || clusterRev.Num() == 0 )
+	{
+		return 0u;
+	}
+	const int c = file->GetArea( areaNum ).cluster;
+	if( c > 0 )
+	{
+		return ( c < clusterRev.Num() ) ? clusterRev[c] : 0u;
+	}
+	if( c < 0 )
+	{
+		const aasPortal_t& p = file->GetPortal( -c );
+		const uint32 r0 = ( p.clusters[0] > 0 && p.clusters[0] < clusterRev.Num() ) ? clusterRev[p.clusters[0]] : 0u;
+		const uint32 r1 = ( p.clusters[1] > 0 && p.clusters[1] < clusterRev.Num() ) ? clusterRev[p.clusters[1]] : 0u;
+		return Max( r0, r1 );
+	}
+	return 0u;
+}
+
+/*
+============
+idAASLocal::AdvanceGlobalEpoch
+
+WP-AD4 (R2-B1): Monotonic uint32 epoch for flow-field cells and clusterRev[].
+On wraparound (>= UINT32_MAX - 1), resets globalEpoch = 1, zeroes flowCells, resets flowFields,
+resets clusterRev[] = 1, resets portalRev = 1, and clears all portal caches.
+============
+*/
+uint32 idAASLocal::AdvanceGlobalEpoch() const
+{
+	if( globalEpoch >= UINT32_MAX - 1u )
+	{
+		globalEpoch = 1u;
+		if( flowCells != NULL && file != NULL )
+		{
+			memset( flowCells, 0, ( size_t )MAX_AAS_FLOW_FIELDS * ( size_t )file->GetNumAreas() * sizeof( aasFlowCell_t ) );
+		}
+		for( int i = 0; i < MAX_AAS_FLOW_FIELDS; i++ )
+		{
+			flowFields[i].goalAreaNum = 0;
+			flowFields[i].travelFlags = 0;
+			flowFields[i].lastUse = 0;
+			flowFields[i].stamp = 0u;
+			flowFields[i].portalRev = 0u;
+			flowFields[i].goalClusterRev = 0u;
+			flowFields[i].routerRev = 0u;
+		}
+		for( int c = 0; c < clusterRev.Num(); c++ )
+		{
+			clusterRev[c] = 1u;
+		}
+		portalRev = 1u;
+		if( portalCacheIndex != NULL && file != NULL )
+		{
+			for( int i = 0; i < file->GetNumAreas(); i++ )
+			{
+				for( idRoutingCache* cache = portalCacheIndex[i]; cache != NULL; cache = portalCacheIndex[i] )
+				{
+					portalCacheIndex[i] = cache->next;
+					UnlinkCache( cache );
+					delete cache;
+				}
+			}
+		}
+		return globalEpoch;
+	}
+	return ++globalEpoch;
+}
+
+/*
+============
+idAASLocal::GetTotalReachCount
+============
+*/
+int idAASLocal::GetTotalReachCount() const
+{
+	if( file == NULL )
+	{
+		return 0;
+	}
+	return file->HasFlatReach() ? file->GetNumReachabilities() : legacyReachById.Num();
+}
+
+/*
+============
+idAASLocal::EnsureDynReachArrays
+============
+*/
+void idAASLocal::EnsureDynReachArrays()
+{
+	const int numReach = GetTotalReachCount();
+	if( numReach <= 0 )
+	{
+		return;
+	}
+	if( reachDisableCount.Num() < numReach )
+	{
+		reachDisableCount.AssureSize( numReach, 0 );
+	}
+	const int numWords = ( numReach + 63 ) >> 6;
+	if( disabledReachBits.Num() < numWords )
+	{
+		disabledReachBits.AssureSize( numWords, 0ull );
+	}
+}
+
+/*
+============
+idAASLocal::InvalidateScopedAreas
+
+WP-AD4: Coalesced scoped invalidation for a set of areas. If inside a BeginAreaStateBatch,
+defers into pendingInvalidatedAreas; otherwise deletes touched cluster caches once and bumps
+only the affected revisions.
+============
+*/
+void idAASLocal::InvalidateScopedAreas( const idList<int, TAG_AAS>& areas )
+{
+	if( file == NULL || areas.Num() == 0 )
+	{
+		return;
+	}
+	if( areaStateBatchDepth > 0 )
+	{
+		for( int i = 0; i < areas.Num(); i++ )
+		{
+			pendingInvalidatedAreas.Append( areas[i] );
+		}
+		return;
+	}
+
+	idList<int, TAG_AAS> touchedClusters;
+	bool bumpPortalRev = false;
+	bool bumpPortalGraphRev = false;
+	const int numAreas = file->GetNumAreas();
+
+	for( int i = 0; i < areas.Num(); i++ )
+	{
+		const int a = areas[i];
+		if( a <= 0 || a >= numAreas )
+		{
+			continue;
+		}
+		const int c = file->GetArea( a ).cluster;
+		if( c > 0 )
+		{
+			touchedClusters.AddUnique( c );
+			if( file->GetCluster( c ).numPortals >= 2 )
+			{
+				bumpPortalRev = true;
+			}
+		}
+		else if( c < 0 )
+		{
+			const aasPortal_t& p = file->GetPortal( -c );
+			if( p.clusters[0] > 0 )
+			{
+				touchedClusters.AddUnique( p.clusters[0] );
+			}
+			if( p.clusters[1] > 0 )
+			{
+				touchedClusters.AddUnique( p.clusters[1] );
+			}
+			bumpPortalRev = true;
+			bumpPortalGraphRev = true;
+		}
+	}
+
+	if( AAS_ObstacleFixActive() )
+	{
+		if( touchedClusters.Num() > 0 )
+		{
+			const uint32 newEpoch = AdvanceGlobalEpoch();
+			for( int i = 0; i < touchedClusters.Num(); i++ )
+			{
+				const int c = touchedClusters[i];
+				if( areaCacheIndex != NULL )
+				{
+					DeleteClusterCache( c );
+				}
+				if( c > 0 && c < clusterRev.Num() )
+				{
+					clusterRev[c] = newEpoch;
+				}
+			}
+		}
+		if( bumpPortalRev )
+		{
+			if( ++portalRev == 0u )
+			{
+				if( portalCacheIndex != NULL )
+				{
+					DeletePortalCache();
+				}
+				portalRev = 1u;
+			}
+		}
+		if( bumpPortalGraphRev )
+		{
+			portalGraphRev = NextGlobalPortalGraphRev();
+		}
+	}
+	else
+	{
+		if( areaCacheIndex != NULL )
+		{
+			for( int i = 0; i < touchedClusters.Num(); i++ )
+			{
+				DeleteClusterCache( touchedClusters[i] );
+			}
+		}
+		if( portalCacheIndex != NULL )
+		{
+			DeletePortalCache();
+		}
+		FlushFlowFields();
+	}
+}
+
+/*
+============
+idAASLocal::ResetForKeepReload
+
+WP-AD4 (E-OMW-29): Full dynamic state reset on Keeping reload BEFORE SetupRouter().
+============
+*/
+void idAASLocal::ResetForKeepReload()
+{
+	if( file == NULL )
+	{
+		return;
+	}
+
+	const int prevObstacles = activeObstacleSlotCount + obstacleList.Num();
+	// Carbon M4 / Fable Minor 2: Drop any leftover legacy obstacleList entries WITHOUT invoking
+	// stock's inverted-polarity SetObstacleState(), then unconditionally zero dynamic reach state.
+	for( int i = 0; i < obstacleList.Num(); i++ )
+	{
+		delete obstacleList[i];
+	}
+	obstacleList.Clear();
+	RemoveAllObstacles();
+	if( reachDisableCount.Num() > 0 )
+	{
+		memset( reachDisableCount.Ptr(), 0, ( size_t )reachDisableCount.Num() * sizeof( uint16 ) );
+	}
+	if( disabledReachBits.Num() > 0 )
+	{
+		memset( disabledReachBits.Ptr(), 0, ( size_t )disabledReachBits.Num() * sizeof( uint64 ) );
+	}
+	if( !file->HasFlatReach() && legacyReachById.Num() > 0 )
+	{
+		for( int r = 0; r < legacyReachById.Num(); r++ )
+		{
+			if( legacyReachById[r] != NULL )
+			{
+				legacyReachById[r]->travelType &= ~TFL_INVALID;
+			}
+		}
+	}
+	activeBlockedReaches = 0;
+	numRoutingFlagSets = 0;
+
+	areaBlockers.Clear();
+	if( areaOwnerCount.Num() > 0 )
+	{
+		memset( areaOwnerCount.Ptr(), 0, ( size_t )areaOwnerCount.Num() * sizeof( uint16 ) );
+	}
+	areaStateBatchDepth = 0;
+	pendingInvalidatedAreas.SetNum( 0 );
+
+	int clearedAreas = 0;
+	const int numAreas = file->GetNumAreas();
+	for( int a = 1; a < numAreas; a++ )
+	{
+		const bool wasInitInvalid = ( a < initiallyInvalidAreas.Num() && initiallyInvalidAreas[a] != 0 );
+		if( !wasInitInvalid && ( file->GetArea( a ).travelFlags & TFL_INVALID ) )
+		{
+			file->RemoveAreaTravelFlag( a, TFL_INVALID );
+			clearedAreas++;
+		}
+	}
+
+	if( areaCacheIndex != NULL )
+	{
+		for( int c = 0; c < file->GetNumClusters(); c++ )
+		{
+			DeleteClusterCache( c );
+		}
+	}
+	if( portalCacheIndex != NULL )
+	{
+		DeletePortalCache();
+	}
+
+	for( int c = 0; c < clusterRev.Num(); c++ )
+	{
+		clusterRev[c] = 1u;
+	}
+	portalRev = 1u;
+	portalGraphRev = NextGlobalPortalGraphRev();
+	routerRev = 1u;
+	globalEpoch = 1u;
+	portalCacheHits = 0;
+	portalCacheRebuilds = 0;
+
+	if( flowCells != NULL )
+	{
+		memset( flowCells, 0, ( size_t )MAX_AAS_FLOW_FIELDS * ( size_t )numAreas * sizeof( aasFlowCell_t ) );
+	}
+	for( int i = 0; i < MAX_AAS_FLOW_FIELDS; i++ )
+	{
+		flowFields[i].stamp = 0u;
+		flowFields[i].portalRev = 0u;
+		flowFields[i].goalClusterRev = 0u;
+		flowFields[i].routerRev = 0u;
+	}
+	FlushFlowFields();
+	FlushWallCache();
+
+	areaStateRev = NextGlobalAreaStateRev();
+	lastKeepResetRan = true;
+	lastKeepClearedAreas = clearedAreas;
+	lastKeepClearedObstacles = prevObstacles;
+
+	if( aasLoadCensus.GetBool() || cvarSystem->GetCVarBool( "developer" ) )
+	{
+		common->Printf( "AAS Keep reset (E-OMW-29): %s clearedAreas=%d clearedObstacles=%d areaStateRev=%u\n",
+						file->GetName(), clearedAreas, prevObstacles, areaStateRev );
+	}
+}
+
+/*
+============
 idAASLocal::RemoveRoutingCacheUsingArea
 ============
 */
 void idAASLocal::RemoveRoutingCacheUsingArea( int areaNum )
 {
 	int clusterNum;
+
+	if( areaStateBatchDepth > 0 )
+	{
+		pendingInvalidatedAreas.Append( areaNum );
+		return;
+	}
+
+	if( AAS_ObstacleFixActive() )
+	{
+		if( file == NULL || areaNum <= 0 || areaNum >= file->GetNumAreas() )
+		{
+			return;
+		}
+		clusterNum = file->GetArea( areaNum ).cluster;
+		if( clusterNum > 0 )
+		{
+			if( areaCacheIndex != NULL )
+			{
+				DeleteClusterCache( clusterNum );
+			}
+			if( clusterNum < clusterRev.Num() )
+			{
+				clusterRev[clusterNum] = AdvanceGlobalEpoch();
+			}
+			if( file->GetCluster( clusterNum ).numPortals >= 2 )
+			{
+				if( ++portalRev == 0u )
+				{
+					if( portalCacheIndex != NULL )
+					{
+						DeletePortalCache();
+					}
+					portalRev = 1u;
+				}
+			}
+		}
+		else if( clusterNum < 0 )
+		{
+			const aasPortal_t& portal = file->GetPortal( -clusterNum );
+			const int c0 = portal.clusters[0];
+			const int c1 = portal.clusters[1];
+			if( areaCacheIndex != NULL )
+			{
+				if( c0 > 0 )
+				{
+					DeleteClusterCache( c0 );
+				}
+				if( c1 > 0 && c1 != c0 )
+				{
+					DeleteClusterCache( c1 );
+				}
+			}
+			const uint32 newEpoch = AdvanceGlobalEpoch();
+			if( c0 > 0 && c0 < clusterRev.Num() )
+			{
+				clusterRev[c0] = newEpoch;
+			}
+			if( c1 > 0 && c1 < clusterRev.Num() )
+			{
+				clusterRev[c1] = newEpoch;
+			}
+			if( ++portalRev == 0u )
+			{
+				if( portalCacheIndex != NULL )
+				{
+					DeletePortalCache();
+				}
+				portalRev = 1u;
+			}
+			if( ++portalGraphRev == 0u )
+			{
+				portalGraphRev = 1u;
+			}
+		}
+		return;
+	}
 
 	if( areaCacheIndex != NULL )
 	{
@@ -1121,15 +1649,23 @@ void idAASLocal::DisableArea( int areaNum )
 	}
 
 	file->SetAreaTravelFlag( areaNum, TFL_INVALID );
+	areaStateRev = NextGlobalAreaStateRev();
 	//puncho start - R2 router: its door state follows
 	if( router != NULL )
 	{
 		router->SetAreaEnabled( areaNum, false );
+		if( ++routerRev == 0u )
+		{
+			routerRev = 1u;
+		}
 	}
 	//puncho end - R2 router
 
 	RemoveRoutingCacheUsingArea( areaNum );
-	FlushWallCache();	//puncho - ai-avoidance (WP-A2)
+	if( !AAS_ObstacleFixActive() )
+	{
+		FlushWallCache();	//puncho - ai-avoidance (WP-A2)
+	}
 }
 
 /*
@@ -1145,17 +1681,123 @@ void idAASLocal::EnableArea( int areaNum )
 	{
 		return;
 	}
+	if( AAS_ObstacleFixActive() && areaNum < initiallyInvalidAreas.Num() && initiallyInvalidAreas[areaNum] != 0 )
+	{
+		return;
+	}
 
 	file->RemoveAreaTravelFlag( areaNum, TFL_INVALID );
+	areaStateRev = NextGlobalAreaStateRev();
 	//puncho start - R2 router: its door state follows
 	if( router != NULL )
 	{
 		router->SetAreaEnabled( areaNum, true );
+		if( ++routerRev == 0u )
+		{
+			routerRev = 1u;
+		}
 	}
 	//puncho end - R2 router
 
 	RemoveRoutingCacheUsingArea( areaNum );
-	FlushWallCache();	//puncho - ai-avoidance (WP-A2)
+	if( !AAS_ObstacleFixActive() )
+	{
+		FlushWallCache();	//puncho - ai-avoidance (WP-A2)
+	}
+}
+
+/*
+============
+idAASLocal::BeginAreaStateBatch
+============
+*/
+void idAASLocal::BeginAreaStateBatch()
+{
+	if( !file )
+	{
+		return;
+	}
+	if( areaStateBatchDepth == 0 )
+	{
+		pendingInvalidatedAreas.SetNum( 0 );
+		if( router != NULL )
+		{
+			router->BeginAreaChanges();
+		}
+	}
+	areaStateBatchDepth++;
+}
+
+/*
+============
+idAASLocal::EndAreaStateBatch
+============
+*/
+void idAASLocal::EndAreaStateBatch()
+{
+	if( !file )
+	{
+		return;
+	}
+	if( areaStateBatchDepth <= 0 )
+	{
+		areaStateBatchDepth = 0;
+		return;
+	}
+	areaStateBatchDepth--;
+	if( areaStateBatchDepth > 0 )
+	{
+		return;
+	}
+
+	if( pendingInvalidatedAreas.Num() > 0 )
+	{
+		InvalidateScopedAreas( pendingInvalidatedAreas );
+		pendingInvalidatedAreas.SetNum( 0 );
+	}
+	if( router != NULL )
+	{
+		router->EndAreaChanges();
+	}
+	batchCommitCount++;
+}
+
+/*
+============
+idAASLocal::CollectAreaStateAreas_r
+============
+*/
+void idAASLocal::CollectAreaStateAreas_r( int nodeNum, const idBounds& bounds, const int areaContents, idList<int, TAG_AAS>& outAreas ) const
+{
+	int res;
+	const aasNode_t* node;
+
+	while( nodeNum != 0 )
+	{
+		if( nodeNum < 0 )
+		{
+			if( file->GetArea( -nodeNum ).contents & areaContents )
+			{
+				outAreas.Append( -nodeNum );
+			}
+			break;
+		}
+		node = &file->GetNode( nodeNum );
+		res = bounds.PlaneSide( file->GetPlane( node->planeNum ) );
+		if( res == PLANESIDE_BACK )
+		{
+			nodeNum = node->children[1];
+		}
+		else if( res == PLANESIDE_FRONT )
+		{
+			nodeNum = node->children[0];
+		}
+		else
+		{
+			CollectAreaStateAreas_r( node->children[1], bounds, areaContents, outAreas );
+			nodeNum = node->children[0];
+		}
+	}
 }
 
 /*
@@ -1226,18 +1868,228 @@ bool idAASLocal::SetAreaState( const idBounds& bounds, const int areaContents, b
 	expBounds[1] = bounds[1] - file->GetSettings().boundingBoxes[0][0];
 
 	// find all areas within or touching the bounds with the given contents and disable/enable them for routing
-	//puncho start - R2 router: the areas of one call change together, as one door change of the router
-	if( router != NULL )
-	{
-		router->BeginAreaChanges();
-	}
+	BeginAreaStateBatch();
 	const bool found = SetAreaState_r( 1, expBounds, areaContents, disabled );
-	if( router != NULL )
-	{
-		router->EndAreaChanges();
-	}
+	EndAreaStateBatch();
 	return found;
-	//puncho end - R2 router
+}
+
+/*
+============
+idAASLocal::SetAreaStateOwned
+
+WP-AD4 (R2-B3, E-P2b-5, OD-6): Per-owner deduplicated area sets with increment-before-decrement
+replace rule (zero 1->0->1 flicker) and per-AAS AREACONTENTS_OBSTACLE | AREACONTENTS_CLUSTERPORTAL retry.
+============
+*/
+bool idAASLocal::SetAreaStateOwned( const aasOwnerKey_t& owner, const idBounds& bounds, const int areaContents, bool disabled )
+{
+	if( !file )
+	{
+		return false;
+	}
+	if( !AAS_ObstacleFixActive() || !owner.IsValid() )
+	{
+		return SetAreaState( bounds, areaContents, disabled );
+	}
+
+	const int numAreas = file->GetNumAreas();
+	if( areaOwnerCount.Num() < numAreas )
+	{
+		areaOwnerCount.AssureSize( numAreas, 0 );
+	}
+
+	idBounds expBounds;
+	expBounds[0] = bounds[0] - file->GetSettings().boundingBoxes[0][1];
+	expBounds[1] = bounds[1] - file->GetSettings().boundingBoxes[0][0];
+
+	idList<int, TAG_AAS> matchedAreas;
+	CollectAreaStateAreas_r( 1, expBounds, areaContents, matchedAreas );
+	// E-P2b-5 per-AAS retry when AREACONTENTS_OBSTACLE matches 0 areas
+	if( matchedAreas.Num() == 0 && areaContents == AREACONTENTS_OBSTACLE )
+	{
+		CollectAreaStateAreas_r( 1, expBounds, AREACONTENTS_OBSTACLE | AREACONTENTS_CLUSTERPORTAL, matchedAreas );
+	}
+
+	if( matchedAreas.Num() > 1 )
+	{
+		matchedAreas.SortWithTemplate();
+		int writeIdx = 1;
+		for( int i = 1; i < matchedAreas.Num(); i++ )
+		{
+			if( matchedAreas[i] != matchedAreas[writeIdx - 1] )
+			{
+				matchedAreas[writeIdx++] = matchedAreas[i];
+			}
+		}
+		matchedAreas.SetNum( writeIdx );
+	}
+
+	int existingIdx = -1;
+	for( int i = 0; i < areaBlockers.Num(); i++ )
+	{
+		if( areaBlockers[i].owner == owner )
+		{
+			existingIdx = i;
+			break;
+		}
+	}
+
+	if( !disabled )
+	{
+		if( existingIdx >= 0 )
+		{
+			BeginAreaStateBatch();
+			const idList<int, TAG_AAS>& oldAreas = areaBlockers[existingIdx].areas;
+			for( int i = 0; i < oldAreas.Num(); i++ )
+			{
+				const int a = oldAreas[i];
+				if( a > 0 && a < areaOwnerCount.Num() && areaOwnerCount[a] > 0 )
+				{
+					areaOwnerCount[a]--;
+					if( areaOwnerCount[a] == 0 )
+					{
+						EnableArea( a );
+					}
+				}
+			}
+			areaBlockers.RemoveIndexFast( existingIdx );
+			EndAreaStateBatch();
+		}
+		return ( matchedAreas.Num() > 0 );
+	}
+
+	if( matchedAreas.Num() == 0 )
+	{
+		if( existingIdx >= 0 )
+		{
+			ReleaseAreaStateOwner( owner );
+		}
+		return false;
+	}
+
+	BeginAreaStateBatch();
+	// Replace rule: increment NEW area set BEFORE decrementing OLD area set so shared areas never flicker 1->0->1
+	for( int i = 0; i < matchedAreas.Num(); i++ )
+	{
+		const int a = matchedAreas[i];
+		if( a > 0 && a < areaOwnerCount.Num() )
+		{
+			if( areaOwnerCount[a] == 0 )
+			{
+				areaOwnerCount[a] = 1;
+				DisableArea( a );
+			}
+			else if( areaOwnerCount[a] < 65535u )
+			{
+				areaOwnerCount[a]++;
+			}
+		}
+	}
+	if( existingIdx >= 0 )
+	{
+		const idList<int, TAG_AAS>& oldAreas = areaBlockers[existingIdx].areas;
+		for( int i = 0; i < oldAreas.Num(); i++ )
+		{
+			const int a = oldAreas[i];
+			if( a > 0 && a < areaOwnerCount.Num() && areaOwnerCount[a] > 0 )
+			{
+				areaOwnerCount[a]--;
+				if( areaOwnerCount[a] == 0 )
+				{
+					EnableArea( a );
+				}
+			}
+		}
+		areaBlockers[existingIdx].areas = matchedAreas;
+	}
+	else
+	{
+		aasAreaBlocker_t& rec = areaBlockers.Alloc();
+		rec.owner = owner;
+		rec.areas = matchedAreas;
+	}
+	EndAreaStateBatch();
+	return true;
+}
+
+/*
+============
+idAASLocal::ReleaseAreaStateOwner
+============
+*/
+void idAASLocal::ReleaseAreaStateOwner( const aasOwnerKey_t& owner )
+{
+	if( !file || !owner.IsValid() )
+	{
+		return;
+	}
+	for( int i = 0; i < areaBlockers.Num(); i++ )
+	{
+		if( areaBlockers[i].owner == owner )
+		{
+			BeginAreaStateBatch();
+			const idList<int, TAG_AAS>& oldAreas = areaBlockers[i].areas;
+			for( int j = 0; j < oldAreas.Num(); j++ )
+			{
+				const int a = oldAreas[j];
+				if( a > 0 && a < areaOwnerCount.Num() && areaOwnerCount[a] > 0 )
+				{
+					areaOwnerCount[a]--;
+					if( areaOwnerCount[a] == 0 )
+					{
+						EnableArea( a );
+					}
+				}
+			}
+			areaBlockers.RemoveIndexFast( i );
+			EndAreaStateBatch();
+			return;
+		}
+	}
+}
+
+/*
+============
+idAASLocal::ReleaseAllAreaStateForEntity
+============
+*/
+void idAASLocal::ReleaseAllAreaStateForEntity( int entityNumber, int spawnId )
+{
+	if( !file || entityNumber < 0 )
+	{
+		return;
+	}
+	bool startedBatch = false;
+	for( int i = areaBlockers.Num() - 1; i >= 0; i-- )
+	{
+		if( areaBlockers[i].owner.entityNumber == entityNumber && areaBlockers[i].owner.spawnId == spawnId )
+		{
+			if( !startedBatch )
+			{
+				BeginAreaStateBatch();
+				startedBatch = true;
+			}
+			const idList<int, TAG_AAS>& oldAreas = areaBlockers[i].areas;
+			for( int j = 0; j < oldAreas.Num(); j++ )
+			{
+				const int a = oldAreas[j];
+				if( a > 0 && a < areaOwnerCount.Num() && areaOwnerCount[a] > 0 )
+				{
+					areaOwnerCount[a]--;
+					if( areaOwnerCount[a] == 0 )
+					{
+						EnableArea( a );
+					}
+				}
+			}
+			areaBlockers.RemoveIndexFast( i );
+		}
+	}
+	if( startedBatch )
+	{
+		EndAreaStateBatch();
+	}
 }
 
 /*
@@ -1289,9 +2141,7 @@ void idAASLocal::SetObstacleState( const idRoutingObstacle* obstacle, bool enabl
 
 	if( file->HasFlatReach() )
 	{
-		const int numReach = file->GetNumReachabilities();
-		reachDisableCount.AssureSize( numReach, 0 );
-		reachRuntimeInvalid.AssureSize( numReach, 0 );
+		EnsureDynReachArrays();
 		const aasRevReachHot_t* const revHot = file->GetRevReachHotPtr();
 		const aasReachCold_t* const reachCold = file->GetReachColdPtr();
 
@@ -1336,17 +2186,29 @@ void idAASLocal::SetObstacleState( const idRoutingObstacle* obstacle, bool enabl
 				{
 					if( enable )
 					{
-						reachDisableCount[( int )reachId]--;
-						if( reachDisableCount[( int )reachId] <= 0 )
+						// Legacy inverted polarity preserved verbatim when !AAS_ObstacleFixActive() (Fable B1: exact byte-- wrap 0 -> 255)
+						const byte legacyByte = ( byte )( reachDisableCount[( int )reachId] - 1 );
+						reachDisableCount[( int )reachId] = legacyByte;
+						if( legacyByte == 0 )
 						{
-							reachRuntimeInvalid[( int )reachId] = 0;
-							reachDisableCount[( int )reachId] = 0;
+							if( IsReachDynDisabled( reachId ) )
+							{
+								ClearReachDynBit( reachId );
+								if( activeBlockedReaches > 0 )
+								{
+									activeBlockedReaches--;
+								}
+							}
 						}
 					}
 					else
 					{
-						reachRuntimeInvalid[( int )reachId] = 1;
-						reachDisableCount[( int )reachId]++;
+						if( !IsReachDynDisabled( reachId ) )
+						{
+							SetReachDynBit( reachId );
+							activeBlockedReaches++;
+						}
+						reachDisableCount[( int )reachId] = ( uint16 )( ( byte )( reachDisableCount[( int )reachId] + 1 ) );
 					}
 				}
 			}
@@ -1408,7 +2270,7 @@ void idAASLocal::SetObstacleState( const idRoutingObstacle* obstacle, bool enabl
 						const uint32 reachId = revHot[rIdx].reachId;
 						const int baseType = file->GetReachHot( reachId ).travelType;
 						const int effType = EffectiveReachTravelType( reachId, baseType );
-						if( baseType != revHot[rIdx].travelType || ( reachRuntimeInvalid[( int )reachId] != 0 && ( baseType & TFL_INVALID ) != 0 ) )
+						if( baseType != revHot[rIdx].travelType || ( IsReachDynDisabled( reachId ) && ( baseType & TFL_INVALID ) != 0 ) )
 						{
 							common->Error( "aas_flatReachVerify: SetObstacleState mutated idAASFile reachId=%u baseType=%d", reachId, baseType );
 						}
@@ -1487,6 +2349,431 @@ void idAASLocal::SetObstacleState( const idRoutingObstacle* obstacle, bool enabl
 
 /*
 ============
+idAASLocal::AddObstacleAtSlot
+
+WP-AD4: Fixed-polarity generational obstacle registration with endpoint AABB pre-filtering,
+zero writes to flat idAASFile, exact blockedReachIds[] capture for O(k) removal, batched router
+reach updates, and scoped cluster/portal invalidation ONLY for 0 -> 1 transitioning reaches.
+============
+*/
+bool idAASLocal::AddObstacleAtSlot( uint16 slot, uint16 gen, const idBounds& bounds )
+{
+	if( !file || ( int )slot >= MAX_AAS_OBSTACLE_SLOTS )
+	{
+		return false;
+	}
+
+	if( obstacleSlots.Num() <= ( int )slot )
+	{
+		const int oldNum = obstacleSlots.Num();
+		const int needed = ( int )slot + 1;
+		if( obstacleSlots.NumAllocated() < needed )
+		{
+			// Fable Minor 5: Grow geometrically to avoid O(N^2) reallocation/copy of slot idLists
+			obstacleSlots.Resize( Max( needed, Max( 16, obstacleSlots.NumAllocated() * 2 ) ) );
+		}
+		obstacleSlots.SetNum( needed );
+		for( int k = oldNum; k < obstacleSlots.Num(); k++ )
+		{
+			obstacleSlots[k].active = false;
+			obstacleSlots[k].gen = 0;
+		}
+	}
+
+	aasObstacleSlot_t& s = obstacleSlots[( int )slot];
+	if( s.active )
+	{
+		RemoveObstacleAtSlot( slot, s.gen );
+	}
+
+	EnsureDynReachArrays();
+
+	s.active = true;
+	s.gen = gen;
+	s.bounds[0] = bounds[0] - file->GetSettings().boundingBoxes[0][1];
+	s.bounds[1] = bounds[1] - file->GetSettings().boundingBoxes[0][0];
+	s.areas.SetNum( 0 );
+	s.blockedReachIds.SetNum( 0 );
+	activeObstacleSlotCount++;
+
+	if( file->GetNumNodes() > 1 )
+	{
+		idList<int> rawAreas;
+		GetBoundsAreas_r( 1, s.bounds, rawAreas );
+		if( rawAreas.Num() > 1 )
+		{
+			rawAreas.SortWithTemplate();
+			int writeIdx = 1;
+			for( int i = 1; i < rawAreas.Num(); i++ )
+			{
+				if( rawAreas[i] != rawAreas[writeIdx - 1] )
+				{
+					rawAreas[writeIdx++] = rawAreas[i];
+				}
+			}
+			rawAreas.SetNum( writeIdx );
+		}
+		s.areas.SetNum( rawAreas.Num() );
+		for( int i = 0; i < rawAreas.Num(); i++ )
+		{
+			s.areas[i] = rawAreas[i];
+		}
+	}
+
+	const idVec3 bMin = s.bounds[0];
+	const idVec3 bMax = s.bounds[1];
+	const bool useFlat = file->HasFlatReach();
+	uint64 lineTestsRun = 0;
+	uint64 lineTestsSkipped = 0;
+
+	idList<int, TAG_AAS> invAreas;
+	if( router != NULL )
+	{
+		router->BeginReachChanges();
+	}
+
+	auto markReachBlocked = [&]( uint32 reachId, int fromA, int toA )
+	{
+		if( ( int )reachId >= reachDisableCount.Num() )
+		{
+			return;
+		}
+		s.blockedReachIds.Append( reachId );
+		const uint16 prevCount = reachDisableCount[( int )reachId];
+		if( prevCount < 65535u )
+		{
+			reachDisableCount[( int )reachId] = ( uint16 )( prevCount + 1u );
+		}
+		if( prevCount == 0u )
+		{
+			SetReachDynBit( reachId );
+			activeBlockedReaches++;
+			if( !useFlat && ( int )reachId < legacyReachById.Num() && legacyReachById[( int )reachId] != NULL )
+			{
+				legacyReachById[( int )reachId]->travelType |= TFL_INVALID;
+			}
+			if( router != NULL )
+			{
+				router->SetReachBlocked( reachId, true );
+			}
+			if( toA > 0 )
+			{
+				invAreas.Append( toA );
+			}
+			if( fromA > 0 && fromA != toA && ( file->GetArea( fromA ).cluster < 0 || file->GetArea( fromA ).cluster != file->GetArea( toA ).cluster ) )
+			{
+				invAreas.Append( fromA );
+			}
+		}
+	};
+
+	if( useFlat )
+	{
+		const aasRevReachHot_t* const revHot = file->GetRevReachHotPtr();
+		const aasReachCold_t* const reachCold = file->GetReachColdPtr();
+
+		for( int i = 0; i < s.areas.Num(); i++ )
+		{
+			const int areaNum = s.areas[i];
+			const uint32 revBegin = file->GetAreaRevReachBegin( areaNum );
+			const uint32 revEnd = file->GetAreaRevReachEnd( areaNum );
+			if( revBegin >= revEnd )
+			{
+				continue;
+			}
+			const uint32 rBegin = file->GetAreaReachBegin( areaNum );
+			const uint32 rEnd = file->GetAreaReachEnd( areaNum );
+			const uint32 outDeg = rEnd - rBegin;
+
+			// Pre-filter 1: union AABB of all outgoing reach start points in this area
+			idBounds outStartBounds;
+			outStartBounds.Clear();
+			for( uint32 outId = rBegin; outId < rEnd; outId++ )
+			{
+				outStartBounds.AddPoint( reachCold[outId].start );
+			}
+
+			for( uint32 rIdx = revBegin; rIdx < revEnd; rIdx++ )
+			{
+				// Only skip statically invalid reaches; NEVER skip reaches dynamically disabled by another obstacle
+				if( revHot[rIdx].travelType & TFL_INVALID )
+				{
+					continue;
+				}
+				const uint32 reachId = revHot[rIdx].reachId;
+				const idVec3& p0 = reachCold[reachId].end;
+				bool inside = false;
+				if( s.bounds.ContainsPoint( p0 ) )
+				{
+					inside = true;
+				}
+				else if( outDeg > 0 )
+				{
+					// Per-area union reject: if p0 and ALL outgoing starts lie on the same outer side of s.bounds
+					const bool areaReject =
+						( p0.x < bMin.x && outStartBounds[1].x < bMin.x ) ||
+						( p0.x > bMax.x && outStartBounds[0].x > bMax.x ) ||
+						( p0.y < bMin.y && outStartBounds[1].y < bMin.y ) ||
+						( p0.y > bMax.y && outStartBounds[0].y > bMax.y ) ||
+						( p0.z < bMin.z && outStartBounds[1].z < bMin.z ) ||
+						( p0.z > bMax.z && outStartBounds[0].z > bMax.z );
+					if( areaReject )
+					{
+						lineTestsSkipped += outDeg;
+					}
+					else
+					{
+						for( uint32 outId = rBegin; outId < rEnd; outId++ )
+						{
+							const idVec3& p1 = reachCold[outId].start;
+							// Pre-filter 2: 6-compare segment-AABB reject
+							if( ( p0.x < bMin.x && p1.x < bMin.x ) || ( p0.x > bMax.x && p1.x > bMax.x ) ||
+									( p0.y < bMin.y && p1.y < bMin.y ) || ( p0.y > bMax.y && p1.y > bMax.y ) ||
+									( p0.z < bMin.z && p1.z < bMin.z ) || ( p0.z > bMax.z && p1.z > bMax.z ) )
+							{
+								lineTestsSkipped++;
+								continue;
+							}
+							lineTestsRun++;
+							if( s.bounds.LineIntersection( p0, p1 ) )
+							{
+								inside = true;
+								break;
+							}
+						}
+					}
+				}
+				if( inside )
+				{
+					markReachBlocked( reachId, revHot[rIdx].fromAreaNum, areaNum );
+				}
+			}
+		}
+	}
+	else
+	{
+		// Legacy mode (!file->HasFlatReach()): mirror 0 <-> 1 onto legacyReachById
+		for( int i = 0; i < s.areas.Num(); i++ )
+		{
+			const int areaNum = s.areas[i];
+			const aasArea_t* area = &file->GetArea( areaNum );
+			if( area->legacyRevReach == NULL )
+			{
+				continue;
+			}
+			idBounds outStartBounds;
+			outStartBounds.Clear();
+			uint32 outDeg = 0;
+			for( const idReachability* reach = area->legacyReach; reach != NULL; reach = reach->next )
+			{
+				outStartBounds.AddPoint( reach->start );
+				outDeg++;
+			}
+
+			for( const idReachability* rev_reach = area->legacyRevReach; rev_reach != NULL; rev_reach = rev_reach->rev_next )
+			{
+				uint32 reachId = AAS_REACH_NONE;
+				const int fromA = rev_reach->fromAreaNum;
+				if( fromA >= 0 && fromA + 1 < legacyAreaReachOffset.Num() )
+				{
+					const uint32 cand = legacyAreaReachOffset[fromA] + ( uint32 )rev_reach->number;
+					if( cand < ( uint32 )legacyReachById.Num() && legacyReachById[( int )cand] == rev_reach )
+					{
+						reachId = cand;
+					}
+					else
+					{
+						const uint32 b = legacyAreaReachOffset[fromA];
+						const uint32 e = legacyAreaReachOffset[fromA + 1];
+						for( uint32 c = b; c < e; c++ )
+						{
+							if( legacyReachById[( int )c] == rev_reach )
+							{
+								reachId = c;
+								break;
+							}
+						}
+					}
+				}
+				if( reachId == AAS_REACH_NONE )
+				{
+					continue;
+				}
+				// Skip only statically invalid reaches; NEVER skip reaches already dynamically blocked
+				if( ( rev_reach->travelType & TFL_INVALID ) && !IsReachDynDisabled( reachId ) )
+				{
+					continue;
+				}
+
+				const idVec3& p0 = rev_reach->end;
+				bool inside = false;
+				if( s.bounds.ContainsPoint( p0 ) )
+				{
+					inside = true;
+				}
+				else if( outDeg > 0 )
+				{
+					const bool areaReject =
+						( p0.x < bMin.x && outStartBounds[1].x < bMin.x ) ||
+						( p0.x > bMax.x && outStartBounds[0].x > bMax.x ) ||
+						( p0.y < bMin.y && outStartBounds[1].y < bMin.y ) ||
+						( p0.y > bMax.y && outStartBounds[0].y > bMax.y ) ||
+						( p0.z < bMin.z && outStartBounds[1].z < bMin.z ) ||
+						( p0.z > bMax.z && outStartBounds[0].z > bMax.z );
+					if( areaReject )
+					{
+						lineTestsSkipped += outDeg;
+					}
+					else
+					{
+						for( const idReachability* reach = area->legacyReach; reach != NULL; reach = reach->next )
+						{
+							const idVec3& p1 = reach->start;
+							if( ( p0.x < bMin.x && p1.x < bMin.x ) || ( p0.x > bMax.x && p1.x > bMax.x ) ||
+									( p0.y < bMin.y && p1.y < bMin.y ) || ( p0.y > bMax.y && p1.y > bMax.y ) ||
+									( p0.z < bMin.z && p1.z < bMin.z ) || ( p0.z > bMax.z && p1.z > bMax.z ) )
+							{
+								lineTestsSkipped++;
+								continue;
+							}
+							lineTestsRun++;
+							if( s.bounds.LineIntersection( p0, p1 ) )
+							{
+								inside = true;
+								break;
+							}
+						}
+					}
+				}
+				if( inside )
+				{
+					markReachBlocked( reachId, fromA, areaNum );
+				}
+			}
+		}
+	}
+
+	if( router != NULL )
+	{
+		router->EndReachChanges();
+		if( invAreas.Num() > 0 && ++routerRev == 0u )
+		{
+			routerRev = 1u;
+		}
+	}
+
+	lastObsLineTestsRun = lineTestsRun;
+	lastObsLineTestsSkipped = lineTestsSkipped;
+
+	if( invAreas.Num() > 0 )
+	{
+		InvalidateScopedAreas( invAreas );
+	}
+	return true;
+}
+
+/*
+============
+idAASLocal::RemoveObstacleAtSlot
+
+WP-AD4: O(k) symmetric obstacle removal over exact recorded blockedReachIds[], validating slot & gen.
+============
+*/
+void idAASLocal::RemoveObstacleAtSlot( uint16 slot, uint16 gen )
+{
+	if( !file || ( int )slot >= obstacleSlots.Num() )
+	{
+		return;
+	}
+	aasObstacleSlot_t& s = obstacleSlots[( int )slot];
+	if( !s.active || s.gen != gen )
+	{
+		return;
+	}
+
+	const bool useFlat = file->HasFlatReach();
+	const aasReachHot_t* const reachHot = useFlat ? file->GetReachHotPtr() : NULL;
+	idList<int, TAG_AAS> invAreas;
+
+	if( router != NULL )
+	{
+		router->BeginReachChanges();
+	}
+
+	for( int i = 0; i < s.blockedReachIds.Num(); i++ )
+	{
+		const uint32 reachId = s.blockedReachIds[i];
+		if( ( int )reachId >= reachDisableCount.Num() )
+		{
+			continue;
+		}
+		if( reachDisableCount[( int )reachId] > 0u )
+		{
+			reachDisableCount[( int )reachId]--;
+			if( reachDisableCount[( int )reachId] == 0u )
+			{
+				ClearReachDynBit( reachId );
+				if( activeBlockedReaches > 0 )
+				{
+					activeBlockedReaches--;
+				}
+				if( !useFlat && ( int )reachId < legacyReachById.Num() && legacyReachById[( int )reachId] != NULL )
+				{
+					legacyReachById[( int )reachId]->travelType &= ~TFL_INVALID;
+				}
+				if( router != NULL )
+				{
+					router->SetReachBlocked( reachId, false );
+				}
+				int fromA = 0;
+				int toA = 0;
+				if( useFlat )
+				{
+					fromA = reachHot[reachId].fromAreaNum;
+					toA = reachHot[reachId].toAreaNum;
+				}
+				else if( ( int )reachId < legacyReachById.Num() && legacyReachById[( int )reachId] != NULL )
+				{
+					fromA = legacyReachById[( int )reachId]->fromAreaNum;
+					toA = legacyReachById[( int )reachId]->toAreaNum;
+				}
+				if( toA > 0 )
+				{
+					invAreas.Append( toA );
+				}
+				if( fromA > 0 && fromA != toA && ( file->GetArea( fromA ).cluster < 0 || file->GetArea( fromA ).cluster != file->GetArea( toA ).cluster ) )
+				{
+					invAreas.Append( fromA );
+				}
+			}
+		}
+	}
+
+	if( router != NULL )
+	{
+		router->EndReachChanges();
+		if( invAreas.Num() > 0 && ++routerRev == 0u )
+		{
+			routerRev = 1u;
+		}
+	}
+
+	s.active = false;
+	s.areas.SetNum( 0 );
+	s.blockedReachIds.SetNum( 0 );
+	if( activeObstacleSlotCount > 0 )
+	{
+		activeObstacleSlotCount--;
+	}
+
+	if( invAreas.Num() > 0 )
+	{
+		InvalidateScopedAreas( invAreas );
+	}
+}
+
+/*
+============
 idAASLocal::AddObstacle
 ============
 */
@@ -1497,6 +2784,37 @@ aasHandle_t idAASLocal::AddObstacle( const idBounds& bounds )
 	if( !file )
 	{
 		return -1;
+	}
+
+	if( AAS_ObstacleFixActive() )
+	{
+		int freeSlot = -1;
+		for( int i = 0; i < obstacleSlots.Num(); i++ )
+		{
+			if( !obstacleSlots[i].active )
+			{
+				freeSlot = i;
+				break;
+			}
+		}
+		if( freeSlot < 0 )
+		{
+			if( obstacleSlots.Num() >= MAX_AAS_OBSTACLE_SLOTS )
+			{
+				return -1;
+			}
+			freeSlot = obstacleSlots.Num();
+		}
+		localSlotGen = ( uint16 )( ( localSlotGen + 1u ) & 0x7FFFu );
+		if( localSlotGen == 0u )
+		{
+			localSlotGen = 1u;
+		}
+		if( !AddObstacleAtSlot( ( uint16 )freeSlot, localSlotGen, bounds ) )
+		{
+			return -1;
+		}
+		return AAS_HandleMake( ( uint16 )freeSlot, localSlotGen );
 	}
 
 	obstacle = new( TAG_AAS ) idRoutingObstacle;
@@ -1520,6 +2838,14 @@ void idAASLocal::RemoveObstacle( const aasHandle_t handle )
 	{
 		return;
 	}
+	if( AAS_ObstacleFixActive() )
+	{
+		if( handle >= 0 )
+		{
+			RemoveObstacleAtSlot( AAS_HandleSlot( handle ), AAS_HandleGen( handle ) );
+		}
+		return;
+	}
 	if( ( handle >= 0 ) && ( handle < obstacleList.Num() ) )
 	{
 		SetObstacleState( obstacleList[handle], false );
@@ -1541,6 +2867,95 @@ void idAASLocal::RemoveAllObstacles()
 	if( !file )
 	{
 		return;
+	}
+
+	if( activeObstacleSlotCount > 0 || obstacleSlots.Num() > 0 )
+	{
+		idList<int, TAG_AAS> invAreas;
+		const bool useFlat = file->HasFlatReach();
+		const aasReachHot_t* const reachHot = useFlat ? file->GetReachHotPtr() : NULL;
+		if( router != NULL )
+		{
+			router->BeginReachChanges();
+		}
+		for( i = 0; i < obstacleSlots.Num(); i++ )
+		{
+			aasObstacleSlot_t& s = obstacleSlots[i];
+			if( !s.active )
+			{
+				continue;
+			}
+			for( int j = 0; j < s.blockedReachIds.Num(); j++ )
+			{
+				const uint32 reachId = s.blockedReachIds[j];
+				if( ( int )reachId < reachDisableCount.Num() && reachDisableCount[( int )reachId] > 0u )
+				{
+					reachDisableCount[( int )reachId] = 0u;
+					if( IsReachDynDisabled( reachId ) )
+					{
+						ClearReachDynBit( reachId );
+						if( activeBlockedReaches > 0 )
+						{
+							activeBlockedReaches--;
+						}
+						if( !useFlat && ( int )reachId < legacyReachById.Num() && legacyReachById[( int )reachId] != NULL )
+						{
+							legacyReachById[( int )reachId]->travelType &= ~TFL_INVALID;
+						}
+						if( router != NULL )
+						{
+							router->SetReachBlocked( reachId, false );
+						}
+						int fromA = 0;
+						int toA = 0;
+						if( useFlat )
+						{
+							fromA = reachHot[reachId].fromAreaNum;
+							toA = reachHot[reachId].toAreaNum;
+						}
+						else if( ( int )reachId < legacyReachById.Num() && legacyReachById[( int )reachId] != NULL )
+						{
+							fromA = legacyReachById[( int )reachId]->fromAreaNum;
+							toA = legacyReachById[( int )reachId]->toAreaNum;
+						}
+						if( toA > 0 )
+						{
+							invAreas.Append( toA );
+						}
+						if( fromA > 0 && fromA != toA && ( file->GetArea( fromA ).cluster < 0 || file->GetArea( fromA ).cluster != file->GetArea( toA ).cluster ) )
+						{
+							invAreas.Append( fromA );
+						}
+					}
+				}
+			}
+			s.active = false;
+			s.areas.SetNum( 0 );
+			s.blockedReachIds.SetNum( 0 );
+		}
+		if( router != NULL )
+		{
+			router->EndReachChanges();
+			if( invAreas.Num() > 0 && ++routerRev == 0u )
+			{
+				routerRev = 1u;
+			}
+		}
+		activeObstacleSlotCount = 0;
+		obstacleSlots.SetNum( 0 );
+		if( reachDisableCount.Num() > 0 )
+		{
+			memset( reachDisableCount.Ptr(), 0, ( size_t )reachDisableCount.Num() * sizeof( uint16 ) );
+		}
+		if( disabledReachBits.Num() > 0 )
+		{
+			memset( disabledReachBits.Ptr(), 0, ( size_t )disabledReachBits.Num() * sizeof( uint64 ) );
+		}
+		activeBlockedReaches = 0;
+		if( invAreas.Num() > 0 )
+		{
+			InvalidateScopedAreas( invAreas );
+		}
 	}
 
 	for( i = 0; i < obstacleList.Num(); i++ )
@@ -1743,7 +3158,7 @@ void idAASLocal::UpdateAreaRoutingCache( idRoutingCache* areaCache ) const
 	if( file->HasFlatReach() )
 	{
 		const aasRevReachHot_t* const revHot = file->GetRevReachHotPtr();
-		const byte* const dynInvalid = ( reachRuntimeInvalid.Num() != 0 ) ? reachRuntimeInvalid.Ptr() : NULL;
+		const uint64* const dynBits = ( activeBlockedReaches > 0 && disabledReachBits.Num() != 0 ) ? disabledReachBits.Ptr() : NULL;
 
 		// while there are updates in the list
 		while( updateListStart )
@@ -1767,7 +3182,7 @@ void idAASLocal::UpdateAreaRoutingCache( idRoutingCache* areaCache ) const
 			for( uint32 rIdx = revBegin; rIdx < revEnd; rIdx++ )
 			{
 				const aasRevReachHot_t& rev = revHot[rIdx];
-				const int effTravelType = ( dynInvalid != NULL && dynInvalid[rev.reachId] ) ? ( rev.travelType | TFL_INVALID ) : rev.travelType;
+				const int effTravelType = ( dynBits != NULL && ( ( dynBits[rev.reachId >> 6] >> ( rev.reachId & 63u ) ) & 1ull ) != 0 ) ? ( rev.travelType | TFL_INVALID ) : rev.travelType;
 
 				// if the reachability uses an undesired travel type
 				if( effTravelType & badTravelFlags )
@@ -2121,6 +3536,8 @@ idRoutingCache* idAASLocal::GetPortalRoutingCache( int clusterNum, int areaNum, 
 		cache->areaNum = areaNum;
 		cache->startTravelTime = 1;
 		cache->travelFlags = travelFlags;
+		cache->portalRev = portalRev;
+		cache->goalClusterRev = GoalClusterRev( areaNum );
 		cache->prev = NULL;
 		cache->next = portalCacheIndex[areaNum];
 		if( portalCacheIndex[areaNum] )
@@ -2129,6 +3546,26 @@ idRoutingCache* idAASLocal::GetPortalRoutingCache( int clusterNum, int areaNum, 
 		}
 		portalCacheIndex[areaNum] = cache;
 		UpdatePortalRoutingCache( cache );
+		portalCacheRebuilds++;
+	}
+	else if( AAS_ObstacleFixActive() )
+	{
+		const uint32 curGoalClusterRev = GoalClusterRev( areaNum );
+		if( cache->portalRev != portalRev || cache->goalClusterRev != curGoalClusterRev )
+		{
+			memset( cache->travelTimes, 0, ( size_t )cache->size * sizeof( cache->travelTimes[0] ) );
+			memset( cache->reachabilities, 0, ( size_t )cache->size * sizeof( cache->reachabilities[0] ) );
+			cache->cluster = clusterNum;
+			cache->startTravelTime = 1;
+			cache->portalRev = portalRev;
+			cache->goalClusterRev = curGoalClusterRev;
+			UpdatePortalRoutingCache( cache );
+			portalCacheRebuilds++;
+		}
+		else
+		{
+			portalCacheHits++;
+		}
 	}
 	LinkCache( cache );
 	return cache;
@@ -2182,7 +3619,7 @@ bool idAASLocal::RouteToGoalAreaId( int areaNum, const idVec3 origin, int goalAr
 	// reachabilities off, which the router does not model: with an obstacle in the list the stock routing answers.
 	// (Nothing in the game adds an obstacle today. SetObstacleState marks reachabilities when an obstacle is
 	// REMOVED and never unmarks them; if obstacles come into use, this test must count marked reachabilities.)
-	if( router != NULL && obstacleList.Num() == 0 )
+	if( router != NULL && ( AAS_ObstacleFixActive() || obstacleList.Num() == 0 ) )
 	{
 		bool routerFound;
 		if( router->Route( areaNum, goalAreaNum, travelFlags, routerFound, travelTime, reachId ) )
@@ -2483,7 +3920,7 @@ bool idAASLocal::FindNearestGoal( aasGoal_t& goal, int areaNum, const idVec3 ori
 	const bool useFlat = file->HasFlatReach();
 	const aasReachHot_t* const reachHot = useFlat ? file->GetReachHotPtr() : NULL;
 	const aasReachCold_t* const reachCold = useFlat ? file->GetReachColdPtr() : NULL;
-	const byte* const dynInvalid = ( useFlat && reachRuntimeInvalid.Num() != 0 ) ? reachRuntimeInvalid.Ptr() : NULL;
+	const uint64* const dynBits = ( useFlat && activeBlockedReaches > 0 && disabledReachBits.Num() != 0 ) ? disabledReachBits.Ptr() : NULL;
 
 	// while there are updates in the list
 	while( updateListStart )
@@ -2515,7 +3952,7 @@ bool idAASLocal::FindNearestGoal( aasGoal_t& goal, int areaNum, const idVec3 ori
 			for( uint32 rid = rBegin; rid < rEnd; rid++ )
 			{
 				const aasReachHot_t& hot = reachHot[rid];
-				const int effType = ( dynInvalid != NULL && dynInvalid[rid] ) ? ( hot.travelType | TFL_INVALID ) : hot.travelType;
+				const int effType = ( dynBits != NULL && ( ( dynBits[rid >> 6] >> ( rid & 63u ) ) & 1ull ) != 0 ) ? ( hot.travelType | TFL_INVALID ) : hot.travelType;
 
 				// if the reachability uses an undesired travel type
 				if( effType & badTravelFlags )
@@ -4174,8 +5611,9 @@ void idAASLocal::RunFlatVerifyTest()
 		const idBounds obsBox = idBounds( file->GetArea( obsArea ).center ).Expand( 24.0f );
 
 		// Snapshot pre-test dynamic obstacle state so the live map is restored after verifying immutability
-		const idList<byte, TAG_AAS> savedDisable = reachDisableCount;
-		const idList<byte, TAG_AAS> savedInvalid = reachRuntimeInvalid;
+		const idList<uint16, TAG_AAS> savedDisable = reachDisableCount;
+		const idList<uint64, TAG_AAS> savedBits = disabledReachBits;
+		const int savedActiveBlocked = activeBlockedReaches;
 		struct savedLegacyReach_t
 		{
 			idReachability* ptr;
@@ -4183,7 +5621,7 @@ void idAASLocal::RunFlatVerifyTest()
 			byte disableCount;
 		};
 		idList<savedLegacyReach_t> savedLegacy;
-		const bool verifyLegacyObs = verifyActive;
+		const bool verifyLegacyObs = verifyActive && !AAS_ObstacleFixActive();
 		idList<int> obsTouchedAreas;
 		{
 			idBounds expObs;
@@ -4207,6 +5645,18 @@ void idAASLocal::RunFlatVerifyTest()
 		}
 
 		const aasHandle_t handle = AddObstacle( obsBox );
+		if( AAS_ObstacleFixActive() )
+		{
+			const int totalR = GetTotalReachCount();
+			for( int i = 0; i < totalR; i++ )
+			{
+				const bool wasSet = ( ( i >> 6 ) < savedBits.Num() ) && ( ( ( savedBits[i >> 6] >> ( i & 63 ) ) & 1ull ) != 0 );
+				if( IsReachDynDisabled( ( uint32 )i ) && !wasSet )
+				{
+					obsMarkedCount++;
+				}
+			}
+		}
 		int tObs = 0;
 		uint32 rObs = AAS_REACH_NONE;
 		const bool okObs = RouteToGoalAreaId( obsFromArea, AreaCenter( obsFromArea ), obsGoalArea, TFL_WALK | TFL_AIR, tObs, rObs );
@@ -4225,11 +5675,16 @@ void idAASLocal::RunFlatVerifyTest()
 		}
 
 		RemoveObstacle( handle );
-		for( int i = 0; i < reachRuntimeInvalid.Num(); i++ )
+		if( !AAS_ObstacleFixActive() )
 		{
-			if( reachRuntimeInvalid[i] != 0 && ( i >= savedInvalid.Num() || savedInvalid[i] == 0 ) )
+			const int totalR = GetTotalReachCount();
+			for( int i = 0; i < totalR; i++ )
 			{
-				obsMarkedCount++;
+				const bool wasSet = ( ( i >> 6 ) < savedBits.Num() ) && ( ( ( savedBits[i >> 6] >> ( i & 63 ) ) & 1ull ) != 0 );
+				if( IsReachDynDisabled( ( uint32 )i ) && !wasSet )
+				{
+					obsMarkedCount++;
+				}
 			}
 		}
 		int tAfter = 0;
@@ -4258,7 +5713,8 @@ void idAASLocal::RunFlatVerifyTest()
 
 		// Restore pre-test obstacle arrays & caches across every touched area so live gameplay stays clean
 		reachDisableCount = savedDisable;
-		reachRuntimeInvalid = savedInvalid;
+		disabledReachBits = savedBits;
+		activeBlockedReaches = savedActiveBlocked;
 		for( int i = 0; i < savedLegacy.Num(); i++ )
 		{
 			savedLegacy[i].ptr->travelType = savedLegacy[i].travelType;
@@ -4311,5 +5767,1344 @@ void AASFlatTest_Command_f( const idCmdArgs& args )
 		return;
 	}
 	aas->RunFlatVerifyTest();
+}
+
+/*
+============
+idAASLocal::RunObstacleGateTest
+
+WP-AD4: Automated verification harness for Gates A1, A2 (a2_setup / a2_check), A3, A4, and om64k_bench.
+============
+*/
+void idAASLocal::RunObstacleGateTest( const idCmdArgs& args )
+{
+	if( file == NULL )
+	{
+		gameLocal.Printf( "aasObstacleTest: no AAS file loaded\n" );
+		return;
+	}
+	if( args.Argc() < 2 )
+	{
+		gameLocal.Printf( "usage: aasObstacleTest <a1|a2_setup|a2_check|a3|a4|om64k_bench> [size]\n" );
+		return;
+	}
+
+	const idStr mode = args.Argv( 1 );
+	const int numAreas = file->GetNumAreas();
+	const bool useFlat = file->HasFlatReach();
+
+	auto findValidRevReach = [&]( int skipArea, int& outArea, uint32& outReachId, idVec3& outEndPos ) -> bool
+	{
+		for( int a = 1; a < numAreas; a++ )
+		{
+			if( a == skipArea )
+			{
+				continue;
+			}
+			const aasArea_t& area = file->GetArea( a );
+			if( !( area.flags & AREA_REACHABLE_WALK ) || ( area.travelFlags & TFL_INVALID ) )
+			{
+				continue;
+			}
+			if( useFlat )
+			{
+				const uint32 revBegin = file->GetAreaRevReachBegin( a );
+				const uint32 revEnd = file->GetAreaRevReachEnd( a );
+				for( uint32 rIdx = revBegin; rIdx < revEnd; rIdx++ )
+				{
+					const aasRevReachHot_t& rev = file->GetRevReachHot( rIdx );
+					if( ( rev.travelType & TFL_INVALID ) == 0 && ( rev.travelType & TFL_WALK ) != 0 )
+					{
+						outArea = a;
+						outReachId = rev.reachId;
+						outEndPos = file->GetReachCold( rev.reachId ).end;
+						return true;
+					}
+				}
+			}
+			else
+			{
+				for( const idReachability* r = area.legacyRevReach; r != NULL; r = r->rev_next )
+				{
+					if( ( r->travelType & TFL_INVALID ) == 0 && ( r->travelType & TFL_WALK ) != 0 &&
+							r->fromAreaNum >= 0 && r->fromAreaNum + 1 < legacyAreaReachOffset.Num() )
+					{
+						const uint32 rid = legacyAreaReachOffset[r->fromAreaNum] + ( uint32 )r->number;
+						if( rid < ( uint32 )legacyReachById.Num() && legacyReachById[( int )rid] == r )
+						{
+							outArea = a;
+							outReachId = rid;
+							outEndPos = r->end;
+							return true;
+						}
+					}
+				}
+			}
+		}
+		return false;
+	};
+
+	// =========================================================================
+	// Gate A1: Symmetry, Multi-AAS, 300-Overlap No-Wrap, Per-Owner Dedup & OD-6
+	// =========================================================================
+	if( mode.Icmp( "a1" ) == 0 )
+	{
+		if( !AAS_ObstacleFixActive() )
+		{
+			gameLocal.Printf( "aasObstacleTest a1: FAIL (requires aas_obstacleFix 1)\n" );
+			return;
+		}
+		int targetArea = 0;
+		uint32 targetReachId = AAS_REACH_NONE;
+		idVec3 targetEndPos = vec3_origin;
+		if( !findValidRevReach( 0, targetArea, targetReachId, targetEndPos ) )
+		{
+			gameLocal.Printf( "aasObstacleTest a1: FAIL (no valid walk reachability found)\n" );
+			return;
+		}
+
+		const idBounds box = idBounds( targetEndPos ).Expand( 8.0f );
+
+		// 1a. 100 overlapping AddAASObstacle across all aasList + scrambled remove + stale double-remove
+		const int N100 = 100;
+		aasHandle_t h100[N100];
+		for( int i = 0; i < N100; i++ )
+		{
+			h100[i] = gameLocal.AddAASObstacle( box );
+			if( h100[i] < 0 )
+			{
+				gameLocal.Printf( "aasObstacleTest a1: FAIL (100-overlap AddAASObstacle[%d] returned %d)\n", i, h100[i] );
+				for( int j = 0; j < i; j++ )
+				{
+					gameLocal.RemoveAASObstacle( h100[j] );
+				}
+				return;
+			}
+			for( int j = 0; j < i; j++ )
+			{
+				if( h100[j] == h100[i] )
+				{
+					gameLocal.Printf( "aasObstacleTest a1: FAIL (duplicate handle %d at %d and %d)\n", h100[i], j, i );
+					for( int k = 0; k <= i; k++ )
+					{
+						gameLocal.RemoveAASObstacle( h100[k] );
+					}
+					return;
+				}
+			}
+		}
+		if( activeBlockedReaches <= 0 )
+		{
+			gameLocal.Printf( "aasObstacleTest a1: FAIL (expected activeBlockedReaches > 0 after 100 adds)\n" );
+			for( int i = 0; i < N100; i++ )
+			{
+				gameLocal.RemoveAASObstacle( h100[i] );
+			}
+			return;
+		}
+		// Scrambled remove (gcd(37, 100) == 1 visits every index exactly once)
+		for( int i = 0; i < N100; i++ )
+		{
+			const int idx = ( i * 37 + 13 ) % N100;
+			gameLocal.RemoveAASObstacle( h100[idx] );
+		}
+		// Stale double-remove & invalid handle remove
+		for( int i = 0; i < 10; i++ )
+		{
+			gameLocal.RemoveAASObstacle( h100[i] );
+		}
+		gameLocal.RemoveAASObstacle( -1 );
+
+		// Fable M4: Slot-reuse anti-aliasing check — re-add 10 obstacles on freed slots,
+		// attempt to remove with old stale h100[0..9] handles, and verify the new obstacles survive!
+		aasHandle_t hReuse[10];
+		for( int i = 0; i < 10; i++ )
+		{
+			hReuse[i] = gameLocal.AddAASObstacle( box );
+			if( hReuse[i] < 0 )
+			{
+				for( int j = 0; j < i; j++ )
+				{
+					gameLocal.RemoveAASObstacle( hReuse[j] );
+				}
+				gameLocal.Printf( "aasObstacleTest a1: FAIL (reuse AddAASObstacle[%d] returned %d)\n", i, hReuse[i] );
+				return;
+			}
+		}
+		const int reuseBlockedBefore = activeBlockedReaches;
+		for( int i = 0; i < 10; i++ )
+		{
+			gameLocal.RemoveAASObstacle( h100[i] );
+		}
+		const int reuseBlockedAfter = activeBlockedReaches;
+		for( int i = 0; i < 10; i++ )
+		{
+			gameLocal.RemoveAASObstacle( hReuse[i] );
+		}
+		if( reuseBlockedBefore <= 0 || reuseBlockedAfter != reuseBlockedBefore )
+		{
+			gameLocal.Printf( "aasObstacleTest a1: FAIL (slot-reuse aliasing: before=%d after=%d)\n", reuseBlockedBefore, reuseBlockedAfter );
+			return;
+		}
+
+		for( int aasIdx = 0; aasIdx < gameLocal.NumAAS(); aasIdx++ )
+		{
+			const idAASLocal* other = static_cast<const idAASLocal*>( gameLocal.GetAAS( aasIdx ) );
+			if( other == NULL || other->file == NULL )
+			{
+				continue;
+			}
+			if( other->activeBlockedReaches != 0 )
+			{
+				gameLocal.Printf( "aasObstacleTest a1: FAIL (AAS #%d activeBlockedReaches=%d after scrambled remove)\n", aasIdx, other->activeBlockedReaches );
+				return;
+			}
+			for( int r = 0; r < other->reachDisableCount.Num(); r++ )
+			{
+				if( other->reachDisableCount[r] != 0 )
+				{
+					gameLocal.Printf( "aasObstacleTest a1: FAIL (AAS #%d reachDisableCount[%d]=%u)\n", aasIdx, r, ( unsigned )other->reachDisableCount[r] );
+					return;
+				}
+			}
+			for( int w = 0; w < other->disabledReachBits.Num(); w++ )
+			{
+				if( other->disabledReachBits[w] != 0ull )
+				{
+					gameLocal.Printf( "aasObstacleTest a1: FAIL (AAS #%d disabledReachBits[%d]!=0)\n", aasIdx, w );
+					return;
+				}
+			}
+		}
+
+		// 1b. 300 overlapping obstacles on 1 reach (verify uint16 >= 300, no uint8 wrap at 256)
+		const int N300 = 300;
+		aasHandle_t h300[N300];
+		for( int i = 0; i < N300; i++ )
+		{
+			h300[i] = gameLocal.AddAASObstacle( box );
+			if( h300[i] < 0 )
+			{
+				gameLocal.Printf( "aasObstacleTest a1: FAIL (300-overlap AddAASObstacle[%d] returned %d)\n", i, h300[i] );
+				for( int j = 0; j < i; j++ )
+				{
+					gameLocal.RemoveAASObstacle( h300[j] );
+				}
+				return;
+			}
+		}
+		const uint16 maxCount = ( ( int )targetReachId < reachDisableCount.Num() ) ? reachDisableCount[( int )targetReachId] : 0u;
+		for( int i = 0; i < N300; i++ )
+		{
+			gameLocal.RemoveAASObstacle( h300[i] );
+		}
+		if( maxCount < 300u )
+		{
+			gameLocal.Printf( "aasObstacleTest a1: FAIL (300-overlap maxCount=%u < 300)\n", ( unsigned )maxCount );
+			return;
+		}
+		if( activeBlockedReaches != 0 || ( ( int )targetReachId < reachDisableCount.Num() && reachDisableCount[( int )targetReachId] != 0u ) )
+		{
+			gameLocal.Printf( "aasObstacleTest a1: FAIL (300-overlap did not restore to 0)\n" );
+			return;
+		}
+
+		// 1c. Per-owner (entA, LOCK) x3 dedup + (entA, PLAYERONLY) OD-6 independence + (entB, AAS_OBSTACLE) + ReleaseAllAreaStateForEntity
+		int ownerArea = 0;
+		int ownerContents = 0;
+		for( int pass = 0; pass < 2 && ownerArea == 0; pass++ )
+		{
+			for( int a = 1; a < numAreas; a++ )
+			{
+				const aasArea_t& area = file->GetArea( a );
+				if( ( area.travelFlags & TFL_INVALID ) != 0 )
+				{
+					continue;
+				}
+				if( pass == 0 )
+				{
+					if( area.contents & AREACONTENTS_CLUSTERPORTAL )
+					{
+						ownerArea = a;
+						ownerContents = AREACONTENTS_CLUSTERPORTAL;
+						break;
+					}
+					if( area.contents & AREACONTENTS_OBSTACLE )
+					{
+						ownerArea = a;
+						ownerContents = AREACONTENTS_OBSTACLE;
+						break;
+					}
+				}
+				else if( area.contents != 0 )
+				{
+					ownerArea = a;
+					ownerContents = area.contents;
+					break;
+				}
+			}
+		}
+		if( ownerArea <= 0 )
+		{
+			gameLocal.Printf( "aasObstacleTest a1: FAIL (no enabled area with non-zero contents for per-owner test)\n" );
+			return;
+		}
+
+		const idBounds ownerBounds = idBounds( file->GetArea( ownerArea ).center ).Expand( 2.0f );
+		const int baseBlockers = areaBlockers.Num();
+		const uint16 baseOwnerCnt = ( ownerArea < areaOwnerCount.Num() ) ? areaOwnerCount[ownerArea] : 0u;
+		const aasOwnerKey_t keyALock = { 800001, 11, AAS_OWNER_LOCK };
+		const aasOwnerKey_t keyAPlayer = { 800001, 11, AAS_OWNER_PLAYERONLY };
+		const aasOwnerKey_t keyBObs = { 800002, 22, AAS_OWNER_AAS_OBSTACLE };
+
+		for( int k = 0; k < 3; k++ )
+		{
+			SetAreaStateOwned( keyALock, ownerBounds, ownerContents, true );
+		}
+		const uint16 afterLock3 = areaOwnerCount[ownerArea];
+		if( afterLock3 != baseOwnerCnt + 1u || ( AreaTravelFlags( ownerArea ) & TFL_INVALID ) == 0 )
+		{
+			ReleaseAllAreaStateForEntity( 800001, 11 );
+			gameLocal.Printf( "aasObstacleTest a1: FAIL (LOCK x3 dedup count=%u expected %u)\n", ( unsigned )afterLock3, ( unsigned )( baseOwnerCnt + 1u ) );
+			return;
+		}
+		SetAreaStateOwned( keyAPlayer, ownerBounds, ownerContents, true );
+		SetAreaStateOwned( keyBObs, ownerBounds, ownerContents, true );
+		if( areaOwnerCount[ownerArea] != baseOwnerCnt + 3u )
+		{
+			ReleaseAllAreaStateForEntity( 800001, 11 );
+			ReleaseAllAreaStateForEntity( 800002, 22 );
+			gameLocal.Printf( "aasObstacleTest a1: FAIL (3-channel overlap count=%u expected %u)\n", ( unsigned )areaOwnerCount[ownerArea], ( unsigned )( baseOwnerCnt + 3u ) );
+			return;
+		}
+		SetAreaStateOwned( keyALock, ownerBounds, ownerContents, false );
+		if( areaOwnerCount[ownerArea] != baseOwnerCnt + 2u || ( AreaTravelFlags( ownerArea ) & TFL_INVALID ) == 0 )
+		{
+			ReleaseAllAreaStateForEntity( 800001, 11 );
+			ReleaseAllAreaStateForEntity( 800002, 22 );
+			gameLocal.Printf( "aasObstacleTest a1: FAIL (OD-6 unlock stomped PLAYERONLY/entB)\n" );
+			return;
+		}
+		ReleaseAllAreaStateForEntity( 800001, 11 );
+		if( areaOwnerCount[ownerArea] != baseOwnerCnt + 1u || ( AreaTravelFlags( ownerArea ) & TFL_INVALID ) == 0 )
+		{
+			ReleaseAllAreaStateForEntity( 800002, 22 );
+			gameLocal.Printf( "aasObstacleTest a1: FAIL (ReleaseAll(entA) stomped entB)\n" );
+			return;
+		}
+		ReleaseAllAreaStateForEntity( 800002, 22 );
+		if( areaOwnerCount[ownerArea] != baseOwnerCnt || ( AreaTravelFlags( ownerArea ) & TFL_INVALID ) != 0 || areaBlockers.Num() != baseBlockers )
+		{
+			gameLocal.Printf( "aasObstacleTest a1: FAIL (final teardown leaked ownerCount=%u blockers=%d vs %d)\n",
+							  ( unsigned )areaOwnerCount[ownerArea], areaBlockers.Num(), baseBlockers );
+			return;
+		}
+
+		// Fable M4 / Carbon Minor 2: Real entity spawn/activate/delete teardown via idEntity + ~idFuncAASObstacle
+		idEntity* dynEnt = NULL;
+		idDict dynArgs;
+		dynArgs.Set( "classname", "func_aas_obstacle" );
+		dynArgs.Set( "name", "_ad4_gate_a1_obs" );
+		dynArgs.Set( "start_on", "1" );
+		dynArgs.SetVector( "origin", file->GetArea( ownerArea ).center );
+		if( gameLocal.SpawnEntityDef( dynArgs, &dynEnt ) && dynEnt != NULL )
+		{
+			gameLocal.SetAASAreaStateOwned( dynEnt, AAS_OWNER_AAS_OBSTACLE, ownerBounds, ownerContents, true );
+			const uint16 entCnt = areaOwnerCount[ownerArea];
+			delete dynEnt; // triggers ~idFuncAASObstacle() -> ReleaseAASAreaState(this)
+			dynEnt = NULL;
+			if( entCnt != baseOwnerCnt + 1u || areaOwnerCount[ownerArea] != baseOwnerCnt || areaBlockers.Num() != baseBlockers || ( AreaTravelFlags( ownerArea ) & TFL_INVALID ) != 0 )
+			{
+				gameLocal.Printf( "aasObstacleTest a1: FAIL (real entity destructor teardown: entCnt=%u postCnt=%u blockers=%d vs %d)\n",
+								  ( unsigned )entCnt, ( unsigned )areaOwnerCount[ownerArea], areaBlockers.Num(), baseBlockers );
+				return;
+			}
+		}
+
+		gameLocal.Printf( "aasObstacleTest a1: PASS (100-overlap multiAAS=0 leaks, reuseAlias=0, 300-overlap maxCount=%u restored=0, ownerArea=%d LOCKx3/OD-6/overlap/realDtor=0 leaks)\n",
+						  ( unsigned )maxCount, ownerArea );
+		return;
+	}
+
+	// =========================================================================
+	// Gate A2 Setup: Dirty >= 5 areas + >= 2 obstacles before Keeping reload
+	// =========================================================================
+	if( mode.Icmp( "a2_setup" ) == 0 )
+	{
+		if( !AAS_ObstacleFixActive() )
+		{
+			gameLocal.Printf( "aasObstacleTest a2_setup: FAIL (requires aas_obstacleFix 1)\n" );
+			return;
+		}
+		idList<int> disabledAreas;
+		auto tryDisableArea = [&]( int a, int contentsMask, uint8 channel, int entNum )
+		{
+			if( disabledAreas.FindIndex( a ) >= 0 || ( file->GetArea( a ).travelFlags & TFL_INVALID ) != 0 )
+			{
+				return;
+			}
+			const aasOwnerKey_t key = { entNum, 77, channel };
+			const idBounds b = idBounds( file->GetArea( a ).center ).Expand( 2.0f );
+			SetAreaStateOwned( key, b, contentsMask, true );
+			if( ( file->GetArea( a ).travelFlags & TFL_INVALID ) == 0 )
+			{
+				DisableArea( a );
+			}
+			if( ( file->GetArea( a ).travelFlags & TFL_INVALID ) != 0 )
+			{
+				disabledAreas.Append( a );
+			}
+		};
+
+		int portalsDone = 0;
+		for( int a = 1; a < numAreas && portalsDone < 3; a++ )
+		{
+			if( ( file->GetArea( a ).contents & AREACONTENTS_CLUSTERPORTAL ) && !( file->GetArea( a ).travelFlags & TFL_INVALID ) )
+			{
+				tryDisableArea( a, AREACONTENTS_CLUSTERPORTAL, AAS_OWNER_AAS_PORTAL, 800100 + portalsDone );
+				portalsDone++;
+			}
+		}
+		int obsAreasDone = 0;
+		for( int a = 1; a < numAreas && obsAreasDone < 2; a++ )
+		{
+			if( ( file->GetArea( a ).contents & AREACONTENTS_OBSTACLE ) && !( file->GetArea( a ).travelFlags & TFL_INVALID ) && disabledAreas.FindIndex( a ) < 0 )
+			{
+				tryDisableArea( a, AREACONTENTS_OBSTACLE, AAS_OWNER_AAS_OBSTACLE, 800200 + obsAreasDone );
+				obsAreasDone++;
+			}
+		}
+		for( int a = 1; a < numAreas && disabledAreas.Num() < 5; a++ )
+		{
+			if( !( file->GetArea( a ).travelFlags & TFL_INVALID ) && ( file->GetArea( a ).flags & ( AREA_REACHABLE_WALK | AREA_REACHABLE_FLY ) ) )
+			{
+				const int c = file->GetArea( a ).contents;
+				if( c != 0 )
+				{
+					tryDisableArea( a, c, AAS_OWNER_AAS_OBSTACLE, 800300 + disabledAreas.Num() );
+				}
+				else
+				{
+					DisableArea( a );
+					if( file->GetArea( a ).travelFlags & TFL_INVALID )
+					{
+						disabledAreas.Append( a );
+					}
+				}
+			}
+		}
+
+		int obsAdded = 0;
+		int prevObsArea = 0;
+		for( int k = 0; k < 2; k++ )
+		{
+			int oa = 0;
+			uint32 rid = AAS_REACH_NONE;
+			idVec3 endPos = vec3_origin;
+			if( findValidRevReach( prevObsArea, oa, rid, endPos ) )
+			{
+				const aasHandle_t h = gameLocal.AddAASObstacle( idBounds( endPos ).Expand( 8.0f ) );
+				if( h >= 0 )
+				{
+					obsAdded++;
+				}
+				prevObsArea = oa;
+			}
+		}
+
+		if( disabledAreas.Num() < 5 || obsAdded < 2 || activeBlockedReaches <= 0 )
+		{
+			gameLocal.Printf( "aasObstacleTest a2_setup: FAIL (disabledAreas=%d obsAdded=%d blockedReaches=%d)\n",
+							  disabledAreas.Num(), obsAdded, activeBlockedReaches );
+			return;
+		}
+		gameLocal.Printf( "aasObstacleTest a2_setup: PASS (disabledAreas=%d portals=%d obsAreas=%d obsAdded=%d activeObstacles=%d blockedReaches=%d)\n",
+						  disabledAreas.Num(), portalsDone, obsAreasDone, obsAdded, activeObstacleSlotCount, activeBlockedReaches );
+		return;
+	}
+
+	// =========================================================================
+	// Gate A2 Check: Verify E-OMW-29 Keep Reset ran cleanly before SetupRouter
+	// =========================================================================
+	if( mode.Icmp( "a2_check" ) == 0 )
+	{
+		if( !lastKeepResetRan )
+		{
+			gameLocal.Printf( "aasObstacleTest a2_check: FAIL (lastKeepResetRan == false; run a2_setup then restart/devmap same map)\n" );
+			return;
+		}
+		if( lastKeepClearedAreas < 5 )
+		{
+			gameLocal.Printf( "aasObstacleTest a2_check: FAIL (clearedAreas=%d < 5)\n", lastKeepClearedAreas );
+			return;
+		}
+		if( activeBlockedReaches != 0 || activeObstacleSlotCount != 0 )
+		{
+			gameLocal.Printf( "aasObstacleTest a2_check: FAIL (activeBlockedReaches=%d activeObstacleSlotCount=%d)\n",
+							  activeBlockedReaches, activeObstacleSlotCount );
+			return;
+		}
+		for( int i = 0; i < areaBlockers.Num(); i++ )
+		{
+			if( areaBlockers[i].owner.entityNumber >= 800000 )
+			{
+				gameLocal.Printf( "aasObstacleTest a2_check: FAIL (leaked synthetic blocker ent=%d)\n", areaBlockers[i].owner.entityNumber );
+				return;
+			}
+		}
+		int dynA = 0, dynE = 0;
+		bool routerOk = true;
+		if( router != NULL )
+		{
+			router->GetDynamicBlockCounts( 0, dynA, dynE );
+			routerOk = router->IsProfileActive( 0 ) && dynA == 0 && dynE == 0;
+			if( !routerOk )
+			{
+				gameLocal.Printf( "aasObstacleTest a2_check: FAIL (router active=%d dynAreas=%d dynEdges=%d)\n",
+								  ( int )router->IsProfileActive( 0 ), dynA, dynE );
+				return;
+			}
+		}
+		gameLocal.Printf( "aasObstacleTest a2_check: PASS (keepReset=1 clearedAreas=%d clearedObstacles=%d activeBlockedReaches=0 liveBlockers=%d router=%s dynBlocks=%d/%d)\n",
+						  lastKeepClearedAreas, lastKeepClearedObstacles, areaBlockers.Num(),
+						  ( router != NULL ) ? "active" : "none", dynA, dynE );
+		return;
+	}
+
+	// =========================================================================
+	// Gate A3: Scoped Invalidation (1-Portal Cluster A) + Dead-End Cluster C
+	// =========================================================================
+	if( mode.Icmp( "a3" ) == 0 )
+	{
+		if( !AAS_ObstacleFixActive() )
+		{
+			gameLocal.Printf( "aasObstacleTest a3: FAIL (requires aas_obstacleFix 1)\n" );
+			return;
+		}
+		// Carbon Minor 2 / Fable M4: Bypass baked router for Gate A3 so stock dual-stamp portal cache
+		// and flow-field revision invariants (R2-B1) are always exercised directly.
+		struct scopedRouterBypass_t
+		{
+			idAASRouter*& slot;
+			idAASRouter* saved;
+			explicit scopedRouterBypass_t( idAASRouter*& r ) : slot( r ), saved( r ) { slot = NULL; }
+			~scopedRouterBypass_t() { slot = saved; }
+		} routerBypass( router );
+		const int walkFlags = TFL_WALK | TFL_AIR;
+		const int numClusters = file->GetNumClusters();
+
+		// Part (a): locate 1-portal cluster A (numPortals == 1, numReachableAreas >= 2) and >= 2 other clusters B..K
+		int clusterA = -1;
+		int interiorA = 0;
+		for( int c = 1; c < numClusters && clusterA < 0; c++ )
+		{
+			const aasCluster_t& cl = file->GetCluster( c );
+			if( cl.numPortals == 1 && cl.numReachableAreas >= 2 )
+			{
+				for( int a = 1; a < numAreas; a++ )
+				{
+					const aasArea_t& area = file->GetArea( a );
+					if( area.cluster == c && ( area.flags & AREA_REACHABLE_WALK ) && !( area.travelFlags & TFL_INVALID ) )
+					{
+						clusterA = c;
+						interiorA = a;
+						break;
+					}
+				}
+			}
+		}
+		if( clusterA < 0 || interiorA <= 0 )
+		{
+			gameLocal.Printf( "aasObstacleTest a3: FAIL (no 1-portal cluster with >= 2 reachable areas found)\n" );
+			return;
+		}
+
+		idList<int> goalsBK;
+		for( int c = 1; c < numClusters && goalsBK.Num() < 10; c++ )
+		{
+			if( c == clusterA )
+			{
+				continue;
+			}
+			for( int a = 1; a < numAreas; a++ )
+			{
+				const aasArea_t& area = file->GetArea( a );
+				if( area.cluster == c && ( area.flags & AREA_REACHABLE_WALK ) && !( area.travelFlags & TFL_INVALID ) )
+				{
+					goalsBK.Append( a );
+					break;
+				}
+			}
+		}
+		if( goalsBK.Num() < 2 )
+		{
+			gameLocal.Printf( "aasObstacleTest a3: FAIL (fewer than 2 other reachable clusters B..K found)\n" );
+			return;
+		}
+
+		// Warm portal caches for B..K, wall quads on A, and flow fields for B..K
+		for( int k = 0; k < goalsBK.Num(); k++ )
+		{
+			const int g = goalsBK[k];
+			GetPortalRoutingCache( file->GetArea( g ).cluster, g, walkFlags );
+		}
+		aasWallQuad_t tmpQuads[32];
+		GetWallQuads( interiorA, idBounds( AreaCenter( interiorA ) ).Expand( 128.0f ), TFL_WALK, 24.0f, tmpQuads, 32 );
+		for( int k = 1; k < goalsBK.Num(); k++ )
+		{
+			idVec3 ex;
+			int exArea = 0;
+			FlowFieldExit( goalsBK[0], AreaCenter( goalsBK[0] ), 16.0f, goalsBK[k], walkFlags, ex, exArea );
+		}
+
+		const int batch0 = batchCommitCount;
+		const int wallFlush0 = wallFlushCount;
+		const int rebuilds0 = portalCacheRebuilds;
+		const int hits0 = portalCacheHits;
+
+		BeginAreaStateBatch();
+		BeginAreaStateBatch();
+		DisableArea( interiorA );
+		EndAreaStateBatch();
+		EndAreaStateBatch();
+		const int batchAfterDisable = batchCommitCount;
+
+		BeginAreaStateBatch();
+		BeginAreaStateBatch();
+		EnableArea( interiorA );
+		EndAreaStateBatch();
+		EndAreaStateBatch();
+		const int batchAfterEnable = batchCommitCount;
+
+		for( int k = 0; k < goalsBK.Num(); k++ )
+		{
+			const int g = goalsBK[k];
+			GetPortalRoutingCache( file->GetArea( g ).cluster, g, walkFlags );
+		}
+
+		if( batchAfterDisable != batch0 + 1 || batchAfterEnable != batch0 + 2 )
+		{
+			gameLocal.Printf( "aasObstacleTest a3: FAIL (nested batchCommitCount expected +1/+2, got +%d/+%d)\n",
+							  batchAfterDisable - batch0, batchAfterEnable - batch0 );
+			return;
+		}
+		if( wallFlushCount != wallFlush0 )
+		{
+			gameLocal.Printf( "aasObstacleTest a3: FAIL (wallFlushCount delta=%d != 0)\n", wallFlushCount - wallFlush0 );
+			return;
+		}
+		if( portalCacheRebuilds != rebuilds0 || portalCacheHits < hits0 + goalsBK.Num() )
+		{
+			gameLocal.Printf( "aasObstacleTest a3: FAIL (B..K portal caches rebuilt=%d hitsDelta=%d expected 0 / >=%d)\n",
+							  portalCacheRebuilds - rebuilds0, portalCacheHits - hits0, goalsBK.Num() );
+			return;
+		}
+
+		// Part (b): 1-portal dead-end cluster C — block interior separation between P and G without disabling P
+		int clusterC = -1;
+		int portalAreaC = 0;
+		int goalG = 0;
+		int srcS = 0;
+		idList<int> interiorSeparators;
+		bool useObstacleBlock = false;
+
+		// First try to find a 1-portal cluster C with a walk goal G reachable from outside S,
+		// preferring one where interior non-G areas separate P from G
+		for( int pass = 0; pass < 2 && goalG == 0; pass++ )
+		{
+			for( int c = 1; c < numClusters && goalG == 0; c++ )
+			{
+				const aasCluster_t& cl = file->GetCluster( c );
+				if( cl.numPortals != 1 || cl.numReachableAreas < 2 )
+				{
+					continue;
+				}
+				const int pIdx = file->GetPortalIndex( cl.firstPortal );
+				const aasPortal_t& portal = file->GetPortal( pIdx );
+				const int pArea = portal.areaNum;
+				if( pArea <= 0 || ( file->GetArea( pArea ).travelFlags & TFL_INVALID ) )
+				{
+					continue;
+				}
+				const int outsideCluster = ( portal.clusters[0] == c ) ? portal.clusters[1] : portal.clusters[0];
+				if( outsideCluster <= 0 )
+				{
+					continue;
+				}
+				// Find a source S in outsideCluster (or any cluster != c)
+				int candS = 0;
+				for( int a = 1; a < numAreas; a++ )
+				{
+					const aasArea_t& area = file->GetArea( a );
+					if( area.cluster == outsideCluster && ( area.flags & AREA_REACHABLE_WALK ) && !( area.travelFlags & TFL_INVALID ) )
+					{
+						candS = a;
+						break;
+					}
+				}
+				if( candS <= 0 )
+				{
+					continue;
+				}
+				// Collect interior walk areas in c
+				idList<int> cInteriors;
+				for( int a = 1; a < numAreas; a++ )
+				{
+					const aasArea_t& area = file->GetArea( a );
+					if( area.cluster == c && a != pArea && ( area.flags & AREA_REACHABLE_WALK ) && !( area.travelFlags & TFL_INVALID ) )
+					{
+						cInteriors.Append( a );
+					}
+				}
+				if( cInteriors.Num() == 0 )
+				{
+					continue;
+				}
+
+				for( int gi = 0; gi < cInteriors.Num() && goalG == 0; gi++ )
+				{
+					const int candG = cInteriors[gi];
+					// Check whether pArea directly connects to candG
+					bool directFromPortal = false;
+					if( useFlat )
+					{
+						const uint32 rb = file->GetAreaReachBegin( pArea );
+						const uint32 re = file->GetAreaReachEnd( pArea );
+						for( uint32 r = rb; r < re; r++ )
+						{
+							if( file->GetReachHot( r ).toAreaNum == candG )
+							{
+								directFromPortal = true;
+								break;
+							}
+						}
+					}
+					else
+					{
+						for( const idReachability* r = file->GetArea( pArea ).legacyReach; r != NULL; r = r->next )
+						{
+							if( r->toAreaNum == candG )
+							{
+								directFromPortal = true;
+								break;
+							}
+						}
+					}
+					if( pass == 0 && ( directFromPortal || cInteriors.Num() < 2 ) )
+					{
+						continue;
+					}
+
+					int tt = 0;
+					uint32 rid = AAS_REACH_NONE;
+					idVec3 ex;
+					int exArea = 0;
+					if( RouteToGoalAreaId( candS, AreaCenter( candS ), candG, walkFlags, tt, rid ) &&
+							FlowFieldExit( candS, AreaCenter( candS ), 16.0f, candG, walkFlags, ex, exArea ) )
+					{
+						clusterC = c;
+						portalAreaC = pArea;
+						goalG = candG;
+						srcS = candS;
+						if( pass == 0 )
+						{
+							useObstacleBlock = false;
+							for( int k = 0; k < cInteriors.Num(); k++ )
+							{
+								if( cInteriors[k] != candG )
+								{
+									interiorSeparators.Append( cInteriors[k] );
+								}
+							}
+						}
+						else
+						{
+							useObstacleBlock = true;
+						}
+					}
+				}
+			}
+		}
+
+		if( goalG <= 0 )
+		{
+			gameLocal.Printf( "aasObstacleTest a3: FAIL (no reachable 1-portal dead-end cluster C found)\n" );
+			return;
+		}
+
+		const uint32 deadEndPortalRevBefore = portalRev;
+		const uint32 deadEndClusterRevBefore = ( clusterC > 0 && clusterC < clusterRev.Num() ) ? clusterRev[clusterC] : 0u;
+		idList<aasHandle_t> blockHandles;
+		if( !useObstacleBlock )
+		{
+			BeginAreaStateBatch();
+			for( int i = 0; i < interiorSeparators.Num(); i++ )
+			{
+				DisableArea( interiorSeparators[i] );
+			}
+			EndAreaStateBatch();
+			const uint32 deadEndClusterRevAfter = ( clusterC > 0 && clusterC < clusterRev.Num() ) ? clusterRev[clusterC] : 0u;
+			if( portalRev != deadEndPortalRevBefore || deadEndClusterRevAfter <= deadEndClusterRevBefore )
+			{
+				BeginAreaStateBatch();
+				for( int i = 0; i < interiorSeparators.Num(); i++ )
+				{
+					EnableArea( interiorSeparators[i] );
+				}
+				EndAreaStateBatch();
+				gameLocal.Printf( "aasObstacleTest a3: FAIL (dead-end C=%d expected portalRev unchanged %u==%u and clusterRev bumped %u>%u)\n",
+								  clusterC, portalRev, deadEndPortalRevBefore, deadEndClusterRevAfter, deadEndClusterRevBefore );
+				return;
+			}
+		}
+		else
+		{
+			// Block all incoming reaches into G via small obstacle boxes around each revReach->end
+			if( useFlat )
+			{
+				const uint32 rb = file->GetAreaRevReachBegin( goalG );
+				const uint32 re = file->GetAreaRevReachEnd( goalG );
+				for( uint32 rIdx = rb; rIdx < re; rIdx++ )
+				{
+					const uint32 rId = file->GetRevReachHot( rIdx ).reachId;
+					const idVec3& pt = file->GetReachCold( rId ).end;
+					const aasHandle_t h = gameLocal.AddAASObstacle( idBounds( pt ).Expand( 4.0f ) );
+					if( h >= 0 )
+					{
+						blockHandles.Append( h );
+					}
+				}
+			}
+			else
+			{
+				for( const idReachability* r = file->GetArea( goalG ).legacyRevReach; r != NULL; r = r->rev_next )
+				{
+					const aasHandle_t h = gameLocal.AddAASObstacle( idBounds( r->end ).Expand( 4.0f ) );
+					if( h >= 0 )
+					{
+						blockHandles.Append( h );
+					}
+				}
+			}
+		}
+
+		const bool portalStillEnabled = ( ( AreaTravelFlags( portalAreaC ) & TFL_INVALID ) == 0 );
+		int ttBlocked = 0;
+		uint32 ridBlocked = AAS_REACH_NONE;
+		idVec3 exBlocked;
+		int exAreaBlocked = 0;
+		const bool routeWhileBlocked = RouteToGoalAreaId( srcS, AreaCenter( srcS ), goalG, walkFlags, ttBlocked, ridBlocked );
+		const bool flowWhileBlocked = FlowFieldExit( srcS, AreaCenter( srcS ), 16.0f, goalG, walkFlags, exBlocked, exAreaBlocked );
+
+		// Restore
+		if( !useObstacleBlock )
+		{
+			BeginAreaStateBatch();
+			for( int i = 0; i < interiorSeparators.Num(); i++ )
+			{
+				EnableArea( interiorSeparators[i] );
+			}
+			EndAreaStateBatch();
+		}
+		else
+		{
+			for( int i = 0; i < blockHandles.Num(); i++ )
+			{
+				gameLocal.RemoveAASObstacle( blockHandles[i] );
+			}
+		}
+
+		int ttRestored = 0;
+		uint32 ridRestored = AAS_REACH_NONE;
+		idVec3 exRestored;
+		int exAreaRestored = 0;
+		const bool routeAfterRestore = RouteToGoalAreaId( srcS, AreaCenter( srcS ), goalG, walkFlags, ttRestored, ridRestored );
+		const bool flowAfterRestore = FlowFieldExit( srcS, AreaCenter( srcS ), 16.0f, goalG, walkFlags, exRestored, exAreaRestored );
+
+		if( !portalStillEnabled || routeWhileBlocked || flowWhileBlocked || !routeAfterRestore || !flowAfterRestore )
+		{
+			gameLocal.Printf( "aasObstacleTest a3: FAIL (dead-end C=%d P=%d G=%d S=%d portalOpen=%d blocked=(route=%d flow=%d) restored=(route=%d flow=%d))\n",
+							  clusterC, portalAreaC, goalG, srcS, ( int )portalStillEnabled,
+							  ( int )routeWhileBlocked, ( int )flowWhileBlocked, ( int )routeAfterRestore, ( int )flowAfterRestore );
+			return;
+		}
+
+		gameLocal.Printf( "aasObstacleTest a3: PASS (clusterA=%d B..K=%d rebuilds=0 hits=+%d wallFlush=0 nestedBatches=+2, deadEnd C=%d P=%d G=%d S=%d blocked=0/0 restored=1/1)\n",
+						  clusterA, goalsBK.Num(), portalCacheHits - hits0, clusterC, portalAreaC, goalG, srcS );
+		return;
+	}
+
+	// =========================================================================
+	// Gate A4: Consult-10 Router Block / LocalDetour / Neighbor Merge / Cap / Unblock
+	// =========================================================================
+	if( mode.Icmp( "a4" ) == 0 )
+	{
+		if( !AAS_ObstacleFixActive() )
+		{
+			gameLocal.Printf( "aasObstacleTest a4: FAIL (requires aas_obstacleFix 1)\n" );
+			return;
+		}
+		if( router == NULL || !router->IsProfileActive( 0 ) )
+		{
+			gameLocal.Printf( "aasObstacleTest a4: FAIL (requires aas_router 1 with active walk .nlw4 profile)\n" );
+			return;
+		}
+
+		const int walkFlags = TFL_WALK | TFL_AIR;
+		idList<int> walkAreas;
+		for( int a = 1; a < numAreas; a++ )
+		{
+			const aasArea_t& area = file->GetArea( a );
+			if( ( area.flags & AREA_REACHABLE_WALK ) && !( area.travelFlags & TFL_INVALID ) )
+			{
+				walkAreas.Append( a );
+			}
+		}
+		if( walkAreas.Num() < 8 )
+		{
+			gameLocal.Printf( "aasObstacleTest a4: FAIL (too few walk areas: %d)\n", walkAreas.Num() );
+			return;
+		}
+
+		idList<int> visitStamp;
+		visitStamp.AssureSize( numAreas, 0 );
+		int curStamp = 0;
+
+		auto walkRoute = [&]( int startA, int goalA, idList<int>& outAreas, idList<uint32>& outReaches, int maxHops ) -> bool
+		{
+			outAreas.SetNum( 0 );
+			outReaches.SetNum( 0 );
+			curStamp++;
+			int cur = startA;
+			outAreas.Append( cur );
+			visitStamp[cur] = curStamp;
+			for( int step = 0; step < maxHops && cur != goalA; step++ )
+			{
+				int tt = 0;
+				uint32 rid = AAS_REACH_NONE;
+				if( !RouteToGoalAreaId( cur, AreaCenter( cur ), goalA, walkFlags, tt, rid ) )
+				{
+					return false;
+				}
+				if( rid == AAS_REACH_NONE || IsReachDynDisabled( rid ) )
+				{
+					return false;
+				}
+				aasReachInfo_t info;
+				if( !GetReachabilityInfo( rid, info ) || info.fromAreaNum != cur )
+				{
+					return false;
+				}
+				outReaches.Append( rid );
+				cur = info.toAreaNum;
+				if( cur <= 0 || cur >= numAreas || visitStamp[cur] == curStamp )
+				{
+					return false; // cycle!
+				}
+				visitStamp[cur] = curStamp;
+				outAreas.Append( cur );
+			}
+			return ( cur == goalA );
+		};
+
+		// Search for a multi-hop pair (S, G) with a real alternate bypass around a blocked edge on the baked route
+		int chosenS = 0;
+		int chosenG = 0;
+		idBounds chosenObsBox;
+		chosenObsBox.Clear();
+		idList<int> baseAreas;
+		idList<uint32> baseReaches;
+		idList<int> detourAreas;
+		idList<uint32> detourReaches;
+
+		const int stride = Max( 1, walkAreas.Num() / 64 );
+		for( int si = 0; si < walkAreas.Num() && chosenS == 0; si += stride )
+		{
+			const int candS = walkAreas[si];
+			for( int offset = 1; offset <= 8 && chosenS == 0; offset++ )
+			{
+				const int candG = walkAreas[( si + offset * stride * 3 + 7 ) % walkAreas.Num()];
+				if( candG == candS )
+				{
+					continue;
+				}
+				if( !walkRoute( candS, candG, baseAreas, baseReaches, 128 ) || baseReaches.Num() < 3 )
+				{
+					continue;
+				}
+				// Try blocking middle hop via a small obstacle around its end point
+				const int midIdx = baseReaches.Num() / 2;
+				const uint32 midReach = baseReaches[midIdx];
+				aasReachInfo_t midInfo;
+				if( !GetReachabilityInfo( midReach, midInfo ) )
+				{
+					continue;
+				}
+				const idBounds obsBox = idBounds( midInfo.end ).Expand( 2.0f );
+				long long f0 = 0, nr0 = 0, us0 = 0;
+				router->GetDetourStats( 0, f0, nr0, us0 );
+				const aasHandle_t h = gameLocal.AddAASObstacle( obsBox );
+				if( h < 0 )
+				{
+					continue;
+				}
+				int dynA = 0, dynE = 0;
+				router->GetDynamicBlockCounts( 0, dynA, dynE );
+				bool okDetour = false;
+				if( ( dynA > 0 || dynE > 0 ) && walkRoute( candS, candG, detourAreas, detourReaches, 256 ) )
+				{
+					long long f1 = 0, nr1 = 0, us1 = 0;
+					router->GetDetourStats( 0, f1, nr1, us1 );
+					if( f1 > f0 && router->IsProfileActive( 0 ) )
+					{
+						okDetour = true;
+					}
+				}
+				gameLocal.RemoveAASObstacle( h );
+				if( okDetour )
+				{
+					chosenS = candS;
+					chosenG = candG;
+					chosenObsBox = obsBox;
+				}
+			}
+		}
+
+		if( chosenS <= 0 || chosenG <= 0 )
+		{
+			gameLocal.Printf( "aasObstacleTest a4: FAIL (could not find multi-hop pair with alternate bypass for obstacle)\n" );
+			return;
+		}
+
+		// (1) Baseline via router
+		if( !walkRoute( chosenS, chosenG, baseAreas, baseReaches, 256 ) || !router->IsProfileActive( 0 ) )
+		{
+			gameLocal.Printf( "aasObstacleTest a4: FAIL (baseline route failed)\n" );
+			return;
+		}
+
+		// (2) Block edge on baked path -> triggers LocalDetour -> walk hop-by-hop with 0 cycles & 0 blocked edges
+		long long f0 = 0, nr0 = 0, us0 = 0;
+		router->GetDetourStats( 0, f0, nr0, us0 );
+		const aasHandle_t obsHandle = gameLocal.AddAASObstacle( chosenObsBox );
+		if( obsHandle < 0 )
+		{
+			gameLocal.Printf( "aasObstacleTest a4: FAIL (AddAASObstacle failed)\n" );
+			return;
+		}
+		if( !walkRoute( chosenS, chosenG, detourAreas, detourReaches, 512 ) || !router->IsProfileActive( 0 ) )
+		{
+			gameLocal.RemoveAASObstacle( obsHandle );
+			gameLocal.Printf( "aasObstacleTest a4: FAIL (detour walk failed or router switched off)\n" );
+			return;
+		}
+		long long f1 = 0, nr1 = 0, us1 = 0;
+		router->GetDetourStats( 0, f1, nr1, us1 );
+		if( f1 <= f0 )
+		{
+			gameLocal.RemoveAASObstacle( obsHandle );
+			gameLocal.Printf( "aasObstacleTest a4: FAIL (expected LocalDetour found count to increase)\n" );
+			return;
+		}
+
+		// (3) Query from an adjacent neighbor S2 -> merges cleanly into detour without throw/cycle
+		int neighborS2 = 0;
+		if( useFlat )
+		{
+			const uint32 rb = file->GetAreaReachBegin( chosenS );
+			const uint32 re = file->GetAreaReachEnd( chosenS );
+			for( uint32 r = rb; r < re; r++ )
+			{
+				const aasReachHot_t& hot = file->GetReachHot( r );
+				if( !IsReachDynDisabled( r ) && ( hot.travelType & TFL_WALK ) &&
+						hot.toAreaNum != chosenS && hot.toAreaNum != chosenG &&
+						!( file->GetArea( hot.toAreaNum ).travelFlags & TFL_INVALID ) )
+				{
+					neighborS2 = hot.toAreaNum;
+					break;
+				}
+			}
+		}
+		else
+		{
+			for( const idReachability* r = file->GetArea( chosenS ).legacyReach; r != NULL; r = r->next )
+			{
+				if( !( r->travelType & TFL_INVALID ) && ( r->travelType & TFL_WALK ) &&
+						r->toAreaNum != chosenS && r->toAreaNum != chosenG &&
+						!( file->GetArea( r->toAreaNum ).travelFlags & TFL_INVALID ) )
+				{
+					neighborS2 = r->toAreaNum;
+					break;
+				}
+			}
+		}
+		if( neighborS2 <= 0 )
+		{
+			gameLocal.RemoveAASObstacle( obsHandle );
+			gameLocal.Printf( "aasObstacleTest a4: FAIL (no valid adjacent neighbor S2 found for S=%d)\n", chosenS );
+			return;
+		}
+		{
+			idList<int> s2Areas;
+			idList<uint32> s2Reaches;
+			if( !walkRoute( neighborS2, chosenG, s2Areas, s2Reaches, 512 ) || !router->IsProfileActive( 0 ) )
+			{
+				gameLocal.RemoveAASObstacle( obsHandle );
+				gameLocal.Printf( "aasObstacleTest a4: FAIL (adjacent neighbor S2=%d merge failed)\n", neighborS2 );
+				return;
+			}
+		}
+
+		// (4) 512-cap EDGE_USE_STOCK test (temporarily lower cap to 4, then restore)
+		const int savedCap = cvarSystem->GetCVarInteger( "aas_routerDetourExpansions" );
+		cvarSystem->SetCVarInteger( "aas_routerDetourExpansions", 4 );
+
+		// Re-apply obstacle to void goal table slots cleanly so a fresh miss hits the cap
+		gameLocal.RemoveAASObstacle( obsHandle );
+		const aasHandle_t obsHandle2 = gameLocal.AddAASObstacle( chosenObsBox );
+
+		long long capF0 = 0, capNR0 = 0, capUS0 = 0;
+		router->GetDetourStats( 0, capF0, capNR0, capUS0 );
+		int capS = 0;
+		int capG = 0;
+		bool hitCap = false;
+
+		// Try chosen pair first, then search additional pairs whose baked route hits our obstacle
+		for( int attempt = 0; attempt < 2 && !hitCap; attempt++ )
+		{
+			if( attempt == 1 )
+			{
+				cvarSystem->SetCVarInteger( "aas_routerDetourExpansions", 1 );
+				gameLocal.RemoveAASObstacle( obsHandle2 );
+				// Re-add on fresh slot to clear goal table again
+				const aasHandle_t tmpH = gameLocal.AddAASObstacle( chosenObsBox );
+				int tt = 0;
+				uint32 rid = AAS_REACH_NONE;
+				RouteToGoalAreaId( chosenS, AreaCenter( chosenS ), chosenG, walkFlags, tt, rid );
+				long long tf = 0, tnr = 0, tus = 0;
+				router->GetDetourStats( 0, tf, tnr, tus );
+				if( tus == capUS0 + 1 && router->IsProfileActive( 0 ) )
+				{
+					// Repeat same query: must hit cached EDGE_USE_STOCK without incrementing useStock!
+					RouteToGoalAreaId( chosenS, AreaCenter( chosenS ), chosenG, walkFlags, tt, rid );
+					long long tf2 = 0, tnr2 = 0, tus2 = 0;
+					router->GetDetourStats( 0, tf2, tnr2, tus2 );
+					if( tus2 == tus && router->IsProfileActive( 0 ) )
+					{
+						capS = chosenS;
+						capG = chosenG;
+						hitCap = true;
+					}
+				}
+				gameLocal.RemoveAASObstacle( tmpH );
+				break;
+			}
+			// Attempt 0: cap == 4, try chosenS->chosenG and a handful of other pairs
+			for( int p = 0; p < 32 && !hitCap; p++ )
+			{
+				const int qS = ( p == 0 ) ? chosenS : walkAreas[( p * stride * 5 ) % walkAreas.Num()];
+				const int qG = chosenG;
+				if( qS == qG )
+				{
+					continue;
+				}
+				long long bF = 0, bNR = 0, bUS = 0;
+				router->GetDetourStats( 0, bF, bNR, bUS );
+				int tt = 0;
+				uint32 rid = AAS_REACH_NONE;
+				RouteToGoalAreaId( qS, AreaCenter( qS ), qG, walkFlags, tt, rid );
+				long long aF = 0, aNR = 0, aUS = 0;
+				router->GetDetourStats( 0, aF, aNR, aUS );
+				if( aUS == bUS + 1 && router->IsProfileActive( 0 ) )
+				{
+					// Repeat exact same query -> O(1) EDGE_USE_STOCK hit (no second increment!)
+					RouteToGoalAreaId( qS, AreaCenter( qS ), qG, walkFlags, tt, rid );
+					long long aF2 = 0, aNR2 = 0, aUS2 = 0;
+					router->GetDetourStats( 0, aF2, aNR2, aUS2 );
+					if( aUS2 == aUS && router->IsProfileActive( 0 ) )
+					{
+						capS = qS;
+						capG = qG;
+						hitCap = true;
+					}
+				}
+			}
+			if( hitCap )
+			{
+				// Remove obsHandle2 cleanly in step (5)
+				break;
+			}
+		}
+
+		cvarSystem->SetCVarInteger( "aas_routerDetourExpansions", savedCap );
+
+		if( !hitCap )
+		{
+			gameLocal.RemoveAASObstacle( obsHandle2 );
+			gameLocal.Printf( "aasObstacleTest a4: FAIL (EDGE_USE_STOCK cap test did not trigger or re-expanded on repeat)\n" );
+			return;
+		}
+
+		// (5) Remove all dynamic blocks -> table->Clear() runs, numDynBlocked == 0, direct route restored, router stays active
+		// If attempt == 1 already removed tmpH, add and remove obsBox once to verify unblock clear cleanly
+		int dynA = 0, dynE = 0;
+		router->GetDynamicBlockCounts( 0, dynA, dynE );
+		if( dynA == 0 && dynE == 0 )
+		{
+			const aasHandle_t hFinal = gameLocal.AddAASObstacle( chosenObsBox );
+			const long long clearsBefore = router->GetTableClears( 0 );
+			gameLocal.RemoveAASObstacle( hFinal );
+			const long long clearsAfter = router->GetTableClears( 0 );
+			router->GetDynamicBlockCounts( 0, dynA, dynE );
+			if( clearsAfter <= clearsBefore || dynA != 0 || dynE != 0 )
+			{
+				gameLocal.Printf( "aasObstacleTest a4: FAIL (unblock did not clear table/dynBlocks)\n" );
+				return;
+			}
+		}
+		else
+		{
+			const long long clearsBefore = router->GetTableClears( 0 );
+			gameLocal.RemoveAASObstacle( obsHandle2 );
+			const long long clearsAfter = router->GetTableClears( 0 );
+			router->GetDynamicBlockCounts( 0, dynA, dynE );
+			if( clearsAfter <= clearsBefore || dynA != 0 || dynE != 0 )
+			{
+				gameLocal.Printf( "aasObstacleTest a4: FAIL (unblock clears=%lld->%lld dyn=%d/%d)\n", clearsBefore, clearsAfter, dynA, dynE );
+				return;
+			}
+		}
+
+		idList<int> restoredAreas;
+		idList<uint32> restoredReaches;
+		if( !walkRoute( chosenS, chosenG, restoredAreas, restoredReaches, 256 ) || !router->IsProfileActive( 0 ) )
+		{
+			gameLocal.Printf( "aasObstacleTest a4: FAIL (restored route failed or router switched off)\n" );
+			return;
+		}
+		bool restoredExact = ( restoredReaches.Num() == baseReaches.Num() );
+		for( int i = 0; restoredExact && i < baseReaches.Num(); i++ )
+		{
+			if( restoredReaches[i] != baseReaches[i] )
+			{
+				restoredExact = false;
+			}
+		}
+		if( !restoredExact )
+		{
+			gameLocal.Printf( "aasObstacleTest a4: FAIL (restored route hops=%d differs from baseline hops=%d)\n",
+							  restoredReaches.Num(), baseReaches.Num() );
+			return;
+		}
+
+		long long finalF = 0, finalNR = 0, finalUS = 0;
+		router->GetDetourStats( 0, finalF, finalNR, finalUS );
+		gameLocal.Printf( "aasObstacleTest a4: PASS (S=%d G=%d S2=%d baseHops=%d detourHops=%d capPair=%d->%d detours=%lld/%lld/%lld routerActive=1)\n",
+						  chosenS, chosenG, neighborS2, baseReaches.Num(), detourReaches.Num(),
+						  capS, capG, finalF, finalNR, finalUS );
+		return;
+	}
+
+	// =========================================================================
+	// om64k_bench: Time AddAASObstacle + RemoveAASObstacle on max-degree area
+	// =========================================================================
+	if( mode.Icmp( "om64k_bench" ) == 0 )
+	{
+		if( !AAS_ObstacleFixActive() )
+		{
+			gameLocal.Printf( "aasObstacleTest om64k_bench: FAIL (requires aas_obstacleFix 1)\n" );
+			return;
+		}
+		int maxArea = 0;
+		int maxIn = 0;
+		int maxOut = 0;
+		uint64 maxProd = 0;
+		for( int a = 1; a < numAreas; a++ )
+		{
+			const aasArea_t& area = file->GetArea( a );
+			if( !( area.flags & ( AREA_REACHABLE_WALK | AREA_REACHABLE_FLY ) ) )
+			{
+				continue;
+			}
+			int inDeg = 0;
+			int outDeg = 0;
+			if( useFlat )
+			{
+				inDeg = ( int )file->GetAreaRevReachCount( a );
+				outDeg = ( int )file->GetAreaReachCount( a );
+			}
+			else
+			{
+				for( const idReachability* r = area.legacyRevReach; r != NULL; r = r->rev_next )
+				{
+					inDeg++;
+				}
+				for( const idReachability* r = area.legacyReach; r != NULL; r = r->next )
+				{
+					outDeg++;
+				}
+			}
+			const uint64 prod = ( uint64 )inDeg * ( uint64 )outDeg;
+			if( prod > maxProd )
+			{
+				maxProd = prod;
+				maxArea = a;
+				maxIn = inDeg;
+				maxOut = outDeg;
+			}
+		}
+		if( maxArea <= 0 )
+		{
+			gameLocal.Printf( "aasObstacleTest om64k_bench: FAIL (no reachable area)\n" );
+			return;
+		}
+
+		const float boxSize = ( args.Argc() > 2 ) ? ( float )atof( args.Argv( 2 ) ) : 400.0f;
+		const float halfXY = ( boxSize > 1.0f ) ? ( boxSize * 0.5f ) : 200.0f;
+		const idVec3 center = file->GetArea( maxArea ).center;
+		const idBounds benchBox( center - idVec3( halfXY, halfXY, 64.0f ), center + idVec3( halfXY, halfXY, 64.0f ) );
+
+		const uint64 tAdd0 = Sys_Microseconds();
+		const aasHandle_t h = gameLocal.AddAASObstacle( benchBox );
+		const uint64 tAdd1 = Sys_Microseconds();
+		const uint64 usAdd = ( tAdd1 > tAdd0 ) ? ( tAdd1 - tAdd0 ) : 0;
+		const int blocked = activeBlockedReaches;
+		const uint64 runTests = lastObsLineTestsRun;
+		const uint64 skipTests = lastObsLineTestsSkipped;
+
+		const uint64 tRem0 = Sys_Microseconds();
+		gameLocal.RemoveAASObstacle( h );
+		const uint64 tRem1 = Sys_Microseconds();
+		const uint64 usRemove = ( tRem1 > tRem0 ) ? ( tRem1 - tRem0 ) : 0;
+
+		gameLocal.Printf( "aasObstacleTest om64k_bench: area=%d inDeg=%d outDeg=%d box=%.0fx%.0f usAdd=%llu (%.3f ms) usRemove=%llu (%.3f ms) blockedReaches=%d lineTestsRun=%llu lineTestsSkipped=%llu\n",
+						  maxArea, maxIn, maxOut, halfXY * 2.0f, halfXY * 2.0f,
+						  ( unsigned long long )usAdd, ( double )usAdd * 0.001,
+						  ( unsigned long long )usRemove, ( double )usRemove * 0.001,
+						  blocked, ( unsigned long long )runTests, ( unsigned long long )skipTests );
+		return;
+	}
+
+	gameLocal.Printf( "aasObstacleTest: unknown subcommand '%s' (expected a1|a2_setup|a2_check|a3|a4|om64k_bench)\n", mode.c_str() );
+}
+
+/*
+============
+AASObstacleTest_Command_f
+============
+*/
+void AASObstacleTest_Command_f( const idCmdArgs& args )
+{
+	if( !gameLocal.CheatsOk( false ) )
+	{
+		return;
+	}
+	idAASLocal* aas = static_cast<idAASLocal*>( gameLocal.GetAAS( aas_test.GetInteger() ) );
+	if( aas == NULL )
+	{
+		gameLocal.Printf( "aasObstacleTest: no AAS #%d loaded (aas_test)\n", aas_test.GetInteger() );
+		return;
+	}
+	aas->RunObstacleGateTest( args );
 }
 #endif // !defined( ID_RETAIL )
