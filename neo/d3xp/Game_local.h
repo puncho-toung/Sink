@@ -484,6 +484,87 @@ struct aiNeighbor_t
 	byte		pad;
 };
 
+// WP-AD5: dynamically sized persistent 64u OBB prop grid & settle-triggered dynamic obstacle overlay
+const float	AI_PROP_CELL_SIZE			= 64.0f;
+const int	AI_PROP_GRID_MIN_BUCKETS	= 2048;
+
+enum aiObstacleState_t : uint8
+{
+	OBS_STATE_NONE = 0,
+	OBS_STATE_PENDING_SETTLE = 1,
+	OBS_STATE_REGISTERED_2A = 2,
+	OBS_STATE_REGISTERED_2B = 3
+};
+
+enum aiObstacleDirty_t : uint8
+{
+	OBS_DIRTY_QUEUED = BIT( 0 ),
+	OBS_DIRTY_REMOVE = BIT( 1 ),
+	OBS_DIRTY_WAKE = BIT( 2 )
+};
+
+enum aiObstacleTrackFlags_t : uint32
+{
+	OBS_TRACK_ARCH_CHECKED = BIT( 0 ),
+	OBS_TRACK_ARCH_PASS = BIT( 1 )
+};
+
+enum aiObstacleTier_t : uint8
+{
+	OBS_TIER_IGNORE = 0,
+	OBS_TIER_2A = 1,
+	OBS_TIER_2B = 2
+};
+
+struct aiDynObstacleTrack_t
+{
+	idBounds	registeredBounds;	// 24 B
+	idBounds	cumBounds;			// 24 B
+	aasHandle_t	aasHandle;			//  4 B (-1 none)
+	int			gridSlot;			//  4 B (-1 none)
+	uint16		spawnGen;			//  2 B
+	uint8		state;				//  1 B (aiObstacleState_t)
+	uint8		dirtyMask;			//  1 B (aiObstacleDirty_t)
+	uint32		reserved;			//  4 B (aiObstacleTrackFlags_t)
+};
+compile_time_assert( sizeof( aiDynObstacleTrack_t ) == 64 );
+
+enum aiPropObstacleFlags_t : uint8
+{
+	AI_PROP_FLAG_STATIC = BIT( 0 ),
+	AI_PROP_FLAG_TIER2B = BIT( 1 )
+};
+
+struct aiPropObstacle_t
+{
+	idVec2		center;
+	idVec2		axisX;
+	idVec2		axisY;
+	idVec2		halfExtents;
+	float		zMin;
+	float		zMax;
+	float		radius;
+	int			entityNumber;
+	int			cellX0, cellY0;
+	int			cellX1, cellY1;
+	int			firstNode;
+	uint8		active;
+	uint8		flags;		// aiPropObstacleFlags_t
+	uint16		pad;
+};
+compile_time_assert( sizeof( aiPropObstacle_t ) == 72 );
+
+struct aiPropCellNode_t
+{
+	int			propIndex;
+	int			cellX;
+	int			cellY;
+	int			nextInBucket;
+	int			prevInBucket;
+	int			nextForProp;
+};
+compile_time_assert( sizeof( aiPropCellNode_t ) == 24 );
+
 // (plan §3.6, WP-A7): an ai_squad marker's role keys, read from the .map at load like the band layer's loader will read
 // the rest of the marker (no entityDef, no entity at run time); monsters join with the key 'squad'
 const int	MAX_AI_SQUADS			= 64;
@@ -621,6 +702,22 @@ public:
 	int						aiNeighborTic;			// framenum the grid was built in, -1 none
 	float					aiNeighborMaxRadius;	// the largest flat radius in the grid, bounds every gather range
 	int						sepCorrectionsLeft;		// overlap corrections this tic may still apply (ai_sepBudget, reset with the grid)
+	// WP-AD5: persistent 64u OBB prop grid & settle-triggered dynamic obstacle overlay (host state, never saved or replicated)
+	idList<aiPropObstacle_t, TAG_AI>	aiPropObstacles;
+	idList<aiPropCellNode_t, TAG_AI>	aiPropCellNodes;
+	idList<int, TAG_AI>					aiPropGridCells;
+	idList<int, TAG_AI>					aiPropFreeSlots;
+	idList<int, TAG_AI>					aiPropFreeNodes;
+	int									aiPropGridMask;
+	int									numActivePropObstacles;
+	float								aiPropGridMaxRadius;
+	bool								rebuildingObstacles;
+	bool								obsOverlayDynActive;
+	bool								obsOverlayStaticActive;
+	float								obsOverlayLightMass;
+	float								obsOverlayHeavyMass;
+	idList<int, TAG_AI>					obsDirtyQueues[2];
+	int									obsDirtyActive;
 	// (WP-A7) the ai_squad markers of this map, read from the map file in LoadMap and LocalMapRestart before the entities
 	// spawn; the table is not saved, only the pins sys.aiSetAvoid set are, by squad name, and re-applied on restore (audit M2)
 	aiSquadDef_t			aiSquads[MAX_AI_SQUADS];
@@ -894,6 +991,23 @@ public:
 	aasHandle_t				AddAASObstacle( const idBounds& bounds );
 	void					RemoveAASObstacle( const aasHandle_t handle );
 	void					RemoveAllAASObstacles();
+
+	// WP-AD5: settle-triggered two-tier dynamic obstacle overlay & persistent 64u OBB prop grid
+	void					NotifyObstacleSleep( idEntity* ent );
+	void					NotifyObstacleWake( idEntity* ent );
+	void					NotifyObstacleRemove( idEntity* ent );
+	void					DrainDynamicObstacleQueue();
+	void					RebuildObstacleOverlay( bool immediateMapRest = false );
+	void					ClearObstacleOverlay();
+	int						RegisterStaticPropRow( int entityNumber, const idBounds& localBounds, const idVec3& origin, const idMat3& axis, uint8 propFlags );
+	void					UnregisterPropObstacle( int slot );
+	int						GatherPropObstacles( const idVec2& minXY, const idVec2& maxXY, int* indices, int maxIndices ) const;
+	int						NumActivePropObstacles() const { return numActivePropObstacles; }
+	bool					IsTier1LightProp( const idEntity* ent ) const;
+	bool					IsStaticPropAvoidable( const idEntity* ent ) const;
+	aiObstacleTier_t		ClassifyObstacleTier( const idEntity* ent );
+	bool					IsArchPassThrough( const idEntity* ent );
+	void					TickAIDynObsTest();
 
 	bool					CheatsOk( bool requirePlayer = true );
 	gameState_t				GameState() const;
@@ -1222,6 +1336,12 @@ private:
 	void					GrowMaxObstacleRadius( const idEntity* ent );	// ai-avoidance (WP-A4): an actor or moveable spawned or restored
 	void					BuildNeighborGrid();	// ai-avoidance (WP-A5): after the think loop (AI_crowd.cpp)
 	void					ReadAISquads();			// ai-avoidance (WP-A7): the ai_squad markers of mapFile (AI_crowd.cpp)
+	// WP-AD5: prop grid lifecycle & dynamic obstacle overlay helpers (Game_local_world.cpp)
+	void					InitPropGrid( int expectedProps );
+	void					RehashPropGrid( int newBucketCount );
+	void					TeardownObstacleTrack( int entNum, bool clearArchCache );
+	void					RequeueObstacleEntity( int entNum );
+	int						RegisterEntityInPropGrid( const idEntity* ent, uint8 propFlags );
 	//puncho end
 	void					PassProfileBeginTic();	//puncho - P2b.0.3: g_passProfile's level and the tic's sampling, before SetupPlayerPVS
 	void					PassProfileShutdown();	//puncho - P2b.0.3: closes level 2's counter group (Shutdown)
@@ -1257,6 +1377,8 @@ public:
 	int						aiPhaseOrder[MAX_GENTITIES];
 	int						aiPhaseCount;
 	//puncho end
+	// WP-AD5: sidecar obstacle tracker (2.0 MB, 64 B * 32,768), placed last so no preceding member offset shifts
+	aiDynObstacleTrack_t	obsTrack[MAX_GENTITIES];
 };
 
 //============================================================================
@@ -1484,6 +1606,7 @@ const int	CINEMATIC_SKIP_DELAY	= SEC2MS( 2.0f );
 //puncho - P0: release the scenario text at the game shutdown choke point
 void GameVerify_Shutdown();
 void GameVerify_MapShutdown(); //puncho - P0: abort an already-started scenario before map teardown
+void AIDynObsTest_Command_f( const idCmdArgs& args ); // WP-AD5: automated Gate B1/B2-b/B3 test harness
 
 bool Game_ComputeSpotBeamFrame( const idVec3& target, const idVec3& right, const idVec3& up, idMat3& outBeamFrame, float& outRange, float& outConeH, float& outConeV );
 bool Game_ConfigureDynamicOmniEmitter( renderLight_t& rl, float sizeFraction = 0.22f, bool castShadows = true );

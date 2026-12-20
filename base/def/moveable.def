@@ -49,6 +49,8 @@ entityDef moveable_base {
 	"editor_var damage"					"Damage definition if it damages things it collides with"
 	"editor_var damageWhenActive"		"Only damage when active ( currently for the vagary and influence stuff )"
 	"editor_var fx_collide"				"FX system to start at impact position when object collides."
+	"editor_bool aas_obstacle"			"1 = force this moveable to register as a Tier 2B AAS obstacle when settled."
+	"editor_var ai_obstacle_tier"		"AI obstacle tier override: auto (default), ignore, crowd (Tier 2A prop grid), or aas (Tier 2B AAS + prop grid)."
 
 	"spawnclass"						"idMoveable"
 

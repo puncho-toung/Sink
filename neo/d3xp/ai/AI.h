@@ -551,6 +551,7 @@ protected:
 	byte					thinkBranch;		// aiThinkBranch_t: ThinkSense's choice for this tic's other phases, never saved; in aiSquad's tail pad, so no member moves	//puncho - P2b.2.6
 	int						flowAreaNum;		// the area GetMovePos found this tic, for the wall repulsion
 	int						flowPromotedUntil;	// gameLocal.framenum until which a stuck follower runs the stock path and planner
+	int						blockedDetourUntil;	// WP-AD5: gameLocal.time until which a stalled AI forces full CheckObstacleAvoidance (not saved)
 	//puncho end
 
 	// turning
@@ -753,6 +754,7 @@ protected:
 	void					Separation( idVec3& seekPos );	// WP-A5: bend seekPos away from the neighbours of the grid (AI_crowd.cpp)
 	bool					FlowFollower() const;	// WP-A6: this move walks the flow field
 	void					WallRepulsion( idVec3& seekPos );	// WP-A6: bend seekPos away from the wall quads of the area (AI_crowd.cpp)
+	void					PropRepulsion( idVec3& seekPos );	// WP-AD5: bend seekPos away from nearby 64u prop grid OBBs (AI_crowd.cpp)
 	void					ReadSquadRole();		// WP-A7: role and class from the def and the squad marker, at spawn and after restore
 	int						EffectiveAvoidClass() const;	// WP-A7: the squad's pinned class, else this body's
 	//puncho end

@@ -162,6 +162,15 @@ extern idCVar	ai_avoidHorizon;
 extern idCVar	ai_avoidInflate;
 extern idCVar	ai_avoidWallCache;
 //puncho end
+// WP-AD5: settle-triggered two-tier dynamic obstacle overlay & static prop grid
+extern idCVar	ai_dynObstacles;
+extern idCVar	ai_dynObsSettleMs;
+extern idCVar	ai_dynObsBudgetPerTic;
+extern idCVar	ai_lightPropMass;
+extern idCVar	ai_heavyPropMass;
+extern idCVar	ai_lightPropWalkthrough;
+extern idCVar	ai_avoidStaticProps;
+extern idCVar	ai_blockedFailSafeNoEnemy;
 
 extern idCVar	g_dvTime;
 extern idCVar	g_dvAmplitude;

@@ -780,6 +780,12 @@ void idAI::WallRepulsion( idVec3& seekPos )
 	{
 		return;
 	}
+	// WP-AD5 (audit m11): clamp summed wall repulsion so corner quads cannot overwhelm or invert dir
+	const float pushLen = push.Length();
+	if( pushLen > 1.0f )
+	{
+		push *= ( 1.0f / pushLen );
+	}
 
 	idVec2 dir = seekPos.ToVec2() - p;
 	const float len = dir.Normalize();
@@ -791,6 +797,192 @@ void idAI::WallRepulsion( idVec3& seekPos )
 	if( dir.Normalize() < 0.001f )
 	{
 		return;
+	}
+	seekPos.x = p.x + dir.x * len;
+	seekPos.y = p.y + dir.y * len;
+}
+
+/*
+=====================
+idAI::PropRepulsion
+
+  WP-AD5: a 2-D push + deterministic tangential slide away from nearby solid static and settled dynamic props in the
+  persistent 64u OBB prop grid. Keeps flow-field followers from wedging into model props without running a full OBB tree.
+=====================
+*/
+void idAI::PropRepulsion( idVec3& seekPos )
+{
+	if( gameLocal.NumActivePropObstacles() == 0 || ( !ai_avoidStaticProps.GetBool() && !ai_dynObstacles.GetBool() ) )
+	{
+		return;
+	}
+
+	const idVec3& origin = physicsObj.GetOrigin();
+	const idBounds& bounds = physicsObj.GetBounds();
+	const idVec2 p = origin.ToVec2();
+	const float agentHX = Max( -bounds[0].x, bounds[1].x );
+	const float agentHY = Max( -bounds[0].y, bounds[1].y );
+	const float radius = Max( agentHX, agentHY );
+	const float propMargin = Max( FLOW_WALL_MARGIN, 16.0f );
+	const float gatherReach = 1.42f * radius + propMargin;
+	const float stepHeight = origin.z + bounds[0].z + ( ( aas != NULL && aas->GetSettings() != NULL ) ? aas->GetSettings()->maxStepHeight : 18.0f );
+	const float headHeight = origin.z + bounds[1].z;
+
+	idVec2 dir = seekPos.ToVec2() - p;
+	const float len = dir.Normalize();
+	if( len < 1.0f )
+	{
+		return;
+	}
+
+	int indices[64];
+	const int num = Min( gameLocal.GatherPropObstacles( p - idVec2( gatherReach, gatherReach ), p + idVec2( gatherReach, gatherReach ), indices, 64 ), 64 );
+	if( num == 0 )
+	{
+		return;
+	}
+
+	// WP-AD5 (m24): sort gathered prop indices by entityNumber so push float-sum order is invariant across rebuilds
+	for( int i = 1; i < num; i++ )
+	{
+		const int keyIdx = indices[i];
+		const int keyEnt = gameLocal.aiPropObstacles[keyIdx].entityNumber;
+		int j = i - 1;
+		while( j >= 0 && gameLocal.aiPropObstacles[indices[j]].entityNumber > keyEnt )
+		{
+			indices[j + 1] = indices[j];
+			j--;
+		}
+		indices[j + 1] = keyIdx;
+	}
+
+	const idEntity* enemyEnt = enemy.GetEntity();
+	const idEntity* goalEnt = move.goalEntity.GetEntity();
+	const int enemyNum = ( enemyEnt != NULL ) ? enemyEnt->entityNumber : -1;
+	const int goalNum = ( goalEnt != NULL ) ? goalEnt->entityNumber : -1;
+	const bool avoidStatic = ai_avoidStaticProps.GetBool();
+	const bool avoidDyn = ai_dynObstacles.GetBool();
+
+	idVec2 pushNormal( 0.0f, 0.0f );
+	idVec2 pushTangent( 0.0f, 0.0f );
+	for( int i = 0; i < num; i++ )
+	{
+		const aiPropObstacle_t& pr = gameLocal.aiPropObstacles[indices[i]];
+		if( !pr.active )
+		{
+			continue;
+		}
+		if( ( pr.flags & AI_PROP_FLAG_STATIC ) ? !avoidStatic : !avoidDyn )
+		{
+			continue;
+		}
+		if( pr.entityNumber == entityNumber || ( enemyNum >= 0 && pr.entityNumber == enemyNum ) || ( goalNum >= 0 && pr.entityNumber == goalNum ) )
+		{
+			continue;
+		}
+		if( pr.zMax < stepHeight || pr.zMin > headHeight )
+		{
+			continue;
+		}
+
+		// exact 2D OBB closest point
+		const idVec2 rel = p - pr.center;
+		const float lx = rel * pr.axisX;
+		const float ly = rel * pr.axisY;
+		const float cx = idMath::ClampFloat( -pr.halfExtents.x, pr.halfExtents.x, lx );
+		const float cy = idMath::ClampFloat( -pr.halfExtents.y, pr.halfExtents.y, ly );
+		const idVec2 closest = pr.center + pr.axisX * cx + pr.axisY * cy;
+		const idVec2 away = p - closest;
+		float dist = away.Length();
+
+		idVec2 normal;
+		float gap;
+		if( dist < 0.001f )
+		{
+			// interior: push out along nearest OBB face normal at full weight
+			const float dx = pr.halfExtents.x - idMath::Fabs( lx );
+			const float dy = pr.halfExtents.y - idMath::Fabs( ly );
+			if( dx < dy )
+			{
+				normal = pr.axisX * ( ( lx >= 0.0f ) ? 1.0f : -1.0f );
+			}
+			else
+			{
+				normal = pr.axisY * ( ( ly >= 0.0f ) ? 1.0f : -1.0f );
+			}
+			gap = 0.0f;
+		}
+		else
+		{
+			normal = away * ( 1.0f / dist );
+			// WP-AD5 (M4): surface-to-surface gap subtracting agent box support along normal (reaches weight 1.0 at contact even on 45-deg faces)
+			const float support = idMath::Fabs( normal.x ) * agentHX + idMath::Fabs( normal.y ) * agentHY;
+			gap = dist - support;
+			if( gap >= propMargin )
+			{
+				continue;
+			}
+		}
+
+		const float weight = 1.0f - ( idMath::ClampFloat( gap, 0.0f, propMargin ) / propMargin );
+		pushNormal += normal * weight;
+
+		// deterministic anti-stall tangential slide when heading into the prop
+		const float intoDot = normal * dir;
+		if( intoDot < 0.0f )
+		{
+			const idVec2 toProp = pr.center - p;
+			const float sideCross = dir.x * toProp.y - dir.y * toProp.x;
+			idVec2 sideDir;
+			if( sideCross > 8.0f )
+			{
+				sideDir.Set( dir.y, -dir.x );
+			}
+			else if( sideCross < -8.0f )
+			{
+				sideDir.Set( -dir.y, dir.x );
+			}
+			else
+			{
+				sideDir = ( entityNumber & 1 ) ? idVec2( dir.y, -dir.x ) : idVec2( -dir.y, dir.x );
+			}
+
+			idVec2 tangent( -normal.y, normal.x );
+			if( tangent * sideDir < 0.0f )
+			{
+				tangent = -tangent;
+			}
+			pushTangent += tangent * ( weight * ( -intoDot ) );
+		}
+	}
+
+	const float normalLen = pushNormal.Length();
+	if( normalLen > 1.0f )
+	{
+		pushNormal *= ( 1.0f / normalLen );
+	}
+	const float tangentLen = pushTangent.Length();
+	if( tangentLen > 1.0f )
+	{
+		pushTangent *= ( 1.0f / tangentLen );
+	}
+	const idVec2 push = pushNormal + pushTangent;
+	if( push.x == 0.0f && push.y == 0.0f )
+	{
+		return;
+	}
+	dir += push;
+	if( dir.Normalize() < 0.001f )
+	{
+		dir = pushTangent;
+		if( dir.Normalize() < 0.001f )
+		{
+			dir = pushNormal;
+			if( dir.Normalize() < 0.001f )
+			{
+				return;
+			}
+		}
 	}
 	seekPos.x = p.x + dir.x * len;
 	seekPos.y = p.y + dir.y * len;

@@ -455,6 +455,13 @@ void idPhysics_Static::SetOrigin( const idVec3& newOrigin, int id )
 		clipModel->Link( gameLocal.clip, self, 0, current.origin, current.axis );
 	}
 
+	// WP-AD5: refresh registered static-prop OBB / AAS obstacle on runtime pose move
+	if( self != NULL && self->IsType( idStaticEntity::Type ) )
+	{
+		gameLocal.NotifyObstacleWake( self );
+		gameLocal.NotifyObstacleSleep( self );
+	}
+
 	next = ConvertPStateToInterpolateState( current );
 	previous = next;
 }
@@ -486,6 +493,13 @@ void idPhysics_Static::SetAxis( const idMat3& newAxis, int id )
 		clipModel->Link( gameLocal.clip, self, 0, current.origin, current.axis );
 	}
 
+	// WP-AD5: refresh registered static-prop OBB on runtime rotation
+	if( self != NULL && self->IsType( idStaticEntity::Type ) )
+	{
+		gameLocal.NotifyObstacleWake( self );
+		gameLocal.NotifyObstacleSleep( self );
+	}
+
 	next = ConvertPStateToInterpolateState( current );
 	previous = next;
 }
@@ -505,6 +519,13 @@ void idPhysics_Static::Translate( const idVec3& translation, int id )
 	if( clipModel )
 	{
 		clipModel->Link( gameLocal.clip, self, 0, current.origin, current.axis );
+	}
+
+	// WP-AD5: refresh registered static-prop OBB / AAS obstacle on runtime translate
+	if( self != NULL && self->IsType( idStaticEntity::Type ) )
+	{
+		gameLocal.NotifyObstacleWake( self );
+		gameLocal.NotifyObstacleSleep( self );
 	}
 }
 
@@ -536,6 +557,13 @@ void idPhysics_Static::Rotate( const idRotation& rotation, int id )
 	if( clipModel )
 	{
 		clipModel->Link( gameLocal.clip, self, 0, current.origin, current.axis );
+	}
+
+	// WP-AD5: refresh registered static-prop OBB on runtime rotation
+	if( self != NULL && self->IsType( idStaticEntity::Type ) )
+	{
+		gameLocal.NotifyObstacleWake( self );
+		gameLocal.NotifyObstacleSleep( self );
 	}
 }
 
@@ -884,6 +912,11 @@ void idPhysics_Static::SetMaster( idEntity* master, const bool orientated )
 			}
 			hasMaster = true;
 			isOrientated = orientated;
+			// WP-AD5: bound static entities move with their master and must not leave ghost OBBs
+			if( self != NULL && self->IsType( idStaticEntity::Type ) )
+			{
+				gameLocal.NotifyObstacleRemove( self );
+			}
 		}
 	}
 	else
@@ -891,6 +924,10 @@ void idPhysics_Static::SetMaster( idEntity* master, const bool orientated )
 		if( hasMaster )
 		{
 			hasMaster = false;
+			if( self != NULL && self->IsType( idStaticEntity::Type ) && ( GetContents() & CONTENTS_SOLID ) != 0 )
+			{
+				gameLocal.NotifyObstacleSleep( self );
+			}
 		}
 	}
 }

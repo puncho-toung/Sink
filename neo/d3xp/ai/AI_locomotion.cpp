@@ -736,15 +736,23 @@ void idAI::CheckObstacleAvoidance( const idVec3& goalPos, idVec3& newPos )
 			{
 				move.moveStatus = MOVE_STATUS_BLOCKED_BY_MONSTER;
 			}
+			newPos = obstacle->GetPhysics()->GetOrigin();
+			move.obstacle = obstacle;
 		}
-		else
+		else if( obstacle->IsType( idMoveable::Type ) )
 		{
 			// try kicking the object out of the way
 			move.moveStatus = MOVE_STATUS_BLOCKED_BY_OBJECT;
+			newPos = obstacle->GetPhysics()->GetOrigin();
+			move.obstacle = obstacle;
 		}
-		newPos = obstacle->GetPhysics()->GetOrigin();
-		//newPos = path.seekPos;
-		move.obstacle = obstacle;
+		else
+		{
+			// WP-AD5: immovable static props act like walls — never steer into their origin to kick them
+			move.moveStatus = MOVE_STATUS_BLOCKED_BY_WALL;
+			newPos = path.seekPos;
+			move.obstacle = NULL;
+		}
 	}
 	else
 	{
@@ -863,12 +871,15 @@ void idAI::AnimMove()
 	{
 		if( move.moveCommand != MOVE_WANDER )
 		{
-			//puncho start - ai-avoidance (WP-A6): on the field the heading is the exit direction bent by the area's walls and
-			// by the separation; no plan, no tree. Otherwise the stock plan, then the separation (WP-A5)
-			if( flowOnField )
+			//puncho start - ai-avoidance (WP-A6, WP-AD5): on the field the heading is the exit direction bent by the area's
+			// walls, nearby props and separation; no plan, no tree unless BlockedFailSafe forced a detour. Otherwise the stock
+			// plan, then the separation (WP-A5)
+			const bool forceDetour = ( ai_blockedFailSafeNoEnemy.GetBool() && gameLocal.time < blockedDetourUntil );
+			if( flowOnField && !forceDetour )
 			{
 				newDest = goalPos;
 				WallRepulsion( newDest );
+				PropRepulsion( newDest );
 				AI_OBSTACLE_IN_PATH = false;
 			}
 			else

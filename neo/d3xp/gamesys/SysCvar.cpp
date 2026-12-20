@@ -226,6 +226,15 @@ idCVar ai_avoidHorizon(				"ai_avoidHorizon",			"0",			CVAR_GAME | CVAR_FLOAT, "
 idCVar ai_avoidInflate(				"ai_avoidInflate",			"0",			CVAR_GAME | CVAR_FLOAT, "with ai_avoidHorizon, grow the obstacle search box by this on every side instead of the derived figure; 0 = twice the largest spawned actor or moveable plus the agent (the room to pass one of them), 256 = the stock room", 0.0f, 1024.0f );
 idCVar ai_avoidWallCache(			"ai_avoidWallCache",		"1",			CVAR_GAME | CVAR_BOOL, "take the AAS wall-edge obstacles from the per-area cache; 0 = rebuild them from the wall edges on every plan (stock)" );
 //puncho end
+// WP-AD5: settle-triggered two-tier dynamic obstacle overlay & static prop grid
+idCVar ai_dynObstacles(				"ai_dynObstacles",			"1",			CVAR_GAME | CVAR_BOOL, "WP-AD5: enable settle-triggered two-tier dynamic obstacle overlay (moveables & breakable barriers)" );
+idCVar ai_dynObsSettleMs(			"ai_dynObsSettleMs",		"250",			CVAR_GAME | CVAR_INTEGER, "WP-AD5: millisecond rest dwell before a settled dynamic prop registers as an obstacle", 0, 5000 );
+idCVar ai_dynObsBudgetPerTic(		"ai_dynObsBudgetPerTic",	"8",			CVAR_GAME | CVAR_INTEGER, "WP-AD5: maximum Tier-2B AAS dynamic obstacle updates processed per tic", 1, 64 );
+idCVar ai_lightPropMass(			"ai_lightPropMass",			"40.0",			CVAR_GAME | CVAR_FLOAT, "WP-AD5: maximum mass for pushable small moveables classified as Tier 1 light props", 0.0f, 10000.0f );
+idCVar ai_heavyPropMass(			"ai_heavyPropMass",			"200.0",		CVAR_GAME | CVAR_FLOAT, "WP-AD5: minimum mass for moveables promoted to Tier 2B AAS obstacles", 0.0f, 100000.0f );
+idCVar ai_lightPropWalkthrough(		"ai_lightPropWalkthrough",	"1",			CVAR_GAME | CVAR_BOOL, "WP-AD5: skip Tier 1 light props during local obstacle avoidance so monsters walk through cans/debris" );
+idCVar ai_avoidStaticProps(			"ai_avoidStaticProps",		"1",			CVAR_GAME | CVAR_BOOL, "WP-AD5: register solid static mesh props into the 64u OBB prop grid for PropRepulsion and GetObstacles avoidance" );
+idCVar ai_blockedFailSafeNoEnemy(	"ai_blockedFailSafeNoEnemy","1",			CVAR_GAME | CVAR_BOOL, "WP-AD5: keep BlockedFailSafe active during non-enemy move orders and escalate stalled flow followers to OBB detour" );
 
 idCVar g_dvTime(					"g_dvTime",					"1",			CVAR_GAME | CVAR_FLOAT, "" );
 idCVar g_dvAmplitude(				"g_dvAmplitude",			"0.001",		CVAR_GAME | CVAR_FLOAT, "" );

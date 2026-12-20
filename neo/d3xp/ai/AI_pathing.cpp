@@ -394,7 +394,8 @@ int GetObstacles( const idPhysics* physics, const idAAS* aas, const idEntity* ig
 		if( inflate <= 0.0f )
 		{
 			const float agentRadius = Max3( -expBounds[0].x, expBounds[1].x, Max( -expBounds[0].y, expBounds[1].y ) );
-			inflate = 2.0f * ( agentRadius + gameLocal.maxObstacleRadius ) + CLIP_BOUNDS_EPSILON;
+			const float maxRad = ai_avoidStaticProps.GetBool() ? Max( gameLocal.maxObstacleRadius, Min( gameLocal.aiPropGridMaxRadius, 256.0f ) ) : gameLocal.maxObstacleRadius;
+			inflate = 2.0f * ( agentRadius + maxRad ) + CLIP_BOUNDS_EPSILON;
 		}
 		clipBounds.ExpandSelf( inflate );
 	}
@@ -480,10 +481,68 @@ int GetObstacles( const idPhysics* physics, const idAAS* aas, const idEntity* ig
 	gameLocal.aiStats.avoidCandidates += numListedClipModels;
 	//puncho end
 
+	idClipModel*	keptStaticProps[MAX_OBSTACLES];
+	float			keptStaticDistSqr[MAX_OBSTACLES];
+	int				numKeptStatic = 0;
+	const bool		avoidStaticProps = ai_avoidStaticProps.GetBool();
+	const bool		lightPropWalkthrough = ai_lightPropWalkthrough.GetBool();
+
 	for( i = 0; i < numListedClipModels && numKept < maxDynamic; i++ )
 	{
 		clipModel = clipModelList[i];
 		obEnt = clipModel->GetEntity();
+
+		// WP-AD5: static mesh props (idStaticEntity) are not trace models; gather them separately so they never
+		// steal actor/moveable slots, then append the nearest after actor compaction.
+		if( avoidStaticProps && obEnt != NULL && obEnt != ignore && obEnt->IsType( idStaticEntity::Type ) )
+		{
+			if( !gameLocal.IsStaticPropAvoidable( obEnt ) )
+			{
+				continue;
+			}
+			clipModel->GetAbsBounds().AxisProjection( -physics->GetGravityNormal(), min, max );
+			if( max < stepHeight || min > headHeight )
+			{
+				continue;
+			}
+			const idBounds& propBounds = clipModel->GetBounds();
+			const idBounds& propAbsBounds = clipModel->GetAbsBounds();
+			if( propBounds.IsCleared()
+				|| Max( propBounds[1].x - propBounds[0].x, propBounds[1].y - propBounds[0].y ) < 1.0f
+				|| Max( propAbsBounds[1].x - propAbsBounds[0].x, propAbsBounds[1].y - propAbsBounds[0].y ) < 1.0f )
+			{
+				continue;
+			}
+			// WP-AD5 (m3): rank static props by 2D surface distance from startPos, not center distance
+			const float cx = idMath::ClampFloat( propAbsBounds[0].x, propAbsBounds[1].x, startPos.x );
+			const float cy = idMath::ClampFloat( propAbsBounds[0].y, propAbsBounds[1].y, startPos.y );
+			const float distSqr = Square( startPos.x - cx ) + Square( startPos.y - cy );
+			if( numKeptStatic < MAX_OBSTACLES )
+			{
+				keptStaticProps[numKeptStatic] = clipModel;
+				keptStaticDistSqr[numKeptStatic] = distSqr;
+				numKeptStatic++;
+			}
+			else
+			{
+				int farthestIdx = 0;
+				float farthestDist = keptStaticDistSqr[0];
+				for( j = 1; j < MAX_OBSTACLES; j++ )
+				{
+					if( keptStaticDistSqr[j] > farthestDist )
+					{
+						farthestDist = keptStaticDistSqr[j];
+						farthestIdx = j;
+					}
+				}
+				if( distSqr < farthestDist )
+				{
+					keptStaticProps[farthestIdx] = clipModel;
+					keptStaticDistSqr[farthestIdx] = distSqr;
+				}
+			}
+			continue;
+		}
 
 		if( !clipModel->IsTraceModel() )
 		{
@@ -532,6 +591,11 @@ int GetObstacles( const idPhysics* physics, const idAAS* aas, const idEntity* ig
 		}
 		else if( obEnt->IsType( idMoveable::Type ) )
 		{
+			// WP-AD5: Tier-1 light pushable props can be walked through / kicked aside instead of detouring around
+			if( lightPropWalkthrough && gameLocal.IsTier1LightProp( obEnt ) )
+			{
+				continue;
+			}
 			// moveables are considered obstacles
 		}
 		else
@@ -606,13 +670,69 @@ int GetObstacles( const idPhysics* physics, const idAAS* aas, const idEntity* ig
 		numKept = j;
 	}
 
+	// WP-AD5: append static mesh props after actors/moveables so they never steal actor-avoidance slots (capped at 24 nearest so walls never starve)
+	if( numKeptStatic > 0 && numKept < maxDynamic )
+	{
+		const int avail = Min( maxDynamic - numKept, 24 );
+		if( numKeptStatic <= avail )
+		{
+			for( i = 0; i < numKeptStatic; i++ )
+			{
+				kept[numKept++] = keptStaticProps[i];
+			}
+		}
+		else
+		{
+			for( i = 0; i < avail; i++ )
+			{
+				int bestIdx = i;
+				float bestDist = keptStaticDistSqr[i];
+				for( j = i + 1; j < numKeptStatic; j++ )
+				{
+					if( keptStaticDistSqr[j] < bestDist )
+					{
+						bestDist = keptStaticDistSqr[j];
+						bestIdx = j;
+					}
+				}
+				if( bestIdx != i )
+				{
+					idClipModel* tmpCm = keptStaticProps[i];
+					keptStaticProps[i] = keptStaticProps[bestIdx];
+					keptStaticProps[bestIdx] = tmpCm;
+					keptStaticDistSqr[bestIdx] = keptStaticDistSqr[i];
+					keptStaticDistSqr[i] = bestDist;
+				}
+				kept[numKept++] = keptStaticProps[i];
+			}
+		}
+	}
+
 	for( i = 0; i < numKept; i++ )
 	{
 		clipModel = kept[i];
 
 		// project a box containing the obstacle onto the floor plane
-		box = idBox( clipModel->GetBounds(), clipModel->GetOrigin(), clipModel->GetAxis() );
+		idBounds projBounds = clipModel->GetBounds();
+		// WP-AD5 (m4): ensure thin planar static props have non-degenerate XY thickness so ExpandForAxialBox never sees collinear edges
+		if( projBounds[1].x - projBounds[0].x < 0.5f )
+		{
+			const float midX = 0.5f * ( projBounds[0].x + projBounds[1].x );
+			projBounds[0].x = midX - 0.25f;
+			projBounds[1].x = midX + 0.25f;
+		}
+		if( projBounds[1].y - projBounds[0].y < 0.5f )
+		{
+			const float midY = 0.5f * ( projBounds[0].y + projBounds[1].y );
+			projBounds[0].y = midY - 0.25f;
+			projBounds[1].y = midY + 0.25f;
+		}
+		box = idBox( projBounds, clipModel->GetOrigin(), clipModel->GetAxis() );
 		numVerts = box.GetParallelProjectionSilhouetteVerts( physics->GetGravityNormal(), silVerts );
+		if( numVerts < 3 )
+		{
+			continue;
+		}
 
 		// create a 2D winding for the obstacle;
 		obstacle_t& obstacle = obstacles[numObstacles++];

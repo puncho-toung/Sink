@@ -352,6 +352,7 @@ public:
 	CLASS_PROTOTYPE( idStaticEntity );
 
 	idStaticEntity();
+	virtual				~idStaticEntity();
 
 	void				Save( idSaveGame* savefile ) const;
 	void				Restore( idRestoreGame* savefile );

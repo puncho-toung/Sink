@@ -81,7 +81,9 @@ extern const idEventDef EV_IsAtRest;
 	X( s, init_velocityDelay,	FLOAT,	NOCH,	RAW,	0,	SCHEMA_STOCK,	"init_velocityDelay",	"0",	"Delay in seconds before the initial linear velocity is set after being activated.",	KEYONLY ) \
 	X( s, init_avelocityDelay,	FLOAT,	NOCH,	RAW,	0,	SCHEMA_STOCK,	"init_avelocityDelay",	"0",	"Delay in seconds before the initial angular velocity is set after being activated.",	KEYONLY ) \
 	X( s, initialSplineTime,	INT,	NOCH,	RAW,	0,	SCHEMA_STOCK,	"initialSplineTime",	"300",	"Number of milliseconds the moveable should follow the initial spline path.",	KEYONLY ) \
-	X( s, owner,				STRING,	NOCH,	RAW,	0,	SCHEMA_STOCK,	"owner",				NODEF,	"Name of the entity the script event setOwnerFromSpawnArgs makes the owner.",	KEYONLY )
+	X( s, owner,				STRING,	NOCH,	RAW,	0,	SCHEMA_STOCK,	"owner",				NODEF,	"Name of the entity the script event setOwnerFromSpawnArgs makes the owner.",	KEYONLY ) \
+	X( s, aas_obstacle,			BOOL,	NOCH,	RAW,	0,	SCHEMA_STOCK,	"aas_obstacle",			"0",	"1 = force this moveable to register as a Tier 2B AAS obstacle when settled.",	KEYONLY ) \
+	X( s, ai_obstacle_tier,		STRING,	NOCH,	RAW,	0,	SCHEMA_STOCK,	"ai_obstacle_tier",		"auto",	"AI obstacle tier override: auto (default), ignore, crowd (Tier 2A prop grid), or aas (Tier 2B AAS + prop grid).",	KEYONLY )
 //puncho end
 
 class idMoveable : public idEntity

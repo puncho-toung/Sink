@@ -2146,6 +2146,7 @@ void AASVis_Command_f( const idCmdArgs& args );	//puncho - Phase 2C K5.3 ( ai/AA
 void AASObstacleProbe_Command_f( const idCmdArgs& args );	// WP-AD0 (R2-A12): ai/AAS_routing.cpp
 void AASFlatTest_Command_f( const idCmdArgs& args );		// WP-AD3: ai/AAS_routing.cpp
 void AASObstacleTest_Command_f( const idCmdArgs& args );	// WP-AD4: ai/AAS_routing.cpp
+void AIDynObsTest_Command_f( const idCmdArgs& args );		// WP-AD5: Game_local_world.cpp
 #endif
 
 /*
@@ -2295,6 +2296,7 @@ void idGameLocal::InitConsoleCommands()
 	cmdSystem->AddCommand( "aasObstacleProbe",		AASObstacleProbe_Command_f,	CMD_FL_GAME | CMD_FL_CHEAT,	"aasObstacleProbe [area] [boxHalf]: read-only R2-A12 probe measuring SetObstacleState line tests and giant-cluster reflood time" );
 	cmdSystem->AddCommand( "aasFlatTest",			AASFlatTest_Command_f,		CMD_FL_GAME | CMD_FL_CHEAT,	"WP-AD3: automated Gate AAS-A flat vs legacy parity and immutability verifier for aas_test" );
 	cmdSystem->AddCommand( "aasObstacleTest",		AASObstacleTest_Command_f,	CMD_FL_GAME | CMD_FL_CHEAT,	"WP-AD4: run automated Gate A1/A2/A3/A4 dynamic obstacle & router tests" );
+	cmdSystem->AddCommand( "aiDynObsTest",			AIDynObsTest_Command_f,		CMD_FL_GAME | CMD_FL_CHEAT,	"WP-AD5: run automated Gate B1/B2-stress/B3 dynamic obstacle & prop grid tests" );
 #endif
 	cmdSystem->AddCommand( "testDamage",			Cmd_TestDamage_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"tests a damage def", idCmdSystem::ArgCompletion_Decl<DECL_ENTITYDEF> );
 	cmdSystem->AddCommand( "weaponSplat",			Cmd_WeaponSplat_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"projects a blood splat on the player weapon" );
