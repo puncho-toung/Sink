@@ -131,7 +131,101 @@ viewEntity_t* R_SetEntityDefViewEntity( idRenderEntityLocal* def )
 
 	def->viewEntity = vModel;
 
+	// WP-AD2 (E3): dual-write per-view visibility onto the 64-B cullHot row
+	if( def->world != NULL && def->world->cullHot != NULL && def->index >= 0 && def->index < def->world->cullHotCap )
+	{
+		renderEntityCullHot_t& hot = def->world->cullHot[ def->index ];
+		hot.viewCount = tr.viewCount;
+		hot.viewEntity = vModel;
+	}
+
 	return vModel;
+}
+
+/*
+================
+R_PreRejectBoundsByPortals
+
+WP-AD2: Conservative world-space AABB pre-reject against the portal stack planes.
+Returns true ONLY when the AABB is guaranteed completely outside at least one active plane.
+Any borderline, cleared, NaN, or (for cullMode >= 2) degenerate bounds falls through to exact CullEntityByPortals().
+================
+*/
+static ID_INLINE bool R_PreRejectBoundsByPortals( const idBounds& b, const idRenderWorldLocal::portalStack_t* ps, const int cullMode )
+{
+	if( cullMode <= 0 || ps->numPortalPlanes <= 0 )
+	{
+		return false;
+	}
+
+	if( cullMode == 1 )
+	{
+		if( !( b[0].x <= b[1].x && b[0].y <= b[1].y && b[0].z <= b[1].z ) )
+		{
+			return false;
+		}
+		const int numPlanes = ps->numPortalPlanes;
+		const float maxAbsX = Max( idMath::Fabs( b[0].x ), idMath::Fabs( b[1].x ) );
+		const float maxAbsY = Max( idMath::Fabs( b[0].y ), idMath::Fabs( b[1].y ) );
+		const float maxAbsZ = Max( idMath::Fabs( b[0].z ), idMath::Fabs( b[1].z ) );
+		for( int i = 0; i < numPlanes; i++ )
+		{
+			const idPlane& plane = ps->portalPlanes[i];
+			const float pa = plane[0], pb = plane[1], pc = plane[2], pd = plane[3];
+			const float minDist =
+				( pa >= 0.0f ? pa * b[0].x : pa * b[1].x ) +
+				( pb >= 0.0f ? pb * b[0].y : pb * b[1].y ) +
+				( pc >= 0.0f ? pc * b[0].z : pc * b[1].z ) +
+				pd;
+			const float mag = idMath::Fabs( pa ) * maxAbsX +
+							  idMath::Fabs( pb ) * maxAbsY +
+							  idMath::Fabs( pc ) * maxAbsZ +
+							  idMath::Fabs( pd );
+			const float eps = 1e-2f + 2e-6f * mag;
+			if( minDist > eps )
+			{
+				return true;
+			}
+		}
+	}
+	else
+	{
+		// cullMode >= 2 skips the last plane (the portal itself) and clips windings built with MAX_WORLD_SIZE
+		// against neighboring planes with ON_EPSILON = 0.1f; leave zero-thickness/degenerate boxes to stock.
+		if( !( b[0].x < b[1].x && b[0].y < b[1].y && b[0].z < b[1].z ) )
+		{
+			return false;
+		}
+		const int numPlanes = ps->numPortalPlanes - 1;
+		if( numPlanes <= 0 )
+		{
+			return false;
+		}
+		const float maxAbsX = Max( idMath::Fabs( b[0].x ), idMath::Fabs( b[1].x ) );
+		const float maxAbsY = Max( idMath::Fabs( b[0].y ), idMath::Fabs( b[1].y ) );
+		const float maxAbsZ = Max( idMath::Fabs( b[0].z ), idMath::Fabs( b[1].z ) );
+		for( int i = 0; i < numPlanes; i++ )
+		{
+			const idPlane& plane = ps->portalPlanes[i];
+			const float pa = plane[0], pb = plane[1], pc = plane[2], pd = plane[3];
+			const float minDist =
+				( pa >= 0.0f ? pa * b[0].x : pa * b[1].x ) +
+				( pb >= 0.0f ? pb * b[0].y : pb * b[1].y ) +
+				( pc >= 0.0f ? pc * b[0].z : pc * b[1].z ) +
+				pd;
+			const float mag = idMath::Fabs( pa ) * maxAbsX +
+							  idMath::Fabs( pb ) * maxAbsY +
+							  idMath::Fabs( pc ) * maxAbsZ +
+							  idMath::Fabs( pd );
+			const float eps = 1.0f + 2e-6f * mag;
+			if( minDist > eps )
+			{
+				return true;
+			}
+		}
+	}
+
+	return false;
 }
 
 /*
@@ -330,86 +424,252 @@ void idRenderWorldLocal::AddAreaViewEntities( int areaNum, const portalStack_t* 
 
 		portalArea_t* area = &portalAreas[ areaNum ];
 
-		for( areaReference_t* ref = area->entityRefs.areaNext; ref != &area->entityRefs; ref = ref->areaNext )
+		if( r_areaEntityPack.GetBool() && cullHot != NULL )
 		{
-			if constexpr( FeCensus )
-			{
-				visited++;
-			}
-			idRenderEntityLocal*	 entity = ref->entity;
+			const int singleEntity = r_singleEntity.GetInteger();
+			const int viewTime = tr.viewDef->renderView.time[0];
+			const bool skipSuppress = r_skipSuppress.GetBool();
+			const int viewID = tr.viewDef->renderView.viewID;
+			const int cullMode = r_useEntityPortalCulling.GetInteger();
+			const bool distCullEnabled = r_distanceCull.GetBool();
+			const int showDistCull = r_showDistanceCull.GetInteger();
+			const int curViewCount = tr.viewCount;
+#if !defined( ID_RETAIL )
+			const bool verify = r_areaEntityVerify.GetBool();
+#endif
+			const portalAreaEntityPack_t& pack = area->entityPack;
+			const uint32* entries = pack.entries;
+			const int numEntries = pack.num;
 
-			// debug tool to allow viewing of only one entity at a time
-			if( r_singleEntity.GetInteger() >= 0 && r_singleEntity.GetInteger() != entity->index )
+			for( int slot = 0; slot < numEntries; slot++ )
 			{
-				continue;
-			}
-
-			// remove decals that are completely faded away
-			R_FreeEntityDefFadedDecals( entity, tr.viewDef->renderView.time[0] );
-
-			// check for completely suppressing the model
-			if( !r_skipSuppress.GetBool() )
-			{
-				if( entity->parms.suppressSurfaceInViewID
-						&& entity->parms.suppressSurfaceInViewID == tr.viewDef->renderView.viewID )
+				const uint32 entry = entries[ slot ];
+				if( ( entry & AREA_ENTITY_TOMBSTONE ) != 0 )
 				{
 					continue;
 				}
-				if( entity->parms.allowSurfaceInViewID
-						&& entity->parms.allowSurfaceInViewID != tr.viewDef->renderView.viewID )
-				{
-					continue;
-				}
-			}
-
-			// cull reference bounds
-			if( CullEntityByPortals( entity, ps ) )
-			{
+				const int eIdx = ( int )entry;
 				if constexpr( FeCensus )
 				{
-					culledPortal++;
+					visited++;
 				}
-				// we are culled out through this portal chain, but it might
-				// still be visible through others
-				continue;
-			}
 
-			int cullReason;
-			if( R_CullEntityDistance( entity, tr.viewDef, cullReason ) )
-			{
-				if constexpr( FeCensus )
-				{
-					culledDist++;
-				}
-				//puncho - instruments (P2 review): the cull depends on the entity and the view, not the portal chain,
-				// so count it once per view, not once per area visit
-				if( entity->cullCountView == tr.viewCount )
+				// (0) debug tool to allow viewing of only one entity at a time
+				if( singleEntity >= 0 && singleEntity != eIdx )
 				{
 					continue;
 				}
-				entity->cullCountView = tr.viewCount;
-				if( cullReason == 1 )
+
+				renderEntityCullHot_t& hot = cullHot[ eIdx ];
+
+				// (1) remove decals that are completely faded away (only when decals exist)
+				if( ( hot.flags & REHF_HAS_DECALS ) != 0 )
 				{
-					tr.pc.c_cullDistEntities++;
+					R_FreeEntityDefFadedDecals( entityDefs[ eIdx ], viewTime );
+				}
+
+				// (2) check for completely suppressing the model
+				if( !skipSuppress )
+				{
+					const int suppressID = ( hot.suppressSurfaceInViewID != VIEWID_COLD_FALLBACK )
+						? ( int )hot.suppressSurfaceInViewID
+						: entityDefs[ eIdx ]->parms.suppressSurfaceInViewID;
+					if( suppressID && suppressID == viewID )
+					{
+						continue;
+					}
+					const int allowID = ( hot.allowSurfaceInViewID != VIEWID_COLD_FALLBACK )
+						? ( int )hot.allowSurfaceInViewID
+						: entityDefs[ eIdx ]->parms.allowSurfaceInViewID;
+					if( allowID && allowID != viewID )
+					{
+						continue;
+					}
+				}
+
+				// (3) hot conservative AABB portal pre-reject
+				if( R_PreRejectBoundsByPortals( hot.globalBounds, ps, cullMode ) )
+				{
+#if !defined( ID_RETAIL )
+					if( unlikely( verify ) )
+					{
+						bool canVerifyExact = true;
+						if( cullMode >= 2 )
+						{
+							// Stock CullEntityByPortals inverts inverseBaseModelProject without checking singularity;
+							// skip exact verify for zero-thickness local bounds that can produce a singular matrix.
+							const idBounds& lb = entityDefs[ eIdx ]->localReferenceBounds;
+							canVerifyExact = ( lb[0].x < lb[1].x && lb[0].y < lb[1].y && lb[0].z < lb[1].z );
+						}
+						if( canVerifyExact && !CullEntityByPortals( entityDefs[ eIdx ], ps ) )
+						{
+							common->Error( "r_areaEntityVerify: AABB pre-reject false cull on entity %d (area %d, cullMode %d)", eIdx, areaNum, cullMode );
+						}
+					}
+#endif
+					if constexpr( FeCensus )
+					{
+						culledPortal++;
+					}
+					continue;
+				}
+
+				// (4) exact portal cull on OBB
+				if( cullMode > 0 && CullEntityByPortals( entityDefs[ eIdx ], ps ) )
+				{
+					if constexpr( FeCensus )
+					{
+						culledPortal++;
+					}
+					continue;
+				}
+
+				// (5) hot distance cull
+				if( distCullEnabled && ( hot.flags & ( REHF_WEAPON_DEPTH_HACK | REHF_MODEL_DEPTH_HACK | REHF_STATIC_WORLD_MODEL ) ) == 0 )
+				{
+					int cullReason = 0;
+					R_VisibilityFade( hot.globalBounds, hot.maxVisDist, hot.minVisPixels, tr.viewDef, cullReason );
+					if( cullReason != 0 )
+					{
+						if constexpr( FeCensus )
+						{
+							culledDist++;
+						}
+#if !defined( ID_RETAIL )
+						if( unlikely( verify ) )
+						{
+							if( hot.cullCountView != entityDefs[ eIdx ]->cullCountView )
+							{
+								common->Error( "r_areaEntityVerify: cullCountView mismatch on entity %d (hot %d vs cold %d)", eIdx, hot.cullCountView, entityDefs[ eIdx ]->cullCountView );
+							}
+						}
+#endif
+						if( hot.cullCountView == curViewCount )
+						{
+							continue;
+						}
+						hot.cullCountView = curViewCount;
+						entityDefs[ eIdx ]->cullCountView = curViewCount;
+						if( cullReason == 1 )
+						{
+							tr.pc.c_cullDistEntities++;
+						}
+						else
+						{
+							tr.pc.c_cullPixelEntities++;
+						}
+						if( showDistCull >= 2 )
+						{
+							DebugBounds( colorRed, hot.globalBounds );
+						}
+						continue;
+					}
+				}
+
+				// (6) accept entity and union scissor rect (fast path avoids cold entityDef when already visible in this view)
+				if constexpr( FeCensus )
+				{
+					passed++;
+				}
+				viewEntity_t* vEnt;
+				if( hot.viewCount == curViewCount )
+				{
+					vEnt = hot.viewEntity;
 				}
 				else
 				{
-					tr.pc.c_cullPixelEntities++;
+					vEnt = R_SetEntityDefViewEntity( entityDefs[ eIdx ] );
 				}
-				if( r_showDistanceCull.GetInteger() >= 2 )
-				{
-					DebugBounds( colorRed, entity->globalReferenceBounds );
-				}
-				continue;
+				vEnt->scissorRect.Union( ps->rect );
 			}
-			if constexpr( FeCensus )
+		}
+		else
+		{
+			for( areaReference_t* ref = area->entityRefs.areaNext; ref != &area->entityRefs; ref = ref->areaNext )
 			{
-				passed++;
-			}
-			viewEntity_t* vEnt = R_SetEntityDefViewEntity( entity );
+				if constexpr( FeCensus )
+				{
+					visited++;
+				}
+				idRenderEntityLocal*	 entity = ref->entity;
 
-			// possibly expand the scissor rect
-			vEnt->scissorRect.Union( ps->rect );
+				// debug tool to allow viewing of only one entity at a time
+				if( r_singleEntity.GetInteger() >= 0 && r_singleEntity.GetInteger() != entity->index )
+				{
+					continue;
+				}
+
+				// remove decals that are completely faded away
+				R_FreeEntityDefFadedDecals( entity, tr.viewDef->renderView.time[0] );
+
+				// check for completely suppressing the model
+				if( !r_skipSuppress.GetBool() )
+				{
+					if( entity->parms.suppressSurfaceInViewID
+							&& entity->parms.suppressSurfaceInViewID == tr.viewDef->renderView.viewID )
+					{
+						continue;
+					}
+					if( entity->parms.allowSurfaceInViewID
+							&& entity->parms.allowSurfaceInViewID != tr.viewDef->renderView.viewID )
+					{
+						continue;
+					}
+				}
+
+				// cull reference bounds
+				if( CullEntityByPortals( entity, ps ) )
+				{
+					if constexpr( FeCensus )
+					{
+						culledPortal++;
+					}
+					// we are culled out through this portal chain, but it might
+					// still be visible through others
+					continue;
+				}
+
+				int cullReason;
+				if( R_CullEntityDistance( entity, tr.viewDef, cullReason ) )
+				{
+					if constexpr( FeCensus )
+					{
+						culledDist++;
+					}
+					//puncho - instruments (P2 review): the cull depends on the entity and the view, not the portal chain,
+					// so count it once per view, not once per area visit
+					if( entity->cullCountView == tr.viewCount )
+					{
+						continue;
+					}
+					entity->cullCountView = tr.viewCount;
+					if( cullHot != NULL && entity->index >= 0 && entity->index < cullHotCap )
+					{
+						cullHot[ entity->index ].cullCountView = tr.viewCount;
+					}
+					if( cullReason == 1 )
+					{
+						tr.pc.c_cullDistEntities++;
+					}
+					else
+					{
+						tr.pc.c_cullPixelEntities++;
+					}
+					if( r_showDistanceCull.GetInteger() >= 2 )
+					{
+						DebugBounds( colorRed, entity->globalReferenceBounds );
+					}
+					continue;
+				}
+				if constexpr( FeCensus )
+				{
+					passed++;
+				}
+				viewEntity_t* vEnt = R_SetEntityDefViewEntity( entity );
+
+				// possibly expand the scissor rect
+				vEnt->scissorRect.Union( ps->rect );
+			}
 		}
 
 		if constexpr( FeCensus )
@@ -964,6 +1224,18 @@ will be used if the viewCount variable matches.
 void idRenderWorldLocal::FindViewLightsAndEntities()
 {
 	SCOPED_PROFILE_EVENT( "FindViewLightsAndEntities" );
+
+	// WP-AD2: re-sync cached hModel flags in cullHot if any named reloadable model was purged/reloaded/re-LODed
+	if( cullHotReloadGen != r_modelReloadGen.GetValue() )
+	{
+		SyncAllLiveCullHot();
+	}
+#if !defined( ID_RETAIL )
+	if( unlikely( r_areaEntityPack.GetBool() && r_areaEntityVerify.GetBool() ) )
+	{
+		VerifyAreaEntityPack( "FindViewLightsAndEntities" );
+	}
+#endif
 
 	// bumping this counter invalidates cached viewLights / viewEntities,
 	// when a light or entity is next considered, it will create a new

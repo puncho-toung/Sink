@@ -1342,7 +1342,14 @@ idRenderModel* idRenderModelStatic::Lod( int level )
 void idRenderModelStatic::SetLod( int level, idRenderModel* model )
 {
 	assert( level >= 1 && level <= 3 );
-	lodModels[level - 1] = model;
+	if( lodModels[level - 1] != model )
+	{
+		lodModels[level - 1] = model;
+		if( reloadable && !name.IsEmpty() )
+		{
+			r_modelReloadGen.Increment();
+		}
+	}
 }
 
 bool idRenderModelStatic::IsStaticWorldModel() const
@@ -1759,6 +1766,9 @@ void R_BoundModelSurfaces( const modelSurface_t* surfaces, int numSurfaces, idBo
 
 //=============================================================================
 
+// WP-AD2: atomically incremented when a named reloadable model is purged/reloaded/re-LODed so render worlds re-sync cached hModel flags in cullHot
+idSysInterlockedInteger r_modelReloadGen;
+
 /*
 ================
 idRenderModelStatic::PurgeModel
@@ -1774,6 +1784,12 @@ void idRenderModelStatic::PurgeModel()
 	}
 	ssrRtGeomGen++;
 #endif
+	// Only named reloadable file-backed models invalidate cullHot; dynamic snapshots (including unnamed liquid/MD3 snapshots
+	// freed inside parallel R_AddSingleModel jobs) have reloadable == false or empty name.
+	if( reloadable && !name.IsEmpty() )
+	{
+		r_modelReloadGen.Increment();
+	}
 	for( int i = 0; i < surfaces.Num(); i++ )
 	{
 		modelSurface_t* surf = &surfaces[i];

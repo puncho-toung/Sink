@@ -182,6 +182,10 @@ idRenderModel* R_EntityDefDynamicModel( idRenderEntityLocal* def )
 	{
 		def->dynamicModel = NULL;
 		def->dynamicModelFrameCount = 0;
+		if( callbackUpdate && def->world != NULL && def->world->cullHot != NULL )
+		{
+			def->world->SyncEntityCullHotDynamicModel( def );
+		}
 		if( unlikely( trackSkinScope ) )
 		{
 			R_SkinProfileRecordInst( SKIN_INST_CALLBACK, 0, skinScope.Finish() );
@@ -251,6 +255,11 @@ idRenderModel* R_EntityDefDynamicModel( idRenderEntityLocal* def )
 	else
 	{
 		def->parms.modelDepthHack = 0.0f;
+	}
+
+	if( def->world != NULL && def->world->cullHot != NULL )
+	{
+		def->world->SyncEntityCullHotDynamicModel( def );
 	}
 
 	if( unlikely( trackSkinScope ) )
@@ -804,10 +813,20 @@ struct frontendModelJobCensusScope_t< true >
 	}
 };
 
-template< bool FeCensus >
-static void R_AddSingleModel_Impl( viewEntity_t* vEntity )
+struct addModelBatch_t
 {
-	frontendModelJobCensusScope_t< FeCensus > feCensus;
+	viewEntity_t**	entities;
+	int				count;
+};
+
+#if !defined( ID_RETAIL )
+static idSysInterlockedInteger s_ad2ContactedVerifyMismatches;
+#endif
+
+template< bool FeCensus >
+static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensusScope_t< FeCensus >& feCensus )
+{
+	( void )feCensus;
 
 	// we will add all interaction surfs here, to be chained to the lights in later serial code
 	vEntity->drawSurfs = NULL;
@@ -881,101 +900,160 @@ static void R_AddSingleModel_Impl( viewEntity_t* vEntity )
 		{
 			scanStartTicks = ( uint64 )Sys_GetClockTicks();
 		}
-		for( viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
+		if( viewDef->hasPreContactedLights )
 		{
-			if constexpr( FeCensus )
+			const int preCount = vEntity->numPreContactedLights;
+			viewLight_t* const* preLights = vEntity->preContactedLights;
+			for( int li = 0; li < preCount; li++ )
 			{
-				feCensus.scans++;
-			}
-			if( vLight->scissorRect.IsEmpty() )
-			{
-				continue;
-			}
-			if( vLight->entityInteractionState != NULL )
-			{
-				// new code path, everything was done in AddLight
-				if( vLight->entityInteractionState[entityIndex] == viewLight_t::INTERACTION_YES )
+				viewLight_t* vLight = preLights[ li ];
+				if( numContactedLights == maxContactedLights )
 				{
-					if( numContactedLights == maxContactedLights )
-					{
-						R_GrowContactedLights( contactedLights, staticInteractions, maxContactedLights );		// track F
-					}
-					contactedLights[numContactedLights] = vLight;
-					staticInteractions[numContactedLights] = world->GetInteraction( vLight->lightDef->index, entityIndex );
-					numContactedLights++;
-					if constexpr( FeCensus )
-					{
-						feCensus.hits++;
-					}
+					R_GrowContactedLights( contactedLights, staticInteractions, maxContactedLights );		// track F
 				}
-				continue;
-			}
-
-			const idRenderLightLocal* lightDef = vLight->lightDef;
-
-			if( !lightDef->globalLightBounds.IntersectsBounds( entityDef->globalReferenceBounds ) )
-			{
-				continue;
-			}
-
-			if( R_CullModelBoundsToLight( lightDef, entityDef->localReferenceBounds, entityDef->modelRenderMatrix ) )
-			{
-				continue;
-			}
-
-			if( !modelIsVisible )
-			{
-				// some lights have their center of projection outside the world
-				if( lightDef->areaNum != -1 )
+				contactedLights[ numContactedLights ] = vLight;
+				staticInteractions[ numContactedLights ] = world->GetInteraction( vLight->lightDef->index, entityIndex );
+				numContactedLights++;
+				if constexpr( FeCensus )
 				{
-					// if no part of the model is in an area that is connected to
-					// the light center (it is behind a solid, closed door), we can ignore it
-					bool areasConnected = false;
-					for( areaReference_t* ref = entityDef->entityRefs; ref != NULL; ref = ref->ownerNext )
+					feCensus.scans++;
+					feCensus.hits++;
+				}
+			}
+#if !defined( ID_RETAIL )
+			if( unlikely( r_areaEntityVerify.GetBool() ) )
+			{
+				int stockCount = 0;
+				bool mismatch = false;
+				for( viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
+				{
+					if( vLight->scissorRect.IsEmpty() )
 					{
-						if( world->AreasAreConnected( lightDef->areaNum, ref->area->areaNum, PS_BLOCK_VIEW ) )
-						{
-							areasConnected = true;
-							break;
-						}
-					}
-					if( areasConnected == false )
-					{
-						// can't possibly be seen or shadowed
 						continue;
 					}
+					if( vLight->entityInteractionState != NULL )
+					{
+						if( vLight->entityInteractionState[ entityIndex ] == viewLight_t::INTERACTION_YES )
+						{
+							if( stockCount >= numContactedLights || contactedLights[ stockCount ] != vLight )
+							{
+								mismatch = true;
+								break;
+							}
+							stockCount++;
+						}
+					}
+					else
+					{
+						mismatch = true;
+						break;
+					}
 				}
-
-				// check more precisely for shadow visibility
-				idBounds shadowBounds;
-				R_ShadowBounds( entityDef->globalReferenceBounds, lightDef->globalLightBounds, lightDef->globalLightOrigin, shadowBounds );
-
-				// this doesn't say that the shadow can't effect anything, only that it can't
-				// effect anything in the view
-
-				// track S ( S2c ): see R_AddSingleLight: a cacheable caster of a light that draws its static
-				// maps is kept even when its shadow misses the view
-				if( !( vLight->shadowFullGather && R_ShadowCacheEntityCacheable( entityDef ) ) && idRenderMatrix::CullBoundsToMVP( viewDef->worldCullUnjitteredMVP, shadowBounds ) )	//puncho - F-FRONTEND-ND
+				if( mismatch || stockCount != numContactedLights )
+				{
+					s_ad2ContactedVerifyMismatches.Increment();
+				}
+			}
+#endif
+		}
+		else
+		{
+			for( viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
+			{
+				if constexpr( FeCensus )
+				{
+					feCensus.scans++;
+				}
+				if( vLight->scissorRect.IsEmpty() )
 				{
 					continue;
 				}
-			}
-			if( numContactedLights == maxContactedLights )
-			{
-				R_GrowContactedLights( contactedLights, staticInteractions, maxContactedLights );				// track F
-			}
-			contactedLights[numContactedLights] = vLight;
-			staticInteractions[numContactedLights] = world->GetInteraction( vLight->lightDef->index, entityIndex );
-			numContactedLights++;
-			if constexpr( FeCensus )
-			{
-				feCensus.hits++;
+				if( vLight->entityInteractionState != NULL )
+				{
+					// new code path, everything was done in AddLight
+					if( vLight->entityInteractionState[entityIndex] == viewLight_t::INTERACTION_YES )
+					{
+						if( numContactedLights == maxContactedLights )
+						{
+							R_GrowContactedLights( contactedLights, staticInteractions, maxContactedLights );		// track F
+						}
+						contactedLights[numContactedLights] = vLight;
+						staticInteractions[numContactedLights] = world->GetInteraction( vLight->lightDef->index, entityIndex );
+						numContactedLights++;
+						if constexpr( FeCensus )
+						{
+							feCensus.hits++;
+						}
+					}
+					continue;
+				}
+
+				const idRenderLightLocal* lightDef = vLight->lightDef;
+
+				if( !lightDef->globalLightBounds.IntersectsBounds( entityDef->globalReferenceBounds ) )
+				{
+					continue;
+				}
+
+				if( R_CullModelBoundsToLight( lightDef, entityDef->localReferenceBounds, entityDef->modelRenderMatrix ) )
+				{
+					continue;
+				}
+
+				if( !modelIsVisible )
+				{
+					// some lights have their center of projection outside the world
+					if( lightDef->areaNum != -1 )
+					{
+						// if no part of the model is in an area that is connected to
+						// the light center (it is behind a solid, closed door), we can ignore it
+						bool areasConnected = false;
+						for( areaReference_t* ref = entityDef->entityRefs; ref != NULL; ref = ref->ownerNext )
+						{
+							if( world->AreasAreConnected( lightDef->areaNum, ref->area->areaNum, PS_BLOCK_VIEW ) )
+							{
+								areasConnected = true;
+								break;
+							}
+						}
+						if( areasConnected == false )
+						{
+							// can't possibly be seen or shadowed
+							continue;
+						}
+					}
+
+					// check more precisely for shadow visibility
+					idBounds shadowBounds;
+					R_ShadowBounds( entityDef->globalReferenceBounds, lightDef->globalLightBounds, lightDef->globalLightOrigin, shadowBounds );
+
+					// this doesn't say that the shadow can't effect anything, only that it can't
+					// effect anything in the view
+
+					// track S ( S2c ): see R_AddSingleLight: a cacheable caster of a light that draws its static
+					// maps is kept even when its shadow misses the view
+					if( !( vLight->shadowFullGather && R_ShadowCacheEntityCacheable( entityDef ) ) && idRenderMatrix::CullBoundsToMVP( viewDef->worldCullUnjitteredMVP, shadowBounds ) )	//puncho - F-FRONTEND-ND
+					{
+						continue;
+					}
+				}
+				if( numContactedLights == maxContactedLights )
+				{
+					R_GrowContactedLights( contactedLights, staticInteractions, maxContactedLights );				// track F
+				}
+				contactedLights[numContactedLights] = vLight;
+				staticInteractions[numContactedLights] = world->GetInteraction( vLight->lightDef->index, entityIndex );
+				numContactedLights++;
+				if constexpr( FeCensus )
+				{
+					feCensus.hits++;
+				}
 			}
 		}
 		if constexpr( FeCensus )
 		{
 			const uint64 scanEndTicks = ( uint64 )Sys_GetClockTicks();
-			feCensus.scanTicks = ( scanEndTicks > scanStartTicks ) ? ( scanEndTicks - scanStartTicks ) : 0ull;
+			feCensus.scanTicks += ( scanEndTicks > scanStartTicks ) ? ( scanEndTicks - scanStartTicks ) : 0ull;
 		}
 	}
 
@@ -2327,15 +2405,39 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 {
 	if( unlikely( r_frontendCensus.GetBool() ) )
 	{
-		R_AddSingleModel_Impl< true >( vEntity );
+		frontendModelJobCensusScope_t< true > feCensus;
+		R_AddSingleModel_Core< true >( vEntity, feCensus );
 	}
 	else
 	{
-		R_AddSingleModel_Impl< false >( vEntity );
+		frontendModelJobCensusScope_t< false > feCensus;
+		R_AddSingleModel_Core< false >( vEntity, feCensus );
 	}
 }
 
 REGISTER_PARALLEL_JOB( R_AddSingleModel, "R_AddSingleModel" );
+
+static void R_AddModelBatch( addModelBatch_t* batch )
+{
+	if( unlikely( r_frontendCensus.GetBool() ) )
+	{
+		frontendModelJobCensusScope_t< true > feCensus;
+		for( int i = 0; i < batch->count; i++ )
+		{
+			R_AddSingleModel_Core< true >( batch->entities[ i ], feCensus );
+		}
+	}
+	else
+	{
+		frontendModelJobCensusScope_t< false > feCensus;
+		for( int i = 0; i < batch->count; i++ )
+		{
+			R_AddSingleModel_Core< false >( batch->entities[ i ], feCensus );
+		}
+	}
+}
+
+REGISTER_PARALLEL_JOB( R_AddModelBatch, "R_AddModelBatch" );
 
 /*
 =================
@@ -2556,11 +2658,201 @@ void R_AddModels()
 	tr.softParticleQuadsCulled.SetValue( 0 );
 	// ---- END TRACK T ----
 
+#if !defined( ID_RETAIL )
+	s_ad2ContactedVerifyMismatches.SetValue( 0 );
+#endif
+
+	// WP-AD2: Serial 3-pass preContactedLights builder (preserves exact viewDef->viewLights order)
+	tr.viewDef->hasPreContactedLights = false;
+	for( viewEntity_t* vEntity = tr.viewDef->viewEntitys; vEntity != NULL; vEntity = vEntity->next )
+	{
+		vEntity->preContactedLights = NULL;
+		vEntity->numPreContactedLights = 0;
+	}
+
+	idRenderWorldLocal* world = static_cast<idRenderWorldLocal*>( tr.viewDef->renderWorld );
+	const bool useAreaPack = r_areaEntityPack.GetBool() && world != NULL && world->cullHot != NULL;
+	if( useAreaPack && tr.viewDef->lightContactLists != NULL && tr.viewDef->lightContactDefToSlot != NULL )
+	{
+		bool canUsePreContacted = true;
+		for( viewLight_t* vLight = tr.viewDef->viewLights; vLight != NULL; vLight = vLight->next )
+		{
+			if( vLight->scissorRect.IsEmpty() )
+			{
+				continue;
+			}
+			const int lIdx = vLight->lightDef->index;
+			if( vLight->entityInteractionState == NULL || lIdx < 0 || lIdx >= tr.viewDef->lightContactDefToSlotCap )
+			{
+				canUsePreContacted = false;
+				break;
+			}
+			const int slot = tr.viewDef->lightContactDefToSlot[ lIdx ];
+			if( slot < 0 || slot >= tr.viewDef->numLightContactLists )
+			{
+				canUsePreContacted = false;
+				break;
+			}
+		}
+
+		if( canUsePreContacted )
+		{
+			const renderEntityCullHot_t* cullHot = world->cullHot;
+			const int cullHotCap = world->cullHotCap;
+			const int curViewCount = tr.viewCount;
+			int totalPairs = 0;
+
+			// Pass 1: count contacted lights per viewEntity
+			for( viewLight_t* vLight = tr.viewDef->viewLights; vLight != NULL; vLight = vLight->next )
+			{
+				if( vLight->scissorRect.IsEmpty() )
+				{
+					continue;
+				}
+				const int slot = tr.viewDef->lightContactDefToSlot[ vLight->lightDef->index ];
+				const lightContactList_t& list = tr.viewDef->lightContactLists[ slot ];
+				for( const lightContactChunk_t* chunk = list.head; chunk != NULL; chunk = chunk->next )
+				{
+					for( int ci = 0; ci < chunk->count; ci++ )
+					{
+						const int eIdx = chunk->entities[ ci ];
+						if( eIdx >= 0 && eIdx < cullHotCap && cullHot[ eIdx ].viewCount == curViewCount )
+						{
+							viewEntity_t* vEnt = cullHot[ eIdx ].viewEntity;
+							if( vEnt != NULL )
+							{
+								vEnt->numPreContactedLights++;
+								totalPairs++;
+							}
+						}
+					}
+				}
+			}
+
+			// Pass 2: single contiguous frame allocation and slice assignment
+			if( totalPairs > 0 )
+			{
+				viewLight_t** pool = ( viewLight_t** )R_FrameAlloc( totalPairs * ( int )sizeof( viewLight_t* ), FRAME_ALLOC_INTERACTION_STATE );
+				viewLight_t** cursor = pool;
+				for( viewEntity_t* vEnt = tr.viewDef->viewEntitys; vEnt != NULL; vEnt = vEnt->next )
+				{
+					if( vEnt->numPreContactedLights > 0 )
+					{
+						vEnt->preContactedLights = cursor;
+						cursor += vEnt->numPreContactedLights;
+						vEnt->numPreContactedLights = 0;
+					}
+				}
+
+				// Pass 3: populate slices in exact viewDef->viewLights order
+				for( viewLight_t* vLight = tr.viewDef->viewLights; vLight != NULL; vLight = vLight->next )
+				{
+					if( vLight->scissorRect.IsEmpty() )
+					{
+						continue;
+					}
+					const int slot = tr.viewDef->lightContactDefToSlot[ vLight->lightDef->index ];
+					const lightContactList_t& list = tr.viewDef->lightContactLists[ slot ];
+					for( const lightContactChunk_t* chunk = list.head; chunk != NULL; chunk = chunk->next )
+					{
+						for( int ci = 0; ci < chunk->count; ci++ )
+						{
+							const int eIdx = chunk->entities[ ci ];
+							if( eIdx >= 0 && eIdx < cullHotCap && cullHot[ eIdx ].viewCount == curViewCount )
+							{
+								viewEntity_t* vEnt = cullHot[ eIdx ].viewEntity;
+								if( vEnt != NULL && vEnt->preContactedLights != NULL )
+								{
+									vEnt->preContactedLights[ vEnt->numPreContactedLights++ ] = vLight;
+								}
+							}
+						}
+					}
+				}
+			}
+
+			tr.viewDef->hasPreContactedLights = true;
+		}
+	}
+
 	if( r_useParallelAddModels.GetBool() )
 	{
-		for( viewEntity_t* vEntity = tr.viewDef->viewEntitys; vEntity != NULL; vEntity = vEntity->next )
+		const int batchSize = idMath::ClampInt( 1, 256, r_modelJobBatchSize.GetInteger() );
+		if( useAreaPack && batchSize > 1 )
 		{
-			tr.frontEndJobList->AddJob( ( jobRun_t )R_AddSingleModel, vEntity );
+			const renderEntityCullHot_t* cullHot = world->cullHot;
+			const int cullHotCap = world->cullHotCap;
+
+			auto isHeavyEntity = [cullHot, cullHotCap]( const viewEntity_t* vEntity ) -> bool
+			{
+				if( vEntity->isGuiSurface || vEntity->entityDef == NULL )
+				{
+					return true;
+				}
+				const int eIdx = vEntity->entityDef->index;
+				if( eIdx < 0 || eIdx >= cullHotCap )
+				{
+					return true;
+				}
+				const renderEntityCullHot_t& hot = cullHot[ eIdx ];
+				return ( ( hot.flags & ( REHF_STATIC_WORLD_MODEL | REHF_DYNAMIC_MODEL | REHF_HAS_CALLBACK ) ) != 0 ) ||
+					   ( hot.numSurfaces >= 16 );
+			};
+
+			int numLightEntities = 0;
+			for( viewEntity_t* vEntity = tr.viewDef->viewEntitys; vEntity != NULL; vEntity = vEntity->next )
+			{
+				if( !isHeavyEntity( vEntity ) )
+				{
+					numLightEntities++;
+				}
+			}
+
+			viewEntity_t** lightEntities = NULL;
+			addModelBatch_t* batches = NULL;
+			if( numLightEntities > 0 )
+			{
+				const int numBatches = ( numLightEntities + batchSize - 1 ) / batchSize;
+				lightEntities = ( viewEntity_t** )R_FrameAlloc( numLightEntities * ( int )sizeof( viewEntity_t* ), FRAME_ALLOC_VIEW_ENTITY );
+				batches = ( addModelBatch_t* )R_FrameAlloc( numBatches * ( int )sizeof( addModelBatch_t ), FRAME_ALLOC_VIEW_ENTITY );
+			}
+
+			int lightCursor = 0;
+			int batchIdx = 0;
+			int batchStart = 0;
+			for( viewEntity_t* vEntity = tr.viewDef->viewEntitys; vEntity != NULL; vEntity = vEntity->next )
+			{
+				if( isHeavyEntity( vEntity ) )
+				{
+					tr.frontEndJobList->AddJob( ( jobRun_t )R_AddSingleModel, vEntity );
+				}
+				else
+				{
+					lightEntities[ lightCursor++ ] = vEntity;
+					if( lightCursor - batchStart == batchSize )
+					{
+						batches[ batchIdx ].entities = lightEntities + batchStart;
+						batches[ batchIdx ].count = batchSize;
+						tr.frontEndJobList->AddJob( ( jobRun_t )R_AddModelBatch, &batches[ batchIdx ] );
+						batchIdx++;
+						batchStart = lightCursor;
+					}
+				}
+			}
+			if( lightCursor > batchStart )
+			{
+				batches[ batchIdx ].entities = lightEntities + batchStart;
+				batches[ batchIdx ].count = lightCursor - batchStart;
+				tr.frontEndJobList->AddJob( ( jobRun_t )R_AddModelBatch, &batches[ batchIdx ] );
+				batchIdx++;
+			}
+		}
+		else
+		{
+			for( viewEntity_t* vEntity = tr.viewDef->viewEntitys; vEntity != NULL; vEntity = vEntity->next )
+			{
+				tr.frontEndJobList->AddJob( ( jobRun_t )R_AddSingleModel, vEntity );
+			}
 		}
 		tr.frontEndJobList->Submit();
 		tr.frontEndJobList->Wait();
@@ -2572,6 +2864,13 @@ void R_AddModels()
 			R_AddSingleModel( vEntity );
 		}
 	}
+
+#if !defined( ID_RETAIL )
+	if( unlikely( s_ad2ContactedVerifyMismatches.GetValue() > 0 ) )
+	{
+		common->Error( "r_areaEntityVerify: contactedLights mismatch on %d viewEntity(s)", s_ad2ContactedVerifyMismatches.GetValue() );
+	}
+#endif
 
 	// ---- TRACK T ( WP-T2 ) ----
 	tr.pc.c_softParticleQuadsCulled += tr.softParticleQuadsCulled.GetValue();

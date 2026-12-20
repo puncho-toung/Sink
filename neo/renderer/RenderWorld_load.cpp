@@ -83,6 +83,7 @@ void idRenderWorldLocal::FreeWorld()
 		{
 			common->Error( "FreeWorld: unexpected remaining entityRefs" );
 		}
+		FreeAreaEntityPack( area );
 	}
 
 	if( portalAreas )
@@ -1796,6 +1797,13 @@ void idRenderWorldLocal::FreeDefs()
 		}
 	}
 
+	// WP-AD2 (E2): retained-map reload calls FreeDefs() without FreeWorld(); reset pack counts keeping buffers and zero cullHot
+	ResetAllAreaEntityPacksKeepBuffers();
+	if( cullHot != NULL && cullHotCap > 0 )
+	{
+		memset( cullHot, 0, ( size_t )cullHotCap * sizeof( renderEntityCullHot_t ) );
+	}
+
 	// RB: free all envprobeDefs
 	for( int i = 0; i < envprobeDefs.Num(); i++ )
 	{
@@ -2391,6 +2399,10 @@ void idRenderWorldLocal::AddWorldModelEntities()
 		def->parms.shaderParms[3] = 1.0f;
 
 		R_DeriveEntityData( def );
+
+		// WP-AD2 (E1): AddWorldModelEntities links directly via AddEntityRefToArea bypassing UpdateEntityDef
+		EnsureCullHotCapacity( def->index + 1 );
+		SyncEntityCullHot( def );
 
 		portalArea_t* area = &portalAreas[i];
 		AddEntityRefToArea( def, area );

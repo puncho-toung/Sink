@@ -1563,6 +1563,80 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 	const float offscreenMaxDist = Max( 64.0f, r_ssrRtAnimOffscreenDist.GetFloat() );
 	const float offscreenMaxDistSq = offscreenMaxDist * offscreenMaxDist;
 
+	const bool useAreaPack = r_areaEntityPack.GetBool() && world->cullHot != NULL;
+	const renderEntityCullHot_t* cullHot = world->cullHot;
+	const int cullHotCap = world->cullHotCap;
+	const int ssrViewID = viewDef->renderView.viewID;
+#if !defined( ID_RETAIL )
+	const bool verifyAreaPack = useAreaPack && r_areaEntityVerify.GetBool();
+	int packSeenCount = 0;
+#endif
+
+	auto processSsrEntity = [&]( idRenderEntityLocal* edef, const int homeArea, const bool isPlayerSuppressed )
+	{
+		const renderEntity_t& parms = edef->parms;
+		if( parms.xrayIndex == 2 )
+		{
+			return;
+		}
+		if( ( parms.entityFlags & ( RE_FLAG_GPU_CLOTH | RE_FLAG_DEBRIS_PIECE ) ) != 0 )
+		{
+			return;
+		}
+
+		const dynamicModel_t dynType = parms.hModel->IsDynamicModel();
+		if( animEnabled && dynType == DM_CACHED && parms.hModel->NumJoints() > 0 && parms.hModel->NumRtSkinSurfaces() > 0 )
+		{
+			float distSq = 0.0f;
+			const idBounds& gb = edef->globalReferenceBounds;
+			if( !gb.IsCleared() )
+			{
+				const idVec3 clamped(
+					idMath::ClampFloat( gb[0].x, gb[1].x, eyeAbs.x ),
+					idMath::ClampFloat( gb[0].y, gb[1].y, eyeAbs.y ),
+					idMath::ClampFloat( gb[0].z, gb[1].z, eyeAbs.z ) );
+				distSq = ( clamped - eyeAbs ).LengthSqr();
+			}
+			else
+			{
+				distSq = ( parms.origin - eyeAbs ).LengthSqr();
+			}
+
+			const bool poseCurrent = ( edef->dynamicModel != NULL ) && ( edef->dynamicModelFrameCount == tr.frameCount || parms.callback == NULL );
+			if( poseCurrent && !isPlayerSuppressed )
+			{
+				ssrRtAnimCand_t c;
+				c.edef = edef;
+				c.homeArea = homeArea;
+				c.distSq = distSq;
+				c.isPlayerSuppressed = false;
+				animReadyCands.Append( c );
+			}
+			else if( isPlayerSuppressed || ( allowOffscreen && distSq <= offscreenMaxDistSq ) )
+			{
+				ssrRtAnimCand_t c;
+				c.edef = edef;
+				c.homeArea = homeArea;
+				c.distSq = distSq;
+				c.isPlayerSuppressed = isPlayerSuppressed;
+				animOffscreenCands.Append( c );
+			}
+			return;
+		}
+
+		if( isPlayerSuppressed || parms.callback != NULL || ( parms.entityFlags & RE_FLAG_NO_STATIC_SHADOW_CACHE ) != 0 || dynType != DM_STATIC )
+		{
+			return;
+		}
+
+		const idRenderModelStatic* staticModel = dynamic_cast<const idRenderModelStatic*>( parms.hModel );
+		if( staticModel == NULL )
+		{
+			return;
+		}
+		appendEntityInstance( edef, homeArea, parms.hModel, staticModel, false, 0, 0u, 0ull, 0.0f );
+	};
+
 	for( int a = 0; a < numAreas; a++ )
 	{
 		if( viewDef->connectedAreas != NULL && !viewDef->connectedAreas[a] )
@@ -1571,93 +1645,130 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 		}
 		portalArea_t* area = &world->portalAreas[a];
 
-		for( areaReference_t* eref = area->entityRefs.areaNext; eref != &area->entityRefs; eref = eref->areaNext )
+		if( useAreaPack )
 		{
-			idRenderEntityLocal* edef = eref->entity;
-			if( edef == NULL || edef->index < 0 || edef->index >= numEntityDefs )
+			const portalAreaEntityPack_t& pack = area->entityPack;
+			const uint32* entries = pack.entries;
+			const int packNum = pack.num;
+			for( int slot = 0; slot < packNum; slot++ )
 			{
-				continue;
-			}
-			if( entitySeenStamp[edef->index] == seenStamp )
-			{
-				continue;
-			}
-			entitySeenStamp[edef->index] = seenStamp;
-
-			const renderEntity_t& parms = edef->parms;
-			if( parms.hModel == NULL || parms.weaponDepthHack || parms.modelDepthHack != 0.0f )
-			{
-				continue;
-			}
-			const bool isPlayerSuppressed = ( parms.suppressSurfaceInViewID != 0 && parms.suppressSurfaceInViewID == viewDef->renderView.viewID );
-			if( isPlayerSuppressed && !allowPlayerBody )
-			{
-				continue;
-			}
-			if( parms.allowSurfaceInViewID && parms.allowSurfaceInViewID != viewDef->renderView.viewID )
-			{
-				continue;
-			}
-			if( parms.xrayIndex == 2 )
-			{
-				continue;
-			}
-			if( ( parms.entityFlags & ( RE_FLAG_GPU_CLOTH | RE_FLAG_DEBRIS_PIECE ) ) != 0 )
-			{
-				continue;
-			}
-
-			const dynamicModel_t dynType = parms.hModel->IsDynamicModel();
-			if( animEnabled && dynType == DM_CACHED && parms.hModel->NumJoints() > 0 && parms.hModel->NumRtSkinSurfaces() > 0 )
-			{
-				float distSq = 0.0f;
-				const idBounds& gb = edef->globalReferenceBounds;
-				if( !gb.IsCleared() )
+				const uint32 entry = entries[ slot ];
+				if( ( entry & AREA_ENTITY_TOMBSTONE ) != 0 )
 				{
-					const idVec3 clamped(
-						idMath::ClampFloat( gb[0].x, gb[1].x, eyeAbs.x ),
-						idMath::ClampFloat( gb[0].y, gb[1].y, eyeAbs.y ),
-						idMath::ClampFloat( gb[0].z, gb[1].z, eyeAbs.z ) );
-					distSq = ( clamped - eyeAbs ).LengthSqr();
+					continue;
+				}
+				const int eIdx = ( int )entry;
+				if( eIdx < 0 || eIdx >= numEntityDefs )
+				{
+					continue;
+				}
+				if( entitySeenStamp[ eIdx ] == seenStamp )
+				{
+					continue;
+				}
+				entitySeenStamp[ eIdx ] = seenStamp;
+#if !defined( ID_RETAIL )
+				if( unlikely( verifyAreaPack ) )
+				{
+					packSeenCount++;
+				}
+#endif
+
+				// WP-AD2: fast early rejects from 64-B cullHot BEFORE touching cold edef.
+				// CRITICAL: NEVER reject non-visible defs here — RT reflections specifically gather offscreen geometry!
+				bool isPlayerSuppressed = false;
+				idRenderEntityLocal* edef = NULL;
+				if( eIdx < cullHotCap )
+				{
+					const renderEntityCullHot_t& hot = cullHot[ eIdx ];
+					const uint32 hFlags = hot.flags;
+					if( ( hFlags & REHF_HAS_HMODEL ) == 0 ||
+						( hFlags & ( REHF_WEAPON_DEPTH_HACK | REHF_MODEL_DEPTH_HACK ) ) != 0 )
+					{
+						continue;
+					}
+					const int suppressID = ( hot.suppressSurfaceInViewID != VIEWID_COLD_FALLBACK )
+						? ( int )hot.suppressSurfaceInViewID
+						: ( ( edef = world->entityDefs[ eIdx ] ) != NULL ? edef->parms.suppressSurfaceInViewID : 0 );
+					isPlayerSuppressed = ( suppressID != 0 && suppressID == ssrViewID );
+					if( isPlayerSuppressed && !allowPlayerBody )
+					{
+						continue;
+					}
+					const int allowID = ( hot.allowSurfaceInViewID != VIEWID_COLD_FALLBACK )
+						? ( int )hot.allowSurfaceInViewID
+						: ( ( edef != NULL ? edef : ( edef = world->entityDefs[ eIdx ] ) ) != NULL ? edef->parms.allowSurfaceInViewID : 0 );
+					if( allowID && allowID != ssrViewID )
+					{
+						continue;
+					}
+					if( edef == NULL )
+					{
+						edef = world->entityDefs[ eIdx ];
+					}
+					if( edef == NULL )
+					{
+						continue;
+					}
 				}
 				else
 				{
-					distSq = ( parms.origin - eyeAbs ).LengthSqr();
+					edef = world->entityDefs[ eIdx ];
+					if( edef == NULL )
+					{
+						continue;
+					}
+					const renderEntity_t& parms = edef->parms;
+					if( parms.hModel == NULL || parms.weaponDepthHack || parms.modelDepthHack != 0.0f )
+					{
+						continue;
+					}
+					isPlayerSuppressed = ( parms.suppressSurfaceInViewID != 0 && parms.suppressSurfaceInViewID == ssrViewID );
+					if( isPlayerSuppressed && !allowPlayerBody )
+					{
+						continue;
+					}
+					if( parms.allowSurfaceInViewID && parms.allowSurfaceInViewID != ssrViewID )
+					{
+						continue;
+					}
 				}
 
-				const bool poseCurrent = ( edef->dynamicModel != NULL ) && ( edef->dynamicModelFrameCount == tr.frameCount || parms.callback == NULL );
-				if( poseCurrent && !isPlayerSuppressed )
-				{
-					ssrRtAnimCand_t c;
-					c.edef = edef;
-					c.homeArea = a;
-					c.distSq = distSq;
-					c.isPlayerSuppressed = false;
-					animReadyCands.Append( c );
-				}
-				else if( isPlayerSuppressed || ( allowOffscreen && distSq <= offscreenMaxDistSq ) )
-				{
-					ssrRtAnimCand_t c;
-					c.edef = edef;
-					c.homeArea = a;
-					c.distSq = distSq;
-					c.isPlayerSuppressed = isPlayerSuppressed;
-					animOffscreenCands.Append( c );
-				}
-				continue;
+				processSsrEntity( edef, a, isPlayerSuppressed );
 			}
-
-			if( isPlayerSuppressed || parms.callback != NULL || ( parms.entityFlags & RE_FLAG_NO_STATIC_SHADOW_CACHE ) != 0 || dynType != DM_STATIC )
+		}
+		else
+		{
+			for( areaReference_t* eref = area->entityRefs.areaNext; eref != &area->entityRefs; eref = eref->areaNext )
 			{
-				continue;
-			}
+				idRenderEntityLocal* edef = eref->entity;
+				if( edef == NULL || edef->index < 0 || edef->index >= numEntityDefs )
+				{
+					continue;
+				}
+				if( entitySeenStamp[edef->index] == seenStamp )
+				{
+					continue;
+				}
+				entitySeenStamp[edef->index] = seenStamp;
 
-			const idRenderModelStatic* staticModel = dynamic_cast<const idRenderModelStatic*>( parms.hModel );
-			if( staticModel == NULL )
-			{
-				continue;
+				const renderEntity_t& parms = edef->parms;
+				if( parms.hModel == NULL || parms.weaponDepthHack || parms.modelDepthHack != 0.0f )
+				{
+					continue;
+				}
+				const bool isPlayerSuppressed = ( parms.suppressSurfaceInViewID != 0 && parms.suppressSurfaceInViewID == ssrViewID );
+				if( isPlayerSuppressed && !allowPlayerBody )
+				{
+					continue;
+				}
+				if( parms.allowSurfaceInViewID && parms.allowSurfaceInViewID != ssrViewID )
+				{
+					continue;
+				}
+
+				processSsrEntity( edef, a, isPlayerSuppressed );
 			}
-			appendEntityInstance( edef, a, parms.hModel, staticModel, false, 0, 0u, 0ull, 0.0f );
 		}
 
 		// Lights reachable in connected areas (regular + blend)
@@ -1873,6 +1984,49 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 			}
 		}
 	}
+
+#if !defined( ID_RETAIL )
+	if( unlikely( verifyAreaPack ) )
+	{
+		// WP-AD2: verify exact entitySeenStamp count & membership parity against stock area->entityRefs walk
+		int stockSeenCount = 0;
+		idList<byte> stockSeen;
+		stockSeen.SetNum( numEntityDefs );
+		if( numEntityDefs > 0 )
+		{
+			memset( stockSeen.Ptr(), 0, ( size_t )numEntityDefs );
+		}
+		for( int a = 0; a < numAreas; a++ )
+		{
+			if( viewDef->connectedAreas != NULL && !viewDef->connectedAreas[a] )
+			{
+				continue;
+			}
+			portalArea_t* area = &world->portalAreas[a];
+			for( areaReference_t* eref = area->entityRefs.areaNext; eref != &area->entityRefs; eref = eref->areaNext )
+			{
+				idRenderEntityLocal* edef = eref->entity;
+				if( edef == NULL || edef->index < 0 || edef->index >= numEntityDefs )
+				{
+					continue;
+				}
+				if( stockSeen[ edef->index ] == 0 )
+				{
+					stockSeen[ edef->index ] = 1;
+					stockSeenCount++;
+					if( entitySeenStamp[ edef->index ] != seenStamp )
+					{
+						common->Error( "r_areaEntityVerify: SsrRtPass missed entity %d in area %d", edef->index, a );
+					}
+				}
+			}
+		}
+		if( stockSeenCount != packSeenCount )
+		{
+			common->Error( "r_areaEntityVerify: SsrRtPass entitySeenStamp count mismatch (pack %d vs stock %d)", packSeenCount, stockSeenCount );
+		}
+	}
+#endif
 
 	if( animOffscreenCands.Num() > 0 )
 	{

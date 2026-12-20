@@ -425,6 +425,34 @@ static bool R_SpotLightMocArgs( const idRenderMatrix& unjitteredMVP, const idRen
 	return true;
 }
 
+// WP-AD2: Thread-safe per-light INTERACTION_YES side-table chunk append (R_FrameAlloc uses atomic bump + cache-line clear)
+static ID_INLINE void R_AppendLightContact( lightContactList_t& list, const int entityIndex )
+{
+	lightContactChunk_t* tail = list.tail;
+	if( tail == NULL || tail->count == LIGHT_CONTACT_CHUNK_CAP )
+	{
+		lightContactChunk_t* chunk = ( lightContactChunk_t* )R_FrameAlloc( sizeof( lightContactChunk_t ), FRAME_ALLOC_INTERACTION_STATE );
+		chunk->next = NULL;
+		chunk->count = 0;
+		if( tail != NULL )
+		{
+			tail->next = chunk;
+		}
+		else
+		{
+			list.head = chunk;
+		}
+		list.tail = chunk;
+		tail = chunk;
+	}
+	tail->entities[ tail->count++ ] = entityIndex;
+	list.total++;
+}
+
+#if !defined( ID_RETAIL )
+static idSysInterlockedInteger s_ad2LightCacheableMismatches;
+#endif
+
 template< bool FeCensus >
 static void R_AddSingleLight_Impl( viewLight_t* vLight )
 {
@@ -1021,7 +1049,24 @@ static void R_AddSingleLight_Impl( viewLight_t* vLight )
 	// this bool array will be set true whenever the entity will visibly interact with the light
 	vLight->entityInteractionState = ( byte* )R_ClearedFrameAlloc( light->world->entityDefs.Num() * sizeof( vLight->entityInteractionState[0] ), FRAME_ALLOC_INTERACTION_STATE );
 
-
+	const idRenderWorldLocal* world = light->world;
+	const bool useAreaPack = r_areaEntityPack.GetBool() && world->cullHot != NULL;
+	int contactSlot = -1;
+	if( useAreaPack && viewDef->lightContactLists != NULL && viewDef->lightContactDefToSlot != NULL &&
+		light->index >= 0 && light->index < viewDef->lightContactDefToSlotCap )
+	{
+		contactSlot = viewDef->lightContactDefToSlot[ light->index ];
+	}
+	lightContactList_t localContacts = { NULL, NULL, 0 };
+	const renderEntityCullHot_t* cullHot = world->cullHot;
+	const int curViewCount = tr.viewCount;
+	const bool distCullEnabled = r_distanceCull.GetBool();
+	const bool skipSuppress = r_skipSuppress.GetBool();
+	const int singleEntity = r_singleEntity.GetInteger();
+	const int lightId = light->parms.lightId;
+#if !defined( ID_RETAIL )
+	const bool verify = r_areaEntityVerify.GetBool();
+#endif
 
 	for( areaReference_t* lref = light->references; lref != NULL; lref = lref->ownerNext )
 	{
@@ -1123,185 +1168,379 @@ static void R_AddSingleLight_Impl( viewLight_t* vLight )
 			}
 		}
 
-		areaReference_t* eref = area->entityRefs.areaNext;
-		int selectedIndex = 0;
-		while( selected != NULL ? selectedIndex < selectedCount : eref != &area->entityRefs )
+		if( useAreaPack )
 		{
-			idRenderEntityLocal* edef;
-			if( selected != NULL )
+			const portalAreaEntityPack_t& pack = area->entityPack;
+			const uint32* packEntries = pack.entries;
+			const int packNum = pack.num;
+			int packSlot = 0;
+			int selectedIndex = 0;
+			while( selected != NULL ? selectedIndex < selectedCount : packSlot < packNum )
 			{
-				edef = grid->refs[selected[selectedIndex++]].entity;
-			}
-			else
-			{
-				edef = eref->entity;
-				eref = eref->areaNext;
-			}
-			vLight->lightRefsWalked++;
-			if constexpr( FeCensus )
-			{
-				localProbes++;
-			}
-
-			if( vLight->entityInteractionState[ edef->index ] != viewLight_t::INTERACTION_UNCHECKED )
-			{
-				continue;
-			}
-			// until proven otherwise
-			vLight->entityInteractionState[ edef->index ] = viewLight_t::INTERACTION_NO;
-
-			// The table is updated at interaction::AllocAndLink() and interaction::UnlinkAndFree()
-
-			// TODO(Stephen): interactionTableRow is null if renderDef is used in a gui.sub
-			const idInteraction* inter = light->world->GetInteraction( light->index, edef->index );
-			if constexpr( FeCensus )
-			{
-				if( inter != NULL )
+				int eIdx;
+				idRenderEntityLocal* edef = NULL;
+				if( selected != NULL )
 				{
-					localTableHits++;
+					edef = grid->refs[ selected[ selectedIndex++ ] ].entity;
+					eIdx = edef->index;
 				}
-			}
-
-			const renderEntity_t& eParms = edef->parms;
-			const idRenderModel* eModel = eParms.hModel;
-
-			// a large fraction of static entity / light pairs will still have no interactions even though
-			// they are both present in the same area(s)
-			//puncho - model LOD (P2 review): the cheap table test first, the virtual calls after it. A static model
-			// with LOD siblings may render a sibling whose triangles the empty base interaction never tested, so it
-			// keeps the skip only when its bounds miss the light; dropping the skip for it made every light sharing
-			// an area with a LOD prop contact it and crowd the lights that reach it out of MAX_CONTACTED_LIGHTS
-			if( inter == INTERACTION_EMPTY && eModel != NULL && !eModel->IsDynamicModel() &&
-					( eModel->NumLods() == 0 || R_CullModelBoundsToLight( light, edef->localReferenceBounds, edef->modelRenderMatrix ) ) )
-			{
-				// the interaction was statically checked, and it didn't generate any surfaces,
-				// so there is no need to force the entity onto the view list if it isn't
-				// already there
-				continue;
-			}
-
-			// We don't want the lights on weapons to illuminate anything else.
-			// There are two assumptions here -- that allowLightInViewID is only
-			// used for weapon lights, and that all weapons will have weaponDepthHack.
-			// A more general solution would be to have an allowLightOnEntityID field.
-			// HACK: the armor-mounted flashlight is a private spot light, which is probably
-			// wrong -- you would expect to see them in multiplayer.
-			//	if( light->parms.allowLightInViewID && light->parms.pointLight && !eParms.weaponDepthHack )
-			//	{
-			//		continue;
-			//	}
-
-			// non-shadow casting entities don't need to be added if they aren't
-			// directly visible
-			if( ( eParms.noShadow || ( eModel && !eModel->ModelHasShadowCastingSurfaces() ) ) && !edef->IsDirectlyVisible() )
-			{
-				continue;
-			}
-
-			// if the model doesn't accept lighting or cast shadows, it doesn't need to be added
-			if( eModel && !eModel->ModelHasInteractingSurfaces() && !eModel->ModelHasShadowCastingSurfaces() )
-			{
-				continue;
-			}
-
-			// no interaction present, so either the light or entity has moved
-			// assert( lightHasMoved || edef->entityHasMoved );
-			if( inter == NULL )
-			{
-				// some big outdoor meshes are flagged to not create any dynamic interactions
-				// when the level designer knows that nearby moving lights shouldn't actually hit them
-				if( eParms.noDynamicInteractions )
+				else
 				{
-					continue;
+					const uint32 entry = packEntries[ packSlot++ ];
+					if( ( entry & AREA_ENTITY_TOMBSTONE ) != 0 )
+					{
+						continue;
+					}
+					eIdx = ( int )entry;
 				}
 
+				vLight->lightRefsWalked++;
 				if constexpr( FeCensus )
 				{
-					localDynamicChecks++;
+					localProbes++;
 				}
 
-				// do a check of the entity reference bounds against the light frustum to see if they can't
-				// possibly interact, despite sharing one or more world areas
-				if( R_CullModelBoundsToLight( light, edef->localReferenceBounds, edef->modelRenderMatrix ) )
+				if( vLight->entityInteractionState[ eIdx ] != viewLight_t::INTERACTION_UNCHECKED )
 				{
 					continue;
 				}
+				// until proven otherwise
+				vLight->entityInteractionState[ eIdx ] = viewLight_t::INTERACTION_NO;
 
+				const idInteraction* inter = world->GetInteraction( light->index, eIdx );
 				if constexpr( FeCensus )
 				{
-					localBoundsHits++;
+					if( inter != NULL )
+					{
+						localTableHits++;
+					}
 				}
-			}
 
-			// we now know that the entity and light do overlap
+				const renderEntityCullHot_t& hot = cullHot[ eIdx ];
+				const uint32 hFlags = hot.flags;
 
-			if( edef->IsDirectlyVisible() )
-			{
-				// entity is directly visible, so the interaction is definitely needed
-				vLight->entityInteractionState[ edef->index ] = viewLight_t::INTERACTION_YES;
-				continue;
-			}
+				// Static INTERACTION_EMPTY skip with zero virtual calls
+				if( inter == INTERACTION_EMPTY && ( hFlags & REHF_HAS_HMODEL ) != 0 && ( hFlags & REHF_DYNAMIC_MODEL ) == 0 )
+				{
+					if( ( hFlags & REHF_HAS_LODS ) == 0 )
+					{
+						continue;
+					}
+					if( edef == NULL )
+					{
+						edef = world->entityDefs[ eIdx ];
+					}
+					if( R_CullModelBoundsToLight( light, edef->localReferenceBounds, edef->modelRenderMatrix ) )
+					{
+						continue;
+					}
+				}
 
-			int cullReason;
-			if( eParms.cullShadow && R_CullEntityDistance( edef, viewDef, cullReason ) )
-			{
-				vLight->cullShadowSkips++;
-				continue;
-			}
+				const bool directlyVisible = HotIsDirectlyVisible( hot, curViewCount );
 
-			// the entity is not directly visible, but if we can tell that it may cast
-			// shadows onto visible surfaces, we must make a viewEntity for it
-			if( !lightCastsShadows )
-			{
-				// surfaces are never shadowed in this light
-				continue;
-			}
-			// if we are suppressing its shadow in this view (player shadows, etc), skip
-			if( !r_skipSuppress.GetBool() )
-			{
-				if( eParms.suppressShadowInViewID && eParms.suppressShadowInViewID == renderViewID )
+				// non-shadow casting entities don't need to be added if they aren't directly visible
+				if( ( ( hFlags & REHF_NO_SHADOW ) != 0 || ( ( hFlags & REHF_HAS_HMODEL ) != 0 && ( hFlags & REHF_HAS_SHADOW_SURFS ) == 0 ) ) && !directlyVisible )
 				{
 					continue;
 				}
-				if( eParms.suppressShadowInLightID && eParms.suppressShadowInLightID == light->parms.lightId )
+
+				// if the model doesn't accept lighting or cast shadows, it doesn't need to be added
+				if( ( hFlags & REHF_HAS_HMODEL ) != 0 && ( hFlags & ( REHF_HAS_INTERACTING_SURFS | REHF_HAS_SHADOW_SURFS ) ) == 0 )
 				{
 					continue;
 				}
+
+				// no interaction present, so either the light or entity has moved
+				if( inter == NULL )
+				{
+					if( ( hFlags & REHF_NO_DYN_INTERACTIONS ) != 0 )
+					{
+						continue;
+					}
+
+					if constexpr( FeCensus )
+					{
+						localDynamicChecks++;
+					}
+
+					if( edef == NULL )
+					{
+						edef = world->entityDefs[ eIdx ];
+					}
+					if( R_CullModelBoundsToLight( light, edef->localReferenceBounds, edef->modelRenderMatrix ) )
+					{
+						continue;
+					}
+
+					if constexpr( FeCensus )
+					{
+						localBoundsHits++;
+					}
+				}
+
+				// we now know that the entity and light do overlap
+				if( directlyVisible )
+				{
+					vLight->entityInteractionState[ eIdx ] = viewLight_t::INTERACTION_YES;
+					if( contactSlot >= 0 )
+					{
+						R_AppendLightContact( localContacts, eIdx );
+					}
+					continue;
+				}
+
+				if( ( hFlags & REHF_CULL_SHADOW ) != 0 && distCullEnabled &&
+					( hFlags & ( REHF_WEAPON_DEPTH_HACK | REHF_MODEL_DEPTH_HACK | REHF_STATIC_WORLD_MODEL ) ) == 0 )
+				{
+					int cullReason = 0;
+					R_VisibilityFade( hot.globalBounds, hot.maxVisDist, hot.minVisPixels, viewDef, cullReason );
+					if( cullReason != 0 )
+					{
+						vLight->cullShadowSkips++;
+						continue;
+					}
+				}
+
+				if( !lightCastsShadows )
+				{
+					continue;
+				}
+
+				if( !skipSuppress )
+				{
+					const int suppressShadowViewID = ( hot.suppressShadowInViewID != VIEWID_COLD_FALLBACK )
+						? ( int )hot.suppressShadowInViewID
+						: ( ( edef != NULL ? edef : ( edef = world->entityDefs[ eIdx ] ) )->parms.suppressShadowInViewID );
+					if( suppressShadowViewID && suppressShadowViewID == renderViewID )
+					{
+						continue;
+					}
+					if( ( hFlags & REHF_SHADOW_LIGHT_SUPPRESS ) != 0 )
+					{
+						if( edef == NULL )
+						{
+							edef = world->entityDefs[ eIdx ];
+						}
+						if( edef->parms.suppressShadowInLightID && edef->parms.suppressShadowInLightID == lightId )
+						{
+							continue;
+						}
+					}
+				}
+
+				idBounds shadowBounds;
+				R_ShadowBounds( hot.globalBounds, light->globalLightBounds, light->globalLightOrigin, shadowBounds );
+
+				const bool hotCacheable = vLight->shadowFullGather && HotShadowCacheEntityCacheable( hot, distCullEnabled );
+#if !defined( ID_RETAIL )
+				if( unlikely( verify && vLight->shadowFullGather ) )
+				{
+					if( edef == NULL )
+					{
+						edef = world->entityDefs[ eIdx ];
+					}
+					if( hotCacheable != R_ShadowCacheEntityCacheable( edef ) )
+					{
+						s_ad2LightCacheableMismatches.Increment();
+					}
+				}
+#endif
+				if( !hotCacheable && idRenderMatrix::CullBoundsToMVP( viewDef->worldCullUnjitteredMVP, shadowBounds ) )
+				{
+					continue;
+				}
+
+				if( singleEntity >= 0 && singleEntity != eIdx )
+				{
+					continue;
+				}
+
+				// we do need it for shadows
+				vLight->entityInteractionState[ eIdx ] = viewLight_t::INTERACTION_YES;
+				if( contactSlot >= 0 )
+				{
+					R_AppendLightContact( localContacts, eIdx );
+				}
+
+				if( edef == NULL )
+				{
+					edef = world->entityDefs[ eIdx ];
+				}
+				shadowOnlyEntity_t* shadEnt = ( shadowOnlyEntity_t* )R_FrameAlloc( sizeof( shadowOnlyEntity_t ), FRAME_ALLOC_SHADOW_ONLY_ENTITY );
+				shadEnt->next = vLight->shadowOnlyViewEntities;
+				shadEnt->edef = edef;
+				vLight->shadowOnlyViewEntities = shadEnt;
 			}
-
-			// should we use the shadow bounds from pre-calculated interactions?
-			idBounds shadowBounds;
-			R_ShadowBounds( edef->globalReferenceBounds, light->globalLightBounds, light->globalLightOrigin, shadowBounds );
-
-			// this test is pointless if we knew the light was completely contained
-			// in the view frustum, but the entity would also be directly visible in most
-			// of those cases.
-
-			// this doesn't say that the shadow can't effect anything, only that it can't
-			// effect anything in the view, so we shouldn't set up a view entity
-
-			// track S ( S2c ): a cacheable caster of a light that draws its static maps is kept even when its
-			// shadow misses the view: the static map must hold it when the camera turns
-			if( !( vLight->shadowFullGather && R_ShadowCacheEntityCacheable( edef ) ) && idRenderMatrix::CullBoundsToMVP( viewDef->worldCullUnjitteredMVP, shadowBounds ) )	//puncho - F-FRONTEND-ND
-			{
-				continue;
-			}
-
-			// debug tool to allow viewing of only one entity at a time
-			if( r_singleEntity.GetInteger() >= 0 && r_singleEntity.GetInteger() != edef->index )
-			{
-				continue;
-			}
-
-			// we do need it for shadows
-			vLight->entityInteractionState[ edef->index ] = viewLight_t::INTERACTION_YES;
-
-			// we will need to create a viewEntity_t for it in the serial code section
-			shadowOnlyEntity_t* shadEnt = ( shadowOnlyEntity_t* )R_FrameAlloc( sizeof( shadowOnlyEntity_t ), FRAME_ALLOC_SHADOW_ONLY_ENTITY );
-			shadEnt->next = vLight->shadowOnlyViewEntities;
-			shadEnt->edef = edef;
-			vLight->shadowOnlyViewEntities = shadEnt;
 		}
+		else
+		{
+			areaReference_t* eref = area->entityRefs.areaNext;
+			int selectedIndex = 0;
+			while( selected != NULL ? selectedIndex < selectedCount : eref != &area->entityRefs )
+			{
+				idRenderEntityLocal* edef;
+				if( selected != NULL )
+				{
+					edef = grid->refs[selected[selectedIndex++]].entity;
+				}
+				else
+				{
+					edef = eref->entity;
+					eref = eref->areaNext;
+				}
+				vLight->lightRefsWalked++;
+				if constexpr( FeCensus )
+				{
+					localProbes++;
+				}
+
+				if( vLight->entityInteractionState[ edef->index ] != viewLight_t::INTERACTION_UNCHECKED )
+				{
+					continue;
+				}
+				// until proven otherwise
+				vLight->entityInteractionState[ edef->index ] = viewLight_t::INTERACTION_NO;
+
+				// The table is updated at interaction::AllocAndLink() and interaction::UnlinkAndFree()
+
+				// TODO(Stephen): interactionTableRow is null if renderDef is used in a gui.sub
+				const idInteraction* inter = light->world->GetInteraction( light->index, edef->index );
+				if constexpr( FeCensus )
+				{
+					if( inter != NULL )
+					{
+						localTableHits++;
+					}
+				}
+
+				const renderEntity_t& eParms = edef->parms;
+				const idRenderModel* eModel = eParms.hModel;
+
+				// a large fraction of static entity / light pairs will still have no interactions even though
+				// they are both present in the same area(s)
+				//puncho - model LOD (P2 review): the cheap table test first, the virtual calls after it. A static model
+				// with LOD siblings may render a sibling whose triangles the empty base interaction never tested, so it
+				// keeps the skip only when its bounds miss the light; dropping the skip for it made every light sharing
+				// an area with a LOD prop contact it and crowd the lights that reach it out of MAX_CONTACTED_LIGHTS
+				if( inter == INTERACTION_EMPTY && eModel != NULL && !eModel->IsDynamicModel() &&
+						( eModel->NumLods() == 0 || R_CullModelBoundsToLight( light, edef->localReferenceBounds, edef->modelRenderMatrix ) ) )
+				{
+					// the interaction was statically checked, and it didn't generate any surfaces,
+					// so there is no need to force the entity onto the view list if it isn't
+					// already there
+					continue;
+				}
+
+				// non-shadow casting entities don't need to be added if they aren't
+				// directly visible
+				if( ( eParms.noShadow || ( eModel && !eModel->ModelHasShadowCastingSurfaces() ) ) && !edef->IsDirectlyVisible() )
+				{
+					continue;
+				}
+
+				// if the model doesn't accept lighting or cast shadows, it doesn't need to be added
+				if( eModel && !eModel->ModelHasInteractingSurfaces() && !eModel->ModelHasShadowCastingSurfaces() )
+				{
+					continue;
+				}
+
+				// no interaction present, so either the light or entity has moved
+				// assert( lightHasMoved || edef->entityHasMoved );
+				if( inter == NULL )
+				{
+					// some big outdoor meshes are flagged to not create any dynamic interactions
+					// when the level designer knows that nearby moving lights shouldn't actually hit them
+					if( eParms.noDynamicInteractions )
+					{
+						continue;
+					}
+
+					if constexpr( FeCensus )
+					{
+						localDynamicChecks++;
+					}
+
+					// do a check of the entity reference bounds against the light frustum to see if they can't
+					// possibly interact, despite sharing one or more world areas
+					if( R_CullModelBoundsToLight( light, edef->localReferenceBounds, edef->modelRenderMatrix ) )
+					{
+						continue;
+					}
+
+					if constexpr( FeCensus )
+					{
+						localBoundsHits++;
+					}
+				}
+
+				// we now know that the entity and light do overlap
+
+				if( edef->IsDirectlyVisible() )
+				{
+					// entity is directly visible, so the interaction is definitely needed
+					vLight->entityInteractionState[ edef->index ] = viewLight_t::INTERACTION_YES;
+					continue;
+				}
+
+				int cullReason;
+				if( eParms.cullShadow && R_CullEntityDistance( edef, viewDef, cullReason ) )
+				{
+					vLight->cullShadowSkips++;
+					continue;
+				}
+
+				// the entity is not directly visible, but if we can tell that it may cast
+				// shadows onto visible surfaces, we must make a viewEntity for it
+				if( !lightCastsShadows )
+				{
+					// surfaces are never shadowed in this light
+					continue;
+				}
+				// if we are suppressing its shadow in this view (player shadows, etc), skip
+				if( !r_skipSuppress.GetBool() )
+				{
+					if( eParms.suppressShadowInViewID && eParms.suppressShadowInViewID == renderViewID )
+					{
+						continue;
+					}
+					if( eParms.suppressShadowInLightID && eParms.suppressShadowInLightID == light->parms.lightId )
+					{
+						continue;
+					}
+				}
+
+				// should we use the shadow bounds from pre-calculated interactions?
+				idBounds shadowBounds;
+				R_ShadowBounds( edef->globalReferenceBounds, light->globalLightBounds, light->globalLightOrigin, shadowBounds );
+
+				// track S ( S2c ): a cacheable caster of a light that draws its static maps is kept even when its
+				// shadow misses the view: the static map must hold it when the camera turns
+				if( !( vLight->shadowFullGather && R_ShadowCacheEntityCacheable( edef ) ) && idRenderMatrix::CullBoundsToMVP( viewDef->worldCullUnjitteredMVP, shadowBounds ) )	//puncho - F-FRONTEND-ND
+				{
+					continue;
+				}
+
+				// debug tool to allow viewing of only one entity at a time
+				if( r_singleEntity.GetInteger() >= 0 && r_singleEntity.GetInteger() != edef->index )
+				{
+					continue;
+				}
+
+				// we do need it for shadows
+				vLight->entityInteractionState[ edef->index ] = viewLight_t::INTERACTION_YES;
+
+				// we will need to create a viewEntity_t for it in the serial code section
+				shadowOnlyEntity_t* shadEnt = ( shadowOnlyEntity_t* )R_FrameAlloc( sizeof( shadowOnlyEntity_t ), FRAME_ALLOC_SHADOW_ONLY_ENTITY );
+				shadEnt->next = vLight->shadowOnlyViewEntities;
+				shadEnt->edef = edef;
+				vLight->shadowOnlyViewEntities = shadEnt;
+			}
+		}
+	}
+
+	if( contactSlot >= 0 )
+	{
+		viewDef->lightContactLists[ contactSlot ] = localContacts;
 	}
 
 	if constexpr( FeCensus )
@@ -1340,9 +1579,17 @@ void R_AddLights()
 	const uint64 startTicks = unlikely( census ) ? ( uint64 )Sys_GetClockTicks() : 0ull;
 
 	tr.viewDef->lightGatherAreas = NULL;
-	if( r_lightGatherGrid.GetInteger() > 0 )
+	tr.viewDef->lightContactLists = NULL;
+	tr.viewDef->lightContactDefToSlot = NULL;
+	tr.viewDef->lightContactDefToSlotCap = 0;
+	tr.viewDef->numLightContactLists = 0;
+	tr.viewDef->hasPreContactedLights = false;
+
+	idRenderWorldLocal* world = static_cast<idRenderWorldLocal*>( tr.viewDef->renderWorld );
+	const bool useAreaPack = r_areaEntityPack.GetBool() && world != NULL && world->cullHot != NULL;
+
+	if( r_lightGatherGrid.GetInteger() > 0 && world != NULL )
 	{
-		idRenderWorldLocal* world = static_cast<idRenderWorldLocal*>( tr.viewDef->renderWorld );
 		lightGatherArea_t* grids = ( lightGatherArea_t* )R_ClearedFrameAlloc( world->numPortalAreas * sizeof( lightGatherArea_t ), FRAME_ALLOC_INTERACTION_STATE );
 		tr.viewDef->lightGatherAreas = grids;
 		// Mark only areas touched by this view's lights; no persistent grid invalidation state.
@@ -1353,6 +1600,7 @@ void R_AddLights()
 				grids[ref->area->areaNum].numRefs = -1;
 			}
 		}
+		const renderEntityCullHot_t* cullHot = world->cullHot;
 		for( int areaNum = 0; areaNum < world->numPortalAreas; areaNum++ )
 		{
 			lightGatherArea_t& grid = grids[areaNum];
@@ -1363,10 +1611,29 @@ void R_AddLights()
 			grid.numRefs = 0;
 			portalArea_t& area = world->portalAreas[areaNum];
 			idBounds bounds = area.globalBounds;
-			for( areaReference_t* ref = area.entityRefs.areaNext; ref != &area.entityRefs; ref = ref->areaNext )
+			if( useAreaPack )
 			{
-				grid.numRefs++;
-				bounds.AddBounds( ref->entity->globalReferenceBounds );
+				const portalAreaEntityPack_t& pack = area.entityPack;
+				const uint32* entries = pack.entries;
+				const int packNum = pack.num;
+				for( int s = 0; s < packNum; s++ )
+				{
+					const uint32 entry = entries[ s ];
+					if( ( entry & AREA_ENTITY_TOMBSTONE ) != 0 )
+					{
+						continue;
+					}
+					grid.numRefs++;
+					bounds.AddBounds( cullHot[ entry ].globalBounds );
+				}
+			}
+			else
+			{
+				for( areaReference_t* ref = area.entityRefs.areaNext; ref != &area.entityRefs; ref = ref->areaNext )
+				{
+					grid.numRefs++;
+					bounds.AddBounds( ref->entity->globalReferenceBounds );
+				}
 			}
 			if( grid.numRefs < r_lightGatherGrid.GetInteger() )
 			{
@@ -1385,24 +1652,91 @@ void R_AddLights()
 			}
 			grid.oversize = -1;
 			int ordinal = 0;
-			for( areaReference_t* ref = area.entityRefs.areaNext; ref != &area.entityRefs; ref = ref->areaNext, ordinal++ )
+			if( useAreaPack )
 			{
-				const idBounds& entityBounds = ref->entity->globalReferenceBounds;
-				const idVec3 center = entityBounds.GetCenter();
-				int* head = &grid.oversize;
-				if( entityBounds[1].x - entityBounds[0].x <= grid.cellSize && entityBounds[1].y - entityBounds[0].y <= grid.cellSize )
+				const portalAreaEntityPack_t& pack = area.entityPack;
+				const uint32* entries = pack.entries;
+				const int packNum = pack.num;
+				for( int s = 0; s < packNum; s++ )
 				{
-					const int x = idMath::ClampInt( 0, grid.width - 1, idMath::Ftoi( ( center.x - grid.origin.x ) / grid.cellSize ) );
-					const int y = idMath::ClampInt( 0, grid.height - 1, idMath::Ftoi( ( center.y - grid.origin.y ) / grid.cellSize ) );
-					head = &grid.heads[y * grid.width + x];
+					const uint32 entry = entries[ s ];
+					if( ( entry & AREA_ENTITY_TOMBSTONE ) != 0 )
+					{
+						continue;
+					}
+					const idBounds& entityBounds = cullHot[ entry ].globalBounds;
+					const idVec3 center = entityBounds.GetCenter();
+					int* head = &grid.oversize;
+					if( entityBounds[1].x - entityBounds[0].x <= grid.cellSize && entityBounds[1].y - entityBounds[0].y <= grid.cellSize )
+					{
+						const int x = idMath::ClampInt( 0, grid.width - 1, idMath::Ftoi( ( center.x - grid.origin.x ) / grid.cellSize ) );
+						const int y = idMath::ClampInt( 0, grid.height - 1, idMath::Ftoi( ( center.y - grid.origin.y ) / grid.cellSize ) );
+						head = &grid.heads[y * grid.width + x];
+					}
+					grid.refs[ordinal].entity = world->entityDefs[ entry ];
+					grid.refs[ordinal].next = *head;
+					*head = ordinal;
+					ordinal++;
 				}
-				grid.refs[ordinal].entity = ref->entity;
-				grid.refs[ordinal].next = *head;
-				*head = ordinal;
+			}
+			else
+			{
+				for( areaReference_t* ref = area.entityRefs.areaNext; ref != &area.entityRefs; ref = ref->areaNext, ordinal++ )
+				{
+					const idBounds& entityBounds = ref->entity->globalReferenceBounds;
+					const idVec3 center = entityBounds.GetCenter();
+					int* head = &grid.oversize;
+					if( entityBounds[1].x - entityBounds[0].x <= grid.cellSize && entityBounds[1].y - entityBounds[0].y <= grid.cellSize )
+					{
+						const int x = idMath::ClampInt( 0, grid.width - 1, idMath::Ftoi( ( center.x - grid.origin.x ) / grid.cellSize ) );
+						const int y = idMath::ClampInt( 0, grid.height - 1, idMath::Ftoi( ( center.y - grid.origin.y ) / grid.cellSize ) );
+						head = &grid.heads[y * grid.width + x];
+					}
+					grid.refs[ordinal].entity = ref->entity;
+					grid.refs[ordinal].next = *head;
+					*head = ordinal;
+				}
 			}
 			tr.pc.c_gatherAreas++;
 		}
 	}
+
+	// WP-AD2: allocate per-light INTERACTION_YES side table on viewDef_t (zero changes to viewLight_t)
+	if( useAreaPack )
+	{
+		int numViewLights = 0;
+		for( viewLight_t* vLight = tr.viewDef->viewLights; vLight != NULL; vLight = vLight->next )
+		{
+			numViewLights++;
+		}
+		const int defCap = world->lightDefs.Num();
+		if( numViewLights > 0 && defCap > 0 )
+		{
+			lightContactList_t* lists = ( lightContactList_t* )R_ClearedFrameAlloc( numViewLights * ( int )sizeof( lightContactList_t ), FRAME_ALLOC_INTERACTION_STATE );
+			int* defToSlot = ( int* )R_FrameAlloc( defCap * ( int )sizeof( int ), FRAME_ALLOC_INTERACTION_STATE );
+			for( int i = 0; i < defCap; i++ )
+			{
+				defToSlot[ i ] = -1;
+			}
+			int slot = 0;
+			for( viewLight_t* vLight = tr.viewDef->viewLights; vLight != NULL; vLight = vLight->next )
+			{
+				const int lIdx = vLight->lightDef->index;
+				if( lIdx >= 0 && lIdx < defCap )
+				{
+					defToSlot[ lIdx ] = slot++;
+				}
+			}
+			tr.viewDef->lightContactLists = lists;
+			tr.viewDef->lightContactDefToSlot = defToSlot;
+			tr.viewDef->lightContactDefToSlotCap = defCap;
+			tr.viewDef->numLightContactLists = slot;
+		}
+	}
+
+#if !defined( ID_RETAIL )
+	s_ad2LightCacheableMismatches.SetValue( 0 );
+#endif
 
 	//-------------------------------------------------
 	// check each light individually, possibly in parallel
@@ -1428,6 +1762,15 @@ void R_AddLights()
 	//-------------------------------------------------
 	// cull lights from the list if they turned out to not be needed
 	//-------------------------------------------------
+
+#if !defined( ID_RETAIL )
+	if( unlikely( s_ad2LightCacheableMismatches.GetValue() > 0 ) )
+	{
+		common->Error( "r_areaEntityVerify: HotShadowCacheEntityCacheable mismatch (%d)", s_ad2LightCacheableMismatches.GetValue() );
+	}
+	const bool verifyContacts = useAreaPack && r_areaEntityVerify.GetBool() && tr.viewDef->lightContactLists != NULL && tr.viewDef->lightContactDefToSlot != NULL;
+	const int verifyNumEntities = ( verifyContacts && world != NULL ) ? world->entityDefs.Num() : 0;
+#endif
 
 	viewLight_t** ptr = &tr.viewDef->viewLights;
 	while( *ptr != NULL )
@@ -1456,6 +1799,45 @@ void R_AddLights()
 		}
 
 		ptr = &vLight->next;
+
+#if !defined( ID_RETAIL )
+		if( unlikely( verifyContacts && vLight->entityInteractionState != NULL ) )
+		{
+			const int lIdx = vLight->lightDef->index;
+			const int slot = ( lIdx >= 0 && lIdx < tr.viewDef->lightContactDefToSlotCap ) ? tr.viewDef->lightContactDefToSlot[ lIdx ] : -1;
+			if( slot < 0 || slot >= tr.viewDef->numLightContactLists )
+			{
+				common->Error( "r_areaEntityVerify: light %d missing lightContactLists slot", lIdx );
+			}
+			const lightContactList_t& list = tr.viewDef->lightContactLists[ slot ];
+			int stateYesCount = 0;
+			for( int ei = 0; ei < verifyNumEntities; ei++ )
+			{
+				if( vLight->entityInteractionState[ ei ] == viewLight_t::INTERACTION_YES )
+				{
+					stateYesCount++;
+				}
+			}
+			int chunkCount = 0;
+			for( const lightContactChunk_t* chunk = list.head; chunk != NULL; chunk = chunk->next )
+			{
+				for( int ci = 0; ci < chunk->count; ci++ )
+				{
+					const int eIdx = chunk->entities[ ci ];
+					if( eIdx < 0 || eIdx >= verifyNumEntities || vLight->entityInteractionState[ eIdx ] != viewLight_t::INTERACTION_YES )
+					{
+						common->Error( "r_areaEntityVerify: light %d contact list recorded non-YES entity %d", lIdx, eIdx );
+					}
+					chunkCount++;
+				}
+			}
+			if( list.total != stateYesCount || chunkCount != stateYesCount )
+			{
+				common->Error( "r_areaEntityVerify: light %d contact list count mismatch (total %d, chunks %d, stateYes %d)",
+							   lIdx, list.total, chunkCount, stateYesCount );
+			}
+		}
+#endif
 
 		// serial work
 		//puncho start - c_viewLights and c_emitterViewLights are counted in R_OptimizeViewLightsList: a light

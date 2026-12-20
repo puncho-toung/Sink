@@ -1195,6 +1195,10 @@ void idRenderModelMD5::LoadModel()
 	{
 		PurgeModel();
 	}
+	else if( reloadable && !name.IsEmpty() )
+	{
+		r_modelReloadGen.Increment();
+	}
 	purged = false;
 
 	if( !parser.LoadFile( name ) )
@@ -1963,6 +1967,10 @@ void idRenderModelMD5::PurgeModel()
 	}
 	ssrRtGeomGen++;
 #endif
+	if( reloadable && !name.IsEmpty() )
+	{
+		r_modelReloadGen.Increment();
+	}
 	purged = true;
 	hasOccluderSurfaces = false;
 	hasShadowProxySurfaces = false;

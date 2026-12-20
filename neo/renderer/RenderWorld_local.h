@@ -155,6 +155,84 @@ ID_INLINE void R_LightGridTileParms( const LightGrid& lightGrid, idVec4& parms )
 // ---- END TRACK J ----
 // RB end
 
+// ---- WP-AD2: 64 B manually 64-B-aligned cull hot row & POD portal area entity pack ----
+inline constexpr uint32 AREA_ENTITY_TOMBSTONE = 0x80000000u;
+inline constexpr int16  VIEWID_COLD_FALLBACK  = -32768; // INT16_MIN
+
+enum renderEntityHotFlags_t : uint32
+{
+	REHF_LIVE                    = 1u << 0,
+	REHF_HAS_HMODEL              = 1u << 1,
+	REHF_STATIC_WORLD_MODEL      = 1u << 2,
+	REHF_DYNAMIC_MODEL           = 1u << 3,
+	REHF_HAS_LODS                = 1u << 4,
+	REHF_HAS_SHADOW_SURFS        = 1u << 5,
+	REHF_HAS_INTERACTING_SURFS   = 1u << 6,
+	REHF_NO_SHADOW               = 1u << 7,
+	REHF_NO_DYN_INTERACTIONS     = 1u << 8,
+	REHF_WEAPON_DEPTH_HACK       = 1u << 9,
+	REHF_MODEL_DEPTH_HACK        = 1u << 10,
+	REHF_HAS_DECALS              = 1u << 11,
+	REHF_HAS_CALLBACK            = 1u << 12,
+	REHF_CULL_SHADOW             = 1u << 13,
+	REHF_SHADOW_LIGHT_SUPPRESS   = 1u << 14,
+	REHF_SHADOW_CACHEABLE_STATIC = 1u << 15
+};
+
+struct renderEntityCullHot_t
+{
+	idBounds      globalBounds;             // 24 B [0..23]
+	float         maxVisDist;               //  4 B [24..27]
+	float         minVisPixels;             //  4 B [28..31]
+	float         modelDepthHack;           //  4 B [32..35]
+	uint32        flags;                    //  4 B [36..39]
+	int16         suppressSurfaceInViewID;  //  2 B [40..41]
+	int16         allowSurfaceInViewID;     //  2 B [42..43]
+	int16         suppressShadowInViewID;   //  2 B [44..45]
+	uint16        numSurfaces;              //  2 B [46..47]
+	int           viewCount;                //  4 B [48..51]
+	int           cullCountView;            //  4 B [52..55]
+	viewEntity_t* viewEntity;               //  8 B [56..63]
+};
+#if defined( __LP64__ ) || defined( _WIN64 )
+compile_time_assert( sizeof( renderEntityCullHot_t ) == 64 );
+#endif
+
+struct portalAreaEntityPack_t
+{
+	uint32*           entries;
+	areaReference_t** refs;
+	int               num;
+	int               cap;
+	int               live;
+	uint32            packRevision;
+};
+
+ID_INLINE int16 HotPackViewID( int id )
+{
+	return ( id >= -32767 && id <= 32767 ) ? ( int16 )id : VIEWID_COLD_FALLBACK;
+}
+
+ID_INLINE bool HotShadowCacheEntityCacheable( const renderEntityCullHot_t& hot, bool distCullEnabled )
+{
+	if( ( hot.flags & REHF_SHADOW_CACHEABLE_STATIC ) == 0 )
+	{
+		return false;
+	}
+	if( distCullEnabled && ( hot.flags & REHF_CULL_SHADOW ) != 0 &&
+		( hot.flags & ( REHF_STATIC_WORLD_MODEL | REHF_WEAPON_DEPTH_HACK | REHF_MODEL_DEPTH_HACK ) ) == 0 )
+	{
+		return false;
+	}
+	return true;
+}
+
+ID_INLINE bool HotIsDirectlyVisible( const renderEntityCullHot_t& hot, int viewCount )
+{
+	return ( hot.viewCount == viewCount && hot.viewEntity != NULL && !hot.viewEntity->scissorRect.IsEmpty() );
+}
+// ---- END WP-AD2 ----
+
 typedef struct portalArea_s
 {
 	int				areaNum;
@@ -170,6 +248,7 @@ typedef struct portalArea_s
 	areaReference_t	entityRefs;		// head/tail of doubly linked list, may change
 	areaReference_t	lightRefs;		// head/tail of doubly linked list, may change
 	areaReference_t	envprobeRefs;	// head/tail of doubly linked list, may change
+	portalAreaEntityPack_t entityPack;	// WP-AD2: POD dense forward-iterating entity index array (zero-init safe)
 } portalArea_t;
 
 // ParseModel moves each world area model to a chunk origin, so the model's vertices and
@@ -358,6 +437,28 @@ public:
 	idList<areaChunk_t, TAG_RENDER>		areaChunks;		// by area number, cleared in FreeWorld only
 
 	idList<idRenderEntityLocal*, TAG_ENTITY>		entityDefs;
+	// ---- WP-AD2: 64 B manually 64-B-aligned cull hot rows & portal area entity pack helpers ----
+	void*					cullHotRaw;
+	renderEntityCullHot_t*	cullHot;
+	int						cullHotCap;
+	int						cullHotReloadGen;
+
+	void					EnsureCullHotCapacity( int count );
+	void					FreeCullHot();
+	void					SyncEntityCullHot( const idRenderEntityLocal* def );
+	void					SyncEntityCullHotDynamicModel( const idRenderEntityLocal* def );
+	void					SyncEntityCullHotDecalFlag( const idRenderEntityLocal* def );
+	void					ClearEntityCullHot( int index );
+	void					SyncAllLiveCullHot();
+	void					PackAppendEntityRef( portalArea_t* area, areaReference_t* ref, int entityIndex );
+	void					PackRemoveEntityRef( portalArea_t* area, areaReference_t* ref );
+	void					PackCompactArea( portalArea_t* area );
+	void					FreeAreaEntityPack( portalArea_t* area );
+	void					ResetAllAreaEntityPacksKeepBuffers();
+#if !defined( ID_RETAIL )
+	void					VerifyAreaEntityPack( const char* where ) const;
+#endif
+	// ---- END WP-AD2 ----
 	idList<idRenderLightLocal*, TAG_LIGHT>			lightDefs;
 	lightSetsWorld_t*		lightSets;		// TRACK J ( WP-J29 ): the map's light sets ( RenderWorld_lightsets.cpp ), NULL: none
 	idList<RenderEnvprobeLocal*, TAG_ENVPROBE>		envprobeDefs; // RB

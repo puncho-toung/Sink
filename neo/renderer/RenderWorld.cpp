@@ -249,6 +249,11 @@ idRenderWorldLocal::idRenderWorldLocal()
 	nextUniqueId = 1;			// X0 ( D44 ): 0 means "never assigned", so the ids start at 1
 	shadowCacheWorldSerial = 0;
 
+	cullHotRaw = NULL;
+	cullHot = NULL;
+	cullHotCap = 0;
+	cullHotReloadGen = -1;
+
 	interactionTable = NULL;
 	interactionIndex = NULL;
 	interactionIndexLights = NULL;
@@ -284,6 +289,7 @@ idRenderWorldLocal::~idRenderWorldLocal()
 {
 	// free all the entityDefs, lightDefs, portals, etc
 	FreeWorld();
+	FreeCullHot();
 
 	for( int i = 0; i < decals.Num(); i++ )
 	{
@@ -300,6 +306,522 @@ idRenderWorldLocal::~idRenderWorldLocal()
 	RB_ClearDebugLines( 0 );
 	RB_ClearDebugText( 0 );
 }
+
+/*
+=================================================================================
+
+WP-AD2: 64 B CULL HOT ROWS & FORWARD PORTAL AREA ENTITY PACK
+
+=================================================================================
+*/
+
+static uint32 R_BuildEntityCullHotFlags( const idRenderEntityLocal* def, uint16& outNumSurfaces )
+{
+	const renderEntity_t& parms = def->parms;
+	const idRenderModel* hModel = parms.hModel;
+
+	uint32 flags = REHF_LIVE;
+	uint16 numSurfs = 0;
+	bool isDynamicModel = false;
+	bool hasLods = false;
+
+	if( hModel != NULL )
+	{
+		flags |= REHF_HAS_HMODEL;
+		if( hModel->IsStaticWorldModel() )
+		{
+			flags |= REHF_STATIC_WORLD_MODEL;
+		}
+		isDynamicModel = ( hModel->IsDynamicModel() != DM_STATIC );
+		if( isDynamicModel )
+		{
+			flags |= REHF_DYNAMIC_MODEL;
+		}
+		hasLods = ( hModel->NumLods() > 0 );
+		if( hasLods )
+		{
+			flags |= REHF_HAS_LODS;
+		}
+		if( hModel->ModelHasShadowCastingSurfaces() )
+		{
+			flags |= REHF_HAS_SHADOW_SURFS;
+		}
+		if( hModel->ModelHasInteractingSurfaces() )
+		{
+			flags |= REHF_HAS_INTERACTING_SURFS;
+		}
+		const int n = hModel->NumSurfaces();
+		numSurfs = ( n <= 0 ) ? ( uint16 )0 : ( ( n > 0xFFFF ) ? ( uint16 )0xFFFF : ( uint16 )n );
+	}
+
+	if( parms.noShadow )
+	{
+		flags |= REHF_NO_SHADOW;
+	}
+	if( parms.noDynamicInteractions )
+	{
+		flags |= REHF_NO_DYN_INTERACTIONS;
+	}
+	if( parms.weaponDepthHack )
+	{
+		flags |= REHF_WEAPON_DEPTH_HACK;
+	}
+	if( parms.modelDepthHack != 0.0f )
+	{
+		flags |= REHF_MODEL_DEPTH_HACK;
+	}
+	if( def->decals != NULL )
+	{
+		flags |= REHF_HAS_DECALS;
+	}
+	if( parms.callback != NULL )
+	{
+		flags |= REHF_HAS_CALLBACK;
+	}
+	if( parms.cullShadow != 0 )
+	{
+		flags |= REHF_CULL_SHADOW;
+	}
+	if( parms.suppressShadowInLightID != 0 )
+	{
+		flags |= REHF_SHADOW_LIGHT_SUPPRESS;
+	}
+
+	// Mirror static shadow-cache eligibility from ShadowCache.cpp (R_ShadowCacheEntityCacheable);
+	// dynamic r_distanceCull + cullShadow is evaluated per-view in HotShadowCacheEntityCacheable.
+	if( hModel != NULL && !isDynamicModel && !hasLods &&
+		parms.callback == NULL && parms.joints == NULL && !parms.noShadow &&
+		( parms.entityFlags & ( RE_FLAG_NO_STATIC_SHADOW_CACHE | RE_FLAG_GPU_CLOTH | RE_FLAG_DEBRIS_PIECE ) ) == 0 &&
+		parms.suppressShadowInViewID == 0 && parms.suppressShadowInLightID == 0 )
+	{
+		flags |= REHF_SHADOW_CACHEABLE_STATIC;
+	}
+
+	outNumSurfaces = numSurfs;
+	return flags;
+}
+
+void idRenderWorldLocal::EnsureCullHotCapacity( int count )
+{
+	if( count <= cullHotCap )
+	{
+		return;
+	}
+
+	int newCap = ( cullHotCap > 0 ) ? cullHotCap : 256;
+	while( newCap < count )
+	{
+		newCap <<= 1;
+	}
+
+	const size_t allocBytes = ( size_t )newCap * sizeof( renderEntityCullHot_t ) + 64u;
+	void* newRaw = Mem_Alloc16( allocBytes, TAG_RENDER );
+	if( newRaw == NULL )
+	{
+		common->FatalError( "idRenderWorldLocal::EnsureCullHotCapacity: Mem_Alloc16 failed (%zu bytes)", allocBytes );
+	}
+	renderEntityCullHot_t* newHot = ( renderEntityCullHot_t* )( ( ( uintptr_t )newRaw + ( uintptr_t )63u ) & ~uintptr_t( 63u ) );
+
+	if( cullHot != NULL && cullHotCap > 0 )
+	{
+		memcpy( newHot, cullHot, ( size_t )cullHotCap * sizeof( renderEntityCullHot_t ) );
+	}
+	memset( newHot + cullHotCap, 0, ( size_t )( newCap - cullHotCap ) * sizeof( renderEntityCullHot_t ) );
+
+	if( cullHotRaw != NULL )
+	{
+		Mem_Free16( cullHotRaw );
+	}
+	cullHotRaw = newRaw;
+	cullHot = newHot;
+	cullHotCap = newCap;
+}
+
+void idRenderWorldLocal::FreeCullHot()
+{
+	if( cullHotRaw != NULL )
+	{
+		Mem_Free16( cullHotRaw );
+		cullHotRaw = NULL;
+	}
+	cullHot = NULL;
+	cullHotCap = 0;
+	cullHotReloadGen = -1;
+}
+
+void idRenderWorldLocal::SyncEntityCullHot( const idRenderEntityLocal* def )
+{
+	if( def == NULL || def->index < 0 )
+	{
+		return;
+	}
+	EnsureCullHotCapacity( def->index + 1 );
+
+	renderEntityCullHot_t& hot = cullHot[def->index];
+	const renderEntity_t& parms = def->parms;
+
+	uint16 numSurfs = 0;
+	const uint32 flags = R_BuildEntityCullHotFlags( def, numSurfs );
+
+	hot.globalBounds            = def->globalReferenceBounds;
+	hot.maxVisDist              = parms.maxVisDist;
+	hot.minVisPixels            = parms.minVisPixels;
+	hot.modelDepthHack          = parms.modelDepthHack;
+	hot.flags                   = flags;
+	hot.suppressSurfaceInViewID = HotPackViewID( parms.suppressSurfaceInViewID );
+	hot.allowSurfaceInViewID    = HotPackViewID( parms.allowSurfaceInViewID );
+	hot.suppressShadowInViewID  = HotPackViewID( parms.suppressShadowInViewID );
+	hot.numSurfaces             = numSurfs;
+	hot.viewCount               = def->viewCount;
+	hot.cullCountView           = def->cullCountView;
+	hot.viewEntity              = def->viewEntity;
+}
+
+void idRenderWorldLocal::SyncEntityCullHotDynamicModel( const idRenderEntityLocal* def )
+{
+	// Called from R_EntityDefDynamicModel (possibly inside parallel R_AddSingleModel jobs):
+	// NEVER reallocate cullHot and NEVER touch per-view viewCount / cullCountView / viewEntity or globalBounds.
+	if( def == NULL || cullHot == NULL || def->index < 0 || def->index >= cullHotCap )
+	{
+		return;
+	}
+
+	renderEntityCullHot_t& hot = cullHot[def->index];
+	const renderEntity_t& parms = def->parms;
+
+	uint16 numSurfs = 0;
+	const uint32 flags = R_BuildEntityCullHotFlags( def, numSurfs );
+
+	hot.maxVisDist              = parms.maxVisDist;
+	hot.minVisPixels            = parms.minVisPixels;
+	hot.modelDepthHack          = parms.modelDepthHack;
+	hot.flags                   = flags;
+	hot.suppressSurfaceInViewID = HotPackViewID( parms.suppressSurfaceInViewID );
+	hot.allowSurfaceInViewID    = HotPackViewID( parms.allowSurfaceInViewID );
+	hot.suppressShadowInViewID  = HotPackViewID( parms.suppressShadowInViewID );
+	hot.numSurfaces             = numSurfs;
+}
+
+void idRenderWorldLocal::SyncEntityCullHotDecalFlag( const idRenderEntityLocal* def )
+{
+	if( def == NULL || cullHot == NULL || def->index < 0 || def->index >= cullHotCap )
+	{
+		return;
+	}
+	if( def->decals != NULL )
+	{
+		cullHot[def->index].flags |= REHF_HAS_DECALS;
+	}
+	else
+	{
+		cullHot[def->index].flags &= ~REHF_HAS_DECALS;
+	}
+}
+
+void idRenderWorldLocal::ClearEntityCullHot( int index )
+{
+	if( cullHot == NULL || index < 0 || index >= cullHotCap )
+	{
+		return;
+	}
+	memset( &cullHot[index], 0, sizeof( renderEntityCullHot_t ) );
+}
+
+void idRenderWorldLocal::SyncAllLiveCullHot()
+{
+	if( entityDefs.Num() > 0 )
+	{
+		EnsureCullHotCapacity( entityDefs.Num() );
+	}
+	for( int i = 0; i < entityDefs.Num(); i++ )
+	{
+		const idRenderEntityLocal* def = entityDefs[i];
+		// Skip unlinked defs (def->entityRefs == NULL): FreeModel() via R_CheckForEntityDefsUsingModel unlinks them
+		// before deleting hModel, so dereferencing def->parms.hModel on unlinked defs would be a UAF.
+		if( def != NULL && def->entityRefs != NULL )
+		{
+			SyncEntityCullHot( def );
+		}
+		else if( cullHot != NULL && i < cullHotCap )
+		{
+			memset( &cullHot[i], 0, sizeof( renderEntityCullHot_t ) );
+		}
+	}
+	cullHotReloadGen = r_modelReloadGen.GetValue();
+}
+
+void idRenderWorldLocal::PackAppendEntityRef( portalArea_t* area, areaReference_t* ref, int entityIndex )
+{
+	assert( area != NULL && ref != NULL );
+	assert( entityIndex >= 0 && entityIndex < MAX_RENDER_ENTITY_DEFS );
+
+	portalAreaEntityPack_t& pack = area->entityPack;
+	if( pack.num >= pack.cap && pack.live < pack.num && pack.live * 2 <= pack.cap )
+	{
+		PackCompactArea( area );
+	}
+	if( pack.num >= pack.cap )
+	{
+		const int newCap = ( pack.cap > 0 ) ? ( pack.cap * 2 ) : 32;
+		uint32* newEntries = ( uint32* )Mem_Alloc( ( size_t )newCap * sizeof( uint32 ), TAG_RENDER );
+		areaReference_t** newRefs = ( areaReference_t** )Mem_Alloc( ( size_t )newCap * sizeof( areaReference_t* ), TAG_RENDER );
+		if( pack.num > 0 )
+		{
+			memcpy( newEntries, pack.entries, ( size_t )pack.num * sizeof( uint32 ) );
+			memcpy( newRefs, pack.refs, ( size_t )pack.num * sizeof( areaReference_t* ) );
+		}
+		if( pack.entries != NULL )
+		{
+			Mem_Free( pack.entries );
+		}
+		if( pack.refs != NULL )
+		{
+			Mem_Free( pack.refs );
+		}
+		pack.entries = newEntries;
+		pack.refs = newRefs;
+		pack.cap = newCap;
+	}
+
+	const int slot = pack.num++;
+	pack.entries[slot] = ( uint32 )entityIndex;
+	pack.refs[slot] = ref;
+	pack.live++;
+	pack.packRevision++;
+	ref->packSlot = slot;
+}
+
+void idRenderWorldLocal::PackRemoveEntityRef( portalArea_t* area, areaReference_t* ref )
+{
+	if( area == NULL || ref == NULL )
+	{
+		return;
+	}
+	const int slot = ref->packSlot;
+	if( slot < 0 )
+	{
+		return;
+	}
+
+	portalAreaEntityPack_t& pack = area->entityPack;
+	assert( slot < pack.num );
+	assert( pack.refs[slot] == ref );
+	assert( ( pack.entries[slot] & AREA_ENTITY_TOMBSTONE ) == 0 );
+
+	pack.entries[slot] |= AREA_ENTITY_TOMBSTONE;
+	pack.refs[slot] = NULL;
+	ref->packSlot = -1;
+	pack.live--;
+	pack.packRevision++;
+
+	if( pack.live * 2 < pack.num && pack.num >= 32 )
+	{
+		PackCompactArea( area );
+	}
+}
+
+void idRenderWorldLocal::PackCompactArea( portalArea_t* area )
+{
+	if( area == NULL )
+	{
+		return;
+	}
+	portalAreaEntityPack_t& pack = area->entityPack;
+	int w = 0;
+	for( int r = 0; r < pack.num; r++ )
+	{
+		const uint32 entry = pack.entries[r];
+		if( ( entry & AREA_ENTITY_TOMBSTONE ) != 0 )
+		{
+			continue;
+		}
+		areaReference_t* ref = pack.refs[r];
+		if( w != r )
+		{
+			pack.entries[w] = entry;
+			pack.refs[w] = ref;
+			if( ref != NULL )
+			{
+				ref->packSlot = w;
+			}
+		}
+		w++;
+	}
+	assert( w == pack.live );
+	pack.num = w;
+	pack.packRevision++;
+}
+
+void idRenderWorldLocal::FreeAreaEntityPack( portalArea_t* area )
+{
+	if( area == NULL )
+	{
+		return;
+	}
+	portalAreaEntityPack_t& pack = area->entityPack;
+	if( pack.entries != NULL )
+	{
+		Mem_Free( pack.entries );
+		pack.entries = NULL;
+	}
+	if( pack.refs != NULL )
+	{
+		Mem_Free( pack.refs );
+		pack.refs = NULL;
+	}
+	pack.num = 0;
+	pack.cap = 0;
+	pack.live = 0;
+	pack.packRevision = 0;
+}
+
+void idRenderWorldLocal::ResetAllAreaEntityPacksKeepBuffers()
+{
+	if( portalAreas == NULL )
+	{
+		return;
+	}
+	for( int i = 0; i < numPortalAreas; i++ )
+	{
+		portalAreaEntityPack_t& pack = portalAreas[i].entityPack;
+		pack.num = 0;
+		pack.live = 0;
+		pack.packRevision++;
+	}
+}
+
+#if !defined( ID_RETAIL )
+void idRenderWorldLocal::VerifyAreaEntityPack( const char* where ) const
+{
+	if( portalAreas == NULL || numPortalAreas <= 0 )
+	{
+		return;
+	}
+
+	const char* tag = ( where != NULL ) ? where : "?";
+	int mismatches = 0;
+	const int maxLogs = 8;
+
+	for( int a = 0; a < numPortalAreas; a++ )
+	{
+		const portalArea_t* area = &portalAreas[a];
+		const portalAreaEntityPack_t& pack = area->entityPack;
+		int p = 0;
+		int liveCount = 0;
+
+		for( const areaReference_t* ref = area->entityRefs.areaNext; ref != &area->entityRefs; ref = ref->areaNext )
+		{
+			while( p < pack.num && ( pack.entries[p] & AREA_ENTITY_TOMBSTONE ) != 0 )
+			{
+				if( pack.refs[p] != NULL )
+				{
+					mismatches++;
+					if( mismatches <= maxLogs )
+					{
+						common->Warning( "VerifyAreaEntityPack(%s): area %d slot %d tombstoned with non-NULL ref", tag, a, p );
+					}
+				}
+				p++;
+			}
+
+			if( p >= pack.num )
+			{
+				mismatches++;
+				if( mismatches <= maxLogs )
+				{
+					common->Warning( "VerifyAreaEntityPack(%s): area %d pack ended early at ref entity %d",
+						tag, a, ref->entity != NULL ? ref->entity->index : -1 );
+				}
+				break;
+			}
+
+			const int packedIndex = ( int )( pack.entries[p] & ~AREA_ENTITY_TOMBSTONE );
+			const idRenderEntityLocal* def = ref->entity;
+
+			if( def == NULL || packedIndex != def->index || pack.refs[p] != ref || ref->packSlot != p || ref->area != area )
+			{
+				mismatches++;
+				if( mismatches <= maxLogs )
+				{
+					common->Warning( "VerifyAreaEntityPack(%s): area %d slot %d order/ref mismatch (packed=%d def=%d packSlot=%d)",
+						tag, a, p, packedIndex, def != NULL ? def->index : -1, ref->packSlot );
+				}
+			}
+			else if( packedIndex < 0 || packedIndex >= entityDefs.Num() || entityDefs[packedIndex] != def )
+			{
+				mismatches++;
+				if( mismatches <= maxLogs )
+				{
+					common->Warning( "VerifyAreaEntityPack(%s): area %d slot %d entityDefs[%d] pointer mismatch", tag, a, p, packedIndex );
+				}
+			}
+			else if( cullHot == NULL || packedIndex >= cullHotCap )
+			{
+				mismatches++;
+				if( mismatches <= maxLogs )
+				{
+					common->Warning( "VerifyAreaEntityPack(%s): area %d slot %d index %d out of cullHotCap %d", tag, a, p, packedIndex, cullHotCap );
+				}
+			}
+			else
+			{
+				const renderEntityCullHot_t& hot = cullHot[packedIndex];
+				uint16 expectedSurfs = 0;
+				const uint32 expectedFlags = R_BuildEntityCullHotFlags( def, expectedSurfs );
+				if( ( hot.flags & REHF_LIVE ) == 0 ||
+					hot.flags != expectedFlags ||
+					hot.numSurfaces != expectedSurfs ||
+					hot.globalBounds != def->globalReferenceBounds ||
+					hot.maxVisDist != def->parms.maxVisDist ||
+					hot.minVisPixels != def->parms.minVisPixels ||
+					hot.modelDepthHack != def->parms.modelDepthHack ||
+					hot.suppressSurfaceInViewID != HotPackViewID( def->parms.suppressSurfaceInViewID ) ||
+					hot.allowSurfaceInViewID != HotPackViewID( def->parms.allowSurfaceInViewID ) ||
+					hot.suppressShadowInViewID != HotPackViewID( def->parms.suppressShadowInViewID ) )
+				{
+					mismatches++;
+					if( mismatches <= maxLogs )
+					{
+						common->Warning( "VerifyAreaEntityPack(%s): area %d entity %d cullHot parity mismatch (flags 0x%x vs 0x%x, surfs %u vs %u)",
+							tag, a, packedIndex, hot.flags, expectedFlags, ( unsigned )hot.numSurfaces, ( unsigned )expectedSurfs );
+					}
+				}
+			}
+
+			liveCount++;
+			p++;
+		}
+
+		while( p < pack.num )
+		{
+			if( ( pack.entries[p] & AREA_ENTITY_TOMBSTONE ) == 0 )
+			{
+				mismatches++;
+				if( mismatches <= maxLogs )
+				{
+					common->Warning( "VerifyAreaEntityPack(%s): area %d trailing live pack entry %d at slot %d",
+						tag, a, ( int )( pack.entries[p] & ~AREA_ENTITY_TOMBSTONE ), p );
+				}
+			}
+			p++;
+		}
+
+		if( liveCount != pack.live )
+		{
+			mismatches++;
+			if( mismatches <= maxLogs )
+			{
+				common->Warning( "VerifyAreaEntityPack(%s): area %d live count mismatch (walked=%d pack.live=%d)", tag, a, liveCount, pack.live );
+			}
+		}
+	}
+
+	if( mismatches > 0 )
+	{
+		common->Error( "r_areaEntityVerify: VerifyAreaEntityPack(%s) found %d mismatch(es) across %d areas", tag, mismatches, numPortalAreas );
+	}
+}
+#endif
 
 /*
 ===================
@@ -608,6 +1130,7 @@ void idRenderWorldLocal::UpdateEntityDef( qhandle_t entityHandle, const renderEn
 					// ---- END TRACK V ----
 					R_ClearEntityDefDynamicModel( def );
 					def->parms = *re;
+					SyncEntityCullHot( def );
 					return;
 				}
 			}
@@ -664,6 +1187,7 @@ void idRenderWorldLocal::UpdateEntityDef( qhandle_t entityHandle, const renderEn
 	// they only exist for editor use
 	if( def->parms.hModel != NULL && !def->parms.hModel->ModelHasDrawingSurfaces() )
 	{
+		SyncEntityCullHot( def );
 		return;
 	}
 
@@ -714,6 +1238,7 @@ void idRenderWorldLocal::FreeEntityDef( qhandle_t entityHandle )
 
 	delete def;
 	entityDefs[ entityHandle ] = NULL;
+	ClearEntityCullHot( entityHandle );
 }
 
 /*
@@ -1263,6 +1788,7 @@ void idRenderWorldLocal::ProjectDecalOntoWorld( const idFixedWinding& winding, c
 			if( def->decals == NULL )
 			{
 				def->decals = AllocDecal( def->index, startTime );
+				SyncEntityCullHotDecalFlag( def );
 			}
 			def->decals->AddDeferredDecal( localParms );
 		}
@@ -1318,6 +1844,7 @@ void idRenderWorldLocal::ProjectDecal( qhandle_t entityHandle, const idFixedWind
 	if( def->decals == NULL )
 	{
 		def->decals = AllocDecal( def->index, startTime );
+		SyncEntityCullHotDecalFlag( def );
 	}
 	def->decals->AddDeferredDecal( localParms );
 }
@@ -1385,6 +1912,7 @@ idRenderModelDecal* idRenderWorldLocal::AllocDecal( qhandle_t newEntityHandle, i
 		if( def != NULL && def->decals == decals[oldest].decals )
 		{
 			def->decals = NULL;
+			SyncEntityCullHotDecalFlag( def );
 		}
 	}
 
@@ -2343,6 +2871,8 @@ void idRenderWorldLocal::AddEntityRefToArea( idRenderEntityLocal* def, portalAre
 		return;
 	}
 
+	assert( def->index >= 0 && def->index < cullHotCap && ( cullHot[def->index].flags & REHF_LIVE ) != 0 );
+
 	for( ref = def->entityRefs; ref != NULL; ref = ref->ownerNext )
 	{
 		if( ref->area == area )
@@ -2356,6 +2886,7 @@ void idRenderWorldLocal::AddEntityRefToArea( idRenderEntityLocal* def, portalAre
 	tr.pc.c_entityReferences++;
 
 	ref->entity = def;
+	ref->packSlot = -1;
 
 	// link to entityDef
 	ref->ownerNext = def->entityRefs;
@@ -2367,6 +2898,8 @@ void idRenderWorldLocal::AddEntityRefToArea( idRenderEntityLocal* def, portalAre
 	ref->areaPrev = area->entityRefs.areaPrev;
 	ref->areaNext->areaPrev = ref;
 	ref->areaPrev->areaNext = ref;
+
+	PackAppendEntityRef( area, ref, def->index );
 }
 
 /*
@@ -2390,6 +2923,7 @@ void idRenderWorldLocal::AddLightRefToArea( idRenderLightLocal* light, portalAre
 	lref = areaReferenceAllocator.Alloc();
 	lref->light = light;
 	lref->area = area;
+	lref->packSlot = -1;
 	lref->ownerNext = light->references;
 	light->references = lref;
 	tr.pc.c_lightReferences++;
@@ -2418,6 +2952,7 @@ void idRenderWorldLocal::AddEnvprobeRefToArea( RenderEnvprobeLocal* probe, porta
 	lref = areaReferenceAllocator.Alloc();
 	lref->envprobe = probe;
 	lref->area = area;
+	lref->packSlot = -1;
 	lref->ownerNext = probe->references;
 	probe->references = lref;
 	tr.pc.c_lightReferences++;

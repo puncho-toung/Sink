@@ -264,6 +264,9 @@ idCVar r_jointNameScale( "r_jointNameScale", "0.02", CVAR_RENDERER | CVAR_FLOAT,
 idCVar r_jointNameOffset( "r_jointNameOffset", "0.5", CVAR_RENDERER | CVAR_FLOAT, "offset of joint names when r_showskel is set to 1" );
 idCVar r_skinProfile( "r_skinProfile", "0", CVAR_RENDERER | CVAR_INTEGER, "skinning telemetry: 0 = off, 1 = frontend/backend/RT counters and timers, 2 = also per-entity FNV-1a repeat-pose audit", 0, 2, idCmdSystem::ArgCompletion_Integer<0, 2> );
 idCVar r_frontendCensus( "r_frontendCensus", "0", CVAR_RENDERER | CVAR_BOOL, "WP-AD0: zero-alloc thread-safe frontend cull/light/model-job telemetry (logged once/sec)" );
+idCVar r_areaEntityPack( "r_areaEntityPack", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NOCHEAT, "WP-AD2: use 64 B cullHot rows, forward areaEntities[], contactedLights side table, and two-lane model batching" );
+idCVar r_areaEntityVerify( "r_areaEntityVerify", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NOCHEAT, "WP-AD2: verify packed area entity walks and contactedLights against stock lists (disabled in ID_RETAIL)" );
+idCVar r_modelJobBatchSize( "r_modelJobBatchSize", "16", CVAR_RENDERER | CVAR_INTEGER | CVAR_NOCHEAT, "WP-AD2: small static entity count per parallel R_AddModelBatch job (1 disables batching)", 1, 256 );
 
 idCVar r_debugLineDepthTest( "r_debugLineDepthTest", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "perform depth test on debug lines" );
 idCVar r_debugLineWidth( "r_debugLineWidth", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "width of debug lines" );

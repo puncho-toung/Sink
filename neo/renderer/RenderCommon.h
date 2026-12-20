@@ -155,7 +155,11 @@ struct areaReference_t
 	RenderEnvprobeLocal*	envprobe;				// only one of entity / light / envprobe will be non-NULL
 
 	struct portalArea_s*		area;				// so owners can find all the areas they are in
+	int						packSlot;			// WP-AD2: slot in area->entityPack (-1 if not an entity ref or unlinked)
 };
+#if defined( __LP64__ ) || defined( _WIN64 )
+compile_time_assert( sizeof( areaReference_t ) == 64 );
+#endif
 
 
 // idRenderLight should become the new public interface replacing the qhandle_t to light defs in the idRenderWorld interface
@@ -717,6 +721,10 @@ struct viewEntity_t
 
 	//puncho - model-job output only; pairs and total are derived at the serial merge.
 	int					shadowSideHist[6];
+
+	// WP-AD2: pre-collected contacted lights slice for this viewEntity (frame memory, viewLights order)
+	viewLight_t**		preContactedLights;
+	int					numPreContactedLights;
 };
 
 // RB: viewEnvprobes are allocated on the frame temporary stack memory
@@ -1054,6 +1062,27 @@ struct pprView_t
 };
 // ---- END WP-PPR0..2 ----
 
+// ---- WP-AD2: frame-allocated per-light contacted entity side table (keeps sizeof(viewLight_t) == 1264) ----
+inline constexpr int LIGHT_CONTACT_CHUNK_CAP = 61;	// 8 + 4 + 61*4 = 256 B (exact 2 x 128 B R_FrameAlloc units)
+
+struct lightContactChunk_t
+{
+	lightContactChunk_t*	next;
+	int						count;
+	int						entities[ LIGHT_CONTACT_CHUNK_CAP ];
+};
+#if defined( __LP64__ ) || defined( _WIN64 )
+compile_time_assert( sizeof( lightContactChunk_t ) == 256 );
+#endif
+
+struct lightContactList_t
+{
+	lightContactChunk_t*	head;
+	lightContactChunk_t*	tail;
+	int						total;
+};
+// ---- END WP-AD2 ----
+
 struct viewDef_t
 {
 	lightGatherArea_t* lightGatherAreas;
@@ -1266,6 +1295,14 @@ struct viewDef_t
 	shadowSkipSet_t				shadowSkipSet;		// D36: what the decide pass saw; the atlas pass takes the cascade count, the single-side setting and the face angle from it, and reads the two on/off cvars itself
 	bool						listsBuilt;			// set by R_BuildLightLists; the only thing F's backend tests
 	// ---- END X0 ----
+
+	// ---- WP-AD2: per-light contacted entity side table (frame memory) ----
+	lightContactList_t*			lightContactLists;
+	int*						lightContactDefToSlot;
+	int							lightContactDefToSlotCap;
+	int							numLightContactLists;
+	bool						hasPreContactedLights;
+	// ---- END WP-AD2 ----
 };
 
 /*
@@ -1979,6 +2016,10 @@ extern idCVar r_usePortals;					// 1 = use portals to perform area culling, othe
 extern idCVar r_useStateCaching;			// avoid redundant state changes in GL_*() calls
 extern idCVar r_useEntityCallbacks;			// if 0, issue the callback immediately at update time, rather than defering
 extern idCVar r_frontendCensus;				// WP-AD0: zero-alloc thread-safe frontend cull/light/model-job telemetry (logged once/sec)
+extern idCVar r_areaEntityPack;				// WP-AD2: use 64 B cullHot rows, forward areaEntities[], contactedLights side table, and two-lane model batching
+extern idCVar r_areaEntityVerify;			// WP-AD2: verify packed area entity walks and contactedLights against stock lists (disabled in ID_RETAIL)
+extern idCVar r_modelJobBatchSize;			// WP-AD2: small static entity count per parallel R_AddModelBatch job (1 disables batching)
+extern idSysInterlockedInteger r_modelReloadGen; // WP-AD2: atomically incremented on named reloadable PurgeModel()/SetLod()/MD5::LoadModel() to invalidate cached hModel flags in cullHot
 extern idCVar r_lightAllBackFaces;			// light all the back faces, even when they would be shadowed
 extern idCVar r_useLightDepthBounds;		// use depth bounds test on lights to reduce both shadow and interaction fill
 extern idCVar r_useShadowDepthBounds;		// use depth bounds test on individual shadows to reduce shadow fill

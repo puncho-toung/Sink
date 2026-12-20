@@ -107,6 +107,8 @@ void R_FreeEntityDefDerivedData( idRenderEntityLocal* def, bool keepDecals, bool
 	{
 		next = ref->ownerNext;
 
+		def->world->PackRemoveEntityRef( ref->area, ref );
+
 		// unlink from the area
 		ref->areaNext->areaPrev = ref->areaPrev;
 		ref->areaPrev->areaNext = ref->areaNext;
@@ -125,6 +127,10 @@ R_FreeEntityDefDecals
 void R_FreeEntityDefDecals( idRenderEntityLocal* def )
 {
 	def->decals = NULL;
+	if( def->world != NULL )
+	{
+		def->world->SyncEntityCullHotDecalFlag( def );
+	}
 }
 
 /*
@@ -137,6 +143,10 @@ void R_FreeEntityDefFadedDecals( idRenderEntityLocal* def, int time )
 	if( def->decals != NULL )
 	{
 		def->decals->RemoveFadedDecals( time );
+		if( def->decals == NULL && def->world != NULL )
+		{
+			def->world->SyncEntityCullHotDecalFlag( def );
+		}
 	}
 }
 
@@ -181,6 +191,8 @@ void R_CreateEntityRefs( idRenderEntityLocal* entity )
 	// some models, like empty particles, may not need to be added at all
 	if( entity->localReferenceBounds.IsCleared() )
 	{
+		entity->world->EnsureCullHotCapacity( entity->index + 1 );
+		entity->world->SyncEntityCullHot( entity );
 		return;
 	}
 
@@ -194,6 +206,10 @@ void R_CreateEntityRefs( idRenderEntityLocal* entity )
 
 	// derive entity data
 	R_DeriveEntityData( entity );
+
+	// WP-AD2: sync 64 B cullHot row after globalReferenceBounds is derived and before linking area refs
+	entity->world->EnsureCullHotCapacity( entity->index + 1 );
+	entity->world->SyncEntityCullHot( entity );
 
 	// bump the view count so we can tell if an
 	// area already has a reference
@@ -1381,6 +1397,9 @@ void R_ReCreateWorldReferences()
 			// area, instead of just pushing their bounds into the tree
 			if( i < rw->numPortalAreas )
 			{
+				// WP-AD2 (E1): ensure cullHot is live & synced before direct AddEntityRefToArea
+				rw->EnsureCullHotCapacity( def->index + 1 );
+				rw->SyncEntityCullHot( def );
 				rw->AddEntityRefToArea( def, &rw->portalAreas[i] );
 			}
 			else
