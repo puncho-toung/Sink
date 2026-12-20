@@ -162,6 +162,12 @@ extern idCVar	ai_avoidHorizon;
 extern idCVar	ai_avoidInflate;
 extern idCVar	ai_avoidWallCache;
 //puncho end
+// WP-AD6: General AI Navigation Toolkit (C3 exact-origin area memo & C1 tactical n-grams)
+extern idCVar	ai_cacheCurrentArea;
+extern idCVar	ai_cacheCurrentAreaVerify;
+extern idCVar	ai_tacticalNgram;
+extern idCVar	ai_tacticalNgramHalfLifeSec;
+extern idCVar	ai_tacticalNgramVerify;
 
 extern idCVar	g_dvTime;
 extern idCVar	g_dvAmplitude;

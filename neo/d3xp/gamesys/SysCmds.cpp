@@ -2146,6 +2146,479 @@ void AASVis_Command_f( const idCmdArgs& args );	//puncho - Phase 2C K5.3 ( ai/AA
 void AASObstacleProbe_Command_f( const idCmdArgs& args );	// WP-AD0 (R2-A12): ai/AAS_routing.cpp
 void AASFlatTest_Command_f( const idCmdArgs& args );		// WP-AD3: ai/AAS_routing.cpp
 void AASObstacleTest_Command_f( const idCmdArgs& args );	// WP-AD4: ai/AAS_routing.cpp
+void AASToolkitTest_Command_f( const idCmdArgs& args );		// WP-AD6: C1/C2/C3 toolkit gate tests
+#endif
+
+#if !defined( ID_RETAIL )
+/*
+==================
+AASToolkitTest_RunC1
+==================
+*/
+static bool AASToolkitTest_RunC1()
+{
+	int passed = 0;
+	int failed = 0;
+	auto Check = [&]( bool cond, const char* msg )
+	{
+		if( cond )
+		{
+			passed++;
+		}
+		else
+		{
+			failed++;
+			gameLocal.Printf( "  [FAIL] C1: %s\n", msg );
+		}
+	};
+
+	struct scopedNgramAlloc_t
+	{
+		idAITacticalNgram*	ptr;
+		explicit scopedNgramAlloc_t() : ptr( new( TAG_AI ) idAITacticalNgram() ) {}
+		explicit scopedNgramAlloc_t( const idAITacticalNgram& src ) : ptr( new( TAG_AI ) idAITacticalNgram( src ) ) {}
+		~scopedNgramAlloc_t() { delete ptr; }
+	};
+	scopedNgramAlloc_t ngramScope;
+	scopedNgramAlloc_t savedGlobalScope( gameLocal.tacticalNgram );
+	idAITacticalNgram* ngram = ngramScope.ptr;
+	idAITacticalNgram* savedGlobal = savedGlobalScope.ptr;
+
+	// 1. C1->C2->C3->C1 (3x) loop detection and prediction confidence P > 0.7
+	const int entLoop = 101;
+	const int spawnLoop = 1;
+	int tic = 100;
+	const uint32 seq[10] = { 1u, 2u, 3u, 1u, 2u, 3u, 1u, 2u, 3u, 1u };
+	for( int i = 0; i < 10; i++ )
+	{
+		ngram->RecordRegionObservation( entLoop, spawnLoop, seq[i], 7, tic );
+		tic += 60;
+	}
+	const int lastTic = tic - 60;
+
+	aiNgramLoopInfo_t loopInfo;
+	const bool loopOk = ngram->DetectLoop( entLoop, loopInfo );
+	Check( loopOk && loopInfo.detected && loopInfo.cycleLen == 3 && loopInfo.repeats >= 3,
+		"C1->C2->C3->C1 (3x) DetectLoop cycleLen == 3 & repeats >= 3" );
+
+	aiNgramPrediction_t preds[16];
+	const int numPreds = ngram->PredictNextClusters( entLoop, preds, 16, lastTic );
+	Check( numPreds > 0 && preds[0].regionId == 2u && preds[0].probQ16 > 45875u,
+		"PredictNextClusters after cycle predicts next region with P > 0.7 (probQ16 > 45875)" );
+
+	// 2. Open-terrain virtual 2048u cell clamp & loop fallback
+	const uint32 cNeg = idAITacticalNgram::VirtualCellId( idVec3( -1e9f, -1e9f, 0.0f ) );
+	const uint32 cPos = idAITacticalNgram::VirtualCellId( idVec3( 1e9f, 1e9f, 0.0f ) );
+	const uint32 cMid = idAITacticalNgram::VirtualCellId( idVec3( -5000.0f, 3000.0f, 0.0f ) );
+	Check( cNeg >= 1u && cNeg <= idAITacticalNgram::REGION_MASK, "VirtualCellId negative extreme clamped to 20-bit [1..0xFFFFF]" );
+	Check( cPos >= 1u && cPos <= idAITacticalNgram::REGION_MASK, "VirtualCellId positive extreme clamped to 20-bit [1..0xFFFFF]" );
+	Check( cMid >= 1u && cMid <= idAITacticalNgram::REGION_MASK, "VirtualCellId normal negative coord clamped to 20-bit" );
+
+	const idVec3 cellWaypoints[4] =
+	{
+		idVec3( 512.0f, 512.0f, 0.0f ),
+		idVec3( 4608.0f, 512.0f, 0.0f ),
+		idVec3( 4608.0f, 4608.0f, 0.0f ),
+		idVec3( 512.0f, 4608.0f, 0.0f )
+	};
+	const int entOpen = 102;
+	int openTic = 100;
+	for( int rep = 0; rep < 3; rep++ )
+	{
+		for( int k = 0; k < 4; k++ )
+		{
+			ngram->RecordObservation( entOpen, 1, NULL, cellWaypoints[k], openTic );
+			openTic += 60;
+		}
+	}
+	ngram->RecordObservation( entOpen, 1, NULL, cellWaypoints[0], openTic );
+	aiNgramLoopInfo_t openLoop;
+	const bool openLoopOk = ngram->DetectLoop( entOpen, openLoop );
+	Check( openLoopOk && openLoop.detected && openLoop.cycleLen == 4 && openLoop.repeats >= 2,
+		"Open-terrain 2048u virtual cell loop detects cycleLen == 4" );
+	aiNgramPrediction_t openPreds[8];
+	const int numOpenPreds = ngram->PredictNextClusters( entOpen, openPreds, 8, openTic );
+	Check( numOpenPreds > 0 && openPreds[0].probQ16 > 45875u,
+		"Open-terrain virtual cell PredictNextClusters P > 0.7" );
+
+	// 3. Half-life decay (incl. Fable M1 sub-step carry convergence), M2 hysteresis, PredictTrajectory, AssignInterceptPortals, PredictExitFromSound, VerifyIntegrity, Clear()
+	const uint32 hl = idAITacticalNgram::HalfLifeTics();
+	Check( idAITacticalNgram::DecayWeightQ16( 65536u * 4u, hl, hl ) == 65536u * 2u,
+		"DecayWeightQ16 halves cleanly over halfLifeTics" );
+	Check( idAITacticalNgram::DecayWeightQ16( 65536u * 4u, hl * 2u, hl ) == 65536u,
+		"DecayWeightQ16 quarters cleanly over 2*halfLifeTics" );
+	Check( idAITacticalNgram::DecayWeightQ16( 65536u * 4u, hl * 32u, hl ) == 0u,
+		"DecayWeightQ16 saturates to 0 at >= 32 half-lives" );
+
+	{
+		scopedNgramAlloc_t decayTestScope;
+		idAITacticalNgram* dtNgram = decayTestScope.ptr;
+		const uint32 dtSub = Max( 1u, hl / 128u );
+		uint32 dtTic = 100u;
+		dtNgram->RecordRegionObservation( 104, 1, 10u, 0, ( int )dtTic );
+		for( int rep = 0; rep < 1000; rep++ )
+		{
+			dtTic += dtSub;
+			dtNgram->RecordRegionObservation( 104, 1, ( ( rep & 1 ) == 0 ) ? 11u : 10u, 0, ( int )dtTic );
+		}
+		const uint32 convW = dtNgram->DebugGetEntryWeightQ16( idAITacticalNgram::MakeKey( 1u, 0u, 0u, 11u ) );
+		// 500 transitions to region 11 spaced 2*dtSub = hl/64 apart -> steady-state sum ~ 93; verify bounded well below saturation.
+		const double convUnits = ( double )convW / 65536.0;
+		Check( convUnits > 75.0 && convUnits < 115.0,
+			"UpsertEntry sub-step carry decay converges near ~93 instead of growing unbound" );
+
+		// Second M1 exact test: visit region 12 at every dt = hl/128 step by stepping through a throwaway region at the same tic.
+		scopedNgramAlloc_t dtDirectScope;
+		idAITacticalNgram* dtDirect = dtDirectScope.ptr;
+		uint32 tDir = 100u;
+		dtDirect->RecordRegionObservation( 104, 1, 999u, 0, ( int )tDir );
+		for( int rep = 0; rep < 1000; rep++ )
+		{
+			tDir += dtSub;
+			dtDirect->RecordRegionObservation( 104, 1, 1000u + ( uint32 )rep, 0, ( int )tDir );
+			dtDirect->RecordRegionObservation( 104, 1, 12u, 0, ( int )tDir );
+		}
+		const uint32 conv12W = dtDirect->DebugGetEntryWeightQ16( idAITacticalNgram::MakeKey( 1u, 0u, 0u, 12u ) );
+		const double conv12Units = ( double )conv12W / 65536.0;
+		Check( conv12Units > 170.0 && conv12Units < 200.0,
+			"UpsertEntry sub-step carry at dt=hl/128 converges near ~185" );
+	}
+
+	{
+		scopedNgramAlloc_t hystScope;
+		idAITacticalNgram* hNgram = hystScope.ptr;
+		const uint32 startCell = idAITacticalNgram::VirtualCellId( idVec3( 2040.0f, 512.0f, 0.0f ) );
+		int hTic = 100;
+		for( int rep = 0; rep < 12; rep++ )
+		{
+			hNgram->RecordObservation( 105, 1, NULL, idVec3( ( ( rep & 1 ) == 0 ) ? 2040.0f : 2056.0f, 512.0f, 0.0f ), hTic );
+			hTic += 10;
+		}
+		aiNgramLoopInfo_t hLoop;
+		Check( hNgram->GetTargetCurrentRegion( 105 ) == startCell && !hNgram->DetectLoop( 105, hLoop ),
+			"Open-terrain 64u hysteresis prevents ABAB cell chatter across 2048u edge" );
+	}
+
+	aiNgramPrediction_t traj[3];
+	const int trajSteps = ngram->PredictTrajectory( entLoop, 3, traj, lastTic );
+	Check( trajSteps == 3 && traj[0].regionId == 2u && traj[1].regionId == 3u && traj[2].regionId == 1u,
+		"PredictTrajectory rolls out 2->3->1 cycle" );
+
+	aiNgramIntercept_t intercepts[4];
+	const int numIcOpen = ngram->AssignInterceptPortals( entOpen, NULL, vec3_zero, intercepts, 4, openTic );
+	Check( numIcOpen > 0 && intercepts[0].clusterId == openPreds[0].regionId,
+		"AssignInterceptPortals returns virtual cell intercept when aas == NULL" );
+
+	aiNgramPrediction_t soundPreds[4];
+	const int numSound = ngram->PredictExitFromSound( NULL, cellWaypoints[0], entOpen, soundPreds, 4, openTic );
+	Check( numSound > 0 && soundPreds[0].regionId == openPreds[0].regionId,
+		"PredictExitFromSound matches predicted exit region" );
+
+	ngram->VerifyIntegrity();
+	passed++;
+
+	// Quickload Clear() reset test on gameLocal.tacticalNgram
+	gameLocal.tacticalNgram.RecordRegionObservation( entLoop, 1, 1u, 0, 10 );
+	gameLocal.tacticalNgram.RecordRegionObservation( entLoop, 1, 2u, 0, 70 );
+	gameLocal.tacticalNgram.Clear();
+	aiNgramLoopInfo_t clearedLoop;
+	Check( gameLocal.tacticalNgram.GetUpdateRev() == 0u &&
+		   gameLocal.tacticalNgram.GetPrimaryTargetEntityNum() == -1 &&
+		   !gameLocal.tacticalNgram.DetectLoop( entLoop, clearedLoop ) &&
+		   gameLocal.tacticalNgram.PredictNextClusters( entLoop, preds, 8, 70 ) == 0,
+		"Clear() wipes updateRev, targets, and n-gram table" );
+
+	// 4. RouteToGoalAreaId bit-identical parity with ai_tacticalNgram 0 vs 1 on gameLocal.GetAAS(0)
+	idAAS* aas0 = gameLocal.GetAAS( 0 );
+	if( aas0 != NULL )
+	{
+		int areas[16];
+		int numSampleAreas = 0;
+		auto AddSampleArea = [&]( int a )
+		{
+			if( a <= 0 || numSampleAreas >= 16 )
+			{
+				return;
+			}
+			for( int i = 0; i < numSampleAreas; i++ )
+			{
+				if( areas[i] == a )
+				{
+					return;
+				}
+			}
+			areas[numSampleAreas++] = a;
+		};
+
+		const int numPortals = aas0->GetNumPortals();
+		for( int p = 1; p < numPortals && numSampleAreas < 8; p++ )
+		{
+			AddSampleArea( aas0->GetPortalAreaNum( p ) );
+		}
+		for( idEntity* ent = gameLocal.spawnedEntities.Next(); ent != NULL && numSampleAreas < 16; ent = ent->spawnNode.Next() )
+		{
+			AddSampleArea( aas0->PointAreaNum( ent->GetPhysics()->GetOrigin() ) );
+		}
+
+		auto ComputeRouteDigest = [&]() -> uint64
+		{
+			uint64 digest = 14695981039346656037ULL;
+			for( int i = 0; i < numSampleAreas; i++ )
+			{
+				for( int j = 0; j < numSampleAreas; j++ )
+				{
+					int travelTime = 0;
+					uint32 reachId = 0;
+					const bool ok = aas0->RouteToGoalAreaId( areas[i], aas0->AreaCenter( areas[i] ), areas[j], TFL_WALK | TFL_AIR, travelTime, reachId );
+					digest ^= ( uint64 )( ok ? 1u : 0u );
+					digest *= 1099511628211ULL;
+					digest ^= ( uint64 )( uint32 )travelTime;
+					digest *= 1099511628211ULL;
+					digest ^= ( uint64 )reachId;
+					digest *= 1099511628211ULL;
+				}
+			}
+			return digest;
+		};
+
+		const bool savedFlag = ai_tacticalNgram.GetBool();
+		ai_tacticalNgram.SetBool( false );
+		const uint64 digestOff = ComputeRouteDigest();
+
+		ai_tacticalNgram.SetBool( true );
+		gameLocal.tacticalNgram.Tick( gameLocal.framenum );
+		const uint64 digestOn = ComputeRouteDigest();
+
+		ai_tacticalNgram.SetBool( savedFlag );
+		Check( digestOff == digestOn, "RouteToGoalAreaId digest bit-identical with ai_tacticalNgram 0 vs 1" );
+
+		if( aas0->GetNumPortals() > 1 && aas0->GetNumClusters() > 2 )
+		{
+			int c0 = 0, c1 = 0;
+			aas0->GetPortalClusters( 1, c0, c1 );
+			if( c0 > 0 && c1 > 0 && aas0->GetPortalAreaNum( 1 ) > 0 )
+			{
+				const int entPortal = 103;
+				int ptic = 10;
+				for( int rep = 0; rep < 2; rep++ )
+				{
+					ngram->RecordRegionObservation( entPortal, 1, ( uint32 )c0, 1, ptic );
+					ptic += 60;
+					ngram->RecordRegionObservation( entPortal, 1, ( uint32 )c1, 1, ptic );
+					ptic += 60;
+				}
+				ngram->RecordRegionObservation( entPortal, 1, ( uint32 )c0, 1, ptic );
+				aiNgramIntercept_t portalIc[4];
+				const int numPortalIc = ngram->AssignInterceptPortals( entPortal, aas0, vec3_zero, portalIc, 4, ptic );
+				Check( numPortalIc > 0 && portalIc[0].portalNum == 1 && portalIc[0].clusterId == ( uint32 )c1,
+					"AssignInterceptPortals maps cluster prediction to live AAS portal 1" );
+			}
+		}
+	}
+
+	gameLocal.tacticalNgram = *savedGlobal;
+
+	gameLocal.Printf( "aasToolkitTest [c1]: %d passed, %d failed\n", passed, failed );
+	return ( failed == 0 );
+}
+
+/*
+==================
+AASToolkitTest_RunC3
+==================
+*/
+bool AASToolkitTest_RunC3()
+{
+	int passed = 0;
+	int failed = 0;
+	auto Check = [&]( bool cond, const char* msg )
+	{
+		if( cond )
+		{
+			passed++;
+		}
+		else
+		{
+			failed++;
+			gameLocal.Printf( "  [FAIL] C3: %s\n", msg );
+		}
+	};
+
+	idAAS* aas = gameLocal.GetAAS( aas_test.GetInteger() );
+	if( aas == NULL )
+	{
+		aas = gameLocal.GetAAS( 0 );
+	}
+	if( aas == NULL || aas->GetSettings() == NULL )
+	{
+		gameLocal.Printf( "aasToolkitTest [c3]: skipped (no AAS loaded)\n" );
+		return true;
+	}
+
+	const bool savedCache = ai_cacheCurrentArea.GetBool();
+	const bool savedVerify = ai_cacheCurrentAreaVerify.GetBool();
+	const int savedFramenum = gameLocal.framenum;
+
+	ai_cacheCurrentArea.SetBool( true );
+	ai_cacheCurrentAreaVerify.SetBool( true );
+	gameLocal.ClearActorAreaMemo();
+	Check( gameLocal.areaMemoHits == 0 && gameLocal.areaMemoMisses == 0 && gameLocal.areaMemoVerifyMismatches == 0,
+		"ClearActorAreaMemo resets hit/miss/mismatch counters" );
+
+	idVec3 origin = vec3_zero;
+	int testEntNum = 0;
+	const idPlayer* player = gameLocal.GetLocalPlayer();
+	if( player != NULL )
+	{
+		origin = player->GetPhysics()->GetOrigin();
+		testEntNum = player->entityNumber;
+	}
+	else if( aas->GetNumPortals() > 1 && aas->GetPortalAreaNum( 1 ) > 0 )
+	{
+		origin = aas->AreaCenter( aas->GetPortalAreaNum( 1 ) );
+	}
+
+	// 1. boundsScale 1.0f vs 2.0f isolation + hit reuse
+	const int a1a = gameLocal.LookupActorAreaMemo( testEntNum, aas, origin, AREA_REACHABLE_WALK, 1.0f );
+	const uint64 misses1 = gameLocal.areaMemoMisses;
+	const int a1b = gameLocal.LookupActorAreaMemo( testEntNum, aas, origin, AREA_REACHABLE_WALK, 1.0f );
+	Check( a1a == a1b && gameLocal.areaMemoHits == 1 && gameLocal.areaMemoMisses == misses1,
+		"Shared memo hits on repeat scale 1.0f walk query" );
+
+	const int a2a = gameLocal.LookupActorAreaMemo( testEntNum, aas, origin, AREA_REACHABLE_WALK, 2.0f );
+	const int a2b = gameLocal.LookupActorAreaMemo( testEntNum, aas, origin, AREA_REACHABLE_WALK, 2.0f );
+	Check( a2a == a2b && gameLocal.areaMemoMisses == misses1 + 1 && gameLocal.areaMemoHits == 2,
+		"Shared memo isolates scale 2.0f from scale 1.0f without thrashing" );
+
+	// 2. walk vs walk|fly flags isolation
+	const int af1 = gameLocal.LookupActorAreaMemo( testEntNum, aas, origin, AREA_REACHABLE_WALK | AREA_REACHABLE_FLY, 1.0f );
+	const int af2 = gameLocal.LookupActorAreaMemo( testEntNum, aas, origin, AREA_REACHABLE_WALK | AREA_REACHABLE_FLY, 1.0f );
+	Check( af1 == af2 && gameLocal.areaMemoMisses == misses1 + 2 && gameLocal.areaMemoHits == 3,
+		"Shared memo isolates walk vs walk|fly areaFlags" );
+
+	// 3. areaNum == 0 cross-tic reuse
+	const idVec3 oobPos( 999999.0f, 999999.0f, 999999.0f );
+	const int z1 = gameLocal.LookupActorAreaMemo( testEntNum, aas, oobPos, AREA_REACHABLE_WALK, 1.0f );
+	const uint64 missesBeforeTic = gameLocal.areaMemoMisses;
+	gameLocal.framenum++;
+	const int z2 = gameLocal.LookupActorAreaMemo( testEntNum, aas, oobPos, AREA_REACHABLE_WALK, 1.0f );
+	gameLocal.framenum = savedFramenum;
+	Check( z1 == 0 && z2 == 0 && gameLocal.areaMemoMisses == missesBeforeTic && gameLocal.areaMemoHits == 4,
+		"Shared memo reuses areaNum == 0 across framenum under unchanged aasRev" );
+
+	// 4. Bitwise origin delta detection
+	idVec3 perturbed = origin;
+	perturbed.x += 0.01f;
+	const uint64 missesBeforePerturb = gameLocal.areaMemoMisses;
+	gameLocal.LookupActorAreaMemo( testEntNum, aas, perturbed, AREA_REACHABLE_WALK, 1.0f );
+	Check( gameLocal.areaMemoMisses == missesBeforePerturb + 1,
+		"Bitwise origin delta misses instead of returning stale area" );
+
+	// 5. idAI 2-slot self-protection (slot 0 vs slot 1) & PointReachableAreaNumForEntity if an AI exists
+	idAI* testAI = NULL;
+	for( idEntity* ent = gameLocal.spawnedEntities.Next(); ent != NULL; ent = ent->spawnNode.Next() )
+	{
+		if( ent->IsType( idAI::Type ) )
+		{
+			idAI* cand = static_cast<idAI*>( ent );
+			if( cand->aas != NULL )
+			{
+				testAI = cand;
+				break;
+			}
+		}
+	}
+	if( testAI != NULL )
+	{
+		memset( static_cast<void*>( testAI->areaMemo ), 0, sizeof( testAI->areaMemo ) );
+		const idVec3 selfOrg = testAI->physicsObj.GetOrigin();
+		const int s0a = testAI->PointReachableAreaNum( selfOrg, 2.0f );
+		const uint64 hitsAfterSelfMiss = gameLocal.areaMemoHits;
+		const idVec3 otherPos = selfOrg + idVec3( 16.0f, 0.0f, 0.0f );
+		testAI->PointReachableAreaNum( otherPos, 1.0f );
+		const int s0b = testAI->PointReachableAreaNum( selfOrg, 2.0f );
+		Check( s0a == s0b && gameLocal.areaMemoHits == hitsAfterSelfMiss + 1,
+			"idAI slot 0 self-origin survives arbitrary slot 1 lookup without eviction" );
+
+		const idEntity* targetEnt = ( player != NULL ) ? static_cast<const idEntity*>( player ) : static_cast<const idEntity*>( testAI );
+		const idVec3 targetOrg = targetEnt->GetPhysics()->GetOrigin();
+		const uint64 hitsBeforeForEnt = gameLocal.areaMemoHits;
+		const int fe1 = testAI->PointReachableAreaNumForEntity( targetEnt, targetOrg, 2.0f );
+		const int fe2 = testAI->PointReachableAreaNumForEntity( targetEnt, targetOrg, 2.0f );
+		Check( fe1 == fe2 && gameLocal.areaMemoHits >= hitsBeforeForEnt + 1,
+			"idAI::PointReachableAreaNumForEntity routes cleanly through shared actor memo" );
+		memset( static_cast<void*>( testAI->areaMemo ), 0, sizeof( testAI->areaMemo ) );
+	}
+
+	Check( gameLocal.areaMemoVerifyMismatches == 0, "Zero ai_cacheCurrentAreaVerify mismatches" );
+
+	gameLocal.ClearActorAreaMemo();
+	Check( gameLocal.areaMemoHits == 0 && gameLocal.areaMemoMisses == 0 && gameLocal.areaMemoVerifyMismatches == 0,
+		"ClearActorAreaMemo resets all counters at teardown" );
+
+	ai_cacheCurrentArea.SetBool( savedCache );
+	ai_cacheCurrentAreaVerify.SetBool( savedVerify );
+	gameLocal.framenum = savedFramenum;
+
+	gameLocal.Printf( "aasToolkitTest [c3]: %d passed, %d failed\n", passed, failed );
+	return ( failed == 0 );
+}
+
+/*
+==================
+AASToolkitTest_Command_f
+==================
+*/
+void AASToolkitTest_Command_f( const idCmdArgs& args )
+{
+	if( !gameLocal.CheatsOk( false ) )
+	{
+		return;
+	}
+
+	const char* sub = ( args.Argc() >= 2 ) ? args.Argv( 1 ) : "all";
+	const bool runAll = ( idStr::Icmp( sub, "all" ) == 0 );
+	const bool runC1 = runAll || ( idStr::Icmp( sub, "c1" ) == 0 );
+	const bool runC2 = runAll || ( idStr::Icmp( sub, "c2" ) == 0 );
+	const bool runC3 = runAll || ( idStr::Icmp( sub, "c3" ) == 0 );
+
+	if( !runC1 && !runC2 && !runC3 )
+	{
+		gameLocal.Printf( "usage: aasToolkitTest [all|c1|c2|c3]\n" );
+		return;
+	}
+
+	bool ok = true;
+	if( runC1 )
+	{
+		ok &= AASToolkitTest_RunC1();
+	}
+	if( runC2 )
+	{
+		int testedAas = 0;
+		for( int i = 0; i < gameLocal.NumAAS(); i++ )
+		{
+			idAAS* aas = gameLocal.GetAAS( i );
+			if( aas == NULL )
+			{
+				continue;
+			}
+			testedAas++;
+			ok &= AAS_RunC2GateTest( aas, args );
+		}
+		if( testedAas == 0 )
+		{
+			gameLocal.Printf( "aasToolkitTest [c2]: no AAS loaded\n" );
+			ok = false;
+		}
+	}
+	if( runC3 )
+	{
+		ok &= AASToolkitTest_RunC3();
+	}
+
+	gameLocal.Printf( "aasToolkitTest (%s): %s\n", sub, ok ? "PASS" : "FAIL" );
+}
 #endif
 
 /*
@@ -2295,6 +2768,7 @@ void idGameLocal::InitConsoleCommands()
 	cmdSystem->AddCommand( "aasObstacleProbe",		AASObstacleProbe_Command_f,	CMD_FL_GAME | CMD_FL_CHEAT,	"aasObstacleProbe [area] [boxHalf]: read-only R2-A12 probe measuring SetObstacleState line tests and giant-cluster reflood time" );
 	cmdSystem->AddCommand( "aasFlatTest",			AASFlatTest_Command_f,		CMD_FL_GAME | CMD_FL_CHEAT,	"WP-AD3: automated Gate AAS-A flat vs legacy parity and immutability verifier for aas_test" );
 	cmdSystem->AddCommand( "aasObstacleTest",		AASObstacleTest_Command_f,	CMD_FL_GAME | CMD_FL_CHEAT,	"WP-AD4: run automated Gate A1/A2/A3/A4 dynamic obstacle & router tests" );
+	cmdSystem->AddCommand( "aasToolkitTest",		AASToolkitTest_Command_f,	CMD_FL_GAME | CMD_FL_CHEAT,	"WP-AD6: run automated C1/C2/C3 navigation toolkit gate tests [all|c1|c2|c3]" );
 #endif
 	cmdSystem->AddCommand( "testDamage",			Cmd_TestDamage_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"tests a damage def", idCmdSystem::ArgCompletion_Decl<DECL_ENTITYDEF> );
 	cmdSystem->AddCommand( "weaponSplat",			Cmd_WeaponSplat_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"projects a blood splat on the player weapon" );

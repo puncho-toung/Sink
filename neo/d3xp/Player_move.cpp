@@ -1442,8 +1442,6 @@ void idPlayer::InitAASLocation()
 {
 	int		i;
 	int		num;
-	idVec3	size;
-	idBounds bounds;
 	idAAS*	aas;
 	idVec3	origin;
 
@@ -1459,12 +1457,7 @@ void idPlayer::InitAASLocation()
 		aas = gameLocal.GetAAS( i );
 		if( aas != NULL && aas->GetSettings() )
 		{
-			size = aas->GetSettings()->boundingBoxes[0][1];
-			bounds[0] = -size;
-			size.z = 32.0f;
-			bounds[1] = size;
-
-			aasLocation[ i ].areaNum = aas->PointReachableAreaNum( origin, bounds, AREA_REACHABLE_WALK );
+			aasLocation[ i ].areaNum = gameLocal.LookupActorAreaMemo( entityNumber, aas, origin, AREA_REACHABLE_WALK, 1.0f );
 		}
 	}
 }
@@ -1478,8 +1471,6 @@ void idPlayer::SetAASLocation()
 {
 	int		i;
 	int		areaNum;
-	idVec3	size;
-	idBounds bounds;
 	idAAS*	aas;
 	idVec3	origin;
 
@@ -1496,12 +1487,7 @@ void idPlayer::SetAASLocation()
 			continue;
 		}
 
-		size = aas->GetSettings()->boundingBoxes[0][1];
-		bounds[0] = -size;
-		size.z = 32.0f;
-		bounds[1] = size;
-
-		areaNum = aas->PointReachableAreaNum( origin, bounds, AREA_REACHABLE_WALK );
+		areaNum = gameLocal.LookupActorAreaMemo( entityNumber, aas, origin, AREA_REACHABLE_WALK, 1.0f );
 		if( areaNum )
 		{
 			aasLocation[ i ].pos = origin;

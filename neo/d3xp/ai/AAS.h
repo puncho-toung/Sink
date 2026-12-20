@@ -104,6 +104,10 @@ extern idCVar aas_obstacleFix;
 bool AAS_ObstacleFixActive();
 void AAS_LatchObstacleFix();
 
+// WP-AD6: Latched per map load (LoadMap) so disabled C2 skips load-time graph build
+bool AAS_UnreachableRejectActive();
+void AAS_LatchUnreachableReject();
+
 enum aasOwnerChannel_t
 {
 	AAS_OWNER_LEGACY = 0,
@@ -218,6 +222,13 @@ public:
 	virtual void				RemoveObstacleAtSlot( uint16 slot, uint16 gen ) = 0;
 	virtual uint32				GetAreaStateRev() const = 0;
 	virtual uint32				GetPortalGraphRev() const = 0;
+	virtual int					GetNumClusters() const = 0;
+	virtual int					GetAreaCluster( int areaNum ) const = 0;
+	virtual int					GetNumPortals() const = 0;
+	virtual int					GetPortalAreaNum( int portalNum ) const = 0;
+	virtual void				GetPortalClusters( int portalNum, int& cluster0, int& cluster1 ) const = 0;
+	virtual int					GetClusterNumPortals( int clusterNum ) const = 0;
+	virtual int					GetClusterPortalNum( int clusterNum, int portalIndex ) const = 0;
 	// Returns the travel time towards the goal area in 100th of a second.
 	virtual int					TravelTimeToGoalArea( int areaNum, const idVec3& origin, int goalAreaNum, int travelFlags ) const = 0;
 	// Get the travel time and first reachability ID to be used towards the goal, returns true if there is a path.
@@ -239,5 +250,10 @@ public:
 	// Find the nearest goal which satisfies the callback.
 	virtual bool				FindNearestGoal( aasGoal_t& goal, int areaNum, const idVec3 origin, const idVec3& target, int travelFlags, aasObstacle_t* obstacles, int numObstacles, idAASCallback& callback ) const = 0;
 };
+
+#if !defined( ID_RETAIL )
+class idCmdArgs;
+bool AAS_RunC2GateTest( idAAS* aas, const idCmdArgs& args );
+#endif
 
 #endif /* !__AAS_H__ */

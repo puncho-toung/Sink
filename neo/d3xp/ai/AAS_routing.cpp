@@ -37,6 +37,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "../../aas/AASFile_router.h"
 #endif
 
+#include <algorithm>
+#include <vector>
+
 #define CACHETYPE_AREA				1
 #define CACHETYPE_PORTAL			2
 
@@ -53,6 +56,21 @@ static idCVar aas_routeOriginFree( "aas_routeOriginFree", "1", CVAR_GAME | CVAR_
 //puncho end - Phase 2C AAS router
 static idCVar aas_routerLazyStock( "aas_routerLazyStock", "1", CVAR_GAME | CVAR_BOOL | CVAR_NOCHEAT, "WP-AD3: defer areaTravelTimes[] allocation and per-area fill until first stock routing-cache build (0 = eager fill at load)" );
 idCVar aas_obstacleFix( "aas_obstacleFix", "1", CVAR_GAME | CVAR_BOOL | CVAR_NOCHEAT, "WP-AD4: enable fixed obstacle polarity/slots, per-owner area sets, scoped dual-stamped cache invalidation, and Consult-10 router overlay (latched per map load)" );
+static idCVar aas_unreachableReject( "aas_unreachableReject", "1", CVAR_GAME | CVAR_BOOL | CVAR_NOCHEAT, "WP-AD6: 32-bit static + dynamic portal-epoch connectivity pre-check for RouteToGoalAreaId (0 = stock)" );
+static idCVar aas_unreachableRejectVerify( "aas_unreachableRejectVerify", "0", CVAR_GAME | CVAR_BOOL | CVAR_NOCHEAT, "WP-AD6: shadow-verify aas_unreachableReject rejections against stock/router and error on any false negative (disabled in ID_RETAIL)" );
+
+static ID_INLINE int GetConnProfileIndex( int travelFlags )
+{
+	if( ( travelFlags & ~( TFL_WALK | TFL_AIR ) ) == 0 )
+	{
+		return 0;
+	}
+	if( ( travelFlags & ~( TFL_WALK | TFL_AIR | TFL_FLY ) ) == 0 )
+	{
+		return 1;
+	}
+	return -1;
+}
 
 // WP-AD4 (Carbon M1 / Fable M2): Map-boundary latch for aas_obstacleFix
 static bool s_obstacleFixLatched = true;
@@ -63,6 +81,17 @@ bool AAS_ObstacleFixActive()
 void AAS_LatchObstacleFix()
 {
 	s_obstacleFixLatched = ( aas_obstacleFix.GetInteger() != 0 );
+}
+
+// WP-AD6 (Fable M5): Map-boundary latch so disabled aas_unreachableReject skips load-time connectivity build
+static bool s_unreachableRejectLatched = false;
+bool AAS_UnreachableRejectActive()
+{
+	return s_unreachableRejectLatched;
+}
+void AAS_LatchUnreachableReject()
+{
+	s_unreachableRejectLatched = ( aas_unreachableReject.GetInteger() != 0 );
 }
 
 // Process-monotonic counters for idAASLocal::areaStateRev and portalGraphRev (never repeat across map loads/keeps)
@@ -1094,7 +1123,7 @@ void idAASLocal::ShutdownRoutingCache()
 
 	clusterRev.Clear();
 	portalRev = 1u;
-	portalGraphRev = 1u;
+	portalGraphRev = NextGlobalPortalGraphRev();
 	globalEpoch = 1u;
 	portalCacheHits = 0;
 	portalCacheRebuilds = 0;
@@ -1109,6 +1138,1225 @@ void idAASLocal::ShutdownRoutingCache()
 	localSlotGen = 0;
 }
 
+struct c2TarjanFrame_t
+{
+	int						node;
+	uint32					nextEdgeIdx;
+	uint32					reachEnd;
+	const idReachability*	nextLegacy;
+};
+
+struct c2AltHeapNode_t
+{
+	uint32	dist;
+	int		cluster;
+};
+
+/*
+============
+idAASLocal::ShutdownConnectivity
+
+WP-AD6 Module C2: Free 32-bit static + dynamic connectivity buffers.
+============
+*/
+void idAASLocal::ShutdownConnectivity()
+{
+	connBuilt = false;
+	for( int p = 0; p < AAS_CONN_NUM_PROFILES; p++ )
+	{
+		connDynamicValid[p] = false;
+		connNodes[p].Clear();
+		connDirectOff[p].Clear();
+		connDirectAdj[p].Clear();
+		dynClusterComp[p].Clear();
+		dynClusterCompRev[p] = 0u;
+		connAltDist[p].Clear();
+		connAltNumLandmarks[p] = 0;
+	}
+	connBfsQueue.Clear();
+	connClusterPortalOff.Clear();
+	connClusterPortalIds.Clear();
+	c2Queries = 0;
+	c2Rejected = 0;
+	c2VerifyConfirmed = 0;
+	c2VerifyFalseNegatives = 0;
+	c2Verifying = false;
+}
+
+/*
+============
+idAASLocal::BumpRevisionsForLegacyKeep
+============
+*/
+void idAASLocal::BumpRevisionsForLegacyKeep()
+{
+	areaStateRev = NextGlobalAreaStateRev();
+	portalGraphRev = NextGlobalPortalGraphRev();
+}
+
+/*
+============
+idAASLocal::SetupConnectivity
+
+WP-AD6 Module C2: Zero-copy Union-Find weak components + direct Tarjan SCC over idAASFile,
+direct cluster edges, cluster->portal CSR, and optional 8-landmark cluster ALT table.
+Uses dedicated scratch buffers only; zero recursion.
+============
+*/
+void idAASLocal::SetupConnectivity()
+{
+	ShutdownConnectivity();
+	if( file == NULL )
+	{
+		return;
+	}
+
+	const bool census = unlikely( aasLoadCensus.GetBool() );
+	const uint64 startUs = census ? Sys_Microseconds() : 0;
+
+	const int numAreas = file->GetNumAreas();
+	const int numClusters = file->GetNumClusters();
+	const int numPortals = file->GetNumPortals();
+	if( numAreas <= 1 )
+	{
+		return;
+	}
+
+	if( numClusters > 0 )
+	{
+		connBfsQueue.SetNum( numClusters );
+		memset( connBfsQueue.Ptr(), 0, ( size_t )numClusters * sizeof( int ) );
+
+		// Precompute flat cluster->portal CSR so EnsureDynClusterComp runs in O(V + E).
+		connClusterPortalOff.SetNum( numClusters + 1 );
+		memset( connClusterPortalOff.Ptr(), 0, ( size_t )( numClusters + 1 ) * sizeof( int ) );
+		for( int q = 1; q < numPortals; q++ )
+		{
+			const aasPortal_t& portal = file->GetPortal( q );
+			const int c0 = portal.clusters[0];
+			const int c1 = portal.clusters[1];
+			if( c0 > 0 && c0 < numClusters && c1 > 0 && c1 < numClusters && c0 != c1 )
+			{
+				connClusterPortalOff[c0 + 1]++;
+				connClusterPortalOff[c1 + 1]++;
+			}
+		}
+		for( int c = 1; c <= numClusters; c++ )
+		{
+			connClusterPortalOff[c] += connClusterPortalOff[c - 1];
+		}
+		const int totalClusterPortals = connClusterPortalOff[numClusters];
+		connClusterPortalIds.SetNum( totalClusterPortals );
+		if( totalClusterPortals > 0 )
+		{
+			idList<int, TAG_AAS> writePos;
+			writePos.SetNum( numClusters );
+			for( int c = 0; c < numClusters; c++ )
+			{
+				writePos[c] = connClusterPortalOff[c];
+			}
+			for( int q = 1; q < numPortals; q++ )
+			{
+				const aasPortal_t& portal = file->GetPortal( q );
+				const int c0 = portal.clusters[0];
+				const int c1 = portal.clusters[1];
+				if( c0 > 0 && c0 < numClusters && c1 > 0 && c1 < numClusters && c0 != c1 )
+				{
+					connClusterPortalIds[writePos[c0]++] = q;
+					connClusterPortalIds[writePos[c1]++] = q;
+				}
+			}
+		}
+	}
+
+	const bool useFlat = file->HasFlatReach();
+	const aasReachHot_t* const reachHot = useFlat ? file->GetReachHotPtr() : NULL;
+
+	// Scratch buffers reused across both profiles (zero fwdTo/revFrom copies).
+	idList<uint32, TAG_AAS> ufParent;
+	idList<uint32, TAG_AAS> sccId;
+	idList<uint32, TAG_AAS> disc;
+	idList<uint32, TAG_AAS> low;
+	idList<byte, TAG_AAS> onStack;
+	idList<int, TAG_AAS> tarjanStack;
+	idList<c2TarjanFrame_t, TAG_AAS> callStack;
+	idList<uint16, TAG_AAS> portalMinEnter;
+
+	for( int p = 0; p < AAS_CONN_NUM_PROFILES; p++ )
+	{
+		const int mask = ( p == 0 ) ? ( TFL_WALK | TFL_AIR ) : ( TFL_WALK | TFL_AIR | TFL_FLY );
+
+		connDynamicValid[p] = true;
+		connNodes[p].SetNum( numAreas );
+		memset( connNodes[p].Ptr(), 0, ( size_t )numAreas * sizeof( aasConnNode_t ) );
+		connDirectOff[p].Clear();
+		connDirectAdj[p].Clear();
+		connAltDist[p].Clear();
+		connAltNumLandmarks[p] = 0;
+
+		if( numClusters > 0 )
+		{
+			dynClusterComp[p].SetNum( numClusters );
+			memset( dynClusterComp[p].Ptr(), 0, ( size_t )numClusters * sizeof( uint32 ) );
+		}
+		dynClusterCompRev[p] = 0u;
+
+		ufParent.SetNum( numAreas );
+		for( int a = 0; a < numAreas; a++ )
+		{
+			ufParent[a] = ( uint32 )a;
+		}
+		auto ufFind = [&]( int x ) -> int
+		{
+			uint32 cur = ( uint32 )x;
+			while( ufParent[( int )cur] != cur )
+			{
+				const uint32 p1 = ufParent[( int )cur];
+				const uint32 p2 = ufParent[( int )p1];
+				ufParent[( int )cur] = p2;
+				cur = p2;
+			}
+			return ( int )cur;
+		};
+		auto ufUnion = [&]( int a, int b )
+		{
+			const int ra = ufFind( a );
+			const int rb = ufFind( b );
+			if( ra != rb )
+			{
+				if( ra < rb )
+				{
+					ufParent[rb] = ( uint32 )ra;
+				}
+				else
+				{
+					ufParent[ra] = ( uint32 )rb;
+				}
+			}
+		};
+
+		if( numPortals > 0 )
+		{
+			portalMinEnter.SetNum( numPortals );
+			for( int q = 0; q < numPortals; q++ )
+			{
+				portalMinEnter[q] = 0xFFFFu;
+			}
+		}
+
+		std::vector<uint64> directClusterEdges;
+		directClusterEdges.reserve( 1024 );
+		bool hasClusterZeroEdge = false;
+
+		// Pass 1: Union-Find weak components directly over file CSR, out-edge bit,
+		// direct cluster edges, portal min enter times, and file-invariant validation.
+		// NOTE: Do NOT test area[v].travelFlags (preserves dry->water goals, rejects water->dry).
+		for( int u = 1; u < numAreas; u++ )
+		{
+			const aasArea_t& areaU = file->GetArea( u );
+			const int staticAreaFlags = areaU.travelFlags & ~TFL_INVALID;
+			if( ( staticAreaFlags & ~mask ) != 0 )
+			{
+				continue;
+			}
+
+			bool hasOut = false;
+			const int cu = areaU.cluster;
+			auto recordStaticEdge = [&]( int v, int reachTravelType, uint16 reachTime )
+			{
+				if( v <= 0 || v >= numAreas || v == u )
+				{
+					return;
+				}
+				if( ( ( reachTravelType & ~TFL_INVALID ) & ~mask ) != 0 )
+				{
+					return;
+				}
+				hasOut = true;
+				connNodes[p][u].weakCompId = 1u;
+				connNodes[p][v].weakCompId = 1u;
+				ufUnion( u, v );
+
+				const int cv = file->GetArea( v ).cluster;
+				if( ( cu == 0 && cv != 0 ) || ( cu != 0 && cv == 0 ) )
+				{
+					hasClusterZeroEdge = true;
+					connDynamicValid[p] = false;
+				}
+				if( cu > 0 && cv > 0 && cu != cv )
+				{
+					const uint64 minC = ( uint64 )( cu < cv ? cu : cv );
+					const uint64 maxC = ( uint64 )( cu < cv ? cv : cu );
+					directClusterEdges.push_back( ( minC << 32 ) | maxC );
+				}
+				else if( cv < 0 )
+				{
+					const int q = -cv;
+					if( q > 0 && q < numPortals )
+					{
+						const aasPortal_t& qp = file->GetPortal( q );
+						if( cu > 0 && cu != qp.clusters[0] && cu != qp.clusters[1] )
+						{
+							connDynamicValid[p] = false;
+						}
+						else if( cu < 0 && cu != cv )
+						{
+							const int q0 = -cu;
+							if( q0 <= 0 || q0 >= numPortals )
+							{
+								connDynamicValid[p] = false;
+							}
+							else
+							{
+								const aasPortal_t& qp0 = file->GetPortal( q0 );
+								const bool sharedPos =
+									( qp.clusters[0] > 0 && ( qp.clusters[0] == qp0.clusters[0] || qp.clusters[0] == qp0.clusters[1] ) ) ||
+									( qp.clusters[1] > 0 && ( qp.clusters[1] == qp0.clusters[0] || qp.clusters[1] == qp0.clusters[1] ) );
+								if( !sharedPos )
+								{
+									connDynamicValid[p] = false;
+								}
+							}
+						}
+						const uint32 w = ( uint32 )reachTime + 1u;
+						const uint16 w16 = ( w > 65534u ) ? 65534u : ( uint16 )w;
+						if( w16 < portalMinEnter[q] )
+						{
+							portalMinEnter[q] = w16;
+						}
+					}
+					else
+					{
+						connDynamicValid[p] = false;
+					}
+				}
+				else if( cu < 0 && cv > 0 )
+				{
+					const int q = -cu;
+					if( q <= 0 || q >= numPortals )
+					{
+						connDynamicValid[p] = false;
+					}
+					else
+					{
+						const aasPortal_t& qp = file->GetPortal( q );
+						if( cv != qp.clusters[0] && cv != qp.clusters[1] )
+						{
+							connDynamicValid[p] = false;
+						}
+					}
+				}
+			};
+
+			if( useFlat )
+			{
+				const uint32 rBegin = file->GetAreaReachBegin( u );
+				const uint32 rEnd = file->GetAreaReachEnd( u );
+				for( uint32 rId = rBegin; rId < rEnd; rId++ )
+				{
+					const aasReachHot_t& rh = reachHot[rId];
+					recordStaticEdge( rh.toAreaNum, rh.travelType, rh.travelTime );
+				}
+			}
+			else
+			{
+				for( const idReachability* r = areaU.legacyReach; r != NULL; r = r->next )
+				{
+					recordStaticEdge( r->toAreaNum, r->travelType, r->travelTime );
+				}
+			}
+
+			if( hasOut )
+			{
+				connNodes[p][u].topoAndOut = AAS_CONN_OUT_EDGE_BIT;
+			}
+		}
+
+		// Finalize dense weakCompId labels reusing sccId temporarily before Tarjan SCC.
+		sccId.SetNum( numAreas );
+		memset( sccId.Ptr(), 0, ( size_t )numAreas * sizeof( uint32 ) );
+		uint32 nextComp = 0u;
+		for( int a = 1; a < numAreas; a++ )
+		{
+			if( connNodes[p][a].weakCompId != 0u && ufParent[a] == ( uint32 )a )
+			{
+				sccId[a] = ++nextComp;
+			}
+		}
+		for( int a = 1; a < numAreas; a++ )
+		{
+			if( connNodes[p][a].weakCompId != 0u )
+			{
+				connNodes[p][a].weakCompId = sccId[ufFind( a )];
+			}
+		}
+		ufParent.Clear();
+
+		// Deduplicate direct cluster edges and build CSR for O(deg) lookup in EnsureDynClusterComp.
+		if( directClusterEdges.size() > 1 )
+		{
+			std::sort( directClusterEdges.begin(), directClusterEdges.end() );
+			directClusterEdges.erase( std::unique( directClusterEdges.begin(), directClusterEdges.end() ), directClusterEdges.end() );
+		}
+		if( numClusters > 0 && !directClusterEdges.empty() )
+		{
+			connDirectOff[p].SetNum( numClusters + 1 );
+			memset( connDirectOff[p].Ptr(), 0, ( size_t )( numClusters + 1 ) * sizeof( int ) );
+			for( size_t i = 0; i < directClusterEdges.size(); i++ )
+			{
+				const uint64 key = directClusterEdges[i];
+				const int c0 = ( int )( key >> 32 );
+				const int c1 = ( int )( key & 0xFFFFFFFFull );
+				if( c0 > 0 && c0 < numClusters && c1 > 0 && c1 < numClusters && c0 != c1 )
+				{
+					connDirectOff[p][c0 + 1]++;
+					connDirectOff[p][c1 + 1]++;
+				}
+			}
+			for( int c = 1; c <= numClusters; c++ )
+			{
+				connDirectOff[p][c] += connDirectOff[p][c - 1];
+			}
+			const int totalDirect = connDirectOff[p][numClusters];
+			connDirectAdj[p].SetNum( totalDirect );
+			if( totalDirect > 0 )
+			{
+				idList<int, TAG_AAS> dWritePos;
+				dWritePos.SetNum( numClusters );
+				for( int c = 0; c < numClusters; c++ )
+				{
+					dWritePos[c] = connDirectOff[p][c];
+				}
+				for( size_t i = 0; i < directClusterEdges.size(); i++ )
+				{
+					const uint64 key = directClusterEdges[i];
+					const int c0 = ( int )( key >> 32 );
+					const int c1 = ( int )( key & 0xFFFFFFFFull );
+					if( c0 > 0 && c0 < numClusters && c1 > 0 && c1 < numClusters && c0 != c1 )
+					{
+						connDirectAdj[p][dWritePos[c0]++] = c1;
+						connDirectAdj[p][dWritePos[c1]++] = c0;
+					}
+				}
+			}
+		}
+		std::vector<uint64>().swap( directClusterEdges );
+
+		// Pass 2: Iterative Tarjan SCC directly over file CSR / legacyReach -> local sccId -> connNodes[p].topoAndOut.
+		disc.SetNum( numAreas );
+		low.SetNum( numAreas );
+		onStack.SetNum( numAreas );
+		tarjanStack.SetNum( numAreas );
+		callStack.SetNum( numAreas );
+		memset( sccId.Ptr(), 0, ( size_t )numAreas * sizeof( uint32 ) );
+		memset( disc.Ptr(), 0, ( size_t )numAreas * sizeof( uint32 ) );
+		memset( low.Ptr(), 0, ( size_t )numAreas * sizeof( uint32 ) );
+		memset( onStack.Ptr(), 0, ( size_t )numAreas * sizeof( byte ) );
+		int* const tStack = tarjanStack.Ptr();
+		c2TarjanFrame_t* const cStack = callStack.Ptr();
+		int tTop = 0;
+		int cTop = 0;
+
+		auto makeTarjanFrame = [&]( int u ) -> c2TarjanFrame_t
+		{
+			c2TarjanFrame_t fr;
+			fr.node = u;
+			if( useFlat )
+			{
+				fr.nextEdgeIdx = file->GetAreaReachBegin( u );
+				fr.reachEnd = file->GetAreaReachEnd( u );
+				fr.nextLegacy = NULL;
+			}
+			else
+			{
+				fr.nextEdgeIdx = 0u;
+				fr.reachEnd = 0u;
+				fr.nextLegacy = file->GetArea( u ).legacyReach;
+			}
+			return fr;
+		};
+		auto nextTarjanEdge = [&]( c2TarjanFrame_t& fr, int& outV ) -> bool
+		{
+			if( useFlat )
+			{
+				while( fr.nextEdgeIdx < fr.reachEnd )
+				{
+					const aasReachHot_t& rh = reachHot[fr.nextEdgeIdx++];
+					if( ( ( rh.travelType & ~TFL_INVALID ) & ~mask ) != 0 )
+					{
+						continue;
+					}
+					const int v = rh.toAreaNum;
+					if( v > 0 && v < numAreas && v != fr.node )
+					{
+						outV = v;
+						return true;
+					}
+				}
+				return false;
+			}
+			while( fr.nextLegacy != NULL )
+			{
+				const idReachability* r = fr.nextLegacy;
+				fr.nextLegacy = r->next;
+				if( ( ( r->travelType & ~TFL_INVALID ) & ~mask ) != 0 )
+				{
+					continue;
+				}
+				const int v = r->toAreaNum;
+				if( v > 0 && v < numAreas && v != fr.node )
+				{
+					outV = v;
+					return true;
+				}
+			}
+			return false;
+		};
+
+		uint32 curTime = 0u;
+		uint32 numSccs = 0u;
+		for( int start = 1; start < numAreas; start++ )
+		{
+			if( ( connNodes[p][start].topoAndOut & AAS_CONN_OUT_EDGE_BIT ) == 0u || disc[start] != 0u )
+			{
+				continue;
+			}
+			disc[start] = low[start] = ++curTime;
+			tStack[tTop++] = start;
+			onStack[start] = 1;
+			cStack[cTop++] = makeTarjanFrame( start );
+
+			while( cTop > 0 )
+			{
+				const int topIdx = cTop - 1;
+				const int u = cStack[topIdx].node;
+				int v = 0;
+				if( nextTarjanEdge( cStack[topIdx], v ) )
+				{
+					if( ( connNodes[p][v].topoAndOut & AAS_CONN_OUT_EDGE_BIT ) == 0u )
+					{
+						if( disc[v] == 0u )
+						{
+							disc[v] = low[v] = ++curTime;
+							numSccs++;
+							sccId[v] = numSccs;
+						}
+					}
+					else if( disc[v] == 0u )
+					{
+						disc[v] = low[v] = ++curTime;
+						tStack[tTop++] = v;
+						onStack[v] = 1;
+						cStack[cTop++] = makeTarjanFrame( v );
+					}
+					else if( onStack[v] != 0 )
+					{
+						if( disc[v] < low[u] )
+						{
+							low[u] = disc[v];
+						}
+					}
+				}
+				else
+				{
+					if( low[u] == disc[u] )
+					{
+						numSccs++;
+						while( tTop > 0 )
+						{
+							const int w = tStack[--tTop];
+							onStack[w] = 0;
+							sccId[w] = numSccs;
+							if( w == u )
+							{
+								break;
+							}
+						}
+					}
+					cTop--;
+					if( cTop > 0 )
+					{
+						const int parent = cStack[cTop - 1].node;
+						if( low[u] < low[parent] )
+						{
+							low[parent] = low[u];
+						}
+					}
+				}
+			}
+		}
+
+		// Tarjan pops sink SCCs first (sccId == 1) and source SCCs last (sccId == numSccs).
+		// Invert so source SCCs get smallest topoRank and every valid edge u->v satisfies topoRank[u] <= topoRank[v].
+		for( int a = 1; a < numAreas; a++ )
+		{
+			if( sccId[a] > 0u )
+			{
+				const uint32 rank = Min( ( numSccs + 1u ) - sccId[a], AAS_CONN_TOPO_MASK );
+				connNodes[p][a].topoAndOut = ( connNodes[p][a].topoAndOut & AAS_CONN_OUT_EDGE_BIT ) | rank;
+			}
+		}
+
+#if !defined( ID_RETAIL )
+		if( numSccs > AAS_CONN_TOPO_MASK )
+		{
+			common->Error( "SetupConnectivity: numSccs %u exceeds 31-bit rank mask", numSccs );
+		}
+		for( int u = 1; u < numAreas; u++ )
+		{
+			if( ( connNodes[p][u].topoAndOut & AAS_CONN_OUT_EDGE_BIT ) == 0u )
+			{
+				continue;
+			}
+			const uint32 wU = connNodes[p][u].weakCompId;
+			const uint32 rU = connNodes[p][u].topoAndOut & AAS_CONN_TOPO_MASK;
+			auto verifyEdge = [&]( int v, int reachTravelType )
+			{
+				if( v <= 0 || v >= numAreas || v == u || ( ( reachTravelType & ~TFL_INVALID ) & ~mask ) != 0 )
+				{
+					return;
+				}
+				const uint32 wV = connNodes[p][v].weakCompId;
+				const uint32 rV = connNodes[p][v].topoAndOut & AAS_CONN_TOPO_MASK;
+				if( wU == 0u || wU != wV )
+				{
+					common->Error( "SetupConnectivity: weakComp invariant violated p=%d %d->%d (%u != %u)",
+								   p, u, v, wU, wV );
+				}
+				if( rU == 0u || rU > rV )
+				{
+					common->Error( "SetupConnectivity: topoRank invariant violated p=%d %d->%d (%u > %u)",
+								   p, u, v, rU, rV );
+				}
+			};
+			if( useFlat )
+			{
+				const uint32 rBegin = file->GetAreaReachBegin( u );
+				const uint32 rEnd = file->GetAreaReachEnd( u );
+				for( uint32 rId = rBegin; rId < rEnd; rId++ )
+				{
+					const aasReachHot_t& rh = reachHot[rId];
+					verifyEdge( rh.toAreaNum, rh.travelType );
+				}
+			}
+			else
+			{
+				for( const idReachability* r = file->GetArea( u ).legacyReach; r != NULL; r = r->next )
+				{
+					verifyEdge( r->toAreaNum, r->travelType );
+				}
+			}
+		}
+#endif
+
+		disc.Clear();
+		low.Clear();
+		onStack.Clear();
+		tarjanStack.Clear();
+		callStack.Clear();
+		sccId.Clear();
+
+		// Pass 3: Optional 8-landmark cluster ALT table (only when 2 < numClusters <= 4096 and no cluster-0 edges).
+		if( numClusters > 2 && numClusters <= 4096 && !hasClusterZeroEdge && connDynamicValid[p] )
+		{
+			const int maxLandmarks = Min( 8, numClusters - 1 );
+			idList<uint16, TAG_AAS> minToLandmarks;
+			idList<byte, TAG_AAS> isLandmark;
+			idList<uint16, TAG_AAS> dist;
+			std::vector<c2AltHeapNode_t> heap;
+			heap.reserve( ( size_t )Min( numClusters * 2, 8192 ) );
+			minToLandmarks.SetNum( numClusters );
+			isLandmark.SetNum( numClusters );
+			dist.SetNum( numClusters );
+			for( int c = 0; c < numClusters; c++ )
+			{
+				minToLandmarks[c] = 0xFFFFu;
+				isLandmark[c] = 0;
+			}
+
+			auto clusterHasStaticEdge = [&]( int c ) -> bool
+			{
+				const int pBegin = connClusterPortalOff[c];
+				const int pEnd = connClusterPortalOff[c + 1];
+				for( int idx = pBegin; idx < pEnd; idx++ )
+				{
+					const int q = connClusterPortalIds[idx];
+					if( portalMinEnter[q] == 0xFFFFu )
+					{
+						continue;
+					}
+					const int pArea = file->GetPortal( q ).areaNum;
+					if( pArea > 0 && pArea < numAreas && ( ( file->GetArea( pArea ).travelFlags & ~TFL_INVALID ) & ~mask ) == 0 )
+					{
+						return true;
+					}
+				}
+				return ( connDirectOff[p].Num() > c + 1 && connDirectOff[p][c + 1] > connDirectOff[p][c] );
+			};
+
+			auto heapPush = [&]( uint32 d, int cl )
+			{
+				size_t idx = heap.size();
+				const c2AltHeapNode_t node = { d, cl };
+				heap.push_back( node );
+				while( idx > 0 )
+				{
+					const size_t parent = ( idx - 1 ) >> 1;
+					if( heap[parent].dist <= heap[idx].dist )
+					{
+						break;
+					}
+					const c2AltHeapNode_t tmp = heap[parent];
+					heap[parent] = heap[idx];
+					heap[idx] = tmp;
+					idx = parent;
+				}
+			};
+			auto heapPop = [&]() -> c2AltHeapNode_t
+			{
+				const c2AltHeapNode_t top = heap[0];
+				const size_t lastIdx = heap.size() - 1;
+				heap[0] = heap[lastIdx];
+				heap.pop_back();
+				size_t idx = 0;
+				for( ;; )
+				{
+					const size_t left = ( idx << 1 ) + 1;
+					if( left >= lastIdx )
+					{
+						break;
+					}
+					size_t smallest = left;
+					const size_t right = left + 1;
+					if( right < lastIdx && heap[right].dist < heap[left].dist )
+					{
+						smallest = right;
+					}
+					if( heap[idx].dist <= heap[smallest].dist )
+					{
+						break;
+					}
+					const c2AltHeapNode_t tmp = heap[idx];
+					heap[idx] = heap[smallest];
+					heap[smallest] = tmp;
+					idx = smallest;
+				}
+				return top;
+			};
+
+			int startCluster = -1;
+			for( int c = 1; c < numClusters; c++ )
+			{
+				if( clusterHasStaticEdge( c ) )
+				{
+					startCluster = c;
+					break;
+				}
+			}
+
+			if( startCluster > 0 )
+			{
+				connAltDist[p].SetNum( maxLandmarks * numClusters );
+				int numPlaced = 0;
+				for( int k = 0; k < maxLandmarks && startCluster > 0; k++ )
+				{
+					isLandmark[startCluster] = 1;
+					for( int c = 0; c < numClusters; c++ )
+					{
+						dist[c] = 0xFFFFu;
+					}
+					dist[startCluster] = 0u;
+					heap.clear();
+					heapPush( 0u, startCluster );
+
+					while( !heap.empty() )
+					{
+						const c2AltHeapNode_t cur = heapPop();
+						const int c = cur.cluster;
+						if( cur.dist > ( uint32 )dist[c] )
+						{
+							continue;
+						}
+
+						const int pBegin = connClusterPortalOff[c];
+						const int pEnd = connClusterPortalOff[c + 1];
+						for( int idx = pBegin; idx < pEnd; idx++ )
+						{
+							const int q = connClusterPortalIds[idx];
+							const uint16 edgeW = portalMinEnter[q];
+							if( edgeW == 0xFFFFu )
+							{
+								continue;
+							}
+							const aasPortal_t& portal = file->GetPortal( q );
+							if( portal.areaNum <= 0 || portal.areaNum >= numAreas )
+							{
+								continue;
+							}
+							if( ( ( file->GetArea( portal.areaNum ).travelFlags & ~TFL_INVALID ) & ~mask ) != 0 )
+							{
+								continue;
+							}
+							const int otherC = ( portal.clusters[0] == c ) ? portal.clusters[1] : portal.clusters[0];
+							if( otherC > 0 && otherC < numClusters )
+							{
+								uint32 nd = cur.dist + ( uint32 )edgeW;
+								if( nd > 65534u )
+								{
+									nd = 65534u;
+								}
+								if( nd < ( uint32 )dist[otherC] )
+								{
+									dist[otherC] = ( uint16 )nd;
+									heapPush( nd, otherC );
+								}
+							}
+						}
+
+						if( connDirectOff[p].Num() > c + 1 )
+						{
+							const int dBegin = connDirectOff[p][c];
+							const int dEnd = connDirectOff[p][c + 1];
+							for( int idx = dBegin; idx < dEnd; idx++ )
+							{
+								const int otherC = connDirectAdj[p][idx];
+								if( otherC > 0 && otherC < numClusters && cur.dist < ( uint32 )dist[otherC] )
+								{
+									dist[otherC] = ( uint16 )cur.dist;
+									heapPush( cur.dist, otherC );
+								}
+							}
+						}
+					}
+
+					uint16* const rowDst = connAltDist[p].Ptr() + k * numClusters;
+					memcpy( rowDst, dist.Ptr(), ( size_t )numClusters * sizeof( uint16 ) );
+					for( int c = 1; c < numClusters; c++ )
+					{
+						if( dist[c] < minToLandmarks[c] )
+						{
+							minToLandmarks[c] = dist[c];
+						}
+					}
+					numPlaced = k + 1;
+
+					// Farthest-point selection for next landmark (deterministic smallest-index tie break).
+					int nextCluster = -1;
+					uint16 bestDist = 0u;
+					for( int c = 1; c < numClusters; c++ )
+					{
+						if( isLandmark[c] == 0 && minToLandmarks[c] != 0xFFFFu && minToLandmarks[c] > bestDist )
+						{
+							bestDist = minToLandmarks[c];
+							nextCluster = c;
+						}
+					}
+					if( nextCluster < 0 )
+					{
+						for( int c = 1; c < numClusters; c++ )
+						{
+							if( isLandmark[c] == 0 && minToLandmarks[c] == 0xFFFFu && clusterHasStaticEdge( c ) )
+							{
+								nextCluster = c;
+								break;
+							}
+						}
+					}
+					startCluster = nextCluster;
+				}
+				connAltNumLandmarks[p] = numPlaced;
+				connAltDist[p].SetNum( numPlaced * numClusters );
+				connAltDist[p].Condense();
+			}
+		}
+	}
+
+	connBuilt = true;
+
+	if( census )
+	{
+		const uint64 endUs = Sys_Microseconds();
+		const uint64 connUs = ( endUs > startUs ) ? ( endUs - startUs ) : 0;
+		int64 connBytes = ( int64 )connClusterPortalOff.Allocated() + ( int64 )connClusterPortalIds.Allocated() + ( int64 )connBfsQueue.Allocated();
+		for( int p = 0; p < AAS_CONN_NUM_PROFILES; p++ )
+		{
+			connBytes += ( int64 )connNodes[p].Allocated() + ( int64 )connDirectOff[p].Allocated() +
+						 ( int64 )connDirectAdj[p].Allocated() + ( int64 )dynClusterComp[p].Allocated() +
+						 ( int64 )connAltDist[p].Allocated();
+		}
+		common->Printf( "aasLoadCensus [c2]: %s setupConnectivityUs=%llu connBytes=%lld (%.2f MB) numAreas=%d\n",
+						file->GetName(),
+						( unsigned long long )connUs,
+						( long long )connBytes,
+						( double )connBytes / ( 1024.0 * 1024.0 ),
+						numAreas );
+	}
+}
+
+/*
+============
+idAASLocal::EnsureDynClusterComp
+
+WP-AD6 Module C2: Rebuild dynamic cluster components keyed on portalGraphRev in O(V + E).
+Uses dedicated connBfsQueue only (never touches areaUpdate[] or portalUpdate[]).
+============
+*/
+void idAASLocal::EnsureDynClusterComp( int p ) const
+{
+	if( !connBuilt || file == NULL || p < 0 || p >= AAS_CONN_NUM_PROFILES )
+	{
+		return;
+	}
+	if( dynClusterCompRev[p] == portalGraphRev )
+	{
+		return;
+	}
+
+	const int numClusters = file->GetNumClusters();
+	const int numAreas = file->GetNumAreas();
+	if( dynClusterComp[p].Num() != numClusters )
+	{
+		dynClusterComp[p].SetNum( numClusters );
+	}
+	if( numClusters <= 1 )
+	{
+		if( numClusters == 1 )
+		{
+			dynClusterComp[p][0] = 0u;
+		}
+		dynClusterCompRev[p] = portalGraphRev;
+		return;
+	}
+
+	memset( dynClusterComp[p].Ptr(), 0, ( size_t )numClusters * sizeof( uint32 ) );
+	if( connClusterPortalOff.Num() < numClusters + 1 )
+	{
+		return;
+	}
+	if( connBfsQueue.Num() < numClusters )
+	{
+		connBfsQueue.SetNum( numClusters );
+	}
+
+	const int mask = ( p == 0 ) ? ( TFL_WALK | TFL_AIR ) : ( TFL_WALK | TFL_AIR | TFL_FLY );
+	int* const queueBuf = connBfsQueue.Ptr();
+	uint32 compId = 0u;
+
+	for( int startC = 1; startC < numClusters; startC++ )
+	{
+		if( dynClusterComp[p][startC] != 0u )
+		{
+			continue;
+		}
+		compId++;
+		dynClusterComp[p][startC] = compId;
+		int qHead = 0;
+		int qTail = 0;
+		queueBuf[qTail++] = startC;
+		while( qHead < qTail )
+		{
+			const int c = queueBuf[qHead++];
+			const int pBegin = connClusterPortalOff[c];
+			const int pEnd = connClusterPortalOff[c + 1];
+			for( int idx = pBegin; idx < pEnd; idx++ )
+			{
+				const int q = connClusterPortalIds[idx];
+				const aasPortal_t& portal = file->GetPortal( q );
+				if( portal.areaNum <= 0 || portal.areaNum >= numAreas )
+				{
+					continue;
+				}
+				if( ( file->GetArea( portal.areaNum ).travelFlags & ~mask ) != 0 )
+				{
+					continue;
+				}
+				const int otherC = ( portal.clusters[0] == c ) ? portal.clusters[1] : portal.clusters[0];
+				if( otherC > 0 && otherC < numClusters && dynClusterComp[p][otherC] == 0u )
+				{
+					dynClusterComp[p][otherC] = compId;
+					queueBuf[qTail++] = otherC;
+				}
+			}
+			if( connDirectOff[p].Num() > c + 1 )
+			{
+				const int dBegin = connDirectOff[p][c];
+				const int dEnd = connDirectOff[p][c + 1];
+				for( int idx = dBegin; idx < dEnd; idx++ )
+				{
+					const int otherC = connDirectAdj[p][idx];
+					if( otherC > 0 && otherC < numClusters && dynClusterComp[p][otherC] == 0u )
+					{
+						dynClusterComp[p][otherC] = compId;
+						queueBuf[qTail++] = otherC;
+					}
+				}
+			}
+		}
+	}
+
+	dynClusterCompRev[p] = portalGraphRev;
+}
+
+/*
+============
+idAASLocal::IsProvablyUnreachable
+
+WP-AD6 Module C2: O(1) static + portal-epoch connectivity pre-check (zero false negatives).
+============
+*/
+bool idAASLocal::IsProvablyUnreachable( int areaNum, int goalAreaNum, int travelFlags ) const
+{
+	if( !connBuilt || file == NULL )
+	{
+		return false;
+	}
+	const int numAreas = file->GetNumAreas();
+	if( areaNum <= 0 || areaNum >= numAreas || goalAreaNum <= 0 || goalAreaNum >= numAreas || areaNum == goalAreaNum )
+	{
+		return false;
+	}
+
+	const int p = GetConnProfileIndex( travelFlags );
+	if( p < 0 )
+	{
+		return false;
+	}
+
+	// Stock ignores !portalCache->travelTimes[-clusterNum] on portal starts when aas_runtimeFixes == 0.
+	const int startCluster = file->GetArea( areaNum ).cluster;
+	if( startCluster < 0 && !aas_runtimeFixes.GetBool() )
+	{
+		return false;
+	}
+
+	// Static checks (valid for ALL areas including cluster <= 0) via single 8-byte record read per endpoint.
+	const aasConnNode_t nodeStart = connNodes[p][areaNum];
+	if( ( nodeStart.topoAndOut & AAS_CONN_OUT_EDGE_BIT ) == 0u || nodeStart.weakCompId == 0u )
+	{
+		return true;
+	}
+	const aasConnNode_t nodeGoal = connNodes[p][goalAreaNum];
+	if( nodeGoal.weakCompId == 0u || nodeStart.weakCompId != nodeGoal.weakCompId )
+	{
+		return true;
+	}
+	if( ( nodeStart.topoAndOut & AAS_CONN_TOPO_MASK ) > ( nodeGoal.topoAndOut & AAS_CONN_TOPO_MASK ) )
+	{
+		return true;
+	}
+
+	// Dynamic cluster-level check (treating BOTH start and goal endpoints as open).
+	if( !connDynamicValid[p] )
+	{
+		return false;
+	}
+	const int goalCluster = file->GetArea( goalAreaNum ).cluster;
+	if( startCluster == 0 || goalCluster == 0 )
+	{
+		return false;
+	}
+
+	const int numClusters = file->GetNumClusters();
+	const int numPortals = file->GetNumPortals();
+	if( numClusters <= 1 )
+	{
+		return false;
+	}
+
+	int startClusters[2];
+	int numStartClusters = 0;
+	if( startCluster > 0 )
+	{
+		if( startCluster < numClusters )
+		{
+			startClusters[numStartClusters++] = startCluster;
+		}
+	}
+	else
+	{
+		const int portalNum = -startCluster;
+		if( portalNum <= 0 || portalNum >= numPortals )
+		{
+			return false;
+		}
+		const aasPortal_t& pStart = file->GetPortal( portalNum );
+		if( pStart.clusters[0] <= 0 || pStart.clusters[0] >= numClusters ||
+			pStart.clusters[1] <= 0 || pStart.clusters[1] >= numClusters )
+		{
+			return false;
+		}
+		startClusters[numStartClusters++] = pStart.clusters[0];
+		if( pStart.clusters[1] != pStart.clusters[0] )
+		{
+			startClusters[numStartClusters++] = pStart.clusters[1];
+		}
+	}
+
+	int goalClusters[2];
+	int numGoalClusters = 0;
+	if( goalCluster > 0 )
+	{
+		if( goalCluster < numClusters )
+		{
+			goalClusters[numGoalClusters++] = goalCluster;
+		}
+	}
+	else
+	{
+		const int portalNum = -goalCluster;
+		if( portalNum <= 0 || portalNum >= numPortals )
+		{
+			return false;
+		}
+		const aasPortal_t& pGoal = file->GetPortal( portalNum );
+		if( pGoal.clusters[0] <= 0 || pGoal.clusters[0] >= numClusters ||
+			pGoal.clusters[1] <= 0 || pGoal.clusters[1] >= numClusters )
+		{
+			return false;
+		}
+		goalClusters[numGoalClusters++] = pGoal.clusters[0];
+		if( pGoal.clusters[1] != pGoal.clusters[0] )
+		{
+			goalClusters[numGoalClusters++] = pGoal.clusters[1];
+		}
+	}
+
+	if( numStartClusters == 0 || numGoalClusters == 0 )
+	{
+		return false;
+	}
+
+	for( int i = 0; i < numStartClusters; i++ )
+	{
+		for( int j = 0; j < numGoalClusters; j++ )
+		{
+			if( startClusters[i] == goalClusters[j] )
+			{
+				return false;
+			}
+		}
+	}
+
+	EnsureDynClusterComp( p );
+	if( dynClusterCompRev[p] != portalGraphRev || dynClusterComp[p].Num() < numClusters )
+	{
+		return false;
+	}
+
+	for( int i = 0; i < numStartClusters; i++ )
+	{
+		const uint32 scComp = dynClusterComp[p][startClusters[i]];
+		if( scComp == 0u )
+		{
+			return false;
+		}
+		for( int j = 0; j < numGoalClusters; j++ )
+		{
+			const uint32 gcComp = dynClusterComp[p][goalClusters[j]];
+			if( gcComp == 0u || scComp == gcComp )
+			{
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+/*
+============
+idAASLocal::C2DetourHook_s
+
+WP-AD6 Module C2: Pruning + admissible cluster ALT heuristic callback for idAASRouter LocalDetour.
+============
+*/
+bool idAASLocal::C2DetourHook_s( void* ctx, int areaNum, int goalAreaNum, int travelFlags, int& outHeuristic )
+{
+	outHeuristic = 0;
+	const idAASLocal* const self = static_cast<const idAASLocal*>( ctx );
+	if( self == NULL || self->file == NULL || !self->connBuilt || !aas_unreachableReject.GetBool() || self->c2Verifying )
+	{
+		return true;
+	}
+	const int numAreas = self->file->GetNumAreas();
+	if( areaNum <= 0 || areaNum >= numAreas || goalAreaNum <= 0 || goalAreaNum >= numAreas || areaNum == goalAreaNum )
+	{
+		return true;
+	}
+	if( self->IsProvablyUnreachable( areaNum, goalAreaNum, travelFlags ) )
+	{
+		return false;
+	}
+
+	const int p = GetConnProfileIndex( travelFlags );
+	if( p >= 0 && self->connAltNumLandmarks[p] > 0 )
+	{
+		const int numClusters = self->file->GetNumClusters();
+		const int numPortals = self->file->GetNumPortals();
+		const int cA = self->file->GetArea( areaNum ).cluster;
+		const int cG = self->file->GetArea( goalAreaNum ).cluster;
+
+		int sC[2], numS = 0;
+		if( cA > 0 && cA < numClusters )
+		{
+			sC[numS++] = cA;
+		}
+		else if( cA < 0 && -cA < numPortals )
+		{
+			const aasPortal_t& pA = self->file->GetPortal( -cA );
+			if( pA.clusters[0] > 0 && pA.clusters[0] < numClusters ) { sC[numS++] = pA.clusters[0]; }
+			if( pA.clusters[1] > 0 && pA.clusters[1] < numClusters && pA.clusters[1] != pA.clusters[0] ) { sC[numS++] = pA.clusters[1]; }
+		}
+
+		int gC[2], numG = 0;
+		if( cG > 0 && cG < numClusters )
+		{
+			gC[numG++] = cG;
+		}
+		else if( cG < 0 && -cG < numPortals )
+		{
+			const aasPortal_t& pG = self->file->GetPortal( -cG );
+			if( pG.clusters[0] > 0 && pG.clusters[0] < numClusters ) { gC[numG++] = pG.clusters[0]; }
+			if( pG.clusters[1] > 0 && pG.clusters[1] < numClusters && pG.clusters[1] != pG.clusters[0] ) { gC[numG++] = pG.clusters[1]; }
+		}
+
+		if( numS > 0 && numG > 0 )
+		{
+			const int numL = self->connAltNumLandmarks[p];
+			const uint16* const alt = self->connAltDist[p].Ptr();
+			int minBound = -1;
+			for( int si = 0; si < numS; si++ )
+			{
+				for( int gi = 0; gi < numG; gi++ )
+				{
+					int pairBound = 0;
+					if( sC[si] != gC[gi] )
+					{
+						for( int k = 0; k < numL; k++ )
+						{
+							const uint16 dA = alt[k * numClusters + sC[si]];
+							const uint16 dG = alt[k * numClusters + gC[gi]];
+							if( dA != 0xFFFFu && dG != 0xFFFFu )
+							{
+								const int diff = ( dA > dG ) ? ( int )( dA - dG ) : ( int )( dG - dA );
+								if( diff > pairBound )
+								{
+									pairBound = diff;
+								}
+							}
+						}
+					}
+					if( minBound < 0 || pairBound < minBound )
+					{
+						minBound = pairBound;
+					}
+				}
+			}
+			outHeuristic = ( minBound > 0 ) ? minBound : 0;
+		}
+	}
+	return true;
+}
+
 /*
 ============
 idAASLocal::SetupRouting
@@ -1118,6 +2366,14 @@ bool idAASLocal::SetupRouting()
 {
 	CalculateAreaTravelTimes();
 	SetupRoutingCache();
+	if( AAS_UnreachableRejectActive() )
+	{
+		SetupConnectivity();
+	}
+	else
+	{
+		ShutdownConnectivity();
+	}
 	return true;
 }
 
@@ -1128,6 +2384,7 @@ idAASLocal::ShutdownRouting
 */
 void idAASLocal::ShutdownRouting()
 {
+	ShutdownConnectivity();
 	DeleteAreaTravelTimes();
 	ShutdownRoutingCache();
 }
@@ -1167,6 +2424,14 @@ void idAASLocal::RoutingStats() const
 	gameLocal.Printf( "%6d area travel times (%d KB)\n", numAreaTravelTimes, ( int )( ( ( int64 )numAreaTravelTimes * ( int64 )sizeof( unsigned short ) ) >> 10 ) );
 	gameLocal.Printf( "%6d area cache entries (%d KB)\n", areaCacheIndexSize, ( int )( ( ( int64 )areaCacheIndexSize * ( int64 )sizeof( idRoutingCache* ) ) >> 10 ) );
 	gameLocal.Printf( "%6d portal cache entries (%d KB)\n", portalCacheIndexSize, ( int )( ( ( int64 )portalCacheIndexSize * ( int64 )sizeof( idRoutingCache* ) ) >> 10 ) );
+	gameLocal.Printf( "C2 connectivity: built=%d queries=%llu rejected=%llu verifyConfirmed=%llu verifyFalseNeg=%llu altLandmarks=(%d,%d)\n",
+					  connBuilt ? 1 : 0,
+					  ( unsigned long long )c2Queries,
+					  ( unsigned long long )c2Rejected,
+					  ( unsigned long long )c2VerifyConfirmed,
+					  ( unsigned long long )c2VerifyFalseNegatives,
+					  connAltNumLandmarks[0],
+					  connAltNumLandmarks[1] );
 }
 
 /*
@@ -1411,6 +2676,10 @@ void idAASLocal::InvalidateScopedAreas( const idList<int, TAG_AAS>& areas )
 			DeletePortalCache();
 		}
 		FlushFlowFields();
+		if( bumpPortalGraphRev )
+		{
+			portalGraphRev = NextGlobalPortalGraphRev();
+		}
 	}
 }
 
@@ -1604,28 +2873,40 @@ void idAASLocal::RemoveRoutingCacheUsingArea( int areaNum )
 				}
 				portalRev = 1u;
 			}
-			if( ++portalGraphRev == 0u )
-			{
-				portalGraphRev = 1u;
-			}
+			portalGraphRev = NextGlobalPortalGraphRev();
 		}
 		return;
 	}
 
+	clusterNum = ( file != NULL && areaNum > 0 && areaNum < file->GetNumAreas() ) ? file->GetArea( areaNum ).cluster : 0;
 	if( areaCacheIndex != NULL )
 	{
-		clusterNum = file->GetArea( areaNum ).cluster;
 		if( clusterNum > 0 )
 		{
 			// remove all the cache in the cluster the area is in
 			DeleteClusterCache( clusterNum );
 		}
-		else
+		else if( clusterNum < 0 )
 		{
 			// if this is a portal remove all cache in both the front and back cluster
-			DeleteClusterCache( file->GetPortal( -clusterNum ).clusters[0] );
-			DeleteClusterCache( file->GetPortal( -clusterNum ).clusters[1] );
+			const int portalNum = -clusterNum;
+			if( portalNum > 0 && portalNum < file->GetNumPortals() )
+			{
+				const aasPortal_t& portal = file->GetPortal( portalNum );
+				if( portal.clusters[0] > 0 && portal.clusters[0] < file->GetNumClusters() )
+				{
+					DeleteClusterCache( portal.clusters[0] );
+				}
+				if( portal.clusters[1] > 0 && portal.clusters[1] < file->GetNumClusters() )
+				{
+					DeleteClusterCache( portal.clusters[1] );
+				}
+			}
 		}
+	}
+	if( clusterNum < 0 )
+	{
+		portalGraphRev = NextGlobalPortalGraphRev();
 	}
 	if( portalCacheIndex != NULL )
 	{
@@ -3578,15 +4859,6 @@ idAASLocal::RouteToGoalAreaId
 */
 bool idAASLocal::RouteToGoalAreaId( int areaNum, const idVec3 origin, int goalAreaNum, int travelFlags, int& travelTime, uint32& reachId ) const
 {
-	const bool saturate = aas_saturateTravelTime.GetBool();
-	const bool originFree = aas_routeOriginFree.GetBool();	//puncho - Phase 2C AAS router
-	int clusterNum, goalClusterNum, portalNum, i, clusterAreaNum;
-	unsigned short int t, bestTime;
-	const aasPortal_t* portal;
-	const aasCluster_t* cluster;
-	idRoutingCache* areaCache, *portalCache, *clusterCache;
-	uint32 bestReachId, rId, nextrId;
-
 	//puncho start - ai-harness: a count only, no scope: WalkPathToGoal calls this many times per request and a
 	// timer here would double count Path::Requests; the LRU eviction below is untouched (00-PLAN.md §2.1)
 	gameLocal.aiStats.routeQueries++;
@@ -3615,11 +4887,66 @@ bool idAASLocal::RouteToGoalAreaId( int areaNum, const idVec3 origin, int goalAr
 		gameLocal.Printf( "RouteToGoalAreaId: goalAreaNum %d out of range\n", goalAreaNum );
 		return false;
 	}
+
+	// WP-AD6 Module C2: 32-bit static + dynamic portal-epoch instant unreachable rejection
+	if( connBuilt && aas_unreachableReject.GetBool() )
+	{
+		c2Queries++;
+		const bool c2Reject = IsProvablyUnreachable( areaNum, goalAreaNum, travelFlags );
+#if !defined( ID_RETAIL )
+		if( c2Reject && aas_unreachableRejectVerify.GetBool() )
+		{
+			struct scopedVerifyFlag_t
+			{
+				const bool&	flagRef;
+				bool		prev;
+				scopedVerifyFlag_t( const bool& f ) : flagRef( f ), prev( f ) { const_cast<bool&>( flagRef ) = true; }
+				~scopedVerifyFlag_t() { const_cast<bool&>( flagRef ) = prev; }
+			} verifyScope( c2Verifying );
+			const bool actualFound = RouteToGoalAreaIdImpl( areaNum, origin, goalAreaNum, travelFlags, travelTime, reachId, true );
+			if( actualFound )
+			{
+				c2VerifyFalseNegatives++;
+				common->Error( "aas_unreachableRejectVerify: C2 false negative area=%d -> goal=%d flags=0x%x", areaNum, goalAreaNum, travelFlags );
+			}
+			c2VerifyConfirmed++;
+			c2Rejected++;
+			travelTime = 0;
+			reachId = AAS_REACH_NONE;
+			return false;
+		}
+#endif
+		if( c2Reject )
+		{
+			c2Rejected++;
+			return false;
+		}
+	}
+
+	return RouteToGoalAreaIdImpl( areaNum, origin, goalAreaNum, travelFlags, travelTime, reachId, true );
+}
+
+/*
+============
+idAASLocal::RouteToGoalAreaIdImpl
+============
+*/
+bool idAASLocal::RouteToGoalAreaIdImpl( int areaNum, const idVec3& origin, int goalAreaNum, int travelFlags, int& travelTime, uint32& reachId, bool allowRouter ) const
+{
+	const bool saturate = aas_saturateTravelTime.GetBool();
+	const bool originFree = aas_routeOriginFree.GetBool();	//puncho - Phase 2C AAS router
+	int clusterNum, goalClusterNum, portalNum, i, clusterAreaNum;
+	unsigned short int t, bestTime;
+	const aasPortal_t* portal;
+	const aasCluster_t* cluster;
+	idRoutingCache* areaCache, *portalCache, *clusterCache;
+	uint32 bestReachId, rId, nextrId;
+
 	//puncho start - R2 router: a map with baked router files answers from them. Routing obstacles switch single
 	// reachabilities off, which the router does not model: with an obstacle in the list the stock routing answers.
 	// (Nothing in the game adds an obstacle today. SetObstacleState marks reachabilities when an obstacle is
 	// REMOVED and never unmarks them; if obstacles come into use, this test must count marked reachabilities.)
-	if( router != NULL && ( AAS_ObstacleFixActive() || obstacleList.Num() == 0 ) )
+	if( allowRouter && router != NULL && ( AAS_ObstacleFixActive() || obstacleList.Num() == 0 ) )
 	{
 		bool routerFound;
 		if( router->Route( areaNum, goalAreaNum, travelFlags, routerFound, travelTime, reachId ) )
@@ -7106,5 +8433,740 @@ void AASObstacleTest_Command_f( const idCmdArgs& args )
 		return;
 	}
 	aas->RunObstacleGateTest( args );
+}
+
+/*
+============
+idAASLocal::RunC2GateTest
+
+WP-AD6: Automated Gate C2 verification harness (sampled walk/fly pairs, portal starts/goals
+with aas_runtimeFixes 0/1, dynamic portal seal + shut goal via SetAreaStateOwned, dry<->water,
+and cluster-0 / boundary guards).
+============
+*/
+bool idAASLocal::RunC2GateTest( const idCmdArgs& args )
+{
+	const bool verbose = ( args.Argc() > 2 && idStr::Icmp( args.Argv( 2 ), "verbose" ) == 0 ) ||
+						 ( args.Argc() > 1 && idStr::Icmp( args.Argv( 1 ), "verbose" ) == 0 );
+	if( file == NULL )
+	{
+		gameLocal.Printf( "WP-AD6 GATE C2: FAIL (no AAS file)\n" );
+		return false;
+	}
+	if( !connBuilt )
+	{
+		SetupConnectivity();
+	}
+	if( !connBuilt )
+	{
+		gameLocal.Printf( "WP-AD6 GATE C2: FAIL (C2 connectivity not built)\n" );
+		return false;
+	}
+
+	struct scopedC2CvarGuard_t
+	{
+		bool	savedReject;
+		bool	savedVerify;
+		bool	savedRuntimeFixes;
+		bool	savedVerifyingFlag;
+		bool&	verifyingRef;
+		scopedC2CvarGuard_t( bool& vRef ) : verifyingRef( vRef )
+		{
+			savedReject = aas_unreachableReject.GetBool();
+			savedVerify = aas_unreachableRejectVerify.GetBool();
+			savedRuntimeFixes = aas_runtimeFixes.GetBool();
+			savedVerifyingFlag = vRef;
+		}
+		~scopedC2CvarGuard_t()
+		{
+			verifyingRef = savedVerifyingFlag;
+			aas_unreachableReject.SetBool( savedReject );
+			aas_unreachableRejectVerify.SetBool( savedVerify );
+			aas_runtimeFixes.SetBool( savedRuntimeFixes );
+		}
+	};
+	scopedC2CvarGuard_t cvarGuard( c2Verifying );
+
+	const int numAreas = file->GetNumAreas();
+	const int numClusters = file->GetNumClusters();
+	const int numPortals = file->GetNumPortals();
+	const int walkFlags = TFL_WALK | TFL_AIR;
+	const int flyFlags = TFL_WALK | TFL_AIR | TFL_FLY;
+
+	int totalTested = 0;
+	int totalRejected = 0;
+	int falseNegatives = 0;
+	int failures = 0;
+	int portalTested = 0;
+	int portalGuardVerified = 0;
+	int waterDryTested = 0;
+	int dryWaterTested = 0;
+	int waterDryRejected = 0;
+	int detourTested = 0;
+	bool bridgeTested = false;
+	bool bridgeSealRejected = false;
+	bool shutGoalChecked = false;
+
+	auto checkPair = [&]( int startA, int goalA, int flags, const char* label )
+	{
+		totalTested++;
+		const bool c2Reject = IsProvablyUnreachable( startA, goalA, flags );
+
+		// Ground truth from stock flooding (allowRouter=false) with C2 hook bypassed.
+		aas_unreachableReject.SetBool( false );
+		aas_unreachableRejectVerify.SetBool( false );
+		int stockTime = 0;
+		uint32 stockReach = AAS_REACH_NONE;
+		const bool prevVerifying = c2Verifying;
+		c2Verifying = true;
+		const bool stockFound = RouteToGoalAreaIdImpl( startA, AreaCenter( startA ), goalA, flags, stockTime, stockReach, false );
+		c2Verifying = prevVerifying;
+
+		if( c2Reject && stockFound )
+		{
+			falseNegatives++;
+			failures++;
+			gameLocal.Printf( "WP-AD6 GATE C2: FALSE NEGATIVE [%s] %d (c=%d) -> %d (c=%d) flags=0x%x runtimeFixes=%d\n",
+							  label, startA, file->GetArea( startA ).cluster, goalA, file->GetArea( goalA ).cluster,
+							  flags, aas_runtimeFixes.GetInteger() );
+			return;
+		}
+		if( c2Reject )
+		{
+			totalRejected++;
+		}
+
+		// Also exercise public RouteToGoalAreaId hook with shadow-verify active.
+		aas_unreachableReject.SetBool( true );
+		aas_unreachableRejectVerify.SetBool( true );
+		int hookTime = 0;
+		uint32 hookReach = AAS_REACH_NONE;
+		const bool hookFound = RouteToGoalAreaId( startA, AreaCenter( startA ), goalA, flags, hookTime, hookReach );
+		if( c2Reject && hookFound )
+		{
+			falseNegatives++;
+			failures++;
+		}
+	};
+
+	// 1. Deterministic sampled pairs on walk and fly
+	idList<int, TAG_AAS> sampleWalk;
+	idList<int, TAG_AAS> sampleFly;
+	const int stride = Max( 1, numAreas / 32 );
+	for( int a = 1; a < numAreas && sampleWalk.Num() < 28; a += stride )
+	{
+		const aasArea_t& area = file->GetArea( a );
+		if( area.flags & AREA_REACHABLE_WALK )
+		{
+			sampleWalk.Append( a );
+		}
+	}
+	for( int a = 1; a < numAreas && sampleFly.Num() < 28; a += stride )
+	{
+		const aasArea_t& area = file->GetArea( a );
+		if( area.flags & ( AREA_REACHABLE_WALK | AREA_REACHABLE_FLY ) )
+		{
+			sampleFly.Append( a );
+		}
+	}
+	// Include up to 4 zero-out-edge areas if present.
+	for( int a = 1; a < numAreas && sampleWalk.Num() < 32; a++ )
+	{
+		if( ( connNodes[0][a].topoAndOut & AAS_CONN_OUT_EDGE_BIT ) == 0u && ( file->GetArea( a ).flags & ( AREA_REACHABLE_WALK | AREA_REACHABLE_FLY ) ) )
+		{
+			sampleWalk.Append( a );
+		}
+	}
+	for( int a = 1; a < numAreas && sampleFly.Num() < 32; a++ )
+	{
+		if( ( connNodes[1][a].topoAndOut & AAS_CONN_OUT_EDGE_BIT ) == 0u && ( file->GetArea( a ).flags & ( AREA_REACHABLE_WALK | AREA_REACHABLE_FLY ) ) )
+		{
+			sampleFly.Append( a );
+		}
+	}
+
+	for( int i = 0; i < sampleWalk.Num(); i++ )
+	{
+		for( int j = 0; j < sampleWalk.Num(); j++ )
+		{
+			if( sampleWalk[i] != sampleWalk[j] )
+			{
+				checkPair( sampleWalk[i], sampleWalk[j], walkFlags, "sample_walk" );
+			}
+		}
+	}
+	for( int i = 0; i < sampleFly.Num(); i++ )
+	{
+		for( int j = 0; j < sampleFly.Num(); j++ )
+		{
+			if( sampleFly[i] != sampleFly[j] )
+			{
+				checkPair( sampleFly[i], sampleFly[j], flyFlags, "sample_fly" );
+			}
+		}
+	}
+
+	// 2. Portal-area start and goal queries (cluster < 0) with aas_runtimeFixes 0 and 1
+	idList<int, TAG_AAS> portalAreas;
+	const int pStride = Max( 1, numPortals / 8 );
+	for( int q = 1; q < numPortals && portalAreas.Num() < 8; q += pStride )
+	{
+		const int pArea = file->GetPortal( q ).areaNum;
+		if( pArea > 0 && pArea < numAreas && ( file->GetArea( pArea ).flags & ( AREA_REACHABLE_WALK | AREA_REACHABLE_FLY ) ) )
+		{
+			portalAreas.Append( pArea );
+		}
+	}
+	int normalWalkA = ( sampleWalk.Num() > 0 ) ? sampleWalk[0] : 0;
+	int normalWalkB = ( sampleWalk.Num() > 1 ) ? sampleWalk[sampleWalk.Num() - 1] : normalWalkA;
+	for( int rf = 0; rf <= 1; rf++ )
+	{
+		aas_runtimeFixes.SetBool( rf != 0 );
+		for( int i = 0; i < portalAreas.Num(); i++ )
+		{
+			const int pa = portalAreas[i];
+			if( rf == 0 )
+			{
+				// Guard MUST prevent rejecting portal starts when aas_runtimeFixes == 0.
+				if( normalWalkA > 0 && normalWalkA != pa )
+				{
+					if( IsProvablyUnreachable( pa, normalWalkA, walkFlags ) || IsProvablyUnreachable( pa, normalWalkA, flyFlags ) )
+					{
+						failures++;
+						gameLocal.Printf( "WP-AD6 GATE C2: FAIL (portal-start rejected with aas_runtimeFixes 0, portalArea=%d)\n", pa );
+					}
+					else
+					{
+						portalGuardVerified++;
+					}
+				}
+			}
+			if( normalWalkA > 0 && normalWalkA != pa )
+			{
+				checkPair( pa, normalWalkA, walkFlags, "portal_start_walk" );
+				checkPair( pa, normalWalkA, flyFlags, "portal_start_fly" );
+				checkPair( normalWalkA, pa, walkFlags, "portal_goal_walk" );
+				checkPair( normalWalkA, pa, flyFlags, "portal_goal_fly" );
+				portalTested += 4;
+			}
+			if( normalWalkB > 0 && normalWalkB != pa && normalWalkB != normalWalkA )
+			{
+				checkPair( pa, normalWalkB, walkFlags, "portal_startB_walk" );
+				checkPair( normalWalkB, pa, flyFlags, "portal_goalB_walk" );
+				portalTested += 2;
+			}
+		}
+		if( portalAreas.Num() >= 2 )
+		{
+			checkPair( portalAreas[0], portalAreas[1], walkFlags, "portal_to_portal_walk" );
+			checkPair( portalAreas[0], portalAreas[1], flyFlags, "portal_to_portal_fly" );
+			portalTested += 2;
+		}
+	}
+
+	// 3. Dynamic portal seal test via SetAreaStateOwned + shut portal/normal goal parity
+	aas_runtimeFixes.SetBool( true );
+	int sealPortalIdx = -1;
+	bool sealIsBridge = false;
+	idList<byte, TAG_AAS> bridgeClusterVisited;
+	idList<int, TAG_AAS> bridgeBfs;
+	if( numClusters > 2 )
+	{
+		bridgeClusterVisited.SetNum( numClusters );
+		bridgeBfs.SetNum( numClusters );
+	}
+	for( int q = 1; q < numPortals; q++ )
+	{
+		const aasPortal_t& portal = file->GetPortal( q );
+		if( portal.areaNum <= 0 || portal.areaNum >= numAreas )
+		{
+			continue;
+		}
+		const aasArea_t& pa = file->GetArea( portal.areaNum );
+		if( ( pa.contents & AREACONTENTS_CLUSTERPORTAL ) == 0 || ( pa.travelFlags & TFL_INVALID ) != 0 )
+		{
+			continue;
+		}
+		if( portal.clusters[0] <= 0 || portal.clusters[0] >= numClusters ||
+				portal.clusters[1] <= 0 || portal.clusters[1] >= numClusters ||
+				portal.clusters[0] == portal.clusters[1] )
+		{
+			continue;
+		}
+		if( sealPortalIdx < 0 )
+		{
+			sealPortalIdx = q;
+		}
+		// Check if sealing portal q alone disconnects clusters[0] from clusters[1] (bridge portal).
+		if( numClusters > 2 )
+		{
+			memset( bridgeClusterVisited.Ptr(), 0, ( size_t )numClusters * sizeof( byte ) );
+			int* const bfsBuf = bridgeBfs.Ptr();
+			int qHead = 0;
+			int qTail = 0;
+			bridgeClusterVisited[portal.clusters[0]] = 1;
+			bfsBuf[qTail++] = portal.clusters[0];
+			bool reachedOther = false;
+			while( qHead < qTail && !reachedOther )
+			{
+				const int c = bfsBuf[qHead++];
+				const int pBegin = connClusterPortalOff[c];
+				const int pEnd = connClusterPortalOff[c + 1];
+				for( int idx = pBegin; idx < pEnd; idx++ )
+				{
+					const int oq = connClusterPortalIds[idx];
+					if( oq == q )
+					{
+						continue;
+					}
+					const aasPortal_t& op = file->GetPortal( oq );
+					if( op.areaNum <= 0 || op.areaNum >= numAreas || ( file->GetArea( op.areaNum ).travelFlags & ~walkFlags ) != 0 )
+					{
+						continue;
+					}
+					const int oc = ( op.clusters[0] == c ) ? op.clusters[1] : op.clusters[0];
+					if( oc == portal.clusters[1] )
+					{
+						reachedOther = true;
+						break;
+					}
+					if( oc > 0 && oc < numClusters && bridgeClusterVisited[oc] == 0 )
+					{
+						bridgeClusterVisited[oc] = 1;
+						bfsBuf[qTail++] = oc;
+					}
+				}
+				if( !reachedOther && connDirectOff[0].Num() > c + 1 )
+				{
+					for( int idx = connDirectOff[0][c]; idx < connDirectOff[0][c + 1]; idx++ )
+					{
+						const int oc = connDirectAdj[0][idx];
+						if( oc == portal.clusters[1] )
+						{
+							reachedOther = true;
+							break;
+						}
+						if( oc > 0 && oc < numClusters && bridgeClusterVisited[oc] == 0 )
+						{
+							bridgeClusterVisited[oc] = 1;
+							bfsBuf[qTail++] = oc;
+						}
+					}
+				}
+			}
+			if( !reachedOther )
+			{
+				sealPortalIdx = q;
+				sealIsBridge = true;
+				break;
+			}
+		}
+	}
+
+	struct scopedAreaSealGuard_t
+	{
+		idAASLocal*				self;
+		bool					active;
+		bool					useOwned;
+		aasOwnerKey_t			owner;
+		idList<int, TAG_AAS>	legacyNewlyDisabled;
+
+		explicit scopedAreaSealGuard_t( idAASLocal* s ) : self( s ), active( false ), useOwned( false )
+		{
+			owner.entityNumber = 0;
+			owner.spawnId = 0;
+			owner.channel = AAS_OWNER_LEGACY;
+		}
+		void Acquire( const aasOwnerKey_t& inOwner, const idBounds& bounds, int areaContents )
+		{
+			Release();
+			useOwned = AAS_ObstacleFixActive();
+			owner = inOwner;
+			active = true;
+			if( useOwned )
+			{
+				self->SetAreaStateOwned( owner, bounds, areaContents, true );
+			}
+			else
+			{
+				legacyNewlyDisabled.Clear();
+				const int nAreas = self->file->GetNumAreas();
+				idBounds expBounds;
+				expBounds[0] = bounds[0] - self->file->GetSettings().boundingBoxes[0][1];
+				expBounds[1] = bounds[1] - self->file->GetSettings().boundingBoxes[0][0];
+				idList<int, TAG_AAS> affected;
+				self->CollectAreaStateAreas_r( 1, expBounds, areaContents, affected );
+				for( int i = 0; i < affected.Num(); i++ )
+				{
+					const int a = affected[i];
+					if( a > 0 && a < nAreas && ( self->file->GetArea( a ).travelFlags & TFL_INVALID ) == 0 )
+					{
+						legacyNewlyDisabled.AddUnique( a );
+					}
+				}
+				self->SetAreaState( bounds, areaContents, true );
+			}
+		}
+		void Release()
+		{
+			if( !active )
+			{
+				return;
+			}
+			active = false;
+			if( useOwned )
+			{
+				self->ReleaseAreaStateOwner( owner );
+			}
+			else if( legacyNewlyDisabled.Num() > 0 )
+			{
+				self->BeginAreaStateBatch();
+				for( int i = 0; i < legacyNewlyDisabled.Num(); i++ )
+				{
+					self->EnableArea( legacyNewlyDisabled[i] );
+				}
+				self->EndAreaStateBatch();
+				legacyNewlyDisabled.Clear();
+			}
+		}
+		~scopedAreaSealGuard_t()
+		{
+			Release();
+		}
+	};
+
+	if( sealPortalIdx > 0 )
+	{
+		const aasPortal_t& sealPortal = file->GetPortal( sealPortalIdx );
+		const int c0 = sealPortal.clusters[0];
+		const int c1 = sealPortal.clusters[1];
+		int c0Area = 0;
+		int c1Area = 0;
+		for( int a = 1; a < numAreas; a++ )
+		{
+			const aasArea_t& area = file->GetArea( a );
+			if( !( area.flags & AREA_REACHABLE_WALK ) || ( area.travelFlags & TFL_INVALID ) )
+			{
+				continue;
+			}
+			if( c0Area == 0 && area.cluster == c0 )
+			{
+				c0Area = a;
+			}
+			else if( c1Area == 0 && area.cluster == c1 )
+			{
+				c1Area = a;
+			}
+			if( c0Area != 0 && c1Area != 0 )
+			{
+				break;
+			}
+		}
+
+		const aasOwnerKey_t testOwner = { 99999, 1, AAS_OWNER_AAS_PORTAL };
+		const idBounds sealBounds( file->GetArea( sealPortal.areaNum ).center );
+		scopedAreaSealGuard_t sealGuard( this );
+		sealGuard.Acquire( testOwner, sealBounds, AREACONTENTS_CLUSTERPORTAL );
+
+		if( ( file->GetArea( sealPortal.areaNum ).travelFlags & TFL_INVALID ) == 0 )
+		{
+			failures++;
+			gameLocal.Printf( "WP-AD6 GATE C2: FAIL (portal %d area %d did not receive TFL_INVALID on seal)\n",
+							  sealPortalIdx, sealPortal.areaNum );
+		}
+		else
+		{
+			if( c0Area > 0 && c1Area > 0 )
+			{
+				checkPair( c0Area, c1Area, walkFlags, "seal_c0_to_c1" );
+				checkPair( c1Area, c0Area, walkFlags, "seal_c1_to_c0" );
+				if( sealIsBridge )
+				{
+					bridgeTested = true;
+					bridgeSealRejected = IsProvablyUnreachable( c0Area, c1Area, walkFlags ) && IsProvablyUnreachable( c1Area, c0Area, walkFlags );
+					if( !bridgeSealRejected )
+					{
+						failures++;
+						gameLocal.Printf( "WP-AD6 GATE C2: FAIL (bridge portal %d seal failed to reject %d <-> %d)\n",
+										  sealPortalIdx, c0Area, c1Area );
+					}
+				}
+			}
+			if( c0Area > 0 )
+			{
+				// Shut portal goal itself: must produce 0 false negatives against stock.
+				checkPair( c0Area, sealPortal.areaNum, walkFlags, "shut_portal_goal_c0" );
+				shutGoalChecked = true;
+			}
+			if( c1Area > 0 )
+			{
+				checkPair( c1Area, sealPortal.areaNum, walkFlags, "shut_portal_goal_c1" );
+				shutGoalChecked = true;
+			}
+		}
+
+		sealGuard.Release();
+	}
+
+	// Also test a shut normal area goal (if any AREACONTENTS_OBSTACLE area exists or an initially-invalid reachable area exists).
+	int obsArea = 0;
+	for( int a = 1; a < numAreas; a++ )
+	{
+		const aasArea_t& area = file->GetArea( a );
+		if( area.cluster > 0 && ( area.flags & AREA_REACHABLE_WALK ) && ( area.contents & AREACONTENTS_OBSTACLE ) && ( area.travelFlags & TFL_INVALID ) == 0 )
+		{
+			obsArea = a;
+			break;
+		}
+	}
+	if( obsArea > 0 && normalWalkA > 0 && normalWalkA != obsArea )
+	{
+		const aasOwnerKey_t obsOwner = { 99998, 1, AAS_OWNER_AAS_OBSTACLE };
+		const idBounds obsBounds( file->GetArea( obsArea ).center );
+		scopedAreaSealGuard_t obsGuard( this );
+		obsGuard.Acquire( obsOwner, obsBounds, AREACONTENTS_OBSTACLE );
+		checkPair( normalWalkA, obsArea, walkFlags, "shut_normal_goal" );
+		shutGoalChecked = true;
+		obsGuard.Release();
+	}
+
+	// 3b. Verify C2DetourHook_s on/off parity on live LocalDetour paths when router is active (Fable M7).
+	if( router != NULL && router->IsProfileActive( 0 ) && AAS_ObstacleFixActive() && sampleWalk.Num() >= 2 )
+	{
+		struct scopedObsHandleGuard_t
+		{
+			aasHandle_t handle;
+			scopedObsHandleGuard_t() : handle( -1 ) {}
+			void Reset()
+			{
+				if( handle >= 0 )
+				{
+					gameLocal.RemoveAASObstacle( handle );
+					handle = -1;
+				}
+			}
+			void Set( aasHandle_t h )
+			{
+				Reset();
+				handle = h;
+			}
+			~scopedObsHandleGuard_t() { Reset(); }
+		};
+
+		idList<int, TAG_AAS> visitStamp;
+		visitStamp.SetNum( numAreas );
+		memset( visitStamp.Ptr(), 0, ( size_t )numAreas * sizeof( int ) );
+		int curStamp = 0;
+
+		for( int si = 0; si < sampleWalk.Num() && detourTested == 0; si++ )
+		{
+			const int candS = sampleWalk[si];
+			for( int gi = 0; gi < sampleWalk.Num() && detourTested == 0; gi++ )
+			{
+				const int candG = sampleWalk[gi];
+				if( candS == candG )
+				{
+					continue;
+				}
+				idList<uint32, TAG_AAS> routeReaches;
+				curStamp++;
+				int cur = candS;
+				visitStamp[cur] = curStamp;
+				for( int hop = 0; hop < 64 && cur != candG; hop++ )
+				{
+					int tt = 0;
+					uint32 rid = AAS_REACH_NONE;
+					if( !RouteToGoalAreaIdImpl( cur, AreaCenter( cur ), candG, walkFlags, tt, rid, true ) || rid == AAS_REACH_NONE )
+					{
+						routeReaches.Clear();
+						break;
+					}
+					aasReachInfo_t rinfo;
+					if( !GetReachabilityInfo( rid, rinfo ) || rinfo.toAreaNum <= 0 || rinfo.toAreaNum >= numAreas || visitStamp[rinfo.toAreaNum] == curStamp )
+					{
+						routeReaches.Clear();
+						break;
+					}
+					routeReaches.Append( rid );
+					cur = rinfo.toAreaNum;
+					visitStamp[cur] = curStamp;
+				}
+				if( cur != candG || routeReaches.Num() < 2 )
+				{
+					continue;
+				}
+
+				aasReachInfo_t midInfo;
+				if( !GetReachabilityInfo( routeReaches[routeReaches.Num() / 2], midInfo ) )
+				{
+					continue;
+				}
+				const idBounds obsBox = idBounds( midInfo.end ).Expand( 2.0f );
+				scopedObsHandleGuard_t obsHandle;
+
+				long long f0 = 0, nr0 = 0, us0 = 0;
+				router->GetDetourStats( 0, f0, nr0, us0 );
+				obsHandle.Set( gameLocal.AddAASObstacle( obsBox ) );
+				if( obsHandle.handle < 0 )
+				{
+					continue;
+				}
+
+				aas_unreachableReject.SetBool( false );
+				aas_unreachableRejectVerify.SetBool( false );
+				c2Verifying = false;
+				bool foundOff = false;
+				int timeOff = 0;
+				uint32 ridOff = AAS_REACH_NONE;
+				if( !router->Route( candS, candG, walkFlags, foundOff, timeOff, ridOff ) )
+				{
+					continue;
+				}
+				long long f1 = 0, nr1 = 0, us1 = 0;
+				router->GetDetourStats( 0, f1, nr1, us1 );
+				if( ( f1 + nr1 ) <= ( f0 + nr0 ) )
+				{
+					continue;
+				}
+
+				// Remove first (1 -> 0) before re-adding (0 -> 1) so goalTable is cleared and the second pass invokes LocalDetour + C2DetourHook_s fresh.
+				obsHandle.Reset();
+				obsHandle.Set( gameLocal.AddAASObstacle( obsBox ) );
+				if( obsHandle.handle < 0 )
+				{
+					continue;
+				}
+				aas_unreachableReject.SetBool( true );
+				aas_unreachableRejectVerify.SetBool( false );
+				c2Verifying = false;
+				bool foundOn = false;
+				int timeOn = 0;
+				uint32 ridOn = AAS_REACH_NONE;
+				const bool okOn = router->Route( candS, candG, walkFlags, foundOn, timeOn, ridOn );
+				long long f2 = 0, nr2 = 0, us2 = 0;
+				router->GetDetourStats( 0, f2, nr2, us2 );
+				obsHandle.Reset();
+
+				if( !okOn || ( f2 + nr2 ) <= ( f1 + nr1 ) )
+				{
+					failures++;
+					gameLocal.Printf( "WP-AD6 GATE C2: FAIL (router C2DetourHook_s pass did not re-enter LocalDetour: %d -> %d)\n", candS, candG );
+					break;
+				}
+				if( foundOff != foundOn || ( foundOff && timeOff != timeOn ) )
+				{
+					failures++;
+					gameLocal.Printf( "WP-AD6 GATE C2: FAIL (C2DetourHook_s parity mismatch %d -> %d: off=(%d,%d) on=(%d,%d))\n",
+									  candS, candG, foundOff ? 1 : 0, timeOff, foundOn ? 1 : 0, timeOn );
+					break;
+				}
+				detourTested++;
+			}
+		}
+	}
+
+	// 4. Water areas (dry -> water vs water -> dry) & cluster-0 / boundary guards
+	idList<int, TAG_AAS> waterAreas;
+	idList<int, TAG_AAS> dryAreas;
+	idList<int, TAG_AAS> clusterZeroAreas;
+	for( int a = 1; a < numAreas; a++ )
+	{
+		const aasArea_t& area = file->GetArea( a );
+		if( area.cluster == 0 && clusterZeroAreas.Num() < 4 )
+		{
+			clusterZeroAreas.Append( a );
+		}
+		if( !( area.flags & ( AREA_REACHABLE_WALK | AREA_REACHABLE_FLY ) ) )
+		{
+			continue;
+		}
+		if( ( area.travelFlags & TFL_WATER ) != 0 )
+		{
+			if( waterAreas.Num() < 8 )
+			{
+				waterAreas.Append( a );
+			}
+		}
+		else if( ( area.flags & AREA_REACHABLE_WALK ) != 0 && dryAreas.Num() < 8 )
+		{
+			dryAreas.Append( a );
+		}
+	}
+
+	for( int wi = 0; wi < waterAreas.Num(); wi++ )
+	{
+		const int wa = waterAreas[wi];
+		for( int di = 0; di < dryAreas.Num(); di++ )
+		{
+			const int da = dryAreas[di];
+			checkPair( da, wa, walkFlags, "dry_to_water_walk" );
+			checkPair( da, wa, flyFlags, "dry_to_water_fly" );
+			dryWaterTested += 2;
+
+			if( IsProvablyUnreachable( wa, da, walkFlags ) )
+			{
+				waterDryRejected++;
+			}
+			else
+			{
+				failures++;
+				gameLocal.Printf( "WP-AD6 GATE C2: FAIL (water->dry not rejected: %d -> %d)\n", wa, da );
+			}
+			checkPair( wa, da, walkFlags, "water_to_dry_walk" );
+			checkPair( wa, da, flyFlags, "water_to_dry_fly" );
+			waterDryTested += 2;
+		}
+	}
+
+	for( int ci = 0; ci < clusterZeroAreas.Num(); ci++ )
+	{
+		const int cza = clusterZeroAreas[ci];
+		if( normalWalkA > 0 && normalWalkA != cza )
+		{
+			checkPair( cza, normalWalkA, walkFlags, "cluster0_start" );
+			checkPair( normalWalkA, cza, walkFlags, "cluster0_goal" );
+		}
+	}
+
+	// Out-of-bounds & unsupported travel-flag guards (must never crash or reject OOB falsely).
+	if( IsProvablyUnreachable( -1, 1, walkFlags ) ||
+			IsProvablyUnreachable( 0, 1, walkFlags ) ||
+			IsProvablyUnreachable( numAreas, 1, walkFlags ) ||
+			IsProvablyUnreachable( 1, 0, walkFlags ) ||
+			IsProvablyUnreachable( 1, numAreas, walkFlags ) ||
+			( normalWalkA > 0 && normalWalkB > 0 && IsProvablyUnreachable( normalWalkA, normalWalkB, TFL_WALK | TFL_SWIM ) ) )
+	{
+		failures++;
+		gameLocal.Printf( "WP-AD6 GATE C2: FAIL (boundary / unsupported travelFlags guard returned true)\n" );
+	}
+
+	const bool passed = ( falseNegatives == 0 && failures == 0 );
+	if( verbose || !passed )
+	{
+		gameLocal.Printf( "WP-AD6 GATE C2 details: areas=%d clusters=%d portals=%d portalGuard=%d portalPairs=%d bridge=%d/%d shutGoal=%d detour=%d dryToWater=%d waterToDry=%d(rej=%d) alt=(%d,%d)\n",
+						  numAreas, numClusters, numPortals, portalGuardVerified, portalTested,
+						  bridgeTested ? 1 : 0, bridgeSealRejected ? 1 : 0, shutGoalChecked ? 1 : 0,
+						  detourTested, dryWaterTested, waterDryTested, waterDryRejected,
+						  connAltNumLandmarks[0], connAltNumLandmarks[1] );
+	}
+	gameLocal.Printf( "WP-AD6 GATE C2: %s (tested=%d rejected=%d falseNeg=%d failures=%d)\n",
+					  passed ? "PASS" : "FAIL", totalTested, totalRejected, falseNegatives, failures );
+	return passed;
+}
+
+/*
+============
+AAS_RunC2GateTest
+============
+*/
+bool AAS_RunC2GateTest( idAAS* aas, const idCmdArgs& args )
+{
+	if( aas == NULL )
+	{
+		gameLocal.Printf( "WP-AD6 GATE C2: FAIL (null AAS)\n" );
+		return false;
+	}
+	idAASLocal* local = static_cast<idAASLocal*>( aas );
+	return local->RunC2GateTest( args );
 }
 #endif // !defined( ID_RETAIL )

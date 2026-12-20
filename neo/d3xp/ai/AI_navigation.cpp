@@ -141,6 +141,8 @@ void idAI::SetAAS()
 {
 	idStr use_aas;
 
+	memset( static_cast<void*>( areaMemo ), 0, sizeof( areaMemo ) );
+
 	spawnArgs.GetString( "use_aas", NULL, use_aas );
 	aas = gameLocal.GetAAS( use_aas );
 	if( aas )
@@ -238,21 +240,106 @@ int idAI::PointReachableAreaNum( const idVec3& pos, const float boundsScale ) co
 		return 0;
 	}
 
+	if( !ai_cacheCurrentArea.GetBool() )
+	{
+		size = aas->GetSettings()->boundingBoxes[0][1] * boundsScale;
+		bounds[0] = -size;
+		size.z = 32.0f;
+		bounds[1] = size;
+
+		if( move.moveType == MOVETYPE_FLY )
+		{
+			areaNum = aas->PointReachableAreaNum( pos, bounds, AREA_REACHABLE_WALK | AREA_REACHABLE_FLY );
+		}
+		else
+		{
+			areaNum = aas->PointReachableAreaNum( pos, bounds, AREA_REACHABLE_WALK );
+		}
+
+		return areaNum;
+	}
+
+	const int areaFlags = ( move.moveType == MOVETYPE_FLY ) ? ( AREA_REACHABLE_WALK | AREA_REACHABLE_FLY ) : AREA_REACHABLE_WALK;
+	const uint32 rev = aas->GetAreaStateRev();
+
+	for( int i = 0; i < 2; i++ )
+	{
+		const aiAreaMemoSlot_t& slot = areaMemo[i];
+		if( slot.aas == aas &&
+			slot.areaFlags == areaFlags &&
+			slot.aasRev == rev &&
+			memcmp( &slot.boundsScale, &boundsScale, sizeof( float ) ) == 0 &&
+			memcmp( static_cast<const void*>( &slot.origin ), static_cast<const void*>( &pos ), sizeof( idVec3 ) ) == 0 )
+		{
+#if !defined( ID_RETAIL )
+			if( ai_cacheCurrentAreaVerify.GetBool() )
+			{
+				size = aas->GetSettings()->boundingBoxes[0][1] * boundsScale;
+				bounds[0] = -size;
+				size.z = 32.0f;
+				bounds[1] = size;
+				const int liveArea = aas->PointReachableAreaNum( pos, bounds, areaFlags );
+				if( liveArea != slot.areaNum )
+				{
+					gameLocal.areaMemoVerifyMismatches++;
+					common->Error( "ai_cacheCurrentAreaVerify: idAI memo mismatch for ent %d slot %d (cached=%d, live=%d, rev=%u)",
+						entityNumber, i, slot.areaNum, liveArea, rev );
+				}
+			}
+#endif
+			gameLocal.areaMemoHits++;
+			return slot.areaNum;
+		}
+	}
+
 	size = aas->GetSettings()->boundingBoxes[0][1] * boundsScale;
 	bounds[0] = -size;
 	size.z = 32.0f;
 	bounds[1] = size;
 
-	if( move.moveType == MOVETYPE_FLY )
-	{
-		areaNum = aas->PointReachableAreaNum( pos, bounds, AREA_REACHABLE_WALK | AREA_REACHABLE_FLY );
-	}
-	else
-	{
-		areaNum = aas->PointReachableAreaNum( pos, bounds, AREA_REACHABLE_WALK );
-	}
+	areaNum = aas->PointReachableAreaNum( pos, bounds, areaFlags );
+
+	const idVec3& selfOrigin = physicsObj.GetOrigin();
+	const int slotIdx = ( memcmp( static_cast<const void*>( &pos ), static_cast<const void*>( &selfOrigin ), sizeof( idVec3 ) ) == 0 ) ? 0 : 1;
+	aiAreaMemoSlot_t& dst = areaMemo[slotIdx];
+	dst.aas = aas;
+	memcpy( static_cast<void*>( &dst.origin ), static_cast<const void*>( &pos ), sizeof( idVec3 ) );
+	memcpy( &dst.boundsScale, &boundsScale, sizeof( float ) );
+	dst.areaFlags = areaFlags;
+	dst.aasRev = rev;
+	dst.reserved = 0;
+	dst.areaNum = areaNum;
+	gameLocal.areaMemoMisses++;
 
 	return areaNum;
+}
+
+/*
+=====================
+idAI::PointReachableAreaNumForEntity
+=====================
+*/
+int idAI::PointReachableAreaNumForEntity( const idEntity* ent, const idVec3& pos, const float boundsScale ) const
+{
+	if( !aas )
+	{
+		return 0;
+	}
+	if( !ent || !ai_cacheCurrentArea.GetBool() )
+	{
+		return PointReachableAreaNum( pos, boundsScale );
+	}
+
+	// Fable M6: Only route through the shared entity slot when pos bitwise matches the entity's physics origin
+	// so monster-specific projections (flyer offset, lastReachable/lastVisible) stay in per-AI areaMemo[1].
+	const idVec3& entOrigin = ent->GetPhysics()->GetOrigin();
+	if( memcmp( static_cast<const void*>( &pos ), static_cast<const void*>( &entOrigin ), sizeof( idVec3 ) ) != 0 )
+	{
+		return PointReachableAreaNum( pos, boundsScale );
+	}
+
+	const int areaFlags = ( move.moveType == MOVETYPE_FLY ) ? ( AREA_REACHABLE_WALK | AREA_REACHABLE_FLY ) : AREA_REACHABLE_WALK;
+	return gameLocal.LookupActorAreaMemo( ent->entityNumber, aas, pos, areaFlags, boundsScale );
 }
 
 /*
@@ -582,7 +669,7 @@ bool idAI::MoveToEnemy()
 	move.toAreaNum = 0;
 	if( aas )
 	{
-		move.toAreaNum = PointReachableAreaNum( pos );
+		move.toAreaNum = PointReachableAreaNumForEntity( enemyEnt, pos );
 		aas->PushPointIntoAreaNum( move.toAreaNum, pos );
 
 		areaNum	= PointReachableAreaNum( physicsObj.GetOrigin() );
@@ -663,7 +750,7 @@ bool idAI::MoveToEntity( idEntity* ent )
 	move.toAreaNum = 0;
 	if( aas )
 	{
-		move.toAreaNum = PointReachableAreaNum( pos );
+		move.toAreaNum = PointReachableAreaNumForEntity( ent, pos );
 		aas->PushPointIntoAreaNum( move.toAreaNum, pos );
 
 		areaNum	= PointReachableAreaNum( physicsObj.GetOrigin() );

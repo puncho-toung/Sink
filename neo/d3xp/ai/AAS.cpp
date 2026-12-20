@@ -121,6 +121,18 @@ idAASLocal::idAASLocal()
 	flowCells = NULL;
 	flowUseCount = 0;
 	//puncho end
+	connBuilt = false;
+	for( int p = 0; p < AAS_CONN_NUM_PROFILES; p++ )
+	{
+		connDynamicValid[p] = false;
+		dynClusterCompRev[p] = 0u;
+		connAltNumLandmarks[p] = 0;
+	}
+	c2Queries = 0;
+	c2Rejected = 0;
+	c2VerifyConfirmed = 0;
+	c2VerifyFalseNegatives = 0;
+	c2Verifying = false;
 }
 
 /*
@@ -253,6 +265,18 @@ bool idAASLocal::Init( const idStr& mapName, unsigned int mapFileCRC )
 			lastKeepClearedObstacles = 0;
 			RemoveAllObstacles();
 			FlushFlowFields();	//puncho - ai-avoidance (WP-A6, audit M5): the previous game's slots and cells go (its first asks filled them); the routing cache stays, as stock keeps it
+			BumpRevisionsForLegacyKeep();
+		}
+		if( AAS_UnreachableRejectActive() )
+		{
+			if( !connBuilt )
+			{
+				SetupConnectivity();
+			}
+		}
+		else if( connBuilt )
+		{
+			ShutdownConnectivity();
 		}
 		SetupRouter();	//puncho - R2 router: loaded again on a kept file; it follows the switch and starts from the file's present doors
 	}
@@ -297,6 +321,10 @@ void idAASLocal::SetupRouter()
 	if( router->Init( file, file->GetName() ) == 0 )
 	{
 		ShutdownRouter();	// the map has none
+	}
+	else
+	{
+		router->SetDetourHook( &idAASLocal::C2DetourHook_s, this );
 	}
 }
 
@@ -396,6 +424,17 @@ int64 idAASLocal::RoutingBytes() const
 	bytes += ( int64 )file->GetNumAreas() * sizeof( idRoutingUpdate );
 	bytes += ( ( int64 )file->GetNumPortals() + 1 ) * sizeof( idRoutingUpdate );
 	bytes += ( int64 )file->GetNumAreas() * sizeof( unsigned short );
+	for( int p = 0; p < AAS_CONN_NUM_PROFILES; p++ )
+	{
+		bytes += ( int64 )connNodes[p].Allocated();
+		bytes += ( int64 )connDirectOff[p].Allocated();
+		bytes += ( int64 )connDirectAdj[p].Allocated();
+		bytes += ( int64 )dynClusterComp[p].Allocated();
+		bytes += ( int64 )connAltDist[p].Allocated();
+	}
+	bytes += ( int64 )connBfsQueue.Allocated();
+	bytes += ( int64 )connClusterPortalOff.Allocated();
+	bytes += ( int64 )connClusterPortalIds.Allocated();
 	return bytes;
 }
 
@@ -580,4 +619,116 @@ void idAASLocal::GetEdge( int edgeNum, idVec3& start, idVec3& end ) const
 	const int* v = file->GetEdge( abs( edgeNum ) ).vertexNum;
 	start = file->GetVertex( v[INT32_SIGNBITSET( edgeNum )] );
 	end = file->GetVertex( v[INT32_SIGNBITNOTSET( edgeNum )] );
+}
+
+/*
+============
+idAASLocal::GetNumClusters
+============
+*/
+int idAASLocal::GetNumClusters() const
+{
+	if( !file )
+	{
+		return 0;
+	}
+	return file->GetNumClusters();
+}
+
+/*
+============
+idAASLocal::GetAreaCluster
+============
+*/
+int idAASLocal::GetAreaCluster( int areaNum ) const
+{
+	if( !file || areaNum < 0 || areaNum >= file->GetNumAreas() )
+	{
+		return 0;
+	}
+	return file->GetArea( areaNum ).cluster;
+}
+
+/*
+============
+idAASLocal::GetNumPortals
+============
+*/
+int idAASLocal::GetNumPortals() const
+{
+	if( !file )
+	{
+		return 0;
+	}
+	return file->GetNumPortals();
+}
+
+/*
+============
+idAASLocal::GetPortalAreaNum
+============
+*/
+int idAASLocal::GetPortalAreaNum( int portalNum ) const
+{
+	if( !file || portalNum < 0 || portalNum >= file->GetNumPortals() )
+	{
+		return 0;
+	}
+	return file->GetPortal( portalNum ).areaNum;
+}
+
+/*
+============
+idAASLocal::GetPortalClusters
+============
+*/
+void idAASLocal::GetPortalClusters( int portalNum, int& cluster0, int& cluster1 ) const
+{
+	if( !file || portalNum < 0 || portalNum >= file->GetNumPortals() )
+	{
+		cluster0 = 0;
+		cluster1 = 0;
+		return;
+	}
+	const aasPortal_t& portal = file->GetPortal( portalNum );
+	cluster0 = portal.clusters[0];
+	cluster1 = portal.clusters[1];
+}
+
+/*
+============
+idAASLocal::GetClusterNumPortals
+============
+*/
+int idAASLocal::GetClusterNumPortals( int clusterNum ) const
+{
+	if( !file || clusterNum <= 0 || clusterNum >= file->GetNumClusters() )
+	{
+		return 0;
+	}
+	return file->GetCluster( clusterNum ).numPortals;
+}
+
+/*
+============
+idAASLocal::GetClusterPortalNum
+============
+*/
+int idAASLocal::GetClusterPortalNum( int clusterNum, int portalIndex ) const
+{
+	if( !file || clusterNum <= 0 || clusterNum >= file->GetNumClusters() )
+	{
+		return 0;
+	}
+	const aasCluster_t& cluster = file->GetCluster( clusterNum );
+	if( portalIndex < 0 || portalIndex >= cluster.numPortals )
+	{
+		return 0;
+	}
+	const int idx = cluster.firstPortal + portalIndex;
+	if( idx < 0 || idx >= file->GetNumPortalIndexes() )
+	{
+		return 0;
+	}
+	return file->GetPortalIndex( idx );
 }

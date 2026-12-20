@@ -226,6 +226,12 @@ idCVar ai_avoidHorizon(				"ai_avoidHorizon",			"0",			CVAR_GAME | CVAR_FLOAT, "
 idCVar ai_avoidInflate(				"ai_avoidInflate",			"0",			CVAR_GAME | CVAR_FLOAT, "with ai_avoidHorizon, grow the obstacle search box by this on every side instead of the derived figure; 0 = twice the largest spawned actor or moveable plus the agent (the room to pass one of them), 256 = the stock room", 0.0f, 1024.0f );
 idCVar ai_avoidWallCache(			"ai_avoidWallCache",		"1",			CVAR_GAME | CVAR_BOOL, "take the AAS wall-edge obstacles from the per-area cache; 0 = rebuild them from the wall edges on every plan (stock)" );
 //puncho end
+// WP-AD6: General AI Navigation Toolkit (C3 exact-origin area memo & C1 tactical n-grams)
+idCVar ai_cacheCurrentArea(			"ai_cacheCurrentArea",			"1",			CVAR_GAME | CVAR_BOOL | CVAR_NOCHEAT, "WP-AD6 (C3): exact bitwise-origin memo for AAS PointReachableAreaNum queries" );
+idCVar ai_cacheCurrentAreaVerify(	"ai_cacheCurrentAreaVerify",	"0",			CVAR_GAME | CVAR_BOOL | CVAR_NOCHEAT, "WP-AD6 (C3): verify cached PointReachableAreaNum hits against live AAS queries (non-retail only)" );
+idCVar ai_tacticalNgram(			"ai_tacticalNgram",				"1",			CVAR_GAME | CVAR_BOOL | CVAR_NOCHEAT, "WP-AD6 (C1): update and expose player/target cluster-transition history n-grams at tic boundary" );
+idCVar ai_tacticalNgramHalfLifeSec(	"ai_tacticalNgramHalfLifeSec",	"60",			CVAR_GAME | CVAR_INTEGER | CVAR_NOCHEAT, "WP-AD6 (C1): exponential half-life in seconds for tactical n-gram weights", 1, 3600 );
+idCVar ai_tacticalNgramVerify(		"ai_tacticalNgramVerify",		"0",			CVAR_GAME | CVAR_BOOL | CVAR_NOCHEAT, "WP-AD6 (C1): verify tactical n-gram invariants and table bounds (non-retail only)" );
 
 idCVar g_dvTime(					"g_dvTime",					"1",			CVAR_GAME | CVAR_FLOAT, "" );
 idCVar g_dvAmplitude(				"g_dvAmplitude",			"0.001",		CVAR_GAME | CVAR_FLOAT, "" );

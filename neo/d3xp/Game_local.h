@@ -576,6 +576,30 @@ struct gxClothBrush_t
 	idList<int>		pinnedVerts;
 };
 
+#include "ai/AI_tacticalNgram.h"
+
+// WP-AD6 (C3): Exact-origin AAS PointReachableAreaNum memo slot (40 bytes exact on x64)
+struct aiAreaMemoSlot_t
+{
+	const idAAS*	aas;
+	idVec3			origin;
+	float			boundsScale;
+	int				areaFlags;
+	uint32			aasRev;
+	int				reserved;
+	int				areaNum;
+};
+compile_time_assert( sizeof( void* ) != 8 || sizeof( aiAreaMemoSlot_t ) == 40 );
+
+static const int AI_AREA_MEMO_SLOTS = 512;
+struct aiSharedAreaMemoSlot_t
+{
+	aiAreaMemoSlot_t	slot;
+	int					entityNumber;
+	int					pad;
+};
+compile_time_assert( sizeof( void* ) != 8 || sizeof( aiSharedAreaMemoSlot_t ) == 48 );
+
 class idGameLocal : public idGame
 {
 public:
@@ -1257,6 +1281,17 @@ public:
 	int						aiPhaseOrder[MAX_GENTITIES];
 	int						aiPhaseCount;
 	//puncho end
+
+	// WP-AD6 (C3): Exact-origin 512-slot shared actor AAS area memo (not saved or replicated)
+	aiSharedAreaMemoSlot_t	actorAreaMemo[AI_AREA_MEMO_SLOTS];
+	uint64					areaMemoHits;
+	uint64					areaMemoMisses;
+	uint64					areaMemoVerifyMismatches;
+	void					ClearActorAreaMemo();
+	int						LookupActorAreaMemo( int entityNumber, const idAAS* aas, const idVec3& pos, int areaFlags, float boundsScale );
+
+	// WP-AD6 (C1): Ephemeral tactical n-gram predictor (not saved or replicated)
+	idAITacticalNgram		tacticalNgram;
 };
 
 //============================================================================

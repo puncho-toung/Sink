@@ -360,6 +360,10 @@ void idGameLocal::Clear()
 	aiProfileFile = NULL;
 	aiProfileLen = 0;
 	//puncho end
+
+	// WP-AD6: Clear C3 area memo & C1 tactical n-gram tables
+	ClearActorAreaMemo();
+	tacticalNgram.Clear();
 }
 
 /*
@@ -1369,7 +1373,11 @@ void idGameLocal::LoadMap( const char* mapName, int randseed )
 	playerConnectedAreas.i = -1;
 
 	common->LoadPhase( LOAD_AAS );
+	// WP-AD6: Clear C3 area memo & C1 tactical n-grams before initializing AAS instances
+	ClearActorAreaMemo();
+	tacticalNgram.Clear();
 	AAS_LatchObstacleFix();
+	AAS_LatchUnreachableReject();
 	aasObstacleSlots.Clear();
 	aasObstacleFreeSlots.Clear();
 	aasObstacleCapWarned = false;
@@ -1505,6 +1513,9 @@ void idGameLocal::LocalMapRestart()
 	aiNeighborTic = -1;
 	shooterTokenTic = -1;	//puncho - ai-combat (plans/ai-combat/08-PLAN-shooter-tokens.md, WP-T3): nor are the tokens of the old incarnations
 	//puncho end
+	// WP-AD6: Reset C3 area memo & C1 tactical n-grams across local restart
+	ClearActorAreaMemo();
+	tacticalNgram.Clear();
 
 	MapPopulate( slotGenBeforeRestart );	//puncho - identity (P1-A2)
 
@@ -1552,6 +1563,9 @@ void idGameLocal::MapRestart()
 	{
 		gameLocal.mpGame.ReloadScoreboard();
 	}
+	// WP-AD6: Ensure C3 area memo & C1 tactical n-grams are clean after MapRestart
+	ClearActorAreaMemo();
+	tacticalNgram.Clear();
 }
 
 /*
@@ -2160,6 +2174,9 @@ bool idGameLocal::InitFromSaveGame( const char* mapName, idRenderWorld* renderWo
 	//puncho end
 	worldStore.RestoreOrdinals();
 	mapGraphDirector.MapLoaded();
+	// WP-AD6: Clear C3 area memo & C1 tactical n-grams on quickload/save restore (ED4)
+	ClearActorAreaMemo();
+	tacticalNgram.Clear();
 
 	//puncho start - ai-avoidance (WP-A4): the restored actors and moveables, as SpawnEntityDef does for spawned ones
 	for( idEntity* ent = spawnedEntities.Next(); ent != NULL; ent = ent->spawnNode.Next() )
@@ -2360,6 +2377,9 @@ void idGameLocal::MapShutdown()
 	aasObstacleSlots.Clear();
 	aasObstacleFreeSlots.Clear();
 	aasObstacleCapWarned = false;
+	// WP-AD6: Clear C3 area memo & C1 tactical n-grams on map shutdown
+	ClearActorAreaMemo();
+	tacticalNgram.Clear();
 	//puncho start - R6: the switches are a map's. The next map reads its own (NetInterestLatch), and a save that is
 	// loaded next, which reads none, must not inherit this map's ordinal slots
 	netInterest.ordinals = false;
@@ -2414,4 +2434,113 @@ void idGameLocal::MapShutdown()
 	gamestate = GAMESTATE_NOMAP;
 
 	Printf( "--------------------------------------\n" );
+}
+
+/*
+===========
+idGameLocal::ClearActorAreaMemo
+===========
+*/
+void idGameLocal::ClearActorAreaMemo()
+{
+	memset( static_cast<void*>( actorAreaMemo ), 0, sizeof( actorAreaMemo ) );
+	for( int i = 0; i < AI_AREA_MEMO_SLOTS; i++ )
+	{
+		actorAreaMemo[i].slot.aas = NULL;
+		actorAreaMemo[i].entityNumber = -1;
+	}
+	areaMemoHits = 0;
+	areaMemoMisses = 0;
+	areaMemoVerifyMismatches = 0;
+}
+
+/*
+===========
+idGameLocal::LookupActorAreaMemo
+===========
+*/
+int idGameLocal::LookupActorAreaMemo( int entityNumber, const idAAS* aas, const idVec3& pos, int areaFlags, float boundsScale )
+{
+	if( !aas || !aas->GetSettings() )
+	{
+		return 0;
+	}
+
+	auto computeScaledBounds = [&]() -> idBounds
+	{
+		idVec3 size = aas->GetSettings()->boundingBoxes[0][1] * boundsScale;
+		idBounds b;
+		b[0] = -size;
+		size.z = 32.0f;
+		b[1] = size;
+		return b;
+	};
+
+	if( !ai_cacheCurrentArea.GetBool() )
+	{
+		const idBounds bounds = computeScaledBounds();
+		return aas->PointReachableAreaNum( pos, bounds, areaFlags );
+	}
+
+	uint32 aasIdx = 0u;
+	for( int i = 0; i < aasList.Num(); i++ )
+	{
+		if( aasList[i] == aas )
+		{
+			aasIdx = ( uint32 )( i + 1 );
+			break;
+		}
+	}
+
+	uint32 scaleBits = 0u;
+	memcpy( &scaleBits, &boundsScale, sizeof( uint32 ) );
+
+	uint64 h = ( uint64 )( uint32 )entityNumber * 0x9e3779b97f4a7c15ULL;
+	h ^= ( uint64 )aasIdx * 0xbf58476d1ce4e5b9ULL;
+	h = ( h ^ ( h >> 30 ) ) * 0xbf58476d1ce4e5b9ULL;
+	h ^= ( ( uint64 )( uint32 )areaFlags << 32 ) | ( uint64 )scaleBits;
+	h = ( h ^ ( h >> 27 ) ) * 0x94d049bb133111ebULL;
+	h = h ^ ( h >> 31 );
+
+	const uint32 idx = ( uint32 )( h & ( uint64 )( AI_AREA_MEMO_SLOTS - 1 ) );
+	aiSharedAreaMemoSlot_t& entry = actorAreaMemo[idx];
+	const uint32 rev = aas->GetAreaStateRev();
+
+	if( entry.entityNumber == entityNumber &&
+		entry.slot.aas == aas &&
+		entry.slot.areaFlags == areaFlags &&
+		entry.slot.aasRev == rev &&
+		memcmp( &entry.slot.boundsScale, &boundsScale, sizeof( float ) ) == 0 &&
+		memcmp( static_cast<const void*>( &entry.slot.origin ), static_cast<const void*>( &pos ), sizeof( idVec3 ) ) == 0 )
+	{
+#if !defined( ID_RETAIL )
+		if( ai_cacheCurrentAreaVerify.GetBool() )
+		{
+			const idBounds bounds = computeScaledBounds();
+			const int liveArea = aas->PointReachableAreaNum( pos, bounds, areaFlags );
+			if( liveArea != entry.slot.areaNum )
+			{
+				areaMemoVerifyMismatches++;
+				common->Error( "ai_cacheCurrentAreaVerify: shared memo mismatch for ent %d (cached=%d, live=%d, rev=%u)",
+					entityNumber, entry.slot.areaNum, liveArea, rev );
+			}
+		}
+#endif
+		areaMemoHits++;
+		return entry.slot.areaNum;
+	}
+
+	const idBounds bounds = computeScaledBounds();
+	const int areaNum = aas->PointReachableAreaNum( pos, bounds, areaFlags );
+	entry.entityNumber = entityNumber;
+	entry.pad = 0;
+	entry.slot.aas = aas;
+	memcpy( static_cast<void*>( &entry.slot.origin ), static_cast<const void*>( &pos ), sizeof( idVec3 ) );
+	memcpy( &entry.slot.boundsScale, &boundsScale, sizeof( float ) );
+	entry.slot.areaFlags = areaFlags;
+	entry.slot.aasRev = rev;
+	entry.slot.reserved = 0;
+	entry.slot.areaNum = areaNum;
+	areaMemoMisses++;
+	return areaNum;
 }

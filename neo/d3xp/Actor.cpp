@@ -2142,9 +2142,6 @@ idActor::GetAASLocation
 */
 void idActor::GetAASLocation( idAAS* aas, idVec3& pos, int& areaNum ) const
 {
-	idVec3		size;
-	idBounds	bounds;
-
 	GetFloorPos( 64.0f, pos );
 	if( !aas )
 	{
@@ -2152,12 +2149,7 @@ void idActor::GetAASLocation( idAAS* aas, idVec3& pos, int& areaNum ) const
 		return;
 	}
 
-	size = aas->GetSettings()->boundingBoxes[0][1];
-	bounds[0] = -size;
-	size.z = 32.0f;
-	bounds[1] = size;
-
-	areaNum = aas->PointReachableAreaNum( pos, bounds, AREA_REACHABLE_WALK );
+	areaNum = gameLocal.LookupActorAreaMemo( entityNumber, aas, pos, AREA_REACHABLE_WALK, 1.0f );
 	if( areaNum )
 	{
 		aas->PushPointIntoAreaNum( areaNum, pos );

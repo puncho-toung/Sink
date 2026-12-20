@@ -786,6 +786,7 @@ protected:
 	bool					ReachedPos( const idVec3& pos, const moveCommand_t moveCommand ) const;
 	float					TravelDistance( const idVec3& start, const idVec3& end ) const;
 	int						PointReachableAreaNum( const idVec3& pos, const float boundsScale = 2.0f ) const;
+	int						PointReachableAreaNumForEntity( const idEntity* ent, const idVec3& pos, const float boundsScale = 2.0f ) const;
 	bool					PathToGoal( aasPath_t& path, int areaNum, const idVec3& origin, int goalAreaNum, const idVec3& goalOrigin ) const;
 	void					DrawRoute() const;
 	bool					GetMovePos( idVec3& seekPos );
@@ -1002,7 +1003,17 @@ protected:
 	void					Event_StartEmitter( const char* name, const char* joint, const char* particle );
 	void					Event_GetEmitter( const char* name );
 	void					Event_StopEmitter( const char* name );
+
+private:
+	mutable aiAreaMemoSlot_t areaMemo[2];
+#if !defined( ID_RETAIL )
+	friend bool				AASToolkitTest_RunC3();
+#endif
 };
+
+#if !defined( ID_RETAIL )
+bool AASToolkitTest_RunC3();
+#endif
 
 //puncho - P2b.2.5c: idCombatNode's spawn rows (K2), Spawn only (Save and Restore stay hand-written): the keyed members
 // Spawn reads through one SCHEMA_SPAWN, and KEYONLY the locals height and fov and the late use_once (Event_MarkUsed);

@@ -1350,12 +1350,20 @@ bool idAI::FindPathAroundObstacles( const idPhysics* physics, const idAAS* aas, 
 		return true;
 	}
 
-	bounds[1] = aas->GetSettings()->boundingBoxes[0][1];
-	bounds[0] = -bounds[1];
-	bounds[1].z = 32.0f;
-
 	// get the AAS area number and a valid point inside that area
-	areaNum = aas->PointReachableAreaNum( path.startPosOutsideObstacles, bounds, ( AREA_REACHABLE_WALK | AREA_REACHABLE_FLY ) );
+	const idClipModel* clipModel = ( physics != NULL ) ? physics->GetClipModel() : NULL;
+	const idEntity* selfEnt = ( clipModel != NULL ) ? clipModel->GetEntity() : NULL;
+	if( selfEnt != NULL )
+	{
+		areaNum = gameLocal.LookupActorAreaMemo( selfEnt->entityNumber, aas, path.startPosOutsideObstacles, ( AREA_REACHABLE_WALK | AREA_REACHABLE_FLY ), 1.0f );
+	}
+	else
+	{
+		bounds[1] = aas->GetSettings()->boundingBoxes[0][1];
+		bounds[0] = -bounds[1];
+		bounds[1].z = 32.0f;
+		areaNum = aas->PointReachableAreaNum( path.startPosOutsideObstacles, bounds, ( AREA_REACHABLE_WALK | AREA_REACHABLE_FLY ) );
+	}
 	aas->PushPointIntoAreaNum( areaNum, path.startPosOutsideObstacles );
 
 	// get all the nearby obstacles

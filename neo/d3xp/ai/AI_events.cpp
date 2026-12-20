@@ -534,7 +534,7 @@ void idAI::Event_ClosestReachableEnemyOfEntity( idEntity* team_mate )
 		if( distSquared < bestDistSquared )
 		{
 			const idVec3& enemyPos = ent->GetPhysics()->GetOrigin();
-			enemyAreaNum = PointReachableAreaNum( enemyPos );
+			enemyAreaNum = PointReachableAreaNumForEntity( ent, enemyPos );
 			if( ( areaNum != 0 ) && PathToGoal( path, areaNum, origin, enemyAreaNum, enemyPos ) )
 			{
 				bestEnt = ent;
@@ -3294,7 +3294,7 @@ void idAI::Event_CanReachEntity( idEntity* ent )
 		pos = ent->GetPhysics()->GetOrigin();
 	}
 
-	toAreaNum = PointReachableAreaNum( pos );
+	toAreaNum = PointReachableAreaNumForEntity( ent, pos );
 	if( !toAreaNum )
 	{
 		idThread::ReturnInt( false );
@@ -3345,7 +3345,7 @@ void idAI::Event_CanReachEnemy()
 	else
 	{
 		pos = enemyEnt->GetPhysics()->GetOrigin();
-		toAreaNum = PointReachableAreaNum( pos );
+		toAreaNum = PointReachableAreaNumForEntity( enemyEnt, pos );
 	}
 
 	if( !toAreaNum )
@@ -3396,7 +3396,7 @@ void idAI::Event_GetReachableEntityPosition( idEntity* ent )
 
 	if( aas )
 	{
-		toAreaNum = PointReachableAreaNum( pos );
+		toAreaNum = PointReachableAreaNumForEntity( ent, pos );
 		aas->PushPointIntoAreaNum( toAreaNum, pos );
 	}
 

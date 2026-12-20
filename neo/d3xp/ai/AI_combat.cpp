@@ -577,10 +577,10 @@ void idAI::SetEnemyPosition()
 	else
 	{
 		lastVisibleReachableEnemyAreaNum = move.toAreaNum;
-		enemyAreaNum = PointReachableAreaNum( lastVisibleEnemyPos, 1.0f );
+		enemyAreaNum = PointReachableAreaNumForEntity( enemyEnt, lastVisibleEnemyPos, 1.0f );
 		if( !enemyAreaNum )
 		{
-			enemyAreaNum = PointReachableAreaNum( lastReachableEnemyPos, 1.0f );
+			enemyAreaNum = PointReachableAreaNumForEntity( enemyEnt, lastReachableEnemyPos, 1.0f );
 			pos = lastReachableEnemyPos;
 		}
 		if( !enemyAreaNum )
@@ -631,7 +631,7 @@ void idAI::SetEnemyPosition()
 			end.z += enemyEnt->EyeOffset().z + fly_offset;
 			idAI::PredictPath( this, aas, move.moveDest, end - move.moveDest, 1000, 1000, SE_BLOCKED, path );
 			move.moveDest = path.endPos;
-			move.toAreaNum = PointReachableAreaNum( move.moveDest, 1.0f );
+			move.toAreaNum = PointReachableAreaNumForEntity( enemyEnt, move.moveDest, 1.0f );
 		}
 	}
 }
@@ -683,7 +683,7 @@ void idAI::UpdateEnemyPosition()
 		}
 		else
 		{
-			enemyAreaNum = PointReachableAreaNum( enemyPos, 1.0f );
+			enemyAreaNum = PointReachableAreaNumForEntity( enemyEnt, enemyPos, 1.0f );
 			if( enemyAreaNum )
 			{
 				areaNum = PointReachableAreaNum( org );
@@ -779,7 +779,7 @@ void idAI::SetEnemy( idActor* newEnemy )
 
 		lastReachableEnemyPos = lastVisibleEnemyPos;
 		lastVisibleReachableEnemyPos = lastReachableEnemyPos;
-		enemyAreaNum = PointReachableAreaNum( lastReachableEnemyPos, 1.0f );
+		enemyAreaNum = PointReachableAreaNumForEntity( newEnemy, lastReachableEnemyPos, 1.0f );
 		if( aas && enemyAreaNum )
 		{
 			aas->PushPointIntoAreaNum( enemyAreaNum, lastReachableEnemyPos );

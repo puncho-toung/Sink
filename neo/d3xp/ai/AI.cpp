@@ -285,6 +285,7 @@ idAI::idAI()
 {
 	aas					= NULL;
 	travelFlags			= TFL_WALK | TFL_AIR;
+	memset( static_cast<void*>( areaMemo ), 0, sizeof( areaMemo ) );
 
 	kickForce			= 2048.0f;
 	ignore_obstacles	= false;
@@ -596,6 +597,8 @@ void idAI::Restore( idRestoreGame* savefile )
 	int			i;
 	int			num;
 	idBounds	bounds;
+
+	memset( static_cast<void*>( areaMemo ), 0, sizeof( areaMemo ) );
 
 	savefile->ReadInt( travelFlags );
 	move.Restore( savefile );

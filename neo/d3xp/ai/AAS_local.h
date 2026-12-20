@@ -189,6 +189,13 @@ public:
 	virtual void				RemoveObstacleAtSlot( uint16 slot, uint16 gen );
 	virtual uint32				GetAreaStateRev() const;
 	virtual uint32				GetPortalGraphRev() const;
+	virtual int					GetNumClusters() const;
+	virtual int					GetAreaCluster( int areaNum ) const;
+	virtual int					GetNumPortals() const;
+	virtual int					GetPortalAreaNum( int portalNum ) const;
+	virtual void				GetPortalClusters( int portalNum, int& cluster0, int& cluster1 ) const;
+	virtual int					GetClusterNumPortals( int clusterNum ) const;
+	virtual int					GetClusterPortalNum( int clusterNum, int portalIndex ) const;
 	virtual int					TravelTimeToGoalArea( int areaNum, const idVec3& origin, int goalAreaNum, int travelFlags ) const;
 	virtual bool				RouteToGoalAreaId( int areaNum, const idVec3 origin, int goalAreaNum, int travelFlags, int& travelTime, uint32& reachId ) const;
 	virtual bool				GetReachabilityInfo( uint32 reachId, aasReachInfo_t& out ) const;
@@ -207,6 +214,7 @@ public:
 	void						RunObstacleProbe( int areaOverride, float boxHalf ) const;	// WP-AD0 (R2-A12)
 	void						RunFlatVerifyTest();		// WP-AD3: automated Gate AAS-A flat vs legacy verifier
 	void						RunObstacleGateTest( const idCmdArgs& args );	// WP-AD4: automated Gates A1..A4 & om64k_bench
+	bool						RunC2GateTest( const idCmdArgs& args );			// WP-AD6: automated Gate C2 connectivity verifier
 #endif
 	//puncho end
 
@@ -362,6 +370,41 @@ private:	// routing
 	void						EnsureDynReachArrays();
 	void						InvalidateScopedAreas( const idList<int, TAG_AAS>& areas );
 	void						ResetForKeepReload();
+	void						BumpRevisionsForLegacyKeep();
+	bool						RouteToGoalAreaIdImpl( int areaNum, const idVec3& origin, int goalAreaNum, int travelFlags, int& travelTime, uint32& reachId, bool allowRouter = true ) const;
+
+private:	// WP-AD6 Module C2: 32-bit static + dynamic portal-epoch connectivity
+	static const int			AAS_CONN_NUM_PROFILES = 2;
+	static const uint32			AAS_CONN_OUT_EDGE_BIT = 0x80000000u;
+	static const uint32			AAS_CONN_TOPO_MASK = 0x7FFFFFFFu;
+	struct aasConnNode_t
+	{
+		uint32					weakCompId;
+		uint32					topoAndOut;	// top bit = hasOutEdge, low 31 bits = topoRank
+	};
+	bool						connBuilt;
+	bool						connDynamicValid[AAS_CONN_NUM_PROFILES];
+	idList<aasConnNode_t, TAG_AAS> connNodes[AAS_CONN_NUM_PROFILES];
+	idList<int, TAG_AAS>		connDirectOff[AAS_CONN_NUM_PROFILES];
+	idList<int, TAG_AAS>		connDirectAdj[AAS_CONN_NUM_PROFILES];
+	mutable idList<uint32, TAG_AAS> dynClusterComp[AAS_CONN_NUM_PROFILES];
+	mutable uint32				dynClusterCompRev[AAS_CONN_NUM_PROFILES];
+	mutable idList<int, TAG_AAS> connBfsQueue;
+	idList<int, TAG_AAS>		connClusterPortalOff;
+	idList<int, TAG_AAS>		connClusterPortalIds;
+	idList<uint16, TAG_AAS>		connAltDist[AAS_CONN_NUM_PROFILES];
+	int							connAltNumLandmarks[AAS_CONN_NUM_PROFILES];
+	mutable uint64				c2Queries;
+	mutable uint64				c2Rejected;
+	mutable uint64				c2VerifyConfirmed;
+	mutable uint64				c2VerifyFalseNegatives;
+	mutable bool				c2Verifying;
+
+	void						SetupConnectivity();
+	void						ShutdownConnectivity();
+	void						EnsureDynClusterComp( int p ) const;
+	bool						IsProvablyUnreachable( int areaNum, int goalAreaNum, int travelFlags ) const;
+	static bool					C2DetourHook_s( void* ctx, int areaNum, int goalAreaNum, int travelFlags, int& outHeuristic );
 
 private:	// pathing
 	//puncho start - ai-avoidance (WP-A2)

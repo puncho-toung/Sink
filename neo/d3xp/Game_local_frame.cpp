@@ -1235,6 +1235,11 @@ void idGameLocal::RunFrame( idUserCmdMgr& cmdMgr, gameReturn_t& ret )
 				passStats.nShared = numShared;
 			}
 			//puncho end
+			// WP-AD6 (C1): Update tactical n-grams strictly at post-physics tic boundary (outside ai_neighborGrid gate)
+			if( ai_tacticalNgram.GetBool() && !common->IsClient() )
+			{
+				tacticalNgram.Tick( framenum );
+			}
 			//puncho start - ai-avoidance (plans/ai-avoidance/00-PLAN.md §3.3, WP-A5): the neighbour grid from the positions this
 			// tic's physics produced, read by the next tic's thinks; separation needs it, the obstacle gather uses it when there
 			if( ai_neighborGrid.GetBool() || ai_separation.GetBool() )

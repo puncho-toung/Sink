@@ -51,7 +51,7 @@ If you have questions concerning this license or the applicable additional terms
 ===============================================================================
 */
 
-static idCVar aasVis_mode( "aasVis_mode", "0", CVAR_GAME | CVAR_CHEAT | CVAR_INTEGER, "the AAS visualizer draws the AAS aas_test names: 0 off, 1 cluster, 2 layer, 3 flags, 4 out-degree, 5 reach from the main set or from aasVis anchor's area (green both ways, blue trap, yellow entry only, red island), 6 the type aasVis_other compared, 7 problems only; aasVis alone lists its commands", 0, 7 );
+static idCVar aasVis_mode( "aasVis_mode", "0", CVAR_GAME | CVAR_CHEAT | CVAR_INTEGER, "the AAS visualizer draws the AAS aas_test names: 0 off, 1 cluster, 2 layer, 3 flags, 4 out-degree, 5 reach from the main set or from aasVis anchor's area (green both ways, blue trap, yellow entry only, red island), 6 the type aasVis_other compared, 7 problems only, 8 tactical-ngram; aasVis alone lists its commands", 0, 8 );
 static idCVar aasVis_reach( "aasVis_reach", "1", CVAR_GAME | CVAR_CHEAT | CVAR_INTEGER, "reaches as arrows: 0 none, 1 the one-way and non-walk ones, 2 every one within half the radius (fly ones too)", 0, 2 );
 static idCVar aasVis_flags( "aasVis_flags", "walk", CVAR_GAME | CVAR_CHEAT, "the travel flags of the classes and problems: walk (walk + air, the stock walking monsters), fly (walk + air + fly), all (every reach but fly), or a number; aasVis monster sets a monster's" );
 static idCVar aasVis_live( "aasVis_live", "0", CVAR_GAME | CVAR_CHEAT | CVAR_BOOL, "1 = the doors and obstacles of now (looked at each second); 0 = the file as compiled, as the offline tools see it" );
@@ -95,7 +95,7 @@ static const idVec4* const aasVisPalette[VC_NUM] =
 // clusters and the like: twelve colours, no red ( problems ) or white ( portals )
 static const int aasVisHash[12] = { VC_GREEN, VC_YELLOW, VC_ORANGE, VC_BLUE, VC_CYAN, VC_MAGENTA, VC_BROWN, VC_PURPLE, VC_PINK, VC_LIME, VC_TEAL, VC_GOLD };
 
-static const char* const aasVisModeNames[8] = { "off", "cluster", "layer", "flags", "out-degree", "reach", "type", "problems" };
+static const char* const aasVisModeNames[9] = { "off", "cluster", "layer", "flags", "out-degree", "reach", "type", "problems", "tactical-ngram" };
 static const char* const aasVisClassNames[5] = { "none", "island", "entry only", "trap", "main" };	// class + 1
 
 /*
@@ -314,7 +314,7 @@ void AASVis_Command_f( const idCmdArgs& args )
 	}
 	if( args.Argc() < 2 )
 	{
-		gameLocal.Printf( "aasVis: the AAS visualizer of the AAS aas_test names (aasVis_mode 1..7 draws it)\n"
+		gameLocal.Printf( "aasVis: the AAS visualizer of the AAS aas_test names (aasVis_mode 1..8 draws it)\n"
 						  "  aasVis route a | b | go [force]   mark two points, then the route between them once (no route: the gap)\n"
 						  "  aasVis area here | <n> | off      only this area and its reaches (aasVis_area), its numbers printed\n"
 						  "  aasVis types                      one summary line a loaded AAS type\n"
@@ -388,6 +388,8 @@ idAASVis::idAASVis( idAASLocal* aas_ )
 	anchorArea = 0;
 	liveHash = 0;
 	analyzeMs = 0;
+	lastNgramRefreshTime = 0;
+	lastNgramRev = 0;
 	haveBoxes = false;
 	gridMin.Zero();
 	gridCell = AASVIS_CELL;
@@ -458,6 +460,7 @@ size_t idAASVis::Bytes() const
 	bytes += p.node.capacity() + p.floorArea.capacity() + p.polys.capacity() * sizeof( p.polys[0] ) + p.floorU2.capacity() * sizeof( double );
 	bytes += p.center.capacity() * sizeof( p.center[0] ) + ( p.zmin.capacity() + p.zmax.capacity() ) * sizeof( float ) + p.layer.capacity() * sizeof( uint16_t );
 	bytes += ( p.seedArea.capacity() + p.cellFirst.capacity() + p.cellPolys.capacity() ) * sizeof( uint32_t );
+	bytes += ngramClusterScores.capacity() * sizeof( uint32 ) + ngramCellPreds.capacity() * sizeof( aiNgramPrediction_t );
 	return bytes;
 }
 
@@ -968,9 +971,51 @@ void idAASVis::ColorAreas()
 {
 	const int mode = aasVis_mode.GetInteger();
 	const int numAreas = file->GetNumAreas();
+	const int numClusters = file->GetNumClusters();
 	if( mode == 6 )
 	{
 		CompareOther();
+	}
+
+	int ngramTargetEnt = -1;
+	uint32 lastCellId = 0u;
+	uint32 lastCellScore = 0u;
+	const idAAS* const trackedNgramAas = gameLocal.tacticalNgram.GetTrackedAAS();
+	const bool ngramAasMismatch = ( trackedNgramAas != NULL && trackedNgramAas != static_cast<const idAAS*>( aas ) );
+	if( mode == 8 && !ngramAasMismatch )
+	{
+		ngramTargetEnt = gameLocal.tacticalNgram.GetPrimaryTargetEntityNum();
+		if( ngramTargetEnt < 0 )
+		{
+			const idPlayer* lp = gameLocal.GetLocalPlayer();
+			if( lp != NULL )
+			{
+				ngramTargetEnt = lp->entityNumber;
+			}
+		}
+		if( numClusters > 2 )
+		{
+			ngramClusterScores.assign( ( size_t )numClusters, 0u );
+			for( int c = 1; c < numClusters; c++ )
+			{
+				ngramClusterScores[c] = gameLocal.tacticalNgram.ScoreSearchCluster( ngramTargetEnt, ( uint32 )c );
+			}
+		}
+		else
+		{
+			ngramCellPreds.resize( idAITacticalNgram::MAX_ENTRIES );
+			const int nCellPreds = ( ngramTargetEnt >= 0 )
+				? gameLocal.tacticalNgram.PredictNextClusters( ngramTargetEnt, ngramCellPreds.data(), idAITacticalNgram::MAX_ENTRIES )
+				: 0;
+			ngramCellPreds.resize( ( size_t )nCellPreds );
+			if( nCellPreds > 1 )
+			{
+				std::sort( ngramCellPreds.begin(), ngramCellPreds.end(), []( const aiNgramPrediction_t& a, const aiNgramPrediction_t& b )
+				{
+					return a.regionId < b.regionId;
+				} );
+			}
+		}
 	}
 
 	// mode 7 and the markers: the problems' areas, a component problem's whole component
@@ -1130,15 +1175,100 @@ void idAASVis::ColorAreas()
 					priority = problemMark[i];
 				}
 				break;
+			case 8:
+			{
+				if( ngramAasMismatch )
+				{
+					break;
+				}
+				uint32 scoreQ16 = 0u;
+				if( numClusters > 2 )
+				{
+					if( area.cluster > 0 && area.cluster < numClusters )
+					{
+						scoreQ16 = ngramClusterScores[ area.cluster ];
+					}
+					else if( area.cluster < 0 )
+					{
+						const int portalIdx = -area.cluster;
+						if( portalIdx > 0 && portalIdx < file->GetNumPortals() )
+						{
+							const aasPortal_t& portal = file->GetPortal( portalIdx );
+							const uint32 s0 = ( portal.clusters[0] > 0 && portal.clusters[0] < numClusters ) ? ngramClusterScores[ portal.clusters[0] ] : 0u;
+							const uint32 s1 = ( portal.clusters[1] > 0 && portal.clusters[1] < numClusters ) ? ngramClusterScores[ portal.clusters[1] ] : 0u;
+							scoreQ16 = Max( s0, s1 );
+						}
+					}
+				}
+				else
+				{
+					const uint32 cellId = idAITacticalNgram::VirtualCellId( area.center );
+					if( cellId == lastCellId )
+					{
+						scoreQ16 = lastCellScore;
+					}
+					else
+					{
+						scoreQ16 = 0u;
+						auto it = std::lower_bound( ngramCellPreds.begin(), ngramCellPreds.end(), cellId, []( const aiNgramPrediction_t& p, uint32 id )
+						{
+							return p.regionId < id;
+						} );
+						if( it != ngramCellPreds.end() && it->regionId == cellId )
+						{
+							scoreQ16 = it->probQ16;
+						}
+						lastCellId = cellId;
+						lastCellScore = scoreQ16;
+					}
+				}
+
+				if( scoreQ16 == 0u )
+				{
+					color = VC_GREY;
+					priority = 0;
+				}
+				else if( scoreQ16 < 3277u )
+				{
+					color = VC_BLUE;
+					priority = 1;
+				}
+				else if( scoreQ16 < 13107u )
+				{
+					color = VC_CYAN;
+					priority = 2;
+				}
+				else if( scoreQ16 < 26214u )
+				{
+					color = VC_YELLOW;
+					priority = 3;
+				}
+				else if( scoreQ16 < 45875u )
+				{
+					color = VC_ORANGE;
+					priority = 4;
+				}
+				else
+				{
+					color = VC_RED;
+					priority = 5;
+				}
+				break;
+			}
 		}
 		// the boxes of the areas without floor only where they say something: out-degree and problems ( elsewhere the
-		// room-high boxes hide the floors )
-		if( !hasFloor && mode != 4 && mode != 7 )
+		// room-high boxes hide the floors; mode 8 skips non-floor boxes so the tactical heatmap stays crisp )
+		if( !hasFloor && ( mode != 4 && mode != 7 ) )
 		{
 			color = VC_NONE;
 		}
 		areaColor[i] = ( byte )color;
 		areaPriority[i] = ( byte )priority;
+	}
+	if( mode == 8 )
+	{
+		lastNgramRefreshTime = gameLocal.time;
+		lastNgramRev = gameLocal.tacticalNgram.GetUpdateRev();
 	}
 	selectValid = false;
 	fillValid = false;
@@ -1399,7 +1529,7 @@ void idAASVis::MakeLabel( int areaNum, aasVisLabel_t& label ) const
 			idStr::snPrintf( label.text, sizeof( label.text ), "%d %s", areaNum, otherNames[ areaNum < ( int )otherClass.size() ? otherClass[areaNum] : 0 ] );
 			break;
 		}
-		default:
+		case 7:
 		{
 			const char* kind = "";
 			for( const aasvis::Problem& problem : result.problems )
@@ -1413,6 +1543,70 @@ void idAASVis::MakeLabel( int areaNum, aasVisLabel_t& label ) const
 			idStr::snPrintf( label.text, sizeof( label.text ), "%d %s", areaNum, kind );
 			break;
 		}
+		case 8:
+		{
+			const idAAS* const tracked = gameLocal.tacticalNgram.GetTrackedAAS();
+			if( tracked != NULL && tracked != static_cast<const idAAS*>( aas ) )
+			{
+				label.text[0] = '\0';
+				break;
+			}
+			int targetEntNum = gameLocal.tacticalNgram.GetPrimaryTargetEntityNum();
+			if( targetEntNum < 0 )
+			{
+				const idPlayer* lp = gameLocal.GetLocalPlayer();
+				if( lp != NULL )
+				{
+					targetEntNum = lp->entityNumber;
+				}
+			}
+			const int numClusters = file->GetNumClusters();
+			uint32 regionId = 0u;
+			uint32 scoreQ16 = 0u;
+			if( numClusters > 2 )
+			{
+				if( area.cluster > 0 && area.cluster < numClusters )
+				{
+					regionId = ( uint32 )area.cluster;
+					scoreQ16 = gameLocal.tacticalNgram.ScoreSearchCluster( targetEntNum, regionId );
+				}
+				else if( area.cluster < 0 )
+				{
+					const int portalIdx = -area.cluster;
+					if( portalIdx > 0 && portalIdx < file->GetNumPortals() )
+					{
+						const aasPortal_t& portal = file->GetPortal( portalIdx );
+						const int c0 = portal.clusters[0];
+						const int c1 = portal.clusters[1];
+						const uint32 s0 = ( c0 > 0 && c0 < numClusters ) ? gameLocal.tacticalNgram.ScoreSearchCluster( targetEntNum, ( uint32 )c0 ) : 0u;
+						const uint32 s1 = ( c1 > 0 && c1 < numClusters ) ? gameLocal.tacticalNgram.ScoreSearchCluster( targetEntNum, ( uint32 )c1 ) : 0u;
+						if( s1 > s0 )
+						{
+							scoreQ16 = s1;
+							regionId = ( c1 > 0 && c1 < numClusters ) ? ( uint32 )c1 : 0u;
+						}
+						else
+						{
+							scoreQ16 = s0;
+							regionId = ( c0 > 0 && c0 < numClusters ) ? ( uint32 )c0 : ( ( c1 > 0 && c1 < numClusters ) ? ( uint32 )c1 : 0u );
+						}
+					}
+				}
+			}
+			else
+			{
+				regionId = idAITacticalNgram::VirtualCellId( area.center );
+				scoreQ16 = gameLocal.tacticalNgram.ScoreSearchCluster( targetEntNum, regionId );
+			}
+			const int pct = ( int )( ( ( uint64 )scoreQ16 * 100u + 32768u ) >> 16 );
+			aiNgramLoopInfo_t loopInfo;
+			const bool hasLoop = ( targetEntNum >= 0 ) && gameLocal.tacticalNgram.DetectLoop( targetEntNum, loopInfo );
+			idStr::snPrintf( label.text, sizeof( label.text ), "%d r%u %d%%%s", areaNum, regionId, pct, hasLoop ? " L" : "" );
+			break;
+		}
+		default:
+			label.text[0] = '\0';
+			break;
 	}
 }
 
@@ -1635,8 +1829,9 @@ idAASVis::DrawStatus
 void idAASVis::DrawStatus( const idVec3& eye, const idMat3& axis ) const
 {
 	const int mode = aasVis_mode.GetInteger();
+	const int modeIdx = idMath::ClampInt( 0, 8, mode );
 	idStr line1, line2;
-	line1.Format( "aasVis %s  mode %d %s  flags %s  areas %d  radius %.0f%s", typeName.c_str(), mode, aasVisModeNames[mode], maskSource.c_str(),
+	line1.Format( "aasVis %s  mode %d %s  flags %s  areas %d  radius %.0f%s", typeName.c_str(), mode, aasVisModeNames[modeIdx], maskSource.c_str(),
 				  selectedAreas, aasVis_radius.GetFloat(), ( reachedRadius > 0.0f && reachedRadius < aasVis_radius.GetFloat() ) ? va( " -> %.0f (lines)", reachedRadius ) : "" );
 	if( mode == 6 )
 	{
@@ -1645,6 +1840,35 @@ void idAASVis::DrawStatus( const idVec3& eye, const idMat3& axis ) const
 	if( mode == 5 && anchorArea > 0 )
 	{
 		line1 += va( "  from anchor %d", anchorArea );
+	}
+	if( mode == 8 )
+	{
+		const idAAS* const tracked = gameLocal.tacticalNgram.GetTrackedAAS();
+		if( tracked != NULL && tracked != static_cast<const idAAS*>( aas ) )
+		{
+			line1 += "  (regions belong to another AAS)";
+		}
+		else
+		{
+			const int targetEntNum = gameLocal.tacticalNgram.GetPrimaryTargetEntityNum();
+			aiNgramLoopInfo_t loopInfo;
+			if( targetEntNum >= 0 && gameLocal.tacticalNgram.DetectLoop( targetEntNum, loopInfo ) )
+			{
+				line1 += va( "  target %d loop %d (%dx)", targetEntNum, loopInfo.cycleLen, loopInfo.repeats );
+			}
+			else if( targetEntNum >= 0 )
+			{
+				line1 += va( "  target %d", targetEntNum );
+			}
+			else
+			{
+				line1 += "  no target";
+			}
+		}
+		if( !ai_tacticalNgram.GetBool() )
+		{
+			line1 += " (ai_tacticalNgram 0)";
+		}
 	}
 	line2.Format( "problems %d  lines %d  reselect %d ms%s", ( int )result.problems.size(), lines.Num(), reselectMs, aasVis_live.GetBool() ? "  live" : "" );
 	if( result.summary.dropped > 0 )
@@ -1714,6 +1938,17 @@ void idAASVis::Frame( const idVec3& origin )
 		aasVis_mode.ClearModified();
 		aasVis_other.ClearModified();
 		ColorAreas();
+	}
+	else if( aasVis_mode.GetInteger() == 8 )
+	{
+		const uint32 rev = gameLocal.tacticalNgram.GetUpdateRev();
+		if( rev != lastNgramRev || gameLocal.time - lastNgramRefreshTime >= 1500 || gameLocal.time < lastNgramRefreshTime )
+		{
+			ColorAreas();
+			selectValid = false;
+			lastNgramRefreshTime = gameLocal.time;
+			lastNgramRev = rev;
+		}
 	}
 	if( aasVis_radius.IsModified() || aasVis_band.IsModified() || aasVis_cluster.IsModified() || aasVis_area.IsModified() ||
 			aasVis_reach.IsModified() || aasVis_maxLines.IsModified() || aasVis_maxLabels.IsModified() ||

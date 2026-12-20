@@ -47,6 +47,7 @@ If you have questions concerning this license or the applicable additional terms
 */
 
 #include "../../aas/AASFile_vis.h"
+#include "AI_tacticalNgram.h"
 
 class idAASLocal;
 class idAASFile;
@@ -105,6 +106,10 @@ private:
 	int						anchorArea;				// 0 = the player starts ( else the largest component )
 	int						liveHash;				// the disabled areas when last analyzed ( aasVis_live 1 )
 	int						analyzeMs;
+	int						lastNgramRefreshTime;	// WP-AD6 (C1): last gameLocal.time mode 8 refreshed colors
+	uint32					lastNgramRev;			// WP-AD6 (C1): tacticalNgram updateRev at last color refresh
+	std::vector<uint32>		ngramClusterScores;		// WP-AD6 (C1): member scratch to avoid per-refresh allocs
+	std::vector<aiNgramPrediction_t> ngramCellPreds;	// WP-AD6 (C1): member scratch for open-terrain cell lookup
 
 	// the areas without floor: their boxes from the compiler's overlay when there is one
 	idList<idBounds>		areaBounds;				// per area; cleared = none
