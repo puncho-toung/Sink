@@ -262,6 +262,8 @@ idCVar r_useEntityCallbacks( "r_useEntityCallbacks", "1", CVAR_RENDERER | CVAR_B
 idCVar r_showSkel( "r_showSkel", "0", CVAR_RENDERER | CVAR_INTEGER, "draw the skeleton when model animates, 1 = draw model with skeleton, 2 = draw skeleton only", 0, 2, idCmdSystem::ArgCompletion_Integer<0, 2> );
 idCVar r_jointNameScale( "r_jointNameScale", "0.02", CVAR_RENDERER | CVAR_FLOAT, "size of joint names when r_showskel is set to 1" );
 idCVar r_jointNameOffset( "r_jointNameOffset", "0.5", CVAR_RENDERER | CVAR_FLOAT, "offset of joint names when r_showskel is set to 1" );
+idCVar r_skinProfile( "r_skinProfile", "0", CVAR_RENDERER | CVAR_INTEGER, "skinning telemetry: 0 = off, 1 = frontend/backend/RT counters and timers, 2 = also per-entity FNV-1a repeat-pose audit", 0, 2, idCmdSystem::ArgCompletion_Integer<0, 2> );
+idCVar r_frontendCensus( "r_frontendCensus", "0", CVAR_RENDERER | CVAR_BOOL, "WP-AD0: zero-alloc thread-safe frontend cull/light/model-job telemetry (logged once/sec)" );
 
 idCVar r_debugLineDepthTest( "r_debugLineDepthTest", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "perform depth test on debug lines" );
 idCVar r_debugLineWidth( "r_debugLineWidth", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "width of debug lines" );
@@ -785,6 +787,8 @@ void R_InitCommands()
 	cmdSystem->AddCommand( "reloadSurface", R_ReloadSurface_f, CMD_FL_RENDERER, "reloads the decl and images for selected surface" );
 	cmdSystem->AddCommand( "fxVolumeSet", R_FxVolumeSet_f, CMD_FL_RENDERER, "inspects or overrides live WP-SPRITE-FX 3D FX volumes" );
 	cmdSystem->AddCommand( "editFxVolumes", ImGuiTools::Cmd_EditFxVolumes_f, CMD_FL_RENDERER | CMD_FL_TOOL, "toggles the in-game ImGui FX Volume live-tweaker" );
+	cmdSystem->AddCommand( "skinCensus", R_SkinCensus_f, CMD_FL_RENDERER, "prints skinning and animation telemetry census: skinCensus [reset|N]" );
+	cmdSystem->AddCommand( "frontendCensus", R_FrontendCensus_f, CMD_FL_RENDERER, "prints or resets WP-AD0 frontend cull/light/model census: frontendCensus [reset]" );
 	R_LightListInitCommands();		// F1: the light lists' commands
 }
 

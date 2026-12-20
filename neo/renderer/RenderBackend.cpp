@@ -612,7 +612,12 @@ void idRenderBackend::ExecuteBackEndCommands( const emptyCommand_t* cmds )
 	//}
 
 	//puncho - include command-list opening, uploads and submission in the frame edges.
-	concurrencyStats = com_concurrencyStats.GetBool();
+	const bool collectConcurrencyStats = com_concurrencyStats.GetBool();
+	concurrencyStats = collectConcurrencyStats || ( skinProfileMode > 0 );
+	if( unlikely( skinProfileMode > 0 ) )
+	{
+		SkinProfileBeginBackendFrame();
+	}
 	if( concurrencyStats )
 	{
 		currentPass = BP_START;
@@ -752,7 +757,7 @@ void idRenderBackend::ExecuteBackEndCommands( const emptyCommand_t* cmds )
 	uint64 backEndFinishTime = Sys_Microseconds();
 	pc.cpuTotalMicroSec = backEndFinishTime - backEndStartTime;
 	//puncho - share the total's ending sample with the main-thread tail timer.
-	if( concurrencyStats )
+	if( collectConcurrencyStats )
 	{
 		pc.timedEndMicroSec = backEndFinishTime;
 	}
@@ -768,6 +773,11 @@ void idRenderBackend::ExecuteBackEndCommands( const emptyCommand_t* cmds )
 	if( concurrencyStats )
 	{
 		MarkBackendPass( BP_COUNT );
+		currentPass = BP_START;
+	}
+	if( unlikely( skinProfileMode > 0 ) )
+	{
+		SkinProfileEndBackendFrame();
 	}
 
 	if( r_debugRenderToTexture.GetInteger() == 1 )
@@ -1413,6 +1423,12 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 
 	FillDepthBufferFast( drawSurfs, numDrawSurfs );
 	msaaDepthOnlyEligible = false;
+	if( msaaView && unlikely( skinProfileMode > 0 ) )
+	{
+		const uint64 msaaEndUs = Sys_Microseconds();
+		const int msaaEndDraws = pc.c_drawElements + pc.c_shadowElements;
+		SkinProfileRecordDepthMsaa( static_cast<uint32>( msaaEndUs - passStartMicroSec ), static_cast<uint32>( msaaEndDraws - passStartDraws ) );
+	}
 
 	// ---- TRACK J ( WP-J17 ): a multisampled main view draws its prepass a second time, single-sampled into _currentDepth
 	// ( cleared with the view above ), and its fog sky mask, Hi-Z and G-buffer normals from that depth as every other view

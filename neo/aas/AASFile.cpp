@@ -32,6 +32,10 @@ If you have questions concerning this license or the applicable additional terms
 #include "AASFile.h"
 #include "AASFile_local.h"
 
+// WP-AD0: Defined here (not SysCvar.cpp) so both game and rbdmap link cleanly.
+idCVar aasLoadCensus( "aasLoadCensus", "0", CVAR_SYSTEM | CVAR_BOOL, "WP-AD0: log AAS load/parse/link/traveltime/router/free timers and memory" );
+aasLoadCensus_t g_aasLoadCensus = {};
+
 /*
 ===============================================================================
 
@@ -721,6 +725,8 @@ idAASFileLocal::~idAASFileLocal()
 {
 	int i;
 	idReachability* reach, *next;
+	const bool census = unlikely( aasLoadCensus.GetBool() ) && ( areas.Num() > 0 );
+	const uint64 startUs = census ? Sys_Microseconds() : 0;
 
 	for( i = 0; i < areas.Num(); i++ )
 	{
@@ -738,6 +744,17 @@ idAASFileLocal::~idAASFileLocal()
 				delete reach;
 			}
 			//puncho end - R2 router review
+		}
+	}
+
+	if( census )
+	{
+		const uint64 endUs = Sys_Microseconds();
+		g_aasLoadCensus.freeAasUs = ( endUs > startUs ) ? ( endUs - startUs ) : 0;
+		if( common != NULL )
+		{
+			common->Printf( "aasLoadCensus [free]: %s freeAasUs=%llu numAreas=%d\n",
+							name.c_str(), ( unsigned long long )g_aasLoadCensus.freeAasUs, areas.Num() );
 		}
 	}
 }
@@ -1097,6 +1114,9 @@ bool idAASFileLocal::ParseReachabilities( idLexer& src, int areaNum )
 	aasArea_t* area;
 	idReachability reach, *newReach;
 	idReachability_Special* special;
+	const bool census = unlikely( aasLoadCensus.GetBool() );
+	const uint64 startUs = census ? Sys_Microseconds() : 0;
+	uint64 heapBytes = 0;
 
 	area = &areas[areaNum];
 
@@ -1118,10 +1138,18 @@ bool idAASFileLocal::ParseReachabilities( idLexer& src, int areaNum )
 			{
 				Reachability_Special_Read( src, special );
 			}
+			if( census )
+			{
+				heapBytes += ( uint64 )sizeof( idReachability_Special );
+			}
 		}
 		else
 		{
 			newReach = new( TAG_AAS ) idReachability();
+			if( census )
+			{
+				heapBytes += ( uint64 )sizeof( idReachability );
+			}
 		}
 		//puncho end - R2 router review
 		newReach->CopyBase( reach );
@@ -1130,6 +1158,14 @@ bool idAASFileLocal::ParseReachabilities( idLexer& src, int areaNum )
 		area->reach = newReach;
 	}
 	src.ExpectTokenString( "}" );
+
+	if( census )
+	{
+		const uint64 endUs = Sys_Microseconds();
+		g_aasLoadCensus.parseReachUs += ( endUs > startUs ) ? ( endUs - startUs ) : 0;
+		g_aasLoadCensus.numReach += ( uint64 )num;
+		g_aasLoadCensus.reachHeapBytesEst += heapBytes;
+	}
 	return true;
 }
 
@@ -1142,6 +1178,8 @@ void idAASFileLocal::LinkReversedReachability()
 {
 	int i;
 	idReachability* reach;
+	const bool census = unlikely( aasLoadCensus.GetBool() );
+	const uint64 startUs = census ? Sys_Microseconds() : 0;
 
 	// link reversed reachabilities
 	for( i = 0; i < areas.Num(); i++ )
@@ -1151,6 +1189,12 @@ void idAASFileLocal::LinkReversedReachability()
 			reach->rev_next = areas[reach->toAreaNum].rev_reach;
 			areas[reach->toAreaNum].rev_reach = reach;
 		}
+	}
+
+	if( census )
+	{
+		const uint64 endUs = Sys_Microseconds();
+		g_aasLoadCensus.linkRevReachUs = ( endUs > startUs ) ? ( endUs - startUs ) : 0;
 	}
 }
 
@@ -1320,6 +1364,8 @@ void idAASFileLocal::FinishAreas()
 {
 	int i;
 	int airCount[3] = { 0, 0, 0 };	//puncho - 2C-1 F5: the areas without floor faces: kept, mean, nearest
+	const bool census = unlikely( aasLoadCensus.GetBool() );
+	const uint64 startUs = census ? Sys_Microseconds() : 0;
 
 	for( i = 0; i < areas.Num(); i++ )
 	{
@@ -1341,6 +1387,12 @@ void idAASFileLocal::FinishAreas()
 		common->Printf( "aas %s: air centres %d mean %d nearest %d kept %d\n", name.c_str(), numAir, airCount[1], airCount[2], airCount[0] );
 	}
 	//puncho end - 2C-1 F5
+
+	if( census )
+	{
+		const uint64 endUs = Sys_Microseconds();
+		g_aasLoadCensus.finishAreasUs = ( endUs > startUs ) ? ( endUs - startUs ) : 0;
+	}
 }
 
 /*
@@ -1354,6 +1406,8 @@ bool idAASFileLocal::Load( const idStr& fileName, unsigned int mapFileCRC )
 	idToken token;
 	int depth;
 	unsigned int c;
+	const bool census = unlikely( aasLoadCensus.GetBool() );
+	const uint64 loadStartUs = census ? Sys_Microseconds() : 0;
 
 	name = fileName;
 	crc = mapFileCRC;
@@ -1394,6 +1448,10 @@ bool idAASFileLocal::Load( const idStr& fileName, unsigned int mapFileCRC )
 
 	// clear the file in memory
 	Clear();
+	if( census )
+	{
+		g_aasLoadCensus = {};
+	}
 
 	// parse the file
 	while( 1 )
@@ -1505,6 +1563,23 @@ bool idAASFileLocal::Load( const idStr& fileName, unsigned int mapFileCRC )
 	common->UpdateLevelLoadPacifier();
 
 	common->Printf( "done.\n" );
+
+	if( census )
+	{
+		const uint64 loadEndUs = Sys_Microseconds();
+		g_aasLoadCensus.parseTotalUs = ( loadEndUs > loadStartUs ) ? ( loadEndUs - loadStartUs ) : 0;
+		g_aasLoadCensus.numAreas = ( uint64 )areas.Num();
+		common->Printf( "aasLoadCensus [load]: %s parseTotalUs=%llu parseReachUs=%llu linkRevReachUs=%llu finishAreasUs=%llu numAreas=%llu numReach=%llu reachHeapBytesEst=%llu (%.2f MB)\n",
+						name.c_str(),
+						( unsigned long long )g_aasLoadCensus.parseTotalUs,
+						( unsigned long long )g_aasLoadCensus.parseReachUs,
+						( unsigned long long )g_aasLoadCensus.linkRevReachUs,
+						( unsigned long long )g_aasLoadCensus.finishAreasUs,
+						( unsigned long long )g_aasLoadCensus.numAreas,
+						( unsigned long long )g_aasLoadCensus.numReach,
+						( unsigned long long )g_aasLoadCensus.reachHeapBytesEst,
+						( double )g_aasLoadCensus.reachHeapBytesEst / ( 1024.0 * 1024.0 ) );
+	}
 
 	return true;
 }

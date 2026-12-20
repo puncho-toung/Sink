@@ -162,6 +162,8 @@ void SsrRtPass::QueueInvalidateModel( uint64 modelId, uint32 geomGen )
 void SsrRtPass::BeginBackendFrame( SsrRtPass* pass, int frameIndex, bool featureEnabled )
 {
 	memset( backEnd.pc.gpuSsrRtZoneMicroSec, 0, sizeof( backEnd.pc.gpuSsrRtZoneMicroSec ) );
+	backEnd.pc.gpuSsrRtBlasStaticMicroSec = 0;
+	backEnd.pc.gpuSsrRtBlasAnimMicroSec = 0;
 	const int baseSlot = ( ( frameIndex >= 0 ) ? frameIndex : 0 ) % NUM_FRAME_DATA;
 	const int retireSlotA = baseSlot * 2;
 	const int retireSlotB = baseSlot * 2 + 1;
@@ -291,7 +293,8 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 	, m_BlasEpoch( 1 )
 	, m_ProfileFrameSlot( 0 )
 {
-	compile_time_assert( SSR_RT_ZONE_COUNT == sizeof( backEnd.pc.gpuSsrRtZoneMicroSec ) / sizeof( backEnd.pc.gpuSsrRtZoneMicroSec[0] ) );
+	compile_time_assert( SSR_RT_ZONE_COUNT == 7 );
+	compile_time_assert( sizeof( backEnd.pc.gpuSsrRtZoneMicroSec ) / sizeof( backEnd.pc.gpuSsrRtZoneMicroSec[0] ) == 6 );
 	compile_time_assert( sizeof( idJointMat ) == 3 * sizeof( idVec4 ) );
 	compile_time_assert( sizeof( nvrhi::rt::InstanceDesc ) == 64 );
 	for( int s = 0; s < NUM_FRAME_DATA; s++ )
@@ -723,6 +726,7 @@ void SsrRtPass::ReadProfileQueries( int frameIndex )
 	m_ProfileFrameSlot = slot;
 	const bool older = ( m_ProfileFrame[slot] < frameIndex );
 	const bool current = ( m_ProfileFrame[slot] == frameIndex - ( int )NUM_FRAME_DATA );
+	uint64 zoneMicroSec[SSR_RT_ZONE_COUNT];
 	for( int z = 0; z < SSR_RT_ZONE_COUNT; z++ )
 	{
 		uint64 microSec = 0;
@@ -736,8 +740,16 @@ void SsrRtPass::ReadProfileQueries( int frameIndex )
 				microSec = ( uint64 )( seconds * 1000000.0 );
 			}
 		}
-		backEnd.pc.gpuSsrRtZoneMicroSec[z] = microSec;
+		zoneMicroSec[z] = microSec;
 	}
+	backEnd.pc.gpuSsrRtBlasStaticMicroSec = zoneMicroSec[SSR_RT_ZONE_BLAS_STATIC];
+	backEnd.pc.gpuSsrRtBlasAnimMicroSec = zoneMicroSec[SSR_RT_ZONE_BLAS_ANIM];
+	backEnd.pc.gpuSsrRtZoneMicroSec[SSR_RT_ZONE_HIZ_TRACE] = zoneMicroSec[SSR_RT_ZONE_HIZ_TRACE];
+	backEnd.pc.gpuSsrRtZoneMicroSec[SSR_RT_ZONE_BLAS_STATIC] = zoneMicroSec[SSR_RT_ZONE_BLAS_STATIC] + zoneMicroSec[SSR_RT_ZONE_BLAS_ANIM];
+	backEnd.pc.gpuSsrRtZoneMicroSec[SSR_RT_ZONE_TLAS] = zoneMicroSec[SSR_RT_ZONE_TLAS];
+	backEnd.pc.gpuSsrRtZoneMicroSec[SSR_RT_ZONE_CLASSIFY] = zoneMicroSec[SSR_RT_ZONE_CLASSIFY];
+	backEnd.pc.gpuSsrRtZoneMicroSec[SSR_RT_ZONE_MISS] = zoneMicroSec[SSR_RT_ZONE_MISS];
+	backEnd.pc.gpuSsrRtZoneMicroSec[SSR_RT_ZONE_SKIN] = zoneMicroSec[SSR_RT_ZONE_SKIN];
 	if( older )
 	{
 		m_ProfileFrame[slot] = frameIndex;
@@ -746,7 +758,7 @@ void SsrRtPass::ReadProfileQueries( int frameIndex )
 
 void SsrRtPass::ProfileZoneBegin( nvrhi::ICommandList* commandList, ssrRtProfileZone_t zone )
 {
-	if( !m_Valid || commandList == NULL || m_Device == NULL || !r_ssrRtProfile.GetBool() || !glConfig.timerQueryAvailable )
+	if( !m_Valid || commandList == NULL || m_Device == NULL || !( backEnd.SkinProfileActive() || r_ssrRtProfile.GetBool() ) || !glConfig.timerQueryAvailable )
 	{
 		return;
 	}

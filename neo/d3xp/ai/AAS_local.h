@@ -173,6 +173,7 @@ public:
 #if !defined( ID_RETAIL )
 	void						VisFree();				// frees the view: aasVis_mode 0, another AAS shown, the file goes or is kept
 	void						VisCommand( const idCmdArgs& args );
+	void						RunObstacleProbe( int areaOverride, float boxHalf ) const;	// WP-AD0 (R2-A12)
 #endif
 	//puncho end
 

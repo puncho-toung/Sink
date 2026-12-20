@@ -307,74 +307,126 @@ AddAreaViewEntities
 Any models that are visible through the current portalStack will have their scissor rect updated.
 ===================
 */
+template< bool FeCensus >
+struct areaViewCensusTag_t
+{
+	static constexpr bool value = FeCensus;
+};
+
 void idRenderWorldLocal::AddAreaViewEntities( int areaNum, const portalStack_t* ps )
 {
-	portalArea_t* area = &portalAreas[ areaNum ];
-
-	for( areaReference_t* ref = area->entityRefs.areaNext; ref != &area->entityRefs; ref = ref->areaNext )
+	auto run = [this, areaNum, ps]( auto feTag )
 	{
-		idRenderEntityLocal*	 entity = ref->entity;
-
-		// debug tool to allow viewing of only one entity at a time
-		if( r_singleEntity.GetInteger() >= 0 && r_singleEntity.GetInteger() != entity->index )
+		constexpr bool FeCensus = decltype( feTag )::value;
+		uint64 startTicks = 0ull;
+		uint64 visited = 0;
+		uint64 culledPortal = 0;
+		uint64 culledDist = 0;
+		uint64 passed = 0;
+		if constexpr( FeCensus )
 		{
-			continue;
+			startTicks = ( uint64 )Sys_GetClockTicks();
 		}
 
-		// remove decals that are completely faded away
-		R_FreeEntityDefFadedDecals( entity, tr.viewDef->renderView.time[0] );
+		portalArea_t* area = &portalAreas[ areaNum ];
 
-		// check for completely suppressing the model
-		if( !r_skipSuppress.GetBool() )
+		for( areaReference_t* ref = area->entityRefs.areaNext; ref != &area->entityRefs; ref = ref->areaNext )
 		{
-			if( entity->parms.suppressSurfaceInViewID
-					&& entity->parms.suppressSurfaceInViewID == tr.viewDef->renderView.viewID )
+			if constexpr( FeCensus )
+			{
+				visited++;
+			}
+			idRenderEntityLocal*	 entity = ref->entity;
+
+			// debug tool to allow viewing of only one entity at a time
+			if( r_singleEntity.GetInteger() >= 0 && r_singleEntity.GetInteger() != entity->index )
 			{
 				continue;
 			}
-			if( entity->parms.allowSurfaceInViewID
-					&& entity->parms.allowSurfaceInViewID != tr.viewDef->renderView.viewID )
+
+			// remove decals that are completely faded away
+			R_FreeEntityDefFadedDecals( entity, tr.viewDef->renderView.time[0] );
+
+			// check for completely suppressing the model
+			if( !r_skipSuppress.GetBool() )
 			{
+				if( entity->parms.suppressSurfaceInViewID
+						&& entity->parms.suppressSurfaceInViewID == tr.viewDef->renderView.viewID )
+				{
+					continue;
+				}
+				if( entity->parms.allowSurfaceInViewID
+						&& entity->parms.allowSurfaceInViewID != tr.viewDef->renderView.viewID )
+				{
+					continue;
+				}
+			}
+
+			// cull reference bounds
+			if( CullEntityByPortals( entity, ps ) )
+			{
+				if constexpr( FeCensus )
+				{
+					culledPortal++;
+				}
+				// we are culled out through this portal chain, but it might
+				// still be visible through others
 				continue;
 			}
-		}
 
-		// cull reference bounds
-		if( CullEntityByPortals( entity, ps ) )
-		{
-			// we are culled out through this portal chain, but it might
-			// still be visible through others
-			continue;
-		}
-
-		int cullReason;
-		if( R_CullEntityDistance( entity, tr.viewDef, cullReason ) )
-		{
-			//puncho - instruments (P2 review): the cull depends on the entity and the view, not the portal chain,
-			// so count it once per view, not once per area visit
-			if( entity->cullCountView == tr.viewCount )
+			int cullReason;
+			if( R_CullEntityDistance( entity, tr.viewDef, cullReason ) )
 			{
+				if constexpr( FeCensus )
+				{
+					culledDist++;
+				}
+				//puncho - instruments (P2 review): the cull depends on the entity and the view, not the portal chain,
+				// so count it once per view, not once per area visit
+				if( entity->cullCountView == tr.viewCount )
+				{
+					continue;
+				}
+				entity->cullCountView = tr.viewCount;
+				if( cullReason == 1 )
+				{
+					tr.pc.c_cullDistEntities++;
+				}
+				else
+				{
+					tr.pc.c_cullPixelEntities++;
+				}
+				if( r_showDistanceCull.GetInteger() >= 2 )
+				{
+					DebugBounds( colorRed, entity->globalReferenceBounds );
+				}
 				continue;
 			}
-			entity->cullCountView = tr.viewCount;
-			if( cullReason == 1 )
+			if constexpr( FeCensus )
 			{
-				tr.pc.c_cullDistEntities++;
+				passed++;
 			}
-			else
-			{
-				tr.pc.c_cullPixelEntities++;
-			}
-			if( r_showDistanceCull.GetInteger() >= 2 )
-			{
-				DebugBounds( colorRed, entity->globalReferenceBounds );
-			}
-			continue;
-		}
-		viewEntity_t* vEnt = R_SetEntityDefViewEntity( entity );
+			viewEntity_t* vEnt = R_SetEntityDefViewEntity( entity );
 
-		// possibly expand the scissor rect
-		vEnt->scissorRect.Union( ps->rect );
+			// possibly expand the scissor rect
+			vEnt->scissorRect.Union( ps->rect );
+		}
+
+		if constexpr( FeCensus )
+		{
+			const uint64 endTicks = ( uint64 )Sys_GetClockTicks();
+			const uint64 elapsedTicks = ( endTicks > startTicks ) ? ( endTicks - startTicks ) : 0ull;
+			R_FrontendCensusAddAreaView( visited, culledPortal, culledDist, passed, elapsedTicks );
+		}
+	};
+
+	if( unlikely( r_frontendCensus.GetBool() ) )
+	{
+		run( areaViewCensusTag_t< true >() );
+	}
+	else
+	{
+		run( areaViewCensusTag_t< false >() );
 	}
 }
 

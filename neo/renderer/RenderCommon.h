@@ -1978,6 +1978,7 @@ extern idCVar r_useScissor;					// 1 = scissor clip as portals and lights are pr
 extern idCVar r_usePortals;					// 1 = use portals to perform area culling, otherwise draw everything
 extern idCVar r_useStateCaching;			// avoid redundant state changes in GL_*() calls
 extern idCVar r_useEntityCallbacks;			// if 0, issue the callback immediately at update time, rather than defering
+extern idCVar r_frontendCensus;				// WP-AD0: zero-alloc thread-safe frontend cull/light/model-job telemetry (logged once/sec)
 extern idCVar r_lightAllBackFaces;			// light all the back faces, even when they would be shadowed
 extern idCVar r_useLightDepthBounds;		// use depth bounds test on lights to reduce both shadow and interaction fill
 extern idCVar r_useShadowDepthBounds;		// use depth bounds test on individual shadows to reduce shadow fill
@@ -3276,6 +3277,39 @@ void RB_DrawBounds( const idBounds& bounds );
 
 void RB_ShutdownDebugTools();
 void RB_SetVertexColorParms( stageVertexColor_t svc );
+
+// ---- WP-AD0: zero-alloc thread-safe frontend cull/light/model-job census ----
+struct frontendCensus_t
+{
+	uint64	areaEntityRefsVisited;
+	uint64	areaEntitiesCulledPortal;
+	uint64	areaEntitiesCulledDist;
+	uint64	areaEntitiesPassed;
+	uint64	addAreaViewTicks;
+	uint64	lightAreaEntityProbes;
+	uint64	lightTableHits;
+	uint64	lightDynamicChecks;
+	uint64	lightBoundsHits;
+	uint64	addLightsTicks;
+	uint64	vEntityViewLightScans;
+	uint64	vEntityViewLightHits;
+	uint64	vEntityViewLightScanTicks;
+	uint64	addSingleModelJobs;
+	uint64	addSingleModelSub1usCount;
+	uint64	addSingleModelSumJobTicks;
+	uint64	addSingleModelMaxJobTicks;
+	uint64	addModelsTicks;
+};
+
+void R_FrontendCensusCacheClockHz();
+void R_FrontendCensusAddAreaView( uint64 visited, uint64 culledPortal, uint64 culledDist, uint64 passed, uint64 ticks );
+void R_FrontendCensusAddLightJob( uint64 probes, uint64 tableHits, uint64 dynamicChecks, uint64 boundsHits );
+void R_FrontendCensusAddLightsTotal( uint64 ticks );
+void R_FrontendCensusAddModelJob( uint64 scans, uint64 hits, uint64 scanTicks, uint64 jobTicks );
+void R_FrontendCensusAddModelsTotal( uint64 ticks );
+void R_FrontendCensusMaybePrint();
+void R_FrontendCensus_f( const idCmdArgs& args );
+// ---- END WP-AD0 ----
 
 
 

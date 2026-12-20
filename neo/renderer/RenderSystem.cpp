@@ -119,6 +119,8 @@ void idRenderSystemLocal::PrintPerformanceCounters()
 		common->Printf( "frameData: %i (%i)\n", frameData->frameMemoryAllocated.GetValue(), frameData->highWaterAllocated );
 	}
 
+	R_FrontendCensusMaybePrint();
+
 	memset( &pc, 0, sizeof( pc ) );
 	memset( &backEnd.pc, 0, sizeof( backEnd.pc ) );
 }

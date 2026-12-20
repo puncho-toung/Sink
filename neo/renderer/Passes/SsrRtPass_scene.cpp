@@ -1623,7 +1623,7 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 
 	if( skinDispatched && blasReqs.Num() > 0 )
 	{
-		ProfileZoneBegin( commandList, SSR_RT_ZONE_BLAS );
+		ProfileZoneBegin( commandList, SSR_RT_ZONE_BLAS_ANIM );
 		int staggeredRebuilds = 0;
 		for( int i = 0; i < blasReqs.Num(); i++ )
 		{
@@ -1665,7 +1665,7 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 			commandList->buildBottomLevelAccelStruct( ab.blas[req.subSlot], &geom, 1, buildFlags );
 			ab.blasBuilt[req.subSlot] = true;
 		}
-		ProfileZoneEnd( commandList, SSR_RT_ZONE_BLAS );
+		ProfileZoneEnd( commandList, SSR_RT_ZONE_BLAS_ANIM );
 
 		for( int i = 0; i < pendingUpdates.Num(); i++ )
 		{
@@ -1833,7 +1833,7 @@ bool SsrRtPass::PrebuildNewModels( nvrhi::ICommandList* commandList, const viewD
 		{
 			if( !payload->isAnimated && !builtStatic )
 			{
-				ProfileZoneBegin( commandList, SSR_RT_ZONE_BLAS );
+				ProfileZoneBegin( commandList, SSR_RT_ZONE_BLAS_STATIC );
 				builtStatic = true;
 			}
 			BuildModelFromPayload( *payload, commandList, retireSlot );
@@ -1852,7 +1852,7 @@ bool SsrRtPass::PrebuildNewModels( nvrhi::ICommandList* commandList, const viewD
 	}
 	if( builtStatic )
 	{
-		ProfileZoneEnd( commandList, SSR_RT_ZONE_BLAS );
+		ProfileZoneEnd( commandList, SSR_RT_ZONE_BLAS_STATIC );
 	}
 	return builtStatic;
 }

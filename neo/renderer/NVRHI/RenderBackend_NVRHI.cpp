@@ -676,6 +676,48 @@ bool idRenderBackend::ResolveJointBufferHandle( vertCacheHandle_t jointHandle, n
 	return ( outBuffer != nullptr ) && ( ( offset % sizeof( idVec4 ) ) == 0 );
 }
 
+static ID_INLINE bool R_IsSkinnedBindingLayout( int layoutType )
+{
+	switch( layoutType )
+	{
+		case BINDING_LAYOUT_DEFAULT_SKINNED:
+		case BINDING_LAYOUT_GBUFFER_SKINNED:
+		case BINDING_LAYOUT_TEXTURE_SKINNED:
+		case BINDING_LAYOUT_DEBUG_SKINNED:
+		case BINDING_LAYOUT_CONSTANT_BUFFER_ONLY_SKINNED:
+		case BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SKINNED:
+		case BINDING_LAYOUT_DRAW_INTERACTION_SKINNED:
+		case BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED:
+		case BINDING_LAYOUT_FOG_SKINNED:
+		case BINDING_LAYOUT_BLENDLIGHT_SKINNED:
+		case BINDING_LAYOUT_NORMAL_CUBE_SKINNED:
+		case BINDING_LAYOUT_OCTAHEDRON_CUBE_SKINNED:
+		case BINDING_LAYOUT_POST_PROCESS_INGAME_SKINNED:
+		case BINDING_LAYOUT_FORWARD_SKINNED:
+		case BINDING_LAYOUT_TEXTURE_SKINNED_FOG:
+		case BINDING_LAYOUT_INTERACTION_SM_SKINNED_FOG:
+		case BINDING_LAYOUT_DRAW_INTERACTION_SKINNED_FOG:
+		case BINDING_LAYOUT_SSR_GBUFFER_SKINNED:
+		case BINDING_LAYOUT_SSR_CENSUS_SKINNED:
+		case BINDING_LAYOUT_FORWARD_SSR_SKINNED:
+		case BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED:
+		case BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED:
+		case BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED_FOG:
+		case BINDING_LAYOUT_DECAL_NORMALS_SKINNED:
+		case BINDING_LAYOUT_DECAL_NORMALS_RMW_SKINNED:
+		case BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR_SKINNED:
+		case BINDING_LAYOUT_FORWARD_SSS_SKINNED:
+		case BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED:
+		case BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG:
+		case BINDING_LAYOUT_REFRACT_SKINNED:
+		case BINDING_LAYOUT_REFRACT_SKINNED_FOG:
+		case BINDING_LAYOUT_GLASS_PBR_SKINNED:
+			return true;
+		default:
+			return false;
+	}
+}
+
 /*
 =============
 idRenderBackend::DrawElementsWithCounters
@@ -814,7 +856,26 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 		{
 			if( !currentBindingSets[i] || *currentBindingSets[i]->getDesc() != pendingBindingSetDescs[bindingLayoutType][i] || bindingLayoutType != prevBindingLayoutType )
 			{
-				currentBindingSets[i] = bindingCache.GetOrCreateBindingSet( pendingBindingSetDescs[bindingLayoutType][i], ( *layouts )[i] );
+				if( i == 0 && unlikely( skinProfileMode > 0 ) && R_IsSkinnedBindingLayout( bindingLayoutType ) )
+				{
+					nvrhi::BindingSetHandle cachedSet = bindingCache.GetCachedBindingSet( pendingBindingSetDescs[bindingLayoutType][0], ( *layouts )[0] );
+					if( cachedSet )
+					{
+						currentBindingSets[0] = cachedSet;
+					}
+					else
+					{
+						currentBindingSets[0] = bindingCache.GetOrCreateBindingSet( pendingBindingSetDescs[bindingLayoutType][0], ( *layouts )[0] );
+						if( currentBindingSets[0] )
+						{
+							SkinProfileRecordBindSkinnedCreated();
+						}
+					}
+				}
+				else
+				{
+					currentBindingSets[i] = bindingCache.GetOrCreateBindingSet( pendingBindingSetDescs[bindingLayoutType][i], ( *layouts )[i] );
+				}
 				changeState = true;
 			}
 		}
@@ -959,6 +1020,11 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 	// keep track of last context to avoid setting up the binding layout and binding set again.
 	prevContext = context;
 	prevBindingLayoutType = bindingLayoutType;
+
+	if( unlikely( skinProfileMode > 0 ) && jointHandle != 0 )
+	{
+		SkinProfileRecordDraw( surf );
+	}
 
 	if( shadowCounter )
 	{
@@ -1387,6 +1453,7 @@ void idRenderBackend::GL_BlockingSwapBuffers()
 	deviceManager->GetDevice()->runGarbageCollection();
 
 	renderLog.EndFrame();
+	SkinProfilePublishCompletedFrame();
 
 	if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN )
 	{

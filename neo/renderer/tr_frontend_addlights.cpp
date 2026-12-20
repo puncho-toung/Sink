@@ -425,8 +425,14 @@ static bool R_SpotLightMocArgs( const idRenderMatrix& unjitteredMVP, const idRen
 	return true;
 }
 
-static void R_AddSingleLight( viewLight_t* vLight )
+template< bool FeCensus >
+static void R_AddSingleLight_Impl( viewLight_t* vLight )
 {
+	uint64 localProbes = 0;
+	uint64 localTableHits = 0;
+	uint64 localDynamicChecks = 0;
+	uint64 localBoundsHits = 0;
+
 	vLight->lightRefsWalked = 0;
 	// until proven otherwise
 	vLight->removeFromList = true;
@@ -1132,6 +1138,10 @@ static void R_AddSingleLight( viewLight_t* vLight )
 				eref = eref->areaNext;
 			}
 			vLight->lightRefsWalked++;
+			if constexpr( FeCensus )
+			{
+				localProbes++;
+			}
 
 			if( vLight->entityInteractionState[ edef->index ] != viewLight_t::INTERACTION_UNCHECKED )
 			{
@@ -1144,6 +1154,13 @@ static void R_AddSingleLight( viewLight_t* vLight )
 
 			// TODO(Stephen): interactionTableRow is null if renderDef is used in a gui.sub
 			const idInteraction* inter = light->world->GetInteraction( light->index, edef->index );
+			if constexpr( FeCensus )
+			{
+				if( inter != NULL )
+				{
+					localTableHits++;
+				}
+			}
 
 			const renderEntity_t& eParms = edef->parms;
 			const idRenderModel* eModel = eParms.hModel;
@@ -1198,11 +1215,21 @@ static void R_AddSingleLight( viewLight_t* vLight )
 					continue;
 				}
 
+				if constexpr( FeCensus )
+				{
+					localDynamicChecks++;
+				}
+
 				// do a check of the entity reference bounds against the light frustum to see if they can't
 				// possibly interact, despite sharing one or more world areas
 				if( R_CullModelBoundsToLight( light, edef->localReferenceBounds, edef->modelRenderMatrix ) )
 				{
 					continue;
+				}
+
+				if constexpr( FeCensus )
+				{
+					localBoundsHits++;
 				}
 			}
 
@@ -1276,6 +1303,26 @@ static void R_AddSingleLight( viewLight_t* vLight )
 			vLight->shadowOnlyViewEntities = shadEnt;
 		}
 	}
+
+	if constexpr( FeCensus )
+	{
+		if( localProbes > 0 )
+		{
+			R_FrontendCensusAddLightJob( localProbes, localTableHits, localDynamicChecks, localBoundsHits );
+		}
+	}
+}
+
+static void R_AddSingleLight( viewLight_t* vLight )
+{
+	if( unlikely( r_frontendCensus.GetBool() ) )
+	{
+		R_AddSingleLight_Impl< true >( vLight );
+	}
+	else
+	{
+		R_AddSingleLight_Impl< false >( vLight );
+	}
 }
 
 REGISTER_PARALLEL_JOB( R_AddSingleLight, "R_AddSingleLight" );
@@ -1288,6 +1335,9 @@ R_AddLights
 void R_AddLights()
 {
 	SCOPED_PROFILE_EVENT( "R_AddLights" );
+
+	const bool census = r_frontendCensus.GetBool();
+	const uint64 startTicks = unlikely( census ) ? ( uint64 )Sys_GetClockTicks() : 0ull;
 
 	tr.viewDef->lightGatherAreas = NULL;
 	if( r_lightGatherGrid.GetInteger() > 0 )
@@ -1423,6 +1473,13 @@ void R_AddLights()
 		{
 			R_ShowColoredScreenRect( vLight->scissorRect, vLight->lightDef->index );
 		}
+	}
+
+	if( unlikely( census ) )
+	{
+		const uint64 endTicks = ( uint64 )Sys_GetClockTicks();
+		const uint64 elapsedTicks = ( endTicks > startTicks ) ? ( endTicks - startTicks ) : 0ull;
+		R_FrontendCensusAddLightsTotal( elapsedTicks );
 	}
 }
 

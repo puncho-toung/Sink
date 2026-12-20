@@ -31,9 +31,9 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "AASBuild_local.h"
 
-#define VERTEX_HASH_BOXSIZE				(1<<6)	// must be power of 2
+#define VERTEX_HASH_BOXSIZE				(1<<8)	// must be power of 2
 #define VERTEX_HASH_SIZE				(VERTEX_HASH_BOXSIZE*VERTEX_HASH_BOXSIZE)
-#define EDGE_HASH_SIZE					(1<<14)
+#define EDGE_HASH_SIZE					(1<<19)
 
 #define INTEGRAL_EPSILON				0.01f
 #define VERTEX_EPSILON					0.1f
@@ -56,6 +56,8 @@ void idAASBuild::SetupHash()
 {
 	aas_vertexHash = new idHashIndex( VERTEX_HASH_SIZE, 1024 );
 	aas_edgeHash = new idHashIndex( EDGE_HASH_SIZE, 1024 );
+	aas_vertexHash->SetGranularity( 65536 );
+	aas_edgeHash->SetGranularity( 131072 );
 }
 
 /*
@@ -561,6 +563,8 @@ bool idAASBuild::StoreFile( const idBrushBSP& bsp )
 	file->Clear();
 
 	SetSizeEstimate( bsp, file );
+	aas_vertexHash->ResizeIndex( file->vertices.NumAllocated() );
+	aas_edgeHash->ResizeIndex( file->edges.NumAllocated() );
 
 	// the first edge is a dummy
 	memset( &edge, 0, sizeof( edge ) );

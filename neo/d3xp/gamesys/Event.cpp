@@ -289,6 +289,48 @@ static int eventsHighWater = 0;
 static int eventsPassHighWater = 0;
 static int eventFramesOpen = 0;
 
+// WP-AD0: Zero-overhead event queue schedule/cancel/service walk telemetry (g_eventCensus 0 = untouched hot loops).
+idCVar g_eventCensus( "g_eventCensus", "0", CVAR_GAME | CVAR_BOOL, "WP-AD0: event queue schedule/cancel/service walk telemetry (logged once/sec and in listEvents)" );
+
+struct eventCensus_t
+{
+	uint64 scheduleCalls;
+	uint64 scheduleWalkSteps;
+	uint64 cancelCallsTotal;
+	uint64 cancelCallsZeroPending;
+	uint64 cancelWalkSteps;
+	uint64 cancelEventsRemoved;
+	uint64 serviceDispatched;
+	uint32 queueDepthSlowCur;
+	uint32 queueDepthFastCur;
+	uint32 queueDepthMax;
+};
+
+static eventCensus_t s_eventCensusWindow = {};
+static eventCensus_t s_eventCensusTotal = {};
+static uint64 s_eventCensusLastPrintUs = 0;
+static bool s_eventCensusWasEnabled = false;
+
+static ID_INLINE void EventCensus_EnsureInit()
+{
+	if( !s_eventCensusWasEnabled )
+	{
+		s_eventCensusWindow = {};
+		s_eventCensusTotal = {};
+		s_eventCensusWasEnabled = true;
+		s_eventCensusLastPrintUs = Sys_Microseconds();
+		const uint32 slow = ( uint32 )EventQueue.Num();
+		const uint32 fast = ( uint32 )FastEventQueue.Num();
+		const uint32 curMax = slow + fast;
+		s_eventCensusWindow.queueDepthSlowCur = slow;
+		s_eventCensusWindow.queueDepthFastCur = fast;
+		s_eventCensusWindow.queueDepthMax = curMax;
+		s_eventCensusTotal.queueDepthSlowCur = slow;
+		s_eventCensusTotal.queueDepthFastCur = fast;
+		s_eventCensusTotal.queueDepthMax = curMax;
+	}
+}
+
 class idEventFrameScope
 {
 public:
@@ -530,12 +572,40 @@ void idEvent::Schedule( idClass* obj, const idTypeInfo* type, int time )
 
 	eventNode.Remove();
 
+	const bool census = g_eventCensus.GetBool();
+
 	if( obj->IsType( idEntity::Type ) && ( ( ( idEntity* )( obj ) )->GetTimeGroup() == TIME_GROUP2 ) )
 	{
 		event = FastEventQueue.Next();
-		while( ( event != NULL ) && ( this->time >= event->time ) )
+		if( likely( !census ) )
 		{
-			event = event->eventNode.Next();
+			while( ( event != NULL ) && ( this->time >= event->time ) )
+			{
+				event = event->eventNode.Next();
+			}
+		}
+		else
+		{
+			EventCensus_EnsureInit();
+			uint64 steps = 0;
+			while( ( event != NULL ) && ( this->time >= event->time ) )
+			{
+				event = event->eventNode.Next();
+				steps++;
+			}
+			s_eventCensusWindow.scheduleCalls++;
+			s_eventCensusWindow.scheduleWalkSteps += steps;
+			s_eventCensusTotal.scheduleCalls++;
+			s_eventCensusTotal.scheduleWalkSteps += steps;
+			const uint32 depth = ( eventsAllocated > 0 ) ? ( uint32 )eventsAllocated : 0u;
+			if( depth > s_eventCensusWindow.queueDepthMax )
+			{
+				s_eventCensusWindow.queueDepthMax = depth;
+			}
+			if( depth > s_eventCensusTotal.queueDepthMax )
+			{
+				s_eventCensusTotal.queueDepthMax = depth;
+			}
 		}
 
 		if( event )
@@ -555,9 +625,35 @@ void idEvent::Schedule( idClass* obj, const idTypeInfo* type, int time )
 	}
 
 	event = EventQueue.Next();
-	while( ( event != NULL ) && ( this->time >= event->time ) )
+	if( likely( !census ) )
 	{
-		event = event->eventNode.Next();
+		while( ( event != NULL ) && ( this->time >= event->time ) )
+		{
+			event = event->eventNode.Next();
+		}
+	}
+	else
+	{
+		EventCensus_EnsureInit();
+		uint64 steps = 0;
+		while( ( event != NULL ) && ( this->time >= event->time ) )
+		{
+			event = event->eventNode.Next();
+			steps++;
+		}
+		s_eventCensusWindow.scheduleCalls++;
+		s_eventCensusWindow.scheduleWalkSteps += steps;
+		s_eventCensusTotal.scheduleCalls++;
+		s_eventCensusTotal.scheduleWalkSteps += steps;
+		const uint32 depth = ( eventsAllocated > 0 ) ? ( uint32 )eventsAllocated : 0u;
+		if( depth > s_eventCensusWindow.queueDepthMax )
+		{
+			s_eventCensusWindow.queueDepthMax = depth;
+		}
+		if( depth > s_eventCensusTotal.queueDepthMax )
+		{
+			s_eventCensusTotal.queueDepthMax = depth;
+		}
 	}
 
 	if( event )
@@ -585,14 +681,50 @@ void idEvent::CancelEvents( const idClass* obj, const idEventDef* evdef )
 		return;
 	}
 
+	if( likely( !g_eventCensus.GetBool() ) )
+	{
+		for( event = EventQueue.Next(); event != NULL; event = next )
+		{
+			next = event->eventNode.Next();
+			if( event->object == obj )
+			{
+				if( !evdef || ( evdef == event->eventdef ) )
+				{
+					event->Free();
+				}
+			}
+		}
+
+		for( event = FastEventQueue.Next(); event != NULL; event = next )
+		{
+			next = event->eventNode.Next();
+			if( event->object == obj )
+			{
+				if( !evdef || ( evdef == event->eventdef ) )
+				{
+					event->Free();
+				}
+			}
+		}
+		return;
+	}
+
+	EventCensus_EnsureInit();
+	uint64 steps = 0;
+	uint64 removed = 0;
+	bool foundAnyForObj = false;
+
 	for( event = EventQueue.Next(); event != NULL; event = next )
 	{
 		next = event->eventNode.Next();
+		steps++;
 		if( event->object == obj )
 		{
+			foundAnyForObj = true;
 			if( !evdef || ( evdef == event->eventdef ) )
 			{
 				event->Free();
+				removed++;
 			}
 		}
 	}
@@ -600,13 +732,28 @@ void idEvent::CancelEvents( const idClass* obj, const idEventDef* evdef )
 	for( event = FastEventQueue.Next(); event != NULL; event = next )
 	{
 		next = event->eventNode.Next();
+		steps++;
 		if( event->object == obj )
 		{
+			foundAnyForObj = true;
 			if( !evdef || ( evdef == event->eventdef ) )
 			{
 				event->Free();
+				removed++;
 			}
 		}
+	}
+
+	s_eventCensusWindow.cancelCallsTotal++;
+	s_eventCensusWindow.cancelWalkSteps += steps;
+	s_eventCensusWindow.cancelEventsRemoved += removed;
+	s_eventCensusTotal.cancelCallsTotal++;
+	s_eventCensusTotal.cancelWalkSteps += steps;
+	s_eventCensusTotal.cancelEventsRemoved += removed;
+	if( !foundAnyForObj )
+	{
+		s_eventCensusWindow.cancelCallsZeroPending++;
+		s_eventCensusTotal.cancelCallsZeroPending++;
 	}
 }
 
@@ -757,6 +904,77 @@ void idEvent::ServiceEvents()
 		}
 		//puncho end
 	}
+
+	if( unlikely( g_eventCensus.GetBool() ) )
+	{
+		EventCensus_EnsureInit();
+		s_eventCensusWindow.serviceDispatched += ( uint64 )num;
+		s_eventCensusTotal.serviceDispatched += ( uint64 )num;
+
+		const uint32 allocDepth = ( eventsAllocated > 0 ) ? ( uint32 )eventsAllocated : 0u;
+		if( allocDepth > s_eventCensusWindow.queueDepthMax )
+		{
+			s_eventCensusWindow.queueDepthMax = allocDepth;
+		}
+		if( allocDepth > s_eventCensusTotal.queueDepthMax )
+		{
+			s_eventCensusTotal.queueDepthMax = allocDepth;
+		}
+
+		const uint64 nowUs = Sys_Microseconds();
+		if( nowUs >= s_eventCensusLastPrintUs && ( nowUs - s_eventCensusLastPrintUs ) >= 1000000ull )
+		{
+			const uint32 qSlow = ( uint32 )EventQueue.Num();
+			const uint32 qFast = ( uint32 )FastEventQueue.Num();
+			const uint32 qSum = qSlow + qFast;
+			s_eventCensusWindow.queueDepthSlowCur = qSlow;
+			s_eventCensusWindow.queueDepthFastCur = qFast;
+			if( qSum > s_eventCensusWindow.queueDepthMax )
+			{
+				s_eventCensusWindow.queueDepthMax = qSum;
+			}
+			s_eventCensusTotal.queueDepthSlowCur = qSlow;
+			s_eventCensusTotal.queueDepthFastCur = qFast;
+			if( qSum > s_eventCensusTotal.queueDepthMax )
+			{
+				s_eventCensusTotal.queueDepthMax = qSum;
+			}
+
+			const uint64 elapsedUs = nowUs - s_eventCensusLastPrintUs;
+			const double elapsedMs = ( double )elapsedUs * 0.001;
+			const double elapsedSec = ( elapsedUs > 0 ) ? ( ( double )elapsedUs * 1e-6 ) : 1.0;
+			const uint64 totalWalkSteps = s_eventCensusWindow.scheduleWalkSteps + s_eventCensusWindow.cancelWalkSteps;
+			const double walkStepsPerSec = ( double )totalWalkSteps / elapsedSec;
+			const double zeroPct = ( s_eventCensusWindow.cancelCallsTotal > 0 )
+								   ? ( 100.0 * ( double )s_eventCensusWindow.cancelCallsZeroPending / ( double )s_eventCensusWindow.cancelCallsTotal )
+								   : 0.0;
+
+			gameLocal.Printf( "eventCensus: %.1f ms | sched %llu (steps %llu) | cancel %llu zeroPend %llu (%.1f%%) steps %llu removed %llu | walkSteps/s %.0f | serviced %llu | qSlow %u qFast %u qMax %u\n",
+							  elapsedMs,
+							  ( unsigned long long )s_eventCensusWindow.scheduleCalls,
+							  ( unsigned long long )s_eventCensusWindow.scheduleWalkSteps,
+							  ( unsigned long long )s_eventCensusWindow.cancelCallsTotal,
+							  ( unsigned long long )s_eventCensusWindow.cancelCallsZeroPending,
+							  zeroPct,
+							  ( unsigned long long )s_eventCensusWindow.cancelWalkSteps,
+							  ( unsigned long long )s_eventCensusWindow.cancelEventsRemoved,
+							  walkStepsPerSec,
+							  ( unsigned long long )s_eventCensusWindow.serviceDispatched,
+							  s_eventCensusWindow.queueDepthSlowCur,
+							  s_eventCensusWindow.queueDepthFastCur,
+							  s_eventCensusWindow.queueDepthMax );
+
+			s_eventCensusWindow = {};
+			s_eventCensusWindow.queueDepthSlowCur = qSlow;
+			s_eventCensusWindow.queueDepthFastCur = qFast;
+			s_eventCensusWindow.queueDepthMax = Max( qSum, allocDepth );
+			s_eventCensusLastPrintUs = nowUs;
+		}
+	}
+	else if( s_eventCensusWasEnabled )
+	{
+		s_eventCensusWasEnabled = false;
+	}
 }
 
 /*
@@ -875,6 +1093,13 @@ void idEvent::ServiceFastEvents()
 			gameLocal.Error( "idEvent::ServiceFastEvents: %d events serviced in one pass (MAX_EVENTSPERFRAME %d): event loop?", num, MAX_EVENTSPERFRAME );
 		}
 		//puncho end
+	}
+
+	if( unlikely( g_eventCensus.GetBool() ) )
+	{
+		EventCensus_EnsureInit();
+		s_eventCensusWindow.serviceDispatched += ( uint64 )num;
+		s_eventCensusTotal.serviceDispatched += ( uint64 )num;
 	}
 }
 
@@ -1050,6 +1275,10 @@ void idEvent::ResetMapStats()
 	}
 	eventsHighWater = eventsAllocated;
 	eventsPassHighWater = 0;
+	s_eventCensusWindow = {};
+	s_eventCensusTotal = {};
+	s_eventCensusLastPrintUs = 0;
+	s_eventCensusWasEnabled = false;
 	if( reclaimed )
 	{
 		gameLocal.Printf( "idEvent::ResetMapStats: %d detached events reclaimed\n", reclaimed );
@@ -1082,6 +1311,24 @@ void idEvent::ListEvents()
 	if( eventsAllocated + freeSlots != MAX_EVENTS || detached < 0 )
 	{
 		gameLocal.Warning( "listEvents: census broken: allocated %d + free %d != MAX_EVENTS %d or detached %d < 0", eventsAllocated, freeSlots, MAX_EVENTS, detached );
+	}
+	if( g_eventCensus.GetBool() || ( s_eventCensusTotal.scheduleCalls + s_eventCensusTotal.cancelCallsTotal + s_eventCensusTotal.serviceDispatched ) > 0 )
+	{
+		const double zeroPct = ( s_eventCensusTotal.cancelCallsTotal > 0 )
+							   ? ( 100.0 * ( double )s_eventCensusTotal.cancelCallsZeroPending / ( double )s_eventCensusTotal.cancelCallsTotal )
+							   : 0.0;
+		gameLocal.Printf( "eventCensus (total): sched %llu (steps %llu) | cancel %llu zeroPend %llu (%.1f%%) steps %llu removed %llu | serviced %llu | qSlow %u qFast %u qMax %u\n",
+						  ( unsigned long long )s_eventCensusTotal.scheduleCalls,
+						  ( unsigned long long )s_eventCensusTotal.scheduleWalkSteps,
+						  ( unsigned long long )s_eventCensusTotal.cancelCallsTotal,
+						  ( unsigned long long )s_eventCensusTotal.cancelCallsZeroPending,
+						  zeroPct,
+						  ( unsigned long long )s_eventCensusTotal.cancelWalkSteps,
+						  ( unsigned long long )s_eventCensusTotal.cancelEventsRemoved,
+						  ( unsigned long long )s_eventCensusTotal.serviceDispatched,
+						  ( unsigned int )slow,
+						  ( unsigned int )fast,
+						  s_eventCensusTotal.queueDepthMax );
 	}
 }
 //puncho end

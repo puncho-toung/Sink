@@ -33,6 +33,8 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "../Game_local.h"
 #include "Anim_Blend_local.h"
+#include "AnimCensus.h"
+extern idCVar g_skinProfile;
 
 /***********************************************************************
 
@@ -935,6 +937,10 @@ bool idAnimBlend::BlendAnim( int currentTime, int channel, int numJoints, idJoin
 		}
 		if( frame )
 		{
+			if( unlikely( g_skinProfile.GetInteger() > 0 ) )
+			{
+				AnimCensus_RecordExplicitSingle();
+			}
 			// SetFrame clamped the frame to the clip's frame count when it started; a reload may have shortened the clip
 			md5anim->GetSingleFrame( Min( ( int )frame, md5anim->NumFrames() ) - 1, jointFrame, modelDef->GetChannelJoints( channel ), modelDef->NumJointsOnChannel( channel ) );
 		}
@@ -970,6 +976,10 @@ bool idAnimBlend::BlendAnim( int currentTime, int channel, int numJoints, idJoin
 				lerp = animWeights[ i ] / mixWeight;
 				if( frame )
 				{
+					if( unlikely( g_skinProfile.GetInteger() > 0 ) )
+					{
+						AnimCensus_RecordExplicitSingle();
+					}
 					// the frame is clip 0's; a clip of fewer frames shows its last
 					md5anim->GetSingleFrame( Min( ( int )frame, md5anim->NumFrames() ) - 1, ptr, modelDef->GetChannelJoints( channel ), modelDef->NumJointsOnChannel( channel ) );
 				}

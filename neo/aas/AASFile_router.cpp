@@ -113,6 +113,8 @@ bool idAASRouterMap::Build( idAASFile* file, int mask, idStr& error )
 	int a;
 	int e;
 	idList<int> pos;
+	const bool census = unlikely( aasLoadCensus.GetBool() );
+	const uint64 startUs = census ? Sys_Microseconds() : 0;
 
 	Clear();
 
@@ -267,6 +269,16 @@ bool idAASRouterMap::Build( idAASFile* file, int mask, idStr& error )
 			return false;
 		}
 		origin[e] = t;
+	}
+
+	if( census )
+	{
+		const uint64 endUs = Sys_Microseconds();
+		g_aasLoadCensus.routerMapBuildUs = ( endUs > startUs ) ? ( endUs - startUs ) : 0;
+		common->Printf( "aasLoadCensus [routerMap]: %s mask=0x%x routerMapBuildUs=%llu numAreas=%d numEdges=%d\n",
+						file->GetName(), mask,
+						( unsigned long long )g_aasLoadCensus.routerMapBuildUs,
+						numAreas, edges.Num() );
 	}
 
 	return true;

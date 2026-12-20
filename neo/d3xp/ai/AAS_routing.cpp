@@ -183,6 +183,8 @@ void idAASLocal::CalculateAreaTravelTimes()
 	int n, i, j, numReach, numRevReach, t, maxt;
 	byte* bytePtr;
 	idReachability* reach, *rev_reach;
+	const bool census = unlikely( aasLoadCensus.GetBool() );
+	const uint64 startUs = census ? Sys_Microseconds() : 0;
 
 	//puncho start - R2 widening: the counts of every area first. The most reachabilities entering one area sizes
 	// the zeros UpdateAreaRoutingCache starts from; the total below is summed in 64 bits and checked before
@@ -310,6 +312,18 @@ void idAASLocal::CalculateAreaTravelTimes()
 	assert( ( ( ptrdiff_t ) bytePtr - ( ptrdiff_t ) areaTravelTimes ) <= ( ptrdiff_t ) numAreaTravelTimes * ( ptrdiff_t ) sizeof( unsigned short ) );
 	// RB end
 
+	if( census )
+	{
+		const uint64 endUs = Sys_Microseconds();
+		g_aasLoadCensus.calcTravelTimesUs = ( endUs > startUs ) ? ( endUs - startUs ) : 0;
+		g_aasLoadCensus.travelTimesBytes = ( uint64 )numAreaTravelTimes * ( uint64 )sizeof( unsigned short );
+		common->Printf( "aasLoadCensus [routing]: %s calcTravelTimesUs=%llu travelTimesBytes=%llu (%.2f MB) numAreas=%d numReach=%d maxOut=%d maxIn=%d\n",
+						file->GetName(),
+						( unsigned long long )g_aasLoadCensus.calcTravelTimesUs,
+						( unsigned long long )g_aasLoadCensus.travelTimesBytes,
+						( double )g_aasLoadCensus.travelTimesBytes / ( 1024.0 * 1024.0 ),
+						file->GetNumAreas(), numReachabilities, maxOutReach, maxInReach );
+	}
 }
 
 /*
@@ -1811,3 +1825,389 @@ bool idAASLocal::FindNearestGoal( aasGoal_t& goal, int areaNum, const idVec3 ori
 
 	return false;
 }
+
+#if !defined( ID_RETAIL )
+/*
+============
+idAASLocal::RunObstacleProbe
+
+WP-AD0 (R2-A12): Read-only synthetic probe measuring stock SetObstacleState line-test
+complexity on high-degree areas and single giant-cluster UpdateAreaRoutingCache reflood time.
+Does not mutate live reachabilities, disableCount, routing caches, or travelSaturated.
+============
+*/
+void idAASLocal::RunObstacleProbe( int areaOverride, float boxHalf ) const
+{
+	if( file == NULL )
+	{
+		gameLocal.Printf( "aasObstacleProbe: no AAS file loaded\n" );
+		return;
+	}
+	const int numAreas = file->GetNumAreas();
+	if( numAreas <= 1 )
+	{
+		gameLocal.Printf( "aasObstacleProbe: %s has no areas\n", file->GetName() );
+		return;
+	}
+	if( boxHalf <= 0.0f )
+	{
+		boxHalf = 24.0f;
+	}
+
+	struct topArea_t
+	{
+		int areaNum;
+		int inDeg;
+		int outDeg;
+		uint64 prod;
+		int cluster;
+	};
+	topArea_t top[5] = {};
+	int topCount = 0;
+
+	for( int a = 1; a < numAreas; a++ )
+	{
+		const aasArea_t& area = file->GetArea( a );
+		if( !( area.flags & ( AREA_REACHABLE_WALK | AREA_REACHABLE_FLY ) ) )
+		{
+			continue;
+		}
+		int inDeg = 0;
+		for( const idReachability* rr = area.rev_reach; rr != NULL; rr = rr->rev_next )
+		{
+			inDeg++;
+		}
+		int outDeg = 0;
+		for( const idReachability* r = area.reach; r != NULL; r = r->next )
+		{
+			outDeg++;
+		}
+		const uint64 prod = ( uint64 )inDeg * ( uint64 )outDeg;
+		if( topCount < 5 || prod > top[ topCount - 1 ].prod )
+		{
+			int pos = ( topCount < 5 ) ? topCount++ : 4;
+			while( pos > 0 && prod > top[ pos - 1 ].prod )
+			{
+				top[ pos ] = top[ pos - 1 ];
+				pos--;
+			}
+			top[ pos ].areaNum = a;
+			top[ pos ].inDeg = inDeg;
+			top[ pos ].outDeg = outDeg;
+			top[ pos ].prod = prod;
+			top[ pos ].cluster = area.cluster;
+		}
+	}
+
+	int giantCluster = -1;
+	int giantReachable = 0;
+	const int numClusters = file->GetNumClusters();
+	for( int c = 1; c < numClusters; c++ )
+	{
+		const int nr = file->GetCluster( c ).numReachableAreas;
+		if( nr > giantReachable )
+		{
+			giantReachable = nr;
+			giantCluster = c;
+		}
+	}
+
+	gameLocal.Printf( "aasObstacleProbe: %s (areas=%d, clusters=%d, giantCluster=%d with %d reachable)\n",
+					  file->GetName(), numAreas, numClusters, giantCluster, giantReachable );
+	gameLocal.Printf( "  top-5 reachable areas by (inDeg * outDeg):\n" );
+	for( int i = 0; i < topCount; i++ )
+	{
+		gameLocal.Printf( "    #%d area=%d cluster=%d in=%d out=%d in*out=%llu\n",
+						  i + 1, top[i].areaNum, top[i].cluster, top[i].inDeg, top[i].outDeg,
+						  ( unsigned long long )top[i].prod );
+	}
+
+	const int maxProdArea = ( topCount > 0 ) ? top[0].areaNum : 0;
+	const int probeArea = ( areaOverride > 0 && areaOverride < numAreas ) ? areaOverride : maxProdArea;
+	if( probeArea <= 0 )
+	{
+		gameLocal.Printf( "  probe1: no reachable area found\n" );
+		return;
+	}
+
+	// Probe 1a: center box expanded by boundingBoxes[0] (exact AddObstacle + SetObstacleState loop, read-only)
+	const aasArea_t& pArea = file->GetArea( probeArea );
+	const idVec3 halfExt( boxHalf, boxHalf, boxHalf * 1.5f );
+	const idBounds rawBounds( pArea.center - halfExt, pArea.center + halfExt );
+	idBounds expBounds;
+	expBounds[0] = rawBounds[0] - file->GetSettings().boundingBoxes[0][1];
+	expBounds[1] = rawBounds[1] - file->GetSettings().boundingBoxes[0][0];
+
+	idList<int> touchedAreas;
+	uint64 revReachesVisited = 0;
+	uint64 containsHits = 0;
+	uint64 lineTests = 0;
+	uint64 matchedReaches = 0;
+
+	const uint64 p1StartUs = Sys_Microseconds();
+	if( file->GetNumNodes() > 1 )
+	{
+		GetBoundsAreas_r( 1, expBounds, touchedAreas );
+	}
+	for( int i = 0; i < touchedAreas.Num(); i++ )
+	{
+		const aasArea_t* area = &file->GetArea( touchedAreas[i] );
+		for( const idReachability* rev_reach = area->rev_reach; rev_reach != NULL; rev_reach = rev_reach->rev_next )
+		{
+			if( rev_reach->travelType & TFL_INVALID )
+			{
+				continue;
+			}
+			revReachesVisited++;
+			bool inside = false;
+			if( expBounds.ContainsPoint( rev_reach->end ) )
+			{
+				containsHits++;
+				inside = true;
+			}
+			else
+			{
+				for( const idReachability* reach = area->reach; reach != NULL; reach = reach->next )
+				{
+					lineTests++;
+					if( expBounds.LineIntersection( rev_reach->end, reach->start ) )
+					{
+						inside = true;
+						break;
+					}
+				}
+			}
+			if( inside )
+			{
+				matchedReaches++;
+			}
+		}
+	}
+	const uint64 p1EndUs = Sys_Microseconds();
+	const uint64 centerUs = ( p1EndUs > p1StartUs ) ? ( p1EndUs - p1StartUs ) : 0;
+	g_aasLoadCensus.obstacleRegisterUs = centerUs;
+
+	// Probe 1b: tiny 1u corner box at areaBounds[0] (unexpanded, testing probeArea directly for worst-case in * out line tests)
+	const idBounds cornerBounds( pArea.bounds[0], pArea.bounds[0] + idVec3( 1.0f, 1.0f, 1.0f ) );
+	uint64 worstRevVisited = 0;
+	uint64 worstContainsHits = 0;
+	uint64 worstLineTests = 0;
+	uint64 worstMatched = 0;
+
+	const uint64 p1wStartUs = Sys_Microseconds();
+	for( const idReachability* rev_reach = pArea.rev_reach; rev_reach != NULL; rev_reach = rev_reach->rev_next )
+	{
+		if( rev_reach->travelType & TFL_INVALID )
+		{
+			continue;
+		}
+		worstRevVisited++;
+		bool inside = false;
+		if( cornerBounds.ContainsPoint( rev_reach->end ) )
+		{
+			worstContainsHits++;
+			inside = true;
+		}
+		else
+		{
+			for( const idReachability* reach = pArea.reach; reach != NULL; reach = reach->next )
+			{
+				worstLineTests++;
+				if( cornerBounds.LineIntersection( rev_reach->end, reach->start ) )
+				{
+					inside = true;
+					break;
+				}
+			}
+		}
+		if( inside )
+		{
+			worstMatched++;
+		}
+	}
+	const uint64 p1wEndUs = Sys_Microseconds();
+	const uint64 worstUs = ( p1wEndUs > p1wStartUs ) ? ( p1wEndUs - p1wStartUs ) : 0;
+
+	gameLocal.Printf( "  probe1 [center, area=%d, boxHalf=%.1f]: areasTouched=%d revVisited=%llu containsHits=%llu lineTests=%llu matched=%llu obstacleRegisterUs=%llu (%.3f ms)\n",
+					  probeArea, boxHalf, touchedAreas.Num(),
+					  ( unsigned long long )revReachesVisited,
+					  ( unsigned long long )containsHits,
+					  ( unsigned long long )lineTests,
+					  ( unsigned long long )matchedReaches,
+					  ( unsigned long long )centerUs,
+					  ( double )centerUs * 0.001 );
+	gameLocal.Printf( "  probe1 [corner-1u, area=%d]: revVisited=%llu containsHits=%llu lineTests=%llu matched=%llu worstUs=%llu (%.3f ms)\n",
+					  probeArea,
+					  ( unsigned long long )worstRevVisited,
+					  ( unsigned long long )worstContainsHits,
+					  ( unsigned long long )worstLineTests,
+					  ( unsigned long long )worstMatched,
+					  ( unsigned long long )worstUs,
+					  ( double )worstUs * 0.001 );
+
+	// Probe 2: single giant-cluster area cache re-flood on temporary idRoutingCache(s)
+	if( giantCluster <= 0 || giantReachable <= 0 || areaUpdate == NULL || zeroAreaTravelTimes == NULL )
+	{
+		gameLocal.Printf( "  probe2: skipped (giantCluster=%d, reachable=%d, routing=%s)\n",
+						  giantCluster, giantReachable, ( areaUpdate != NULL ) ? "ready" : "uninitialized" );
+		return;
+	}
+
+	// Select walk seed strictly from AREA_REACHABLE_WALK areas in giantCluster (highest inDeg, preferring probeArea
+	// only if it is itself walk-reachable in giantCluster) and detect whether giantCluster has fly areas so air-only
+	// om64k hubs are never flooded solely with walker flags.
+	int walkFloodArea = 0;
+	int walkBestInDeg = -1;
+	int flyFloodArea = 0;
+	int flyBestInDeg = -1;
+	bool giantHasFly = false;
+
+	for( int a = 1; a < numAreas; a++ )
+	{
+		const aasArea_t& area = file->GetArea( a );
+		if( area.cluster != giantCluster )
+		{
+			continue;
+		}
+		if( area.flags & AREA_REACHABLE_FLY )
+		{
+			giantHasFly = true;
+		}
+		if( !( area.flags & ( AREA_REACHABLE_WALK | AREA_REACHABLE_FLY ) ) )
+		{
+			continue;
+		}
+		int inDeg = 0;
+		for( const idReachability* r = area.rev_reach; r != NULL; r = r->rev_next )
+		{
+			inDeg++;
+		}
+		if( ( area.flags & AREA_REACHABLE_WALK ) && inDeg > walkBestInDeg )
+		{
+			walkBestInDeg = inDeg;
+			walkFloodArea = a;
+		}
+		if( inDeg > flyBestInDeg )
+		{
+			flyBestInDeg = inDeg;
+			flyFloodArea = a;
+		}
+	}
+
+	if( file->GetArea( probeArea ).cluster == giantCluster )
+	{
+		if( file->GetArea( probeArea ).flags & AREA_REACHABLE_WALK )
+		{
+			walkFloodArea = probeArea;
+		}
+		if( file->GetArea( probeArea ).flags & ( AREA_REACHABLE_WALK | AREA_REACHABLE_FLY ) )
+		{
+			flyFloodArea = probeArea;
+		}
+	}
+
+	if( walkFloodArea <= 0 && flyFloodArea <= 0 )
+	{
+		gameLocal.Printf( "  probe2: no reachable area found in giantCluster=%d\n", giantCluster );
+		return;
+	}
+
+	const int savedSat = travelSaturated;
+	uint64 maxRefloodUs = 0;
+
+	if( walkFloodArea > 0 )
+	{
+		idRoutingCache* tmp = new( TAG_AAS ) idRoutingCache( giantReachable );
+		tmp->type = CACHETYPE_AREA;
+		tmp->cluster = giantCluster;
+		tmp->areaNum = walkFloodArea;
+		tmp->startTravelTime = 1;
+		tmp->travelFlags = TFL_WALK | TFL_AIR;
+
+		const uint64 p2StartUs = Sys_Microseconds();
+		UpdateAreaRoutingCache( tmp );
+		const uint64 p2EndUs = Sys_Microseconds();
+		const uint64 walkRefloodUs = ( p2EndUs > p2StartUs ) ? ( p2EndUs - p2StartUs ) : 0;
+
+		int filledCount = 0;
+		for( int k = 0; k < giantReachable; k++ )
+		{
+			if( tmp->travelTimes[k] != 0 )
+			{
+				filledCount++;
+			}
+		}
+		delete tmp;
+
+		if( walkRefloodUs > maxRefloodUs )
+		{
+			maxRefloodUs = walkRefloodUs;
+		}
+		gameLocal.Printf( "  probe2 [walk, giantCluster=%d, floodArea=%d]: numReachableAreas=%d filled=%d refloodUs=%llu (%.3f ms)%s\n",
+						  giantCluster, walkFloodArea, giantReachable, filledCount,
+						  ( unsigned long long )walkRefloodUs, ( double )walkRefloodUs * 0.001,
+						  ( giantReachable >= 10 && filledCount * 10 < giantReachable ) ? " [WARN: low fill]" : "" );
+	}
+
+	if( giantHasFly && flyFloodArea > 0 )
+	{
+		idRoutingCache* tmp = new( TAG_AAS ) idRoutingCache( giantReachable );
+		tmp->type = CACHETYPE_AREA;
+		tmp->cluster = giantCluster;
+		tmp->areaNum = flyFloodArea;
+		tmp->startTravelTime = 1;
+		tmp->travelFlags = TFL_WALK | TFL_FLY | TFL_AIR;
+
+		const uint64 p2StartUs = Sys_Microseconds();
+		UpdateAreaRoutingCache( tmp );
+		const uint64 p2EndUs = Sys_Microseconds();
+		const uint64 flyRefloodUs = ( p2EndUs > p2StartUs ) ? ( p2EndUs - p2StartUs ) : 0;
+
+		int filledCount = 0;
+		for( int k = 0; k < giantReachable; k++ )
+		{
+			if( tmp->travelTimes[k] != 0 )
+			{
+				filledCount++;
+			}
+		}
+		delete tmp;
+
+		if( flyRefloodUs > maxRefloodUs )
+		{
+			maxRefloodUs = flyRefloodUs;
+		}
+		gameLocal.Printf( "  probe2 [fly,  giantCluster=%d, floodArea=%d]: numReachableAreas=%d filled=%d refloodUs=%llu (%.3f ms)%s\n",
+						  giantCluster, flyFloodArea, giantReachable, filledCount,
+						  ( unsigned long long )flyRefloodUs, ( double )flyRefloodUs * 0.001,
+						  ( giantReachable >= 10 && filledCount * 10 < giantReachable ) ? " [WARN: low fill]" : "" );
+	}
+
+	travelSaturated = savedSat;
+	g_aasLoadCensus.giantClusterRefloodUs = maxRefloodUs;
+	gameLocal.Printf( "  probe2 [summary]: giantClusterRefloodUs=%llu (%.3f ms)\n",
+					  ( unsigned long long )maxRefloodUs, ( double )maxRefloodUs * 0.001 );
+}
+
+/*
+============
+AASObstacleProbe_Command_f
+============
+*/
+void AASObstacleProbe_Command_f( const idCmdArgs& args )
+{
+	if( !gameLocal.CheatsOk( false ) )
+	{
+		return;
+	}
+	idAASLocal* aas = static_cast<idAASLocal*>( gameLocal.GetAAS( aas_test.GetInteger() ) );
+	if( aas == NULL )
+	{
+		gameLocal.Printf( "aasObstacleProbe: no AAS #%d loaded (aas_test)\n", aas_test.GetInteger() );
+		return;
+	}
+	const int areaOverride = ( args.Argc() > 1 ) ? atoi( args.Argv( 1 ) ) : 0;
+	const float boxHalf = ( args.Argc() > 2 ) ? ( float )atof( args.Argv( 2 ) ) : 24.0f;
+	aas->RunObstacleProbe( areaOverride, boxHalf );
+}
+#endif // !defined( ID_RETAIL )

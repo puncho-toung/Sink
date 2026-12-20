@@ -1089,7 +1089,35 @@ void Cmd_ClipSelfTest_f( const idCmdArgs& args )
 	}
 	gameLocal.clip.SelfTest( args.Argc() > 1 ? atoi( args.Argv( 1 ) ) : 10000, args.Argc() > 2 ? atoi( args.Argv( 2 ) ) : 1 );
 }
+
+void Cmd_ClipTraceTest_f( const idCmdArgs& args )
+{
+	if( !gameLocal.CheatsOk() )
+	{
+		return;
+	}
+	gameLocal.clip.TraceTest( args.Argc() > 1 ? atoi( args.Argv( 1 ) ) : 10000, args.Argc() > 2 ? atoi( args.Argv( 2 ) ) : 1 );
+}
+
+void Cmd_ClipSectorTest_f( const idCmdArgs& args )
+{
+	if( !gameLocal.CheatsOk() )
+	{
+		return;
+	}
+	gameLocal.clip.SectorTest( args.Argc() > 1 ? atoi( args.Argv( 1 ) ) : 10000, args.Argc() > 2 ? atoi( args.Argv( 2 ) ) : 1 );
+}
 #endif
+
+void Cmd_ClipCensus_f( const idCmdArgs& args )
+{
+	if( args.Argc() > 1 && idStr::Icmp( args.Argv( 1 ), "reset" ) == 0 )
+	{
+		gameLocal.clip.ResetCensus();
+		return;
+	}
+	gameLocal.clip.PrintCensus( args.Argc() > 1 ? atoi( args.Argv( 1 ) ) : 0 );
+}
 
 void Cmd_CheckPVSAreas_f( const idCmdArgs& args )
 {

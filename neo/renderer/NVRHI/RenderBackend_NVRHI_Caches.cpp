@@ -736,6 +736,7 @@ idRenderBackend::idRenderBackend()
 {
 	//puncho
 	concurrencyStats = false;
+	skinProfileMode = 0;
 	passStartMicroSec = 0;
 	passStartDraws = 0;
 	currentPass = BP_START;

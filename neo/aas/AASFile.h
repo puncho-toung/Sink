@@ -474,4 +474,25 @@ protected:
 	idAASSettings				settings;
 };
 
+// WP-AD0: AAS load/parse/link/traveltime/router/free & R2-A12 probe telemetry (defined in AASFile.cpp)
+struct aasLoadCensus_t
+{
+	uint64 parseTotalUs;
+	uint64 parseReachUs;
+	uint64 linkRevReachUs;
+	uint64 finishAreasUs;
+	uint64 calcTravelTimesUs;
+	uint64 routerMapBuildUs;
+	uint64 freeAasUs;
+	uint64 obstacleRegisterUs;
+	uint64 giantClusterRefloodUs;
+	uint64 numAreas;
+	uint64 numReach;
+	uint64 reachHeapBytesEst;
+	uint64 travelTimesBytes;
+};
+
+extern idCVar aasLoadCensus;
+extern aasLoadCensus_t g_aasLoadCensus;
+
 #endif /* !__AASFILE_H__ */

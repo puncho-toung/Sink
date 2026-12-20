@@ -466,6 +466,14 @@ private:
 	int					passStartDraws;
 	backendPass_t		currentPass;
 	bool				concurrencyStats;
+	int					skinProfileMode;		// WP-U0: r_skinProfile latched once per frame at the swap; main/backend thread only
+
+	void				SkinProfileBeginBackendFrame();
+	void				SkinProfileEndBackendFrame();
+	void				SkinProfilePublishCompletedFrame();
+	void				SkinProfileRecordDraw( const drawSurf_t* surf );
+	void				SkinProfileRecordBindSkinnedCreated();
+	void				SkinProfileRecordDepthMsaa( uint32 cpuMicroSec, uint32 draws );
 
 	uint64				glStateBits;			// for all render APIs
 
@@ -964,6 +972,10 @@ public:
 	void				SetHiZForceAllMips( bool force )
 	{
 		hiZForceAllMips = force;
+	}
+	bool				SkinProfileActive() const
+	{
+		return skinProfileMode > 0;
 	}
 	CommonRenderPasses& GetCommonPasses()
 	{

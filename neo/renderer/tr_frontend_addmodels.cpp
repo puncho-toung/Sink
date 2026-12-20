@@ -155,6 +155,9 @@ idRenderModel* R_EntityDefDynamicModel( idRenderEntityLocal* def )
 		return def->dynamicModel;
 	}
 
+	const bool trackSkinScope = ( def->parms.numJoints > 0 ) && ( R_SkinProfileFrontendMode() > 0 );
+	skinInstScope_t skinScope( trackSkinScope );
+
 	// allow deferred entities to construct themselves
 	bool callbackUpdate;
 	if( def->parms.callback != NULL )
@@ -179,6 +182,10 @@ idRenderModel* R_EntityDefDynamicModel( idRenderEntityLocal* def )
 	{
 		def->dynamicModel = NULL;
 		def->dynamicModelFrameCount = 0;
+		if( unlikely( trackSkinScope ) )
+		{
+			R_SkinProfileRecordInst( SKIN_INST_CALLBACK, 0, skinScope.Finish() );
+		}
 		return model;
 	}
 
@@ -244,6 +251,11 @@ idRenderModel* R_EntityDefDynamicModel( idRenderEntityLocal* def )
 	else
 	{
 		def->parms.modelDepthHack = 0.0f;
+	}
+
+	if( unlikely( trackSkinScope ) )
+	{
+		R_SkinProfileRecordInst( SKIN_INST_CALLBACK, 0, skinScope.Finish() );
 	}
 
 	return def->dynamicModel;
@@ -766,8 +778,37 @@ and shadows are generated, since dynamic models will typically be lit by
 two or more lights.
 ===================
 */
-void R_AddSingleModel( viewEntity_t* vEntity )
+template< bool FeCensus >
+struct frontendModelJobCensusScope_t
 {
+	ID_INLINE frontendModelJobCensusScope_t() {}
+};
+
+template<>
+struct frontendModelJobCensusScope_t< true >
+{
+	uint64	startTicks;
+	uint64	scans;
+	uint64	hits;
+	uint64	scanTicks;
+
+	ID_INLINE frontendModelJobCensusScope_t() : startTicks( ( uint64 )Sys_GetClockTicks() ), scans( 0 ), hits( 0 ), scanTicks( 0 )
+	{
+	}
+
+	ID_INLINE ~frontendModelJobCensusScope_t()
+	{
+		const uint64 endTicks = ( uint64 )Sys_GetClockTicks();
+		const uint64 elapsedTicks = ( endTicks > startTicks ) ? ( endTicks - startTicks ) : 0ull;
+		R_FrontendCensusAddModelJob( scans, hits, scanTicks, elapsedTicks );
+	}
+};
+
+template< bool FeCensus >
+static void R_AddSingleModel_Impl( viewEntity_t* vEntity )
+{
+	frontendModelJobCensusScope_t< FeCensus > feCensus;
+
 	// we will add all interaction surfs here, to be chained to the lights in later serial code
 	vEntity->drawSurfs = NULL;
 	vEntity->contactedCapHits = 0;
@@ -835,8 +876,17 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 			renderEntity->hModel->ModelHasShadowCastingSurfaces() )
 	{
 		SCOPED_PROFILE_EVENT( "Find lights" );
+		uint64 scanStartTicks = 0ull;
+		if constexpr( FeCensus )
+		{
+			scanStartTicks = ( uint64 )Sys_GetClockTicks();
+		}
 		for( viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
 		{
+			if constexpr( FeCensus )
+			{
+				feCensus.scans++;
+			}
 			if( vLight->scissorRect.IsEmpty() )
 			{
 				continue;
@@ -853,6 +903,10 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 					contactedLights[numContactedLights] = vLight;
 					staticInteractions[numContactedLights] = world->GetInteraction( vLight->lightDef->index, entityIndex );
 					numContactedLights++;
+					if constexpr( FeCensus )
+					{
+						feCensus.hits++;
+					}
 				}
 				continue;
 			}
@@ -913,6 +967,15 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 			contactedLights[numContactedLights] = vLight;
 			staticInteractions[numContactedLights] = world->GetInteraction( vLight->lightDef->index, entityIndex );
 			numContactedLights++;
+			if constexpr( FeCensus )
+			{
+				feCensus.hits++;
+			}
+		}
+		if constexpr( FeCensus )
+		{
+			const uint64 scanEndTicks = ( uint64 )Sys_GetClockTicks();
+			feCensus.scanTicks = ( scanEndTicks > scanStartTicks ) ? ( scanEndTicks - scanStartTicks ) : 0ull;
 		}
 	}
 
@@ -2260,6 +2323,18 @@ void R_AddSingleModel( viewEntity_t* vEntity )
 	}
 }
 
+void R_AddSingleModel( viewEntity_t* vEntity )
+{
+	if( unlikely( r_frontendCensus.GetBool() ) )
+	{
+		R_AddSingleModel_Impl< true >( vEntity );
+	}
+	else
+	{
+		R_AddSingleModel_Impl< false >( vEntity );
+	}
+}
+
 REGISTER_PARALLEL_JOB( R_AddSingleModel, "R_AddSingleModel" );
 
 /*
@@ -2450,7 +2525,16 @@ void R_AddModels()
 {
 	SCOPED_PROFILE_EVENT( "R_AddModels" );
 
+	const bool feCensus = r_frontendCensus.GetBool();
+	uint64 feStartTicks = 0;
+	if( unlikely( feCensus ) )
+	{
+		R_FrontendCensusCacheClockHz();
+		feStartTicks = ( uint64 )Sys_GetClockTicks();
+	}
+
 	//puncho - capture diagnostic cvars once; no projection work with stats disabled.
+	const int skinProfileMode = R_SkinProfileFrontendMode();
 	tr.viewDef->shadowSideStats = com_concurrencyStats.GetBool();
 	if( tr.viewDef->shadowSideStats )
 	{
@@ -2525,8 +2609,24 @@ void R_AddModels()
 	tr.viewDef->hasFractalSurfaces = false;
 	// ---- END GX6 ----
 
+	uint64 poseViewEntities = 0;
 	for( viewEntity_t* vEntity = tr.viewDef->viewEntitys; vEntity != NULL; vEntity = vEntity->next )
 	{
+		// WP-U0: serial per-entity 64-bit FNV-1a repeat-pose audit of models instantiated this frame.
+		if( unlikely( skinProfileMode >= 2 ) && !vEntity->isGuiSurface && vEntity->entityDef != NULL )
+		{
+			const idRenderEntityLocal* def = vEntity->entityDef;
+			if( def->parms.joints != NULL && def->parms.numJoints > 0 )
+			{
+				poseViewEntities++;
+				if( def->dynamicModel != NULL && def->dynamicModelFrameCount == tr.frameCount )
+				{
+					R_SkinProfileAuditEntityPose( def->world, def->uniqueId, def->parms.hModel,
+												  def->parms.joints, ( size_t )def->parms.numJoints * sizeof( idJointMat ), tr.frameCount );
+				}
+			}
+		}
+
 		//puncho - all model entities passed through R_AddSingleModel above. GUI spaces
 		// can be linked separately by EmitSurfaces and have no model-job output to merge.
 		if( tr.viewDef->shadowSideStats )
@@ -2581,6 +2681,11 @@ void R_AddModels()
 		}
 
 		vEntity->drawSurfs = NULL;
+	}
+
+	if( unlikely( poseViewEntities > 0 ) )
+	{
+		R_SkinProfileRecordPoseViewEntities( poseViewEntities );
 	}
 
 	// ---- WP-DL1 ( Wave 3D ): snapshot referenced decalProjRuntime_t entries into frame memory so backend never reads renderWorld ----
@@ -2653,5 +2758,12 @@ void R_AddModels()
 				}
 			}
 		}
+	}
+
+	if( unlikely( feCensus ) )
+	{
+		const uint64 feEndTicks = ( uint64 )Sys_GetClockTicks();
+		const uint64 feElapsedTicks = ( feEndTicks > feStartTicks ) ? ( feEndTicks - feStartTicks ) : 0ull;
+		R_FrontendCensusAddModelsTotal( feElapsedTicks );
 	}
 }

@@ -406,6 +406,8 @@ struct backEndCounters_t
 	uint64	gpuSsrTraceMicroSec;
 	uint64	gpuSsrResolveMicroSec;
 	uint64	gpuSsrRtZoneMicroSec[6];
+	uint64	gpuSsrRtBlasStaticMicroSec;	// WP-U0: static BLAS GPU time split out of gpuSsrRtZoneMicroSec[1]
+	uint64	gpuSsrRtBlasAnimMicroSec;	// WP-U0: animated BLAS build/refit GPU time split out of gpuSsrRtZoneMicroSec[1]
 	// ---- TRACK L ( WP-L1 ) ----
 	uint64	gpuLightFroxelsMicroSec;
 	// ---- TRACK L end ----
@@ -476,6 +478,7 @@ const int SCREEN_WIDTH			= 640;
 const int SCREEN_HEIGHT			= 480;
 
 extern idCVar r_useVirtualScreenResolution;
+extern idCVar r_skinProfile;
 
 class idRenderWorld;
 
@@ -672,5 +675,56 @@ fogLightStatus_t R_VolumetricFogLightStatus( qhandle_t lightDefHandle );
 // ---- END TRACK V ----
 
 bool R_GetMaterialBounceAlbedo( const idMaterial* material, float timeSec, const float* globalParms, idVec3& outAlbedo, float& outMetallic, const float* entityParms = NULL );
+
+// ---- WP-U0: zero-allocation skinning & instantiation telemetry hooks ----
+enum skinInstKind_t
+{
+	SKIN_INST_MD5 = 0,
+	SKIN_INST_GLTF = 1,
+	SKIN_INST_CALLBACK = 2
+};
+
+int		R_SkinProfileFrontendMode();
+void	R_SkinProfileBeginInstScope( uint64& outSavedChildTicks, uint64& outStartTicks );
+uint64	R_SkinProfileEndInstScope( uint64 savedChildTicks, uint64 startTicks );
+void	R_SkinProfileRecordInst( skinInstKind_t kind, uint64 verts, uint64 selfTicks );
+void	R_SkinProfileRecordPoseViewEntities( uint64 count );
+void	R_SkinProfileAuditEntityPose( const void* world, int uniqueId, const idRenderModel* hModel, const void* jointBytes, size_t jointByteLen, int frameCount );
+void	R_SkinCensus_f( const idCmdArgs& args );
+
+// Restores thread-local nested tick accounting on every exit path so nested instantiation never double-counts.
+struct skinInstScope_t
+{
+	uint64	savedChildTicks;
+	uint64	startTicks;
+	bool	active;
+
+	ID_INLINE explicit skinInstScope_t( bool enable ) : savedChildTicks( 0 ), startTicks( 0 ), active( enable )
+	{
+		if( unlikely( enable ) )
+		{
+			R_SkinProfileBeginInstScope( savedChildTicks, startTicks );
+		}
+	}
+
+	ID_INLINE uint64 Finish()
+	{
+		if( !active )
+		{
+			return 0;
+		}
+		active = false;
+		return R_SkinProfileEndInstScope( savedChildTicks, startTicks );
+	}
+
+	ID_INLINE ~skinInstScope_t()
+	{
+		if( unlikely( active ) )
+		{
+			R_SkinProfileEndInstScope( savedChildTicks, startTicks );
+		}
+	}
+};
+// ---- END WP-U0 ----
 
 #endif /* !__RENDERER_H__ */

@@ -2143,6 +2143,7 @@ void MapGraphCheck_f( const idCmdArgs& args );
 void CorpseFixture_f( const idCmdArgs& args );
 #if !defined( ID_RETAIL )
 void AASVis_Command_f( const idCmdArgs& args );	//puncho - Phase 2C K5.3 ( ai/AAS_vis.cpp )
+void AASObstacleProbe_Command_f( const idCmdArgs& args );	// WP-AD0 (R2-A12): ai/AAS_routing.cpp
 #endif
 
 /*
@@ -2171,9 +2172,12 @@ void idGameLocal::InitConsoleCommands()
 	cmdSystem->AddCommand( "setWorldTime", Cmd_SetWorldTime_f, CMD_FL_GAME | CMD_FL_CHEAT, "set unscaled world clock in milliseconds" );
 	cmdSystem->AddCommand( "listMap", Cmd_ListMap_f, CMD_FL_GAME, "list MAP resource rows, portal digest and entity classes" );
 	cmdSystem->AddCommand( "worldTime", Cmd_WorldTime_f, CMD_FL_GAME, "print the unscaled world clock" );
+	cmdSystem->AddCommand( "clipCensus", Cmd_ClipCensus_f, CMD_FL_GAME, "clipCensus [reset | tics]: what the clip queries cost while g_clipProfile was on, since the reset or the map load, or over the last tics" );
 #if !defined( ID_RETAIL )
 	cmdSystem->AddCommand( "cm_selfTest", Cmd_CMSelfTest_f, CMD_FL_GAME | CMD_FL_CHEAT, "seeded collision bounds, contents, rotation and wrap tests" );
 	cmdSystem->AddCommand( "clipSelfTest", Cmd_ClipSelfTest_f, CMD_FL_GAME | CMD_FL_CHEAT, "seeded clip gather wrap test" );
+	cmdSystem->AddCommand( "clipTraceTest", Cmd_ClipTraceTest_f, CMD_FL_GAME | CMD_FL_CHEAT, "clipTraceTest [count] [seed]: digests of seeded clip queries against probes and the map's collision, to compare two builds" );
+	cmdSystem->AddCommand( "clipSectorTest", Cmd_ClipSectorTest_f, CMD_FL_GAME | CMD_FL_CHEAT, "clipSectorTest [count] [seed]: digests of seeded clip model gathers over probes, checked against a plain scan" );
 	cmdSystem->AddCommand( "recordDump", Cmd_RecordDump_f, CMD_FL_GAME, "write the world store's records, raw and decoded, and the bytes of the recipe this map loaded with" );	//puncho - P2b.1.0
 #endif
 	cmdSystem->AddCommand( "game_memory",			idClass::DisplayInfo_f,		CMD_FL_GAME,				"displays game class info" );
@@ -2286,6 +2290,7 @@ void idGameLocal::InitConsoleCommands()
 	cmdSystem->AddCommand( "aasPick",				Cmd_AASPick_f,				CMD_FL_GAME,				"the AAS area a point picks and the point pushed into it, for a file of points: aasPick <AAS> <in.csv> <out.csv>" );	//puncho - Phase 2C 2C-8 WP8.1
 #if !defined( ID_RETAIL )
 	cmdSystem->AddCommand( "aasVis",				AASVis_Command_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"the AAS visualizer (aasVis_mode draws; aasVis alone lists the commands): route, area, types, problems, goto, next, prev, dump, pts, monster, anchor, refresh" );	//puncho - Phase 2C K5.3
+	cmdSystem->AddCommand( "aasObstacleProbe",		AASObstacleProbe_Command_f,	CMD_FL_GAME | CMD_FL_CHEAT,	"aasObstacleProbe [area] [boxHalf]: read-only R2-A12 probe measuring SetObstacleState line tests and giant-cluster reflood time" );
 #endif
 	cmdSystem->AddCommand( "testDamage",			Cmd_TestDamage_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"tests a damage def", idCmdSystem::ArgCompletion_Decl<DECL_ENTITYDEF> );
 	cmdSystem->AddCommand( "weaponSplat",			Cmd_WeaponSplat_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"projects a blood splat on the player weapon" );

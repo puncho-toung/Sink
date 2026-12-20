@@ -92,7 +92,10 @@ void Cmd_WorldTime_f( const idCmdArgs& args );
 #if !defined( ID_RETAIL )
 void Cmd_CMSelfTest_f( const idCmdArgs& args );
 void Cmd_ClipSelfTest_f( const idCmdArgs& args );
+void Cmd_ClipTraceTest_f( const idCmdArgs& args );
+void Cmd_ClipSectorTest_f( const idCmdArgs& args );
 #endif
+void Cmd_ClipCensus_f( const idCmdArgs& args );
 void Cmd_CheckPVSAreas_f( const idCmdArgs& args );
 void Cmd_ListDormancy_f( const idCmdArgs& args );
 void Cmd_RunScriptFunction_f( const idCmdArgs& args );

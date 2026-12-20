@@ -1472,6 +1472,9 @@ idRenderModel* idRenderModelGLTF::InstantiateDynamicModel( const struct renderEn
 	( void )cachedModel;
 	return NULL;
 #else
+	const bool skinProfile = ( R_SkinProfileFrontendMode() > 0 );
+	skinInstScope_t skinScope( skinProfile );
+
 	if( cachedModel != NULL && !r_useCachedDynamicModels.GetBool() )
 	{
 		delete cachedModel;
@@ -1528,6 +1531,10 @@ idRenderModel* idRenderModelGLTF::InstantiateDynamicModel( const struct renderEn
 		if( r_showSkel.GetInteger() > 1 )
 		{
 			staticModel->InitEmpty( GLTF_SnapshotName );
+			if( unlikely( skinProfile ) )
+			{
+				R_SkinProfileRecordInst( SKIN_INST_GLTF, 0, skinScope.Finish() );
+			}
 			return staticModel;
 		}
 	}
@@ -1571,12 +1578,14 @@ idRenderModel* idRenderModelGLTF::InstantiateDynamicModel( const struct renderEn
 
 	if( fastPath )
 	{
+		uint64 instVerts = 0;
 		for( int i = 0; i < numSrcSurfs; i++ )
 		{
 			modelSurface_t* surf = &staticModel->surfaces[i];
 			surf->shader = surfaces[i].shader;
 			UpdateSurface( ent, jointBounds, staticModel->jointsInverted, surf, surfaces[i] );
 			assert( surf->geometry != NULL );
+			instVerts += ( uint64 )surf->geometry->numVerts;
 			surf->geometry->staticModelWithJoints = staticModel;
 		}
 		if( numSrcSurfs > 0 )
@@ -1584,6 +1593,10 @@ idRenderModel* idRenderModelGLTF::InstantiateDynamicModel( const struct renderEn
 			staticModel->bounds = jointBounds;
 		}
 		staticModel->SetHasShadowProxySurfaces( hasShadowProxySurfaces );
+		if( unlikely( skinProfile ) )
+		{
+			R_SkinProfileRecordInst( SKIN_INST_GLTF, instVerts, skinScope.Finish() );
+		}
 		return staticModel;
 	}
 
@@ -1664,6 +1677,7 @@ idRenderModel* idRenderModelGLTF::InstantiateDynamicModel( const struct renderEn
 		}
 	}
 
+	uint64 instVerts = 0;
 	for( int i = 0; i < numSrcSurfs; i++ )
 	{
 		if( !active[i] )
@@ -1687,11 +1701,16 @@ idRenderModel* idRenderModelGLTF::InstantiateDynamicModel( const struct renderEn
 
 		UpdateSurface( ent, jointBounds, staticModel->jointsInverted, surf, surfaces[i] );
 		assert( surf->geometry != NULL );
+		instVerts += ( uint64 )surf->geometry->numVerts;
 		surf->geometry->staticModelWithJoints = staticModel;
 		staticModel->bounds.AddBounds( surf->geometry->bounds );
 	}
 
 	staticModel->SetHasShadowProxySurfaces( hasShadowProxySurfaces );
+	if( unlikely( skinProfile ) )
+	{
+		R_SkinProfileRecordInst( SKIN_INST_GLTF, instVerts, skinScope.Finish() );
+	}
 	return staticModel;
 #endif
 }

@@ -33,6 +33,11 @@ If you have questions concerning this license or the applicable additional terms
 #include "../Game_local.h"
 #include "../../renderer/Model_gltf.h"
 
+#if !defined( DMAP )
+#include "AnimCensus.h"
+extern idCVar g_skinProfile;
+#endif
+
 idCVar binaryLoadAnim( "binaryLoadAnim", "1", 0, "enable binary load/write of idMD5Anim" );
 
 static const byte B_ANIM_MD5_VERSION = 101;
@@ -1249,6 +1254,13 @@ void idMD5Anim::GetInterpolatedFrame( frameBlend_t& frame, idJointQuat* joints, 
 		// just use the base frame
 		return;
 	}
+
+#if !defined( DMAP )
+	if( unlikely( g_skinProfile.GetInteger() > 0 ) )
+	{
+		AnimCensus_RecordInterpBlend( frame.backlerp );
+	}
+#endif
 
 	idJointQuat* blendJoints = ( idJointQuat* )_alloca16( baseFrame.Num() * sizeof( blendJoints[ 0 ] ) );
 	int* lerpIndex = ( int* )_alloca16( baseFrame.Num() * sizeof( lerpIndex[ 0 ] ) );
