@@ -70,6 +70,7 @@ public:
 	void						ReportRoutingEfficiency() const;
 	void						Optimize();
 	void						LinkReversedReachability();
+	void						FlattenReachabilities();
 	void						FinishAreas();
 
 	void						Clear();
@@ -77,12 +78,17 @@ public:
 	void						DeleteClusters();
 
 private:
+	void						ClearFlatReachabilities();
+	void						BuildReverseReachCSR();
+#if !defined( ID_RETAIL )
+	void						VerifyFlatReachAgainstLegacy() const;
+#endif
 	bool						ParseIndex( idLexer& src, idList<aasIndex_t>& indexes );
 	bool						ParsePlanes( idLexer& src );
 	bool						ParseVertices( idLexer& src );
 	bool						ParseEdges( idLexer& src );
 	bool						ParseFaces( idLexer& src );
-	bool						ParseReachabilities( idLexer& src, int areaNum );
+	bool						ParseReachabilities( idLexer& src, int areaNum, bool useFlat, bool buildLegacy );
 	bool						ParseAreas( idLexer& src );
 	bool						ParseNodes( idLexer& src );
 	bool						ParsePortals( idLexer& src );

@@ -81,7 +81,7 @@ bool idAASReach::ReachabilityExists( int fromAreaNum, int toAreaNum )
 	idReachability* reach;
 
 	area = &file->areas[fromAreaNum];
-	for( reach = area->reach; reach; reach = reach->next )
+	for( reach = area->legacyReach; reach; reach = reach->next )
 	{
 		if( reach->toAreaNum == toAreaNum )
 		{
@@ -131,8 +131,8 @@ void idAASReach::AddReachabilityToArea( idReachability* reach, int areaNum )
 	aasArea_t* area;
 
 	area = &file->areas[areaNum];
-	reach->next = area->reach;
-	area->reach = reach;
+	reach->next = area->legacyReach;
+	area->legacyReach = reach;
 	//puncho - R5 speed: numReachabilities is no longer counted here ( several threads add ); Build counts the lists at its end
 }
 
@@ -2559,7 +2559,7 @@ bool idAASReach::Build( const idMapFile* mapFile, idAASFileLocal* file )
 	for( i = 1; i < file->areas.Num(); i++ )
 	{
 		int numAreaReach = 0;
-		for( const idReachability* areaReach = file->areas[i].reach; areaReach; areaReach = areaReach->next )
+		for( const idReachability* areaReach = file->areas[i].legacyReach; areaReach; areaReach = areaReach->next )
 		{
 			numAreaReach++;
 			//puncho - Phase 2C P2.6: only a point or near-point reachability is a walk across edge 0
@@ -2580,7 +2580,7 @@ bool idAASReach::Build( const idMapFile* mapFile, idAASFileLocal* file )
 		if( file->areas[i].flags & ( AREA_REACHABLE_WALK | AREA_REACHABLE_FLY ) )
 		{
 			int numAreaRevReach = 0;
-			for( const idReachability* areaRevReach = file->areas[i].rev_reach; areaRevReach; areaRevReach = areaRevReach->rev_next )
+			for( const idReachability* areaRevReach = file->areas[i].legacyRevReach; areaRevReach; areaRevReach = areaRevReach->rev_next )
 			{
 				numAreaRevReach++;
 			}

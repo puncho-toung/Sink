@@ -60,7 +60,7 @@ public:
 	idList<byte>			enabled;		// per area: 1 = an area of this mask
 	idList<byte>			mutableArea;	// per area: 1 = it can be shut and opened (cluster portal or obstacle contents)
 	idList<unsigned int>	origin;			// per edge: the time from the centre of its area to its start point
-	idList<idReachability*>	reach;			// per edge: the file's reachability
+	idList<uint32>			reachId;		// per edge: the file's canonical reachability id
 
 	idAASRouterMap();
 	void					Clear();

@@ -778,11 +778,18 @@ bool idAASVis::Analyze()
 		}
 		unsigned int trigger = how.airTrigger;
 		int numReaches = 0;
-		for( int i = 0; i < file->GetNumAreas(); i++ )
+		if( file->HasFlatReach() )
 		{
-			for( const idReachability* reach = file->GetArea( i ).reach; reach != NULL; reach = reach->next )
+			numReaches = file->GetNumReachabilities();
+		}
+		else
+		{
+			for( int i = 0; i < file->GetNumAreas(); i++ )
 			{
-				numReaches++;
+				for( const idReachability* reach = file->GetArea( i ).legacyReach; reach != NULL; reach = reach->next )
+				{
+					numReaches++;
+				}
 			}
 		}
 		haveBoxes = AASVis_ReadOverlayBoxes( idStr( file->GetName() ) + ".aasvis", file->GetCRC(), file->GetNumAreas(), numReaches,
@@ -1282,7 +1289,48 @@ idAASVis::EmitReaches
 void idAASVis::EmitReaches( int areaNum, int level )
 {
 	const int maxLines = aasVis_maxLines.GetInteger();
-	for( const idReachability* reach = file->GetArea( areaNum ).reach; reach != NULL && lines.Num() + 3 <= maxLines; reach = reach->next )
+	if( file->HasFlatReach() )
+	{
+		const aasReachHot_t* const reachHot = file->GetReachHotPtr();
+		const aasReachCold_t* const reachCold = file->GetReachColdPtr();
+		const uint32 rBegin = file->GetAreaReachBegin( areaNum );
+		const uint32 rEnd = file->GetAreaReachEnd( areaNum );
+		for( uint32 rid = rBegin; rid < rEnd && lines.Num() + 3 <= maxLines; rid++ )
+		{
+			const int type = aas->EffectiveReachTravelType( rid, reachHot[rid].travelType );
+			const int toAreaNum = reachHot[rid].toAreaNum;
+			if( ( type & TFL_FLY ) && level < 2 )
+			{
+				continue;
+			}
+			if( type == TFL_WALK )
+			{
+				bool back = false;
+				const uint32 oBegin = file->GetAreaReachBegin( toAreaNum );
+				const uint32 oEnd = file->GetAreaReachEnd( toAreaNum );
+				for( uint32 oid = oBegin; oid < oEnd; oid++ )
+				{
+					if( reachHot[oid].toAreaNum == areaNum && aas->EffectiveReachTravelType( oid, reachHot[oid].travelType ) == TFL_WALK )
+					{
+						back = true;
+						break;
+					}
+				}
+				if( back )
+				{
+					if( level < 2 || toAreaNum < areaNum )
+					{
+						continue;
+					}
+					AddLine( AreaPoint( areaNum ), AreaPoint( toAreaNum ), VC_WHITE, 0 );
+					continue;
+				}
+			}
+			AddArrow( reachCold[rid].start + idVec3( 0, 0, 2 ), reachCold[rid].end + idVec3( 0, 0, 2 ), AASVis_ReachColor( type ) );
+		}
+		return;
+	}
+	for( const idReachability* reach = file->GetArea( areaNum ).legacyReach; reach != NULL && lines.Num() + 3 <= maxLines; reach = reach->next )
 	{
 		const int type = reach->travelType;
 		if( ( type & TFL_FLY ) && level < 2 )
@@ -1292,7 +1340,7 @@ void idAASVis::EmitReaches( int areaNum, int level )
 		if( type == TFL_WALK )
 		{
 			bool back = false;
-			for( const idReachability* other = file->GetArea( reach->toAreaNum ).reach; other != NULL; other = other->next )
+			for( const idReachability* other = file->GetArea( reach->toAreaNum ).legacyReach; other != NULL; other = other->next )
 			{
 				if( other->toAreaNum == areaNum && other->travelType == TFL_WALK )
 				{
@@ -1406,15 +1454,45 @@ void idAASVis::Reselect( const idVec3& origin )
 		reserve( candidates, 1 + ( int )result.areas[onlyArea].out + ( int )result.areas[onlyArea].in );	// every reach, either way
 		areaStamp[onlyArea] = stamp;
 		candidates.Append( aasVisCandidate_t{ 0.0f, onlyArea } );	// drawn grey when the mode gives it no colour ( EmitArea )
-		for( int side = 0; side < 2; side++ )
+		if( file->HasFlatReach() )
 		{
-			for( const idReachability* reach = side ? area.rev_reach : area.reach; reach != NULL; reach = side ? reach->rev_next : reach->next )
+			const aasReachHot_t* const reachHot = file->GetReachHotPtr();
+			const aasRevReachHot_t* const revHot = file->GetRevReachHotPtr();
+			const uint32 rBegin = file->GetAreaReachBegin( onlyArea );
+			const uint32 rEnd = file->GetAreaReachEnd( onlyArea );
+			for( uint32 rid = rBegin; rid < rEnd; rid++ )
 			{
-				const int next = side ? reach->fromAreaNum : reach->toAreaNum;
+				const int next = reachHot[rid].toAreaNum;
 				if( areaStamp[next] != stamp && areaColor[next] != VC_NONE )
 				{
 					areaStamp[next] = stamp;
 					candidates.Append( aasVisCandidate_t{ ( AreaPoint( next ) - origin ).LengthFast(), next } );
+				}
+			}
+			const uint32 revBegin = file->GetAreaRevReachBegin( onlyArea );
+			const uint32 revEnd = file->GetAreaRevReachEnd( onlyArea );
+			for( uint32 rIdx = revBegin; rIdx < revEnd; rIdx++ )
+			{
+				const int next = revHot[rIdx].fromAreaNum;
+				if( areaStamp[next] != stamp && areaColor[next] != VC_NONE )
+				{
+					areaStamp[next] = stamp;
+					candidates.Append( aasVisCandidate_t{ ( AreaPoint( next ) - origin ).LengthFast(), next } );
+				}
+			}
+		}
+		else
+		{
+			for( int side = 0; side < 2; side++ )
+			{
+				for( const idReachability* reach = side ? area.legacyRevReach : area.legacyReach; reach != NULL; reach = side ? reach->rev_next : reach->next )
+				{
+					const int next = side ? reach->fromAreaNum : reach->toAreaNum;
+					if( areaStamp[next] != stamp && areaColor[next] != VC_NONE )
+					{
+						areaStamp[next] = stamp;
+						candidates.Append( aasVisCandidate_t{ ( AreaPoint( next ) - origin ).LengthFast(), next } );
+					}
 				}
 			}
 		}
@@ -1871,9 +1949,9 @@ AASVis_Usable
   within the mask
 ================
 */
-static bool AASVis_Usable( idAASFile* file, const idReachability* reach, unsigned int mask )
+static bool AASVis_Usable( const idAASFile* file, int travelType, int fromAreaNum, unsigned int mask )
 {
-	return ( ( unsigned int )reach->travelType & ~mask ) == 0 && ( ( unsigned int )file->GetArea( reach->fromAreaNum ).travelFlags & ~mask ) == 0;
+	return ( ( unsigned int )travelType & ~mask ) == 0 && ( ( unsigned int )file->GetArea( fromAreaNum ).travelFlags & ~mask ) == 0;
 }
 
 /*
@@ -1939,8 +2017,9 @@ void idAASVis::CmdRoute( const idCmdArgs& args )
 	while( askRouter && areaNum != routeArea[1] && hops < 100000 )
 	{
 		int travelTime = 0;
-		idReachability* reach = NULL;
-		if( !aas->RouteToGoalArea( areaNum, org, routeArea[1], mask, travelTime, &reach ) || reach == NULL || seen[areaNum] )
+		uint32 reachId = AAS_REACH_NONE;
+		aasReachInfo_t reachInfo;
+		if( !aas->RouteToGoalAreaId( areaNum, org, routeArea[1], mask, travelTime, reachId ) || reachId == AAS_REACH_NONE || !aas->GetReachabilityInfo( reachId, reachInfo ) || seen[areaNum] )
 		{
 			break;
 		}
@@ -1949,10 +2028,10 @@ void idAASVis::CmdRoute( const idCmdArgs& args )
 		{
 			total = travelTime;
 		}
-		routeLine.Append( reach->start );
-		routeLine.Append( reach->end );
-		areaNum = reach->toAreaNum;
-		org = reach->end;
+		routeLine.Append( reachInfo.start );
+		routeLine.Append( reachInfo.end );
+		areaNum = reachInfo.toAreaNum;
+		org = reachInfo.end;
 		hops++;
 	}
 	if( areaNum == routeArea[1] )
@@ -1977,14 +2056,55 @@ void idAASVis::CmdRoute( const idCmdArgs& args )
 		mark[routeArea[side]] |= bit;
 		for( int q = 0; q < queue.Num(); q++ )
 		{
-			const aasArea_t& area = file->GetArea( queue[q] );
-			for( const idReachability* reach = side ? area.rev_reach : area.reach; reach != NULL; reach = side ? reach->rev_next : reach->next )
+			const int curArea = queue[q];
+			if( file->HasFlatReach() )
 			{
-				const int next = side ? reach->fromAreaNum : reach->toAreaNum;
-				if( !( mark[next] & bit ) && AASVis_Usable( file, reach, mask ) )
+				if( side == 0 )
 				{
-					mark[next] |= bit;
-					queue.Append( next );
+					const aasReachHot_t* const reachHot = file->GetReachHotPtr();
+					const uint32 rBegin = file->GetAreaReachBegin( curArea );
+					const uint32 rEnd = file->GetAreaReachEnd( curArea );
+					for( uint32 rid = rBegin; rid < rEnd; rid++ )
+					{
+						const aasReachHot_t& hot = reachHot[rid];
+						const int next = hot.toAreaNum;
+						const int effType = aas->EffectiveReachTravelType( rid, hot.travelType );
+						if( !( mark[next] & bit ) && AASVis_Usable( file, effType, hot.fromAreaNum, mask ) )
+						{
+							mark[next] |= bit;
+							queue.Append( next );
+						}
+					}
+				}
+				else
+				{
+					const aasRevReachHot_t* const revHot = file->GetRevReachHotPtr();
+					const uint32 revBegin = file->GetAreaRevReachBegin( curArea );
+					const uint32 revEnd = file->GetAreaRevReachEnd( curArea );
+					for( uint32 rIdx = revBegin; rIdx < revEnd; rIdx++ )
+					{
+						const aasRevReachHot_t& rev = revHot[rIdx];
+						const int next = rev.fromAreaNum;
+						const int effType = aas->EffectiveReachTravelType( rev.reachId, rev.travelType );
+						if( !( mark[next] & bit ) && AASVis_Usable( file, effType, rev.fromAreaNum, mask ) )
+						{
+							mark[next] |= bit;
+							queue.Append( next );
+						}
+					}
+				}
+			}
+			else
+			{
+				const aasArea_t& area = file->GetArea( curArea );
+				for( const idReachability* reach = side ? area.legacyRevReach : area.legacyReach; reach != NULL; reach = side ? reach->rev_next : reach->next )
+				{
+					const int next = side ? reach->fromAreaNum : reach->toAreaNum;
+					if( !( mark[next] & bit ) && AASVis_Usable( file, reach->travelType, reach->fromAreaNum, mask ) )
+					{
+						mark[next] |= bit;
+						queue.Append( next );
+					}
 				}
 			}
 		}
@@ -2114,9 +2234,23 @@ void idAASVis::CmdArea( const idCmdArgs& args )
 	const aasArea_t& area = file->GetArea( areaNum );
 	const aasvis::AreaOut& out = result.areas[areaNum];
 	int types[3] = { 0, 0, 0 };	// walk, fly, other
-	for( const idReachability* reach = area.reach; reach != NULL; reach = reach->next )
+	if( file->HasFlatReach() )
 	{
-		types[ ( reach->travelType == TFL_WALK ) ? 0 : ( ( reach->travelType & TFL_FLY ) ? 1 : 2 ) ]++;
+		const aasReachHot_t* const reachHot = file->GetReachHotPtr();
+		const uint32 rBegin = file->GetAreaReachBegin( areaNum );
+		const uint32 rEnd = file->GetAreaReachEnd( areaNum );
+		for( uint32 rid = rBegin; rid < rEnd; rid++ )
+		{
+			const int effType = aas->EffectiveReachTravelType( rid, reachHot[rid].travelType );
+			types[ ( effType == TFL_WALK ) ? 0 : ( ( effType & TFL_FLY ) ? 1 : 2 ) ]++;
+		}
+	}
+	else
+	{
+		for( const idReachability* reach = area.legacyReach; reach != NULL; reach = reach->next )
+		{
+			types[ ( reach->travelType == TFL_WALK ) ? 0 : ( ( reach->travelType & TFL_FLY ) ? 1 : 2 ) ]++;
+		}
 	}
 	const idVec3 p = AreaPoint( areaNum );
 	gameLocal.Printf( "aasVis area %d: flags %d contents %d cluster %d travel flags %d%s\n", areaNum, area.flags, area.contents, area.cluster, area.travelFlags,

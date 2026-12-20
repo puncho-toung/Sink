@@ -311,8 +311,8 @@ bool idAASCluster::FloodClusterAreas( int areaNum, int clusterNum )
 				frame = &frames[numFrames++];
 				frame->areaNum = nextAreaNum;
 				frame->nextFace = 0;
-				frame->reach = area->reach;
-				frame->revReach = area->rev_reach;
+				frame->reach = area->legacyReach;
+				frame->revReach = area->legacyRevReach;
 			}
 		}
 
@@ -628,7 +628,7 @@ bool idAASCluster::TestPortals()
 		}
 
 		// may not removed this portal if it has a reachability to a removed portal
-		for( reach = area->reach; reach; reach = reach->next )
+		for( reach = area->legacyReach; reach; reach = reach->next )
 		{
 			area2 = &file->areas[ reach->toAreaNum ];
 			if( area2->contents & AREACONTENTS_CLUSTERPORTAL )
@@ -646,7 +646,7 @@ bool idAASCluster::TestPortals()
 		}
 
 		// may not removed this portal if it has a reversed reachability to a removed portal
-		for( reach = area->rev_reach; reach; reach = reach->rev_next )
+		for( reach = area->legacyRevReach; reach; reach = reach->rev_next )
 		{
 			area2 = &file->areas[ reach->toAreaNum ];
 			if( area2->contents & AREACONTENTS_CLUSTERPORTAL )
@@ -678,7 +678,7 @@ bool idAASCluster::TestPortals()
 		}
 
 		// this portal may not have reachabilities to a portal that doesn't seperate the same clusters
-		for( reach = area->reach; reach; reach = reach->next )
+		for( reach = area->legacyReach; reach; reach = reach->next )
 		{
 			area2 = &file->areas[ reach->toAreaNum ];
 
@@ -748,7 +748,7 @@ void idAASCluster::MakeGroups()
 		{
 			continue;
 		}
-		for( const idReachability* r = file->areas[a].reach; r != NULL; r = r->next )
+		for( const idReachability* r = file->areas[a].legacyReach; r != NULL; r = r->next )
 		{
 			if( member( r->toAreaNum ) )
 			{
@@ -879,11 +879,11 @@ bool idAASCluster::AbsorbPockets()
 					queue[tail++] = o;
 				}
 			};
-			for( const idReachability* r = file->areas[x].reach; r != NULL; r = r->next )
+			for( const idReachability* r = file->areas[x].legacyReach; r != NULL; r = r->next )
 			{
 				visit( r->toAreaNum );
 			}
-			for( const idReachability* r = file->areas[x].rev_reach; r != NULL; r = r->rev_next )
+			for( const idReachability* r = file->areas[x].legacyRevReach; r != NULL; r = r->rev_next )
 			{
 				visit( r->fromAreaNum );
 			}
@@ -911,11 +911,11 @@ bool idAASCluster::AbsorbPockets()
 					}
 				}
 			};
-			for( const idReachability* r = file->areas[m].reach; r != NULL; r = r->next )
+			for( const idReachability* r = file->areas[m].legacyReach; r != NULL; r = r->next )
 			{
 				see( r->toAreaNum );
 			}
-			for( const idReachability* r = file->areas[m].rev_reach; r != NULL; r = r->rev_next )
+			for( const idReachability* r = file->areas[m].legacyRevReach; r != NULL; r = r->rev_next )
 			{
 				see( r->fromAreaNum );
 			}
@@ -965,11 +965,11 @@ bool idAASCluster::ResolveGroups()
 	bool changed = false;
 	auto forLinks = [&]( int a, auto fn )
 	{
-		for( const idReachability* r = file->areas[a].reach; r != NULL; r = r->next )
+		for( const idReachability* r = file->areas[a].legacyReach; r != NULL; r = r->next )
 		{
 			fn( r->toAreaNum );
 		}
-		for( const idReachability* r = file->areas[a].rev_reach; r != NULL; r = r->rev_next )
+		for( const idReachability* r = file->areas[a].legacyRevReach; r != NULL; r = r->rev_next )
 		{
 			fn( r->fromAreaNum );
 		}

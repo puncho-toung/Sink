@@ -67,7 +67,7 @@ private:
 	int							cluster;				// cluster number of this update
 	int							areaNum;				// area number of this update
 	unsigned short				tmpTravelTime;			// temporary travel time
-	unsigned short* 			areaTravelTimes;		// travel times within the area
+	const unsigned short* 		areaTravelTimes;		// travel times within the area
 	idVec3						start;					// start point into area
 	idRoutingUpdate* 			next;					// next in list
 	idRoutingUpdate* 			prev;					// prev in list
@@ -160,7 +160,8 @@ public:
 	virtual void				RemoveObstacle( const aasHandle_t handle );
 	virtual void				RemoveAllObstacles();
 	virtual int					TravelTimeToGoalArea( int areaNum, const idVec3& origin, int goalAreaNum, int travelFlags ) const;
-	virtual bool				RouteToGoalArea( int areaNum, const idVec3 origin, int goalAreaNum, int travelFlags, int& travelTime, idReachability** reach ) const;
+	virtual bool				RouteToGoalAreaId( int areaNum, const idVec3 origin, int goalAreaNum, int travelFlags, int& travelTime, uint32& reachId ) const;
+	virtual bool				GetReachabilityInfo( uint32 reachId, aasReachInfo_t& out ) const;
 	virtual bool				WalkPathToGoal( aasPath_t& path, int areaNum, const idVec3& origin, int goalAreaNum, const idVec3& goalOrigin, int travelFlags ) const;
 	virtual bool				WalkPathValid( int areaNum, const idVec3& origin, int goalAreaNum, const idVec3& goalOrigin, int travelFlags, idVec3& endPos, int& endAreaNum ) const;
 	virtual bool				FlyPathToGoal( aasPath_t& path, int areaNum, const idVec3& origin, int goalAreaNum, const idVec3& goalOrigin, int travelFlags ) const;
@@ -174,6 +175,7 @@ public:
 	void						VisFree();				// frees the view: aasVis_mode 0, another AAS shown, the file goes or is kept
 	void						VisCommand( const idCmdArgs& args );
 	void						RunObstacleProbe( int areaOverride, float boxHalf ) const;	// WP-AD0 (R2-A12)
+	void						RunFlatVerifyTest();		// WP-AD3: automated Gate AAS-A flat vs legacy verifier
 #endif
 	//puncho end
 
@@ -194,8 +196,24 @@ private:	// routing data
 	idRoutingUpdate* 			areaUpdate;				// memory used to update the area routing cache
 	idRoutingUpdate* 			portalUpdate;			// memory used to update the portal routing cache
 	unsigned short* 			goalAreaTravelTimes;	// travel times to goal areas
-	unsigned short* 			areaTravelTimes;		// travel times through the areas
-	int							numAreaTravelTimes;		// number of area travel times
+	mutable unsigned short* 	areaTravelTimes;		// travel times through the areas (NULL while lazy & unallocated)
+	mutable int					numAreaTravelTimes;		// allocated count of area travel times (0 while unallocated)
+	int							expectedAreaTravelTimes;// total count computed at load (for lazy allocation & stats)
+	bool						lazyAreaTravelTimes;	// WP-AD3: latched from aas_routerLazyStock at CalculateAreaTravelTimes
+	bool						areaTravelTimeSaturate;	// WP-AD3: latched from aas_saturateTravelTime at CalculateAreaTravelTimes
+	mutable idList<uint32, TAG_AAS>	areaTravelTimeBase;	// per-area base offset into areaTravelTimes[] (AAS_REACH_NONE if unreachable)
+	mutable idList<byte, TAG_AAS>	areaTravelTimesFilled;	// per-area lazy fill flag (1 = filled)
+	// WP-AD3: Pre-AD4 immutable obstacle state (lazily allocated on first SetObstacleState; ZERO writes to idAASFile)
+	idList<byte, TAG_AAS>		reachDisableCount;
+	idList<byte, TAG_AAS>		reachRuntimeInvalid;
+	// WP-AD3: Legacy-mode (aas_flatReach 0) lookup tables (populated ONLY when !file->HasFlatReach())
+	idList<uint32, TAG_AAS>		legacyAreaReachOffset;
+	idList<const idReachability*, TAG_AAS> legacyReachById;
+
+	ID_INLINE int				EffectiveReachTravelType( uint32 reachId, int baseTravelType ) const
+	{
+		return ( reachRuntimeInvalid.Num() != 0 && reachRuntimeInvalid[( int )reachId] ) ? ( baseTravelType | TFL_INVALID ) : baseTravelType;
+	}
 	//puncho start - R2 widening: the start area's travel times in UpdateAreaRoutingCache were a stack array of
 	// MAX_REACH_PER_AREA zeros, read past its end by an area with more reachabilities entering it
 	unsigned short* 			zeroAreaTravelTimes;	// maxInReach zeros, never written after CalculateAreaTravelTimes
@@ -238,7 +256,11 @@ private:	// routing
 	bool						SetupRouting();
 	void						ShutdownRouting();
 	unsigned short				AreaTravelTime( int areaNum, const idVec3& start, const idVec3& end ) const;
+	unsigned short				AreaTravelTimeNoStat( int areaNum, const idVec3& start, const idVec3& end, bool saturate ) const;
 	void						CalculateAreaTravelTimes();
+	void						AllocLazyAreaTravelTimes() const;
+	void						FillAreaTravelTimes( int areaNum ) const;
+	const unsigned short* 		EnsureAreaTravelTimesForReach( int areaNum, uint16 reachOrd ) const;
 	void						DeleteAreaTravelTimes();
 	void						SetupRoutingCache();
 	void						DeleteClusterCache( int clusterNum );
@@ -248,7 +270,7 @@ private:	// routing
 	void						LinkCache( idRoutingCache* cache ) const;
 	void						UnlinkCache( idRoutingCache* cache ) const;
 	void						DeleteOldestCache() const;
-	idReachability* 			GetAreaReachability( int areaNum, int reachabilityNum ) const;
+	uint32						GetAreaReachabilityId( int areaNum, int reachabilityNum ) const;
 	int							ClusterAreaNum( int clusterNum, int areaNum ) const;
 	void						UpdateAreaRoutingCache( idRoutingCache* areaCache ) const;
 	idRoutingCache* 			GetAreaRoutingCache( int clusterNum, int areaNum, int travelFlags ) const;
@@ -275,6 +297,8 @@ private:	// pathing
 	void						SetupRouter();
 	void						ShutdownRouter();
 	//puncho end - R2 router
+	int							EdgeEndsAtEdge0Reach( int areaNum, const int edgeNum ) const;
+	bool						EdgeSharedWithWalkArea( int areaNum, const int absEdgeNum, const int travelFlags ) const;
 	bool						EdgeSplitPoint( idVec3& split, int edgeNum, const idPlane& plane ) const;
 	bool						FloorEdgeSplitPoint( idVec3& split, int areaNum, const idPlane& splitPlane, const idPlane& frontPlane, bool closest ) const;
 	idVec3						SubSampleWalkPath( int areaNum, const idVec3& origin, const idVec3& start, const idVec3& end, int travelFlags, int& endAreaNum ) const;
@@ -286,7 +310,7 @@ private:	// debug
 	void						DrawArea( int areaNum ) const;
 	void						DrawFace( int faceNum, bool side ) const;
 	void						DrawEdge( int edgeNum, bool arrow ) const;
-	void						DrawReachability( const idReachability* reach ) const;
+	void						DrawReachability( uint32 reachId ) const;
 	void						ShowArea( const idVec3& origin ) const;
 	void						ShowWallEdges( const idVec3& origin ) const;
 	void						ShowHideArea( const idVec3& origin, int targerAreaNum ) const;

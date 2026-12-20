@@ -100,7 +100,311 @@ void idAASRouterMap::Clear()
 	enabled.Clear();
 	mutableArea.Clear();
 	origin.Clear();
-	reach.Clear();
+	reachId.Clear();
+}
+
+/*
+============
+BuildRouterMapInternal
+============
+*/
+static bool BuildRouterMapInternal( idAASRouterMap& dst, const idAASFile* file, int mask, bool useFlat, idStr& error )
+{
+	int a;
+	int e;
+	idList<int> pos;
+
+	dst.Clear();
+
+	dst.numAreas = file->GetNumAreas();
+	dst.travelFlags = mask;
+
+	dst.enabled.SetNum( dst.numAreas );
+	dst.mutableArea.SetNum( dst.numAreas );
+	for( a = 0; a < dst.numAreas; a++ )
+	{
+		dst.enabled[a] = 0;
+		dst.mutableArea[a] = 0;
+	}
+	for( a = 1; a < dst.numAreas; a++ )
+	{
+		const aasArea_t& area = file->GetArea( a );
+		const int areaFlag = ( area.contents & AREACONTENTS_WATER ) ? TFL_WATER : TFL_AIR;
+
+		dst.enabled[a] = ( ( area.flags & ( AREA_REACHABLE_WALK | AREA_REACHABLE_FLY ) ) != 0 && ( areaFlag & ~mask ) == 0 ) ? 1 : 0;
+		dst.mutableArea[a] = ( ( area.contents & ( AREACONTENTS_CLUSTERPORTAL | AREACONTENTS_OBSTACLE ) ) != 0 ) ? 1 : 0;
+	}
+
+	idList<const idReachability*> edgePtrs;
+
+	// the eligible reachabilities are counted first and the two lists made in one piece: a list that grows
+	// by Append is copied whole every 16 entries, which costs with the square of a large map's reachabilities
+	if( useFlat )
+	{
+		const aasReachHot_t* hotPtr = file->GetReachHotPtr();
+		int numEdges = 0;
+		for( a = 1; a < dst.numAreas; a++ )
+		{
+			if( dst.enabled[a] )
+			{
+				const uint32 begin = file->GetAreaReachBegin( a );
+				const uint32 end = file->GetAreaReachEnd( a );
+				for( uint32 r = begin; r < end; r++ )
+				{
+					const aasReachHot_t& hot = hotPtr[r];
+					if( hot.toAreaNum > 0 && hot.toAreaNum < dst.numAreas && dst.enabled[hot.toAreaNum] && ( hot.travelType & ~TFL_INVALID & ~mask ) == 0 )
+					{
+						numEdges++;
+					}
+				}
+			}
+		}
+		dst.edges.SetNum( numEdges );
+		dst.reachId.SetNum( numEdges );
+
+		dst.out.SetNum( dst.numAreas + 1 );
+		e = 0;
+		for( a = 0; a < dst.numAreas; a++ )
+		{
+			dst.out[a] = e;
+			if( dst.enabled[a] )
+			{
+				int ordinal = 0;
+				const uint32 begin = file->GetAreaReachBegin( a );
+				const uint32 end = file->GetAreaReachEnd( a );
+				for( uint32 r = begin; r < end; r++, ordinal++ )
+				{
+					const aasReachHot_t& hot = hotPtr[r];
+					if( hot.fromAreaNum != a )
+					{
+						error = "a reachability in the list of another area";
+						dst.Clear();
+						return false;
+					}
+					if( hot.toAreaNum > 0 && hot.toAreaNum < dst.numAreas && dst.enabled[hot.toAreaNum] && ( hot.travelType & ~TFL_INVALID & ~mask ) == 0 )
+					{
+						dst.edges[e].from = a;
+						dst.edges[e].to = hot.toAreaNum;
+						dst.edges[e].time = 0;
+						dst.edges[e].ordinal = ordinal;
+						dst.reachId[e] = r;
+						e++;
+					}
+				}
+			}
+		}
+		dst.out[dst.numAreas] = e;
+	}
+	else
+	{
+		int numEdges = 0;
+		for( a = 1; a < dst.numAreas; a++ )
+		{
+			if( dst.enabled[a] )
+			{
+				for( const idReachability* r = file->GetArea( a ).legacyReach; r != NULL; r = r->next )
+				{
+					if( r->toAreaNum > 0 && r->toAreaNum < dst.numAreas && dst.enabled[r->toAreaNum] && ( r->travelType & ~TFL_INVALID & ~mask ) == 0 )
+					{
+						numEdges++;
+					}
+				}
+			}
+		}
+		dst.edges.SetNum( numEdges );
+		dst.reachId.SetNum( numEdges );
+		edgePtrs.SetNum( numEdges );
+
+		dst.out.SetNum( dst.numAreas + 1 );
+		e = 0;
+		uint32 rid = 0;
+		for( a = 0; a < dst.numAreas; a++ )
+		{
+			dst.out[a] = e;
+			if( dst.enabled[a] )
+			{
+				int ordinal = 0;
+				for( const idReachability* r = file->GetArea( a ).legacyReach; r != NULL; r = r->next, ordinal++, rid++ )
+				{
+					if( r->fromAreaNum != a )
+					{
+						error = "a reachability in the list of another area";
+						dst.Clear();
+						return false;
+					}
+					if( r->toAreaNum > 0 && r->toAreaNum < dst.numAreas && dst.enabled[r->toAreaNum] && ( r->travelType & ~TFL_INVALID & ~mask ) == 0 )
+					{
+						dst.edges[e].from = a;
+						dst.edges[e].to = r->toAreaNum;
+						dst.edges[e].time = 0;
+						dst.edges[e].ordinal = ordinal;
+						dst.reachId[e] = rid;
+						edgePtrs[e] = r;
+						e++;
+					}
+				}
+			}
+			else
+			{
+				for( const idReachability* r = file->GetArea( a ).legacyReach; r != NULL; r = r->next )
+				{
+					rid++;
+				}
+			}
+		}
+		dst.out[dst.numAreas] = e;
+	}
+
+	dst.in.SetNum( dst.numAreas + 1 );
+	for( a = 0; a <= dst.numAreas; a++ )
+	{
+		dst.in[a] = 0;
+	}
+	for( e = 0; e < dst.edges.Num(); e++ )
+	{
+		dst.in[ dst.edges[e].to + 1 ]++;
+	}
+	for( a = 1; a <= dst.numAreas; a++ )
+	{
+		dst.in[a] += dst.in[a - 1];
+	}
+	dst.rev.SetNum( dst.edges.Num() );
+	pos.SetNum( dst.numAreas + 1 );
+	for( a = 0; a <= dst.numAreas; a++ )
+	{
+		pos[a] = dst.in[a];
+	}
+	for( e = 0; e < dst.edges.Num(); e++ )
+	{
+		const int to = dst.edges[e].to;
+
+		dst.rev[ pos[to] ] = e;
+		pos[to]++;
+	}
+
+	if( useFlat )
+	{
+		const aasReachHot_t* hotPtr = file->GetReachHotPtr();
+		const aasReachCold_t* coldPtr = file->GetReachColdPtr();
+
+		for( e = 0; e < dst.edges.Num(); e++ )
+		{
+			const int u = dst.edges[e].from;
+			const uint32 rid = dst.reachId[e];
+			const aasReachHot_t& hot = hotPtr[rid];
+			const aasReachCold_t& cold = coldPtr[rid];
+			const aasArea_t& area = file->GetArea( u );
+			const int tf = area.travelFlags;
+			unsigned int m = 0;
+
+			for( int k = dst.in[u]; k < dst.in[u + 1]; k++ )
+			{
+				const int j = dst.rev[k];
+				unsigned int t;
+
+				if( !AreaTime( tf, coldPtr[dst.reachId[j]].end, cold.start, t ) )
+				{
+					error = "an area travel time out of range";
+					dst.Clear();
+					return false;
+				}
+				if( t > m )
+				{
+					m = t;
+				}
+			}
+			if( m < 1 )
+			{
+				m = 1;
+			}
+			const unsigned int ledge = ( ( area.flags & AREA_LEDGE ) != 0 && ( mask & TFL_FLY ) == 0 ) ? LEDGE_TRAVELTIME_PANALTY : 0;
+			const unsigned long long w = ( unsigned long long )hot.travelTime + m + ledge;
+			if( w < 1 || w > 2147483647ULL )
+			{
+				error = "a reach time out of range";
+				dst.Clear();
+				return false;
+			}
+			dst.edges[e].time = ( unsigned int )w;
+		}
+
+		dst.origin.SetNum( dst.edges.Num() );
+		for( e = 0; e < dst.edges.Num(); e++ )
+		{
+			const int u = dst.edges[e].from;
+			const aasArea_t& area = file->GetArea( u );
+			const aasReachCold_t& cold = coldPtr[dst.reachId[e]];
+			unsigned int t;
+
+			if( !AreaTime( area.travelFlags, area.center, cold.start, t ) )
+			{
+				error = "an area travel time out of range";
+				dst.Clear();
+				return false;
+			}
+			dst.origin[e] = t;
+		}
+	}
+	else
+	{
+		for( e = 0; e < dst.edges.Num(); e++ )
+		{
+			const int u = dst.edges[e].from;
+			const idReachability* r = edgePtrs[e];
+			const aasArea_t& area = file->GetArea( u );
+			const int tf = area.travelFlags;
+			unsigned int m = 0;
+
+			for( int k = dst.in[u]; k < dst.in[u + 1]; k++ )
+			{
+				const int j = dst.rev[k];
+				unsigned int t;
+
+				if( !AreaTime( tf, edgePtrs[j]->end, r->start, t ) )
+				{
+					error = "an area travel time out of range";
+					dst.Clear();
+					return false;
+				}
+				if( t > m )
+				{
+					m = t;
+				}
+			}
+			if( m < 1 )
+			{
+				m = 1;
+			}
+			const unsigned int ledge = ( ( area.flags & AREA_LEDGE ) != 0 && ( mask & TFL_FLY ) == 0 ) ? LEDGE_TRAVELTIME_PANALTY : 0;
+			const unsigned long long w = ( unsigned long long )r->travelTime + m + ledge;
+			if( w < 1 || w > 2147483647ULL )
+			{
+				error = "a reach time out of range";
+				dst.Clear();
+				return false;
+			}
+			dst.edges[e].time = ( unsigned int )w;
+		}
+
+		dst.origin.SetNum( dst.edges.Num() );
+		for( e = 0; e < dst.edges.Num(); e++ )
+		{
+			const int u = dst.edges[e].from;
+			const aasArea_t& area = file->GetArea( u );
+			const idReachability* r = edgePtrs[e];
+			unsigned int t;
+
+			if( !AreaTime( area.travelFlags, area.center, r->start, t ) )
+			{
+				error = "an area travel time out of range";
+				dst.Clear();
+				return false;
+			}
+			dst.origin[e] = t;
+		}
+	}
+
+	return true;
 }
 
 /*
@@ -110,165 +414,13 @@ idAASRouterMap::Build
 */
 bool idAASRouterMap::Build( idAASFile* file, int mask, idStr& error )
 {
-	int a;
-	int e;
-	idList<int> pos;
 	const bool census = unlikely( aasLoadCensus.GetBool() );
 	const uint64 startUs = census ? Sys_Microseconds() : 0;
+	const bool useFlat = file->HasFlatReach();
 
-	Clear();
-
-	numAreas = file->GetNumAreas();
-	travelFlags = mask;
-
-	enabled.SetNum( numAreas );
-	mutableArea.SetNum( numAreas );
-	for( a = 0; a < numAreas; a++ )
+	if( !BuildRouterMapInternal( *this, file, mask, useFlat, error ) )
 	{
-		enabled[a] = 0;
-		mutableArea[a] = 0;
-	}
-	for( a = 1; a < numAreas; a++ )
-	{
-		const aasArea_t& area = file->GetArea( a );
-		const int areaFlag = ( area.contents & AREACONTENTS_WATER ) ? TFL_WATER : TFL_AIR;
-
-		enabled[a] = ( ( area.flags & ( AREA_REACHABLE_WALK | AREA_REACHABLE_FLY ) ) != 0 && ( areaFlag & ~mask ) == 0 ) ? 1 : 0;
-		mutableArea[a] = ( ( area.contents & ( AREACONTENTS_CLUSTERPORTAL | AREACONTENTS_OBSTACLE ) ) != 0 ) ? 1 : 0;
-	}
-
-	// the eligible reachabilities are counted first and the two lists made in one piece: a list that grows
-	// by Append is copied whole every 16 entries, which costs with the square of a large map's reachabilities
-	int numEdges = 0;
-	for( a = 1; a < numAreas; a++ )
-	{
-		if( enabled[a] )
-		{
-			for( idReachability* r = file->GetArea( a ).reach; r != NULL; r = r->next )
-			{
-				if( r->toAreaNum > 0 && r->toAreaNum < numAreas && enabled[r->toAreaNum] && ( r->travelType & ~TFL_INVALID & ~mask ) == 0 )
-				{
-					numEdges++;
-				}
-			}
-		}
-	}
-	edges.SetNum( numEdges );
-	reach.SetNum( numEdges );
-
-	out.SetNum( numAreas + 1 );
-	e = 0;
-	for( a = 0; a < numAreas; a++ )
-	{
-		out[a] = e;
-		if( enabled[a] )
-		{
-			int ordinal = 0;
-			idReachability* r;
-
-			for( r = file->GetArea( a ).reach; r != NULL; r = r->next, ordinal++ )
-			{
-				if( r->fromAreaNum != a )
-				{
-					error = "a reachability in the list of another area";
-					Clear();
-					return false;
-				}
-				if( r->toAreaNum > 0 && r->toAreaNum < numAreas && enabled[r->toAreaNum] && ( r->travelType & ~TFL_INVALID & ~mask ) == 0 )
-				{
-					edges[e].from = a;
-					edges[e].to = r->toAreaNum;
-					edges[e].time = 0;
-					edges[e].ordinal = ordinal;
-					reach[e] = r;
-					e++;
-				}
-			}
-		}
-	}
-	out[numAreas] = e;
-
-	in.SetNum( numAreas + 1 );
-	for( a = 0; a <= numAreas; a++ )
-	{
-		in[a] = 0;
-	}
-	for( e = 0; e < edges.Num(); e++ )
-	{
-		in[ edges[e].to + 1 ]++;
-	}
-	for( a = 1; a <= numAreas; a++ )
-	{
-		in[a] += in[a - 1];
-	}
-	rev.SetNum( edges.Num() );
-	pos.SetNum( numAreas + 1 );
-	for( a = 0; a <= numAreas; a++ )
-	{
-		pos[a] = in[a];
-	}
-	for( e = 0; e < edges.Num(); e++ )
-	{
-		const int to = edges[e].to;
-
-		rev[ pos[to] ] = e;
-		pos[to]++;
-	}
-
-	for( e = 0; e < edges.Num(); e++ )
-	{
-		const int u = edges[e].from;
-		idReachability* r = reach[e];
-		const aasArea_t& area = file->GetArea( u );
-		const int tf = area.travelFlags;
-		unsigned int m = 0;
-
-		for( int k = in[u]; k < in[u + 1]; k++ )
-		{
-			const int j = rev[k];
-			unsigned int t;
-
-			if( !AreaTime( tf, reach[j]->end, r->start, t ) )
-			{
-				error = "an area travel time out of range";
-				Clear();
-				return false;
-			}
-			if( t > m )
-			{
-				m = t;
-			}
-		}
-		if( m < 1 )
-		{
-			m = 1;
-		}
-		const unsigned int ledge = ( ( area.flags & AREA_LEDGE ) != 0 && ( mask & TFL_FLY ) == 0 ) ? LEDGE_TRAVELTIME_PANALTY : 0;
-		const unsigned long long w = ( unsigned long long )r->travelTime + m + ledge;
-		if( w < 1 || w > 2147483647ULL )
-		{
-			error = "a reach time out of range";
-			Clear();
-			return false;
-		}
-		edges[e].time = ( unsigned int )w;
-	}
-
-	origin.SetNum( edges.Num() );
-	for( e = 0; e < edges.Num(); e++ )
-	{
-		const int u = edges[e].from;
-		const aasArea_t& area = file->GetArea( u );
-		idReachability* r = reach[e];
-		unsigned int t;
-
-		if( !AreaTime( area.travelFlags, area.center, r->start, t ) )
-		{
-			error = "an area travel time out of range";
-			Clear();
-			return false;
-		}
-		origin[e] = t;
+		return false;
 	}
 
 	if( census )
@@ -280,6 +432,43 @@ bool idAASRouterMap::Build( idAASFile* file, int mask, idStr& error )
 						( unsigned long long )g_aasLoadCensus.routerMapBuildUs,
 						numAreas, edges.Num() );
 	}
+
+#if !defined( ID_RETAIL )
+	if( useFlat && AAS_FlatReachVerifyEnabled() && file->HasLegacyReach() )
+	{
+		idAASRouterMap legacyMap;
+		idStr legacyError;
+		if( !BuildRouterMapInternal( legacyMap, file, mask, false, legacyError ) )
+		{
+			common->Error( "idAASRouterMap::Build: flat succeeded but legacy failed (%s) for %s mask=0x%x",
+						   legacyError.c_str(), file->GetName(), mask );
+		}
+		auto listsEqual = []( const auto& aList, const auto& bList ) -> bool
+		{
+			if( aList.Num() != bList.Num() )
+			{
+				return false;
+			}
+			if( aList.Num() == 0 )
+			{
+				return true;
+			}
+			return memcmp( aList.Ptr(), bList.Ptr(), ( size_t )aList.Num() * sizeof( aList[0] ) ) == 0;
+		};
+		if( numAreas != legacyMap.numAreas || travelFlags != legacyMap.travelFlags ||
+				!listsEqual( edges, legacyMap.edges ) ||
+				!listsEqual( out, legacyMap.out ) ||
+				!listsEqual( in, legacyMap.in ) ||
+				!listsEqual( rev, legacyMap.rev ) ||
+				!listsEqual( enabled, legacyMap.enabled ) ||
+				!listsEqual( mutableArea, legacyMap.mutableArea ) ||
+				!listsEqual( origin, legacyMap.origin ) ||
+				!listsEqual( reachId, legacyMap.reachId ) )
+		{
+			common->Error( "idAASRouterMap::Build: flat/legacy router map mismatch for %s mask=0x%x", file->GetName(), mask );
+		}
+	}
+#endif
 
 	return true;
 }

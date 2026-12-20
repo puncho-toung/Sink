@@ -354,8 +354,8 @@ bool idAASBuild::GetAreaForLeafNode( idBrushBSPNode* node, int* areaNum )
 	area.contents = node->GetContents();
 	area.firstFace = file->faceIndex.Num();
 	area.numFaces = 0;
-	area.reach = NULL;
-	area.rev_reach = NULL;
+	area.legacyReach = NULL;
+	area.legacyRevReach = NULL;
 
 	for( p = node->GetPortals(); p; p = p->Next( s ) )
 	{

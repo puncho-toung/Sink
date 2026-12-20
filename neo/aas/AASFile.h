@@ -150,6 +150,43 @@ public:
 	idDict						dict;
 };
 
+// WP-AD3: Flat CSR reachability representation
+static constexpr uint32 AAS_REACH_NONE = 0xFFFFFFFFu;
+
+struct aasReachHot_t
+{
+	int32						travelType;			// 0..3   immutable base travel flags
+	int32						toAreaNum;			// 4..7
+	int32						fromAreaNum;		// 8..11
+	uint16						travelTime;			// 12..13
+	uint16						number;				// 14..15 == reachId - areaReachOffset[fromAreaNum]
+};
+compile_time_assert( sizeof( aasReachHot_t ) == 16 );
+
+struct aasRevReachHot_t
+{
+	int32						fromAreaNum;		// 0..3   read sequentially by UpdateAreaRoutingCache
+	int32						travelType;			// 4..7   immutable base travel flags
+	uint32						reachId;			// 8..11  canonical forward index
+	uint16						travelTime;			// 12..13
+	uint16						number;				// 14..15 ordinal in fromAreaNum (for routing cache selector)
+};
+compile_time_assert( sizeof( aasRevReachHot_t ) == 16 );
+
+struct aasReachCold_t
+{
+	idVec3						start;				// 0..11
+	idVec3						end;				// 12..23
+	int32						edgeNum;			// 24..27
+};
+compile_time_assert( sizeof( aasReachCold_t ) == 28 );
+
+struct aasReachSpecial_t
+{
+	uint32						reachId;			// strictly sorted ascending for O(log S) binary search
+	idDict						dict;
+};
+
 // index
 typedef int aasIndex_t;
 
@@ -184,8 +221,8 @@ typedef struct aasArea_s
 	int							cluster;			// cluster the area belongs to, if negative it's a portal	//puncho - R2 widening: was short
 	int							clusterAreaNum;		// number of the area in the cluster	//puncho - R2 widening: was short
 	int							travelFlags;		// travel flags for traveling through this area
-	idReachability* 			reach;				// reachabilities that start from this area
-	idReachability* 			rev_reach;			// reachabilities that lead to this area
+	idReachability* 			legacyReach;		// reachabilities that start from this area (legacy linked list)
+	idReachability* 			legacyRevReach;		// reachabilities that lead to this area (legacy linked list)
 } aasArea_t;
 
 // nodes of the bsp tree
@@ -315,6 +352,7 @@ private:
 class idAASFile
 {
 public:
+	idAASFile() : crc( 0 ), fileTime( 0 ), flatReachBuilt( false ), legacyReachBuilt( false ) {}
 	virtual 					~idAASFile() {}
 
 	const char* 				GetName() const
@@ -384,7 +422,7 @@ public:
 	{
 		return areas.Num();
 	}
-	const aasArea_t& 			GetArea( int index )
+	const aasArea_t& 			GetArea( int index ) const
 	{
 		return areas[index];
 	}
@@ -400,7 +438,7 @@ public:
 	{
 		return portals.Num();
 	}
-	const aasPortal_t& 			GetPortal( int index )
+	const aasPortal_t& 			GetPortal( int index ) const
 	{
 		return portals[index];
 	}
@@ -425,6 +463,69 @@ public:
 	{
 		return settings;
 	}
+
+	// WP-AD3: Immutable flat-CSR reachability accessors
+	bool						HasFlatReach() const
+	{
+		return flatReachBuilt;
+	}
+	bool						HasLegacyReach() const
+	{
+		return legacyReachBuilt;
+	}
+	int							GetNumReachabilities() const
+	{
+		return reachHot.Num();
+	}
+	uint32						GetAreaReachBegin( int areaNum ) const
+	{
+		return areaReachOffset[areaNum];
+	}
+	uint32						GetAreaReachEnd( int areaNum ) const
+	{
+		return areaReachOffset[areaNum + 1];
+	}
+	uint32						GetAreaReachCount( int areaNum ) const
+	{
+		return areaReachOffset[areaNum + 1] - areaReachOffset[areaNum];
+	}
+	uint32						GetAreaRevReachBegin( int areaNum ) const
+	{
+		return revReachOffset[areaNum];
+	}
+	uint32						GetAreaRevReachEnd( int areaNum ) const
+	{
+		return revReachOffset[areaNum + 1];
+	}
+	uint32						GetAreaRevReachCount( int areaNum ) const
+	{
+		return revReachOffset[areaNum + 1] - revReachOffset[areaNum];
+	}
+	const aasReachHot_t& 		GetReachHot( uint32 reachId ) const
+	{
+		return reachHot[( int )reachId];
+	}
+	const aasReachHot_t* 		GetReachHotPtr() const
+	{
+		return reachHot.Ptr();
+	}
+	const aasRevReachHot_t& 	GetRevReachHot( uint32 revIdx ) const
+	{
+		return revReachHot[( int )revIdx];
+	}
+	const aasRevReachHot_t* 	GetRevReachHotPtr() const
+	{
+		return revReachHot.Ptr();
+	}
+	const aasReachCold_t& 		GetReachCold( uint32 reachId ) const
+	{
+		return reachCold[( int )reachId];
+	}
+	const aasReachCold_t* 		GetReachColdPtr() const
+	{
+		return reachCold.Ptr();
+	}
+	const idDict* 				GetReachSpecialDict( uint32 reachId ) const;
 
 	void						SetPortalMaxTravelTime( int index, int time )
 	{
@@ -472,6 +573,16 @@ protected:
 	idList<aasIndex_t, TAG_AAS>			portalIndex;
 	idList<aasCluster_t, TAG_AAS>		clusters;
 	idAASSettings				settings;
+
+	// WP-AD3: Flat CSR reachability storage
+	bool									flatReachBuilt;
+	bool									legacyReachBuilt;
+	idList<uint32, TAG_AAS>					areaReachOffset;
+	idList<aasReachHot_t, TAG_AAS>			reachHot;
+	idList<uint32, TAG_AAS>					revReachOffset;
+	idList<aasRevReachHot_t, TAG_AAS>		revReachHot;
+	idList<aasReachCold_t, TAG_AAS>			reachCold;
+	idList<aasReachSpecial_t, TAG_AAS>		specialReaches;
 };
 
 // WP-AD0: AAS load/parse/link/traveltime/router/free & R2-A12 probe telemetry (defined in AASFile.cpp)
@@ -494,5 +605,18 @@ struct aasLoadCensus_t
 
 extern idCVar aasLoadCensus;
 extern aasLoadCensus_t g_aasLoadCensus;
+
+// WP-AD3: Flat CSR reachability storage & verification toggles (defined in AASFile.cpp)
+extern idCVar aas_flatReach;
+extern idCVar aas_flatReachVerify;
+
+static ID_INLINE bool AAS_FlatReachVerifyEnabled()
+{
+#if defined( ID_RETAIL )
+	return false;
+#else
+	return aas_flatReachVerify.GetBool();
+#endif
+}
 
 #endif /* !__AASFILE_H__ */

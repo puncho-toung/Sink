@@ -277,22 +277,49 @@ void AASVis_FillData( idAASFile* file, const char* mapName, const char* type, un
 		// the reachabilities leaving the area: fly ones counted, every other one listed ( listFly: every one listed, the
 		// core counts the listed fly ones as fly itself )
 		starts.clear();
-		for( const idReachability* reach = area.reach; reach != NULL; reach = reach->next )
+		if( file->HasFlatReach() )
 		{
-			starts.push_back( AASVis_Vec( reach->start, how.fileFloats ) );
-			if( ( reach->travelType & TFL_FLY ) && !how.listFly )
+			const uint32 begin = file->GetAreaReachBegin( i );
+			const uint32 end = file->GetAreaReachEnd( i );
+			for( uint32 r = begin; r < end; r++ )
 			{
-				in.flyOut++;
-				data.areas[ reach->toAreaNum ].flyIn++;
-				continue;
+				const aasReachHot_t& hot = file->GetReachHot( r );
+				const aasReachCold_t& cold = file->GetReachCold( r );
+				starts.push_back( AASVis_Vec( cold.start, how.fileFloats ) );
+				if( ( hot.travelType & TFL_FLY ) && !how.listFly )
+				{
+					in.flyOut++;
+					data.areas[ hot.toAreaNum ].flyIn++;
+					continue;
+				}
+				aasvis::Reach out;
+				out.from = i;
+				out.to = hot.toAreaNum;
+				out.type = ( uint32_t )hot.travelType;
+				out.start = AASVis_Vec( cold.start, how.fileFloats );
+				out.end = AASVis_Vec( cold.end, how.fileFloats );
+				data.reaches.push_back( out );
 			}
-			aasvis::Reach out;
-			out.from = i;
-			out.to = reach->toAreaNum;
-			out.type = ( uint32_t )reach->travelType;
-			out.start = AASVis_Vec( reach->start, how.fileFloats );
-			out.end = AASVis_Vec( reach->end, how.fileFloats );
-			data.reaches.push_back( out );
+		}
+		else
+		{
+			for( const idReachability* reach = area.legacyReach; reach != NULL; reach = reach->next )
+			{
+				starts.push_back( AASVis_Vec( reach->start, how.fileFloats ) );
+				if( ( reach->travelType & TFL_FLY ) && !how.listFly )
+				{
+					in.flyOut++;
+					data.areas[ reach->toAreaNum ].flyIn++;
+					continue;
+				}
+				aasvis::Reach out;
+				out.from = i;
+				out.to = reach->toAreaNum;
+				out.type = ( uint32_t )reach->travelType;
+				out.start = AASVis_Vec( reach->start, how.fileFloats );
+				out.end = AASVis_Vec( reach->end, how.fileFloats );
+				data.reaches.push_back( out );
+			}
 		}
 		if( !hasFloor && !starts.empty() )
 		{

@@ -93,7 +93,7 @@ public:
 	std::vector<nl::U>				activeAreas;	// the areas the lists know (the mask's areas but the wide doors), ascending
 	std::vector<nl::U>				index;			// per area: its place in activeAreas, NONE when it has none
 	std::vector<nl::U>				origin;			// per edge: the time from the centre of its area to its start point
-	std::vector<idReachability*> 	edgeReach;		// per edge: the file's reachability
+	std::vector<uint32>				edgeReachId;	// per edge: the file's reachability ID
 	nl::Blob						listsBlob;		// the baked lists
 	nl::Blob						layerBlob;		// the door layer, when the map has wide doors
 	std::unique_ptr<nl::Runtime> 	rt;				// keeps references to listsBlob, map, activeAreas, index and origin
@@ -290,7 +290,7 @@ static idAASRouterProfile* LoadProfile( idAASFile* file, const char* aasFileName
 		g.rev.assign( built.rev.Ptr(), built.rev.Ptr() + built.rev.Num() );
 		g.enabled.assign( built.enabled.Ptr(), built.enabled.Ptr() + built.enabled.Num() );
 		p->origin.assign( built.origin.Ptr(), built.origin.Ptr() + built.origin.Num() );
-		p->edgeReach.assign( built.reach.Ptr(), built.reach.Ptr() + built.reach.Num() );
+		p->edgeReachId.assign( built.reachId.Ptr(), built.reachId.Ptr() + built.reachId.Num() );
 
 		// the doors of the set: the list the files were baked with
 		g.mutableArea.assign( ( size_t )numAreas, 0 );
@@ -492,8 +492,9 @@ idAASRouter::Route
   answers this ask and every later one.
 ============
 */
-bool idAASRouter::Route( int areaNum, int goalAreaNum, int travelFlags, bool& found, int& travelTime, idReachability** reach )
+bool idAASRouter::Route( int areaNum, int goalAreaNum, int travelFlags, bool& found, int& travelTime, uint32& reachId )
 {
+	reachId = AAS_REACH_NONE;
 	idAASRouterProfile* p = NULL;
 	for( int i = 0; i < 2; i++ )
 	{
@@ -509,7 +510,6 @@ bool idAASRouter::Route( int areaNum, int goalAreaNum, int travelFlags, bool& fo
 	}
 	found = false;
 	travelTime = 0;
-	*reach = NULL;
 	if( areaNum <= 0 || areaNum >= ( int )p->map.g.n || goalAreaNum <= 0 || goalAreaNum >= ( int )p->map.g.n || areaNum == goalAreaNum )
 	{
 		found = ( areaNum == goalAreaNum );
@@ -539,11 +539,11 @@ bool idAASRouter::Route( int areaNum, int goalAreaNum, int travelFlags, bool& fo
 		}
 		if( ok )
 		{
-			if( first == nl::NONE || first >= p->edgeReach.size() )
+			if( first == nl::NONE || first >= p->edgeReachId.size() )
 			{
 				throw std::runtime_error( "a route without its first reach" );
 			}
-			*reach = p->edgeReach[first];
+			reachId = p->edgeReachId[first];
 			travelTime = time > 2147483647 ? 2147483647 : ( int )time;
 			found = true;
 			p->numFound++;
@@ -556,7 +556,7 @@ bool idAASRouter::Route( int areaNum, int goalAreaNum, int travelFlags, bool& fo
 		SwitchOff( p, e.what() );
 		found = false;
 		travelTime = 0;
-		*reach = NULL;
+		reachId = AAS_REACH_NONE;
 		return false;
 	}
 }

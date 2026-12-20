@@ -81,6 +81,9 @@ idAASLocal::idAASLocal()
 	goalAreaTravelTimes = NULL;
 	areaTravelTimes = NULL;
 	numAreaTravelTimes = 0;
+	expectedAreaTravelTimes = 0;
+	lazyAreaTravelTimes = false;
+	areaTravelTimeSaturate = true;
 	cacheListStart = NULL;
 	cacheListEnd = NULL;
 	//puncho end - R2 widening
@@ -130,6 +133,12 @@ bool idAASLocal::Init( const idStr& mapName, unsigned int mapFileCRC )
 		ID_TIME_T diskTime = FILE_NOT_FOUND_TIMESTAMP;
 		fileSystem->ReadFile( mapName, NULL, &diskTime );	// without a buffer: nothing is kept; the time is what is wanted
 		keep = ( diskTime == file->GetFileTime() );
+#if !defined( ID_RETAIL )
+		if( keep && AAS_FlatReachVerifyEnabled() && file->HasFlatReach() && !file->HasLegacyReach() )
+		{
+			keep = false;
+		}
+#endif
 	}
 	//puncho end - R2 router review
 	if( keep )
@@ -207,10 +216,10 @@ void idAASLocal::Shutdown()
 #if !defined( ID_RETAIL )
 		VisFree();	//puncho - Phase 2C K5.3: it points into the file
 #endif
+		RemoveAllObstacles();
 		ShutdownRouting();
 		ShutdownWallCache();	//puncho - ai-avoidance (WP-A2)
 		ShutdownFlowFields();	//puncho - ai-avoidance (WP-A6)
-		RemoveAllObstacles();
 		ShutdownRouter();	//puncho - R2 router: it points into the file
 		AASFileManager->FreeAAS( file );
 		file = NULL;
@@ -265,7 +274,11 @@ int64 idAASLocal::RoutingBytes() const
 		return 0;
 	}
 	// Match CalculateAreaTravelTimes and SetupRoutingCache's allocations, not the evictable caches.
-	int64 bytes = ( int64 )numAreaTravelTimes * sizeof( unsigned short );
+	int64 bytes = ( areaTravelTimes != NULL ) ? ( ( int64 )numAreaTravelTimes * ( int64 )sizeof( unsigned short ) ) : 0;
+	bytes += ( int64 )areaTravelTimeBase.Allocated();
+	bytes += ( int64 )areaTravelTimesFilled.Allocated();
+	bytes += ( int64 )reachDisableCount.Allocated();
+	bytes += ( int64 )reachRuntimeInvalid.Allocated();
 	bytes += ( int64 )file->GetNumClusters() * sizeof( idRoutingCache** );
 	bytes += ( int64 )areaCacheIndexSize * sizeof( idRoutingCache* );
 	bytes += ( int64 )portalCacheIndexSize * sizeof( idRoutingCache* );

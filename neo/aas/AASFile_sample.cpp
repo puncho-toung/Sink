@@ -155,48 +155,164 @@ idVec3 idAASFileLocal::AreaReachableGoal( int areaNum, int* airTier ) const
 	// LinkReversedReachability has run (ParseAreas); the compiler's FinishAreas comes before any reachable flag
 	else if( aas_runtimeFixes.GetBool() )
 	{
-		const idReachability* reach;
-		int numEnds = 0;
-		for( reach = area->rev_reach; reach; reach = reach->rev_next )
+		if( HasFlatReach() )
 		{
-			center += reach->end;
-			numEnds++;
+			const uint32 revBegin = revReachOffset[areaNum];
+			const uint32 revEnd = revReachOffset[areaNum + 1];
+			const int numEnds = ( int )( revEnd - revBegin );
+			const aasRevReachHot_t* revPtr = revReachHot.Ptr();
+			const aasReachCold_t* coldPtr = reachCold.Ptr();
+
+			for( uint32 ri = revBegin; ri < revEnd; ri++ )
+			{
+				center += coldPtr[revPtr[ri].reachId].end;
+			}
+			int chosenTier = 0;
+			bool resolved = false;
+			idVec3 resolvedPos = vec3_origin;
+			if( numEnds > 0 )
+			{
+				center /= numEnds;
+				if( PointAreaNum( center ) == areaNum )
+				{
+					chosenTier = 1;
+					resolvedPos = center;
+					resolved = true;
+				}
+				else
+				{
+					uint32 nearestReachId = AAS_REACH_NONE;
+					float nearestDist = 0.0f;
+					for( uint32 ri = revBegin; ri < revEnd; ri++ )
+					{
+						const uint32 rid = revPtr[ri].reachId;
+						const idVec3& reachEnd = coldPtr[rid].end;
+						const float dist = ( reachEnd - center ).LengthSqr();
+						if( ( nearestReachId == AAS_REACH_NONE || dist < nearestDist ) && PointAreaNum( reachEnd ) == areaNum )
+						{
+							nearestReachId = rid;
+							nearestDist = dist;
+						}
+					}
+					if( nearestReachId != AAS_REACH_NONE )
+					{
+						chosenTier = 2;
+						resolvedPos = coldPtr[nearestReachId].end;
+						resolved = true;
+					}
+					else
+					{
+						center = vec3_origin;
+					}
+				}
+			}
+
+#if !defined( ID_RETAIL )
+			if( AAS_FlatReachVerifyEnabled() && legacyReachBuilt )
+			{
+				idVec3 legCenter = vec3_origin;
+				int legNumEnds = 0;
+				for( const idReachability* reach = area->legacyRevReach; reach; reach = reach->rev_next )
+				{
+					legCenter += reach->end;
+					legNumEnds++;
+				}
+				int legTier = 0;
+				bool legResolved = false;
+				idVec3 legPos = vec3_origin;
+				if( legNumEnds > 0 )
+				{
+					legCenter /= legNumEnds;
+					if( PointAreaNum( legCenter ) == areaNum )
+					{
+						legTier = 1;
+						legPos = legCenter;
+						legResolved = true;
+					}
+					else
+					{
+						const idReachability* legNearest = NULL;
+						float legNearestDist = 0.0f;
+						for( const idReachability* reach = area->legacyRevReach; reach; reach = reach->rev_next )
+						{
+							const float dist = ( reach->end - legCenter ).LengthSqr();
+							if( ( legNearest == NULL || dist < legNearestDist ) && PointAreaNum( reach->end ) == areaNum )
+							{
+								legNearest = reach;
+								legNearestDist = dist;
+							}
+						}
+						if( legNearest != NULL )
+						{
+							legTier = 2;
+							legPos = legNearest->end;
+							legResolved = true;
+						}
+					}
+				}
+				if( resolved != legResolved || chosenTier != legTier ||
+						( resolved && memcmp( &resolvedPos, &legPos, sizeof( idVec3 ) ) != 0 ) )
+				{
+					common->Error( "idAASFileLocal::AreaReachableGoal: flat/legacy mismatch for area %d (resolved=%d/%d tier=%d/%d)",
+								   areaNum, ( int )resolved, ( int )legResolved, chosenTier, legTier );
+				}
+			}
+#endif
+
+			if( airTier != NULL )
+			{
+				*airTier = chosenTier;
+			}
+			if( resolved )
+			{
+				return resolvedPos;
+			}
 		}
-		if( airTier != NULL )
+		else
 		{
-			*airTier = 0;
-		}
-		if( numEnds > 0 )
-		{
-			center /= numEnds;
-			if( PointAreaNum( center ) == areaNum )
+			const idReachability* reach;
+			int numEnds = 0;
+			for( reach = area->legacyRevReach; reach; reach = reach->rev_next )
 			{
-				if( airTier != NULL )
-				{
-					*airTier = 1;
-				}
-				return center;
+				center += reach->end;
+				numEnds++;
 			}
-			const idReachability* nearest = NULL;
-			float nearestDist = 0.0f;
-			for( reach = area->rev_reach; reach; reach = reach->rev_next )
+			if( airTier != NULL )
 			{
-				const float dist = ( reach->end - center ).LengthSqr();
-				if( ( nearest == NULL || dist < nearestDist ) && PointAreaNum( reach->end ) == areaNum )
-				{
-					nearest = reach;
-					nearestDist = dist;
-				}
+				*airTier = 0;
 			}
-			if( nearest != NULL )
+			if( numEnds > 0 )
 			{
-				if( airTier != NULL )
+				center /= numEnds;
+				if( PointAreaNum( center ) == areaNum )
 				{
-					*airTier = 2;
+					if( airTier != NULL )
+					{
+						*airTier = 1;
+					}
+					return center;
 				}
-				return nearest->end;
+				const idReachability* nearest = NULL;
+				float nearestDist = 0.0f;
+				for( reach = area->legacyRevReach; reach; reach = reach->rev_next )
+				{
+					const float dist = ( reach->end - center ).LengthSqr();
+					if( ( nearest == NULL || dist < nearestDist ) && PointAreaNum( reach->end ) == areaNum )
+					{
+						nearest = reach;
+						nearestDist = dist;
+					}
+				}
+				if( nearest != NULL )
+				{
+					if( airTier != NULL )
+					{
+						*airTier = 2;
+					}
+					return nearest->end;
+				}
+				center = vec3_origin;
 			}
-			center = vec3_origin;
 		}
 	}
 	//puncho end - 2C-1 F5

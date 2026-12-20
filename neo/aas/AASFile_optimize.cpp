@@ -59,6 +59,8 @@ void idAASFileLocal::Optimize()
 	idList<aasFace_t> newFaces;
 	idList<aasIndex_t> newFaceIndex;
 
+	ClearFlatReachabilities();
+
 	vertexRemap.AssureSize( vertices.Num(), -1 );
 	edgeRemap.AssureSize( edges.Num(), 0 );
 	faceRemap.AssureSize( faces.Num(), 0 );
@@ -157,7 +159,7 @@ void idAASFileLocal::Optimize()
 		area->numFaces = newFaceIndex.Num() - areaFirstFace;
 
 		// remap the reachability edges
-		for( reach = area->reach; reach; reach = reach->next )
+		for( reach = area->legacyReach; reach; reach = reach->next )
 		{
 			reach->edgeNum = abs( edgeRemap[reach->edgeNum] );
 		}

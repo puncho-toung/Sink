@@ -51,8 +51,20 @@ typedef struct aasPath_s
 	idVec3						moveGoal;		// point the AI should move towards
 	int							moveAreaNum;	// number of the area the AI should move towards
 	idVec3						secondaryGoal;	// secondary move goal for complex navigation
-	const idReachability* 		reachability;	// reachability used for navigation
 } aasPath_t;
+
+// WP-AD3: Value-type reachability summary returned by idAAS::GetReachabilityInfo
+struct aasReachInfo_t
+{
+	int32						travelType;
+	int32						toAreaNum;
+	int32						fromAreaNum;
+	idVec3						start;
+	idVec3						end;
+	int32						edgeNum;
+	uint16						travelTime;
+	uint16						number;
+};
 
 
 typedef struct aasGoal_s
@@ -151,8 +163,10 @@ public:
 	virtual void				RemoveAllObstacles() = 0;
 	// Returns the travel time towards the goal area in 100th of a second.
 	virtual int					TravelTimeToGoalArea( int areaNum, const idVec3& origin, int goalAreaNum, int travelFlags ) const = 0;
-	// Get the travel time and first reachability to be used towards the goal, returns true if there is a path.
-	virtual bool				RouteToGoalArea( int areaNum, const idVec3 origin, int goalAreaNum, int travelFlags, int& travelTime, idReachability** reach ) const = 0;
+	// Get the travel time and first reachability ID to be used towards the goal, returns true if there is a path.
+	virtual bool				RouteToGoalAreaId( int areaNum, const idVec3 origin, int goalAreaNum, int travelFlags, int& travelTime, uint32& reachId ) const = 0;
+	// Look up value-type reachability info by flat/legacy reachability ID.
+	virtual bool				GetReachabilityInfo( uint32 reachId, aasReachInfo_t& out ) const = 0;
 	// Creates a walk path towards the goal.
 	virtual bool				WalkPathToGoal( aasPath_t& path, int areaNum, const idVec3& origin, int goalAreaNum, const idVec3& goalOrigin, int travelFlags ) const = 0;
 	// Returns true if one can walk along a straight line from the origin to the goal origin.

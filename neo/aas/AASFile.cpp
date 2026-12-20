@@ -36,6 +36,10 @@ If you have questions concerning this license or the applicable additional terms
 idCVar aasLoadCensus( "aasLoadCensus", "0", CVAR_SYSTEM | CVAR_BOOL, "WP-AD0: log AAS load/parse/link/traveltime/router/free timers and memory" );
 aasLoadCensus_t g_aasLoadCensus = {};
 
+// WP-AD3: Defined here so both game and rbdmap link cleanly.
+idCVar aas_flatReach( "aas_flatReach", "1", CVAR_SYSTEM | CVAR_BOOL | CVAR_INIT | CVAR_NOCHEAT, "WP-AD3: store AAS reachabilities in flat CSR hot/cold arrays (0 = legacy linked lists)" );
+idCVar aas_flatReachVerify( "aas_flatReachVerify", "0", CVAR_SYSTEM | CVAR_BOOL | CVAR_NOCHEAT, "WP-AD3: verify flat CSR reachability structures against legacy linked lists at load and runtime (non-retail only)" );
+
 /*
 ===============================================================================
 
@@ -54,6 +58,19 @@ bool Reachability_Write( idFile* fp, idReachability* reach )
 	fp->WriteFloatString( "\t\t%d %d (%f %f %f) (%f %f %f) %d %d",
 						  ( int ) reach->travelType, ( int ) reach->toAreaNum, reach->start.x, reach->start.y, reach->start.z,
 						  reach->end.x, reach->end.y, reach->end.z, reach->edgeNum, ( int ) reach->travelTime );
+	return true;
+}
+
+/*
+================
+Reachability_WriteFlat
+================
+*/
+static bool Reachability_WriteFlat( idFile* fp, const aasReachHot_t& hot, const aasReachCold_t& cold )
+{
+	fp->WriteFloatString( "\t\t%d %d (%f %f %f) (%f %f %f) %d %d",
+						  ( int ) hot.travelType, ( int ) hot.toAreaNum, cold.start.x, cold.start.y, cold.start.z,
+						  cold.end.x, cold.end.y, cold.end.z, ( int ) cold.edgeNum, ( int ) hot.travelTime );
 	return true;
 }
 
@@ -138,6 +155,78 @@ bool Reachability_Special_Read( idLexer& src, idReachability_Special* reach )
 		reach->dict.Set( key, value );
 	}
 	return false;
+}
+
+/*
+================
+Reachability_Special_WriteDict
+================
+*/
+static bool Reachability_Special_WriteDict( idFile* fp, const idDict* dict )
+{
+	fp->WriteFloatString( "\n\t\t{\n" );
+	if( dict != NULL )
+	{
+		for( int i = 0; i < dict->GetNumKeyVals(); i++ )
+		{
+			const idKeyValue* keyValue = dict->GetKeyVal( i );
+			fp->WriteFloatString( "\t\t\t\"%s\" \"%s\"\n", keyValue->GetKey().c_str(), keyValue->GetValue().c_str() );
+		}
+	}
+	fp->WriteFloatString( "\t\t}\n" );
+
+	return true;
+}
+
+/*
+================
+Reachability_Special_ReadDict
+================
+*/
+static bool Reachability_Special_ReadDict( idLexer& src, idDict& dict )
+{
+	idToken key, value;
+
+	src.ExpectTokenString( "{" );
+	while( src.ReadToken( &key ) )
+	{
+		if( key == "}" )
+		{
+			return true;
+		}
+		src.ExpectTokenType( TT_STRING, 0, &value );
+		dict.Set( key, value );
+	}
+	return false;
+}
+
+/*
+================
+idAASFile::GetReachSpecialDict
+================
+*/
+const idDict* idAASFile::GetReachSpecialDict( uint32 reachId ) const
+{
+	int lo = 0;
+	int hi = specialReaches.Num();
+	while( lo < hi )
+	{
+		const int mid = lo + ( ( hi - lo ) >> 1 );
+		const uint32 midId = specialReaches[mid].reachId;
+		if( midId < reachId )
+		{
+			lo = mid + 1;
+		}
+		else if( midId > reachId )
+		{
+			hi = mid;
+		}
+		else
+		{
+			return &specialReaches[mid].dict;
+		}
+	}
+	return NULL;
 }
 
 /*
@@ -730,7 +819,7 @@ idAASFileLocal::~idAASFileLocal()
 
 	for( i = 0; i < areas.Num(); i++ )
 	{
-		for( reach = areas[i].reach; reach; reach = next )
+		for( reach = areas[i].legacyReach; reach; reach = next )
 		{
 			next = reach->next;
 			//puncho start - R2 router review: a special reachability owns a dictionary and idReachability has
@@ -746,6 +835,8 @@ idAASFileLocal::~idAASFileLocal()
 			//puncho end - R2 router review
 		}
 	}
+
+	ClearFlatReachabilities();
 
 	if( census )
 	{
@@ -766,6 +857,7 @@ idAASFileLocal::Clear
 */
 void idAASFileLocal::Clear()
 {
+	DeleteReachabilities();
 	planeList.Clear();
 	vertices.Clear();
 	edges.Clear();
@@ -778,6 +870,324 @@ void idAASFileLocal::Clear()
 	portalIndex.Clear();
 	clusters.Clear();
 }
+
+/*
+================
+idAASFileLocal::ClearFlatReachabilities
+================
+*/
+void idAASFileLocal::ClearFlatReachabilities()
+{
+	areaReachOffset.Clear();
+	reachHot.Clear();
+	revReachOffset.Clear();
+	revReachHot.Clear();
+	reachCold.Clear();
+	specialReaches.Clear();
+	flatReachBuilt = false;
+}
+
+/*
+================
+idAASFileLocal::BuildReverseReachCSR
+================
+*/
+void idAASFileLocal::BuildReverseReachCSR()
+{
+	const bool census = unlikely( aasLoadCensus.GetBool() );
+	const uint64 startUs = census ? Sys_Microseconds() : 0;
+
+	const int numAreas = areas.Num();
+	const int numReach = reachHot.Num();
+
+	revReachOffset.Resize( numAreas + 1 );
+	revReachOffset.SetNum( numAreas + 1 );
+	for( int a = 0; a <= numAreas; a++ )
+	{
+		revReachOffset[a] = 0;
+	}
+
+	const aasReachHot_t* hotPtr = reachHot.Ptr();
+	for( int r = 0; r < numReach; r++ )
+	{
+		revReachOffset[hotPtr[r].toAreaNum + 1]++;
+	}
+	for( int a = 1; a <= numAreas; a++ )
+	{
+		revReachOffset[a] += revReachOffset[a - 1];
+	}
+
+	revReachHot.Resize( numReach );
+	revReachHot.SetNum( numReach );
+
+	idList<uint32, TAG_AAS> cursor;
+	cursor.Resize( numAreas );
+	cursor.SetNum( numAreas );
+	for( int a = 0; a < numAreas; a++ )
+	{
+		cursor[a] = revReachOffset[a + 1];
+	}
+
+	// Post-validation I-ORDER-REV: iterating r ascending and decrementing cursor[toAreaNum]
+	// places each area's incoming reachabilities in strictly descending reachId order,
+	// matching stock LinkReversedReachability() head-prepend order verbatim.
+	aasRevReachHot_t* revPtr = revReachHot.Ptr();
+	for( int r = 0; r < numReach; r++ )
+	{
+		const aasReachHot_t& hot = hotPtr[r];
+		const uint32 dst = --cursor[hot.toAreaNum];
+		aasRevReachHot_t& rev = revPtr[dst];
+		rev.fromAreaNum = hot.fromAreaNum;
+		rev.travelType = hot.travelType;
+		rev.reachId = ( uint32 )r;
+		rev.travelTime = hot.travelTime;
+		rev.number = hot.number;
+	}
+
+	if( census )
+	{
+		const uint64 endUs = Sys_Microseconds();
+		g_aasLoadCensus.linkRevReachUs = ( endUs > startUs ) ? ( endUs - startUs ) : 0;
+	}
+}
+
+/*
+================
+idAASFileLocal::FlattenReachabilities
+
+  Note (WP-AD7): Preserves the current areas[a].legacyReach list order (which in the
+  compiler is pre-write order, the reverse of post-load I-ORDER-FWD). Write() and
+  AASVis_FillData() walk forward and therefore remain byte-identical to stock.
+================
+*/
+void idAASFileLocal::FlattenReachabilities()
+{
+	ClearFlatReachabilities();
+
+	const int numAreas = areas.Num();
+	uint64 total = 0;
+	for( int a = 0; a < numAreas; a++ )
+	{
+		for( const idReachability* reach = areas[a].legacyReach; reach != NULL; reach = reach->next )
+		{
+			total++;
+		}
+	}
+	if( total > ( uint64 )INT_MAX )
+	{
+		common->Error( "idAASFileLocal::FlattenReachabilities: total reachability count %llu exceeds INT_MAX", ( unsigned long long )total );
+	}
+
+	const int totalInt = ( int )total;
+	areaReachOffset.Resize( numAreas + 1 );
+	areaReachOffset.SetNum( numAreas + 1 );
+	reachHot.Resize( totalInt );
+	reachHot.SetNum( totalInt );
+	reachCold.Resize( totalInt );
+	reachCold.SetNum( totalInt );
+
+	uint32 cursor = 0;
+	for( int a = 0; a < numAreas; a++ )
+	{
+		areaReachOffset[a] = cursor;
+		uint32 ord = 0;
+		for( const idReachability* reach = areas[a].legacyReach; reach != NULL; reach = reach->next, ord++ )
+		{
+			if( reach->toAreaNum < 0 || reach->toAreaNum >= numAreas )
+			{
+				common->Error( "idAASFileLocal::FlattenReachabilities: area %d has a reachability to area %d, the file has %d areas", a, reach->toAreaNum, numAreas );
+			}
+
+			aasReachHot_t& hot = reachHot[( int )cursor];
+			hot.travelType = reach->travelType;
+			hot.toAreaNum = reach->toAreaNum;
+			hot.fromAreaNum = a;
+			hot.travelTime = reach->travelTime;
+			hot.number = ( uint16 )( ( ord > 0xFFFFu ) ? 0xFFFFu : ord );
+
+			aasReachCold_t& cold = reachCold[( int )cursor];
+			cold.start = reach->start;
+			cold.end = reach->end;
+			cold.edgeNum = reach->edgeNum;
+
+			if( reach->travelType == TFL_SPECIAL )
+			{
+				aasReachSpecial_t& sp = specialReaches.Alloc();
+				sp.reachId = cursor;
+				sp.dict = static_cast<const idReachability_Special*>( reach )->dict;
+			}
+
+			cursor++;
+		}
+	}
+	areaReachOffset[numAreas] = cursor;
+	specialReaches.Condense();
+
+	BuildReverseReachCSR();
+	flatReachBuilt = true;
+}
+
+#if !defined( ID_RETAIL )
+/*
+================
+idAASFileLocal::VerifyFlatReachAgainstLegacy
+================
+*/
+void idAASFileLocal::VerifyFlatReachAgainstLegacy() const
+{
+	const int numAreas = areas.Num();
+	if( !flatReachBuilt )
+	{
+		common->Error( "idAASFileLocal::VerifyFlatReachAgainstLegacy: flatReachBuilt is false" );
+	}
+	if( areaReachOffset.Num() != numAreas + 1 || revReachOffset.Num() != numAreas + 1 )
+	{
+		common->Error( "idAASFileLocal::VerifyFlatReachAgainstLegacy: offset array length mismatch (%d/%d vs %d)",
+					   areaReachOffset.Num(), revReachOffset.Num(), numAreas + 1 );
+	}
+	if( areaReachOffset[0] != 0 || revReachOffset[0] != 0 )
+	{
+		common->Error( "idAASFileLocal::VerifyFlatReachAgainstLegacy: non-zero base offset" );
+	}
+	if( reachHot.Num() != reachCold.Num() || revReachHot.Num() != reachHot.Num() ||
+			areaReachOffset[numAreas] != ( uint32 )reachHot.Num() ||
+			revReachOffset[numAreas] != ( uint32 )revReachHot.Num() )
+	{
+		common->Error( "idAASFileLocal::VerifyFlatReachAgainstLegacy: total reachability count mismatch" );
+	}
+
+	for( int s = 1; s < specialReaches.Num(); s++ )
+	{
+		if( specialReaches[s - 1].reachId >= specialReaches[s].reachId )
+		{
+			common->Error( "idAASFileLocal::VerifyFlatReachAgainstLegacy: specialReaches not strictly ascending at %d (%u >= %u)",
+						   s, specialReaches[s - 1].reachId, specialReaches[s].reachId );
+		}
+	}
+
+	int specialSeen = 0;
+	for( int a = 0; a < numAreas; a++ )
+	{
+		const uint32 begin = areaReachOffset[a];
+		const uint32 end = areaReachOffset[a + 1];
+		const idReachability* leg = areas[a].legacyReach;
+		uint32 ord = 0;
+
+		for( uint32 r = begin; r < end; r++, ord++ )
+		{
+			if( leg == NULL )
+			{
+				common->Error( "idAASFileLocal::VerifyFlatReachAgainstLegacy: area %d forward count mismatch (legacy shorter at %u)", a, ord );
+			}
+			const aasReachHot_t& hot = reachHot[( int )r];
+			const aasReachCold_t& cold = reachCold[( int )r];
+
+			if( hot.travelType != leg->travelType ||
+					hot.toAreaNum != leg->toAreaNum ||
+					hot.fromAreaNum != leg->fromAreaNum ||
+					hot.fromAreaNum != a ||
+					hot.travelTime != leg->travelTime ||
+					hot.number != ( uint16 )ord )
+			{
+				common->Error( "idAASFileLocal::VerifyFlatReachAgainstLegacy: area %d reach %u hot field mismatch", a, r );
+			}
+			if( memcmp( &cold.start, &leg->start, sizeof( idVec3 ) ) != 0 ||
+					memcmp( &cold.end, &leg->end, sizeof( idVec3 ) ) != 0 ||
+					cold.edgeNum != leg->edgeNum )
+			{
+				common->Error( "idAASFileLocal::VerifyFlatReachAgainstLegacy: area %d reach %u cold field mismatch", a, r );
+			}
+
+			const idDict* flatDict = GetReachSpecialDict( r );
+			if( leg->travelType == TFL_SPECIAL )
+			{
+				specialSeen++;
+				if( flatDict == NULL )
+				{
+					common->Error( "idAASFileLocal::VerifyFlatReachAgainstLegacy: area %d reach %u missing special dict", a, r );
+				}
+				const idDict& legDict = static_cast<const idReachability_Special*>( leg )->dict;
+				if( flatDict->GetNumKeyVals() != legDict.GetNumKeyVals() )
+				{
+					common->Error( "idAASFileLocal::VerifyFlatReachAgainstLegacy: area %d reach %u special dict size mismatch (%d vs %d)",
+								   a, r, flatDict->GetNumKeyVals(), legDict.GetNumKeyVals() );
+				}
+				for( int k = 0; k < legDict.GetNumKeyVals(); k++ )
+				{
+					const idKeyValue* fkv = flatDict->GetKeyVal( k );
+					const idKeyValue* lkv = legDict.GetKeyVal( k );
+					if( idStr::Cmp( fkv->GetKey().c_str(), lkv->GetKey().c_str() ) != 0 ||
+							idStr::Cmp( fkv->GetValue().c_str(), lkv->GetValue().c_str() ) != 0 )
+					{
+						common->Error( "idAASFileLocal::VerifyFlatReachAgainstLegacy: area %d reach %u special dict entry %d mismatch", a, r, k );
+					}
+				}
+			}
+			else if( flatDict != NULL )
+			{
+				common->Error( "idAASFileLocal::VerifyFlatReachAgainstLegacy: area %d reach %u unexpected special dict", a, r );
+			}
+
+			leg = leg->next;
+		}
+		if( leg != NULL )
+		{
+			common->Error( "idAASFileLocal::VerifyFlatReachAgainstLegacy: area %d forward count mismatch (legacy longer)", a );
+		}
+	}
+	if( specialSeen != specialReaches.Num() )
+	{
+		common->Error( "idAASFileLocal::VerifyFlatReachAgainstLegacy: specialReaches count mismatch (%d vs %d)", specialSeen, specialReaches.Num() );
+	}
+
+	for( int a = 0; a < numAreas; a++ )
+	{
+		const uint32 begin = revReachOffset[a];
+		const uint32 end = revReachOffset[a + 1];
+		const idReachability* leg = areas[a].legacyRevReach;
+
+		for( uint32 ri = begin; ri < end; ri++ )
+		{
+			if( leg == NULL )
+			{
+				common->Error( "idAASFileLocal::VerifyFlatReachAgainstLegacy: area %d reverse count mismatch (legacy shorter)", a );
+			}
+			const aasRevReachHot_t& rev = revReachHot[( int )ri];
+			if( rev.reachId >= ( uint32 )reachHot.Num() )
+			{
+				common->Error( "idAASFileLocal::VerifyFlatReachAgainstLegacy: area %d rev %u out-of-range reachId %u", a, ri, rev.reachId );
+			}
+			if( ri > begin && revReachHot[( int )( ri - 1 )].reachId <= rev.reachId )
+			{
+				common->Error( "idAASFileLocal::VerifyFlatReachAgainstLegacy: area %d reverse reachIds not strictly descending at %u", a, ri );
+			}
+
+			const aasReachHot_t& hot = reachHot[( int )rev.reachId];
+			const aasReachCold_t& cold = reachCold[( int )rev.reachId];
+			if( hot.toAreaNum != a ||
+					rev.fromAreaNum != hot.fromAreaNum ||
+					rev.travelType != hot.travelType ||
+					rev.travelTime != hot.travelTime ||
+					rev.number != hot.number ||
+					rev.fromAreaNum != leg->fromAreaNum ||
+					rev.travelType != leg->travelType ||
+					rev.travelTime != leg->travelTime ||
+					memcmp( &cold.start, &leg->start, sizeof( idVec3 ) ) != 0 ||
+					memcmp( &cold.end, &leg->end, sizeof( idVec3 ) ) != 0 ||
+					cold.edgeNum != leg->edgeNum )
+			{
+				common->Error( "idAASFileLocal::VerifyFlatReachAgainstLegacy: area %d rev %u (reachId %u) field mismatch", a, ri, rev.reachId );
+			}
+
+			leg = leg->rev_next;
+		}
+		if( leg != NULL )
+		{
+			common->Error( "idAASFileLocal::VerifyFlatReachAgainstLegacy: area %d reverse count mismatch (legacy longer)", a );
+		}
+	}
+}
+#endif
 
 /*
 ================
@@ -869,22 +1279,42 @@ bool idAASFileLocal::Write( const idStr& fileName, unsigned int mapFileCRC )
 	aasFile->WriteFloatString( "areas %d {\n", areas.Num() );
 	for( i = 0; i < areas.Num(); i++ )
 	{
-		for( num = 0, reach = areas[i].reach; reach; reach = reach->next )
+		if( HasFlatReach() )
 		{
-			num++;
-		}
-		aasFile->WriteFloatString( "\t%d ( %d %d %d %d %d %d ) %d {\n", i, areas[i].flags, areas[i].contents,
-								   areas[i].firstFace, areas[i].numFaces, areas[i].cluster, areas[i].clusterAreaNum, num );
-		for( reach = areas[i].reach; reach; reach = reach->next )
-		{
-			Reachability_Write( aasFile, reach );
-			switch( reach->travelType )
+			const uint32 begin = areaReachOffset[i];
+			const uint32 end = areaReachOffset[i + 1];
+			num = ( int )( end - begin );
+			aasFile->WriteFloatString( "\t%d ( %d %d %d %d %d %d ) %d {\n", i, areas[i].flags, areas[i].contents,
+									   areas[i].firstFace, areas[i].numFaces, areas[i].cluster, areas[i].clusterAreaNum, num );
+			for( uint32 r = begin; r < end; r++ )
 			{
-				case TFL_SPECIAL:
-					Reachability_Special_Write( aasFile, static_cast<idReachability_Special*>( reach ) );
-					break;
+				Reachability_WriteFlat( aasFile, reachHot[( int )r], reachCold[( int )r] );
+				if( reachHot[( int )r].travelType == TFL_SPECIAL )
+				{
+					Reachability_Special_WriteDict( aasFile, GetReachSpecialDict( r ) );
+				}
+				aasFile->WriteFloatString( "\n" );
 			}
-			aasFile->WriteFloatString( "\n" );
+		}
+		else
+		{
+			for( num = 0, reach = areas[i].legacyReach; reach; reach = reach->next )
+			{
+				num++;
+			}
+			aasFile->WriteFloatString( "\t%d ( %d %d %d %d %d %d ) %d {\n", i, areas[i].flags, areas[i].contents,
+									   areas[i].firstFace, areas[i].numFaces, areas[i].cluster, areas[i].clusterAreaNum, num );
+			for( reach = areas[i].legacyReach; reach; reach = reach->next )
+			{
+				Reachability_Write( aasFile, reach );
+				switch( reach->travelType )
+				{
+					case TFL_SPECIAL:
+						Reachability_Special_Write( aasFile, static_cast<idReachability_Special*>( reach ) );
+						break;
+				}
+				aasFile->WriteFloatString( "\n" );
+			}
 		}
 		aasFile->WriteFloatString( "\t}\n" );
 	}
@@ -1108,7 +1538,7 @@ bool idAASFileLocal::ParseFaces( idLexer& src )
 idAASFileLocal::ParseReachabilities
 ================
 */
-bool idAASFileLocal::ParseReachabilities( idLexer& src, int areaNum )
+bool idAASFileLocal::ParseReachabilities( idLexer& src, int areaNum, bool useFlat, bool buildLegacy )
 {
 	int num, j;
 	aasArea_t* area;
@@ -1119,52 +1549,165 @@ bool idAASFileLocal::ParseReachabilities( idLexer& src, int areaNum )
 	uint64 heapBytes = 0;
 
 	area = &areas[areaNum];
+	area->legacyReach = NULL;
+	area->legacyRevReach = NULL;
+	area->travelFlags = AreaContentsTravelFlags( areaNum );
 
 	num = src.ParseInt();
-	src.ExpectTokenString( "{" );
-	area->reach = NULL;
-	area->rev_reach = NULL;
-	area->travelFlags = AreaContentsTravelFlags( areaNum );
-	for( j = 0; j < num; j++ )
+	if( num < 0 || num > 0xFFFF )
 	{
-		Reachability_Read( src, &reach );
-		//puncho start - R2 router review: the kind of object follows the special bit, as the two deletes do
-		// (the destructor and DeleteReachabilities). The dictionary is read where the writer writes one, for
-		// the value TFL_SPECIAL alone, so the file format is as it was.
-		if( ( reach.travelType & TFL_SPECIAL ) != 0 )
+		src.Error( "idAASFileLocal::ParseReachabilities: area %d has %d reachabilities (max 65535)", areaNum, num );
+		return false;
+	}
+	if( !src.ExpectTokenString( "{" ) )
+	{
+		return false;
+	}
+
+	if( useFlat )
+	{
+		const uint32 base = areaReachOffset[areaNum];
+		if( ( uint64 )base + ( uint64 )num > ( uint64 )INT_MAX )
 		{
-			newReach = special = new( TAG_AAS ) idReachability_Special();
+			src.Error( "idAASFileLocal::ParseReachabilities: total reachability count exceeds INT_MAX at area %d", areaNum );
+			return false;
+		}
+		const int needed = ( int )( base + ( uint32 )num );
+		if( needed > reachHot.NumAllocated() )
+		{
+			int newCap = Max( 1024, reachHot.NumAllocated() );
+			while( newCap < needed )
+			{
+				if( newCap > INT_MAX / 2 )
+				{
+					newCap = needed;
+					break;
+				}
+				newCap *= 2;
+			}
+			reachHot.Resize( newCap );
+			reachCold.Resize( newCap );
+		}
+		reachHot.SetNum( needed );
+		reachCold.SetNum( needed );
+
+		const int specialStart = specialReaches.Num();
+
+		for( j = 0; j < num; j++ )
+		{
+			Reachability_Read( src, &reach );
+
+			const uint32 ord = ( uint32 )( num - 1 - j );
+			const uint32 reachId = base + ord;
+
+			aasReachHot_t& hot = reachHot[( int )reachId];
+			hot.travelType = reach.travelType;
+			hot.toAreaNum = reach.toAreaNum;
+			hot.fromAreaNum = areaNum;
+			hot.travelTime = reach.travelTime;
+			hot.number = ( uint16 )ord;
+
+			aasReachCold_t& cold = reachCold[( int )reachId];
+			cold.start = reach.start;
+			cold.end = reach.end;
+			cold.edgeNum = reach.edgeNum;
+
+			int specialIdx = -1;
 			if( reach.travelType == TFL_SPECIAL )
 			{
-				Reachability_Special_Read( src, special );
+				specialIdx = specialReaches.Num();
+				aasReachSpecial_t& sp = specialReaches.Alloc();
+				sp.reachId = reachId;
+				Reachability_Special_ReadDict( src, sp.dict );
 			}
-			if( census )
+
+			if( buildLegacy )
 			{
-				heapBytes += ( uint64 )sizeof( idReachability_Special );
+				if( ( reach.travelType & TFL_SPECIAL ) != 0 )
+				{
+					newReach = special = new( TAG_AAS ) idReachability_Special();
+					if( specialIdx >= 0 )
+					{
+						special->dict = specialReaches[specialIdx].dict;
+					}
+				}
+				else
+				{
+					newReach = new( TAG_AAS ) idReachability();
+				}
+				newReach->CopyBase( reach );
+				newReach->fromAreaNum = areaNum;
+				newReach->next = area->legacyReach;
+				area->legacyReach = newReach;
 			}
 		}
-		else
+
+		// Reverse this area's specialReaches slice in place so specialReaches is globally strictly ascending by reachId
+		const int specialEnd = specialReaches.Num();
+		for( int lo = specialStart, hi = specialEnd - 1; lo < hi; lo++, hi-- )
 		{
-			newReach = new( TAG_AAS ) idReachability();
-			if( census )
-			{
-				heapBytes += ( uint64 )sizeof( idReachability );
-			}
+			const uint32 tmpId = specialReaches[lo].reachId;
+			specialReaches[lo].reachId = specialReaches[hi].reachId;
+			specialReaches[hi].reachId = tmpId;
+
+			idDict tmpDict;
+			tmpDict.TransferKeyValues( specialReaches[lo].dict );
+			specialReaches[lo].dict.TransferKeyValues( specialReaches[hi].dict );
+			specialReaches[hi].dict.TransferKeyValues( tmpDict );
 		}
-		//puncho end - R2 router review
-		newReach->CopyBase( reach );
-		newReach->fromAreaNum = areaNum;
-		newReach->next = area->reach;
-		area->reach = newReach;
+
+		areaReachOffset[areaNum + 1] = base + ( uint32 )num;
 	}
-	src.ExpectTokenString( "}" );
+	else
+	{
+		for( j = 0; j < num; j++ )
+		{
+			Reachability_Read( src, &reach );
+			//puncho start - R2 router review: the kind of object follows the special bit, as the two deletes do
+			// (the destructor and DeleteReachabilities). The dictionary is read where the writer writes one, for
+			// the value TFL_SPECIAL alone, so the file format is as it was.
+			if( ( reach.travelType & TFL_SPECIAL ) != 0 )
+			{
+				newReach = special = new( TAG_AAS ) idReachability_Special();
+				if( reach.travelType == TFL_SPECIAL )
+				{
+					Reachability_Special_Read( src, special );
+				}
+				if( census )
+				{
+					heapBytes += ( uint64 )sizeof( idReachability_Special );
+				}
+			}
+			else
+			{
+				newReach = new( TAG_AAS ) idReachability();
+				if( census )
+				{
+					heapBytes += ( uint64 )sizeof( idReachability );
+				}
+			}
+			//puncho end - R2 router review
+			newReach->CopyBase( reach );
+			newReach->fromAreaNum = areaNum;
+			newReach->next = area->legacyReach;
+			area->legacyReach = newReach;
+		}
+	}
+
+	if( !src.ExpectTokenString( "}" ) )
+	{
+		return false;
+	}
 
 	if( census )
 	{
 		const uint64 endUs = Sys_Microseconds();
 		g_aasLoadCensus.parseReachUs += ( endUs > startUs ) ? ( endUs - startUs ) : 0;
 		g_aasLoadCensus.numReach += ( uint64 )num;
-		g_aasLoadCensus.reachHeapBytesEst += heapBytes;
+		if( !useFlat )
+		{
+			g_aasLoadCensus.reachHeapBytesEst += heapBytes;
+		}
 	}
 	return true;
 }
@@ -1184,10 +1727,10 @@ void idAASFileLocal::LinkReversedReachability()
 	// link reversed reachabilities
 	for( i = 0; i < areas.Num(); i++ )
 	{
-		for( reach = areas[i].reach; reach; reach = reach->next )
+		for( reach = areas[i].legacyReach; reach; reach = reach->next )
 		{
-			reach->rev_next = areas[reach->toAreaNum].rev_reach;
-			areas[reach->toAreaNum].rev_reach = reach;
+			reach->rev_next = areas[reach->toAreaNum].legacyRevReach;
+			areas[reach->toAreaNum].legacyRevReach = reach;
 		}
 	}
 
@@ -1207,11 +1750,39 @@ bool idAASFileLocal::ParseAreas( idLexer& src )
 {
 	int numAreas, i;
 	aasArea_t area;
+	const bool useFlat = aas_flatReach.GetBool();
+	const bool verify = useFlat && AAS_FlatReachVerifyEnabled();
+
+	ClearFlatReachabilities();
+
+	if( areas.Num() > 0 )
+	{
+		src.Error( "idAASFileLocal::ParseAreas: duplicate areas block" );
+		return false;
+	}
 
 	numAreas = src.ParseInt();
+	if( numAreas < 0 )
+	{
+		src.Error( "idAASFileLocal::ParseAreas: negative area count %d", numAreas );
+		return false;
+	}
 	areas.Resize( numAreas );
+	if( useFlat )
+	{
+		areaReachOffset.Resize( numAreas + 1 );
+		areaReachOffset.SetNum( numAreas + 1 );
+		areaReachOffset[0] = 0;
+		const int initialReachCap = Max( 1024, ( numAreas > ( INT_MAX / 4 ) ) ? INT_MAX : ( numAreas * 4 ) );
+		reachHot.Resize( initialReachCap );
+		reachCold.Resize( initialReachCap );
+	}
 	if( !src.ExpectTokenString( "{" ) )
 	{
+		if( useFlat )
+		{
+			ClearFlatReachabilities();
+		}
 		return false;
 	}
 	for( i = 0; i < numAreas; i++ )
@@ -1224,31 +1795,82 @@ bool idAASFileLocal::ParseAreas( idLexer& src )
 		area.numFaces = src.ParseInt();
 		area.cluster = src.ParseInt();
 		area.clusterAreaNum = src.ParseInt();
+		area.legacyReach = NULL;
+		area.legacyRevReach = NULL;
 		src.ExpectTokenString( ")" );
 		areas.Append( area );
-		ParseReachabilities( src, i );
+		if( !ParseReachabilities( src, i, useFlat, !useFlat || verify ) )
+		{
+			if( useFlat )
+			{
+				ClearFlatReachabilities();
+			}
+			return false;
+		}
 	}
 	if( !src.ExpectTokenString( "}" ) )
 	{
+		if( useFlat )
+		{
+			ClearFlatReachabilities();
+		}
 		return false;
 	}
 
 	//puncho start - R2 widening: a reachability's target is used as an index by LinkReversedReachability and
 	// by the routing; a number outside the file's areas is refused here
-	for( i = 0; i < areas.Num(); i++ )
+	if( useFlat )
 	{
-		for( const idReachability* reach = areas[i].reach; reach; reach = reach->next )
+		for( int r = 0; r < reachHot.Num(); r++ )
 		{
-			if( reach->toAreaNum < 0 || reach->toAreaNum >= areas.Num() )
+			const aasReachHot_t& hot = reachHot[r];
+			if( hot.toAreaNum < 0 || hot.toAreaNum >= areas.Num() )
 			{
-				src.Error( "idAASFileLocal::ParseAreas: area %d has a reachability to area %d, the file has %d areas", i, reach->toAreaNum, areas.Num() );
+				src.Error( "idAASFileLocal::ParseAreas: area %d has a reachability to area %d, the file has %d areas", hot.fromAreaNum, hot.toAreaNum, areas.Num() );
+				ClearFlatReachabilities();
 				return false;
+			}
+		}
+	}
+	else
+	{
+		for( i = 0; i < areas.Num(); i++ )
+		{
+			for( const idReachability* reach = areas[i].legacyReach; reach; reach = reach->next )
+			{
+				if( reach->toAreaNum < 0 || reach->toAreaNum >= areas.Num() )
+				{
+					src.Error( "idAASFileLocal::ParseAreas: area %d has a reachability to area %d, the file has %d areas", i, reach->toAreaNum, areas.Num() );
+					return false;
+				}
 			}
 		}
 	}
 	//puncho end - R2 widening
 
-	LinkReversedReachability();
+	if( useFlat )
+	{
+		reachHot.Condense();
+		reachCold.Condense();
+		specialReaches.Condense();
+		BuildReverseReachCSR();
+		flatReachBuilt = true;
+#if !defined( ID_RETAIL )
+		if( verify )
+		{
+			const uint64 savedLinkUs = g_aasLoadCensus.linkRevReachUs;
+			LinkReversedReachability();
+			g_aasLoadCensus.linkRevReachUs = savedLinkUs;
+			legacyReachBuilt = true;
+			VerifyFlatReachAgainstLegacy();
+		}
+#endif
+	}
+	else
+	{
+		LinkReversedReachability();
+		legacyReachBuilt = true;
+	}
 
 	return true;
 }
@@ -1566,6 +2188,20 @@ bool idAASFileLocal::Load( const idStr& fileName, unsigned int mapFileCRC )
 
 	if( census )
 	{
+		if( flatReachBuilt )
+		{
+			uint64 flatBytes = ( uint64 )areaReachOffset.Allocated()
+							 + ( uint64 )reachHot.Allocated()
+							 + ( uint64 )revReachOffset.Allocated()
+							 + ( uint64 )revReachHot.Allocated()
+							 + ( uint64 )reachCold.Allocated()
+							 + ( uint64 )specialReaches.Allocated();
+			for( int k = 0; k < specialReaches.Num(); k++ )
+			{
+				flatBytes += ( uint64 )specialReaches[k].dict.Allocated();
+			}
+			g_aasLoadCensus.reachHeapBytesEst = flatBytes;
+		}
 		const uint64 loadEndUs = Sys_Microseconds();
 		g_aasLoadCensus.parseTotalUs = ( loadEndUs > loadStartUs ) ? ( loadEndUs - loadStartUs ) : 0;
 		g_aasLoadCensus.numAreas = ( uint64 )areas.Num();
@@ -1604,7 +2240,24 @@ int idAASFileLocal::MemorySize() const
 	size += portals.Size();
 	size += portalIndex.Size();
 	size += clusters.Size();
-	size += sizeof( idReachability_Walk ) * NumReachabilities();
+	if( flatReachBuilt )
+	{
+		size_t flatBytes = areaReachOffset.Allocated()
+						 + reachHot.Allocated()
+						 + revReachOffset.Allocated()
+						 + revReachHot.Allocated()
+						 + reachCold.Allocated()
+						 + specialReaches.Allocated();
+		for( int k = 0; k < specialReaches.Num(); k++ )
+		{
+			flatBytes += specialReaches[k].dict.Allocated();
+		}
+		size += ( int )flatBytes;
+	}
+	else
+	{
+		size += sizeof( idReachability_Walk ) * NumReachabilities();
+	}
 
 	return size;
 }
@@ -1629,13 +2282,18 @@ idAASFileLocal::NumReachabilities
 */
 int idAASFileLocal::NumReachabilities() const
 {
+	if( flatReachBuilt )
+	{
+		return reachHot.Num();
+	}
+
 	int i, num;
 	idReachability* reach;
 
 	num = 0;
 	for( i = 0; i < areas.Num(); i++ )
 	{
-		for( reach = areas[i].reach; reach; reach = reach->next )
+		for( reach = areas[i].legacyReach; reach; reach = reach->next )
 		{
 			num++;
 		}
@@ -1680,7 +2338,7 @@ void idAASFileLocal::DeleteReachabilities()
 
 	for( i = 0; i < areas.Num(); i++ )
 	{
-		for( reach = areas[i].reach; reach; reach = nextReach )
+		for( reach = areas[i].legacyReach; reach; reach = nextReach )
 		{
 			nextReach = reach->next;
 			//puncho start - R2 router review: a special reachability owns a dictionary and idReachability has
@@ -1695,9 +2353,12 @@ void idAASFileLocal::DeleteReachabilities()
 			}
 			//puncho end - R2 router review
 		}
-		areas[i].reach = NULL;
-		areas[i].rev_reach = NULL;
+		areas[i].legacyReach = NULL;
+		areas[i].legacyRevReach = NULL;
 	}
+
+	legacyReachBuilt = false;
+	ClearFlatReachabilities();
 }
 
 /*

@@ -369,14 +369,14 @@ float idAI::TravelDistance( const idVec3& start, const idVec3& end ) const
 		return dist;
 	}
 
-	idReachability* reach;
+	uint32 reachId = AAS_REACH_NONE;
 	int travelTime;
 	//puncho start - ai-harness: the direct route query is a Path::Requests leaf, braced at the call (00-PLAN.md §2.1)
 	bool routed;
 	{
 		PROFILE_STATIC_DESC( descPath, "Path::Requests", ::Optick::Category::Navigation );
 		idAIProfileScope scopePath( gameLocal.aiStats.usPath, descPath );
-		routed = aas->RouteToGoalArea( fromArea, start, toArea, travelFlags, travelTime, &reach );
+		routed = aas->RouteToGoalAreaId( fromArea, start, toArea, travelFlags, travelTime, reachId );
 	}
 	if( !routed )
 	{

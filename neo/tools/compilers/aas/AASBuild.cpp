@@ -1305,6 +1305,7 @@ aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* 
 		fileSystem->RemoveFile( name );
 		RemoveRouterFiles( name );
 		common->Printf( "aas %s refused: %s not written\n", aasSettings->fileExtension.c_str(), name.c_str() );
+		file->FlattenReachabilities();
 		WriteVisOverlay( name, mapFile, reach, true );	//puncho - Phase 2C K5.4: the overlay still says where
 		delete mapFile;
 		return AAS_BUILD_REFUSED;
@@ -1335,6 +1336,7 @@ aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* 
 	{
 		file->Optimize();
 	}
+	file->FlattenReachabilities();
 
 	//puncho - TC0
 	if( phaseTimes )
@@ -1440,6 +1442,7 @@ aasBuildResult_t idAASBuild::BuildReachability( const idStr& fileName, const idA
 	if( !reach.Build( mapFile, file ) )
 	{
 		common->Printf( "aas %s refused: %s left as it was\n", aasSettings->fileExtension.c_str(), name.c_str() );
+		file->FlattenReachabilities();
 		WriteVisOverlay( name, mapFile, reach, true );	//puncho - Phase 2C K5.4: marked refused; the file beside it is the old one
 		delete mapFile;
 		return AAS_BUILD_REFUSED;
@@ -1448,6 +1451,7 @@ aasBuildResult_t idAASBuild::BuildReachability( const idStr& fileName, const idA
 
 	// build clusters
 	cluster.Build( file );
+	file->FlattenReachabilities();
 
 	// write the file
 	RemoveRouterFiles( name );	//puncho - R2 router: what was made from the old file goes before the file changes

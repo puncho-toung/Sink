@@ -208,8 +208,10 @@ void Cmd_AASRoute_f( const idCmdArgs& args )
 	const int maxHops = 4096;
 	const int numRecent = 32;
 	int aasNum, areaNum, goalAreaNum, travelFlags, travelTime, firstTime, hops, maxNumber, i;
-	const idReachability* recent[numRecent];	// the reachabilities taken last: taking one of them again is a loop
-	idReachability* reach;
+	uint32 recent[numRecent];	// the reachabilities taken last: taking one of them again is a loop
+	uint32 reachId = AAS_REACH_NONE;
+	aasReachInfo_t reachInfo;
+	idVec3 prevReachEnd = vec3_origin;
 
 	if( !gameLocal.CheatsOk() )
 	{
@@ -234,11 +236,11 @@ void Cmd_AASRoute_f( const idCmdArgs& args )
 	goalAreaNum = atoi( args.Argv( 2 ) );
 	travelFlags = ( args.Argc() > 3 ) ? atoi( args.Argv( 3 ) ) : ( TFL_WALK | TFL_AIR );
 
-	// the first ask is from no point at all: RouteToGoalArea checks both numbers against the file, and only
+	// the first ask is from no point at all: RouteToGoalAreaId checks both numbers against the file, and only
 	// after it has answered is an area's centre read
 	travelTime = 0;
-	reach = NULL;
-	if( areaNum == goalAreaNum || !aas->RouteToGoalArea( areaNum, vec3_origin, goalAreaNum, travelFlags, travelTime, &reach ) || reach == NULL )
+	reachId = AAS_REACH_NONE;
+	if( areaNum == goalAreaNum || !aas->RouteToGoalAreaId( areaNum, vec3_origin, goalAreaNum, travelFlags, travelTime, reachId ) || reachId == AAS_REACH_NONE )
 	{
 		gameLocal.Printf( "aasRoute: no route from area %d to area %d with travel flags %d\n", areaNum, goalAreaNum, travelFlags );
 		return;
@@ -248,14 +250,14 @@ void Cmd_AASRoute_f( const idCmdArgs& args )
 	maxNumber = 0;
 	for( i = 0; i < numRecent; i++ )
 	{
-		recent[i] = NULL;
+		recent[i] = AAS_REACH_NONE;
 	}
 	for( hops = 0; hops < maxHops && areaNum != goalAreaNum; hops++ )
 	{
-		// hop 0 from the area's centre; every later hop from where the route entered the area (reach is still the
-		// reachability of the hop before)
-		const idVec3 askFrom = ( hops == 0 ) ? aas->AreaCenter( areaNum ) : reach->end;
-		if( !aas->RouteToGoalArea( areaNum, askFrom, goalAreaNum, travelFlags, travelTime, &reach ) || reach == NULL )
+		// hop 0 from the area's centre; every later hop from where the route entered the area (prevReachEnd is
+		// the end of the reachability taken on the hop before)
+		const idVec3 askFrom = ( hops == 0 ) ? aas->AreaCenter( areaNum ) : prevReachEnd;
+		if( !aas->RouteToGoalAreaId( areaNum, askFrom, goalAreaNum, travelFlags, travelTime, reachId ) || reachId == AAS_REACH_NONE || !aas->GetReachabilityInfo( reachId, reachInfo ) )
 		{
 			gameLocal.Printf( "aasRoute: no route from area %d after %d hops\n", areaNum, hops );
 			return;
@@ -264,11 +266,11 @@ void Cmd_AASRoute_f( const idCmdArgs& args )
 		{
 			firstTime = travelTime;
 		}
-		if( reach->number > maxNumber )
+		if( ( int )reachInfo.number > maxNumber )
 		{
-			maxNumber = reach->number;
+			maxNumber = ( int )reachInfo.number;
 		}
-		gameLocal.Printf( "aasRoute: hop %d: area %d, reachability %d of the area, travel type %d, to area %d, time %d\n", hops, areaNum, reach->number, reach->travelType, reach->toAreaNum, travelTime );
+		gameLocal.Printf( "aasRoute: hop %d: area %d, reachability %d of the area, travel type %d, to area %d, time %d\n", hops, areaNum, ( int )reachInfo.number, reachInfo.travelType, reachInfo.toAreaNum, travelTime );
 
 		// every ask after the first is made from the end of the reachability taken before it, so what follows a
 		// reachability is always the same: a route that takes one a second time goes round for ever (seen with the
@@ -276,18 +278,19 @@ void Cmd_AASRoute_f( const idCmdArgs& args )
 		// reachability is no loop
 		for( i = 0; i < numRecent; i++ )
 		{
-			if( recent[i] == reach )
+			if( recent[i] == reachId )
 			{
 				break;
 			}
 		}
 		if( i < numRecent )
 		{
-			gameLocal.Printf( "aasRoute: a loop: the reachability from area %d to area %d is taken a second time, stopped after %d hops\n", areaNum, reach->toAreaNum, hops + 1 );
+			gameLocal.Printf( "aasRoute: a loop: the reachability from area %d to area %d is taken a second time, stopped after %d hops\n", areaNum, reachInfo.toAreaNum, hops + 1 );
 			return;
 		}
-		recent[hops % numRecent] = reach;
-		areaNum = reach->toAreaNum;
+		recent[hops % numRecent] = reachId;
+		prevReachEnd = reachInfo.end;
+		areaNum = reachInfo.toAreaNum;
 	}
 
 	if( areaNum == goalAreaNum )

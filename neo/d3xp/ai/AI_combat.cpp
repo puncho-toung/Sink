@@ -797,7 +797,8 @@ idVec3 idAI::FirstVisiblePointOnPath( const idVec3 origin, const idVec3& target,
 {
 	int i, areaNum, targetAreaNum, curAreaNum, travelTime;
 	idVec3 curOrigin;
-	idReachability* reach;
+	uint32 reachId = AAS_REACH_NONE;
+	aasReachInfo_t reachInfo;
 
 	if( !aas )
 	{
@@ -828,7 +829,7 @@ idVec3 idAI::FirstVisiblePointOnPath( const idVec3 origin, const idVec3& target,
 		{
 			PROFILE_STATIC_DESC( descPath, "Path::Requests", ::Optick::Category::Navigation );
 			idAIProfileScope scopePath( gameLocal.aiStats.usPath, descPath );
-			routed = aas->RouteToGoalArea( curAreaNum, curOrigin, targetAreaNum, travelFlags, travelTime, &reach );
+			routed = aas->RouteToGoalAreaId( curAreaNum, curOrigin, targetAreaNum, travelFlags, travelTime, reachId );
 		}
 		if( !routed )
 		{
@@ -836,13 +837,13 @@ idVec3 idAI::FirstVisiblePointOnPath( const idVec3 origin, const idVec3& target,
 		}
 		//puncho end
 
-		if( !reach )
+		if( reachId == AAS_REACH_NONE || !aas->GetReachabilityInfo( reachId, reachInfo ) )
 		{
 			return target;
 		}
 
-		curAreaNum = reach->toAreaNum;
-		curOrigin = reach->end;
+		curAreaNum = reachInfo.toAreaNum;
+		curOrigin = reachInfo.end;
 
 		if( PointVisible( curOrigin ) )
 		{

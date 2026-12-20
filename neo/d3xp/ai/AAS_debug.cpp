@@ -66,20 +66,24 @@ void idAASLocal::DrawCone( const idVec3& origin, const idVec3& dir, float radius
 idAASLocal::DrawReachability
 ============
 */
-void idAASLocal::DrawReachability( const idReachability* reach ) const
+void idAASLocal::DrawReachability( uint32 reachId ) const
 {
-	gameRenderWorld->DebugArrow( colorCyan, reach->start, reach->end, 2 );
+	aasReachInfo_t reachInfo;
+	if( !GetReachabilityInfo( reachId, reachInfo ) )
+	{
+		return;
+	}
+	gameRenderWorld->DebugArrow( colorCyan, reachInfo.start, reachInfo.end, 2 );
 
 	if( gameLocal.GetLocalPlayer() )
 	{
-		gameRenderWorld->DrawText( va( "%d", reach->edgeNum ), ( reach->start + reach->end ) * 0.5f, 0.1f, colorWhite, gameLocal.GetLocalPlayer()->viewAxis );
+		gameRenderWorld->DrawText( va( "%d", reachInfo.edgeNum ), ( reachInfo.start + reachInfo.end ) * 0.5f, 0.1f, colorWhite, gameLocal.GetLocalPlayer()->viewAxis );
 	}
 
-	switch( reach->travelType )
+	switch( reachInfo.travelType )
 	{
 		case TFL_WALK:
 		{
-			//const idReachability_Walk *walk = static_cast<const idReachability_Walk *>(reach);
 			break;
 		}
 		default:
@@ -170,7 +174,6 @@ void idAASLocal::DrawArea( int areaNum ) const
 {
 	int i, numFaces, firstFace;
 	const aasArea_t* area;
-	idReachability* reach;
 
 	if( !file )
 	{
@@ -186,9 +189,23 @@ void idAASLocal::DrawArea( int areaNum ) const
 		DrawFace( abs( file->GetFaceIndex( firstFace + i ) ), file->GetFaceIndex( firstFace + i ) < 0 );
 	}
 
-	for( reach = area->reach; reach; reach = reach->next )
+	if( file->HasFlatReach() )
 	{
-		DrawReachability( reach );
+		const uint32 rBegin = file->GetAreaReachBegin( areaNum );
+		const uint32 rEnd = file->GetAreaReachEnd( areaNum );
+		for( uint32 rid = rBegin; rid < rEnd; rid++ )
+		{
+			DrawReachability( rid );
+		}
+	}
+	else if( areaNum >= 0 && areaNum + 1 < legacyAreaReachOffset.Num() )
+	{
+		const uint32 rBegin = legacyAreaReachOffset[areaNum];
+		const uint32 rEnd = legacyAreaReachOffset[areaNum + 1];
+		for( uint32 rid = rBegin; rid < rEnd; rid++ )
+		{
+			DrawReachability( rid );
+		}
 	}
 }
 
@@ -221,14 +238,15 @@ void idAASLocal::ShowArea( const idVec3& origin ) const
 	if( aas_goalArea.GetInteger() )
 	{
 		int travelTime;
-		idReachability* reach;
+		uint32 reachId = AAS_REACH_NONE;
+		aasReachInfo_t reachInfo;
 
-		RouteToGoalArea( areaNum, org, aas_goalArea.GetInteger(), TFL_WALK | TFL_AIR, travelTime, &reach );
+		RouteToGoalAreaId( areaNum, org, aas_goalArea.GetInteger(), TFL_WALK | TFL_AIR, travelTime, reachId );
 		gameLocal.Printf( "\rtt = %4d", travelTime );
-		if( reach )
+		if( reachId != AAS_REACH_NONE && GetReachabilityInfo( reachId, reachInfo ) )
 		{
-			gameLocal.Printf( " to area %4d", reach->toAreaNum );
-			DrawArea( reach->toAreaNum );
+			gameLocal.Printf( " to area %4d", reachInfo.toAreaNum );
+			DrawArea( reachInfo.toAreaNum );
 		}
 	}
 
@@ -278,7 +296,8 @@ idAASLocal::ShowWalkPath
 void idAASLocal::ShowWalkPath( const idVec3& origin, int goalAreaNum, const idVec3& goalOrigin ) const
 {
 	int i, areaNum, curAreaNum, travelTime;
-	idReachability* reach;
+	uint32 reachId = AAS_REACH_NONE;
+	aasReachInfo_t reachInfo;
 	idVec3 org, areaCenter;
 	aasPath_t path;
 
@@ -295,26 +314,26 @@ void idAASLocal::ShowWalkPath( const idVec3& origin, int goalAreaNum, const idVe
 	for( i = 0; i < 100; i++ )
 	{
 
-		if( !RouteToGoalArea( curAreaNum, org, goalAreaNum, TFL_WALK | TFL_AIR, travelTime, &reach ) )
+		if( !RouteToGoalAreaId( curAreaNum, org, goalAreaNum, TFL_WALK | TFL_AIR, travelTime, reachId ) )
 		{
 			break;
 		}
 
-		if( !reach )
+		if( reachId == AAS_REACH_NONE || !GetReachabilityInfo( reachId, reachInfo ) )
 		{
 			break;
 		}
 
-		gameRenderWorld->DebugArrow( colorGreen, org, reach->start, 2 );
-		DrawReachability( reach );
+		gameRenderWorld->DebugArrow( colorGreen, org, reachInfo.start, 2 );
+		DrawReachability( reachId );
 
-		if( reach->toAreaNum == goalAreaNum )
+		if( reachInfo.toAreaNum == goalAreaNum )
 		{
 			break;
 		}
 
-		curAreaNum = reach->toAreaNum;
-		org = reach->end;
+		curAreaNum = reachInfo.toAreaNum;
+		org = reachInfo.end;
 	}
 
 	if( WalkPathToGoal( path, areaNum, origin, goalAreaNum, goalOrigin, TFL_WALK | TFL_AIR ) )
@@ -331,7 +350,8 @@ idAASLocal::ShowFlyPath
 void idAASLocal::ShowFlyPath( const idVec3& origin, int goalAreaNum, const idVec3& goalOrigin ) const
 {
 	int i, areaNum, curAreaNum, travelTime;
-	idReachability* reach;
+	uint32 reachId = AAS_REACH_NONE;
+	aasReachInfo_t reachInfo;
 	idVec3 org, areaCenter;
 	aasPath_t path;
 
@@ -348,26 +368,26 @@ void idAASLocal::ShowFlyPath( const idVec3& origin, int goalAreaNum, const idVec
 	for( i = 0; i < 100; i++ )
 	{
 
-		if( !RouteToGoalArea( curAreaNum, org, goalAreaNum, TFL_WALK | TFL_FLY | TFL_AIR, travelTime, &reach ) )
+		if( !RouteToGoalAreaId( curAreaNum, org, goalAreaNum, TFL_WALK | TFL_FLY | TFL_AIR, travelTime, reachId ) )
 		{
 			break;
 		}
 
-		if( !reach )
+		if( reachId == AAS_REACH_NONE || !GetReachabilityInfo( reachId, reachInfo ) )
 		{
 			break;
 		}
 
-		gameRenderWorld->DebugArrow( colorPurple, org, reach->start, 2 );
-		DrawReachability( reach );
+		gameRenderWorld->DebugArrow( colorPurple, org, reachInfo.start, 2 );
+		DrawReachability( reachId );
 
-		if( reach->toAreaNum == goalAreaNum )
+		if( reachInfo.toAreaNum == goalAreaNum )
 		{
 			break;
 		}
 
-		curAreaNum = reach->toAreaNum;
-		org = reach->end;
+		curAreaNum = reachInfo.toAreaNum;
+		org = reachInfo.end;
 	}
 
 	if( FlyPathToGoal( path, areaNum, origin, goalAreaNum, goalOrigin, TFL_WALK | TFL_FLY | TFL_AIR ) )

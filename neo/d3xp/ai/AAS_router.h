@@ -83,8 +83,8 @@ public:
 
 	// One ask. Returns false when no set serves this mask: the caller then routes the stock way.
 	// Returns true when the router answered: found says whether a route exists under the current doors; if
-	// it does and the areas differ, *reach is the route's first reachability and travelTime its time.
-	bool					Route( int areaNum, int goalAreaNum, int travelFlags, bool& found, int& travelTime, idReachability** reach );
+	// it does and the areas differ, reachId is the route's first reachability ID and travelTime its time.
+	bool					Route( int areaNum, int goalAreaNum, int travelFlags, bool& found, int& travelTime, uint32& reachId );
 
 	// An area has been shut or opened (idAASLocal::DisableArea / EnableArea). Between BeginAreaChanges and
 	// EndAreaChanges the changes are kept and made as ONE door change: a door of several areas shuts or

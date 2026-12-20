@@ -2144,6 +2144,7 @@ void CorpseFixture_f( const idCmdArgs& args );
 #if !defined( ID_RETAIL )
 void AASVis_Command_f( const idCmdArgs& args );	//puncho - Phase 2C K5.3 ( ai/AAS_vis.cpp )
 void AASObstacleProbe_Command_f( const idCmdArgs& args );	// WP-AD0 (R2-A12): ai/AAS_routing.cpp
+void AASFlatTest_Command_f( const idCmdArgs& args );		// WP-AD3: ai/AAS_routing.cpp
 #endif
 
 /*
@@ -2291,6 +2292,7 @@ void idGameLocal::InitConsoleCommands()
 #if !defined( ID_RETAIL )
 	cmdSystem->AddCommand( "aasVis",				AASVis_Command_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"the AAS visualizer (aasVis_mode draws; aasVis alone lists the commands): route, area, types, problems, goto, next, prev, dump, pts, monster, anchor, refresh" );	//puncho - Phase 2C K5.3
 	cmdSystem->AddCommand( "aasObstacleProbe",		AASObstacleProbe_Command_f,	CMD_FL_GAME | CMD_FL_CHEAT,	"aasObstacleProbe [area] [boxHalf]: read-only R2-A12 probe measuring SetObstacleState line tests and giant-cluster reflood time" );
+	cmdSystem->AddCommand( "aasFlatTest",			AASFlatTest_Command_f,		CMD_FL_GAME | CMD_FL_CHEAT,	"WP-AD3: automated Gate AAS-A flat vs legacy parity and immutability verifier for aas_test" );
 #endif
 	cmdSystem->AddCommand( "testDamage",			Cmd_TestDamage_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"tests a damage def", idCmdSystem::ArgCompletion_Decl<DECL_ENTITYDEF> );
 	cmdSystem->AddCommand( "weaponSplat",			Cmd_WeaponSplat_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"projects a blood splat on the player weapon" );
