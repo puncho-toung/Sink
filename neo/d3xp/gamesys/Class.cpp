@@ -372,6 +372,7 @@ Destructor for object.  Cancels any events that depend on this object.
 idClass::~idClass()
 {
 	idEvent::CancelEvents( this );
+	assert( firstScheduledEvent == EVENT_SLOT_NONE );
 }
 
 /*

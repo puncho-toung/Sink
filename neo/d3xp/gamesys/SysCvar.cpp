@@ -178,6 +178,9 @@ idCVar g_entityPassWalks(			"g_entityPassWalks",		"1",			CVAR_GAME | CVAR_BOOL, 
 idCVar g_entityPassDormancy(		"g_entityPassDormancy",		"1",			CVAR_GAME | CVAR_BOOL, "with g_entityTable 1, RunEntityThink runs CheckDormant for the dormancy classes (idAI, idFuncSmoke, idPhantomObjects, idMover_Periodic) before their Think and does not call a sleeper's Think; 0 = each Think tests dormancy first, as stock (bisection)" );	//puncho - P2b.2.2b-i
 idCVar ai_thinkPhases(				"ai_thinkPhases",			"0",			CVAR_GAME | CVAR_BOOL | CVAR_CHEAT, "with g_entityTable 1 and its mirror walks, the think walk runs every idAI as one block per tic in entity order, each phase over every monster before the next: dormancy, sense, decide (the pain flags cleared after each monster's own decide), move, present; 0 = each idAI thinks whole at its turn in the walk, as stock" );	//puncho - P2b.2.6
 //puncho end
+// WP-AD1: binary min-heap event queues and intrusive per-object cancel chain (CVAR_NOCHEAT prevents MP map-change reset)
+idCVar g_eventHeap(					"g_eventHeap",				"1",			CVAR_GAME | CVAR_BOOL | CVAR_NOCHEAT, "WP-AD1: use binary min-heap event queues and intrusive per-object cancel chain (latched when queues are empty)" );
+idCVar g_eventHeapVerify(			"g_eventHeapVerify",		"0",			CVAR_GAME | CVAR_BOOL | CVAR_NOCHEAT, "WP-AD1: shadow-verify heap event queues against stock linked lists (latched with g_eventHeap; disabled in ID_RETAIL)" );
 //puncho start - ai-combat (plans/ai-combat/00-PLAN.md §2.7): host-side measurement; not archived, synced or cheat-flagged
 idCVar ai_benchSeed(				"ai_benchSeed",				"0",			CVAR_GAME | CVAR_INTEGER, "seed of the game's random number generator at map load in single player; 0 = stock (0); multiplayer keeps the server's seed" );
 //puncho end

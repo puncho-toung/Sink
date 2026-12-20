@@ -57,6 +57,10 @@ Event are used for scheduling tasks and for linking script commands.
 #define MAX_EVENTS					( 1 << EVENT_POOL_BITS )
 //puncho end
 
+// WP-AD1: sentinel for intrusive per-object event chain (uint16 pool index)
+inline constexpr uint16 EVENT_SLOT_NONE = 0xFFFF;
+compile_time_assert( MAX_EVENTS < 0xFFFF );
+
 class idClass;
 class idTypeInfo;
 
@@ -101,17 +105,24 @@ class idRestoreGame;
 class idEvent
 {
 private:
-	const idEventDef*			eventdef;
-	byte*						data;
-	int							time;
-	idClass*						object;
-	const idTypeInfo*			typeinfo;
+	const idEventDef*			eventdef = NULL;
+	byte*						data = NULL;
+	int							time = 0;
+	int32						heapPos = -1;
+	idClass*					object = NULL;
+	const idTypeInfo*			typeinfo = NULL;
 
 	idLinkList<idEvent>			eventNode;
+	uint16						nextObjEvent = EVENT_SLOT_NONE;
+	uint16						prevObjEvent = EVENT_SLOT_NONE;
+	uint8						inFastHeap = 0;
 
 	static idDynamicBlockAlloc<byte, 16 * 1024, 256> eventDataAllocator;
 
 	static idEvent*				Take( const idEventDef* evdef );	//puncho - R1.1: one ownership take; caller has refused an empty free list
+#if !defined( ID_RETAIL )
+	static void					VerifyHeapStructure( const char* where );
+#endif
 
 public:
 	static bool					initialized;
@@ -126,6 +137,7 @@ public:
 	void						Free();
 	void						Schedule( idClass* object, const idTypeInfo* cls, int time );
 	byte*						GetData();
+	bool						IsScheduled() const;
 
 	static void					CancelEvents( const idClass* obj, const idEventDef* evdef = NULL );
 	static void					ClearEventList();

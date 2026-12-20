@@ -119,6 +119,9 @@ extern idCVar	g_entityPassWalks;	//puncho - P2b.2.2a
 extern idCVar	g_entityPassDormancy;	//puncho - P2b.2.2b-i
 extern idCVar	ai_thinkPhases;	//puncho - P2b.2.6
 //puncho end
+// WP-AD1: binary min-heap event queues and intrusive per-object cancel chain
+extern idCVar	g_eventHeap;
+extern idCVar	g_eventHeapVerify;
 //puncho start - ai-combat
 extern idCVar	ai_benchSeed;
 //puncho end

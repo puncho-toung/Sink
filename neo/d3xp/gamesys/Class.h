@@ -277,12 +277,17 @@ class idRestoreGame;
 
 class idClass
 {
+	friend class idEvent;
+
 public:
 	ABSTRACT_PROTOTYPE( idClass );
 
 	void* 						operator new( size_t );
 	void						operator delete( void* );
 
+	idClass() = default;
+	idClass( const idClass& ) : firstScheduledEvent( EVENT_SLOT_NONE ) {}
+	idClass&					operator=( const idClass& ) { return *this; }
 	virtual						~idClass();
 
 	void						Spawn();
@@ -362,6 +367,8 @@ private:
 	bool						ProcessEventArgs( const idEventDef* ev, int numargs, ... );
 
 	void						Event_SafeRemove();
+
+	mutable uint16				firstScheduledEvent = EVENT_SLOT_NONE;
 
 	static bool					initialized;
 	static idList<idTypeInfo*, TAG_IDCLASS>	types;
