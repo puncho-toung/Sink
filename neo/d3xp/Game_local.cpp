@@ -320,6 +320,7 @@ void idGameLocal::Clear()
 	aasObstacleSlots.Clear();
 	aasObstacleFreeSlots.Clear();
 	aasObstacleCapWarned = false;
+	ClearObstacleOverlay();
 	aasNames.Clear();
 	lastAIAlertEntity = NULL;
 	lastAIAlertTime = 0;
@@ -1529,6 +1530,7 @@ void idGameLocal::LocalMapRestart()
 	}
 
 	gamestate = GAMESTATE_ACTIVE;
+	RebuildObstacleOverlay( true );
 
 	Printf( "--------------------------------------\n" );
 }
@@ -1793,6 +1795,7 @@ void idGameLocal::InitFromNewMap( const char* mapName, idRenderWorld* renderWorl
 
 	gamestate = GAMESTATE_ACTIVE;
 	worldStore.FinishMapActivation();
+	RebuildObstacleOverlay( true );
 
 	Printf( "--------------------------------------\n" );
 }
@@ -2203,6 +2206,7 @@ bool idGameLocal::InitFromSaveGame( const char* mapName, idRenderWorld* renderWo
 
 	gamestate = GAMESTATE_ACTIVE;
 	ResetEntityBudgets( true );
+	RebuildObstacleOverlay();
 	idEvent::ResetMapStats();	//puncho - R1.1: the restored baseline excludes the load's transient H and P peaks
 
 	Printf( "--------------------------------------\n" );
@@ -2261,6 +2265,7 @@ void idGameLocal::MapClear( bool clearClients )
 	aasObstacleSlots.Clear();
 	aasObstacleFreeSlots.Clear();
 	aasObstacleCapWarned = false;
+	ClearObstacleOverlay();
 }
 
 /*
@@ -2377,6 +2382,7 @@ void idGameLocal::MapShutdown()
 	aasObstacleSlots.Clear();
 	aasObstacleFreeSlots.Clear();
 	aasObstacleCapWarned = false;
+	ClearObstacleOverlay();
 	// WP-AD6: Clear C3 area memo & C1 tactical n-grams on map shutdown
 	ClearActorAreaMemo();
 	tacticalNgram.Clear();

@@ -1368,7 +1368,8 @@ bool idAI::GetMovePos( idVec3& seekPos )
 			// goal's flow field instead of string-pulling and planning; the goal's own area, a stuck promotion and a cell
 			// without a walk exit take the stock path below
 			flowAreaNum = areaNum;
-			if( FlowFollower() && areaNum != move.toAreaNum && gameLocal.framenum >= flowPromotedUntil )
+			const bool forceDetour = ( ai_blockedFailSafeNoEnemy.GetBool() && gameLocal.time < blockedDetourUntil );
+			if( FlowFollower() && !forceDetour && areaNum != move.toAreaNum && gameLocal.framenum >= flowPromotedUntil )
 			{
 				int exitAreaNum;
 				const idBounds& bounds = physicsObj.GetBounds();
@@ -1491,12 +1492,21 @@ idAI::BlockedFailSafe
 */
 void idAI::BlockedFailSafe()
 {
-	if( !ai_blockedFailSafe.GetBool() || blockedRadius < 0.0f )
+	const bool noEnemyFix = ai_blockedFailSafeNoEnemy.GetBool();
+	if( !ai_blockedFailSafe.GetBool() || ( !noEnemyFix && blockedRadius < 0.0f ) )
 	{
 		return;
 	}
-	if( !physicsObj.OnGround() || enemy.GetEntity() == NULL ||
-			( physicsObj.GetOrigin() - move.lastMoveOrigin ).LengthSqr() > Square( blockedRadius ) )
+	const float effectiveRadius = ( blockedRadius <= 0.0f ) ? 16.0f : blockedRadius;
+	const bool isMoving = ( move.moveCommand >= NUM_NONMOVING_COMMANDS
+							&& move.moveCommand != MOVE_SLIDE_TO_POSITION
+							&& move.moveCommand != MOVE_TO_POSITION_DIRECT
+							&& allowMove
+							&& !gameLocal.inCinematic );
+	const bool newPath = noEnemyFix && ( blockedRadius <= 0.0f || enemy.GetEntity() == NULL );
+	const bool missingGoal = newPath ? !isMoving : ( enemy.GetEntity() == NULL );
+	if( !physicsObj.OnGround() || missingGoal ||
+			( physicsObj.GetOrigin() - move.lastMoveOrigin ).LengthSqr() > Square( effectiveRadius ) )
 	{
 		move.lastMoveOrigin = physicsObj.GetOrigin();
 		move.lastMoveTime = gameLocal.time;
@@ -1506,6 +1516,13 @@ void idAI::BlockedFailSafe()
 		if( lastAttackTime < gameLocal.time - blockedAttackTime )
 		{
 			AI_BLOCKED = true;
+			if( noEnemyFix )
+			{
+				// WP-AD5: force full OBB obstacle-avoidance detour for stalled followers/patrollers
+				blockedDetourUntil = gameLocal.time + Max( blockedMoveTime * 3, 2000 );
+				flowPromotedUntil = Max( flowPromotedUntil, gameLocal.framenum + Max( AvoidPeriod() * 2, 15 ) );
+				avoidBlocked = true;
+			}
 			move.lastMoveTime = gameLocal.time;
 		}
 	}

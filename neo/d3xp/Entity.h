@@ -277,7 +277,9 @@ inline void	ReadFromBitMsg( netBoolEvent_t& netEvent, const idBitMsg& msg )
 	X( s, s_looping,			BOOL,	NOCH,	RAW,	0,	SCHEMA_STOCK,	"s_looping",		"0",	NOEDIT,	KEYONLY ) \
 	X( s, s_occlusion,			BOOL,	NOCH,	RAW,	0,	SCHEMA_STOCK,	"s_occlusion",		"0",	NOEDIT,	KEYONLY ) \
 	X( s, s_unclamped,			BOOL,	NOCH,	RAW,	0,	SCHEMA_STOCK,	"s_unclamped",		"0",	NOEDIT,	KEYONLY ) \
-	X( s, s_soundClass,			INT,	NOCH,	RAW,	0,	SCHEMA_STOCK,	"s_soundClass",		"0",	NOEDIT,	KEYONLY )
+	X( s, s_soundClass,			INT,	NOCH,	RAW,	0,	SCHEMA_STOCK,	"s_soundClass",		"0",	NOEDIT,	KEYONLY ) \
+	X( s, aas_obstacle,			BOOL,	NOCH,	RAW,	0,	SCHEMA_STOCK,	"aas_obstacle",		"0",	NOEDIT,	KEYONLY ) \
+	X( s, ai_obstacle_tier,		STRING,	NOCH,	RAW,	0,	SCHEMA_STOCK,	"ai_obstacle_tier",	"auto",	NOEDIT,	KEYONLY )
 //puncho end
 
 //puncho start - P2b.1.3: idEntity's world identity, saved after mpGUIState as one HAND entry (SaveWorldIdentity,

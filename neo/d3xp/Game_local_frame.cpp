@@ -1235,6 +1235,12 @@ void idGameLocal::RunFrame( idUserCmdMgr& cmdMgr, gameReturn_t& ret )
 				passStats.nShared = numShared;
 			}
 			//puncho end
+			// WP-AD5: post-physics tic-boundary dynamic obstacle overlay drain (strictly outside ai_neighborGrid gate)
+			if( !common->IsClient() )
+			{
+				DrainDynamicObstacleQueue();
+				TickAIDynObsTest();
+			}
 			// WP-AD6 (C1): Update tactical n-grams strictly at post-physics tic boundary (outside ai_neighborGrid gate)
 			if( ai_tacticalNgram.GetBool() && !common->IsClient() )
 			{

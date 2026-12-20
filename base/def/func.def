@@ -314,6 +314,8 @@ entityDef func_static {
 	"editor_bool gui_noninteractive" "any gui attached will not be interactive"
 	"editor_bool noclipmodel"	"0 by default. Sets whether or not to generate a collision model for an ASE/LWO func_static at level load. (Set to 1 for stuff the player can't interact with. This will save memory.)"
 	"editor_bool inline"		"If true, turn the model into map geometry at dmap time"
+	"editor_bool aas_obstacle"	"1 = force AI to treat this static entity as a solid obstacle (overrides arch pass-through guard and registers in AAS Tier 2B)."
+	"editor_var ai_obstacle_tier"	"AI obstacle tier override: auto (default), ignore, crowd (Tier 2A prop grid), or aas (Tier 2B AAS + prop grid)."
 
 	"spawnclass"				"idStaticEntity"
 	
@@ -701,6 +703,8 @@ entityDef func_fracture {
 	"editor_var snd_bullethole"			"sound to play for bullet holes"
 	"editor_var snd_shatter"			"sound to play when the surface breaks"
 	"editor_var disableFracture"		""
+	"editor_bool aas_obstacle"			"1 = register this intact fracture barrier as a Tier 2B AAS obstacle until broken."
+	"editor_var ai_obstacle_tier"		"AI obstacle tier override: auto (default), ignore, crowd (Tier 2A prop grid), or aas (Tier 2B AAS + prop grid)."
 
 	"mtr_decal"							"textures/decals/shot_glass"
 	"snd_bullethole"					"glass_bullethole"

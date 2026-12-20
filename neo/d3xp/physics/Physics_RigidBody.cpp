@@ -782,6 +782,18 @@ void idPhysics_RigidBody::Rest()
 	current.i.linearMomentum.Zero();
 	current.i.angularMomentum.Zero();
 	self->BecomeInactive( TH_PHYSICS );
+	// WP-AD5: notify dynamic obstacle overlay on rest transitions (filtered to idMoveable)
+	if( self != NULL && self->IsType( idMoveable::Type ) )
+	{
+		if( IsOutsideWorld() || hasMaster )
+		{
+			gameLocal.NotifyObstacleRemove( self );
+		}
+		else
+		{
+			gameLocal.NotifyObstacleSleep( self );
+		}
+	}
 }
 
 /*
@@ -812,8 +824,14 @@ idPhysics_RigidBody::Activate
 */
 void idPhysics_RigidBody::Activate()
 {
+	const bool wasAtRest = ( current.atRest >= 0 );
 	current.atRest = -1;
 	self->BecomeActive( TH_PHYSICS );
+	// WP-AD5: notify dynamic obstacle overlay only on rest->awake transitions (filtered to idMoveable)
+	if( wasAtRest && self != NULL && self->IsType( idMoveable::Type ) )
+	{
+		gameLocal.NotifyObstacleWake( self );
+	}
 }
 
 /*
@@ -1275,6 +1293,12 @@ void idPhysics_RigidBody::SetOrigin( const idVec3& newOrigin, int id )
 
 	clipModel->Link( gameLocal.clip, self, clipModel->GetId(), current.i.position, clipModel->GetAxis() );
 
+	// WP-AD5: when already awake inside the deadband, Activate() below will not re-notify; ensure SetOrigin teleports always re-check
+	if( current.atRest < 0 && self != NULL && self->IsType( idMoveable::Type ) )
+	{
+		gameLocal.NotifyObstacleWake( self );
+	}
+
 	Activate();
 }
 
@@ -1608,6 +1632,11 @@ void idPhysics_RigidBody::SetMaster( idEntity* master, const bool orientated )
 			hasMaster = true;
 			isOrientated = orientated;
 			ClearContacts();
+			// WP-AD5: bound moveables move with their master without waking and are excluded from the overlay
+			if( self != NULL && self->IsType( idMoveable::Type ) )
+			{
+				gameLocal.NotifyObstacleRemove( self );
+			}
 		}
 	}
 	else

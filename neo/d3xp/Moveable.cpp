@@ -87,6 +87,7 @@ idMoveable::~idMoveable
 */
 idMoveable::~idMoveable()
 {
+	gameLocal.NotifyObstacleRemove( this );
 	delete initialSpline;
 	initialSpline = NULL;
 }
@@ -260,6 +261,7 @@ void idMoveable::Hide()
 {
 	idEntity::Hide();
 	physicsObj.SetContents( 0 );
+	gameLocal.NotifyObstacleRemove( this );
 }
 
 /*
@@ -273,6 +275,10 @@ void idMoveable::Show()
 	if( !spawnArgs.GetBool( "nonsolid" ) )
 	{
 		physicsObj.SetContents( CONTENTS_SOLID );
+		if( physicsObj.IsAtRest() && ( physicsObj.GetContents() & CONTENTS_SOLID ) )
+		{
+			gameLocal.NotifyObstacleSleep( this );
+		}
 	}
 }
 
@@ -422,6 +428,7 @@ void idMoveable::BecomeNonSolid()
 	// set CONTENTS_RENDERMODEL so bullets still collide with the moveable
 	physicsObj.SetContents( CONTENTS_CORPSE | CONTENTS_RENDERMODEL );
 	physicsObj.SetClipMask( MASK_SOLID | CONTENTS_CORPSE | CONTENTS_MOVEABLECLIP );
+	gameLocal.NotifyObstacleRemove( this );
 }
 
 /*

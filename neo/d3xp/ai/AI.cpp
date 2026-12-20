@@ -315,6 +315,7 @@ idAI::idAI()
 	aiSquad				= -1;
 	flowAreaNum			= 0;
 	flowPromotedUntil	= 0;
+	blockedDetourUntil	= 0;
 	//puncho end
 	turnRate			= 360.0f;
 	turnVel				= 0.0f;

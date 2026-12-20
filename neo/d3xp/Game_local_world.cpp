@@ -2731,3 +2731,3139 @@ bool Game_ConfigureDynamicSpotEmitter( renderLight_t& rl, const idVec3& target, 
 	rl.emitter.textureMode = ( rl.shader != NULL ) ? EMT_COLOR : EMT_OWN;
 	return true;
 }
+
+// ============================================================================
+// WP-AD5: Dynamically Sized Persistent 64u OBB Prop Grid & Settle-Triggered
+//         Two-Tier Dynamic Obstacle Overlay
+// ============================================================================
+
+static const int	AI_PROP_MAX_CELLS_PER_PROP	= 4096;
+static const float	AI_PROP_AUTO_MAX_SPAN		= 512.0f;	// Fable M8: compact auto static prop cap (override with aas_obstacle 1 / ai_obstacle_tier)
+static const float	AI_PROP_MAX_ABS_COORD		= 1048576.0f;	// Carbon MINOR-3: integer-overflow guard for cell coord conversion
+static const int	AI_DYNOBS_TIER2A_BUDGET		= 32;
+static const float	AI_DYNOBS_JITTER_DEADBAND	= 4.0f;
+static const float	AI_DYNOBS_WAKE_DEADBAND_2A	= 8.0f;
+static const float	AI_DYNOBS_WAKE_DEADBAND_2B	= 18.0f;
+
+static ID_INLINE bool ObsIsFiniteFloat( const float v )
+{
+	return ( v >= -AI_PROP_MAX_ABS_COORD && v <= AI_PROP_MAX_ABS_COORD );
+}
+
+static ID_INLINE int ObsEntityTime( const idEntity* ent )
+{
+	return ( ent != NULL && ent->GetTimeGroup() == TIME_GROUP2 ) ? gameLocal.fast.time : gameLocal.time;
+}
+
+struct obs2DOBB_t
+{
+	idVec2	center;
+	idVec2	axisX;
+	idVec2	axisY;
+	idVec2	halfExtents;
+	float	zMin;
+	float	zMax;
+	float	radius;
+};
+
+struct obsScopedRebuildGuard_t
+{
+	bool& flag;
+	explicit obsScopedRebuildGuard_t( bool& f ) : flag( f ) { flag = true; }
+	~obsScopedRebuildGuard_t() { flag = false; }
+private:
+	obsScopedRebuildGuard_t( const obsScopedRebuildGuard_t& );
+	obsScopedRebuildGuard_t& operator=( const obsScopedRebuildGuard_t& );
+};
+
+/*
+================
+ObsSpawnGenForEntity
+================
+*/
+static ID_INLINE uint16 ObsSpawnGenForEntity( const int entNum )
+{
+	if( entNum < 0 || entNum >= MAX_GENTITIES )
+	{
+		return 0;
+	}
+	const int sid = gameLocal.spawnIds[entNum];
+	return ( sid > 0 ) ? ( uint16 )( sid & 0xFFFF ) : 0;
+}
+
+/*
+================
+ObsPropCellCoord
+================
+*/
+static ID_INLINE int ObsPropCellCoord( const float coord )
+{
+	return idMath::Ftoi( idMath::Floor( coord * ( 1.0f / AI_PROP_CELL_SIZE ) ) );
+}
+
+/*
+================
+ObsPropCellBucket
+================
+*/
+static ID_INLINE int ObsPropCellBucket( const int cellX, const int cellY, const int mask )
+{
+	const uint32 h = ( ( uint32 )cellX * 73856093u ) ^ ( ( uint32 )cellY * 19349663u );
+	return ( int )( h & ( uint32 )mask );
+}
+
+/*
+================
+ObsExtract2DOBB
+
+  Projects an oriented 3D bounding box onto the horizontal XY plane without
+  degenerating when the entity is pitched or rolled on its side.
+================
+*/
+static bool ObsExtract2DOBB( const idBounds& localBounds, const idVec3& origin, const idMat3& axis, obs2DOBB_t& out )
+{
+	if( localBounds.IsCleared() )
+	{
+		return false;
+	}
+	const idVec3 localCenter = ( localBounds[0] + localBounds[1] ) * 0.5f;
+	const idVec3 localHalf = localBounds[1] - localCenter;
+	if( localHalf.x < 0.0f || localHalf.y < 0.0f || localHalf.z < 0.0f )
+	{
+		return false;
+	}
+
+	const idVec3 worldCenter = origin + localCenter * axis;
+	const idVec3 e0 = axis[0] * localHalf.x;
+	const idVec3 e1 = axis[1] * localHalf.y;
+	const idVec3 e2 = axis[2] * localHalf.z;
+
+	const idVec2 v0( e0.x, e0.y );
+	const idVec2 v1( e1.x, e1.y );
+	const idVec2 v2( e2.x, e2.y );
+
+	const float l0 = v0.LengthSqr();
+	const float l1 = v1.LengthSqr();
+	const float l2 = v2.LengthSqr();
+
+	idVec2 best = v0;
+	float bestLenSqr = l0;
+	if( l1 > bestLenSqr )
+	{
+		best = v1;
+		bestLenSqr = l1;
+	}
+	if( l2 > bestLenSqr )
+	{
+		best = v2;
+		bestLenSqr = l2;
+	}
+
+	if( bestLenSqr > 1e-8f )
+	{
+		out.axisX = best * idMath::InvSqrt( bestLenSqr );
+	}
+	else
+	{
+		out.axisX.Set( 1.0f, 0.0f );
+	}
+	out.axisY.Set( -out.axisX.y, out.axisX.x );
+
+	const float hx = idMath::Fabs( v0 * out.axisX ) + idMath::Fabs( v1 * out.axisX ) + idMath::Fabs( v2 * out.axisX );
+	const float hy = idMath::Fabs( v0 * out.axisY ) + idMath::Fabs( v1 * out.axisY ) + idMath::Fabs( v2 * out.axisY );
+	const float hz = idMath::Fabs( e0.z ) + idMath::Fabs( e1.z ) + idMath::Fabs( e2.z );
+
+	out.center.Set( worldCenter.x, worldCenter.y );
+	out.halfExtents.Set( hx, hy );
+	out.zMin = worldCenter.z - hz;
+	out.zMax = worldCenter.z + hz;
+	out.radius = idMath::Sqrt( hx * hx + hy * hy );
+	return true;
+}
+
+/*
+================
+ObsMaxBoundsDelta
+================
+*/
+static float ObsMaxBoundsDelta( const idBounds& a, const idBounds& b )
+{
+	const float d0 = Max3( idMath::Fabs( a[0].x - b[0].x ), idMath::Fabs( a[0].y - b[0].y ), idMath::Fabs( a[0].z - b[0].z ) );
+	const float d1 = Max3( idMath::Fabs( a[1].x - b[1].x ), idMath::Fabs( a[1].y - b[1].y ), idMath::Fabs( a[1].z - b[1].z ) );
+	return Max( d0, d1 );
+}
+
+/*
+================
+ObsGetEntityAbsBounds
+================
+*/
+static idBounds ObsGetEntityAbsBounds( const idEntity* ent )
+{
+	idBounds empty;
+	empty.Clear();
+	if( ent == NULL )
+	{
+		return empty;
+	}
+	const idPhysics* phys = ent->GetPhysics();
+	if( phys == NULL )
+	{
+		return empty;
+	}
+	if( ent->IsType( idBrittleFracture::Type ) )
+	{
+		return phys->GetAbsBounds( -1 );
+	}
+	const idClipModel* cm = phys->GetClipModel( 0 );
+	if( cm == NULL )
+	{
+		return empty;
+	}
+	return cm->GetAbsBounds();
+}
+
+/*
+================
+ObsIsOutsideWorld
+
+  Matches idPhysics_Base::IsOutsideWorld() without requiring protected physics access.
+================
+*/
+static bool ObsIsOutsideWorld( const idEntity* ent )
+{
+	const idBounds absBounds = ObsGetEntityAbsBounds( ent );
+	if( absBounds.IsCleared() )
+	{
+		return true;
+	}
+	return !gameLocal.clip.GetWorldBounds().Expand( 128.0f ).IntersectsBounds( absBounds );
+}
+
+#if !defined( ID_RETAIL )
+static void ObsTest_Reset();
+#endif
+
+/*
+================
+idGameLocal::InitPropGrid
+================
+*/
+void idGameLocal::InitPropGrid( int expectedProps )
+{
+	const int targetBuckets = idMath::CeilPowerOfTwo( Max( AI_PROP_GRID_MIN_BUCKETS, expectedProps / 2 ) );
+	aiPropGridCells.SetNum( targetBuckets );
+	for( int i = 0; i < targetBuckets; i++ )
+	{
+		aiPropGridCells[i] = -1;
+	}
+	aiPropGridMask = targetBuckets - 1;
+	aiPropObstacles.SetNum( 0 );
+	aiPropCellNodes.SetNum( 0 );
+	aiPropFreeSlots.SetNum( 0 );
+	aiPropFreeNodes.SetNum( 0 );
+	aiPropObstacles.SetGranularity( 256 );
+	aiPropCellNodes.SetGranularity( 512 );
+	aiPropFreeSlots.SetGranularity( 128 );
+	aiPropFreeNodes.SetGranularity( 256 );
+	if( expectedProps > 0 )
+	{
+		aiPropObstacles.AssureSize( expectedProps );
+		aiPropObstacles.SetNum( 0 );
+		aiPropCellNodes.AssureSize( expectedProps * 2 );
+		aiPropCellNodes.SetNum( 0 );
+	}
+	numActivePropObstacles = 0;
+	aiPropGridMaxRadius = 0.0f;
+}
+
+/*
+================
+idGameLocal::RehashPropGrid
+================
+*/
+void idGameLocal::RehashPropGrid( int newBucketCount )
+{
+	const int targetBuckets = idMath::CeilPowerOfTwo( Max( AI_PROP_GRID_MIN_BUCKETS, newBucketCount ) );
+	aiPropGridCells.SetNum( targetBuckets );
+	for( int i = 0; i < targetBuckets; i++ )
+	{
+		aiPropGridCells[i] = -1;
+	}
+	aiPropGridMask = targetBuckets - 1;
+
+	for( int p = 0; p < aiPropObstacles.Num(); p++ )
+	{
+		if( !aiPropObstacles[p].active )
+		{
+			continue;
+		}
+		int nodeIdx = aiPropObstacles[p].firstNode;
+		while( nodeIdx >= 0 )
+		{
+			aiPropCellNode_t& node = aiPropCellNodes[nodeIdx];
+			const int bucket = ObsPropCellBucket( node.cellX, node.cellY, aiPropGridMask );
+			const int oldHead = aiPropGridCells[bucket];
+			node.prevInBucket = -1;
+			node.nextInBucket = oldHead;
+			if( oldHead >= 0 )
+			{
+				aiPropCellNodes[oldHead].prevInBucket = nodeIdx;
+			}
+			aiPropGridCells[bucket] = nodeIdx;
+			nodeIdx = node.nextForProp;
+		}
+	}
+}
+
+/*
+================
+idGameLocal::RegisterStaticPropRow
+================
+*/
+int idGameLocal::RegisterStaticPropRow( int entityNumber, const idBounds& localBounds, const idVec3& origin, const idMat3& axis, uint8 propFlags )
+{
+	obs2DOBB_t obb;
+	if( !ObsExtract2DOBB( localBounds, origin, axis, obb ) )
+	{
+		return -1;
+	}
+	if( Max( obb.halfExtents.x, obb.halfExtents.y ) < 0.5f )
+	{
+		return -1;
+	}
+
+	const float aabbHalfX = idMath::Fabs( obb.axisX.x ) * obb.halfExtents.x + idMath::Fabs( obb.axisY.x ) * obb.halfExtents.y;
+	const float aabbHalfY = idMath::Fabs( obb.axisX.y ) * obb.halfExtents.x + idMath::Fabs( obb.axisY.y ) * obb.halfExtents.y;
+	// Carbon MINOR-3: reject non-finite or astronomical coordinates before integer cell conversion
+	if( !ObsIsFiniteFloat( obb.center.x ) || !ObsIsFiniteFloat( obb.center.y )
+		|| !ObsIsFiniteFloat( aabbHalfX ) || !ObsIsFiniteFloat( aabbHalfY )
+		|| idMath::Fabs( obb.center.x ) + aabbHalfX > AI_PROP_MAX_ABS_COORD
+		|| idMath::Fabs( obb.center.y ) + aabbHalfY > AI_PROP_MAX_ABS_COORD )
+	{
+		return -1;
+	}
+
+	const int cellX0 = ObsPropCellCoord( obb.center.x - aabbHalfX );
+	const int cellY0 = ObsPropCellCoord( obb.center.y - aabbHalfY );
+	const int cellX1 = ObsPropCellCoord( obb.center.x + aabbHalfX );
+	const int cellY1 = ObsPropCellCoord( obb.center.y + aabbHalfY );
+
+	const int64 spanX = ( int64 )cellX1 - ( int64 )cellX0 + 1;
+	const int64 spanY = ( int64 )cellY1 - ( int64 )cellY0 + 1;
+	if( spanX <= 0 || spanY <= 0 || spanX > AI_PROP_MAX_CELLS_PER_PROP || spanY > AI_PROP_MAX_CELLS_PER_PROP || spanX * spanY > AI_PROP_MAX_CELLS_PER_PROP )
+	{
+		return -1;
+	}
+
+	if( aiPropGridCells.Num() == 0 )
+	{
+		InitPropGrid( 0 );
+	}
+	else
+	{
+		const int activeNodes = aiPropCellNodes.Num() - aiPropFreeNodes.Num();
+		if( numActivePropObstacles >= aiPropGridCells.Num() * 2 || activeNodes >= aiPropGridCells.Num() * 4 )
+		{
+			RehashPropGrid( aiPropGridCells.Num() * 2 );
+		}
+	}
+
+	int slot = -1;
+	if( aiPropFreeSlots.Num() > 0 )
+	{
+		slot = aiPropFreeSlots[aiPropFreeSlots.Num() - 1];
+		aiPropFreeSlots.SetNum( aiPropFreeSlots.Num() - 1 );
+	}
+	else
+	{
+		slot = aiPropObstacles.Num();
+		aiPropObstacle_t emptyProp;
+		memset( &emptyProp, 0, sizeof( emptyProp ) );
+		aiPropObstacles.Append( emptyProp );
+	}
+
+	{
+		aiPropObstacle_t& pr = aiPropObstacles[slot];
+		pr.center = obb.center;
+		pr.axisX = obb.axisX;
+		pr.axisY = obb.axisY;
+		pr.halfExtents = obb.halfExtents;
+		pr.zMin = obb.zMin;
+		pr.zMax = obb.zMax;
+		pr.radius = obb.radius;
+		pr.entityNumber = entityNumber;
+		pr.cellX0 = cellX0;
+		pr.cellY0 = cellY0;
+		pr.cellX1 = cellX1;
+		pr.cellY1 = cellY1;
+		pr.firstNode = -1;
+		pr.active = 1;
+		pr.flags = propFlags;
+		pr.pad = 0;
+	}
+
+	int firstNode = -1;
+	for( int cy = cellY0; cy <= cellY1; cy++ )
+	{
+		for( int cx = cellX0; cx <= cellX1; cx++ )
+		{
+			int nodeIdx = -1;
+			if( aiPropFreeNodes.Num() > 0 )
+			{
+				nodeIdx = aiPropFreeNodes[aiPropFreeNodes.Num() - 1];
+				aiPropFreeNodes.SetNum( aiPropFreeNodes.Num() - 1 );
+			}
+			else
+			{
+				nodeIdx = aiPropCellNodes.Num();
+				aiPropCellNode_t emptyNode;
+				emptyNode.propIndex = -1;
+				emptyNode.cellX = 0;
+				emptyNode.cellY = 0;
+				emptyNode.nextInBucket = -1;
+				emptyNode.prevInBucket = -1;
+				emptyNode.nextForProp = -1;
+				aiPropCellNodes.Append( emptyNode );
+			}
+
+			const int bucket = ObsPropCellBucket( cx, cy, aiPropGridMask );
+			const int oldHead = aiPropGridCells[bucket];
+
+			aiPropCellNode_t& node = aiPropCellNodes[nodeIdx];
+			node.propIndex = slot;
+			node.cellX = cx;
+			node.cellY = cy;
+			node.prevInBucket = -1;
+			node.nextInBucket = oldHead;
+			node.nextForProp = firstNode;
+
+			if( oldHead >= 0 )
+			{
+				aiPropCellNodes[oldHead].prevInBucket = nodeIdx;
+			}
+			aiPropGridCells[bucket] = nodeIdx;
+			firstNode = nodeIdx;
+		}
+	}
+
+	aiPropObstacles[slot].firstNode = firstNode;
+	aiPropGridMaxRadius = Max( aiPropGridMaxRadius, obb.radius );
+	numActivePropObstacles++;
+	return slot;
+}
+
+/*
+================
+idGameLocal::UnregisterPropObstacle
+================
+*/
+void idGameLocal::UnregisterPropObstacle( int slot )
+{
+	if( slot < 0 || slot >= aiPropObstacles.Num() || !aiPropObstacles[slot].active )
+	{
+		return;
+	}
+
+	int nodeIdx = aiPropObstacles[slot].firstNode;
+	while( nodeIdx >= 0 )
+	{
+		aiPropCellNode_t& node = aiPropCellNodes[nodeIdx];
+		const int nextForProp = node.nextForProp;
+		const int prevInBucket = node.prevInBucket;
+		const int nextInBucket = node.nextInBucket;
+
+		if( prevInBucket >= 0 )
+		{
+			aiPropCellNodes[prevInBucket].nextInBucket = nextInBucket;
+		}
+		else if( aiPropGridCells.Num() > 0 )
+		{
+			const int bucket = ObsPropCellBucket( node.cellX, node.cellY, aiPropGridMask );
+			if( aiPropGridCells[bucket] == nodeIdx )
+			{
+				aiPropGridCells[bucket] = nextInBucket;
+			}
+		}
+
+		if( nextInBucket >= 0 )
+		{
+			aiPropCellNodes[nextInBucket].prevInBucket = prevInBucket;
+		}
+
+		node.propIndex = -1;
+		node.prevInBucket = -1;
+		node.nextInBucket = -1;
+		node.nextForProp = -1;
+		aiPropFreeNodes.Append( nodeIdx );
+		nodeIdx = nextForProp;
+	}
+
+	const float removedRadius = aiPropObstacles[slot].radius;
+	aiPropObstacles[slot].active = 0;
+	aiPropObstacles[slot].firstNode = -1;
+	aiPropObstacles[slot].entityNumber = -1;
+	aiPropFreeSlots.Append( slot );
+
+	numActivePropObstacles--;
+	if( numActivePropObstacles <= 0 )
+	{
+		numActivePropObstacles = 0;
+		aiPropGridMaxRadius = 0.0f;
+	}
+	else if( removedRadius >= aiPropGridMaxRadius - 0.01f )
+	{
+		// Fable m2: shrink max radius when the largest prop is removed
+		float newMax = 0.0f;
+		for( int i = 0; i < aiPropObstacles.Num(); i++ )
+		{
+			if( aiPropObstacles[i].active && aiPropObstacles[i].radius > newMax )
+			{
+				newMax = aiPropObstacles[i].radius;
+			}
+		}
+		aiPropGridMaxRadius = newMax;
+	}
+}
+
+/*
+================
+idGameLocal::GatherPropObstacles
+================
+*/
+int idGameLocal::GatherPropObstacles( const idVec2& minXY, const idVec2& maxXY, int* indices, int maxIndices ) const
+{
+	if( indices == NULL || maxIndices <= 0 || aiPropGridCells.Num() == 0 || numActivePropObstacles == 0 )
+	{
+		return 0;
+	}
+
+	const int qX0 = ObsPropCellCoord( Min( minXY.x, maxXY.x ) );
+	const int qY0 = ObsPropCellCoord( Min( minXY.y, maxXY.y ) );
+	const int qX1 = ObsPropCellCoord( Max( minXY.x, maxXY.x ) );
+	const int qY1 = ObsPropCellCoord( Max( minXY.y, maxXY.y ) );
+
+	int count = 0;
+	for( int cy = qY0; cy <= qY1; cy++ )
+	{
+		for( int cx = qX0; cx <= qX1; cx++ )
+		{
+			const int bucket = ObsPropCellBucket( cx, cy, aiPropGridMask );
+			for( int nodeIdx = aiPropGridCells[bucket]; nodeIdx >= 0; nodeIdx = aiPropCellNodes[nodeIdx].nextInBucket )
+			{
+				const aiPropCellNode_t& node = aiPropCellNodes[nodeIdx];
+				if( node.cellX != cx || node.cellY != cy )
+				{
+					continue;
+				}
+				const int propIdx = node.propIndex;
+				if( propIdx < 0 || propIdx >= aiPropObstacles.Num() )
+				{
+					continue;
+				}
+				const aiPropObstacle_t& pr = aiPropObstacles[propIdx];
+				if( !pr.active )
+				{
+					continue;
+				}
+				// O(1) deduplication: emit only at the unique minimum corner of (prop cells intersect query cells)
+				if( cx != Max( pr.cellX0, qX0 ) || cy != Max( pr.cellY0, qY0 ) )
+				{
+					continue;
+				}
+				indices[count++] = propIdx;
+				if( count >= maxIndices )
+				{
+					return count;
+				}
+			}
+		}
+	}
+	return count;
+}
+
+/*
+================
+idGameLocal::RegisterEntityInPropGrid
+================
+*/
+int idGameLocal::RegisterEntityInPropGrid( const idEntity* ent, uint8 propFlags )
+{
+	if( ent == NULL )
+	{
+		return -1;
+	}
+	const idPhysics* phys = ent->GetPhysics();
+	if( phys == NULL )
+	{
+		return -1;
+	}
+	if( ent->IsType( idBrittleFracture::Type ) )
+	{
+		const idBounds absBounds = phys->GetAbsBounds( -1 );
+		if( absBounds.IsCleared() )
+		{
+			return -1;
+		}
+		return RegisterStaticPropRow( ent->entityNumber, absBounds, vec3_origin, mat3_identity, propFlags );
+	}
+	const idClipModel* cm = phys->GetClipModel( 0 );
+	if( cm == NULL )
+	{
+		return -1;
+	}
+	return RegisterStaticPropRow( ent->entityNumber, cm->GetBounds(), cm->GetOrigin(), cm->GetAxis(), propFlags );
+}
+
+/*
+================
+idGameLocal::IsArchPassThrough
+
+  Sweeps an AI-sized corridor box along both horizontal OBB axes to detect
+  hollow doorways, arches, and gantries whose bounding box spans an open lane.
+================
+*/
+bool idGameLocal::IsArchPassThrough( const idEntity* ent )
+{
+	if( ent == NULL )
+	{
+		return false;
+	}
+	if( ent->spawnArgs.GetBool( "aas_obstacle", "0" ) )
+	{
+		return false;
+	}
+	const idPhysics* phys = ent->GetPhysics();
+	if( phys == NULL )
+	{
+		return false;
+	}
+	const idClipModel* cm = phys->GetClipModel( 0 );
+	if( cm == NULL || !cm->IsEnabled() || ( cm->GetContents() & CONTENTS_SOLID ) == 0 )
+	{
+		return false;
+	}
+
+	obs2DOBB_t obb;
+	if( !ObsExtract2DOBB( cm->GetBounds(), cm->GetOrigin(), cm->GetAxis(), obb ) )
+	{
+		return false;
+	}
+
+	// Fable M2: size corridor box from smallest loaded AAS settings (fallback: stock aas48 48x48x82, step 18)
+	float agentHalfW = 24.0f;
+	float stepH = 18.0f;
+	float agentH = 82.0f;
+	bool foundAAS = false;
+	for( int a = 0; a < aasList.Num(); a++ )
+	{
+		if( aasList[a] != NULL && aasList[a]->GetSettings() != NULL )
+		{
+			const idAASSettings* settings = aasList[a]->GetSettings();
+			const idBounds& bb = settings->boundingBoxes[0];
+			const float hw = Max( Max( -bb[0].x, bb[1].x ), Max( -bb[0].y, bb[1].y ) );
+			const float h = bb[1].z - bb[0].z;
+			if( hw > 0.0f && h > 0.0f && ( !foundAAS || hw < agentHalfW ) )
+			{
+				agentHalfW = hw;
+				stepH = Max( 1.0f, settings->maxStepHeight );
+				agentH = h;
+				foundAAS = true;
+			}
+		}
+	}
+	const float corridorH = Max( 32.0f, agentH - stepH );
+
+	// Quick reject: anything shorter than stepH+corridorH or narrower than 2*agentHalfW cannot be a walk-through arch
+	if( ( obb.zMax - obb.zMin ) < ( stepH + corridorH ) || Max( obb.halfExtents.x, obb.halfExtents.y ) < agentHalfW )
+	{
+		return false;
+	}
+
+	// Only loaded collision meshes (not trace models or render models) have an immutable collisionModelHandle > 0.
+	// Checking IsTraceModel()/IsRenderModel() before Handle() avoids SetupTrmModel() and Handle()'s render-model assert.
+	const bool isTraceOrRender = ( cm->IsTraceModel() || cm->IsRenderModel() );
+	const cmHandle_t meshHandle = ( !isTraceOrRender ) ? cm->Handle() : -1;
+	const bool hasMeshHandle = ( meshHandle > 0 );
+	if( !hasMeshHandle && cm->IsLinked() )
+	{
+		return false;
+	}
+
+	const idBounds traceBox( idVec3( -agentHalfW, -agentHalfW, 0.0f ), idVec3( agentHalfW, agentHalfW, corridorH ) );
+	const idTraceModel corridorTrm( traceBox );
+
+	// Find floor Z against immutable world model 0 (clamped near obb.zMin)
+	float floorZ = obb.zMin;
+	{
+		trace_t floorTr;
+		const idVec3 probeStart( obb.center.x, obb.center.y, obb.zMin + stepH + 4.0f );
+		const idVec3 probeEnd( obb.center.x, obb.center.y, obb.zMin - 32.0f );
+		collisionModelManager->Translation( &floorTr, probeStart, probeEnd, NULL, mat3_identity, CONTENTS_SOLID, 0, vec3_origin, mat3_identity );
+		if( floorTr.fraction < 1.0f && floorTr.fraction > 0.0f )
+		{
+			floorZ = idMath::ClampFloat( obb.zMin - 4.0f, obb.zMin + 24.0f, floorTr.endpos.z );
+		}
+	}
+	const idVec3 basePos( obb.center.x, obb.center.y, floorZ + stepH );
+
+	const idVec3 axes[2] =
+	{
+		idVec3( obb.axisX.x, obb.axisX.y, 0.0f ),
+		idVec3( obb.axisY.x, obb.axisY.y, 0.0f )
+	};
+	const float halfs[2] = { obb.halfExtents.x, obb.halfExtents.y };
+
+	for( int a = 0; a < 2; a++ )
+	{
+		const int perp = 1 - a;
+		const float span = halfs[a] + agentHalfW + 1.0f;
+		float laneOffsets[3] = { 0.0f, 0.0f, 0.0f };
+		int numLanes = 1;
+		if( halfs[perp] >= agentHalfW * 1.5f )
+		{
+			const float lat = halfs[perp] * 0.5f;
+			laneOffsets[1] = -lat;
+			laneOffsets[2] = lat;
+			numLanes = 3;
+		}
+
+		for( int lane = 0; lane < numLanes; lane++ )
+		{
+			const idVec3 laneCenter = basePos + axes[perp] * laneOffsets[lane];
+			const idVec3 start = laneCenter - axes[a] * span;
+			const idVec3 end = laneCenter + axes[a] * span;
+
+			if( hasMeshHandle )
+			{
+				// Carbon MAJOR-1 / Fable M1: sweep ONLY immutable geometry (prop's own CM + world model 0),
+				// completely immune to 2-leaf doors, movers, crates, and actors.
+				trace_t trSelf;
+				collisionModelManager->Translation( &trSelf, start, end, &corridorTrm, mat3_identity, CONTENTS_SOLID, meshHandle, cm->GetOrigin(), cm->GetAxis() );
+				if( trSelf.fraction < 1.0f )
+				{
+					continue;
+				}
+				trace_t trWorld;
+				collisionModelManager->Translation( &trWorld, start, end, &corridorTrm, mat3_identity, CONTENTS_SOLID, 0, vec3_origin, mat3_identity );
+				if( trWorld.fraction >= 1.0f )
+				{
+					return true;
+				}
+			}
+			else
+			{
+				// Unlinked probe fallback: bounded loop disabling transient idDoor / idMoveable clip models
+				idClipModel* tempDisabled[16];
+				int numDisabled = 0;
+				trace_t tr;
+				for( int attempt = 0; attempt < 16; attempt++ )
+				{
+					clip.TraceBounds( tr, start, end, traceBox, CONTENTS_SOLID, NULL );
+					if( tr.fraction >= 1.0f )
+					{
+						break;
+					}
+					if( tr.c.entityNum < 0 || tr.c.entityNum >= MAX_GENTITIES || tr.c.entityNum == ent->entityNumber )
+					{
+						break;
+					}
+					idEntity* hitEnt = entities[tr.c.entityNum];
+					if( hitEnt == NULL || ( !hitEnt->IsType( idDoor::Type ) && !hitEnt->IsType( idMoveable::Type ) ) )
+					{
+						break;
+					}
+					idPhysics* hitPhys = hitEnt->GetPhysics();
+					bool disabledAny = false;
+					if( hitPhys != NULL )
+					{
+						const int numCm = hitPhys->GetNumClipModels();
+						for( int ci = 0; ci < numCm && numDisabled < 16; ci++ )
+						{
+							idClipModel* hcm = hitPhys->GetClipModel( ci );
+							if( hcm != NULL && hcm->IsEnabled() )
+							{
+								hcm->Disable();
+								tempDisabled[numDisabled++] = hcm;
+								disabledAny = true;
+							}
+						}
+					}
+					if( !disabledAny )
+					{
+						break;
+					}
+				}
+				for( int di = 0; di < numDisabled; di++ )
+				{
+					tempDisabled[di]->Enable();
+				}
+				if( tr.fraction >= 1.0f )
+				{
+					return true;
+				}
+			}
+		}
+	}
+	return false;
+}
+
+/*
+================
+idGameLocal::IsTier1LightProp
+================
+*/
+bool idGameLocal::IsTier1LightProp( const idEntity* ent ) const
+{
+	if( ent == NULL || !ent->IsType( idMoveable::Type ) )
+	{
+		return false;
+	}
+	const char* tierStr = ent->spawnArgs.GetString( "ai_obstacle_tier", "auto" );
+	if( idStr::Icmp( tierStr, "ignore" ) == 0 )
+	{
+		return true;
+	}
+	if( ent->spawnArgs.GetBool( "aas_obstacle", "0" ) || idStr::Icmp( tierStr, "crowd" ) == 0 || idStr::Icmp( tierStr, "aas" ) == 0 )
+	{
+		return false;
+	}
+
+	const idPhysics* phys = ent->GetPhysics();
+	if( phys == NULL )
+	{
+		return true;
+	}
+	const idClipModel* cm = phys->GetClipModel( 0 );
+	if( cm == NULL || !cm->IsEnabled() || ( cm->GetContents() & CONTENTS_SOLID ) == 0 )
+	{
+		return true;
+	}
+
+	// Carbon MINOR-1 / Fable m6: use yaw-invariant oriented OBB extents rather than world AABB
+	obs2DOBB_t obb;
+	if( !ObsExtract2DOBB( cm->GetBounds(), cm->GetOrigin(), cm->GetAxis(), obb ) )
+	{
+		return true;
+	}
+
+	const float dx = obb.halfExtents.x * 2.0f;
+	const float dy = obb.halfExtents.y * 2.0f;
+	const float height = obb.zMax - obb.zMin;
+	if( height <= 18.0f )
+	{
+		return true;
+	}
+	const float maxDim = Max3( dx, dy, height );
+	if( phys->IsPushable() && phys->GetMass() <= ai_lightPropMass.GetFloat() && maxDim <= 40.0f )
+	{
+		return true;
+	}
+	return false;
+}
+
+/*
+================
+ObsEvaluateStaticPropAvoidable
+
+  Tic-boundary / rebuild evaluation of static prop avoidability with arch-guard caching.
+  Never called from the AI think path (Fable m5).
+================
+*/
+static bool ObsEvaluateStaticPropAvoidable( idGameLocal& game, const idEntity* ent )
+{
+	if( ent == NULL || !ent->IsType( idStaticEntity::Type ) || ent->GetBindMaster() != NULL || ObsIsOutsideWorld( ent ) )
+	{
+		return false;
+	}
+	const idPhysics* phys = ent->GetPhysics();
+	if( phys == NULL )
+	{
+		return false;
+	}
+	const idClipModel* cm = phys->GetClipModel( 0 );
+	// Note: do NOT reject ent->IsHidden() on idStaticEntity — dmap-inlined solid statics call idEntity::Hide()
+	// while keeping CONTENTS_SOLID, whereas "hide" "1" and idStaticEntity::Hide() clear contents to 0.
+	if( cm == NULL || !cm->IsEnabled() || ( cm->GetContents() & CONTENTS_SOLID ) == 0 )
+	{
+		return false;
+	}
+
+	const char* tierStr = ent->spawnArgs.GetString( "ai_obstacle_tier", "auto" );
+	if( idStr::Icmp( tierStr, "ignore" ) == 0 )
+	{
+		return false;
+	}
+	const bool explicitSolid = ent->spawnArgs.GetBool( "aas_obstacle", "0" )
+		|| idStr::Icmp( tierStr, "aas" ) == 0
+		|| idStr::Icmp( tierStr, "crowd" ) == 0;
+	if( explicitSolid )
+	{
+		return true;
+	}
+
+	obs2DOBB_t obb;
+	if( !ObsExtract2DOBB( cm->GetBounds(), cm->GetOrigin(), cm->GetAxis(), obb ) )
+	{
+		return false;
+	}
+	const float height = obb.zMax - obb.zMin;
+	const float spanX = obb.halfExtents.x * 2.0f;
+	const float spanY = obb.halfExtents.y * 2.0f;
+	if( height <= 18.0f || Max( spanX, spanY ) < 1.0f )
+	{
+		return false;
+	}
+	// Fable M8 / m10: do not auto-stamp giant architectural shells (>512u span or >4096 cells);
+	// mappers can opt in explicitly via aas_obstacle 1 or ai_obstacle_tier crowd/aas.
+	if( spanX > AI_PROP_AUTO_MAX_SPAN || spanY > AI_PROP_AUTO_MAX_SPAN )
+	{
+		return false;
+	}
+
+	const int entNum = ent->entityNumber;
+	const uint16 curGen = ObsSpawnGenForEntity( entNum );
+	bool isArch = false;
+	if( entNum >= 0 && entNum < MAX_GENTITIES && curGen != 0 )
+	{
+		aiDynObstacleTrack_t& tr = game.obsTrack[entNum];
+		const bool sameGen = ( tr.spawnGen == curGen );
+		if( sameGen && ( tr.reserved & OBS_TRACK_ARCH_CHECKED ) != 0 )
+		{
+			isArch = ( ( tr.reserved & OBS_TRACK_ARCH_PASS ) != 0 );
+		}
+		else
+		{
+			isArch = game.IsArchPassThrough( ent );
+			if( tr.state == OBS_STATE_NONE || sameGen )
+			{
+				if( tr.state == OBS_STATE_NONE )
+				{
+					tr.spawnGen = curGen;
+				}
+				tr.reserved = ( tr.reserved & ~( OBS_TRACK_ARCH_CHECKED | OBS_TRACK_ARCH_PASS ) )
+					| OBS_TRACK_ARCH_CHECKED
+					| ( isArch ? OBS_TRACK_ARCH_PASS : 0u );
+			}
+		}
+	}
+	else
+	{
+		isArch = game.IsArchPassThrough( ent );
+	}
+	return !isArch;
+}
+
+/*
+================
+idGameLocal::IsStaticPropAvoidable
+
+  Fable m5 (Invariant 6): pure read-only O(1) lookup safe for AI think / GetObstacles.
+  Reads the tic-boundary / rebuild classification cached on obsTrack[] with zero traces or mutations.
+================
+*/
+bool idGameLocal::IsStaticPropAvoidable( const idEntity* ent ) const
+{
+	if( ent == NULL || !ent->IsType( idStaticEntity::Type ) || ent->GetBindMaster() != NULL )
+	{
+		return false;
+	}
+	const int entNum = ent->entityNumber;
+	if( entNum < 0 || entNum >= MAX_GENTITIES )
+	{
+		return false;
+	}
+	const uint16 curGen = ObsSpawnGenForEntity( entNum );
+	if( curGen == 0 )
+	{
+		return false;
+	}
+	if( obsOverlayStaticActive )
+	{
+		const aiDynObstacleTrack_t& tr = obsTrack[entNum];
+		if( tr.spawnGen == curGen )
+		{
+			if( tr.state == OBS_STATE_REGISTERED_2A || tr.state == OBS_STATE_REGISTERED_2B )
+			{
+				return true;
+			}
+			if( ( tr.reserved & OBS_TRACK_ARCH_CHECKED ) != 0 )
+			{
+				return false;
+			}
+		}
+		// Static props are registered on RebuildObstacleOverlay / DrainDynamicObstacleQueue; anything
+		// unclassified (hidden, arch, >512u, ignored, or not yet drained) is not avoided in GetObstacles.
+		return false;
+	}
+	return false;
+}
+
+/*
+================
+idGameLocal::ClassifyObstacleTier
+================
+*/
+aiObstacleTier_t idGameLocal::ClassifyObstacleTier( const idEntity* ent )
+{
+	if( ent == NULL || ent->GetBindMaster() != NULL || ObsIsOutsideWorld( ent ) )
+	{
+		return OBS_TIER_IGNORE;
+	}
+
+	const bool allowTier2B = AAS_ObstacleFixActive();
+
+	if( ent->IsType( idStaticEntity::Type ) )
+	{
+		if( !ai_avoidStaticProps.GetBool() )
+		{
+			return OBS_TIER_IGNORE;
+		}
+		if( !ObsEvaluateStaticPropAvoidable( *this, ent ) )
+		{
+			return OBS_TIER_IGNORE;
+		}
+		const char* tierStr = ent->spawnArgs.GetString( "ai_obstacle_tier", "auto" );
+		if( ent->spawnArgs.GetBool( "aas_obstacle", "0" ) || idStr::Icmp( tierStr, "aas" ) == 0 )
+		{
+			return allowTier2B ? OBS_TIER_2B : OBS_TIER_2A;
+		}
+		return OBS_TIER_2A;
+	}
+
+	if( ent->IsType( idBrittleFracture::Type ) )
+	{
+		// Fable m12: classify brittle fracture by !IsBroken() and CONTENTS_SOLID (not IsHidden)
+		if( !ai_dynObstacles.GetBool() )
+		{
+			return OBS_TIER_IGNORE;
+		}
+		const idBrittleFracture* frac = static_cast<const idBrittleFracture*>( ent );
+		if( frac->IsBroken() )
+		{
+			return OBS_TIER_IGNORE;
+		}
+		const idPhysics* phys = ent->GetPhysics();
+		if( phys == NULL || ( phys->GetContents( -1 ) & CONTENTS_SOLID ) == 0 )
+		{
+			return OBS_TIER_IGNORE;
+		}
+		const idBounds absBounds = phys->GetAbsBounds( -1 );
+		if( absBounds.IsCleared() )
+		{
+			return OBS_TIER_IGNORE;
+		}
+		const char* tierStr = ent->spawnArgs.GetString( "ai_obstacle_tier", "auto" );
+		if( idStr::Icmp( tierStr, "ignore" ) == 0 )
+		{
+			return OBS_TIER_IGNORE;
+		}
+		if( ent->spawnArgs.GetBool( "aas_obstacle", "0" ) || idStr::Icmp( tierStr, "aas" ) == 0 )
+		{
+			return allowTier2B ? OBS_TIER_2B : OBS_TIER_2A;
+		}
+		if( idStr::Icmp( tierStr, "crowd" ) == 0 )
+		{
+			return OBS_TIER_2A;
+		}
+		return OBS_TIER_IGNORE;
+	}
+
+	if( ent->IsType( idMoveable::Type ) )
+	{
+		if( !ai_dynObstacles.GetBool() || ent->IsHidden() )
+		{
+			return OBS_TIER_IGNORE;
+		}
+		const idPhysics* phys = ent->GetPhysics();
+		if( phys == NULL )
+		{
+			return OBS_TIER_IGNORE;
+		}
+		const idClipModel* cm = phys->GetClipModel( 0 );
+		if( cm == NULL || !cm->IsEnabled() || ( cm->GetContents() & CONTENTS_SOLID ) == 0 )
+		{
+			return OBS_TIER_IGNORE;
+		}
+
+		obs2DOBB_t obb;
+		if( !ObsExtract2DOBB( cm->GetBounds(), cm->GetOrigin(), cm->GetAxis(), obb ) )
+		{
+			return OBS_TIER_IGNORE;
+		}
+
+		const char* tierStr = ent->spawnArgs.GetString( "ai_obstacle_tier", "auto" );
+		if( idStr::Icmp( tierStr, "ignore" ) == 0 )
+		{
+			return OBS_TIER_IGNORE;
+		}
+		if( ent->spawnArgs.GetBool( "aas_obstacle", "0" ) || idStr::Icmp( tierStr, "aas" ) == 0 )
+		{
+			return allowTier2B ? OBS_TIER_2B : OBS_TIER_2A;
+		}
+		if( idStr::Icmp( tierStr, "crowd" ) == 0 )
+		{
+			return OBS_TIER_2A;
+		}
+
+		if( IsTier1LightProp( ent ) )
+		{
+			return OBS_TIER_IGNORE;
+		}
+
+		// Carbon MINOR-1 / Fable m6: yaw-invariant horizontal OBB extent for 72u Tier-2B threshold
+		const float maxHoriz = Max( obb.halfExtents.x, obb.halfExtents.y ) * 2.0f;
+		if( !phys->IsPushable() || phys->GetMass() >= ai_heavyPropMass.GetFloat() || maxHoriz >= 72.0f )
+		{
+			return allowTier2B ? OBS_TIER_2B : OBS_TIER_2A;
+		}
+		return OBS_TIER_2A;
+	}
+
+	return OBS_TIER_IGNORE;
+}
+
+/*
+================
+idGameLocal::RequeueObstacleEntity
+================
+*/
+void idGameLocal::RequeueObstacleEntity( int entNum )
+{
+	if( entNum < 0 || entNum >= MAX_GENTITIES )
+	{
+		return;
+	}
+	aiDynObstacleTrack_t& tr = obsTrack[entNum];
+	if( ( tr.dirtyMask & OBS_DIRTY_QUEUED ) == 0 )
+	{
+		tr.dirtyMask |= OBS_DIRTY_QUEUED;
+		obsDirtyQueues[obsDirtyActive].Append( entNum );
+	}
+}
+
+/*
+================
+idGameLocal::TeardownObstacleTrack
+================
+*/
+void idGameLocal::TeardownObstacleTrack( int entNum, bool clearArchCache )
+{
+	if( entNum < 0 || entNum >= MAX_GENTITIES )
+	{
+		return;
+	}
+	aiDynObstacleTrack_t& tr = obsTrack[entNum];
+	if( tr.aasHandle >= 0 )
+	{
+		RemoveAASObstacle( tr.aasHandle );
+		tr.aasHandle = -1;
+	}
+	if( tr.gridSlot >= 0 )
+	{
+		UnregisterPropObstacle( tr.gridSlot );
+		tr.gridSlot = -1;
+	}
+	tr.registeredBounds.Clear();
+	tr.cumBounds.Clear();
+	tr.state = OBS_STATE_NONE;
+	if( clearArchCache )
+	{
+		tr.reserved &= ~( OBS_TRACK_ARCH_CHECKED | OBS_TRACK_ARCH_PASS );
+		tr.spawnGen = 0;
+	}
+}
+
+/*
+================
+idGameLocal::NotifyObstacleSleep
+================
+*/
+void idGameLocal::NotifyObstacleSleep( idEntity* ent )
+{
+	if( ent == NULL || gamestate != GAMESTATE_ACTIVE || rebuildingObstacles || common->IsClient() )
+	{
+		return;
+	}
+	const int entNum = ent->entityNumber;
+	if( entNum < 0 || entNum >= MAX_GENTITIES )
+	{
+		return;
+	}
+
+	aiDynObstacleTrack_t& tr = obsTrack[entNum];
+	const uint16 curGen = ObsSpawnGenForEntity( entNum );
+
+	if( ent->IsType( idStaticEntity::Type ) )
+	{
+		if( tr.state == OBS_STATE_NONE || tr.spawnGen == curGen )
+		{
+			tr.reserved &= ~( OBS_TRACK_ARCH_CHECKED | OBS_TRACK_ARCH_PASS );
+		}
+		if( !ai_avoidStaticProps.GetBool() && tr.state == OBS_STATE_NONE )
+		{
+			return;
+		}
+	}
+	else if( ent->IsType( idMoveable::Type ) || ent->IsType( idBrittleFracture::Type ) )
+	{
+		if( !ai_dynObstacles.GetBool() && tr.state == OBS_STATE_NONE )
+		{
+			return;
+		}
+	}
+	else
+	{
+		return;
+	}
+
+	// Never overwrite spawnGen while a previous generation's track is still active.
+	if( tr.state == OBS_STATE_NONE || tr.spawnGen == curGen )
+	{
+		tr.dirtyMask &= ~OBS_DIRTY_REMOVE;
+	}
+	RequeueObstacleEntity( entNum );
+}
+
+/*
+================
+idGameLocal::NotifyObstacleWake
+================
+*/
+void idGameLocal::NotifyObstacleWake( idEntity* ent )
+{
+	if( ent == NULL || gamestate != GAMESTATE_ACTIVE || rebuildingObstacles || common->IsClient() )
+	{
+		return;
+	}
+	const int entNum = ent->entityNumber;
+	if( entNum < 0 || entNum >= MAX_GENTITIES )
+	{
+		return;
+	}
+
+	aiDynObstacleTrack_t& tr = obsTrack[entNum];
+	if( tr.state == OBS_STATE_NONE && ( tr.dirtyMask & OBS_DIRTY_QUEUED ) == 0 )
+	{
+		return;
+	}
+	tr.dirtyMask |= OBS_DIRTY_WAKE;
+	RequeueObstacleEntity( entNum );
+}
+
+/*
+================
+idGameLocal::NotifyObstacleRemove
+================
+*/
+void idGameLocal::NotifyObstacleRemove( idEntity* ent )
+{
+	if( ent == NULL || gamestate != GAMESTATE_ACTIVE || rebuildingObstacles || common->IsClient() )
+	{
+		return;
+	}
+	const int entNum = ent->entityNumber;
+	if( entNum < 0 || entNum >= MAX_GENTITIES )
+	{
+		return;
+	}
+
+	aiDynObstacleTrack_t& tr = obsTrack[entNum];
+	const uint16 curGen = ObsSpawnGenForEntity( entNum );
+	if( tr.state == OBS_STATE_NONE || tr.spawnGen == curGen )
+	{
+		tr.reserved &= ~( OBS_TRACK_ARCH_CHECKED | OBS_TRACK_ARCH_PASS );
+	}
+	if( tr.state == OBS_STATE_NONE && ( tr.dirtyMask & OBS_DIRTY_QUEUED ) == 0 )
+	{
+		return;
+	}
+	tr.dirtyMask |= OBS_DIRTY_REMOVE;
+	RequeueObstacleEntity( entNum );
+}
+
+/*
+================
+idGameLocal::DrainDynamicObstacleQueue
+================
+*/
+void idGameLocal::DrainDynamicObstacleQueue()
+{
+	if( common->IsClient() )
+	{
+		return;
+	}
+
+	const bool wantDyn = ai_dynObstacles.GetBool();
+	const bool wantStatic = ai_avoidStaticProps.GetBool();
+	const float wantLightMass = ai_lightPropMass.GetFloat();
+	const float wantHeavyMass = ai_heavyPropMass.GetFloat();
+	if( wantDyn != obsOverlayDynActive || wantStatic != obsOverlayStaticActive
+		|| ( wantDyn && ( wantLightMass != obsOverlayLightMass || wantHeavyMass != obsOverlayHeavyMass ) ) )
+	{
+		RebuildObstacleOverlay( false );
+		return;
+	}
+
+	if( obsDirtyQueues[obsDirtyActive].Num() == 0 )
+	{
+		return;
+	}
+
+	const int cur = obsDirtyActive;
+	obsDirtyActive = 1 - cur;
+	idList<int, TAG_AI>& queue = obsDirtyQueues[cur];
+	queue.SortWithTemplate( idSort_QuickDefault<int>() );
+
+	const int settleMs = Max( 0, ai_dynObsSettleMs.GetInteger() );
+	int tier2BBudget = Max( 1, ai_dynObsBudgetPerTic.GetInteger() );
+	int tier2ABudget = AI_DYNOBS_TIER2A_BUDGET;
+
+	scopedAASBatch_t aasBatch;
+
+	for( int i = 0; i < queue.Num(); i++ )
+	{
+		const int entNum = queue[i];
+		if( entNum < 0 || entNum >= MAX_GENTITIES )
+		{
+			continue;
+		}
+
+		aiDynObstacleTrack_t& tr = obsTrack[entNum];
+		uint8 dirty = tr.dirtyMask;
+		tr.dirtyMask = 0;
+
+		idEntity* ent = entities[entNum];
+		const uint16 curGen = ObsSpawnGenForEntity( entNum );
+
+		// 1. Deleted entity or slot generation mismatch (recycled entity slot)
+		if( tr.state != OBS_STATE_NONE && ( ent == NULL || curGen == 0 || tr.spawnGen != curGen ) )
+		{
+			const bool needs2B = ( tr.aasHandle >= 0 );
+			if( needs2B && tier2BBudget <= 0 )
+			{
+				tr.dirtyMask |= ( dirty & ( OBS_DIRTY_REMOVE | OBS_DIRTY_WAKE ) ) | OBS_DIRTY_REMOVE;
+				RequeueObstacleEntity( entNum );
+				continue;
+			}
+			if( needs2B )
+			{
+				tier2BBudget--;
+			}
+			else if( tr.gridSlot >= 0 )
+			{
+				if( tier2ABudget > 0 )
+				{
+					tier2ABudget--;
+				}
+			}
+			TeardownObstacleTrack( entNum, true );
+			if( ent == NULL || curGen == 0 )
+			{
+				continue;
+			}
+			// Clear stale dirty flags belonging to the previous generation before evaluating the new occupant.
+			dirty = 0;
+		}
+
+		if( ent == NULL || curGen == 0 )
+		{
+			tr.reserved &= ~( OBS_TRACK_ARCH_CHECKED | OBS_TRACK_ARCH_PASS );
+			tr.spawnGen = 0;
+			continue;
+		}
+
+		// 2. Explicit removal or ineligible entity (hidden, non-solid, broken, bound, ignored, Tier 1)
+		const aiObstacleTier_t tier = ClassifyObstacleTier( ent );
+		if( ( dirty & OBS_DIRTY_REMOVE ) != 0 || tier == OBS_TIER_IGNORE )
+		{
+			if( tr.state != OBS_STATE_NONE )
+			{
+				const bool needs2B = ( tr.aasHandle >= 0 );
+				if( needs2B && tier2BBudget <= 0 )
+				{
+					tr.dirtyMask |= ( dirty & ( OBS_DIRTY_REMOVE | OBS_DIRTY_WAKE ) );
+					RequeueObstacleEntity( entNum );
+					continue;
+				}
+				if( !needs2B && tr.gridSlot >= 0 && tier2ABudget <= 0 )
+				{
+					tr.dirtyMask |= ( dirty & ( OBS_DIRTY_REMOVE | OBS_DIRTY_WAKE ) );
+					RequeueObstacleEntity( entNum );
+					continue;
+				}
+				if( needs2B )
+				{
+					tier2BBudget--;
+				}
+				else if( tr.gridSlot >= 0 )
+				{
+					tier2ABudget--;
+				}
+				TeardownObstacleTrack( entNum, ( dirty & OBS_DIRTY_REMOVE ) != 0 );
+			}
+			continue;
+		}
+
+		// 3. Static props and intact brittle fractures (register directly without rigid-body dwell)
+		if( ent->IsType( idStaticEntity::Type ) || ent->IsType( idBrittleFracture::Type ) )
+		{
+			const uint8 desiredState = ( tier == OBS_TIER_2B ) ? OBS_STATE_REGISTERED_2B : OBS_STATE_REGISTERED_2A;
+			const idBounds curBounds = ObsGetEntityAbsBounds( ent );
+			if( curBounds.IsCleared() )
+			{
+				if( tr.state != OBS_STATE_NONE )
+				{
+					TeardownObstacleTrack( entNum, false );
+				}
+				continue;
+			}
+
+			if( tr.state == desiredState && tr.registeredBounds == curBounds && ( dirty & OBS_DIRTY_WAKE ) == 0 )
+			{
+				continue;
+			}
+
+			const bool needs2B = ( desiredState == OBS_STATE_REGISTERED_2B || tr.aasHandle >= 0 );
+			if( needs2B )
+			{
+				if( tier2BBudget <= 0 )
+				{
+					tr.dirtyMask |= ( dirty & ( OBS_DIRTY_REMOVE | OBS_DIRTY_WAKE ) );
+					RequeueObstacleEntity( entNum );
+					continue;
+				}
+				tier2BBudget--;
+			}
+			else
+			{
+				if( tier2ABudget <= 0 )
+				{
+					tr.dirtyMask |= ( dirty & ( OBS_DIRTY_REMOVE | OBS_DIRTY_WAKE ) );
+					RequeueObstacleEntity( entNum );
+					continue;
+				}
+				tier2ABudget--;
+			}
+
+			TeardownObstacleTrack( entNum, false );
+			const uint8 propFlags = ( ent->IsType( idStaticEntity::Type ) ? AI_PROP_FLAG_STATIC : 0 )
+				| ( ( desiredState == OBS_STATE_REGISTERED_2B ) ? AI_PROP_FLAG_TIER2B : 0 );
+			const int slot = RegisterEntityInPropGrid( ent, propFlags );
+			uint8 committedState = desiredState;
+			if( desiredState == OBS_STATE_REGISTERED_2B )
+			{
+				tr.aasHandle = AddAASObstacle( curBounds );
+				if( aasList.Num() > 0 && tr.aasHandle < 0 )
+				{
+					committedState = OBS_STATE_REGISTERED_2A;
+				}
+			}
+			if( slot >= 0 || tr.aasHandle >= 0 )
+			{
+				tr.gridSlot = slot;
+				tr.registeredBounds = curBounds;
+				tr.cumBounds = curBounds;
+				tr.spawnGen = curGen;
+				tr.state = committedState;
+			}
+			continue;
+		}
+
+		// 4. idMoveable: settle dwell + OpenMW OM05.3 deadband hysteresis
+		const idPhysics* phys = ent->GetPhysics();
+		if( phys == NULL )
+		{
+			if( tr.state != OBS_STATE_NONE )
+			{
+				TeardownObstacleTrack( entNum, false );
+			}
+			continue;
+		}
+
+		const idBounds curBounds = ObsGetEntityAbsBounds( ent );
+		if( curBounds.IsCleared() )
+		{
+			if( tr.state != OBS_STATE_NONE )
+			{
+				TeardownObstacleTrack( entNum, false );
+			}
+			continue;
+		}
+
+		const int entTime = ObsEntityTime( ent );
+		const bool isAtRest = phys->IsAtRest();
+		const int restStart = phys->GetRestStartTime();
+		const bool dwellElapsed = ( restStart >= 0 && ( entTime - restStart >= settleMs ) );
+		const uint8 desiredState = ( tier == OBS_TIER_2B ) ? OBS_STATE_REGISTERED_2B : OBS_STATE_REGISTERED_2A;
+
+		if( !isAtRest )
+		{
+			if( tr.state == OBS_STATE_PENDING_SETTLE )
+			{
+				tr.state = OBS_STATE_NONE;
+				tr.cumBounds.Clear();
+				continue;
+			}
+			if( tr.state == OBS_STATE_REGISTERED_2A || tr.state == OBS_STATE_REGISTERED_2B )
+			{
+				tr.cumBounds.AddBounds( curBounds );
+				const float wakeDeadband = ( tr.state == OBS_STATE_REGISTERED_2B ) ? AI_DYNOBS_WAKE_DEADBAND_2B : AI_DYNOBS_WAKE_DEADBAND_2A;
+				const float drift = ObsMaxBoundsDelta( tr.registeredBounds, curBounds );
+				const float cumDrift = ObsMaxBoundsDelta( tr.registeredBounds, tr.cumBounds );
+				if( Max( drift, cumDrift ) >= wakeDeadband )
+				{
+					const bool needs2B = ( tr.aasHandle >= 0 );
+					if( needs2B && tier2BBudget <= 0 )
+					{
+						tr.dirtyMask |= OBS_DIRTY_WAKE;
+						RequeueObstacleEntity( entNum );
+						continue;
+					}
+					if( !needs2B && tier2ABudget <= 0 )
+					{
+						tr.dirtyMask |= OBS_DIRTY_WAKE;
+						RequeueObstacleEntity( entNum );
+						continue;
+					}
+					if( needs2B )
+					{
+						tier2BBudget--;
+					}
+					else
+					{
+						tier2ABudget--;
+					}
+					TeardownObstacleTrack( entNum, false );
+				}
+				else
+				{
+					// Stay queued while awake inside the wake deadband so subsequent motion past 8u/18u is caught.
+					RequeueObstacleEntity( entNum );
+				}
+			}
+			continue;
+		}
+
+		// Moveable is at rest.
+		if( tr.state == OBS_STATE_REGISTERED_2A || tr.state == OBS_STATE_REGISTERED_2B )
+		{
+			const float drift = ObsMaxBoundsDelta( tr.registeredBounds, curBounds );
+			if( tr.state == desiredState && drift < AI_DYNOBS_JITTER_DEADBAND )
+			{
+				if( curBounds == tr.registeredBounds && ( dirty & OBS_DIRTY_WAKE ) == 0 )
+				{
+					tr.cumBounds = tr.registeredBounds;
+					continue;
+				}
+				// Fable M5: after a sub-4u nudge settles past dwell, refresh the cheap Tier-2A OBB and
+				// commit exact curBounds so steady-state save/load parity (Gate B3) holds with zero AAS churn.
+				if( !dwellElapsed )
+				{
+					tr.dirtyMask |= ( dirty & OBS_DIRTY_WAKE );
+					RequeueObstacleEntity( entNum );
+					continue;
+				}
+				if( tier2ABudget <= 0 )
+				{
+					tr.dirtyMask |= ( dirty & OBS_DIRTY_WAKE );
+					RequeueObstacleEntity( entNum );
+					continue;
+				}
+				tier2ABudget--;
+				if( tr.gridSlot >= 0 )
+				{
+					UnregisterPropObstacle( tr.gridSlot );
+					tr.gridSlot = -1;
+				}
+				const uint8 propFlags = ( tr.state == OBS_STATE_REGISTERED_2B ) ? AI_PROP_FLAG_TIER2B : 0;
+				tr.gridSlot = RegisterEntityInPropGrid( ent, propFlags );
+				tr.registeredBounds = curBounds;
+				tr.cumBounds = curBounds;
+				continue;
+			}
+
+			// Pose shifted >= 4u (e.g., SetOrigin+PutToRest) or tier changed: tear down old pose immediately.
+			const bool needs2B = ( tr.aasHandle >= 0 );
+			if( needs2B && tier2BBudget <= 0 )
+			{
+				tr.dirtyMask |= ( dirty & OBS_DIRTY_WAKE );
+				RequeueObstacleEntity( entNum );
+				continue;
+			}
+			if( !needs2B && tier2ABudget <= 0 )
+			{
+				tr.dirtyMask |= ( dirty & OBS_DIRTY_WAKE );
+				RequeueObstacleEntity( entNum );
+				continue;
+			}
+			if( needs2B )
+			{
+				tier2BBudget--;
+			}
+			else
+			{
+				tier2ABudget--;
+			}
+			TeardownObstacleTrack( entNum, false );
+			// Fall through to enter PENDING_SETTLE / register at the new pose.
+		}
+
+		if( !dwellElapsed )
+		{
+			tr.state = OBS_STATE_PENDING_SETTLE;
+			tr.spawnGen = curGen;
+			tr.cumBounds = curBounds;
+			RequeueObstacleEntity( entNum );
+			continue;
+		}
+
+		if( desiredState == OBS_STATE_REGISTERED_2B )
+		{
+			if( tier2BBudget <= 0 )
+			{
+				tr.state = OBS_STATE_PENDING_SETTLE;
+				tr.spawnGen = curGen;
+				tr.cumBounds = curBounds;
+				RequeueObstacleEntity( entNum );
+				continue;
+			}
+			tier2BBudget--;
+		}
+		else
+		{
+			if( tier2ABudget <= 0 )
+			{
+				tr.state = OBS_STATE_PENDING_SETTLE;
+				tr.spawnGen = curGen;
+				tr.cumBounds = curBounds;
+				RequeueObstacleEntity( entNum );
+				continue;
+			}
+			tier2ABudget--;
+		}
+
+		const uint8 propFlags = ( desiredState == OBS_STATE_REGISTERED_2B ) ? AI_PROP_FLAG_TIER2B : 0;
+		const int slot = RegisterEntityInPropGrid( ent, propFlags );
+		uint8 committedState = desiredState;
+		if( desiredState == OBS_STATE_REGISTERED_2B )
+		{
+			tr.aasHandle = AddAASObstacle( curBounds );
+			if( aasList.Num() > 0 && tr.aasHandle < 0 )
+			{
+				committedState = OBS_STATE_REGISTERED_2A;
+			}
+		}
+		if( slot >= 0 || tr.aasHandle >= 0 )
+		{
+			tr.gridSlot = slot;
+			tr.registeredBounds = curBounds;
+			tr.cumBounds = curBounds;
+			tr.spawnGen = curGen;
+			tr.state = committedState;
+		}
+		else
+		{
+			tr.state = OBS_STATE_NONE;
+		}
+	}
+
+	obsDirtyQueues[cur].SetNum( 0 );
+}
+
+/*
+================
+idGameLocal::RebuildObstacleOverlay
+================
+*/
+void idGameLocal::RebuildObstacleOverlay( bool immediateMapRest )
+{
+	if( common->IsClient() )
+	{
+		return;
+	}
+
+	obsScopedRebuildGuard_t rebuildGuard( rebuildingObstacles );
+	scopedAASBatch_t aasBatch;
+
+	// Fable m26: release only this subsystem's own AAS obstacle handles
+	const bool hasAAS = ( aasList.Num() > 0 );
+	for( int i = 0; i < MAX_GENTITIES; i++ )
+	{
+		aiDynObstacleTrack_t& tr = obsTrack[i];
+		if( hasAAS && tr.aasHandle >= 0 )
+		{
+			RemoveAASObstacle( tr.aasHandle );
+		}
+		tr.registeredBounds.Clear();
+		tr.cumBounds.Clear();
+		tr.aasHandle = -1;
+		tr.gridSlot = -1;
+		tr.spawnGen = 0;
+		tr.state = OBS_STATE_NONE;
+		tr.dirtyMask = 0;
+		tr.reserved = 0;
+	}
+	obsDirtyQueues[0].SetNum( 0 );
+	obsDirtyQueues[1].SetNum( 0 );
+	obsDirtyActive = 0;
+
+	obsOverlayDynActive = ai_dynObstacles.GetBool();
+	obsOverlayStaticActive = ai_avoidStaticProps.GetBool();
+	obsOverlayLightMass = ai_lightPropMass.GetFloat();
+	obsOverlayHeavyMass = ai_heavyPropMass.GetFloat();
+
+	if( !obsOverlayDynActive && !obsOverlayStaticActive )
+	{
+		aiPropObstacles.SetNum( 0 );
+		aiPropCellNodes.SetNum( 0 );
+		aiPropGridCells.SetNum( 0 );
+		aiPropFreeSlots.SetNum( 0 );
+		aiPropFreeNodes.SetNum( 0 );
+		aiPropGridMask = 0;
+		numActivePropObstacles = 0;
+		aiPropGridMaxRadius = 0.0f;
+		return;
+	}
+
+	int expectedProps = 0;
+	for( int entNum = 0; entNum < MAX_GENTITIES; entNum++ )
+	{
+		const idEntity* ent = entities[entNum];
+		if( ent == NULL )
+		{
+			continue;
+		}
+		if( obsOverlayStaticActive && ent->IsType( idStaticEntity::Type ) )
+		{
+			expectedProps++;
+		}
+		else if( obsOverlayDynActive && ( ent->IsType( idMoveable::Type ) || ent->IsType( idBrittleFracture::Type ) ) )
+		{
+			expectedProps++;
+		}
+	}
+
+	InitPropGrid( expectedProps );
+
+	const int settleMs = Max( 0, ai_dynObsSettleMs.GetInteger() );
+
+	// Deterministic ascending entityNumber walk for save/load & MapRestart parity (Gate B3).
+	for( int entNum = 0; entNum < MAX_GENTITIES; entNum++ )
+	{
+		idEntity* ent = entities[entNum];
+		if( ent == NULL )
+		{
+			continue;
+		}
+		const uint16 curGen = ObsSpawnGenForEntity( entNum );
+		if( curGen == 0 )
+		{
+			continue;
+		}
+
+		const aiObstacleTier_t tier = ClassifyObstacleTier( ent );
+		if( tier == OBS_TIER_IGNORE )
+		{
+			continue;
+		}
+
+		const idBounds curBounds = ObsGetEntityAbsBounds( ent );
+		if( curBounds.IsCleared() )
+		{
+			continue;
+		}
+
+		const uint8 desiredState = ( tier == OBS_TIER_2B ) ? OBS_STATE_REGISTERED_2B : OBS_STATE_REGISTERED_2A;
+		aiDynObstacleTrack_t& tr = obsTrack[entNum];
+
+		if( ent->IsType( idMoveable::Type ) )
+		{
+			const idPhysics* phys = ent->GetPhysics();
+			if( phys == NULL || !phys->IsAtRest() )
+			{
+				continue;
+			}
+			const int entTime = ObsEntityTime( ent );
+			const int restStart = phys->GetRestStartTime();
+			// Carbon MAJOR-2 / Fable m18: immediateMapRest covers LocalMapRestart where time != 0
+			const bool readyNow = immediateMapRest || ( entTime == 0 ) || ( restStart >= 0 && ( entTime - restStart >= settleMs ) );
+			if( !readyNow )
+			{
+				tr.state = OBS_STATE_PENDING_SETTLE;
+				tr.spawnGen = curGen;
+				tr.cumBounds = curBounds;
+				RequeueObstacleEntity( entNum );
+				continue;
+			}
+		}
+
+		const uint8 propFlags = ( ent->IsType( idStaticEntity::Type ) ? AI_PROP_FLAG_STATIC : 0 )
+			| ( ( desiredState == OBS_STATE_REGISTERED_2B ) ? AI_PROP_FLAG_TIER2B : 0 );
+		const int slot = RegisterEntityInPropGrid( ent, propFlags );
+		uint8 committedState = desiredState;
+		if( desiredState == OBS_STATE_REGISTERED_2B )
+		{
+			tr.aasHandle = AddAASObstacle( curBounds );
+			if( hasAAS && tr.aasHandle < 0 )
+			{
+				committedState = OBS_STATE_REGISTERED_2A;
+			}
+		}
+		if( slot >= 0 || tr.aasHandle >= 0 )
+		{
+			tr.gridSlot = slot;
+			tr.registeredBounds = curBounds;
+			tr.cumBounds = curBounds;
+			tr.spawnGen = curGen;
+			tr.state = committedState;
+		}
+	}
+}
+
+/*
+================
+idGameLocal::ClearObstacleOverlay
+================
+*/
+void idGameLocal::ClearObstacleOverlay()
+{
+	// Fable m14/m26: release any live Tier-2B handles owned by obsTrack when AAS is active
+	if( aasList.Num() > 0 && gamestate == GAMESTATE_ACTIVE )
+	{
+		scopedAASBatch_t aasBatch;
+		for( int i = 0; i < MAX_GENTITIES; i++ )
+		{
+			if( obsTrack[i].aasHandle >= 0 )
+			{
+				RemoveAASObstacle( obsTrack[i].aasHandle );
+				obsTrack[i].aasHandle = -1;
+			}
+		}
+	}
+
+	aiPropObstacles.Clear();
+	aiPropCellNodes.Clear();
+	aiPropGridCells.Clear();
+	aiPropFreeSlots.Clear();
+	aiPropFreeNodes.Clear();
+	aiPropGridMask = 0;
+	numActivePropObstacles = 0;
+	aiPropGridMaxRadius = 0.0f;
+	rebuildingObstacles = false;
+	obsOverlayDynActive = false;
+	obsOverlayStaticActive = false;
+	obsOverlayLightMass = 0.0f;
+	obsOverlayHeavyMass = 0.0f;
+	obsDirtyQueues[0].Clear();
+	obsDirtyQueues[1].Clear();
+	obsDirtyActive = 0;
+
+	for( int i = 0; i < MAX_GENTITIES; i++ )
+	{
+		aiDynObstacleTrack_t& tr = obsTrack[i];
+		tr.registeredBounds.Clear();
+		tr.cumBounds.Clear();
+		tr.aasHandle = -1;
+		tr.gridSlot = -1;
+		tr.spawnGen = 0;
+		tr.state = OBS_STATE_NONE;
+		tr.dirtyMask = 0;
+		tr.reserved = 0;
+	}
+
+#if !defined( ID_RETAIL )
+	ObsTest_Reset();
+#endif
+}
+
+// ============================================================================
+// WP-AD5 Automated Gate Test Harness (Gate B1 / B2-stress / B3 dump_hash)
+// ============================================================================
+
+#if defined( ID_RETAIL )
+
+void idGameLocal::TickAIDynObsTest()
+{
+}
+
+#else
+
+enum obsTestPhase_t
+{
+	OBSTEST_IDLE = 0,
+	OBSTEST_B1_PREDWELL = 1,
+	OBSTEST_B1_POSTDWELL = 2,
+	OBSTEST_B1_MUTATIONS = 3
+};
+
+struct obsTestState_t
+{
+	obsTestPhase_t				phase;
+	int							spawnTime;
+	int							mutateTime;
+	bool						checkedImmediateMutate;
+	bool						barrelKickedUnreg;
+	bool						hasFracture;
+	bool						savedDynObsCvar;
+	bool						hasSavedDynObsCvar;
+	int							savedBrokenGridSlot;
+	idBounds					savedBrokenBounds;
+	idVec3						teleportP0;
+	idVec3						teleportP1;
+	idVec3						kickStartOrigin;
+	idVec3						kickDir;
+	idList<idEntityPtr<idEntity> >	crates;
+	idList<idEntityPtr<idEntity> >	barrels;
+	idList<idEntityPtr<idEntity> >	cans;
+	idEntityPtr<idEntity>		heavyBarricade;
+	idEntityPtr<idEntity>		bindMaster;
+	idEntityPtr<idEntity>		boundCrate;
+	idEntityPtr<idEntity>		brokenCrate;
+	idEntityPtr<idEntity>		teleportCrate;
+	idEntityPtr<idEntity>		fractureEnt;
+
+	obsTestState_t() :
+		phase( OBSTEST_IDLE ),
+		spawnTime( 0 ),
+		mutateTime( 0 ),
+		checkedImmediateMutate( false ),
+		barrelKickedUnreg( false ),
+		hasFracture( false ),
+		savedDynObsCvar( false ),
+		hasSavedDynObsCvar( false ),
+		savedBrokenGridSlot( -1 ),
+		teleportP0( vec3_zero ),
+		teleportP1( vec3_zero ),
+		kickStartOrigin( vec3_zero ),
+		kickDir( 1.0f, 0.0f, 0.0f )
+	{
+		savedBrokenBounds.Clear();
+	}
+};
+
+static obsTestState_t& ObsTest_State()
+{
+	static obsTestState_t state;
+	return state;
+}
+
+static void ObsTest_Reset()
+{
+	obsTestState_t& st = ObsTest_State();
+	st.phase = OBSTEST_IDLE;
+	st.spawnTime = 0;
+	st.mutateTime = 0;
+	st.checkedImmediateMutate = false;
+	st.barrelKickedUnreg = false;
+	st.hasFracture = false;
+	st.savedDynObsCvar = false;
+	st.hasSavedDynObsCvar = false;
+	st.savedBrokenGridSlot = -1;
+	st.savedBrokenBounds.Clear();
+	st.teleportP0.Zero();
+	st.teleportP1.Zero();
+	st.kickStartOrigin.Zero();
+	st.kickDir.Set( 1.0f, 0.0f, 0.0f );
+	st.crates.Clear();
+	st.barrels.Clear();
+	st.cans.Clear();
+	st.heavyBarricade = NULL;
+	st.bindMaster = NULL;
+	st.boundCrate = NULL;
+	st.brokenCrate = NULL;
+	st.teleportCrate = NULL;
+	st.fractureEnt = NULL;
+}
+
+static void ObsTest_DeleteEnt( idEntityPtr<idEntity>& ptr )
+{
+	idEntity* ent = ptr.GetEntity();
+	if( ent != NULL )
+	{
+		delete ent;
+	}
+	ptr = NULL;
+}
+
+static void ObsTest_Cleanup()
+{
+	obsTestState_t& st = ObsTest_State();
+	ObsTest_DeleteEnt( st.boundCrate );
+	ObsTest_DeleteEnt( st.bindMaster );
+	ObsTest_DeleteEnt( st.heavyBarricade );
+	ObsTest_DeleteEnt( st.brokenCrate );
+	ObsTest_DeleteEnt( st.teleportCrate );
+	ObsTest_DeleteEnt( st.fractureEnt );
+	for( int i = 0; i < st.crates.Num(); i++ )
+	{
+		ObsTest_DeleteEnt( st.crates[i] );
+	}
+	for( int i = 0; i < st.barrels.Num(); i++ )
+	{
+		ObsTest_DeleteEnt( st.barrels[i] );
+	}
+	for( int i = 0; i < st.cans.Num(); i++ )
+	{
+		ObsTest_DeleteEnt( st.cans[i] );
+	}
+	if( st.hasSavedDynObsCvar )
+	{
+		ai_dynObstacles.SetBool( st.savedDynObsCvar );
+	}
+	ObsTest_Reset();
+}
+
+static void ObsTest_FailB1( const char* reason )
+{
+	gameLocal.Printf( "GATE_B1: FAIL (%s)\n", reason );
+	ObsTest_Cleanup();
+}
+
+static bool ObsTest_PropGridContainsEntity( const idVec3& pos, const float halfRange, const int targetEntNum )
+{
+	int indices[128];
+	const idVec2 c( pos.x, pos.y );
+	const int n = gameLocal.GatherPropObstacles( c - idVec2( halfRange, halfRange ), c + idVec2( halfRange, halfRange ), indices, 128 );
+	for( int i = 0; i < n; i++ )
+	{
+		const int slot = indices[i];
+		if( slot >= 0 && slot < gameLocal.aiPropObstacles.Num()
+			&& gameLocal.aiPropObstacles[slot].active
+			&& gameLocal.aiPropObstacles[slot].entityNumber == targetEntNum )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+static void ObsTest_SetMoveableBoxHull( idEntity* ent, const idBounds& boxBounds, float mass )
+{
+	if( ent == NULL || ent->GetPhysics() == NULL )
+	{
+		return;
+	}
+	idPhysics* phys = ent->GetPhysics();
+	idClipModel* cm = new( TAG_PHYSICS_CLIP_MOVER ) idClipModel( idTraceModel( boxBounds ) );
+	phys->SetClipModel( cm, 0.5f );
+	phys->SetMass( mass );
+	phys->SetContents( CONTENTS_SOLID );
+	phys->PutToRest();
+}
+
+static idVec3 ObsTest_FindClearOrigin( bool requireArchClear )
+{
+	idList<idVec3> candidates;
+	idPlayer* player = gameLocal.GetLocalPlayer();
+	if( player != NULL )
+	{
+		const idVec3 p = player->GetPhysics()->GetOrigin();
+		// Prefer spots well clear of the player's body; include elevated flat air candidates for arch probe on sloped maps
+		if( requireArchClear )
+		{
+			candidates.Append( p + idVec3( 0.0f, 0.0f, 64.0f ) );
+			candidates.Append( p + idVec3( 160.0f, 0.0f, 64.0f ) );
+			candidates.Append( p + idVec3( -160.0f, 0.0f, 64.0f ) );
+			candidates.Append( p + idVec3( 0.0f, 160.0f, 64.0f ) );
+			candidates.Append( p + idVec3( 0.0f, -160.0f, 64.0f ) );
+			candidates.Append( p + idVec3( 0.0f, 0.0f, 128.0f ) );
+		}
+		candidates.Append( p + idVec3( 160.0f, 0.0f, 0.0f ) );
+		candidates.Append( p + idVec3( -160.0f, 0.0f, 0.0f ) );
+		candidates.Append( p + idVec3( 0.0f, 160.0f, 0.0f ) );
+		candidates.Append( p + idVec3( 0.0f, -160.0f, 0.0f ) );
+		candidates.Append( p + idVec3( 160.0f, 160.0f, 0.0f ) );
+		candidates.Append( p + idVec3( -160.0f, 160.0f, 0.0f ) );
+		candidates.Append( p + idVec3( 160.0f, -160.0f, 0.0f ) );
+		candidates.Append( p + idVec3( -160.0f, -160.0f, 0.0f ) );
+		candidates.Append( p + idVec3( 96.0f, 0.0f, 0.0f ) );
+		candidates.Append( p + idVec3( -96.0f, 0.0f, 0.0f ) );
+		candidates.Append( p + idVec3( 0.0f, 96.0f, 0.0f ) );
+		candidates.Append( p + idVec3( 0.0f, -96.0f, 0.0f ) );
+		if( requireArchClear )
+		{
+			candidates.Append( p );
+		}
+		else
+		{
+			candidates.Append( p + idVec3( 0.0f, 0.0f, 96.0f ) );
+		}
+	}
+	else
+	{
+		candidates.Append( idVec3( 0.0f, 0.0f, 64.0f ) );
+	}
+
+	const idBounds testBox = requireArchClear
+		? idBounds( idVec3( -24.0f, -24.0f, 0.0f ), idVec3( 24.0f, 24.0f, 64.0f ) )
+		: idBounds( idVec3( -24.0f, -24.0f, 0.0f ), idVec3( 24.0f, 24.0f, 56.0f ) );
+	const int mask = requireArchClear ? CONTENTS_SOLID : ( CONTENTS_SOLID | CONTENTS_BODY );
+
+	for( int i = 0; i < candidates.Num(); i++ )
+	{
+		const idVec3& c = candidates[i];
+		if( !gameLocal.clip.GetWorldBounds().ContainsPoint( c ) )
+		{
+			continue;
+		}
+		if( requireArchClear )
+		{
+			// Check the exact floor-adjusted corridor Z that IsArchPassThrough will sweep
+			float floorZ = c.z;
+			trace_t floorTr;
+			collisionModelManager->Translation( &floorTr, idVec3( c.x, c.y, c.z + 22.0f ), idVec3( c.x, c.y, c.z - 32.0f ), NULL, mat3_identity, CONTENTS_SOLID, 0, vec3_origin, mat3_identity );
+			if( floorTr.fraction < 1.0f && floorTr.fraction > 0.0f )
+			{
+				floorZ = idMath::ClampFloat( c.z - 4.0f, c.z + 24.0f, floorTr.endpos.z );
+			}
+			const idVec3 mid( c.x, c.y, floorZ + 18.0f );
+			trace_t trY;
+			gameLocal.clip.TraceBounds( trY, mid - idVec3( 0.0f, 44.0f, 0.0f ), mid + idVec3( 0.0f, 44.0f, 0.0f ), testBox, mask, NULL );
+			if( trY.fraction >= 1.0f )
+			{
+				return c;
+			}
+		}
+		else
+		{
+			trace_t tr;
+			gameLocal.clip.TraceBounds( tr, c + idVec3( 0.0f, 0.0f, 8.0f ), c + idVec3( 0.0f, 0.0f, 12.0f ), testBox, mask, NULL );
+			if( tr.fraction >= 1.0f )
+			{
+				return c;
+			}
+		}
+	}
+	return ( candidates.Num() > 0 ) ? candidates[0] : vec3_zero;
+}
+
+static idVec3 ObsTest_FindClearKickDir( const idVec3& origin )
+{
+	static const idVec3 dirs[4] =
+	{
+		idVec3( 1.0f, 0.0f, 0.0f ),
+		idVec3( -1.0f, 0.0f, 0.0f ),
+		idVec3( 0.0f, 1.0f, 0.0f ),
+		idVec3( 0.0f, -1.0f, 0.0f )
+	};
+	const idBounds box( idVec3( -16.0f, -16.0f, 2.0f ), idVec3( 16.0f, 16.0f, 44.0f ) );
+	float bestFrac = -1.0f;
+	idVec3 bestDir = dirs[0];
+	for( int i = 0; i < 4; i++ )
+	{
+		trace_t tr;
+		gameLocal.clip.TraceBounds( tr, origin, origin + dirs[i] * 128.0f, box, CONTENTS_SOLID | CONTENTS_BODY, NULL );
+		if( tr.fraction > bestFrac )
+		{
+			bestFrac = tr.fraction;
+			bestDir = dirs[i];
+		}
+	}
+	return bestDir;
+}
+
+static idVec3 ObsTest_FindTeleportTarget( const idVec3& p0 )
+{
+	static const idVec3 offsets[12] =
+	{
+		idVec3( 256.0f, 0.0f, 0.0f ),
+		idVec3( -256.0f, 0.0f, 0.0f ),
+		idVec3( 0.0f, 256.0f, 0.0f ),
+		idVec3( 0.0f, -256.0f, 0.0f ),
+		idVec3( 181.0f, 181.0f, 0.0f ),
+		idVec3( -181.0f, 181.0f, 0.0f ),
+		idVec3( 181.0f, -181.0f, 0.0f ),
+		idVec3( -181.0f, -181.0f, 0.0f ),
+		idVec3( 128.0f, 0.0f, 0.0f ),
+		idVec3( -128.0f, 0.0f, 0.0f ),
+		idVec3( 0.0f, 128.0f, 0.0f ),
+		idVec3( 0.0f, -128.0f, 0.0f )
+	};
+	const idBounds& wb = gameLocal.clip.GetWorldBounds();
+	for( int i = 0; i < 12; i++ )
+	{
+		const idVec3 cand = p0 + offsets[i];
+		if( wb.ContainsPoint( cand ) )
+		{
+			return cand;
+		}
+	}
+	return p0 + idVec3( 256.0f, 0.0f, 0.0f );
+}
+
+static void ObsHashMixInt( uint64& h, int32 v )
+{
+	const uint32 u = ( uint32 )v;
+	for( int b = 0; b < 4; b++ )
+	{
+		h ^= ( ( u >> ( b * 8 ) ) & 0xFFu );
+		h *= 1099511628211ULL;
+	}
+}
+
+static void ObsHashMixByte( uint64& h, uint8 v )
+{
+	h ^= ( uint64 )v;
+	h *= 1099511628211ULL;
+}
+
+static void ObsTest_DumpHash()
+{
+	uint64 hash = 14695981039346656037ULL;
+	ObsHashMixInt( hash, BUILD_NUMBER );
+
+	int static2A = 0;
+	int static2B = 0;
+	int dyn2A = 0;
+	int dyn2B = 0;
+	int frac2B = 0;
+
+	for( int entNum = 0; entNum < MAX_GENTITIES; entNum++ )
+	{
+		const aiDynObstacleTrack_t& tr = gameLocal.obsTrack[entNum];
+		if( tr.state != OBS_STATE_REGISTERED_2A && tr.state != OBS_STATE_REGISTERED_2B )
+		{
+			continue;
+		}
+
+		const idEntity* ent = gameLocal.entities[entNum];
+		if( ent != NULL && ent->IsType( idBrittleFracture::Type ) )
+		{
+			if( tr.state == OBS_STATE_REGISTERED_2B )
+			{
+				frac2B++;
+			}
+			else
+			{
+				dyn2A++;
+			}
+		}
+		else if( ent != NULL && ent->IsType( idStaticEntity::Type ) )
+		{
+			if( tr.state == OBS_STATE_REGISTERED_2A )
+			{
+				static2A++;
+			}
+			else
+			{
+				static2B++;
+			}
+		}
+		else if( tr.state == OBS_STATE_REGISTERED_2A )
+		{
+			dyn2A++;
+		}
+		else
+		{
+			dyn2B++;
+		}
+
+		ObsHashMixInt( hash, entNum );
+		ObsHashMixByte( hash, tr.state );
+		ObsHashMixByte( hash, ( tr.aasHandle >= 0 ) ? 1 : 0 );
+		ObsHashMixByte( hash, ( tr.gridSlot >= 0 ) ? 1 : 0 );
+
+		for( int k = 0; k < 2; k++ )
+		{
+			ObsHashMixInt( hash, idMath::Ftoi( idMath::Floor( tr.registeredBounds[k].x * 16.0f + 0.5f ) ) );
+			ObsHashMixInt( hash, idMath::Ftoi( idMath::Floor( tr.registeredBounds[k].y * 16.0f + 0.5f ) ) );
+			ObsHashMixInt( hash, idMath::Ftoi( idMath::Floor( tr.registeredBounds[k].z * 16.0f + 0.5f ) ) );
+		}
+
+		// Fable M7: also hash the committed prop-grid OBB row so grid corruption or OBB drift is detected
+		if( tr.gridSlot >= 0 && tr.gridSlot < gameLocal.aiPropObstacles.Num() && gameLocal.aiPropObstacles[tr.gridSlot].active )
+		{
+			const aiPropObstacle_t& pr = gameLocal.aiPropObstacles[tr.gridSlot];
+			ObsHashMixByte( hash, pr.flags );
+			ObsHashMixInt( hash, idMath::Ftoi( idMath::Floor( pr.center.x * 16.0f + 0.5f ) ) );
+			ObsHashMixInt( hash, idMath::Ftoi( idMath::Floor( pr.center.y * 16.0f + 0.5f ) ) );
+			ObsHashMixInt( hash, idMath::Ftoi( idMath::Floor( pr.halfExtents.x * 16.0f + 0.5f ) ) );
+			ObsHashMixInt( hash, idMath::Ftoi( idMath::Floor( pr.halfExtents.y * 16.0f + 0.5f ) ) );
+			ObsHashMixInt( hash, idMath::Ftoi( idMath::Floor( pr.zMin * 16.0f + 0.5f ) ) );
+			ObsHashMixInt( hash, idMath::Ftoi( idMath::Floor( pr.zMax * 16.0f + 0.5f ) ) );
+		}
+	}
+
+	const int backlog = gameLocal.obsDirtyQueues[gameLocal.obsDirtyActive].Num();
+	gameLocal.Printf( "OBS_HASH: static2A=%d static2B=%d dyn2A=%d dyn2B=%d frac2B=%d activeProps=%d backlog=%d build=%d hash=0x%016llx\n",
+		static2A, static2B, dyn2A, dyn2B, frac2B, gameLocal.NumActivePropObstacles(), backlog, BUILD_NUMBER, ( unsigned long long )hash );
+}
+
+static void ObsTest_VerifyOverlay()
+{
+	int errors = 0;
+	int activeTracks = 0;
+	for( int entNum = 0; entNum < MAX_GENTITIES; entNum++ )
+	{
+		const aiDynObstacleTrack_t& tr = gameLocal.obsTrack[entNum];
+		if( tr.state == OBS_STATE_REGISTERED_2A || tr.state == OBS_STATE_REGISTERED_2B )
+		{
+			if( tr.gridSlot >= 0 )
+			{
+				activeTracks++;
+				if( tr.gridSlot >= gameLocal.aiPropObstacles.Num()
+					|| !gameLocal.aiPropObstacles[tr.gridSlot].active
+					|| gameLocal.aiPropObstacles[tr.gridSlot].entityNumber != entNum )
+				{
+					errors++;
+				}
+			}
+			if( tr.state == OBS_STATE_REGISTERED_2B && gameLocal.NumAAS() > 0 && tr.aasHandle < 0 )
+			{
+				errors++;
+			}
+		}
+		else if( tr.gridSlot >= 0 || tr.aasHandle >= 0 )
+		{
+			errors++;
+		}
+	}
+	int activeSlots = 0;
+	for( int i = 0; i < gameLocal.aiPropObstacles.Num(); i++ )
+	{
+		if( gameLocal.aiPropObstacles[i].active )
+		{
+			activeSlots++;
+		}
+	}
+	if( activeSlots != gameLocal.NumActivePropObstacles() || activeSlots != activeTracks )
+	{
+		errors++;
+	}
+	gameLocal.Printf( "OBS_VERIFY: %s (errors=%d activeTracks=%d activeSlots=%d reported=%d)\n",
+		( errors == 0 ) ? "PASS" : "FAIL", errors, activeTracks, activeSlots, gameLocal.NumActivePropObstacles() );
+}
+
+static void ObsTest_RunB2Stress()
+{
+	ObsTest_Cleanup();
+
+	// Part 1: 10,000-prop dynamic rehash, zero drops, multi-cell dedup, full unregister
+	gameLocal.ClearObstacleOverlay();
+
+	const int totalProps = 10000;
+	idList<int> slots;
+	slots.SetGranularity( 1024 );
+
+	const idBounds smallBox( idVec3( -20.0f, -20.0f, 0.0f ), idVec3( 20.0f, 20.0f, 48.0f ) );
+	const idBounds multiCellBox( idVec3( -72.0f, -72.0f, 0.0f ), idVec3( 72.0f, 72.0f, 64.0f ) );
+	const idMat3 rotAxis = idAngles( 0.0f, 30.0f, 0.0f ).ToMat3();
+
+	// RegisterStaticPropRow auto-initializes to AI_PROP_GRID_MIN_BUCKETS (2048) on first call and rehashes as needed
+	for( int i = 0; i < totalProps; i++ )
+	{
+		const bool isLarge = ( ( i % 5 ) == 0 );
+		const idVec3 origin( ( float )( i % 100 ) * 96.0f, ( float )( i / 100 ) * 96.0f, 0.0f );
+		const int slot = gameLocal.RegisterStaticPropRow( i, isLarge ? multiCellBox : smallBox, origin, isLarge ? rotAxis : mat3_identity, AI_PROP_FLAG_STATIC );
+		if( slot < 0 )
+		{
+			gameLocal.RebuildObstacleOverlay();
+			gameLocal.Printf( "GATE_B2_STRESS: FAIL (prop %d dropped)\n", i );
+			return;
+		}
+		if( i == 0 && gameLocal.aiPropGridCells.Num() != AI_PROP_GRID_MIN_BUCKETS )
+		{
+			gameLocal.RebuildObstacleOverlay();
+			gameLocal.Printf( "GATE_B2_STRESS: FAIL (initial bucket count %d != %d)\n", gameLocal.aiPropGridCells.Num(), AI_PROP_GRID_MIN_BUCKETS );
+			return;
+		}
+		slots.Append( slot );
+	}
+
+	if( gameLocal.aiPropGridCells.Num() < 8192 )
+	{
+		gameLocal.RebuildObstacleOverlay();
+		gameLocal.Printf( "GATE_B2_STRESS: FAIL (bucket count %d < 8192)\n", gameLocal.aiPropGridCells.Num() );
+		return;
+	}
+	if( gameLocal.NumActivePropObstacles() != totalProps )
+	{
+		gameLocal.RebuildObstacleOverlay();
+		gameLocal.Printf( "GATE_B2_STRESS: FAIL (activeProps %d != %d)\n", gameLocal.NumActivePropObstacles(), totalProps );
+		return;
+	}
+
+	// Verify multi-cell props across origin, middle, and far corner with zero duplicates (Fable M7)
+	int gathered[256];
+	const int sampleIds[3] = { 0, 5050, 9999 };
+	for( int s = 0; s < 3; s++ )
+	{
+		const int sid = sampleIds[s];
+		const idVec2 sc( ( float )( sid % 100 ) * 96.0f, ( float )( sid / 100 ) * 96.0f );
+		const int ng = gameLocal.GatherPropObstacles( sc - idVec2( 128.0f, 128.0f ), sc + idVec2( 128.0f, 128.0f ), gathered, 256 );
+		if( ng <= 0 )
+		{
+			gameLocal.RebuildObstacleOverlay();
+			gameLocal.Printf( "GATE_B2_STRESS: FAIL (GatherPropObstacles returned 0 near prop %d)\n", sid );
+			return;
+		}
+		bool foundSample = false;
+		for( int a = 0; a < ng; a++ )
+		{
+			if( gameLocal.aiPropObstacles[gathered[a]].entityNumber == sid )
+			{
+				foundSample = true;
+			}
+			for( int b = a + 1; b < ng; b++ )
+			{
+				if( gathered[a] == gathered[b] )
+				{
+					gameLocal.RebuildObstacleOverlay();
+					gameLocal.Printf( "GATE_B2_STRESS: FAIL (duplicate prop slot %d in GatherPropObstacles)\n", gathered[a] );
+					return;
+				}
+			}
+		}
+		if( !foundSample )
+		{
+			gameLocal.RebuildObstacleOverlay();
+			gameLocal.Printf( "GATE_B2_STRESS: FAIL (prop %d missing from GatherPropObstacles)\n", sid );
+			return;
+		}
+	}
+
+	for( int i = 0; i < slots.Num(); i++ )
+	{
+		gameLocal.UnregisterPropObstacle( slots[i] );
+	}
+	if( gameLocal.NumActivePropObstacles() != 0 )
+	{
+		gameLocal.RebuildObstacleOverlay();
+		gameLocal.Printf( "GATE_B2_STRESS: FAIL (activeProps %d != 0 after full unregister)\n", gameLocal.NumActivePropObstacles() );
+		return;
+	}
+	// Fable M7: inspect every bucket directly (cannot be masked by numActivePropObstacles == 0 early-out)
+	for( int bi = 0; bi < gameLocal.aiPropGridCells.Num(); bi++ )
+	{
+		if( gameLocal.aiPropGridCells[bi] != -1 )
+		{
+			gameLocal.RebuildObstacleOverlay();
+			gameLocal.Printf( "GATE_B2_STRESS: FAIL (stale bucket %d head=%d after full unregister)\n", bi, gameLocal.aiPropGridCells[bi] );
+			return;
+		}
+	}
+
+	gameLocal.RebuildObstacleOverlay();
+
+	// Part 2: TraceBounds arch pass-through guard (solid block vs hollow arch fitting full AAS48 corridor vs aas_obstacle override)
+	const idVec3 testOrigin = ObsTest_FindClearOrigin( true );
+
+	// 2a. Solid block: must NOT pass through
+	idDict solidArgs;
+	solidArgs.Set( "classname", "func_static" );
+	solidArgs.Set( "solid", "1" );
+	solidArgs.Set( "mins", "-32 -32 0" );
+	solidArgs.Set( "maxs", "32 32 112" );
+	solidArgs.Set( "aas_obstacle", "0" );
+	solidArgs.SetVector( "origin", testOrigin );
+	idEntity* solidEnt = NULL;
+	if( !gameLocal.SpawnEntityDef( solidArgs, &solidEnt ) || solidEnt == NULL )
+	{
+		gameLocal.Printf( "GATE_B2_STRESS: FAIL (failed to spawn solid func_static)\n" );
+		return;
+	}
+	const bool solidIsArch = gameLocal.IsArchPassThrough( solidEnt );
+	delete solidEnt;
+	if( solidIsArch )
+	{
+		gameLocal.RebuildObstacleOverlay();
+		gameLocal.Printf( "GATE_B2_STRESS: FAIL (solid block misclassified as arch pass-through)\n" );
+		return;
+	}
+
+	// 2b. Hollow arch (2 side pillars + overhead lintel forming a 96u x 104u open corridor along Y for full 48x82 AAS48 body)
+	idEntity* pillarL = NULL;
+	idEntity* pillarR = NULL;
+	idEntity* lintel = NULL;
+	idEntity* archEnt = NULL;
+
+	idDict pillarArgs;
+	pillarArgs.Set( "classname", "func_static" );
+	pillarArgs.Set( "solid", "1" );
+	pillarArgs.Set( "mins", "-16 -16 0" );
+	pillarArgs.Set( "maxs", "16 16 136" );
+	pillarArgs.SetVector( "origin", testOrigin + idVec3( -64.0f, 0.0f, 0.0f ) );
+	gameLocal.SpawnEntityDef( pillarArgs, &pillarL );
+
+	pillarArgs.SetVector( "origin", testOrigin + idVec3( 64.0f, 0.0f, 0.0f ) );
+	gameLocal.SpawnEntityDef( pillarArgs, &pillarR );
+
+	idDict lintelArgs;
+	lintelArgs.Set( "classname", "func_static" );
+	lintelArgs.Set( "solid", "1" );
+	lintelArgs.Set( "mins", "-80 -16 0" );
+	lintelArgs.Set( "maxs", "80 16 24" );
+	lintelArgs.SetVector( "origin", testOrigin + idVec3( 0.0f, 0.0f, 112.0f ) );
+	gameLocal.SpawnEntityDef( lintelArgs, &lintel );
+
+	idDict archArgs;
+	archArgs.Set( "classname", "func_static" );
+	archArgs.Set( "solid", "1" );
+	archArgs.Set( "mins", "-80 -16 0" );
+	archArgs.Set( "maxs", "80 16 136" );
+	archArgs.Set( "aas_obstacle", "0" );
+	archArgs.SetVector( "origin", testOrigin );
+	gameLocal.SpawnEntityDef( archArgs, &archEnt );
+
+	bool archOk = false;
+	const char* archFailReason = "failed to spawn hollow arch test entities";
+	if( pillarL != NULL && pillarR != NULL && lintel != NULL && archEnt != NULL && archEnt->GetPhysics()->GetClipModel( 0 ) != NULL )
+	{
+		// Unlink the enclosing box so gameLocal.clip holds the real hollow 3-piece arch geometry
+		archEnt->GetPhysics()->GetClipModel( 0 )->Unlink();
+		const bool hollowPass = gameLocal.IsArchPassThrough( archEnt );
+		archEnt->spawnArgs.SetBool( "aas_obstacle", true );
+		const bool overridePass = gameLocal.IsArchPassThrough( archEnt );
+		if( !hollowPass )
+		{
+			archFailReason = "hollow arch corridor was not detected as pass-through";
+		}
+		else if( overridePass )
+		{
+			archFailReason = "aas_obstacle 1 did not override arch pass-through";
+		}
+		else
+		{
+			archOk = true;
+		}
+	}
+
+	delete archEnt;
+	delete lintel;
+	delete pillarR;
+	delete pillarL;
+	gameLocal.RebuildObstacleOverlay();
+
+	if( !archOk )
+	{
+		gameLocal.Printf( "GATE_B2_STRESS: FAIL (%s)\n", archFailReason );
+		return;
+	}
+
+	gameLocal.Printf( "GATE_B2_STRESS: PASS\n" );
+}
+
+static void ObsTest_StartB1()
+{
+	ObsTest_Cleanup();
+	obsTestState_t& st = ObsTest_State();
+
+	st.savedDynObsCvar = ai_dynObstacles.GetBool();
+	st.hasSavedDynObsCvar = true;
+	if( !st.savedDynObsCvar )
+	{
+		ai_dynObstacles.SetBool( true );
+	}
+	if( !gameLocal.obsOverlayDynActive )
+	{
+		gameLocal.RebuildObstacleOverlay();
+	}
+
+	const idVec3 base = ObsTest_FindClearOrigin( false );
+	const idVec3 kickOrigin = base + idVec3( 0.0f, 0.0f, 8.0f );
+	st.kickDir = ObsTest_FindClearKickDir( kickOrigin );
+
+	const idBounds crateBox( idVec3( -20.0f, -20.0f, 0.0f ), idVec3( 20.0f, 20.0f, 40.0f ) );
+	const idBounds barrelBox( idVec3( -16.0f, -16.0f, 0.0f ), idVec3( 16.0f, 16.0f, 44.0f ) );
+	const idBounds canBox( idVec3( -6.0f, -6.0f, 0.0f ), idVec3( 6.0f, 6.0f, 14.0f ) );
+	const idBounds heavyBox( idVec3( -48.0f, -24.0f, 0.0f ), idVec3( 48.0f, 24.0f, 64.0f ) );
+
+	// 20 crates (Tier 2A: 40x40x40u, mass 80)
+	for( int i = 0; i < 20; i++ )
+	{
+		idDict args;
+		args.Set( "classname", "moveable_metalbox1" );
+		args.Set( "mass", "80" );
+		args.Set( "nodrop", "1" );
+		args.SetVector( "origin", base + idVec3( -240.0f + ( float )( i % 5 ) * 48.0f, 128.0f + ( float )( i / 5 ) * 48.0f, 8.0f ) );
+		idEntity* ent = NULL;
+		if( !gameLocal.SpawnEntityDef( args, &ent ) || ent == NULL )
+		{
+			ObsTest_FailB1( "failed to spawn crate" );
+			return;
+		}
+		ObsTest_SetMoveableBoxHull( ent, crateBox, 80.0f );
+		idEntityPtr<idEntity> ptr;
+		ptr = ent;
+		st.crates.Append( ptr );
+	}
+
+	// 20 barrels (Tier 2A: 32x32x44u, mass 80); barrel[0] placed at kickOrigin with clear runway
+	for( int i = 0; i < 20; i++ )
+	{
+		idDict args;
+		args.Set( "classname", "moveable_barrel1" );
+		args.Set( "mass", "80" );
+		args.Set( "nodrop", "1" );
+		const idVec3 pos = ( i == 0 )
+			? kickOrigin
+			: ( base + idVec3( 128.0f + ( float )( i % 5 ) * 48.0f, 128.0f + ( float )( i / 5 ) * 48.0f, 8.0f ) );
+		args.SetVector( "origin", pos );
+		idEntity* ent = NULL;
+		if( !gameLocal.SpawnEntityDef( args, &ent ) || ent == NULL )
+		{
+			ObsTest_FailB1( "failed to spawn barrel" );
+			return;
+		}
+		ObsTest_SetMoveableBoxHull( ent, barrelBox, 80.0f );
+		idEntityPtr<idEntity> ptr;
+		ptr = ent;
+		st.barrels.Append( ptr );
+	}
+
+	// 10 light cans (Tier 1 -> NONE: 12x12x14u, mass 10)
+	for( int i = 0; i < 10; i++ )
+	{
+		idDict args;
+		args.Set( "classname", "moveable_cannister" );
+		args.Set( "mass", "10" );
+		args.Set( "nodrop", "1" );
+		args.SetVector( "origin", base + idVec3( -120.0f + ( float )i * 24.0f, -128.0f, 8.0f ) );
+		idEntity* ent = NULL;
+		if( !gameLocal.SpawnEntityDef( args, &ent ) || ent == NULL )
+		{
+			ObsTest_FailB1( "failed to spawn can" );
+			return;
+		}
+		ObsTest_SetMoveableBoxHull( ent, canBox, 10.0f );
+		idEntityPtr<idEntity> ptr;
+		ptr = ent;
+		st.cans.Append( ptr );
+	}
+
+	// 1 heavy barricade (natural heuristic Tier 2B via 96x48x64u + mass 300 + notPushable 1)
+	{
+		idDict args;
+		args.Set( "classname", "moveable_metalbox1" );
+		args.Set( "mass", "300" );
+		args.Set( "notPushable", "1" );
+		args.Set( "nodrop", "1" );
+		args.SetVector( "origin", base + idVec3( -240.0f, -128.0f, 8.0f ) );
+		idEntity* ent = NULL;
+		if( !gameLocal.SpawnEntityDef( args, &ent ) || ent == NULL )
+		{
+			ObsTest_FailB1( "failed to spawn heavy barricade" );
+			return;
+		}
+		ObsTest_SetMoveableBoxHull( ent, heavyBox, 300.0f );
+		st.heavyBarricade = ent;
+	}
+
+	// 1 mover/static-bound crate (must be excluded -> NONE)
+	{
+		idDict masterArgs;
+		masterArgs.Set( "classname", "func_static" );
+		masterArgs.Set( "solid", "0" );
+		masterArgs.Set( "mins", "-8 -8 0" );
+		masterArgs.Set( "maxs", "8 8 16" );
+		masterArgs.SetVector( "origin", base + idVec3( -240.0f, -192.0f, 8.0f ) );
+		idEntity* masterEnt = NULL;
+		if( !gameLocal.SpawnEntityDef( masterArgs, &masterEnt ) || masterEnt == NULL )
+		{
+			ObsTest_FailB1( "failed to spawn bind master" );
+			return;
+		}
+		st.bindMaster = masterEnt;
+
+		idDict crateArgs;
+		crateArgs.Set( "classname", "moveable_metalbox1" );
+		crateArgs.Set( "mass", "80" );
+		crateArgs.Set( "nodrop", "1" );
+		crateArgs.SetVector( "origin", base + idVec3( -240.0f, -192.0f, 24.0f ) );
+		idEntity* boundEnt = NULL;
+		if( !gameLocal.SpawnEntityDef( crateArgs, &boundEnt ) || boundEnt == NULL )
+		{
+			ObsTest_FailB1( "failed to spawn bound crate" );
+			return;
+		}
+		ObsTest_SetMoveableBoxHull( boundEnt, crateBox, 80.0f );
+		boundEnt->Bind( masterEnt, true );
+		st.boundCrate = boundEnt;
+	}
+
+	// 1 brokenModel crate (Killed() swaps visual model but preserves collision -> stays registered with identical bounds & gridSlot)
+	{
+		idDict args;
+		args.Set( "classname", "moveable_metalbox1" );
+		args.Set( "mass", "80" );
+		args.Set( "nodrop", "1" );
+		args.Set( "health", "10" );
+		args.Set( "broken", "models/mapobjects/lofi/suzanne/suzanne.obj" );
+		args.SetVector( "origin", base + idVec3( -160.0f, -192.0f, 8.0f ) );
+		idEntity* ent = NULL;
+		if( !gameLocal.SpawnEntityDef( args, &ent ) || ent == NULL )
+		{
+			ObsTest_FailB1( "failed to spawn brokenModel crate" );
+			return;
+		}
+		ObsTest_SetMoveableBoxHull( ent, crateBox, 80.0f );
+		st.brokenCrate = ent;
+	}
+
+	// 1 SetOrigin-teleported resting crate
+	{
+		st.teleportP0 = base + idVec3( -80.0f, -192.0f, 8.0f );
+		st.teleportP1 = ObsTest_FindTeleportTarget( st.teleportP0 );
+		idDict args;
+		args.Set( "classname", "moveable_metalbox1" );
+		args.Set( "mass", "80" );
+		args.Set( "nodrop", "1" );
+		args.SetVector( "origin", st.teleportP0 );
+		idEntity* ent = NULL;
+		if( !gameLocal.SpawnEntityDef( args, &ent ) || ent == NULL )
+		{
+			ObsTest_FailB1( "failed to spawn teleport crate" );
+			return;
+		}
+		ObsTest_SetMoveableBoxHull( ent, crateBox, 80.0f );
+		st.teleportCrate = ent;
+	}
+
+	// 1 intact brittle fracture barrier (tagged aas_obstacle 1; use planar ceilingsign.obj present in farm assets)
+	{
+		idDict args;
+		args.Set( "classname", "func_fracture" );
+		args.Set( "model", "models/mapobjects/signs/ceilingsign/ceilingsign.obj" );
+		args.Set( "aas_obstacle", "1" );
+		args.Set( "maxShardArea", "4096" );
+		args.Set( "health", "10" );
+		args.SetVector( "origin", base + idVec3( 0.0f, -192.0f, 8.0f ) );
+		idEntity* ent = NULL;
+		if( gameLocal.SpawnEntityDef( args, &ent ) && ent != NULL && ent->IsType( idBrittleFracture::Type ) )
+		{
+			const idBrittleFracture* frac = static_cast<const idBrittleFracture*>( ent );
+			if( !frac->IsBroken() && ( ent->GetPhysics()->GetContents( -1 ) & CONTENTS_SOLID ) != 0 )
+			{
+				st.fractureEnt = ent;
+				st.hasFracture = true;
+			}
+			else
+			{
+				delete ent;
+			}
+		}
+		if( !st.hasFracture )
+		{
+			ObsTest_FailB1( "failed to spawn intact solid func_fracture" );
+			return;
+		}
+	}
+
+	st.spawnTime = gameLocal.time;
+	st.phase = OBSTEST_B1_PREDWELL;
+	gameLocal.Printf( "aiDynObsTest b1: started at t=%d ms (waiting for pre-dwell, post-dwell, and mutations)\n", gameLocal.time );
+}
+
+/*
+================
+idGameLocal::TickAIDynObsTest
+================
+*/
+void idGameLocal::TickAIDynObsTest()
+{
+	obsTestState_t& st = ObsTest_State();
+	if( st.phase == OBSTEST_IDLE )
+	{
+		return;
+	}
+
+	const int settleMs = Max( 0, ai_dynObsSettleMs.GetInteger() );
+
+	if( st.phase == OBSTEST_B1_PREDWELL )
+	{
+		// First tic after spawn (DrainDynamicObstacleQueue just ran)
+		if( settleMs >= 50 && ( time - st.spawnTime ) < settleMs )
+		{
+			for( int i = 0; i < st.crates.Num(); i++ )
+			{
+				idEntity* e = st.crates[i].GetEntity();
+				if( e == NULL || obsTrack[e->entityNumber].state != OBS_STATE_PENDING_SETTLE )
+				{
+					ObsTest_FailB1( "pre-dwell crate not PENDING_SETTLE" );
+					return;
+				}
+			}
+			for( int i = 0; i < st.barrels.Num(); i++ )
+			{
+				idEntity* e = st.barrels[i].GetEntity();
+				if( e == NULL || obsTrack[e->entityNumber].state != OBS_STATE_PENDING_SETTLE )
+				{
+					ObsTest_FailB1( "pre-dwell barrel not PENDING_SETTLE" );
+					return;
+				}
+			}
+			for( int i = 0; i < st.cans.Num(); i++ )
+			{
+				idEntity* e = st.cans[i].GetEntity();
+				if( e == NULL || obsTrack[e->entityNumber].state != OBS_STATE_NONE )
+				{
+					ObsTest_FailB1( "pre-dwell light can not NONE" );
+					return;
+				}
+			}
+			idEntity* bound = st.boundCrate.GetEntity();
+			if( bound == NULL || obsTrack[bound->entityNumber].state != OBS_STATE_NONE )
+			{
+				ObsTest_FailB1( "pre-dwell bound crate not NONE" );
+				return;
+			}
+		}
+		st.phase = OBSTEST_B1_POSTDWELL;
+		return;
+	}
+
+	if( st.phase == OBSTEST_B1_POSTDWELL )
+	{
+		const int elapsed = time - st.spawnTime;
+		if( elapsed < settleMs + 80 )
+		{
+			return;
+		}
+		if( obsDirtyQueues[obsDirtyActive].Num() > 0 && elapsed < settleMs + 2000 )
+		{
+			return;
+		}
+
+		// Verify post-dwell registrations
+		for( int i = 0; i < st.cans.Num(); i++ )
+		{
+			idEntity* e = st.cans[i].GetEntity();
+			if( e == NULL || obsTrack[e->entityNumber].state != OBS_STATE_NONE )
+			{
+				ObsTest_FailB1( "post-dwell light can not NONE" );
+				return;
+			}
+		}
+		idEntity* bound = st.boundCrate.GetEntity();
+		if( bound == NULL || obsTrack[bound->entityNumber].state != OBS_STATE_NONE )
+		{
+			ObsTest_FailB1( "post-dwell bound crate not NONE" );
+			return;
+		}
+		for( int i = 0; i < st.crates.Num(); i++ )
+		{
+			idEntity* e = st.crates[i].GetEntity();
+			if( e == NULL || obsTrack[e->entityNumber].state != OBS_STATE_REGISTERED_2A || obsTrack[e->entityNumber].gridSlot < 0 )
+			{
+				ObsTest_FailB1( "post-dwell crate not REGISTERED_2A" );
+				return;
+			}
+		}
+		for( int i = 0; i < st.barrels.Num(); i++ )
+		{
+			idEntity* e = st.barrels[i].GetEntity();
+			if( e == NULL || obsTrack[e->entityNumber].state != OBS_STATE_REGISTERED_2A || obsTrack[e->entityNumber].gridSlot < 0 )
+			{
+				ObsTest_FailB1( "post-dwell barrel not REGISTERED_2A" );
+				return;
+			}
+		}
+		idEntity* heavy = st.heavyBarricade.GetEntity();
+		if( heavy == NULL || obsTrack[heavy->entityNumber].state != OBS_STATE_REGISTERED_2B
+			|| obsTrack[heavy->entityNumber].gridSlot < 0
+			|| ( aasList.Num() > 0 && obsTrack[heavy->entityNumber].aasHandle < 0 ) )
+		{
+			ObsTest_FailB1( "post-dwell heavy barricade not REGISTERED_2B with valid aasHandle" );
+			return;
+		}
+		idEntity* broken = st.brokenCrate.GetEntity();
+		if( broken == NULL || obsTrack[broken->entityNumber].state != OBS_STATE_REGISTERED_2A || obsTrack[broken->entityNumber].gridSlot < 0 )
+		{
+			ObsTest_FailB1( "post-dwell brokenModel crate not REGISTERED_2A" );
+			return;
+		}
+		st.savedBrokenGridSlot = obsTrack[broken->entityNumber].gridSlot;
+		st.savedBrokenBounds = obsTrack[broken->entityNumber].registeredBounds;
+
+		idEntity* tele = st.teleportCrate.GetEntity();
+		if( tele == NULL || obsTrack[tele->entityNumber].state != OBS_STATE_REGISTERED_2A
+			|| !ObsTest_PropGridContainsEntity( st.teleportP0, 48.0f, tele->entityNumber ) )
+		{
+			ObsTest_FailB1( "post-dwell teleport crate not registered at P0" );
+			return;
+		}
+
+		if( st.hasFracture )
+		{
+			idEntity* frac = st.fractureEnt.GetEntity();
+			if( frac == NULL || obsTrack[frac->entityNumber].state != OBS_STATE_REGISTERED_2B
+				|| ( aasList.Num() > 0 && obsTrack[frac->entityNumber].aasHandle < 0 ) )
+			{
+				ObsTest_FailB1( "post-dwell intact brittle fracture not REGISTERED_2B" );
+				return;
+			}
+		}
+
+		// Trigger mutations
+		broken->Killed( NULL, NULL, 100, vec3_zero, 0 );
+
+		tele->GetPhysics()->SetOrigin( st.teleportP1 );
+		tele->GetPhysics()->PutToRest();
+
+		// Fable M7: move the bind master and verify boundCrate stays excluded with 0 ghost walls
+		idEntity* masterEnt = st.bindMaster.GetEntity();
+		if( masterEnt != NULL )
+		{
+			masterEnt->SetOrigin( masterEnt->GetPhysics()->GetOrigin() + idVec3( 64.0f, 0.0f, 0.0f ) );
+		}
+
+		// Fable M7: hide crates[1] to verify Hide() removes its prop grid slot cleanly
+		if( st.crates.Num() > 1 && st.crates[1].GetEntity() != NULL )
+		{
+			st.crates[1].GetEntity()->Hide();
+		}
+
+		idEntity* barrel0 = st.barrels[0].GetEntity();
+		st.kickStartOrigin = barrel0->GetPhysics()->GetOrigin();
+		barrel0->GetPhysics()->ApplyImpulse( 0, st.kickStartOrigin, st.kickDir * ( barrel0->GetPhysics()->GetMass() * 450.0f ) );
+
+		if( st.hasFracture )
+		{
+			idEntity* frac = st.fractureEnt.GetEntity();
+			if( frac != NULL )
+			{
+				frac->Killed( NULL, NULL, 100, vec3_zero, 0 );
+			}
+		}
+
+		st.mutateTime = time;
+		st.checkedImmediateMutate = false;
+		st.barrelKickedUnreg = false;
+		st.phase = OBSTEST_B1_MUTATIONS;
+		return;
+	}
+
+	if( st.phase == OBSTEST_B1_MUTATIONS )
+	{
+		idEntity* broken = st.brokenCrate.GetEntity();
+		idEntity* tele = st.teleportCrate.GetEntity();
+		idEntity* barrel0 = st.barrels[0].GetEntity();
+		if( broken == NULL || tele == NULL || barrel0 == NULL )
+		{
+			ObsTest_FailB1( "test entity disappeared during mutation phase" );
+			return;
+		}
+
+		// Immediate post-mutation check (first tic after mutations drained)
+		if( !st.checkedImmediateMutate && time > st.mutateTime )
+		{
+			st.checkedImmediateMutate = true;
+
+			if( ObsTest_PropGridContainsEntity( st.teleportP0, 48.0f, tele->entityNumber ) )
+			{
+				ObsTest_FailB1( "ghost obstacle left at P0 after SetOrigin+PutToRest" );
+				return;
+			}
+			if( obsTrack[broken->entityNumber].state != OBS_STATE_REGISTERED_2A
+				|| obsTrack[broken->entityNumber].gridSlot != st.savedBrokenGridSlot
+				|| obsTrack[broken->entityNumber].registeredBounds != st.savedBrokenBounds )
+			{
+				ObsTest_FailB1( "brokenModel crate changed registration/bounds/slot after Killed()" );
+				return;
+			}
+			if( st.hasFracture )
+			{
+				idEntity* frac = st.fractureEnt.GetEntity();
+				if( frac != NULL && ( obsTrack[frac->entityNumber].state != OBS_STATE_NONE
+					|| obsTrack[frac->entityNumber].aasHandle >= 0
+					|| obsTrack[frac->entityNumber].gridSlot >= 0 ) )
+				{
+					ObsTest_FailB1( "broken brittle fracture was not unregistered" );
+					return;
+				}
+			}
+			if( st.crates.Num() > 1 && st.crates[1].GetEntity() != NULL )
+			{
+				const int hidNum = st.crates[1].GetEntity()->entityNumber;
+				if( obsTrack[hidNum].state != OBS_STATE_NONE || obsTrack[hidNum].gridSlot >= 0 )
+				{
+					ObsTest_FailB1( "hidden crate was not unregistered" );
+					return;
+				}
+			}
+			idEntity* bound = st.boundCrate.GetEntity();
+			if( bound == NULL || obsTrack[bound->entityNumber].state != OBS_STATE_NONE || obsTrack[bound->entityNumber].gridSlot >= 0 )
+			{
+				ObsTest_FailB1( "moved bound crate did not remain excluded" );
+				return;
+			}
+		}
+
+		// Track kicked barrel moving > 20u and unregistering with zero ghost at kickStartOrigin
+		if( !st.barrelKickedUnreg )
+		{
+			const float movedDist = ( barrel0->GetPhysics()->GetOrigin() - st.kickStartOrigin ).Length();
+			if( movedDist > 20.0f
+				&& obsTrack[barrel0->entityNumber].state == OBS_STATE_NONE
+				&& !ObsTest_PropGridContainsEntity( st.kickStartOrigin, 48.0f, barrel0->entityNumber ) )
+			{
+				st.barrelKickedUnreg = true;
+			}
+		}
+
+		const int elapsed = time - st.mutateTime;
+		if( elapsed < settleMs + 150 )
+		{
+			return;
+		}
+		if( !st.barrelKickedUnreg && elapsed < settleMs + 2000 )
+		{
+			return;
+		}
+
+		if( !st.barrelKickedUnreg )
+		{
+			ObsTest_FailB1( "kicked barrel did not unregister after moving > 20u" );
+			return;
+		}
+		if( obsTrack[broken->entityNumber].state != OBS_STATE_REGISTERED_2A
+			|| obsTrack[broken->entityNumber].gridSlot != st.savedBrokenGridSlot
+			|| obsTrack[broken->entityNumber].registeredBounds != st.savedBrokenBounds )
+		{
+			ObsTest_FailB1( "brokenModel crate registration drifted after dwell" );
+			return;
+		}
+		if( obsTrack[tele->entityNumber].state != OBS_STATE_REGISTERED_2A
+			|| obsTrack[tele->entityNumber].gridSlot < 0
+			|| !ObsTest_PropGridContainsEntity( st.teleportP1, 48.0f, tele->entityNumber )
+			|| ObsTest_PropGridContainsEntity( st.teleportP0, 48.0f, tele->entityNumber ) )
+		{
+			ObsTest_FailB1( "teleport crate failed to re-register cleanly at P1 with 0 ghost at P0" );
+			return;
+		}
+
+		Printf( "GATE_B1: PASS\n" );
+		ObsTest_Cleanup();
+	}
+}
+
+/*
+================
+ObsTest_SeedB3
+================
+*/
+static void ObsTest_SeedB3()
+{
+	const idVec3 base = ObsTest_FindClearOrigin( false );
+	const idBounds crateBox( idVec3( -20.0f, -20.0f, 0.0f ), idVec3( 20.0f, 20.0f, 40.0f ) );
+	const idBounds heavyBox( idVec3( -48.0f, -24.0f, 0.0f ), idVec3( 48.0f, 24.0f, 64.0f ) );
+
+	int spawned2A = 0;
+	int spawned2B = 0;
+	int spawnedFrac = 0;
+
+	// 2 Tier-2A crates (40x40x40, mass 80)
+	for( int i = 0; i < 2; i++ )
+	{
+		idDict args;
+		args.Set( "classname", "moveable_metalbox1" );
+		args.Set( "mass", "80" );
+		args.Set( "nodrop", "1" );
+		args.SetVector( "origin", base + idVec3( -128.0f + ( float )i * 96.0f, 128.0f, 8.0f ) );
+		idEntity* ent = NULL;
+		if( gameLocal.SpawnEntityDef( args, &ent ) && ent != NULL )
+		{
+			ObsTest_SetMoveableBoxHull( ent, crateBox, 80.0f );
+			spawned2A++;
+		}
+	}
+
+	// 1 Tier-2B heavy barricade (96x48x64, mass 300, notPushable 1)
+	{
+		idDict args;
+		args.Set( "classname", "moveable_metalbox1" );
+		args.Set( "mass", "300" );
+		args.Set( "notPushable", "1" );
+		args.Set( "nodrop", "1" );
+		args.SetVector( "origin", base + idVec3( -128.0f, -128.0f, 8.0f ) );
+		idEntity* ent = NULL;
+		if( gameLocal.SpawnEntityDef( args, &ent ) && ent != NULL )
+		{
+			ObsTest_SetMoveableBoxHull( ent, heavyBox, 300.0f );
+			spawned2B++;
+		}
+	}
+
+	// 1 intact solid brittle fracture barrier (aas_obstacle 1)
+	{
+		idDict args;
+		args.Set( "classname", "func_fracture" );
+		args.Set( "model", "models/mapobjects/signs/ceilingsign/ceilingsign.obj" );
+		args.Set( "aas_obstacle", "1" );
+		args.Set( "maxShardArea", "4096" );
+		args.Set( "health", "10" );
+		args.SetVector( "origin", base + idVec3( 64.0f, -128.0f, 8.0f ) );
+		idEntity* ent = NULL;
+		if( gameLocal.SpawnEntityDef( args, &ent ) && ent != NULL && ent->IsType( idBrittleFracture::Type ) )
+		{
+			const idBrittleFracture* frac = static_cast<const idBrittleFracture*>( ent );
+			if( !frac->IsBroken() && ( ent->GetPhysics()->GetContents( -1 ) & CONTENTS_SOLID ) != 0 )
+			{
+				spawnedFrac++;
+			}
+			else
+			{
+				delete ent;
+			}
+		}
+	}
+
+	gameLocal.Printf( "OBS_B3_SEED: spawned dyn2A=%d dyn2B=%d frac2B=%d\n", spawned2A, spawned2B, spawnedFrac );
+}
+
+/*
+================
+AIDynObsTest_Command_f
+================
+*/
+void AIDynObsTest_Command_f( const idCmdArgs& args )
+{
+	if( gameLocal.GameState() != GAMESTATE_ACTIVE || gameLocal.world == NULL )
+	{
+		gameLocal.Printf( "aiDynObsTest: requires an active loaded map\n" );
+		return;
+	}
+	if( !gameLocal.CheatsOk( false ) )
+	{
+		return;
+	}
+	if( common->IsClient() )
+	{
+		gameLocal.Printf( "aiDynObsTest: server/host only\n" );
+		return;
+	}
+	if( args.Argc() < 2 )
+	{
+		gameLocal.Printf( "Usage: aiDynObsTest <b1 | b2_stress | b3_seed | dump_hash | verify>\n" );
+		return;
+	}
+
+	const char* mode = args.Argv( 1 );
+	if( idStr::Icmp( mode, "dump_hash" ) == 0 )
+	{
+		ObsTest_DumpHash();
+	}
+	else if( idStr::Icmp( mode, "verify" ) == 0 )
+	{
+		ObsTest_VerifyOverlay();
+	}
+	else if( idStr::Icmp( mode, "b2_stress" ) == 0 )
+	{
+		ObsTest_RunB2Stress();
+	}
+	else if( idStr::Icmp( mode, "b1" ) == 0 )
+	{
+		ObsTest_StartB1();
+	}
+	else if( idStr::Icmp( mode, "b3_seed" ) == 0 )
+	{
+		ObsTest_SeedB3();
+	}
+	else
+	{
+		gameLocal.Printf( "aiDynObsTest: unknown subcommand '%s' (expected b1, b2_stress, b3_seed, dump_hash, or verify)\n", mode );
+	}
+}
+
+#endif // !defined( ID_RETAIL )

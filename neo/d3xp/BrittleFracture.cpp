@@ -82,6 +82,8 @@ idBrittleFracture::~idBrittleFracture
 */
 idBrittleFracture::~idBrittleFracture()
 {
+	gameLocal.NotifyObstacleRemove( this );
+
 	int i;
 
 	for( i = 0; i < shards.Num(); i++ )
@@ -301,6 +303,16 @@ void idBrittleFracture::Spawn()
 	renderEntity.noShadow = true;
 	renderEntity.noSelfShadow = true;
 	renderEntity.noDynamicInteractions = false;
+
+	// WP-AD5: register runtime-spawned intact breakable barriers if explicitly tagged
+	if( gameLocal.GameState() == GAMESTATE_ACTIVE && !IsBroken() )
+	{
+		const char* tierStr = spawnArgs.GetString( "ai_obstacle_tier", "auto" );
+		if( spawnArgs.GetBool( "aas_obstacle", "0" ) || idStr::Icmp( tierStr, "aas" ) == 0 || idStr::Icmp( tierStr, "crowd" ) == 0 )
+		{
+			gameLocal.NotifyObstacleSleep( this );
+		}
+	}
 }
 
 /*
@@ -1094,6 +1106,7 @@ void idBrittleFracture::Break()
 {
 	fl.takedamage = false;
 	physicsObj.SetContents( CONTENTS_RENDERMODEL | CONTENTS_TRIGGER );
+	gameLocal.NotifyObstacleRemove( this );
 }
 
 /*

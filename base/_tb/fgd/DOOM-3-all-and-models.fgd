@@ -9464,6 +9464,12 @@ Trigger it to fade it in and/or out"
 	fx(string) : "special effect to be used when surface breaks"
 	decalSize(string) : "size of projected decal"
 	disableFracture(string) : ""
+	aas_obstacle(choices) : "1 = register this intact fracture barrier as a Tier 2B AAS obstacle until broken." =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	ai_obstacle_tier(string) : "AI obstacle tier override: auto (default), ignore, crowd (Tier 2A prop grid), or aas (Tier 2B AAS + prop grid)."
 	name(target_source) : "Entity name; other entities target this"
 	target(target_destination) : "Entity to trigger; target1..targetN also link"
 ]
@@ -9882,6 +9888,12 @@ Prefer func_group for unreferenced brush detail. spawnSkipStatics may omit inlin
 		0 : "No"
 		1 : "Yes"
 	]
+	aas_obstacle(choices) : "1 = force AI to treat this static entity as a solid obstacle (overrides arch pass-through guard and registers in AAS Tier 2B)." =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	ai_obstacle_tier(string) : "AI obstacle tier override: auto (default), ignore, crowd (Tier 2A prop grid), or aas (Tier 2B AAS + prop grid)."
 	noclipmodel(choices) : "0 by default. Sets whether or not to generate a collision model for an ASE/LWO func_static at level load. (Set to 1 for stuff the player can't interact with. This will save memory.)" : 0 =
 	[
 		0 : "No"
@@ -27952,6 +27964,12 @@ model for collision detection. Such a collision model is specified with the
 	damage(string) : "Damage definition if it damages things it collides with"
 	damageWhenActive(string) : "Only damage when active ( currently for the vagary and influence stuff )"
 	fx_collide(string) : "FX system to start at impact position when object collides."
+	aas_obstacle(choices) : "1 = force this moveable to register as a Tier 2B AAS obstacle when settled." =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	ai_obstacle_tier(string) : "AI obstacle tier override: auto (default), ignore, crowd (Tier 2A prop grid), or aas (Tier 2B AAS + prop grid)."
 	name(target_source) : "Entity name; other entities target this"
 	target(target_destination) : "Entity to trigger; target1..targetN also link"
 	model(string) : "Visual model; also the clip model when clipmodel is not set."
@@ -28183,6 +28201,12 @@ Only add model, model_detonate or model_burn or health to override defaults"
 	name(target_source) : "Entity name; other entities target this"
 	target(target_destination) : "Entity to trigger; target1..targetN also link"
 	clipmodel(string) : "Model to be used for collision detection."
+	aas_obstacle(choices) : "1 = force this moveable to register as a Tier 2B AAS obstacle when settled." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	ai_obstacle_tier(string) : "AI obstacle tier override: auto (default), ignore, crowd (Tier 2A prop grid), or aas (Tier 2B AAS + prop grid)." : "auto"
 	broken(string) : "Visual model to be used when the health drops down to or below zero."
 	def_damage(string) : "Damage definition if it damages things it collides with."
 	monster_damage(string) : "Damage definition used instead of def_damage when it hits a monster."
@@ -28270,6 +28294,12 @@ Only add model, model_detonate or model_burn or health to override defaults"
 	name(target_source) : "Entity name; other entities target this"
 	target(target_destination) : "Entity to trigger; target1..targetN also link"
 	clipmodel(string) : "Model to be used for collision detection."
+	aas_obstacle(choices) : "1 = force this moveable to register as a Tier 2B AAS obstacle when settled." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	ai_obstacle_tier(string) : "AI obstacle tier override: auto (default), ignore, crowd (Tier 2A prop grid), or aas (Tier 2B AAS + prop grid)." : "auto"
 	broken(string) : "Visual model to be used when the health drops down to or below zero."
 	def_damage(string) : "Damage definition if it damages things it collides with."
 	monster_damage(string) : "Damage definition used instead of def_damage when it hits a monster."
@@ -28754,6 +28784,12 @@ Only add model, model_detonate or model_burn or health to override defaults"
 	name(target_source) : "Entity name; other entities target this"
 	target(target_destination) : "Entity to trigger; target1..targetN also link"
 	clipmodel(string) : "Model to be used for collision detection."
+	aas_obstacle(choices) : "1 = force this moveable to register as a Tier 2B AAS obstacle when settled." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	ai_obstacle_tier(string) : "AI obstacle tier override: auto (default), ignore, crowd (Tier 2A prop grid), or aas (Tier 2B AAS + prop grid)." : "auto"
 	broken(string) : "Visual model to be used when the health drops down to or below zero."
 	def_damage(string) : "Damage definition if it damages things it collides with."
 	monster_damage(string) : "Damage definition used instead of def_damage when it hits a monster."
@@ -28842,6 +28878,12 @@ Only add model, model_detonate or model_burn or health to override defaults"
 	name(target_source) : "Entity name; other entities target this"
 	target(target_destination) : "Entity to trigger; target1..targetN also link"
 	clipmodel(string) : "Model to be used for collision detection."
+	aas_obstacle(choices) : "1 = force this moveable to register as a Tier 2B AAS obstacle when settled." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	ai_obstacle_tier(string) : "AI obstacle tier override: auto (default), ignore, crowd (Tier 2A prop grid), or aas (Tier 2B AAS + prop grid)." : "auto"
 	broken(string) : "Visual model to be used when the health drops down to or below zero."
 	def_damage(string) : "Damage definition if it damages things it collides with."
 	monster_damage(string) : "Damage definition used instead of def_damage when it hits a monster."
@@ -28929,6 +28971,12 @@ Only add model, model_detonate or model_burn or health to override defaults"
 	name(target_source) : "Entity name; other entities target this"
 	target(target_destination) : "Entity to trigger; target1..targetN also link"
 	clipmodel(string) : "Model to be used for collision detection."
+	aas_obstacle(choices) : "1 = force this moveable to register as a Tier 2B AAS obstacle when settled." : 0 =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	ai_obstacle_tier(string) : "AI obstacle tier override: auto (default), ignore, crowd (Tier 2A prop grid), or aas (Tier 2B AAS + prop grid)." : "auto"
 	broken(string) : "Visual model to be used when the health drops down to or below zero."
 	def_damage(string) : "Damage definition if it damages things it collides with."
 	monster_damage(string) : "Damage definition used instead of def_damage when it hits a monster."

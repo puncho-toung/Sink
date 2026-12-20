@@ -1695,6 +1695,16 @@ idStaticEntity::idStaticEntity()
 
 /*
 ===============
+idStaticEntity::~idStaticEntity
+===============
+*/
+idStaticEntity::~idStaticEntity()
+{
+	gameLocal.NotifyObstacleRemove( this );
+}
+
+/*
+===============
 idStaticEntity::Save
 ===============
 */
@@ -1740,6 +1750,12 @@ void idStaticEntity::Spawn()
 	solid = spawnArgs.GetBool( "solid" );
 	hidden = spawnArgs.GetBool( "hide" );
 	GetPhysics()->SetContents( ( solid && !hidden ) ? CONTENTS_SOLID : 0 );
+
+	// WP-AD5: notify prop grid for runtime-spawned solid static props (before MapInlineEligible early return)
+	if( gameLocal.GameState() == GAMESTATE_ACTIVE && ( GetPhysics()->GetContents() & CONTENTS_SOLID ) )
+	{
+		gameLocal.NotifyObstacleSleep( this );
+	}
 
 	// an inline static model will not do anything at all: dmap drew it into the world. idEntity::Hide,
 	// because idStaticEntity::Hide would zero the contents set above
@@ -1854,6 +1870,7 @@ void idStaticEntity::Hide()
 {
 	idEntity::Hide();
 	GetPhysics()->SetContents( 0 );
+	gameLocal.NotifyObstacleRemove( this );
 }
 
 /*
@@ -1867,6 +1884,10 @@ void idStaticEntity::Show()
 	if( spawnArgs.GetBool( "solid" ) )
 	{
 		GetPhysics()->SetContents( CONTENTS_SOLID );
+		if( GetPhysics()->GetContents() & CONTENTS_SOLID )
+		{
+			gameLocal.NotifyObstacleSleep( this );
+		}
 	}
 }
 
