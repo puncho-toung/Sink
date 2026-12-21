@@ -1789,7 +1789,7 @@ bool idPhysics_AF::EvaluateContacts()
 			{
 				if( contacts[k].entityNum == contactInfo[j].entityNum )
 				{
-					if( ( contacts[k].id == i && contactInfo[j].id == contactBodies[k] ) ||
+					if( ( contacts[k].entityNum != ENTITYNUM_WORLD && contacts[k].id == i && contactInfo[j].id == contactBodies[k] ) ||
 							( contactBodies[k] == i && contacts[k].id == contactInfo[j].id ) )
 					{
 

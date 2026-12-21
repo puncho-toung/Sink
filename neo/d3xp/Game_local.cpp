@@ -254,6 +254,9 @@ void idGameLocal::Clear()
 	mapAllocTic = 0;
 	worldTimeBase = 0;
 	skipReplicatedStatics = 0;
+	staticPropRowsActive = false;
+	staticPropRowsMapKey = false;
+	mapStaticPropRowCount = 0;
 	int i;
 
 	serverInfo.Clear();
@@ -282,6 +285,10 @@ void idGameLocal::Clear()
 	frameCommandThread = NULL;
 	testmodel = NULL;
 	testFx = NULL;
+	if( staticProps.Num() > 0 )
+	{
+		staticProps.Shutdown();
+	}
 	clip.Shutdown();
 	pvs.Shutdown();
 	sessionCommand.Clear();
@@ -603,6 +610,15 @@ bool idGameLocal::SaveGame( idFile* f, idFile* strings, int& storeBytes, int& ob
 		return false;
 	}
 #endif
+	// WP-AD8: refuse saves when g_staticPropRows override diverges from map's staticPropRows key
+	if( staticPropRowsActive != staticPropRowsMapKey )
+	{
+		storeBytes = 0;
+		objectBytes = 0;
+		Warning( "the save was refused: g_staticPropRows override (%d) differs from map staticPropRows (%d); reload without override",
+				 staticPropRowsActive ? 1 : 0, staticPropRowsMapKey ? 1 : 0 );
+		return false;
+	}
 	// The save commits the current map's record first; that commit leaves corpses over the cap out of the record and
 	// never deletes them from the game being saved.
 	worldStore.PrepareSave();
@@ -1129,7 +1145,7 @@ idGameLocal::LoadMap
 Initializes all map variables common to both save games and spawned games.
 ===================
 */
-void idGameLocal::LoadMap( const char* mapName, int randseed )
+void idGameLocal::LoadMap( const char* mapName, int randseed, bool allowStaticPropOverride )
 {
 	common->LoadPhase( LOAD_MAP_PARSE );
 	bool sameMap = ( mapFile && idStr::Icmp( mapFileName, mapName ) == 0 );
@@ -1350,6 +1366,27 @@ void idGameLocal::LoadMap( const char* mapName, int randseed )
 	cinematicMaxSkipTime = 0;
 
 	clip.Init();
+	// WP-AD8: build compact static-prop rows and shared base propBakeCRC once from mapFile
+	staticPropRowsMapKey = ( mapFile != NULL && mapFile->GetNumEntities() > 0 ) ? mapFile->GetEntity( 0 )->epairs.GetBool( "staticPropRows" ) : false;
+	staticPropRowsActive = staticPropRowsMapKey;
+	if( allowStaticPropOverride && !common->IsMultiplayer() && g_staticPropRows.GetInteger() >= 0 )
+	{
+		staticPropRowsActive = ( g_staticPropRows.GetInteger() != 0 );
+	}
+	uint32 basePropCRC = 0u;
+	{
+		idHashIndex refHash;
+		idList<aasMapStaticRef_t> refs;
+		if( staticPropRowsActive )
+		{
+			AAS_BuildMapStaticRefs( mapFile, refHash, refs );
+		}
+		staticProps.BuildFromMap( mapFile, staticPropRowsActive, staticPropRowsActive ? &refHash : NULL, staticPropRowsActive ? &refs : NULL );
+		mapStaticPropRowCount = staticProps.Num();
+		basePropCRC = AAS_ComputeStaticPropBaseCRC( mapFile, collisionModelManager, staticPropRowsActive ? 1 : 0,
+													staticPropRowsActive ? &refHash : NULL,
+													staticPropRowsActive ? &refs : NULL );
+	}
 	memset( &mapClipStart, 0, sizeof( mapClipStart ) );
 	maxObstacleRadius = 0.0f;	//puncho - ai-avoidance (WP-A4): grown by every actor and moveable the map spawns or restores
 	//puncho start - ai-avoidance (WP-A5): no grid until the first tic builds one
@@ -1393,6 +1430,30 @@ void idGameLocal::LoadMap( const char* mapName, int randseed )
 		}
 		idScopedLoadSpan aasScope( aasSpan );
 		aasList[ i ]->Init( idStr( mapFileName ).SetFileExtension( aasNames[ i ] ).c_str(), mapFile->GetGeometryCRC() );
+	}
+
+	// WP-AD8: cache per-row avoidability/force flags and verify every binary .baas propBakeCRC unconditionally
+	InitStaticPropRowMetadata( mapFile );
+
+	for( int i = 0; i < aasNames.Num(); i++ )
+	{
+		if( aasList[ i ] == NULL || !aasList[ i ]->LoadedFromBinary() )
+		{
+			continue;
+		}
+		const uint32 baasPropCRC = aasList[ i ]->GetPropBakeCRC();
+		const uint32 expectedPropCRC = AAS_FinalizeStaticPropBakeCRC( basePropCRC, aasNames[ i ].c_str() );
+		if( baasPropCRC != expectedPropCRC )
+		{
+			aasList[ i ]->SetPropBakeStale( true );
+			Warning( "AAS '%s.%s': static-prop bake CRC mismatch (baas=0x%08x vs map=0x%08x); re-run runAAS",
+					 mapFileName.c_str(), aasNames[ i ].c_str(), baasPropCRC, expectedPropCRC );
+			if( aas_strictSettings.GetBool() )
+			{
+				Error( "AAS '%s.%s': static-prop bake CRC mismatch (baas=0x%08x vs map=0x%08x); re-run runAAS",
+					   mapFileName.c_str(), aasNames[ i ].c_str(), baasPropCRC, expectedPropCRC );
+			}
+		}
 	}
 
 	common->LoadPhase( LOAD_MEDIA );
@@ -1773,7 +1834,7 @@ void idGameLocal::InitFromNewMap( const char* mapName, idRenderWorld* renderWorl
 		Error( "map %s has %d portals; multiplayer supports at most 20800", mapName, renderWorld->NumPortals() );
 	}
 	NetInterestLatch();	//puncho - R6.1: the net switches this map is loaded under
-	LoadMap( mapName, randseed );
+	LoadMap( mapName, randseed, true );
 
 	common->LoadPhase( LOAD_SCRIPT );
 	InitScriptForMap();
@@ -1868,7 +1929,7 @@ bool idGameLocal::InitFromSaveGame( const char* mapName, idRenderWorld* renderWo
 	SetScriptFPS( com_engineHz_latched );
 
 	// load the map needed for this savegame
-	LoadMap( mapName, 0 );
+	LoadMap( mapName, 0, false );
 	common->LoadPhase( LOAD_RESTORE );
 
 	//puncho start - saves (P0-m5): the owner frees the pipelined file on every way out, the refused-script return and
@@ -1955,6 +2016,10 @@ bool idGameLocal::InitFromSaveGame( const char* mapName, idRenderWorld* renderWo
 	// enityHash is restored by idEntity::Restore setting the entity name.
 
 	savegame.ReadObject( reinterpret_cast<idClass*&>( world ) );
+	if( world != NULL )
+	{
+		BindAndLinkStaticProps( world );
+	}
 
 	savegame.ReadInt( num );
 	for( i = 0; i < num; i++ )
@@ -2222,6 +2287,8 @@ idGameLocal::MapClear
 void idGameLocal::MapClear( bool clearClients )
 {
 	idScopedLoadSpan freeSpan( SPAN_FREE_ENTS );
+	// WP-AD8: unlink static prop rows before entities[ENTITYNUM_WORLD] is deleted
+	staticProps.UnlinkAll();
 	int i;
 
 	for( i = ( clearClients ? 0 : MAX_CLIENTS ); i < MAX_GENTITIES; i++ )
@@ -2416,6 +2483,11 @@ void idGameLocal::MapShutdown()
 
 	common->UpdateLevelLoadPacifier();
 
+	staticProps.Shutdown();
+	staticPropRowsActive = false;
+	staticPropRowsMapKey = false;
+	mapStaticPropRowCount = 0;
+
 	clip.Shutdown();
 	idClipModel::ClearTraceModelCache();
 
@@ -2440,6 +2512,20 @@ void idGameLocal::MapShutdown()
 	gamestate = GAMESTATE_NOMAP;
 
 	Printf( "--------------------------------------\n" );
+}
+
+/*
+===========
+idGameLocal::BindAndLinkStaticProps
+===========
+*/
+void idGameLocal::BindAndLinkStaticProps( idEntity* worldEnt )
+{
+	if( worldEnt == NULL || staticProps.Num() == 0 )
+	{
+		return;
+	}
+	staticProps.BindAndLinkAll( clip, worldEnt );
 }
 
 /*

@@ -206,6 +206,17 @@ public:
 	virtual void				ShowWalkPath( const idVec3& origin, int goalAreaNum, const idVec3& goalOrigin ) const;
 	virtual void				ShowFlyPath( const idVec3& origin, int goalAreaNum, const idVec3& goalOrigin ) const;
 	virtual bool				FindNearestGoal( aasGoal_t& goal, int areaNum, const idVec3 origin, const idVec3& target, int travelFlags, aasObstacle_t* obstacles, int numObstacles, idAASCallback& callback ) const;
+	// WP-AD8: .baas 'PROP' baked static-prop obstacle accessors
+	virtual bool				HasPropObstacles() const;
+	virtual uint32				GetPropBakeCRC() const;
+	virtual bool				LoadedFromBinary() const;
+	virtual void				SetPropBakeStale( bool stale );
+	virtual bool				IsPropBakeValid() const;
+	virtual int					GetNumPropRecords() const;
+	virtual const baasPropRecord_t& GetPropRecord( int index ) const;
+	virtual int					GetNumPropHullVerts() const;
+	virtual const idVec2*		GetPropHullVerts() const;
+	virtual int					GatherPropObstaclesInBounds( const idBounds& bounds, int* outPropIds, int maxProps ) const;
 
 	//puncho start - Phase 2C K5.3: the AAS visualizer ( AAS_vis.cpp; nothing of it in a retail build )
 	idAASFile*					GetFile() const { return file; }
@@ -301,6 +312,7 @@ private:	// routing data
 	ID_TIME_T					rejectedBaasTime;
 	uint32						rejectedBaasSectionsCRC;
 	bool						rejectedBaasValid;
+	bool						propBakeStale;
 	//puncho start - R2 widening: the start area's travel times in UpdateAreaRoutingCache were a stack array of
 	// MAX_REACH_PER_AREA zeros, read past its end by an area with more reachabilities entering it
 	unsigned short* 			zeroAreaTravelTimes;	// maxInReach zeros, never written after CalculateAreaTravelTimes

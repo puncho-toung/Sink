@@ -100,6 +100,8 @@ public:
 	virtual void			LoadMap( const idMapFile* mapFile, bool ignoreOldCollisionFile ) = 0;
 	// Frees all the collision models.
 	virtual void			FreeMap() = 0;
+	// True while a compiled map collision world is loaded.
+	virtual bool			IsMapLoaded() const = 0;
 
 	virtual void			Preload( const char* mapName ) = 0;
 
@@ -123,6 +125,12 @@ public:
 
 	// Gets all contents flags of brushes and polygons of a model ored together.
 	virtual bool			GetModelContents( cmHandle_t model, int& contents ) const = 0;
+
+	// Gets the number of vertices of a model.
+	virtual int				GetModelNumVertices( cmHandle_t model ) const = 0;
+
+	// Gets the number of polygons of a model.
+	virtual int				GetModelNumPolygons( cmHandle_t model ) const = 0;
 
 	// Gets a vertex of a model.
 	virtual bool			GetModelVertex( cmHandle_t model, int vertexNum, idVec3& vertex ) const = 0;

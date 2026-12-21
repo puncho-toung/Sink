@@ -383,8 +383,9 @@ int idAF::EntitiesTouchingAF( idScratchScope& scratch, afTouch_t*& touchList ) c
 	//puncho start - MP-A4 (K26a), P1-m9: both lists go in the caller's scope, since the touch list outlives this call, and
 	// each is cut to its results. A clip model is touched once at most (it is cleared below), so the clip count bounds
 	// the touch list and nothing is truncated; MAX_GENTITIES touches, 384 KB, were asked for before
-	idClipModel** clipModels = scratch.Alloc< idClipModel* >( MAX_GENTITIES );
-	numClipModels = gameLocal.clip.ClipModelsTouchingBounds( physicsObj.GetAbsBounds(), -1, clipModels, MAX_GENTITIES );
+	const int maxGather = gameLocal.clip.GetMaxGatherClipModels();
+	idClipModel** clipModels = scratch.Alloc< idClipModel* >( maxGather );
+	numClipModels = gameLocal.clip.ClipModelsTouchingBounds( physicsObj.GetAbsBounds(), -1, clipModels, maxGather );
 	scratch.Trim( clipModels, numClipModels );
 	touchList = scratch.Alloc< afTouch_t >( numClipModels );
 	//puncho end

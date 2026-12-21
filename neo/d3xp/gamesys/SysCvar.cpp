@@ -241,6 +241,8 @@ idCVar ai_cacheCurrentAreaVerify(	"ai_cacheCurrentAreaVerify",	"0",			CVAR_GAME 
 idCVar ai_tacticalNgram(			"ai_tacticalNgram",				"1",			CVAR_GAME | CVAR_BOOL | CVAR_NOCHEAT, "WP-AD6 (C1): update and expose player/target cluster-transition history n-grams at tic boundary" );
 idCVar ai_tacticalNgramHalfLifeSec(	"ai_tacticalNgramHalfLifeSec",	"60",			CVAR_GAME | CVAR_INTEGER | CVAR_NOCHEAT, "WP-AD6 (C1): exponential half-life in seconds for tactical n-gram weights", 1, 3600 );
 idCVar ai_tacticalNgramVerify(		"ai_tacticalNgramVerify",		"0",			CVAR_GAME | CVAR_BOOL | CVAR_NOCHEAT, "WP-AD6 (C1): verify tactical n-gram invariants and table bounds (non-retail only)" );
+// WP-AD8: SP static-prop row override
+idCVar g_staticPropRows(			"g_staticPropRows",				"-1",			CVAR_GAME | CVAR_INTEGER, "WP-AD8 SP static-prop row override: -1 map key (staticPropRows), 0 off, 1 on (SaveGame refused on mismatch)" );
 
 idCVar g_dvTime(					"g_dvTime",					"1",			CVAR_GAME | CVAR_FLOAT, "" );
 idCVar g_dvAmplitude(				"g_dvAmplitude",			"0.001",		CVAR_GAME | CVAR_FLOAT, "" );

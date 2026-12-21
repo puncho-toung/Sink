@@ -112,6 +112,10 @@ public:
 	{
 		return lastTicHighWater;
 	}
+	int					Capacity() const
+	{
+		return size;
+	}
 
 private:
 	byte* 				base;

@@ -1543,7 +1543,11 @@ void idGameLocal::ListMapStatics() const
 	idHashIndex references;
 	idList<mapStaticReference_t, TAG_GAME> refs;
 	BuildMapStaticReferences( mapFile, references, refs );
+	idHashIndex aasRefsHash;
+	idList<aasMapStaticRef_t> aasRefs;
+	AAS_BuildMapStaticRefs( mapFile, aasRefsHash, aasRefs );
 	int eligible = 0;
+	int rowEligible = 0;
 	int inlined = 0;	//puncho - P2b.1.10b: MapInlineEligible's count, dmap's "static models merged" for the same map
 	idStr scriptPath = mapFileName;
 	scriptPath.SetFileExtension( "script" );
@@ -1565,10 +1569,14 @@ void idGameLocal::ListMapStatics() const
 		idStr reason;
 		const bool canSkip = MapStaticCanSkip( mapFile, e, references, refs, reason );
 		eligible += canSkip;
+		idStr rowReason;
+		const bool isRowEligible = AAS_MapStaticPropRowEligible( mapFile, e, aasRefsHash, aasRefs, FindEntityDefDict( classname, false ), rowReason );
+		rowEligible += isRowEligible ? 1 : 0;
+		const int activeRow = staticProps.MapEntityToRow( e );
 		const char* inlineReason;
 		inlined += MapInlineEligible( mapFile->GetEntity( 0 )->epairs, args, inlineReason );
 		idEntity* live = FindEntity( args.GetString( "name" ) );
-		Printf( "map static %i %s entity %i: %s\n", e, args.GetString( "name" ), live ? live->entityNumber : -1, reason.c_str() );
+		Printf( "map static %i %s entity %i: %s [propRow=%s%s]\n", e, args.GetString( "name" ), live ? live->entityNumber : -1, reason.c_str(), rowReason.c_str(), activeRow >= 0 ? va( " row=%i", activeRow ) : "" );
 		const idStr name = args.GetString( "name" );
 		if( !name.IsEmpty() && canSkip )
 		{
@@ -1597,6 +1605,8 @@ void idGameLocal::ListMapStatics() const
 	}
 	Printf( "map statics: %i inlined by dmap\n", inlined );
 	Printf( "map statics: %i eligible for collision-free inline skip\n", eligible );
+	Printf( "map statics: %i eligible for staticPropRows (%i active, %" PRIuSIZE " bytes, active=%i mapKey=%i)\n",
+			rowEligible, staticProps.Num(), staticProps.MemoryBytes(), staticPropRowsActive ? 1 : 0, staticPropRowsMapKey ? 1 : 0 );
 }
 
 void idGameLocal::SpawnMapEntities()
@@ -1633,11 +1643,13 @@ void idGameLocal::SpawnMapEntities()
 	{
 		Error( "Problem spawning world entity" );
 	}
+	BindAndLinkStaticProps( world != NULL ? static_cast<idEntity*>( world ) : entities[ ENTITYNUM_WORLD ] );
 
 	num = 1;
 	inhibit = 0;
 	const unsigned int graphInhibited = idMapGraphDirector::inhibited;	//puncho - P2b.1.10f: the map graph's share, printed below
 	int skippedStatics = 0;
+	int skippedStaticPropRows = 0;
 	bool skipStatics = mapFile->GetEntity( 0 )->epairs.GetBool( "spawnSkipStatics" );
 	if( !common->IsMultiplayer() && g_spawnSkipStatics.GetInteger() >= 0 )
 	{
@@ -1665,6 +1677,14 @@ void idGameLocal::SpawnMapEntities()
 			continue;
 		}
 		//puncho end
+
+		// WP-AD8: skip-in-place compact static-prop rows without mutating idMapFile::entities
+		if( staticProps.IsMapEntityRow( i ) )
+		{
+			inhibit++;
+			skippedStaticPropRows++;
+			continue;
+		}
 
 		idStr skipReason;
 		if( skipStatics && MapStaticCanSkip( mapFile, i, references, refs, skipReason ) )
@@ -1710,9 +1730,10 @@ void idGameLocal::SpawnMapEntities()
 	}
 
 	mapStaticSkipCount = skippedStatics;
-	if( skipStatics )
+	if( skipStatics || skippedStaticPropRows > 0 )
 	{
-		Printf( "...%i entities spawned, %i inhibited (%u by the map graph, %i statics skipped)\n\n", num, inhibit, idMapGraphDirector::inhibited - graphInhibited, skippedStatics );
+		Printf( "...%i entities spawned, %i inhibited (%u by the map graph, %i statics skipped, %i static prop rows)\n\n",
+				num, inhibit, idMapGraphDirector::inhibited - graphInhibited, skippedStatics, skippedStaticPropRows );
 	}
 	else
 	{
@@ -2016,9 +2037,10 @@ void idGameLocal::KillBox( idEntity* ent, bool catch_teleport )
 	}
 
 	//puncho start - MP-A4 (K26a): the list is in the scratch arena, cut to its results
+	const int maxGather = clip.GetMaxGatherClipModels();
 	idScratchScope scratch( "idGameLocal::KillBox" );
-	idClipModel** clipModels = scratch.Alloc< idClipModel* >( MAX_GENTITIES );
-	num = clip.ClipModelsTouchingBounds( phys->GetAbsBounds(), phys->GetClipMask(), clipModels, MAX_GENTITIES );
+	idClipModel** clipModels = scratch.Alloc< idClipModel* >( maxGather );
+	num = clip.ClipModelsTouchingBounds( phys->GetAbsBounds(), phys->GetClipMask(), clipModels, maxGather );
 	scratch.Trim( clipModels, num );
 	//puncho end
 	for( i = 0; i < num; i++ )

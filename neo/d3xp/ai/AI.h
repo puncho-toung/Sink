@@ -173,6 +173,10 @@ typedef struct obstaclePath_s
 	idEntity* 			startPosObstacle;			// if != NULL the obstacle containing the start position
 	idVec3				seekPosOutsideObstacles;	// seek position outside obstacles
 	idEntity* 			seekPosObstacle;			// if != NULL the obstacle containing the seek position
+	idVec2				firstObstacleBounds[2];		// WP-AD8: expanded 2D bounds for world-owned static prop rows
+	bool				hasFirstObstacleBounds;
+	idVec2				startPosObstacleBounds[2];
+	bool				hasStartPosObstacleBounds;
 } obstaclePath_t;
 
 // path prediction

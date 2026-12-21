@@ -32,6 +32,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "AASFile.h"
 #include "AASFile_local.h"
 #include "../idlib/hashing/FNV64.h"
+#include "../idlib/MapInline.h"
+#include "../cm/CollisionModel.h"
+#include "../framework/DeclEntityDef.h"
 #include "../framework/Prefetch.h"
 
 extern idCVar aas_runtimeFixes;
@@ -52,6 +55,650 @@ idCVar aas_writeBinary( "aas_writeBinary", "1", CVAR_SYSTEM | CVAR_BOOL, "WP-AD7
 idCVar aas_writeText( "aas_writeText", "1", CVAR_SYSTEM | CVAR_BOOL, "WP-AD7: write ASCII .aas text file on AAS compile (0 = binary .baas only)" );
 idCVar aas_loadBinary( "aas_loadBinary", "1", CVAR_SYSTEM | CVAR_BOOL, "WP-AD7: prefer flat binary .baas container when loading AAS" );
 idCVar aas_baasVerify( "aas_baasVerify", "0", CVAR_SYSTEM | CVAR_BOOL, "WP-AD7: verify normalized .baas outputs and parsed contentHash64 against ASCII reload" );
+
+// WP-AD8: Defined here (not SysCvar.cpp) so both game and rbdmap link cleanly.
+idCVar aas_propBakeMinRadius( "aas_propBakeMinRadius", "48.0", CVAR_SYSTEM | CVAR_FLOAT, "WP-AD8: minimum XY bounding radius (units) for static props carved into AAS BSP vs runtime PROP section", 0.0f, 4096.0f );
+
+/*
+===============================================================================
+
+	WP-AD8: Shared Static Prop Eligibility, Transform & propBakeCRC Helpers
+
+===============================================================================
+*/
+
+/*
+================
+AAS_BuildMapStaticRefs
+================
+*/
+void AAS_BuildMapStaticRefs( const idMapFile* mapFile, idHashIndex& hash, idList<aasMapStaticRef_t>& refs )
+{
+	refs.Clear();
+	if( mapFile == NULL )
+	{
+		hash.Clear();
+		return;
+	}
+	int count = 0;
+	for( int e = 0; e < mapFile->GetNumEntities(); e++ )
+	{
+		count += mapFile->GetEntity( e )->epairs.GetNumKeyVals();
+	}
+	refs.SetNum( count );
+	const int hashBuckets = Min( 1 << 20, Max( 1024, idMath::CeilPowerOfTwo( Max( count, 1 ) ) ) );
+	hash.Clear( hashBuckets, Max( count, 1 ) );
+	int index = 0;
+	for( int e = 0; e < mapFile->GetNumEntities(); e++ )
+	{
+		const idDict& args = mapFile->GetEntity( e )->epairs;
+		for( int k = 0; k < args.GetNumKeyVals(); k++ )
+		{
+			refs[index].value = args.GetKeyVal( k );
+			refs[index].entity = e;
+			hash.Add( hash.GenerateKey( refs[index].value->GetValue(), false ), index );
+			index++;
+		}
+	}
+}
+
+/*
+================
+AAS_ExtractMapEntityTransform
+================
+*/
+bool AAS_ExtractMapEntityTransform( const idDict& args, idVec3& origin, idMat3& axis, bool& hasNonUnitScale, bool& hasNonOrthonormalRot, idVec3& outScaleVec )
+{
+	origin = vec3_origin;
+	axis.Identity();
+	hasNonUnitScale = false;
+	hasNonOrthonormalRot = false;
+	outScaleVec.Set( 1.0f, 1.0f, 1.0f );
+
+	args.GetVector( "origin", "0 0 0", origin );
+
+	const bool hasExplicitRotation = ( args.FindKey( "rotation" ) != NULL );
+	if( !args.GetMatrix( "rotation", "1 0 0 0 1 0 0 0 1", axis ) )
+	{
+		axis.Identity();
+		idAngles angles;
+		if( args.GetAngles( "angles", "0 0 0", angles ) )
+		{
+			if( angles.pitch != 0.0f || angles.yaw != 0.0f || angles.roll != 0.0f )
+			{
+				axis = angles.ToMat3();
+			}
+		}
+		else
+		{
+			const float angle = args.GetFloat( "angle" );
+			if( angle != 0.0f )
+			{
+				axis = idAngles( 0.0f, angle, 0.0f ).ToMat3();
+			}
+		}
+	}
+
+	if( args.FindKey( "modelscale_vec" ) != NULL )
+	{
+		idVec3 rawScale( 1.0f, 1.0f, 1.0f );
+		args.GetVector( "modelscale_vec", "1 1 1", rawScale );
+		const bool badFloat = IEEE_FLT_IS_INF_NAN( rawScale.x ) || IEEE_FLT_IS_INF_NAN( rawScale.y ) || IEEE_FLT_IS_INF_NAN( rawScale.z );
+		if( badFloat ||
+				idMath::Fabs( rawScale.x - 1.0f ) > 1e-4f ||
+				idMath::Fabs( rawScale.y - 1.0f ) > 1e-4f ||
+				idMath::Fabs( rawScale.z - 1.0f ) > 1e-4f )
+		{
+			hasNonUnitScale = true;
+		}
+		if( !hasExplicitRotation && !badFloat && rawScale.x > 0.01f && rawScale.y > 0.01f && rawScale.z > 0.01f )
+		{
+			outScaleVec = rawScale;
+		}
+	}
+	else if( args.FindKey( "modelscale" ) != NULL )
+	{
+		const float rawScale = args.GetFloat( "modelscale", 1.0f );
+		const bool badFloat = IEEE_FLT_IS_INF_NAN( rawScale );
+		if( badFloat || idMath::Fabs( rawScale - 1.0f ) > 1e-4f )
+		{
+			hasNonUnitScale = true;
+		}
+		if( !hasExplicitRotation && !badFloat && rawScale > 0.01f )
+		{
+			outScaleVec.Set( rawScale, rawScale, rawScale );
+		}
+	}
+
+	if( hasExplicitRotation )
+	{
+		bool nonOrtho = false;
+		for( int r = 0; r < 3; r++ )
+		{
+			for( int c = 0; c < 3; c++ )
+			{
+				if( IEEE_FLT_IS_INF_NAN( axis[r][c] ) )
+				{
+					nonOrtho = true;
+				}
+			}
+			if( idMath::Fabs( axis[r].LengthSqr() - 1.0f ) > 1e-3f )
+			{
+				nonOrtho = true;
+			}
+		}
+		if( idMath::Fabs( axis[0] * axis[1] ) > 1e-3f ||
+				idMath::Fabs( axis[0] * axis[2] ) > 1e-3f ||
+				idMath::Fabs( axis[1] * axis[2] ) > 1e-3f )
+		{
+			nonOrtho = true;
+		}
+		const float det = axis.Determinant();
+		if( IEEE_FLT_IS_INF_NAN( det ) || det < 0.99f )
+		{
+			nonOrtho = true;
+		}
+		hasNonOrthonormalRot = nonOrtho;
+	}
+
+	return true;
+}
+
+/*
+================
+AAS_IsMapEntityMeshProp
+
+  Primitive-count-invariant predicate (evaluates identically before and after
+  idMapFile::RemovePrimitiveData) identifying static mesh prop entities eligible
+  for staticPropRows or aas_solid baking.
+================
+*/
+bool AAS_IsMapEntityMeshProp( const idMapEntity* mapEnt, const idDict& args )
+{
+	if( mapEnt == NULL || mapEnt->GetNumPrimitives() > 0 )
+	{
+		return false;
+	}
+	const char* classname = args.GetString( "classname" );
+	if( idStr::Icmp( classname, "func_static" ) != 0 && idStr::Icmp( classname, "misc_model" ) != 0 )
+	{
+		return false;
+	}
+	const char* model = args.GetString( "model" );
+	if( model == NULL || model[0] == '\0' )
+	{
+		return false;
+	}
+	const char* name = args.GetString( "name" );
+	if( name != NULL && name[0] != '\0' && idStr::Icmp( model, name ) == 0 )
+	{
+		return false;
+	}
+	return true;
+}
+
+/*
+================
+AAS_TypeListContains
+================
+*/
+bool AAS_TypeListContains( const char* aasTypesStr, const char* typeExt )
+{
+	if( aasTypesStr == NULL || aasTypesStr[0] == '\0' || typeExt == NULL || typeExt[0] == '\0' )
+	{
+		return false;
+	}
+	idStr list = aasTypesStr;
+	list.Replace( ",", " " );
+	list.Replace( "+", " " );
+	list.Replace( "\"", " " );
+	list.Replace( "'", " " );
+	list.Replace( "/", " " );
+	idLexer src( list, list.Length(), "aas_types", LEXFL_ONLYSTRINGS | LEXFL_NOERRORS );
+	idToken tok;
+	while( src.ReadToken( &tok ) )
+	{
+		if( tok.Icmp( typeExt ) == 0 )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+================
+AAS_IsStrictlyConvexCCWHull2D
+================
+*/
+bool AAS_IsStrictlyConvexCCWHull2D( const idVec2* verts, int numVerts )
+{
+	if( verts == NULL || numVerts < 3 || numVerts > ( int )BAAS_PROP_MAX_HULL_VERTS )
+	{
+		return false;
+	}
+	float signedArea2 = 0.0f;
+	for( int i = 0; i < numVerts; i++ )
+	{
+		const idVec2& a = verts[i];
+		const idVec2& b = verts[( i + 1 ) % numVerts];
+		const idVec2& c = verts[( i + 2 ) % numVerts];
+		if( ( b - a ).LengthSqr() < 0.02f )
+		{
+			return false;
+		}
+		const float cross = ( b.x - a.x ) * ( c.y - b.y ) - ( b.y - a.y ) * ( c.x - b.x );
+		if( cross <= 0.0f )
+		{
+			return false;
+		}
+		signedArea2 += ( a.x * b.y - b.x * a.y );
+	}
+	return ( signedArea2 >= 0.25f );
+}
+
+/*
+================
+AAS_MapStaticPropRowEligible
+================
+*/
+bool AAS_MapStaticPropRowEligible( const idMapFile* mapFile, int entityIdx, const idHashIndex& refHash, const idList<aasMapStaticRef_t>& refs, const idDict* entityDefDict, idStr& outReason )
+{
+	if( mapFile == NULL || entityIdx < 1 || entityIdx >= mapFile->GetNumEntities() )
+	{
+		outReason = "invalid entity";
+		return false;
+	}
+
+	const idMapEntity* mapEnt = mapFile->GetEntity( entityIdx );
+	const idDict& args = mapEnt->epairs;
+	const char* classname = args.GetString( "classname" );
+	if( idStr::Icmp( classname, "func_static" ) != 0 && idStr::Icmp( classname, "misc_model" ) != 0 )
+	{
+		outReason = "not static";
+		return false;
+	}
+
+	if( args.GetBool( "noStaticRow" ) )
+	{
+		outReason = "noStaticRow";
+		return false;
+	}
+
+	static const char* const allowedKeys[] =
+	{
+		"classname", "name", "origin", "angle", "angles", "rotation", "model", "inline",
+		"solid", "noclipmodel", "modelscale", "modelscale_vec",
+		"aas_solid", "aas_types", "aas_obstacle", "ai_obstacle_tier", "noStaticRow"
+	};
+	const int numAllowedKeys = ( int )( sizeof( allowedKeys ) / sizeof( allowedKeys[0] ) );
+	for( int k = 0; k < args.GetNumKeyVals(); k++ )
+	{
+		const idStr& key = args.GetKeyVal( k )->GetKey();
+		bool allowed = ( key.Icmpn( "_tb_", 4 ) == 0 );
+		for( int i = 0; !allowed && i < numAllowedKeys; i++ )
+		{
+			allowed = ( key.Icmp( allowedKeys[i] ) == 0 );
+		}
+		if( !allowed )
+		{
+			outReason.Format( "key %s", key.c_str() );
+			return false;
+		}
+	}
+
+	if( !AAS_IsMapEntityMeshProp( mapEnt, args ) )
+	{
+		outReason = "brush static (retained)";
+		return false;
+	}
+	const idStr name = args.GetString( "name" );
+
+	const char* inlineReason = NULL;
+	if( !MapInlineEligible( mapFile->GetEntity( 0 )->epairs, args, inlineReason ) )
+	{
+		outReason = ( inlineReason != NULL ) ? inlineReason : "not inlined";
+		return false;
+	}
+
+	const bool isSolid = args.GetBool( "solid", entityDefDict ? entityDefDict->GetString( "solid", "1" ) : "1" );
+	const bool noClip = args.GetBool( "noclipmodel", entityDefDict ? entityDefDict->GetString( "noclipmodel", "0" ) : "0" );
+	if( !isSolid || noClip )
+	{
+		outReason = "non-solid";
+		return false;
+	}
+
+	if( !name.IsEmpty() )
+	{
+		for( int r = refHash.First( refHash.GenerateKey( name, false ) ); r != -1; r = refHash.Next( r ) )
+		{
+			if( refs[r].entity != entityIdx && refs[r].value->GetValue().Icmp( name ) == 0 )
+			{
+				outReason.Format( "referenced by map entity %i", refs[r].entity );
+				return false;
+			}
+		}
+		const int prefix = idStr::Length( classname );
+		const char* suffix = name.c_str() + Min( prefix, name.Length() );
+		if( *suffix == '_' )
+		{
+			suffix++;
+		}
+		bool generated = ( name.Icmpn( classname, prefix ) == 0 ) && ( *suffix != '\0' );
+		for( ; *suffix != '\0'; suffix++ )
+		{
+			generated &= ( *suffix >= '0' && *suffix <= '9' );
+		}
+		if( !generated )
+		{
+			outReason = "named";
+			return false;
+		}
+	}
+
+	idVec3 origin;
+	idMat3 axis;
+	idVec3 scaleVec;
+	bool hasNonUnitScale = false;
+	bool hasNonOrthonormalRot = false;
+	AAS_ExtractMapEntityTransform( args, origin, axis, hasNonUnitScale, hasNonOrthonormalRot, scaleVec );
+	if( hasNonUnitScale )
+	{
+		outReason = "non-unit modelscale";
+		return false;
+	}
+	if( hasNonOrthonormalRot )
+	{
+		outReason = "non-orthonormal rotation";
+		return false;
+	}
+
+	outReason = "eligible staticPropRow";
+	return true;
+}
+
+static void PropBakeCRC_FeedU32( unsigned int& crc, uint32 v )
+{
+	const uint32 le = ( uint32 )LittleLong( ( int32 )v );
+	CRC32_UpdateChecksum( crc, &le, ( int )sizeof( le ) );
+}
+
+static void PropBakeCRC_FeedI32( unsigned int& crc, int32 v )
+{
+	const int32 le = ( int32 )LittleLong( v );
+	CRC32_UpdateChecksum( crc, &le, ( int )sizeof( le ) );
+}
+
+static void PropBakeCRC_FeedU8( unsigned int& crc, uint8 v )
+{
+	CRC32_UpdateChecksum( crc, &v, ( int )sizeof( v ) );
+}
+
+static void PropBakeCRC_FeedFloat( unsigned int& crc, float v )
+{
+	if( v == 0.0f )
+	{
+		v = 0.0f;
+	}
+	uint32 bits = 0;
+	memcpy( &bits, &v, sizeof( bits ) );
+	PropBakeCRC_FeedU32( crc, bits );
+}
+
+static void PropBakeCRC_FeedQuantized( unsigned int& crc, float v, double scale )
+{
+	if( IEEE_FLT_IS_INF_NAN( v ) )
+	{
+		PropBakeCRC_FeedI32( crc, INT32_MIN );
+		return;
+	}
+	const int64 q = ( int64 )llround( ( double )v * scale );
+	PropBakeCRC_FeedU32( crc, ( uint32 )( ( uint64 )q & 0xFFFFFFFFull ) );
+	PropBakeCRC_FeedU32( crc, ( uint32 )( ( ( uint64 )q >> 32 ) & 0xFFFFFFFFull ) );
+}
+
+static void PropBakeCRC_FeedVec3( unsigned int& crc, const idVec3& v )
+{
+	PropBakeCRC_FeedFloat( crc, v.x );
+	PropBakeCRC_FeedFloat( crc, v.y );
+	PropBakeCRC_FeedFloat( crc, v.z );
+}
+
+static void PropBakeCRC_FeedQuantizedVec3( unsigned int& crc, const idVec3& v, double scale )
+{
+	PropBakeCRC_FeedQuantized( crc, v.x, scale );
+	PropBakeCRC_FeedQuantized( crc, v.y, scale );
+	PropBakeCRC_FeedQuantized( crc, v.z, scale );
+}
+
+static void PropBakeCRC_FeedLowerStr( unsigned int& crc, const char* s )
+{
+	if( s == NULL )
+	{
+		PropBakeCRC_FeedU32( crc, 0u );
+		return;
+	}
+	const uint32 len = ( uint32 )strlen( s );
+	PropBakeCRC_FeedU32( crc, len );
+	for( uint32 i = 0; i < len; i++ )
+	{
+		const uint8 ch = ( uint8 )idStr::ToLower( s[i] );
+		CRC32_UpdateChecksum( crc, &ch, 1 );
+	}
+}
+
+/*
+================
+AAS_ComputeStaticPropBaseCRC
+================
+*/
+uint32 AAS_ComputeStaticPropBaseCRC(
+	const idMapFile* mapFile,
+	idCollisionModelManager* cmMgr,
+	int overrideStaticPropRows,
+	const idHashIndex* prebuiltRefHash,
+	const idList<aasMapStaticRef_t>* prebuiltRefs )
+{
+	if( mapFile == NULL || mapFile->GetNumEntities() <= 0 )
+	{
+		return 0u;
+	}
+
+	const bool mapHasRows = ( overrideStaticPropRows >= 0 )
+		? ( overrideStaticPropRows != 0 )
+		: mapFile->GetEntity( 0 )->epairs.GetBool( "staticPropRows" );
+
+	idHashIndex localRefHash;
+	idList<aasMapStaticRef_t> localRefs;
+	if( mapHasRows && ( prebuiltRefHash == NULL || prebuiltRefs == NULL ) )
+	{
+		AAS_BuildMapStaticRefs( mapFile, localRefHash, localRefs );
+		prebuiltRefHash = &localRefHash;
+		prebuiltRefs = &localRefs;
+	}
+
+	struct cachedModelCRC_t
+	{
+		idStr	name;
+		uint32	cmCRC;
+	};
+	idList<cachedModelCRC_t, TAG_AAS> modelCache;
+	idHashIndex modelCacheHash;
+
+	auto getModelCMCRC = [&]( const char* modelName ) -> uint32
+	{
+		if( modelName == NULL || modelName[0] == '\0' )
+		{
+			return 0u;
+		}
+		const int hashKey = modelCacheHash.GenerateKey( modelName, false );
+		for( int idx = modelCacheHash.First( hashKey ); idx != -1; idx = modelCacheHash.Next( idx ) )
+		{
+			if( modelCache[idx].name.Icmp( modelName ) == 0 )
+			{
+				return modelCache[idx].cmCRC;
+			}
+		}
+
+		unsigned int mCRC = 0;
+		CRC32_InitChecksum( mCRC );
+		cmHandle_t cmHandle = -1;
+		if( cmMgr != NULL && cmMgr->LoadModel( modelName, false, cmHandle ) )
+		{
+			PropBakeCRC_FeedU8( mCRC, 1u );
+			idBounds cmBounds;
+			cmBounds.Zero();
+			if( cmMgr->GetModelBounds( cmHandle, cmBounds ) )
+			{
+				PropBakeCRC_FeedVec3( mCRC, cmBounds[0] );
+				PropBakeCRC_FeedVec3( mCRC, cmBounds[1] );
+			}
+			int contents = 0;
+			cmMgr->GetModelContents( cmHandle, contents );
+			PropBakeCRC_FeedI32( mCRC, ( int32 )contents );
+
+			const int numVerts = cmMgr->GetModelNumVertices( cmHandle );
+			const int numPolys = cmMgr->GetModelNumPolygons( cmHandle );
+			PropBakeCRC_FeedI32( mCRC, ( int32 )numVerts );
+			PropBakeCRC_FeedI32( mCRC, ( int32 )numPolys );
+
+			for( int v = 0; v < numVerts; v++ )
+			{
+				idVec3 vert;
+				if( cmMgr->GetModelVertex( cmHandle, v, vert ) )
+				{
+					PropBakeCRC_FeedVec3( mCRC, vert );
+				}
+			}
+		}
+		else
+		{
+			PropBakeCRC_FeedU8( mCRC, 0u );
+		}
+		CRC32_FinishChecksum( mCRC );
+
+		const int newIdx = modelCache.Num();
+		cachedModelCRC_t& entry = modelCache.Alloc();
+		entry.name = modelName;
+		entry.cmCRC = ( uint32 )mCRC;
+		modelCacheHash.Add( hashKey, newIdx );
+		return ( uint32 )mCRC;
+	};
+
+	const idDict* funcStaticDef = NULL;
+	const idDict* miscModelDef = NULL;
+	if( declManager != NULL )
+	{
+		const idDeclEntityDef* d1 = static_cast<const idDeclEntityDef*>( declManager->FindType( DECL_ENTITYDEF, "func_static", false ) );
+		if( d1 != NULL )
+		{
+			funcStaticDef = &d1->dict;
+		}
+		const idDeclEntityDef* d2 = static_cast<const idDeclEntityDef*>( declManager->FindType( DECL_ENTITYDEF, "misc_model", false ) );
+		if( d2 != NULL )
+		{
+			miscModelDef = &d2->dict;
+		}
+	}
+
+	unsigned int crc = 0;
+	CRC32_InitChecksum( crc );
+	PropBakeCRC_FeedU32( crc, 2u ); // propBakeCRC schema version 2 (shared base + extension mix)
+	PropBakeCRC_FeedU32( crc, mapHasRows ? 1u : 0u );
+	const int32 minRadiusQ = ( int32 )idMath::Floor( aas_propBakeMinRadius.GetFloat() * 100.0f + 0.5f );
+	PropBakeCRC_FeedI32( crc, minRadiusQ );
+
+	int matchedCount = 0;
+	idStr dummyReason;
+	const int numEntities = mapFile->GetNumEntities();
+	for( int e = 1; e < numEntities; e++ )
+	{
+		const idMapEntity* mapEnt = mapFile->GetEntity( e );
+		const idDict& args = mapEnt->epairs;
+		if( !AAS_IsMapEntityMeshProp( mapEnt, args ) )
+		{
+			continue;
+		}
+		const bool isAASSolid = args.GetBool( "aas_solid" );
+		bool include = isAASSolid;
+
+		if( !include && mapHasRows )
+		{
+			const char* classname = args.GetString( "classname" );
+			const idDict* entityDefDict = ( idStr::Icmp( classname, "func_static" ) == 0 ) ? funcStaticDef : miscModelDef;
+			include = AAS_MapStaticPropRowEligible( mapFile, e, *prebuiltRefHash, *prebuiltRefs, entityDefDict, dummyReason );
+		}
+
+		if( !include )
+		{
+			continue;
+		}
+
+		matchedCount++;
+
+		idVec3 origin;
+		idMat3 axis;
+		idVec3 scaleVec;
+		bool hasNonUnitScale = false;
+		bool hasNonOrthonormalRot = false;
+		AAS_ExtractMapEntityTransform( args, origin, axis, hasNonUnitScale, hasNonOrthonormalRot, scaleVec );
+
+		const char* modelName = args.GetString( "model" );
+		const uint32 modelCRC = getModelCMCRC( modelName );
+
+		PropBakeCRC_FeedI32( crc, ( int32 )e );
+		PropBakeCRC_FeedLowerStr( crc, modelName );
+		PropBakeCRC_FeedQuantizedVec3( crc, origin, 1000.0 );
+		PropBakeCRC_FeedQuantizedVec3( crc, axis[0], 100000.0 );
+		PropBakeCRC_FeedQuantizedVec3( crc, axis[1], 100000.0 );
+		PropBakeCRC_FeedQuantizedVec3( crc, axis[2], 100000.0 );
+		PropBakeCRC_FeedQuantizedVec3( crc, scaleVec, 10000.0 );
+		PropBakeCRC_FeedU8( crc, isAASSolid ? 1u : 0u );
+		PropBakeCRC_FeedU8( crc, args.GetBool( "aas_obstacle" ) ? 1u : 0u );
+		PropBakeCRC_FeedLowerStr( crc, args.GetString( "ai_obstacle_tier" ) );
+		PropBakeCRC_FeedLowerStr( crc, args.GetString( "aas_types" ) );
+		PropBakeCRC_FeedU32( crc, modelCRC );
+	}
+
+	if( matchedCount == 0 && !mapHasRows )
+	{
+		return 0u;
+	}
+
+	CRC32_FinishChecksum( crc );
+	return ( crc == 0u ) ? 1u : ( uint32 )crc;
+}
+
+/*
+================
+AAS_FinalizeStaticPropBakeCRC
+================
+*/
+uint32 AAS_FinalizeStaticPropBakeCRC( uint32 baseCRC, const char* aasFileExtension )
+{
+	if( baseCRC == 0u )
+	{
+		return 0u;
+	}
+	unsigned int crc = 0;
+	CRC32_InitChecksum( crc );
+	PropBakeCRC_FeedU32( crc, baseCRC );
+	PropBakeCRC_FeedLowerStr( crc, ( aasFileExtension != NULL ) ? aasFileExtension : "" );
+	CRC32_FinishChecksum( crc );
+	return ( crc == 0u ) ? 1u : ( uint32 )crc;
+}
+
+/*
+================
+AAS_ComputeStaticPropBakeCRC
+================
+*/
+uint32 AAS_ComputeStaticPropBakeCRC( const idMapFile* mapFile, idCollisionModelManager* cmMgr, const char* aasFileExtension, int overrideStaticPropRows )
+{
+	const uint32 baseCRC = AAS_ComputeStaticPropBaseCRC( mapFile, cmMgr, overrideStaticPropRows, NULL, NULL );
+	return AAS_FinalizeStaticPropBakeCRC( baseCRC, aasFileExtension );
+}
 
 /*
 ===============================================================================
@@ -971,6 +1618,35 @@ void idAASFileLocal::Clear()
 	sectionsCRC32 = 0;
 	propBakeCRC = 0;
 	bakedRuntimeFixes = false;
+	propRecords.Clear();
+	propHullVerts.Clear();
+	areaPropOffset.Clear();
+	areaPropIds.Clear();
+}
+
+/*
+================
+idAASFileLocal::SetPropSectionData
+================
+*/
+void idAASFileLocal::SetPropSectionData(
+	const idList<baasPropRecord_t, TAG_AAS>& inRecords,
+	const idList<idVec2, TAG_AAS>& inHullVerts,
+	const idList<uint32, TAG_AAS>& inAreaPropOffset,
+	const idList<uint32, TAG_AAS>& inAreaPropIds )
+{
+	if( inRecords.Num() == 0 )
+	{
+		propRecords.Clear();
+		propHullVerts.Clear();
+		areaPropOffset.Clear();
+		areaPropIds.Clear();
+		return;
+	}
+	propRecords = inRecords;
+	propHullVerts = inHullVerts;
+	areaPropOffset = inAreaPropOffset;
+	areaPropIds = inAreaPropIds;
 }
 
 /*
@@ -2699,7 +3375,6 @@ void idAASFileLocal::NormalizeToReloadedState( const idStr& canonicalName, unsig
 
 	bakedRuntimeFixes = aas_runtimeFixes.GetBool();
 	sectionsCRC32 = 0;
-	propBakeCRC = 0;
 	contentHash64 = ComputeContentHash64();
 }
 
@@ -2922,7 +3597,108 @@ bool idAASFileLocal::WriteBinary( const idStr& baasFileName, unsigned int mapFil
 		}
 	}
 
-	const uint64 sectionSizes[BAAS_REQUIRED_SECTION_COUNT] =
+	const bool hasPropSection = ( propRecords.Num() > 0 );
+	baasPropSectionHeader_t hdrProp;
+	memset( &hdrProp, 0, sizeof( hdrProp ) );
+	uint64 propRecordsBytes = 0;
+	uint64 propHullBytes = 0;
+	uint64 propOffsetBytes = 0;
+	uint64 propIdsBytes = 0;
+	uint64 propSectionSize = 0;
+	unsigned int propCRC = 0;
+
+	if( hasPropSection )
+	{
+		if( propRecords.Num() > INT_MAX / 2 ||
+				areaPropOffset.Num() != areas.Num() + 1 ||
+				areaPropOffset[0] != 0u ||
+				areaPropOffset[areas.Num()] != ( uint32 )areaPropIds.Num() )
+		{
+			common->Warning( "WriteBinary '%s': invalid PROP CSR table sizes", baasFileName.c_str() );
+			return false;
+		}
+		for( int v = 0; v < propHullVerts.Num(); v++ )
+		{
+			if( !IsValidBinaryFloat( propHullVerts[v].x ) || !IsValidBinaryFloat( propHullVerts[v].y ) )
+			{
+				common->Warning( "WriteBinary '%s': PROP hull vertex %d has invalid float", baasFileName.c_str(), v );
+				return false;
+			}
+		}
+		for( int p = 0; p < propRecords.Num(); p++ )
+		{
+			const baasPropRecord_t& rec = propRecords[p];
+			if( rec.reserved != 0u ||
+					rec.mapEntityIndex < 1 || rec.mapEntityIndex >= INT_MAX ||
+					( rec.flags & ~( BAAS_PROP_FLAG_SOLID | BAAS_PROP_FLAG_FORCE_OBSTACLE ) ) != 0u ||
+					!IsValidBinaryFloat( rec.boundsMin.x ) || !IsValidBinaryFloat( rec.boundsMin.y ) ||
+					!IsValidBinaryFloat( rec.boundsMax.x ) || !IsValidBinaryFloat( rec.boundsMax.y ) ||
+					!IsValidBinaryFloat( rec.minZ ) || !IsValidBinaryFloat( rec.maxZ ) ||
+					rec.boundsMin.x > rec.boundsMax.x || rec.boundsMin.y > rec.boundsMax.y || rec.minZ > rec.maxZ ||
+					rec.numHullVerts < 3 || rec.numHullVerts > BAAS_PROP_MAX_HULL_VERTS ||
+					( uint64 )rec.firstHullVert + ( uint64 )rec.numHullVerts > ( uint64 )propHullVerts.Num() ||
+					!AAS_IsStrictlyConvexCCWHull2D( &propHullVerts[( int )rec.firstHullVert], ( int )rec.numHullVerts ) )
+			{
+				common->Warning( "WriteBinary '%s': PROP record %d failed validation", baasFileName.c_str(), p );
+				return false;
+			}
+		}
+		for( int a = 0; a < areas.Num(); a++ )
+		{
+			if( areaPropOffset[a] > areaPropOffset[a + 1] )
+			{
+				common->Warning( "WriteBinary '%s': PROP areaPropOffset not monotonic at area %d", baasFileName.c_str(), a );
+				return false;
+			}
+		}
+		for( int k = 0; k < areaPropIds.Num(); k++ )
+		{
+			if( areaPropIds[k] >= ( uint32 )propRecords.Num() )
+			{
+				common->Warning( "WriteBinary '%s': PROP areaPropIds[%d] out of range", baasFileName.c_str(), k );
+				return false;
+			}
+		}
+
+		hdrProp.version = BAAS_PROP_VERSION;
+		hdrProp.numProps = ( uint32 )propRecords.Num();
+		hdrProp.numHullVerts = ( uint32 )propHullVerts.Num();
+		hdrProp.numAreaPropIds = ( uint32 )areaPropIds.Num();
+
+		propRecordsBytes = ( uint64 )propRecords.Num() * ( uint64 )sizeof( baasPropRecord_t );
+		propHullBytes = ( uint64 )propHullVerts.Num() * ( uint64 )sizeof( idVec2 );
+		propOffsetBytes = ( uint64 )areaPropOffset.Num() * ( uint64 )sizeof( uint32 );
+		propIdsBytes = ( uint64 )areaPropIds.Num() * ( uint64 )sizeof( uint32 );
+		propSectionSize = ( uint64 )sizeof( baasPropSectionHeader_t ) + propRecordsBytes + propHullBytes + propOffsetBytes + propIdsBytes;
+		if( propSectionSize > ( uint64 )INT_MAX )
+		{
+			common->Warning( "WriteBinary '%s': PROP section exceeds 2 GiB limit", baasFileName.c_str() );
+			return false;
+		}
+
+		CRC32_InitChecksum( propCRC );
+		CRC32_UpdateChecksum( propCRC, &hdrProp, ( int )sizeof( hdrProp ) );
+		if( propRecordsBytes > 0 )
+		{
+			CRC32_UpdateChecksum( propCRC, propRecords.Ptr(), ( int )propRecordsBytes );
+		}
+		if( propHullBytes > 0 )
+		{
+			CRC32_UpdateChecksum( propCRC, propHullVerts.Ptr(), ( int )propHullBytes );
+		}
+		if( propOffsetBytes > 0 )
+		{
+			CRC32_UpdateChecksum( propCRC, areaPropOffset.Ptr(), ( int )propOffsetBytes );
+		}
+		if( propIdsBytes > 0 )
+		{
+			CRC32_UpdateChecksum( propCRC, areaPropIds.Ptr(), ( int )propIdsBytes );
+		}
+		CRC32_FinishChecksum( propCRC );
+	}
+
+	const uint32 numSections = hasPropSection ? ( BAAS_REQUIRED_SECTION_COUNT + 1u ) : BAAS_REQUIRED_SECTION_COUNT;
+	const uint64 sectionSizes[BAAS_REQUIRED_SECTION_COUNT + 1] =
 	{
 		( uint64 )settBuf.Num(),
 		( uint64 )planeList.Num() * sizeof( idPlane ),
@@ -2939,12 +3715,14 @@ bool idAASFileLocal::WriteBinary( const idStr& baasFileName, unsigned int mapFil
 		( uint64 )roffCount * sizeof( uint32 ),
 		( uint64 )numReach * sizeof( aasReachHot_t ),
 		( uint64 )numReach * sizeof( aasReachCold_t ),
-		( uint64 )specBuf.Num()
+		( uint64 )specBuf.Num(),
+		propSectionSize
 	};
 
-	baasSectionDirEntry_t dirEntries[BAAS_REQUIRED_SECTION_COUNT];
+	static const char propFourCC[4] = { 'P', 'R', 'O', 'P' };
+	baasSectionDirEntry_t dirEntries[BAAS_REQUIRED_SECTION_COUNT + 1];
 	uint64 curOffset = sizeof( baasHeader_t );
-	for( uint32 s = 0; s < BAAS_REQUIRED_SECTION_COUNT; s++ )
+	for( uint32 s = 0; s < numSections; s++ )
 	{
 		const uint64 sz = sectionSizes[s];
 		const uint64 pad = ( uint64 )ComputeSectionPad( sz );
@@ -2954,7 +3732,7 @@ bool idAASFileLocal::WriteBinary( const idStr& baasFileName, unsigned int mapFil
 			return false;
 		}
 		memset( &dirEntries[s], 0, sizeof( dirEntries[s] ) );
-		memcpy( dirEntries[s].fourCC, sectionNames[s], 4 );
+		memcpy( dirEntries[s].fourCC, ( s < BAAS_REQUIRED_SECTION_COUNT ) ? sectionNames[s] : propFourCC, 4 );
 		dirEntries[s].flags = 0;
 		dirEntries[s].offset = curOffset;
 		dirEntries[s].size = sz;
@@ -2962,14 +3740,14 @@ bool idAASFileLocal::WriteBinary( const idStr& baasFileName, unsigned int mapFil
 		curOffset += sz + pad;
 	}
 
-	const uint64 dirBytes = sizeof( dirEntries );
+	const uint64 dirBytes = ( uint64 )numSections * ( uint64 )sizeof( baasSectionDirEntry_t );
 	if( curOffset > ( uint64 )INT_MAX - dirBytes )
 	{
 		common->Warning( "WriteBinary '%s': file size exceeds 2 GiB limit", baasFileName.c_str() );
 		return false;
 	}
 
-	const uint32 sectionCRCs[BAAS_REQUIRED_SECTION_COUNT] =
+	const uint32 sectionCRCs[BAAS_REQUIRED_SECTION_COUNT + 1] =
 	{
 		CRC32_BlockChecksum( settBuf.Ptr(), settBuf.Num() ),
 		CRC32_BlockChecksum( planeList.Ptr(), ( int )sectionSizes[1] ),
@@ -2986,14 +3764,15 @@ bool idAASFileLocal::WriteBinary( const idStr& baasFileName, unsigned int mapFil
 		CRC32_BlockChecksum( roffPtr, ( int )sectionSizes[12] ),
 		CRC32_BlockChecksum( rhotPtr, ( int )sectionSizes[13] ),
 		CRC32_BlockChecksum( rcldPtr, ( int )sectionSizes[14] ),
-		CRC32_BlockChecksum( specBuf.Ptr(), specBuf.Num() )
+		CRC32_BlockChecksum( specBuf.Ptr(), specBuf.Num() ),
+		( uint32 )propCRC
 	};
-	for( uint32 s = 0; s < BAAS_REQUIRED_SECTION_COUNT; s++ )
+	for( uint32 s = 0; s < numSections; s++ )
 	{
 		dirEntries[s].crc32 = sectionCRCs[s];
 	}
 	const uint64 sectionDirOffset = curOffset;
-	const uint32 sectionsCRC = CRC32_BlockChecksum( dirEntries, ( int )sizeof( dirEntries ) );
+	const uint32 sectionsCRC = CRC32_BlockChecksum( dirEntries, ( int )dirBytes );
 
 	const uint64 computedHash64 = ( reachesNormalized && crc == mapFileCRC && contentHash64 != 0 )
 								  ? contentHash64
@@ -3025,11 +3804,11 @@ bool idAASFileLocal::WriteBinary( const idStr& baasFileName, unsigned int mapFil
 	hdr.numClusters = ( uint32 )clusters.Num();
 	hdr.numReach = ( uint32 )numReach;
 	hdr.numSpecialReach = ( uint32 )numSpec;
-	hdr.numSections = BAAS_REQUIRED_SECTION_COUNT;
+	hdr.numSections = numSections;
 	hdr.sectionDirOffset = sectionDirOffset;
 	hdr.maxTreeDepth = ( uint32 )treeDepth;
 	hdr.sectionsCRC32 = sectionsCRC;
-	hdr.propBakeCRC = 0;
+	hdr.propBakeCRC = propBakeCRC;
 	hdr.headerCRC32 = CRC32_BlockChecksum( &hdr, ( int )offsetof( baasHeader_t, headerCRC32 ) );
 
 	common->Printf( "writing %s\n", baasFileName.c_str() );
@@ -3141,9 +3920,34 @@ bool idAASFileLocal::WriteBinary( const idStr& baasFileName, unsigned int mapFil
 		}
 	}
 
+	if( ok && hasPropSection )
+	{
+		ok = WriteAllBytes( &bufferedFile, &hdrProp, sizeof( hdrProp ) );
+		if( ok && propRecordsBytes > 0 )
+		{
+			ok = WriteAllBytes( &bufferedFile, propRecords.Ptr(), propRecordsBytes );
+		}
+		if( ok && propHullBytes > 0 )
+		{
+			ok = WriteAllBytes( &bufferedFile, propHullVerts.Ptr(), propHullBytes );
+		}
+		if( ok && propOffsetBytes > 0 )
+		{
+			ok = WriteAllBytes( &bufferedFile, areaPropOffset.Ptr(), propOffsetBytes );
+		}
+		if( ok && propIdsBytes > 0 )
+		{
+			ok = WriteAllBytes( &bufferedFile, areaPropIds.Ptr(), propIdsBytes );
+		}
+		if( ok )
+		{
+			ok = WriteZeroPad( &bufferedFile, ComputeSectionPad( propSectionSize ) );
+		}
+	}
+
 	if( ok )
 	{
-		ok = WriteAllBytes( &bufferedFile, dirEntries, sizeof( dirEntries ) );
+		ok = WriteAllBytes( &bufferedFile, dirEntries, dirBytes );
 	}
 
 	if( !ok || !bufferedFile.Close() )
@@ -3421,7 +4225,21 @@ bool idAASFileLocal::LoadBinary( const idStr& baasFileName, unsigned int mapFile
 		secRole[idx] = ( int )r;
 	}
 
+	static const char propFourCC[4] = { 'P', 'R', 'O', 'P' };
+	const int propSecIdx = FindSectionIndex( dirEntries, hdr.numSections, propFourCC );
+	if( propSecIdx >= 0 )
+	{
+		if( dirEntries[propSecIdx].size < sizeof( baasPropSectionHeader_t ) )
+		{
+			common->Warning( "LoadBinary '%s': PROP section too small (%llu bytes)",
+							 baasFileName.c_str(), ( unsigned long long )dirEntries[propSecIdx].size );
+			return false;
+		}
+		secRole[propSecIdx] = 16;
+	}
+
 	idStr canonical = baasFileName;
+	canonical.IStripTrailingOnce( ".tmp" );
 	canonical.IStripTrailingOnce( ".baas" );
 	name = canonical;
 	crc = hdr.geometryCRC;
@@ -3611,6 +4429,134 @@ bool idAASFileLocal::LoadBinary( const idStr& baasFileName, unsigned int mapFile
 			{
 				common->Warning( "LoadBinary '%s': invalid SPEC payload", baasFileName.c_str() );
 				return failClean();
+			}
+		}
+		else if( role == 16 ) // PROP (WP-AD8)
+		{
+			baasPropSectionHeader_t hdrProp;
+			if( !ReadAllBytes( fp, &hdrProp, sizeof( hdrProp ) ) )
+			{
+				common->Warning( "LoadBinary '%s': read failed on PROP header", baasFileName.c_str() );
+				return failClean();
+			}
+			if( hdrProp.version != BAAS_PROP_VERSION ||
+					hdrProp.numProps > ( uint32 )( INT_MAX / 2 ) ||
+					hdrProp.numHullVerts > ( uint32 )( INT_MAX / ( int )sizeof( idVec2 ) ) ||
+					hdrProp.numAreaPropIds > ( uint32 )( INT_MAX / ( int )sizeof( uint32 ) ) )
+			{
+				common->Warning( "LoadBinary '%s': invalid PROP header (version=%u props=%u verts=%u ids=%u)",
+								 baasFileName.c_str(), hdrProp.version, hdrProp.numProps, hdrProp.numHullVerts, hdrProp.numAreaPropIds );
+				return failClean();
+			}
+			const uint64 propRecordsBytes = ( uint64 )hdrProp.numProps * ( uint64 )sizeof( baasPropRecord_t );
+			const uint64 propHullBytes = ( uint64 )hdrProp.numHullVerts * ( uint64 )sizeof( idVec2 );
+			const uint64 propOffsetBytes = ( ( uint64 )hdr.numAreas + 1ull ) * ( uint64 )sizeof( uint32 );
+			const uint64 propIdsBytes = ( uint64 )hdrProp.numAreaPropIds * ( uint64 )sizeof( uint32 );
+			const uint64 expectedPropBytes = ( uint64 )sizeof( baasPropSectionHeader_t ) + propRecordsBytes + propHullBytes + propOffsetBytes + propIdsBytes;
+			if( expectedPropBytes != sz )
+			{
+				common->Warning( "LoadBinary '%s': PROP section size mismatch (%llu != %llu)",
+								 baasFileName.c_str(), ( unsigned long long )sz, ( unsigned long long )expectedPropBytes );
+				return failClean();
+			}
+
+			propRecords.SetNum( ( int )hdrProp.numProps );
+			propHullVerts.SetNum( ( int )hdrProp.numHullVerts );
+			areaPropOffset.SetNum( ( int )hdr.numAreas + 1 );
+			areaPropIds.SetNum( ( int )hdrProp.numAreaPropIds );
+
+			unsigned int crcAcc = 0;
+			CRC32_InitChecksum( crcAcc );
+			CRC32_UpdateChecksum( crcAcc, &hdrProp, ( int )sizeof( hdrProp ) );
+			if( propRecordsBytes > 0 )
+			{
+				if( !ReadAllBytes( fp, propRecords.Ptr(), propRecordsBytes ) )
+				{
+					return failClean();
+				}
+				CRC32_UpdateChecksum( crcAcc, propRecords.Ptr(), ( int )propRecordsBytes );
+			}
+			if( propHullBytes > 0 )
+			{
+				if( !ReadAllBytes( fp, propHullVerts.Ptr(), propHullBytes ) )
+				{
+					return failClean();
+				}
+				CRC32_UpdateChecksum( crcAcc, propHullVerts.Ptr(), ( int )propHullBytes );
+			}
+			if( propOffsetBytes > 0 )
+			{
+				if( !ReadAllBytes( fp, areaPropOffset.Ptr(), propOffsetBytes ) )
+				{
+					return failClean();
+				}
+				CRC32_UpdateChecksum( crcAcc, areaPropOffset.Ptr(), ( int )propOffsetBytes );
+			}
+			if( propIdsBytes > 0 )
+			{
+				if( !ReadAllBytes( fp, areaPropIds.Ptr(), propIdsBytes ) )
+				{
+					return failClean();
+				}
+				CRC32_UpdateChecksum( crcAcc, areaPropIds.Ptr(), ( int )propIdsBytes );
+			}
+			CRC32_FinishChecksum( crcAcc );
+			if( crcAcc != entry.crc32 )
+			{
+				common->Warning( "LoadBinary '%s': PROP CRC mismatch", baasFileName.c_str() );
+				return failClean();
+			}
+
+			for( uint32 v = 0; v < hdrProp.numHullVerts; v++ )
+			{
+				if( !IsValidBinaryFloat( propHullVerts[( int )v].x ) || !IsValidBinaryFloat( propHullVerts[( int )v].y ) )
+				{
+					common->Warning( "LoadBinary '%s': PROP hull vertex %u has non-finite float", baasFileName.c_str(), v );
+					return failClean();
+				}
+			}
+			for( uint32 p = 0; p < hdrProp.numProps; p++ )
+			{
+				const baasPropRecord_t& rec = propRecords[( int )p];
+				if( rec.reserved != 0u ||
+						rec.mapEntityIndex < 1 || rec.mapEntityIndex >= INT_MAX ||
+						( rec.flags & ~( BAAS_PROP_FLAG_SOLID | BAAS_PROP_FLAG_FORCE_OBSTACLE ) ) != 0u ||
+						!IsValidBinaryFloat( rec.boundsMin.x ) || !IsValidBinaryFloat( rec.boundsMin.y ) ||
+						!IsValidBinaryFloat( rec.boundsMax.x ) || !IsValidBinaryFloat( rec.boundsMax.y ) ||
+						!IsValidBinaryFloat( rec.minZ ) || !IsValidBinaryFloat( rec.maxZ ) ||
+						rec.boundsMin.x > rec.boundsMax.x || rec.boundsMin.y > rec.boundsMax.y || rec.minZ > rec.maxZ ||
+						rec.numHullVerts < 3 || rec.numHullVerts > BAAS_PROP_MAX_HULL_VERTS ||
+						( uint64 )rec.firstHullVert + ( uint64 )rec.numHullVerts > ( uint64 )hdrProp.numHullVerts ||
+						!AAS_IsStrictlyConvexCCWHull2D( &propHullVerts[( int )rec.firstHullVert], ( int )rec.numHullVerts ) )
+				{
+					common->Warning( "LoadBinary '%s': PROP record %u invalid", baasFileName.c_str(), p );
+					return failClean();
+				}
+			}
+			if( areaPropOffset[0] != 0u || areaPropOffset[( int )hdr.numAreas] != hdrProp.numAreaPropIds )
+			{
+				common->Warning( "LoadBinary '%s': PROP areaPropOffset sentinel mismatch", baasFileName.c_str() );
+				return failClean();
+			}
+			for( uint32 a = 0; a < hdr.numAreas; a++ )
+			{
+				if( areaPropOffset[( int )a] > areaPropOffset[( int )a + 1] )
+				{
+					common->Warning( "LoadBinary '%s': PROP areaPropOffset not monotonic at area %u", baasFileName.c_str(), a );
+					return failClean();
+				}
+			}
+			for( uint32 k = 0; k < hdrProp.numAreaPropIds; k++ )
+			{
+				if( areaPropIds[( int )k] >= hdrProp.numProps )
+				{
+					common->Warning( "LoadBinary '%s': PROP areaPropIds[%u] = %u out of range", baasFileName.c_str(), k, areaPropIds[( int )k] );
+					return failClean();
+				}
+			}
+			if( hdrProp.numProps == 0 )
+			{
+				areaPropOffset.Clear();
 			}
 		}
 		else if( role >= 0 )
@@ -4103,7 +5049,7 @@ bool idAASFileLocal::LoadBinary( const idStr& baasFileName, unsigned int mapFile
 idAASFileLocal::CompareFiles
 ================
 */
-bool idAASFileLocal::CompareFiles( const idAASFileLocal& a, const idAASFileLocal& b, idStr& outDiff )
+bool idAASFileLocal::CompareFiles( const idAASFileLocal& a, const idAASFileLocal& b, idStr& outDiff, bool comparePropSection )
 {
 	if( a.crc != b.crc )
 	{
@@ -4484,6 +5430,80 @@ bool idAASFileLocal::CompareFiles( const idAASFileLocal& a, const idAASFileLocal
 		}
 	}
 
+	if( comparePropSection )
+	{
+		if( a.propBakeCRC != b.propBakeCRC )
+		{
+			outDiff.Format( "propBakeCRC 0x%08x != 0x%08x", a.propBakeCRC, b.propBakeCRC );
+			return false;
+		}
+		if( a.propRecords.Num() != b.propRecords.Num() )
+		{
+			outDiff.Format( "propRecords count %d != %d", a.propRecords.Num(), b.propRecords.Num() );
+			return false;
+		}
+		for( int i = 0; i < a.propRecords.Num(); i++ )
+		{
+			const baasPropRecord_t& pa = a.propRecords[i];
+			const baasPropRecord_t& pb = b.propRecords[i];
+			if( pa.mapEntityIndex != pb.mapEntityIndex ||
+					!FloatBitEqual( pa.boundsMin.x, pb.boundsMin.x ) ||
+					!FloatBitEqual( pa.boundsMin.y, pb.boundsMin.y ) ||
+					!FloatBitEqual( pa.boundsMax.x, pb.boundsMax.x ) ||
+					!FloatBitEqual( pa.boundsMax.y, pb.boundsMax.y ) ||
+					!FloatBitEqual( pa.minZ, pb.minZ ) ||
+					!FloatBitEqual( pa.maxZ, pb.maxZ ) ||
+					pa.firstHullVert != pb.firstHullVert ||
+					pa.numHullVerts != pb.numHullVerts ||
+					pa.flags != pb.flags ||
+					pa.reserved != pb.reserved )
+			{
+				outDiff.Format( "propRecords[%d] mismatch", i );
+				return false;
+			}
+		}
+		if( a.propHullVerts.Num() != b.propHullVerts.Num() )
+		{
+			outDiff.Format( "propHullVerts count %d != %d", a.propHullVerts.Num(), b.propHullVerts.Num() );
+			return false;
+		}
+		for( int i = 0; i < a.propHullVerts.Num(); i++ )
+		{
+			if( !FloatBitEqual( a.propHullVerts[i].x, b.propHullVerts[i].x ) ||
+					!FloatBitEqual( a.propHullVerts[i].y, b.propHullVerts[i].y ) )
+			{
+				outDiff.Format( "propHullVerts[%d] mismatch", i );
+				return false;
+			}
+		}
+		if( a.areaPropOffset.Num() != b.areaPropOffset.Num() )
+		{
+			outDiff.Format( "areaPropOffset count %d != %d", a.areaPropOffset.Num(), b.areaPropOffset.Num() );
+			return false;
+		}
+		for( int i = 0; i < a.areaPropOffset.Num(); i++ )
+		{
+			if( a.areaPropOffset[i] != b.areaPropOffset[i] )
+			{
+				outDiff.Format( "areaPropOffset[%d] %u != %u", i, a.areaPropOffset[i], b.areaPropOffset[i] );
+				return false;
+			}
+		}
+		if( a.areaPropIds.Num() != b.areaPropIds.Num() )
+		{
+			outDiff.Format( "areaPropIds count %d != %d", a.areaPropIds.Num(), b.areaPropIds.Num() );
+			return false;
+		}
+		for( int i = 0; i < a.areaPropIds.Num(); i++ )
+		{
+			if( a.areaPropIds[i] != b.areaPropIds[i] )
+			{
+				outDiff.Format( "areaPropIds[%d] %u != %u", i, a.areaPropIds[i], b.areaPropIds[i] );
+				return false;
+			}
+		}
+	}
+
 	outDiff.Clear();
 	return true;
 }
@@ -4672,7 +5692,7 @@ bool idAASFile::VerifyBinaryFile( const char* aasPath, idStr& outReport )
 	}
 
 	idStr diff;
-	if( !idAASFileLocal::CompareFiles( binFile, textFile, diff ) )
+	if( !idAASFileLocal::CompareFiles( binFile, textFile, diff, false ) )
 	{
 		outReport.Format( "CompareFiles mismatch (%s vs %s): %s", baasPath.c_str(), canonical.c_str(), diff.c_str() );
 		return false;
@@ -5655,6 +6675,11 @@ int idAASFileLocal::MemorySize() const
 	{
 		size += sizeof( idReachability_Walk ) * NumReachabilities();
 	}
+
+	size += ( int )( propRecords.Allocated()
+				   + propHullVerts.Allocated()
+				   + areaPropOffset.Allocated()
+				   + areaPropIds.Allocated() );
 
 	return size;
 }

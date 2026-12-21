@@ -567,7 +567,7 @@ void idClip::VerifyGather( const listParms_t& parms, bool usedPack ) const
 {
 	if( parms.maxCount > verifyBufferCap )
 	{
-		const int newCap = Max( MAX_GENTITIES, parms.maxCount );
+		const int newCap = Max( GetMaxGatherClipModels(), parms.maxCount );
 		if( verifyBuffer != NULL )
 		{
 			Mem_Free( verifyBuffer );
@@ -628,6 +628,16 @@ void idClip::VerifyGather( const listParms_t& parms, bool usedPack ) const
 	}
 }
 #endif
+
+/*
+================
+idClip::GetMaxGatherClipModels
+================
+*/
+int idClip::GetMaxGatherClipModels() const
+{
+	return MAX_GENTITIES + gameLocal.staticProps.Num();
+}
 
 /*
 ================
@@ -746,18 +756,24 @@ int idClip::EntitiesTouchingBounds( const idBounds& bounds, int contentMask, idE
 	int i, j, count, entCount;
 
 	//puncho start - MP-A4 (K26a): the list is in the scratch arena, cut to its results
+	const int maxGather = GetMaxGatherClipModels();
 	idScratchScope scratch( "idClip::EntitiesTouchingBounds" );
-	idClipModel** clipModelList = scratch.Alloc< idClipModel* >( MAX_GENTITIES );
-	count = GatherClipModels( CLIPQ_GATHER_ENTITIES, bounds, contentMask, clipModelList, MAX_GENTITIES );
+	idClipModel** clipModelList = scratch.Alloc< idClipModel* >( maxGather );
+	count = GatherClipModels( CLIPQ_GATHER_ENTITIES, bounds, contentMask, clipModelList, maxGather );
 	scratch.Trim( clipModelList, count );
 	//puncho end
 	entCount = 0;
 	for( i = 0; i < count; i++ )
 	{
+		idEntity* ent = clipModelList[i]->entity;
+		if( ent == NULL || ( ent == gameLocal.world && clipModelList[i]->id > 0 ) )
+		{
+			continue;
+		}
 		// entity could already be in the list because an entity can use multiple clip models
 		for( j = 0; j < entCount; j++ )
 		{
-			if( entityList[j] == clipModelList[i]->entity )
+			if( entityList[j] == ent )
 			{
 				break;
 			}
@@ -769,7 +785,7 @@ int idClip::EntitiesTouchingBounds( const idBounds& bounds, int contentMask, idE
 				gameLocal.Warning( "idClip::EntitiesTouchingBounds: max count" );
 				return entCount;
 			}
-			entityList[entCount] = clipModelList[i]->entity;
+			entityList[entCount] = ent;
 			entCount++;
 		}
 	}
@@ -790,13 +806,13 @@ idClip::GetTraceClipModels
                             friendly minions out of each other's sweeps, plans/ai-avoidance/00-PLAN.md §3.2 )
 ====================
 */
-int idClip::GetTraceClipModels( const idBounds& bounds, int contentMask, const idEntity* passEntity, const idClipModel* mdl, idClipModel** clipModelList ) const
+int idClip::GetTraceClipModels( const idBounds& bounds, int contentMask, const idEntity* passEntity, const idClipModel* mdl, idClipModel** clipModelList, int maxCount ) const
 {
 	int i, num;
 	idClipModel*	cm;
 	idEntity* passOwner;
 
-	num = ClipModelsTouchingBounds( bounds, contentMask, clipModelList, MAX_GENTITIES );
+	num = ClipModelsTouchingBounds( bounds, contentMask, clipModelList, maxCount );
 
 	//puncho start - ai-avoidance (WP-A3): one compare per candidate, before the pass entity tests; point traces pass
 	// mdl NULL and are not touched. Counted for the think-loop census
@@ -1017,9 +1033,10 @@ void idClip::TranslationEntities( trace_t& results, const idVec3& start, const i
 	}
 
 	//puncho start - MP-A4 (K26a): the list is in the scratch arena, cut to its results
+	const int maxGather = GetMaxGatherClipModels();
 	idScratchScope scratch( "idClip::TranslationEntities" );
-	idClipModel** clipModelList = scratch.Alloc< idClipModel* >( MAX_GENTITIES );
-	num = GetTraceClipModels( traceBounds, contentMask, passEntity, mdl, clipModelList );
+	idClipModel** clipModelList = scratch.Alloc< idClipModel* >( maxGather );
+	num = GetTraceClipModels( traceBounds, contentMask, passEntity, mdl, clipModelList, maxGather );
 	scratch.Trim( clipModelList, num );
 	//puncho end
 
@@ -1119,9 +1136,10 @@ bool idClip::Translation( trace_t& results, const idVec3& start, const idVec3& e
 	}
 
 	//puncho start - MP-A4 (K26a): the list is in the scratch arena, cut to its results
+	const int maxGather = GetMaxGatherClipModels();
 	idScratchScope scratch( "idClip::Translation" );
-	idClipModel** clipModelList = scratch.Alloc< idClipModel* >( MAX_GENTITIES );
-	num = GetTraceClipModels( traceBounds, contentMask, passEntity, mdl, clipModelList );
+	idClipModel** clipModelList = scratch.Alloc< idClipModel* >( maxGather );
+	num = GetTraceClipModels( traceBounds, contentMask, passEntity, mdl, clipModelList, maxGather );
 	scratch.Trim( clipModelList, num );
 	//puncho end
 
@@ -1224,9 +1242,10 @@ bool idClip::Rotation( trace_t& results, const idVec3& start, const idRotation& 
 	}
 
 	//puncho start - MP-A4 (K26a): the list is in the scratch arena, cut to its results
+	const int maxGather = GetMaxGatherClipModels();
 	idScratchScope scratch( "idClip::Rotation" );
-	idClipModel** clipModelList = scratch.Alloc< idClipModel* >( MAX_GENTITIES );
-	num = GetTraceClipModels( traceBounds, contentMask, passEntity, mdl, clipModelList );
+	idClipModel** clipModelList = scratch.Alloc< idClipModel* >( maxGather );
+	num = GetTraceClipModels( traceBounds, contentMask, passEntity, mdl, clipModelList, maxGather );
 	scratch.Trim( clipModelList, num );
 	//puncho end
 
@@ -1334,8 +1353,9 @@ bool idClip::Motion( trace_t& results, const idVec3& start, const idVec3& end, c
 
 	//puncho start - MP-A4 (K26a): the list is in the scratch arena, after the pure rotation and translation hand-offs,
 	// so neither nests under an unfilled list; one of the two fills below runs, and it trims
+	const int maxGather = GetMaxGatherClipModels();
 	idScratchScope scratch( "idClip::Motion" );
-	idClipModel** clipModelList = scratch.Alloc< idClipModel* >( MAX_GENTITIES );
+	idClipModel** clipModelList = scratch.Alloc< idClipModel* >( maxGather );
 	//puncho end
 
 	trm = TraceModelForClipModel( mdl );
@@ -1376,7 +1396,7 @@ bool idClip::Motion( trace_t& results, const idVec3& start, const idVec3& end, c
 			}
 		}
 
-		num = GetTraceClipModels( traceBounds, contentMask, passEntity, mdl, clipModelList );
+		num = GetTraceClipModels( traceBounds, contentMask, passEntity, mdl, clipModelList, maxGather );
 		scratch.Trim( clipModelList, num );		//puncho - MP-A4 (K26a)
 
 		for( i = 0; i < num; i++ )
@@ -1453,7 +1473,7 @@ bool idClip::Motion( trace_t& results, const idVec3& start, const idVec3& end, c
 		if( num == -1 )
 		{
 			traceBounds.FromBoundsRotation( trm->bounds, endPosition, trmAxis, endRotation );
-			num = GetTraceClipModels( traceBounds, contentMask, passEntity, mdl, clipModelList );
+			num = GetTraceClipModels( traceBounds, contentMask, passEntity, mdl, clipModelList, maxGather );
 			scratch.Trim( clipModelList, num );		//puncho - MP-A4 (K26a)
 		}
 
@@ -1559,9 +1579,10 @@ int idClip::Contacts( contactInfo_t* contacts, const int maxContacts, const idVe
 	}
 
 	//puncho start - MP-A4 (K26a): the list is in the scratch arena, cut to its results
+	const int maxGather = GetMaxGatherClipModels();
 	idScratchScope scratch( "idClip::Contacts" );
-	idClipModel** clipModelList = scratch.Alloc< idClipModel* >( MAX_GENTITIES );
-	num = GetTraceClipModels( traceBounds, contentMask, passEntity, mdl, clipModelList );
+	idClipModel** clipModelList = scratch.Alloc< idClipModel* >( maxGather );
+	num = GetTraceClipModels( traceBounds, contentMask, passEntity, mdl, clipModelList, maxGather );
 	scratch.Trim( clipModelList, num );
 	//puncho end
 
@@ -1658,9 +1679,10 @@ int idClip::Contents( const idVec3& start, const idClipModel* mdl, const idMat3&
 	}
 
 	//puncho start - MP-A4 (K26a): the list is in the scratch arena, cut to its results
+	const int maxGather = GetMaxGatherClipModels();
 	idScratchScope scratch( "idClip::Contents" );
-	idClipModel** clipModelList = scratch.Alloc< idClipModel* >( MAX_GENTITIES );
-	num = GetTraceClipModels( traceBounds, -1, passEntity, mdl, clipModelList );
+	idClipModel** clipModelList = scratch.Alloc< idClipModel* >( maxGather );
+	num = GetTraceClipModels( traceBounds, -1, passEntity, mdl, clipModelList, maxGather );
 	scratch.Trim( clipModelList, num );
 	//puncho end
 
@@ -1795,7 +1817,16 @@ bool idClip::GetModelContactFeature( const contactInfo_t& contact, const idClipM
 	handle = -1;
 	winding.Clear();
 
-	if( clipModel == NULL )
+	if( ( clipModel == NULL || clipModel == &defaultClipModel ) && contact.entityNum == ENTITYNUM_WORLD && contact.id > 0 )
+	{
+		const idClipModel* propCM = gameLocal.staticProps.GetClipModel( contact.id - 1 );
+		if( propCM != NULL )
+		{
+			clipModel = propCM;
+		}
+	}
+
+	if( clipModel == NULL || clipModel == &defaultClipModel )
 	{
 		handle = 0;
 	}
@@ -2091,9 +2122,10 @@ void idClip::DrawClipModels( const idVec3& eye, const float radius, const idEnti
 	bounds = idBounds( eye ).Expand( radius );
 
 	//puncho start - MP-A4 (K26a): the list is in the scratch arena, cut to its results
+	const int maxGather = GetMaxGatherClipModels();
 	idScratchScope scratch( "idClip::DrawClipModels" );
-	idClipModel** clipModelList = scratch.Alloc< idClipModel* >( MAX_GENTITIES );
-	num = idClip::ClipModelsTouchingBounds( bounds, -1, clipModelList, MAX_GENTITIES );
+	idClipModel** clipModelList = scratch.Alloc< idClipModel* >( maxGather );
+	num = idClip::ClipModelsTouchingBounds( bounds, -1, clipModelList, maxGather );
 	scratch.Trim( clipModelList, num );
 	//puncho end
 

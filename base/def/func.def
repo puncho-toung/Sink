@@ -316,6 +316,9 @@ entityDef func_static {
 	"editor_bool inline"		"If true, turn the model into map geometry at dmap time"
 	"editor_bool aas_obstacle"	"1 = force AI to treat this static entity as a solid obstacle (overrides arch pass-through guard and registers in AAS Tier 2B)."
 	"editor_var ai_obstacle_tier"	"AI obstacle tier override: auto (default), ignore, crowd (Tier 2A prop grid), or aas (Tier 2B AAS + prop grid)."
+	"editor_bool aas_solid"		"1 = always carve this entity into compile-time AAS solid geometry regardless of radius."
+	"editor_var aas_types"			"Space/comma-separated AAS fileExtensions (e.g. aas48 aas96) this prop blocks when specified; empty = all types."
+	"editor_bool noStaticRow"		"1 = keep as a full spawned idStaticEntity even when worldspawn staticPropRows is 1."
 
 	"spawnclass"				"idStaticEntity"
 	

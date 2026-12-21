@@ -1936,9 +1936,10 @@ void idPlayer::UpdateFocus()
 	bounds.AddPoint( end );
 
 	//puncho start - MP-A4 (K26a): the list is in the scratch arena, cut to its results
+	const int maxGather = gameLocal.clip.GetMaxGatherClipModels();
 	idScratchScope scratch( "idPlayer::UpdateFocus" );
-	idClipModel** clipModelList = scratch.Alloc< idClipModel* >( MAX_GENTITIES );
-	listedClipModels = gameLocal.clip.ClipModelsTouchingBounds( bounds, -1, clipModelList, MAX_GENTITIES );
+	idClipModel** clipModelList = scratch.Alloc< idClipModel* >( maxGather );
+	listedClipModels = gameLocal.clip.ClipModelsTouchingBounds( bounds, -1, clipModelList, maxGather );
 	scratch.Trim( clipModelList, listedClipModels );
 	//puncho end
 

@@ -557,6 +557,77 @@ int idAASFileLocal::BoundsReachableAreaNum( const idBounds& bounds, const int ar
 
 /*
 ============
+idAASFileLocal::GetBoundsAreas_r
+
+WP-AD8: Iterative BSP traversal collecting all area numbers overlapped by bounds.
+Uses a fixed stack (zero recursion overflow risk).
+============
+*/
+void idAASFileLocal::GetBoundsAreas_r( int nodeNum, const idBounds& bounds, idList<int>& outAreas ) const
+{
+	if( nodes.Num() <= 1 || planeList.Num() < 2 || nodeNum == 0 )
+	{
+		return;
+	}
+
+	int stack[MAX_AAS_TREE_DEPTH + 16];
+	int sp = 0;
+	stack[sp++] = nodeNum;
+
+	while( sp > 0 )
+	{
+		int cur = stack[--sp];
+		while( cur != 0 )
+		{
+			if( cur < 0 )
+			{
+				const int areaNum = -cur;
+				if( areaNum > 0 && areaNum < areas.Num() )
+				{
+					outAreas.Append( areaNum );
+				}
+				break;
+			}
+			if( cur >= nodes.Num() )
+			{
+				break;
+			}
+			const aasNode_t* node = &nodes[cur];
+			if( node->planeNum < 0 || node->planeNum >= planeList.Num() )
+			{
+				break;
+			}
+			const int res = bounds.PlaneSide( planeList[node->planeNum] );
+			if( res == PLANESIDE_BACK )
+			{
+				cur = node->children[1];
+			}
+			else if( res == PLANESIDE_FRONT )
+			{
+				cur = node->children[0];
+			}
+			else
+			{
+				const int backChild = node->children[1];
+				if( backChild != 0 )
+				{
+					if( sp < ( int )( sizeof( stack ) / sizeof( stack[0] ) ) )
+					{
+						stack[sp++] = backChild;
+					}
+					else
+					{
+						common->Warning( "idAASFileLocal::GetBoundsAreas_r: stack overflow at node %d", cur );
+					}
+				}
+				cur = node->children[0];
+			}
+		}
+	}
+}
+
+/*
+============
 idAASFileLocal::PushPointIntoAreaNum
 ============
 */

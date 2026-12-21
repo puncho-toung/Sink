@@ -3809,6 +3809,7 @@ void idGameLocal::InitConsoleCommands()
 	cmdSystem->AddCommand( "aiDynObsTest",			AIDynObsTest_Command_f,		CMD_FL_GAME | CMD_FL_CHEAT,	"WP-AD5: run automated Gate B1/B2-stress/B3 dynamic obstacle & prop grid tests" );
 	cmdSystem->AddCommand( "aasToolkitTest",		AASToolkitTest_Command_f,	CMD_FL_GAME | CMD_FL_CHEAT,	"WP-AD6: run automated C1/C2/C3 navigation toolkit gate tests [all|c1|c2|c3]" );
 	cmdSystem->AddCommand( "aasBinaryTest",			Cmd_AASBinaryTest_f,		CMD_FL_GAME | CMD_FL_CHEAT,	"WP-AD7: run Gate AAS-B (.baas parity/fuzz/digest) and Gate AAS-C (stamp/nlw5/.nld4) tests [all|b|c]" );
+	cmdSystem->AddCommand( "aasStaticPropTest",		AASStaticPropTest_Command_f, CMD_FL_GAME | CMD_FL_CHEAT,	"WP-AD8: run automated static-prop row & .baas PROP gate tests [d1|d2|verify]" );
 #endif
 	cmdSystem->AddCommand( "testDamage",			Cmd_TestDamage_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"tests a damage def", idCmdSystem::ArgCompletion_Decl<DECL_ENTITYDEF> );
 	cmdSystem->AddCommand( "weaponSplat",			Cmd_WeaponSplat_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"projects a blood splat on the player weapon" );

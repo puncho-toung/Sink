@@ -58,6 +58,7 @@ public:
 	virtual int					PointAreaNum( const idVec3& origin ) const;
 	virtual int					PointReachableAreaNum( const idVec3& origin, const idBounds& searchBounds, const int areaFlags, const int excludeTravelFlags ) const;
 	virtual int					BoundsReachableAreaNum( const idBounds& bounds, const int areaFlags, const int excludeTravelFlags ) const;
+	virtual void				GetBoundsAreas_r( int nodeNum, const idBounds& bounds, idList<int>& outAreas ) const;
 	virtual void				PushPointIntoAreaNum( int areaNum, idVec3& point ) const;
 	virtual bool				Trace( aasTrace_t& trace, const idVec3& start, const idVec3& end ) const;
 	virtual void				PrintInfo() const;
@@ -73,7 +74,17 @@ public:
 	bool						LoadText( const idStr& fileName, unsigned int mapFileCRC );
 	virtual bool				DumpText( const idStr& outFileName ) const;
 	uint64						ComputeContentHash64() const;
-	static bool					CompareFiles( const idAASFileLocal& a, const idAASFileLocal& b, idStr& outDiff );
+	static bool					CompareFiles( const idAASFileLocal& a, const idAASFileLocal& b, idStr& outDiff, bool comparePropSection = true );
+
+	void						SetPropBakeCRC( uint32 crcValue )
+	{
+		propBakeCRC = crcValue;
+	}
+	void						SetPropSectionData(
+		const idList<baasPropRecord_t, TAG_AAS>& inRecords,
+		const idList<idVec2, TAG_AAS>& inHullVerts,
+		const idList<uint32, TAG_AAS>& inAreaPropOffset,
+		const idList<uint32, TAG_AAS>& inAreaPropIds );
 
 	void						ReportRoutingEfficiency() const;
 	void						Optimize();

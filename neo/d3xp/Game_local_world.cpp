@@ -1100,8 +1100,9 @@ void idGameLocal::RadiusPush( const idVec3& origin, const float radius, const fl
 	// get all clip models touching the bounds
 	//puncho start - MP-A4 (K26a): the list is in the scratch arena, cut to its results
 	idScratchScope scratch( "idGameLocal::RadiusPush" );
-	idClipModel** clipModelList = scratch.Alloc< idClipModel* >( MAX_GENTITIES );
-	numListedClipModels = clip.ClipModelsTouchingBounds( bounds, -1, clipModelList, MAX_GENTITIES );
+	const int maxGather = clip.GetMaxGatherClipModels();
+	idClipModel** clipModelList = scratch.Alloc< idClipModel* >( maxGather );
+	numListedClipModels = clip.ClipModelsTouchingBounds( bounds, -1, clipModelList, maxGather );
 	scratch.Trim( clipModelList, numListedClipModels );
 	//puncho end
 
@@ -1127,6 +1128,10 @@ void idGameLocal::RadiusPush( const idVec3& origin, const float radius, const fl
 		}
 
 		ent = clipModel->GetEntity();
+		if( ent == NULL || ent == world )
+		{
+			continue;
+		}
 
 		// never push projectiles
 		if( ent->IsType( idProjectile::Type ) )
@@ -3317,28 +3322,19 @@ int idGameLocal::RegisterEntityInPropGrid( const idEntity* ent, uint8 propFlags 
 
 /*
 ================
-idGameLocal::IsArchPassThrough
+ObsIsArchPassThroughClipModel
 
   Sweeps an AI-sized corridor box along both horizontal OBB axes to detect
   hollow doorways, arches, and gantries whose bounding box spans an open lane.
+  Shared by both idEntity* (idStaticEntity) and WP-AD8 compact staticPropRows.
 ================
 */
-bool idGameLocal::IsArchPassThrough( const idEntity* ent )
+static bool ObsIsArchPassThroughClipModel( idGameLocal& game, const idClipModel* cm, int ownerEntNum, bool forceObstacle )
 {
-	if( ent == NULL )
+	if( forceObstacle )
 	{
 		return false;
 	}
-	if( ent->spawnArgs.GetBool( "aas_obstacle", "0" ) )
-	{
-		return false;
-	}
-	const idPhysics* phys = ent->GetPhysics();
-	if( phys == NULL )
-	{
-		return false;
-	}
-	const idClipModel* cm = phys->GetClipModel( 0 );
 	if( cm == NULL || !cm->IsEnabled() || ( cm->GetContents() & CONTENTS_SOLID ) == 0 )
 	{
 		return false;
@@ -3355,11 +3351,13 @@ bool idGameLocal::IsArchPassThrough( const idEntity* ent )
 	float stepH = 18.0f;
 	float agentH = 82.0f;
 	bool foundAAS = false;
-	for( int a = 0; a < aasList.Num(); a++ )
+	const int numAAS = game.NumAAS();
+	for( int a = 0; a < numAAS; a++ )
 	{
-		if( aasList[a] != NULL && aasList[a]->GetSettings() != NULL )
+		const idAAS* aas = game.GetAAS( a );
+		if( aas != NULL && aas->GetSettings() != NULL )
 		{
-			const idAASSettings* settings = aasList[a]->GetSettings();
+			const idAASSettings* settings = aas->GetSettings();
 			const idBounds& bb = settings->boundingBoxes[0];
 			const float hw = Max( Max( -bb[0].x, bb[1].x ), Max( -bb[0].y, bb[1].y ) );
 			const float h = bb[1].z - bb[0].z;
@@ -3418,14 +3416,16 @@ bool idGameLocal::IsArchPassThrough( const idEntity* ent )
 	{
 		const int perp = 1 - a;
 		const float span = halfs[a] + agentHalfW + 1.0f;
-		float laneOffsets[3] = { 0.0f, 0.0f, 0.0f };
+		float laneOffsets[5] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
 		int numLanes = 1;
-		if( halfs[perp] >= agentHalfW * 1.5f )
+		if( halfs[perp] > agentHalfW + 0.5f )
 		{
-			const float lat = halfs[perp] * 0.5f;
-			laneOffsets[1] = -lat;
-			laneOffsets[2] = lat;
-			numLanes = 3;
+			const float availHalf = halfs[perp] - agentHalfW;
+			laneOffsets[1] = -0.33f * availHalf;
+			laneOffsets[2] = 0.33f * availHalf;
+			laneOffsets[3] = -0.67f * availHalf;
+			laneOffsets[4] = 0.67f * availHalf;
+			numLanes = 5;
 		}
 
 		for( int lane = 0; lane < numLanes; lane++ )
@@ -3459,16 +3459,16 @@ bool idGameLocal::IsArchPassThrough( const idEntity* ent )
 				trace_t tr;
 				for( int attempt = 0; attempt < 16; attempt++ )
 				{
-					clip.TraceBounds( tr, start, end, traceBox, CONTENTS_SOLID, NULL );
+					game.clip.TraceBounds( tr, start, end, traceBox, CONTENTS_SOLID, NULL );
 					if( tr.fraction >= 1.0f )
 					{
 						break;
 					}
-					if( tr.c.entityNum < 0 || tr.c.entityNum >= MAX_GENTITIES || tr.c.entityNum == ent->entityNumber )
+					if( tr.c.entityNum < 0 || tr.c.entityNum >= MAX_GENTITIES || tr.c.entityNum == ownerEntNum )
 					{
 						break;
 					}
-					idEntity* hitEnt = entities[tr.c.entityNum];
+					idEntity* hitEnt = game.entities[tr.c.entityNum];
 					if( hitEnt == NULL || ( !hitEnt->IsType( idDoor::Type ) && !hitEnt->IsType( idMoveable::Type ) ) )
 					{
 						break;
@@ -3506,6 +3506,29 @@ bool idGameLocal::IsArchPassThrough( const idEntity* ent )
 		}
 	}
 	return false;
+}
+
+/*
+================
+idGameLocal::IsArchPassThrough
+================
+*/
+bool idGameLocal::IsArchPassThrough( const idEntity* ent )
+{
+	if( ent == NULL )
+	{
+		return false;
+	}
+	if( ent->spawnArgs.GetBool( "aas_obstacle", "0" ) )
+	{
+		return false;
+	}
+	const idPhysics* phys = ent->GetPhysics();
+	if( phys == NULL )
+	{
+		return false;
+	}
+	return ObsIsArchPassThroughClipModel( *this, phys->GetClipModel( 0 ), ent->entityNumber, false );
 }
 
 /*
@@ -3697,6 +3720,121 @@ bool idGameLocal::IsStaticPropAvoidable( const idEntity* ent ) const
 		return false;
 	}
 	return false;
+}
+
+/*
+================
+idGameLocal::InitStaticPropRowMetadata
+
+  WP-AD8: Precomputes cached avoidability/force flags for staticProps[] rows once
+  per map LoadMap so IsStaticPropRowAvoidable() and RebuildObstacleOverlay() avoid
+  repeated OBB extractions and redundant LocalMapRestart work.
+================
+*/
+void idGameLocal::InitStaticPropRowMetadata( const idMapFile* mapFile )
+{
+	const int count = staticProps.Num();
+	if( count <= 0 )
+	{
+		return;
+	}
+	const int numMapEnts = ( mapFile != NULL ) ? mapFile->GetNumEntities() : 0;
+	const char* primaryAASType = ( aasNames.Num() > 0 ) ? aasNames[0].c_str() : NULL;
+
+	for( int r = 0; r < count; r++ )
+	{
+		staticPropMeta_t& meta = staticProps.GetMetaMutable( r );
+		meta.propGridSlot = -1;
+		meta.flags = 0;
+
+		if( mapFile == NULL || meta.mapEntityIndex < 1 || meta.mapEntityIndex >= numMapEnts )
+		{
+			continue;
+		}
+
+		const idDict& epairs = mapFile->GetEntity( meta.mapEntityIndex )->epairs;
+		const char* tierStr = epairs.GetString( "ai_obstacle_tier", "auto" );
+		const bool isAASSolid = epairs.GetBool( "aas_solid", "0" );
+		const bool forceObstacle = isAASSolid
+			|| epairs.GetBool( "aas_obstacle", "0" )
+			|| idStr::Icmp( tierStr, "aas" ) == 0
+			|| idStr::Icmp( tierStr, "crowd" ) == 0;
+
+		if( isAASSolid || epairs.GetBool( "aas_obstacle", "0" ) )
+		{
+			meta.flags |= STATICPROP_FLAG_AAS_SOLID;
+		}
+		if( forceObstacle )
+		{
+			meta.flags |= STATICPROP_FLAG_FORCE_OBSTACLE;
+		}
+
+		if( !isAASSolid && idStr::Icmp( tierStr, "ignore" ) == 0 )
+		{
+			continue;
+		}
+
+		const char* aasTypesStr = epairs.GetString( "aas_types", "" );
+		if( aasTypesStr[0] != '\0' && primaryAASType != NULL && primaryAASType[0] != '\0' )
+		{
+			if( !AAS_TypeListContains( aasTypesStr, primaryAASType ) )
+			{
+				continue;
+			}
+		}
+
+		if( forceObstacle )
+		{
+			meta.flags |= STATICPROP_FLAG_AVOIDABLE;
+			continue;
+		}
+
+		const idClipModel* cm = staticProps.GetClipModel( r );
+		obs2DOBB_t obb;
+		if( cm == NULL || !ObsExtract2DOBB( cm->GetBounds(), cm->GetOrigin(), cm->GetAxis(), obb ) )
+		{
+			continue;
+		}
+		const float height = obb.zMax - obb.zMin;
+		const float spanX = obb.halfExtents.x * 2.0f;
+		const float spanY = obb.halfExtents.y * 2.0f;
+		if( height <= 18.0f || Max( spanX, spanY ) < 1.0f )
+		{
+			continue;
+		}
+		if( spanX > AI_PROP_AUTO_MAX_SPAN || spanY > AI_PROP_AUTO_MAX_SPAN )
+		{
+			continue;
+		}
+		meta.flags |= STATICPROP_FLAG_AVOIDABLE;
+	}
+}
+
+/*
+================
+idGameLocal::IsStaticPropRowAvoidable
+
+  WP-AD8: pure read-only O(1) avoidability check for compact staticProps rows.
+  Safe for AI think / GetObstacles (zero OBB math, traces, or mutations).
+================
+*/
+bool idGameLocal::IsStaticPropRowAvoidable( int row ) const
+{
+	if( row < 0 || row >= staticProps.Num() )
+	{
+		return false;
+	}
+	const staticPropMeta_t& meta = staticProps.GetMeta( row );
+	if( ( meta.flags & ( STATICPROP_FLAG_AVOIDABLE | STATICPROP_FLAG_ARCH ) ) != STATICPROP_FLAG_AVOIDABLE )
+	{
+		return false;
+	}
+	const idClipModel* cm = staticProps.GetClipModel( row );
+	if( cm == NULL || !cm->IsEnabled() || ( cm->GetContents() & CONTENTS_SOLID ) == 0 )
+	{
+		return false;
+	}
+	return true;
 }
 
 /*
@@ -4404,6 +4542,11 @@ void idGameLocal::RebuildObstacleOverlay( bool immediateMapRest )
 		tr.dirtyMask = 0;
 		tr.reserved = 0;
 	}
+	const int numStaticPropRows = staticProps.Num();
+	for( int r = 0; r < numStaticPropRows; r++ )
+	{
+		staticProps.GetMetaMutable( r ).propGridSlot = -1;
+	}
 	obsDirtyQueues[0].SetNum( 0 );
 	obsDirtyQueues[1].SetNum( 0 );
 	obsDirtyActive = 0;
@@ -4426,6 +4569,33 @@ void idGameLocal::RebuildObstacleOverlay( bool immediateMapRest )
 		return;
 	}
 
+	// WP-AD8: prefer .baas 'PROP' section from smallest-width loaded AAS when staticPropRows are active
+	const idAAS* propAAS = NULL;
+	if( obsOverlayStaticActive && numStaticPropRows > 0 )
+	{
+		float bestHalfW = idMath::INFINITUM;
+		for( int a = 0; a < aasList.Num(); a++ )
+		{
+			const idAAS* candidate = aasList[a];
+			if( candidate == NULL || !candidate->HasPropObstacles() )
+			{
+				continue;
+			}
+			float hw = idMath::INFINITUM;
+			const idAASSettings* settings = candidate->GetSettings();
+			if( settings != NULL )
+			{
+				const idBounds& bb = settings->boundingBoxes[0];
+				hw = Max( Max( -bb[0].x, bb[1].x ), Max( -bb[0].y, bb[1].y ) );
+			}
+			if( propAAS == NULL || hw < bestHalfW )
+			{
+				propAAS = candidate;
+				bestHalfW = hw;
+			}
+		}
+	}
+
 	int expectedProps = 0;
 	for( int entNum = 0; entNum < MAX_GENTITIES; entNum++ )
 	{
@@ -4442,6 +4612,10 @@ void idGameLocal::RebuildObstacleOverlay( bool immediateMapRest )
 		{
 			expectedProps++;
 		}
+	}
+	if( obsOverlayStaticActive && numStaticPropRows > 0 )
+	{
+		expectedProps += numStaticPropRows;
 	}
 
 	InitPropGrid( expectedProps );
@@ -4519,6 +4693,54 @@ void idGameLocal::RebuildObstacleOverlay( bool immediateMapRest )
 			tr.state = committedState;
 		}
 	}
+
+	// WP-AD8: register all avoidable static-prop rows uniformly into the 64u OBB prop grid.
+	// Rows already proven non-arch by valid .baas 'PROP' skip runtime arch sweeps;
+	// remaining rows cache STATICPROP_FLAG_ARCH_CHECKED once across LocalMapRestart.
+	if( obsOverlayStaticActive && numStaticPropRows > 0 )
+	{
+		if( propAAS != NULL )
+		{
+			const int numPropRecs = propAAS->GetNumPropRecords();
+			for( int p = 0; p < numPropRecs; p++ )
+			{
+				const baasPropRecord_t& rec = propAAS->GetPropRecord( p );
+				const int row = staticProps.MapEntityToRow( rec.mapEntityIndex );
+				if( row >= 0 )
+				{
+					staticPropMeta_t& meta = staticProps.GetMetaMutable( row );
+					meta.flags = ( meta.flags & ~STATICPROP_FLAG_ARCH ) | STATICPROP_FLAG_ARCH_CHECKED;
+				}
+			}
+		}
+
+		for( int r = 0; r < numStaticPropRows; r++ )
+		{
+			staticPropMeta_t& meta = staticProps.GetMetaMutable( r );
+			if( ( meta.flags & STATICPROP_FLAG_AVOIDABLE ) == 0 )
+			{
+				continue;
+			}
+			const idClipModel* cm = staticProps.GetClipModel( r );
+			if( cm == NULL || !cm->IsEnabled() || ( cm->GetContents() & CONTENTS_SOLID ) == 0 )
+			{
+				continue;
+			}
+			if( ( meta.flags & STATICPROP_FLAG_ARCH_CHECKED ) == 0 )
+			{
+				const bool forceObstacle = ( ( meta.flags & ( STATICPROP_FLAG_AAS_SOLID | STATICPROP_FLAG_FORCE_OBSTACLE ) ) != 0 );
+				const bool isArch = ObsIsArchPassThroughClipModel( *this, cm, ENTITYNUM_WORLD, forceObstacle );
+				meta.flags = ( meta.flags & ~STATICPROP_FLAG_ARCH )
+					| STATICPROP_FLAG_ARCH_CHECKED
+					| ( isArch ? STATICPROP_FLAG_ARCH : 0 );
+			}
+			if( ( meta.flags & STATICPROP_FLAG_ARCH ) != 0 )
+			{
+				continue;
+			}
+			meta.propGridSlot = RegisterStaticPropRow( -( meta.mapEntityIndex + 1 ), cm->GetBounds(), cm->GetOrigin(), cm->GetAxis(), AI_PROP_FLAG_STATIC );
+		}
+	}
 }
 
 /*
@@ -4570,6 +4792,12 @@ void idGameLocal::ClearObstacleOverlay()
 		tr.state = OBS_STATE_NONE;
 		tr.dirtyMask = 0;
 		tr.reserved = 0;
+	}
+
+	const int numStaticRows = staticProps.Num();
+	for( int r = 0; r < numStaticRows; r++ )
+	{
+		staticProps.GetMetaMutable( r ).propGridSlot = -1;
 	}
 
 #if !defined( ID_RETAIL )
@@ -4985,6 +5213,26 @@ static void ObsTest_DumpHash()
 		}
 	}
 
+	// WP-AD8: also hash committed compact static-prop rows in deterministic row order
+	const int numStaticRows = gameLocal.staticProps.Num();
+	for( int r = 0; r < numStaticRows; r++ )
+	{
+		const staticPropMeta_t& meta = gameLocal.staticProps.GetMeta( r );
+		if( meta.propGridSlot >= 0 && meta.propGridSlot < gameLocal.aiPropObstacles.Num() && gameLocal.aiPropObstacles[meta.propGridSlot].active )
+		{
+			const aiPropObstacle_t& pr = gameLocal.aiPropObstacles[meta.propGridSlot];
+			static2A++;
+			ObsHashMixInt( hash, pr.entityNumber );
+			ObsHashMixByte( hash, pr.flags );
+			ObsHashMixInt( hash, idMath::Ftoi( idMath::Floor( pr.center.x * 16.0f + 0.5f ) ) );
+			ObsHashMixInt( hash, idMath::Ftoi( idMath::Floor( pr.center.y * 16.0f + 0.5f ) ) );
+			ObsHashMixInt( hash, idMath::Ftoi( idMath::Floor( pr.halfExtents.x * 16.0f + 0.5f ) ) );
+			ObsHashMixInt( hash, idMath::Ftoi( idMath::Floor( pr.halfExtents.y * 16.0f + 0.5f ) ) );
+			ObsHashMixInt( hash, idMath::Ftoi( idMath::Floor( pr.zMin * 16.0f + 0.5f ) ) );
+			ObsHashMixInt( hash, idMath::Ftoi( idMath::Floor( pr.zMax * 16.0f + 0.5f ) ) );
+		}
+	}
+
 	const int backlog = gameLocal.obsDirtyQueues[gameLocal.obsDirtyActive].Num();
 	gameLocal.Printf( "OBS_HASH: static2A=%d static2B=%d dyn2A=%d dyn2B=%d frac2B=%d activeProps=%d backlog=%d build=%d hash=0x%016llx\n",
 		static2A, static2B, dyn2A, dyn2B, frac2B, gameLocal.NumActivePropObstacles(), backlog, BUILD_NUMBER, ( unsigned long long )hash );
@@ -5019,20 +5267,45 @@ static void ObsTest_VerifyOverlay()
 			errors++;
 		}
 	}
-	int activeSlots = 0;
+	int trackedStaticRows = 0;
+	const int numStaticRows = gameLocal.staticProps.Num();
+	for( int r = 0; r < numStaticRows; r++ )
+	{
+		const staticPropMeta_t& meta = gameLocal.staticProps.GetMeta( r );
+		if( meta.propGridSlot >= 0 )
+		{
+			trackedStaticRows++;
+			if( meta.propGridSlot >= gameLocal.aiPropObstacles.Num()
+				|| !gameLocal.aiPropObstacles[meta.propGridSlot].active
+				|| gameLocal.aiPropObstacles[meta.propGridSlot].entityNumber != -( meta.mapEntityIndex + 1 ) )
+			{
+				errors++;
+			}
+		}
+	}
+	int activeEntitySlots = 0;
+	int activeStaticRowSlots = 0;
 	for( int i = 0; i < gameLocal.aiPropObstacles.Num(); i++ )
 	{
 		if( gameLocal.aiPropObstacles[i].active )
 		{
-			activeSlots++;
+			if( gameLocal.aiPropObstacles[i].entityNumber >= 0 )
+			{
+				activeEntitySlots++;
+			}
+			else
+			{
+				activeStaticRowSlots++;
+			}
 		}
 	}
-	if( activeSlots != gameLocal.NumActivePropObstacles() || activeSlots != activeTracks )
+	const int activeSlots = activeEntitySlots + activeStaticRowSlots;
+	if( activeSlots != gameLocal.NumActivePropObstacles() || activeEntitySlots != activeTracks || activeStaticRowSlots != trackedStaticRows )
 	{
 		errors++;
 	}
-	gameLocal.Printf( "OBS_VERIFY: %s (errors=%d activeTracks=%d activeSlots=%d reported=%d)\n",
-		( errors == 0 ) ? "PASS" : "FAIL", errors, activeTracks, activeSlots, gameLocal.NumActivePropObstacles() );
+	gameLocal.Printf( "OBS_VERIFY: %s (errors=%d activeTracks=%d staticRows=%d activeSlots=%d reported=%d)\n",
+		( errors == 0 ) ? "PASS" : "FAIL", errors, activeTracks, activeStaticRowSlots, activeSlots, gameLocal.NumActivePropObstacles() );
 }
 
 static void ObsTest_RunB2Stress()
@@ -5863,6 +6136,379 @@ void AIDynObsTest_Command_f( const idCmdArgs& args )
 	else
 	{
 		gameLocal.Printf( "aiDynObsTest: unknown subcommand '%s' (expected b1, b2_stress, b3_seed, dump_hash, or verify)\n", mode );
+	}
+}
+
+// ============================================================================
+// WP-AD8 Automated Gate Test Harness (aasStaticPropTest d1 | d2 | verify)
+// ============================================================================
+
+static void StaticPropTest_RunD1()
+{
+	const int numRows = gameLocal.staticProps.Num();
+	if( numRows <= 0 )
+	{
+		gameLocal.Printf( "GATE_AD8_D1: FAIL (staticProps.Num() == 0; enable staticPropRows or g_staticPropRows 1)\n" );
+		return;
+	}
+	if( !gameLocal.staticProps.IsLinked() )
+	{
+		gameLocal.Printf( "GATE_AD8_D1: FAIL (staticProps.IsLinked() == false; rows=%d)\n", numRows );
+		return;
+	}
+
+	const size_t tableBytes = gameLocal.staticProps.MemoryBytes();
+	const double perRowBytes = ( ( double )tableBytes / ( double )numRows ) + 96.0;
+	const double staticEntBytes = ( double )sizeof( idStaticEntity );
+	const double ratio = ( staticEntBytes > 0.0 ) ? ( perRowBytes / staticEntBytes ) : 1.0;
+	if( ratio > 0.60 )
+	{
+		gameLocal.Printf( "GATE_AD8_D1: FAIL (memory ratio %.3f > 0.60; perRow=%.1fB vs sizeof(idStaticEntity)=%uB)\n",
+						  ratio, perRowBytes, ( unsigned int )sizeof( idStaticEntity ) );
+		return;
+	}
+
+	static const idVec3 probeDirs[14] =
+	{
+		idVec3(  1.0f,  0.0f,  0.0f ),
+		idVec3( -1.0f,  0.0f,  0.0f ),
+		idVec3(  0.0f,  1.0f,  0.0f ),
+		idVec3(  0.0f, -1.0f,  0.0f ),
+		idVec3(  0.0f,  0.0f,  1.0f ),
+		idVec3(  0.0f,  0.0f, -1.0f ),
+		idVec3(  1.0f,  1.0f,  0.5f ),
+		idVec3( -1.0f,  1.0f,  0.5f ),
+		idVec3(  1.0f, -1.0f,  0.5f ),
+		idVec3( -1.0f, -1.0f,  0.5f ),
+		idVec3(  1.0f,  1.0f, -0.5f ),
+		idVec3( -1.0f,  1.0f, -0.5f ),
+		idVec3(  1.0f, -1.0f, -0.5f ),
+		idVec3( -1.0f, -1.0f, -0.5f )
+	};
+
+	const idTraceModel boxTrm( idBounds( idVec3( -2.0f, -2.0f, -2.0f ), idVec3( 2.0f, 2.0f, 2.0f ) ) );
+	idClipModel probeMdl( boxTrm, false );
+
+	const int targetRows = Min( 8, numRows );
+	const int stride = Max( 1, numRows / targetRows );
+	int testedRows = 0;
+
+	// Pass 0 samples evenly across the map; pass 1 fills from remaining rows if any sampled prop was fully embedded in world solid
+	for( int pass = 0; pass < 2 && testedRows < targetRows; pass++ )
+	{
+		for( int r = 0; r < numRows && testedRows < targetRows; r++ )
+		{
+			const bool isStrideSample = ( ( r % stride ) == 0 );
+			if( pass == 0 && !isStrideSample )
+			{
+				continue;
+			}
+			if( pass == 1 && isStrideSample )
+			{
+				continue;
+			}
+
+			const idClipModel* cm = gameLocal.staticProps.GetClipModel( r );
+			if( cm == NULL || !cm->IsEnabled() || ( cm->GetContents() & CONTENTS_SOLID ) == 0 )
+			{
+				continue;
+			}
+			const cmHandle_t handle = cm->Handle();
+			if( handle <= 0 )
+			{
+				gameLocal.Printf( "GATE_AD8_D1: FAIL (row %d has invalid cmHandle %d)\n", r, ( int )handle );
+				return;
+			}
+
+			const idBounds& ab = cm->GetAbsBounds();
+			if( ab.IsCleared() )
+			{
+				gameLocal.Printf( "GATE_AD8_D1: FAIL (row %d has cleared absBounds)\n", r );
+				return;
+			}
+
+			const idVec3 center = ab.GetCenter();
+			const idVec3 half = ( ab[1] - ab[0] ) * 0.5f;
+			const float probeDist = half.Length() + 16.0f;
+
+			for( int d = 0; d < 14; d++ )
+			{
+				idVec3 dir = probeDirs[d];
+				dir.Normalize();
+				const idVec3 localStart = center + dir * probeDist;
+
+				trace_t localTr;
+				collisionModelManager->Translation( &localTr, localStart, center, NULL, mat3_identity, CONTENTS_SOLID, handle, cm->GetOrigin(), cm->GetAxis() );
+				if( localTr.fraction <= 0.0f || localTr.fraction >= 1.0f )
+				{
+					continue;
+				}
+
+				const idVec3 hitPt = localTr.endpos;
+				const idVec3 ptStart = hitPt + dir * 4.0f;
+				const idVec3 ptEnd = hitPt - dir * 2.0f;
+
+				trace_t trPt;
+				gameLocal.clip.TracePoint( trPt, ptStart, ptEnd, CONTENTS_SOLID, NULL );
+				if( trPt.fraction <= 0.0f || trPt.fraction >= 1.0f || trPt.c.entityNum != ENTITYNUM_WORLD || trPt.c.id != r + 1 )
+				{
+					continue;
+				}
+
+				const idVec3 boxStart = hitPt + dir * 8.0f;
+				trace_t trBox;
+				gameLocal.clip.Translation( trBox, boxStart, ptEnd, &probeMdl, mat3_identity, CONTENTS_SOLID, NULL );
+				if( trBox.fraction <= 0.0f || trBox.fraction >= 1.0f || trBox.c.entityNum != ENTITYNUM_WORLD || trBox.c.id != r + 1 )
+				{
+					continue;
+				}
+
+				if( trPt.c.id < 1 || trBox.c.id < 1
+					|| CLIPMODEL_ID_TO_JOINT_HANDLE( trPt.c.id ) != INVALID_JOINT
+					|| CLIPMODEL_ID_TO_JOINT_HANDLE( trBox.c.id ) != INVALID_JOINT )
+				{
+					gameLocal.Printf( "GATE_AD8_D1: FAIL (row %d invalid id/joint: ptId=%d boxId=%d)\n", r, trPt.c.id, trBox.c.id );
+					return;
+				}
+
+				idFixedWinding ptWinding;
+				if( !gameLocal.clip.GetModelContactFeature( trPt.c, NULL, ptWinding ) || ptWinding.GetNumPoints() <= 0 )
+				{
+					gameLocal.Printf( "GATE_AD8_D1: FAIL (row %d TracePoint GetModelContactFeature failed; pts=%d)\n", r, ptWinding.GetNumPoints() );
+					return;
+				}
+
+				idFixedWinding boxWinding;
+				if( !gameLocal.clip.GetModelContactFeature( trBox.c, NULL, boxWinding ) || boxWinding.GetNumPoints() <= 0 )
+				{
+					gameLocal.Printf( "GATE_AD8_D1: FAIL (row %d Translation GetModelContactFeature failed; pts=%d)\n", r, boxWinding.GetNumPoints() );
+					return;
+				}
+
+				testedRows++;
+				break;
+			}
+		}
+	}
+
+	if( testedRows <= 0 )
+	{
+		gameLocal.Printf( "GATE_AD8_D1: FAIL (0 of %d static prop rows hit via TracePoint+Translation)\n", numRows );
+		return;
+	}
+
+	gameLocal.Printf( "GATE_AD8_D1: PASS (rows=%d tested=%d perRow=%.1fB staticEnt=%uB ratio=%.3f bytes=%" PRIuSIZE ")\n",
+					  numRows, testedRows, perRowBytes, ( unsigned int )sizeof( idStaticEntity ), ratio, tableBytes );
+}
+
+static void StaticPropTest_RunD2()
+{
+	const idMapFile* mapFile = gameLocal.GetLoadedMap();
+	if( mapFile == NULL )
+	{
+		gameLocal.Printf( "GATE_AD8_D2: FAIL (no loaded mapFile)\n" );
+		return;
+	}
+	const int numAAS = gameLocal.NumAAS();
+	if( numAAS <= 0 )
+	{
+		gameLocal.Printf( "GATE_AD8_D2: FAIL (no AAS loaded)\n" );
+		return;
+	}
+
+	int numBinaryAAS = 0;
+	int crcMatchedAAS = 0;
+	int propObstacleAAS = 0;
+	int totalPropRecords = 0;
+	int verifiedGathers = 0;
+
+	for( int i = 0; i < numAAS; i++ )
+	{
+		const idAAS* aas = gameLocal.GetAAS( i );
+		if( aas == NULL || !aas->LoadedFromBinary() )
+		{
+			continue;
+		}
+		numBinaryAAS++;
+
+		const uint32 baasCRC = aas->GetPropBakeCRC();
+		if( baasCRC == 0u )
+		{
+			gameLocal.Printf( "GATE_AD8_D2: FAIL (AAS '%s' has propBakeCRC == 0)\n", gameLocal.GetAASName( i ) );
+			return;
+		}
+		const uint32 expectedCRC = AAS_ComputeStaticPropBakeCRC( mapFile, collisionModelManager, gameLocal.GetAASName( i ), gameLocal.staticPropRowsActive ? 1 : 0 );
+		if( baasCRC != expectedCRC )
+		{
+			gameLocal.Printf( "GATE_AD8_D2: FAIL (AAS '%s' propBakeCRC mismatch: baas=0x%08x vs map=0x%08x)\n",
+							  gameLocal.GetAASName( i ), baasCRC, expectedCRC );
+			return;
+		}
+		crcMatchedAAS++;
+
+		if( aas->HasPropObstacles() )
+		{
+			propObstacleAAS++;
+			const int nRecs = aas->GetNumPropRecords();
+			totalPropRecords += nRecs;
+
+			const idVec2* hullVerts = aas->GetPropHullVerts();
+			if( hullVerts == NULL || aas->GetNumPropHullVerts() <= 0 )
+			{
+				gameLocal.Printf( "GATE_AD8_D2: FAIL (AAS '%s' has %d PROP records but no hull verts)\n", gameLocal.GetAASName( i ), nRecs );
+				return;
+			}
+
+			int aasGatheredHits = 0;
+			const int sampleCount = Min( 8, nRecs );
+			for( int r = 0; r < sampleCount; r++ )
+			{
+				const baasPropRecord_t& rec = aas->GetPropRecord( r );
+				const idBounds qBounds(
+					idVec3( rec.boundsMin.x - 4.0f, rec.boundsMin.y - 4.0f, rec.minZ - 4.0f ),
+					idVec3( rec.boundsMax.x + 4.0f, rec.boundsMax.y + 4.0f, rec.maxZ + 4.0f ) );
+				int gathered[64];
+				const int nGathered = aas->GatherPropObstaclesInBounds( qBounds, gathered, 64 );
+				if( nGathered > 0 )
+				{
+					aasGatheredHits++;
+					verifiedGathers += nGathered;
+				}
+			}
+			if( nRecs > 0 && aasGatheredHits == 0 )
+			{
+				gameLocal.Printf( "GATE_AD8_D2: FAIL (AAS '%s' GatherPropObstaclesInBounds returned 0 around %d sampled PROP records)\n",
+								  gameLocal.GetAASName( i ), sampleCount );
+				return;
+			}
+		}
+	}
+
+	if( numBinaryAAS == 0 || crcMatchedAAS == 0 )
+	{
+		gameLocal.Printf( "GATE_AD8_D2: FAIL (no binary .baas with valid propBakeCRC loaded; binaryAAS=%d)\n", numBinaryAAS );
+		return;
+	}
+
+	if( propObstacleAAS == 0 )
+	{
+		int smallPropRows = 0;
+		const float minBakeRadius = aas_propBakeMinRadius.GetFloat();
+		const int numRows = gameLocal.staticProps.Num();
+		for( int r = 0; r < numRows; r++ )
+		{
+			if( !gameLocal.IsStaticPropRowAvoidable( r ) )
+			{
+				continue;
+			}
+			const idClipModel* cm = gameLocal.staticProps.GetClipModel( r );
+			obs2DOBB_t obb;
+			if( cm != NULL && ObsExtract2DOBB( cm->GetBounds(), cm->GetOrigin(), cm->GetAxis(), obb ) && obb.radius < minBakeRadius )
+			{
+				smallPropRows++;
+			}
+		}
+		if( smallPropRows > 0 )
+		{
+			gameLocal.Printf( "GATE_AD8_D2: FAIL (map has %d <%.1fu static prop rows but no AAS has PROP obstacles)\n", smallPropRows, minBakeRadius );
+			return;
+		}
+	}
+
+	if( gameLocal.NumActivePropObstacles() <= 0 )
+	{
+		gameLocal.Printf( "GATE_AD8_D2: FAIL (NumActivePropObstacles() == 0)\n" );
+		return;
+	}
+
+	gameLocal.Printf( "GATE_AD8_D2: PASS (binaryAAS=%d crcMatched=%d propAAS=%d propRecords=%d gathered=%d activeGridProps=%d)\n",
+					  numBinaryAAS, crcMatchedAAS, propObstacleAAS, totalPropRecords, verifiedGathers, gameLocal.NumActivePropObstacles() );
+}
+
+static void StaticPropTest_RunVerify()
+{
+	const int numRows = gameLocal.staticProps.Num();
+	int linkedCount = 0;
+	int errors = 0;
+
+	for( int r = 0; r < numRows; r++ )
+	{
+		const idClipModel* cm = gameLocal.staticProps.GetClipModel( r );
+		if( cm == NULL )
+		{
+			errors++;
+			continue;
+		}
+		if( cm->IsLinked() )
+		{
+			linkedCount++;
+		}
+		if( cm->GetEntity() != gameLocal.world || cm->GetId() != r + 1 || !cm->IsLinked() || !cm->IsEnabled() )
+		{
+			errors++;
+		}
+	}
+
+	if( numRows > 0 && !gameLocal.staticProps.IsLinked() )
+	{
+		errors++;
+	}
+
+	if( errors == 0 )
+	{
+		gameLocal.Printf( "GATE_AD8_VERIFY: PASS (rows=%d, linked=%d, bytes=%" PRIuSIZE ")\n",
+						  numRows, linkedCount, gameLocal.staticProps.MemoryBytes() );
+	}
+	else
+	{
+		gameLocal.Printf( "GATE_AD8_VERIFY: FAIL (errors=%d, rows=%d, linked=%d, isLinked=%d, bytes=%" PRIuSIZE ")\n",
+						  errors, numRows, linkedCount, gameLocal.staticProps.IsLinked() ? 1 : 0, gameLocal.staticProps.MemoryBytes() );
+	}
+}
+
+/*
+================
+AASStaticPropTest_Command_f
+================
+*/
+void AASStaticPropTest_Command_f( const idCmdArgs& args )
+{
+	if( gameLocal.GameState() != GAMESTATE_ACTIVE || gameLocal.world == NULL )
+	{
+		gameLocal.Printf( "aasStaticPropTest: requires an active loaded map\n" );
+		return;
+	}
+	if( !gameLocal.CheatsOk( false ) )
+	{
+		return;
+	}
+	if( common->IsClient() )
+	{
+		gameLocal.Printf( "aasStaticPropTest: server/host only\n" );
+		return;
+	}
+	if( args.Argc() < 2 )
+	{
+		gameLocal.Printf( "Usage: aasStaticPropTest <d1 | d2 | verify>\n" );
+		return;
+	}
+
+	const char* mode = args.Argv( 1 );
+	if( idStr::Icmp( mode, "d1" ) == 0 )
+	{
+		StaticPropTest_RunD1();
+	}
+	else if( idStr::Icmp( mode, "d2" ) == 0 )
+	{
+		StaticPropTest_RunD2();
+	}
+	else if( idStr::Icmp( mode, "verify" ) == 0 )
+	{
+		StaticPropTest_RunVerify();
+	}
+	else
+	{
+		gameLocal.Printf( "aasStaticPropTest: unknown subcommand '%s' (expected d1, d2, or verify)\n", mode );
 	}
 }
 

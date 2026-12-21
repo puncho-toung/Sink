@@ -1344,8 +1344,11 @@ int com_editors = 0;
 ==============================================================
 */
 
+extern void AASBuild_RegisterCancelHandlers();
+
 int Dmap_NoGui( int argc, char** argv )
 {
+	AASBuild_RegisterCancelHandlers();
 	commonLocal.com_refreshOnPrint = false;
 
 	idLib::common = common;
@@ -1524,6 +1527,7 @@ int main( int argc, char** argv )
 	fileSystem->Init();
 	declManager->InitTool();
 
+	AASBuild_RegisterCancelHandlers();
 	Dmap_f( args );
 
 #if 1

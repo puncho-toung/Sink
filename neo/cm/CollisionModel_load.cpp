@@ -1548,6 +1548,34 @@ bool idCollisionModelManagerLocal::GetModelContents( cmHandle_t model, int& cont
 
 /*
 ===================
+idCollisionModelManagerLocal::GetModelNumVertices
+===================
+*/
+int idCollisionModelManagerLocal::GetModelNumVertices( cmHandle_t model ) const
+{
+	if( model < 0 || model >= MAX_CM_MODELS || model >= numModels || models == NULL || !models[model] )
+	{
+		return 0;
+	}
+	return models[model]->numVertices;
+}
+
+/*
+===================
+idCollisionModelManagerLocal::GetModelNumPolygons
+===================
+*/
+int idCollisionModelManagerLocal::GetModelNumPolygons( cmHandle_t model ) const
+{
+	if( model < 0 || model >= MAX_CM_MODELS || model >= numModels || models == NULL || !models[model] )
+	{
+		return 0;
+	}
+	return models[model]->numPolygonIds;
+}
+
+/*
+===================
 idCollisionModelManagerLocal::GetModelVertex
 ===================
 */
@@ -1606,7 +1634,7 @@ bool idCollisionModelManagerLocal::GetModelPolygon( cmHandle_t model, int polygo
 	int i, edgeNum;
 	cm_polygon_t* poly;
 
-	if( model < 0 || model >= MAX_CM_MODELS || model >= numModels || !models[model] )	//puncho - R1.3: bound the table while requiring an ordinary loaded model
+	if( model < 0 || model >= MAX_CM_MODELS || model >= numModels || models == NULL || !models[model] )	//puncho - R1.3: bound the table while requiring an ordinary loaded model
 	{
 		common->Printf( "idCollisionModelManagerLocal::GetModelPolygon: invalid model handle\n" );
 		return false;
@@ -1614,12 +1642,16 @@ bool idCollisionModelManagerLocal::GetModelPolygon( cmHandle_t model, int polygo
 
 	//puncho start - OQ-B4: an id, looked up and range-checked: a contact from an older save holds a truncated address
 	const cm_model_t* cm = models[model];
-	if( polygonNum < 0 || polygonNum >= cm->numPolygonIds )
+	if( polygonNum < 0 || polygonNum >= cm->numPolygonIds || cm->polygonsById == NULL )
 	{
 		common->Printf( "idCollisionModelManagerLocal::GetModelPolygon: invalid polygon number\n" );
 		return false;
 	}
 	poly = cm->polygonsById[ polygonNum ];
+	if( poly == NULL )
+	{
+		return false;
+	}
 	//puncho end
 	winding.Clear();
 	for( i = 0; i < poly->numEdges; i++ )

@@ -806,6 +806,7 @@ set(GAMED3XP_INCLUDES
 	d3xp/SecurityCamera.h
 	d3xp/SmokeParticles.h
 	d3xp/Sound.h
+	d3xp/StaticPropTable.h
 	d3xp/Target.h
 	d3xp/Trigger.h
 	d3xp/Weapon.h
@@ -868,6 +869,7 @@ set(GAMED3XP_SOURCES
 	d3xp/SecurityCamera.cpp
 	d3xp/SmokeParticles.cpp
 	d3xp/Sound.cpp
+	d3xp/StaticPropTable.cpp
 	d3xp/Target.cpp
 	d3xp/Trigger.cpp
 	d3xp/Weapon.cpp

@@ -123,6 +123,7 @@ compile_time_assert( MAX_EVENTS >= MAX_GENTITIES / 2 );	//puncho - R1.1: the eve
 
 #include "physics/Clip.h"
 #include "physics/Push.h"
+#include "StaticPropTable.h"
 
 #include "Pvs.h"
 #include "Leaderboards.h"
@@ -966,7 +967,7 @@ public:
 	void					Error( VERIFY_FORMAT_STRING const char* fmt, ... ) const;
 
 	// Initializes all map variables common to both save games and spawned games
-	void					LoadMap( const char* mapName, int randseed );
+	void					LoadMap( const char* mapName, int randseed, bool allowStaticPropOverride = true );
 
 	void					LocalMapRestart();
 	void					MapRestart();
@@ -1029,6 +1030,9 @@ public:
 	int						NumActivePropObstacles() const { return numActivePropObstacles; }
 	bool					IsTier1LightProp( const idEntity* ent ) const;
 	bool					IsStaticPropAvoidable( const idEntity* ent ) const;
+	void					BindAndLinkStaticProps( idEntity* worldEnt );
+	void					InitStaticPropRowMetadata( const idMapFile* mapFile );
+	bool					IsStaticPropRowAvoidable( int row ) const;
 	aiObstacleTier_t		ClassifyObstacleTier( const idEntity* ent );
 	bool					IsArchPassThrough( const idEntity* ent );
 	void					TickAIDynObsTest();
@@ -1413,6 +1417,12 @@ public:
 	// WP-AD6 (C1): Ephemeral tactical n-gram predictor (not saved or replicated)
 	idAITacticalNgram		tacticalNgram;
 
+	// WP-AD8: compact static-prop table & map/override latches
+	idStaticPropTable		staticProps;
+	bool					staticPropRowsActive;
+	bool					staticPropRowsMapKey;
+	int						mapStaticPropRowCount;
+
 	// WP-AD5: sidecar obstacle tracker (2.0 MB, 64 B * 32,768), placed last so no preceding member offset shifts
 	aiDynObstacleTrack_t	obsTrack[MAX_GENTITIES];
 };
@@ -1643,6 +1653,9 @@ const int	CINEMATIC_SKIP_DELAY	= SEC2MS( 2.0f );
 void GameVerify_Shutdown();
 void GameVerify_MapShutdown(); //puncho - P0: abort an already-started scenario before map teardown
 void AIDynObsTest_Command_f( const idCmdArgs& args ); // WP-AD5: automated Gate B1/B2-b/B3 test harness
+#if !defined( ID_RETAIL )
+void AASStaticPropTest_Command_f( const idCmdArgs& args ); // WP-AD8: automated Gate D1/D2/verify test harness
+#endif
 
 bool Game_ComputeSpotBeamFrame( const idVec3& target, const idVec3& right, const idVec3& up, idMat3& outBeamFrame, float& outRange, float& outConeH, float& outConeV );
 bool Game_ConfigureDynamicOmniEmitter( renderLight_t& rl, float sizeFraction = 0.22f, bool castShadows = true );

@@ -415,6 +415,7 @@ public:
 	// get entities/clip models within or touching the given bounds
 	int						EntitiesTouchingBounds( const idBounds& bounds, int contentMask, idEntity** entityList, int maxCount ) const;
 	int						ClipModelsTouchingBounds( const idBounds& bounds, int contentMask, idClipModel** clipModelList, int maxCount ) const;
+	int						GetMaxGatherClipModels() const;
 
 	const idBounds& 		GetWorldBounds() const;
 	idClipModel* 			DefaultClipModel();
@@ -490,7 +491,7 @@ private:
 #endif
 	int						GatherClipModels( clipQuery_t type, const idBounds& bounds, int contentMask, idClipModel** clipModelList, int maxCount ) const;	//puncho - WP-U0: ClipModelsTouchingBounds, filed under type
 	const idTraceModel* 	TraceModelForClipModel( const idClipModel* mdl ) const;
-	int						GetTraceClipModels( const idBounds& bounds, int contentMask, const idEntity* passEntity, const idClipModel* mdl, idClipModel** clipModelList ) const;	//puncho - ai-avoidance (WP-A3): mdl is the moving model, its group skips candidates
+	int						GetTraceClipModels( const idBounds& bounds, int contentMask, const idEntity* passEntity, const idClipModel* mdl, idClipModel** clipModelList, int maxCount ) const;	//puncho - ai-avoidance (WP-A3): mdl is the moving model, its group skips candidates
 	void					TraceRenderModel( trace_t& trace, const idVec3& start, const idVec3& end, const float radius, const idMat3& axis, idClipModel* touch ) const;
 	//puncho start - WP-U0: one collision manager call just made, for the census; touch is NULL for the world
 	void					CountModel( const idClipModel* touch, const idTraceModel* trm, bool hit ) const;

@@ -355,6 +355,10 @@ public:
 	bool			LoadMapChecked( const idMapFile* mapFile, bool ignoreOldCollisionFile ); //puncho - TC1
 	// frees all the collision models
 	void			FreeMap();
+	bool			IsMapLoaded() const
+	{
+		return loaded != 0;
+	}
 
 	void			Preload( const char* mapName );
 	//puncho start - R1.3: true sets outHandle, the world's 0 included; false leaves it unchanged
@@ -374,6 +378,10 @@ public:
 	bool			GetModelBounds( cmHandle_t model, idBounds& bounds ) const;
 	// all contents flags of brushes and polygons ored together
 	bool			GetModelContents( cmHandle_t model, int& contents ) const;
+	// number of vertices of a model
+	int				GetModelNumVertices( cmHandle_t model ) const;
+	// number of polygons of a model
+	int				GetModelNumPolygons( cmHandle_t model ) const;
 	// get the vertex of a model
 	bool			GetModelVertex( cmHandle_t model, int vertexNum, idVec3& vertex ) const;
 	// get the edge of a model

@@ -43,8 +43,10 @@ void idClip::SelfTest( int count, int seed )
 	}
 	count = idMath::ClampInt( 1, 100000, count );
 	unsigned int digests[2];
-	// Fixed command-only storage: never consume the game scratch arena or allocate in a query.
-	static idClipModel* touched[MAX_GENTITIES];
+	// Command-only heap storage: never consume the game scratch arena or allocate in a query.
+	const int maxGather = GetMaxGatherClipModels();
+	idList<idClipModel*, TAG_PHYSICS_CLIP> touched;
+	touched.SetNum( maxGather );
 	for( int pass = 0; pass < 2; pass++ )
 	{
 		if( pass == 1 )
@@ -62,7 +64,7 @@ void idClip::SelfTest( int count, int seed )
 			}
 			idBounds bounds( center );
 			bounds.ExpandSelf( 1.0f + random.RandomFloat() * 1024.0f );
-			int n = ClipModelsTouchingBounds( bounds, -1, touched, MAX_GENTITIES );
+			int n = ClipModelsTouchingBounds( bounds, -1, touched.Ptr(), maxGather );
 			CRC32_UpdateChecksum( digests[pass], &n, sizeof( n ) );
 			for( int j = 0; j < n; j++ )
 			{

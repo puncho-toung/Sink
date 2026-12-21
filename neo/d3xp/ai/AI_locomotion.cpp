@@ -673,7 +673,17 @@ void idAI::CheckObstacleAvoidance( const idVec3& goalPos, idVec3& newPos )
 		if( path.firstObstacle )
 		{
 			AI_OBSTACLE_IN_PATH = true;
-			if( physicsObj.GetAbsBounds().Expand( 2.0f ).IntersectsBounds( path.firstObstacle->GetPhysics()->GetAbsBounds() ) )
+			if( path.firstObstacle == gameLocal.world )
+			{
+				const idVec2 org2D = physicsObj.GetOrigin().ToVec2();
+				if( path.hasFirstObstacleBounds &&
+						org2D.x >= path.firstObstacleBounds[0].x - 2.0f && org2D.x <= path.firstObstacleBounds[1].x + 2.0f &&
+						org2D.y >= path.firstObstacleBounds[0].y - 2.0f && org2D.y <= path.firstObstacleBounds[1].y + 2.0f )
+				{
+					obstacle = path.firstObstacle;
+				}
+			}
+			else if( physicsObj.GetAbsBounds().Expand( 2.0f ).IntersectsBounds( path.firstObstacle->GetPhysics()->GetAbsBounds() ) )
 			{
 				obstacle = path.firstObstacle;
 			}
@@ -681,7 +691,17 @@ void idAI::CheckObstacleAvoidance( const idVec3& goalPos, idVec3& newPos )
 		else if( path.startPosObstacle )
 		{
 			AI_OBSTACLE_IN_PATH = true;
-			if( physicsObj.GetAbsBounds().Expand( 2.0f ).IntersectsBounds( path.startPosObstacle->GetPhysics()->GetAbsBounds() ) )
+			if( path.startPosObstacle == gameLocal.world )
+			{
+				const idVec2 org2D = physicsObj.GetOrigin().ToVec2();
+				if( path.hasStartPosObstacleBounds &&
+						org2D.x >= path.startPosObstacleBounds[0].x - 2.0f && org2D.x <= path.startPosObstacleBounds[1].x + 2.0f &&
+						org2D.y >= path.startPosObstacleBounds[0].y - 2.0f && org2D.y <= path.startPosObstacleBounds[1].y + 2.0f )
+				{
+					obstacle = path.startPosObstacle;
+				}
+			}
+			else if( physicsObj.GetAbsBounds().Expand( 2.0f ).IntersectsBounds( path.startPosObstacle->GetPhysics()->GetAbsBounds() ) )
 			{
 				obstacle = path.startPosObstacle;
 			}

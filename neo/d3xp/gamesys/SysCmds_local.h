@@ -115,6 +115,7 @@ void Cmd_TransitionTest_f( const idCmdArgs& args );
 void Cmd_ListEvents_f( const idCmdArgs& args );
 void Cmd_EventStorm_f( const idCmdArgs& args );
 void Cmd_EventChain_f( const idCmdArgs& args );
+void AASStaticPropTest_Command_f( const idCmdArgs& args );
 #endif
 
 #endif /* !__SYSCMDS_LOCAL_H__ */

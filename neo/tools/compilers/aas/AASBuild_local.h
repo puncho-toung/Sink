@@ -93,6 +93,19 @@ enum aasBuildResult_t
 	AAS_BUILD_REFUSED	//puncho - Phase 2C P5 fix F2: the reachabilities are more than the game loads (idAASReach::Build); no file written, the command fails
 };
 
+// WP-AD8: Static model prop (< aas_propBakeMinRadius) deferred to .baas 'PROP' section
+struct aasBuildPendingProp_t
+{
+	int32						mapEntityIndex;
+	idVec2						boundsMin;
+	idVec2						boundsMax;
+	float						minZ;
+	float						maxZ;
+	uint16						flags;
+	int							numHullVerts;
+	idVec2						hullVerts[BAAS_PROP_MAX_HULL_VERTS];
+};
+
 class idAASBuild
 {
 
@@ -104,6 +117,7 @@ public:
 //puncho end - P2b.3.8
 	aasBuildResult_t	BuildReachability( const idStr& fileName, const idAASSettings* settings );
 	void					Shutdown();
+	void					ClearCachedPropCRC() { cachedCRCMapName.Clear(); cachedCRCGeom = 0; cachedBasePropCRC = 0u; hasCachedBasePropCRC = false; }
 
 private:
 	const idAASSettings* 	aasSettings;
@@ -122,6 +136,7 @@ private:
 	idList<int>				faceCutSource;		// per file face: its portal's cut source ( StoreFile, while aasCutSources is set )
 	struct aasVisCuts_s*	visCuts;			// the floor edges' sources, taken before Optimize, for the overlay
 	//puncho end
+	idList<aasBuildPendingProp_t>	pendingProps;	// WP-AD8: < aas_propBakeMinRadius static props emitted into .baas 'PROP'
 
 private:	// map loading
 	void					ParseProcNodes( idLexer* src );
@@ -134,12 +149,19 @@ private:	// map loading
 	idBrushList				AddBrushesForMapPatch( const idMapPatch* mapPatch, const idVec3& origin, const idMat3& axis, int entityNum, int primitiveNum, idBrushList brushList );
 	idBrushList				AddBrushesForMapPolygonMesh( const MapPolygonMesh* mapMesh, const idVec3& origin, const idMat3& axis, int entityNum, int primitiveNum, idBrushList brushList );
 	idBrushList				AddBrushesForMapEntity( const idMapEntity* mapEnt, int entityNum, idBrushList brushList );
-	idBrushList				AddBrushesForMapFile( const idMapFile* mapFile, idBrushList brushList );
+	idBrushList				AddBrushesForMapFile( const idMapFile* mapFile, idBrushList brushList, const idHashIndex* refHash = NULL, const idList<aasMapStaticRef_t>* refs = NULL );
+	void					CollectModelProps( const idMapFile* mapFile, idBrushList* brushList, const idHashIndex* refHash = NULL, const idList<aasMapStaticRef_t>* refs = NULL );
+	void					PopulatePropSection( const idMapFile* mapFile, const idHashIndex* refHash = NULL, const idList<aasMapStaticRef_t>* refs = NULL, bool isReachRebuild = false, bool prevLoadedBinary = false, uint32 prevPropBakeCRC = 0u );
 	//puncho start - Phase 2C H3
 	void					SetPieceCutSources( idBrush* brush, int prim );
 	idStr					EditorEntityName( int fileEntity ) const;
 	static idVec3			CutCentroid( const idList<idVec3>& points );	// aasvis::PointCentroid ( AASBuild_vis.cpp )
 	//puncho end
+	uint32					CacheOrComputeBasePropCRC( const idMapFile* mapFile, const idHashIndex* refHash, const idList<aasMapStaticRef_t>* refs );
+	idStr					cachedCRCMapName;
+	unsigned int			cachedCRCGeom;
+	uint32					cachedBasePropCRC;
+	bool					hasCachedBasePropCRC;
 //puncho start - P2b.3.8
 	bool					CheckForEntities( const idMapFile* mapFile, idStrList& entityClassNames, bool useSeeds ) const;
 //puncho end - P2b.3.8
@@ -187,8 +209,8 @@ private:	// storing file
 	bool					StoreFile( const idBrushBSP& bsp );
 
 private:	// the AAS visualizer's overlay (Phase 2C K5.4, AASBuild_vis.cpp)
-	bool					WriteAASOutputs( const idStr& aasName, unsigned int mapFileCRC, const idMapFile* mapFile, const idAASReach& reach, int treeDepth = 0 );
-	void					WriteVisOverlay( const idStr& aasName, const idMapFile* mapFile, const idAASReach& reach, bool refused, int treeDepth = 0 );
+	bool					WriteAASOutputs( const idStr& aasName, unsigned int mapFileCRC, const idMapFile* mapFile, const idAASReach& reach, int treeDepth = 0, const idHashIndex* refHash = NULL, const idList<aasMapStaticRef_t>* refs = NULL, bool isReachRebuild = false, bool prevLoadedBinary = false, uint32 prevPropBakeCRC = 0u );
+	bool					WriteVisOverlay( const idStr& aasName, const idMapFile* mapFile, const idAASReach& reach, bool refused, int treeDepth = 0, const char* stageTmpPath = NULL, const char* sizeSourcePath = NULL );
 	//puncho start - Phase 2C H3: the cut sources
 	void					CaptureCutSources();	// after StoreFile: each floor and ladder edge's source; frees the table
 	void					FreeCutSources();
@@ -198,5 +220,9 @@ private:	// the AAS visualizer's overlay (Phase 2C K5.4, AASBuild_vis.cpp)
 
 //puncho - Phase 2C K5.4: deletes <aas file>.aasvis (AASBuild_vis.cpp)
 void						AASVis_RemoveOverlay( const idStr& aasName );
+
+// WP-AD8 (Gate AAS-D3): Install SIGINT/SIGTERM (POSIX) or ConsoleCtrlHandler (Windows)
+// for process-group / job-object router bake cancellation and staged .tmp cleanup.
+void						AASBuild_RegisterCancelHandlers();
 
 #endif /* !__AASBUILD_LOCAL_H__ */

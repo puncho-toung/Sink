@@ -63,9 +63,10 @@ void idAI::KickObstacles( const idVec3& dir, float force, idEntity* alwaysKick )
 	clipBounds.AddPoint( org );
 	clipmask = physicsObj.GetClipMask();
 	//puncho start - MP-A4 (K26a): the list is in the scratch arena, cut to its results
+	const int maxGather = gameLocal.clip.GetMaxGatherClipModels();
 	idScratchScope scratch( "idAI::KickObstacles" );
-	idClipModel** clipModelList = scratch.Alloc< idClipModel* >( MAX_GENTITIES );
-	numListedClipModels = gameLocal.clip.ClipModelsTouchingBounds( clipBounds, clipmask, clipModelList, MAX_GENTITIES );
+	idClipModel** clipModelList = scratch.Alloc< idClipModel* >( maxGather );
+	numListedClipModels = gameLocal.clip.ClipModelsTouchingBounds( clipBounds, clipmask, clipModelList, maxGather );
 	scratch.Trim( clipModelList, numListedClipModels );
 	//puncho end
 	for( i = 0; i < numListedClipModels; i++ )

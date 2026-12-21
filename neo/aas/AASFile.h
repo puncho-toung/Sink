@@ -247,6 +247,37 @@ struct baasSectionDirEntry_t
 };
 compile_time_assert( sizeof( baasSectionDirEntry_t ) == 32 );
 
+// WP-AD8: Optional trailing 'PROP' section for static prop footprints (< aas_propBakeMinRadius)
+static constexpr uint32 BAAS_PROP_VERSION = 1u;
+static constexpr uint16 BAAS_PROP_FLAG_SOLID = ( 1u << 0 );
+static constexpr uint16 BAAS_PROP_FLAG_FORCE_OBSTACLE = ( 1u << 1 );
+static constexpr uint16 BAAS_PROP_MAX_HULL_VERTS = 16u;
+
+struct baasPropSectionHeader_t
+{
+	uint32						version;			// 0..3   BAAS_PROP_VERSION (1)
+	uint32						numProps;			// 4..7
+	uint32						numHullVerts;		// 8..11
+	uint32						numAreaPropIds;		// 12..15
+};
+compile_time_assert( sizeof( baasPropSectionHeader_t ) == 16 );
+
+struct baasPropRecord_t
+{
+	int32						mapEntityIndex;		// 0..3   entity index in .map (>= 1)
+	idVec2						boundsMin;			// 4..11  world XY AABB min
+	idVec2						boundsMax;			// 12..19 world XY AABB max
+	float						minZ;				// 20..23 world Z min
+	float						maxZ;				// 24..27 world Z max
+	uint32						firstHullVert;		// 28..31 offset into propHullVerts[]
+	uint16						numHullVerts;		// 32..33 3..BAAS_PROP_MAX_HULL_VERTS (CCW 2D convex hull)
+	uint16						flags;				// 34..35 BAAS_PROP_FLAG_*
+	uint32						reserved;			// 36..39 must be 0
+};
+compile_time_assert( sizeof( baasPropRecord_t ) == 40 );
+compile_time_assert( sizeof( idVec2 ) == 8 );
+compile_time_assert( sizeof( uint32 ) == 4 );
+
 // index
 typedef int aasIndex_t;
 
@@ -618,6 +649,44 @@ public:
 	}
 	const idDict* 				GetReachSpecialDict( uint32 reachId ) const;
 
+	// WP-AD8: Baked runtime static prop footprints ('PROP' section)
+	int							GetNumPropRecords() const
+	{
+		return propRecords.Num();
+	}
+	const baasPropRecord_t& 	GetPropRecord( int index ) const
+	{
+		return propRecords[index];
+	}
+	const baasPropRecord_t* 	GetPropRecordsPtr() const
+	{
+		return propRecords.Ptr();
+	}
+	int							GetNumPropHullVerts() const
+	{
+		return propHullVerts.Num();
+	}
+	const idVec2* 				GetPropHullVertsPtr() const
+	{
+		return propHullVerts.Ptr();
+	}
+	bool						HasAreaPropCSR() const
+	{
+		return ( propRecords.Num() > 0 && areaPropOffset.Num() == areas.Num() + 1 );
+	}
+	uint32						GetAreaPropBegin( int areaNum ) const
+	{
+		return areaPropOffset[areaNum];
+	}
+	uint32						GetAreaPropEnd( int areaNum ) const
+	{
+		return areaPropOffset[areaNum + 1];
+	}
+	uint32						GetAreaPropId( uint32 idx ) const
+	{
+		return areaPropIds[( int )idx];
+	}
+
 	void						SetPortalMaxTravelTime( int index, int time )
 	{
 		portals[index].maxAreaTravelTime = time;
@@ -642,6 +711,7 @@ public:
 	virtual int					PointAreaNum( const idVec3& origin ) const = 0;
 	virtual int					PointReachableAreaNum( const idVec3& origin, const idBounds& searchBounds, const int areaFlags, const int excludeTravelFlags ) const = 0;
 	virtual int					BoundsReachableAreaNum( const idBounds& bounds, const int areaFlags, const int excludeTravelFlags ) const = 0;
+	virtual void				GetBoundsAreas_r( int nodeNum, const idBounds& bounds, idList<int>& outAreas ) const = 0;
 	virtual void				PushPointIntoAreaNum( int areaNum, idVec3& point ) const = 0;
 	virtual bool				Trace( aasTrace_t& trace, const idVec3& start, const idVec3& end ) const = 0;
 	virtual void				PrintInfo() const = 0;
@@ -682,6 +752,12 @@ protected:
 	uint64									contentHash64;
 	uint32									sectionsCRC32;
 	uint32									propBakeCRC;
+
+	// WP-AD8: Baked runtime static prop footprints ('PROP' section)
+	idList<baasPropRecord_t, TAG_AAS>		propRecords;
+	idList<idVec2, TAG_AAS>					propHullVerts;
+	idList<uint32, TAG_AAS>					areaPropOffset;
+	idList<uint32, TAG_AAS>					areaPropIds;
 };
 
 // WP-AD0: AAS load/parse/link/traveltime/router/free & R2-A12 probe telemetry (defined in AASFile.cpp)
@@ -717,6 +793,27 @@ extern idCVar aas_writeBinary;
 extern idCVar aas_writeText;
 extern idCVar aas_loadBinary;
 extern idCVar aas_baasVerify;
+
+// WP-AD8: Static prop bake threshold and shared eligibility / CRC helpers (defined in AASFile.cpp)
+extern idCVar aas_propBakeMinRadius;
+
+class idCollisionModelManager;
+
+struct aasMapStaticRef_t
+{
+	const idKeyValue*			value;
+	int							entity;
+};
+
+void AAS_BuildMapStaticRefs( const idMapFile* mapFile, idHashIndex& hash, idList<aasMapStaticRef_t>& refs );
+bool AAS_ExtractMapEntityTransform( const idDict& args, idVec3& origin, idMat3& axis, bool& hasNonUnitScale, bool& hasNonOrthonormalRot, idVec3& outScaleVec );
+bool AAS_IsMapEntityMeshProp( const idMapEntity* mapEnt, const idDict& args );
+bool AAS_TypeListContains( const char* aasTypesStr, const char* typeExt );
+bool AAS_MapStaticPropRowEligible( const idMapFile* mapFile, int entityIdx, const idHashIndex& refHash, const idList<aasMapStaticRef_t>& refs, const idDict* entityDefDict, idStr& outReason );
+uint32 AAS_ComputeStaticPropBaseCRC( const idMapFile* mapFile, idCollisionModelManager* cmMgr, int overrideStaticPropRows = -1, const idHashIndex* prebuiltRefHash = NULL, const idList<aasMapStaticRef_t>* prebuiltRefs = NULL );
+uint32 AAS_FinalizeStaticPropBakeCRC( uint32 baseCRC, const char* aasFileExtension );
+uint32 AAS_ComputeStaticPropBakeCRC( const idMapFile* mapFile, idCollisionModelManager* cmMgr, const char* aasFileExtension, int overrideStaticPropRows = -1 );
+bool AAS_IsStrictlyConvexCCWHull2D( const idVec2* verts, int numVerts );
 
 static ID_INLINE bool AAS_FlatReachVerifyEnabled()
 {

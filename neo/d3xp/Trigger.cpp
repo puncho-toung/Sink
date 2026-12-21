@@ -1347,9 +1347,10 @@ void idTrigger_Touch::TouchEntities()
 
 	bounds.FromTransformedBounds( clipModel->GetBounds(), clipModel->GetOrigin(), clipModel->GetAxis() );
 	//puncho start - MP-A4 (K26a): the list is in the scratch arena, cut to its results
+	const int maxGather = gameLocal.clip.GetMaxGatherClipModels();
 	idScratchScope scratch( "idTrigger_Touch::TouchEntities" );
-	idClipModel** clipModelList = scratch.Alloc< idClipModel* >( MAX_GENTITIES );
-	numClipModels = gameLocal.clip.ClipModelsTouchingBounds( bounds, -1, clipModelList, MAX_GENTITIES );
+	idClipModel** clipModelList = scratch.Alloc< idClipModel* >( maxGather );
+	numClipModels = gameLocal.clip.ClipModelsTouchingBounds( bounds, -1, clipModelList, maxGather );
 	scratch.Trim( clipModelList, numClipModels );
 	//puncho end
 

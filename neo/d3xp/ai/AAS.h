@@ -249,6 +249,17 @@ public:
 	virtual void				ShowFlyPath( const idVec3& origin, int goalAreaNum, const idVec3& goalOrigin ) const = 0;
 	// Find the nearest goal which satisfies the callback.
 	virtual bool				FindNearestGoal( aasGoal_t& goal, int areaNum, const idVec3 origin, const idVec3& target, int travelFlags, aasObstacle_t* obstacles, int numObstacles, idAASCallback& callback ) const = 0;
+	// WP-AD8: .baas 'PROP' baked static-prop obstacle accessors
+	virtual bool				HasPropObstacles() const = 0;
+	virtual uint32				GetPropBakeCRC() const = 0;
+	virtual bool				LoadedFromBinary() const = 0;
+	virtual void				SetPropBakeStale( bool stale ) = 0;
+	virtual bool				IsPropBakeValid() const = 0;
+	virtual int					GetNumPropRecords() const = 0;
+	virtual const baasPropRecord_t& GetPropRecord( int index ) const = 0;
+	virtual int					GetNumPropHullVerts() const = 0;
+	virtual const idVec2*		GetPropHullVerts() const = 0;
+	virtual int					GatherPropObstaclesInBounds( const idBounds& bounds, int* outPropIds, int maxProps ) const = 0;
 };
 
 #if !defined( ID_RETAIL )

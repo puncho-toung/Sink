@@ -58,6 +58,7 @@ const int 	MAX_OBSTACLES				= 256;
 const int	MAX_PATH_NODES				= 256;
 const int 	MAX_OBSTACLE_PATH			= 64;
 const int	MAX_WALL_OBSTACLE_SLOTS		= 64;		//puncho - ai-avoidance (WP-A4): obstacle slots actors and moveables leave to the walls
+const int	MAX_PROP_OBSTACLE_SLOTS		= 24;		// WP-AD8: obstacle slots reserved for static props (.baas PROP or row fallback)
 
 typedef struct obstacle_s
 {
@@ -409,8 +410,9 @@ int GetObstacles( const idPhysics* physics, const idAAS* aas, const idEntity* ig
 	// find all obstacles touching the clip bounds
 	//puncho start - MP-A4 (K26a): the list is in the scratch arena, cut to its results
 	idScratchScope scratch( "GetObstacles" );
-	idClipModel** clipModelList = scratch.Alloc< idClipModel* >( MAX_GENTITIES );
-	numListedClipModels = gameLocal.clip.ClipModelsTouchingBounds( clipBounds, clipMask, clipModelList, MAX_GENTITIES );
+	const int maxGather = gameLocal.clip.GetMaxGatherClipModels();
+	idClipModel** clipModelList = scratch.Alloc< idClipModel* >( maxGather );
+	numListedClipModels = gameLocal.clip.ClipModelsTouchingBounds( clipBounds, clipMask, clipModelList, maxGather );
 	scratch.Trim( clipModelList, numListedClipModels );
 	//puncho end
 
@@ -422,7 +424,14 @@ int GetObstacles( const idPhysics* physics, const idAAS* aas, const idEntity* ig
 	int				numKept = 0;
 	int				numKeptActors = 0;
 	const int		maxActors = ai_avoidMaxActors.GetInteger();
-	const int		maxDynamic = maxObstacles - MAX_WALL_OBSTACLE_SLOTS;	// WP-A4: a crowd may not take the walls' slots
+	const bool		avoidStaticProps = ai_avoidStaticProps.GetBool();
+	const bool		lightPropWalkthrough = ai_lightPropWalkthrough.GetBool();
+	const bool		aasHasValidPropBake = ( aas != NULL ) && aas->IsPropBakeValid();
+	const bool		useBaasProp = avoidStaticProps && gameLocal.staticPropRowsActive && ( aas != NULL ) && aas->HasPropObstacles();
+	const bool		useRowFallback = avoidStaticProps && gameLocal.staticPropRowsActive && !aasHasValidPropBake && ( gameLocal.staticProps.Num() > 0 );
+	const int		propReserve = ( useBaasProp || useRowFallback ) ? MAX_PROP_OBSTACLE_SLOTS : 0;
+	const int		maxNonWall = Max( 0, maxObstacles - MAX_WALL_OBSTACLE_SLOTS );
+	const int		maxDynamic = Max( 0, maxNonWall - propReserve );	// WP-A4 / WP-AD8: leave slots for static props & walls
 	const short		ownGroup = physics->GetClipModel()->GetGroup();		// WP-A3
 	//puncho start - ai-avoidance (WP-A5): with the neighbour grid the k nearest actors come from it, the same filters as the
 	// clip loop below (not me, not the one I ignore, not my group, not one walking my way) on last tic's positions; the clip
@@ -484,19 +493,19 @@ int GetObstacles( const idPhysics* physics, const idAAS* aas, const idEntity* ig
 	idClipModel*	keptStaticProps[MAX_OBSTACLES];
 	float			keptStaticDistSqr[MAX_OBSTACLES];
 	int				numKeptStatic = 0;
-	const bool		avoidStaticProps = ai_avoidStaticProps.GetBool();
-	const bool		lightPropWalkthrough = ai_lightPropWalkthrough.GetBool();
 
-	for( i = 0; i < numListedClipModels && numKept < maxDynamic; i++ )
+	for( i = 0; i < numListedClipModels; i++ )
 	{
 		clipModel = clipModelList[i];
 		obEnt = clipModel->GetEntity();
 
-		// WP-AD5: static mesh props (idStaticEntity) are not trace models; gather them separately so they never
-		// steal actor/moveable slots, then append the nearest after actor compaction.
-		if( avoidStaticProps && obEnt != NULL && obEnt != ignore && obEnt->IsType( idStaticEntity::Type ) )
+		// WP-AD5 / WP-AD8: static mesh props (idStaticEntity or compact staticPropRows fallback) are not trace models;
+		// gather them separately so they never steal actor/moveable slots, then append the nearest after actor compaction.
+		const bool isStaticEnt = ( obEnt != NULL && obEnt != ignore && obEnt->IsType( idStaticEntity::Type ) );
+		const bool isStaticRow = useRowFallback && ( obEnt == gameLocal.world ) && ( clipModel->GetId() > 0 ) && gameLocal.IsStaticPropRowAvoidable( clipModel->GetId() - 1 );
+		if( avoidStaticProps && ( isStaticEnt || isStaticRow ) )
 		{
-			if( !gameLocal.IsStaticPropAvoidable( obEnt ) )
+			if( isStaticEnt && !gameLocal.IsStaticPropAvoidable( obEnt ) )
 			{
 				continue;
 			}
@@ -540,6 +549,15 @@ int GetObstacles( const idPhysics* physics, const idAAS* aas, const idEntity* ig
 					keptStaticProps[farthestIdx] = clipModel;
 					keptStaticDistSqr[farthestIdx] = distSqr;
 				}
+			}
+			continue;
+		}
+
+		if( numKept >= maxDynamic )
+		{
+			if( !avoidStaticProps )
+			{
+				break;
 			}
 			continue;
 		}
@@ -670,10 +688,13 @@ int GetObstacles( const idPhysics* physics, const idAAS* aas, const idEntity* ig
 		numKept = j;
 	}
 
-	// WP-AD5: append static mesh props after actors/moveables so they never steal actor-avoidance slots (capped at 24 nearest so walls never starve)
-	if( numKeptStatic > 0 && numKept < maxDynamic )
+	// WP-AD5 / WP-AD8: append static mesh props after actors/moveables so they never steal actor-avoidance slots.
+	// When useRowFallback reserved MAX_PROP_OBSTACLE_SLOTS, allow filling up to maxNonWall; when useBaasProp is active,
+	// cap live idStaticEntity statics at maxDynamic so .baas PROP retains its reserved MAX_PROP_OBSTACLE_SLOTS slots.
+	const int staticCapLimit = useBaasProp ? maxDynamic : maxNonWall;
+	if( numKeptStatic > 0 && numKept < staticCapLimit )
 	{
-		const int avail = Min( maxDynamic - numKept, 24 );
+		const int avail = Min( staticCapLimit - numKept, MAX_PROP_OBSTACLE_SLOTS );
 		if( numKeptStatic <= avail )
 		{
 			for( i = 0; i < numKeptStatic; i++ )
@@ -759,6 +780,228 @@ int GetObstacles( const idPhysics* physics, const idAAS* aas, const idEntity* ig
 		obstacle.winding.GetBounds( obstacle.bounds );
 		obstacle.entity = clipModel->GetEntity();
 	}
+
+	// WP-AD8: consume pre-baked 2D convex hulls from .baas 'PROP' section (zero idClipModel OBB projections)
+	if( useBaasProp && numObstacles < maxNonWall )
+	{
+		const int availProps = Min( maxNonWall - numObstacles, MAX_PROP_OBSTACLE_SLOTS );
+		if( availProps > 0 )
+		{
+			int propIds[MAX_OBSTACLES];
+			const idBounds propQueryBounds(
+				idVec3( clipBounds[0].x, clipBounds[0].y, stepHeight ),
+				idVec3( clipBounds[1].x, clipBounds[1].y, headHeight ) );
+			const int numGatheredProps = aas->GatherPropObstaclesInBounds( propQueryBounds, propIds, MAX_OBSTACLES );
+			if( numGatheredProps > 0 )
+			{
+				struct propCand_t
+				{
+					int		propId;
+					int		mapEntityIndex;
+					float	distSqr;
+				};
+				propCand_t cands[MAX_OBSTACLES];
+				int numCands = 0;
+
+				const float maxStepHeight = ( aas->GetSettings() != NULL ) ? aas->GetSettings()->maxStepHeight : 18.0f;
+				for( i = 0; i < numGatheredProps; i++ )
+				{
+					const int pid = propIds[i];
+					const baasPropRecord_t& rec = aas->GetPropRecord( pid );
+					if( ( rec.flags & BAAS_PROP_FLAG_FORCE_OBSTACLE ) == 0 && ( rec.maxZ - rec.minZ ) <= maxStepHeight )
+					{
+						continue;
+					}
+					if( rec.maxZ < stepHeight || rec.minZ > headHeight )
+					{
+						continue;
+					}
+					const float spanX = rec.boundsMax.x - rec.boundsMin.x;
+					const float spanY = rec.boundsMax.y - rec.boundsMin.y;
+					if( Max( spanX, spanY ) < 1.0f )
+					{
+						continue;
+					}
+					const float cx = idMath::ClampFloat( rec.boundsMin.x, rec.boundsMax.x, startPos.x );
+					const float cy = idMath::ClampFloat( rec.boundsMin.y, rec.boundsMax.y, startPos.y );
+					const float distSqr = Square( startPos.x - cx ) + Square( startPos.y - cy );
+					cands[numCands].propId = pid;
+					cands[numCands].mapEntityIndex = rec.mapEntityIndex;
+					cands[numCands].distSqr = distSqr;
+					numCands++;
+				}
+
+				const int takeProps = Min( numCands, availProps );
+				if( numCands > takeProps )
+				{
+					for( i = 0; i < takeProps; i++ )
+					{
+						int bestIdx = i;
+						for( j = i + 1; j < numCands; j++ )
+						{
+							if( cands[j].distSqr < cands[bestIdx].distSqr
+								|| ( cands[j].distSqr == cands[bestIdx].distSqr && cands[j].mapEntityIndex < cands[bestIdx].mapEntityIndex ) )
+							{
+								bestIdx = j;
+							}
+						}
+						if( bestIdx != i )
+						{
+							propCand_t tmp = cands[i];
+							cands[i] = cands[bestIdx];
+							cands[bestIdx] = tmp;
+						}
+					}
+				}
+				else if( numCands > 1 )
+				{
+					for( i = 1; i < numCands; i++ )
+					{
+						propCand_t key = cands[i];
+						j = i - 1;
+						while( j >= 0 && ( cands[j].distSqr > key.distSqr
+							|| ( cands[j].distSqr == key.distSqr && cands[j].mapEntityIndex > key.mapEntityIndex ) ) )
+						{
+							cands[j + 1] = cands[j];
+							j--;
+						}
+						cands[j + 1] = key;
+					}
+				}
+
+				const idVec2* propHullVerts = aas->GetPropHullVerts();
+				const int totalHullVerts = aas->GetNumPropHullVerts();
+
+				for( i = 0; i < takeProps && numObstacles < maxNonWall; i++ )
+				{
+					const baasPropRecord_t& rec = aas->GetPropRecord( cands[i].propId );
+					const float spanX = rec.boundsMax.x - rec.boundsMin.x;
+					const float spanY = rec.boundsMax.y - rec.boundsMin.y;
+
+					bool useHull = ( propHullVerts != NULL
+						&& rec.numHullVerts >= 3
+						&& rec.numHullVerts <= 11
+						&& spanX >= 0.5f
+						&& spanY >= 0.5f
+						&& rec.firstHullVert <= ( uint32 )totalHullVerts
+						&& ( uint32 )rec.numHullVerts <= ( uint32 )totalHullVerts - rec.firstHullVert );
+
+					float signedArea2 = 0.0f;
+					if( useHull )
+					{
+						const idVec2* hv = propHullVerts + rec.firstHullVert;
+						const int nv = ( int )rec.numHullVerts;
+						int expectedSign = 0;
+						for( j = 0; j < nv; j++ )
+						{
+							const idVec2& a = hv[j];
+							const idVec2& b = hv[( j + 1 ) % nv];
+							const idVec2& c = hv[( j + 2 ) % nv];
+							const idVec2 ab = b - a;
+							const idVec2 bc = c - b;
+							const float len2AB = ab.LengthSqr();
+							const float len2BC = bc.LengthSqr();
+							if( len2AB < 0.02f || len2BC < 0.02f )
+							{
+								useHull = false;
+								break;
+							}
+							const float cross = ab.x * bc.y - ab.y * bc.x;
+							if( cross * cross < 0.0009f * len2AB * len2BC )
+							{
+								useHull = false;
+								break;
+							}
+							const int turnSign = ( cross > 0.0f ) ? 1 : -1;
+							if( expectedSign == 0 )
+							{
+								expectedSign = turnSign;
+							}
+							else if( turnSign != expectedSign )
+							{
+								useHull = false;
+								break;
+							}
+							signedArea2 += ( a.x * b.y - b.x * a.y );
+						}
+						if( useHull && idMath::Fabs( signedArea2 ) < 0.25f )
+						{
+							useHull = false;
+						}
+					}
+
+					obstacle_t& obstacle = obstacles[numObstacles];
+					obstacle.winding.Clear();
+
+					if( useHull )
+					{
+						const idVec2* hv = propHullVerts + rec.firstHullVert;
+						const int nv = ( int )rec.numHullVerts;
+						// idWinding2D::PointInside & ExpandForAxialBox require CLOCKWISE winding (signedArea2 < 0)
+						if( signedArea2 < 0.0f )
+						{
+							for( j = 0; j < nv; j++ )
+							{
+								obstacle.winding.AddPoint( hv[j] );
+							}
+						}
+						else
+						{
+							for( j = nv - 1; j >= 0; j-- )
+							{
+								obstacle.winding.AddPoint( hv[j] );
+							}
+						}
+					}
+					else
+					{
+						float minX = rec.boundsMin.x;
+						float maxX = rec.boundsMax.x;
+						float minY = rec.boundsMin.y;
+						float maxY = rec.boundsMax.y;
+						if( maxX - minX < 0.5f )
+						{
+							const float midX = 0.5f * ( minX + maxX );
+							minX = midX - 0.25f;
+							maxX = midX + 0.25f;
+						}
+						if( maxY - minY < 0.5f )
+						{
+							const float midY = 0.5f * ( minY + maxY );
+							minY = midY - 0.25f;
+							maxY = midY + 0.25f;
+						}
+						obstacle.winding.AddPoint( idVec2( minX, minY ) );
+						obstacle.winding.AddPoint( idVec2( minX, maxY ) );
+						obstacle.winding.AddPoint( idVec2( maxX, maxY ) );
+						obstacle.winding.AddPoint( idVec2( maxX, minY ) );
+					}
+
+					if( ai_showObstacleAvoidance.GetBool() )
+					{
+						const int nw = obstacle.winding.GetNumPoints();
+						for( j = 0; j < nw; j++ )
+						{
+							const idVec2& p0 = obstacle.winding[j];
+							const idVec2& p1 = obstacle.winding[( j + 1 ) % nw];
+							gameRenderWorld->DebugArrow( colorCyan, idVec3( p0.x, p0.y, startPos.z ), idVec3( p1.x, p1.y, startPos.z ), 4 );
+						}
+					}
+
+					obstacle.winding.ExpandForAxialBox( expBounds );
+					if( obstacle.winding.GetNumPoints() < 3 )
+					{
+						continue;
+					}
+					obstacle.winding.GetBounds( obstacle.bounds );
+					// CRITICAL (AI_pathing.cpp:203): non-NULL entity so GetPointOutsideObstacles tests all edges
+					obstacle.entity = gameLocal.world;
+					numObstacles++;
+				}
+			}
+		}
+	}
+
 	gameLocal.aiStats.avoidObstacles += numObstacles;
 	//puncho end
 
@@ -1084,6 +1327,9 @@ pathNode_t* BuildPathTree( const obstacle_t* obstacles, int numObstacles, const 
 			if( path.firstObstacle == NULL )
 			{
 				path.firstObstacle = obstacles[blockingObstacle].entity;
+				path.firstObstacleBounds[0] = obstacles[blockingObstacle].bounds[0];
+				path.firstObstacleBounds[1] = obstacles[blockingObstacle].bounds[1];
+				path.hasFirstObstacleBounds = true;
 			}
 
 			node->delta *= blockingScale;
@@ -1464,6 +1710,12 @@ bool idAI::FindPathAroundObstacles( const idPhysics* physics, const idAAS* aas, 
 	path.startPosObstacle = NULL;
 	path.seekPosOutsideObstacles = seekPos;
 	path.seekPosObstacle = NULL;
+	path.firstObstacleBounds[0].Zero();
+	path.firstObstacleBounds[1].Zero();
+	path.hasFirstObstacleBounds = false;
+	path.startPosObstacleBounds[0].Zero();
+	path.startPosObstacleBounds[1].Zero();
+	path.hasStartPosObstacleBounds = false;
 
 	if( !aas )
 	{
@@ -1505,6 +1757,9 @@ bool idAI::FindPathAroundObstacles( const idPhysics* physics, const idAAS* aas, 
 	if( insideObstacle != -1 )
 	{
 		path.startPosObstacle = obstacles[insideObstacle].entity;
+		path.startPosObstacleBounds[0] = obstacles[insideObstacle].bounds[0];
+		path.startPosObstacleBounds[1] = obstacles[insideObstacle].bounds[1];
+		path.hasStartPosObstacleBounds = true;
 	}
 
 	// get a goal position outside the obstacles

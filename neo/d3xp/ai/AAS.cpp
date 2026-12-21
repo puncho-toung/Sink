@@ -108,6 +108,7 @@ idAASLocal::idAASLocal()
 	rejectedBaasTime = FILE_NOT_FOUND_TIMESTAMP;
 	rejectedBaasSectionsCRC = 0;
 	rejectedBaasValid = false;
+	propBakeStale = false;
 	cacheListStart = NULL;
 	cacheListEnd = NULL;
 	//puncho end - R2 widening
@@ -225,6 +226,7 @@ idAASLocal::Init
 */
 bool idAASLocal::Init( const idStr& mapName, unsigned int mapFileCRC )
 {
+	propBakeStale = false;
 	//puncho start - R2 router review: a held file is kept only while the file on disk has the time of the one
 	// that was loaded (idAASFile::GetFileTime). The geometry CRC does not see a compile that changed entities,
 	// seeds or AAS settings, and the router's lists beside the file are read anew at every map start: they
@@ -425,6 +427,7 @@ idAASLocal::Shutdown
 */
 void idAASLocal::Shutdown()
 {
+	propBakeStale = false;
 	idScopedLoadSpan freeSpan( SPAN_FREE_AAS );
 	if( file )
 	{
@@ -809,4 +812,281 @@ int idAASLocal::GetClusterPortalNum( int clusterNum, int portalIndex ) const
 		return 0;
 	}
 	return file->GetPortalIndex( idx );
+}
+
+/*
+============
+idAASLocal::HasPropObstacles
+============
+*/
+bool idAASLocal::HasPropObstacles() const
+{
+	return ( !propBakeStale && file != NULL && file->GetNumPropRecords() > 0 && file->HasAreaPropCSR() );
+}
+
+/*
+============
+idAASLocal::SetPropBakeStale
+============
+*/
+void idAASLocal::SetPropBakeStale( bool stale )
+{
+	propBakeStale = stale;
+}
+
+/*
+============
+idAASLocal::IsPropBakeValid
+============
+*/
+bool idAASLocal::IsPropBakeValid() const
+{
+	return ( !propBakeStale && file != NULL && file->LoadedFromBinary() && file->GetPropBakeCRC() != 0u );
+}
+
+/*
+============
+idAASLocal::GetPropBakeCRC
+============
+*/
+uint32 idAASLocal::GetPropBakeCRC() const
+{
+	return ( file != NULL ) ? file->GetPropBakeCRC() : 0u;
+}
+
+/*
+============
+idAASLocal::LoadedFromBinary
+============
+*/
+bool idAASLocal::LoadedFromBinary() const
+{
+	return ( file != NULL ) ? file->LoadedFromBinary() : false;
+}
+
+/*
+============
+idAASLocal::GetNumPropRecords
+============
+*/
+int idAASLocal::GetNumPropRecords() const
+{
+	return ( file != NULL ) ? file->GetNumPropRecords() : 0;
+}
+
+/*
+============
+idAASLocal::GetPropRecord
+============
+*/
+const baasPropRecord_t& idAASLocal::GetPropRecord( int index ) const
+{
+	if( file == NULL || index < 0 || index >= file->GetNumPropRecords() )
+	{
+		static const baasPropRecord_t dummy = {};
+		return dummy;
+	}
+	return file->GetPropRecord( index );
+}
+
+/*
+============
+idAASLocal::GetNumPropHullVerts
+============
+*/
+int idAASLocal::GetNumPropHullVerts() const
+{
+	return ( file != NULL ) ? file->GetNumPropHullVerts() : 0;
+}
+
+/*
+============
+idAASLocal::GetPropHullVerts
+============
+*/
+const idVec2* idAASLocal::GetPropHullVerts() const
+{
+	return ( file != NULL ) ? file->GetPropHullVertsPtr() : NULL;
+}
+
+/*
+============
+idAASLocal::GatherPropObstaclesInBounds
+============
+*/
+int idAASLocal::GatherPropObstaclesInBounds( const idBounds& bounds, int* outPropIds, int maxProps ) const
+{
+	if( file == NULL || propBakeStale || outPropIds == NULL || maxProps <= 0 || !file->HasAreaPropCSR() || file->GetNumNodes() <= 1 )
+	{
+		return 0;
+	}
+	const int numAreas = file->GetNumAreas();
+	const int numProps = file->GetNumPropRecords();
+	const baasPropRecord_t* props = file->GetPropRecordsPtr();
+	if( numAreas <= 1 || numProps <= 0 || props == NULL || file->GetNumPlanes() < 2 )
+	{
+		return 0;
+	}
+
+	// Dedicated stack traversal (zero heap allocations in the hot path unless >512 areas overlap).
+	static const int STACK_AREA_CAP = 512;
+	int stackAreas[STACK_AREA_CAP];
+	int numCollectedAreas = 0;
+	idList<int> overflowAreas;
+
+	int bspStack[MAX_AAS_TREE_DEPTH + 16];
+	int sp = 0;
+	bspStack[sp++] = 1;
+	while( sp > 0 )
+	{
+		int cur = bspStack[--sp];
+		while( cur != 0 )
+		{
+			if( cur < 0 )
+			{
+				const int areaNum = -cur;
+				if( areaNum > 0 && areaNum < numAreas )
+				{
+					if( overflowAreas.Num() == 0 && numCollectedAreas < STACK_AREA_CAP )
+					{
+						stackAreas[numCollectedAreas++] = areaNum;
+					}
+					else
+					{
+						if( overflowAreas.Num() == 0 )
+						{
+							overflowAreas.SetGranularity( 128 );
+							overflowAreas.SetNum( numCollectedAreas );
+							memcpy( overflowAreas.Ptr(), stackAreas, ( size_t )numCollectedAreas * sizeof( int ) );
+						}
+						overflowAreas.Append( areaNum );
+					}
+				}
+				break;
+			}
+			if( cur >= file->GetNumNodes() )
+			{
+				break;
+			}
+			const aasNode_t& node = file->GetNode( cur );
+			if( node.planeNum < 0 || node.planeNum >= file->GetNumPlanes() )
+			{
+				break;
+			}
+			const int res = bounds.PlaneSide( file->GetPlane( node.planeNum ) );
+			if( res == PLANESIDE_BACK )
+			{
+				cur = node.children[1];
+			}
+			else if( res == PLANESIDE_FRONT )
+			{
+				cur = node.children[0];
+			}
+			else
+			{
+				const int backChild = node.children[1];
+				if( backChild != 0 && sp < ( int )( sizeof( bspStack ) / sizeof( bspStack[0] ) ) )
+				{
+					bspStack[sp++] = backChild;
+				}
+				cur = node.children[0];
+			}
+		}
+	}
+
+	const bool useOverflow = ( overflowAreas.Num() > 0 );
+	int* areasPtr = useOverflow ? overflowAreas.Ptr() : stackAreas;
+	const int areaCount = useOverflow ? overflowAreas.Num() : numCollectedAreas;
+	if( areaCount <= 0 )
+	{
+		return 0;
+	}
+	if( areaCount > 1 )
+	{
+		std::sort( areasPtr, areasPtr + areaCount );
+	}
+
+	const int cap = Min( maxProps, 512 );
+	float bestDistSqr[512];
+	int count = 0;
+	int worstIdx = 0;
+	float worstDistSqr = -1.0f;
+
+	const idVec2 qCenter( 0.5f * ( bounds[0].x + bounds[1].x ), 0.5f * ( bounds[0].y + bounds[1].y ) );
+
+	int prevArea = -1;
+	for( int i = 0; i < areaCount; i++ )
+	{
+		const int a = areasPtr[i];
+		if( a == prevArea || a <= 0 || a >= numAreas )
+		{
+			continue;
+		}
+		prevArea = a;
+
+		const uint32 begin = file->GetAreaPropBegin( a );
+		const uint32 end = file->GetAreaPropEnd( a );
+		for( uint32 idx = begin; idx < end; idx++ )
+		{
+			const uint32 propIdU = file->GetAreaPropId( idx );
+			if( propIdU >= ( uint32 )numProps )
+			{
+				continue;
+			}
+			const int propId = ( int )propIdU;
+			const baasPropRecord_t& rec = props[propId];
+			if( rec.boundsMax.x < bounds[0].x || rec.boundsMin.x > bounds[1].x ||
+				rec.boundsMax.y < bounds[0].y || rec.boundsMin.y > bounds[1].y ||
+				rec.maxZ < bounds[0].z || rec.minZ > bounds[1].z )
+			{
+				continue;
+			}
+
+			bool dup = false;
+			for( int k = 0; k < count; k++ )
+			{
+				if( outPropIds[k] == propId )
+				{
+					dup = true;
+					break;
+				}
+			}
+			if( dup )
+			{
+				continue;
+			}
+
+			const float cx = idMath::ClampFloat( rec.boundsMin.x, rec.boundsMax.x, qCenter.x );
+			const float cy = idMath::ClampFloat( rec.boundsMin.y, rec.boundsMax.y, qCenter.y );
+			const float distSqr = Square( qCenter.x - cx ) + Square( qCenter.y - cy );
+
+			if( count < cap )
+			{
+				outPropIds[count] = propId;
+				bestDistSqr[count] = distSqr;
+				if( count == 0 || distSqr > worstDistSqr )
+				{
+					worstDistSqr = distSqr;
+					worstIdx = count;
+				}
+				count++;
+			}
+			else if( distSqr < worstDistSqr )
+			{
+				outPropIds[worstIdx] = propId;
+				bestDistSqr[worstIdx] = distSqr;
+				worstIdx = 0;
+				worstDistSqr = bestDistSqr[0];
+				for( int k = 1; k < count; k++ )
+				{
+					if( bestDistSqr[k] > worstDistSqr )
+					{
+						worstDistSqr = bestDistSqr[k];
+						worstIdx = k;
+					}
+				}
+			}
+		}
+	}
+	return count;
 }

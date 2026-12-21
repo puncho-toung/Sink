@@ -948,9 +948,10 @@ void idAI::Event_CanBecomeSolid()
 	idClipModel* cm;
 
 	//puncho start - MP-A4 (K26a): the list is in the scratch arena, cut to its results
+	const int maxGather = gameLocal.clip.GetMaxGatherClipModels();
 	idScratchScope scratch( "idAI::Event_CanBecomeSolid" );
-	idClipModel** clipModels = scratch.Alloc< idClipModel* >( MAX_GENTITIES );
-	num = gameLocal.clip.ClipModelsTouchingBounds( physicsObj.GetAbsBounds(), MASK_MONSTERSOLID, clipModels, MAX_GENTITIES );
+	idClipModel** clipModels = scratch.Alloc< idClipModel* >( maxGather );
+	num = gameLocal.clip.ClipModelsTouchingBounds( physicsObj.GetAbsBounds(), MASK_MONSTERSOLID, clipModels, maxGather );
 	scratch.Trim( clipModels, num );
 	//puncho end
 	for( i = 0; i < num; i++ )

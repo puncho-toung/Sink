@@ -118,14 +118,16 @@ idAASBuild::WriteVisOverlay
   not known ); over MAX_AAS_TREE_DEPTH the type was refused for it ( AAS-merge A ), and the overlay says so ( core issue 8 )
 ================
 */
-void idAASBuild::WriteVisOverlay( const idStr& aasName, const idMapFile* mapFile, const idAASReach& reach, bool refused, int treeDepth )
+bool idAASBuild::WriteVisOverlay( const idStr& aasName, const idMapFile* mapFile, const idAASReach& reach, bool refused, int treeDepth, const char* stageTmpPath, const char* sizeSourcePath )
 {
 	if( !aas_visFile.GetBool() )
 	{
-		return;
+		return true;
 	}
 	const int startTime = Sys_Milliseconds();
 	const idStr overlayName = aasName + ".aasvis";
+	const char* targetWritePath = ( stageTmpPath != NULL && stageTmpPath[0] != '\0' ) ? stageTmpPath : overlayName.c_str();
+	const char* aasLenPath = ( sizeSourcePath != NULL && sizeSourcePath[0] != '\0' ) ? sizeSourcePath : aasName.c_str();
 
 	aasVisFill_t how;
 	AASVis_InitFill( how );
@@ -147,7 +149,7 @@ void idAASBuild::WriteVisOverlay( const idStr& aasName, const idMapFile* mapFile
 	{
 		// the size of the .aas written beside the overlay ( core issue 5, the map line's aasBytes ): a reader proves with
 		// it that the overlay belongs to the file it has; a refusal wrote no file, so it stays -1 ( unknown )
-		const int aasLength = fileSystem->GetFileLength( aasName );
+		const int aasLength = fileSystem->GetFileLength( aasLenPath );
 		data.aasBytes = ( aasLength >= 0 ) ? aasLength : -1;
 	}
 	const int fillTime = Sys_Milliseconds();
@@ -168,23 +170,23 @@ void idAASBuild::WriteVisOverlay( const idStr& aasName, const idMapFile* mapFile
 	if( !aasvis::AnalyzeAndWrite( data, options, result, text, &err ) )
 	{
 		common->Warning( "aas %s: no overlay written: %s", aasSettings->fileExtension.c_str(), err.c_str() );
-		return;
+		return false;
 	}
 	const int analyzeTime = Sys_Milliseconds();
 
-	idFile* f = fileSystem->OpenFileWrite( overlayName, "fs_basepath" );
+	idFile* f = fileSystem->OpenFileWrite( targetWritePath, "fs_basepath" );
 	if( f == NULL )
 	{
-		common->Warning( "aas %s: cannot write %s", aasSettings->fileExtension.c_str(), overlayName.c_str() );
-		return;
+		common->Warning( "aas %s: cannot write %s", aasSettings->fileExtension.c_str(), targetWritePath );
+		return false;
 	}
 	const int wrote = f->Write( text.c_str(), ( int )text.size() );
 	fileSystem->CloseFile( f );
 	if( wrote != ( int )text.size() )
 	{
-		AASVis_RemoveOverlay( aasName );
-		common->Warning( "aas %s: %s not written whole, deleted", aasSettings->fileExtension.c_str(), overlayName.c_str() );
-		return;
+		fileSystem->RemoveFile( targetWritePath );
+		common->Warning( "aas %s: %s not written whole, deleted", aasSettings->fileExtension.c_str(), targetWritePath );
+		return false;
 	}
 
 	// one line, as K2's portal summary
@@ -203,6 +205,7 @@ void idAASBuild::WriteVisOverlay( const idStr& aasName, const idMapFile* mapFile
 		line += va( ", %d ms (fill %d, core %d, write %d)", now - startTime, fillTime - startTime, analyzeTime - fillTime, now - analyzeTime );
 	}
 	common->Printf( "%s\n", line.c_str() );
+	return true;
 }
 
 //puncho start - Phase 2C H3

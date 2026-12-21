@@ -177,6 +177,8 @@ extern idCVar	ai_cacheCurrentAreaVerify;
 extern idCVar	ai_tacticalNgram;
 extern idCVar	ai_tacticalNgramHalfLifeSec;
 extern idCVar	ai_tacticalNgramVerify;
+// WP-AD8: SP static-prop row override
+extern idCVar	g_staticPropRows;
 
 extern idCVar	g_dvTime;
 extern idCVar	g_dvAmplitude;

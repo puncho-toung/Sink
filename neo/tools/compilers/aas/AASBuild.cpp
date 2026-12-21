@@ -36,18 +36,341 @@ If you have questions concerning this license or the applicable additional terms
 #include "../dmap/CompilerPhase.h" //puncho - TC0
 #include "../../../aas/AASFile_router.h"	//puncho - R2 router
 
+#include <atomic>
+#include <signal.h>
+#include <string>
+#include <vector>
+
 //puncho start - R2 router: an AAS compile also bakes the router's lists
-#ifndef _WIN32
+#ifdef _WIN32
+#include <wchar.h>
+#else
+#include <errno.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 #include <sys/wait.h>	// WEXITSTATUS, for the bake's result
+#include <unistd.h>
+extern char** environ;
 #endif
 static idCVar aas_routerBake( "aas_routerBake", "1", CVAR_TOOL | CVAR_BOOL, "after an AAS compile, bake the router's walk lists beside each AAS file it wrote (needs the program aasrouterbake in the base path); 0: a compile writes no router file, and the command routerMap writes the router maps only" );
 static idCVar aas_routerFormatVersion( "aas_routerFormatVersion", "0", CVAR_TOOL | CVAR_INTEGER, "WP-AD7: router list format (0 = auto nlw4/nlw5, 4 = force nlw4, 5 = force nlw5)", 0, 5 );
 static idCVar aas_routerBakeFly( "aas_routerBakeFly", "1", CVAR_TOOL | CVAR_BOOL, "WP-AD7: bake fly router lists when allowFlyReachabilities is enabled" );
 static idCVar aas_routerFlyLevels( "aas_routerFlyLevels", "128:4:512,256:8:3072,1024:8:0:4096", CVAR_TOOL, "WP-AD7: level spec for fly router list bakes" );
 static idCVar aas_routerFlyMaxAreas( "aas_routerFlyMaxAreas", "65536", CVAR_TOOL | CVAR_INTEGER, "WP-AD7: max enabled areas for automatic fly router bake (0 = unlimited)", 0, 2000000 );
+static void RemoveRouterArtifactsOnly( const idStr& aasName );
 static void RemoveRouterFiles( const idStr& aasName );
-static void RouterFilesAfterAAS( const idStr& mapName, const char* aasType );
 //puncho end - R2 router
+
+// WP-AD8 (Gate AAS-D3): Process-group / Job-object cancel safety & staged .tmp tracking
+static constexpr int AAS_MAX_ACTIVE_TMP_PATHS = 16;
+static constexpr int AAS_MAX_TMP_OSPATH_LEN = 4096;
+static char g_activeTmpPaths[AAS_MAX_ACTIVE_TMP_PATHS][AAS_MAX_TMP_OSPATH_LEN];
+
+static int AASBuild_GetPid()
+{
+#ifdef _WIN32
+	return ( int )GetCurrentProcessId();
+#else
+	return ( int )getpid();
+#endif
+}
+
+static idStr AASBuild_MakeTempPath( const idStr& finalPath )
+{
+	return va( "%s.tmp.%d", finalPath.c_str(), AASBuild_GetPid() );
+}
+
+#ifdef _WIN32
+static std::atomic<int> g_activeTmpUsed[AAS_MAX_ACTIVE_TMP_PATHS];
+static wchar_t g_activeTmpPathsW[AAS_MAX_ACTIVE_TMP_PATHS][AAS_MAX_TMP_OSPATH_LEN];
+static std::atomic<HANDLE> g_activeBakeJob( NULL );
+static std::atomic<HANDLE> g_activeBakeProc( NULL );
+
+static bool AASBuild_Utf8ToWide( const char* utf8, std::wstring& out )
+{
+	out.clear();
+	if( utf8 == NULL || utf8[0] == '\0' )
+	{
+		return true;
+	}
+	const int len = MultiByteToWideChar( CP_UTF8, 0, utf8, -1, NULL, 0 );
+	if( len <= 0 )
+	{
+		return false;
+	}
+	out.resize( ( size_t )len - 1 );
+	if( len > 1 && MultiByteToWideChar( CP_UTF8, 0, utf8, -1, &out[0], len ) == 0 )
+	{
+		out.clear();
+		return false;
+	}
+	return true;
+}
+
+static std::wstring AASBuild_QuoteWin32Arg( const std::wstring& arg )
+{
+	std::wstring out;
+	out.push_back( L'"' );
+	size_t backslashes = 0;
+	for( size_t i = 0; i < arg.size(); i++ )
+	{
+		if( arg[i] == L'\\' )
+		{
+			backslashes++;
+		}
+		else if( arg[i] == L'"' )
+		{
+			out.append( backslashes * 2 + 1, L'\\' );
+			out.push_back( L'"' );
+			backslashes = 0;
+		}
+		else
+		{
+			if( backslashes > 0 )
+			{
+				out.append( backslashes, L'\\' );
+				backslashes = 0;
+			}
+			out.push_back( arg[i] );
+		}
+	}
+	if( backslashes > 0 )
+	{
+		out.append( backslashes * 2, L'\\' );
+	}
+	out.push_back( L'"' );
+	return out;
+}
+
+static BOOL WINAPI AASBuild_WinConsoleCtrlHandler( DWORD ctrlType )
+{
+	if( ctrlType == CTRL_C_EVENT || ctrlType == CTRL_BREAK_EVENT ||
+			ctrlType == CTRL_CLOSE_EVENT || ctrlType == CTRL_SHUTDOWN_EVENT )
+	{
+		HANDLE hJob = g_activeBakeJob.exchange( NULL, std::memory_order_acq_rel );
+		HANDLE hProc = g_activeBakeProc.exchange( NULL, std::memory_order_acq_rel );
+		if( hJob != NULL )
+		{
+			TerminateJobObject( hJob, 130 );
+			CloseHandle( hJob );
+		}
+		if( hProc != NULL )
+		{
+			WaitForSingleObject( hProc, 5000 );
+			CloseHandle( hProc );
+		}
+		for( int i = 0; i < AAS_MAX_ACTIVE_TMP_PATHS; i++ )
+		{
+			if( g_activeTmpUsed[i].load( std::memory_order_acquire ) != 0 && g_activeTmpPathsW[i][0] != L'\0' )
+			{
+				for( int retry = 0; retry < 5; retry++ )
+				{
+					if( DeleteFileW( g_activeTmpPathsW[i] ) || GetLastError() == ERROR_FILE_NOT_FOUND )
+					{
+						break;
+					}
+					Sleep( 20 );
+				}
+			}
+		}
+		ExitProcess( 130 );
+	}
+	return FALSE;
+}
+
+void AASBuild_RegisterCancelHandlers()
+{
+	static bool installed = false;
+	if( installed )
+	{
+		return;
+	}
+	installed = true;
+	SetConsoleCtrlHandler( AASBuild_WinConsoleCtrlHandler, TRUE );
+}
+
+static int AASBuild_RegisterActiveTmpOSPath( const char* osPath )
+{
+	if( osPath == NULL || osPath[0] == '\0' || strlen( osPath ) >= ( size_t )AAS_MAX_TMP_OSPATH_LEN )
+	{
+		return -1;
+	}
+	for( int i = 0; i < AAS_MAX_ACTIVE_TMP_PATHS; i++ )
+	{
+		if( g_activeTmpUsed[i].load( std::memory_order_acquire ) == 0 )
+		{
+			idStr::Copynz( g_activeTmpPaths[i], osPath, AAS_MAX_TMP_OSPATH_LEN );
+			const int wlen = MultiByteToWideChar( CP_UTF8, 0, osPath, -1, g_activeTmpPathsW[i], AAS_MAX_TMP_OSPATH_LEN );
+			if( wlen <= 0 )
+			{
+				g_activeTmpPaths[i][0] = '\0';
+				g_activeTmpPathsW[i][0] = L'\0';
+				return -1;
+			}
+			g_activeTmpUsed[i].store( 1, std::memory_order_release );
+			return i;
+		}
+	}
+	return -1;
+}
+
+static void AASBuild_UnregisterActiveTmpSlot( int slot )
+{
+	if( slot >= 0 && slot < AAS_MAX_ACTIVE_TMP_PATHS )
+	{
+		g_activeTmpUsed[slot].store( 0, std::memory_order_release );
+	}
+}
+#else
+static volatile sig_atomic_t g_activeTmpUsed[AAS_MAX_ACTIVE_TMP_PATHS];
+static volatile sig_atomic_t g_activeBakePgid = 0;
+
+static void AASBuild_PosixSignalHandler( int sig )
+{
+	const pid_t pgid = ( pid_t )g_activeBakePgid;
+	if( pgid > 0 )
+	{
+		kill( -pgid, SIGTERM );
+		int st = 0;
+		while( waitpid( -pgid, &st, 0 ) < 0 && errno == EINTR ) {}
+	}
+	for( int i = 0; i < AAS_MAX_ACTIVE_TMP_PATHS; i++ )
+	{
+		if( g_activeTmpUsed[i] != 0 && g_activeTmpPaths[i][0] != '\0' )
+		{
+			unlink( g_activeTmpPaths[i] );
+		}
+	}
+	_exit( 128 + sig );
+}
+
+void AASBuild_RegisterCancelHandlers()
+{
+	static bool installed = false;
+	if( installed )
+	{
+		return;
+	}
+	installed = true;
+	struct sigaction sa;
+	memset( &sa, 0, sizeof( sa ) );
+	sa.sa_handler = AASBuild_PosixSignalHandler;
+	sigemptyset( &sa.sa_mask );
+	sa.sa_flags = 0;
+	sigaction( SIGINT, &sa, NULL );
+	sigaction( SIGTERM, &sa, NULL );
+}
+
+static int AASBuild_RegisterActiveTmpOSPath( const char* osPath )
+{
+	if( osPath == NULL || osPath[0] == '\0' || strlen( osPath ) >= ( size_t )AAS_MAX_TMP_OSPATH_LEN )
+	{
+		return -1;
+	}
+	for( int i = 0; i < AAS_MAX_ACTIVE_TMP_PATHS; i++ )
+	{
+		if( g_activeTmpUsed[i] == 0 )
+		{
+			idStr::Copynz( g_activeTmpPaths[i], osPath, AAS_MAX_TMP_OSPATH_LEN );
+			std::atomic_signal_fence( std::memory_order_release );
+			g_activeTmpUsed[i] = 1;
+			return i;
+		}
+	}
+	return -1;
+}
+
+static void AASBuild_UnregisterActiveTmpSlot( int slot )
+{
+	if( slot >= 0 && slot < AAS_MAX_ACTIVE_TMP_PATHS )
+	{
+		g_activeTmpUsed[slot] = 0;
+		std::atomic_signal_fence( std::memory_order_release );
+	}
+}
+#endif
+
+struct aasScopedTmpPath_t
+{
+	idStr	relTmp;
+	int		slot;
+	bool	committed;
+
+	aasScopedTmpPath_t() : slot( -1 ), committed( true )
+	{
+	}
+
+	explicit aasScopedTmpPath_t( const idStr& inRelTmp ) : slot( -1 ), committed( true )
+	{
+		Reset( inRelTmp );
+	}
+
+	void Reset( const idStr& inRelTmp )
+	{
+		if( !committed && !relTmp.IsEmpty() )
+		{
+			fileSystem->RemoveFile( relTmp.c_str() );
+		}
+		AASBuild_UnregisterActiveTmpSlot( slot );
+		slot = -1;
+		relTmp = inRelTmp;
+		committed = relTmp.IsEmpty();
+		if( !relTmp.IsEmpty() )
+		{
+			const idStr osPath = fileSystem->RelativePathToOSPath( relTmp.c_str(), "fs_basepath" );
+			slot = AASBuild_RegisterActiveTmpOSPath( osPath.c_str() );
+		}
+	}
+
+	bool Commit( const char* finalRelPath )
+	{
+		if( relTmp.IsEmpty() || finalRelPath == NULL || finalRelPath[0] == '\0' )
+		{
+			return false;
+		}
+		if( !fileSystem->RenameFile( relTmp.c_str(), finalRelPath, "fs_basepath" ) )
+		{
+			return false;
+		}
+		committed = true;
+		AASBuild_UnregisterActiveTmpSlot( slot );
+		slot = -1;
+		return true;
+	}
+
+	void ReleaseWithoutDelete()
+	{
+		committed = true;
+		AASBuild_UnregisterActiveTmpSlot( slot );
+		slot = -1;
+	}
+
+	~aasScopedTmpPath_t()
+	{
+		if( !committed && !relTmp.IsEmpty() )
+		{
+			fileSystem->RemoveFile( relTmp.c_str() );
+		}
+		AASBuild_UnregisterActiveTmpSlot( slot );
+		slot = -1;
+	}
+};
+
+static void RemoveRouterLists( const char* listsName );
+static bool AASBuild_StageProfileForFile(
+	const idStr& aasName,
+	idAASFileLocal* file,
+	int profile,
+	bool bake,
+	bool keepMaps,
+	bool commitOutput,
+	int requestedFmt,
+	aasScopedTmpPath_t& outScopedListsTmp,
+	aasScopedTmpPath_t& outScopedCertTmp,
+	idStr& outFinalListsName,
+	int& outBakedFmt,
+	bool& outDidBake );
 
 #define BFL_PATCH		0x1000
 
@@ -80,6 +403,9 @@ idAASBuild::idAASBuild()
 	visCuts = NULL;
 	faceCutSource.SetGranularity( 65536 );	// grown a face at a time in StoreFile
 	//puncho end
+	cachedCRCGeom = 0;
+	cachedBasePropCRC = 0u;
+	hasCachedBasePropCRC = false;
 }
 
 /*
@@ -115,6 +441,7 @@ void idAASBuild::Shutdown()
 		delete ledgeMap;
 		ledgeMap = NULL;
 	}
+	pendingProps.Clear();
 	FreeCutSources();	//puncho - Phase 2C H3
 }
 
@@ -939,12 +1266,992 @@ static bool AASSolidListsType( const idMapEntity* mapEnt, int entityNum, const i
 }
 //puncho end - Phase 2C H12
 
+// WP-AD8: 2D CCW convex hull (Andrew's monotone chain) with containment-preserving reduction to <= 16 verts.
+static float Cross2D( const idVec2& o, const idVec2& a, const idVec2& b )
+{
+	return ( a.x - o.x ) * ( b.y - o.y ) - ( a.y - o.y ) * ( b.x - o.x );
+}
+
+// Forward declarations for atomic router staging inside WriteAASOutputs.
+struct aasStagedRouterSlot_t
+{
+	idStr				stem;
+	idStr				finalListsName;
+	idStr				otherListsName;
+	aasScopedTmpPath_t	listsTmp;
+	aasScopedTmpPath_t	certTmp;
+	bool				wantProfile;
+	bool				baked;
+	bool				didBake;
+
+	aasStagedRouterSlot_t() : wantProfile( false ), baked( false ), didBake( false ) {}
+};
+
+static bool AASBuild_StageProfileForFile(
+	idAASFileLocal* file,
+	const idStr& aasName,
+	int profileIndex,
+	bool bake,
+	bool keepMaps,
+	aasStagedRouterSlot_t& outSlot );
+
+uint32 idAASBuild::CacheOrComputeBasePropCRC( const idMapFile* mapFile, const idHashIndex* refHash, const idList<aasMapStaticRef_t>* refs )
+{
+	if( mapFile == NULL )
+	{
+		return 0u;
+	}
+	const idStr mapName = mapFile->GetName();
+	const unsigned int geomCRC = mapFile->GetGeometryCRC();
+	if( hasCachedBasePropCRC && cachedCRCGeom == geomCRC && cachedCRCMapName.Icmp( mapName ) == 0 )
+	{
+		return cachedBasePropCRC;
+	}
+	cachedBasePropCRC = AAS_ComputeStaticPropBaseCRC( mapFile, collisionModelManager, -1, refHash, refs );
+	cachedCRCMapName = mapName;
+	cachedCRCGeom = geomCRC;
+	hasCachedBasePropCRC = true;
+	return cachedBasePropCRC;
+}
+
+static bool ComputeConvexHull2D( const idList<idVec2>& pts, int maxVerts, idVec2 outHull[BAAS_PROP_MAX_HULL_VERTS], int& outNumVerts )
+{
+	outNumVerts = 0;
+	if( pts.Num() < 3 )
+	{
+		return false;
+	}
+
+	idList<idVec2> sorted;
+	sorted.Resize( pts.Num() );
+	for( int i = 0; i < pts.Num(); i++ )
+	{
+		if( !IEEE_FLT_IS_INF_NAN( pts[i].x ) && !IEEE_FLT_IS_INF_NAN( pts[i].y ) )
+		{
+			sorted.Append( pts[i] );
+		}
+	}
+	if( sorted.Num() < 3 )
+	{
+		return false;
+	}
+
+	std::sort( sorted.Ptr(), sorted.Ptr() + sorted.Num(), []( const idVec2& a, const idVec2& b )
+	{
+		if( a.x != b.x )
+		{
+			return a.x < b.x;
+		}
+		return a.y < b.y;
+	} );
+
+	int uniqueCount = 1;
+	for( int i = 1; i < sorted.Num(); i++ )
+	{
+		if( idMath::Fabs( sorted[i].x - sorted[uniqueCount - 1].x ) > 1e-4f ||
+				idMath::Fabs( sorted[i].y - sorted[uniqueCount - 1].y ) > 1e-4f )
+		{
+			sorted[uniqueCount++] = sorted[i];
+		}
+	}
+	sorted.SetNum( uniqueCount );
+	if( sorted.Num() < 3 )
+	{
+		return false;
+	}
+
+	idList<idVec2> lower;
+	lower.Resize( sorted.Num() );
+	for( int i = 0; i < sorted.Num(); i++ )
+	{
+		while( lower.Num() >= 2 && Cross2D( lower[lower.Num() - 2], lower[lower.Num() - 1], sorted[i] ) <= 1e-4f )
+		{
+			lower.SetNum( lower.Num() - 1 );
+		}
+		lower.Append( sorted[i] );
+	}
+
+	idList<idVec2> upper;
+	upper.Resize( sorted.Num() );
+	for( int i = sorted.Num() - 1; i >= 0; i-- )
+	{
+		while( upper.Num() >= 2 && Cross2D( upper[upper.Num() - 2], upper[upper.Num() - 1], sorted[i] ) <= 1e-4f )
+		{
+			upper.SetNum( upper.Num() - 1 );
+		}
+		upper.Append( sorted[i] );
+	}
+
+	idList<idVec2> hull;
+	hull.Resize( lower.Num() + upper.Num() );
+	for( int i = 0; i < lower.Num() - 1; i++ )
+	{
+		hull.Append( lower[i] );
+	}
+	for( int i = 0; i < upper.Num() - 1; i++ )
+	{
+		hull.Append( upper[i] );
+	}
+
+	if( hull.Num() < 3 )
+	{
+		return false;
+	}
+
+	const int targetMaxVerts = idMath::ClampInt( 3, ( int )BAAS_PROP_MAX_HULL_VERTS, maxVerts );
+
+	// Prune near-straight jitter corners (turn angle < ~1.7 deg) that cause Plane2DIntersection
+	// overshoot spikes and needless vertex-count bloat on rotated boxy meshes.
+	for( ;; )
+	{
+		const int n = hull.Num();
+		if( n <= 3 )
+		{
+			break;
+		}
+		int worstIdx = -1;
+		float worstSin2 = 0.0009f; // (0.03)^2
+		for( int i = 0; i < n; i++ )
+		{
+			const idVec2& vPrev = hull[( i + n - 1 ) % n];
+			const idVec2& vCur = hull[i];
+			const idVec2& vNext = hull[( i + 1 ) % n];
+			const idVec2 ab = vCur - vPrev;
+			const idVec2 bc = vNext - vCur;
+			const float len2AB = ab.LengthSqr();
+			const float len2BC = bc.LengthSqr();
+			if( len2AB <= 1e-6f || len2BC <= 1e-6f )
+			{
+				worstIdx = i;
+				break;
+			}
+			const float dot = ab.x * bc.x + ab.y * bc.y;
+			if( dot <= 0.0f )
+			{
+				continue;
+			}
+			const float cross = ab.x * bc.y - ab.y * bc.x;
+			const float sin2 = ( cross * cross ) / ( len2AB * len2BC );
+			if( sin2 < worstSin2 )
+			{
+				worstSin2 = sin2;
+				worstIdx = i;
+			}
+		}
+		if( worstIdx < 0 )
+		{
+			break;
+		}
+		hull.RemoveIndex( worstIdx );
+	}
+
+	float minX = hull[0].x, maxX = hull[0].x;
+	float minY = hull[0].y, maxY = hull[0].y;
+	float signedArea2 = 0.0f;
+	for( int i = 0; i < hull.Num(); i++ )
+	{
+		const idVec2& a = hull[i];
+		const idVec2& b = hull[( i + 1 ) % hull.Num()];
+		if( a.x < minX ) { minX = a.x; }
+		if( a.x > maxX ) { maxX = a.x; }
+		if( a.y < minY ) { minY = a.y; }
+		if( a.y > maxY ) { maxY = a.y; }
+		signedArea2 += a.x * b.y - b.x * a.y;
+	}
+	if( signedArea2 <= 2e-3f )
+	{
+		return false;
+	}
+	const float maxSpan = Max( 1.0f, Max( maxX - minX, maxY - minY ) );
+
+	// Containment-preserving reduction: greedily collapse the edge whose removal adds the
+	// smallest exterior triangle while strictly containing the original convex hull.
+	while( hull.Num() > targetMaxVerts )
+	{
+		const int n = hull.Num();
+		int bestIdx = -1;
+		float bestArea = idMath::INFINITUM;
+		idVec2 bestPt( 0.0f, 0.0f );
+
+		for( int i = 0; i < n; i++ )
+		{
+			const idVec2& vPrev = hull[( i + n - 1 ) % n];
+			const idVec2& v0 = hull[i];
+			const idVec2& v1 = hull[( i + 1 ) % n];
+			const idVec2& vNext = hull[( i + 2 ) % n];
+
+			idVec2 d0 = v0 - vPrev;
+			idVec2 d1 = vNext - v1;
+			if( d0.Normalize() <= 1e-4f || d1.Normalize() <= 1e-4f )
+			{
+				continue;
+			}
+			const float denom = d0.x * d1.y - d0.y * d1.x;
+			if( denom <= 1e-3f )
+			{
+				continue;
+			}
+			const idVec2 delta = v1 - v0;
+			const float t = ( delta.x * d1.y - delta.y * d1.x ) / denom;
+			const float u = ( delta.x * d0.y - delta.y * d0.x ) / denom;
+			if( t <= 0.0f || u >= 0.0f || t > maxSpan * 2.0f || -u > maxSpan * 2.0f )
+			{
+				continue;
+			}
+			const idVec2 pStar = v0 + d0 * t;
+			const float addedArea = 0.5f * Cross2D( v0, pStar, v1 );
+			if( addedArea >= 0.0f && addedArea < bestArea )
+			{
+				bestArea = addedArea;
+				bestIdx = i;
+				bestPt = pStar;
+			}
+		}
+
+		if( bestIdx < 0 )
+		{
+			break;
+		}
+		hull[bestIdx] = bestPt;
+		hull.RemoveIndex( ( bestIdx + 1 ) % n );
+	}
+
+	// Fallback if edge collapse could not reach <= targetMaxVerts cleanly: targetMaxVerts-direction circumscribed polygon.
+	if( hull.Num() > targetMaxVerts )
+	{
+		idVec2 dirs[BAAS_PROP_MAX_HULL_VERTS];
+		float dists[BAAS_PROP_MAX_HULL_VERTS];
+		for( int k = 0; k < targetMaxVerts; k++ )
+		{
+			const float ang = ( 2.0f * idMath::PI * ( float )k ) / ( float )targetMaxVerts;
+			dirs[k].Set( idMath::Cos( ang ), idMath::Sin( ang ) );
+			float maxD = -idMath::INFINITUM;
+			for( int i = 0; i < hull.Num(); i++ )
+			{
+				const float d = hull[i].x * dirs[k].x + hull[i].y * dirs[k].y;
+				if( d > maxD )
+				{
+					maxD = d;
+				}
+			}
+			dists[k] = maxD;
+		}
+		idList<idVec2> boundPoly;
+		boundPoly.Resize( targetMaxVerts );
+		for( int k = 0; k < targetMaxVerts; k++ )
+		{
+			const int kn = ( k + 1 ) % targetMaxVerts;
+			const float det = dirs[k].x * dirs[kn].y - dirs[k].y * dirs[kn].x;
+			if( idMath::Fabs( det ) > 1e-5f )
+			{
+				const idVec2 v(
+					( dists[k] * dirs[kn].y - dirs[k].y * dists[kn] ) / det,
+					( dirs[k].x * dists[kn] - dists[k] * dirs[kn].x ) / det );
+				if( boundPoly.Num() == 0 ||
+						idMath::Fabs( v.x - boundPoly[boundPoly.Num() - 1].x ) > 1e-3f ||
+						idMath::Fabs( v.y - boundPoly[boundPoly.Num() - 1].y ) > 1e-3f )
+				{
+					boundPoly.Append( v );
+				}
+			}
+		}
+		if( boundPoly.Num() > 1 &&
+				idMath::Fabs( boundPoly[0].x - boundPoly[boundPoly.Num() - 1].x ) <= 1e-3f &&
+				idMath::Fabs( boundPoly[0].y - boundPoly[boundPoly.Num() - 1].y ) <= 1e-3f )
+		{
+			boundPoly.SetNum( boundPoly.Num() - 1 );
+		}
+		hull = boundPoly;
+	}
+
+	// Ensure final polygon has strict convexity, valid edge lengths (>= 0.14u), and non-collinear corners.
+	for( ;; )
+	{
+		const int n = hull.Num();
+		if( n < 3 || n > targetMaxVerts )
+		{
+			return false;
+		}
+		int dropIdx = -1;
+		for( int i = 0; i < n; i++ )
+		{
+			const idVec2& a = hull[i];
+			const idVec2& b = hull[( i + 1 ) % n];
+			const idVec2& c = hull[( i + 2 ) % n];
+			const idVec2 ab = b - a;
+			const idVec2 bc = c - b;
+			const float len2AB = ab.LengthSqr();
+			const float len2BC = bc.LengthSqr();
+			const float cross = ab.x * bc.y - ab.y * bc.x;
+			if( len2AB < 0.025f )
+			{
+				dropIdx = ( i + 1 ) % n;
+				break;
+			}
+			if( cross <= 0.0f || cross * cross < 0.0009f * len2AB * len2BC )
+			{
+				dropIdx = ( i + 1 ) % n;
+				break;
+			}
+		}
+		if( dropIdx < 0 )
+		{
+			break;
+		}
+		if( n <= 3 )
+		{
+			return false;
+		}
+		hull.RemoveIndex( dropIdx );
+	}
+
+	if( hull.Num() < 3 || hull.Num() > targetMaxVerts || !AAS_IsStrictlyConvexCCWHull2D( hull.Ptr(), hull.Num() ) )
+	{
+		return false;
+	}
+
+	outNumVerts = hull.Num();
+	for( int i = 0; i < outNumVerts; i++ )
+	{
+		outHull[i] = hull[i];
+	}
+	return true;
+}
+
+// WP-AD8: Concave / passable archway walkthrough guard.
+// Sweeps an AI corridor box along both local horizontal OBB axes across 3 interior lateral lanes.
+static bool IsPropWalkthroughArch(
+	idCollisionModelManager* cmMgr,
+	cmHandle_t cmHandle,
+	const idVec3& origin,
+	const idMat3& axis,
+	const idBounds& worldBounds,
+	const idList<idVec2>& ptsXY,
+	const idAASSettings* settings )
+{
+	if( cmMgr == NULL || settings == NULL || settings->numBoundingBoxes <= 0 || ptsXY.Num() < 3 )
+	{
+		return false;
+	}
+
+	const idBounds& bb = settings->boundingBoxes[0];
+	const float stepH = Max( 0.0f, settings->maxStepHeight );
+	const float propHeight = worldBounds[1].z - worldBounds[0].z;
+	if( propHeight <= stepH + 4.0f )
+	{
+		return false;
+	}
+
+	const float rawH = bb[1].z - bb[0].z;
+	const float corridorH = Max( 32.0f, rawH - stepH );
+	const float halfX = Max( 1.0f, 0.5f * ( bb[1].x - bb[0].x ) );
+	const float halfY = Max( 1.0f, 0.5f * ( bb[1].y - bb[0].y ) );
+
+	idBounds corridorBounds( idVec3( -halfX, -halfY, 0.0f ), idVec3( halfX, halfY, corridorH ) );
+	idTraceModel corridorTrm( corridorBounds );
+
+	// Pick local horizontal OBB axes from axis rows with strongest XY projection.
+	int bestRow = 0;
+	float bestLenSqr = -1.0f;
+	for( int r = 0; r < 3; r++ )
+	{
+		const float lenSqr = axis[r].x * axis[r].x + axis[r].y * axis[r].y;
+		if( lenSqr > bestLenSqr )
+		{
+			bestLenSqr = lenSqr;
+			bestRow = r;
+		}
+	}
+	idVec3 horizAxis[2];
+	if( bestLenSqr > 1e-6f )
+	{
+		const float invLen = idMath::InvSqrt( bestLenSqr );
+		horizAxis[0].Set( axis[bestRow].x * invLen, axis[bestRow].y * invLen, 0.0f );
+		horizAxis[1].Set( -horizAxis[0].y, horizAxis[0].x, 0.0f );
+	}
+	else
+	{
+		horizAxis[0].Set( 1.0f, 0.0f, 0.0f );
+		horizAxis[1].Set( 0.0f, 1.0f, 0.0f );
+	}
+
+	const float baseZHeights[2] =
+	{
+		worldBounds[0].z + stepH,
+		worldBounds[0].z + stepH + Min( 16.0f, Max( 0.0f, propHeight - ( stepH + corridorH ) ) )
+	};
+	const int numZHeights = ( propHeight > stepH + corridorH + 4.0f ) ? 2 : 1;
+
+	for( int axisIdx = 0; axisIdx < 2; axisIdx++ )
+	{
+		const idVec3& sweepDir = horizAxis[axisIdx];
+		const idVec3& latDir = horizAxis[1 - axisIdx];
+
+		float minS = idMath::INFINITUM, maxS = -idMath::INFINITUM;
+		float minL = idMath::INFINITUM, maxL = -idMath::INFINITUM;
+		for( int i = 0; i < ptsXY.Num(); i++ )
+		{
+			const float s = ptsXY[i].x * sweepDir.x + ptsXY[i].y * sweepDir.y;
+			const float l = ptsXY[i].x * latDir.x + ptsXY[i].y * latDir.y;
+			if( s < minS ) { minS = s; }
+			if( s > maxS ) { maxS = s; }
+			if( l < minL ) { minL = l; }
+			if( l > maxL ) { maxL = l; }
+		}
+
+		const float latHalfBox = halfX * idMath::Fabs( latDir.x ) + halfY * idMath::Fabs( latDir.y );
+		const float sweepHalfBox = halfX * idMath::Fabs( sweepDir.x ) + halfY * idMath::Fabs( sweepDir.y );
+		const float spanL = maxL - minL;
+		if( spanL <= 2.0f * latHalfBox + 1.0f )
+		{
+			continue;
+		}
+
+		const float midL = 0.5f * ( minL + maxL );
+		const float availHalf = 0.5f * spanL - latHalfBox;
+		const float laneOffsets[5] = { 0.0f, -0.33f * availHalf, 0.33f * availHalf, -0.67f * availHalf, 0.67f * availHalf };
+
+		const float startS = minS - sweepHalfBox - 4.0f;
+		const float endS = maxS + sweepHalfBox + 4.0f;
+		const float totalDist = endS - startS;
+		const int numSegs = Max( 1, ( int )idMath::Ceil( totalDist / 3072.0f ) );
+
+		for( int zi = 0; zi < numZHeights; zi++ )
+		{
+			const float baseZ = baseZHeights[zi];
+			for( int lane = 0; lane < 5; lane++ )
+			{
+				const float latPos = midL + laneOffsets[lane];
+				const idVec3 laneStart( sweepDir.x * startS + latDir.x * latPos, sweepDir.y * startS + latDir.y * latPos, baseZ );
+				const idVec3 laneEnd( sweepDir.x * endS + latDir.x * latPos, sweepDir.y * endS + latDir.y * latPos, baseZ );
+
+				bool clear = true;
+				for( int seg = 0; seg < numSegs; seg++ )
+				{
+					const float f0 = ( float )seg / ( float )numSegs;
+					const float f1 = ( float )( seg + 1 ) / ( float )numSegs;
+					const idVec3 segStart = laneStart + ( laneEnd - laneStart ) * f0;
+					const idVec3 segEnd = laneStart + ( laneEnd - laneStart ) * f1;
+					trace_t tr;
+					cmMgr->Translation( &tr, segStart, segEnd, &corridorTrm, mat3_identity, CONTENTS_SOLID, cmHandle, origin, axis );
+					if( tr.fraction < 1.0f )
+					{
+						clear = false;
+						break;
+					}
+				}
+				if( clear )
+				{
+					return true;
+				}
+			}
+		}
+	}
+
+	return false;
+}
+
+static idBrush* CreatePropPrismBrush(
+	const idVec2* hullVerts,
+	int numHullVerts,
+	const idBounds& worldBounds,
+	int entityIdx )
+{
+	float zMin = worldBounds[0].z;
+	float zMax = worldBounds[1].z;
+	if( zMax - zMin < 0.5f )
+	{
+		const float midZ = 0.5f * ( zMin + zMax );
+		zMin = midZ - 0.25f;
+		zMax = midZ + 0.25f;
+	}
+
+	if( hullVerts != NULL && numHullVerts >= 3 && numHullVerts <= ( int )BAAS_PROP_MAX_HULL_VERTS )
+	{
+		idList<idBrushSide*> sideList;
+		sideList.Resize( numHullVerts + 2 );
+
+		idPlane topPlane( idVec3( 0.0f, 0.0f, 1.0f ), zMax );
+		topPlane.FixDegeneracies( DEGENERATE_DIST_EPSILON );
+		sideList.Append( new idBrushSide( topPlane, -1 ) );
+
+		idPlane botPlane( idVec3( 0.0f, 0.0f, -1.0f ), -zMin );
+		botPlane.FixDegeneracies( DEGENERATE_DIST_EPSILON );
+		sideList.Append( new idBrushSide( botPlane, -1 ) );
+
+		for( int i = 0; i < numHullVerts; i++ )
+		{
+			const idVec2& v0 = hullVerts[i];
+			const idVec2& v1 = hullVerts[( i + 1 ) % numHullVerts];
+			idVec3 normal( v1.y - v0.y, -( v1.x - v0.x ), 0.0f );
+			if( normal.Normalize() < 1e-4f )
+			{
+				continue;
+			}
+			idPlane sidePlane;
+			sidePlane.SetNormal( normal );
+			sidePlane.FitThroughPoint( idVec3( v0.x, v0.y, zMin ) );
+			sidePlane.FixDegeneracies( DEGENERATE_DIST_EPSILON );
+			sideList.Append( new idBrushSide( sidePlane, -1 ) );
+		}
+
+		if( sideList.Num() >= 5 )
+		{
+			idBrush* brush = new idBrush();
+			brush->SetContents( AREACONTENTS_SOLID );
+			if( brush->FromSides( sideList ) )
+			{
+				brush->SetEntityNum( entityIdx );
+				brush->SetPrimitiveNum( -1 );
+				return brush;
+			}
+			delete brush;
+		}
+		else
+		{
+			for( int i = 0; i < sideList.Num(); i++ )
+			{
+				delete sideList[i];
+			}
+		}
+	}
+
+	// Fallback to world AABB box brush if prism winding was degenerate.
+	idBounds box = worldBounds;
+	for( int a = 0; a < 3; a++ )
+	{
+		if( box[1][a] - box[0][a] < 0.5f )
+		{
+			const float mid = 0.5f * ( box[0][a] + box[1][a] );
+			box[0][a] = mid - 0.25f;
+			box[1][a] = mid + 0.25f;
+		}
+	}
+	idBrush* boxBrush = new idBrush();
+	boxBrush->SetContents( AREACONTENTS_SOLID );
+	if( boxBrush->FromBounds( box ) )
+	{
+		boxBrush->SetEntityNum( entityIdx );
+		boxBrush->SetPrimitiveNum( -1 );
+		return boxBrush;
+	}
+	delete boxBrush;
+	return NULL;
+}
+
+/*
+============
+idAASBuild::CollectModelProps
+
+WP-AD8: Two-tier static model prop bake.
+- Tier 1 (>= aas_propBakeMinRadius, aas_solid, or ai_obstacle_tier "aas"): carved into AAS BSP as convex prism brushes.
+- Tier 2 (< aas_propBakeMinRadius): stored in pendingProps for .baas 'PROP' section emission.
+Passable concave archways/frames are filtered from both tiers unless aas_solid or aas_obstacle is set.
+============
+*/
+void idAASBuild::CollectModelProps( const idMapFile* mapFile, idBrushList* brushList, const idHashIndex* prebuiltRefHash, const idList<aasMapStaticRef_t>* prebuiltRefs )
+{
+	pendingProps.Clear();
+	if( mapFile == NULL || mapFile->GetNumEntities() <= 1 || collisionModelManager == NULL || aasSettings == NULL )
+	{
+		return;
+	}
+
+	const bool mapHasRows = mapFile->GetEntity( 0 )->epairs.GetBool( "staticPropRows" );
+	idHashIndex localRefHash;
+	idList<aasMapStaticRef_t> localRefs;
+	if( mapHasRows && ( prebuiltRefHash == NULL || prebuiltRefs == NULL ) )
+	{
+		AAS_BuildMapStaticRefs( mapFile, localRefHash, localRefs );
+		prebuiltRefHash = &localRefHash;
+		prebuiltRefs = &localRefs;
+	}
+
+	const float minBakeRadius = aas_propBakeMinRadius.GetFloat();
+	const idDict* funcStaticDef = FindEntityDefDict( "func_static", false );
+	const idDict* miscModelDef = FindEntityDefDict( "misc_model", false );
+
+	int bakedPropBrushes = 0;
+	int skippedArchProps = 0;
+	idStr reason;
+	idList<idVec2> ptsXY;
+
+	for( int e = 1; e < mapFile->GetNumEntities(); e++ )
+	{
+		const idMapEntity* mapEnt = mapFile->GetEntity( e );
+		const idDict& args = mapEnt->epairs;
+		if( !AAS_IsMapEntityMeshProp( mapEnt, args ) )
+		{
+			continue;
+		}
+
+		const bool isAASSolid = args.GetBool( "aas_solid" );
+		if( !isAASSolid && !mapHasRows )
+		{
+			continue;
+		}
+
+		const char* classname = args.GetString( "classname" );
+		if( !isAASSolid )
+		{
+			const idDict* entityDefDict = ( idStr::Icmp( classname, "func_static" ) == 0 ) ? funcStaticDef : miscModelDef;
+			if( !AAS_MapStaticPropRowEligible( mapFile, e, *prebuiltRefHash, *prebuiltRefs, entityDefDict, reason ) )
+			{
+				continue;
+			}
+		}
+
+		idStr aasTypesStr = args.GetString( "aas_types" );
+		aasTypesStr.StripTrailingWhitespace();
+		while( aasTypesStr.Length() > 0 && ( unsigned char )aasTypesStr[0] <= ' ' )
+		{
+			aasTypesStr.StripLeading( aasTypesStr[0] );
+		}
+		if( !aasTypesStr.IsEmpty() )
+		{
+			if( !AASSolidListsType( mapEnt, mapEnt->GetFileNumber(), aasSettings->fileExtension ) )
+			{
+				continue;
+			}
+		}
+
+		const char* modelName = args.GetString( "model" );
+		if( modelName[0] == '\0' )
+		{
+			continue;
+		}
+
+		// WP-CQ6 §4.5 documented exception: staticPropRows / aas_solid loads prop collision models.
+		cmHandle_t cmHandle = -1;
+		if( !collisionModelManager->LoadModel( modelName, false, cmHandle ) )
+		{
+			continue;
+		}
+
+		int contents = 0;
+		if( !collisionModelManager->GetModelContents( cmHandle, contents ) )
+		{
+			continue;
+		}
+		if( ( contents & CONTENTS_SOLID ) == 0 && !( isAASSolid && ( contents & ( CONTENTS_AAS_SOLID | CONTENTS_MONSTERCLIP ) ) != 0 ) )
+		{
+			continue;
+		}
+
+		const int numVerts = collisionModelManager->GetModelNumVertices( cmHandle );
+		if( numVerts <= 0 )
+		{
+			continue;
+		}
+
+		idVec3 origin;
+		idMat3 axis;
+		idVec3 scaleVec;
+		bool hasNonUnitScale = false;
+		bool hasNonOrthonormalRot = false;
+		AAS_ExtractMapEntityTransform( args, origin, axis, hasNonUnitScale, hasNonOrthonormalRot, scaleVec );
+
+		idBounds worldBounds;
+		worldBounds.Clear();
+		ptsXY.SetNum( 0 );
+		ptsXY.Resize( numVerts );
+		for( int v = 0; v < numVerts; v++ )
+		{
+			idVec3 lv;
+			if( !collisionModelManager->GetModelVertex( cmHandle, v, lv ) )
+			{
+				continue;
+			}
+			const idVec3 scaled( lv.x * scaleVec.x, lv.y * scaleVec.y, lv.z * scaleVec.z );
+			const idVec3 wv = origin + scaled * axis;
+			if( IEEE_FLT_IS_INF_NAN( wv.x ) || IEEE_FLT_IS_INF_NAN( wv.y ) || IEEE_FLT_IS_INF_NAN( wv.z ) )
+			{
+				continue;
+			}
+			worldBounds.AddPoint( wv );
+			ptsXY.Append( idVec2( wv.x, wv.y ) );
+		}
+		if( ptsXY.Num() < 3 || worldBounds.IsCleared() )
+		{
+			continue;
+		}
+
+		const bool forceObstacle = args.GetBool( "aas_obstacle" );
+		const char* obstacleTier = args.GetString( "ai_obstacle_tier" );
+
+		// Concave / passable arch guard applies to both tiers unless explicitly forced solid/obstacle.
+		if( !isAASSolid && !forceObstacle && !hasNonUnitScale && !hasNonOrthonormalRot )
+		{
+			if( IsPropWalkthroughArch( collisionModelManager, cmHandle, origin, axis, worldBounds, ptsXY, aasSettings ) )
+			{
+				skippedArchProps++;
+				continue;
+			}
+		}
+
+		const float dx = worldBounds[1].x - worldBounds[0].x;
+		const float dy = worldBounds[1].y - worldBounds[0].y;
+		const float propHeight = worldBounds[1].z - worldBounds[0].z;
+		float radius = 0.5f * idMath::Sqrt( dx * dx + dy * dy );
+		idBounds localBounds;
+		if( idMath::Fabs( axis[2].z ) > 0.9f && !hasNonOrthonormalRot &&
+				collisionModelManager->GetModelBounds( cmHandle, localBounds ) && !localBounds.IsCleared() )
+		{
+			const float ldx = ( localBounds[1].x - localBounds[0].x ) * scaleVec.x;
+			const float ldy = ( localBounds[1].y - localBounds[0].y ) * scaleVec.y;
+			radius = 0.5f * idMath::Sqrt( ldx * ldx + ldy * ldy );
+		}
+
+		if( !isAASSolid && idStr::Icmp( obstacleTier, "ignore" ) == 0 )
+		{
+			continue;
+		}
+
+		const bool isCrowdTier = ( idStr::Icmp( obstacleTier, "crowd" ) == 0 );
+		const bool isAASTier = ( idStr::Icmp( obstacleTier, "aas" ) == 0 );
+		const bool tier1Structural = isAASSolid || isAASTier || ( !isCrowdTier && radius >= minBakeRadius );
+
+		idVec2 hullVerts[BAAS_PROP_MAX_HULL_VERTS];
+		int numHullVerts = 0;
+		const int hullCap = tier1Structural ? ( int )BAAS_PROP_MAX_HULL_VERTS : 11;
+		const bool hullOk = ComputeConvexHull2D( ptsXY, hullCap, hullVerts, numHullVerts );
+
+		if( tier1Structural )
+		{
+			if( brushList != NULL )
+			{
+				idBrush* propBrush = CreatePropPrismBrush( hullOk ? hullVerts : NULL, numHullVerts, worldBounds, e );
+				if( propBrush != NULL )
+				{
+					brushList->AddToTail( propBrush );
+					bakedPropBrushes++;
+				}
+			}
+		}
+		else
+		{
+			if( !forceObstacle && !isCrowdTier && ( propHeight <= aasSettings->maxStepHeight || Max( dx, dy ) > 512.0f ) )
+			{
+				continue;
+			}
+			aasBuildPendingProp_t& pending = pendingProps.Alloc();
+			pending.mapEntityIndex = ( int32 )e;
+			pending.minZ = worldBounds[0].z;
+			pending.maxZ = worldBounds[1].z;
+			pending.flags = ( uint16 )( BAAS_PROP_FLAG_SOLID | ( ( forceObstacle || isCrowdTier ) ? BAAS_PROP_FLAG_FORCE_OBSTACLE : 0u ) );
+
+			if( hullOk )
+			{
+				pending.numHullVerts = numHullVerts;
+				idVec2 bMin( worldBounds[0].x, worldBounds[0].y );
+				idVec2 bMax( worldBounds[1].x, worldBounds[1].y );
+				for( int h = 0; h < numHullVerts; h++ )
+				{
+					pending.hullVerts[h] = hullVerts[h];
+					if( hullVerts[h].x < bMin.x ) { bMin.x = hullVerts[h].x; }
+					if( hullVerts[h].y < bMin.y ) { bMin.y = hullVerts[h].y; }
+					if( hullVerts[h].x > bMax.x ) { bMax.x = hullVerts[h].x; }
+					if( hullVerts[h].y > bMax.y ) { bMax.y = hullVerts[h].y; }
+				}
+				pending.boundsMin = bMin;
+				pending.boundsMax = bMax;
+			}
+			else
+			{
+				float x0 = worldBounds[0].x;
+				float x1 = worldBounds[1].x;
+				float y0 = worldBounds[0].y;
+				float y1 = worldBounds[1].y;
+				if( x1 - x0 < 0.5f )
+				{
+					const float mx = 0.5f * ( x0 + x1 );
+					x0 = mx - 0.25f;
+					x1 = mx + 0.25f;
+				}
+				if( y1 - y0 < 0.5f )
+				{
+					const float my = 0.5f * ( y0 + y1 );
+					y0 = my - 0.25f;
+					y1 = my + 0.25f;
+				}
+				pending.boundsMin.Set( x0, y0 );
+				pending.boundsMax.Set( x1, y1 );
+				pending.numHullVerts = 4;
+				pending.hullVerts[0].Set( x0, y0 );
+				pending.hullVerts[1].Set( x1, y0 );
+				pending.hullVerts[2].Set( x1, y1 );
+				pending.hullVerts[3].Set( x0, y1 );
+			}
+		}
+	}
+
+	if( brushList != NULL && ( bakedPropBrushes > 0 || pendingProps.Num() > 0 || skippedArchProps > 0 ) )
+	{
+		common->Printf( "%6d structural prop brushes, %d runtime PROP footprints (%d passable arches skipped) for %s\n",
+						bakedPropBrushes, pendingProps.Num(), skippedArchProps, aasSettings->fileExtension.c_str() );
+	}
+}
+
+/*
+============
+idAASBuild::PopulatePropSection
+
+WP-AD8: Computes propBakeCRC and builds the area-indexed 'PROP' CSR on file.
+============
+*/
+void idAASBuild::PopulatePropSection( const idMapFile* mapFile, const idHashIndex* refHash, const idList<aasMapStaticRef_t>* refs, bool isReachRebuild, bool prevLoadedBinary, uint32 prevPropBakeCRC )
+{
+	if( file == NULL || aasSettings == NULL )
+	{
+		return;
+	}
+
+	const uint32 basePropCRC = CacheOrComputeBasePropCRC( mapFile, refHash, refs );
+	const uint32 computedCRC = AAS_FinalizeStaticPropBakeCRC( basePropCRC, aasSettings->fileExtension.c_str() );
+	uint32 storedCRC = computedCRC;
+	if( isReachRebuild )
+	{
+		if( !prevLoadedBinary )
+		{
+			storedCRC = 0u;
+			if( computedCRC != 0u )
+			{
+				common->Warning( "aas %s: runReach skipped from text AAS; structural prop carves unverified (propBakeCRC kept 0; run runAAS)", aasSettings->fileExtension.c_str() );
+			}
+		}
+		else if( prevPropBakeCRC != computedCRC )
+		{
+			storedCRC = prevPropBakeCRC;
+			common->Warning( "aas %s: static-prop structural carves are stale (previous propBakeCRC=0x%08x preserved vs map=0x%08x; run runAAS)",
+							 aasSettings->fileExtension.c_str(), prevPropBakeCRC, computedCRC );
+		}
+	}
+	file->SetPropBakeCRC( storedCRC );
+
+	const int numProps = pendingProps.Num();
+	const int numAreas = file->GetNumAreas();
+	if( numProps == 0 || numAreas <= 1 || aasSettings->numBoundingBoxes <= 0 )
+	{
+		idList<baasPropRecord_t, TAG_AAS> emptyRecords;
+		idList<idVec2, TAG_AAS> emptyVerts;
+		idList<uint32, TAG_AAS> emptyOffsets;
+		idList<uint32, TAG_AAS> emptyIds;
+		file->SetPropSectionData( emptyRecords, emptyVerts, emptyOffsets, emptyIds );
+		return;
+	}
+
+	const idBounds& bb = aasSettings->boundingBoxes[0];
+
+	idList<baasPropRecord_t, TAG_AAS> records;
+	idList<idVec2, TAG_AAS> hullVerts;
+	records.SetNum( numProps );
+
+	idList<uint32, TAG_AAS> areaCount;
+	areaCount.SetNum( numAreas );
+	memset( areaCount.Ptr(), 0, ( size_t )numAreas * sizeof( uint32 ) );
+
+	struct areaPropPair_t
+	{
+		int		areaNum;
+		uint32	propId;
+	};
+	idList<areaPropPair_t, TAG_AAS> pairs;
+	idList<int> areasTmp;
+
+	for( int pIdx = 0; pIdx < numProps; pIdx++ )
+	{
+		const aasBuildPendingProp_t& src = pendingProps[pIdx];
+		baasPropRecord_t& rec = records[pIdx];
+		rec.mapEntityIndex = src.mapEntityIndex;
+		rec.boundsMin = src.boundsMin;
+		rec.boundsMax = src.boundsMax;
+		rec.minZ = src.minZ;
+		rec.maxZ = src.maxZ;
+		rec.firstHullVert = ( uint32 )hullVerts.Num();
+		rec.numHullVerts = ( uint16 )src.numHullVerts;
+		rec.flags = src.flags;
+		rec.reserved = 0u;
+
+		for( int h = 0; h < src.numHullVerts; h++ )
+		{
+			hullVerts.Append( src.hullVerts[h] );
+		}
+
+		// Expand prop world AABB by Minkowski negation of AI bounding box (-bb[1], -bb[0]) + CM_BOX_EPSILON.
+		idBounds expBounds;
+		expBounds[0].Set( src.boundsMin.x - bb[1].x - CM_BOX_EPSILON, src.boundsMin.y - bb[1].y - CM_BOX_EPSILON, src.minZ - bb[1].z );
+		expBounds[1].Set( src.boundsMax.x - bb[0].x + CM_BOX_EPSILON, src.boundsMax.y - bb[0].y + CM_BOX_EPSILON, src.maxZ - bb[0].z );
+
+		areasTmp.SetNum( 0 );
+		file->GetBoundsAreas_r( 1, expBounds, areasTmp );
+
+		int validCount = 0;
+		for( int k = 0; k < areasTmp.Num(); k++ )
+		{
+			const int a = areasTmp[k];
+			if( a >= 1 && a < numAreas )
+			{
+				areasTmp[validCount++] = a;
+			}
+		}
+		areasTmp.SetNum( validCount );
+		if( areasTmp.Num() > 1 )
+		{
+			std::sort( areasTmp.Ptr(), areasTmp.Ptr() + areasTmp.Num() );
+			int uniqueCount = 1;
+			for( int k = 1; k < areasTmp.Num(); k++ )
+			{
+				if( areasTmp[k] != areasTmp[uniqueCount - 1] )
+				{
+					areasTmp[uniqueCount++] = areasTmp[k];
+				}
+			}
+			areasTmp.SetNum( uniqueCount );
+		}
+
+		for( int k = 0; k < areasTmp.Num(); k++ )
+		{
+			const int a = areasTmp[k];
+			areaCount[a]++;
+			areaPropPair_t pair = { a, ( uint32 )pIdx };
+			pairs.Append( pair );
+		}
+	}
+
+	idList<uint32, TAG_AAS> areaPropOffset;
+	areaPropOffset.SetNum( numAreas + 1 );
+	uint32 running = 0u;
+	for( int a = 0; a < numAreas; a++ )
+	{
+		areaPropOffset[a] = running;
+		running += areaCount[a];
+	}
+	areaPropOffset[numAreas] = running;
+
+	idList<uint32, TAG_AAS> areaPropIds;
+	areaPropIds.SetNum( ( int )running );
+	idList<uint32, TAG_AAS> cursor;
+	cursor.SetNum( numAreas );
+	for( int a = 0; a < numAreas; a++ )
+	{
+		cursor[a] = areaPropOffset[a];
+	}
+	for( int k = 0; k < pairs.Num(); k++ )
+	{
+		const int a = pairs[k].areaNum;
+		const uint32 dst = cursor[a]++;
+		areaPropIds[( int )dst] = pairs[k].propId;
+	}
+
+	file->SetPropSectionData( records, hullVerts, areaPropOffset, areaPropIds );
+}
+
 /*
 ============
 idAASBuild::AddBrushesForMapFile
 ============
 */
-idBrushList idAASBuild::AddBrushesForMapFile( const idMapFile* mapFile, idBrushList brushList )
+idBrushList idAASBuild::AddBrushesForMapFile( const idMapFile* mapFile, idBrushList brushList, const idHashIndex* refHash, const idList<aasMapStaticRef_t>* refs )
 {
 	int i;
 	int aasSolidBrushes = 0;	//puncho - Phase 2C H12
@@ -974,6 +2281,9 @@ idBrushList idAASBuild::AddBrushesForMapFile( const idMapFile* mapFile, idBrushL
 		}
 		//puncho end - Phase 2C H12
 	}
+
+	// WP-AD8: Two-tier static model prop bake (>= aas_propBakeMinRadius -> BSP brush, < radius -> PROP section).
+	CollectModelProps( mapFile, &brushList, refHash, refs );
 
 	common->Printf( "%6d brushes\n", brushList.Num() );
 	brushMapFile = NULL;	//puncho - Phase 2C H3
@@ -1145,8 +2455,19 @@ aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* 
 	common->DmapPacifierFilename( name, "Compiling AAS" );
 	name.SetFileExtension( "map" );
 
+	// WP-AD8: Build map static prop refs once per compile when staticPropRows is enabled.
+	idHashIndex buildRefHash;
+	idList<aasMapStaticRef_t> buildRefs;
+	const bool wantStaticRefs = ( mapFile->GetNumEntities() > 0 && mapFile->GetEntity( 0 )->epairs.GetBool( "staticPropRows" ) );
+	if( wantStaticRefs )
+	{
+		AAS_BuildMapStaticRefs( mapFile, buildRefHash, buildRefs );
+	}
+	const idHashIndex* refHashPtr = wantStaticRefs ? &buildRefHash : NULL;
+	const idList<aasMapStaticRef_t>* refsPtr = wantStaticRefs ? &buildRefs : NULL;
+
 	// load map file brushes
-	brushList = AddBrushesForMapFile( mapFile, brushList );
+	brushList = AddBrushesForMapFile( mapFile, brushList, refHashPtr, refsPtr );
 
 	// if empty map
 	if( brushList.Num() == 0 )
@@ -1371,7 +2692,7 @@ aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* 
 	// write the file
 	name.SetFileExtension( aasSettings->fileExtension );
 	//puncho - TC1: propagate checked completion.
-	const bool written = WriteAASOutputs( name, mapFile->GetGeometryCRC(), mapFile, reach, treeDepth );
+	const bool written = WriteAASOutputs( name, mapFile->GetGeometryCRC(), mapFile, reach, treeDepth, refHashPtr, refsPtr, false, false, 0u );
 
 	//puncho - TC0
 	if( phaseTimes )
@@ -1399,12 +2720,12 @@ aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* 
 ============
 idAASBuild::WriteAASOutputs
 
-WP-AD7: Shared output writer for both Build() and BuildReachability(), independent of aas_routerBake.
-Writes optional ASCII .aas, writes .aasvis BEFORE NormalizeToReloadedState() drops StoreFile() bounds,
-normalizes in-place with zero copy, and writes/verifies binary .baas when enabled.
+WP-AD7 / WP-AD8 (Gate AAS-D3): Shared output writer for both Build() and BuildReachability().
+Stages ASCII .aas, binary .baas, .aasvis overlay, and baked router lists via PID-suffixed .tmp.<pid>
+paths and commits them together so a failed or interrupted compile never corrupts prior valid files.
 ============
 */
-bool idAASBuild::WriteAASOutputs( const idStr& aasName, unsigned int mapFileCRC, const idMapFile* mapFile, const idAASReach& reach, int treeDepth )
+bool idAASBuild::WriteAASOutputs( const idStr& aasName, unsigned int mapFileCRC, const idMapFile* mapFile, const idAASReach& reach, int treeDepth, const idHashIndex* refHash, const idList<aasMapStaticRef_t>* refs, bool isReachRebuild, bool prevLoadedBinary, uint32 prevPropBakeCRC )
 {
 	const bool writeText = aas_writeText.GetBool();
 	const bool writeBinary = aas_writeBinary.GetBool();
@@ -1414,68 +2735,196 @@ bool idAASBuild::WriteAASOutputs( const idStr& aasName, unsigned int mapFileCRC,
 		return false;
 	}
 
-	RemoveRouterFiles( aasName );	//puncho - R2 router: what was made from the old file goes before the file changes
-	if( !writeText )
-	{
-		fileSystem->RemoveFile( aasName.c_str() );
-	}
+	const idStr aasTmp = AASBuild_MakeTempPath( aasName );
+	const idStr baasName = aasName + ".baas";
+	const idStr baasTmp = AASBuild_MakeTempPath( baasName );
+	const idStr visName = aasName + ".aasvis";
+	const idStr visTmp = AASBuild_MakeTempPath( visName );
+
+	// Clean up any stale staged .tmp files from an interrupted earlier run.
+	fileSystem->RemoveFile( ( aasName + ".tmp" ).c_str() );
+	fileSystem->RemoveFile( aasTmp.c_str() );
+	fileSystem->RemoveFile( ( baasName + ".tmp" ).c_str() );
+	fileSystem->RemoveFile( baasTmp.c_str() );
+	fileSystem->RemoveFile( ( visName + ".tmp" ).c_str() );
+	fileSystem->RemoveFile( visTmp.c_str() );
+
+	aasScopedTmpPath_t scopedAasTmp;
+	aasScopedTmpPath_t scopedBaasTmp;
+	aasScopedTmpPath_t scopedVisTmp;
+	aasScopedTmpPath_t scopedRouterListsTmp[2];
+	aasScopedTmpPath_t scopedRouterCertTmp[2];
+	idStr routerFinalLists[2];
+	bool routerDidBake[2] = { false, false };
+	int routerBakedFmt[2] = { 0, 0 };
 
 	if( writeText )
 	{
-		if( !file->Write( aasName, mapFileCRC ) )
+		scopedAasTmp.Reset( aasTmp );
+		if( !file->Write( aasTmp, mapFileCRC ) )
 		{
-			common->Warning( "aas %s: failed to write ASCII %s", aasSettings->fileExtension.c_str(), aasName.c_str() );
+			common->Warning( "aas %s: failed to write ASCII %s", aasSettings->fileExtension.c_str(), aasTmp.c_str() );
 			return false;
+		}
+		file->name = aasName;
+	}
+
+	// Must run BEFORE NormalizeToReloadedState() so StoreFile() bounds and optional staged .aas size are intact.
+	bool wroteVisOverlay = false;
+	if( aas_visFile.GetBool() )
+	{
+		scopedVisTmp.Reset( visTmp );
+		wroteVisOverlay = WriteVisOverlay( aasName, mapFile, reach, false, treeDepth, visTmp.c_str(), writeText ? aasTmp.c_str() : NULL );
+		if( !wroteVisOverlay )
+		{
+			scopedVisTmp.Reset( idStr() );
 		}
 	}
 
-	// Must run BEFORE NormalizeToReloadedState() so StoreFile() bounds and optional disk .aas size are intact.
-	WriteVisOverlay( aasName, mapFile, reach, false, treeDepth );
+	if( writeBinary || writeText )
+	{
+		file->NormalizeToReloadedState( aasName, mapFileCRC );
+	}
 
 	if( writeBinary )
 	{
-		file->NormalizeToReloadedState( aasName, mapFileCRC );
-		const idStr baasName = aasName + ".baas";
-		if( !file->WriteBinary( baasName, mapFileCRC ) )
+		PopulatePropSection( mapFile, refHash, refs, isReachRebuild, prevLoadedBinary, prevPropBakeCRC );
+
+		scopedBaasTmp.Reset( baasTmp );
+		if( !file->WriteBinary( baasTmp, mapFileCRC ) )
 		{
-			common->Warning( "aas %s: failed to write binary %s", aasSettings->fileExtension.c_str(), baasName.c_str() );
-			fileSystem->RemoveFile( baasName.c_str() );
+			common->Warning( "aas %s: failed to write binary %s", aasSettings->fileExtension.c_str(), baasTmp.c_str() );
 			return false;
 		}
 
 		if( aas_baasVerify.GetBool() )
 		{
 			idAASFileLocal verifyBin;
-			if( !verifyBin.LoadBinary( baasName, mapFileCRC ) )
+			if( !verifyBin.LoadBinary( baasTmp, mapFileCRC ) )
 			{
-				common->Warning( "aas_baasVerify: failed to reload %s", baasName.c_str() );
-				fileSystem->RemoveFile( baasName.c_str() );
+				common->Warning( "aas_baasVerify: failed to reload %s", baasTmp.c_str() );
 				return false;
 			}
 			idStr diff;
-			if( !idAASFileLocal::CompareFiles( *file, verifyBin, diff ) )
+			if( !idAASFileLocal::CompareFiles( *file, verifyBin, diff, true ) )
 			{
-				common->Warning( "aas_baasVerify: binary mismatch for %s: %s", baasName.c_str(), diff.c_str() );
-				fileSystem->RemoveFile( baasName.c_str() );
+				common->Warning( "aas_baasVerify: binary mismatch for %s: %s", baasTmp.c_str(), diff.c_str() );
 				return false;
 			}
 			if( writeText )
 			{
 				idAASFileLocal verifyTxt;
-				if( !verifyTxt.LoadText( aasName, mapFileCRC ) )
+				if( !verifyTxt.LoadText( aasTmp, mapFileCRC ) )
 				{
-					common->Warning( "aas_baasVerify: failed to reload ASCII %s", aasName.c_str() );
-					fileSystem->RemoveFile( baasName.c_str() );
+					common->Warning( "aas_baasVerify: failed to reload ASCII %s", aasTmp.c_str() );
 					return false;
 				}
-				if( !idAASFileLocal::CompareFiles( *file, verifyTxt, diff ) )
+				if( !idAASFileLocal::CompareFiles( *file, verifyTxt, diff, false ) )
 				{
-					common->Warning( "aas_baasVerify: ASCII vs normalized mismatch for %s: %s", baasName.c_str(), diff.c_str() );
-					fileSystem->RemoveFile( baasName.c_str() );
+					common->Warning( "aas_baasVerify: ASCII vs normalized mismatch for %s: %s", baasTmp.c_str(), diff.c_str() );
 					return false;
 				}
 			}
 		}
+	}
+
+	bool routerOk = true;
+	if( aas_routerBake.GetBool() )
+	{
+		const int requestedFmt = aas_routerFormatVersion.GetInteger();
+		const bool flyAllowed = aas_routerBakeFly.GetBool() && file->GetSettings().allowFlyReachabilities;
+		const int numMasks = flyAllowed ? 2 : 1;
+		for( int p = 0; p < numMasks; p++ )
+		{
+			if( !AASBuild_StageProfileForFile( aasName, file, p, true, false, false, requestedFmt,
+											   scopedRouterListsTmp[p], scopedRouterCertTmp[p],
+											   routerFinalLists[p], routerBakedFmt[p], routerDidBake[p] ) )
+			{
+				routerOk = false;
+			}
+			scopedRouterCertTmp[p].Reset( idStr() );
+		}
+	}
+
+	if( writeText && !scopedAasTmp.Commit( aasName.c_str() ) )
+	{
+		common->Warning( "aas %s: failed to commit ASCII %s", aasSettings->fileExtension.c_str(), aasName.c_str() );
+		return false;
+	}
+	if( writeBinary && !scopedBaasTmp.Commit( baasName.c_str() ) )
+	{
+		common->Warning( "aas %s: failed to commit binary %s", aasSettings->fileExtension.c_str(), baasName.c_str() );
+		return false;
+	}
+	if( wroteVisOverlay && !scopedVisTmp.Commit( visName.c_str() ) )
+	{
+		common->Warning( "aas %s: failed to commit overlay %s", aasSettings->fileExtension.c_str(), visName.c_str() );
+	}
+
+	// Only after the new AAS outputs commit cleanly, remove obsolete sibling formats and commit/purge router artifacts.
+	if( !writeText )
+	{
+		fileSystem->RemoveFile( aasName.c_str() );
+	}
+	if( !writeBinary )
+	{
+		fileSystem->RemoveFile( baasName.c_str() );
+	}
+
+	if( aas_routerBake.GetBool() && routerOk )
+	{
+		static const char* labels[2] = { "walk", "fly" };
+		for( int p = 0; p < 2; p++ )
+		{
+			const idStr stem = aasName + "." + labels[p];
+			const idStr nld4 = stem + ".nld4";
+			const idStr nld5 = stem + ".nld5";
+			fileSystem->RemoveFile( nld4.c_str() );
+			fileSystem->RemoveFile( nld5.c_str() );
+			if( fileSystem->GetFileLength( nld4.c_str() ) >= 0 || fileSystem->GetFileLength( nld5.c_str() ) >= 0 )
+			{
+				common->Warning( "routerMap: cannot remove %s.nld4/.nld5: the game would find the door layer of another AAS file", stem.c_str() );
+			}
+			const idStr rtgPath = stem + ".rtg";
+			if( fileSystem->GetFileLength( rtgPath.c_str() ) >= 0 )
+			{
+				fileSystem->RemoveFile( rtgPath.c_str() );
+			}
+			if( fileSystem->GetFileLength( ( stem + ".rtd" ).c_str() ) >= 0 )
+			{
+				common->Warning( "routerMap: %s.rtd was written for the AAS file as it was before this compile; check its area numbers", stem.c_str() );
+			}
+
+			if( routerDidBake[p] )
+			{
+				if( !scopedRouterListsTmp[p].Commit( routerFinalLists[p].c_str() ) )
+				{
+					common->Warning( "routerMap: failed to commit %s", routerFinalLists[p].c_str() );
+					RemoveRouterLists( routerFinalLists[p].c_str() );
+				}
+				else
+				{
+					fileSystem->RemoveFile( va( "%s.certificate.txt", routerFinalLists[p].c_str() ) );
+					const idStr otherLists = stem + ( ( routerBakedFmt[p] == 5 ) ? ".nlw4" : ".nlw5" );
+					RemoveRouterLists( otherLists.c_str() );
+					common->Printf( "routerMap: baked %s\n", routerFinalLists[p].c_str() );
+				}
+			}
+			else
+			{
+				RemoveRouterLists( ( stem + ".nlw4" ).c_str() );
+				RemoveRouterLists( ( stem + ".nlw5" ).c_str() );
+			}
+		}
+	}
+	else
+	{
+		for( int p = 0; p < 2; p++ )
+		{
+			scopedRouterCertTmp[p].Reset( idStr() );
+			scopedRouterListsTmp[p].Reset( idStr() );
+		}
+		RemoveRouterArtifactsOnly( aasName );
 	}
 
 	return true;
@@ -1495,6 +2944,8 @@ aasBuildResult_t idAASBuild::BuildReachability( const idStr& fileName, const idA
 	idAASCluster cluster;
 
 	startTime = Sys_Milliseconds();
+
+	Shutdown();
 
 	aasSettings = settings;
 
@@ -1519,6 +2970,8 @@ aasBuildResult_t idAASBuild::BuildReachability( const idStr& fileName, const idA
 		return AAS_BUILD_SKIPPED;
 	}
 
+	const bool prevLoadedBinary = file->LoadedFromBinary();
+	const uint32 prevPropBakeCRC = file->GetPropBakeCRC();
 	file->settings = *aasSettings;
 
 	// calculate reachability
@@ -1537,8 +2990,20 @@ aasBuildResult_t idAASBuild::BuildReachability( const idStr& fileName, const idA
 	cluster.Build( file );
 	file->FlattenReachabilities();
 
+	// WP-AD8: collect < aas_propBakeMinRadius static props so .baas 'PROP' and propBakeCRC remain populated.
+	idHashIndex reachRefHash;
+	idList<aasMapStaticRef_t> reachRefs;
+	const bool wantStaticRefs = ( mapFile->GetNumEntities() > 0 && mapFile->GetEntity( 0 )->epairs.GetBool( "staticPropRows" ) );
+	if( wantStaticRefs )
+	{
+		AAS_BuildMapStaticRefs( mapFile, reachRefHash, reachRefs );
+	}
+	const idHashIndex* refHashPtr = wantStaticRefs ? &reachRefHash : NULL;
+	const idList<aasMapStaticRef_t>* refsPtr = wantStaticRefs ? &reachRefs : NULL;
+	CollectModelProps( mapFile, NULL, refHashPtr, refsPtr );
+
 	// write the file
-	const bool written = WriteAASOutputs( name, mapFile->GetGeometryCRC(), mapFile, reach );
+	const bool written = WriteAASOutputs( name, mapFile->GetGeometryCRC(), mapFile, reach, 0, refHashPtr, refsPtr, true, prevLoadedBinary, prevPropBakeCRC );
 
 	// delete the map file
 	delete mapFile;
@@ -1551,6 +3016,28 @@ aasBuildResult_t idAASBuild::BuildReachability( const idStr& fileName, const idA
 
 	return AAS_BUILD_OK;
 }
+
+struct cmPerMapCleanup_t
+{
+	bool skipFree;
+
+	cmPerMapCleanup_t()
+	{
+#if !defined( DMAP )
+		skipFree = collisionModelManager->IsMapLoaded();
+#else
+		skipFree = false;
+#endif
+	}
+
+	~cmPerMapCleanup_t()
+	{
+		if( !skipFree )
+		{
+			collisionModelManager->FreeMap();
+		}
+	}
+};
 
 /*
 ============
@@ -1708,6 +3195,8 @@ bool RunAAS( const idCmdArgs& args ) //puncho - TC1: return before command Error
 	}
 	const bool useSeeds = hasList || !selectedType.IsEmpty();
 //puncho end - P2b.3.8
+	cmPerMapCleanup_t cmCleanup;
+	aas.ClearCachedPropCRC();
 	const idKeyValue* kv = dict->MatchPrefix( "type" );
 	while( kv != NULL )
 	{
@@ -1764,15 +3253,10 @@ bool RunAAS( const idCmdArgs& args ) //puncho - TC1: return before command Error
 				succeeded = false;
 				break;
 			}
-//puncho end - P2b.3.8, TC1
-			//puncho start - R2 router: the router's lists follow each AAS file as soon as it is written, so a
-			// later type that ends the command cannot leave this one without them
 			if( result == AAS_BUILD_OK )
 			{
-				aas.Shutdown();		// the builder's own AAS file is not needed any more; the router step loads the file by its name, as the game does
-				RouterFilesAfterAAS( mapName, kv->GetValue().c_str() );
+				aas.Shutdown();		// router lists were already baked and staged atomically inside WriteAASOutputs
 			}
-			//puncho end - R2 router
 		}
 
 		kv = dict->MatchPrefix( "type", kv );
@@ -1836,6 +3320,8 @@ static bool RunAASDir( const idCmdArgs& args ) //puncho - TC1: return before com
 			common->Printf( "=======================================================\n" );
 		}
 
+		cmPerMapCleanup_t cmCleanup;
+		aas.ClearCachedPropCRC();
 		const idStr dirMapName = idStr( "maps/" ) + args.Argv( 1 ) + "/" + mapFiles->GetFile( i );	//puncho - R2 router
 		const idKeyValue* kv = dict->MatchPrefix( "type" );
 		while( kv != NULL )
@@ -1854,13 +3340,10 @@ static bool RunAASDir( const idCmdArgs& args ) //puncho - TC1: return before com
 					succeeded = false;
 					break;
 				}
-				//puncho start - R2 router: the router's lists follow each AAS file as soon as it is written
 				if( result == AAS_BUILD_OK )
 				{
 					aas.Shutdown();
-					RouterFilesAfterAAS( dirMapName, kv->GetValue().c_str() );
 				}
-				//puncho end - R2 router
 			}
 
 			kv = dict->MatchPrefix( "type", kv );
@@ -1917,6 +3400,8 @@ static bool RunReach( const idCmdArgs& args ) //puncho - TC1: return before comm
 		common->Error( "Unable to find entityDef for 'aas_types'" );
 	}
 
+	cmPerMapCleanup_t cmCleanup;
+	aas.ClearCachedPropCRC();
 	const idKeyValue* kv = dict->MatchPrefix( "type" );
 	while( kv != NULL )
 	{
@@ -1936,13 +3421,10 @@ static bool RunReach( const idCmdArgs& args ) //puncho - TC1: return before comm
 				succeeded = false;
 				break;
 			}
-			//puncho start - R2 router: the reachabilities changed, so this AAS file's router lists are baked again
 			if( result == AAS_BUILD_OK )
 			{
 				aas.Shutdown();
-				RouterFilesAfterAAS( reachMapName, kv->GetValue().c_str() );
 			}
-			//puncho end - R2 router
 		}
 
 		kv = dict->MatchPrefix( "type", kv );
@@ -1988,21 +3470,13 @@ static void RemoveRouterLists( const char* listsName )
 
 /*
 ============
-RemoveRouterFiles
+RemoveRouterArtifactsOnly
 
-  An AAS file was rewritten or removed: everything that was made from the old one goes, for both masks: the
-  lists with their certificate, the door layer and the router map. The door list (<aas file>.walk.rtd) is
-  written by hand and stays; it names areas of the old file, so it is pointed out.
+  Removes only router maps, lists, certificates, and door layers for aasName (leaves .baas and .aasvis intact).
 ============
 */
-static void RemoveRouterFiles( const idStr& aasName )
+static void RemoveRouterArtifactsOnly( const idStr& aasName )
 {
-	const idStr baasPath = aasName + ".baas";
-	fileSystem->RemoveFile( baasPath.c_str() );
-	if( fileSystem->GetFileLength( baasPath.c_str() ) >= 0 )
-	{
-		common->Warning( "routerMap: cannot remove %s: another copy is still visible in the filesystem", baasPath.c_str() );
-	}
 	static const char* labels[2] = { "walk", "fly" };
 	for( int p = 0; p < 2; p++ )
 	{
@@ -2025,6 +3499,25 @@ static void RemoveRouterFiles( const idStr& aasName )
 			common->Warning( "routerMap: %s.rtd was written for the AAS file as it was before this compile; check its area numbers", stem.c_str() );
 		}
 	}
+}
+
+/*
+============
+RemoveRouterFiles
+
+  An AAS file was removed or refused: everything that was made from the old one goes, including .baas,
+  router maps/lists/door layers, and the .aasvis overlay.
+============
+*/
+static void RemoveRouterFiles( const idStr& aasName )
+{
+	const idStr baasPath = aasName + ".baas";
+	fileSystem->RemoveFile( baasPath.c_str() );
+	if( fileSystem->GetFileLength( baasPath.c_str() ) >= 0 )
+	{
+		common->Warning( "routerMap: cannot remove %s: another copy is still visible in the filesystem", baasPath.c_str() );
+	}
+	RemoveRouterArtifactsOnly( aasName );
 	AASVis_RemoveOverlay( aasName );	//puncho - Phase 2C K5.4: the AAS visualizer's overlay of the old file goes too (with aas_visFile 0 as well)
 }
 
@@ -2032,21 +3525,19 @@ static void RemoveRouterFiles( const idStr& aasName )
 ============
 BakeRouterLists
 
-  Runs the bake program on one router map and has it write the lists file the game reads. The bake is the
-  standalone program the router was proven with (its sources are in neo/libs/aasrouterbake, and its build
-  copies it to the root of the tree); it is looked for as "aasrouterbake" in the base path. It proves every
-  ordered pair of areas, so its time grows
-  with the square of the map: about a second at 10,000 areas, ten to twenty at the 32,767 areas an AAS file
-  can hold.
-  Lists that are there go before the bake starts, and whatever a failed bake left goes too: the game must
-  never read lists that do not belong to the AAS file beside them.
-  False when a bake was started and did not leave lists, and when a path holds a character the shell could
-  take amiss (nothing is started then, and lists that are there stay). A missing bake program and a map with
-  a door list are said and are no failure: nothing is baked and lists that are there stay.
+  WP-AD8 (Gate AAS-D3): Runs aasrouterbake directly without a shell using a dedicated POSIX process group
+  or Windows Job Object (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE). Stages output through <listsName>.tmp and
+  atomically renames to <listsName> only on exit code 0, leaving prior valid lists intact on cancel/failure.
 ============
 */
-static bool BakeRouterLists( const char* rtgName, const char* listsName, bool isFly, int formatVersion )
+static bool BakeRouterLists( const char* rtgName, const char* listsName, bool isFly, int formatVersion,
+							 bool commitOutput = true, aasScopedTmpPath_t* outScopedListsTmp = NULL,
+							 aasScopedTmpPath_t* outScopedCertTmp = NULL, bool* outDidBake = NULL )
 {
+	if( outDidBake != NULL )
+	{
+		*outDidBake = false;
+	}
 	if( formatVersion != 4 && formatVersion != 5 )
 	{
 		common->Warning( "routerMap: unsupported router format version %d (expected 4 or 5): %s not baked", formatVersion, listsName );
@@ -2056,12 +3547,8 @@ static bool BakeRouterLists( const char* rtgName, const char* listsName, bool is
 	const char* fmtStr = ( formatVersion == 5 ) ? "5" : "4";
 #ifdef _WIN32
 	static const char* toolName = "aasrouterbake.exe";
-	static const char* unsafe = "\"%!";		// cmd: a quote ends the quoting; percent and exclamation signs can be expanded inside it
-	static const char* unsafeWords = "a double quote, a percent sign or an exclamation mark";
 #else
 	static const char* toolName = "aasrouterbake";
-	static const char* unsafe = "'";		// sh: the paths are in single quotes
-	static const char* unsafeWords = "a single quote";
 #endif
 	idStr tool = cvarSystem->GetCVarString( "fs_basepath" );
 	tool.AppendPath( toolName );
@@ -2076,7 +3563,7 @@ static bool BakeRouterLists( const char* rtgName, const char* listsName, bool is
 	// A map with a door list (<aas file>.walk.rtd, written by hand; the game reads it beside the AAS file)
 	// needs lists that were baked with that list, and a door layer for its wide doors. That bake is still done
 	// by hand: the bake program and the game do not read a door list the same way.
-	idStr doorsName = rtgName;
+	idStr doorsName = listsName;
 	doorsName.StripFileExtension();
 	doorsName += ".rtd";
 	if( fileSystem->GetFileLength( doorsName ) >= 0 )
@@ -2085,72 +3572,353 @@ static bool BakeRouterLists( const char* rtgName, const char* listsName, bool is
 		return true;
 	}
 
+	const idStr listsTmp = AASBuild_MakeTempPath( listsName );
+	const idStr listsTmpCert = listsTmp + ".certificate.txt";
+	fileSystem->RemoveFile( va( "%s.tmp", listsName ) );
+	fileSystem->RemoveFile( va( "%s.tmp.certificate.txt", listsName ) );
+	fileSystem->RemoveFile( listsTmp.c_str() );
+	fileSystem->RemoveFile( listsTmpCert.c_str() );
+
 	const idStr rtgOS = fileSystem->RelativePathToOSPath( rtgName, "fs_basepath" );
-	const idStr outOS = fileSystem->RelativePathToOSPath( listsName, "fs_basepath" );
-	// the command goes through the shell: a path that could end the quoting is refused
-	if( strpbrk( tool.c_str(), unsafe ) != NULL || strpbrk( outOS.c_str(), unsafe ) != NULL || strpbrk( levels, unsafe ) != NULL )
+	const idStr outTmpOS = fileSystem->RelativePathToOSPath( listsTmp.c_str(), "fs_basepath" );
+	fileSystem->CreateOSPath( outTmpOS.c_str() );
+
+	aasScopedTmpPath_t localScopedListsTmp;
+	aasScopedTmpPath_t localScopedCertTmp;
+	aasScopedTmpPath_t* scopedListsPtr = ( outScopedListsTmp != NULL ) ? outScopedListsTmp : &localScopedListsTmp;
+	aasScopedTmpPath_t* scopedCertPtr = ( outScopedCertTmp != NULL ) ? outScopedCertTmp : &localScopedCertTmp;
+	scopedListsPtr->Reset( listsTmp );
+	scopedCertPtr->Reset( listsTmpCert );
+
+	common->Printf( "routerMap: baking %s\n", listsName );
+	fflush( NULL );		// what this program has printed goes out before the bake prints
+
+	int result = -1;
+#ifdef _WIN32
+	std::wstring wTool, wLevels, wFmtStr, wRtgOS, wOutTmpOS;
+	if( !AASBuild_Utf8ToWide( tool.c_str(), wTool ) ||
+			!AASBuild_Utf8ToWide( levels, wLevels ) ||
+			!AASBuild_Utf8ToWide( fmtStr, wFmtStr ) ||
+			!AASBuild_Utf8ToWide( rtgOS.c_str(), wRtgOS ) ||
+			!AASBuild_Utf8ToWide( outTmpOS.c_str(), wOutTmpOS ) )
 	{
-		common->Warning( "routerMap: a path or level spec holds %s: %s not baked", unsafeWords, listsName );
+		scopedCertPtr->Reset( idStr() );
+		scopedListsPtr->Reset( idStr() );
+		common->Warning( "routerMap: UTF-16 path conversion failed: %s not baked", listsName );
 		return false;
 	}
 
-	// The bake takes its map from the environment. Everything else it would read there is taken out, so that
-	// nothing left in the environment by a bake run by hand changes this one.
-	idStr command;
-#ifdef _WIN32
-	_putenv_s( "RT_MAP", rtgOS.c_str() );
-	_putenv_s( "OD_DOORS", "bridge" );
-	_putenv_s( "RT_DOORS", "" );		// an empty value takes the variable out of the environment
-	_putenv_s( "RT_FLY", isFly ? "1" : "" );
-	_putenv_s( "NL_FORMAT", fmtStr );
-	_putenv_s( "OD_WAYPOINTS", "" );
-	_putenv_s( "OD_COVER", "" );		//puncho - R5 speed: the bake's test switches ( census.cpp, nl_bake.cpp )
-	_putenv_s( "NL_PROOF", "" );
-	_putenv_s( "NL_FAULT", "" );
-	// the outer pair of quotes is cmd's own; inside it every path is quoted
-	command = va( "\"\"%s\" 2 \"%s\" FB 1 0 \"%s\"\"", tool.c_str(), levels, outOS.c_str() );
-#else
-	setenv( "RT_MAP", rtgOS.c_str(), 1 );
-	setenv( "OD_DOORS", "bridge", 1 );
-	unsetenv( "RT_DOORS" );
+	std::wstring cmdLine = AASBuild_QuoteWin32Arg( wTool );
+	cmdLine += L" 2 ";
+	cmdLine += AASBuild_QuoteWin32Arg( wLevels );
+	cmdLine += L" FB 1 0 ";
+	cmdLine += AASBuild_QuoteWin32Arg( wOutTmpOS );
+
+	static const wchar_t* const strippedVars[] =
+	{
+		L"RT_MAP", L"OD_DOORS", L"RT_DOORS", L"RT_FLY", L"NL_FORMAT",
+		L"OD_WAYPOINTS", L"OD_COVER", L"NL_PROOF", L"NL_FAULT"
+	};
+	const int numStripped = ( int )( sizeof( strippedVars ) / sizeof( strippedVars[0] ) );
+
+	std::vector<std::wstring> envEntries;
+	LPWCH parentEnv = GetEnvironmentStringsW();
+	if( parentEnv != NULL )
+	{
+		for( const wchar_t* cur = parentEnv; *cur != L'\0'; cur += wcslen( cur ) + 1 )
+		{
+			const wchar_t* eq = wcschr( cur, L'=' );
+			if( eq == NULL || eq == cur )
+			{
+				envEntries.push_back( cur );
+				continue;
+			}
+			const std::wstring key( cur, ( size_t )( eq - cur ) );
+			bool drop = false;
+			for( int i = 0; i < numStripped; i++ )
+			{
+				if( _wcsicmp( key.c_str(), strippedVars[i] ) == 0 )
+				{
+					drop = true;
+					break;
+				}
+			}
+			if( !drop )
+			{
+				envEntries.push_back( cur );
+			}
+		}
+		FreeEnvironmentStringsW( parentEnv );
+	}
+	envEntries.push_back( std::wstring( L"RT_MAP=" ) + wRtgOS );
+	envEntries.push_back( L"OD_DOORS=bridge" );
 	if( isFly )
 	{
-		setenv( "RT_FLY", "1", 1 );
+		envEntries.push_back( L"RT_FLY=1" );
 	}
-	else
+	envEntries.push_back( std::wstring( L"NL_FORMAT=" ) + wFmtStr );
+
+	std::sort( envEntries.begin(), envEntries.end(), []( const std::wstring& a, const std::wstring& b )
 	{
-		unsetenv( "RT_FLY" );
+		return _wcsicmp( a.c_str(), b.c_str() ) < 0;
+	} );
+	std::vector<wchar_t> envBlock;
+	for( size_t i = 0; i < envEntries.size(); i++ )
+	{
+		envBlock.insert( envBlock.end(), envEntries[i].begin(), envEntries[i].end() );
+		envBlock.push_back( L'\0' );
 	}
-	setenv( "NL_FORMAT", fmtStr, 1 );
-	unsetenv( "OD_WAYPOINTS" );
-	unsetenv( "OD_COVER" );		//puncho - R5 speed: the bake's test switches ( census.cpp, nl_bake.cpp )
-	unsetenv( "NL_PROOF" );
-	unsetenv( "NL_FAULT" );
-	command = va( "'%s' 2 '%s' FB 1 0 '%s'", tool.c_str(), levels, outOS.c_str() );
+	envBlock.push_back( L'\0' );
+
+	HANDLE hJob = CreateJobObjectW( NULL, NULL );
+	if( hJob == NULL )
+	{
+		scopedCertPtr->Reset( idStr() );
+		scopedListsPtr->Reset( idStr() );
+		common->Warning( "routerMap: CreateJobObjectW failed (%lu): %s not baked", ( unsigned long )GetLastError(), listsName );
+		return false;
+	}
+	JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli;
+	memset( &jeli, 0, sizeof( jeli ) );
+	jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+	if( !SetInformationJobObject( hJob, JobObjectExtendedLimitInformation, &jeli, sizeof( jeli ) ) )
+	{
+		CloseHandle( hJob );
+		scopedCertPtr->Reset( idStr() );
+		scopedListsPtr->Reset( idStr() );
+		common->Warning( "routerMap: SetInformationJobObject failed (%lu): %s not baked", ( unsigned long )GetLastError(), listsName );
+		return false;
+	}
+
+	STARTUPINFOW si;
+	PROCESS_INFORMATION pi;
+	memset( &si, 0, sizeof( si ) );
+	memset( &pi, 0, sizeof( pi ) );
+	si.cb = sizeof( si );
+
+	std::vector<wchar_t> cmdMutable( cmdLine.begin(), cmdLine.end() );
+	cmdMutable.push_back( L'\0' );
+
+	BOOL created = CreateProcessW(
+		wTool.c_str(),
+		cmdMutable.data(),
+		NULL,
+		NULL,
+		TRUE,
+		CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
+		envBlock.data(),
+		NULL,
+		&si,
+		&pi );
+	if( !created )
+	{
+		CloseHandle( hJob );
+		scopedCertPtr->Reset( idStr() );
+		scopedListsPtr->Reset( idStr() );
+		common->Warning( "routerMap: CreateProcessW failed (%lu): %s not baked", ( unsigned long )GetLastError(), listsName );
+		return false;
+	}
+
+	if( !AssignProcessToJobObject( hJob, pi.hProcess ) )
+	{
+		TerminateProcess( pi.hProcess, 1 );
+		CloseHandle( pi.hThread );
+		CloseHandle( pi.hProcess );
+		CloseHandle( hJob );
+		scopedCertPtr->Reset( idStr() );
+		scopedListsPtr->Reset( idStr() );
+		common->Warning( "routerMap: AssignProcessToJobObject failed (%lu): %s not baked", ( unsigned long )GetLastError(), listsName );
+		return false;
+	}
+
+	HANDLE hProcWait = NULL;
+	if( DuplicateHandle( GetCurrentProcess(), pi.hProcess, GetCurrentProcess(), &hProcWait, SYNCHRONIZE, FALSE, 0 ) )
+	{
+		g_activeBakeProc.store( hProcWait, std::memory_order_release );
+	}
+	g_activeBakeJob.store( hJob, std::memory_order_release );
+	if( ResumeThread( pi.hThread ) == ( DWORD )-1 )
+	{
+		HANDLE oldJob = g_activeBakeJob.exchange( NULL, std::memory_order_acq_rel );
+		HANDLE oldProc = g_activeBakeProc.exchange( NULL, std::memory_order_acq_rel );
+		if( oldJob != NULL )
+		{
+			TerminateJobObject( oldJob, 1 );
+			CloseHandle( oldJob );
+		}
+		if( oldProc != NULL )
+		{
+			CloseHandle( oldProc );
+		}
+		CloseHandle( pi.hThread );
+		CloseHandle( pi.hProcess );
+		scopedCertPtr->Reset( idStr() );
+		scopedListsPtr->Reset( idStr() );
+		common->Warning( "routerMap: ResumeThread failed (%lu): %s not baked", ( unsigned long )GetLastError(), listsName );
+		return false;
+	}
+
+	WaitForSingleObject( pi.hProcess, INFINITE );
+	DWORD exitCode = 1;
+	if( !GetExitCodeProcess( pi.hProcess, &exitCode ) )
+	{
+		exitCode = 1;
+	}
+
+	HANDLE oldJob = g_activeBakeJob.exchange( NULL, std::memory_order_acq_rel );
+	HANDLE oldProc = g_activeBakeProc.exchange( NULL, std::memory_order_acq_rel );
+	CloseHandle( pi.hThread );
+	CloseHandle( pi.hProcess );
+	if( oldJob != NULL )
+	{
+		CloseHandle( oldJob );
+	}
+	if( oldProc != NULL )
+	{
+		CloseHandle( oldProc );
+	}
+	result = ( int )exitCode;
+#else
+	// Build clean child environment in parent before fork() so the child calls only async-signal-safe syscalls.
+	static const char* const strippedVars[] =
+	{
+		"RT_MAP", "OD_DOORS", "RT_DOORS", "RT_FLY", "NL_FORMAT",
+		"OD_WAYPOINTS", "OD_COVER", "NL_PROOF", "NL_FAULT"
+	};
+	const int numStripped = ( int )( sizeof( strippedVars ) / sizeof( strippedVars[0] ) );
+
+	std::vector<std::string> envStrings;
+	if( environ != NULL )
+	{
+		for( char** ep = environ; *ep != NULL; ep++ )
+		{
+			const char* eq = strchr( *ep, '=' );
+			bool drop = false;
+			if( eq != NULL && eq > *ep )
+			{
+				const size_t keyLen = ( size_t )( eq - *ep );
+				for( int i = 0; i < numStripped; i++ )
+				{
+					if( strlen( strippedVars[i] ) == keyLen && memcmp( *ep, strippedVars[i], keyLen ) == 0 )
+					{
+						drop = true;
+						break;
+					}
+				}
+			}
+			if( !drop )
+			{
+				envStrings.push_back( *ep );
+			}
+		}
+	}
+	envStrings.push_back( std::string( "RT_MAP=" ) + rtgOS.c_str() );
+	envStrings.push_back( "OD_DOORS=bridge" );
+	if( isFly )
+	{
+		envStrings.push_back( "RT_FLY=1" );
+	}
+	envStrings.push_back( std::string( "NL_FORMAT=" ) + fmtStr );
+
+	std::vector<char*> envp;
+	envp.reserve( envStrings.size() + 1 );
+	for( size_t i = 0; i < envStrings.size(); i++ )
+	{
+		envp.push_back( const_cast<char*>( envStrings[i].c_str() ) );
+	}
+	envp.push_back( NULL );
+
+	char* const argv[] =
+	{
+		const_cast<char*>( tool.c_str() ),
+		const_cast<char*>( "2" ),
+		const_cast<char*>( levels ),
+		const_cast<char*>( "FB" ),
+		const_cast<char*>( "1" ),
+		const_cast<char*>( "0" ),
+		const_cast<char*>( outTmpOS.c_str() ),
+		NULL
+	};
+
+	const pid_t parentPid = getpid();
+	sigset_t blockMask, oldMask;
+	sigemptyset( &blockMask );
+	sigaddset( &blockMask, SIGINT );
+	sigaddset( &blockMask, SIGTERM );
+	sigprocmask( SIG_BLOCK, &blockMask, &oldMask );
+
+	const pid_t pid = fork();
+	if( pid < 0 )
+	{
+		sigprocmask( SIG_SETMASK, &oldMask, NULL );
+		scopedCertPtr->Reset( idStr() );
+		scopedListsPtr->Reset( idStr() );
+		common->Warning( "routerMap: fork failed (%s): %s not baked", strerror( errno ), listsName );
+		return false;
+	}
+	if( pid == 0 )
+	{
+		setpgid( 0, 0 );
+		signal( SIGINT, SIG_DFL );
+		signal( SIGTERM, SIG_DFL );
+#ifdef __linux__
+		prctl( PR_SET_PDEATHSIG, SIGTERM );
+		if( getppid() != parentPid )
+		{
+			_exit( 127 );
+		}
+#else
+		( void )parentPid;
 #endif
-	idStr otherLists = listsName;
-	otherLists.StripFileExtension();
-	otherLists += ( formatVersion == 5 ) ? ".nlw4" : ".nlw5";
-	RemoveRouterLists( listsName );
-	RemoveRouterLists( otherLists.c_str() );
-	common->Printf( "routerMap: baking %s\n", listsName );
-	fflush( NULL );		// what this program has printed goes out before the bake prints
-	int result = system( command.c_str() );
-#ifndef _WIN32
-	if( result != -1 && WIFEXITED( result ) )
+		sigprocmask( SIG_SETMASK, &oldMask, NULL );
+		execve( tool.c_str(), argv, envp.data() );
+		_exit( 127 );
+	}
+
+	setpgid( pid, pid );
+	g_activeBakePgid = ( sig_atomic_t )pid;
+	std::atomic_signal_fence( std::memory_order_release );
+	sigprocmask( SIG_SETMASK, &oldMask, NULL );
+
+	int status = 0;
+	pid_t wret;
+	do
 	{
-		result = WEXITSTATUS( result );		// sh hands back a wait status
+		wret = waitpid( pid, &status, 0 );
+	}
+	while( wret == -1 && errno == EINTR );
+
+	sigprocmask( SIG_BLOCK, &blockMask, &oldMask );
+	g_activeBakePgid = 0;
+	std::atomic_signal_fence( std::memory_order_release );
+	sigprocmask( SIG_SETMASK, &oldMask, NULL );
+
+	if( wret == pid )
+	{
+		if( WIFEXITED( status ) )
+		{
+			result = WEXITSTATUS( status );
+		}
+		else if( WIFSIGNALED( status ) )
+		{
+			result = 128 + WTERMSIG( status );
+		}
 	}
 #endif
-	if( result == 0 && fileSystem->GetFileLength( listsName ) < 0 )
+
+	fileSystem->ClearLayerSets();
+
+	if( result == 0 && fileSystem->GetFileLength( listsTmp.c_str() ) < 0 )
 	{
-		RemoveRouterLists( listsName );		// the certificate, when the bake left one
+		scopedCertPtr->Reset( idStr() );
+		scopedListsPtr->Reset( idStr() );
 		common->Warning( "routerMap: the bake ended without an error and left no %s", listsName );
 		return false;
 	}
 	if( result != 0 )
 	{
-		RemoveRouterLists( listsName );
+		scopedCertPtr->Reset( idStr() );
+		scopedListsPtr->Reset( idStr() );
 		if( result == -1 )
 		{
 			common->Warning( "routerMap: the bake program could not be started: %s not baked", listsName );
@@ -2161,8 +3929,190 @@ static bool BakeRouterLists( const char* rtgName, const char* listsName, bool is
 		}
 		return false;
 	}
+
+	if( outDidBake != NULL )
+	{
+		*outDidBake = true;
+	}
+	if( !commitOutput )
+	{
+		return true;
+	}
+
+	if( !scopedListsPtr->Commit( listsName ) )
+	{
+		scopedCertPtr->Reset( idStr() );
+		scopedListsPtr->Reset( idStr() );
+		common->Warning( "routerMap: failed to commit %s", listsName );
+		return false;
+	}
+
+	const idStr finalCert = va( "%s.certificate.txt", listsName );
+	if( fileSystem->GetFileLength( listsTmpCert.c_str() ) >= 0 )
+	{
+		scopedCertPtr->Commit( finalCert.c_str() );
+	}
+	else
+	{
+		scopedCertPtr->Reset( idStr() );
+	}
+
+	idStr otherLists = listsName;
+	otherLists.StripFileExtension();
+	otherLists += ( formatVersion == 5 ) ? ".nlw4" : ".nlw5";
+	RemoveRouterLists( otherLists.c_str() );
+
 	common->Printf( "routerMap: baked %s\n", listsName );
 	return true;
+}
+
+static bool AASBuild_StageProfileForFile(
+	const idStr& aasName,
+	idAASFileLocal* file,
+	int profile,
+	bool bake,
+	bool keepMaps,
+	bool commitOutput,
+	int requestedFmt,
+	aasScopedTmpPath_t& outScopedListsTmp,
+	aasScopedTmpPath_t& outScopedCertTmp,
+	idStr& outFinalListsName,
+	int& outBakedFmt,
+	bool& outDidBake )
+{
+	static const int masks[2] = { TFL_WALK | TFL_AIR, TFL_WALK | TFL_AIR | TFL_FLY };
+	static const char* labels[2] = { "walk", "fly" };
+
+	outFinalListsName.Clear();
+	outBakedFmt = 0;
+	outDidBake = false;
+	outScopedListsTmp.Reset( idStr() );
+	outScopedCertTmp.Reset( idStr() );
+
+	const bool flyAllowed = aas_routerBakeFly.GetBool() && file->GetSettings().allowFlyReachabilities;
+	idAASRouterMap map;
+	idStr error;
+	if( !map.Build( file, masks[profile], error ) )
+	{
+		common->Warning( "routerMap: %s (%s): %s", aasName.c_str(), labels[profile], error.c_str() );
+		return false;
+	}
+
+	const bool shouldBake = bake && ( profile == 0 || flyAllowed );
+	bool skipFlyBake = false;
+	if( shouldBake && profile == 1 )
+	{
+		int enabledCount = 0;
+		for( int a = 1; a < map.numAreas; a++ )
+		{
+			if( map.enabled[a] )
+			{
+				enabledCount++;
+			}
+		}
+		const int flyMax = aas_routerFlyMaxAreas.GetInteger();
+		if( map.edges.Num() == 0 )
+		{
+			common->Printf( "routerMap: %s (fly): 0 edges, skipping fly router bake\n", aasName.c_str() );
+			skipFlyBake = true;
+		}
+		else if( !keepMaps && flyMax > 0 && enabledCount > flyMax )
+		{
+			common->Printf( "routerMap: %s (fly): %d enabled areas exceeds aas_routerFlyMaxAreas (%d), skipping fly router bake\n", aasName.c_str(), enabledCount, flyMax );
+			skipFlyBake = true;
+		}
+	}
+	if( !keepMaps && ( !shouldBake || skipFlyBake ) )
+	{
+		return true;
+	}
+
+	int fmt = 4;
+	if( requestedFmt == 4 || requestedFmt == 5 )
+	{
+		fmt = requestedFmt;
+	}
+	else if( requestedFmt != 0 )
+	{
+		common->Warning( "routerMap: unsupported aas_routerFormatVersion %d (expected 0, 4, or 5)", requestedFmt );
+		return false;
+	}
+	else
+	{
+		int maxDeg = 0;
+		for( int a = 0; a < map.numAreas; a++ )
+		{
+			const int outDeg = map.out[a + 1] - map.out[a];
+			const int inDeg = map.in[a + 1] - map.in[a];
+			if( outDeg > maxDeg )
+			{
+				maxDeg = outDeg;
+			}
+			if( inDeg > maxDeg )
+			{
+				maxDeg = inDeg;
+			}
+		}
+		fmt = ( maxDeg >= 255 ) ? 5 : 4;
+	}
+
+	// WP-AD8 (Gate AAS-D3): Clean up stale staged .tmp files before writing router outputs.
+	const idStr stem = aasName + "." + labels[profile];
+	const idStr outName = stem + ".rtg";
+	const idStr outTmp = AASBuild_MakeTempPath( outName );
+	fileSystem->RemoveFile( ( outName + ".tmp" ).c_str() );
+	fileSystem->RemoveFile( outTmp.c_str() );
+	fileSystem->RemoveFile( ( stem + ".nlw4.tmp" ).c_str() );
+	fileSystem->RemoveFile( ( stem + ".nlw5.tmp" ).c_str() );
+	fileSystem->RemoveFile( ( stem + ".nlw4.tmp.certificate.txt" ).c_str() );
+	fileSystem->RemoveFile( ( stem + ".nlw5.tmp.certificate.txt" ).c_str() );
+
+	aasScopedTmpPath_t scopedRtgTmp( outTmp );
+	idFile* f = fileSystem->OpenFileWrite( outTmp, "fs_basepath" );
+	const bool wrote = ( f != NULL && map.Write( f ) );
+	if( f )
+	{
+		fileSystem->CloseFile( f );
+	}
+	if( !wrote )
+	{
+		common->Warning( "routerMap: cannot write %s", outName.c_str() );
+		return false;
+	}
+
+	idStr rtgBakePath = outTmp;
+	if( keepMaps )
+	{
+		if( !scopedRtgTmp.Commit( outName.c_str() ) )
+		{
+			common->Warning( "routerMap: cannot write %s", outName.c_str() );
+			return false;
+		}
+		rtgBakePath = outName;
+	}
+	common->Printf( "routerMap: wrote %s: %d areas, %d reaches\n", outName.c_str(), map.numAreas, map.edges.Num() );
+
+	const idStr listsName = stem + ( fmt == 5 ? ".nlw5" : ".nlw4" );
+	outFinalListsName = listsName;
+	outBakedFmt = fmt;
+
+	bool bakeOk = true;
+	if( shouldBake && !skipFlyBake )
+	{
+		bakeOk = BakeRouterLists( rtgBakePath.c_str(), listsName.c_str(), profile == 1, fmt,
+								  commitOutput, &outScopedListsTmp, &outScopedCertTmp, &outDidBake );
+	}
+	if( !keepMaps )
+	{
+		scopedRtgTmp.Reset( idStr() );
+		if( commitOutput )
+		{
+			fileSystem->RemoveFile( outName.c_str() );
+			fileSystem->RemoveFile( va( "%s.certificate.txt", listsName.c_str() ) );
+			common->Printf( "routerMap: removed %s again: only the bake reads it\n", outName.c_str() );
+		}
+	}
+	return bakeOk;
 }
 
 /*
@@ -2174,15 +4124,12 @@ WriteRouterFiles
   (<aas file name>.<walk|fly>.nlw5 or .nlw4). The bake program takes its map from a file, the router
   map (<aas file name>.<walk|fly>.rtg), and writes a certificate beside the lists.
   With keepMaps (the command routerMap) both router maps (.walk.rtg and .fly.rtg) are written and stay, and
-  so does the certificate. Without it (after an AAS compile) the lists are the only files that stay: the
-  router maps and certificates are removed after the bake, however it ended.
+  so does the certificate.
   False when a map could not be built or written, a bake failed, or no AAS file was found.
 ============
 */
 static bool WriteRouterFiles( const idStr& mapName, bool bake, bool keepMaps, const idStrList* onlyTypes )
 {
-	static const int masks[2] = { TFL_WALK | TFL_AIR, TFL_WALK | TFL_AIR | TFL_FLY };
-	static const char* labels[2] = { "walk", "fly" };
 	bool succeeded = true;
 	int aasFiles = 0;
 
@@ -2219,108 +4166,16 @@ static bool WriteRouterFiles( const idStr& mapName, bool bake, bool keepMaps, co
 			const int numMasks = wantFlyMask ? 2 : 1;
 			for( int p = 0; p < numMasks; p++ )
 			{
-				idAASRouterMap map;
-				idStr error;
-				if( !map.Build( file, masks[p], error ) )
+				aasScopedTmpPath_t dummyListsTmp;
+				aasScopedTmpPath_t dummyCertTmp;
+				idStr dummyFinalLists;
+				int dummyBakedFmt = 0;
+				bool dummyDidBake = false;
+				if( !AASBuild_StageProfileForFile( name, file, p, bake, keepMaps, true, requestedFmt,
+												   dummyListsTmp, dummyCertTmp,
+												   dummyFinalLists, dummyBakedFmt, dummyDidBake ) )
 				{
-					common->Warning( "routerMap: %s (%s): %s", name.c_str(), labels[p], error.c_str() );
 					succeeded = false;
-					continue;
-				}
-
-				const bool shouldBake = bake && ( p == 0 || flyAllowed );
-				bool skipFlyBake = false;
-				if( shouldBake && p == 1 )
-				{
-					int enabledCount = 0;
-					for( int a = 1; a < map.numAreas; a++ )
-					{
-						if( map.enabled[a] )
-						{
-							enabledCount++;
-						}
-					}
-					const int flyMax = aas_routerFlyMaxAreas.GetInteger();
-					if( map.edges.Num() == 0 )
-					{
-						common->Printf( "routerMap: %s (fly): 0 edges, skipping fly router bake\n", name.c_str() );
-						skipFlyBake = true;
-					}
-					else if( !keepMaps && flyMax > 0 && enabledCount > flyMax )
-					{
-						common->Printf( "routerMap: %s (fly): %d enabled areas exceeds aas_routerFlyMaxAreas (%d), skipping fly router bake\n", name.c_str(), enabledCount, flyMax );
-						skipFlyBake = true;
-					}
-				}
-				if( !keepMaps && ( !shouldBake || skipFlyBake ) )
-				{
-					continue;
-				}
-
-				int fmt = 4;
-				if( requestedFmt == 4 || requestedFmt == 5 )
-				{
-					fmt = requestedFmt;
-				}
-				else if( requestedFmt != 0 )
-				{
-					common->Warning( "routerMap: unsupported aas_routerFormatVersion %d (expected 0, 4, or 5)", requestedFmt );
-					succeeded = false;
-					continue;
-				}
-				else
-				{
-					int maxDeg = 0;
-					for( int a = 0; a < map.numAreas; a++ )
-					{
-						const int outDeg = map.out[a + 1] - map.out[a];
-						const int inDeg = map.in[a + 1] - map.in[a];
-						if( outDeg > maxDeg )
-						{
-							maxDeg = outDeg;
-						}
-						if( inDeg > maxDeg )
-						{
-							maxDeg = inDeg;
-						}
-					}
-					fmt = ( maxDeg >= 255 ) ? 5 : 4;
-				}
-
-				idStr outName = name + "." + labels[p] + ".rtg";
-				idFile* f = fileSystem->OpenFileWrite( outName, "fs_basepath" );
-				const bool wrote = ( f != NULL && map.Write( f ) );
-				if( f )
-				{
-					fileSystem->CloseFile( f );
-				}
-				if( !wrote )
-				{
-					common->Warning( "routerMap: cannot write %s", outName.c_str() );
-					if( !keepMaps )
-					{
-						fileSystem->RemoveFile( outName.c_str() );		// what was written of it
-					}
-					succeeded = false;
-					continue;
-				}
-				common->Printf( "routerMap: wrote %s: %d areas, %d reaches\n", outName.c_str(), map.numAreas, map.edges.Num() );
-
-				const idStr listsName = name + "." + labels[p] + ( fmt == 5 ? ".nlw5" : ".nlw4" );
-				if( shouldBake && !skipFlyBake )
-				{
-					if( !BakeRouterLists( outName.c_str(), listsName.c_str(), p == 1, fmt ) )
-					{
-						succeeded = false;
-					}
-				}
-				if( !keepMaps )
-				{
-					// The lists are the only router file an AAS compile leaves. The map was the bake's input
-					// (routerMap writes it again), and the certificate repeats what the bake printed.
-					fileSystem->RemoveFile( outName.c_str() );
-					fileSystem->RemoveFile( va( "%s.certificate.txt", listsName.c_str() ) );
-					common->Printf( "routerMap: removed %s again: only the bake reads it\n", outName.c_str() );
 				}
 			}
 		}
@@ -2339,35 +4194,12 @@ static bool WriteRouterFiles( const idStr& mapName, bool bake, bool keepMaps, co
 
 /*
 ============
-RouterFilesAfterAAS
-
-  One AAS file was written. Unless aas_routerBake is 0 its walk lists are baked, and they are the only
-  router file that stays beside it (WriteRouterFiles without keepMaps); with aas_routerBake 0 nothing is
-  written. The files made from the file as it was before are gone already: idAASBuild removes them just
-  before it writes (RemoveRouterFiles). A failure here is printed and does not fail the AAS compile: without
-  lists the game routes the stock way.
-============
-*/
-static void RouterFilesAfterAAS( const idStr& mapName, const char* aasType )
-{
-	if( !aas_routerBake.GetBool() )
-	{
-		return;
-	}
-	idStrList onlyType;
-	onlyType.Append( aasType );
-	WriteRouterFiles( mapName, true, false, &onlyType );
-}
-
-/*
-============
 RunRouterMap
 
   rbdmap -nogui routerMap <mapfile>
   The router's files for a map whose AAS files exist already: for every AAS file both router maps, and,
   unless aas_routerBake is 0, the walk lists with their certificate (WriteRouterFiles with keepMaps). An
-  AAS compile (runAAS, runAASDir, runReach, dmap) bakes the lists by itself for the AAS files it wrote and
-  leaves only them.
+  AAS compile (runAAS, runAASDir, runReach, dmap) bakes the lists atomically via WriteAASOutputs.
 ============
 */
 bool RunRouterMap( const idCmdArgs& args )

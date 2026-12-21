@@ -1046,6 +1046,7 @@ static void AcousticMesh_Decide( acousticBuild_t& build, int entity, acousticVer
 		static const char* const allowed[] =
 		{
 			"classname", "name", "origin", "angle", "angles", "rotation", "model", "inline", "solid", "noclipmodel", "modelscale", "modelscale_vec",
+			"aas_solid", "aas_types", "aas_obstacle", "ai_obstacle_tier", "noStaticRow",
 			// draw-only: read only into the render entity
 			"skin", "_color", "shaderParm3", "shaderParm4", "shaderParm5", "shaderParm6", "shaderParm7", "shaderParm8", "shaderParm9",
 			"shaderParm10", "shaderParm11", "noshadows", "noselfshadows", "noDynamicInteractions", "maxVisDist", "minVisPixels",

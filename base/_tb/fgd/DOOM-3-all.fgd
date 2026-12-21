@@ -9894,6 +9894,17 @@ Prefer func_group for unreferenced brush detail. spawnSkipStatics may omit inlin
 		1 : "Yes"
 	]
 	ai_obstacle_tier(string) : "AI obstacle tier override: auto (default), ignore, crowd (Tier 2A prop grid), or aas (Tier 2B AAS + prop grid)."
+	aas_solid(choices) : "1 = always carve this entity into compile-time AAS solid geometry regardless of radius." =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
+	aas_types(string) : "Space/comma-separated AAS fileExtensions (e.g. aas48 aas96) this prop blocks when specified; empty = all types."
+	noStaticRow(choices) : "1 = keep as a full spawned idStaticEntity even when worldspawn staticPropRows is 1." =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
 	noclipmodel(choices) : "0 by default. Sets whether or not to generate a collision model for an ASE/LWO func_static at level load. (Set to 1 for stuff the player can't interact with. This will save memory.)" : 0 =
 	[
 		0 : "No"
@@ -25976,6 +25987,11 @@ Use keyval, keyval1, keyval2, etc.. for multiples."
 	dormant_radius(float) : "World dormancy radius, read at map load: under g_dormantDistance 1 and g_dormantDistanceFirst 1 a dormancy entity whose own dormant_radius is 0 sleeps past it, times g_dormantRadiusScale. 0 turns it off, leaving the stock area test; unset, g_dormantWorldRadius (10240) decides."
 	maxVisDistScale(float) : "Scale on the maxVisDist of every entity and light in the map, applied as each spawns or is restored."
 	minVisPixelsScale(float) : "Scale on the minVisPixels of every entity and light in the map, applied as each spawns or is restored."
+	staticPropRows(choices) : "1 = compile eligible inlined solid static props as compact non-entity clip rows and bake two-tier AAS footprints." =
+	[
+		0 : "No"
+		1 : "Yes"
+	]
 ]
 
 @PointClass color(255 127 0) size(-16 -16 0, 16 16 64) model({ "path": "sprites/camera.png", "scale": 0.03125 }) = xbox_hellhole_cam : "No description"
