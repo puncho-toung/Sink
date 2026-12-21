@@ -31,6 +31,10 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "AASFile.h"
 #include "AASFile_local.h"
+#include "../idlib/hashing/FNV64.h"
+#include "../framework/Prefetch.h"
+
+extern idCVar aas_runtimeFixes;
 
 // WP-AD0: Defined here (not SysCvar.cpp) so both game and rbdmap link cleanly.
 idCVar aasLoadCensus( "aasLoadCensus", "0", CVAR_SYSTEM | CVAR_BOOL, "WP-AD0: log AAS load/parse/link/traveltime/router/free timers and memory" );
@@ -42,6 +46,12 @@ idCVar aas_flatReachVerify( "aas_flatReachVerify", "0", CVAR_SYSTEM | CVAR_BOOL 
 
 // WP-AD4 (OD-1): Defined here so both game and rbdmap link cleanly.
 idCVar aas_strictSettings( "aas_strictSettings", "0", CVAR_SYSTEM | CVAR_BOOL, "WP-AD4 (OD-1): 0 = developer warning on AAS settings hash mismatch vs aas.def; 1 = hard error" );
+
+// WP-AD7: Flat binary .baas container toggles.
+idCVar aas_writeBinary( "aas_writeBinary", "1", CVAR_SYSTEM | CVAR_BOOL, "WP-AD7: write flat binary .baas container on AAS compile" );
+idCVar aas_writeText( "aas_writeText", "1", CVAR_SYSTEM | CVAR_BOOL, "WP-AD7: write ASCII .aas text file on AAS compile (0 = binary .baas only)" );
+idCVar aas_loadBinary( "aas_loadBinary", "1", CVAR_SYSTEM | CVAR_BOOL, "WP-AD7: prefer flat binary .baas container when loading AAS" );
+idCVar aas_baasVerify( "aas_baasVerify", "0", CVAR_SYSTEM | CVAR_BOOL, "WP-AD7: verify normalized .baas outputs and parsed contentHash64 against ASCII reload" );
 
 /*
 ===============================================================================
@@ -362,6 +372,10 @@ bool idAASSettings::ParseBBoxes( idLexer& src )
 		}
 		src.Parse1DMatrix( 3, bounds[1].ToFloatPtr() );
 
+		if( numBoundingBoxes >= MAX_AAS_BOUNDING_BOXES )
+		{
+			return false;
+		}
 		boundingBoxes[numBoundingBoxes++] = bounds;
 	}
 	return false;
@@ -872,7 +886,7 @@ bool idAASSettings::ValidEntity( const char* classname ) const
 idAASFileLocal::idAASFileLocal
 ================
 */
-idAASFileLocal::idAASFileLocal()
+idAASFileLocal::idAASFileLocal() : reachesNormalized( false )
 {
 	planeList.SetGranularity( AAS_PLANE_GRANULARITY );
 	vertices.SetGranularity( AAS_VERTEX_GRANULARITY );
@@ -952,6 +966,11 @@ void idAASFileLocal::Clear()
 	portals.Clear();
 	portalIndex.Clear();
 	clusters.Clear();
+	reachesNormalized = false;
+	contentHash64 = 0;
+	sectionsCRC32 = 0;
+	propBakeCRC = 0;
+	bakedRuntimeFixes = false;
 }
 
 /*
@@ -1273,26 +1292,963 @@ void idAASFileLocal::VerifyFlatReachAgainstLegacy() const
 #endif
 
 /*
+===============================================================================
+
+	WP-AD7: Binary .baas helpers, normalization, content hashing & text IO
+
+===============================================================================
+*/
+
+compile_time_assert( sizeof( idPlane ) == 16 );
+compile_time_assert( sizeof( aasVertex_t ) == 12 );
+compile_time_assert( sizeof( aasEdge_t ) == 8 );
+compile_time_assert( sizeof( aasIndex_t ) == 4 );
+compile_time_assert( sizeof( aasNode_t ) == 12 );
+compile_time_assert( sizeof( aasCluster_t ) == 16 );
+compile_time_assert( sizeof( uint32 ) == 4 );
+
+struct baasDiskFace_t
+{
+	int32	planeNum;
+	uint16	flags;
+	uint16	pad0;
+	int32	numEdges;
+	int32	firstEdge;
+	int32	areas[2];
+};
+compile_time_assert( sizeof( baasDiskFace_t ) == 24 );
+
+struct baasDiskArea_t
+{
+	int32	numFaces;
+	int32	firstFace;
+	float	boundsMins[3];
+	float	boundsMaxs[3];
+	float	center[3];
+	uint16	flags;
+	uint16	contents;
+	int32	cluster;
+	int32	clusterAreaNum;
+};
+compile_time_assert( sizeof( baasDiskArea_t ) == 56 );
+
+struct baasDiskPortal_t
+{
+	int32	areaNum;
+	int32	clusters[2];
+	int32	clusterAreaNum[2];
+};
+compile_time_assert( sizeof( baasDiskPortal_t ) == 20 );
+
+static const uint32 BAAS_REQUIRED_SECTION_COUNT = 16u;
+static const uint32 BAAS_MAX_SECTIONS = 64u;
+static const uint64 BAAS_MAX_SETT_BYTES = 65536ull;
+static const uint32 BAAS_MAX_EXT_LEN = 1024u;
+static const int    BAAS_IO_CHUNK_BYTES = 65536;
+
+/*
 ================
-idAASFileLocal::Write
+RoundFloatLikeASCIIText
+
+Rounds a float exactly like idFile::WriteFloatString ("%1.10f" + strip trailing '0'/'.')
+followed by idLexer::ParseFloat / idToken::NumberValue, with zero heap allocations.
 ================
 */
-bool idAASFileLocal::Write( const idStr& fileName, unsigned int mapFileCRC )
+static float RoundFloatLikeASCIIText( float v )
+{
+	if( IEEE_FLT_IS_INF_NAN( v ) )
+	{
+		return v;
+	}
+	char buf[128];
+	const double dv = ( double )v;
+	const int written = idStr::snPrintf( buf, sizeof( buf ), "%1.10f", dv );
+	if( written < 0 || written >= ( int )sizeof( buf ) )
+	{
+		return v;
+	}
+	if( strchr( buf, '.' ) != NULL )
+	{
+		size_t len = strlen( buf );
+		while( len > 0 && buf[len - 1] == '0' )
+		{
+			len--;
+		}
+		if( len > 0 && buf[len - 1] == '.' )
+		{
+			len--;
+		}
+		buf[len] = '\0';
+	}
+	const char* p = buf;
+	bool neg = false;
+	if( *p == '-' )
+	{
+		neg = true;
+		p++;
+	}
+	else if( *p == '+' )
+	{
+		p++;
+	}
+	double floatvalue = 0.0;
+	while( *p && *p != '.' && *p != 'e' && *p != 'E' )
+	{
+		floatvalue = floatvalue * 10.0 + ( double )( *p - '0' );
+		p++;
+	}
+	if( *p == '.' )
+	{
+		p++;
+		double m = 0.1;
+		for( ; *p && *p != 'e' && *p != 'E'; p++ )
+		{
+			floatvalue = floatvalue + ( double )( *p - '0' ) * m;
+			m *= 0.1;
+		}
+	}
+	const float out = ( float )floatvalue;
+	return neg ? -out : out;
+}
+
+static bool IsValidBinaryFloat( float v )
+{
+	return !IEEE_FLT_IS_INF_NAN( v ) && idMath::Fabs( v ) < 4294967296.0f;
+}
+
+static void RoundVec3LikeASCIIText( idVec3& v )
+{
+	v.x = RoundFloatLikeASCIIText( v.x );
+	v.y = RoundFloatLikeASCIIText( v.y );
+	v.z = RoundFloatLikeASCIIText( v.z );
+}
+
+static void AppendBytes( idList<byte, TAG_AAS>& buf, const void* data, int len )
+{
+	if( len <= 0 || data == NULL )
+	{
+		return;
+	}
+	const int offset = buf.Num();
+	buf.SetNum( offset + len );
+	memcpy( buf.Ptr() + offset, data, ( size_t )len );
+}
+
+static void AppendU8( idList<byte, TAG_AAS>& buf, uint8 v )
+{
+	buf.Append( ( byte )v );
+}
+
+static void AppendU32( idList<byte, TAG_AAS>& buf, uint32 v )
+{
+	const byte b[4] =
+	{
+		( byte )( v & 0xFFu ),
+		( byte )( ( v >> 8 ) & 0xFFu ),
+		( byte )( ( v >> 16 ) & 0xFFu ),
+		( byte )( ( v >> 24 ) & 0xFFu )
+	};
+	AppendBytes( buf, b, sizeof( b ) );
+}
+
+static void AppendI32( idList<byte, TAG_AAS>& buf, int32 v )
+{
+	AppendU32( buf, ( uint32 )v );
+}
+
+static void AppendFloat( idList<byte, TAG_AAS>& buf, float v )
+{
+	uint32 bits = 0;
+	memcpy( &bits, &v, sizeof( bits ) );
+	AppendU32( buf, bits );
+}
+
+static bool ReadU8( const byte*& p, const byte* end, uint8& out )
+{
+	if( p >= end )
+	{
+		return false;
+	}
+	out = ( uint8 )( *p++ );
+	return true;
+}
+
+static bool ReadU32( const byte*& p, const byte* end, uint32& out )
+{
+	if( ( size_t )( end - p ) < 4 )
+	{
+		return false;
+	}
+	out = ( uint32 )p[0]
+		  | ( ( uint32 )p[1] << 8 )
+		  | ( ( uint32 )p[2] << 16 )
+		  | ( ( uint32 )p[3] << 24 );
+	p += 4;
+	return true;
+}
+
+static bool ReadI32( const byte*& p, const byte* end, int32& out )
+{
+	uint32 u = 0;
+	if( !ReadU32( p, end, u ) )
+	{
+		return false;
+	}
+	out = ( int32 )u;
+	return true;
+}
+
+static bool ReadFloat( const byte*& p, const byte* end, float& out )
+{
+	uint32 bits = 0;
+	if( !ReadU32( p, end, bits ) )
+	{
+		return false;
+	}
+	memcpy( &out, &bits, sizeof( out ) );
+	return true;
+}
+
+static bool ReadStrLen32( const byte*& p, const byte* end, uint32 maxLen, idStr& out )
+{
+	uint32 len = 0;
+	if( !ReadU32( p, end, len ) )
+	{
+		return false;
+	}
+	if( len > maxLen || ( uint64 )( end - p ) < ( uint64 )len )
+	{
+		return false;
+	}
+	if( len > 0 && memchr( p, '\0', ( size_t )len ) != NULL )
+	{
+		return false;
+	}
+	out.Empty();
+	if( len > 0 )
+	{
+		out.Append( ( const char* )p, ( int )len );
+		p += len;
+	}
+	return true;
+}
+
+static void PackDiskFace( const aasFace_t& src, baasDiskFace_t& dst )
+{
+	dst.planeNum = ( int32 )src.planeNum;
+	dst.flags = ( uint16 )src.flags;
+	dst.pad0 = 0;
+	dst.numEdges = ( int32 )src.numEdges;
+	dst.firstEdge = ( int32 )src.firstEdge;
+	dst.areas[0] = ( int32 )src.areas[0];
+	dst.areas[1] = ( int32 )src.areas[1];
+}
+
+static void UnpackDiskFace( const baasDiskFace_t& src, aasFace_t& dst )
+{
+	memset( &dst, 0, sizeof( dst ) );
+	dst.planeNum = ( int )src.planeNum;
+	dst.flags = ( unsigned short )src.flags;
+	dst.numEdges = ( int )src.numEdges;
+	dst.firstEdge = ( int )src.firstEdge;
+	dst.areas[0] = ( int )src.areas[0];
+	dst.areas[1] = ( int )src.areas[1];
+}
+
+static void PackDiskArea( const aasArea_t& src, baasDiskArea_t& dst )
+{
+	dst.numFaces = ( int32 )src.numFaces;
+	dst.firstFace = ( int32 )src.firstFace;
+	dst.boundsMins[0] = src.bounds[0].x;
+	dst.boundsMins[1] = src.bounds[0].y;
+	dst.boundsMins[2] = src.bounds[0].z;
+	dst.boundsMaxs[0] = src.bounds[1].x;
+	dst.boundsMaxs[1] = src.bounds[1].y;
+	dst.boundsMaxs[2] = src.bounds[1].z;
+	dst.center[0] = src.center.x;
+	dst.center[1] = src.center.y;
+	dst.center[2] = src.center.z;
+	dst.flags = ( uint16 )src.flags;
+	dst.contents = ( uint16 )src.contents;
+	dst.cluster = ( int32 )src.cluster;
+	dst.clusterAreaNum = ( int32 )src.clusterAreaNum;
+}
+
+static void UnpackDiskArea( const baasDiskArea_t& src, aasArea_t& dst )
+{
+	memset( static_cast<void*>( &dst ), 0, sizeof( dst ) );
+	dst.numFaces = ( int )src.numFaces;
+	dst.firstFace = ( int )src.firstFace;
+	dst.bounds[0].Set( src.boundsMins[0], src.boundsMins[1], src.boundsMins[2] );
+	dst.bounds[1].Set( src.boundsMaxs[0], src.boundsMaxs[1], src.boundsMaxs[2] );
+	dst.center.Set( src.center[0], src.center[1], src.center[2] );
+	dst.flags = ( unsigned short )src.flags;
+	dst.contents = ( unsigned short )src.contents;
+	dst.cluster = ( int )src.cluster;
+	dst.clusterAreaNum = ( int )src.clusterAreaNum;
+}
+
+static void PackDiskPortal( const aasPortal_t& src, baasDiskPortal_t& dst )
+{
+	dst.areaNum = ( int32 )src.areaNum;
+	dst.clusters[0] = ( int32 )src.clusters[0];
+	dst.clusters[1] = ( int32 )src.clusters[1];
+	dst.clusterAreaNum[0] = ( int32 )src.clusterAreaNum[0];
+	dst.clusterAreaNum[1] = ( int32 )src.clusterAreaNum[1];
+}
+
+static void UnpackDiskPortal( const baasDiskPortal_t& src, aasPortal_t& dst )
+{
+	memset( &dst, 0, sizeof( dst ) );
+	dst.areaNum = ( int )src.areaNum;
+	dst.clusters[0] = ( int )src.clusters[0];
+	dst.clusters[1] = ( int )src.clusters[1];
+	dst.clusterAreaNum[0] = ( int )src.clusterAreaNum[0];
+	dst.clusterAreaNum[1] = ( int )src.clusterAreaNum[1];
+	dst.maxAreaTravelTime = 0;
+}
+
+static bool WriteAllBytes( idFile* file, const void* data, uint64 sizeBytes )
+{
+	const byte* p = ( const byte* )data;
+	uint64 remaining = sizeBytes;
+	while( remaining > 0 )
+	{
+		const int chunk = ( remaining > ( uint64 )INT_MAX ) ? INT_MAX : ( int )remaining;
+		if( file->Write( p, chunk ) != chunk )
+		{
+			return false;
+		}
+		p += chunk;
+		remaining -= ( uint64 )chunk;
+	}
+	return true;
+}
+
+static bool ReadAllBytes( idFile* file, void* data, uint64 sizeBytes )
+{
+	byte* p = ( byte* )data;
+	uint64 remaining = sizeBytes;
+	while( remaining > 0 )
+	{
+		const int chunk = ( remaining > ( uint64 )INT_MAX ) ? INT_MAX : ( int )remaining;
+		if( file->Read( p, chunk ) != chunk )
+		{
+			return false;
+		}
+		p += chunk;
+		remaining -= ( uint64 )chunk;
+	}
+	return true;
+}
+
+static uint32 ComputeSectionPad( uint64 size )
+{
+	return ( uint32 )( ( 16ull - ( size & 15ull ) ) & 15ull );
+}
+
+static bool WriteZeroPad( idFile* file, uint32 padBytes )
+{
+	if( padBytes == 0 )
+	{
+		return true;
+	}
+	static const byte zeros[16] = {};
+	return file->Write( zeros, ( int )padBytes ) == ( int )padBytes;
+}
+
+static uint64 HashDict64( uint64 h, const idDict* dict )
+{
+	const uint32 kvCount = ( dict != NULL ) ? ( uint32 )dict->GetNumKeyVals() : 0u;
+	h = FNV64_UpdateU32( h, kvCount );
+	for( uint32 k = 0; k < kvCount; k++ )
+	{
+		const idKeyValue* kv = dict->GetKeyVal( ( int )k );
+		const uint32 kLen = ( uint32 )kv->GetKey().Length();
+		const uint32 vLen = ( uint32 )kv->GetValue().Length();
+		const char* keyStr = kv->GetKey().c_str();
+		h = FNV64_UpdateU32( h, kLen );
+		for( uint32 j = 0; j < kLen; j++ )
+		{
+			unsigned char ch = ( unsigned char )keyStr[j];
+			if( ch >= 'A' && ch <= 'Z' )
+			{
+				ch = ( unsigned char )( ch + ( 'a' - 'A' ) );
+			}
+			h = FNV64_Update( h, &ch, 1 );
+		}
+		h = FNV64_UpdateU32( h, vLen );
+		h = FNV64_Update( h, kv->GetValue().c_str(), ( size_t )vLen );
+	}
+	return h;
+}
+
+static bool DictsEqual( const idDict* da, const idDict* db, idStr& outDiff, int areaNum, uint32 ord )
+{
+	const int nA = ( da != NULL ) ? da->GetNumKeyVals() : 0;
+	const int nB = ( db != NULL ) ? db->GetNumKeyVals() : 0;
+	if( nA != nB )
+	{
+		outDiff.Format( "area %d reach %u special dict count %d != %d", areaNum, ord, nA, nB );
+		return false;
+	}
+	for( int k = 0; k < nA; k++ )
+	{
+		const idKeyValue* kva = da->GetKeyVal( k );
+		const idKeyValue* kvb = db->GetKeyVal( k );
+		if( idStr::Icmp( kva->GetKey().c_str(), kvb->GetKey().c_str() ) != 0 ||
+				idStr::Cmp( kva->GetValue().c_str(), kvb->GetValue().c_str() ) != 0 )
+		{
+			outDiff.Format( "area %d reach %u special dict[%d] ('%s'='%s' vs '%s'='%s')",
+							areaNum, ord, k,
+							kva->GetKey().c_str(), kva->GetValue().c_str(),
+							kvb->GetKey().c_str(), kvb->GetValue().c_str() );
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool Vec3BitEqual( const idVec3& a, const idVec3& b )
+{
+	return memcmp( a.ToFloatPtr(), b.ToFloatPtr(), 3 * sizeof( float ) ) == 0;
+}
+
+static bool FloatBitEqual( float a, float b )
+{
+	return memcmp( &a, &b, sizeof( float ) ) == 0;
+}
+
+static bool ComputeSafeTreeDepth( const idList<aasNode_t, TAG_AAS>& nodes, int numAreas, int& outMaxDepth )
+{
+	outMaxDepth = 0;
+	const int numNodes = nodes.Num();
+	for( int i = 0; i < numNodes; i++ )
+	{
+		for( int c = 0; c < 2; c++ )
+		{
+			const int child = nodes[i].children[c];
+			if( child == 0 )
+			{
+				continue;
+			}
+			if( child > 0 )
+			{
+				if( child >= numNodes )
+				{
+					return false;
+				}
+			}
+			else
+			{
+				if( child == INT_MIN || -child >= numAreas )
+				{
+					return false;
+				}
+			}
+		}
+	}
+
+	if( numNodes <= 1 )
+	{
+		outMaxDepth = 0;
+		return true;
+	}
+
+	struct dfsFrame_t
+	{
+		int nodeNum;
+		byte nextChild;
+	};
+	idList<byte, TAG_AAS> state;
+	idList<int, TAG_AAS> subDepth;
+	state.SetNum( numNodes );
+	subDepth.SetNum( numNodes );
+	memset( state.Ptr(), 0, ( size_t )numNodes );
+	memset( subDepth.Ptr(), 0, ( size_t )numNodes * sizeof( int ) );
+
+	idList<dfsFrame_t, TAG_AAS> stack;
+	stack.Resize( Min( numNodes, MAX_AAS_TREE_DEPTH + 4 ) );
+	state[1] = 1;
+	dfsFrame_t rootFrame = { 1, 0 };
+	stack.Append( rootFrame );
+
+	while( stack.Num() > 0 )
+	{
+		dfsFrame_t& top = stack[stack.Num() - 1];
+		const int n = top.nodeNum;
+		if( top.nextChild < 2 )
+		{
+			const int c = nodes[n].children[top.nextChild++];
+			if( c > 0 )
+			{
+				if( state[c] != 0 )
+				{
+					return false; // cycle or shared subtree (DAG) detected
+				}
+				if( stack.Num() >= MAX_AAS_TREE_DEPTH )
+				{
+					outMaxDepth = stack.Num() + 1;
+					return false;
+				}
+				state[c] = 1;
+				dfsFrame_t childFrame = { c, 0 };
+				stack.Append( childFrame );
+			}
+		}
+		else
+		{
+			const int c0 = nodes[n].children[0];
+			const int c1 = nodes[n].children[1];
+			const int d0 = ( c0 > 0 ) ? subDepth[c0] : 0;
+			const int d1 = ( c1 > 0 ) ? subDepth[c1] : 0;
+			const int depth = 1 + Max( d0, d1 );
+			if( depth > MAX_AAS_TREE_DEPTH )
+			{
+				outMaxDepth = depth;
+				return false;
+			}
+			subDepth[n] = depth;
+			state[n] = 2;
+			stack.RemoveIndexFast( stack.Num() - 1 );
+		}
+	}
+
+	outMaxDepth = subDepth[1];
+	return outMaxDepth <= MAX_AAS_TREE_DEPTH;
+}
+
+static void SerializeSettingsBinary( const idAASSettings& settings, idList<byte, TAG_AAS>& out )
+{
+	out.SetNum( 0 );
+	const int32 numBoxes = Min( Max( settings.numBoundingBoxes, 0 ), MAX_AAS_BOUNDING_BOXES );
+	AppendI32( out, numBoxes );
+	for( int32 i = 0; i < numBoxes; i++ )
+	{
+		for( int b = 0; b < 2; b++ )
+		{
+			AppendFloat( out, settings.boundingBoxes[i][b].x );
+			AppendFloat( out, settings.boundingBoxes[i][b].y );
+			AppendFloat( out, settings.boundingBoxes[i][b].z );
+		}
+	}
+	AppendU8( out, settings.usePatches ? 1u : 0u );
+	AppendU8( out, settings.writeBrushMap ? 1u : 0u );
+	AppendU8( out, settings.playerFlood ? 1u : 0u );
+	AppendU8( out, 0u ); // noOptimize is always false on reload
+	AppendU8( out, settings.allowSwimReachabilities ? 1u : 0u );
+	AppendU8( out, settings.allowFlyReachabilities ? 1u : 0u );
+
+	const int32 extLen = settings.fileExtension.Length();
+	AppendI32( out, extLen );
+	AppendBytes( out, settings.fileExtension.c_str(), extLen );
+
+	AppendFloat( out, settings.gravity.x );
+	AppendFloat( out, settings.gravity.y );
+	AppendFloat( out, settings.gravity.z );
+	AppendFloat( out, settings.maxStepHeight );
+	AppendFloat( out, settings.maxBarrierHeight );
+	AppendFloat( out, settings.maxWaterJumpHeight );
+	AppendFloat( out, settings.maxFallHeight );
+	AppendFloat( out, settings.minFloorCos );
+	AppendI32( out, ( int32 )settings.tt_barrierJump );
+	AppendI32( out, ( int32 )settings.tt_startCrouching );
+	AppendI32( out, ( int32 )settings.tt_waterJump );
+	AppendI32( out, ( int32 )settings.tt_startWalkOffLedge );
+}
+
+static bool DeserializeSettingsBinary( const byte* data, int size, idAASSettings& settings )
+{
+	const byte* p = data;
+	const byte* end = data + size;
+
+	int32 numBoxes = 0;
+	if( !ReadI32( p, end, numBoxes ) || numBoxes < 0 || numBoxes > MAX_AAS_BOUNDING_BOXES )
+	{
+		return false;
+	}
+	settings.numBoundingBoxes = ( int )numBoxes;
+	for( int32 i = 0; i < numBoxes; i++ )
+	{
+		for( int b = 0; b < 2; b++ )
+		{
+			if( !ReadFloat( p, end, settings.boundingBoxes[i][b].x ) ||
+					!ReadFloat( p, end, settings.boundingBoxes[i][b].y ) ||
+					!ReadFloat( p, end, settings.boundingBoxes[i][b].z ) )
+			{
+				return false;
+			}
+		}
+	}
+	for( int i = ( int )numBoxes; i < MAX_AAS_BOUNDING_BOXES; i++ )
+	{
+		settings.boundingBoxes[i].Zero();
+	}
+
+	uint8 bUsePatches = 0, bWriteBrushMap = 0, bPlayerFlood = 0, bNoOpt = 0, bSwim = 0, bFly = 0;
+	if( !ReadU8( p, end, bUsePatches ) ||
+			!ReadU8( p, end, bWriteBrushMap ) ||
+			!ReadU8( p, end, bPlayerFlood ) ||
+			!ReadU8( p, end, bNoOpt ) ||
+			!ReadU8( p, end, bSwim ) ||
+			!ReadU8( p, end, bFly ) )
+	{
+		return false;
+	}
+	if( bUsePatches > 1u || bWriteBrushMap > 1u || bPlayerFlood > 1u || bNoOpt > 1u || bSwim > 1u || bFly > 1u )
+	{
+		return false;
+	}
+	settings.usePatches = ( bUsePatches != 0 );
+	settings.writeBrushMap = ( bWriteBrushMap != 0 );
+	settings.playerFlood = ( bPlayerFlood != 0 );
+	settings.noOptimize = false;
+	settings.allowSwimReachabilities = ( bSwim != 0 );
+	settings.allowFlyReachabilities = ( bFly != 0 );
+
+	if( !ReadStrLen32( p, end, BAAS_MAX_EXT_LEN, settings.fileExtension ) )
+	{
+		return false;
+	}
+	if( !ReadFloat( p, end, settings.gravity.x ) ||
+			!ReadFloat( p, end, settings.gravity.y ) ||
+			!ReadFloat( p, end, settings.gravity.z ) ||
+			!ReadFloat( p, end, settings.maxStepHeight ) ||
+			!ReadFloat( p, end, settings.maxBarrierHeight ) ||
+			!ReadFloat( p, end, settings.maxWaterJumpHeight ) ||
+			!ReadFloat( p, end, settings.maxFallHeight ) ||
+			!ReadFloat( p, end, settings.minFloorCos ) ||
+			!ReadI32( p, end, settings.tt_barrierJump ) ||
+			!ReadI32( p, end, settings.tt_startCrouching ) ||
+			!ReadI32( p, end, settings.tt_waterJump ) ||
+			!ReadI32( p, end, settings.tt_startWalkOffLedge ) )
+	{
+		return false;
+	}
+	if( p != end )
+	{
+		return false;
+	}
+	settings.gravityDir = settings.gravity;
+	settings.gravityValue = settings.gravityDir.Normalize();
+	settings.invGravityDir = -settings.gravityDir;
+	return true;
+}
+
+static void SerializeSpecialBinary( const aasReachSpecial_t* specs, int count, idList<byte, TAG_AAS>& out )
+{
+	out.SetNum( 0 );
+	AppendU32( out, ( uint32 )count );
+	for( int i = 0; i < count; i++ )
+	{
+		AppendU32( out, specs[i].reachId );
+		const uint32 kvCount = ( uint32 )specs[i].dict.GetNumKeyVals();
+		AppendU32( out, kvCount );
+		for( uint32 k = 0; k < kvCount; k++ )
+		{
+			const idKeyValue* kv = specs[i].dict.GetKeyVal( ( int )k );
+			const uint32 kLen = ( uint32 )kv->GetKey().Length();
+			const uint32 vLen = ( uint32 )kv->GetValue().Length();
+			AppendU32( out, kLen );
+			AppendBytes( out, kv->GetKey().c_str(), ( int )kLen );
+			AppendU32( out, vLen );
+			AppendBytes( out, kv->GetValue().c_str(), ( int )vLen );
+		}
+	}
+}
+
+static bool DeserializeSpecialBinary( const byte* data, int size, uint32 expectedCount, uint32 numReach, idList<aasReachSpecial_t, TAG_AAS>& outSpecs )
+{
+	const byte* p = data;
+	const byte* end = data + size;
+
+	uint32 count = 0;
+	if( !ReadU32( p, end, count ) || count != expectedCount )
+	{
+		return false;
+	}
+	if( ( uint64 )count * 8ull > ( uint64 )( end - p ) )
+	{
+		return false;
+	}
+	outSpecs.Clear();
+	outSpecs.Resize( ( int )count );
+
+	idStr key, val;
+	for( uint32 i = 0; i < count; i++ )
+	{
+		uint32 reachId = 0;
+		uint32 kvCount = 0;
+		if( !ReadU32( p, end, reachId ) || !ReadU32( p, end, kvCount ) )
+		{
+			return false;
+		}
+		if( reachId >= numReach )
+		{
+			return false;
+		}
+		if( i > 0 && outSpecs[( int )i - 1].reachId >= reachId )
+		{
+			return false;
+		}
+		if( kvCount > 4096u || ( uint64 )kvCount * 8ull > ( uint64 )( end - p ) )
+		{
+			return false;
+		}
+		aasReachSpecial_t& sp = outSpecs.Alloc();
+		sp.reachId = reachId;
+		for( uint32 k = 0; k < kvCount; k++ )
+		{
+			if( !ReadStrLen32( p, end, 65536u, key ) || !ReadStrLen32( p, end, 65536u, val ) )
+			{
+				return false;
+			}
+			sp.dict.Set( key.c_str(), val.c_str() );
+		}
+	}
+	return ( p == end );
+}
+
+static int FindSectionIndex( const baasSectionDirEntry_t* dir, uint32 numSections, const char fourCC[4] )
+{
+	for( uint32 i = 0; i < numSections; i++ )
+	{
+		if( memcmp( dir[i].fourCC, fourCC, 4 ) == 0 )
+		{
+			return ( int )i;
+		}
+	}
+	return -1;
+}
+
+static uint64 ComputeContentHash64Internal(
+	unsigned int crc,
+	const idAASSettings& settings,
+	const idPlaneSet& planeList,
+	const idList<aasVertex_t, TAG_AAS>& vertices,
+	const idList<aasEdge_t, TAG_AAS>& edges,
+	const idList<aasIndex_t, TAG_AAS>& edgeIndex,
+	const idList<aasFace_t, TAG_AAS>& faces,
+	const idList<aasIndex_t, TAG_AAS>& faceIndex,
+	const idList<aasArea_t, TAG_AAS>& areas,
+	const idList<aasNode_t, TAG_AAS>& nodes,
+	const idList<aasPortal_t, TAG_AAS>& portals,
+	const idList<aasIndex_t, TAG_AAS>& portalIndex,
+	const idList<aasCluster_t, TAG_AAS>& clusters,
+	bool hasFlatReach,
+	const idList<uint32, TAG_AAS>& areaReachOffset,
+	const idList<aasReachHot_t, TAG_AAS>& reachHot,
+	const idList<aasReachCold_t, TAG_AAS>& reachCold,
+	const idAASFileLocal* self )
+{
+	uint64_t h = FNV64_Init();
+
+	h = FNV64_UpdateU32( h, ( uint32 )crc );
+	h = FNV64_UpdateU32( h, settings.ComputeHash32() );
+
+	const int32 numBoxes = Min( Max( settings.numBoundingBoxes, 0 ), MAX_AAS_BOUNDING_BOXES );
+	h = FNV64_UpdateI32( h, numBoxes );
+	for( int32 i = 0; i < numBoxes; i++ )
+	{
+		for( int b = 0; b < 2; b++ )
+		{
+			h = FNV64_UpdateFloat( h, settings.boundingBoxes[i][b].x );
+			h = FNV64_UpdateFloat( h, settings.boundingBoxes[i][b].y );
+			h = FNV64_UpdateFloat( h, settings.boundingBoxes[i][b].z );
+		}
+	}
+	h = FNV64_UpdateU8( h, settings.usePatches ? 1u : 0u );
+	h = FNV64_UpdateU8( h, settings.writeBrushMap ? 1u : 0u );
+	h = FNV64_UpdateU8( h, settings.playerFlood ? 1u : 0u );
+	h = FNV64_UpdateU8( h, settings.allowSwimReachabilities ? 1u : 0u );
+	h = FNV64_UpdateU8( h, settings.allowFlyReachabilities ? 1u : 0u );
+
+	const int32 extLen = settings.fileExtension.Length();
+	h = FNV64_UpdateI32( h, extLen );
+	h = FNV64_Update( h, settings.fileExtension.c_str(), ( size_t )extLen );
+
+	h = FNV64_UpdateFloat( h, settings.gravity.x );
+	h = FNV64_UpdateFloat( h, settings.gravity.y );
+	h = FNV64_UpdateFloat( h, settings.gravity.z );
+	h = FNV64_UpdateFloat( h, settings.maxStepHeight );
+	h = FNV64_UpdateFloat( h, settings.maxBarrierHeight );
+	h = FNV64_UpdateFloat( h, settings.maxWaterJumpHeight );
+	h = FNV64_UpdateFloat( h, settings.maxFallHeight );
+	h = FNV64_UpdateFloat( h, settings.minFloorCos );
+	h = FNV64_UpdateI32( h, ( int32 )settings.tt_barrierJump );
+	h = FNV64_UpdateI32( h, ( int32 )settings.tt_startCrouching );
+	h = FNV64_UpdateI32( h, ( int32 )settings.tt_waterJump );
+	h = FNV64_UpdateI32( h, ( int32 )settings.tt_startWalkOffLedge );
+
+	h = FNV64_UpdateI32( h, planeList.Num() );
+	for( int i = 0; i < planeList.Num(); i++ )
+	{
+		h = FNV64_UpdateFloat( h, planeList[i].Normal().x );
+		h = FNV64_UpdateFloat( h, planeList[i].Normal().y );
+		h = FNV64_UpdateFloat( h, planeList[i].Normal().z );
+		h = FNV64_UpdateFloat( h, planeList[i].Dist() );
+	}
+
+	h = FNV64_UpdateI32( h, vertices.Num() );
+	for( int i = 0; i < vertices.Num(); i++ )
+	{
+		h = FNV64_UpdateFloat( h, vertices[i].x );
+		h = FNV64_UpdateFloat( h, vertices[i].y );
+		h = FNV64_UpdateFloat( h, vertices[i].z );
+	}
+
+	h = FNV64_UpdateI32( h, edges.Num() );
+	for( int i = 0; i < edges.Num(); i++ )
+	{
+		h = FNV64_UpdateI32( h, edges[i].vertexNum[0] );
+		h = FNV64_UpdateI32( h, edges[i].vertexNum[1] );
+	}
+
+	h = FNV64_UpdateI32( h, edgeIndex.Num() );
+	for( int i = 0; i < edgeIndex.Num(); i++ )
+	{
+		h = FNV64_UpdateI32( h, edgeIndex[i] );
+	}
+
+	h = FNV64_UpdateI32( h, faces.Num() );
+	for( int i = 0; i < faces.Num(); i++ )
+	{
+		h = FNV64_UpdateI32( h, faces[i].planeNum );
+		h = FNV64_UpdateI32( h, ( int32 )faces[i].flags );
+		h = FNV64_UpdateI32( h, faces[i].areas[0] );
+		h = FNV64_UpdateI32( h, faces[i].areas[1] );
+		h = FNV64_UpdateI32( h, faces[i].firstEdge );
+		h = FNV64_UpdateI32( h, faces[i].numEdges );
+	}
+
+	h = FNV64_UpdateI32( h, faceIndex.Num() );
+	for( int i = 0; i < faceIndex.Num(); i++ )
+	{
+		h = FNV64_UpdateI32( h, faceIndex[i] );
+	}
+
+	h = FNV64_UpdateI32( h, areas.Num() );
+	for( int a = 0; a < areas.Num(); a++ )
+	{
+		h = FNV64_UpdateI32( h, ( int32 )areas[a].flags );
+		h = FNV64_UpdateI32( h, ( int32 )areas[a].contents );
+		h = FNV64_UpdateI32( h, areas[a].firstFace );
+		h = FNV64_UpdateI32( h, areas[a].numFaces );
+		h = FNV64_UpdateI32( h, areas[a].cluster );
+		h = FNV64_UpdateI32( h, areas[a].clusterAreaNum );
+
+		if( hasFlatReach && areaReachOffset.Num() == areas.Num() + 1 )
+		{
+			const uint32 begin = areaReachOffset[a];
+			const uint32 end = areaReachOffset[a + 1];
+			const uint32 count = end - begin;
+			h = FNV64_UpdateU32( h, count );
+			for( uint32 r = begin; r < end; r++ )
+			{
+				const aasReachHot_t& hot = reachHot[( int )r];
+				const aasReachCold_t& cold = reachCold[( int )r];
+				h = FNV64_UpdateI32( h, hot.travelType );
+				h = FNV64_UpdateI32( h, hot.toAreaNum );
+				h = FNV64_UpdateI32( h, a );
+				h = FNV64_UpdateU16( h, hot.travelTime );
+				h = FNV64_UpdateU16( h, ( uint16 )( r - begin ) );
+				h = FNV64_UpdateFloat( h, cold.start.x );
+				h = FNV64_UpdateFloat( h, cold.start.y );
+				h = FNV64_UpdateFloat( h, cold.start.z );
+				h = FNV64_UpdateFloat( h, cold.end.x );
+				h = FNV64_UpdateFloat( h, cold.end.y );
+				h = FNV64_UpdateFloat( h, cold.end.z );
+				h = FNV64_UpdateI32( h, cold.edgeNum );
+				if( hot.travelType == TFL_SPECIAL )
+				{
+					h = HashDict64( h, self->GetReachSpecialDict( r ) );
+				}
+			}
+		}
+		else
+		{
+			uint32 count = 0;
+			for( const idReachability* reach = areas[a].legacyReach; reach != NULL; reach = reach->next )
+			{
+				count++;
+			}
+			h = FNV64_UpdateU32( h, count );
+			uint32 ord = 0;
+			for( const idReachability* reach = areas[a].legacyReach; reach != NULL; reach = reach->next, ord++ )
+			{
+				h = FNV64_UpdateI32( h, reach->travelType );
+				h = FNV64_UpdateI32( h, reach->toAreaNum );
+				h = FNV64_UpdateI32( h, a );
+				h = FNV64_UpdateU16( h, ( uint16 )reach->travelTime );
+				h = FNV64_UpdateU16( h, ( uint16 )ord );
+				h = FNV64_UpdateFloat( h, reach->start.x );
+				h = FNV64_UpdateFloat( h, reach->start.y );
+				h = FNV64_UpdateFloat( h, reach->start.z );
+				h = FNV64_UpdateFloat( h, reach->end.x );
+				h = FNV64_UpdateFloat( h, reach->end.y );
+				h = FNV64_UpdateFloat( h, reach->end.z );
+				h = FNV64_UpdateI32( h, reach->edgeNum );
+				if( reach->travelType == TFL_SPECIAL )
+				{
+					h = HashDict64( h, &static_cast<const idReachability_Special*>( reach )->dict );
+				}
+			}
+		}
+	}
+
+	h = FNV64_UpdateI32( h, nodes.Num() );
+	for( int i = 0; i < nodes.Num(); i++ )
+	{
+		h = FNV64_UpdateI32( h, nodes[i].planeNum );
+		h = FNV64_UpdateI32( h, nodes[i].children[0] );
+		h = FNV64_UpdateI32( h, nodes[i].children[1] );
+	}
+
+	h = FNV64_UpdateI32( h, portals.Num() );
+	for( int i = 0; i < portals.Num(); i++ )
+	{
+		h = FNV64_UpdateI32( h, portals[i].areaNum );
+		h = FNV64_UpdateI32( h, portals[i].clusters[0] );
+		h = FNV64_UpdateI32( h, portals[i].clusters[1] );
+		h = FNV64_UpdateI32( h, portals[i].clusterAreaNum[0] );
+		h = FNV64_UpdateI32( h, portals[i].clusterAreaNum[1] );
+	}
+
+	h = FNV64_UpdateI32( h, portalIndex.Num() );
+	for( int i = 0; i < portalIndex.Num(); i++ )
+	{
+		h = FNV64_UpdateI32( h, portalIndex[i] );
+	}
+
+	h = FNV64_UpdateI32( h, clusters.Num() );
+	for( int i = 0; i < clusters.Num(); i++ )
+	{
+		h = FNV64_UpdateI32( h, clusters[i].numAreas );
+		h = FNV64_UpdateI32( h, clusters[i].numReachableAreas );
+		h = FNV64_UpdateI32( h, clusters[i].firstPortal );
+		h = FNV64_UpdateI32( h, clusters[i].numPortals );
+	}
+
+	return ( uint64 )h;
+}
+
+/*
+================
+idAASFileLocal::WriteTextInternal
+================
+*/
+bool idAASFileLocal::WriteTextInternal( const idStr& outFileName, unsigned int outCRC, bool reverseReachOrder, const char* basePath ) const
 {
 	int i, num;
 	idFile* aasFile;
 	idReachability* reach;
 
-	common->Printf( "[Write AAS]\n" );
-	common->Printf( "writing %s\n", fileName.c_str() );
+	common->Printf( "writing %s\n", outFileName.c_str() );
 
-	name = fileName;
-	crc = mapFileCRC;
-
-	aasFile = fileSystem->OpenFileWrite( fileName, "fs_basepath" );
+	aasFile = fileSystem->OpenFileWrite( outFileName, basePath );
 	if( !aasFile )
 	{
-		common->Warning( "Error opening %s", fileName.c_str() ); //puncho - TC1: let the builder clean up
+		common->Warning( "Error opening %s", outFileName.c_str() ); //puncho - TC1: let the builder clean up
 		return false;
 	}
 
@@ -1302,7 +2258,7 @@ bool idAASFileLocal::Write( const idStr& fileName, unsigned int mapFileCRC )
 	aasFile = &bufferedFile;
 
 	aasFile->WriteFloatString( "%s \"%s\"\n\n", AAS_FILEID, AAS_FILEVERSION );
-	aasFile->WriteFloatString( "%u\n\n", mapFileCRC );
+	aasFile->WriteFloatString( "%u\n\n", outCRC );
 
 	// write out the settings
 	aasFile->WriteFloatString( "settings\n" );
@@ -1359,6 +2315,7 @@ bool idAASFileLocal::Write( const idStr& fileName, unsigned int mapFileCRC )
 	aasFile->WriteFloatString( "}\n" );
 
 	// write out areas
+	idList<idReachability*, TAG_AAS> revTemp;
 	aasFile->WriteFloatString( "areas %d {\n", areas.Num() );
 	for( i = 0; i < areas.Num(); i++ )
 	{
@@ -1369,12 +2326,51 @@ bool idAASFileLocal::Write( const idStr& fileName, unsigned int mapFileCRC )
 			num = ( int )( end - begin );
 			aasFile->WriteFloatString( "\t%d ( %d %d %d %d %d %d ) %d {\n", i, areas[i].flags, areas[i].contents,
 									   areas[i].firstFace, areas[i].numFaces, areas[i].cluster, areas[i].clusterAreaNum, num );
-			for( uint32 r = begin; r < end; r++ )
+			if( reverseReachOrder )
 			{
-				Reachability_WriteFlat( aasFile, reachHot[( int )r], reachCold[( int )r] );
-				if( reachHot[( int )r].travelType == TFL_SPECIAL )
+				for( uint32 k = ( uint32 )num; k > 0; k-- )
 				{
-					Reachability_Special_WriteDict( aasFile, GetReachSpecialDict( r ) );
+					const uint32 r = begin + k - 1;
+					Reachability_WriteFlat( aasFile, reachHot[( int )r], reachCold[( int )r] );
+					if( reachHot[( int )r].travelType == TFL_SPECIAL )
+					{
+						Reachability_Special_WriteDict( aasFile, GetReachSpecialDict( r ) );
+					}
+					aasFile->WriteFloatString( "\n" );
+				}
+			}
+			else
+			{
+				for( uint32 r = begin; r < end; r++ )
+				{
+					Reachability_WriteFlat( aasFile, reachHot[( int )r], reachCold[( int )r] );
+					if( reachHot[( int )r].travelType == TFL_SPECIAL )
+					{
+						Reachability_Special_WriteDict( aasFile, GetReachSpecialDict( r ) );
+					}
+					aasFile->WriteFloatString( "\n" );
+				}
+			}
+		}
+		else if( reverseReachOrder )
+		{
+			revTemp.SetNum( 0 );
+			for( reach = areas[i].legacyReach; reach; reach = reach->next )
+			{
+				revTemp.Append( reach );
+			}
+			num = revTemp.Num();
+			aasFile->WriteFloatString( "\t%d ( %d %d %d %d %d %d ) %d {\n", i, areas[i].flags, areas[i].contents,
+									   areas[i].firstFace, areas[i].numFaces, areas[i].cluster, areas[i].clusterAreaNum, num );
+			for( int k = num - 1; k >= 0; k-- )
+			{
+				reach = revTemp[k];
+				Reachability_Write( aasFile, reach );
+				switch( reach->travelType )
+				{
+					case TFL_SPECIAL:
+						Reachability_Special_Write( aasFile, static_cast<idReachability_Special*>( reach ) );
+						break;
 				}
 				aasFile->WriteFloatString( "\n" );
 			}
@@ -1441,12 +2437,2253 @@ bool idAASFileLocal::Write( const idStr& fileName, unsigned int mapFileCRC )
 	//puncho - TC1
 	if( !bufferedFile.Close() )
 	{
-		common->Warning( "Error writing %s", fileName.c_str() );
+		common->Warning( "Error writing %s", outFileName.c_str() );
 		return false;
 	}
 
 	common->Printf( "done.\n" );
 
+	return true;
+}
+
+/*
+================
+idAASFileLocal::DumpText
+================
+*/
+bool idAASFileLocal::DumpText( const idStr& outFileName ) const
+{
+	return WriteTextInternal( outFileName, crc, reachesNormalized, "fs_savepath" );
+}
+
+/*
+================
+idAASFileLocal::Write
+================
+*/
+bool idAASFileLocal::Write( const idStr& fileName, unsigned int mapFileCRC )
+{
+	common->Printf( "[Write AAS]\n" );
+
+	name = fileName;
+	crc = mapFileCRC;
+
+	return WriteTextInternal( fileName, mapFileCRC, reachesNormalized );
+}
+
+/*
+================
+idAASFileLocal::ComputeContentHash64
+================
+*/
+uint64 idAASFileLocal::ComputeContentHash64() const
+{
+	return ComputeContentHash64Internal(
+			   crc,
+			   settings,
+			   planeList,
+			   vertices,
+			   edges,
+			   edgeIndex,
+			   faces,
+			   faceIndex,
+			   areas,
+			   nodes,
+			   portals,
+			   portalIndex,
+			   clusters,
+			   HasFlatReach(),
+			   areaReachOffset,
+			   reachHot,
+			   reachCold,
+			   this );
+}
+
+/*
+================
+idAASFileLocal::NormalizeToReloadedState
+================
+*/
+void idAASFileLocal::NormalizeToReloadedState( const idStr& canonicalName, unsigned int mapFileCRC )
+{
+	name = canonicalName;
+	crc = mapFileCRC;
+	settings.noOptimize = false;
+
+	const int numBoxes = Min( Max( settings.numBoundingBoxes, 0 ), MAX_AAS_BOUNDING_BOXES );
+	settings.numBoundingBoxes = numBoxes;
+	for( int k = 0; k < numBoxes; k++ )
+	{
+		RoundVec3LikeASCIIText( settings.boundingBoxes[k][0] );
+		RoundVec3LikeASCIIText( settings.boundingBoxes[k][1] );
+	}
+	for( int k = numBoxes; k < MAX_AAS_BOUNDING_BOXES; k++ )
+	{
+		settings.boundingBoxes[k].Zero();
+	}
+
+	RoundVec3LikeASCIIText( settings.gravity );
+	settings.gravityDir = settings.gravity;
+	settings.gravityValue = settings.gravityDir.Normalize();
+	settings.invGravityDir = -settings.gravityDir;
+
+	settings.maxStepHeight = RoundFloatLikeASCIIText( settings.maxStepHeight );
+	settings.maxBarrierHeight = RoundFloatLikeASCIIText( settings.maxBarrierHeight );
+	settings.maxWaterJumpHeight = RoundFloatLikeASCIIText( settings.maxWaterJumpHeight );
+	settings.maxFallHeight = RoundFloatLikeASCIIText( settings.maxFallHeight );
+	settings.minFloorCos = RoundFloatLikeASCIIText( settings.minFloorCos );
+
+	for( int i = 0; i < planeList.Num(); i++ )
+	{
+		idVec3 n = planeList[i].Normal();
+		RoundVec3LikeASCIIText( n );
+		const float dist = RoundFloatLikeASCIIText( planeList[i].Dist() );
+		planeList[i].SetNormal( n );
+		planeList[i].SetDist( dist );
+	}
+
+	for( int i = 0; i < vertices.Num(); i++ )
+	{
+		if( !IsValidBinaryFloat( vertices[i].x ) || !IsValidBinaryFloat( vertices[i].y ) || !IsValidBinaryFloat( vertices[i].z ) )
+		{
+			common->Warning( "NormalizeToReloadedState '%s': vertex %d has non-finite or extreme value", canonicalName.c_str(), i );
+		}
+		RoundVec3LikeASCIIText( vertices[i] );
+	}
+
+	for( int i = 0; i < portals.Num(); i++ )
+	{
+		portals[i].maxAreaTravelTime = 0;
+	}
+
+	if( !reachesNormalized )
+	{
+		bool hasAnyLegacy = legacyReachBuilt;
+		for( int a = 0; !hasAnyLegacy && a < areas.Num(); a++ )
+		{
+			if( areas[a].legacyReach != NULL )
+			{
+				hasAnyLegacy = true;
+			}
+		}
+
+		if( hasAnyLegacy )
+		{
+			for( int a = 0; a < areas.Num(); a++ )
+			{
+				areas[a].travelFlags = AreaContentsTravelFlags( a );
+				areas[a].legacyRevReach = NULL;
+
+				idReachability* prev = NULL;
+				idReachability* cur = areas[a].legacyReach;
+				while( cur != NULL )
+				{
+					idReachability* next = cur->next;
+					cur->next = prev;
+					cur->rev_next = NULL;
+					cur->fromAreaNum = a;
+					RoundVec3LikeASCIIText( cur->start );
+					RoundVec3LikeASCIIText( cur->end );
+					prev = cur;
+					cur = next;
+				}
+				areas[a].legacyReach = prev;
+			}
+			legacyReachBuilt = true;
+			LinkReversedReachability();
+			FlattenReachabilities();
+		}
+		else if( HasFlatReach() && areaReachOffset.Num() == areas.Num() + 1 )
+		{
+			for( int a = 0; a < areas.Num(); a++ )
+			{
+				areas[a].travelFlags = AreaContentsTravelFlags( a );
+				areas[a].legacyRevReach = NULL;
+
+				const uint32 begin = areaReachOffset[a];
+				const uint32 end = areaReachOffset[a + 1];
+				for( uint32 lo = begin, hi = ( end > begin ) ? ( end - 1 ) : begin; lo < hi; lo++, hi-- )
+				{
+					const aasReachHot_t tmpHot = reachHot[( int )lo];
+					reachHot[( int )lo] = reachHot[( int )hi];
+					reachHot[( int )hi] = tmpHot;
+
+					const aasReachCold_t tmpCold = reachCold[( int )lo];
+					reachCold[( int )lo] = reachCold[( int )hi];
+					reachCold[( int )hi] = tmpCold;
+				}
+				for( uint32 r = begin; r < end; r++ )
+				{
+					reachHot[( int )r].fromAreaNum = a;
+					reachHot[( int )r].number = ( uint16 )( ( ( r - begin ) > 0xFFFFu ) ? 0xFFFFu : ( r - begin ) );
+					RoundVec3LikeASCIIText( reachCold[( int )r].start );
+					RoundVec3LikeASCIIText( reachCold[( int )r].end );
+				}
+
+				if( end > begin && specialReaches.Num() > 0 )
+				{
+					int spLo = 0;
+					int spHi = specialReaches.Num();
+					while( spLo < spHi )
+					{
+						const int mid = spLo + ( ( spHi - spLo ) >> 1 );
+						if( specialReaches[mid].reachId < begin )
+						{
+							spLo = mid + 1;
+						}
+						else
+						{
+							spHi = mid;
+						}
+					}
+					int spEnd = spLo;
+					while( spEnd < specialReaches.Num() && specialReaches[spEnd].reachId < end )
+					{
+						const uint32 oldId = specialReaches[spEnd].reachId;
+						specialReaches[spEnd].reachId = begin + ( end - 1 - oldId );
+						spEnd++;
+					}
+					for( int i = spLo, j = spEnd - 1; i < j; i++, j-- )
+					{
+						const uint32 tmpId = specialReaches[i].reachId;
+						specialReaches[i].reachId = specialReaches[j].reachId;
+						specialReaches[j].reachId = tmpId;
+
+						idDict tmpDict;
+						tmpDict.TransferKeyValues( specialReaches[i].dict );
+						specialReaches[i].dict.TransferKeyValues( specialReaches[j].dict );
+						specialReaches[j].dict.TransferKeyValues( tmpDict );
+					}
+				}
+			}
+			BuildReverseReachCSR();
+			flatReachBuilt = true;
+		}
+		else
+		{
+			for( int a = 0; a < areas.Num(); a++ )
+			{
+				areas[a].travelFlags = AreaContentsTravelFlags( a );
+				areas[a].legacyRevReach = NULL;
+			}
+			FlattenReachabilities();
+		}
+
+		reachesNormalized = true;
+	}
+	else
+	{
+		for( int a = 0; a < areas.Num(); a++ )
+		{
+			areas[a].travelFlags = AreaContentsTravelFlags( a );
+		}
+		if( HasFlatReach() )
+		{
+			for( int r = 0; r < reachCold.Num(); r++ )
+			{
+				RoundVec3LikeASCIIText( reachCold[r].start );
+				RoundVec3LikeASCIIText( reachCold[r].end );
+			}
+		}
+		for( int a = 0; a < areas.Num(); a++ )
+		{
+			for( idReachability* reach = areas[a].legacyReach; reach != NULL; reach = reach->next )
+			{
+				RoundVec3LikeASCIIText( reach->start );
+				RoundVec3LikeASCIIText( reach->end );
+			}
+		}
+	}
+
+	FinishAreas();
+
+	bakedRuntimeFixes = aas_runtimeFixes.GetBool();
+	sectionsCRC32 = 0;
+	propBakeCRC = 0;
+	contentHash64 = ComputeContentHash64();
+}
+
+/*
+================
+idAASFileLocal::WriteBinary
+================
+*/
+bool idAASFileLocal::WriteBinary( const idStr& baasFileName, unsigned int mapFileCRC ) const
+{
+	int treeDepth = 0;
+	if( !ComputeSafeTreeDepth( nodes, areas.Num(), treeDepth ) )
+	{
+		common->Warning( "WriteBinary '%s': node tree invalid or depth %d exceeds %d", baasFileName.c_str(), treeDepth, MAX_AAS_TREE_DEPTH );
+		return false;
+	}
+	for( int i = 0; i < planeList.Num(); i++ )
+	{
+		if( !IsValidBinaryFloat( planeList[i][0] ) || !IsValidBinaryFloat( planeList[i][1] ) ||
+				!IsValidBinaryFloat( planeList[i][2] ) || !IsValidBinaryFloat( planeList[i][3] ) )
+		{
+			common->Warning( "WriteBinary '%s': plane %d has non-finite or extreme float", baasFileName.c_str(), i );
+			return false;
+		}
+	}
+	for( int i = 0; i < vertices.Num(); i++ )
+	{
+		if( !IsValidBinaryFloat( vertices[i].x ) || !IsValidBinaryFloat( vertices[i].y ) || !IsValidBinaryFloat( vertices[i].z ) )
+		{
+			common->Warning( "WriteBinary '%s': vertex %d has non-finite or extreme float", baasFileName.c_str(), i );
+			return false;
+		}
+	}
+	const int checkBoxes = Min( Max( settings.numBoundingBoxes, 0 ), MAX_AAS_BOUNDING_BOXES );
+	for( int i = 0; i < checkBoxes; i++ )
+	{
+		for( int b = 0; b < 2; b++ )
+		{
+			const idVec3& v = settings.boundingBoxes[i][b];
+			if( !IsValidBinaryFloat( v.x ) || !IsValidBinaryFloat( v.y ) || !IsValidBinaryFloat( v.z ) )
+			{
+				common->Warning( "WriteBinary '%s': settings bbox %d has non-finite or extreme float", baasFileName.c_str(), i );
+				return false;
+			}
+		}
+	}
+	if( !IsValidBinaryFloat( settings.gravity.x ) || !IsValidBinaryFloat( settings.gravity.y ) || !IsValidBinaryFloat( settings.gravity.z ) ||
+			!IsValidBinaryFloat( settings.maxStepHeight ) || !IsValidBinaryFloat( settings.maxBarrierHeight ) ||
+			!IsValidBinaryFloat( settings.maxWaterJumpHeight ) || !IsValidBinaryFloat( settings.maxFallHeight ) ||
+			!IsValidBinaryFloat( settings.minFloorCos ) )
+	{
+		common->Warning( "WriteBinary '%s': settings float parameter is non-finite or extreme", baasFileName.c_str() );
+		return false;
+	}
+
+	// Support legacy-only in-memory files gracefully via local temporary CSR tables
+	idList<uint32, TAG_AAS> tmpOffset;
+	idList<aasReachHot_t, TAG_AAS> tmpHot;
+	idList<aasReachCold_t, TAG_AAS> tmpCold;
+	idList<aasReachSpecial_t, TAG_AAS> tmpSpec;
+
+	const uint32* roffPtr = areaReachOffset.Ptr();
+	int roffCount = areaReachOffset.Num();
+	const aasReachHot_t* rhotPtr = reachHot.Ptr();
+	const aasReachCold_t* rcldPtr = reachCold.Ptr();
+	const aasReachSpecial_t* specPtr = specialReaches.Ptr();
+	int numReach = reachHot.Num();
+	int numSpec = specialReaches.Num();
+
+	if( !HasFlatReach() )
+	{
+		const int numAreas = areas.Num();
+		uint64 total = 0;
+		for( int a = 0; a < numAreas; a++ )
+		{
+			for( const idReachability* reach = areas[a].legacyReach; reach != NULL; reach = reach->next )
+			{
+				total++;
+			}
+		}
+		if( total > ( uint64 )INT_MAX )
+		{
+			common->Warning( "WriteBinary '%s': reachability count exceeds INT_MAX", baasFileName.c_str() );
+			return false;
+		}
+		tmpOffset.SetNum( numAreas + 1 );
+		tmpHot.SetNum( ( int )total );
+		tmpCold.SetNum( ( int )total );
+		uint32 cursor = 0;
+		for( int a = 0; a < numAreas; a++ )
+		{
+			tmpOffset[a] = cursor;
+			uint32 ord = 0;
+			for( const idReachability* reach = areas[a].legacyReach; reach != NULL; reach = reach->next, ord++ )
+			{
+				if( reach->toAreaNum < 0 || reach->toAreaNum >= numAreas )
+				{
+					common->Warning( "WriteBinary '%s': reachability target %d out of range [0, %d)",
+									 baasFileName.c_str(), reach->toAreaNum, numAreas );
+					return false;
+				}
+				aasReachHot_t& hot = tmpHot[( int )cursor];
+				hot.travelType = reach->travelType;
+				hot.toAreaNum = reach->toAreaNum;
+				hot.fromAreaNum = a;
+				hot.travelTime = reach->travelTime;
+				hot.number = ( uint16 )( ( ord > 0xFFFFu ) ? 0xFFFFu : ord );
+
+				aasReachCold_t& cold = tmpCold[( int )cursor];
+				cold.start = reach->start;
+				cold.end = reach->end;
+				cold.edgeNum = reach->edgeNum;
+
+				if( reach->travelType == TFL_SPECIAL )
+				{
+					aasReachSpecial_t& sp = tmpSpec.Alloc();
+					sp.reachId = cursor;
+					sp.dict = static_cast<const idReachability_Special*>( reach )->dict;
+				}
+				cursor++;
+			}
+		}
+		tmpOffset[numAreas] = cursor;
+		roffPtr = tmpOffset.Ptr();
+		roffCount = tmpOffset.Num();
+		rhotPtr = tmpHot.Ptr();
+		rcldPtr = tmpCold.Ptr();
+		specPtr = tmpSpec.Ptr();
+		numReach = tmpHot.Num();
+		numSpec = tmpSpec.Num();
+	}
+
+	idList<byte, TAG_AAS> settBuf;
+	SerializeSettingsBinary( settings, settBuf );
+
+	idList<byte, TAG_AAS> specBuf;
+	SerializeSpecialBinary( specPtr, numSpec, specBuf );
+
+	// Compute packed section CRCs before opening / streaming header
+	idList<byte, TAG_AAS> chunkBuf;
+	chunkBuf.SetNum( BAAS_IO_CHUNK_BYTES );
+
+	unsigned int faceCRC = 0;
+	CRC32_InitChecksum( faceCRC );
+	for( int base = 0; base < faces.Num(); )
+	{
+		const int maxRows = BAAS_IO_CHUNK_BYTES / ( int )sizeof( baasDiskFace_t );
+		const int rows = Min( faces.Num() - base, maxRows );
+		baasDiskFace_t* dst = ( baasDiskFace_t* )chunkBuf.Ptr();
+		for( int i = 0; i < rows; i++ )
+		{
+			PackDiskFace( faces[base + i], dst[i] );
+		}
+		CRC32_UpdateChecksum( faceCRC, dst, rows * ( int )sizeof( baasDiskFace_t ) );
+		base += rows;
+	}
+	CRC32_FinishChecksum( faceCRC );
+
+	unsigned int areaCRC = 0;
+	CRC32_InitChecksum( areaCRC );
+	for( int base = 0; base < areas.Num(); )
+	{
+		const int maxRows = BAAS_IO_CHUNK_BYTES / ( int )sizeof( baasDiskArea_t );
+		const int rows = Min( areas.Num() - base, maxRows );
+		baasDiskArea_t* dst = ( baasDiskArea_t* )chunkBuf.Ptr();
+		for( int i = 0; i < rows; i++ )
+		{
+			PackDiskArea( areas[base + i], dst[i] );
+		}
+		CRC32_UpdateChecksum( areaCRC, dst, rows * ( int )sizeof( baasDiskArea_t ) );
+		base += rows;
+	}
+	CRC32_FinishChecksum( areaCRC );
+
+	unsigned int portCRC = 0;
+	CRC32_InitChecksum( portCRC );
+	for( int base = 0; base < portals.Num(); )
+	{
+		const int maxRows = BAAS_IO_CHUNK_BYTES / ( int )sizeof( baasDiskPortal_t );
+		const int rows = Min( portals.Num() - base, maxRows );
+		baasDiskPortal_t* dst = ( baasDiskPortal_t* )chunkBuf.Ptr();
+		for( int i = 0; i < rows; i++ )
+		{
+			PackDiskPortal( portals[base + i], dst[i] );
+		}
+		CRC32_UpdateChecksum( portCRC, dst, rows * ( int )sizeof( baasDiskPortal_t ) );
+		base += rows;
+	}
+	CRC32_FinishChecksum( portCRC );
+
+	static const char sectionNames[BAAS_REQUIRED_SECTION_COUNT][4] =
+	{
+		{ 'S', 'E', 'T', 'T' },
+		{ 'P', 'L', 'A', 'N' },
+		{ 'V', 'E', 'R', 'T' },
+		{ 'E', 'D', 'G', 'E' },
+		{ 'E', 'I', 'D', 'X' },
+		{ 'F', 'A', 'C', 'E' },
+		{ 'F', 'I', 'D', 'X' },
+		{ 'A', 'R', 'E', 'A' },
+		{ 'N', 'O', 'D', 'E' },
+		{ 'P', 'O', 'R', 'T' },
+		{ 'P', 'I', 'D', 'X' },
+		{ 'C', 'L', 'U', 'S' },
+		{ 'R', 'O', 'F', 'F' },
+		{ 'R', 'H', 'O', 'T' },
+		{ 'R', 'C', 'L', 'D' },
+		{ 'S', 'P', 'E', 'C' }
+	};
+
+	for( int r = 0; r < numReach; r++ )
+	{
+		const idVec3& st = rcldPtr[r].start;
+		const idVec3& en = rcldPtr[r].end;
+		if( !IsValidBinaryFloat( st.x ) || !IsValidBinaryFloat( st.y ) || !IsValidBinaryFloat( st.z ) ||
+				!IsValidBinaryFloat( en.x ) || !IsValidBinaryFloat( en.y ) || !IsValidBinaryFloat( en.z ) )
+		{
+			common->Warning( "WriteBinary '%s': reach %d endpoint has non-finite or extreme float", baasFileName.c_str(), r );
+			return false;
+		}
+	}
+
+	const uint64 sectionSizes[BAAS_REQUIRED_SECTION_COUNT] =
+	{
+		( uint64 )settBuf.Num(),
+		( uint64 )planeList.Num() * sizeof( idPlane ),
+		( uint64 )vertices.Num() * sizeof( aasVertex_t ),
+		( uint64 )edges.Num() * sizeof( aasEdge_t ),
+		( uint64 )edgeIndex.Num() * sizeof( aasIndex_t ),
+		( uint64 )faces.Num() * sizeof( baasDiskFace_t ),
+		( uint64 )faceIndex.Num() * sizeof( aasIndex_t ),
+		( uint64 )areas.Num() * sizeof( baasDiskArea_t ),
+		( uint64 )nodes.Num() * sizeof( aasNode_t ),
+		( uint64 )portals.Num() * sizeof( baasDiskPortal_t ),
+		( uint64 )portalIndex.Num() * sizeof( aasIndex_t ),
+		( uint64 )clusters.Num() * sizeof( aasCluster_t ),
+		( uint64 )roffCount * sizeof( uint32 ),
+		( uint64 )numReach * sizeof( aasReachHot_t ),
+		( uint64 )numReach * sizeof( aasReachCold_t ),
+		( uint64 )specBuf.Num()
+	};
+
+	baasSectionDirEntry_t dirEntries[BAAS_REQUIRED_SECTION_COUNT];
+	uint64 curOffset = sizeof( baasHeader_t );
+	for( uint32 s = 0; s < BAAS_REQUIRED_SECTION_COUNT; s++ )
+	{
+		const uint64 sz = sectionSizes[s];
+		const uint64 pad = ( uint64 )ComputeSectionPad( sz );
+		if( sz > ( uint64 )INT_MAX || curOffset > ( uint64 )INT_MAX - sz - pad )
+		{
+			common->Warning( "WriteBinary '%s': file size exceeds 2 GiB limit", baasFileName.c_str() );
+			return false;
+		}
+		memset( &dirEntries[s], 0, sizeof( dirEntries[s] ) );
+		memcpy( dirEntries[s].fourCC, sectionNames[s], 4 );
+		dirEntries[s].flags = 0;
+		dirEntries[s].offset = curOffset;
+		dirEntries[s].size = sz;
+		dirEntries[s].reserved = 0;
+		curOffset += sz + pad;
+	}
+
+	const uint64 dirBytes = sizeof( dirEntries );
+	if( curOffset > ( uint64 )INT_MAX - dirBytes )
+	{
+		common->Warning( "WriteBinary '%s': file size exceeds 2 GiB limit", baasFileName.c_str() );
+		return false;
+	}
+
+	const uint32 sectionCRCs[BAAS_REQUIRED_SECTION_COUNT] =
+	{
+		CRC32_BlockChecksum( settBuf.Ptr(), settBuf.Num() ),
+		CRC32_BlockChecksum( planeList.Ptr(), ( int )sectionSizes[1] ),
+		CRC32_BlockChecksum( vertices.Ptr(), ( int )sectionSizes[2] ),
+		CRC32_BlockChecksum( edges.Ptr(), ( int )sectionSizes[3] ),
+		CRC32_BlockChecksum( edgeIndex.Ptr(), ( int )sectionSizes[4] ),
+		faceCRC,
+		CRC32_BlockChecksum( faceIndex.Ptr(), ( int )sectionSizes[6] ),
+		areaCRC,
+		CRC32_BlockChecksum( nodes.Ptr(), ( int )sectionSizes[8] ),
+		portCRC,
+		CRC32_BlockChecksum( portalIndex.Ptr(), ( int )sectionSizes[10] ),
+		CRC32_BlockChecksum( clusters.Ptr(), ( int )sectionSizes[11] ),
+		CRC32_BlockChecksum( roffPtr, ( int )sectionSizes[12] ),
+		CRC32_BlockChecksum( rhotPtr, ( int )sectionSizes[13] ),
+		CRC32_BlockChecksum( rcldPtr, ( int )sectionSizes[14] ),
+		CRC32_BlockChecksum( specBuf.Ptr(), specBuf.Num() )
+	};
+	for( uint32 s = 0; s < BAAS_REQUIRED_SECTION_COUNT; s++ )
+	{
+		dirEntries[s].crc32 = sectionCRCs[s];
+	}
+	const uint64 sectionDirOffset = curOffset;
+	const uint32 sectionsCRC = CRC32_BlockChecksum( dirEntries, ( int )sizeof( dirEntries ) );
+
+	const uint64 computedHash64 = ( reachesNormalized && crc == mapFileCRC && contentHash64 != 0 )
+								  ? contentHash64
+								  : ComputeContentHash64Internal(
+									  mapFileCRC, settings, planeList, vertices, edges, edgeIndex,
+									  faces, faceIndex, areas, nodes, portals, portalIndex, clusters,
+									  HasFlatReach(), areaReachOffset, reachHot, reachCold, this );
+
+	baasHeader_t hdr;
+	memset( &hdr, 0, sizeof( hdr ) );
+	memcpy( hdr.magic, BAAS_MAGIC, sizeof( hdr.magic ) );
+	hdr.formatVersion = BAAS_FORMAT_VERSION;
+	hdr.flags = BAAS_FLAG_CENTERS_BOUNDS | BAAS_FLAG_HAS_SECTIONS |
+				( aas_runtimeFixes.GetBool() ? BAAS_FLAG_RUNTIME_FIXES_F5 : 0u );
+	hdr.geometryCRC = ( uint32 )mapFileCRC;
+	hdr.contentHash64 = computedHash64;
+	hdr.buildNumber = ( uint32 )BUILD_NUMBER;
+	hdr.settingsHash32 = settings.ComputeHash32();
+	hdr.numPlanes = ( uint32 )planeList.Num();
+	hdr.numVertices = ( uint32 )vertices.Num();
+	hdr.numEdges = ( uint32 )edges.Num();
+	hdr.numEdgeIndex = ( uint32 )edgeIndex.Num();
+	hdr.numFaces = ( uint32 )faces.Num();
+	hdr.numFaceIndex = ( uint32 )faceIndex.Num();
+	hdr.numAreas = ( uint32 )areas.Num();
+	hdr.numNodes = ( uint32 )nodes.Num();
+	hdr.numPortals = ( uint32 )portals.Num();
+	hdr.numPortalIndex = ( uint32 )portalIndex.Num();
+	hdr.numClusters = ( uint32 )clusters.Num();
+	hdr.numReach = ( uint32 )numReach;
+	hdr.numSpecialReach = ( uint32 )numSpec;
+	hdr.numSections = BAAS_REQUIRED_SECTION_COUNT;
+	hdr.sectionDirOffset = sectionDirOffset;
+	hdr.maxTreeDepth = ( uint32 )treeDepth;
+	hdr.sectionsCRC32 = sectionsCRC;
+	hdr.propBakeCRC = 0;
+	hdr.headerCRC32 = CRC32_BlockChecksum( &hdr, ( int )offsetof( baasHeader_t, headerCRC32 ) );
+
+	common->Printf( "writing %s\n", baasFileName.c_str() );
+
+	idFile* rawFile = fileSystem->OpenFileWrite( baasFileName, "fs_basepath" );
+	if( rawFile == NULL )
+	{
+		common->Warning( "Error opening %s", baasFileName.c_str() );
+		return false;
+	}
+
+	idFile_WriteBuffer bufferedFile;
+	bufferedFile.Init( rawFile );
+
+	if( !WriteAllBytes( &bufferedFile, &hdr, sizeof( hdr ) ) )
+	{
+		common->Warning( "Error writing %s header", baasFileName.c_str() );
+		return false;
+	}
+
+	const void* rawPtrs[BAAS_REQUIRED_SECTION_COUNT] =
+	{
+		settBuf.Ptr(),
+		planeList.Ptr(),
+		vertices.Ptr(),
+		edges.Ptr(),
+		edgeIndex.Ptr(),
+		NULL, // FACE packed
+		faceIndex.Ptr(),
+		NULL, // AREA packed
+		nodes.Ptr(),
+		NULL, // PORT packed
+		portalIndex.Ptr(),
+		clusters.Ptr(),
+		roffPtr,
+		rhotPtr,
+		rcldPtr,
+		specBuf.Ptr()
+	};
+
+	bool ok = true;
+	for( uint32 s = 0; ok && s < BAAS_REQUIRED_SECTION_COUNT; s++ )
+	{
+		if( s == 5 )
+		{
+			for( int base = 0; base < faces.Num(); )
+			{
+				const int maxRows = BAAS_IO_CHUNK_BYTES / ( int )sizeof( baasDiskFace_t );
+				const int rows = Min( faces.Num() - base, maxRows );
+				baasDiskFace_t* dst = ( baasDiskFace_t* )chunkBuf.Ptr();
+				for( int i = 0; i < rows; i++ )
+				{
+					PackDiskFace( faces[base + i], dst[i] );
+				}
+				if( !WriteAllBytes( &bufferedFile, dst, ( uint64 )rows * sizeof( baasDiskFace_t ) ) )
+				{
+					ok = false;
+					break;
+				}
+				base += rows;
+			}
+		}
+		else if( s == 7 )
+		{
+			for( int base = 0; base < areas.Num(); )
+			{
+				const int maxRows = BAAS_IO_CHUNK_BYTES / ( int )sizeof( baasDiskArea_t );
+				const int rows = Min( areas.Num() - base, maxRows );
+				baasDiskArea_t* dst = ( baasDiskArea_t* )chunkBuf.Ptr();
+				for( int i = 0; i < rows; i++ )
+				{
+					PackDiskArea( areas[base + i], dst[i] );
+				}
+				if( !WriteAllBytes( &bufferedFile, dst, ( uint64 )rows * sizeof( baasDiskArea_t ) ) )
+				{
+					ok = false;
+					break;
+				}
+				base += rows;
+			}
+		}
+		else if( s == 9 )
+		{
+			for( int base = 0; base < portals.Num(); )
+			{
+				const int maxRows = BAAS_IO_CHUNK_BYTES / ( int )sizeof( baasDiskPortal_t );
+				const int rows = Min( portals.Num() - base, maxRows );
+				baasDiskPortal_t* dst = ( baasDiskPortal_t* )chunkBuf.Ptr();
+				for( int i = 0; i < rows; i++ )
+				{
+					PackDiskPortal( portals[base + i], dst[i] );
+				}
+				if( !WriteAllBytes( &bufferedFile, dst, ( uint64 )rows * sizeof( baasDiskPortal_t ) ) )
+				{
+					ok = false;
+					break;
+				}
+				base += rows;
+			}
+		}
+		else
+		{
+			ok = WriteAllBytes( &bufferedFile, rawPtrs[s], sectionSizes[s] );
+		}
+
+		if( ok )
+		{
+			ok = WriteZeroPad( &bufferedFile, ComputeSectionPad( sectionSizes[s] ) );
+		}
+	}
+
+	if( ok )
+	{
+		ok = WriteAllBytes( &bufferedFile, dirEntries, sizeof( dirEntries ) );
+	}
+
+	if( !ok || !bufferedFile.Close() )
+	{
+		common->Warning( "Error writing %s", baasFileName.c_str() );
+		return false;
+	}
+
+	common->Printf( "done.\n" );
+	return true;
+}
+
+/*
+================
+idAASFileLocal::LoadBinary
+================
+*/
+bool idAASFileLocal::LoadBinary( const idStr& baasFileName, unsigned int mapFileCRC )
+{
+	const bool census = unlikely( aasLoadCensus.GetBool() );
+	const uint64 loadStartUs = census ? Sys_Microseconds() : 0;
+
+	resolvedFile_t loc;
+	const bool located = fileSystem->LocateFile( baasFileName.c_str(), loc, FSFLAG_SEARCH_DIRS );
+	idFile* fp = ( located && loc.kind == 2 )
+				 ? fileSystem->OpenFileReadMemory( baasFileName )
+				 : fileSystem->OpenFileRead( baasFileName );
+	if( fp == NULL )
+	{
+		return false;
+	}
+
+	struct fileCloser_t
+	{
+		idFile* f;
+		~fileCloser_t()
+		{
+			if( f != NULL )
+			{
+				fileSystem->CloseFile( f );
+			}
+		}
+	} closer = { fp };
+
+	const int fileLenInt = fp->Length();
+	if( fileLenInt < ( int )sizeof( baasHeader_t ) )
+	{
+		common->Warning( "LoadBinary '%s': truncated header (%d bytes)", baasFileName.c_str(), fileLenInt );
+		return false;
+	}
+	const uint64 fileLen = ( uint64 )fileLenInt;
+
+	baasHeader_t hdr;
+	if( fp->Read( &hdr, sizeof( hdr ) ) != ( int )sizeof( hdr ) )
+	{
+		common->Warning( "LoadBinary '%s': failed to read header", baasFileName.c_str() );
+		return false;
+	}
+
+	static constexpr uint32 knownFlags = BAAS_FLAG_CENTERS_BOUNDS | BAAS_FLAG_RUNTIME_FIXES_F5 | BAAS_FLAG_HAS_SECTIONS;
+	if( memcmp( hdr.magic, BAAS_MAGIC, sizeof( hdr.magic ) ) != 0 ||
+			hdr.formatVersion != BAAS_FORMAT_VERSION ||
+			( hdr.flags & BAAS_FLAG_HAS_SECTIONS ) == 0 ||
+			( hdr.flags & ~knownFlags ) != 0 ||
+			hdr.reserved[0] != 0 || hdr.reserved[1] != 0 || hdr.reserved[2] != 0 || hdr.reserved[3] != 0 )
+	{
+		common->Warning( "LoadBinary '%s': invalid header magic/version/flags", baasFileName.c_str() );
+		return false;
+	}
+
+	const uint32 expectedHeaderCRC = CRC32_BlockChecksum( &hdr, ( int )offsetof( baasHeader_t, headerCRC32 ) );
+	if( hdr.headerCRC32 != expectedHeaderCRC )
+	{
+		common->Warning( "LoadBinary '%s': header CRC mismatch (0x%08x != 0x%08x)",
+						 baasFileName.c_str(), hdr.headerCRC32, expectedHeaderCRC );
+		return false;
+	}
+
+	if( hdr.maxTreeDepth > MAX_AAS_TREE_DEPTH )
+	{
+		common->Warning( "LoadBinary '%s': maxTreeDepth %u exceeds %d",
+						 baasFileName.c_str(), hdr.maxTreeDepth, MAX_AAS_TREE_DEPTH );
+		return false;
+	}
+
+	if( hdr.numSections < BAAS_REQUIRED_SECTION_COUNT || hdr.numSections > BAAS_MAX_SECTIONS )
+	{
+		common->Warning( "LoadBinary '%s': invalid section count %u", baasFileName.c_str(), hdr.numSections );
+		return false;
+	}
+
+	if( hdr.sectionDirOffset < sizeof( baasHeader_t ) ||
+			( hdr.sectionDirOffset & 15ull ) != 0ull ||
+			hdr.sectionDirOffset > ( uint64 )INT_MAX )
+	{
+		common->Warning( "LoadBinary '%s': invalid sectionDirOffset %llu",
+						 baasFileName.c_str(), ( unsigned long long )hdr.sectionDirOffset );
+		return false;
+	}
+
+	const uint64 dirBytes = ( uint64 )hdr.numSections * ( uint64 )sizeof( baasSectionDirEntry_t );
+	if( hdr.sectionDirOffset > fileLen || dirBytes > fileLen - hdr.sectionDirOffset )
+	{
+		common->Warning( "LoadBinary '%s': section directory out of file bounds", baasFileName.c_str() );
+		return false;
+	}
+
+	if( hdr.numPlanes > ( uint32 )INT_MAX ||
+			hdr.numVertices > ( uint32 )INT_MAX ||
+			hdr.numEdges > ( uint32 )INT_MAX ||
+			hdr.numEdgeIndex > ( uint32 )INT_MAX ||
+			hdr.numFaces > ( uint32 )INT_MAX ||
+			hdr.numFaceIndex > ( uint32 )INT_MAX ||
+			hdr.numAreas > ( uint32 )INT_MAX ||
+			hdr.numNodes > ( uint32 )INT_MAX ||
+			hdr.numPortals > ( uint32 )INT_MAX ||
+			hdr.numPortalIndex > ( uint32 )INT_MAX ||
+			hdr.numClusters > ( uint32 )INT_MAX ||
+			hdr.numReach > ( uint32 )INT_MAX ||
+			hdr.numSpecialReach > ( uint32 )INT_MAX ||
+			hdr.numAreas >= ( uint32 )INT_MAX )
+	{
+		common->Warning( "LoadBinary '%s': header element count exceeds INT_MAX", baasFileName.c_str() );
+		return false;
+	}
+
+	if( mapFileCRC != 0 && hdr.geometryCRC != ( uint32 )mapFileCRC )
+	{
+		common->Warning( "AAS binary '%s' is out of date", baasFileName.c_str() );
+		return false;
+	}
+
+	baasSectionDirEntry_t dirEntries[BAAS_MAX_SECTIONS];
+	if( fp->Seek( ( long )hdr.sectionDirOffset, FS_SEEK_SET ) != 0 ||
+			!ReadAllBytes( fp, dirEntries, dirBytes ) )
+	{
+		common->Warning( "LoadBinary '%s': failed to read section directory", baasFileName.c_str() );
+		return false;
+	}
+
+	const uint32 actualSectionsCRC = CRC32_BlockChecksum( dirEntries, ( int )dirBytes );
+	if( actualSectionsCRC != hdr.sectionsCRC32 )
+	{
+		common->Warning( "LoadBinary '%s': section directory CRC mismatch (0x%08x != 0x%08x)",
+						 baasFileName.c_str(), actualSectionsCRC, hdr.sectionsCRC32 );
+		return false;
+	}
+
+	for( uint32 i = 0; i < hdr.numSections; i++ )
+	{
+		const baasSectionDirEntry_t& e = dirEntries[i];
+		if( e.flags != 0 ||
+				e.reserved != 0 ||
+				e.offset < sizeof( baasHeader_t ) ||
+				( e.offset & 15ull ) != 0ull ||
+				e.size > hdr.sectionDirOffset ||
+				e.offset > hdr.sectionDirOffset - e.size ||
+				e.size > ( uint64 )INT_MAX )
+		{
+			common->Warning( "LoadBinary '%s': invalid section[%u] bounds", baasFileName.c_str(), i );
+			return false;
+		}
+		for( uint32 j = i + 1; j < hdr.numSections; j++ )
+		{
+			if( memcmp( e.fourCC, dirEntries[j].fourCC, 4 ) == 0 )
+			{
+				common->Warning( "LoadBinary '%s': duplicate section fourCC", baasFileName.c_str() );
+				return false;
+			}
+		}
+	}
+
+	uint32 readOrder[BAAS_MAX_SECTIONS];
+	for( uint32 i = 0; i < hdr.numSections; i++ )
+	{
+		readOrder[i] = i;
+	}
+	for( uint32 i = 1; i < hdr.numSections; i++ )
+	{
+		const uint32 key = readOrder[i];
+		uint32 j = i;
+		while( j > 0 && dirEntries[readOrder[j - 1]].offset > dirEntries[key].offset )
+		{
+			readOrder[j] = readOrder[j - 1];
+			j--;
+		}
+		readOrder[j] = key;
+	}
+	for( uint32 k = 1; k < hdr.numSections; k++ )
+	{
+		const baasSectionDirEntry_t& prev = dirEntries[readOrder[k - 1]];
+		const baasSectionDirEntry_t& curr = dirEntries[readOrder[k]];
+		if( prev.offset + prev.size > curr.offset )
+		{
+			common->Warning( "LoadBinary '%s': overlapping section spans", baasFileName.c_str() );
+			return false;
+		}
+	}
+
+	static const char reqNames[BAAS_REQUIRED_SECTION_COUNT][4] =
+	{
+		{ 'S', 'E', 'T', 'T' },
+		{ 'P', 'L', 'A', 'N' },
+		{ 'V', 'E', 'R', 'T' },
+		{ 'E', 'D', 'G', 'E' },
+		{ 'E', 'I', 'D', 'X' },
+		{ 'F', 'A', 'C', 'E' },
+		{ 'F', 'I', 'D', 'X' },
+		{ 'A', 'R', 'E', 'A' },
+		{ 'N', 'O', 'D', 'E' },
+		{ 'P', 'O', 'R', 'T' },
+		{ 'P', 'I', 'D', 'X' },
+		{ 'C', 'L', 'U', 'S' },
+		{ 'R', 'O', 'F', 'F' },
+		{ 'R', 'H', 'O', 'T' },
+		{ 'R', 'C', 'L', 'D' },
+		{ 'S', 'P', 'E', 'C' }
+	};
+	const uint64 expectedFixedSizes[BAAS_REQUIRED_SECTION_COUNT] =
+	{
+		0ull, // SETT checked via range
+		( uint64 )hdr.numPlanes * sizeof( idPlane ),
+		( uint64 )hdr.numVertices * sizeof( aasVertex_t ),
+		( uint64 )hdr.numEdges * sizeof( aasEdge_t ),
+		( uint64 )hdr.numEdgeIndex * sizeof( aasIndex_t ),
+		( uint64 )hdr.numFaces * sizeof( baasDiskFace_t ),
+		( uint64 )hdr.numFaceIndex * sizeof( aasIndex_t ),
+		( uint64 )hdr.numAreas * sizeof( baasDiskArea_t ),
+		( uint64 )hdr.numNodes * sizeof( aasNode_t ),
+		( uint64 )hdr.numPortals * sizeof( baasDiskPortal_t ),
+		( uint64 )hdr.numPortalIndex * sizeof( aasIndex_t ),
+		( uint64 )hdr.numClusters * sizeof( aasCluster_t ),
+		( ( uint64 )hdr.numAreas + 1ull ) * sizeof( uint32 ),
+		( uint64 )hdr.numReach * sizeof( aasReachHot_t ),
+		( uint64 )hdr.numReach * sizeof( aasReachCold_t ),
+		0ull // SPEC checked >= 4
+	};
+
+	int secRole[BAAS_MAX_SECTIONS];
+	for( uint32 i = 0; i < hdr.numSections; i++ )
+	{
+		secRole[i] = -1;
+	}
+	for( uint32 r = 0; r < BAAS_REQUIRED_SECTION_COUNT; r++ )
+	{
+		const int idx = FindSectionIndex( dirEntries, hdr.numSections, reqNames[r] );
+		if( idx < 0 )
+		{
+			common->Warning( "LoadBinary '%s': missing required section %.4s", baasFileName.c_str(), reqNames[r] );
+			return false;
+		}
+		const uint64 sz = dirEntries[idx].size;
+		if( r == 0 )
+		{
+			if( sz < 56ull || sz > BAAS_MAX_SETT_BYTES )
+			{
+				common->Warning( "LoadBinary '%s': invalid SETT size %llu", baasFileName.c_str(), ( unsigned long long )sz );
+				return false;
+			}
+		}
+		else if( r == 15 )
+		{
+			if( sz < 4ull )
+			{
+				common->Warning( "LoadBinary '%s': invalid SPEC size %llu", baasFileName.c_str(), ( unsigned long long )sz );
+				return false;
+			}
+		}
+		else if( sz != expectedFixedSizes[r] )
+		{
+			common->Warning( "LoadBinary '%s': section %.4s size mismatch (%llu != %llu)",
+							 baasFileName.c_str(), reqNames[r], ( unsigned long long )sz, ( unsigned long long )expectedFixedSizes[r] );
+			return false;
+		}
+		secRole[idx] = ( int )r;
+	}
+
+	idStr canonical = baasFileName;
+	canonical.IStripTrailingOnce( ".baas" );
+	name = canonical;
+	crc = hdr.geometryCRC;
+	fileTime = fp->Timestamp();
+
+	common->Printf( "[Load AAS]\n" );
+	common->Printf( "loading %s\n", baasFileName.c_str() );
+
+	Clear();
+	if( census )
+	{
+		g_aasLoadCensus = {};
+	}
+
+	idList<byte, TAG_AAS> scratch;
+	scratch.SetNum( BAAS_IO_CHUNK_BYTES );
+
+	auto failClean = [&]() -> bool
+	{
+		Clear();
+		name.Empty();
+		settings = idAASSettings();
+		crc = 0;
+		fileTime = 0;
+		loadedPath.Empty();
+		loadedBinary = false;
+		return false;
+	};
+
+	uint64 curFilePos = hdr.sectionDirOffset + dirBytes;
+	for( uint32 k = 0; k < hdr.numSections; k++ )
+	{
+		const uint32 secIdx = readOrder[k];
+		const baasSectionDirEntry_t& entry = dirEntries[secIdx];
+		if( entry.offset > curFilePos && entry.offset - curFilePos <= ( uint64 )scratch.Num() )
+		{
+			if( !ReadAllBytes( fp, scratch.Ptr(), entry.offset - curFilePos ) )
+			{
+				common->Warning( "LoadBinary '%s': read failed skipping gap to %.4s", baasFileName.c_str(), entry.fourCC );
+				return failClean();
+			}
+		}
+		else if( curFilePos != entry.offset )
+		{
+			if( fp->Seek( ( long )entry.offset, FS_SEEK_SET ) != 0 )
+			{
+				common->Warning( "LoadBinary '%s': seek failed to section %.4s", baasFileName.c_str(), entry.fourCC );
+				return failClean();
+			}
+		}
+
+		const int role = secRole[secIdx];
+		const uint64 sz = entry.size;
+		uint32 actualCRC = 0;
+
+		if( role == 0 ) // SETT
+		{
+			idList<byte, TAG_AAS> buf;
+			buf.SetNum( ( int )sz );
+			if( !ReadAllBytes( fp, buf.Ptr(), sz ) )
+			{
+				common->Warning( "LoadBinary '%s': read failed on SETT", baasFileName.c_str() );
+				return failClean();
+			}
+			actualCRC = CRC32_BlockChecksum( buf.Ptr(), ( int )sz );
+			if( actualCRC != entry.crc32 ||
+					!DeserializeSettingsBinary( buf.Ptr(), buf.Num(), settings ) ||
+					settings.ComputeHash32() != hdr.settingsHash32 )
+			{
+				common->Warning( "LoadBinary '%s': invalid SETT payload or hash mismatch", baasFileName.c_str() );
+				return failClean();
+			}
+		}
+		else if( role == 5 ) // FACE
+		{
+			faces.SetNum( ( int )hdr.numFaces );
+			unsigned int crcAcc = 0;
+			CRC32_InitChecksum( crcAcc );
+			for( int base = 0; base < faces.Num(); )
+			{
+				const int maxRows = BAAS_IO_CHUNK_BYTES / ( int )sizeof( baasDiskFace_t );
+				const int rows = Min( faces.Num() - base, maxRows );
+				const uint64 chunkBytes = ( uint64 )rows * sizeof( baasDiskFace_t );
+				if( !ReadAllBytes( fp, scratch.Ptr(), chunkBytes ) )
+				{
+					return failClean();
+				}
+				CRC32_UpdateChecksum( crcAcc, scratch.Ptr(), ( int )chunkBytes );
+				const baasDiskFace_t* src = ( const baasDiskFace_t* )scratch.Ptr();
+				for( int i = 0; i < rows; i++ )
+				{
+					if( src[i].pad0 != 0 )
+					{
+						common->Warning( "LoadBinary '%s': nonzero FACE pad0 at face %d", baasFileName.c_str(), base + i );
+						return failClean();
+					}
+					UnpackDiskFace( src[i], faces[base + i] );
+				}
+				base += rows;
+			}
+			CRC32_FinishChecksum( crcAcc );
+			actualCRC = crcAcc;
+			if( actualCRC != entry.crc32 )
+			{
+				common->Warning( "LoadBinary '%s': FACE CRC mismatch", baasFileName.c_str() );
+				return failClean();
+			}
+		}
+		else if( role == 7 ) // AREA
+		{
+			areas.SetNum( ( int )hdr.numAreas );
+			for( int i = 0; i < areas.Num(); i++ )
+			{
+				areas[i].legacyReach = NULL;
+				areas[i].legacyRevReach = NULL;
+			}
+			unsigned int crcAcc = 0;
+			CRC32_InitChecksum( crcAcc );
+			for( int base = 0; base < areas.Num(); )
+			{
+				const int maxRows = BAAS_IO_CHUNK_BYTES / ( int )sizeof( baasDiskArea_t );
+				const int rows = Min( areas.Num() - base, maxRows );
+				const uint64 chunkBytes = ( uint64 )rows * sizeof( baasDiskArea_t );
+				if( !ReadAllBytes( fp, scratch.Ptr(), chunkBytes ) )
+				{
+					return failClean();
+				}
+				CRC32_UpdateChecksum( crcAcc, scratch.Ptr(), ( int )chunkBytes );
+				const baasDiskArea_t* src = ( const baasDiskArea_t* )scratch.Ptr();
+				for( int i = 0; i < rows; i++ )
+				{
+					UnpackDiskArea( src[i], areas[base + i] );
+					areas[base + i].travelFlags = AreaContentsTravelFlags( base + i );
+				}
+				base += rows;
+			}
+			CRC32_FinishChecksum( crcAcc );
+			actualCRC = crcAcc;
+			if( actualCRC != entry.crc32 )
+			{
+				common->Warning( "LoadBinary '%s': AREA CRC mismatch", baasFileName.c_str() );
+				return failClean();
+			}
+		}
+		else if( role == 9 ) // PORT
+		{
+			portals.SetNum( ( int )hdr.numPortals );
+			unsigned int crcAcc = 0;
+			CRC32_InitChecksum( crcAcc );
+			for( int base = 0; base < portals.Num(); )
+			{
+				const int maxRows = BAAS_IO_CHUNK_BYTES / ( int )sizeof( baasDiskPortal_t );
+				const int rows = Min( portals.Num() - base, maxRows );
+				const uint64 chunkBytes = ( uint64 )rows * sizeof( baasDiskPortal_t );
+				if( !ReadAllBytes( fp, scratch.Ptr(), chunkBytes ) )
+				{
+					return failClean();
+				}
+				CRC32_UpdateChecksum( crcAcc, scratch.Ptr(), ( int )chunkBytes );
+				const baasDiskPortal_t* src = ( const baasDiskPortal_t* )scratch.Ptr();
+				for( int i = 0; i < rows; i++ )
+				{
+					UnpackDiskPortal( src[i], portals[base + i] );
+				}
+				base += rows;
+			}
+			CRC32_FinishChecksum( crcAcc );
+			actualCRC = crcAcc;
+			if( actualCRC != entry.crc32 )
+			{
+				common->Warning( "LoadBinary '%s': PORT CRC mismatch", baasFileName.c_str() );
+				return failClean();
+			}
+		}
+		else if( role == 15 ) // SPEC
+		{
+			idList<byte, TAG_AAS> buf;
+			buf.SetNum( ( int )sz );
+			if( !ReadAllBytes( fp, buf.Ptr(), sz ) )
+			{
+				common->Warning( "LoadBinary '%s': read failed on SPEC", baasFileName.c_str() );
+				return failClean();
+			}
+			actualCRC = CRC32_BlockChecksum( buf.Ptr(), ( int )sz );
+			if( actualCRC != entry.crc32 ||
+					!DeserializeSpecialBinary( buf.Ptr(), buf.Num(), hdr.numSpecialReach, hdr.numReach, specialReaches ) )
+			{
+				common->Warning( "LoadBinary '%s': invalid SPEC payload", baasFileName.c_str() );
+				return failClean();
+			}
+		}
+		else if( role >= 0 )
+		{
+			void* dst = NULL;
+			switch( role )
+			{
+				case 1:
+					planeList.SetNum( ( int )hdr.numPlanes );
+					dst = planeList.Ptr();
+					break;
+				case 2:
+					vertices.SetNum( ( int )hdr.numVertices );
+					dst = vertices.Ptr();
+					break;
+				case 3:
+					edges.SetNum( ( int )hdr.numEdges );
+					dst = edges.Ptr();
+					break;
+				case 4:
+					edgeIndex.SetNum( ( int )hdr.numEdgeIndex );
+					dst = edgeIndex.Ptr();
+					break;
+				case 6:
+					faceIndex.SetNum( ( int )hdr.numFaceIndex );
+					dst = faceIndex.Ptr();
+					break;
+				case 8:
+					nodes.SetNum( ( int )hdr.numNodes );
+					dst = nodes.Ptr();
+					break;
+				case 10:
+					portalIndex.SetNum( ( int )hdr.numPortalIndex );
+					dst = portalIndex.Ptr();
+					break;
+				case 11:
+					clusters.SetNum( ( int )hdr.numClusters );
+					dst = clusters.Ptr();
+					break;
+				case 12:
+					areaReachOffset.SetNum( ( int )hdr.numAreas + 1 );
+					dst = areaReachOffset.Ptr();
+					break;
+				case 13:
+					reachHot.SetNum( ( int )hdr.numReach );
+					dst = reachHot.Ptr();
+					break;
+				case 14:
+					reachCold.SetNum( ( int )hdr.numReach );
+					dst = reachCold.Ptr();
+					break;
+			}
+			if( sz > 0 && !ReadAllBytes( fp, dst, sz ) )
+			{
+				common->Warning( "LoadBinary '%s': read failed on %.4s", baasFileName.c_str(), entry.fourCC );
+				return failClean();
+			}
+			actualCRC = CRC32_BlockChecksum( dst, ( int )sz );
+			if( actualCRC != entry.crc32 )
+			{
+				common->Warning( "LoadBinary '%s': %.4s CRC mismatch", baasFileName.c_str(), entry.fourCC );
+				return failClean();
+			}
+		}
+		else
+		{
+			// Unknown trailing section (e.g. future extension): verify CRC32
+			unsigned int crcAcc = 0;
+			CRC32_InitChecksum( crcAcc );
+			uint64 rem = sz;
+			while( rem > 0 )
+			{
+				const int chunk = ( rem > ( uint64 )BAAS_IO_CHUNK_BYTES ) ? BAAS_IO_CHUNK_BYTES : ( int )rem;
+				if( !ReadAllBytes( fp, scratch.Ptr(), ( uint64 )chunk ) )
+				{
+					return failClean();
+				}
+				CRC32_UpdateChecksum( crcAcc, scratch.Ptr(), chunk );
+				rem -= ( uint64 )chunk;
+			}
+			CRC32_FinishChecksum( crcAcc );
+			if( crcAcc != entry.crc32 )
+			{
+				common->Warning( "LoadBinary '%s': extension section %.4s CRC mismatch", baasFileName.c_str(), entry.fourCC );
+				return failClean();
+			}
+		}
+
+		curFilePos = entry.offset + sz;
+	}
+
+	// Full structural index bounds validation
+	if( ( areas.Num() > 1 && nodes.Num() < 2 ) ||
+			( ( faces.Num() > 1 || nodes.Num() > 1 ) && planeList.Num() < 2 ) )
+	{
+		common->Warning( "LoadBinary '%s': missing BSP tree nodes or planes", baasFileName.c_str() );
+		return failClean();
+	}
+	if( areas.Num() > 1 && clusters.Num() == 0 )
+	{
+		common->Warning( "LoadBinary '%s': missing cluster table", baasFileName.c_str() );
+		return failClean();
+	}
+
+	if( vertices.Num() == 0 && ( edgeIndex.Num() > 0 || reachHot.Num() > 0 ) )
+	{
+		common->Warning( "LoadBinary '%s': non-empty edgeIndex/reach with 0 vertices", baasFileName.c_str() );
+		return failClean();
+	}
+	if( edges.Num() == 0 && ( edgeIndex.Num() > 0 || reachHot.Num() > 0 ) )
+	{
+		common->Warning( "LoadBinary '%s': non-empty edgeIndex/reach with 0 edges", baasFileName.c_str() );
+		return failClean();
+	}
+
+	for( int e = 0; e < edges.Num(); e++ )
+	{
+		if( e == 0 && vertices.Num() == 0 && edges[0].vertexNum[0] == 0 && edges[0].vertexNum[1] == 0 )
+		{
+			continue;
+		}
+		if( edges[e].vertexNum[0] < 0 || edges[e].vertexNum[0] >= vertices.Num() ||
+				edges[e].vertexNum[1] < 0 || edges[e].vertexNum[1] >= vertices.Num() )
+		{
+			common->Warning( "LoadBinary '%s': edge %d vertex index out of range", baasFileName.c_str(), e );
+			return failClean();
+		}
+	}
+
+	for( int i = 0; i < edgeIndex.Num(); i++ )
+	{
+		if( edgeIndex[i] <= -edges.Num() || edgeIndex[i] >= edges.Num() )
+		{
+			common->Warning( "LoadBinary '%s': edgeIndex[%d] = %d out of range", baasFileName.c_str(), i, edgeIndex[i] );
+			return failClean();
+		}
+	}
+
+	for( int f = 0; f < faces.Num(); f++ )
+	{
+		const aasFace_t& face = faces[f];
+		if( f == 0 )
+		{
+			if( planeList.Num() > 0 && ( face.planeNum < 0 || face.planeNum >= planeList.Num() ) )
+			{
+				common->Warning( "LoadBinary '%s': dummy face planeNum out of range", baasFileName.c_str() );
+				return failClean();
+			}
+		}
+		else
+		{
+			if( face.planeNum < 0 || face.planeNum >= planeList.Num() || ( face.planeNum ^ 1 ) >= planeList.Num() )
+			{
+				common->Warning( "LoadBinary '%s': face %d planeNum %d out of range", baasFileName.c_str(), f, face.planeNum );
+				return failClean();
+			}
+		}
+		if( face.firstEdge < 0 || face.numEdges < 0 ||
+				( uint64 )face.firstEdge + ( uint64 )face.numEdges > ( uint64 )edgeIndex.Num() )
+		{
+			common->Warning( "LoadBinary '%s': face %d edge slice out of range", baasFileName.c_str(), f );
+			return failClean();
+		}
+		if( areas.Num() == 0 )
+		{
+			if( face.areas[0] != 0 || face.areas[1] != 0 )
+			{
+				return failClean();
+			}
+		}
+		else if( face.areas[0] < 0 || face.areas[0] >= areas.Num() ||
+				 face.areas[1] < 0 || face.areas[1] >= areas.Num() )
+		{
+			common->Warning( "LoadBinary '%s': face %d area index out of range", baasFileName.c_str(), f );
+			return failClean();
+		}
+	}
+
+	for( int i = 0; i < faceIndex.Num(); i++ )
+	{
+		if( faceIndex[i] <= -faces.Num() || faceIndex[i] >= faces.Num() )
+		{
+			common->Warning( "LoadBinary '%s': faceIndex[%d] = %d out of range", baasFileName.c_str(), i, faceIndex[i] );
+			return failClean();
+		}
+	}
+
+	uint64 sumClusterReachable = 0;
+	for( int c = 0; c < clusters.Num(); c++ )
+	{
+		const aasCluster_t& cl = clusters[c];
+		if( cl.numAreas < 0 || cl.numReachableAreas < 0 || cl.numReachableAreas > cl.numAreas ||
+				cl.numAreas > areas.Num() || cl.numReachableAreas > areas.Num() ||
+				cl.firstPortal < 0 || cl.numPortals < 0 ||
+				( uint64 )cl.firstPortal + ( uint64 )cl.numPortals > ( uint64 )portalIndex.Num() )
+		{
+			common->Warning( "LoadBinary '%s': cluster %d bounds invalid", baasFileName.c_str(), c );
+			return failClean();
+		}
+		if( c == 0 && ( cl.numReachableAreas != 0 || cl.numPortals != 0 ) )
+		{
+			common->Warning( "LoadBinary '%s': dummy cluster 0 must have zero reachable areas and portals", baasFileName.c_str() );
+			return failClean();
+		}
+		sumClusterReachable += ( uint64 )cl.numReachableAreas;
+	}
+	if( sumClusterReachable > ( uint64 )areas.Num() + 2ull * ( uint64 )portals.Num() ||
+			sumClusterReachable > ( uint64 )INT_MAX ||
+			( uint64 )clusters.Num() * ( uint64 )sizeof( void* ) + sumClusterReachable * ( uint64 )sizeof( void* ) > ( uint64 )INT_MAX )
+	{
+		common->Warning( "LoadBinary '%s': cluster reachable area total %llu overflows cache index",
+						 baasFileName.c_str(), ( unsigned long long )sumClusterReachable );
+		return failClean();
+	}
+
+	for( int i = 0; i < portalIndex.Num(); i++ )
+	{
+		if( portalIndex[i] < 0 || portalIndex[i] >= portals.Num() )
+		{
+			common->Warning( "LoadBinary '%s': portalIndex[%d] out of range", baasFileName.c_str(), i );
+			return failClean();
+		}
+	}
+
+	for( int p = 0; p < portals.Num(); p++ )
+	{
+		const aasPortal_t& pt = portals[p];
+		if( ( areas.Num() == 0 && pt.areaNum != 0 ) ||
+				( areas.Num() > 0 && ( pt.areaNum < 0 || pt.areaNum >= areas.Num() ) ) ||
+				( clusters.Num() == 0 && ( pt.clusters[0] != 0 || pt.clusters[1] != 0 ) ) ||
+				( clusters.Num() > 0 && ( pt.clusters[0] < 0 || pt.clusters[0] >= clusters.Num() ||
+										 pt.clusters[1] < 0 || pt.clusters[1] >= clusters.Num() ) ) )
+		{
+			common->Warning( "LoadBinary '%s': portal %d index out of range", baasFileName.c_str(), p );
+			return failClean();
+		}
+		if( p > 0 && ( pt.areaNum <= 0 || areas[pt.areaNum].cluster != -p ||
+					   ( clusters.Num() > 0 && ( pt.clusters[0] == 0 || pt.clusters[1] == 0 ) ) ) )
+		{
+			common->Warning( "LoadBinary '%s': portal %d backlink or cluster invalid", baasFileName.c_str(), p );
+			return failClean();
+		}
+		for( int s = 0; s < 2; s++ )
+		{
+			const int clIdx = pt.clusters[s];
+			if( clIdx == 0 )
+			{
+				if( pt.clusterAreaNum[s] != 0 )
+				{
+					common->Warning( "LoadBinary '%s': portal %d clusterAreaNum[%d] nonzero for cluster 0", baasFileName.c_str(), p, s );
+					return failClean();
+				}
+			}
+			else if( pt.clusterAreaNum[s] < 0 || pt.clusterAreaNum[s] >= clusters[clIdx].numReachableAreas )
+			{
+				common->Warning( "LoadBinary '%s': portal %d clusterAreaNum[%d] out of range", baasFileName.c_str(), p, s );
+				return failClean();
+			}
+		}
+	}
+
+	for( int a = 0; a < areas.Num(); a++ )
+	{
+		const aasArea_t& area = areas[a];
+		if( area.firstFace < 0 || area.numFaces < 0 ||
+				( uint64 )area.firstFace + ( uint64 )area.numFaces > ( uint64 )faceIndex.Num() )
+		{
+			common->Warning( "LoadBinary '%s': area %d face slice out of range", baasFileName.c_str(), a );
+			return failClean();
+		}
+		if( area.cluster >= clusters.Num() ||
+				( area.cluster == INT_MIN ) ||
+				( area.cluster < 0 && -area.cluster >= portals.Num() ) ||
+				( a > 0 && area.cluster == 0 && portals.Num() == 0 ) )
+		{
+			common->Warning( "LoadBinary '%s': area %d cluster %d out of range", baasFileName.c_str(), a, area.cluster );
+			return failClean();
+		}
+		if( a > 0 && area.cluster > 0 )
+		{
+			const int clusterLim = ( ( area.flags & ( AREA_REACHABLE_WALK | AREA_REACHABLE_FLY ) ) != 0 )
+									   ? clusters[area.cluster].numReachableAreas
+									   : clusters[area.cluster].numAreas;
+			if( area.clusterAreaNum < 0 || area.clusterAreaNum >= clusterLim )
+			{
+				common->Warning( "LoadBinary '%s': area %d clusterAreaNum %d out of range", baasFileName.c_str(), a, area.clusterAreaNum );
+				return failClean();
+			}
+		}
+	}
+
+	for( int n = 1; n < nodes.Num(); n++ )
+	{
+		if( nodes[n].planeNum < 0 || nodes[n].planeNum >= planeList.Num() || ( nodes[n].planeNum ^ 1 ) >= planeList.Num() )
+		{
+			common->Warning( "LoadBinary '%s': node %d planeNum %d out of range", baasFileName.c_str(), n, nodes[n].planeNum );
+			return failClean();
+		}
+	}
+
+	int verifiedDepth = 0;
+	if( !ComputeSafeTreeDepth( nodes, areas.Num(), verifiedDepth ) )
+	{
+		common->Warning( "LoadBinary '%s': node tree invalid or depth %d exceeds %d", baasFileName.c_str(), verifiedDepth, MAX_AAS_TREE_DEPTH );
+		return failClean();
+	}
+
+	if( areaReachOffset.Num() != areas.Num() + 1 ||
+			areaReachOffset[0] != 0u ||
+			areaReachOffset[areas.Num()] != ( uint32 )reachHot.Num() )
+	{
+		common->Warning( "LoadBinary '%s': areaReachOffset bounds invalid", baasFileName.c_str() );
+		return failClean();
+	}
+
+	int specialSeen = 0;
+	for( int a = 0; a < areas.Num(); a++ )
+	{
+		const uint32 begin = areaReachOffset[a];
+		const uint32 end = areaReachOffset[a + 1];
+		if( begin > end || end > ( uint32 )reachHot.Num() || ( end - begin ) > 0xFFFFu )
+		{
+			common->Warning( "LoadBinary '%s': area %d reach offset range invalid", baasFileName.c_str(), a );
+			return failClean();
+		}
+		for( uint32 r = begin; r < end; r++ )
+		{
+			const aasReachHot_t& hot = reachHot[( int )r];
+			const aasReachCold_t& cold = reachCold[( int )r];
+			if( hot.fromAreaNum != a ||
+					hot.toAreaNum < 0 || hot.toAreaNum >= areas.Num() ||
+					hot.number != ( uint16 )( r - begin ) ||
+					( edges.Num() == 0 && cold.edgeNum != 0 ) ||
+					( edges.Num() > 0 && ( cold.edgeNum <= -edges.Num() || cold.edgeNum >= edges.Num() ) ) )
+			{
+				common->Warning( "LoadBinary '%s': reach %u index/field out of range", baasFileName.c_str(), r );
+				return failClean();
+			}
+			if( hot.travelType == TFL_SPECIAL )
+			{
+				if( specialSeen >= specialReaches.Num() || specialReaches[specialSeen].reachId != r )
+				{
+					common->Warning( "LoadBinary '%s': missing/misordered special dict for reach %u", baasFileName.c_str(), r );
+					return failClean();
+				}
+				specialSeen++;
+			}
+		}
+	}
+	if( specialSeen != specialReaches.Num() )
+	{
+		common->Warning( "LoadBinary '%s': unused special dict entries (%d != %d)",
+						 baasFileName.c_str(), specialSeen, specialReaches.Num() );
+		return failClean();
+	}
+
+	BuildReverseReachCSR();
+	flatReachBuilt = true;
+	reachesNormalized = true;
+
+	const bool useFlat = aas_flatReach.GetBool();
+	const bool verifyFlat = useFlat && AAS_FlatReachVerifyEnabled();
+	if( !useFlat || verifyFlat )
+	{
+		for( int a = 0; a < areas.Num(); a++ )
+		{
+			const uint32 begin = areaReachOffset[a];
+			const uint32 end = areaReachOffset[a + 1];
+			const uint32 num = end - begin;
+			for( uint32 k = num; k > 0; k-- )
+			{
+				const uint32 r = begin + k - 1;
+				const aasReachHot_t& hot = reachHot[( int )r];
+				const aasReachCold_t& cold = reachCold[( int )r];
+				idReachability* newReach = NULL;
+				if( ( hot.travelType & TFL_SPECIAL ) != 0 )
+				{
+					idReachability_Special* sp = new( TAG_AAS ) idReachability_Special();
+					if( hot.travelType == TFL_SPECIAL )
+					{
+						const idDict* d = GetReachSpecialDict( r );
+						if( d != NULL )
+						{
+							sp->dict = *d;
+						}
+					}
+					newReach = sp;
+				}
+				else
+				{
+					newReach = new( TAG_AAS ) idReachability();
+				}
+				newReach->travelType = hot.travelType;
+				newReach->toAreaNum = hot.toAreaNum;
+				newReach->fromAreaNum = a;
+				newReach->start = cold.start;
+				newReach->end = cold.end;
+				newReach->edgeNum = cold.edgeNum;
+				newReach->travelTime = hot.travelTime;
+				newReach->number = hot.number;
+				newReach->disableCount = 0;
+				newReach->areaTravelTimes = NULL;
+				newReach->rev_next = NULL;
+				newReach->next = areas[a].legacyReach;
+				areas[a].legacyReach = newReach;
+			}
+		}
+		const uint64 savedLinkUs = g_aasLoadCensus.linkRevReachUs;
+		LinkReversedReachability();
+		if( useFlat )
+		{
+			g_aasLoadCensus.linkRevReachUs = savedLinkUs;
+		}
+		legacyReachBuilt = true;
+#if !defined( ID_RETAIL )
+		if( verifyFlat )
+		{
+			VerifyFlatReachAgainstLegacy();
+		}
+#endif
+		if( !useFlat )
+		{
+			ClearFlatReachabilities();
+		}
+	}
+
+	const bool hasPrebaked = ( hdr.flags & BAAS_FLAG_CENTERS_BOUNDS ) != 0;
+	const bool fileF5 = ( hdr.flags & BAAS_FLAG_RUNTIME_FIXES_F5 ) != 0;
+	const bool recomputeAreas = ( !hasPrebaked || fileF5 != aas_runtimeFixes.GetBool() );
+	if( recomputeAreas )
+	{
+		FinishAreas();
+	}
+
+	crc = hdr.geometryCRC;
+	loadedPath = baasFileName;
+	loadedBinary = true;
+	bakedRuntimeFixes = recomputeAreas ? aas_runtimeFixes.GetBool() : fileF5;
+	contentHash64 = hdr.contentHash64;
+	sectionsCRC32 = hdr.sectionsCRC32;
+	propBakeCRC = hdr.propBakeCRC;
+
+	const uint64 computed = ComputeContentHash64();
+	if( computed != hdr.contentHash64 )
+	{
+		common->Warning( "LoadBinary '%s': contentHash64 mismatch (header=0x%016llx computed=0x%016llx)",
+						 baasFileName.c_str(), ( unsigned long long )hdr.contentHash64, ( unsigned long long )computed );
+		return failClean();
+	}
+
+	common->UpdateLevelLoadPacifier();
+	common->Printf( "done.\n" );
+
+	if( census )
+	{
+		g_aasLoadCensus.numReach = ( uint64 )hdr.numReach;
+		if( flatReachBuilt )
+		{
+			uint64 flatBytes = ( uint64 )areaReachOffset.Allocated()
+							 + ( uint64 )reachHot.Allocated()
+							 + ( uint64 )revReachOffset.Allocated()
+							 + ( uint64 )revReachHot.Allocated()
+							 + ( uint64 )reachCold.Allocated()
+							 + ( uint64 )specialReaches.Allocated();
+			for( int k = 0; k < specialReaches.Num(); k++ )
+			{
+				flatBytes += ( uint64 )specialReaches[k].dict.Allocated();
+			}
+			g_aasLoadCensus.reachHeapBytesEst = flatBytes;
+		}
+		const uint64 loadEndUs = Sys_Microseconds();
+		g_aasLoadCensus.parseTotalUs = ( loadEndUs > loadStartUs ) ? ( loadEndUs - loadStartUs ) : 0;
+		g_aasLoadCensus.numAreas = ( uint64 )areas.Num();
+		common->Printf( "aasLoadCensus [load-baas]: %s parseTotalUs=%llu linkRevReachUs=%llu finishAreasUs=%llu numAreas=%llu numReach=%llu reachHeapBytesEst=%llu (%.2f MB)\n",
+						baasFileName.c_str(),
+						( unsigned long long )g_aasLoadCensus.parseTotalUs,
+						( unsigned long long )g_aasLoadCensus.linkRevReachUs,
+						( unsigned long long )g_aasLoadCensus.finishAreasUs,
+						( unsigned long long )g_aasLoadCensus.numAreas,
+						( unsigned long long )g_aasLoadCensus.numReach,
+						( unsigned long long )g_aasLoadCensus.reachHeapBytesEst,
+						( double )g_aasLoadCensus.reachHeapBytesEst / ( 1024.0 * 1024.0 ) );
+	}
+
+	return true;
+}
+
+/*
+================
+idAASFileLocal::CompareFiles
+================
+*/
+bool idAASFileLocal::CompareFiles( const idAASFileLocal& a, const idAASFileLocal& b, idStr& outDiff )
+{
+	if( a.crc != b.crc )
+	{
+		outDiff.Format( "crc 0x%08x != 0x%08x", a.crc, b.crc );
+		return false;
+	}
+	const uint64 hashA = a.ComputeContentHash64();
+	const uint64 hashB = b.ComputeContentHash64();
+	if( hashA != hashB )
+	{
+		outDiff.Format( "contentHash64 0x%016llx != 0x%016llx", ( unsigned long long )hashA, ( unsigned long long )hashB );
+		return false;
+	}
+
+	// Settings
+	if( a.settings.numBoundingBoxes != b.settings.numBoundingBoxes )
+	{
+		outDiff.Format( "settings.numBoundingBoxes %d != %d", a.settings.numBoundingBoxes, b.settings.numBoundingBoxes );
+		return false;
+	}
+	for( int i = 0; i < a.settings.numBoundingBoxes; i++ )
+	{
+		if( !Vec3BitEqual( a.settings.boundingBoxes[i][0], b.settings.boundingBoxes[i][0] ) ||
+				!Vec3BitEqual( a.settings.boundingBoxes[i][1], b.settings.boundingBoxes[i][1] ) )
+		{
+			outDiff.Format( "settings.boundingBoxes[%d] mismatch", i );
+			return false;
+		}
+	}
+	if( a.settings.usePatches != b.settings.usePatches ||
+			a.settings.writeBrushMap != b.settings.writeBrushMap ||
+			a.settings.playerFlood != b.settings.playerFlood ||
+			a.settings.allowSwimReachabilities != b.settings.allowSwimReachabilities ||
+			a.settings.allowFlyReachabilities != b.settings.allowFlyReachabilities ||
+			a.settings.fileExtension.Cmp( b.settings.fileExtension.c_str() ) != 0 ||
+			!Vec3BitEqual( a.settings.gravity, b.settings.gravity ) ||
+			!Vec3BitEqual( a.settings.gravityDir, b.settings.gravityDir ) ||
+			!Vec3BitEqual( a.settings.invGravityDir, b.settings.invGravityDir ) ||
+			!FloatBitEqual( a.settings.gravityValue, b.settings.gravityValue ) ||
+			!FloatBitEqual( a.settings.maxStepHeight, b.settings.maxStepHeight ) ||
+			!FloatBitEqual( a.settings.maxBarrierHeight, b.settings.maxBarrierHeight ) ||
+			!FloatBitEqual( a.settings.maxWaterJumpHeight, b.settings.maxWaterJumpHeight ) ||
+			!FloatBitEqual( a.settings.maxFallHeight, b.settings.maxFallHeight ) ||
+			!FloatBitEqual( a.settings.minFloorCos, b.settings.minFloorCos ) ||
+			a.settings.tt_barrierJump != b.settings.tt_barrierJump ||
+			a.settings.tt_startCrouching != b.settings.tt_startCrouching ||
+			a.settings.tt_waterJump != b.settings.tt_waterJump ||
+			a.settings.tt_startWalkOffLedge != b.settings.tt_startWalkOffLedge )
+	{
+		outDiff = "settings mismatch";
+		return false;
+	}
+
+	if( a.planeList.Num() != b.planeList.Num() )
+	{
+		outDiff.Format( "planeList count %d != %d", a.planeList.Num(), b.planeList.Num() );
+		return false;
+	}
+	for( int i = 0; i < a.planeList.Num(); i++ )
+	{
+		if( memcmp( &a.planeList[i], &b.planeList[i], sizeof( idPlane ) ) != 0 )
+		{
+			outDiff.Format( "planeList[%d] mismatch", i );
+			return false;
+		}
+	}
+
+	if( a.vertices.Num() != b.vertices.Num() )
+	{
+		outDiff.Format( "vertices count %d != %d", a.vertices.Num(), b.vertices.Num() );
+		return false;
+	}
+	for( int i = 0; i < a.vertices.Num(); i++ )
+	{
+		if( !Vec3BitEqual( a.vertices[i], b.vertices[i] ) )
+		{
+			outDiff.Format( "vertices[%d] mismatch", i );
+			return false;
+		}
+	}
+
+	if( a.edges.Num() != b.edges.Num() )
+	{
+		outDiff.Format( "edges count %d != %d", a.edges.Num(), b.edges.Num() );
+		return false;
+	}
+	for( int i = 0; i < a.edges.Num(); i++ )
+	{
+		if( a.edges[i].vertexNum[0] != b.edges[i].vertexNum[0] || a.edges[i].vertexNum[1] != b.edges[i].vertexNum[1] )
+		{
+			outDiff.Format( "edges[%d] mismatch", i );
+			return false;
+		}
+	}
+
+	if( a.edgeIndex.Num() != b.edgeIndex.Num() )
+	{
+		outDiff.Format( "edgeIndex count %d != %d", a.edgeIndex.Num(), b.edgeIndex.Num() );
+		return false;
+	}
+	for( int i = 0; i < a.edgeIndex.Num(); i++ )
+	{
+		if( a.edgeIndex[i] != b.edgeIndex[i] )
+		{
+			outDiff.Format( "edgeIndex[%d] %d != %d", i, a.edgeIndex[i], b.edgeIndex[i] );
+			return false;
+		}
+	}
+
+	if( a.faces.Num() != b.faces.Num() )
+	{
+		outDiff.Format( "faces count %d != %d", a.faces.Num(), b.faces.Num() );
+		return false;
+	}
+	for( int i = 0; i < a.faces.Num(); i++ )
+	{
+		if( a.faces[i].planeNum != b.faces[i].planeNum ||
+				a.faces[i].flags != b.faces[i].flags ||
+				a.faces[i].numEdges != b.faces[i].numEdges ||
+				a.faces[i].firstEdge != b.faces[i].firstEdge ||
+				a.faces[i].areas[0] != b.faces[i].areas[0] ||
+				a.faces[i].areas[1] != b.faces[i].areas[1] )
+		{
+			outDiff.Format( "faces[%d] mismatch", i );
+			return false;
+		}
+	}
+
+	if( a.faceIndex.Num() != b.faceIndex.Num() )
+	{
+		outDiff.Format( "faceIndex count %d != %d", a.faceIndex.Num(), b.faceIndex.Num() );
+		return false;
+	}
+	for( int i = 0; i < a.faceIndex.Num(); i++ )
+	{
+		if( a.faceIndex[i] != b.faceIndex[i] )
+		{
+			outDiff.Format( "faceIndex[%d] %d != %d", i, a.faceIndex[i], b.faceIndex[i] );
+			return false;
+		}
+	}
+
+	if( a.areas.Num() != b.areas.Num() )
+	{
+		outDiff.Format( "areas count %d != %d", a.areas.Num(), b.areas.Num() );
+		return false;
+	}
+	for( int i = 0; i < a.areas.Num(); i++ )
+	{
+		const aasArea_t& aa = a.areas[i];
+		const aasArea_t& ab = b.areas[i];
+		if( aa.numFaces != ab.numFaces ||
+				aa.firstFace != ab.firstFace ||
+				aa.flags != ab.flags ||
+				aa.contents != ab.contents ||
+				aa.cluster != ab.cluster ||
+				aa.clusterAreaNum != ab.clusterAreaNum ||
+				aa.travelFlags != ab.travelFlags ||
+				!Vec3BitEqual( aa.bounds[0], ab.bounds[0] ) ||
+				!Vec3BitEqual( aa.bounds[1], ab.bounds[1] ) ||
+				!Vec3BitEqual( aa.center, ab.center ) )
+		{
+			outDiff.Format( "areas[%d] mismatch", i );
+			return false;
+		}
+	}
+
+	if( a.nodes.Num() != b.nodes.Num() )
+	{
+		outDiff.Format( "nodes count %d != %d", a.nodes.Num(), b.nodes.Num() );
+		return false;
+	}
+	for( int i = 0; i < a.nodes.Num(); i++ )
+	{
+		if( a.nodes[i].planeNum != b.nodes[i].planeNum ||
+				a.nodes[i].children[0] != b.nodes[i].children[0] ||
+				a.nodes[i].children[1] != b.nodes[i].children[1] )
+		{
+			outDiff.Format( "nodes[%d] mismatch", i );
+			return false;
+		}
+	}
+
+	if( a.portals.Num() != b.portals.Num() )
+	{
+		outDiff.Format( "portals count %d != %d", a.portals.Num(), b.portals.Num() );
+		return false;
+	}
+	for( int i = 0; i < a.portals.Num(); i++ )
+	{
+		if( a.portals[i].areaNum != b.portals[i].areaNum ||
+				a.portals[i].clusters[0] != b.portals[i].clusters[0] ||
+				a.portals[i].clusters[1] != b.portals[i].clusters[1] ||
+				a.portals[i].clusterAreaNum[0] != b.portals[i].clusterAreaNum[0] ||
+				a.portals[i].clusterAreaNum[1] != b.portals[i].clusterAreaNum[1] )
+		{
+			outDiff.Format( "portals[%d] mismatch", i );
+			return false;
+		}
+	}
+
+	if( a.portalIndex.Num() != b.portalIndex.Num() )
+	{
+		outDiff.Format( "portalIndex count %d != %d", a.portalIndex.Num(), b.portalIndex.Num() );
+		return false;
+	}
+	for( int i = 0; i < a.portalIndex.Num(); i++ )
+	{
+		if( a.portalIndex[i] != b.portalIndex[i] )
+		{
+			outDiff.Format( "portalIndex[%d] %d != %d", i, a.portalIndex[i], b.portalIndex[i] );
+			return false;
+		}
+	}
+
+	if( a.clusters.Num() != b.clusters.Num() )
+	{
+		outDiff.Format( "clusters count %d != %d", a.clusters.Num(), b.clusters.Num() );
+		return false;
+	}
+	for( int i = 0; i < a.clusters.Num(); i++ )
+	{
+		if( a.clusters[i].numAreas != b.clusters[i].numAreas ||
+				a.clusters[i].numReachableAreas != b.clusters[i].numReachableAreas ||
+				a.clusters[i].numPortals != b.clusters[i].numPortals ||
+				a.clusters[i].firstPortal != b.clusters[i].firstPortal )
+		{
+			outDiff.Format( "clusters[%d] mismatch", i );
+			return false;
+		}
+	}
+
+	// Forward reachabilities across both flat and legacy representations
+	for( int areaIdx = 0; areaIdx < a.areas.Num(); areaIdx++ )
+	{
+		uint32 countA = 0, countB = 0;
+		const bool flatA = a.HasFlatReach();
+		const bool flatB = b.HasFlatReach();
+		if( flatA )
+		{
+			countA = a.areaReachOffset[areaIdx + 1] - a.areaReachOffset[areaIdx];
+		}
+		else
+		{
+			for( const idReachability* r = a.areas[areaIdx].legacyReach; r != NULL; r = r->next )
+			{
+				countA++;
+			}
+		}
+		if( flatB )
+		{
+			countB = b.areaReachOffset[areaIdx + 1] - b.areaReachOffset[areaIdx];
+		}
+		else
+		{
+			for( const idReachability* r = b.areas[areaIdx].legacyReach; r != NULL; r = r->next )
+			{
+				countB++;
+			}
+		}
+		if( countA != countB )
+		{
+			outDiff.Format( "area %d reach count %u != %u", areaIdx, countA, countB );
+			return false;
+		}
+
+		const idReachability* legA = flatA ? NULL : a.areas[areaIdx].legacyReach;
+		const idReachability* legB = flatB ? NULL : b.areas[areaIdx].legacyReach;
+		for( uint32 ord = 0; ord < countA; ord++ )
+		{
+			int32 tA, toA, edgeA;
+			uint16 ttA;
+			idVec3 sA, eA;
+			const idDict* dictA = NULL;
+			if( flatA )
+			{
+				const uint32 rid = a.areaReachOffset[areaIdx] + ord;
+				tA = a.reachHot[( int )rid].travelType;
+				toA = a.reachHot[( int )rid].toAreaNum;
+				ttA = a.reachHot[( int )rid].travelTime;
+				sA = a.reachCold[( int )rid].start;
+				eA = a.reachCold[( int )rid].end;
+				edgeA = a.reachCold[( int )rid].edgeNum;
+				if( tA == TFL_SPECIAL )
+				{
+					dictA = a.GetReachSpecialDict( rid );
+				}
+			}
+			else
+			{
+				tA = legA->travelType;
+				toA = legA->toAreaNum;
+				ttA = legA->travelTime;
+				sA = legA->start;
+				eA = legA->end;
+				edgeA = legA->edgeNum;
+				if( tA == TFL_SPECIAL )
+				{
+					dictA = &static_cast<const idReachability_Special*>( legA )->dict;
+				}
+				legA = legA->next;
+			}
+
+			int32 tB, toB, edgeB;
+			uint16 ttB;
+			idVec3 sB, eB;
+			const idDict* dictB = NULL;
+			if( flatB )
+			{
+				const uint32 rid = b.areaReachOffset[areaIdx] + ord;
+				tB = b.reachHot[( int )rid].travelType;
+				toB = b.reachHot[( int )rid].toAreaNum;
+				ttB = b.reachHot[( int )rid].travelTime;
+				sB = b.reachCold[( int )rid].start;
+				eB = b.reachCold[( int )rid].end;
+				edgeB = b.reachCold[( int )rid].edgeNum;
+				if( tB == TFL_SPECIAL )
+				{
+					dictB = b.GetReachSpecialDict( rid );
+				}
+			}
+			else
+			{
+				tB = legB->travelType;
+				toB = legB->toAreaNum;
+				ttB = legB->travelTime;
+				sB = legB->start;
+				eB = legB->end;
+				edgeB = legB->edgeNum;
+				if( tB == TFL_SPECIAL )
+				{
+					dictB = &static_cast<const idReachability_Special*>( legB )->dict;
+				}
+				legB = legB->next;
+			}
+
+			if( tA != tB || toA != toB || ttA != ttB || edgeA != edgeB ||
+					!Vec3BitEqual( sA, sB ) || !Vec3BitEqual( eA, eB ) )
+			{
+				outDiff.Format( "area %d reach %u field mismatch", areaIdx, ord );
+				return false;
+			}
+			if( tA == TFL_SPECIAL && !DictsEqual( dictA, dictB, outDiff, areaIdx, ord ) )
+			{
+				return false;
+			}
+		}
+	}
+
+	if( a.HasFlatReach() && b.HasFlatReach() )
+	{
+		if( a.revReachOffset.Num() != b.revReachOffset.Num() || a.revReachHot.Num() != b.revReachHot.Num() )
+		{
+			outDiff = "reverse reachability CSR size mismatch";
+			return false;
+		}
+		for( int i = 0; i < a.revReachOffset.Num(); i++ )
+		{
+			if( a.revReachOffset[i] != b.revReachOffset[i] )
+			{
+				outDiff.Format( "revReachOffset[%d] %u != %u", i, a.revReachOffset[i], b.revReachOffset[i] );
+				return false;
+			}
+		}
+		for( int i = 0; i < a.revReachHot.Num(); i++ )
+		{
+			const aasRevReachHot_t& ra = a.revReachHot[i];
+			const aasRevReachHot_t& rb = b.revReachHot[i];
+			if( ra.fromAreaNum != rb.fromAreaNum ||
+					ra.travelType != rb.travelType ||
+					ra.reachId != rb.reachId ||
+					ra.travelTime != rb.travelTime ||
+					ra.number != rb.number )
+			{
+				outDiff.Format( "revReachHot[%d] mismatch", i );
+				return false;
+			}
+		}
+	}
+
+	outDiff.Clear();
+	return true;
+}
+
+/*
+================
+idAASFile::ReadBinaryHeader
+================
+*/
+bool idAASFile::ReadBinaryHeader( const char* baasPath, baasHeader_t& outHeader )
+{
+	if( baasPath == NULL || baasPath[0] == '\0' )
+	{
+		return false;
+	}
+	const int layer = fileSystem->GetFileLayer( baasPath );
+	idFile* fp = ( layer >= 0 ) ? fileSystem->OpenFileReadFromLayer( baasPath, layer ) : fileSystem->OpenFileRead( baasPath );
+	if( fp == NULL )
+	{
+		return false;
+	}
+	baasHeader_t hdr;
+	const int bytesRead = fp->Read( &hdr, sizeof( hdr ) );
+	fileSystem->CloseFile( fp );
+	if( bytesRead != ( int )sizeof( hdr ) )
+	{
+		return false;
+	}
+	static constexpr uint32 knownFlags = BAAS_FLAG_CENTERS_BOUNDS | BAAS_FLAG_RUNTIME_FIXES_F5 | BAAS_FLAG_HAS_SECTIONS;
+	if( memcmp( hdr.magic, BAAS_MAGIC, sizeof( hdr.magic ) ) != 0 ||
+			hdr.formatVersion != BAAS_FORMAT_VERSION ||
+			( hdr.flags & BAAS_FLAG_HAS_SECTIONS ) == 0 ||
+			( hdr.flags & ~knownFlags ) != 0 ||
+			hdr.reserved[0] != 0 || hdr.reserved[1] != 0 || hdr.reserved[2] != 0 || hdr.reserved[3] != 0 )
+	{
+		return false;
+	}
+	const uint32 expectedCRC = CRC32_BlockChecksum( &hdr, ( int )offsetof( baasHeader_t, headerCRC32 ) );
+	if( hdr.headerCRC32 != expectedCRC )
+	{
+		return false;
+	}
+	outHeader = hdr;
+	return true;
+}
+
+/*
+================
+idAASFile::ShouldPreferBinary
+================
+*/
+bool idAASFile::ShouldPreferBinary( const char* aasCanonicalPath, unsigned int expectedGeometryCRC, bool warnIfShadowed, baasHeader_t* outHeader, ID_TIME_T* outBinaryTime )
+{
+	if( outBinaryTime != NULL )
+	{
+		*outBinaryTime = FILE_NOT_FOUND_TIMESTAMP;
+	}
+	if( !aas_loadBinary.GetBool() || aasCanonicalPath == NULL || aasCanonicalPath[0] == '\0' )
+	{
+		return false;
+	}
+
+	idStr canonical = aasCanonicalPath;
+	canonical.IStripTrailingOnce( ".baas" );
+	const idStr baasPath = canonical + ".baas";
+
+	resolvedFile_t binLoc;
+	if( !fileSystem->LocateFile( baasPath.c_str(), binLoc, FSFLAG_SEARCH_DIRS ) )
+	{
+		return false;
+	}
+	if( outBinaryTime != NULL )
+	{
+		*outBinaryTime = binLoc.timestamp;
+	}
+
+	resolvedFile_t txtLoc;
+	if( fileSystem->LocateFile( canonical.c_str(), txtLoc, FSFLAG_SEARCH_DIRS ) )
+	{
+		const bool multiLayer = ( fileSystem->GetNumLayers() > 1 );
+		const int binLayer = multiLayer ? fileSystem->GetFileLayer( baasPath.c_str() ) : 0;
+		const int txtLayer = multiLayer ? fileSystem->GetFileLayer( canonical.c_str() ) : 0;
+		if( multiLayer && binLayer >= 0 && txtLayer > binLayer )
+		{
+			if( warnIfShadowed )
+			{
+				common->Warning( "AAS '%s' is in higher layer (%d > %d) than '%s'; loading ASCII .aas",
+								 canonical.c_str(), txtLayer, binLayer, baasPath.c_str() );
+			}
+			return false;
+		}
+		if( ( !multiLayer || ( binLayer >= 0 && txtLayer == binLayer ) ) &&
+				binLoc.timestamp > 0 && txtLoc.timestamp > 0 && txtLoc.timestamp > binLoc.timestamp )
+		{
+			if( warnIfShadowed )
+			{
+				common->Warning( "AAS '%s' is newer than '%s'; loading ASCII .aas",
+								 canonical.c_str(), baasPath.c_str() );
+			}
+			return false;
+		}
+	}
+
+	baasHeader_t hdr;
+	if( !ReadBinaryHeader( baasPath.c_str(), hdr ) )
+	{
+		return false;
+	}
+	if( expectedGeometryCRC != 0 && hdr.geometryCRC != expectedGeometryCRC )
+	{
+		return false;
+	}
+	if( outHeader != NULL )
+	{
+		*outHeader = hdr;
+	}
+	return true;
+}
+
+/*
+================
+idAASFile::VerifyBinaryFile
+================
+*/
+bool idAASFile::VerifyBinaryFile( const char* aasPath, idStr& outReport )
+{
+	if( aasPath == NULL || aasPath[0] == '\0' )
+	{
+		outReport = "empty path";
+		return false;
+	}
+	idStr canonical = aasPath;
+	canonical.IStripTrailingOnce( ".baas" );
+	const idStr baasPath = canonical + ".baas";
+
+	baasHeader_t hdr;
+	if( !ReadBinaryHeader( baasPath.c_str(), hdr ) )
+	{
+		outReport.Format( "ReadBinaryHeader failed for '%s'", baasPath.c_str() );
+		return false;
+	}
+
+	idAASFileLocal binFile;
+	if( !binFile.LoadBinary( baasPath, 0 ) )
+	{
+		outReport.Format( "LoadBinary failed for '%s'", baasPath.c_str() );
+		return false;
+	}
+
+	idAASFileLocal textFile;
+	if( !textFile.LoadText( canonical, 0 ) )
+	{
+		if( fileSystem->GetFileLength( canonical.c_str() ) >= 0 )
+		{
+			outReport.Format( "LoadText failed for '%s'", canonical.c_str() );
+			return false;
+		}
+		if( hdr.geometryCRC != binFile.GetCRC() || hdr.contentHash64 != binFile.ComputeContentHash64() )
+		{
+			outReport.Format( "self-verify CRC/hash mismatch for binary-only '%s'", baasPath.c_str() );
+			return false;
+		}
+		outReport.Format( "OK %s (binary self-verify; no ASCII .aas; crc=0x%08x contentHash64=0x%016llx areas=%d reach=%d)",
+						  canonical.c_str(),
+						  binFile.GetCRC(),
+						  ( unsigned long long )binFile.GetContentHash64(),
+						  binFile.GetNumAreas(),
+						  binFile.GetNumReachabilities() );
+		return true;
+	}
+
+	if( binFile.GetCRC() != textFile.GetCRC() )
+	{
+		outReport.Format( "CRC mismatch for '%s': bin=0x%08x text=0x%08x",
+						  canonical.c_str(), binFile.GetCRC(), textFile.GetCRC() );
+		return false;
+	}
+
+	if( hdr.contentHash64 != textFile.GetContentHash64() )
+	{
+		outReport.Format( "contentHash64 mismatch for '%s': hdr=0x%016llx text=0x%016llx",
+						  canonical.c_str(),
+						  ( unsigned long long )hdr.contentHash64,
+						  ( unsigned long long )textFile.GetContentHash64() );
+		return false;
+	}
+
+	idStr diff;
+	if( !idAASFileLocal::CompareFiles( binFile, textFile, diff ) )
+	{
+		outReport.Format( "CompareFiles mismatch (%s vs %s): %s", baasPath.c_str(), canonical.c_str(), diff.c_str() );
+		return false;
+	}
+
+	outReport.Format( "OK %s (crc=0x%08x contentHash64=0x%016llx areas=%d reach=%d)",
+					  canonical.c_str(),
+					  binFile.GetCRC(),
+					  ( unsigned long long )binFile.GetContentHash64(),
+					  binFile.GetNumAreas(),
+					  binFile.GetNumReachabilities() );
 	return true;
 }
 
@@ -1461,6 +4698,10 @@ bool idAASFileLocal::ParseIndex( idLexer& src, idList<aasIndex_t>& indexes )
 	aasIndex_t index;
 
 	numIndexes = src.ParseInt();
+	if( numIndexes < 0 )
+	{
+		return false;
+	}
 	indexes.Resize( numIndexes );
 	if( !src.ExpectTokenString( "{" ) )
 	{
@@ -1493,6 +4734,10 @@ bool idAASFileLocal::ParsePlanes( idLexer& src )
 	idVec4 vec;
 
 	numPlanes = src.ParseInt();
+	if( numPlanes < 0 )
+	{
+		return false;
+	}
 	planeList.Resize( numPlanes );
 	if( !src.ExpectTokenString( "{" ) )
 	{
@@ -1527,6 +4772,10 @@ bool idAASFileLocal::ParseVertices( idLexer& src )
 	idVec3 vec;
 
 	numVertices = src.ParseInt();
+	if( numVertices < 0 )
+	{
+		return false;
+	}
 	vertices.Resize( numVertices );
 	if( !src.ExpectTokenString( "{" ) )
 	{
@@ -1559,6 +4808,10 @@ bool idAASFileLocal::ParseEdges( idLexer& src )
 	aasEdge_t edge;
 
 	numEdges = src.ParseInt();
+	if( numEdges < 0 )
+	{
+		return false;
+	}
 	edges.Resize( numEdges );
 	if( !src.ExpectTokenString( "{" ) )
 	{
@@ -1566,6 +4819,7 @@ bool idAASFileLocal::ParseEdges( idLexer& src )
 	}
 	for( i = 0; i < numEdges; i++ )
 	{
+		memset( &edge, 0, sizeof( edge ) );
 		src.ParseInt();
 		src.ExpectTokenString( "(" );
 		edge.vertexNum[0] = src.ParseInt();
@@ -1591,6 +4845,10 @@ bool idAASFileLocal::ParseFaces( idLexer& src )
 	aasFace_t face;
 
 	numFaces = src.ParseInt();
+	if( numFaces < 0 )
+	{
+		return false;
+	}
 	faces.Resize( numFaces );
 	if( !src.ExpectTokenString( "{" ) )
 	{
@@ -1598,6 +4856,7 @@ bool idAASFileLocal::ParseFaces( idLexer& src )
 	}
 	for( i = 0; i < numFaces; i++ )
 	{
+		memset( &face, 0, sizeof( face ) );
 		src.ParseInt();
 		src.ExpectTokenString( "(" );
 		face.planeNum = src.ParseInt();
@@ -1678,6 +4937,7 @@ bool idAASFileLocal::ParseReachabilities( idLexer& src, int areaNum, bool useFla
 
 		for( j = 0; j < num; j++ )
 		{
+			memset( static_cast<void*>( &reach ), 0, sizeof( reach ) );
 			Reachability_Read( src, &reach );
 
 			const uint32 ord = ( uint32 )( num - 1 - j );
@@ -1745,6 +5005,7 @@ bool idAASFileLocal::ParseReachabilities( idLexer& src, int areaNum, bool useFla
 	{
 		for( j = 0; j < num; j++ )
 		{
+			memset( static_cast<void*>( &reach ), 0, sizeof( reach ) );
 			Reachability_Read( src, &reach );
 			//puncho start - R2 router review: the kind of object follows the special bit, as the two deletes do
 			// (the destructor and DeleteReachabilities). The dictionary is read where the writer writes one, for
@@ -1870,6 +5131,7 @@ bool idAASFileLocal::ParseAreas( idLexer& src )
 	}
 	for( i = 0; i < numAreas; i++ )
 	{
+		memset( static_cast<void*>( &area ), 0, sizeof( area ) );
 		src.ParseInt();
 		src.ExpectTokenString( "(" );
 		area.flags = src.ParseInt();
@@ -1969,6 +5231,10 @@ bool idAASFileLocal::ParseNodes( idLexer& src )
 	aasNode_t node;
 
 	numNodes = src.ParseInt();
+	if( numNodes < 0 )
+	{
+		return false;
+	}
 	nodes.Resize( numNodes );
 	if( !src.ExpectTokenString( "{" ) )
 	{
@@ -1976,6 +5242,7 @@ bool idAASFileLocal::ParseNodes( idLexer& src )
 	}
 	for( i = 0; i < numNodes; i++ )
 	{
+		memset( &node, 0, sizeof( node ) );
 		src.ParseInt();
 		src.ExpectTokenString( "(" );
 		node.planeNum = src.ParseInt();
@@ -2002,6 +5269,10 @@ bool idAASFileLocal::ParsePortals( idLexer& src )
 	aasPortal_t portal;
 
 	numPortals = src.ParseInt();
+	if( numPortals < 0 )
+	{
+		return false;
+	}
 	portals.Resize( numPortals );
 	if( !src.ExpectTokenString( "{" ) )
 	{
@@ -2009,6 +5280,7 @@ bool idAASFileLocal::ParsePortals( idLexer& src )
 	}
 	for( i = 0; i < numPortals; i++ )
 	{
+		memset( &portal, 0, sizeof( portal ) );
 		src.ParseInt();
 		src.ExpectTokenString( "(" );
 		portal.areaNum = src.ParseInt();
@@ -2037,6 +5309,10 @@ bool idAASFileLocal::ParseClusters( idLexer& src )
 	aasCluster_t cluster;
 
 	numClusters = src.ParseInt();
+	if( numClusters < 0 )
+	{
+		return false;
+	}
 	clusters.Resize( numClusters );
 	if( !src.ExpectTokenString( "{" ) )
 	{
@@ -2044,6 +5320,7 @@ bool idAASFileLocal::ParseClusters( idLexer& src )
 	}
 	for( i = 0; i < numClusters; i++ )
 	{
+		memset( &cluster, 0, sizeof( cluster ) );
 		src.ParseInt();
 		src.ExpectTokenString( "(" );
 		cluster.numAreas = src.ParseInt();
@@ -2063,6 +5340,9 @@ bool idAASFileLocal::ParseClusters( idLexer& src )
 /*
 ================
 idAASFileLocal::FinishAreas
+
+WP-AD7 NOTE: Bump BAAS_FORMAT_VERSION whenever FinishAreas(), AreaReachableGoal(), Trace(), or F5 changes
+prebaked center/bounds computation so existing .baas files are not trusted across algorithm changes.
 ================
 */
 void idAASFileLocal::FinishAreas()
@@ -2107,6 +5387,27 @@ idAASFileLocal::Load
 */
 bool idAASFileLocal::Load( const idStr& fileName, unsigned int mapFileCRC )
 {
+	idStr canonical = fileName;
+	const bool explicitBinary = canonical.IStripTrailingOnce( ".baas" );
+	if( explicitBinary || idAASFile::ShouldPreferBinary( canonical.c_str(), mapFileCRC, true ) )
+	{
+		const idStr baasPath = explicitBinary ? fileName : ( canonical + ".baas" );
+		if( LoadBinary( baasPath, mapFileCRC ) )
+		{
+			name = canonical;
+			return true;
+		}
+	}
+	return LoadText( canonical, mapFileCRC );
+}
+
+/*
+================
+idAASFileLocal::LoadText
+================
+*/
+bool idAASFileLocal::LoadText( const idStr& fileName, unsigned int mapFileCRC )
+{
 	idLexer src( LEXFL_NOFATALERRORS | LEXFL_NOSTRINGESCAPECHARS | LEXFL_NOSTRINGCONCAT | LEXFL_ALLOWPATHNAMES );
 	idToken token;
 	int depth;
@@ -2114,8 +5415,12 @@ bool idAASFileLocal::Load( const idStr& fileName, unsigned int mapFileCRC )
 	const bool census = unlikely( aasLoadCensus.GetBool() );
 	const uint64 loadStartUs = census ? Sys_Microseconds() : 0;
 
-	name = fileName;
+	idStr canonical = fileName;
+	canonical.IStripTrailingOnce( ".baas" );
+	name = canonical;
 	crc = mapFileCRC;
+	loadedPath.Empty();
+	loadedBinary = false;
 
 	common->Printf( "[Load AAS]\n" );
 	common->Printf( "loading %s\n", name.c_str() );
@@ -2150,6 +5455,7 @@ bool idAASFileLocal::Load( const idStr& fileName, unsigned int mapFileCRC )
 		common->Warning( "AAS file '%s' is out of date", name.c_str() );
 		return false;
 	}
+	crc = c;
 
 	// clear the file in memory
 	Clear();
@@ -2259,11 +5565,19 @@ bool idAASFileLocal::Load( const idStr& fileName, unsigned int mapFileCRC )
 
 	FinishAreas();
 
-	depth = MaxTreeDepth();
+	depth = ( nodes.Num() > 1 ) ? MaxTreeDepth() : 0;
 	if( depth > MAX_AAS_TREE_DEPTH )
 	{
 		src.Error( "idAASFileLocal::Load: tree depth = %d", depth );
 	}
+
+	loadedPath = canonical;
+	loadedBinary = false;
+	bakedRuntimeFixes = aas_runtimeFixes.GetBool();
+	reachesNormalized = true;
+	sectionsCRC32 = 0;
+	propBakeCRC = 0;
+	contentHash64 = ComputeContentHash64();
 
 	common->UpdateLevelLoadPacifier();
 
@@ -2441,6 +5755,7 @@ void idAASFileLocal::DeleteReachabilities()
 	}
 
 	legacyReachBuilt = false;
+	reachesNormalized = false;
 	ClearFlatReachabilities();
 }
 

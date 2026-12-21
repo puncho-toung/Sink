@@ -32,8 +32,11 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "../../aas/AASFile_router.h"
+#include "../../idlib/hashing/FNV64.h"
 #include "AAS.h"
 #include "AAS_router.h"
+
+extern idCVar aas_runtimeFixes;
 
 // The runtime is plain C++ with the standard library; four names of it are macros of the Windows headers.
 // Its headers are included here and nowhere else (AAS_router.h says why).
@@ -348,16 +351,18 @@ static nl::GoalTable::AskResult LocalDetourCallback( void* rawCtx, nl::U startAr
 
 /*
 ============
-ReadBlob
+ReadBlobStatus
 
-  a packed file through the file system; false when it is not there or is no packed file
+  a packed file through the file system; single ReadFile (no GetFileLength probe).
+  outFound is true if the file existed in the VFS (even if empty or corrupt).
 ============
 */
-static bool ReadBlob( const char* name, nl::Blob& b, ID_TIME_T* time = NULL )	//puncho - R2 router review: time, when given, gets the file's time
+static bool ReadBlobStatus( const char* name, nl::Blob& b, ID_TIME_T* time, bool& outFound )
 {
+	outFound = false;
 	byte* data = NULL;
 	const int len = fileSystem->ReadFile( name, ( void** )&data, time );
-	if( len <= 0 || data == NULL )
+	if( len < 0 || data == NULL )
 	{
 		if( data != NULL )
 		{
@@ -365,8 +370,19 @@ static bool ReadBlob( const char* name, nl::Blob& b, ID_TIME_T* time = NULL )	//
 		}
 		return false;
 	}
+	outFound = true;
+	if( len == 0 )
+	{
+		fileSystem->FreeFile( data );
+		return false;
+	}
+	b = nl::Blob();
 	const bool ok = nl::BlobFromMemory( data, ( size_t )len, b );
 	fileSystem->FreeFile( data );
+	if( !ok )
+	{
+		b = nl::Blob();
+	}
 	return ok;
 }
 
@@ -517,15 +533,30 @@ LoadProfile
 */
 static idAASRouterProfile* LoadProfile( idAASFile* file, const char* aasFileName, int mask, const char* label )
 {
-	const idStr listsName = va( "%s.%s.nlw4", aasFileName, label );
-	if( fileSystem->GetFileLength( listsName.c_str() ) < 0 )
+	nl::Blob listsBlob;
+	ID_TIME_T listsTime = FILE_NOT_FOUND_TIMESTAMP;
+	bool listsFound = false;
+	idStr listsName = va( "%s.%s.nlw5", aasFileName, label );
+	bool listsOk = ReadBlobStatus( listsName.c_str(), listsBlob, &listsTime, listsFound );
+	if( !listsFound )
 	{
+		listsName = va( "%s.%s.nlw4", aasFileName, label );
+		listsOk = ReadBlobStatus( listsName.c_str(), listsBlob, &listsTime, listsFound );
+		if( !listsFound )
+		{
+			return NULL;
+		}
+	}
+	if( !listsOk )
+	{
+		common->Warning( "AAS router: %s (%s): cannot read the lists file %s", aasFileName, label, listsName.c_str() );
 		return NULL;
 	}
 	idAASRouterProfile* p = new( TAG_AAS ) idAASRouterProfile();
 	p->name = aasFileName;
 	p->mask = mask;
 	p->label = label;
+	p->listsBlob = std::move( listsBlob );
 	try
 	{
 		idAASRouterMap built;
@@ -580,27 +611,65 @@ static idAASRouterProfile* LoadProfile( idAASFile* file, const char* aasFileName
 		g.mutableArea.assign( ( size_t )numAreas, 0 );
 		ReadDoorList( va( "%s.%s.rtd", aasFileName, label ), built, g.mutableArea );
 
-		ID_TIME_T listsTime = FILE_NOT_FOUND_TIMESTAMP;
-		if( !ReadBlob( listsName.c_str(), p->listsBlob, &listsTime ) )
+		if( p->listsBlob.Has( "stamp" ) )
 		{
-			throw std::runtime_error( "cannot read the lists file" );
+			const std::vector<uint8_t>& stamp = p->listsBlob.Get( "stamp" );
+			if( stamp.size() != 36 )
+			{
+				throw std::runtime_error( "router stamp section has wrong size" );
+			}
+			const nl::U stampVer = ( nl::U )nl::Rd( stamp.data(), 4 );
+			const nl::W aasHash = nl::Rd( stamp.data() + 4, 8 );
+			const nl::W rtdHash = nl::Rd( stamp.data() + 12, 8 );
+			const nl::U setHash = ( nl::U )nl::Rd( stamp.data() + 20, 4 );
+			const nl::U rtFixes = ( nl::U )nl::Rd( stamp.data() + 24, 4 );
+			const nl::U profMask = ( nl::U )nl::Rd( stamp.data() + 28, 4 );
+			const nl::U reserved = ( nl::U )nl::Rd( stamp.data() + 32, 4 );
+			const nl::W curRtdHash = FNV64_HashMutableAreas( g.mutableArea.data(), numAreas );
+			const nl::U curFixes = aas_runtimeFixes.GetBool() ? 1u : 0u;
+			if( stampVer != 1u )
+			{
+				throw std::runtime_error( "unsupported router stamp version" );
+			}
+			if( reserved != 0u )
+			{
+				throw std::runtime_error( "nonzero router stamp reserved field" );
+			}
+			if( aasHash != file->GetContentHash64() )
+			{
+				throw std::runtime_error( "router lists contentHash64 does not match the AAS file; bake them again (rbdmap routerMap)" );
+			}
+			if( rtdHash != curRtdHash )
+			{
+				throw std::runtime_error( "router lists rtdContentHash64 does not match the .rtd door list; bake them again" );
+			}
+			if( setHash != file->GetSettings().ComputeHash32() )
+			{
+				throw std::runtime_error( "router lists settingsHash32 does not match the AAS file" );
+			}
+			if( rtFixes != curFixes )
+			{
+				throw std::runtime_error( "router lists were baked with a different aas_runtimeFixes setting" );
+			}
+			if( profMask != ( nl::U )mask )
+			{
+				throw std::runtime_error( "router lists profileMask does not match this profile" );
+			}
 		}
-		//puncho start - R2 router review: lists are baked from an AAS file, so they are never older than it.
-		// The checks of the load prove that the lists agree with the map, not that they were made from it:
-		// lists of an earlier AAS file can pass them and then deny routes that exist. Older lists are refused.
-		// The test does not catch an AAS file that is the older of the two (put back or copied with its old
-		// time, or found in another layer) beside lists of a later AAS file.
-		// (A time of 0 or less is a file from a .resources container or an unknown time; then nothing is
-		// compared. An entry of a .pk4 has its own time and is compared like a loose file.)
-		const ID_TIME_T aasTime = file->GetFileTime();
-		if( aasTime > 0 && listsTime > 0 && listsTime < aasTime )
+		else
 		{
-			throw std::runtime_error( "the lists are older than the AAS file; bake them again (rbdmap routerMap)" );
+			// Legacy pre-AD7 .nlw4 without "stamp": keep timestamp comparison.
+			const ID_TIME_T aasTime = file->GetFileTime();
+			if( aasTime > 0 && listsTime > 0 && listsTime < aasTime )
+			{
+				throw std::runtime_error( "the lists are older than the AAS file; bake them again (rbdmap routerMap)" );
+			}
 		}
-		//puncho end - R2 router review
+
 		const idStr layerName = va( "%s.%s.nld4", aasFileName, label );
-		const bool hasLayer = fileSystem->GetFileLength( layerName.c_str() ) >= 0;
-		if( hasLayer && !ReadBlob( layerName.c_str(), p->layerBlob ) )
+		bool hasLayer = false;
+		const bool layerOk = ReadBlobStatus( layerName.c_str(), p->layerBlob, NULL, hasLayer );
+		if( hasLayer && !layerOk )
 		{
 			throw std::runtime_error( "cannot read the door layer" );
 		}
@@ -1173,3 +1242,788 @@ long long idAASRouter::GetTableClears( int idx ) const
 	}
 	return 0;
 }
+
+#if !defined( ID_RETAIL )
+/*
+============
+AAS_RunRouterBinaryUnitTests
+
+WP-AD7: Self-contained in-memory verification of nlw5 (oob==13, farb==13, ordBytes==2, patchStride==5,
+iob==14 > 13 backward traversal), nlw4 backward compatibility, and .nld4 Deg > 255 refusal.
+============
+*/
+bool AAS_RunRouterBinaryUnitTests( idStr& outReport )
+{
+	outReport.Clear();
+	int passed = 0;
+	int failed = 0;
+
+	auto Fail = [&]( const char* msg )
+	{
+		failed++;
+		outReport += va( "  [FAIL] %s\n", msg );
+	};
+	auto Pass = [&]( const char* msg )
+	{
+		passed++;
+		outReport += va( "  [PASS] %s\n", msg );
+	};
+
+	auto SerializeAndParseBlob = []( const nl::Blob& src, nl::Blob& dst ) -> bool
+	{
+		std::vector<uint8_t> bytes;
+		const char magic[8] = { 'N', 'L', 'W', '2', 'P', 'A', 'C', 'K' };
+		bytes.insert( bytes.end(), magic, magic + 8 );
+		nl::Put( bytes, src.sec.size(), 4 );
+		for( size_t s = 0; s < src.sec.size(); s++ )
+		{
+			char name[24] = {};
+			const size_t copyLen = std::min<size_t>( 23, src.sec[s].first.size() );
+			memcpy( name, src.sec[s].first.data(), copyLen );
+			bytes.insert( bytes.end(), name, name + 24 );
+			nl::Put( bytes, src.sec[s].second.size(), 8 );
+			bytes.insert( bytes.end(), src.sec[s].second.begin(), src.sec[s].second.end() );
+		}
+		dst = nl::Blob();
+		return nl::BlobFromMemory( bytes.data(), bytes.size(), dst );
+	};
+
+	struct RawEdgeSpec
+	{
+		nl::U from;
+		nl::U to;
+		nl::U w;
+	};
+
+	auto BuildTestFixture = []( nl::U numAreas, const std::vector<uint8_t>& enabled, const std::vector<uint8_t>& mutableArea,
+								const std::vector<RawEdgeSpec>& rawEdges, nl::Fixture4& f,
+								std::vector<nl::U>& active, std::vector<nl::U>& index, std::vector<nl::U>& origin )
+	{
+		f = nl::Fixture4();
+		f.g.n = numAreas;
+		f.g.enabled = enabled;
+		f.g.mutableArea = mutableArea;
+		std::vector<nl::U> degOut( numAreas, 0 );
+		for( const RawEdgeSpec& re : rawEdges )
+		{
+			degOut[re.from]++;
+		}
+		f.g.out.assign( numAreas + 1, 0 );
+		for( nl::U a = 1; a <= numAreas; a++ )
+		{
+			f.g.out[a] = f.g.out[a - 1] + degOut[a - 1];
+		}
+		const nl::U numEdges = f.g.out[numAreas];
+		f.g.edges.resize( numEdges );
+		std::vector<nl::U> curOut = f.g.out;
+		std::vector<nl::U> curOrd( numAreas, 0 );
+		for( const RawEdgeSpec& re : rawEdges )
+		{
+			const nl::U idx = curOut[re.from]++;
+			f.g.edges[idx] = { re.from, re.to, re.w, curOrd[re.from]++ };
+		}
+		f.g.in.assign( numAreas + 1, 0 );
+		for( const nl::Edge& e : f.g.edges )
+		{
+			f.g.in[e.to + 1]++;
+		}
+		for( nl::U a = 1; a <= numAreas; a++ )
+		{
+			f.g.in[a] += f.g.in[a - 1];
+		}
+		f.g.rev.resize( numEdges );
+		std::vector<nl::U> curIn = f.g.in;
+		for( nl::U e = 0; e < numEdges; e++ )
+		{
+			f.g.rev[curIn[f.g.edges[e].to]++] = e;
+		}
+		origin.assign( numEdges, 1 );
+		active.clear();
+		index.assign( numAreas, nl::NONE );
+		for( nl::U a = 0; a < numAreas; a++ )
+		{
+			if( f.g.enabled[a] && !f.g.mutableArea[a] )
+			{
+				index[a] = ( nl::U )active.size();
+				active.push_back( a );
+			}
+		}
+	};
+
+	auto FindInOrd = []( const nl::Fixture4& f, nl::U area, nl::U edgeIdx ) -> nl::U
+	{
+		for( nl::U j = f.g.in[area]; j < f.g.in[area + 1]; j++ )
+		{
+			if( f.g.rev[j] == edgeIdx )
+			{
+				return j - f.g.in[area];
+			}
+		}
+		return nl::NONE;
+	};
+
+	struct TestLevelSpec
+	{
+		nl::U cap = 128;
+		nl::U K = 4;
+		nl::U range = 1000;
+		nl::U m = 0;
+		std::vector<nl::U> wpArea;
+		std::vector<nl::U> outW, outT, outOrd;
+		std::vector<nl::U> inW, inT, inOrd, inFar;
+		std::vector<nl::U> hopIndex, hopZ, hopKind, hopLong;
+		std::vector<nl::U> longOff, longLen, longTime, pathOrds;
+		std::vector<std::vector<std::tuple<nl::U, nl::U, nl::U>>> cols;	// per y: (x, h, hop)
+	};
+	struct TestPatchSpec
+	{
+		nl::U goal;
+		nl::U area;
+		nl::U ord;
+	};
+
+	auto BuildPackedListsBlob = [&]( nl::U version, nl::U n, nl::U maxPrefix, nl::U maxBack,
+									 const TestLevelSpec& lv,
+									 const std::vector<TestPatchSpec>& startP,
+									 const std::vector<TestPatchSpec>& contP,
+									 nl::Blob& outBlob ) -> bool
+	{
+		nl::Blob b;
+		nl::U maxOrd = 0;
+		for( nl::U o : lv.pathOrds )
+		{
+			maxOrd = std::max( maxOrd, o );
+		}
+		for( const TestPatchSpec& p : startP )
+		{
+			maxOrd = std::max( maxOrd, p.ord );
+		}
+		for( const TestPatchSpec& p : contP )
+		{
+			maxOrd = std::max( maxOrd, p.ord );
+		}
+		const nl::U ordBytes = ( version == 5 && maxOrd >= 255 ) ? 2 : 1;
+
+		nl::W maxT = 1, maxOO = 0, maxIO = 0, maxFar = 0, maxH = 1, maxHop = 0;
+		for( size_t r = 0; r < lv.outW.size(); r++ )
+		{
+			if( lv.outW[r] != nl::NONE )
+			{
+				maxT = std::max<nl::W>( maxT, lv.outT[r] );
+			}
+			if( lv.outOrd[r] != nl::NONE )
+			{
+				maxOO = std::max<nl::W>( maxOO, lv.outOrd[r] );
+			}
+		}
+		for( size_t r = 0; r < lv.inW.size(); r++ )
+		{
+			if( lv.inW[r] != nl::NONE )
+			{
+				maxT = std::max<nl::W>( maxT, lv.inT[r] );
+			}
+			if( lv.inOrd[r] != nl::NONE )
+			{
+				maxIO = std::max<nl::W>( maxIO, lv.inOrd[r] );
+			}
+			if( lv.inFar[r] != nl::NONE )
+			{
+				maxFar = std::max<nl::W>( maxFar, lv.inFar[r] );
+			}
+		}
+		for( nl::U y = 0; y < lv.m; y++ )
+		{
+			for( const auto& ent : lv.cols[y] )
+			{
+				maxH = std::max<nl::W>( maxH, std::get<1>( ent ) );
+				maxHop = std::max<nl::W>( maxHop, std::get<2>( ent ) );
+			}
+		}
+
+		const nl::U wb = nl::BitsFor( lv.m );
+		const nl::U tb = nl::BitsFor( maxT );
+		const nl::U oob = nl::BitsFor( maxOO + 1 );
+		const nl::U iob = nl::BitsFor( maxIO + 1 );
+		const nl::U farb = nl::BitsFor( maxFar + 1 );
+		const nl::U hb = nl::BitsFor( maxH );
+		const nl::U hopb = nl::BitsFor( maxHop );
+		const nl::U db = 8;
+		const nl::U lb = lv.longOff.empty() ? 0 : nl::BitsFor( lv.longOff.size() );
+		const nl::W pad = ( nl::W( 1 ) << wb ) - 1;
+		const nl::W ooNone = ( nl::W( 1 ) << oob ) - 1;
+		const nl::W ioNone = ( nl::W( 1 ) << iob ) - 1;
+		const nl::W farNone = ( nl::W( 1 ) << farb ) - 1;
+		const nl::W lNone = lb ? ( ( nl::W( 1 ) << lb ) - 1 ) : 0;
+
+		auto& meta = b.Add( "meta" );
+		nl::Put( meta, version, 4 );
+		nl::Put( meta, n, 4 );
+		nl::Put( meta, 1, 4 );
+		nl::Put( meta, maxPrefix, 4 );
+		nl::Put( meta, maxBack, 4 );
+		if( version == 5 )
+		{
+			nl::Put( meta, ordBytes, 4 );
+		}
+		for( nl::U v : { lv.cap, lv.K, lv.range, lv.m, wb, tb, oob, iob, farb, hb, hopb, db, lb } )
+		{
+			nl::Put( meta, v, 4 );
+		}
+
+		auto& wa = b.Add( nl::Sec( 0, "wpArea" ) );
+		for( nl::U w = 0; w < lv.m; w++ )
+		{
+			nl::Put( wa, lv.wpArea[w], 3 );
+		}
+		const size_t recs = size_t( n ) * lv.K;
+		{
+			nl::BitPut op{ b.Add( nl::Sec( 0, "out" ) ) };
+			for( size_t r = 0; r < recs; r++ )
+			{
+				if( lv.outW[r] == nl::NONE )
+				{
+					op.Put( pad, wb );
+					op.Put( 0, tb );
+					op.Put( ooNone, oob );
+				}
+				else
+				{
+					op.Put( lv.outW[r], wb );
+					op.Put( lv.outT[r], tb );
+					op.Put( lv.outOrd[r] == nl::NONE ? ooNone : nl::W( lv.outOrd[r] ), oob );
+				}
+			}
+		}
+		{
+			nl::BitPut ip{ b.Add( nl::Sec( 0, "in" ) ) };
+			for( size_t r = 0; r < recs; r++ )
+			{
+				if( lv.inW[r] == nl::NONE )
+				{
+					ip.Put( pad, wb );
+					ip.Put( 0, tb );
+					ip.Put( ioNone, iob );
+					ip.Put( farNone, farb );
+				}
+				else
+				{
+					ip.Put( lv.inW[r], wb );
+					ip.Put( lv.inT[r], tb );
+					ip.Put( lv.inOrd[r] == nl::NONE ? ioNone : nl::W( lv.inOrd[r] ), iob );
+					ip.Put( lv.inFar[r] == nl::NONE ? farNone : nl::W( lv.inFar[r] ), farb );
+				}
+			}
+		}
+		auto& hi = b.Add( nl::Sec( 0, "hopIndex" ) );
+		for( nl::U x = 0; x <= lv.m; x++ )
+		{
+			nl::Put( hi, lv.hopIndex[x], 4 );
+		}
+		{
+			nl::BitPut hp{ b.Add( nl::Sec( 0, "hops" ) ) };
+			for( size_t k = 0; k < lv.hopZ.size(); k++ )
+			{
+				hp.Put( lv.hopZ[k], wb );
+				hp.Put( lv.hopKind[k], 2 );
+				if( lb )
+				{
+					hp.Put( lv.hopLong[k] == nl::NONE ? lNone : nl::W( lv.hopLong[k] ), lb );
+				}
+			}
+		}
+		auto& lg = b.Add( nl::Sec( 0, "long" ) );
+		for( size_t k = 0; k < lv.longOff.size(); k++ )
+		{
+			nl::Put( lg, nl::W( lv.longOff[k] ) * ordBytes, 4 );
+			nl::Put( lg, lv.longLen[k], 2 );
+			nl::Put( lg, lv.longTime[k], 3 );
+		}
+		auto& pa = b.Add( nl::Sec( 0, "paths" ) );
+		for( nl::U o : lv.pathOrds )
+		{
+			nl::Put( pa, o, ordBytes );
+		}
+		auto& ci = b.Add( nl::Sec( 0, "colIndex" ) );
+		nl::BitPut tbl{ b.Add( nl::Sec( 0, "table" ) ) };
+		nl::U slots = 0;
+		for( nl::U y = 0; y < lv.m; y++ )
+		{
+			nl::Put( ci, slots, 4 );
+			const auto& col = lv.cols[y];
+			if( col.size() == 1 )
+			{
+				tbl.Put( std::get<0>( col[0] ), wb );
+				tbl.Put( std::get<1>( col[0] ), hb );
+				tbl.Put( std::get<2>( col[0] ), hopb );
+				tbl.Put( 0, db );
+				slots += 1;
+			}
+			else
+			{
+				nl::Need( col.empty(), "test helper supports 0 or 1 entries per column" );
+			}
+		}
+		nl::Put( ci, slots, 4 );
+
+		for( int which = 0; which < 2; which++ )
+		{
+			const auto& list = which ? contP : startP;
+			auto& ix = b.Add( which ? "contIndex" : "startIndex" );
+			auto& bd = b.Add( which ? "cont" : "start" );
+			size_t p = 0;
+			for( nl::U g = 0; g < n; g++ )
+			{
+				nl::Put( ix, p, 4 );
+				while( p < list.size() && list[p].goal == g )
+				{
+					nl::Put( bd, list[p].area, 3 );
+					nl::Put( bd, list[p].ord, ordBytes );
+					p++;
+				}
+			}
+			nl::Put( ix, p, 4 );
+		}
+
+		return SerializeAndParseBlob( b, outBlob );
+	};
+
+	auto VerifyWalkMatchesWrite = [&]( const nl::Runtime& rt, nl::U s, nl::U g, const std::vector<nl::U>& expectedReaches, nl::U splitAt ) -> bool
+	{
+		nl::Meter m;
+		const nl::Route r = rt.Ask( s, g, m );
+		if( !r.found )
+		{
+			return false;
+		}
+		std::vector<nl::U> writeOut( expectedReaches.size() + 4, nl::NONE );
+		std::vector<nl::U> scratch( std::max<nl::U>( rt.maxBack, 1 ), 0 );
+		nl::U at = s;
+		const nl::U wc = rt.Write( r, g, nl::U( writeOut.size() ), writeOut.data(), scratch, at, m );
+		if( wc != expectedReaches.size() || at != g )
+		{
+			return false;
+		}
+		for( size_t i = 0; i < expectedReaches.size(); i++ )
+		{
+			if( writeOut[i] != expectedReaches[i] )
+			{
+				return false;
+			}
+		}
+
+		nl::Walk w = nl::Begin( rt, r, s, g, m );
+		nl::WalkBuf wb;
+		wb.reach.resize( std::max<nl::U>( rt.maxBack, 1 ), 0 );
+		std::vector<nl::U> walkOut( expectedReaches.size() + 4, nl::NONE );
+		const nl::U firstBatch = nl::Next( rt, w, wb, splitAt, walkOut.data(), m );
+		if( firstBatch > expectedReaches.size() )
+		{
+			return false;
+		}
+		uint8_t saved[nl::WALK_BYTES];
+		nl::Save( w, saved );
+		nl::WalkBuf wb2;
+		wb2.reach.resize( std::max<nl::U>( rt.maxBack, 1 ), 0 );
+		nl::Walk w2 = nl::Load( rt, saved, wb2 );
+		const nl::U secondBatch = nl::Next( rt, w2, wb2, nl::U( walkOut.size() ) - firstBatch, walkOut.data() + firstBatch, m );
+		if( firstBatch + secondBatch != expectedReaches.size() || w2.phase != 4 )
+		{
+			return false;
+		}
+		for( size_t i = 0; i < expectedReaches.size(); i++ )
+		{
+			if( walkOut[i] != expectedReaches[i] )
+			{
+				return false;
+			}
+		}
+		return true;
+	};
+
+	// 1. nlw5 synthetic graph: out-degree 4096 (oob == 13, farb == 13) + ordBytes == 2 + patchStride == 5
+	try
+	{
+		nl::Fixture4 f;
+		std::vector<nl::U> active, index, origin;
+		std::vector<RawEdgeSpec> edges;
+		for( int i = 0; i < 4095; i++ )
+		{
+			edges.push_back( { 1, 7, 500 } );
+		}
+		edges.push_back( { 1, 2, 2 } );	// ord 4095
+		for( int i = 0; i < 4095; i++ )
+		{
+			edges.push_back( { 2, 7, 500 } );
+		}
+		edges.push_back( { 2, 3, 3 } );	// ord 4095
+		edges.push_back( { 3, 4, 4 } );	// ord 0
+		edges.push_back( { 4, 5, 5 } );	// ord 0
+		edges.push_back( { 5, 6, 6 } );	// ord 0
+		edges.push_back( { 6, 5, 6 } );	// ord 0
+		edges.push_back( { 7, 6, 500 } );	// ord 0
+
+		BuildTestFixture( 8, { 0, 1, 1, 1, 1, 1, 1, 1 }, { 0, 0, 0, 0, 0, 0, 0, 0 }, edges, f, active, index, origin );
+		const nl::U n = ( nl::U )active.size();	// 7
+		const nl::U e12 = f.g.out[1] + 4095;
+		const nl::U e23 = f.g.out[2] + 4095;
+		const nl::U e34 = f.g.out[3] + 0;
+		const nl::U e45 = f.g.out[4] + 0;
+		const nl::U e56 = f.g.out[5] + 0;
+
+		TestLevelSpec lv;
+		lv.K = 4;
+		lv.m = 2;
+		lv.wpArea = { 1, 3 };	// enabled 1 (area 2), enabled 3 (area 4)
+		lv.outW.assign( size_t( n ) * lv.K, nl::NONE );
+		lv.outT.assign( size_t( n ) * lv.K, 0 );
+		lv.outOrd.assign( size_t( n ) * lv.K, nl::NONE );
+		lv.inW.assign( size_t( n ) * lv.K, nl::NONE );
+		lv.inT.assign( size_t( n ) * lv.K, 0 );
+		lv.inOrd.assign( size_t( n ) * lv.K, nl::NONE );
+		lv.inFar.assign( size_t( n ) * lv.K, nl::NONE );
+
+		auto setOut = [&]( nl::U a, nl::U slot, nl::U wp, nl::U t, nl::U ord )
+		{
+			const size_t i = size_t( a ) * lv.K + slot;
+			lv.outW[i] = wp;
+			lv.outT[i] = t;
+			lv.outOrd[i] = ord;
+		};
+		auto setIn = [&]( nl::U a, nl::U slot, nl::U wp, nl::U t, nl::U ord, nl::U far )
+		{
+			const size_t i = size_t( a ) * lv.K + slot;
+			lv.inW[i] = wp;
+			lv.inT[i] = t;
+			lv.inOrd[i] = ord;
+			lv.inFar[i] = far;
+		};
+
+		setOut( 0, 0, 0, 2, 4095 );
+		setOut( 1, 0, 0, 0, nl::NONE );
+		setOut( 2, 0, 1, 4, 0 );
+		setOut( 3, 0, 1, 0, nl::NONE );
+
+		setIn( 1, 0, 0, 0, nl::NONE, nl::NONE );
+		setIn( 2, 0, 0, 3, FindInOrd( f, 3, e23 ), 4095 );
+		setIn( 3, 0, 1, 0, nl::NONE, nl::NONE );
+		setIn( 4, 0, 1, 5, FindInOrd( f, 5, e45 ), 0 );
+		setIn( 5, 0, 1, 11, FindInOrd( f, 6, e56 ), 0 );
+
+		lv.hopIndex = { 0, 1, 1 };
+		lv.hopZ = { 1 };
+		lv.hopKind = { 2 };
+		lv.hopLong = { 0 };
+		lv.longOff = { 0 };
+		lv.longLen = { 2 };
+		lv.longTime = { 7 };
+		lv.pathOrds = { 4095, 0 };
+		lv.cols.resize( 2 );
+		lv.cols[1].push_back( std::make_tuple( 0u, 7u, 0u ) );
+
+		std::vector<TestPatchSpec> startP = { { 5, 0, 4095 } };
+		std::vector<TestPatchSpec> contP = { { 5, 1, 4095 } };
+
+		nl::Blob blob;
+		if( !BuildPackedListsBlob( 5, n, 4, 4, lv, startP, contP, blob ) )
+		{
+			Fail( "nlw5 oob=13: BlobFromMemory failed" );
+		}
+		else
+		{
+			nl::Runtime rt( blob, f, active, index, origin );
+			if( rt.formatVersion != 5 || rt.ordBytes != 2 || rt.patchStride != 5 || rt.lv[0].oob != 13 || rt.lv[0].farb != 13 )
+			{
+				Fail( "nlw5 oob=13: unexpected metadata/widths" );
+			}
+			else if( !VerifyWalkMatchesWrite( rt, 0, 5, { e12, e23, e34, e45, e56 }, 1 ) )
+			{
+				Fail( "nlw5 oob=13: patch stride=5 Walk/Write mismatch" );
+			}
+			else if( !VerifyWalkMatchesWrite( rt, 1, 4, { e23, e34, e45 }, 1 ) )
+			{
+				Fail( "nlw5 oob=13: long-hop ordBytes=2 Walk/Write mismatch" );
+			}
+			else
+			{
+				Pass( "nlw5 outDeg=4096 (oob=13, farb=13, ordBytes=2, patchStride=5)" );
+			}
+		}
+	}
+	catch( const std::exception& e )
+	{
+		Fail( va( "nlw5 oob=13 threw: %s", e.what() ) );
+	}
+
+	// 2. nlw5 synthetic graph: in-degree 8201 (iob == 14 > 13) + backward piece traversal
+	try
+	{
+		nl::Fixture4 f;
+		std::vector<nl::U> active, index, origin;
+		std::vector<RawEdgeSpec> edges;
+		edges.push_back( { 1, 4, 2 } );
+		for( int i = 0; i < 4100; i++ )
+		{
+			edges.push_back( { 2, 5, 999 } );
+		}
+		for( int i = 0; i < 4100; i++ )
+		{
+			edges.push_back( { 3, 5, 999 } );
+		}
+		edges.push_back( { 4, 5, 3 } );
+		edges.push_back( { 5, 4, 999 } );
+
+		BuildTestFixture( 6, { 0, 1, 1, 1, 1, 1 }, { 0, 0, 0, 0, 0, 0 }, edges, f, active, index, origin );
+		const nl::U n = ( nl::U )active.size();	// 5
+		const nl::U e14 = f.g.out[1] + 0;
+		const nl::U e45 = f.g.out[4] + 0;
+		const nl::U inOrd45 = FindInOrd( f, 5, e45 );	// 8200
+
+		TestLevelSpec lv;
+		lv.K = 4;
+		lv.m = 2;
+		lv.wpArea = { 0, 4 };	// enabled 0 (area 1), enabled 4 (area 5)
+		lv.outW.assign( size_t( n ) * lv.K, nl::NONE );
+		lv.outT.assign( size_t( n ) * lv.K, 0 );
+		lv.outOrd.assign( size_t( n ) * lv.K, nl::NONE );
+		lv.inW.assign( size_t( n ) * lv.K, nl::NONE );
+		lv.inT.assign( size_t( n ) * lv.K, 0 );
+		lv.inOrd.assign( size_t( n ) * lv.K, nl::NONE );
+		lv.inFar.assign( size_t( n ) * lv.K, nl::NONE );
+
+		lv.outW[0 * lv.K + 0] = 0;
+		lv.outW[4 * lv.K + 0] = 1;
+
+		lv.inW[0 * lv.K + 0] = 0;
+		lv.inW[3 * lv.K + 0] = 0;
+		lv.inT[3 * lv.K + 0] = 2;
+		lv.inOrd[3 * lv.K + 0] = FindInOrd( f, 4, e14 );
+		lv.inFar[3 * lv.K + 0] = 0;
+		lv.inW[4 * lv.K + 0] = 0;
+		lv.inT[4 * lv.K + 0] = 5;
+		lv.inOrd[4 * lv.K + 0] = inOrd45;
+		lv.inFar[4 * lv.K + 0] = 0;
+
+		lv.hopIndex = { 0, 1, 1 };
+		lv.hopZ = { 1 };
+		lv.hopKind = { 1 };	// backward hop
+		lv.hopLong = { nl::NONE };
+		lv.cols.resize( 2 );
+		lv.cols[1].push_back( std::make_tuple( 0u, 5u, 0u ) );
+
+		nl::Blob blob;
+		if( !BuildPackedListsBlob( 5, n, 4, 4, lv, {}, {}, blob ) )
+		{
+			Fail( "nlw5 iob=14: BlobFromMemory failed" );
+		}
+		else
+		{
+			nl::Runtime rt( blob, f, active, index, origin );
+			if( rt.formatVersion != 5 || rt.lv[0].iob != 14 || inOrd45 != 8200 )
+			{
+				Fail( "nlw5 iob=14: unexpected iob/inOrd" );
+			}
+			else if( !VerifyWalkMatchesWrite( rt, 0, 4, { e14, e45 }, 1 ) )
+			{
+				Fail( "nlw5 iob=14: backward traversal Walk/Write mismatch" );
+			}
+			else
+			{
+				Pass( "nlw5 inDeg=8201 (iob=14 > 13, backward InOrd+InFar)" );
+			}
+		}
+	}
+	catch( const std::exception& e )
+	{
+		Fail( va( "nlw5 iob=14 threw: %s", e.what() ) );
+	}
+
+	// 3. nlw4 backward-compatible load + Ask / Write / Walk
+	try
+	{
+		nl::Fixture4 f;
+		std::vector<nl::U> active, index, origin;
+		std::vector<RawEdgeSpec> edges = { { 1, 2, 2 }, { 2, 3, 3 }, { 3, 2, 3 } };
+		BuildTestFixture( 4, { 0, 1, 1, 1 }, { 0, 0, 0, 0 }, edges, f, active, index, origin );
+		const nl::U n = ( nl::U )active.size();	// 3
+		const nl::U e12 = f.g.out[1];
+		const nl::U e23 = f.g.out[2];
+
+		TestLevelSpec lv;
+		lv.K = 4;
+		lv.m = 1;
+		lv.wpArea = { 1 };
+		lv.outW.assign( size_t( n ) * lv.K, nl::NONE );
+		lv.outT.assign( size_t( n ) * lv.K, 0 );
+		lv.outOrd.assign( size_t( n ) * lv.K, nl::NONE );
+		lv.inW.assign( size_t( n ) * lv.K, nl::NONE );
+		lv.inT.assign( size_t( n ) * lv.K, 0 );
+		lv.inOrd.assign( size_t( n ) * lv.K, nl::NONE );
+		lv.inFar.assign( size_t( n ) * lv.K, nl::NONE );
+
+		lv.outW[0 * lv.K + 0] = 0;
+		lv.outT[0 * lv.K + 0] = 2;
+		lv.outOrd[0 * lv.K + 0] = 0;
+		lv.outW[1 * lv.K + 0] = 0;
+
+		lv.inW[1 * lv.K + 0] = 0;
+		lv.inW[2 * lv.K + 0] = 0;
+		lv.inT[2 * lv.K + 0] = 3;
+		lv.inOrd[2 * lv.K + 0] = 0;
+		lv.inFar[2 * lv.K + 0] = 0;
+
+		lv.hopIndex = { 0, 0 };
+		lv.cols.resize( 1 );
+
+		nl::Blob blob;
+		if( !BuildPackedListsBlob( 4, n, 4, 4, lv, {}, {}, blob ) )
+		{
+			Fail( "nlw4 compat: BlobFromMemory failed" );
+		}
+		else
+		{
+			nl::Runtime rt( blob, f, active, index, origin );
+			if( rt.formatVersion != 4 || rt.ordBytes != 1 || rt.patchStride != 4 )
+			{
+				Fail( "nlw4 compat: unexpected formatVersion/ordBytes" );
+			}
+			else if( !VerifyWalkMatchesWrite( rt, 0, 2, { e12, e23 }, 1 ) )
+			{
+				Fail( "nlw4 compat: Walk/Write mismatch" );
+			}
+			else
+			{
+				Pass( "nlw4 backward-compatible load + Ask + Walk" );
+			}
+		}
+	}
+	catch( const std::exception& e )
+	{
+		Fail( va( "nlw4 compat threw: %s", e.what() ) );
+	}
+
+	// 4. .nld4 refusal test: Deg(da[p]) == 256 > 255 throws "door area record"
+	try
+	{
+		nl::Fixture4 f;
+		std::vector<nl::U> active, index, origin;
+		std::vector<RawEdgeSpec> edges;
+		edges.push_back( { 1, 2, 2 } );
+		edges.push_back( { 1, 3, 20 } );
+		for( int i = 0; i < 256; i++ )
+		{
+			edges.push_back( { 2, 3, 5 } );
+		}
+		edges.push_back( { 3, 1, 20 } );
+
+		BuildTestFixture( 4, { 0, 1, 1, 1 }, { 0, 0, 1, 0 }, edges, f, active, index, origin );
+		const nl::U n = ( nl::U )active.size();	// 2 (areas 1 and 3)
+
+		TestLevelSpec lv;
+		lv.K = 4;
+		lv.m = 1;
+		lv.wpArea = { 0 };
+		lv.outW.assign( size_t( n ) * lv.K, nl::NONE );
+		lv.outT.assign( size_t( n ) * lv.K, 0 );
+		lv.outOrd.assign( size_t( n ) * lv.K, nl::NONE );
+		lv.inW.assign( size_t( n ) * lv.K, nl::NONE );
+		lv.inT.assign( size_t( n ) * lv.K, 0 );
+		lv.inOrd.assign( size_t( n ) * lv.K, nl::NONE );
+		lv.inFar.assign( size_t( n ) * lv.K, nl::NONE );
+		lv.outW[0] = 0;
+		lv.inW[0] = 0;
+		lv.hopIndex = { 0, 0 };
+		lv.cols.resize( 1 );
+
+		nl::Blob lists;
+		if( !BuildPackedListsBlob( 4, n, 4, 4, lv, {}, {}, lists ) )
+		{
+			Fail( ".nld4 refusal: failed to build lists blob" );
+		}
+		else
+		{
+			nl::Runtime rt( lists, f, active, index, origin );
+
+			nl::Blob rawLayer;
+			auto& dmeta = rawLayer.Add( "door.meta" );
+			nl::Put( dmeta, 3, 4 );		// version 3
+			nl::Put( dmeta, n, 4 );		// n
+			nl::Put( dmeta, f.g.n, 4 );	// N
+			nl::Put( dmeta, 1, 4 );		// D
+			nl::Put( dmeta, 1, 4 );		// R
+			nl::Put( dmeta, 1, 4 );		// rb
+			nl::Put( dmeta, 1, 4 );		// gb
+			nl::Put( dmeta, 1, 4 );		// pb
+			nl::Put( dmeta, 684, 4 );	// legSlack
+			nl::Put( dmeta, 0, 4 );		// originSpread
+			nl::Put( dmeta, 1, 4 );		// G
+			nl::Put( dmeta, 0, 4 );		// P
+			nl::Put( dmeta, 1, 4 );		// T
+			nl::Put( dmeta, lists.Bytes(), 8 );
+			nl::Put( dmeta, nl::Fnv( lists ), 8 );
+			nl::Put( dmeta, 0, 8 );		// hash placeholder (68..75)
+
+			auto& da = rawLayer.Add( "door.area" );
+			nl::Put( da, 2, 4 );		// da[0] = area 2 (Deg == 256)
+			nl::Put( da, 1, 1 );		// tb
+			nl::Put( da, 1, 1 );		// xb
+			nl::Put( da, 0, 2 );		// grp
+			nl::Put( da, 65535, 2 );	// pk = NONE
+
+			rawLayer.Add( "door.regionOf" ).assign( nl::BitBytes( n, 2 ), 0 );
+			rawLayer.Add( "door.block" ).assign( 6, 0xFF );
+			rawLayer.Add( "door.besideIndex" ).assign( 8, 0 );
+			rawLayer.Add( "door.beside" );
+			rawLayer.Add( "door.fields" );
+			rawLayer.Add( "door.table" ).assign( 5, 0 );
+			rawLayer.Add( "door.pocket" );
+			rawLayer.Add( "door.mouthIndex" ).assign( 4, 0 );
+			rawLayer.Add( "door.mouths" );
+			rawLayer.Add( "door.thruIndex" ).assign( 8, 0 );
+			rawLayer.Add( "door.thru" );
+			rawLayer.Add( "door.regionPocket" ).assign( 2, 0xFF );
+
+			const nl::W layerHash = nl::LayerHash( rawLayer );
+			for( nl::U k = 0; k < 8; k++ )
+			{
+				dmeta[68 + k] = uint8_t( layerHash >> ( 8 * k ) );
+			}
+
+			nl::Blob layer;
+			if( !SerializeAndParseBlob( rawLayer, layer ) )
+			{
+				Fail( ".nld4 refusal: BlobFromMemory failed on layer" );
+			}
+			else
+			{
+				bool threw = false;
+				idStr errText;
+				try
+				{
+					nl::Doors doors( layer, lists, rt );
+					( void )doors;
+				}
+				catch( const std::runtime_error& e )
+				{
+					threw = true;
+					errText = e.what();
+				}
+				if( threw && errText.Find( "door area record" ) >= 0 )
+				{
+					Pass( ".nld4 Deg(da[p])==256 cleanly refused ('door area record')" );
+				}
+				else
+				{
+					Fail( va( ".nld4 refusal: expected 'door area record' throw, got threw=%d (%s)", threw ? 1 : 0, errText.c_str() ) );
+				}
+			}
+		}
+	}
+	catch( const std::exception& e )
+	{
+		Fail( va( ".nld4 refusal test setup threw: %s", e.what() ) );
+	}
+
+	outReport += va( "AAS_RunRouterBinaryUnitTests: %d passed, %d failed\n", passed, failed );
+	return ( failed == 0 );
+}
+#endif

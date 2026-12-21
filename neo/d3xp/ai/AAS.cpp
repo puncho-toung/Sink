@@ -32,8 +32,10 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "AAS_local.h"
 #include "AAS_router.h"	//puncho - R2 router
+#include "../../framework/Prefetch.h"
 
-static idCVar aas_router( "aas_router", "0", CVAR_GAME | CVAR_BOOL, "1 = answer RouteToGoalArea from a map's baked router files when it has them; read when a map loads" );	//puncho - R2 router
+extern idCVar aas_runtimeFixes;
+static idCVar aas_router( "aas_router", "1", CVAR_GAME | CVAR_BOOL, "1 = answer RouteToGoalArea from a map's baked router files when it has them; read when a map loads" );	//puncho - R2 router
 #include "../Game_local.h"		//puncho - ai-harness: gameLocal.aiStats
 
 /*
@@ -91,6 +93,7 @@ idAASLocal::idAASLocal()
 	routerRev = 1u;
 	globalEpoch = 1u;
 	latchedObstacleFix = false;
+	latchedRuntimeFixes = true;
 	areaStateBatchDepth = 0;
 	batchCommitCount = 0;
 	activeObstacleSlotCount = 0;
@@ -102,6 +105,9 @@ idAASLocal::idAASLocal()
 	lastKeepClearedObstacles = 0;
 	lastObsLineTestsRun = 0;
 	lastObsLineTestsSkipped = 0;
+	rejectedBaasTime = FILE_NOT_FOUND_TIMESTAMP;
+	rejectedBaasSectionsCRC = 0;
+	rejectedBaasValid = false;
 	cacheListStart = NULL;
 	cacheListEnd = NULL;
 	//puncho end - R2 widening
@@ -226,16 +232,73 @@ bool idAASLocal::Init( const idStr& mapName, unsigned int mapFileCRC )
 	// load would take the file's bytes out of the prefetch store (com_prefetch), and the load would then read
 	// the disk again.
 	const bool obsFixActive = AAS_ObstacleFixActive();
+	const bool runtimeFixesActive = aas_runtimeFixes.GetBool();
+	const bool loadBinaryActive = aas_loadBinary.GetBool();
 	bool keep = false;
 	if( file && mapName.Icmp( file->GetName() ) == 0 && mapFileCRC == file->GetCRC() )
 	{
-		ID_TIME_T diskTime = FILE_NOT_FOUND_TIMESTAMP;
-		fileSystem->ReadFile( mapName, NULL, &diskTime );	// without a buffer: nothing is kept; the time is what is wanted
-		keep = ( diskTime == file->GetFileTime() );
-		if( keep && latchedObstacleFix != obsFixActive )
+		if( latchedObstacleFix != obsFixActive || latchedRuntimeFixes != runtimeFixesActive )
 		{
-			// WP-AD4 (Carbon M1 / Fable M2): Force clean non-keep reload when aas_obstacleFix changed between maps
+			// Force clean non-keep reload when aas_obstacleFix or aas_runtimeFixes changed between maps
 			keep = false;
+		}
+		else if( file->LoadedFromBinary() && !loadBinaryActive )
+		{
+			keep = false;
+		}
+		else
+		{
+			const char* probePath = ( file->GetLoadedPath()[0] != '\0' ) ? file->GetLoadedPath() : mapName.c_str();
+			if( file->LoadedFromBinary() )
+			{
+				if( file->GetFileTime() > 0 )
+				{
+					resolvedFile_t loc;
+					if( fileSystem->LocateFile( probePath, loc, FSFLAG_SEARCH_DIRS ) )
+					{
+						if( loc.timestamp > 0 )
+						{
+							keep = ( loc.timestamp == file->GetFileTime() );
+						}
+						else
+						{
+							baasHeader_t hdr;
+							keep = idAASFile::ReadBinaryHeader( probePath, hdr ) &&
+								   hdr.contentHash64 == file->GetContentHash64() &&
+								   hdr.sectionsCRC32 == file->GetSectionsCRC32() &&
+								   hdr.propBakeCRC == file->GetPropBakeCRC();
+						}
+					}
+				}
+				else
+				{
+					baasHeader_t hdr;
+					keep = idAASFile::ReadBinaryHeader( probePath, hdr ) &&
+						   hdr.contentHash64 == file->GetContentHash64() &&
+						   hdr.sectionsCRC32 == file->GetSectionsCRC32() &&
+						   hdr.propBakeCRC == file->GetPropBakeCRC();
+				}
+			}
+			else if( file->GetFileTime() > 0 )
+			{
+				resolvedFile_t loc;
+				if( fileSystem->LocateFile( probePath, loc, FSFLAG_SEARCH_DIRS ) && loc.timestamp > 0 )
+				{
+					keep = ( loc.timestamp == file->GetFileTime() );
+				}
+			}
+		}
+		if( keep && !file->LoadedFromBinary() && loadBinaryActive )
+		{
+			baasHeader_t hdr;
+			ID_TIME_T baasTime = FILE_NOT_FOUND_TIMESTAMP;
+			if( idAASFile::ShouldPreferBinary( mapName.c_str(), mapFileCRC, false, &hdr, &baasTime ) )
+			{
+				if( !( rejectedBaasValid && baasTime == rejectedBaasTime && hdr.sectionsCRC32 == rejectedBaasSectionsCRC ) )
+				{
+					keep = false;
+				}
+			}
 		}
 #if !defined( ID_RETAIL )
 		if( keep && AAS_FlatReachVerifyEnabled() && file->HasFlatReach() && !file->HasLegacyReach() )
@@ -250,6 +313,7 @@ bool idAASLocal::Init( const idStr& mapName, unsigned int mapFileCRC )
 		common->Printf( "Keeping %s\n", file->GetName() );
 		ValidateSettingsAgainstDefs();
 		latchedObstacleFix = obsFixActive;
+		latchedRuntimeFixes = runtimeFixesActive;
 #if !defined( ID_RETAIL )
 		VisFree();	//puncho - Phase 2C K5.3: a new game on the kept file: the view floods again when it is next drawn
 #endif
@@ -287,12 +351,26 @@ bool idAASLocal::Init( const idStr& mapName, unsigned int mapFileCRC )
 		file = AASFileManager->LoadAAS( mapName, mapFileCRC );
 		if( !file )
 		{
+			rejectedBaasValid = false;
 			common->DWarning( "Couldn't load AAS file: '%s'", mapName.c_str() );
 			return false;
+		}
+		rejectedBaasValid = false;
+		if( !file->LoadedFromBinary() && loadBinaryActive )
+		{
+			baasHeader_t hdr;
+			ID_TIME_T baasTime = FILE_NOT_FOUND_TIMESTAMP;
+			if( idAASFile::ShouldPreferBinary( mapName.c_str(), mapFileCRC, false, &hdr, &baasTime ) )
+			{
+				rejectedBaasTime = baasTime;
+				rejectedBaasSectionsCRC = hdr.sectionsCRC32;
+				rejectedBaasValid = true;
+			}
 		}
 
 		ValidateSettingsAgainstDefs();
 		latchedObstacleFix = obsFixActive;
+		latchedRuntimeFixes = runtimeFixesActive;
 
 		SetupRouting();
 		SetupWallCache();	//puncho - ai-avoidance (WP-A2)

@@ -55,7 +55,9 @@ struct Route {                                          // the answer to one ask
 
 struct Runtime {
   const Fixture4& f; const std::vector<U>& active; const std::vector<U>& index; const std::vector<U>& origin;
-  U n = 0, NL = 0, maxPrefix = 0, maxBack = 0, startCount = 0, contCount = 0; View lv[4];
+  U n = 0, NL = 0, maxPrefix = 0, maxBack = 0, startCount = 0, contCount = 0;
+  U formatVersion = 4, ordBytes = 1, patchStride = 4;
+  View lv[4];
   const uint8_t *startIndex = nullptr, *start = nullptr, *contIndex = nullptr, *cont = nullptr;
   const uint8_t* closed = nullptr;       // per area (graph number): 1 = closed now; null = none closed
   std::vector<W> colMagic[4];            // per level and target waypoint: ModMagic of its column's slot count (0: an empty column). Made at load.
@@ -91,19 +93,25 @@ struct Runtime {
   // ---- load: take the sections and refuse anything a walk could trip over
   Runtime(const Blob& b, const Fixture4& fx, const std::vector<U>& ac, const std::vector<U>& ix, const std::vector<U>& org) : f(fx), active(ac), index(ix), origin(org) {
     Need(b.HasSpare(), "a packed file in memory without the spare bytes after its sections (Blob::Load makes them)");
-    const auto& meta = b.Get("meta"); Need(meta.size() >= 20 && Rd(meta.data(), 4) == 4, "packed version"); n = U(Rd(meta.data() + 4, 4)); NL = U(Rd(meta.data() + 8, 4)); maxPrefix = U(Rd(meta.data() + 12, 4)); maxBack = U(Rd(meta.data() + 16, 4));
-    Need(n == active.size() && NL >= 1 && NL <= 4 && meta.size() == 20 + 52 * size_t(NL) && maxPrefix <= NL_PREFIX_CAP, "packed header does not fit this map");
+    const auto& meta = b.Get("meta"); Need(meta.size() >= 20, "packed version"); const U ver = U(Rd(meta.data(), 4)); Need(ver == 4 || ver == 5, "packed version"); formatVersion = ver;
+    n = U(Rd(meta.data() + 4, 4)); NL = U(Rd(meta.data() + 8, 4)); maxPrefix = U(Rd(meta.data() + 12, 4)); maxBack = U(Rd(meta.data() + 16, 4));
+    U metaOff = 20;
+    if (ver == 4) { ordBytes = 1; Need(meta.size() == 20 + 52 * size_t(NL), "packed header does not fit this map"); }
+    else { Need(meta.size() >= 24, "packed header"); ordBytes = U(Rd(meta.data() + 20, 4)); Need((ordBytes == 1 || ordBytes == 2) && meta.size() == 24 + 52 * size_t(NL), "packed header does not fit this map"); metaOff = 24; }
+    patchStride = 3 + ordBytes;
+    Need(n == active.size() && NL >= 1 && NL <= 4 && maxPrefix <= NL_PREFIX_CAP, "packed header does not fit this map");
     for (const auto& e : f.g.edges) Need(e.w >= 1, "a reach of time 0: the records' times could not tell an area from its waypoint");
     auto deg = [&](U area) { return f.g.out[active[area] + 1] - f.g.out[active[area]]; }; auto degIn = [&](U area) { return f.g.in[active[area] + 1] - f.g.in[active[area]]; };
-    for (U lev = 0; lev < NL; ++lev) { View& v = lv[lev]; const uint8_t* q = meta.data() + 20 + 52 * size_t(lev);
+    const U maxOO = (ver == 5) ? 13 : 8; const U maxIO = (ver == 5) ? 24 : 8;
+    for (U lev = 0; lev < NL; ++lev) { View& v = lv[lev]; const uint8_t* q = meta.data() + metaOff + 52 * size_t(lev);
       v.cap = U(Rd(q, 4)); v.K = U(Rd(q + 4, 4)); v.range = U(Rd(q + 8, 4)); v.m = U(Rd(q + 12, 4));
       v.wb = U(Rd(q + 16, 4)); v.tb = U(Rd(q + 20, 4)); v.oob = U(Rd(q + 24, 4)); v.iob = U(Rd(q + 28, 4)); v.farb = U(Rd(q + 32, 4)); v.hb = U(Rd(q + 36, 4)); v.hopb = U(Rd(q + 40, 4)); v.db = U(Rd(q + 44, 4)); v.lb = U(Rd(q + 48, 4));
-      Need(v.K >= 1 && v.K <= 8 && v.wb >= 1 && v.wb <= 24 && v.tb >= 1 && v.tb <= 24 && v.oob >= 1 && v.oob <= 8 && v.iob >= 1 && v.iob <= 8 && v.farb >= 1 && v.farb <= 8
+      Need(v.K >= 1 && v.K <= 8 && v.wb >= 1 && v.wb <= 24 && v.tb >= 1 && v.tb <= 24 && v.oob >= 1 && v.oob <= maxOO && v.iob >= 1 && v.iob <= maxIO && v.farb >= 1 && v.farb <= maxOO
            && v.hb >= 1 && v.hb <= 24 && v.hopb >= 1 && v.hopb <= 8 && v.db >= 1 && v.db <= 8 && v.lb <= 24, "packed level header");
       v.outBits = v.wb + v.tb + v.oob; v.inBits = v.wb + v.tb + v.iob + v.farb; v.hopBits = v.wb + 2 + v.lb; v.slotBits = v.wb + v.hb + v.hopb + v.db;
       v.pad = (U(1) << v.wb) - 1; v.ooNone = (U(1) << v.oob) - 1; v.ioNone = (U(1) << v.iob) - 1; v.farNone = (U(1) << v.farb) - 1; Need(v.m <= v.pad, "waypoint count against its field");
       const auto &wa = b.Get(Sec(lev, "wpArea")), &o = b.Get(Sec(lev, "out")), &in = b.Get(Sec(lev, "in")), &hi = b.Get(Sec(lev, "hopIndex")), &hp = b.Get(Sec(lev, "hops")), &ci = b.Get(Sec(lev, "colIndex")), &tb = b.Get(Sec(lev, "table")), &lg = b.Get(Sec(lev, "long")), &ph = b.Get(Sec(lev, "paths"));
-      v.lng = lg.data(); v.paths = ph.data(); v.longCount = U(lg.size() / 9); v.pathBytes = U(ph.size()); Need(lg.size() % 9 == 0 && (v.lb == 0) == (v.longCount == 0) && (v.lb == 0 || v.longCount < (U(1) << v.lb)), "long hop section size");
+      v.lng = lg.data(); v.paths = ph.data(); v.longCount = U(lg.size() / 9); v.pathBytes = U(ph.size()); Need(lg.size() % 9 == 0 && ph.size() == size_t(v.pathBytes) && v.pathBytes % ordBytes == 0 && (v.lb == 0) == (v.longCount == 0) && (v.lb == 0 || v.longCount < (U(1) << v.lb)), "long hop section size");
       Need(wa.size() == 3 * size_t(v.m) && hi.size() == 4 * (size_t(v.m) + 1) && ci.size() == 4 * (size_t(v.m) + 1), "packed section sizes");
       v.wpArea = wa.data(); v.out = o.data(); v.in = in.data(); v.hopIndex = hi.data(); v.hops = hp.data(); v.colIndex = ci.data(); v.table = tb.data();
       v.hopCount = U(Rd(v.hopIndex + 4 * size_t(v.m), 4)); v.entries = U(Rd(v.colIndex + 4 * size_t(v.m), 4));     // the indexes end on the counts; the sections must hold exactly that many records
@@ -125,8 +133,8 @@ struct Runtime {
       Need(Rd(v.hopIndex, 4) == 0 && Rd(v.colIndex, 4) == 0, "packed index ends");
       for (U x = 0; x < v.m; ++x) { const U h0 = U(Rd(v.hopIndex + 4 * size_t(x), 4)), h1 = U(Rd(v.hopIndex + 4 * size_t(x) + 4, 4)); Need(h0 <= h1 && h1 <= v.hopCount && h1 - h0 < 255, "hop index");
         for (U h = h0; h < h1; ++h) { U z, kind, w; const U li = HopRaw(v, x, h - h0, z, kind, w); Need(w != BIG, "hop without its record"); if (kind != 2) continue;
-          const uint8_t* lp = v.lng + 9 * size_t(li); const U off = U(Rd(lp, 4)), len = U(Rd(lp + 4, 2)); Need(len >= 1 && W(off) + len <= v.pathBytes, "long hop path range"); U at = WpArea(v, x); W sum = 0;   // the stored path leads from x to z in the stored time
-          for (U i = 0; i < len; ++i) { const U ord = v.paths[off + i]; Need(ord < deg(at), "long hop reach position"); const auto& e = f.g.edges[OutReach(at, ord)]; Need(index[e.to] != NONE, "long hop reach target"); sum += e.w; at = index[e.to]; }
+          const uint8_t* lp = v.lng + 9 * size_t(li); const U off = U(Rd(lp, 4)), len = U(Rd(lp + 4, 2)); Need(len >= 1 && off % ordBytes == 0 && W(off) + W(len) * ordBytes <= v.pathBytes, "long hop path range"); U at = WpArea(v, x); W sum = 0;   // the stored path leads from x to z in the stored time
+          for (U i = 0; i < len; ++i) { const U ord = U(Rd(v.paths + off + size_t(i) * ordBytes, ordBytes)); Need(ord < deg(at), "long hop reach position"); const auto& e = f.g.edges[OutReach(at, ord)]; Need(index[e.to] != NONE, "long hop reach target"); sum += e.w; at = index[e.to]; }
           Need(at == WpArea(v, z) && sum == w, "long hop path does not reach its waypoint in its time"); } }
       colMagic[lev].assign(v.m, 0); for (U y = 0; y < v.m; ++y) { const U c0 = U(Rd(v.colIndex + 4 * size_t(y), 4)), c1 = U(Rd(v.colIndex + 4 * size_t(y) + 4, 4)); Need(c0 <= c1 && c1 <= v.entries, "table index"); if (c1 > c0) colMagic[lev][y] = ModMagic(c1 - c0);
         for (U c = c0; c < c1; ++c) { const W p = SlotPos(v, c); const U x = SlotX(v, p), h = SlotH(v, p), hop = SlotHop(v, p);
@@ -136,12 +144,13 @@ struct Runtime {
           if (z == y) Need(h == w, "table entry time at the target"); else { const W r = EntryRaw(v, z, y); Need(r != NOPOS && SlotH(v, r) + w == h, "table entry does not continue"); } } }
     }
     const auto &si = b.Get("startIndex"), &sb = b.Get("start"), &ci = b.Get("contIndex"), &cb = b.Get("cont");
-    Need(si.size() == 4 * (size_t(n) + 1) && ci.size() == si.size() && sb.size() % 4 == 0 && cb.size() % 4 == 0, "patch section sizes");
-    startIndex = si.data(); start = sb.data(); contIndex = ci.data(); cont = cb.data(); startCount = U(sb.size() / 4); contCount = U(cb.size() / 4);
+    Need(si.size() == 4 * (size_t(n) + 1) && ci.size() == si.size() && sb.size() % patchStride == 0 && cb.size() % patchStride == 0, "patch section sizes");
+    startIndex = si.data(); start = sb.data(); contIndex = ci.data(); cont = cb.data(); startCount = U(sb.size() / patchStride); contCount = U(cb.size() / patchStride);
     for (int which = 0; which < 2; ++which) { const uint8_t* ix = which ? contIndex : startIndex; const uint8_t* body = which ? cont : start; const U count = which ? contCount : startCount;
       Need(Rd(ix, 4) == 0 && Rd(ix + 4 * size_t(n), 4) == count, "patch index ends");
       for (U g = 0; g < n; ++g) { const U p0 = U(Rd(ix + 4 * size_t(g), 4)), p1 = U(Rd(ix + 4 * size_t(g) + 4, 4)); Need(p0 <= p1 && p1 <= count, "patch index");
-        for (U p = p0; p < p1; ++p) { const U area = U(Rd(body + 4 * size_t(p), 3)), ord = body[4 * size_t(p) + 3]; Need(area < n && area != g && (p == p0 || U(Rd(body + 4 * size_t(p) - 4, 3)) < area || (!which && U(Rd(body + 4 * size_t(p) - 4, 3)) == area)) && ord < deg(area) && index[f.g.edges[OutReach(area, ord)].to] != NONE, "patch record"); } } }
+        for (U p = p0; p < p1; ++p) { const uint8_t* rec = body + size_t(patchStride) * p; const U area = U(Rd(rec, 3)), ord = U(Rd(rec + 3, ordBytes));
+          Need(area < n && area != g && (p == p0 || U(Rd(body + size_t(patchStride) * (p - 1), 3)) < area || (!which && U(Rd(body + size_t(patchStride) * (p - 1), 3)) == area)) && ord < deg(area) && index[f.g.edges[OutReach(area, ord)].to] != NONE, "patch record"); } } }
   }
   // hop number `hop` of waypoint x: its target, kind, and time (read from the Out or In record that carries it; BIG if absent)
   // Returns the stored path's number for kind 2, else NONE.
@@ -155,12 +164,12 @@ struct Runtime {
   static W Bits(const uint8_t* base, W pos, U width, Meter& m) { m.Tick(Fld(BytesAt(pos, width))); return RdBits8(base, pos, width); }
   U PatchLower(const uint8_t* ix, const uint8_t* body, U g, U area, U& end, Meter& m) const {   // first patch of the goal whose area is not below `area`
     m.Tick(2 + 2 * Fld(4)); U lo = U(Rd(ix + 4 * size_t(g), 4)); end = U(Rd(ix + 4 * size_t(g) + 4, 4)); U hi = end;
-    while (lo < hi) { m.Tick(3 + 2 + 2 + Fld(3) + 3 + 2); const U mid = (lo + hi) / 2; if (U(Rd(body + 4 * size_t(mid), 3)) < area) lo = mid + 1; else hi = mid; }
+    while (lo < hi) { m.Tick(3 + 2 + 2 + Fld(3) + 3 + 2); const U mid = (lo + hi) / 2; if (U(Rd(body + size_t(patchStride) * mid, 3)) < area) lo = mid + 1; else hi = mid; }
     m.Tick(3); return lo; }
   U PatchFind(const uint8_t* ix, const uint8_t* body, U g, U area, Meter& m) const {     // the patched reach of (area, goal), or NONE
     U end; const U lo = PatchLower(ix, body, g, area, end, m); m.Tick(3); if (lo == end) return NONE;
-    m.Tick(2 + Fld(3) + 3); const uint8_t* p = body + 4 * size_t(lo); if (U(Rd(p, 3)) != area) return NONE;
-    m.Tick(Fld(1) + 4); return OutReach(area, p[3]); }
+    m.Tick(2 + Fld(3) + 3); const uint8_t* p = body + size_t(patchStride) * lo; if (U(Rd(p, 3)) != area) return NONE;
+    m.Tick(Fld(ordBytes) + 4); return OutReach(area, U(Rd(p + 3, ordBytes))); }
   void Column(const View& v, U y, U& c0, U& slots, Meter& m) const {                     // the column of target y: its first slot and its slot count
     m.Tick(2 + 2 * Fld(4)); c0 = U(Rd(v.colIndex + 4 * size_t(y), 4)); slots = U(Rd(v.colIndex + 4 * size_t(y) + 4, 4)) - c0; }
   // The table entry of source x in that column: its slot, or NOPOS. One probe: the bucket's displacement, then the
@@ -186,8 +195,8 @@ struct Runtime {
   // ---- the patched prefix of an ask. Returns true when the answer is complete (the prefix ended on the goal).
   bool Prefix(Route& r, U s, U g, U& at, Meter& m) const {
     { U end; U p = PatchLower(startIndex, start, g, s, end, m);       // the pair's start patches in order: the first whose reach does not enter a closed area
-      for (;; ++p) { m.Tick(3 + 2); if (p == end) break; m.Tick(2 + Fld(3) + 3); const uint8_t* q = start + 4 * size_t(p); if (U(Rd(q, 3)) != s) break;
-        m.Tick(Fld(1) + 4 + 4 + 3); const U e = OutReach(s, q[3]); if (closed && closed[f.g.edges[e].to]) { m.Tick(2); continue; }
+      for (;; ++p) { m.Tick(3 + 2); if (p == end) break; m.Tick(2 + Fld(3) + 3); const uint8_t* q = start + size_t(patchStride) * p; if (U(Rd(q, 3)) != s) break;
+        m.Tick(Fld(ordBytes) + 4 + 4 + 3); const U e = OutReach(s, U(Rd(q + 3, ordBytes))); if (closed && closed[f.g.edges[e].to]) { m.Tick(2); continue; }
         Take(r, e, at, m); break; } }
     for (;;) { m.Tick(3); if (at == g) break; const U e = PatchFind(contIndex, cont, g, at, m); m.Tick(3); if (e == NONE) break; Take(r, e, at, m); }
     m.Tick(3); if (at == g) { m.Tick(8); r.found = true; r.first = r.prefix[0]; r.time = W(origin[r.first]) + r.graph + 1; return true; }
@@ -228,7 +237,7 @@ struct Runtime {
         if (bestX != bestY) { W hp; U z, kind; EntryHop(v, bestEntry, bestX, hp, z, kind, m);
           if (kind == 0) { const W q = FindOut(v, at, z, m); ord = U(Bits(v.out, q + v.wb + v.tb, v.oob, m)); }
           else if (kind == 1) { m.Tick(3 + Fld(3)); const W q = FindIn(v, WpArea(v, z), bestX, m); ord = U(Bits(v.in, q + v.wb + v.tb + v.iob, v.farb, m)); }
-          else { m.Tick(3 + 2 + Fld(4) + Fld(1)); ord = v.paths[Rd(v.lng + 9 * size_t(Bits(v.hops, hp + v.wb + 2, v.lb, m)), 4)]; } }
+          else { m.Tick(3 + 2 + Fld(4) + Fld(ordBytes)); ord = U(Rd(v.paths + Rd(v.lng + 9 * size_t(Bits(v.hops, hp + v.wb + 2, v.lb, m)), 4), ordBytes)); } }
         else { m.Tick(2); ord = U(Bits(v.in, InPos(v, g, bestJ) + v.wb + v.tb + v.iob, v.farb, m)); } }
       m.Tick(4); r.first = OutReach(at, ord); }
     m.Tick(8); r.time = W(origin[r.first]) + r.graph + 1; r.found = true;
@@ -254,7 +263,7 @@ struct Runtime {
       W hp; U z, kind; EntryHop(v, e, x, hp, z, kind, m);
       if (kind == 0) { if (!forward(z)) return count; } else if (kind == 1) { m.Tick(3 + Fld(3)); if (!backward(x, WpArea(v, z))) return count; }
       else { m.Tick(3 + 2 + Fld(4) + Fld(2)); const uint8_t* lp = v.lng + 9 * size_t(Bits(v.hops, hp + v.wb + 2, v.lb, m)); const uint8_t* path = v.paths + Rd(lp, 4); const U len = U(Rd(lp + 4, 2));
-        for (U i = 0; i < len; ++i) { m.Tick(3 + 3); if (count == want) return count; m.Tick(Fld(1) + 4); emit(OutReach(at, path[i])); }
+        for (U i = 0; i < len; ++i) { m.Tick(3 + 3); if (count == want) return count; m.Tick(Fld(ordBytes) + 4); emit(OutReach(at, U(Rd(path + size_t(i) * ordBytes, ordBytes)))); }
         m.Tick(3); }
       x = z; }
     m.Tick(3); backward(r.y, g); return count;

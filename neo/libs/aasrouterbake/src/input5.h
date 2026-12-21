@@ -702,6 +702,9 @@ struct Geo4 { Point4 start,end; };
 struct Fixture4 {
     std::string name;
     bool fly=false,synthetic=false;
+    bool hasStamp=false;
+    uint64 aasContentHash64=0,rtdContentHash64=0;
+    uint32_t settingsHash32=0,runtimeFixes=0,profileMask=0;
     FlatGraph g;
     std::vector<Point4> centres;
     std::vector<Geo4> geo;

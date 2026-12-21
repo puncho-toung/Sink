@@ -37,11 +37,11 @@ If you have questions concerning this license or the applicable additional terms
 
 	A map may have router files beside an AAS file, one set per travel-flag mask
 	("walk": TFL_WALK | TFL_AIR, "fly": TFL_WALK | TFL_AIR | TFL_FLY):
-		<aas file name>.walk.nlw4	the baked lists									(needed)
+		<aas file name>.walk.nlw5	(or .nlw4) the baked lists						(needed)
 		<aas file name>.walk.nld4	the door layer, when the map has wide doors		(optional)
 		<aas file name>.walk.rtd	the door list: the areas that doors shut and open, as the files were
 									baked with them. Text, nothing but area numbers.	(optional: no door)
-		<aas file name>.fly.nlw4, <aas file name>.fly.nld4, <aas file name>.fly.rtd
+		<aas file name>.fly.nlw5	(or .nlw4), <aas file name>.fly.nld4, <aas file name>.fly.rtd
 	When a set loads, idAASLocal::RouteToGoalArea answers asks with that mask from it instead of flooding
 	the routing cache. The files are baked by the standalone tool from the map the map compiler writes
 	(aas/AASFile_router.h). The runtime is in libs/aasrouter/ and is the code that was tested standalone.
@@ -125,5 +125,9 @@ private:
 	void					MakeAreaChanges();
 	void					CommitReachChanges();
 };
+
+#if !defined( ID_RETAIL )
+bool AAS_RunRouterBinaryUnitTests( idStr& outReport );
+#endif
 
 #endif /* !__AAS_ROUTER_H__ */

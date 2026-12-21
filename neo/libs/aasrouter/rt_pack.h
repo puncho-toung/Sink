@@ -20,6 +20,7 @@ struct Blob {
   static void Spare(std::vector<uint8_t>& v) { const size_t n = v.size(); v.reserve(n + SPARE); v.resize(n + SPARE); v.resize(n); }   // SPARE zero bytes after the end; the size stays n
   bool HasSpare() const { for (const auto& s : sec) if (s.second.capacity() < s.second.size() + SPARE) return false; return true; }
   std::vector<uint8_t>& Add(const std::string& name) { Need(sec.size() < 64, "too many packed sections"); sec.emplace_back(name, std::vector<uint8_t>()); return sec.back().second; }
+  bool Has(const std::string& name) const { for (const auto& s : sec) if (s.first == name) return true; return false; }
   const std::vector<uint8_t>& Get(const std::string& name) const { for (const auto& s : sec) if (s.first == name) return s.second; throw std::runtime_error("packed section missing: " + name); }
   W Bytes() const { W b = 0; for (const auto& s : sec) b += s.second.size(); return b; }
   struct File { FILE* fp; ~File() { if (fp) fclose(fp); } };            // closed also when a refusal leaves the function
@@ -34,7 +35,7 @@ struct Blob {
       auto& v = b.Add(name); v.reserve(size + SPARE); v.resize(size); if (size) Need(fread(v.data(), 1, size, f.fp) == size, "packed section body"); Spare(v); }
     return b; }
 };
-inline void Put(std::vector<uint8_t>& v, W x, U bytes) { Need(x < (W(1) << (8 * bytes)), "value too wide for its field"); for (U i = 0; i < bytes; ++i) v.push_back(uint8_t(x >> (8 * i))); }
+inline void Put(std::vector<uint8_t>& v, W x, U bytes) { Need(bytes >= 1 && bytes <= 8 && (bytes == 8 || x < (W(1) << (8 * bytes))), "value too wide for its field"); for (U i = 0; i < bytes; ++i) v.push_back(uint8_t(x >> (8 * i))); }
 inline W Rd(const uint8_t* p, U bytes) { W x = 0; for (U i = 0; i < bytes; ++i) x |= W(p[i]) << (8 * i); return x; }
 struct Patch { U goal = 0, area = 0, reach = 0; };   // enabled indexes; reach = graph reach number
 inline std::string Sec(U lev, const char* name) { return "L" + std::to_string(lev) + "." + name; }

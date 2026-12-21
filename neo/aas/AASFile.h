@@ -187,6 +187,66 @@ struct aasReachSpecial_t
 	idDict						dict;
 };
 
+// WP-AD7: Flat binary .baas container header & section directory
+// Bump BAAS_FORMAT_VERSION whenever FinishAreas(), AreaReachableGoal(), Trace(), or BAAS_FLAG_RUNTIME_FIXES_F5 changes
+// the prebaked area centers/bounds algorithm so stale prebaked .baas files are not trusted across incompatible builds.
+static constexpr char BAAS_MAGIC[4] = { 'B', 'A', 'A', 'S' };
+static constexpr uint32 BAAS_FORMAT_VERSION = 1u;
+static constexpr uint32 BAAS_FLAG_CENTERS_BOUNDS = ( 1u << 0 );
+static constexpr uint32 BAAS_FLAG_RUNTIME_FIXES_F5 = ( 1u << 1 );
+static constexpr uint32 BAAS_FLAG_HAS_SECTIONS = ( 1u << 2 );
+
+struct baasHeader_t
+{
+	char						magic[4];			// 0..3   'BAAS'
+	uint32						formatVersion;		// 4..7   1
+	uint32						flags;				// 8..11  BAAS_FLAG_*
+	uint32						geometryCRC;		// 12..15 FIXED OFFSET 12: raw mapFile->GetGeometryCRC()
+	uint64						contentHash64;		// 16..23 FNV-1a over parsed values only
+	uint32						buildNumber;		// 24..27 diagnostic BUILD_NUMBER
+	uint32						settingsHash32;		// 28..31 idAASSettings::ComputeHash32()
+	uint32						numPlanes;			// 32..35
+	uint32						numVertices;		// 36..39
+	uint32						numEdges;			// 40..43
+	uint32						numEdgeIndex;		// 44..47
+	uint32						numFaces;			// 48..51
+	uint32						numFaceIndex;		// 52..55
+	uint32						numAreas;			// 56..59
+	uint32						numNodes;			// 60..63
+	uint32						numPortals;			// 64..67
+	uint32						numPortalIndex;		// 68..71
+	uint32						numClusters;		// 72..75
+	uint32						numReach;			// 76..79
+	uint32						numSpecialReach;	// 80..83
+	uint32						numSections;		// 84..87
+	uint64						sectionDirOffset;	// 88..95 16-byte aligned trailing section directory
+	uint32						maxTreeDepth;		// 96..99 pre-verified <= MAX_AAS_TREE_DEPTH
+	uint32						headerCRC32;		// 100..103 CRC32 of bytes 0..99
+	uint32						sectionsCRC32;		// 104..107 CRC32 of trailing sectionDir[]
+	uint32						propBakeCRC;		// 108..111 WP-AD8 reserved slot (0 in WP-AD7)
+	uint32						reserved[4];		// 112..127 must be 0
+};
+compile_time_assert( sizeof( baasHeader_t ) == 128 );
+compile_time_assert( offsetof( baasHeader_t, geometryCRC ) == 12 );
+compile_time_assert( offsetof( baasHeader_t, contentHash64 ) == 16 );
+compile_time_assert( offsetof( baasHeader_t, settingsHash32 ) == 28 );
+compile_time_assert( offsetof( baasHeader_t, sectionDirOffset ) == 88 );
+compile_time_assert( offsetof( baasHeader_t, maxTreeDepth ) == 96 );
+compile_time_assert( offsetof( baasHeader_t, headerCRC32 ) == 100 );
+compile_time_assert( offsetof( baasHeader_t, sectionsCRC32 ) == 104 );
+compile_time_assert( offsetof( baasHeader_t, propBakeCRC ) == 108 );
+
+struct baasSectionDirEntry_t
+{
+	char						fourCC[4];			// 0..3
+	uint32						flags;				// 4..7 (0 in v1)
+	uint64						offset;				// 8..15 16-byte aligned
+	uint64						size;				// 16..23 unpadded byte size
+	uint32						crc32;				// 24..27 CRC32 of section payload bytes [0..size)
+	uint32						reserved;			// 28..31 must be 0
+};
+compile_time_assert( sizeof( baasSectionDirEntry_t ) == 32 );
+
 // index
 typedef int aasIndex_t;
 
@@ -353,7 +413,7 @@ private:
 class idAASFile
 {
 public:
-	idAASFile() : crc( 0 ), fileTime( 0 ), flatReachBuilt( false ), legacyReachBuilt( false ) {}
+	idAASFile() : crc( 0 ), fileTime( 0 ), flatReachBuilt( false ), legacyReachBuilt( false ), loadedBinary( false ), bakedRuntimeFixes( false ), contentHash64( 0 ), sectionsCRC32( 0 ), propBakeCRC( 0 ) {}
 	virtual 					~idAASFile() {}
 
 	const char* 				GetName() const
@@ -370,6 +430,36 @@ public:
 		return fileTime;
 	}
 	//puncho end - R2 router review
+
+	// WP-AD7: Binary container metadata and verification helpers
+	const char* 				GetLoadedPath() const
+	{
+		return loadedPath.c_str();
+	}
+	bool						LoadedFromBinary() const
+	{
+		return loadedBinary;
+	}
+	uint64						GetContentHash64() const
+	{
+		return contentHash64;
+	}
+	uint32						GetSectionsCRC32() const
+	{
+		return sectionsCRC32;
+	}
+	uint32						GetPropBakeCRC() const
+	{
+		return propBakeCRC;
+	}
+	bool						WasBakedWithRuntimeFixes() const
+	{
+		return bakedRuntimeFixes;
+	}
+	virtual bool				DumpText( const idStr& outFileName ) const = 0;
+	static bool					ReadBinaryHeader( const char* baasPath, baasHeader_t& outHeader );
+	static bool					ShouldPreferBinary( const char* aasCanonicalPath, unsigned int expectedGeometryCRC, bool warnIfShadowed, baasHeader_t* outHeader = NULL, ID_TIME_T* outBinaryTime = NULL );
+	static bool					VerifyBinaryFile( const char* aasPath, idStr& outReport );
 
 	int							GetNumPlanes() const
 	{
@@ -584,6 +674,14 @@ protected:
 	idList<aasRevReachHot_t, TAG_AAS>		revReachHot;
 	idList<aasReachCold_t, TAG_AAS>			reachCold;
 	idList<aasReachSpecial_t, TAG_AAS>		specialReaches;
+
+	// WP-AD7: Binary .baas metadata
+	idStr									loadedPath;
+	bool									loadedBinary;
+	bool									bakedRuntimeFixes;
+	uint64									contentHash64;
+	uint32									sectionsCRC32;
+	uint32									propBakeCRC;
 };
 
 // WP-AD0: AAS load/parse/link/traveltime/router/free & R2-A12 probe telemetry (defined in AASFile.cpp)
@@ -613,6 +711,12 @@ extern idCVar aas_flatReachVerify;
 
 // WP-AD4 (OD-1): Strict AAS settings hash validation vs aas.def (defined in AASFile.cpp)
 extern idCVar aas_strictSettings;
+
+// WP-AD7: Flat binary .baas container toggles (defined in AASFile.cpp)
+extern idCVar aas_writeBinary;
+extern idCVar aas_writeText;
+extern idCVar aas_loadBinary;
+extern idCVar aas_baasVerify;
 
 static ID_INLINE bool AAS_FlatReachVerifyEnabled()
 {

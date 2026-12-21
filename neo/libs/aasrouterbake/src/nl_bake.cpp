@@ -46,6 +46,13 @@ int main(int argc, char** argv) { try {
   const U goalStride = argc > 4 ? U(std::stoul(argv[4])) : 1; const bool stretch = argc > 5 && std::string(argv[5]) == "1";
   const std::string packPath = argc > 6 ? argv[6] : ""; Need(packPath.empty() || goalStride == 1, "PACKFILE needs every goal");
   Need(hopSpec == "F" || hopSpec == "FB", "HOPS must be F or FB"); Need(goalStride >= 1, "GOALSTRIDE");
+  const char* fmtEnv = getenv("NL_FORMAT"); U formatVersion = 0;
+  if (fmtEnv && *fmtEnv) {
+    if (!strcmp(fmtEnv, "0")) formatVersion = 0;
+    else if (!strcmp(fmtEnv, "4")) formatVersion = 4;
+    else if (!strcmp(fmtEnv, "5")) formatVersion = 5;
+    else Need(false, "NL_FORMAT must be 0, 4, or 5");
+  }
   const auto spec = ParseLevels(levelSpec); const U NL = U(spec.size());
   const double t0 = omp_get_wtime();
   auto f = Native(side); for (U v = 0; v < f.g.n; ++v) if (f.g.mutableArea[v]) f.g.enabled[v] = 1;
@@ -228,22 +235,37 @@ int main(int argc, char** argv) { try {
     printf("D W2_KEEP level=%u tableEntries=%zu chosenByABaseRoute=%llu keptWithTheirChains=%llu perEnabledArea=%.4f waypointBytes=%u timeBytes=%u chainTimeBytes=%u listBytes=%llu hopListBytes=%llu tableBytes=%llu\n",
            lev, l.cx.size(), (unsigned long long)chosen, (unsigned long long)kept, double(kept) / n, wpB, tB, hB, (unsigned long long)lists, (unsigned long long)hopB, (unsigned long long)table);
   }
-  const W patchBytes = 4 * (t.cont + t.start) + 8ULL * n, total = bytesLists + bytesHops + bytesTable + patchBytes;
-  printf("D W2_BYTES scope=%s lists=%llu hopLists=%llu tables=%llu patchesAt4BytesPlusTwoGoalIndexes=%llu total=%llu perEnabledArea=%.3f (lists %.3f, hop lists %.3f, tables %.3f, patches %.3f)%s\n", scope,
-         (unsigned long long)bytesLists, (unsigned long long)bytesHops, (unsigned long long)bytesTable, (unsigned long long)patchBytes, (unsigned long long)total, double(total) / n, double(bytesLists) / n, double(bytesHops) / n, double(bytesTable) / n, double(patchBytes) / n,
+  const W patchStrideEst = (formatVersion == 5 || (formatVersion == 0 && maxOut >= 255)) ? 5 : 4;
+  const W patchBytes = patchStrideEst * (t.cont + t.start) + 8ULL * n, total = bytesLists + bytesHops + bytesTable + patchBytes;
+  printf("D W2_BYTES scope=%s lists=%llu hopLists=%llu tables=%llu patchesAt%lluBytesPlusTwoGoalIndexes=%llu total=%llu perEnabledArea=%.3f (lists %.3f, hop lists %.3f, tables %.3f, patches %.3f)%s\n", scope,
+         (unsigned long long)bytesLists, (unsigned long long)bytesHops, (unsigned long long)bytesTable, (unsigned long long)patchStrideEst, (unsigned long long)patchBytes, (unsigned long long)total, double(total) / n, double(bytesLists) / n, double(bytesHops) / n, double(bytesTable) / n, double(patchBytes) / n,
          goalStride == 1 ? "" : " tables and patches UNDERCOUNTED: only the sampled goals chose entries");
   if (t.violate) { puts("M W2_DEAD replay violations"); return 3; }
   if (!packPath.empty()) {
     auto byGoal = [](const Patch& a, const Patch& b) { return std::tie(a.goal, a.area) < std::tie(b.goal, b.area); };
     std::stable_sort(t.startP.begin(), t.startP.end(), byGoal); std::sort(t.contP.begin(), t.contP.end(), byGoal);     // stable: a pair's ladder keeps its order
     Need(t.startP.size() == t.start && t.contP.size() == t.cont, "patch lists against their counts");
-    const Blob blob = Pack(f, active, levels, keeps, t.startP, t.contP, t.maxChain + 1); blob.Save(packPath);
+    Blob blob = Pack(f, active, levels, keeps, t.startP, t.contP, t.maxChain + 1, formatVersion);
+    if (f.hasStamp) {
+      auto& st = blob.Add("stamp");
+      Put(st, 1, 4);
+      Put(st, f.aasContentHash64, 8);
+      Put(st, f.rtdContentHash64, 8);
+      Put(st, f.settingsHash32, 4);
+      Put(st, f.runtimeFixes, 4);
+      Put(st, f.profileMask, 4);
+      Put(st, 0, 4);
+    }
+    blob.Save(packPath);
+    const auto& metaSec = blob.Get("meta");
+    const U packedVer = U(Rd(metaSec.data(), 4));
+    const U packedOrdBytes = (packedVer == 5) ? U(Rd(metaSec.data() + 20, 4)) : 1;
     W lists = 0, hopsB = 0, tables = 0, patches = 0, other = 0;
     for (const auto& s : blob.sec) { const std::string& nm = s.first; const W z = s.second.size();
       if (nm.find(".out") != std::string::npos || nm.find(".in") != std::string::npos) lists += z; else if (nm.find(".hop") != std::string::npos) hopsB += z; else if (nm.find(".table") != std::string::npos || nm.find(".colIndex") != std::string::npos) tables += z;
       else if (nm == "start" || nm == "cont" || nm == "startIndex" || nm == "contIndex") patches += z; else other += z;
       printf("M W2_SECTION name=%s bytes=%llu\n", nm.c_str(), (unsigned long long)z); }
-    printf("M W2_PACK file=%s bytes=%llu perEnabledArea=%.3f (lists %.3f, hop lists %.3f, tables %.3f, patches %.3f, waypoint areas and header %.3f) longestPatchedPrefix=%u\n", packPath.c_str(), (unsigned long long)blob.Bytes(), double(blob.Bytes()) / n,
+    printf("M W2_PACK file=%s format=nlw%u ordBytes=%u bytes=%llu perEnabledArea=%.3f (lists %.3f, hop lists %.3f, tables %.3f, patches %.3f, waypoint areas and header %.3f) longestPatchedPrefix=%u\n", packPath.c_str(), packedVer, packedOrdBytes, (unsigned long long)blob.Bytes(), double(blob.Bytes()) / n,
            double(lists) / n, double(hopsB) / n, double(tables) / n, double(patches) / n, double(other) / n, t.maxChain + 1);
     FILE* cert = fopen((packPath + ".certificate.txt").c_str(), "wb"); Need(cert != nullptr, "cannot write the certificate");
     fprintf(cert, "fixture=%s\nlevels=%s\nhops=%s\nenabled=%u\norderedPairs=%llu\nreachable=%llu\nunreachable=%llu\ncontinuationPatches=%llu\nstartPatches=%llu\nreplayViolations=%llu\ndigest=%016llx\npackedBytes=%llu\n",

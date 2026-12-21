@@ -955,11 +955,17 @@ void idAASLocal::SetupRoutingCache()
 	int i;
 	byte* bytePtr;
 
-	areaCacheIndexSize = 0;
+	uint64 totalAreaCacheIdx = 0;
 	for( i = 0; i < file->GetNumClusters(); i++ )
 	{
-		areaCacheIndexSize += file->GetCluster( i ).numReachableAreas;
+		totalAreaCacheIdx += ( uint64 )file->GetCluster( i ).numReachableAreas;
 	}
+	if( totalAreaCacheIdx > ( uint64 )INT_MAX ||
+			( uint64 )file->GetNumClusters() * ( uint64 )sizeof( idRoutingCache** ) + totalAreaCacheIdx * ( uint64 )sizeof( idRoutingCache* ) > ( uint64 )INT_MAX )
+	{
+		common->FatalError( "idAASLocal::SetupRoutingCache: areaCacheIndex overflow (%llu)", ( unsigned long long )totalAreaCacheIdx );
+	}
+	areaCacheIndexSize = ( int )totalAreaCacheIdx;
 	areaCacheIndex = ( idRoutingCache*** ) Mem_ClearedAlloc( file->GetNumClusters() * sizeof( idRoutingCache** ) +
 					 areaCacheIndexSize * sizeof( idRoutingCache* ), TAG_AAS );
 	bytePtr = ( ( byte* )areaCacheIndex ) + file->GetNumClusters() * sizeof( idRoutingCache** );
@@ -4394,6 +4400,10 @@ ID_INLINE int idAASLocal::ClusterAreaNum( int clusterNum, int areaNum ) const
 	}
 	else
 	{
+		if( -areaCluster >= file->GetNumPortals() )
+		{
+			return 0;
+		}
 		side = file->GetPortal( -areaCluster ).clusters[0] != clusterNum;
 		return file->GetPortal( -areaCluster ).clusterAreaNum[side];
 	}
@@ -4652,6 +4662,11 @@ idRoutingCache* idAASLocal::GetAreaRoutingCache( int clusterNum, int areaNum, in
 
 	// number of the area in the cluster
 	clusterAreaNum = ClusterAreaNum( clusterNum, areaNum );
+	if( ( unsigned )clusterNum >= ( unsigned )file->GetNumClusters() ||
+			( unsigned )clusterAreaNum >= ( unsigned )file->GetCluster( clusterNum ).numReachableAreas )
+	{
+		common->FatalError( "idAASLocal::GetAreaRoutingCache: invalid cluster %d / clusterAreaNum %d", clusterNum, clusterAreaNum );
+	}
 	// pointer to the cache for the area in the cluster
 	clusterCache = areaCacheIndex[clusterNum][clusterAreaNum];
 	// check if cache without undesired travel flags already exists

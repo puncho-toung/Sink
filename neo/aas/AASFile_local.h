@@ -67,6 +67,14 @@ public:
 	bool						Load( const idStr& fileName, unsigned int mapFileCRC );
 	bool						Write( const idStr& fileName, unsigned int mapFileCRC );
 
+	void						NormalizeToReloadedState( const idStr& canonicalName, unsigned int mapFileCRC );
+	bool						WriteBinary( const idStr& baasFileName, unsigned int mapFileCRC ) const;
+	bool						LoadBinary( const idStr& baasFileName, unsigned int mapFileCRC );
+	bool						LoadText( const idStr& fileName, unsigned int mapFileCRC );
+	virtual bool				DumpText( const idStr& outFileName ) const;
+	uint64						ComputeContentHash64() const;
+	static bool					CompareFiles( const idAASFileLocal& a, const idAASFileLocal& b, idStr& outDiff );
+
 	void						ReportRoutingEfficiency() const;
 	void						Optimize();
 	void						LinkReversedReachability();
@@ -95,12 +103,16 @@ private:
 	bool						ParseClusters( idLexer& src );
 
 private:
+	bool						WriteTextInternal( const idStr& outFileName, unsigned int outCRC, bool reverseReachOrder, const char* basePath = "fs_basepath" ) const;
 	int							BoundsReachableAreaNum_r( int nodeNum, const idBounds& bounds, const int areaFlags, const int excludeTravelFlags ) const;
 	void						MaxTreeDepth_r( int nodeNum, int& depth, int& maxDepth ) const;
 	int							MaxTreeDepth() const;
 	int							AreaContentsTravelFlags( int areaNum ) const;
 	idVec3						AreaReachableGoal( int areaNum, int* airTier = NULL ) const;	//puncho - 2C-1 F5: airTier
 	int							NumReachabilities() const;
+
+private:
+	bool						reachesNormalized;
 };
 
 #endif /* !__AASFILELOCAL_H__ */

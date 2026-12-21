@@ -18,12 +18,16 @@ struct prefetchEntry_t
 	char path[MAX_OSPATH];
 	resolvedFile_t source;
 	byte* bytes;
+	int16 altGroup;
 	bool ready, used;
 	int error;
 };
 //puncho - transitions (stage 3 review): 4096 MAX_OSPATH paths and descriptors are 16 MiB. Allocated on the first request,
 // so a process at com_prefetch 0 never holds it, and only [0, entryCount) is touched: Add initialises each entry
 static prefetchEntry_t* prefetchEntries;
+static const int MAX_PREFETCH_ALT_GROUPS = 256;
+static int altGroupCount;
+static bool altGroupResolved[MAX_PREFETCH_ALT_GROUPS];
 static int requestRing[MAX_PREFETCH_ENTRIES], completionRing[MAX_PREFETCH_ENTRIES];
 static std::atomic<int> requestHead( 0 ), requestTail( 0 ), completionHead( 0 ), completionTail( 0 );
 static std::atomic<bool> prefetchAbort( false ), requestsDone( false ), workerFinished( true );
@@ -212,6 +216,8 @@ void Prefetch_Clear()
 	requestHead.store( 0 ); requestTail.store( 0 );
 	completionHead.store( 0 ); completionTail.store( 0 );
 	prefetchHash.Clear();
+	altGroupCount = 0;
+	memset( altGroupResolved, 0, sizeof( altGroupResolved ) );
 	prefetchActive = prefetchServing = false;
 	pendingRequest = false;
 	preloadManifest.Clear();
@@ -221,7 +227,7 @@ void Prefetch_Clear()
 	fileSystem->ReleasePrefetchResource();
 }
 
-static void Prefetch_Add( const char* path )
+static void Prefetch_Add( const char* path, int altGroup = -1 )
 {
 	if( entryCount == MAX_PREFETCH_ENTRIES || idStr::Length( path ) >= MAX_OSPATH ) { skippedCount++; return; }
 	idStrStatic< MAX_OSPATH > name = path;
@@ -236,6 +242,7 @@ static void Prefetch_Add( const char* path )
 	prefetchEntry_t& entry = prefetchEntries[entryCount];
 	idStr::Copynz( entry.path, name, MAX_OSPATH );
 	entry.bytes = NULL;
+	entry.altGroup = ( int16 )altGroup;
 	entry.ready = entry.used = false;
 	entry.error = 0;
 	prefetchHash.Add( key, entryCount++ );
@@ -319,19 +326,72 @@ void Prefetch_Request( const char* mapName )
 	Prefetch_Add( va( "generated/guis/%s.bgui", map.c_str() ) );
 	Prefetch_Add( va( "generated/maps/%s.bpvs", map.c_str() ) );
 	Prefetch_Add( va( "maps/%s.lightgrid", map.c_str() ) );
+	const bool useBinaryAAS = cvarSystem->GetCVarBool( "aas_loadBinary" );
+	auto allocAltGroup = []() -> int
+	{
+		return ( altGroupCount < MAX_PREFETCH_ALT_GROUPS ) ? altGroupCount++ : -1;
+	};
 	const idDeclEntityDef* aasTypes = static_cast<const idDeclEntityDef*>( declManager->FindType( DECL_ENTITYDEF, "aas_types", false ) );
 	if( aasTypes != NULL )
 	{
 		for( const idKeyValue* kv = aasTypes->dict.MatchPrefix( "type" ); kv != NULL; kv = aasTypes->dict.MatchPrefix( "type", kv ) )
 		{
-			Prefetch_Add( va( "maps/%s.%s", map.c_str(), kv->GetValue().c_str() ) );
+			const idStr baseAas = va( "maps/%s.%s", map.c_str(), kv->GetValue().c_str() );
+			if( useBinaryAAS )
+			{
+				const int grp = allocAltGroup();
+				Prefetch_Add( ( baseAas + ".baas" ).c_str(), grp );
+				Prefetch_Add( baseAas.c_str(), grp );
+			}
+			else
+			{
+				Prefetch_Add( baseAas.c_str() );
+			}
+			for( int p = 0; p < 2; p++ )
+			{
+				const idStr stem = va( "%s.%s", baseAas.c_str(), ( p == 0 ) ? "walk" : "fly" );
+				const int listGrp = allocAltGroup();
+				Prefetch_Add( ( stem + ".nlw5" ).c_str(), listGrp );
+				Prefetch_Add( ( stem + ".nlw4" ).c_str(), listGrp );
+				Prefetch_Add( ( stem + ".nld4" ).c_str() );
+			}
 		}
 	}
 	// The recorded file manifest includes mod-defined AAS classes and environment files.
 	idFileManifest files;
 	if( files.LoadManifest( va( "maps/%s.manifest", base.c_str() ) ) )
 	{
-		for( int i = 0; i < files.NumFiles(); i++ ) { Prefetch_Add( files.GetFileNameByIndex( i ) ); }
+		for( int i = 0; i < files.NumFiles(); i++ )
+		{
+			const char* entryPath = files.GetFileNameByIndex( i );
+			const idStr entry = entryPath;
+			idStr ext;
+			entry.ExtractFileExtension( ext );
+			if( ext.Icmp( "baas" ) == 0 )
+			{
+				idStr txtPath = entry;
+				txtPath.IStripTrailingOnce( ".baas" );
+				if( useBinaryAAS )
+				{
+					const int grp = allocAltGroup();
+					Prefetch_Add( entry.c_str(), grp );
+					Prefetch_Add( txtPath.c_str(), grp );
+				}
+				else
+				{
+					Prefetch_Add( txtPath.c_str() );
+				}
+				continue;
+			}
+			if( useBinaryAAS && !ext.Icmpn( "aas", 3 ) && ext.Icmp( "aasvis" ) != 0 )
+			{
+				const int grp = allocAltGroup();
+				Prefetch_Add( ( entry + ".baas" ).c_str(), grp );
+				Prefetch_Add( entry.c_str(), grp );
+				continue;
+			}
+			Prefetch_Add( entryPath );
+		}
 	}
 	mapEntryCount = entryCount;
 	idStr manifestName;
@@ -405,6 +465,11 @@ void Prefetch_Pump()
 		}
 		const int index = resolveIndex++;
 		prefetchEntry_t& entry = prefetchEntries[index];
+		if( entry.altGroup >= 0 && entry.altGroup < MAX_PREFETCH_ALT_GROUPS && altGroupResolved[entry.altGroup] )
+		{
+			skippedCount++;
+			continue;
+		}
 		const bool resolved = fileSystem->LocateFile( entry.path, entry.source, FSFLAG_SEARCH_DIRS | RESOLVE_PREDICTED );
 		const uint64 resolveUs = Sys_Microseconds() - stepStart;
 		maxResolveUs = Max( maxResolveUs, resolveUs );
@@ -415,6 +480,10 @@ void Prefetch_Pump()
 		}
 		else
 		{
+			if( entry.altGroup >= 0 && entry.altGroup < MAX_PREFETCH_ALT_GROUPS )
+			{
+				altGroupResolved[entry.altGroup] = true;
+			}
 			reservedBytes += entry.source.length;
 			// Charge ordering to the admitted step. Preserve map-own priority and
 			// stable container/offset ordering within this bounded ready batch.

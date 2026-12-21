@@ -31,6 +31,14 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "../Game_local.h"
 #include "SysCmds_local.h"
+#include "../ai/AAS_local.h"
+#include "../ai/AAS_router.h"
+#include "../../aas/AASFile_local.h"
+#include "../../idlib/hashing/FNV64.h"
+#include "../../framework/Prefetch.h"
+#include <vector>
+
+extern idCVar aas_runtimeFixes;
 
 /*
 ==================
@@ -2150,6 +2158,1033 @@ void AIDynObsTest_Command_f( const idCmdArgs& args );		// WP-AD5: Game_local_wor
 void AASToolkitTest_Command_f( const idCmdArgs& args );		// WP-AD6: C1/C2/C3 toolkit gate tests
 #endif
 
+/*
+==================
+Cmd_AASDumpText_f
+
+WP-AD7: Always-available (including retail) text dumper for binary/loaded AAS files.
+==================
+*/
+static void Cmd_AASDumpText_f( const idCmdArgs& args )
+{
+	if( args.Argc() < 2 )
+	{
+		gameLocal.Printf( "usage: aasDumpText <aasPath> [outPath]\n" );
+		return;
+	}
+	const idStr aasPath = args.Argv( 1 );
+	const idStr outPath = ( args.Argc() >= 3 ) ? idStr( args.Argv( 2 ) ) : ( aasPath + ".dump.aas" );
+	if( outPath.Length() == 0 || outPath[0] == '/' || outPath[0] == '\\' ||
+			outPath.Find( ".." ) >= 0 || outPath.Find( "::" ) >= 0 || outPath.Find( ':' ) >= 0 )
+	{
+		gameLocal.Warning( "aasDumpText: invalid output path '%s'", outPath.c_str() );
+		return;
+	}
+
+	for( int i = 0; i < gameLocal.NumAAS(); i++ )
+	{
+		idAASLocal* local = static_cast<idAASLocal*>( gameLocal.GetAAS( i ) );
+		if( local != NULL && local->GetFile() != NULL &&
+				( idStr::Icmp( local->GetFile()->GetName(), aasPath.c_str() ) == 0 ||
+				  idStr::Icmp( local->GetFile()->GetLoadedPath(), aasPath.c_str() ) == 0 ) )
+		{
+			if( local->GetFile()->DumpText( outPath.c_str() ) )
+			{
+				gameLocal.Printf( "aasDumpText: dumped loaded '%s' -> '%s'\n", aasPath.c_str(), outPath.c_str() );
+			}
+			else
+			{
+				gameLocal.Warning( "aasDumpText: failed to dump '%s' -> '%s'", aasPath.c_str(), outPath.c_str() );
+			}
+			return;
+		}
+	}
+
+	idAASFileLocal file;
+	const bool isBaas = ( aasPath.Length() > 5 && idStr::Icmp( aasPath.c_str() + aasPath.Length() - 5, ".baas" ) == 0 );
+	const bool loaded = isBaas ? file.LoadBinary( aasPath, 0 ) : file.Load( aasPath, 0 );
+	if( !loaded )
+	{
+		gameLocal.Warning( "aasDumpText: failed to load '%s'", aasPath.c_str() );
+		return;
+	}
+	if( file.DumpText( outPath.c_str() ) )
+	{
+		gameLocal.Printf( "aasDumpText: dumped '%s' -> '%s'\n", aasPath.c_str(), outPath.c_str() );
+	}
+	else
+	{
+		gameLocal.Warning( "aasDumpText: failed to dump '%s' -> '%s'", aasPath.c_str(), outPath.c_str() );
+	}
+}
+
+/*
+==================
+Cmd_AASVerifyBinary_f
+
+WP-AD7: Always-available (including retail) .baas binary verifier.
+==================
+*/
+static void Cmd_AASVerifyBinary_f( const idCmdArgs& args )
+{
+	if( args.Argc() < 2 )
+	{
+		gameLocal.Printf( "usage: aasVerifyBinary <aasPath>\n" );
+		return;
+	}
+	idStr report;
+	const bool ok = idAASFile::VerifyBinaryFile( args.Argv( 1 ), report );
+	gameLocal.Printf( "aasVerifyBinary (%s): %s%s%s\n",
+					  args.Argv( 1 ),
+					  ok ? "PASS" : "FAIL",
+					  report.IsEmpty() ? "" : " - ",
+					  report.c_str() );
+}
+
+#if !defined( ID_RETAIL )
+/*
+==================
+AASBinaryTest_CompareFilesStream
+==================
+*/
+static bool AASBinaryTest_CompareFilesStream( const char* pathA, const char* pathB )
+{
+	idFile* fa = fileSystem->OpenFileRead( pathA );
+	idFile* fb = fileSystem->OpenFileRead( pathB );
+	if( fa == NULL || fb == NULL )
+	{
+		if( fa != NULL )
+		{
+			fileSystem->CloseFile( fa );
+		}
+		if( fb != NULL )
+		{
+			fileSystem->CloseFile( fb );
+		}
+		return false;
+	}
+	const int lenA = fa->Length();
+	const int lenB = fb->Length();
+	bool equal = ( lenA >= 0 && lenA == lenB );
+	if( equal )
+	{
+		byte bufA[65536];
+		byte bufB[65536];
+		int remaining = lenA;
+		while( remaining > 0 )
+		{
+			const int chunk = Min( remaining, ( int )sizeof( bufA ) );
+			if( fa->Read( bufA, chunk ) != chunk || fb->Read( bufB, chunk ) != chunk )
+			{
+				equal = false;
+				break;
+			}
+			if( memcmp( bufA, bufB, ( size_t )chunk ) != 0 )
+			{
+				equal = false;
+				break;
+			}
+			remaining -= chunk;
+		}
+	}
+	fileSystem->CloseFile( fa );
+	fileSystem->CloseFile( fb );
+	return equal;
+}
+
+/*
+==================
+AASBinaryTest_ParseAsciiHeaderCRC
+==================
+*/
+static bool AASBinaryTest_ParseAsciiHeaderCRC( const char* aasPath, uint32& outCRC )
+{
+	idFile* f = fileSystem->OpenFileRead( aasPath );
+	if( f == NULL )
+	{
+		return false;
+	}
+	char header[512];
+	const int len = f->Read( header, sizeof( header ) - 1 );
+	fileSystem->CloseFile( f );
+	if( len <= 0 )
+	{
+		return false;
+	}
+	header[len] = '\0';
+	idLexer lexer( header, len, aasPath, LEXFL_NOERRORS | LEXFL_NOWARNINGS | LEXFL_NOFATALERRORS );
+	idToken token;
+	if( lexer.ReadToken( &token ) && token == AAS_FILEID &&
+			lexer.ReadToken( &token ) && token == AAS_FILEVERSION &&
+			lexer.ReadToken( &token ) && token.type == TT_NUMBER )
+	{
+		outCRC = token.GetUnsignedLongValue();
+		return true;
+	}
+	return false;
+}
+
+/*
+==================
+AASBinaryTest_RunB
+
+Gate AAS-B: .baas verification, offset-12 CRC parity, DumpText byte parity, WorldDigest check,
+10-case corrupt/truncated/OOB/cyclic .baas fuzz harness, and ASCII fallback.
+==================
+*/
+static bool AASBinaryTest_RunB()
+{
+	int passed = 0;
+	int failed = 0;
+	auto Check = [&]( bool cond, const char* msg )
+	{
+		if( cond )
+		{
+			passed++;
+		}
+		else
+		{
+			failed++;
+			gameLocal.Printf( "  [FAIL] Gate AAS-B: %s\n", msg );
+		}
+	};
+
+	Check( sizeof( baasHeader_t ) == 128, "sizeof(baasHeader_t) == 128" );
+
+	// 1. Live map loaded AAS verification (when .baas exists on disk)
+	int liveBaasChecked = 0;
+	for( int i = 0; i < gameLocal.NumAAS(); i++ )
+	{
+		const idAASLocal* local = static_cast<const idAASLocal*>( gameLocal.GetAAS( i ) );
+		if( local == NULL || local->GetFile() == NULL )
+		{
+			continue;
+		}
+		const idStr aasName = local->GetFile()->GetName();
+		const idStr baasName = aasName + ".baas";
+		resolvedFile_t locBaas;
+		if( !fileSystem->LocateFile( baasName.c_str(), locBaas, FSFLAG_SEARCH_DIRS ) )
+		{
+			continue;
+		}
+		liveBaasChecked++;
+
+		idStr verifyReport;
+		const bool verifyOk = idAASFile::VerifyBinaryFile( aasName.c_str(), verifyReport );
+		Check( verifyOk, verifyOk ? "" : va( "VerifyBinaryFile(%s) failed: %s", aasName.c_str(), verifyReport.c_str() ) );
+
+		baasHeader_t hdr = {};
+		const bool hdrOk = idAASFile::ReadBinaryHeader( baasName.c_str(), hdr );
+		Check( hdrOk, hdrOk ? "" : va( "ReadBinaryHeader(%s) failed", baasName.c_str() ) );
+
+		byte rawHdr[128] = {};
+		idFile* bf = fileSystem->OpenFileRead( baasName.c_str() );
+		const bool readRaw = ( bf != NULL && bf->Read( rawHdr, 128 ) == 128 );
+		if( bf != NULL )
+		{
+			fileSystem->CloseFile( bf );
+		}
+		uint32 rawCrc12 = 0;
+		memcpy( &rawCrc12, rawHdr + 12, sizeof( rawCrc12 ) );
+		rawCrc12 = LittleLong( rawCrc12 );
+		const bool rawMatch = ( readRaw && hdrOk && rawCrc12 == hdr.geometryCRC );
+		Check( rawMatch, rawMatch ? "" : va( "raw offset-12 geometryCRC mismatch (%s)", baasName.c_str() ) );
+
+		resolvedFile_t locAas;
+		if( fileSystem->LocateFile( aasName.c_str(), locAas, FSFLAG_SEARCH_DIRS ) )
+		{
+			uint32 asciiCRC = 0;
+			const bool crcMatch = ( hdrOk && AASBinaryTest_ParseAsciiHeaderCRC( aasName.c_str(), asciiCRC ) && asciiCRC == hdr.geometryCRC );
+			Check( crcMatch, crcMatch ? "" : va( ".baas offset-12 CRC != ASCII 3rd token (%s)", aasName.c_str() ) );
+
+			idAASFileLocal binFile;
+			const idStr dumpTmp = "tests/ad7_b_live_dump.aas";
+			fileSystem->RemoveFile( dumpTmp.c_str() );
+			const bool loadedBin = binFile.LoadBinary( baasName, 0 );
+			const bool dumped = loadedBin && binFile.DumpText( dumpTmp.c_str() );
+			const bool byteIdentical = dumped && AASBinaryTest_CompareFilesStream( dumpTmp.c_str(), aasName.c_str() );
+			fileSystem->RemoveFile( dumpTmp.c_str() );
+			Check( byteIdentical, byteIdentical ? "" : va( "DumpText not byte-identical to on-disk ASCII (%s)", aasName.c_str() ) );
+		}
+	}
+	if( liveBaasChecked == 0 )
+	{
+		gameLocal.Printf( "  [INFO] Gate AAS-B: no live map .baas found on disk; running synthetic parity + fuzz suite\n" );
+	}
+
+	// 2. WorldDigest determinism & ReadBinaryHeader negative path
+	const uint32 wd1 = mapGraphDirector.WorldDigest();
+	const uint32 wd2 = mapGraphDirector.WorldDigest();
+	Check( wd1 == wd2, "MapGraphDirector::WorldDigest deterministic across calls" );
+
+	baasHeader_t missingHdr = {};
+	Check( !idAASFile::ReadBinaryHeader( "tests/nonexistent_ad7.aas48.baas", missingHdr ),
+		   "ReadBinaryHeader returns false on missing file" );
+
+	// 3. Synthetic .baas parity, 10-case fuzz harness, and ASCII fallback
+	const char* tinyAasPath = "tests/ad7_fuzz.aas_ad7test";
+	const char* tinyBaasPath = "tests/ad7_fuzz.aas_ad7test.baas";
+	const char* tinyDumpA = "tests/ad7_fuzz_dump_a.aas";
+	const char* tinyDumpB = "tests/ad7_fuzz_dump_b.aas";
+
+	struct fuzzCleanup_t
+	{
+		const char* p1;
+		const char* p2;
+		const char* p3;
+		const char* p4;
+		fuzzCleanup_t( const char* a, const char* b, const char* c, const char* d ) : p1( a ), p2( b ), p3( c ), p4( d ) {}
+		~fuzzCleanup_t()
+		{
+			fileSystem->RemoveFile( p1 );
+			fileSystem->RemoveFile( p2 );
+			fileSystem->RemoveFile( p3 );
+			fileSystem->RemoveFile( p4 );
+		}
+	} cleanup( tinyAasPath, tinyBaasPath, tinyDumpA, tinyDumpB );
+
+	const char* tinyText =
+		"DewmAAS \"1.07\"\n"
+		"12345\n"
+		"settings\n"
+		"{\n"
+		"\tbboxes { (-16 -16 0)-(16 16 72) }\n"
+		"\tusePatches = 0\n"
+		"\twriteBrushMap = 0\n"
+		"\tplayerFlood = 0\n"
+		"\tallowSwimReachabilities = 0\n"
+		"\tallowFlyReachabilities = 0\n"
+		"\tfileExtension = \"aas_ad7test\"\n"
+		"\tgravity = (0 0 -1066)\n"
+		"\tmaxStepHeight = 14\n"
+		"\tmaxBarrierHeight = 32\n"
+		"\tmaxWaterJumpHeight = 20\n"
+		"\tmaxFallHeight = 64\n"
+		"\tminFloorCos = 0.7\n"
+		"\ttt_barrierJump = 100\n"
+		"\ttt_startCrouching = 100\n"
+		"\ttt_waterJump = 100\n"
+		"\ttt_startWalkOffLedge = 100\n"
+		"}\n"
+		"planes 2 {\n"
+		"\t0 ( 0 0 1 0 )\n"
+		"\t1 ( 1 0 0 0 )\n"
+		"}\n"
+		"vertices 1 {\n"
+		"\t0 ( 0 0 0 )\n"
+		"}\n"
+		"edges 1 {\n"
+		"\t0 ( 0 0 )\n"
+		"}\n"
+		"edgeIndex 0 {\n"
+		"}\n"
+		"faces 1 {\n"
+		"\t0 ( 0 0 0 0 0 0 )\n"
+		"}\n"
+		"faceIndex 0 {\n"
+		"}\n"
+		"areas 3 {\n"
+		"\t0 ( 0 0 0 0 0 0 ) 0 {\n"
+		"\t}\n"
+		"\t1 ( 64 0 0 0 1 0 ) 1 {\n"
+		"\t\t2 2 (-16 0 0) (16 0 0) 0 10\n"
+		"\t}\n"
+		"\t2 ( 64 0 0 0 1 1 ) 0 {\n"
+		"\t}\n"
+		"}\n"
+		"nodes 2 {\n"
+		"\t0 ( 0 0 0 )\n"
+		"\t1 ( 1 -2 -1 )\n"
+		"}\n"
+		"portals 1 {\n"
+		"\t0 ( 0 0 0 0 0 )\n"
+		"}\n"
+		"portalIndex 0 {\n"
+		"}\n"
+		"clusters 2 {\n"
+		"\t0 ( 0 0 0 0 )\n"
+		"\t1 ( 2 2 0 0 )\n"
+		"}\n";
+
+	fileSystem->RemoveFile( tinyAasPath );
+	fileSystem->RemoveFile( tinyBaasPath );
+	Check( fileSystem->WriteFile( tinyAasPath, tinyText, ( int )strlen( tinyText ), "fs_savepath" ) == ( int )strlen( tinyText ),
+		   "wrote synthetic ASCII test AAS" );
+
+	idAASFileLocal tinyFile;
+	const bool loadedTinyText = tinyFile.LoadText( tinyAasPath, 12345u );
+	Check( loadedTinyText, "LoadText succeeded on synthetic AAS" );
+	if( loadedTinyText )
+	{
+		tinyFile.NormalizeToReloadedState( tinyAasPath, 12345u );
+		Check( tinyFile.WriteBinary( tinyBaasPath, 12345u ), "WriteBinary succeeded on synthetic AAS" );
+
+		baasHeader_t tinyHdr;
+		Check( idAASFile::ReadBinaryHeader( tinyBaasPath, tinyHdr ) && tinyHdr.geometryCRC == 12345u,
+			   "synthetic .baas ReadBinaryHeader geometryCRC == 12345" );
+
+		idAASFileLocal tinyReload;
+		const bool reloadedTinyBin = tinyReload.LoadBinary( tinyBaasPath, 12345u );
+		const bool dumpedA = tinyFile.DumpText( tinyDumpA );
+		const bool dumpedB = reloadedTinyBin && tinyReload.DumpText( tinyDumpB );
+		Check( dumpedA && dumpedB && AASBinaryTest_CompareFilesStream( tinyDumpA, tinyDumpB ),
+			   "synthetic normalized vs reloaded .baas DumpText byte-identical" );
+	}
+
+	byte* rawData = NULL;
+	const int rawLen = fileSystem->ReadFile( tinyBaasPath, ( void** )&rawData );
+	std::vector<byte> validBaas;
+	if( rawLen > 0 && rawData != NULL )
+	{
+		validBaas.assign( rawData, rawData + rawLen );
+		fileSystem->FreeFile( rawData );
+	}
+	else if( rawData != NULL )
+	{
+		fileSystem->FreeFile( rawData );
+	}
+
+	Check( validBaas.size() >= sizeof( baasHeader_t ), "read synthetic .baas bytes for fuzz harness" );
+	if( validBaas.size() >= sizeof( baasHeader_t ) )
+	{
+		auto rdU32 = []( const byte* p ) -> uint32
+		{
+			uint32 v = 0;
+			memcpy( &v, p, sizeof( v ) );
+			return LittleLong( v );
+		};
+		auto wrU32 = []( byte* p, uint32 v )
+		{
+			v = LittleLong( v );
+			memcpy( p, &v, sizeof( v ) );
+		};
+		auto rdU64 = []( const byte* p ) -> uint64
+		{
+			uint64 lo = 0, hi = 0;
+			uint32 v0 = 0, v1 = 0;
+			memcpy( &v0, p, 4 );
+			memcpy( &v1, p + 4, 4 );
+			lo = LittleLong( v0 );
+			hi = LittleLong( v1 );
+			return lo | ( hi << 32 );
+		};
+		auto wrU64 = []( byte* p, uint64 v )
+		{
+			uint32 v0 = LittleLong( ( uint32 )( v & 0xFFFFFFFFull ) );
+			uint32 v1 = LittleLong( ( uint32 )( v >> 32 ) );
+			memcpy( p, &v0, 4 );
+			memcpy( p + 4, &v1, 4 );
+		};
+
+		const uint32 origHdrCrc = rdU32( validBaas.data() + 100 );
+		bool hdrCrcCovers100 = ( CRC32_BlockChecksum( validBaas.data(), 100 ) == origHdrCrc );
+		if( !hdrCrcCovers100 )
+		{
+			std::vector<byte> tmp( validBaas.begin(), validBaas.begin() + 128 );
+			memset( tmp.data() + 100, 0, 4 );
+			Check( CRC32_BlockChecksum( tmp.data(), 128 ) == origHdrCrc, "identified headerCRC32 range" );
+		}
+
+		auto recomputeHeaderCRC = [&]( std::vector<byte>& buf )
+		{
+			if( hdrCrcCovers100 )
+			{
+				wrU32( buf.data() + 100, CRC32_BlockChecksum( buf.data(), 100 ) );
+			}
+			else
+			{
+				memset( buf.data() + 100, 0, 4 );
+				wrU32( buf.data() + 100, CRC32_BlockChecksum( buf.data(), 128 ) );
+			}
+		};
+
+		const uint32 numSec = rdU32( validBaas.data() + 84 );
+		const uint64 dirOff = rdU64( validBaas.data() + 88 );
+		const uint64 dirBytes = ( dirOff < validBaas.size() ) ? ( validBaas.size() - dirOff ) : 0;
+		const size_t entrySize = ( numSec > 0 && dirBytes % numSec == 0 ) ? ( size_t )( dirBytes / numSec ) : 0;
+		Check( numSec > 0 && entrySize >= 20, "located trailing section directory" );
+
+		// Discover sectionDir entry field offsets dynamically from valid sections
+		size_t fOff = 0, fSz = 0, fCrc = 0;
+		bool fSz64 = true;
+		bool foundLayout = false;
+		if( entrySize >= 20 )
+		{
+			struct candLayout_t { size_t offPos; size_t szPos; bool sz64; size_t crcPos; };
+			const candLayout_t cands[] =
+			{
+				{ 4, 12, true, 24 },
+				{ 4, 12, true, 20 },
+				{ 8, 16, true, 24 },
+				{ 8, 16, true, 28 },
+				{ 8, 16, false, 20 },
+				{ 4, 8, false, 16 }
+			};
+			for( size_t ci = 0; ci < sizeof( cands ) / sizeof( cands[0] ) && !foundLayout; ci++ )
+			{
+				const candLayout_t& c = cands[ci];
+				if( c.crcPos + 4 > entrySize || c.offPos + 8 > entrySize || c.szPos + ( c.sz64 ? 8 : 4 ) > entrySize )
+				{
+					continue;
+				}
+				const byte* e0 = validBaas.data() + dirOff;
+				const uint64 o0 = rdU64( e0 + c.offPos );
+				const uint64 s0 = c.sz64 ? rdU64( e0 + c.szPos ) : ( uint64 )rdU32( e0 + c.szPos );
+				const uint32 c0 = rdU32( e0 + c.crcPos );
+				if( o0 < dirOff && s0 <= dirOff - o0 &&
+						CRC32_BlockChecksum( validBaas.data() + o0, ( int )s0 ) == c0 )
+				{
+					fOff = c.offPos;
+					fSz = c.szPos;
+					fSz64 = c.sz64;
+					fCrc = c.crcPos;
+					foundLayout = true;
+				}
+			}
+		}
+		Check( foundLayout, "resolved section directory entry layout via CRC32 match" );
+
+		auto findSection = [&]( const char* fourCC, size_t& outEntryOff, uint64& outOff, uint64& outSz ) -> bool
+		{
+			if( !foundLayout )
+			{
+				return false;
+			}
+			for( uint32 s = 0; s < numSec; s++ )
+			{
+				const size_t eOff = ( size_t )dirOff + size_t( s ) * entrySize;
+				if( memcmp( validBaas.data() + eOff, fourCC, 4 ) == 0 )
+				{
+					outEntryOff = eOff;
+					outOff = rdU64( validBaas.data() + eOff + fOff );
+					outSz = fSz64 ? rdU64( validBaas.data() + eOff + fSz ) : ( uint64 )rdU32( validBaas.data() + eOff + fSz );
+					return true;
+				}
+			}
+			return false;
+		};
+
+		auto testFuzzCase = [&]( const char* label, const std::vector<byte>& buf )
+		{
+			fileSystem->WriteFile( tinyBaasPath, buf.data(), ( int )buf.size(), "fs_savepath" );
+			idAASFileLocal fuzzLoad;
+			const bool ok = fuzzLoad.LoadBinary( tinyBaasPath, 0 );
+			Check( !ok, !ok ? "" : va( "fuzz case accepted when expected reject: %s", label ) );
+		};
+
+		// Case 1: Truncated header (< 128 B)
+		{
+			std::vector<byte> b( validBaas.begin(), validBaas.begin() + 64 );
+			testFuzzCase( "truncated header (64 B)", b );
+		}
+		// Case 2: Bad magic
+		{
+			std::vector<byte> b = validBaas;
+			b[2] = 'X';
+			b[3] = 'X';
+			testFuzzCase( "bad magic", b );
+		}
+		// Case 3: Version 99 (with recomputed headerCRC32)
+		{
+			std::vector<byte> b = validBaas;
+			wrU32( b.data() + 4, 99u );
+			recomputeHeaderCRC( b );
+			testFuzzCase( "formatVersion == 99", b );
+		}
+		// Case 4: Corrupted headerCRC32
+		{
+			std::vector<byte> b = validBaas;
+			b[100] ^= 0x01;
+			testFuzzCase( "corrupted headerCRC32", b );
+		}
+		// Case 5: Nonzero reserved field (with recomputed headerCRC32)
+		{
+			std::vector<byte> b = validBaas;
+			b[112] = 1;
+			recomputeHeaderCRC( b );
+			testFuzzCase( "nonzero reserved[0]", b );
+		}
+		// Case 6: Bogus sectionDirOffset (with recomputed headerCRC32)
+		{
+			std::vector<byte> b = validBaas;
+			wrU64( b.data() + 88, ( uint64 )b.size() + 1024ull );
+			recomputeHeaderCRC( b );
+			testFuzzCase( "bogus sectionDirOffset", b );
+		}
+		// Case 7: Corrupted sectionsCRC32 (with recomputed headerCRC32)
+		{
+			std::vector<byte> b = validBaas;
+			b[104] ^= 0x01;
+			recomputeHeaderCRC( b );
+			testFuzzCase( "corrupted sectionsCRC32", b );
+		}
+
+		size_t rhotEntry = 0, nodeEntry = 0;
+		uint64 rhotOff = 0, rhotSz = 0, nodeOff = 0, nodeSz = 0;
+		const bool hasRhot = findSection( "RHOT", rhotEntry, rhotOff, rhotSz );
+		const bool hasNode = findSection( "NODE", nodeEntry, nodeOff, nodeSz );
+		Check( hasRhot && rhotSz >= sizeof( aasReachHot_t ), "located RHOT section with >= 1 reach" );
+		Check( hasNode && nodeSz >= 2 * sizeof( aasNode_t ), "located NODE section with >= 2 nodes" );
+
+		// Case 8: Corrupted RHOT payload (stale section crc32)
+		if( hasRhot && rhotSz > 0 )
+		{
+			std::vector<byte> b = validBaas;
+			b[( size_t )rhotOff] ^= 0x01;
+			testFuzzCase( "corrupted RHOT payload (section crc32 mismatch)", b );
+		}
+
+		// Case 9: OOB toAreaNum in RHOT with recomputed valid section/dir/header CRCs
+		if( hasRhot && rhotSz >= sizeof( aasReachHot_t ) )
+		{
+			std::vector<byte> b = validBaas;
+			wrU32( b.data() + rhotOff + 4, 999999u );	// aasReachHot_t::toAreaNum at offset 4
+			wrU32( b.data() + rhotEntry + fCrc, CRC32_BlockChecksum( b.data() + rhotOff, ( int )rhotSz ) );
+			wrU32( b.data() + 104, CRC32_BlockChecksum( b.data() + dirOff, ( int )dirBytes ) );
+			recomputeHeaderCRC( b );
+			testFuzzCase( "OOB toAreaNum in RHOT with valid CRCs", b );
+		}
+
+		// Case 10: Cyclic nodes[] tree with recomputed valid CRCs (caught without stack overflow)
+		if( hasNode && nodeSz >= 2 * sizeof( aasNode_t ) )
+		{
+			std::vector<byte> b = validBaas;
+			wrU32( b.data() + nodeOff + sizeof( aasNode_t ) + 4, 1u );	// nodes[1].children[0] = 1 (self-cycle)
+			wrU32( b.data() + nodeEntry + fCrc, CRC32_BlockChecksum( b.data() + nodeOff, ( int )nodeSz ) );
+			wrU32( b.data() + 104, CRC32_BlockChecksum( b.data() + dirOff, ( int )dirBytes ) );
+			recomputeHeaderCRC( b );
+			testFuzzCase( "cyclic nodes[] tree with valid CRCs", b );
+		}
+
+		// Case 11: Load() falls back cleanly to ASCII when .baas is corrupt
+		{
+			const bool savedLoadBin = aas_loadBinary.GetBool();
+			aas_loadBinary.SetBool( true );
+			idAASFileLocal fbLoad;
+			const bool okFb = fbLoad.Load( tinyAasPath, 12345u );
+			aas_loadBinary.SetBool( savedLoadBin );
+			Check( okFb && !fbLoad.LoadedFromBinary(), "Load() falls back cleanly to ASCII on corrupt .baas" );
+		}
+	}
+
+	gameLocal.Printf( "aasBinaryTest [b]: %d passed, %d failed\n", passed, failed );
+	return ( failed == 0 );
+}
+
+/*
+==================
+AASBinaryTest_WriteMinimalStampedNlw5
+==================
+*/
+static bool AASBinaryTest_WriteMinimalStampedNlw5( const char* path, uint64 aasHash64, uint64 rtdHash64,
+		uint32 settingsHash32, uint32 runtimeFixes, uint32 profileMask, uint32 ord2to1, uint32 ord2to3 )
+{
+	struct bitWriter_t
+	{
+		std::vector<byte> bytes;
+		uint64 bitPos = 0;
+		void Put( uint32 val, uint32 width )
+		{
+			for( uint32 i = 0; i < width; )
+			{
+				const uint32 off = ( uint32 )( bitPos & 7u );
+				const uint32 take = Min( 8u - off, width - i );
+				if( off == 0 )
+				{
+					bytes.push_back( 0 );
+				}
+				bytes.back() |= ( byte )( ( ( val >> i ) & ( ( 1u << take ) - 1u ) ) << off );
+				i += take;
+				bitPos += take;
+			}
+		}
+	};
+
+	struct secItem_t
+	{
+		const char* name;
+		std::vector<byte> data;
+	};
+	std::vector<secItem_t> secs;
+	auto addSec = [&]( const char* name ) -> std::vector<byte>&
+	{
+		secs.push_back( { name, {} } );
+		return secs.back().data;
+	};
+	auto putLE = []( std::vector<byte>& v, uint64 val, uint32 bytes )
+	{
+		for( uint32 i = 0; i < bytes; i++ )
+		{
+			v.push_back( ( byte )( ( val >> ( 8u * i ) ) & 0xFFu ) );
+		}
+	};
+
+	// n = 3 enabled areas (areas 1,2,3); m = 1 waypoint (area 2 -> enabled 1)
+	const uint32 n = 3;
+	const uint32 K = 1;
+	const uint32 wb = 1, tb = 4, oob = 1, iob = 2, farb = 2, hb = 1, hopb = 1, db = 8, lb = 0;
+
+	{
+		auto& meta = addSec( "meta" );
+		putLE( meta, 5, 4 );	// version 5
+		putLE( meta, n, 4 );
+		putLE( meta, 1, 4 );	// NL
+		putLE( meta, 4, 4 );	// maxPrefix
+		putLE( meta, 4, 4 );	// maxBack
+		putLE( meta, 1, 4 );	// ordBytes
+		const uint32 levVals[13] = { 128, K, 1000, 1, wb, tb, oob, iob, farb, hb, hopb, db, lb };
+		for( uint32 v : levVals )
+		{
+			putLE( meta, v, 4 );
+		}
+	}
+	{
+		auto& wa = addSec( "L0.wpArea" );
+		putLE( wa, 1, 3 );	// enabled 1 = area 2
+	}
+	{
+		bitWriter_t bw;
+		bw.Put( 0, wb ); bw.Put( 11, tb ); bw.Put( 0, oob );	// enabled 0 -> wp 0 (t=11, ord=0)
+		bw.Put( 0, wb ); bw.Put( 0, tb ); bw.Put( 1, oob );		// enabled 1 -> self
+		bw.Put( 0, wb ); bw.Put( 11, tb ); bw.Put( 0, oob );	// enabled 2 -> wp 0 (t=11, ord=0)
+		addSec( "L0.out" ) = std::move( bw.bytes );
+	}
+	{
+		bitWriter_t bw;
+		bw.Put( 0, wb ); bw.Put( 11, tb ); bw.Put( 0, iob ); bw.Put( ord2to1, farb );	// enabled 0
+		bw.Put( 0, wb ); bw.Put( 0, tb ); bw.Put( 3, iob ); bw.Put( 3, farb );			// enabled 1 (self)
+		bw.Put( 0, wb ); bw.Put( 11, tb ); bw.Put( 0, iob ); bw.Put( ord2to3, farb );	// enabled 2
+		addSec( "L0.in" ) = std::move( bw.bytes );
+	}
+	{
+		auto& hi = addSec( "L0.hopIndex" );
+		putLE( hi, 0, 4 );
+		putLE( hi, 0, 4 );
+	}
+	addSec( "L0.hops" );
+	addSec( "L0.long" );
+	addSec( "L0.paths" );
+	{
+		auto& ci = addSec( "L0.colIndex" );
+		putLE( ci, 0, 4 );
+		putLE( ci, 0, 4 );
+	}
+	addSec( "L0.table" );
+	{
+		auto& si = addSec( "startIndex" );
+		auto& ci = addSec( "contIndex" );
+		for( uint32 g = 0; g <= n; g++ )
+		{
+			putLE( si, 0, 4 );
+			putLE( ci, 0, 4 );
+		}
+		addSec( "start" );
+		addSec( "cont" );
+	}
+	{
+		auto& st = addSec( "stamp" );
+		putLE( st, 1, 4 );
+		putLE( st, aasHash64, 8 );
+		putLE( st, rtdHash64, 8 );
+		putLE( st, settingsHash32, 4 );
+		putLE( st, runtimeFixes, 4 );
+		putLE( st, profileMask, 4 );
+		putLE( st, 0, 4 );
+	}
+
+	std::vector<byte> blobBytes;
+	const char magic[8] = { 'N', 'L', 'W', '2', 'P', 'A', 'C', 'K' };
+	blobBytes.insert( blobBytes.end(), magic, magic + 8 );
+	putLE( blobBytes, secs.size(), 4 );
+	for( const secItem_t& s : secs )
+	{
+		char name[24] = {};
+		const size_t copyLen = Min( ( size_t )23, strlen( s.name ) );
+		memcpy( name, s.name, copyLen );
+		blobBytes.insert( blobBytes.end(), name, name + 24 );
+		putLE( blobBytes, s.data.size(), 8 );
+		blobBytes.insert( blobBytes.end(), s.data.begin(), s.data.end() );
+	}
+	return fileSystem->WriteFile( path, blobBytes.data(), ( int )blobBytes.size(), "fs_savepath" ) == ( int )blobBytes.size();
+}
+
+/*
+==================
+AASBinaryTest_RunC
+
+Gate AAS-C: router unit tests (nlw5 oob=13 / iob=14 / nlw4 / .nld4 refusal),
+"stamp" contentHash64 / rtdContentHash64 / aas_runtimeFixes tamper refusal,
+and idAASLocal::Init Keep check transitions.
+==================
+*/
+static bool AASBinaryTest_RunC()
+{
+	int passed = 0;
+	int failed = 0;
+	auto Check = [&]( bool cond, const char* msg )
+	{
+		if( cond )
+		{
+			passed++;
+		}
+		else
+		{
+			failed++;
+			gameLocal.Printf( "  [FAIL] Gate AAS-C: %s\n", msg );
+		}
+	};
+
+	idStr unitReport;
+	const bool unitOk = AAS_RunRouterBinaryUnitTests( unitReport );
+	gameLocal.Printf( "%s", unitReport.c_str() );
+	Check( unitOk, "AAS_RunRouterBinaryUnitTests passed" );
+
+	const char* cAasPath = "tests/ad7_gatec.aas_ad7test";
+	const char* cBaasPath = "tests/ad7_gatec.aas_ad7test.baas";
+	const char* cListsPath = "tests/ad7_gatec.aas_ad7test.walk.nlw5";
+	const char* cRtdPath = "tests/ad7_gatec.aas_ad7test.walk.rtd";
+	const char* cTamperAasPath = "tests/ad7_gatec_tamper.aas_ad7test";
+
+	const bool savedFixes = aas_runtimeFixes.GetBool();
+	const bool savedLoadBin = aas_loadBinary.GetBool();
+
+	struct gateCCleanup_t
+	{
+		const char* p1;
+		const char* p2;
+		const char* p3;
+		const char* p4;
+		const char* p5;
+		bool fixes;
+		bool loadBin;
+		gateCCleanup_t( const char* a, const char* b, const char* c, const char* d, const char* e, bool f, bool l )
+			: p1( a ), p2( b ), p3( c ), p4( d ), p5( e ), fixes( f ), loadBin( l ) {}
+		~gateCCleanup_t()
+		{
+			aas_runtimeFixes.SetBool( fixes );
+			aas_loadBinary.SetBool( loadBin );
+			fileSystem->RemoveFile( p1 );
+			fileSystem->RemoveFile( p2 );
+			fileSystem->RemoveFile( p3 );
+			fileSystem->RemoveFile( p4 );
+			fileSystem->RemoveFile( p5 );
+		}
+	} cleanup( cAasPath, cBaasPath, cListsPath, cRtdPath, cTamperAasPath, savedFixes, savedLoadBin );
+
+	auto makeTestAasText = []( int reachTime ) -> idStr
+	{
+		return idStr( va(
+			"DewmAAS \"1.07\"\n"
+			"12345\n"
+			"settings\n"
+			"{\n"
+			"\tbboxes { (-16 -16 0)-(16 16 72) }\n"
+			"\tusePatches = 0\n"
+			"\twriteBrushMap = 0\n"
+			"\tplayerFlood = 0\n"
+			"\tallowSwimReachabilities = 0\n"
+			"\tallowFlyReachabilities = 0\n"
+			"\tfileExtension = \"aas_ad7test\"\n"
+			"\tgravity = (0 0 -1066)\n"
+			"\tmaxStepHeight = 14\n"
+			"\tmaxBarrierHeight = 32\n"
+			"\tmaxWaterJumpHeight = 20\n"
+			"\tmaxFallHeight = 64\n"
+			"\tminFloorCos = 0.7\n"
+			"\ttt_barrierJump = 100\n"
+			"\ttt_startCrouching = 100\n"
+			"\ttt_waterJump = 100\n"
+			"\ttt_startWalkOffLedge = 100\n"
+			"}\n"
+			"planes 2 {\n"
+			"\t0 ( 0 0 1 0 )\n"
+			"\t1 ( 1 0 0 0 )\n"
+			"}\n"
+			"vertices 1 {\n"
+			"\t0 ( 0 0 0 )\n"
+			"}\n"
+			"edges 1 {\n"
+			"\t0 ( 0 0 )\n"
+			"}\n"
+			"edgeIndex 0 {\n"
+			"}\n"
+			"faces 1 {\n"
+			"\t0 ( 0 0 0 0 0 0 )\n"
+			"}\n"
+			"faceIndex 0 {\n"
+			"}\n"
+			"areas 4 {\n"
+			"\t0 ( 0 0 0 0 0 0 ) 0 {\n"
+			"\t}\n"
+			"\t1 ( 64 0 0 0 1 0 ) 1 {\n"
+			"\t\t2 2 (0 0 0) (0 0 0) 0 %d\n"
+			"\t}\n"
+			"\t2 ( 64 0 0 0 1 1 ) 2 {\n"
+			"\t\t2 1 (0 0 0) (0 0 0) 0 %d\n"
+			"\t\t2 3 (0 0 0) (0 0 0) 0 %d\n"
+			"\t}\n"
+			"\t3 ( 64 8 0 0 1 2 ) 1 {\n"
+			"\t\t2 2 (0 0 0) (0 0 0) 0 %d\n"
+			"\t}\n"
+			"}\n"
+			"nodes 2 {\n"
+			"\t0 ( 0 0 0 )\n"
+			"\t1 ( 1 -2 -1 )\n"
+			"}\n"
+			"portals 1 {\n"
+			"\t0 ( 0 0 0 0 0 )\n"
+			"}\n"
+			"portalIndex 0 {\n"
+			"}\n"
+			"clusters 2 {\n"
+			"\t0 ( 0 0 0 0 )\n"
+			"\t1 ( 3 3 0 0 )\n"
+			"}\n", reachTime, reachTime, reachTime, reachTime ) );
+	};
+
+	const idStr baseText = makeTestAasText( 10 );
+	const idStr tamperText = makeTestAasText( 20 );
+	fileSystem->RemoveFile( cAasPath );
+	fileSystem->RemoveFile( cBaasPath );
+	fileSystem->RemoveFile( cListsPath );
+	fileSystem->RemoveFile( cRtdPath );
+	fileSystem->RemoveFile( cTamperAasPath );
+
+	Check( fileSystem->WriteFile( cAasPath, baseText.c_str(), baseText.Length(), "fs_savepath" ) == baseText.Length(),
+		   "wrote Gate AAS-C base ASCII AAS" );
+	Check( fileSystem->WriteFile( cTamperAasPath, tamperText.c_str(), tamperText.Length(), "fs_savepath" ) == tamperText.Length(),
+		   "wrote Gate AAS-C tampered ASCII AAS" );
+
+	idAASFileLocal baseAas;
+	idAASFileLocal tamperAas;
+	const bool okBaseLoad = baseAas.LoadText( cAasPath, 12345u );
+	const bool okTamperLoad = tamperAas.LoadText( cTamperAasPath, 12345u );
+	Check( okBaseLoad && okTamperLoad, "loaded Gate AAS-C base and tampered test files" );
+	if( okBaseLoad && okTamperLoad )
+	{
+		baseAas.NormalizeToReloadedState( cAasPath, 12345u );
+		Check( baseAas.WriteBinary( cBaasPath, 12345u ), "wrote Gate AAS-C .baas" );
+		tamperAas.NormalizeToReloadedState( cTamperAasPath, 12345u );
+
+		uint32 ord2to1 = 0, ord2to3 = 1;
+		if( baseAas.HasFlatReach() )
+		{
+			const uint32 b2 = baseAas.GetAreaReachBegin( 2 );
+			const uint32 e2 = baseAas.GetAreaReachEnd( 2 );
+			for( uint32 r = b2; r < e2; r++ )
+			{
+				if( baseAas.GetReachHot( r ).toAreaNum == 1 )
+				{
+					ord2to1 = r - b2;
+				}
+				else if( baseAas.GetReachHot( r ).toAreaNum == 3 )
+				{
+					ord2to3 = r - b2;
+				}
+			}
+		}
+
+		const uint8_t zeroMut[4] = { 0, 0, 0, 0 };
+		const uint64 rtdZeroHash = FNV64_HashMutableAreas( zeroMut, 4 );
+		const uint32 settingsHash = baseAas.GetSettings().ComputeHash32();
+		const uint32 curFixes = savedFixes ? 1u : 0u;
+		Check( AASBinaryTest_WriteMinimalStampedNlw5( cListsPath, baseAas.GetContentHash64(), rtdZeroHash,
+				settingsHash, curFixes, ( uint32 )( TFL_WALK | TFL_AIR ), ord2to1, ord2to3 ),
+			   "wrote stamped .walk.nlw5" );
+
+		// 1. Valid stamp accepted
+		{
+			idAASRouter rValid;
+			Check( rValid.Init( &baseAas, cAasPath ) == 1 && rValid.IsProfileActive( 0 ),
+				   "idAASRouter::Init accepts matching stamped .walk.nlw5" );
+		}
+		// 2. Stale / mismatched contentHash64 refused
+		{
+			idAASRouter rStale;
+			Check( baseAas.GetContentHash64() != tamperAas.GetContentHash64() &&
+				   rStale.Init( &tamperAas, cAasPath ) == 0 && !rStale.IsProfileActive( 0 ),
+				   "idAASRouter::Init refuses contentHash64 mismatch" );
+		}
+		// 3. .rtd 1-area tamper refused
+		{
+			const char* rtdBody = "3\n";
+			fileSystem->WriteFile( cRtdPath, rtdBody, ( int )strlen( rtdBody ), "fs_savepath" );
+			idAASRouter rRtd;
+			Check( rRtd.Init( &baseAas, cAasPath ) == 0 && !rRtd.IsProfileActive( 0 ),
+				   "idAASRouter::Init refuses .rtd 1-area tamper via rtdContentHash64" );
+			fileSystem->RemoveFile( cRtdPath );
+		}
+		// 4. aas_runtimeFixes flip refused
+		{
+			aas_runtimeFixes.SetBool( !savedFixes );
+			idAASRouter rFix;
+			Check( rFix.Init( &baseAas, cAasPath ) == 0 && !rFix.IsProfileActive( 0 ),
+				   "idAASRouter::Init refuses aas_runtimeFixes mismatch" );
+			aas_runtimeFixes.SetBool( savedFixes );
+		}
+		// 5. idAASLocal::Init Keep check transitions
+		{
+			idAASLocal keepTest;
+			aas_loadBinary.SetBool( true );
+			Check( keepTest.Init( cAasPath, 12345u ) && keepTest.GetFile() != NULL && keepTest.GetFile()->LoadedFromBinary(),
+				   "idAASLocal::Init loads .baas when aas_loadBinary 1" );
+			Check( keepTest.Init( cAasPath, 12345u ) && keepTest.GetFile() != NULL && keepTest.GetFile()->LoadedFromBinary(),
+				   "idAASLocal::Init keeps .baas on unchanged restart" );
+			aas_loadBinary.SetBool( false );
+			Check( keepTest.Init( cAasPath, 12345u ) && keepTest.GetFile() != NULL && !keepTest.GetFile()->LoadedFromBinary(),
+				   "idAASLocal::Init reloads ASCII when aas_loadBinary flipped 1->0" );
+			aas_loadBinary.SetBool( true );
+			Check( keepTest.Init( cAasPath, 12345u ) && keepTest.GetFile() != NULL && keepTest.GetFile()->LoadedFromBinary(),
+				   "idAASLocal::Init reloads .baas when aas_loadBinary flipped 0->1" );
+			aas_runtimeFixes.SetBool( !savedFixes );
+			Check( keepTest.Init( cAasPath, 12345u ) && keepTest.GetFile() != NULL,
+				   "idAASLocal::Init handles aas_runtimeFixes flip cleanly" );
+			keepTest.Shutdown();
+			aas_runtimeFixes.SetBool( savedFixes );
+			aas_loadBinary.SetBool( savedLoadBin );
+		}
+	}
+
+	gameLocal.Printf( "aasBinaryTest [c]: %d passed, %d failed\n", passed, failed );
+	return ( failed == 0 );
+}
+
+/*
+==================
+Cmd_AASBinaryTest_f
+
+WP-AD7: Automated Gate AAS-B and Gate AAS-C verification harness.
+aasBinaryTest [all|b|c]
+==================
+*/
+static void Cmd_AASBinaryTest_f( const idCmdArgs& args )
+{
+	if( !gameLocal.CheatsOk( false ) )
+	{
+		return;
+	}
+	const char* sub = ( args.Argc() >= 2 ) ? args.Argv( 1 ) : "all";
+	const bool runAll = ( idStr::Icmp( sub, "all" ) == 0 );
+	const bool runB = runAll || ( idStr::Icmp( sub, "b" ) == 0 );
+	const bool runC = runAll || ( idStr::Icmp( sub, "c" ) == 0 );
+	if( !runB && !runC )
+	{
+		gameLocal.Printf( "usage: aasBinaryTest [all|b|c]\n" );
+		return;
+	}
+	bool ok = true;
+	if( runB )
+	{
+		ok &= AASBinaryTest_RunB();
+	}
+	if( runC )
+	{
+		ok &= AASBinaryTest_RunC();
+	}
+	gameLocal.Printf( "aasBinaryTest (%s): %s\n", sub, ok ? "PASS" : "FAIL" );
+}
+#endif
+
 #if !defined( ID_RETAIL )
 /*
 ==================
@@ -2764,6 +3799,8 @@ void idGameLocal::InitConsoleCommands()
 	cmdSystem->AddCommand( "aasStats",				Cmd_AASStats_f,				CMD_FL_GAME,				"shows AAS stats" );
 	cmdSystem->AddCommand( "aasRoute",				Cmd_AASRoute_f,				CMD_FL_GAME,				"prints the route between two AAS areas hop by hop: aasRoute <from> <to> [travel flags]" );	//puncho - R2 widening
 	cmdSystem->AddCommand( "aasPick",				Cmd_AASPick_f,				CMD_FL_GAME,				"the AAS area a point picks and the point pushed into it, for a file of points: aasPick <AAS> <in.csv> <out.csv>" );	//puncho - Phase 2C 2C-8 WP8.1
+	cmdSystem->AddCommand( "aasDumpText",			Cmd_AASDumpText_f,			CMD_FL_GAME,				"aasDumpText <aasPath> [outPath]: dumps a binary or loaded AAS file to ASCII .aas" );
+	cmdSystem->AddCommand( "aasVerifyBinary",		Cmd_AASVerifyBinary_f,		CMD_FL_GAME,				"aasVerifyBinary <aasPath>: verifies a .baas binary AAS file against ASCII and CRCs" );
 #if !defined( ID_RETAIL )
 	cmdSystem->AddCommand( "aasVis",				AASVis_Command_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"the AAS visualizer (aasVis_mode draws; aasVis alone lists the commands): route, area, types, problems, goto, next, prev, dump, pts, monster, anchor, refresh" );	//puncho - Phase 2C K5.3
 	cmdSystem->AddCommand( "aasObstacleProbe",		AASObstacleProbe_Command_f,	CMD_FL_GAME | CMD_FL_CHEAT,	"aasObstacleProbe [area] [boxHalf]: read-only R2-A12 probe measuring SetObstacleState line tests and giant-cluster reflood time" );
@@ -2771,6 +3808,7 @@ void idGameLocal::InitConsoleCommands()
 	cmdSystem->AddCommand( "aasObstacleTest",		AASObstacleTest_Command_f,	CMD_FL_GAME | CMD_FL_CHEAT,	"WP-AD4: run automated Gate A1/A2/A3/A4 dynamic obstacle & router tests" );
 	cmdSystem->AddCommand( "aiDynObsTest",			AIDynObsTest_Command_f,		CMD_FL_GAME | CMD_FL_CHEAT,	"WP-AD5: run automated Gate B1/B2-stress/B3 dynamic obstacle & prop grid tests" );
 	cmdSystem->AddCommand( "aasToolkitTest",		AASToolkitTest_Command_f,	CMD_FL_GAME | CMD_FL_CHEAT,	"WP-AD6: run automated C1/C2/C3 navigation toolkit gate tests [all|c1|c2|c3]" );
+	cmdSystem->AddCommand( "aasBinaryTest",			Cmd_AASBinaryTest_f,		CMD_FL_GAME | CMD_FL_CHEAT,	"WP-AD7: run Gate AAS-B (.baas parity/fuzz/digest) and Gate AAS-C (stamp/nlw5/.nld4) tests [all|b|c]" );
 #endif
 	cmdSystem->AddCommand( "testDamage",			Cmd_TestDamage_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"tests a damage def", idCmdSystem::ArgCompletion_Decl<DECL_ENTITYDEF> );
 	cmdSystem->AddCommand( "weaponSplat",			Cmd_WeaponSplat_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"projects a blood splat on the player weapon" );

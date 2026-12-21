@@ -27,6 +27,7 @@
 // in ../../exp-active2/native-lists/pack4/outdoor/doors/necks/ds_native.h (DN_HIDE_NECKS as there). SIDE means
 // nothing here; run the programs with SIDE 2.
 #include "od_native.h"
+#include "../../../idlib/hashing/FNV64.h"
 #include <set>
 #undef Native
 #undef ClassifyDoors
@@ -38,8 +39,20 @@ inline overlay_four::Fixture4 RawMap(uint32_t side) {
   auto fail = [&](const char* what) { fclose(in); throw std::runtime_error(std::string("map file: ") + what); };
   auto u32 = [&]() { uint32_t x = 0; if (fread(&x, 4, 1, in) != 1) fail("it ends early"); return x; };
   auto u8 = [&]() { uint8_t x = 0; if (fread(&x, 1, 1, in) != 1) fail("it ends early"); return x; };
-  char magic[4]; if (fread(magic, 1, 4, in) != 4 || memcmp(magic, "RTG1", 4)) fail("not a router map");
-  overlay_four::Fixture4 f; const U N = u32(), E = u32(); if (N < 2 || N > (1u << 25) || E > (1u << 30)) fail("its sizes");
+  char magic[4]; if (fread(magic, 1, 4, in) != 4) fail("not a router map");
+  const bool isV1 = !memcmp(magic, "RTG1", 4);
+  const bool isV2 = !memcmp(magic, "RTG2", 4);
+  if (!isV1 && !isV2) fail("not a router map");
+  overlay_four::Fixture4 f;
+  if (isV2) {
+    const uint32_t lo = u32(), hi = u32();
+    f.aasContentHash64 = uint64_t(lo) | (uint64_t(hi) << 32);
+    f.settingsHash32 = u32();
+    f.runtimeFixes = u32();
+    f.profileMask = u32();
+    f.hasStamp = true;
+  }
+  const U N = u32(), E = u32(); if (N < 2 || N > (1u << 25) || E > (1u << 30)) fail("its sizes");
   f.g.n = N; f.g.edges.resize(E); f.g.degree.assign(N, 0);
   for (auto& e : f.g.edges) { e.from = u32(); e.to = u32(); e.w = u32(); e.ordinal = u32(); if (e.from >= N || e.to >= N || e.w < 1 || e.ordinal >= 4096) fail("a reach"); /* 4096 = MAX_REACH_PER_AREA (neo/aas/AASFile.h), was 1024 */ f.g.degree[e.from] = std::max(f.g.degree[e.from], e.ordinal + 1); }
   std::vector<U> out(N + 1), inn(N + 1), rev(E); for (U& x : out) x = u32(); for (U& x : inn) x = u32(); for (U& x : rev) x = u32();
@@ -52,6 +65,9 @@ inline overlay_four::Fixture4 RawMap(uint32_t side) {
   else if (doors && *doors) { FILE* d = fopen(doors, "rb"); if (!d) throw std::runtime_error(std::string("cannot read the door list ") + doors); unsigned a = 0;
     while (fscanf(d, "%u", &a) == 1) { if (a >= N || !canShut[a] || !f.g.enabled[a]) { fclose(d); throw std::runtime_error("the door list names area " + std::to_string(a) + ", which the map does not mark as one that can be shut"); } f.g.mutableArea[a] = 1; }
     fclose(d); }
+  std::vector<uint8_t> mutU8(N);
+  for (U a = 0; a < N; ++a) mutU8[a] = f.g.mutableArea[a] ? 1 : 0;
+  f.rtdContentHash64 = FNV64_HashMutableAreas(mutU8.data(), N);
   // the lists out, in and rev as the experiments build them must be the file's
   const auto before = f.g.edges; f.g.Index();
   for (U e = 0; e < E; ++e) if (before[e].from != f.g.edges[e].from || before[e].to != f.g.edges[e].to || before[e].ordinal != f.g.edges[e].ordinal || before[e].w != f.g.edges[e].w) throw std::runtime_error("map file: its reaches are not in the order of their areas and positions");

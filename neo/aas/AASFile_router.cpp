@@ -33,6 +33,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "AASFile.h"
 #include "AASFile_router.h"
 
+extern idCVar aas_runtimeFixes;
+
 /*
 ============
 AreaTime
@@ -82,6 +84,10 @@ idAASRouterMap::idAASRouterMap()
 {
 	numAreas = 0;
 	travelFlags = 0;
+	aasContentHash64 = 0;
+	settingsHash32 = 0;
+	runtimeFixes = 0;
+	profileMask = 0;
 }
 
 /*
@@ -93,6 +99,10 @@ void idAASRouterMap::Clear()
 {
 	numAreas = 0;
 	travelFlags = 0;
+	aasContentHash64 = 0;
+	settingsHash32 = 0;
+	runtimeFixes = 0;
+	profileMask = 0;
 	edges.Clear();
 	out.Clear();
 	in.Clear();
@@ -423,6 +433,11 @@ bool idAASRouterMap::Build( idAASFile* file, int mask, idStr& error )
 		return false;
 	}
 
+	aasContentHash64 = file->GetContentHash64();
+	settingsHash32 = file->GetSettings().ComputeHash32();
+	runtimeFixes = aas_runtimeFixes.GetBool() ? 1u : 0u;
+	profileMask = ( uint32 )mask;
+
 	if( census )
 	{
 		const uint64 endUs = Sys_Microseconds();
@@ -478,7 +493,8 @@ bool idAASRouterMap::Build( idAASFile* file, int mask, idStr& error )
 idAASRouterMap::Write
 
   The file for the bake tool, every number little-endian:
-	"RTG1"
+	"RTG2"
+	uint32 aasContentHash64 lo, uint32 aasContentHash64 hi, uint32 settingsHash32, uint32 runtimeFixes, uint32 profileMask
 	int numAreas, int numEdges
 	numEdges times: int from, int to, unsigned int time, int ordinal
 	numAreas + 1 ints: out;  numAreas + 1 ints: in;  numEdges ints: rev
@@ -494,11 +510,29 @@ bool idAASRouterMap::Write( idFile* f ) const
 {
 	int a;
 	int e;
-	idFile_Memory mem( "routermap" );
-	const int expected = 4 + 4 * 2 + 16 * edges.Num() + 4 * ( out.Num() + in.Num() + rev.Num() ) + 3 * numAreas + 4 * origin.Num() + 4;
+	if( f == NULL || numAreas < 0 || enabled.Num() < numAreas || mutableArea.Num() < numAreas )
+	{
+		return false;
+	}
+	const size_t expected = ( size_t )4 + ( size_t )20 + ( size_t )4 * 2
+		+ ( size_t )16 * ( size_t )edges.Num()
+		+ ( size_t )4 * ( ( size_t )out.Num() + ( size_t )in.Num() + ( size_t )rev.Num() )
+		+ ( size_t )3 * ( size_t )numAreas
+		+ ( size_t )4 * ( size_t )origin.Num()
+		+ ( size_t )4;
+	if( expected >= ( size_t )INT_MAX )
+	{
+		return false;
+	}
 
-	mem.PreAllocate( expected + 1 );		// in one piece: the memory file grows by copying itself
-	mem.Write( "RTG1", 4 );
+	idFile_Memory mem( "routermap" );
+	mem.PreAllocate( ( int )( expected + 1 ) );		// in one piece: the memory file grows by copying itself
+	mem.Write( "RTG2", 4 );
+	mem.WriteUnsignedInt( ( uint32 )( aasContentHash64 & 0xFFFFFFFFull ) );
+	mem.WriteUnsignedInt( ( uint32 )( aasContentHash64 >> 32 ) );
+	mem.WriteUnsignedInt( settingsHash32 );
+	mem.WriteUnsignedInt( runtimeFixes );
+	mem.WriteUnsignedInt( profileMask );
 	mem.WriteInt( numAreas );
 	mem.WriteInt( edges.Num() );
 	for( e = 0; e < edges.Num(); e++ )
@@ -532,6 +566,6 @@ bool idAASRouterMap::Write( idFile* f ) const
 	}
 	mem.WriteInt( 0 );
 
-	return mem.Length() == expected && f->Write( mem.GetDataPtr(), mem.Length() ) == mem.Length();
+	return mem.Length() == ( int )expected && f->Write( mem.GetDataPtr(), mem.Length() ) == mem.Length();
 }
 

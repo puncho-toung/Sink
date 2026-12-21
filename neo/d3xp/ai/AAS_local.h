@@ -208,6 +208,7 @@ public:
 	virtual bool				FindNearestGoal( aasGoal_t& goal, int areaNum, const idVec3 origin, const idVec3& target, int travelFlags, aasObstacle_t* obstacles, int numObstacles, idAASCallback& callback ) const;
 
 	//puncho start - Phase 2C K5.3: the AAS visualizer ( AAS_vis.cpp; nothing of it in a retail build )
+	idAASFile*					GetFile() const { return file; }
 #if !defined( ID_RETAIL )
 	void						VisFree();				// frees the view: aasVis_mode 0, another AAS shown, the file goes or is kept
 	void						VisCommand( const idCmdArgs& args );
@@ -275,6 +276,7 @@ private:	// routing data
 	uint32						routerRev;				// WP-AD4 (Fable M1): bumped whenever router GoalTable clears
 	mutable uint32				globalEpoch;
 	bool						latchedObstacleFix;		// WP-AD4: latched mode for this AAS session (forces non-keep on toggle)
+	bool						latchedRuntimeFixes;	// WP-AD7: latched aas_runtimeFixes mode for this AAS session (forces non-keep on toggle)
 	uint32						GoalClusterRev( int areaNum ) const;
 	uint32						AdvanceGlobalEpoch() const;
 	void						ValidateSettingsAgainstDefs();
@@ -296,6 +298,9 @@ private:	// routing data
 	int							lastKeepClearedObstacles;
 	uint64						lastObsLineTestsRun;
 	uint64						lastObsLineTestsSkipped;
+	ID_TIME_T					rejectedBaasTime;
+	uint32						rejectedBaasSectionsCRC;
+	bool						rejectedBaasValid;
 	//puncho start - R2 widening: the start area's travel times in UpdateAreaRoutingCache were a stack array of
 	// MAX_REACH_PER_AREA zeros, read past its end by an area with more reachabilities entering it
 	unsigned short* 			zeroAreaTravelTimes;	// maxInReach zeros, never written after CalculateAreaTravelTimes

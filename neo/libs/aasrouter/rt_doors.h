@@ -102,8 +102,8 @@
 // dm_pockets.h): those are the bake's doing, as the least times are. A forged file that is consistent in itself
 // and carries its own hash is not caught, as with the lists; it could cost route quality, not safety.
 //
-// THE FILE (version 2). As ../dc_layer.h, and:
-//   door.meta        4-byte fields: version (2), enabled areas, areas of the map, door areas D, regions R, the three
+// THE FILE (version 3). As ../dc_layer.h, and:
+//   door.meta        4-byte fields: version (3), enabled areas, areas of the map, door areas D, regions R, the three
 //                    widths, the slack, the Origin difference, then doors G, pockets P, through-door areas T. Then
 //                    the three 8-byte fields as before (lists' bytes, lists' hash, this file's hash).
 //   door.area        per door area 10 bytes: its area (4), time bits (1), position bits (1), its DOOR (2: the group
@@ -234,6 +234,7 @@ struct Doors {
     Need(thr.size() == T, "the through doors are not as many as the header says");
     Need(T <= THROUGH_LIMIT, "the layer has more through-door areas than the outer table may hold inside a tic (THROUGH_LIMIT)");
     for (U a = 0; a < N; ++a) Need(!f.g.mutableArea[a] || rt.index[a] != NONE || dix[a] != NONE, "the map has a wide door that the layer does not have");
+    for (U i = 0; i < n; ++i) Need(Deg(rt.active[i]) <= 256, "active area degree exceeds door ask scratch");
     // regions and places: a region's areas in ascending order; a reach between two of the lists' areas stays in one region
     std::vector<U> size(R, 0); std::vector<std::vector<U>> areaAt(R);
     for (U i = 0; i < n; ++i) { U rg, pl; RegionRaw(i, rg, pl); Need(rg < R && pl == size[rg], "an area's region or place"); ++size[rg]; areaAt[rg].push_back(i); }

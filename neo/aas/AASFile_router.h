@@ -61,6 +61,10 @@ public:
 	idList<byte>			mutableArea;	// per area: 1 = it can be shut and opened (cluster portal or obstacle contents)
 	idList<unsigned int>	origin;			// per edge: the time from the centre of its area to its start point
 	idList<uint32>			reachId;		// per edge: the file's canonical reachability id
+	uint64					aasContentHash64;	// WP-AD7: parsed-only 64-bit FNV-1a hash of the source AAS
+	uint32					settingsHash32;		// WP-AD7: idAASSettings::ComputeHash32()
+	uint32					runtimeFixes;		// WP-AD7: 1 if aas_runtimeFixes was enabled when built
+	uint32					profileMask;		// WP-AD7: mask used to build this router map
 
 	idAASRouterMap();
 	void					Clear();

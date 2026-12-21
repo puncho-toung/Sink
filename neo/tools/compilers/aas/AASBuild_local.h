@@ -187,6 +187,7 @@ private:	// storing file
 	bool					StoreFile( const idBrushBSP& bsp );
 
 private:	// the AAS visualizer's overlay (Phase 2C K5.4, AASBuild_vis.cpp)
+	bool					WriteAASOutputs( const idStr& aasName, unsigned int mapFileCRC, const idMapFile* mapFile, const idAASReach& reach, int treeDepth = 0 );
 	void					WriteVisOverlay( const idStr& aasName, const idMapFile* mapFile, const idAASReach& reach, bool refused, int treeDepth = 0 );
 	//puncho start - Phase 2C H3: the cut sources
 	void					CaptureCutSources();	// after StoreFile: each floor and ladder edge's source; frees the table

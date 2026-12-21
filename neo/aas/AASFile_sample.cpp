@@ -396,6 +396,11 @@ int idAASFileLocal::PointAreaNum( const idVec3& origin ) const
 	int nodeNum;
 	const aasNode_t* node;
 
+	if( nodes.Num() <= 1 || planeList.Num() < 2 )
+	{
+		return 0;
+	}
+
 	nodeNum = 1;
 	do
 	{
@@ -542,6 +547,10 @@ idAASFileLocal::BoundsReachableAreaNum
 */
 int idAASFileLocal::BoundsReachableAreaNum( const idBounds& bounds, const int areaFlags, const int excludeTravelFlags ) const
 {
+	if( nodes.Num() <= 1 || planeList.Num() < 2 )
+	{
+		return 0;
+	}
 
 	return BoundsReachableAreaNum_r( 1, bounds, areaFlags, excludeTravelFlags );
 }
@@ -604,6 +613,14 @@ bool idAASFileLocal::Trace( aasTrace_t& trace, const idVec3& start, const idVec3
 	trace.numAreas = 0;
 	trace.lastAreaNum = 0;
 	trace.blockingAreaNum = 0;
+
+	if( nodes.Num() <= 1 || planeList.Num() < 2 )
+	{
+		trace.fraction = 0.0f;
+		trace.endpos = start;
+		trace.planeNum = 0;
+		return false;
+	}
 
 	tstack_p = tracestack;
 	tstack_p->start = start;
@@ -858,6 +875,11 @@ idAASFileLocal::MaxTreeDepth
 int idAASFileLocal::MaxTreeDepth() const
 {
 	int depth, maxDepth;
+
+	if( nodes.Num() <= 1 )
+	{
+		return 0;
+	}
 
 	depth = maxDepth = 0;
 	MaxTreeDepth_r( 1, depth, maxDepth );

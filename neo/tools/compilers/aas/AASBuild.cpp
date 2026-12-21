@@ -41,6 +41,10 @@ If you have questions concerning this license or the applicable additional terms
 #include <sys/wait.h>	// WEXITSTATUS, for the bake's result
 #endif
 static idCVar aas_routerBake( "aas_routerBake", "1", CVAR_TOOL | CVAR_BOOL, "after an AAS compile, bake the router's walk lists beside each AAS file it wrote (needs the program aasrouterbake in the base path); 0: a compile writes no router file, and the command routerMap writes the router maps only" );
+static idCVar aas_routerFormatVersion( "aas_routerFormatVersion", "0", CVAR_TOOL | CVAR_INTEGER, "WP-AD7: router list format (0 = auto nlw4/nlw5, 4 = force nlw4, 5 = force nlw5)", 0, 5 );
+static idCVar aas_routerBakeFly( "aas_routerBakeFly", "1", CVAR_TOOL | CVAR_BOOL, "WP-AD7: bake fly router lists when allowFlyReachabilities is enabled" );
+static idCVar aas_routerFlyLevels( "aas_routerFlyLevels", "128:4:512,256:8:3072,1024:8:0:4096", CVAR_TOOL, "WP-AD7: level spec for fly router list bakes" );
+static idCVar aas_routerFlyMaxAreas( "aas_routerFlyMaxAreas", "65536", CVAR_TOOL | CVAR_INTEGER, "WP-AD7: max enabled areas for automatic fly router bake (0 = unlimited)", 0, 2000000 );
 static void RemoveRouterFiles( const idStr& aasName );
 static void RouterFilesAfterAAS( const idStr& mapName, const char* aasType );
 //puncho end - R2 router
@@ -1366,9 +1370,8 @@ aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* 
 
 	// write the file
 	name.SetFileExtension( aasSettings->fileExtension );
-	RemoveRouterFiles( name );	//puncho - R2 router: what was made from the old file goes before the file changes
 	//puncho - TC1: propagate checked completion.
-	const bool written = file->Write( name, mapFile->GetGeometryCRC() );
+	const bool written = WriteAASOutputs( name, mapFile->GetGeometryCRC(), mapFile, reach, treeDepth );
 
 	//puncho - TC0
 	if( phaseTimes )
@@ -1377,11 +1380,6 @@ aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* 
 		DmapPhaseAdd( DP_AAS_WRITE, now - phaseStart );
 	}
 
-	//puncho - Phase 2C K5.4: the AAS visualizer's overlay of the file just written (aas_visFile)
-	if( written )
-	{
-		WriteVisOverlay( name, mapFile, reach, false, treeDepth );	//puncho - Phase 2C K5 fix2: with the tree's depth
-	}
 	FreeCutSources();	//puncho - Phase 2C H3
 
 	// delete the map file
@@ -1395,6 +1393,92 @@ aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* 
 	common->DmapPacifierInfo( "%6d seconds to create AAS\n", ( Sys_Milliseconds() - startTime ) / 1000 );
 
 	return AAS_BUILD_OK;
+}
+
+/*
+============
+idAASBuild::WriteAASOutputs
+
+WP-AD7: Shared output writer for both Build() and BuildReachability(), independent of aas_routerBake.
+Writes optional ASCII .aas, writes .aasvis BEFORE NormalizeToReloadedState() drops StoreFile() bounds,
+normalizes in-place with zero copy, and writes/verifies binary .baas when enabled.
+============
+*/
+bool idAASBuild::WriteAASOutputs( const idStr& aasName, unsigned int mapFileCRC, const idMapFile* mapFile, const idAASReach& reach, int treeDepth )
+{
+	const bool writeText = aas_writeText.GetBool();
+	const bool writeBinary = aas_writeBinary.GetBool();
+	if( !writeText && !writeBinary )
+	{
+		common->Warning( "aas %s: both aas_writeText and aas_writeBinary are 0; no AAS output written", aasSettings->fileExtension.c_str() );
+		return false;
+	}
+
+	RemoveRouterFiles( aasName );	//puncho - R2 router: what was made from the old file goes before the file changes
+	if( !writeText )
+	{
+		fileSystem->RemoveFile( aasName.c_str() );
+	}
+
+	if( writeText )
+	{
+		if( !file->Write( aasName, mapFileCRC ) )
+		{
+			common->Warning( "aas %s: failed to write ASCII %s", aasSettings->fileExtension.c_str(), aasName.c_str() );
+			return false;
+		}
+	}
+
+	// Must run BEFORE NormalizeToReloadedState() so StoreFile() bounds and optional disk .aas size are intact.
+	WriteVisOverlay( aasName, mapFile, reach, false, treeDepth );
+
+	if( writeBinary )
+	{
+		file->NormalizeToReloadedState( aasName, mapFileCRC );
+		const idStr baasName = aasName + ".baas";
+		if( !file->WriteBinary( baasName, mapFileCRC ) )
+		{
+			common->Warning( "aas %s: failed to write binary %s", aasSettings->fileExtension.c_str(), baasName.c_str() );
+			fileSystem->RemoveFile( baasName.c_str() );
+			return false;
+		}
+
+		if( aas_baasVerify.GetBool() )
+		{
+			idAASFileLocal verifyBin;
+			if( !verifyBin.LoadBinary( baasName, mapFileCRC ) )
+			{
+				common->Warning( "aas_baasVerify: failed to reload %s", baasName.c_str() );
+				fileSystem->RemoveFile( baasName.c_str() );
+				return false;
+			}
+			idStr diff;
+			if( !idAASFileLocal::CompareFiles( *file, verifyBin, diff ) )
+			{
+				common->Warning( "aas_baasVerify: binary mismatch for %s: %s", baasName.c_str(), diff.c_str() );
+				fileSystem->RemoveFile( baasName.c_str() );
+				return false;
+			}
+			if( writeText )
+			{
+				idAASFileLocal verifyTxt;
+				if( !verifyTxt.LoadText( aasName, mapFileCRC ) )
+				{
+					common->Warning( "aas_baasVerify: failed to reload ASCII %s", aasName.c_str() );
+					fileSystem->RemoveFile( baasName.c_str() );
+					return false;
+				}
+				if( !idAASFileLocal::CompareFiles( *file, verifyTxt, diff ) )
+				{
+					common->Warning( "aas_baasVerify: ASCII vs normalized mismatch for %s: %s", baasName.c_str(), diff.c_str() );
+					fileSystem->RemoveFile( baasName.c_str() );
+					return false;
+				}
+			}
+		}
+	}
+
+	return true;
 }
 
 /*
@@ -1454,16 +1538,7 @@ aasBuildResult_t idAASBuild::BuildReachability( const idStr& fileName, const idA
 	file->FlattenReachabilities();
 
 	// write the file
-	RemoveRouterFiles( name );	//puncho - R2 router: what was made from the old file goes before the file changes
-	//puncho - TC1
-	const bool written = file->Write( name, mapFile->GetGeometryCRC() );
-
-	//puncho - Phase 2C K5.4: the overlay of the file just written (when the file read was optimized, its air areas
-	// have no boxes)
-	if( written )
-	{
-		WriteVisOverlay( name, mapFile, reach, false );
-	}
+	const bool written = WriteAASOutputs( name, mapFile->GetGeometryCRC(), mapFile, reach );
 
 	// delete the map file
 	delete mapFile;
@@ -1922,17 +1997,27 @@ RemoveRouterFiles
 */
 static void RemoveRouterFiles( const idStr& aasName )
 {
+	const idStr baasPath = aasName + ".baas";
+	fileSystem->RemoveFile( baasPath.c_str() );
+	if( fileSystem->GetFileLength( baasPath.c_str() ) >= 0 )
+	{
+		common->Warning( "routerMap: cannot remove %s: another copy is still visible in the filesystem", baasPath.c_str() );
+	}
 	static const char* labels[2] = { "walk", "fly" };
 	for( int p = 0; p < 2; p++ )
 	{
 		const idStr stem = aasName + "." + labels[p];
 		RemoveRouterLists( ( stem + ".nlw4" ).c_str() );
-		fileSystem->RemoveFile( ( stem + ".nld4" ).c_str() );
-		if( fileSystem->GetFileLength( ( stem + ".nld4" ).c_str() ) >= 0 )
+		RemoveRouterLists( ( stem + ".nlw5" ).c_str() );
+		const idStr nld4 = stem + ".nld4";
+		const idStr nld5 = stem + ".nld5";
+		fileSystem->RemoveFile( nld4.c_str() );
+		fileSystem->RemoveFile( nld5.c_str() );
+		if( fileSystem->GetFileLength( nld4.c_str() ) >= 0 || fileSystem->GetFileLength( nld5.c_str() ) >= 0 )
 		{
 			// the game refuses a door layer that was not baked with the lists beside it, so this costs the map
 			// its router, not its routes
-			common->Warning( "routerMap: cannot remove %s.nld4: the game would find the door layer of another AAS file", stem.c_str() );
+			common->Warning( "routerMap: cannot remove %s.nld4/.nld5: the game would find the door layer of another AAS file", stem.c_str() );
 		}
 		fileSystem->RemoveFile( ( stem + ".rtg" ).c_str() );
 		if( fileSystem->GetFileLength( ( stem + ".rtd" ).c_str() ) >= 0 )
@@ -1960,10 +2045,15 @@ BakeRouterLists
   a door list are said and are no failure: nothing is baked and lists that are there stay.
 ============
 */
-static bool BakeRouterLists( const char* rtgName, const char* listsName )
+static bool BakeRouterLists( const char* rtgName, const char* listsName, bool isFly, int formatVersion )
 {
-	// the levels the lists were tested with (walk)
-	static const char* levels = "128:4:512,256:8:3072,1024:8:0:4096";
+	if( formatVersion != 4 && formatVersion != 5 )
+	{
+		common->Warning( "routerMap: unsupported router format version %d (expected 4 or 5): %s not baked", formatVersion, listsName );
+		return false;
+	}
+	const char* levels = isFly ? aas_routerFlyLevels.GetString() : "128:4:512,256:8:3072,1024:8:0:4096";
+	const char* fmtStr = ( formatVersion == 5 ) ? "5" : "4";
 #ifdef _WIN32
 	static const char* toolName = "aasrouterbake.exe";
 	static const char* unsafe = "\"%!";		// cmd: a quote ends the quoting; percent and exclamation signs can be expanded inside it
@@ -1998,9 +2088,9 @@ static bool BakeRouterLists( const char* rtgName, const char* listsName )
 	const idStr rtgOS = fileSystem->RelativePathToOSPath( rtgName, "fs_basepath" );
 	const idStr outOS = fileSystem->RelativePathToOSPath( listsName, "fs_basepath" );
 	// the command goes through the shell: a path that could end the quoting is refused
-	if( strpbrk( tool.c_str(), unsafe ) != NULL || strpbrk( outOS.c_str(), unsafe ) != NULL )
+	if( strpbrk( tool.c_str(), unsafe ) != NULL || strpbrk( outOS.c_str(), unsafe ) != NULL || strpbrk( levels, unsafe ) != NULL )
 	{
-		common->Warning( "routerMap: a path holds %s: %s not baked", unsafeWords, listsName );
+		common->Warning( "routerMap: a path or level spec holds %s: %s not baked", unsafeWords, listsName );
 		return false;
 	}
 
@@ -2011,7 +2101,8 @@ static bool BakeRouterLists( const char* rtgName, const char* listsName )
 	_putenv_s( "RT_MAP", rtgOS.c_str() );
 	_putenv_s( "OD_DOORS", "bridge" );
 	_putenv_s( "RT_DOORS", "" );		// an empty value takes the variable out of the environment
-	_putenv_s( "RT_FLY", "" );
+	_putenv_s( "RT_FLY", isFly ? "1" : "" );
+	_putenv_s( "NL_FORMAT", fmtStr );
 	_putenv_s( "OD_WAYPOINTS", "" );
 	_putenv_s( "OD_COVER", "" );		//puncho - R5 speed: the bake's test switches ( census.cpp, nl_bake.cpp )
 	_putenv_s( "NL_PROOF", "" );
@@ -2022,14 +2113,26 @@ static bool BakeRouterLists( const char* rtgName, const char* listsName )
 	setenv( "RT_MAP", rtgOS.c_str(), 1 );
 	setenv( "OD_DOORS", "bridge", 1 );
 	unsetenv( "RT_DOORS" );
-	unsetenv( "RT_FLY" );
+	if( isFly )
+	{
+		setenv( "RT_FLY", "1", 1 );
+	}
+	else
+	{
+		unsetenv( "RT_FLY" );
+	}
+	setenv( "NL_FORMAT", fmtStr, 1 );
 	unsetenv( "OD_WAYPOINTS" );
 	unsetenv( "OD_COVER" );		//puncho - R5 speed: the bake's test switches ( census.cpp, nl_bake.cpp )
 	unsetenv( "NL_PROOF" );
 	unsetenv( "NL_FAULT" );
 	command = va( "'%s' 2 '%s' FB 1 0 '%s'", tool.c_str(), levels, outOS.c_str() );
 #endif
+	idStr otherLists = listsName;
+	otherLists.StripFileExtension();
+	otherLists += ( formatVersion == 5 ) ? ".nlw4" : ".nlw5";
 	RemoveRouterLists( listsName );
+	RemoveRouterLists( otherLists.c_str() );
 	common->Printf( "routerMap: baking %s\n", listsName );
 	fflush( NULL );		// what this program has printed goes out before the bake prints
 	int result = system( command.c_str() );
@@ -2067,13 +2170,12 @@ static bool BakeRouterLists( const char* rtgName, const char* listsName )
 WriteRouterFiles
 
   For every AAS file the map has (with onlyTypes: for the AAS types it names): with bake, the walk lists
-  the game reads (<aas file name>.walk.nlw4). The bake program takes its map from a file, the walk router
-  map (<aas file name>.walk.rtg), and writes a certificate beside the lists.
+  (and fly lists when aas_routerBakeFly and allowFlyReachabilities are enabled) the game reads
+  (<aas file name>.<walk|fly>.nlw5 or .nlw4). The bake program takes its map from a file, the router
+  map (<aas file name>.<walk|fly>.rtg), and writes a certificate beside the lists.
   With keepMaps (the command routerMap) both router maps (.walk.rtg and .fly.rtg) are written and stay, and
-  so does the certificate. Without it (after an AAS compile) the lists are the only file that stays: the
-  fly map is not written, and the walk map and the certificate are removed after the bake, however it ended.
-  The fly lists are not baked here: no flying monster has used the router yet, and their bake takes other
-  levels.
+  so does the certificate. Without it (after an AAS compile) the lists are the only files that stay: the
+  router maps and certificates are removed after the bake, however it ended.
   False when a map could not be built or written, a bake failed, or no AAS file was found.
 ============
 */
@@ -2091,6 +2193,7 @@ static bool WriteRouterFiles( const idStr& mapName, bool bake, bool keepMaps, co
 		return false;
 	}
 
+	const int requestedFmt = aas_routerFormatVersion.GetInteger();
 	const idKeyValue* kv = dict->MatchPrefix( "type" );
 	while( kv != NULL )
 	{
@@ -2111,8 +2214,9 @@ static bool WriteRouterFiles( const idStr& mapName, bool bake, bool keepMaps, co
 		else
 		{
 			aasFiles++;
-			// after an AAS compile only the walk map is made: the bake reads it
-			const int numMasks = keepMaps ? 2 : 1;
+			const bool flyAllowed = aas_routerBakeFly.GetBool() && file->GetSettings().allowFlyReachabilities;
+			const bool wantFlyMask = keepMaps || flyAllowed;
+			const int numMasks = wantFlyMask ? 2 : 1;
 			for( int p = 0; p < numMasks; p++ )
 			{
 				idAASRouterMap map;
@@ -2122,6 +2226,65 @@ static bool WriteRouterFiles( const idStr& mapName, bool bake, bool keepMaps, co
 					common->Warning( "routerMap: %s (%s): %s", name.c_str(), labels[p], error.c_str() );
 					succeeded = false;
 					continue;
+				}
+
+				const bool shouldBake = bake && ( p == 0 || flyAllowed );
+				bool skipFlyBake = false;
+				if( shouldBake && p == 1 )
+				{
+					int enabledCount = 0;
+					for( int a = 1; a < map.numAreas; a++ )
+					{
+						if( map.enabled[a] )
+						{
+							enabledCount++;
+						}
+					}
+					const int flyMax = aas_routerFlyMaxAreas.GetInteger();
+					if( map.edges.Num() == 0 )
+					{
+						common->Printf( "routerMap: %s (fly): 0 edges, skipping fly router bake\n", name.c_str() );
+						skipFlyBake = true;
+					}
+					else if( !keepMaps && flyMax > 0 && enabledCount > flyMax )
+					{
+						common->Printf( "routerMap: %s (fly): %d enabled areas exceeds aas_routerFlyMaxAreas (%d), skipping fly router bake\n", name.c_str(), enabledCount, flyMax );
+						skipFlyBake = true;
+					}
+				}
+				if( !keepMaps && ( !shouldBake || skipFlyBake ) )
+				{
+					continue;
+				}
+
+				int fmt = 4;
+				if( requestedFmt == 4 || requestedFmt == 5 )
+				{
+					fmt = requestedFmt;
+				}
+				else if( requestedFmt != 0 )
+				{
+					common->Warning( "routerMap: unsupported aas_routerFormatVersion %d (expected 0, 4, or 5)", requestedFmt );
+					succeeded = false;
+					continue;
+				}
+				else
+				{
+					int maxDeg = 0;
+					for( int a = 0; a < map.numAreas; a++ )
+					{
+						const int outDeg = map.out[a + 1] - map.out[a];
+						const int inDeg = map.in[a + 1] - map.in[a];
+						if( outDeg > maxDeg )
+						{
+							maxDeg = outDeg;
+						}
+						if( inDeg > maxDeg )
+						{
+							maxDeg = inDeg;
+						}
+					}
+					fmt = ( maxDeg >= 255 ) ? 5 : 4;
 				}
 
 				idStr outName = name + "." + labels[p] + ".rtg";
@@ -2143,10 +2306,10 @@ static bool WriteRouterFiles( const idStr& mapName, bool bake, bool keepMaps, co
 				}
 				common->Printf( "routerMap: wrote %s: %d areas, %d reaches\n", outName.c_str(), map.numAreas, map.edges.Num() );
 
-				const idStr listsName = name + "." + labels[p] + ".nlw4";
-				if( bake && p == 0 )
+				const idStr listsName = name + "." + labels[p] + ( fmt == 5 ? ".nlw5" : ".nlw4" );
+				if( shouldBake && !skipFlyBake )
 				{
-					if( !BakeRouterLists( outName.c_str(), listsName.c_str() ) )
+					if( !BakeRouterLists( outName.c_str(), listsName.c_str(), p == 1, fmt ) )
 					{
 						succeeded = false;
 					}

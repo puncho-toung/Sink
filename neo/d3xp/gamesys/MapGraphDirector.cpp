@@ -2,6 +2,7 @@
 #pragma hdrstop
 
 #include "../Game_local.h"
+#include "../../aas/AASFile.h"
 #include "MapGraph.h"
 #include "WorldStore.h"
 #include "MapGraphLocal.h"
@@ -1258,24 +1259,44 @@ uint32 idMapGraphDirector::WorldDigest() const
 					extensions.Append( kv->GetValue() );
 				}
 			}
+			uint32 cmCRC = 0;
+			bool haveCmCRC = false;
 			for( int a = 0; a < extensions.Num(); a++ )
 			{
 				idStr file = map;
 				file.SetFileExtension( extensions[a] );
 				uint32 headerCRC = 0xffffffffU;
-				idFile* source = fileSystem->OpenFileRead( file );
-				if( source )
+				bool gotHeaderCRC = false;
+				if( a > 0 )
 				{
-					char header[512];
-					const int length = source->Read( header, sizeof( header ) - 1 );
-					header[Max( 0, length )] = 0;
-					idLexer lexer( header, Max( 0, length ), file, LEXFL_NOERRORS | LEXFL_NOWARNINGS | LEXFL_NOFATALERRORS );
-					idToken token;
-					if( lexer.ReadToken( &token ) && lexer.ReadToken( &token ) && lexer.ReadToken( &token ) && token.type == TT_NUMBER )
+					baasHeader_t hdr;
+					if( idAASFile::ShouldPreferBinary( file.c_str(), haveCmCRC ? cmCRC : 0u, false, &hdr ) )
 					{
-						headerCRC = ( uint32 )strtoull( token.c_str(), NULL, 10 );
+						headerCRC = hdr.geometryCRC;
+						gotHeaderCRC = true;
 					}
-					fileSystem->CloseFile( source );
+				}
+				if( !gotHeaderCRC )
+				{
+					idFile* source = fileSystem->OpenFileRead( file );
+					if( source )
+					{
+						char header[512];
+						const int length = source->Read( header, sizeof( header ) - 1 );
+						header[Max( 0, length )] = 0;
+						idLexer lexer( header, Max( 0, length ), file, LEXFL_NOERRORS | LEXFL_NOWARNINGS | LEXFL_NOFATALERRORS );
+						idToken token;
+						if( lexer.ReadToken( &token ) && lexer.ReadToken( &token ) && lexer.ReadToken( &token ) && token.type == TT_NUMBER )
+						{
+							headerCRC = ( uint32 )strtoull( token.c_str(), NULL, 10 );
+							if( a == 0 )
+							{
+								cmCRC = headerCRC;
+								haveCmCRC = true;
+							}
+						}
+						fileSystem->CloseFile( source );
+					}
 				}
 				le = LittleLong( headerCRC );
 				CRC32_UpdateChecksum( crc, &le, sizeof( le ) );

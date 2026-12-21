@@ -59,7 +59,7 @@ inline Walk Load(const Runtime& rt, const uint8_t* in, WalkBuf& b) { b.valid = f
     for (U h = h0; h < h1; ++h) { const W hp = rt.HopPos(v, h); hop = hop || (rt.HopKind(v, hp) == 2 && rt.HopZ(v, hp) == w.after && rt.HopLong(v, hp) == w.longIndex); }
     Need(hop, "saved walker: its stored path is not a hop of its waypoint");
     const uint8_t* lp = v.lng + 9 * size_t(w.longIndex); const uint8_t* path = v.paths + Rd(lp, 4); Need(w.pathDone <= U(Rd(lp + 4, 2)), "saved walker: stored path position");
-    U at = rt.WpArea(v, w.wp); for (U i = 0; i < w.pathDone; ++i) at = rt.index[rt.f.g.edges[OutAt(rt, at, path[i])].to];      // the pack's load checks walked this path already
+    U at = rt.WpArea(v, w.wp); for (U i = 0; i < w.pathDone; ++i) at = rt.index[rt.f.g.edges[OutAt(rt, at, U(Rd(path + size_t(i) * rt.ordBytes, rt.ordBytes)))].to];      // the pack's load checks walked this path already
     Need(at == w.at, "saved walker: not where its stored path has reached"); }
   return w; }
 
@@ -103,7 +103,7 @@ inline U Next(const Runtime& rt, Walk& w, WalkBuf& b, U want, U* out, Meter& m) 
       m.Tick(3 + 2); Need(b.count > 0, "walker: a backward piece without a next reach"); emit(b.reach[--b.count]); continue; }
     { m.Tick(2 + Fld(4) + Fld(2) + 3); const uint8_t* lp = v.lng + 9 * size_t(w.longIndex); const uint8_t* path = v.paths + Rd(lp, 4); const U len = U(Rd(lp + 4, 2));      /* phase 3: a stored path */
       if (w.pathDone == len) { arrive(w.after); continue; }
-      m.Tick(Fld(1) + 4 + 2 + 7); emit(OutAt(rt, w.at, path[w.pathDone++])); } }
+      m.Tick(Fld(rt.ordBytes) + 4 + 2 + 7); emit(OutAt(rt, w.at, U(Rd(path + size_t(w.pathDone++) * rt.ordBytes, rt.ordBytes)))); } }
   m.Tick(3 + 3); if (w.phase == 4) Need(w.at == w.goal, "walker: arrived somewhere else than the goal");
   return count; }
 
