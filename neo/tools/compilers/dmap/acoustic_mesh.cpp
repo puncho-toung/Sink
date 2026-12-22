@@ -1716,8 +1716,9 @@ M3R-4). The collision model loader keeps, of a map entity (LoadModel from the ma
 Of a render model (LoadRenderModel): the surfaces whose material has CONTENTS_REMOVE_UTIL, only the SURF_COLLISION
 ones when the model has any. Not mirrored, so D4 `collision file`: a <model>.cm beside the model, which LoadModel
 takes first. Not mirrored and not tested (review M3-1, M3R-6): the generated caches generated/collision/<model>.bcmodel
-and generated/<model>.bcm; one made from the render model holds the same surfaces, but one left from a .cm since
-deleted, or stale against its timestamp check, would give the game another box.
+and generated/<model>.bcm (WP-BC1: LoadModel now checks companion <model>.cm precedence ahead of loose .bcmodel caches
+and validates UBC1 (sourceTimestamp, sourceLength) freshness against the active source, preventing stale or deleted-.cm
+cache drift in dev mode).
 ============
 */
 static bool AcousticMesh_DoorBox( acousticBuild_t& build, int entity, idList<const uBrush_t*>& byPrimitive, const idRenderModel*& model, idBounds& box, const char*& why, idBounds* voidBoxes, int& numVoidBoxes )

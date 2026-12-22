@@ -36,6 +36,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "acoustic.h" //puncho - SB1a
 #include "../../../framework/AtomicFileStage.h"
 
+extern idCVar cm_writeBinary;
+
 idCVar dmap_verbose( "dmap_verbose", "0", CVAR_BOOL | CVAR_SYSTEM | CVAR_NEW, "dmap developer mode" );
 // the .proc indexes are 16 bit (triIndex_t), so the default is the hard limit; lower values only
 // exist to exercise the split, higher ones make WriteUTriangles stop with an error
@@ -882,19 +884,15 @@ bool Dmap( const idCmdArgs& args ) //puncho - TC1: command errors follow cleanup
 			cmdSystem->BufferCommandText( CMD_EXEC_NOW, "disconnect" );
 #endif
 
-			common->DmapPacifierFilename( passedName, "Generating .cm collision map" );
+			common->DmapPacifierFilename( passedName, cm_writeBinary.GetBool() ? "Generating binary .cm collision map" : "Generating .cm collision map" );
 
 			// create the collision map
 			start = Sys_Milliseconds();
 
 			// write always a fresh .cm file
 			failed = !CM_CompileMap( dmapGlobals.dmapFile ); //puncho - TC1
-			if( !failed )
-			{
-				// WP-BC0 (Gate AAS-D3): delete stale binary .bcm cache only after .cm write succeeds
-				idStr generated = va( "generated/%s.bcm", dmapGlobals.mapFileBase );
-				fileSystem->RemoveFile( generated.c_str() );
-			}
+			// WP-BC1: WriteCollisionModelsToFile atomically writes (cm_writeBinary 0) or cleans (cm_writeBinary 1)
+			// generated/<map>.bcm after .cm commits.
 			DmapPhaseEnd( 16, start );
 
 			end = Sys_Milliseconds();

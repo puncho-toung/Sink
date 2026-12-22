@@ -1996,7 +1996,7 @@ void idCollisionModelManagerLocal::PolygonFromWinding( cm_model_t* model, idFixe
 
 	if( w->IsHuge() )
 	{
-		common->Warning( "idCollisionModelManagerLocal::PolygonFromWinding: model %s primitive %d is degenerate", model->name.c_str(), abs( primitiveNum ) );
+		common->Warning( "idCollisionModelManagerLocal::PolygonFromWinding: model %s primitive %d is degenerate", model->GetName(), abs( primitiveNum ) );
 		return;
 	}
 

@@ -35,11 +35,21 @@ If you have questions concerning this license or the applicable additional terms
 ===============================================================================
 */
 
+#ifndef __COLLISIONMODEL_LOCAL_H__
+#define __COLLISIONMODEL_LOCAL_H__
+
 #include "CollisionModel.h"
+
+struct cm_fileSlab_t;
+struct ubcHeader_t;
+class idBinContainerReader;
+class idBinContainerWriter;
 
 #define MIN_NODE_SIZE						64.0f
 #define MAX_NODE_POLYGONS					128
 #define CM_MAX_POLYGON_EDGES				64
+#define CM_MAX_BRUSH_PLANES					4096
+#define CM_MAX_BSP_TREE_DEPTH				512
 #define CIRCLE_APPROXIMATION_LENGTH			64.0f
 
 //puncho start - R1.3: reserve the last slot so ordinary loads never overwrite the trace model
@@ -117,6 +127,7 @@ typedef struct cm_polygonBlock_s
 {
 	int						bytesRemaining;
 	byte* 					next;
+	byte*					end;
 } cm_polygonBlock_t;
 
 typedef struct cm_polygon_s
@@ -146,6 +157,7 @@ typedef struct cm_brushBlock_s
 {
 	int						bytesRemaining;
 	byte* 					next;
+	byte*					end;
 } cm_brushBlock_t;
 
 typedef struct cm_brush_s
@@ -166,6 +178,21 @@ typedef struct cm_brush_s
 	int						numPlanes;			// number of bounding planes
 	idPlane					planes[1];			// variable sized
 } cm_brush_t;
+
+static_assert( sizeof( cm_polygonBlock_t ) % alignof( cm_polygon_t ) == 0, "cm_polygonBlock_t must preserve cm_polygon_t alignment" );
+static_assert( sizeof( cm_brushBlock_t ) % alignof( cm_brush_t ) == 0, "cm_brushBlock_t must preserve cm_brush_t alignment" );
+
+static ID_INLINE size_t CM_AlignedPolygonSize( int numEdges )
+{
+	const size_t raw = sizeof( cm_polygon_t ) + ( size_t )( Max( numEdges, 1 ) - 1 ) * sizeof( int );
+	return ( raw + alignof( cm_polygon_t ) - 1 ) & ~( alignof( cm_polygon_t ) - 1 );
+}
+
+static ID_INLINE size_t CM_AlignedBrushSize( int numPlanes )
+{
+	const size_t raw = sizeof( cm_brush_t ) + ( size_t )( Max( numPlanes, 1 ) - 1 ) * sizeof( idPlane );
+	return ( raw + alignof( cm_brush_t ) - 1 ) & ~( alignof( cm_brush_t ) - 1 );
+}
 
 typedef struct cm_brushRef_s
 {
@@ -235,6 +262,13 @@ typedef struct cm_model_s
 	int						numRemovedPolys;
 	int						numMergedPolys;
 	int						usedMemory;
+	// WP-BC1: single-slab UBC1 ownership (non-NULL when backed by a shared cm_fileSlab_t)
+	cm_fileSlab_t*			fileSlab = NULL;
+	const char*				slabName = NULL;
+	const char*				GetName() const
+	{
+		return ( slabName != NULL ) ? slabName : name.c_str();
+	}
 } cm_model_t;
 
 /*
@@ -417,6 +451,16 @@ public:
 	void			ListModels();
 	// write a collision model file for the map entity
 	bool			WriteCollisionModelForMapEntity( const idMapEntity* mapEnt, const char* filename, const bool testTraceModel = true );
+	// WP-BC1 / WP-CQ6: UBC1 single-slab container I/O and verification/dump commands
+	bool			WriteUbcCollisionModelsFile( const char* relPath, const char* basePath, const char assetType[4],
+												 cm_model_t* const* modelArray, int modelCount, unsigned int mapFileCRC,
+												 bool fromSourceCache, ID_TIME_T sourceTimestamp, uint64 sourceLength,
+												 bool durableSync, idStr* outError = NULL );
+	bool			LoadUbcCollisionModelsFromFile( idFile* file, const char expectedAssetType[4], unsigned int expectedMapCRC,
+													cm_model_t** outModels, int maxOutModels, int& outNumModels, idStr* outError = NULL );
+	void			VerifyBinaryCommand( const idCmdArgs& args );
+	void			DumpTextCommand( const idCmdArgs& args );
+	void			FreeCollisionModelPublic( cm_model_t* model ) { FreeModel( model ); }
 
 private:			// CollisionMap_translate.cpp
 	int				TranslateEdgeThroughEdge( idVec3& cross, idPluecker& l1, idPluecker& l2, float* fraction );
@@ -555,14 +599,17 @@ private:			// CollisionMap_load.cpp
 	bool			BuildModels( const idMapFile* mapFile, bool ignoreOldCollisionFile );
 	cmHandle_t		FindModel( const char* name );
 	cm_model_t* 	CollisionModelForMapEntity( const idMapEntity* mapEnt );	// brush/patch model from .map
-	cm_model_t* 	LoadRenderModel( const char* fileName );					// ASE/LWO models
+	cm_model_t* 	LoadRenderModel( const char* fileName, bool checkBinaryCache = true );	// ASE/LWO/glTF models
 	cm_model_t* 	CloneScaledModel( const cm_model_t* src, const char* canonicalName, const idVec3& scale );
 #if !defined( ID_RETAIL )
 	int				SelfTestScaledModels();
 #endif
 	cm_model_t* 	LoadBinaryModel( const char* fileName, ID_TIME_T sourceTimeStamp );
+	cm_model_t* 	LoadBinaryModelWithSource( const char* fileName, const char* sourceRelPath, ID_TIME_T sourceTimeStamp, uint64 sourceLength, const char* expectedModelName = NULL );
 	cm_model_t* 	LoadBinaryModelFromFile( idFile* fileIn, ID_TIME_T sourceTimeStamp );
+	cm_model_t* 	LoadLegacyBinaryModelFromFile( idFile* fileIn, ID_TIME_T sourceTimeStamp, bool checkTimestamp );
 	void			WriteBinaryModel( cm_model_t* model, const char* fileName, ID_TIME_T sourceTimeStamp );
+	void			WriteBinaryModelWithSource( cm_model_t* model, const char* fileName, const char* sourceRelPath, ID_TIME_T sourceTimeStamp, uint64 sourceLength );
 	void			WriteBinaryModelToFile( cm_model_t* model, idFile* fileOut, ID_TIME_T sourceTimeStamp );
 	bool			TrmFromModel_r( idTraceModel& trm, cm_node_t* node );
 	bool			TrmFromModel( const cm_model_t* model, idTraceModel& trm );
@@ -576,12 +623,14 @@ private:			// CollisionMap_files.cpp
 	void			WriteBrushes( idFile* fp, cm_node_t* node );
 	void			WriteCollisionModel( idFile* fp, cm_model_t* model );
 	bool			WriteCollisionModelsToFile( const char* filename, int firstModel, int lastModel, unsigned int mapFileCRC );
+	bool			CanonicalizeModelsViaText( cm_model_t* const* srcModels, int count, unsigned int mapFileCRC, idList< cm_model_t* >& outModels );
 	// loading
-	cm_node_t* 		ParseNodes( idLexer* src, cm_model_t* model, cm_node_t* parent );
+	cm_node_t* 		ParseNodes( idLexer* src, cm_model_t* model, cm_node_t* parent, int depth = 0 );
 	void			ParseVertices( idLexer* src, cm_model_t* model );
 	void			ParseEdges( idLexer* src, cm_model_t* model );
 	bool			ParsePolygons( idLexer* src, cm_model_t* model );
-	void			ParseBrushes( idLexer* src, cm_model_t* model );
+	bool			ParseBrushes( idLexer* src, cm_model_t* model );
+	cm_model_t* 	ParseSingleCollisionModel( idLexer* src );
 	cm_model_t* 	ParseCollisionModel( idLexer* src );
 	bool			LoadCollisionModelFile( const char* name, unsigned int mapFileCRC );
 
@@ -628,3 +677,5 @@ private:			// collision map data
 
 // for debugging
 extern idCVar cm_debugCollision;
+
+#endif /* !__COLLISIONMODEL_LOCAL_H__ */

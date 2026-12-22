@@ -32,7 +32,13 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "CollisionModel_local.h"
 #include "CollisionModel_load_local.h"
+#include "CollisionModel_ubc.h"
+#include "../framework/BinaryContainer.h"
+#include "../framework/Prefetch.h"
 #include "../renderer/Model_gltf.h"
+#include <climits>
+#include <cstdint>
+#include <cstring>
 
 /*
 =================
@@ -1008,7 +1014,7 @@ void idCollisionModelManagerLocal::AddPolygonId( cm_model_t* model, cm_polygon_t
 {
 	if( model->numPolygonIds >= model->maxPolygonIds )
 	{
-		common->Error( "AddPolygonId: model '%s' has more polygons than its %d ids", model->name.c_str(), model->maxPolygonIds );
+		common->Error( "AddPolygonId: model '%s' has more polygons than its %d ids", model->GetName(), model->maxPolygonIds );
 	}
 	model->polygonsById[ model->numPolygonIds ] = p;
 	model->polygonIdHash.Add( CM_PolygonIdKey( p ), model->numPolygonIds );
@@ -1066,6 +1072,30 @@ idCollisionModelManagerLocal::PolygonId
 */
 int idCollisionModelManagerLocal::PolygonId( const cm_model_t* model, const cm_polygon_t* p ) const
 {
+	if( model->fileSlab != NULL )
+	{
+		int lo = 0;
+		int hi = model->numPolygonIds - 1;
+		const uintptr_t target = ( uintptr_t )p;
+		while( lo <= hi )
+		{
+			const int mid = lo + ( ( hi - lo ) >> 1 );
+			const uintptr_t addr = ( uintptr_t )model->polygonsById[ mid ];
+			if( addr == target )
+			{
+				return mid;
+			}
+			if( addr < target )
+			{
+				lo = mid + 1;
+			}
+			else
+			{
+				hi = mid - 1;
+			}
+		}
+		return -1;
+	}
 	for( int id = model->polygonIdHash.First( CM_PolygonIdKey( p ) ); id != -1; id = model->polygonIdHash.Next( id ) )
 	{
 		if( model->polygonsById[ id ] == p )
@@ -1120,208 +1150,535 @@ static const unsigned int BCM_MAGIC = ( 'B' << 24 ) | ( 'C' << 16 ) | ( 'M' << 1
 
 /*
 ================
-idCollisionModelManagerLocal::LoadBinaryModel
+idCollisionModelManagerLocal::LoadLegacyBinaryModelFromFile
+
+Hardened read-only loader for retail 0x424F0064 .bcm/.bcmodel streams.
+Validates every read, count, index, and iterative tree structure so corrupt
+streams cleanly return NULL with zero crashes, leaks, or debug asserts.
 ================
 */
-cm_model_t* idCollisionModelManagerLocal::LoadBinaryModelFromFile( idFile* file, ID_TIME_T sourceTimeStamp )
+cm_model_t* idCollisionModelManagerLocal::LoadLegacyBinaryModelFromFile( idFile* file, ID_TIME_T sourceTimeStamp, bool checkTimestamp )
 {
-
-	unsigned int magic = 0;
-	file->ReadBig( magic );
-	if( magic != BCM_MAGIC )
+	if( file == NULL )
 	{
 		return NULL;
 	}
+
+	unsigned int magic = 0;
+	if( file->ReadBig( magic ) != sizeof( magic ) || magic != BCM_MAGIC )
+	{
+		return NULL;
+	}
+
 	ID_TIME_T storedTimeStamp = FILE_NOT_FOUND_TIMESTAMP;
-	file->ReadBig( storedTimeStamp );
+	if( file->ReadBig( storedTimeStamp ) != sizeof( storedTimeStamp ) )
+	{
+		return NULL;
+	}
 
 	// RB: source might be from .resources, so we ignore the time stamp and assume a release build
-	if( !fileSystem->InProductionMode() && ( sourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP ) && ( sourceTimeStamp != 0 ) && ( sourceTimeStamp != storedTimeStamp ) )
+	if( checkTimestamp && !fileSystem->InProductionMode() && ( sourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP ) && ( sourceTimeStamp != 0 ) && ( sourceTimeStamp != storedTimeStamp ) )
 	{
 		return NULL;
 	}
 	// RB end
 
+	idStr modelName;
+	if( !CacheFile_ReadString( file, modelName, MAX_OSPATH ) )
+	{
+		return NULL;
+	}
+
+	idBounds bounds;
+	int contents = 0;
+	byte isConvexByte = 0;
+	int expectedVertices = 0;
+	int expectedEdges = 0;
+	int expectedPolygons = 0;
+	int expectedBrushes = 0;
+	int expectedNodes = 0;
+	int expectedBrushRefs = 0;
+	int expectedPolygonRefs = 0;
+	int numInternalEdges = 0;
+	int numSharpEdges = 0;
+	int numRemovedPolys = 0;
+	int numMergedPolys = 0;
+
+	if( file->ReadBig( bounds ) != sizeof( bounds ) ||
+		file->ReadBig( contents ) != sizeof( contents ) ||
+		file->Read( &isConvexByte, sizeof( isConvexByte ) ) != ( int )sizeof( isConvexByte ) ||
+		file->ReadBig( expectedVertices ) != sizeof( expectedVertices ) ||
+		file->ReadBig( expectedEdges ) != sizeof( expectedEdges ) ||
+		file->ReadBig( expectedPolygons ) != sizeof( expectedPolygons ) ||
+		file->ReadBig( expectedBrushes ) != sizeof( expectedBrushes ) ||
+		file->ReadBig( expectedNodes ) != sizeof( expectedNodes ) ||
+		file->ReadBig( expectedBrushRefs ) != sizeof( expectedBrushRefs ) ||
+		file->ReadBig( expectedPolygonRefs ) != sizeof( expectedPolygonRefs ) ||
+		file->ReadBig( numInternalEdges ) != sizeof( numInternalEdges ) ||
+		file->ReadBig( numSharpEdges ) != sizeof( numSharpEdges ) ||
+		file->ReadBig( numRemovedPolys ) != sizeof( numRemovedPolys ) ||
+		file->ReadBig( numMergedPolys ) != sizeof( numMergedPolys ) )
+	{
+		return NULL;
+	}
+
+	// Sanity bounds against remaining stream bytes before any heap allocation
+	if( !CacheFile_Fits( file, expectedVertices, 24, 10000000 ) ||
+		!CacheFile_Fits( file, expectedEdges, 36, 10000000 ) ||
+		!CacheFile_Fits( file, expectedPolygons, 56, 10000000 ) ||
+		!CacheFile_Fits( file, expectedBrushes, 44, 10000000 ) ||
+		expectedNodes < 0 || expectedNodes >= 10000000 ||
+		!CacheFile_Fits( file, expectedNodes, 16, 10000000 ) ||
+		!CacheFile_Fits( file, expectedPolygonRefs, 4, 50000000 ) ||
+		!CacheFile_Fits( file, expectedBrushRefs, 4, 50000000 ) )
+	{
+		return NULL;
+	}
+
 	cm_model_t* model = AllocModel();
-	file->ReadString( model->name );
-	file->ReadBig( model->bounds );
-	file->ReadBig( model->contents );
-	file->ReadBig( model->isConvex );
-	file->ReadBig( model->numVertices );
-	file->ReadBig( model->numEdges );
-	file->ReadBig( model->numPolygons );
-	file->ReadBig( model->numBrushes );
-	file->ReadBig( model->numNodes );
-	file->ReadBig( model->numBrushRefs );
-	file->ReadBig( model->numPolygonRefs );
-	file->ReadBig( model->numInternalEdges );
-	file->ReadBig( model->numSharpEdges );
-	file->ReadBig( model->numRemovedPolys );
-	file->ReadBig( model->numMergedPolys );
+	model->name = modelName;
+	model->bounds = bounds;
+	model->contents = contents;
+	model->isConvex = ( isConvexByte != 0 );
+	model->numInternalEdges = numInternalEdges;
+	model->numSharpEdges = numSharpEdges;
+	model->numRemovedPolys = numRemovedPolys;
+	model->numMergedPolys = numMergedPolys;
 
-	model->maxVertices = model->numVertices;
-	model->vertices = ( cm_vertex_t* ) Mem_ClearedAlloc( model->maxVertices * sizeof( cm_vertex_t ), TAG_COLLISION );
-	for( int i = 0; i < model->numVertices; i++ )
+	idList< cm_polygon_t* > polys;
+	idList< cm_brush_t* > brushes;
+
+	// Cleanly releases all allocated polygons/brushes without traversing a potentially corrupt tree
+	auto failCleanup = [&]() -> cm_model_t*
 	{
-		file->ReadBig( model->vertices[i].p );
-		file->ReadBig( model->vertices[i].checkcount );
-		model->vertices[i].checkcount = 0;
-		file->ReadBig( model->vertices[i].side );
-		file->ReadBig( model->vertices[i].sideSet );
+		model->node = NULL;
+		for( int i = 0; i < polys.Num(); i++ )
+		{
+			if( polys[ i ] != NULL )
+			{
+				FreePolygon( model, polys[ i ] );
+				polys[ i ] = NULL;
+			}
+		}
+		for( int i = 0; i < brushes.Num(); i++ )
+		{
+			if( brushes[ i ] != NULL )
+			{
+				FreeBrush( model, brushes[ i ] );
+				brushes[ i ] = NULL;
+			}
+		}
+		FreeModel( model );
+		return NULL;
+	};
+
+	model->maxVertices = expectedVertices;
+	model->numVertices = expectedVertices;
+	if( expectedVertices > 0 )
+	{
+		model->vertices = ( cm_vertex_t* ) Mem_ClearedAlloc( ( size_t )expectedVertices * sizeof( cm_vertex_t ), TAG_COLLISION );
+		for( int i = 0; i < expectedVertices; i++ )
+		{
+			if( file->ReadBig( model->vertices[ i ].p ) != sizeof( model->vertices[ i ].p ) ||
+				file->ReadBig( model->vertices[ i ].checkcount ) != sizeof( model->vertices[ i ].checkcount ) ||
+				file->ReadBig( model->vertices[ i ].side ) != sizeof( model->vertices[ i ].side ) ||
+				file->ReadBig( model->vertices[ i ].sideSet ) != sizeof( model->vertices[ i ].sideSet ) )
+			{
+				return failCleanup();
+			}
+			model->vertices[ i ].checkcount = 0;
+		}
 	}
 
-	model->maxEdges = model->numEdges;
-	model->edges = ( cm_edge_t* ) Mem_ClearedAlloc( model->maxEdges * sizeof( cm_edge_t ), TAG_COLLISION );
-	for( int i = 0; i < model->numEdges; i++ )
+	model->maxEdges = expectedEdges;
+	model->numEdges = expectedEdges;
+	if( expectedEdges > 0 )
 	{
-		file->ReadBig( model->edges[i].checkcount );
-		model->edges[i].checkcount = 0;
-		file->ReadBig( model->edges[i].internal );
-		file->ReadBig( model->edges[i].numUsers );
-		file->ReadBig( model->edges[i].side );
-		file->ReadBig( model->edges[i].sideSet );
-		file->ReadBig( model->edges[i].vertexNum[0] );
-		file->ReadBig( model->edges[i].vertexNum[1] );
-		file->ReadBig( model->edges[i].normal );
+		model->edges = ( cm_edge_t* ) Mem_ClearedAlloc( ( size_t )expectedEdges * sizeof( cm_edge_t ), TAG_COLLISION );
+		for( int i = 0; i < expectedEdges; i++ )
+		{
+			if( file->ReadBig( model->edges[ i ].checkcount ) != sizeof( model->edges[ i ].checkcount ) ||
+				file->ReadBig( model->edges[ i ].internal ) != sizeof( model->edges[ i ].internal ) ||
+				file->ReadBig( model->edges[ i ].numUsers ) != sizeof( model->edges[ i ].numUsers ) ||
+				file->ReadBig( model->edges[ i ].side ) != sizeof( model->edges[ i ].side ) ||
+				file->ReadBig( model->edges[ i ].sideSet ) != sizeof( model->edges[ i ].sideSet ) ||
+				file->ReadBig( model->edges[ i ].vertexNum[ 0 ] ) != sizeof( model->edges[ i ].vertexNum[ 0 ] ) ||
+				file->ReadBig( model->edges[ i ].vertexNum[ 1 ] ) != sizeof( model->edges[ i ].vertexNum[ 1 ] ) ||
+				file->ReadBig( model->edges[ i ].normal ) != sizeof( model->edges[ i ].normal ) )
+			{
+				return failCleanup();
+			}
+			model->edges[ i ].checkcount = 0;
+
+			const int v0 = model->edges[ i ].vertexNum[ 0 ];
+			const int v1 = model->edges[ i ].vertexNum[ 1 ];
+			if( expectedVertices > 0 )
+			{
+				if( v0 < 0 || v0 >= expectedVertices || v1 < 0 || v1 >= expectedVertices )
+				{
+					return failCleanup();
+				}
+			}
+			else
+			{
+				// Allow only dummy edge 0 (0, 0) on 0-vertex models (matching OptimizeArrays)
+				if( !( i == 0 && v0 == 0 && v1 == 0 ) )
+				{
+					return failCleanup();
+				}
+			}
+		}
 	}
 
-	file->ReadBig( model->polygonMemory );
-	// SRS - Boost polygonMemory to handle in-memory (ptr) vs. on-disk (int) size for cm_polygon_t.material, otherwise AllocPolygon() leaks
-	model->polygonMemory += ( sizeof( idMaterial* ) - sizeof( int ) ) * model->numPolygons;
-	model->polygonBlock = ( cm_polygonBlock_t* ) Mem_ClearedAlloc( sizeof( cm_polygonBlock_t ) + model->polygonMemory, TAG_COLLISION );
-	model->polygonBlock->bytesRemaining = model->polygonMemory;
-	model->polygonBlock->next = ( ( byte* ) model->polygonBlock ) + sizeof( cm_polygonBlock_t );
+	int diskPolyMem = 0;
+	if( file->ReadBig( diskPolyMem ) != sizeof( diskPolyMem ) || diskPolyMem < 0 )
+	{
+		return failCleanup();
+	}
+	{
+		const size_t ptrBoost = ( sizeof( idMaterial* ) > sizeof( int ) )
+			? ( sizeof( idMaterial* ) - sizeof( int ) ) * ( size_t )expectedPolygons
+			: 0u;
+		const size_t alignBoost = ( size_t )expectedPolygons * alignof( cm_polygon_t );
+		const size_t maxBlock = ( size_t )INT_MAX - sizeof( cm_polygonBlock_t );
+		if( ( size_t )diskPolyMem > maxBlock ||
+			ptrBoost > maxBlock - ( size_t )diskPolyMem ||
+			alignBoost > maxBlock - ( size_t )diskPolyMem - ptrBoost )
+		{
+			return failCleanup();
+		}
+		const size_t allocPolyMem = ( size_t )diskPolyMem + ptrBoost + alignBoost;
+		if( allocPolyMem > 0 )
+		{
+			model->polygonBlock = ( cm_polygonBlock_t* ) Mem_ClearedAlloc( sizeof( cm_polygonBlock_t ) + allocPolyMem, TAG_COLLISION );
+			model->polygonBlock->bytesRemaining = ( int )allocPolyMem;
+			model->polygonBlock->next = ( ( byte* ) model->polygonBlock ) + sizeof( cm_polygonBlock_t );
+			model->polygonBlock->end = model->polygonBlock->next + allocPolyMem;
+		}
+	}
 
-	file->ReadBig( model->brushMemory );
-	// SRS - Boost brushMemory to handle in-memory (ptr) vs. on-disk (int) size for cm_brush_t.material, otherwise AllocBrush() leaks
-	model->brushMemory += ( sizeof( idMaterial* ) - sizeof( int ) ) * model->numBrushes;
-	model->brushBlock = ( cm_brushBlock_t* ) Mem_ClearedAlloc( sizeof( cm_brushBlock_t ) + model->brushMemory, TAG_COLLISION );
-	model->brushBlock->bytesRemaining = model->brushMemory;
-	model->brushBlock->next = ( ( byte* ) model->brushBlock ) + sizeof( cm_brushBlock_t );
+	int diskBrushMem = 0;
+	if( file->ReadBig( diskBrushMem ) != sizeof( diskBrushMem ) || diskBrushMem < 0 )
+	{
+		return failCleanup();
+	}
+	{
+		const size_t ptrBoost = ( sizeof( idMaterial* ) > sizeof( int ) )
+			? ( sizeof( idMaterial* ) - sizeof( int ) ) * ( size_t )expectedBrushes
+			: 0u;
+		const size_t alignBoost = ( size_t )expectedBrushes * alignof( cm_brush_t );
+		const size_t maxBlock = ( size_t )INT_MAX - sizeof( cm_brushBlock_t );
+		if( ( size_t )diskBrushMem > maxBlock ||
+			ptrBoost > maxBlock - ( size_t )diskBrushMem ||
+			alignBoost > maxBlock - ( size_t )diskBrushMem - ptrBoost )
+		{
+			return failCleanup();
+		}
+		const size_t allocBrushMem = ( size_t )diskBrushMem + ptrBoost + alignBoost;
+		if( allocBrushMem > 0 )
+		{
+			model->brushBlock = ( cm_brushBlock_t* ) Mem_ClearedAlloc( sizeof( cm_brushBlock_t ) + allocBrushMem, TAG_COLLISION );
+			model->brushBlock->bytesRemaining = ( int )allocBrushMem;
+			model->brushBlock->next = ( ( byte* ) model->brushBlock ) + sizeof( cm_brushBlock_t );
+			model->brushBlock->end = model->brushBlock->next + allocBrushMem;
+		}
+	}
 
 	int numMaterials = 0;
-	file->ReadBig( numMaterials );
+	if( file->ReadBig( numMaterials ) != sizeof( numMaterials ) || !CacheFile_Fits( file, numMaterials, 4, 1000000 ) )
+	{
+		return failCleanup();
+	}
 
 	idList< const idMaterial* > materials;
 	materials.SetNum( numMaterials );
 	idStr materialName;
 	for( int i = 0; i < materials.Num(); i++ )
 	{
-		file->ReadString( materialName );
+		if( !CacheFile_ReadString( file, materialName, MAX_OSPATH ) )
+		{
+			return failCleanup();
+		}
 		if( materialName.IsEmpty() )
 		{
-			materials[i] = NULL;
+			materials[ i ] = NULL;
 		}
 		else
 		{
-			materials[i] = declManager->FindMaterial( materialName );
+			materials[ i ] = declManager->FindMaterial( materialName );
 		}
 	}
-	idList< cm_polygon_t* > polys;
-	idList< cm_brush_t* > brushes;
-	polys.SetNum( model->numPolygons );
-	brushes.SetNum( model->numBrushes );
-	for( int i = 0; i < polys.Num(); i++ )
+
+	// Reset counters before AllocPolygon / AllocBrush so numPolygons / polygonMemory are exact
+	model->numPolygons = 0;
+	model->polygonMemory = 0;
+	model->numBrushes = 0;
+	model->brushMemory = 0;
+
+	polys.SetNum( expectedPolygons );
+	for( int i = 0; i < expectedPolygons; i++ )
+	{
+		polys[ i ] = NULL;
+	}
+	brushes.SetNum( expectedBrushes );
+	for( int i = 0; i < expectedBrushes; i++ )
+	{
+		brushes[ i ] = NULL;
+	}
+
+	for( int i = 0; i < expectedPolygons; i++ )
 	{
 		int materialIndex = 0;
-		file->ReadBig( materialIndex );
 		int numEdges = 0;
-		file->ReadBig( numEdges );
-		if( numEdges < 0 || numEdges > CM_MAX_POLYGON_EDGES )
+		if( file->ReadBig( materialIndex ) != sizeof( materialIndex ) ||
+			file->ReadBig( numEdges ) != sizeof( numEdges ) )
+		{
+			return failCleanup();
+		}
+		if( materialIndex < -1 || materialIndex >= materials.Num() )
+		{
+			return failCleanup();
+		}
+		if( numEdges < 0 || numEdges > CM_MAX_POLYGON_EDGES ||
+			!CacheFile_Fits( file, numEdges, 4, CM_MAX_POLYGON_EDGES ) )
 		{
 			numPolygonsRefused++;
 			common->Warning( "collision polygon has %d edges (maximum %d), rejecting binary model", numEdges, CM_MAX_POLYGON_EDGES );
-			FreeModel( model );
-			return NULL;
+			return failCleanup();
 		}
-		polys[i] = AllocPolygon( model, numEdges );
-		polys[i]->numEdges = numEdges;
-		polys[i]->material = materials[materialIndex];
-		file->ReadBig( polys[i]->bounds );
-		file->ReadBig( polys[i]->checkcount );
-		polys[i]->checkcount = 0;
-		file->ReadBig( polys[i]->contents );
-		file->ReadBig( polys[i]->plane );
-		file->ReadBigArray( polys[i]->edges, polys[i]->numEdges );
+		cm_polygon_t* poly = AllocPolygon( model, numEdges );
+		polys[ i ] = poly;
+		poly->numEdges = numEdges;
+		poly->material = ( materialIndex >= 0 ) ? materials[ materialIndex ] : NULL;
+		if( file->ReadBig( poly->bounds ) != sizeof( poly->bounds ) ||
+			file->ReadBig( poly->checkcount ) != sizeof( poly->checkcount ) ||
+			file->ReadBig( poly->contents ) != sizeof( poly->contents ) ||
+			file->ReadBig( poly->plane ) != sizeof( poly->plane ) )
+		{
+			return failCleanup();
+		}
+		poly->checkcount = 0;
+		if( numEdges > 0 )
+		{
+			if( file->ReadBigArray( poly->edges, numEdges ) != ( size_t )numEdges * sizeof( poly->edges[ 0 ] ) )
+			{
+				return failCleanup();
+			}
+			for( int e = 0; e < numEdges; e++ )
+			{
+				const int edgeNum = poly->edges[ e ];
+				if( edgeNum == INT32_MIN || abs( edgeNum ) >= expectedEdges )
+				{
+					return failCleanup();
+				}
+			}
+		}
 	}
-	for( int i = 0; i < brushes.Num(); i++ )
+
+	for( int i = 0; i < expectedBrushes; i++ )
 	{
 		int materialIndex = 0;
-		file->ReadBig( materialIndex );
 		int numPlanes = 0;
-		file->ReadBig( numPlanes );
-		brushes[i] = AllocBrush( model, numPlanes );
-		brushes[i]->numPlanes = numPlanes;
-		brushes[i]->material = materials[materialIndex];
-		file->ReadBig( brushes[i]->checkcount );
-		brushes[i]->checkcount = 0;
-		file->ReadBig( brushes[i]->bounds );
-		file->ReadBig( brushes[i]->contents );
-		file->ReadBig( brushes[i]->primitiveNum );
-		file->ReadBigArray( brushes[i]->planes, brushes[i]->numPlanes );
-	}
-	struct local
-	{
-		static void ReadNodeTree( idFile* file, cm_model_t* model, cm_node_t* node, idList< cm_polygon_t* >& polys, idList< cm_brush_t* >& brushes )
+		if( file->ReadBig( materialIndex ) != sizeof( materialIndex ) ||
+			file->ReadBig( numPlanes ) != sizeof( numPlanes ) )
 		{
-			file->ReadBig( node->planeType );
-			file->ReadBig( node->planeDist );
-			int i = 0;
-			//puncho start - P2b.7.0: the writer walks head to tail. Preserve that order so a cached load encounters
-			// the same contacts and signed edge features as the text model which wrote it.
-			cm_polygonRef_t** polygonTail = &node->polygons;
-			while( file->ReadBig( i ) == sizeof( i ) && ( i >= 0 ) )
+			return failCleanup();
+		}
+		if( materialIndex < -1 || materialIndex >= materials.Num() )
+		{
+			return failCleanup();
+		}
+		if( numPlanes < 0 || numPlanes > CM_MAX_BRUSH_PLANES ||
+			!CacheFile_Fits( file, numPlanes, 16, CM_MAX_BRUSH_PLANES ) )
+		{
+			return failCleanup();
+		}
+		cm_brush_t* brush = AllocBrush( model, numPlanes );
+		brushes[ i ] = brush;
+		brush->numPlanes = numPlanes;
+		brush->material = ( materialIndex >= 0 ) ? materials[ materialIndex ] : NULL;
+		if( file->ReadBig( brush->checkcount ) != sizeof( brush->checkcount ) ||
+			file->ReadBig( brush->bounds ) != sizeof( brush->bounds ) ||
+			file->ReadBig( brush->contents ) != sizeof( brush->contents ) ||
+			file->ReadBig( brush->primitiveNum ) != sizeof( brush->primitiveNum ) )
+		{
+			return failCleanup();
+		}
+		brush->checkcount = 0;
+		if( numPlanes > 0 )
+		{
+			if( file->ReadBigArray( brush->planes, numPlanes ) != ( size_t )numPlanes * sizeof( brush->planes[ 0 ] ) )
 			{
-				cm_polygonRef_t* pref = collisionModelManagerLocal.AllocPolygonReference( model, model->numPolygonRefs );
-				pref->p = polys[i];
+				return failCleanup();
+			}
+		}
+	}
+
+	// Iterative bounded-stack BSP node reconstruction (no recursion, exact P2b.7.0 ref order).
+	// Retail .bcm files stored odd actualNodes (ParseNodes counted root); retail .bcmodel files
+	// from old LoadRenderModel stored even (actualNodes - 1) because root was not counted.
+	// Reject 0-node truncated files so model->node is never NULL (PointNode/TrmFromModel invariant).
+	if( expectedNodes == 0 && CacheFile_BytesLeft( file ) == 0 )
+	{
+		return failCleanup();
+	}
+	{
+		const int maxAllowedNodes = ( ( expectedNodes & 1 ) == 0 ) ? ( expectedNodes + 1 ) : expectedNodes;
+		const int nodeBlockSize = Max( 1, maxAllowedNodes );
+		const int polyRefBlockSize = Max( 1, expectedPolygonRefs );
+		const int brushRefBlockSize = Max( 1, expectedBrushRefs );
+
+		model->node = AllocNode( model, nodeBlockSize );
+		model->node->planeType = -1;
+		model->node->planeDist = 0.0f;
+		model->node->polygons = NULL;
+		model->node->brushes = NULL;
+		model->node->parent = NULL;
+		model->node->children[ 0 ] = NULL;
+		model->node->children[ 1 ] = NULL;
+
+		int nodesUsed = 1;
+		int polyRefsRead = 0;
+		int brushRefsRead = 0;
+
+		struct legacyNodeEntry_t
+		{
+			cm_node_t* node;
+			int depth;
+		};
+		idList< legacyNodeEntry_t > nodeStack;
+		nodeStack.Append( { model->node, 0 } );
+
+		while( nodeStack.Num() > 0 )
+		{
+			const legacyNodeEntry_t curEntry = nodeStack[ nodeStack.Num() - 1 ];
+			nodeStack.SetNum( nodeStack.Num() - 1 );
+			if( curEntry.depth > CM_MAX_BSP_TREE_DEPTH )
+			{
+				return failCleanup();
+			}
+			cm_node_t* node = curEntry.node;
+
+			int planeType = -1;
+			float planeDist = 0.0f;
+			if( file->ReadBig( planeType ) != sizeof( planeType ) ||
+				file->ReadBig( planeDist ) != sizeof( planeDist ) )
+			{
+				return failCleanup();
+			}
+			if( planeType < -1 || planeType > 2 )
+			{
+				return failCleanup();
+			}
+			node->planeDist = planeDist;
+
+			// Preserve exact P2b.7.0 head-to-tail polygon reference order
+			cm_polygonRef_t** polygonTail = &node->polygons;
+			for( ;; )
+			{
+				int idx = -1;
+				if( file->ReadBig( idx ) != sizeof( idx ) )
+				{
+					return failCleanup();
+				}
+				if( idx == -1 )
+				{
+					break;
+				}
+				if( idx < 0 || idx >= polys.Num() || polyRefsRead >= expectedPolygonRefs )
+				{
+					return failCleanup();
+				}
+				cm_polygonRef_t* pref = AllocPolygonReference( model, polyRefBlockSize );
+				pref->p = polys[ idx ];
 				pref->next = NULL;
 				*polygonTail = pref;
 				polygonTail = &pref->next;
+				polyRefsRead++;
 			}
+
+			// Preserve exact P2b.7.0 head-to-tail brush reference order
 			cm_brushRef_t** brushTail = &node->brushes;
-			while( file->ReadBig( i ) == sizeof( i ) && ( i >= 0 ) )
+			for( ;; )
 			{
-				cm_brushRef_t* bref = collisionModelManagerLocal.AllocBrushReference( model, model->numBrushRefs );
-				bref->b = brushes[i];
+				int idx = -1;
+				if( file->ReadBig( idx ) != sizeof( idx ) )
+				{
+					return failCleanup();
+				}
+				if( idx == -1 )
+				{
+					break;
+				}
+				if( idx < 0 || idx >= brushes.Num() || brushRefsRead >= expectedBrushRefs )
+				{
+					return failCleanup();
+				}
+				cm_brushRef_t* bref = AllocBrushReference( model, brushRefBlockSize );
+				bref->b = brushes[ idx ];
 				bref->next = NULL;
 				*brushTail = bref;
 				brushTail = &bref->next;
+				brushRefsRead++;
 			}
-			//puncho end
-			if( node->planeType != -1 )
+
+			if( planeType != -1 )
 			{
-				node->children[0] = collisionModelManagerLocal.AllocNode( model, model->numNodes );
-				node->children[1] = collisionModelManagerLocal.AllocNode( model, model->numNodes );
-				node->children[0]->parent = node;
-				node->children[1]->parent = node;
-				ReadNodeTree( file, model, node->children[0], polys, brushes );
-				ReadNodeTree( file, model, node->children[1], polys, brushes );
+				if( nodesUsed > maxAllowedNodes - 2 || curEntry.depth >= CM_MAX_BSP_TREE_DEPTH )
+				{
+					return failCleanup();
+				}
+				cm_node_t* child0 = AllocNode( model, nodeBlockSize );
+				cm_node_t* child1 = AllocNode( model, nodeBlockSize );
+				child0->planeType = -1;
+				child0->planeDist = 0.0f;
+				child0->polygons = NULL;
+				child0->brushes = NULL;
+				child0->parent = node;
+				child0->children[ 0 ] = NULL;
+				child0->children[ 1 ] = NULL;
+
+				child1->planeType = -1;
+				child1->planeDist = 0.0f;
+				child1->polygons = NULL;
+				child1->brushes = NULL;
+				child1->parent = node;
+				child1->children[ 0 ] = NULL;
+				child1->children[ 1 ] = NULL;
+
+				node->planeType = planeType;
+				node->children[ 0 ] = child0;
+				node->children[ 1 ] = child1;
+				nodesUsed += 2;
+
+				// Push child1 first so child0 is popped and read first (pre-order)
+				nodeStack.Append( { child1, curEntry.depth + 1 } );
+				nodeStack.Append( { child0, curEntry.depth + 1 } );
+			}
+			else
+			{
+				node->planeType = -1;
 			}
 		}
-	};
-	model->node = AllocNode( model, model->numNodes + 1 );
-	local::ReadNodeTree( file, model, model->node, polys, brushes );
+
+		if( polyRefsRead != expectedPolygonRefs || brushRefsRead != expectedBrushRefs || nodesUsed != maxAllowedNodes )
+		{
+			return failCleanup();
+		}
+
+		model->numNodes = nodesUsed;
+		model->numPolygonRefs = polyRefsRead;
+		model->numBrushRefs = brushRefsRead;
+	}
 
 	//puncho start - OQ-B4: the writer stores the polygons in NumberPolygons' order, so the file index is the id. The tree
 	// reference lists keep the written order (P2b.7.0); polygon IDs stay in file order.
 	AllocPolygonIds( model, polys.Num() );
 	for( int i = 0; i < polys.Num(); i++ )
 	{
-		AddPolygonId( model, polys[i] );
+		AddPolygonId( model, polys[ i ] );
 	}
 	//puncho end
-
-	// We should have only allocated a single block, and used every entry in the block
-	// assert( model->nodeBlocks != NULL && model->nodeBlocks->next == NULL && model->nodeBlocks->nextNode == NULL );
-	assert( model->brushRefBlocks == NULL || ( model->brushRefBlocks->next == NULL && model->brushRefBlocks->nextRef == NULL ) );
-	assert( model->polygonRefBlocks == NULL || ( model->polygonRefBlocks->next == NULL && model->polygonRefBlocks->nextRef == NULL ) );
-
-	// RB: FIXME
-#if !defined(__x86_64__) && !defined(_WIN64) && !defined(__PPC64__) && !defined(__e2k__) && !defined(__aarch64__) && !(defined(__mips64) || defined(__mips64_))
-	assert( model->polygonBlock->bytesRemaining == 0 );
-	assert( model->brushBlock->bytesRemaining == 0 );
-#endif
-	// RB end
 
 	model->usedMemory = model->numVertices * sizeof( cm_vertex_t ) +
 						model->numEdges * sizeof( cm_edge_t ) +
@@ -1335,17 +1692,182 @@ cm_model_t* idCollisionModelManagerLocal::LoadBinaryModelFromFile( idFile* file,
 
 /*
 ================
-idCollisionModelManagerLocal::LoadBinaryModel
+idCollisionModelManagerLocal::LoadBinaryModelFromFile
 ================
 */
-cm_model_t* idCollisionModelManagerLocal::LoadBinaryModel( const char* fileName, ID_TIME_T sourceTimeStamp )
+cm_model_t* idCollisionModelManagerLocal::LoadBinaryModelFromFile( idFile* file, ID_TIME_T sourceTimeStamp )
 {
+	return LoadLegacyBinaryModelFromFile( file, sourceTimeStamp, true );
+}
+
+/*
+================
+idCollisionModelManagerLocal::LoadBinaryModelWithSource
+================
+*/
+cm_model_t* idCollisionModelManagerLocal::LoadBinaryModelWithSource( const char* fileName, const char* sourceRelPath, ID_TIME_T sourceTimeStamp, uint64 sourceLength, const char* expectedModelName )
+{
+	( void )sourceLength;
+
 	idFileLocal file( fileSystem->OpenFileReadMemory( fileName ) );
 	if( file == NULL )
 	{
 		return NULL;
 	}
-	return LoadBinaryModelFromFile( file, sourceTimeStamp );
+
+	resolvedFile_t cacheLoc;
+	memset( &cacheLoc, 0, sizeof( cacheLoc ) );
+	const bool located = fileSystem->LocateFile( fileName, cacheLoc, FSFLAG_SEARCH_DIRS );
+	const bool cachedFromPack = located && ( cacheLoc.kind != 0 );
+	const int cacheLayer = fileSystem->GetFileLayer( fileName );
+	const char* cachedLooseOSPath = ( located && cacheLoc.kind == 0 && cacheLoc.osPath[ 0 ] != '\0' ) ? cacheLoc.osPath : NULL;
+
+	int64 memLen = 0;
+	const byte* memPtr = file->GetMemoryBuffer( &memLen );
+	bool startsWithUbc = false;
+	bool hasUbcHdr = false;
+	ubcHeader_t hdr;
+	memset( &hdr, 0, sizeof( hdr ) );
+
+	if( memPtr != NULL )
+	{
+		if( memLen >= 4 && memcmp( memPtr, UBC_MAGIC, 4 ) == 0 )
+		{
+			startsWithUbc = true;
+			if( memLen >= ( int64 )sizeof( ubcHeader_t ) )
+			{
+				memcpy( &hdr, memPtr, sizeof( hdr ) );
+				hasUbcHdr = true;
+			}
+		}
+	}
+	else
+	{
+		byte sniff[ 4 ] = {};
+		if( file->Read( sniff, 4 ) == 4 && memcmp( sniff, UBC_MAGIC, 4 ) == 0 )
+		{
+			startsWithUbc = true;
+			file->Seek64( 0, FS_SEEK_SET );
+			if( file->Read( &hdr, ( int )sizeof( hdr ) ) == ( int )sizeof( hdr ) )
+			{
+				hasUbcHdr = true;
+			}
+		}
+		file->Seek64( 0, FS_SEEK_SET );
+	}
+
+	if( startsWithUbc )
+	{
+		bcCacheFreshness_t fresh;
+		BC_EvaluateCacheFreshness( fileName, sourceRelPath, hasUbcHdr ? &hdr : NULL,
+								   cachedFromPack, cacheLayer, cachedLooseOSPath, fresh );
+		if( !hasUbcHdr )
+		{
+			if( !fresh.deletedStaleLoose && !cachedFromPack && fresh.hasSource && cachedLooseOSPath != NULL )
+			{
+				FS_RemoveExplicitOSFile( cachedLooseOSPath );
+			}
+			return NULL;
+		}
+		if( !fresh.useCached )
+		{
+			return NULL;
+		}
+		// 2-arg LoadBinaryModel compatibility: when sourceRelPath == NULL but caller supplied a timestamp,
+		// still enforce timestamp freshness in dev mode (not in production/packed fallback).
+		if( sourceRelPath == NULL && !cachedFromPack && !fileSystem->InProductionMode() &&
+			sourceTimeStamp != 0 && sourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP &&
+			hdr.sourceTimestamp != ( int64_t )sourceTimeStamp )
+		{
+			if( cachedLooseOSPath != NULL )
+			{
+				FS_RemoveExplicitOSFile( cachedLooseOSPath );
+			}
+			return NULL;
+		}
+
+		cm_model_t* loadedModel = NULL;
+		int loadedCount = 0;
+		idStr err;
+		if( !LoadUbcCollisionModelsFromFile( file, CM_UBC_ASSET_MODEL, 0, &loadedModel, 1, loadedCount, &err ) ||
+			loadedCount != 1 || loadedModel == NULL )
+		{
+			if( loadedModel != NULL )
+			{
+				FreeModel( loadedModel );
+			}
+			if( !cachedFromPack && fresh.hasSource && cachedLooseOSPath != NULL )
+			{
+				FS_RemoveExplicitOSFile( cachedLooseOSPath );
+			}
+			return NULL;
+		}
+		// Stem-collision guard for ALL UBC1 CMBM caches (including packed & InProductionMode)
+		if( expectedModelName != NULL && expectedModelName[ 0 ] != '\0' &&
+			idStr::IcmpPath( loadedModel->GetName(), expectedModelName ) != 0 )
+		{
+			FreeModel( loadedModel );
+			if( !cachedFromPack && !fileSystem->InProductionMode() && fresh.hasSource && cachedLooseOSPath != NULL )
+			{
+				FS_RemoveExplicitOSFile( cachedLooseOSPath );
+			}
+			return NULL;
+		}
+		return loadedModel;
+	}
+
+	// Legacy 0x424F0064 retail fallback
+	bcCacheFreshness_t fresh;
+	BC_EvaluateCacheFreshness( fileName, sourceRelPath, NULL, cachedFromPack, cacheLayer, cachedLooseOSPath, fresh );
+	if( fresh.useLegacyOrPackedFallback )
+	{
+		const bool checkLegacyTs = ( sourceRelPath == NULL && !cachedFromPack && !fileSystem->InProductionMode() &&
+									 sourceTimeStamp != 0 && sourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP );
+		cm_model_t* legacyModel = LoadLegacyBinaryModelFromFile( file, sourceTimeStamp, checkLegacyTs );
+		if( legacyModel != NULL && expectedModelName != NULL && expectedModelName[ 0 ] != '\0' &&
+			!cachedFromPack && !fileSystem->InProductionMode() &&
+			idStr::IcmpPath( legacyModel->GetName(), expectedModelName ) != 0 )
+		{
+			FreeModel( legacyModel );
+			return NULL;
+		}
+		return legacyModel;
+	}
+
+	// Dev mode with loose source: honor bc_upgradeCaches (default 0 keeps valid legacy dev caches;
+	// stale/corrupt/name-mismatched caches or bc_upgradeCaches 1 unlink and regenerate UBC1 'CMBM' v2).
+	if( !cachedFromPack && fresh.hasSource && !bc_upgradeCaches.GetBool() )
+	{
+		const ID_TIME_T effTs = ( fresh.sourceTimestamp != 0 && fresh.sourceTimestamp != FILE_NOT_FOUND_TIMESTAMP )
+									? fresh.sourceTimestamp
+									: sourceTimeStamp;
+		cm_model_t* legacyModel = LoadLegacyBinaryModelFromFile( file, effTs, true );
+		if( legacyModel != NULL )
+		{
+			if( expectedModelName == NULL || expectedModelName[ 0 ] == '\0' ||
+				idStr::IcmpPath( legacyModel->GetName(), expectedModelName ) == 0 )
+			{
+				return legacyModel;
+			}
+			FreeModel( legacyModel );
+		}
+	}
+
+	if( !cachedFromPack && fresh.hasSource && cachedLooseOSPath != NULL )
+	{
+		FS_RemoveExplicitOSFile( cachedLooseOSPath );
+	}
+	return NULL;
+}
+
+/*
+================
+idCollisionModelManagerLocal::LoadBinaryModel
+================
+*/
+cm_model_t* idCollisionModelManagerLocal::LoadBinaryModel( const char* fileName, ID_TIME_T sourceTimeStamp )
+{
+	return LoadBinaryModelWithSource( fileName, NULL, sourceTimeStamp, 0 );
 }
 
 //puncho start - TC1b: hashes only find indices; the list still assigns first-encounter numbering.
@@ -1405,7 +1927,7 @@ void idCollisionModelManagerLocal::WriteBinaryModelToFile( cm_model_t* model, id
 
 	file->WriteBig( BCM_MAGIC );
 	file->WriteBig( sourceTimeStamp );
-	file->WriteString( model->name );
+	file->WriteString( model->GetName() );
 	file->WriteBig( model->bounds );
 	file->WriteBig( model->contents );
 	file->WriteBig( model->isConvex );
@@ -1536,25 +2058,43 @@ void idCollisionModelManagerLocal::WriteBinaryModelToFile( cm_model_t* model, id
 
 /*
 ================
+idCollisionModelManagerLocal::WriteBinaryModelWithSource
+================
+*/
+void idCollisionModelManagerLocal::WriteBinaryModelWithSource( cm_model_t* model, const char* fileName, const char* sourceRelPath, ID_TIME_T sourceTimeStamp, uint64 sourceLength )
+{
+	if( model == NULL || fileName == NULL || fileName[ 0 ] == '\0' )
+	{
+		return;
+	}
+
+	bcCacheFreshness_t fresh;
+	BC_EvaluateCacheFreshness( fileName, sourceRelPath, NULL, false, -1, NULL, fresh );
+	if( fresh.suppressLooseWrite || fileSystem->InProductionMode() )
+	{
+		return;
+	}
+
+	const ID_TIME_T ts = fresh.hasSource ? fresh.sourceTimestamp : sourceTimeStamp;
+	const uint64 len = fresh.hasSource ? ( uint64 )fresh.sourceLength : sourceLength;
+
+	idStr err;
+	if( !WriteUbcCollisionModelsFile( fileName, "fs_basepath", CM_UBC_ASSET_MODEL,
+									  &model, 1, 0, true /* fromSourceCache */, ts, len,
+									  false /* durableSync=false for runtime cache */, &err ) )
+	{
+		common->Warning( "Error writing %s: %s", fileName, err.c_str() );
+	}
+}
+
+/*
+================
 idCollisionModelManagerLocal::WriteBinaryModel
 ================
 */
 void idCollisionModelManagerLocal::WriteBinaryModel( cm_model_t* model, const char* fileName, ID_TIME_T sourceTimeStamp )
 {
-	idFile* file = fileSystem->OpenFileWrite( fileName, "fs_basepath" );
-	if( file == NULL )
-	{
-		common->Printf( "Failed to open %s\n", fileName );
-		return;
-	}
-	//puncho - TC1: model caches use the same checked writer as the map cache.
-	idFile_WriteBuffer bufferedFile;
-	bufferedFile.Init( file );
-	WriteBinaryModelToFile( model, &bufferedFile, sourceTimeStamp );
-	if( !bufferedFile.Close() )
-	{
-		common->Warning( "Error writing %s", fileName );
-	}
+	WriteBinaryModelWithSource( model, fileName, NULL, sourceTimeStamp, 0 );
 }
 
 idStr CM_BuildGeneratedCollisionFileName( const char* modelName )
@@ -1603,7 +2143,7 @@ idStr CM_BuildGeneratedCollisionFileName( const char* modelName )
 idCollisionModelManagerLocal::LoadRenderModel
 ================
 */
-cm_model_t* idCollisionModelManagerLocal::LoadRenderModel( const char* fileName )
+cm_model_t* idCollisionModelManagerLocal::LoadRenderModel( const char* fileName, bool checkBinaryCache )
 {
 	int i, j;
 	idRenderModel* renderModel;
@@ -1635,11 +2175,37 @@ cm_model_t* idCollisionModelManagerLocal::LoadRenderModel( const char* fileName 
 
 	idStr generatedFileName = CM_BuildGeneratedCollisionFileName( fileName );
 
-	ID_TIME_T sourceTimeStamp = renderModel->Timestamp();
-	model = LoadBinaryModel( generatedFileName, sourceTimeStamp );
-	if( model != NULL )
+	idStr sourceRelPath;
+	if( gltfManager::IsGltfFile( fileName ) )
 	{
-		return model;
+		int gltfId = -1;
+		idStr gltfTmp;
+		idStr gltfFile = fileName;
+		gltfManager::ExtractIdentifier( gltfFile, gltfId, gltfTmp );
+		sourceRelPath = gltfFile;
+	}
+	else
+	{
+		sourceRelPath = extPath;
+	}
+
+	ID_TIME_T srcTimeStamp = renderModel->Timestamp();
+	uint64 srcLen = 0;
+	resolvedFile_t srcLoc;
+	memset( &srcLoc, 0, sizeof( srcLoc ) );
+	if( fileSystem->LocateFile( sourceRelPath.c_str(), srcLoc, FSFLAG_SEARCH_DIRS ) )
+	{
+		srcTimeStamp = srcLoc.timestamp;
+		srcLen = srcLoc.length;
+	}
+
+	if( checkBinaryCache )
+	{
+		model = LoadBinaryModelWithSource( generatedFileName, sourceRelPath.c_str(), srcTimeStamp, srcLen, fileName );
+		if( model != NULL )
+		{
+			return model;
+		}
 	}
 	idLib::Printf( "Writing %s\n", generatedFileName.c_str() );
 
@@ -1648,6 +2214,7 @@ cm_model_t* idCollisionModelManagerLocal::LoadRenderModel( const char* fileName 
 	node = AllocNode( model, NODE_BLOCK_SIZE_SMALL );
 	node->planeType = -1;
 	model->node = node;
+	model->numNodes = 1;
 
 	model->maxVertices = 0;
 	model->numVertices = 0;
@@ -1731,7 +2298,7 @@ cm_model_t* idCollisionModelManagerLocal::LoadRenderModel( const char* fileName 
 	// shutdown the hash
 	ShutdownHash();
 
-	WriteBinaryModel( model, generatedFileName, sourceTimeStamp );
+	WriteBinaryModelWithSource( model, generatedFileName, sourceRelPath.c_str(), srcTimeStamp, srcLen );
 
 	return model;
 }
@@ -1777,6 +2344,7 @@ cm_model_t* idCollisionModelManagerLocal::CollisionModelForMapEntity( const idMa
 
 	model = AllocModel();
 	model->node = AllocNode( model, NODE_BLOCK_SIZE_SMALL );
+	model->numNodes = 1;
 
 	CM_EstimateVertsAndEdges( mapEnt, &model->maxVertices, &model->maxEdges );
 	model->numVertices = 0;

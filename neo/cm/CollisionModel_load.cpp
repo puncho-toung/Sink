@@ -51,12 +51,16 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "CollisionModel_local.h"
 #include "CollisionModel_load_local.h"
+#include "CollisionModel_ubc.h"
+#include "../framework/BinaryContainer.h"
+#include "../framework/Prefetch.h"
 #include "../tools/compilers/compiler_public.h" //puncho - TC1
 #include "../tools/compilers/dmap/CompilerPhase.h" //puncho - TC0
 #include "../renderer/Model_gltf.h"
 #include <cmath>
 #include <cstdlib>
 #include <climits>
+#include <cstring>
 
 idCollisionModelManagerLocal	collisionModelManagerLocal;
 idCollisionModelManager* 		collisionModelManager = &collisionModelManagerLocal;
@@ -340,8 +344,12 @@ idCollisionModelManagerLocal::FreePolygon
 void idCollisionModelManagerLocal::FreePolygon( cm_model_t* model, cm_polygon_t* poly )
 {
 	model->numPolygons--;
-	model->polygonMemory -= sizeof( cm_polygon_t ) + ( poly->numEdges - 1 ) * sizeof( poly->edges[0] );
-	if( model->polygonBlock == NULL )
+	model->polygonMemory -= ( int )CM_AlignedPolygonSize( poly->numEdges );
+	const uintptr_t polyAddr = ( uintptr_t )poly;
+	const bool inBlock = ( model->polygonBlock != NULL ) &&
+						 ( polyAddr >= ( uintptr_t )( ( ( const byte* )model->polygonBlock ) + sizeof( cm_polygonBlock_t ) ) ) &&
+						 ( polyAddr < ( uintptr_t )model->polygonBlock->end );
+	if( !inBlock )
 	{
 		Mem_Free( poly );
 	}
@@ -355,8 +363,12 @@ idCollisionModelManagerLocal::FreeBrush
 void idCollisionModelManagerLocal::FreeBrush( cm_model_t* model, cm_brush_t* brush )
 {
 	model->numBrushes--;
-	model->brushMemory -= sizeof( cm_brush_t ) + ( brush->numPlanes - 1 ) * sizeof( brush->planes[0] );
-	if( model->brushBlock == NULL )
+	model->brushMemory -= ( int )CM_AlignedBrushSize( brush->numPlanes );
+	const uintptr_t brushAddr = ( uintptr_t )brush;
+	const bool inBlock = ( model->brushBlock != NULL ) &&
+						 ( brushAddr >= ( uintptr_t )( ( ( const byte* )model->brushBlock ) + sizeof( cm_brushBlock_t ) ) ) &&
+						 ( brushAddr < ( uintptr_t )model->brushBlock->end );
+	if( !inBlock )
 	{
 		Mem_Free( brush );
 	}
@@ -418,6 +430,24 @@ idCollisionModelManagerLocal::FreeModel
 */
 void idCollisionModelManagerLocal::FreeModel( cm_model_t* model )
 {
+	if( model == NULL )
+	{
+		return;
+	}
+
+	// WP-BC1: single-slab UBC1 fast path -- destroy placement-new model and release shared slab on last ref
+	if( model->fileSlab != NULL )
+	{
+		cm_fileSlab_t* slab = model->fileSlab;
+		model->~cm_model_t();
+		if( slab->refCount.fetch_sub( 1, std::memory_order_acq_rel ) == 1 )
+		{
+			slab->~cm_fileSlab_t();
+			Mem_FreeAligned( slab );
+		}
+		return;
+	}
+
 	cm_polygonRefBlock_t* polygonRefBlock, *nextPolygonRefBlock;
 	cm_brushRefBlock_t* brushRefBlock, *nextBrushRefBlock;
 	cm_nodeBlock_t* nodeBlock, *nextNodeBlock;
@@ -648,6 +678,8 @@ cm_model_t* idCollisionModelManagerLocal::AllocModel()
 												 model->numPolygonRefs = model->numInternalEdges =
 														 model->numSharpEdges = model->numRemovedPolys =
 																 model->numMergedPolys = model->usedMemory = 0;
+	model->fileSlab = NULL;
+	model->slabName = NULL;
 
 	return model;
 }
@@ -757,16 +789,19 @@ idCollisionModelManagerLocal::AllocPolygon
 cm_polygon_t* idCollisionModelManagerLocal::AllocPolygon( cm_model_t* model, int numEdges )
 {
 	cm_polygon_t* poly;
-	int size;
+	const size_t size = CM_AlignedPolygonSize( numEdges );
+	if( size > ( size_t )INT_MAX )
+	{
+		common->Error( "idCollisionModelManagerLocal::AllocPolygon: size overflow for %d edges", numEdges );
+	}
 
-	size = sizeof( cm_polygon_t ) + ( numEdges - 1 ) * sizeof( poly->edges[0] );
 	model->numPolygons++;
-	model->polygonMemory += size;
-	if( model->polygonBlock && model->polygonBlock->bytesRemaining >= size )
+	model->polygonMemory += ( int )size;
+	if( model->polygonBlock != NULL && model->polygonBlock->bytesRemaining >= 0 && ( size_t )model->polygonBlock->bytesRemaining >= size )
 	{
 		poly = ( cm_polygon_t* ) model->polygonBlock->next;
 		model->polygonBlock->next += size;
-		model->polygonBlock->bytesRemaining -= size;
+		model->polygonBlock->bytesRemaining -= ( int )size;
 	}
 	else
 	{
@@ -783,16 +818,19 @@ idCollisionModelManagerLocal::AllocBrush
 cm_brush_t* idCollisionModelManagerLocal::AllocBrush( cm_model_t* model, int numPlanes )
 {
 	cm_brush_t* brush;
-	int size;
+	const size_t size = CM_AlignedBrushSize( numPlanes );
+	if( size > ( size_t )INT_MAX )
+	{
+		common->Error( "idCollisionModelManagerLocal::AllocBrush: size overflow for %d planes", numPlanes );
+	}
 
-	size = sizeof( cm_brush_t ) + ( numPlanes - 1 ) * sizeof( brush->planes[0] );
 	model->numBrushes++;
-	model->brushMemory += size;
-	if( model->brushBlock && model->brushBlock->bytesRemaining >= size )
+	model->brushMemory += ( int )size;
+	if( model->brushBlock != NULL && model->brushBlock->bytesRemaining >= 0 && ( size_t )model->brushBlock->bytesRemaining >= size )
 	{
 		brush = ( cm_brush_t* ) model->brushBlock->next;
 		model->brushBlock->next += size;
-		model->brushBlock->bytesRemaining -= size;
+		model->brushBlock->bytesRemaining -= ( int )size;
 	}
 	else
 	{
@@ -1027,14 +1065,14 @@ cmHandle_t idCollisionModelManagerLocal::FindModel( const char* name )
 	}
 	for( ; numModelsHashed < numModels; numModelsHashed++ )
 	{
-		modelNameHash.Add( CM_ModelNameKey( models[numModelsHashed]->name.c_str() ), numModelsHashed );
+		modelNameHash.Add( CM_ModelNameKey( models[numModelsHashed]->GetName() ), numModelsHashed );
 	}
 
 	// the lowest handle of the name, as the walk from the front gave it
 	int found = -1;
 	for( int i = modelNameHash.First( CM_ModelNameKey( name ) ); i != -1; i = modelNameHash.Next( i ) )
 	{
-		if( ( found == -1 || i < found ) && models[i]->name.IcmpPath( name ) == 0 )
+		if( ( found == -1 || i < found ) && idStr::IcmpPath( models[i]->GetName(), name ) == 0 )
 		{
 			found = i;
 		}
@@ -1044,7 +1082,7 @@ cmHandle_t idCollisionModelManagerLocal::FindModel( const char* name )
 	int walked = -1;
 	for( int i = 0; i < numModels && walked == -1; i++ )
 	{
-		if( models[i]->name.IcmpPath( name ) == 0 )
+		if( idStr::IcmpPath( models[i]->GetName(), name ) == 0 )
 		{
 			walked = i;
 		}
@@ -1183,7 +1221,7 @@ void idCollisionModelManagerLocal::ListModels()
 	totalMemory = 0;
 	for( i = 0; i < numModels; i++ )
 	{
-		common->Printf( "%4d: %5d KB   %s\n", i, ( models[i]->usedMemory >> 10 ), models[i]->name.c_str() );
+		common->Printf( "%4d: %5d KB   %s\n", i, ( models[i]->usedMemory >> 10 ), models[i]->GetName() );
 		totalMemory += models[i]->usedMemory;
 	}
 	common->Printf( "%4d KB in %d models\n", ( totalMemory >> 10 ), numModels );
@@ -1510,7 +1548,7 @@ const char* idCollisionModelManagerLocal::GetModelName( cmHandle_t model ) const
 		common->Printf( "idCollisionModelManagerLocal::GetModelBounds: invalid model handle\n" );
 		return "";
 	}
-	return models[model]->name.c_str();
+	return models[model]->GetName();
 }
 
 /*
@@ -2095,8 +2133,8 @@ cm_model_t* idCollisionModelManagerLocal::CloneScaledModel( const cm_model_t* sr
 		{
 			return NULL;
 		}
-		const size_t polySize = sizeof( cm_polygon_t ) + ( size_t )( sp->numEdges - 1 ) * sizeof( sp->edges[0] );
-		if( totalPolyBytes > ( size_t )INT_MAX - polySize )
+		const size_t polySize = CM_AlignedPolygonSize( sp->numEdges );
+		if( totalPolyBytes > ( size_t )INT_MAX - sizeof( cm_polygonBlock_t ) - polySize )
 		{
 			return NULL;
 		}
@@ -2111,8 +2149,8 @@ cm_model_t* idCollisionModelManagerLocal::CloneScaledModel( const cm_model_t* sr
 		{
 			return NULL;
 		}
-		const size_t brushSize = sizeof( cm_brush_t ) + ( size_t )( sb->numPlanes - 1 ) * sizeof( sb->planes[0] );
-		if( totalBrushBytes > ( size_t )INT_MAX - brushSize )
+		const size_t brushSize = CM_AlignedBrushSize( sb->numPlanes );
+		if( totalBrushBytes > ( size_t )INT_MAX - sizeof( cm_brushBlock_t ) - brushSize )
 		{
 			return NULL;
 		}
@@ -2184,12 +2222,14 @@ cm_model_t* idCollisionModelManagerLocal::CloneScaledModel( const cm_model_t* sr
 		dst->polygonBlock = ( cm_polygonBlock_t* ) Mem_ClearedAlloc( sizeof( cm_polygonBlock_t ) + totalPolyBytes, TAG_COLLISION );
 		dst->polygonBlock->bytesRemaining = ( int )totalPolyBytes;
 		dst->polygonBlock->next = ( ( byte* ) dst->polygonBlock ) + sizeof( cm_polygonBlock_t );
+		dst->polygonBlock->end = dst->polygonBlock->next + totalPolyBytes;
 	}
 	if( totalBrushBytes > 0 )
 	{
 		dst->brushBlock = ( cm_brushBlock_t* ) Mem_ClearedAlloc( sizeof( cm_brushBlock_t ) + totalBrushBytes, TAG_COLLISION );
 		dst->brushBlock->bytesRemaining = ( int )totalBrushBytes;
 		dst->brushBlock->next = ( ( byte* ) dst->brushBlock ) + sizeof( cm_brushBlock_t );
+		dst->brushBlock->end = dst->brushBlock->next + totalBrushBytes;
 	}
 
 	// Allocate single root node before rebuilding axial BSP
@@ -2400,6 +2440,18 @@ bool idCollisionModelManagerLocal::LoadScaledModel( const char* modelName, const
 idCollisionModelManagerLocal::LoadModel
 ==================
 */
+static bool CM_FileStartsWithUbcMagic( const char* relPath )
+{
+	const int layer = fileSystem->GetFileLayer( relPath );
+	idFileLocal f( ( layer >= 0 ) ? fileSystem->OpenFileReadFromLayer( relPath, layer ) : NULL );
+	if( f == NULL )
+	{
+		return false;
+	}
+	char magic[ 4 ] = {};
+	return ( f->Read( magic, 4 ) == 4 ) && ( memcmp( magic, UBC_MAGIC, 4 ) == 0 );
+}
+
 //puncho start - R1.3: separate load status from handle 0 and keep every append below the trace slot
 bool idCollisionModelManagerLocal::LoadModel( const char* modelName, const bool precache, cmHandle_t& outHandle )
 {
@@ -2437,20 +2489,29 @@ bool idCollisionModelManagerLocal::LoadModel( const char* modelName, const bool 
 
 	idStr generatedFileName = CM_BuildGeneratedCollisionFileName( modelName );
 
-	ID_TIME_T sourceTimeStamp;
-
-	if( gltfManager::IsGltfFile( modelName ) )
+	const bool isGltf = gltfManager::IsGltfFile( modelName );
+	idStr sourceRelPath;
+	if( isGltf )
 	{
-		int id;
+		int id = -1;
 		idStr tmp;
 		idStr file = modelName;
 		gltfManager::ExtractIdentifier( file, id, tmp );
-
-		sourceTimeStamp = fileSystem->GetTimestamp( file );
+		sourceRelPath = file;
 	}
 	else
 	{
-		sourceTimeStamp = fileSystem->GetTimestamp( modelName );
+		sourceRelPath = modelName;
+	}
+
+	ID_TIME_T sourceTimeStamp = FILE_NOT_FOUND_TIMESTAMP;
+	uint64 sourceLength = 0;
+	resolvedFile_t srcLoc;
+	memset( &srcLoc, 0, sizeof( srcLoc ) );
+	if( fileSystem->LocateFile( sourceRelPath.c_str(), srcLoc, FSFLAG_SEARCH_DIRS ) )
+	{
+		sourceTimeStamp = srcLoc.timestamp;
+		sourceLength = srcLoc.length;
 	}
 
 	if( models == NULL )
@@ -2461,7 +2522,76 @@ bool idCollisionModelManagerLocal::LoadModel( const char* modelName, const bool 
 		models = ( cm_model_t** ) Mem_ClearedAlloc( MAX_CM_MODELS * sizeof( cm_model_t* ), TAG_COLLISION );
 	}
 
-	models[ numModels ] = LoadBinaryModel( generatedFileName, sourceTimeStamp );
+	// WP-BC1 / WP-CQ6 section 4.2: companion <model>.cm precedence over loose/older .bcmodel
+	// (including glTF models whose base path was resolved via ExtractIdentifier above).
+	idStr cmCandidate = sourceRelPath;
+	cmCandidate.SetFileExtension( "cm" );
+	resolvedFile_t cmLoc;
+	memset( &cmLoc, 0, sizeof( cmLoc ) );
+	const bool cmExists = fileSystem->LocateFile( cmCandidate.c_str(), cmLoc, FSFLAG_SEARCH_DIRS );
+	bool cmIsDirectUbc = false;
+	bool checkedCmUbc = false;
+	bool packBcWins = false;
+	bool triedCmFirst = false;
+
+	if( cmExists )
+	{
+		resolvedFile_t bcLoc;
+		memset( &bcLoc, 0, sizeof( bcLoc ) );
+		const bool bcExists = fileSystem->LocateFile( generatedFileName.c_str(), bcLoc, FSFLAG_SEARCH_DIRS );
+
+		if( bcExists && bcLoc.kind != 0 )
+		{
+			if( fileSystem->InProductionMode() )
+			{
+				packBcWins = true;
+			}
+			else if( cvarSystem->GetCVarInteger( "fs_resourceLoadPriority" ) == 1 )
+			{
+				const int cmLayer = fileSystem->GetFileLayer( cmCandidate.c_str() );
+				const int bcLayer = fileSystem->GetFileLayer( generatedFileName.c_str() );
+				if( cmLayer <= bcLayer )
+				{
+					packBcWins = true;
+				}
+			}
+		}
+
+		if( !packBcWins )
+		{
+			cmIsDirectUbc = CM_FileStartsWithUbcMagic( cmCandidate.c_str() );
+			checkedCmUbc = true;
+			if( cmIsDirectUbc )
+			{
+				// Direct binary UBC1 'CMBF' .cm loads straight into a single slab without a redundant .bcmodel
+				triedCmFirst = true;
+				const int firstModel = numModels;
+				if( LoadCollisionModelFile( modelName, 0 ) )
+				{
+					handle = FindModel( modelName );
+					if( handle >= 0 && handle < numModels )
+					{
+						outHandle = handle;
+						return true;
+					}
+					common->Warning( "idCollisionModelManagerLocal::LoadModel: collision file for '%s' contains different model", modelName );
+					while( numModels > firstModel )
+					{
+						FreeModel( models[--numModels] );
+						models[numModels] = NULL;
+					}
+					numModelsHashed = 0;
+				}
+			}
+		}
+	}
+
+	const bool useCmAsSource = cmExists && !packBcWins && !cmIsDirectUbc;
+	const char* bcSourcePath = useCmAsSource ? cmCandidate.c_str() : sourceRelPath.c_str();
+	const ID_TIME_T bcSourceTime = useCmAsSource ? cmLoc.timestamp : sourceTimeStamp;
+	const uint64 bcSourceLen = useCmAsSource ? cmLoc.length : sourceLength;
+
+	models[ numModels ] = LoadBinaryModelWithSource( generatedFileName, bcSourcePath, bcSourceTime, bcSourceLen, modelName );
 	if( models[ numModels ] != NULL )
 	{
 		numModels++;
@@ -2474,28 +2604,62 @@ bool idCollisionModelManagerLocal::LoadModel( const char* modelName, const bool 
 		return true;
 	}
 
-	// try to load a .cm file
-	const int firstModel = numModels;
-	if( LoadCollisionModelFile( modelName, 0 ) )
+	// When a companion <model>.cm was deleted in dev mode, purge any orphaned loose generated/<model>.bcm
+	// so it cannot resurrect deleted .cm geometry or poison generated/collision/<model>.bcmodel.
+	bool allowPackedBcmFallback = false;
+	if( !cmExists )
 	{
-		handle = FindModel( modelName );
-		if( handle >= 0  && handle < numModels )
+		idStrStatic< MAX_OSPATH > orphanBcmName = sourceRelPath;
+		orphanBcmName.Insert( "generated/", 0 );
+		orphanBcmName.SetFileExtension( "bcm" );
+		resolvedFile_t bcmLoc;
+		memset( &bcmLoc, 0, sizeof( bcmLoc ) );
+		if( fileSystem->LocateFile( orphanBcmName.c_str(), bcmLoc, FSFLAG_SEARCH_DIRS ) )
 		{
-			cm_model_t* cm = models[ handle ];
-			WriteBinaryModel( cm, generatedFileName, sourceTimeStamp );
-			outHandle = handle;
-			return true;
-		}
-		else
-		{
-			common->Warning( "idCollisionModelManagerLocal::LoadModel: collision file for '%s' contains different model", modelName );
-			// the file is read again for the next name it lacks (each mesh of a glTF file): keep none of its models
-			while( numModels > firstModel )
+			if( bcmLoc.kind != 0 || fileSystem->InProductionMode() )
 			{
-				FreeModel( models[--numModels] );
-				models[numModels] = NULL;
+				allowPackedBcmFallback = true;
 			}
-			numModelsHashed = 0;	// FindModel listed them above
+			else if( sourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP && bcmLoc.osPath[ 0 ] != '\0' )
+			{
+				FS_RemoveExplicitOSFile( bcmLoc.osPath );
+			}
+		}
+	}
+
+	// try to load a .cm file (or packed/production .bcm fallback when no loose .cm exists)
+	if( !triedCmFirst && ( cmExists || allowPackedBcmFallback ) )
+	{
+		const int firstModel = numModels;
+		if( LoadCollisionModelFile( modelName, 0 ) )
+		{
+			handle = FindModel( modelName );
+			if( handle >= 0 && handle < numModels )
+			{
+				cm_model_t* cm = models[ handle ];
+				if( cmExists && !checkedCmUbc )
+				{
+					cmIsDirectUbc = CM_FileStartsWithUbcMagic( cmCandidate.c_str() );
+					checkedCmUbc = true;
+				}
+				if( cmExists && !cmIsDirectUbc )
+				{
+					WriteBinaryModelWithSource( cm, generatedFileName, cmCandidate.c_str(), cmLoc.timestamp, cmLoc.length );
+				}
+				outHandle = handle;
+				return true;
+			}
+			else
+			{
+				common->Warning( "idCollisionModelManagerLocal::LoadModel: collision file for '%s' contains different model", modelName );
+				// the file is read again for the next name it lacks (each mesh of a glTF file): keep none of its models
+				while( numModels > firstModel )
+				{
+					FreeModel( models[--numModels] );
+					models[numModels] = NULL;
+				}
+				numModelsHashed = 0;	// FindModel listed them above
+			}
 		}
 	}
 
@@ -2512,8 +2676,8 @@ bool idCollisionModelManagerLocal::LoadModel( const char* modelName, const bool 
 		return false;
 	}
 
-	// try to load a .ASE or .LWO model and convert it to a collision model
-	models[ numModels ] = LoadRenderModel( modelName );
+	// try to load a .ASE or .LWO or glTF model and convert it to a collision model (binary cache already checked above)
+	models[ numModels ] = LoadRenderModel( modelName, false );
 	if( models[ numModels ] != NULL )
 	{
 		numModels++;
@@ -2638,7 +2802,7 @@ static bool SetupFallbackTraceModel( const cm_model_t* model, idTraceModel& trm,
 
 	// common->Warning adds the newline itself
 	common->Warning( "idCollisionModelManagerLocal::TrmFromModel: model %s (%s) exceeds trace model hull limits; using bounding-box collision fallback",
-					 model->name.c_str(), reason );
+					 model->GetName(), reason );
 
 	// SetupBox builds the whole hull: 8 verts, 12 edges, 6 polys, edge normals, offset and isConvex
 	trm.SetupBox( fallbackBounds );
@@ -2668,7 +2832,7 @@ bool idCollisionModelManagerLocal::TrmFromModel( const cm_model_t* model, idTrac
 	if( model->numEdges > MAX_TRACEMODEL_EDGES + 1 )
 	{
 		const char* backSidedMat = CM_FindBackSidedMaterial_r( model->node );
-		common->Printf( "idCollisionModelManagerLocal::TrmFromModel: model %s has too many edges%s%s.\n", model->name.c_str(),
+		common->Printf( "idCollisionModelManagerLocal::TrmFromModel: model %s has too many edges%s%s.\n", model->GetName(),
 						backSidedMat ? " (twoSided/acousticThin material: " : "", backSidedMat ? va( "%s)", backSidedMat ) : "" );
 		PrintModelInfo( model );
 		return SetupFallbackTraceModel( model, trm, "too many edges" );
@@ -2687,7 +2851,7 @@ bool idCollisionModelManagerLocal::TrmFromModel( const cm_model_t* model, idTrac
 		// TrmFromModel_r stops at the first polygon that does not fit: with room left for a polygon, it was its edge count
 		const char* reason = ( trm.numPolys >= MAX_TRACEMODEL_POLYS ) ? "too many polygons" : "a polygon with too many edges";
 		const char* backSidedMat = CM_FindBackSidedMaterial_r( model->node );
-		common->Printf( "idCollisionModelManagerLocal::TrmFromModel: model %s has %s%s%s.\n", model->name.c_str(), reason,
+		common->Printf( "idCollisionModelManagerLocal::TrmFromModel: model %s has %s%s%s.\n", model->GetName(), reason,
 						backSidedMat ? " (twoSided/acousticThin material: " : "", backSidedMat ? va( "%s)", backSidedMat ) : "" );
 		PrintModelInfo( model );
 		return SetupFallbackTraceModel( model, trm, reason );

@@ -1172,11 +1172,12 @@ void idClip::TraceTest( int count, int seed )
 			{
 				// Direct hit + corner-miss inside pSuz's 45-deg rotated absBounds (exercises Stage 2 on a live ?scale= CM)
 				const idBounds suzAbs = pSuz->GetAbsBounds();
-				const idVec3 suzCornerA( suzAbs[0].x + 1.0f, suzAbs[1].y - 4.0f, 0.0f );
-				const idVec3 suzCornerB( suzAbs[0].x + 4.0f, suzAbs[1].y - 1.0f, 0.0f );
+				const idVec3 suzCenter = suzAbs.GetCenter();
+				const idVec3 suzCornerA( suzAbs[0].x + 1.0f, suzAbs[1].y - 4.0f, suzCenter.z );
+				const idVec3 suzCornerB( suzAbs[0].x + 4.0f, suzAbs[1].y - 1.0f, suzCenter.z );
 				const idVec3 suzRays[2][2] =
 				{
-					{ idVec3( 256.0f, 128.0f, 0.0f ), idVec3( 256.0f, -128.0f, 0.0f ) },
+					{ idVec3( suzCenter.x, suzCenter.y + 128.0f, suzCenter.z ), idVec3( suzCenter.x, suzCenter.y - 128.0f, suzCenter.z ) },
 					{ suzCornerA, suzCornerB }
 				};
 				for( int sr = 0; sr < 2; sr++ )
