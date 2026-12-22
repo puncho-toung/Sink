@@ -628,6 +628,7 @@ static bool R_SkinPassAlwaysShown( int pass )
 		case BP_STAGES:
 		case BP_INTER_TRANSLUCENT:
 		case BP_FORWARD_TRANSLUCENT:
+		case BP_REFRACT:
 		case BP_FOG:
 		case BP_MOTION:
 			return true;

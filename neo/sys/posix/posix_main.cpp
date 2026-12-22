@@ -930,7 +930,13 @@ Sys_Init
 Posix_EarlyInit/Posix_LateInit is better
 =================
 */
-void Sys_Init() { }
+void Sys_Init()
+{
+	// Warm the lazy tick-rate measurement once on the main thread during startup
+	// (before job threads, scripts, or census printing) so no worker or first
+	// timed census call can race on platform_linux.cpp's static init flag.
+	( void )Sys_ClockTicksPerSecond();
+}
 
 /*
 =================

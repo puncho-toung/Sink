@@ -123,15 +123,16 @@ bool RB_JoinTouching( const drawSurf_t* first, vertCacheHandle_t& runIndexCache,
 	return false;
 	//puncho end
 }
-const char* const backendPassNames[BP_COUNT] =
+const char* const backendPassNames[] =
 {
 	//puncho - reconcile: same order as backendPass_t, including the new pass slots.
 	"start", "commands", "viewsetup", "depth", "fogsky", "hiz", "gbuffer", "ssao",
 	"shadowcache", "shadow", "lightlists", "volumetrics", "ambient", "forward",
 	"intertexture", "interemitter", "lightdiff", "ssr", "stages", "volumetricsapply",
-	"intertranslucent", "forwardtranslucent", "fog", "post", "debug", "motion", "taa",
+	"intertranslucent", "forwardtranslucent", "refract", "fog", "post", "debug", "motion", "taa",
 	"tonemap", "blit", "end"
 };
+compile_time_assert( sizeof( backendPassNames ) / sizeof( backendPassNames[0] ) == BP_COUNT );
 
 //puncho - switch intervals instead of nesting timers: non-atlas shadow maps are
 // charged only to SHADOW, even though they run inside each interaction phase.
@@ -2115,6 +2116,10 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		// AFTER lit translucent + pre-refract ambient stages so translucent surfaces behind windows are captured into t_SceneColor ----
 		if( numActiveRefract > 0 )
 		{
+			if( concurrencyStats )
+			{
+				MarkBackendPass( BP_REFRACT );
+			}
 			if( refractUnionRect.IsEmpty() )
 			{
 				refractUnionRect.x1 = _viewDef->viewport.x1;

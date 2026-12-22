@@ -289,6 +289,7 @@ enum backendPass_t
 	BP_VOLUMETRICS_APPLY,	//puncho - reconcile: fog composite slot
 	BP_INTER_TRANSLUCENT,	//puncho - reconcile: lit surfaces at or above SS_FAR
 	BP_FORWARD_TRANSLUCENT,	//puncho - reconcile: forward translucent slot
+	BP_REFRACT,
 	BP_FOG,
 	BP_POST,
 	BP_DEBUG,
