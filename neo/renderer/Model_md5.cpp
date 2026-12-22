@@ -1972,6 +1972,7 @@ void idRenderModelMD5::PurgeModel()
 		r_modelReloadGen.Increment();
 	}
 	purged = true;
+	sharesRigWithBase = false;
 	hasOccluderSurfaces = false;
 	hasShadowProxySurfaces = false;
 	joints.Clear();

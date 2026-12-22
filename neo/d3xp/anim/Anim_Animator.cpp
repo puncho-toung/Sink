@@ -366,6 +366,23 @@ void AnimCensus_Print()
 
 /***********************************************************************
 
+	WP-F1: Monotonic Pose Version Allocator
+
+***********************************************************************/
+
+uint64 Anim_AllocPoseVersion()
+{
+	static std::atomic<uint64> g_nextPoseVersion{ 1 };
+	uint64 v = g_nextPoseVersion.fetch_add( 1, std::memory_order_relaxed );
+	while( unlikely( v == 0 ) )
+	{
+		v = g_nextPoseVersion.fetch_add( 1, std::memory_order_relaxed );
+	}
+	return v;
+}
+
+/***********************************************************************
+
 	idAnimator
 
 ***********************************************************************/
@@ -375,7 +392,8 @@ void AnimCensus_Print()
 idAnimator::idAnimator
 =====================
 */
-idAnimator::idAnimator()
+idAnimator::idAnimator() :
+	poseVersion( 0 )
 {
 	int	i, j;
 
@@ -464,6 +482,14 @@ void idAnimator::Restore( idRestoreGame* savefile )
 {
 	//puncho - schema (P1-A1a): the stock restore set the AF pose lists' granularity of 1 again; the constructor has
 	ANIMATOR_SCHEMA( SCHEMA_RESTORE, ( *this ) )
+	if( joints != NULL && numJoints > 0 )
+	{
+		poseVersion.store( Anim_AllocPoseVersion(), std::memory_order_release );
+	}
+	else
+	{
+		poseVersion.store( 0, std::memory_order_release );
+	}
 }
 
 //puncho start - schema (P1-A1a): the hatches (K8), the stock code at its place in the list
@@ -603,10 +629,73 @@ void idAnimator::FreeData()
 	Mem_Free16( joints );
 	joints = NULL;
 	numJoints = 0;
+	poseVersion.store( 0, std::memory_order_release );
 
 	modelDef = NULL;
 
 	ForceUpdate();
+}
+
+/*
+=====================
+idAnimator::BumpPoseVersion
+=====================
+*/
+void idAnimator::BumpPoseVersion()
+{
+	if( joints != NULL && numJoints > 0 )
+	{
+		poseVersion.store( Anim_AllocPoseVersion(), std::memory_order_release );
+	}
+	else
+	{
+		poseVersion.store( 0, std::memory_order_release );
+	}
+}
+
+/*
+=====================
+idAnimator::GetPoseSortKey
+=====================
+*/
+uint32 idAnimator::GetPoseSortKey() const
+{
+	if( modelDef == NULL )
+	{
+		return 0u;
+	}
+	const int defIndex = modelDef->Index();
+	if( defIndex < 0 )
+	{
+		return 0u;
+	}
+	int primaryAnim = channels[ ANIMCHANNEL_ALL ][ 0 ].AnimNum();
+	if( primaryAnim <= 0 )
+	{
+		primaryAnim = channels[ ANIMCHANNEL_LEGS ][ 0 ].AnimNum();
+	}
+	if( primaryAnim <= 0 )
+	{
+		for( int c = ANIMCHANNEL_TORSO; c < ANIM_NumAnimChannels; c++ )
+		{
+			const int animNum = channels[ c ][ 0 ].AnimNum();
+			if( animNum > 0 )
+			{
+				primaryAnim = animNum;
+				break;
+			}
+		}
+	}
+	if( primaryAnim < 0 )
+	{
+		primaryAnim = 0;
+	}
+	uint32 hi = ( uint32 )( defIndex + 1 ) & 0xFFFFu;
+	if( hi == 0u )
+	{
+		hi = 1u;
+	}
+	return ( hi << 16 ) | ( ( uint32 )primaryAnim & 0xFFFFu );
 }
 
 /*
@@ -671,6 +760,15 @@ idRenderModel* idAnimator::SetModel( const char* modelname )
 	modelDef->SetupJoints( &numJoints, &joints, frameBounds, removeOriginOffset );
 	modelDef->ModelHandle()->Reset();
 
+	if( joints != NULL && numJoints > 0 )
+	{
+		poseVersion.store( Anim_AllocPoseVersion(), std::memory_order_release );
+	}
+	else
+	{
+		poseVersion.store( 0, std::memory_order_release );
+	}
+
 	// set the modelDef on all channels
 	for( i = ANIMCHANNEL_ALL; i < ANIM_NumAnimChannels; i++ )
 	{
@@ -720,7 +818,11 @@ idAnimator::RemoveOriginOffset
 */
 void idAnimator::RemoveOriginOffset( bool remove )
 {
-	removeOriginOffset = remove;
+	if( removeOriginOffset != remove )
+	{
+		removeOriginOffset = remove;
+		ForceUpdate();
+	}
 }
 
 /*
@@ -900,6 +1002,7 @@ void idAnimator::SetFrame( int channelNum, int animNum, int frame, int currentTi
 
 	PushAnims( channelNum, currentTime, blendTime );
 	channels[ channelNum ][ 0 ].SetFrame( modelDef, animNum, frame, currentTime, blendTime );
+	ForceUpdate();
 	if( entity )
 	{
 		entity->BecomeActive( TH_ANIMATE );
@@ -925,6 +1028,7 @@ void idAnimator::CycleAnim( int channelNum, int animNum, int currentTime, int bl
 
 	PushAnims( channelNum, currentTime, blendTime );
 	channels[ channelNum ][ 0 ].CycleAnim( modelDef, animNum, currentTime, blendTime );
+	ForceUpdate();
 	if( entity )
 	{
 		entity->BecomeActive( TH_ANIMATE );
@@ -950,6 +1054,7 @@ void idAnimator::PlayAnim( int channelNum, int animNum, int currentTime, int ble
 
 	PushAnims( channelNum, currentTime, blendTime );
 	channels[ channelNum ][ 0 ].PlayAnim( modelDef, animNum, currentTime, blendTime );
+	ForceUpdate();
 	if( entity )
 	{
 		entity->BecomeActive( TH_ANIMATE );
@@ -981,6 +1086,7 @@ void idAnimator::SyncAnimChannels( int channelNum, int fromChannelNum, int curre
 		toBlend.blendEndValue = 0.0f;
 	}
 	toBlend.SetWeight( weight, currentTime - 1, blendTime );
+	ForceUpdate();
 
 	// disable framecommands on the current channel so that commands aren't called twice
 	toBlend.AllowFrameCommands( false );
@@ -1037,6 +1143,7 @@ void idAnimator::SetJointPos( jointHandle_t jointnum, jointModTransform_t transf
 		entity->BecomeActive( TH_ANIMATE );
 	}
 	ForceUpdate();
+	BumpPoseVersion();
 }
 
 /*
@@ -1085,6 +1192,7 @@ void idAnimator::SetJointAxis( jointHandle_t jointnum, jointModTransform_t trans
 		entity->BecomeActive( TH_ANIMATE );
 	}
 	ForceUpdate();
+	BumpPoseVersion();
 }
 
 /*
@@ -1108,6 +1216,7 @@ void idAnimator::ClearJoint( jointHandle_t jointnum )
 			delete jointMods[ i ];
 			jointMods.RemoveIndex( i );
 			ForceUpdate();
+			BumpPoseVersion();
 			break;
 		}
 		else if( jointMods[ i ]->jointnum > jointnum )
@@ -1127,6 +1236,7 @@ void idAnimator::ClearAllJoints()
 	if( jointMods.Num() )
 	{
 		ForceUpdate();
+		BumpPoseVersion();
 	}
 	jointMods.DeleteContents( true );
 }
@@ -1381,6 +1491,7 @@ void idAnimator::SetAFPoseJointMod( const jointHandle_t jointNum, const AFJointM
 	{
 		AFPoseJoints.Insert( jointNum, index );
 	}
+	BumpPoseVersion();
 }
 
 /*
@@ -1440,9 +1551,13 @@ void idAnimator::FinishAFPose( int animNum, const idBounds& bounds, const int ti
 	// convert the joint quaternions to joint matrices
 	SIMDProcessor->ConvertJointQuatsToJointMats( joints, jointFrame, numJoints );
 
-	// first joint is always root of entire hierarchy
-	if( AFPoseJoints.Num() && AFPoseJoints[0] == 0 )
+	// first joint is always root of entire hierarchy (scan cleanly past any <= 0 entries)
+	for( j = 0; j < AFPoseJoints.Num() && AFPoseJoints[j] <= 0; j++ )
 	{
+		if( AFPoseJoints[j] != 0 )
+		{
+			continue;
+		}
 		switch( AFPoseJointMods[0].mod )
 		{
 			case AF_JOINTMOD_AXIS:
@@ -1462,11 +1577,6 @@ void idAnimator::FinishAFPose( int animNum, const idBounds& bounds, const int ti
 				break;
 			}
 		}
-		j = 1;
-	}
-	else
-	{
-		j = 0;
 	}
 
 	// pointer to joint info
@@ -1482,6 +1592,31 @@ void idAnimator::FinishAFPose( int animNum, const idBounds& bounds, const int ti
 		i = jointMod;
 
 		parentNum = jointParent[i];
+
+		if( parentNum < 0 )
+		{
+			// multi-root safety: root joint has identity parent (never index joints[-1])
+			switch( AFPoseJointMods[jointMod].mod )
+			{
+				case AF_JOINTMOD_AXIS:
+				{
+					joints[i].SetRotation( AFPoseJointMods[jointMod].axis );
+					break;
+				}
+				case AF_JOINTMOD_ORIGIN:
+				{
+					joints[i].SetTranslation( AFPoseJointMods[jointMod].origin );
+					break;
+				}
+				case AF_JOINTMOD_BOTH:
+				{
+					joints[i].SetRotation( AFPoseJointMods[jointMod].axis );
+					joints[i].SetTranslation( AFPoseJointMods[jointMod].origin );
+					break;
+				}
+			}
+			continue;
+		}
 
 		switch( AFPoseJointMods[jointMod].mod )
 		{
@@ -1522,7 +1657,11 @@ void idAnimator::FinishAFPose( int animNum, const idBounds& bounds, const int ti
 	// mark all modified joints and their parents
 	for( i = 0; i < AFPoseJoints.Num(); i++ )
 	{
-		for( jointNum = AFPoseJoints[i]; jointNum != INVALID_JOINT; jointNum = jointParent[jointNum] )
+		if( AFPoseJoints[i] < 0 )
+		{
+			continue;
+		}
+		for( jointNum = AFPoseJoints[i]; jointNum >= 0; jointNum = jointParent[jointNum] )
 		{
 			blendJoints[jointNum] = true;
 		}
@@ -1542,6 +1681,7 @@ void idAnimator::FinishAFPose( int animNum, const idBounds& bounds, const int ti
 	AFPoseTime = time;
 
 	ForceUpdate();
+	BumpPoseVersion();
 }
 
 /*
@@ -1551,7 +1691,11 @@ idAnimator::SetAFPoseBlendWeight
 */
 void idAnimator::SetAFPoseBlendWeight( float blendWeight )
 {
-	AFPoseBlendWeight = blendWeight;
+	if( AFPoseBlendWeight != blendWeight )
+	{
+		AFPoseBlendWeight = blendWeight;
+		ForceUpdate();
+	}
 }
 
 /*
@@ -1582,6 +1726,7 @@ void idAnimator::ClearAFPose()
 	if( AFPoseJoints.Num() )
 	{
 		ForceUpdate();
+		BumpPoseVersion();
 	}
 	AFPoseBlendWeight = 1.0f;
 	AFPoseJoints.SetNum( 0 );
@@ -1907,10 +2052,14 @@ bool idAnimator::CreateFrame( int currentTime, bool force )
 	// convert the joint quaternions to rotation matrices
 	SIMDProcessor->ConvertJointQuatsToJointMats( joints, jointFrame, numJoints );
 
-	// check if we need to modify the origin
-	if( jointMods.Num() && ( jointMods[0]->jointnum == 0 ) )
+	// check if we need to modify the origin (scan cleanly past any <= 0 entries)
+	for( j = 0; j < jointMods.Num() && jointMods[j]->jointnum <= 0; j++ )
 	{
-		jointMod = jointMods[0];
+		if( jointMods[j]->jointnum != 0 )
+		{
+			continue;
+		}
+		jointMod = jointMods[j];
 
 		switch( jointMod->transform_axis )
 		{
@@ -1946,11 +2095,6 @@ bool idAnimator::CreateFrame( int currentTime, bool force )
 				joints[0].SetTranslation( jointMod->pos );
 				break;
 		}
-		j = 1;
-	}
-	else
-	{
-		j = 0;
 	}
 
 	// add in the model offset
@@ -2061,6 +2205,9 @@ bool idAnimator::CreateFrame( int currentTime, bool force )
 
 	// transform the rest of the hierarchy
 	SIMDProcessor->TransformJoints( joints, jointParent, i, numJoints - 1 );
+
+	// WP-F1: publish fresh monotonic pose version ONLY after joints are fully written
+	poseVersion.store( Anim_AllocPoseVersion(), std::memory_order_release );
 
 	if( unlikely( profileLevel > 0 ) )
 	{

@@ -263,6 +263,9 @@ void idItem::Present()
 		// we will mess with shader parms when the item is in view
 		// to give the "item pulse" effect
 		shell.callback = idItem::ModelCallback;
+		shell.poseSortKey = 0;
+		shell.poseVersionPtr = NULL;
+		shell.poseVersion = 0;
 		shell.entityNum = entityNumber;
 		shell.customShader = shellMaterial;
 		if( itemShellHandle == -1 )

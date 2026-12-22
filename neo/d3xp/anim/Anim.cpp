@@ -1239,6 +1239,9 @@ int DecodeInterpolatedFrames( idJointQuat* joints, idJointQuat* blendJoints, int
 	return numLerpJoints;
 }
 
+void DecodeSingleFrame( idJointQuat* joints, const float* frame,
+						const jointAnimInfo_t* jointInfo, const int* index, const int numIndexes );
+
 /*
 ====================
 idMD5Anim::GetInterpolatedFrame
@@ -1262,15 +1265,28 @@ void idMD5Anim::GetInterpolatedFrame( frameBlend_t& frame, idJointQuat* joints, 
 	}
 #endif
 
-	idJointQuat* blendJoints = ( idJointQuat* )_alloca16( baseFrame.Num() * sizeof( blendJoints[ 0 ] ) );
-	int* lerpIndex = ( int* )_alloca16( baseFrame.Num() * sizeof( lerpIndex[ 0 ] ) );
+	if( frame.backlerp <= 0.0f )
+	{
+		const float* frame1 = &componentFrames[ frame.frame1 * numAnimatedComponents ];
+		DecodeSingleFrame( joints, frame1, jointInfo.Ptr(), index, numIndexes );
+	}
+	else if( frame.backlerp >= 1.0f )
+	{
+		const float* frame2 = &componentFrames[ frame.frame2 * numAnimatedComponents ];
+		DecodeSingleFrame( joints, frame2, jointInfo.Ptr(), index, numIndexes );
+	}
+	else
+	{
+		idJointQuat* blendJoints = ( idJointQuat* )_alloca16( baseFrame.Num() * sizeof( blendJoints[ 0 ] ) );
+		int* lerpIndex = ( int* )_alloca16( baseFrame.Num() * sizeof( lerpIndex[ 0 ] ) );
 
-	const float* frame1 = &componentFrames[frame.frame1 * numAnimatedComponents];
-	const float* frame2 = &componentFrames[frame.frame2 * numAnimatedComponents];
+		const float* frame1 = &componentFrames[frame.frame1 * numAnimatedComponents];
+		const float* frame2 = &componentFrames[frame.frame2 * numAnimatedComponents];
 
-	int numLerpJoints = DecodeInterpolatedFrames( joints, blendJoints, lerpIndex, frame1, frame2, jointInfo.Ptr(), index, numIndexes );
+		int numLerpJoints = DecodeInterpolatedFrames( joints, blendJoints, lerpIndex, frame1, frame2, jointInfo.Ptr(), index, numIndexes );
 
-	SIMDProcessor->BlendJoints( joints, blendJoints, frame.backlerp, lerpIndex, numLerpJoints );
+		SIMDProcessor->BlendJoints( joints, blendJoints, frame.backlerp, lerpIndex, numLerpJoints );
+	}
 
 	if( frame.cycleCount )
 	{

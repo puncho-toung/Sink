@@ -1598,6 +1598,25 @@ void idEntity::PresentTimed()
 		return;
 	}
 
+	// WP-F1 / WP-AD2 B2.3: keep animator poseVersionPtr and poseSortKey synced before submission
+	{
+		idAnimator* animator = GetAnimator();
+		if( animator != NULL && animator->ModelHandle() != NULL )
+		{
+			if( renderEntity.callback != NULL )
+			{
+				renderEntity.poseVersionPtr = animator->PoseVersionPtr();
+				renderEntity.poseVersion = 0;
+				renderEntity.poseSortKey = animator->GetPoseSortKey();
+			}
+			else if( renderEntity.poseVersionPtr == NULL && renderEntity.poseVersion == 0 && renderEntity.joints != NULL )
+			{
+				renderEntity.poseVersionPtr = animator->PoseVersionPtr();
+				renderEntity.poseSortKey = 0;
+			}
+		}
+	}
+
 	// add to refresh list
 	const double defStart = Sys_GetClockTicks();
 	if( modelDefHandle == -1 )
@@ -1949,6 +1968,9 @@ void idEntity::SetModel( const char* modelname )
 	renderEntity.callback = NULL;
 	renderEntity.numJoints = 0;
 	renderEntity.joints = NULL;
+	renderEntity.poseSortKey = 0;
+	renderEntity.poseVersionPtr = NULL;
+	renderEntity.poseVersion = 0;
 	if( renderEntity.hModel )
 	{
 		renderEntity.bounds = renderEntity.hModel->Bounds( &renderEntity );
@@ -2084,6 +2106,15 @@ void idEntity::UpdateModel()
 	{
 		// set the callback to update the joints
 		renderEntity.callback = idEntity::ModelCallback;
+		renderEntity.poseVersionPtr = animator->PoseVersionPtr();
+		renderEntity.poseVersion = 0;
+		renderEntity.poseSortKey = animator->GetPoseSortKey();
+	}
+	else if( renderEntity.joints == NULL )
+	{
+		renderEntity.poseSortKey = 0;
+		renderEntity.poseVersionPtr = NULL;
+		renderEntity.poseVersion = 0;
 	}
 
 	// set to invalid number to force an update the next time the PVS areas are retrieved
@@ -2355,6 +2386,25 @@ void idEntity::Present()
 	if( !renderEntity.hModel || IsHidden() )
 	{
 		return;
+	}
+
+	// WP-F1 / WP-AD2 B2.3: keep animator poseVersionPtr and poseSortKey synced before submission
+	{
+		idAnimator* animator = GetAnimator();
+		if( animator != NULL && animator->ModelHandle() != NULL )
+		{
+			if( renderEntity.callback != NULL )
+			{
+				renderEntity.poseVersionPtr = animator->PoseVersionPtr();
+				renderEntity.poseVersion = 0;
+				renderEntity.poseSortKey = animator->GetPoseSortKey();
+			}
+			else if( renderEntity.poseVersionPtr == NULL && renderEntity.poseVersion == 0 && renderEntity.joints != NULL )
+			{
+				renderEntity.poseVersionPtr = animator->PoseVersionPtr();
+				renderEntity.poseSortKey = 0;
+			}
+		}
 	}
 
 	// add to refresh list

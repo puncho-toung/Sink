@@ -160,6 +160,9 @@ public:
 	idJointMat* 				jointsInverted;
 	vertCacheHandle_t			jointsInvertedBuffer;
 
+	// WP-F1: validated at LOD load/reload time when invertedDefaultPose is bitwise identical to base model (NEVER on idRenderModel base interface)
+	bool						sharesRigWithBase = false;
+
 	// WP-RTSSR (R1-02): frontend-assigned monotonic ID, purge generation, and cached pre-filter flag
 	mutable uint64				ssrRtModelId;
 	mutable uint32				ssrRtGeomGen;

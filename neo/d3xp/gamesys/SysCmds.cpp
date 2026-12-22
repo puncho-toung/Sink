@@ -3689,6 +3689,7 @@ void idGameLocal::InitConsoleCommands()
 	cmdSystem->AddCommand( "clipSelfTest", Cmd_ClipSelfTest_f, CMD_FL_GAME | CMD_FL_CHEAT, "seeded clip gather wrap test" );
 	cmdSystem->AddCommand( "clipTraceTest", Cmd_ClipTraceTest_f, CMD_FL_GAME | CMD_FL_CHEAT, "clipTraceTest [count] [seed]: digests of seeded clip queries against probes and the map's collision, to compare two builds" );
 	cmdSystem->AddCommand( "clipSectorTest", Cmd_ClipSectorTest_f, CMD_FL_GAME | CMD_FL_CHEAT, "clipSectorTest [count] [seed]: digests of seeded clip model gathers over probes, checked against a plain scan" );
+	cmdSystem->AddCommand( "poseCacheTest", Cmd_PoseCacheTest_f, CMD_FL_GAME | CMD_FL_CHEAT, "poseCacheTest: WP-F1 Gate F1-A same-tic ModelTrace freshness check and Gate AD2-3 animated joints CRC" );
 	cmdSystem->AddCommand( "recordDump", Cmd_RecordDump_f, CMD_FL_GAME, "write the world store's records, raw and decoded, and the bytes of the recipe this map loaded with" );	//puncho - P2b.1.0
 #endif
 	cmdSystem->AddCommand( "game_memory",			idClass::DisplayInfo_f,		CMD_FL_GAME,				"displays game class info" );

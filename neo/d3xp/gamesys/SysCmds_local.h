@@ -94,6 +94,7 @@ void Cmd_CMSelfTest_f( const idCmdArgs& args );
 void Cmd_ClipSelfTest_f( const idCmdArgs& args );
 void Cmd_ClipTraceTest_f( const idCmdArgs& args );
 void Cmd_ClipSectorTest_f( const idCmdArgs& args );
+void Cmd_PoseCacheTest_f( const idCmdArgs& args );
 #endif
 void Cmd_ClipCensus_f( const idCmdArgs& args );
 void Cmd_CheckPVSAreas_f( const idCmdArgs& args );

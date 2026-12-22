@@ -267,6 +267,8 @@ idCVar r_frontendCensus( "r_frontendCensus", "0", CVAR_RENDERER | CVAR_BOOL, "WP
 idCVar r_areaEntityPack( "r_areaEntityPack", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NOCHEAT, "WP-AD2: use 64 B cullHot rows, forward areaEntities[], contactedLights side table, and two-lane model batching" );
 idCVar r_areaEntityVerify( "r_areaEntityVerify", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NOCHEAT, "WP-AD2: verify packed area entity walks and contactedLights against stock lists (disabled in ID_RETAIL)" );
 idCVar r_modelJobBatchSize( "r_modelJobBatchSize", "16", CVAR_RENDERER | CVAR_INTEGER | CVAR_NOCHEAT, "WP-AD2: small static entity count per parallel R_AddModelBatch job (1 disables batching)", 1, 256 );
+idCVar r_poseBatchSort( "r_poseBatchSort", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NOCHEAT, "WP-AD2 B2.3: group and sort animator entity callbacks by poseSortKey in parallel R_RunPoseBatchJob" );
+idCVar r_frontendPoseCache( "r_frontendPoseCache", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NOCHEAT, "WP-F1: enable poseVersion keepCachedPose, LOD pose caching, shared-rig joint reuse, and SsrRtPass pose-hash skip" );
 
 idCVar r_debugLineDepthTest( "r_debugLineDepthTest", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "perform depth test on debug lines" );
 idCVar r_debugLineWidth( "r_debugLineWidth", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "width of debug lines" );

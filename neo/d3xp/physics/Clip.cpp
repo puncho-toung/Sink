@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "../Game_local.h"
 #include "Clip_local.h"
+#include <cmath>
 
 //puncho start - WP-U0
 /*
@@ -106,10 +107,10 @@ typedef struct
 	uint64					surfaceVerts;
 	uint64					surfaceTicks;
 
-	// one of four for every candidate a bounds test looks at. No cull is built yet, so nothing adds to them
-	uint64					cullPassed;			// the bounds meet, the collision manager is asked
-	uint64					cullActiveCulled;	// skipped
-	uint64					cullDryCulled;		// would have been skipped, with the cull off
+	// WP-CQ1: one of four disjoint buckets for every candidate the swept bounds cull evaluates
+	uint64					cullPassed;			// the bounds meet, narrowphase is asked
+	uint64					cullActiveCulled;	// skipped by active cull (g_clipCull 1)
+	uint64					cullDryCulled;		// would have been skipped, with the cull off (g_clipCull 0, g_clipCullVerify 1)
 	uint64					cullViolation;		// would have been skipped, and was hit: has to stay 0
 
 #if !defined( ID_RETAIL )
@@ -198,6 +199,22 @@ void Clip_SetSectorVerifyCounts( uint64 checks, uint64 diffs )
 {
 	clipCensus.sectorVerifyChecks = checks;
 	clipCensus.sectorVerifyDiffs = diffs;
+}
+
+void Clip_GetCullCounts( uint64& passed, uint64& activeCulled, uint64& dryCulled, uint64& violation )
+{
+	passed = clipCensus.cullPassed;
+	activeCulled = clipCensus.cullActiveCulled;
+	dryCulled = clipCensus.cullDryCulled;
+	violation = clipCensus.cullViolation;
+}
+
+void Clip_SetCullCounts( uint64 passed, uint64 activeCulled, uint64 dryCulled, uint64 violation )
+{
+	clipCensus.cullPassed = passed;
+	clipCensus.cullActiveCulled = activeCulled;
+	clipCensus.cullDryCulled = dryCulled;
+	clipCensus.cullViolation = violation;
 }
 #endif
 
@@ -308,6 +325,8 @@ ID_INLINE void idClip::CountHandle( cmHandle_t model, const idTraceModel* trm, b
 
 // not static: R_LocalTrace reads it too (renderer/tr_trace.cpp)
 idCVar g_clipProfile( "g_clipProfile", "0", CVAR_GAME | CVAR_INTEGER, "1 = time the outermost clip queries for MAP statistics and count and time every query for clipCensus, 2 = also time each collision model call", 0, 2 );
+idCVar g_clipCull( "g_clipCull", "1", CVAR_GAME | CVAR_INTEGER, "WP-CQ1: swept world/local OBB slab culling before narrowphase (0 = off, 1 = on)", 0, 1 );
+idCVar g_clipCullVerify( "g_clipCullVerify", "0", CVAR_GAME | CVAR_BOOL, "WP-CQ1: verify culled candidates against narrowphase and count/log any missed hit (cullViolation)" );
 
 /*
 ====================
@@ -957,14 +976,573 @@ const idTraceModel* idClip::TraceModelForClipModel( const idClipModel* mdl ) con
 	}
 }
 
+// WP-CQ1: swept world/local OBB slab culling helpers.
+// Matrix convention verified against neo/idlib/math/Matrix.h:547-660, Bounds.cpp:271-287,
+// and neo/cm/CollisionModel_translate.cpp:896,907,997-1035:
+//   - idMat3 stores basis vectors in mat[0..2]; v * M == M * v == v.x*M[0] + v.y*M[1] + v.z*M[2].
+//   - (A * B)[i] = A[i] * B, so (v * A) * B == v * (A * B).
+//   - CM inverse transform for orthonormal modelAxis: invModelAxis = modelAxis.Transpose(),
+//     v_local = (v_world - modelOrigin) * invModelAxis, R_local = trmAxis * invModelAxis.
+//   - Projected half-extent along target axis j: sum_k |R[k][j]| * e[k].
+static const float CLIP_CULL_MAX_COORD = 131072.0f;
+
+enum clipCullStage_t
+{
+	CLIP_CULL_NONE = 0,
+	CLIP_CULL_WORLD_RENDER = 1,
+	CLIP_CULL_WORLD_AABB = 2,
+	CLIP_CULL_LOCAL_OBB = 3
+};
+
+static const char* Clip_CullStageName( const clipCullStage_t stage )
+{
+	switch( stage )
+	{
+		case CLIP_CULL_WORLD_RENDER:
+			return "world_render_aabb";
+		case CLIP_CULL_WORLD_AABB:
+			return "world_aabb";
+		case CLIP_CULL_LOCAL_OBB:
+			return "local_obb";
+		default:
+			return "none";
+	}
+}
+
+typedef struct clipCullQuery_s
+{
+	bool		valid;				// false -> bypass all fast culls
+	bool		isPoint;			// true for point trace or degenerate zero-size trm
+	bool		trmRotated;			// true if !isPoint && trmAxis.IsRotated()
+	idVec3		start;				// raw query start (used by render-model Stage 1)
+	idVec3		dir;				// end - start
+	float		radius;				// render-model trace sphere radius
+	idVec3		p0;					// world center of trm at t=0 (= start + c * trmAxis)
+	idVec3		e;					// local half-extents of 1e-3f-expanded trmBounds
+	idVec3		wExt;				// world half-extents of (trmAxis, e) + 1e-3f
+	idMat3		trmAxis;			// query trmAxis
+} clipCullQuery_t;
+
+static ID_INLINE bool Clip_IsFiniteCoord( const float v )
+{
+	return std::isfinite( v ) && idMath::Fabs( v ) < CLIP_CULL_MAX_COORD;
+}
+
+static ID_INLINE bool Clip_IsFiniteVec3( const idVec3& v )
+{
+	return Clip_IsFiniteCoord( v.x ) && Clip_IsFiniteCoord( v.y ) && Clip_IsFiniteCoord( v.z );
+}
+
+static ID_INLINE bool Clip_IsFiniteBounds( const idBounds& b )
+{
+	return Clip_IsFiniteVec3( b[0] ) && Clip_IsFiniteVec3( b[1] ) &&
+		   b[0][0] <= b[1][0] && b[0][1] <= b[1][1] && b[0][2] <= b[1][2];
+}
+
+static const float CLIP_AXIS_ORTHO_EPS = 1e-4f;
+
+static ID_INLINE bool Clip_IsAxisOrthonormal( const idMat3& axis )
+{
+	for( int k = 0; k < 3; k++ )
+	{
+		if( !std::isfinite( axis[k].x ) || !std::isfinite( axis[k].y ) || !std::isfinite( axis[k].z ) )
+		{
+			return false;
+		}
+		if( idMath::Fabs( axis[k].LengthSqr() - 1.0f ) > CLIP_AXIS_ORTHO_EPS )
+		{
+			return false;
+		}
+	}
+	if( idMath::Fabs( axis[0] * axis[1] ) > CLIP_AXIS_ORTHO_EPS ||
+		idMath::Fabs( axis[0] * axis[2] ) > CLIP_AXIS_ORTHO_EPS ||
+		idMath::Fabs( axis[1] * axis[2] ) > CLIP_AXIS_ORTHO_EPS )
+	{
+		return false;
+	}
+	return true;
+}
+
+// IEEE-754 NaN-safe swept slab test on t in [0, tLimit] against [boxMin, boxMax].
+// Any NaN or grazing intersection within SLAB_EPS conservatively returns true (never false-culls).
+static ID_INLINE bool Clip_SweptSlabIntersectsAABB(
+	const idVec3& p0,
+	const idVec3& dir,
+	const idVec3& boxMin,
+	const idVec3& boxMax,
+	const float tLimit )
+{
+	static const float SLAB_EPS = 1e-5f;
+	float tMin = -SLAB_EPS;
+	float tMax = tLimit + SLAB_EPS;
+
+	for( int i = 0; i < 3; i++ )
+	{
+		const float d = dir[i];
+		const float o = p0[i];
+		const float bMin = boxMin[i];
+		const float bMax = boxMax[i];
+
+		if( idMath::Fabs( d ) <= 1e-20f )
+		{
+			const float o1 = o + d * tLimit;
+			const float segMin = ( o < o1 ) ? o : o1;
+			const float segMax = ( o > o1 ) ? o : o1;
+			if( segMax < bMin || segMin > bMax )
+			{
+				return false;
+			}
+			continue;
+		}
+
+		const float invD = 1.0f / d;
+		float t0 = ( bMin - o ) * invD;
+		float t1 = ( bMax - o ) * invD;
+		if( t0 > t1 )
+		{
+			const float tmp = t0;
+			t0 = t1;
+			t1 = tmp;
+		}
+
+		if( t0 > tMin )
+		{
+			tMin = t0;
+		}
+		if( t1 < tMax )
+		{
+			tMax = t1;
+		}
+
+		if( tMin > tMax + SLAB_EPS )
+		{
+			return false;
+		}
+	}
+
+	return true;
+}
+
+static void Clip_InitCullQuery(
+	clipCullQuery_t& q,
+	const idVec3& start,
+	const idVec3& end,
+	const idTraceModel* trm,
+	const idBounds* cachedExpandedBounds,
+	const idMat3& trmAxis,
+	const float radius )
+{
+	q.valid = false;
+	q.isPoint = true;
+	q.trmRotated = false;
+	q.start = start;
+	q.dir = end - start;
+	q.radius = radius;
+	q.p0 = start;
+	q.e.Set( CLIP_TRM_BOUNDS_EXPAND, CLIP_TRM_BOUNDS_EXPAND, CLIP_TRM_BOUNDS_EXPAND );
+	q.wExt.Set( CLIP_TRM_BOUNDS_EXPAND + 1e-3f, CLIP_TRM_BOUNDS_EXPAND + 1e-3f, CLIP_TRM_BOUNDS_EXPAND + 1e-3f );
+	q.trmAxis = mat3_identity;
+
+	// Guard 1: finite world coordinate guard (< 131072.0f) on start, end, dir, radius
+	if( !Clip_IsFiniteVec3( start ) || !Clip_IsFiniteVec3( end ) ||
+		!std::isfinite( q.dir.x ) || !std::isfinite( q.dir.y ) || !std::isfinite( q.dir.z ) ||
+		!std::isfinite( radius ) || radius < 0.0f || radius >= CLIP_CULL_MAX_COORD )
+	{
+		return;
+	}
+
+	if( trm != NULL )
+	{
+		// Match CollisionModel_translate.cpp:902 degenerate zero-size point-trace branch
+		const bool degenerateZero = ( trm->bounds[1][0] - trm->bounds[0][0] <= 0.0f &&
+									  trm->bounds[1][1] - trm->bounds[0][1] <= 0.0f &&
+									  trm->bounds[1][2] - trm->bounds[0][2] <= 0.0f );
+		if( !degenerateZero )
+		{
+			if( trm->numVerts <= 0 || !Clip_IsFiniteBounds( trm->bounds ) )
+			{
+				return;
+			}
+			const bool trmRotated = trmAxis.IsRotated();
+			if( trmRotated && !Clip_IsAxisOrthonormal( trmAxis ) )
+			{
+				return;
+			}
+
+			const idBounds trmBounds = ( cachedExpandedBounds != NULL )
+				? *cachedExpandedBounds
+				: Clip_ExpandTraceModelBounds( *trm );
+			if( !Clip_IsFiniteBounds( trmBounds ) )
+			{
+				return;
+			}
+
+			const idVec3 c = ( trmBounds[0] + trmBounds[1] ) * 0.5f;
+			const idVec3 e = ( trmBounds[1] - trmBounds[0] ) * 0.5f;
+			const idVec3 cWorld = trmRotated ? ( c * trmAxis ) : c;
+			const idVec3 p0 = start + cWorld;
+			const idVec3 p1 = end + cWorld;
+			if( !Clip_IsFiniteVec3( p0 ) || !Clip_IsFiniteVec3( p1 ) )
+			{
+				return;
+			}
+
+			idVec3 wExt;
+			if( trmRotated )
+			{
+				for( int j = 0; j < 3; j++ )
+				{
+					wExt[j] = idMath::Fabs( trmAxis[0][j] ) * e[0] +
+							  idMath::Fabs( trmAxis[1][j] ) * e[1] +
+							  idMath::Fabs( trmAxis[2][j] ) * e[2] + 1e-3f;
+				}
+			}
+			else
+			{
+				wExt[0] = e[0] + 1e-3f;
+				wExt[1] = e[1] + 1e-3f;
+				wExt[2] = e[2] + 1e-3f;
+			}
+
+			q.isPoint = false;
+			q.trmRotated = trmRotated;
+			q.p0 = p0;
+			q.e = e;
+			q.wExt = wExt;
+			q.trmAxis = trmAxis;
+		}
+		else if( trm->bounds[0][0] > trm->bounds[1][0] ||
+				 trm->bounds[0][1] > trm->bounds[1][1] ||
+				 trm->bounds[0][2] > trm->bounds[1][2] )
+		{
+			return;
+		}
+	}
+
+	q.valid = true;
+}
+
+static clipCullStage_t Clip_ShouldCullCandidate(
+	const clipCullQuery_t& q,
+	const idClipModel* touch,
+	const bool touchHasCollisionModel )
+{
+	if( !q.valid )
+	{
+		return CLIP_CULL_NONE;
+	}
+
+	const idBounds& absBounds = touch->GetAbsBounds();
+	if( !Clip_IsFiniteBounds( absBounds ) )
+	{
+		return CLIP_CULL_NONE;
+	}
+
+	// Render-model candidate: run ONLY Stage 1 world-space slab test against touch->absBounds
+	// matching TraceRenderModel's touch->absBounds.Expand( radius ).LineIntersection( start, end ).
+	// 0.125f safety slack covers > 8 float32 ULPs even near the 131072 world coordinate boundary.
+	if( touch->IsRenderModel() )
+	{
+		const float rMargin = q.radius + 0.125f;
+		const idVec3 bMin( absBounds[0].x - rMargin, absBounds[0].y - rMargin, absBounds[0].z - rMargin );
+		const idVec3 bMax( absBounds[1].x + rMargin, absBounds[1].y + rMargin, absBounds[1].z + rMargin );
+		if( !Clip_SweptSlabIntersectsAABB( q.start, q.dir, bMin, bMax, 1.0f ) )
+		{
+			return CLIP_CULL_WORLD_RENDER;
+		}
+		return CLIP_CULL_NONE;
+	}
+
+	// Guard: a clip model with neither a loaded CM nor a trace model falls back to world handle 0 in Handle().
+	if( !touchHasCollisionModel )
+	{
+		return CLIP_CULL_NONE;
+	}
+
+	const idVec3& touchOrigin = touch->GetOrigin();
+	const idBounds& touchBounds = touch->GetBounds();
+	if( !Clip_IsFiniteVec3( touchOrigin ) || !Clip_IsFiniteBounds( touchBounds ) )
+	{
+		return CLIP_CULL_NONE;
+	}
+
+	const idMat3& touchAxis = touch->GetAxis();
+	const bool touchRotated = touchAxis.IsRotated();
+
+	// Contract 5.1 non-orthonormal touch->axis guard:
+	// Scaled idStaticEntity packs scale into touch->axis while CollisionModel_translate.cpp:896 uses Transpose(),
+	// inverting scale (e.g. a 0.5x entity collides at 2.0x in CM, larger than absBounds).
+	// Bypass BOTH Stage 1 and Stage 2 whenever touch->axis is non-orthonormal.
+	if( touchRotated && !Clip_IsAxisOrthonormal( touchAxis ) )
+	{
+		return CLIP_CULL_NONE;
+	}
+
+	// Stage 1: World-space swept AABB slab test on [0, 1.0f] for UNROTATED candidates only.
+	// Full [0, 1.0f] range is required because Clip passes full (start, end) to CM::Translation and shallow-angle
+	// CM_CLIP_EPSILON backup can yield trace.fraction < results.fraction from a polygon entered at t > results.fraction.
+	// Rotated candidates skip Stage 1 and go straight to Stage 2 (candidate local-space OBB), avoiding both
+	// forward-vs-Transpose divergence on offset near-unit axes and world-AABB non-conservatism on Motion's
+	// rotation-inflated gathers (where CM prefilters in candidate local axes).
+	if( !touchRotated )
+	{
+		const idVec3 p1 = q.p0 + q.dir;
+		const float maxWorldCoord = Max(
+			Max( Max( idMath::Fabs( q.p0.x ), idMath::Fabs( q.p0.y ) ), Max( idMath::Fabs( q.p0.z ), idMath::Fabs( p1.x ) ) ),
+			Max( Max( idMath::Fabs( p1.y ), idMath::Fabs( p1.z ) ),
+				 Max( Max( idMath::Fabs( absBounds[0].x ), idMath::Fabs( absBounds[1].x ) ),
+					  Max( Max( idMath::Fabs( absBounds[0].y ), idMath::Fabs( absBounds[1].y ) ),
+						   Max( idMath::Fabs( absBounds[0].z ), idMath::Fabs( absBounds[1].z ) ) ) ) ) );
+		const float worldSlack = Max( 2e-3f, 2e-6f * maxWorldCoord );
+		const idVec3 wPad( q.wExt.x + worldSlack, q.wExt.y + worldSlack, q.wExt.z + worldSlack );
+		const idVec3 wMin = absBounds[0] - wPad;
+		const idVec3 wMax = absBounds[1] + wPad;
+		if( !Clip_SweptSlabIntersectsAABB( q.p0, q.dir, wMin, wMax, 1.0f ) )
+		{
+			return CLIP_CULL_WORLD_AABB;
+		}
+		return CLIP_CULL_NONE;
+	}
+
+	// Stage 2: Candidate local-space OBB slab test (touch->axis is rotated & orthonormal).
+	const idMat3 invModelAxis = touchAxis.Transpose();
+	const idVec3 lp0 = ( q.p0 - touchOrigin ) * invModelAxis;
+	const idVec3 ldir = q.dir * invModelAxis;
+	if( !std::isfinite( lp0.x ) || !std::isfinite( lp0.y ) || !std::isfinite( lp0.z ) ||
+		!std::isfinite( ldir.x ) || !std::isfinite( ldir.y ) || !std::isfinite( ldir.z ) )
+	{
+		return CLIP_CULL_NONE;
+	}
+
+	const idVec3 lp1 = lp0 + ldir;
+	const float maxLocalCoord = Max(
+		Max( Max( idMath::Fabs( lp0.x ), idMath::Fabs( lp0.y ) ), Max( idMath::Fabs( lp0.z ), idMath::Fabs( lp1.x ) ) ),
+		Max( Max( idMath::Fabs( lp1.y ), idMath::Fabs( lp1.z ) ),
+			 Max( Max( idMath::Fabs( touchBounds[0].x ), idMath::Fabs( touchBounds[1].x ) ),
+				  Max( Max( idMath::Fabs( touchBounds[0].y ), idMath::Fabs( touchBounds[1].y ) ),
+					   Max( idMath::Fabs( touchBounds[0].z ), idMath::Fabs( touchBounds[1].z ) ) ) ) ) );
+	const float floatSlack = Max( 2e-3f, 2e-6f * maxLocalCoord );
+
+	idVec3 lExt;
+	if( q.isPoint )
+	{
+		const float pointPad = CM_BOX_EPSILON + floatSlack;
+		lExt.Set( pointPad, pointPad, pointPad );
+	}
+	else
+	{
+		const idMat3 rLocal = q.trmRotated ? ( q.trmAxis * invModelAxis ) : invModelAxis;
+		for( int j = 0; j < 3; j++ )
+		{
+			lExt[j] = idMath::Fabs( rLocal[0][j] ) * q.e[0] +
+					  idMath::Fabs( rLocal[1][j] ) * q.e[1] +
+					  idMath::Fabs( rLocal[2][j] ) * q.e[2] + CM_BOX_EPSILON + floatSlack;
+		}
+	}
+
+	const idVec3 lMin = touchBounds[0] - lExt;
+	const idVec3 lMax = touchBounds[1] + lExt;
+	if( !Clip_SweptSlabIntersectsAABB( lp0, ldir, lMin, lMax, 1.0f ) )
+	{
+		return CLIP_CULL_LOCAL_OBB;
+	}
+
+	return CLIP_CULL_NONE;
+}
+
+static void Clip_LogCullViolation(
+	const clipCullStage_t cullStage,
+	const idClipModel* touch,
+	const float verifyFraction,
+	const float bestFraction,
+	const idVec3& start,
+	const idVec3& end )
+{
+	clipCensus.cullViolation++;
+	if( clipCensus.cullViolation <= 16 )
+	{
+		const char* entName = ( touch->GetEntity() != NULL ) ? touch->GetEntity()->GetName() : "<null>";
+		gameLocal.Warning(
+			"g_clipCullVerify: violation #%llu stage=%s entity='%s' id=%d render=%d frac=%.6f best=%.6f start=(%.2f %.2f %.2f) end=(%.2f %.2f %.2f)",
+			( unsigned long long )clipCensus.cullViolation,
+			Clip_CullStageName( cullStage ),
+			entName,
+			touch->GetId(),
+			touch->IsRenderModel() ? 1 : 0,
+			verifyFraction,
+			bestFraction,
+			start.x, start.y, start.z,
+			end.x, end.y, end.z );
+	}
+}
+
+/*
+============
+idClip::TestCandidateTranslation
+
+  WP-CQ1: single-evaluation candidate cull + narrowphase + verify helper shared by
+  TranslationWithTrm, TranslationEntities, and Motion. Returns true if results.fraction == 0.0f.
+============
+*/
+bool idClip::TestCandidateTranslation(
+	trace_t& results,
+	const idVec3& start,
+	const idVec3& end,
+	const idTraceModel* trm,
+	const idMat3& trmAxis,
+	const float radius,
+	int contentMask,
+	idClipModel* touch,
+	const struct clipCullQuery_s* cullQuery,
+	bool cullEnabled,
+	bool verifyEnabled,
+	unsigned int* trmQueries )
+{
+	if( cullQuery != NULL && ( cullEnabled || verifyEnabled ) )
+	{
+		const bool touchHasCM = touch->collisionModelLoaded || ( touch->traceModelIndex != -1 );
+		const clipCullStage_t cullStage = Clip_ShouldCullCandidate( *cullQuery, touch, touchHasCM );
+
+		if( cullStage != CLIP_CULL_NONE )
+		{
+			if( !verifyEnabled )
+			{
+				if( profileLevel > 0 )
+				{
+					clipCensus.cullActiveCulled++;
+				}
+				return false;
+			}
+
+			if( cullEnabled )
+			{
+				trace_t verifyTrace;
+				if( touch->renderModelHandle != -1 )
+				{
+					verifyTrace.fraction = 1.0f;
+					if( touch->absBounds.Expand( radius ).LineIntersection( start, end ) )
+					{
+						modelTrace_t modelTrace;
+						if( gameRenderWorld->ModelTrace( modelTrace, touch->renderModelHandle, start, end, radius ) )
+						{
+							verifyTrace.fraction = modelTrace.fraction;
+						}
+					}
+				}
+				else
+				{
+					collisionModelManager->Translation( &verifyTrace, start, end, trm, trmAxis, contentMask,
+														touch->Handle(), touch->origin, touch->axis );
+				}
+
+				if( profileLevel > 1 && queryDepth <= CLIP_CENSUS_DEPTH )
+				{
+					clipCensusFrames[queryDepth - 1].lap = ClipCensus_Ticks();
+				}
+
+				if( verifyTrace.fraction < 1.0f )
+				{
+					Clip_LogCullViolation( cullStage, touch, verifyTrace.fraction, results.fraction, start, end );
+				}
+				else
+				{
+					clipCensus.cullActiveCulled++;
+				}
+				return false;
+			}
+
+			// Dry-run verify (!cullEnabled && verifyEnabled): run narrowphase normally and preserve gameplay.
+			if( trmQueries != NULL && touch->traceModelIndex != -1 )
+			{
+				( *trmQueries )++;
+			}
+
+			trace_t trace;
+			if( touch->renderModelHandle != -1 )
+			{
+				idClip::numRenderModelTraces++;
+				mapStats.numRenderModelTraces++;
+				TraceRenderModel( trace, start, end, radius, trmAxis, touch );
+			}
+			else
+			{
+				idClip::numTranslations++;
+				mapStats.numTranslations++;
+				collisionModelManager->Translation( &trace, start, end, trm, trmAxis, contentMask,
+													touch->Handle(), touch->origin, touch->axis );
+				CountModel( touch, trm, trace.fraction < 1.0f );	//puncho - WP-U0
+			}
+
+			if( trace.fraction < 1.0f )
+			{
+				Clip_LogCullViolation( cullStage, touch, trace.fraction, results.fraction, start, end );
+			}
+			else
+			{
+				clipCensus.cullDryCulled++;
+			}
+
+			if( trace.fraction < results.fraction )
+			{
+				results = trace;
+				results.c.entityNum = touch->entity->entityNumber;
+				results.c.id = touch->id;
+				if( results.fraction == 0.0f )
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		if( profileLevel > 0 || verifyEnabled )
+		{
+			clipCensus.cullPassed++;
+		}
+	}
+
+	if( trmQueries != NULL && touch->traceModelIndex != -1 )
+	{
+		( *trmQueries )++;
+	}
+
+	trace_t trace;
+	if( touch->renderModelHandle != -1 )
+	{
+		idClip::numRenderModelTraces++;
+		mapStats.numRenderModelTraces++;
+		TraceRenderModel( trace, start, end, radius, trmAxis, touch );
+	}
+	else
+	{
+		idClip::numTranslations++;
+		mapStats.numTranslations++;
+		collisionModelManager->Translation( &trace, start, end, trm, trmAxis, contentMask,
+											touch->Handle(), touch->origin, touch->axis );
+		CountModel( touch, trm, trace.fraction < 1.0f );	//puncho - WP-U0
+	}
+
+	if( trace.fraction < results.fraction )
+	{
+		results = trace;
+		results.c.entityNum = touch->entity->entityNumber;
+		results.c.id = touch->id;
+		if( results.fraction == 0.0f )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 /*
 ============
 idClip::TestHugeTranslation
 ============
 */
-ID_INLINE bool TestHugeTranslation( trace_t& results, const idClipModel* mdl, const idVec3& start, const idVec3& end, const idMat3& trmAxis )
+ID_INLINE bool TestHugeTranslation( trace_t& results, const idClipModel* mdl, const idTraceModel* trm, const idVec3& start, const idVec3& end, const idMat3& trmAxis )
 {
-	if( mdl != NULL && ( end - start ).LengthSqr() > Square( CM_MAX_TRACE_DIST ) )
+	if( ( mdl != NULL || trm != NULL ) && ( end - start ).LengthSqr() > Square( CM_MAX_TRACE_DIST ) )
 	{
 #ifndef CTF
 		// May be important: This occurs in CTF when a player connects and spawns
@@ -980,13 +1558,20 @@ ID_INLINE bool TestHugeTranslation( trace_t& results, const idClipModel* mdl, co
 		memset( &results.c, 0, sizeof( results.c ) );
 		results.c.point = start;
 
-		if( mdl->GetEntity() )
+		if( mdl != NULL )
 		{
-			gameLocal.Printf( "huge translation for clip model %d on entity %d '%s'\n", mdl->GetId(), mdl->GetEntity()->entityNumber, mdl->GetEntity()->GetName() );
+			if( mdl->GetEntity() )
+			{
+				gameLocal.Printf( "huge translation for clip model %d on entity %d '%s'\n", mdl->GetId(), mdl->GetEntity()->entityNumber, mdl->GetEntity()->GetName() );
+			}
+			else
+			{
+				gameLocal.Printf( "huge translation for clip model %d\n", mdl->GetId() );
+			}
 		}
 		else
 		{
-			gameLocal.Printf( "huge translation for clip model %d\n", mdl->GetId() );
+			gameLocal.Printf( "huge translation for stack trace model\n" );
 		}
 		return true;
 	}
@@ -1006,10 +1591,9 @@ void idClip::TranslationEntities( trace_t& results, const idVec3& start, const i
 	idClipModel* touch;		//puncho - MP-A4: the list moved to the scratch arena
 	idBounds traceBounds;
 	float radius;
-	trace_t trace;
 	const idTraceModel* trm;
 
-	if( TestHugeTranslation( results, mdl, start, end, trmAxis ) )
+	if( TestHugeTranslation( results, mdl, NULL, start, end, trmAxis ) )
 	{
 		EndQuery( queryStart );
 		return;
@@ -1040,6 +1624,19 @@ void idClip::TranslationEntities( trace_t& results, const idVec3& start, const i
 	scratch.Trim( clipModelList, num );
 	//puncho end
 
+	const bool cullEnabled = ( g_clipCull.GetInteger() != 0 );
+	const bool verifyEnabled = g_clipCullVerify.GetBool();
+	clipCullQuery_t cullQuery;
+	const clipCullQuery_t* cullQueryPtr = NULL;
+	if( ( cullEnabled || verifyEnabled ) && num > 0 )
+	{
+		const idBounds* cachedExpandedBounds = ( mdl != NULL && mdl->IsTraceModel() )
+			? &idClipModel::GetTraceModelEntry( mdl->traceModelIndex )->expandedBounds
+			: NULL;
+		Clip_InitCullQuery( cullQuery, start, end, trm, cachedExpandedBounds, trmAxis, radius );
+		cullQueryPtr = &cullQuery;
+	}
+
 	for( i = 0; i < num; i++ )
 	{
 		touch = clipModelList[i];
@@ -1049,30 +1646,9 @@ void idClip::TranslationEntities( trace_t& results, const idVec3& start, const i
 			continue;
 		}
 
-		if( touch->renderModelHandle != -1 )
+		if( TestCandidateTranslation( results, start, end, trm, trmAxis, radius, contentMask, touch, cullQueryPtr, cullEnabled, verifyEnabled, NULL ) )
 		{
-			idClip::numRenderModelTraces++;
-			mapStats.numRenderModelTraces++;
-			TraceRenderModel( trace, start, end, radius, trmAxis, touch );
-		}
-		else
-		{
-			idClip::numTranslations++;
-			mapStats.numTranslations++;
-			collisionModelManager->Translation( &trace, start, end, trm, trmAxis, contentMask,
-												touch->Handle(), touch->origin, touch->axis );
-			CountModel( touch, trm, trace.fraction < 1.0f );	//puncho - WP-U0
-		}
-
-		if( trace.fraction < results.fraction )
-		{
-			results = trace;
-			results.c.entityNum = touch->entity->entityNumber;
-			results.c.id = touch->id;
-			if( results.fraction == 0.0f )
-			{
-				break;
-			}
+			break;
 		}
 	}
 	EndQuery( queryStart );
@@ -1080,27 +1656,32 @@ void idClip::TranslationEntities( trace_t& results, const idVec3& start, const i
 
 /*
 ============
-idClip::Translation
+idClip::TranslationWithTrm
+
+  WP-CQ1: shared translation path for both cached idClipModel queries and stack-local idTraceModel
+  queries (TraceBounds), avoiding temporaryClipModel mutation and traceModelCache growth.
 ============
 */
-bool idClip::Translation( trace_t& results, const idVec3& start, const idVec3& end,
-						  const idClipModel* mdl, const idMat3& trmAxis, int contentMask, const idEntity* passEntity )
+bool idClip::TranslationWithTrm( trace_t& results, const idVec3& start, const idVec3& end,
+								 const idClipModel* mdl, const idTraceModel* trm, const idMat3& trmAxis,
+								 int contentMask, const idEntity* passEntity )
 {
 	const uint64 queryStart = BeginQuery( CLIPQ_TRANSLATION );
 	int i, num;
 	idClipModel* touch;		//puncho - MP-A4: the list moved to the scratch arena
 	idBounds traceBounds;
 	float radius;
-	trace_t trace;
-	const idTraceModel* trm;
 
-	if( TestHugeTranslation( results, mdl, start, end, trmAxis ) )
+	if( TestHugeTranslation( results, mdl, trm, start, end, trmAxis ) )
 	{
 		EndQuery( queryStart );
 		return true;
 	}
 
-	trm = TraceModelForClipModel( mdl );
+	if( mdl != NULL && trm == NULL )
+	{
+		trm = TraceModelForClipModel( mdl );
+	}
 
 	if( !passEntity || passEntity->entityNumber != ENTITYNUM_WORLD )
 	{
@@ -1143,6 +1724,19 @@ bool idClip::Translation( trace_t& results, const idVec3& start, const idVec3& e
 	scratch.Trim( clipModelList, num );
 	//puncho end
 
+	const bool cullEnabled = ( g_clipCull.GetInteger() != 0 );
+	const bool verifyEnabled = g_clipCullVerify.GetBool();
+	clipCullQuery_t cullQuery;
+	const clipCullQuery_t* cullQueryPtr = NULL;
+	if( ( cullEnabled || verifyEnabled ) && num > 0 )
+	{
+		const idBounds* cachedExpandedBounds = ( mdl != NULL && mdl->IsTraceModel() )
+			? &idClipModel::GetTraceModelEntry( mdl->traceModelIndex )->expandedBounds
+			: NULL;
+		Clip_InitCullQuery( cullQuery, start, end, trm, cachedExpandedBounds, trmAxis, radius );
+		cullQueryPtr = &cullQuery;
+	}
+
 	unsigned int trmQueries = 0;		//puncho - ai-harness: counted in a local, added once after the loop (00-PLAN.md §2.2)
 	for( i = 0; i < num; i++ )
 	{
@@ -1153,37 +1747,9 @@ bool idClip::Translation( trace_t& results, const idVec3& start, const idVec3& e
 			continue;
 		}
 
-		//puncho start - ai-harness
-		if( touch->traceModelIndex != -1 )
+		if( TestCandidateTranslation( results, start, end, trm, trmAxis, radius, contentMask, touch, cullQueryPtr, cullEnabled, verifyEnabled, &trmQueries ) )
 		{
-			trmQueries++;
-		}
-		//puncho end
-
-		if( touch->renderModelHandle != -1 )
-		{
-			idClip::numRenderModelTraces++;
-			mapStats.numRenderModelTraces++;
-			TraceRenderModel( trace, start, end, radius, trmAxis, touch );
-		}
-		else
-		{
-			idClip::numTranslations++;
-			mapStats.numTranslations++;
-			collisionModelManager->Translation( &trace, start, end, trm, trmAxis, contentMask,
-												touch->Handle(), touch->origin, touch->axis );
-			CountModel( touch, trm, trace.fraction < 1.0f );	//puncho - WP-U0
-		}
-
-		if( trace.fraction < results.fraction )
-		{
-			results = trace;
-			results.c.entityNum = touch->entity->entityNumber;
-			results.c.id = touch->id;
-			if( results.fraction == 0.0f )
-			{
-				break;
-			}
+			break;
 		}
 	}
 	numTrmQueries += trmQueries;
@@ -1191,6 +1757,29 @@ bool idClip::Translation( trace_t& results, const idVec3& start, const idVec3& e
 
 	EndQuery( queryStart );
 	return ( results.fraction < 1.0f );
+}
+
+/*
+============
+idClip::Translation
+============
+*/
+bool idClip::Translation( trace_t& results, const idVec3& start, const idVec3& end,
+						  const idClipModel* mdl, const idMat3& trmAxis, int contentMask, const idEntity* passEntity )
+{
+	return TranslationWithTrm( results, start, end, mdl, ( mdl != NULL ) ? mdl->GetTraceModel() : NULL, trmAxis, contentMask, passEntity );
+}
+
+/*
+============
+idClip::TraceBounds
+============
+*/
+bool idClip::TraceBounds( trace_t& results, const idVec3& start, const idVec3& end, const idBounds& bounds,
+						  int contentMask, const idEntity* passEntity )
+{
+	const idTraceModel trm( bounds );
+	return TranslationWithTrm( results, start, end, NULL, &trm, mat3_identity, contentMask, passEntity );
 }
 
 /*
@@ -1317,7 +1906,7 @@ bool idClip::Motion( trace_t& results, const idVec3& start, const idVec3& end, c
 
 	assert( rotation.GetOrigin() == start );
 
-	if( TestHugeTranslation( results, mdl, start, end, trmAxis ) )
+	if( TestHugeTranslation( results, mdl, NULL, start, end, trmAxis ) )
 	{
 		EndQuery( queryStart );
 		return true;
@@ -1399,6 +1988,19 @@ bool idClip::Motion( trace_t& results, const idVec3& start, const idVec3& end, c
 		num = GetTraceClipModels( traceBounds, contentMask, passEntity, mdl, clipModelList, maxGather );
 		scratch.Trim( clipModelList, num );		//puncho - MP-A4 (K26a)
 
+		const bool cullEnabled = ( g_clipCull.GetInteger() != 0 );
+		const bool verifyEnabled = g_clipCullVerify.GetBool();
+		clipCullQuery_t cullQuery;
+		const clipCullQuery_t* cullQueryPtr = NULL;
+		if( ( cullEnabled || verifyEnabled ) && num > 0 )
+		{
+			const idBounds* cachedExpandedBounds = ( mdl != NULL && mdl->IsTraceModel() )
+				? &idClipModel::GetTraceModelEntry( mdl->traceModelIndex )->expandedBounds
+				: NULL;
+			Clip_InitCullQuery( cullQuery, start, end, trm, cachedExpandedBounds, trmAxis, radius );
+			cullQueryPtr = &cullQuery;
+		}
+
 		for( i = 0; i < num; i++ )
 		{
 			touch = clipModelList[i];
@@ -1408,30 +2010,9 @@ bool idClip::Motion( trace_t& results, const idVec3& start, const idVec3& end, c
 				continue;
 			}
 
-			if( touch->renderModelHandle != -1 )
+			if( TestCandidateTranslation( translationalTrace, start, end, trm, trmAxis, radius, contentMask, touch, cullQueryPtr, cullEnabled, verifyEnabled, NULL ) )
 			{
-				idClip::numRenderModelTraces++;
-				mapStats.numRenderModelTraces++;
-				TraceRenderModel( trace, start, end, radius, trmAxis, touch );
-			}
-			else
-			{
-				idClip::numTranslations++;
-				mapStats.numTranslations++;
-				collisionModelManager->Translation( &trace, start, end, trm, trmAxis, contentMask,
-													touch->Handle(), touch->origin, touch->axis );
-				CountModel( touch, trm, trace.fraction < 1.0f );	//puncho - WP-U0
-			}
-
-			if( trace.fraction < translationalTrace.fraction )
-			{
-				translationalTrace = trace;
-				translationalTrace.c.entityNum = touch->entity->entityNumber;
-				translationalTrace.c.id = touch->id;
-				if( translationalTrace.fraction == 0.0f )
-				{
-					break;
-				}
+				break;
 			}
 		}
 	}
@@ -1969,6 +2550,15 @@ void idClip::PrintCensus( int numTics ) const
 	if( clipCensus.queries == 0 )
 	{
 		gameLocal.Printf( "clipCensus: nothing counted since the reset or the map load; g_clipProfile is %d ( 1 counts and times the queries, 2 also times each collision model call )\n", g_clipProfile.GetInteger() );
+		const uint64 cullTotal = clipCensus.cullPassed + clipCensus.cullActiveCulled + clipCensus.cullDryCulled + clipCensus.cullViolation;
+		if( cullTotal > 0 || g_clipCullVerify.GetBool() )
+		{
+			const uint64 cullRejected = clipCensus.cullActiveCulled + clipCensus.cullDryCulled;
+			gameLocal.Printf( "cull: %llu passed, %llu culled, %llu dry culled, %llu violations ( %.1f%% culled; g_clipCull %d, g_clipCullVerify %d )\n",
+							  ( unsigned long long )clipCensus.cullPassed, ( unsigned long long )clipCensus.cullActiveCulled, ( unsigned long long )clipCensus.cullDryCulled,
+							  ( unsigned long long )clipCensus.cullViolation, ClipCensus_Over( cullRejected, cullTotal ) * 100.0,
+							  g_clipCull.GetInteger(), g_clipCullVerify.GetBool() ? 1 : 0 );
+		}
 #if !defined( ID_RETAIL )
 		if( clipCensus.sectorVerifyChecks > 0 || g_clipSectorVerify.GetBool() )
 		{
@@ -2084,9 +2674,12 @@ void idClip::PrintCensus( int numTics ) const
 					  ( unsigned long long )census.surfacesHit, ClipCensus_Over( census.surfaceVerts, census.modelTraces ), census.surfaceTicks * msPerTick,
 					  ( census.modelTraceTicks - census.surfaceTicks ) * msPerTick );
 
-	gameLocal.Printf( "cull: %llu passed, %llu culled, %llu dry culled, %llu violations ( no cull is built in this version, so nothing is counted here )\n",
+	const uint64 cullTotal = census.cullPassed + census.cullActiveCulled + census.cullDryCulled + census.cullViolation;
+	const uint64 cullRejected = census.cullActiveCulled + census.cullDryCulled;
+	gameLocal.Printf( "cull: %llu passed, %llu culled, %llu dry culled, %llu violations ( %.1f%% culled; g_clipCull %d, g_clipCullVerify %d )\n",
 					  ( unsigned long long )census.cullPassed, ( unsigned long long )census.cullActiveCulled, ( unsigned long long )census.cullDryCulled,
-					  ( unsigned long long )census.cullViolation );
+					  ( unsigned long long )census.cullViolation, ClipCensus_Over( cullRejected, cullTotal ) * 100.0,
+					  g_clipCull.GetInteger(), g_clipCullVerify.GetBool() ? 1 : 0 );
 #if !defined( ID_RETAIL )
 	gameLocal.Printf( "sectorPack: %d, sectorVerify: %llu checks, %llu diffs\n",
 					  g_clipSectorPack.GetInteger(), ( unsigned long long )census.sectorVerifyChecks,

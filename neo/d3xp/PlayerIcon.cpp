@@ -183,6 +183,9 @@ bool idPlayerIcon::CreateIcon( idPlayer* player, playerIconType_t type, const ch
 	renderEnt.callback = NULL;
 	renderEnt.numJoints = 0;
 	renderEnt.joints = NULL;
+	renderEnt.poseSortKey = 0;
+	renderEnt.poseVersionPtr = NULL;
+	renderEnt.poseVersion = 0;
 	renderEnt.customSkin = 0;
 	renderEnt.noShadow = true;
 	renderEnt.noSelfShadow = true;

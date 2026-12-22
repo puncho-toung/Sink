@@ -28,6 +28,8 @@ If you have questions concerning this license or the applicable additional terms
 #ifndef __ANIM_H__
 #define __ANIM_H__
 
+#include <atomic>
+
 //
 // animation channels
 // these can be changed by modmakers and licensees to be whatever they need.
@@ -518,6 +520,9 @@ ID_INLINE idAFPoseJointMod::idAFPoseJointMod()
 	X( s, Channels,					HAND,		S,	RAW,	0,					SCHEMA_STOCK,	NOKEY,	NODEF,	NOEDIT,	OBJ )
 //puncho end
 
+// WP-F1: monotonic non-zero process-local pose version allocator (0 = unversioned / forced rebuild)
+uint64 Anim_AllocPoseVersion();
+
 class idAnimator
 {
 public:
@@ -546,6 +551,11 @@ public:
 	bool						IsAnimating( int currentTime ) const;
 
 	void						GetJoints( int* numJoints, idJointMat** jointsPtr );
+	// WP-F1 / WP-AD2 B2.3: monotonic pose version & pose batch sort key (transient; never in ANIMATOR_SCHEMA)
+	const std::atomic<uint64>*	PoseVersionPtr() const { return &poseVersion; }
+	uint64						GetPoseVersion() const { return poseVersion.load( std::memory_order_acquire ); }
+	void						BumpPoseVersion();
+	uint32						GetPoseSortKey() const;
 	//puncho start - P0: inspect the stored pose without calling CreateFrame or changing animator state
 	const idJointMat*		GetBuiltJoints() const { return joints; }
 	int						GetLastTransformTime() const { return lastTransformTime; }
@@ -641,6 +651,9 @@ private:
 	idList<idJointQuat, TAG_ANIM>			AFPoseJointFrame;
 	idBounds					AFPoseBounds;
 	int							AFPoseTime;
+
+	// WP-F1: process-local monotonic pose version (NOT in ANIMATOR_SCHEMA / Save / Restore wire)
+	std::atomic<uint64>			poseVersion;
 };
 
 /*

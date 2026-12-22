@@ -69,6 +69,19 @@ Does not actually free the entityDef.
 */
 void R_FreeEntityDefDerivedData( idRenderEntityLocal* def, bool keepDecals, bool keepCachedDynamicModel )
 {
+	// WP-F1: unconditionally clear callback, pose-version, shared-rig, and LOD snapshot frame stamps
+	// at function top BEFORE any keepCachedDynamicModel branch or early exit.
+	def->callbackFrameCount = 0;
+	def->callbackViewCount = 0;
+	def->lastBuiltPoseVersion = 0;
+	def->sharedJointsValid = false;
+	def->sharedJointsPoseVersion = 0;
+	for( int i = 0; i < 3; i++ )
+	{
+		def->lodDynamicModelFrameCount[i] = 0;
+		def->lodDynamicModelPoseVersion[i] = 0;
+	}
+
 	// free all the interactions
 	while( def->firstInteraction != NULL )
 	{

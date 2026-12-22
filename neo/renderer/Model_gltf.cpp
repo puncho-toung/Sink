@@ -906,6 +906,7 @@ void idRenderModelGLTF::PurgeModel()
 	idRenderModelStatic::PurgeModel();
 
 	purged = true;
+	sharesRigWithBase = false;
 	hasAnimations = false;
 	maxJointVertDist = 1.0f;
 	model_state = DM_STATIC;

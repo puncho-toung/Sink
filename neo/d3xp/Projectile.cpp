@@ -2885,6 +2885,9 @@ void idBFGProjectile::Launch( const idVec3& start, const idVec3& dir, const idVe
 		bt.renderEntity.callback = NULL;
 		bt.renderEntity.numJoints = 0;
 		bt.renderEntity.joints = NULL;
+		bt.renderEntity.poseSortKey = 0;
+		bt.renderEntity.poseVersionPtr = NULL;
+		bt.renderEntity.poseVersion = 0;
 		bt.renderEntity.bounds.Clear();
 		bt.renderEntity.customSkin = declManager->FindSkin( skin );
 		bt.target = ent;
@@ -2925,6 +2928,9 @@ void idBFGProjectile::Launch( const idVec3& start, const idVec3& dir, const idVe
 			bt.renderEntity.callback = NULL;
 			bt.renderEntity.numJoints = 0;
 			bt.renderEntity.joints = NULL;
+			bt.renderEntity.poseSortKey = 0;
+			bt.renderEntity.poseVersionPtr = NULL;
+			bt.renderEntity.poseVersion = 0;
 			bt.renderEntity.bounds.Clear();
 			bt.renderEntity.customSkin = declManager->FindSkin( skin );
 			bt.target = maledict;

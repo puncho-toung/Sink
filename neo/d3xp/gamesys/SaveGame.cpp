@@ -2237,6 +2237,8 @@ void idRestoreGame::ReadRenderEntity( renderEntity_t& renderEntity )
 	}
 	//puncho end
 
+	memset( &renderEntity, 0, sizeof( renderEntity ) );
+
 	renderEntity.maxVisDist = renderEntity.minVisPixels = 0.0f;
 	renderEntity.cullShadow = 0;
 	renderEntity.lodScale = 1.0f;
@@ -2287,6 +2289,9 @@ void idRestoreGame::ReadRenderEntity( renderEntity_t& renderEntity )
 
 	renderEntity.joints = NULL;
 	renderEntity.numJoints = 0;
+	renderEntity.poseSortKey = 0;
+	renderEntity.poseVersionPtr = NULL;
+	renderEntity.poseVersion = 0;
 
 	ReadFloat( renderEntity.modelDepthHack );
 

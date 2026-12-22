@@ -39,15 +39,6 @@ idCVar g_clipSectorPack( "g_clipSectorPack", "1", CVAR_GAME | CVAR_INTEGER, "1 =
 idCVar g_clipSectorVerify( "g_clipSectorVerify", "0", CVAR_GAME | CVAR_BOOL, "run both packed and legacy sector walks on every gather and count differences for clipCensus" );
 #endif
 
-typedef struct trmCache_s
-{
-	idTraceModel			trm;
-	int						refCount;
-	float					volume;
-	idVec3					centerOfMass;
-	idMat3					inertiaTensor;
-} trmCache_t;
-
 idVec3 vec3_boxEpsilon( CM_BOX_EPSILON, CM_BOX_EPSILON, CM_BOX_EPSILON );
 
 idBlockAlloc<clipLink_t, 1024>	clipLinkAllocator;
@@ -200,7 +191,27 @@ idClipModel::TraceModelCacheSize
 */
 int idClipModel::TraceModelCacheSize()
 {
-	return traceModelCache.Num() * sizeof( idTraceModel );
+	return ( traceModelCache.Num() + traceModelCache_Unsaved.Num() ) * sizeof( trmCache_t );
+}
+
+/*
+===============
+idClipModel::GetTraceModelCacheCount
+===============
+*/
+int idClipModel::GetTraceModelCacheCount()
+{
+	return traceModelCache.Num();
+}
+
+/*
+===============
+Clip_GetUnsavedTraceModelCacheCount
+===============
+*/
+int Clip_GetUnsavedTraceModelCacheCount()
+{
+	return traceModelCache_Unsaved.Num();
 }
 
 /*
@@ -245,6 +256,7 @@ int idClipModel::AllocTraceModel( const idTraceModel& trm, bool persistantThroug
 
 	entry = new( TAG_PHYSICS_CLIP ) trmCache_t;
 	entry->trm = trm;
+	entry->expandedBounds = Clip_ExpandTraceModelBounds( entry->trm );
 	entry->trm.GetMassProperties( 1.0f, entry->volume, entry->centerOfMass, entry->inertiaTensor );
 	entry->refCount = 1;
 
@@ -395,6 +407,7 @@ void idClipModel::RestoreTraceModels( idRestoreGame* savefile )
 		trmCache_t* entry = new( TAG_PHYSICS_CLIP ) trmCache_t;
 
 		savefile->ReadTraceModel( entry->trm );
+		entry->expandedBounds = Clip_ExpandTraceModelBounds( entry->trm );
 
 		savefile->ReadFloat( entry->volume );
 		savefile->ReadVec3( entry->centerOfMass );
@@ -1173,13 +1186,6 @@ void idClip::Shutdown()
 	}
 	verifyBufferCap = 0;
 #endif
-
-	// free the trace model used for the temporaryClipModel
-	if( temporaryClipModel.traceModelIndex != -1 )
-	{
-		idClipModel::FreeTraceModel( temporaryClipModel.traceModelIndex );
-		temporaryClipModel.traceModelIndex = -1;
-	}
 
 	// free the trace model used for the defaultClipModel
 	if( defaultClipModel.traceModelIndex != -1 )

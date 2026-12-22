@@ -30,6 +30,8 @@ If you have questions concerning this license or the applicable additional terms
 #ifndef __RENDERWORLD_H__
 #define __RENDERWORLD_H__
 
+#include <atomic>
+
 //puncho start - emitter lights
 #include "Emitter.h"
 //puncho end
@@ -303,7 +305,28 @@ typedef struct renderEntity_s
 	int						cullShadow;
 	float					lodScale;
 	renderBloomStyle_t		bloomStyle;				// WP-J27: the source's own bloom ( a light's bloom_* keys, on its visual model and its modelTarget ); a cleared one is the view's
+	uint32					poseSortKey;			// WP-AD2 B2.3: ((modelDefIdx + 1) << 16) | (primaryAnim & 0xFFFF), 0 = non-batchable; occupies 4-B tail hole after bloomStyle [340..343]
+	const std::atomic<uint64>* poseVersionPtr;		// WP-F1: non-null for live idAnimator-backed renderEntity_t (frontend read-only; matches joints lifetime) [344..351]
+	uint64					poseVersion;			// WP-F1: fallback monotonic scalar for non-animator / settled corpse entities (0 = unversioned) [352..359]
 } renderEntity_t;
+
+#if defined( __LP64__ ) || defined( _WIN64 )
+compile_time_assert( sizeof( renderEntity_t ) == 360 );
+compile_time_assert( sizeof( std::atomic<uint64> ) == sizeof( uint64 ) );
+#endif
+
+ID_INLINE uint64 R_ReadEntityPoseVersion( const renderEntity_t* re )
+{
+	if( re == NULL )
+	{
+		return 0;
+	}
+	if( re->poseVersionPtr != NULL )
+	{
+		return re->poseVersionPtr->load( std::memory_order_acquire );
+	}
+	return re->poseVersion;
+}
 
 
 enum renderLightDynamicShadowFlags_t

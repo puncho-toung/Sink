@@ -70,12 +70,25 @@ struct ssrRtFeModel_t
 	idList<ssrRtFeSurfMeta_t, TAG_RENDER>	surfMeta;
 };
 
+struct ssrRtFeAnimPoseEntry_t
+{
+	int						entityUniqueId;
+	const idRenderModel*	rtSource;
+	uint32					geomGen;
+	int						numJoints;
+	uint64					poseVersion;
+	uint64					poseHash;
+	uint64					lastUsedGatherSeq;
+};
+
 static ssrRtPayloadBox_t*			s_FramePayloadHeads[NUM_FRAME_DATA];
 static int							s_CurrentSmpSlot = 0;
 
-static idList<ssrRtFeModel_t*, TAG_RENDER>	s_FeModels;
-static idHashIndex							s_FeModelHash;
-static idList<ssrRtBuiltKey_t, TAG_RENDER>	s_PublishedConfirmations;
+static idList<ssrRtFeModel_t*, TAG_RENDER>			s_FeModels;
+static idHashIndex									s_FeModelHash;
+static idList<ssrRtFeAnimPoseEntry_t, TAG_RENDER>	s_FeAnimPoses;
+static idHashIndex									s_FeAnimPoseHash;
+static idList<ssrRtBuiltKey_t, TAG_RENDER>			s_PublishedConfirmations;
 static uint64								s_FeWorldKey = 0;
 static int									s_FeWorldSerial = -1;
 static uint64								s_FeEpoch = 0;
@@ -164,6 +177,8 @@ static void R_SsrRtClearFeScratch()
 		s_FeScratch.Clear();
 		s_FeScratchAllocated = false;
 	}
+	s_FeAnimPoses.Clear();
+	s_FeAnimPoseHash.Clear();
 }
 
 // =========================================================================
@@ -764,7 +779,60 @@ static void R_SsrRtClearFeModels()
 	}
 	s_FeModels.Clear();
 	s_FeModelHash.Clear();
+	s_FeAnimPoses.Clear();
+	s_FeAnimPoseHash.Clear();
 	s_PublishedConfirmations.Clear();
+}
+
+static ssrRtFeAnimPoseEntry_t* R_SsrRtFindOrCreateFeAnimPose( int entityUniqueId, uint64 gatherSeq )
+{
+	const int key = ( int )( ( uint32 )entityUniqueId & 0x7FFFFFFFu );
+	for( int idx = s_FeAnimPoseHash.First( key ); idx != -1; idx = s_FeAnimPoseHash.Next( idx ) )
+	{
+		if( s_FeAnimPoses[ idx ].entityUniqueId == entityUniqueId )
+		{
+			return &s_FeAnimPoses[ idx ];
+		}
+	}
+
+	// Keep animated pose-hash cache strictly bounded on long-running sessions
+	if( s_FeAnimPoses.Num() >= 1024 )
+	{
+		int writeIdx = 0;
+		for( int i = 0; i < s_FeAnimPoses.Num(); i++ )
+		{
+			if( gatherSeq >= s_FeAnimPoses[ i ].lastUsedGatherSeq && ( gatherSeq - s_FeAnimPoses[ i ].lastUsedGatherSeq ) <= 300ull )
+			{
+				if( writeIdx != i )
+				{
+					s_FeAnimPoses[ writeIdx ] = s_FeAnimPoses[ i ];
+				}
+				writeIdx++;
+			}
+		}
+		if( writeIdx >= 1024 )
+		{
+			s_FeAnimPoses.Clear();
+			s_FeAnimPoseHash.Clear();
+		}
+		else if( writeIdx < s_FeAnimPoses.Num() )
+		{
+			s_FeAnimPoses.SetNum( writeIdx );
+			s_FeAnimPoseHash.Clear();
+			for( int i = 0; i < writeIdx; i++ )
+			{
+				const int k = ( int )( ( uint32 )s_FeAnimPoses[ i ].entityUniqueId & 0x7FFFFFFFu );
+				s_FeAnimPoseHash.Add( k, i );
+			}
+		}
+	}
+
+	ssrRtFeAnimPoseEntry_t entry = {};
+	entry.entityUniqueId = entityUniqueId;
+	entry.lastUsedGatherSeq = gatherSeq;
+	const int newIdx = s_FeAnimPoses.Append( entry );
+	s_FeAnimPoseHash.Add( key, newIdx );
+	return &s_FeAnimPoses[ newIdx ];
 }
 
 void R_SsrRtReclaimAllPayloads()
@@ -1602,7 +1670,10 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 				distSq = ( parms.origin - eyeAbs ).LengthSqr();
 			}
 
-			const bool poseCurrent = ( edef->dynamicModel != NULL ) && ( edef->dynamicModelFrameCount == tr.frameCount || parms.callback == NULL );
+			const uint64 curPoseCheck = R_ReadEntityPoseVersion( &parms );
+			const bool poseVersionCurrent = ( curPoseCheck == 0 ) || ( curPoseCheck == edef->lastBuiltPoseVersion );
+			const bool poseCurrent = ( edef->dynamicModel != NULL ) && poseVersionCurrent &&
+				( edef->dynamicModelFrameCount == tr.frameCount || parms.callback == NULL );
 			if( poseCurrent && !isPlayerSuppressed )
 			{
 				ssrRtAnimCand_t c;
@@ -2051,6 +2122,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 		for( int i = 0; i < poseCap; i++ )
 		{
 			ssrRtAnimCand_t c = animOffscreenCands[i];
+			R_EnsureEntityDefCallback( c.edef, &viewDef->renderView );
 			R_EntityDefDynamicModel( c.edef );
 			const renderEntity_t& p2 = c.edef->parms;
 			if( c.edef->dynamicModel == NULL || p2.hModel == NULL || p2.weaponDepthHack || p2.modelDepthHack != 0.0f ||
@@ -2099,6 +2171,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 
 			const idRenderModel* rtSource = baseModel;
 			const idJointMat* useJointsInv = snap->jointsInverted;
+			const uint64 curPoseVersion = R_ReadEntityPoseVersion( &parms );
 
 			if( lodBias > 0 && baseModel->NumLods() > 0 )
 			{
@@ -2107,10 +2180,19 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 				if( sib != NULL && sib != baseModel && sib->IsDynamicModel() == DM_CACHED && sib->NumJoints() == numJoints && sib->NumRtSkinSurfaces() > 0 )
 				{
 					const int slot = pickLod - 1;
+					const idRenderModelStatic* sibStatic = dynamic_cast<const idRenderModelStatic*>( sib );
+					const bool canShareBaseJoints = ( r_frontendPoseCache.GetBool() && sibStatic != NULL && sibStatic->sharesRigWithBase &&
+						edef->sharedJointsValid && curPoseVersion != 0 && edef->sharedJointsPoseVersion == curPoseVersion &&
+						snap->jointsInverted != NULL && snap->numInvertedJoints >= numJoints );
 					const idRenderModelStatic* lodSnap = ( slot >= 0 && slot < 3 && edef->lodDynamicModelFrameCount[slot] == tr.frameCount )
 						? dynamic_cast<const idRenderModelStatic*>( edef->lodDynamicModel[slot] )
 						: NULL;
-					if( lodSnap != NULL && lodSnap->jointsInverted != NULL && lodSnap->numInvertedJoints >= numJoints )
+					if( canShareBaseJoints )
+					{
+						rtSource = sib;
+						useJointsInv = snap->jointsInverted;
+					}
+					else if( lodSnap != NULL && lodSnap->jointsInverted != NULL && lodSnap->numInvertedJoints >= numJoints )
 					{
 						rtSource = sib;
 						useJointsInv = lodSnap->jointsInverted;
@@ -2135,12 +2217,30 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 				continue;
 			}
 
+			const int entityUniqueId = ( edef->uniqueId != 0 ) ? edef->uniqueId : ( edef->index + 1 );
+			ssrRtFeAnimPoseEntry_t* poseEntry = R_SsrRtFindOrCreateFeAnimPose( entityUniqueId, gatherSeq );
 			const size_t jByteLen = ( size_t )numJoints * sizeof( idJointMat );
-			uint64 poseHash = SsrRtHashBytes64( 14695981039346656037ull, useJointsInv, jByteLen );
-			if( protoCount > 0 && instances.Num() == firstAnimInstStart )
+			uint64 poseHash = 0ull;
+			// WP-F1 §5.1: fast-path skip FNV-1a joint hashing ONLY when poseVersion is non-zero, matches cache, and protoCount == 0
+			if( r_frontendPoseCache.GetBool() && curPoseVersion != 0 && curPoseVersion == poseEntry->poseVersion && protoCount == 0 &&
+				poseEntry->rtSource == rtSource && poseEntry->geomGen == rtStatic->ssrRtGeomGen && poseEntry->numJoints == numJoints )
 			{
-				poseHash ^= ( ( uint64 )tr.frameCount * 0x9E3779B97F4A7C15ull );
+				poseHash = poseEntry->poseHash;
 			}
+			else
+			{
+				poseHash = SsrRtHashBytes64( 14695981039346656037ull, useJointsInv, jByteLen );
+				if( protoCount > 0 && instances.Num() == firstAnimInstStart )
+				{
+					poseHash ^= ( ( uint64 )tr.frameCount * 0x9E3779B97F4A7C15ull );
+				}
+				poseEntry->rtSource = rtSource;
+				poseEntry->geomGen = rtStatic->ssrRtGeomGen;
+				poseEntry->numJoints = numJoints;
+				poseEntry->poseVersion = ( protoCount == 0 ) ? curPoseVersion : 0ull;
+				poseEntry->poseHash = poseHash;
+			}
+			poseEntry->lastUsedGatherSeq = gatherSeq;
 
 			const uint32 firstJoint = ( uint32 )animJoints.Num();
 			animJoints.SetNum( ( int )firstJoint + numJoints );

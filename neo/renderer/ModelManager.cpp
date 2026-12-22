@@ -558,6 +558,52 @@ idRenderModelManagerLocal::GetModel
 */
 static const idImportOptions* R_FindModelDefImportOptions( const char* modelDefName );
 
+// WP-F1: validate bitwise equality of invertedDefaultPose between sibling LOD and base model
+static void R_UpdateLodSharedRig( const idRenderModel* base, idRenderModel* sibling )
+{
+	idRenderModelStatic* sibStatic = dynamic_cast<idRenderModelStatic*>( sibling );
+	if( sibStatic == NULL )
+	{
+		return;
+	}
+	sibStatic->sharesRigWithBase = false;
+	if( base == NULL || base == sibling || base->IsDynamicModel() == DM_STATIC || sibling->IsDynamicModel() != base->IsDynamicModel() )
+	{
+		return;
+	}
+	const int numJoints = base->NumJoints();
+	if( numJoints <= 0 || sibling->NumJoints() != numJoints )
+	{
+		return;
+	}
+	const idJointMat* baseInv = base->GetInvertedDefaultPose();
+	const idJointMat* sibInv = sibling->GetInvertedDefaultPose();
+	if( baseInv != NULL && sibInv != NULL )
+	{
+		const size_t invBytes = ( size_t )numJoints * sizeof( idJointMat );
+		if( memcmp( sibInv, baseInv, invBytes ) == 0 )
+		{
+			sibStatic->sharesRigWithBase = true;
+		}
+	}
+}
+
+static void R_ClearModelLods( idRenderModel* model )
+{
+	if( model == NULL )
+	{
+		return;
+	}
+	for( int level = 1; level <= 3; level++ )
+	{
+		if( idRenderModelStatic* oldSib = dynamic_cast<idRenderModelStatic*>( model->Lod( level ) ) )
+		{
+			oldSib->sharesRigWithBase = false;
+		}
+		model->SetLod( level, NULL );
+	}
+}
+
 void idRenderModelManagerLocal::LoadModelLods( int modelIndex )
 {
 	if( loadingLods || !insideLevelLoad || !modelLodEnabled || lodResolvedLoad[modelIndex] == modelLevelLoadCount )
@@ -586,7 +632,7 @@ void idRenderModelManagerLocal::LoadModelLods( int modelIndex )
 	}
 	const idImportOptions* lodOptions = R_FindModelDefImportOptions( model->GetModelDefName() );
 	loadingLods = true;
-	for( int level = 1; level <= 3; level++ ) { model->SetLod( level, NULL ); }
+	R_ClearModelLods( model );
 	for( int level = 1; level <= 3; level++ )
 	{
 		const idStr name = base + va( "_lod%d.", level ) + extension;
@@ -608,10 +654,11 @@ void idRenderModelManagerLocal::LoadModelLods( int modelIndex )
 		if( !matches )
 		{
 			common->Warning( "LOD %s has incompatible joints or exceeds base bounds; dropping %s chain", name.c_str(), model->Name() );
-			for( int n = 1; n <= 3; n++ ) { model->SetLod( n, NULL ); }
+			R_ClearModelLods( model );
 			break;
 		}
 		model->SetLod( level, sibling );
+		R_UpdateLodSharedRig( model, sibling );
 		sibling->SetLevelLoadReferenced( true );
 	}
 	loadingLods = false;
@@ -1410,6 +1457,20 @@ void idRenderModelManagerLocal::ReloadModels( bool forceAll )
 		bytes += model->Memory();
 	}
 
+	// WP-F1: re-validate bitwise invertedDefaultPose equality for all LOD chains after hot-reload
+	for( int i = 1; i < models.Num(); i++ )
+	{
+		idRenderModel* baseModel = models[ i ];
+		if( baseModel == NULL || baseModel->NumLods() <= 0 )
+		{
+			continue;
+		}
+		for( int level = 1; level <= baseModel->NumLods(); level++ )
+		{
+			R_UpdateLodSharedRig( baseModel, baseModel->Lod( level ) );
+		}
+	}
+
 	// The new geometry goes into the static buffers, as a level load puts it there: without them each surface is copied into the
 	// frame's buffers every frame, by every job that draws it. What the old geometry held there stays until the next level
 	// load, so a reload that would fill a set leaves it out. Twice the models' memory is more than either set takes
@@ -1512,7 +1573,7 @@ void idRenderModelManagerLocal::BeginLevelLoad()
 		}
 
 		model->SetLevelLoadReferenced( false );
-		for( int level = 1; level <= 3; level++ ) { model->SetLod( level, NULL ); }
+		R_ClearModelLods( model );
 	}
 
 #if !defined( DMAP )

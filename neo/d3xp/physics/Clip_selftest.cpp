@@ -118,6 +118,10 @@ typedef struct clipTestScene_s
 	clipStats_t				liveStats;			// the num* counters
 	uint64					liveVerifyChecks;	// CQ2: keep clipCensus untouched by tests
 	uint64					liveVerifyDiffs;
+	uint64					liveCullPassed;		// WP-CQ1: keep clipCensus cull counts untouched by tests
+	uint64					liveCullActiveCulled;
+	uint64					liveCullDryCulled;
+	uint64					liveCullViolation;
 } clipTestScene_t;
 
 static void ClipTest_AddProbe( clipTestScene_t& scene, idClipModel* probe, const idVec3& origin, const idMat3& axis )
@@ -143,6 +147,7 @@ void idClip::BeginTest( clipTestScene_t& scene )
 	scene.liveMapStats = mapStats;
 	GetStatistics( scene.liveStats );
 	Clip_GetSectorVerifyCounts( scene.liveVerifyChecks, scene.liveVerifyDiffs );
+	Clip_GetCullCounts( scene.liveCullPassed, scene.liveCullActiveCulled, scene.liveCullDryCulled, scene.liveCullViolation );
 
 	idVec3 maxSector = vec3_origin;
 	clipSectors = new( TAG_PHYSICS_CLIP ) clipSector_t[scene.liveNumSectors];
@@ -188,6 +193,7 @@ void idClip::EndTest( clipTestScene_t& scene )
 	numGatherCandidates = scene.liveStats.numGatherCandidates;
 	numTrmQueries = scene.liveStats.numTrmQueries;
 	Clip_SetSectorVerifyCounts( scene.liveVerifyChecks, scene.liveVerifyDiffs );
+	Clip_SetCullCounts( scene.liveCullPassed, scene.liveCullActiveCulled, scene.liveCullDryCulled, scene.liveCullViolation );
 
 	for( int i = 0; i < scene.renderHandles.Num(); i++ )
 	{
@@ -493,13 +499,18 @@ void idClip::TraceTest( int count, int seed )
 	}
 	BeginTest( scene );
 
+	const int savedClipCull = g_clipCull.GetInteger();
+	const bool savedClipCullVerify = g_clipCullVerify.GetBool();
+
 	unsigned int inputCRC;
-	unsigned int crcs[2][TEST_NUM];
+	unsigned int crcs[3][TEST_NUM];
 	int cases[TEST_NUM], hits[TEST_NUM], probeHits[TEST_NUM];
 	memset( cases, 0, sizeof( cases ) );
 	memset( hits, 0, sizeof( hits ) );
 	memset( probeHits, 0, sizeof( probeHits ) );
 	CRC32_InitChecksum( inputCRC );
+
+	uint64 mainPassed = 0, mainActiveCulled = 0, mainDryCulled = 0, mainViolations = 0;
 
 	// of the last case, which is printed
 	trace_t trace;
@@ -508,9 +519,30 @@ void idClip::TraceTest( int count, int seed )
 	int result = 0;
 	memset( &trace, 0, sizeof( trace ) );
 
-	for( int pass = 0; pass < 2; pass++ )
+	// Pass 0: g_clipCull 0 baseline
+	// Pass 1: g_clipCull 1 + g_clipCullVerify 1 (bit-identical digest + 0 violations)
+	// Pass 2: g_clipCull 1 fast path over touchCount wraparound
+	for( int pass = 0; pass < 3; pass++ )
 	{
-		touchCount = pass == 0 ? 0 : 0xFFFFFFFFU - count / 4;
+		if( pass == 0 )
+		{
+			g_clipCull.SetInteger( 0 );
+			g_clipCullVerify.SetBool( false );
+			touchCount = 0;
+		}
+		else if( pass == 1 )
+		{
+			g_clipCull.SetInteger( 1 );
+			g_clipCullVerify.SetBool( true );
+			Clip_SetCullCounts( 0, 0, 0, 0 );
+			touchCount = 0;
+		}
+		else
+		{
+			g_clipCull.SetInteger( 1 );
+			g_clipCullVerify.SetBool( false );
+			touchCount = 0xFFFFFFFFU - count / 4;
+		}
 		for( int i = 0; i < TEST_NUM; i++ )
 		{
 			CRC32_InitChecksum( crcs[pass][i] );
@@ -710,25 +742,407 @@ void idClip::TraceTest( int count, int seed )
 		{
 			CRC32_FinishChecksum( crcs[pass][i] );
 		}
+		if( pass == 1 )
+		{
+			Clip_GetCullCounts( mainPassed, mainActiveCulled, mainDryCulled, mainViolations );
+		}
 	}
 	CRC32_FinishChecksum( inputCRC );
+
+	// WP-CQ1 regression check 1: stack-local TraceBounds across 16 distinct bounds sizes must NEVER grow
+	// traceModelCache (saved or unsaved), and must match bit-for-bit across g_clipCull 0, dry-verify, and g_clipCull 1.
+	const int savedCacheBefore = idClipModel::GetTraceModelCacheCount();
+	const int unsavedCacheBefore = Clip_GetUnsavedTraceModelCacheCount();
+	unsigned int tbCRC[3];
+	uint64 tbDryPassed = 0, tbDryActive = 0, tbDryCulled = 0, tbDryViolations = 0;
+	uint64 tbActPassed = 0, tbActActive = 0, tbActDry = 0, tbActViolations = 0;
+	for( int tbPass = 0; tbPass < 3; tbPass++ )
+	{
+		if( tbPass == 0 )
+		{
+			g_clipCull.SetInteger( 0 );
+			g_clipCullVerify.SetBool( false );
+		}
+		else if( tbPass == 1 )
+		{
+			g_clipCull.SetInteger( 0 );
+			g_clipCullVerify.SetBool( true );
+			Clip_SetCullCounts( 0, 0, 0, 0 );
+		}
+		else
+		{
+			g_clipCull.SetInteger( 1 );
+			g_clipCullVerify.SetBool( true );
+			Clip_SetCullCounts( 0, 0, 0, 0 );
+		}
+
+		CRC32_InitChecksum( tbCRC[tbPass] );
+		idRandom2 tbRand( ( unsigned int )seed ^ 0x13579BDFU );
+		for( int k = 0; k < 16; k++ )
+		{
+			const idClipModel* targetProbe = scene.probes[k % numNear];
+			const idVec3 aim = ClipTest_Point( tbRand, targetProbe->GetAbsBounds() );
+			const idVec3 dir = ClipTest_Dir( tbRand );
+			const idVec3 tbStart = aim - dir * 192.0f;
+			const idVec3 tbEnd = aim + dir * 192.0f;
+			const idBounds tbBounds(
+				idVec3( -3.1875f - k * 1.125f, -4.3125f - k * 0.875f, -2.5625f - ( k & 3 ) * 1.25f ),
+				idVec3( 5.6875f + k * 0.9375f, 6.1875f + k * 1.3125f, 9.8125f + k * 2.125f ) );
+			const int tbMask = clipTestMasks[k % NUM_CLIP_TEST_MASKS];
+
+			trace_t tbTrace;
+			memset( &tbTrace, 0, sizeof( tbTrace ) );
+			const int tbHit = TraceBounds( tbTrace, tbStart, tbEnd, tbBounds, tbMask, NULL ) ? 1 : 0;
+			CRC32_UpdateChecksum( tbCRC[tbPass], &tbHit, sizeof( tbHit ) );
+			CRC32_UpdateChecksum( tbCRC[tbPass], &tbTrace.fraction, sizeof( tbTrace.fraction ) );
+			CRC32_UpdateChecksum( tbCRC[tbPass], &tbTrace.endpos, sizeof( tbTrace.endpos ) );
+			CRC32_UpdateChecksum( tbCRC[tbPass], &tbTrace.endAxis, sizeof( tbTrace.endAxis ) );
+			if( tbHit )
+			{
+				ClipTest_ContactCRC( tbCRC[tbPass], tbTrace.c );
+			}
+		}
+		CRC32_FinishChecksum( tbCRC[tbPass] );
+		if( tbPass == 1 )
+		{
+			Clip_GetCullCounts( tbDryPassed, tbDryActive, tbDryCulled, tbDryViolations );
+		}
+		else if( tbPass == 2 )
+		{
+			Clip_GetCullCounts( tbActPassed, tbActActive, tbActDry, tbActViolations );
+		}
+	}
+	const int savedCacheAfter = idClipModel::GetTraceModelCacheCount();
+	const int unsavedCacheAfter = Clip_GetUnsavedTraceModelCacheCount();
+	const bool traceBoundsNoLeak = ( savedCacheAfter == savedCacheBefore ) && ( unsavedCacheAfter == unsavedCacheBefore );
+	const bool traceBoundsParity = ( tbCRC[0] == tbCRC[1] ) && ( tbCRC[0] == tbCRC[2] );
+	const uint64 traceBoundsViolations = tbDryViolations + tbActViolations;
 
 	movers.DeleteContents( true );
 	const int numProbes = scene.probes.Num();
 	const int numRender = scene.renderHandles.Num();
 	EndTest( scene );
 
-	const bool repeats = memcmp( crcs[0], crcs[1], sizeof( crcs[0] ) ) == 0;
+	// WP-CQ1 regression check 2: scaled (non-orthonormal axis) candidates must bypass slab culling safely.
+	// Includes a 0.5x scaled probe whose CM Transpose() collides at 2.0x (larger than world absBounds):
+	// the diagonal ray (-24, 5, 0) -> (16, 25, 0) misses absBounds [-6, 6]^3 but hits CM at fraction 0.0875.
+	unsigned int scaledCRC[2];
+	uint64 scaledPassed = 0, scaledActiveCulled = 0, scaledDryCulled = 0, scaledViolations = 0;
+	bool scaledTrapHit = false;
+	{
+		clipTestScene_t scaledScene;
+		idTraceModel scaledBox10;
+		scaledBox10.SetupBox( idBounds( idVec3( -10.0f, -10.0f, -10.0f ), idVec3( 10.0f, 10.0f, 10.0f ) ) );
+		idTraceModel scaledBox12;
+		scaledBox12.SetupBox( idBounds( idVec3( -12.0f, -12.0f, -12.0f ), idVec3( 12.0f, 12.0f, 12.0f ) ) );
+
+		const idMat3 rot45 = idRotation( vec3_origin, idVec3( 0.0f, 0.0f, 1.0f ), 45.0f ).ToMat3();
+		const idMat3 scaleHalf = mat3_identity * 0.5f;
+		const idMat3 scaleDoubleRot = rot45 * 2.0f;
+		idMat3 scaleNonUniform = rot45;
+		scaleNonUniform[0] *= 0.5f;
+		scaleNonUniform[1] *= 1.5f;
+		scaleNonUniform[2] *= 0.75f;
+
+		const idVec3 scaledOrigins[3] =
+		{
+			idVec3( 0.0f, 0.0f, 0.0f ),
+			idVec3( 256.0f, 0.0f, 0.0f ),
+			idVec3( 512.0f, 0.0f, 0.0f )
+		};
+		const idMat3 scaledAxes[3] = { scaleHalf, scaleDoubleRot, scaleNonUniform };
+
+		for( int p = 0; p < 3; p++ )
+		{
+			idClipModel* sp = new( TAG_PHYSICS_CLIP ) idClipModel( ( p == 2 ) ? scaledBox12 : scaledBox10, false );
+			sp->SetContents( CONTENTS_SOLID );
+			ClipTest_AddProbe( scaledScene, sp, scaledOrigins[p], scaledAxes[p] );
+		}
+
+		idTraceModel scaledMoverTrm;
+		scaledMoverTrm.SetupBox( idBounds( idVec3( -4.0f, -4.0f, -4.0f ), idVec3( 4.0f, 4.0f, 4.0f ) ) );
+		idClipModel scaledMover( scaledMoverTrm, false );
+
+		BeginTest( scaledScene );
+
+		for( int sPass = 0; sPass < 2; sPass++ )
+		{
+			if( sPass == 0 )
+			{
+				g_clipCull.SetInteger( 0 );
+				g_clipCullVerify.SetBool( false );
+			}
+			else
+			{
+				g_clipCull.SetInteger( 1 );
+				g_clipCullVerify.SetBool( true );
+				Clip_SetCullCounts( 0, 0, 0, 0 );
+			}
+
+			CRC32_InitChecksum( scaledCRC[sPass] );
+
+			// Exact 0.5x Transpose() trap ray (skips world via TranslationEntities so map brushes never block it)
+			trace_t trapTrace;
+			memset( &trapTrace, 0, sizeof( trapTrace ) );
+			TranslationEntities( trapTrace, idVec3( -24.0f, 5.0f, 0.0f ), idVec3( 16.0f, 25.0f, 0.0f ), NULL, mat3_identity, CONTENTS_SOLID, NULL );
+			const int trapHit = ( trapTrace.fraction < 1.0f ) ? 1 : 0;
+			if( sPass == 1 )
+			{
+				scaledTrapHit = ( trapHit != 0 );
+			}
+			CRC32_UpdateChecksum( scaledCRC[sPass], &trapHit, sizeof( trapHit ) );
+			CRC32_UpdateChecksum( scaledCRC[sPass], &trapTrace.fraction, sizeof( trapTrace.fraction ) );
+			CRC32_UpdateChecksum( scaledCRC[sPass], &trapTrace.endpos, sizeof( trapTrace.endpos ) );
+			if( trapHit )
+			{
+				ClipTest_ContactCRC( scaledCRC[sPass], trapTrace.c );
+			}
+
+			idRandom2 sRand( ( unsigned int )seed ^ 0x2468ACE0U );
+			for( int p = 0; p < 3; p++ )
+			{
+				for( int k = 0; k < 24; k++ )
+				{
+					const idVec3 offset = ClipTest_Vec( sRand, 14.0f );
+					const idVec3 dir = ClipTest_Dir( sRand );
+					const idVec3 sStart = scaledOrigins[p] + offset - dir * 64.0f;
+					const idVec3 sEnd = scaledOrigins[p] + offset + dir * 64.0f;
+					const idClipModel* sMdl = ( ( k & 1 ) != 0 ) ? &scaledMover : NULL;
+					const idMat3 sAxis = ( ( k & 2 ) != 0 ) ? rot45 : mat3_identity;
+
+					trace_t sTrace;
+					memset( &sTrace, 0, sizeof( sTrace ) );
+					int sHit = 0;
+					if( ( k & 3 ) == 3 )
+					{
+						sHit = TraceBounds( sTrace, sStart, sEnd, scaledMoverTrm.bounds, CONTENTS_SOLID, NULL ) ? 1 : 0;
+					}
+					else
+					{
+						TranslationEntities( sTrace, sStart, sEnd, sMdl, sAxis, CONTENTS_SOLID, NULL );
+						sHit = ( sTrace.fraction < 1.0f ) ? 1 : 0;
+					}
+					CRC32_UpdateChecksum( scaledCRC[sPass], &sHit, sizeof( sHit ) );
+					CRC32_UpdateChecksum( scaledCRC[sPass], &sTrace.fraction, sizeof( sTrace.fraction ) );
+					CRC32_UpdateChecksum( scaledCRC[sPass], &sTrace.endpos, sizeof( sTrace.endpos ) );
+					CRC32_UpdateChecksum( scaledCRC[sPass], &sTrace.endAxis, sizeof( sTrace.endAxis ) );
+					if( sHit )
+					{
+						ClipTest_ContactCRC( scaledCRC[sPass], sTrace.c );
+					}
+				}
+			}
+			CRC32_FinishChecksum( scaledCRC[sPass] );
+			if( sPass == 1 )
+			{
+				Clip_GetCullCounts( scaledPassed, scaledActiveCulled, scaledDryCulled, scaledViolations );
+			}
+		}
+
+		EndTest( scaledScene );
+	}
+
+	// WP-CQ1 regression check 3 (Fable M1): rotated candidate inside Motion (rotation-inflated gather).
+	// Moving 32-unit cube from (-25, -80, 17.2) to (0, 0, 16.2) rotating 15 deg about Z vs a small 45-deg rotated
+	// brush whose top face lies in z = 0 around (21, 0). Stage 1 world-AABB previously false-culled this hit.
+	// Note: idClip::Motion returns true on hit while setting results.fraction = Max(translational, rotational).
+	unsigned int motionTrapCRC[2];
+	uint64 motionTrapPassed = 0, motionTrapActiveCulled = 0, motionTrapDryCulled = 0, motionTrapViolations = 0;
+	bool motionTrapHit = false;
+	{
+		clipTestScene_t motionScene;
+		const idVec3 emptyOff( 0.0f, 0.0f, 50000.0f );
+		idTraceModel brushTrm;
+		brushTrm.SetupBox( idBounds( idVec3( -2.0f, -2.0f, -2.0f ), idVec3( 2.0f, 2.0f, 0.0f ) ) );
+		const idMat3 rot45 = idRotation( vec3_origin, idVec3( 0.0f, 0.0f, 1.0f ), 45.0f ).ToMat3();
+		idClipModel* brushProbe = new( TAG_PHYSICS_CLIP ) idClipModel( brushTrm, false );
+		brushProbe->SetContents( CONTENTS_SOLID );
+		ClipTest_AddProbe( motionScene, brushProbe, idVec3( 21.0f, 0.0f, 0.0f ) + emptyOff, rot45 );
+
+		idTraceModel cubeTrm;
+		cubeTrm.SetupBox( idBounds( idVec3( -16.0f, -16.0f, -16.0f ), idVec3( 16.0f, 16.0f, 16.0f ) ) );
+		idClipModel cubeMover( cubeTrm, false );
+		const idVec3 motionStart = idVec3( -25.0f, -80.0f, 17.2f ) + emptyOff;
+		const idVec3 motionEnd = idVec3( 0.0f, 0.0f, 16.2f ) + emptyOff;
+		const idRotation rot15( motionStart, idVec3( 0.0f, 0.0f, 1.0f ), 15.0f );
+
+		BeginTest( motionScene );
+		for( int mPass = 0; mPass < 2; mPass++ )
+		{
+			if( mPass == 0 )
+			{
+				g_clipCull.SetInteger( 0 );
+				g_clipCullVerify.SetBool( false );
+			}
+			else
+			{
+				g_clipCull.SetInteger( 1 );
+				g_clipCullVerify.SetBool( true );
+				Clip_SetCullCounts( 0, 0, 0, 0 );
+			}
+
+			CRC32_InitChecksum( motionTrapCRC[mPass] );
+			trace_t mTrace;
+			memset( &mTrace, 0, sizeof( mTrace ) );
+			const int mHit = Motion( mTrace, motionStart, motionEnd, rot15, &cubeMover, mat3_identity, CONTENTS_SOLID, NULL ) ? 1 : 0;
+			if( mPass == 1 )
+			{
+				motionTrapHit = ( mHit != 0 ) && ( mTrace.c.id == 1 );
+			}
+			CRC32_UpdateChecksum( motionTrapCRC[mPass], &mHit, sizeof( mHit ) );
+			CRC32_UpdateChecksum( motionTrapCRC[mPass], &mTrace.fraction, sizeof( mTrace.fraction ) );
+			CRC32_UpdateChecksum( motionTrapCRC[mPass], &mTrace.endpos, sizeof( mTrace.endpos ) );
+			CRC32_UpdateChecksum( motionTrapCRC[mPass], &mTrace.endAxis, sizeof( mTrace.endAxis ) );
+			if( mHit )
+			{
+				ClipTest_ContactCRC( motionTrapCRC[mPass], mTrace.c );
+			}
+			CRC32_FinishChecksum( motionTrapCRC[mPass] );
+			if( mPass == 1 )
+			{
+				Clip_GetCullCounts( motionTrapPassed, motionTrapActiveCulled, motionTrapDryCulled, motionTrapViolations );
+			}
+		}
+		EndTest( motionScene );
+	}
+
+	// WP-CQ1 regression check 4 (Carbon MAJOR-2): offset local bounds [10000..10020] under near-unit scaled axes
+	// (0.9996x, 0.99996x, and 30-deg rotated * 0.99996x) must never suffer Stage 1 forward-vs-Transpose false culls.
+	unsigned int offsetScaleCRC[2];
+	uint64 offsetScalePassed = 0, offsetScaleActiveCulled = 0, offsetScaleDryCulled = 0, offsetScaleViolations = 0;
+	bool offsetTrapHit = false;
+	{
+		clipTestScene_t offsetScene;
+		idTraceModel offsetBox;
+		offsetBox.SetupBox( idBounds( idVec3( 10000.0f, -10.0f, -10.0f ), idVec3( 10020.0f, 10.0f, 10.0f ) ) );
+		const idMat3 rot30 = idRotation( vec3_origin, idVec3( 0.0f, 0.0f, 1.0f ), 30.0f ).ToMat3();
+		const idMat3 offsetAxes[3] =
+		{
+			mat3_identity * 0.9996f,
+			mat3_identity * 0.99996f,
+			rot30 * 0.99996f
+		};
+		for( int p = 0; p < 3; p++ )
+		{
+			idClipModel* op = new( TAG_PHYSICS_CLIP ) idClipModel( offsetBox, false );
+			op->SetContents( CONTENTS_SOLID );
+			ClipTest_AddProbe( offsetScene, op, vec3_origin, offsetAxes[p] );
+		}
+
+		BeginTest( offsetScene );
+		for( int oPass = 0; oPass < 2; oPass++ )
+		{
+			if( oPass == 0 )
+			{
+				g_clipCull.SetInteger( 0 );
+				g_clipCullVerify.SetBool( false );
+			}
+			else
+			{
+				g_clipCull.SetInteger( 1 );
+				g_clipCullVerify.SetBool( true );
+				Clip_SetCullCounts( 0, 0, 0, 0 );
+			}
+
+			CRC32_InitChecksum( offsetScaleCRC[oPass] );
+			const idVec3 rayStart( 10016.0f, -20.0f, 0.0f );
+			const idVec3 rayEnd( 10026.0f, 20.0f, 0.0f );
+			const idVec3 rays[2][2] =
+			{
+				{ rayStart, rayEnd },
+				{ rayStart * rot30, rayEnd * rot30 }
+			};
+			int hitsFound = 0;
+			for( int r = 0; r < 2; r++ )
+			{
+				trace_t oTrace;
+				memset( &oTrace, 0, sizeof( oTrace ) );
+				TranslationEntities( oTrace, rays[r][0], rays[r][1], NULL, mat3_identity, CONTENTS_SOLID, NULL );
+				const int oHit = ( oTrace.fraction < 1.0f ) ? 1 : 0;
+				hitsFound += oHit;
+				CRC32_UpdateChecksum( offsetScaleCRC[oPass], &oHit, sizeof( oHit ) );
+				CRC32_UpdateChecksum( offsetScaleCRC[oPass], &oTrace.fraction, sizeof( oTrace.fraction ) );
+				CRC32_UpdateChecksum( offsetScaleCRC[oPass], &oTrace.endpos, sizeof( oTrace.endpos ) );
+				if( oHit )
+				{
+					ClipTest_ContactCRC( offsetScaleCRC[oPass], oTrace.c );
+				}
+			}
+			if( oPass == 1 )
+			{
+				offsetTrapHit = ( hitsFound == 2 );
+			}
+			CRC32_FinishChecksum( offsetScaleCRC[oPass] );
+			if( oPass == 1 )
+			{
+				Clip_GetCullCounts( offsetScalePassed, offsetScaleActiveCulled, offsetScaleDryCulled, offsetScaleViolations );
+			}
+		}
+		EndTest( offsetScene );
+	}
+
+	g_clipCull.SetInteger( savedClipCull );
+	g_clipCullVerify.SetBool( savedClipCullVerify );
+
+	const bool cullMatches = memcmp( crcs[0], crcs[1], sizeof( crcs[0] ) ) == 0;
+	const bool wrapMatches = memcmp( crcs[0], crcs[2], sizeof( crcs[0] ) ) == 0;
+	const bool mainBucketsOk = ( mainDryCulled == 0 );
+	const bool traceBoundsBucketsOk = ( tbDryActive == 0 ) && ( tbActDry == 0 ) && ( tbDryPassed == tbActPassed ) && ( tbDryCulled == tbActActive );
+	const bool scaledParity = ( scaledCRC[0] == scaledCRC[1] );
+	const bool scaledGuardOk = ( scaledPassed > 0 ) && ( scaledActiveCulled == 0 ) && ( scaledDryCulled == 0 );
+	const bool motionTrapParity = ( motionTrapCRC[0] == motionTrapCRC[1] );
+	const bool offsetScaleParity = ( offsetScaleCRC[0] == offsetScaleCRC[1] );
+	const bool allPassed = cullMatches && wrapMatches && mainBucketsOk && ( mainViolations == 0 ) &&
+						   traceBoundsNoLeak && traceBoundsParity && traceBoundsBucketsOk && ( traceBoundsViolations == 0 ) &&
+						   scaledParity && scaledGuardOk && ( scaledViolations == 0 ) && scaledTrapHit &&
+						   motionTrapParity && motionTrapHit && ( motionTrapViolations == 0 ) &&
+						   offsetScaleParity && offsetTrapHit && ( offsetScaleViolations == 0 );
+
 	gameLocal.Printf( "clipTraceTest: %s, count %d, seed %d: %d probes ( %d brush models, %d render models, %d past 131072 ), input 0x%08x\n",
 					  gameLocal.GetMapName(), count, seed, numProbes, numInline, numRender, numFar, inputCRC );
 	for( int i = 0; i < TEST_NUM; i++ )
 	{
-		gameLocal.Printf( "  %-12s %7d cases %7d hit %7d on a probe  digest 0x%08x%s\n", testNames[i], cases[i], hits[i], probeHits[i], crcs[0][i],
-						  crcs[0][i] == crcs[1][i] ? "" : "  the second run DIFFERS" );
+		const bool rowCullOk = ( crcs[0][i] == crcs[1][i] );
+		const bool rowWrapOk = ( crcs[0][i] == crcs[2][i] );
+		gameLocal.Printf( "  %-12s %7d cases %7d hit %7d on a probe  digest 0x%08x%s%s\n", testNames[i], cases[i], hits[i], probeHits[i], crcs[0][i],
+						  rowCullOk ? "" : "  g_clipCull 1 DIFFERS",
+						  rowWrapOk ? "" : "  wrap run DIFFERS" );
 	}
 	gameLocal.Printf( "  last case: %s from ( %.9g %.9g %.9g ) to ( %.9g %.9g %.9g ): result %d fraction %.9g end ( %.9g %.9g %.9g )\n", testNames[( count - 1 ) % TEST_NUM],
 					  start.x, start.y, start.z, end.x, end.y, end.z, result, trace.fraction, trace.endpos.x, trace.endpos.y, trace.endpos.z );
-	gameLocal.Printf( "clipTraceTest: digest 0x%08x, second run %s\n", CRC32_BlockChecksum( crcs[0], sizeof( crcs[0] ) ), repeats ? "equal" : "DIFFERENT" );
+	gameLocal.Printf( "clipTraceTest: digest 0x%08x, g_clipCull parity %s ( passed %llu, culled %llu, violations %llu ), wrap %s\n",
+					  CRC32_BlockChecksum( crcs[0], sizeof( crcs[0] ) ), cullMatches ? "equal" : "DIFFERENT",
+					  ( unsigned long long )mainPassed, ( unsigned long long )mainActiveCulled, ( unsigned long long )mainViolations,
+					  wrapMatches ? "equal" : "DIFFERENT" );
+	gameLocal.Printf( "clipTraceTest: TraceBounds cache check: saved %d->%d, unsaved %d->%d, parity %s ( dryCulled %llu, activeCulled %llu, violations %llu ): %s\n",
+					  savedCacheBefore, savedCacheAfter, unsavedCacheBefore, unsavedCacheAfter,
+					  traceBoundsParity ? "equal" : "DIFFERENT", ( unsigned long long )tbDryCulled, ( unsigned long long )tbActActive,
+					  ( unsigned long long )traceBoundsViolations,
+					  ( traceBoundsNoLeak && traceBoundsParity && traceBoundsBucketsOk && traceBoundsViolations == 0 ) ? "PASS" : "FAIL" );
+	gameLocal.Printf( "clipTraceTest: scaled non-orthonormal probe check: trapHit %d, parity %s ( passed %llu, culled %llu, violations %llu ): %s\n",
+					  scaledTrapHit ? 1 : 0, scaledParity ? "equal" : "DIFFERENT",
+					  ( unsigned long long )scaledPassed, ( unsigned long long )scaledActiveCulled, ( unsigned long long )scaledViolations,
+					  ( scaledParity && scaledGuardOk && scaledViolations == 0 && scaledTrapHit ) ? "PASS" : "FAIL" );
+	gameLocal.Printf( "clipTraceTest: Motion rotated-candidate trap (M1): hit %d, parity %s ( passed %llu, culled %llu, violations %llu ): %s\n",
+					  motionTrapHit ? 1 : 0, motionTrapParity ? "equal" : "DIFFERENT",
+					  ( unsigned long long )motionTrapPassed, ( unsigned long long )motionTrapActiveCulled, ( unsigned long long )motionTrapViolations,
+					  ( motionTrapParity && motionTrapHit && motionTrapViolations == 0 ) ? "PASS" : "FAIL" );
+	gameLocal.Printf( "clipTraceTest: offset near-unit scale trap (MAJOR-2): hit %d, parity %s ( passed %llu, culled %llu, violations %llu ): %s\n",
+					  offsetTrapHit ? 1 : 0, offsetScaleParity ? "equal" : "DIFFERENT",
+					  ( unsigned long long )offsetScalePassed, ( unsigned long long )offsetScaleActiveCulled, ( unsigned long long )offsetScaleViolations,
+					  ( offsetScaleParity && offsetTrapHit && offsetScaleViolations == 0 ) ? "PASS" : "FAIL" );
+	gameLocal.Printf( "clipTraceTest: OVERALL %s\n", allPassed ? "PASS" : "FAIL" );
+
+	if( !allPassed )
+	{
+		gameLocal.Warning( "clipTraceTest: WP-CQ1 verification FAILED (cullMatches=%d wrapMatches=%d mainBuckets=%d mainViol=%llu tbNoLeak=%d tbParity=%d tbBuckets=%d tbViol=%llu scaledParity=%d scaledGuard=%d scaledViol=%llu trapHit=%d motionParity=%d motionHit=%d motionViol=%llu offsetParity=%d offsetHit=%d offsetViol=%llu)",
+						   cullMatches ? 1 : 0, wrapMatches ? 1 : 0, mainBucketsOk ? 1 : 0, ( unsigned long long )mainViolations,
+						   traceBoundsNoLeak ? 1 : 0, traceBoundsParity ? 1 : 0, traceBoundsBucketsOk ? 1 : 0, ( unsigned long long )traceBoundsViolations,
+						   scaledParity ? 1 : 0, scaledGuardOk ? 1 : 0, ( unsigned long long )scaledViolations, scaledTrapHit ? 1 : 0,
+						   motionTrapParity ? 1 : 0, motionTrapHit ? 1 : 0, ( unsigned long long )motionTrapViolations,
+						   offsetScaleParity ? 1 : 0, offsetTrapHit ? 1 : 0, ( unsigned long long )offsetScaleViolations );
+	}
+	assert( allPassed );
 }
 
 /*

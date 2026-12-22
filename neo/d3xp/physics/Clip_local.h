@@ -105,7 +105,35 @@ typedef struct listParms_s
 	//puncho end
 } listParms_t;
 
+typedef struct trmCache_s
+{
+	idTraceModel			trm;
+	idBounds				expandedBounds;	// WP-CQ1: trm.bounds (enclosing all verts) expanded by 1e-3f
+	int						refCount;
+	float					volume;
+	idVec3					centerOfMass;
+	idMat3					inertiaTensor;
+} trmCache_t;
+
+static const float CLIP_TRM_BOUNDS_EXPAND = 1e-3f;
+
+static ID_INLINE idBounds Clip_ExpandTraceModelBounds( const idTraceModel& trm )
+{
+	idBounds b = trm.bounds;
+	if( !b.IsCleared() )
+	{
+		for( int i = 0; i < trm.numVerts; i++ )
+		{
+			b.AddPoint( trm.verts[i] );
+		}
+		b.ExpandSelf( CLIP_TRM_BOUNDS_EXPAND );
+	}
+	return b;
+}
+
 extern idCVar g_clipSectorPack;
+extern idCVar g_clipCull;
+extern idCVar g_clipCullVerify;
 #if !defined( ID_RETAIL )
 extern idCVar g_clipSectorVerify;
 #endif
@@ -114,10 +142,13 @@ extern idVec3 vec3_boxEpsilon;
 extern idBlockAlloc<clipLink_t, 1024> clipLinkAllocator;
 
 void Clip_FreeSectorPacks( clipSector_t* sectors, int count );
+int Clip_GetUnsavedTraceModelCacheCount();
 
 #if !defined( ID_RETAIL )
 void Clip_GetSectorVerifyCounts( uint64& checks, uint64& diffs );
 void Clip_SetSectorVerifyCounts( uint64 checks, uint64 diffs );
+void Clip_GetCullCounts( uint64& passed, uint64& activeCulled, uint64& dryCulled, uint64& violation );
+void Clip_SetCullCounts( uint64 passed, uint64 activeCulled, uint64 dryCulled, uint64 violation );
 #endif
 
 #endif /* !__CLIP_LOCAL_H__ */

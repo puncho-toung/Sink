@@ -2386,6 +2386,7 @@ void idActor::SyncAnimChannels( int channel, int syncToChannel, int blendFrames 
 					headAnimator->PlayAnim( ANIMCHANNEL_ALL, anim, gameLocal.time, blendTime );
 					headAnimator->CurrentAnim( ANIMCHANNEL_ALL )->SetCycleCount( cycle );
 					headAnimator->CurrentAnim( ANIMCHANNEL_ALL )->SetStartTime( starttime );
+					headAnimator->ForceUpdate();
 				}
 				else
 				{
@@ -2415,6 +2416,7 @@ void idActor::SyncAnimChannels( int channel, int syncToChannel, int blendFrames 
 					animator.PlayAnim( channel, anim, gameLocal.time, blendTime );
 					animator.CurrentAnim( channel )->SetCycleCount( cycle );
 					animator.CurrentAnim( channel )->SetStartTime( starttime );
+					animator.ForceUpdate();
 				}
 			}
 		}
@@ -3515,6 +3517,7 @@ void idActor::Event_SetSyncedAnimWeight( int channel, int anim, float weight )
 		default:
 			gameLocal.Error( "Unknown anim group" );
 	}
+	animator.ForceUpdate();
 }
 
 /*

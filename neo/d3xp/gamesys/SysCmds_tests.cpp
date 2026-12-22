@@ -2515,5 +2515,139 @@ void Cmd_EventChain_f( const idCmdArgs& args )
 	target->PostEventMS( &EV_StormChain, 0, n );
 	gameLocal.Printf( "eventChain: posted a chain of %d links to the %s queue (allocated %d before, %d after)\n", n, fast ? "fast" : "slow", before, idEvent::NumAllocated() );
 }
+
+/*
+==================
+Cmd_PoseCacheTest_f
+
+WP-F1 Gate F1-A same-tic ModelTrace freshness test + Gate AD2-3 animated joints CRC dump.
+1) Computes a deterministic CRC32 over every active idAnimatedEntity's renderEntity.joints[] (before mutating
+   anything, so running at identical fixed tics with r_poseBatchSort 0 vs 1 compares bit-exact joints).
+2) Picks an active animated entity with >= 2 anims, runs ModelTrace #1 (stamping lastBuiltPoseVersion = V1),
+   mutates animation via SetFrame/PlayAnim + Present() in the SAME frame, runs ModelTrace #2, and verifies
+   V2 != V1 && V2 != 0 && crc2 != crc1.
+==================
+*/
+void Cmd_PoseCacheTest_f( const idCmdArgs& args )
+{
+	if( !gameLocal.CheatsOk( false ) )
+	{
+		return;
+	}
+	if( gameRenderWorld == NULL )
+	{
+		gameLocal.Printf( "poseCacheTest: no renderWorld loaded\n" );
+		return;
+	}
+
+	// Sub-test 2 (captured FIRST before any mutation): Gate AD2-3 joint CRC across all animated entities
+	unsigned int jointsCRC = 0;
+	CRC32_InitChecksum( jointsCRC );
+	int animEntCount = 0;
+	idAnimatedEntity* probeEnt = NULL;
+
+	for( int i = 0; i < MAX_GENTITIES; i++ )
+	{
+		idEntity* ent = gameLocal.entities[i];
+		if( ent == NULL || !ent->IsType( idAnimatedEntity::Type ) )
+		{
+			continue;
+		}
+		idAnimatedEntity* animEnt = static_cast<idAnimatedEntity*>( ent );
+		const renderEntity_t* re = animEnt->GetRenderEntity();
+		if( re == NULL || re->joints == NULL || re->numJoints <= 0 || animEnt->GetModelDefHandle() == -1 )
+		{
+			continue;
+		}
+		animEntCount++;
+		const int entNum = animEnt->entityNumber;
+		const int numJoints = re->numJoints;
+		CRC32_UpdateChecksum( jointsCRC, &entNum, sizeof( entNum ) );
+		CRC32_UpdateChecksum( jointsCRC, &numJoints, sizeof( numJoints ) );
+		CRC32_UpdateChecksum( jointsCRC, re->joints, numJoints * ( int )sizeof( idJointMat ) );
+
+		if( probeEnt == NULL && ent->IsType( idActor::Type ) && re->callback != NULL && re->poseVersionPtr != NULL &&
+			animEnt->GetAnimator() != NULL && animEnt->GetAnimator()->NumAnims() > 1 && animEnt->entityNumber > 0 )
+		{
+			probeEnt = animEnt;
+		}
+	}
+	CRC32_FinishChecksum( jointsCRC );
+
+	if( probeEnt == NULL )
+	{
+		gameLocal.Printf( "poseCacheTest: no animated entity with >1 anim found (animEnts=%d jointsCRC=0x%08x)\n", animEntCount, jointsCRC );
+		return;
+	}
+
+	// Sub-test 1: Gate F1-A same-tic ModelTrace -> SetFrame/PlayAnim + Present -> ModelTrace freshness
+	idAnimator* anim = probeEnt->GetAnimator();
+	const renderEntity_t* re = probeEnt->GetRenderEntity();
+	const qhandle_t defHandle = probeEnt->GetModelDefHandle();
+	const idVec3 center = re->origin + re->bounds.GetCenter() * re->axis;
+	const idVec3 traceStart = center + idVec3( 64.0f, 0.0f, 0.0f );
+	const idVec3 traceEnd = center - idVec3( 64.0f, 0.0f, 0.0f );
+
+	modelTrace_t mt1;
+	memset( &mt1, 0, sizeof( mt1 ) );
+	gameRenderWorld->ModelTrace( mt1, defHandle, traceStart, traceEnd, 0.0f );
+	const uint64 v1 = R_ReadEntityPoseVersion( re );
+	const unsigned int crc1 = CRC32_BlockChecksum( re->joints, re->numJoints * ( int )sizeof( idJointMat ) );
+
+	// Pick an alternate anim whose joints differ from the current pose
+	const int numAnims = anim->NumAnims();
+	int chosenAnim = -1;
+	uint64 v2 = v1;
+	unsigned int crc2 = crc1;
+	auto presentInFrame = []( idAnimatedEntity* ent )
+	{
+		const bool savedNewFrame = gameLocal.isNewFrame;
+		gameLocal.isNewFrame = true;
+		ent->BecomeActive( TH_UPDATEVISUALS );
+		ent->Present();
+		gameLocal.isNewFrame = savedNewFrame;
+	};
+	for( int cand = 1; cand < numAnims && cand <= 24; cand++ )
+	{
+		anim->SetFrame( ANIMCHANNEL_ALL, cand, 1, gameLocal.time, 0 );
+		presentInFrame( probeEnt );
+
+		modelTrace_t mt2;
+		memset( &mt2, 0, sizeof( mt2 ) );
+		gameRenderWorld->ModelTrace( mt2, defHandle, traceStart, traceEnd, 0.0f );
+		v2 = R_ReadEntityPoseVersion( re );
+		crc2 = CRC32_BlockChecksum( re->joints, re->numJoints * ( int )sizeof( idJointMat ) );
+		if( v2 != v1 && v2 != 0 && crc2 != crc1 )
+		{
+			chosenAnim = cand;
+			break;
+		}
+	}
+
+	// Also verify PlayAnim on a zero-weight / same-tic channel refreshes poseVersion (Carbon MAJOR-1)
+	bool playAnimRefreshed = false;
+	uint64 v3 = v2;
+	if( chosenAnim > 0 )
+	{
+		const int nextAnim = ( chosenAnim + 1 < numAnims ) ? ( chosenAnim + 1 ) : 1;
+		anim->PlayAnim( ANIMCHANNEL_TORSO, nextAnim, gameLocal.time, 0 );
+		presentInFrame( probeEnt );
+		modelTrace_t mt3;
+		memset( &mt3, 0, sizeof( mt3 ) );
+		gameRenderWorld->ModelTrace( mt3, defHandle, traceStart, traceEnd, 0.0f );
+		v3 = R_ReadEntityPoseVersion( re );
+		playAnimRefreshed = ( v3 != v2 && v3 != 0 );
+	}
+
+	const bool f1aPassed = ( chosenAnim > 0 ) && ( v2 != v1 ) && ( v2 != 0 ) && ( crc2 != crc1 ) && playAnimRefreshed;
+	gameLocal.Printf( "poseCacheTest: time=%d poseCache=%d batchSort=%d ent='%s' (#%d, anims=%d) animEnts=%d jointsCRC=0x%08x F1A(v1=%llu v2=%llu v3=%llu crc1=0x%08x crc2=0x%08x chosenAnim=%d playAnim=%d): %s\n",
+					  gameLocal.time,
+					  cvarSystem->GetCVarInteger( "r_frontendPoseCache" ),
+					  cvarSystem->GetCVarInteger( "r_poseBatchSort" ),
+					  probeEnt->GetName(), probeEnt->entityNumber, numAnims, animEntCount, jointsCRC,
+					  ( unsigned long long )v1, ( unsigned long long )v2, ( unsigned long long )v3,
+					  crc1, crc2, chosenAnim, playAnimRefreshed ? 1 : 0,
+					  f1aPassed ? "PASS" : "FAIL" );
+}
 #endif
 //puncho end

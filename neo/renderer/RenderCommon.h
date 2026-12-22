@@ -354,8 +354,16 @@ public:
 	// for the shader or the pose skinned on the CPU, and every reader asks the cvar how to draw them
 	idRenderModel*			lodDynamicModel[3];				// a snapshot per sibling level ( idRenderModel::Lod 1-3 )
 	int						lodDynamicModelFrameCount[3];	// tr.frameCount of each, like dynamicModelFrameCount
+	uint64					lodDynamicModelPoseVersion[3] = { 0, 0, 0 }; // WP-F1: poseVersion each lodDynamicModel slot was built for
 	int						lodLevel;
 	int						lodSwitchFrame;
+
+	// WP-F1 / WP-AD2 B2.3: monotonic pose version caching, callback tracking, and shared-rig cache state
+	uint64					lastBuiltPoseVersion = 0;
+	int						callbackFrameCount = 0;
+	int						callbackViewCount = 0;
+	bool					sharedJointsValid = false;
+	uint64					sharedJointsPoseVersion = 0;
 
 	// the local bounds used to place entityRefs, either from parms for dynamic entities, or a model bounds
 	idBounds				localReferenceBounds;
@@ -397,6 +405,9 @@ public:
 	int						stagedJointCount = 0;
 	int						prevJointFrame = -1;
 	int						stagedJointFrame = -1;
+	uint64					stagedJointsPoseVersion = 0;	// WP-F1: poseVersion held by stagedJoints (skips memcpy/memcmp when unchanged)
+	uint64					prevJointsPoseVersion = 0;
+	const idRenderModel*	stagedJointsModel = NULL;
 
 	void					FreeJointHistory();
 
@@ -2019,6 +2030,8 @@ extern idCVar r_frontendCensus;				// WP-AD0: zero-alloc thread-safe frontend cu
 extern idCVar r_areaEntityPack;				// WP-AD2: use 64 B cullHot rows, forward areaEntities[], contactedLights side table, and two-lane model batching
 extern idCVar r_areaEntityVerify;			// WP-AD2: verify packed area entity walks and contactedLights against stock lists (disabled in ID_RETAIL)
 extern idCVar r_modelJobBatchSize;			// WP-AD2: small static entity count per parallel R_AddModelBatch job (1 disables batching)
+extern idCVar r_poseBatchSort;				// WP-AD2 B2.3: group and sort animator entity callbacks by poseSortKey in parallel R_RunPoseBatchJob
+extern idCVar r_frontendPoseCache;			// WP-F1: enable poseVersion keepCachedPose, LOD pose caching, shared-rig joint reuse, and SsrRtPass pose-hash skip
 extern idSysInterlockedInteger r_modelReloadGen; // WP-AD2: atomically incremented on named reloadable PurgeModel()/SetLod()/MD5::LoadModel() to invalidate cached hModel flags in cullHot
 extern idCVar r_lightAllBackFaces;			// light all the back faces, even when they would be shadowed
 extern idCVar r_useLightDepthBounds;		// use depth bounds test on lights to reduce both shadow and interaction fill
@@ -2989,7 +3002,8 @@ TR_FRONTEND_ADDMODELS
 ============================================================
 */
 
-bool R_IssueEntityDefCallback( idRenderEntityLocal* def );
+bool R_EnsureEntityDefCallback( idRenderEntityLocal* def, const renderView_t* view );
+void R_RunViewEntityCallbacks( viewDef_t* viewDef );
 idRenderModel* R_EntityDefDynamicModel( idRenderEntityLocal* def );
 void R_ClearEntityDefDynamicModel( idRenderEntityLocal* def );
 

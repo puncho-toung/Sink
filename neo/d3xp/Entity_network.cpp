@@ -955,10 +955,24 @@ void idAnimatedEntity::Restore( idRestoreGame* savefile )
 		// set the callback to update the joints
 		renderEntity.callback = idEntity::ModelCallback;
 		animator.GetJoints( &renderEntity.numJoints, &renderEntity.joints );
+		renderEntity.poseVersionPtr = animator.PoseVersionPtr();
+		renderEntity.poseVersion = 0;
+		renderEntity.poseSortKey = animator.GetPoseSortKey();
 		animator.GetBounds( gameLocal.time, renderEntity.bounds );
 		if( modelDefHandle != -1 )
 		{
 			gameRenderWorld->UpdateEntityDef( modelDefHandle, &renderEntity );
+		}
+		if( xrayEntityHandle != -1 )
+		{
+			xrayEntity.callback = renderEntity.callback;
+			xrayEntity.numJoints = renderEntity.numJoints;
+			xrayEntity.joints = renderEntity.joints;
+			xrayEntity.poseVersionPtr = renderEntity.poseVersionPtr;
+			xrayEntity.poseVersion = 0;
+			xrayEntity.poseSortKey = renderEntity.poseSortKey;
+			xrayEntity.bounds = renderEntity.bounds;
+			gameRenderWorld->UpdateEntityDef( xrayEntityHandle, &xrayEntity );
 		}
 	}
 }
@@ -1081,6 +1095,9 @@ void idAnimatedEntity::SetModel( const char* modelname )
 	// set the callback to update the joints
 	renderEntity.callback = idEntity::ModelCallback;
 	animator.GetJoints( &renderEntity.numJoints, &renderEntity.joints );
+	renderEntity.poseVersionPtr = animator.PoseVersionPtr();
+	renderEntity.poseVersion = 0;
+	renderEntity.poseSortKey = animator.GetPoseSortKey();
 	animator.GetBounds( gameLocal.time, renderEntity.bounds );
 
 	UpdateVisuals();

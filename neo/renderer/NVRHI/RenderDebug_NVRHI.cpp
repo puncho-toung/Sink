@@ -848,6 +848,7 @@ void idRenderBackend::DBG_ShowViewEntitys( viewEntity_t* vModels )
 		{
 			GL_Color( 1, 1, 0 );
 			// FIXME: cannot instantiate a dynamic model from the renderer back-end
+			R_EnsureEntityDefCallback( vModel->entityDef, NULL );
 			idRenderModel* model = R_EntityDefDynamicModel( vModel->entityDef );
 			if( !model )
 			{

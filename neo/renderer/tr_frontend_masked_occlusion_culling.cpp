@@ -429,6 +429,7 @@ static void R_CollectModelOccluders( viewEntity_t* vEntity, idList<mocOccluderCa
 	//---------------------------
 	// create a dynamic model if the geometry isn't static
 	//---------------------------
+	R_EnsureEntityDefCallback( entityDef, &viewDef->renderView );
 	idRenderModel* model = R_EntityDefDynamicModel( entityDef );
 	if( model == NULL || model->NumSurfaces() <= 0 )
 	{

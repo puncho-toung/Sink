@@ -1121,16 +1121,60 @@ void idRenderWorldLocal::UpdateEntityDef( qhandle_t entityHandle, const renderEn
 									  ( def->parms.noShadow == re->noShadow ) &&
 									  ( def->parms.joints == re->joints );
 
-				if( boundsMatch && originMatch && axisMatch && modelMatch && cacheKeysMatch )
+				const bool preserveRefs = boundsMatch && originMatch && axisMatch && modelMatch && cacheKeysMatch;
+				if( preserveRefs )
 				{
-					// only clear the dynamic model and interaction surfaces if they exist
+					const uint64 curPose = R_ReadEntityPoseVersion( re );
+					const bool keepCachedPose =
+						r_frontendPoseCache.GetBool() &&
+						( curPose != 0 && curPose == def->lastBuiltPoseVersion && def->dynamicModel != NULL ) &&
+						( re->entityNum == def->parms.entityNum ) &&
+						( re->bodyId == def->parms.bodyId ) &&
+						( re->customSkin == def->parms.customSkin ) &&
+						( re->customShader == def->parms.customShader ) &&
+						( re->referenceShader == def->parms.referenceShader ) &&
+						( re->numJoints == def->parms.numJoints ) &&
+						( re->callback == def->parms.callback ) &&
+						( re->callbackData == def->parms.callbackData ) &&
+						( re->suppressSurfaceInViewID == def->parms.suppressSurfaceInViewID ) &&
+						( re->suppressShadowInViewID == def->parms.suppressShadowInViewID ) &&
+						( re->suppressShadowInLightID == def->parms.suppressShadowInLightID ) &&
+						( re->allowSurfaceInViewID == def->parms.allowSurfaceInViewID ) &&
+						( re->weaponDepthHack == def->parms.weaponDepthHack ) &&
+						( re->modelDepthHack == def->parms.modelDepthHack ) &&
+						( re->noSelfShadow == def->parms.noSelfShadow ) &&
+						( re->noDynamicInteractions == def->parms.noDynamicInteractions ) &&
+						( re->noOverlays == def->parms.noOverlays ) &&
+						( re->skipMotionBlur == def->parms.skipMotionBlur ) &&
+						( re->noGlow == def->parms.noGlow ) &&
+						( re->timeGroup == def->parms.timeGroup ) &&
+						( re->xrayIndex == def->parms.xrayIndex ) &&
+						( re->maxVisDist == def->parms.maxVisDist ) &&
+						( re->minVisPixels == def->parms.minVisPixels ) &&
+						( re->cullShadow == def->parms.cullShadow ) &&
+						( re->lodScale == def->parms.lodScale ) &&
+						( memcmp( &re->bloomStyle, &def->parms.bloomStyle, sizeof( re->bloomStyle ) ) == 0 );
+
 					c_callbackUpdate++;
+					if( keepCachedPose )
+					{
+						def->parms = *re;
+						SyncEntityCullHot( def );
+						def->dynamicModelFrameCount = 0;
+						def->callbackFrameCount = 0;
+						def->callbackViewCount = 0;
+						return;
+					}
+
+					// only clear the dynamic model and interaction surfaces if they exist
 					// ---- TRACK V ( V3 ): the froxel fog hears of a caster that changes in place ----
 					R_VolumetricFogCasterChanged( def );
 					// ---- END TRACK V ----
 					R_ClearEntityDefDynamicModel( def );
 					def->parms = *re;
 					SyncEntityCullHot( def );
+					def->callbackFrameCount = 0;
+					def->callbackViewCount = 0;
 					return;
 				}
 			}
@@ -1180,7 +1224,7 @@ void idRenderWorldLocal::UpdateEntityDef( qhandle_t entityHandle, const renderEn
 	// optionally immediately issue any callbacks
 	if( !r_useEntityCallbacks.GetBool() && def->parms.callback != NULL )
 	{
-		R_IssueEntityDefCallback( def );
+		R_EnsureEntityDefCallback( def, ( tr.viewDef != NULL ) ? &tr.viewDef->renderView : NULL );
 	}
 
 	// trigger entities don't need to get linked in and processed,
@@ -2516,6 +2560,7 @@ bool idRenderWorldLocal::ModelTrace( modelTrace_t& trace, qhandle_t entityHandle
 
 	renderEntity_t* refEnt = &def->parms;
 
+	R_EnsureEntityDefCallback( def, NULL );
 	idRenderModel* model = R_EntityDefDynamicModel( def );
 	if( model == NULL )
 	{
@@ -2678,6 +2723,7 @@ bool idRenderWorldLocal::Trace( modelTrace_t& trace, const idVec3& start, const 
 				}
 #endif
 
+				R_EnsureEntityDefCallback( def, NULL );
 				model = R_EntityDefDynamicModel( def );
 				if( !model )
 				{

@@ -40,8 +40,10 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "RenderCommon.h"
 #include "Model_local.h"
+#include "VolumetricFog.h"
 
 //puncho - finite checks for diagnostic shadow-side bounds.
+#include <algorithm>
 #include <cmath>
 extern idCVar com_concurrencyStats;
 
@@ -89,36 +91,64 @@ void R_ClearEntityDefDynamicModel( idRenderEntityLocal* def )
 		def->dynamicModel = NULL;
 	}
 	def->dynamicModelFrameCount = 0;
+	def->lastBuiltPoseVersion = 0;
+	def->sharedJointsValid = false;
+	def->sharedJointsPoseVersion = 0;
 	// Retain sibling storage through pose updates, exactly like cachedDynamicModel.
 	for( int i = 0; i < 3; i++ )
 	{
 		def->lodDynamicModelFrameCount[i] = 0;
+		def->lodDynamicModelPoseVersion[i] = 0;
 	}
+}
+
+static bool s_inParallelModelLanes = false;
+
+/*
+==================
+R_CallbackAlreadyCurrent
+
+Shared predicate between R_RunViewEntityCallbacks and R_EnsureEntityDefCallback so any def
+already ensured for this view (or animator-backed def already current for this frame with matching
+poseVersion) returns immediately with zero mutation inside parallel R_AddSingleModel jobs.
+==================
+*/
+static ID_INLINE bool R_CallbackAlreadyCurrent( const idRenderEntityLocal* def, bool hasView )
+{
+	if( hasView && tr.viewDef != NULL && def->callbackViewCount == tr.viewCount )
+	{
+		return true;
+	}
+	if( def->parms.poseSortKey != 0 && def->callbackFrameCount == tr.frameCount )
+	{
+		if( def->dynamicModel == NULL )
+		{
+			return true;
+		}
+		const uint64 curPose = R_ReadEntityPoseVersion( &def->parms );
+		if( curPose != 0 && curPose == def->lastBuiltPoseVersion )
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 /*
 ==================
-R_IssueEntityDefCallback
+R_FinishEntityDefCallbackPhaseB
+
+Serial post-callback validation, Contract 2.4 portal-sky callbackFrameCount stamp, poseDirty
+invalidation, volumetric fog notification, and cullHot sync.
 ==================
 */
-bool R_IssueEntityDefCallback( idRenderEntityLocal* def )
+static void R_FinishEntityDefCallbackPhaseB( idRenderEntityLocal* def, const idBounds& oldBounds, bool updated, bool hasView )
 {
-	idBounds oldBounds = def->localReferenceBounds;
-
-	bool update;
-	if( tr.viewDef != NULL )
-	{
-		update = def->parms.callback( &def->parms, &tr.viewDef->renderView );
-	}
-	else
-	{
-		update = def->parms.callback( &def->parms, NULL );
-	}
 	tr.pc.c_entityDefCallbacks++;
 
 	if( def->parms.hModel == NULL )
 	{
-		common->Error( "R_IssueEntityDefCallback: dynamic entity callback didn't set model" );
+		common->Error( "R_FinishEntityDefCallbackPhaseB: dynamic entity callback didn't set model" );
 	}
 
 	if( r_checkBounds.GetBool() )
@@ -134,7 +164,59 @@ bool R_IssueEntityDefCallback( idRenderEntityLocal* def )
 		}
 	}
 
-	return update;
+	// Contract 2.4: stamp callbackFrameCount ONLY for animator-backed defs (poseSortKey != 0)
+	// so portal-sky / multi-view SmokeParticles (poseSortKey == 0) still rebuild per view.
+	if( def->parms.poseSortKey != 0 )
+	{
+		def->callbackFrameCount = tr.frameCount;
+	}
+	if( hasView && tr.viewDef != NULL )
+	{
+		def->callbackViewCount = tr.viewCount;
+	}
+
+	const uint64 curPose = R_ReadEntityPoseVersion( &def->parms );
+	const bool poseDirty = updated || ( curPose != def->lastBuiltPoseVersion ) || ( curPose == 0 && def->dynamicModel != NULL );
+	if( poseDirty )
+	{
+		R_VolumetricFogCasterChanged( def );
+		R_ClearEntityDefDynamicModel( def );
+	}
+	if( def->world != NULL && def->world->cullHot != NULL )
+	{
+		def->world->SyncEntityCullHotDynamicModel( def );
+	}
+}
+
+/*
+==================
+R_EnsureEntityDefCallback
+
+Direct/serial entry point carrying identical poseDirty + Phase B side effects as
+R_RunViewEntityCallbacks. Safe to call inside parallel R_AddSingleModel after
+R_RunViewEntityCallbacks (hits R_CallbackAlreadyCurrent with zero mutation).
+==================
+*/
+bool R_EnsureEntityDefCallback( idRenderEntityLocal* def, const renderView_t* view )
+{
+	if( def == NULL || def->parms.callback == NULL )
+	{
+		return false;
+	}
+	const bool hasView = ( view != NULL && tr.viewDef != NULL );
+	if( R_CallbackAlreadyCurrent( def, hasView ) )
+	{
+		return false;
+	}
+
+	// If this fires, R_ViewEntityNeedsCallback missed a def that R_AddSingleModel_Core reached.
+	assert( !s_inParallelModelLanes );
+
+	SCOPED_PROFILE_EVENT( "R_EnsureEntityDefCallback" );
+	const idBounds oldBounds = def->localReferenceBounds;
+	const bool updated = def->parms.callback( &def->parms, view );
+	R_FinishEntityDefCallbackPhaseB( def, oldBounds, updated, hasView );
+	return updated;
 }
 
 /*
@@ -150,7 +232,12 @@ Returns the cached dynamic model if present, otherwise creates it.
 */
 idRenderModel* R_EntityDefDynamicModel( idRenderEntityLocal* def )
 {
-	if( def->dynamicModelFrameCount == tr.frameCount )
+	const uint64 prePose = R_ReadEntityPoseVersion( &def->parms );
+	const bool preHasView = ( tr.viewDef != NULL );
+	if( def->dynamicModelFrameCount == tr.frameCount &&
+		!r_showSkel.GetInteger() &&
+		( prePose == 0 || prePose == def->lastBuiltPoseVersion ) &&
+		( def->parms.callback == NULL || R_CallbackAlreadyCurrent( def, preHasView ) ) )
 	{
 		return def->dynamicModel;
 	}
@@ -158,16 +245,11 @@ idRenderModel* R_EntityDefDynamicModel( idRenderEntityLocal* def )
 	const bool trackSkinScope = ( def->parms.numJoints > 0 ) && ( R_SkinProfileFrontendMode() > 0 );
 	skinInstScope_t skinScope( trackSkinScope );
 
-	// allow deferred entities to construct themselves
-	bool callbackUpdate;
+	// allow deferred entities to construct themselves if not already ensured by R_RunViewEntityCallbacks / caller
 	if( def->parms.callback != NULL )
 	{
-		SCOPED_PROFILE_EVENT( "R_IssueEntityDefCallback" );
-		callbackUpdate = R_IssueEntityDefCallback( def );
-	}
-	else
-	{
-		callbackUpdate = false;
+		const renderView_t* activeView = ( tr.viewDef != NULL ) ? &tr.viewDef->renderView : NULL;
+		R_EnsureEntityDefCallback( def, activeView );
 	}
 
 	idRenderModel* model = def->parms.hModel;
@@ -182,10 +264,9 @@ idRenderModel* R_EntityDefDynamicModel( idRenderEntityLocal* def )
 	{
 		def->dynamicModel = NULL;
 		def->dynamicModelFrameCount = 0;
-		if( callbackUpdate && def->world != NULL && def->world->cullHot != NULL )
-		{
-			def->world->SyncEntityCullHotDynamicModel( def );
-		}
+		def->lastBuiltPoseVersion = 0;
+		def->sharedJointsValid = false;
+		def->sharedJointsPoseVersion = 0;
 		if( unlikely( trackSkinScope ) )
 		{
 			R_SkinProfileRecordInst( SKIN_INST_CALLBACK, 0, skinScope.Finish() );
@@ -193,8 +274,15 @@ idRenderModel* R_EntityDefDynamicModel( idRenderEntityLocal* def )
 		return model;
 	}
 
+	const uint64 postPose = R_ReadEntityPoseVersion( &def->parms );
+	const bool hasPoseData = ( def->parms.joints != NULL && def->parms.numJoints > 0 );
+	const bool poseMismatch = ( def->dynamicModel != NULL ) &&
+		( ( postPose != def->lastBuiltPoseVersion ) || ( postPose == 0 && ( hasPoseData || def->parms.callback != NULL ) ) );
+
 	// continously animating models (particle systems, etc) will have their snapshot updated every single view
-	if( callbackUpdate || ( model->IsDynamicModel() == DM_CONTINUOUS && def->dynamicModelFrameCount != tr.frameCount ) )
+	if( ( model->IsDynamicModel() == DM_CONTINUOUS && def->dynamicModelFrameCount != tr.frameCount ) ||
+		( def->dynamicModel != NULL && r_showSkel.GetInteger() != 0 ) ||
+		poseMismatch )
 	{
 		R_ClearEntityDefDynamicModel( def );
 	}
@@ -229,6 +317,23 @@ idRenderModel* R_EntityDefDynamicModel( idRenderEntityLocal* def )
 		}
 
 		def->dynamicModel = def->cachedDynamicModel;
+		def->dynamicModelFrameCount = tr.frameCount;
+		def->lastBuiltPoseVersion = postPose;
+		const idRenderModelStatic* dynStatic = dynamic_cast<const idRenderModelStatic*>( def->dynamicModel );
+		if( dynStatic != NULL && dynStatic->jointsInverted != NULL && dynStatic->numInvertedJoints > 0 && postPose != 0 )
+		{
+			def->sharedJointsValid = true;
+			def->sharedJointsPoseVersion = postPose;
+		}
+		else
+		{
+			def->sharedJointsValid = false;
+			def->sharedJointsPoseVersion = 0;
+		}
+	}
+	else
+	{
+		// Cached dynamic model survived keepCachedPose with matching poseVersion: mark current for this frame.
 		def->dynamicModelFrameCount = tr.frameCount;
 	}
 
@@ -385,53 +490,90 @@ static void R_TrackSkinnedMotionHistory( idRenderEntityLocal* entityDef, viewEnt
 	}
 	const int frameCount = viewDef->taaFrameCount;
 	const size_t jointBytes = ( size_t )jointCount * sizeof( idJointMat );
+	const uint64 curPose = R_ReadEntityPoseVersion( &entityDef->parms );
+	bool poseUnchangedFromPrev = false;
 
 	if( entityDef->stagedJointFrame != frameCount )
 	{
-		if( entityDef->stagedJoints != NULL && entityDef->stagedJointFrame == ( frameCount - 1 ) && entityDef->stagedJointCount == jointCount )
+		// WP-F1: fast-path skip memcpy/memcmp when curPose matches last frame's stagedJoints on the same model
+		if( entityDef->stagedJoints != NULL && entityDef->stagedJointFrame == ( frameCount - 1 ) &&
+			entityDef->stagedJointCount == jointCount && entityDef->stagedJointsModel == model &&
+			curPose != 0 && curPose == entityDef->stagedJointsPoseVersion )
 		{
-			idJointMat* tmpPtr = entityDef->prevJoints;
-			entityDef->prevJoints = entityDef->stagedJoints;
-			entityDef->stagedJoints = tmpPtr;
-
-			const int tmpCap = entityDef->prevJointCap;
-			entityDef->prevJointCap = entityDef->stagedJointCap;
-			entityDef->stagedJointCap = tmpCap;
-
 			entityDef->prevJointFrame = entityDef->stagedJointFrame;
 			entityDef->prevJointCount = entityDef->stagedJointCount;
-		}
-		else
-		{
-			entityDef->prevJointFrame = -1;
-			entityDef->prevJointCount = 0;
-		}
-
-		if( entityDef->stagedJointCap < jointCount )
-		{
-			if( entityDef->stagedJoints != NULL )
-			{
-				Mem_Free( entityDef->stagedJoints );
-				entityDef->stagedJoints = NULL;
-				entityDef->stagedJointCap = 0;
-			}
-			entityDef->stagedJoints = ( idJointMat* )Mem_Alloc16( jointBytes, TAG_JOINTMAT );
-			entityDef->stagedJointCap = ( entityDef->stagedJoints != NULL ) ? jointCount : 0;
-		}
-		if( entityDef->stagedJoints != NULL && entityDef->stagedJointCap >= jointCount )
-		{
-			memcpy( entityDef->stagedJoints, model->jointsInverted, jointBytes );
-			entityDef->stagedJointCount = jointCount;
+			entityDef->prevJointsPoseVersion = entityDef->stagedJointsPoseVersion;
 			entityDef->stagedJointFrame = frameCount;
+			poseUnchangedFromPrev = true;
 		}
 		else
 		{
-			entityDef->stagedJointCount = 0;
-			entityDef->stagedJointFrame = -1;
+			if( entityDef->stagedJoints != NULL && entityDef->stagedJointFrame == ( frameCount - 1 ) && entityDef->stagedJointCount == jointCount )
+			{
+				idJointMat* tmpPtr = entityDef->prevJoints;
+				entityDef->prevJoints = entityDef->stagedJoints;
+				entityDef->stagedJoints = tmpPtr;
+
+				const int tmpCap = entityDef->prevJointCap;
+				entityDef->prevJointCap = entityDef->stagedJointCap;
+				entityDef->stagedJointCap = tmpCap;
+
+				entityDef->prevJointFrame = entityDef->stagedJointFrame;
+				entityDef->prevJointCount = entityDef->stagedJointCount;
+				entityDef->prevJointsPoseVersion = entityDef->stagedJointsPoseVersion;
+			}
+			else
+			{
+				entityDef->prevJointFrame = -1;
+				entityDef->prevJointCount = 0;
+				entityDef->prevJointsPoseVersion = 0;
+			}
+
+			if( entityDef->stagedJointCap < jointCount )
+			{
+				if( entityDef->stagedJoints != NULL )
+				{
+					Mem_Free( entityDef->stagedJoints );
+					entityDef->stagedJoints = NULL;
+					entityDef->stagedJointCap = 0;
+				}
+				entityDef->stagedJoints = ( idJointMat* )Mem_Alloc16( jointBytes, TAG_JOINTMAT );
+				entityDef->stagedJointCap = ( entityDef->stagedJoints != NULL ) ? jointCount : 0;
+			}
+			if( entityDef->stagedJoints != NULL && entityDef->stagedJointCap >= jointCount )
+			{
+				memcpy( entityDef->stagedJoints, model->jointsInverted, jointBytes );
+				entityDef->stagedJointCount = jointCount;
+				entityDef->stagedJointFrame = frameCount;
+				entityDef->stagedJointsPoseVersion = curPose;
+				entityDef->stagedJointsModel = model;
+			}
+			else
+			{
+				entityDef->stagedJointCount = 0;
+				entityDef->stagedJointFrame = -1;
+				entityDef->stagedJointsPoseVersion = 0;
+				entityDef->stagedJointsModel = NULL;
+			}
 		}
 	}
+	else if( entityDef->stagedJoints != NULL && entityDef->stagedJointCount == jointCount && entityDef->stagedJointsModel == model &&
+			 curPose != 0 && curPose == entityDef->stagedJointsPoseVersion &&
+			 entityDef->prevJointFrame == ( frameCount - 1 ) && entityDef->prevJointCount == jointCount &&
+			 entityDef->prevJointsPoseVersion == curPose )
+	{
+		poseUnchangedFromPrev = true;
+	}
 
-	if( entityDef->prevJointFrame == ( frameCount - 1 ) && entityDef->prevJointCount == jointCount && entityDef->prevJoints != NULL )
+	if( poseUnchangedFromPrev )
+	{
+		if( vEntity->rigidMotionChanged )
+		{
+			vEntity->prevJointCache = currJointCache;
+			vEntity->skinMotionChanged = true;
+		}
+	}
+	else if( entityDef->prevJointFrame == ( frameCount - 1 ) && entityDef->prevJointCount == jointCount && entityDef->prevJoints != NULL )
 	{
 		if( memcmp( entityDef->prevJoints, model->jointsInverted, jointBytes ) != 0 )
 		{
@@ -1067,6 +1209,7 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 	//---------------------------
 	// create a dynamic model if the geometry isn't static
 	//---------------------------
+	R_EnsureEntityDefCallback( entityDef, &viewDef->renderView );
 	idRenderModel* model = R_EntityDefDynamicModel( entityDef );
 	if( model == NULL || model->NumSurfaces() <= 0 )
 	{
@@ -1112,13 +1255,41 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 				// cachedDynamicModel. A view and a subview that pick different levels in one frame each keep their
 				// own, so neither deletes the model the other's drawSurfs point into, nor rebuilds it on the heap
 				const int slot = lodLevel - 1;
+				const uint64 curPose = R_ReadEntityPoseVersion( renderEntity );
+				const bool lodPoseCurrent = r_frontendPoseCache.GetBool() &&
+					( entityDef->lodDynamicModel[slot] != NULL ) &&
+					!r_showSkel.GetInteger() &&
+					( curPose != 0 && entityDef->lodDynamicModelPoseVersion[slot] == curPose );
 				if( entityDef->lodDynamicModelFrameCount[slot] != tr.frameCount )
 				{
-					vEntity->lodCacheBuilds += entityDef->lodDynamicModel[slot] == NULL;
-					entityDef->lodDynamicModel[slot] = sibling->InstantiateDynamicModel( renderEntity, viewDef, entityDef->lodDynamicModel[slot] );
+					if( !lodPoseCurrent )
+					{
+						vEntity->lodCacheBuilds += entityDef->lodDynamicModel[slot] == NULL;
+						entityDef->lodDynamicModel[slot] = sibling->InstantiateDynamicModel( renderEntity, viewDef, entityDef->lodDynamicModel[slot] );
+						entityDef->lodDynamicModelPoseVersion[slot] = curPose;
+					}
 					entityDef->lodDynamicModelFrameCount[slot] = tr.frameCount;
 				}
 				model = entityDef->lodDynamicModel[slot];
+				if( r_frontendPoseCache.GetBool() && r_useGPUSkinning.GetBool() && model != NULL && entityDef->sharedJointsValid &&
+					curPose != 0 && entityDef->sharedJointsPoseVersion == curPose )
+				{
+					const idRenderModelStatic* sibStatic = dynamic_cast<const idRenderModelStatic*>( sibling );
+					idRenderModelStatic* baseStatic = dynamic_cast<idRenderModelStatic*>( baseGeometry );
+					idRenderModelStatic* lodStatic = dynamic_cast<idRenderModelStatic*>( model );
+					if( sibStatic != NULL && sibStatic->sharesRigWithBase && baseStatic != NULL && lodStatic != NULL &&
+						baseStatic->jointsInverted != NULL && baseStatic->numInvertedJoints == lodStatic->numInvertedJoints )
+					{
+						if( !vertexCache.CacheIsCurrent( baseStatic->jointsInvertedBuffer ) )
+						{
+							baseStatic->jointsInvertedBuffer = vertexCache.AllocJoint( baseStatic->jointsInverted, baseStatic->numInvertedJoints, sizeof( idJointMat ) );
+						}
+						if( baseStatic->jointsInvertedBuffer != 0 )
+						{
+							lodStatic->jointsInvertedBuffer = baseStatic->jointsInvertedBuffer;
+						}
+					}
+				}
 			}
 			else
 			{
@@ -1461,13 +1632,41 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 				if( sibling->IsDynamicModel() != DM_STATIC )
 				{
 					const int slot = shadowLod - 1;
+					const uint64 curPose = R_ReadEntityPoseVersion( renderEntity );
+					const bool lodPoseCurrent = r_frontendPoseCache.GetBool() &&
+						( entityDef->lodDynamicModel[slot] != NULL ) &&
+						!r_showSkel.GetInteger() &&
+						( curPose != 0 && entityDef->lodDynamicModelPoseVersion[slot] == curPose );
 					if( entityDef->lodDynamicModelFrameCount[slot] != tr.frameCount )
 					{
-						vEntity->lodCacheBuilds += entityDef->lodDynamicModel[slot] == NULL;
-						entityDef->lodDynamicModel[slot] = sibling->InstantiateDynamicModel( renderEntity, viewDef, entityDef->lodDynamicModel[slot] );
+						if( !lodPoseCurrent )
+						{
+							vEntity->lodCacheBuilds += entityDef->lodDynamicModel[slot] == NULL;
+							entityDef->lodDynamicModel[slot] = sibling->InstantiateDynamicModel( renderEntity, viewDef, entityDef->lodDynamicModel[slot] );
+							entityDef->lodDynamicModelPoseVersion[slot] = curPose;
+						}
 						entityDef->lodDynamicModelFrameCount[slot] = tr.frameCount;
 					}
 					shadowModel = entityDef->lodDynamicModel[slot];
+					if( r_frontendPoseCache.GetBool() && r_useGPUSkinning.GetBool() && shadowModel != NULL && entityDef->sharedJointsValid &&
+						curPose != 0 && entityDef->sharedJointsPoseVersion == curPose )
+					{
+						const idRenderModelStatic* sibStatic = dynamic_cast<const idRenderModelStatic*>( sibling );
+						idRenderModelStatic* baseStatic = dynamic_cast<idRenderModelStatic*>( baseGeometry );
+						idRenderModelStatic* lodStatic = dynamic_cast<idRenderModelStatic*>( shadowModel );
+						if( sibStatic != NULL && sibStatic->sharesRigWithBase && baseStatic != NULL && lodStatic != NULL &&
+							baseStatic->jointsInverted != NULL && baseStatic->numInvertedJoints == lodStatic->numInvertedJoints )
+						{
+							if( !vertexCache.CacheIsCurrent( baseStatic->jointsInvertedBuffer ) )
+							{
+								baseStatic->jointsInvertedBuffer = vertexCache.AllocJoint( baseStatic->jointsInverted, baseStatic->numInvertedJoints, sizeof( idJointMat ) );
+							}
+							if( baseStatic->jointsInvertedBuffer != 0 )
+							{
+								lodStatic->jointsInvertedBuffer = baseStatic->jointsInvertedBuffer;
+							}
+						}
+					}
 				}
 				else
 				{
@@ -2439,6 +2638,311 @@ static void R_AddModelBatch( addModelBatch_t* batch )
 
 REGISTER_PARALLEL_JOB( R_AddModelBatch, "R_AddModelBatch" );
 
+// =========================================================================
+// WP-F1 + WP-AD2 B2.3: Two-Phase Parallel R_RunViewEntityCallbacks & R_RunPoseBatchJob
+// =========================================================================
+
+struct poseBatchJob_t
+{
+	idRenderEntityLocal**	defs;
+	byte*					updated;
+	const renderView_t*		renderView;
+	int						count;
+};
+
+static void R_RunPoseBatchJob( poseBatchJob_t* job )
+{
+	const renderView_t* view = job->renderView;
+	for( int i = 0; i < job->count; i++ )
+	{
+		idRenderEntityLocal* def = job->defs[ i ];
+		job->updated[ i ] = def->parms.callback( &def->parms, view ) ? 1 : 0;
+	}
+}
+
+REGISTER_PARALLEL_JOB( R_RunPoseBatchJob, "R_RunPoseBatchJob" );
+
+static ID_INLINE bool R_ViewEntityNeedsCallback( const viewDef_t* viewDef, const viewEntity_t* vEntity )
+{
+	if( vEntity == NULL || vEntity->isGuiSurface || vEntity->entityDef == NULL )
+	{
+		return false;
+	}
+	const idRenderEntityLocal* def = vEntity->entityDef;
+	if( def->parms.callback == NULL )
+	{
+		return false;
+	}
+	// Mirror R_AddSingleModel_Core xrayIndex filter
+	if( viewDef->isXraySubview && def->parms.xrayIndex == 1 )
+	{
+		return false;
+	}
+	else if( !viewDef->isXraySubview && def->parms.xrayIndex == 2 )
+	{
+		return false;
+	}
+	// Mirror R_AddSingleModel_Core shadow-only zero-contact cull
+	const bool modelIsVisible = !vEntity->scissorRect.IsEmpty();
+	if( !modelIsVisible )
+	{
+		const renderEntity_t* renderEntity = &def->parms;
+		const bool mayInteractOrShadow = ( renderEntity->hModel == NULL ||
+				renderEntity->hModel->ModelHasInteractingSurfaces() ||
+				renderEntity->hModel->ModelHasShadowCastingSurfaces() );
+		if( !mayInteractOrShadow )
+		{
+			return false;
+		}
+		if( viewDef->hasPreContactedLights )
+		{
+			if( vEntity->numPreContactedLights == 0 )
+			{
+				return false;
+			}
+		}
+		else
+		{
+			bool anyContact = false;
+			const int entityIndex = def->index;
+			for( viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
+			{
+				if( vLight->scissorRect.IsEmpty() )
+				{
+					continue;
+				}
+				if( vLight->entityInteractionState != NULL )
+				{
+					if( vLight->entityInteractionState[ entityIndex ] == viewLight_t::INTERACTION_YES )
+					{
+						anyContact = true;
+						break;
+					}
+				}
+				else if( vLight->lightDef->globalLightBounds.IntersectsBounds( def->globalReferenceBounds ) )
+				{
+					anyContact = true;
+					break;
+				}
+			}
+			if( !anyContact )
+			{
+				return false;
+			}
+		}
+	}
+	return !R_CallbackAlreadyCurrent( def, true );
+}
+
+void R_RunViewEntityCallbacks( viewDef_t* viewDef )
+{
+	if( viewDef == NULL )
+	{
+		return;
+	}
+
+	SCOPED_PROFILE_EVENT( "R_RunViewEntityCallbacks" );
+
+	int numCands = 0;
+	for( viewEntity_t* vEntity = viewDef->viewEntitys; vEntity != NULL; vEntity = vEntity->next )
+	{
+		if( R_ViewEntityNeedsCallback( viewDef, vEntity ) )
+		{
+			numCands++;
+		}
+	}
+	if( numCands == 0 )
+	{
+		return;
+	}
+
+	struct poseCand_t
+	{
+		idRenderEntityLocal*	def;
+		uintptr_t				cbAddr;
+		int						entityNum;
+		uint32					poseSortKey;
+		int						origIdx;
+		bool					isAnim;
+	};
+	struct poseGroup_t
+	{
+		int		startCand;
+		int		count;
+		uint32	sortKey;
+		int		minOrigIdx;
+		int		orderedStart;
+		bool	isAnim;
+	};
+
+	poseCand_t* cands = ( poseCand_t* )R_FrameAlloc( numCands * ( int )sizeof( poseCand_t ), FRAME_ALLOC_UNKNOWN );
+	idRenderEntityLocal** origDefs = ( idRenderEntityLocal** )R_FrameAlloc( numCands * ( int )sizeof( idRenderEntityLocal* ), FRAME_ALLOC_UNKNOWN );
+	idBounds* savedBounds = ( idBounds* )R_FrameAlloc( numCands * ( int )sizeof( idBounds ), FRAME_ALLOC_UNKNOWN );
+	int* origToOrdered = ( int* )R_FrameAlloc( numCands * ( int )sizeof( int ), FRAME_ALLOC_UNKNOWN );
+
+	int candIdx = 0;
+	for( viewEntity_t* vEntity = viewDef->viewEntitys; vEntity != NULL; vEntity = vEntity->next )
+	{
+		if( !R_ViewEntityNeedsCallback( viewDef, vEntity ) )
+		{
+			continue;
+		}
+		idRenderEntityLocal* def = vEntity->entityDef;
+		poseCand_t& c = cands[ candIdx ];
+		c.def = def;
+		c.cbAddr = ( uintptr_t )def->parms.callback;
+		c.entityNum = def->parms.entityNum;
+		c.poseSortKey = def->parms.poseSortKey;
+		c.origIdx = candIdx;
+		c.isAnim = ( def->parms.poseSortKey != 0 && def->parms.entityNum >= 0 );
+		origDefs[ candIdx ] = def;
+		savedBounds[ candIdx ] = def->localReferenceBounds;
+		candIdx++;
+	}
+
+	// Group animator-backed defs by (callback, entityNum) preserving original viewEntity order within each group.
+	// Non-animator callbacks stay isolated as single-def groups so they execute in parallel in Phase A.
+	std::sort( cands, cands + numCands, []( const poseCand_t& a, const poseCand_t& b ) -> bool
+	{
+		if( a.isAnim != b.isAnim )
+		{
+			return a.isAnim;
+		}
+		if( a.isAnim )
+		{
+			if( a.cbAddr != b.cbAddr )
+			{
+				return a.cbAddr < b.cbAddr;
+			}
+			if( a.entityNum != b.entityNum )
+			{
+				return a.entityNum < b.entityNum;
+			}
+		}
+		return a.origIdx < b.origIdx;
+	} );
+
+	poseGroup_t* groups = ( poseGroup_t* )R_FrameAlloc( numCands * ( int )sizeof( poseGroup_t ), FRAME_ALLOC_UNKNOWN );
+	int numGroups = 0;
+	int numAnimGroups = 0;
+	for( int i = 0; i < numCands; )
+	{
+		poseGroup_t& g = groups[ numGroups++ ];
+		g.startCand = i;
+		g.isAnim = cands[ i ].isAnim;
+		g.sortKey = g.isAnim ? cands[ i ].poseSortKey : 0u;
+		g.minOrigIdx = cands[ i ].origIdx;
+		g.orderedStart = 0;
+		int count = 1;
+		if( g.isAnim )
+		{
+			numAnimGroups++;
+			while( ( i + count ) < numCands && cands[ i + count ].isAnim &&
+				cands[ i + count ].cbAddr == cands[ i ].cbAddr &&
+				cands[ i + count ].entityNum == cands[ i ].entityNum )
+			{
+				count++;
+			}
+		}
+		g.count = count;
+		i += count;
+	}
+
+	const bool sortGroups = r_poseBatchSort.GetBool();
+	if( sortGroups )
+	{
+		std::sort( groups, groups + numGroups, []( const poseGroup_t& a, const poseGroup_t& b ) -> bool
+		{
+			if( a.isAnim != b.isAnim )
+			{
+				return a.isAnim;
+			}
+			if( a.sortKey != b.sortKey )
+			{
+				return a.sortKey < b.sortKey;
+			}
+			return a.minOrigIdx < b.minOrigIdx;
+		} );
+	}
+	else
+	{
+		std::sort( groups, groups + numGroups, []( const poseGroup_t& a, const poseGroup_t& b ) -> bool
+		{
+			return a.minOrigIdx < b.minOrigIdx;
+		} );
+	}
+
+	idRenderEntityLocal** orderedDefs = ( idRenderEntityLocal** )R_FrameAlloc( numCands * ( int )sizeof( idRenderEntityLocal* ), FRAME_ALLOC_UNKNOWN );
+	byte* updatedFlags = ( byte* )R_ClearedFrameAlloc( numCands * ( int )sizeof( byte ), FRAME_ALLOC_UNKNOWN );
+	int outCursor = 0;
+	for( int g = 0; g < numGroups; g++ )
+	{
+		groups[ g ].orderedStart = outCursor;
+		for( int j = 0; j < groups[ g ].count; j++ )
+		{
+			const poseCand_t& c = cands[ groups[ g ].startCand + j ];
+			orderedDefs[ outCursor ] = c.def;
+			origToOrdered[ c.origIdx ] = outCursor;
+			outCursor++;
+		}
+	}
+
+	// Phase A: parallel worker jobs execute ONLY def->parms.callback(&def->parms, &viewDef->renderView).
+	const renderView_t* activeView = &viewDef->renderView;
+	if( r_useParallelAddModels.GetBool() && numGroups > 1 )
+	{
+		poseBatchJob_t* jobs = ( poseBatchJob_t* )R_FrameAlloc( numGroups * ( int )sizeof( poseBatchJob_t ), FRAME_ALLOC_UNKNOWN );
+		int numJobs = 0;
+		const int animGroupsPerJob = ( sortGroups && numAnimGroups > 16 ) ? idMath::ClampInt( 1, 8, ( numAnimGroups + 15 ) / 16 ) : 1;
+
+		for( int g = 0; g < numGroups; )
+		{
+			const int startDef = groups[ g ].orderedStart;
+			int defCount = groups[ g ].count;
+			if( groups[ g ].isAnim && animGroupsPerJob > 1 )
+			{
+				int packed = 1;
+				while( packed < animGroupsPerJob && ( g + packed ) < numGroups && groups[ g + packed ].isAnim )
+				{
+					defCount += groups[ g + packed ].count;
+					packed++;
+				}
+				g += packed;
+			}
+			else
+			{
+				g++;
+			}
+
+			poseBatchJob_t& job = jobs[ numJobs++ ];
+			job.defs = orderedDefs + startDef;
+			job.updated = updatedFlags + startDef;
+			job.renderView = activeView;
+			job.count = defCount;
+			tr.frontEndJobList->AddJob( ( jobRun_t )R_RunPoseBatchJob, &job );
+		}
+
+		tr.frontEndJobList->Submit();
+		tr.frontEndJobList->Wait();
+	}
+	else
+	{
+		for( int i = 0; i < numCands; i++ )
+		{
+			idRenderEntityLocal* def = orderedDefs[ i ];
+			updatedFlags[ i ] = def->parms.callback( &def->parms, activeView ) ? 1 : 0;
+		}
+	}
+
+	// Phase B: serial post-pass in deterministic viewEntity order (fog, dynamic model invalidation, cullHot, tr.pc).
+	for( int k = 0; k < numCands; k++ )
+	{
+		idRenderEntityLocal* def = origDefs[ k ];
+		const bool updated = ( updatedFlags[ origToOrdered[ k ] ] != 0 );
+		R_FinishEntityDefCallbackPhaseB( def, savedBounds[ k ], updated, true );
+	}
+}
+
 /*
 =================
 R_LinkDrawSurfToView
@@ -2775,6 +3279,9 @@ void R_AddModels()
 		}
 	}
 
+	// WP-F1 + WP-AD2 B2.3: Two-phase entity callbacks strictly after preContactedLights and before model lanes
+	R_RunViewEntityCallbacks( tr.viewDef );
+
 	if( r_useParallelAddModels.GetBool() )
 	{
 		const int batchSize = idMath::ClampInt( 1, 256, r_modelJobBatchSize.GetInteger() );
@@ -2854,8 +3361,10 @@ void R_AddModels()
 				tr.frontEndJobList->AddJob( ( jobRun_t )R_AddSingleModel, vEntity );
 			}
 		}
+		s_inParallelModelLanes = true;
 		tr.frontEndJobList->Submit();
 		tr.frontEndJobList->Wait();
+		s_inParallelModelLanes = false;
 	}
 	else
 	{

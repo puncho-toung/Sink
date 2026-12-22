@@ -111,6 +111,7 @@ public:
 	static bool				CheckModel( const char* name );	//puncho - R1.3: report load success independently of the world's handle 0
 	static void				ClearTraceModelCache();
 	static int				TraceModelCacheSize();
+	static int				GetTraceModelCacheCount();
 
 	static void				SaveTraceModels( idSaveGame* savefile );
 	static void				RestoreTraceModels( idRestoreGame* savefile );
@@ -445,7 +446,6 @@ private:
 	int						numClipSectors;
 	struct clipSector_s* 	clipSectors;
 	idBounds				worldBounds;
-	idClipModel				temporaryClipModel;
 	idClipModel				defaultClipModel;
 	mutable clipStats_t mapStats;
 	mutable int queryDepth;
@@ -492,6 +492,13 @@ private:
 	int						GatherClipModels( clipQuery_t type, const idBounds& bounds, int contentMask, idClipModel** clipModelList, int maxCount ) const;	//puncho - WP-U0: ClipModelsTouchingBounds, filed under type
 	const idTraceModel* 	TraceModelForClipModel( const idClipModel* mdl ) const;
 	int						GetTraceClipModels( const idBounds& bounds, int contentMask, const idEntity* passEntity, const idClipModel* mdl, idClipModel** clipModelList, int maxCount ) const;	//puncho - ai-avoidance (WP-A3): mdl is the moving model, its group skips candidates
+	bool					TranslationWithTrm( trace_t& results, const idVec3& start, const idVec3& end,
+												const idClipModel* mdl, const idTraceModel* trm, const idMat3& trmAxis,
+												int contentMask, const idEntity* passEntity );
+	bool					TestCandidateTranslation( trace_t& results, const idVec3& start, const idVec3& end,
+													  const idTraceModel* trm, const idMat3& trmAxis, const float radius,
+													  int contentMask, idClipModel* touch, const struct clipCullQuery_s* cullQuery,
+													  bool cullEnabled, bool verifyEnabled, unsigned int* trmQueries );
 	void					TraceRenderModel( trace_t& trace, const idVec3& start, const idVec3& end, const float radius, const idMat3& axis, idClipModel* touch ) const;
 	//puncho start - WP-U0: one collision manager call just made, for the census; touch is NULL for the world
 	void					CountModel( const idClipModel* touch, const idTraceModel* trm, bool hit ) const;
@@ -509,13 +516,6 @@ private:
 ID_INLINE bool idClip::TracePoint( trace_t& results, const idVec3& start, const idVec3& end, int contentMask, const idEntity* passEntity )
 {
 	Translation( results, start, end, NULL, mat3_identity, contentMask, passEntity );
-	return ( results.fraction < 1.0f );
-}
-
-ID_INLINE bool idClip::TraceBounds( trace_t& results, const idVec3& start, const idVec3& end, const idBounds& bounds, int contentMask, const idEntity* passEntity )
-{
-	temporaryClipModel.LoadModel( idTraceModel( bounds ) );
-	Translation( results, start, end, &temporaryClipModel, mat3_identity, contentMask, passEntity );
 	return ( results.fraction < 1.0f );
 }
 

@@ -97,6 +97,9 @@ void idRenderEntityLocal::FreeJointHistory()
 	stagedJointCount = 0;
 	prevJointFrame = -1;
 	stagedJointFrame = -1;
+	stagedJointsPoseVersion = 0;
+	prevJointsPoseVersion = 0;
+	stagedJointsModel = NULL;
 }
 
 void idRenderEntityLocal::FreeRenderEntity()

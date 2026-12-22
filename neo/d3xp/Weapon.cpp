@@ -1846,6 +1846,9 @@ void idWeapon::SetModel( const char* modelname )
 	{
 		renderEntity.customSkin = animator.ModelDef()->GetDefaultSkin();
 		animator.GetJoints( &renderEntity.numJoints, &renderEntity.joints );
+		renderEntity.poseVersionPtr = animator.PoseVersionPtr();
+		renderEntity.poseVersion = 0;
+		renderEntity.poseSortKey = animator.GetPoseSortKey();
 	}
 	else
 	{
@@ -1853,6 +1856,9 @@ void idWeapon::SetModel( const char* modelname )
 		renderEntity.callback = NULL;
 		renderEntity.numJoints = 0;
 		renderEntity.joints = NULL;
+		renderEntity.poseSortKey = 0;
+		renderEntity.poseVersionPtr = NULL;
+		renderEntity.poseVersion = 0;
 	}
 
 	// hide the model until an animation is played

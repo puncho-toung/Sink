@@ -204,7 +204,7 @@ cpuid_t Sys_GetCPUId()
 	// check for Streaming SIMD Extensions
 	if( SDL_HasSSE() )
 	{
-		flags |= CPUID_SSE | CPUID_FTZ;
+		flags |= CPUID_SSE;
 	}
 
 	// check for Streaming SIMD Extensions 2

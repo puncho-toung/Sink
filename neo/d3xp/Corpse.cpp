@@ -302,6 +302,9 @@ bool idCorpse::Build( const idDeclEntityDef* source, idFile_Memory& pose )
 	animator.GetJoints( &renderEntity.numJoints, &renderEntity.joints );
 	animator.GetBounds( gameLocal.time, renderEntity.bounds );
 	UpdateVisuals();
+	renderEntity.poseVersionPtr = NULL;
+	renderEntity.poseSortKey = 0;
+	renderEntity.poseVersion = ( renderEntity.joints != NULL && renderEntity.numJoints > 0 ) ? Anim_AllocPoseVersion() : 0;
 	Present();
 	BecomeInactive( TH_ALL );
 	poseBytes.SetNum( pose.Length() );
@@ -322,6 +325,9 @@ bool idCorpse::Build( const idDeclEntityDef* source, idFile_Memory& pose )
 			headAnimator.CreateFrame( gameLocal.time, true );
 			headAnimator.GetJoints( &headRender.numJoints, &headRender.joints );
 			headAnimator.GetBounds( gameLocal.time, headRender.bounds );
+			headRender.poseVersionPtr = NULL;
+			headRender.poseSortKey = 0;
+			headRender.poseVersion = ( headRender.joints != NULL && headRender.numJoints > 0 ) ? Anim_AllocPoseVersion() : 0;
 			headRender.origin = renderEntity.origin + jointOrigin * renderEntity.axis;
 			headRender.axis = jointAxis * renderEntity.axis;
 			for( int i = 0; i < 4; i++ )
@@ -340,7 +346,21 @@ void idCorpse::Present()
 	// pose never changes again, but a single anim frame never counts as done: the callback would rebuild the joints and
 	// the model in every frame in view
 	renderEntity.callback = NULL;
+	renderEntity.poseVersionPtr = NULL;
+	renderEntity.poseSortKey = 0;
+	if( renderEntity.poseVersion == 0 && renderEntity.joints != NULL && renderEntity.numJoints > 0 )
+	{
+		renderEntity.poseVersion = Anim_AllocPoseVersion();
+	}
 	idAFEntity_Base::Present();
+	if( xrayEntityHandle != -1 )
+	{
+		xrayEntity.callback = NULL;
+		xrayEntity.poseVersionPtr = NULL;
+		xrayEntity.poseSortKey = 0;
+		xrayEntity.poseVersion = renderEntity.poseVersion;
+		gameRenderWorld->UpdateEntityDef( xrayEntityHandle, &xrayEntity );
+	}
 }
 
 void idCorpse::WritePose( idFile* out ) const

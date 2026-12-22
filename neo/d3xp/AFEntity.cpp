@@ -1253,9 +1253,13 @@ void idAFEntity_Gibbable::Present()
 		// again and leads back here
 		animator.CreateFrame( gameLocal.GetTimeGroupTime( renderEntity.timeGroup ), true );
 		renderEntity.callback = NULL;
+		renderEntity.poseVersionPtr = animator.PoseVersionPtr();
+		renderEntity.poseVersion = 0;
+		renderEntity.poseSortKey = 0;
 
 		skeleton = renderEntity;
 		skeleton.hModel = skeletonModel;
+		skeleton.poseSortKey = 0;
 		// add to refresh list
 		if( skeletonModelDefHandle == -1 )
 		{
