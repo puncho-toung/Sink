@@ -425,7 +425,7 @@ bool LoadBmd5MeshBinary( const std::vector<uint8_t>& bytes, const std::string& s
 	}
 
 	const uint32_t md5Magic = r.ReadBEU32();
-	if( !r.Ok() || md5Magic != MakeMagic( '5', 'D', 'M', 106 ) )
+	if( !r.Ok() || ( md5Magic != MakeMagic( '5', 'D', 'M', 106 ) && md5Magic != MakeMagic( '5', 'D', 'M', 107 ) ) )
 	{
 		outErr = "Invalid MD5B magic in " + sourcePath;
 		return false;

@@ -34,6 +34,7 @@ class idRenderModelGLTF : public idRenderModelStatic
 {
 public:
 	idRenderModelGLTF();
+	virtual						~idRenderModelGLTF() override;
 
 	virtual void				InitFromFile( const char* fileName, const idImportOptions* options ) override;
 	virtual bool				LoadBinaryModel( idFile* file, const ID_TIME_T sourceTimeStamp, const ID_TIME_T declSourceTimeStamp ) override;
@@ -94,7 +95,20 @@ public:
 		return commandLine;
 	}
 
+	// Index corresponds to surf->id (surface index); maxDist is exact unpadded joint-local distance
+	// (callers such as WP-CQ3 TraceSurfaceBounds add any desired float slack).
+	const surfaceSkinBounds_t*	GetSurfaceSkinBounds( int index ) const
+	{
+		return ( !purged && index >= 0 && index < surfaceSkinBounds.Num() ) ? &surfaceSkinBounds[index] : NULL;
+	}
+	int							NumSurfaceSkinBounds() const
+	{
+		return purged ? 0 : surfaceSkinBounds.Num();
+	}
+
 private:
+	void						ClearGLTFData();
+	void						BuildSurfaceSkinBounds();
 	void						UpdateSurface( const struct renderEntity_s* ent, const idBounds& jointBounds, const idJointMat* entJointsInverted, modelSurface_t* surf, const modelSurface_t& sourceSurf );
 	void						DrawJoints( const struct renderEntity_s* ent, const viewDef_t* view );
 
@@ -110,4 +124,5 @@ private:
 	idList<idMD5Joint, TAG_MODEL>	md5joints;
 	idList<idJointQuat, TAG_MODEL>	defaultPose;
 	idList<idJointMat, TAG_MODEL>	invertedDefaultPose;
+	idList<surfaceSkinBounds_t, TAG_MODEL>	surfaceSkinBounds;
 };

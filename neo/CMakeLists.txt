@@ -512,6 +512,10 @@ option(BUILD_GLTFCONV "Build rbgltfconv standalone glTF 2.0 asset converter" ON)
 if(BUILD_GLTFCONV)
 	add_subdirectory(tools/gltfconv)
 endif()
+option(BUILD_SMFPACK "Build smfpack standalone SMF1 pack archive tool" ON)
+if(BUILD_SMFPACK)
+	add_subdirectory(tools/smfpack)
+endif()
 
 file(GLOB NATVIS_SOURCES .natvis)
 

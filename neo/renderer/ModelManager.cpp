@@ -212,6 +212,9 @@ private:
 	static void				ListModels_f( const idCmdArgs& args );
 	static void				ReloadModels_f( const idCmdArgs& args );
 	static void				TouchModel_f( const idCmdArgs& args );
+#if !defined( DMAP ) && !defined( ID_RETAIL )
+	static void				AuditSkinnedModels_f( const idCmdArgs& args );
+#endif
 };
 
 
@@ -450,6 +453,175 @@ void idRenderModelManagerLocal::TouchModel_f( const idCmdArgs& args )
 	}
 }
 
+#if !defined( DMAP ) && !defined( ID_RETAIL )
+/*
+==============
+idRenderModelManagerLocal::AuditSkinnedModels_f
+
+WP-F2: dev audit of canonical skinning weight invariants, surfaceSkinBounds,
+live posed CPU-skinning AABB enclosure, and R_NormalizeSkinWeights unit checks.
+==============
+*/
+void idRenderModelManagerLocal::AuditSkinnedModels_f( const idCmdArgs& args )
+{
+	int checkedMd5 = 0;
+	int checkedGltf = 0;
+	int totalSurfaces = 0;
+	int totalVerts = 0;
+	int totalViolations = 0;
+	int totalUntrusted = 0;
+	int maxLogRemaining = 64;
+	bool unitChecksOk = true;
+
+	auto failUnit = [&]( const char* desc )
+	{
+		unitChecksOk = false;
+		totalViolations++;
+		common->Warning( "auditSkinnedModels: unit check FAILED: %s", desc );
+	};
+
+	// Unit 1 (Fable M1): retail v106 pre-remainder + R_NormalizeSkinWeights preserves (7:128, 3:127)
+	{
+		byte c[4] = { 7, 3, 0, 0 };
+		byte w[4] = { 127, 127, 0, 0 };
+		const int wSum = w[0] + w[1] + w[2] + w[3];
+		if( wSum < 255 )
+		{
+			w[0] = ( byte )( w[0] + ( 255 - wSum ) );
+		}
+		R_NormalizeSkinWeights( c, w, 16 );
+		if( c[0] != 7 || w[0] != 128 || c[1] != 3 || w[1] != 127 || c[2] != 0 || w[2] != 0 || c[3] != 0 || w[3] != 0 )
+		{
+			failUnit( "M1 pre-remainder (7:127,3:127) -> (7:128,3:127)" );
+		}
+	}
+	// Unit 2: direct R_NormalizeSkinWeights ascending joint tie-break on equal positive weights
+	{
+		byte c[4] = { 7, 3, 0, 0 };
+		byte w[4] = { 128, 127, 0, 0 };
+		byte cTie[4] = { 7, 3, 5, 0 };
+		byte wTie[4] = { 85, 85, 85, 0 };
+		if( R_NormalizeSkinWeights( c, w, 16 ) )
+		{
+			failUnit( "idempotent (7:128,3:127)" );
+		}
+		R_NormalizeSkinWeights( cTie, wTie, 16 );
+		if( cTie[0] != 3 || cTie[1] != 5 || cTie[2] != 7 || wTie[0] != 85 || wTie[1] != 85 || wTie[2] != 85 || cTie[3] != 0 || wTie[3] != 0 )
+		{
+			failUnit( "ascending joint tie-break (7:85,3:85,5:85) -> (3,5,7)" );
+		}
+	}
+	// Unit 3: duplicate joint merge + zero-weight joint clearing + sum > 255 + sum == 0
+	{
+		byte cDup[4] = { 4, 4, 2, 9 };
+		byte wDup[4] = { 100, 50, 105, 0 };
+		R_NormalizeSkinWeights( cDup, wDup, 16 );
+		if( cDup[0] != 4 || wDup[0] != 150 || cDup[1] != 2 || wDup[1] != 105 || cDup[2] != 0 || wDup[2] != 0 || cDup[3] != 0 || wDup[3] != 0 )
+		{
+			failUnit( "duplicate joint merge and zero-lane clear" );
+		}
+		byte cOver[4] = { 1, 2, 3, 4 };
+		byte wOver[4] = { 200, 100, 10, 5 };
+		R_NormalizeSkinWeights( cOver, wOver, 16 );
+		if( wOver[0] + wOver[1] + wOver[2] + wOver[3] != 255 || wOver[0] < wOver[1] || wOver[1] < wOver[2] || wOver[2] < wOver[3] )
+		{
+			failUnit( "sum > 255 reduction" );
+		}
+		byte cZero[4] = { 5, 6, 7, 8 };
+		byte wZero[4] = { 0, 0, 0, 0 };
+		R_NormalizeSkinWeights( cZero, wZero, 16 );
+		if( cZero[0] != 0 || wZero[0] != 255 || cZero[1] != 0 || wZero[1] != 0 )
+		{
+			failUnit( "sum == 0 fallback (0:255)" );
+		}
+	}
+
+	for( int i = 0; i < localModelManager.models.Num(); i++ )
+	{
+		const idRenderModel* baseModel = localModelManager.models[i];
+		if( baseModel == NULL || baseModel->IsDefaultModel() || baseModel->NumJoints() <= 0 || baseModel->GetInvertedDefaultPose() == NULL )
+		{
+			continue;
+		}
+
+		if( const idRenderModelMD5* md5 = dynamic_cast<const idRenderModelMD5*>( baseModel ) )
+		{
+			checkedMd5++;
+			md5->AuditSkinnedInvariants( totalSurfaces, totalVerts, totalViolations, totalUntrusted, maxLogRemaining );
+			continue;
+		}
+
+		const idRenderModelGLTF* gltf = ( i < localModelManager.gltfPtrs.Num() ) ? localModelManager.gltfPtrs[i] : NULL;
+		if( gltf == NULL )
+		{
+			continue;
+		}
+		checkedGltf++;
+
+		const idJointQuat* defPose = gltf->GetDefaultPose();
+		const int numJoints = gltf->NumJoints();
+		if( defPose != NULL )
+		{
+			for( int j = 0; j < numJoints; j++ )
+			{
+				if( defPose[j].w != 0.0f )
+				{
+					totalViolations++;
+					if( maxLogRemaining > 0 )
+					{
+						maxLogRemaining--;
+						common->Warning( "auditSkinnedModels: %s: defaultPose[%d].w != 0.0f", gltf->Name(), j );
+					}
+				}
+			}
+		}
+
+		const int numSurfs = gltf->NumSurfaces();
+		if( gltf->NumSurfaceSkinBounds() != numSurfs )
+		{
+			totalViolations++;
+			if( maxLogRemaining > 0 )
+			{
+				maxLogRemaining--;
+				common->Warning( "auditSkinnedModels: %s: surfaceSkinBounds.Num() (%d) != surfaces.Num() (%d)", gltf->Name(), gltf->NumSurfaceSkinBounds(), numSurfs );
+			}
+		}
+
+		const idJointMat* invPose = gltf->GetInvertedDefaultPose();
+		idJointMat posedJoints[256];
+		idJointMat skinMats[256];
+		const bool havePose = ( invPose != NULL && numJoints > 0 && numJoints <= 256 );
+		if( havePose )
+		{
+			for( int j = 0; j < numJoints; j++ )
+			{
+				const float ang = 15.0f + 7.0f * ( float )j;
+				const idAngles ea( ang * 0.5f, ang, ang * 0.25f );
+				posedJoints[j].SetRotation( ea.ToMat3() );
+				posedJoints[j].SetTranslation( idVec3( 10.0f * idMath::Sin( ( float )j ), 10.0f * idMath::Cos( ( float )j ), 5.0f * idMath::Sin( 2.0f * ( float )j ) ) );
+				idJointMat::Multiply( skinMats[j], posedJoints[j], invPose[j] );
+			}
+		}
+
+		for( int s = 0; s < numSurfs; s++ )
+		{
+			totalSurfaces++;
+			const modelSurface_t* surf = gltf->Surface( s );
+			const srfTriangles_t* tri = ( surf != NULL ) ? surf->geometry : NULL;
+			const idDrawVert* verts = ( tri != NULL ) ? tri->verts : NULL;
+			const int numVerts = ( tri != NULL ) ? tri->numVerts : 0;
+			R_AuditSkinnedSurfaceVerts( gltf->Name(), s, verts, numVerts, invPose,
+										havePose ? posedJoints : NULL, havePose ? skinMats : NULL,
+										numJoints, gltf->GetSurfaceSkinBounds( s ),
+										totalVerts, totalViolations, totalUntrusted, maxLogRemaining );
+		}
+	}
+
+	common->Printf( "auditSkinnedModels: checked %d MD5 + %d rigged glTF models (%d surfaces, %d verts, posed enclosure tested, unit checks %s): %d violations, %d untrusted surfaces\n",
+					checkedMd5, checkedGltf, totalSurfaces, totalVerts, unitChecksOk ? "PASS" : "FAIL", totalViolations, totalUntrusted );
+}
+#endif // !defined( DMAP ) && !defined( ID_RETAIL )
+
 /*
 =================
 idRenderModelManagerLocal::WritePrecacheCommands
@@ -506,6 +678,9 @@ void idRenderModelManagerLocal::Init()
 	cmdSystem->AddCommand( "printModel", PrintModel_f, CMD_FL_RENDERER, "prints model info", idCmdSystem::ArgCompletion_ModelName );
 	cmdSystem->AddCommand( "reloadModels", ReloadModels_f, CMD_FL_RENDERER | CMD_FL_CHEAT, "reloads models" );
 	cmdSystem->AddCommand( "touchModel", TouchModel_f, CMD_FL_RENDERER, "touches a model", idCmdSystem::ArgCompletion_ModelName );
+#if !defined( DMAP ) && !defined( ID_RETAIL )
+	cmdSystem->AddCommand( "auditSkinnedModels", AuditSkinnedModels_f, CMD_FL_RENDERER, "WP-F2: audit canonical skinning weight invariants, surfaceSkinBounds, and posed CPU-skinning enclosure" );
+#endif
 
 	insideLevelLoad = false;
 

@@ -42,10 +42,11 @@ If you have questions concerning this license or the applicable additional terms
 #include <string.h>
 
 idCVar r_useCachedDynamicModels( "r_useCachedDynamicModels", "1", CVAR_RENDERER | CVAR_BOOL, "cache snapshots of dynamic models" );
+idCVar r_gltfMergeSkinnedSurfaces( "r_gltfMergeSkinnedSurfaces", "0", CVAR_RENDERER | CVAR_BOOL, "WP-F2: merge compatible rigged glTF primitives sharing (shader, generateNormals, hasTangents)" );
 idCVar gltf_animSampleRate( "gltf_animSampleRate", "24", CVAR_SYSTEM | CVAR_INTEGER | CVAR_NEW, "Default sample rate when converting glTF animations without clip fps metadata" );
 idCVar gltf_forceBspMeshTexture( "gltf_forceBspMeshTexture", "0", CVAR_SYSTEM | CVAR_BOOL | CVAR_NEW, "Replace glTF material names with test wall texture" );
 
-static const byte GLMB_VERSION = 109;	// 109: skinned vertices and the inverted default pose from the inverse bind matrices
+static const byte GLMB_VERSION = 110;	// 110: WP-F2 canonical descending skin weights, mergeSkinnedSurfaces flag, surfaceSkinBounds
 static const unsigned int GLMB_MAGIC = ( 'M' << 24 ) | ( 'L' << 16 ) | ( 'G' << 8 ) | GLMB_VERSION;
 
 void StripGltfOptionsSuffix( idStr& path )
@@ -883,6 +884,47 @@ idRenderModelGLTF::idRenderModelGLTF()
 {
 }
 
+idRenderModelGLTF::~idRenderModelGLTF()
+{
+	// Clear glTF-specific allocations only; ~idRenderModelStatic() calls idRenderModelStatic::PurgeModel() once.
+	ClearGLTFData();
+}
+
+void idRenderModelGLTF::ClearGLTFData()
+{
+	sharesRigWithBase = false;
+	hasAnimations = false;
+	maxJointVertDist = 1.0f;
+	model_state = DM_STATIC;
+	md5joints.Clear();
+	defaultPose.Clear();
+	invertedDefaultPose.Clear();
+	surfaceSkinBounds.Clear();
+}
+
+void idRenderModelGLTF::BuildSurfaceSkinBounds()
+{
+	surfaceSkinBounds.Clear();
+	if( md5joints.Num() <= 0 || surfaces.Num() <= 0 )
+	{
+		return;
+	}
+	surfaceSkinBounds.SetGranularity( 1 );
+	surfaceSkinBounds.SetNum( surfaces.Num() );
+	for( int s = 0; s < surfaces.Num(); s++ )
+	{
+		const srfTriangles_t* tri = surfaces[s].geometry;
+		if( tri != NULL && tri->verts != NULL && tri->numVerts > 0 && invertedDefaultPose.Num() >= md5joints.Num() )
+		{
+			R_BuildSurfaceSkinBounds( tri->verts, tri->numVerts, invertedDefaultPose.Ptr(), md5joints.Num(), surfaceSkinBounds[s] );
+		}
+		else
+		{
+			surfaceSkinBounds[s].Clear();
+		}
+	}
+}
+
 void idRenderModelGLTF::LoadModel()
 {
 	if( name.IsEmpty() )
@@ -904,15 +946,7 @@ void idRenderModelGLTF::LoadModel()
 void idRenderModelGLTF::PurgeModel()
 {
 	idRenderModelStatic::PurgeModel();
-
-	purged = true;
-	sharesRigWithBase = false;
-	hasAnimations = false;
-	maxJointVertDist = 1.0f;
-	model_state = DM_STATIC;
-	md5joints.Clear();
-	defaultPose.Clear();
-	invertedDefaultPose.Clear();
+	ClearGLTFData();
 }
 
 bool idRenderModelGLTF::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTimeStamp, const ID_TIME_T declSourceTimeStamp )
@@ -1001,6 +1035,13 @@ bool idRenderModelGLTF::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTim
 		return false;
 	}
 
+	byte mergeSkinnedFlag = 0;
+	if( CacheFile_BytesLeft( file ) < 1 || file->ReadBig( mergeSkinnedFlag ) != sizeof( mergeSkinnedFlag ) || mergeSkinnedFlag > 1 )
+	{
+		refuse();
+		return false;
+	}
+
 	if( CacheFile_BytesLeft( file ) < ( int64 )sizeof( declTimeStamp ) )
 	{
 		refuse();
@@ -1015,6 +1056,9 @@ bool idRenderModelGLTF::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTim
 
 	// P2-1: validate every count and index against remaining bytes and hard limits before allocating or reading
 	const int MAX_NAME = 4096;
+	idList<bool> surfRepaired;
+	bool anyRepaired = false;
+	bool mergeFlagMismatch = false;
 	auto readGLTF = [&]() -> const char*
 	{
 		if( !CacheFile_ReadString( file, declModelDefName, MAX_NAME ) || !CacheFile_ReadString( file, commandLine, MAX_NAME ) )
@@ -1061,6 +1105,12 @@ bool idRenderModelGLTF::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTim
 		{
 			return "a joint count out of range";
 		}
+		// Only skinned/rigged glTF caches depend on r_gltfMergeSkinnedSurfaces; static glTF models hit cache regardless.
+		if( num > 0 && mergeSkinnedFlag != ( r_gltfMergeSkinnedSurfaces.GetBool() ? 1 : 0 ) )
+		{
+			mergeFlagMismatch = true;
+			return "mergeSkinnedFlag mismatch";
+		}
 		md5joints.SetNum( num );
 		for( int i = 0; i < md5joints.Num(); i++ )
 		{
@@ -1070,7 +1120,9 @@ bool idRenderModelGLTF::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTim
 			}
 			int offset = -1;
 			file->ReadBig( offset );
-			if( ( i == 0 ) ? ( offset != -1 ) : ( offset < 0 || offset >= i ) )
+			// Defensive reader tolerance for multi-root skeletons (offset == -1 for i > 0)
+			// even though the engine importer currently parents extra roots under joint 0.
+			if( ( i == 0 ) ? ( offset != -1 ) : ( offset < -1 || offset >= i ) )
 			{
 				return "a joint parent out of order";
 			}
@@ -1119,20 +1171,35 @@ bool idRenderModelGLTF::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTim
 		if( md5joints.Num() > 0 )
 		{
 			SIMD_INIT_LAST_JOINT( invertedDefaultPose.Ptr(), md5joints.Num() );
+			surfRepaired.SetNum( surfaces.Num() );
 			for( int s = 0; s < surfaces.Num(); s++ )
 			{
-				const srfTriangles_t* tri = surfaces[s].geometry;
+				surfRepaired[s] = false;
+				srfTriangles_t* tri = surfaces[s].geometry;
 				if( tri == NULL || tri->verts == NULL )
 				{
 					continue;
 				}
 				for( int v = 0; v < tri->numVerts; v++ )
 				{
-					const idDrawVert& dv = tri->verts[v];
-					if( dv.color[0] >= md5joints.Num() || dv.color[1] >= md5joints.Num() || dv.color[2] >= md5joints.Num() || dv.color[3] >= md5joints.Num()
-							|| dv.color2[0] + dv.color2[1] + dv.color2[2] + dv.color2[3] != 255 )
+					idDrawVert& dv = tri->verts[v];
+					int wsum = 0;
+					for( int k = 0; k < 4; k++ )
+					{
+						wsum += dv.color2[k];
+						if( dv.color2[k] > 0 && dv.color[k] >= md5joints.Num() )
+						{
+							return "a vertex weight past the joints";
+						}
+					}
+					if( wsum == 0 )
 					{
 						return "a vertex weight past the joints";
+					}
+					if( R_NormalizeSkinWeights( dv.color, dv.color2, md5joints.Num() ) )
+					{
+						surfRepaired[s] = true;
+						anyRepaired = true;
 					}
 				}
 			}
@@ -1143,13 +1210,51 @@ bool idRenderModelGLTF::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTim
 	const char* refusal = readGLTF();
 	if( refusal != NULL )
 	{
-		common->Warning( "binary model %s: %s: the cache is not used", file->GetName(), refusal );
+		if( !mergeFlagMismatch )
+		{
+			common->Warning( "binary model %s: %s: the cache is not used", file->GetName(), refusal );
+		}
 		refuse();
 		return false;
 	}
 
+	if( md5joints.Num() > 0 && anyRepaired )
+	{
+		idStr cleanSrc = !resolvedGltfSource.IsEmpty() ? resolvedGltfSource : ( !gltfFileName.IsEmpty() ? gltfFileName : name );
+		gltfManager::StripIdentifier( cleanSrc );
+		const int sourceLayer = ( sourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP && !cleanSrc.IsEmpty() ) ? fileSystem->GetFileLayer( cleanSrc.c_str() ) : -1;
+		const char* cacheName = file->GetName();
+		const int cacheLayer = ( cacheName != NULL && cacheName[0] != '\0' ) ? fileSystem->GetFileLayer( cacheName ) : -1;
+		idResourceCacheEntry rc;
+		const bool inResource = ( cacheLayer >= 0 ) && fileSystem->UsingResourceFiles()
+			&& fileSystem->GetResourceCacheEntry( cacheName, rc, cacheLayer );
+		const bool preferPacked = fileSystem->InProductionMode()
+			|| ( inResource && cvarSystem->GetCVarInteger( "fs_resourceLoadPriority" ) == 1 && sourceLayer <= cacheLayer );
+		if( sourceLayer >= 0 && !preferPacked )
+		{
+			common->Warning( "binary model %s: v110 vertex weights violated canonical invariants: the cache is not used", file->GetName() );
+			refuse();
+			return false;
+		}
+	}
+
 	model_state = ( md5joints.Num() > 0 ) ? DM_CACHED : DM_STATIC;
 	purged = false;
+	if( md5joints.Num() > 0 )
+	{
+		BuildSurfaceSkinBounds();
+		if( anyRepaired )
+		{
+			common->Warning( "binary model %s: sourceless v110 vertex weights violated canonical invariants and were repaired in-place", file->GetName() );
+			for( int s = 0; s < surfaceSkinBounds.Num() && s < surfRepaired.Num(); s++ )
+			{
+				if( surfRepaired[s] )
+				{
+					surfaceSkinBounds[s].untrusted = true;
+				}
+			}
+		}
+	}
 	return true;
 }
 
@@ -1162,6 +1267,8 @@ void idRenderModelGLTF::WriteBinaryModel( idFile* file, ID_TIME_T* _timeStamp ) 
 	}
 
 	file->WriteBig( GLMB_MAGIC );
+	const byte mergeSkinnedFlag = ( md5joints.Num() > 0 && r_gltfMergeSkinnedSurfaces.GetBool() ) ? 1 : 0;
+	file->WriteBig( mergeSkinnedFlag );
 	file->WriteBig( declTimeStamp );
 	file->WriteString( declModelDefName );
 	file->WriteString( commandLine );
@@ -1224,10 +1331,14 @@ void idRenderModelGLTF::List() const
 int idRenderModelGLTF::Memory() const
 {
 	int total = idRenderModelStatic::Memory();
-	total += md5joints.MemoryUsed() + defaultPose.MemoryUsed() + invertedDefaultPose.MemoryUsed();
+	total += ( int )( md5joints.MemoryUsed() + defaultPose.MemoryUsed() + invertedDefaultPose.MemoryUsed() + surfaceSkinBounds.MemoryUsed() );
+	for( int i = 0; i < surfaceSkinBounds.Num(); i++ )
+	{
+		total += ( int )surfaceSkinBounds[i].joints.MemoryUsed();
+	}
 	for( int i = 0; i < md5joints.Num(); i++ )
 	{
-		total += md5joints[i].name.DynamicMemoryUsed();
+		total += ( int )md5joints[i].name.DynamicMemoryUsed();
 	}
 	return total;
 }

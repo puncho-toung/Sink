@@ -44,6 +44,7 @@ struct gltfJointEntry_t
 inline constexpr float GLTF_SCALE_WARN_EPSILON = 1e-3f;
 
 extern idCVar r_useCachedDynamicModels;
+extern idCVar r_gltfMergeSkinnedSurfaces;
 extern idCVar gltf_animSampleRate;
 extern idCVar gltf_forceBspMeshTexture;
 

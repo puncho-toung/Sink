@@ -125,14 +125,16 @@ struct gltfStagingGroup_t
 };
 
 static int GetGltfStagingGroup( idList<gltfStagingGroup_t, TAG_MODEL>& groups, idHashIndex& shaderHash,
-								 const idMaterial* shader, bool generateNormals, bool mergeGroups )
+								 const idMaterial* shader, bool generateNormals, bool hasTangents, bool mergeGroups )
 {
 	if( mergeGroups && !shader->IsDiscrete() )
 	{
 		const int key = ( int )( ( uintptr_t )shader ^ ( ( uintptr_t )shader >> 16 ) );
 		for( int i = shaderHash.First( key ); i != -1; i = shaderHash.Next( i ) )
 		{
-			if( groups[i].shader == shader && groups[i].generateNormals == generateNormals )
+			if( groups[i].shader == shader
+					&& groups[i].generateNormals == generateNormals
+					&& groups[i].hasTangents == hasTangents )
 			{
 				return i;
 			}
@@ -141,7 +143,7 @@ static int GetGltfStagingGroup( idList<gltfStagingGroup_t, TAG_MODEL>& groups, i
 		gltfStagingGroup_t& group = groups.Alloc();
 		group.shader = shader;
 		group.generateNormals = generateNormals;
-		group.hasTangents = true;
+		group.hasTangents = hasTangents;
 		shaderHash.Add( key, index );
 		return index;
 	}
@@ -150,7 +152,7 @@ static int GetGltfStagingGroup( idList<gltfStagingGroup_t, TAG_MODEL>& groups, i
 	gltfStagingGroup_t& group = groups.Alloc();
 	group.shader = shader;
 	group.generateNormals = generateNormals;
-	group.hasTangents = true;
+	group.hasTangents = hasTangents;
 	return index;
 }
 
@@ -237,9 +239,6 @@ static void AppendCgltfPrimitiveToStaging( const char* debugModelName, const cgl
 		shader = declManager->FindMaterial( "_default" );
 	}
 
-	const int groupNum = GetGltfStagingGroup( groups, shaderHash, shader, ( nrmAcc == NULL ), mergeGroups );
-	gltfStagingGroup_t& group = groups[groupNum];
-
 	idList<float> sparsePos, sparseNrm, sparseUv0, sparseTan, sparseCol, sparseWgt0, sparseWgt1, sparseJnt0, sparseJnt1;
 	auto unpackSparse = [&]( const cgltf_accessor* acc, idList<float>& buf )
 	{
@@ -286,13 +285,50 @@ static void AppendCgltfPrimitiveToStaging( const char* debugModelName, const cgl
 		return cgltf_accessor_read_float( acc, ( cgltf_size )idx, out, ( cgltf_size )reqComps ) != 0;
 	};
 
+	const int numVerts = ( int )posAcc->count;
+
+	// WP-F2: pre-scan tangent validity BEFORE GetGltfStagingGroup so tangent-bearing primitives
+	// never merge with non-tangent primitives
+	bool primAllTangents = ( tanAcc != NULL );
+	if( primAllTangents )
+	{
+		for( int i = 0; i < numVerts; i++ )
+		{
+			float t[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+			if( !readFloatAttr( tanAcc, sparseTan, i, t, 4 )
+					|| !std::isfinite( t[0] ) || !std::isfinite( t[1] ) || !std::isfinite( t[2] ) || !std::isfinite( t[3] ) )
+			{
+				primAllTangents = false;
+				break;
+			}
+			const float rawLenSqr = t[0] * t[0] + t[1] * t[1] + t[2] * t[2];
+			if( !( rawLenSqr > 1e-16f ) )
+			{
+				primAllTangents = false;
+				break;
+			}
+			if( !isSkinned )
+			{
+				const idVec3 tt = ( transform * idVec4( t[0], t[1], t[2], 0.0f ) ).ToVec3();
+				const float transLenSqr = tt.LengthSqr();
+				if( !std::isfinite( transLenSqr ) || !( transLenSqr > 1e-16f ) )
+				{
+					primAllTangents = false;
+					break;
+				}
+			}
+		}
+	}
+
+	const int groupNum = GetGltfStagingGroup( groups, shaderHash, shader, ( nrmAcc == NULL ), primAllTangents, mergeGroups );
+	gltfStagingGroup_t& group = groups[groupNum];
+
 	const idMat4& primRefMat = ( skinBindDoom != NULL && skinBindDoom->Num() > 0 ) ? ( *skinBindDoom )[0] : transform;
 	idMat4 primNormalMat4;
 	float primDet = 1.0f;
 	ComputeNormalMatrixInverseTranspose( primRefMat, primNormalMat4, primDet );
 	const bool flipWinding = ( primDet >= 0.0f );
 
-	const int numVerts = ( int )posAcc->count;
 	const int vertBase = group.verts.Num();
 	const int needVerts = vertBase + numVerts;
 	const int capVerts = group.verts.NumAllocated();
@@ -302,7 +338,6 @@ static void AppendCgltfPrimitiveToStaging( const char* debugModelName, const cgl
 		group.verts.Resize( growVerts );
 	}
 	group.verts.SetNum( needVerts );
-	bool primAllTangents = ( tanAcc != NULL );
 	const int maxJointIdxLimit = ( numTargetJoints > 0 ) ? Min( 255, numTargetJoints - 1 ) : 255;
 	const int safeFallbackJoint = ( numTargetJoints > 0 ) ? idMath::ClampInt( 0, maxJointIdxLimit, fallbackJoint ) : 0;
 
@@ -477,7 +512,6 @@ static void AppendCgltfPrimitiveToStaging( const char* debugModelName, const cgl
 
 					byte finalW[4] = { 0, 0, 0, 0 };
 					byte finalJ[4] = { 0, 0, 0, 0 };
-					int intSum = 0;
 					const int maxJointIdx = maxJointIdxLimit;
 					for( int k = 0; k < mergedCount; k++ )
 					{
@@ -494,9 +528,9 @@ static void AppendCgltfPrimitiveToStaging( const char* debugModelName, const cgl
 						}
 						finalJ[k] = ( byte )idMath::ClampInt( 0, maxJointIdx, mergedJoint[k] );
 						finalW[k] = idMath::Ftob( ( mergedWeight[k] / rawWeightSum ) * 255.0f );
-						intSum += finalW[k];
 					}
-					finalW[0] += Max( 255 - intSum, 0 );
+					// WP-F2: single canonical weight-sort owner after Ftob quantization
+					R_NormalizeSkinWeights( finalJ, finalW, numTargetJoints );
 					for( int k = 0; k < 4; k++ )
 					{
 						dv.color[k] = finalJ[k];
@@ -545,33 +579,36 @@ static void AppendCgltfPrimitiveToStaging( const char* debugModelName, const cgl
 			dv.SetTexCoord( uv[0], uv[1] );
 		}
 
-		if( tanAcc != NULL )
+		if( primAllTangents )
 		{
 			float t[4] = { 1.0f, 0.0f, 0.0f, 1.0f };
+			bool wroteTangent = false;
 			if( readFloatAttr( tanAcc, sparseTan, i, t, 4 ) )
 			{
 				idVec3 tt = ( vMat * idVec4( t[0], t[1], t[2], 0.0f ) ).ToVec3();
-				if( tt.Normalize() > 0.0f )
+				if( std::isfinite( tt.x ) && std::isfinite( tt.y ) && std::isfinite( tt.z ) && tt.Normalize() > 0.0f )
 				{
 					dv.SetTangent( tt );
 					const bool vFlipWinding = ( vDet >= 0.0f );
 					dv.SetBiTangentSign( vFlipWinding ? t[3] : -t[3] );
-				}
-				else
-				{
-					primAllTangents = false;
+					wroteTangent = true;
 				}
 			}
-			else
+			if( !wroteTangent )
 			{
-				primAllTangents = false;
+				// Synthesize a deterministic unit tangent orthogonal to dv.GetNormal() rather than
+				// mutating group.hasTangents on a merged staging group.
+				const idVec3 n = dv.GetNormal();
+				const idVec3 refAxis = ( idMath::Fabs( n.z ) < 0.999f ) ? idVec3( 0.0f, 0.0f, 1.0f ) : idVec3( 1.0f, 0.0f, 0.0f );
+				idVec3 fallbackT = refAxis.Cross( n );
+				if( fallbackT.Normalize() == 0.0f )
+				{
+					fallbackT.Set( 1.0f, 0.0f, 0.0f );
+				}
+				dv.SetTangent( fallbackT );
+				dv.SetBiTangentSign( ( vDet >= 0.0f ) ? 1.0f : -1.0f );
 			}
 		}
-	}
-
-	if( !primAllTangents )
-	{
-		group.hasTangents = false;
 	}
 
 	const int numIndices = ( prim->indices != NULL ) ? ( int )prim->indices->count : numVerts;
@@ -1240,7 +1277,7 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 	// Extract geometry primitives into staging groups
 	idList<gltfStagingGroup_t, TAG_MODEL> groups;
 	idHashIndex shaderHash( 1024, Max( 1, meshNodes.Num() ) );
-	const bool mergeGroups = ( model_state == DM_STATIC && r_mergeModelSurfaces.GetBool() );
+	const bool mergeGroups = ( model_state == DM_STATIC ) ? r_mergeModelSurfaces.GetBool() : r_gltfMergeSkinnedSurfaces.GetBool();
 
 	float unusedExtraFps = 0.0f;
 	int unusedExtraFrames = 0;
@@ -1347,10 +1384,12 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 	for( int i = 0; i < groups.Num(); i++ )
 	{
 		gltfStagingGroup_t& g = groups[i];
+		const bool preserveAuthoredTangents = g.hasTangents && !g.generateNormals && !g.shader->UseUnsmoothedTangents();
+		const bool stagingFastLoad = fastLoad || preserveAuthoredTangents;
 		const int prevSurfCount = surfaces.Num();
 		R_FinalizeStagingTrianglesToChunks( g.verts, g.indexes, g.generateNormals, g.shader->UseUnsmoothedTangents(),
-											useMikktspace || g.shader->UseMikkTSpace(), fastLoad, g.shader, this, nextSurfId );
-		if( g.hasTangents && !g.generateNormals && !g.shader->UseUnsmoothedTangents() )
+											useMikktspace || g.shader->UseMikkTSpace(), stagingFastLoad, g.shader, this, nextSurfId );
+		if( preserveAuthoredTangents && !fastLoad )
 		{
 			const int preBackSurfCount = surfaces.Num();
 			for( int sIdx = prevSurfCount; sIdx < preBackSurfCount; sIdx++ )
@@ -1358,25 +1397,71 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 				srfTriangles_t* tri = surfaces[sIdx].geometry;
 				if( tri != NULL && !tri->tangentsCalculated )
 				{
-					if( !fastLoad && g.shader != NULL && g.shader->ShouldCreateBackSides() )
+					if( g.shader != NULL && g.shader->ShouldCreateBackSides() )
 					{
 						srfTriangles_t* backTri = R_CopyStaticTriSurf( tri );
 						R_ReverseTriangles( backTri );
-						R_CleanupTriangles( backTri, backTri->generateNormals, true, g.shader->UseUnsmoothedTangents(), useMikktspace || g.shader->UseMikkTSpace() );
-						modelSurface_t backSurf;
-						backSurf.id = nextSurfId++;
-						backSurf.shader = g.shader;
-						backSurf.geometry = backTri;
-						AddSurface( backSurf );
+						for( int v = 0; v < backTri->numVerts; v++ )
+						{
+							backTri->verts[v].SetBiTangentSign( -backTri->verts[v].GetBiTangentSign() );
+						}
+						R_RangeCheckIndexes( backTri );
+						R_CreateSilIndexes( backTri );
+						R_RemoveDegenerateTriangles( backTri );
+						if( backTri->numIndexes == 0 )
+						{
+							R_FreeStaticTriSurf( backTri );
+						}
+						else
+						{
+							R_CreateDupVerts( backTri );
+							R_BoundTriSurf( backTri );
+							backTri->tangentsCalculated = true;
+							backTri->isAutoChunked = tri->isAutoChunked;
+							modelSurface_t backSurf;
+							backSurf.id = nextSurfId++;
+							backSurf.shader = g.shader;
+							backSurf.geometry = backTri;
+							AddSurface( backSurf );
+						}
 					}
 					R_RangeCheckIndexes( tri );
 					R_CreateSilIndexes( tri );
 					R_RemoveDegenerateTriangles( tri );
-					R_CreateDupVerts( tri );
-					R_BoundTriSurf( tri );
-					tri->tangentsCalculated = true;
+					if( tri->numIndexes == 0 )
+					{
+						R_FreeStaticTriSurf( tri );
+						surfaces[sIdx].geometry = NULL;
+					}
+					else
+					{
+						R_CreateDupVerts( tri );
+						R_BoundTriSurf( tri );
+						tri->tangentsCalculated = true;
+					}
 				}
 			}
+		}
+	}
+
+	// Compact any all-degenerate surfaces dropped by R_RemoveDegenerateTriangles so surf->id == index holds strictly
+	{
+		int writeIdx = 0;
+		for( int s = 0; s < surfaces.Num(); s++ )
+		{
+			if( surfaces[s].geometry != NULL )
+			{
+				if( writeIdx != s )
+				{
+					surfaces[writeIdx] = surfaces[s];
+				}
+				surfaces[writeIdx].id = writeIdx;
+				writeIdx++;
+			}
+		}
+		if( writeIdx != surfaces.Num() )
+		{
+			surfaces.SetNum( writeIdx );
 		}
 	}
 
@@ -1420,6 +1505,7 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 			}
 		}
 		maxJointVertDist = Max( 1.0f, computedMaxDist + 0.5f );
+		BuildSurfaceSkinBounds();
 	}
 
 	cgltf_free( cdata );

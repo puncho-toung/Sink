@@ -31,6 +31,8 @@ If you have questions concerning this license or the applicable additional terms
 #ifndef __MODEL_LOCAL_H__
 #define __MODEL_LOCAL_H__
 
+#include <cmath>
+
 /*
 ===============================================================================
 
@@ -199,6 +201,269 @@ protected:
 // on a world area model's absolute vertices, before it moves them to the area's chunk origin
 void R_BoundModelSurfaces( const modelSurface_t* surfaces, int numSurfaces, idBounds& bounds );
 
+/*
+===============================================================================
+
+	WP-F2: Shared skinned surface bounds & canonical weight normalization
+
+===============================================================================
+*/
+
+struct surfaceSkinBounds_t
+{
+	idList<byte, TAG_MODEL> joints;        // unique active joint indices (color2[k] > 0), sorted ascending
+	float                   maxDist;       // max distance from active joint bind-pose origin to rest-pose dv.xyz
+	idBounds                staticBounds;  // rest-pose vertex bounds
+	bool                    untrusted;     // TSB_UNTRUSTED: WP-CQ3 falls back to whole-model bounds
+
+	surfaceSkinBounds_t() : maxDist( 0.0f ), staticBounds( bounds_zero ), untrusted( true ) {}
+	void Clear()
+	{
+		joints.Clear();
+		maxDist = 0.0f;
+		staticBounds.Zero();
+		untrusted = true;
+	}
+};
+
+// Enforces WP-F2 canonical 8-bit bone weight invariants on a single vertex:
+// 1. Clamps active joint indices to [0, maxJoint] and zeroes color[k] whenever color2[k] == 0.
+// 2. Merges duplicate active joint indices.
+// 3. Sorts lanes strictly descending by weight (color2), breaking ties (w > 0) by ascending joint index (color),
+//    with all zero-weight lanes last and color[k] == 0.
+// 4. Guarantees exact sum color2[0..3] == 255 (fallback (j=0, w=255) if sum == 0).
+// Returns true iff any byte of color[0..3] or color2[0..3] was modified.
+ID_INLINE bool R_NormalizeSkinWeights( byte color[4], byte color2[4], int numJoints )
+{
+	const byte origColor[4] = { color[0], color[1], color[2], color[3] };
+	const byte origWeight[4] = { color2[0], color2[1], color2[2], color2[3] };
+
+	const int maxJoint = ( numJoints > 0 ) ? Min( numJoints - 1, 255 ) : 0;
+
+	int j[4];
+	int w[4];
+	for( int k = 0; k < 4; k++ )
+	{
+		w[k] = color2[k];
+		if( w[k] > 0 )
+		{
+			j[k] = ( color[k] > maxJoint ) ? maxJoint : ( int )color[k];
+		}
+		else
+		{
+			j[k] = 0;
+		}
+	}
+
+	// Merge duplicate active joint indices before clamping/normalizing sum to 255
+	for( int a = 0; a < 4; a++ )
+	{
+		if( w[a] <= 0 )
+		{
+			continue;
+		}
+		for( int b = a + 1; b < 4; b++ )
+		{
+			if( w[b] > 0 && j[b] == j[a] )
+			{
+				w[a] += w[b];
+				w[b] = 0;
+				j[b] = 0;
+			}
+		}
+	}
+
+	auto sortLanes = [&]()
+	{
+		for( int a = 0; a < 3; a++ )
+		{
+			for( int b = a + 1; b < 4; b++ )
+			{
+				const bool swapNeeded =
+					( w[b] > w[a] ) ||
+					( w[b] == w[a] && w[b] > 0 && j[b] < j[a] );
+				if( swapNeeded )
+				{
+					SwapValues( w[a], w[b] );
+					SwapValues( j[a], j[b] );
+				}
+			}
+		}
+		for( int k = 0; k < 4; k++ )
+		{
+			if( w[k] <= 0 )
+			{
+				w[k] = 0;
+				j[k] = 0;
+			}
+		}
+	};
+
+	sortLanes();
+
+	const int sum = w[0] + w[1] + w[2] + w[3];
+	if( sum == 0 )
+	{
+		w[0] = 255;
+		j[0] = 0;
+		w[1] = w[2] = w[3] = 0;
+		j[1] = j[2] = j[3] = 0;
+	}
+	else if( sum < 255 )
+	{
+		w[0] += ( 255 - sum );
+		sortLanes();
+	}
+	else if( sum > 255 )
+	{
+		int excess = sum - 255;
+		for( int k = 3; k >= 0 && excess > 0; k-- )
+		{
+			if( w[k] <= 0 )
+			{
+				continue;
+			}
+			const int take = Min( w[k], excess );
+			w[k] -= take;
+			excess -= take;
+			if( w[k] == 0 )
+			{
+				j[k] = 0;
+			}
+		}
+		sortLanes();
+	}
+
+	bool modified = false;
+	for( int k = 0; k < 4; k++ )
+	{
+		color[k] = ( byte )j[k];
+		color2[k] = ( byte )w[k];
+		if( color[k] != origColor[k] || color2[k] != origWeight[k] )
+		{
+			modified = true;
+		}
+	}
+	return modified;
+}
+
+ID_INLINE void R_BuildSurfaceSkinBounds( const idDrawVert* verts, int numVerts, const idJointMat* invertedDefaultPose, int numJoints, surfaceSkinBounds_t& out )
+{
+	out.Clear();
+	if( verts == NULL || numVerts <= 0 || invertedDefaultPose == NULL || numJoints <= 0 || numJoints > 256 )
+	{
+		return;
+	}
+
+	bool jointMatFinite[256];
+	for( int j = 0; j < numJoints; j++ )
+	{
+		const float* m = invertedDefaultPose[j].ToFloatPtr();
+		bool ok = true;
+		for( int c = 0; c < JOINTMAT_TYPESIZE; c++ )
+		{
+			if( !std::isfinite( m[c] ) )
+			{
+				ok = false;
+				break;
+			}
+		}
+		jointMatFinite[j] = ok;
+	}
+
+	bool jointUsed[256];
+	memset( jointUsed, 0, sizeof( jointUsed ) );
+	idBounds staticBounds;
+	staticBounds.Clear();
+	float maxDistSqr = 0.0f;
+
+	for( int v = 0; v < numVerts; v++ )
+	{
+		const idDrawVert& dv = verts[v];
+		if( !std::isfinite( dv.xyz.x ) || !std::isfinite( dv.xyz.y ) || !std::isfinite( dv.xyz.z ) )
+		{
+			out.Clear();
+			return;
+		}
+		staticBounds.AddPoint( dv.xyz );
+
+		int weightSum = 0;
+		for( int k = 0; k < 4; k++ )
+		{
+			const int w = dv.color2[k];
+			weightSum += w;
+			if( w > 0 )
+			{
+				const int jIdx = dv.color[k];
+				if( jIdx >= numJoints || !jointMatFinite[jIdx] )
+				{
+					out.Clear();
+					return;
+				}
+				jointUsed[jIdx] = true;
+				// Vertex position in joint bind space: exact for both rigid MD5 joints and scaled glTF IBMs
+				const idVec3 localPos = invertedDefaultPose[jIdx] * idVec4( dv.xyz.x, dv.xyz.y, dv.xyz.z, 1.0f );
+				const float dSqr = localPos.LengthSqr();
+				if( !std::isfinite( dSqr ) )
+				{
+					out.Clear();
+					return;
+				}
+				if( dSqr > maxDistSqr )
+				{
+					maxDistSqr = dSqr;
+				}
+			}
+		}
+		if( weightSum != 255 )
+		{
+			out.Clear();
+			return;
+		}
+	}
+
+	int activeCount = 0;
+	for( int j = 0; j < numJoints; j++ )
+	{
+		if( jointUsed[j] )
+		{
+			activeCount++;
+		}
+	}
+	if( activeCount == 0 )
+	{
+		out.Clear();
+		return;
+	}
+
+	out.joints.SetGranularity( 1 );
+	out.joints.SetNum( activeCount );
+	int writeIdx = 0;
+	for( int j = 0; j < numJoints; j++ )
+	{
+		if( jointUsed[j] )
+		{
+			out.joints[writeIdx++] = ( byte )j;
+		}
+	}
+
+	out.staticBounds = staticBounds;
+	out.maxDist = std::sqrt( maxDistSqr );
+	out.untrusted = !std::isfinite( out.maxDist );
+	if( out.untrusted )
+	{
+		out.Clear();
+	}
+}
+
+// Dev-only WP-F2 audit helper implemented in Model_md5.cpp and invoked by ModelManager.cpp
+#if !defined( DMAP ) && !defined( ID_RETAIL )
+void R_AuditSkinnedSurfaceVerts( const char* modelName, int surfIdx, const idDrawVert* verts, int numVerts,
+								 const idJointMat* invPose, const idJointMat* posedJoints, const idJointMat* skinMats,
+								 int numJoints, const surfaceSkinBounds_t* ssb,
+								 int& outVerts, int& outViolations, int& outUntrusted, int& maxLogRemaining );
+#endif
+
 
 #if !defined( DMAP )
 
@@ -250,6 +515,9 @@ class idRenderModelMD5 : public idRenderModelStatic
 {
 	friend class				idRenderModelGLTF;
 public:
+	idRenderModelMD5();
+	virtual						~idRenderModelMD5() override;
+
 	void				InitFromFile( const char* fileName, const idImportOptions* options ) override;
 	bool				LoadBinaryModel( idFile* file, const ID_TIME_T sourceTimeStamp, const ID_TIME_T declSourceTimeStamp ) override;
 	void				WriteBinaryModel( idFile* file, ID_TIME_T* _timeStamp = NULL ) const override;
@@ -278,6 +546,21 @@ public:
 		return true;
 	}
 
+	// Index corresponds to surf->id (mesh index); maxDist is exact unpadded joint-local distance
+	// (callers such as WP-CQ3 TraceSurfaceBounds add any desired float slack).
+	const surfaceSkinBounds_t*	GetSurfaceSkinBounds( int index ) const
+	{
+		return ( !purged && index >= 0 && index < surfaceSkinBounds.Num() ) ? &surfaceSkinBounds[index] : NULL;
+	}
+	int							NumSurfaceSkinBounds() const
+	{
+		return purged ? 0 : surfaceSkinBounds.Num();
+	}
+
+#if !defined( ID_RETAIL )
+	void						AuditSkinnedInvariants( int& outSurfaces, int& outVerts, int& outViolations, int& outUntrusted, int& maxLogRemaining ) const;
+#endif
+
 	// RB begin
 	void				ExportOBJ( idFile* objFile, idFile* mtlFile, ID_TIME_T* _timeStamp = NULL ) override;
 	// RB end
@@ -287,7 +570,10 @@ private:
 	idList<idJointQuat, TAG_MODEL>	defaultPose;
 	idList<idJointMat, TAG_MODEL>	invertedDefaultPose;
 	idList<idMD5Mesh, TAG_MODEL>	meshes;
+	idList<surfaceSkinBounds_t, TAG_MODEL>	surfaceSkinBounds;
 
+	void						ClearMD5Data();
+	void						BuildSurfaceSkinBounds();
 	void						DrawJoints( const renderEntity_t* ent, const viewDef_t* view ) const;
 	void						ParseJoint( idLexer& parser, idMD5Joint* joint, idJointQuat* defaultPose );
 };

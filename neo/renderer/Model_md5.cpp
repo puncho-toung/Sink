@@ -41,7 +41,9 @@ static const __m128 vector_float_negInfinity		= { -idMath::INFINITUM, -idMath::I
 
 static const char* MD5_SnapshotName = "_MD5_Snapshot_";
 
-static const byte MD5B_VERSION = 106;
+static const byte MD5B_VERSION_LEGACY_106 = 106;
+static const unsigned int MD5B_MAGIC_106 = ( '5' << 24 ) | ( 'D' << 16 ) | ( 'M' << 8 ) | MD5B_VERSION_LEGACY_106;
+static const byte MD5B_VERSION = 107;
 static const unsigned int MD5B_MAGIC = ( '5' << 24 ) | ( 'D' << 16 ) | ( 'M' << 8 ) | MD5B_VERSION;
 
 idCVar r_useGPUSkinning( "r_useGPUSkinning", "1", CVAR_INTEGER | CVAR_NOCHEAT, "animate normals and tangents instead of deriving" );
@@ -390,24 +392,20 @@ void idMD5Mesh::ParseMesh( idLexer& parser, int numJoints, const idJointMat* joi
 			assert( fw >= 0.0f && fw <= 1.0f );
 			const float normalizedWeight = fw / usedWeight;
 			finalWeights[j] = idMath::Ftob( normalizedWeight * 255.0f );
-			finalJointIndecies[j] = jointIndex;
+			finalJointIndecies[j] = ( byte )jointIndex;
 		}
 
-		// Sort the weights and indices for hardware skinning
-		for( int k = 0; k < 3; ++k )
+		// WP-F2: preserve retail v106 truncation-remainder assignment (highest float weight lane 0)
+		// before canonical descending-weight / ascending-joint tie-break normalization so v107 == normalize(v106) bit-for-bit
+		if( usedWeights > 0 )
 		{
-			for( int l = k + 1; l < 4; ++l )
+			const int wSum = finalWeights[0] + finalWeights[1] + finalWeights[2] + finalWeights[3];
+			if( wSum < 255 )
 			{
-				if( finalWeights[l] > finalWeights[k] )
-				{
-					SwapValues( finalWeights[k], finalWeights[l] );
-					SwapValues( finalJointIndecies[k], finalJointIndecies[l] );
-				}
+				finalWeights[0] = ( byte )( finalWeights[0] + ( 255 - wSum ) );
 			}
 		}
-
-		// Give any left over to the biggest weight
-		finalWeights[0] += Max( 255 - finalWeights[0] - finalWeights[1] - finalWeights[2] - finalWeights[3], 0 );
+		R_NormalizeSkinWeights( finalJointIndecies, finalWeights, numJoints );
 
 		dv.color[0] = finalJointIndecies[0];
 		dv.color[1] = finalJointIndecies[1];
@@ -419,19 +417,20 @@ void idMD5Mesh::ParseMesh( idLexer& parser, int numJoints, const idJointMat* joi
 		dv.color2[2] = finalWeights[2];
 		dv.color2[3] = finalWeights[3];
 
-		for( int j = usedWeights; j < 4; j++ )
+		for( int j = 0; j < 4; j++ )
 		{
-			assert( dv.color2[j] == 0 );
-		}
-
-		for( int j = 0; j < usedWeights; j++ )
-		{
-			if( !jointIsUsed[finalJointIndecies[j]] )
+			if( dv.color2[j] == 0 )
 			{
-				jointIsUsed[finalJointIndecies[j]] = true;
+				assert( dv.color[j] == 0 );
+				continue;
+			}
+			const int jointIdx = dv.color[j];
+			if( !jointIsUsed[jointIdx] )
+			{
+				jointIsUsed[jointIdx] = true;
 				numMeshJoints++;
 			}
-			const idJointMat& joint = joints[finalJointIndecies[j]];
+			const idJointMat& joint = joints[jointIdx];
 			float dist = ( dv.xyz - joint.GetTranslation() ).Length();
 			if( dist > maxJointVertDist )
 			{
@@ -446,7 +445,7 @@ void idMD5Mesh::ParseMesh( idLexer& parser, int numJoints, const idJointMat* joi
 						numVertsOverFour, MAX_VERTEX_WEIGHTS, maxWeightsPerVert, MAX_VERTEX_WEIGHTS, maxResidualWeight * 100.0f );
 	}
 
-	meshJoints = ( byte* ) Mem_Alloc( numMeshJoints * sizeof( meshJoints[0] ), TAG_MODEL );
+	meshJoints = ( byte* ) Mem_Alloc( Max( numMeshJoints, 1 ) * sizeof( meshJoints[0] ), TAG_MODEL );
 	numMeshJoints = 0;
 	for( int i = 0; i < numJoints; i++ )
 	{
@@ -693,6 +692,59 @@ int idMD5Mesh::NearestJoint( int a, int b, int c ) const
 
 /*
 ====================
+idRenderModelMD5::idRenderModelMD5
+====================
+*/
+idRenderModelMD5::idRenderModelMD5()
+{
+}
+
+/*
+====================
+idRenderModelMD5::~idRenderModelMD5
+====================
+*/
+idRenderModelMD5::~idRenderModelMD5()
+{
+	// Clear MD5-specific allocations only; ~idRenderModelStatic() calls idRenderModelStatic::PurgeModel() once.
+	ClearMD5Data();
+}
+
+void idRenderModelMD5::ClearMD5Data()
+{
+	sharesRigWithBase = false;
+	joints.Clear();
+	defaultPose.Clear();
+	invertedDefaultPose.Clear();
+	meshes.Clear();
+	surfaceSkinBounds.Clear();
+}
+
+/*
+====================
+idRenderModelMD5::BuildSurfaceSkinBounds
+====================
+*/
+void idRenderModelMD5::BuildSurfaceSkinBounds()
+{
+	surfaceSkinBounds.SetGranularity( 1 );
+	surfaceSkinBounds.SetNum( meshes.Num() );
+	for( int i = 0; i < meshes.Num(); i++ )
+	{
+		const deformInfo_t* deform = meshes[i].deformInfo;
+		if( deform != NULL && deform->verts != NULL && deform->numOutputVerts > 0 && joints.Num() > 0 && invertedDefaultPose.Num() >= joints.Num() )
+		{
+			R_BuildSurfaceSkinBounds( deform->verts, deform->numOutputVerts, invertedDefaultPose.Ptr(), joints.Num(), surfaceSkinBounds[i] );
+		}
+		else
+		{
+			surfaceSkinBounds[i].Clear();
+		}
+	}
+}
+
+/*
+====================
 idRenderModelMD5::ParseJoint
 ====================
 */
@@ -728,6 +780,7 @@ void idRenderModelMD5::ParseJoint( idLexer& parser, idMD5Joint* joint, idJointQu
 	parser.Parse1DMatrix( 3, defaultPose->t.ToFloatPtr() );
 	parser.Parse1DMatrix( 3, defaultPose->q.ToFloatPtr() );
 	defaultPose->q.w = defaultPose->q.CalcW();
+	defaultPose->w = 0.0f;
 }
 
 /*
@@ -799,7 +852,6 @@ bool idRenderModelMD5::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTime
 		hasShadowCastingSurfaces = before.hasShadowCastingSurfaces;
 		hasOccluderSurfaces = before.hasOccluderSurfaces;
 		hasShadowProxySurfaces = before.hasShadowProxySurfaces;
-		idRenderModelStatic::PurgeModel();
 		PurgeModel();
 	};
 
@@ -813,7 +865,31 @@ bool idRenderModelMD5::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTime
 	}
 
 	unsigned int magic = 0;
-	if( file->ReadBig( magic ) != sizeof( magic ) || magic != MD5B_MAGIC )
+	if( file->ReadBig( magic ) != sizeof( magic ) )
+	{
+		refuse();
+		return false;
+	}
+	const bool isV107 = ( magic == MD5B_MAGIC );
+	const bool isV106 = ( magic == MD5B_MAGIC_106 );
+	if( !isV107 && !isV106 )
+	{
+		refuse();
+		return false;
+	}
+
+	// WP-F2 Contract 3.2: zero-I/O layer/pack check (never call FindFile, which destroys Prefetch_Take buffers).
+	// Reject loose v106 caches when a live .md5mesh source exists, while preserving read-only retail .resources fallback.
+	const idStr& srcName = ( !before.name.IsEmpty() && before.name.Icmp( "<undefined>" ) != 0 ) ? before.name : name;
+	const int sourceLayer = ( sourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP && !srcName.IsEmpty() ) ? fileSystem->GetFileLayer( srcName.c_str() ) : -1;
+	const char* cacheName = file->GetName();
+	const int cacheLayer = ( cacheName != NULL && cacheName[0] != '\0' ) ? fileSystem->GetFileLayer( cacheName ) : -1;
+	idResourceCacheEntry rc;
+	const bool inResource = ( cacheLayer >= 0 ) && fileSystem->UsingResourceFiles()
+		&& fileSystem->GetResourceCacheEntry( cacheName, rc, cacheLayer );
+	const bool preferPacked = fileSystem->InProductionMode()
+		|| ( inResource && cvarSystem->GetCVarInteger( "fs_resourceLoadPriority" ) == 1 && sourceLayer <= cacheLayer );
+	if( isV106 && sourceLayer >= 0 && !preferPacked )
 	{
 		refuse();
 		return false;
@@ -821,6 +897,8 @@ bool idRenderModelMD5::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTime
 
 	// P2-1: validate every count and index against remaining bytes and hard limits before allocating or reading
 	const int MAX_NAME = 1024;
+	idList<bool> meshRepaired;
+	bool anyRepaired = false;
 	auto readMD5 = [&]() -> const char*
 	{
 		if( surfaces.Num() != 0 )
@@ -900,6 +978,11 @@ bool idRenderModelMD5::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTime
 			return "a mesh count out of range";
 		}
 		meshes.SetNum( num );
+		meshRepaired.SetNum( num );
+		for( int i = 0; i < num; i++ )
+		{
+			meshRepaired[i] = false;
+		}
 		for( int i = 0; i < meshes.Num(); i++ )
 		{
 			idMD5Mesh& mesh = meshes[i];
@@ -973,11 +1056,24 @@ bool idRenderModelMD5::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTime
 				file->ReadBigArray( deform.verts, deform.numOutputVerts );
 				for( int v = 0; v < deform.numOutputVerts; v++ )
 				{
-					const idDrawVert& dv = deform.verts[v];
-					if( dv.color[0] >= joints.Num() || dv.color[1] >= joints.Num() || dv.color[2] >= joints.Num() || dv.color[3] >= joints.Num()
-							|| dv.color2[0] + dv.color2[1] + dv.color2[2] + dv.color2[3] != 255 )
+					idDrawVert& dv = deform.verts[v];
+					int wsum = 0;
+					for( int k = 0; k < 4; k++ )
+					{
+						wsum += dv.color2[k];
+						if( dv.color2[k] > 0 && dv.color[k] >= joints.Num() )
+						{
+							return "a vertex weight past the joints";
+						}
+					}
+					if( wsum == 0 )
 					{
 						return "a vertex weight past the joints";
+					}
+					if( R_NormalizeSkinWeights( dv.color, dv.color2, joints.Num() ) )
+					{
+						meshRepaired[i] = true;
+						anyRepaired = true;
 					}
 				}
 			}
@@ -1052,6 +1148,135 @@ bool idRenderModelMD5::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTime
 		common->Warning( "binary model %s: %s: the cache is not used", file->GetName(), refusal );
 		refuse();
 		return false;
+	}
+
+	if( isV107 && anyRepaired && sourceLayer >= 0 && !preferPacked )
+	{
+		common->Warning( "binary model %s: v107 vertex weights violated canonical invariants: the cache is not used", file->GetName() );
+		refuse();
+		return false;
+	}
+
+	// WP-F2 Contract 3.2: on retail v106 or sourceless repaired v107 loads, verify meshJoints matches active
+	// non-zero-weight joints; only rebuild meshJoints/maxJointVertDist when the active joint set actually changed
+	// (eliminates ULP drift and unnecessary heap churn on unmodified retail meshes).
+	if( ( isV106 || anyRepaired ) && joints.Num() > 0 )
+	{
+		idJointMat bindMats[256];
+		bool bindMatsBuilt = false;
+		for( int i = 0; i < meshes.Num(); i++ )
+		{
+			idMD5Mesh& mesh = meshes[i];
+			bool jointUsed[256];
+			memset( jointUsed, 0, sizeof( jointUsed ) );
+			if( mesh.deformInfo != NULL && mesh.deformInfo->verts != NULL )
+			{
+				for( int v = 0; v < mesh.deformInfo->numOutputVerts; v++ )
+				{
+					const idDrawVert& dv = mesh.deformInfo->verts[v];
+					for( int k = 0; k < 4; k++ )
+					{
+						if( dv.color2[k] > 0 )
+						{
+							jointUsed[dv.color[k]] = true;
+						}
+					}
+				}
+			}
+			int activeCount = 0;
+			for( int j = 0; j < joints.Num(); j++ )
+			{
+				if( jointUsed[j] )
+				{
+					activeCount++;
+				}
+			}
+
+			bool jointSetMatches = ( mesh.numMeshJoints == activeCount && ( activeCount == 0 || mesh.meshJoints != NULL ) );
+			if( jointSetMatches && activeCount > 0 )
+			{
+				int readIdx = 0;
+				for( int j = 0; j < joints.Num(); j++ )
+				{
+					if( jointUsed[j] )
+					{
+						if( mesh.meshJoints[readIdx++] != ( byte )j )
+						{
+							jointSetMatches = false;
+							break;
+						}
+					}
+				}
+			}
+			if( jointSetMatches )
+			{
+				continue;
+			}
+
+			if( !bindMatsBuilt )
+			{
+				for( int j = 0; j < joints.Num(); j++ )
+				{
+					bindMats[j].SetRotation( defaultPose[j].q.ToMat3() );
+					bindMats[j].SetTranslation( defaultPose[j].t );
+					if( joints[j].parent != NULL )
+					{
+						const int parentIdx = ( int )( joints[j].parent - joints.Ptr() );
+						bindMats[j] *= bindMats[parentIdx];
+					}
+				}
+				bindMatsBuilt = true;
+			}
+
+			float maxDist = 0.0f;
+			if( mesh.deformInfo != NULL && mesh.deformInfo->verts != NULL )
+			{
+				for( int v = 0; v < mesh.deformInfo->numOutputVerts; v++ )
+				{
+					const idDrawVert& dv = mesh.deformInfo->verts[v];
+					for( int k = 0; k < 4; k++ )
+					{
+						if( dv.color2[k] > 0 )
+						{
+							const float dist = ( dv.xyz - bindMats[dv.color[k]].GetTranslation() ).Length();
+							if( dist > maxDist )
+							{
+								maxDist = dist;
+							}
+						}
+					}
+				}
+			}
+			if( mesh.meshJoints != NULL )
+			{
+				Mem_Free( mesh.meshJoints );
+				mesh.meshJoints = NULL;
+			}
+			mesh.meshJoints = ( byte* )Mem_Alloc( Max( activeCount, 1 ) * sizeof( mesh.meshJoints[0] ), TAG_MODEL );
+			int writeIdx = 0;
+			for( int j = 0; j < joints.Num(); j++ )
+			{
+				if( jointUsed[j] )
+				{
+					mesh.meshJoints[writeIdx++] = ( byte )j;
+				}
+			}
+			mesh.numMeshJoints = activeCount;
+			mesh.maxJointVertDist = maxDist;
+		}
+	}
+
+	BuildSurfaceSkinBounds();
+	if( isV107 && anyRepaired )
+	{
+		common->Warning( "binary model %s: sourceless v107 vertex weights violated canonical invariants and were repaired in-place", file->GetName() );
+		for( int i = 0; i < surfaceSkinBounds.Num() && i < meshRepaired.Num(); i++ )
+		{
+			if( meshRepaired[i] )
+			{
+				surfaceSkinBounds[i].untrusted = true;
+			}
+		}
 	}
 
 	hasOccluderSurfaces = false;
@@ -1309,6 +1534,8 @@ void idRenderModelMD5::LoadModel()
 		meshes[i].CalculateBounds( poseMat, meshBounds );
 		bounds.AddBounds( meshBounds );
 	}
+
+	BuildSurfaceSkinBounds();
 
 	// set the timestamp for reloadmodels
 	fileSystem->ReadFile( name, NULL, &timeStamp );
@@ -1959,26 +2186,8 @@ which can regenerate the data with LoadModel()
 */
 void idRenderModelMD5::PurgeModel()
 {
-#if !defined( DMAP )
-	if( ssrRtCached )
-	{
-		backEnd.SsrRtInvalidateModel( ssrRtModelId, ssrRtGeomGen );
-		ssrRtCached = false;
-	}
-	ssrRtGeomGen++;
-#endif
-	if( reloadable && !name.IsEmpty() )
-	{
-		r_modelReloadGen.Increment();
-	}
-	purged = true;
-	sharesRigWithBase = false;
-	hasOccluderSurfaces = false;
-	hasShadowProxySurfaces = false;
-	joints.Clear();
-	defaultPose.Clear();
-	invertedDefaultPose.Clear();
-	meshes.Clear();
+	idRenderModelStatic::PurgeModel();
+	ClearMD5Data();
 }
 
 /*
@@ -1989,7 +2198,11 @@ idRenderModelMD5::Memory
 int	idRenderModelMD5::Memory() const
 {
 	int total = sizeof( *this );
-	total += joints.MemoryUsed() + defaultPose.MemoryUsed() + meshes.MemoryUsed();
+	total += ( int )( joints.MemoryUsed() + defaultPose.MemoryUsed() + invertedDefaultPose.MemoryUsed() + meshes.MemoryUsed() + surfaceSkinBounds.MemoryUsed() );
+	for( int i = 0; i < surfaceSkinBounds.Num(); i++ )
+	{
+		total += ( int )surfaceSkinBounds[i].joints.MemoryUsed();
+	}
 
 	// count up strings
 	for( int i = 0; i < joints.Num(); i++ )
@@ -2045,3 +2258,233 @@ void idRenderModelMD5::ExportOBJ( idFile* objFile, idFile* mtlFile, ID_TIME_T* _
 	}
 }
 // RB end
+
+#if !defined( DMAP ) && !defined( ID_RETAIL )
+
+void R_AuditSkinnedSurfaceVerts( const char* modelName, int surfIdx, const idDrawVert* verts, int numVerts,
+								 const idJointMat* invPose, const idJointMat* posedJoints, const idJointMat* skinMats,
+								 int numJoints, const surfaceSkinBounds_t* ssb,
+								 int& outVerts, int& outViolations, int& outUntrusted, int& maxLogRemaining )
+{
+	auto report = [&]( const char* reason, int detailA, int detailB )
+	{
+		outViolations++;
+		if( maxLogRemaining > 0 )
+		{
+			maxLogRemaining--;
+			common->Warning( "auditSkinnedModels: %s surf %d: %s (%d, %d)", modelName, surfIdx, reason, detailA, detailB );
+		}
+	};
+
+	bool inSsb[256];
+	memset( inSsb, 0, sizeof( inSsb ) );
+	bool ssbValid = false;
+	idBounds posedSurfaceBounds;
+	posedSurfaceBounds.Clear();
+
+	if( ssb == NULL )
+	{
+		report( "missing surfaceSkinBounds", surfIdx, 0 );
+	}
+	else if( ssb->untrusted )
+	{
+		outUntrusted++;
+		if( maxLogRemaining > 0 )
+		{
+			maxLogRemaining--;
+			common->Warning( "auditSkinnedModels: %s surf %d: surfaceSkinBounds marked untrusted (TSB_UNTRUSTED)", modelName, surfIdx );
+		}
+	}
+	else
+	{
+		if( ssb->joints.Num() <= 0 || !std::isfinite( ssb->maxDist ) )
+		{
+			report( "trusted surfaceSkinBounds has empty joints or non-finite maxDist", ssb->joints.Num(), 0 );
+		}
+		else
+		{
+			ssbValid = true;
+			int prevJ = -1;
+			for( int j = 0; j < ssb->joints.Num(); j++ )
+			{
+				const int jIdx = ssb->joints[j];
+				if( jIdx <= prevJ || jIdx >= numJoints )
+				{
+					report( "surfaceSkinBounds joints unsorted or out of range", jIdx, numJoints );
+					ssbValid = false;
+					break;
+				}
+				inSsb[jIdx] = true;
+				if( posedJoints != NULL )
+				{
+					posedSurfaceBounds.AddPoint( posedJoints[jIdx].GetTranslation() );
+				}
+				prevJ = jIdx;
+			}
+			if( ssbValid && posedJoints != NULL )
+			{
+				posedSurfaceBounds.ExpandSelf( ssb->maxDist + 1e-3f );
+			}
+		}
+	}
+
+	if( verts == NULL || numVerts <= 0 )
+	{
+		return;
+	}
+
+	for( int v = 0; v < numVerts; v++ )
+	{
+		outVerts++;
+		const idDrawVert& dv = verts[v];
+
+		const int wsum = dv.color2[0] + dv.color2[1] + dv.color2[2] + dv.color2[3];
+		if( wsum != 255 )
+		{
+			report( "vertex weight sum != 255", v, wsum );
+		}
+
+		for( int k = 0; k < 3; k++ )
+		{
+			if( dv.color2[k] < dv.color2[k + 1] )
+			{
+				report( "vertex weights not descending", v, k );
+				break;
+			}
+			if( dv.color2[k] == dv.color2[k + 1] && dv.color2[k] > 0 && dv.color[k] >= dv.color[k + 1] )
+			{
+				report( "equal weights not sorted ascending by unique joint index", v, k );
+				break;
+			}
+		}
+
+		idVec3 skinnedPos( 0.0f, 0.0f, 0.0f );
+		const bool testPosed = ( ssbValid && skinMats != NULL && posedJoints != NULL );
+
+		for( int k = 0; k < 4; k++ )
+		{
+			if( dv.color2[k] == 0 )
+			{
+				if( dv.color[k] != 0 )
+				{
+					report( "zero-weight lane has non-zero joint index", v, dv.color[k] );
+				}
+			}
+			else
+			{
+				const int jIdx = dv.color[k];
+				if( jIdx >= numJoints )
+				{
+					report( "active joint index out of range", v, jIdx );
+				}
+				else
+				{
+					if( ssbValid && invPose != NULL )
+					{
+						if( !inSsb[jIdx] )
+						{
+							report( "active joint missing from surfaceSkinBounds.joints", v, jIdx );
+						}
+						const float d = ( invPose[jIdx] * idVec4( dv.xyz.x, dv.xyz.y, dv.xyz.z, 1.0f ) ).Length();
+						if( !std::isfinite( d ) || d > ssb->maxDist + 1e-3f )
+						{
+							report( "vertex distance exceeds surfaceSkinBounds.maxDist", v, jIdx );
+						}
+					}
+					if( testPosed )
+					{
+						idVec3 jp;
+						skinMats[jIdx].Transform( jp, dv.xyz );
+						skinnedPos += jp * ( ( float )dv.color2[k] * ( 1.0f / 255.0f ) );
+					}
+				}
+			}
+		}
+
+		if( testPosed && !posedSurfaceBounds.ContainsPoint( skinnedPos ) )
+		{
+			report( "posed CPU-skinned vertex escaped projected TraceSurfaceBounds AABB", v, surfIdx );
+		}
+
+		byte testC[4] = { dv.color[0], dv.color[1], dv.color[2], dv.color[3] };
+		byte testW[4] = { dv.color2[0], dv.color2[1], dv.color2[2], dv.color2[3] };
+		if( R_NormalizeSkinWeights( testC, testW, numJoints ) )
+		{
+			report( "R_NormalizeSkinWeights not idempotent on vertex", v, 0 );
+		}
+
+		if( ssbValid )
+		{
+			for( int axis = 0; axis < 3; axis++ )
+			{
+				if( dv.xyz[axis] < ssb->staticBounds[0][axis] - 1e-4f || dv.xyz[axis] > ssb->staticBounds[1][axis] + 1e-4f )
+				{
+					report( "vertex xyz outside surfaceSkinBounds.staticBounds", v, axis );
+					break;
+				}
+			}
+		}
+	}
+}
+
+void idRenderModelMD5::AuditSkinnedInvariants( int& outSurfaces, int& outVerts, int& outViolations, int& outUntrusted, int& maxLogRemaining ) const
+{
+	if( purged || defaulted || joints.Num() <= 0 )
+	{
+		return;
+	}
+
+	for( int j = 0; j < defaultPose.Num(); j++ )
+	{
+		if( defaultPose[j].w != 0.0f )
+		{
+			outViolations++;
+			if( maxLogRemaining > 0 )
+			{
+				maxLogRemaining--;
+				common->Warning( "auditSkinnedModels: %s: defaultPose[%d].w != 0.0f", Name(), j );
+			}
+		}
+	}
+
+	if( surfaceSkinBounds.Num() != meshes.Num() )
+	{
+		outViolations++;
+		if( maxLogRemaining > 0 )
+		{
+			maxLogRemaining--;
+			common->Warning( "auditSkinnedModels: %s: surfaceSkinBounds.Num() (%d) != meshes.Num() (%d)", Name(), surfaceSkinBounds.Num(), meshes.Num() );
+		}
+	}
+
+	const idJointMat* invPose = GetInvertedDefaultPose();
+	const int numJoints = joints.Num();
+	idJointMat posedJoints[256];
+	idJointMat skinMats[256];
+	const bool havePose = ( invPose != NULL && numJoints > 0 && numJoints <= 256 );
+	if( havePose )
+	{
+		for( int j = 0; j < numJoints; j++ )
+		{
+			const float ang = 15.0f + 7.0f * ( float )j;
+			const idAngles ea( ang * 0.5f, ang, ang * 0.25f );
+			posedJoints[j].SetRotation( ea.ToMat3() );
+			posedJoints[j].SetTranslation( idVec3( 10.0f * idMath::Sin( ( float )j ), 10.0f * idMath::Cos( ( float )j ), 5.0f * idMath::Sin( 2.0f * ( float )j ) ) );
+			idJointMat::Multiply( skinMats[j], posedJoints[j], invPose[j] );
+		}
+	}
+
+	for( int i = 0; i < meshes.Num(); i++ )
+	{
+		outSurfaces++;
+		const deformInfo_t* deform = meshes[i].deformInfo;
+		const idDrawVert* verts = ( deform != NULL ) ? deform->verts : NULL;
+		const int numVerts = ( deform != NULL ) ? deform->numOutputVerts : 0;
+		R_AuditSkinnedSurfaceVerts( Name(), i, verts, numVerts, invPose,
+									havePose ? posedJoints : NULL, havePose ? skinMats : NULL,
+									numJoints, GetSurfaceSkinBounds( i ),
+									outVerts, outViolations, outUntrusted, maxLogRemaining );
+	}
+}
+
+#endif // !defined( DMAP ) && !defined( ID_RETAIL )
