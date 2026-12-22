@@ -19,6 +19,7 @@
 #include "acoustic_rooms.h"		//puncho - PB1: the rooms cut from the bake's rays
 #include "acoustic_echoes.h"		//puncho - TE1: the echoes found by the bake's own tracer, printed
 #include "CompilerPhase.h"
+#include <float.h>
 
 /*
 ===============================================================================

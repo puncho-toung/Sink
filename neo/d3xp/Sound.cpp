@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "Game_local.h"
 #if defined( USE_SOUND_MIXER )
+#include <float.h>
 #include "../sound/snd_energyOverrides.h"	//puncho - DLE6 (R-DLE-9): the speaker edit the bridge sends, pure
 #endif
 

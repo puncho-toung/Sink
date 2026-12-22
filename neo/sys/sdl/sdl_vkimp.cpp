@@ -554,7 +554,14 @@ void VKimp_Shutdown( bool shutdownSDL )
 
 	if( shutdownSDL && SDL_WasInit( 0 ) )
 	{
-		SDL_Quit();
+		if( ( SDL_WasInit( SDL_INIT_AUDIO ) & SDL_INIT_AUDIO ) != 0 )
+		{
+			SDL_QuitSubSystem( SDL_WasInit( 0 ) & ~SDL_INIT_AUDIO );
+		}
+		else
+		{
+			SDL_Quit();
+		}
 	}
 }
 

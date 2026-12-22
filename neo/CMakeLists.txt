@@ -34,11 +34,10 @@ option(USE_PRECOMPILED_HEADERS
 option(OPENAL
 		"Use OpenAL soft instead of XAudio2" OFF)
 
-# puncho - WP-C3e R-C3e-1: the engine's own mixer on XAudio2's device (one stream), beside today's back end.
-# Windows only for now; OFF builds every object as before.
+# puncho - WP-C3e R-C3e-1: the engine's own mixer (XAudio2 sink on Windows, SDL2 sink on Linux/UNIX).
 # puncho - join 91: ON by default (the user, 2026-12-13: the Steam Audio work replaces the base game's audio).
 option(SOUND_MIXER
-		"Use the engine's own mixer on XAudio2's device instead of XAudio2's voices" ON)
+		"Use the engine's own software mixer (XAudio2 sink on Windows, SDL2 sink on Linux/UNIX)" ON)
 
 # puncho - WP-C3e A-C3e-7: a test build of the mixer in which a freed sample's memory stays unreadable
 # (each buffer on pages of its own, never committed again). For the fence's test only; needs SOUND_MIXER.
@@ -90,10 +89,10 @@ option(REPRODUCIBLE_BUILD
 option(REVERSED_Z
 		"Reversed-Z depth (D32S8, near at 1, infinite far at 0); shaders go to renderprogs2/<api>_rz" ON)
 
-# puncho - SB0: the acoustic bake loads libs/steamaudio's phonon.dll by path at run time (dmap, phononInfo);
-# the executable never links it. Effective for MSVC and Win64 only.
+# puncho - SB0: the acoustic bake loads libs/steamaudio's phonon library by path at run time (dmap, phononInfo);
+# the executable never links it. Effective for 64-bit Windows and Linux x64.
 option(STEAMAUDIO_BAKE
-		"Build the acoustic bake: the dmap bake loads phonon.dll at run time (MSVC Win64 only)" ON)
+		"Build the acoustic bake: the dmap bake loads Steam Audio (phonon.dll / libphonon.so) at run time (Win64 & Linux x64)" ON)
 
 #set(NVRHI_INSTALL OFF)
 
@@ -123,7 +122,9 @@ if(FFMPEG AND BINKDEC)
 endif()
 
 if(UNIX)
-	set(OPENAL ON)
+	if(NOT SOUND_MIXER)
+		set(OPENAL ON)
+	endif()
 	set(USE_DX12 OFF)
 	set(USE_VULKAN ON)
 	
@@ -607,6 +608,7 @@ set(SOUND_INCLUDES
 	sound/snd_hdr.h
 	sound/snd_master.h
 	sound/sound.h
+	sound/SoundSampleBinary.h
 	sound/SoundVoice.h
 	sound/WaveFile.h
 	sound/CinematicAudio.h)
@@ -626,6 +628,7 @@ set(SOUND_SOURCES
 	sound/snd_shader.cpp
 	sound/snd_system.cpp
 	sound/snd_world.cpp
+	sound/SoundSampleBinary.cpp
 	sound/SoundVoice.cpp
 	sound/WaveFile.cpp)
 	
@@ -633,18 +636,17 @@ set(XAUDIO2_INCLUDES
 	sound/XAudio2/XA2_SoundHardware.h
 	sound/XAudio2/XA2_SoundSample.h
 	sound/XAudio2/XA2_SoundVoice.h
-	sound/Xaudio2/XA2_CinematicAudio.h)
+	sound/XAudio2/XA2_CinematicAudio.h)
 	
 set(XAUDIO2_SOURCES
 	sound/XAudio2/XA2_SoundHardware.cpp
 	sound/XAudio2/XA2_SoundSample.cpp
 	sound/XAudio2/XA2_SoundVoice.cpp
-	sound/Xaudio2/XA2_CinematicAudio.cpp)
+	sound/XAudio2/XA2_CinematicAudio.cpp)
 
-# puncho - WP-C3e R-C3e-1: with SOUND_MIXER the voice and hardware classes are the mixer's and the device is the
-# sink's; the sample class and the cinematic's voice stay XAudio2's. The three plain files (the voice's path, the
-# block, the hand-off) are compiled only here: linked into an OFF build they are called by nothing but lay its
-# executable out anew, and an OFF build is to be the program it was (DR-305).
+# puncho - WP-C3e R-C3e-1: with SOUND_MIXER the sample, voice, hardware and cinematic classes are the mixer's;
+# platform sink/cinematic sources (XAudio2 on MSVC, SDL2 on UNIX) are appended per platform below.
+# The plain DSP files are compiled only here: an OFF build keeps its exact object set (DR-305).
 set(HRTF_TABLE_CIPIC124 sound/snd_hrtf_cipic124.cpp)
 
 set(SOUND_MIXER_INCLUDES
@@ -656,12 +658,11 @@ set(SOUND_MIXER_INCLUDES
 	sound/snd_roomsend.h
 	sound/snd_hrtf.h
 	sound/snd_fielddecode.h
+	sound/Mixer/MX_SoundSample.h
 	sound/Mixer/MX_SoundVoice.h
 	sound/Mixer/MX_SoundHardware.h
 	sound/Mixer/MX_SoundHardware_local.h
-	sound/XAudio2/XA2_SoundSink.h
-	sound/XAudio2/XA2_SoundSample.h
-	sound/Xaudio2/XA2_CinematicAudio.h)
+	sound/Mixer/MX_CinematicAudio.h)
 
 set(SOUND_MIXER_SOURCES
 	sound/snd_voice.cpp
@@ -672,20 +673,19 @@ set(SOUND_MIXER_SOURCES
 	sound/snd_hrtf.cpp
 	sound/snd_fielddecode.cpp
 	${HRTF_TABLE_CIPIC124}
+	sound/Mixer/MX_SoundSample.cpp
 	sound/Mixer/MX_SoundVoice.cpp
 	sound/Mixer/MX_SoundHardware.cpp
 	sound/Mixer/MX_SoundHardware_rooms.cpp
 	sound/Mixer/MX_SoundHardware_hud.cpp
+	sound/Mixer/MX_CinematicAudio.cpp
 	sound/snd_occlusion_walls.cpp
 	sound/snd_occlusion_routes.cpp
 	sound/snd_occlusion_ways.cpp
 	sound/snd_reverb_rooms.cpp
 	sound/snd_reverb_echoes.cpp
 	sound/snd_world_diag.cpp
-	sound/snd_system_distance.cpp
-	sound/XAudio2/XA2_SoundSink.cpp
-	sound/XAudio2/XA2_SoundSample.cpp
-	sound/Xaudio2/XA2_CinematicAudio.cpp)
+	sound/snd_system_distance.cpp)
 
 # puncho - WP-C3b R-C3b-14, WP-C3e R-C3e-1: the three plain files' results were shown with a multiply and an add
 # never fused; that is their own option in every configuration, whatever the build's flags become.
@@ -1030,7 +1030,7 @@ source_group("engine\\sound" FILES ${SOUND_SOURCES})
 source_group("engine\\sound\\XAudio2" FILES ${XAUDIO2_INCLUDES})
 source_group("engine\\sound\\XAudio2" FILES ${XAUDIO2_SOURCES})
 
-source_group("engine\\sound\\Mixer" FILES sound/Mixer/MX_SoundVoice.h sound/Mixer/MX_SoundHardware.h sound/Mixer/MX_SoundHardware_local.h sound/Mixer/MX_SoundVoice.cpp sound/Mixer/MX_SoundHardware.cpp sound/Mixer/MX_SoundHardware_rooms.cpp sound/Mixer/MX_SoundHardware_hud.cpp)
+source_group("engine\\sound\\Mixer" FILES sound/Mixer/MX_SoundSample.h sound/Mixer/MX_SoundSample.cpp sound/Mixer/MX_SoundVoice.h sound/Mixer/MX_SoundVoice.cpp sound/Mixer/MX_SoundHardware.h sound/Mixer/MX_SoundHardware_local.h sound/Mixer/MX_SoundHardware.cpp sound/Mixer/MX_SoundHardware_rooms.cpp sound/Mixer/MX_SoundHardware_hud.cpp sound/Mixer/MX_SoundSink_SDL.h sound/Mixer/MX_SoundSink_SDL.cpp sound/Mixer/MX_CinematicAudio.h sound/Mixer/MX_CinematicAudio.cpp)
 source_group("engine\\sound\\XAudio2" FILES sound/XAudio2/XA2_SoundSink.h sound/XAudio2/XA2_SoundSink.cpp)
 
 source_group("engine\\sound\\OpenAL" FILES ${OPENAL_INCLUDES})
@@ -1315,8 +1315,8 @@ if(MSVC)
 			add_definitions(-DSND_MIX_QUARANTINE)
 		endif()
 
-		list(APPEND RBDOOM3_INCLUDES ${SOUND_MIXER_INCLUDES})
-		list(APPEND RBDOOM3_SOURCES	${SOUND_MIXER_SOURCES})
+		list(APPEND RBDOOM3_INCLUDES ${SOUND_MIXER_INCLUDES} sound/XAudio2/XA2_SoundSink.h sound/XAudio2/XA2_CinematicAudio.h)
+		list(APPEND RBDOOM3_SOURCES	${SOUND_MIXER_SOURCES} sound/XAudio2/XA2_SoundSink.cpp sound/XAudio2/XA2_CinematicAudio.cpp)
 
 		if(DOOM_CLASSIC)
 			list(APPEND RBDOOM3_SOURCES	${DOOMCLASSIC_XAUDIO2_SOURCES})
@@ -1519,7 +1519,20 @@ else()
 			${POSIX_INCLUDES} ${POSIX_SOURCES}
 			${SDL_INCLUDES} ${SDL_SOURCES})
 			
-		if(OPENAL)
+		if(SOUND_MIXER)
+			if(OPENAL)
+				message(WARNING "Both SOUND_MIXER=ON and OPENAL=ON are set on UNIX; SOUND_MIXER takes precedence. Pass -DSOUND_MIXER=OFF to build OpenAL.")
+			endif()
+			add_definitions(-DUSE_SOUND_MIXER -DMX_NO_XAUDIO2)
+			if(SOUND_MIXER_QUARANTINE)
+				add_definitions(-DSND_MIX_QUARANTINE)
+			endif()
+			list(APPEND RBDOOM3_INCLUDES ${SOUND_MIXER_INCLUDES} sound/Mixer/MX_SoundSink_SDL.h)
+			list(APPEND RBDOOM3_SOURCES ${SOUND_MIXER_SOURCES} sound/Mixer/MX_SoundSink_SDL.cpp)
+			if(DOOM_CLASSIC)
+				list(APPEND RBDOOM3_SOURCES	${DOOMCLASSIC_STUBAUDIO_SOURCES})
+			endif()
+		elseif(OPENAL)
 			find_package(OpenAL REQUIRED)
 			add_definitions(-DUSE_OPENAL)
 
@@ -1541,6 +1554,17 @@ else()
 			
 			if(DOOM_CLASSIC)
 				list(APPEND RBDOOM3_SOURCES	${DOOMCLASSIC_STUBAUDIO_SOURCES})
+			endif()
+		endif()
+
+		set(STEAMAUDIO_BAKE_IN_BUILD OFF)
+		if(STEAMAUDIO_BAKE AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+			if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/libs/steamaudio/include/phonon.h AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/libs/steamaudio/include/phonon_version.h)
+				set(STEAMAUDIO_BAKE_IN_BUILD ON)
+				add_definitions(-DUSE_STEAMAUDIO_BAKE)
+				include_directories(libs/steamaudio/include)
+			else()
+				message(WARNING "STEAMAUDIO_BAKE: libs/steamaudio/include/phonon.h or phonon_version.h not found; the engine is built without the acoustic bake")
 			endif()
 		endif()
 		
@@ -1659,6 +1683,18 @@ else()
         add_dependencies(${APP_NAME} nvrhi_vk)
     endif()
 
+	if(STEAMAUDIO_BAKE_IN_BUILD)
+		if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/libs/steamaudio/bin/linux64/libphonon.so)
+			add_custom_command(TARGET ${APP_NAME} POST_BUILD
+				COMMAND ${CMAKE_COMMAND} -E copy_if_different
+					"${CMAKE_CURRENT_SOURCE_DIR}/libs/steamaudio/bin/linux64/libphonon.so"
+					"$<TARGET_FILE_DIR:${APP_NAME}>/libphonon.so"
+				COMMENT "Copying libphonon.so beside ${APP_NAME}")
+		else()
+			message(WARNING "STEAMAUDIO_BAKE: libs/steamaudio/bin/linux64/libphonon.so not found; it is not copied beside ${APP_NAME}, and the acoustic bake reports it missing at run time")
+		endif()
+	endif()
+
 	if (USE_PRECOMPILED_HEADERS)
 		# make sure precompiled header is created before executable is compiled
 		add_dependencies(${APP_NAME} precomp_header_rbdoom3bfg)
@@ -1700,11 +1736,13 @@ else()
 			pthread
 			${RT_LIBRARY}
 			${SDLx_LIBRARY}
-			${OPENAL_LIBRARY}
 			${FFMPEG_LIBRARIES}
             ${ZLIB_LIBRARY}
 	    	${CMAKE_DL_LIBS}
 			)
+		if(OPENAL AND NOT SOUND_MIXER)
+			target_link_libraries(${APP_NAME} ${OPENAL_LIBRARY})
+		endif()
 	endif()
 endif()
 

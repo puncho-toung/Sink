@@ -32,6 +32,8 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 
 #if defined( USE_SOUND_MIXER )
 
+#include <float.h>
+
 /*
 ===============================================================================
 

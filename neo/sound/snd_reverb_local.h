@@ -77,10 +77,10 @@ struct reverbRoomCandidate_t
 static_assert( sizeof( reverbRoomCandidate_t ) + sizeof( sndRoomLevelCache_t ) <= 64, "C-R3-15: at most 64 B a zone" );
 static_assert( sizeof( sndRoomChannelSlot_t ) <= 160, "C-R3-15: the channel's room record is at most 160 B" );
 static_assert( SND_ROOMLEVEL_SILENT_DB == SND_IR_SILENT_DB, "R-R3-31: the plain header's silence threshold is R1b's" );
-static_assert( SND_ROOMLEVEL_B1 == SND_IR_BAKE_B1 && SND_ROOMLEVEL_NONE == SND_IR_BAKE_NONE && SND_ROOMLEVEL_B2 == SND_IR_BAKE_B2,
+static_assert( ( int )SND_ROOMLEVEL_B1 == ( int )SND_IR_BAKE_B1 && ( int )SND_ROOMLEVEL_NONE == ( int )SND_IR_BAKE_NONE && ( int )SND_ROOMLEVEL_B2 == ( int )SND_IR_BAKE_B2,
 			   "R-R3-31: the plain header's bake kinds are sndIRBakeKind_t's" );
-static_assert( SND_ROOMMERGE_HOLD == SND_ROOM_WANT_HOLD && SND_ROOMMERGE_FED == SND_ROOM_WANT_FED && SND_ROOMMERGE_RING == SND_ROOM_WANT_RING &&
-			   SND_ROOMMERGE_PREPARE == SND_ROOM_WANT_PREPARE, "R-R3-41: the merge's kinds are the pool's" );
+static_assert( ( int )SND_ROOMMERGE_HOLD == ( int )SND_ROOM_WANT_HOLD && ( int )SND_ROOMMERGE_FED == ( int )SND_ROOM_WANT_FED && ( int )SND_ROOMMERGE_RING == ( int )SND_ROOM_WANT_RING &&
+			   ( int )SND_ROOMMERGE_PREPARE == ( int )SND_ROOM_WANT_PREPARE, "R-R3-41: the merge's kinds are the pool's" );
 static_assert( SND_ROOM_PUB_IDENTITIES == SND_MIX_MAX_ROOMS, "R-R3-41: one publication identity a room slot" );
 static_assert( SND_ROOMMERGE_MAX_WANTS == SND_ROOM_MAX_WANTS, "AXR3b1S-10: the merge's cap is R2's want count" );
 static_assert( sizeof( sndRoomPubIdentity_t::firstSequence ) == sizeof( sndReverbMixIn_t::published ) &&

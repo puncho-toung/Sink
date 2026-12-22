@@ -11,3 +11,6 @@ neo/libs/* linguist-vendored
 
 # The acoustic bake stores this table's checksum: never convert its line endings
 base/acoustics/rows.txt -text
+
+# Keep Linux Steam Audio build script LF even under core.autocrlf=true
+neo/libs/steamaudio/build_phonon_linux.sh text eol=lf

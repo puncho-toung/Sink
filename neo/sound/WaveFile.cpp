@@ -328,8 +328,11 @@ Reads a wave format header from a file ptr,
 */
 bool idWaveFile::ReadWaveFormatDirect( waveFmt_t& format, idFile* file )
 {
-
-	file->Read( &format.basic, sizeof( format.basic ) );
+	memset( &format, 0, sizeof( format ) );
+	if( file == NULL || file->Read( &format.basic, sizeof( format.basic ) ) != sizeof( format.basic ) )
+	{
+		return false;
+	}
 	idSwapClass<waveFmt_t::basic_t> swap;
 	swap.Little( format.basic.formatTag );
 	swap.Little( format.basic.numChannels );
@@ -343,16 +346,26 @@ bool idWaveFile::ReadWaveFormatDirect( waveFmt_t& format, idFile* file )
 	}
 	else if( format.basic.formatTag == FORMAT_ADPCM )
 	{
-		file->Read( &format.extraSize, sizeof( format.extraSize ) );
+		if( file->Read( &format.extraSize, sizeof( format.extraSize ) ) != sizeof( format.extraSize ) )
+		{
+			return false;
+		}
 		idSwap::Little( format.extraSize );
 		if( format.extraSize != sizeof( waveFmt_t::extra_t::adpcm_t ) )
 		{
 			return false;
 		}
-		file->Read( &format.extra.adpcm, sizeof( format.extra.adpcm ) );
+		if( file->Read( &format.extra.adpcm, sizeof( format.extra.adpcm ) ) != sizeof( format.extra.adpcm ) )
+		{
+			return false;
+		}
 		idSwapClass<waveFmt_t::extra_t::adpcm_t> swap;
 		swap.Little( format.extra.adpcm.samplesPerBlock );
 		swap.Little( format.extra.adpcm.numCoef );
+		if( format.extra.adpcm.numCoef > 7 )
+		{
+			return false;
+		}
 		for( int i = 0; i < format.extra.adpcm.numCoef; i++ )
 		{
 			swap.Little( format.extra.adpcm.aCoef[ i ].coef1 );
@@ -361,13 +374,19 @@ bool idWaveFile::ReadWaveFormatDirect( waveFmt_t& format, idFile* file )
 	}
 	else if( format.basic.formatTag == FORMAT_XMA2 )
 	{
-		file->Read( &format.extraSize, sizeof( format.extraSize ) );
+		if( file->Read( &format.extraSize, sizeof( format.extraSize ) ) != sizeof( format.extraSize ) )
+		{
+			return false;
+		}
 		idSwap::Little( format.extraSize );
 		if( format.extraSize != sizeof( waveFmt_t::extra_t::xma2_t ) )
 		{
 			return false;
 		}
-		file->Read( &format.extra.xma2, sizeof( format.extra.xma2 ) );
+		if( file->Read( &format.extra.xma2, sizeof( format.extra.xma2 ) ) != sizeof( format.extra.xma2 ) )
+		{
+			return false;
+		}
 		idSwapClass<waveFmt_t::extra_t::xma2_t> swap;
 		swap.Little( format.extra.xma2.numStreams );
 		swap.Little( format.extra.xma2.channelMask );
@@ -383,13 +402,19 @@ bool idWaveFile::ReadWaveFormatDirect( waveFmt_t& format, idFile* file )
 	}
 	else if( format.basic.formatTag == FORMAT_EXTENSIBLE )
 	{
-		file->Read( &format.extraSize, sizeof( format.extraSize ) );
+		if( file->Read( &format.extraSize, sizeof( format.extraSize ) ) != sizeof( format.extraSize ) )
+		{
+			return false;
+		}
 		idSwap::Little( format.extraSize );
 		if( format.extraSize != sizeof( waveFmt_t::extra_t::extensible_t ) )
 		{
 			return false;
 		}
-		file->Read( &format.extra.extensible, sizeof( format.extra.extensible ) );
+		if( file->Read( &format.extra.extensible, sizeof( format.extra.extensible ) ) != sizeof( format.extra.extensible ) )
+		{
+			return false;
+		}
 		idSwapClass<waveFmt_t::extra_t::extensible_t> swap;
 		swap.Little( format.extra.extensible.validBitsPerSample );
 		swap.Little( format.extra.extensible.channelMask );

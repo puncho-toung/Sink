@@ -40,9 +40,9 @@ float SoundFilterFrequency( float cutoffHz, float filterRate )
 {
 	if( cutoffHz >= 100000.0f )
 	{
-		return XAUDIO2_MAX_FILTER_FREQUENCY;
+		return SND_MIX_MAX_FILTER_FREQUENCY;
 	}
-	return idMath::ClampFloat( 0.0f, XAUDIO2_MAX_FILTER_FREQUENCY, 1.0f - idMath::Exp( -idMath::TWO_PI * cutoffHz / filterRate ) );
+	return idMath::ClampFloat( 0.0f, SND_MIX_MAX_FILTER_FREQUENCY, 1.0f - idMath::Exp( -idMath::TWO_PI * cutoffHz / filterRate ) );
 }
 
 idSoundVoice_Mixer::idSoundVoice_Mixer()

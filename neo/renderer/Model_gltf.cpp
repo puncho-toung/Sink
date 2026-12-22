@@ -988,7 +988,7 @@ bool idRenderModelGLTF::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTim
 		return false;
 	}
 
-	if( !before.name.IsEmpty() )
+	if( !before.name.IsEmpty() && before.name.Icmp( "<undefined>" ) != 0 )
 	{
 		name = before.name;
 	}

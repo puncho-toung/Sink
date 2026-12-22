@@ -30,7 +30,9 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "precompiled.h"
 #pragma hdrstop
-#if defined(_MSC_VER) && !defined(USE_OPENAL)
+#if defined( USE_SOUND_MIXER )
+	#include <sound/Mixer/MX_CinematicAudio.h>
+#elif defined(_MSC_VER) && !defined(USE_OPENAL)
 	#include <sound/XAudio2/XA2_CinematicAudio.h>
 #else
 	#include <sound/OpenAL/AL_CinematicAudio.h>
@@ -766,7 +768,9 @@ bool idCinematicLocal::InitFromFFMPEGFile( const char* qpath, bool amilooping, n
 #endif
 						GetSampleFormat( dec_ctx2->sample_fmt ), hasplanar );
 
-#if defined(_MSC_VER) && !defined(USE_OPENAL)
+#if defined( USE_SOUND_MIXER )
+		cinematicAudio = new( TAG_AUDIO ) CinematicAudio_Mixer;
+#elif defined(_MSC_VER) && !defined(USE_OPENAL)
 		cinematicAudio = new( TAG_AUDIO ) CinematicAudio_XAudio2;
 #else
 		cinematicAudio = new( TAG_AUDIO ) CinematicAudio_OpenAL;
@@ -939,7 +943,9 @@ bool idCinematicLocal::InitFromBinkDecFile( const char* qpath, bool amilooping, 
 		trackIndex = 0;														// SRS - Use the first audio track - is this reasonable?
 		binkInfo = Bink_GetAudioTrackDetails( binkHandle, trackIndex );
 		common->Printf( "Cinematic audio stream found: Sample Rate=%d Hz, Channels=%d, Format=16-bit\n", binkInfo.sampleRate, binkInfo.nChannels );
-#if defined(_MSC_VER) && !defined(USE_OPENAL)
+#if defined( USE_SOUND_MIXER )
+		cinematicAudio = new( TAG_AUDIO ) CinematicAudio_Mixer;
+#elif defined(_MSC_VER) && !defined(USE_OPENAL)
 		cinematicAudio = new( TAG_AUDIO ) CinematicAudio_XAudio2;
 #else
 		cinematicAudio = new( TAG_AUDIO ) CinematicAudio_OpenAL;

@@ -1189,7 +1189,9 @@ idFile* idFileSystemLocal::OpenExplicitFileWrite( const char* OSPath )
 
 #if defined( USE_SOUND_MIXER )
 #if !defined( _WIN32 )
+	#include <errno.h>
 	#include <fcntl.h>
+	#include <stdlib.h>
 #endif
 
 /*

@@ -36,7 +36,10 @@ If you have questions concerning this license or the applicable additional terms
 #include "../snd_roomroute.h"	//puncho - R3a3 (R-R3-83): SndRoomSend_After
 #include "../../imgui/ImGui_Hooks.h"
 #include "MX_SoundHardware_local.h"
+#include "MX_CinematicAudio.h"
+#if defined( __SSE__ ) || defined( _M_X64 ) || defined( _M_IX86 )
 #include <xmmintrin.h>
+#endif
 
 idCVar s_showLevelMeter( "s_showLevelMeter", "0", CVAR_BOOL | CVAR_ARCHIVE, "Show VU meter" );
 idCVar s_meterTopTime( "s_meterTopTime", "1000", CVAR_INTEGER | CVAR_ARCHIVE, "Peak hold in milliseconds" );
@@ -374,7 +377,7 @@ void idSoundHardware_Mixer::Init()
 	assert( gate.load( std::memory_order_seq_cst ) != 0 );
 	maxPublishWaitUs.store( 0, std::memory_order_relaxed ); //puncho - DR-318: a new reporting interval.
 	reportedMaxPublishWaitUs = 0;
-	cmdSystem->AddCommand( "listDevices", idSoundSink_XAudio2::ListDevices, 0, "Lists the connected sound devices", NULL );
+	cmdSystem->AddCommand( "listDevices", SoundSink_t::ListDevices, 0, "Lists the connected sound devices", NULL );
 	cmdSystem->AddCommand( "s_recordAudio", RecordAudio_f, CMD_FL_SOUND, "Record mixed stereo WAV to debug/audio/: [start [tag] [raw] | stop | status] (raw: without the volume of s_volume_dB; no args toggles)" );
 #ifndef ID_RETAIL
 	cmdSystem->AddCommand( "s_mixTestStall", TestStall_f, CMD_FL_SOUND, "Temporarily zero or hold the mixer pull" );
@@ -660,9 +663,8 @@ void idSoundHardware_Mixer::Shutdown()
 		testHoldStartUs.store( 0 );
 	}
 #endif
-	// Destroy any cinematic source voices created on the shared IXAudio2 before sink.Close() releases it
-	extern void CinematicAudio_XAudio2_ShutdownAll();
-	CinematicAudio_XAudio2_ShutdownAll();
+	// Destroy any cinematic audio streams before sink.Close() releases the output backend
+	CinematicAudio_Mixer_ShutdownAll();
 	sink.Close();
 	lastMasterGain = -1.0f;
 	hudLatencyFrames = 0;
@@ -1400,7 +1402,7 @@ void idSoundHardware_Mixer::Update()
 		{
 			//puncho - DL8b2 (carried row 14, AXDL8A-5): the device's glitches since the program began (the sink's events:
 			// the engine's dropouts, short passes, refused buffers, voice errors), for check_dl.py's "endpoint device"
-			idSoundSink_XAudio2::glitches_t glitches;
+			SoundSink_t::glitches_t glitches;
 			sink.Glitches( glitches );
 			const int used = strlen( line );
 			idStr::snPrintf( line + used, sizeof( line ) - used, " fences=%u waits=%u sumWaitUs=%llu maxWaitUs=%llu stalls=%u pulls=%u"
@@ -1710,10 +1712,14 @@ void idSoundHardware_Mixer::PullBlock( float* out, int numOut )
 		{
 			if( numOut == streamChannels )
 			{
+#if defined( __SSE__ ) || defined( _M_X64 ) || defined( _M_IX86 )
 				const unsigned int oldCSR = _mm_getcsr();
 				_mm_setcsr( oldCSR | 0x8040 );
+#endif
 				played = mixer.Declick( out, numOut );
+#if defined( __SSE__ ) || defined( _M_X64 ) || defined( _M_IX86 )
 				_mm_setcsr( oldCSR );
+#endif
 			}
 			if( played )
 			{
@@ -1755,8 +1761,10 @@ void idSoundHardware_Mixer::PullBlock( float* out, int numOut )
 		testZeroUntilUs.compare_exchange_strong( zeroUntil, 0 );
 	}
 #endif
+#if defined( __SSE__ ) || defined( _M_X64 ) || defined( _M_IX86 )
 	const unsigned int oldCSR = _mm_getcsr();
 	_mm_setcsr( oldCSR | 0x8040 );
+#endif
 	const uint64 start = Sys_Microseconds();
 	const sndMixFrame_t& frame = link.BeginBlock();
 	sndMixStatus_t& status = link.WriteStatus();
@@ -1877,7 +1885,9 @@ void idSoundHardware_Mixer::PullBlock( float* out, int numOut )
 			recordDroppedBlocks.fetch_add( 1, std::memory_order_relaxed );
 		}
 	}
+#if defined( __SSE__ ) || defined( _M_X64 ) || defined( _M_IX86 )
 	_mm_setcsr( oldCSR );
+#endif
 #ifndef ID_RETAIL
 	if( holdMS != 0 )
 	{

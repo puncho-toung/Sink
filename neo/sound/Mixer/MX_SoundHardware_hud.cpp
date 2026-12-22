@@ -500,7 +500,7 @@ void idSoundHardware_Mixer::DrawHudOverlay() const
 			ImGui::Separator();
 			if( hudGlitchMs < 0 || ( hudNowMs - hudGlitchMs ) >= 250 )
 			{
-				idSoundSink_XAudio2::glitches_t glitches;
+				SoundSink_t::glitches_t glitches;
 				sink.Glitches( glitches );
 				hudGlitchTotal = glitches.Total();
 				hudGlitchMs = hudNowMs;

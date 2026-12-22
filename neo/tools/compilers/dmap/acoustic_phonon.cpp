@@ -17,8 +17,12 @@ static void PhononApi_Path( idStr& path )
 {
 	path = Sys_EXEPath();
 	path.StripFilename();
+#if defined( _WIN32 )
 	// LoadLibrary wants backslashes in a path
 	path += "\\phonon.dll";
+#else
+	path += "/libphonon.so";
+#endif
 }
 
 /*

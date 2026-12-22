@@ -28,13 +28,13 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 #include "precompiled.h"
 #include "../snd_local.h"
+#include "../SoundSampleBinary.h"
 
 extern idCVar s_useCompression;
 extern idCVar s_noSound;
 
 #define GPU_CONVERT_CPU_TO_CPU_CACHED_READONLY_ADDRESS( x ) x
 
-const uint32 SOUND_MAGIC_IDMSA = 0x6D7A7274;
 const char* const SOUND_MISSING_FILE = "sound/_missing.wav";	//puncho - DR-175: the owner's chosen noise, the one name the _default sample reads
 
 extern idCVar sys_lang;
@@ -46,17 +46,7 @@ AllocBuffer
 */
 static void* AllocBuffer( int size, const char* name )
 {
-#if defined( USE_SOUND_MIXER ) && defined( SND_MIX_QUARANTINE )
-	//puncho - C3e-C: a separate reservation for every sample buffer, never reused this run.
-	void* p = VirtualAlloc( NULL, Max( 1, size ), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE );
-	if( p == NULL )
-	{
-		idLib::FatalError( "sound quarantine: allocating %d bytes for %s failed", size, name );
-	}
-	return p;
-#else
-	return Mem_Alloc( size, TAG_AUDIO );
-#endif
+	return SoundSample_AllocBuffer( size, name );
 }
 
 /*
@@ -66,25 +56,7 @@ FreeBuffer
 */
 static void FreeBuffer( void* p )
 {
-#if defined( USE_SOUND_MIXER ) && defined( SND_MIX_QUARANTINE )
-	if( p == NULL )
-	{
-		return;
-	}
-	MEMORY_BASIC_INFORMATION info;
-	if( VirtualQuery( p, &info, sizeof( info ) ) != sizeof( info ) || info.AllocationBase != p || info.State != MEM_COMMIT )
-	{
-		idLib::FatalError( "sound quarantine: invalid buffer at free" );
-	}
-	memset( p, 0xDD, info.RegionSize );
-	// Decommit removes access and physical storage, but keeps the address reserved forever.
-	if( !VirtualFree( p, info.RegionSize, MEM_DECOMMIT ) )
-	{
-		idLib::FatalError( "sound quarantine: decommitting a buffer failed" );
-	}
-#else
-	return Mem_Free( p );
-#endif
+	SoundSample_FreeBuffer( p );
 }
 
 /*
@@ -126,22 +98,15 @@ idSoundSample_XAudio2::WriteGeneratedSample
 */
 void idSoundSample_XAudio2::WriteGeneratedSample( idFile* fileOut )
 {
-	fileOut->WriteBig( SOUND_MAGIC_IDMSA );
-	fileOut->WriteBig( timestamp );
-	fileOut->WriteBig( loaded );
-	fileOut->WriteBig( playBegin );
-	fileOut->WriteBig( playLength );
-	idWaveFile::WriteWaveFormatDirect( format, fileOut, false );
-	fileOut->WriteBig( ( int )amplitude.Num() );
-	fileOut->Write( amplitude.Ptr(), amplitude.Num() );
-	fileOut->WriteBig( totalBufferSize );
-	fileOut->WriteBig( ( int )buffers.Num() );
+	idList< soundSampleBuffer_t, TAG_AUDIO > binBuffers;
+	binBuffers.SetNum( buffers.Num() );
 	for( int i = 0; i < buffers.Num(); i++ )
 	{
-		fileOut->WriteBig( buffers[ i ].numSamples );
-		fileOut->WriteBig( buffers[ i ].bufferSize );
-		fileOut->Write( buffers[ i ].buffer, buffers[ i ].bufferSize );
-	};
+		binBuffers[ i ].buffer = buffers[ i ].buffer;
+		binBuffers[ i ].bufferSize = buffers[ i ].bufferSize;
+		binBuffers[ i ].numSamples = buffers[ i ].numSamples;
+	}
+	SoundSample_WriteGenerated( fileOut, timestamp, loaded, playBegin, playLength, format, amplitude, totalBufferSize, binBuffers );
 }
 /*
 ========================
@@ -184,28 +149,17 @@ bool idSoundSample_XAudio2::LoadGeneratedSample( const idStr& filename )
 	idFileLocal fileIn( fileSystem->OpenFileReadMemory( filename ) );
 	if( fileIn != NULL )
 	{
-		uint32 magic;
-		fileIn->ReadBig( magic );
-		fileIn->ReadBig( timestamp );
-		fileIn->ReadBig( loaded );
-		fileIn->ReadBig( playBegin );
-		fileIn->ReadBig( playLength );
-		idWaveFile::ReadWaveFormatDirect( format, fileIn );
-		int num;
-		fileIn->ReadBig( num );
-		amplitude.Clear();
-		amplitude.SetNum( num );
-		fileIn->Read( amplitude.Ptr(), amplitude.Num() );
-		fileIn->ReadBig( totalBufferSize );
-		fileIn->ReadBig( num );
-		buffers.SetNum( num );
-		for( int i = 0; i < num; i++ )
+		idList< soundSampleBuffer_t, TAG_AUDIO > binBuffers;
+		if( !SoundSample_ReadGenerated( fileIn, GetName(), timestamp, loaded, playBegin, playLength, format, amplitude, totalBufferSize, binBuffers ) )
 		{
-			fileIn->ReadBig( buffers[ i ].numSamples );
-			fileIn->ReadBig( buffers[ i ].bufferSize );
-			buffers[ i ].buffer = AllocBuffer( buffers[ i ].bufferSize, GetName() );
-			fileIn->Read( buffers[ i ].buffer, buffers[ i ].bufferSize );
-			buffers[ i ].buffer = GPU_CONVERT_CPU_TO_CPU_CACHED_READONLY_ADDRESS( buffers[ i ].buffer );
+			return false;
+		}
+		buffers.SetNum( binBuffers.Num() );
+		for( int i = 0; i < binBuffers.Num(); i++ )
+		{
+			buffers[ i ].numSamples = binBuffers[ i ].numSamples;
+			buffers[ i ].bufferSize = binBuffers[ i ].bufferSize;
+			buffers[ i ].buffer = GPU_CONVERT_CPU_TO_CPU_CACHED_READONLY_ADDRESS( binBuffers[ i ].buffer );
 		}
 		return true;
 	}
@@ -401,7 +355,14 @@ bool idSoundSample_XAudio2::LoadWav( const idStr& filename )
 	}
 	timestamp = wave.Timestamp();
 
-	totalBufferSize = wave.SeekToChunk( 'data' );
+	const uint32 dataChunkSize = wave.SeekToChunk( 'data' );
+	if( dataChunkSize == 0 || dataChunkSize > ( uint32 )INT_MAX )
+	{
+		idLib::Warning( "LoadWav( %s ) : Invalid data chunk size %u", filename.c_str(), dataChunkSize );
+		FreeData();
+		return false;
+	}
+	totalBufferSize = ( int )dataChunkSize;
 
 	if( format.basic.formatTag == idWaveFile::FORMAT_PCM || format.basic.formatTag == idWaveFile::FORMAT_EXTENSIBLE )
 	{

@@ -238,16 +238,21 @@ static void SmoothSelfTest_f( const idCmdArgs& args )
 	}
 	SmoothSelfTest_Line( lines, fails, retryOrder, "R-E6-20 18 retries: 8, 16, 32 units, each +z -z +x -x +y -y" );
 
-#if !defined(USE_OPENAL) && defined(_MSC_VER)
+#if defined( USE_SOUND_MIXER ) || ( !defined(USE_OPENAL) && defined(_MSC_VER) )
 	//puncho - R-E6-39 (DR-117, DR-201, DR-203): the one-pole filter runs at SND_MIX_SAMPLE_RATE for every sample rate.
 	// The suit's 0.5 is a 2,000 Hz cutoff (coefficient 0.2479); occlusion 0 opens exactly, 99,999 Hz does not.
 	const float mixRate = ( float )SND_MIX_SAMPLE_RATE;
+#if defined( USE_SOUND_MIXER )
+	const float maxFilterFreq = SND_MIX_MAX_FILTER_FREQUENCY;
+#else
+	const float maxFilterFreq = XAUDIO2_MAX_FILTER_FREQUENCY;
+#endif
 	const int sampleRates[3] = { 11025, 22050, 44100 };
 	for( int i = 0; i < 3; i++ )
 	{
 		const float suit = SoundFilterFrequency( 1000.0f / 0.5f, mixRate );
-		const bool opens = SoundFilterFrequency( 1000.0f / Max( 0.01f, 0.0f ), mixRate ) == XAUDIO2_MAX_FILTER_FREQUENCY;
-		const bool below = SoundFilterFrequency( 100000.0f - 1.0f, mixRate ) < XAUDIO2_MAX_FILTER_FREQUENCY;
+		const bool opens = SoundFilterFrequency( 1000.0f / Max( 0.01f, 0.0f ), mixRate ) == maxFilterFreq;
+		const bool below = SoundFilterFrequency( 100000.0f - 1.0f, mixRate ) < maxFilterFreq;
 		SmoothSelfTest_Line( lines, fails, idMath::Fabs( suit - 0.2479f ) <= 0.00005f && opens && below,
 							 va( "R-E6-39 a %d Hz sample, filtered at SND_MIX_SAMPLE_RATE %d: 2,000 Hz gives %.4f (0.2479); occlusion 0 opens exactly; %g Hz is not open",
 								 sampleRates[i], SND_MIX_SAMPLE_RATE, suit, 100000.0f - 1.0f ) );

@@ -6,6 +6,8 @@ neo/ipch
 *.gch
 *.dll
 !neo/libs/steamaudio/bin/win64/phonon.dll
+!neo/libs/steamaudio/build_phonon_linux.sh
+!neo/libs/steamaudio/build_phonon.cmd
 *.exe
 *.7z
 *.zip

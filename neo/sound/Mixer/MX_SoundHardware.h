@@ -34,8 +34,12 @@ If you have questions concerning this license or the applicable additional terms
 #include "../snd_mixlink.h"
 #include "../snd_reverbmix.h"
 #include "../snd_roomsend.h"	//puncho - R3b3 round 2 (AXR3b3S-7): the merge record's identities, the capture's records
-// Included by snd_local.h after xaudio2.h and the sample/voice declarations.
+// Included by snd_local.h after the platform sink and the sample/voice declarations.
+#if defined( MX_NO_XAUDIO2 )
+#include "MX_SoundSink_SDL.h"
+#else
 #include "../XAudio2/XA2_SoundSink.h"
+#endif
 
 class idSoundReverb;
 struct reverbCarrierFrame_t;
@@ -102,7 +106,13 @@ public:
 	void				EndSampleFree();
 	void				AssertOutsideSampleFree() const;
 
+#if defined( MX_NO_XAUDIO2 )
+	typedef idSoundSink_SDL		SoundSink_t;
+	void*				GetIXAudio2() const { return NULL; }
+#else
+	typedef idSoundSink_XAudio2	SoundSink_t;
 	IXAudio2*			GetIXAudio2() const { return sink.GetIXAudio2(); }
+#endif
 	int					GetNumFreeVoices() const { return freeCount; }
 	const sndMixStatus_t& GetStatus() const { return lastStatus; }
 
@@ -192,7 +202,7 @@ private:
 	void				NoteStop();
 	unsigned int		NextGeneration();
 
-	idSoundSink_XAudio2	sink;
+	SoundSink_t			sink;
 	idSoundMixer		mixer;
 	idSoundMixLink		link;
 	void*				mixerMemory;

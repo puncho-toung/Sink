@@ -137,7 +137,12 @@ typedef enum
 #include "SoundVoice.h"
 
 #if defined( USE_SOUND_MIXER )
-//puncho - C3e-C: the mixer keeps XAudio2 for samples, the device and cinematics.
+#if !defined( _WIN32 ) && !defined( MX_NO_XAUDIO2 )
+#define MX_NO_XAUDIO2 1
+#endif
+
+#if !defined( MX_NO_XAUDIO2 )
+//puncho - C3e-C: on Windows the mixer keeps XAudio2 for the output device and cinematics.
 #define OPERATION_SET 1
 
 // RB: not available on Windows 8 SDK
@@ -172,11 +177,56 @@ struct AudioDevice
 	#include <xma2defs.h>
 #endif
 // RB end
+#else
+#ifndef SPEAKER_FRONT_LEFT
+#define SPEAKER_FRONT_LEFT				0x1
+#endif
+#ifndef SPEAKER_FRONT_RIGHT
+#define SPEAKER_FRONT_RIGHT				0x2
+#endif
+#ifndef SPEAKER_FRONT_CENTER
+#define SPEAKER_FRONT_CENTER			0x4
+#endif
+#ifndef SPEAKER_LOW_FREQUENCY
+#define SPEAKER_LOW_FREQUENCY			0x8
+#endif
+#ifndef SPEAKER_BACK_LEFT
+#define SPEAKER_BACK_LEFT				0x10
+#endif
+#ifndef SPEAKER_BACK_RIGHT
+#define SPEAKER_BACK_RIGHT				0x20
+#endif
+#ifndef SPEAKER_FRONT_LEFT_OF_CENTER
+#define SPEAKER_FRONT_LEFT_OF_CENTER	0x40
+#endif
+#ifndef SPEAKER_FRONT_RIGHT_OF_CENTER
+#define SPEAKER_FRONT_RIGHT_OF_CENTER	0x80
+#endif
+#ifndef SPEAKER_BACK_CENTER
+#define SPEAKER_BACK_CENTER				0x100
+#endif
+#ifndef SPEAKER_SIDE_LEFT
+#define SPEAKER_SIDE_LEFT				0x200
+#endif
+#ifndef SPEAKER_SIDE_RIGHT
+#define SPEAKER_SIDE_RIGHT				0x400
+#endif
+#ifndef SPEAKER_7POINT1_SURROUND
+#define SPEAKER_7POINT1_SURROUND		0x63F
+#endif
+#endif // !MX_NO_XAUDIO2
+
+static constexpr float SND_MIX_MAX_FILTER_FREQUENCY = 1.0f;
 
 #include "snd_voice.h"
-#include "XAudio2/XA2_SoundSample.h"
+#include "SoundSampleBinary.h"
+#include "Mixer/MX_SoundSample.h"
 #include "Mixer/MX_SoundVoice.h"
+#if defined( MX_NO_XAUDIO2 )
+#include "Mixer/MX_SoundSink_SDL.h"
+#else
 #include "XAudio2/XA2_SoundSink.h"
+#endif
 #include "Mixer/MX_SoundHardware.h"
 const int SND_MIX_SAMPLE_RATE = 44100;
 float SoundFilterFrequency( float cutoffHz, float filterRate );
@@ -1294,7 +1344,7 @@ public:
 
 #if defined( USE_SOUND_MIXER )
 		idSoundVoice_Mixer*	voice; //puncho - C3e-C
-		idSoundSample_XAudio2*	sample;
+		idSoundSample_Mixer*	sample;
 #elif defined(USE_OPENAL)
 		idSoundVoice_OpenAL* 	voice;
 		idSoundSample_OpenAL*	sample;
