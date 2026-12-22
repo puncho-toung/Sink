@@ -5,6 +5,7 @@
 struct resolvedFile_t
 {
 	int kind; // 0 loose, 1 resource, 2 zip; -1 an open's source with nothing to compare (P2b.1.5)
+	int layer; // VFS layer index where resolved (-1 when unresolved)
 	char osPath[MAX_OSPATH];
 	char entryName[2048];
 	uint64 offset, length, compressedSize, archiveSize;

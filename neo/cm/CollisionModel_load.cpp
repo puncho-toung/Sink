@@ -57,6 +57,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "../tools/compilers/compiler_public.h" //puncho - TC1
 #include "../tools/compilers/dmap/CompilerPhase.h" //puncho - TC0
 #include "../renderer/Model_gltf.h"
+#include "../renderer/ProcCooker.h"
 #include <cmath>
 #include <cstdlib>
 #include <climits>
@@ -133,6 +134,36 @@ void idCollisionModelManagerLocal::LoadProcBSP( const char* name )
 	// load it
 	filename = name;
 	filename.SetFileExtension( PROC_FILE_EXT );
+
+	// WP-BC2: O(1) 'NODE' seek for UBC1 BPRC v2 .proc or fresh generated/*.bproc
+	{
+		idList<bprocDiskNode_t> ubcNodes;
+		bool wasUbc = false;
+		bool tooOld = false;
+		if( ReadUbcProcNodesFromPath( filename.c_str(), 0, false, ubcNodes, wasUbc, tooOld ) )
+		{
+			numProcNodes = ubcNodes.Num();
+			if( numProcNodes > 0 )
+			{
+				procNodes = ( cm_procNode_t* )Mem_ClearedAlloc( ( size_t )numProcNodes * sizeof( cm_procNode_t ), TAG_COLLISION );
+				for( int i = 0; i < numProcNodes; i++ )
+				{
+					procNodes[ i ].plane[ 0 ]    = ubcNodes[ i ].plane[ 0 ];
+					procNodes[ i ].plane[ 1 ]    = ubcNodes[ i ].plane[ 1 ];
+					procNodes[ i ].plane[ 2 ]    = ubcNodes[ i ].plane[ 2 ];
+					procNodes[ i ].plane[ 3 ]    = ubcNodes[ i ].plane[ 3 ];
+					procNodes[ i ].children[ 0 ] = ubcNodes[ i ].children[ 0 ];
+					procNodes[ i ].children[ 1 ] = ubcNodes[ i ].children[ 1 ];
+				}
+			}
+			return;
+		}
+		if( wasUbc )
+		{
+			return;
+		}
+	}
+
 	src = new( TAG_COLLISION ) idLexer( filename, LEXFL_NOSTRINGCONCAT | LEXFL_NODOLLARPRECOMPILE );
 	if( !src->IsLoaded() )
 	{

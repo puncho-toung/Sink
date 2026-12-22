@@ -232,6 +232,10 @@ idRenderWorldLocal::idRenderWorldLocal
 idRenderWorldLocal::idRenderWorldLocal()
 {
 	lightSets = NULL;		// TRACK J ( WP-J29 )
+	bprocOwned = NULL;		// WP-BC2
+	loadedLightGridHasMapCRC = false;
+	loadedLightGridMapCRC = 0;
+	loadedLightGridSourceVersion = 0;
 	mapName.Clear();
 	mapTimeStamp = FILE_NOT_FOUND_TIMESTAMP;
 
@@ -300,11 +304,6 @@ idRenderWorldLocal::~idRenderWorldLocal()
 	{
 		delete overlays[i].overlays;
 	}
-
-	// free up the debug lines, polys, and text
-	RB_ClearDebugPolygons( 0 );
-	RB_ClearDebugLines( 0 );
-	RB_ClearDebugText( 0 );
 }
 
 /*

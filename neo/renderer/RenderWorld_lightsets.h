@@ -25,6 +25,8 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #ifndef __RENDERWORLD_LIGHTSETS_H__
 #define __RENDERWORLD_LIGHTSETS_H__
 
+#include <cstdint>
+
 /*
 ===============================================================================
 
@@ -64,6 +66,19 @@ struct lightSetMember_t
 {
 	int					id;
 	idVec3				origin;
+};
+
+// Metadata descriptor for lossless UBC1 'BLGR' v2 / 'LSET' v3 import/export
+struct lightSetMetaDesc_t
+{
+	int									key;
+	int									numLights;
+	int									numProbes;
+	idVec3								ref;
+	idList<int, TAG_RENDER>				areas;
+	idList<lightSetMember_t, TAG_RENDER>	members;
+
+	lightSetMetaDesc_t() : key( 0 ), numLights( 0 ), numProbes( 0 ), ref( 0.0f, 0.0f, 0.0f ) {}
 };
 
 // ---- the bake ----
@@ -117,12 +132,20 @@ bool		R_LightSetsWriteStaged( const idRenderWorldLocal* world, const char* baseN
 void		R_LightSetsRemoveStale( const idRenderWorldLocal* world, const char* baseName );
 
 // ---- the files ----
+void		R_LightSetsContainerFileName( idStr& name, const char* baseName );
 bool		R_LightSetsWorldHasSets( const idRenderWorldLocal* world );
+unsigned int	R_LightSetsGetTableCRC( const idRenderWorldLocal* world );
+bool		R_LightSetsExportMeta( const idRenderWorldLocal* world, idList<lightSetMetaDesc_t>& outSets, bool& outWithMembers );
+bool		R_LightSetsImportMeta( idRenderWorldLocal* world, const idList<lightSetMetaDesc_t>& inSets );
+bool		R_LightSetsExportAreaTerms( const idRenderWorldLocal* world, idList<idList<lightSetTerm_t, TAG_RENDER>, TAG_RENDER>& outAreaTerms );
+bool		R_LightSetsInstallAreaTerms( idRenderWorldLocal* world, const idList<idList<lightSetTerm_t, TAG_RENDER>, TAG_RENDER>& inAreaTerms );
+bool		R_LightSetsLoadLegacyAreaTerms( const idRenderWorldLocal* world, idList<idList<lightSetTerm_t, TAG_RENDER>, TAG_RENDER>& outAreaTerms, int& outFiles, int& outTerms );
+bool		R_LightSetsExportGpuChecksums( const idRenderWorldLocal* world, uint32_t& outAreasCRC, uint32_t& outTilesCRC, uint32_t& outTermsCRC );
 void		R_LightSetsWriteBlock( idFile* fp, const idRenderWorldLocal* world );
 // withMembers: a version-7 block ( and its cache ) lists each set's lights; a version-6 one does not, and its sets hold no light
 // ( Carbon's review of the fixes 2 )
 void		R_LightSetsParseBlock( idLexer* src, idFile* cacheOut, idRenderWorldLocal* world, bool withMembers );
-void		R_LightSetsReadBinary( idFile* file, idRenderWorldLocal* world, bool withMembers );
+bool		R_LightSetsReadBinary( idFile* file, idRenderWorldLocal* world, bool withMembers );
 // after the atlases: every area's sets file ( the areas the sets reach )
 void		R_LightSetsLoadTerms( idRenderWorldLocal* world );
 void		R_LightSetsFree( idRenderWorldLocal* world );

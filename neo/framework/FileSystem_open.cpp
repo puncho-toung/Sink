@@ -442,6 +442,7 @@ bool idFileSystemLocal::FindInLayer( const char* relativePath, int searchFlags, 
 							if( idStr::Icmp( zip->cacheTable[index].filename, canonical ) == 0 )
 							{
 								out.kind = 2;
+								out.layer = layer;
 								out.zipEntry = &zip->cacheTable[index];
 								return true;
 							}
@@ -460,6 +461,7 @@ bool idFileSystemLocal::FindInLayer( const char* relativePath, int searchFlags, 
 						if( idStr::Icmp( prefetchResource->cacheTable[index].filename, canonical ) == 0 )
 						{
 							out.kind = 1;
+							out.layer = layer;
 							out.resourceEntry = &prefetchResource->cacheTable[index];
 							return true;
 						}
@@ -480,6 +482,7 @@ bool idFileSystemLocal::FindInLayer( const char* relativePath, int searchFlags, 
 							if( idStr::Icmp( rc->cacheTable[index].filename, canonical ) == 0 )
 							{
 								out.kind = 1;
+								out.layer = layer;
 								out.resourceEntry = &rc->cacheTable[index];
 								return true;
 							}
@@ -505,6 +508,7 @@ bool idFileSystemLocal::FindInLayer( const char* relativePath, int searchFlags, 
 					memcpy( out.osPath, netpath.c_str(), n );
 					out.osPath[n] = '\0';
 					out.kind = 0;
+					out.layer = layer;
 					out.searchPath = sp;
 					return true;
 				}
@@ -527,6 +531,7 @@ bool idFileSystemLocal::FillIdentity( const char* relativePath, const resolvedFi
 {
 	assert( &found != &out );
 	memset( &out, 0, sizeof( out ) );
+	out.layer = found.layer;
 	if( found.kind == 2 )
 	{
 		const idZipCacheEntry& zip = *found.zipEntry;
@@ -603,6 +608,7 @@ bool idFileSystemLocal::LocateFile( const char* path, resolvedFile_t& out, int s
 	if( path == NULL || path[0] == 0 || strstr( path, ".." ) || strstr( path, "::" ) )
 	{
 		memset( &out, 0, sizeof( out ) );
+		out.layer = -1;
 		return false;
 	}
 	if( path[0] == '/' || path[0] == '\\' ) { path++; }
@@ -621,6 +627,7 @@ bool idFileSystemLocal::LocateFile( const char* path, resolvedFile_t& out, int s
 	}
 	TraceOpensLine( "resolve miss", path, 0 );	//puncho - P2b.1.0
 	memset( &out, 0, sizeof( out ) );
+	out.layer = -1;
 	return false;
 }
 //puncho end

@@ -1063,6 +1063,11 @@ void idRenderSystemLocal::FreeRenderWorld( idRenderWorld* rw )
 		primaryWorld = NULL;
 	}
 	worlds.Remove( static_cast<idRenderWorldLocal*>( rw ) );
+	// free up the debug lines, polys, and text only when freeing a registered render world
+	// (not when temporary stack-allocated idRenderWorldLocal instances used by verification commands destruct)
+	RB_ClearDebugPolygons( 0 );
+	RB_ClearDebugLines( 0 );
+	RB_ClearDebugText( 0 );
 	delete rw;
 }
 

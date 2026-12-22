@@ -41,6 +41,7 @@ If you have questions concerning this license or the applicable additional terms
 // ---- END TRACK J ----
 #include "RenderWorld_lightsets.h"	// TRACK J ( WP-J29 )
 #include "RenderWorld_lightgrid_local.h"
+#include "../framework/BinaryContainer.h"
 
 // ---- TRACK J ( WP-J28 ) ----
 // the rest of a bake switch after its name must be a number; anything else is refused with a warning
@@ -2093,16 +2094,37 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			renamed++;
 		}
 		const bool gridRenamed = written && renamed == staged.Num() && fileSystem->RenameFile( gridStagedFile.c_str(), va( "%s.%s", baseName.c_str(), LGRID_FILE_EXT ), "fs_basepath" );
+		auto removeWriteLayerFile = []( const char* relPath, bool bothPaths )
+		{
+			if( relPath == NULL || relPath[ 0 ] == '\0' )
+			{
+				return;
+			}
+			const char* rawBase = fileSystem->RelativePathToOSPath( relPath, "fs_basepath" );
+			const idStr baseOs = ( rawBase != NULL ) ? rawBase : "";
+			if( !baseOs.IsEmpty() )
+			{
+				FS_RemoveExplicitOSFile( baseOs.c_str() );
+			}
+			if( bothPaths )
+			{
+				const char* rawSave = fileSystem->RelativePathToOSPath( relPath, "fs_savepath" );
+				const idStr saveOs = ( rawSave != NULL ) ? rawSave : "";
+				if( !saveOs.IsEmpty() && idStr::IcmpPath( baseOs.c_str(), saveOs.c_str() ) != 0 )
+				{
+					FS_RemoveExplicitOSFile( saveOs.c_str() );
+				}
+			}
+		};
 		if( !gridRenamed )
 		{
 			for( int i = renamed; i < staged.Num(); i++ )
 			{
-				fileSystem->RemoveFile( va( "%s.tmp", staged[i].c_str() ) );
+				removeWriteLayerFile( va( "%s.tmp", staged[i].c_str() ), false );
 			}
-			fileSystem->RemoveFile( gridStagedFile.c_str() );
+			removeWriteLayerFile( gridStagedFile.c_str(), false );
 		}
-		// caches a new file makes stale: the atlases' image caches ( WP-J28's reason, above ) and the .lightgrid's binary cache,
-		// removed whatever renamed; the sets files of areas without sets now only with the new .lightgrid
+		// caches a new file makes stale: the atlases' image caches ( WP-J28's reason, above )
 		for( int a = 0; a < heldNames.Num(); a++ )
 		{
 			const idImage* image = tr.primaryWorld->portalAreas[a].lightGrid.irradianceImage;
@@ -2112,13 +2134,9 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 				idImage::GetGeneratedName( cacheName, TD_HDR_LIGHTPROBE, CF_2D );
 				idStr cacheFile;
 				idBinaryImage::GetGeneratedFileName( cacheFile, cacheName.c_str() );
-				fileSystem->RemoveFile( cacheFile.c_str() );
+				removeWriteLayerFile( cacheFile.c_str(), true );
 			}
 		}
-		idStrStatic< MAX_OSPATH > gridCache = baseName.c_str();
-		gridCache.Insert( "generated/", 0 );
-		gridCache.SetFileExtension( LGRID_BINARYFILE_EXT );
-		fileSystem->RemoveFile( gridCache.c_str() );
 		if( !gridRenamed )
 		{
 			R_LightSetsCommit( tr.primaryWorld, setsBefore, false );
@@ -2128,15 +2146,19 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 			}
 			common->Error( "bakeLightGrids: %i of this bake's %i files were renamed into place before one could not be ( the warning above names it ); the .lightgrid is the one before: bake again", renamed, staged.Num() + 1 );
 		}
+		// Delete stale generated/<map>.blightgrid only AFTER the new .lightgrid has committed in place
+		idStrStatic< MAX_OSPATH > gridCache = baseName.c_str();
+		gridCache.Insert( "generated/", 0 );
+		gridCache.SetFileExtension( LGRID_BINARYFILE_EXT );
+		removeWriteLayerFile( gridCache.c_str(), true );
 		R_LightSetsCommit( tr.primaryWorld, setsBefore, true );
 		R_LightSetsRemoveStale( tr.primaryWorld, baseName.c_str() );
 		tr.primaryWorld->LoadLightGridImages( true );
 	}
 	else
 	{
-		// none: the world's sets go, and their files
+		// none: the world's sets go; stale files are removed AFTER WriteLightGridsToFile succeeds below
 		R_LightSetsInstall( tr.primaryWorld, setBake );
-		R_LightSetsRemoveStale( tr.primaryWorld, baseName.c_str() );
 	}
 	if( useRayGpuTiles )
 	{
@@ -2152,6 +2174,10 @@ CONSOLE_COMMAND_SHIP( bakeLightGrids, "Bake irradiance/vis light grid data", NUL
 	{
 		filename.Format( "%s.lightgrid", baseName.c_str() );
 		tr.primaryWorld->WriteLightGridsToFile( filename );
+		if( r_lightGridWriteOk )
+		{
+			R_LightSetsRemoveStale( tr.primaryWorld, baseName.c_str() );
+		}
 	}
 
 	stageTime = R_BakeStage( bake, BAKE_STAGE_WRITE, stageTime );	//puncho - concurrency TB0

@@ -100,6 +100,7 @@ set(MC_RENDERER_INCLUDES
 	../../renderer/Model_lwo.h
 	../../renderer/Model_ma.h
 	../../renderer/Model_obj.h
+	../../renderer/ProcCooker.h
 	)
 set(MC_RENDERER_SOURCES
 	../../renderer/BinaryImage.cpp
@@ -137,6 +138,7 @@ set(MC_RENDERER_SOURCES
 	../../renderer/Model_lwo.cpp
 	../../renderer/Model_ma.cpp
 	../../renderer/Model_obj.cpp
+	../../renderer/ProcCooker.cpp
 	)
 	
 file(GLOB MC_MIKKTSPACE_INCLUDES ../../libs/mikktspace/*.h)

@@ -36,6 +36,18 @@ the fit of a set's tiles, the files ), the loader's side and the run time ( the 
 
 #include "RenderCommon.h"
 #include "RenderWorld_lightsets.h"
+#include "RenderWorld_lightgrid_ubc.h"
+#include "../framework/BinaryContainer.h"
+
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+#if !defined( _WIN32 )
+	#include <dirent.h>
+#endif
 
 #include <sys/DeviceManager.h>
 #include <nvrhi/utils.h>
@@ -134,6 +146,7 @@ struct lightSetsWorld_t
 	idList<idVec2i, TAG_RENDER>			memberRefs;
 	idHashIndex							memberHash;
 	bool								warned;		// the load's one warning about sets that found no light ( R_LightSetsRebuildLights )
+	bool								withMembers;	// true when loaded/baked with member list (v7 / BLGR v2 with members)
 	// R_LightSetsRebuildLights' result and scratch, kept from one rebuild to the next ( Carbon's review of the fixes, 7: no heap
 	// block a rebuild; R_LightSetsLightUpdated asks it whether a light's change can change what a set holds )
 	idList<byte, TAG_RENDER>			heldBy;		// by lightDefs index at the last rebuild: LIGHTSET_HELD_*
@@ -687,6 +700,12 @@ static void R_LightSetsFileName( idStr& name, const char* baseName, int area )
 	R_BakeImageName( name );
 }
 
+void R_LightSetsContainerFileName( idStr& name, const char* baseName )
+{
+	name.Format( "env/%s/lightsets.bin", baseName );
+	R_BakeImageName( name );
+}
+
 // the checksum of the set table a sets file was written for ( each set's key and light count, in order ): a sets file of
 // another bake ( other sets, or the same in another order ) is refused at the load ( J29 review 4 )
 static unsigned int R_LightSetsTableCRC( const idList<lightSetRun_t, TAG_RENDER>& sets )
@@ -725,6 +744,7 @@ static lightSetsWorld_t* R_LightSetsMake( idRenderWorldLocal* world )
 	lsw->evalStamp = 0;
 	lsw->generation = ++lsGeneration;
 	lsw->warned = false;
+	lsw->withMembers = false;
 	lsw->unfound = 0;
 	world->lightSets = lsw;
 	return lsw;
@@ -876,6 +896,7 @@ void R_LightSetsInstall( idRenderWorldLocal* world, const lightSetBake_t& bake )
 		run.evalStamp = -1;
 	}
 	R_LightSetsIndexMembers( lsw );
+	lsw->withMembers = true;
 	for( int a = 0; a < bake.areaTerms.Num() && a < lsw->areas.Num(); a++ )
 	{
 		lsw->areas[a].terms = bake.areaTerms[a];
@@ -914,77 +935,167 @@ void R_LightSetsCommit( idRenderWorldLocal* world, lightSetsWorld_t* before, boo
 	}
 }
 
-// one sets file an area with sets, each under "<name>.tmp" ( its name appended to staged ), every byte written and drained
-// ( Carbon's review of the fixes 8: the bake renames its files into place only when every write succeeded ); false: one was
-// not. The temporary files written are in staged either way, for the caller to remove
+// consolidated UBC1 'LSET' v3 container under "<name>.tmp" (its final env/<baseName>/lightsets.bin appended to staged),
+// every byte written and drained ( Carbon's review of the fixes 8: the bake renames its files into place only when every write
+// succeeded ); false: write failed. The temporary file name is in staged either way, for the caller to remove
 bool R_LightSetsWriteStaged( const idRenderWorldLocal* world, const char* baseName, idStrList& staged )
 {
-	const lightSetsWorld_t* lsw = world->lightSets;
-	if( lsw == NULL )
+	const lightSetsWorld_t* lsw = ( world != NULL ) ? world->lightSets : NULL;
+	if( lsw == NULL || lsw->sets.Num() == 0 )
 	{
 		return true;
 	}
-	const unsigned int tableCRC = R_LightSetsTableCRC( lsw->sets );
-	for( int a = 0; a < lsw->areas.Num(); a++ )
+	idStr containerName;
+	R_LightSetsContainerFileName( containerName, baseName );
+
+	idFile_Memory mem( containerName.c_str() );
+	idStr buildErr;
+	if( !WriteUbcLightSetsToMemory( world, &mem, &buildErr ) )
 	{
-		const lightSetArea_t& area = lsw->areas[a];
-		if( area.terms.Num() == 0 )
+		common->Warning( "light sets: could not build %s (%s)", containerName.c_str(), buildErr.c_str() );
+		return false;
+	}
+
+	staged.Append( containerName );
+	const idStr tmpName = va( "%s.tmp", containerName.c_str() );
+	idFile* fp = fileSystem->OpenFileWrite( tmpName.c_str(), "fs_basepath" );
+	if( fp == NULL )
+	{
+		common->Warning( "light sets: could not open %s", tmpName.c_str() );
+		return false;
+	}
+	const int64 totalBytes = mem.Length64();
+	const byte* data = reinterpret_cast<const byte*>( mem.GetDataPtr() );
+	int64 writtenBytes = 0;
+	while( writtenBytes < totalBytes )
+	{
+		const int64 rem = totalBytes - writtenBytes;
+		const int chunk = ( rem > ( int64 )0x40000000 ) ? ( int )0x40000000 : ( int )rem;
+		const int wrote = fp->Write( data + writtenBytes, chunk );
+		if( wrote != chunk )
 		{
-			continue;
+			break;
 		}
-		idStr name;
-		R_LightSetsFileName( name, baseName, a );
-		staged.Append( name );
-		idFile* fp = fileSystem->OpenFileWrite( va( "%s.tmp", name.c_str() ), "fs_basepath" );
-		if( fp == NULL )
-		{
-			common->Warning( "light sets: could not open %s.tmp", name.c_str() );
-			return false;
-		}
-		fp->WriteBig( LIGHTSETS_FILE_MAGIC );
-		fp->WriteBig( LIGHTSETS_FILE_VERSION );
-		fp->WriteBig( a );
-		fp->WriteBig( tableCRC );
-		fp->WriteBig( area.terms.Num() );
-		for( int t = 0; t < area.terms.Num(); t++ )
-		{
-			const lightSetTerm_t& term = area.terms[t];
-			fp->WriteBig( term.probe );
-			fp->WriteBig( term.set );
-			for( int k = 0; k < LIGHTSETS_TERMS * 3; k++ )
-			{
-				const halfFloat_t h = F32toF16( term.sh[k] );
-				fp->WriteBig( h );
-			}
-		}
-		// the length counts the bytes each write took; FlushChecked drains them ( off Windows ) and asks for a write error
-		const bool whole = ( int64 )fp->Length() == LIGHTSETS_FILE_HEADER + ( int64 )area.terms.Num() * LIGHTSETS_FILE_TERM && fp->FlushChecked();
-		fileSystem->CloseFile( fp );
-		if( !whole )
-		{
-			common->Warning( "light sets: %s.tmp was not written in full", name.c_str() );
-			return false;
-		}
+		writtenBytes += wrote;
+	}
+	// the length counts the bytes each write took; FlushChecked drains them ( off Windows ) and asks for a write error
+	const bool whole = ( writtenBytes == totalBytes ) && ( ( int64 )fp->Length64() == totalBytes ) && fp->FlushChecked();
+	fileSystem->CloseFile( fp );
+	if( !whole )
+	{
+		common->Warning( "light sets: %s was not written in full", tmpName.c_str() );
+		return false;
 	}
 	return true;
 }
 
-// after the staged files are in place: the sets file of an area with no sets now ( an older bake's ) removed
+// after the staged files are in place: remove legacy per-area area<N>_sets.bin files (now superseded by lightsets.bin)
+// from the write-layer env/<baseName> directory by exact OS path (catching higher-numbered orphans too),
+// and if the world has no sets, also remove write-layer env/<baseName>/lightsets.bin if present
+static bool IsLegacyAreaSetsFileName( const char* leaf )
+{
+	if( leaf == NULL )
+	{
+		return false;
+	}
+	if( idStr::Icmpn( leaf, "area", 4 ) != 0 )
+	{
+		return false;
+	}
+	const char* p = leaf + 4;
+	if( *p < '0' || *p > '9' )
+	{
+		return false;
+	}
+	while( *p >= '0' && *p <= '9' )
+	{
+		++p;
+	}
+	return idStr::Icmp( p, "_sets.bin" ) == 0;
+}
+
 void R_LightSetsRemoveStale( const idRenderWorldLocal* world, const char* baseName )
 {
 	const lightSetsWorld_t* lsw = world->lightSets;
 	int removed = 0;
-	for( int a = 0; a < world->NumAreas(); a++ )
+
+	idStr dirRel;
+	dirRel.Format( "env/%s", baseName );
+	R_BakeImageName( dirRel );
+	const char* rawDirOS = fileSystem->RelativePathToOSPath( dirRel.c_str(), "fs_basepath" );
+	if( rawDirOS != NULL && rawDirOS[ 0 ] != '\0' )
 	{
-		if( lsw != NULL && a < lsw->areas.Num() && lsw->areas[a].terms.Num() > 0 )
+		idStr dirOS = rawDirOS;
+		dirOS.BackSlashesToSlashes();
+		dirOS.StripTrailing( '/' );
+#if defined( _WIN32 )
+		idStr pattern;
+		pattern.Format( "%s/*", dirOS.c_str() );
+		int wideErr = 0;
+		wchar_t* wPattern = FS_ExplicitWidePath( pattern.c_str(), wideErr );
+		if( wPattern != NULL )
 		{
-			continue;
+			WIN32_FIND_DATAW fd;
+			HANDLE hFind = FindFirstFileW( wPattern, &fd );
+			free( wPattern );
+			if( hFind != INVALID_HANDLE_VALUE )
+			{
+				do
+				{
+					if( ( fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ) != 0 )
+					{
+						continue;
+					}
+					const int u8Len = WideCharToMultiByte( CP_UTF8, 0, fd.cFileName, -1, NULL, 0, NULL, NULL );
+					if( u8Len <= 1 )
+					{
+						continue;
+					}
+					std::vector<char> u8( ( size_t )u8Len );
+					WideCharToMultiByte( CP_UTF8, 0, fd.cFileName, -1, u8.data(), u8Len, NULL, NULL );
+					if( IsLegacyAreaSetsFileName( u8.data() ) )
+					{
+						idStr childOS;
+						childOS.Format( "%s/%s", dirOS.c_str(), u8.data() );
+						if( FS_RemoveExplicitOSFile( childOS.c_str() ) )
+						{
+							removed++;
+						}
+					}
+				}
+				while( FindNextFileW( hFind, &fd ) );
+				FindClose( hFind );
+			}
 		}
-		idStr name;
-		R_LightSetsFileName( name, baseName, a );
-		if( fileSystem->GetTimestamp( name.c_str() ) != FILE_NOT_FOUND_TIMESTAMP )
+#else
+		DIR* d = opendir( dirOS.c_str() );
+		if( d != NULL )
 		{
-			fileSystem->RemoveFile( name.c_str() );
+			struct dirent* ent;
+			while( ( ent = readdir( d ) ) != NULL )
+			{
+				if( IsLegacyAreaSetsFileName( ent->d_name ) )
+				{
+					idStr childOS;
+					childOS.Format( "%s/%s", dirOS.c_str(), ent->d_name );
+					if( FS_RemoveExplicitOSFile( childOS.c_str() ) )
+					{
+						removed++;
+					}
+				}
+			}
+			closedir( d );
+		}
+#endif
+	}
+
+	if( !R_LightSetsWorldHasSets( world ) )
+	{
+		idStr containerName;
+		R_LightSetsContainerFileName( containerName, baseName );
+		const char* containerOS = fileSystem->RelativePathToOSPath( containerName.c_str(), "fs_basepath" );
+		if( containerOS != NULL && containerOS[ 0 ] != '\0' && FS_RemoveExplicitOSFile( containerOS ) )
+		{
 			removed++;
 		}
 	}
@@ -1001,7 +1112,313 @@ The files
 
 bool R_LightSetsWorldHasSets( const idRenderWorldLocal* world )
 {
-	return world->lightSets != NULL && world->lightSets->sets.Num() > 0;
+	return world != NULL && world->lightSets != NULL && world->lightSets->sets.Num() > 0;
+}
+
+unsigned int R_LightSetsGetTableCRC( const idRenderWorldLocal* world )
+{
+	if( !R_LightSetsWorldHasSets( world ) )
+	{
+		return 0u;
+	}
+	return R_LightSetsTableCRC( world->lightSets->sets );
+}
+
+bool R_LightSetsExportMeta( const idRenderWorldLocal* world, idList<lightSetMetaDesc_t>& outSets, bool& outWithMembers )
+{
+	outSets.Clear();
+	outWithMembers = false;
+	if( !R_LightSetsWorldHasSets( world ) )
+	{
+		return false;
+	}
+	const lightSetsWorld_t* lsw = world->lightSets;
+	outSets.SetNum( lsw->sets.Num() );
+	for( int s = 0; s < lsw->sets.Num(); s++ )
+	{
+		const lightSetRun_t& src = lsw->sets[s];
+		lightSetMetaDesc_t& dst = outSets[s];
+		dst.key = src.key;
+		dst.numLights = src.numLights;
+		dst.numProbes = src.numProbes;
+		dst.ref = src.ref;
+		dst.areas = src.areas;
+		dst.members = src.members;
+	}
+	outWithMembers = lsw->withMembers || ( lsw->memberRefs.Num() > 0 );
+	return true;
+}
+
+bool R_LightSetsImportMeta( idRenderWorldLocal* world, const idList<lightSetMetaDesc_t>& inSets )
+{
+	if( world == NULL )
+	{
+		return false;
+	}
+	if( inSets.Num() == 0 )
+	{
+		R_LightSetsFree( world );
+		return true;
+	}
+	if( inSets.Num() > MAX_RENDER_LIGHT_DEFS )
+	{
+		return false;
+	}
+	for( int s = 0; s < inSets.Num(); s++ )
+	{
+		const lightSetMetaDesc_t& src = inSets[s];
+		if( !std::isfinite( src.ref.x ) || !std::isfinite( src.ref.y ) || !std::isfinite( src.ref.z ) )
+		{
+			return false;
+		}
+		if( src.areas.Num() < 0 || src.areas.Num() > world->NumAreas() )
+		{
+			return false;
+		}
+		for( int i = 0; i < src.areas.Num(); i++ )
+		{
+			if( src.areas[i] < 0 || src.areas[i] >= world->NumAreas() )
+			{
+				return false;
+			}
+		}
+		if( src.members.Num() < 0 || src.members.Num() > MAX_RENDER_LIGHT_DEFS )
+		{
+			return false;
+		}
+		for( int m = 0; m < src.members.Num(); m++ )
+		{
+			if( !std::isfinite( src.members[m].origin.x ) || !std::isfinite( src.members[m].origin.y ) || !std::isfinite( src.members[m].origin.z ) )
+			{
+				return false;
+			}
+		}
+	}
+
+	lightSetsWorld_t* lsw = R_LightSetsMake( world );
+	lsw->sets.SetNum( inSets.Num() );
+	for( int s = 0; s < inSets.Num(); s++ )
+	{
+		const lightSetMetaDesc_t& src = inSets[s];
+		lightSetRun_t& dst = lsw->sets[s];
+		dst.key = src.key;
+		dst.numLights = src.numLights;
+		dst.numProbes = src.numProbes;
+		dst.ref = src.ref;
+		dst.areas = src.areas;
+		dst.members = src.members;
+		dst.weight.Zero();
+		dst.evalStamp = -1;
+	}
+	R_LightSetsIndexMembers( lsw );
+	lsw->withMembers = ( lsw->memberRefs.Num() > 0 );
+	return true;
+}
+
+bool R_LightSetsExportAreaTerms( const idRenderWorldLocal* world, idList<idList<lightSetTerm_t, TAG_RENDER>, TAG_RENDER>& outAreaTerms )
+{
+	outAreaTerms.Clear();
+	if( world == NULL || world->lightSets == NULL )
+	{
+		return false;
+	}
+	const lightSetsWorld_t* lsw = world->lightSets;
+	outAreaTerms.SetNum( world->NumAreas() );
+	const int copyAreas = Min( world->NumAreas(), lsw->areas.Num() );
+	for( int a = 0; a < copyAreas; a++ )
+	{
+		outAreaTerms[a] = lsw->areas[a].terms;
+	}
+	return true;
+}
+
+bool R_LightSetsInstallAreaTerms( idRenderWorldLocal* world, const idList<idList<lightSetTerm_t, TAG_RENDER>, TAG_RENDER>& inAreaTerms )
+{
+	if( world == NULL || world->lightSets == NULL )
+	{
+		return false;
+	}
+	lightSetsWorld_t* lsw = world->lightSets;
+	if( inAreaTerms.Num() != world->NumAreas() || lsw->areas.Num() != world->NumAreas() )
+	{
+		return false;
+	}
+	R_LightSetsReleaseWorld( world );
+	for( int a = 0; a < lsw->areas.Num(); a++ )
+	{
+		lsw->areas[a].terms = inAreaTerms[a];
+	}
+	R_LightSetsAreaIndex( lsw );
+	R_LightSetsAreaUpload( world, lsw );
+	return true;
+}
+
+bool R_LightSetsLoadLegacyAreaTerms( const idRenderWorldLocal* world, idList<idList<lightSetTerm_t, TAG_RENDER>, TAG_RENDER>& outAreaTerms, int& outFiles, int& outTerms )
+{
+	outAreaTerms.Clear();
+	outFiles = 0;
+	outTerms = 0;
+	if( world == NULL || world->lightSets == NULL || world->lightSets->sets.Num() == 0 )
+	{
+		return false;
+	}
+	const lightSetsWorld_t* lsw = world->lightSets;
+	idStrStatic< MAX_OSPATH > baseName = world->mapName;
+	baseName.StripFileExtension();
+	idList<bool, TAG_RENDER> wanted;
+	wanted.SetNum( world->NumAreas() );
+	memset( wanted.Ptr(), 0, wanted.Num() * sizeof( bool ) );
+	for( int s = 0; s < lsw->sets.Num(); s++ )
+	{
+		for( int i = 0; i < lsw->sets[s].areas.Num(); i++ )
+		{
+			const int areaIdx = lsw->sets[s].areas[i];
+			if( areaIdx >= 0 && areaIdx < wanted.Num() )
+			{
+				wanted[areaIdx] = true;
+			}
+		}
+	}
+	outAreaTerms.SetNum( world->NumAreas() );
+	const unsigned int tableCRC = R_LightSetsTableCRC( lsw->sets );
+	for( int a = 0; a < world->NumAreas(); a++ )
+	{
+		outAreaTerms[a].Clear();
+		if( !wanted[a] )
+		{
+			continue;
+		}
+		idStr name;
+		R_LightSetsFileName( name, baseName.c_str(), a );
+		idFileLocal file( fileSystem->OpenFileRead( name.c_str() ) );
+		if( file == NULL )
+		{
+			continue;		// a set that lights no probe of this area
+		}
+		int magic = 0, version = 0, areaNum = -1, num = 0;
+		unsigned int fileCRC = 0;
+		const bool hdrOk = ( file->ReadBig( magic ) == sizeof( magic ) &&
+							 file->ReadBig( version ) == sizeof( version ) &&
+							 file->ReadBig( areaNum ) == sizeof( areaNum ) &&
+							 file->ReadBig( fileCRC ) == sizeof( fileCRC ) &&
+							 file->ReadBig( num ) == sizeof( num ) );
+		const int numPoints = world->portalAreas[a].lightGrid.lightGridPoints.Num();
+		const int* gridBounds = world->portalAreas[a].lightGrid.lightGridBounds;
+		// J29 review 4: the sizes in 64 bits, the file's length exact ( a short file left terms of zeros ), and the set table
+		// the file was written for the one the .lightgrid holds ( a sets file of another bake would fit other sets )
+		if( !hdrOk || magic != LIGHTSETS_FILE_MAGIC || version != LIGHTSETS_FILE_VERSION || areaNum != a || num < 0 || ( int64 )num > ( int64 )numPoints * lsw->sets.Num() ||
+				( int64 )file->Length() != LIGHTSETS_FILE_HEADER + ( int64 )num * LIGHTSETS_FILE_TERM ||
+				gridBounds[0] <= 0 || gridBounds[1] <= 0 || gridBounds[2] <= 0 ||		// Neon's third read: a malformed grid's bounds
+				( int64 )gridBounds[0] * gridBounds[1] * gridBounds[2] != numPoints )		// review Qwen B1: a probe placed by the grid's bounds
+		{
+			common->Warning( "%s is not a light sets file of area %i ( or is cut short ); its sets are left out", name.c_str(), a );
+			continue;
+		}
+		if( fileCRC != tableCRC )
+		{
+			common->Warning( "%s was written for other light sets than %s.lightgrid holds ( a sets file of another bake ); its sets are left out", name.c_str(), baseName.c_str() );
+			continue;
+		}
+		outAreaTerms[a].SetNum( num );
+		bool bad = false;
+		for( int t = 0; t < num; t++ )
+		{
+			lightSetTerm_t& term = outAreaTerms[a][t];
+			if( file->ReadBig( term.probe ) != sizeof( term.probe ) ||
+				file->ReadBig( term.set ) != sizeof( term.set ) )
+			{
+				bad = true;
+				break;
+			}
+			for( int k = 0; k < LIGHTSETS_TERMS * 3; k++ )
+			{
+				halfFloat_t h = 0;
+				if( file->ReadBig( h ) != sizeof( h ) )
+				{
+					bad = true;
+					break;
+				}
+				term.sh[k] = F16toF32( h );
+				bad = bad || ( h & 0x7C00 ) == 0x7C00;		// an infinity or a NaN ( Neon's read of the fixes 9 )
+			}
+			if( bad )
+			{
+				break;
+			}
+			bad = bad || term.probe < 0 || term.probe >= numPoints || term.set < 0 || term.set >= lsw->sets.Num();
+		}
+		if( bad )
+		{
+			common->Warning( "%s names a probe or a set that is not there, or holds a value that is not finite; its sets are left out", name.c_str() );
+			outAreaTerms[a].Clear();
+			continue;
+		}
+		outAreaTerms[a].SortWithTemplate( idSort_LightSetTerm() );
+		outFiles++;
+		outTerms += num;
+	}
+	return true;
+}
+
+bool R_LightSetsExportGpuChecksums( const idRenderWorldLocal* world, uint32_t& outAreasCRC, uint32_t& outTilesCRC, uint32_t& outTermsCRC )
+{
+	outAreasCRC = 0u;
+	outTilesCRC = 0u;
+	outTermsCRC = 0u;
+	if( world == NULL || world->lightSets == NULL )
+	{
+		return false;
+	}
+	const lightSetsWorld_t* lsw = world->lightSets;
+
+	unsigned int areasCrc = 0, tilesCrc = 0, termsCrc = 0;
+	CRC32_InitChecksum( areasCrc );
+	CRC32_InitChecksum( tilesCrc );
+	CRC32_InitChecksum( termsCrc );
+
+	const int numActive = lsw->areasWithSets.Num();
+	CRC32_UpdateChecksum( areasCrc, &numActive, sizeof( numActive ) );
+	if( numActive > 0 )
+	{
+		CRC32_UpdateChecksum( areasCrc, lsw->areasWithSets.Ptr(), numActive * sizeof( int ) );
+	}
+
+	for( int i = 0; i < numActive; i++ )
+	{
+		const int areaIdx = lsw->areasWithSets[i];
+		const lightSetArea_t& area = lsw->areas[areaIdx];
+		CRC32_UpdateChecksum( tilesCrc, &area.areaNum, sizeof( area.areaNum ) );
+		CRC32_UpdateChecksum( tilesCrc, &area.numTiles, sizeof( area.numTiles ) );
+		const int numAreaSets = area.sets.Num();
+		CRC32_UpdateChecksum( tilesCrc, &numAreaSets, sizeof( numAreaSets ) );
+		if( numAreaSets > 0 )
+		{
+			CRC32_UpdateChecksum( tilesCrc, area.sets.Ptr(), numAreaSets * sizeof( int ) );
+		}
+		const int numTileWords = area.gpuTiles.Num();
+		CRC32_UpdateChecksum( tilesCrc, &numTileWords, sizeof( numTileWords ) );
+		if( numTileWords > 0 )
+		{
+			CRC32_UpdateChecksum( tilesCrc, area.gpuTiles.Ptr(), numTileWords * sizeof( uint32 ) );
+		}
+
+		CRC32_UpdateChecksum( termsCrc, &area.areaNum, sizeof( area.areaNum ) );
+		const int numGpuTerms = area.gpuTerms.Num();
+		CRC32_UpdateChecksum( termsCrc, &numGpuTerms, sizeof( numGpuTerms ) );
+		if( numGpuTerms > 0 )
+		{
+			CRC32_UpdateChecksum( termsCrc, area.gpuTerms.Ptr(), numGpuTerms * sizeof( idVec4 ) );
+		}
+	}
+
+	CRC32_FinishChecksum( areasCrc );
+	CRC32_FinishChecksum( tilesCrc );
+	CRC32_FinishChecksum( termsCrc );
+
+	outAreasCRC = static_cast<uint32_t>( areasCrc );
+	outTilesCRC = static_cast<uint32_t>( tilesCrc );
+	outTermsCRC = static_cast<uint32_t>( termsCrc );
+	return true;
 }
 
 void R_LightSetsWriteBlock( idFile* fp, const idRenderWorldLocal* world )
@@ -1129,6 +1546,7 @@ void R_LightSetsParseBlock( idLexer* src, idFile* cacheOut, idRenderWorldLocal* 
 		set.evalStamp = -1;
 	}
 	src->ExpectTokenString( "}" );
+	lsw->withMembers = withMembers;
 	R_LightSetsIndexMembers( lsw );
 	if( cacheOut != NULL )
 	{
@@ -1136,19 +1554,26 @@ void R_LightSetsParseBlock( idLexer* src, idFile* cacheOut, idRenderWorldLocal* 
 	}
 }
 
-void R_LightSetsReadBinary( idFile* file, idRenderWorldLocal* world, bool withMembers )
+bool R_LightSetsReadBinary( idFile* file, idRenderWorldLocal* world, bool withMembers )
 {
 	int numSets = 0;
-	file->ReadBig( numSets );
+	if( file->ReadBig( numSets ) != sizeof( numSets ) )
+	{
+		common->Warning( "ReadBinaryLightSets: truncated header" );
+		R_LightSetsFree( world );
+		return false;
+	}
 	if( world->lightSets != NULL )
 	{
-		idLib::Error( "ReadBinaryLightSets: a second lightSets entry" );
-		return;
+		common->Warning( "ReadBinaryLightSets: a second lightSets entry" );
+		R_LightSetsFree( world );
+		return false;
 	}
 	if( numSets <= 0 || numSets > MAX_RENDER_LIGHT_DEFS )
 	{
-		idLib::Error( "ReadBinaryLightSets: bad set count %i", numSets );
-		return;
+		common->Warning( "ReadBinaryLightSets: bad set count %i", numSets );
+		R_LightSetsFree( world );
+		return false;
 	}
 	lightSetsWorld_t* lsw = R_LightSetsMake( world );
 	lsw->sets.SetNum( numSets );
@@ -1156,51 +1581,88 @@ void R_LightSetsReadBinary( idFile* file, idRenderWorldLocal* world, bool withMe
 	{
 		lightSetRun_t& set = lsw->sets[s];
 		int numAreas = 0;
-		file->ReadBig( set.key );
-		file->ReadBig( set.numLights );
-		file->ReadBig( set.numProbes );
-		file->ReadBig( set.ref.x );
-		file->ReadBig( set.ref.y );
-		file->ReadBig( set.ref.z );
-		file->ReadBig( numAreas );
+		if( file->ReadBig( set.key ) != sizeof( set.key ) ||
+			file->ReadBig( set.numLights ) != sizeof( set.numLights ) ||
+			file->ReadBig( set.numProbes ) != sizeof( set.numProbes ) ||
+			file->ReadBig( set.ref.x ) != sizeof( set.ref.x ) ||
+			file->ReadBig( set.ref.y ) != sizeof( set.ref.y ) ||
+			file->ReadBig( set.ref.z ) != sizeof( set.ref.z ) ||
+			file->ReadBig( numAreas ) != sizeof( numAreas ) )
+		{
+			common->Warning( "ReadBinaryLightSets: truncated set %i", s );
+			R_LightSetsFree( world );
+			return false;
+		}
+		if( !std::isfinite( set.ref.x ) || !std::isfinite( set.ref.y ) || !std::isfinite( set.ref.z ) )
+		{
+			common->Warning( "ReadBinaryLightSets: set %i has non-finite reference color", s );
+			R_LightSetsFree( world );
+			return false;
+		}
 		if( numAreas < 0 || numAreas > world->NumAreas() )
 		{
-			idLib::Error( "ReadBinaryLightSets: set %i has a bad area count %i", s, numAreas );
-			return;
+			common->Warning( "ReadBinaryLightSets: set %i has a bad area count %i", s, numAreas );
+			R_LightSetsFree( world );
+			return false;
 		}
 		set.areas.SetNum( numAreas );
 		for( int i = 0; i < numAreas; i++ )
 		{
-			file->ReadBig( set.areas[i] );
+			if( file->ReadBig( set.areas[i] ) != sizeof( set.areas[i] ) )
+			{
+				common->Warning( "ReadBinaryLightSets: truncated area %i in set %i", i, s );
+				R_LightSetsFree( world );
+				return false;
+			}
 			// as the text's parse ( J29 review 4: R_LightSetsLoadTerms indexes by it )
 			if( set.areas[i] < 0 || set.areas[i] >= world->NumAreas() )
 			{
-				idLib::Error( "ReadBinaryLightSets: set %i names a bad area %i", s, set.areas[i] );
-				return;
+				common->Warning( "ReadBinaryLightSets: set %i names a bad area %i", s, set.areas[i] );
+				R_LightSetsFree( world );
+				return false;
 			}
 		}
 		if( withMembers )		// J29 review, Opus 1
 		{
 			int numMembers = 0;
-			file->ReadBig( numMembers );
+			if( file->ReadBig( numMembers ) != sizeof( numMembers ) )
+			{
+				common->Warning( "ReadBinaryLightSets: truncated member count in set %i", s );
+				R_LightSetsFree( world );
+				return false;
+			}
 			if( numMembers < 0 || numMembers > MAX_RENDER_LIGHT_DEFS )
 			{
-				idLib::Error( "ReadBinaryLightSets: set %i has a bad light count %i", s, numMembers );
-				return;
+				common->Warning( "ReadBinaryLightSets: set %i has a bad light count %i", s, numMembers );
+				R_LightSetsFree( world );
+				return false;
 			}
 			set.members.SetNum( numMembers );
 			for( int m = 0; m < numMembers; m++ )
 			{
-				file->ReadBig( set.members[m].id );
-				file->ReadBig( set.members[m].origin.x );
-				file->ReadBig( set.members[m].origin.y );
-				file->ReadBig( set.members[m].origin.z );
+				if( file->ReadBig( set.members[m].id ) != sizeof( set.members[m].id ) ||
+					file->ReadBig( set.members[m].origin.x ) != sizeof( set.members[m].origin.x ) ||
+					file->ReadBig( set.members[m].origin.y ) != sizeof( set.members[m].origin.y ) ||
+					file->ReadBig( set.members[m].origin.z ) != sizeof( set.members[m].origin.z ) )
+				{
+					common->Warning( "ReadBinaryLightSets: truncated member %i in set %i", m, s );
+					R_LightSetsFree( world );
+					return false;
+				}
+				if( !std::isfinite( set.members[m].origin.x ) || !std::isfinite( set.members[m].origin.y ) || !std::isfinite( set.members[m].origin.z ) )
+				{
+					common->Warning( "ReadBinaryLightSets: non-finite member %i origin in set %i", m, s );
+					R_LightSetsFree( world );
+					return false;
+				}
 			}
 		}
 		set.weight.Zero();
 		set.evalStamp = -1;
 	}
+	lsw->withMembers = withMembers;
 	R_LightSetsIndexMembers( lsw );
+	return true;
 }
 
 void R_LightSetsLoadTerms( idRenderWorldLocal* world )
@@ -1212,81 +1674,45 @@ void R_LightSetsLoadTerms( idRenderWorldLocal* world )
 	}
 	idStrStatic< MAX_OSPATH > baseName = world->mapName;
 	baseName.StripFileExtension();
-	idList<bool, TAG_RENDER> wanted;
-	wanted.SetNum( world->NumAreas() );
-	memset( wanted.Ptr(), 0, wanted.Num() * sizeof( bool ) );
-	for( int s = 0; s < lsw->sets.Num(); s++ )
+
+	// Priority 1: Consolidated UBC1 'LSET' v3 container env/<baseName>/lightsets.bin
+	idStr containerName;
+	R_LightSetsContainerFileName( containerName, baseName.c_str() );
+	idFileLocal containerFile( fileSystem->OpenFileReadMemory( containerName.c_str() ) );
+	if( containerFile != NULL )
 	{
-		for( int i = 0; i < lsw->sets[s].areas.Num(); i++ )
+		int loadedTerms = 0;
+		if( LoadUbcLightSetsFromFile( world, containerFile, containerName.c_str(), &loadedTerms ) )
 		{
-			wanted[lsw->sets[s].areas[i]] = true;
+			common->Printf( "light sets: %i sets, %i areas, %i probe terms ( lightsets.bin )\n",
+							lsw->sets.Num(), lsw->areasWithSets.Num(), loadedTerms );
+			return;
 		}
+		// Corrupt or mismatched tableCRC: leave area terms cleared and do NOT silently mix stale legacy area<N>_sets.bin
+		for( int a = 0; a < lsw->areas.Num(); a++ )
+		{
+			lsw->areas[a].terms.Clear();
+		}
+		R_LightSetsAreaIndex( lsw );
+		R_LightSetsAreaUpload( world, lsw );
+		return;
 	}
+
+	// Priority 2: Legacy big-endian per-area env/<baseName>/area<N>_sets.bin v2 files
+	idList<idList<lightSetTerm_t, TAG_RENDER>, TAG_RENDER> legacyAreaTerms;
 	int files = 0;
 	int terms = 0;
-	const unsigned int tableCRC = R_LightSetsTableCRC( lsw->sets );
-	for( int a = 0; a < world->NumAreas(); a++ )
+	R_LightSetsLoadLegacyAreaTerms( world, legacyAreaTerms, files, terms );
+	for( int a = 0; a < lsw->areas.Num(); a++ )
 	{
-		lsw->areas[a].terms.Clear();
-		if( !wanted[a] )
+		if( a < legacyAreaTerms.Num() )
 		{
-			continue;
+			lsw->areas[a].terms = legacyAreaTerms[a];
 		}
-		idStr name;
-		R_LightSetsFileName( name, baseName.c_str(), a );
-		idFileLocal file( fileSystem->OpenFileRead( name.c_str() ) );
-		if( file == NULL )
+		else
 		{
-			continue;		// a set that lights no probe of this area
-		}
-		int magic = 0, version = 0, areaNum = -1, num = 0;
-		unsigned int fileCRC = 0;
-		file->ReadBig( magic );
-		file->ReadBig( version );
-		file->ReadBig( areaNum );
-		file->ReadBig( fileCRC );
-		file->ReadBig( num );
-		const int numPoints = world->portalAreas[a].lightGrid.lightGridPoints.Num();
-		const int* gridBounds = world->portalAreas[a].lightGrid.lightGridBounds;
-		// J29 review 4: the sizes in 64 bits, the file's length exact ( a short file left terms of zeros ), and the set table
-		// the file was written for the one the .lightgrid holds ( a sets file of another bake would fit other sets )
-		if( magic != LIGHTSETS_FILE_MAGIC || version != LIGHTSETS_FILE_VERSION || areaNum != a || num < 0 || ( int64 )num > ( int64 )numPoints * lsw->sets.Num() ||
-				( int64 )file->Length() != LIGHTSETS_FILE_HEADER + ( int64 )num * LIGHTSETS_FILE_TERM ||
-				gridBounds[0] <= 0 || gridBounds[1] <= 0 || gridBounds[2] <= 0 ||		// Neon's third read: a malformed grid's bounds
-				( int64 )gridBounds[0] * gridBounds[1] * gridBounds[2] != numPoints )		// review Qwen B1: a probe placed by the grid's bounds
-		{
-			common->Warning( "%s is not a light sets file of area %i ( or is cut short ); its sets are left out", name.c_str(), a );
-			continue;
-		}
-		if( fileCRC != tableCRC )
-		{
-			common->Warning( "%s was written for other light sets than %s.lightgrid holds ( a sets file of another bake ); its sets are left out", name.c_str(), baseName.c_str() );
-			continue;
-		}
-		lsw->areas[a].terms.SetNum( num );
-		bool bad = false;
-		for( int t = 0; t < num; t++ )
-		{
-			lightSetTerm_t& term = lsw->areas[a].terms[t];
-			file->ReadBig( term.probe );
-			file->ReadBig( term.set );
-			for( int k = 0; k < LIGHTSETS_TERMS * 3; k++ )
-			{
-				halfFloat_t h = 0;
-				file->ReadBig( h );
-				term.sh[k] = F16toF32( h );
-				bad = bad || ( h & 0x7C00 ) == 0x7C00;		// an infinity or a NaN ( Neon's read of the fixes 9 )
-			}
-			bad = bad || term.probe < 0 || term.probe >= numPoints || term.set < 0 || term.set >= lsw->sets.Num();
-		}
-		if( bad )
-		{
-			common->Warning( "%s names a probe or a set that is not there, or holds a value that is not finite; its sets are left out", name.c_str() );
 			lsw->areas[a].terms.Clear();
-			continue;
 		}
-		files++;
-		terms += num;
 	}
 	R_LightSetsAreaIndex( lsw );
 	R_LightSetsAreaUpload( world, lsw );

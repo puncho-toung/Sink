@@ -758,6 +758,11 @@ void R_InitMaterials()
 	io.Fonts->TexID = ( void* )( intptr_t )tr.imgGuiMaterial;
 }
 
+extern void R_LightGridVerify_f( const idCmdArgs& args );
+extern void R_LightGridTranscode_f( const idCmdArgs& args );
+extern void R_LightSetsPack_f( const idCmdArgs& args );
+extern void R_LightSetsVerify_f( const idCmdArgs& args );
+
 /*
 =================
 R_InitCommands
@@ -788,6 +793,12 @@ void R_InitCommands()
 	cmdSystem->AddCommand( "listRenderDefCounts", R_ListRenderDefCounts_f, CMD_FL_RENDERER, "prints how many entity, light and probe defs are alive, the lists' lengths and their caps" );
 	cmdSystem->AddCommand( "listRenderLightDefs", R_ListRenderLightDefs_f, CMD_FL_RENDERER, "lists the light defs" );
 	cmdSystem->AddCommand( "listEmissivePanels", R_ListEmissivePanels_f, CMD_FL_RENDERER, "lists the world's baked emissive panels, their dials and surfaces" );
+	cmdSystem->AddCommand( "procVerifyBinary", R_ProcVerifyBinary_f, CMD_FL_RENDERER, "verifies UBC1 BPRC v2 round-trip, zero-copy slab invariants, O(1) NODE seek, cook-recipe invalidation, and malformed-buffer fuzz rejection" );
+	cmdSystem->AddCommand( "procDumpText", R_ProcDumpText_f, CMD_FL_RENDERER, "dumps a UBC1 BPRC v2 file summary/text representation: procDumpText <inPath> [outPath]" );
+	cmdSystem->AddCommand( "lightGridVerify", R_LightGridVerify_f, CMD_FL_RENDERER, "verifies UBC1 BLGR v2 round-trip parity and malformed-buffer fuzz rejection" );
+	cmdSystem->AddCommand( "lightGridTranscode", R_LightGridTranscode_f, CMD_FL_RENDERER, "losslessly transcodes loaded light grid to UBC1 BLGR v2: lightGridTranscode [outPath]" );
+	cmdSystem->AddCommand( "lightSetsPack", R_LightSetsPack_f, CMD_FL_RENDERER, "losslessly packs loaded light sets to UBC1 LSET v3: lightSetsPack [outPath]" );
+	cmdSystem->AddCommand( "lightSetsVerify", R_LightSetsVerify_f, CMD_FL_RENDERER, "verifies UBC1 LSET v3 parity (vs loaded/legacy area*_sets.bin) and malformed-buffer fuzz rejection: lightSetsVerify [lsetPath]" );
 	cmdSystem->AddCommand( "listModes", R_ListModes_f, CMD_FL_RENDERER, "lists all video modes" );
 	cmdSystem->AddCommand( "reloadSurface", R_ReloadSurface_f, CMD_FL_RENDERER, "reloads the decl and images for selected surface" );
 	cmdSystem->AddCommand( "fxVolumeSet", R_FxVolumeSet_f, CMD_FL_RENDERER, "inspects or overrides live WP-SPRITE-FX 3D FX volumes" );

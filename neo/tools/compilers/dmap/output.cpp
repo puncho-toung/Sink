@@ -32,6 +32,11 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "dmap.h"
 #include "CompilerPhase.h" //puncho - TC0
+#include "../../../renderer/ProcCooker.h"
+#include "../../../framework/BinaryContainer.h"
+#include "../../../framework/AtomicFileStage.h"
+#include "../../../framework/PositionedIO.h"
+#include <cmath>
 #include <vector>	//puncho - Phase 2C wave 2: dmap_groupIndex
 
 //=================================================================================
@@ -96,9 +101,10 @@ int	PruneNodes_r( node_t* node )
 
 static void WriteFloat( idFile* f, float v )
 {
-	if( idMath::Fabs( v - idMath::Rint( v ) ) < 0.001 )
+	const float r = idMath::Rint( v );
+	if( idMath::Fabs( v - r ) < 0.001 && std::fabs( ( double )r ) < 2147483000.0 )
 	{
-		f->WriteFloatString( "%i ", ( int )idMath::Rint( v ) );
+		f->WriteFloatString( "%i ", ( int )r );
 	}
 	else
 	{
@@ -523,7 +529,7 @@ static bool GroupsAreSurfaceCompatible( const optimizeGroup_t* a, const optimize
 WriteOutputSurfaces
 ====================
 */
-static void WriteOutputSurfaces( int entityNum, int areaNum, idFile* procFile, idFile* objFile )
+static void WriteOutputSurfaces( int entityNum, int areaNum, idFile* procFile, idFile* objFile, procCookInput_t* cookInput )
 {
 	//puncho - TC0: include sharing and cleanup in surface construction, without moving either.
 	const bool phaseTimes = dmap_phaseTimes.GetBool();
@@ -802,34 +808,39 @@ static void WriteOutputSurfaces( int entityNum, int areaNum, idFile* procFile, i
 		DmapPhaseAdd( DP_WRITE_SURFACES, Sys_Milliseconds() - phaseStart );
 	}
 
-	if( entityNum == 0 )
+	const char* modelName = ( entityNum == 0 ) ? va( "_area%i", areaNum ) : name;
+	if( procFile != NULL )
 	{
-		procFile->WriteFloatString( "model { /* name = */ \"_area%i\" /* numSurfaces = */ %i\n\n",
-									areaNum, surfaces.Num() );
-
-		if( objFile )
+		procFile->WriteFloatString( "model { /* name = */ \"%s\" /* numSurfaces = */ %i\n\n",
+									modelName, surfaces.Num() );
+	}
+	if( objFile != NULL )
+	{
+		if( entityNum == 0 )
 		{
 			objFile->Printf( "g _area%i\n", areaNum );
 		}
-	}
-	else
-	{
-		procFile->WriteFloatString( "model { /* name = */ \"%s\" /* numSurfaces = */ %i\n\n",
-									name, surfaces.Num() );
-
-		if( objFile )
+		else
 		{
 			objFile->Printf( "g model_%s\n", name );
 		}
+	}
+
+	procRawModelInput_t* rawModel = NULL;
+	if( cookInput != NULL )
+	{
+		cookInput->models.emplace_back();
+		rawModel = &cookInput->models.back();
+		rawModel->name        = modelName;
+		rawModel->isWorldArea = ( entityNum == 0 );
+		rawModel->areaNum     = ( entityNum == 0 ) ? areaNum : -1;
+		rawModel->surfaces.reserve( ( size_t )surfaces.Num() );
 	}
 
 	for( surfaceNum = 0 ; surfaceNum < surfaces.Num() ; surfaceNum++ )
 	{
 		uTri = surfaces[surfaceNum].tri;
 		const char* matName = surfaces[surfaceNum].material->GetName();
-
-		procFile->WriteFloatString( "/* surface %i */ { ", surfaceNum );
-		procFile->WriteFloatString( "\"%s\" ", matName );
 
 		//puncho - TC0
 		if( phaseTimes )
@@ -841,7 +852,54 @@ static void WriteOutputSurfaces( int entityNum, int areaNum, idFile* procFile, i
 		{
 			DmapPhaseAdd( DP_WRITE_SURFACES, Sys_Milliseconds() - phaseStart );
 		}
-		WriteUTriangles( procFile, uTri, surfaces[surfaceNum].texCoords, entity->originOffset, surfaces[surfaceNum].vertexFormat );
+
+		if( uTri->numVerts > 65535 )
+		{
+			common->Error( "WriteUTriangles: %i vertexes in one surface, the .proc index is 16-bit (max 65535)", uTri->numVerts );
+		}
+
+		if( procFile != NULL )
+		{
+			procFile->WriteFloatString( "/* surface %i */ { ", surfaceNum );
+			procFile->WriteFloatString( "\"%s\" ", matName );
+			WriteUTriangles( procFile, uTri, surfaces[surfaceNum].texCoords, entity->originOffset, surfaces[surfaceNum].vertexFormat );
+		}
+
+		if( rawModel != NULL )
+		{
+			rawModel->surfaces.emplace_back();
+			procRawSurfaceInput_t& rawSurf = rawModel->surfaces.back();
+			rawSurf.materialName = matName;
+			rawSurf.vertexFormat = surfaces[surfaceNum].vertexFormat;
+			rawSurf.numVerts     = uTri->numVerts;
+			rawSurf.numIndexes   = uTri->numIndexes;
+			const int floatsPerVert = ( rawSurf.vertexFormat == PROC_VERTEX_FORMAT_COLOR ) ? PROC_VERTEX_FLOATS_COLOR : PROC_VERTEX_FLOATS_BASIC;
+			rawSurf.verts.resize( ( size_t )uTri->numVerts * ( size_t )floatsPerVert );
+			for( int v = 0; v < uTri->numVerts; v++ )
+			{
+				const idDrawVert* dv = &uTri->verts[v];
+				float* dst = &rawSurf.verts[ ( size_t )v * ( size_t )floatsPerVert ];
+				dst[ 0 ] = Proc_CanonicalizeWriteFloat( dv->xyz[ 0 ] - entity->originOffset.x );
+				dst[ 1 ] = Proc_CanonicalizeWriteFloat( dv->xyz[ 1 ] - entity->originOffset.y );
+				dst[ 2 ] = Proc_CanonicalizeWriteFloat( dv->xyz[ 2 ] - entity->originOffset.z );
+				dst[ 3 ] = Proc_CanonicalizeWriteFloat( surfaces[surfaceNum].texCoords[ v ].x );
+				dst[ 4 ] = Proc_CanonicalizeWriteFloat( surfaces[surfaceNum].texCoords[ v ].y );
+				const idVec3 normal = dv->GetNormal();
+				dst[ 5 ] = Proc_CanonicalizeWriteFloat( normal.x );
+				dst[ 6 ] = Proc_CanonicalizeWriteFloat( normal.y );
+				dst[ 7 ] = Proc_CanonicalizeWriteFloat( normal.z );
+				if( rawSurf.vertexFormat == PROC_VERTEX_FORMAT_COLOR )
+				{
+					idVec4 color;
+					UnpackColor( dv->GetColor(), color );
+					dst[ 8 ]  = Proc_CanonicalizeWriteFloat( color.x );
+					dst[ 9 ]  = Proc_CanonicalizeWriteFloat( color.y );
+					dst[ 10 ] = Proc_CanonicalizeWriteFloat( color.z );
+					dst[ 11 ] = Proc_CanonicalizeWriteFloat( color.w );
+				}
+			}
+			rawSurf.indexes.assign( uTri->indexes, uTri->indexes + uTri->numIndexes );
+		}
 
 		// RB
 		if( objFile )
@@ -898,10 +956,16 @@ static void WriteOutputSurfaces( int entityNum, int areaNum, idFile* procFile, i
 
 		R_FreeStaticTriSurf( uTri );
 
-		procFile->WriteFloatString( "}\n\n" );
+		if( procFile != NULL )
+		{
+			procFile->WriteFloatString( "}\n\n" );
+		}
 	}
 
-	procFile->WriteFloatString( "}\n\n" );
+	if( procFile != NULL )
+	{
+		procFile->WriteFloatString( "}\n\n" );
+	}
 }
 
 /*
@@ -911,7 +975,7 @@ WriteNode_r
 ===============
 */
 //puncho - SB1b: this walk and its child numbers are mirrored by AcousticStructureId (acoustic_structure.cpp) and idRenderWorldLocal::GetMapCompileId; change them with it
-static void WriteNode_r( node_t* node, idFile* procFile )
+static void WriteNode_r( node_t* node, idFile* procFile, procCookInput_t* cookInput )
 {
 	int		child[2];
 	int		i;
@@ -921,7 +985,15 @@ static void WriteNode_r( node_t* node, idFile* procFile )
 	{
 		// we shouldn't get here unless the entire world
 		// was a single leaf
-		procFile->WriteFloatString( "/* node 0 */ ( 0 0 0 0 ) -1 -1\n" );
+		if( procFile != NULL )
+		{
+			procFile->WriteFloatString( "/* node 0 */ ( 0 0 0 0 ) -1 -1\n" );
+		}
+		if( cookInput != NULL )
+		{
+			bprocDiskNode_t dn = { { 0.0f, 0.0f, 0.0f, 0.0f }, { -1, -1 } };
+			cookInput->nodes.push_back( dn );
+		}
 		return;
 	}
 
@@ -939,17 +1011,31 @@ static void WriteNode_r( node_t* node, idFile* procFile )
 
 	plane = &dmapGlobals.mapPlanes[node->planenum];
 
-	procFile->WriteFloatString( "/* node %i */ ", node->nodeNumber );
-	WritePlane( procFile, *plane );
-	procFile->WriteFloatString( "%i %i\n", child[0], child[1] );
+	if( procFile != NULL )
+	{
+		procFile->WriteFloatString( "/* node %i */ ", node->nodeNumber );
+		WritePlane( procFile, *plane );
+		procFile->WriteFloatString( "%i %i\n", child[0], child[1] );
+	}
+	if( cookInput != NULL )
+	{
+		bprocDiskNode_t dn;
+		dn.plane[ 0 ]    = Proc_CanonicalizeG9Float( ( *plane )[ 0 ] );
+		dn.plane[ 1 ]    = Proc_CanonicalizeG9Float( ( *plane )[ 1 ] );
+		dn.plane[ 2 ]    = Proc_CanonicalizeG9Float( ( *plane )[ 2 ] );
+		dn.plane[ 3 ]    = Proc_CanonicalizeG9Float( ( *plane )[ 3 ] );
+		dn.children[ 0 ] = child[ 0 ];
+		dn.children[ 1 ] = child[ 1 ];
+		cookInput->nodes.push_back( dn );
+	}
 
 	if( child[0] > 0 )
 	{
-		WriteNode_r( node->children[0], procFile );
+		WriteNode_r( node->children[0], procFile, cookInput );
 	}
 	if( child[1] > 0 )
 	{
-		WriteNode_r( node->children[1], procFile );
+		WriteNode_r( node->children[1], procFile, cookInput );
 	}
 }
 
@@ -1089,11 +1175,11 @@ static void WriteVisualBSPTree( node_t* node, idFile* procFile )
 WriteOutputNodes
 ====================
 */
-static void WriteOutputNodes( node_t* node, idFile* procFile )
+static void WriteOutputNodes( node_t* node, idFile* procFile, procCookInput_t* cookInput )
 {
 	int		numNodes;
 
-	// prune unneeded nodes and count
+	// prune unneeded nodes and count (always runs identically for both text and binary .proc so AcousticStructureId sees the exact same world tree)
 	PruneNodes_r( node );
 	numNodes = NumberNodes_r( node, 0 );
 
@@ -1104,22 +1190,32 @@ static void WriteOutputNodes( node_t* node, idFile* procFile )
 		numNodes = 1;
 	}
 
-	// output
-	procFile->WriteFloatString( "nodes { /* numNodes = */ %i\n\n", numNodes );
-	procFile->WriteFloatString( "/* node format is: ( planeVector ) positiveChild negativeChild */\n" );
-	procFile->WriteFloatString( "/* a child number of 0 is an opaque, solid area */\n" );
-	procFile->WriteFloatString( "/* negative child numbers are areas: (-1-child) */\n" );
-
-	// RB: draw an extra ASCII BSP tree visualization for YouTube tutorial
-	if( dmapGlobals.asciiTree )
+	if( procFile != NULL )
 	{
-		WriteVisualBSPTree( node, procFile );
+		// output
+		procFile->WriteFloatString( "nodes { /* numNodes = */ %i\n\n", numNodes );
+		procFile->WriteFloatString( "/* node format is: ( planeVector ) positiveChild negativeChild */\n" );
+		procFile->WriteFloatString( "/* a child number of 0 is an opaque, solid area */\n" );
+		procFile->WriteFloatString( "/* negative child numbers are areas: (-1-child) */\n" );
+
+		// RB: draw an extra ASCII BSP tree visualization for YouTube tutorial
+		if( dmapGlobals.asciiTree )
+		{
+			WriteVisualBSPTree( node, procFile );
+		}
+		// RB end
 	}
-	// RB end
+	if( cookInput != NULL )
+	{
+		cookInput->nodes.reserve( ( size_t )numNodes );
+	}
 
-	WriteNode_r( node, procFile );
+	WriteNode_r( node, procFile, cookInput );
 
-	procFile->WriteFloatString( "}\n\n" );
+	if( procFile != NULL )
+	{
+		procFile->WriteFloatString( "}\n\n" );
+	}
 }
 
 /*
@@ -1127,15 +1223,24 @@ static void WriteOutputNodes( node_t* node, idFile* procFile )
 WriteOutputPortals
 ====================
 */
-static void WriteOutputPortals( uEntity_t* e, idFile* procFile )
+static void WriteOutputPortals( uEntity_t* e, idFile* procFile, procCookInput_t* cookInput )
 {
 	int			i, j;
 	interAreaPortal_t*	iap;
 	idWinding*			w;
 
-	procFile->WriteFloatString( "interAreaPortals { /* numAreas = */ %i /* numIAP = */ %i\n\n",
-								e->numAreas, interAreaPortals.Num() );
-	procFile->WriteFloatString( "/* interAreaPortal format is: numPoints positiveSideArea negativeSideArea ( point) ... */\n" );
+	if( procFile != NULL )
+	{
+		procFile->WriteFloatString( "interAreaPortals { /* numAreas = */ %i /* numIAP = */ %i\n\n",
+									e->numAreas, interAreaPortals.Num() );
+		procFile->WriteFloatString( "/* interAreaPortal format is: numPoints positiveSideArea negativeSideArea ( point) ... */\n" );
+	}
+	if( cookInput != NULL )
+	{
+		cookInput->numPortalAreas = ( uint32_t )e->numAreas;
+		cookInput->portals.reserve( ( size_t )interAreaPortals.Num() );
+	}
+
 	for( i = 0 ; i < interAreaPortals.Num() ; i++ )
 	{
 		iap = &interAreaPortals[i];
@@ -1152,15 +1257,37 @@ static void WriteOutputPortals( uEntity_t* e, idFile* procFile )
 		}
 		// RB end
 
-		procFile->WriteFloatString( "/* iap %i */ %i %i %i ", i, w->GetNumPoints(), iap->area0, iap->area1 );
-		for( j = 0 ; j < w->GetNumPoints() ; j++ )
+		if( procFile != NULL )
 		{
-			Write1DMatrix( procFile, 3, ( *w )[j].ToFloatPtr() );
+			procFile->WriteFloatString( "/* iap %i */ %i %i %i ", i, w->GetNumPoints(), iap->area0, iap->area1 );
+			for( j = 0 ; j < w->GetNumPoints() ; j++ )
+			{
+				Write1DMatrix( procFile, 3, ( *w )[j].ToFloatPtr() );
+			}
+			procFile->WriteFloatString( "\n" );
 		}
-		procFile->WriteFloatString( "\n" );
+		if( cookInput != NULL )
+		{
+			procPortalInput_t pi;
+			pi.area0 = iap->area0;
+			pi.area1 = iap->area1;
+			const int numPts = w->GetNumPoints();
+			pi.points.reserve( ( size_t )numPts );
+			for( j = 0; j < numPts; j++ )
+			{
+				pi.points.push_back( idVec3(
+					Proc_CanonicalizeWriteFloat( ( *w )[ j ][ 0 ] ),
+					Proc_CanonicalizeWriteFloat( ( *w )[ j ][ 1 ] ),
+					Proc_CanonicalizeWriteFloat( ( *w )[ j ][ 2 ] ) ) );
+			}
+			cookInput->portals.push_back( std::move( pi ) );
+		}
 	}
 
-	procFile->WriteFloatString( "}\n\n" );
+	if( procFile != NULL )
+	{
+		procFile->WriteFloatString( "}\n\n" );
+	}
 }
 
 // RB begin
@@ -1218,7 +1345,7 @@ static void WriteObjOutputPortals( uEntity_t* e, idFile* objFile )
 WriteOutputEntity
 ====================
 */
-static void WriteOutputEntity( int entityNum, idFile* procFile, idFile* objFile )
+static void WriteOutputEntity( int entityNum, idFile* procFile, idFile* objFile, procCookInput_t* cookInput )
 {
 	int		i;
 	uEntity_t* e;
@@ -1236,7 +1363,7 @@ static void WriteOutputEntity( int entityNum, idFile* procFile, idFile* objFile 
 
 	for( i = 0 ; i < e->numAreas ; i++ )
 	{
-		WriteOutputSurfaces( entityNum, i, procFile, objFile );
+		WriteOutputSurfaces( entityNum, i, procFile, objFile, cookInput );
 	}
 
 	// a single area world gets the portals (none) and nodes as well:
@@ -1247,11 +1374,11 @@ static void WriteOutputEntity( int entityNum, idFile* procFile, idFile* objFile 
 	if( entityNum == 0 && e->numAreas > 0 )
 	{
 		// output the area portals
-		WriteOutputPortals( e, procFile );
+		WriteOutputPortals( e, procFile, cookInput );
 		WriteObjOutputPortals( e, objFile );
 
 		// output the nodes
-		WriteOutputNodes( e->tree->headnode, procFile );
+		WriteOutputNodes( e->tree->headnode, procFile, cookInput );
 	}
 }
 
@@ -1272,49 +1399,79 @@ bool WriteOutputFile() //puncho - TC1: return through dmap cleanup before report
 	int				i;
 	uEntity_t*		entity;
 
+	// WP-BC2: enable tool-mode durable sync for primary .proc atomic commits
+	idScopedAtomicToolMode toolScope( true );
+
 	// write the file
 	common->Printf( "----- WriteOutputFile -----\n" );
 
 	idStrStatic< MAX_OSPATH > qpath;
 	qpath.Format( "%s." PROC_FILE_EXT, dmapGlobals.mapFileBase );
-	common->Printf( "writing %s\n", qpath.c_str() );
-	if( phaseTimes )
-	{
-		fileStarted = Sys_Milliseconds();
-	}
-	idFile* procFile = fileSystem->OpenFileWrite( qpath, "fs_basepath" );
-	if( phaseTimes )
-	{
-		fileMilliseconds += Sys_Milliseconds() - fileStarted;
-	}
-	if( !procFile )
-	{
-		common->Warning( "Error opening %s", qpath.c_str() );
-		return false;
-	}
 
-	//puncho - TC1: owns the destination and removes it on failure or unwind.
+	idStrStatic< MAX_OSPATH > generatedQPath;
+	generatedQPath.Format( "generated/%s.bproc", dmapGlobals.mapFileBase );
+
+	const bool writeBinary = proc_writeBinary.GetBool();
+	common->Printf( writeBinary ? "writing binary %s\n" : "writing %s\n", qpath.c_str() );
+
+	idAtomicFileStage textStage;
 	idFile_WriteBuffer bufferedFile;
-	bufferedFile.Init( procFile, phaseTimes );
-	procFile = &bufferedFile;
+	idFile* procFile = NULL;
+	if( !writeBinary )
+	{
+		if( phaseTimes )
+		{
+			fileStarted = Sys_Milliseconds();
+		}
+		if( !textStage.BeginRelative( qpath, "fs_basepath", /*durableSync=*/true ) )
+		{
+			common->Warning( "Error opening %s", qpath.c_str() );
+			return false;
+		}
+		idFile* stagedFp = textStage.DetachFile();
+		if( stagedFp == NULL )
+		{
+			textStage.Abort();
+			common->Warning( "Error detaching staged %s", qpath.c_str() );
+			return false;
+		}
+		if( phaseTimes )
+		{
+			fileMilliseconds += Sys_Milliseconds() - fileStarted;
+		}
+		bufferedFile.Init( stagedFp, phaseTimes );
+		procFile = &bufferedFile;
+	}
 
 	// RB: write area models as OBJ file
 	idFile* objFile = NULL;
 	if( dmapGlobals.exportObj )
 	{
-		idStrStatic< MAX_OSPATH > qpath;
-		qpath.Format( "%s.obj", dmapGlobals.mapFileBase );
-		objFile = fileSystem->OpenFileWrite( qpath, "fs_basepath" );
+		idStrStatic< MAX_OSPATH > objPath;
+		objPath.Format( "%s.obj", dmapGlobals.mapFileBase );
+		objFile = fileSystem->OpenFileWrite( objPath, "fs_basepath" );
 		if( !objFile )
 		{
-			common->Warning( "Error opening %s", qpath.c_str() );
+			if( !writeBinary )
+			{
+				bufferedFile.Abort();
+				textStage.Abort();
+			}
+			common->Warning( "Error opening %s", objPath.c_str() );
 			return false;
 		}
 
 		c_totalObjVerts = 0;
 	}
 
-	procFile->WriteFloatString( "%s\n\n", PROC_FILE_ID );
+	procCookInput_t cookInput;
+	cookInput.procSourceVersion  = 5u;
+	cookInput.mapFileGeometryCRC = ( dmapGlobals.dmapFile != NULL ) ? ( uint32_t )dmapGlobals.dmapFile->GetGeometryCRC() : 0u;
+
+	if( procFile != NULL )
+	{
+		procFile->WriteFloatString( "%s\n\n", PROC_FILE_ID );
+	}
 
 	// write the entity models and information, writing entities first
 	for( i = dmapGlobals.numEntities - 1 ; i >= 0 ; i-- )
@@ -1326,79 +1483,237 @@ bool WriteOutputFile() //puncho - TC1: return through dmap cleanup before report
 			continue;
 		}
 
-		WriteOutputEntity( i, procFile, objFile );
+		WriteOutputEntity( i, procFile, objFile, &cookInput );
 	}
 
 	if( dmapGlobals.emissivePanels.Num() > 0 )
 	{
 		common->Printf( "writing %i emissive panels\n", dmapGlobals.emissivePanels.Num() );
-		procFile->WriteFloatString( "emissivePanels { /* numPanels = */ %i\n", dmapGlobals.emissivePanels.Num() );
+		if( procFile != NULL )
+		{
+			procFile->WriteFloatString( "emissivePanels { /* numPanels = */ %i\n", dmapGlobals.emissivePanels.Num() );
+		}
+		cookInput.emissivePanels.reserve( ( size_t )dmapGlobals.emissivePanels.Num() );
 		for( int p = 0; p < dmapGlobals.emissivePanels.Num(); p++ )
 		{
 			const dmapEmissivePanel_t& panel = dmapGlobals.emissivePanels[p];
-			procFile->WriteFloatString( "\t/* panel %i */ { \"%s\" %u %i", p, panel.name.c_str(), panel.geometryCRC, panel.surfaces.Num() );
+			if( procFile != NULL )
+			{
+				procFile->WriteFloatString( "\t/* panel %i */ { \"%s\" %u %i", p, panel.name.c_str(), panel.geometryCRC, panel.surfaces.Num() );
+				for( int s = 0; s < panel.surfaces.Num(); s++ )
+				{
+					procFile->WriteFloatString( " ( %i %i )", panel.surfaces[s].x, panel.surfaces[s].y );
+				}
+				procFile->WriteFloatString( " }\n" );
+			}
+			procEmissivePanelInput_t ep;
+			ep.name        = panel.name;
+			ep.geometryCRC = panel.geometryCRC;
+			ep.surfaces.reserve( ( size_t )panel.surfaces.Num() );
 			for( int s = 0; s < panel.surfaces.Num(); s++ )
 			{
-				procFile->WriteFloatString( " ( %i %i )", panel.surfaces[s].x, panel.surfaces[s].y );
+				ep.surfaces.push_back( panel.surfaces[s] );
 			}
-			procFile->WriteFloatString( " }\n" );
+			cookInput.emissivePanels.push_back( std::move( ep ) );
 		}
-		procFile->WriteFloatString( "}\n\n" );
+		if( procFile != NULL )
+		{
+			procFile->WriteFloatString( "}\n\n" );
+		}
 	}
 
 	if( dmapGlobals.decalProjs.Num() > 0 )
 	{
 		common->Printf( "writing %i decal projections\n", dmapGlobals.decalProjs.Num() );
-		procFile->WriteFloatString( "decalProj { /* numProjs = */ %i\n", dmapGlobals.decalProjs.Num() );
+		if( procFile != NULL )
+		{
+			procFile->WriteFloatString( "decalProj { /* numProjs = */ %i\n", dmapGlobals.decalProjs.Num() );
+		}
+		cookInput.decalProjs.reserve( ( size_t )dmapGlobals.decalProjs.Num() );
 		for( int p = 0; p < dmapGlobals.decalProjs.Num(); p++ )
 		{
 			const dmapDecalProj_t& dp = dmapGlobals.decalProjs[p];
-			procFile->WriteFloatString( "\t/* proj %i */ { \"%s\" \"%s\" ( %.9g %.9g %.9g %.9g ) ( %.9g %.9g %.9g %.9g ) ( %.9g %.9g %.9g %.9g ) ( %.9g %.9g %.9g %.9g ) %.9g %.9g %i %i",
-										p, dp.name.c_str(), dp.material->GetName(),
-										dp.sPlane.x, dp.sPlane.y, dp.sPlane.z, dp.sPlane.w,
-										dp.tPlane.x, dp.tPlane.y, dp.tPlane.z, dp.tPlane.w,
-										dp.farFadePlane.x, dp.farFadePlane.y, dp.farFadePlane.z, dp.farFadePlane.w,
-										dp.projNormal.x, dp.projNormal.y, dp.projNormal.z, dp.invFadeDepth,
-										dp.heightSharpness, dp.opacity, dp.decalMode, dp.surfaces.Num() );
+			if( procFile != NULL )
+			{
+				procFile->WriteFloatString( "\t/* proj %i */ { \"%s\" \"%s\" ( %.9g %.9g %.9g %.9g ) ( %.9g %.9g %.9g %.9g ) ( %.9g %.9g %.9g %.9g ) ( %.9g %.9g %.9g %.9g ) %.9g %.9g %i %i",
+											p, dp.name.c_str(), dp.material->GetName(),
+											dp.sPlane.x, dp.sPlane.y, dp.sPlane.z, dp.sPlane.w,
+											dp.tPlane.x, dp.tPlane.y, dp.tPlane.z, dp.tPlane.w,
+											dp.farFadePlane.x, dp.farFadePlane.y, dp.farFadePlane.z, dp.farFadePlane.w,
+											dp.projNormal.x, dp.projNormal.y, dp.projNormal.z, dp.invFadeDepth,
+											dp.heightSharpness, dp.opacity, dp.decalMode, dp.surfaces.Num() );
+				for( int s = 0; s < dp.surfaces.Num(); s++ )
+				{
+					procFile->WriteFloatString( " ( %i %i )", dp.surfaces[s].x, dp.surfaces[s].y );
+				}
+				procFile->WriteFloatString( " %i", dp.fallbackSurfaces.Num() );
+				for( int s = 0; s < dp.fallbackSurfaces.Num(); s++ )
+				{
+					procFile->WriteFloatString( " ( %i %i )", dp.fallbackSurfaces[s].x, dp.fallbackSurfaces[s].y );
+				}
+				procFile->WriteFloatString( " }\n" );
+			}
+			procDecalProjInput_t dst;
+			dst.name            = dp.name;
+			dst.materialName    = ( dp.material != NULL ) ? dp.material->GetName() : "";
+			dst.sPlane.Set( Proc_CanonicalizeG9Float( dp.sPlane.x ), Proc_CanonicalizeG9Float( dp.sPlane.y ),
+							Proc_CanonicalizeG9Float( dp.sPlane.z ), Proc_CanonicalizeG9Float( dp.sPlane.w ) );
+			dst.tPlane.Set( Proc_CanonicalizeG9Float( dp.tPlane.x ), Proc_CanonicalizeG9Float( dp.tPlane.y ),
+							Proc_CanonicalizeG9Float( dp.tPlane.z ), Proc_CanonicalizeG9Float( dp.tPlane.w ) );
+			dst.farFadePlane.Set( Proc_CanonicalizeG9Float( dp.farFadePlane.x ), Proc_CanonicalizeG9Float( dp.farFadePlane.y ),
+								  Proc_CanonicalizeG9Float( dp.farFadePlane.z ), Proc_CanonicalizeG9Float( dp.farFadePlane.w ) );
+			dst.projNormal.Set( Proc_CanonicalizeG9Float( dp.projNormal.x ), Proc_CanonicalizeG9Float( dp.projNormal.y ),
+								Proc_CanonicalizeG9Float( dp.projNormal.z ) );
+			dst.invFadeDepth    = Proc_CanonicalizeG9Float( dp.invFadeDepth );
+			dst.heightSharpness = idMath::ClampFloat( 0.01f, 0.45f, Proc_CanonicalizeG9Float( dp.heightSharpness ) );
+			dst.opacity         = idMath::ClampFloat( 0.0f, 1.0f, Proc_CanonicalizeG9Float( dp.opacity ) );
+			dst.decalMode       = dp.decalMode;
+			dst.surfaces.reserve( ( size_t )dp.surfaces.Num() );
 			for( int s = 0; s < dp.surfaces.Num(); s++ )
 			{
-				procFile->WriteFloatString( " ( %i %i )", dp.surfaces[s].x, dp.surfaces[s].y );
+				dst.surfaces.push_back( dp.surfaces[s] );
 			}
-			procFile->WriteFloatString( " %i", dp.fallbackSurfaces.Num() );
+			dst.fallbackSurfaces.reserve( ( size_t )dp.fallbackSurfaces.Num() );
 			for( int s = 0; s < dp.fallbackSurfaces.Num(); s++ )
 			{
-				procFile->WriteFloatString( " ( %i %i )", dp.fallbackSurfaces[s].x, dp.fallbackSurfaces[s].y );
+				dst.fallbackSurfaces.push_back( dp.fallbackSurfaces[s] );
 			}
-			procFile->WriteFloatString( " }\n" );
+			cookInput.decalProjs.push_back( std::move( dst ) );
 		}
-		procFile->WriteFloatString( "}\n\n" );
+		if( procFile != NULL )
+		{
+			procFile->WriteFloatString( "}\n\n" );
+		}
 	}
 
 	if( objFile )
 	{
 		delete objFile;
 	}
-	//puncho - TC0: separate close time without counting its buffer drain twice.
-	int writesBeforeClose = 0;
+
+	if( !writeBinary )
+	{
+		// Branch B (default): atomically commit text .proc, stat it, cook & emit UBC1 generated/<map>.bproc
+		int writesBeforeClose = 0;
+		if( phaseTimes )
+		{
+			writesBeforeClose = bufferedFile.GetWriteMilliseconds();
+			fileStarted = Sys_Milliseconds();
+		}
+
+		const bool doSync = textStage.IsDurableSync() && AtomicFileStage_IsToolMode() && bc_atomicSync.GetBool();
+		const bool flushed = doSync ? bufferedFile.SyncChecked() : bufferedFile.FlushChecked();
+		if( !flushed )
+		{
+			bufferedFile.Abort();
+			textStage.Abort();
+			common->Warning( "Error flushing %s", qpath.c_str() );
+			return false;
+		}
+		if( !bufferedFile.Close() )
+		{
+			textStage.Abort();
+			common->Warning( "Error writing %s", qpath.c_str() );
+			return false;
+		}
+		if( !textStage.CommitClosed() )
+		{
+			common->Warning( "Error committing %s", qpath.c_str() );
+			return false;
+		}
+
+		bool verifyFailed = false;
+		bcCacheFreshness_t fresh;
+		BC_EvaluateCacheFreshness( generatedQPath, qpath, NULL, false, -1, NULL, fresh );
+		if( !fresh.suppressLooseWrite && !fileSystem->InProductionMode() )
+		{
+			bool bprocWritten = false;
+			fsStat64_t procStat;
+			if( FS_Stat64( textStage.GetFinalOSPath(), procStat ) && procStat.isRegular )
+			{
+				procCookedWorld_t cooked;
+				idStr cookErr;
+				if( Proc_CookWorld( cookInput, cooked, &cookErr ) )
+				{
+					// Clear any stale loose cache in both fs_basepath and fs_savepath before writing fs_basepath
+					Proc_RemoveStaleBprocBothPaths( generatedQPath );
+					idStr writeErr;
+					if( WriteUbcProcAtomic( generatedQPath, "fs_basepath", cooked,
+											/*fromSourceCache=*/true, ( int64_t )procStat.mtime, procStat.size,
+											/*durableSync=*/false, proc_binaryVerify.GetBool(), &writeErr ) )
+					{
+						bprocWritten = true;
+					}
+					else
+					{
+						common->Warning( "WriteOutputFile: failed writing %s (%s)", generatedQPath.c_str(), writeErr.c_str() );
+						if( proc_binaryVerify.GetBool() )
+						{
+							verifyFailed = true;
+						}
+					}
+				}
+				else
+				{
+					common->Warning( "WriteOutputFile: Proc_CookWorld failed for %s (%s)", generatedQPath.c_str(), cookErr.c_str() );
+					if( proc_binaryVerify.GetBool() )
+					{
+						verifyFailed = true;
+					}
+				}
+			}
+			if( !bprocWritten )
+			{
+				Proc_RemoveStaleBprocBothPaths( generatedQPath );
+			}
+		}
+		else
+		{
+			Proc_RemoveStaleBprocBothPaths( generatedQPath );
+		}
+
+		if( phaseTimes )
+		{
+			const int ended = Sys_Milliseconds();
+			fileMilliseconds += ended - fileStarted + writesBeforeClose;
+			const int surfaceMilliseconds = DmapPhaseMilliseconds( DP_WRITE_SURFACES ) - surfacesBefore;
+			DmapPhaseAdd( DP_WRITE_FILE, fileMilliseconds );
+			DmapPhaseAdd( DP_WRITE_FORMAT, Max( 0, ended - started - surfaceMilliseconds - fileMilliseconds ) );
+		}
+		return !verifyFailed;
+	}
+
+	// Branch A (proc_writeBinary 1): cook and atomically write UBC1 BPRC v2 directly to maps/<map>.proc
 	if( phaseTimes )
 	{
-		writesBeforeClose = bufferedFile.GetWriteMilliseconds();
 		fileStarted = Sys_Milliseconds();
 	}
-	//puncho - TC1: Close flushes the tail and aborts an incomplete file.
-	if( !bufferedFile.Close() )
+
+	procCookedWorld_t cooked;
+	idStr err;
+	if( !Proc_CookWorld( cookInput, cooked, &err ) )
 	{
-		common->Warning( "Error writing %s", qpath.c_str() );
+		common->Warning( "WriteOutputFile: Proc_CookWorld failed for %s (%s)", qpath.c_str(), err.c_str() );
 		return false;
 	}
-	//puncho - TC0: includes buffer copies and ancillary output work in writeFormat.
+	if( !WriteUbcProcAtomic( qpath, "fs_basepath", cooked,
+							 /*fromSourceCache=*/false, 0, 0,
+							 /*durableSync=*/true, proc_binaryVerify.GetBool(), &err ) )
+	{
+		common->Warning( "WriteOutputFile: Error writing binary %s (%s)", qpath.c_str(), err.c_str() );
+		return false;
+	}
+
+	// Delete any stale loose generated/<map>.bproc from both fs_basepath and fs_savepath only after .proc commits
+	Proc_RemoveStaleBprocBothPaths( generatedQPath );
+
 	if( phaseTimes )
 	{
 		const int ended = Sys_Milliseconds();
-		fileMilliseconds += ended - fileStarted + writesBeforeClose;
+		fileMilliseconds += ended - fileStarted;
 		const int surfaceMilliseconds = DmapPhaseMilliseconds( DP_WRITE_SURFACES ) - surfacesBefore;
 		DmapPhaseAdd( DP_WRITE_FILE, fileMilliseconds );
-		DmapPhaseAdd( DP_WRITE_FORMAT, ended - started - surfaceMilliseconds - fileMilliseconds );
+		DmapPhaseAdd( DP_WRITE_FORMAT, Max( 0, ended - started - surfaceMilliseconds - fileMilliseconds ) );
 	}
 	return true;
 }

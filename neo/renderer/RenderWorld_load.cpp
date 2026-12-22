@@ -33,7 +33,14 @@ If you have questions concerning this license or the applicable additional terms
 #include "RenderCommon.h"
 extern idCVar r_bakeStaleGuard;
 #include "Model_local.h"
+#include "ProcCooker.h"
+#include "../framework/BinaryContainer.h"
+#include "../framework/Prefetch.h"
 #include "../sound/snd_acousticfile.h"	//puncho - SB1b (R-SB1b-31): the SndStructure* helpers
+
+#include <cmath>
+#include <cstring>
+#include <vector>
 
 extern idCVar dmap_phaseTimes; //puncho - TC0
 
@@ -116,6 +123,7 @@ void idRenderWorldLocal::FreeWorld()
 		delete localModels[i];
 	}
 	localModels.Clear();
+	FreeBprocOwned();
 
 	// the chunk origins outlive FreeDefs, which the retain path runs, but not the map
 	areaChunks.Clear();
@@ -168,65 +176,6 @@ idRenderModel* idRenderWorldLocal::ReadBinaryModel( idFile* fileIn )
 
 extern idCVar binaryLoadRenderModels;
 
-// track F ( F7e, row 202 ): a world area's tangents derived across its surfaces ( R_DeriveAreaTangents ), so the copies of a
-// vertex on a chunk seam hold the same tangent; 0 = per surface, as before. The binary cache's version says which it
-// holds ( 5 across an area, 4 per surface; F7i, review O1-2 ): beside its .proc, a cache of the other kind is parsed again
-idCVar r_areaTangents( "r_areaTangents", "1", CVAR_RENDERER | CVAR_BOOL, "derive a world area's tangents across its surfaces, so a seam's two copies of a vertex agree; 0 = per surface" );
-idCVar r_areaTangentsLog( "r_areaTangentsLog", "0", CVAR_RENDERER | CVAR_BOOL, "print, per world area at load, the vertex copies another surface holds at the same place and how many differ in tangent" );
-
-/*
-================
-R_AreaNumForModelName
-
-Returns N for a model named exactly "_area<N>", the name dmap writes and
-AddWorldModelEntities looks up, else -1. The "_area" prefix test in
-idRenderModelStatic::InitEmpty also takes an inline model a mapper named "_area...",
-and only world area models may move to a chunk origin.
-================
-*/
-static int R_AreaNumForModelName( const char* name )
-{
-	if( idStr::Cmpn( name, "_area", 5 ) != 0 )
-	{
-		return -1;
-	}
-
-	// only what va( "_area%i", N ) prints for N >= 0: digits, no sign, no leading zero,
-	// and at most nine of them so the number fits an int
-	const char* digits = name + 5;
-	const int numDigits = idStr::Length( digits );
-	if( numDigits < 1 || numDigits > 9 || ( digits[0] == '0' && numDigits > 1 ) )
-	{
-		return -1;
-	}
-
-	int areaNum = 0;
-	for( int i = 0; i < numDigits; i++ )
-	{
-		if( digits[i] < '0' || digits[i] > '9' )
-		{
-			return -1;
-		}
-		areaNum = areaNum * 10 + ( digits[i] - '0' );
-	}
-	return areaNum;
-}
-
-// The chunk origin snap. A coarser snap lets neighbouring areas share an origin, so a seam
-// they share is drawn with one matrix and stays bit-identical; the cost is larger local
-// coordinates, whose float transform error grows with them (about 1e-7 of the largest local
-// coordinate: under 0.001 units at 8192, the same as any map within 8192 units of the
-// origin today). Must stay an integer: an integer origin comes off dmap's 1/32 vertex grid
-// exactly, so the subtraction is exact for a vertex on the grid; the vertices dmap leaves off
-// the grid ( discrete materials: decal fragments, blood decals, autosprites ) may round by half
-// an ulp of the local coordinate, inside the error figure above. A .bproc cache stores each
-// area's origin beside its vertices, so a cache written with another snap stays valid and keeps
-// its own origins until the .proc is parsed again.
-static const double AREA_CHUNK_SNAP = 8192.0;
-
-// sanity cap on the area number a model name may claim, so a name cannot make the chunk list allocate without bound
-static const int MAX_AREA_CHUNKS = 65536;
-
 /*
 ================
 idRenderWorldLocal::SetAreaChunk
@@ -236,7 +185,7 @@ models before the world's area models (WriteOutputFile walks the entities from l
 first), so when a mapper's entity is named like an area, the world area arrives later
 and must replace the entry. Such an impostor model is still moved by its own chunk
 origin, which is zero for a model whose local bounds center lies within half a snap of
-its entity origin. Stores nothing and returns when areaNum is negative, or MAX_AREA_CHUNKS
+its entity origin. Stores nothing and returns when areaNum is negative, or PROC_MAX_AREA_CHUNKS
 or more; areas the list grows past get origin 0, cleared bounds and valid false
 until their own model arrives; AddWorldModelEntities errors on an area whose chunk is
 not valid.
@@ -244,7 +193,7 @@ not valid.
 */
 void idRenderWorldLocal::SetAreaChunk( int areaNum, const idVec3& origin, const idBounds& absBounds )
 {
-	if( areaNum < 0 || areaNum >= MAX_AREA_CHUNKS )
+	if( areaNum < 0 || areaNum >= PROC_MAX_AREA_CHUNKS )
 	{
 		return;
 	}
@@ -264,12 +213,7 @@ void idRenderWorldLocal::SetAreaChunk( int areaNum, const idVec3& origin, const 
 	chunk.valid = true;
 }
 
-/*
-================
-idRenderWorldLocal::ParseModel
-================
-*/
-idRenderModel* idRenderWorldLocal::ParseModel( idLexer* src, const char* mapName, ID_TIME_T mapTimeStamp, idFile* fileOut, const int procVersion )
+static void ParseRawProcModel( idLexer* src, const int procVersion, procRawModelInput_t& rawModel )
 {
 	idToken token;
 
@@ -278,311 +222,109 @@ idRenderModel* idRenderWorldLocal::ParseModel( idLexer* src, const char* mapName
 	// parse the name
 	src->ExpectAnyToken( &token );
 
-	idRenderModel* model = renderModelManager->AllocModel();
-	model->InitEmpty( token );
+	rawModel = procRawModelInput_t{};
+	rawModel.name = token.c_str();
 
-	if( fileOut != NULL )
-	{
-		// write out the type so the binary reader knows what to instantiate
-		fileOut->WriteString( "model" );
-		fileOut->WriteString( token );
-	}
-
-	int numSurfaces = src->ParseInt();
+	const int numSurfaces = src->ParseInt();
 	if( numSurfaces < 0 )
 	{
 		src->Error( "R_ParseModel: bad numSurfaces" );
 	}
 
+	rawModel.surfaces.resize( ( size_t )numSurfaces );
 	for( int i = 0; i < numSurfaces; i++ )
 	{
 		src->ExpectTokenString( "{" );
-
 		src->ExpectAnyToken( &token );
 
-		modelSurface_t surf;
-		surf.id = i; //puncho - D21: stable, unique nonnegative surface id
-		surf.shader = declManager->FindMaterial( token );
+		procRawSurfaceInput_t& rs = rawModel.surfaces[ ( size_t )i ];
+		rs.materialName = token.c_str();
+		rs.numVerts = src->ParseInt();
+		rs.numIndexes = src->ParseInt();
+		if( rs.numVerts < 0 || rs.numIndexes < 0 || ( rs.numIndexes % 3 ) != 0 )
+		{
+			src->Error( "idRenderWorldLocal::ParseModel: model '%s' surface %i '%s': bad counts (%i verts, %i indexes)",
+						rawModel.name.c_str(), i, rs.materialName.c_str(), rs.numVerts, rs.numIndexes );
+		}
 
-		( ( idMaterial* )surf.shader )->AddReference();
-
-		srfTriangles_t* tri = R_AllocStaticTriSurf();
-		surf.geometry = tri;
-
-		tri->numVerts = src->ParseInt();
-		tri->numIndexes = src->ParseInt();
-
-		// 004 names the vertex layout of each surface, 003 is always the basic one
-		int vertexFormat = PROC_VERTEX_FORMAT_BASIC;
+		// 004/005 name the vertex layout of each surface, 003 is always the basic one
+		rs.vertexFormat = PROC_VERTEX_FORMAT_BASIC;
 		if( procVersion >= 4 )
 		{
-			vertexFormat = src->ParseInt();
-			if( vertexFormat != PROC_VERTEX_FORMAT_BASIC && vertexFormat != PROC_VERTEX_FORMAT_COLOR )
+			rs.vertexFormat = src->ParseInt();
+			if( rs.vertexFormat != PROC_VERTEX_FORMAT_BASIC && rs.vertexFormat != PROC_VERTEX_FORMAT_COLOR )
 			{
-				src->Error( "idRenderWorldLocal::ParseModel: model '%s' surface %i '%s': bad vertexFormat %i", model->Name(), i, surf.shader->GetName(), vertexFormat );
+				src->Error( "idRenderWorldLocal::ParseModel: model '%s' surface %i '%s': bad vertexFormat %i",
+							rawModel.name.c_str(), i, rs.materialName.c_str(), rs.vertexFormat );
 			}
 		}
-		const int floatsPerVert = ( vertexFormat == PROC_VERTEX_FORMAT_COLOR ) ? PROC_VERTEX_FLOATS_COLOR : PROC_VERTEX_FLOATS_BASIC;
+		const int floatsPerVert = ( rs.vertexFormat == PROC_VERTEX_FORMAT_COLOR ) ? PROC_VERTEX_FLOATS_COLOR : PROC_VERTEX_FLOATS_BASIC;
 
-		// parse the vertices
-		idTempArray<float> verts( tri->numVerts * floatsPerVert );
-		for( int j = 0; j < tri->numVerts; j++ )
+		rs.verts.resize( ( size_t )rs.numVerts * ( size_t )floatsPerVert );
+		for( int j = 0; j < rs.numVerts; j++ )
 		{
-			src->Parse1DMatrix( floatsPerVert, &verts[j * floatsPerVert] );
+			src->Parse1DMatrix( floatsPerVert, &rs.verts[ ( size_t )j * ( size_t )floatsPerVert ] );
 		}
 
-		// parse the indices; triIndex_t would wrap a bad one silently, and the island
-		// search below indexes vertIslands with them
-		idTempArray<triIndex_t> indexes( tri->numIndexes );
-		for( int j = 0; j < tri->numIndexes; j++ )
+		rs.indexes.resize( ( size_t )rs.numIndexes );
+		for( int j = 0; j < rs.numIndexes; j++ )
 		{
 			const int index = src->ParseInt();
-			if( index < 0 || index >= tri->numVerts )
+			if( index < 0 || index >= rs.numVerts )
 			{
-				src->Error( "idRenderWorldLocal::ParseModel: model '%s' surface %i '%s': index %i out of range (%i verts)", model->Name(), i, surf.shader->GetName(), index, tri->numVerts );
+				src->Error( "idRenderWorldLocal::ParseModel: model '%s' surface %i '%s': index %i out of range (%i verts)",
+							rawModel.name.c_str(), i, rs.materialName.c_str(), index, rs.numVerts );
 			}
-			indexes[j] = ( triIndex_t )index;
-		}
-
-#if 1
-		// find the island that each vertex belongs to
-		idTempArray<int> vertIslands( tri->numVerts );
-		idTempArray<bool> trisVisited( tri->numIndexes );
-		vertIslands.Zero();
-		trisVisited.Zero();
-		int numIslands = 0;
-
-		//puncho - WP-G1: CSR vertex to triangle adjacency. The BFS used to test every triangle of
-		// the surface against every triangle pulled off the queue, which is quadratic on a big
-		// surface; walking only the triangles that share a vertex with it is linear.
-		// adjTris holds the triangle start offsets, so every entry is a multiple of three.
-		idTempArray<int> vertTriCount( tri->numVerts );
-		idTempArray<int> vertTriOffset( tri->numVerts + 1 );
-		idTempArray<int> vertTriCursor( tri->numVerts );
-		idTempArray<int> adjTris( tri->numIndexes );
-		vertTriCount.Zero();
-		for( int t = 0; t < tri->numIndexes; t += 3 )
-		{
-			vertTriCount[indexes[t + 0]]++;
-			vertTriCount[indexes[t + 1]]++;
-			vertTriCount[indexes[t + 2]]++;
-		}
-		vertTriOffset[0] = 0;
-		for( int v = 0; v < tri->numVerts; v++ )
-		{
-			vertTriOffset[v + 1] = vertTriOffset[v] + vertTriCount[v];
-		}
-		for( int v = 0; v < tri->numVerts; v++ )
-		{
-			vertTriCursor[v] = vertTriOffset[v];
-		}
-		for( int t = 0; t < tri->numIndexes; t += 3 )
-		{
-			adjTris[vertTriCursor[indexes[t + 0]]++] = t;
-			adjTris[vertTriCursor[indexes[t + 1]]++] = t;
-			adjTris[vertTriCursor[indexes[t + 2]]++] = t;
-		}
-
-		idTempArray<int> queue( Max( tri->numIndexes / 3, 1 ) );
-		for( int j = 0; j < tri->numIndexes; j += 3 )
-		{
-			if( trisVisited[j] )
-			{
-				continue;
-			}
-
-			int islandNum = ++numIslands;
-			vertIslands[indexes[j + 0]] = islandNum;
-			vertIslands[indexes[j + 1]] = islandNum;
-			vertIslands[indexes[j + 2]] = islandNum;
-			trisVisited[j] = true;
-
-			int queueHead = 0;
-			int queueTail = 0;
-			queue[queueTail++] = j;
-			while( queueHead < queueTail )
-			{
-				const int t = queue[queueHead++];
-				for( int c = 0; c < 3; c++ )
-				{
-					const int v = indexes[t + c];
-					for( int a = vertTriOffset[v]; a < vertTriOffset[v + 1]; a++ )
-					{
-						const int k = adjTris[a];
-						if( trisVisited[k] )
-						{
-							continue;
-						}
-						vertIslands[indexes[k + 0]] = islandNum;
-						vertIslands[indexes[k + 1]] = islandNum;
-						vertIslands[indexes[k + 2]] = islandNum;
-						trisVisited[k] = true;
-						queue[queueTail++] = k;
-					}
-				}
-			}
-		}
-
-		// center the texture coordinates for each island for maximum 16-bit precision
-		if( numIslands > 0 )
-		{
-			struct islandUvBounds_t
-			{
-				float	minS, maxS;
-				float	minT, maxT;
-			};
-			idTempArray<islandUvBounds_t> islandBounds( numIslands + 1 );
-			for( int j = 1; j <= numIslands; j++ )
-			{
-				islandBounds[j].minS = idMath::INFINITUM;
-				islandBounds[j].minT = idMath::INFINITUM;
-				islandBounds[j].maxS = -idMath::INFINITUM;
-				islandBounds[j].maxT = -idMath::INFINITUM;
-			}
-			for( int k = 0; k < tri->numVerts; k++ )
-			{
-				const int island = vertIslands[k];
-				if( island >= 1 && island <= numIslands )
-				{
-					islandUvBounds_t& b = islandBounds[island];
-					const float s = verts[k * floatsPerVert + 3];
-					const float t = verts[k * floatsPerVert + 4];
-					b.minS = Min( b.minS, s );
-					b.maxS = Max( b.maxS, s );
-					b.minT = Min( b.minT, t );
-					b.maxT = Max( b.maxT, t );
-				}
-			}
-			for( int j = 1; j <= numIslands; j++ )
-			{
-				islandBounds[j].minS = ( float )idMath::Ftoi( ( islandBounds[j].minS + islandBounds[j].maxS ) * 0.5f );
-				islandBounds[j].minT = ( float )idMath::Ftoi( ( islandBounds[j].minT + islandBounds[j].maxT ) * 0.5f );
-			}
-			for( int k = 0; k < tri->numVerts; k++ )
-			{
-				const int island = vertIslands[k];
-				if( island >= 1 && island <= numIslands )
-				{
-					verts[k * floatsPerVert + 3] -= islandBounds[island].minS;
-					verts[k * floatsPerVert + 4] -= islandBounds[island].minT;
-				}
-			}
-		}
-#endif
-
-		// the verts come from an uncleared allocation, so a surface without colour used to draw and
-		// cache whatever color and color2 bytes were left in it; the basic format is opaque white
-		const dword opaqueWhite = PackColor( colorWhite );
-
-		R_AllocStaticTriSurfVerts( tri, tri->numVerts );
-		for( int j = 0; j < tri->numVerts; j++ )
-		{
-			tri->verts[j].Clear();
-			tri->verts[j].xyz[0] = verts[j * floatsPerVert + 0];
-			tri->verts[j].xyz[1] = verts[j * floatsPerVert + 1];
-			tri->verts[j].xyz[2] = verts[j * floatsPerVert + 2];
-			tri->verts[j].SetTexCoord( verts[j * floatsPerVert + 3], verts[j * floatsPerVert + 4] );
-			tri->verts[j].SetNormal( verts[j * floatsPerVert + 5], verts[j * floatsPerVert + 6], verts[j * floatsPerVert + 7] );
-			if( vertexFormat == PROC_VERTEX_FORMAT_COLOR )
-			{
-				// rounded: dmap wrote byte / 255 with six decimals, which can parse a hair below the byte
-				tri->verts[j].SetColor( PackColorRound( idVec4( verts[j * floatsPerVert + 8], verts[j * floatsPerVert + 9], verts[j * floatsPerVert + 10], verts[j * floatsPerVert + 11] ) ) );
-			}
-			else
-			{
-				tri->verts[j].SetColor( opaqueWhite );
-			}
-		}
-
-		R_AllocStaticTriSurfIndexes( tri, tri->numIndexes );
-		for( int j = 0; j < tri->numIndexes; j++ )
-		{
-			tri->indexes[j] = indexes[j];
+			rs.indexes[ ( size_t )j ] = ( triIndex_t )index;
 		}
 		src->ExpectTokenString( "}" );
-
-		// add the completed surface to the model
-		model->AddSurface( surf );
 	}
 
 	src->ExpectTokenString( "}" );
+}
 
-	// a world area model moves to its chunk origin here, before FinishSurfaces derives
-	// the bounds, the MOC triangles and the .bproc blob from its vertices
-	idVec3 chunkOrigin = vec3_origin;
-	idBounds absBounds;
-	absBounds.Clear();
-	int areaNum = R_AreaNumForModelName( model->Name() );
-	if( areaNum >= MAX_AREA_CHUNKS )
+/*
+================
+idRenderWorldLocal::ParseModel
+================
+*/
+idRenderModel* idRenderWorldLocal::ParseModel( idLexer* src, const char* mapName, ID_TIME_T mapTimeStamp, idFile* fileOut, const int procVersion )
+{
+	( void )mapName;
+	( void )mapTimeStamp;
+	( void )fileOut;
+
+	procRawModelInput_t rawModel;
+	ParseRawProcModel( src, procVersion, rawModel );
+
+	const int parsedAreaNum = R_AreaNumForModelName( rawModel.name.c_str() );
+	if( parsedAreaNum >= PROC_MAX_AREA_CHUNKS )
 	{
-		// past the cap the model cannot index the chunk list: non-area path, vertices stay put
-		common->Warning( "%s is not treated as a world area: its area number is past MAX_AREA_CHUNKS", model->Name() );
-		areaNum = -1;
+		common->Warning( "%s is not treated as a world area: its area number is past PROC_MAX_AREA_CHUNKS", rawModel.name.c_str() );
+		rawModel.isWorldArea = false;
+		rawModel.areaNum = -1;
 	}
-	if( areaNum >= 0 )
+	else if( parsedAreaNum >= 0 )
 	{
-		// the bounds FinishSurfaces would give the absolute vertices: R_BoundTriSurf as
-		// R_CleanupTriangles runs it, then the shared pass. The back-side copies and mirrored
-		// vertices FinishSurfaces adds repeat existing positions and cannot change the result
-		const int numAreaSurfaces = model->NumSurfaces();
-		idTempArray<modelSurface_t> areaSurfaces( numAreaSurfaces );
-		for( int i = 0; i < numAreaSurfaces; i++ )
-		{
-			areaSurfaces[i] = *model->Surface( i );
-			R_BoundTriSurf( areaSurfaces[i].geometry );
-		}
-		R_BoundModelSurfaces( areaSurfaces.Ptr(), numAreaSurfaces, absBounds );
-
-		// snap the centre to AREA_CHUNK_SNAP in double: an integer origin comes off dmap's
-		// 1/32 grid exactly ( see AREA_CHUNK_SNAP for the vertices that are off it )
-		if( !absBounds.IsCleared() )
-		{
-			for( int i = 0; i < 3; i++ )
-			{
-				const double center = ( ( double )absBounds[0][i] + ( double )absBounds[1][i] ) * 0.5;
-				chunkOrigin[i] = ( float )( AREA_CHUNK_SNAP * floor( center / AREA_CHUNK_SNAP + 0.5 ) );
-			}
-		}
-
-		for( int i = 0; i < numAreaSurfaces; i++ )
-		{
-			srfTriangles_t* tri = areaSurfaces[i].geometry;
-			for( int j = 0; j < tri->numVerts; j++ )
-			{
-				tri->verts[j].xyz -= chunkOrigin;
-			}
-		}
-
-		SetAreaChunk( areaNum, chunkOrigin, absBounds );
+		rawModel.isWorldArea = true;
+		rawModel.areaNum = parsedAreaNum;
 	}
 
-	// RB: FIXME add check for mikktspace
-	model->FinishSurfaces( false );
-
-	// track F ( F7e, row 202 ): a world area's tangents across its surfaces, before the binary cache keeps them
-	if( areaNum >= 0 && r_areaTangents.GetBool() )
+	procCookedModel_t cooked;
+	idStr cookErr;
+	if( !Proc_CookModel( rawModel, cooked, &cookErr ) )
 	{
-		R_DeriveAreaTangents( model );
-	}
-	if( areaNum >= 0 && r_areaTangentsLog.GetBool() )
-	{
-		int copies = 0;
-		int differ = 0;
-		R_CountAreaTangentSeams( model, &copies, &differ );
-		common->Printf( "area tangents: %s: %i surfaces, %i vertex copies another surface holds at the same position, normal and material, %i of them with other tangent bytes ( r_areaTangents %i )\n", model->Name(), model->NumSurfaces(), copies, differ, r_areaTangents.GetInteger() );
+		src->Error( "idRenderWorldLocal::ParseModel: %s", cookErr.c_str() );
+		return NULL;
 	}
 
-	if( fileOut != NULL && model->SupportsBinaryModel() && binaryLoadRenderModels.GetBool() )
+	// Keep legacy last-wins SetAreaChunk semantics for ASCII .proc parsing
+	if( cooked.isWorldArea && cooked.areaNum >= 0 )
 	{
-		model->WriteBinaryModel( fileOut, &mapTimeStamp );
-
-		// .bproc v4 (BPROC_VERSION_AREA_CHUNKS): every model blob is followed by its chunk origin and absolute bounds,
-		// zero and cleared for a model that is not a world area, so read and write mirror
-		fileOut->WriteVec3( chunkOrigin );
-		fileOut->WriteBigArray( absBounds.ToFloatPtr(), 6 );
+		SetAreaChunk( cooked.areaNum, cooked.chunkOrigin, cooked.absBounds );
 	}
 
-	return model;
+	return cooked.model;
 }
 
 /*
@@ -720,38 +462,85 @@ void idRenderWorldLocal::ParseInterAreaPortals( idLexer* src, idFile* fileOut )
 idRenderWorldLocal::ParseInterAreaPortals
 ================
 */
-void idRenderWorldLocal::ReadBinaryAreaPortals( idFile* file )
+bool idRenderWorldLocal::ReadBinaryAreaPortals( idFile* file )
 {
+	if( portalAreas != NULL || doublePortals != NULL )
+	{
+		common->Warning( "ReadBinaryAreaPortals: duplicate interAreaPortals chunk" );
+		return false;
+	}
 
-	file->ReadBig( numPortalAreas );
-	file->ReadBig( numInterAreaPortals );
+	int inNumPortalAreas = 0;
+	int inNumInterAreaPortals = 0;
+	if( file->ReadBig( inNumPortalAreas ) != sizeof( inNumPortalAreas ) ||
+		file->ReadBig( inNumInterAreaPortals ) != sizeof( inNumInterAreaPortals ) )
+	{
+		common->Warning( "ReadBinaryAreaPortals: truncated portal header" );
+		return false;
+	}
+	if( inNumPortalAreas < 0 || inNumPortalAreas > PROC_MAX_AREA_CHUNKS ||
+		inNumInterAreaPortals < 0 || inNumInterAreaPortals > ( 1 << 20 ) ||
+		( inNumPortalAreas == 0 && inNumInterAreaPortals > 0 ) )
+	{
+		common->Warning( "ReadBinaryAreaPortals: invalid counts (areas=%i portals=%i)", inNumPortalAreas, inNumInterAreaPortals );
+		return false;
+	}
 
-	portalAreas = ( portalArea_t* )R_ClearedStaticAlloc( numPortalAreas * sizeof( portalAreas[0] ) );
-	areaScreenRect = ( idScreenRect* ) R_ClearedStaticAlloc( numPortalAreas * sizeof( idScreenRect ) );
+	numPortalAreas = inNumPortalAreas;
+	numInterAreaPortals = inNumInterAreaPortals;
 
-	// set the doubly linked lists
-	SetupAreaRefs();
+	if( numPortalAreas > 0 )
+	{
+		portalAreas = ( portalArea_t* )R_ClearedStaticAlloc( ( size_t )numPortalAreas * sizeof( portalAreas[0] ) );
+		areaScreenRect = ( idScreenRect* )R_ClearedStaticAlloc( ( size_t )numPortalAreas * sizeof( idScreenRect ) );
+		SetupAreaRefs();
+	}
 
-	doublePortals = ( doublePortal_t* )R_ClearedStaticAlloc( numInterAreaPortals * sizeof( doublePortals [0] ) );
+	if( numInterAreaPortals > 0 )
+	{
+		doublePortals = ( doublePortal_t* )R_ClearedStaticAlloc( ( size_t )numInterAreaPortals * sizeof( doublePortals[0] ) );
+	}
 
 	for( int i = 0; i < numInterAreaPortals; i++ )
 	{
-		int		numPoints, a1, a2;
-		idWinding*	w;
-		portal_t*	p;
+		int numPoints = 0, a1 = -1, a2 = -1;
+		if( file->ReadBig( numPoints ) != sizeof( numPoints ) ||
+			file->ReadBig( a1 ) != sizeof( a1 ) ||
+			file->ReadBig( a2 ) != sizeof( a2 ) )
+		{
+			common->Warning( "ReadBinaryAreaPortals: truncated portal[%i] header", i );
+			return false;
+		}
+		if( numPoints < 3 || numPoints > 65536 ||
+			a1 < 0 || a1 >= numPortalAreas ||
+			a2 < 0 || a2 >= numPortalAreas )
+		{
+			common->Warning( "ReadBinaryAreaPortals: invalid portal[%i] (pts=%i a1=%i a2=%i)", i, numPoints, a1, a2 );
+			return false;
+		}
+		const int64 remBytes = file->Length64() - file->Tell64();
+		if( remBytes < ( int64 )numPoints * 3 * ( int64 )sizeof( float ) )
+		{
+			common->Warning( "ReadBinaryAreaPortals: truncated portal[%i] point data", i );
+			return false;
+		}
 
-		file->ReadBig( numPoints );
-		file->ReadBig( a1 );
-		file->ReadBig( a2 );
-
-		w = new( TAG_RENDER_WINDING ) idWinding( numPoints );
+		idWinding* w = new( TAG_RENDER_WINDING ) idWinding( numPoints );
 		w->SetNumPoints( numPoints );
 
 		for( int j = 0; j < numPoints; j++ )
 		{
-			file->ReadBig( ( *w )[ j ][ 0 ] );
-			file->ReadBig( ( *w )[ j ][ 1 ] );
-			file->ReadBig( ( *w )[ j ][ 2 ] );
+			if( file->ReadBig( ( *w )[ j ][ 0 ] ) != sizeof( float ) ||
+				file->ReadBig( ( *w )[ j ][ 1 ] ) != sizeof( float ) ||
+				file->ReadBig( ( *w )[ j ][ 2 ] ) != sizeof( float ) ||
+				!std::isfinite( ( *w )[ j ][ 0 ] ) ||
+				!std::isfinite( ( *w )[ j ][ 1 ] ) ||
+				!std::isfinite( ( *w )[ j ][ 2 ] ) )
+			{
+				delete w;
+				common->Warning( "ReadBinaryAreaPortals: corrupt portal[%i] point[%i]", i, j );
+				return false;
+			}
 
 			// no texture coordinates
 			( *w )[ j ][ 3 ] = 0;
@@ -759,7 +548,7 @@ void idRenderWorldLocal::ReadBinaryAreaPortals( idFile* file )
 		}
 
 		// add the portal to a1
-		p = ( portal_t* )R_ClearedStaticAlloc( sizeof( *p ) );
+		portal_t* p = ( portal_t* )R_ClearedStaticAlloc( sizeof( *p ) );
 		p->intoArea = a2;
 		p->doublePortal = &doublePortals[i];
 		p->w = w;
@@ -782,6 +571,7 @@ void idRenderWorldLocal::ReadBinaryAreaPortals( idFile* file )
 
 		doublePortals[i].portals[1] = p;
 	}
+	return true;
 }
 
 
@@ -843,20 +633,68 @@ void idRenderWorldLocal::ParseNodes( idLexer* src, idFile* fileOut )
 idRenderWorldLocal::ReadBinaryNodes
 ================
 */
-void idRenderWorldLocal::ReadBinaryNodes( idFile* file )
+bool idRenderWorldLocal::ReadBinaryNodes( idFile* file )
 {
-	file->ReadBig( numAreaNodes );
-	areaNodes = ( areaNode_t* )R_ClearedStaticAlloc( numAreaNodes * sizeof( areaNodes[0] ) );
-	for( int i = 0; i < numAreaNodes; i++ )
+	if( areaNodes != NULL )
 	{
-		areaNode_t* node = &areaNodes[ i ];
-		file->ReadBig( node->plane[ 0 ] );
-		file->ReadBig( node->plane[ 1 ] );
-		file->ReadBig( node->plane[ 2 ] );
-		file->ReadBig( node->plane[ 3 ] );
-		file->ReadBig( node->children[ 0 ] );
-		file->ReadBig( node->children[ 1 ] );
+		common->Warning( "ReadBinaryNodes: duplicate nodes chunk" );
+		return false;
 	}
+
+	int inNumNodes = 0;
+	if( file->ReadBig( inNumNodes ) != sizeof( inNumNodes ) ||
+		inNumNodes < 0 || ( uint32_t )inNumNodes > BPRC_MAX_AREA_NODES )
+	{
+		common->Warning( "ReadBinaryNodes: invalid numAreaNodes %i", inNumNodes );
+		return false;
+	}
+
+	const int64 remBytes = file->Length64() - file->Tell64();
+	if( remBytes < ( int64 )inNumNodes * ( int64 )sizeof( bprocDiskNode_t ) )
+	{
+		common->Warning( "ReadBinaryNodes: truncated node stream (%i nodes)", inNumNodes );
+		return false;
+	}
+
+	std::vector<bprocDiskNode_t> diskNodes( ( size_t )inNumNodes );
+	for( int i = 0; i < inNumNodes; i++ )
+	{
+		bprocDiskNode_t& n = diskNodes[ ( size_t )i ];
+		if( file->ReadBig( n.plane[ 0 ] ) != sizeof( float ) ||
+			file->ReadBig( n.plane[ 1 ] ) != sizeof( float ) ||
+			file->ReadBig( n.plane[ 2 ] ) != sizeof( float ) ||
+			file->ReadBig( n.plane[ 3 ] ) != sizeof( float ) ||
+			file->ReadBig( n.children[ 0 ] ) != sizeof( int32_t ) ||
+			file->ReadBig( n.children[ 1 ] ) != sizeof( int32_t ) )
+		{
+			common->Warning( "ReadBinaryNodes: truncated node[%i]", i );
+			return false;
+		}
+	}
+
+	idStr nodeErr;
+	if( inNumNodes > 0 && !Proc_ValidateDiskNodes( diskNodes.data(), ( uint32_t )inNumNodes, -1, &nodeErr ) )
+	{
+		common->Warning( "ReadBinaryNodes: %s", nodeErr.c_str() );
+		return false;
+	}
+
+	numAreaNodes = inNumNodes;
+	if( numAreaNodes > 0 )
+	{
+		areaNodes = ( areaNode_t* )R_ClearedStaticAlloc( ( size_t )numAreaNodes * sizeof( areaNodes[0] ) );
+		for( int i = 0; i < numAreaNodes; i++ )
+		{
+			areaNode_t* node = &areaNodes[ i ];
+			node->plane[ 0 ]    = diskNodes[ ( size_t )i ].plane[ 0 ];
+			node->plane[ 1 ]    = diskNodes[ ( size_t )i ].plane[ 1 ];
+			node->plane[ 2 ]    = diskNodes[ ( size_t )i ].plane[ 2 ];
+			node->plane[ 3 ]    = diskNodes[ ( size_t )i ].plane[ 3 ];
+			node->children[ 0 ] = diskNodes[ ( size_t )i ].children[ 0 ];
+			node->children[ 1 ] = diskNodes[ ( size_t )i ].children[ 1 ];
+		}
+	}
+	return true;
 }
 
 /*
@@ -1455,8 +1293,20 @@ bool idRenderWorldLocal::ReadBinaryDecalProjs( idFile* file )
 			decalProjs.Clear();
 			return false;
 		}
+		if( !std::isfinite( dp.sPlane.x ) || !std::isfinite( dp.sPlane.y ) || !std::isfinite( dp.sPlane.z ) || !std::isfinite( dp.sPlane.w )
+				|| !std::isfinite( dp.tPlane.x ) || !std::isfinite( dp.tPlane.y ) || !std::isfinite( dp.tPlane.z ) || !std::isfinite( dp.tPlane.w )
+				|| !std::isfinite( dp.farFadePlane.x ) || !std::isfinite( dp.farFadePlane.y ) || !std::isfinite( dp.farFadePlane.z ) || !std::isfinite( dp.farFadePlane.w )
+				|| !std::isfinite( normInv.x ) || !std::isfinite( normInv.y ) || !std::isfinite( normInv.z ) || !std::isfinite( normInv.w )
+				|| !std::isfinite( dp.heightSharpness ) || !std::isfinite( dp.opacity ) )
+		{
+			common->Warning( "ReadBinaryDecalProjs: non-finite float in proj %i", i );
+			decalProjs.Clear();
+			return false;
+		}
 		dp.projNormal = normInv.ToVec3();
 		dp.invFadeDepth = normInv.w;
+		dp.heightSharpness = idMath::ClampFloat( 0.01f, 0.45f, dp.heightSharpness );
+		dp.opacity = idMath::ClampFloat( 0.0f, 1.0f, dp.opacity );
 		dp.surfaces.SetNum( numSurfs );
 		for( int s = 0; s < numSurfs; s++ )
 		{
@@ -1902,7 +1752,7 @@ bool idRenderWorldLocal::InitFromMap( const char* name )
 
 	if( name == mapName )
 	{
-		if( fileSystem->InProductionMode() || ( currentTimeStamp != FILE_NOT_FOUND_TIMESTAMP && currentTimeStamp == mapTimeStamp ) )
+		if( fileSystem->InProductionMode() || ( currentTimeStamp != FILE_NOT_FOUND_TIMESTAMP && currentTimeStamp != 0 && currentTimeStamp == mapTimeStamp ) )
 		{
 			common->Printf( "idRenderWorldLocal::InitFromMap: retaining existing map\n" );
 			FreeDefs();
@@ -1942,154 +1792,336 @@ bool idRenderWorldLocal::InitFromMap( const char* name )
 	static const unsigned int BPROC_MAGIC = ( 'P' << 24 ) | ( 'R' << 16 ) | ( 'O' << 8 ) | BPROC_VERSION;
 
 	static const uint32 BPROC_FLAG_AREA_TANGENTS = BIT( 0 );
-	static const uint32 BPROC_FLAG_EMISSIVE_PANELS = BIT( 1 );
-	static const uint32 BPROC_FLAG_DECAL_PROJ = BIT( 2 );	// Phase 3 WP-DL1: compile-time brush-blended func_decal projections
 
 	bool loaded = false;
-	idFileLocal file( fileSystem->OpenFileReadMemory( generatedFileName ) );
-	if( file != NULL )
+
+	// Step 1: try generated/maps/<map>.bproc (scoped so handle closes before any Step 2 write)
 	{
-		int numEntries = 0;
-		unsigned int magic = 0;
-		file->ReadBig( magic );
-		uint32 bprocFlags = 0;
-		const bool isV6 = ( magic == BPROC_MAGIC );
-		if( isV6 )
+		idFileLocal file( fileSystem->OpenFileReadMemory( generatedFileName ) );
+		if( file != NULL )
 		{
-			file->ReadBig( bprocFlags );
-		}
+			resolvedFile_t cacheLoc;
+			memset( &cacheLoc, 0, sizeof( cacheLoc ) );
+			const bool located = fileSystem->LocateFile( generatedFileName, cacheLoc, FSFLAG_SEARCH_DIRS );
+			const bool cachedFromPack = located && ( cacheLoc.kind != 0 );
+			const int cacheLayer = fileSystem->GetFileLayer( generatedFileName );
+			const char* cachedLooseOSPath = ( located && cacheLoc.kind == 0 && cacheLoc.osPath[ 0 ] != '\0' ) ? cacheLoc.osPath : NULL;
 
-		const bool tangentsMatch = isV6
-			? ( ( ( bprocFlags & BPROC_FLAG_AREA_TANGENTS ) != 0 ) == r_areaTangents.GetBool() )
-			: ( r_areaTangents.GetBool() ? ( magic == BPROC_MAGIC_AREA_TANGENTS ) : ( magic == BPROC_MAGIC_AREA_CHUNKS ) );
-		const bool knownMagic = isV6 || magic == BPROC_MAGIC_AREA_TANGENTS || magic == BPROC_MAGIC_AREA_CHUNKS || magic == BPROC_MAGIC_MOC_DATA || magic == BPROC_MAGIC_BFG;
-		const bool oldCache = knownMagic && ( !isV6 || !tangentsMatch );
-		const bool hasChunks = isV6 || magic == BPROC_MAGIC_AREA_TANGENTS || magic == BPROC_MAGIC_AREA_CHUNKS;
+			int64 memLen = 0;
+			const byte* memPtr = file->GetMemoryBuffer( &memLen );
+			bool startsWithUbc = false;
+			bool hasUbcHdr = false;
+			ubcHeader_t hdr;
+			memset( &hdr, 0, sizeof( hdr ) );
 
-		if( ( isV6 && tangentsMatch ) || ( oldCache && ( fileSystem->InProductionMode() || currentTimeStamp == FILE_NOT_FOUND_TIMESTAMP ) ) )
-		{
-			file->ReadBig( numEntries );
-			file->ReadString( mapName );
-			file->ReadBig( mapTimeStamp );
-			loaded = true;
-			if( r_bakeStaleGuard.GetBool() && !fileSystem->InProductionMode() && currentTimeStamp != FILE_NOT_FOUND_TIMESTAMP && mapTimeStamp != currentTimeStamp )
+			if( memPtr != NULL )
 			{
-				common->Printf( "%s is stale for %s, reparsing\n", generatedFileName.c_str(), filename.c_str() );
-				loaded = false;
-			}
-			for( int i = 0; loaded && i < numEntries; i++ )
-			{
-				idStrStatic< MAX_OSPATH > type;
-				file->ReadString( type );
-				type.ToLower();
-				if( type == "model" )
+				if( memLen >= 4 && memcmp( memPtr, UBC_MAGIC, 4 ) == 0 )
 				{
-					idRenderModel* lastModel = ReadBinaryModel( file );
-					if( lastModel == NULL )
+					startsWithUbc = true;
+					if( memLen >= ( int64 )sizeof( ubcHeader_t ) )
 					{
-						loaded = false;
-						break;
+						memcpy( &hdr, memPtr, sizeof( hdr ) );
+						hasUbcHdr = true;
 					}
-					renderModelManager->AddModel( lastModel );
-					localModels.Append( lastModel );
-
-					// the chunk origin and absolute bounds ParseModel wrote after the blob; an old cache has none
-					// ( track F, F7e: v4/v5 caches have them too )
-					if( hasChunks )
+				}
+			}
+			else
+			{
+				byte sniff[ 4 ] = {};
+				if( file->Read( sniff, 4 ) == 4 && memcmp( sniff, UBC_MAGIC, 4 ) == 0 )
+				{
+					startsWithUbc = true;
+					file->Seek64( 0, FS_SEEK_SET );
+					if( file->Read( &hdr, ( int )sizeof( hdr ) ) == ( int )sizeof( hdr ) )
 					{
-						idVec3 chunkOrigin;
-						idBounds absBounds;
-						const int originBytes = file->ReadVec3( chunkOrigin );
-						const size_t boundsBytes = file->ReadBigArray( absBounds.ToFloatPtr(), 6 );
-						if( originBytes != ( int )sizeof( idVec3 ) || boundsBytes != 6 * sizeof( float ) )
+						hasUbcHdr = true;
+					}
+				}
+				file->Seek64( 0, FS_SEEK_SET );
+			}
+
+			if( startsWithUbc )
+			{
+				// Case 1A: UBC1 'BPRC' v2 single-slab zero-copy cache
+				bcCacheFreshness_t fresh;
+				BC_EvaluateCacheFreshness( generatedFileName, filename, hasUbcHdr ? &hdr : NULL,
+										   cachedFromPack, cacheLayer, cachedLooseOSPath, fresh );
+				const bool canUnlinkWriteLayerLoose = !cachedFromPack && cachedLooseOSPath != NULL &&
+													  cacheLayer == fileSystem->GetWriteLayer();
+				if( hasUbcHdr && ( fresh.useCached || fresh.useLegacyOrPackedFallback ) )
+				{
+					bool recipeMismatch = false;
+					bool wasZeroCopy = false;
+					const ID_TIME_T effectiveTs = fresh.hasSource ? fresh.sourceTimestamp : currentTimeStamp;
+					if( LoadUbcProcFromFile( file, generatedFileName.c_str(), name, effectiveTs,
+											 /*isCache=*/true, fresh.hasSource && !fresh.useLegacyOrPackedFallback,
+											 /*registerModels=*/true, recipeMismatch, wasZeroCopy ) )
+					{
+						loaded = true;
+						common->Printf( "idRenderWorldLocal::InitFromMap: loaded %s (UBC1 BPRC v2)\n", generatedFileName.c_str() );
+					}
+					else if( canUnlinkWriteLayerLoose && fresh.hasSource && !fresh.useLegacyOrPackedFallback )
+					{
+						FS_RemoveExplicitOSFile( cachedLooseOSPath );
+					}
+				}
+				else if( !fresh.deletedStaleLoose && canUnlinkWriteLayerLoose && fresh.hasSource )
+				{
+					FS_RemoveExplicitOSFile( cachedLooseOSPath );
+				}
+			}
+			else
+			{
+				// Case 1B: Frozen read-only legacy 'PRO\x01'..'PRO\x06' loader
+				bcCacheFreshness_t fresh;
+				BC_EvaluateCacheFreshness( generatedFileName, filename, NULL,
+										   cachedFromPack, cacheLayer, cachedLooseOSPath, fresh );
+				const bool canUnlinkWriteLayerLoose = !cachedFromPack && cachedLooseOSPath != NULL &&
+													  cacheLayer == fileSystem->GetWriteLayer();
+				const bool tryLegacyDevKeep = ( !fresh.useLegacyOrPackedFallback && !cachedFromPack &&
+												fresh.hasSource && fresh.sourceLayer <= cacheLayer &&
+												!bc_upgradeCaches.GetBool() );
+				if( fresh.useLegacyOrPackedFallback || tryLegacyDevKeep )
+				{
+					int numEntries = 0;
+					unsigned int magic = 0;
+					bool hdrOk = ( file->ReadBig( magic ) == sizeof( magic ) );
+					uint32 bprocFlags = 0;
+					const bool isV6 = hdrOk && ( magic == BPROC_MAGIC );
+					if( isV6 )
+					{
+						hdrOk = ( file->ReadBig( bprocFlags ) == sizeof( bprocFlags ) );
+					}
+
+					const bool tangentsMatch = isV6
+						? ( ( ( bprocFlags & BPROC_FLAG_AREA_TANGENTS ) != 0 ) == r_areaTangents.GetBool() )
+						: ( r_areaTangents.GetBool() ? ( magic == BPROC_MAGIC_AREA_TANGENTS ) : ( magic == BPROC_MAGIC_AREA_CHUNKS ) );
+					const bool knownMagic = isV6 || magic == BPROC_MAGIC_AREA_TANGENTS || magic == BPROC_MAGIC_AREA_CHUNKS || magic == BPROC_MAGIC_MOC_DATA || magic == BPROC_MAGIC_BFG;
+					const bool oldCache = knownMagic && ( !isV6 || !tangentsMatch );
+					const bool hasChunks = isV6 || magic == BPROC_MAGIC_AREA_TANGENTS || magic == BPROC_MAGIC_AREA_CHUNKS;
+
+					if( hdrOk && ( ( isV6 && tangentsMatch ) || ( oldCache && fresh.useLegacyOrPackedFallback ) ) )
+					{
+						const bool metaOk = ( file->ReadBig( numEntries ) == sizeof( numEntries ) ) &&
+											( numEntries >= 0 && numEntries <= ( 1 << 20 ) ) &&
+											( file->ReadString( mapName ) >= 0 ) &&
+											( file->ReadBig( mapTimeStamp ) == sizeof( mapTimeStamp ) );
+						loaded = metaOk;
+						if( loaded && !fresh.useLegacyOrPackedFallback && r_bakeStaleGuard.GetBool() && !fileSystem->InProductionMode() &&
+							currentTimeStamp != FILE_NOT_FOUND_TIMESTAMP && currentTimeStamp != 0 && mapTimeStamp != currentTimeStamp )
 						{
+							common->Printf( "%s is stale for %s, reparsing\n", generatedFileName.c_str(), filename.c_str() );
 							loaded = false;
-							break;
 						}
-						const int areaNum = R_AreaNumForModelName( lastModel->Name() );
-						if( areaNum >= 0 )
+						for( int i = 0; loaded && i < numEntries; i++ )
 						{
-							SetAreaChunk( areaNum, chunkOrigin, absBounds );
+							idStrStatic< MAX_OSPATH > type;
+							if( file->ReadString( type ) <= 0 )
+							{
+								loaded = false;
+								break;
+							}
+							type.ToLower();
+							if( type == "model" )
+							{
+								idRenderModel* binModel = ReadBinaryModel( file );
+								if( binModel == NULL )
+								{
+									loaded = false;
+									break;
+								}
+								renderModelManager->AddModel( binModel );
+								localModels.Append( binModel );
+
+								if( hasChunks )
+								{
+									idVec3 chunkOrigin;
+									idBounds absBounds;
+									const int originBytes = file->ReadVec3( chunkOrigin );
+									const size_t boundsBytes = file->ReadBigArray( absBounds.ToFloatPtr(), 6 );
+									if( originBytes != ( int )sizeof( idVec3 ) || boundsBytes != 6 * sizeof( float ) ||
+										!std::isfinite( chunkOrigin.x ) || !std::isfinite( chunkOrigin.y ) || !std::isfinite( chunkOrigin.z ) ||
+										!std::isfinite( absBounds[0][0] ) || !std::isfinite( absBounds[0][1] ) || !std::isfinite( absBounds[0][2] ) ||
+										!std::isfinite( absBounds[1][0] ) || !std::isfinite( absBounds[1][1] ) || !std::isfinite( absBounds[1][2] ) )
+									{
+										loaded = false;
+										break;
+									}
+									const int areaNum = R_AreaNumForModelName( binModel->Name() );
+									if( areaNum >= 0 && areaNum < PROC_MAX_AREA_CHUNKS )
+									{
+										SetAreaChunk( areaNum, chunkOrigin, absBounds );
+									}
+								}
+							}
+							else if( type == "shadowmodel" && magic == BPROC_MAGIC_BFG )
+							{
+								idRenderModel* binModel = ReadBinaryModel( file );
+								if( binModel == NULL )
+								{
+									loaded = false;
+									break;
+								}
+								renderModelManager->AddModel( binModel );
+								localModels.Append( binModel );
+							}
+							else if( type == "interareaportals" )
+							{
+								if( !ReadBinaryAreaPortals( file ) )
+								{
+									loaded = false;
+									break;
+								}
+							}
+							else if( type == "nodes" )
+							{
+								if( !ReadBinaryNodes( file ) )
+								{
+									loaded = false;
+									break;
+								}
+							}
+							else if( type == "emissivepanels" )
+							{
+								if( !ReadBinaryEmissivePanels( file ) )
+								{
+									loaded = false;
+									break;
+								}
+							}
+							else if( type == "decalproj" )
+							{
+								if( !ReadBinaryDecalProjs( file ) )
+								{
+									loaded = false;
+									break;
+								}
+							}
+							else if( isV6 )
+							{
+								uint32 chunkBytes = 0;
+								if( file->ReadBig( chunkBytes ) != sizeof( chunkBytes ) || file->Seek( chunkBytes, FS_SEEK_CUR ) != 0 )
+								{
+									loaded = false;
+									break;
+								}
+							}
+							else
+							{
+								common->Warning( "Binary proc file %s failed: unexpected type %s", generatedFileName.c_str(), type.c_str() );
+								loaded = false;
+								break;
+							}
+						}
+
+						if( loaded && !hasChunks )
+						{
+							for( int i = 0; i < localModels.Num(); i++ )
+							{
+								const int areaNum = R_AreaNumForModelName( localModels[ i ]->Name() );
+								if( areaNum >= 0 && areaNum < PROC_MAX_AREA_CHUNKS )
+								{
+									SetAreaChunk( areaNum, vec3_origin, localModels[ i ]->Bounds() );
+								}
+							}
+						}
+
+						if( loaded )
+						{
+							if( ( numPortalAreas == 0 && ( numAreaNodes != 0 || numInterAreaPortals != 0 ) ) ||
+								( numPortalAreas > 0 && numAreaNodes <= 0 ) )
+							{
+								common->Warning( "Binary proc file %s failed: inconsistent portal/node counts", generatedFileName.c_str() );
+								loaded = false;
+							}
+						}
+						if( loaded && numAreaNodes > 0 )
+						{
+							for( int n = 0; n < numAreaNodes && loaded; ++n )
+							{
+								for( int c = 0; c < 2; ++c )
+								{
+									const int ch = areaNodes[ n ].children[ c ];
+									if( ch < 0 )
+									{
+										const int area = -1 - ch;
+										if( area < 0 || area >= numPortalAreas )
+										{
+											common->Warning( "Binary proc file %s failed: node[%i] area %i OOB", generatedFileName.c_str(), n, area );
+											loaded = false;
+											break;
+										}
+									}
+								}
+							}
+						}
+						if( loaded )
+						{
+							const int reqAreas = Max( numPortalAreas, 1 );
+							std::vector<const idRenderModel*> areaModels( ( size_t )reqAreas, NULL );
+							for( int i = 0; i < localModels.Num(); ++i )
+							{
+								const idRenderModel* m = localModels[ i ];
+								if( m == NULL )
+								{
+									loaded = false;
+									break;
+								}
+								for( int s = 0; s < m->NumSurfaces(); ++s )
+								{
+									if( m->Surface( s ) == NULL || m->Surface( s )->shader == NULL )
+									{
+										loaded = false;
+										break;
+									}
+								}
+								if( !loaded )
+								{
+									break;
+								}
+								const int a = R_AreaNumForModelName( m->Name() );
+								if( a >= 0 && a < reqAreas )
+								{
+									areaModels[ ( size_t )a ] = m;
+								}
+							}
+							for( int a = 0; loaded && a < reqAreas; ++a )
+							{
+								if( areaModels[ ( size_t )a ] == NULL ||
+									!areaModels[ ( size_t )a ]->IsStaticWorldModel() ||
+									a >= areaChunks.Num() || !areaChunks[ a ].valid )
+								{
+									common->Warning( "Binary proc file %s failed: missing or invalid area %i model/chunk", generatedFileName.c_str(), a );
+									loaded = false;
+								}
+							}
+						}
+
+						if( loaded )
+						{
+							common->Printf( "idRenderWorldLocal::InitFromMap: loaded %s (legacy)\n", generatedFileName.c_str() );
 						}
 					}
-				}
-				else if( type == "shadowmodel" && magic == BPROC_MAGIC_BFG )
-				{
-					// RB: the original BFG .bproc just saved all models as "shadowmodel"
-					idRenderModel* lastModel = ReadBinaryModel( file );
-					if( lastModel == NULL )
+					else
 					{
-						loaded = false;
-						break;
+						common->Printf( "idRenderWorldLocal::InitFromMap: %s is not a version %i .bproc, parsing %s\n", generatedFileName.c_str(), BPROC_VERSION, filename.c_str() );
 					}
-					renderModelManager->AddModel( lastModel );
-					localModels.Append( lastModel );
-				}
-				else if( type == "interareaportals" )
-				{
-					ReadBinaryAreaPortals( file );
-				}
-				else if( type == "nodes" )
-				{
-					ReadBinaryNodes( file );
-				}
-				else if( type == "emissivepanels" )
-				{
-					if( !ReadBinaryEmissivePanels( file ) )
-					{
-						loaded = false;
-						break;
-					}
-				}
-				else if( type == "decalproj" )
-				{
-					if( !ReadBinaryDecalProjs( file ) )
-					{
-						loaded = false;
-						break;
-					}
-				}
-				else if( isV6 )
-				{
-					// forward-compatibility for optional tagged v6 chunks (e.g. Phase 3 decalProj)
-					uint32 chunkBytes = 0;
-					if( file->ReadBig( chunkBytes ) != sizeof( chunkBytes ) || file->Seek( chunkBytes, FS_SEEK_CUR ) != 0 )
-					{
-						loaded = false;
-						break;
-					}
-				}
-				else
-				{
-					idLib::Error( "Binary proc file failed, unexpected type %s\n", type.c_str() );
-				}
-			}
 
-			// an old cache's area models kept their absolute vertices: chunk origin 0, and the absolute
-			// bounds are the model's own, as before chunk origins
-			if( loaded && !hasChunks )		// track F ( F7e ): v4/v5/v6 caches have chunks
-			{
-				for( int i = 0; i < localModels.Num(); i++ )
-				{
-					const int areaNum = R_AreaNumForModelName( localModels[i]->Name() );
-					if( areaNum >= 0 )
+					if( !loaded && tryLegacyDevKeep && canUnlinkWriteLayerLoose )
 					{
-						SetAreaChunk( areaNum, vec3_origin, localModels[i]->Bounds() );
+						FS_RemoveExplicitOSFile( cachedLooseOSPath );
 					}
 				}
+				else if( canUnlinkWriteLayerLoose && fresh.hasSource )
+				{
+					FS_RemoveExplicitOSFile( cachedLooseOSPath );
+				}
 			}
-
-			if( loaded )
-			{
-				common->Printf( "idRenderWorldLocal::InitFromMap: loaded %s\n", generatedFileName.c_str() );
-			}
-		}
-		else
-		{
-			common->Printf( "idRenderWorldLocal::InitFromMap: %s is not a version %i .bproc, parsing %s\n", generatedFileName.c_str(), BPROC_VERSION, filename.c_str() );
 		}
 	}
 
+	// Step 2: load from primary maps/<map>.proc (direct UBC1 'BPRC' v2 OR ASCII mapProcFile003/004/005)
 	if( !loaded )
 	{
 		//puncho - TC0: cache hits never read the cvar or the clock.
@@ -2097,7 +2129,7 @@ bool idRenderWorldLocal::InitFromMap( const char* name )
 		const int loadPhaseStart = loadPhaseTimes ? Sys_Milliseconds() : 0;
 
 		// a .bproc that failed part way may have recorded some models, areas or panels; free any partial state before reparsing
-		if( localModels.Num() > 0 || portalAreas != NULL || doublePortals != NULL || areaNodes != NULL )
+		if( localModels.Num() > 0 || portalAreas != NULL || doublePortals != NULL || areaNodes != NULL || bprocOwned != NULL )
 		{
 			FreeWorld();
 		}
@@ -2108,134 +2140,336 @@ bool idRenderWorldLocal::InitFromMap( const char* name )
 		decalProjRuntimes.Clear();
 		areaSurfaceToDecalProj.Clear();
 
-		src = new( TAG_RENDER ) idLexer( filename, LEXFL_NOSTRINGCONCAT | LEXFL_NODOLLARPRECOMPILE );
-		if( !src->IsLoaded() )
+		idFileLocal procFile( fileSystem->OpenFileReadMemory( filename ) );
+		if( procFile == NULL )
 		{
 			common->Printf( "idRenderWorldLocal::InitFromMap: %s not found\n", filename.c_str() );
 			ClearWorld();
 			return false;
 		}
 
-
-		mapName = name;
-		mapTimeStamp = currentTimeStamp;
-
-		if( !src->ReadToken( &token ) || ProcFileVersion( token ) == 0 )
+		int64 procLen = 0;
+		const byte* procBuf = procFile->GetMemoryBuffer( &procLen );
+		bool procIsUbc = false;
+		if( procBuf != NULL )
 		{
-			common->Printf( "idRenderWorldLocal::InitFromMap: bad id '%s' instead of '%s', '%s' or '%s'\n", token.c_str(), PROC_FILE_ID, PROC_FILE_ID_004, PROC_FILE_ID_003 );
+			procIsUbc = ( procLen >= 4 && memcmp( procBuf, UBC_MAGIC, 4 ) == 0 );
+		}
+		else
+		{
+			byte sniff[ 4 ] = {};
+			procIsUbc = ( procFile->Read( sniff, 4 ) == 4 && memcmp( sniff, UBC_MAGIC, 4 ) == 0 );
+			procFile->Seek64( 0, FS_SEEK_SET );
+		}
+
+		if( procIsUbc )
+		{
+			// Case 2A: Direct binary UBC1 'BPRC' v2 maps/<map>.proc (no duplicate generated/<map>.bproc!)
+			bool recipeMismatch = false;
+			bool wasZeroCopy = false;
+			if( !LoadUbcProcFromFile( procFile, filename.c_str(), name, currentTimeStamp,
+									  /*isCache=*/false, /*hasSource=*/false, /*registerModels=*/true,
+									  recipeMismatch, wasZeroCopy ) )
+			{
+				FreeWorld();
+				ClearWorld();
+				return false;
+			}
+			common->Printf( "idRenderWorldLocal::InitFromMap: loaded binary %s (UBC1 BPRC v2)\n", filename.c_str() );
+		}
+		else
+		{
+			// Case 2B: ASCII mapProcFile003/004/005
+			const int64 lexLen = ( procBuf != NULL ) ? procLen : procFile->Length64();
+			if( lexLen <= 0 || lexLen > ( int64 )INT_MAX )
+			{
+				common->Printf( "idRenderWorldLocal::InitFromMap: %s invalid size %lld\n", filename.c_str(), ( long long )lexLen );
+				ClearWorld();
+				return false;
+			}
+
+			struct scopedTempText_t
+			{
+				char* ptr = NULL;
+				~scopedTempText_t()
+				{
+					if( ptr != NULL )
+					{
+						Mem_Free( ptr );
+						ptr = NULL;
+					}
+				}
+			} lexStorage;
+
+			lexStorage.ptr = ( char* )Mem_Alloc( ( size_t )lexLen + 1u, TAG_TEMP );
+			if( lexStorage.ptr == NULL )
+			{
+				ClearWorld();
+				return false;
+			}
+			if( procBuf != NULL )
+			{
+				memcpy( lexStorage.ptr, procBuf, ( size_t )lexLen );
+			}
+			else if( procFile->Read( lexStorage.ptr, ( int )lexLen ) != ( int )lexLen )
+			{
+				ClearWorld();
+				return false;
+			}
+			lexStorage.ptr[ lexLen ] = '\0';
+
+			src = new( TAG_RENDER ) idLexer( lexStorage.ptr, ( int )lexLen, filename.c_str(), LEXFL_NOSTRINGCONCAT | LEXFL_NODOLLARPRECOMPILE );
+
+			mapName = name;
+			mapTimeStamp = currentTimeStamp;
+
+			if( !src->ReadToken( &token ) || ProcFileVersion( token ) == 0 )
+			{
+				common->Printf( "idRenderWorldLocal::InitFromMap: bad id '%s' instead of '%s', '%s' or '%s'\n", token.c_str(), PROC_FILE_ID, PROC_FILE_ID_004, PROC_FILE_ID_003 );
+				delete src;
+				ClearWorld();
+				return false;
+			}
+			const int procVersion = ProcFileVersion( token );
+
+			// Parse the file, buffering raw models so world-area classification knows numPortalAreas
+			// and matches dmap bit-for-bit even in the presence of impostor "_area<N>" inline entities.
+			std::vector<procRawModelInput_t> rawModels;
+			while( 1 )
+			{
+				if( !src->ReadToken( &token ) )
+				{
+					break;
+				}
+
+				common->UpdateLevelLoadPacifier();
+
+				if( token == "model" )
+				{
+					rawModels.emplace_back();
+					ParseRawProcModel( src, procVersion, rawModels.back() );
+					continue;
+				}
+
+				if( token == "shadowModel" )
+				{
+					src->SkipBracedSection();
+					lastModel = NULL;
+					continue;
+				}
+
+				if( token == "interAreaPortals" )
+				{
+					ParseInterAreaPortals( src, NULL );
+					continue;
+				}
+
+				if( token == "nodes" )
+				{
+					ParseNodes( src, NULL );
+					continue;
+				}
+
+				if( token == "emissivePanels" )
+				{
+					ParseEmissivePanels( src, NULL );
+					continue;
+				}
+
+				if( token == "decalProj" )
+				{
+					ParseDecalProjs( src, NULL );
+					continue;
+				}
+
+				src->Error( "idRenderWorldLocal::InitFromMap: bad token \"%s\"", token.c_str() );
+			}
+
 			delete src;
-			return false;
-		}
-		const int procVersion = ProcFileVersion( token );
 
-		//puncho - TC0: close the output before taking the end timestamp.
-		{
-		int numEntries = 0;
-		uint32 bprocFlags = r_areaTangents.GetBool() ? BPROC_FLAG_AREA_TANGENTS : 0;
-		idFileLocal outputFile( fileSystem->OpenFileWrite( generatedFileName, "fs_basepath" ) );
-		if( outputFile != NULL )
-		{
-			unsigned int magic = BPROC_MAGIC;
-			outputFile->WriteBig( magic );
-			outputFile->WriteBig( bprocFlags );
-			outputFile->WriteBig( numEntries );
-			outputFile->WriteString( mapName );
-			outputFile->WriteBig( mapTimeStamp );
-		}
-
-		// parse the file
-		while( 1 )
-		{
-			if( !src->ReadToken( &token ) )
 			{
-				break;
-			}
-
-			common->UpdateLevelLoadPacifier();
-
-
-			if( token == "model" )
-			{
-				lastModel = ParseModel( src, name, currentTimeStamp, outputFile, procVersion );
-
-				// add it to the model manager list
-				renderModelManager->AddModel( lastModel );
-
-				// save it in the list to free when clearing this map
-				localModels.Append( lastModel );
-
-				numEntries++;
-
-				continue;
-			}
-
-			if( token == "shadowModel" )
-			{
-				// RB: just parse the model but don't do anything with it
-				//lastModel = ParseShadowModel( src, outputFile );
-				src->SkipBracedSection();
-				lastModel = NULL;
-				continue;
-			}
-
-			if( token == "interAreaPortals" )
-			{
-				ParseInterAreaPortals( src, outputFile );
-
-				numEntries++;
-				continue;
-			}
-
-			if( token == "nodes" )
-			{
-				ParseNodes( src, outputFile );
-
-				numEntries++;
-				continue;
-			}
-
-			if( token == "emissivePanels" )
-			{
-				ParseEmissivePanels( src, outputFile );
-				if( emissivePanels.Num() > 0 )
+				const int areaLimit = Min( Max( numPortalAreas, 1 ), PROC_MAX_AREA_CHUNKS );
+				std::vector<int> lastRawForArea( ( size_t )areaLimit, -1 );
+				for( size_t i = 0; i < rawModels.size(); ++i )
 				{
-					bprocFlags |= BPROC_FLAG_EMISSIVE_PANELS;
+					const int a = R_AreaNumForModelName( rawModels[ i ].name.c_str() );
+					if( a >= PROC_MAX_AREA_CHUNKS )
+					{
+						common->Warning( "%s is not treated as a world area: its area number is past PROC_MAX_AREA_CHUNKS", rawModels[ i ].name.c_str() );
+					}
+					else if( a >= 0 && a < areaLimit )
+					{
+						lastRawForArea[ ( size_t )a ] = ( int )i;
+					}
 				}
-				numEntries++;
-				continue;
-			}
-
-			if( token == "decalProj" )
-			{
-				ParseDecalProjs( src, outputFile );
-				if( decalProjs.Num() > 0 )
+				for( size_t i = 0; i < rawModels.size(); ++i )
 				{
-					bprocFlags |= BPROC_FLAG_DECAL_PROJ;
+					common->UpdateLevelLoadPacifier();
+					procRawModelInput_t& rm = rawModels[ i ];
+					const int a = R_AreaNumForModelName( rm.name.c_str() );
+					if( a >= 0 && a < areaLimit && lastRawForArea[ ( size_t )a ] == ( int )i )
+					{
+						rm.isWorldArea = true;
+						rm.areaNum     = a;
+					}
+					else
+					{
+						rm.isWorldArea = false;
+						rm.areaNum     = -1;
+					}
+
+					procCookedModel_t cooked;
+					idStr cookErr;
+					if( !Proc_CookModel( rm, cooked, &cookErr ) )
+					{
+						common->Error( "idRenderWorldLocal::InitFromMap: %s", cookErr.c_str() );
+					}
+					lastModel = cooked.model;
+					if( cooked.isWorldArea && cooked.areaNum >= 0 )
+					{
+						SetAreaChunk( cooked.areaNum, cooked.chunkOrigin, cooked.absBounds );
+					}
+					renderModelManager->AddModel( lastModel );
+					localModels.Append( lastModel );
 				}
-				numEntries++;
-				continue;
 			}
 
-			src->Error( "idRenderWorldLocal::InitFromMap: bad token \"%s\"", token.c_str() );
-		}
+			// Emit derived UBC1 'BPRC' v2 cache unless suppressed (fs_resourceLoadPriority 1 pack or production mode)
+			bcCacheFreshness_t writeFresh;
+			BC_EvaluateCacheFreshness( generatedFileName, filename, NULL, false, -1, NULL, writeFresh );
+			if( !writeFresh.suppressLooseWrite && !fileSystem->InProductionMode() )
+			{
+				procCookedWorld_t cacheView;
+				cacheView.ownsModels         = false;
+				cacheView.procSourceVersion  = ( uint32_t )procVersion;
+				cacheView.mapFileGeometryCRC = 0u; // runtime-cached ASCII .proc
+				cacheView.numPortalAreas     = ( numAreaNodes > 0 ) ? ( uint32_t )numPortalAreas : 0u;
 
-		delete src;
+				// Track last model index for each _area<N> to match legacy last-wins SetAreaChunk
+				std::vector<int> lastModelForArea( ( size_t )Max( areaChunks.Num(), 0 ), -1 );
+				for( int i = 0; i < localModels.Num(); ++i )
+				{
+					const int a = R_AreaNumForModelName( localModels[ i ]->Name() );
+					if( a >= 0 && a < ( int )lastModelForArea.size() && areaChunks[ a ].valid )
+					{
+						lastModelForArea[ ( size_t )a ] = i;
+					}
+				}
+				cacheView.models.reserve( ( size_t )localModels.Num() );
+				for( int i = 0; i < localModels.Num(); ++i )
+				{
+					procCookedModel_t cm;
+					cm.model = localModels[ i ];
+					const int a = R_AreaNumForModelName( cm.model->Name() );
+					if( a >= 0 && a < ( int )lastModelForArea.size() && lastModelForArea[ ( size_t )a ] == i )
+					{
+						cm.isWorldArea = true;
+						cm.areaNum     = a;
+						cm.chunkOrigin = areaChunks[ a ].origin;
+						cm.absBounds   = areaChunks[ a ].absBounds;
+					}
+					else
+					{
+						cm.isWorldArea = false;
+						cm.areaNum     = -1;
+						cm.chunkOrigin = vec3_origin;
+						cm.absBounds.Clear();
+					}
+					cacheView.models.push_back( cm );
+				}
+				if( cacheView.numPortalAreas > 0u )
+				{
+					cacheView.portals.reserve( ( size_t )numInterAreaPortals );
+					for( int i = 0; i < numInterAreaPortals; ++i )
+					{
+						const doublePortal_t& dp = doublePortals[ i ];
+						if( dp.portals[ 0 ] == NULL || dp.portals[ 1 ] == NULL || dp.portals[ 0 ]->w == NULL )
+						{
+							continue;
+						}
+						procPortalInput_t pi;
+						pi.area0 = dp.portals[ 1 ]->intoArea;
+						pi.area1 = dp.portals[ 0 ]->intoArea;
+						const idWinding* w = dp.portals[ 0 ]->w;
+						const int numPts = w->GetNumPoints();
+						pi.points.reserve( ( size_t )numPts );
+						for( int j = 0; j < numPts; ++j )
+						{
+							pi.points.push_back( ( *w )[ j ].ToVec3() );
+						}
+						cacheView.portals.push_back( std::move( pi ) );
+					}
+					cacheView.nodes.reserve( ( size_t )numAreaNodes );
+					for( int i = 0; i < numAreaNodes; ++i )
+					{
+						bprocDiskNode_t dn;
+						dn.plane[ 0 ]    = areaNodes[ i ].plane[ 0 ];
+						dn.plane[ 1 ]    = areaNodes[ i ].plane[ 1 ];
+						dn.plane[ 2 ]    = areaNodes[ i ].plane[ 2 ];
+						dn.plane[ 3 ]    = areaNodes[ i ].plane[ 3 ];
+						dn.children[ 0 ] = areaNodes[ i ].children[ 0 ];
+						dn.children[ 1 ] = areaNodes[ i ].children[ 1 ];
+						cacheView.nodes.push_back( dn );
+					}
+				}
+				cacheView.emissivePanels.reserve( ( size_t )emissivePanels.Num() );
+				for( int i = 0; i < emissivePanels.Num(); ++i )
+				{
+					procEmissivePanelInput_t ep;
+					ep.name        = emissivePanels[ i ].name;
+					ep.geometryCRC = emissivePanels[ i ].geometryCRC;
+					ep.surfaces.reserve( ( size_t )emissivePanels[ i ].surfaces.Num() );
+					for( int s = 0; s < emissivePanels[ i ].surfaces.Num(); ++s )
+					{
+						ep.surfaces.push_back( emissivePanels[ i ].surfaces[ s ] );
+					}
+					cacheView.emissivePanels.push_back( std::move( ep ) );
+				}
+				cacheView.decalProjs.reserve( ( size_t )decalProjs.Num() );
+				for( int i = 0; i < decalProjs.Num(); ++i )
+				{
+					const decalProj_t& srcDp = decalProjs[ i ];
+					procDecalProjInput_t dp;
+					dp.name            = srcDp.name;
+					dp.materialName    = srcDp.materialName;
+					dp.sPlane          = srcDp.sPlane;
+					dp.tPlane          = srcDp.tPlane;
+					dp.farFadePlane    = srcDp.farFadePlane;
+					dp.projNormal      = srcDp.projNormal;
+					dp.invFadeDepth    = srcDp.invFadeDepth;
+					dp.heightSharpness = srcDp.heightSharpness;
+					dp.opacity         = srcDp.opacity;
+					dp.decalMode       = srcDp.decalMode;
+					dp.surfaces.reserve( ( size_t )srcDp.surfaces.Num() );
+					for( int s = 0; s < srcDp.surfaces.Num(); ++s )
+					{
+						dp.surfaces.push_back( srcDp.surfaces[ s ] );
+					}
+					dp.fallbackSurfaces.reserve( ( size_t )srcDp.fallbackSurfaces.Num() );
+					for( int s = 0; s < srcDp.fallbackSurfaces.Num(); ++s )
+					{
+						dp.fallbackSurfaces.push_back( srcDp.fallbackSurfaces[ s ] );
+					}
+					cacheView.decalProjs.push_back( std::move( dp ) );
+				}
 
-		if( outputFile != NULL )
-		{
-			outputFile->Seek( 0, FS_SEEK_SET );
-			unsigned int magic = BPROC_MAGIC;
-			outputFile->WriteBig( magic );
-			outputFile->WriteBig( bprocFlags );
-			outputFile->WriteBig( numEntries );
-		}
+				const ID_TIME_T srcTs = writeFresh.hasSource ? writeFresh.sourceTimestamp : procFile->Timestamp();
+				const uint64_t srcLen = writeFresh.hasSource ? writeFresh.sourceLength : ( uint64_t )lexLen;
+				idStr writeErr;
+				if( !WriteUbcProcAtomic( generatedFileName.c_str(), "fs_basepath", cacheView,
+										 /*fromSourceCache=*/true, ( int64_t )srcTs, srcLen,
+										 /*durableSync=*/false, proc_binaryVerify.GetBool(), &writeErr ) )
+				{
+					common->Warning( "idRenderWorldLocal::InitFromMap: failed writing %s (%s)",
+									 generatedFileName.c_str(), writeErr.c_str() );
+				}
+			}
 
-		} //puncho - outputFile closes here
-
-		//puncho - TC0: includes parsing, model finishing, header patch and close.
-		if( loadPhaseTimes )
-		{
-			common->Printf( "load phase bproc %i\n", Sys_Milliseconds() - loadPhaseStart );
+			//puncho - TC0: includes parsing, model finishing, and cache write.
+			if( loadPhaseTimes )
+			{
+				common->Printf( "load phase bproc %i\n", Sys_Milliseconds() - loadPhaseStart );
+			}
 		}
 	}
 
@@ -2449,4 +2683,5 @@ ResetLocalRenderModels
 void idRenderWorldLocal::ResetLocalRenderModels()
 {
 	localModels.Clear();	// Clear out the list when switching between expansion packs, so InitFromMap doesn't try to delete the list whose content has already been deleted by the model manager being re-started
+	FreeBprocOwned();
 }

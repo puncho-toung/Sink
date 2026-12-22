@@ -456,7 +456,20 @@ void Prefetch_Request( const char* mapName )
 	}
 	Prefetch_Add( va( "generated/guis/%s.bgui", map.c_str() ) );
 	Prefetch_Add( va( "generated/maps/%s.bpvs", map.c_str() ) );
-	Prefetch_Add( va( "maps/%s.lightgrid", map.c_str() ) );
+	{
+		const int lgGrp = allocAltGroup();
+		const int genLgIdx = Prefetch_Add( va( "generated/maps/%s.blightgrid", map.c_str() ), lgGrp );
+		const int srcLgIdx = Prefetch_Add( va( "maps/%s.lightgrid", map.c_str() ), lgGrp );
+		if( genLgIdx >= 0 && srcLgIdx >= 0 )
+		{
+			prefetchEntries[genLgIdx].pairedSourceIdx = ( int16 )srcLgIdx;
+		}
+	}
+	{
+		idStr lsPath = va( "env/maps/%s/lightsets.bin", map.c_str() );
+		lsPath.ToLower();
+		Prefetch_Add( lsPath.c_str() );
+	}
 	const bool useBinaryAAS = cvarSystem->GetCVarBool( "aas_loadBinary" );
 	const idDeclEntityDef* aasTypes = static_cast<const idDeclEntityDef*>( declManager->FindType( DECL_ENTITYDEF, "aas_types", false ) );
 	if( aasTypes != NULL )
@@ -605,16 +618,16 @@ void Prefetch_Pump()
 			resolvedFile_t pairedSrc;
 			if( fileSystem->LocateFile( srcPath, pairedSrc, FSFLAG_SEARCH_DIRS | RESOLVE_PREDICTED ) )
 			{
-				const int genLayer = fileSystem->GetFileLayer( entry.path );
-				const int srcLayer = fileSystem->GetFileLayer( srcPath );
+				const int genLayer = entry.source.layer;
+				const int srcLayer = pairedSrc.layer;
 				const bool resourcePriority = ( fs_resourceLoadPriority.GetInteger() == 1 );
-				if( fileSystem->InProductionMode() || ( entry.source.kind != 0 && resourcePriority && srcLayer <= genLayer ) )
-				{
-					entry.hasPairedSource = false;
-				}
-				else if( entry.source.kind != 0 && srcLayer > genLayer )
+				if( srcLayer > genLayer )
 				{
 					skipShadowedCache = true;
+				}
+				else if( fileSystem->InProductionMode() || ( entry.source.kind != 0 && resourcePriority && srcLayer <= genLayer ) )
+				{
+					entry.hasPairedSource = false;
 				}
 				else
 				{

@@ -807,12 +807,8 @@ bool Dmap( const idCmdArgs& args ) //puncho - TC1: command errors follow cleanup
 	{
 		phaseStart = Sys_Milliseconds();
 		failed = !WriteOutputFile(); //puncho - TC1
-		if( !failed )
-		{
-			// WP-BC0 (Gate AAS-D3): delete stale binary .bproc cache only after .proc write succeeds
-			idStr generated = va( "generated/%s.bproc", dmapGlobals.mapFileBase );
-			fileSystem->RemoveFile( generated.c_str() );
-		}
+		// WP-BC2: WriteOutputFile() owns atomic generated/<map>.bproc emission (proc_writeBinary 0)
+		// and stale generated/<map>.bproc cleanup (proc_writeBinary 1) after .proc commits.
 		DmapPhaseEnd( 15, phaseStart );
 	}
 	else

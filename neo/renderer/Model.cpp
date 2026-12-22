@@ -75,6 +75,7 @@ idRenderModelStatic::idRenderModelStatic()
 	hasShadowCastingSurfaces = true;
 	hasOccluderSurfaces = false;
 	hasShadowProxySurfaces = false;
+	referencedSurfaces = false;
 	timeStamp = 0;
 	declTimeStamp = 0;
 	numInvertedJoints = 0;
@@ -1208,6 +1209,7 @@ void idRenderModelStatic::InitEmpty( const char* fileName )
 	name = fileName;
 	reloadable = false;	// if it didn't come from a file, we can't reload it
 	PurgeModel();
+	referencedSurfaces = false;
 	purged = false;
 	bounds.Zero();
 }
@@ -1796,10 +1798,18 @@ void idRenderModelStatic::PurgeModel()
 
 		if( surf->geometry )
 		{
-			R_FreeStaticTriSurf( surf->geometry );
+			if( referencedSurfaces )
+			{
+				R_FreeStaticTriSurfVertexCaches( surf->geometry );
+			}
+			else
+			{
+				R_FreeStaticTriSurf( surf->geometry );
+			}
 		}
 	}
 	surfaces.Clear();
+	referencedSurfaces = false;
 	hasOccluderSurfaces = false;
 	hasShadowProxySurfaces = false;
 
@@ -1901,7 +1911,17 @@ bool idRenderModelStatic::DeleteSurfaceWithId( int id )
 	{
 		if( surfaces[i].id == id )
 		{
-			R_FreeStaticTriSurf( surfaces[i].geometry );
+			if( surfaces[i].geometry )
+			{
+				if( referencedSurfaces )
+				{
+					R_FreeStaticTriSurfVertexCaches( surfaces[i].geometry );
+				}
+				else
+				{
+					R_FreeStaticTriSurf( surfaces[i].geometry );
+				}
+			}
 			surfaces.RemoveIndex( i );
 			return true;
 		}
@@ -1920,7 +1940,17 @@ void idRenderModelStatic::DeleteSurfacesWithNegativeId()
 	{
 		if( surfaces[i].id < 0 )
 		{
-			R_FreeStaticTriSurf( surfaces[i].geometry );
+			if( surfaces[i].geometry )
+			{
+				if( referencedSurfaces )
+				{
+					R_FreeStaticTriSurfVertexCaches( surfaces[i].geometry );
+				}
+				else
+				{
+					R_FreeStaticTriSurf( surfaces[i].geometry );
+				}
+			}
 			surfaces.RemoveIndex( i );
 			i--;
 		}

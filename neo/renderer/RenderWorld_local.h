@@ -71,6 +71,9 @@ typedef struct doublePortal_s
 bool R_LightSetsLive();
 struct lightSetsWorld_t;
 
+// WP-BC2: opaque single-slab ownership for UBC1 'BPRC' v2 (defined in RenderWorld_bproc.cpp)
+struct bprocWorldOwned_t;
+
 // RB: added Quake 3 style light grid
 // however this 2021 version features Spherical Harmonics instead of ambient + directed color
 struct lightGridPoint_t
@@ -435,6 +438,7 @@ public:
 
 	idList<idRenderModel*, TAG_MODEL>	localModels;
 	idList<areaChunk_t, TAG_RENDER>		areaChunks;		// by area number, cleared in FreeWorld only
+	bprocWorldOwned_t*					bprocOwned;		// WP-BC2: opaque single-slab + triPool ownership
 
 	idList<idRenderEntityLocal*, TAG_ENTITY>		entityDefs;
 	// ---- WP-AD2: 64 B manually 64-B-aligned cull hot rows & portal area entity pack helpers ----
@@ -531,10 +535,12 @@ public:
 	void					TouchWorldModels();
 	void					AddWorldModelEntities();
 	void					ClearPortalStates();
-	void					ReadBinaryAreaPortals( idFile* file );
-	void					ReadBinaryNodes( idFile* file );
+	bool					ReadBinaryAreaPortals( idFile* file );
+	bool					ReadBinaryNodes( idFile* file );
 	idRenderModel* 			ReadBinaryModel( idFile* file );
 	void					SetAreaChunk( int areaNum, const idVec3& origin, const idBounds& absBounds );
+	void					FreeBprocOwned();
+	bool					LoadUbcProcFromFile( idFile* file, const char* debugPath, const char* inMapName, ID_TIME_T inMapTimeStamp, bool isCache, bool hasSource, bool registerModels, bool& outRecipeMismatch, bool& outWasZeroCopy );
 
 	//--------------------------
 	// RenderWorld_portals.cpp
@@ -640,6 +646,9 @@ public:
 
 	bool					ParseLightGridPoints( idLexer* src, idFile* fileOut );
 	bool					ReadBinaryLightGridPoints( idFile* file );
+	bool					loadedLightGridHasMapCRC;
+	unsigned int			loadedLightGridMapCRC;
+	uint32_t				loadedLightGridSourceVersion;
 // RB end
 
 	// ---- WP-E3 ( Wave 2C ): baked emissive panels & .map dials ----
@@ -718,6 +727,8 @@ void R_CheckOpenAreas_f( const idCmdArgs& args );
 void R_ListRenderEntityDefs_f( const idCmdArgs& args );
 void R_ListRenderDefCounts_f( const idCmdArgs& args );	//puncho - render defs (2R R4.3)
 void R_ListEmissivePanels_f( const idCmdArgs& args );		// WP-E3 (Wave 2C)
+void R_ProcVerifyBinary_f( const idCmdArgs& args );			// WP-BC2
+void R_ProcDumpText_f( const idCmdArgs& args );				// WP-BC2
 
 // X0 ( D42, D73 ): flags the one parallel light of the world that is its sun; per world, never per view
 void R_PickPrimarySun( idRenderWorldLocal* world );

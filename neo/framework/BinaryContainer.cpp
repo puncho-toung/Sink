@@ -1537,13 +1537,29 @@ bool BC_EvaluateCacheFreshness( const char* generatedRelPath,
 							 generatedRelPath[ 0 ] != '\0' &&
 							 FS_LayerPackHoldsFile( generatedRelPath, fileSystem->GetWriteLayer() );
 
-	out.useLegacyOrPackedFallback = !out.hasSource ||
+	const bool shadowedByHigherSource = out.hasSource && cacheLayer >= 0 && out.sourceLayer > cacheLayer;
+	const bool canUnlinkLoose = !cachedFromPack &&
+								cachedLooseOSPath != NULL &&
+								cachedLooseOSPath[ 0 ] != '\0' &&
+								fileSystem != NULL &&
+								cacheLayer == fileSystem->GetWriteLayer();
+
+	out.useLegacyOrPackedFallback = !shadowedByHigherSource && (
+									!out.hasSource ||
 									( fileSystem != NULL && fileSystem->InProductionMode() ) ||
-									( cachedFromPack && resourcePriority && out.sourceLayer <= cacheLayer );
+									( cachedFromPack && resourcePriority && out.sourceLayer <= cacheLayer ) );
 
 	if( cachedHdr != NULL )
 	{
-		if( ( cachedHdr->containerFlags & UBC_FLAG_FROM_SOURCE_CACHE ) == 0 )
+		if( shadowedByHigherSource )
+		{
+			out.useCached = false;
+			if( canUnlinkLoose && FS_RemoveExplicitOSFile( cachedLooseOSPath ) )
+			{
+				out.deletedStaleLoose = true;
+			}
+		}
+		else if( ( cachedHdr->containerFlags & UBC_FLAG_FROM_SOURCE_CACHE ) == 0 )
 		{
 			out.useCached = true;
 		}
@@ -1561,12 +1577,9 @@ bool BC_EvaluateCacheFreshness( const char* generatedRelPath,
 		else
 		{
 			out.useCached = false;
-			if( !cachedFromPack && cachedLooseOSPath != NULL && cachedLooseOSPath[ 0 ] != '\0' )
+			if( canUnlinkLoose && FS_RemoveExplicitOSFile( cachedLooseOSPath ) )
 			{
-				if( FS_RemoveExplicitOSFile( cachedLooseOSPath ) )
-				{
-					out.deletedStaleLoose = true;
-				}
+				out.deletedStaleLoose = true;
 			}
 		}
 	}

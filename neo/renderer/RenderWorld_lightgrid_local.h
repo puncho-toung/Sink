@@ -33,6 +33,7 @@ If you have questions concerning this license or the applicable additional terms
 
 class DeviceManager;
 class CommandlineProgressBar;
+class idCmdArgs;
 class idCVar;
 class idParallelJobList;
 struct bakeContext_t;
@@ -110,6 +111,13 @@ extern idCVar r_lightGridAtlasEdgeRule;
 extern idCVar r_lightGridDirGain;
 extern idCVar r_lightGridBounces;
 extern idCVar r_bakeRayTestFail;
+
+// Cross-TU light grid CRC & UBC console commands (RenderWorld_lightgrid.cpp / RenderWorld_lightgrid_ubc.cpp)
+unsigned int R_LightGridMapCRC( int numAreas, const portalArea_t* areas );
+void R_LightGridVerify_f( const idCmdArgs& args );
+void R_LightGridTranscode_f( const idCmdArgs& args );
+void R_LightSetsPack_f( const idCmdArgs& args );
+void R_LightSetsVerify_f( const idCmdArgs& args );
 
 // Cross-TU bake job & ray helpers defined in RenderWorld_lightgrid_bake_jobs.cpp
 bool R_LightGridFaceSizeValid( const int faceSize );

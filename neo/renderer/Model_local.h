@@ -132,6 +132,26 @@ public:
 	{
 		hasShadowProxySurfaces = has;
 	}
+	void						SetStaticWorldModel( bool isStatic )
+	{
+		isStaticWorldModel = isStatic;
+	}
+	void						SetUbcProcModelData( const idBounds& inBounds, ID_TIME_T inTimeStamp,
+													 bool inStaticWorld, bool inDraw, bool inInteract,
+													 bool inShadow, bool inOccluder, bool inShadowProxy,
+													 bool inReferencedSurfaces )
+	{
+		bounds = inBounds;
+		timeStamp = inTimeStamp;
+		isStaticWorldModel = inStaticWorld;
+		hasDrawingSurfaces = inDraw;
+		hasInteractingSurfaces = inInteract;
+		hasShadowCastingSurfaces = inShadow;
+		hasOccluderSurfaces = inOccluder;
+		hasShadowProxySurfaces = inShadowProxy;
+		referencedSurfaces = inReferencedSurfaces;
+		purged = false;
+	}
 
 	void						MakeDefaultModel();
 
@@ -187,6 +207,7 @@ protected:
 	bool						hasShadowCastingSurfaces;
 	bool						hasOccluderSurfaces;
 	bool						hasShadowProxySurfaces;
+	bool						referencedSurfaces;		// WP-BC2: surfaces[i].geometry lives in bprocWorldOwned_t::triPool
 	ID_TIME_T					timeStamp;
 	ID_TIME_T					declTimeStamp;			// RB: only != 0 if initialized from modelDef
 	idStr						declModelDefName;		// RB

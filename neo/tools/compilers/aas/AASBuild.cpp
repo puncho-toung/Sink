@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "AASBuild_local.h"
+#include "../../../renderer/ProcCooker.h"
 #include "../ToolCancelGuard.h"
 #include "../../../framework/AtomicFileStage.h"
 #include "../compiler_public.h" //puncho - TC1
@@ -270,6 +271,36 @@ bool idAASBuild::LoadProcBSP( const char* name, ID_TIME_T minFileTime )
 	// load it
 	fileName = name;
 	fileName.SetFileExtension( PROC_FILE_EXT );
+
+	// WP-BC2: O(1) 'NODE' seek for UBC1 BPRC v2 .proc or fresh generated/*.bproc
+	{
+		idList<bprocDiskNode_t> ubcNodes;
+		bool wasUbc = false;
+		bool tooOld = false;
+		if( ReadUbcProcNodesFromPath( fileName.c_str(), minFileTime, true, ubcNodes, wasUbc, tooOld ) )
+		{
+			idAASBuild::numProcNodes = ubcNodes.Num();
+			if( idAASBuild::numProcNodes > 0 )
+			{
+				idAASBuild::procNodes = ( aasProcNode_t* )Mem_ClearedAlloc( ( size_t )idAASBuild::numProcNodes * sizeof( aasProcNode_t ), TAG_TOOLS );
+				for( int i = 0; i < idAASBuild::numProcNodes; i++ )
+				{
+					idAASBuild::procNodes[ i ].plane[ 0 ]    = ubcNodes[ i ].plane[ 0 ];
+					idAASBuild::procNodes[ i ].plane[ 1 ]    = ubcNodes[ i ].plane[ 1 ];
+					idAASBuild::procNodes[ i ].plane[ 2 ]    = ubcNodes[ i ].plane[ 2 ];
+					idAASBuild::procNodes[ i ].plane[ 3 ]    = ubcNodes[ i ].plane[ 3 ];
+					idAASBuild::procNodes[ i ].children[ 0 ] = ubcNodes[ i ].children[ 0 ];
+					idAASBuild::procNodes[ i ].children[ 1 ] = ubcNodes[ i ].children[ 1 ];
+				}
+			}
+			return true;
+		}
+		if( tooOld || wasUbc )
+		{
+			return false;
+		}
+	}
+
 	src = new idLexer( fileName, LEXFL_NOSTRINGCONCAT | LEXFL_NODOLLARPRECOMPILE );
 	if( !src->IsLoaded() )
 	{

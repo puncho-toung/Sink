@@ -993,6 +993,10 @@ idStr DeriveDefaultSourcePath( const char* assetPath )
 	{
 		p.SetFileExtension( "proc" );
 	}
+	else if( ext.Icmp( "blightgrid" ) == 0 )
+	{
+		p.SetFileExtension( "lightgrid" );
+	}
 	else if( ext.Icmp( "bmd5mesh" ) == 0 )
 	{
 		p.SetFileExtension( "md5mesh" );
