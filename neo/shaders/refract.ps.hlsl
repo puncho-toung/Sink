@@ -70,9 +70,11 @@ float3 RefractScrub3( float3 v )
 	return float3( RefractScrubFinite( v.r ), RefractScrubFinite( v.g ), RefractScrubFinite( v.b ) );
 }
 
-float RefractLinearizeDepth( float deviceZ, float projZScale, float projZOffset )
+float RefractLinearizeDepth( float deviceZ, int2 px, float2 viewOrigin, float2 invVpSize, float2 obliqueTerms, float projZScale, float projZOffset )
 {
-	const float denom = deviceZ + projZOffset;
+	const float2 vUV = ( float2( px ) + 0.5 - viewOrigin ) * invVpSize;
+	const float2 ndcXY = float2( vUV.x * 2.0 - 1.0, 1.0 - vUV.y * 2.0 );
+	const float denom = deviceZ - dot( ndcXY, obliqueTerms ) + projZOffset;
 	if( projZScale > 0.0 )
 	{
 		return ( denom > 1e-7 ) ? ( projZScale / denom ) : 1e5;
@@ -80,9 +82,9 @@ float RefractLinearizeDepth( float deviceZ, float projZScale, float projZOffset 
 	return ( denom < -1e-7 ) ? ( projZScale / denom ) : 1e5;
 }
 
-float RefractDepthSample( int2 px, float projZScale, float projZOffset )
+float RefractDepthSample( int2 px, float2 viewOrigin, float2 invVpSize, float2 obliqueTerms, float projZScale, float projZOffset )
 {
-	return RefractLinearizeDepth( t_CszBuffer.Load( int3( px, 0 ) ).r, projZScale, projZOffset );
+	return RefractLinearizeDepth( t_CszBuffer.Load( int3( px, 0 ) ).r, px, viewOrigin, invVpSize, obliqueTerms, projZScale, projZOffset );
 }
 
 void main( PS_IN fragment, out PS_OUT result )
@@ -118,6 +120,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float2 sceneMaxUV   = pc.rpAmbientColor.zw;
 	const float2 frostMinUV     = pc.rpTexGen0S.xy;
 	const float2 frostMip0InvSz = pc.rpTexGen0S.zw;
+	const float2 obliqueTerms   = pc.rpTexGen0Q.xy;
 
 	const float zNear = max( abs( projZScale ), 0.1 );
 
@@ -168,7 +171,7 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	// 2. Scene depth & slab / water gap
 	const int2 px0 = int2( clamp( fragment.position.xy, viewOrigin, viewOrigin + pc.rpWindowCoord.zw - 1.0 ) );
-	const float zBehind0 = RefractDepthSample( px0, projZScale, projZOffset );
+	const float zBehind0 = RefractDepthSample( px0, viewOrigin, pc.rpWindowCoord.xy, obliqueTerms, projZScale, projZOffset );
 	const float zSurf = max( fragment.texcoord2.w, zNear );
 	const float gap0 = max( zBehind0 - zSurf, 0.0 );
 	const bool useFullGap = ( isLiquid || user2.x > 0.0 ) && ( user0.z <= 0.0 );
@@ -190,7 +193,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	const int2 pxMin = int2( viewOrigin );
 	const int2 pxMax = int2( viewOrigin + pc.rpWindowCoord.zw - 1.0 );
 	const int2 px1 = clamp( int2( sampleUV / invSceneSize ), pxMin, pxMax );
-	float zBehind1 = RefractDepthSample( px1, projZScale, projZOffset );
+	float zBehind1 = RefractDepthSample( px1, viewOrigin, pc.rpWindowCoord.xy, obliqueTerms, projZScale, projZOffset );
 	bool guardRejected = false;
 	if( zBehind1 < zSurf - 0.5 )
 	{
@@ -246,8 +249,8 @@ void main( PS_IN fragment, out PS_OUT result )
 		const int2 pxR = clamp( int2( offR / invSceneSize ), pxMin, pxMax );
 		const int2 pxB = clamp( int2( offB / invSceneSize ), pxMin, pxMax );
 
-		const float2 uvR = ( RefractDepthSample( pxR, projZScale, projZOffset ) >= zSurf - 0.5 ) ? offR : sampleUV;
-		const float2 uvB = ( RefractDepthSample( pxB, projZScale, projZOffset ) >= zSurf - 0.5 ) ? offB : sampleUV;
+		const float2 uvR = ( RefractDepthSample( pxR, viewOrigin, pc.rpWindowCoord.xy, obliqueTerms, projZScale, projZOffset ) >= zSurf - 0.5 ) ? offR : sampleUV;
+		const float2 uvB = ( RefractDepthSample( pxB, viewOrigin, pc.rpWindowCoord.xy, obliqueTerms, projZScale, projZOffset ) >= zSurf - 0.5 ) ? offB : sampleUV;
 
 		bgColor.r = RefractScrubFinite( t_CurrentRender.SampleLevel( s_LinearClamp, uvR, 0.0 ).r );
 		bgColor.g = RefractScrubFinite( t_CurrentRender.SampleLevel( s_LinearClamp, sampleUV, 0.0 ).g );

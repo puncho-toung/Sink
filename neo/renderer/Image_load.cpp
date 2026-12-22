@@ -2165,7 +2165,7 @@ void idImage::UploadScratch( const byte* data, int cols, int rows, nvrhi::IComma
 			return;
 		}
 
-		if( opts.width != cols || opts.height != rows )
+		if( !texture || opts.width != cols || opts.height != rows )
 		{
 			opts.width = cols;
 			opts.height = rows;
@@ -2174,18 +2174,20 @@ void idImage::UploadScratch( const byte* data, int cols, int rows, nvrhi::IComma
 		}
 
 #if defined( USE_NVRHI )
-		SetSamplerState( TF_LINEAR, TR_CLAMP );
-
-		commandList->beginTrackingTextureState( texture, nvrhi::AllSubresources, nvrhi::ResourceStates::Common );
-
-		for( int i = 0; i < 6; i++ )
+		if( data != NULL && commandList != NULL )
 		{
-			commandList->writeTexture( texture, i, 0, pic[i], GetRowPitch( opts.format, opts.width ) );
-		}
+			SetSamplerState( TF_LINEAR, TR_CLAMP );
 
-		commandList->setPermanentTextureState( texture, nvrhi::ResourceStates::ShaderResource );
-		commandList->commitBarriers();
-		backEnd.ResetGraphicsStateCache();
+			if( RotateScratchTexture() )
+			{
+				for( int i = 0; i < 6; i++ )
+				{
+					commandList->writeTexture( texture, i, 0, pic[i], GetRowPitch( opts.format, opts.width ) );
+				}
+				isLoaded = true;
+			}
+			backEnd.ResetGraphicsStateCache();
+		}
 #else
 		/*
 		for( int i = 0; i < 6; i++ )
@@ -2198,7 +2200,7 @@ void idImage::UploadScratch( const byte* data, int cols, int rows, nvrhi::IComma
 	else
 	{
 #if defined( USE_NVRHI )
-		if( opts.width != cols || opts.height != rows )
+		if( !texture || opts.width != cols || opts.height != rows )
 		{
 			opts.width = cols;
 			opts.height = rows;
@@ -2210,12 +2212,11 @@ void idImage::UploadScratch( const byte* data, int cols, int rows, nvrhi::IComma
 		{
 			SetSamplerState( TF_LINEAR, TR_REPEAT );
 
-			commandList->beginTrackingTextureState( texture, nvrhi::AllSubresources, nvrhi::ResourceStates::Common );
-
-			commandList->writeTexture( texture, 0, 0, data, GetRowPitch( opts.format, opts.width ) );
-			//commandList->setPermanentTextureState( texture, nvrhi::ResourceStates::ShaderResource );
-
-			commandList->commitBarriers();
+			if( RotateScratchTexture() )
+			{
+				commandList->writeTexture( texture, 0, 0, data, GetRowPitch( opts.format, opts.width ) );
+				isLoaded = true;
+			}
 			backEnd.ResetGraphicsStateCache();
 		}
 #else

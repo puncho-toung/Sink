@@ -438,6 +438,7 @@ void PipelineCache::GetRenderState( uint64 stateBits, PipelineKey key, nvrhi::Re
 	}
 
 	nvrhi::BlendState::RenderTarget renderTarget;
+	nvrhi::BlendOp blendOp = nvrhi::BlendOp::Add;
 
 	//
 	// check blend bits
@@ -509,7 +510,7 @@ void PipelineCache::GetRenderState( uint64 stateBits, PipelineKey key, nvrhi::Re
 		}
 
 		// RB: blend ops are only used by the SWF render states so far
-		nvrhi::BlendOp blendOp = nvrhi::BlendOp::Add;
+		// WP-RR0 (RR-D4): GLS_BLENDOP_SUB is dst - src (SWF_Render.cpp:525-535) -> ReverseSubtract.
 		switch( stateBits & GLS_BLENDOP_BITS )
 		{
 			case GLS_BLENDOP_MIN:
@@ -522,7 +523,7 @@ void PipelineCache::GetRenderState( uint64 stateBits, PipelineKey key, nvrhi::Re
 				blendOp = nvrhi::BlendOp::Add;
 				break;
 			case GLS_BLENDOP_SUB:
-				blendOp = nvrhi::BlendOp::Subrtact;
+				blendOp = nvrhi::BlendOp::ReverseSubtract;
 				break;
 		}
 
@@ -536,10 +537,12 @@ void PipelineCache::GetRenderState( uint64 stateBits, PipelineKey key, nvrhi::Re
 			//colorBlendState.setAlphaToCoverageEnable( true );
 			renderTarget.enableBlend();
 
-			//renderTarget.setBlendOp( blendOp );
+			renderTarget.setBlendOp( blendOp );
 			renderTarget.setSrcBlend( srcFactor );
 			renderTarget.setDestBlend( dstFactor );
 
+			// RR-D4 D3D12 guardrail: NEVER uncomment setSrcBlendAlpha / setDestBlendAlpha here;
+			// SWF_Render.cpp passes GLS_SRCBLEND_DST_COLOR which is illegal for SrcBlendAlpha on D3D12.
 			//renderTarget.setBlendOpAlpha( blendOp );
 			//renderTarget.setSrcBlendAlpha( srcFactor );
 			//renderTarget.setDestBlendAlpha( dstFactor );
@@ -590,7 +593,7 @@ void PipelineCache::GetRenderState( uint64 stateBits, PipelineKey key, nvrhi::Re
 									  || dst == GLS_DSTBLEND_DST_ALPHA || dst == GLS_DSTBLEND_ONE_MINUS_DST_ALPHA;
 		const bool masked = ( stateBits & ( GLS_REDMASK | GLS_GREENMASK | GLS_BLUEMASK ) ) != 0;
 		nvrhi::BlendState::RenderTarget glowTarget = renderTarget;
-		if( idRenderProgManager::IsGlowProgram( key.program ) && !masked && !readsDestination )
+		if( idRenderProgManager::IsGlowProgram( key.program ) && !masked && !readsDestination && blendOp == nvrhi::BlendOp::Add )
 		{
 			// WP-J27: green carries the source's style slot ( the luminance times the slot )
 			glowTarget.setColorWriteMask( nvrhi::ColorMask::Red | nvrhi::ColorMask::Green );

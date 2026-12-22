@@ -329,9 +329,9 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float2 envBRDF = t_BrdfLut.SampleLevel( s_LinearClamp, float2( max( vDotN, 0.0 ), roughness ), 0 ).rg;
 	const float3 singleScatterSpec = specularColor * envBRDF.x + envBRDF.y;
 	const float singleScatterEnergy = envBRDF.x + envBRDF.y;
-	const float multiScatterEnergy = 1.0 - singleScatterEnergy;
+	const float multiScatterEnergy = max( 1.0 - singleScatterEnergy, 0.0 );
 	const float3 averageFresnel = specularColor + ( 1.0 - specularColor ) * ( 1.0 / 21.0 );
-	const float3 multiScatterSpec = singleScatterSpec * averageFresnel / ( 1.0 - multiScatterEnergy * averageFresnel );
+	const float3 multiScatterSpec = singleScatterSpec * averageFresnel / max( 1.0 - multiScatterEnergy * averageFresnel, 1e-4 );
 	float3 specularScatter = singleScatterSpec + multiScatterSpec * multiScatterEnergy;
 #if MS_LIVE
 	float coatMaskCensus = 0.0;

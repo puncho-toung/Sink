@@ -422,9 +422,9 @@ void main( PS_IN fragment, out PS_OUT result )
 	// multiple-scattering energy compensation - Fdez-Aguera
         float3 singleScatterSpec = specularColor * envBRDF.x + envBRDF.y;
         float singleScatterEnergy = envBRDF.x + envBRDF.y;
-        float multiScatterEnergy = 1.0 - singleScatterEnergy;
+        float multiScatterEnergy = max(1.0 - singleScatterEnergy, 0.0);
         float3 averageFresnel = specularColor + (1.0 - specularColor) * (1.0 / 21.0);
-        float3 multiScatterSpec = singleScatterSpec * averageFresnel / (1.0 - multiScatterEnergy * averageFresnel);
+        float3 multiScatterSpec = singleScatterSpec * averageFresnel / max(1.0 - multiScatterEnergy * averageFresnel, 1e-4);
         specularScatter = singleScatterSpec + multiScatterSpec * multiScatterEnergy;
         specularScatterMat = specularScatter;
     }

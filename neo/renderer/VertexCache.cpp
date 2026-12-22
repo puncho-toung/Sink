@@ -200,7 +200,7 @@ static void ClearGeoBufferSet( geoBufferSet_t& gbs )
 	gbs.indexMemUsed.SetValue( 0 );
 	gbs.vertexMemUsed.SetValue( 0 );
 	gbs.jointMemUsed.SetValue( 0 );
-	gbs.allocations = 0;
+	gbs.allocations.SetValue( 0 );
 }
 
 /*
@@ -1217,7 +1217,7 @@ vertCacheHandle_t idVertexCache::AllocStaticArena( const void* data, int bytes, 
 			staticData.vertexBuffer.Update( data, bytes, offset, false, commandList );
 		}
 	}
-	staticData.allocations++;
+	staticData.allocations.Increment();
 #if !defined( ID_RETAIL )
 	//puncho - static index (2R R3.3): test only, the readback check's record: where the block lies and a checksum of the bytes just handed
 	// to the buffer (StaticVerifyRun compares)
@@ -1416,7 +1416,7 @@ idVertexCache::ActuallyAlloc
 */
 vertCacheHandle_t idVertexCache::ActuallyAlloc( geoBufferSet_t& vcs, const void* data, int bytes, cacheType_t type, nvrhi::ICommandList* commandList )
 {
-	if( bytes == 0 )
+	if( bytes <= 0 || bytes > VERTCACHE_SIZE_MASK )
 	{
 		return ( vertCacheHandle_t )0;
 	}
@@ -1427,12 +1427,6 @@ vertCacheHandle_t idVertexCache::ActuallyAlloc( geoBufferSet_t& vcs, const void*
 
 	// SRS - enforce cache alignment without read beyond boundary for each cache type below
 	//assert( ( bytes & 15 ) == 0 );
-
-	//puncho - vertex cache (P2 review): the handle keeps 22 bits of size; a larger block would be referenced short
-	if( bytes > VERTCACHE_SIZE_MASK )
-	{
-		idLib::Error( "idVertexCache::ActuallyAlloc: %i bytes exceeds the %i byte block limit", bytes, VERTCACHE_SIZE_MASK );
-	}
 
 	int	endPos = 0;
 	int offset = 0;
@@ -1455,7 +1449,11 @@ vertCacheHandle_t idVertexCache::ActuallyAlloc( geoBufferSet_t& vcs, const void*
 			{
 				if( vcs.indexBuffer.GetUsage() == BU_DYNAMIC )
 				{
-					MapGeoBufferSet( vcs );
+					assert( vcs.mappedIndexBase != NULL );
+					if( vcs.mappedIndexBase == NULL )
+					{
+						MapGeoBufferSet( vcs );
+					}
 				}
 				vcs.indexBuffer.Update( data, bytes, offset, false, commandList );
 			}
@@ -1478,7 +1476,11 @@ vertCacheHandle_t idVertexCache::ActuallyAlloc( geoBufferSet_t& vcs, const void*
 			{
 				if( vcs.vertexBuffer.GetUsage() == BU_DYNAMIC )
 				{
-					MapGeoBufferSet( vcs );
+					assert( vcs.mappedVertexBase != NULL );
+					if( vcs.mappedVertexBase == NULL )
+					{
+						MapGeoBufferSet( vcs );
+					}
 				}
 				vcs.vertexBuffer.Update( data, bytes, offset, false, commandList );
 			}
@@ -1501,7 +1503,11 @@ vertCacheHandle_t idVertexCache::ActuallyAlloc( geoBufferSet_t& vcs, const void*
 			{
 				if( vcs.jointBuffer.GetUsage() == BU_DYNAMIC )
 				{
-					MapGeoBufferSet( vcs );
+					assert( vcs.mappedJointBase != NULL );
+					if( vcs.mappedJointBase == NULL )
+					{
+						MapGeoBufferSet( vcs );
+					}
 				}
 				vcs.jointBuffer.Update( data, bytes, offset, false, commandList );
 			}
@@ -1512,7 +1518,7 @@ vertCacheHandle_t idVertexCache::ActuallyAlloc( geoBufferSet_t& vcs, const void*
 			assert( false );
 	}
 
-	vcs.allocations++;
+	vcs.allocations.Increment();
 
 	//puncho - static index (2R R3.1): the per-frame sets only, whose offset field counts bytes. A static block comes from
 	// AllocStaticArena, whose offset field counts 16-byte units
@@ -1601,6 +1607,7 @@ bool idVertexCache::GrowStaticSet( cacheType_t type, int64 newBytes, nvrhi::ICom
 	}
 	// everything recorded before this growth has been executed
 	staticUploadList = NULL;
+	staticUploadBytes = 0;
 	// a refused growth copied nothing and held no second buffer: its line says 0 for both
 	idLib::Printf( "static %s grow (%s, load %d, %s): %lld -> %lld bytes, %lld copied, transient %lld bytes; wait %llu, alloc %llu, copy %llu us: %s\n",
 				   StaticSetName( type ), staticPhase, staticEpoch, demanded ? "demanded" : "optional", ( long long )oldBytes, ( long long )newBytes, ( long long )( grown ? usedBytes : 0 ),
@@ -1849,7 +1856,11 @@ idVertexCache::AllocVertex
 */
 vertCacheHandle_t idVertexCache::AllocVertex( const void* data, int num, size_t size /*= sizeof( idDrawVert ) */, nvrhi::ICommandList* commandList )
 {
-	return ActuallyAlloc( frameData[ listNum ], data, num * size, CACHE_VERTEX, commandList );
+	if( num <= 0 || size == 0 || ( uint64 )num * ( uint64 )size > VERTCACHE_SIZE_MASK )
+	{
+		return ( vertCacheHandle_t )0;
+	}
+	return ActuallyAlloc( frameData[ listNum ], data, ( int )( ( uint64 )num * ( uint64 )size ), CACHE_VERTEX, commandList );
 }
 
 /*
@@ -1859,7 +1870,11 @@ idVertexCache::AllocIndex
 */
 vertCacheHandle_t idVertexCache::AllocIndex( const void* data, int num, size_t size /*= sizeof( triIndex_t ) */, nvrhi::ICommandList* commandList )
 {
-	return ActuallyAlloc( frameData[ listNum ], data, num * size, CACHE_INDEX, commandList );
+	if( num <= 0 || size == 0 || ( uint64 )num * ( uint64 )size > VERTCACHE_SIZE_MASK )
+	{
+		return ( vertCacheHandle_t )0;
+	}
+	return ActuallyAlloc( frameData[ listNum ], data, ( int )( ( uint64 )num * ( uint64 )size ), CACHE_INDEX, commandList );
 }
 
 /*
@@ -1869,7 +1884,11 @@ idVertexCache::AllocJoint
 */
 vertCacheHandle_t idVertexCache::AllocJoint( const void* data, int num, size_t size /*= sizeof( idJointMat ) */, nvrhi::ICommandList* commandList )
 {
-	return ActuallyAlloc( frameData[ listNum ], data, num * size, CACHE_JOINT, commandList );
+	if( num <= 0 || size == 0 || ( uint64 )num * ( uint64 )size > VERTCACHE_SIZE_MASK )
+	{
+		return ( vertCacheHandle_t )0;
+	}
+	return ActuallyAlloc( frameData[ listNum ], data, ( int )( ( uint64 )num * ( uint64 )size ), CACHE_JOINT, commandList );
 }
 
 /*
@@ -1970,8 +1989,10 @@ bool idVertexCache::GetVertexBuffer( vertCacheHandle_t handle, idVertexBuffer* v
 	const uint64 frameNum = ( int )( handle >> VERTCACHE_FRAME_SHIFT ) & VERTCACHE_FRAME_MASK;
 	if( isStatic )
 	{
-		//puncho - static arena (P2b.1.8): stage 4 inherits this (the debug path, RenderDebug_NVRHI.cpp): no generation
-		// test here (the frontend's CacheIsCurrent did); P2b.4.11 adds it
+		if( staticSplit && !StaticHandleValid( handle ) )
+		{
+			return false;
+		}
 		vb->Reference( staticData.vertexBuffer, offset, size );
 		return true;
 	}
@@ -1997,7 +2018,10 @@ bool idVertexCache::GetIndexBuffer( vertCacheHandle_t handle, idIndexBuffer* ib 
 	const uint64 frameNum = ( int )( handle >> VERTCACHE_FRAME_SHIFT ) & VERTCACHE_FRAME_MASK;
 	if( isStatic )
 	{
-		//puncho - static arena (P2b.1.8): stage 4 inherits this debug path unchecked too (P2b.4.11)
+		if( staticSplit && !StaticHandleValid( handle ) )
+		{
+			return false;
+		}
 		ib->Reference( staticData.indexBuffer, offset, size );
 		return true;
 	}
@@ -2058,7 +2082,7 @@ void idVertexCache::BeginBackEnd()
 	if( r_showVertexCache.GetBool() )
 	{
 		idLib::Printf( "%08d: %d allocations, %dkB vertex, %dkB index, %ikB joint : %dkB vertex, %dkB index, %ikB joint\n",
-					   currentFrame, frameData[ listNum ].allocations,
+					   currentFrame, frameData[ listNum ].allocations.GetValue(),
 					   frameData[ listNum ].vertexMemUsed.GetValue() / 1024,
 					   frameData[ listNum ].indexMemUsed.GetValue() / 1024,
 					   frameData[ listNum ].jointMemUsed.GetValue() / 1024,

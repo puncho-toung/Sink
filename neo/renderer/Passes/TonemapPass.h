@@ -169,6 +169,8 @@ private:
 	// ---- TRACK K ( WP-K1 ): the LUT variants ( drawn as FINISH's are ), the table and the probe's readback ----
 	finishDraw_t                    lutDraws[NUM_LUT_VARIANTS];
 	nvrhi::TextureHandle            lutTexture;                 // _lutActive: 32^3 R10G10B10A2, 131 KB, made at the first graded draw; dies with the pass
+	nvrhi::TextureHandle            lutRingTextures[NUM_FRAME_DATA]; // WP-RR0 (T1.11): rotating handles so live LUT writes avoid in-flight stalls
+	int                             lutRingIndex = 0;
 	int                             lutUploadedSerial = -1;     // idColorLut::Serial() of the table lutTexture holds
 	nvrhi::StagingTextureHandle     lutProbeStaging;            // the debug strip's 1024 x 32 pixels, made at the first lutProbe
 	int                             lutProbeFrame = -1;         // tr.frameCount of the pending readback's copy; -1 = none pending

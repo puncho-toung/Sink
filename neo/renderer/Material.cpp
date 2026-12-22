@@ -1813,14 +1813,14 @@ CONSOLE_COMMAND_SHIP( makeMaterials, "Make .mtr file from a models or textures f
 					// load opacity map and store values in the alpha channel of the base color image
 
 					byte* pic = NULL;
-					int width, height;
+					int width = 0, height = 0;
 					R_LoadImage( imageName, &pic, &width, &height, &testStamp, true, NULL );
 
 					byte* pic2 = NULL;
-					int width2, height2;
+					int width2 = 0, height2 = 0;
 					R_LoadImage( testName, &pic2, &width2, &height2, &testStamp, true, NULL );
 
-					if( width == width2 || height == height2 )
+					if( pic != NULL && pic2 != NULL && width == width2 && height == height2 )
 					{
 						// merge images and save it to disk
 						int c = width * height * 4;
@@ -1843,6 +1843,7 @@ CONSOLE_COMMAND_SHIP( makeMaterials, "Make .mtr file from a models or textures f
 					}
 					else
 					{
+						common->Warning( "makeMaterials: mismatched or unreadable opacity dimensions for '%s' (%dx%d) vs '%s' (%dx%d)\n", imageName.c_str(), width, height, testName.c_str(), width2, height2 );
 						mtrBuffer += "\t{\n";
 						mtrBuffer += "\t\tblend basecolormap\n";
 						mtrBuffer += va( "\t\tmap %s\n", imageName.c_str() );
@@ -1954,7 +1955,7 @@ CONSOLE_COMMAND_SHIP( makeMaterials, "Make .mtr file from a models or textures f
 			// expect at least roughness and metallic values or we skip the PBR material creation here
 			if( roughPic && metalPic )
 			{
-				if( roughWidth == metalWidth || roughHeight == metalHeight )
+				if( roughWidth == metalWidth && roughHeight == metalHeight )
 				{
 					// merge images and save it to disk
 					int c = roughWidth * roughHeight * 4;
@@ -1968,7 +1969,7 @@ CONSOLE_COMMAND_SHIP( makeMaterials, "Make .mtr file from a models or textures f
 						roughPic[j + 3] = 128;
 					}
 
-					if( roughWidth == aoWidth || roughHeight == aoHeight )
+					if( aoPic != NULL && roughWidth == aoWidth && roughHeight == aoHeight )
 					{
 						for( int i = 0 ; i < c ; i += 4 )
 						{
@@ -1978,6 +1979,10 @@ CONSOLE_COMMAND_SHIP( makeMaterials, "Make .mtr file from a models or textures f
 					}
 					else
 					{
+						if( aoPic != NULL )
+						{
+							common->Warning( "makeMaterials: mismatched AO dimensions for '%s' (%dx%d vs %dx%d)\n", baseName.c_str(), roughWidth, roughHeight, aoWidth, aoHeight );
+						}
 						// reset AO channel to white
 						for( int i = 0 ; i < c ; i += 4 )
 						{
@@ -1991,6 +1996,10 @@ CONSOLE_COMMAND_SHIP( makeMaterials, "Make .mtr file from a models or textures f
 
 					mergedName.StripFileExtension();
 					mtrBuffer += va( "\trmaomap %s\n", mergedName.c_str() );
+				}
+				else
+				{
+					common->Warning( "makeMaterials: mismatched roughness/metallic dimensions for '%s' (%dx%d vs %dx%d)\n", baseName.c_str(), roughWidth, roughHeight, metalWidth, metalHeight );
 				}
 			}
 

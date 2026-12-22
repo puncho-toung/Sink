@@ -301,9 +301,9 @@ void main( uint3 groupId : SV_GroupID, uint3 threadId : SV_GroupThreadID )
 				const float2 envBRDF = t_Tex2D[NonUniformResourceIndex( bc.extra.x )].SampleLevel( s_LinearClamp, float2( max( vDotN, 0.0 ), roughness ), 0 ).rg;
 				const float3 singleScatterSpec = specularColor * envBRDF.x + envBRDF.y;
 				const float singleScatterEnergy = envBRDF.x + envBRDF.y;
-				const float multiScatterEnergy = 1.0 - singleScatterEnergy;
+				const float multiScatterEnergy = max( 1.0 - singleScatterEnergy, 0.0 );
 				const float3 averageFresnel = specularColor + ( 1.0 - specularColor ) * ( 1.0 / 21.0 );
-				const float3 multiScatterSpec = singleScatterSpec * averageFresnel / ( 1.0 - multiScatterEnergy * averageFresnel );
+				const float3 multiScatterSpec = singleScatterSpec * averageFresnel / max( 1.0 - multiScatterEnergy * averageFresnel, 1e-4 );
 				const float3 specularScatter = singleScatterSpec + multiScatterSpec * multiScatterEnergy;
 				const float3 diffuseEnergy = float3( 1.0, 1.0, 1.0 ) - specularScatter;
 				const float3 diffuseLight = ( diffuseEnergy * irradiance * diffuseColor ) * ao * I.diffuseColor.rgb;

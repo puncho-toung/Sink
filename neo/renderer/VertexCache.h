@@ -343,7 +343,7 @@ struct geoBufferSet_t
 	idSysInterlockedInteger	indexMemUsed;
 	idSysInterlockedInteger	vertexMemUsed;
 	idSysInterlockedInteger	jointMemUsed;
-	int						allocations;	// number of index and vertex allocations combined
+	idSysInterlockedInteger	allocations;	// number of index and vertex allocations combined
 };
 
 //puncho start - static arena (P2b.1.8): one static set's bookkeeping, staticSets[ CACHE_VERTEX ], [ CACHE_INDEX ]; high

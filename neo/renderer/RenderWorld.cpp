@@ -2122,10 +2122,13 @@ void idRenderWorldLocal::RenderScene( const renderView_t* renderView )
 		parms->isMirror = true;
 	}
 
-	// save this world for use by some console commands
-	tr.primaryWorld = this;
-	tr.primaryRenderView = *renderView;
-	tr.primaryView = parms;
+	// save this world for use by some console commands; do not let nested or non-main GUI render windows clobber it
+	if( tr.viewDef == NULL && ( ( renderView->rdflags & RDF_MAINVIEW ) != 0 || tr.primaryWorld == NULL ) )
+	{
+		tr.primaryWorld = this;
+		tr.primaryRenderView = *renderView;
+		tr.primaryView = parms;
+	}
 
 	// Re-derive spot-emitter globalLightBounds if r_emitterTightSpotBounds or r_showEmitters != 0 changed
 	const int wantTightSpotBounds = ( r_emitterTightSpotBounds.GetBool() && r_showEmitters.GetInteger() == 0 ) ? 1 : 0;

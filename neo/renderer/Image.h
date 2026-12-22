@@ -635,6 +635,7 @@ private:
 
 #if !defined( DMAP )
 	bool				FreePendingUpload();
+	bool				RotateScratchTexture();
 	void				UploadBinaryImage( bool fromBackEnd, nvrhi::ICommandList* commandList,
 										   const idBinaryImage& im, const idBinaryImage& packed, bool packedBaked,
 										   const nvBaseFile_t& baseFile, const char* generatedName,
@@ -683,6 +684,10 @@ private:
 	static const uint32 TEXTURE_NOT_LOADED = 0xFFFFFFFF;
 
 	nvrhi::TextureHandle	texture;
+#if !defined( DMAP )
+	nvrhi::TextureHandle	scratchRingTextures[ NUM_FRAME_DATA ];
+	int						scratchRingIndex = 0;
+#endif
 	nvrhi::SamplerHandle	sampler;
 	nvrhi::SamplerDesc		samplerDesc;
 

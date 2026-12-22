@@ -1384,7 +1384,8 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		// cleared as the frame's debug clear cleared _hdr where that is on ( r_clear, r_singleArea, r_showOverDraw ), else (0,0,0,1)
 		float clear[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
 		const bool debugClear = R_DebugClearColor( clear );
-		if( ( !r_depthOnlyPrepass.GetBool() || msaaSeed ) && !debugClear )
+		const bool nonBlackDebugClear = debugClear && ( clear[0] != 0.0f || clear[1] != 0.0f || clear[2] != 0.0f );
+		if( ( !r_depthOnlyPrepass.GetBool() || msaaSeed ) && !nonBlackDebugClear )
 		{
 			clear[3] = 0.0f;
 		}
@@ -1406,7 +1407,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		}
 		ResetGraphicsStateCache();
 		msaaActive = true;
-		msaaDepthOnlyEligible = !msaaSeed && !debugClear;
+		msaaDepthOnlyEligible = !msaaSeed && !nonBlackDebugClear;
 	}
 	// ---- END TRACK J ----
 	const bool optStages = r_stagePassOptimize.GetBool();

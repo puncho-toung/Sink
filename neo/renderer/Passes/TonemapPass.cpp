@@ -902,34 +902,43 @@ made: the draw goes ungraded
 */
 bool TonemapPass::UploadLut( nvrhi::ICommandList* commandList )
 {
-	if( !lutTexture )
+	if( !lutTexture && lutTextureTried )
 	{
-		if( lutTextureTried )
-		{
-			return false;
-		}
-		lutTextureTried = true;
-
-		nvrhi::TextureDesc desc;
-		desc.dimension = nvrhi::TextureDimension::Texture3D;
-		desc.width = COLOR_LUT_SIZE;
-		desc.height = COLOR_LUT_SIZE;
-		desc.depth = COLOR_LUT_SIZE;
-		desc.mipLevels = 1;
-		desc.format = nvrhi::Format::R10G10B10A2_UNORM;
-		desc.initialState = nvrhi::ResourceStates::ShaderResource;
-		desc.keepInitialState = true;
-		desc.debugName = "_lutActive";
-		lutTexture = device->createTexture( desc );
-		if( !lutTexture )
-		{
-			return false;
-		}
-		lutUploadedSerial = -1;
+		return false;
 	}
 
-	if( lutUploadedSerial != ::colorLut.Serial() )
+	if( !lutTexture || lutUploadedSerial != ::colorLut.Serial() )
 	{
+		if( lutTexture )
+		{
+			lutRingIndex = ( lutRingIndex + 1 ) % NUM_FRAME_DATA;
+		}
+		else
+		{
+			lutRingIndex = 0;
+		}
+
+		if( !lutRingTextures[lutRingIndex] )
+		{
+			nvrhi::TextureDesc desc;
+			desc.dimension = nvrhi::TextureDimension::Texture3D;
+			desc.width = COLOR_LUT_SIZE;
+			desc.height = COLOR_LUT_SIZE;
+			desc.depth = COLOR_LUT_SIZE;
+			desc.mipLevels = 1;
+			desc.format = nvrhi::Format::R10G10B10A2_UNORM;
+			desc.initialState = nvrhi::ResourceStates::ShaderResource;
+			desc.keepInitialState = true;
+			desc.debugName = "_lutActive";
+			lutRingTextures[lutRingIndex] = device->createTexture( desc );
+			if( !lutRingTextures[lutRingIndex] )
+			{
+				lutTextureTried = true;
+				return lutTexture != nullptr;
+			}
+		}
+
+		lutTexture = lutRingTextures[lutRingIndex];
 		commandList->writeTexture( lutTexture, 0, 0, ::colorLut.Table(), COLOR_LUT_SIZE * sizeof( uint32 ), COLOR_LUT_SIZE * COLOR_LUT_SIZE * sizeof( uint32 ) );
 		lutUploadedSerial = ::colorLut.Serial();
 		::colorLut.NoteUpload();

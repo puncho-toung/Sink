@@ -142,9 +142,11 @@ float3 GlassScrub3( float3 v )
 	return float3( GlassScrubFinite( v.r ), GlassScrubFinite( v.g ), GlassScrubFinite( v.b ) );
 }
 
-float GlassLinearizeDepth( float deviceZ, float projZScale, float projZOffset )
+float GlassLinearizeDepth( float deviceZ, int2 px, float2 viewOrigin, float2 invVpSize, float2 obliqueTerms, float projZScale, float projZOffset )
 {
-	const float denom = deviceZ + projZOffset;
+	const float2 vUV = ( float2( px ) + 0.5 - viewOrigin ) * invVpSize;
+	const float2 ndcXY = float2( vUV.x * 2.0 - 1.0, 1.0 - vUV.y * 2.0 );
+	const float denom = deviceZ - dot( ndcXY, obliqueTerms ) + projZOffset;
 	if( projZScale > 0.0 )
 	{
 		return ( denom > 1e-7 ) ? ( projZScale / denom ) : 1e5;
@@ -152,10 +154,10 @@ float GlassLinearizeDepth( float deviceZ, float projZScale, float projZOffset )
 	return ( denom < -1e-7 ) ? ( projZScale / denom ) : 1e5;
 }
 
-float GlassDepthSample( int2 px, float projZScale, float projZOffset, out float outDeviceZ )
+float GlassDepthSample( int2 px, float2 viewOrigin, float2 invVpSize, float2 obliqueTerms, float projZScale, float projZOffset, out float outDeviceZ )
 {
 	outDeviceZ = t_CszBuffer.Load( int3( px, 0 ) ).r;
-	return GlassLinearizeDepth( outDeviceZ, projZScale, projZOffset );
+	return GlassLinearizeDepth( outDeviceZ, px, viewOrigin, invVpSize, obliqueTerms, projZScale, projZOffset );
 }
 
 float GlassSlabFresnel( float NdotV, float F0 )
@@ -197,9 +199,9 @@ void GlassShEvaluateL2( float3 d, out float y[9] )
 	y[8] = sqrt( 15.0 / ( 16.0 * 3.1415927 ) ) * ( x * x - yv * yv );
 }
 
-bool GlassIsWeaponDepth( float devZ, float projZScale )
+bool GlassIsWeaponDepth( float devZ, float projZScale, bool allowWeaponReject )
 {
-	return ( projZScale > 0.0 ) ? ( devZ > 0.75 ) : ( devZ < 0.25 );
+	return allowWeaponReject && ( ( projZScale > 0.0 ) ? ( devZ > 0.75 ) : ( devZ < 0.25 ) );
 }
 
 #define ll_tileSize		uint( pc.rpZBinParms.x )
@@ -523,6 +525,8 @@ void main( PS_IN fragment, out PS_OUT result )
 	const bool hiZValid        = ( flagsMask & ( 1u << 14u ) ) != 0u;
 	const bool ssrAlreadyFogged = ( flagsMask & ( 1u << 15u ) ) != 0u;
 	const bool taaActive       = ( flagsMask & ( 1u << 16u ) ) != 0u;
+	const bool allowWeaponReject = ( flagsMask & ( 1u << 17u ) ) != 0u;
+	const float2 obliqueTerms  = pc.rpShadingTune.xy;
 
 	const float3 entTint       = max( pc.rpDiffuseModifier.rgb, float3( 0.0, 0.0, 0.0 ) );
 	const float slabThickness  = max( pc.rpDiffuseModifier.w, 0.05 );
@@ -703,7 +707,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	const int2 pxMax = int2( viewOrigin + pc.rpWindowCoord.zw - 1.0 );
 	const int2 px0 = clamp( int2( fragment.position.xy ), pxMin, pxMax );
 	float devZ0 = 0.0;
-	const float zBehind0 = hiZValid ? GlassDepthSample( px0, projZScale, projZOffset, devZ0 ) : zSurf;
+	const float zBehind0 = hiZValid ? GlassDepthSample( px0, viewOrigin, pc.rpWindowCoord.xy, obliqueTerms, projZScale, projZOffset, devZ0 ) : zSurf;
 	const float gap0 = hiZValid ? max( zBehind0 - zSurf, 0.0 ) : 0.0;
 
 	const float3 n_vs = normalize( float3( dot( N_ws, camRight ), dot( N_ws, camUp ), -dot( N_ws, camFwd ) ) );
@@ -869,10 +873,10 @@ void main( PS_IN fragment, out PS_OUT result )
 				}
 				const int2 pxRay = clamp( int2( viewOrigin + vUV * pc.rpWindowCoord.zw ), pxMin, pxMax );
 				float devZRay = 0.0;
-				const float depthScene = GlassDepthSample( pxRay, projZScale, projZOffset, devZRay );
+				const float depthScene = GlassDepthSample( pxRay, viewOrigin, pc.rpWindowCoord.xy, obliqueTerms, projZScale, projZOffset, devZRay );
 				const float diff = depthRay - depthScene;
 				const bool nonSkyRay = ( projZScale > 0.0 ) ? ( devZRay > 1e-6 ) : ( devZRay < ( 1.0 - 1e-6 ) );
-				if( diff > 0.0 && diff < max( 8.0, tCur * 0.25 ) && nonSkyRay && !GlassIsWeaponDepth( devZRay, projZScale ) )
+				if( diff > 0.0 && diff < max( 8.0, tCur * 0.25 ) && nonSkyRay && !GlassIsWeaponDepth( devZRay, projZScale, allowWeaponReject ) )
 				{
 					tHit = tCur;
 					found = true;
@@ -894,8 +898,8 @@ void main( PS_IN fragment, out PS_OUT result )
 					const float2 vUV = clamp( float2( 0.5 + 0.5 * ( pVS.x * projX / depthRay ), 0.5 - 0.5 * ( pVS.y * projY / depthRay ) ), 0.0, 1.0 );
 					const int2 pxRay = clamp( int2( viewOrigin + vUV * pc.rpWindowCoord.zw ), pxMin, pxMax );
 					float devZRay = 0.0;
-					const float depthScene = GlassDepthSample( pxRay, projZScale, projZOffset, devZRay );
-					if( depthRay > depthScene && !GlassIsWeaponDepth( devZRay, projZScale ) )
+					const float depthScene = GlassDepthSample( pxRay, viewOrigin, pc.rpWindowCoord.xy, obliqueTerms, projZScale, projZOffset, devZRay );
+					if( depthRay > depthScene && !GlassIsWeaponDepth( devZRay, projZScale, allowWeaponReject ) )
 					{
 						hi = mid;
 					}
@@ -1053,14 +1057,14 @@ void main( PS_IN fragment, out PS_OUT result )
 			// 2-step progressive foreground depth guard (full -> half -> unrefracted) to prevent foreground bleeding & hard silhouette jumps
 			const int2 px1 = clamp( int2( sampleUV / invSceneSize ), pxMin, pxMax );
 			float devZ1 = 0.0;
-			const float zBehind1 = GlassDepthSample( px1, projZScale, projZOffset, devZ1 );
-			if( zBehind1 < fgCutoff || GlassIsWeaponDepth( devZ1, projZScale ) )
+			const float zBehind1 = GlassDepthSample( px1, viewOrigin, pc.rpWindowCoord.xy, obliqueTerms, projZScale, projZOffset, devZ1 );
+			if( zBehind1 < fgCutoff || GlassIsWeaponDepth( devZ1, projZScale, allowWeaponReject ) )
 			{
 				const float2 halfUV = clamp( sceneUV0 + rawUvOffset * 0.5, sceneMinUV, sceneMaxUV );
 				const int2 pxHalf = clamp( int2( halfUV / invSceneSize ), pxMin, pxMax );
 				float devZHalf = 0.0;
-				const float zBehindHalf = GlassDepthSample( pxHalf, projZScale, projZOffset, devZHalf );
-				if( zBehindHalf < fgCutoff || GlassIsWeaponDepth( devZHalf, projZScale ) )
+				const float zBehindHalf = GlassDepthSample( pxHalf, viewOrigin, pc.rpWindowCoord.xy, obliqueTerms, projZScale, projZOffset, devZHalf );
+				if( zBehindHalf < fgCutoff || GlassIsWeaponDepth( devZHalf, projZScale, allowWeaponReject ) )
 				{
 					sampleUV = sceneUV0;
 					guardScale = 0.0;
@@ -1083,15 +1087,15 @@ void main( PS_IN fragment, out PS_OUT result )
 			{
 				const int2 pxR = clamp( int2( uvR / invSceneSize ), pxMin, pxMax );
 				float devZR = 0.0;
-				const float zBehindR = GlassDepthSample( pxR, projZScale, projZOffset, devZR );
-				if( zBehindR < fgCutoff || GlassIsWeaponDepth( devZR, projZScale ) )
+				const float zBehindR = GlassDepthSample( pxR, viewOrigin, pc.rpWindowCoord.xy, obliqueTerms, projZScale, projZOffset, devZR );
+				if( zBehindR < fgCutoff || GlassIsWeaponDepth( devZR, projZScale, allowWeaponReject ) )
 				{
 					uvR = sampleUV;
 				}
 				const int2 pxB = clamp( int2( uvB / invSceneSize ), pxMin, pxMax );
 				float devZB = 0.0;
-				const float zBehindB = GlassDepthSample( pxB, projZScale, projZOffset, devZB );
-				if( zBehindB < fgCutoff || GlassIsWeaponDepth( devZB, projZScale ) )
+				const float zBehindB = GlassDepthSample( pxB, viewOrigin, pc.rpWindowCoord.xy, obliqueTerms, projZScale, projZOffset, devZB );
+				if( zBehindB < fgCutoff || GlassIsWeaponDepth( devZB, projZScale, allowWeaponReject ) )
 				{
 					uvB = sampleUV;
 				}

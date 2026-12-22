@@ -113,6 +113,11 @@ idImage::idImage
 idImage::idImage( const char* name ) : imgName( name )
 {
 	texture.Reset();
+	for( int i = 0; i < NUM_FRAME_DATA; i++ )
+	{
+		scratchRingTextures[i].Reset();
+	}
+	scratchRingIndex = 0;
 
 #if defined( USE_AMD_ALLOCATOR )
 	image = VK_NULL_HANDLE;
@@ -321,7 +326,7 @@ void* idImage::GetSampler( SamplerCache& samplerCache )
 			// turn off linear filtering
 			sampDesc.setAllFilters( false );
 
-			sampler = samplerCache.GetOrCreateSampler( samplerDesc );
+			sampler = samplerCache.GetOrCreateSampler( sampDesc );
 		}
 	}
 	else
@@ -666,6 +671,55 @@ void idImage::AllocImage()
 
 /*
 ========================
+idImage::RotateScratchTexture
+
+WP-RR0 (T1.11): rotate dynamic UploadScratch images across NUM_FRAME_DATA handles
+so mid-frame writes never stall in-flight fragment shading from previous frames.
+========================
+*/
+bool idImage::RotateScratchTexture()
+{
+	if( !tr.IsInitialized() || !texture )
+	{
+		return false;
+	}
+
+	if( !scratchRingTextures[0] )
+	{
+		scratchRingIndex = 0;
+	}
+	else
+	{
+		scratchRingIndex = ( scratchRingIndex + 1 ) % NUM_FRAME_DATA;
+	}
+
+	if( !scratchRingTextures[scratchRingIndex] )
+	{
+		nvrhi::TextureDesc desc = texture->getDesc();
+		desc.setInitialState( nvrhi::ResourceStates::ShaderResource )
+		.setKeepInitialState( true );
+		scratchRingTextures[scratchRingIndex] = deviceManager->GetDevice()->createTexture( desc );
+		if( !scratchRingTextures[scratchRingIndex] )
+		{
+			return false;
+		}
+#if defined( USE_AMD_ALLOCATOR )
+		if( scratchRingIndex == 0 && m_VmaAllocator && image != VK_NULL_HANDLE )
+		{
+			imageGarbage[ garbageIndex ].Append( image );
+			allocationGarbage[ garbageIndex ].Append( allocation );
+			image = VK_NULL_HANDLE;
+			allocation = NULL;
+		}
+#endif
+	}
+
+	texture = scratchRingTextures[scratchRingIndex];
+	return texture != nullptr;
+}
+
+/*
+========================
 idImage::PurgeImage
 ========================
 */
@@ -675,6 +729,11 @@ void idImage::PurgeImage()
 	FreePendingUpload();
 #endif
 	texture.Reset();
+	for( int i = 0; i < NUM_FRAME_DATA; i++ )
+	{
+		scratchRingTextures[i].Reset();
+	}
+	scratchRingIndex = 0;
 
 #if defined( USE_AMD_ALLOCATOR )
 	if( m_VmaAllocator && image != VK_NULL_HANDLE )

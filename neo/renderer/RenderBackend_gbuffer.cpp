@@ -43,6 +43,10 @@ If you have questions concerning this license or the applicable additional terms
 #include "NormalVariance.h"
 #include "RenderBackend_local.h"
 
+#if defined( _MSC_VER )
+#pragma warning( error : 4668 )
+#endif
+
 static ID_INLINE bool R_LightListParmsMatch( const lightListSurface_t* a, const lightListSurface_t* b )
 {
 	if( a == b )
@@ -710,7 +714,6 @@ bool idRenderBackend::IsComplementVertexBlend( const idMaterial* mat, const floa
 void idRenderBackend::SetGBufferInteractionState( const drawInteraction_t& din, bool gbufNormalFix, bool hasComplementBlend, int& gbufInteractionNum )
 {
 	const bool willDraw = RB_InteractionWillDraw( &din );
-#if BLEND_NORMALS
 	if( gbufNormalFix )
 	{
 		if( willDraw )
@@ -731,7 +734,6 @@ void idRenderBackend::SetGBufferInteractionState( const drawInteraction_t& din, 
 		// RB: this is a bit hacky: use additive blending to blend the normals
 		GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL );
 	}
-#endif
 	if( !gbufNormalFix || willDraw )
 	{
 		gbufInteractionNum++;
@@ -930,8 +932,6 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 	// draw all the subview surfaces, which will already be at the start of the sorted list,
 	// with the general purpose path
 	GL_State( GLS_DEFAULT );
-
-#define BLEND_NORMALS 1
 
 	// RB: even use additive blending to blend the normals
 	//GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL );
@@ -1228,9 +1228,7 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 				RB_SetupForFastPathInteractions( diffuseColor, specularColor );
 				prevFillGbufferSvc = SVC_IGNORE;
 			}
-#if BLEND_NORMALS
 			GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL );	// and the state: a vertex-coloured surface of the slow path leaves the additive one
-#endif
 			// ---- WP-R0: a fast-path draw is one interaction: the plain mode, whatever the last slow-path surface left ----
 			if( gbufNormalFix && psxParms[3] != -1.0f )
 			{

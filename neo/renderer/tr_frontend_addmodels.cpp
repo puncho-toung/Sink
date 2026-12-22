@@ -1844,7 +1844,8 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 					idRenderMatrix::CreateFromOriginAxis( renderEntity->origin, renderEntity->axis, modelRenderMatrix );
 					modelRenderMatrix.TransformPoint( triCenter, surfaceCenter );
 
-					int surfaceArea = tr.primaryWorld->PointInArea( surfaceCenter );
+					idRenderWorldLocal* areaWorld = ( entityDef->world != NULL ) ? entityDef->world : tr.viewDef->renderWorld;
+					int surfaceArea = ( areaWorld != NULL ) ? areaWorld->PointInArea( surfaceCenter ) : -1;
 
 					for( areaReference_t* ref = entityDef->entityRefs; ref != NULL; ref = ref->ownerNext )
 					{

@@ -1200,7 +1200,7 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 	const int singleSide = snapshot ? skipSet.shadowMapSingleSide : r_shadowMapSingleSide.GetInteger();
 	// ---- END TRACK S ----
 
-	if( r_skipShadows.GetBool() || !r_useShadowAtlas.GetBool() || viewDef->viewLights == NULL )
+	if( ( viewDef->renderView.rdflags & RDF_NOSHADOWS ) != 0 || r_skipShadows.GetBool() || !r_useShadowAtlas.GetBool() || viewDef->viewLights == NULL )
 	{
 		TransitionShadowCacheAtlasForSampling();
 		return;

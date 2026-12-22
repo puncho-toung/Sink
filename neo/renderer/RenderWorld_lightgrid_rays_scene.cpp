@@ -388,13 +388,8 @@ static uint32 R_RayBakeImage( idImage* image, idImage* fallback )
 	}
 	// the table is untracked ( Neon, part C review 2 ): only a loaded plain 2D texture in the shader-resource state for good
 	// may go in; a render target, a cube, an array, a multisampled image or one with no texture takes the fallback
-	// If the image is not yet loaded, return false so R_RayBakeSetLightFilter falls back to a full build (which loads it)
-	if( !image->IsLoaded() )
-	{
-		return false;
-	}
 	const idImageOpts& opts = image->GetOpts();
-	if( image->GetTextureHandle() == NULL || opts.textureType != DTT_2D || opts.isRenderTarget || opts.samples > 1 )
+	if( !image->IsLoaded() || image->GetTextureHandle() == NULL || opts.textureType != DTT_2D || opts.isRenderTarget || opts.samples > 1 )
 	{
 		rb.stats.imagesRefused++;
 		if( image == fallback )
@@ -402,6 +397,18 @@ static uint32 R_RayBakeImage( idImage* image, idImage* fallback )
 			fallback = globalImages->whiteImage;
 		}
 		image = fallback;
+		if( image != NULL && !image->IsLoaded() )
+		{
+			image->ActuallyLoadImage( false, rb.cmd );
+		}
+		if( image == NULL || !image->IsLoaded() || image->GetTextureHandle() == NULL )
+		{
+			image = globalImages->whiteImage;
+			if( !image->IsLoaded() )
+			{
+				image->ActuallyLoadImage( false, rb.cmd );
+			}
+		}
 		index = rb.images.FindIndex( image );
 		if( index >= 0 )
 		{

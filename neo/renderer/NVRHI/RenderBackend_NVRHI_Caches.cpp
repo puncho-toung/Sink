@@ -337,7 +337,7 @@ void idRenderBackend::CheckCVars()
 				image->CreateSampler();
 			}
 		}
-		bindingCache.Clear();
+		DropBindingSets();
 		samplerCache.Clear();
 	}
 
@@ -355,7 +355,7 @@ void idRenderBackend::CheckCVars()
 			nvrhi::SamplerDesc edgeDesc = commonPasses.m_AnisotropicClampEdgeSampler->getDesc();
 			commonPasses.m_AnisotropicClampEdgeSampler = device->createSampler( edgeDesc.setMaxAnisotropy( anisotropy ) );
 		}
-		bindingCache.Clear();
+		DropBindingSets();
 	}
 }
 

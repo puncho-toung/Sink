@@ -221,7 +221,11 @@ void idRenderBackend::SetupGlassPbrViewParms( const viewDef_t* viewDef, const id
 	const idVec3 camFwd = axis[0];
 	const float projX = viewDef->projectionMatrix[0 * 4 + 0];
 	const float projY = viewDef->projectionMatrix[1 * 4 + 1];
-	const float projZOffset = viewDef->projectionMatrix[2 * 4 + 2];
+	const float obliqueX = ( fabsf( projX ) > 1e-6f ) ? ( viewDef->projectionMatrix[0 * 4 + 2] / projX ) : 0.0f;
+	const float obliqueY = ( fabsf( projY ) > 1e-6f ) ? ( viewDef->projectionMatrix[1 * 4 + 2] / projY ) : 0.0f;
+	const float projZOffset = viewDef->projectionMatrix[2 * 4 + 2]
+							  - obliqueX * viewDef->projectionMatrix[2 * 4 + 0]
+							  - obliqueY * viewDef->projectionMatrix[2 * 4 + 1];
 	const float projZScale = viewDef->projectionMatrix[3 * 4 + 2];
 
 	const idVec4 layerBBumpS( camRight.x, camRight.y, camRight.z, projX );
@@ -387,8 +391,8 @@ void idRenderBackend::SetupGlassPbrViewParms( const viewDef_t* viewDef, const id
 		renderProgManager.SetUniformValue( RENDERPARM_RECORDCOUNTS, zbinZero );
 	}
 
-	// A-P4: pass frame index (0..63) in rpShadingTune.z for TAA-animated IGN jitter.
-	const idVec4 shadingTune( 0.0f, 0.0f, ( float )( tr.frameCount & 63 ), r_specularAA.GetBool() ? ( 0.15915494f * idMath::ClampFloat( 0.25f, 2.0f, r_specularAAStrength.GetFloat() ) ) : 0.0f );
+	// A-P4: pass frame index (0..63) in rpShadingTune.z for TAA-animated IGN jitter; WP-RR0 (T1.1): obliqueTerms in .xy.
+	const idVec4 shadingTune( obliqueX, obliqueY, ( float )( tr.frameCount & 63 ), r_specularAA.GetBool() ? ( 0.15915494f * idMath::ClampFloat( 0.25f, 2.0f, r_specularAAStrength.GetFloat() ) ) : 0.0f );
 	renderProgManager.SetUniformValue( RENDERPARM_SHADING_TUNE, shadingTune.ToFloatPtr() );
 
 	// Bind Set 2 textures with non-null, type-safe fallbacks (guarantee default cubes are loaded so TextureCube slots never get 2D images)
@@ -625,7 +629,8 @@ void idRenderBackend::DrawGlassPbrSurface( const drawSurf_t* surf, const int ste
 							 | ( gp.useVertexColor ? ( 1u << 13u ) : 0u )
 							 | ( hiZValidThisView ? ( 1u << 14u ) : 0u )
 							 | ( ssrAlreadyFogged ? ( 1u << 15u ) : 0u )
-							 | ( taaActiveForView ? ( 1u << 16u ) : 0u );
+							 | ( taaActiveForView ? ( 1u << 16u ) : 0u )
+							 | ( ( !viewDef->isSubview && !viewDef->isObliqueProjection ) ? ( 1u << 17u ) : 0u );
 	const int dbgMode = idMath::ClampInt( 0, 5, r_glassDebug.GetInteger() );
 	const float frostScale = Max( 0.0f, r_refractFrost.GetFloat() );
 	const float ssrFogScale = r_ssrFogAttenuate.GetBool() ? 1.0f : 0.0f;
@@ -785,7 +790,11 @@ bool idRenderBackend::DrawRefractPass( const drawSurf_t* const* drawSurfs, int n
 	const idVec3 camFwd = axis[0];
 	const float projX = viewDef->projectionMatrix[0 * 4 + 0];
 	const float projY = viewDef->projectionMatrix[1 * 4 + 1];
-	const float projZOffset = viewDef->projectionMatrix[2 * 4 + 2];
+	const float obliqueX = ( fabsf( projX ) > 1e-6f ) ? ( viewDef->projectionMatrix[0 * 4 + 2] / projX ) : 0.0f;
+	const float obliqueY = ( fabsf( projY ) > 1e-6f ) ? ( viewDef->projectionMatrix[1 * 4 + 2] / projY ) : 0.0f;
+	const float projZOffset = viewDef->projectionMatrix[2 * 4 + 2]
+							  - obliqueX * viewDef->projectionMatrix[2 * 4 + 0]
+							  - obliqueY * viewDef->projectionMatrix[2 * 4 + 1];
 	const float projZScale = viewDef->projectionMatrix[3 * 4 + 2];
 
 	const idVec4 layerBBumpS( camRight.x, camRight.y, camRight.z, projX );
@@ -801,6 +810,7 @@ bool idRenderBackend::DrawRefractPass( const drawSurf_t* const* drawSurfs, int n
 	const idVec4 ambientScene( timeSec, sceneMinU, sceneMaxU, sceneMaxV );
 	const idVec4 texGenFrost( frostMinUV.x, frostMinUV.y, frostMip0InvSize.x, frostMip0InvSize.y );
 	const idVec4 texGenSceneV( sceneMinV, frostUvScale.x, frostUvScale.y, 0.0f );
+	const idVec4 texGenOblique( obliqueX, obliqueY, 0.0f, 0.0f );
 
 	const float dispScale = Max( 0.0f, r_refractDispersion.GetFloat() );
 	const float frostScale = Max( 0.0f, r_refractFrost.GetFloat() );
@@ -1014,6 +1024,7 @@ bool idRenderBackend::DrawRefractPass( const drawSurf_t* const* drawSurfs, int n
 		SetFragmentParm( RENDERPARM_AMBIENT_COLOR, ambientScene.ToFloatPtr() );
 		SetFragmentParm( RENDERPARM_TEXGEN_0_S, texGenFrost.ToFloatPtr() );
 		SetFragmentParm( RENDERPARM_TEXGEN_0_T, texGenSceneV.ToFloatPtr() );
+		SetFragmentParm( RENDERPARM_TEXGEN_0_Q, texGenOblique.ToFloatPtr() );
 		renderProgManager.BindShader_Refract( surf->jointCache != 0, useMirror, froxelFogTranslucent );
 		if( surf->jointCache && renderProgManager.ShaderHasOptionalSkinning() )
 		{

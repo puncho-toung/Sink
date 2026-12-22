@@ -913,7 +913,7 @@ static void R_AddSingleLight_Impl( viewLight_t* vLight )
 		vLight->shadowLOD = -1;
 		vLight->shadowFadeOut = 0;
 
-		if( lightCastsShadows )
+		if( lightCastsShadows && ( tr.viewDef->renderView.rdflags & RDF_NOSHADOWS ) == 0 )
 		{
 			float           flod, lodscale;
 			float           projectedRadius;

@@ -30,6 +30,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "precompiled.h"
 #pragma hdrstop
 
+#include <cmath>
+
 #include "RenderCommon.h"
 #include "RenderWorld_lightsets.h"	// TRACK J ( WP-J29 )
 #include "VolumetricFog.h"			// WP-R5: R_VolumetricFogGatherLightGridAreas
@@ -725,12 +727,17 @@ static void R_FindClosestEnvironmentProbes()
 	}
 	// ---- END TRACK J ----
 
-	const int probeCapacity = tr.primaryWorld->envprobeDefs.Num();
+	if( tr.viewDef->renderWorld == NULL )
+	{
+		return;
+	}
+
+	const int probeCapacity = tr.viewDef->renderWorld->envprobeDefs.Num();
 	RenderEnvprobeLocal** viewEnvprobes = ( RenderEnvprobeLocal** )R_FrameAlloc( probeCapacity * sizeof( viewEnvprobes[0] ) );
 	int numViewEnvprobes = 0;
-	for( int i = 0; i < tr.primaryWorld->envprobeDefs.Num(); i++ )
+	for( int i = 0; i < tr.viewDef->renderWorld->envprobeDefs.Num(); i++ )
 	{
-		RenderEnvprobeLocal* vProbe = tr.primaryWorld->envprobeDefs[i];
+		RenderEnvprobeLocal* vProbe = tr.viewDef->renderWorld->envprobeDefs[i];
 		if( vProbe )
 		{
 			// check for being closed off behind a door
@@ -842,8 +849,15 @@ static void R_FindClosestEnvironmentProbes()
 		idVec3 s(0.0f, 0.0f, 0.0f);
 		for (int p = 0; p < 3 && p < numProbes; p++)
 		{
-			s += viewEnvprobes[p]->shIrradiance[i] * bary[p];
+			const idVec3& c = viewEnvprobes[p]->shIrradiance[i];
+			if (std::isfinite(c.x) && std::isfinite(c.y) && std::isfinite(c.z))
+			{
+				s += c * bary[p];
+			}
 		}
+		if (!std::isfinite(s.x)) s.x = 0.0f;
+		if (!std::isfinite(s.y)) s.y = 0.0f;
+		if (!std::isfinite(s.z)) s.z = 0.0f;
 		tr.viewDef->shIrradiance[i].Set(s.x, s.y, s.z, 0.0f);
 	}
 
@@ -978,10 +992,15 @@ static void R_FindClosestEnvironmentProbes2()
 		return;
 	}
 
-	idList<RenderEnvprobeLocal*, TAG_RENDER_ENVPROBE> viewEnvprobes;
-	for( int i = 0; i < tr.primaryWorld->envprobeDefs.Num(); i++ )
+	if( tr.viewDef->renderWorld == NULL )
 	{
-		RenderEnvprobeLocal* vProbe = tr.primaryWorld->envprobeDefs[i];
+		return;
+	}
+
+	idList<RenderEnvprobeLocal*, TAG_RENDER_ENVPROBE> viewEnvprobes;
+	for( int i = 0; i < tr.viewDef->renderWorld->envprobeDefs.Num(); i++ )
+	{
+		RenderEnvprobeLocal* vProbe = tr.viewDef->renderWorld->envprobeDefs[i];
 		if( vProbe )
 		{
 			// check for being closed off behind a door
