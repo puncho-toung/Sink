@@ -352,4 +352,7 @@ idStr	FS_BuildDebugFilePath( const char* subdir, const char* prefix, const char*
 							   bool uniqueSuffix = true, const char* basePath = "fs_savepath" );
 void	FS_WriteDebugFileHeader( idFile* file, const char* commentPrefix = "// " );
 
+bool	FS_LayerPackHoldsFile( const char* relativePath, int layer );
+void	FS_RegisterLayerPath( int layer, const char* relativePath );
+
 #endif /* !__FILESYSTEM_H__ */

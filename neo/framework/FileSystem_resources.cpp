@@ -1421,34 +1421,53 @@ void idFileSystemLocal::Path_f( const idCmdArgs& args )
 //puncho start - MP-A5 (K21, K43)
 /*
 ============
-idFileSystemLocal::AddLayerPath
+idFileSystemLocal::AddLayerPath_Locked
 
+Caller MUST hold layerSetMutex (non-recursive on Linux PTHREAD_MUTEX_ERRORCHECK).
 One loose file of a layer, matched ignoring case as the containers' entries are
 ============
 */
-void idFileSystemLocal::AddLayerPath( int layer, const char* relativePath )
+void idFileSystemLocal::AddLayerPath_Locked( int layer, const char* relativePath )
 {
+	if( layer < 0 || layer > MAX_MOD_LAYERS || relativePath == NULL || relativePath[ 0 ] == '\0' )
+	{
+		return;
+	}
+	idStrStatic< MAX_OSPATH > norm = relativePath;
+	norm.BackSlashesToSlashes();
 	idStrList& paths = layerPaths[layer];
 	idHashIndex& hash = layerPathHash[layer];
-	const int key = hash.GenerateKey( relativePath, false );
+	const int key = hash.GenerateKey( norm, false );
 	for( int i = hash.First( key ); i >= 0; i = hash.Next( i ) )
 	{
-		if( paths[i].Icmp( relativePath ) == 0 )
+		if( paths[i].Icmp( norm ) == 0 )
 		{
 			return;
 		}
 	}
-	hash.Add( key, paths.Append( relativePath ) );
+	hash.Add( key, paths.Append( norm ) );
 }
 
 /*
 ============
-idFileSystemLocal::ListLayerDir
+idFileSystemLocal::AddLayerPath
+============
+*/
+void idFileSystemLocal::AddLayerPath( int layer, const char* relativePath )
+{
+	idScopedCriticalSection lock( layerSetMutex );
+	AddLayerPath_Locked( layer, relativePath );
+}
 
+/*
+============
+idFileSystemLocal::ListLayerDir_Locked
+
+Caller MUST hold layerSetMutex (NEVER calls AddLayerPath; zero lock recursion).
 Lists one directory of a layer, in each of its search paths, once; later queries into it are hash probes
 ============
 */
-void idFileSystemLocal::ListLayerDir( int layer, const char* relativeDir )
+void idFileSystemLocal::ListLayerDir_Locked( int layer, const char* relativeDir )
 {
 	const int key = layerDirHash[layer].GenerateKey( relativeDir, true );
 	for( int i = layerDirHash[layer].First( key ); i >= 0; i = layerDirHash[layer].Next( i ) )
@@ -1472,7 +1491,7 @@ void idFileSystemLocal::ListLayerDir( int layer, const char* relativeDir )
 		ListOSFiles( osPath, "", files );
 		for( int i = 0; i < files.Num(); i++ )
 		{
-			AddLayerPath( layer, ( relativeDir[0] != '\0' ) ? va( "%s/%s", relativeDir, files[i].c_str() ) : files[i].c_str() );
+			AddLayerPath_Locked( layer, ( relativeDir[0] != '\0' ) ? va( "%s/%s", relativeDir, files[i].c_str() ) : files[i].c_str() );
 		}
 	}
 }
@@ -1784,42 +1803,73 @@ void idFileSystemLocal::CreateCRCsForResourceFileList( const idFileList& list )
 			continue;
 		}
 
-		uint32 resourceMagic;
-		currentFile->ReadBig( resourceMagic );
-
-		if( resourceMagic != RESOURCE_FILE_MAGIC )
+		const int64 fileLen64 = currentFile->Length64();
+		uint32 resourceMagic = 0;
+		int tableOffset = 0;
+		int tableLength = 0;
+		int maxEntries = 0;
+		if( fileLen64 < 12 ||
+			currentFile->ReadBig( resourceMagic ) != sizeof( resourceMagic ) ||
+			currentFile->ReadBig( tableOffset ) != sizeof( tableOffset ) ||
+			currentFile->ReadBig( tableLength ) != sizeof( tableLength ) ||
+			!ResourceContainer_ValidateHeader( ( uint64 )fileLen64, resourceMagic, tableOffset, tableLength, maxEntries ) )
 		{
-			idLib::Printf( "Resource file magic number doesn't match, skipping %s.\n", list.GetFile( fileIndex ) );
+			idLib::Printf( "Invalid resource file header, skipping %s.\n", list.GetFile( fileIndex ) );
 			continue;
 		}
 
-		int tableOffset;
-		currentFile->ReadBig( tableOffset );
-
-		int tableLength;
-		currentFile->ReadBig( tableLength );
-
 		// Read in the table
-		currentFile->Seek( tableOffset, FS_SEEK_SET );
+		if( currentFile->Seek64( ( int64 )tableOffset, FS_SEEK_SET ) != 0 )
+		{
+			idLib::Printf( "Failed seeking resource table, skipping %s.\n", list.GetFile( fileIndex ) );
+			continue;
+		}
 
-		int numFileResources;
-		currentFile->ReadBig( numFileResources );
+		int numFileResources = 0;
+		if( currentFile->ReadBig( numFileResources ) != sizeof( numFileResources ) ||
+			numFileResources < 0 || numFileResources > maxEntries )
+		{
+			idLib::Printf( "Invalid resource entry count %d, skipping %s.\n", numFileResources, list.GetFile( fileIndex ) );
+			continue;
+		}
 
 		idList< idResourceCacheEntry > cacheEntries;
 		cacheEntries.SetNum( numFileResources );
 
+		bool entriesValid = true;
 		for( int innerFileIndex = 0; innerFileIndex < numFileResources; ++innerFileIndex )
 		{
-			cacheEntries[innerFileIndex].Read( currentFile.get() );
+			if( !cacheEntries[innerFileIndex].ReadValidated( currentFile.get(), ( uint64 )fileLen64 ) )
+			{
+				entriesValid = false;
+				break;
+			}
+		}
+		if( !entriesValid )
+		{
+			idLib::Printf( "Corrupt resource entry table, skipping %s.\n", list.GetFile( fileIndex ) );
+			continue;
 		}
 
-		// All tables read, now seek to each one and calculate the CRC.
+		// All tables read and bounds-checked, now calculate each entry CRC.
 		idTempArray< unsigned int > innerFileCRCs( numFileResources ); // DG: use int instead of long for 64bit compatibility
+		const char* basePtr = currentFile->GetDataPtr();
 		for( int innerFileIndex = 0; innerFileIndex < numFileResources; ++innerFileIndex )
 		{
-			const char* innerFileDataBegin = currentFile->GetDataPtr() + cacheEntries[innerFileIndex].offset;
-
-			innerFileCRCs[innerFileIndex] = CRC32_BlockChecksum( innerFileDataBegin, cacheEntries[innerFileIndex].length );
+			const int entryLen = cacheEntries[innerFileIndex].length;
+			if( entryLen == 0 )
+			{
+				innerFileCRCs[innerFileIndex] = CRC32_BlockChecksum( NULL, 0 );
+			}
+			else if( basePtr != NULL )
+			{
+				const char* innerFileDataBegin = basePtr + cacheEntries[innerFileIndex].offset;
+				innerFileCRCs[innerFileIndex] = CRC32_BlockChecksum( innerFileDataBegin, ( size_t )entryLen );
+			}
+			else
+			{
+				innerFileCRCs[innerFileIndex] = 0;
+			}
 		}
 
 		// Get the CRC for all the CRCs.
@@ -1860,6 +1910,7 @@ first
 */
 void idFileSystemLocal::ClearLayerSets()
 {
+	idScopedCriticalSection lock( layerSetMutex );
 	for( int i = 0; i <= MAX_MOD_LAYERS; i++ )
 	{
 		layerPaths[i].Clear();

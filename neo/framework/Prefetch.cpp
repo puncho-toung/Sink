@@ -1,11 +1,14 @@
 #include "precompiled.h"
 #pragma hdrstop
 #include "Prefetch.h"
+#include "BinaryContainer.h"
+#include "PositionedIO.h"
 #include "Unzip.h"
 #include "../renderer/Image.h"
 #include "../renderer/BinaryImage.h"
 #include <atomic>
-#include <sys/stat.h>
+
+extern idCVar fs_resourceLoadPriority;
 
 idCVar com_prefetch( "com_prefetch", "0", CVAR_NOCHEAT | CVAR_SYSTEM | CVAR_BOOL, "read the next map's cooked bytes on a private worker" );
 idCVar com_prefetchBudgetMB( "com_prefetchBudgetMB", "256", CVAR_NOCHEAT | CVAR_SYSTEM | CVAR_INTEGER, "maximum prefetched byte buffers", 1, 2048 );
@@ -19,6 +22,10 @@ struct prefetchEntry_t
 	resolvedFile_t source;
 	byte* bytes;
 	int16 altGroup;
+	int16 pairedSourceIdx;
+	bool hasPairedSource;
+	ID_TIME_T expectedSourceTime;
+	uint64 expectedSourceLen;
 	bool ready, used;
 	int error;
 };
@@ -59,6 +66,72 @@ bool Prefetch_IsWorker()
 
 class idPrefetchThread : public idSysThread
 {
+private:
+	void ReadSourceIntoEntry( prefetchEntry_t& entry )
+	{
+		const resolvedFile_t& source = entry.source;
+		fsStat64_t st;
+		entry.error = 1;
+		if( source.length == 0 || source.length > INT_MAX )
+		{
+			entry.error = 2;
+			return;
+		}
+		if( !FS_Stat64( source.osPath, st ) || st.size != source.archiveSize || st.mtime != source.archiveTime )
+		{
+			return;
+		}
+		entry.bytes = ( byte* )Mem_AllocAligned( ( size_t )source.length, 64, TAG_IDFILE );
+		uint64 read = 0;
+		if( entry.bytes != NULL )
+		{
+			if( source.kind == 2 )
+			{
+				// Never share the VFS zip handle or its mutable cursor.
+				unzFile zip = unzOpen( source.osPath );
+				unz_file_info64 info;
+				char name[2048];
+				bool opened = false;
+				if( zip != NULL && unzSetOffset64( zip, source.offset ) == UNZ_OK &&
+					unzGetCurrentFileInfo64( zip, &info, name, sizeof( name ), NULL, 0, NULL, 0 ) == UNZ_OK &&
+					idStr::Cmp( name, source.entryName ) == 0 && info.crc == source.crc &&
+					info.compressed_size == source.compressedSize && info.uncompressed_size == source.length )
+				{
+					opened = unzOpenCurrentFile( zip ) == UNZ_OK;
+					while( opened && read < source.length && !prefetchAbort.load( std::memory_order_relaxed ) && !IsTerminating() )
+					{
+						const int amount = ( int )Min( ( uint64 )65536, source.length - read );
+						const int got = unzReadCurrentFile( zip, entry.bytes + read, amount );
+						if( got <= 0 ) { break; }
+						read += got;
+					}
+				}
+				if( opened && unzCloseCurrentFile( zip ) != UNZ_OK ) { read = 0; }
+				if( zip != NULL ) { unzClose( zip ); }
+			}
+			else
+			{
+				idPositionedFile posFile;
+				if( posFile.Open( source.osPath ) )
+				{
+					while( read < source.length && !prefetchAbort.load( std::memory_order_relaxed ) && !IsTerminating() )
+					{
+						const size_t amount = ( size_t )Min<uint64>( 65536ULL, source.length - read );
+						const int64 got = posFile.ReadAt( source.offset + read, entry.bytes + read, amount, false );
+						if( got <= 0 ) { break; }
+						read += ( uint64 )got;
+					}
+					posFile.Close();
+				}
+			}
+		}
+		entry.error = ( entry.bytes != NULL && read == source.length ) ? 0 : 2;
+		if( entry.error == 0 && ( !FS_Stat64( source.osPath, st ) || st.size != source.archiveSize || st.mtime != source.archiveTime ) )
+		{
+			entry.error = 3;
+		}
+	}
+
 public:
 	virtual int Run()
 	{
@@ -78,61 +151,95 @@ public:
 			requestTail.store( tail + 1, std::memory_order_release );
 			prefetchEntry_t& entry = prefetchEntries[index];
 			const resolvedFile_t& source = entry.source;
-			struct stat st;
-			entry.error = 1;
-			if( stat( source.osPath, &st ) == 0 && ( uint64 )st.st_size == source.archiveSize && st.st_mtime == source.archiveTime )
+			ReadSourceIntoEntry( entry );
+
+			if( entry.error == 0 && entry.bytes != NULL &&
+				source.length >= sizeof( ubcHeader_t ) &&
+				memcmp( entry.bytes, UBC_MAGIC, 4 ) == 0 )
 			{
-				entry.bytes = ( byte* )Mem_Alloc( ( int )source.length, TAG_IDFILE );
-				uint64 read = 0;
-				if( source.kind == 2 )
+				ubcHeader_t hdr;
+				memcpy( &hdr, entry.bytes, sizeof( hdr ) );
+
+				const uint64_t dirBytes = ( hdr.numSections <= UBC_MAX_SECTIONS )
+					? ( uint64_t )hdr.numSections * ( uint64_t )sizeof( ubcSectionEntry_t )
+					: ( uint64_t )UINT64_MAX;
+				ubcSectionEntry_t dir[ UBC_MAX_SECTIONS ];
+				bool hdrValid = ( hdr.numSections <= UBC_MAX_SECTIONS ) &&
+								( ( uint64_t )sizeof( ubcHeader_t ) + dirBytes <= ( uint64_t )source.length );
+				if( hdrValid )
 				{
-					// Never share the VFS zip handle or its mutable cursor.
-					unzFile zip = unzOpen( source.osPath );
-					unz_file_info64 info;
-					char name[2048];
-					bool opened = false;
-					if( zip != NULL && unzSetOffset64( zip, source.offset ) == UNZ_OK &&
-						unzGetCurrentFileInfo64( zip, &info, name, sizeof( name ), NULL, 0, NULL, 0 ) == UNZ_OK &&
-						idStr::Cmp( name, source.entryName ) == 0 && info.crc == source.crc &&
-						info.compressed_size == source.compressedSize && info.uncompressed_size == source.length )
+					if( dirBytes > 0 )
 					{
-						opened = unzOpenCurrentFile( zip ) == UNZ_OK;
-						while( opened && read < source.length && !prefetchAbort.load( std::memory_order_relaxed ) && !IsTerminating() )
-						{
-							const int amount = ( int )Min( ( uint64 )65536, source.length - read );
-							const int got = unzReadCurrentFile( zip, entry.bytes + read, amount );
-							if( got <= 0 ) { break; }
-							read += got;
-						}
+						memcpy( dir, entry.bytes + sizeof( ubcHeader_t ), ( size_t )dirBytes );
 					}
-					if( opened && unzCloseCurrentFile( zip ) != UNZ_OK ) { read = 0; }
-					if( zip != NULL ) { unzClose( zip ); }
+					hdrValid = idBinContainerReader::ValidateHeaderAndDirectory( hdr, dir, ( uint64_t )source.length, NULL, 1, 0xFFFFu, NULL );
+				}
+
+				if( !hdrValid )
+				{
+					entry.error = 5;
+				}
+				else if( ( hdr.containerFlags & UBC_FLAG_FROM_SOURCE_CACHE ) != 0u && entry.hasPairedSource &&
+						 ( hdr.sourceTimestamp != ( int64_t )entry.expectedSourceTime ||
+						   hdr.sourceLength != ( uint64_t )entry.expectedSourceLen ) )
+				{
+					entry.error = 4;
 				}
 				else
 				{
-					FILE* file = fopen( source.osPath, "rb" );
-					if( file != NULL )
+					static constexpr size_t kCrcSliceBytes = 1024u * 1024u;
+					for( uint16_t s = 0; s < hdr.numSections && entry.error == 0; ++s )
 					{
-						if( fseek( file, ( long )source.offset, SEEK_SET ) == 0 )
+						const ubcSectionEntry_t& sec = dir[ s ];
+						if( ( sec.flags & UBC_SEC_FLAG_HAS_CRC32 ) != 0u )
 						{
-							while( read < source.length && !prefetchAbort.load( std::memory_order_relaxed ) && !IsTerminating() )
+							uint32_t crc = UbcCRC32_Init();
+							size_t done = 0;
+							const size_t total = ( size_t )sec.size;
+							while( done < total )
 							{
-								const int amount = ( int )Min( ( uint64 )65536, source.length - read );
-								const size_t got = fread( entry.bytes + read, 1, amount, file );
-								if( got == 0 ) { break; }
-								read += got;
+								if( prefetchAbort.load( std::memory_order_relaxed ) || IsTerminating() )
+								{
+									entry.error = 2;
+									break;
+								}
+								const size_t chunk = Min<size_t>( kCrcSliceBytes, total - done );
+								crc = UbcCRC32_Update( crc, entry.bytes + ( size_t )sec.offset + done, chunk );
+								done += chunk;
+							}
+							if( entry.error == 0 && UbcCRC32_Finish( crc ) != sec.crc32 )
+							{
+								entry.error = 5;
 							}
 						}
-						fclose( file );
 					}
 				}
-				entry.error = read == source.length ? 0 : 2;
-				if( stat( source.osPath, &st ) != 0 || ( uint64 )st.st_size != source.archiveSize || st.st_mtime != source.archiveTime ) { entry.error = 3; }
 			}
-			// At most 4096 requests exist, so the completion ring cannot wrap onto unread data.
-			const int head = completionHead.load( std::memory_order_relaxed );
+
+			int fallbackIdx = -1;
+			if( entry.error == 4 && entry.hasPairedSource &&
+				entry.pairedSourceIdx >= 0 && entry.pairedSourceIdx < entryCount )
+			{
+				Mem_FreeAligned( entry.bytes );
+				entry.bytes = NULL;
+				if( !prefetchAbort.load( std::memory_order_relaxed ) && !IsTerminating() )
+				{
+					fallbackIdx = entry.pairedSourceIdx;
+					ReadSourceIntoEntry( prefetchEntries[ fallbackIdx ] );
+				}
+			}
+
+			// At most 4096 requests exist, and paired source entries are skipped in Pump when
+			// their cache entry is scheduled, so total completion pushes stay <= MAX_PREFETCH_ENTRIES.
+			int head = completionHead.load( std::memory_order_relaxed );
 			completionRing[head % MAX_PREFETCH_ENTRIES] = index;
-			completionHead.store( head + 1, std::memory_order_release );
+			head++;
+			if( fallbackIdx >= 0 )
+			{
+				completionRing[head % MAX_PREFETCH_ENTRIES] = fallbackIdx;
+				head++;
+			}
+			completionHead.store( head, std::memory_order_release );
 		}
 		onPrefetchWorker = false;
 		workerFinished.store( true, std::memory_order_release );
@@ -170,7 +277,7 @@ static void Prefetch_Drain( int limit, uint64 deadline, uint64 sliceBudget )
 		entry.ready = entry.error == 0;
 		if( entry.error != 0 )
 		{
-			Mem_Free( entry.bytes );
+			Mem_FreeAligned( entry.bytes );
 			entry.bytes = NULL;
 		}
 		completedCount++;
@@ -208,7 +315,7 @@ void Prefetch_StopWorker()
 void Prefetch_Clear()
 {
 	Prefetch_StopWorker();
-	for( int i = 0; i < entryCount; i++ ) { Mem_Free( prefetchEntries[i].bytes ); }
+	for( int i = 0; i < entryCount; i++ ) { Mem_FreeAligned( prefetchEntries[i].bytes ); }
 	entryCount = resolveIndex = completedCount = hitCount = missCount = skippedCount = 0;
 	reservedBytes = hitBytes = maxSliceUs = 0;
 	maxResolveUs = maxResolveStepUs = maxCompletionUs = maxPublishUs = maxRequestUs = 0;
@@ -227,25 +334,31 @@ void Prefetch_Clear()
 	fileSystem->ReleasePrefetchResource();
 }
 
-static void Prefetch_Add( const char* path, int altGroup = -1 )
+static int Prefetch_Add( const char* path, int altGroup = -1 )
 {
-	if( entryCount == MAX_PREFETCH_ENTRIES || idStr::Length( path ) >= MAX_OSPATH ) { skippedCount++; return; }
+	if( entryCount == MAX_PREFETCH_ENTRIES || idStr::Length( path ) >= MAX_OSPATH ) { skippedCount++; return -1; }
 	idStrStatic< MAX_OSPATH > name = path;
 	name.BackSlashesToSlashes();
 	name.ToLower();
 	const int key = prefetchHash.GenerateKey( name, false );
 	for( int i = prefetchHash.First( key ); i != -1; i = prefetchHash.Next( i ) )
 	{
-		if( name == prefetchEntries[i].path ) { return; }
+		if( name == prefetchEntries[i].path ) { return i; }
 	}
 	// source stays unset until LocateFile fills it; nothing reads it before ready
-	prefetchEntry_t& entry = prefetchEntries[entryCount];
+	const int idx = entryCount++;
+	prefetchEntry_t& entry = prefetchEntries[idx];
 	idStr::Copynz( entry.path, name, MAX_OSPATH );
 	entry.bytes = NULL;
 	entry.altGroup = ( int16 )altGroup;
+	entry.pairedSourceIdx = -1;
+	entry.hasPairedSource = false;
+	entry.expectedSourceTime = 0;
+	entry.expectedSourceLen = 0;
 	entry.ready = entry.used = false;
 	entry.error = 0;
-	prefetchHash.Add( key, entryCount++ );
+	prefetchHash.Add( key, idx );
+	return idx;
 }
 
 static void Prefetch_AddPreload( const preloadEntry_s& p )
@@ -318,19 +431,33 @@ void Prefetch_Request( const char* mapName )
 	{
 		fileSystem->MountPrefetchResource( va( "%s.resources", base.c_str() ) );
 	}
-	Prefetch_Add( va( "maps/%s.map", map.c_str() ) );
-	Prefetch_Add( va( "generated/maps/%s.bproc", map.c_str() ) );
-	Prefetch_Add( va( "maps/%s.proc", map.c_str() ) );
-	Prefetch_Add( va( "generated/maps/%s.bcm", map.c_str() ) );
-	Prefetch_Add( va( "maps/%s.cm", map.c_str() ) );
-	Prefetch_Add( va( "generated/guis/%s.bgui", map.c_str() ) );
-	Prefetch_Add( va( "generated/maps/%s.bpvs", map.c_str() ) );
-	Prefetch_Add( va( "maps/%s.lightgrid", map.c_str() ) );
-	const bool useBinaryAAS = cvarSystem->GetCVarBool( "aas_loadBinary" );
 	auto allocAltGroup = []() -> int
 	{
 		return ( altGroupCount < MAX_PREFETCH_ALT_GROUPS ) ? altGroupCount++ : -1;
 	};
+	Prefetch_Add( va( "maps/%s.map", map.c_str() ) );
+	{
+		const int procGrp = allocAltGroup();
+		const int genProcIdx = Prefetch_Add( va( "generated/maps/%s.bproc", map.c_str() ), procGrp );
+		const int srcProcIdx = Prefetch_Add( va( "maps/%s.proc", map.c_str() ), procGrp );
+		if( genProcIdx >= 0 && srcProcIdx >= 0 )
+		{
+			prefetchEntries[genProcIdx].pairedSourceIdx = ( int16 )srcProcIdx;
+		}
+	}
+	{
+		const int cmGrp = allocAltGroup();
+		const int genCmIdx = Prefetch_Add( va( "generated/maps/%s.bcm", map.c_str() ), cmGrp );
+		const int srcCmIdx = Prefetch_Add( va( "maps/%s.cm", map.c_str() ), cmGrp );
+		if( genCmIdx >= 0 && srcCmIdx >= 0 )
+		{
+			prefetchEntries[genCmIdx].pairedSourceIdx = ( int16 )srcCmIdx;
+		}
+	}
+	Prefetch_Add( va( "generated/guis/%s.bgui", map.c_str() ) );
+	Prefetch_Add( va( "generated/maps/%s.bpvs", map.c_str() ) );
+	Prefetch_Add( va( "maps/%s.lightgrid", map.c_str() ) );
+	const bool useBinaryAAS = cvarSystem->GetCVarBool( "aas_loadBinary" );
 	const idDeclEntityDef* aasTypes = static_cast<const idDeclEntityDef*>( declManager->FindType( DECL_ENTITYDEF, "aas_types", false ) );
 	if( aasTypes != NULL )
 	{
@@ -471,10 +598,39 @@ void Prefetch_Pump()
 			continue;
 		}
 		const bool resolved = fileSystem->LocateFile( entry.path, entry.source, FSFLAG_SEARCH_DIRS | RESOLVE_PREDICTED );
+		bool skipShadowedCache = false;
+		if( resolved && entry.pairedSourceIdx >= 0 && entry.pairedSourceIdx < entryCount )
+		{
+			const char* srcPath = prefetchEntries[entry.pairedSourceIdx].path;
+			resolvedFile_t pairedSrc;
+			if( fileSystem->LocateFile( srcPath, pairedSrc, FSFLAG_SEARCH_DIRS | RESOLVE_PREDICTED ) )
+			{
+				const int genLayer = fileSystem->GetFileLayer( entry.path );
+				const int srcLayer = fileSystem->GetFileLayer( srcPath );
+				const bool resourcePriority = ( fs_resourceLoadPriority.GetInteger() == 1 );
+				if( fileSystem->InProductionMode() || ( entry.source.kind != 0 && resourcePriority && srcLayer <= genLayer ) )
+				{
+					entry.hasPairedSource = false;
+				}
+				else if( entry.source.kind != 0 && srcLayer > genLayer )
+				{
+					skipShadowedCache = true;
+				}
+				else
+				{
+					prefetchEntries[entry.pairedSourceIdx].source = pairedSrc;
+					entry.hasPairedSource = true;
+					entry.expectedSourceTime = pairedSrc.timestamp;
+					entry.expectedSourceLen = pairedSrc.length;
+				}
+			}
+		}
 		const uint64 resolveUs = Sys_Microseconds() - stepStart;
 		maxResolveUs = Max( maxResolveUs, resolveUs );
 		resolveOverruns += resolveUs > sliceBudget;
-		if( !resolved || entry.source.length == 0 || entry.source.length > INT_MAX || entry.source.length > budget - Min( reservedBytes, budget ) )
+		const uint64 fallbackLen = ( entry.hasPairedSource && entry.expectedSourceLen <= INT_MAX ) ? entry.expectedSourceLen : 0;
+		const uint64 reserveLen = Max<uint64>( entry.source.length, fallbackLen );
+		if( skipShadowedCache || !resolved || entry.source.length == 0 || entry.source.length > INT_MAX || reserveLen > budget - Min( reservedBytes, budget ) )
 		{
 			skippedCount++;
 		}
@@ -484,7 +640,7 @@ void Prefetch_Pump()
 			{
 				altGroupResolved[entry.altGroup] = true;
 			}
-			reservedBytes += entry.source.length;
+			reservedBytes += reserveLen;
 			// Charge ordering to the admitted step. Preserve map-own priority and
 			// stable container/offset ordering within this bounded ready batch.
 			int j = batchCount;
@@ -574,7 +730,7 @@ idFile* Prefetch_Take( const char* path, const resolvedFile_t& source )
 	// as it was allocated), so an opener that keeps it past EndLevelLoad (a RoQ cinematic) never reads freed
 	// bytes; a second open of the path goes to the VFS
 	idFile_Memory* file = new( TAG_IDFILE ) idFile_Memory( path, ( const char* )entry.bytes, ( int )entry.source.length );
-	file->TakeDataOwnership();
+	file->TakeDataOwnership( 64 );
 	file->SetTimestamp( entry.source.timestamp );
 	entry.bytes = NULL;
 	entry.ready = false;

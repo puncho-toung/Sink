@@ -4,11 +4,13 @@ add_definitions(-DDMAP -D__DOOM_DLL__)
 # MC_ for MAP COMPILER
 set(MC_INCLUDES
 	#TypeInfoGen.h
+	ToolCancelGuard.h
 	)
 set(MC_SOURCES
 	#TypeInfoGen.cpp
 	#main.cpp
 	precompiled.cpp
+	ToolCancelGuard.cpp
 	)
 
 file(GLOB MC_DMAP_INCLUDES dmap/*.h)
@@ -50,6 +52,9 @@ set(MC_DECLS_SOURCES
 	)
 
 set(MC_FRAMEWORK_INCLUDES 
+	../../framework/AtomicFileStage.h
+	../../framework/BinaryContainer.h
+	../../framework/BinaryContainerTools.h
 	../../framework/CmdSystem.h
 	../../framework/CVarSystem.h
 	../../framework/File.h
@@ -59,9 +64,13 @@ set(MC_FRAMEWORK_INCLUDES
 	../../framework/FileSystem.h
 	../../framework/FileSystem_local.h
 	../../framework/Licensee.h
+	../../framework/PositionedIO.h
 	../../idlib/precompiled.h
 	)
 set(MC_FRAMEWORK_SOURCES
+	../../framework/AtomicFileStage.cpp
+	../../framework/BinaryContainer.cpp
+	../../framework/BinaryContainerTools.cpp
 	../../framework/CmdSystem.cpp
 	../../framework/CVarSystem.cpp
 	../../framework/File.cpp
@@ -71,6 +80,7 @@ set(MC_FRAMEWORK_SOURCES
 	../../framework/FileSystem.cpp
 	../../framework/FileSystem_resources.cpp
 	../../framework/FileSystem_open.cpp
+	../../framework/PositionedIO.cpp
 	)
 
 set(MC_RENDERER_INCLUDES 

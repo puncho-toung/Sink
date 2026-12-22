@@ -921,6 +921,7 @@ file(GLOB GAMED3XP_SCRIPT_INCLUDES d3xp/script/*.h)
 file(GLOB GAMED3XP_SCRIPT_SOURCES d3xp/script/*.cpp)
 
 file(GLOB COMPILER_INCLUDES tools/compilers/*.h)
+set(COMPILER_ROOT_SOURCES tools/compilers/ToolCancelGuard.cpp)
 
 file(GLOB COMPILER_AAS_INCLUDES tools/compilers/aas/*.h)
 file(GLOB COMPILER_AAS_SOURCES tools/compilers/aas/*.cpp)
@@ -1118,7 +1119,7 @@ source_group("game-d3xp\\physics" FILES ${GAMED3XP_PHYSICS_SOURCES})
 source_group("game-d3xp\\script" FILES ${GAMED3XP_SCRIPT_INCLUDES})
 source_group("game-d3xp\\script" FILES ${GAMED3XP_SCRIPT_SOURCES})
 
-source_group("tools\\compilers" FILES ${COMPILER_INCLUDES})
+source_group("tools\\compilers" FILES ${COMPILER_INCLUDES} ${COMPILER_ROOT_SOURCES})
 
 source_group("tools\\compilers\\aasbuild" FILES ${COMPILER_AAS_INCLUDES})
 source_group("tools\\compilers\\aasbuild" FILES ${COMPILER_AAS_SOURCES})
@@ -1216,6 +1217,7 @@ set(RBDOOM3_SOURCES
 			${SWF_SOURCES}
 			${COMMON_SOURCES}
 			
+			${COMPILER_ROOT_SOURCES}
 			${COMPILER_AAS_SOURCES}
 			${COMPILER_DMAP_SOURCES}
 			

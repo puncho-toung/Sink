@@ -32,6 +32,8 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "AASBuild_local.h"
+#include "../ToolCancelGuard.h"
+#include "../../../framework/AtomicFileStage.h"
 #include "../compiler_public.h" //puncho - TC1
 #include "../dmap/CompilerPhase.h" //puncho - TC0
 #include "../../../aas/AASFile_router.h"	//puncho - R2 router
@@ -62,234 +64,11 @@ static void RemoveRouterArtifactsOnly( const idStr& aasName );
 static void RemoveRouterFiles( const idStr& aasName );
 //puncho end - R2 router
 
-// WP-AD8 (Gate AAS-D3): Process-group / Job-object cancel safety & staged .tmp tracking
-static constexpr int AAS_MAX_ACTIVE_TMP_PATHS = 16;
-static constexpr int AAS_MAX_TMP_OSPATH_LEN = 4096;
-static char g_activeTmpPaths[AAS_MAX_ACTIVE_TMP_PATHS][AAS_MAX_TMP_OSPATH_LEN];
-
-static int AASBuild_GetPid()
-{
-#ifdef _WIN32
-	return ( int )GetCurrentProcessId();
-#else
-	return ( int )getpid();
-#endif
-}
-
-static idStr AASBuild_MakeTempPath( const idStr& finalPath )
-{
-	return va( "%s.tmp.%d", finalPath.c_str(), AASBuild_GetPid() );
-}
-
-#ifdef _WIN32
-static std::atomic<int> g_activeTmpUsed[AAS_MAX_ACTIVE_TMP_PATHS];
-static wchar_t g_activeTmpPathsW[AAS_MAX_ACTIVE_TMP_PATHS][AAS_MAX_TMP_OSPATH_LEN];
-static std::atomic<HANDLE> g_activeBakeJob( NULL );
-static std::atomic<HANDLE> g_activeBakeProc( NULL );
-
-static bool AASBuild_Utf8ToWide( const char* utf8, std::wstring& out )
-{
-	out.clear();
-	if( utf8 == NULL || utf8[0] == '\0' )
-	{
-		return true;
-	}
-	const int len = MultiByteToWideChar( CP_UTF8, 0, utf8, -1, NULL, 0 );
-	if( len <= 0 )
-	{
-		return false;
-	}
-	out.resize( ( size_t )len - 1 );
-	if( len > 1 && MultiByteToWideChar( CP_UTF8, 0, utf8, -1, &out[0], len ) == 0 )
-	{
-		out.clear();
-		return false;
-	}
-	return true;
-}
-
-static std::wstring AASBuild_QuoteWin32Arg( const std::wstring& arg )
-{
-	std::wstring out;
-	out.push_back( L'"' );
-	size_t backslashes = 0;
-	for( size_t i = 0; i < arg.size(); i++ )
-	{
-		if( arg[i] == L'\\' )
-		{
-			backslashes++;
-		}
-		else if( arg[i] == L'"' )
-		{
-			out.append( backslashes * 2 + 1, L'\\' );
-			out.push_back( L'"' );
-			backslashes = 0;
-		}
-		else
-		{
-			if( backslashes > 0 )
-			{
-				out.append( backslashes, L'\\' );
-				backslashes = 0;
-			}
-			out.push_back( arg[i] );
-		}
-	}
-	if( backslashes > 0 )
-	{
-		out.append( backslashes * 2, L'\\' );
-	}
-	out.push_back( L'"' );
-	return out;
-}
-
-static BOOL WINAPI AASBuild_WinConsoleCtrlHandler( DWORD ctrlType )
-{
-	if( ctrlType == CTRL_C_EVENT || ctrlType == CTRL_BREAK_EVENT ||
-			ctrlType == CTRL_CLOSE_EVENT || ctrlType == CTRL_SHUTDOWN_EVENT )
-	{
-		HANDLE hJob = g_activeBakeJob.exchange( NULL, std::memory_order_acq_rel );
-		HANDLE hProc = g_activeBakeProc.exchange( NULL, std::memory_order_acq_rel );
-		if( hJob != NULL )
-		{
-			TerminateJobObject( hJob, 130 );
-			CloseHandle( hJob );
-		}
-		if( hProc != NULL )
-		{
-			WaitForSingleObject( hProc, 5000 );
-			CloseHandle( hProc );
-		}
-		for( int i = 0; i < AAS_MAX_ACTIVE_TMP_PATHS; i++ )
-		{
-			if( g_activeTmpUsed[i].load( std::memory_order_acquire ) != 0 && g_activeTmpPathsW[i][0] != L'\0' )
-			{
-				for( int retry = 0; retry < 5; retry++ )
-				{
-					if( DeleteFileW( g_activeTmpPathsW[i] ) || GetLastError() == ERROR_FILE_NOT_FOUND )
-					{
-						break;
-					}
-					Sleep( 20 );
-				}
-			}
-		}
-		ExitProcess( 130 );
-	}
-	return FALSE;
-}
-
+// WP-BC0 / WP-AD8 (Gate AAS-D3): Thin forwarder to shared ToolCancelGuard
 void AASBuild_RegisterCancelHandlers()
 {
-	static bool installed = false;
-	if( installed )
-	{
-		return;
-	}
-	installed = true;
-	SetConsoleCtrlHandler( AASBuild_WinConsoleCtrlHandler, TRUE );
+	ToolCancelGuard_RegisterHandlers();
 }
-
-static int AASBuild_RegisterActiveTmpOSPath( const char* osPath )
-{
-	if( osPath == NULL || osPath[0] == '\0' || strlen( osPath ) >= ( size_t )AAS_MAX_TMP_OSPATH_LEN )
-	{
-		return -1;
-	}
-	for( int i = 0; i < AAS_MAX_ACTIVE_TMP_PATHS; i++ )
-	{
-		if( g_activeTmpUsed[i].load( std::memory_order_acquire ) == 0 )
-		{
-			idStr::Copynz( g_activeTmpPaths[i], osPath, AAS_MAX_TMP_OSPATH_LEN );
-			const int wlen = MultiByteToWideChar( CP_UTF8, 0, osPath, -1, g_activeTmpPathsW[i], AAS_MAX_TMP_OSPATH_LEN );
-			if( wlen <= 0 )
-			{
-				g_activeTmpPaths[i][0] = '\0';
-				g_activeTmpPathsW[i][0] = L'\0';
-				return -1;
-			}
-			g_activeTmpUsed[i].store( 1, std::memory_order_release );
-			return i;
-		}
-	}
-	return -1;
-}
-
-static void AASBuild_UnregisterActiveTmpSlot( int slot )
-{
-	if( slot >= 0 && slot < AAS_MAX_ACTIVE_TMP_PATHS )
-	{
-		g_activeTmpUsed[slot].store( 0, std::memory_order_release );
-	}
-}
-#else
-static volatile sig_atomic_t g_activeTmpUsed[AAS_MAX_ACTIVE_TMP_PATHS];
-static volatile sig_atomic_t g_activeBakePgid = 0;
-
-static void AASBuild_PosixSignalHandler( int sig )
-{
-	const pid_t pgid = ( pid_t )g_activeBakePgid;
-	if( pgid > 0 )
-	{
-		kill( -pgid, SIGTERM );
-		int st = 0;
-		while( waitpid( -pgid, &st, 0 ) < 0 && errno == EINTR ) {}
-	}
-	for( int i = 0; i < AAS_MAX_ACTIVE_TMP_PATHS; i++ )
-	{
-		if( g_activeTmpUsed[i] != 0 && g_activeTmpPaths[i][0] != '\0' )
-		{
-			unlink( g_activeTmpPaths[i] );
-		}
-	}
-	_exit( 128 + sig );
-}
-
-void AASBuild_RegisterCancelHandlers()
-{
-	static bool installed = false;
-	if( installed )
-	{
-		return;
-	}
-	installed = true;
-	struct sigaction sa;
-	memset( &sa, 0, sizeof( sa ) );
-	sa.sa_handler = AASBuild_PosixSignalHandler;
-	sigemptyset( &sa.sa_mask );
-	sa.sa_flags = 0;
-	sigaction( SIGINT, &sa, NULL );
-	sigaction( SIGTERM, &sa, NULL );
-}
-
-static int AASBuild_RegisterActiveTmpOSPath( const char* osPath )
-{
-	if( osPath == NULL || osPath[0] == '\0' || strlen( osPath ) >= ( size_t )AAS_MAX_TMP_OSPATH_LEN )
-	{
-		return -1;
-	}
-	for( int i = 0; i < AAS_MAX_ACTIVE_TMP_PATHS; i++ )
-	{
-		if( g_activeTmpUsed[i] == 0 )
-		{
-			idStr::Copynz( g_activeTmpPaths[i], osPath, AAS_MAX_TMP_OSPATH_LEN );
-			std::atomic_signal_fence( std::memory_order_release );
-			g_activeTmpUsed[i] = 1;
-			return i;
-		}
-	}
-	return -1;
-}
-
-static void AASBuild_UnregisterActiveTmpSlot( int slot )
-{
-	if( slot >= 0 && slot < AAS_MAX_ACTIVE_TMP_PATHS )
-	{
-		g_activeTmpUsed[slot] = 0;
-		std::atomic_signal_fence( std::memory_order_release );
-	}
-}
-#endif
 
 struct aasScopedTmpPath_t
 {
@@ -312,14 +91,14 @@ struct aasScopedTmpPath_t
 		{
 			fileSystem->RemoveFile( relTmp.c_str() );
 		}
-		AASBuild_UnregisterActiveTmpSlot( slot );
+		ToolCancelGuard_UnregisterActiveTmpSlot( slot );
 		slot = -1;
 		relTmp = inRelTmp;
 		committed = relTmp.IsEmpty();
 		if( !relTmp.IsEmpty() )
 		{
 			const idStr osPath = fileSystem->RelativePathToOSPath( relTmp.c_str(), "fs_basepath" );
-			slot = AASBuild_RegisterActiveTmpOSPath( osPath.c_str() );
+			slot = ToolCancelGuard_RegisterActiveTmpOSPath( osPath.c_str() );
 		}
 	}
 
@@ -334,7 +113,7 @@ struct aasScopedTmpPath_t
 			return false;
 		}
 		committed = true;
-		AASBuild_UnregisterActiveTmpSlot( slot );
+		ToolCancelGuard_UnregisterActiveTmpSlot( slot );
 		slot = -1;
 		return true;
 	}
@@ -342,7 +121,7 @@ struct aasScopedTmpPath_t
 	void ReleaseWithoutDelete()
 	{
 		committed = true;
-		AASBuild_UnregisterActiveTmpSlot( slot );
+		ToolCancelGuard_UnregisterActiveTmpSlot( slot );
 		slot = -1;
 	}
 
@@ -352,7 +131,7 @@ struct aasScopedTmpPath_t
 		{
 			fileSystem->RemoveFile( relTmp.c_str() );
 		}
-		AASBuild_UnregisterActiveTmpSlot( slot );
+		ToolCancelGuard_UnregisterActiveTmpSlot( slot );
 		slot = -1;
 	}
 };
@@ -2735,11 +2514,11 @@ bool idAASBuild::WriteAASOutputs( const idStr& aasName, unsigned int mapFileCRC,
 		return false;
 	}
 
-	const idStr aasTmp = AASBuild_MakeTempPath( aasName );
+	const idStr aasTmp = ToolCancelGuard_MakeTempPath( aasName );
 	const idStr baasName = aasName + ".baas";
-	const idStr baasTmp = AASBuild_MakeTempPath( baasName );
+	const idStr baasTmp = ToolCancelGuard_MakeTempPath( baasName );
 	const idStr visName = aasName + ".aasvis";
-	const idStr visTmp = AASBuild_MakeTempPath( visName );
+	const idStr visTmp = ToolCancelGuard_MakeTempPath( visName );
 
 	// Clean up any stale staged .tmp files from an interrupted earlier run.
 	fileSystem->RemoveFile( ( aasName + ".tmp" ).c_str() );
@@ -3105,6 +2884,7 @@ RunAAS_f
 */
 bool RunAAS( const idCmdArgs& args ) //puncho - TC1: return before command Error
 {
+	idScopedAtomicToolMode toolModeScope;
 	bool succeeded = true;
 	int i;
 	idAASBuild aas;
@@ -3572,7 +3352,7 @@ static bool BakeRouterLists( const char* rtgName, const char* listsName, bool is
 		return true;
 	}
 
-	const idStr listsTmp = AASBuild_MakeTempPath( listsName );
+	const idStr listsTmp = ToolCancelGuard_MakeTempPath( listsName );
 	const idStr listsTmpCert = listsTmp + ".certificate.txt";
 	fileSystem->RemoveFile( va( "%s.tmp", listsName ) );
 	fileSystem->RemoveFile( va( "%s.tmp.certificate.txt", listsName ) );
@@ -3596,11 +3376,11 @@ static bool BakeRouterLists( const char* rtgName, const char* listsName, bool is
 	int result = -1;
 #ifdef _WIN32
 	std::wstring wTool, wLevels, wFmtStr, wRtgOS, wOutTmpOS;
-	if( !AASBuild_Utf8ToWide( tool.c_str(), wTool ) ||
-			!AASBuild_Utf8ToWide( levels, wLevels ) ||
-			!AASBuild_Utf8ToWide( fmtStr, wFmtStr ) ||
-			!AASBuild_Utf8ToWide( rtgOS.c_str(), wRtgOS ) ||
-			!AASBuild_Utf8ToWide( outTmpOS.c_str(), wOutTmpOS ) )
+	if( !ToolCancelGuard_Utf8ToWide( tool.c_str(), wTool ) ||
+			!ToolCancelGuard_Utf8ToWide( levels, wLevels ) ||
+			!ToolCancelGuard_Utf8ToWide( fmtStr, wFmtStr ) ||
+			!ToolCancelGuard_Utf8ToWide( rtgOS.c_str(), wRtgOS ) ||
+			!ToolCancelGuard_Utf8ToWide( outTmpOS.c_str(), wOutTmpOS ) )
 	{
 		scopedCertPtr->Reset( idStr() );
 		scopedListsPtr->Reset( idStr() );
@@ -3608,11 +3388,11 @@ static bool BakeRouterLists( const char* rtgName, const char* listsName, bool is
 		return false;
 	}
 
-	std::wstring cmdLine = AASBuild_QuoteWin32Arg( wTool );
+	std::wstring cmdLine = ToolCancelGuard_QuoteWin32Arg( wTool );
 	cmdLine += L" 2 ";
-	cmdLine += AASBuild_QuoteWin32Arg( wLevels );
+	cmdLine += ToolCancelGuard_QuoteWin32Arg( wLevels );
 	cmdLine += L" FB 1 0 ";
-	cmdLine += AASBuild_QuoteWin32Arg( wOutTmpOS );
+	cmdLine += ToolCancelGuard_QuoteWin32Arg( wOutTmpOS );
 
 	static const wchar_t* const strippedVars[] =
 	{
@@ -3732,24 +3512,11 @@ static bool BakeRouterLists( const char* rtgName, const char* listsName, bool is
 	}
 
 	HANDLE hProcWait = NULL;
-	if( DuplicateHandle( GetCurrentProcess(), pi.hProcess, GetCurrentProcess(), &hProcWait, SYNCHRONIZE, FALSE, 0 ) )
-	{
-		g_activeBakeProc.store( hProcWait, std::memory_order_release );
-	}
-	g_activeBakeJob.store( hJob, std::memory_order_release );
+	DuplicateHandle( GetCurrentProcess(), pi.hProcess, GetCurrentProcess(), &hProcWait, SYNCHRONIZE, FALSE, 0 );
+	ToolCancelGuard_SetActiveBakeHandles( hJob, hProcWait );
 	if( ResumeThread( pi.hThread ) == ( DWORD )-1 )
 	{
-		HANDLE oldJob = g_activeBakeJob.exchange( NULL, std::memory_order_acq_rel );
-		HANDLE oldProc = g_activeBakeProc.exchange( NULL, std::memory_order_acq_rel );
-		if( oldJob != NULL )
-		{
-			TerminateJobObject( oldJob, 1 );
-			CloseHandle( oldJob );
-		}
-		if( oldProc != NULL )
-		{
-			CloseHandle( oldProc );
-		}
+		ToolCancelGuard_ClearActiveBakeHandles( true );
 		CloseHandle( pi.hThread );
 		CloseHandle( pi.hProcess );
 		scopedCertPtr->Reset( idStr() );
@@ -3765,18 +3532,9 @@ static bool BakeRouterLists( const char* rtgName, const char* listsName, bool is
 		exitCode = 1;
 	}
 
-	HANDLE oldJob = g_activeBakeJob.exchange( NULL, std::memory_order_acq_rel );
-	HANDLE oldProc = g_activeBakeProc.exchange( NULL, std::memory_order_acq_rel );
+	ToolCancelGuard_ClearActiveBakeHandles();
 	CloseHandle( pi.hThread );
 	CloseHandle( pi.hProcess );
-	if( oldJob != NULL )
-	{
-		CloseHandle( oldJob );
-	}
-	if( oldProc != NULL )
-	{
-		CloseHandle( oldProc );
-	}
 	result = ( int )exitCode;
 #else
 	// Build clean child environment in parent before fork() so the child calls only async-signal-safe syscalls.
@@ -3876,8 +3634,7 @@ static bool BakeRouterLists( const char* rtgName, const char* listsName, bool is
 	}
 
 	setpgid( pid, pid );
-	g_activeBakePgid = ( sig_atomic_t )pid;
-	std::atomic_signal_fence( std::memory_order_release );
+	ToolCancelGuard_SetActiveBakePgid( ( int )pid );
 	sigprocmask( SIG_SETMASK, &oldMask, NULL );
 
 	int status = 0;
@@ -3889,8 +3646,7 @@ static bool BakeRouterLists( const char* rtgName, const char* listsName, bool is
 	while( wret == -1 && errno == EINTR );
 
 	sigprocmask( SIG_BLOCK, &blockMask, &oldMask );
-	g_activeBakePgid = 0;
-	std::atomic_signal_fence( std::memory_order_release );
+	ToolCancelGuard_SetActiveBakePgid( 0 );
 	sigprocmask( SIG_SETMASK, &oldMask, NULL );
 
 	if( wret == pid )
@@ -4059,7 +3815,7 @@ static bool AASBuild_StageProfileForFile(
 	// WP-AD8 (Gate AAS-D3): Clean up stale staged .tmp files before writing router outputs.
 	const idStr stem = aasName + "." + labels[profile];
 	const idStr outName = stem + ".rtg";
-	const idStr outTmp = AASBuild_MakeTempPath( outName );
+	const idStr outTmp = ToolCancelGuard_MakeTempPath( outName );
 	fileSystem->RemoveFile( ( outName + ".tmp" ).c_str() );
 	fileSystem->RemoveFile( outTmp.c_str() );
 	fileSystem->RemoveFile( ( stem + ".nlw4.tmp" ).c_str() );

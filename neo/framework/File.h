@@ -46,6 +46,10 @@ typedef enum
 } fsOrigin_t;
 
 class idFileSystemLocal;
+class idPositionedFile;
+
+bool	File_IsLoadSpanTiming();
+void	File_RecordPositionedRead( int bytes, uint64 elapsedUs, bool countGlobalBytes );
 
 
 class idFile
@@ -115,6 +119,14 @@ public:
 	virtual int				WriteVec6( const idVec6& vec );
 	virtual int				WriteMat3( const idMat3& mat );
 
+	// WP-BC0: zero-copy slab adoption, verified disk sync, and 64-bit I/O (appended at end of vtable)
+	virtual const byte*		GetMemoryBuffer( int64* outLen ) const;
+	virtual byte*			DetachBuffer( int64* outLen, size_t minAlign );
+	virtual bool			SyncChecked();
+	virtual int64			Length64() const;
+	virtual int64			Tell64() const;
+	virtual int				Seek64( int64 offset, fsOrigin_t origin );
+
 	template<class type> ID_INLINE size_t ReadBig( type& c )
 	{
 		size_t r = Read( &c, sizeof( c ) );
@@ -159,10 +171,14 @@ public:
 	static void				AbortAll(); //puncho - standalone errors do not unwind
 	virtual int				Write( const void* buffer, int len );
 	virtual int				Length() const;
+	virtual int64			Length64() const;
 	virtual ID_TIME_T		Timestamp() const;
 	virtual bool			FlushChecked();
+	virtual bool			SyncChecked();
 	virtual int				Tell() const;
+	virtual int64			Tell64() const;
 	virtual int				Seek( long offset, fsOrigin_t origin );
+	virtual int				Seek64( int64 offset, fsOrigin_t origin );
 	virtual void			Flush();
 	virtual void			ForceFlush();
 	virtual const char*		GetName() const;
@@ -216,12 +232,17 @@ public:
 	virtual int				Read( void* buffer, int len );
 	virtual int				Write( const void* buffer, int len );
 	virtual int				Length() const;
+	virtual int64			Length64() const;
 	virtual void			SetLength( size_t len );
 	virtual ID_TIME_T		Timestamp() const;
 	virtual int				Tell() const;
+	virtual int64			Tell64() const;
 	virtual void			ForceFlush();
 	virtual void			Flush();
 	virtual int				Seek( long offset, fsOrigin_t origin );
+	virtual int				Seek64( int64 offset, fsOrigin_t origin );
+	virtual const byte*		GetMemoryBuffer( int64* outLen ) const;
+	virtual byte*			DetachBuffer( int64* outLen, size_t minAlign );
 
 	// Set the given length and don't allow the file to grow.
 	void					SetMaxLength( size_t len );
@@ -255,7 +276,7 @@ public:
 	// Useful for stripping off a checksum at the end of the file
 	void					TruncateData( size_t len );
 
-	void					TakeDataOwnership();
+	void					TakeDataOwnership( size_t align = 16 );
 
 	//puncho - OQ-B5: the time of the file this one holds a copy of, which Timestamp returns (0 by default)
 	void					SetTimestamp( ID_TIME_T t )
@@ -271,6 +292,10 @@ public:
 	{
 		return allocated;
 	}
+	bool					OwnsMemory() const
+	{
+		return ownsMemory;
+	}
 
 protected:
 	idStr					name;			// name of the file
@@ -279,9 +304,11 @@ private:
 	size_t					maxSize;		// maximum size of file
 	size_t					fileSize;		// size of the file
 	size_t					allocated;		// allocated size
+	size_t					allocAlign;		// alignment of owned heap buffer
 	int						granularity;	// file granularity
 	char* 					filePtr;		// buffer holding the file data
 	char* 					curPtr;			// current read/write pointer
+	bool					ownsMemory;		// true if filePtr was heap-allocated/owned by this idFile_Memory
 	ID_TIME_T				timestamp;		//puncho - OQ-B5: see SetTimestamp
 };
 
@@ -338,13 +365,17 @@ public:
 	virtual int				Read( void* buffer, int len );
 	virtual int				Write( const void* buffer, int len );
 	virtual int				Length() const;
+	virtual int64			Length64() const;
 	virtual ID_TIME_T		Timestamp() const;
 	virtual int				Tell() const;
+	virtual int64			Tell64() const;
 	virtual void			ForceFlush();
 	virtual void			Flush();
 	virtual int				Seek( long offset, fsOrigin_t origin );
+	virtual int				Seek64( int64 offset, fsOrigin_t origin );
 
 	virtual bool			FlushChecked(); //puncho - TC1
+	virtual bool			SyncChecked();
 
 	// returns file pointer
 	idFileHandle			GetFilePtr()
@@ -356,9 +387,11 @@ private:
 	idStr					name;			// relative path of the file - relative path
 	idStr					fullPath;		// full file path - OS path
 	int						mode;			// open mode
-	int						fileSize;		// size of the file
+	int64					fileSize;		// size of the file
+	int64					curPos;			// tracked byte offset in file
 	idFileHandle			o;				// file handle
 	bool					handleSync;		// true if written data is immediately flushed
+	bool					writeFailed;	// sticky write error flag checked by FlushChecked/SyncChecked
 };
 
 class idFile_Cached : public idFile_Permanent
@@ -373,7 +406,9 @@ public:
 	virtual int				Read( void* buffer, int len );
 
 	virtual int				Tell() const;
+	virtual int64			Tell64() const;
 	virtual int				Seek( long offset, fsOrigin_t origin );
+	virtual int				Seek64( int64 offset, fsOrigin_t origin );
 
 private:
 	uint64				internalFilePos;
@@ -425,7 +460,7 @@ class idFile_InnerResource : public idFile
 	friend class			idFileSystemLocal;
 
 public:
-	idFile_InnerResource( const char* _name, idFile* rezFile, int _offset, int _len );
+	idFile_InnerResource( const char* _name, const idPositionedFile* posFile, int64 _offset, int64 _len );
 	virtual					~idFile_InnerResource();
 
 	virtual const char* 	GetName() const
@@ -442,29 +477,23 @@ public:
 		assert( false );
 		return 0;
 	}
-	virtual int				Length() const
-	{
-		return length;
-	}
+	virtual int				Length() const;
+	virtual int64			Length64() const;
 	virtual ID_TIME_T		Timestamp() const
 	{
 		return 0;
 	}
 	virtual int				Tell() const;
+	virtual int64			Tell64() const;
 	virtual int				Seek( long offset, fsOrigin_t origin );
-	void					SetResourceBuffer( byte* buf )
-	{
-		resourceBuffer = buf;
-		internalFilePos = 0;
-	}
+	virtual int				Seek64( int64 offset, fsOrigin_t origin );
 
 private:
-	idStr				name;				// name of the file in the pak
-	int					offset;				// offset in the resource file
-	int					length;				// size
-	idFile* 			resourceFile;		// actual file
-	int					internalFilePos;	// seek offset
-	byte* 				resourceBuffer;		// if using the temp save memory
+	idStr						name;				// name of the file in the pak
+	int64						offset;				// offset in the resource file
+	int64						length;				// size
+	const idPositionedFile*		positionedFile;		// stateless positioned handle owned by container
+	int64						internalFilePos;	// seek offset
 };
 
 /*
@@ -505,7 +534,7 @@ protected:
 // P2-1: bounds helpers a binary cache reader checks before trusting counts or strings read from disk
 ID_INLINE int64 CacheFile_BytesLeft( idFile* file )
 {
-	return ( int64 )file->Length() - ( int64 )file->Tell();
+	return file->Length64() - file->Tell64();
 }
 
 ID_INLINE bool CacheFile_Fits( idFile* file, int64 count, int64 elementBytes, int64 maxCount )

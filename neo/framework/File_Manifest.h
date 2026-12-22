@@ -173,6 +173,8 @@ struct preloadEntry_s
 		imgData.Read( inFile );
 	}
 
+	bool ReadValidated( idFile* inFile );
+
 	int				resType;		// type
 	idStr			resourceName;	// resource name
 	imagePreload_s	imgData;		// image specific data
@@ -247,42 +249,42 @@ public:
 
 	void AddSample( const char* _resourceName )
 	{
-		static preloadEntry_s pe;
+		preloadEntry_s pe;
 		pe.resType = PRELOAD_SAMPLE;
 		pe.resourceName = _resourceName;
 		entries.Append( pe );
 	}
 	void AddModel( const char* _resourceName )
 	{
-		static preloadEntry_s pe;
+		preloadEntry_s pe;
 		pe.resType = PRELOAD_MODEL;
 		pe.resourceName = _resourceName;
 		entries.Append( pe );
 	}
 	void AddParticle( const char* _resourceName )
 	{
-		static preloadEntry_s pe;
+		preloadEntry_s pe;
 		pe.resType = PRELOAD_PARTICLE;
 		pe.resourceName = _resourceName;
 		entries.Append( pe );
 	}
 	void AddAnim( const char* _resourceName )
 	{
-		static preloadEntry_s pe;
+		preloadEntry_s pe;
 		pe.resType = PRELOAD_ANIM;
 		pe.resourceName = _resourceName;
 		entries.Append( pe );
 	}
 	void AddCollisionModel( const char* _resourceName )
 	{
-		static preloadEntry_s pe;
+		preloadEntry_s pe;
 		pe.resType = PRELOAD_COLLISION;
 		pe.resourceName = _resourceName;
 		entries.Append( pe );
 	}
 	void AddImage( const char* _resourceName, int _filter, int _repeat, int _usage, int _cube )
 	{
-		static preloadEntry_s pe;
+		preloadEntry_s pe;
 		pe.resType = PRELOAD_IMAGE;
 		pe.resourceName = _resourceName;
 		pe.imgData.filter = _filter;

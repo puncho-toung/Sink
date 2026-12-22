@@ -34,7 +34,19 @@ If you have questions concerning this license or the applicable additional terms
 // Native POD TLS is constant-initialized even for allocations during static initialization.
 // ID_TLS wraps pthread/TlsGetValue calls and a dynamically initialized key on this branch.
 static thread_local unsigned int threadAllocationCount;
+static thread_local uint32_t threadTagAllocCount[MAX_TAGS];
+static_assert( TAG_NUM_TAGS <= MAX_TAGS, "TAG_NUM_TAGS exceeds MAX_TAGS" );
+
 unsigned int Mem_GetAllocationCount() { return threadAllocationCount; }
+
+unsigned int Mem_GetTagAllocationCount( const memTag_t tag )
+{
+	if( ( unsigned int )tag >= ( unsigned int )TAG_NUM_TAGS )
+	{
+		return 0;
+	}
+	return threadTagAllocCount[tag];
+}
 
 //===============================================================
 //
@@ -46,6 +58,56 @@ unsigned int Mem_GetAllocationCount() { return threadAllocationCount; }
 
 /*
 ==================
+Mem_AllocAligned
+==================
+*/
+void* Mem_AllocAligned( const size_t size, const size_t align, const memTag_t tag )
+{
+	if( size == 0 )
+	{
+		return NULL;
+	}
+
+	const size_t effAlign = ( align < sizeof( void* ) ) ? sizeof( void* ) : align;
+	assert( ( effAlign & ( effAlign - 1 ) ) == 0 );
+	if( ( effAlign & ( effAlign - 1 ) ) != 0 )
+	{
+		return NULL;
+	}
+	if( size > SIZE_MAX - ( effAlign - 1 ) )
+	{
+		return NULL;
+	}
+
+	const size_t paddedSize = ( size + effAlign - 1 ) & ~( effAlign - 1 );
+#ifdef _WIN32
+	// this should work with MSVC and mingw, as long as __MSVCRT_VERSION__ >= 0x0700
+	void* ret = _aligned_malloc( paddedSize, effAlign );
+#else // not _WIN32
+	// DG: the POSIX solution for linux etc
+	void* ret = NULL;
+	if( posix_memalign( &ret, effAlign, paddedSize ) != 0 )
+	{
+		return NULL;
+	}
+	// DG end
+#endif // _WIN32
+
+	if( ret == NULL )
+	{
+		return NULL;
+	}
+
+	threadAllocationCount++;
+	if( ( unsigned int )tag < ( unsigned int )TAG_NUM_TAGS )
+	{
+		threadTagAllocCount[tag]++;
+	}
+	return ret;
+}
+
+/*
+==================
 Mem_Alloc16
 ==================
 */
@@ -53,22 +115,7 @@ Mem_Alloc16
 void* Mem_Alloc16( const size_t size, const memTag_t tag )
 // RB end
 {
-	if( !size )
-	{
-		return NULL;
-	}
-	threadAllocationCount++;
-	const size_t paddedSize = ( size + 15 ) & ~15;
-#ifdef _WIN32
-	// this should work with MSVC and mingw, as long as __MSVCRT_VERSION__ >= 0x0700
-	return _aligned_malloc( paddedSize, 16 );
-#else // not _WIN32
-	// DG: the POSIX solution for linux etc
-	void* ret;
-	posix_memalign( &ret, 16, paddedSize );
-	return ret;
-	// DG end
-#endif // _WIN32
+	return Mem_AllocAligned( size, 16, tag );
 }
 
 /*
@@ -90,6 +137,16 @@ void Mem_Free16( void* ptr )
 	free( ptr );
 	// DG end
 #endif // _WIN32
+}
+
+/*
+==================
+Mem_FreeAligned
+==================
+*/
+void Mem_FreeAligned( void* ptr )
+{
+	Mem_Free16( ptr );
 }
 
 /*

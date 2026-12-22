@@ -221,7 +221,7 @@ private:	// the AAS visualizer's overlay (Phase 2C K5.4, AASBuild_vis.cpp)
 //puncho - Phase 2C K5.4: deletes <aas file>.aasvis (AASBuild_vis.cpp)
 void						AASVis_RemoveOverlay( const idStr& aasName );
 
-// WP-AD8 (Gate AAS-D3): Install SIGINT/SIGTERM (POSIX) or ConsoleCtrlHandler (Windows)
+// WP-AD8 / WP-BC0 (Gate AAS-D3): Thin forwarder to ToolCancelGuard_RegisterHandlers()
 // for process-group / job-object router bake cancellation and staged .tmp cleanup.
 void						AASBuild_RegisterCancelHandlers();
 

@@ -109,15 +109,33 @@ FS_SeekOGG
 */
 int FS_SeekOGG( void* fh, ogg_int64_t to, int type )
 {
+	idFile* f = reinterpret_cast<idFile*>( fh );
+	if( f == NULL )
+	{
+		return -1;
+	}
+
+	if( type == SEEK_END )
+	{
+		const int64 len = f->Length64();
+		if( len < 0 )
+		{
+			return -1;
+		}
+		const int64 offset = ( int64 )to;
+		if( ( offset > 0 && len > INT64_MAX - offset ) || ( offset < 0 && len + offset < 0 ) )
+		{
+			return -1;
+		}
+		const int64 target = len + offset;
+		return f->Seek64( target, FS_SEEK_SET );
+	}
+
 	fsOrigin_t retype = FS_SEEK_SET;
 
 	if( type == SEEK_CUR )
 	{
 		retype = FS_SEEK_CUR;
-	}
-	else if( type == SEEK_END )
-	{
-		retype = FS_SEEK_END;
 	}
 	else if( type == SEEK_SET )
 	{
@@ -126,9 +144,9 @@ int FS_SeekOGG( void* fh, ogg_int64_t to, int type )
 	else
 	{
 		common->FatalError( "fs_seekOGG: seek without type\n" );
+		return -1;
 	}
-	idFile* f = reinterpret_cast<idFile*>( fh );
-	return f->Seek( to, retype );
+	return f->Seek64( ( int64 )to, retype );
 }
 
 /*
@@ -149,7 +167,12 @@ FS_TellOGG
 long FS_TellOGG( void* fh )
 {
 	idFile* f = reinterpret_cast<idFile*>( fh );
-	return f->Tell();
+	const int64 pos = f->Tell64();
+	if( pos < 0 || pos > ( int64 )LONG_MAX )
+	{
+		return -1L;
+	}
+	return ( long )pos;
 }
 
 /*

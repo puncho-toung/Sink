@@ -51,8 +51,11 @@ static const int MAX_TAGS = 256;
 
 // RB: 64 bit fixes, changed int to size_t
 unsigned int Mem_GetAllocationCount();
+unsigned int Mem_GetTagAllocationCount( const memTag_t tag );
 void* 		Mem_Alloc16( const size_t size, const memTag_t tag );
 void		Mem_Free16( void* ptr );
+void* 		Mem_AllocAligned( const size_t size, const size_t align, const memTag_t tag );
+void		Mem_FreeAligned( void* ptr );
 
 ID_INLINE void* 	Mem_Alloc( const size_t size, const memTag_t tag )
 {

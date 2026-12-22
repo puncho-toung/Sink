@@ -31,14 +31,12 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "FileSystem_local.h"
+#include "PositionedIO.h"
 
 #include "Unzip.h"
 #include <time.h>
 
-#if defined( _WIN32 )
-	// RB: to allow path names longer than 260 chars
-	wchar_t* MakeWindowsLongPathW( const char* utf8Path );
-#else
+#if !defined( _WIN32 )
 	#if !__MACH__ && __MWERKS__
 		#include <types.h>
 		#include <stat.h>
@@ -92,9 +90,9 @@ file is the open OpenResolvedFile or the prefetcher returns, never NULL
 static idFile* TraceOpen( const char* source, const char* path, idFile* file )
 {
 #if !defined( ID_RETAIL )
-	if( traceOpensFile != NULL )	// unlocked hint; re-checked under the lock
+	if( file != NULL && traceOpensFile != NULL )	// unlocked hint; re-checked under the lock
 	{
-		TraceOpensLine( source, path, file->Length() );
+		TraceOpensLine( source, path, file->Length64() );
 	}
 #endif
 	return file;
@@ -295,44 +293,50 @@ idFile* idFileSystemLocal::GetZipFile( const idZipCacheEntry& rc, const char* fi
 	}
 
 	idFile_InZip* file = rc.owner->OpenFile( rc, fileName );
-
-	// RB: TODO I don't like that we always create a new idFile_Memory buffer instead of reusing
-	// the temporary resourceBufferPtr. This needs some profiling
-
-	if( file != NULL && ( ( memFile /*|| rc.length <= resourceBufferAvailable*/ ) || rc.length < 8 * 1024 * 1024 ) )
+	if( file == NULL )
 	{
-		byte* buf = NULL;
-		//if( rc.length < resourceBufferAvailable )
-		//{
-		//	buf = resourceBufferPtr;
-		//	resourceBufferAvailable = 0;
-		//}
-		//else
-		{
-			if( fs_debugResources.GetBool() )
-			{
-				idLib::Printf( "MEM: Allocating %05llu bytes for a resource load\n", rc.length );
-			}
-			buf = ( byte* )Mem_Alloc( rc.length, TAG_TEMP );
-		}
-		file->Read( ( void* )buf, rc.length );
+		return NULL;
+	}
 
-		//if( buf == resourceBufferPtr )
-		//{
-		//	file->SetResourceBuffer( buf );
-		//	return file;
-		//}
-		//else
+	if( memFile || rc.length < 8 * 1024 * 1024 )
+	{
+		if( rc.length > ( uint64 )INT_MAX )
 		{
-			idFile_Memory* mfile = new idFile_Memory( rc.filename, ( const char* )buf, rc.length );
-			if( mfile != NULL )
-			{
-				mfile->TakeDataOwnership();
-				mfile->SetTimestamp( file->Timestamp() );	//puncho - OQ-B5: the copy keeps the entry's time
-				delete file;
-				return mfile;
-			}
+			delete file;
+			return NULL;
 		}
+		if( rc.length == 0 )
+		{
+			idFile_Memory* mfile = new( TAG_IDFILE ) idFile_Memory( rc.filename, ( const char* )NULL, 0 );
+			mfile->TakeDataOwnership( 64 );
+			mfile->SetTimestamp( file->Timestamp() );
+			delete file;
+			return mfile;
+		}
+
+		if( fs_debugResources.GetBool() )
+		{
+			idLib::Printf( "MEM: Allocating %05llu bytes for a resource load\n", ( unsigned long long )rc.length );
+		}
+		byte* buf = ( byte* )Mem_AllocAligned( ( size_t )rc.length, 64, TAG_IDFILE );
+		if( buf == NULL )
+		{
+			delete file;
+			return NULL;
+		}
+		const int got = file->Read( ( void* )buf, ( int )rc.length );
+		if( got != ( int )rc.length )
+		{
+			Mem_FreeAligned( buf );
+			delete file;
+			return NULL;
+		}
+
+		idFile_Memory* mfile = new( TAG_IDFILE ) idFile_Memory( rc.filename, ( const char* )buf, ( int )rc.length );
+		mfile->TakeDataOwnership( 64 );
+		mfile->SetTimestamp( file->Timestamp() );	//puncho - OQ-B5: the copy keeps the entry's time
+		delete file;
+		return mfile;
 	}
 	return file;
 }
@@ -354,44 +358,42 @@ idFile* idFileSystemLocal::GetResourceFile( const idResourceCacheEntry& rc, bool
 		idLib::Printf( "RES: loading file %s\n", rc.filename.c_str() );
 	}
 
-	idFile_InnerResource* file = new idFile_InnerResource( rc.filename, rc.owner->resourceFile, rc.offset, rc.length );
-
-	// DG: add parenthesis to make sure this block is only entered when file != NULL - bug found by clang.
-	if( file != NULL && ( ( memFile || rc.length <= resourceBufferAvailable ) || rc.length < 8 * 1024 * 1024 ) )
+	if( rc.owner == NULL || rc.offset < 0 || rc.length < 0 )
 	{
-		byte* buf = NULL;
-		if( rc.length < resourceBufferAvailable )
-		{
-			buf = resourceBufferPtr;
-			resourceBufferAvailable = 0;
-		}
-		else
-		{
-			if( fs_debugResources.GetBool() )
-			{
-				idLib::Printf( "MEM: Allocating %05d bytes for a resource load\n", rc.length );
-			}
-			buf = ( byte* )Mem_Alloc( rc.length, TAG_TEMP );
-		}
-		file->Read( ( void* )buf, rc.length );
-
-		if( buf == resourceBufferPtr )
-		{
-			file->SetResourceBuffer( buf );
-			return file;
-		}
-		else
-		{
-			idFile_Memory* mfile = new idFile_Memory( rc.filename, ( const char* )buf, rc.length );
-			if( mfile != NULL )
-			{
-				mfile->TakeDataOwnership();
-				delete file;
-				return mfile;
-			}
-		}
+		return NULL;
 	}
-	return file;
+
+	if( memFile || rc.length < 8 * 1024 * 1024 )
+	{
+		if( rc.length == 0 )
+		{
+			idFile_Memory* mfile = new( TAG_IDFILE ) idFile_Memory( rc.filename, ( const char* )NULL, 0 );
+			mfile->TakeDataOwnership( 64 );
+			return mfile;
+		}
+
+		if( fs_debugResources.GetBool() )
+		{
+			idLib::Printf( "MEM: Allocating %05d bytes for a resource load\n", rc.length );
+		}
+		byte* buf = ( byte* )Mem_AllocAligned( ( size_t )rc.length, 64, TAG_IDFILE );
+		if( buf == NULL )
+		{
+			return NULL;
+		}
+		const int64 got = rc.owner->ReadAt( ( uint64 )rc.offset, buf, ( size_t )rc.length, true );
+		if( got != ( int64 )rc.length )
+		{
+			Mem_FreeAligned( buf );
+			return NULL;
+		}
+
+		idFile_Memory* mfile = new( TAG_IDFILE ) idFile_Memory( rc.filename, ( const char* )buf, rc.length );
+		mfile->TakeDataOwnership( 64 );
+		return mfile;
+	}
+
+	return new( TAG_IDFILE ) idFile_InnerResource( rc.filename, &rc.owner->GetPositionedFile(), rc.offset, rc.length );
 }
 
 
@@ -525,7 +527,6 @@ bool idFileSystemLocal::FillIdentity( const char* relativePath, const resolvedFi
 {
 	assert( &found != &out );
 	memset( &out, 0, sizeof( out ) );
-	struct stat st;
 	if( found.kind == 2 )
 	{
 		const idZipCacheEntry& zip = *found.zipEntry;
@@ -534,6 +535,7 @@ bool idFileSystemLocal::FillIdentity( const char* relativePath, const resolvedFi
 		// the container's parsed handle on the entry, which then gives its descriptor; a separate unzOpen
 		// re-read the archive's end of central directory for every resolve and every prefetch hit
 		idFile* file = zip.owner->OpenFile( zip, relativePath );
+		if( file == NULL ) { return false; }
 		unz_file_info64 info;
 		const bool valid = unzGetCurrentFileInfo64( zip.owner->zipFileHandle, &info, out.entryName, sizeof( out.entryName ), NULL, 0, NULL, 0 ) == UNZ_OK;
 		out.timestamp = file->Timestamp();
@@ -544,27 +546,29 @@ bool idFileSystemLocal::FillIdentity( const char* relativePath, const resolvedFi
 		out.length = info.uncompressed_size;
 		out.compressedSize = info.compressed_size;
 		out.crc = info.crc;
-		if( stat( out.osPath, &st ) != 0 ) { return false; }
-		out.archiveTime = st.st_mtime;
-		out.archiveSize = st.st_size;
+		fsStat64_t st;
+		if( !FS_Stat64( out.osPath, st ) ) { return false; }
+		out.archiveTime = st.mtime;
+		out.archiveSize = st.size;
 		TraceOpensLine( "resolve zip", relativePath, out.length );	//puncho - P2b.1.0
 		return true;
 	}
 	if( found.kind == 1 )
 	{
 		const idResourceCacheEntry& resource = *found.resourceEntry;
+		if( resource.owner == NULL ) { return false; }
 		out.kind = 1;
-		idStr::Copynz( out.osPath, resource.owner->resourceFile->GetFullPath(), sizeof( out.osPath ) );
-		out.offset = resource.offset;
-		out.length = resource.length;
-		if( stat( out.osPath, &st ) != 0 ) { return false; }
-		out.archiveTime = st.st_mtime;
-		out.archiveSize = st.st_size;
+		idStr::Copynz( out.osPath, resource.owner->GetOSPath(), sizeof( out.osPath ) );
+		out.offset = ( uint64 )resource.offset;
+		out.length = ( uint64 )resource.length;
+		if( !resource.owner->GetFileSizeAndTime( out.archiveSize, out.archiveTime ) ) { return false; }
 		TraceOpensLine( "resolve resource", relativePath, out.length );	//puncho - P2b.1.0
 		return true;
 	}
 	out.kind = 0;
-	out.length = DirectFileLength( found.handle );
+	const int64 looseLen = DirectFileLength( found.handle );
+	if( looseLen < 0 ) { return false; }
+	out.length = ( uint64 )looseLen;
 	out.timestamp = Sys_FileTimeStamp( found.handle );	// idFile_Permanent::Timestamp's
 	// written by length into the zeroed descriptor, so no byte past the path's end differs between two descriptors
 #if defined( __linux__ )
@@ -877,11 +881,38 @@ idFile* idFileSystemLocal::OpenResolvedFile( const char* relativePath, int searc
 
 	if( searchFlags & FSFLAG_RETURN_FILE_MEM )
 	{
-		idFile_Memory* memFile = new( TAG_IDFILE ) idFile_Memory( file->name );
-		memFile->SetLength( file->fileSize );
-		file->Read( ( void* )memFile->GetDataPtr(), file->fileSize );
+		if( file->fileSize < 0 || file->fileSize > ( int64 )INT_MAX )
+		{
+			delete file;
+			return NULL;
+		}
+		const ID_TIME_T ts = file->Timestamp();
+		if( file->fileSize == 0 )
+		{
+			idFile_Memory* memFile = new( TAG_IDFILE ) idFile_Memory( file->name, ( const char* )NULL, 0 );
+			memFile->TakeDataOwnership( 64 );
+			memFile->SetTimestamp( ts );
+			delete file;
+			return TraceOpen( "loose", relativePath, memFile );	//puncho - P2b.1.0
+		}
+		const int expected = ( int )file->fileSize;
+		byte* buf = ( byte* )Mem_AllocAligned( ( size_t )expected, 64, TAG_IDFILE );
+		if( buf == NULL )
+		{
+			delete file;
+			return NULL;
+		}
+		const int got = file->Read( ( void* )buf, expected );
+		if( got != expected )
+		{
+			Mem_FreeAligned( buf );
+			delete file;
+			return NULL;
+		}
+		idFile_Memory* memFile = new( TAG_IDFILE ) idFile_Memory( file->name, ( const char* )buf, expected );
+		memFile->TakeDataOwnership( 64 );
+		memFile->SetTimestamp( ts );
 		delete file;
-		memFile->TakeDataOwnership();
 		return TraceOpen( "loose", relativePath, memFile );	//puncho - P2b.1.0
 	}
 
@@ -915,8 +946,12 @@ probe is a hash lookup, after one listing of the file's directory per layer; wit
 sets, a loose file is opened.
 ===========
 */
-bool idFileSystemLocal::LayerHoldsFile( const char* relativePath, int layer )
+bool idFileSystemLocal::LayerPackHoldsFile( const char* relativePath, int layer )
 {
+	if( relativePath == NULL || relativePath[ 0 ] == '\0' )
+	{
+		return false;
+	}
 	if( UsingZipFiles() )
 	{
 		idZipCacheEntry rc;
@@ -932,6 +967,33 @@ bool idFileSystemLocal::LayerHoldsFile( const char* relativePath, int layer )
 		{
 			return true;
 		}
+	}
+	return false;
+}
+
+void idFileSystemLocal::RegisterLayerPath( int layer, const char* relativePath )
+{
+	if( layerNames.Num() > 1 && layer >= 0 && layer <= MAX_MOD_LAYERS && relativePath != NULL && relativePath[ 0 ] != '\0' )
+	{
+		AddLayerPath( layer, relativePath );
+	}
+}
+
+bool FS_LayerPackHoldsFile( const char* relativePath, int layer )
+{
+	return fileSystemLocal.LayerPackHoldsFile( relativePath, layer );
+}
+
+void FS_RegisterLayerPath( int layer, const char* relativePath )
+{
+	fileSystemLocal.RegisterLayerPath( layer, relativePath );
+}
+
+bool idFileSystemLocal::LayerHoldsFile( const char* relativePath, int layer )
+{
+	if( LayerPackHoldsFile( relativePath, layer ) )
+	{
+		return true;
 	}
 	if( layer < 0 || layer > MAX_MOD_LAYERS )
 	{
@@ -955,7 +1017,8 @@ bool idFileSystemLocal::LayerHoldsFile( const char* relativePath, int layer )
 	path.BackSlashesToSlashes();
 	idStrStatic< MAX_OSPATH > dir = path;
 	dir.StripFilename();
-	ListLayerDir( layer, dir );
+	idScopedCriticalSection lock( layerSetMutex );
+	ListLayerDir_Locked( layer, dir );
 	const int key = layerPathHash[layer].GenerateKey( path, false );
 	for( int i = layerPathHash[layer].First( key ); i >= 0; i = layerPathHash[layer].Next( i ) )
 	{
@@ -1201,17 +1264,6 @@ DLE5 (R-DLE-7, AXDLEB-3): the exact-path primitives
 One full OS path each: no search path, no case folding, no second root. Every failure keeps the OS's code
 ===========
 */
-//puncho - DLE5 (R-DLE-7): the OS's code for the failure just seen, never 0
-static int FS_ExplicitError()
-{
-#if defined( _WIN32 )
-	const int err = ( int )GetLastError();
-#else
-	const int err = errno;
-#endif
-	return ( err != 0 ) ? err : -1;
-}
-
 //puncho - DLE5 (R-DLE-7): the only codes that say a path is not there: no such file, or no such directory on its way;
 // denied, locked, a directory or a bad name are failures, never absence
 static bool FS_ExplicitAbsent( int osError )
@@ -1222,64 +1274,6 @@ static bool FS_ExplicitAbsent( int osError )
 	return osError == ENOENT;
 #endif
 }
-
-#if defined( _WIN32 )
-//puncho - DLE r4 (AXDLE5-1, -6): the one conversion of an exact path for the open, the delete, the rename and the folders
-// below: UTF-8 to UTF-16 (a byte that is not UTF-8 refuses: U+FFFD in its place would name another file), the full path
-// sized from the API's own answer (MakeWindowsLongPathW took a too-small fixed buffer's required size as success), then
-// the \\?\ form (\\?\UNC\ for a share). NULL with the OS's code on any failure; the caller frees the result
-static wchar_t* FS_ExplicitWidePath( const char* OSPath, int& osError )
-{
-	osError = 0;
-	if( OSPath == NULL || OSPath[ 0 ] == '\0' )
-	{
-		osError = ERROR_INVALID_NAME;
-		return NULL;
-	}
-	const int units = MultiByteToWideChar( CP_UTF8, MB_ERR_INVALID_CHARS, OSPath, -1, NULL, 0 );
-	wchar_t* given = ( units > 0 ) ? ( wchar_t* )malloc( units * sizeof( wchar_t ) ) : NULL;
-	if( given == NULL || MultiByteToWideChar( CP_UTF8, MB_ERR_INVALID_CHARS, OSPath, -1, given, units ) != units )
-	{
-		osError = ( units > 0 && given == NULL ) ? ERROR_NOT_ENOUGH_MEMORY : FS_ExplicitError();
-		free( given );
-		return NULL;
-	}
-	for( int i = 0; given[ i ] != 0; i++ )
-	{
-		given[ i ] = ( given[ i ] == L'/' ) ? L'\\' : given[ i ];
-	}
-	// the size the full path needs, then the path itself, which must fit it: a second answer at or past the size means
-	// the result changed in between (the current directory moved), and is refused rather than read short
-	const DWORD need = GetFullPathNameW( given, 0, NULL, NULL );
-	wchar_t* full = ( need > 0 ) ? ( wchar_t* )malloc( need * sizeof( wchar_t ) ) : NULL;
-	const DWORD got = ( full != NULL ) ? GetFullPathNameW( given, need, full, NULL ) : 0;
-	if( got == 0 || got >= need )
-	{
-		osError = ( need > 0 && full == NULL ) ? ERROR_NOT_ENOUGH_MEMORY : ( ( got == 0 ) ? FS_ExplicitError() : ERROR_INVALID_NAME );
-		free( given );
-		free( full );
-		return NULL;
-	}
-	free( given );
-	const bool extended = ( wcsncmp( full, L"\\\\?\\", 4 ) == 0 || wcsncmp( full, L"\\\\.\\", 4 ) == 0 );
-	const bool share = !extended && wcsncmp( full, L"\\\\", 2 ) == 0;
-	const wchar_t* prefix = extended ? L"" : ( share ? L"\\\\?\\UNC" : L"\\\\?\\" );
-	const wchar_t* rest = share ? full + 1 : full;	// \\server\share becomes \\?\UNC\server\share
-	const size_t prefixLength = wcslen( prefix );
-	const size_t restLength = wcslen( rest );
-	wchar_t* wPath = ( wchar_t* )malloc( ( prefixLength + restLength + 1 ) * sizeof( wchar_t ) );
-	if( wPath == NULL )
-	{
-		osError = ERROR_NOT_ENOUGH_MEMORY;
-		free( full );
-		return NULL;
-	}
-	memcpy( wPath, prefix, prefixLength * sizeof( wchar_t ) );
-	memcpy( wPath + prefixLength, rest, ( restLength + 1 ) * sizeof( wchar_t ) );
-	free( full );
-	return wPath;
-}
-#endif
 
 //puncho - DLE r4 (AXDLE5-5): the missing folders on OSPath's way made one by one, never fatally: CreateOSPath's Sys_Mkdir
 // ends the game on any failure but "already there", so a denied folder closed it before the open could report anything.
@@ -1675,13 +1669,18 @@ idFile* idFileSystemLocal::OpenFileAppend( const char* relativePath, bool sync, 
 	f->mode = ( 1 << FS_WRITE ) + ( 1 << FS_APPEND );
 	f->handleSync = sync;
 	f->fileSize = DirectFileLength( f->o );
+	if( f->fileSize < 0 )
+	{
+		f->fileSize = 0;
+	}
 
 	//puncho - DR-216: Windows append handles start at byte zero.
-	if( f->Seek( 0, FS_SEEK_END ) != 0 )
+	if( f->Seek64( 0, FS_SEEK_END ) != 0 )
 	{
 		delete f;
 		return NULL;
 	}
+	f->curPos = f->fileSize;
 
 	if( layerNames.Num() > 1 )	//puncho - MP-A5 (K21): the write target now holds the file
 	{
@@ -1976,7 +1975,8 @@ static bool FS_OSPathExists( const char* osPath )
 		return false;
 	}
 #if defined( _WIN32 )
-	wchar_t* wpath = MakeWindowsLongPathW( osPath );
+	int wideErr = 0;
+	wchar_t* wpath = FS_ExplicitWidePath( osPath, wideErr );
 	if( wpath == NULL )
 	{
 		return false;

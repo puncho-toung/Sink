@@ -31,6 +31,43 @@ If you have questions concerning this license or the applicable additional terms
 
 
 /*
+========================
+preloadEntry_s::ReadValidated
+========================
+*/
+bool preloadEntry_s::ReadValidated( idFile* inFile )
+{
+	if( inFile == NULL )
+	{
+		return false;
+	}
+	if( inFile->ReadBig( resType ) != ( int )sizeof( resType ) )
+	{
+		return false;
+	}
+	if( resType < PRELOAD_IMAGE || resType > PRELOAD_PARTICLE )
+	{
+		return false;
+	}
+	if( !CacheFile_ReadString( inFile, resourceName, MAX_OSPATH ) )
+	{
+		return false;
+	}
+	if( CacheFile_BytesLeft( inFile ) < 16 )
+	{
+		return false;
+	}
+	if( inFile->ReadBig( imgData.filter ) != ( int )sizeof( imgData.filter ) ||
+		inFile->ReadBig( imgData.repeat ) != ( int )sizeof( imgData.repeat ) ||
+		inFile->ReadBig( imgData.usage ) != ( int )sizeof( imgData.usage ) ||
+		inFile->ReadBig( imgData.cubeMap ) != ( int )sizeof( imgData.cubeMap ) )
+	{
+		return false;
+	}
+	return true;
+}
+
+/*
 ================================================================================================
 
 idPreloadManifest
@@ -48,13 +85,35 @@ bool idPreloadManifest::LoadManifest( const char* fileName )
 	idFile* inFile = fileSystem->OpenFileReadMemory( fileName );
 	if( inFile != NULL )
 	{
-		int numEntries;
-		inFile->ReadBig( numEntries );
-		inFile->ReadString( filename );
+		int numEntries = 0;
+		if( inFile->ReadBig( numEntries ) != sizeof( numEntries ) || numEntries < 0 || numEntries > 1000000 )
+		{
+			idLib::Warning( "idPreloadManifest::LoadManifest: invalid entry count %d in %s", numEntries, fileName );
+			delete inFile;
+			return false;
+		}
+		if( !CacheFile_ReadString( inFile, filename, MAX_OSPATH ) )
+		{
+			idLib::Warning( "idPreloadManifest::LoadManifest: invalid manifest name in %s", fileName );
+			delete inFile;
+			return false;
+		}
+		if( !CacheFile_Fits( inFile, numEntries, 24, 1000000 ) )
+		{
+			idLib::Warning( "idPreloadManifest::LoadManifest: truncated manifest %s (%d entries)", fileName, numEntries );
+			delete inFile;
+			return false;
+		}
 		entries.SetNum( numEntries );
 		for( int i = 0; i < numEntries; i++ )
 		{
-			entries[ i ].Read( inFile );
+			if( !entries[ i ].ReadValidated( inFile ) )
+			{
+				idLib::Warning( "idPreloadManifest::LoadManifest: corrupt entry %d/%d in %s", i, numEntries, fileName );
+				entries.Clear();
+				delete inFile;
+				return false;
+			}
 		}
 		delete inFile;
 		return true;
@@ -98,18 +157,28 @@ bool idFileManifest::LoadManifestFromFile( idFile* file )
 		return false;
 	}
 	filename = file->GetName();
-	idStr str;
-	int num;
-	file->ReadBig( num );
+	int num = 0;
+	if( file->ReadBig( num ) != sizeof( num ) || num < 0 || num > 1000000 || !CacheFile_Fits( file, num, 4, 1000000 ) )
+	{
+		idLib::Warning( "idFileManifest::LoadManifestFromFile: invalid entry count %d in %s", num, filename.c_str() );
+		delete file;
+		return false;
+	}
+	cacheTable.Clear();
+	cacheHash.Clear();
 	cacheTable.SetNum( num );
 	for( int i = 0; i < num; i++ )
 	{
-		file->ReadString( cacheTable[ i ] );
-		//if ( FindFile( cacheTable[ i ].filename ) == NULL ) {
-		// we only care about the first usage
+		if( !CacheFile_ReadString( file, cacheTable[ i ], MAX_OSPATH ) )
+		{
+			idLib::Warning( "idFileManifest::LoadManifestFromFile: truncated entry %d/%d in %s", i, num, filename.c_str() );
+			cacheTable.Clear();
+			cacheHash.Clear();
+			delete file;
+			return false;
+		}
 		const int key = cacheHash.GenerateKey( cacheTable[ i ], false );
 		cacheHash.Add( key, i );
-		//}
 	}
 	delete file;
 	return true;

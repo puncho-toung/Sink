@@ -30,6 +30,8 @@ If you have questions concerning this license or the applicable additional terms
 #ifndef __FILE_RESOURCE_H__
 #define __FILE_RESOURCE_H__
 
+#include "PositionedIO.h"
+
 /*
 ==============================================================
 
@@ -53,13 +55,7 @@ public:
 		length = 0;
 		owner = NULL;
 	}
-	size_t Read( idFile* f )
-	{
-		size_t sz = f->ReadString( filename );
-		sz += f->ReadBig( offset );
-		sz += f->ReadBig( length );
-		return sz;
-	}
+	bool ReadValidated( idFile* f, uint64 containerFileLen );
 	size_t Write( idFile* f )
 	{
 		size_t sz = f->WriteString( filename );
@@ -78,6 +74,9 @@ public:
 };
 
 static const uint32 RESOURCE_FILE_MAGIC = 0xD000000D;
+
+bool ResourceContainer_ValidateHeader( uint64 fileLen, uint32 magic, int tableOffset, int tableLength, int& outMaxEntries );
+
 class idResourceContainer
 {
 	friend class	idFileSystemLocal;
@@ -85,7 +84,8 @@ class idResourceContainer
 public:
 	idResourceContainer()
 	{
-		resourceFile = NULL;
+		cachedFileSize = 0;
+		cachedMtime = 0;
 		tableOffset = 0;
 		tableLength = 0;
 		resourceMagic = 0;
@@ -93,21 +93,44 @@ public:
 	}
 	~idResourceContainer()
 	{
-		delete resourceFile;
+		posFile.Close();
 		cacheTable.Clear();
+		cacheHash.Clear();
 	}
-	bool Init( const char* fileName );
+	bool Init( const char* fullOSPath, const char* relativeFileName, bool quietIfMissing = false );
 	static void WriteResourceFile( const char* fileName, const idStrList& manifest, const bool& _writeManifest );
 	static void WriteManifestFile( const char* name, const idStrList& list );
 	static int ReadManifestFile( const char* filename, idStrList& list );
 	static void ExtractResourceFile( const char* fileName, const char* outPath, bool copyWavs, bool all );
 	static void UpdateResourceFile( const char* filename, const idStrList& filesToAdd );
-	idFile* OpenFile( const char* fileName );
 	const char* GetFileName() const
 	{
 		return fileName.c_str();
 	}
-	void ReOpen();
+	const char* GetOSPath() const
+	{
+		return osPath.c_str();
+	}
+	const idPositionedFile& GetPositionedFile() const
+	{
+		return posFile;
+	}
+	bool GetFileSizeAndTime( uint64& outSize, ID_TIME_T& outMtime ) const
+	{
+		if( !posFile.IsOpen() )
+		{
+			outSize = 0;
+			outMtime = 0;
+			return false;
+		}
+		outSize = cachedFileSize;
+		outMtime = cachedMtime;
+		return true;
+	}
+	int64 ReadAt( uint64 offset, void* dst, size_t len, bool countGlobalBytes = true ) const
+	{
+		return posFile.ReadAt( offset, dst, len, countGlobalBytes );
+	}
 
 	int GetNumFileResources() const
 	{
@@ -115,12 +138,15 @@ public:
 	}
 private:
 	idStrStatic< 256 > fileName;
-	idFile* 	resourceFile;			// open file handle
+	idStr		osPath;
+	idPositionedFile posFile;
+	uint64		cachedFileSize;
+	ID_TIME_T	cachedMtime;
 	// offset should probably be a 64 bit value for development, but 4 gigs won't fit on
 	// a DVD layer, so it isn't a retail limitation.
 	int		tableOffset;			// table offset
 	int		tableLength;			// table length
-	int		resourceMagic;			// magic
+	uint32	resourceMagic;			// magic
 	int		numFileResources;		// number of file resources in this container
 	idList< idResourceCacheEntry, TAG_RESOURCE>	cacheTable;
 	idHashIndex	cacheHash;

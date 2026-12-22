@@ -5520,7 +5520,11 @@ bool idAASFile::ReadBinaryHeader( const char* baasPath, baasHeader_t& outHeader 
 		return false;
 	}
 	const int layer = fileSystem->GetFileLayer( baasPath );
-	idFile* fp = ( layer >= 0 ) ? fileSystem->OpenFileReadFromLayer( baasPath, layer ) : fileSystem->OpenFileRead( baasPath );
+	if( layer < 0 )
+	{
+		return false;
+	}
+	idFile* fp = fileSystem->OpenFileReadFromLayer( baasPath, layer );
 	if( fp == NULL )
 	{
 		return false;

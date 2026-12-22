@@ -43,13 +43,96 @@ idResourceContainer
 
 /*
 ========================
-idResourceContainer::ReOpen
+idResourceCacheEntry::ReadValidated
 ========================
 */
-void idResourceContainer::ReOpen()
+bool idResourceCacheEntry::ReadValidated( idFile* f, uint64 containerFileLen )
 {
-	delete resourceFile;
-	resourceFile = fileSystem->OpenFileRead( fileName );
+	Clear();
+	if( f == NULL )
+	{
+		return false;
+	}
+
+	int32 strLen = 0;
+	if( CacheFile_BytesLeft( f ) < 4 || f->ReadInt( strLen ) != 4 )
+	{
+		return false;
+	}
+	if( strLen < 0 || strLen > 255 )
+	{
+		return false;
+	}
+	if( CacheFile_BytesLeft( f ) < ( int64 )strLen + 8 )
+	{
+		return false;
+	}
+
+	char tmp[256];
+	if( strLen > 0 )
+	{
+		if( f->Read( tmp, strLen ) != strLen )
+		{
+			return false;
+		}
+		if( memchr( tmp, '\0', ( size_t )strLen ) != NULL )
+		{
+			return false;
+		}
+	}
+	tmp[strLen] = '\0';
+	filename = tmp;
+
+	if( f->ReadBig( offset ) != sizeof( offset ) )
+	{
+		Clear();
+		return false;
+	}
+	if( f->ReadBig( length ) != sizeof( length ) )
+	{
+		Clear();
+		return false;
+	}
+	if( offset < 0 || length < 0 ||
+		( uint64 )offset > containerFileLen ||
+		( uint64 )length > containerFileLen - ( uint64 )offset )
+	{
+		Clear();
+		return false;
+	}
+	return true;
+}
+
+/*
+========================
+ResourceContainer_ValidateHeader
+========================
+*/
+bool ResourceContainer_ValidateHeader( uint64 fileLen, uint32 magic, int tableOffset, int tableLength, int& outMaxEntries )
+{
+	outMaxEntries = 0;
+	if( fileLen < 12ULL )
+	{
+		return false;
+	}
+	if( magic != RESOURCE_FILE_MAGIC )
+	{
+		return false;
+	}
+	if( tableOffset < 12 )
+	{
+		return false;
+	}
+	if( tableLength < 4 || tableLength > 128 * 1024 * 1024 )
+	{
+		return false;
+	}
+	if( ( uint64 )tableOffset > fileLen || ( uint64 )tableLength > fileLen - ( uint64 )tableOffset )
+	{
+		return false;
+	}
+	outMaxEntries = Min( 1 << 20, ( tableLength - 4 ) / 12 );
+	return true;
 }
 
 /*
@@ -57,69 +140,131 @@ void idResourceContainer::ReOpen()
 idResourceContainer::Init
 ========================
 */
-bool idResourceContainer::Init( const char* _fileName )
+bool idResourceContainer::Init( const char* fullOSPath, const char* relativeFileName, bool quietIfMissing )
 {
-	if( idStr::Icmp( _fileName, "_ordered.resources" ) == 0 )
-	{
-		resourceFile = fileSystem->OpenFileReadMemory( _fileName );
-	}
-	else
-	{
-		resourceFile = fileSystem->OpenFileRead( _fileName );
-	}
+	posFile.Close();
+	cacheTable.Clear();
+	cacheHash.Clear();
+	fileName.Empty();
+	osPath.Clear();
+	cachedFileSize = 0;
+	cachedMtime = 0;
+	tableOffset = 0;
+	tableLength = 0;
+	resourceMagic = 0;
+	numFileResources = 0;
 
-	if( resourceFile == NULL )
+	if( fullOSPath == NULL || fullOSPath[ 0 ] == '\0' )
 	{
-		idLib::Warning( "Unable to open resource file %s", _fileName );
+		if( !quietIfMissing )
+		{
+			idLib::Warning( "Unable to open resource file: empty path" );
+		}
 		return false;
 	}
 
-	resourceFile->ReadBig( resourceMagic );
-	if( resourceMagic != RESOURCE_FILE_MAGIC )
+	if( !posFile.Open( fullOSPath ) )
 	{
-		idLib::FatalError( "resourceFileMagic != RESOURCE_FILE_MAGIC" );
+		if( !quietIfMissing )
+		{
+			idLib::Warning( "Unable to open resource file %s", fullOSPath );
+		}
+		return false;
 	}
 
-	fileName = _fileName;
+	if( !posFile.GetFileSizeAndTime( cachedFileSize, cachedMtime ) )
+	{
+		idLib::Warning( "Unable to stat resource file %s", fullOSPath );
+		posFile.Close();
+		return false;
+	}
 
-	resourceFile->ReadBig( tableOffset );
-	resourceFile->ReadBig( tableLength );
-	// read this into a memory buffer with a single read
-	char* const buf = ( char* )Mem_Alloc( tableLength, TAG_RESOURCE );
-	resourceFile->Seek( tableOffset, FS_SEEK_SET );
-	resourceFile->Read( buf, tableLength );
+	byte hdrBuf[12];
+	if( posFile.ReadAt( 0, hdrBuf, sizeof( hdrBuf ), false ) != ( int64 )sizeof( hdrBuf ) )
+	{
+		idLib::Warning( "Resource file %s is truncated (< 12 bytes)", fullOSPath );
+		posFile.Close();
+		return false;
+	}
+
+	uint32 magic = 0;
+	int tOffset = 0;
+	int tLength = 0;
+	memcpy( &magic, hdrBuf + 0, sizeof( magic ) );
+	memcpy( &tOffset, hdrBuf + 4, sizeof( tOffset ) );
+	memcpy( &tLength, hdrBuf + 8, sizeof( tLength ) );
+	idSwap::Big( magic );
+	idSwap::Big( tOffset );
+	idSwap::Big( tLength );
+
+	int maxEntries = 0;
+	if( !ResourceContainer_ValidateHeader( cachedFileSize, magic, tOffset, tLength, maxEntries ) )
+	{
+		idLib::Warning( "Invalid resource file header in %s (magic=0x%08x tableOffset=%d tableLength=%d fileSize=%llu)",
+						fullOSPath, magic, tOffset, tLength, ( unsigned long long )cachedFileSize );
+		posFile.Close();
+		return false;
+	}
+
+	resourceMagic = magic;
+	tableOffset = tOffset;
+	tableLength = tLength;
+
+	// Read the directory table into a single temporary memory buffer
+	char* const buf = ( char* )Mem_Alloc( ( size_t )tableLength, TAG_RESOURCE );
+	if( buf == NULL )
+	{
+		posFile.Close();
+		return false;
+	}
+
+	if( posFile.ReadAt( ( uint64 )tableOffset, buf, ( size_t )tableLength, false ) != ( int64 )tableLength )
+	{
+		idLib::Warning( "Failed to read resource table from %s", fullOSPath );
+		Mem_Free( buf );
+		posFile.Close();
+		return false;
+	}
+
 	idFile_Memory memFile( "resourceHeader", ( const char* )buf, tableLength );
 
-	// Parse the resourceFile header, which includes every resource used
-	// by the game.
-	memFile.ReadBig( numFileResources );
+	int parsedNum = 0;
+	if( memFile.ReadBig( parsedNum ) != sizeof( parsedNum ) || parsedNum < 0 || parsedNum > maxEntries )
+	{
+		idLib::Warning( "Invalid resource entry count %d (max %d) in %s", parsedNum, maxEntries, fullOSPath );
+		Mem_Free( buf );
+		posFile.Close();
+		return false;
+	}
 
+	numFileResources = parsedNum;
 	cacheTable.SetNum( numFileResources );
 
 	for( int i = 0; i < numFileResources; i++ )
 	{
 		idResourceCacheEntry& rt = cacheTable[ i ];
-		rt.Read( &memFile );
+		if( !rt.ReadValidated( &memFile, cachedFileSize ) )
+		{
+			idLib::Warning( "Corrupt resource entry %d/%d in %s", i, numFileResources, fullOSPath );
+			Mem_Free( buf );
+			cacheTable.Clear();
+			cacheHash.Clear();
+			numFileResources = 0;
+			posFile.Close();
+			return false;
+		}
 		rt.filename.BackSlashesToSlashes();
 		rt.filename.ToLower();
 		rt.owner = this;
 
+		// idHashIndex::Add inserts at bucket head so duplicate retail names resolve last-wins.
 		const int key = cacheHash.GenerateKey( rt.filename, false );
-		bool found = false;
-		//for ( int index = cacheHash.GetFirst( key ); index != idHashIndex::NULL_INDEX; index = cacheHash.GetNext( index ) ) {
-		//	idResourceCacheEntry & rtc = cacheTable[ index ];
-		//	if ( idStr::Icmp( rtc.filename, rt.filename ) == 0 ) {
-		//		found = true;
-		//		break;
-		//	}
-		//}
-		if( !found )
-		{
-			//idLib::Printf( "rez file name: %s\n", rt.filename.c_str() );
-			cacheHash.Add( key, i );
-		}
+		cacheHash.Add( key, i );
 	}
 	Mem_Free( buf );
+
+	osPath = fullOSPath;
+	fileName = ( relativeFileName != NULL && relativeFileName[ 0 ] != '\0' ) ? relativeFileName : fullOSPath;
 
 	return true;
 }
@@ -160,13 +305,19 @@ int idResourceContainer::ReadManifestFile( const char* name, idStrList& list )
 	{
 		list.SetGranularity( 16384 );
 		idStr str;
-		int num;
+		int num = 0;
 		list.Clear();
-		inFile->ReadBig( num );
-		for( int i = 0; i < num; i++ )
+		if( inFile->ReadBig( num ) == sizeof( num ) && num >= 0 && num <= 1000000 && CacheFile_Fits( inFile, num, 4, 1000000 ) )
 		{
-			inFile->ReadString( str );
-			list.Append( str );
+			for( int i = 0; i < num; i++ )
+			{
+				if( !CacheFile_ReadString( inFile, str, MAX_OSPATH ) )
+				{
+					list.Clear();
+					break;
+				}
+				list.Append( str );
+			}
 		}
 		delete inFile;
 	}
@@ -206,35 +357,64 @@ void idResourceContainer::UpdateResourceFile( const char* _filename, const idStr
 	}
 	else
 	{
-		inFile->ReadBig( magic );
-		if( magic != RESOURCE_FILE_MAGIC )
+		const int64 inFileLen64 = inFile->Length64();
+		int maxEntries = 0;
+		if( inFileLen64 < 12 ||
+			inFile->ReadBig( magic ) != sizeof( magic ) ||
+			inFile->ReadBig( _tableOffset ) != sizeof( _tableOffset ) ||
+			inFile->ReadBig( _tableLength ) != sizeof( _tableLength ) ||
+			!ResourceContainer_ValidateHeader( ( uint64 )inFileLen64, magic, _tableOffset, _tableLength, maxEntries ) )
 		{
+			idLib::Warning( "UpdateResourceFile: invalid header in %s", _filename );
 			delete inFile;
+			delete outFile;
 			return;
 		}
 
-		inFile->ReadBig( _tableOffset );
-		inFile->ReadBig( _tableLength );
 		// read this into a memory buffer with a single read
-		char* const buf = ( char* )Mem_Alloc( _tableLength, TAG_RESOURCE );
-		inFile->Seek( _tableOffset, FS_SEEK_SET );
-		inFile->Read( buf, _tableLength );
+		char* const buf = ( char* )Mem_Alloc( ( size_t )_tableLength, TAG_RESOURCE );
+		if( buf == NULL ||
+			inFile->Seek64( ( int64 )_tableOffset, FS_SEEK_SET ) != 0 ||
+			inFile->Read( buf, _tableLength ) != _tableLength )
+		{
+			idLib::Warning( "UpdateResourceFile: failed reading table in %s", _filename );
+			Mem_Free( buf );
+			delete inFile;
+			delete outFile;
+			return;
+		}
 		idFile_Memory memFile( "resourceHeader", ( const char* )buf, _tableLength );
 
 		int _numFileResources = 0;
-		memFile.ReadBig( _numFileResources );
+		if( memFile.ReadBig( _numFileResources ) != sizeof( _numFileResources ) ||
+			_numFileResources < 0 || _numFileResources > maxEntries )
+		{
+			idLib::Warning( "UpdateResourceFile: invalid entry count %d in %s", _numFileResources, _filename );
+			Mem_Free( buf );
+			delete inFile;
+			delete outFile;
+			return;
+		}
+
+		entries.SetNum( _numFileResources );
+		for( int i = 0; i < _numFileResources; i++ )
+		{
+			if( !entries[ i ].ReadValidated( &memFile, ( uint64 )inFileLen64 ) )
+			{
+				idLib::Warning( "UpdateResourceFile: corrupt entry %d/%d in %s", i, _numFileResources, _filename );
+				Mem_Free( buf );
+				delete inFile;
+				delete outFile;
+				return;
+			}
+		}
 
 		outFile->WriteBig( magic );
 		outFile->WriteBig( _tableOffset );
 		outFile->WriteBig( _tableLength );
 
-		entries.SetNum( _numFileResources );
-
 		for( int i = 0; i < _numFileResources; i++ )
 		{
-			entries[ i ].Read( &memFile );
-
-
 			idLib::Printf( "examining %s\n", entries[ i ].filename.c_str() );
 			byte* fileData = NULL;
 
@@ -247,23 +427,29 @@ void idResourceContainer::UpdateResourceFile( const char* _filename, const idStr
 					{
 						idLib::Printf( "Updating %s\n", filesToUpdate[ j ].c_str() );
 						entries[ i ].length = newFile->Length();
-						fileData = ( byte* )Mem_Alloc( entries[ i ].length, TAG_TEMP );
-						newFile->Read( fileData, newFile->Length() );
+						if( entries[ i ].length > 0 )
+						{
+							fileData = ( byte* )Mem_Alloc( ( size_t )entries[ i ].length, TAG_TEMP );
+							newFile->Read( fileData, entries[ i ].length );
+						}
 						delete newFile;
 					}
 					filesToUpdate.RemoveIndex( j );
 				}
 			}
 
-			if( fileData == NULL )
+			if( fileData == NULL && entries[ i ].length > 0 )
 			{
-				inFile->Seek( entries[ i ].offset, FS_SEEK_SET );
-				fileData = ( byte* )Mem_Alloc( entries[ i ].length, TAG_TEMP );
+				inFile->Seek64( ( int64 )entries[ i ].offset, FS_SEEK_SET );
+				fileData = ( byte* )Mem_Alloc( ( size_t )entries[ i ].length, TAG_TEMP );
 				inFile->Read( fileData, entries[ i ].length );
 			}
 
 			entries[ i ].offset = outFile->Tell();
-			outFile->Write( ( void* )fileData, entries[ i ].length );
+			if( entries[ i ].length > 0 && fileData != NULL )
+			{
+				outFile->Write( ( void* )fileData, entries[ i ].length );
+			}
 
 			Mem_Free( fileData );
 		}
@@ -329,28 +515,46 @@ void idResourceContainer::ExtractResourceFile( const char* _fileName, const char
 		return;
 	}
 
-	uint32 magic;
-	inFile->ReadBig( magic );
-	if( magic != RESOURCE_FILE_MAGIC )
+	const int64 inFileLen64 = inFile->Length64();
+	uint32 magic = 0;
+	int _tableOffset = 0;
+	int _tableLength = 0;
+	int maxEntries = 0;
+	if( inFileLen64 < 12 ||
+		inFile->ReadBig( magic ) != sizeof( magic ) ||
+		inFile->ReadBig( _tableOffset ) != sizeof( _tableOffset ) ||
+		inFile->ReadBig( _tableLength ) != sizeof( _tableLength ) ||
+		!ResourceContainer_ValidateHeader( ( uint64 )inFileLen64, magic, _tableOffset, _tableLength, maxEntries ) )
 	{
+		idLib::Warning( "ExtractResourceFile: invalid resource header in %s", _fileName );
 		delete inFile;
 		return;
 	}
 
 	common->Printf( "extracting resource file %s\n", _fileName );
 
-	int _tableOffset;
-	int _tableLength;
-	inFile->ReadBig( _tableOffset );
-	inFile->ReadBig( _tableLength );
 	// read this into a memory buffer with a single read
-	char* const buf = ( char* )Mem_Alloc( _tableLength, TAG_RESOURCE );
-	inFile->Seek( _tableOffset, FS_SEEK_SET );
-	inFile->Read( buf, _tableLength );
+	char* const buf = ( char* )Mem_Alloc( ( size_t )_tableLength, TAG_RESOURCE );
+	if( buf == NULL ||
+		inFile->Seek64( ( int64 )_tableOffset, FS_SEEK_SET ) != 0 ||
+		inFile->Read( buf, _tableLength ) != _tableLength )
+	{
+		idLib::Warning( "ExtractResourceFile: failed reading table in %s", _fileName );
+		Mem_Free( buf );
+		delete inFile;
+		return;
+	}
 	idFile_Memory memFile( "resourceHeader", ( const char* )buf, _tableLength );
 
-	int _numFileResources;
-	memFile.ReadBig( _numFileResources );
+	int _numFileResources = 0;
+	if( memFile.ReadBig( _numFileResources ) != sizeof( _numFileResources ) ||
+		_numFileResources < 0 || _numFileResources > maxEntries )
+	{
+		idLib::Warning( "ExtractResourceFile: invalid entry count %d in %s", _numFileResources, _fileName );
+		Mem_Free( buf );
+		delete inFile;
+		return;
+	}
 
 #if !defined( TYPEINFOPROJECT ) && !defined( DMAP )
 	CommandlineProgressBar progressBar( _numFileResources, renderSystem->GetWidth(), renderSystem->GetHeight() );
@@ -363,7 +567,21 @@ void idResourceContainer::ExtractResourceFile( const char* _fileName, const char
 	for( int i = 0; i < _numFileResources; i++ )
 	{
 		idResourceCacheEntry rt;
-		rt.Read( &memFile );
+		if( !rt.ReadValidated( &memFile, ( uint64 )inFileLen64 ) )
+		{
+			idLib::Warning( "ExtractResourceFile: corrupt entry %d/%d in %s", i, _numFileResources, _fileName );
+			break;
+		}
+		// Reject unsafe paths before slash normalization
+		if( rt.filename.IsEmpty() ||
+			rt.filename[ 0 ] == '/' ||
+			rt.filename.Find( '\\' ) >= 0 ||
+			rt.filename.Find( ':' ) >= 0 ||
+			rt.filename.Find( ".." ) >= 0 )
+		{
+			idLib::Warning( "ExtractResourceFile: rejecting unsafe path '%s' in %s", rt.filename.c_str(), _fileName );
+			continue;
+		}
 		rt.filename.BackSlashesToSlashes();
 		rt.filename.ToLower();
 		byte* fbuf = NULL;
@@ -467,16 +685,29 @@ void idResourceContainer::ExtractResourceFile( const char* _fileName, const char
 				continue;
 			}
 
-			inFile->Seek( rt.offset, FS_SEEK_SET );
-			fbuf = ( byte* )Mem_Alloc( rt.length, TAG_RESOURCE );
-			inFile->Read( fbuf, rt.length );
+			if( rt.length > 0 )
+			{
+				if( inFile->Seek64( ( int64 )rt.offset, FS_SEEK_SET ) != 0 )
+				{
+					continue;
+				}
+				fbuf = ( byte* )Mem_Alloc( ( size_t )rt.length, TAG_RESOURCE );
+				if( fbuf == NULL || inFile->Read( fbuf, rt.length ) != rt.length )
+				{
+					Mem_Free( fbuf );
+					continue;
+				}
+			}
 
 			idStr outName = _outPath;
 			outName.AppendPath( rt.filename );
 			idFile* outFile = fileSystem->OpenExplicitFileWrite( outName );
 			if( outFile != NULL )
 			{
-				outFile->Write( ( byte* )fbuf, rt.length );
+				if( rt.length > 0 && fbuf != NULL )
+				{
+					outFile->Write( ( byte* )fbuf, rt.length );
+				}
 				delete outFile;
 			}
 			Mem_Free( fbuf );

@@ -58,11 +58,33 @@ uint64 LoadThreadPacifierUs()
 }
 
 #include "Unzip.h"
+#include "PositionedIO.h"
+#include "Prefetch.h"
 
-#if defined( _WIN32 )
-//puncho - same UTF-8/long-path conversion used when opening the destination.
-wchar_t* MakeWindowsLongPathW( const char* utf8Path );
+#if !defined( _WIN32 )
+	#include <unistd.h>
 #endif
+
+bool File_IsLoadSpanTiming()
+{
+	return loadSpanTiming.load( std::memory_order_relaxed );
+}
+
+void File_RecordPositionedRead( int bytes, uint64 elapsedUs, bool countGlobalBytes )
+{
+	if( loadSpanTiming.load( std::memory_order_relaxed ) )
+	{
+		fileThreadReadUs += elapsedUs;
+		if( bytes > 0 )
+		{
+			fileThreadReadBytes += ( uint64 )bytes;
+		}
+	}
+	if( countGlobalBytes && bytes > 0 && !Prefetch_IsWorker() )
+	{
+		fileReadBytes.Add( bytes );
+	}
+}
 
 //puncho start - TC1: bounded output with sticky errors and abort on unwind.
 thread_local idFile_WriteBuffer* idFile_WriteBuffer::liveWriters = NULL;		// TRACK J ( WP-J12c ): a list a thread ( File.h )
@@ -166,6 +188,11 @@ int idFile_WriteBuffer::Length() const
 	return const_cast<idFile_WriteBuffer*>( this )->FlushChecked() ? dst->Length() : -1;
 }
 
+int64 idFile_WriteBuffer::Length64() const
+{
+	return const_cast<idFile_WriteBuffer*>( this )->FlushChecked() ? dst->Length64() : -1;
+}
+
 ID_TIME_T idFile_WriteBuffer::Timestamp() const
 {
 	return const_cast<idFile_WriteBuffer*>( this )->FlushChecked() ? dst->Timestamp() : FILE_NOT_FOUND_TIMESTAMP;
@@ -176,13 +203,23 @@ int idFile_WriteBuffer::Tell() const
 	return FlushBuffer() ? dst->Tell() : -1;
 }
 
+int64 idFile_WriteBuffer::Tell64() const
+{
+	return FlushBuffer() ? dst->Tell64() : -1;
+}
+
 int idFile_WriteBuffer::Seek( long offset, fsOrigin_t origin )
+{
+	return Seek64( ( int64 )offset, origin );
+}
+
+int idFile_WriteBuffer::Seek64( int64 offset, fsOrigin_t origin )
 {
 	if( !FlushBuffer() )
 	{
 		return -1;
 	}
-	const int result = dst->Seek( offset, origin );
+	const int result = dst->Seek64( offset, origin );
 	if( result != 0 )
 	{
 		failed = true;
@@ -197,6 +234,19 @@ bool idFile_WriteBuffer::FlushChecked()
 		return false;
 	}
 	if( !dst->FlushChecked() )
+	{
+		failed = true;
+	}
+	return !failed;
+}
+
+bool idFile_WriteBuffer::SyncChecked()
+{
+	if( !FlushBuffer() )
+	{
+		return false;
+	}
+	if( !dst->SyncChecked() )
 	{
 		failed = true;
 	}
@@ -252,7 +302,8 @@ void idFile_WriteBuffer::Abort()
 		dst = NULL;
 		bool removed = false;
 #if defined( _WIN32 )
-		wchar_t* widePath = MakeWindowsLongPathW( path );
+		int wideErr = 0;
+		wchar_t* widePath = FS_ExplicitWidePath( path.c_str(), wideErr );
 		if( widePath != NULL )
 		{
 			removed = DeleteFileW( widePath ) != 0;
@@ -935,6 +986,49 @@ int idFile::WriteMat3( const idMat3& mat )
 	return Write( &v, sizeof( v ) );
 }
 
+const byte* idFile::GetMemoryBuffer( int64* outLen ) const
+{
+	if( outLen != NULL )
+	{
+		*outLen = 0;
+	}
+	return NULL;
+}
+
+byte* idFile::DetachBuffer( int64* outLen, size_t minAlign )
+{
+	( void )minAlign;
+	if( outLen != NULL )
+	{
+		*outLen = 0;
+	}
+	return NULL;
+}
+
+bool idFile::SyncChecked()
+{
+	return FlushChecked();
+}
+
+int64 idFile::Length64() const
+{
+	return ( int64 )Length();
+}
+
+int64 idFile::Tell64() const
+{
+	return ( int64 )Tell();
+}
+
+int idFile::Seek64( int64 offset, fsOrigin_t origin )
+{
+	if( offset < ( int64 )LONG_MIN || offset > ( int64 )LONG_MAX )
+	{
+		return -1;
+	}
+	return Seek( ( long )offset, origin );
+}
+
 /*
 =================================================================================
 
@@ -955,11 +1049,13 @@ idFile_Memory::idFile_Memory()
 	maxSize = 0;
 	fileSize = 0;
 	allocated = 0;
+	allocAlign = 16;
 	granularity = 16384;
 
 	mode = ( 1 << FS_WRITE );
 	filePtr = NULL;
 	curPtr = NULL;
+	ownsMemory = true;
 	timestamp = 0;	//puncho - OQ-B5
 }
 
@@ -974,11 +1070,13 @@ idFile_Memory::idFile_Memory( const char* name )
 	maxSize = 0;
 	fileSize = 0;
 	allocated = 0;
+	allocAlign = 16;
 	granularity = 16384;
 
 	mode = ( 1 << FS_WRITE );
 	filePtr = NULL;
 	curPtr = NULL;
+	ownsMemory = true;
 	timestamp = 0;	//puncho - OQ-B5
 }
 
@@ -990,14 +1088,16 @@ idFile_Memory::idFile_Memory
 idFile_Memory::idFile_Memory( const char* name, char* data, int length )
 {
 	this->name = name;
-	maxSize = length;
+	maxSize = ( length > 0 ) ? ( size_t )length : 0;
 	fileSize = 0;
-	allocated = length;
+	allocated = maxSize;
+	allocAlign = 16;
 	granularity = 16384;
 
 	mode = ( 1 << FS_WRITE );
 	filePtr = data;
 	curPtr = data;
+	ownsMemory = false;
 	timestamp = 0;	//puncho - OQ-B5
 }
 
@@ -1010,13 +1110,15 @@ idFile_Memory::idFile_Memory( const char* name, const char* data, int length )
 {
 	this->name = name;
 	maxSize = 0;
-	fileSize = length;
+	fileSize = ( length > 0 ) ? ( size_t )length : 0;
 	allocated = 0;
+	allocAlign = 16;
 	granularity = 16384;
 
 	mode = ( 1 << FS_READ );
 	filePtr = const_cast<char*>( data );
 	curPtr = const_cast<char*>( data );
+	ownsMemory = false;
 	timestamp = 0;	//puncho - OQ-B5
 }
 
@@ -1027,13 +1129,15 @@ idFile_Memory::TakeDataOwnership
 this also makes the file read only
 =================
 */
-void idFile_Memory::TakeDataOwnership()
+void idFile_Memory::TakeDataOwnership( size_t align )
 {
+	allocAlign = ( align > 0 ) ? align : 16;
 	if( filePtr != NULL && fileSize > 0 )
 	{
 		maxSize = 0;
 		mode = ( 1 << FS_READ );
 		allocated = fileSize;
+		ownsMemory = true;
 	}
 	else if( fileSize == 0 )
 	{
@@ -1050,9 +1154,9 @@ idFile_Memory::~idFile_Memory
 */
 idFile_Memory::~idFile_Memory()
 {
-	if( filePtr && allocated > 0 && maxSize == 0 )
+	if( filePtr != NULL && ownsMemory )
 	{
-		Mem_Free( filePtr );
+		Mem_FreeAligned( filePtr );
 	}
 }
 
@@ -1063,32 +1167,28 @@ idFile_Memory::Read
 */
 int idFile_Memory::Read( void* buffer, int len )
 {
-
 	if( !( mode & ( 1 << FS_READ ) ) )
 	{
 		common->FatalError( "idFile_Memory::Read: %s not opened in read mode", name.c_str() );
 		return 0;
 	}
 
-	if( curPtr + len > filePtr + fileSize )
+	if( len <= 0 || fileSize == 0 || filePtr == NULL || curPtr == NULL )
 	{
-		len = filePtr + fileSize - curPtr;
+		return 0;
 	}
-	memcpy( buffer, curPtr, len );
-	curPtr += len;
-	return len;
-}
 
-idCVar memcpyImpl( "memcpyImpl", "0", 0, "Which implementation of memcpy to use for idFile_Memory::Write() [0/1 - standard (1 eliminates branch misprediction), 2 - auto-vectorized]" );
-void* memcpy2( void* __restrict b, const void* __restrict a, size_t n )
-{
-	char* s1 = ( char* )b;
-	const char* s2 = ( const char* )a;
-	for( ; 0 < n; --n )
+	const size_t pos = ( size_t )( curPtr - filePtr );
+	if( pos >= fileSize )
 	{
-		*s1++ = *s2++;
+		return 0;
 	}
-	return b;
+
+	const size_t avail = fileSize - pos;
+	const size_t toRead = ( ( size_t )len > avail ) ? avail : ( size_t )len;
+	memcpy( buffer, curPtr, toRead );
+	curPtr += toRead;
+	return ( int )toRead;
 }
 
 /*
@@ -1116,7 +1216,7 @@ CONSOLE_COMMAND( clearHistogram, "", 0 )
 
 int idFile_Memory::Write( const void* buffer, int len )
 {
-	if( len == 0 )
+	if( len <= 0 )
 	{
 		// ~4% falls into this case for some reason...
 		return 0;
@@ -1128,64 +1228,57 @@ int idFile_Memory::Write( const void* buffer, int len )
 		return 0;
 	}
 
-	int alloc = curPtr + len + 1 - filePtr - allocated; // need room for len+1
-	if( alloc > 0 )
+	const size_t curOffset = ( filePtr != NULL && curPtr != NULL ) ? ( size_t )( curPtr - filePtr ) : 0;
+	const size_t writeLen = ( size_t )len;
+	if( curOffset > SIZE_MAX - writeLen - 1 )
 	{
-		if( maxSize != 0 )
+		common->Error( "idFile_Memory::Write: size overflow" );
+		return 0;
+	}
+	const size_t needed = curOffset + writeLen + 1; // need room for len + NUL terminator
+	if( needed > allocated )
+	{
+		if( maxSize != 0 || ( filePtr != NULL && !ownsMemory ) )
 		{
 			common->Error( "idFile_Memory::Write: exceeded maximum size %" PRIuSIZE "", maxSize );
 			return 0;
 		}
-		int extra = granularity * ( 1 + alloc / granularity );
-		char* newPtr = ( char* ) Mem_Alloc( allocated + extra, TAG_IDFILE );
-		if( allocated )
+		const size_t gran = ( granularity > 0 ) ? ( size_t )granularity : 16384;
+		const size_t deficit = needed - allocated;
+		const size_t chunks = 1 + ( deficit / gran );
+		if( chunks > ( SIZE_MAX - allocated ) / gran )
+		{
+			common->Error( "idFile_Memory::Write: allocation overflow" );
+			return 0;
+		}
+		const size_t newAllocated = allocated + chunks * gran;
+		char* newPtr = ( char* )Mem_AllocAligned( newAllocated, allocAlign, TAG_IDFILE );
+		if( newPtr == NULL )
+		{
+			common->FatalError( "idFile_Memory::Write: out of memory allocating %" PRIuSIZE " bytes", newAllocated );
+			return 0;
+		}
+		if( allocated > 0 && filePtr != NULL )
 		{
 			memcpy( newPtr, filePtr, allocated );
 		}
-		allocated += extra;
-		curPtr = newPtr + ( curPtr - filePtr );
-		if( filePtr )
+		if( filePtr != NULL && ownsMemory )
 		{
-			Mem_Free( filePtr );
+			Mem_FreeAligned( filePtr );
 		}
 		filePtr = newPtr;
+		curPtr = newPtr + curOffset;
+		allocated = newAllocated;
+		ownsMemory = true;
 	}
 
-	//memcpy( curPtr, buffer, len );
-	memcpy2( curPtr, buffer, len );
-
-#if 0
-	if( memcpyImpl.GetInteger() == 0 )
-	{
-		memcpy( curPtr, buffer, len );
-	}
-	else if( memcpyImpl.GetInteger() == 1 )
-	{
-		memcpy( curPtr, buffer, len );
-	}
-	else if( memcpyImpl.GetInteger() == 2 )
-	{
-		memcpy2( curPtr, buffer, len );
-	}
-#endif
-
-#if 0
-	int* value;
-	if( histogram.Get( len, &value ) && value != NULL )
-	{
-		( *value )++;
-	}
-	else
-	{
-		histogram.Set( len, 1 );
-	}
-#endif
+	memcpy( curPtr, buffer, writeLen );
 
 	//puncho start - OQ-B1: an overwrite after a seek back leaves the length alone. Only a write past the end moves the
 	// end and its terminator, and the room test above (len + 1 from curPtr) made space for both. An unmoved end keeps
 	// the terminator it has, or has none when SetLength sized the block exactly
-	const size_t writeEnd = ( size_t )( curPtr - filePtr ) + len;
-	curPtr += len;
+	const size_t writeEnd = curOffset + writeLen;
+	curPtr += writeLen;
 	if( writeEnd > fileSize )
 	{
 		fileSize = writeEnd;
@@ -1202,7 +1295,17 @@ idFile_Memory::Length
 */
 int idFile_Memory::Length() const
 {
-	return fileSize;
+	return ( fileSize > ( size_t )INT_MAX ) ? -1 : ( int )fileSize;
+}
+
+/*
+=================
+idFile_Memory::Length64
+=================
+*/
+int64 idFile_Memory::Length64() const
+{
+	return ( int64 )fileSize;
 }
 
 /*
@@ -1225,22 +1328,30 @@ void idFile_Memory::PreAllocate( size_t len )
 {
 	if( len > allocated )
 	{
-		if( maxSize != 0 )
+		if( maxSize != 0 || ( filePtr != NULL && !ownsMemory ) )
 		{
 			idLib::Error( "idFile_Memory::SetLength: exceeded maximum size %" PRIuSIZE "", maxSize );
+			return;
 		}
-		char* newPtr = ( char* )Mem_Alloc( len, TAG_IDFILE );
-		if( allocated > 0 )
+		const size_t curOffset = ( filePtr != NULL && curPtr != NULL ) ? ( size_t )( curPtr - filePtr ) : 0;
+		char* newPtr = ( char* )Mem_AllocAligned( len, allocAlign, TAG_IDFILE );
+		if( newPtr == NULL )
+		{
+			idLib::FatalError( "idFile_Memory::PreAllocate: out of memory allocating %" PRIuSIZE " bytes", len );
+			return;
+		}
+		if( allocated > 0 && filePtr != NULL )
 		{
 			memcpy( newPtr, filePtr, allocated );
 		}
-		allocated = len;
-		curPtr = newPtr + ( curPtr - filePtr );
-		if( filePtr != NULL )
+		if( filePtr != NULL && ownsMemory )
 		{
-			Mem_Free( filePtr );
+			Mem_FreeAligned( filePtr );
 		}
 		filePtr = newPtr;
+		curPtr = newPtr + curOffset;
+		allocated = len;
+		ownsMemory = true;
 	}
 }
 
@@ -1261,7 +1372,18 @@ idFile_Memory::Tell
 */
 int idFile_Memory::Tell() const
 {
-	return ( curPtr - filePtr );
+	const int64 pos = Tell64();
+	return ( pos < 0 || pos > ( int64 )INT_MAX ) ? -1 : ( int )pos;
+}
+
+/*
+=================
+idFile_Memory::Tell64
+=================
+*/
+int64 idFile_Memory::Tell64() const
+{
+	return ( filePtr != NULL && curPtr != NULL ) ? ( int64 )( curPtr - filePtr ) : 0;
 }
 
 /*
@@ -1291,18 +1413,39 @@ idFile_Memory::Seek
 */
 int idFile_Memory::Seek( long offset, fsOrigin_t origin )
 {
+	return Seek64( ( int64 )offset, origin );
+}
+
+/*
+=================
+idFile_Memory::Seek64
+
+  returns zero on success and -1 on failure
+=================
+*/
+int idFile_Memory::Seek64( int64 offset, fsOrigin_t origin )
+{
 	//puncho start - OQ-B1: the target is computed and clamped as an offset, so curPtr never leaves
 	// [filePtr, filePtr + fileSize], not even for the pointer arithmetic
-	int64 target;
+	const int64 cur = Tell64();
+	int64 target = 0;
 	switch( origin )
 	{
 		case FS_SEEK_CUR:
 		{
-			target = ( int64 )( curPtr - filePtr ) + offset;
+			if( ( offset > 0 && cur > INT64_MAX - offset ) || ( offset < 0 && cur < INT64_MIN - offset ) )
+			{
+				return -1;
+			}
+			target = cur + offset;
 			break;
 		}
 		case FS_SEEK_END:
 		{
+			if( offset < 0 && ( int64 )fileSize > INT64_MAX + offset )
+			{
+				return -1;
+			}
 			target = ( int64 )fileSize - offset;
 			break;
 		}
@@ -1313,9 +1456,18 @@ int idFile_Memory::Seek( long offset, fsOrigin_t origin )
 		}
 		default:
 		{
-			common->FatalError( "idFile_Memory::Seek: bad origin for %s\n", name.c_str() );
+			common->FatalError( "idFile_Memory::Seek64: bad origin for %s\n", name.c_str() );
 			return -1;
 		}
+	}
+	if( filePtr == NULL )
+	{
+		if( fileSize == 0 && target == 0 )
+		{
+			curPtr = NULL;
+			return 0;
+		}
+		return -1;
 	}
 	if( target < 0 )
 	{
@@ -1330,6 +1482,53 @@ int idFile_Memory::Seek( long offset, fsOrigin_t origin )
 	curPtr = filePtr + target;
 	//puncho end
 	return 0;
+}
+
+/*
+=================
+idFile_Memory::GetMemoryBuffer
+=================
+*/
+const byte* idFile_Memory::GetMemoryBuffer( int64* outLen ) const
+{
+	if( outLen != NULL )
+	{
+		*outLen = ( int64 )fileSize;
+	}
+	return ( const byte* )filePtr;
+}
+
+/*
+=================
+idFile_Memory::DetachBuffer
+=================
+*/
+byte* idFile_Memory::DetachBuffer( int64* outLen, size_t minAlign )
+{
+	if( filePtr == NULL || !ownsMemory || allocated == 0 || maxSize != 0 ||
+		allocAlign < minAlign ||
+		( minAlign != 0 && ( ( uintptr_t )filePtr % minAlign ) != 0 ) )
+	{
+		if( outLen != NULL )
+		{
+			*outLen = 0;
+		}
+		return NULL;
+	}
+
+	byte* detached = ( byte* )filePtr;
+	if( outLen != NULL )
+	{
+		*outLen = ( int64 )fileSize;
+	}
+	filePtr = NULL;
+	curPtr = NULL;
+	fileSize = 0;
+	allocated = 0;
+	maxSize = 0;
+	allocAlign = 16;
+	ownsMemory = false;
+	return detached;
 }
 
 /*
@@ -1380,10 +1579,16 @@ void idFile_Memory::Clear( bool freeMemory )
 	granularity = 16384;
 	if( freeMemory )
 	{
+		if( filePtr != NULL && ownsMemory )
+		{
+			Mem_FreeAligned( filePtr );
+		}
 		allocated = 0;
-		Mem_Free( filePtr );
+		maxSize = 0;
 		filePtr = NULL;
 		curPtr = NULL;
+		allocAlign = 16;
+		ownsMemory = true;
 	}
 	else
 	{
@@ -1398,14 +1603,20 @@ idFile_Memory::SetData
 */
 void idFile_Memory::SetData( const char* data, int length )
 {
+	if( filePtr != NULL && ownsMemory )
+	{
+		Mem_FreeAligned( filePtr );
+	}
 	maxSize = 0;
-	fileSize = length;
+	fileSize = ( length > 0 ) ? ( size_t )length : 0;
 	allocated = 0;
+	allocAlign = 16;
 	granularity = 16384;
 
 	mode = ( 1 << FS_READ );
 	filePtr = const_cast<char*>( data );
 	curPtr = const_cast<char*>( data );
+	ownsMemory = false;
 	timestamp = 0;	//puncho - OQ-B5
 }
 
@@ -1589,7 +1800,9 @@ idFile_Permanent::idFile_Permanent()
 	o = NULL;
 	mode = 0;
 	fileSize = 0;
+	curPos = 0;
 	handleSync = false;
+	writeFailed = false;
 }
 
 /*
@@ -1625,6 +1838,11 @@ int idFile_Permanent::Read( void* buffer, int len )
 	byte* 	buf;
 	int		tries;
 
+	if( len <= 0 )
+	{
+		return 0;
+	}
+
 	if( !( mode & ( 1 << FS_READ ) ) )
 	{
 		common->FatalError( "idFile_Permanent::Read: %s not opened in read mode", name.c_str() );
@@ -1649,14 +1867,19 @@ int idFile_Permanent::Read( void* buffer, int len )
 		const uint64 readStart = timed ? Sys_Microseconds() : 0;
 		// RB begin
 #if defined(_WIN32)
-		DWORD bytesRead;
+		DWORD bytesRead = 0;
 		if( !ReadFile( o, buf, block, &bytesRead, NULL ) )
 		{
-			idLib::Warning( "idFile_Permanent::Read failed with %d from %s", GetLastError(), name.c_str() );
+			idLib::Warning( "idFile_Permanent::Read failed with %lu from %s", ( unsigned long )GetLastError(), name.c_str() );
+			if( timed )
+			{
+				fileThreadReadUs += Sys_Microseconds() - readStart;
+			}
+			return len - remaining;
 		}
-		read = bytesRead;
+		read = ( int )bytesRead;
 #else
-		read = fread( buf, 1, block, o );
+		read = ( int )fread( buf, 1, ( size_t )block, o );
 #endif
 		// RB end
 		if( timed )
@@ -1692,6 +1915,10 @@ int idFile_Permanent::Read( void* buffer, int len )
 		{
 			fileThreadReadBytes += read;
 		}
+		if( read > 0 )
+		{
+			curPos += read;
+		}
 		remaining -= read;
 		buf += read;
 	}
@@ -1711,6 +1938,11 @@ int idFile_Permanent::Write( const void* buffer, int len )
 	int		written;
 	byte* 	buf;
 	int		tries;
+
+	if( len <= 0 )
+	{
+		return 0;
+	}
 
 	if( !( mode & ( 1 << FS_WRITE ) ) )
 	{
@@ -1740,11 +1972,16 @@ int idFile_Permanent::Write( const void* buffer, int len )
 
 		// RB begin
 #if defined(_WIN32)
-		DWORD bytesWritten;
-		WriteFile( o, buf, block, &bytesWritten, NULL );
-		written = bytesWritten;
+		DWORD bytesWritten = 0;
+		if( !WriteFile( o, buf, block, &bytesWritten, NULL ) )
+		{
+			writeFailed = true;
+			idLib::Warning( "idFile_Permanent::Write failed with %lu to %s", ( unsigned long )GetLastError(), name.c_str() );
+			return len - remaining;
+		}
+		written = ( int )bytesWritten;
 #else
-		written = fwrite( buf, 1, block, o );
+		written = ( int )fwrite( buf, 1, ( size_t )block, o );
 #endif
 		// RB end
 
@@ -1756,20 +1993,32 @@ int idFile_Permanent::Write( const void* buffer, int len )
 			}
 			else
 			{
+				writeFailed = true;
 				common->Printf( "idFile_Permanent::Write: 0 bytes written to %s\n", name.c_str() );
-				return 0;
+				return len - remaining;
 			}
 		}
 
 		if( written == -1 )
 		{
+			writeFailed = true;
 			common->Printf( "idFile_Permanent::Write: -1 bytes written to %s\n", name.c_str() );
-			return 0;
+			return len - remaining;
 		}
 
+#if !defined( _WIN32 )
+		if( ( mode & ( 1 << FS_APPEND ) ) != 0 )
+		{
+			curPos = fileSize;
+		}
+#endif
 		remaining -= written;
 		buf += written;
-		fileSize += written;
+		curPos += written;
+		if( curPos > fileSize )
+		{
+			fileSize = curPos;
+		}
 	}
 	if( handleSync )
 	{
@@ -1787,9 +2036,16 @@ void idFile_Permanent::ForceFlush()
 {
 	// RB begin
 #if defined(_WIN32)
-	FlushFileBuffers( o );
+	if( o != NULL )
+	{
+		FlushFileBuffers( o );
+	}
 #else
-	setvbuf( o, NULL, _IONBF, 0 );
+	if( o != NULL )
+	{
+		fflush( o );
+	}
+	handleSync = true;
 #endif
 	// RB end
 }
@@ -1803,9 +2059,15 @@ void idFile_Permanent::Flush()
 {
 	// RB begin
 #if defined(_WIN32)
-	FlushFileBuffers( o );
+	if( o != NULL )
+	{
+		FlushFileBuffers( o );
+	}
 #else
-	fflush( o );
+	if( o != NULL )
+	{
+		fflush( o );
+	}
 #endif
 	// RB end
 }
@@ -1815,9 +2077,18 @@ bool idFile_Permanent::FlushChecked()
 {
 #if defined( _WIN32 )
 	// WriteFile is already unbuffered at this layer. Do not add FlushFileBuffers.
-	return o != NULL;
+	return o != NULL && !writeFailed;
 #else
-	return o != NULL && fflush( o ) == 0 && ferror( o ) == 0;
+	return o != NULL && !writeFailed && fflush( o ) == 0 && ferror( o ) == 0;
+#endif
+}
+
+bool idFile_Permanent::SyncChecked()
+{
+#if defined( _WIN32 )
+	return o != NULL && !writeFailed && FlushFileBuffers( o ) != 0;
+#else
+	return o != NULL && !writeFailed && fflush( o ) == 0 && ferror( o ) == 0 && fsync( fileno( o ) ) == 0;
 #endif
 }
 
@@ -1828,13 +2099,33 @@ idFile_Permanent::Tell
 */
 int idFile_Permanent::Tell() const
 {
-	// RB begin
-#if defined(_WIN32)
-	return SetFilePointer( o, 0, NULL, FILE_CURRENT );
+	const int64 pos = Tell64();
+	return ( pos < 0 || pos > ( int64 )INT_MAX ) ? -1 : ( int )pos;
+}
+
+/*
+=================
+idFile_Permanent::Tell64
+=================
+*/
+int64 idFile_Permanent::Tell64() const
+{
+#if defined( _WIN32 )
+	if( o == NULL )
+	{
+		return -1;
+	}
+	LARGE_INTEGER zero = {};
+	LARGE_INTEGER pos = {};
+	return SetFilePointerEx( o, zero, &pos, FILE_CURRENT ) ? ( int64 )pos.QuadPart : -1;
 #else
-	return ftell( o );
+	if( o == NULL )
+	{
+		return -1;
+	}
+	static_assert( sizeof( off_t ) == 8, "64-bit off_t required" );
+	return ( int64 )ftello( o );
 #endif
-	// RB end
 }
 
 /*
@@ -1843,6 +2134,16 @@ idFile_Permanent::Length
 ================
 */
 int idFile_Permanent::Length() const
+{
+	return ( fileSize < 0 || fileSize > ( int64 )INT_MAX ) ? -1 : ( int )fileSize;
+}
+
+/*
+================
+idFile_Permanent::Length64
+================
+*/
+int64 idFile_Permanent::Length64() const
 {
 	return fileSize;
 }
@@ -1867,53 +2168,77 @@ idFile_Permanent::Seek
 */
 int idFile_Permanent::Seek( long offset, fsOrigin_t origin )
 {
-	// RB begin
-#if defined(_WIN32)
-	int retVal = INVALID_SET_FILE_POINTER;
+	return Seek64( ( int64 )offset, origin );
+}
+
+/*
+=================
+idFile_Permanent::Seek64
+
+  returns zero on success and -1 on failure
+=================
+*/
+int idFile_Permanent::Seek64( int64 offset, fsOrigin_t origin )
+{
+	if( o == NULL )
+	{
+		return -1;
+	}
+#if defined( _WIN32 )
+	DWORD moveMethod = FILE_CURRENT;
 	switch( origin )
 	{
 		case FS_SEEK_CUR:
-			retVal = SetFilePointer( o, offset, NULL, FILE_CURRENT );
+			moveMethod = FILE_CURRENT;
 			break;
 		case FS_SEEK_END:
-			retVal = SetFilePointer( o, offset, NULL, FILE_END );
+			moveMethod = FILE_END;
 			break;
 		case FS_SEEK_SET:
-			retVal = SetFilePointer( o, offset, NULL, FILE_BEGIN );
+			moveMethod = FILE_BEGIN;
 			break;
+		default:
+			common->FatalError( "idFile_Permanent::Seek64: bad origin for %s\n", name.c_str() );
+			return -1;
 	}
-	return ( retVal == INVALID_SET_FILE_POINTER ) ? -1 : 0;
+	LARGE_INTEGER dist;
+	dist.QuadPart = offset;
+	LARGE_INTEGER newPos = {};
+	if( !SetFilePointerEx( o, dist, &newPos, moveMethod ) )
+	{
+		return -1;
+	}
+	curPos = ( int64 )newPos.QuadPart;
+	return 0;
 #else
-	int _origin;
-
+	static_assert( sizeof( off_t ) == 8, "64-bit off_t required" );
+	int _origin = SEEK_CUR;
 	switch( origin )
 	{
 		case FS_SEEK_CUR:
-		{
 			_origin = SEEK_CUR;
 			break;
-		}
 		case FS_SEEK_END:
-		{
 			_origin = SEEK_END;
 			break;
-		}
 		case FS_SEEK_SET:
-		{
 			_origin = SEEK_SET;
 			break;
-		}
 		default:
-		{
-			_origin = SEEK_CUR;
-			common->FatalError( "idFile_Permanent::Seek: bad origin for %s\n", name.c_str() );
-			break;
-		}
+			common->FatalError( "idFile_Permanent::Seek64: bad origin for %s\n", name.c_str() );
+			return -1;
 	}
-
-	return fseek( o, offset, _origin );
+	if( fseeko( o, ( off_t )offset, _origin ) != 0 )
+	{
+		return -1;
+	}
+	const int64 pos = idFile_Permanent::Tell64();
+	if( pos >= 0 )
+	{
+		curPos = pos;
+	}
+	return 0;
 #endif
-	// RB end
 }
 
 #if 1
@@ -1958,17 +2283,33 @@ Buffer a section of the file
 void idFile_Cached::CacheData( uint64 offset, uint64 length )
 {
 	Mem_Free( buffered );
-	bufferedStartOffset = offset;
-	bufferedEndOffset = offset + length;
-	buffered = ( byte* )Mem_Alloc( length, TAG_RESOURCE );
-	if( buffered == NULL )
+	buffered = NULL;
+	bufferedStartOffset = 0;
+	bufferedEndOffset = 0;
+	if( length == 0 || length > ( uint64 )INT_MAX || offset > ( uint64 )INT64_MAX - length )
 	{
 		return;
 	}
-	int internalFilePos = idFile_Permanent::Tell();
-	idFile_Permanent::Seek( offset, FS_SEEK_SET );
-	idFile_Permanent::Read( buffered, length );
-	idFile_Permanent::Seek( internalFilePos, FS_SEEK_SET );
+	byte* tmp = ( byte* )Mem_Alloc( ( size_t )length, TAG_RESOURCE );
+	if( tmp == NULL )
+	{
+		return;
+	}
+	const int64 savedPos = idFile_Permanent::Tell64();
+	const bool ok = ( idFile_Permanent::Seek64( ( int64 )offset, FS_SEEK_SET ) == 0 ) &&
+					( idFile_Permanent::Read( tmp, ( int )length ) == ( int )length );
+	if( savedPos >= 0 )
+	{
+		idFile_Permanent::Seek64( savedPos, FS_SEEK_SET );
+	}
+	if( !ok )
+	{
+		Mem_Free( tmp );
+		return;
+	}
+	buffered = tmp;
+	bufferedStartOffset = offset;
+	bufferedEndOffset = offset + length;
 }
 
 /*
@@ -1979,22 +2320,34 @@ idFile_ReadBuffered::Read
 */
 int idFile_Cached::Read( void* buffer, int len )
 {
-	if( internalFilePos >= bufferedStartOffset && internalFilePos + len < bufferedEndOffset )
+	if( len <= 0 )
+	{
+		return 0;
+	}
+	if( buffered != NULL &&
+		internalFilePos >= bufferedStartOffset &&
+		internalFilePos <= bufferedEndOffset &&
+		( uint64 )len <= bufferedEndOffset - internalFilePos )
 	{
 		// this is in the buffer
-		memcpy( buffer, ( void* )&buffered[ internalFilePos - bufferedStartOffset ], len );
-		internalFilePos += len;
+		memcpy( buffer, ( void* )&buffered[ internalFilePos - bufferedStartOffset ], ( size_t )len );
+		internalFilePos += ( uint64 )len;
 		return len;
 	}
-	int read = idFile_Permanent::Read( buffer, len );
-	if( read != -1 )
+	if( idFile_Permanent::Tell64() != ( int64 )internalFilePos )
 	{
-		internalFilePos += ( int64 )read;
+		if( idFile_Permanent::Seek64( ( int64 )internalFilePos, FS_SEEK_SET ) != 0 )
+		{
+			return 0;
+		}
+	}
+	int read = idFile_Permanent::Read( buffer, len );
+	if( read > 0 )
+	{
+		internalFilePos += ( uint64 )read;
 	}
 	return read;
 }
-
-
 
 /*
 =================
@@ -2003,7 +2356,17 @@ idFile_Cached::Tell
 */
 int idFile_Cached::Tell() const
 {
-	return internalFilePos;
+	return ( internalFilePos > ( uint64 )INT_MAX ) ? -1 : ( int )internalFilePos;
+}
+
+/*
+=================
+idFile_Cached::Tell64
+=================
+*/
+int64 idFile_Cached::Tell64() const
+{
+	return ( int64 )internalFilePos;
 }
 
 /*
@@ -2015,15 +2378,47 @@ idFile_Cached::Seek
 */
 int idFile_Cached::Seek( long offset, fsOrigin_t origin )
 {
-	if( origin == FS_SEEK_SET && offset >= bufferedStartOffset && offset < bufferedEndOffset )
+	return Seek64( ( int64 )offset, origin );
+}
+
+/*
+=================
+idFile_Cached::Seek64
+
+  returns zero on success and -1 on failure
+=================
+*/
+int idFile_Cached::Seek64( int64 offset, fsOrigin_t origin )
+{
+	int64 target = offset;
+	fsOrigin_t effOrigin = origin;
+	if( origin == FS_SEEK_CUR )
 	{
-		// don't do anything to the actual file ptr, just update or internal position
-		internalFilePos = offset;
+		if( ( offset > 0 && internalFilePos > ( uint64 )INT64_MAX - ( uint64 )offset ) ||
+			( offset < 0 && ( uint64 )( -( offset + 1 ) ) + 1ULL > internalFilePos ) )
+		{
+			return -1;
+		}
+		target = ( int64 )internalFilePos + offset;
+		effOrigin = FS_SEEK_SET;
+	}
+	if( effOrigin == FS_SEEK_SET && buffered != NULL && target >= 0 &&
+		( uint64 )target >= bufferedStartOffset && ( uint64 )target <= bufferedEndOffset )
+	{
+		// don't do anything to the actual file ptr, just update our internal position
+		internalFilePos = ( uint64 )target;
 		return 0;
 	}
 
-	int retVal = idFile_Permanent::Seek( offset, origin );
-	internalFilePos = idFile_Permanent::Tell();
+	const int retVal = idFile_Permanent::Seek64( target, effOrigin );
+	if( retVal == 0 )
+	{
+		const int64 pos = idFile_Permanent::Tell64();
+		if( pos >= 0 )
+		{
+			internalFilePos = ( uint64 )pos;
+		}
+	}
 	return retVal;
 }
 #endif
@@ -2236,14 +2631,13 @@ idFile_InnerResource
 idFile_InnerResource::idFile_InnerResource
 =================
 */
-idFile_InnerResource::idFile_InnerResource( const char* _name, idFile* rezFile, int _offset, int _len )
+idFile_InnerResource::idFile_InnerResource( const char* _name, const idPositionedFile* posFile, int64 _offset, int64 _len )
 {
 	name = _name;
 	offset = _offset;
 	length = _len;
-	resourceFile = rezFile;
+	positionedFile = posFile;
 	internalFilePos = 0;
-	resourceBuffer = NULL;
 }
 
 /*
@@ -2253,10 +2647,6 @@ idFile_InnerResource::~idFile_InnerResource
 */
 idFile_InnerResource::~idFile_InnerResource()
 {
-	if( resourceBuffer != NULL )
-	{
-		fileSystem->FreeResourceBuffer();
-	}
 }
 
 /*
@@ -2268,40 +2658,45 @@ Properly handles partial reads
 */
 int idFile_InnerResource::Read( void* buffer, int len )
 {
-	if( resourceFile == NULL )
+	if( positionedFile == NULL || !positionedFile->IsOpen() || len <= 0 || internalFilePos < 0 || internalFilePos >= length )
 	{
 		return 0;
 	}
 
-	if( internalFilePos + len > length )
+	const int64 avail = length - internalFilePos;
+	const int want = ( int )Min<int64>( ( int64 )len, avail );
+	if( want <= 0 )
 	{
-		len = length - internalFilePos;
+		return 0;
 	}
 
-	int read = 0; //fileSystem->ReadFromBGL( resourceFile, (byte*)buffer, offset + internalFilePos, len );
-
-	if( read != len )
+	const int64 got = positionedFile->ReadAt( ( uint64 )( offset + internalFilePos ), buffer, ( size_t )want, true );
+	if( got <= 0 )
 	{
-		if( resourceBuffer != NULL )
-		{
-			memcpy( buffer, &resourceBuffer[ internalFilePos ], len );
-			read = len;
-		}
-		else
-		{
-			read = fileSystem->ReadFromBGL( resourceFile, buffer, offset + internalFilePos, len );
-		}
+		return 0;
 	}
+	internalFilePos += got;
+	return ( int )got;
+}
 
-	//puncho - P2b.0.4b: fileReadBytes counts here, at the container; the thread twin and its time count at the leaf that
-	// ReadFromBGL reaches, and a buffered memcpy is no medium read
-	if( read > 0 )
-	{
-		fileReadBytes.Add( read );
-	}
-	internalFilePos += read;
+/*
+=================
+idFile_InnerResource::Length
+=================
+*/
+int idFile_InnerResource::Length() const
+{
+	return ( length < 0 || length > ( int64 )INT_MAX ) ? -1 : ( int )length;
+}
 
-	return read;
+/*
+=================
+idFile_InnerResource::Length64
+=================
+*/
+int64 idFile_InnerResource::Length64() const
+{
+	return length;
 }
 
 /*
@@ -2311,9 +2706,18 @@ idFile_InnerResource::Tell
 */
 int idFile_InnerResource::Tell() const
 {
-	return internalFilePos;
+	return ( internalFilePos < 0 || internalFilePos > ( int64 )INT_MAX ) ? -1 : ( int )internalFilePos;
 }
 
+/*
+=================
+idFile_InnerResource::Tell64
+=================
+*/
+int64 idFile_InnerResource::Tell64() const
+{
+	return internalFilePos;
+}
 
 /*
 =================
@@ -2322,41 +2726,58 @@ idFile_InnerResource::Seek
   returns zero on success and -1 on failure
 =================
 */
-
-int idFile_InnerResource::Seek( long offset, fsOrigin_t origin )
+int idFile_InnerResource::Seek( long seekOffset, fsOrigin_t origin )
 {
+	return Seek64( ( int64 )seekOffset, origin );
+}
+
+/*
+=================
+idFile_InnerResource::Seek64
+
+  returns zero on success and -1 on failure
+=================
+*/
+int idFile_InnerResource::Seek64( int64 seekOffset, fsOrigin_t origin )
+{
+	int64 target = 0;
 	switch( origin )
 	{
 		case FS_SEEK_END:
 		{
-			internalFilePos = length - offset - 1;
-			return 0;
+			if( seekOffset < 0 || seekOffset > length )
+			{
+				return -1;
+			}
+			target = length - seekOffset;
+			break;
 		}
 		case FS_SEEK_SET:
 		{
-			internalFilePos = offset;
-			if( internalFilePos >= 0 && internalFilePos < length )
+			if( seekOffset < 0 || seekOffset > length )
 			{
-				return 0;
+				return -1;
 			}
-			return -1;
+			target = seekOffset;
+			break;
 		}
 		case FS_SEEK_CUR:
 		{
-			internalFilePos += offset;
-			if( internalFilePos >= 0 && internalFilePos < length )
+			if( seekOffset < -internalFilePos || seekOffset > length - internalFilePos )
 			{
-				return 0;
+				return -1;
 			}
-			return -1;
+			target = internalFilePos + seekOffset;
+			break;
 		}
 		default:
 		{
-			common->FatalError( "idFile_InnerResource::Seek: bad origin for %s\n", name.c_str() );
-			break;
+			common->FatalError( "idFile_InnerResource::Seek64: bad origin for %s\n", name.c_str() );
+			return -1;
 		}
 	}
-	return -1;
+	internalFilePos = target;
+	return 0;
 }
 
 /*

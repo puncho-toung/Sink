@@ -32,6 +32,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "../sys/sys_local.h"
 #include "../framework/EventLoop.h"
 #include "../framework/DeclManager.h"
+#include "../../framework/AtomicFileStage.h"
+#include "../../framework/BinaryContainerTools.h"
+#include "ToolCancelGuard.h"
 
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -1305,11 +1308,98 @@ int com_editors = 0;
 ==============================================================
 */
 
-extern void AASBuild_RegisterCancelHandlers();
+static int TryDispatchBinaryContainerCLI( int argc, char** argv, bool& handled )
+{
+	handled = false;
+	const char* firstPositional = NULL;
+	bool hasOSFlag = false;
+
+	for( int i = 1; i < argc; i++ )
+	{
+		if( argv[ i ] == NULL )
+		{
+			continue;
+		}
+		if( idStr::Icmp( argv[ i ], "+set" ) == 0 )
+		{
+			if( ( i + 2 ) < argc )
+			{
+				i += 2;
+				continue;
+			}
+			break;
+		}
+		if( idStr::Icmp( argv[ i ], "-t" ) == 0 || idStr::Icmp( argv[ i ], "-nogui" ) == 0 )
+		{
+			continue;
+		}
+		if( idStr::Icmp( argv[ i ], "--os" ) == 0 )
+		{
+			hasOSFlag = true;
+			continue;
+		}
+		if( firstPositional == NULL )
+		{
+			firstPositional = argv[ i ];
+		}
+	}
+
+	if( firstPositional == NULL || !BC_IsToolSubcommand( firstPositional ) )
+	{
+		return 0;
+	}
+
+	handled = true;
+
+	// Fast headless path: --os reads directly via idPositionedFile before ImTui, VFS, or DeclManager init.
+	if( hasOSFlag )
+	{
+		return BC_RunToolCLI( argc, argv );
+	}
+
+	commonLocal.com_refreshOnPrint = false;
+
+	idLib::common = common;
+	idLib::cvarSystem = cvarSystem;
+	idLib::fileSystem = fileSystem;
+	idLib::sys = sys;
+
+	idLib::Init();
+	cmdSystem->Init();
+	cvarSystem->Init();
+	idCVar::RegisterStaticVars();
+
+	for( int i = 1; i < argc; i++ )
+	{
+		if( idStr::Icmp( argv[ i ], "+set" ) == 0 )
+		{
+			if( ( i + 2 ) < argc )
+			{
+				cvarSystem->SetCVarString( argv[ i + 1 ], argv[ i + 2 ] );
+				i += 2;
+			}
+			else
+			{
+				break;
+			}
+		}
+	}
+
+	fileSystem->Init();
+	return BC_RunToolCLI( argc, argv );
+}
 
 int Dmap_NoGui( int argc, char** argv )
 {
-	AASBuild_RegisterCancelHandlers();
+	bool bcHandled = false;
+	const int bcExit = TryDispatchBinaryContainerCLI( argc, argv, bcHandled );
+	if( bcHandled )
+	{
+		return bcExit;
+	}
+
+	AtomicFileStage_SetToolMode( true );
+	ToolCancelGuard_RegisterHandlers();
 	commonLocal.com_refreshOnPrint = false;
 
 	idLib::common = common;
@@ -1331,9 +1421,12 @@ int Dmap_NoGui( int argc, char** argv )
 			if( ( i + 2 ) < argc )
 			{
 				cvarSystem->SetCVarString( argv[ i + 1 ], argv[ i + 2 ] );
+				i += 2;
 			}
-
-			i += 2;
+			else
+			{
+				break;
+			}
 		}
 		else if( idStr::Icmp( argv[ i ], "-t" ) == 0 || idStr::Icmp( argv[ i ], "-nogui" ) == 0 )
 		{
@@ -1360,6 +1453,12 @@ void idCommonLocal::UpdateScreen( bool captureToImage, bool releaseMouse )
 
 int main( int argc, char** argv )
 {
+	bool bcHandled = false;
+	const int bcExit = TryDispatchBinaryContainerCLI( argc, argv, bcHandled );
+	if( bcHandled )
+	{
+		return bcExit;
+	}
 	return Dmap_NoGui( argc, argv );
 }
 
@@ -1437,8 +1536,24 @@ void idCommonLocal::UpdateScreen( bool captureToImage, bool releaseMouse )
 
 int main( int argc, char** argv )
 {
+	bool bcHandled = false;
+	const int bcExit = TryDispatchBinaryContainerCLI( argc, argv, bcHandled );
+	if( bcHandled )
+	{
+		return bcExit;
+	}
+
 	for( int i = 0; i < argc; i++ )
 	{
+		if( idStr::Icmp( argv[ i ], "+set" ) == 0 )
+		{
+			if( ( i + 2 ) < argc )
+			{
+				i += 2;
+				continue;
+			}
+			break;
+		}
 		if( idStr::Icmp( argv[ i ], "-t" ) == 0 || idStr::Icmp( argv[ i ], "-nogui" ) == 0 )
 		{
 			return Dmap_NoGui( argc, argv );
@@ -1472,9 +1587,12 @@ int main( int argc, char** argv )
 			if( ( i + 2 ) < argc )
 			{
 				cvarSystem->SetCVarString( argv[ i + 1 ], argv[ i + 2 ] );
+				i += 2;
 			}
-
-			i += 2;
+			else
+			{
+				break;
+			}
 		}
 		else if( idStr::Icmp( argv[ i ], "-t" ) == 0 || idStr::Icmp( argv[ i ], "-nogui" ) == 0 )
 		{
@@ -1488,7 +1606,8 @@ int main( int argc, char** argv )
 	fileSystem->Init();
 	declManager->InitTool();
 
-	AASBuild_RegisterCancelHandlers();
+	AtomicFileStage_SetToolMode( true );
+	ToolCancelGuard_RegisterHandlers();
 	Dmap_f( args );
 
 #if 0

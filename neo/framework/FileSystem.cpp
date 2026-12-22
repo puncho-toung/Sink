@@ -31,12 +31,10 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "FileSystem_local.h"
+#include "PositionedIO.h"
 
 #ifdef WIN32
 	#include <io.h>	// for _read
-
-	// RB: to allow path names longer than 260 chars
-	wchar_t* MakeWindowsLongPathW( const char* utf8Path );
 #else
 	#if !__MACH__ && __MWERKS__
 		#include <types.h>
@@ -200,9 +198,6 @@ idFileSystemLocal::idFileSystemLocal()
 	loadCount = 0;
 	loadStack = 0;
 	writeLayer = 0;
-	resourceBufferPtr = NULL;
-	resourceBufferSize = 0;
-	resourceBufferAvailable = 0;
 	numFilesOpenedAsCached = 0;
 }
 
@@ -329,30 +324,30 @@ idFileHandle idFileSystemLocal::OpenOSFile( const char* fileName, fsMode_t mode 
 	if( mode == FS_WRITE )
 	{
 		dwAccess = GENERIC_READ | GENERIC_WRITE;
-		dwShare = FILE_SHARE_READ;
+		dwShare = FILE_SHARE_READ | FILE_SHARE_DELETE;
 		dwCreate = CREATE_ALWAYS;
 		dwFlags = FILE_ATTRIBUTE_NORMAL;
 	}
 	else if( mode == FS_READ )
 	{
 		dwAccess = GENERIC_READ;
-		dwShare = FILE_SHARE_READ;
+		dwShare = FILE_SHARE_READ | FILE_SHARE_DELETE;
 		dwCreate = OPEN_EXISTING;
 		dwFlags = FILE_ATTRIBUTE_NORMAL;
 	}
 	else if( mode == FS_APPEND )
 	{
 		dwAccess = GENERIC_READ | GENERIC_WRITE;
-		dwShare = FILE_SHARE_READ;
+		dwShare = FILE_SHARE_READ | FILE_SHARE_DELETE;
 		dwCreate = OPEN_ALWAYS;
 		dwFlags = FILE_ATTRIBUTE_NORMAL;
 	}
 
-	// RB: support paths longer than 260 characters
-	wchar_t* wPath = MakeWindowsLongPathW( fileName );
+	// RB: support paths longer than 260 characters (non-fatal on invalid UTF-8 / empty path)
+	int wideErr = 0;
+	wchar_t* wPath = FS_ExplicitWidePath( fileName, wideErr );
 	if( !wPath )
 	{
-		common->FatalError( "Failed to convert path to wide string: '%s'", fileName );
 		return NULL;
 	}
 
@@ -464,21 +459,28 @@ void idFileSystemLocal::CloseOSFile( idFileHandle o )
 idFileSystemLocal::DirectFileLength
 ================
 */
-int idFileSystemLocal::DirectFileLength( idFileHandle o )
+int64 idFileSystemLocal::DirectFileLength( idFileHandle o )
 {
 	// RB begin
 #if defined(_WIN32)
-	return GetFileSize( o, NULL );
+	if( o == NULL )
+	{
+		return -1;
+	}
+	LARGE_INTEGER size = {};
+	return GetFileSizeEx( o, &size ) ? ( int64 )size.QuadPart : -1;
 #else
-	int		pos;
-	int		end;
-
-	pos = ftell( o );
-	fseek( o, 0, SEEK_END );
-	end = ftell( o );
-	fseek( o, pos, SEEK_SET );
-
-	return end;
+	if( o == NULL )
+	{
+		return -1;
+	}
+	struct stat st;
+	static_assert( sizeof( st.st_size ) == 8, "64-bit off_t required" );
+	if( fstat( fileno( o ), &st ) != 0 )
+	{
+		return -1;
+	}
+	return ( int64 )st.st_size;
 #endif
 	// RB end
 }
@@ -544,14 +546,12 @@ idFileSystemLocal::BeginLevelLoad
 */
 void idFileSystemLocal::BeginLevelLoad( const char* name, char* _blockBuffer, int _blockBufferSize )
 {
+	( void )_blockBuffer;
+	( void )_blockBufferSize;
 	if( name == NULL || *name == '\0' )
 	{
 		return;
 	}
-
-	resourceBufferPtr = ( byte* )_blockBuffer;
-	resourceBufferAvailable = _blockBufferSize;
-	resourceBufferSize = _blockBufferSize;
 
 	manifestName = name;
 
@@ -648,11 +648,6 @@ void idFileSystemLocal::EndLevelLoad()
 	}
 
 	EnableBackgroundCache( true );
-
-	resourceBufferPtr = NULL;
-	resourceBufferAvailable = 0;
-	resourceBufferSize = 0;
-
 }
 
 // RB begin
@@ -1072,8 +1067,9 @@ void idFileSystemLocal::RemoveFile( const char* relativePath )
 
 		// RB begin
 #if defined(_WIN32)
-		wchar_t* wPath = MakeWindowsLongPathW( OSPath );
-		if( wPath )
+		int wideErr = 0;
+		wchar_t* wPath = FS_ExplicitWidePath( OSPath.c_str(), wideErr );
+		if( wPath != NULL )
 		{
 			removed |= ( DeleteFileW( wPath ) != 0 );
 			free( wPath );
@@ -1088,8 +1084,9 @@ void idFileSystemLocal::RemoveFile( const char* relativePath )
 
 	// RB begin
 #if defined(_WIN32)
-	wchar_t* wPath = MakeWindowsLongPathW( OSPath );
-	if( wPath )
+	int wideErr = 0;
+	wchar_t* wPath = FS_ExplicitWidePath( OSPath.c_str(), wideErr );
+	if( wPath != NULL )
 	{
 		removed |= ( DeleteFileW( wPath ) != 0 );
 		free( wPath );
@@ -1346,10 +1343,12 @@ bool idFileSystemLocal::RenameFile( const char* relativePath, const char* newNam
 	// or longer than MAX_PATH path renames too. Untested: owed to the Windows computer. This legacy rename fails while any
 	// process holds the target open ( on NTFS whatever that handle shares, fix check 1 ), so on Windows a normal map's
 	// pack in place degrades to its side file for the session while another process reads its base
-	wchar_t* wOldPath = MakeWindowsLongPathW( oldOSPath );
-	wchar_t* wNewPath = MakeWindowsLongPathW( newOSPath );
+	int oldErr = 0;
+	int newErr = 0;
+	wchar_t* wOldPath = FS_ExplicitWidePath( oldOSPath.c_str(), oldErr );
+	wchar_t* wNewPath = ( wOldPath != NULL ) ? FS_ExplicitWidePath( newOSPath.c_str(), newErr ) : NULL;
 	const bool success = ( wOldPath != NULL ) && ( wNewPath != NULL ) && ( MoveFileExW( wOldPath, wNewPath, MOVEFILE_REPLACE_EXISTING ) != 0 );
-	const int err = success ? 0 : ( int )GetLastError();
+	const int err = success ? 0 : ( ( wOldPath == NULL ) ? oldErr : ( ( wNewPath == NULL ) ? newErr : ( int )GetLastError() ) );
 	free( wOldPath );
 	free( wNewPath );
 
@@ -1396,9 +1395,27 @@ idVec2i idFileSystemLocal::AddResourceFile( const char* resourceFileName )
 	for( int sp = fileSystemLocal.searchPaths.Num() - 1; sp >= 0; sp-- )
 	{
 		searchpath_t& search = fileSystemLocal.searchPaths[sp];
+		idStr fullOSPath = BuildOSPath( search.path, search.gamedir, resourceFile );
+#if !defined( _WIN32 )
+		fsStat64_t exactSt;
+		if( !FS_Stat64( fullOSPath.c_str(), exactSt ) )
+		{
+			const idStr mapsDir = BuildOSPath( search.path, search.gamedir, "maps" );
+			idStrList resNames;
+			FS_ListPackFiles( mapsDir.c_str(), ".resources", resNames );
+			for( int ri = 0; ri < resNames.Num(); ++ri )
+			{
+				if( resNames[ ri ].Icmp( resourceFileName ) == 0 )
+				{
+					fullOSPath = BuildOSPath( search.path, search.gamedir, va( "maps/%s", resNames[ ri ].c_str() ) );
+					break;
+				}
+			}
+		}
+#endif
 
 		idResourceContainer* rc = new idResourceContainer();
-		if( rc->Init( resourceFile ) )
+		if( rc->Init( fullOSPath.c_str(), resourceFile.c_str(), true ) )
 		{
 			search.resourceFiles.Append( rc );
 			common->Printf( "Loaded resource file %s\n", resourceFile.c_str() );
@@ -1414,9 +1431,9 @@ idVec2i idFileSystemLocal::AddResourceFile( const char* resourceFileName )
 ================
 idFileSystemLocal::MountPrefetchResource
 
-The container AddResourceFile would append to the last search path at the map's load, opened privately so LocateFile
-(RESOLVE_PREDICTED) yields the descriptors that load will see. A container already in the search order (a map loaded
-before) needs nothing: the load adds no container, so the current resolution is the load's.
+The container AddResourceFile would mount in the highest-precedence search path at the map's load, opened privately so
+LocateFile(RESOLVE_PREDICTED) yields the descriptors that load will see. A container already in the search order (a map
+loaded before) needs nothing: the load adds no container, so the current resolution is the load's.
 ================
 */
 void idFileSystemLocal::MountPrefetchResource( const char* name )
@@ -1428,14 +1445,36 @@ void idFileSystemLocal::MountPrefetchResource( const char* name )
 	{
 		return;
 	}
-	idResourceContainer* rc = new idResourceContainer();
-	if( !rc->Init( resourceFile ) )
+	for( int sp = searchPaths.Num() - 1; sp >= 0; sp-- )
 	{
+		const searchpath_t& search = searchPaths[sp];
+		idStr fullOSPath = BuildOSPath( search.path, search.gamedir, resourceFile );
+#if !defined( _WIN32 )
+		fsStat64_t exactSt;
+		if( !FS_Stat64( fullOSPath.c_str(), exactSt ) )
+		{
+			const idStr mapsDir = BuildOSPath( search.path, search.gamedir, "maps" );
+			idStrList resNames;
+			FS_ListPackFiles( mapsDir.c_str(), ".resources", resNames );
+			for( int ri = 0; ri < resNames.Num(); ++ri )
+			{
+				if( resNames[ ri ].Icmp( name ) == 0 )
+				{
+					fullOSPath = BuildOSPath( search.path, search.gamedir, va( "maps/%s", resNames[ ri ].c_str() ) );
+					break;
+				}
+			}
+		}
+#endif
+		idResourceContainer* rc = new idResourceContainer();
+		if( rc->Init( fullOSPath.c_str(), resourceFile.c_str(), true ) )
+		{
+			prefetchResource = rc;
+			prefetchResourceLayer = search.layer;
+			return;
+		}
 		delete rc;
-		return;
 	}
-	prefetchResource = rc;
-	prefetchResourceLayer = searchPaths[searchPaths.Num() - 1].layer;
 }
 
 /*
@@ -1550,69 +1589,68 @@ void idFileSystemLocal::AddGameDirectory( const char* path, const char* dir, int
 	search.gamedir = dir;
 	search.layer = layer;
 
-	// RB: add all maps/*.resources
-	idStr pakfile;
+	// RB: add all *.resources in <dir> and <dir>/maps, and *.pk4 in <dir> ONLY
 	for( int i = 0; i < 2; i++ )
 	{
+		idStr dirPath;
 		if( i == 1 )
 		{
-			pakfile = BuildOSPath( path, dir, "maps" );
+			dirPath = BuildOSPath( path, dir, "maps" );
 		}
 		else
 		{
-			pakfile = BuildOSPath( path, dir, "" );
-			pakfile[ pakfile.Length() - 1 ] = 0;	// strip the trailing slash
+			dirPath = BuildOSPath( path, dir, "" );
+			if( dirPath.Length() > 0 )
+			{
+				dirPath.StripTrailing( PATHSEPARATOR_CHAR );
+			}
 		}
 #ifndef TYPEINFOPROJECT
 		idStrList pakfiles;
-		ListOSFiles( pakfile, ".resources", pakfiles );
-		pakfiles.SortWithTemplate( idSort_PathStr() );
+		FS_ListPackFiles( dirPath.c_str(), ".resources", pakfiles );
 		if( pakfiles.Num() > 0 )
 		{
-			// resource files present, ignore pak files
 			for( int j = 0; j < pakfiles.Num(); j++ )
 			{
-				pakfile = pakfiles[j];
-
+				idStr relName = pakfiles[j];
 				if( i == 1 )
 				{
-					pakfile.Insert( "maps/", 0 );
+					relName.Insert( "maps/", 0 );
 				}
+				idStr fullOSPath = BuildOSPath( path, dir, relName.c_str() );
 
 				idResourceContainer* rc = new idResourceContainer();
-				if( rc->Init( pakfile ) )
+				if( rc->Init( fullOSPath.c_str(), relName.c_str() ) )
 				{
 					search.resourceFiles.Append( rc );
-					common->Printf( "Loaded resource file %s\n", pakfile.c_str() );
+					common->Printf( "Loaded resource file %s\n", relName.c_str() );
 					//com_productionMode.SetInteger( 2 );
 
 					resourceFilesFound = true;
 				}
+				else
+				{
+					delete rc;
+				}
 			}
 		}
 
-		// RB: Zip support
+		// RB: Zip support (strictly <dir> ONLY)
 		if( i == 0 )
 		{
-			pakfile = BuildOSPath( path, dir, "" );
-			pakfile[ pakfile.Length() - 1 ] = 0;	// strip the trailing slash
-
-			idStrList pakfiles;
-			ListOSFiles( pakfile, ".pk4", pakfiles );
-			pakfiles.SortWithTemplate( idSort_PathStr() );
-			if( pakfiles.Num() > 0 )
+			idStrList zipfiles;
+			FS_ListPackFiles( dirPath.c_str(), ".pk4", zipfiles );
+			if( zipfiles.Num() > 0 )
 			{
-				for( int j = 0; j < pakfiles.Num(); j++ )
+				for( int j = 0; j < zipfiles.Num(); j++ )
 				{
-					pakfile = pakfiles[j];
-
-					pakfile = BuildOSPath( path, dir, pakfiles[j] );
+					idStr fullOSPath = BuildOSPath( path, dir, zipfiles[j].c_str() );
 					idZipContainer* zip = new idZipContainer();
-					if( zip->Init( pakfile ) )
+					if( zip->Init( fullOSPath.c_str() ) )
 					{
 						search.zipFiles.Append( zip );
-						common->Printf( "Loaded zip file %s\n", pakfile.c_str() );
-						common->Printf( "Loaded pk4 %s with checksum 0x%x\n", pakfile.c_str(), zip->GetChecksum() );
+						common->Printf( "Loaded zip file %s\n", fullOSPath.c_str() );
+						common->Printf( "Loaded pk4 %s with checksum 0x%x\n", fullOSPath.c_str(), zip->GetChecksum() );
 						//com_productionMode.SetInteger( 2 );
 
 						zipFilesFound = true;
@@ -1622,6 +1660,10 @@ void idFileSystemLocal::AddGameDirectory( const char* path, const char* dir, int
 							doom2004Found = true;
 							common->Warning( "Doom 3 2004 Edition detected\n" );
 						}
+					}
+					else
+					{
+						delete zip;
 					}
 				}
 			}

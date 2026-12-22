@@ -164,10 +164,9 @@ public:
 	virtual unsigned int	GetReadBytes() const;
 	virtual bool			IsBinaryModel( const idStr& resName ) const;
 	virtual bool			IsSoundSample( const idStr& resName ) const;
-	virtual void			FreeResourceBuffer()
-	{
-		resourceBufferAvailable = resourceBufferSize;
-	}
+	virtual void			FreeResourceBuffer() {}
+	bool					LayerPackHoldsFile( const char* relativePath, int layer );
+	void					RegisterLayerPath( int layer, const char* relativePath );
 	virtual void			AddImagePreload( const char* resName, int _filter, int _repeat, int _usage, int _cube )
 	{
 		preloadList.AddImage( resName, _filter, _repeat, _usage, _cube );
@@ -218,6 +217,7 @@ private:
 	int						writeLayer;			// gameFolder's rank
 	// MP-A5 (K21): the loose files of each layer, one directory listing at the first query into that directory and
 	// kept up by the writers, so a layer query is a hash probe; the containers have their own cacheHash
+	idSysMutex				layerSetMutex;
 	idStrList				layerPaths[ MAX_MOD_LAYERS + 1 ];
 	idHashIndex				layerPathHash[ MAX_MOD_LAYERS + 1 ];
 	idStrList				layerDirs[ MAX_MOD_LAYERS + 1 ];		// the directories listed so far
@@ -238,9 +238,6 @@ private:
 	idStrList				fileManifest;
 	idPreloadManifest		preloadList;
 
-	byte* 	resourceBufferPtr;
-	int		resourceBufferSize;
-	int		resourceBufferAvailable;
 	int		numFilesOpenedAsCached;
 
 	//puncho - transitions (stage 3 review): the predicted map's container, opened for LocateFile only, outside the
@@ -266,7 +263,7 @@ private:
 	int						ListOSFiles( const char* directory, const char* extension, idStrList& list );
 	idFileHandle			OpenOSFile( const char* name, fsMode_t mode );
 	void					CloseOSFile( idFileHandle o );
-	int						DirectFileLength( idFileHandle o );
+	int64					DirectFileLength( idFileHandle o );
 	void					CopyFile( idFile* src, const char* toOSPath );
 	int						AddUnique( const char* name, idStrList& list, idHashIndex& hashIndex ) const;
 	void					GetExtensionList( const char* extension, idStrList& extensionList ) const;
@@ -285,7 +282,8 @@ private:
 	idFile*					ServePrefetched( const char* relativePath, int layer, const resolvedFile_t& found );
 	bool					LayerHoldsFile( const char* relativePath, int layer );
 	void					AddLayerPath( int layer, const char* relativePath );
-	void					ListLayerDir( int layer, const char* relativeDir );
+	void					AddLayerPath_Locked( int layer, const char* relativePath );
+	void					ListLayerDir_Locked( int layer, const char* relativeDir );
 	void					ListLayerFiles_r( const char* osPath, const char* relativePath, idStrList& list, idHashIndex& hashIndex );
 	int						FindLayerShadows( idStrList& paths, idList<int>& pathLayers );
 	//puncho end
