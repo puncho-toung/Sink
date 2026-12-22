@@ -1454,7 +1454,11 @@ void idLight::Spawn()
 		GetPhysics()->SetContents( spawnArgs.GetBool( "nonsolid" ) ? 0 : CONTENTS_SOLID );	// HAND: tested in place
 
 		// make sure the collision model gets cached
-		idClipModel::CheckModel( brokenModel );
+		if( !spawnArgs.GetBool( "nonsolid" ) )
+		{
+			const idStr scaledBroken = ScaledCollisionModelName( brokenModel.c_str() );
+			idClipModel::CheckModel( scaledBroken.c_str() );
+		}
 	}
 
 	// RB: link func_static modelTarget
@@ -1820,7 +1824,8 @@ void idLight::BecomeBroken( idEntity* activator )
 
 		if( !spawnArgs.GetBool( "nonsolid" ) )
 		{
-			GetPhysics()->SetClipModel( new( TAG_PHYSICS_CLIP_ENTITY ) idClipModel( brokenModel.c_str() ), 1.0f );
+			const idStr scaledBroken = ScaledCollisionModelName( brokenModel.c_str() );
+			GetPhysics()->SetClipModel( new( TAG_PHYSICS_CLIP_ENTITY ) idClipModel( scaledBroken.c_str() ), 1.0f );
 			GetPhysics()->SetContents( CONTENTS_SOLID );
 		}
 	}

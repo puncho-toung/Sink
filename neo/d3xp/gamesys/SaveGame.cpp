@@ -1527,6 +1527,7 @@ void idRestoreGame::RestoreObjects()
 		if( objects[ i ]->IsType( idEntity::Type ) )
 		{
 			idEntity* ent = static_cast<idEntity*>( objects[ i ] );
+			ent->PostRestoreMigrateLegacyScale();
 			ent->UpdateVisuals();
 			ent->Present();
 		}

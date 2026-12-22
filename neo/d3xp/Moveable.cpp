@@ -111,9 +111,10 @@ void idMoveable::Spawn()
 		clipModelName = spawnArgs.GetString( "model" );		// HAND: use the visual model, idEntity's key
 	}
 
-	if( !collisionModelManager->TrmFromModel( clipModelName, trm ) )
+	const idStr scaledClipModel = ScaledCollisionModelName( clipModelName.c_str() );
+	if( !collisionModelManager->TrmFromModel( scaledClipModel.c_str(), trm ) )
 	{
-		gameLocal.Error( "idMoveable '%s': cannot load collision model %s", name.c_str(), clipModelName.c_str() );
+		gameLocal.Error( "idMoveable '%s': cannot load collision model %s", name.c_str(), scaledClipModel.c_str() );
 		return;
 	}
 

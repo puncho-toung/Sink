@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "Game_local.h"
 #include "Entity_local.h"
 #include "gamesys/Schema.h"	//puncho - schema (P1-A1a): expands ENTITY_BIND_SCHEMA
+#include <cmath>
 
 /*
 ===============================================================================
@@ -235,7 +236,6 @@ void idGameEdit::ParseSpawnArgsToRenderEntity( const idDict* args, renderEntity_
 	int			i;
 	idStr		temp;
 	idVec3		color;
-	float		angle;
 	const idDeclModelDef* modelDef;
 
 	memset( renderEntity, 0, sizeof( *renderEntity ) );
@@ -324,57 +324,15 @@ void idGameEdit::ParseSpawnArgsToRenderEntity( const idDict* args, renderEntity_
 	args->GetVector( "origin", "0 0 0", renderEntity->origin );
 
 	// get the rotation matrix in either full form, or single angle form
-	if( !args->GetMatrix( "rotation", "1 0 0 0 1 0 0 0 1", renderEntity->axis ) )
+	idMat3 physAxis;
+	idVec3 scaleVec;
+	idEntity::ParseSpawnTransform( *args, physAxis, scaleVec, args->GetString( "name" ) );
+	renderEntity->axis = physAxis;
+	if( !idCollisionModelManager::IsUnitModelScale( scaleVec ) )
 	{
-		// RB: TrenchBroom interop
-		// support "angles", "modelscale" and "modelscale_vec" like in Quake 3
-		idAngles angles;
-		idMat3 rotMat;
-		idMat3 scaleMat;
-
-		rotMat.Identity();
-		scaleMat.Identity();
-
-		if( args->GetAngles( "angles", "0 0 0", angles ) )
-		{
-			if( angles.pitch != 0.0f || angles.yaw != 0.0f || angles.roll != 0.0f )
-			{
-				rotMat = angles.ToMat3();
-			}
-		}
-		else
-		{
-			angle = args->GetFloat( "angle" );
-			if( angle != 0.0f )
-			{
-				rotMat = idAngles( 0.0f, angle, 0.0f ).ToMat3();
-			}
-		}
-
-		idVec3 scaleVec;
-		if( args->GetVector( "modelscale_vec", "1 1 1", scaleVec ) )
-		{
-			// don't allow very small and negative values
-			if( ( scaleVec.x != 1.0f || scaleVec.y != 1.0f || scaleVec.z != 1.0f ) && ( scaleVec.x > 0.01f && scaleVec.y > 0.01f && scaleVec.z > 0.01f ) )
-			{
-				scaleMat[0][0] = scaleVec.x;
-				scaleMat[1][1] = scaleVec.y;
-				scaleMat[2][2] = scaleVec.z;
-			}
-		}
-		else
-		{
-			float scale = args->GetFloat( "modelscale", 1.0f );
-			if( scale != 1.0f && scale > 0.01f )
-			{
-				scaleMat[0][0] = scale;
-				scaleMat[1][1] = scale;
-				scaleMat[2][2] = scale;
-			}
-		}
-
-		renderEntity->axis = scaleMat * rotMat;
-		// RB end
+		renderEntity->axis[0] *= scaleVec.x;
+		renderEntity->axis[1] *= scaleVec.y;
+		renderEntity->axis[2] *= scaleVec.z;
 	}
 
 	renderEntity->referenceSound = NULL;
@@ -519,7 +477,8 @@ idEntity::idEntity():
 	predictionKey( INVALID_PREDICTION_KEY ),
 	originDelta( vec3_zero ),
 	axisDelta( mat3_identity ),
-	interpolationBehavior( USE_NO_INTERPOLATION )
+	interpolationBehavior( USE_NO_INTERPOLATION ),
+	modelScale( 1.0f, 1.0f, 1.0f )
 {
 
 	entityNumber	= ENTITYNUM_NONE;
@@ -644,7 +603,8 @@ void idEntity::Spawn()
 	dormantStart = gameLocal.time - DELAY_DORMANT_TIME + 100;
 
 	origin = renderEntity.origin;
-	axis = renderEntity.axis;
+	const char* spawnName = spawnArgs.GetString( "name", "" );
+	ParseSpawnTransform( spawnArgs, axis, modelScale, ( spawnName[0] != '\0' ) ? spawnName : classname, true );
 
 	// do the audio parsing the same way dmap and the editor do
 	gameEdit->ParseSpawnArgsToRefSound( &spawnArgs, &refSound );
@@ -1147,6 +1107,13 @@ void idEntity::Restore( idRestoreGame* savefile )
 
 	savefile->ReadStaticObject( defaultPhysicsObj );
 	RestorePhysics( &defaultPhysicsObj );
+
+	// Option 1: re-derive modelScale from spawnArgs (zero savegame format change).
+	// Legacy pre-Option-1 axis/CM migration runs in PostRestoreMigrateLegacyScale() after all objects finish Restore().
+	{
+		idMat3 unusedAxis;
+		ParseSpawnTransform( spawnArgs, unusedAxis, modelScale, name.c_str() );
+	}
 
 	savefile->ReadInt( numPVSAreas );
 	for( i = 0; i < MAX_PVS_AREAS; i++ )
@@ -2068,6 +2035,233 @@ void idEntity::Show()
 
 /*
 ================
+idEntity::HasModelScale
+================
+*/
+bool idEntity::HasModelScale() const
+{
+	return !idCollisionModelManager::IsUnitModelScale( modelScale );
+}
+
+/*
+================
+idEntity::ScaledCollisionModelName
+================
+*/
+idStr idEntity::ScaledCollisionModelName( const char* modelName ) const
+{
+	if( modelName == NULL || modelName[0] == '\0' || !HasModelScale() )
+	{
+		return idStr( modelName != NULL ? modelName : "" );
+	}
+	idStr outName;
+	if( idCollisionModelManager::FormatScaledModelName( modelName, modelScale, outName ) )
+	{
+		return outName;
+	}
+	return idStr( modelName );
+}
+
+/*
+================
+idEntity::GetUnscaledVisualAxis
+================
+*/
+idMat3 idEntity::GetUnscaledVisualAxis() const
+{
+	idMat3 axis = renderEntity.axis;
+	if( HasModelScale() )
+	{
+		axis[0] /= modelScale.x;
+		axis[1] /= modelScale.y;
+		axis[2] /= modelScale.z;
+		axis.OrthoNormalizeSelf();
+	}
+	return axis;
+}
+
+/*
+================
+idEntity::PostRestoreMigrateLegacyScale
+
+Runs after all objects complete CallRestore_r (before UpdateVisuals/Present) to safely
+migrate pre-Option-1 savegames without restore-order races or S^2 visual double-scaling.
+================
+*/
+void idEntity::PostRestoreMigrateLegacyScale()
+{
+	if( !HasModelScale() || physics == NULL )
+	{
+		return;
+	}
+
+	idMat3 spawnAxis;
+	idVec3 unusedScale;
+	ParseSpawnTransform( spawnArgs, spawnAxis, unusedScale, name.c_str() );
+
+	if( physics == &defaultPhysicsObj )
+	{
+		idStr scaledName;
+		idClipModel* cm = defaultPhysicsObj.GetClipModel();
+		if( cm != NULL && cm != gameLocal.clip.DefaultClipModel() && !cm->IsTraceModel() && !cm->IsRenderModel() && cm->Handle() >= 0 )
+		{
+			const char* cmName = collisionModelManager->GetModelName( cm->Handle() );
+			if( cmName != NULL && cmName[0] != '\0' && strstr( cmName, "?scale=" ) == NULL )
+			{
+				scaledName = ScaledCollisionModelName( cmName );
+			}
+		}
+		defaultPhysicsObj.MigrateLegacyScaledAxes( modelScale, spawnAxis, scaledName.c_str() );
+	}
+	else
+	{
+		// Subclasses with dedicated physicsObj (idMover/idMoveable/idSecurityCamera/etc.) restored
+		// from a pre-Option-1 save already carry scale in physics->GetAxis(). Prevent S^2 double-scaling.
+		const idMat3& physAxis = physics->GetAxis();
+		for( int k = 0; k < 3; k++ )
+		{
+			if( !std::isfinite( physAxis[k].x ) || !std::isfinite( physAxis[k].y ) || !std::isfinite( physAxis[k].z ) ||
+				idMath::Fabs( physAxis[k].LengthSqr() - 1.0f ) > 1e-3f )
+			{
+				modelScale.Set( 1.0f, 1.0f, 1.0f );
+				break;
+			}
+		}
+	}
+}
+
+/*
+================
+idEntity::ParseSpawnTransform
+
+Canonical extraction of orthonormal physics axis and positive model-local scale
+matching ParseSpawnArgsToRenderEntity, dmap (usurface/tritjunction/acoustic_mesh), and AAS:
+  - "rotation" takes precedence over "angles"/"angle"/"modelscale"/"modelscale_vec".
+  - Orthogonal right-handed scaled "rotation" factors into scaleMat * rotMat.
+  - Sheared/mirrored/singular "rotation" warns and keeps legacy transform safely.
+  - Otherwise "angles" (else "angle") sets rotMat and "modelscale_vec" (else "modelscale") sets modelScale.
+================
+*/
+void idEntity::ParseSpawnTransform( const idDict& args, idMat3& outPhysAxis, idVec3& outModelScale, const char* entityName, bool warnOnInvalid )
+{
+	outPhysAxis.Identity();
+	outModelScale.Set( 1.0f, 1.0f, 1.0f );
+
+	idMat3 rot;
+	if( args.GetMatrix( "rotation", "1 0 0 0 1 0 0 0 1", rot ) )
+	{
+		float s[3];
+		bool allFinite = true;
+		bool positiveScale = true;
+		for( int k = 0; k < 3; k++ )
+		{
+			if( !std::isfinite( rot[k].x ) || !std::isfinite( rot[k].y ) || !std::isfinite( rot[k].z ) )
+			{
+				allFinite = false;
+				positiveScale = false;
+				break;
+			}
+			s[k] = rot[k].Length();
+			if( !std::isfinite( s[k] ) || s[k] <= idCollisionModelManager::CM_SCALE_MIN || s[k] > idCollisionModelManager::CM_SCALE_MAX )
+			{
+				positiveScale = false;
+			}
+		}
+
+		if( allFinite && positiveScale )
+		{
+			idMat3 u;
+			u[0] = rot[0] / s[0];
+			u[1] = rot[1] / s[1];
+			u[2] = rot[2] / s[2];
+			const bool orthogonal =
+				idMath::Fabs( u[0] * u[1] ) <= 1e-3f &&
+				idMath::Fabs( u[0] * u[2] ) <= 1e-3f &&
+				idMath::Fabs( u[1] * u[2] ) <= 1e-3f;
+			const float det = u.Determinant();
+			if( orthogonal && det > 0.99f )
+			{
+				const idVec3 scaleVec( s[0], s[1], s[2] );
+				if( !idCollisionModelManager::IsUnitModelScale( scaleVec ) )
+				{
+					outModelScale = scaleVec;
+					outPhysAxis = u;
+					outPhysAxis.OrthoNormalizeSelf();
+				}
+				else
+				{
+					outPhysAxis = rot;
+					const bool needsOrtho =
+						idMath::Fabs( rot[0].LengthSqr() - 1.0f ) > 1e-4f ||
+						idMath::Fabs( rot[1].LengthSqr() - 1.0f ) > 1e-4f ||
+						idMath::Fabs( rot[2].LengthSqr() - 1.0f ) > 1e-4f ||
+						idMath::Fabs( rot[0] * rot[1] ) > 1e-4f ||
+						idMath::Fabs( rot[0] * rot[2] ) > 1e-4f ||
+						idMath::Fabs( rot[1] * rot[2] ) > 1e-4f;
+					if( needsOrtho )
+					{
+						outPhysAxis.OrthoNormalizeSelf();
+					}
+				}
+				return;
+			}
+		}
+
+		if( warnOnInvalid )
+		{
+			common->Warning( "Entity '%s': non-orthogonal or mirrored 'rotation' matrix cannot be factored into positive scale; falling back to legacy transform",
+							 ( entityName != NULL && entityName[0] != '\0' ) ? entityName : "<unknown>" );
+		}
+		// Never propagate NaN/Inf or singular/zero matrices into physics or clip sectors
+		if( allFinite && idMath::Fabs( rot.Determinant() ) > 1e-6f )
+		{
+			outPhysAxis = rot;
+		}
+		else
+		{
+			outPhysAxis.Identity();
+		}
+		return;
+	}
+
+	idAngles angles;
+	if( args.GetAngles( "angles", "0 0 0", angles ) )
+	{
+		if( angles.pitch != 0.0f || angles.yaw != 0.0f || angles.roll != 0.0f )
+		{
+			outPhysAxis = angles.ToMat3();
+		}
+	}
+	else
+	{
+		const float angle = args.GetFloat( "angle" );
+		if( angle != 0.0f )
+		{
+			outPhysAxis = idAngles( 0.0f, angle, 0.0f ).ToMat3();
+		}
+	}
+
+	idVec3 scaleVec;
+	if( args.GetVector( "modelscale_vec", "1 1 1", scaleVec ) )
+	{
+		if( idCollisionModelManager::IsValidModelScale( scaleVec ) && !idCollisionModelManager::IsUnitModelScale( scaleVec ) )
+		{
+			outModelScale = scaleVec;
+		}
+	}
+	else
+	{
+		const float scale = args.GetFloat( "modelscale", 1.0f );
+		const idVec3 uniformScale( scale, scale, scale );
+		if( idCollisionModelManager::IsValidModelScale( uniformScale ) && !idCollisionModelManager::IsUnitModelScale( uniformScale ) )
+		{
+			outModelScale = uniformScale;
+		}
+	}
+}
+
+/*
+================
 idEntity::UpdateModelTransform
 ================
 */
@@ -2079,12 +2273,26 @@ void idEntity::UpdateModelTransform()
 	if( GetPhysicsToVisualTransform( origin, axis ) )
 	{
 		renderEntity.axis = axis * GetPhysics()->GetAxis();
+		// Active idAF ragdolls write 1x world body poses directly into joints in idAF::UpdateAnimation;
+		// keep renderEntity.axis unscaled while idPhysics_AF drives the entity so root & limbs stay aligned.
+		if( HasModelScale() && !GetPhysics()->IsType( idPhysics_AF::Type ) )
+		{
+			renderEntity.axis[0] *= modelScale.x;
+			renderEntity.axis[1] *= modelScale.y;
+			renderEntity.axis[2] *= modelScale.z;
+		}
 		renderEntity.origin = GetPhysics()->GetOrigin() + origin * renderEntity.axis;
 	}
 	else
 	{
 		// Add the deltas here, used for projectiles in MP. These deltas should only affect the visuals.
 		renderEntity.axis = GetPhysics()->GetAxis() * axisDelta;
+		if( HasModelScale() )
+		{
+			renderEntity.axis[0] *= modelScale.x;
+			renderEntity.axis[1] *= modelScale.y;
+			renderEntity.axis[2] *= modelScale.z;
+		}
 		renderEntity.origin = GetPhysics()->GetOrigin() + originDelta;
 	}
 }
@@ -2323,7 +2531,18 @@ void idEntity::ProjectOverlay( const idVec3& origin, const idVec3& dir, float si
 	axis[0] = axistemp[ 0 ] * c + axistemp[ 1 ] * -s;
 	axis[1] = axistemp[ 0 ] * -s + axistemp[ 1 ] * -c;
 
-	renderEntity.axis.ProjectVector( origin - renderEntity.origin, localOrigin );
+	if( HasModelScale() )
+	{
+		const idMat3 unscaledAxis = GetUnscaledVisualAxis();
+		unscaledAxis.ProjectVector( origin - renderEntity.origin, localOrigin );
+		localOrigin.x /= modelScale.x;
+		localOrigin.y /= modelScale.y;
+		localOrigin.z /= modelScale.z;
+	}
+	else
+	{
+		renderEntity.axis.ProjectVector( origin - renderEntity.origin, localOrigin );
+	}
 	renderEntity.axis.ProjectVector( axis[0], localAxis[0] );
 	renderEntity.axis.ProjectVector( axis[1], localAxis[1] );
 

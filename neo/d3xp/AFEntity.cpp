@@ -1720,7 +1720,12 @@ void idAFEntity_WithAttachedHead::SetupHead()
 			gameLocal.Error( "Joint '%s' not found for 'head_joint' on '%s'", jointName.c_str(), name.c_str() );
 		}
 
-		headEnt = static_cast<idAFAttachment*>( gameLocal.SpawnEntityType( idAFAttachment::Type, NULL ) );
+		idDict headArgs;
+		if( HasModelScale() )
+		{
+			headArgs.SetVector( "modelscale_vec", GetModelScale() );
+		}
+		headEnt = static_cast<idAFAttachment*>( gameLocal.SpawnEntityType( idAFAttachment::Type, HasModelScale() ? &headArgs : NULL ) );
 		headEnt->SetName( va( "%s_head", name.c_str() ) );
 		headEnt->SetBody( this, headModel, joint );
 		headEnt->SetCombatModel();
@@ -1735,7 +1740,7 @@ void idAFEntity_WithAttachedHead::SetupHead()
 		animator.GetJointTransform( joint, gameLocal.time, origin, axis );
 		origin = renderEntity.origin + origin * renderEntity.axis;
 		headEnt->SetOrigin( origin );
-		headEnt->SetAxis( renderEntity.axis );
+		headEnt->SetAxis( GetUnscaledVisualAxis() );
 		headEnt->BindToJoint( this, joint, true );
 	}
 }

@@ -1593,17 +1593,10 @@ void idEntity::Event_RestorePosition()
 
 	spawnArgs.GetVector( "origin", "0 0 0", org );
 
-	// get the rotation matrix in either full form, or single angle form
-	if( spawnArgs.GetMatrix( "rotation", "1 0 0 0 1 0 0 0 1", axis ) )
-	{
-		angles = axis.ToAngles();
-	}
-	else
-	{
-		angles[ 0 ] = 0;
-		angles[ 1 ] = spawnArgs.GetFloat( "angle" );
-		angles[ 2 ] = 0;
-	}
+	// get the orthonormal spawn orientation (matching Spawn / ParseSpawnTransform)
+	idVec3 unusedScale;
+	ParseSpawnTransform( spawnArgs, axis, unusedScale, name.c_str() );
+	angles = axis.ToAngles();
 
 	Teleport( org, angles, NULL );
 

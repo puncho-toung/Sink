@@ -557,6 +557,17 @@ public:
 	// use angles to set the axis of the physics object (relative to bindMaster if not NULL)
 	void					SetAngles( const idAngles& ang );
 
+	// Option 1: model-local visual/collision scale decoupled from orthonormal physics axis
+	const idVec3& 			GetModelScale() const
+	{
+		return modelScale;
+	}
+	bool					HasModelScale() const;
+	idStr					ScaledCollisionModelName( const char* modelName ) const;
+	idMat3					GetUnscaledVisualAxis() const;
+	void					PostRestoreMigrateLegacyScale();
+	static void				ParseSpawnTransform( const idDict& args, idMat3& outPhysAxis, idVec3& outModelScale, const char* entityName = NULL, bool warnOnInvalid = false );
+
 	// get the floor position underneath the physics object
 	bool					GetFloorPos( float max_dist, idVec3& floorpos ) const;
 
@@ -797,6 +808,7 @@ private:
 
 	interpolationBehavior_t	interpolationBehavior;
 	unsigned int			snapshotsReceived;
+	idVec3					modelScale;							// visual/CM scale decoupled from orthonormal physics axis (derived from spawnArgs)
 
 private:
 	void					FixupLocalizedStrings();

@@ -175,9 +175,10 @@ void idSecurityCamera::Spawn()
 		str = spawnArgs.GetString( "model" );		// use the visual model
 	}
 
-	if( !collisionModelManager->TrmFromModel( str, trm ) )
+	const idStr scaledClipModel = ScaledCollisionModelName( str.c_str() );
+	if( !collisionModelManager->TrmFromModel( scaledClipModel.c_str(), trm ) )
 	{
-		gameLocal.Error( "idSecurityCamera '%s': cannot load collision model %s", name.c_str(), str.c_str() );
+		gameLocal.Error( "idSecurityCamera '%s': cannot load collision model %s", name.c_str(), scaledClipModel.c_str() );
 		return;
 	}
 

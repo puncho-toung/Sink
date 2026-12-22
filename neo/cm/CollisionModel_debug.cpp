@@ -38,6 +38,8 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "CollisionModel_local.h"
+#include <cmath>
+#include <limits>
 
 /*
 ===============================================================================
@@ -698,6 +700,320 @@ static bool CM_SelfTestBrushHoldsPoint( const cm_brush_t* b, const idVec3& p )
 
 bool idCollisionModelManagerLocal::selfTestFullTraversal = false;
 
+int idCollisionModelManagerLocal::SelfTestScaledModels()
+{
+	int failures = 0;
+
+	// 1. Canonical name format/parse, unit short-circuit, glTF # fragment, and invalid scale guards
+	{
+		idStr formatted, baseOut;
+		idVec3 canonScale, parsedScale;
+
+		if( !FormatScaledModelName( "models/foo.glb#Mesh_0", idVec3( 2.0f, 1.0f, 1.0f ), formatted, &canonScale ) ||
+			formatted.Icmp( "models/foo.glb#Mesh_0?scale=2,1,1" ) != 0 ||
+			!ParseScaledModelName( formatted.c_str(), baseOut, parsedScale ) ||
+			baseOut.Icmp( "models/foo.glb#Mesh_0" ) != 0 ||
+			!parsedScale.Compare( idVec3( 2.0f, 1.0f, 1.0f ), 1e-6f ) )
+		{
+			common->Printf( "cm_selfTest scaled: glTF #fragment format/parse failed ('%s')\n", formatted.c_str() );
+			failures++;
+		}
+
+		if( !FormatScaledModelName( "models/foo.glb", idVec3( 1.00005f, 0.99995f, 1.0f ), formatted, &canonScale ) ||
+			formatted.Icmp( "models/foo.glb" ) != 0 ||
+			!canonScale.Compare( idVec3( 1.0f, 1.0f, 1.0f ), 1e-6f ) )
+		{
+			common->Printf( "cm_selfTest scaled: unit short-circuit format failed ('%s')\n", formatted.c_str() );
+			failures++;
+		}
+
+		const float nanVal = std::numeric_limits< float >::quiet_NaN();
+		const float infVal = std::numeric_limits< float >::infinity();
+		const idVec3 badScales[] =
+		{
+			idVec3( 0.0f, 1.0f, 1.0f ),
+			idVec3( -1.0f, 1.0f, 1.0f ),
+			idVec3( 0.005f, 1.0f, 1.0f ),
+			idVec3( CM_SCALE_MAX * 2.0f, 1.0f, 1.0f ),
+			idVec3( nanVal, 1.0f, 1.0f ),
+			idVec3( infVal, 1.0f, 1.0f )
+		};
+		for( int i = 0; i < ( int )( sizeof( badScales ) / sizeof( badScales[0] ) ); i++ )
+		{
+			if( FormatScaledModelName( "models/foo.glb", badScales[i], formatted ) )
+			{
+				common->Printf( "cm_selfTest scaled: bad scale #%d unexpectedly formatted\n", i );
+				failures++;
+			}
+		}
+
+		const char* badNames[] =
+		{
+			"models/foo.glb?scale=bad",
+			"models/foo.glb?scale=1,2",
+			"models/foo.glb?scale=2,2,2?scale=3,3,3",
+			"?scale=2,2,2",
+			"models/foo.glb?scale=-1,1,1",
+			"models/foo.glb?scale= 2,1,1",
+			"models/foo.glb?scale=\v2,1,1",
+			"models/foo.glb?scale=0x2p0,1,1",
+			"models/foo.glb?scale=2,1,1extra",
+			"models/foo.glb?scale=0.005,1,1",
+			"models/foo.glb?scale=1e6,1,1"
+		};
+		const int beforeBadLoad = numModels;
+		for( int i = 0; i < ( int )( sizeof( badNames ) / sizeof( badNames[0] ) ); i++ )
+		{
+			cmHandle_t dummy = -1;
+			if( ParseScaledModelName( badNames[i], baseOut, parsedScale ) || LoadModel( badNames[i], false, dummy ) )
+			{
+				common->Printf( "cm_selfTest scaled: malformed name '%s' unexpectedly accepted\n", badNames[i] );
+				failures++;
+			}
+		}
+		if( numModels != beforeBadLoad )
+		{
+			common->Printf( "cm_selfTest scaled: malformed names mutated numModels (%d -> %d)\n", beforeBadLoad, numModels );
+			failures++;
+		}
+	}
+
+	// 2. Analytic cube oracle via CloneScaledModel (uniform 0.5, non-uniform 2 1 1 @ 90 yaw, anisotropic 2.5 0.4 1.75 @ 30/45/60)
+	if( numModels < CM_MODEL_MAX_NORMAL )
+	{
+		idTraceModel cubeTrm;
+		cubeTrm.SetupBox( idBounds( idVec3( -16.0f, -16.0f, -16.0f ), idVec3( 16.0f, 16.0f, 16.0f ) ) );
+		const idMaterial* solidMat = declManager->FindMaterial( "_default" );
+		SetupTrmModel( cubeTrm, solidMat );
+		const int savedTrmEdges = models[CM_MODEL_TRACE]->numEdges;
+		models[CM_MODEL_TRACE]->numEdges = cubeTrm.numEdges + 1;
+		for( int e = 1; e <= cubeTrm.numEdges; e++ )
+		{
+			models[CM_MODEL_TRACE]->edges[e].numUsers = 2;
+		}
+		cm_model_t* baseCube = CloneScaledModel( models[CM_MODEL_TRACE], "__cm_selftest_cube_base", idVec3( 1.0f, 1.0f, 1.0f ) );
+		for( int e = 1; e <= cubeTrm.numEdges; e++ )
+		{
+			models[CM_MODEL_TRACE]->edges[e].numUsers = 0;
+		}
+		models[CM_MODEL_TRACE]->numEdges = savedTrmEdges;
+		if( baseCube == NULL )
+		{
+			common->Printf( "cm_selfTest scaled: failed to clone analytic base cube\n" );
+			failures++;
+		}
+		else
+		{
+			const idVec3 testScales[3] =
+			{
+				idVec3( 0.5f, 0.5f, 0.5f ),
+				idVec3( 2.0f, 1.0f, 1.0f ),
+				idVec3( 2.5f, 0.4f, 1.75f )
+			};
+			const idMat3 testAxes[3] =
+			{
+				mat3_identity,
+				idAngles( 0.0f, 90.0f, 0.0f ).ToMat3(),
+				idAngles( 30.0f, 45.0f, 60.0f ).ToMat3()
+			};
+			const idVec3 modelOrigin( 128.0f, -64.0f, 32.0f );
+			// Use a 6-unit half-extent box so it stays strictly inside all scaled face widths (min half-extent 6.4 on case 2)
+			idTraceModel probeBox;
+			probeBox.SetupBox( idBounds( idVec3( -6.0f, -6.0f, -6.0f ), idVec3( 6.0f, 6.0f, 6.0f ) ) );
+
+			for( int c = 0; c < 3; c++ )
+			{
+				const idVec3 sc = testScales[c];
+				const idMat3 rot = testAxes[c];
+				cm_model_t* scaled = CloneScaledModel( baseCube, va( "__cm_selftest_cube_%d", c ), sc );
+				if( scaled == NULL )
+				{
+					common->Printf( "cm_selfTest scaled: CloneScaledModel failed on case %d\n", c );
+					failures++;
+					continue;
+				}
+				const int slot = numModels;
+				models[slot] = scaled;
+				numModels++;
+
+				// Bounds check
+				idBounds b;
+				GetModelBounds( slot, b );
+				const idVec3 expHalf( 16.0f * sc.x, 16.0f * sc.y, 16.0f * sc.z );
+				if( !b[0].Compare( -expHalf, 1e-3f ) || !b[1].Compare( expHalf, 1e-3f ) )
+				{
+					common->Printf( "cm_selfTest scaled: case %d bounds mismatch\n", c );
+					failures++;
+				}
+
+				// Ray & box translations along each rotated local axis +X, +Y, +Z
+				for( int a = 0; a < 3; a++ )
+				{
+					const idVec3 worldNormal = rot[a];
+					const idVec3 rayStart = modelOrigin + worldNormal * ( expHalf[a] + 40.0f );
+					const idVec3 rayEnd = modelOrigin - worldNormal * ( expHalf[a] + 40.0f );
+					trace_t tr;
+					Translation( &tr, rayStart, rayEnd, NULL, mat3_identity, CONTENTS_SOLID, slot, modelOrigin, rot );
+					const float expDist = 40.0f;
+					const float totalDist = 2.0f * ( expHalf[a] + 40.0f );
+					const float hitDist = tr.fraction * totalDist;
+					if( tr.fraction >= 1.0f || idMath::Fabs( hitDist - expDist ) > 0.5f ||
+						idMath::Fabs( tr.c.normal.Length() - 1.0f ) > 1e-4f ||
+						( tr.c.normal * worldNormal ) < 0.999f )
+					{
+						common->Printf( "cm_selfTest scaled: case %d axis %d ray mismatch (frac=%.6f hitDist=%.4f exp=%.4f nlen=%.6f dot=%.6f)\n",
+							c, a, tr.fraction, hitDist, expDist, tr.c.normal.Length(), tr.c.normal * worldNormal );
+						failures++;
+					}
+
+					// Swept probe box along worldNormal (unrotated box -> projected half extent = sum |n_k| * 6)
+					const float boxProj = ( idMath::Fabs( worldNormal.x ) + idMath::Fabs( worldNormal.y ) + idMath::Fabs( worldNormal.z ) ) * 6.0f;
+					const idVec3 boxStart = modelOrigin + worldNormal * ( expHalf[a] + boxProj + 32.0f );
+					const idVec3 boxEnd = modelOrigin;
+					trace_t btr;
+					Translation( &btr, boxStart, boxEnd, &probeBox, mat3_identity, CONTENTS_SOLID, slot, modelOrigin, rot );
+					const float boxHitDist = ( btr.endpos - modelOrigin ) * worldNormal;
+					if( btr.fraction >= 1.0f || idMath::Fabs( boxHitDist - ( expHalf[a] + boxProj ) ) > 0.5f ||
+						idMath::Fabs( btr.c.normal.Length() - 1.0f ) > 1e-4f ||
+						( btr.c.normal * worldNormal ) < 0.999f )
+					{
+						common->Printf( "cm_selfTest scaled: case %d axis %d box mismatch (endDist=%.4f exp=%.4f nlen=%.6f dot=%.6f)\n",
+							c, a, boxHitDist, expHalf[a] + boxProj, btr.c.normal.Length(), btr.c.normal * worldNormal );
+						failures++;
+					}
+
+					// Contents inside vs outside
+					const idVec3 ptIn = modelOrigin + worldNormal * ( expHalf[a] * 0.75f );
+					const idVec3 ptOut = modelOrigin + worldNormal * ( expHalf[a] + 4.0f );
+					if( ( Contents( ptIn, NULL, mat3_identity, CONTENTS_SOLID, slot, modelOrigin, rot ) & CONTENTS_SOLID ) == 0 ||
+						( Contents( ptOut, NULL, mat3_identity, CONTENTS_SOLID, slot, modelOrigin, rot ) & CONTENTS_SOLID ) != 0 )
+					{
+						common->Printf( "cm_selfTest scaled: case %d axis %d point Contents mismatch\n", c, a );
+						failures++;
+					}
+				}
+
+				// Contacts + OQ-B4 GetModelPolygon feature check on +X face
+				{
+					contactInfo_t contacts[8];
+					const idVec3 worldN = rot[0];
+					const float boxProj = ( idMath::Fabs( worldN.x ) + idMath::Fabs( worldN.y ) + idMath::Fabs( worldN.z ) ) * 6.0f;
+					const idVec3 contactStart = modelOrigin + worldN * ( expHalf[0] + boxProj + 0.5f );
+					idVec6 dir6( -worldN.x, -worldN.y, -worldN.z, 0.0f, 0.0f, 0.0f );
+					const int nc = Contacts( contacts, 8, contactStart, dir6, 2.0f, &probeBox, mat3_identity, CONTENTS_SOLID, slot, modelOrigin, rot );
+					if( nc <= 0 || idMath::Fabs( contacts[0].normal.Length() - 1.0f ) > 1e-4f )
+					{
+						common->Printf( "cm_selfTest scaled: case %d Contacts failed (nc=%d nlen=%.6f)\n", c, nc, nc > 0 ? contacts[0].normal.Length() : 0.0f );
+						failures++;
+					}
+					idFixedWinding polyW;
+					if( GetModelNumPolygons( slot ) != 6 || !GetModelPolygon( slot, 0, polyW ) )
+					{
+						common->Printf( "cm_selfTest scaled: case %d GetModelPolygon / OQ-B4 check failed (numPolys=%d)\n", c, GetModelNumPolygons( slot ) );
+						failures++;
+					}
+				}
+
+				// Rotation sweep into +X face (pivot 4u outside +X, radius 5u crosses x=expHalf[0] at |y|=3 < min expHalf[1]=6.4)
+				{
+					const idVec3 worldN = rot[0];
+					const idVec3 rotAxis = rot[2];
+					const idVec3 pivot = modelOrigin + worldN * ( expHalf[0] + 4.0f );
+					const idVec3 startPt = pivot + worldN * 5.0f;
+					idRotation sweep( pivot, rotAxis, 180.0f );
+					trace_t rtr;
+					Rotation( &rtr, startPt, sweep, NULL, mat3_identity, CONTENTS_SOLID, slot, modelOrigin, rot );
+					if( rtr.fraction >= 1.0f ||
+						idMath::Fabs( rtr.c.normal.Length() - 1.0f ) > 1e-4f ||
+						( rtr.c.normal * worldN ) < 0.999f )
+					{
+						common->Printf( "cm_selfTest scaled: case %d Rotation mismatch (frac=%.6f nlen=%.6f dot=%.6f)\n",
+							c, rtr.fraction, rtr.c.normal.Length(), rtr.c.normal * worldN );
+						failures++;
+					}
+				}
+
+				// TrmFromModel on scaled cm_model_t
+				{
+					idTraceModel extracted;
+					if( !TrmFromModel( scaled, extracted ) || !extracted.isConvex ||
+						!extracted.bounds[0].Compare( -expHalf, 1e-2f ) || !extracted.bounds[1].Compare( expHalf, 1e-2f ) )
+					{
+						common->Printf( "cm_selfTest scaled: case %d TrmFromModel mismatch (convex=%d)\n", c, extracted.isConvex ? 1 : 0 );
+						failures++;
+					}
+				}
+
+				numModels--;
+				models[slot] = NULL;
+				numModelsHashed = 0;
+				FreeModel( scaled );
+			}
+			FreeModel( baseCube );
+		}
+	}
+
+	// 3. Live Suzanne cache deduplication & geometry check when on test_gltf2_models
+	const cmHandle_t suzHalf = FindModel( "models/mapobjects/lofi/suzanne/suzanne.glb?scale=0.5,0.5,0.5" );
+	const cmHandle_t suzWide = FindModel( "models/mapobjects/lofi/suzanne/suzanne.glb?scale=2,1,1" );
+	if( suzHalf >= 0 && suzWide >= 0 )
+	{
+		const int countBefore = numModels;
+		cmHandle_t hHalf1 = -1, hHalf2 = -1, hWide1 = -1;
+		if( !LoadScaledModel( "models/mapobjects/lofi/suzanne/suzanne.glb", idVec3( 0.5f, 0.5f, 0.5f ), false, hHalf1 ) ||
+			!LoadModel( "models/mapobjects/lofi/suzanne/suzanne.glb?scale=0.500,0.5,0.50", false, hHalf2 ) ||
+			hHalf1 != suzHalf || hHalf2 != suzHalf )
+		{
+			common->Printf( "cm_selfTest scaled: suzanne 0.5 cache deduplication failed (%d, %d vs %d)\n", hHalf1, hHalf2, suzHalf );
+			failures++;
+		}
+		if( !LoadScaledModel( "models/mapobjects/lofi/suzanne/suzanne.glb", idVec3( 2.0f, 1.0f, 1.0f ), false, hWide1 ) ||
+			hWide1 != suzWide )
+		{
+			common->Printf( "cm_selfTest scaled: suzanne 2,1,1 cache deduplication failed (%d vs %d)\n", hWide1, suzWide );
+			failures++;
+		}
+
+		idBounds bHalf, bWide;
+		GetModelBounds( suzHalf, bHalf );
+		GetModelBounds( suzWide, bWide );
+		// (2,1,1) vs (0.5,0.5,0.5) must be 4x in X and 2x in Y & Z
+		if( idMath::Fabs( bWide[1].x - bHalf[1].x * 4.0f ) > 1e-2f ||
+			idMath::Fabs( bWide[0].x - bHalf[0].x * 4.0f ) > 1e-2f ||
+			idMath::Fabs( bWide[1].y - bHalf[1].y * 2.0f ) > 1e-2f ||
+			idMath::Fabs( bWide[1].z - bHalf[1].z * 2.0f ) > 1e-2f )
+		{
+			common->Printf( "cm_selfTest scaled: suzanne bounds ratio mismatch\n" );
+			failures++;
+		}
+
+		// Sweep player box into misc_model_0's exact orientation (angles 0 90 0, modelscale_vec 2 1 1)
+		const idMat3 rot90 = idAngles( 0.0f, 90.0f, 0.0f ).ToMat3();
+		const idVec3 org( -480.0f, -88.0f, 32.0f );
+		idTraceModel playerBox;
+		playerBox.SetupBox( idBounds( idVec3( -16.0f, -16.0f, -36.0f ), idVec3( 16.0f, 16.0f, 36.0f ) ) );
+		trace_t tr;
+		Translation( &tr, org + idVec3( 0.0f, 128.0f, 0.0f ), org, &playerBox, mat3_identity, CONTENTS_SOLID, suzWide, org, rot90 );
+		const float expectedFrontY = org.y + bWide[1].x + 16.0f;
+		if( tr.fraction >= 1.0f ||
+			idMath::Fabs( tr.c.normal.Length() - 1.0f ) > 1e-4f ||
+			tr.endpos.y < expectedFrontY - 8.0f )
+		{
+			common->Printf( "cm_selfTest scaled: suzanne 2,1,1 player sweep failed (frac=%.6f endY=%.2f expFrontY=%.2f nlen=%.6f)\n",
+				tr.fraction, tr.endpos.y, expectedFrontY, tr.c.normal.Length() );
+			failures++;
+		}
+		if( numModels != countBefore )
+		{
+			common->Printf( "cm_selfTest scaled: suzanne cache reuse unexpectedly added models (%d -> %d)\n", countBefore, numModels );
+			failures++;
+		}
+	}
+
+	common->Printf( "cm_selfTest scaled: failures %d\n", failures );
+	return failures;
+}
+
 void idCollisionModelManagerLocal::SelfTest( int count, int seed )
 {
 	if( numModels == 0 || models == NULL || models[0] == NULL )
@@ -853,8 +1169,9 @@ void idCollisionModelManagerLocal::SelfTest( int count, int seed )
 	checkCount = 0xFFFFFFFFU - count / 2;
 	unsigned int wrapDigest = SelfTestDigest( count, seed );
 	bool equal = digest == wrapDigest;
-	common->Printf( "cm_selfTest: bounds %d/%d point %d/%d contents %d/%d chord %d/%d digest 0x%08x wrap %s mergesRefused %d polygonsRefused %d\n",
-		boundsFailures, count, pointFailures, count, contentsFailures, count, chordFailures, count, digest, equal ? "equal" : "DIFFERENT", numMergesRefused, numPolygonsRefused );
-	common->Printf( "%s\n", ( boundsFailures || pointFailures || contentsFailures || chordFailures || !equal ) ? "FAIL" : "PASS" );
+	const int scaledFailures = SelfTestScaledModels();
+	common->Printf( "cm_selfTest: bounds %d/%d point %d/%d contents %d/%d chord %d/%d scaled %d digest 0x%08x wrap %s mergesRefused %d polygonsRefused %d\n",
+		boundsFailures, count, pointFailures, count, contentsFailures, count, chordFailures, count, scaledFailures, digest, equal ? "equal" : "DIFFERENT", numMergesRefused, numPolygonsRefused );
+	common->Printf( "%s\n", ( boundsFailures || pointFailures || contentsFailures || chordFailures || scaledFailures || !equal ) ? "FAIL" : "PASS" );
 }
 #endif

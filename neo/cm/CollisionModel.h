@@ -111,6 +111,16 @@ public:
 	virtual bool			LoadModel( const char* modelName, const bool precache, cmHandle_t& outHandle ) = 0;
 	//puncho end
 
+	// Option 1: Loads a collision model scaled in model-local space by positive (sx, sy, sz), cached in memory.
+	static const float		CM_SCALE_MIN;
+	static const float		CM_SCALE_MAX;
+	static const float		CM_SCALE_UNIT_EPS;
+	static bool				IsValidModelScale( const idVec3& scale );
+	static bool				IsUnitModelScale( const idVec3& scale );
+	static bool				FormatScaledModelName( const char* baseName, const idVec3& scale, idStr& outName, idVec3* outCanonScale = NULL );
+	static bool				ParseScaledModelName( const char* modelName, idStr& outBaseName, idVec3& outScale );
+	virtual bool			LoadScaledModel( const char* modelName, const idVec3& scale, const bool precache, cmHandle_t& outHandle ) = 0;
+
 	// Sets up a trace model for collision with other trace models.
 	virtual cmHandle_t		SetupTrmModel( const idTraceModel& trm, const idMaterial* material ) = 0;
 

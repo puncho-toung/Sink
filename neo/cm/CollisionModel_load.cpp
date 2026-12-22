@@ -54,6 +54,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "../tools/compilers/compiler_public.h" //puncho - TC1
 #include "../tools/compilers/dmap/CompilerPhase.h" //puncho - TC0
 #include "../renderer/Model_gltf.h"
+#include <cmath>
+#include <cstdlib>
+#include <climits>
 
 idCollisionModelManagerLocal	collisionModelManagerLocal;
 idCollisionModelManager* 		collisionModelManager = &collisionModelManagerLocal;
@@ -1663,6 +1666,735 @@ bool idCollisionModelManagerLocal::GetModelPolygon( cmHandle_t model, int polygo
 	return true;
 }
 
+void CM_GetNodeBounds( idBounds* bounds, cm_node_t* node );
+int CM_GetNodeContents( cm_node_t* node );
+
+const float idCollisionModelManager::CM_SCALE_MIN = 0.01f;
+const float idCollisionModelManager::CM_SCALE_MAX = 65536.0f;
+const float idCollisionModelManager::CM_SCALE_UNIT_EPS = 1e-4f;
+
+/*
+==================
+idCollisionModelManager::IsValidModelScale
+==================
+*/
+bool idCollisionModelManager::IsValidModelScale( const idVec3& scale )
+{
+	return std::isfinite( scale.x ) && std::isfinite( scale.y ) && std::isfinite( scale.z ) &&
+		   scale.x > CM_SCALE_MIN && scale.y > CM_SCALE_MIN && scale.z > CM_SCALE_MIN &&
+		   scale.x <= CM_SCALE_MAX && scale.y <= CM_SCALE_MAX && scale.z <= CM_SCALE_MAX;
+}
+
+/*
+==================
+idCollisionModelManager::IsUnitModelScale
+==================
+*/
+bool idCollisionModelManager::IsUnitModelScale( const idVec3& scale )
+{
+	return idMath::Fabs( scale.x - 1.0f ) <= CM_SCALE_UNIT_EPS &&
+		   idMath::Fabs( scale.y - 1.0f ) <= CM_SCALE_UNIT_EPS &&
+		   idMath::Fabs( scale.z - 1.0f ) <= CM_SCALE_UNIT_EPS;
+}
+
+/*
+==================
+CM_ParseStrictFloat
+==================
+*/
+static bool CM_ParseStrictFloat( const char* str, const char** outNext, float& outVal )
+{
+	if( str == NULL || str[0] == '\0' )
+	{
+		return false;
+	}
+	// Require strict positive decimal float syntax (no whitespace, signs, or hex-floats)
+	const unsigned char c0 = ( unsigned char )str[0];
+	if( !( ( c0 >= '0' && c0 <= '9' ) || c0 == '.' ) )
+	{
+		return false;
+	}
+	char* endPtr = NULL;
+	const float val = strtof( str, &endPtr );
+	if( endPtr == str || !std::isfinite( val ) )
+	{
+		return false;
+	}
+	for( const char* q = str; q < endPtr; q++ )
+	{
+		if( *q == 'x' || *q == 'X' )
+		{
+			return false;
+		}
+	}
+	outVal = val;
+	if( outNext != NULL )
+	{
+		*outNext = endPtr;
+	}
+	return true;
+}
+
+/*
+==================
+idCollisionModelManager::FormatScaledModelName
+==================
+*/
+bool idCollisionModelManager::FormatScaledModelName( const char* baseName, const idVec3& scale, idStr& outName, idVec3* outCanonScale )
+{
+	if( baseName == NULL || baseName[0] == '\0' )
+	{
+		return false;
+	}
+	if( strstr( baseName, "?scale=" ) != NULL )
+	{
+		return false;
+	}
+	if( !IsValidModelScale( scale ) )
+	{
+		return false;
+	}
+	if( IsUnitModelScale( scale ) )
+	{
+		outName = baseName;
+		if( outCanonScale != NULL )
+		{
+			outCanonScale->Set( 1.0f, 1.0f, 1.0f );
+		}
+		return true;
+	}
+
+	const float sx = ( idMath::Fabs( scale.x - 1.0f ) <= 1e-5f ) ? 1.0f : scale.x;
+	const float sy = ( idMath::Fabs( scale.y - 1.0f ) <= 1e-5f ) ? 1.0f : scale.y;
+	const float sz = ( idMath::Fabs( scale.z - 1.0f ) <= 1e-5f ) ? 1.0f : scale.z;
+
+	char scaleBuf[96];
+	idStr::snPrintf( scaleBuf, sizeof( scaleBuf ), "%.9g,%.9g,%.9g", sx, sy, sz );
+
+	idVec3 parsed;
+	const char* p = scaleBuf;
+	if( !CM_ParseStrictFloat( p, &p, parsed.x ) || *p != ',' )
+	{
+		return false;
+	}
+	p++;
+	if( !CM_ParseStrictFloat( p, &p, parsed.y ) || *p != ',' )
+	{
+		return false;
+	}
+	p++;
+	if( !CM_ParseStrictFloat( p, &p, parsed.z ) || *p != '\0' )
+	{
+		return false;
+	}
+	if( !IsValidModelScale( parsed ) )
+	{
+		return false;
+	}
+
+	outName = va( "%s?scale=%s", baseName, scaleBuf );
+	if( outCanonScale != NULL )
+	{
+		*outCanonScale = parsed;
+	}
+	return true;
+}
+
+/*
+==================
+idCollisionModelManager::ParseScaledModelName
+==================
+*/
+bool idCollisionModelManager::ParseScaledModelName( const char* modelName, idStr& outBaseName, idVec3& outScale )
+{
+	if( modelName == NULL || modelName[0] == '\0' )
+	{
+		return false;
+	}
+	const char* tag = strstr( modelName, "?scale=" );
+	if( tag == NULL || tag == modelName )
+	{
+		return false;
+	}
+	const char* spec = tag + 7;
+	if( strstr( spec, "?scale=" ) != NULL )
+	{
+		return false;
+	}
+
+	idVec3 parsed;
+	const char* p = spec;
+	if( !CM_ParseStrictFloat( p, &p, parsed.x ) || *p != ',' )
+	{
+		return false;
+	}
+	p++;
+	if( !CM_ParseStrictFloat( p, &p, parsed.y ) || *p != ',' )
+	{
+		return false;
+	}
+	p++;
+	if( !CM_ParseStrictFloat( p, &p, parsed.z ) || *p != '\0' )
+	{
+		return false;
+	}
+	if( !IsValidModelScale( parsed ) )
+	{
+		return false;
+	}
+
+	outBaseName.CopyRange( modelName, 0, ( int )( tag - modelName ) );
+	outScale = parsed;
+	return true;
+}
+
+/*
+==================
+CM_ScalePlaneCofactor
+==================
+*/
+static idPlane CM_ScalePlaneCofactor( const idPlane& srcPlane, const idVec3& scale )
+{
+	const float a = srcPlane[0];
+	const float b = srcPlane[1];
+	const float c = srcPlane[2];
+	const float d = srcPlane[3];
+
+	// Exact axial fast-path avoids 1-ULP drift on non-binary scale factors
+	if( b == 0.0f && c == 0.0f && a != 0.0f )
+	{
+		const double absA = std::fabs( ( double )a );
+		return idPlane( a > 0.0f ? 1.0f : -1.0f, 0.0f, 0.0f, ( float )( ( ( double )d * ( double )scale.x ) / absA ) );
+	}
+	if( a == 0.0f && c == 0.0f && b != 0.0f )
+	{
+		const double absB = std::fabs( ( double )b );
+		return idPlane( 0.0f, b > 0.0f ? 1.0f : -1.0f, 0.0f, ( float )( ( ( double )d * ( double )scale.y ) / absB ) );
+	}
+	if( a == 0.0f && b == 0.0f && c != 0.0f )
+	{
+		const double absC = std::fabs( ( double )c );
+		return idPlane( 0.0f, 0.0f, c > 0.0f ? 1.0f : -1.0f, ( float )( ( ( double )d * ( double )scale.z ) / absC ) );
+	}
+
+	const double nx = ( double )a / ( double )scale.x;
+	const double ny = ( double )b / ( double )scale.y;
+	const double nz = ( double )c / ( double )scale.z;
+	const double lenSqr = nx * nx + ny * ny + nz * nz;
+	if( !( lenSqr > 0.0 ) || !std::isfinite( lenSqr ) )
+	{
+		return srcPlane;
+	}
+	const double invLen = 1.0 / std::sqrt( lenSqr );
+	return idPlane( ( float )( nx * invLen ), ( float )( ny * invLen ), ( float )( nz * invLen ), ( float )( ( double )d * invLen ) );
+}
+
+/*
+==================
+CM_ComputeScaledPolygonPlane
+
+Reconstructs the scaled polygon plane via double-precision centroid Newell normal with
+cofactor orientation lock and fallback so merged-polygon residuals cannot explode at large scales.
+==================
+*/
+static idPlane CM_ComputeScaledPolygonPlane( const cm_model_t* dst, const cm_polygon_t* dstPoly, const idPlane& srcPlane, const idVec3& scale )
+{
+	const idPlane cofactor = CM_ScalePlaneCofactor( srcPlane, scale );
+	const double cnx = ( double )cofactor[0];
+	const double cny = ( double )cofactor[1];
+	const double cnz = ( double )cofactor[2];
+
+	const int numEdges = dstPoly->numEdges;
+	if( numEdges < 3 || dst->vertices == NULL || dst->edges == NULL )
+	{
+		return cofactor;
+	}
+
+	double vx[CM_MAX_POLYGON_EDGES];
+	double vy[CM_MAX_POLYGON_EDGES];
+	double vz[CM_MAX_POLYGON_EDGES];
+	int count = 0;
+	double cx = 0.0;
+	double cy = 0.0;
+	double cz = 0.0;
+
+	for( int k = 0; k < numEdges && count < CM_MAX_POLYGON_EDGES; k++ )
+	{
+		const int edgeNum = dstPoly->edges[k];
+		const int absEdge = abs( edgeNum );
+		if( absEdge <= 0 || absEdge >= dst->numEdges )
+		{
+			return cofactor;
+		}
+		const int vIdx = dst->edges[absEdge].vertexNum[INT32_SIGNBITSET( edgeNum )];
+		if( vIdx < 0 || vIdx >= dst->numVertices )
+		{
+			return cofactor;
+		}
+		const idVec3& p = dst->vertices[vIdx].p;
+		vx[count] = ( double )p.x;
+		vy[count] = ( double )p.y;
+		vz[count] = ( double )p.z;
+		cx += vx[count];
+		cy += vy[count];
+		cz += vz[count];
+		count++;
+	}
+
+	if( count < 3 )
+	{
+		return cofactor;
+	}
+
+	const double invCount = 1.0 / ( double )count;
+	cx *= invCount;
+	cy *= invCount;
+	cz *= invCount;
+
+	double nx = 0.0;
+	double ny = 0.0;
+	double nz = 0.0;
+	for( int k = 0; k < count; k++ )
+	{
+		const int kn = ( k + 1 < count ) ? ( k + 1 ) : 0;
+		const double ax = vx[k] - cx;
+		const double ay = vy[k] - cy;
+		const double az = vz[k] - cz;
+		const double bx = vx[kn] - cx;
+		const double by = vy[kn] - cy;
+		const double bz = vz[kn] - cz;
+		nx += ay * bz - az * by;
+		ny += az * bx - ax * bz;
+		nz += ax * by - ay * bx;
+	}
+
+	const double nLenSqr = nx * nx + ny * ny + nz * nz;
+	if( nLenSqr > 1e-12 && std::isfinite( nLenSqr ) )
+	{
+		const double invLen = 1.0 / std::sqrt( nLenSqr );
+		nx *= invLen;
+		ny *= invLen;
+		nz *= invLen;
+		if( nx * cnx + ny * cny + nz * cnz < 0.0 )
+		{
+			nx = -nx;
+			ny = -ny;
+			nz = -nz;
+		}
+		const double d = -( nx * cx + ny * cy + nz * cz );
+		if( std::isfinite( nx ) && std::isfinite( ny ) && std::isfinite( nz ) && std::isfinite( d ) )
+		{
+			return idPlane( ( float )nx, ( float )ny, ( float )nz, ( float )d );
+		}
+	}
+
+	const double d = -( cnx * cx + cny * cy + cnz * cz );
+	if( std::isfinite( d ) )
+	{
+		return idPlane( ( float )cnx, ( float )cny, ( float )cnz, ( float )d );
+	}
+	return cofactor;
+}
+
+static int CM_ClonePointerKey( const void* pointer, const idHashIndex& hash )
+{
+	const uint64 bits = ( uint64 )( uintptr_t )pointer;
+	return hash.GenerateKey( ( int )( ( bits * 0x9E3779B97F4A7C15ULL ) >> 32 ) );
+}
+
+template< typename T >
+static void CM_CloneAddUnique( idList< const T* >& list, idHashIndex& hash, const T* pointer )
+{
+	if( pointer == NULL )
+	{
+		return;
+	}
+	if( list.Num() < 64 )
+	{
+		if( list.FindIndex( pointer ) != -1 )
+		{
+			return;
+		}
+		const int idx = list.Append( pointer );
+		if( list.Num() == 64 )
+		{
+			for( int i = 0; i < list.Num(); i++ )
+			{
+				hash.Add( CM_ClonePointerKey( list[i], hash ), i );
+			}
+		}
+		( void )idx;
+		return;
+	}
+	const int key = CM_ClonePointerKey( pointer, hash );
+	for( int i = hash.First( key ); i != -1; i = hash.Next( i ) )
+	{
+		if( list[i] == pointer )
+		{
+			return;
+		}
+	}
+	const int idx = list.Append( pointer );
+	hash.Add( key, idx );
+}
+
+static void CM_CollectUniquePrimitives_r( const cm_node_t* node,
+		idList< const cm_polygon_t* >& polys, idHashIndex& polyHash,
+		idList< const cm_brush_t* >& brushes, idHashIndex& brushHash )
+{
+	while( node != NULL )
+	{
+		for( const cm_polygonRef_t* pref = node->polygons; pref != NULL; pref = pref->next )
+		{
+			CM_CloneAddUnique( polys, polyHash, pref->p );
+		}
+		for( const cm_brushRef_t* bref = node->brushes; bref != NULL; bref = bref->next )
+		{
+			CM_CloneAddUnique( brushes, brushHash, bref->b );
+		}
+		if( node->planeType == -1 )
+		{
+			break;
+		}
+		CM_CollectUniquePrimitives_r( node->children[0], polys, polyHash, brushes, brushHash );
+		node = node->children[1];
+	}
+}
+
+/*
+==================
+idCollisionModelManagerLocal::CloneScaledModel
+
+Clones src strictly via its read-only logical graph (never mutating src checkcounts or touching
+src block/slab internals), scales vertices/planes/bounds, rebuilds the axial BSP tree, recomputes
+edge normals & sharp edges, and populates OQ-B4 polygon IDs.
+==================
+*/
+cm_model_t* idCollisionModelManagerLocal::CloneScaledModel( const cm_model_t* src, const char* canonicalName, const idVec3& scale )
+{
+	if( src == NULL || canonicalName == NULL || canonicalName[0] == '\0' || !IsValidModelScale( scale ) )
+	{
+		return NULL;
+	}
+
+	idList< const cm_polygon_t* > srcPolys;
+	idHashIndex polyHash;
+	idList< const cm_brush_t* > srcBrushes;
+	idHashIndex brushHash;
+
+	if( src->node != NULL )
+	{
+		CM_CollectUniquePrimitives_r( src->node, srcPolys, polyHash, srcBrushes, brushHash );
+	}
+
+	size_t totalPolyBytes = 0;
+	for( int i = 0; i < srcPolys.Num(); i++ )
+	{
+		const cm_polygon_t* sp = srcPolys[i];
+		if( sp->numEdges < 3 || sp->numEdges > CM_MAX_POLYGON_EDGES )
+		{
+			return NULL;
+		}
+		const size_t polySize = sizeof( cm_polygon_t ) + ( size_t )( sp->numEdges - 1 ) * sizeof( sp->edges[0] );
+		if( totalPolyBytes > ( size_t )INT_MAX - polySize )
+		{
+			return NULL;
+		}
+		totalPolyBytes += polySize;
+	}
+
+	size_t totalBrushBytes = 0;
+	for( int i = 0; i < srcBrushes.Num(); i++ )
+	{
+		const cm_brush_t* sb = srcBrushes[i];
+		if( sb->numPlanes < 1 )
+		{
+			return NULL;
+		}
+		const size_t brushSize = sizeof( cm_brush_t ) + ( size_t )( sb->numPlanes - 1 ) * sizeof( sb->planes[0] );
+		if( totalBrushBytes > ( size_t )INT_MAX - brushSize )
+		{
+			return NULL;
+		}
+		totalBrushBytes += brushSize;
+	}
+
+	cm_model_t* dst = AllocModel();
+	dst->name = canonicalName;
+	dst->isConvex = src->isConvex;
+	dst->numRemovedPolys = src->numRemovedPolys;
+	dst->numMergedPolys = src->numMergedPolys;
+
+	// Clone & scale vertices
+	if( src->numVertices > 0 )
+	{
+		if( src->vertices == NULL )
+		{
+			FreeModel( dst );
+			return NULL;
+		}
+		dst->maxVertices = src->numVertices;
+		dst->numVertices = src->numVertices;
+		dst->vertices = ( cm_vertex_t* ) Mem_ClearedAlloc( dst->numVertices * sizeof( cm_vertex_t ), TAG_COLLISION );
+		for( int i = 0; i < dst->numVertices; i++ )
+		{
+			const idVec3& sp = src->vertices[i].p;
+			const float px = sp.x * scale.x;
+			const float py = sp.y * scale.y;
+			const float pz = sp.z * scale.z;
+			if( !std::isfinite( px ) || !std::isfinite( py ) || !std::isfinite( pz ) )
+			{
+				FreeModel( dst );
+				return NULL;
+			}
+			dst->vertices[i].p.Set( px, py, pz );
+		}
+	}
+
+	// Clone edges (preserving internal & numUsers; zeroing normal for CalculateEdgeNormals)
+	if( src->numEdges > 0 )
+	{
+		if( src->edges == NULL )
+		{
+			FreeModel( dst );
+			return NULL;
+		}
+		dst->maxEdges = src->numEdges;
+		dst->numEdges = src->numEdges;
+		dst->edges = ( cm_edge_t* ) Mem_ClearedAlloc( dst->numEdges * sizeof( cm_edge_t ), TAG_COLLISION );
+		int numInternal = 0;
+		for( int i = 0; i < dst->numEdges; i++ )
+		{
+			dst->edges[i].internal = src->edges[i].internal;
+			dst->edges[i].numUsers = src->edges[i].numUsers;
+			dst->edges[i].vertexNum[0] = src->edges[i].vertexNum[0];
+			dst->edges[i].vertexNum[1] = src->edges[i].vertexNum[1];
+			dst->edges[i].normal.Zero();
+			if( i > 0 && dst->edges[i].internal )
+			{
+				numInternal++;
+			}
+		}
+		dst->numInternalEdges = numInternal;
+	}
+
+	// Pre-allocate exact polygon & brush blocks (leave numPolygons/polygonMemory/numBrushes/brushMemory == 0)
+	if( totalPolyBytes > 0 )
+	{
+		dst->polygonBlock = ( cm_polygonBlock_t* ) Mem_ClearedAlloc( sizeof( cm_polygonBlock_t ) + totalPolyBytes, TAG_COLLISION );
+		dst->polygonBlock->bytesRemaining = ( int )totalPolyBytes;
+		dst->polygonBlock->next = ( ( byte* ) dst->polygonBlock ) + sizeof( cm_polygonBlock_t );
+	}
+	if( totalBrushBytes > 0 )
+	{
+		dst->brushBlock = ( cm_brushBlock_t* ) Mem_ClearedAlloc( sizeof( cm_brushBlock_t ) + totalBrushBytes, TAG_COLLISION );
+		dst->brushBlock->bytesRemaining = ( int )totalBrushBytes;
+		dst->brushBlock->next = ( ( byte* ) dst->brushBlock ) + sizeof( cm_brushBlock_t );
+	}
+
+	// Allocate single root node before rebuilding axial BSP
+	dst->node = AllocNode( dst, NODE_BLOCK_SIZE_SMALL );
+	memset( dst->node, 0, sizeof( cm_node_t ) );
+	dst->node->planeType = -1;
+	dst->numNodes = 1;
+
+	// Clone polygons
+	for( int i = 0; i < srcPolys.Num(); i++ )
+	{
+		const cm_polygon_t* sp = srcPolys[i];
+		cm_polygon_t* dp = AllocPolygon( dst, sp->numEdges );
+		dp->checkcount = 0;
+		dp->contents = sp->contents;
+		dp->material = sp->material;
+		dp->numEdges = sp->numEdges;
+
+		dp->bounds.Clear();
+		bool hasVertBounds = false;
+		for( int e = 0; e < sp->numEdges; e++ )
+		{
+			const int edgeNum = sp->edges[e];
+			dp->edges[e] = edgeNum;
+			const int absEdge = abs( edgeNum );
+			if( absEdge > 0 && absEdge < dst->numEdges )
+			{
+				const int v0 = dst->edges[absEdge].vertexNum[0];
+				const int v1 = dst->edges[absEdge].vertexNum[1];
+				if( v0 >= 0 && v0 < dst->numVertices )
+				{
+					dp->bounds.AddPoint( dst->vertices[v0].p );
+					hasVertBounds = true;
+				}
+				if( v1 >= 0 && v1 < dst->numVertices )
+				{
+					dp->bounds.AddPoint( dst->vertices[v1].p );
+					hasVertBounds = true;
+				}
+			}
+		}
+		if( !hasVertBounds )
+		{
+			for( int k = 0; k < 3; k++ )
+			{
+				dp->bounds[0][k] = sp->bounds[0][k] * scale[k];
+				dp->bounds[1][k] = sp->bounds[1][k] * scale[k];
+			}
+		}
+		for( int k = 0; k < 3; k++ )
+		{
+			if( !std::isfinite( dp->bounds[0][k] ) || !std::isfinite( dp->bounds[1][k] ) )
+			{
+				FreeModel( dst );
+				return NULL;
+			}
+		}
+
+		dp->plane = CM_ComputeScaledPolygonPlane( dst, dp, sp->plane, scale );
+		if( !std::isfinite( dp->plane[0] ) || !std::isfinite( dp->plane[1] ) ||
+			!std::isfinite( dp->plane[2] ) || !std::isfinite( dp->plane[3] ) )
+		{
+			FreeModel( dst );
+			return NULL;
+		}
+		AddPolygonToNode( dst, dst->node, dp );
+	}
+
+	// Clone brushes
+	for( int i = 0; i < srcBrushes.Num(); i++ )
+	{
+		const cm_brush_t* sb = srcBrushes[i];
+		cm_brush_t* db = AllocBrush( dst, sb->numPlanes );
+		db->checkcount = 0;
+		db->contents = sb->contents;
+		db->material = sb->material;
+		db->primitiveNum = sb->primitiveNum;
+		db->numPlanes = sb->numPlanes;
+
+		for( int k = 0; k < 3; k++ )
+		{
+			db->bounds[0][k] = sb->bounds[0][k] * scale[k];
+			db->bounds[1][k] = sb->bounds[1][k] * scale[k];
+			if( !std::isfinite( db->bounds[0][k] ) || !std::isfinite( db->bounds[1][k] ) )
+			{
+				FreeModel( dst );
+				return NULL;
+			}
+		}
+		for( int p = 0; p < sb->numPlanes; p++ )
+		{
+			db->planes[p] = CM_ScalePlaneCofactor( sb->planes[p], scale );
+			if( !std::isfinite( db->planes[p][0] ) || !std::isfinite( db->planes[p][1] ) ||
+				!std::isfinite( db->planes[p][2] ) || !std::isfinite( db->planes[p][3] ) )
+			{
+				FreeModel( dst );
+				return NULL;
+			}
+		}
+		AddBrushToNode( dst, dst->node, db );
+	}
+
+	// Rebuild axial BSP tree on scaled AABBs for exact FreeTree_r & spatial subdivision parity
+	if( dst->numPolygons > 0 || dst->numBrushes > 0 )
+	{
+		dst->node = CreateAxialBSPTree( dst, dst->node );
+	}
+
+	// Recompute mitered edge normals and sharp edge count for scaled geometry
+	dst->numSharpEdges = 0;
+	NextCheckCount();
+	CalculateEdgeNormals( dst, dst->node );
+
+	// Finalize bounds, contents, memory accounting, and OQ-B4 polygon IDs
+	CM_GetNodeBounds( &dst->bounds, dst->node );
+	if( dst->bounds.IsCleared() )
+	{
+		dst->bounds.Zero();
+	}
+	dst->contents = CM_GetNodeContents( dst->node );
+	dst->usedMemory = dst->numVertices * sizeof( cm_vertex_t ) +
+					  dst->numEdges * sizeof( cm_edge_t ) +
+					  dst->polygonMemory +
+					  dst->brushMemory +
+					  dst->numNodes * sizeof( cm_node_t ) +
+					  dst->numPolygonRefs * sizeof( cm_polygonRef_t ) +
+					  dst->numBrushRefs * sizeof( cm_brushRef_t );
+	NumberPolygons( dst );
+
+	return dst;
+}
+
+/*
+==================
+idCollisionModelManagerLocal::LoadScaledModel
+==================
+*/
+bool idCollisionModelManagerLocal::LoadScaledModel( const char* modelName, const idVec3& scale, const bool precache, cmHandle_t& outHandle )
+{
+	if( modelName == NULL || modelName[0] == '\0' )
+	{
+		return false;
+	}
+	if( !IsValidModelScale( scale ) )
+	{
+		common->Warning( "idCollisionModelManagerLocal::LoadScaledModel: invalid scale (%.6g, %.6g, %.6g) for '%s'", scale.x, scale.y, scale.z, modelName );
+		return false;
+	}
+	if( IsUnitModelScale( scale ) )
+	{
+		return LoadModel( modelName, precache, outHandle );
+	}
+
+	idStr canonicalName;
+	idVec3 canonScale;
+	if( !FormatScaledModelName( modelName, scale, canonicalName, &canonScale ) )
+	{
+		common->Warning( "idCollisionModelManagerLocal::LoadScaledModel: failed to format scaled name for '%s'", modelName );
+		return false;
+	}
+
+	const cmHandle_t existing = FindModel( canonicalName.c_str() );
+	if( existing >= 0 )
+	{
+		outHandle = existing;
+		return true;
+	}
+
+	// Precache-only passes only warm the base .cm/.bcmodel and never clone into RAM
+	if( precache )
+	{
+		cmHandle_t dummy = 0;
+		LoadModel( modelName, true, dummy );
+		return false;
+	}
+
+	cmHandle_t baseHandle = 0;
+	if( !LoadModel( modelName, false, baseHandle ) )
+	{
+		return false;
+	}
+	if( baseHandle < 0 || baseHandle >= numModels || baseHandle == CM_MODEL_TRACE || models == NULL || models[baseHandle] == NULL )
+	{
+		return false;
+	}
+
+	// Re-check capacity AFTER loading the base model so we never overwrite CM_MODEL_TRACE
+	if( numModels >= CM_MODEL_MAX_NORMAL )
+	{
+		common->Error( "idCollisionModelManagerLocal::LoadScaledModel: %s: collision model %d refused, %d loaded (CM_MODEL_MAX_NORMAL %d of MAX_CM_MODELS %d)", canonicalName.c_str(), numModels + 1, numModels, CM_MODEL_MAX_NORMAL, MAX_CM_MODELS );
+		return false;
+	}
+
+	cm_model_t* cloned = CloneScaledModel( models[baseHandle], canonicalName.c_str(), canonScale );
+	if( cloned == NULL )
+	{
+		common->Warning( "idCollisionModelManagerLocal::LoadScaledModel: CloneScaledModel failed for '%s'", canonicalName.c_str() );
+		return false;
+	}
+
+	models[numModels] = cloned;
+	outHandle = numModels++;
+	return true;
+}
+
 /*
 ==================
 idCollisionModelManagerLocal::LoadModel
@@ -1673,11 +2405,28 @@ bool idCollisionModelManagerLocal::LoadModel( const char* modelName, const bool 
 {
 	int handle;
 
+	if( modelName == NULL || modelName[0] == '\0' )
+	{
+		return false;
+	}
+
 	handle = FindModel( modelName );
 	if( handle >= 0 )
 	{
 		outHandle = handle;
 		return true;
+	}
+
+	if( strstr( modelName, "?scale=" ) != NULL )
+	{
+		idStr baseName;
+		idVec3 scale;
+		if( !ParseScaledModelName( modelName, baseName, scale ) )
+		{
+			common->Warning( "idCollisionModelManagerLocal::LoadModel: malformed scaled model name '%s'", modelName );
+			return false;
+		}
+		return LoadScaledModel( baseName.c_str(), scale, precache, outHandle );
 	}
 
 	if( numModels >= CM_MODEL_MAX_NORMAL )

@@ -716,7 +716,7 @@ void idEntity::ConvertLocalToWorldTransform( idVec3& offset, idMat3& axis )
 	UpdateModelTransform();
 
 	offset = renderEntity.origin + offset * renderEntity.axis;
-	axis *= renderEntity.axis;
+	axis *= GetUnscaledVisualAxis();
 }
 
 /*
@@ -860,7 +860,7 @@ bool idEntity::GetMasterPosition( idVec3& masterOrigin, idMat3& masterAxis ) con
 					masterOrigin = vec3_origin;
 					masterAxis = mat3_identity;
 				}
-				masterAxis *= bindMaster->renderEntity.axis;
+				masterAxis *= bindMaster->GetUnscaledVisualAxis();
 				masterOrigin = bindMaster->renderEntity.origin + masterOrigin * bindMaster->renderEntity.axis;
 			}
 		}
@@ -872,7 +872,7 @@ bool idEntity::GetMasterPosition( idVec3& masterOrigin, idMat3& masterAxis ) con
 		else
 		{
 			masterOrigin = bindMaster->renderEntity.origin;
-			masterAxis = bindMaster->renderEntity.axis;
+			masterAxis = bindMaster->GetUnscaledVisualAxis();
 		}
 		return true;
 	}
@@ -1073,9 +1073,10 @@ void idEntity::InitDefaultPhysics( const idVec3& origin, const idMat3& axis, con
 	// check if a clipmodel key/value pair is set
 	if( spawnArgs.GetString( "clipmodel", "", &temp ) )
 	{
-		if( idClipModel::CheckModel( temp ) )
+		const idStr scaledClipModel = ScaledCollisionModelName( temp );
+		if( idClipModel::CheckModel( scaledClipModel.c_str() ) )
 		{
-			clipModel = new( TAG_PHYSICS_CLIP_ENTITY ) idClipModel( temp );
+			clipModel = new( TAG_PHYSICS_CLIP_ENTITY ) idClipModel( scaledClipModel.c_str() );
 		}
 	}
 
@@ -1111,6 +1112,14 @@ void idEntity::InitDefaultPhysics( const idVec3& origin, const idMat3& axis, con
 
 			if( setClipModel )
 			{
+				if( HasModelScale() )
+				{
+					for( int k = 0; k < 3; k++ )
+					{
+						bounds[0][k] *= modelScale[k];
+						bounds[1][k] *= modelScale[k];
+					}
+				}
 				int numSides;
 				idTraceModel trm;
 
@@ -1136,9 +1145,10 @@ void idEntity::InitDefaultPhysics( const idVec3& origin, const idMat3& axis, con
 			temp = spawnArgs.GetString( "model" );
 			if( ( temp != NULL ) && ( *temp != 0 ) )
 			{
-				if( idClipModel::CheckModel( temp ) )
+				const idStr scaledModel = ScaledCollisionModelName( temp );
+				if( idClipModel::CheckModel( scaledModel.c_str() ) )
 				{
-					clipModel = new( TAG_PHYSICS_CLIP_ENTITY ) idClipModel( temp );
+					clipModel = new( TAG_PHYSICS_CLIP_ENTITY ) idClipModel( scaledModel.c_str() );
 				}
 			}
 			// RB: TrenchBroom interop
@@ -1152,9 +1162,10 @@ void idEntity::InitDefaultPhysics( const idVec3& origin, const idMat3& axis, con
 					temp = def->dict.GetString( "model" );
 					if( ( temp != NULL ) && ( *temp != 0 ) )
 					{
-						if( idClipModel::CheckModel( temp ) )
+						const idStr scaledModel = ScaledCollisionModelName( temp );
+						if( idClipModel::CheckModel( scaledModel.c_str() ) )
 						{
-							clipModel = new( TAG_PHYSICS_CLIP_ENTITY ) idClipModel( temp );
+							clipModel = new( TAG_PHYSICS_CLIP_ENTITY ) idClipModel( scaledModel.c_str() );
 						}
 					}
 				}

@@ -364,6 +364,7 @@ public:
 	//puncho start - R1.3: true sets outHandle, the world's 0 included; false leaves it unchanged
 	bool			LoadModel( const char* modelName, const bool precache, cmHandle_t& outHandle );
 	//puncho end
+	bool			LoadScaledModel( const char* modelName, const idVec3& scale, const bool precache, cmHandle_t& outHandle );
 	// sets up a trace model for collision with other trace models
 	cmHandle_t		SetupTrmModel( const idTraceModel& trm, const idMaterial* material );
 	// create trace model from a collision model, returns true if succesfull
@@ -555,6 +556,10 @@ private:			// CollisionMap_load.cpp
 	cmHandle_t		FindModel( const char* name );
 	cm_model_t* 	CollisionModelForMapEntity( const idMapEntity* mapEnt );	// brush/patch model from .map
 	cm_model_t* 	LoadRenderModel( const char* fileName );					// ASE/LWO models
+	cm_model_t* 	CloneScaledModel( const cm_model_t* src, const char* canonicalName, const idVec3& scale );
+#if !defined( ID_RETAIL )
+	int				SelfTestScaledModels();
+#endif
 	cm_model_t* 	LoadBinaryModel( const char* fileName, ID_TIME_T sourceTimeStamp );
 	cm_model_t* 	LoadBinaryModelFromFile( idFile* fileIn, ID_TIME_T sourceTimeStamp );
 	void			WriteBinaryModel( cm_model_t* model, const char* fileName, ID_TIME_T sourceTimeStamp );

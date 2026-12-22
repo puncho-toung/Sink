@@ -257,18 +257,8 @@ static void RecordSpawnPose( const idEntity* ent, idVec3& origin, idMat3& axis )
 	{
 		origin += ent->GetOriginBrushOffset();
 	}
-	idAngles angles;
-	if( !args.GetMatrix( "rotation", "1 0 0 0 1 0 0 0 1", axis ) )
-	{
-		if( args.GetAngles( "angles", "0 0 0", angles ) )
-		{
-			axis = angles.ToMat3();
-		}
-		else
-		{
-			axis = idAngles( 0.0f, args.GetFloat( "angle" ), 0.0f ).ToMat3();
-		}
-	}
+	idVec3 unusedScale;
+	idEntity::ParseSpawnTransform( args, axis, unusedScale, ent->GetName() );
 }
 
 /*
@@ -1186,7 +1176,7 @@ void idAnimatedEntity::AddDamageEffect( const trace_t& collision, const idVec3& 
 	dir = velocity;
 	dir.Normalize();
 
-	axis = renderEntity.joints[jointNum].ToMat3() * renderEntity.axis;
+	axis = renderEntity.joints[jointNum].ToMat3() * GetUnscaledVisualAxis();
 	origin = renderEntity.origin + renderEntity.joints[jointNum].ToVec3() * renderEntity.axis;
 
 	localOrigin = ( collision.c.point - origin ) * axis.Transpose();
@@ -1220,7 +1210,7 @@ void idAnimatedEntity::AddLocalDamageEffect( jointHandle_t jointNum, const idVec
 
 	SetTimeState ts( GetTimeGroup() );
 
-	axis = renderEntity.joints[jointNum].ToMat3() * renderEntity.axis;
+	axis = renderEntity.joints[jointNum].ToMat3() * GetUnscaledVisualAxis();
 	origin = renderEntity.origin + renderEntity.joints[jointNum].ToVec3() * renderEntity.axis;
 
 	origin = origin + localOrigin * axis;
@@ -1323,7 +1313,7 @@ void idAnimatedEntity::UpdateDamageEffects()
 		idMat3 axis;
 
 		animator.GetJointTransform( de->jointNum, gameLocal.time, origin, axis );
-		axis *= renderEntity.axis;
+		axis *= GetUnscaledVisualAxis();
 		origin = renderEntity.origin + origin * renderEntity.axis;
 		start = origin + de->localOrigin * axis;
 		if( !gameLocal.smokeParticles->EmitSmoke( de->type, de->time, gameLocal.random.CRandomFloat(), start, axis, GetTimeGroup() /*_D3XP*/ ) )

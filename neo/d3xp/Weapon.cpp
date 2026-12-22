@@ -301,7 +301,18 @@ void idWeapon::CacheWeapon( const char* weaponName )
 				clipModelName = brassDef->dict.GetString( "model" );		// use the visual model
 			}
 			// load the trace model
-			collisionModelManager->TrmFromModel( clipModelName, trm );
+			idMat3 brassAxis;
+			idVec3 brassScale;
+			idEntity::ParseSpawnTransform( brassDef->dict, brassAxis, brassScale, brassDefName );
+			idStr scaledClipModel;
+			if( idCollisionModelManager::FormatScaledModelName( clipModelName, brassScale, scaledClipModel ) )
+			{
+				collisionModelManager->TrmFromModel( scaledClipModel.c_str(), trm );
+			}
+			else
+			{
+				collisionModelManager->TrmFromModel( clipModelName, trm );
+			}
 		}
 	}
 

@@ -785,6 +785,10 @@ void idActor::SetupHead()
 
 		// copy slowmo param to the head
 		args.SetBool( "slowmo", spawnArgs.GetBool( "slowmo", "1" ) );
+		if( HasModelScale() )
+		{
+			args.SetVector( "modelscale_vec", GetModelScale() );
+		}
 
 
 		headEnt = static_cast<idAFAttachment*>( gameLocal.SpawnEntityType( idAFAttachment::Type, &args ) );
@@ -807,7 +811,7 @@ void idActor::SetupHead()
 		origin = renderEntity.origin + ( origin + modelOffset ) * renderEntity.axis;
 		attach.ent = headEnt;
 		headEnt->SetOrigin( origin );
-		headEnt->SetAxis( renderEntity.axis );
+		headEnt->SetAxis( GetUnscaledVisualAxis() );
 		headEnt->BindToJoint( this, joint, true );
 	}
 }
@@ -841,7 +845,15 @@ void idActor::CopyJointsFromBodyToHead()
 			mat = headEnt->GetPhysics()->GetAxis().Transpose();
 			GetJointWorldTransform( copyJoints[ i ].from, gameLocal.time, pos, axis );
 			pos -= headEnt->GetPhysics()->GetOrigin();
-			headAnimator->SetJointPos( copyJoints[ i ].to, copyJoints[ i ].mod, pos * mat );
+			idVec3 localPos = pos * mat;
+			if( headEnt->HasModelScale() )
+			{
+				const idVec3& hs = headEnt->GetModelScale();
+				localPos.x /= hs.x;
+				localPos.y /= hs.y;
+				localPos.z /= hs.z;
+			}
+			headAnimator->SetJointPos( copyJoints[ i ].to, copyJoints[ i ].mod, localPos );
 			headAnimator->SetJointAxis( copyJoints[ i ].to, copyJoints[ i ].mod, axis * mat );
 		}
 		else

@@ -2537,6 +2537,62 @@ guiPoint_t idRenderWorldLocal::GuiTrace( qhandle_t entityHandle, const idVec3 st
 
 /*
 ===================
+R_TransformTraceToModelLocal / R_TransformLocalNormalToWorld
+
+Handles orthogonal scaled refEnt->axis (S * R) without transpose-inverting scale or
+emitting non-unit normals in ModelTrace / Trace. Fast-path untouched for unit axes.
+===================
+*/
+static void R_PrepareScaledTrace( const idMat3& axis, const idVec3& origin, const idVec3& start, const idVec3& end, float radius,
+								  float modelMatrix[16], idVec3& localStart, idVec3& localEnd, float& localRadius,
+								  bool& outScaled, idVec3& outInvRowLenSqr )
+{
+	R_AxisToModelMatrix( axis, origin, modelMatrix );
+	R_GlobalPointToLocal( modelMatrix, start, localStart );
+	R_GlobalPointToLocal( modelMatrix, end, localEnd );
+	localRadius = radius;
+	outScaled = false;
+	outInvRowLenSqr.Set( 1.0f, 1.0f, 1.0f );
+
+	const float lenSqr0 = axis[0].LengthSqr();
+	const float lenSqr1 = axis[1].LengthSqr();
+	const float lenSqr2 = axis[2].LengthSqr();
+	if( ( idMath::Fabs( lenSqr0 - 1.0f ) > 1e-4f || idMath::Fabs( lenSqr1 - 1.0f ) > 1e-4f || idMath::Fabs( lenSqr2 - 1.0f ) > 1e-4f ) &&
+		lenSqr0 > 1e-6f && lenSqr1 > 1e-6f && lenSqr2 > 1e-6f )
+	{
+		outScaled = true;
+		outInvRowLenSqr.Set( 1.0f / lenSqr0, 1.0f / lenSqr1, 1.0f / lenSqr2 );
+		localStart.x *= outInvRowLenSqr.x;
+		localStart.y *= outInvRowLenSqr.y;
+		localStart.z *= outInvRowLenSqr.z;
+		localEnd.x *= outInvRowLenSqr.x;
+		localEnd.y *= outInvRowLenSqr.y;
+		localEnd.z *= outInvRowLenSqr.z;
+		if( radius > 0.0f )
+		{
+			const float minLenSqr = Min( lenSqr0, Min( lenSqr1, lenSqr2 ) );
+			localRadius = radius * idMath::InvSqrt( minLenSqr );
+		}
+	}
+}
+
+static ID_INLINE idVec3 R_TransformLocalNormalToWorld( const idVec3& localNormal, const idMat3& axis, bool scaled, const idVec3& invRowLenSqr )
+{
+	if( !scaled )
+	{
+		return localNormal * axis;
+	}
+	idVec3 worldNormal = idVec3( localNormal.x * invRowLenSqr.x, localNormal.y * invRowLenSqr.y, localNormal.z * invRowLenSqr.z ) * axis;
+	if( worldNormal.Normalize() == 0.0f )
+	{
+		worldNormal = localNormal * axis;
+		worldNormal.Normalize();
+	}
+	return worldNormal;
+}
+
+/*
+===================
 idRenderWorldLocal::ModelTrace
 ===================
 */
@@ -2571,9 +2627,10 @@ bool idRenderWorldLocal::ModelTrace( modelTrace_t& trace, qhandle_t entityHandle
 	float modelMatrix[16];
 	idVec3 localStart;
 	idVec3 localEnd;
-	R_AxisToModelMatrix( refEnt->axis, refEnt->origin, modelMatrix );
-	R_GlobalPointToLocal( modelMatrix, start, localStart );
-	R_GlobalPointToLocal( modelMatrix, end, localEnd );
+	float localRadius = radius;
+	bool axisScaled = false;
+	idVec3 invRowLenSqr;
+	R_PrepareScaledTrace( refEnt->axis, refEnt->origin, start, end, radius, modelMatrix, localStart, localEnd, localRadius, axisScaled, invRowLenSqr );
 
 	// if we have explicit collision surfaces, only collide against them
 	// (FIXME, should probably have a parm to control this)
@@ -2620,13 +2677,13 @@ bool idRenderWorldLocal::ModelTrace( modelTrace_t& trace, qhandle_t entityHandle
 			}
 		}
 
-		localTrace_t localTrace = R_LocalTrace( localStart, localEnd, radius, surf->geometry );
+		localTrace_t localTrace = R_LocalTrace( localStart, localEnd, localRadius, surf->geometry );
 
 		if( localTrace.fraction < trace.fraction )
 		{
 			trace.fraction = localTrace.fraction;
 			R_LocalPointToGlobal( modelMatrix, localTrace.point, trace.point );
-			trace.normal = localTrace.normal * refEnt->axis;
+			trace.normal = R_TransformLocalNormalToWorld( localTrace.normal, refEnt->axis, axisScaled, invRowLenSqr );
 			trace.material = shader;
 			trace.entity = &def->parms;
 			trace.jointNumber = refEnt->hModel->NearestJoint( surf->id, localTrace.indexes[0], localTrace.indexes[1], localTrace.indexes[2] );
@@ -2787,17 +2844,18 @@ bool idRenderWorldLocal::Trace( modelTrace_t& trace, const idVec3& start, const 
 				// transform the points into local space
 				float modelMatrix[16];
 				idVec3 localStart, localEnd;
-				R_AxisToModelMatrix( def->parms.axis, def->parms.origin, modelMatrix );
-				R_GlobalPointToLocal( modelMatrix, start, localStart );
-				R_GlobalPointToLocal( modelMatrix, end, localEnd );
+				float localRadius = radius;
+				bool axisScaled = false;
+				idVec3 invRowLenSqr;
+				R_PrepareScaledTrace( def->parms.axis, def->parms.origin, start, end, radius, modelMatrix, localStart, localEnd, localRadius, axisScaled, invRowLenSqr );
 
-				localTrace_t localTrace = R_LocalTrace( localStart, localEnd, radius, surf->geometry );
+				localTrace_t localTrace = R_LocalTrace( localStart, localEnd, localRadius, surf->geometry );
 
 				if( localTrace.fraction < trace.fraction )
 				{
 					trace.fraction = localTrace.fraction;
 					R_LocalPointToGlobal( modelMatrix, localTrace.point, trace.point );
-					trace.normal = localTrace.normal * def->parms.axis;
+					trace.normal = R_TransformLocalNormalToWorld( localTrace.normal, def->parms.axis, axisScaled, invRowLenSqr );
 					trace.material = shader;
 					trace.entity = &def->parms;
 					trace.jointNumber = def->parms.hModel->NearestJoint( surf->id, localTrace.indexes[0], localTrace.indexes[1], localTrace.indexes[2] );

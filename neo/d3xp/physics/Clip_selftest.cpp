@@ -1081,6 +1081,136 @@ void idClip::TraceTest( int count, int seed )
 		EndTest( offsetScene );
 	}
 
+	// Regression check #5: Option 1 per-scale collision models use orthonormal axes so WP-CQ1 Stage 1 & Stage 2
+	// actively cull misses with zero violations while hits match exact scaled geometry.
+	unsigned int opt1ScaleCRC[2] = { 0, 0 };
+	uint64 opt1ScalePassed = 0, opt1ScaleActiveCulled = 0, opt1ScaleDryCulled = 0, opt1ScaleViolations = 0;
+	bool opt1ScaleHitsOk = false;
+	{
+		clipTestScene_t opt1Scene;
+		const idMat3 rot45 = idAngles( 0.0f, 45.0f, 0.0f ).ToMat3();
+		idTraceModel halfBox, wideBox;
+		halfBox.SetupBox( idBounds( idVec3( -8.0f, -8.0f, -8.0f ), idVec3( 8.0f, 8.0f, 8.0f ) ) );
+		wideBox.SetupBox( idBounds( idVec3( -32.0f, -16.0f, -16.0f ), idVec3( 32.0f, 16.0f, 16.0f ) ) );
+
+		idClipModel* pUnrot = new( TAG_PHYSICS_CLIP ) idClipModel( halfBox, false );
+		pUnrot->SetContents( CONTENTS_SOLID );
+		ClipTest_AddProbe( opt1Scene, pUnrot, idVec3( 0.0f, 0.0f, 0.0f ), mat3_identity );
+
+		idClipModel* pRot = new( TAG_PHYSICS_CLIP ) idClipModel( wideBox, false );
+		pRot->SetContents( CONTENTS_SOLID );
+		ClipTest_AddProbe( opt1Scene, pRot, idVec3( 128.0f, 0.0f, 0.0f ), rot45 );
+
+		// If test_gltf2_models Suzanne scaled CM is ALREADY loaded, include it (never load new CMs on retail maps)
+		bool hasScaledSuzanne = false;
+		const int nCm = collisionModelManager->GetNumModels();
+		for( int h = 1; h < nCm; h++ )
+		{
+			const char* nm = collisionModelManager->GetModelName( h );
+			if( nm != NULL && idStr::Icmp( nm, "models/mapobjects/lofi/suzanne/suzanne.glb?scale=2,1,1" ) == 0 )
+			{
+				hasScaledSuzanne = true;
+				break;
+			}
+		}
+		idClipModel* pSuz = NULL;
+		if( hasScaledSuzanne )
+		{
+			pSuz = new( TAG_PHYSICS_CLIP ) idClipModel( "models/mapobjects/lofi/suzanne/suzanne.glb?scale=2,1,1" );
+			pSuz->SetContents( CONTENTS_SOLID );
+			ClipTest_AddProbe( opt1Scene, pSuz, idVec3( 256.0f, 0.0f, 0.0f ), rot45 );
+		}
+
+		BeginTest( opt1Scene );
+		for( int sPass = 0; sPass < 2; sPass++ )
+		{
+			if( sPass == 0 )
+			{
+				g_clipCull.SetInteger( 0 );
+				g_clipCullVerify.SetBool( false );
+			}
+			else
+			{
+				g_clipCull.SetInteger( 1 );
+				g_clipCullVerify.SetBool( true );
+				Clip_SetCullCounts( 0, 0, 0, 0 );
+			}
+
+			CRC32_InitChecksum( opt1ScaleCRC[sPass] );
+			// 2 direct hits + 2 corner misses:
+			//   rays[2] AABB [-20,-6]x[6,20] overlaps pUnrot absBounds [-9,9]^2 while diagonal y-x=26 misses Stage 1 padded [-10,10]^2 -> exercises Stage 1
+			//   rays[3] overlaps 45-deg rotated pRot absBounds corner while missing its local OBB -> exercises Stage 2
+			const idVec3 rays[4][2] =
+			{
+				{ idVec3( -32.0f, 0.0f, 0.0f ), idVec3( 32.0f, 0.0f, 0.0f ) },
+				{ idVec3( 128.0f, 64.0f, 0.0f ), idVec3( 128.0f, -64.0f, 0.0f ) },
+				{ idVec3( -20.0f, 6.0f, 0.0f ), idVec3( -6.0f, 20.0f, 0.0f ) },
+				{ idVec3( 128.0f - 30.0f, 30.0f, 0.0f ), idVec3( 128.0f - 20.0f, 30.0f, 0.0f ) }
+			};
+			int hitsFound = 0;
+			bool unitNormals = true;
+			for( int r = 0; r < 4; r++ )
+			{
+				trace_t tr;
+				memset( &tr, 0, sizeof( tr ) );
+				TranslationEntities( tr, rays[r][0], rays[r][1], NULL, mat3_identity, CONTENTS_SOLID, NULL );
+				const int didHit = ( tr.fraction < 1.0f ) ? 1 : 0;
+				hitsFound += didHit;
+				if( didHit && idMath::Fabs( tr.c.normal.Length() - 1.0f ) > 1e-4f )
+				{
+					unitNormals = false;
+				}
+				CRC32_UpdateChecksum( opt1ScaleCRC[sPass], &didHit, sizeof( didHit ) );
+				CRC32_UpdateChecksum( opt1ScaleCRC[sPass], &tr.fraction, sizeof( tr.fraction ) );
+				CRC32_UpdateChecksum( opt1ScaleCRC[sPass], &tr.endpos, sizeof( tr.endpos ) );
+				if( didHit )
+				{
+					ClipTest_ContactCRC( opt1ScaleCRC[sPass], tr.c );
+				}
+			}
+			if( hasScaledSuzanne && pSuz != NULL )
+			{
+				// Direct hit + corner-miss inside pSuz's 45-deg rotated absBounds (exercises Stage 2 on a live ?scale= CM)
+				const idBounds suzAbs = pSuz->GetAbsBounds();
+				const idVec3 suzCornerA( suzAbs[0].x + 1.0f, suzAbs[1].y - 4.0f, 0.0f );
+				const idVec3 suzCornerB( suzAbs[0].x + 4.0f, suzAbs[1].y - 1.0f, 0.0f );
+				const idVec3 suzRays[2][2] =
+				{
+					{ idVec3( 256.0f, 128.0f, 0.0f ), idVec3( 256.0f, -128.0f, 0.0f ) },
+					{ suzCornerA, suzCornerB }
+				};
+				for( int sr = 0; sr < 2; sr++ )
+				{
+					trace_t tr;
+					memset( &tr, 0, sizeof( tr ) );
+					TranslationEntities( tr, suzRays[sr][0], suzRays[sr][1], NULL, mat3_identity, CONTENTS_SOLID, NULL );
+					const int didHit = ( tr.fraction < 1.0f ) ? 1 : 0;
+					hitsFound += didHit;
+					if( sr == 0 && ( !didHit || idMath::Fabs( tr.c.normal.Length() - 1.0f ) > 1e-4f ) )
+					{
+						unitNormals = false;
+					}
+					CRC32_UpdateChecksum( opt1ScaleCRC[sPass], &didHit, sizeof( didHit ) );
+					CRC32_UpdateChecksum( opt1ScaleCRC[sPass], &tr.fraction, sizeof( tr.fraction ) );
+					CRC32_UpdateChecksum( opt1ScaleCRC[sPass], &tr.endpos, sizeof( tr.endpos ) );
+					if( didHit )
+					{
+						ClipTest_ContactCRC( opt1ScaleCRC[sPass], tr.c );
+					}
+				}
+			}
+			CRC32_FinishChecksum( opt1ScaleCRC[sPass] );
+			if( sPass == 1 )
+			{
+				const int expectedHits = hasScaledSuzanne ? 3 : 2;
+				Clip_GetCullCounts( opt1ScalePassed, opt1ScaleActiveCulled, opt1ScaleDryCulled, opt1ScaleViolations );
+				const uint64 minExpectedCulls = hasScaledSuzanne ? 3ULL : 2ULL;
+				opt1ScaleHitsOk = ( hitsFound == expectedHits ) && unitNormals && ( opt1ScaleActiveCulled >= minExpectedCulls );
+			}
+		}
+		EndTest( opt1Scene );
+	}
+
 	g_clipCull.SetInteger( savedClipCull );
 	g_clipCullVerify.SetBool( savedClipCullVerify );
 
@@ -1092,11 +1222,14 @@ void idClip::TraceTest( int count, int seed )
 	const bool scaledGuardOk = ( scaledPassed > 0 ) && ( scaledActiveCulled == 0 ) && ( scaledDryCulled == 0 );
 	const bool motionTrapParity = ( motionTrapCRC[0] == motionTrapCRC[1] );
 	const bool offsetScaleParity = ( offsetScaleCRC[0] == offsetScaleCRC[1] );
+	const bool opt1ScaleParity = ( opt1ScaleCRC[0] == opt1ScaleCRC[1] );
+	const bool opt1ScaleCullOk = ( opt1ScaleActiveCulled >= 2 ) && ( opt1ScaleDryCulled == 0 ) && ( opt1ScaleViolations == 0 ) && opt1ScaleHitsOk;
 	const bool allPassed = cullMatches && wrapMatches && mainBucketsOk && ( mainViolations == 0 ) &&
 						   traceBoundsNoLeak && traceBoundsParity && traceBoundsBucketsOk && ( traceBoundsViolations == 0 ) &&
 						   scaledParity && scaledGuardOk && ( scaledViolations == 0 ) && scaledTrapHit &&
 						   motionTrapParity && motionTrapHit && ( motionTrapViolations == 0 ) &&
-						   offsetScaleParity && offsetTrapHit && ( offsetScaleViolations == 0 );
+						   offsetScaleParity && offsetTrapHit && ( offsetScaleViolations == 0 ) &&
+						   opt1ScaleParity && opt1ScaleCullOk;
 
 	gameLocal.Printf( "clipTraceTest: %s, count %d, seed %d: %d probes ( %d brush models, %d render models, %d past 131072 ), input 0x%08x\n",
 					  gameLocal.GetMapName(), count, seed, numProbes, numInline, numRender, numFar, inputCRC );
@@ -1131,6 +1264,10 @@ void idClip::TraceTest( int count, int seed )
 					  offsetTrapHit ? 1 : 0, offsetScaleParity ? "equal" : "DIFFERENT",
 					  ( unsigned long long )offsetScalePassed, ( unsigned long long )offsetScaleActiveCulled, ( unsigned long long )offsetScaleViolations,
 					  ( offsetScaleParity && offsetTrapHit && offsetScaleViolations == 0 ) ? "PASS" : "FAIL" );
+	gameLocal.Printf( "clipTraceTest: Option 1 scaled orthonormal probe check: hitsOk %d, parity %s ( passed %llu, culled %llu, violations %llu ): %s\n",
+					  opt1ScaleHitsOk ? 1 : 0, opt1ScaleParity ? "equal" : "DIFFERENT",
+					  ( unsigned long long )opt1ScalePassed, ( unsigned long long )opt1ScaleActiveCulled, ( unsigned long long )opt1ScaleViolations,
+					  ( opt1ScaleParity && opt1ScaleCullOk ) ? "PASS" : "FAIL" );
 	gameLocal.Printf( "clipTraceTest: OVERALL %s\n", allPassed ? "PASS" : "FAIL" );
 
 	if( !allPassed )

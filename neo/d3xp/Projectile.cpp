@@ -3239,10 +3239,20 @@ void idDebris::Launch()
 	}
 
 	// load the trace model
-	if( !collisionModelManager->TrmFromModel( clipModelName, trm ) )
+	const idStr scaledClipModel = ScaledCollisionModelName( clipModelName );
+	if( !collisionModelManager->TrmFromModel( scaledClipModel.c_str(), trm ) )
 	{
 		// default to a box
-		physicsObj.SetClipBox( renderEntity.bounds, 1.0f );
+		idBounds clipBounds = renderEntity.bounds;
+		if( HasModelScale() )
+		{
+			for( int k = 0; k < 3; k++ )
+			{
+				clipBounds[0][k] *= GetModelScale()[k];
+				clipBounds[1][k] *= GetModelScale()[k];
+			}
+		}
+		physicsObj.SetClipBox( clipBounds, 1.0f );
 	}
 	else
 	{

@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "../Game_local.h"
+#include <cmath>
 
 CLASS_DECLARATION( idPhysics, idPhysics_Static )
 END_CLASS
@@ -502,6 +503,104 @@ void idPhysics_Static::SetAxis( const idMat3& newAxis, int id )
 
 	next = ConvertPStateToInterpolateState( current );
 	previous = next;
+}
+
+/*
+================
+idPhysics_Static::MigrateLegacyScaledAxes
+
+Post-restore migration for pre-Option-1 savegames where scaleMat * rotMat was stored in
+current.axis / current.localAxis and clipModel held an unscaled CM handle. Mutates state
+directly without invoking GetMasterPosition or NotifyObstacle* during save restore.
+================
+*/
+static bool PhysicsStatic_AxisNeedsMigration( const idMat3& axis, bool& outAllFinite )
+{
+	outAllFinite = true;
+	bool nonUnit = false;
+	for( int k = 0; k < 3; k++ )
+	{
+		if( !std::isfinite( axis[k].x ) || !std::isfinite( axis[k].y ) || !std::isfinite( axis[k].z ) )
+		{
+			outAllFinite = false;
+			return true;
+		}
+		if( idMath::Fabs( axis[k].LengthSqr() - 1.0f ) > 1e-3f )
+		{
+			nonUnit = true;
+		}
+	}
+	return nonUnit;
+}
+
+static idMat3 PhysicsStatic_CleanScaledAxis( const idMat3& axis, bool allFinite, const idVec3& scale, const idMat3& fallbackAxis )
+{
+	if( !allFinite )
+	{
+		return fallbackAxis;
+	}
+	idMat3 clean = axis;
+	clean[0] /= scale.x;
+	clean[1] /= scale.y;
+	clean[2] /= scale.z;
+	clean.OrthoNormalizeSelf();
+	for( int k = 0; k < 3; k++ )
+	{
+		if( !std::isfinite( clean[k].x ) || !std::isfinite( clean[k].y ) || !std::isfinite( clean[k].z ) ||
+			idMath::Fabs( clean[k].LengthSqr() - 1.0f ) > 1e-2f )
+		{
+			return fallbackAxis;
+		}
+	}
+	return clean;
+}
+
+void idPhysics_Static::MigrateLegacyScaledAxes( const idVec3& scale, const idMat3& fallbackAxis, const char* scaledClipModelName )
+{
+	bool axisFinite = true;
+	bool localFinite = true;
+	const bool axisNeeds = PhysicsStatic_AxisNeedsMigration( current.axis, axisFinite );
+	const bool localNeeds = PhysicsStatic_AxisNeedsMigration( current.localAxis, localFinite );
+
+	if( !axisNeeds && !localNeeds )
+	{
+		return;
+	}
+
+	if( axisNeeds )
+	{
+		current.axis = PhysicsStatic_CleanScaledAxis( current.axis, axisFinite, scale, fallbackAxis );
+	}
+	if( localNeeds )
+	{
+		current.localAxis = PhysicsStatic_CleanScaledAxis( current.localAxis, localFinite, scale, fallbackAxis );
+	}
+
+	next = ConvertPStateToInterpolateState( current );
+	previous = next;
+
+	if( clipModel != NULL )
+	{
+		const bool wasLinked = clipModel->IsLinked();
+		const int savedContents = clipModel->GetContents();
+		const int savedId = clipModel->GetId();
+		if( scaledClipModelName != NULL && scaledClipModelName[0] != '\0' &&
+			!clipModel->IsTraceModel() && !clipModel->IsRenderModel() && clipModel->Handle() >= 0 )
+		{
+			if( clipModel->LoadModel( scaledClipModelName ) )
+			{
+				clipModel->SetContents( savedContents );
+			}
+		}
+		if( wasLinked )
+		{
+			clipModel->Link( gameLocal.clip, self, savedId, current.origin, current.axis );
+		}
+		else
+		{
+			clipModel->SetPosition( current.origin, current.axis );
+		}
+	}
 }
 
 
