@@ -1373,6 +1373,12 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 	// gbuffer.ps.hlsl and ssr_gbuffer.ps.hlsl: -1 a plain surface, -2 a complementary vertex-blend one whose later
 	// interactions add weighted ( SetVertexParm writes the lane both stages read ). The lane holds
 	// r_aoMicroShadows for the lit passes: save it here, put it back before returning ----
+	// WP-RR7 (R-11): save rpLocalLightOrigin once across the G-buffer pass instead of per-draw ping-pong
+	float savedGbufLocalLightOrigin[4];
+	if( fillGbuffer )
+	{
+		memcpy( savedGbufLocalLightOrigin, renderProgManager.GetUniformValue( RENDERPARM_LOCALLIGHTORIGIN ), sizeof( savedGbufLocalLightOrigin ) );
+	}
 	const bool gbufNormalFix = fillGbuffer && r_gbufferNormalFix.GetBool();
 	float savedPsx[4];
 	float psxParms[4];
@@ -1757,6 +1763,10 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 	if( gbufNormalFix )
 	{
 		SetVertexParm( RENDERPARM_PSX_DISTORTIONS, savedPsx );
+	}
+	if( fillGbuffer )
+	{
+		renderProgManager.SetUniformValue( RENDERPARM_LOCALLIGHTORIGIN, savedGbufLocalLightOrigin );
 	}
 	// ---- END WP-R0 ----
 

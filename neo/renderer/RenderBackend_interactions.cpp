@@ -394,16 +394,18 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		&& R_DualLayerDrawActive( viewDef, din->surf, dlIsDecalProj, dlRuntime );
 	// ---- END WP-DL0/1 ----
 
-	idVec4 fastSavedSpecMod;
-	bool fastRestoreSpecMod = false;
+	// WP-RR7 (R-11): update RENDERPARM_SPECULARMODIFIER directly without per-draw save/restore ping-pong;
+	// SetUniformValue skips dirtying when consecutive fast-path draws stay in the same specular lane.
 	if( useFastPath )
 	{
 		if( R_IsFallbackSpecular( din->specularImage ) || r_skipSpecular.GetBool() || ( din->vLight && din->vLight->lightShader->IsAmbientLight() ) )
 		{
 			din->specularImage = globalImages->defaultRmaoImage;
-			memcpy( fastSavedSpecMod.ToFloatPtr(), renderProgManager.GetUniformValue( RENDERPARM_SPECULARMODIFIER ), sizeof( idVec4 ) );
 			SetFragmentParm( RENDERPARM_SPECULARMODIFIER, vec4_zero.ToFloatPtr() );
-			fastRestoreSpecMod = true;
+		}
+		else
+		{
+			SetFragmentParm( RENDERPARM_SPECULARMODIFIER, fastPathSpecMod.ToFloatPtr() );
 		}
 	}
 	else
@@ -522,16 +524,11 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 
 	const textureUsage_t specUsage = din->specularImage->GetUsage();
 
-	// ---- TRACK K ( WP-K4 ): a G-buffer draw of a material with the keyword "ssr" in a view that traces reflections ( or of
-	// any lit material in an ssrCensus view ) takes the ROUGHNESS program in place of the plain one AmbientPass bound: the
-	// forward's PBR choice, the view's shading set ( an anisotropic draw's _ext twin reads the view's switches, so its
-	// roughness is the set's ). The census rows take the light-grid choice and the material's slot in rpLocalLightOrigin,
-	// which the IBL draws set for themselves; it is put back after the draw ----
-	idVec4 ssrSavedLane;
+	// ---- TRACK K ( WP-K4 ) + WP-RR7 (R-11): update rpLocalLightOrigin in place across consecutive G-buffer draws
+	// without per-draw save/restore ping-pong; AmbientPass(fillGbuffer=true) saves/restores once at pass boundaries. ----
 	if( dualLayerActive && gbufferOnly )
 	{
 		renderProgManager.BindShader_GBufferDual( ssrRoughSurf );
-		memcpy( ssrSavedLane.ToFloatPtr(), renderProgManager.GetUniformValue( RENDERPARM_LOCALLIGHTORIGIN ), sizeof( idVec4 ) );
 		const bool pprOpaqueSurf = pprOpaqueView && din->surf != NULL && din->surf->material != NULL
 									 && din->surf->material->TestMaterialFlag( MF_PPR )
 									 && din->surf->material->Coverage() != MC_TRANSLUCENT
@@ -539,9 +536,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 									 && din->surf->space != NULL && !din->surf->space->weaponDepthHack
 									 && din->surf->space->modelDepthHack == 0.0f;
 		const bool ssrGridSurf = din->surf->area != NULL && r_useLightGrid.GetBool();
-		idVec4 lane = ssrSavedLane;
-		lane[0] = ssrGridSurf ? 1.0f : 0.0f;
-		lane[3] = pprOpaqueSurf ? 1.0f : 0.0f;
+		const idVec4 lane( ssrGridSurf ? 1.0f : 0.0f, 0.0f, 0.0f, pprOpaqueSurf ? 1.0f : 0.0f );
 		renderProgManager.SetUniformValue( RENDERPARM_LOCALLIGHTORIGIN, lane.ToFloatPtr() );
 	}
 	else if( ssrRoughSurf && gbufferOnly )
@@ -563,14 +558,13 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		}
 		// ---- END WP-BC7-SLOTS ----
 		renderProgManager.BindShader_SsrGBuffer( din->surf->jointCache != 0, ssrSet, ssrCensusView );
-		memcpy( ssrSavedLane.ToFloatPtr(), renderProgManager.GetUniformValue( RENDERPARM_LOCALLIGHTORIGIN ), sizeof( idVec4 ) );
 		const bool pprOpaqueSurf = pprOpaqueView && din->surf != NULL && din->surf->material != NULL
 									 && din->surf->material->TestMaterialFlag( MF_PPR )
 									 && din->surf->material->Coverage() != MC_TRANSLUCENT
 									 && din->surf->pprPanelId >= 1 && din->surf->pprPanelId <= PPR_MAX_PLANES
 									 && din->surf->space != NULL && !din->surf->space->weaponDepthHack
 									 && din->surf->space->modelDepthHack == 0.0f;
-		idVec4 lane = ssrSavedLane;
+		idVec4 lane( 0.0f, 0.0f, 0.0f, pprOpaqueSurf ? 1.0f : 0.0f );
 		if( ssrCensusView )
 		{
 			// z: the material is tagged in a view that traces, so the census rows write its roughness; every other material
@@ -580,14 +574,10 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 												|| ( din->surf->material->TestMaterialFlag( MF_PPR ) && din->surf->pprPanelId == 0xFF ) );
 			lane = idVec4( ssrGridSurf ? 1.0f : 0.0f, ( float )ssrPass->CensusSlot( din->surf->material ), ssrTagged ? 1.0f : 0.0f, pprOpaqueSurf ? 1.0f : 0.0f );
 		}
-		else
+		else if( r_gbufferNormalFix.GetBool() )
 		{
-			if( r_gbufferNormalFix.GetBool() )
-			{
-				const bool ssrGridSurf = din->surf->area != NULL && r_useLightGrid.GetBool();
-				lane[0] = ssrGridSurf ? 1.0f : 0.0f;
-			}
-			lane[3] = pprOpaqueSurf ? 1.0f : 0.0f;
+			const bool ssrGridSurf = din->surf->area != NULL && r_useLightGrid.GetBool();
+			lane[0] = ssrGridSurf ? 1.0f : 0.0f;
 		}
 		renderProgManager.SetUniformValue( RENDERPARM_LOCALLIGHTORIGIN, lane.ToFloatPtr() );
 	}
@@ -1306,10 +1296,8 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		renderProgManager.BindShader_SsrTwin();
 	}
 	// ---- TRACK K end ----
-	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): bind _xsss twin & push packed SSS metadata ----
+	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ) + WP-RR7 (R-11): bind _xsss twin & push packed SSS metadata without per-draw save/restore ping-pong ----
 	bool sssBound = false;
-	idVec4 sssSavedLf;
-	bool sssRestoreLf = false;
 	if( drawSss && !dualLayerActive && !slotBound )
 	{
 		sssBound = renderProgManager.BindShader_SssTwin();
@@ -1338,8 +1326,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 			}
 			else if( isLegacySm )
 			{
-				memcpy( sssSavedLf.ToFloatPtr(), renderProgManager.GetUniformValue( RENDERPARM_LIGHTFROXEL_PARMS ), sizeof( idVec4 ) );
-				idVec4 modLf = sssSavedLf;
+				idVec4 modLf = baseInteractionLfParms;
 				modLf.y = ( float )sssMetaBits;
 				float invShift = 1.0f;
 				if( din->vLight != NULL && !din->vLight->parallel )
@@ -1350,11 +1337,15 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 					invShift = R_LocalShadowInvDepthShift( drawnRes, R_LocalShadowTanHalfFov( din->vLight, viewDef ), din->vLight->shadowSoftHalvings );
 				}
 				modLf.z = invShift;
-				modLf.w = sssSavedLf.w;
 				SetFragmentParm( RENDERPARM_LIGHTFROXEL_PARMS, modLf.ToFloatPtr() );
-				sssRestoreLf = true;
+				interactionLfParmsModified = true;
 			}
 		}
+	}
+	if( setInteractionShader && !useIBL && !( sssBound && isLegacySm ) && interactionLfParmsModified )
+	{
+		SetFragmentParm( RENDERPARM_LIGHTFROXEL_PARMS, baseInteractionLfParms.ToFloatPtr() );
+		interactionLfParmsModified = false;
 	}
 	// ---- END WP-SSS0/1 + WP-J14 ----
 	// ---- TRACK L ( WP-L1 ): light froxel _xlf twin on shadow-mapped interactions ----
@@ -1464,23 +1455,6 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	}
 
 	DrawElementsWithCounters( din->surf );
-
-	if( fastRestoreSpecMod )
-	{
-		SetFragmentParm( RENDERPARM_SPECULARMODIFIER, fastSavedSpecMod.ToFloatPtr() );
-	}
-
-	if( sssRestoreLf )
-	{
-		SetFragmentParm( RENDERPARM_LIGHTFROXEL_PARMS, sssSavedLf.ToFloatPtr() );
-	}
-
-	// ---- TRACK K ( WP-K4 ) ----
-	if( ( ssrRoughSurf || dualLayerActive ) && gbufferOnly )
-	{
-		renderProgManager.SetUniformValue( RENDERPARM_LOCALLIGHTORIGIN, ssrSavedLane.ToFloatPtr() );
-	}
-	// ---- TRACK K end ----
 }
 
 /*
@@ -1515,10 +1489,10 @@ void RB_SetupForFastPathInteractions( const idVec4& diffuseColor, const idVec4& 
 	diffMod[3] = 0.0f;
 	SetFragmentParm( RENDERPARM_DIFFUSEMODIFIER, diffMod.ToFloatPtr() );
 	// ---- END WP-RETRO ----
-	// ---- MS ( A2 ) ----
+	// ---- MS ( A2 ) + WP-RR7 (R-11): cache fast-path specular modifier; DrawSingleInteraction applies it lazily without ping-pong ----
 	idVec4 specMod = specularColor;
 	specMod[3] = 0.0f;
-	SetFragmentParm( RENDERPARM_SPECULARMODIFIER, specMod.ToFloatPtr() );
+	backEnd.SetFastPathSpecMod( specMod );
 	// ---- END MS ----
 	SetFragmentParm( RENDERPARM_SLOT_PARMS, vec4_zero.ToFloatPtr() );
 }
@@ -1540,6 +1514,8 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 
 	currentInteractionLightFroxelRow = ( lightFroxelPass != NULL && lightFroxelPass->RenderedForView( viewDef ) ) ? lightFroxelPass->RowForViewLight( vLight ) : 0;
 	const float lfParms[4] = { ( float )currentInteractionLightFroxelRow, 0.0f, 0.0f, r_shadowPcfEarlyOut.GetBool() ? 1.0f : 0.0f };
+	baseInteractionLfParms.Set( lfParms[0], lfParms[1], lfParms[2], lfParms[3] );
+	interactionLfParmsModified = false;
 	SetFragmentParm( RENDERPARM_LIGHTFROXEL_PARMS, lfParms );
 
 	// change the scissor if needed, it will be constant across all the surfaces lit by the light
@@ -2263,6 +2239,8 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 
 	const float zeroLfParms[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 	SetFragmentParm( RENDERPARM_LIGHTFROXEL_PARMS, zeroLfParms );
+	baseInteractionLfParms.Zero();
+	interactionLfParmsModified = false;
 	renderProgManager.Unbind();
 	currentInteractionLightFroxelRow = 0;
 }

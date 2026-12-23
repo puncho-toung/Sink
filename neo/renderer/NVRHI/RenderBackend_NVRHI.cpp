@@ -76,9 +76,10 @@ public:
 	idArray< idImage*, MAX_IMAGE_PARMS >	imageParms;
 	idScreenRect							scissor;		// set by GL_Scissor
 
-	void	operator=( NvrhiContext& other );
-	bool	operator==( NvrhiContext& other ) const;
-	bool	operator!=( NvrhiContext& other ) const;
+	void		operator=( NvrhiContext& other );
+	bool		operator==( NvrhiContext& other ) const;
+	bool		operator!=( NvrhiContext& other ) const;
+	uint32_t	DiffImageMask( const NvrhiContext& other ) const;
 };
 
 /*
@@ -99,35 +100,38 @@ void NvrhiContext::operator=( NvrhiContext& other )
 
 /*
 ==================
+NvrhiContext::DiffImageMask
+==================
+*/
+uint32_t NvrhiContext::DiffImageMask( const NvrhiContext& other ) const
+{
+	if( this == &other )
+	{
+		return 0u;
+	}
+
+	uint32_t mask = 0u;
+	for( int i = 0; i < imageParms.Num(); i++ )
+	{
+		if( imageParms[i] != other.imageParms[i] )
+		{
+			mask |= ( 1u << i );
+		}
+	}
+
+	return mask;
+}
+
+/*
+==================
 NvrhiContext::operator==
 ==================
 */
 bool NvrhiContext::operator==( NvrhiContext& other ) const
 {
-	if( this == &other )
-	{
-		return true;
-	}
-
-	if( currentImageParm != other.currentImageParm )
-	{
-		return false;
-	}
-
-	for( int i = 0; i < imageParms.Num(); i++ )
-	{
-		if( imageParms[i] != other.imageParms[i] )
-		{
-			return false;
-		}
-	}
-
-	if( scissor != other.scissor )
-	{
-		return false;
-	}
-
-	return true;
+	// WP-RR7 (R-13): compare bound image pointers only; currentImageParm is cursor state
+	// and scissor is already tracked dynamically via stateScissor.
+	return DiffImageMask( other ) == 0u;
 }
 
 /*
@@ -399,6 +403,8 @@ void idRenderBackend::Init()
 	currentIndexFormat = nvrhi::Format::R16_UINT;
 	currentJointOffset = 0;
 	prevBindingLayoutType = -1;
+	memset( &lastPipelineKey, 0, sizeof( lastPipelineKey ) );
+	lastPipelineKeyValid = false;
 
 	deviceManager->GetDevice()->waitForIdle();
 	deviceManager->GetDevice()->runGarbageCollection();
@@ -876,35 +882,53 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 	idStaticList<nvrhi::BindingLayoutHandle, nvrhi::c_MaxBindingLayouts>* layouts
 		= renderProgManager.GetBindingLayout( bindingLayoutType );
 
-	if( changeState || bindingLayoutType != prevBindingLayoutType || context != prevContext )
+	const uint32_t changedImgMask = context.DiffImageMask( prevContext );
+	if( changeState || bindingLayoutType != prevBindingLayoutType || changedImgMask != 0u )
 	{
-		GetCurrentBindingLayout( bindingLayoutType );
-
-		for( int i = 0; i < layouts->Num(); i++ )
+		if( !changeState && bindingLayoutType == prevBindingLayoutType && ( changedImgMask & ~0x7u ) == 0u
+				&& CanFastUpdateMaterialSet1( bindingLayoutType )
+				&& pendingBindingSetDescs[bindingLayoutType].Num() > 1
+				&& pendingBindingSetDescs[bindingLayoutType][1].bindings.size() >= 3
+				&& currentBindingSets[1] )
 		{
-			if( !currentBindingSets[i] || *currentBindingSets[i]->getDesc() != pendingBindingSetDescs[bindingLayoutType][i] || bindingLayoutType != prevBindingLayoutType )
+			// WP-RR7 (R-13): only material imageParms[0..2] changed; update and re-probe set 1 only.
+			UpdateMaterialBindingSet1( bindingLayoutType );
+			if( *currentBindingSets[1]->getDesc() != pendingBindingSetDescs[bindingLayoutType][1] )
 			{
-				if( i == 0 && unlikely( skinProfileMode > 0 ) && R_IsSkinnedBindingLayout( bindingLayoutType ) )
+				currentBindingSets[1] = bindingCache.GetOrCreateBindingSet( pendingBindingSetDescs[bindingLayoutType][1], ( *layouts )[1] );
+				changeState = true;
+			}
+		}
+		else
+		{
+			GetCurrentBindingLayout( bindingLayoutType );
+
+			for( int i = 0; i < layouts->Num(); i++ )
+			{
+				if( !currentBindingSets[i] || *currentBindingSets[i]->getDesc() != pendingBindingSetDescs[bindingLayoutType][i] || bindingLayoutType != prevBindingLayoutType )
 				{
-					nvrhi::BindingSetHandle cachedSet = bindingCache.GetCachedBindingSet( pendingBindingSetDescs[bindingLayoutType][0], ( *layouts )[0] );
-					if( cachedSet )
+					if( i == 0 && unlikely( skinProfileMode > 0 ) && R_IsSkinnedBindingLayout( bindingLayoutType ) )
 					{
-						currentBindingSets[0] = cachedSet;
+						nvrhi::BindingSetHandle cachedSet = bindingCache.GetCachedBindingSet( pendingBindingSetDescs[bindingLayoutType][0], ( *layouts )[0] );
+						if( cachedSet )
+						{
+							currentBindingSets[0] = cachedSet;
+						}
+						else
+						{
+							currentBindingSets[0] = bindingCache.GetOrCreateBindingSet( pendingBindingSetDescs[bindingLayoutType][0], ( *layouts )[0] );
+							if( currentBindingSets[0] )
+							{
+								SkinProfileRecordBindSkinnedCreated();
+							}
+						}
 					}
 					else
 					{
-						currentBindingSets[0] = bindingCache.GetOrCreateBindingSet( pendingBindingSetDescs[bindingLayoutType][0], ( *layouts )[0] );
-						if( currentBindingSets[0] )
-						{
-							SkinProfileRecordBindSkinnedCreated();
-						}
+						currentBindingSets[i] = bindingCache.GetOrCreateBindingSet( pendingBindingSetDescs[bindingLayoutType][i], ( *layouts )[i] );
 					}
+					changeState = true;
 				}
-				else
-				{
-					currentBindingSets[i] = bindingCache.GetOrCreateBindingSet( pendingBindingSetDescs[bindingLayoutType][i], ( *layouts )[i] );
-				}
-				changeState = true;
 			}
 		}
 	}
@@ -939,12 +963,17 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 	const bool keyOffset = ( glStateBits & GLS_POLYGON_OFFSET ) != 0;		// F5 ( review O2-5 of F4 ): as above
 	const PipelineKey key{ glStateBits, program, keyOffset ? static_cast<int>( depthBias ) : 0, keyOffset ? slopeScaleBias : 0.0f, currentFrameBuffer };
 #endif
-	const auto pipeline = pipelineCache.GetOrCreatePipeline( key );
-
-	if( currentPipeline != pipeline )
+	if( !lastPipelineKeyValid || !r_useStateCaching.GetBool() || !( key == lastPipelineKey ) || !currentPipeline )
 	{
-		currentPipeline = pipeline;
-		changeState = true;
+		const auto pipeline = pipelineCache.GetOrCreatePipeline( key );
+		lastPipelineKey = key;
+		lastPipelineKeyValid = ( pipeline != nullptr );
+
+		if( currentPipeline != pipeline )
+		{
+			currentPipeline = pipeline;
+			changeState = true;
+		}
 	}
 
 	if( !currentViewport.Equals( stateViewport ) )
@@ -995,7 +1024,7 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 
 		state.indexBuffer = { currentIndexBuffer, currentIndexFormat, 0 };
 		state.vertexBuffers = { { currentVertexBuffer, 0, 0 } };
-		state.pipeline = pipeline;
+		state.pipeline = currentPipeline;
 		state.framebuffer = currentFrameBuffer->GetApiObject();
 
 		nvrhi::Viewport viewport{ ( float )currentViewport.x1,
@@ -1700,6 +1729,7 @@ void idRenderBackend::ResetGraphicsStateCache()
 {
 	currentPipeline = nullptr;
 	prevBindingLayoutType = -1;
+	lastPipelineKeyValid = false;
 }
 
 void idRenderBackend::InvalidateBoundImageSlot( int unit )

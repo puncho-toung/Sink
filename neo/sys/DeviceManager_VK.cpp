@@ -30,6 +30,7 @@
 #include <string>
 #include <queue>
 #include <unordered_set>
+#include <cstdio>
 
 #include "renderer/RenderCommon.h"
 #include "framework/Common_local.h"
@@ -66,6 +67,7 @@
 
 idCVar r_vkPreferFastSync( "r_vkPreferFastSync", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "Prefer Fast Sync/no-tearing in place of VSync off/tearing" );
 idCVar r_vkUsePushConstants( "r_vkUsePushConstants", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_INIT | CVAR_NEW, "Use push constants for Vulkan renderer" );
+idCVar r_vkEmulateVendor( "r_vkEmulateVendor", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_INIT, "WP-RR7: 0 = native, 1 = emulate AMD Vulkan constraints (VENDOR_AMD, no D24S8, 256B CB align)", 0, 1 );
 
 extern idCVar com_noSleep;
 extern idCVar com_fixedTic;
@@ -173,6 +175,13 @@ public:
 	{
 		return m_GraphicsQueueFamily;
 	}
+
+	uint32_t GetVulkanDeviceApiVersion() const override
+	{
+		return m_DeviceApiVersion;
+	}
+
+	void SaveDriverPipelineCache() override;
 
 protected:
 	bool CreateDeviceAndSwapChain() override;
@@ -328,6 +337,9 @@ private:
 #if defined( VK_KHR_format_feature_flags2 )
 			VK_KHR_FORMAT_FEATURE_FLAGS_2_EXTENSION_NAME,
 #endif
+#if defined( VK_KHR_image_format_list )
+			VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME,
+#endif
 			VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME,
 			VK_EXT_MEMORY_BUDGET_EXTENSION_NAME
 		},
@@ -438,6 +450,17 @@ private:
 	// SRS - slot for Vulkan device API version at runtime (initialize to Vulkan build version)
 	uint32_t m_DeviceApiVersion = VK_HEADER_VERSION_COMPLETE;
 
+	// WP-RR7 (T1.3): Persistent native VkPipelineCache captured via scoped dispatcher trampoline (zero NVRHI submodule edits)
+	VkPipelineCache m_NvrhiPipelineCache = VK_NULL_HANDLE;
+	idStr           m_PipelineCachePath;
+	uint32_t        m_PipelineCacheVendorID = 0;
+	uint32_t        m_PipelineCacheDeviceID = 0;
+	uint32_t        m_PipelineCacheDriverVersion = 0;
+	uint32_t        m_PipelineCacheApiVersion = 0;
+	uint8_t         m_PipelineCacheUUID[VK_UUID_SIZE] = {};
+	size_t          m_LastSavedPipelineCacheSize = 0;
+	uint32_t        m_LastSavedPipelineCacheCrc = 0;
+
 	// SRS - function pointer for initing Vulkan DynamicLoader, VMA, Optick, and MoltenVK functions
 	PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr = nullptr;
 
@@ -517,6 +540,147 @@ static std::vector<const char*> stringSetToVector( const std::unordered_set<std:
 	}
 
 	return ret;
+}
+
+namespace
+{
+	static constexpr uint32_t VK_DRIVER_CACHE_MAGIC = 0x43504B56u; // "VKPC"
+	static constexpr uint32_t VK_DRIVER_CACHE_VERSION = 1u;
+
+	struct vkDriverCacheHeader_t
+	{
+		uint32_t magic;
+		uint32_t version;
+		uint32_t vendorID;
+		uint32_t deviceID;
+		uint32_t driverVersion;
+		uint32_t apiVersion;
+		uint32_t buildTag;
+		uint32_t dataSize;
+		uint32_t dataCrc;
+		uint8_t  pipelineCacheUUID[VK_UUID_SIZE];
+	};
+
+	static uint32_t ComputeVkCacheCrc32( const uint8_t* bytes, size_t len )
+	{
+		uint32_t crc = 0xFFFFFFFFu;
+		for( size_t i = 0; i < len; i++ )
+		{
+			crc ^= bytes[i];
+			for( int b = 0; b < 8; b++ )
+			{
+				crc = ( crc >> 1u ) ^ ( 0xEDB88320u & ( 0u - ( crc & 1u ) ) );
+			}
+		}
+		return ~crc;
+	}
+
+	static uint32_t ComputeVkCacheBuildTag()
+	{
+		uint32_t tag = 0x52523701u;
+#if ID_REVERSED_Z
+		tag ^= 0x10000001u;
+#endif
+		tag ^= static_cast<uint32_t>( sizeof( void* ) << 16u );
+		return tag;
+	}
+
+	struct ScopedVkPipelineCacheHook
+	{
+		static PFN_vkCreatePipelineCache s_origFn;
+		static const void*               s_initialData;
+		static size_t                    s_initialSize;
+		static VkDevice                  s_targetDevice;
+		static VkPipelineCache           s_capturedCache;
+		static bool                      s_usedInitialData;
+
+		PFN_vkCreatePipelineCache savedFn = nullptr;
+
+		static VKAPI_ATTR VkResult VKAPI_CALL HookFn( VkDevice dev, const VkPipelineCacheCreateInfo* pCreateInfo, const VkAllocationCallbacks* pAllocator, VkPipelineCache* pPipelineCache )
+		{
+			if( dev == s_targetDevice && pCreateInfo != nullptr && pCreateInfo->initialDataSize == 0 && s_initialData != nullptr && s_initialSize > 0 )
+			{
+				VkPipelineCacheCreateInfo patched = *pCreateInfo;
+				patched.initialDataSize = s_initialSize;
+				patched.pInitialData = s_initialData;
+				const VkResult res = s_origFn( dev, &patched, pAllocator, pPipelineCache );
+				if( res == VK_SUCCESS && pPipelineCache != nullptr && *pPipelineCache != VK_NULL_HANDLE )
+				{
+					s_capturedCache = *pPipelineCache;
+					s_usedInitialData = true;
+					return res;
+				}
+			}
+			const VkResult res = s_origFn( dev, pCreateInfo, pAllocator, pPipelineCache );
+			if( res == VK_SUCCESS && dev == s_targetDevice && pPipelineCache != nullptr && s_capturedCache == VK_NULL_HANDLE )
+			{
+				s_capturedCache = *pPipelineCache;
+			}
+			return res;
+		}
+
+		ScopedVkPipelineCacheHook( VkDevice dev, const void* data, size_t size )
+		{
+			savedFn = VULKAN_HPP_DEFAULT_DISPATCHER.vkCreatePipelineCache;
+			s_origFn = savedFn;
+			s_initialData = data;
+			s_initialSize = size;
+			s_targetDevice = dev;
+			s_capturedCache = VK_NULL_HANDLE;
+			s_usedInitialData = false;
+			if( savedFn != nullptr )
+			{
+				VULKAN_HPP_DEFAULT_DISPATCHER.vkCreatePipelineCache = &HookFn;
+			}
+		}
+
+		~ScopedVkPipelineCacheHook()
+		{
+			if( savedFn != nullptr )
+			{
+				VULKAN_HPP_DEFAULT_DISPATCHER.vkCreatePipelineCache = savedFn;
+			}
+			s_origFn = nullptr;
+			s_initialData = nullptr;
+			s_initialSize = 0;
+			s_targetDevice = VK_NULL_HANDLE;
+		}
+	};
+
+	PFN_vkCreatePipelineCache ScopedVkPipelineCacheHook::s_origFn = nullptr;
+	const void*               ScopedVkPipelineCacheHook::s_initialData = nullptr;
+	size_t                    ScopedVkPipelineCacheHook::s_initialSize = 0;
+	VkDevice                  ScopedVkPipelineCacheHook::s_targetDevice = VK_NULL_HANDLE;
+	VkPipelineCache           ScopedVkPipelineCacheHook::s_capturedCache = VK_NULL_HANDLE;
+	bool                      ScopedVkPipelineCacheHook::s_usedInitialData = false;
+
+#if defined( _WIN32 )
+	static std::wstring NarrowToWidePath( const char* path )
+	{
+		if( path == nullptr || path[0] == '\0' )
+		{
+			return std::wstring();
+		}
+		int len = MultiByteToWideChar( CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, nullptr, 0 );
+		UINT cp = CP_UTF8;
+		if( len <= 0 )
+		{
+			cp = CP_ACP;
+			len = MultiByteToWideChar( cp, 0, path, -1, nullptr, 0 );
+		}
+		if( len <= 0 )
+		{
+			return std::wstring();
+		}
+		std::wstring out( static_cast<size_t>( len ), L'\0' );
+		MultiByteToWideChar( cp, 0, path, -1, &out[0], len );
+		if( !out.empty() && out.back() == L'\0' )
+		{
+			out.pop_back();
+		}
+		return out;
+	}
+#endif
 }
 
 template <typename T>
@@ -884,6 +1048,10 @@ bool DeviceManager_VK::pickPhysicalDevice()
 	if( !discreteGPUs.empty() )
 	{
 		glConfig.vendor = getGPUVendor( discreteGPUs[0].getProperties().vendorID );
+		if( r_vkEmulateVendor.GetInteger() == 1 )
+		{
+			glConfig.vendor = VENDOR_AMD;
+		}
 		glConfig.gpuType = GPU_TYPE_DISCRETE;
 		m_VulkanPhysicalDevice = discreteGPUs[0];
 		return true;
@@ -892,6 +1060,10 @@ bool DeviceManager_VK::pickPhysicalDevice()
 	if( !otherGPUs.empty() )
 	{
 		glConfig.vendor = getGPUVendor( otherGPUs[0].getProperties().vendorID );
+		if( r_vkEmulateVendor.GetInteger() == 1 )
+		{
+			glConfig.vendor = VENDOR_AMD;
+		}
 		glConfig.gpuType = GPU_TYPE_OTHER;
 		m_VulkanPhysicalDevice = otherGPUs[0];
 		return true;
@@ -1261,6 +1433,10 @@ bool DeviceManager_VK::createDevice()
 						   vk::ImageCreateFlags( 0 ),
 						   &imageFormatProperties );
 	m_DeviceParams.enableImageFormatD24S8 = ( ret == vk::Result::eSuccess );
+	if( r_vkEmulateVendor.GetInteger() == 1 )
+	{
+		m_DeviceParams.enableImageFormatD24S8 = false;
+	}
 
 	// ---- TRACK J ( WP-J17 ): the MSAA counts of the main view's multisampled targets: the device's framebuffer and sampled
 	// limits, then each format with the usage NVRHI gives a render target ( attachment, sampled, transfer ). The depth is the
@@ -1606,7 +1782,75 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
 	deviceDesc.numDeviceExtensions = vecDeviceExt.size();
 	deviceDesc.bufferDeviceAddressSupported = m_RayBufferDeviceAddress;	// TRACK J ( WP-J33 ) + WP-RTSSR: true when the ray-query set is active ( r_rayTracing / r_bakeRayTracing ); the KHR name still informs NVRHI
 
-	m_NvrhiDevice = nvrhi::vulkan::createDevice( deviceDesc );
+	// WP-RR7 (T1.3): Load persistent native VkPipelineCache and inject via scoped dispatcher trampoline around createDevice()
+	std::vector<uint8_t> initialPipelineCacheData;
+	{
+		const auto cacheProps = m_VulkanPhysicalDevice.getProperties();
+		m_PipelineCacheVendorID = cacheProps.vendorID;
+		m_PipelineCacheDeviceID = cacheProps.deviceID;
+		m_PipelineCacheDriverVersion = cacheProps.driverVersion;
+		m_PipelineCacheApiVersion = cacheProps.apiVersion;
+		memcpy( m_PipelineCacheUUID, cacheProps.pipelineCacheUUID.data(), VK_UUID_SIZE );
+
+		char uuidHex[VK_UUID_SIZE * 2 + 1];
+		for( int u = 0; u < VK_UUID_SIZE; u++ )
+		{
+			idStr::snPrintf( uuidHex + u * 2, 3, "%02x", m_PipelineCacheUUID[u] );
+		}
+		uuidHex[VK_UUID_SIZE * 2] = '\0';
+
+		const idStr relCacheName = va( "generated/vk_driver_cache_%04x_%04x_%s.bin", m_PipelineCacheVendorID, m_PipelineCacheDeviceID, uuidHex );
+		if( fileSystem != nullptr && fileSystem->IsInitialized() )
+		{
+			m_PipelineCachePath = fileSystem->RelativePathToOSPath( relCacheName.c_str(), "fs_savepath" );
+			fileSystem->CreateOSPath( m_PipelineCachePath.c_str() );
+
+			FILE* fp = fopen( m_PipelineCachePath.c_str(), "rb" );
+			if( fp != nullptr )
+			{
+				vkDriverCacheHeader_t hdr = {};
+				if( fread( &hdr, sizeof( hdr ), 1, fp ) == 1
+						&& hdr.magic == VK_DRIVER_CACHE_MAGIC
+						&& hdr.version == VK_DRIVER_CACHE_VERSION
+						&& hdr.vendorID == m_PipelineCacheVendorID
+						&& hdr.deviceID == m_PipelineCacheDeviceID
+						&& hdr.driverVersion == m_PipelineCacheDriverVersion
+						&& hdr.apiVersion == m_PipelineCacheApiVersion
+						&& hdr.buildTag == ComputeVkCacheBuildTag()
+						&& memcmp( hdr.pipelineCacheUUID, m_PipelineCacheUUID, VK_UUID_SIZE ) == 0
+						&& hdr.dataSize > 0u
+						&& hdr.dataSize <= ( 256u * 1024u * 1024u ) )
+				{
+					std::vector<uint8_t> blob( hdr.dataSize );
+					if( fread( blob.data(), 1, hdr.dataSize, fp ) == hdr.dataSize
+							&& fgetc( fp ) == EOF
+							&& ComputeVkCacheCrc32( blob.data(), blob.size() ) == hdr.dataCrc )
+					{
+						initialPipelineCacheData = std::move( blob );
+						m_LastSavedPipelineCacheSize = initialPipelineCacheData.size();
+						m_LastSavedPipelineCacheCrc = hdr.dataCrc;
+					}
+				}
+				fclose( fp );
+			}
+		}
+	}
+
+	{
+		ScopedVkPipelineCacheHook cacheHook( ( VkDevice )m_VulkanDevice,
+											 initialPipelineCacheData.empty() ? nullptr : initialPipelineCacheData.data(),
+											 initialPipelineCacheData.size() );
+		m_NvrhiDevice = nvrhi::vulkan::createDevice( deviceDesc );
+		m_NvrhiPipelineCache = ScopedVkPipelineCacheHook::s_capturedCache;
+		if( ScopedVkPipelineCacheHook::s_usedInitialData )
+		{
+			common->Printf( "Vulkan pipeline cache: loaded %zu bytes from %s\n", initialPipelineCacheData.size(), m_PipelineCachePath.c_str() );
+		}
+		else if( m_NvrhiPipelineCache != VK_NULL_HANDLE )
+		{
+			common->Printf( "Vulkan pipeline cache: created fresh cache (%s)\n", m_PipelineCachePath.c_str() );
+		}
+	}
 
 	// ---- TRACK J ( WP-J33 ) + WP-RTSSR ----
 	if( m_DeviceParams.enableRayTracingExtensions && m_NvrhiDevice )
@@ -1660,9 +1904,15 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
 	}
 	// ---- END TRACK F ----
 
-	//puncho start - R1.2: match nvrhi's volatile-buffer alignment even when push constants are disabled
+	//puncho start - R1.2 + WP-RR7 (T1.7): match nvrhi's volatile-buffer alignment even when push constants are disabled
 	const auto& limits = deviceProperties.limits;
 	m_DeviceParams.volatileConstantBufferAlignment = Max( ( uint32_t )limits.minUniformBufferOffsetAlignment, ( uint32_t )limits.nonCoherentAtomSize );
+	if( r_vkEmulateVendor.GetInteger() == 1 )
+	{
+		m_DeviceParams.volatileConstantBufferAlignment = Max( m_DeviceParams.volatileConstantBufferAlignment, 256u );
+		common->Printf( "r_vkEmulateVendor 1: emulating AMD Vulkan constraints (VENDOR_AMD, D24S8=off, volatileCBAlign=%u B)\n",
+						m_DeviceParams.volatileConstantBufferAlignment );
+	}
 	//puncho end
 	m_DeviceParams.maxNonUabSampledImages = Min( ( uint32_t )limits.maxPerStageDescriptorSampledImages, ( uint32_t )limits.maxDescriptorSetSampledImages );
 	{
@@ -1728,7 +1978,11 @@ void DeviceManager_VK::DestroyDeviceAndSwapChain()
 
 	destroySwapChain();
 
+	// WP-RR7 (T1.3): persist native VkPipelineCache before destroying m_NvrhiDevice (which destroys m_Context.pipelineCache)
+	SaveDriverPipelineCache();
+
 	m_NvrhiDevice = nullptr;
+	m_NvrhiPipelineCache = VK_NULL_HANDLE;
 	m_ValidationLayer = nullptr;
 	m_RendererString.clear();
 
@@ -1927,6 +2181,91 @@ void DeviceManager_VK::Present()
 		}
 	}
 #endif
+}
+
+void DeviceManager_VK::SaveDriverPipelineCache()
+{
+	if( !m_VulkanDevice || m_NvrhiPipelineCache == VK_NULL_HANDLE || m_PipelineCachePath.IsEmpty() )
+	{
+		return;
+	}
+
+	size_t dataSize = 0;
+	vk::Result res = m_VulkanDevice.getPipelineCacheData( vk::PipelineCache( m_NvrhiPipelineCache ), &dataSize, nullptr );
+	if( res != vk::Result::eSuccess || dataSize == 0 || dataSize > ( 256u * 1024u * 1024u ) )
+	{
+		return;
+	}
+
+	std::vector<uint8_t> data( dataSize );
+	res = m_VulkanDevice.getPipelineCacheData( vk::PipelineCache( m_NvrhiPipelineCache ), &dataSize, data.data() );
+	if( ( res != vk::Result::eSuccess && res != vk::Result::eIncomplete ) || dataSize == 0 )
+	{
+		return;
+	}
+	data.resize( dataSize );
+
+	const uint32_t crc = ComputeVkCacheCrc32( data.data(), data.size() );
+	if( data.size() == m_LastSavedPipelineCacheSize && crc == m_LastSavedPipelineCacheCrc )
+	{
+		return;
+	}
+
+	vkDriverCacheHeader_t hdr = {};
+	hdr.magic = VK_DRIVER_CACHE_MAGIC;
+	hdr.version = VK_DRIVER_CACHE_VERSION;
+	hdr.vendorID = m_PipelineCacheVendorID;
+	hdr.deviceID = m_PipelineCacheDeviceID;
+	hdr.driverVersion = m_PipelineCacheDriverVersion;
+	hdr.apiVersion = m_PipelineCacheApiVersion;
+	hdr.buildTag = ComputeVkCacheBuildTag();
+	hdr.dataSize = static_cast<uint32_t>( data.size() );
+	hdr.dataCrc = crc;
+	memcpy( hdr.pipelineCacheUUID, m_PipelineCacheUUID, VK_UUID_SIZE );
+
+	const idStr tmpPath = m_PipelineCachePath + ".tmp";
+	if( fileSystem != nullptr && fileSystem->IsInitialized() )
+	{
+		fileSystem->CreateOSPath( tmpPath.c_str() );
+	}
+
+	FILE* fp = fopen( tmpPath.c_str(), "wb" );
+	if( fp == nullptr )
+	{
+		return;
+	}
+
+	const bool wroteHeader = ( fwrite( &hdr, sizeof( hdr ), 1, fp ) == 1 );
+	const bool wroteData = wroteHeader && ( fwrite( data.data(), 1, data.size(), fp ) == data.size() );
+	const bool flushed = wroteData && ( fflush( fp ) == 0 );
+	const bool closed = ( fclose( fp ) == 0 ) && flushed;
+	if( !closed )
+	{
+		remove( tmpPath.c_str() );
+		return;
+	}
+
+	bool moved = false;
+#if defined( _WIN32 )
+	const std::wstring wTmp = NarrowToWidePath( tmpPath.c_str() );
+	const std::wstring wDst = NarrowToWidePath( m_PipelineCachePath.c_str() );
+	if( !wTmp.empty() && !wDst.empty() )
+	{
+		moved = ( MoveFileExW( wTmp.c_str(), wDst.c_str(), MOVEFILE_REPLACE_EXISTING ) != 0 );
+	}
+#else
+	moved = ( rename( tmpPath.c_str(), m_PipelineCachePath.c_str() ) == 0 );
+#endif
+	if( moved )
+	{
+		m_LastSavedPipelineCacheSize = data.size();
+		m_LastSavedPipelineCacheCrc = crc;
+		common->Printf( "Vulkan pipeline cache: saved %zu bytes to %s\n", data.size(), m_PipelineCachePath.c_str() );
+	}
+	else
+	{
+		remove( tmpPath.c_str() );
+	}
 }
 
 DeviceManager* DeviceManager::CreateVK()

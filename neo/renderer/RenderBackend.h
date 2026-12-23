@@ -161,6 +161,7 @@ class idRenderBackend
 {
 	friend class Framebuffer;
 	friend class fhImmediateMode;
+	friend class BindingCache;
 
 public:
 	idRenderBackend();
@@ -218,6 +219,8 @@ private:
 	void				DrawFlickerBox();
 
 	void				GetCurrentBindingLayout( int bindingLayoutType );
+	bool				CanFastUpdateMaterialSet1( int bindingLayoutType ) const;
+	void				UpdateMaterialBindingSet1( int bindingLayoutType );
 	void				ResizeImages();
 
 	void				DrawViewInternal( const viewDef_t* viewDef, const int stereoEye );
@@ -514,6 +517,8 @@ private:
 	nvrhi::IBuffer*					currentJointBuffer;
 	uint							currentJointOffset;
 	nvrhi::GraphicsPipelineHandle	currentPipeline;
+	PipelineKey						lastPipelineKey;
+	bool							lastPipelineKeyValid;
 
 	idStaticList<nvrhi::BindingSetHandle, nvrhi::c_MaxBindingLayouts> currentBindingSets;
 	idStaticList<idStaticList<nvrhi::BindingSetDesc, nvrhi::c_MaxBindingLayouts>, NUM_BINDING_LAYOUTS> pendingBindingSetDescs;
@@ -886,6 +891,9 @@ private:
 	nvrhi::IBuffer*					lightFroxelRows;
 	nvrhi::ITexture*				lightFroxelAtlas;
 	int								currentInteractionLightFroxelRow;
+	idVec4							baseInteractionLfParms;
+	bool							interactionLfParmsModified;
+	idVec4							fastPathSpecMod;
 	// ---- END TRACK L ----
 	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): Kulla-Conty SSS profile table (64 B x 64 max, lazy, 0 B idle) ----
 	static const int				MAX_SSS_PROFILES = 64;
@@ -992,6 +1000,10 @@ public:
 	CommonRenderPasses& GetCommonPasses()
 	{
 		return commonPasses;
+	}
+	void				SetFastPathSpecMod( const idVec4& specMod )
+	{
+		fastPathSpecMod = specMod;
 	}
 };
 

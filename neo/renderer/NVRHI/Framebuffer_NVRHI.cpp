@@ -377,7 +377,7 @@ void Framebuffer::ReleaseSmaaBlend()
 		globalFramebuffers.smaaBlendFBO = NULL;
 	}
 
-	backEnd.pipelineCache.Clear();
+	backEnd.pipelineCache.Clear( true );
 	backEnd.DropBindingSets();
 	R_SmaaBlendFree( false );
 }

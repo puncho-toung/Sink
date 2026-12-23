@@ -639,6 +639,10 @@ void idImage::AllocImage()
 	{
 		VkImageCreateInfo imageCreateInfo = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
 		imageCreateInfo.flags = ( opts.textureType == DTT_CUBIC ) ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
+		if( textureDesc.isTypeless )
+		{
+			imageCreateInfo.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
+		}
 		imageCreateInfo.imageType = VK_IMAGE_TYPE_2D;
 		imageCreateInfo.format = static_cast< VkFormat >( nvrhi::vulkan::convertFormat( format ) );
 		imageCreateInfo.extent.width = scaledWidth;
@@ -651,6 +655,68 @@ void idImage::AllocImage()
 		imageCreateInfo.usage = pickImageUsage( textureDesc );
 		imageCreateInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 		imageCreateInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+
+		// WP-RR7 (T1.7): chain VkImageFormatListCreateInfo ONLY when VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT is set
+		// (satisfies VUID-VkImageCreateInfo-flags-04738) so AMD RDNA drivers keep DCC enabled on mutable/sRGB-aliased images.
+		VkFormat viewFormats[2] = { imageCreateInfo.format, VK_FORMAT_UNDEFINED };
+		VkImageFormatListCreateInfo formatListInfo = { VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO };
+		const bool hasFormatList = ( deviceManager->GetVulkanDeviceApiVersion() >= VK_API_VERSION_1_2 )
+#if defined( VK_KHR_image_format_list )
+								   || deviceManager->IsVulkanDeviceExtensionEnabled( VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME )
+#endif
+								   ;
+		if( hasFormatList && ( imageCreateInfo.flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT ) != 0 )
+		{
+			VkFormat twin = VK_FORMAT_UNDEFINED;
+			switch( imageCreateInfo.format )
+			{
+				case VK_FORMAT_R8G8B8A8_UNORM:
+					twin = VK_FORMAT_R8G8B8A8_SRGB;
+					break;
+				case VK_FORMAT_R8G8B8A8_SRGB:
+					twin = VK_FORMAT_R8G8B8A8_UNORM;
+					break;
+				case VK_FORMAT_B8G8R8A8_UNORM:
+					twin = VK_FORMAT_B8G8R8A8_SRGB;
+					break;
+				case VK_FORMAT_B8G8R8A8_SRGB:
+					twin = VK_FORMAT_B8G8R8A8_UNORM;
+					break;
+				case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
+					twin = VK_FORMAT_BC1_RGBA_SRGB_BLOCK;
+					break;
+				case VK_FORMAT_BC1_RGBA_SRGB_BLOCK:
+					twin = VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+					break;
+				case VK_FORMAT_BC1_RGB_UNORM_BLOCK:
+					twin = VK_FORMAT_BC1_RGB_SRGB_BLOCK;
+					break;
+				case VK_FORMAT_BC1_RGB_SRGB_BLOCK:
+					twin = VK_FORMAT_BC1_RGB_UNORM_BLOCK;
+					break;
+				case VK_FORMAT_BC3_UNORM_BLOCK:
+					twin = VK_FORMAT_BC3_SRGB_BLOCK;
+					break;
+				case VK_FORMAT_BC3_SRGB_BLOCK:
+					twin = VK_FORMAT_BC3_UNORM_BLOCK;
+					break;
+				case VK_FORMAT_BC7_UNORM_BLOCK:
+					twin = VK_FORMAT_BC7_SRGB_BLOCK;
+					break;
+				case VK_FORMAT_BC7_SRGB_BLOCK:
+					twin = VK_FORMAT_BC7_UNORM_BLOCK;
+					break;
+				default:
+					break;
+			}
+			formatListInfo.viewFormatCount = ( twin != VK_FORMAT_UNDEFINED ) ? 2u : 1u;
+			if( twin != VK_FORMAT_UNDEFINED )
+			{
+				viewFormats[1] = twin;
+			}
+			formatListInfo.pViewFormats = viewFormats;
+			imageCreateInfo.pNext = &formatListInfo;
+		}
 
 		VmaAllocationCreateInfo allocCreateInfo = {};
 		allocCreateInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;

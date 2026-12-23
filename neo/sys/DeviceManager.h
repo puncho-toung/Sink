@@ -26,6 +26,8 @@
 #ifndef SYS_DEVICE_MANAGER_H_
 #define SYS_DEVICE_MANAGER_H_
 
+#include <atomic>
+
 #if USE_DX11 || USE_DX12
 	#include <DXGI.h>
 	#include <dxgi1_6.h>
@@ -162,21 +164,35 @@ struct DefaultMessageCallback : public nvrhi::IMessageCallback
 
 	void message( nvrhi::MessageSeverity severity, const char* messageText ) override;
 
-	//puncho start - static index (2R R3.3): between these two calls an NVRHI error raised on the main thread is printed as a warning
-	// and counted, and is not fatal. The growth of a static set of the vertex cache asks for a buffer the device may refuse
-	// (on D3D12 NVRHI reports that as an error and returns no buffer) and keeps its old buffer then
-	void BeginSoftErrors()
+	//puncho start - static index (2R R3.3) + WP-RR7 (T1.3):
+	// Thread-local soft-error scope + atomic total counter so parallel PipelineCache::WarmUp() workers
+	// safely absorb driver-refused stale PSOs without calling common->FatalError.
+	struct ScopedSoftErrors
 	{
-		softErrorDepth++;
-		softErrors = 0;
-	}
-	int EndSoftErrors()
+		ScopedSoftErrors()
+		{
+			DefaultMessageCallback::GetInstance().BeginSoftErrors();
+		}
+		~ScopedSoftErrors()
+		{
+			DefaultMessageCallback::GetInstance().EndSoftErrors();
+		}
+		ScopedSoftErrors( const ScopedSoftErrors& ) = delete;
+		ScopedSoftErrors& operator=( const ScopedSoftErrors& ) = delete;
+	};
+
+	void BeginSoftErrors();
+	int  EndSoftErrors();
+	int  GetTotalSoftErrors() const
 	{
-		softErrorDepth--;
-		return softErrors;
+		return totalSoftErrors.load( std::memory_order_relaxed );
 	}
-	int softErrorDepth = 0;
-	int softErrors = 0;
+	void ResetTotalSoftErrors()
+	{
+		totalSoftErrors.store( 0, std::memory_order_relaxed );
+	}
+
+	std::atomic<int> totalSoftErrors{ 0 };
 	//puncho end
 };
 
@@ -260,6 +276,11 @@ public:
 		return false;
 	}
 	virtual void ReportLiveObjects() {}
+	virtual void SaveDriverPipelineCache() {}
+	virtual uint32_t GetVulkanDeviceApiVersion() const
+	{
+		return 0;
+	}
 
 	[[nodiscard]] uint32_t GetFrameIndex() const
 	{
