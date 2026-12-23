@@ -1829,6 +1829,17 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 				continue;
 			}
 
+			float fade = 1.0f;
+			if( r_distanceCull.GetBool() )
+			{
+				int cullReason = 0;
+				fade = R_VisibilityFade( ldef->globalLightBounds, ldef->parms.maxVisDist, ldef->parms.minVisPixels, viewDef, cullReason );
+				if( fade <= 0.0f )
+				{
+					continue;
+				}
+			}
+
 			scratchRegs.SetNum( Max( 1, lightShader->GetNumRegisters() ) );
 			viewLight_t vLight;
 			viewEmitter_t vEmitter;
@@ -1836,8 +1847,10 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 			{
 				continue;
 			}
+			vLight.cullFade = fade;
+			const float viewLightScale = R_LightScaleForView( viewDef );
 			recordLight_t base;
-			R_LightListBakeRecord( &vLight, r_lightScale.GetFloat(), base );
+			R_LightListBakeRecord( &vLight, viewLightScale, base );
 
 			const bool emitter = !blendLight && R_LightUsesEmitterPath( &vLight );
 			const bool shadows = !blendLight && ldef->LightCastsShadows();
@@ -1917,11 +1930,20 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 								 idMath::ClampFloat( 0.0f, 1.0f, scratchRegs[reg[2]] ),
 								 idMath::ClampFloat( 0.0f, 1.0f, scratchRegs[reg[3]] ) );
 				}
+				else if( emitter && ldef->parms.emitter.textureMode == EMT_COLOR )
+				{
+					L.color.Set( base.color.x, base.color.y, base.color.z, base.color.w );
+					if( L.color.x <= 0.0f && L.color.y <= 0.0f && L.color.z <= 0.0f )
+					{
+						continue;
+					}
+				}
 				else
 				{
-					L.color.Set( r_lightScale.GetFloat() * scratchRegs[reg[0]],
-								 r_lightScale.GetFloat() * scratchRegs[reg[1]],
-								 r_lightScale.GetFloat() * scratchRegs[reg[2]],
+					const float stageScale = viewLightScale * fade;
+					L.color.Set( stageScale * scratchRegs[reg[0]],
+								 stageScale * scratchRegs[reg[1]],
+								 stageScale * scratchRegs[reg[2]],
 								 base.color.w );
 					if( L.color.x <= 0.0f && L.color.y <= 0.0f && L.color.z <= 0.0f )
 					{

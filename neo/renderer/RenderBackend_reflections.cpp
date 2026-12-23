@@ -1244,8 +1244,12 @@ void idRenderBackend::SsrViewBegin( const viewDef_t* _viewDef, bool is3D )
 		return;
 	}
 	// every main 3D view counts a frame for the chain's link ( ColorValidFor ); one that cannot make the chain, a camera
-	// cut and a map load break the link ( Neon's review, 2 )
-	ssrFrameIndex++;
+	// cut and a map load break the link ( Neon's review, 2 ). WP-RR2: advance at most once per stereo frame pair.
+	if( _viewDef->renderView.viewEyeBuffer != 1 || ssrLastMainTrFrame != tr.frameCount )
+	{
+		ssrFrameIndex++;
+		ssrLastMainTrFrame = tr.frameCount;
+	}
 	const bool eligible = _viewDef->targetRender == NULL && !( _viewDef->renderView.rdflags & ( RDF_IRRADIANCE | RDF_NOAMBIENT ) )
 						  && R_UseHiZ() && r_renderMode.GetInteger() == RENDERMODE_DOOM;
 	if( !eligible || viewHistoryCut || _viewDef->invalidateHistory )
@@ -1317,8 +1321,13 @@ void idRenderBackend::SsrViewBegin( const viewDef_t* _viewDef, bool is3D )
 	const bool ssrRaysView = SsrUsesAllRays( _viewDef );
 	const bool bloodChain = r_ssr.GetBool() && bloodView && ssrPass->ColorSupported();
 	const bool glassChain = r_ssr.GetBool() && glassView && ssrPass->ColorSupported();
+	const bool pprFallbackActive = pprOpaqueView && pprRaysView && ( pprFallbackWantPrevFrames > 0 );
+	if( pprFallbackWantPrevFrames > 0 )
+	{
+		pprFallbackWantPrevFrames--;
+	}
 	const bool needSsrDepthPyramid = ( ssrView && ( !ssrRaysView || ssrPass->DumpArmed() ) ) || ( pprOpaqueView && !pprRaysView );
-	pprWantPrevColor = pprOpaqueView && !pprRaysView;
+	pprWantPrevColor = pprOpaqueView && ( !pprRaysView || pprFallbackActive );
 	ssrWantColorChain = ( ssrView && !ssrRaysView ) || pprWantPrevColor || bloodChain || glassChain || ( ssrChainView && ssrPass->DumpArmed() );
 	if( _viewDef->invalidateHistory )
 	{
@@ -1584,7 +1593,9 @@ void idRenderBackend::SsrTraceView( const viewDef_t* _viewDef )
 	// Under r_pprRays > 0 with !ssrTraced, Resolve(forceRt=true) overwrites every view pixel cleanly; only clear if RT fails below
 	if( !ssrTraced && !pprRaysView )
 	{
-		const bool shouldClear = pprOpaqueView ? !ssrPass->ResolvedIsZero() : !( idleSkip && ssrPass->ResolvedIsZero() );
+		const bool shouldClear = pprOpaqueView
+								 ? ( ssrView ? !ssrPass->ResolvedIsZero() : ssrPass->ResolvedHasSsrPixels() )
+								 : !( idleSkip && ssrPass->ResolvedIsZero() );
 		if( shouldClear )
 		{
 			ssrPass->ClearResolved( commandList );
@@ -1616,17 +1627,37 @@ void idRenderBackend::SsrTraceView( const viewDef_t* _viewDef )
 	}
 	if( pprRaysView && !rtRan )
 	{
-		// the fill did not run ( its scene or its buffers were not ready ): clear resolved first if deferred, ensure _ssrDepth is built, then run planar without RT holes
-		if( !ssrTraced && !ssrPass->ResolvedIsZero() )
+		// WP-RR2: the fill did not run — latch prev-color capture for upcoming frames, skip wasted black dispatch if prev color isn't ready yet
+		pprFallbackWantPrevFrames = 2;
+		const bool prevReady = pprPass != NULL
+							   && pprPass->PrevColorValidFor( ssrFrameIndex, hiZDesc.width, hiZDesc.height )
+							   && ssrPass->ColorValidFor( ssrFrameIndex, hiZDesc.width, hiZDesc.height )
+							   && ssrPass->GetColor() != NULL;
+		if( !prevReady )
 		{
-			ssrPass->ClearResolved( commandList );
+			if( !ssrTraced && !ssrPass->ResolvedIsZero() )
+			{
+				ssrPass->ClearResolved( commandList );
+			}
+			pprOpaqueRan = false;
 		}
-		bool depthReady = ssrView && !ssrRaysView;
-		if( !depthReady )
+		else
 		{
-			depthReady = ssrPass->BuildDepth( commandList, hiZ, _viewDef->viewport, true, true, false, ssrFrameIndex, ssrWantColorChain );
+			if( !ssrTraced )
+			{
+				const bool needClear = ssrView ? !ssrPass->ResolvedIsZero() : ssrPass->ResolvedHasSsrPixels();
+				if( needClear )
+				{
+					ssrPass->ClearResolved( commandList );
+				}
+			}
+			bool depthReady = ssrView && !ssrRaysView;
+			if( !depthReady )
+			{
+				depthReady = ssrPass->BuildDepth( commandList, hiZ, _viewDef->viewport, true, true, false, ssrFrameIndex, ssrWantColorChain );
+			}
+			pprOpaqueRan = depthReady ? PprTraceOpaque( _viewDef, false ) : false;
 		}
-		pprOpaqueRan = depthReady ? PprTraceOpaque( _viewDef, false ) : false;
 	}
 	renderLog.CloseBlock();
 	renderLog.CloseMainBlock( MRB_SSR_TRACE );

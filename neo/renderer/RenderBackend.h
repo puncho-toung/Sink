@@ -597,6 +597,7 @@ private:
 	idRenderMatrix					bloodPrevClipFromView;
 	idVec4							bloodChainParms;
 	int								ssrFrameIndex;			// the back end's count of main views that ran the pass's frame logic
+	int								ssrLastMainTrFrame;		// WP-RR2: prevents stereo eye 2 from double-incrementing ssrFrameIndex in the same tr.frameCount
 	void							SsrViewBegin( const viewDef_t* _viewDef, bool is3D );
 	void							SsrViewEnd( const viewDef_t* _viewDef );
 	bool							SsrUsesPlanarRays( const viewDef_t* _viewDef ) const;
@@ -614,6 +615,7 @@ private:
 	friend class PprPass;
 	bool							pprOpaqueView;			// WP-PPR1: main view has >= 1 planar opaque MF_PPR plane
 	bool							pprWantPrevColor;		// true when _pprPrevColor may be read by PprTraceOpaque
+	int								pprFallbackWantPrevFrames;	// WP-RR2: sticky frames to capture _pprPrevColor after pprRaysView && !rtRan
 	bool							pprTranslucentView;		// WP-PPR2: main view has >= 1 planar translucent MF_PPR plane
 	bool							pprTranslucentReady;	// WP-PPR2: CaptureSceneColorForRefractPpr + ExecuteTranslucent succeeded
 	nvrhi::ITexture*				pprCapturedSceneColor;	// H3: shared scene-color capture for translucent PPR & future refraction

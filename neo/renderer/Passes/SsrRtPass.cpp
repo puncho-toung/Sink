@@ -375,8 +375,10 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 
 	// Samplers matching raybake.inc.hlsl
 	{
+		const bool pixelated = R_UsePixelatedLook();
+		const float maxAniso = pixelated ? 1.0f : ( float )idMath::ClampInt( 1, 16, r_maxAnisotropicFiltering.GetInteger() );
 		nvrhi::SamplerDesc sd;
-		sd.setAllFilters( true ).setAllAddressModes( nvrhi::SamplerAddressMode::Repeat ).setMaxAnisotropy( 4.0f );
+		sd.setAllFilters( !pixelated ).setAllAddressModes( nvrhi::SamplerAddressMode::Repeat ).setMaxAnisotropy( maxAniso );
 		m_MaterialSampler = m_Device->createSampler( sd );
 		sd = nvrhi::SamplerDesc();
 		sd.setAllFilters( true ).setAllAddressModes( nvrhi::SamplerAddressMode::ClampToBorder ).setBorderColor( nvrhi::Color( 0.0f, 0.0f, 0.0f, 1.0f ) );
@@ -1087,7 +1089,9 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 				continue;
 			}
 			animEnt = FindAnimEntity( src.entityUniqueId );
-			if( animEnt == NULL || animEnt->activeSubSlot < 0 )
+			if( animEnt == NULL || animEnt->activeSubSlot < 0 ||
+				animEnt->modelId != src.modelId || animEnt->geomGen != src.geomGen ||
+				animEnt->customShader != src.customShader || animEnt->customSkin != src.customSkin )
 			{
 				continue;
 			}

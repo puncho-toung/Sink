@@ -325,6 +325,9 @@ void idRenderBackend::Init()
 	// ---- END WP-SSS0/1 + WP-J14 ----
 	// ---- WP-PPR0..2 ( Wave 3C ) ----
 	pprOpaqueView = false;
+	pprWantPrevColor = false;
+	pprFallbackWantPrevFrames = 0;
+	ssrLastMainTrFrame = -1;
 	pprTranslucentView = false;
 	pprTranslucentReady = false;
 	pprCapturedSceneColor = NULL;
@@ -515,6 +518,9 @@ void idRenderBackend::Shutdown()
 	// ---- END WP-SSS0/1 + WP-J14 ----
 	// ---- WP-PPR0..2 ( Wave 3C ) ----
 	pprOpaqueView = false;
+	pprWantPrevColor = false;
+	pprFallbackWantPrevFrames = 0;
+	ssrLastMainTrFrame = -1;
 	pprTranslucentView = false;
 	pprTranslucentReady = false;
 	pprCapturedSceneColor = NULL;

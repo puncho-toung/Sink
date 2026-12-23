@@ -77,6 +77,15 @@ void SsrRtPass::RetireRetiredSlot( int slot )
 		}
 	}
 	m_RetiredAnimSpans[slot].Clear();
+	for( int i = 0; i < m_PendingPoolBlas[slot].Num(); i++ )
+	{
+		const rtAnimBlasPoolEntry_t& pe = m_PendingPoolBlas[slot][i];
+		if( pe.blas && pe.buildMode == m_LastAnimBuildMode && m_AnimBlasPool.Num() < SSR_RT_ANIM_BLAS_POOL_MAX )
+		{
+			m_AnimBlasPool.Append( pe );
+		}
+	}
+	m_PendingPoolBlas[slot].Clear();
 	m_RetiredBuffers[slot].Clear();
 	m_RetiredAccelStructs[slot].Clear();
 	m_RetiredBindingSets[slot].Clear();
@@ -215,7 +224,7 @@ void SsrRtPass::ReleaseAnimBlas( int retireSlot, nvrhi::rt::AccelStructHandle& b
 	{
 		return;
 	}
-	if( m_AnimBlasPool.Num() < SSR_RT_ANIM_BLAS_POOL_MAX )
+	if( m_AnimBlasPool.Num() + m_PendingPoolBlas[retireSlot].Num() < SSR_RT_ANIM_BLAS_POOL_MAX )
 	{
 		rtAnimBlasPoolEntry_t pe;
 		pe.blas = blas;
@@ -223,7 +232,7 @@ void SsrRtPass::ReleaseAnimBlas( int retireSlot, nvrhi::rt::AccelStructHandle& b
 		pe.capVerts = capVerts;
 		pe.buildMode = buildMode;
 		pe.isAlpha = isAlpha;
-		m_AnimBlasPool.Append( pe );
+		m_PendingPoolBlas[retireSlot].Append( pe );
 		blas = nullptr;
 	}
 	else
@@ -259,15 +268,8 @@ void SsrRtPass::RetireAnimEntity( int retireSlot, rtAnimEntity_t* ent, bool pool
 		{
 			continue;
 		}
-		if( poolBlas )
-		{
-			FreeAnimVertSpan( ent->vertBase[k], ent->totalAnimVerts );
-		}
-		else
-		{
-			rtAnimSpan_t sp = { ent->vertBase[k], ent->totalAnimVerts, m_AnimVertBufGen };
-			m_RetiredAnimSpans[retireSlot].Append( sp );
-		}
+		rtAnimSpan_t sp = { ent->vertBase[k], ent->totalAnimVerts, m_AnimVertBufGen };
+		m_RetiredAnimSpans[retireSlot].Append( sp );
 		ent->hasVertBase[k] = false;
 	}
 }
@@ -306,7 +308,7 @@ void SsrRtPass::InvalidateWorld( bool waitIdle )
 	{
 		anyLive = ( m_Tlas[i] || m_ClassifySet[i] || m_RetiredBuffers[i].Num() > 0 ||
 					m_RetiredAccelStructs[i].Num() > 0 || m_RetiredBindingSets[i].Num() > 0 ||
-					m_RetiredAnimSpans[i].Num() > 0 );
+					m_RetiredAnimSpans[i].Num() > 0 || m_PendingPoolBlas[i].Num() > 0 );
 		for( int f = 0; f < SSR_RT_FOG_SLOTS && !anyLive; f++ )
 		{
 			anyLive = ( bool )m_MissBindingSet[i][f];
@@ -401,6 +403,7 @@ void SsrRtPass::InvalidateWorld( bool waitIdle )
 		}
 		m_TableTex[i].Clear();
 		m_RetiredAnimSpans[i].Clear();
+		m_PendingPoolBlas[i].Clear();
 		RetireRetiredSlot( i );
 	}
 	m_BlasEpoch++;
@@ -541,7 +544,7 @@ void SsrRtPass::ReleaseFrameResources( bool waitIdle )
 					m_DynSurfMapBuf[i] || m_DynSurfaceBuf[i] || m_DynInterBuf[i] || m_DynAlphaBuf[i] || m_DynStageBuf[i] ||
 					m_DynDualLayerBuf[i] || m_LightAreaBuf[i] || m_InstAreaBuf[i] ||
 					m_RetiredBuffers[i].Num() > 0 || m_RetiredAccelStructs[i].Num() > 0 || m_RetiredBindingSets[i].Num() > 0 ||
-					m_RetiredAnimSpans[i].Num() > 0 );
+					m_RetiredAnimSpans[i].Num() > 0 || m_PendingPoolBlas[i].Num() > 0 );
 		for( int f = 0; f < SSR_RT_FOG_SLOTS && !anyLive; f++ )
 		{
 			anyLive = ( bool )m_MissBindingSet[i][f];
@@ -619,6 +622,7 @@ void SsrRtPass::ReleaseFrameResources( bool waitIdle )
 		}
 		m_TableTex[i].Clear();
 		m_RetiredAnimSpans[i].Clear();
+		m_PendingPoolBlas[i].Clear();
 		RetireRetiredSlot( i );
 	}
 	m_FrameInstances.Clear();
@@ -1256,6 +1260,21 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 {
 	if( !firstExecInFrame )
 	{
+		for( int i = 0; i < rtView->numInstances; i++ )
+		{
+			const ssrRtInstSnapshot_t& src = rtView->instances[i];
+			if( !src.isAnimated )
+			{
+				continue;
+			}
+			rtAnimEntity_t* animEnt = FindAnimEntity( src.entityUniqueId );
+			if( animEnt != NULL &&
+				animEnt->modelId == src.modelId && animEnt->geomGen == src.geomGen &&
+				animEnt->customShader == src.customShader && animEnt->customSkin == src.customSkin )
+			{
+				animEnt->lastUsedFrame = frameIndex;
+			}
+		}
 		return;
 	}
 
