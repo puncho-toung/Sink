@@ -83,8 +83,6 @@ private:
 	uint32_t m_FrameIndex;
 	uint32_t m_StencilMask;
 
-	idVec2 m_R2Jitter;
-
 	// ---- TRACK J ( WP-J32 ): the history images' own size, which the history's read scale is made from ( the window's at
 	// factor 1, the render size under supersampling with TAA ) ----
 	idVec2 m_HistoryTextureSize;

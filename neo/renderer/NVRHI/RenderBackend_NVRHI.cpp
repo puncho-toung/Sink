@@ -1424,9 +1424,6 @@ void idRenderBackend::GL_EndFrame()
 		fractalMaterialPass->CommitSubmitted();
 	}
 
-	// update jitter for perspective matrix
-	taaPass->AdvanceFrame();
-
 	// ---- TRACK F ( F3 ): this frame's commits of the render parms, against their rings ----
 	renderProgManager.CheckFrameCommits();
 	// ---- END TRACK F ----
