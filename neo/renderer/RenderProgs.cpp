@@ -165,6 +165,32 @@ idRenderProgManager::idRenderProgManager()
 		shadingDefTwin[i] = -1;
 	}
 	// ---- END MS ----
+	// WP-RR7 Stage 2 (R-11 / RR-D3): zero-init view/light CB state and telemetry
+	frameEmergencyDrained = false;
+	memset( drawWrittenThisFrame, 0, sizeof( drawWrittenThisFrame ) );
+	memset( renderParmViewMask, 0, sizeof( renderParmViewMask ) );
+	memset( viewUniformsChanged, 0, sizeof( viewUniformsChanged ) );
+	memset( viewWrittenThisFrame, 0, sizeof( viewWrittenThisFrame ) );
+	memset( viewFrameCommits, 0, sizeof( viewFrameCommits ) );
+	memset( prevViewFrameCommits, 0, sizeof( prevViewFrameCommits ) );
+	memset( viewFrameCommitsWarned, 0, sizeof( viewFrameCommitsWarned ) );
+	memset( viewBufSize, 0, sizeof( viewBufSize ) );
+	lastCommitCommandList = nullptr;
+	frameAllVolCommits = 0;
+	frameAllVolBytes = 0;
+	frameSet9Draws = 0;
+	frameSet9MonoCommits = 0;
+	frameSet9DrawCommits = 0;
+	frameSet9DrawBytes = 0;
+	frameSet9ViewCommits = 0;
+	frameSet9ViewBytes = 0;
+	frameSet11Draws = 0;
+	frameSet11MonoCommits = 0;
+	frameSet11DrawCommits = 0;
+	frameSet11DrawBytes = 0;
+	frameSet11ViewCommits = 0;
+	frameSet11ViewBytes = 0;
+	statsFrameCounter = 0;
 }
 
 /*
@@ -216,6 +242,12 @@ nvrhi::BindingLayoutHandle idRenderProgManager::uniformsLayout( bindingLayoutTyp
 				.setVisibility( nvrhi::ShaderType::All )
 				.addItem( rpLayoutItem );
 
+	// WP-RR7 Stage 2 (R-11 / RR-D3): Set 9 / Set 11 view/light-frequency volatile CB at b3 in Set 0
+	if( layoutTypeAttributes[layoutType].viewParmSet >= 0 )
+	{
+		desc.addItem( nvrhi::BindingLayoutItem::VolatileConstantBuffer( RP_VIEWPARMS_SLOT ) );
+	}
+
 	if( skinning )
 	{
 		desc.addItem( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 11 ) ); // joint buffer
@@ -266,6 +298,35 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 	memset( prevFrameCommits, 0, sizeof( prevFrameCommits ) );
 	memset( frameCommitsWarned, 0, sizeof( frameCommitsWarned ) );
 	frameEmergencyDrained = false;
+	memset( drawWrittenThisFrame, 0, sizeof( drawWrittenThisFrame ) );
+	memset( renderParmViewMask, 0, sizeof( renderParmViewMask ) );
+	memset( viewUniformsChanged, 0, sizeof( viewUniformsChanged ) );
+	memset( viewWrittenThisFrame, 0, sizeof( viewWrittenThisFrame ) );
+	memset( viewFrameCommits, 0, sizeof( viewFrameCommits ) );
+	memset( prevViewFrameCommits, 0, sizeof( prevViewFrameCommits ) );
+	memset( viewFrameCommitsWarned, 0, sizeof( viewFrameCommitsWarned ) );
+	viewBufSize[VIEW_PARM_SET9] = rpViewSet9.Num() * sizeof( idVec4 );
+	viewBufSize[VIEW_PARM_SET11] = rpViewSet11.Num() * sizeof( idVec4 );
+	lastCommitCommandList = nullptr;
+	frameAllVolCommits = 0;
+	frameAllVolBytes = 0;
+	frameSet9Draws = 0;
+	frameSet9MonoCommits = 0;
+	frameSet9DrawCommits = 0;
+	frameSet9DrawBytes = 0;
+	frameSet9ViewCommits = 0;
+	frameSet9ViewBytes = 0;
+	frameSet11Draws = 0;
+	frameSet11MonoCommits = 0;
+	frameSet11DrawCommits = 0;
+	frameSet11DrawBytes = 0;
+	frameSet11ViewCommits = 0;
+	frameSet11ViewBytes = 0;
+	statsFrameCounter = 0;
+	for( int i = 0; i < VIEW_PARM_COUNT; i++ )
+	{
+		viewUniformsChanged[i] = true;
+	}
 
 	// === Main draw vertex layout ===
 	vertexLayoutDescs.SetNum( NUM_VERTEX_LAYOUTS, {} );
@@ -349,8 +410,10 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 			rpNominalSet7.Num() * sizeof( idVec4 )  > sizeof( rpNominalSet ) ||
 			rpNominalSet8.Num() * sizeof( idVec4 )  > sizeof( rpNominalSet ) ||
 			rpMaximalSet9.Num() * sizeof( idVec4 )  > sizeof( rpMaximalSet ) ||
+			rpViewSet9.Num() * sizeof( idVec4 )     > sizeof( rpMaximalSet ) ||
 			rpMaximalSet10.Num() * sizeof( idVec4 ) > sizeof( rpMaximalSet ) ||
 			rpMaximalSet11.Num() * sizeof( idVec4 ) > sizeof( rpMaximalSet ) ||
+			rpViewSet11.Num() * sizeof( idVec4 )    > sizeof( rpMaximalSet ) ||
 			rpNominalSet12.Num() * sizeof( idVec4 ) > sizeof( rpNominalSet ) ||
 			rpNominalSet13.Num() * sizeof( idVec4 ) > sizeof( rpNominalSet ) ||
 			rpMaximalSet14.Num() * sizeof( idVec4 ) > sizeof( rpMaximalSet ) )
@@ -360,6 +423,7 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 
 	for( int layoutType = 0; layoutType < NUM_BINDING_LAYOUTS; layoutType++ )
 	{
+		layoutTypeAttributes[layoutType].viewParmSet = -1;
 		// SRS - Define renderparm subset attributes for each binding layout type
 		if( rpMinimalSet0LayoutTypes.Find( ( bindingLayoutType_t )layoutType ) )
 		{
@@ -511,9 +575,10 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		}
 		else if( rpMaximalSet9LayoutTypes.Find( ( bindingLayoutType_t )layoutType ) )
 		{
-			layoutTypeAttributes[layoutType].rpSubSet  = renderParmSet9;
-			layoutTypeAttributes[layoutType].rpBufSize = rpMaximalSet9.Num() * sizeof( idVec4 );
-			layoutTypeAttributes[layoutType].cbStatic  = false;
+			layoutTypeAttributes[layoutType].rpSubSet    = renderParmSet9;
+			layoutTypeAttributes[layoutType].rpBufSize   = rpMaximalSet9.Num() * sizeof( idVec4 );
+			layoutTypeAttributes[layoutType].viewParmSet = VIEW_PARM_SET9;
+			layoutTypeAttributes[layoutType].cbStatic    = false;
 
 			for( int i = 0; i < rpMaximalSet9.Num(); i++ )
 			{
@@ -533,9 +598,10 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		}
 		else if( rpMaximalSet11LayoutTypes.Find( ( bindingLayoutType_t )layoutType ) )
 		{
-			layoutTypeAttributes[layoutType].rpSubSet  = renderParmSet11;
-			layoutTypeAttributes[layoutType].rpBufSize = rpMaximalSet11.Num() * sizeof( idVec4 );
-			layoutTypeAttributes[layoutType].cbStatic  = false;
+			layoutTypeAttributes[layoutType].rpSubSet    = renderParmSet11;
+			layoutTypeAttributes[layoutType].rpBufSize   = rpMaximalSet11.Num() * sizeof( idVec4 );
+			layoutTypeAttributes[layoutType].viewParmSet = VIEW_PARM_SET11;
+			layoutTypeAttributes[layoutType].cbStatic    = false;
 
 			for( int i = 0; i < rpMaximalSet11.Num(); i++ )
 			{
@@ -584,6 +650,16 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 
 		layoutTypeAttributes[layoutType].pcEnabled = layoutTypeAttributes[layoutType].rpBufSize <= deviceManager->GetMaxPushConstantSize() && layoutTypeAttributes[layoutType].rpSubSet != renderParmNullSet;
 		layoutTypeAttributes[layoutType].pcSurfLights = false;	// F3: true for the two forward layouts, below
+	}
+
+	// WP-RR7 Stage 2 (R-11 / RR-D3): map view/light-frequency parms to viewUniformsChanged[] bitmask
+	for( int i = 0; i < rpViewSet9.Num(); i++ )
+	{
+		renderParmViewMask[rpViewSet9[i]] |= 1u;
+	}
+	for( int i = 0; i < rpViewSet11.Num(); i++ )
+	{
+		renderParmViewMask[rpViewSet11[i]] |= 2u;
 	}
 
 	// RB: isolated render passes can have their own push constant buffer sizes
@@ -1482,6 +1558,36 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 			}
 			//puncho end
 		}
+	}
+
+	// WP-RR7 Stage 2 (R-11 / RR-D3): allocate shared volatile View/Light CBs (b3) for Set 9 and Set 11
+	for( int v = 0; v < VIEW_PARM_COUNT; v++ )
+	{
+		const int viewVersions = versions;
+		uint64 stride = 0;
+		if( alignment != 0 )
+		{
+			stride = ( ( uint64 )viewBufSize[v] + alignment - 1 ) & ~( alignment - 1 );
+			if( ( uint64 )( viewVersions - 1 ) * stride >= UINT32_MAX )
+			{
+				common->FatalError( "render-parm view dynamic offset exceeds uint32" );
+			}
+		}
+		const char* viewName = ( v == VIEW_PARM_SET9 ) ? "RenderViewParams_Set9" : "RenderViewParams_Set11";
+		nvrhi::BufferDesc viewDesc = nvrhi::utils::CreateVolatileConstantBufferDesc( ( alignment != 0 ) ? ( uint32 )stride : viewBufSize[v], viewName, viewVersions );
+		viewConstantBuffer[v] = device->createBuffer( viewDesc );
+		if( viewConstantBuffer[v] == NULL )
+		{
+			common->FatalError( "render-parm view buffer allocation failed" );
+		}
+		const nvrhi::BufferDesc& actual = viewConstantBuffer[v]->getDesc();
+		if( alignment != 0 && ( actual.byteSize != stride || actual.maxVersions != ( uint32 )viewVersions ) )
+		{
+			common->FatalError( "render-parm view buffer desc differs from preflight" );
+		}
+		volatileCount++;
+		totalBytes += actual.byteSize * actual.maxVersions;
+		familyBytes += actual.byteSize;
 	}
 
 	//puncho start - R1.2: report allocated versioned storage only on APIs that keep it
@@ -2490,6 +2596,11 @@ void idRenderProgManager::Shutdown()
 	{
 		constantBuffer[i] = nullptr;
 	}
+	for( int v = 0; v < viewConstantBuffer.Num(); v++ )
+	{
+		viewConstantBuffer[v] = nullptr;
+	}
+	lastCommitCommandList = nullptr;
 }
 
 /*

@@ -125,7 +125,7 @@ void main( VS_IN vertex, out VS_OUT result )
 	result.position.z = dot4( modelPosition, pc.rpMVPmatrixZ );
 	result.position.w = dot4( modelPosition, pc.rpMVPmatrixW );
 
-	result.position.xyz = psxVertexJitter( pc.rpPSXDistortions, pc.rpProjectionMatrixW, result.position );
+	result.position.xyz = psxVertexJitter( pv.rpPSXDistortions, pv.rpProjectionMatrixW, result.position );
 
 	const float4 vTex = float4( vertex.texcoord, 0.0, 1.0 );
 	result.texcoord0.x = dot4( vTex, pc.rpBumpMatrixS );

@@ -228,7 +228,7 @@ float3 PprTransEvaluate( const uint surfFlags, const float2 svPosition, const fl
 	const bool unlitDielectric = ( surfFlags & ( 1u << 14u ) ) != 0u;
 	const float pprRough = unlitDielectric ? 0.02 : matRoughness;
 	const float3 pprF0 = unlitDielectric ? float3( 0.04, 0.04, 0.04 ) : matSpecF0;
-	const float3 pprStageTint = unlitDielectric ? float3( 1.0, 1.0, 1.0 ) : saturate( pc.rpSpecularModifier.xyz * pc.rpForwardView.z );
+	const float3 pprStageTint = unlitDielectric ? float3( 1.0, 1.0, 1.0 ) : saturate( pc.rpSpecularModifier.xyz * pv.rpForwardView.z );
 
 	const float4 pprParms = t_PprTrans[0].pprParms;
 	const float cutoff = pprParms.x;
@@ -250,9 +250,9 @@ float3 PprTransEvaluate( const uint surfFlags, const float2 svPosition, const fl
 		return float3( 0.0, 0.0, 0.0 );
 	}
 
-	const int2 vpOrigin = int2( pc.rpForwardView.xy + 0.5 );
-	const float2 viewSize = pc.rpWindowCoord.zw;
-	const float2 invViewSize = pc.rpWindowCoord.xy;
+	const int2 vpOrigin = int2( pv.rpForwardView.xy + 0.5 );
+	const float2 viewSize = pv.rpWindowCoord.zw;
+	const float2 invViewSize = pv.rpWindowCoord.xy;
 	const int vw = int( viewSize.x );
 	const int vh = int( viewSize.y );
 	const float2 viewPx = svPosition - float2( vpOrigin );
@@ -561,15 +561,15 @@ float3 shEvaluateDiffuseL2RGB(float3 c[9], float3 n)
 void J35_EvalProbeLuminances( float3 n, float3 cameraBlend, out float3 e, out float eBlendRaw )
 {
 	const float x = n.x, y = n.y, z = n.z;
-	e = pc.rpSHIrradiance[0].xyz;
-	e += pc.rpSHIrradiance[1].xyz * y;
-	e += pc.rpSHIrradiance[2].xyz * z;
-	e += pc.rpSHIrradiance[3].xyz * x;
-	e += pc.rpSHIrradiance[4].xyz * ( x * y );
-	e += pc.rpSHIrradiance[5].xyz * ( y * z );
-	e += pc.rpSHIrradiance[6].xyz * ( 3.0 * z * z - 1.0 );
-	e += pc.rpSHIrradiance[7].xyz * ( x * z );
-	e += pc.rpSHIrradiance[8].xyz * ( x * x - y * y );
+	e = pv.rpSHIrradiance[0].xyz;
+	e += pv.rpSHIrradiance[1].xyz * y;
+	e += pv.rpSHIrradiance[2].xyz * z;
+	e += pv.rpSHIrradiance[3].xyz * x;
+	e += pv.rpSHIrradiance[4].xyz * ( x * y );
+	e += pv.rpSHIrradiance[5].xyz * ( y * z );
+	e += pv.rpSHIrradiance[6].xyz * ( 3.0 * z * z - 1.0 );
+	e += pv.rpSHIrradiance[7].xyz * ( x * z );
+	e += pv.rpSHIrradiance[8].xyz * ( x * x - y * y );
 	eBlendRaw = dot( e, cameraBlend );
 	e = max( e, 0.0 );
 }
@@ -581,7 +581,7 @@ float J35_ProbeReflectionGuardUpperBound( float surfaceLum, float3 e, float eBle
 		return 1.0;
 	}
 	float factor = 1.0;
-	const float3 has = float3( pc.rpSHIrradiance[0].w, pc.rpSHIrradiance[1].w, pc.rpSHIrradiance[2].w );
+	const float3 has = float3( pv.rpSHIrradiance[0].w, pv.rpSHIrradiance[1].w, pv.rpSHIrradiance[2].w );
 	bool anyMissingHas = false;
 	int activeCount = 0;
 	float minActiveE = 1e30;
@@ -607,7 +607,7 @@ float J35_ProbeReflectionGuardUpperBound( float surfaceLum, float3 e, float eBle
 	}
 	if( withD2 )
 	{
-		const float eCamera = max( dot( e, cameraBlend ), eBlendRaw + pc.rpSHIrradiance[3].w );
+		const float eCamera = max( dot( e, cameraBlend ), eBlendRaw + pv.rpSHIrradiance[3].w );
 		if( eCamera >= 0.0 && ( eCamera > 0.0 || dot( has, cameraBlend ) > 0.0 ) )
 		{
 			factor = min( factor, saturate( ( surfaceLum * ( 1.0 - 1.0 / 4096.0 ) ) / max( eCamera, 1e-4 ) ) );
@@ -624,7 +624,7 @@ float J35_ProbeReflectionGuardFromE( float surfaceLum, float3 e, float eBlendRaw
 		return 1.0;
 	}
 	float factor = 1.0;
-	const float3 has = float3( pc.rpSHIrradiance[0].w, pc.rpSHIrradiance[1].w, pc.rpSHIrradiance[2].w );
+	const float3 has = float3( pv.rpSHIrradiance[0].w, pv.rpSHIrradiance[1].w, pv.rpSHIrradiance[2].w );
 	const float3 w = pixelBlend * has;
 	const float wSum = w.x + w.y + w.z;
 	const float eProbes = dot( e, w ) / max( wSum, 1e-6 );
@@ -635,7 +635,7 @@ float J35_ProbeReflectionGuardFromE( float surfaceLum, float3 e, float eBlendRaw
 	}
 	if( withD2 )
 	{
-		const float eCamera = max( dot( e, cameraBlend ), eBlendRaw + pc.rpSHIrradiance[3].w );
+		const float eCamera = max( dot( e, cameraBlend ), eBlendRaw + pv.rpSHIrradiance[3].w );
 		if( eCamera > 0.0 || dot( has, cameraBlend ) > 0.0 )
 		{
 			factor = min( factor, saturate( ( surfaceLum * ( 1.0 - 1.0 / 4096.0 ) ) / max( eCamera, 1e-4 ) ) );
@@ -661,11 +661,11 @@ register( b2 );
 // ---- track F ( F2 ): the light loop ----
 // the view's lanes as the loop names them. The integers arrive as float values ( all far below 2^24, so uint( x )
 // is exact ), not as bits: see R_LightListViewParms
-#define ll_tileSize			uint( pc.rpZBinParms.x )
-#define ll_tilesX			uint( pc.rpZBinParms.y )
-#define ll_wordsPerTile		uint( pc.rpZBinParms.z )
-#define ll_numBins			uint( pc.rpZBinParms.w )
-#define ll_binScale			pc.rpZBinScale.x
+#define ll_tileSize			uint( pv.rpZBinParms.x )
+#define ll_tilesX			uint( pv.rpZBinParms.y )
+#define ll_wordsPerTile		uint( pv.rpZBinParms.z )
+#define ll_numBins			uint( pv.rpZBinParms.w )
+#define ll_binScale			pv.rpZBinScale.x
 
 // F3 ( D51 ): USE_WAVE_OPS 1 compiles the Z-bin loop's scalarized fetch, with wave intrinsics; the engine picks that
 // row when the device runs them in a pixel shader ( idRenderProgManager::Init ). They need shader model 6.0, that
@@ -722,7 +722,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	float2 specUV = fragment.texcoord2.xy;
 
 	// PSX affine texture mapping
-	if( pc.rpPSXDistortions.z > 0.0 )
+	if( pv.rpPSXDistortions.z > 0.0 )
 	{
 		baseUV /= fragment.texcoord0.z;
 		bumpUV /= fragment.texcoord0.z;
@@ -820,7 +820,7 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	float2 bumpBUV = fragment.texcoord1.zw;
 	float2 diffBUV = fragment.texcoord2.zw;
-	if( pc.rpPSXDistortions.z > 0.0 )
+	if( pv.rpPSXDistortions.z > 0.0 )
 	{
 		bumpBUV /= fragment.texcoord0.z;
 		diffBUV /= fragment.texcoord0.z;
@@ -892,7 +892,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	// globalPosition, rpGlobalEyePos and the probe parms (rpWobbleSky*, rpTexGen0*) are relative
 	// to the render origin (eye-centred world axes)
     float3 globalPosition = fragment.texcoord7.xyz;
-    float3 globalView = normalize(pc.rpGlobalEyePos.xyz - globalPosition);
+    float3 globalView = normalize(pv.rpGlobalEyePos.xyz - globalPosition);
 
 	// View-dependent normal contrast
 	// ---- MS ( S-b2 BUMP ) ----
@@ -972,7 +972,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	if( t1On )
 	{
 		// the decoded tangent-space normal before the contrast plus geometric normal curvature, under the 0.18 cap
-		xSpecAdd = min( SpecularAAKernel( llLocalNormal, pc.rpShadingTune.w ) + SpecularAAKernel( Ng, pc.rpShadingTune.w ), 0.18 );
+		xSpecAdd = min( SpecularAAKernel( llLocalNormal, pv.rpShadingTune.w ) + SpecularAAKernel( Ng, pv.rpShadingTune.w ), 0.18 );
 	}
 	// WP-J12b: the stretched pair's widening, wx along the tangent and wy along the bitangent, decided once per pixel for
 	// the light loop ( the ambient and probe terms here stay round )
@@ -996,7 +996,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	// the _def rows: Distant Bump Roughness on, round ( the _ext arm's bit 16, bit 32 off; 2026-12-01 ), and T1 on ( bit 8,
 	// the owner's defaults of 2026-12-05; its strength in the lane the _ext arm reads, from the normal before the contrast plus
 	// geometric normal curvature as there ): the same widening for the ambient terms and the light loop, with no switch read
-	float xSpecAdd = min( SpecularAAKernel( llLocalNormal, pc.rpShadingTune.w ) + SpecularAAKernel( Ng, pc.rpShadingTune.w ), 0.18 );
+	float xSpecAdd = min( SpecularAAKernel( llLocalNormal, pv.rpShadingTune.w ) + SpecularAAKernel( Ng, pv.rpShadingTune.w ), 0.18 );
 #if !defined(USE_NORMAL_FMT_RGB8)
 	xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
 #endif
@@ -1010,13 +1010,13 @@ void main( PS_IN fragment, out PS_OUT result )
 	// parallax box correction using portal area bounds
 	float hitScale = 0.0;
 	float3 bounds[2];
-	bounds[0].x = pc.rpWobbleSkyX.x;
-	bounds[0].y = pc.rpWobbleSkyX.y;
-	bounds[0].z = pc.rpWobbleSkyX.z;
+	bounds[0].x = pv.rpWobbleSkyX.x;
+	bounds[0].y = pv.rpWobbleSkyX.y;
+	bounds[0].z = pv.rpWobbleSkyX.z;
 
-	bounds[1].x = pc.rpWobbleSkyY.x;
-	bounds[1].y = pc.rpWobbleSkyY.y;
-	bounds[1].z = pc.rpWobbleSkyY.z;
+	bounds[1].x = pv.rpWobbleSkyY.x;
+	bounds[1].y = pv.rpWobbleSkyY.y;
+	bounds[1].z = pv.rpWobbleSkyY.z;
 
 	// global fragment position
 	float3 rayStart = fragment.texcoord7.xyz;
@@ -1025,12 +1025,12 @@ void main( PS_IN fragment, out PS_OUT result )
 	rayStart += reflectionVector * 10000.0;
 
 	// only do a box <-> ray intersection test if we use a local cubemap
-	if( ( pc.rpWobbleSkyX.w > 0.0 ) && AABBRayIntersection( bounds, rayStart, -reflectionVector, hitScale ) )
+	if( ( pv.rpWobbleSkyX.w > 0.0 ) && AABBRayIntersection( bounds, rayStart, -reflectionVector, hitScale ) )
 	{
 		float3 hitPoint = rayStart - reflectionVector * hitScale;
 
 		// pc.rpWobbleSkyZ is cubemap center
-		reflectionVector = hitPoint - pc.rpWobbleSkyZ.xyz;
+		reflectionVector = hitPoint - pv.rpWobbleSkyZ.xyz;
 	}
 #endif
 
@@ -1226,10 +1226,10 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	// calculate the screen texcoord in the 0.0 to 1.0 range
 	//float2 screenTexCoord = vposToScreenPosTexCoord( fragment.position.xy );
-	float2 screenTexCoord = fragment.position.xy * pc.rpWindowCoord.xy;
+	float2 screenTexCoord = fragment.position.xy * pv.rpWindowCoord.xy;
 
 	// ---- WP-R1 / WP-R2 / WP-R6: ambientFlags & GTAO bent-normal decode ( bit 256 gates RGBA8 .a=AO, .rgb=Nb ) ----
-	const uint ambientFlags = ( uint )( pc.rpWobbleSkyY.w + 0.5 );
+	const uint ambientFlags = ( uint )( pv.rpWobbleSkyY.w + 0.5 );
 	const float4 ssaoSample = t_Ssao.Sample( s_LinearClamp, screenTexCoord );
 	const float ssaoScalar = ( ( ambientFlags & 256u ) != 0u ) ? ssaoSample.a : ssaoSample.r;
 	const float matAO = ao;
@@ -1276,9 +1276,9 @@ void main( PS_IN fragment, out PS_OUT result )
 	//int3 lightGridBounds = int3( 7, 7, 3 );
 
 	// grid origin relative to the render origin (eye-centred world axes); size and counts are not positions
-	float3 lightGridOrigin = pc.rpGlobalLightOrigin.xyz;
-	float3 lightGridSize = pc.rpJitterTexScale.xyz;
-	int3 lightGridBounds = int3( pc.rpJitterTexOffset.x, pc.rpJitterTexOffset.y, pc.rpJitterTexOffset.z );
+	float3 lightGridOrigin = pv.rpGlobalLightOrigin.xyz;
+	float3 lightGridSize = pv.rpJitterTexScale.xyz;
+	int3 lightGridBounds = int3( pv.rpJitterTexOffset.x, pv.rpJitterTexOffset.y, pv.rpJitterTexOffset.z );
 
 	float invXZ = ( 1.0 / ( lightGridBounds[0] * lightGridBounds[2] ) );
 	float invY = ( 1.0 / lightGridBounds[1] );
@@ -1380,13 +1380,13 @@ void main( PS_IN fragment, out PS_OUT result )
 		// all from R_LightGridTileParms; octahedral -1 .. +1 lands on texel positions 2 .. 14 of each
 		// tile, which is the bake's interior ( RenderWorld_envprobes.cpp NormalizedOctCoord )
 		// ---- END TRACK J ----
-		float2 octCoordNormalizedToTextureDimensions = ( normalizedOctCoordZeroOne + atlasOffset ) * pc.rpScreenCorrectionFactor.w;
+		float2 octCoordNormalizedToTextureDimensions = ( normalizedOctCoordZeroOne + atlasOffset ) * pv.rpScreenCorrectionFactor.w;
 
 		float2 probeTopLeftPosition;
-		probeTopLeftPosition.x = ( gridCoord2[0] * gridStep[0] + gridCoord2[2] * gridStep[1] ) * pc.rpScreenCorrectionFactor.z + pc.rpScreenCorrectionFactor.z * 0.5;
-		probeTopLeftPosition.y = ( gridCoord2[1] ) * pc.rpScreenCorrectionFactor.z + pc.rpScreenCorrectionFactor.z * 0.5;
+		probeTopLeftPosition.x = ( gridCoord2[0] * gridStep[0] + gridCoord2[2] * gridStep[1] ) * pv.rpScreenCorrectionFactor.z + pv.rpScreenCorrectionFactor.z * 0.5;
+		probeTopLeftPosition.y = ( gridCoord2[1] ) * pv.rpScreenCorrectionFactor.z + pv.rpScreenCorrectionFactor.z * 0.5;
 
-		float2 normalizedProbeTopLeftPosition = probeTopLeftPosition * pc.rpCascadeDistances.zw;
+		float2 normalizedProbeTopLeftPosition = probeTopLeftPosition * pv.rpCascadeDistances.zw;
 
 		float2 atlasCoord = normalizedProbeTopLeftPosition + octCoordNormalizedToTextureDimensions;
 #else
@@ -1420,7 +1420,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	[unroll]
     for (int i = 0; i < 9; i++)
     {
-        sh[i] = pc.rpSHIrradiance[i].rgb;
+        sh[i] = pv.rpSHIrradiance[i].rgb;
     }
     
     float3 irradiance;
@@ -1572,7 +1572,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	// ---- END MS ----
     float3 reflDir = MS_REFL_RAY;
     float reflOcclusion = 1.0;
-    float3 blend = pc.rpLocalLightOrigin.xyz; // barycentric weights from the frontend
+    float3 blend = pv.rpLocalLightOrigin.xyz; // barycentric weights from the frontend
     float3 dir1 = MS_REFL_RAY;
     float3 dir2 = MS_REFL_RAY;
     float3 dir3 = MS_REFL_RAY;
@@ -1580,8 +1580,8 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	// ---- TRACK K ( K5b, form G ): where the resolved reflection covers the pixel whole ( coverage 1 ) the probe's share is 0:
 	// its parallax march, the probes' visibility and the three cube taps are skipped. The same arithmetic where it runs ----
-	const bool probesActive = ( pc.rpWobbleSkyX.w > 0.0 );
-	const float probeFarDist = probesActive ? length( pc.rpWobbleSkyY.xyz - pc.rpWobbleSkyZ.xyz ) : 0.0;
+	const bool probesActive = ( pv.rpWobbleSkyX.w > 0.0 );
+	const float probeFarDist = probesActive ? length( pv.rpWobbleSkyY.xyz - pv.rpWobbleSkyZ.xyz ) : 0.0;
 	// ---- WP-R1 / WP-R2 ( Wave 1B ): the specular gates hoisted above the march, so Stage A can price the probe before it is fetched ----
 	float irradianceLum = dot( irradiance, float3( 0.2126, 0.7152, 0.0722 ) );
 #if USE_LIGHTGRID
@@ -1599,7 +1599,7 @@ void main( PS_IN fragment, out PS_OUT result )
 			[unroll]
 			for( int shIdx = 0; shIdx < 9; shIdx++ )
 			{
-				probeSh[shIdx] = pc.rpSHIrradiance[shIdx].rgb;
+				probeSh[shIdx] = pv.rpSHIrradiance[shIdx].rgb;
 			}
 			float3 probeIrradiance = max( shEvaluateDiffuseL2RGB( probeSh, globalNormal ) / 3.14159265, 0.0 );
 			float probeIrrLum = dot( probeIrradiance, float3( 0.2126, 0.7152, 0.0722 ) );
@@ -1694,7 +1694,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 #endif
 	// ---- WP-R1 ( Wave 1B ): the probe early-cull controls ( rpWobbleSkyZ.w and ambientFlags ) ----
-	const float probeCullThresh = pc.rpWobbleSkyZ.w;
+	const float probeCullThresh = pv.rpWobbleSkyZ.w;
 	const bool probeCullOn = ( probeCullThresh > 0.0 ) && ( ( ambientFlags & 8u ) == 0u );
 	const bool roughMarchCap = ( ( ambientFlags & 32u ) != 0u );
 #if USE_SSR
@@ -1747,9 +1747,9 @@ void main( PS_IN fragment, out PS_OUT result )
 #endif
 	// WP-RR1 (R-03 / RR-D1): unified 1x physical reflection calibration (strips redundant r_lightScale from SSR/IBL; keeps direct lights untouched)
 	const bool ssrWeightFixOn = ( ambientFlags & 1024u ) != 0u;
-	const float iblSpecScale = max( pc.rpAmbientColor.w, 0.0 );
-	const float3 ssrHitSpecMod = ssrWeightFixOn ? ( effSpecularModifier * pc.rpForwardView.z ) : effSpecularModifier;
-	const float3 iblSpecMod = ssrWeightFixOn ? ( effSpecularModifier * ( pc.rpForwardView.z * iblSpecScale ) ) : effSpecularModifier;
+	const float iblSpecScale = max( pv.rpAmbientColor.w, 0.0 );
+	const float3 ssrHitSpecMod = ssrWeightFixOn ? ( effSpecularModifier * pv.rpForwardView.z ) : effSpecularModifier;
+	const float3 iblSpecMod = ssrWeightFixOn ? ( effSpecularModifier * ( pv.rpForwardView.z * iblSpecScale ) ) : effSpecularModifier;
 
 	float3 maxProbeW_A = specularScatterMat * iblSpecMod * probeHorizShare * fragment.color.rgb * ( specVisibility * j35Upper * probeCullSpecAO );
 #if MS_LIVE && !USE_TRANSLUCENT
@@ -1761,9 +1761,9 @@ void main( PS_IN fragment, out PS_OUT result )
 	[branch]
 	if( passStageA && probesActive && needProbeSample )
 	{
-		float v1 = ( pc.rpTexGen0S.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap, s_LinearClamp, fragment.texcoord7.xyz, pc.rpTexGen0S.xyz, probeFarDist ) : 1.0;
-		float v2 = ( pc.rpTexGen0T.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap2, s_LinearClamp, fragment.texcoord7.xyz, pc.rpTexGen0T.xyz, probeFarDist ) : 1.0;
-		float v3 = ( pc.rpTexGen0Q.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap3, s_LinearClamp, fragment.texcoord7.xyz, pc.rpTexGen0Q.xyz, probeFarDist ) : 1.0;
+		float v1 = ( pv.rpTexGen0S.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap, s_LinearClamp, fragment.texcoord7.xyz, pv.rpTexGen0S.xyz, probeFarDist ) : 1.0;
+		float v2 = ( pv.rpTexGen0T.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap2, s_LinearClamp, fragment.texcoord7.xyz, pv.rpTexGen0T.xyz, probeFarDist ) : 1.0;
+		float v3 = ( pv.rpTexGen0Q.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap3, s_LinearClamp, fragment.texcoord7.xyz, pv.rpTexGen0Q.xyz, probeFarDist ) : 1.0;
 		float3 w = blend * float3( v1, v2, v3 );
 		float s = w.x + w.y + w.z;
 		blend = lerp( blend, w / max( s, 1e-4 ), smoothstep( 0.005, 0.05, s ) );
@@ -1772,7 +1772,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	[branch]
 	if( passStageA && ( ambientFlags & 4u ) != 0u )
 	{
-		specVisibility *= J35_ProbeReflectionGuardFromE( irradianceLum, j35E, j35EBlendRaw, blend, pc.rpLocalLightOrigin.xyz, ( ambientFlags & 1u ) != 0u, j35RawRatio );
+		specVisibility *= J35_ProbeReflectionGuardFromE( irradianceLum, j35E, j35EBlendRaw, blend, pv.rpLocalLightOrigin.xyz, ( ambientFlags & 1u ) != 0u, j35RawRatio );
 	}
 #endif
 	float3 maxProbeW_B = specularScatterMat * iblSpecMod * probeHorizShare * fragment.color.rgb * ( specVisibility * probeCullSpecAO );
@@ -1800,16 +1800,16 @@ void main( PS_IN fragment, out PS_OUT result )
 			const float marchRough = roughness;
 #endif
 			// march the depth cube from its capture origin (rpTexGen0S); the box only sizes the march
-			reflDir = ParallaxCorrectAndOcclude( t_DepthCubeMap, s_LinearClamp, fragment.texcoord7.xyz, probeReflRay, pc.rpTexGen0S.xyz, probeFarDist, marchRough, roughMarchCap, pc.rpShadingTune.z, reflOcclusion, reflHitDist );
+			reflDir = ParallaxCorrectAndOcclude( t_DepthCubeMap, s_LinearClamp, fragment.texcoord7.xyz, probeReflRay, pv.rpTexGen0S.xyz, probeFarDist, marchRough, roughMarchCap, pv.rpShadingTune.z, reflOcclusion, reflHitDist );
 			// distant reflected geometry blurs with roughness (optional)
 			mip = min( MAX_REFLECTION_LOD, baseMip + roughness * saturate( reflHitDist / max( probeFarDist, 1e-4 ) ) * 2.0 );
 			// the march walked along the reflection ray from the fragment, so hitPos sits on that ray; re-project it into each probe
 			float3 hitPos = fragment.texcoord7.xyz + probeReflRay * reflHitDist;
 			probeHitPosForFog = hitPos;
 #undef MS_REFL_RAY
-			dir1 = ( pc.rpTexGen0S.w > 0.0 ) ? normalize( hitPos - pc.rpTexGen0S.xyz ) : reflDir;
-			dir2 = ( pc.rpTexGen0T.w > 0.0 ) ? normalize( hitPos - pc.rpTexGen0T.xyz ) : reflDir;
-			dir3 = ( pc.rpTexGen0Q.w > 0.0 ) ? normalize( hitPos - pc.rpTexGen0Q.xyz ) : reflDir;
+			dir1 = ( pv.rpTexGen0S.w > 0.0 ) ? normalize( hitPos - pv.rpTexGen0S.xyz ) : reflDir;
+			dir2 = ( pv.rpTexGen0T.w > 0.0 ) ? normalize( hitPos - pv.rpTexGen0T.xyz ) : reflDir;
+			dir3 = ( pv.rpTexGen0Q.w > 0.0 ) ? normalize( hitPos - pv.rpTexGen0Q.xyz ) : reflDir;
 		}
 		radiance = t_RadianceCubeMap1.SampleLevel( s_LinearClamp, dir1, mip ).rgb * blend.x;
 		radiance += t_RadianceCubeMap2.SampleLevel( s_LinearClamp, dir2, mip ).rgb * blend.y;
@@ -1847,12 +1847,12 @@ void main( PS_IN fragment, out PS_OUT result )
 		if( probesActive )
 		{
 			float retroHitDist;
-			const float3 rDir = ParallaxCorrectAndOcclude( t_DepthCubeMap, s_LinearClamp, fragment.texcoord7.xyz, retroRay, pc.rpTexGen0S.xyz, probeFarDist, roughness, roughMarchCap, pc.rpShadingTune.z, retroOcclusion, retroHitDist );
+			const float3 rDir = ParallaxCorrectAndOcclude( t_DepthCubeMap, s_LinearClamp, fragment.texcoord7.xyz, retroRay, pv.rpTexGen0S.xyz, probeFarDist, roughness, roughMarchCap, pv.rpShadingTune.z, retroOcclusion, retroHitDist );
 			retroMip = min( MAX_REFLECTION_LOD, baseMip + roughness * saturate( retroHitDist / max( probeFarDist, 1e-4 ) ) * 2.0 );
 			const float3 retroHitPos = fragment.texcoord7.xyz + retroRay * retroHitDist;
-			rDir1 = ( pc.rpTexGen0S.w > 0.0 ) ? normalize( retroHitPos - pc.rpTexGen0S.xyz ) : rDir;
-			rDir2 = ( pc.rpTexGen0T.w > 0.0 ) ? normalize( retroHitPos - pc.rpTexGen0T.xyz ) : rDir;
-			rDir3 = ( pc.rpTexGen0Q.w > 0.0 ) ? normalize( retroHitPos - pc.rpTexGen0Q.xyz ) : rDir;
+			rDir1 = ( pv.rpTexGen0S.w > 0.0 ) ? normalize( retroHitPos - pv.rpTexGen0S.xyz ) : rDir;
+			rDir2 = ( pv.rpTexGen0T.w > 0.0 ) ? normalize( retroHitPos - pv.rpTexGen0T.xyz ) : rDir;
+			rDir3 = ( pv.rpTexGen0Q.w > 0.0 ) ? normalize( retroHitPos - pv.rpTexGen0Q.xyz ) : rDir;
 		}
 		retroRadiance = t_RadianceCubeMap1.SampleLevel( s_LinearClamp, rDir1, retroMip ).rgb * blend.x;
 		retroRadiance += t_RadianceCubeMap2.SampleLevel( s_LinearClamp, rDir2, retroMip ).rgb * blend.y;
@@ -1883,7 +1883,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	// ---- END WP-BC7-SLOTS ----
 
 	//float3 lightColor = sRGBToLinearRGB( pc.rpAmbientColor.rgb );
-	float3 lightColor = ( pc.rpAmbientColor.rgb );
+	float3 lightColor = ( pv.rpAmbientColor.rgb );
 
 	//result.color.rgb = diffuseLight;
 	//result.color.rgb = diffuseLight * lightColor;
@@ -2020,7 +2020,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	const uint llFirst = uint( pcSurf.rpSurfLights.x );			// the first pool word, the run length, the path
 	const uint llCount = uint( pcSurf.rpSurfLights.y );
 	const uint llPath = uint( pcSurf.rpSurfLights.z );
-	const uint2 llPixel = uint2( max( fragment.position.xy - pc.rpForwardView.xy, float2( 0.0, 0.0 ) ) );	// the tiles count from the view's corner
+	const uint2 llPixel = uint2( max( fragment.position.xy - pv.rpForwardView.xy, float2( 0.0, 0.0 ) ) );	// the tiles count from the view's corner
 	const float llViewZ = fragment.texcoord7.w;					// the linear view depth from the vertex stage ( D54 )
 	LL_SURFACE llSurface;
 	llSurface.position = fragment.texcoord7.xyz;
@@ -2149,7 +2149,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	// before the screen's ambient occlusion is folded into ao above ). rpPSXDistortions.w is r_aoMicroShadows, one for the view
 	llSurface.microCone = 0.0;
 	[branch]
-	if( pc.rpPSXDistortions.w > 0.0 )
+	if( pv.rpPSXDistortions.w > 0.0 )
 	{
 #if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
 		llSurface.microCone = LK_MicroShadowCone( matAO, llRrrr );
@@ -2177,8 +2177,8 @@ void main( PS_IN fragment, out PS_OUT result )
 	llSurface.energyFactor = 1.0 / max( EnvBRDFEnergyApprox( llRoughness, 0.0 ), 1e-3 ) - 1.0;
 	// ---- END MS ----
 	// the ambient pass's modifiers hold the surface's stage colours times r_lightScale, which a record's colour holds too
-	llSurface.diffuseStage = effDiffuseModifier * pc.rpForwardView.z;
-	llSurface.specularStage = effSpecularModifier * pc.rpForwardView.z;
+	llSurface.diffuseStage = effDiffuseModifier * pv.rpForwardView.z;
+	llSurface.specularStage = effSpecularModifier * pv.rpForwardView.z;
 	llSurface.vertexColor = fragment.color.rgb;
 	// The shadow filter's set-up, once per pixel. interactionSM.ps.hlsl's BlueNoise: the shadow disk's rotation, from
 	// the pixel alone. Its frac( x ) is written x - floor( x ) here: main has a local variable named frac
@@ -2187,13 +2187,13 @@ void main( PS_IN fragment, out PS_OUT result )
 	llSurface.vogelCosPhi = 1.0;
 	llSurface.vogelInvSqrtSamples = 0.0;
 	[branch]
-	if( pc.rpForwardView.w == 0.0 && ( uint( pcSurf.rpSurfLights.w ) & LLF_SHADOWED ) != 0u )
+	if( pv.rpForwardView.w == 0.0 && ( uint( pcSurf.rpSurfLights.w ) & LLF_SHADOWED ) != 0u )
 	{
-		const float llNoise = t_Jitter.SampleLevel( s_PointWrap, fragment.position.xy * pc.rpShadowFilter.z, 0 ).r + c_goldenRatioConjugate * pc.rpShadowFilter.w;
+		const float llNoise = t_Jitter.SampleLevel( s_PointWrap, fragment.position.xy * pv.rpShadowFilter.z, 0 ).r + c_goldenRatioConjugate * pv.rpShadowFilter.w;
 		// ---- MS ( S-a F2 ) / WP-RR3 ( F-07 ): full [0, 2*pi) Vogel disk rotation ----
 		const float llVogelPhi = ( llNoise - floor( llNoise ) ) * 6.2831853;
 		sincos( llVogelPhi, llSurface.vogelSinPhi, llSurface.vogelCosPhi );
-		llSurface.vogelInvSqrtSamples = rsqrt( max( pc.rpShadowFilter.x, 1.0 ) );
+		llSurface.vogelInvSqrtSamples = rsqrt( max( pv.rpShadowFilter.x, 1.0 ) );
 		// ---- END MS ----
 	}
 	llSurface.viewDepth = llViewZ;								// F4: the sun's cascade, chosen on the depth the bins use
@@ -2221,7 +2221,7 @@ void main( PS_IN fragment, out PS_OUT result )
 #if USE_TRANSLUCENT
 #if USE_TRANSLUCENT_PPR
 	const float llFogTrans = FroxelFogSamplePixel( fragment.position.xy, llViewZ ).a;
-	if( pc.rpForwardView.w == 0.0 && llCount > 0u )				// 1: the twin mode, the legacy pass lights these pairs
+	if( pv.rpForwardView.w == 0.0 && llCount > 0u )				// 1: the twin mode, the legacy pass lights these pairs
 	{
 		// F4 ( D66, D83 ): drawn after the fog apply, the light is dimmed by the fog between the eye and the surface: the
 		// transmittance to its own depth ( 1 where no fog view wrote the parms )
@@ -2248,12 +2248,12 @@ void main( PS_IN fragment, out PS_OUT result )
 		if( probesActive )
 		{
 			float pprHitDist = probeFarDist;
-			const float3 pprParDir = ParallaxCorrectAndOcclude( t_DepthCubeMap, s_LinearClamp, fragment.texcoord7.xyz, pprReflVec, pc.rpTexGen0S.xyz, probeFarDist, pprRough, roughMarchCap, pc.rpShadingTune.z, pprProbeOcc, pprHitDist );
+			const float3 pprParDir = ParallaxCorrectAndOcclude( t_DepthCubeMap, s_LinearClamp, fragment.texcoord7.xyz, pprReflVec, pv.rpTexGen0S.xyz, probeFarDist, pprRough, roughMarchCap, pv.rpShadingTune.z, pprProbeOcc, pprHitDist );
 			pprMip = min( float( NUM_RADIANCE_MIPS - 1 ), pprMip + pprRough * saturate( pprHitDist / max( probeFarDist, 1e-4 ) ) * 2.0 );
 			pprHitPos = fragment.texcoord7.xyz + pprReflVec * pprHitDist;
-			pprDir1 = ( pc.rpTexGen0S.w > 0.0 ) ? normalize( pprHitPos - pc.rpTexGen0S.xyz ) : pprParDir;
-			pprDir2 = ( pc.rpTexGen0T.w > 0.0 ) ? normalize( pprHitPos - pc.rpTexGen0T.xyz ) : pprParDir;
-			pprDir3 = ( pc.rpTexGen0Q.w > 0.0 ) ? normalize( pprHitPos - pc.rpTexGen0Q.xyz ) : pprParDir;
+			pprDir1 = ( pv.rpTexGen0S.w > 0.0 ) ? normalize( pprHitPos - pv.rpTexGen0S.xyz ) : pprParDir;
+			pprDir2 = ( pv.rpTexGen0T.w > 0.0 ) ? normalize( pprHitPos - pv.rpTexGen0T.xyz ) : pprParDir;
+			pprDir3 = ( pv.rpTexGen0Q.w > 0.0 ) ? normalize( pprHitPos - pv.rpTexGen0Q.xyz ) : pprParDir;
 		}
 		float3 pprProbeRad = t_RadianceCubeMap1.SampleLevel( s_LinearClamp, pprDir1, pprMip ).rgb * blend.x;
 		pprProbeRad += t_RadianceCubeMap2.SampleLevel( s_LinearClamp, pprDir2, pprMip ).rgb * blend.y;
@@ -2272,7 +2272,7 @@ void main( PS_IN fragment, out PS_OUT result )
 		result.color.rgb += probeFallback * ( 1.0 - pprConf ) * llFogTrans;
 	}
 #else
-	if( pc.rpForwardView.w == 0.0 )								// 1: the twin mode, the legacy pass lights these pairs
+	if( pv.rpForwardView.w == 0.0 )								// 1: the twin mode, the legacy pass lights these pairs
 	{
 		// F4 ( D66, D83 ): drawn after the fog apply, the light is dimmed by the fog between the eye and the surface: the
 		// transmittance to its own depth ( 1 where no fog view wrote the parms )
@@ -2280,7 +2280,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 #endif
 #else
-	if( pc.rpForwardView.w == 0.0 )								// 1: the twin mode, the legacy pass lights these pairs
+	if( pv.rpForwardView.w == 0.0 )								// 1: the twin mode, the legacy pass lights these pairs
 	{
 		result.color.rgb += LL_AccumulateLights( llPath, llFirst, llCount, llPixel, llViewZ, llSurface );
 	}
@@ -2288,7 +2288,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	result.color.rgb += worldSplatEmissive;
 #endif
 #endif
-	const uint llShow = uint( pc.rpZBinScale.w );
+	const uint llShow = uint( pv.rpZBinScale.w );
 	if( llShow >= 2 )											// uniform: off, the views cost one branch per pixel
 	{
 		result.color.rgb = LL_DebugView( llShow, llPath, llFirst, llCount, llPixel, llViewZ );

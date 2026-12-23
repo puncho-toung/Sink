@@ -170,7 +170,7 @@ float LL_SampleShadowRow( shadowRow_t R, uint row, bool parallel, float4 P, floa
 {
 	const bool useCache = LL_ShadowRowUsesCache( R );
 	const float2 rectOrigin = LL_ShadowRowOrigin( R );
-	const float biasScale = parallel ? pc.rpShadowBias.x : pc.rpShadowBias.y;
+	const float biasScale = parallel ? pv.rpShadowBias.x : pv.rpShadowBias.y;
 
 	const float4 shadowClip = float4(
 		dot( P, R.worldToShadow[0] ),
@@ -183,20 +183,20 @@ float LL_SampleShadowRow( shadowRow_t R, uint row, bool parallel, float4 P, floa
 	const float receiver = tileCoord.z * biasScale;
 
 	const bool useRecordSamples = ( spotDir.x > 0.0 );
-	const uint sampleCount = useRecordSamples ? min( uint( spotDir.x ), 64u ) : min( uint( pc.rpShadowFilter.x ), 64u );
+	const uint sampleCount = useRecordSamples ? min( uint( spotDir.x ), 64u ) : min( uint( pv.rpShadowFilter.x ), 64u );
 	const float invSqrtSamples = useRecordSamples ? spotDir.y : vogelInvSqrtSamples;
 	const float stepSize = 1.0 / max( float( sampleCount ), 1.0 );
 
 	// TRACK J ( WP-J10 ): the light's step share ( the record's spotDir.w, 1 = today, 0.4 to 1 ): the taps never spread
 	// wider than today's; a softness above 1 is a smaller map, picked on the CPU
-	float filterStep = pc.rpShadowFilter.y * spotDir.w;
+	float filterStep = pv.rpShadowFilter.y * spotDir.w;
 	if( useCache )
 	{
-		filterStep *= pc.rpRecordCounts.x;
+		filterStep *= pv.rpRecordCounts.x;
 	}
 
 	// Analytical receiver-plane depth bias strictly from precomputed s.dPdx / s.dPdy.
-	const float rpbScale = pc.rpLightFroxelParms.y;
+	const float rpbScale = pv.rpLightFroxelParms.y;
 	float2 rpbGrad = float2( 0.0, 0.0 );
 	const float maxSlopeBias = parallel ? 0.005 : min( 0.005, max( 1.0 - receiver, 0.0 ) * 0.08 );
 	[branch]
@@ -229,8 +229,8 @@ float LL_SampleShadowRow( shadowRow_t R, uint row, bool parallel, float4 P, floa
 		}
 	}
 
-	const bool tileClamp = ( pc.rpRecordCounts.w > 0.5 );
-	const float clampPad = useCache ? pc.rpRecordCounts.z : pc.rpRecordCounts.y;
+	const bool tileClamp = ( pv.rpRecordCounts.w > 0.5 );
+	const float clampPad = useCache ? pv.rpRecordCounts.z : pv.rpRecordCounts.y;
 	bool needsClamp = false;
 	if( tileClamp )
 	{
@@ -240,7 +240,7 @@ float LL_SampleShadowRow( shadowRow_t R, uint row, bool parallel, float4 P, floa
 	}
 	const float2 clampMin = rectOrigin + clampPad;
 	const float2 clampMax = rectOrigin + R.atlasRect.z - clampPad;
-	const bool earlyOutEnabled = ( pc.rpLightFroxelParms.w > 0.5 ) && ( sampleCount >= 12u );
+	const bool earlyOutEnabled = ( pv.rpLightFroxelParms.w > 0.5 ) && ( sampleCount >= 12u );
 
 	float shadow = 0.0;
 	[branch]
@@ -538,7 +538,7 @@ float LL_RecordShadowEx( int shadowRow, uint flags, float4 P, float3 dPdx, float
 			// the light is unshadowed, on the shadow-map body. A sun's row holds its cascade's far end in w ( C2; the
 			// last row the view's shadowCascadeFar ), and rpShadowBias.z is the count of its rows. Tested before the
 			// point light's face: a parallel light is a point light too in this engine
-			cascades = uint( pc.rpShadowBias.z );
+			cascades = uint( pv.rpShadowBias.z );
 			while( c + 1u < cascades && viewDepth >= t_ShadowRows[ row + c ].atlasRect.w )
 			{
 				c++;
@@ -560,7 +560,7 @@ float LL_RecordShadowEx( int shadowRow, uint flags, float4 P, float3 dPdx, float
 			outTapped = true;
 			shadow = LL_SampleShadowRow( R, row, parallel, P, dPdx, dPdy, vogelInvSqrtSamples, vogelSinPhi, vogelCosPhi, spotDir );
 			// WP-RR3 (F-10a): smooth cascade transition blend over the trailing r_shadowCascadeBlend fraction of cascade c.
-			const float blendFrac = pc.rpLightFroxelParms.x;
+			const float blendFrac = pv.rpLightFroxelParms.x;
 			[branch]
 			if( parallel && blendFrac > 0.0 && ( c + 1u ) < cascades )
 			{
@@ -592,7 +592,7 @@ float LL_RecordShadowEx( int shadowRow, uint flags, float4 P, float3 dPdx, float
 			outRaw = shadow;
 			// the fade of a light on its last shadow LOD: a row's w, but a sun's rows hold their cascade's far end
 			// there, and the sun's fade comes in rpShadowBias.w ( the legacy pass's rpJitterTexScale.z )
-			outFade = parallel ? pc.rpShadowBias.w : R.atlasRect.w;
+			outFade = parallel ? pv.rpShadowBias.w : R.atlasRect.w;
 			shadow = saturate( max( shadow, outFade ) );
 		}
 	}
@@ -652,10 +652,10 @@ float3 LL_EvalLightColorSSS( recordLight_t L, LL_SURFACE s, float4 P, float proj
 	float3 lightColor = emOn ? ( lightProjRGB * lightFalloffRGB ) : sRGBToLinearRGB( lightProjRGB * lightFalloffRGB );
 #if MS_LIVE && !USE_TRANSLUCENT
 	[branch]
-	if( ( uint( pcSurf.rpSurfLights.w ) & LLF_CAUSTIC ) != 0u && ( L.flags & RLF_CAUSTIC ) != 0u && pc.rpLightFroxelParms.z > 0.0 )
+	if( ( uint( pcSurf.rpSurfLights.w ) & LLF_CAUSTIC ) != 0u && ( L.flags & RLF_CAUSTIC ) != 0u && pv.rpLightFroxelParms.z > 0.0 )
 	{
 		int cDbgMode = 0;
-		const float3 causticEval = CausticsEvaluate( L, P.xyz, s.dPdx, s.dPdy, pc.rpLightFroxelParms.z, cDbgMode );
+		const float3 causticEval = CausticsEvaluate( L, P.xyz, s.dPdx, s.dPdy, pv.rpLightFroxelParms.z, cDbgMode );
 		if( cDbgMode == 0 )
 		{
 			lightColor *= causticEval;
@@ -779,7 +779,7 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 				bool beyond = false;
 				if( parallel )
 				{
-					const uint cascades = uint( pc.rpShadowBias.z );
+					const uint cascades = uint( pv.rpShadowBias.z );
 					uint c = 0u;
 					while( c + 1u < cascades && s.viewDepth >= t_ShadowRows[ row + c ].atlasRect.w )
 					{
@@ -813,7 +813,7 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 							if( d0 < 1e5 )
 							{
 								const float dEff = max( d0, profile.slabA_dMin.w );
-								const float fade = parallel ? pc.rpShadowBias.w : R.atlasRect.w;
+								const float fade = parallel ? pv.rpShadowBias.w : R.atlasRect.w;
 								const float back = saturate( -dot( n, lightVector ) );
 								const float3 Tslab = SssEvalSlabTransmittance( profile, dEff, dot( s.viewTS, -lightVector ) );
 								sssAdd = Tslab * ( back * ( 1.0 - fade ) * lfTrans * sssMask ) * saturate( 1.0 - s.specularColor );
@@ -863,8 +863,8 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	if( shadowBody )
 	{
 #if MS_LIVE
-		const float horizonBlendStrength = pc.rpShadingTune.x;
-		const float horizonBlendOffset = pc.rpShadingTune.y;
+		const float horizonBlendStrength = pv.rpShadingTune.x;
+		const float horizonBlendOffset = pv.rpShadingTune.y;
 		const float NbL = dot( n, lightVector );
 		const float NgL = lightVector.z;
 		if( ( horizonBlendStrength > 0.0 ) && ( NbL < horizonBlendOffset ) && ( NgL > 0.0 ) )
@@ -1115,10 +1115,10 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 
 #if MS_LIVE && !defined( LL_BAKE_RAYTRACE ) && !USE_TRANSLUCENT
 	[branch]
-	if( ( uint( pcSurf.rpSurfLights.w ) & LLF_CAUSTIC ) != 0u && ( L.flags & RLF_CAUSTIC ) != 0u && pc.rpLightFroxelParms.z > 0.0 )
+	if( ( uint( pcSurf.rpSurfLights.w ) & LLF_CAUSTIC ) != 0u && ( L.flags & RLF_CAUSTIC ) != 0u && pv.rpLightFroxelParms.z > 0.0 )
 	{
 		int cDbgMode = 0;
-		float3 causticEval = CausticsEvaluate( L, P.xyz, s.dPdx, s.dPdy, pc.rpLightFroxelParms.z, cDbgMode );
+		float3 causticEval = CausticsEvaluate( L, P.xyz, s.dPdx, s.dPdy, pv.rpLightFroxelParms.z, cDbgMode );
 #if defined( USE_SLOT_MODE ) && USE_SLOT_MODE == 1
 		if( cDbgMode == 0 && int( pc.rpSlotParms.w + 0.5 ) == SLOT_KIND_CAUSTICS )
 		{
@@ -1437,7 +1437,7 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 // LL_BakeMicroShadowStrength() from its own constants ( r_aoMicroShadows, as a capture view's rpPSXDistortions.w ) ----
 #ifndef LL_BAKE_RAYTRACE
 // ---- END TRACK J ----
-		return ( ( diffuseLight + specularLight ) * lightColor * s.vertexColor * shadow ) * LK_MicroShadow( s.microCone, vdotN, ldotN, pc.rpPSXDistortions.w );
+		return ( ( diffuseLight + specularLight ) * lightColor * s.vertexColor * shadow ) * LK_MicroShadow( s.microCone, vdotN, ldotN, pv.rpPSXDistortions.w );
 // ---- TRACK J ( WP-J33 with WP-J9 ) ----
 #else
 		return ( ( diffuseLight + specularLight ) * lightColor * s.vertexColor * shadow ) * LK_MicroShadow( s.microCone, vdotN, ldotN, LL_BakeMicroShadowStrength() );

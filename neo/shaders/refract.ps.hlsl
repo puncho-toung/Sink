@@ -122,20 +122,20 @@ void main( PS_IN fragment, out PS_OUT result )
 	const bool   sludgeIsLinearBC7  = ( flagsMask & 512u ) != 0u;
 	const bool   sludgeIsYCoCg      = ( flagsMask & 1024u ) != 0u;
 
-	const float  timeSec      = pc.rpAmbientColor.x;
-	const float2 sceneMinUV   = float2( pc.rpAmbientColor.y, pc.rpTexGen0T.x );
-	const float2 frostUvScale = pc.rpTexGen0T.yz;
-	const float2 sceneMaxUV   = pc.rpAmbientColor.zw;
-	const float2 frostMinUV     = pc.rpTexGen0S.xy;
-	const float2 frostMip0InvSz = pc.rpTexGen0S.zw;
-	const float2 obliqueTerms   = pc.rpTexGen0Q.xy;
+	const float  timeSec      = pv.rpAmbientColor.x;
+	const float2 sceneMinUV   = float2( pv.rpAmbientColor.y, pv.rpTexGen0T.x );
+	const float2 frostUvScale = pv.rpTexGen0T.yz;
+	const float2 sceneMaxUV   = pv.rpAmbientColor.zw;
+	const float2 frostMinUV     = pv.rpTexGen0S.xy;
+	const float2 frostMip0InvSz = pv.rpTexGen0S.zw;
+	const float2 obliqueTerms   = pv.rpTexGen0Q.xy;
 
 	const float zNear = max( abs( projZScale ), 0.1 );
 
 	const float3 T_ws = normalize( fragment.texcoord1.xyz );
 	const float3 B_ws = normalize( fragment.texcoord2.xyz );
 	const float3 geoN_ws = normalize( fragment.texcoord3.xyz );
-	const float3 V_ws = normalize( pc.rpGlobalEyePos.xyz - fragment.texcoord4.xyz );
+	const float3 V_ws = normalize( pv.rpGlobalEyePos.xyz - fragment.texcoord4.xyz );
 
 	// 1. Tangent-space normal: WP-RR10 dual-phase FLOWMAP advection (+ sludge) or legacy normal + H1 ripples
 	float3 n_ts;
@@ -199,8 +199,8 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 
 	// 2. Scene depth & slab / water gap
-	const int2 px0 = int2( clamp( fragment.position.xy, viewOrigin, viewOrigin + pc.rpWindowCoord.zw - 1.0 ) );
-	const float zBehind0 = RefractDepthSample( px0, viewOrigin, pc.rpWindowCoord.xy, obliqueTerms, projZScale, projZOffset );
+	const int2 px0 = int2( clamp( fragment.position.xy, viewOrigin, viewOrigin + pv.rpWindowCoord.zw - 1.0 ) );
+	const float zBehind0 = RefractDepthSample( px0, viewOrigin, pv.rpWindowCoord.xy, obliqueTerms, projZScale, projZOffset );
 	const float zSurf = max( fragment.texcoord2.w, zNear );
 	const float gap0 = max( zBehind0 - zSurf, 0.0 );
 	const bool useFullGap = ( isLiquid || user2.x > 0.0 ) && ( user0.z <= 0.0 );
@@ -214,15 +214,15 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float cosT = max( dot( -refrDir, n_vs ), 0.25 );
 	const float3 dispVS = tir ? float3( 0.0, 0.0, 0.0 ) : ( refrDir + v_vs ) * ( path0 / cosT );
 
-	const float2 viewFrac = pc.rpWindowCoord.zw * invSceneSize;
+	const float2 viewFrac = pv.rpWindowCoord.zw * invSceneSize;
 	const float2 rawUvOffset = clamp( float2( 0.5 * dispVS.x * projX, -0.5 * dispVS.y * projY ) / max( zBehind0, zSurf ), -0.25, 0.25 ) * viewFrac;
 	const float2 sceneUV0 = fragment.position.xy * invSceneSize;
 	float2 sampleUV = clamp( sceneUV0 + rawUvOffset, sceneMinUV, sceneMaxUV );
 
 	const int2 pxMin = int2( viewOrigin );
-	const int2 pxMax = int2( viewOrigin + pc.rpWindowCoord.zw - 1.0 );
+	const int2 pxMax = int2( viewOrigin + pv.rpWindowCoord.zw - 1.0 );
 	const int2 px1 = clamp( int2( sampleUV / invSceneSize ), pxMin, pxMax );
-	float zBehind1 = RefractDepthSample( px1, viewOrigin, pc.rpWindowCoord.xy, obliqueTerms, projZScale, projZOffset );
+	float zBehind1 = RefractDepthSample( px1, viewOrigin, pv.rpWindowCoord.xy, obliqueTerms, projZScale, projZOffset );
 	bool guardRejected = false;
 	if( zBehind1 < zSurf - 0.5 )
 	{
@@ -243,7 +243,7 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	if( frostPhi > 1e-4 && hasFrostTex )
 	{
-		const float rPx = frostPhi * gap1 * abs( projY ) * ( 0.5 * pc.rpWindowCoord.w ) / max( zBehind1, zNear );
+		const float rPx = frostPhi * gap1 * abs( projY ) * ( 0.5 * pv.rpWindowCoord.w ) / max( zBehind1, zNear );
 		sigmaPx = 0.5 * rPx;
 		mipF = clamp( log2( max( sigmaPx, 1.3 ) / 1.3 ), 0.0, 2.0 );
 		const float2 stepUV = 0.5 * exp2( mipF ) * frostMip0InvSz;
@@ -278,8 +278,8 @@ void main( PS_IN fragment, out PS_OUT result )
 		const int2 pxR = clamp( int2( offR / invSceneSize ), pxMin, pxMax );
 		const int2 pxB = clamp( int2( offB / invSceneSize ), pxMin, pxMax );
 
-		const float2 uvR = ( RefractDepthSample( pxR, viewOrigin, pc.rpWindowCoord.xy, obliqueTerms, projZScale, projZOffset ) >= zSurf - 0.5 ) ? offR : sampleUV;
-		const float2 uvB = ( RefractDepthSample( pxB, viewOrigin, pc.rpWindowCoord.xy, obliqueTerms, projZScale, projZOffset ) >= zSurf - 0.5 ) ? offB : sampleUV;
+		const float2 uvR = ( RefractDepthSample( pxR, viewOrigin, pv.rpWindowCoord.xy, obliqueTerms, projZScale, projZOffset ) >= zSurf - 0.5 ) ? offR : sampleUV;
+		const float2 uvB = ( RefractDepthSample( pxB, viewOrigin, pv.rpWindowCoord.xy, obliqueTerms, projZScale, projZOffset ) >= zSurf - 0.5 ) ? offB : sampleUV;
 
 		bgColor.r = RefractScrubFinite( t_CurrentRender.SampleLevel( s_LinearClamp, uvR, 0.0 ).r );
 		bgColor.g = RefractScrubFinite( t_CurrentRender.SampleLevel( s_LinearClamp, sampleUV, 0.0 ).g );
@@ -309,7 +309,7 @@ void main( PS_IN fragment, out PS_OUT result )
 
 #if USE_MIRROR
 	{
-		const float2 viewUV = ( fragment.position.xy - viewOrigin ) * pc.rpWindowCoord.xy;
+		const float2 viewUV = ( fragment.position.xy - viewOrigin ) * pv.rpWindowCoord.xy;
 		const float2 dN = n_vs.xy - geoN_vs.xy;
 		const float2 mirrorBend = float2( dN.x * projX, -dN.y * projY ) * 0.5;
 		const float2 mirrorUV = saturate( viewUV + mirrorBend );

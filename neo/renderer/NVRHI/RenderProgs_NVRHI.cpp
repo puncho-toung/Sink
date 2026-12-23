@@ -43,7 +43,15 @@ idRenderProgManager::StartFrame
 */
 void idRenderProgManager::StartFrame()
 {
-
+	// WP-RR7 Stage 2 (R-11 / RR-D3): NVRHI clears m_VolatileBufferStates on commandList->open()/executed(),
+	// so every volatile view/light CB and draw CB ring must be re-written before its first use on this command list.
+	for( int v = 0; v < VIEW_PARM_COUNT; v++ )
+	{
+		viewUniformsChanged[v] = true;
+		viewWrittenThisFrame[v] = false;
+	}
+	memset( drawWrittenThisFrame, 0, sizeof( drawWrittenThisFrame ) );
+	lastCommitCommandList = nullptr;
 }
 
 /*
@@ -466,6 +474,15 @@ void idRenderProgManager::SetUniformValue( const renderParm_t rp, const float va
 			// SRS - set flag if uniforms changed for associated binding layout types
 			uniformsChanged[renderParmLayoutTypes[rp][i]] = true;
 		}
+		const uint8 viewMask = renderParmViewMask[rp];
+		if( viewMask & 1u )
+		{
+			viewUniformsChanged[VIEW_PARM_SET9] = true;
+		}
+		if( viewMask & 2u )
+		{
+			viewUniformsChanged[VIEW_PARM_SET11] = true;
+		}
 	}
 }
 
@@ -481,6 +498,10 @@ void idRenderProgManager::ZeroUniforms()
 	for( int i = 0; i < NUM_BINDING_LAYOUTS; i++ )
 	{
 		uniformsChanged[i] = true;
+	}
+	for( int v = 0; v < VIEW_PARM_COUNT; v++ )
+	{
+		viewUniformsChanged[v] = true;
 	}
 }
 
@@ -668,61 +689,201 @@ void idRenderProgManager::SelectUniforms( renderParmSet_t* renderParmSet, int bi
 	return;
 }
 
+/*
+================================================================================================
+idRenderProgManager::SelectViewUniforms
+================================================================================================
+*/
+void idRenderProgManager::SelectViewUniforms( renderParmSet_t* renderParmSet, int viewParmSet )
+{
+	if( viewParmSet == VIEW_PARM_SET9 )
+	{
+		for( int i = 0; i < rpViewSet9.Num(); i++ )
+		{
+			memcpy( &renderParmSet->maximalSet[i], &uniforms[rpViewSet9[i]], sizeof( idVec4 ) );
+		}
+	}
+	else if( viewParmSet == VIEW_PARM_SET11 )
+	{
+		for( int i = 0; i < rpViewSet11.Num(); i++ )
+		{
+			memcpy( &renderParmSet->maximalSet[i], &uniforms[rpViewSet11[i]], sizeof( idVec4 ) );
+		}
+	}
+	else
+	{
+		common->FatalError( "Invalid view renderparm subset %d\n", viewParmSet );
+	}
+}
+
 idCVar r_decouplePushConstants( "r_decouplePushConstants", "1", CVAR_RENDERER | CVAR_BOOL, "push constants on uniform changes without forcing full graphics state rebind" );
+idCVar r_parmViewSplit( "r_parmViewSplit", "1", CVAR_RENDERER | CVAR_BOOL, "WP-RR7 Stage 2: skip redundant per-draw uploads of Set 9 / Set 11 view & light CB (b3); 0 = upload view CB on every draw for parity verification" );
+idCVar r_showRenderParmStats( "r_showRenderParmStats", "0", CVAR_RENDERER | CVAR_INTEGER, "WP-RR7 Stage 2: log per-frame volatile render-parm CB upload stats (0 = off, 1 = every 60 frames, 2 = every frame)" );
 
 // Only updates the constant buffer if it was updated at all
 bool idRenderProgManager::CommitConstantBuffer( nvrhi::ICommandList* commandList, bool bindingLayoutTypeChanged )
 {
 	const int bindingLayoutType = BindingLayoutType();
+	const layoutTypeAttributes_t& attrs = layoutTypeAttributes[bindingLayoutType];
 
-	// SRS - If push constants enabled, skip writing the constant buffer but return state change indicator
-	if( layoutTypeAttributes[bindingLayoutType].pcEnabled )
+	// WP-RR7 Stage 2: if a different/reopened command list begins committing, force all volatile CBs to write
+	if( commandList != lastCommitCommandList )
+	{
+		for( int v = 0; v < VIEW_PARM_COUNT; v++ )
+		{
+			viewUniformsChanged[v] = true;
+			viewWrittenThisFrame[v] = false;
+		}
+		memset( drawWrittenThisFrame, 0, sizeof( drawWrittenThisFrame ) );
+		lastCommitCommandList = commandList;
+	}
+
+	const int viewSet = attrs.viewParmSet;
+	const bool viewWasDirty = ( viewSet >= 0 && viewSet < VIEW_PARM_COUNT ) && ( viewUniformsChanged[viewSet] || !viewWrittenThisFrame[viewSet] );
+	if( viewSet == VIEW_PARM_SET9 )
+	{
+		frameSet9Draws++;
+	}
+	else if( viewSet == VIEW_PARM_SET11 )
+	{
+		frameSet11Draws++;
+	}
+
+	bool stateChanged = false;
+	bool didDrawCommit = false;
+
+	// SRS - If push constants enabled, skip writing the draw constant buffer but record state change indicator
+	if( attrs.pcEnabled )
 	{
 		//puncho - a push is not a pipeline change, so only the layout switch needs the full state rebind
-		return r_decouplePushConstants.GetBool() ? bindingLayoutTypeChanged : ( uniformsChanged[bindingLayoutType] || bindingLayoutTypeChanged );
+		stateChanged = r_decouplePushConstants.GetBool() ? bindingLayoutTypeChanged : ( uniformsChanged[bindingLayoutType] || bindingLayoutTypeChanged );
 	}
-	// RB: It would be better to NUM_BINDING_LAYOUTS uniformsChanged entrys but we don't know the current binding layout type when we set the uniforms.
-	// The vkDoom3 backend even didn't bother with this and always fired the uniforms for each draw call.
-	// SRS - Implemented uniformsChanged detection at per-binding layout type granularity
-	else if( uniformsChanged[bindingLayoutType] || bindingLayoutTypeChanged )
+	else
 	{
-		renderParmSet_t renderParmSet;
-
-		SelectUniforms( &renderParmSet, bindingLayoutType );
-
 		const int parmRing = FroxelFogParmRing( bindingLayoutType );
-		if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN && !frameEmergencyDrained && constantBuffer[bindingLayoutType] != nullptr )
+		if( uniformsChanged[bindingLayoutType] || bindingLayoutTypeChanged || !drawWrittenThisFrame[parmRing] )
 		{
-			const uint32 maxVersions = constantBuffer[bindingLayoutType]->getDesc().maxVersions;
-			if( maxVersions > 32u )
+			renderParmSet_t renderParmSet;
+
+			SelectUniforms( &renderParmSet, bindingLayoutType );
+
+			if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN && !frameEmergencyDrained && constantBuffer[bindingLayoutType] != nullptr )
 			{
-				const int halfRing = ( int )( maxVersions / 2u );
-				if( frameCommits[parmRing] >= halfRing - 16 || frameCommits[parmRing] + prevFrameCommits[parmRing] >= ( int )maxVersions - 16 )
+				const uint32 maxVersions = constantBuffer[bindingLayoutType]->getDesc().maxVersions;
+				if( maxVersions > 32u )
 				{
-					// WP-RR7 (R-11 / RR-D3): in-place GPU drain without closing or executing commandList,
-					// preserving m_VolatileBufferStates and open idRenderLog GPU timer queries.
-					common->Warning( "render parms: emergency Vulkan GC drain on ring %d (frameCommits=%d, prevFrameCommits=%d, maxVersions=%u)",
-									 parmRing, frameCommits[parmRing], prevFrameCommits[parmRing], maxVersions );
-					device->waitForIdle();
-					device->runGarbageCollection();
-					memset( prevFrameCommits, 0, sizeof( prevFrameCommits ) );
-					frameEmergencyDrained = true;
+					const int halfRing = ( int )( maxVersions / 2u );
+					if( frameCommits[parmRing] >= halfRing - 16 || frameCommits[parmRing] + prevFrameCommits[parmRing] >= ( int )maxVersions - 16 )
+					{
+						// WP-RR7 (R-11 / RR-D3): in-place GPU drain without closing or executing commandList,
+						// preserving m_VolatileBufferStates and open idRenderLog GPU timer queries.
+						common->Warning( "render parms: emergency Vulkan GC drain on ring %d (frameCommits=%d, prevFrameCommits=%d, maxVersions=%u)",
+										 parmRing, frameCommits[parmRing], prevFrameCommits[parmRing], maxVersions );
+						device->waitForIdle();
+						device->runGarbageCollection();
+						memset( prevFrameCommits, 0, sizeof( prevFrameCommits ) );
+						memset( prevViewFrameCommits, 0, sizeof( prevViewFrameCommits ) );
+						for( int v = 0; v < VIEW_PARM_COUNT; v++ )
+						{
+							viewUniformsChanged[v] = true;
+						}
+						frameEmergencyDrained = true;
+					}
 				}
 			}
+
+			commandList->writeBuffer( constantBuffer[bindingLayoutType], &renderParmSet, attrs.rpBufSize );
+			frameCommits[parmRing]++;		// F3: one version of the layout's ring ( CheckFrameCommits ); V5e: a fog twin's is its base's ( O2-1 )
+			drawWrittenThisFrame[parmRing] = true;
+			uniformsChanged[bindingLayoutType] = false;
+			didDrawCommit = true;
+
+			frameAllVolCommits++;
+			frameAllVolBytes += attrs.rpBufSize;
+			if( viewSet == VIEW_PARM_SET9 )
+			{
+				frameSet9DrawCommits++;
+				frameSet9DrawBytes += attrs.rpBufSize;
+			}
+			else if( viewSet == VIEW_PARM_SET11 )
+			{
+				frameSet11DrawCommits++;
+				frameSet11DrawBytes += attrs.rpBufSize;
+			}
+
+			// SRS - Writing to a volatile constant buffer no longer ends the renderpass, so indicate state change only if binding layout type has changed
+			//     - for nvrhi Vulkan see related commit https://github.com/NVIDIA-RTX/NVRHI/commit/dafbd407f6fb8b91078da72ca1712dbbd6ac2496
+			//     - for nvrhi DX12 a state change has never been required or activated when writing uniforms to volatile constant buffers
+			stateChanged = bindingLayoutTypeChanged;
 		}
-
-		commandList->writeBuffer( constantBuffer[bindingLayoutType], &renderParmSet, layoutTypeAttributes[bindingLayoutType].rpBufSize );
-		frameCommits[parmRing]++;		// F3: one version of the layout's ring ( CheckFrameCommits ); V5e: a fog twin's is its base's ( O2-1 )
-
-		uniformsChanged[bindingLayoutType] = false;
-
-		// SRS - Writing to a volatile constant buffer no longer ends the renderpass, so indicate state change only if binding layout type has changed
-		//     - for nvrhi Vulkan see related commit https://github.com/NVIDIA-RTX/NVRHI/commit/dafbd407f6fb8b91078da72ca1712dbbd6ac2496
-		//     - for nvrhi DX12 a state change has never been required or activated when writing uniforms to volatile constant buffers
-		return bindingLayoutTypeChanged;
 	}
 
-	return false;
+	if( didDrawCommit || viewWasDirty )
+	{
+		if( viewSet == VIEW_PARM_SET9 )
+		{
+			frameSet9MonoCommits++;
+		}
+		else if( viewSet == VIEW_PARM_SET11 )
+		{
+			frameSet11MonoCommits++;
+		}
+	}
+
+	// WP-RR7 Stage 2 (R-11 / RR-D3): commit Set 9 / Set 11 view & light volatile CB (b3).
+	// When r_parmViewSplit is 1, only upload when a view/light parm changed or on first use after commandList->open().
+	// When r_parmViewSplit is 0, upload on every Set 9 / Set 11 draw to verify exact dirty-tracking parity.
+	if( viewSet >= 0 && viewSet < VIEW_PARM_COUNT && viewConstantBuffer[viewSet] != nullptr )
+	{
+		if( !r_parmViewSplit.GetBool() || viewUniformsChanged[viewSet] || !viewWrittenThisFrame[viewSet] )
+		{
+			renderParmSet_t viewParmSet;
+			SelectViewUniforms( &viewParmSet, viewSet );
+
+			if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN && !frameEmergencyDrained )
+			{
+				const uint32 maxVersions = viewConstantBuffer[viewSet]->getDesc().maxVersions;
+				if( maxVersions > 32u )
+				{
+					const int halfRing = ( int )( maxVersions / 2u );
+					if( viewFrameCommits[viewSet] >= halfRing - 16 || viewFrameCommits[viewSet] + prevViewFrameCommits[viewSet] >= ( int )maxVersions - 16 )
+					{
+						common->Warning( "render parms: emergency Vulkan GC drain on view ring %d (frameCommits=%d, prevFrameCommits=%d, maxVersions=%u)",
+										 viewSet, viewFrameCommits[viewSet], prevViewFrameCommits[viewSet], maxVersions );
+						device->waitForIdle();
+						device->runGarbageCollection();
+						memset( prevFrameCommits, 0, sizeof( prevFrameCommits ) );
+						memset( prevViewFrameCommits, 0, sizeof( prevViewFrameCommits ) );
+						for( int v = 0; v < VIEW_PARM_COUNT; v++ )
+						{
+							viewUniformsChanged[v] = true;
+						}
+						frameEmergencyDrained = true;
+					}
+				}
+			}
+
+			commandList->writeBuffer( viewConstantBuffer[viewSet], &viewParmSet, viewBufSize[viewSet] );
+			viewFrameCommits[viewSet]++;
+			viewUniformsChanged[viewSet] = false;
+			viewWrittenThisFrame[viewSet] = true;
+
+			frameAllVolCommits++;
+			frameAllVolBytes += viewBufSize[viewSet];
+			if( viewSet == VIEW_PARM_SET9 )
+			{
+				frameSet9ViewCommits++;
+				frameSet9ViewBytes += viewBufSize[viewSet];
+			}
+			else
+			{
+				frameSet11ViewCommits++;
+				frameSet11ViewBytes += viewBufSize[viewSet];
+			}
+		}
+	}
+
+	return stateChanged;
 }
 
 void idRenderProgManager::CommitPushConstants( nvrhi::ICommandList* commandList, int bindingLayoutType )
@@ -781,5 +942,55 @@ void idRenderProgManager::CheckFrameCommits()
 		prevFrameCommits[i] = frameCommits[i];
 		frameCommits[i] = 0;
 	}
+	for( int v = 0; v < VIEW_PARM_COUNT; v++ )
+	{
+		if( ring && viewConstantBuffer[v] != nullptr )
+		{
+			const uint32 maxVersions = viewConstantBuffer[v]->getDesc().maxVersions;
+			const int halfRing = ( int )( maxVersions / 2u );
+			const int loudThreshold = ( halfRing * 3 ) / 4;
+			if( loudThreshold > 0 && viewFrameCommits[v] > loudThreshold && !viewFrameCommitsWarned[v] )
+			{
+				viewFrameCommitsWarned[v] = true;
+				common->Warning( "render parms: notice only, nothing has failed. View CB ring %d committed %d times in one frame (threshold %d of %d half-ring, %d maxVersions)",
+								 v, viewFrameCommits[v], loudThreshold, halfRing, ( int )maxVersions );
+			}
+		}
+		prevViewFrameCommits[v] = viewFrameCommits[v];
+		viewFrameCommits[v] = 0;
+	}
+
+	const int statsMode = r_showRenderParmStats.GetInteger();
+	statsFrameCounter++;
+	if( statsMode > 0 && ( statsMode >= 2 || ( statsFrameCounter % 60 ) == 0 ) )
+	{
+		const uint64 monoSet9Bytes = frameSet9MonoCommits * ( uint64 )( ( rpMaximalSet9.Num() + rpViewSet9.Num() ) * sizeof( idVec4 ) );
+		const uint64 monoSet11Bytes = frameSet11MonoCommits * ( uint64 )( ( rpMaximalSet11.Num() + rpViewSet11.Num() ) * sizeof( idVec4 ) );
+		const uint64 splitSet9Bytes = frameSet9DrawBytes + frameSet9ViewBytes;
+		const uint64 splitSet11Bytes = frameSet11DrawBytes + frameSet11ViewBytes;
+		common->Printf( "rpStats[split=%d]: allVol=%llu commits (%llu B) | Set9 draws=%llu drawCB=%llu(%llu B) viewCB=%llu(%llu B) total=%llu B (mono=%llu/%llu B) | Set11 draws=%llu drawCB=%llu(%llu B) viewCB=%llu(%llu B) total=%llu B (mono=%llu/%llu B)\n",
+						r_parmViewSplit.GetBool() ? 1 : 0,
+						( unsigned long long )frameAllVolCommits, ( unsigned long long )frameAllVolBytes,
+						( unsigned long long )frameSet9Draws, ( unsigned long long )frameSet9DrawCommits, ( unsigned long long )frameSet9DrawBytes,
+						( unsigned long long )frameSet9ViewCommits, ( unsigned long long )frameSet9ViewBytes,
+						( unsigned long long )splitSet9Bytes, ( unsigned long long )frameSet9MonoCommits, ( unsigned long long )monoSet9Bytes,
+						( unsigned long long )frameSet11Draws, ( unsigned long long )frameSet11DrawCommits, ( unsigned long long )frameSet11DrawBytes,
+						( unsigned long long )frameSet11ViewCommits, ( unsigned long long )frameSet11ViewBytes,
+						( unsigned long long )splitSet11Bytes, ( unsigned long long )frameSet11MonoCommits, ( unsigned long long )monoSet11Bytes );
+	}
+	frameAllVolCommits = 0;
+	frameAllVolBytes = 0;
+	frameSet9Draws = 0;
+	frameSet9MonoCommits = 0;
+	frameSet9DrawCommits = 0;
+	frameSet9DrawBytes = 0;
+	frameSet9ViewCommits = 0;
+	frameSet9ViewBytes = 0;
+	frameSet11Draws = 0;
+	frameSet11MonoCommits = 0;
+	frameSet11DrawCommits = 0;
+	frameSet11DrawBytes = 0;
+	frameSet11ViewCommits = 0;
+	frameSet11ViewBytes = 0;
 	frameEmergencyDrained = false;
 }
