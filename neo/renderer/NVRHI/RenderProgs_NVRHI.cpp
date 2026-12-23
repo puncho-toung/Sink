@@ -495,7 +495,8 @@ void idRenderProgManager::SelectUniforms( renderParmSet_t* renderParmSet, int bi
 	{
 		case renderParmSet0:
 		{
-			for( int i = 0; i < rpMinimalSet0.Num(); i++ )
+			const int count = Min( rpMinimalSet0.Num(), ( int )( layoutTypeAttributes[bindingLayoutType].rpBufSize / sizeof( idVec4 ) ) );
+			for( int i = 0; i < count; i++ )
 			{
 				memcpy( &renderParmSet->nominalSet[i], &uniforms[rpMinimalSet0[i]], sizeof( idVec4 ) );
 			}
@@ -522,20 +523,46 @@ void idRenderProgManager::SelectUniforms( renderParmSet_t* renderParmSet, int bi
 
 		case renderParmSet3:
 		{
-			const int count = Min( rpNominalSet3.Num(), ( int )( layoutTypeAttributes[bindingLayoutType].rpBufSize / sizeof( idVec4 ) ) );
-			for( int i = 0; i < count; i++ )
+			if( bindingLayoutType == BINDING_LAYOUT_GBUFFER_WINDSWAY )
 			{
-				memcpy( &renderParmSet->maximalSet[i], &uniforms[rpNominalSet3[i]], sizeof( idVec4 ) );
+				const int baseCount = rpNominalSet3.Num() - 1;
+				for( int i = 0; i < baseCount; i++ )
+				{
+					memcpy( &renderParmSet->maximalSet[i], &uniforms[rpNominalSet3[i]], sizeof( idVec4 ) );
+				}
+				memcpy( &renderParmSet->maximalSet[baseCount + 0], &uniforms[RENDERPARM_WIND_DIR_PHASE_OS], sizeof( idVec4 ) );
+				memcpy( &renderParmSet->maximalSet[baseCount + 1], &uniforms[RENDERPARM_WIND_AMPS_TIME], sizeof( idVec4 ) );
+			}
+			else
+			{
+				const int count = Min( rpNominalSet3.Num(), ( int )( layoutTypeAttributes[bindingLayoutType].rpBufSize / sizeof( idVec4 ) ) );
+				for( int i = 0; i < count; i++ )
+				{
+					memcpy( &renderParmSet->maximalSet[i], &uniforms[rpNominalSet3[i]], sizeof( idVec4 ) );
+				}
 			}
 			break;
 		}
 
 		case renderParmSet4:
 		{
-			const int count = Min( rpNominalSet4.Num(), ( int )( layoutTypeAttributes[bindingLayoutType].rpBufSize / sizeof( idVec4 ) ) );
-			for( int i = 0; i < count; i++ )
+			if( bindingLayoutType == BINDING_LAYOUT_TEXTURE_WINDSWAY )
 			{
-				memcpy( &renderParmSet->maximalSet[i], &uniforms[rpNominalSet4[i]], sizeof( idVec4 ) );
+				const int baseCount = rpNominalSet4.Num() - 1;
+				for( int i = 0; i < baseCount; i++ )
+				{
+					memcpy( &renderParmSet->maximalSet[i], &uniforms[rpNominalSet4[i]], sizeof( idVec4 ) );
+				}
+				memcpy( &renderParmSet->maximalSet[baseCount + 0], &uniforms[RENDERPARM_WIND_DIR_PHASE_OS], sizeof( idVec4 ) );
+				memcpy( &renderParmSet->maximalSet[baseCount + 1], &uniforms[RENDERPARM_WIND_AMPS_TIME], sizeof( idVec4 ) );
+			}
+			else
+			{
+				const int count = Min( rpNominalSet4.Num(), ( int )( layoutTypeAttributes[bindingLayoutType].rpBufSize / sizeof( idVec4 ) ) );
+				for( int i = 0; i < count; i++ )
+				{
+					memcpy( &renderParmSet->maximalSet[i], &uniforms[rpNominalSet4[i]], sizeof( idVec4 ) );
+				}
 			}
 			break;
 		}

@@ -96,6 +96,8 @@ struct renderParmSet11_t
 	float4 rpDiffuseSlotParms;	// tint: xyz linear tint, w strength 0..1; wear: xyz linear wear albedo, w = float( ( strQ << 12 ) | shiftQ ) ( 12-bit strength, 12-bit roughness shift, 2047 = 0 ); none / retroreflective: unused
 	float4 rpSpecGParms;		// w = blanket scalar metallic 0..1 ( read when rpShading.z bit 14 ); sheen: x = ( R12 << 12 ) | G12, y = ( B12 << 12 ) | rough12, z = strength; sss: x strength, y bleed; clearcoat: x strength, y coat roughness 0.045..1
 	float4 rpJointOffset;		// F9: raw uint32 vec4 base offset in .x ( decoded via asuint() )
+	float4 rpWindDirPhaseOS;	// WP-RR9: .xyz = object-space windDir * intensity, .w = entity spatial phase
+	float4 rpWindAmpsAndTime;	// WP-RR9: Mode 1/2 wind amps & time (0 = off)
 };
 
 #if USE_PUSH_CONSTANTS

@@ -26,6 +26,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 // Keeps bit-identical clip position ( dot4 rpMVPmatrix + psxVertexJitter ) for EQUAL depth prepass.
 #include "global_inc.hlsl"
 #include "renderParmSet9.inc.hlsl"
+#include "wind_sway.inc.hlsl"
 
 // *INDENT-OFF*
 struct VS_IN
@@ -40,7 +41,7 @@ struct VS_IN
 
 struct VS_OUT
 {
-	float4 position		: SV_Position;
+	precise float4 position		: SV_Position;
 	float4 texcoord0	: TEXCOORD0_centroid;
 	float4 texcoord1	: TEXCOORD1_centroid;
 	float4 texcoord2	: TEXCOORD2_centroid;
@@ -60,6 +61,7 @@ void main( VS_IN vertex, out VS_OUT result )
 	float3 vBitangent = cross( vNormal.xyz, vTangent.xyz ) * vTangent.w;
 
 	float4 modelPosition = vertex.position;
+	modelPosition = float4( ApplyWindSwayOS( modelPosition.xyz, vNormal.xyz, vertex.color, pc.rpWindDirPhaseOS, pc.rpWindAmpsAndTime ), 1.0 );
 	float3 normal = vNormal.xyz;
 	float3 tangent = vTangent.xyz;
 	float3 bitangent = vBitangent.xyz;

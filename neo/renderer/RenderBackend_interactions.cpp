@@ -2087,6 +2087,9 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 				// RB end
 			}
 
+			// WP-RR9: set per-surface GPU wind sway parms (zeroes cleanly when switching back to non-wind)
+			RB_SetWindSwayParms( surf->space, surf->jointCache ? NULL : surfaceShader );
+
 			// check for the fast path ( MS A2: not for an anisotropic material, whose anisotropy the fast path cannot carry;
 			// WP-RETRO ( Wave 1A ): nor for a retroreflective one in a retro view, whose packed parms it cannot carry either )
 			if( surfaceShader->GetFastPathBumpImage() && !r_skipInteractionFastPath.GetBool() && surfaceShader->GetAnisotropy() == 0.0f

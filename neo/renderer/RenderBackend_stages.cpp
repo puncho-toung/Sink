@@ -1654,6 +1654,11 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 					{
 						renderProgManager.BindShader_TextureVertexColorFog();		// TRACK V ( V5 )
 					}
+					else if( !surf->space->isGuiSurface && r_windSway.GetBool() && shader->HasWindSway() )
+					{
+						RB_SetWindSwayParms( surf->space, shader );
+						renderProgManager.BindShader_TextureVertexColorWindSway();
+					}
 					else
 					{
 						renderProgManager.BindShader_TextureVertexColor();

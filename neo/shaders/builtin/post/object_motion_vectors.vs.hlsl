@@ -16,6 +16,10 @@ This file is part of the Doom 3 BFG Edition GPL Source Code ("Doom 3 BFG Edition
 #define MV_MODE 0
 #endif
 
+#if MV_MODE == 0
+#include "wind_sway.inc.hlsl"
+#endif
+
 // *INDENT-OFF*
 struct ObjectMotionVectorsConstants
 {
@@ -23,7 +27,7 @@ struct ObjectMotionVectorsConstants
 	float4 currUnjitteredMVP[4];
 	float4 prevUnjitteredMVP[4];
 	float4 viewportSize;		// xy = (w, h), zw = (1/w, 1/h)
-	float4 pad[3];				// pad[0].xy = asuint(currJointVecOffset, prevJointVecOffset) for MV_MODE == 1
+	float4 pad[3];				// MV_MODE==1: pad[0].xy = joint offsets; MV_MODE==0: pad[0]=windDirPhaseOS, pad[1]=windAmpsAndTime, pad[2]=(prevWindDirOS, prevWindTime)
 };
 
 cbuffer c_ObjectMotionVectors : register( b0 )
@@ -47,12 +51,14 @@ struct VS_IN
 	float4 color2       : COLOR1;
 #else
 	float3 position     : POSITION;
+	float4 normal       : NORMAL;
+	float4 color        : COLOR0;
 #endif
 };
 
 struct VS_OUT
 {
-	float4 position : SV_Position;
+	precise float4 position : SV_Position;
 	float4 currClip : TEXCOORD0;
 	float4 prevClip : TEXCOORD1;
 };
@@ -116,8 +122,18 @@ void main( VS_IN vertex, out VS_OUT result )
 	prevLocalPos.z = dot( prevMatZ, restPos );
 	prevLocalPos.w = 1.0;
 #else
-	const float4 currLocalPos = float4( vertex.position, 1.0 );
-	const float4 prevLocalPos = currLocalPos;
+	float3 currPosOS = vertex.position;
+	float3 prevPosOS = vertex.position;
+	if( g_ObjMV.pad[1].w != 0.0 )
+	{
+		const float3 normalOS = vertex.normal.xyz * 2.0 - 1.0;
+		currPosOS = ApplyWindSwayOS( vertex.position, normalOS, vertex.color, g_ObjMV.pad[0], g_ObjMV.pad[1] );
+		const float4 prevWindDirPhaseOS = float4( g_ObjMV.pad[2].xyz, g_ObjMV.pad[0].w );
+		const float4 prevWindAmpsAndTime = float4( g_ObjMV.pad[1].xyz, g_ObjMV.pad[2].w );
+		prevPosOS = ApplyWindSwayOS( vertex.position, normalOS, vertex.color, prevWindDirPhaseOS, prevWindAmpsAndTime );
+	}
+	const float4 currLocalPos = float4( currPosOS, 1.0 );
+	const float4 prevLocalPos = float4( prevPosOS, 1.0 );
 #endif
 
 	result.position.x = dot( g_ObjMV.currMVP[0], currLocalPos );

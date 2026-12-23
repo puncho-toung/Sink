@@ -528,7 +528,9 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 
 	case BINDING_LAYOUT_DEFAULT:
 	case BINDING_LAYOUT_GBUFFER:
+	case BINDING_LAYOUT_GBUFFER_WINDSWAY:
 	case BINDING_LAYOUT_TEXTURE:
+	case BINDING_LAYOUT_TEXTURE_WINDSWAY:
 	case BINDING_LAYOUT_TEXGEN:
 	case BINDING_LAYOUT_LEGACY:
 	case BINDING_LAYOUT_DEBUG:
@@ -618,6 +620,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	}
 	break;
 	case BINDING_LAYOUT_CONSTANT_BUFFER_ONLY:
+	case BINDING_LAYOUT_DEPTH_WINDSWAY:
 	{
 		if( desc[0].bindings.empty() )
 		{
@@ -629,6 +632,26 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		else
 		{
 			desc[0].bindings[0] = uniformsBindingSetItem;
+		}
+	}
+	break;
+	case BINDING_LAYOUT_DEPTH_INSTANCED:
+	case BINDING_LAYOUT_DEPTH_INSTANCED_WINDSWAY:
+	{
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentDepthInstanceBuffer, nvrhi::Format::UNKNOWN, nvrhi::EntireBuffer )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[0].bindings;
+			bindings[0] = uniformsBindingSetItem;
+			bindings[1].resourceHandle = currentDepthInstanceBuffer;
+			bindings[1].range = nvrhi::EntireBuffer;
 		}
 	}
 	break;

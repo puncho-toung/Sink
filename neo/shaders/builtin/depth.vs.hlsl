@@ -28,11 +28,24 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "global_inc.hlsl"
 #include "renderParmSet0.inc.hlsl"
+#if defined( USE_WIND_SWAY ) && USE_WIND_SWAY
+#include "wind_sway.inc.hlsl"
+#endif
 
 
 // *INDENT-OFF*
 #if USE_GPU_SKINNING
 StructuredBuffer<float4> matrices : register(t11);
+#elif defined( USE_INSTANCING ) && USE_INSTANCING
+struct depthInstance_t
+{
+	float4 mvpX;
+	float4 mvpY;
+	float4 mvpZ;
+	float4 mvpW;
+	float4 windDirPhaseOS;
+};
+StructuredBuffer<depthInstance_t> t_DepthInstances : register(t11);
 #endif
 
 struct VS_IN
@@ -47,11 +60,15 @@ struct VS_IN
 
 struct VS_OUT
 {
-	float4 position : SV_Position;
+	precise float4 position : SV_Position;
 };
 // *INDENT-ON*
 
-void main( VS_IN vertex, out VS_OUT result )
+void main( VS_IN vertex,
+#if defined( USE_INSTANCING ) && USE_INSTANCING
+	uint instanceId : SV_InstanceID,
+#endif
+	out VS_OUT result )
 {
 #if USE_GPU_SKINNING
 	//--------------------------------------------------------------
@@ -97,10 +114,25 @@ void main( VS_IN vertex, out VS_OUT result )
 	result.position.z = dot4( modelPosition, pc.rpMVPmatrixZ );
 	result.position.w = dot4( modelPosition, pc.rpMVPmatrixW );
 #else
-	result.position.x = dot4( vertex.position, pc.rpMVPmatrixX );
-	result.position.y = dot4( vertex.position, pc.rpMVPmatrixY );
-	result.position.z = dot4( vertex.position, pc.rpMVPmatrixZ );
-	result.position.w = dot4( vertex.position, pc.rpMVPmatrixW );
+	float4 modelPosition = vertex.position;
+#if defined( USE_INSTANCING ) && USE_INSTANCING
+	const depthInstance_t inst = t_DepthInstances[ asuint( pc.rpJointOffset.x ) + instanceId ];
+	#if defined( USE_WIND_SWAY ) && USE_WIND_SWAY
+	modelPosition = float4( ApplyWindSwayOS( modelPosition.xyz, vertex.normal.xyz * 2.0 - 1.0, vertex.color, inst.windDirPhaseOS, pc.rpWindAmpsAndTime ), 1.0 );
+	#endif
+	result.position.x = dot4( modelPosition, inst.mvpX );
+	result.position.y = dot4( modelPosition, inst.mvpY );
+	result.position.z = dot4( modelPosition, inst.mvpZ );
+	result.position.w = dot4( modelPosition, inst.mvpW );
+#else
+	#if defined( USE_WIND_SWAY ) && USE_WIND_SWAY
+	modelPosition = float4( ApplyWindSwayOS( modelPosition.xyz, vertex.normal.xyz * 2.0 - 1.0, vertex.color, pc.rpWindDirPhaseOS, pc.rpWindAmpsAndTime ), 1.0 );
+	#endif
+	result.position.x = dot4( modelPosition, pc.rpMVPmatrixX );
+	result.position.y = dot4( modelPosition, pc.rpMVPmatrixY );
+	result.position.z = dot4( modelPosition, pc.rpMVPmatrixZ );
+	result.position.w = dot4( modelPosition, pc.rpMVPmatrixW );
+#endif
 #endif
 
 	result.position.xyz = psxVertexJitter( pc.rpPSXDistortions, pc.rpProjectionMatrixW, result.position );

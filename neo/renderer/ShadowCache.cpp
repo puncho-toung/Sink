@@ -2065,6 +2065,11 @@ bool R_ShadowCacheSurfaceCacheable( const idMaterial* shader )
 	{
 		return false;
 	}
+	// WP-RR9: swaying foliage/tarps deform in vertex shaders every frame and must never freeze into static shadow-cache tiles
+	if( shader->HasWindSway() )
+	{
+		return false;
+	}
 	if( shader->Coverage() == MC_PERFORATED )
 	{
 		if( shader->ConstantRegisters() == NULL )
