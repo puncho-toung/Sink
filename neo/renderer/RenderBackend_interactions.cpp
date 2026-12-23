@@ -1591,7 +1591,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	}
 
 	// WP-RR11: Set 3 (gbuffer.ps.hlsl) has no RENDERPARM_SHADING; signal splat-active via rpSpecularMatrixT.z > 0.5
-	if( gbufferOnly && !ssrRoughSurf && !dualLayerActive )
+	if( gbufferOnly && !ssrRoughSurf && !dualLayerActive && !flowMapActive )
 	{
 		const float* curSpecT = renderProgManager.GetUniformValue( RENDERPARM_SPECULARMATRIX_T );
 		const float wantSplatFlag = drawWorldSplat ? 1.0f : 0.0f;
