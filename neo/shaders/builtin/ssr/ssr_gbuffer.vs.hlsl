@@ -132,7 +132,7 @@ void main( VS_IN vertex, out VS_OUT result )
 	result.position.z = dot4( modelPosition, pc.rpMVPmatrixZ );
 	result.position.w = dot4( modelPosition, pc.rpMVPmatrixW );
 
-	result.position.xyz = psxVertexJitter( pc.rpPSXDistortions, pc.rpProjectionMatrixW, result.position );
+	result.position.xyz = psxVertexJitter( pv.rpPSXDistortions, pv.rpProjectionMatrixW, result.position );
 
 	float4 defaultTexCoord = float4( 0.0f, 0.5f, 0.0f, 1.0f );
 
@@ -148,7 +148,7 @@ void main( VS_IN vertex, out VS_OUT result )
 	result.texcoord2.x = dot4( vertex.texcoord.xy, pc.rpSpecularMatrixS );
 	result.texcoord2.y = dot4( vertex.texcoord.xy, pc.rpSpecularMatrixT );
 
-	if( pc.rpPSXDistortions.z > 0.0 )
+	if( pv.rpPSXDistortions.z > 0.0 )
 	{
 		float distance = length( pc.rpLocalViewOrigin - modelPosition );
 		float warp = psxAffineWarp( distance );

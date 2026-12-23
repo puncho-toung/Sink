@@ -116,6 +116,9 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	{
 		uniformsBindingSetItem = nvrhi::BindingSetItem::PushConstants( 0, renderProgManager.layoutTypeAttributes[type].rpBufSize );
 	}
+	// WP-RR7 Stage 2 (R-11 / RR-D3): Set 9 / Set 11 view/light-frequency volatile CB at b3 in Set 0
+	nvrhi::IBuffer* viewParamCb = renderProgManager.ViewConstantBuffer( type );
+	auto viewUniformsBindingSetItem = nvrhi::BindingSetItem::ConstantBuffer( RP_VIEWPARMS_SLOT, viewParamCb, range );
 
 	// WP-RR11: active world-splat atlas handles (always non-null, falling back to 1x1x1 / 32B dummies at 0 splats)
 	nvrhi::ITexture* splatAtlasTex = ( worldSplatAtlasTex != nullptr ) ? worldSplatAtlasTex : worldSplatDummyAtlas.Get();
@@ -510,25 +513,28 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 				desc[0].bindings =
 				{
 					uniformsBindingSetItem,
+					viewUniformsBindingSetItem,
 					nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
 				};
 			}
 			else
 			{
 				desc[0].bindings[0] = uniformsBindingSetItem;
-				desc[0].bindings[1].resourceHandle = currentJointBuffer;
-				desc[0].bindings[1].range = jointBufferRange;
+				desc[0].bindings[1] = viewUniformsBindingSetItem;
+				desc[0].bindings[2].resourceHandle = currentJointBuffer;
+				desc[0].bindings[2].range = jointBufferRange;
 			}
 		}
 		else
 		{
 			if( desc[0].bindings.empty() )
 			{
-				desc[0].bindings = { uniformsBindingSetItem };
+				desc[0].bindings = { uniformsBindingSetItem, viewUniformsBindingSetItem };
 			}
 			else
 			{
 				desc[0].bindings[0] = uniformsBindingSetItem;
+				desc[0].bindings[1] = viewUniformsBindingSetItem;
 			}
 		}
 
@@ -998,6 +1004,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[0].bindings =
 			{
 				uniformsBindingSetItem,
+				viewUniformsBindingSetItem,
 				nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, woundsBuf ),
 				nvrhi::BindingSetItem::Texture_SRV( 38, woundMaskTex )
 			};
@@ -1005,8 +1012,9 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		else
 		{
 			desc[0].bindings[0] = uniformsBindingSetItem;
-			desc[0].bindings[1].resourceHandle = woundsBuf;
-			desc[0].bindings[2].resourceHandle = woundMaskTex;
+			desc[0].bindings[1] = viewUniformsBindingSetItem;
+			desc[0].bindings[2].resourceHandle = woundsBuf;
+			desc[0].bindings[3].resourceHandle = woundMaskTex;
 		}
 
 		if( desc[1].bindings.empty() )
@@ -1106,6 +1114,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[0].bindings =
 			{
 				uniformsBindingSetItem,
+				viewUniformsBindingSetItem,
 				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange ),
 				nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, woundsBuf ),
 				nvrhi::BindingSetItem::Texture_SRV( 38, woundMaskTex )
@@ -1115,10 +1124,11 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		{
 			auto& bindings = desc[0].bindings;
 			bindings[0] = uniformsBindingSetItem;
-			bindings[1].resourceHandle = currentJointBuffer;
-			bindings[1].range = jointBufferRange;
-			bindings[2].resourceHandle = woundsBuf;
-			bindings[3].resourceHandle = woundMaskTex;
+			bindings[1] = viewUniformsBindingSetItem;
+			bindings[2].resourceHandle = currentJointBuffer;
+			bindings[2].range = jointBufferRange;
+			bindings[3].resourceHandle = woundsBuf;
+			bindings[4].resourceHandle = woundMaskTex;
 		}
 
 		if( desc[1].bindings.empty() )
@@ -1419,6 +1429,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[0].bindings =
 			{
 				uniformsBindingSetItem,
+				viewUniformsBindingSetItem,
 				nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, woundsBuf ),
 				nvrhi::BindingSetItem::Texture_SRV( 38, woundMaskTex )
 			};
@@ -1426,8 +1437,9 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		else
 		{
 			desc[0].bindings[0] = uniformsBindingSetItem;
-			desc[0].bindings[1].resourceHandle = woundsBuf;
-			desc[0].bindings[2].resourceHandle = woundMaskTex;
+			desc[0].bindings[1] = viewUniformsBindingSetItem;
+			desc[0].bindings[2].resourceHandle = woundsBuf;
+			desc[0].bindings[3].resourceHandle = woundMaskTex;
 		}
 
 		// materials: 1
@@ -1530,6 +1542,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[0].bindings =
 			{
 				uniformsBindingSetItem,
+				viewUniformsBindingSetItem,
 				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange ),
 				nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, woundsBuf ),
 				nvrhi::BindingSetItem::Texture_SRV( 38, woundMaskTex )
@@ -1539,10 +1552,11 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		{
 			auto& bindings = desc[0].bindings;
 			bindings[0] = uniformsBindingSetItem;
-			bindings[1].resourceHandle = currentJointBuffer;
-			bindings[1].range = jointBufferRange;
-			bindings[2].resourceHandle = woundsBuf;
-			bindings[3].resourceHandle = woundMaskTex;
+			bindings[1] = viewUniformsBindingSetItem;
+			bindings[2].resourceHandle = currentJointBuffer;
+			bindings[2].range = jointBufferRange;
+			bindings[3].resourceHandle = woundsBuf;
+			bindings[4].resourceHandle = woundMaskTex;
 		}
 
 		// materials: 1
@@ -2320,6 +2334,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[0].bindings =
 			{
 				uniformsBindingSetItem,
+				viewUniformsBindingSetItem,
 				nvrhi::BindingSetItem::PushConstants( RP_SURFLIGHTS_SLOT, sizeof( idVec4 ) ),
 				nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, woundsBuf ),
 				nvrhi::BindingSetItem::Texture_SRV( 38, woundMaskTex )
@@ -2328,8 +2343,9 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		else
 		{
 			desc[0].bindings[0] = uniformsBindingSetItem;
-			desc[0].bindings[2].resourceHandle = woundsBuf;
-			desc[0].bindings[3].resourceHandle = woundMaskTex;
+			desc[0].bindings[1] = viewUniformsBindingSetItem;
+			desc[0].bindings[3].resourceHandle = woundsBuf;
+			desc[0].bindings[4].resourceHandle = woundMaskTex;
 		}
 
 		if( desc[1].bindings.empty() )
@@ -2477,6 +2493,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[0].bindings =
 			{
 				uniformsBindingSetItem,
+				viewUniformsBindingSetItem,
 				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange ),
 				nvrhi::BindingSetItem::PushConstants( RP_SURFLIGHTS_SLOT, sizeof( idVec4 ) ),	// F3: the per-draw lane
 				nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, woundsBuf ),
@@ -2487,10 +2504,11 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		{
 			auto& bindings = desc[0].bindings;
 			bindings[0] = uniformsBindingSetItem;
-			bindings[1].resourceHandle = currentJointBuffer;
-			bindings[1].range = jointBufferRange;
-			bindings[3].resourceHandle = woundsBuf;
-			bindings[4].resourceHandle = woundMaskTex;
+			bindings[1] = viewUniformsBindingSetItem;
+			bindings[2].resourceHandle = currentJointBuffer;
+			bindings[2].range = jointBufferRange;
+			bindings[4].resourceHandle = woundsBuf;
+			bindings[5].resourceHandle = woundMaskTex;
 		}
 
 		if( desc[1].bindings.empty() )
@@ -2782,6 +2800,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[0].bindings =
 			{
 				uniformsBindingSetItem,
+				viewUniformsBindingSetItem,
 				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange ),
 				nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, woundsBuf ),
 				nvrhi::BindingSetItem::Texture_SRV( 38, woundMaskTex )
@@ -2792,6 +2811,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[0].bindings =
 			{
 				uniformsBindingSetItem,
+				viewUniformsBindingSetItem,
 				nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, woundsBuf ),
 				nvrhi::BindingSetItem::Texture_SRV( 38, woundMaskTex )
 			};
@@ -2977,6 +2997,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[0].bindings =
 			{
 				uniformsBindingSetItem,
+				viewUniformsBindingSetItem,
 				nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, woundsBuf ),
 				nvrhi::BindingSetItem::Texture_SRV( 38, woundMaskTex )
 			};
@@ -2984,8 +3005,9 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		else
 		{
 			desc[0].bindings[0] = uniformsBindingSetItem;
-			desc[0].bindings[1].resourceHandle = woundsBuf;
-			desc[0].bindings[2].resourceHandle = woundMaskTex;
+			desc[0].bindings[1] = viewUniformsBindingSetItem;
+			desc[0].bindings[2].resourceHandle = woundsBuf;
+			desc[0].bindings[3].resourceHandle = woundMaskTex;
 		}
 
 		// materials: 1
@@ -3091,6 +3113,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[0].bindings =
 			{
 				uniformsBindingSetItem,
+				viewUniformsBindingSetItem,
 				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange ),
 				nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, woundsBuf ),
 				nvrhi::BindingSetItem::Texture_SRV( 38, woundMaskTex )
@@ -3100,10 +3123,11 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		{
 			auto& bindings = desc[0].bindings;
 			bindings[0] = uniformsBindingSetItem;
-			bindings[1].resourceHandle = currentJointBuffer;
-			bindings[1].range = jointBufferRange;
-			bindings[2].resourceHandle = woundsBuf;
-			bindings[3].resourceHandle = woundMaskTex;
+			bindings[1] = viewUniformsBindingSetItem;
+			bindings[2].resourceHandle = currentJointBuffer;
+			bindings[2].range = jointBufferRange;
+			bindings[3].resourceHandle = woundsBuf;
+			bindings[4].resourceHandle = woundMaskTex;
 		}
 
 		// materials: 1

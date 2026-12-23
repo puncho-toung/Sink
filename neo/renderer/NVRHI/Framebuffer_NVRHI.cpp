@@ -702,6 +702,7 @@ void Framebuffer::ResizeFramebuffers( bool reloadImages )
 void Framebuffer::ReloadImages()
 {
 	backEnd.commandList->open();
+	renderProgManager.StartFrame();
 	globalImages->ldrImage->Reload( false, backEnd.commandList );
 	globalImages->currentRenderImage->Reload( false, backEnd.commandList );
 	globalImages->currentDepthImage->Reload( false, backEnd.commandList );

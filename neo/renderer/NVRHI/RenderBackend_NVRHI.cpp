@@ -1231,6 +1231,7 @@ void idRenderBackend::GL_StartFrame()
 #endif
 
 	commandList->open();
+	renderProgManager.StartFrame();
 	fhImmediateMode::StartFrame();	//puncho - Phase 2C K5 fix1: the frame's debug draws from the immediate buffer's start
 
 	// WP-RR9: rotate per-frame depth/shadow instance ring slot & reset cursor

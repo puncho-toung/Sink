@@ -112,7 +112,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	float2 baseUV = fragment.texcoord1.xy;
 
 	// PSX affine texture mapping
-	if( pc.rpPSXDistortions.z > 0.0 )
+	if( pv.rpPSXDistortions.z > 0.0 )
 	{
 		bumpUV /= fragment.texcoord0.z;
 		specUV /= fragment.texcoord0.z;
@@ -122,7 +122,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	// ---- WP-R0 ( Wave 1A ): keep exact legacy path when r_gbufferNormalFix == 0 ( w >= 0.0 );
 	// when < 0.0 perform a single t_Normal fetch via s_Material, guard sqrt, apply MS_LIVE bump contrast &
 	// aniso bent-normal parity, weight complementary vertex blends and output alpha * w ----
-	const bool gbufFix = ( pc.rpPSXDistortions.w < 0.0 );
+	const bool gbufFix = ( pv.rpPSXDistortions.w < 0.0 );
 	float4 bumpMap = t_Normal.Sample( s_Material, bumpUV );
 	float4 specMapSRGB = t_Specular.Sample( s_Material, specUV );
 
@@ -133,7 +133,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	fwdLocalNormal = normalize( fwdLocalNormal );
 
 #if defined( USE_FLOWMAP ) && USE_FLOWMAP
-	const float3 flowViewW = normalize( pc.rpGlobalEyePos.xyz - fragment.texcoord7.xyz );
+	const float3 flowViewW = normalize( pv.rpGlobalEyePos.xyz - fragment.texcoord7.xyz );
 	const float3 flowT = float3( fragment.texcoord4.x, fragment.texcoord5.x, fragment.texcoord6.x );
 	const float3 flowB = float3( fragment.texcoord4.y, fragment.texcoord5.y, fragment.texcoord6.y );
 	const float3 flowN = float3( fragment.texcoord4.z, fragment.texcoord5.z, fragment.texcoord6.z );
@@ -163,7 +163,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	[branch]
 	if( t1On )
 	{
-		xSpecAdd = SpecularAAKernel( fwdLocalNormal, pc.rpShadingTune.w );
+		xSpecAdd = SpecularAAKernel( fwdLocalNormal, pv.rpShadingTune.w );
 	}
 	if( nvOn )
 	{
@@ -171,7 +171,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 #elif MS_DEF
 	// the _def rows: J12 on ( 2026-12-01 ) and T1 on ( the owner's defaults of 2026-12-05; its strength in the _ext arm's lane )
-	float xSpecAdd = SpecularAAKernel( fwdLocalNormal, pc.rpShadingTune.w );
+	float xSpecAdd = SpecularAAKernel( fwdLocalNormal, pv.rpShadingTune.w );
 	xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
 #endif
 
@@ -235,11 +235,11 @@ void main( PS_IN fragment, out PS_OUT result )
 #if SSR_CENSUS
 	// a census draws every lit material: only a tagged one in a view that traces ( or an opaque PPR surface ) writes its roughness ( rpLocalLightOrigin.z / .w ),
 	// every other keeps the plain program's 1, so a census frame's alpha is the frame's as without it
-	float alphaOut = ( pc.rpLocalLightOrigin.z > 0.5 || pc.rpLocalLightOrigin.w > 0.5 ) ? gbufRoughness : 1.0;
+	float alphaOut = ( pv.rpLocalLightOrigin.z > 0.5 || pv.rpLocalLightOrigin.w > 0.5 ) ? gbufRoughness : 1.0;
 #elif MS_LIVE
 	// WP-RR10: rpLocalLightOrigin.z < -1.5 = depth-hacked non-SSR (1.0); < -0.5 = non-SSR matte promoted for wound/flowmap (matte 1.0 except wet-blood rim); >= -0.5 = real SSR/PPR
-	float alphaOut = ( pc.rpLocalLightOrigin.z < -1.5 ) ? 1.0
-		: ( ( pc.rpLocalLightOrigin.z < -0.5 ) ? lerp( 1.0, woundBloodRoughness, woundBloodMask ) : gbufRoughness );
+	float alphaOut = ( pv.rpLocalLightOrigin.z < -1.5 ) ? 1.0
+		: ( ( pv.rpLocalLightOrigin.z < -0.5 ) ? lerp( 1.0, woundBloodRoughness, woundBloodMask ) : gbufRoughness );
 #else
 	float alphaOut = gbufRoughness;
 #endif
@@ -285,23 +285,23 @@ void main( PS_IN fragment, out PS_OUT result )
 #if SSR_CENSUS
 				slotBaseColor = lerp( slotBaseColor, ws.albedo, ws.thickness );
 				slotMetallic = lerp( slotMetallic, 0.0, ws.thickness );
-				alphaOut = ( pc.rpLocalLightOrigin.z > 0.5 || pc.rpLocalLightOrigin.w > 0.5 ) ? gbufRoughness : lerp( 1.0, ws.roughness, ws.thickness );
+				alphaOut = ( pv.rpLocalLightOrigin.z > 0.5 || pv.rpLocalLightOrigin.w > 0.5 ) ? gbufRoughness : lerp( 1.0, ws.roughness, ws.thickness );
 #else
-				alphaOut = ( pc.rpLocalLightOrigin.z < -1.5 ) ? 1.0
-					: ( ( pc.rpLocalLightOrigin.z < -0.5 ) ? lerp( alphaOut, ws.roughness, ws.thickness ) : gbufRoughness );
+				alphaOut = ( pv.rpLocalLightOrigin.z < -1.5 ) ? 1.0
+					: ( ( pv.rpLocalLightOrigin.z < -0.5 ) ? lerp( alphaOut, ws.roughness, ws.thickness ) : gbufRoughness );
 #endif
 			}
 		}
 #endif
 
 		result.color.rgb = ( globalNormal.xyz * 0.5 + 0.5 ) * fragment.color.rgb;
-		const float pprBias = ( pc.rpLocalLightOrigin.w > 0.5 ) ? 2.0 : 0.0;
+		const float pprBias = ( pv.rpLocalLightOrigin.w > 0.5 ) ? 2.0 : 0.0;
 		result.color.a = alphaOut + pprBias;
 	}
 	else
 	{
 		fixGlobalPosition = fragment.texcoord7.xyz;
-		const float3 viewVec = pc.rpGlobalEyePos.xyz - fixGlobalPosition;
+		const float3 viewVec = pv.rpGlobalEyePos.xyz - fixGlobalPosition;
 		const float vv2 = dot( viewVec, viewVec );
 		fixGlobalView = ( vv2 > 1e-12 ) ? ( viewVec * rsqrt( vv2 ) ) : float3( 0.0, 0.0, 1.0 );
 
@@ -315,7 +315,7 @@ void main( PS_IN fragment, out PS_OUT result )
 			const float nPre2 = dot( nPre, nPre );
 			nPre = ( nPre2 > 1e-12 ) ? ( nPre * rsqrt( nPre2 ) ) : float3( 0.0, 0.0, 1.0 );
 			const float grazing = 1.0 - saturate( dot3( nPre, fixGlobalView ) );
-			const bool gridSurf = pc.rpLocalLightOrigin.x > 0.5;
+			const bool gridSurf = pv.rpLocalLightOrigin.x > 0.5;
 #if MS_LIVE
 			const float cMin = 1.0 + ( ( gridSurf ? 0.8 : 1.0 ) - 1.0 ) * pc.rpShading.w;
 			const float cMax = 1.0 + ( ( gridSurf ? 1.2 : 1.4 ) - 1.0 ) * pc.rpShading.w;
@@ -364,17 +364,17 @@ void main( PS_IN fragment, out PS_OUT result )
 #if SSR_CENSUS
 				slotBaseColor = lerp( slotBaseColor, ws.albedo, ws.thickness );
 				slotMetallic = lerp( slotMetallic, 0.0, ws.thickness );
-				alphaOut = ( pc.rpLocalLightOrigin.z > 0.5 || pc.rpLocalLightOrigin.w > 0.5 ) ? gbufRoughness : lerp( 1.0, ws.roughness, ws.thickness );
+				alphaOut = ( pv.rpLocalLightOrigin.z > 0.5 || pv.rpLocalLightOrigin.w > 0.5 ) ? gbufRoughness : lerp( 1.0, ws.roughness, ws.thickness );
 #else
-				alphaOut = ( pc.rpLocalLightOrigin.z < -1.5 ) ? 1.0
-					: ( ( pc.rpLocalLightOrigin.z < -0.5 ) ? lerp( alphaOut, ws.roughness, ws.thickness ) : gbufRoughness );
+				alphaOut = ( pv.rpLocalLightOrigin.z < -1.5 ) ? 1.0
+					: ( ( pv.rpLocalLightOrigin.z < -0.5 ) ? lerp( alphaOut, ws.roughness, ws.thickness ) : gbufRoughness );
 #endif
 			}
 		}
 #endif
 
-		const float w = ( pc.rpPSXDistortions.w < -1.5 ) ? saturate( dot( fragment.color.rgb, float3( 0.2126, 0.7152, 0.0722 ) ) ) : 1.0;
-		const float pprBias = ( pc.rpLocalLightOrigin.w > 0.5 ) ? 2.0 : 0.0;
+		const float w = ( pv.rpPSXDistortions.w < -1.5 ) ? saturate( dot( fragment.color.rgb, float3( 0.2126, 0.7152, 0.0722 ) ) ) : 1.0;
+		const float pprBias = ( pv.rpLocalLightOrigin.w > 0.5 ) ? 2.0 : 0.0;
 		result.color.rgb = ( globalNormal * 0.5 + 0.5 ) * w;
 		result.color.a = ( alphaOut + pprBias ) * w;
 	}
@@ -395,7 +395,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	{
 		float3 cLocal = fwdLocalNormal;
 		globalPosition = fragment.texcoord7.xyz;
-		globalView = normalize( pc.rpGlobalEyePos.xyz - globalPosition );
+		globalView = normalize( pv.rpGlobalEyePos.xyz - globalPosition );
 #if MS_DEF
 		// the _def rows ( the owner's defaults of 2026-12-05 ): no bump contrast; the block's last normalize kept, as forward.ps.hlsl's
 		cLocal = normalize( cLocal );
@@ -407,7 +407,7 @@ void main( PS_IN fragment, out PS_OUT result )
 			nPre.z = dot3( cLocal, fragment.texcoord6.xyz );
 			nPre = normalize( nPre );
 			const float grazing = 1.0 - saturate( dot3( nPre, globalView ) );
-			const bool gridSurf = pc.rpLocalLightOrigin.x > 0.5;
+			const bool gridSurf = pv.rpLocalLightOrigin.x > 0.5;
 #if MS_LIVE
 			// the _ext set's bump contrast scale, as forward.ps.hlsl's
 			const float cMin = 1.0 + ( ( gridSurf ? 0.8 : 1.0 ) - 1.0 ) * pc.rpShading.w;
@@ -474,7 +474,7 @@ void main( PS_IN fragment, out PS_OUT result )
 		W = max( W, coatW );
 	}
 #endif
-	const uint slot = uint( pc.rpLocalLightOrigin.y + 0.5 ) * 16u;
+	const uint slot = uint( pv.rpLocalLightOrigin.y + 0.5 ) * 16u;
 	u_Census.InterlockedAdd( slot + 0u, 1u );
 	if( gbufRoughness < SSR_CENSUS_CUTOFF )
 	{
