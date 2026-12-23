@@ -44,6 +44,7 @@ If you have questions concerning this license or the applicable additional terms
 // ---- END MS ----
 #if MS_LIVE
 #include "material_slots.inc.hlsl"
+#include "wound_cutout.inc.hlsl"
 #endif
 
 
@@ -101,6 +102,8 @@ struct PS_IN
 	float4 texcoord8	: TEXCOORD8_centroid;
 	float4 texcoord9	: TEXCOORD9_centroid;
 	float4 color		: COLOR0;
+	float3 woundPos0	: TEXCOORD10;
+	float3 woundPos1	: TEXCOORD11;
 };
 
 struct PS_OUT
@@ -403,6 +406,12 @@ void main( PS_IN fragment, out PS_OUT result )
 #endif
 #endif
 	// ---- END MS / TRACK J ----
+#if MS_LIVE
+	float woundBloodMask = 0.0;
+	float woundBloodRoughness = 0.06;
+	const float woundClip = WoundEvalFragment( fragment.woundPos0, fragment.woundPos1, asuint( pc.rpJointOffset.y ), s_Material, woundBloodMask, woundBloodRoughness );
+	clip( woundClip );
+#endif
 
 	// traditional very dark Lambert light model used in Doom 3, causes problems with deep normal maps
 	// float ldotN = saturate( dot3( localNormal, lightVector ) );
@@ -1253,6 +1262,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	float metallic = MatSlotResolveMetallic( shadingSwitches, pc.rpSpecGParms, specGMask );
 	float roughness = clamp( max( 0.045, specMapSRGB.r ) + wearRoughShift, 0.045, 1.0 );
 	MatSlotApplyPbrStatus( asuint( pc.rpJointOffset.z ), baseColor, metallic, roughness );
+	WoundApplyWetBlood( woundBloodMask, woundBloodRoughness, baseColor, metallic, roughness );
 	if( specAAOn )
 	{
 		roughness = ApplySpecularAA( roughness, xSpecAdd );
@@ -1481,6 +1491,16 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 #endif
 	// ---- END WP-RETRO ----
+	// ---- WP-RR10: retroEyeGlow (dark-room animal tapetum sheen; obeys direct light attenuation & shadows) ----
+#if MS_LIVE
+	[branch]
+	if( pc.rpDiffuseModifier.w < 0.0 )
+	{
+		const float retroEyeLobe = pow( saturate( vdotN ), 30.0 ) * ( -pc.rpDiffuseModifier.w ) * ldotN;
+		specularLight += baseColor * retroEyeLobe * pc.rpDiffuseModifier.xyz;
+	}
+#endif
+	// ---- END WP-RR10 ----
 
 
 #if 0

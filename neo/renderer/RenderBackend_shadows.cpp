@@ -668,6 +668,7 @@ void idRenderBackend::ShadowMapPassPerforated( const drawSurf_t** drawSurfs, int
 		}
 
 		bool didDraw = false;
+		const bool woundedSurf = R_SurfaceIsWounded( drawSurf );
 
 		const idMaterial* shader = drawSurf->material;
 
@@ -734,9 +735,13 @@ void idRenderBackend::ShadowMapPassPerforated( const drawSurf_t** drawSurfs, int
 				idVec4 alphaTestValue( regs[ pStage->alphaTestRegister ] );
 				SetFragmentParm( RENDERPARM_ALPHA_TEST, alphaTestValue.ToFloatPtr() );
 
-				const bool useWind = !drawSurf->jointCache && r_windSway.GetBool() && shader->HasWindSway();
+				const bool useWind = !woundedSurf && !drawSurf->jointCache && r_windSway.GetBool() && shader->HasWindSway();
 				RB_SetWindSwayParms( drawSurf->space, useWind ? shader : NULL );
-				if( drawSurf->jointCache )
+				if( woundedSurf )
+				{
+					renderProgManager.BindShader_TextureVertexColorWound( drawSurf->jointCache != 0, false );
+				}
+				else if( drawSurf->jointCache )
 				{
 					renderProgManager.BindShader_TextureVertexColorSkinned();
 				}
@@ -778,9 +783,13 @@ void idRenderBackend::ShadowMapPassPerforated( const drawSurf_t** drawSurfs, int
 		if( !didDraw )
 		{
 			GL_State( surfGLState );
-			const bool useWind = !drawSurf->jointCache && r_windSway.GetBool() && shader != NULL && shader->HasWindSway();
+			const bool useWind = !woundedSurf && !drawSurf->jointCache && r_windSway.GetBool() && shader != NULL && shader->HasWindSway();
 			RB_SetWindSwayParms( drawSurf->space, useWind ? shader : NULL );
-			if( drawSurf->jointCache )
+			if( woundedSurf )
+			{
+				renderProgManager.BindShader_DepthWound( drawSurf->jointCache != 0 );
+			}
+			else if( drawSurf->jointCache )
 			{
 				renderProgManager.BindShader_DepthSkinned();
 			}
@@ -908,7 +917,7 @@ void idRenderBackend::DrawShadowOpaqueArray( const drawSurf_t* const* drawSurfs,
 				continue;
 			}
 			const idMaterial* mat = s->material;
-			if( mat->Coverage() != MC_OPAQUE || mat->TestMaterialFlag( MF_POLYGONOFFSET ) )
+			if( mat->Coverage() != MC_OPAQUE || mat->TestMaterialFlag( MF_POLYGONOFFSET ) || R_SurfaceIsWounded( s ) )
 			{
 				continue;
 			}
@@ -1069,6 +1078,7 @@ void idRenderBackend::DrawShadowOpaqueArray( const drawSurf_t* const* drawSurfs,
 			}
 			const drawSurf_t* next = drawSurfs[si + 1];
 			if( ( useWindSway && next->material->GetWindSwayKey() != surfWindKey )
+					|| R_SurfaceIsWounded( next )
 					|| !RB_JoinTouching( runFirst, runIndexCache, runNumIndexes, next ) )
 			{
 				break;
@@ -1257,7 +1267,7 @@ void idRenderBackend::ShadowMapPassFast( const drawSurf_t* drawSurfs, viewLight_
 			continue;
 		}
 
-		if( shader->Coverage() == MC_PERFORATED )
+		if( shader->Coverage() == MC_PERFORATED || R_SurfaceIsWounded( drawSurf ) )
 		{
 			if( numPerforatedSurfaces >= perforatedScratch.Num() )
 			{
@@ -1399,7 +1409,7 @@ void idRenderBackend::ShadowMapPassFastArray( const drawSurf_t* const* drawSurfs
 			continue;
 		}
 
-		if( shader->Coverage() == MC_PERFORATED )
+		if( shader->Coverage() == MC_PERFORATED || R_SurfaceIsWounded( drawSurf ) )
 		{
 			if( numPerforatedSurfaces >= perforatedScratch.Num() )
 			{

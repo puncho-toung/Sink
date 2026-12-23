@@ -42,12 +42,21 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #include "BRDF.inc.hlsl"
 #if MS_LIVE
 #include "material_slots.inc.hlsl"
+#include "wound_cutout.inc.hlsl"
+#endif
+#if defined( USE_FLOWMAP ) && USE_FLOWMAP
+#include "flowmap.inc.hlsl"
 #endif
 
 // *INDENT-OFF*
 Texture2D t_Normal				: register( t0 VK_DESCRIPTOR_SET( 1 ) );
 Texture2D t_Specular			: register( t1 VK_DESCRIPTOR_SET( 1 ) );
 Texture2D t_BaseColor			: register( t2 VK_DESCRIPTOR_SET( 1 ) );
+#if defined( USE_FLOWMAP ) && USE_FLOWMAP
+Texture2D t_FlowMap				: register( t30 VK_DESCRIPTOR_SET( 1 ) );
+Texture2D t_FlowNoise			: register( t31 VK_DESCRIPTOR_SET( 1 ) );
+Texture2D t_SludgeMap			: register( t32 VK_DESCRIPTOR_SET( 1 ) );
+#endif
 SamplerState s_Image			: register( s0 VK_DESCRIPTOR_SET( 2 ) );	// the normal map's own sampler, as gbuffer.ps.hlsl's s_Sampler
 SamplerState s_Material			: register( s1 VK_DESCRIPTOR_SET( 2 ) );	// the forward's s_Material: anisotropic wrap ( point wrap in the pixelated look )
 #if SSR_CENSUS
@@ -68,6 +77,8 @@ struct PS_IN
 	centroid float4 texcoord6	: TEXCOORD6_centroid;
 	float4 texcoord7	: TEXCOORD7_centroid;
 	float4 color		: COLOR0;
+	float3 woundPos0	: TEXCOORD10;
+	float3 woundPos1	: TEXCOORD11;
 };
 
 struct PS_OUT
@@ -113,6 +124,28 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float fn2 = dot( fwdLocalNormal.xy, fwdLocalNormal.xy );
 	fwdLocalNormal.z = sqrt( gbufFix ? max( 0.25 - fn2, 0.0 ) : abs( fn2 - 0.25 ) );
 	fwdLocalNormal = normalize( fwdLocalNormal );
+
+#if defined( USE_FLOWMAP ) && USE_FLOWMAP
+	const float3 flowViewW = normalize( pc.rpGlobalEyePos.xyz - fragment.texcoord7.xyz );
+	const float3 flowT = float3( fragment.texcoord4.x, fragment.texcoord5.x, fragment.texcoord6.x );
+	const float3 flowB = float3( fragment.texcoord4.y, fragment.texcoord5.y, fragment.texcoord6.y );
+	const float3 flowN = float3( fragment.texcoord4.z, fragment.texcoord5.z, fragment.texcoord6.z );
+	const float3 flowViewTS = float3( dot( flowT, flowViewW ), dot( flowB, flowViewW ), dot( flowN, flowViewW ) );
+	const uint flowFlags = uint( pc.rpLayerBBumpMatrixS.y + 0.5 );
+	const FlowAdvectResult flowRes = FlowEvaluateSurface(
+		t_FlowMap, t_FlowNoise, t_SludgeMap, t_Normal, s_Material,
+		baseUV, bumpUV, flowViewTS, pc.rpLayerBBumpMatrixS.x,
+		pc.rpLayerBDiffuseModifier, pc.rpLayerBSpecularModifier,
+		( flowFlags & 1u ) != 0u, ( flowFlags & 64u ) != 0u, ( flowFlags & 32u ) != 0u );
+	fwdLocalNormal = flowRes.normalTS;
+#endif
+
+#if MS_LIVE && !SSR_CENSUS
+	float woundBloodMask = 0.0;
+	float woundBloodRoughness = 0.06;
+	const float woundClip = WoundEvalFragment( fragment.woundPos0, fragment.woundPos1, asuint( pc.rpJointOffset.y ), s_Material, woundBloodMask, woundBloodRoughness );
+	clip( woundClip );
+#endif
 
 #if MS_LIVE
 	const uint shadingSwitches = uint( round( pc.rpShading.z ) );
@@ -161,6 +194,13 @@ void main( PS_IN fragment, out PS_OUT result )
 	MatSlotApplyPbrStatus( asuint( pc.rpJointOffset.z ), slotBaseColor, slotMetallic, roughness );
 #else
 	MatSlotApplyPbrStatusRoughness( asuint( pc.rpJointOffset.z ), roughness );
+#if defined( USE_FLOWMAP ) && USE_FLOWMAP
+	roughness = lerp( roughness, flowRes.sludgeRoughness, flowRes.floating );
+#endif
+	if( woundBloodMask > 0.001 )
+	{
+		roughness = lerp( roughness, woundBloodRoughness, woundBloodMask );
+	}
 #endif
 	if( specAAOn )
 	{
@@ -189,6 +229,10 @@ void main( PS_IN fragment, out PS_OUT result )
 	// a census draws every lit material: only a tagged one in a view that traces ( or an opaque PPR surface ) writes its roughness ( rpLocalLightOrigin.z / .w ),
 	// every other keeps the plain program's 1, so a census frame's alpha is the frame's as without it
 	const float alphaOut = ( pc.rpLocalLightOrigin.z > 0.5 || pc.rpLocalLightOrigin.w > 0.5 ) ? gbufRoughness : 1.0;
+#elif MS_LIVE
+	// WP-RR10: rpLocalLightOrigin.z < -1.5 = depth-hacked non-SSR (1.0); < -0.5 = non-SSR matte promoted for wound/flowmap (matte 1.0 except wet-blood rim); >= -0.5 = real SSR/PPR
+	const float alphaOut = ( pc.rpLocalLightOrigin.z < -1.5 ) ? 1.0
+		: ( ( pc.rpLocalLightOrigin.z < -0.5 ) ? lerp( 1.0, woundBloodRoughness, woundBloodMask ) : gbufRoughness );
 #else
 	const float alphaOut = gbufRoughness;
 #endif
@@ -200,11 +244,15 @@ void main( PS_IN fragment, out PS_OUT result )
 	[branch]
 	if( !gbufFix )
 	{
+#if defined( USE_FLOWMAP ) && USE_FLOWMAP
+		float3 localNormal = fwdLocalNormal;
+#else
 		float4 bump = t_Normal.Sample( s_Image, bumpUV ) * 2.0f - 1.0f;
 
 		float3 localNormal;
 		localNormal = float3( bump.wy, 0.0f );
 		localNormal.z = sqrt( 1.0f - dot3( localNormal, localNormal ) );
+#endif
 
 		globalNormal.x = dot3( localNormal, fragment.texcoord4.xyz );
 		globalNormal.y = dot3( localNormal, fragment.texcoord5.xyz );

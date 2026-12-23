@@ -818,6 +818,7 @@ public:
 	idImage*			grainImage1;
 	idImage*			randomImage256;
 	idImage*			blueNoiseImage256;
+	idImage*			woundCutoutMaskImage;			// WP-RR10: procedural 256x256 radial splatter heightfield for ellipsoid gore cutouts
 	idImage*			currentRenderHDRImage;
 	idImage*			ldrImage;						// tonemapped result which can be used for further post processing
 	idImage*			taaMotionVectorsImage;			// motion vectors for TAA projection

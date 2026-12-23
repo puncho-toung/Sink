@@ -27,6 +27,7 @@ GNU General Public License for more details.
 #include "global_inc.hlsl"
 #include "renderParmSet9.inc.hlsl"
 #include "builtin/media/steerable_noise.inc.hlsl"
+#include "flowmap.inc.hlsl"
 
 // *INDENT-OFF*
 Texture2D			t_CurrentRender	: register( t0 VK_DESCRIPTOR_SET( 1 ) );
@@ -34,6 +35,9 @@ Texture2D			t_NormalMap		: register( t1 VK_DESCRIPTOR_SET( 1 ) );
 Texture2D<float>	t_CszBuffer		: register( t2 VK_DESCRIPTOR_SET( 1 ) );
 Texture2D			t_FrostChain	: register( t3 VK_DESCRIPTOR_SET( 1 ) );
 Texture2D			t_MirrorRender	: register( t4 VK_DESCRIPTOR_SET( 1 ) );
+Texture2D			t_FlowMap		: register( t5 VK_DESCRIPTOR_SET( 1 ) );
+Texture2D			t_FlowNoise		: register( t6 VK_DESCRIPTOR_SET( 1 ) );
+Texture2D			t_SludgeMap		: register( t7 VK_DESCRIPTOR_SET( 1 ) );
 
 SamplerState		s_MaterialWrap	: register( s0 VK_DESCRIPTOR_SET( 2 ) );
 SamplerState		s_LinearClamp	: register( s1 VK_DESCRIPTOR_SET( 2 ) );
@@ -113,6 +117,10 @@ void main( PS_IN fragment, out PS_OUT result )
 	const bool   hasDstAlphaStage   = ( flagsMask & 4u ) != 0u;
 	const bool   skipRefractFresnel = ( flagsMask & 8u ) != 0u;
 	const uint   debugMode          = ( flagsMask >> 4u ) & 7u;
+	const bool   hasFlowMap         = ( flagsMask & 128u ) != 0u;
+	const bool   hasSludgeMap       = ( flagsMask & 256u ) != 0u;
+	const bool   sludgeIsLinearBC7  = ( flagsMask & 512u ) != 0u;
+	const bool   sludgeIsYCoCg      = ( flagsMask & 1024u ) != 0u;
 
 	const float  timeSec      = pc.rpAmbientColor.x;
 	const float2 sceneMinUV   = float2( pc.rpAmbientColor.y, pc.rpTexGen0T.x );
@@ -124,36 +132,57 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	const float zNear = max( abs( projZScale ), 0.1 );
 
-	// 1. Tangent-space normal + H1 SteerablePerlin2D liquid ripples
-	const float4 bumpSample = t_NormalMap.Sample( s_MaterialWrap, fragment.texcoord0.xy + user3.xy );
-	float2 nXY = ( bumpSample.wy * 2.0 - 1.0 ) * user0.w;
-
-	if( isLiquid || user2.x > 0.0 )
-	{
-		const float waveAng = user3.z * 0.0174532925;
-		const float2 flowDir = float2( cos( waveAng ), sin( waveAng ) );
-		const float2 perpDir = float2( -flowDir.y, flowDir.x );
-		const float invLam = 1.0 / max( ( user2.y > 0.0 ) ? user2.y : 32.0, 2.0 );
-		const float tAnim = ( user2.w != 0.0 ) ? user2.w : timeSec;
-		const float spd = ( user2.z > 0.0 ) ? user2.z : 1.0;
-		const float2 q = fragment.texcoord0.zw * invLam;
-		const float3 n1 = SteerablePerlin2D( q + flowDir * ( tAnim * spd * 0.55 ), flowDir, 1.6, 0.0, 17u );
-		const float3 n2 = SteerablePerlin2D( q * 1.45 - flowDir * ( tAnim * spd * 0.40 ) + perpDir * ( tAnim * spd * 0.25 ), flowDir, 1.4, 0.0, 53u );
-		nXY += ( n1.yz + n2.yz * 0.65 ) * ( 0.18 * user0.w );
-	}
-
-	const float xyLen2 = dot( nXY, nXY );
-	if( xyLen2 > 0.96 )
-	{
-		nXY *= rsqrt( xyLen2 ) * sqrt( 0.96 );
-	}
-	const float3 n_ts = normalize( float3( nXY, sqrt( max( 1.0 - dot( nXY, nXY ), 1e-4 ) ) ) );
-
 	const float3 T_ws = normalize( fragment.texcoord1.xyz );
 	const float3 B_ws = normalize( fragment.texcoord2.xyz );
 	const float3 geoN_ws = normalize( fragment.texcoord3.xyz );
-	const float3 N_ws = normalize( T_ws * n_ts.x + B_ws * n_ts.y + geoN_ws * n_ts.z );
 	const float3 V_ws = normalize( pc.rpGlobalEyePos.xyz - fragment.texcoord4.xyz );
+
+	// 1. Tangent-space normal: WP-RR10 dual-phase FLOWMAP advection (+ sludge) or legacy normal + H1 ripples
+	float3 n_ts;
+	float3 flowSludgeRgb = float3( 0.0, 0.0, 0.0 );
+	float flowSubmerged = 0.0;
+	float flowFloating = 0.0;
+	[branch]
+	if( hasFlowMap )
+	{
+		const float3 flowViewTS = normalize( float3( dot( V_ws, T_ws ), dot( V_ws, B_ws ), dot( V_ws, geoN_ws ) ) );
+		const FlowAdvectResult flowRes = FlowEvaluateSurface(
+			t_FlowMap, t_FlowNoise, t_SludgeMap, t_NormalMap, s_MaterialWrap,
+			fragment.texcoord0.xy, fragment.texcoord0.xy + user3.xy, flowViewTS, timeSec,
+			pc.rpDiffuseSlotParms, pc.rpSpecGParms, hasSludgeMap, sludgeIsLinearBC7, sludgeIsYCoCg );
+		n_ts = flowRes.normalTS;
+		flowSludgeRgb = flowRes.sludgeColor.rgb;
+		flowSubmerged = flowRes.submerged;
+		flowFloating = flowRes.floating;
+	}
+	else
+	{
+		const float4 bumpSample = t_NormalMap.Sample( s_MaterialWrap, fragment.texcoord0.xy + user3.xy );
+		float2 nXY = ( bumpSample.wy * 2.0 - 1.0 ) * user0.w;
+
+		if( isLiquid || user2.x > 0.0 )
+		{
+			const float waveAng = user3.z * 0.0174532925;
+			const float2 flowDir = float2( cos( waveAng ), sin( waveAng ) );
+			const float2 perpDir = float2( -flowDir.y, flowDir.x );
+			const float invLam = 1.0 / max( ( user2.y > 0.0 ) ? user2.y : 32.0, 2.0 );
+			const float tAnim = ( user2.w != 0.0 ) ? user2.w : timeSec;
+			const float spd = ( user2.z > 0.0 ) ? user2.z : 1.0;
+			const float2 q = fragment.texcoord0.zw * invLam;
+			const float3 n1 = SteerablePerlin2D( q + flowDir * ( tAnim * spd * 0.55 ), flowDir, 1.6, 0.0, 17u );
+			const float3 n2 = SteerablePerlin2D( q * 1.45 - flowDir * ( tAnim * spd * 0.40 ) + perpDir * ( tAnim * spd * 0.25 ), flowDir, 1.4, 0.0, 53u );
+			nXY += ( n1.yz + n2.yz * 0.65 ) * ( 0.18 * user0.w );
+		}
+
+		const float xyLen2 = dot( nXY, nXY );
+		if( xyLen2 > 0.96 )
+		{
+			nXY *= rsqrt( xyLen2 ) * sqrt( 0.96 );
+		}
+		n_ts = normalize( float3( nXY, sqrt( max( 1.0 - dot( nXY, nXY ), 1e-4 ) ) ) );
+	}
+
+	const float3 N_ws = normalize( T_ws * n_ts.x + B_ws * n_ts.y + geoN_ws * n_ts.z );
 
 	float3 v_vs = normalize( float3( dot( V_ws, camRight ), dot( V_ws, camUp ), -dot( V_ws, camFwd ) ) );
 	float3 n_vs = normalize( float3( dot( N_ws, camRight ), dot( N_ws, camUp ), -dot( N_ws, camFwd ) ) );
@@ -261,14 +290,20 @@ void main( PS_IN fragment, out PS_OUT result )
 		bgColor = RefractScrub3( t_CurrentRender.SampleLevel( s_LinearClamp, sampleUV, 0.0 ).rgb );
 	}
 
-	// 5. Beer-Lambert absorption, Schlick Fresnel, WP-J14 energy conservation, WP-J25 hero mirror
+	// 5. Beer-Lambert absorption, Schlick Fresnel, WP-RR10 dual-regime sludge, WP-J14 energy conservation, WP-J25 hero mirror
+	if( hasSludgeMap )
+	{
+		// Submerged sludge tints the underwater background prior to Beer-Lambert water absorption
+		bgColor = lerp( bgColor, flowSludgeRgb, flowSubmerged * ( 1.0 - flowFloating ) );
+	}
 	const float3 absorb = exp( -max( user1.xyz, 0.0 ) * absorbPath );
 	const float f0Sqrt = ( ior - 1.0 ) / ( ior + 1.0 );
 	const float f0 = f0Sqrt * f0Sqrt;
 	const float ndotv = saturate( dot( n_vs, v_vs ) );
-	const float F = tir ? 1.0 : saturate( f0 + ( 1.0 - f0 ) * pow( 1.0 - ndotv, 5.0 ) );
+	// Floating scum sits atop the water meniscus, attenuating dielectric water Fresnel
+	const float F = ( tir ? 1.0 : saturate( f0 + ( 1.0 - f0 ) * pow( 1.0 - ndotv, 5.0 ) ) ) * ( 1.0 - flowFloating );
 
-	const float T_scene = ( skipRefractFresnel ? 1.0 : ( 1.0 - F ) ) * ( 1.0 - saturate( user3.w ) );
+	const float T_scene = ( skipRefractFresnel ? 1.0 : ( 1.0 - F ) ) * ( 1.0 - saturate( user3.w ) ) * ( 1.0 - flowFloating );
 	float3 finalRgb = bgColor * absorb * T_scene;
 	float m = 0.0;
 
@@ -285,17 +320,19 @@ void main( PS_IN fragment, out PS_OUT result )
 		const float4 fog = FroxelFogSamplePixel( fragment.position.xy, zSurf );
 		mirrorRgb = mirrorRgb * fog.a + fog.rgb;
 		const float3 T_total = absorb * T_scene;
-		finalRgb += mirrorRgb * ( F * m ) + max( 1.0 - T_total - F * m, 0.0 ) * fog.rgb;
+		finalRgb += ( flowSludgeRgb * fog.a ) * flowFloating + mirrorRgb * ( F * m ) + max( 1.0 - T_total - F * m, 0.0 ) * fog.rgb;
 #else
-		finalRgb += mirrorRgb * ( F * m );
+		finalRgb += flowSludgeRgb * flowFloating + mirrorRgb * ( F * m );
 #endif
 	}
 #elif USE_FROXEL_FOG
 	{
 		const float3 T_total = absorb * T_scene;
 		const float4 fog = FroxelFogSamplePixel( fragment.position.xy, zSurf );
-		finalRgb += ( 1.0 - T_total ) * fog.rgb;
+		finalRgb += ( flowSludgeRgb * fog.a ) * flowFloating + ( 1.0 - T_total ) * fog.rgb;
 	}
+#else
+	finalRgb += flowSludgeRgb * flowFloating;
 #endif
 
 	if( debugMode == 1u )

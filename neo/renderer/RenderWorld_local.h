@@ -330,6 +330,8 @@ public:
 	virtual void			SetEntityPbrStatus( qhandle_t entityHandle, const renderEntityPbrStatus_t& status ) override;
 	virtual void			ClearEntityPbrStatus( qhandle_t entityHandle ) override;
 	virtual uint32			GetEntityPbrStatusPacked( qhandle_t entityHandle ) const override;
+	virtual void			SetEntityWounds( qhandle_t entityHandle, const renderWoundDesc_t* desc ) override;
+	virtual bool			HasEntityWounds( qhandle_t entityHandle ) const override;
 
 	virtual	qhandle_t		AddLightDef( const renderLight_t* rlight );
 	virtual	void			UpdateLightDef( qhandle_t lightHandle, const renderLight_t* rlight );
@@ -690,6 +692,15 @@ public:
 	};
 	idList<causticSurface_t, TAG_RENDER>		causticSurfaces;
 	// ---- END WP-J16 ----
+
+	// ---- WP-RR10 ( RR-D6 ): sparse per-world ellipsoid gore cutout pool (slot 0 = inactive sentinel) ----
+	idList<gpuWoundRecord_t, TAG_RENDER>		entityWounds;
+	idList<int16, TAG_RENDER>					entityWoundSlot;	// indexed by entityHandle (-1 = unwounded)
+	idList<uint16, TAG_RENDER>					freeEntityWoundSlots;
+
+	void					ResetEntityWounds();
+	void					ClearEntityWoundSlot( qhandle_t entityHandle );
+	// ---- END WP-RR10 ----
 };
 
 // if an entity / light combination has been evaluated and found to not genrate any surfaces or shadows,

@@ -1948,6 +1948,86 @@ void idMaterial::ParseMaterial( idLexer& src )
 		}
 		// ---- END WP-E1 ----
 		// ---- WP-DL0 ( Wave 3D ): One-pass Forward+ Dual-Layer Form (c) keywords ----
+		// (WP-RR10 keywords placed immediately before WP-DL0 for clarity)
+		else if( !token.Icmp( "flowMap" ) )
+		{
+			const idStr imgName = R_ParsePastImageProgram( src );
+			// Linear uncompressed RGBA8 so neutral (0.5, 0.5) never drifts under block compression
+			flowMapImage = globalImages->ImageFromFile( imgName, TF_DEFAULT, TR_REPEAT, TD_LOOKUP_TABLE_RGBA );
+			SetMaterialFlag( MF_FLOWMAP );
+			continue;
+		}
+		else if( !token.Icmp( "flowNoise" ) )
+		{
+			const idStr imgName = R_ParsePastImageProgram( src );
+			flowNoiseImage = globalImages->ImageFromFile( imgName, TF_DEFAULT, TR_REPEAT, TD_SPECULAR_PBR_RMAO );
+			continue;
+		}
+		else if( !token.Icmp( "sludgeMap" ) )
+		{
+			const idStr imgName = R_ParsePastImageProgram( src );
+			// TD_DIFFUSE_SLOT keeps sRGB albedo RGB + linear alpha depth/density channel
+			sludgeMapImage = globalImages->ImageFromFile( imgName, TF_DEFAULT, TR_REPEAT, TD_DIFFUSE_SLOT );
+			SetMaterialFlag( MF_SLUDGE );
+			continue;
+		}
+		else if( !token.Icmp( "flowParams" ) )
+		{
+			float speed = 0.15f;
+			float interval = 1.0f;
+			float uvScale = 1.0f;
+			float bumpScale = 1.0f;
+			if( ReadOptionalClampedFloatOnLine( src, GetName(), "flowParams", "speed", -16.0f, 16.0f, speed ) )
+			{
+				if( ReadOptionalClampedFloatOnLine( src, GetName(), "flowParams", "interval", 0.05f, 64.0f, interval ) )
+				{
+					if( ReadOptionalClampedFloatOnLine( src, GetName(), "flowParams", "uvScale", 0.01f, 64.0f, uvScale ) )
+					{
+						ReadOptionalClampedFloatOnLine( src, GetName(), "flowParams", "bumpScale", 0.0f, 8.0f, bumpScale );
+					}
+				}
+			}
+			flowParams.Set( speed, Max( interval, 0.05f ), uvScale, bumpScale );
+			DrainMaterialLineWarnTrailing( src, GetName(), "flowParams" );
+			continue;
+		}
+		else if( !token.Icmp( "sludgeParams" ) )
+		{
+			float scale = 1.0f;
+			float parallax = 0.05f;
+			float flowMult = 0.5f;
+			float roughness = 0.45f;
+			if( ReadOptionalClampedFloatOnLine( src, GetName(), "sludgeParams", "scale", 0.01f, 64.0f, scale ) )
+			{
+				if( ReadOptionalClampedFloatOnLine( src, GetName(), "sludgeParams", "parallax", 0.0f, 0.5f, parallax ) )
+				{
+					if( ReadOptionalClampedFloatOnLine( src, GetName(), "sludgeParams", "flowMult", -8.0f, 8.0f, flowMult ) )
+					{
+						ReadOptionalClampedFloatOnLine( src, GetName(), "sludgeParams", "roughness", 0.04f, 1.0f, roughness );
+					}
+				}
+			}
+			sludgeParams.Set( scale, parallax, flowMult, roughness );
+			DrainMaterialLineWarnTrailing( src, GetName(), "sludgeParams" );
+			continue;
+		}
+		else if( !token.Icmp( "retroEyeGlow" ) )
+		{
+			float strength = 2.5f;
+			ReadOptionalClampedFloatOnLine( src, GetName(), "retroEyeGlow", "strength", 0.0f, 16.0f, strength );
+			retroEyeGlow = strength;
+			if( strength > 0.0f )
+			{
+				SetMaterialFlag( MF_RETRO_EYE_GLOW );
+			}
+			else
+			{
+				ClearMaterialFlag( MF_RETRO_EYE_GLOW );
+			}
+			DrainMaterialLineWarnTrailing( src, GetName(), "retroEyeGlow" );
+			continue;
+		}
+		// ---- END WP-RR10 ----
 		else if( !token.Icmp( "bumpmap2" ) || !token.Icmp( "normalmap2" ) )
 		{
 			const idStr imgName = R_ParsePastImageProgram( src );

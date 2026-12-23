@@ -31,6 +31,9 @@ If you have questions concerning this license or the applicable additional terms
 #if defined( USE_WIND_SWAY ) && USE_WIND_SWAY
 #include "wind_sway.inc.hlsl"
 #endif
+#if defined( USE_WOUND_CUTOUT ) && USE_WOUND_CUTOUT
+#include "wound_cutout.inc.hlsl"
+#endif
 
 
 // *INDENT-OFF*
@@ -61,6 +64,10 @@ struct VS_IN
 struct VS_OUT
 {
 	precise float4 position : SV_Position;
+#if defined( USE_WOUND_CUTOUT ) && USE_WOUND_CUTOUT
+	float3 woundPos0 : TEXCOORD10;
+	float3 woundPos1 : TEXCOORD11;
+#endif
 };
 // *INDENT-ON*
 
@@ -70,6 +77,9 @@ void main( VS_IN vertex,
 #endif
 	out VS_OUT result )
 {
+#if defined( USE_WOUND_CUTOUT ) && USE_WOUND_CUTOUT
+	WoundEvalVertex( vertex.position.xyz, asuint( pc.rpJointOffset.y ), result.woundPos0, result.woundPos1 );
+#endif
 #if USE_GPU_SKINNING
 	//--------------------------------------------------------------
 	// GPU transformation of the normal / binormal / bitangent

@@ -73,6 +73,7 @@ idRenderEntityLocal::idRenderEntityLocal()
 	stagedJointFrame		= -1;
 	pbrStatusPacked			= 0u;
 	needsPortalSky			= false;
+	woundSlot				= 0u;
 }
 
 idRenderEntityLocal::~idRenderEntityLocal()

@@ -1289,6 +1289,16 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 	}
 #endif
 	// ---- END WP-RETRO ----
+	// ---- WP-RR10: retroEyeGlow (dark-room animal tapetum sheen; obeys direct light attenuation & shadows) ----
+#if MS_LIVE && !defined( LL_BAKE_RAYTRACE )
+	[branch]
+	if( pc.rpDiffuseModifier.w < 0.0 )
+	{
+		const float retroEyeLobe = pow( saturate( vdotN ), 30.0 ) * ( -pc.rpDiffuseModifier.w ) * ldotN;
+		specularLight += s.diffuseNoSpecular * retroEyeLobe * diffuseModifier;
+	}
+#endif
+	// ---- END WP-RR10 ----
 	// A light with nospecular: the legacy pass skips the surface's specular stage for it and draws the interaction with
 	// the default specular map ( _defaultRmao: metal 0, WP-DROP-LEGACY-PBR ), whose diffuse colour is the base colour
 	// with no metal share taken out. Kept, so that the two passes light alike. Only on the legacy pass's slow path,

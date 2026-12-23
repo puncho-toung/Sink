@@ -161,6 +161,7 @@ void idRenderBackend::FillDepthBufferGeneric( const drawSurf_t* const* drawSurfs
 
 		renderLog.OpenBlock( shader->GetName(), colorMdGrey );
 
+		const bool woundedSurf = R_SurfaceIsWounded( drawSurf );
 		bool drawSolid = false;
 		if( shader->Coverage() == MC_OPAQUE )
 		{
@@ -226,9 +227,13 @@ void idRenderBackend::FillDepthBufferGeneric( const drawSurf_t* const* drawSurfs
 				GL_State( stageGLState );
 				SetFragmentParm( RENDERPARM_ALPHA_TEST, alphaTestValue.ToFloatPtr() );
 
-				const bool useWind = !drawSurf->jointCache && r_windSway.GetBool() && shader->HasWindSway();
+				const bool useWind = !woundedSurf && !drawSurf->jointCache && r_windSway.GetBool() && shader->HasWindSway();
 				RB_SetWindSwayParms( drawSurf->space, useWind ? shader : NULL );
-				if( alphaToCoverage )
+				if( woundedSurf )
+				{
+					renderProgManager.BindShader_TextureVertexColorWound( drawSurf->jointCache != 0, alphaToCoverage );
+				}
+				else if( alphaToCoverage )
 				{
 					// TRACK J ( WP-J17 ) + WP-RR9
 					if( drawSurf->jointCache )
@@ -306,9 +311,13 @@ void idRenderBackend::FillDepthBufferGeneric( const drawSurf_t* const* drawSurfs
 			}
 			else
 			{
-				const bool useWind = !drawSurf->jointCache && r_windSway.GetBool() && shader->HasWindSway();
+				const bool useWind = !woundedSurf && !drawSurf->jointCache && r_windSway.GetBool() && shader->HasWindSway();
 				RB_SetWindSwayParms( drawSurf->space, useWind ? shader : NULL );
-				if( drawSurf->jointCache )
+				if( woundedSurf )
+				{
+					renderProgManager.BindShader_DepthWound( drawSurf->jointCache != 0 );
+				}
+				else if( drawSurf->jointCache )
 				{
 					renderProgManager.BindShader_DepthSkinned();
 				}
@@ -491,7 +500,7 @@ void idRenderBackend::FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSu
 				continue;
 			}
 			const idMaterial* mat = s->material;
-			if( mat->Coverage() != MC_OPAQUE || mat->TestMaterialFlag( MF_POLYGONOFFSET ) || mat->GetSort() == SS_SUBVIEW )
+			if( mat->Coverage() != MC_OPAQUE || mat->TestMaterialFlag( MF_POLYGONOFFSET ) || mat->GetSort() == SS_SUBVIEW || R_SurfaceIsWounded( s ) )
 			{
 				continue;
 			}
@@ -658,7 +667,7 @@ void idRenderBackend::FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSu
 			const drawSurf_t* next = drawSurfs[ idx + 1 ];
 			const materialCoverage_t nextCoverage = next->material->Coverage();
 			if( depthInstMarked[ idx + 1 ] != 0
-					|| nextCoverage == MC_TRANSLUCENT || nextCoverage == MC_PERFORATED
+					|| nextCoverage == MC_TRANSLUCENT || nextCoverage == MC_PERFORATED || R_SurfaceIsWounded( next )
 					|| ( weaponFirst && ( ( bool )next->space->weaponDepthHack != onlyWeapon ) )
 					|| ( useWindSway && ( next->material->GetWindSwayKey() != surfWindKey ) )
 					|| !RB_JoinTouching( surf, runIndexCache, runNumIndexes, next ) )
@@ -691,7 +700,7 @@ void idRenderBackend::FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSu
 		{
 			const drawSurf_t* surf = drawSurfs[ wNum ];
 			const materialCoverage_t cov = surf->material->Coverage();
-			if( !surf->space->weaponDepthHack || cov == MC_TRANSLUCENT || cov == MC_PERFORATED )
+			if( !surf->space->weaponDepthHack || cov == MC_TRANSLUCENT || cov == MC_PERFORATED || R_SurfaceIsWounded( surf ) )
 			{
 				continue;
 			}
@@ -710,7 +719,7 @@ void idRenderBackend::FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSu
 		{
 			continue;
 		}
-		if( shader->Coverage() == MC_PERFORATED )
+		if( shader->Coverage() == MC_PERFORATED || R_SurfaceIsWounded( surf ) )
 		{
 			// save for later drawing
 			perforatedSurfaces[ numPerforatedSurfaces ] = surf;
@@ -1026,10 +1035,10 @@ bool idRenderBackend::GbufferOpaqueWillDraw( const drawSurf_t* surf, const idVec
 		return false;
 	}
 
-	// dual-layer surfaces always draw in DrawSingleInteraction (substituting flatNormalMap if needed)
+	// dual-layer & opaque flowmap surfaces always draw in DrawSingleInteraction (substituting flatNormalMap if needed)
 	bool dlDecalTmp = false;
 	const decalProjRuntime_t* dlRtTmp = NULL;
-	if( R_DualLayerDrawActive( viewDef, surf, dlDecalTmp, dlRtTmp ) )
+	if( R_DualLayerDrawActive( viewDef, surf, dlDecalTmp, dlRtTmp ) || R_FlowMapDrawActive( viewDef, surf ) )
 	{
 		return true;
 	}
@@ -1038,6 +1047,8 @@ bool idRenderBackend::GbufferOpaqueWillDraw( const drawSurf_t* surf, const idVec
 	if( mat->GetFastPathBumpImage() && !r_skipInteractionFastPath.GetBool() && mat->GetAnisotropy() == 0.0f
 		&& !r_pbrDebug.GetBool()
 		&& !( shadingRetroView && mat->TestMaterialFlag( MF_RETROREFLECTIVE ) && mat->GetRetroWeight() > 0.0f )
+		&& !mat->HasRetroEyeGlow()
+		&& !R_SurfaceIsWounded( surf )
 		&& !( r_slotMode.GetInteger() > 0 && mat->HasActiveSlotFamily() )
 		&& !( ( r_sss.GetBool() || r_transmission.GetBool() ) && mat->TestMaterialFlag( MF_SSS ) )
 		&& !mat->HasMaterialSlots() )
@@ -1169,7 +1180,7 @@ void idRenderBackend::FillDepthAndGbufferMerged( drawSurf_t** drawSurfs, int num
 			return;
 		}
 		const bool willDrawGbuf = GbufferOpaqueWillDraw( surf, diffuseColor, specularColor );
-		if( cov == MC_PERFORATED )
+		if( cov == MC_PERFORATED || R_SurfaceIsWounded( surf ) )
 		{
 			if( willDrawGbuf )
 			{
@@ -1675,6 +1686,8 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 		bool dlAmbientDecalTmp = false;
 		const decalProjRuntime_t* dlAmbientRtTmp = NULL;
 		const bool dualLayerSurf = !forwardTranslucent && R_DualLayerDrawActive( viewDef, drawSurf, dlAmbientDecalTmp, dlAmbientRtTmp );
+		const bool flowMapSurf = !forwardTranslucent && !dualLayerSurf && R_FlowMapDrawActive( viewDef, drawSurf );
+		const bool woundedSurf = R_SurfaceIsWounded( drawSurf );
 
 		// translucent surfaces don't put anything in the depth buffer and don't
 		// test against it, which makes them fail the mirror clip plane operation
@@ -1737,7 +1750,7 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 				const bool isSsrSurf = depthEligible && ssrView
 									   && ( surfaceMaterial->TestMaterialFlag( MF_SSR )
 											|| ( surfaceMaterial->TestMaterialFlag( MF_PPR ) && drawSurf->pprPanelId == 0xFF ) );
-				ssrRoughSurf = isPprOpaqueSurf || isSsrSurf || ( depthEligible && ssrCensusView && R_SsrOneInteraction( surfaceMaterial ) );
+				ssrRoughSurf = isPprOpaqueSurf || isSsrSurf || ( depthEligible && ssrCensusView && R_SsrOneInteraction( surfaceMaterial ) ) || ( !ssrCensusView && woundedSurf );
 				// ---- TRACK K end ----
 			}
 		}
@@ -1851,16 +1864,18 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 		inter.specularColor[0] = inter.specularColor[1] = inter.specularColor[2] = inter.specularColor[3] = 0;
 
 		const bool surfMergeDepth = fillGbuffer && mergeDepthWrite && ( surfaceMaterial->GetSort() != SS_SUBVIEW );
-		const bool dualLayerGbuf = dualLayerSurf && !( fillGbuffer && ssrCensusView );
+		const bool dualLayerGbuf = ( dualLayerSurf || flowMapSurf ) && !( fillGbuffer && ssrCensusView );
 
 		// check for the fast path ( MS A2: not for an anisotropic material, whose anisotropy the fast path cannot carry;
 		// WP-RETRO ( Wave 1A ): nor for a retroreflective one in a retro view, whose packed parms it cannot carry either;
 		// WP-PPR2 ( Wave 3C ): translucent PPR planes run slow path to default missing stages cleanly;
-		// WP-DL0/1 ( Wave 3D ): dual-layer Form (c) & func_decal brush blending run slow path to upload Layer B cleanly )
+		// WP-DL0/1 ( Wave 3D ): dual-layer Form (c) & func_decal brush blending run slow path to upload Layer B cleanly;
+		// WP-RR10: opaque flowMap, wounded entities, and retroEyeGlow run slow path cleanly )
 		if( surfaceMaterial->GetFastPathBumpImage() && !r_skipInteractionFastPath.GetBool() && surfaceMaterial->GetAnisotropy() == 0.0f
 			&& !r_pbrDebug.GetBool()
-			&& !transPprSurf && !dualLayerSurf
+			&& !transPprSurf && !dualLayerSurf && !flowMapSurf && !woundedSurf
 			&& !( shadingRetroView && surfaceMaterial->TestMaterialFlag( MF_RETROREFLECTIVE ) && surfaceMaterial->GetRetroWeight() > 0.0f )
+			&& !surfaceMaterial->HasRetroEyeGlow()
 			&& !( r_slotMode.GetInteger() > 0 && surfaceMaterial->HasActiveSlotFamily() )
 			&& !( ( r_sss.GetBool() || r_transmission.GetBool() ) && surfaceMaterial->TestMaterialFlag( MF_SSS ) )
 			&& !surfaceMaterial->HasMaterialSlots() )	// WP-BC7-SLOTS: whatever r_materialSlots, a repurposed RMAO.g needs _ext

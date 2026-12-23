@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "renderParmSet10.inc.hlsl"
 #include "BRDF.inc.hlsl"
 #include "material_slots.inc.hlsl"
+#include "wound_cutout.inc.hlsl"
 
 
 // *INDENT-OFF*
@@ -62,6 +63,8 @@ struct PS_IN
 	float4 texcoord5		: TEXCOORD5_centroid;
 	float4 texcoord6		: TEXCOORD6_centroid;
 	float4 color			: COLOR0;
+	float3 woundPos0		: TEXCOORD10;
+	float3 woundPos1		: TEXCOORD11;
 };
 
 struct PS_OUT
@@ -101,6 +104,11 @@ void main( PS_IN fragment, out PS_OUT result )
 	// rpShading.z bit 9 ( 512 ): the base color is BC7_SRGB, hardware-linearized on sample ( no YCoCg decode, no sRGB conversion )
 	const bool baseColorIsLinearBC7 = ( uint( pc.rpShading.z + 0.5 ) & 512u ) != 0u;
 	float3 diffuseMap = baseColorIsLinearBC7 ? YCoCG.rgb : sRGBToLinearRGB( ConvertYCoCgToRGB( YCoCG ) );
+
+	float woundBloodMask = 0.0;
+	float woundBloodRoughness = 0.06;
+	const float woundClip = WoundEvalFragment( fragment.woundPos0, fragment.woundPos1, asuint( pc.rpJointOffset.y ), s_Material, woundBloodMask, woundBloodRoughness );
+	clip( woundClip );
 
 	float3 localNormal;
 	// RB begin
@@ -146,6 +154,7 @@ void main( PS_IN fragment, out PS_OUT result )
     float roughness = saturate( specMapSRGB.r + wearRoughShift );
     float metallic  = MatSlotResolveMetallic( shadingSwitches, pc.rpSpecGParms, specMapSRGB.g );
     MatSlotApplyPbrStatus( asuint( pc.rpJointOffset.z ), baseColor, metallic, roughness );
+    WoundApplyWetBlood( woundBloodMask, woundBloodRoughness, baseColor, metallic, roughness );
     float3 diffuseColor = baseColor * (pc.rpDiffuseModifier.xyz);
     float ao        = specMapSRGB.b;
 

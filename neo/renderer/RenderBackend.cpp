@@ -1444,6 +1444,13 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		ResetGraphicsStateCache();
 	}
 
+	// ---- WP-RR10 ( RR-D6 ): ensure dummy wound buffer exists and upload active per-view wound SSBO once before depth & shadow passes ----
+	if( is3D )
+	{
+		RB_UploadEntityWounds( _viewDef );
+	}
+	// ---- END WP-RR10 ----
+
 	//-------------------------------------------------
 	// fill the depth buffer and clear color buffer to black except on subviews
 	//-------------------------------------------------

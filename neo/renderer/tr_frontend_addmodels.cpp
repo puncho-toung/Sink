@@ -820,6 +820,7 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 
 	idRenderEntityLocal* entityDef = vEntity->entityDef;
 	vEntity->xrayIndex = ( byte )entityDef->parms.xrayIndex;	//puncho - E-R4-3 (L-D1): the back end reads this copy
+	vEntity->woundSlot = r_woundCutouts.GetBool() ? entityDef->woundSlot : 0u;	// WP-RR10 (RR-D6): backend reads frame snapshot slot
 	const renderEntity_t* renderEntity = &entityDef->parms;
 	const idRenderWorldLocal* world = entityDef->world;
 
@@ -2887,6 +2888,10 @@ void R_AddModels()
 	// ---- GX6 ----
 	tr.viewDef->hasFractalSurfaces = false;
 	// ---- END GX6 ----
+	// ---- WP-RR10 ( RR-D6 ): reset per-view wound snapshot before scanning viewEntitys ----
+	tr.viewDef->woundRecords = NULL;
+	tr.viewDef->numWoundRecords = 0;
+	// ---- END WP-RR10 ----
 
 	uint64 poseViewEntities = 0;
 	for( viewEntity_t* vEntity = tr.viewDef->viewEntitys; vEntity != NULL; vEntity = vEntity->next )
@@ -2966,6 +2971,39 @@ void R_AddModels()
 	{
 		R_SkinProfileRecordPoseViewEntities( poseViewEntities );
 	}
+
+	// ---- WP-RR10 ( RR-D6 ): snapshot active entity wound records into frame memory (0 alloc when unwounded) ----
+	if( r_woundCutouts.GetBool() && tr.viewDef->renderWorld != NULL && tr.viewDef->renderWorld->entityWounds.Num() > 1 )
+	{
+		uint16 maxWoundSlot = 0u;
+		for( viewEntity_t* vEntity = tr.viewDef->viewEntitys; vEntity != NULL; vEntity = vEntity->next )
+		{
+			if( vEntity->woundSlot > maxWoundSlot )
+			{
+				maxWoundSlot = vEntity->woundSlot;
+			}
+		}
+		if( maxWoundSlot > 0u )
+		{
+			const idList<gpuWoundRecord_t, TAG_RENDER>& srcWounds = tr.viewDef->renderWorld->entityWounds;
+			const int count = Min( ( int )maxWoundSlot + 1, srcWounds.Num() );
+			if( count > 1 )
+			{
+				gpuWoundRecord_t* snap = ( gpuWoundRecord_t* )R_FrameAlloc( count * ( int )sizeof( gpuWoundRecord_t ), FRAME_ALLOC_UNKNOWN );
+				memcpy( snap, srcWounds.Ptr(), ( size_t )count * sizeof( gpuWoundRecord_t ) );
+				tr.viewDef->woundRecords = snap;
+				tr.viewDef->numWoundRecords = count;
+				for( viewEntity_t* vEntity = tr.viewDef->viewEntitys; vEntity != NULL; vEntity = vEntity->next )
+				{
+					if( ( int )vEntity->woundSlot >= count )
+					{
+						vEntity->woundSlot = 0u;
+					}
+				}
+			}
+		}
+	}
+	// ---- END WP-RR10 ----
 
 	// ---- WP-DL1 ( Wave 3D ): snapshot referenced decalProjRuntime_t entries into frame memory so backend never reads renderWorld ----
 	if( tr.viewDef->hasDecalProjSurfaces && tr.viewDef->renderWorld != NULL )

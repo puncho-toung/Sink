@@ -28,6 +28,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #include "global_inc.hlsl"
 #include "renderParmSet9.inc.hlsl"
 #include "wind_sway.inc.hlsl"
+#include "wound_cutout.inc.hlsl"
 
 // *INDENT-OFF*
 #if USE_GPU_SKINNING
@@ -55,11 +56,14 @@ struct VS_OUT
 	centroid float4 texcoord6	: TEXCOORD6_centroid;
 	float4 texcoord7	: TEXCOORD7_centroid;
 	float4 color		: COLOR0;
+	float3 woundPos0	: TEXCOORD10;
+	float3 woundPos1	: TEXCOORD11;
 };
 // *INDENT-ON*
 
 void main( VS_IN vertex, out VS_OUT result )
 {
+	WoundEvalVertex( vertex.position.xyz, asuint( pc.rpJointOffset.y ), result.woundPos0, result.woundPos1 );
 	float4 vNormal = vertex.normal * 2.0 - 1.0;
 	float4 vTangent = vertex.tangent * 2.0 - 1.0;
 	float3 vBitangent = cross( vNormal.xyz, vTangent.xyz ) * vTangent.w;

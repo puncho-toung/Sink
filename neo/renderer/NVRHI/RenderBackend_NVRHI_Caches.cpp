@@ -913,6 +913,11 @@ idRenderBackend::idRenderBackend()
 	sssDummyBuffer = nullptr;
 	sssViewMaterials.Clear();
 	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-RR10 ----
+	entityWoundsBuffer = nullptr;
+	entityWoundsDummyBuffer = nullptr;
+	entityWoundsBufferCap = 0;
+	// ---- END WP-RR10 ----
 
 	currentVertexBuffer = nullptr;
 	currentIndexBuffer = nullptr;
@@ -1269,6 +1274,86 @@ void idRenderBackend::RB_UploadSssProfiles( const viewDef_t* _viewDef )
 	}
 
 	commandList->writeBuffer( sssProfilesBuffer, profiles, sizeof( profiles ) );
+}
+
+/*
+==================
+idRenderBackend::GetEntityWoundsBuffer / RB_UploadEntityWounds
+
+WP-RR10 ( RR-D6 ): maintains the persistent per-view StructuredBuffer<gpuWoundRecord_t> (t37, Set 0)
+and its 1-slot inactive dummy fallback. Uploaded ONCE per 3D view before FillDepthBufferFast and
+ShadowAtlasPass (outside any render pass so Vulkan validation stays 100% clean).
+==================
+*/
+nvrhi::IBuffer* idRenderBackend::GetEntityWoundsBuffer()
+{
+	if( entityWoundsBuffer != nullptr )
+	{
+		return entityWoundsBuffer.Get();
+	}
+	if( entityWoundsDummyBuffer == nullptr )
+	{
+		nvrhi::BufferDesc desc;
+		desc.byteSize = sizeof( gpuWoundRecord_t );
+		desc.structStride = sizeof( gpuWoundRecord_t );
+		desc.debugName = "EntityWoundsDummy";
+		desc.initialState = nvrhi::ResourceStates::ShaderResource;
+		desc.keepInitialState = true;
+		entityWoundsDummyBuffer = deviceManager->GetDevice()->createBuffer( desc );
+		const gpuWoundRecord_t inactive = R_MakeInactiveWoundRecord();
+		commandList->writeBuffer( entityWoundsDummyBuffer, &inactive, sizeof( inactive ) );
+	}
+	return entityWoundsDummyBuffer.Get();
+}
+
+void idRenderBackend::RB_UploadEntityWounds( const viewDef_t* _viewDef )
+{
+	bool wrote = false;
+	if( entityWoundsDummyBuffer == nullptr )
+	{
+		nvrhi::BufferDesc desc;
+		desc.byteSize = sizeof( gpuWoundRecord_t );
+		desc.structStride = sizeof( gpuWoundRecord_t );
+		desc.debugName = "EntityWoundsDummy";
+		desc.initialState = nvrhi::ResourceStates::ShaderResource;
+		desc.keepInitialState = true;
+		entityWoundsDummyBuffer = deviceManager->GetDevice()->createBuffer( desc );
+		const gpuWoundRecord_t inactive = R_MakeInactiveWoundRecord();
+		commandList->writeBuffer( entityWoundsDummyBuffer, &inactive, sizeof( inactive ) );
+		wrote = true;
+	}
+
+	if( _viewDef != NULL && _viewDef->woundRecords != NULL && _viewDef->numWoundRecords > 1 && r_woundCutouts.GetBool() )
+	{
+		const int needed = _viewDef->numWoundRecords;
+		if( entityWoundsBuffer == nullptr || needed > entityWoundsBufferCap )
+		{
+			if( entityWoundsBuffer != nullptr )
+			{
+				bindingCache.EraseReferencing( entityWoundsBuffer.Get() );
+				if( currentBindingSets.Num() > 0 )
+				{
+					currentBindingSets[0] = nullptr;
+				}
+			}
+			const int newCap = idMath::CeilPowerOfTwo( Max( needed, 32 ) );
+			nvrhi::BufferDesc desc;
+			desc.byteSize = static_cast<uint64_t>( newCap ) * sizeof( gpuWoundRecord_t );
+			desc.structStride = sizeof( gpuWoundRecord_t );
+			desc.debugName = "EntityWounds";
+			desc.initialState = nvrhi::ResourceStates::ShaderResource;
+			desc.keepInitialState = true;
+			entityWoundsBuffer = deviceManager->GetDevice()->createBuffer( desc );
+			entityWoundsBufferCap = newCap;
+		}
+		commandList->writeBuffer( entityWoundsBuffer, _viewDef->woundRecords, static_cast<size_t>( needed ) * sizeof( gpuWoundRecord_t ) );
+		wrote = true;
+	}
+
+	if( wrote )
+	{
+		ResetGraphicsStateCache();
+	}
 }
 
 void idRenderBackend::SsrRtInvalidateWorld( const idRenderWorldLocal* world )

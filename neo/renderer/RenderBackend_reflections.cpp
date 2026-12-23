@@ -972,15 +972,6 @@ bool idRenderBackend::DrawRefractPass( const drawSurf_t* const* drawSurfs, int n
 			}
 		}
 
-		const bool hasFrost = ( refractFrostTex != NULL );
-		const uint flagsMask = ( shader->IsRefractLiquid() ? 1u : 0u )
-							   | ( hasFrost ? 2u : 0u )
-							   | ( hasDstAlphaStage ? 4u : 0u )
-							   | ( hasPremultGlassSsr ? 8u : 0u )
-							   | ( debugMode << 4u );
-		const idVec4 slotParms( ( float )flagsMask, projZOffset, frostMaxUV.x, frostMaxUV.y );
-		SetFragmentParm( RENDERPARM_SLOT_PARMS, slotParms.ToFloatPtr() );
-
 		// Bump texture UV matrix and vertex color modifiers
 		idVec4 bumpS( 1.0f, 0.0f, 0.0f, 0.0f );
 		idVec4 bumpT( 0.0f, 1.0f, 0.0f, 0.0f );
@@ -1012,10 +1003,75 @@ bool idRenderBackend::DrawRefractPass( const drawSurf_t* const* drawSurfs, int n
 		{
 			bumpImg = globalImages->flatNormalMap;
 		}
+
+		// WP-RR10: Dual-Phase FLOWMAP & Sludge textures on units 5..7 (t5..t7 in BINDING_LAYOUT_REFRACT*)
+		bool useFlowMap = r_flowMap.GetBool() && shader->HasFlowMap();
+		bool useSludgeMap = useFlowMap && shader->HasSludgeMap();
+		idImage* flowImg = useFlowMap ? shader->GetFlowMapImage() : NULL;
+		idImage* flowNoiseImg = useFlowMap ? shader->GetFlowNoiseImage() : NULL;
+		idImage* sludgeImg = useSludgeMap ? shader->GetSludgeMapImage() : NULL;
+		if( flowImg != NULL && !flowImg->IsLoaded() && !flowImg->IsDefaulted() )
+		{
+			flowImg->ActuallyLoadImage( true, commandList );
+			ResetGraphicsStateCache();
+		}
+		if( flowImg == NULL || flowImg->IsDefaulted() || flowImg->GetTextureHandle() == NULL )
+		{
+			useFlowMap = false;
+			useSludgeMap = false;
+			flowImg = globalImages->flatNormalMap;
+		}
+		if( flowNoiseImg != NULL && !flowNoiseImg->IsLoaded() && !flowNoiseImg->IsDefaulted() )
+		{
+			flowNoiseImg->ActuallyLoadImage( true, commandList );
+			ResetGraphicsStateCache();
+		}
+		if( flowNoiseImg == NULL || flowNoiseImg->IsDefaulted() || flowNoiseImg->GetTextureHandle() == NULL )
+		{
+			flowNoiseImg = globalImages->blueNoiseImage256;
+		}
+		if( sludgeImg != NULL && !sludgeImg->IsLoaded() && !sludgeImg->IsDefaulted() )
+		{
+			sludgeImg->ActuallyLoadImage( true, commandList );
+			ResetGraphicsStateCache();
+		}
+		if( !useSludgeMap || sludgeImg == NULL || sludgeImg->IsDefaulted() || sludgeImg->GetTextureHandle() == NULL )
+		{
+			useSludgeMap = false;
+			sludgeImg = globalImages->blackImage;
+		}
+
+		const bool sludgeLinearBC7 = useSludgeMap && ( sludgeImg->GetOpts().format == FMT_BC7_SRGB );
+		const bool sludgeYCoCg = useSludgeMap && !sludgeLinearBC7 && ( sludgeImg->GetOpts().colorFormat == CFM_YCOCG_DXT5 );
+
+		const bool hasFrost = ( refractFrostTex != NULL );
+		const uint flagsMask = ( shader->IsRefractLiquid() ? 1u : 0u )
+							   | ( hasFrost ? 2u : 0u )
+							   | ( hasDstAlphaStage ? 4u : 0u )
+							   | ( hasPremultGlassSsr ? 8u : 0u )
+							   | ( debugMode << 4u )
+							   | ( useFlowMap ? 128u : 0u )
+							   | ( useSludgeMap ? 256u : 0u )
+							   | ( sludgeLinearBC7 ? 512u : 0u )
+							   | ( sludgeYCoCg ? 1024u : 0u );
+		const idVec4 slotParms( ( float )flagsMask, projZOffset, frostMaxUV.x, frostMaxUV.y );
+		SetFragmentParm( RENDERPARM_SLOT_PARMS, slotParms.ToFloatPtr() );
+		if( useFlowMap )
+		{
+			SetFragmentParm( RENDERPARM_DIFFUSE_SLOT_PARMS, shader->GetFlowParams().ToFloatPtr() );
+			SetFragmentParm( RENDERPARM_SPEC_G_PARMS, shader->GetSludgeParams().ToFloatPtr() );
+		}
+
 		GL_SelectTexture( 1 );
 		bumpImg->Bind();
 		GL_SelectTexture( 4 );
 		( ( useMirror && mirrorImg != NULL ) ? mirrorImg : globalImages->blackImage )->Bind();
+		GL_SelectTexture( 5 );
+		flowImg->Bind();
+		GL_SelectTexture( 6 );
+		flowNoiseImg->Bind();
+		GL_SelectTexture( 7 );
+		sludgeImg->Bind();
 
 		const uint64 cullMode = R_GetSurfaceCullBits( surf, shader );
 		uint64 refractState = ( surf->extraGLState & ~( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS | GLS_DEPTHFUNC_BITS | GLS_CULL_MASK ) )

@@ -145,6 +145,12 @@ static ID_INLINE bool R_IsFallbackSpecular( const idImage* img )
 	return img == NULL || img == globalImages->blackImage || img == globalImages->defaultRmaoImage || img->IsDefaulted();
 }
 
+// ---- WP-RR10 ( RR-D6 ): surface belongs to an entity with active ellipsoid gore cutouts ----
+static ID_INLINE bool R_SurfaceIsWounded( const drawSurf_t* surf )
+{
+	return r_woundCutouts.GetBool() && surf != NULL && surf->space != NULL && surf->space->woundSlot != 0u;
+}
+
 // ---- Shared mutable state (single canonical definition in RenderBackend.cpp) ----
 extern int ssrFrameCounts[4];
 extern bool shadingAnisoView;
@@ -169,6 +175,7 @@ bool R_ViewHasForwardTranslucent( const viewDef_t* viewDef, const drawSurf_t* co
 uint64 R_MaterialCullBits( const idMaterial* surfaceMaterial );
 bool R_PprTranslucentSurf( const drawSurf_t* surf, bool pprTransActive );
 bool R_DualLayerDrawActive( const viewDef_t* viewDef, const drawSurf_t* surf, bool& outIsDecalProj, const decalProjRuntime_t*& outDecalRuntime );
+bool R_FlowMapDrawActive( const viewDef_t* viewDef, const drawSurf_t* surf );
 void RB_SetupForFastPathInteractions( const idVec4& diffuseColor, const idVec4& specularColor );
 bool R_ViewHasTranslucentInteractions( const viewDef_t* viewDef );
 

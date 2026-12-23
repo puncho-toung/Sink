@@ -56,6 +56,7 @@ bool idRenderBackend::CanFastUpdateMaterialSet1( int type ) const
 		case BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR:
 		case BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR_SKINNED:
 		case BINDING_LAYOUT_FORWARD_DUAL:
+		case BINDING_LAYOUT_FORWARD_FLOW:
 		case BINDING_LAYOUT_AMBIENT_LIGHTING_IBL:
 		case BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SKINNED:
 		case BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR:
@@ -379,6 +380,63 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	}
 	// ---- END WP-DL0 ----
 
+	// ---- WP-RR10: Opaque FlowMap G-buffer & Forward+ layouts (+t30..t32 flowMap, flowNoise, sludgeMap in Set 1) ----
+	case BINDING_LAYOUT_GBUFFER_FLOW:
+	{
+		GetCurrentBindingLayout( BINDING_LAYOUT_SSR_GBUFFER );
+		const auto& baseDesc = pendingBindingSetDescs[BINDING_LAYOUT_SSR_GBUFFER];
+		auto& flowDesc = pendingBindingSetDescs[type];
+		CopyBindingSetDescInPlace( flowDesc[0], baseDesc[0] );
+		CopyBindingSetDescInPlace( flowDesc[2], baseDesc[2] );
+		idImage* bumpA = GetImageAt( 0 ) ? GetImageAt( 0 ) : globalImages->flatNormalMap;
+		idImage* specA = GetImageAt( 1 ) ? GetImageAt( 1 ) : globalImages->defaultRmaoImage;
+		idImage* diffA = GetImageAt( 2 ) ? GetImageAt( 2 ) : globalImages->whiteImage;
+		idImage* flowImg = GetImageAt( 16 ) ? GetImageAt( 16 ) : globalImages->flatNormalMap;
+		idImage* noiseImg = GetImageAt( 17 ) ? GetImageAt( 17 ) : globalImages->blueNoiseImage256;
+		idImage* sludgeImg = GetImageAt( 18 ) ? GetImageAt( 18 ) : globalImages->blackImage;
+		if( flowDesc[1].bindings.empty() )
+		{
+			flowDesc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )bumpA->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 1, ( nvrhi::ITexture* )specA->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 2, ( nvrhi::ITexture* )diffA->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 30, ( nvrhi::ITexture* )flowImg->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 31, ( nvrhi::ITexture* )noiseImg->GetTextureID() ),
+				nvrhi::BindingSetItem::Texture_SRV( 32, ( nvrhi::ITexture* )sludgeImg->GetTextureID() )
+			};
+		}
+		else
+		{
+			flowDesc[1].bindings[0].resourceHandle = ( nvrhi::ITexture* )bumpA->GetTextureID();
+			flowDesc[1].bindings[1].resourceHandle = ( nvrhi::ITexture* )specA->GetTextureID();
+			flowDesc[1].bindings[2].resourceHandle = ( nvrhi::ITexture* )diffA->GetTextureID();
+			flowDesc[1].bindings[3].resourceHandle = ( nvrhi::ITexture* )flowImg->GetTextureID();
+			flowDesc[1].bindings[4].resourceHandle = ( nvrhi::ITexture* )noiseImg->GetTextureID();
+			flowDesc[1].bindings[5].resourceHandle = ( nvrhi::ITexture* )sludgeImg->GetTextureID();
+		}
+		return;
+	}
+	case BINDING_LAYOUT_FORWARD_FLOW:
+	{
+		GetCurrentBindingLayout( BINDING_LAYOUT_FORWARD_SSR );
+		const auto& baseDesc = pendingBindingSetDescs[BINDING_LAYOUT_FORWARD_SSR];
+		auto& flowDesc = pendingBindingSetDescs[type];
+		for( int i = 0; i < baseDesc.Num(); i++ )
+		{
+			CopyBindingSetDescInPlace( flowDesc[i], baseDesc[i], ( i == 1 ) ? 3 : 0 );
+		}
+		const size_t baseSet1Count = baseDesc[1].bindings.size();
+		idImage* flowImg = GetImageAt( 16 ) ? GetImageAt( 16 ) : globalImages->flatNormalMap;
+		idImage* noiseImg = GetImageAt( 17 ) ? GetImageAt( 17 ) : globalImages->blueNoiseImage256;
+		idImage* sludgeImg = GetImageAt( 18 ) ? GetImageAt( 18 ) : globalImages->blackImage;
+		flowDesc[1].bindings[baseSet1Count + 0] = nvrhi::BindingSetItem::Texture_SRV( 30, ( nvrhi::ITexture* )flowImg->GetTextureID() );
+		flowDesc[1].bindings[baseSet1Count + 1] = nvrhi::BindingSetItem::Texture_SRV( 31, ( nvrhi::ITexture* )noiseImg->GetTextureID() );
+		flowDesc[1].bindings[baseSet1Count + 2] = nvrhi::BindingSetItem::Texture_SRV( 32, ( nvrhi::ITexture* )sludgeImg->GetTextureID() );
+		return;
+	}
+	// ---- END WP-RR10 ----
+
 	// ---- TRACK L ( WP-L1 ): interactionSM light froxel twins (+t8/t9 in set 2, +s4 LinearClamp in set 3) ----
 	case BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL:
 	case BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED:
@@ -473,6 +531,12 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		nvrhi::ITexture* frostTex = ( refractFrostTex != nullptr ) ? refractFrostTex : blackTex;
 		idImage* mirrorImg = GetImageAt( 4 );
 		nvrhi::ITexture* mirrorTex = ( mirrorImg != nullptr && mirrorImg->IsLoaded() ) ? ( nvrhi::ITexture* )mirrorImg->GetTextureID() : blackTex;
+		idImage* flowImg = GetImageAt( 5 );
+		nvrhi::ITexture* flowTex = ( flowImg != nullptr && flowImg->IsLoaded() ) ? ( nvrhi::ITexture* )flowImg->GetTextureID() : ( nvrhi::ITexture* )globalImages->flatNormalMap->GetTextureID();
+		idImage* flowNoiseImg = GetImageAt( 6 );
+		nvrhi::ITexture* flowNoiseTex = ( flowNoiseImg != nullptr && flowNoiseImg->IsLoaded() ) ? ( nvrhi::ITexture* )flowNoiseImg->GetTextureID() : ( nvrhi::ITexture* )globalImages->blueNoiseImage256->GetTextureID();
+		idImage* sludgeImg = GetImageAt( 7 );
+		nvrhi::ITexture* sludgeTex = ( sludgeImg != nullptr && sludgeImg->IsLoaded() ) ? ( nvrhi::ITexture* )sludgeImg->GetTextureID() : blackTex;
 
 		const nvrhi::BindingSetItem hiZItem = hasHiZ
 											  ? nvrhi::BindingSetItem::Texture_SRV( 2, hiZTex, nvrhi::Format::UNKNOWN, nvrhi::TextureSubresourceSet( 0, 1, 0, 1 ) )
@@ -485,7 +549,10 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 				nvrhi::BindingSetItem::Texture_SRV( 1, bumpTex ),
 				hiZItem,
 				nvrhi::BindingSetItem::Texture_SRV( 3, frostTex ),
-				nvrhi::BindingSetItem::Texture_SRV( 4, mirrorTex )
+				nvrhi::BindingSetItem::Texture_SRV( 4, mirrorTex ),
+				nvrhi::BindingSetItem::Texture_SRV( 5, flowTex ),
+				nvrhi::BindingSetItem::Texture_SRV( 6, flowNoiseTex ),
+				nvrhi::BindingSetItem::Texture_SRV( 7, sludgeTex )
 			};
 		}
 		else
@@ -495,6 +562,9 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[1].bindings[2] = hiZItem;
 			desc[1].bindings[3].resourceHandle = frostTex;
 			desc[1].bindings[4].resourceHandle = mirrorTex;
+			desc[1].bindings[5].resourceHandle = flowTex;
+			desc[1].bindings[6].resourceHandle = flowNoiseTex;
+			desc[1].bindings[7].resourceHandle = sludgeTex;
 		}
 
 		nvrhi::ISampler* wrapSamp = R_UsePixelatedLook() ? commonPasses.m_PointWrapSampler : commonPasses.m_AnisotropicWrapSampler;
@@ -674,18 +744,182 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		}
 	}
 	break;
-	case BINDING_LAYOUT_AMBIENT_LIGHTING_IBL:
+	// ---- WP-RR10: wound-cutout depth & alpha-tested layouts (Set 0 carries t37/t38 [+s6 on DEPTH_WOUND*]) ----
+	case BINDING_LAYOUT_DEPTH_WOUND:
 	{
+		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
+		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr )
+										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
+										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
 		if( desc[0].bindings.empty() )
 		{
 			desc[0].bindings =
 			{
-				uniformsBindingSetItem
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, woundsBuf ),
+				nvrhi::BindingSetItem::Texture_SRV( 38, woundMaskTex ),
+				nvrhi::BindingSetItem::Sampler( 6, commonPasses.m_LinearClampSampler )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[0].bindings;
+			bindings[0] = uniformsBindingSetItem;
+			bindings[1].resourceHandle = woundsBuf;
+			bindings[2].resourceHandle = woundMaskTex;
+			bindings[3].resourceHandle = commonPasses.m_LinearClampSampler;
+		}
+	}
+	break;
+	case BINDING_LAYOUT_DEPTH_WOUND_SKINNED:
+	{
+		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
+		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr )
+										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
+										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, woundsBuf ),
+				nvrhi::BindingSetItem::Texture_SRV( 38, woundMaskTex ),
+				nvrhi::BindingSetItem::Sampler( 6, commonPasses.m_LinearClampSampler )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[0].bindings;
+			bindings[0] = uniformsBindingSetItem;
+			bindings[1].resourceHandle = currentJointBuffer;
+			bindings[1].range = jointBufferRange;
+			bindings[2].resourceHandle = woundsBuf;
+			bindings[3].resourceHandle = woundMaskTex;
+			bindings[4].resourceHandle = commonPasses.m_LinearClampSampler;
+		}
+	}
+	break;
+	case BINDING_LAYOUT_TEXTURE_WOUND:
+	{
+		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
+		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr )
+										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
+										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, woundsBuf ),
+				nvrhi::BindingSetItem::Texture_SRV( 38, woundMaskTex )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[0].bindings;
+			bindings[0] = uniformsBindingSetItem;
+			bindings[1].resourceHandle = woundsBuf;
+			bindings[2].resourceHandle = woundMaskTex;
+		}
+
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			desc[1].bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+		}
+
+		if( desc[2].bindings.empty() )
+		{
+			desc[2].bindings =
+			{
+				nvrhi::BindingSetItem::Sampler( 0, ( nvrhi::ISampler* )GetImageAt( 0 )->GetSampler( samplerCache ) )
+			};
+		}
+		else
+		{
+			desc[2].bindings[0].resourceHandle = ( nvrhi::ISampler* )GetImageAt( 0 )->GetSampler( samplerCache );
+		}
+	}
+	break;
+	case BINDING_LAYOUT_TEXTURE_WOUND_SKINNED:
+	{
+		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
+		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr )
+										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
+										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, woundsBuf ),
+				nvrhi::BindingSetItem::Texture_SRV( 38, woundMaskTex )
+			};
+		}
+		else
+		{
+			auto& bindings = desc[0].bindings;
+			bindings[0] = uniformsBindingSetItem;
+			bindings[1].resourceHandle = currentJointBuffer;
+			bindings[1].range = jointBufferRange;
+			bindings[2].resourceHandle = woundsBuf;
+			bindings[3].resourceHandle = woundMaskTex;
+		}
+
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			desc[1].bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+		}
+
+		if( desc[2].bindings.empty() )
+		{
+			desc[2].bindings =
+			{
+				nvrhi::BindingSetItem::Sampler( 0, ( nvrhi::ISampler* )GetImageAt( 0 )->GetSampler( samplerCache ) )
+			};
+		}
+		else
+		{
+			desc[2].bindings[0].resourceHandle = ( nvrhi::ISampler* )GetImageAt( 0 )->GetSampler( samplerCache );
+		}
+	}
+	break;
+	// ---- END WP-RR10 ----
+	case BINDING_LAYOUT_AMBIENT_LIGHTING_IBL:
+	{
+		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
+		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr )
+										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
+										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
+		if( desc[0].bindings.empty() )
+		{
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, woundsBuf ),
+				nvrhi::BindingSetItem::Texture_SRV( 38, woundMaskTex )
 			};
 		}
 		else
 		{
 			desc[0].bindings[0] = uniformsBindingSetItem;
+			desc[0].bindings[1].resourceHandle = woundsBuf;
+			desc[0].bindings[2].resourceHandle = woundMaskTex;
 		}
 
 		if( desc[1].bindings.empty() )
@@ -770,12 +1004,18 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	break;
 	case BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SKINNED:
 	{
+		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
+		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr )
+										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
+										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
 		if( desc[0].bindings.empty() )
 		{
 			desc[0].bindings =
 			{
 				uniformsBindingSetItem,
-				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, woundsBuf ),
+				nvrhi::BindingSetItem::Texture_SRV( 38, woundMaskTex )
 			};
 		}
 		else
@@ -784,6 +1024,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			bindings[0] = uniformsBindingSetItem;
 			bindings[1].resourceHandle = currentJointBuffer;
 			bindings[1].range = jointBufferRange;
+			bindings[2].resourceHandle = woundsBuf;
+			bindings[3].resourceHandle = woundMaskTex;
 		}
 
 		if( desc[1].bindings.empty() )
@@ -870,16 +1112,24 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	case BINDING_LAYOUT_DRAW_INTERACTION_FOG:		// TRACK V ( V5 ): and its fog twin
 	{
 		// renderparms: 0
+		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
+		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr )
+										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
+										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
 		if( desc[0].bindings.empty() )
 		{
 			desc[0].bindings =
 			{
-				uniformsBindingSetItem
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, woundsBuf ),
+				nvrhi::BindingSetItem::Texture_SRV( 38, woundMaskTex )
 			};
 		}
 		else
 		{
 			desc[0].bindings[0] = uniformsBindingSetItem;
+			desc[0].bindings[1].resourceHandle = woundsBuf;
+			desc[0].bindings[2].resourceHandle = woundMaskTex;
 		}
 
 		// materials: 1
@@ -960,12 +1210,18 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	case BINDING_LAYOUT_DRAW_INTERACTION_SKINNED_FOG:		// TRACK V ( V5 ): and its fog twin
 	{
 		// renderparms / skinning joints: 0
+		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
+		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr )
+										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
+										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
 		if( desc[0].bindings.empty() )
 		{
 			desc[0].bindings =
 			{
 				uniformsBindingSetItem,
-				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, woundsBuf ),
+				nvrhi::BindingSetItem::Texture_SRV( 38, woundMaskTex )
 			};
 		}
 		else
@@ -974,6 +1230,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			bindings[0] = uniformsBindingSetItem;
 			bindings[1].resourceHandle = currentJointBuffer;
 			bindings[1].range = jointBufferRange;
+			bindings[2].resourceHandle = woundsBuf;
+			bindings[3].resourceHandle = woundMaskTex;
 		}
 
 		// materials: 1
@@ -1053,16 +1311,24 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	case BINDING_LAYOUT_DRAW_INTERACTION_SM:
 	{
 		// renderparms: 0
+		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
+		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr )
+										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
+										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
 		if( desc[0].bindings.empty() )
 		{
 			desc[0].bindings =
 			{
-				uniformsBindingSetItem
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, woundsBuf ),
+				nvrhi::BindingSetItem::Texture_SRV( 38, woundMaskTex )
 			};
 		}
 		else
 		{
 			desc[0].bindings[0] = uniformsBindingSetItem;
+			desc[0].bindings[1].resourceHandle = woundsBuf;
+			desc[0].bindings[2].resourceHandle = woundMaskTex;
 		}
 
 		// materials: 1
@@ -1156,12 +1422,18 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	case BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED:
 	{
 		// renderparms: 0
+		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
+		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr )
+										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
+										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
 		if( desc[0].bindings.empty() )
 		{
 			desc[0].bindings =
 			{
 				uniformsBindingSetItem,
-				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, woundsBuf ),
+				nvrhi::BindingSetItem::Texture_SRV( 38, woundMaskTex )
 			};
 		}
 		else
@@ -1170,6 +1442,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			bindings[0] = uniformsBindingSetItem;
 			bindings[1].resourceHandle = currentJointBuffer;
 			bindings[1].range = jointBufferRange;
+			bindings[2].resourceHandle = woundsBuf;
+			bindings[3].resourceHandle = woundMaskTex;
 		}
 
 		// materials: 1
@@ -1938,17 +2212,25 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		// item in order; NVRHI compares a set with its layout positionally, so a mismatch is a draw-time fatal.
 		// F3: the uniforms set ends with the per-draw lane's push-constant range ( uniformsLayout ); the item
 		// holds no resource, so only the first item is written again
+		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
+		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr )
+										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
+										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
 		if( desc[0].bindings.empty() )
 		{
 			desc[0].bindings =
 			{
 				uniformsBindingSetItem,
-				nvrhi::BindingSetItem::PushConstants( RP_SURFLIGHTS_SLOT, sizeof( idVec4 ) )
+				nvrhi::BindingSetItem::PushConstants( RP_SURFLIGHTS_SLOT, sizeof( idVec4 ) ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, woundsBuf ),
+				nvrhi::BindingSetItem::Texture_SRV( 38, woundMaskTex )
 			};
 		}
 		else
 		{
 			desc[0].bindings[0] = uniformsBindingSetItem;
+			desc[0].bindings[2].resourceHandle = woundsBuf;
+			desc[0].bindings[3].resourceHandle = woundMaskTex;
 		}
 
 		if( desc[1].bindings.empty() )
@@ -2081,13 +2363,19 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	break;
 	case BINDING_LAYOUT_FORWARD_SKINNED:
 	{
+		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
+		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr )
+										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
+										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
 		if( desc[0].bindings.empty() )
 		{
 			desc[0].bindings =
 			{
 				uniformsBindingSetItem,
 				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange ),
-				nvrhi::BindingSetItem::PushConstants( RP_SURFLIGHTS_SLOT, sizeof( idVec4 ) )	// F3: the per-draw lane, last as in uniformsLayout
+				nvrhi::BindingSetItem::PushConstants( RP_SURFLIGHTS_SLOT, sizeof( idVec4 ) ),	// F3: the per-draw lane
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, woundsBuf ),
+				nvrhi::BindingSetItem::Texture_SRV( 38, woundMaskTex )
 			};
 		}
 		else
@@ -2096,6 +2384,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			bindings[0] = uniformsBindingSetItem;
 			bindings[1].resourceHandle = currentJointBuffer;
 			bindings[1].range = jointBufferRange;
+			bindings[3].resourceHandle = woundsBuf;
+			bindings[4].resourceHandle = woundMaskTex;
 		}
 
 		if( desc[1].bindings.empty() )
@@ -2372,17 +2662,28 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	case BINDING_LAYOUT_SSR_CENSUS_SKINNED:
 	{
 		const bool census = ( type == BINDING_LAYOUT_SSR_CENSUS || type == BINDING_LAYOUT_SSR_CENSUS_SKINNED );
+		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
+		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr )
+										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
+										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
 		if( type == BINDING_LAYOUT_SSR_GBUFFER_SKINNED || type == BINDING_LAYOUT_SSR_CENSUS_SKINNED )
 		{
 			desc[0].bindings =
 			{
 				uniformsBindingSetItem,
-				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, woundsBuf ),
+				nvrhi::BindingSetItem::Texture_SRV( 38, woundMaskTex )
 			};
 		}
 		else
 		{
-			desc[0].bindings = { uniformsBindingSetItem };
+			desc[0].bindings =
+			{
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, woundsBuf ),
+				nvrhi::BindingSetItem::Texture_SRV( 38, woundMaskTex )
+			};
 		}
 		idImage* ssrDiff = GetImageAt( 2 ) ? GetImageAt( 2 ) : globalImages->whiteImage;
 		desc[1].bindings =
@@ -2547,16 +2848,24 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	case BINDING_LAYOUT_INTERACTION_SM_FOG:
 	{
 		// renderparms: 0
+		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
+		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr )
+										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
+										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
 		if( desc[0].bindings.empty() )
 		{
 			desc[0].bindings =
 			{
-				uniformsBindingSetItem
+				uniformsBindingSetItem,
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, woundsBuf ),
+				nvrhi::BindingSetItem::Texture_SRV( 38, woundMaskTex )
 			};
 		}
 		else
 		{
 			desc[0].bindings[0] = uniformsBindingSetItem;
+			desc[0].bindings[1].resourceHandle = woundsBuf;
+			desc[0].bindings[2].resourceHandle = woundMaskTex;
 		}
 
 		// materials: 1
@@ -2653,12 +2962,18 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	case BINDING_LAYOUT_INTERACTION_SM_SKINNED_FOG:
 	{
 		// renderparms: 0
+		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
+		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr )
+										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
+										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
 		if( desc[0].bindings.empty() )
 		{
 			desc[0].bindings =
 			{
 				uniformsBindingSetItem,
-				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 37, woundsBuf ),
+				nvrhi::BindingSetItem::Texture_SRV( 38, woundMaskTex )
 			};
 		}
 		else
@@ -2667,6 +2982,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			bindings[0] = uniformsBindingSetItem;
 			bindings[1].resourceHandle = currentJointBuffer;
 			bindings[1].range = jointBufferRange;
+			bindings[2].resourceHandle = woundsBuf;
+			bindings[3].resourceHandle = woundMaskTex;
 		}
 
 		// materials: 1

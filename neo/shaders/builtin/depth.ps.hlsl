@@ -28,16 +28,40 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "global_inc.hlsl"
 #include "renderParmSet0.inc.hlsl"
+#if defined( USE_WOUND_CUTOUT ) && USE_WOUND_CUTOUT
+#include "wound_cutout.inc.hlsl"
+SamplerState s_WoundMask : register( s6 VK_DESCRIPTOR_SET( 0 ) );
+#endif
 
 
 // *INDENT-OFF*
+#if defined( USE_WOUND_CUTOUT ) && USE_WOUND_CUTOUT
+struct PS_IN
+{
+	float4 position : SV_Position;
+	float3 woundPos0 : TEXCOORD10;
+	float3 woundPos1 : TEXCOORD11;
+};
+#endif
+
 struct PS_OUT
 {
 	float4 color : SV_Target0;
 };
 // *INDENT-ON*
 
+#if defined( USE_WOUND_CUTOUT ) && USE_WOUND_CUTOUT
+void main( PS_IN fragment, out PS_OUT result )
+{
+	float unusedBloodMask;
+	float unusedBloodRough;
+	const float woundClip = WoundEvalFragment( fragment.woundPos0, fragment.woundPos1, asuint( pc.rpJointOffset.y ), s_WoundMask, unusedBloodMask, unusedBloodRough );
+	clip( woundClip );
+	result.color = float4( 0.0, 0.0, 0.0, 1.0 );
+}
+#else
 void main( out PS_OUT result )
 {
 	result.color = float4( 0.0, 0.0, 0.0, 1.0 );
 }
+#endif

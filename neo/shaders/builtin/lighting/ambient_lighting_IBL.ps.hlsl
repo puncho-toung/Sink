@@ -34,6 +34,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "BRDF.inc.hlsl"
 #if MS_LIVE
 #include "material_slots.inc.hlsl"
+#include "wound_cutout.inc.hlsl"
 #endif
 
 
@@ -86,6 +87,8 @@ struct PS_IN
 	// ---- END MS ----
 	float4 texcoord7	: TEXCOORD7_centroid;
 	float4 color		: COLOR0;
+	float3 woundPos0	: TEXCOORD10;
+	float3 woundPos1	: TEXCOORD11;
 };
 
 struct PS_OUT
@@ -275,6 +278,12 @@ void main( PS_IN fragment, out PS_OUT result )
 #endif
 #endif
 	// ---- END MS / TRACK J ----
+#if MS_LIVE
+	float woundBloodMask = 0.0;
+	float woundBloodRoughness = 0.06;
+	const float woundClip = WoundEvalFragment( fragment.woundPos0, fragment.woundPos1, asuint( pc.rpJointOffset.y ), s_Material, woundBloodMask, woundBloodRoughness );
+	clip( woundClip );
+#endif
 
 	float3 reflectionVector = globalNormal * dot3( globalView, globalNormal );
 	reflectionVector = normalize( ( reflectionVector * 2.0f ) - globalView );
@@ -319,6 +328,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float slotSpecGMask = specMapSRGB.g;
 	float roughness = saturate( specMapSRGB.r + wearRoughShift );
 	MatSlotApplyPbrStatus( asuint( pc.rpJointOffset.z ), baseColor, metallic, roughness );
+	WoundApplyWetBlood( woundBloodMask, woundBloodRoughness, baseColor, metallic, roughness );
 	if( specAAOn )
 	{
 		roughness = ApplySpecularAA( roughness, xSpecAdd );
