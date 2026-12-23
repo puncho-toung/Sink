@@ -862,7 +862,7 @@ void idRenderBackend::DrawShadowOpaqueArray( const drawSurf_t* const* drawSurfs,
 	}
 	memset( depthInstMarked.Ptr(), 0, ( size_t )numDrawSurfs );
 
-	if( r_depthShadowInstancing.GetBool() && numDrawSurfs >= 2 && depthInstanceFrameOffset < MAX_DEPTH_INSTANCES )
+	if( r_depthShadowInstancing.GetBool() && numDrawSurfs >= 8 && depthInstanceFrameOffset < MAX_DEPTH_INSTANCES )
 	{
 		if( numDrawSurfs > depthInstNext.Num() )
 		{
@@ -962,7 +962,7 @@ void idRenderBackend::DrawShadowOpaqueArray( const drawSurf_t* const* drawSurfs,
 		for( int b = 0; b < depthInstBucketCount.Num(); b++ )
 		{
 			const uint32_t cnt = ( uint32_t )depthInstBucketCount[b];
-			if( cnt < 2u )
+			if( cnt < 8u )
 			{
 				continue;
 			}

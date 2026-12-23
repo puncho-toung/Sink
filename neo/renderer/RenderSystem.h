@@ -745,6 +745,7 @@ void	R_NotePipelineCompile( uint64 compileUs );
 void	R_NoteVmaAlloc();
 void	R_NoteGpuTexAlloc();
 bool	R_IsTakingEnvprobe();
+bool	R_IsBaking();
 uint64	R_GetBakeCount();
 // ---- END WP-RR8 ----
 

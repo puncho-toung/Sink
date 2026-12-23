@@ -84,8 +84,8 @@ void WoundEvalSingle( float3 wPos, float4 parms, SamplerState sampMask, inout fl
 			// Uses SampleLevel(..., 0.0) inside per-pixel branch -> zero implicit-gradient warnings.
 			const float2 projUV = wPos.xy * rsqrt( max( 1.0 - wPos.z * wPos.z, 0.04 ) ) * 0.5 + 0.5;
 			const float rawMask = t_WoundCutoutMask.SampleLevel( sampMask, projUV, 0.0 ).r;
-			const float envZ = smoothstep( 1.0 + rimWidth, 0.72, abs( wPos.z ) );
-			const float envR = smoothstep( 1.0 + rimWidth, 0.85, r );
+			const float envZ = 1.0 - smoothstep( 0.72, max( 0.73, 1.0 + rimWidth ), abs( wPos.z ) );
+			const float envR = 1.0 - smoothstep( 0.85, max( 0.86, 1.0 + rimWidth ), r );
 			const float mask = rawMask * envZ * envR;
 			dist = cutoutBias - mask;
 			blood = ( rimWidth > 0.001 ) ? smoothstep( max( cutoutBias - rimWidth, 0.0 ), cutoutBias, mask ) : 0.0;

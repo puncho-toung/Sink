@@ -95,7 +95,8 @@ enum
 {
 	SURF_FLAG_DECAL_PROJ		= BIT( 0 ),	// WP-DL1: static surface carries compile-time func_decal dual-layer projection
 	SURF_FLAG_REFRACT_MIRROR	= BIT( 1 ),	// WP-J25 ( Wave 4C ): planar refract surface shares active hero mirror plane
-	SURF_FLAG_PARTICLE_QUAD		= BIT( 2 )	// Wave 4D ( AVBOIT ): particle quads ( Model_prt / SmokeParticles / R_ParticleDeform )
+	SURF_FLAG_PARTICLE_QUAD		= BIT( 2 ),	// Wave 4D ( AVBOIT ): particle quads ( Model_prt / SmokeParticles / R_ParticleDeform )
+	SURF_FLAG_HAS_SPLATS		= BIT( 3 )	// WP-RR11 (OA-06): surface world AABB intersects active world-splat tiles
 };
 
 struct drawSurf_t

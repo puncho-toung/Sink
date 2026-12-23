@@ -708,6 +708,7 @@ public:
 	virtual bool				ProjectWorldSplat( const idVec3& origin, const idVec3& dir, float radius, byte splatType, float strength = 1.0f ) override;
 	virtual void				ClearWorldSplats() override;
 	virtual bool				HasAnyWorldSplats() const override;
+	bool						BoundsTouchWorldSplats( int areaIndex, const idBounds& worldBounds ) const;
 	virtual void				SerializeWorldSplatsRLE( idList<byte>& outBytes ) const override;
 	virtual bool				DeserializeWorldSplatsRLE( const byte* data, int len ) override;
 	// ---- END WP-RR11 ----

@@ -497,16 +497,38 @@ float LL_SampleSunCascadeBlendRow( uint nextRowIdx, float4 P, float3 dPdx, float
 	const float clampPad = pv.rpRecordCounts.y;
 	const float2 clampMin = tileClamp ? ( rectOrigin + clampPad ) : float2( -1e30, -1e30 );
 	const float2 clampMax = tileClamp ? ( rectOrigin + atlasSize - clampPad ) : float2( 1e30, 1e30 );
+	const bool earlyOutEnabled = ( pv.rpLightFroxelParms.w > 0.5 ) && ( sampleCount >= 12u );
 	float shadow = 0.0;
 	float2 dir = float2( 1.0, 0.0 );
+	uint si = 0u;
 	[loop]
-	for( uint si = 0u; si < sampleCount; ++si )
+	for( uint k = 0u; k < sampleCount; ++k )
 	{
 		const float2 v = dir * sqrt( float( si ) + 0.5 );
 		const float2 tapUV = clamp( shadowTexcoordAtlas + float2( v.x * vBasis.x - v.y * vBasis.y, v.x * vBasis.y + v.y * vBasis.x ), clampMin, clampMax );
 		const float tapZ = min( receiver + v.x * rpbGradV.x + v.y * rpbGradV.y, receiver );
 		shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, tapUV, tapZ );
-		dir = float2( dir.x * LL_VOGEL_COS24 - dir.y * LL_VOGEL_SIN24, dir.x * LL_VOGEL_SIN24 + dir.y * LL_VOGEL_COS24 );
+		if( earlyOutEnabled && k == 0u )
+		{
+			si = sampleCount - 5u;
+			float sa, ca;
+			sincos( 2.4 * float( si ), sa, ca );
+			dir = float2( ca, sa );
+		}
+		else if( earlyOutEnabled && k == 5u )
+		{
+			if( LL_QuadUniformEarlyOut( shadow ) )
+			{
+				return shadow * ( 1.0 / 6.0 );
+			}
+			si = 1u;
+			dir = float2( LL_VOGEL_COS24, LL_VOGEL_SIN24 );
+		}
+		else
+		{
+			si++;
+			dir = float2( dir.x * LL_VOGEL_COS24 - dir.y * LL_VOGEL_SIN24, dir.x * LL_VOGEL_SIN24 + dir.y * LL_VOGEL_COS24 );
+		}
 	}
 	return shadow / max( float( sampleCount ), 1.0 );
 }

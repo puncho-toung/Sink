@@ -363,7 +363,7 @@ If there are no subview surfaces, we could clear to black and use fast-Z renderi
 on the 360.
 =====================
 */
-void idRenderBackend::FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSurfs )
+void idRenderBackend::FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSurfs, bool reuseInstBatches )
 {
 	if( numDrawSurfs == 0 )
 	{
@@ -430,21 +430,27 @@ void idRenderBackend::FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSu
 	Framebuffer* depthOnlyFBO = msaaActive ? globalFramebuffers.msaaDepthFBO : globalFramebuffers.hdrDepthFBO;
 	bool depthOnlyBound = false;
 
-	// WP-RR9: O(N) cross-entity opaque depth instancing scan + single pre-pass upload (outside render pass).
+	// WP-RR9 + OA-05: O(N) cross-entity opaque depth instancing scan + persistent mapped ring upload.
 	// Keeps single-instance entities and worldSpace unmarked so RB_JoinTouching remains 100% intact.
+	// When reuseInstBatches is true (MSAA Pass-2), reuse Pass-1's depthInstMarked/depthInstBatches directly.
 	const bool useWindSway = r_windSway.GetBool();
-	depthInstBatches.SetNum( 0 );
-	depthInstanceStaging.SetNum( 0 );
-	if( numDrawSurfs > depthInstMarked.Num() )
+	const bool canReuseBatches = reuseInstBatches && ( depthInstMarked.Num() >= numDrawSurfs )
+								 && ( depthInstBatches.Num() == 0 || currentDepthInstanceBuffer != nullptr );
+	if( !canReuseBatches )
 	{
-		depthInstMarked.SetNum( idMath::CeilPowerOfTwo( Max( numDrawSurfs, 1024 ) ) );
-	}
-	if( surfNum < numDrawSurfs )
-	{
-		memset( depthInstMarked.Ptr() + surfNum, 0, ( size_t )( numDrawSurfs - surfNum ) );
+		depthInstBatches.SetNum( 0 );
+		depthInstanceStaging.SetNum( 0 );
+		if( numDrawSurfs > depthInstMarked.Num() )
+		{
+			depthInstMarked.SetNum( idMath::CeilPowerOfTwo( Max( numDrawSurfs, 1024 ) ) );
+		}
+		if( surfNum < numDrawSurfs )
+		{
+			memset( depthInstMarked.Ptr() + surfNum, 0, ( size_t )( numDrawSurfs - surfNum ) );
+		}
 	}
 
-	if( r_depthShadowInstancing.GetBool() && ( numDrawSurfs - surfNum ) >= 2 && depthInstanceFrameOffset < MAX_DEPTH_INSTANCES )
+	if( !canReuseBatches && r_depthShadowInstancing.GetBool() && ( numDrawSurfs - surfNum ) >= 8 && depthInstanceFrameOffset < MAX_DEPTH_INSTANCES )
 	{
 		const int remSurfs = numDrawSurfs - surfNum;
 		if( numDrawSurfs > depthInstNext.Num() )
@@ -545,7 +551,7 @@ void idRenderBackend::FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSu
 		for( int b = 0; b < depthInstBucketCount.Num(); b++ )
 		{
 			const uint32_t cnt = ( uint32_t )depthInstBucketCount[b];
-			if( cnt < 2u )
+			if( cnt < 8u )
 			{
 				continue;
 			}
@@ -1726,19 +1732,43 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 			if( fillGbuffer )
 			{
 				// TODO support PBR textures and store roughness in the alpha channel
+				const bool drawSurfSplat = worldSplatActiveView && ( ( drawSurf->surfFlags & SURF_FLAG_HAS_SPLATS ) != 0 )
+										   && drawSurf->space != NULL && !drawSurf->space->isGuiSurface
+										   && !drawSurf->space->weaponDepthHack && drawSurf->space->modelDepthHack == 0.0f;
 
-				// fill geometry buffer with normal/roughness information
+				// fill geometry buffer with normal/roughness information (OA-07: use lean base PS on clean surfaces)
 				if( drawSurf->jointCache )
 				{
-					renderProgManager.BindShader_SmallGeometryBufferSkinned();
+					if( drawSurfSplat )
+					{
+						renderProgManager.BindShader_SmallGeometryBufferSkinnedSplat();
+					}
+					else
+					{
+						renderProgManager.BindShader_SmallGeometryBufferSkinned();
+					}
 				}
-				else if( r_windSway.GetBool() && surfaceMaterial->HasWindSway() )
+				else if( r_windSway.GetBool() && surfaceMaterial->HasWindSway() && !woundedSurf )
 				{
-					renderProgManager.BindShader_SmallGeometryBufferWindSway();
+					if( drawSurfSplat )
+					{
+						renderProgManager.BindShader_SmallGeometryBufferWindSwaySplat();
+					}
+					else
+					{
+						renderProgManager.BindShader_SmallGeometryBufferWindSway();
+					}
 				}
 				else
 				{
-					renderProgManager.BindShader_SmallGeometryBuffer();
+					if( drawSurfSplat )
+					{
+						renderProgManager.BindShader_SmallGeometryBufferSplat();
+					}
+					else
+					{
+						renderProgManager.BindShader_SmallGeometryBuffer();
+					}
 				}
 				// ---- TRACK K ( WP-K4 ): DrawSingleInteraction binds the ROUGHNESS program for it ----
 				// the view weapon, drawn with a depth hack, never writes a roughness: it reflects nothing and is never a mirror
@@ -1782,8 +1812,8 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 			}
 		}
 
-		// WP-RR9: set per-surface GPU wind sway parms (zeroes cleanly when switching back to non-wind)
-		RB_SetWindSwayParms( drawSurf->space, drawSurf->jointCache ? NULL : surfaceMaterial );
+		// WP-RR9 + OB-12: set per-surface GPU wind sway parms (disabled on skinned & wounded surfaces to match unswayed depth prepass)
+		RB_SetWindSwayParms( drawSurf->space, ( drawSurf->jointCache || woundedSurf ) ? NULL : surfaceMaterial );
 
 		/*
 		uint64 surfGLState = 0;
@@ -1833,7 +1863,7 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 		{
 			const bool drawSurfSplat = worldSplatActiveView && drawSurf->space != NULL && !drawSurf->space->isGuiSurface
 									   && !drawSurf->space->weaponDepthHack && drawSurf->space->modelDepthHack == 0.0f
-									   && ( drawSurf->space->hasWorldSplats || ( drawSurf->area != NULL && drawSurf->area->areaHasSplats ) );
+									   && ( ( drawSurf->surfFlags & SURF_FLAG_HAS_SPLATS ) != 0 );
 			vertCacheHandle_t runIndexCache = drawSurf->indexCache;
 			int runNumIndexes = drawSurf->numIndexes;
 			while( i + 1 < numDrawSurfs )
@@ -1841,7 +1871,7 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 				const drawSurf_t* next = drawSurfs[ i + 1 ];
 				const bool nextSurfSplat = worldSplatActiveView && next->space != NULL && !next->space->isGuiSurface
 										   && !next->space->weaponDepthHack && next->space->modelDepthHack == 0.0f
-										   && ( next->space->hasWorldSplats || ( next->area != NULL && next->area->areaHasSplats ) );
+										   && ( ( next->surfFlags & SURF_FLAG_HAS_SPLATS ) != 0 );
 				if( next->material != surfaceMaterial || next->shaderRegisters != surfaceRegs ||
 						next->extraGLState != drawSurf->extraGLState ||
 						next->surfFlags != drawSurf->surfFlags ||

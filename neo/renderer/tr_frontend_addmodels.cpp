@@ -1143,7 +1143,7 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 	vEntity->isBeamOrMd3 = source->UsesLegacyModelParms();	// WP-E1 ( Wave 2C )
 	vEntity->pbrStatusPacked = entityDef->pbrStatusPacked;	// WP-RR1 ( T1.8 / RR-D6 )
 
-	// WP-RR11: mark viewEntity if any of its referenced portal areas carry world-atlas splats (0-cost skip in clean rooms)
+	// WP-RR11 (OA-06): mark viewEntity only if its world AABB intersects active world-splat tiles (0-cost skip in clean areas/rooms)
 	{
 		extern idCVar r_worldSplatAtlas;
 		bool entityHasSplats = false;
@@ -1152,7 +1152,7 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 		{
 			if( viewDef->renderWorld->numPortalAreas <= 1 )
 			{
-				entityHasSplats = true;
+				entityHasSplats = viewDef->renderWorld->BoundsTouchWorldSplats( -1, entityDef->globalReferenceBounds );
 			}
 			else
 			{
@@ -1160,8 +1160,12 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 				{
 					if( ref->area != NULL && ref->area->areaHasSplats )
 					{
-						entityHasSplats = true;
-						break;
+						const int areaIdx = ( int )( ref->area - viewDef->renderWorld->portalAreas );
+						if( viewDef->renderWorld->BoundsTouchWorldSplats( areaIdx, entityDef->globalReferenceBounds ) )
+						{
+							entityHasSplats = true;
+							break;
+						}
 					}
 				}
 			}
@@ -1300,7 +1304,7 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 						continue;
 					}
 				}
-				if( sShader->Deform() != DFRM_NONE )
+				if( sShader->Deform() != DFRM_NONE || ( r_windSway.GetBool() && sShader->HasWindSway() ) )
 				{
 					anyDeformSurface = true;
 					break;
@@ -1660,7 +1664,20 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 		// than the entire entity reference bounds
 		// If the entire model wasn't visible, there is no need to check the
 		// individual surfaces.
-		bool surfaceDirectlyVisible = modelIsVisible && !idRenderMatrix::CullBoundsToMVP( cullMVP, tri->bounds );	//puncho - F-FRONTEND-ND
+		// OB-12: expand local cull/MOC bounds by wind sway amplitude so swaying foliage never pops out at screen/occluder edges.
+		idBounds surfCullBounds = tri->bounds;
+		if( r_windSway.GetBool() && shader->HasWindSway() && tri->staticModelWithJoints == NULL )
+		{
+			const idVec4& wp = shader->GetWindSwayParms();
+			const float windPad = ( shader->GetWindSwayMode() == 1 )
+								  ? ( idMath::Fabs( wp.x ) + idMath::Fabs( wp.y ) + idMath::Fabs( wp.z ) )
+								  : idMath::Fabs( wp.x );
+			if( windPad > 0.0f )
+			{
+				surfCullBounds.ExpandSelf( windPad );
+			}
+		}
+		bool surfaceDirectlyVisible = modelIsVisible && !idRenderMatrix::CullBoundsToMVP( cullMVP, surfCullBounds );	//puncho - F-FRONTEND-ND
 
 		// RB: added check wether GPU skinning is available at all
 		const bool gpuSkinned = ( tri->staticModelWithJoints != NULL && r_useGPUSkinning.GetBool() );
@@ -1674,7 +1691,7 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 #if defined(USE_INTRINSICS_SSE)
 		if( surfaceDirectlyVisible && mocEnabled && surfDraws )
 		{
-			idBounds surfaceBounds = gpuSkinned ? entityDef->localReferenceBounds : tri->bounds;
+			idBounds surfaceBounds = gpuSkinned ? entityDef->localReferenceBounds : surfCullBounds;
 
 			// renderer upgrade F6: off its own occluder depth ( r_mocSurfaceMargin ), expanded before near-camera test
 			// and scaled per local axis for uniform world-space margin.
@@ -1749,7 +1766,39 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 			baseDrawSurf->softParticle = tri->particleQuads ? 1 : 0;
 			baseDrawSurf->gxBufferHandle = clothGxHandle;
 			baseDrawSurf->decalProjId = surfDecalProjId;
-			baseDrawSurf->surfFlags = ( ( surfDecalProjId != 0 ) ? SURF_FLAG_DECAL_PROJ : 0 ) | ( tri->particleQuads ? SURF_FLAG_PARTICLE_QUAD : 0 );
+			byte baseSurfFlags = ( ( surfDecalProjId != 0 ) ? SURF_FLAG_DECAL_PROJ : 0 ) | ( tri->particleQuads ? SURF_FLAG_PARTICLE_QUAD : 0 );
+			// OA-06: tighten splat promotion to per-surface world AABB intersection so clean surfaces in a splatted room avoid _ext/_splat shaders
+			if( vEntity->hasWorldSplats && shader->Coverage() != MC_TRANSLUCENT && shader->Deform() == DFRM_NONE && !tri->particleQuads && viewDef->renderWorld != NULL )
+			{
+				idBounds surfWorldBounds;
+				for( int r = 0; r < 3; ++r )
+				{
+					float mn = entityDef->modelMatrix[3 * 4 + r];
+					float mx = mn;
+					for( int c = 0; c < 3; ++c )
+					{
+						const float e = entityDef->modelMatrix[c * 4 + r] * tri->bounds[0][c];
+						const float f = entityDef->modelMatrix[c * 4 + r] * tri->bounds[1][c];
+						if( e < f )
+						{
+							mn += e;
+							mx += f;
+						}
+						else
+						{
+							mn += f;
+							mx += e;
+						}
+					}
+					surfWorldBounds[0][r] = mn;
+					surfWorldBounds[1][r] = mx;
+				}
+				if( viewDef->renderWorld->BoundsTouchWorldSplats( -1, surfWorldBounds ) )
+				{
+					baseSurfFlags |= SURF_FLAG_HAS_SPLATS;
+				}
+			}
+			baseDrawSurf->surfFlags = baseSurfFlags;
 			baseDrawSurf->pprPanelId = 0;
 			// ---- END TRACK T ----
 
@@ -2496,7 +2545,7 @@ void R_LinkDrawSurfToView( drawSurf_t* drawSurf, viewDef_t* viewDef )
 	if( drawSurf->material != NULL && drawSurf->material->Coverage() != MC_TRANSLUCENT
 			&& drawSurf->space != NULL && !drawSurf->space->isGuiSurface && !drawSurf->space->weaponDepthHack
 			&& drawSurf->space->modelDepthHack == 0.0f
-			&& ( drawSurf->material->TestMaterialFlag( MF_SSR ) || drawSurf->space->hasWorldSplats ) )
+			&& ( drawSurf->material->TestMaterialFlag( MF_SSR ) || ( ( drawSurf->surfFlags & SURF_FLAG_HAS_SPLATS ) != 0 ) ) )
 	{
 		viewDef->ssrSurfaces = true;
 	}

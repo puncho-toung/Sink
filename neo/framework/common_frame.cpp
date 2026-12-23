@@ -1909,16 +1909,48 @@ void idCommonLocal::Frame()
 						 && deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::D3D12
 						 && cvarSystem->GetCVarInteger( "r_dxMaxFrameLatency" ) > 0
 						 && r_swapInterval.GetInteger() == 2 && !glConfig.displayIsVRR && com_activeApp.GetBool()
-						 && displayHz >= 24.0 && targetHz >= displayHz - 0.5 && fabs( ts - 1.0 ) < 1e-4 )
+						 && displayHz >= 24.0 && fabs( targetHz - displayHz ) < 0.5 && fabs( ts - 1.0 ) < 1e-4 )
 				{
 					// DX12 waitable swapchain VSync (r_swapInterval 2) at native fixed-refresh rate already paces
-					// every single frame cleanly to VBlank inside SwapCommandBuffers; Vulkan eFifo has no waitable
-					// frame-latency object and stays CPU-paced below to prevent 2-frame burst / 33 ms FIFO blocks.
-					numGameFrames = 1;
-					gameFrame++;
-					gameTimeResidual = 0;
-					s_gameTimeResidualUs = 0.0;
+					// presentation to VBlank inside SwapCommandBuffers; skip CPU sleep, but advance game tics
+					// from clamped elapsed time so missed VBlanks catch up cleanly instead of running in slow-mo.
+					const double deltaUs = ( entryUs >= s_lastPacerMicroSec ) ? ( double )( entryUs - s_lastPacerMicroSec ) : 0.0;
 					s_lastPacerMicroSec = entryUs;
+					const double clampedDeltaUs = Min( deltaUs, maxClampUs );
+					s_gameTimeResidualUs += clampedDeltaUs * ts;
+
+					if( s_gameTimeResidualUs >= periodUs * 0.90 && s_gameTimeResidualUs <= periodUs * 1.10 )
+					{
+						// Healthy single-VBlank cadence (within +/-10% jitter): emit exactly 1 tic with zero drift.
+						numGameFrames = 1;
+						gameFrame++;
+						s_gameTimeResidualUs = 0.0;
+					}
+					else
+					{
+						while( s_gameTimeResidualUs >= periodUs )
+						{
+							s_gameTimeResidualUs -= periodUs;
+							gameFrame++;
+							numGameFrames++;
+						}
+						if( numGameFrames > 0 && s_gameTimeResidualUs >= periodUs * 0.95 )
+						{
+							// Multi-VBlank frame waking slightly shy of an integer multiple of periodUs: complete the tic.
+							s_gameTimeResidualUs = 0.0;
+							gameFrame++;
+							numGameFrames++;
+						}
+						else if( numGameFrames == 0 )
+						{
+							// Early VBlank wake or first frame after mode switch: emit 1 tic without spin-waiting.
+							numGameFrames = 1;
+							gameFrame++;
+							s_gameTimeResidualUs = 0.0;
+						}
+					}
+
+					gameTimeResidual = ( int )( s_gameTimeResidualUs * 0.001 );
 					s_pacerOriginUs = entryUs;
 					s_pacerDeadlineRelUs = 0.0;
 				}
@@ -1929,17 +1961,17 @@ void idCommonLocal::Frame()
 
 					if( !com_noSleep.GetBool() )
 					{
-						const double nowRelUs = ( double )( entryUs - s_pacerOriginUs );
-						if( nowRelUs > s_pacerDeadlineRelUs + Min( 2500.0, realStepUs * 0.20 ) )
+						s_pacerDeadlineRelUs += realStepUs;
+						const double nowRelUs = ( entryUs >= s_pacerOriginUs ) ? ( double )( entryUs - s_pacerOriginUs ) : 0.0;
+						if( nowRelUs >= s_pacerDeadlineRelUs )
 						{
-							// Previous frame overran past deadline (e.g. OS stall or heavy frame):
-							// re-anchor pacer phase so the next frame paces cleanly instead of a short catch-up burst.
+							// This frame's new deadline has already passed (heavy frame or OS stall):
+							// re-anchor pacer phase to now without sleeping so we do not stack a full extra period.
 							s_pacerOriginUs = entryUs;
 							s_pacerDeadlineRelUs = 0.0;
+							waitedForDeadline = false;
 						}
-						s_pacerDeadlineRelUs += realStepUs;
-						const double curRelUs = ( double )( entryUs - s_pacerOriginUs );
-						if( s_pacerDeadlineRelUs > curRelUs )
+						else
 						{
 							const uint64 targetUs = s_pacerOriginUs + ( uint64 )llround( s_pacerDeadlineRelUs );
 							PacerSleepUntilUs( targetUs );
@@ -2346,7 +2378,7 @@ void idCommonLocal::Frame()
 			const float thresholdMs = com_hitchThresholdMs.GetFloat();
 			const bool loadingOrPaused = pauseGame || !mapSpawned || loadTransition != 0 || insideExecuteMapChange
 										 || loadGUI != NULL || LoadPacifierRunning() || loadPacifierBinarizeActive || !activeAppNow
-										 || R_IsTakingEnvprobe();
+										 || R_IsTakingEnvprobe() || R_IsBaking();
 
 			if( !g_hitchSnap.valid || g_hitchSnap.mapSpawned != mapSpawned || g_hitchSnap.activeApp != activeAppNow
 					|| g_hitchSnap.bakeCount != curBakeCount || loadingOrPaused )
@@ -2373,7 +2405,7 @@ void idCommonLocal::Frame()
 					const uint64 renderCpuUs = ( frameTiming.finishRenderTime >= frameTiming.startRenderTime ) ? ( frameTiming.finishRenderTime - frameTiming.startRenderTime ) : 0;
 					const int subViews = Max( 0, stats_frontend.c_numViews - 1 );
 
-					Printf( "HITCH frame=%d total=%.2fms (thr=%.1fms) | syncBlock=%.2fms feWait=%.2fms fe=%.2fms rb=%.2fms gpu=%.2fms renderCpu=%.2fms game=%dms | pso=%llu(%.2fms) imgLoad=%lluKB vma=%llu tex=%llu | views=%d(sub=%d) shViews=%d shCache(reused=%d,patched=%d,rebuilt=%d,uncached=%d)\n",
+					Printf( "HITCH frame=%d total=%.2fms (thr=%.1fms) | syncBlock=%.2fms feWait=%.2fms prevFe=%.2fms prevRb=%.2fms prevGpu=%.2fms renderCpu=%.2fms game=%dms | pso=%llu(%.2fms) imgLoad=%lluKB vma=%llu tex=%llu | views=%d(sub=%d) shViews=%d shCache(reused=%d,patched=%d,rebuilt=%d,uncached=%d)\n",
 							idLib::frameNumber, frameMs, thresholdMs,
 							( double )syncBlockUs * 0.001, ( double )dFeWaitUs * 0.001,
 							( double )time_frontend * 0.001, ( double )time_backend * 0.001,

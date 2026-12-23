@@ -106,6 +106,7 @@ bool DeviceManager::CreateWindowDeviceAndSwapChain( const glimpParms_t& parms, c
 	m_DeviceParams.backBufferWidth = parms.width;
 	m_DeviceParams.backBufferHeight = parms.height;
 	m_DeviceParams.backBufferSampleCount = parms.multiSamples;
+	m_RequestedVSync = r_swapInterval.GetInteger();
 	m_DeviceParams.vsyncEnabled = m_RequestedVSync;
 	m_DeviceParams.enableRayTracingExtensions = r_rayTracing.GetBool() || r_bakeRayTracing.GetBool();	// TRACK J ( WP-J33 ) + WP-RTSSR
 

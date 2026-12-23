@@ -1509,6 +1509,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 		const bool hasSpecEnv = any( effSpecStage > 0.0 );
 
 		const bool hasProbes = ( g_Rt.probeParms0.y + g_Rt.probeParms0.z + g_Rt.probeParms0.w ) > 0.0;
+		const bool hasProbeSh = hasProbes || ( dot( g_Rt.probeSh[0].xyz, g_Rt.probeSh[0].xyz ) > 0.0 );
 		const bool canMarchDepth = hasProbes && ( g_Rt.probeParms1.x > 0.0 );
 		const bool useLightGrid = ( g_Rt.probeParms1.y > 0.5 ) && ( areaIdx < g_Rt.counts.y ) && ( t_GridAreas[areaIdx].image.y != 0u );
 
@@ -1517,7 +1518,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 		{
 			baseIrr = RtEvaluateLightGrid( t_GridAreas[areaIdx], hitPos, worldN );
 		}
-		else if( hasProbes )
+		else if( hasProbeSh )
 		{
 			baseIrr = max( RtEvalShDiffuseL2( g_Rt.probeSh, worldN ) / PI, 0.0 );
 		}

@@ -600,6 +600,7 @@ VolumetricFogPass::VolumetricFogPass( nvrhi::IDevice* device, CommonRenderPasses
 VolumetricFogPass::~VolumetricFogPass()
 {
 	ReleaseVolume();
+	ClearSkyMask();
 }
 
 /*
@@ -618,6 +619,9 @@ void VolumetricFogPass::ReleaseVolume()
 	nvrhi::ITexture* oldIntegrated = m_Integrated.Get();
 	nvrhi::ITexture* oldResolved0 = m_Resolved[0].Get();
 	nvrhi::ITexture* oldResolved1 = m_Resolved[1].Get();
+	nvrhi::ITexture* oldColumns = m_Columns.Get();
+	nvrhi::ITexture* oldColumnsTmp = m_ColumnsTmp.Get();
+	nvrhi::ITexture* oldNoGlowIntegrated = m_NoGlowIntegrated.Get();
 	bool resetState = false;
 	if( m_Integrated && backEnd.froxelVolume == m_Integrated )
 	{
@@ -645,6 +649,27 @@ void VolumetricFogPass::ReleaseVolume()
 			resetState = true;
 		}
 	}
+	if( oldColumns != nullptr )
+	{
+		if( backEnd.bindingCache.EraseReferencing( oldColumns ) > 0 )
+		{
+			resetState = true;
+		}
+	}
+	if( oldColumnsTmp != nullptr )
+	{
+		if( backEnd.bindingCache.EraseReferencing( oldColumnsTmp ) > 0 )
+		{
+			resetState = true;
+		}
+	}
+	if( oldNoGlowIntegrated != nullptr )
+	{
+		if( backEnd.bindingCache.EraseReferencing( oldNoGlowIntegrated ) > 0 )
+		{
+			resetState = true;
+		}
+	}
 	if( resetState )
 	{
 		backEnd.ResetGraphicsStateCache();
@@ -666,7 +691,9 @@ void VolumetricFogPass::ReleaseVolume()
 	memset( m_PrevClusters, 0, sizeof( m_PrevClusters ) );
 	m_CurrentFogParmsValid = false;
 	memset( &m_CurrentFogParms, 0, sizeof( m_CurrentFogParms ) );
-	ClearSkyMask();
+	// OB-10: Do NOT call ClearSkyMask() here — CheckVolumes() invokes ReleaseVolume() mid-Render()
+	// right after DrawSkyMask() populated m_SkyMask for the current view; clearing it here made
+	// Fog_Columns bind a NULL Texture_SRV(1) on the first fogged view or any grid resize.
 	for( int i = 0; i < FOG_MAX_LIGHTGRID_AREAS; i++ )
 	{
 		m_LastLightGridArea[i] = -1;

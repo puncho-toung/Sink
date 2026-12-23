@@ -1512,10 +1512,47 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 			}
 			else
 			{
-				//puncho start - R1.2 + WP-RR7 (R-11 Stage 1 & T1.7):
-				// Raise skinned volatile CB rings to r_renderParmVersions (32768 = 16,384 steady commits/frame on Vulkan)
-				// and pass aligned stride into CreateVolatileConstantBufferDesc so emulated 256B alignment passes preflight.
-				layoutVersions = versions;
+				//puncho start - R1.2 + WP-RR7 (R-11 Stage 1 & T1.7) + OA-11:
+				// Tier Vulkan volatile CB ring maxVersions by draw frequency while keeping primary
+				// Forward+ / InteractionSM rings (both static and skinned) at full r_renderParmVersions (32768)
+				// and preserving half-ring safety + emergency GC across all lower-frequency rings.
+				int tierVersions = versions;
+				switch( ( bindingLayoutType_t )i )
+				{
+					case BINDING_LAYOUT_FORWARD:
+					case BINDING_LAYOUT_FORWARD_SKINNED:
+					case BINDING_LAYOUT_DRAW_INTERACTION_SM:
+					case BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED:
+					case BINDING_LAYOUT_GBUFFER:
+					case BINDING_LAYOUT_TEXTURE:
+						tierVersions = versions;
+						break;
+					case BINDING_LAYOUT_GBUFFER_SKINNED:
+					case BINDING_LAYOUT_TEXTURE_SKINNED:
+					case BINDING_LAYOUT_AMBIENT_LIGHTING_IBL:
+					case BINDING_LAYOUT_DRAW_INTERACTION:
+						tierVersions = Min( versions, 8192 );
+						break;
+					case BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SKINNED:
+					case BINDING_LAYOUT_DRAW_INTERACTION_SKINNED:
+					case BINDING_LAYOUT_GBUFFER_WINDSWAY:
+					case BINDING_LAYOUT_TEXTURE_WINDSWAY:
+					case BINDING_LAYOUT_DEPTH_WOUND:
+					case BINDING_LAYOUT_DEPTH_WOUND_SKINNED:
+					case BINDING_LAYOUT_TEXTURE_WOUND:
+					case BINDING_LAYOUT_TEXTURE_WOUND_SKINNED:
+						tierVersions = Min( versions, 4096 );
+						break;
+					case BINDING_LAYOUT_NORMAL_CUBE_SKINNED:
+					case BINDING_LAYOUT_OCTAHEDRON_CUBE:
+					case BINDING_LAYOUT_OCTAHEDRON_CUBE_SKINNED:
+						tierVersions = Min( versions, 2048 );
+						break;
+					default:
+						tierVersions = Min( versions, 4096 );
+						break;
+				}
+				layoutVersions = Max( 1 << RENDER_PARM_MIN_BITS, tierVersions );
 				if( alignment != 0 )
 				{
 					// nvrhi narrows each dynamic offset version * stride to uint32 (vulkan-resource-bindings.cpp:919-922);
@@ -1560,10 +1597,12 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		}
 	}
 
-	// WP-RR7 Stage 2 (R-11 / RR-D3): allocate shared volatile View/Light CBs (b3) for Set 9 and Set 11
+	// WP-RR7 Stage 2 (R-11 / RR-D3) + OA-11: allocate shared volatile View/Light CBs (b3) for Set 9 and Set 11
+	// Set 9 view ring commits once per view/area/probe change (4096 -> 2048/frame); Set 11 commits per light/entity (8192 -> 4096/frame + emergency GC).
 	for( int v = 0; v < VIEW_PARM_COUNT; v++ )
 	{
-		const int viewVersions = versions;
+		const int tierViewVersions = ( v == VIEW_PARM_SET9 ) ? Min( versions, 4096 ) : Min( versions, 8192 );
+		const int viewVersions = Max( 1 << RENDER_PARM_MIN_BITS, tierViewVersions );
 		uint64 stride = 0;
 		if( alignment != 0 )
 		{
@@ -2131,6 +2170,11 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		{ BUILTIN_TEXTURE_VERTEXCOLOR_WINDSWAY, "builtin/texture_color", "_wind", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_WIND_SWAY", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WINDSWAY },
 		{ BUILTIN_TEXTURE_VERTEXCOLOR_A2C_WINDSWAY, "builtin/texture_color", "_a2c_wind", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_ALPHA_TO_COVERAGE", "1" }, { "USE_WIND_SWAY", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WINDSWAY },
 		// ---- END WP-RR9 ----
+		// ---- WP-RR11 (OA-07): G-buffer splat permutations (reuse base/skinned/wind gbuffer.vs unchanged) ----
+		{ BUILTIN_SMALL_GEOMETRY_BUFFER_SPLAT, "builtin/gbuffer", "_splat", { { "USE_GPU_SKINNING", "0" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_GBUFFER ) }, { "USE_WORLD_SPLATS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_GBUFFER },
+		{ BUILTIN_SMALL_GEOMETRY_BUFFER_SKINNED_SPLAT, "builtin/gbuffer", "_skinned_splat", { { "USE_GPU_SKINNING", "1" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_GBUFFER_SKINNED ) }, { "USE_WORLD_SPLATS", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_GBUFFER_SKINNED },
+		{ BUILTIN_SMALL_GEOMETRY_BUFFER_WINDSWAY_SPLAT, "builtin/gbuffer", "_wind_splat", { { "USE_GPU_SKINNING", "0" }, { "USE_NORMAL_FMT_RGB8", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_WIND_SWAY", "1" }, { "USE_WORLD_SPLATS", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_GBUFFER_WINDSWAY },
+		// ---- END WP-RR11 ----
 	};
 	int numBuiltins = sizeof( builtins ) / sizeof( builtins[0] );
 
@@ -2256,6 +2300,7 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		renderProgs[builtinShaders[BUILTIN_FORWARD_TRANSLUCENT_SKINNED_XPPR]].usesJoints = true;
 
 		renderProgs[builtinShaders[BUILTIN_SMALL_GEOMETRY_BUFFER_SKINNED]].usesJoints = true;
+		renderProgs[builtinShaders[BUILTIN_SMALL_GEOMETRY_BUFFER_SKINNED_SPLAT]].usesJoints = true;
 		// ---- WP-DEC1 ( Wave 3A / H5 ) ----
 		renderProgs[builtinShaders[BUILTIN_DECAL_NORMALS_SKINNED]].usesJoints = true;
 		renderProgs[builtinShaders[BUILTIN_DECAL_NORMALS_RMW_SKINNED]].usesJoints = true;
@@ -2734,7 +2779,7 @@ int idRenderProgManager::FindShader( const char* name, rpStage_t stage, const ch
 		bool droppedEmissive = false;
 		for( int i = 0; i < macros.Num(); i++ )
 		{
-			if( macros[i].name.Cmp( "USE_SHADING_EXT" ) == 0 || macros[i].name.Cmp( "USE_LIGHTFROXEL" ) == 0 || macros[i].name.Cmp( "USE_SLOT_MODE" ) == 0 || macros[i].name.Cmp( "USE_SSS" ) == 0 || macros[i].name.Cmp( "USE_FLOWMAP" ) == 0 )
+			if( macros[i].name.Cmp( "USE_SHADING_EXT" ) == 0 || macros[i].name.Cmp( "USE_LIGHTFROXEL" ) == 0 || macros[i].name.Cmp( "USE_SLOT_MODE" ) == 0 || macros[i].name.Cmp( "USE_SSS" ) == 0 || macros[i].name.Cmp( "USE_FLOWMAP" ) == 0 || macros[i].name.Cmp( "USE_WORLD_SPLATS" ) == 0 )
 			{
 				droppedShadingExt = true;
 			}
@@ -2766,9 +2811,10 @@ int idRenderProgManager::FindShader( const char* name, rpStage_t stage, const ch
 			{
 				effectiveSuffix.CapLength( effectiveSuffix.Length() - 4 );
 			}
-			// "_xslot" (6) / "_xpom" (5) / "_xflow" (6) reuse base row vertex shaders directly
+			// "_xslot" (6) / "_xpom" (5) / "_xflow" (6) / "_splat" (6) reuse base row vertex shaders directly
 			if( droppedShadingExt && effectiveSuffix.Length() >= 6 && ( idStr::Icmp( effectiveSuffix.c_str() + effectiveSuffix.Length() - 6, "_xslot" ) == 0 ||
-												   idStr::Icmp( effectiveSuffix.c_str() + effectiveSuffix.Length() - 6, "_xflow" ) == 0 ) )
+												   idStr::Icmp( effectiveSuffix.c_str() + effectiveSuffix.Length() - 6, "_xflow" ) == 0 ||
+												   idStr::Icmp( effectiveSuffix.c_str() + effectiveSuffix.Length() - 6, "_splat" ) == 0 ) )
 			{
 				effectiveSuffix.CapLength( effectiveSuffix.Length() - 6 );
 			}

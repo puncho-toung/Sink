@@ -249,6 +249,10 @@ void idRenderBackend::Init()
 	MsaaClearCaches();
 	ObjMvClearCaches();
 	currentDepthInstanceBuffer = nullptr;
+	for( int i = 0; i < NUM_FRAME_DATA; i++ )
+	{
+		depthInstanceMapped[i] = nullptr;
+	}
 	depthInstanceFrameSlot = 0;
 	depthInstanceFrameOffset = 0u;
 	lastWindSwayActive = false;
@@ -790,23 +794,43 @@ bool idRenderBackend::EnsureDepthInstanceBuffer()
 		nvrhi::BufferDesc desc;
 		desc.byteSize = ( uint64_t )MAX_DEPTH_INSTANCES * sizeof( depthInstance_t );
 		desc.structStride = sizeof( depthInstance_t );
+		desc.cpuAccess = nvrhi::CpuAccessMode::Write;
 		desc.initialState = nvrhi::ResourceStates::ShaderResource;
 		desc.keepInitialState = true;
 		desc.debugName = va( "DepthShadowInstances_%d", slot );
 		depthInstanceBuffers[slot] = deviceManager->GetDevice()->createBuffer( desc );
+		if( depthInstanceBuffers[slot] )
+		{
+			depthInstanceMapped[slot] = static_cast<depthInstance_t*>(
+				deviceManager->GetDevice()->mapBuffer( depthInstanceBuffers[slot], nvrhi::CpuAccessMode::Write, nvrhi::EntireBuffer ) );
+			if( depthInstanceMapped[slot] == nullptr )
+			{
+				depthInstanceBuffers[slot].Reset();
+			}
+		}
 	}
 	currentDepthInstanceBuffer = depthInstanceBuffers[slot].Get();
-	return currentDepthInstanceBuffer != nullptr;
+	return ( currentDepthInstanceBuffer != nullptr ) && ( depthInstanceMapped[slot] != nullptr );
 }
 
 void idRenderBackend::ReleaseDepthInstanceBuffers()
 {
+	nvrhi::IDevice* dev = ( deviceManager != nullptr ) ? deviceManager->GetDevice() : nullptr;
 	for( int i = 0; i < NUM_FRAME_DATA; i++ )
 	{
 		if( depthInstanceBuffers[i] )
 		{
+			if( depthInstanceMapped[i] != nullptr && dev != nullptr )
+			{
+				dev->unmapBuffer( depthInstanceBuffers[i] );
+			}
+			depthInstanceMapped[i] = nullptr;
 			bindingCache.EraseReferencing( depthInstanceBuffers[i] );
 			depthInstanceBuffers[i].Reset();
+		}
+		else
+		{
+			depthInstanceMapped[i] = nullptr;
 		}
 	}
 	currentDepthInstanceBuffer = nullptr;
@@ -820,10 +844,8 @@ void idRenderBackend::UploadDepthInstances( uint32_t baseInstance, const depthIn
 		return;
 	}
 	assert( baseInstance + count <= MAX_DEPTH_INSTANCES );
-	commandList->writeBuffer( currentDepthInstanceBuffer, data,
-							  ( size_t )count * sizeof( depthInstance_t ),
-							  ( uint64_t )baseInstance * sizeof( depthInstance_t ) );
-	ResetGraphicsStateCache();
+	const int slot = depthInstanceFrameSlot % NUM_FRAME_DATA;
+	memcpy( depthInstanceMapped[slot] + baseInstance, data, ( size_t )count * sizeof( depthInstance_t ) );
 }
 
 /*
@@ -1930,6 +1952,19 @@ void idRenderBackend::InvalidateBoundImageSlot( int unit )
 
 void idRenderBackend::SetCurrentImage( idImage* image )
 {
+	// OB-10: never let a NULL image or failed texture-less image enter context.imageParms[]
+	if( image == NULL )
+	{
+		static bool warnedNullPtr = false;
+		if( !warnedNullPtr )
+		{
+			warnedNullPtr = true;
+			common->Warning( "idRenderBackend::SetCurrentImage: NULL image on unit %d; substituting _black", context.currentImageParm );
+		}
+		context.imageParms[context.currentImageParm] = globalImages->blackImage;
+		return;
+	}
+
 	// load the image if necessary (FIXME: not SMP safe!)
 	// RB: don't try again if last time failed
 	if( !image->IsLoaded() && !image->IsDefaulted() )
@@ -1958,16 +1993,40 @@ void idRenderBackend::SetCurrentImage( idImage* image )
 	}
 	// ---- END TRACK J ----
 
+	if( image == NULL || image->GetTextureID() == NULL )
+	{
+		const cubeFiles_t cf = ( image != NULL ) ? image->GetCubeFiles() : CF_2D;
+		const bool isCube = ( image != NULL ) && ( image->GetOpts().textureType == DTT_CUBIC
+							|| cf == CF_NATIVE || cf == CF_CAMERA || cf == CF_SINGLE || cf == CF_QUAKE1 || cf == CF_NATIVE_HDR );
+		static int s_nullTexWarnCount = 0;
+		if( s_nullTexWarnCount < 16 )
+		{
+			s_nullTexWarnCount++;
+			common->Warning( "idRenderBackend::SetCurrentImage: null GPU texture on '%s' (unit %d, cube=%d); substituting fallback",
+							 ( image != NULL ) ? image->GetName() : "<null>", context.currentImageParm, isCube ? 1 : 0 );
+		}
+		if( isCube && globalImages->defaultUACRadianceCube != NULL && globalImages->defaultUACRadianceCube->GetTextureID() != NULL )
+		{
+			image = globalImages->defaultUACRadianceCube;
+		}
+		else
+		{
+			image = globalImages->blackImage;
+		}
+	}
+
 	context.imageParms[context.currentImageParm] = image;
 }
 
 idImage* idRenderBackend::GetCurrentImage()
 {
-	return context.imageParms[context.currentImageParm];
+	idImage* img = context.imageParms[context.currentImageParm];
+	return ( img != NULL && img->GetTextureID() != NULL ) ? img : globalImages->blackImage;
 }
 
 idImage* idRenderBackend::GetImageAt( int index )
 {
-	return context.imageParms[index];
+	idImage* img = context.imageParms[index];
+	return ( img != NULL && img->GetTextureID() != NULL ) ? img : globalImages->blackImage;
 }
 

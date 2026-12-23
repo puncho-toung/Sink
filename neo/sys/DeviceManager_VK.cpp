@@ -33,6 +33,9 @@
 #include <utility>
 #include <vector>
 #include <cstdio>
+#if !defined( _WIN32 )
+	#include <dirent.h>
+#endif
 
 #include "renderer/RenderCommon.h"
 #include "framework/Common_local.h"
@@ -74,6 +77,7 @@ idCVar r_vkEmulateVendor( "r_vkEmulateVendor", "0", CVAR_RENDERER | CVAR_INTEGER
 extern idCVar com_noSleep;
 extern idCVar com_fixedTic;
 extern bool R_IsTakingEnvprobe();
+extern bool R_IsBaking();
 
 // Define the Vulkan dynamic dispatcher - this needs to occur in exactly one cpp file in the program.
 VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
@@ -414,16 +418,12 @@ private:
 				const int vrrMode = r_vrrPacing.GetInteger();
 				if( vrrMode > 0 )
 				{
-					// WP-RR8 (T1.4): eImmediate for uncapped, probe-baking & VRR-paced modes; eMailbox for fixed-refresh paced modes
+					// WP-RR8 (T1.4): eImmediate for uncapped, probe-baking & VRR-paced modes; honor r_vkPreferFastSync for fixed-refresh paced modes
 					const bool isVrr = ( vrrMode == 2 ) || ( vrrMode == 1 && glConfig.displayIsVRR );
-					const bool isUncapped = com_noSleep.GetBool() || ( com_fixedTic.GetInteger() > 0 ) || R_IsTakingEnvprobe();
+					const bool isUncapped = com_noSleep.GetBool() || ( com_fixedTic.GetInteger() > 0 ) || R_IsTakingEnvprobe() || R_IsBaking();
 					if( isVrr || isUncapped )
 					{
 						preferMailbox = false;
-					}
-					else
-					{
-						preferMailbox = enablePModeMailbox;
 					}
 				}
 				return preferMailbox ? vk::PresentModeKHR::eMailbox :
@@ -566,14 +566,27 @@ namespace
 
 	static uint32_t ComputeVkCacheCrc32( const uint8_t* bytes, size_t len )
 	{
+		static const struct Crc32Table
+		{
+			uint32_t entries[256];
+			Crc32Table()
+			{
+				for( uint32_t i = 0; i < 256u; i++ )
+				{
+					uint32_t c = i;
+					for( int b = 0; b < 8; b++ )
+					{
+						c = ( c >> 1u ) ^ ( 0xEDB88320u & ( 0u - ( c & 1u ) ) );
+					}
+					entries[i] = c;
+				}
+			}
+		} s_crcTable;
+
 		uint32_t crc = 0xFFFFFFFFu;
 		for( size_t i = 0; i < len; i++ )
 		{
-			crc ^= bytes[i];
-			for( int b = 0; b < 8; b++ )
-			{
-				crc = ( crc >> 1u ) ^ ( 0xEDB88320u & ( 0u - ( crc & 1u ) ) );
-			}
+			crc = s_crcTable.entries[( crc ^ bytes[i] ) & 0xFFu] ^ ( crc >> 8u );
 		}
 		return ~crc;
 	}
@@ -684,6 +697,75 @@ namespace
 		return out;
 	}
 #endif
+
+	static void PruneStaleVkDriverCaches( const idStr& activePath, uint32_t vendorID, uint32_t deviceID )
+	{
+		if( activePath.IsEmpty() )
+		{
+			return;
+		}
+		const char* raw = activePath.c_str();
+		const char* lastSlash = strrchr( raw, '/' );
+		const char* lastBack = strrchr( raw, '\\' );
+		const char* sep = ( lastSlash > lastBack ) ? lastSlash : lastBack;
+		if( sep == nullptr )
+		{
+			return;
+		}
+		idStr dirPath;
+		dirPath.CopyRange( raw, 0, static_cast<int>( sep - raw ) );
+		const idStr activeName( sep + 1 );
+		const idStr prefix = va( "vk_driver_cache_%04x_%04x_", vendorID, deviceID );
+		const int prefixLen = prefix.Length();
+
+#if defined( _WIN32 )
+		const idStr pattern = dirPath + "\\" + prefix + "*.bin";
+		const std::wstring wPattern = NarrowToWidePath( pattern.c_str() );
+		const std::wstring wActive = NarrowToWidePath( activeName.c_str() );
+		if( wPattern.empty() )
+		{
+			return;
+		}
+		WIN32_FIND_DATAW fd = {};
+		HANDLE hFind = FindFirstFileW( wPattern.c_str(), &fd );
+		if( hFind != INVALID_HANDLE_VALUE )
+		{
+			const std::wstring wDir = NarrowToWidePath( dirPath.c_str() );
+			do
+			{
+				if( ( fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ) != 0 )
+				{
+					continue;
+				}
+				if( _wcsicmp( fd.cFileName, wActive.c_str() ) != 0 )
+				{
+					const std::wstring wFull = wDir + L"\\" + fd.cFileName;
+					DeleteFileW( wFull.c_str() );
+				}
+			}
+			while( FindNextFileW( hFind, &fd ) );
+			FindClose( hFind );
+		}
+#else
+		DIR* dir = opendir( dirPath.c_str() );
+		if( dir != nullptr )
+		{
+			while( struct dirent* ent = readdir( dir ) )
+			{
+				const idStr name( ent->d_name );
+				if( name.IcmpPrefixn( prefix.c_str(), prefixLen ) == 0
+						&& name.Length() > prefixLen + 4
+						&& idStr::Icmp( name.c_str() + name.Length() - 4, ".bin" ) == 0
+						&& name.Icmp( activeName.c_str() ) != 0 )
+				{
+					const idStr full = dirPath + "/" + name;
+					remove( full.c_str() );
+				}
+			}
+			closedir( dir );
+		}
+#endif
+	}
 }
 
 template <typename T>
@@ -1807,6 +1889,7 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
 		{
 			m_PipelineCachePath = fileSystem->RelativePathToOSPath( relCacheName.c_str(), "fs_savepath" );
 			fileSystem->CreateOSPath( m_PipelineCachePath.c_str() );
+			PruneStaleVkDriverCaches( m_PipelineCachePath, m_PipelineCacheVendorID, m_PipelineCacheDeviceID );
 
 			FILE* fp = fopen( m_PipelineCachePath.c_str(), "rb" );
 			if( fp != nullptr )

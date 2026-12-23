@@ -851,6 +851,10 @@ idRenderBackend::idRenderBackend()
 	MsaaClearCaches();
 	ObjMvClearCaches();
 	currentDepthInstanceBuffer = nullptr;
+	for( int i = 0; i < NUM_FRAME_DATA; i++ )
+	{
+		depthInstanceMapped[i] = nullptr;
+	}
 	depthInstanceFrameSlot = 0;
 	depthInstanceFrameOffset = 0u;
 	lastWindSwayActive = false;

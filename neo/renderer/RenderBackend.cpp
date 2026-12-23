@@ -1645,7 +1645,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			globalFramebuffers.hdrFBO->Bind();
 			ResetGraphicsStateCache();
 			depthFillMask = GLS_COLORMASK | GLS_ALPHAMASK;
-			FillDepthBufferFast( drawSurfs, numDrawSurfs );
+			FillDepthBufferFast( drawSurfs, numDrawSurfs, true );
 			depthFillMask = 0;
 		}
 		if( _viewDef->isMainView && is3D )

@@ -30,9 +30,11 @@ If you have questions concerning this license or the applicable additional terms
 #include "global_inc.hlsl"
 #include "renderParmSet3.inc.hlsl"
 
+#if defined( USE_WORLD_SPLATS ) && USE_WORLD_SPLATS
 #define WORLD_SPLAT_SRV_SET 3
 #define WORLD_SPLAT_OWN_SAMPLERS 1
 #include "world_splat.inc.hlsl"
+#endif
 
 
 // *INDENT-OFF*
@@ -92,8 +94,8 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 
 	float alphaOut = 1.0f;
-	// WP-RR11: sparse world-splat meniscus normal & roughness write into _currentNormals (0 cost when rpSpecularMatrixT.z <= 0.5).
-	// Single WorldSplatEvaluate call site avoids 2x shader bloat across normalFix arms.
+#if defined( USE_WORLD_SPLATS ) && USE_WORLD_SPLATS
+	// WP-RR11 (OA-07): sparse world-splat meniscus normal & roughness write into _currentNormals (compiled only in _splat permutation).
 	[branch]
 	if( pc.rpSpecularMatrixT.z > 0.5 )
 	{
@@ -113,6 +115,7 @@ void main( PS_IN fragment, out PS_OUT result )
 			alphaOut = ( ws.thickness > 0.01 ) ? lerp( 1.0f, ws.roughness, ws.thickness ) : 1.0f;
 		}
 	}
+#endif
 
 	if( normalFix )
 	{

@@ -1567,21 +1567,45 @@ void idRestoreGame::RestoreObjects()
 			int chunkLen = 0;
 			ReadInt( chunkVersion );
 			ReadInt( chunkLen );
-			if( chunkVersion == 1 && chunkLen > 0 && chunkLen <= 16 * 1024 * 1024 )
+			if( chunkLen > 16 * 1024 * 1024 )
+			{
+				common->Warning( "idRestoreGame::RestoreObjects: worldsplats chunkLen %d exceeds 16 MB cap; dropping splats", chunkLen );
+			}
+			else if( chunkVersion == 1 && chunkLen > 0 )
 			{
 				idList<byte> splatChunk;
 				splatChunk.SetNum( chunkLen );
-				Read( splatChunk.Ptr(), chunkLen );
-				if( gameRenderWorld != NULL )
+				const int bytesRead = file->Read( splatChunk.Ptr(), chunkLen );
+				if( streamTrace != NULL )
 				{
-					gameRenderWorld->DeserializeWorldSplatsRLE( splatChunk.Ptr(), splatChunk.Num() );
+					streamTrace->Primitive( SP_RAW, chunkLen, 0 );
+				}
+				if( bytesRead != chunkLen )
+				{
+					common->Warning( "idRestoreGame::RestoreObjects: truncated worldsplats chunk (%d/%d bytes); clearing splats", bytesRead, chunkLen );
+					if( gameRenderWorld != NULL )
+					{
+						gameRenderWorld->ClearWorldSplats();
+					}
+				}
+				else if( gameRenderWorld != NULL && !gameRenderWorld->DeserializeWorldSplatsRLE( splatChunk.Ptr(), splatChunk.Num() ) )
+				{
+					common->Warning( "idRestoreGame::RestoreObjects: corrupt worldsplats chunk (%d bytes); splats cleared", chunkLen );
 				}
 			}
-			else if( chunkLen > 0 && chunkLen <= 16 * 1024 * 1024 )
+			else if( chunkLen > 0 )
 			{
 				idList<byte> skipBuf;
 				skipBuf.SetNum( chunkLen );
-				Read( skipBuf.Ptr(), chunkLen );
+				const int bytesRead = file->Read( skipBuf.Ptr(), chunkLen );
+				if( streamTrace != NULL )
+				{
+					streamTrace->Primitive( SP_RAW, chunkLen, 0 );
+				}
+				if( bytesRead != chunkLen )
+				{
+					common->Warning( "idRestoreGame::RestoreObjects: truncated unknown worldsplats v%d chunk (%d/%d bytes)", chunkVersion, bytesRead, chunkLen );
+				}
 			}
 			EndTraceScope();
 		}

@@ -981,6 +981,11 @@ enum
 	BUILTIN_TEXTURE_VERTEXCOLOR_WINDSWAY,
 	BUILTIN_TEXTURE_VERTEXCOLOR_A2C_WINDSWAY,
 	// ---- END WP-RR9 ----
+	// ---- WP-RR11 (OA-07): G-buffer splat permutations (0 splat shader cost on clean surfaces) ----
+	BUILTIN_SMALL_GEOMETRY_BUFFER_SPLAT,
+	BUILTIN_SMALL_GEOMETRY_BUFFER_SKINNED_SPLAT,
+	BUILTIN_SMALL_GEOMETRY_BUFFER_WINDSWAY_SPLAT,
+	// ---- END WP-RR11 ----
 	MAX_BUILTINS
 };
 
@@ -1367,6 +1372,18 @@ public:
 	void	BindShader_SmallGeometryBufferWindSway()
 	{
 		BindShader_Builtin( BUILTIN_SMALL_GEOMETRY_BUFFER_WINDSWAY );
+	}
+	void	BindShader_SmallGeometryBufferSplat()
+	{
+		BindShader_Builtin( BUILTIN_SMALL_GEOMETRY_BUFFER_SPLAT );
+	}
+	void	BindShader_SmallGeometryBufferSkinnedSplat()
+	{
+		BindShader_Builtin( BUILTIN_SMALL_GEOMETRY_BUFFER_SKINNED_SPLAT );
+	}
+	void	BindShader_SmallGeometryBufferWindSwaySplat()
+	{
+		BindShader_Builtin( BUILTIN_SMALL_GEOMETRY_BUFFER_WINDSWAY_SPLAT );
 	}
 
 	void	BindShader_TextureVertexColorWindSway()

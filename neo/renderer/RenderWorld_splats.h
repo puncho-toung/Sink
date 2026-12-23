@@ -31,6 +31,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 // gutters, coalesced per-page dirty-rect SubImageUpload, and optional dword RLE save serialization.
 // NOTE: Do NOT #include this header from RenderCommon.h (keeps rbdmap isolated).
 
+#include <atomic>
 #include <nvrhi/nvrhi.h>
 
 class idRenderWorldLocal;
@@ -122,11 +123,15 @@ public:
 	void	Clear( idRenderWorldLocal* world );
 	void	FreeGpuResources();
 
-	bool	HasActiveSplats() const { return activeTileCount > 0; }
-	int		GetActiveTileCount() const { return activeTileCount; }
+	bool	HasActiveSplats() const { return totalActiveTiles.load( std::memory_order_acquire ) > 0; }
+	bool	HasPendingGpuWork() const { return hasPendingGpuWork.load( std::memory_order_acquire ); }
+	int		GetActiveTileCount() const { return totalActiveTiles.load( std::memory_order_acquire ); }
 	int		GetAllocatedPages() const { return allocatedPages; }
 	uint32	GetTotalUploadRects() const { return totalUploadRects; }
 	uint64	GetTotalUploadBytes() const { return totalUploadBytes; }
+
+	// OA-06: per-area + tile AABB intersection test (lock-free fast-path when 0 active tiles)
+	bool	BoundsTouchWorldSplats( int areaIndex, const idBounds& worldBounds ) const;
 
 	// Called in DrawViewInternal BEFORE FillDepthBufferFast / AmbientPass (never inside a render pass!).
 	void	FlushToGpu( nvrhi::ICommandList* commandList, const viewDef_t* viewDef, nvrhi::ITexture*& outAtlasTex, nvrhi::IBuffer*& outTileTableBuf );
@@ -137,16 +142,23 @@ public:
 private:
 	struct tileSlot_t
 	{
-		bool   occupied;
-		int32  uTile;
-		int32  vTile;
-		uint32 axis6;
-		float  n0;
-		float  dz_du;
-		float  dz_dv;
-		int32  areaHint;
-		uint32 lruStamp;
-		int32  tableBucket;
+		bool     occupied;
+		int32    uTile;
+		int32    vTile;
+		uint32   axis6;
+		float    n0;
+		float    dz_du;
+		float    dz_dv;
+		int32    areaHint;
+		uint32   lruStamp;
+		int32    tableBucket;
+		idBounds worldBounds;
+	};
+
+	struct areaSplatInfo_t
+	{
+		int      tileCount;
+		idBounds bounds;
 	};
 
 	struct dirtyRect_t
@@ -159,16 +171,23 @@ private:
 	};
 
 	int		MaxPagesAllowed() const;
+	void	ClearInternal( idRenderWorldLocal* world );
 	int		FindMatchingTile( int32 uTile, int32 vTile, uint32 axis6, float sampleULocal, float sampleVLocal, float sampleN ) const;
-	int		AllocateTileSlot( int32 uTile, int32 vTile, uint32 axis6, float n0, float dz_du, float dz_dv, int32 areaHint );
+	int		AllocateTileSlot( int32 uTile, int32 vTile, uint32 axis6, float n0, float dz_du, float dz_dv, int32 areaHint, bool deferHashRebuild, bool& outEvicted );
 	bool	GrowPagePool( int minPages );
 	void	RebuildHashTable();
 	bool	InsertIntoHashTable( int slotIndex );
 	void	ClearTilePixels( int slotIndex );
 	void	MarkPageDirty( int page, int x0, int y0, int x1, int y1 );
+	void	MarkTableRangeDirty( int firstIdx, int endIdx );
 	void	SyncTileGutters( int slotIndex );
-	void	MarkWorldAreasForBounds( idRenderWorldLocal* world, const idBounds& bounds, int32 fallbackArea );
+	void	AddTileToAreaBounds( idRenderWorldLocal* world, const tileSlot_t& tile );
+	void	RebuildAreaSplatBounds( idRenderWorldLocal* world );
 	idBounds ComputeTileWorldBounds( const tileSlot_t& tile ) const;
+
+	mutable idSysMutex		mutex;
+	std::atomic<int>		totalActiveTiles{ 0 };
+	std::atomic<bool>		hasPendingGpuWork{ false };
 
 	byte*					pageData[WORLD_SPLAT_MAX_PAGES_HARD];
 	dirtyRect_t				dirtyRects[WORLD_SPLAT_MAX_PAGES_HARD];
@@ -177,9 +196,14 @@ private:
 
 	idList<tileSlot_t, TAG_RENDER>			tiles;
 	idList<splatTileEntry_t, TAG_RENDER>	tableCpu;
+	idList<areaSplatInfo_t, TAG_RENDER>		areaSplats;
+	idBounds				totalSplatBounds;
 	int						activeTileCount;
 	uint32					lruCounter;
 	bool					tableDirty;
+	int						tableDirtyMin;
+	int						tableDirtyMax;
+	bool					pendingGpuClear;
 	bool					headerUploaded;
 	idVec3d					lastRenderOrigin;
 

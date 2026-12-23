@@ -765,12 +765,12 @@ static void R_FindClosestEnvironmentProbes()
 	RenderEnvprobeLocal* nearest = viewEnvprobes[0];
 	tr.viewDef->probeBoundsRel = nearest->globalProbeBounds;
 
-	if( nearest->irradianceImage->IsLoaded() && !nearest->irradianceImage->IsDefaulted() )
+	if( nearest->irradianceImage != NULL && nearest->irradianceImage->IsLoaded() && !nearest->irradianceImage->IsDefaulted() && nearest->irradianceImage->GetTextureID() != NULL )
 	{
 		tr.viewDef->irradianceImage = nearest->irradianceImage;
 	}
 	
-	if (nearest->depthImage && nearest->depthImage->IsLoaded() && !nearest->depthImage->IsDefaulted())
+	if (nearest->depthImage && nearest->depthImage->IsLoaded() && !nearest->depthImage->IsDefaulted() && nearest->depthImage->GetTextureID() != NULL)
 	{
 		tr.viewDef->depthImage = nearest->depthImage;
 	}
@@ -822,42 +822,71 @@ static void R_FindClosestEnvironmentProbes()
 		? Max(probeDist[3], 1e-4f)
 		: Max(probeDist[Max(0, numProbes - 1)] * 1.5f, 1e-4f);
 
-	idVec3 bary( 0.0f, 0.0f, 0.0f );
-	float  weightSum = 0.0f;
-	int    firstValidProbe = -1;
+	// OB-06: Decouple diffuse L2 SH weights (shBary, over all valid irradiance probes) from
+	// specular radiance cube weights (radBary, zeroing missing _spec probes).
+	idVec3 shBary( 0.0f, 0.0f, 0.0f );
+	float  shWeightSum = 0.0f;
+	int    firstValidShProbe = -1;
+	idVec3 radBary( 0.0f, 0.0f, 0.0f );
+	float  radWeightSum = 0.0f;
+	int    firstValidRadProbe = -1;
 	for( int i = 0; i < 3 && i < numProbes; i++ )
 	{
-		const idImage* radImg = viewEnvprobes[i]->radianceImage;
-		if( radImg == NULL || radImg->IsDefaulted() )
-		{
-			continue;
-		}
-		if( firstValidProbe < 0 )
-		{
-			firstValidProbe = i;
-		}
 		float w = Max( 0.0f, 1.0f - probeDist[i] / dCut );
 		w *= w;												// squared -> weight AND its slope reach 0 at dCut (tunable)
-		bary[i] = w;
-		weightSum += w;
+
+		const idImage* irrImg = viewEnvprobes[i]->irradianceImage;
+		const bool hasShData = ( irrImg != NULL && !irrImg->IsDefaulted() )
+							   || ( viewEnvprobes[i]->shIrradiance[0].LengthSqr() > 0.0f );
+		if( hasShData )
+		{
+			if( firstValidShProbe < 0 )
+			{
+				firstValidShProbe = i;
+			}
+			shBary[i] = w;
+			shWeightSum += w;
+		}
+
+		idImage* radImg = viewEnvprobes[i]->radianceImage;
+		if( radImg != NULL && !radImg->IsDefaulted() && ( !radImg->IsLoaded() || radImg->GetTextureID() != NULL ) )
+		{
+			if( firstValidRadProbe < 0 )
+			{
+				firstValidRadProbe = i;
+			}
+			radBary[i] = w;
+			radWeightSum += w;
+		}
 	}
 
-	if( weightSum > 1e-4f )
+	if( shWeightSum > 1e-4f )
 	{
-		bary /= weightSum;
+		shBary /= shWeightSum;
 	}
-	else if( firstValidProbe >= 0 )
+	else if( firstValidShProbe >= 0 )
 	{
-		bary[firstValidProbe] = 1.0f;						// degenerate -> nearest valid probe only
+		shBary[firstValidShProbe] = 1.0f;
 	}
 	else
 	{
-		bary.Set( 1.0f, 0.0f, 0.0f );						// all probes defaulted -> fallback to default slot 0
+		shBary.Set( 1.0f, 0.0f, 0.0f );
 	}
 
-	// Diffuse SH irradiance: blend the L2 coefficients with the SAME weights, every
-	// frame. Fixes the black-probe-diffuse bug where the non-degenerate triangle path
-	// left tr.viewDef->shIrradiance at the zeroed defaults.
+	if( radWeightSum > 1e-4f )
+	{
+		radBary /= radWeightSum;
+	}
+	else if( firstValidRadProbe >= 0 )
+	{
+		radBary[firstValidRadProbe] = 1.0f;					// degenerate -> nearest valid radiance probe only
+	}
+	else
+	{
+		radBary.Set( 1.0f, 0.0f, 0.0f );					// all radiance probes defaulted -> fallback to default slot 0
+	}
+
+	// Diffuse SH irradiance: blend the L2 coefficients with shBary (independent of _spec radiance cube presence).
 	for (int i = 0; i < 9; i++)
 	{
 		idVec3 s(0.0f, 0.0f, 0.0f);
@@ -866,7 +895,7 @@ static void R_FindClosestEnvironmentProbes()
 			const idVec3& c = viewEnvprobes[p]->shIrradiance[i];
 			if (std::isfinite(c.x) && std::isfinite(c.y) && std::isfinite(c.z))
 			{
-				s += c * bary[p];
+				s += c * shBary[p];
 			}
 		}
 		if (!std::isfinite(s.x)) s.x = 0.0f;
@@ -875,7 +904,7 @@ static void R_FindClosestEnvironmentProbes()
 		tr.viewDef->shIrradiance[i].Set(s.x, s.y, s.z, 0.0f);
 	}
 
-	tr.viewDef->radianceImageBlends.Set(bary.x, bary.y, bary.z, 0.0f);
+	tr.viewDef->radianceImageBlends.Set(radBary.x, radBary.y, radBary.z, 0.0f);
 
 	// ---- TRACK J ( WP-J35 ): the guard's numbers. For each of the three probes p ( the order of bary, probePositionsRel,
 	// radianceImages and the depth cubes ), the Rec. 709 luminance of each of its nine harmonic coefficients, folded with the
@@ -937,16 +966,17 @@ static void R_FindClosestEnvironmentProbes()
 
 	for( int i = 0; i < numViewEnvprobes && i < 3; i++ )
 	{
-		if( viewEnvprobes[i]->radianceImage != NULL && !viewEnvprobes[i]->radianceImage->IsDefaulted() )
+		idImage* radImg = viewEnvprobes[i]->radianceImage;
+		if( radImg != NULL && !radImg->IsDefaulted() && ( !radImg->IsLoaded() || radImg->GetTextureID() != NULL ) )
 		{
-			tr.viewDef->radianceImages[i] = viewEnvprobes[i]->radianceImage;
+			tr.viewDef->radianceImages[i] = radImg;
 		}
 	}
 
 	// depth cubes for radiance probes 1 and 2 (probe 0 == nearest == depthImage)
 	for (int i = 1; i < numViewEnvprobes && i < 3; i++)
 	{
-		if (viewEnvprobes[i]->depthImage && viewEnvprobes[i]->depthImage->IsLoaded() && !viewEnvprobes[i]->depthImage->IsDefaulted())
+		if (viewEnvprobes[i]->depthImage && viewEnvprobes[i]->depthImage->IsLoaded() && !viewEnvprobes[i]->depthImage->IsDefaulted() && viewEnvprobes[i]->depthImage->GetTextureID() != NULL)
 		{
 			tr.viewDef->probeDepthImages[i - 1] = viewEnvprobes[i]->depthImage;
 		}

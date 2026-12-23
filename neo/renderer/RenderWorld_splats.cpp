@@ -26,6 +26,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #include "precompiled.h"
 #pragma hdrstop
 
+#include <cmath>
 #include "RenderCommon.h"
 #include "RenderWorld_splats.h"
 #include "sys/DeviceManager.h"
@@ -152,12 +153,16 @@ idWorldSplatAtlas::idWorldSplatAtlas()
 	, activeTileCount( 0 )
 	, lruCounter( 0 )
 	, tableDirty( false )
+	, tableDirtyMin( ( int )WORLD_SPLAT_TABLE_ELEMENTS )
+	, tableDirtyMax( 0 )
+	, pendingGpuClear( false )
 	, headerUploaded( false )
 	, lastRenderOrigin( 0.0, 0.0, 0.0 )
 	, atlasImage( NULL )
 	, totalUploadRects( 0 )
 	, totalUploadBytes( 0 )
 {
+	totalSplatBounds.Clear();
 	for( int i = 0; i < WORLD_SPLAT_MAX_PAGES_HARD; ++i )
 	{
 		pageData[i] = NULL;
@@ -208,6 +213,7 @@ idWorldSplatAtlas::FreeGpuResources
 */
 void idWorldSplatAtlas::FreeGpuResources()
 {
+	idScopedCriticalSection lock( mutex );
 	if( atlasImage != NULL )
 	{
 		if( atlasImage->GetTextureHandle() != NULL )
@@ -223,27 +229,70 @@ void idWorldSplatAtlas::FreeGpuResources()
 		tileTableBuffer.Reset();
 	}
 	gpuAllocatedPages = 0;
+	pendingGpuClear = false;
 	headerUploaded = false;
+	hasPendingGpuWork.store( false, std::memory_order_release );
 }
 
 /*
 ================
-idWorldSplatAtlas::Clear
+idWorldSplatAtlas::MarkTableRangeDirty
 ================
 */
-void idWorldSplatAtlas::Clear( idRenderWorldLocal* world )
+void idWorldSplatAtlas::MarkTableRangeDirty( int firstIdx, int endIdx )
 {
+	firstIdx = idMath::ClampInt( 0, ( int )WORLD_SPLAT_TABLE_ELEMENTS, firstIdx );
+	endIdx = idMath::ClampInt( 0, ( int )WORLD_SPLAT_TABLE_ELEMENTS, endIdx );
+	if( endIdx <= firstIdx )
+	{
+		return;
+	}
+	if( !tableDirty )
+	{
+		tableDirtyMin = firstIdx;
+		tableDirtyMax = endIdx;
+		tableDirty = true;
+	}
+	else
+	{
+		tableDirtyMin = Min( tableDirtyMin, firstIdx );
+		tableDirtyMax = Max( tableDirtyMax, endIdx );
+	}
+	hasPendingGpuWork.store( true, std::memory_order_release );
+}
+
+/*
+================
+idWorldSplatAtlas::ClearInternal
+Caller must hold mutex.
+================
+*/
+void idWorldSplatAtlas::ClearInternal( idRenderWorldLocal* world )
+{
+	const bool hadGpuState = ( gpuAllocatedPages > 0 ) || ( tileTableBuffer != nullptr );
 	for( int p = 0; p < allocatedPages; ++p )
 	{
 		if( pageData[p] != NULL )
 		{
 			memset( pageData[p], 0, WORLD_SPLAT_PAGE_SIZE * WORLD_SPLAT_PAGE_SIZE );
 		}
-		dirtyRects[p].x0 = WORLD_SPLAT_PAGE_SIZE;
-		dirtyRects[p].y0 = WORLD_SPLAT_PAGE_SIZE;
-		dirtyRects[p].x1 = 0;
-		dirtyRects[p].y1 = 0;
-		dirtyRects[p].dirty = false;
+		if( hadGpuState )
+		{
+			// OA-08/OB-08: mark allocated pages dirty so pre-clear GPU texels can NEVER reappear on slot reuse
+			dirtyRects[p].x0 = 0;
+			dirtyRects[p].y0 = 0;
+			dirtyRects[p].x1 = WORLD_SPLAT_PAGE_SIZE;
+			dirtyRects[p].y1 = WORLD_SPLAT_PAGE_SIZE;
+			dirtyRects[p].dirty = true;
+		}
+		else
+		{
+			dirtyRects[p].x0 = WORLD_SPLAT_PAGE_SIZE;
+			dirtyRects[p].y0 = WORLD_SPLAT_PAGE_SIZE;
+			dirtyRects[p].x1 = 0;
+			dirtyRects[p].y1 = 0;
+			dirtyRects[p].dirty = false;
+		}
 	}
 
 	for( int i = 0; i < tiles.Num(); ++i )
@@ -253,9 +302,24 @@ void idWorldSplatAtlas::Clear( idRenderWorldLocal* world )
 	}
 
 	activeTileCount = 0;
+	totalActiveTiles.store( 0, std::memory_order_release );
 	lruCounter = 0;
+	areaSplats.SetNum( 0 );
+	totalSplatBounds.Clear();
 	memset( tableCpu.Ptr(), 0, tableCpu.Num() * sizeof( splatTileEntry_t ) );
-	tableDirty = true;
+	tableDirty = false;
+	tableDirtyMin = ( int )WORLD_SPLAT_TABLE_ELEMENTS;
+	tableDirtyMax = 0;
+	if( hadGpuState )
+	{
+		MarkTableRangeDirty( 0, ( int )WORLD_SPLAT_TABLE_ELEMENTS );
+		pendingGpuClear = true;
+	}
+	else
+	{
+		pendingGpuClear = false;
+		hasPendingGpuWork.store( false, std::memory_order_release );
+	}
 	headerUploaded = false;
 
 	if( world != NULL && world->portalAreas != NULL )
@@ -265,6 +329,17 @@ void idWorldSplatAtlas::Clear( idRenderWorldLocal* world )
 			world->portalAreas[a].areaHasSplats = false;
 		}
 	}
+}
+
+/*
+================
+idWorldSplatAtlas::Clear
+================
+*/
+void idWorldSplatAtlas::Clear( idRenderWorldLocal* world )
+{
+	idScopedCriticalSection lock( mutex );
+	ClearInternal( world );
 }
 
 /*
@@ -340,6 +415,7 @@ void idWorldSplatAtlas::MarkPageDirty( int page, int x0, int y0, int x1, int y1 
 		dr.x1 = Max( dr.x1, x1 );
 		dr.y1 = Max( dr.y1, y1 );
 	}
+	hasPendingGpuWork.store( true, std::memory_order_release );
 }
 
 /*
@@ -390,7 +466,7 @@ bool idWorldSplatAtlas::InsertIntoHashTable( int slotIndex )
 			entry.areaHint = ( tile.areaHint >= 0 ) ? ( uint32 )tile.areaHint : 0xFFFFFFFFu;
 			entry.pad = 0u;
 			tile.tableBucket = ( int32 )bucket;
-			tableDirty = true;
+			MarkTableRangeDirty( ( int )( 1u + bucket ), ( int )( 2u + bucket ) );
 			return true;
 		}
 	}
@@ -421,7 +497,8 @@ void idWorldSplatAtlas::RebuildHashTable()
 			activeTileCount = Max( 0, activeTileCount - 1 );
 		}
 	}
-	tableDirty = true;
+	totalActiveTiles.store( activeTileCount, std::memory_order_release );
+	MarkTableRangeDirty( 0, ( int )WORLD_SPLAT_TABLE_ELEMENTS );
 }
 
 /*
@@ -461,7 +538,8 @@ int idWorldSplatAtlas::FindMatchingTile( int32 uTile, int32 vTile, uint32 axis6,
 			const int slotX = ( int )( ( entry.packedMeta >> 8u ) & 15u );
 			const int slotY = ( int )( ( entry.packedMeta >> 12u ) & 15u );
 			const int slotIndex = page * WORLD_SPLAT_TILES_PER_PAGE + slotY * WORLD_SPLAT_SLOTS_PER_AXIS + slotX;
-			if( slotIndex >= 0 && slotIndex < tiles.Num() && tiles[slotIndex].occupied )
+			if( slotIndex >= 0 && slotIndex < tiles.Num() && tiles[slotIndex].occupied
+					&& tiles[slotIndex].uTile == uTile && tiles[slotIndex].vTile == vTile && tiles[slotIndex].axis6 == axis6 )
 			{
 				bestErr = err;
 				bestSlot = slotIndex;
@@ -477,8 +555,9 @@ int idWorldSplatAtlas::FindMatchingTile( int32 uTile, int32 vTile, uint32 axis6,
 idWorldSplatAtlas::AllocateTileSlot
 ================
 */
-int idWorldSplatAtlas::AllocateTileSlot( int32 uTile, int32 vTile, uint32 axis6, float n0, float dz_du, float dz_dv, int32 areaHint )
+int idWorldSplatAtlas::AllocateTileSlot( int32 uTile, int32 vTile, uint32 axis6, float n0, float dz_du, float dz_dv, int32 areaHint, bool deferHashRebuild, bool& outEvicted )
 {
+	outEvicted = false;
 	const int maxPages = MaxPagesAllowed();
 	const int maxSlots = maxPages * WORLD_SPLAT_TILES_PER_PAGE;
 
@@ -520,11 +599,22 @@ int idWorldSplatAtlas::AllocateTileSlot( int32 uTile, int32 vTile, uint32 axis6,
 		{
 			return -1;
 		}
+		if( deferHashRebuild && tiles[freeSlot].tableBucket >= 0 && tiles[freeSlot].tableBucket < ( int )WORLD_SPLAT_TABLE_BUCKETS )
+		{
+			// Leave an inert tombstone (bit 16 set, axis6=7 invalid) so open-addressing probe chains stay intact until coalesced rebuild
+			splatTileEntry_t& tomb = tableCpu[1u + ( uint32 )tiles[freeSlot].tableBucket];
+			tomb.uTile = INT32_MIN;
+			tomb.vTile = INT32_MIN;
+			tomb.packedMeta = ( 1u << 16u ) | 7u;
+		}
 		tiles[freeSlot].occupied = false;
+		tiles[freeSlot].tableBucket = -1;
 		activeTileCount = Max( 0, activeTileCount - 1 );
-		ClearTilePixels( freeSlot );
 		evicted = true;
 	}
+
+	// OA-08/OB-08: ALWAYS clear CPU pixels and dirty the full tile rect on every new/reused slot
+	ClearTilePixels( freeSlot );
 
 	tileSlot_t& tile = tiles[freeSlot];
 	tile.occupied = true;
@@ -537,19 +627,27 @@ int idWorldSplatAtlas::AllocateTileSlot( int32 uTile, int32 vTile, uint32 axis6,
 	tile.areaHint = areaHint;
 	tile.lruStamp = ++lruCounter;
 	tile.tableBucket = -1;
+	tile.worldBounds = ComputeTileWorldBounds( tile );
 	activeTileCount++;
+	totalActiveTiles.store( activeTileCount, std::memory_order_release );
 
 	if( evicted )
 	{
-		// Rebuild open-addressing chains cleanly after eviction so no probe chains ever break
-		RebuildHashTable();
-		return tile.occupied ? freeSlot : -1;
+		outEvicted = true;
+		if( !deferHashRebuild )
+		{
+			// Rebuild open-addressing chains cleanly after eviction so no probe chains ever break
+			RebuildHashTable();
+			return tile.occupied ? freeSlot : -1;
+		}
+		return freeSlot;
 	}
 
 	if( !InsertIntoHashTable( freeSlot ) )
 	{
 		tile.occupied = false;
 		activeTileCount = Max( 0, activeTileCount - 1 );
+		totalActiveTiles.store( activeTileCount, std::memory_order_release );
 		return -1;
 	}
 
@@ -743,30 +841,125 @@ idBounds idWorldSplatAtlas::ComputeTileWorldBounds( const tileSlot_t& tile ) con
 
 /*
 ================
-idWorldSplatAtlas::MarkWorldAreasForBounds
+idWorldSplatAtlas::AddTileToAreaBounds
 ================
 */
-void idWorldSplatAtlas::MarkWorldAreasForBounds( idRenderWorldLocal* world, const idBounds& bounds, int32 fallbackArea )
+void idWorldSplatAtlas::AddTileToAreaBounds( idRenderWorldLocal* world, const tileSlot_t& tile )
 {
+	totalSplatBounds.AddBounds( tile.worldBounds );
+
 	if( world == NULL || world->portalAreas == NULL || world->numPortalAreas <= 0 )
 	{
 		return;
 	}
 
+	if( areaSplats.Num() != world->numPortalAreas )
+	{
+		const int oldNum = areaSplats.Num();
+		areaSplats.SetNum( world->numPortalAreas );
+		for( int a = oldNum; a < world->numPortalAreas; ++a )
+		{
+			areaSplats[a].tileCount = 0;
+			areaSplats[a].bounds.Clear();
+		}
+	}
+
 	int areas[64];
-	const int numAreas = world->BoundsInAreas( bounds, areas, 64 );
+	const int numAreas = world->BoundsInAreas( tile.worldBounds, areas, 64 );
+	bool addedFallback = false;
 	for( int i = 0; i < numAreas; ++i )
 	{
 		const int a = areas[i];
 		if( a >= 0 && a < world->numPortalAreas )
 		{
+			areaSplats[a].tileCount++;
+			areaSplats[a].bounds.AddBounds( tile.worldBounds );
 			world->portalAreas[a].areaHasSplats = true;
+			if( a == tile.areaHint )
+			{
+				addedFallback = true;
+			}
 		}
 	}
-	if( fallbackArea >= 0 && fallbackArea < world->numPortalAreas )
+	if( !addedFallback && tile.areaHint >= 0 && tile.areaHint < world->numPortalAreas )
 	{
-		world->portalAreas[fallbackArea].areaHasSplats = true;
+		areaSplats[tile.areaHint].tileCount++;
+		areaSplats[tile.areaHint].bounds.AddBounds( tile.worldBounds );
+		world->portalAreas[tile.areaHint].areaHasSplats = true;
 	}
+}
+
+/*
+================
+idWorldSplatAtlas::RebuildAreaSplatBounds
+Recomputes exact per-area tile counts, bounds, totalSplatBounds, and areaHasSplats (handles evictions cleanly).
+================
+*/
+void idWorldSplatAtlas::RebuildAreaSplatBounds( idRenderWorldLocal* world )
+{
+	totalSplatBounds.Clear();
+	if( world != NULL && world->portalAreas != NULL && world->numPortalAreas > 0 )
+	{
+		areaSplats.SetNum( world->numPortalAreas );
+		for( int a = 0; a < world->numPortalAreas; ++a )
+		{
+			areaSplats[a].tileCount = 0;
+			areaSplats[a].bounds.Clear();
+			world->portalAreas[a].areaHasSplats = false;
+		}
+	}
+	else
+	{
+		areaSplats.SetNum( 0 );
+	}
+
+	for( int i = 0; i < tiles.Num(); ++i )
+	{
+		if( tiles[i].occupied )
+		{
+			AddTileToAreaBounds( world, tiles[i] );
+		}
+	}
+}
+
+/*
+================
+idWorldSplatAtlas::BoundsTouchWorldSplats
+================
+*/
+bool idWorldSplatAtlas::BoundsTouchWorldSplats( int areaIndex, const idBounds& worldBounds ) const
+{
+	if( totalActiveTiles.load( std::memory_order_acquire ) <= 0 || worldBounds.IsCleared() )
+	{
+		return false;
+	}
+
+	idScopedCriticalSection lock( mutex );
+	if( activeTileCount <= 0 || totalSplatBounds.IsCleared() || !totalSplatBounds.IntersectsBounds( worldBounds ) )
+	{
+		return false;
+	}
+	if( areaIndex >= 0 && areaIndex < areaSplats.Num() )
+	{
+		if( areaSplats[areaIndex].tileCount <= 0 || !areaSplats[areaIndex].bounds.IntersectsBounds( worldBounds ) )
+		{
+			return false;
+		}
+	}
+	// When few tiles are active (e.g. localized combat in a large room), test exact tile AABBs
+	// so clean walls/props across the room stay off the _ext/_splat path.
+	if( activeTileCount <= 48 )
+	{
+		for( int i = 0; i < tiles.Num(); ++i )
+		{
+			if( tiles[i].occupied && tiles[i].worldBounds.IntersectsBounds( worldBounds ) )
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+	return true;
 }
 
 /*
@@ -853,7 +1046,7 @@ bool idWorldSplatAtlas::ProjectSplatOnSurface( idRenderWorldLocal* world, const 
 	}
 
 	const float effRadius = idMath::ClampFloat( 2.0f, 256.0f, radius );
-	const float maxExtent = effRadius * stretchAlong * 1.25f;
+	const float maxExtent = effRadius * stretchAlong * 1.33f;
 
 	const int32 uTileMin = ( int32 )idMath::Floor( ( hitU - maxExtent ) / WORLD_SPLAT_TILE_WORLD_SIZE );
 	const int32 uTileMax = ( int32 )idMath::Floor( ( hitU + maxExtent ) / WORLD_SPLAT_TILE_WORLD_SIZE );
@@ -862,10 +1055,14 @@ bool idWorldSplatAtlas::ProjectSplatOnSurface( idRenderWorldLocal* world, const 
 
 	const int32 hitArea = world->PointInArea( hitPoint + N * 2.0f );
 	const float clampedStrength = idMath::ClampFloat( 0.05f, 1.0f, strength );
-	const uint32 splatSeed = ( uint32 )( idMath::Ftoi( hitU * 13.0f ) * 73856093 ) ^ ( uint32 )( idMath::Ftoi( hitV * 17.0f ) * 19349663 ) ^ ( ( uint32 )splatType * 83492791u );
+	const uint32 splatSeed = ( ( uint32 )idMath::Ftoi( hitU * 13.0f ) * 73856093u ) ^ ( ( uint32 )idMath::Ftoi( hitV * 17.0f ) * 19349663u ) ^ ( ( uint32 )splatType * 83492791u );
+
+	idScopedCriticalSection lock( mutex );
 
 	bool paintedAny = false;
+	bool anyEvicted = false;
 	idList<int, TAG_RENDER> touchedSlots;
+	idList<int, TAG_RENDER> newlyAllocatedSlots;
 	const float texelWorldSize = WORLD_SPLAT_TILE_WORLD_SIZE / ( float )WORLD_SPLAT_TILE_INNER; // 2.0u
 
 	for( int32 vt = vTileMin; vt <= vTileMax; ++vt )
@@ -881,26 +1078,14 @@ bool idWorldSplatAtlas::ProjectSplatOnSurface( idRenderWorldLocal* world, const 
 			const float probeVLocal = idMath::ClampFloat( 0.0f, WORLD_SPLAT_TILE_WORLD_SIZE, hitV - tileV0 );
 			const float probeN = tileN0 + dz_du * probeULocal + dz_dv * probeVLocal;
 
+			// OA-08/OB-08: defer AllocateTileSlot until the first texel actually paints (alpha > 2e-3f)
 			int slotIndex = FindMatchingTile( ut, vt, axis6, probeULocal, probeVLocal, probeN );
-			if( slotIndex < 0 )
+			int page = -1, slotX = 0, slotY = 0, baseX = 0, baseY = 0;
+			byte* pageBuf = NULL;
+			if( slotIndex >= 0 )
 			{
-				slotIndex = AllocateTileSlot( ut, vt, axis6, tileN0, dz_du, dz_dv, hitArea );
-				if( slotIndex < 0 )
-				{
-					continue;
-				}
-			}
-			else
-			{
-				tiles[slotIndex].lruStamp = ++lruCounter;
-			}
-
-			int page, slotX, slotY, baseX, baseY;
-			SlotIndexToCoords( slotIndex, page, slotX, slotY, baseX, baseY );
-			byte* pageBuf = pageData[page];
-			if( pageBuf == NULL )
-			{
-				continue;
+				SlotIndexToCoords( slotIndex, page, slotX, slotY, baseX, baseY );
+				pageBuf = ( page >= 0 && page < allocatedPages ) ? pageData[page] : NULL;
 			}
 
 			const int txMin = idMath::ClampInt( 0, WORLD_SPLAT_TILE_INNER - 1, ( int )idMath::Floor( ( hitU - maxExtent - tileU0 ) / texelWorldSize ) );
@@ -909,11 +1094,12 @@ bool idWorldSplatAtlas::ProjectSplatOnSurface( idRenderWorldLocal* world, const 
 			const int tyMax = idMath::ClampInt( 0, WORLD_SPLAT_TILE_INNER - 1, ( int )idMath::Floor( ( hitV + maxExtent - tileV0 ) / texelWorldSize ) );
 
 			bool tileModified = false;
-			for( int ty = tyMin; ty <= tyMax; ++ty )
+			bool allocFailed = false;
+			for( int ty = tyMin; ty <= tyMax && !allocFailed; ++ty )
 			{
 				const float worldV = tileV0 + ( ( float )ty + 0.5f ) * texelWorldSize;
 				const float dv = worldV - hitV;
-				byte* dstRow = pageBuf + ( baseY + WORLD_SPLAT_TILE_GUTTER + ty ) * WORLD_SPLAT_PAGE_SIZE + ( baseX + WORLD_SPLAT_TILE_GUTTER );
+				byte* dstRow = ( pageBuf != NULL ) ? ( pageBuf + ( baseY + WORLD_SPLAT_TILE_GUTTER + ty ) * WORLD_SPLAT_PAGE_SIZE + ( baseX + WORLD_SPLAT_TILE_GUTTER ) ) : NULL;
 
 				for( int tx = txMin; tx <= txMax; ++tx )
 				{
@@ -939,10 +1125,38 @@ bool idWorldSplatAtlas::ProjectSplatOnSurface( idRenderWorldLocal* world, const 
 					// Smooth radial profile (thick interior, feathered rim for shader meniscus & detail breakup)
 					const float falloff = 1.0f - normDist * normDist;
 					const float newAlpha = idMath::ClampFloat( 0.0f, 1.0f, falloff * falloff * 1.35f * clampedStrength );
+					if( newAlpha <= 2e-3f )
+					{
+						continue;
+					}
 					const uint32 newAlpha5 = ( uint32 )idMath::ClampInt( 0, 31, idMath::Ftoi( newAlpha * 31.0f + 0.5f ) );
 					if( newAlpha5 == 0u )
 					{
 						continue;
+					}
+
+					if( slotIndex < 0 )
+					{
+						bool evictedSlot = false;
+						slotIndex = AllocateTileSlot( ut, vt, axis6, tileN0, dz_du, dz_dv, hitArea, true, evictedSlot );
+						if( slotIndex < 0 )
+						{
+							allocFailed = true;
+							break;
+						}
+						if( evictedSlot )
+						{
+							anyEvicted = true;
+						}
+						newlyAllocatedSlots.Append( slotIndex );
+						SlotIndexToCoords( slotIndex, page, slotX, slotY, baseX, baseY );
+						pageBuf = ( page >= 0 && page < allocatedPages ) ? pageData[page] : NULL;
+						if( pageBuf == NULL )
+						{
+							allocFailed = true;
+							break;
+						}
+						dstRow = pageBuf + ( baseY + WORLD_SPLAT_TILE_GUTTER + ty ) * WORLD_SPLAT_PAGE_SIZE + ( baseX + WORLD_SPLAT_TILE_GUTTER );
 					}
 
 					const byte existing = dstRow[tx];
@@ -969,10 +1183,29 @@ bool idWorldSplatAtlas::ProjectSplatOnSurface( idRenderWorldLocal* world, const 
 				}
 			}
 
-			if( tileModified )
+			if( tileModified && slotIndex >= 0 )
 			{
+				tiles[slotIndex].lruStamp = ++lruCounter;
 				paintedAny = true;
 				touchedSlots.AddUnique( slotIndex );
+			}
+		}
+	}
+
+	// OA-21: coalesce hash & area-bounds rebuilds to at most once per ProjectSplat even at the 3,600-tile cap
+	if( anyEvicted )
+	{
+		RebuildHashTable();
+		RebuildAreaSplatBounds( world );
+	}
+	else if( newlyAllocatedSlots.Num() > 0 )
+	{
+		for( int i = 0; i < newlyAllocatedSlots.Num(); ++i )
+		{
+			const int sIdx = newlyAllocatedSlots[i];
+			if( sIdx >= 0 && sIdx < tiles.Num() && tiles[sIdx].occupied )
+			{
+				AddTileToAreaBounds( world, tiles[sIdx] );
 			}
 		}
 	}
@@ -983,13 +1216,6 @@ bool idWorldSplatAtlas::ProjectSplatOnSurface( idRenderWorldLocal* world, const 
 		{
 			SyncTileGutters( touchedSlots[i] );
 		}
-
-		idBounds splatBounds;
-		splatBounds.Clear();
-		const idVec3 pad( maxExtent + 8.0f, maxExtent + 8.0f, maxExtent + 8.0f );
-		splatBounds.AddPoint( hitPoint - pad );
-		splatBounds.AddPoint( hitPoint + pad );
-		MarkWorldAreasForBounds( world, splatBounds, hitArea );
 	}
 
 	return paintedAny;
@@ -1006,7 +1232,66 @@ void idWorldSplatAtlas::FlushToGpu( nvrhi::ICommandList* commandList, const view
 	outAtlasTex = NULL;
 	outTileTableBuf = NULL;
 
-	if( commandList == NULL || viewDef == NULL || activeTileCount <= 0 || allocatedPages <= 0 )
+	if( commandList == NULL || viewDef == NULL )
+	{
+		return;
+	}
+
+	// OA-14: lock-free fast-path when no active tiles and no pending GPU clear/upload work
+	if( totalActiveTiles.load( std::memory_order_acquire ) <= 0 && !hasPendingGpuWork.load( std::memory_order_acquire ) )
+	{
+		return;
+	}
+
+	idScopedCriticalSection lock( mutex );
+
+	if( activeTileCount <= 0 )
+	{
+		if( pendingGpuClear )
+		{
+			// OA-08/OB-08: flush zeroed CPU pages and table to existing GPU resources so stale texels never reappear
+			if( atlasImage != NULL && atlasImage->GetTextureHandle() != NULL )
+			{
+				const int clearPages = Min( allocatedPages, gpuAllocatedPages );
+				for( int p = 0; p < clearPages; ++p )
+				{
+					dirtyRect_t& dr = dirtyRects[p];
+					if( dr.dirty && pageData[p] != NULL )
+					{
+						const int w = dr.x1 - dr.x0;
+						const int h = dr.y1 - dr.y0;
+						if( w > 0 && h > 0 )
+						{
+							const byte* srcPtr = pageData[p] + ( size_t )dr.y0 * WORLD_SPLAT_PAGE_SIZE + ( size_t )dr.x0;
+							atlasImage->SubImageUpload( 0, dr.x0, dr.y0, p, w, h, srcPtr, commandList, WORLD_SPLAT_PAGE_SIZE );
+							totalUploadRects++;
+							totalUploadBytes += ( uint64 )w * ( uint64 )h;
+						}
+					}
+					dr.x0 = WORLD_SPLAT_PAGE_SIZE;
+					dr.y0 = WORLD_SPLAT_PAGE_SIZE;
+					dr.x1 = 0;
+					dr.y1 = 0;
+					dr.dirty = false;
+				}
+			}
+			if( tileTableBuffer && tableDirty && tableDirtyMin < tableDirtyMax )
+			{
+				const size_t byteOff = ( size_t )tableDirtyMin * sizeof( splatTileEntry_t );
+				const size_t byteSize = ( size_t )( tableDirtyMax - tableDirtyMin ) * sizeof( splatTileEntry_t );
+				commandList->writeBuffer( tileTableBuffer, tableCpu.Ptr() + tableDirtyMin, byteSize, byteOff );
+			}
+			tableDirty = false;
+			tableDirtyMin = ( int )WORLD_SPLAT_TABLE_ELEMENTS;
+			tableDirtyMax = 0;
+			pendingGpuClear = false;
+			headerUploaded = false;
+			hasPendingGpuWork.store( false, std::memory_order_release );
+		}
+		return;
+	}
+
+	if( allocatedPages <= 0 )
 	{
 		return;
 	}
@@ -1085,7 +1370,7 @@ void idWorldSplatAtlas::FlushToGpu( nvrhi::ICommandList* commandList, const view
 		bd.keepInitialState = true;
 		bd.debugName        = "WorldSplatTileTable";
 		tileTableBuffer     = deviceManager->GetDevice()->createBuffer( bd );
-		tableDirty          = true;
+		MarkTableRangeDirty( 0, ( int )WORLD_SPLAT_TABLE_ELEMENTS );
 		headerUploaded      = false;
 	}
 
@@ -1101,10 +1386,25 @@ void idWorldSplatAtlas::FlushToGpu( nvrhi::ICommandList* commandList, const view
 	hdr.areaHint   = 0u;
 	hdr.pad        = 0u;
 
-	if( tableDirty )
+	// OA-13 (narrowed): upload only the dirty [tableDirtyMin..tableDirtyMax) slice of tileTableBuffer
+	if( tableDirty && tableDirtyMin < tableDirtyMax )
 	{
-		commandList->writeBuffer( tileTableBuffer, tableCpu.Ptr(), ( size_t )tableCpu.Num() * sizeof( splatTileEntry_t ), 0 );
+		if( tableDirtyMin == 0 )
+		{
+			const size_t byteSize = ( size_t )tableDirtyMax * sizeof( splatTileEntry_t );
+			commandList->writeBuffer( tileTableBuffer, tableCpu.Ptr(), byteSize, 0 );
+		}
+		else
+		{
+			// Update 32 B header [0] plus dirty bucket slice [tableDirtyMin..tableDirtyMax)
+			commandList->writeBuffer( tileTableBuffer, &tableCpu[0], sizeof( splatTileEntry_t ), 0 );
+			const size_t byteOff = ( size_t )tableDirtyMin * sizeof( splatTileEntry_t );
+			const size_t byteSize = ( size_t )( tableDirtyMax - tableDirtyMin ) * sizeof( splatTileEntry_t );
+			commandList->writeBuffer( tileTableBuffer, tableCpu.Ptr() + tableDirtyMin, byteSize, byteOff );
+		}
 		tableDirty = false;
+		tableDirtyMin = ( int )WORLD_SPLAT_TABLE_ELEMENTS;
+		tableDirtyMax = 0;
 		headerUploaded = true;
 		lastRenderOrigin = ro;
 	}
@@ -1116,6 +1416,8 @@ void idWorldSplatAtlas::FlushToGpu( nvrhi::ICommandList* commandList, const view
 		lastRenderOrigin = ro;
 	}
 
+	pendingGpuClear = false;
+	hasPendingGpuWork.store( false, std::memory_order_release );
 	outAtlasTex = atlasImage->GetTextureHandle();
 	outTileTableBuf = tileTableBuffer.Get();
 }
@@ -1188,6 +1490,7 @@ Emits 0 bytes when activeTileCount == 0.
 */
 void idWorldSplatAtlas::EncodeRLE( idList<byte>& outBytes ) const
 {
+	idScopedCriticalSection lock( mutex );
 	outBytes.Clear();
 	if( activeTileCount <= 0 )
 	{
@@ -1296,7 +1599,8 @@ idWorldSplatAtlas::DecodeRLE
 */
 bool idWorldSplatAtlas::DecodeRLE( idRenderWorldLocal* world, const byte* data, int len )
 {
-	Clear( world );
+	idScopedCriticalSection lock( mutex );
+	ClearInternal( world );
 	if( data == NULL || len <= 0 )
 	{
 		return true;
@@ -1354,13 +1658,18 @@ bool idWorldSplatAtlas::DecodeRLE( idRenderWorldLocal* world, const byte* data, 
 			|| !ReadU32( data, len, offset, rleCount ) )
 		{
 			common->Warning( "idWorldSplatAtlas::DecodeRLE: truncated tile header at %u/%u", t, tileCount );
-			Clear( world );
+			ClearInternal( world );
 			return false;
 		}
-		if( axis6 >= 6u || rleCount > ( uint32 )( TILE_DWORDS * 2 + 4 ) || offset + ( int )( rleCount * 4u ) > len )
+		// OB-04: validate finite plane floats and unsigned bounds with zero integer overflow
+		const uint32 remainingDwordsInBuf = ( offset <= len ) ? ( uint32 )( len - offset ) / 4u : 0u;
+		if( axis6 >= 6u
+			|| !std::isfinite( n0 ) || !std::isfinite( dz_du ) || !std::isfinite( dz_dv )
+			|| rleCount > ( uint32 )( TILE_DWORDS * 2 + 4 )
+			|| rleCount > remainingDwordsInBuf )
 		{
 			common->Warning( "idWorldSplatAtlas::DecodeRLE: malformed tile stream at %u/%u", t, tileCount );
-			Clear( world );
+			ClearInternal( world );
 			return false;
 		}
 
@@ -1370,20 +1679,31 @@ bool idWorldSplatAtlas::DecodeRLE( idRenderWorldLocal* world, const byte* data, 
 		while( tokIdx < rleCount )
 		{
 			uint32 ctrl = 0u;
-			ReadU32( data, len, offset, ctrl );
+			if( !ReadU32( data, len, offset, ctrl ) )
+			{
+				common->Warning( "idWorldSplatAtlas::DecodeRLE: truncated control word in tile %u", t );
+				ClearInternal( world );
+				return false;
+			}
 			tokIdx++;
 
 			if( ( ctrl & 0x80000000u ) != 0u )
 			{
 				const uint32 runLen = ctrl & 0x7FFFFFFFu;
-				if( tokIdx >= rleCount || runLen == 0u || outPos + ( int )runLen > TILE_DWORDS )
+				const uint32 remainingOut = ( uint32 )( TILE_DWORDS - outPos );
+				if( tokIdx >= rleCount || runLen == 0u || runLen > remainingOut )
 				{
 					common->Warning( "idWorldSplatAtlas::DecodeRLE: invalid repeat run in tile %u", t );
-					Clear( world );
+					ClearInternal( world );
 					return false;
 				}
 				uint32 val = 0u;
-				ReadU32( data, len, offset, val );
+				if( !ReadU32( data, len, offset, val ) )
+				{
+					common->Warning( "idWorldSplatAtlas::DecodeRLE: truncated repeat value in tile %u", t );
+					ClearInternal( world );
+					return false;
+				}
 				tokIdx++;
 				for( uint32 k = 0u; k < runLen; ++k )
 				{
@@ -1393,13 +1713,16 @@ bool idWorldSplatAtlas::DecodeRLE( idRenderWorldLocal* world, const byte* data, 
 			else
 			{
 				const uint32 litLen = ctrl;
-				if( litLen == 0u || tokIdx + litLen > rleCount || outPos + ( int )litLen > TILE_DWORDS )
+				const uint32 remainingToks = rleCount - tokIdx;
+				const uint32 remainingOut = ( uint32 )( TILE_DWORDS - outPos );
+				const uint32 remainingBufDwords = ( offset <= len ) ? ( uint32 )( len - offset ) / 4u : 0u;
+				if( litLen == 0u || litLen > remainingToks || litLen > remainingOut || litLen > remainingBufDwords )
 				{
 					common->Warning( "idWorldSplatAtlas::DecodeRLE: invalid literal run in tile %u", t );
-					Clear( world );
+					ClearInternal( world );
 					return false;
 				}
-				memcpy( &rawDwords[outPos], data + offset, litLen * 4u );
+				memcpy( &rawDwords[outPos], data + offset, ( size_t )litLen * 4u );
 				offset += ( int )( litLen * 4u );
 				tokIdx += litLen;
 				outPos += ( int )litLen;
@@ -1409,7 +1732,7 @@ bool idWorldSplatAtlas::DecodeRLE( idRenderWorldLocal* world, const byte* data, 
 		if( outPos != TILE_DWORDS )
 		{
 			common->Warning( "idWorldSplatAtlas::DecodeRLE: decoded %d dwords (expected %d) in tile %u", outPos, TILE_DWORDS, t );
-			Clear( world );
+			ClearInternal( world );
 			return false;
 		}
 
@@ -1418,7 +1741,8 @@ bool idWorldSplatAtlas::DecodeRLE( idRenderWorldLocal* world, const byte* data, 
 			continue; // Respect lowered r_worldSplatMaxPages safely
 		}
 
-		const int slotIndex = AllocateTileSlot( uTile, vTile, axis6, n0, dz_du, dz_dv, areaHint );
+		bool evictedUnused = false;
+		const int slotIndex = AllocateTileSlot( uTile, vTile, axis6, n0, dz_du, dz_dv, areaHint, false, evictedUnused );
 		if( slotIndex < 0 )
 		{
 			continue;
@@ -1435,20 +1759,18 @@ bool idWorldSplatAtlas::DecodeRLE( idRenderWorldLocal* world, const byte* data, 
 		loadedSlots.Append( slotIndex );
 	}
 
-	// Sync all gutters and rebuild areaHasSplats flags
+	// Sync all gutters and rebuild exact per-area bounds + areaHasSplats flags
 	for( int i = 0; i < loadedSlots.Num(); ++i )
 	{
-		const int slotIndex = loadedSlots[i];
-		SyncTileGutters( slotIndex );
-		const idBounds tileBounds = ComputeTileWorldBounds( tiles[slotIndex] );
-		MarkWorldAreasForBounds( world, tileBounds, tiles[slotIndex].areaHint );
+		SyncTileGutters( loadedSlots[i] );
 	}
+	RebuildAreaSplatBounds( world );
 
 	for( int p = 0; p < allocatedPages; ++p )
 	{
 		MarkPageDirty( p, 0, 0, WORLD_SPLAT_PAGE_SIZE, WORLD_SPLAT_PAGE_SIZE );
 	}
-	tableDirty = true;
+	MarkTableRangeDirty( 0, ( int )WORLD_SPLAT_TABLE_ELEMENTS );
 	headerUploaded = false;
 
 	return true;
@@ -1493,7 +1815,11 @@ void R_WorldSplatsFlushForView( idRenderWorldLocal* world, nvrhi::ICommandList* 
 {
 	outAtlasTex = NULL;
 	outTileTableBuf = NULL;
-	if( world == NULL || world->worldSplats == NULL || !r_worldSplatAtlas.GetBool() || !world->worldSplats->HasActiveSplats() )
+	if( world == NULL || world->worldSplats == NULL || !r_worldSplatAtlas.GetBool() )
+	{
+		return;
+	}
+	if( !world->worldSplats->HasActiveSplats() && !world->worldSplats->HasPendingGpuWork() )
 	{
 		return;
 	}
@@ -1526,6 +1852,11 @@ void idRenderWorldLocal::ClearWorldSplats()
 bool idRenderWorldLocal::HasAnyWorldSplats() const
 {
 	return ( worldSplats != NULL && worldSplats->HasActiveSplats() );
+}
+
+bool idRenderWorldLocal::BoundsTouchWorldSplats( int areaIndex, const idBounds& worldBounds ) const
+{
+	return ( worldSplats != NULL && worldSplats->BoundsTouchWorldSplats( areaIndex, worldBounds ) );
 }
 
 void idRenderWorldLocal::SerializeWorldSplatsRLE( idList<byte>& outBytes ) const

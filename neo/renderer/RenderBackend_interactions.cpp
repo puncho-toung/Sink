@@ -482,13 +482,13 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		&& !( gbufferOnly && ssrCensusView )
 		&& R_FlowMapDrawActive( viewDef, din->surf );
 	// ---- END WP-RR10 ----
-	// ---- WP-RR11: per-draw world-splat eligibility (0-cost skip on clean portal areas, translucents, and depth-hacked models) ----
+	// ---- WP-RR11 (OA-06): per-surface world-splat eligibility (AABB-tightened SURF_FLAG_HAS_SPLATS) ----
 	const bool drawWorldSplat = worldSplatActiveView && !forwardTranslucent && !setInteractionShader
 		&& din->surf != NULL && din->surf->material != NULL
 		&& din->surf->material->Coverage() != MC_TRANSLUCENT
 		&& din->surf->space != NULL && !din->surf->space->isGuiSurface
 		&& !din->surf->space->weaponDepthHack && din->surf->space->modelDepthHack == 0.0f
-		&& ( din->surf->space->hasWorldSplats || ( din->surf->area != NULL && din->surf->area->areaHasSplats ) );
+		&& ( ( din->surf->surfFlags & SURF_FLAG_HAS_SPLATS ) != 0 );
 	// ---- END WP-RR11 ----
 
 	// WP-RR7 (R-11): update RENDERPARM_SPECULARMODIFIER directly without per-draw save/restore ping-pong;
@@ -2237,8 +2237,8 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 				// RB end
 			}
 
-			// WP-RR9: set per-surface GPU wind sway parms (zeroes cleanly when switching back to non-wind)
-			RB_SetWindSwayParms( surf->space, surf->jointCache ? NULL : surfaceShader );
+			// WP-RR9 + OB-12: set per-surface GPU wind sway parms (disabled on skinned & wounded surfaces to match unswayed depth prepass)
+			RB_SetWindSwayParms( surf->space, ( surf->jointCache || R_SurfaceIsWounded( surf ) ) ? NULL : surfaceShader );
 
 			// check for the fast path ( MS A2: not for an anisotropic material, whose anisotropy the fast path cannot carry;
 			// WP-RETRO ( Wave 1A ): nor for a retroreflective one in a retro view, whose packed parms it cannot carry either )

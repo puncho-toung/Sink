@@ -288,6 +288,7 @@ struct alignas( 64 ) winSignalState_t
 {
 	volatile LONG	state;				// 0 = nonsignaled, 1 = signaled
 	volatile LONG	waiters;			// threads currently registered to sleep in WaitOnAddress
+	volatile LONG	generation;			// incremented on every manual-reset Sys_SignalRaise (prevents missed pulses)
 	bool			manualReset;
 	bool			useWaitOnAddress;
 	HANDLE			fallbackEvent;
@@ -315,6 +316,7 @@ void Sys_SignalCreate( signalHandle_t& handle, bool manualReset )
 	winSignalState_t* s = GetWinSignalState( handle );
 	s->state = 0;
 	s->waiters = 0;
+	s->generation = 0;
 	s->manualReset = manualReset;
 	s->useWaitOnAddress = g_hasWaitOnAddress;
 	s->fallbackEvent = g_hasWaitOnAddress ? NULL : CreateEvent( NULL, manualReset, FALSE, NULL );
@@ -335,6 +337,7 @@ void Sys_SignalDestroy( signalHandle_t& handle )
 	}
 	s->state = 0;
 	s->waiters = 0;
+	s->generation = 0;
 }
 
 /*
@@ -352,16 +355,17 @@ void Sys_SignalRaise( signalHandle_t& handle )
 	}
 
 	InterlockedExchange( &s->state, 1 );
-	if( InterlockedCompareExchange( &s->waiters, 0, 0 ) > 0 )
+	if( s->manualReset )
 	{
-		if( s->manualReset )
+		InterlockedIncrement( &s->generation );
+		if( InterlockedCompareExchange( &s->waiters, 0, 0 ) > 0 )
 		{
-			g_pWakeByAddressAll( const_cast< LONG* >( &s->state ) );
+			g_pWakeByAddressAll( const_cast< LONG* >( &s->generation ) );
 		}
-		else
-		{
-			g_pWakeByAddressSingle( const_cast< LONG* >( &s->state ) );
-		}
+	}
+	else if( InterlockedCompareExchange( &s->waiters, 0, 0 ) > 0 )
+	{
+		g_pWakeByAddressSingle( const_cast< LONG* >( &s->state ) );
 	}
 }
 
@@ -398,9 +402,13 @@ bool Sys_SignalWait( signalHandle_t& handle, int timeout )
 	}
 
 	// Fast user-space acquire path (zero kernel transitions).
+	// For manual-reset signals, capture generation BEFORE checking state so a concurrent Raise()+Clear()
+	// pulse after we begin waiting is always observed via generation != startGen.
+	const LONG startGen = s->manualReset ? InterlockedCompareExchange( &s->generation, 0, 0 ) : 0;
 	if( s->manualReset )
 	{
-		if( InterlockedCompareExchange( &s->state, 0, 0 ) != 0 )
+		if( InterlockedCompareExchange( &s->state, 0, 0 ) != 0
+				|| InterlockedCompareExchange( &s->generation, 0, 0 ) != startGen )
 		{
 			return true;
 		}
@@ -423,21 +431,22 @@ bool Sys_SignalWait( signalHandle_t& handle, int timeout )
 	{
 		for( int spin = 0; spin < 100; spin++ )
 		{
-			if( s->state != 0 )
+			if( s->manualReset )
 			{
-				if( s->manualReset )
+				if( s->state != 0 || s->generation != startGen )
 				{
-					if( InterlockedCompareExchange( &s->state, 0, 0 ) != 0 )
+					if( InterlockedCompareExchange( &s->state, 0, 0 ) != 0
+							|| InterlockedCompareExchange( &s->generation, 0, 0 ) != startGen )
 					{
 						return true;
 					}
 				}
-				else
+			}
+			else if( s->state != 0 )
+			{
+				if( InterlockedCompareExchange( &s->state, 0, 1 ) == 1 )
 				{
-					if( InterlockedCompareExchange( &s->state, 0, 1 ) == 1 )
-					{
-						return true;
-					}
+					return true;
 				}
 			}
 			YieldProcessor();
@@ -455,12 +464,13 @@ bool Sys_SignalWait( signalHandle_t& handle, int timeout )
 
 	for( ;; )
 	{
-		// Dekker publish: increment waiters with full fence before re-checking state.
+		// Dekker publish: increment waiters with full fence before re-checking state/generation.
 		InterlockedIncrement( &s->waiters );
 		bool acquired = false;
 		if( s->manualReset )
 		{
-			acquired = ( InterlockedCompareExchange( &s->state, 0, 0 ) != 0 );
+			acquired = ( InterlockedCompareExchange( &s->state, 0, 0 ) != 0 )
+					   || ( InterlockedCompareExchange( &s->generation, 0, 0 ) != startGen );
 		}
 		else
 		{
@@ -494,14 +504,24 @@ bool Sys_SignalWait( signalHandle_t& handle, int timeout )
 			}
 		}
 
-		LONG expected = 0;
-		const BOOL ok = g_pWaitOnAddress( &s->state, &expected, sizeof( LONG ), waitMs );
+		BOOL ok = FALSE;
+		if( s->manualReset )
+		{
+			LONG expectedGen = startGen;
+			ok = g_pWaitOnAddress( &s->generation, &expectedGen, sizeof( LONG ), waitMs );
+		}
+		else
+		{
+			LONG expected = 0;
+			ok = g_pWaitOnAddress( &s->state, &expected, sizeof( LONG ), waitMs );
+		}
 		const DWORD err = ok ? ERROR_SUCCESS : GetLastError();
 		InterlockedDecrement( &s->waiters );
 
 		if( s->manualReset )
 		{
-			if( InterlockedCompareExchange( &s->state, 0, 0 ) != 0 )
+			if( InterlockedCompareExchange( &s->state, 0, 0 ) != 0
+					|| InterlockedCompareExchange( &s->generation, 0, 0 ) != startGen )
 			{
 				return true;
 			}

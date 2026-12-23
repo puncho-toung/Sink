@@ -191,9 +191,19 @@ namespace
 		bool	hasDisplayConfig = false;
 	};
 
+	struct vrrProbeStartArgs_t
+	{
+		uint32	gen;
+		LUID	adapterLuid;
+		uint32	vidPnSourceId;
+		uint32	refreshNum;
+		uint32	refreshDen;
+	};
+
 	struct vrrProbeState_t
 	{
 		HANDLE					threadHandle = NULL;
+		std::atomic<uint32>		threadGen{ 0 };
 		std::atomic<bool>		stopRequested{ false };
 		std::atomic<bool>		displayChanged{ false };
 		std::atomic<bool>		probedVrr{ false };
@@ -205,11 +215,7 @@ namespace
 		std::atomic<uint64>		lastVBlankUs{ 0 };
 		std::atomic<uint32>		logGeneration{ 0 };
 
-		// Snapshot written before thread start / synced on main thread
-		LUID					adapterLuid = { 0, 0 };
-		uint32					vidPnSourceId = 0;
-		uint32					refreshNum = 60;
-		uint32					refreshDen = 1;
+		// Snapshot synced on main thread
 		HMONITOR				lastMonitor = NULL;
 		uint32					loggedGeneration = 0;
 		bool					lastLoggedVrr = false;
@@ -352,13 +358,35 @@ namespace
 		return false;
 	}
 
-	DWORD WINAPI VrrProbeThreadProc( LPVOID /*param*/ )
+	DWORD WINAPI VrrProbeThreadProc( LPVOID param )
 	{
+		vrrProbeStartArgs_t args = {};
+		if( param != NULL )
+		{
+			vrrProbeStartArgs_t* pArgs = reinterpret_cast<vrrProbeStartArgs_t*>( param );
+			args = *pArgs;
+			delete pArgs;
+		}
+		const uint32 myGen = args.gen;
+		auto isCurrent = [myGen]() -> bool
+		{
+			return !s_vrrProbe.stopRequested.load( std::memory_order_acquire )
+				   && s_vrrProbe.threadGen.load( std::memory_order_acquire ) == myGen;
+		};
+
+		if( !isCurrent() )
+		{
+			return 0;
+		}
+
 		HMODULE hGdi32 = GetModuleHandleA( "gdi32.dll" );
 		if( hGdi32 == NULL )
 		{
-			s_vrrProbe.probeFailed.store( true, std::memory_order_release );
-			s_vrrProbe.logGeneration.fetch_add( 1u, std::memory_order_release );
+			if( isCurrent() )
+			{
+				s_vrrProbe.probeFailed.store( true, std::memory_order_release );
+				s_vrrProbe.logGeneration.fetch_add( 1u, std::memory_order_release );
+			}
 			return 0;
 		}
 
@@ -368,46 +396,38 @@ namespace
 
 		if( fnOpenFromLuid == NULL || fnWaitVBlank == NULL || fnCloseAdapter == NULL )
 		{
-			s_vrrProbe.probeFailed.store( true, std::memory_order_release );
-			s_vrrProbe.logGeneration.fetch_add( 1u, std::memory_order_release );
+			if( isCurrent() )
+			{
+				s_vrrProbe.probeFailed.store( true, std::memory_order_release );
+				s_vrrProbe.logGeneration.fetch_add( 1u, std::memory_order_release );
+			}
 			return 0;
 		}
 
 		D3DKMT_OPENADAPTERFROMLUID_LOCAL openArgs = {};
-		openArgs.AdapterLuid = s_vrrProbe.adapterLuid;
+		openArgs.AdapterLuid = args.adapterLuid;
 		const D3DKMT_NTSTATUS_LOCAL openStatus = fnOpenFromLuid( &openArgs );
 		if( openStatus < 0 || openArgs.hAdapter == 0 )
 		{
-			s_vrrProbe.lastErrorStatus.store( ( uint32 )openStatus, std::memory_order_relaxed );
-			s_vrrProbe.probeFailed.store( true, std::memory_order_release );
-			s_vrrProbe.logGeneration.fetch_add( 1u, std::memory_order_release );
+			if( isCurrent() )
+			{
+				s_vrrProbe.lastErrorStatus.store( ( uint32 )openStatus, std::memory_order_relaxed );
+				s_vrrProbe.probeFailed.store( true, std::memory_order_release );
+				s_vrrProbe.logGeneration.fetch_add( 1u, std::memory_order_release );
+			}
 			return 0;
 		}
 
-		const double nominalHz = ( s_vrrProbe.refreshNum > 0 && s_vrrProbe.refreshDen > 0 )
-								 ? ( ( double )s_vrrProbe.refreshNum / ( double )s_vrrProbe.refreshDen )
+		const double nominalHz = ( args.refreshNum > 0 && args.refreshDen > 0 )
+								 ? ( ( double )args.refreshNum / ( double )args.refreshDen )
 								 : 60.0;
 
 		D3DKMT_WAITFORVERTICALBLANKEVENT_LOCAL waitArgs = {};
 		waitArgs.hAdapter = openArgs.hAdapter;
 		waitArgs.hDevice = 0;
-		waitArgs.VidPnSourceId = s_vrrProbe.vidPnSourceId;
+		waitArgs.VidPnSourceId = args.vidPnSourceId;
 
-		// Initial priming wait
-		D3DKMT_NTSTATUS_LOCAL st = fnWaitVBlank( &waitArgs );
-		if( st < 0 )
-		{
-			D3DKMT_CLOSEADAPTER_LOCAL closeArgs = { openArgs.hAdapter };
-			fnCloseAdapter( &closeArgs );
-			s_vrrProbe.lastErrorStatus.store( ( uint32 )st, std::memory_order_relaxed );
-			s_vrrProbe.probeFailed.store( true, std::memory_order_release );
-			s_vrrProbe.logGeneration.fetch_add( 1u, std::memory_order_release );
-			return 0;
-		}
-
-		uint64 prevUs = Sys_Microseconds();
-		s_vrrProbe.lastVBlankUs.store( prevUs, std::memory_order_release );
-
+		static const uint32 STATUS_GRAPHICS_PRESENT_OCCLUDED_LOCAL = 0xC01E0006u;
 		static const int INIT_WINDOW = 24;
 		static const int LIVE_WINDOW = 256;
 		uint8_t ring[LIVE_WINDOW] = {};
@@ -415,22 +435,59 @@ namespace
 		int ringCount = 0;
 		int ringDeviations = 0;
 		int consecutiveFast = 0;
+		int consecutiveErrors = 0;
+		bool hasPrev = false;
+		uint64 prevUs = 0;
 		bool initDone = false;
 		bool lastClassifiedVrr = false;
 
-		while( !s_vrrProbe.stopRequested.load( std::memory_order_acquire ) )
+		while( isCurrent() )
 		{
-			st = fnWaitVBlank( &waitArgs );
-			if( st < 0 )
+			const D3DKMT_NTSTATUS_LOCAL st = fnWaitVBlank( &waitArgs );
+			if( !isCurrent() )
 			{
-				s_vrrProbe.lastErrorStatus.store( ( uint32 )st, std::memory_order_relaxed );
-				s_vrrProbe.probeFailed.store( true, std::memory_order_release );
-				s_vrrProbe.logGeneration.fetch_add( 1u, std::memory_order_release );
 				break;
 			}
+			if( st < 0 )
+			{
+				const uint32 uSt = ( uint32 )st;
+				if( uSt == STATUS_GRAPHICS_PRESENT_OCCLUDED_LOCAL )
+				{
+					// Transient display occlusion (e.g. monitor off, alt-tab, lock screen): wait and retry cleanly.
+					hasPrev = false;
+					consecutiveFast = 0;
+					Sleep( 100 );
+					continue;
+				}
+				if( ++consecutiveErrors < 4 )
+				{
+					hasPrev = false;
+					consecutiveFast = 0;
+					Sleep( 50 );
+					continue;
+				}
+				if( isCurrent() )
+				{
+					s_vrrProbe.lastErrorStatus.store( uSt, std::memory_order_relaxed );
+					s_vrrProbe.probeFailed.store( true, std::memory_order_release );
+					s_vrrProbe.logGeneration.fetch_add( 1u, std::memory_order_release );
+				}
+				break;
+			}
+			consecutiveErrors = 0;
 
 			const uint64 nowUs = Sys_Microseconds();
+			if( !isCurrent() )
+			{
+				break;
+			}
 			s_vrrProbe.lastVBlankUs.store( nowUs, std::memory_order_release );
+			if( !hasPrev )
+			{
+				prevUs = nowUs;
+				hasPrev = true;
+				continue;
+			}
 			const uint64 dtUs = ( nowUs > prevUs ) ? ( nowUs - prevUs ) : 0;
 			prevUs = nowUs;
 
@@ -439,8 +496,11 @@ namespace
 			{
 				if( ++consecutiveFast >= 16 )
 				{
-					s_vrrProbe.probeFailed.store( true, std::memory_order_release );
-					s_vrrProbe.logGeneration.fetch_add( 1u, std::memory_order_release );
+					if( isCurrent() )
+					{
+						s_vrrProbe.probeFailed.store( true, std::memory_order_release );
+						s_vrrProbe.logGeneration.fetch_add( 1u, std::memory_order_release );
+					}
 					break;
 				}
 				continue;
@@ -476,22 +536,28 @@ namespace
 			{
 				initDone = true;
 				lastClassifiedVrr = ( ringDeviations >= 4 );
-				s_vrrProbe.probedVrr.store( lastClassifiedVrr, std::memory_order_release );
-				s_vrrProbe.lastDeviations.store( ringDeviations, std::memory_order_relaxed );
-				s_vrrProbe.lastWindowCount.store( ringCount, std::memory_order_relaxed );
-				s_vrrProbe.probeSettled.store( true, std::memory_order_release );
-				s_vrrProbe.logGeneration.fetch_add( 1u, std::memory_order_release );
+				if( isCurrent() )
+				{
+					s_vrrProbe.probedVrr.store( lastClassifiedVrr, std::memory_order_release );
+					s_vrrProbe.lastDeviations.store( ringDeviations, std::memory_order_relaxed );
+					s_vrrProbe.lastWindowCount.store( ringCount, std::memory_order_relaxed );
+					s_vrrProbe.probeSettled.store( true, std::memory_order_release );
+					s_vrrProbe.logGeneration.fetch_add( 1u, std::memory_order_release );
+				}
 			}
 			else if( initDone && ringCount == LIVE_WINDOW )
 			{
 				const bool liveVrr = ( ringDeviations >= 26 );
-				s_vrrProbe.lastDeviations.store( ringDeviations, std::memory_order_relaxed );
-				s_vrrProbe.lastWindowCount.store( LIVE_WINDOW, std::memory_order_relaxed );
-				if( liveVrr != lastClassifiedVrr )
+				if( isCurrent() )
 				{
-					lastClassifiedVrr = liveVrr;
-					s_vrrProbe.probedVrr.store( liveVrr, std::memory_order_release );
-					s_vrrProbe.logGeneration.fetch_add( 1u, std::memory_order_release );
+					s_vrrProbe.lastDeviations.store( ringDeviations, std::memory_order_relaxed );
+					s_vrrProbe.lastWindowCount.store( LIVE_WINDOW, std::memory_order_relaxed );
+					if( liveVrr != lastClassifiedVrr )
+					{
+						lastClassifiedVrr = liveVrr;
+						s_vrrProbe.probedVrr.store( liveVrr, std::memory_order_release );
+						s_vrrProbe.logGeneration.fetch_add( 1u, std::memory_order_release );
+					}
 				}
 			}
 		}
@@ -503,10 +569,12 @@ namespace
 
 	void StopVrrProbeThread()
 	{
+		s_vrrProbe.threadGen.fetch_add( 1u, std::memory_order_acq_rel );
+		s_vrrProbe.stopRequested.store( true, std::memory_order_release );
 		if( s_vrrProbe.threadHandle != NULL )
 		{
-			s_vrrProbe.stopRequested.store( true, std::memory_order_release );
-			// Wait up to 250 ms for the current vblank wait to return
+			// Wait up to 250 ms for the current vblank wait to return; even if still blocked,
+			// the incremented threadGen guarantees any surviving thread exits cleanly without touching shared state.
 			WaitForSingleObject( s_vrrProbe.threadHandle, 250 );
 			CloseHandle( s_vrrProbe.threadHandle );
 			s_vrrProbe.threadHandle = NULL;
@@ -517,6 +585,7 @@ namespace
 	{
 		StopVrrProbeThread();
 
+		const uint32 myGen = s_vrrProbe.threadGen.fetch_add( 1u, std::memory_order_acq_rel ) + 1u;
 		s_vrrProbe.stopRequested.store( false, std::memory_order_release );
 		s_vrrProbe.probeSettled.store( false, std::memory_order_release );
 		s_vrrProbe.probeFailed.store( false, std::memory_order_release );
@@ -524,10 +593,6 @@ namespace
 		s_vrrProbe.lastDeviations.store( 0, std::memory_order_relaxed );
 		s_vrrProbe.lastWindowCount.store( 0, std::memory_order_relaxed );
 		s_vrrProbe.lastErrorStatus.store( 0, std::memory_order_relaxed );
-		s_vrrProbe.adapterLuid = info.adapterLuid;
-		s_vrrProbe.vidPnSourceId = info.vidPnSourceId;
-		s_vrrProbe.refreshNum = info.numerator;
-		s_vrrProbe.refreshDen = info.denominator;
 		s_vrrProbe.lastMonitor = ( win32.hWnd != NULL ) ? MonitorFromWindow( win32.hWnd, MONITOR_DEFAULTTOPRIMARY ) : NULL;
 
 		if( !info.hasDisplayConfig )
@@ -537,11 +602,22 @@ namespace
 			return;
 		}
 
+		vrrProbeStartArgs_t* pArgs = new vrrProbeStartArgs_t();
+		pArgs->gen = myGen;
+		pArgs->adapterLuid = info.adapterLuid;
+		pArgs->vidPnSourceId = info.vidPnSourceId;
+		pArgs->refreshNum = info.numerator;
+		pArgs->refreshDen = info.denominator;
+
 		DWORD tid = 0;
-		s_vrrProbe.threadHandle = CreateThread( NULL, 64 * 1024, VrrProbeThreadProc, NULL, 0, &tid );
+		s_vrrProbe.threadHandle = CreateThread( NULL, 64 * 1024, VrrProbeThreadProc, pArgs, 0, &tid );
 		if( s_vrrProbe.threadHandle != NULL )
 		{
 			SetThreadPriority( s_vrrProbe.threadHandle, THREAD_PRIORITY_BELOW_NORMAL );
+		}
+		else
+		{
+			delete pArgs;
 		}
 	}
 
@@ -1395,6 +1471,7 @@ bool DeviceManager::CreateWindowDeviceAndSwapChain( const glimpParms_t& parms, c
 
 	// RB
 	m_DeviceParams.backBufferSampleCount = parms.multiSamples;
+	m_RequestedVSync = r_swapInterval.GetInteger();
 	m_DeviceParams.vsyncEnabled = m_RequestedVSync;
 	m_DeviceParams.enableRayTracingExtensions = r_rayTracing.GetBool() || r_bakeRayTracing.GetBool();	// TRACK J ( WP-J33 ) + WP-RTSSR
 

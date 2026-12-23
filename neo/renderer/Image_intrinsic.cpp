@@ -1202,7 +1202,7 @@ static void R_GuiEditDepthStencilFunction( idImage* image, nvrhi::ICommandList* 
 // ---- WP-RR10: Procedural 256x256 organic radial splatter cutout mask (1.0 at center -> ragged 0.0 at r=1.0) ----
 static float R_WoundHash2D( int ix, int iy )
 {
-	uint32 h = ( uint32 )( ix * 374761393 + iy * 668265263 );
+	uint32 h = ( uint32 )ix * 374761393u + ( uint32 )iy * 668265263u;
 	h = ( h ^ ( h >> 13u ) ) * 1274126177u;
 	h = h ^ ( h >> 16u );
 	return ( float )( h & 0x00FFFFFFu ) * ( 1.0f / 16777216.0f );

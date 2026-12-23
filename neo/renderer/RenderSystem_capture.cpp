@@ -844,6 +844,11 @@ bool R_IsTakingEnvprobe()
 	return tr.takingEnvprobe;
 }
 
+bool R_IsBaking()
+{
+	return tr.bake != NULL;
+}
+
 uint64 R_GetBakeCount()
 {
 	return g_bakeCompletedCount;

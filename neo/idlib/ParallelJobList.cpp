@@ -1572,6 +1572,7 @@ public:
 	idParallelJobManagerLocal() :
 		maxThreads( 0 ),
 		numBackgroundThreads( 0 ),
+		backgroundThreadsStarted( false ),
 		numPhysicalCpuCores( 0 ),
 		numLogicalCpuCores( 0 ),
 		numCpuPackages( 0 )
@@ -1607,10 +1608,13 @@ private:
 	alignas( 64 ) idJobThread		backgroundThreads[MAX_BACKGROUND_JOB_THREADS];
 	unsigned int					maxThreads;
 	int								numBackgroundThreads;
+	bool							backgroundThreadsStarted;
 	int								numPhysicalCpuCores;
 	int								numLogicalCpuCores;
 	int								numCpuPackages;
 	idStaticList< idParallelJobList*, MAX_JOBLISTS >	jobLists;
+
+	void							EnsureBackgroundThreadsStarted();
 };
 
 idParallelJobManagerLocal parallelJobManagerLocal;
@@ -1651,8 +1655,19 @@ void idParallelJobManagerLocal::Init()
 		threads[i].Start( cores[i], i, THREAD_NORMAL, "JLProc" );
 	}
 
-	// WP-RR8 (T1.6): Dedicated 1-2 BELOW_NORMAL background workers for JOBLIST_BACKGROUND.
-	// JOBLIST_UTILITY remains on the full all-core worker pool (bakeEnvironmentProbes, bakeLightGrids, Pvs).
+	// WP-RR8 (T1.6) / OA-18: Lazy-start dedicated BELOW_NORMAL background workers on first
+	// AllocJobList(JOBLIST_BACKGROUND) so zero idle threads are spawned while unused.
+	numBackgroundThreads = 0;
+	backgroundThreadsStarted = false;
+}
+
+void idParallelJobManagerLocal::EnsureBackgroundThreadsStarted()
+{
+	if( backgroundThreadsStarted )
+	{
+		return;
+	}
+	backgroundThreadsStarted = true;
 	numBackgroundThreads = ( numPhysicalCpuCores >= 6 ) ? MAX_BACKGROUND_JOB_THREADS : 1;
 	for( int i = 0; i < numBackgroundThreads; i++ )
 	{
@@ -1675,6 +1690,8 @@ void idParallelJobManagerLocal::Shutdown()
 	{
 		backgroundThreads[i].StopThread();
 	}
+	numBackgroundThreads = 0;
+	backgroundThreadsStarted = false;
 }
 
 /*
@@ -1695,6 +1712,10 @@ idParallelJobList* idParallelJobManagerLocal::AllocJobList( jobListId_t id, jobL
 	if( jobLists.Num() >= jobLists.Max() )
 	{
 		idLib::FatalError( "AllocJobList: more than %d job lists", MAX_JOBLISTS );
+	}
+	if( id == JOBLIST_BACKGROUND )
+	{
+		EnsureBackgroundThreadsStarted();
 	}
 	idParallelJobList* jobList = new( TAG_JOBLIST ) idParallelJobList( id, priority, maxJobs, maxSyncs, color );
 	if( jobLists.Append( jobList ) < 0 )
@@ -1812,6 +1833,7 @@ void idParallelJobManagerLocal::Submit( idParallelJobList_Threads* jobList, int 
 {
 	if( jobList->GetId() == JOBLIST_BACKGROUND )
 	{
+		EnsureBackgroundThreadsStarted();
 		int bgThreads = numBackgroundThreads;
 		if( parallelism == 0 )
 		{

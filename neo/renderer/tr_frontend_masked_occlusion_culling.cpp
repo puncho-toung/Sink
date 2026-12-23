@@ -557,7 +557,8 @@ static void R_CollectModelOccluders( viewEntity_t* vEntity, std::vector<mocOcclu
 			( renderEntity->entityFlags & ( RE_FLAG_GPU_CLOTH | RE_FLAG_DEBRIS_PIECE ) ) == 0;
 		const bool isStructuralOpaque = ( isStaticWorld || isStructuralFlagged ) && shader->IsDrawn() && shader->Coverage() == MC_OPAQUE &&
 										  !renderEntity->weaponDepthHack && modelDepthHack == 0.0f &&
-										  shader->Deform() == DFRM_NONE && !shader->TestMaterialFlag( MF_POLYGONOFFSET ) &&
+										  shader->Deform() == DFRM_NONE && !( r_windSway.GetBool() && shader->HasWindSway() ) &&
+										  !shader->TestMaterialFlag( MF_POLYGONOFFSET ) &&
 										  !shader->IsPortalSky() && !shader->HasSubview();
 
 		if( !isExplicitOccluder && !isStructuralOpaque )

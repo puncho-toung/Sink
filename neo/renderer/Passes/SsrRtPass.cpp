@@ -1654,9 +1654,15 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 	{
 		rtConst.probePos[i] = ( hasProbes && canMarchDepth ) ? viewDef->probePositionsRel[i] : vec4_zero;
 	}
+	bool hasProbeSh = hasProbes;
+	if( !hasProbeSh )
+	{
+		const idVec4& sh0 = viewDef->shIrradiance[0];
+		hasProbeSh = ( sh0.x * sh0.x + sh0.y * sh0.y + sh0.z * sh0.z ) > 0.0f;
+	}
 	for( int i = 0; i < 9; i++ )
 	{
-		rtConst.probeSh[i] = hasProbes ? viewDef->shIrradiance[i] : vec4_zero;
+		rtConst.probeSh[i] = hasProbeSh ? viewDef->shIrradiance[i] : vec4_zero;
 	}
 	const float decalNormStrength = r_decalNormals.GetBool() ? Max( 0.0f, r_decalNormalsStrength.GetFloat() ) : 0.0f;
 	// TRACK K ( 2026-12-13 ): last frame's picture ( the reflections' colour chain ) gives a reflecting hit the reflection the

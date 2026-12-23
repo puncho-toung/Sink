@@ -235,7 +235,7 @@ private:
 	void				ResetViewportAndScissorToDefaultCamera( const viewDef_t* _viewDef );
 
 	void				FillDepthBufferGeneric( const drawSurf_t* const* drawSurfs, int numDrawSurfs );
-	void				FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSurfs );
+	void				FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSurfs, bool reuseInstBatches = false );
 	void				FillDepthAndGbufferMerged( drawSurf_t** drawSurfs, int numDrawSurfs );
 	bool				GbufferOpaqueWillDraw( const drawSurf_t* surf, const idVec4& diffuseColor, const idVec4& specularColor );
 
@@ -1009,6 +1009,7 @@ private:
 	};
 
 	nvrhi::BufferHandle			depthInstanceBuffers[NUM_FRAME_DATA];
+	depthInstance_t*			depthInstanceMapped[NUM_FRAME_DATA];
 	nvrhi::IBuffer*				currentDepthInstanceBuffer;
 	int							depthInstanceFrameSlot;
 	uint32_t					depthInstanceFrameOffset;

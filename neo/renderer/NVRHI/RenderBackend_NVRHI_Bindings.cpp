@@ -841,7 +841,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	case BINDING_LAYOUT_DEPTH_WOUND:
 	{
 		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
-		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr )
+		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr && globalImages->woundCutoutMaskImage->GetTextureID() != nullptr )
 										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
 										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
 		if( desc[0].bindings.empty() )
@@ -867,7 +867,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	case BINDING_LAYOUT_DEPTH_WOUND_SKINNED:
 	{
 		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
-		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr )
+		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr && globalImages->woundCutoutMaskImage->GetTextureID() != nullptr )
 										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
 										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
 		if( desc[0].bindings.empty() )
@@ -896,7 +896,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	case BINDING_LAYOUT_TEXTURE_WOUND:
 	{
 		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
-		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr )
+		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr && globalImages->woundCutoutMaskImage->GetTextureID() != nullptr )
 										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
 										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
 		if( desc[0].bindings.empty() )
@@ -944,7 +944,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	case BINDING_LAYOUT_TEXTURE_WOUND_SKINNED:
 	{
 		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
-		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr )
+		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr && globalImages->woundCutoutMaskImage->GetTextureID() != nullptr )
 										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
 										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
 		if( desc[0].bindings.empty() )
@@ -996,7 +996,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	case BINDING_LAYOUT_AMBIENT_LIGHTING_IBL:
 	{
 		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
-		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr )
+		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr && globalImages->woundCutoutMaskImage->GetTextureID() != nullptr )
 										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
 										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
 		if( desc[0].bindings.empty() )
@@ -1106,7 +1106,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	case BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SKINNED:
 	{
 		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
-		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr )
+		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr && globalImages->woundCutoutMaskImage->GetTextureID() != nullptr )
 										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
 										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
 		if( desc[0].bindings.empty() )
@@ -1222,7 +1222,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	{
 		// renderparms: 0
 		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
-		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr )
+		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr && globalImages->woundCutoutMaskImage->GetTextureID() != nullptr )
 										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
 										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
 		if( desc[0].bindings.empty() )
@@ -1320,7 +1320,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	{
 		// renderparms / skinning joints: 0
 		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
-		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr )
+		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr && globalImages->woundCutoutMaskImage->GetTextureID() != nullptr )
 										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
 										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
 		if( desc[0].bindings.empty() )
@@ -1421,7 +1421,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	{
 		// renderparms: 0
 		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
-		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr )
+		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr && globalImages->woundCutoutMaskImage->GetTextureID() != nullptr )
 										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
 										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
 		if( desc[0].bindings.empty() )
@@ -1534,7 +1534,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	{
 		// renderparms: 0
 		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
-		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr )
+		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr && globalImages->woundCutoutMaskImage->GetTextureID() != nullptr )
 										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
 										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
 		if( desc[0].bindings.empty() )
@@ -2326,7 +2326,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		// F3: the uniforms set ends with the per-draw lane's push-constant range ( uniformsLayout ); the item
 		// holds no resource, so only the first item is written again
 		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
-		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr )
+		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr && globalImages->woundCutoutMaskImage->GetTextureID() != nullptr )
 										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
 										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
 		if( desc[0].bindings.empty() )
@@ -2485,7 +2485,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	case BINDING_LAYOUT_FORWARD_SKINNED:
 	{
 		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
-		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr )
+		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr && globalImages->woundCutoutMaskImage->GetTextureID() != nullptr )
 										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
 										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
 		if( desc[0].bindings.empty() )
@@ -2735,10 +2735,15 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		}
 
 		// written whole every call so _cszBuffer resize / supersample rebuilds are always picked up
+		nvrhi::ITexture* softHiZ = ( globalImages->hierarchicalZbufferImage != NULL ) ? globalImages->hierarchicalZbufferImage->GetTextureHandle().Get() : NULL;
+		if( softHiZ == NULL )
+		{
+			softHiZ = ( nvrhi::ITexture* )globalImages->blackImage->GetTextureID();
+		}
 		desc[softSetIndex].bindings =
 		{
 			nvrhi::BindingSetItem::ConstantBuffer( 2, softParticleParms ),
-			nvrhi::BindingSetItem::Texture_SRV( 16, globalImages->hierarchicalZbufferImage->GetTextureHandle() )
+			nvrhi::BindingSetItem::Texture_SRV( 16, softHiZ )
 		};
 	}
 	break;
@@ -2792,7 +2797,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	{
 		const bool census = ( type == BINDING_LAYOUT_SSR_CENSUS || type == BINDING_LAYOUT_SSR_CENSUS_SKINNED );
 		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
-		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr )
+		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr && globalImages->woundCutoutMaskImage->GetTextureID() != nullptr )
 										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
 										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
 		if( type == BINDING_LAYOUT_SSR_GBUFFER_SKINNED || type == BINDING_LAYOUT_SSR_CENSUS_SKINNED )
@@ -2989,7 +2994,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	{
 		// renderparms: 0
 		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
-		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr )
+		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr && globalImages->woundCutoutMaskImage->GetTextureID() != nullptr )
 										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
 										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
 		if( desc[0].bindings.empty() )
@@ -3105,7 +3110,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	{
 		// renderparms: 0
 		nvrhi::IBuffer* woundsBuf = GetEntityWoundsBuffer();
-		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr )
+		nvrhi::ITexture* woundMaskTex = ( globalImages->woundCutoutMaskImage != nullptr && globalImages->woundCutoutMaskImage->GetTextureID() != nullptr )
 										? ( nvrhi::ITexture* )globalImages->woundCutoutMaskImage->GetTextureID()
 										: ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
 		if( desc[0].bindings.empty() )
