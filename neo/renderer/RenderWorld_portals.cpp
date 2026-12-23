@@ -386,7 +386,7 @@ bool R_CullEntityDistance( const idRenderEntityLocal* entity, const viewDef_t* v
 {
 	reason = 0;
 	if( !r_distanceCull.GetBool() || entity->parms.weaponDepthHack || entity->parms.modelDepthHack != 0.0f ||
-		( entity->parms.hModel != NULL && entity->parms.hModel->IsStaticWorldModel() ) )
+		( entity->parms.hModel != NULL && ( entity->parms.hModel->IsStaticWorldModel() || entity->parms.hModel->DepthHack() != 0.0f ) ) )
 	{
 		return false;
 	}

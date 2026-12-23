@@ -126,6 +126,10 @@ public:
 	{
 		return hasShadowProxySurfaces;
 	};
+	virtual const idRenderModelStatic* AsStaticModel() const override
+	{
+		return this;
+	}
 	void						SetHasShadowProxySurfaces( bool has )
 	{
 		hasShadowProxySurfaces = has;

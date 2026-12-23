@@ -418,6 +418,11 @@ void idRenderBackend::Shutdown()
 
 	// Clear all cached pipeline data
 	backEnd.ClearCaches();
+	for( int r = 0; r < 6; r++ )
+	{
+		shadowRectBuckets[r].Clear();
+	}
+	shadowAddBucket.Clear();
 	if( ssrRtPass )
 	{
 		delete ssrRtPass;

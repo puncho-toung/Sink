@@ -176,7 +176,10 @@ enum renderEntityHotFlags_t : uint32
 	REHF_HAS_CALLBACK            = 1u << 12,
 	REHF_CULL_SHADOW             = 1u << 13,
 	REHF_SHADOW_LIGHT_SUPPRESS   = 1u << 14,
-	REHF_SHADOW_CACHEABLE_STATIC = 1u << 15
+	REHF_SHADOW_CACHEABLE_STATIC = 1u << 15,
+	REHF_RT_STATIC_MODEL         = 1u << 16,
+	REHF_RT_SKINNED_MODEL        = 1u << 17,
+	REHF_MOC_CANDIDATE           = 1u << 18
 };
 
 struct renderEntityCullHot_t
@@ -205,7 +208,6 @@ struct portalAreaEntityPack_t
 	int               num;
 	int               cap;
 	int               live;
-	uint32            packRevision;
 };
 
 ID_INLINE int16 HotPackViewID( int id )

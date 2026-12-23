@@ -292,6 +292,7 @@ private:
 
 	void				SetupShadowMapMatrices( viewLight_t* vLight, int side, idRenderMatrix& lightProjectionRenderMatrix, idRenderMatrix& lightViewRenderMatrix );
 	void				ShadowMapPassFast( const drawSurf_t* drawSurfs, viewLight_t* vLight, int side, bool atlas, const byte* casterBits = NULL, int casterMask = 0, int casterWant = 0, const struct shadowCacheOp_t* cacheOp = NULL, Framebuffer* cacheTarget = NULL, const struct shadowCacheToroidalRect_t* cachePiece = NULL );
+	void				ShadowMapPassFastArray( const drawSurf_t* const* drawSurfs, int numDrawSurfs, viewLight_t* vLight, int side, bool atlas, const struct shadowCacheOp_t* cacheOp = NULL, Framebuffer* cacheTarget = NULL, const struct shadowCacheToroidalRect_t* cachePiece = NULL );
 	void				ShadowMapPassPerforated( const drawSurf_t** drawSurfs, int numDrawSurfs, viewLight_t* vLight, int side, const idRenderMatrix& lightProjectionRenderMatrix, const idRenderMatrix& lightViewRenderMatrix );
 	void				ShadowMapsForLightNoAtlas( const viewLight_t* vLight, Framebuffer* previousFramebuffer );
 
@@ -807,6 +808,9 @@ private:
 	bool							shadowCacheDirectSampleView;
 	nvrhi::ITexture*				shadowCacheAtlasViewTex;
 	nvrhi::ITexture*				shadowAtlasClearedTex;
+	// WP-RR6 (R-15b): persistent single-walk per-rect caster buckets for ShadowCacheDrawStaticMaps (6 == SHADOWCACHE_MAX_RECTS)
+	idList<const drawSurf_t*, TAG_RENDER>	shadowRectBuckets[6];
+	idList<const drawSurf_t*, TAG_RENDER>	shadowAddBucket;
 
 	bool				ShadowCacheCopyDraw( nvrhi::IFramebuffer* target, int targetKind, nvrhi::ITexture* source, const struct shadowCacheCopyConstants_t& constants, const struct shadowCacheRect_t* clearRect = NULL );
 	void				ShadowCacheUploadCopyInstances( const struct shadowCacheCopyConstants_t* instances, int count );

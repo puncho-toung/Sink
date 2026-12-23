@@ -52,6 +52,116 @@ idCVar r_shadowTileClamp( "r_shadowTileClamp", "1", CVAR_RENDERER | CVAR_BOOL | 
 
 extern idCVar r_useAreasConnectedForShadowCulling;		// tr_frontend_addlights.cpp
 extern idCVar r_forceShadowMapsOnAlphaTestedSurfaces;	// tr_frontend_addmodels.cpp
+extern idCVar r_shadowFaceFrustumCull;					// RenderSystem_init.cpp
+
+// WP-RR6 (R-15a): shared S2 cube-face frustum setup & allocation mask (frontend atlas planner + backend ShadowAtlasPass)
+void R_ShadowSetupS2Frustum( const viewDef_t* viewDef, float shadowMapFrustumFOV, idPlane outPlanes[5], float& outFaceTan )
+{
+	idPlane relFrustum[6];
+	idRenderMatrix::GetFrustumPlanes( relFrustum, viewDef->worldSpace.unjitteredMVP, false, true );
+	for( int p = 0; p < 4; p++ )
+	{
+		outPlanes[p] = relFrustum[p];
+	}
+	const idVec3 relViewOrg(
+		( float )( ( double )viewDef->renderView.vieworg.x - viewDef->renderOrigin.x ),
+		( float )( ( double )viewDef->renderView.vieworg.y - viewDef->renderOrigin.y ),
+		( float )( ( double )viewDef->renderView.vieworg.z - viewDef->renderOrigin.z ) );
+	idVec3 viewFwd = viewDef->renderView.viewaxis[0];
+	viewFwd.Normalize();
+	outPlanes[4].SetNormal( viewFwd );
+	outPlanes[4].FitThroughPoint( relViewOrg );
+	outFaceTan = Max( 1.0f, idMath::Tan( DEG2RAD( Min( shadowMapFrustumFOV, 170.0f ) * 0.5f ) ) ) * 1.05f;
+}
+
+// S2: returns bitmask of active cube faces whose conservative camera-space pyramid intersects the 5-plane
+// camera frustum (Left, Right, Bottom, Top, + camera eye plane with >= -pad tolerance).
+byte R_ShadowComputeAllocatedSides( const viewLight_t* vLight, const idPlane planes[5],
+									float faceTan, float pad, byte activeMask )
+{
+	if( activeMask == 0 )
+	{
+		return 0;
+	}
+	idBounds lightRelBounds;
+	idRenderMatrix::ProjectedBounds( lightRelBounds, vLight->inverseBaseLightProject, bounds_zeroOneCube, false );
+	const idBounds expandedBounds = lightRelBounds.Expand( pad );
+	const idVec3& lightOrg = vLight->globalLightOrigin;
+
+	byte allocMask = 0;
+	for( int s = 0; s < 6; s++ )
+	{
+		const byte bit = ( byte )( 1u << s );
+		if( ( activeMask & bit ) == 0 )
+		{
+			continue;
+		}
+		const int axis = s >> 1;
+		const bool neg = ( s & 1 ) != 0;
+		const int u = ( axis + 1 ) % 3;
+		const int v = ( axis + 2 ) % 3;
+		const float r_s = neg ? ( lightOrg[axis] - lightRelBounds[0][axis] ) : ( lightRelBounds[1][axis] - lightOrg[axis] );
+		const float d = Max( r_s, 0.0f ) + pad;
+		const float spread = d * faceTan;
+
+		idVec3 verts[5];
+		verts[0] = lightOrg;
+		for( int k = 1; k <= 4; k++ )
+		{
+			verts[k] = lightOrg;
+			verts[k][axis] += neg ? -d : d;
+			verts[k][u] += ( ( k & 1 ) != 0 ) ? spread : -spread;
+			verts[k][v] += ( ( k & 2 ) != 0 ) ? spread : -spread;
+		}
+
+		bool culled = false;
+		for( int p = 0; p < 5; p++ )
+		{
+			if( planes[p].Distance( verts[0] ) < -pad
+				&& planes[p].Distance( verts[1] ) < -pad
+				&& planes[p].Distance( verts[2] ) < -pad
+				&& planes[p].Distance( verts[3] ) < -pad
+				&& planes[p].Distance( verts[4] ) < -pad )
+			{
+				culled = true;
+				break;
+			}
+		}
+		if( culled )
+		{
+			continue;
+		}
+
+		idBounds faceBox;
+		faceBox.Clear();
+		for( int k = 0; k < 5; k++ )
+		{
+			faceBox.AddPoint( verts[k] );
+		}
+		faceBox.IntersectSelf( expandedBounds );
+		if( faceBox[0].x > faceBox[1].x || faceBox[0].y > faceBox[1].y || faceBox[0].z > faceBox[1].z )
+		{
+			continue;
+		}
+		for( int p = 0; p < 5; p++ )
+		{
+			const idVec3 pMax(
+				( planes[p][0] >= 0.0f ) ? faceBox[1][0] : faceBox[0][0],
+				( planes[p][1] >= 0.0f ) ? faceBox[1][1] : faceBox[0][1],
+				( planes[p][2] >= 0.0f ) ? faceBox[1][2] : faceBox[0][2] );
+			if( planes[p].Distance( pMax ) < -pad )
+			{
+				culled = true;
+				break;
+			}
+		}
+		if( !culled )
+		{
+			allocMask |= bit;
+		}
+	}
+	return allocMask;
+}
 
 /*
 ==========================================================================================
@@ -428,10 +538,18 @@ struct shadowCacheSunState_t
 	int							mapHash;		// the game keeps one render world for every map: the map's name and
 	ID_TIME_T					mapTimeStamp;	// time stamp tell a new map from the old one
 	int							worldSerial;	// Wave 4e: disambiguates same-map reloads on the same renderWorld pointer
-	double						refTanX;		// the largest half-angle tangents the main view has shown ( D46 )
+	double						refTanX;		// the reference half-angle tangents (WP-RR6: grows immediately, decays with hysteresis)
 	double						refTanY;
+	int							shrinkFrames;	// WP-RR6 (R-15b): consecutive frames where tanX/Y < 0.90 * refTanX/Y
+	double						windowPeakTanX;	// WP-RR6 (R-15b): peak tanX during shrink hysteresis window
+	double						windowPeakTanY;	// WP-RR6 (R-15b): peak tanY during shrink hysteresis window
+	double						lastAspect;		// WP-RR6 (R-15b): last valid tanX / tanY for immediate aspect-change reset
 	shadowCacheLogged_t			logged[SHADOWCACHE_MAX_CASCADES];	// what r_shadowCacheLog printed last
 };
+
+static const int    SHADOWCACHE_FOV_SHRINK_FRAMES = 180;
+static const double SHADOWCACHE_FOV_SHRINK_RATIO  = 0.90;
+static const double SHADOWCACHE_ASPECT_EPSILON    = 0.02;
 
 static shadowCacheSunState_t shadowCacheSun;
 
@@ -484,9 +602,48 @@ void R_ShadowCacheSunWindows( viewDef_t* viewDef, const viewLight_t* sun )
 		return;
 	}
 
-	// the reference field of view only grows ( D46 )
-	shadowCacheSun.refTanX = Max( shadowCacheSun.refTanX, tanX );
-	shadowCacheSun.refTanY = Max( shadowCacheSun.refTanY, tanY );
+	// WP-RR6 (R-15b): reference FOV grows immediately on widen, resets immediately on aspect change (> 0.02),
+	// and decays to window peak after 180 consecutive frames below 0.90 * refTan (preserving RR-G4 view-axis framing).
+	const double aspect = tanX / tanY;
+	if( shadowCacheSun.refTanX <= 0.0 || shadowCacheSun.refTanY <= 0.0
+			|| fabs( aspect - shadowCacheSun.lastAspect ) > SHADOWCACHE_ASPECT_EPSILON )
+	{
+		shadowCacheSun.refTanX = tanX;
+		shadowCacheSun.refTanY = tanY;
+		shadowCacheSun.shrinkFrames = 0;
+		shadowCacheSun.windowPeakTanX = 0.0;
+		shadowCacheSun.windowPeakTanY = 0.0;
+	}
+	else if( tanX > shadowCacheSun.refTanX || tanY > shadowCacheSun.refTanY )
+	{
+		shadowCacheSun.refTanX = Max( shadowCacheSun.refTanX, tanX );
+		shadowCacheSun.refTanY = Max( shadowCacheSun.refTanY, tanY );
+		shadowCacheSun.shrinkFrames = 0;
+		shadowCacheSun.windowPeakTanX = 0.0;
+		shadowCacheSun.windowPeakTanY = 0.0;
+	}
+	else if( tanX < shadowCacheSun.refTanX * SHADOWCACHE_FOV_SHRINK_RATIO
+			 && tanY < shadowCacheSun.refTanY * SHADOWCACHE_FOV_SHRINK_RATIO )
+	{
+		shadowCacheSun.shrinkFrames++;
+		shadowCacheSun.windowPeakTanX = Max( shadowCacheSun.windowPeakTanX, tanX );
+		shadowCacheSun.windowPeakTanY = Max( shadowCacheSun.windowPeakTanY, tanY );
+		if( shadowCacheSun.shrinkFrames >= SHADOWCACHE_FOV_SHRINK_FRAMES )
+		{
+			shadowCacheSun.refTanX = shadowCacheSun.windowPeakTanX;
+			shadowCacheSun.refTanY = shadowCacheSun.windowPeakTanY;
+			shadowCacheSun.shrinkFrames = 0;
+			shadowCacheSun.windowPeakTanX = 0.0;
+			shadowCacheSun.windowPeakTanY = 0.0;
+		}
+	}
+	else
+	{
+		shadowCacheSun.shrinkFrames = 0;
+		shadowCacheSun.windowPeakTanX = 0.0;
+		shadowCacheSun.windowPeakTanY = 0.0;
+	}
+	shadowCacheSun.lastAspect = aspect;
 
 	// the light direction, exactly as the parallel branch of SetupShadowMapMatrices computes it
 	idVec3 lightDir = -sun->lightCenter;
@@ -763,6 +920,7 @@ void R_ShadowCacheFreePlace( shadowCacheLightRec_t& rec )
 	rec.size = 0;
 	rec.numSides = 0;
 	rec.valid = false;
+	rec.builtFrame = 0;
 	rec.retryFrame = 0;		// a light that gave its place back asks for a new one at once ( the flush and an
 							// atlas resize free every place through here; a new map zeroes the records; a
 							// rebuilt or evicted record tries again now; a claimed slot is another light's )
@@ -1097,7 +1255,19 @@ static bool R_ShadowCacheSunWindowsKept( const viewDef_t* viewDef )
 	{
 		return false;
 	}
-	// the reference the decide pass will size the windows with: it only grows ( D46 )
+	// WP-RR6 (R-15b): stay synchronized with R_ShadowCacheSunWindows aspect reset & hysteresis shrink
+	const double aspect = tanX / tanY;
+	if( shadowCacheSun.refTanX <= 0.0 || shadowCacheSun.refTanY <= 0.0
+			|| fabs( aspect - shadowCacheSun.lastAspect ) > SHADOWCACHE_ASPECT_EPSILON )
+	{
+		return false;		// aspect changed: R_ShadowCacheSunWindows will reset refTan
+	}
+	if( tanX < shadowCacheSun.refTanX * SHADOWCACHE_FOV_SHRINK_RATIO
+			&& tanY < shadowCacheSun.refTanY * SHADOWCACHE_FOV_SHRINK_RATIO
+			&& shadowCacheSun.shrinkFrames + 1 >= SHADOWCACHE_FOV_SHRINK_FRAMES )
+	{
+		return false;		// hysteresis threshold reached this frame: R_ShadowCacheSunWindows will shrink refTan
+	}
 	const double refTanX = Max( shadowCacheSun.refTanX, tanX );
 	const double refTanY = Max( shadowCacheSun.refTanY, tanY );
 
@@ -1173,13 +1343,62 @@ static bool R_ShadowCacheSunWantsGather( const viewDef_t* viewDef, const idRende
 	const shadowCacheState_t& s = shadowCacheState;
 	const shadowCacheSunRec_t& sun = s.sun;
 	if( s.world == NULL || light->world != s.world || sun.uniqueId != light->uniqueId || !sun.valid
-			|| sun.epoch != s.epoch || sun.changesSeen != s.changes.total || sun.wantSince != 0
+			|| sun.epoch != s.epoch || sun.wantSince != 0
 			|| ( sun.gatherAskedFrame != 0 && sun.gatherAskedFrame == tr.frameCount - 1 ) )
 	{
 		return true;
 	}
+	// WP-RR6 (R-15b): only force a full sun gather when an unseen static change actually intersects
+	// the sun's volume and projects onto at least one valid cascade window (with [-2, +3] texel margin).
+	if( sun.changesSeen != s.changes.total )
+	{
+		int begin, end;
+		if( !R_ShadowCacheChangesSince( s.changes, sun.changesSeen, begin, end ) )
+		{
+			return true;
+		}
+		for( int n = begin; n < end; n++ )
+		{
+			const idBounds& oldBounds = s.changes.oldBounds[n & ( SHADOWCACHE_MAX_CHANGES - 1 )];
+			if( !light->globalLightBounds.IntersectsBounds( oldBounds ) )
+			{
+				continue;
+			}
+			const double loGX = ( ( sun.gridX.x >= 0.0f ) ? ( double )oldBounds[0].x : ( double )oldBounds[1].x ) * ( double )sun.gridX.x
+								+ ( ( sun.gridX.y >= 0.0f ) ? ( double )oldBounds[0].y : ( double )oldBounds[1].y ) * ( double )sun.gridX.y
+								+ ( ( sun.gridX.z >= 0.0f ) ? ( double )oldBounds[0].z : ( double )oldBounds[1].z ) * ( double )sun.gridX.z;
+			const double hiGX = ( ( sun.gridX.x >= 0.0f ) ? ( double )oldBounds[1].x : ( double )oldBounds[0].x ) * ( double )sun.gridX.x
+								+ ( ( sun.gridX.y >= 0.0f ) ? ( double )oldBounds[1].y : ( double )oldBounds[0].y ) * ( double )sun.gridX.y
+								+ ( ( sun.gridX.z >= 0.0f ) ? ( double )oldBounds[1].z : ( double )oldBounds[0].z ) * ( double )sun.gridX.z;
+			const double loGY = ( ( sun.gridY.x >= 0.0f ) ? ( double )oldBounds[0].x : ( double )oldBounds[1].x ) * ( double )sun.gridY.x
+								+ ( ( sun.gridY.y >= 0.0f ) ? ( double )oldBounds[0].y : ( double )oldBounds[1].y ) * ( double )sun.gridY.y
+								+ ( ( sun.gridY.z >= 0.0f ) ? ( double )oldBounds[0].z : ( double )oldBounds[1].z ) * ( double )sun.gridY.z;
+			const double hiGY = ( ( sun.gridY.x >= 0.0f ) ? ( double )oldBounds[1].x : ( double )oldBounds[0].x ) * ( double )sun.gridY.x
+								+ ( ( sun.gridY.y >= 0.0f ) ? ( double )oldBounds[1].y : ( double )oldBounds[0].y ) * ( double )sun.gridY.y
+								+ ( ( sun.gridY.z >= 0.0f ) ? ( double )oldBounds[1].z : ( double )oldBounds[0].z ) * ( double )sun.gridY.z;
+			for( int i = 0; i < sun.numCascades; i++ )
+			{
+				const shadowCacheSunCascadeRec_t& crec = sun.cascades[i];
+				if( !crec.valid || crec.texelWorld <= 0.0 )
+				{
+					return true;
+				}
+				const double gx0 = floor( loGX / crec.texelWorld ) - 2.0;
+				const double gx1 = floor( hiGX / crec.texelWorld ) + 3.0;
+				const double gy0 = floor( loGY / crec.texelWorld ) - 2.0;
+				const double gy1 = floor( hiGY / crec.texelWorld ) + 3.0;
+				const bool hitX = crec.clampedX || ( gx0 < ( double )( crec.originX + crec.res ) && gx1 > ( double )crec.originX );
+				const bool hitY = crec.clampedY || ( gy0 < ( double )( crec.originY + crec.res ) && gy1 > ( double )crec.originY );
+				if( hitX && hitY )
+				{
+					return true;
+				}
+			}
+		}
+	}
 	const renderView_t& rv = viewDef->renderView;
-	if( rv.vieworg == sun.viewOrigin && rv.viewaxis == sun.viewAxis && rv.fov_x == sun.fovX && rv.fov_y == sun.fovY )
+	if( rv.vieworg == sun.viewOrigin && rv.viewaxis == sun.viewAxis && rv.fov_x == sun.fovX && rv.fov_y == sun.fovY
+			&& shadowCacheSun.shrinkFrames + 1 < SHADOWCACHE_FOV_SHRINK_FRAMES )
 	{
 		return false;		// the view the windows were last placed for: they stand
 	}
@@ -1394,6 +1613,26 @@ engine's atlas of 8192 and tiles of 128 to 1024 ). It writes
 viewLight_t::shadowLOD ( D43 ).
 =====================
 */
+static ID_INLINE byte R_ShadowPopcount6( const byte mask )
+{
+	byte c = 0;
+	for( int s = 0; s < 6; s++ )
+	{
+		c += ( byte )( ( mask >> s ) & 1u );
+	}
+	return c;
+}
+
+struct shadowAtlasPlanEntry_t
+{
+	viewLight_t*	vLight;
+	int				cachedSize;				// rec.size when eligible for direct-cache reuse at current shadowLOD, else 0
+	byte			allocMask;				// conservative allocated sides bitmask
+	byte			directExemptMask;		// conservative direct-sampled sides bitmask (0 transient atlas cost while res == cachedSize)
+	byte			totalAllocSides;		// popcount( allocMask )
+	byte			currentTransientSides;	// popcount( allocMask & ~directExemptMask )
+};
+
 void R_ShadowCachePlanAtlas( viewDef_t* viewDef )
 {
 	const shadowSkipSet_t& skipSet = viewDef->shadowSkipSet;
@@ -1401,32 +1640,223 @@ void R_ShadowCachePlanAtlas( viewDef_t* viewDef )
 	const int64 capacity = atlasSize * atlasSize;
 	const int smallest = shadowMapResolutions[MAX_SHADOWMAP_RESOLUTIONS - 1];
 
-	int64 demand = 0;
+	int numEntries = 0;
 	for( const viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
 	{
 		if( R_ShadowCacheLightHasUnits( vLight ) )
 		{
-			const int64 res = shadowMapResolutions[vLight->shadowLOD];
-			demand += R_ShadowCacheNumSides( vLight, skipSet ) * res * res;
+			numEntries++;
 		}
+	}
+	if( numEntries == 0 )
+	{
+		return;
 	}
 
 	const shadowCacheState_t& s = shadowCacheState;
 	const bool prioTransient = r_shadowCacheTransientBypass.GetBool();
 	const int staticFrames = r_shadowCacheStaticFrames.GetInteger();
+	const bool reuse = r_shadowCacheReuse.GetBool();
+	const bool directEnabled = r_shadowCacheDirectSample.GetBool() && reuse
+							   && r_shadowCache.GetInteger() >= 2
+							   && shadowMapResolutions[MAX_SHADOWMAP_RESOLUTIONS - 1] == SHADOWCACHE_CELL
+							   && globalImages->shadowCacheAtlasImage != NULL
+							   && globalImages->shadowCacheAtlasImage->IsLoaded();
+	const bool s2CullEnabled = r_shadowFaceFrustumCull.GetBool();
+	const bool s2CachedEnabled = s2CullEnabled && r_shadowCacheS2Cull.GetBool();
+	idPlane s2Planes[5];
+	float s2FaceTan = 1.0f;
+	if( s2CullEnabled )
+	{
+		R_ShadowSetupS2Frustum( viewDef, skipSet.shadowMapFrustumFOV, s2Planes, s2FaceTan );
+	}
+	const float casterFaceTan = idMath::Tan( skipSet.shadowMapFrustumFOV * idMath::PI / 360.0f ) * 1.01f;
+
+	// WP-RR6 (R-15a): pre-planner pass over viewLights computing conservative allocMask (S2 frustum cull)
+	// and conservative direct-cache exemption BEFORE summing transient atlas demand.
+	shadowAtlasPlanEntry_t* entries = ( shadowAtlasPlanEntry_t* )R_FrameAlloc( numEntries * sizeof( shadowAtlasPlanEntry_t ) );
+	int entryIdx = 0;
+	int64 demand = 0;
+
+	for( viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
+	{
+		if( !R_ShadowCacheLightHasUnits( vLight ) )
+		{
+			continue;
+		}
+
+		const int res = shadowMapResolutions[vLight->shadowLOD];
+		const int numSides = R_ShadowCacheNumSides( vLight, skipSet );
+		const idRenderLightLocal* light = vLight->lightDef;
+
+		bool canDirectReuse = false;
+		const shadowCacheLightRec_t* directRec = NULL;
+		if( directEnabled && !vLight->parallel && !( vLight->pointLight && skipSet.shadowMapSingleSide != -1 )
+				&& s.world != NULL && light != NULL && light->world == s.world
+				&& light->index >= 0 && light->index < SHADOWCACHE_MAX_LIGHTS && light->uniqueId != 0
+				&& !( prioTransient && ( light->parms.dynamicShadowFlags & RL_DYNSHADOW_TRANSIENT ) != 0 )
+				&& !light->transitionInteractionPending )
+		{
+			const shadowCacheLightRec_t& rec = s.recs[light->index];
+			if( rec.uniqueId == light->uniqueId && rec.valid && !rec.repair && rec.epoch == s.epoch
+					&& rec.size > 0 && rec.size == res && rec.numSides == numSides
+					&& rec.builtFrame > 0 && rec.builtFrame < tr.frameCount
+					&& tr.frameCount - rec.shapeFrame >= staticFrames )
+			{
+				int begin = 0, end = 0;
+				bool touched = !R_ShadowCacheChangesSince( s.changes, rec.changesSeen, begin, end );
+				for( int n = begin; n < end && !touched; n++ )
+				{
+					touched = light->globalLightBounds.IntersectsBounds( s.changes.oldBounds[n & ( SHADOWCACHE_MAX_CHANGES - 1 )] );
+				}
+				if( !touched && R_ShadowCacheDoorSignature( light ) == rec.doorSig )
+				{
+					canDirectReuse = true;
+					directRec = &rec;
+				}
+			}
+		}
+
+		// Conservative allocated sides bitmask matching ShadowAtlasPass S2 eligibility rules:
+		// for 6-face omni lights with shadowFullGather == true OR (s2CullEnabled && !s2CachedEnabled),
+		// conservatively charge 0x3F so an uncached/fallback light never overflows the atlas.
+		byte allocMask = 0;
+		if( vLight->parallel )
+		{
+			allocMask = ( byte )( ( 1u << numSides ) - 1u );
+		}
+		else if( vLight->pointLight )
+		{
+			if( skipSet.shadowMapSingleSide != -1 )
+			{
+				allocMask = ( byte )( 1u << idMath::ClampInt( 0, 5, skipSet.shadowMapSingleSide ) );
+			}
+			else if( !s2CullEnabled || !s2CachedEnabled || vLight->shadowFullGather )
+			{
+				allocMask = 0x3F;
+			}
+			else
+			{
+				allocMask = R_ShadowComputeAllocatedSides( vLight, s2Planes, s2FaceTan, 4.0f, 0x3F );
+			}
+		}
+		else
+		{
+			allocMask = 0x01;
+		}
+
+		byte directExemptMask = 0;
+		int cachedSize = 0;
+		if( canDirectReuse && directRec != NULL && allocMask != 0 )
+		{
+			const bool cube = vLight->pointLight && skipSet.shadowMapSingleSide == -1;
+			const int heldThrough = directRec->heldThrough;
+			byte activeSides = 0;
+			const viewEntity_t* lastSpace = NULL;
+			bool lastSpaceCacheable = false;
+			bool lastSpaceIdentity3x3 = false;
+
+			for( const drawSurf_t* surf = vLight->globalShadows; surf != NULL; surf = surf->nextOnLight )
+			{
+				const srfTriangles_t* tri = surf->frontEndGeo;
+				if( tri == NULL || surf->space == NULL )
+				{
+					activeSides |= allocMask;
+					break;
+				}
+				if( surf->space != lastSpace )
+				{
+					lastSpace = surf->space;
+					const float* m = surf->space->modelMatrixRel;
+					lastSpaceIdentity3x3 = ( m[0] == 1.0f && m[5] == 1.0f && m[10] == 1.0f
+										  && m[1] == 0.0f && m[2] == 0.0f && m[4] == 0.0f
+										  && m[6] == 0.0f && m[8] == 0.0f && m[9] == 0.0f );
+					const idRenderEntityLocal* def = surf->space->entityDef;
+					lastSpaceCacheable = ( def != NULL ) && R_ShadowCacheEntityCacheable( def )
+										 && R_ShadowCacheInUnit( R_ShadowCacheLastChanged( def ), staticFrames, heldThrough );
+				}
+				const bool isStatic = lastSpaceCacheable && surf->material != NULL && R_ShadowCacheSurfaceCacheable( surf->material );
+				if( isStatic )
+				{
+					continue;
+				}
+				if( !cube )
+				{
+					activeSides |= 0x01;
+					break;		// spot light has one side: first dynamic caster saturates it
+				}
+
+				idBounds box;
+				if( lastSpaceIdentity3x3 && !tri->bounds.IsCleared() )
+				{
+					const float* m = surf->space->modelMatrixRel;
+					const idVec3 t( m[12], m[13], m[14] );
+					box[0] = tri->bounds[0] + t;
+					box[1] = tri->bounds[1] + t;
+				}
+				else
+				{
+					idVec3 corners[8];
+					tri->bounds.ToPoints( corners );
+					box.Clear();
+					for( int j = 0; j < 8; j++ )
+					{
+						idVec3 p;
+						R_LocalPointToGlobal( surf->space->modelMatrixRel, corners[j], p );
+						box.AddPoint( p );
+					}
+				}
+				const idVec3 lo = box[0] - vLight->globalLightOrigin;
+				const idVec3 hi = box[1] - vLight->globalLightOrigin;
+				for( int axis = 0; axis < 3; axis++ )
+				{
+					const int u = ( axis + 1 ) % 3;
+					const int v = ( axis + 2 ) % 3;
+					const float along[2] = { hi[axis], -lo[axis] };
+					for( int sideIdx = 0; sideIdx < 2; sideIdx++ )
+					{
+						const float halfWidth = along[sideIdx] * casterFaceTan;
+						if( along[sideIdx] > 0.0f && lo[u] <= halfWidth && hi[u] >= -halfWidth && lo[v] <= halfWidth && hi[v] >= -halfWidth )
+						{
+							activeSides |= ( byte )( 1u << ( axis * 2 + sideIdx ) );
+						}
+					}
+				}
+				if( ( allocMask & ~activeSides ) == 0 )
+				{
+					break;
+				}
+			}
+
+			directExemptMask = ( byte )( allocMask & ~activeSides );
+			cachedSize = ( directExemptMask != 0 ) ? directRec->size : 0;
+		}
+
+		shadowAtlasPlanEntry_t& entry = entries[entryIdx++];
+		entry.vLight = vLight;
+		entry.cachedSize = cachedSize;
+		entry.allocMask = allocMask;
+		entry.directExemptMask = directExemptMask;
+		entry.totalAllocSides = R_ShadowPopcount6( allocMask );
+		entry.currentTransientSides = R_ShadowPopcount6( ( byte )( allocMask & ~directExemptMask ) );
+		demand += ( int64 )entry.currentTransientSides * ( int64 )res * ( int64 )res;
+	}
+	assert( entryIdx == numEntries );
 
 	while( demand > capacity )
 	{
-		// the victim: among the lights above the smallest size, lowest cache tier first (transient < uncached < cached),
-		// then smallest scissor area, larger map, and later light in the view's list.
-		viewLight_t* victim = NULL;
+		// the victim: among the lights with transient atlas demand above the smallest size, lowest cache tier first
+		// (transient < uncached < cached), then smallest scissor area, larger map, and later light in the view's list.
+		shadowAtlasPlanEntry_t* victimEntry = NULL;
 		bool victimShrinks = false;
 		int victimTier = 0;
 		int victimArea = 0;
 		int victimRes = 0;
-		for( viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
+		for( int i = 0; i < numEntries; i++ )
 		{
-			if( !R_ShadowCacheLightHasUnits( vLight ) )
+			shadowAtlasPlanEntry_t& entry = entries[i];
+			viewLight_t* vLight = entry.vLight;
+			if( vLight->shadowLOD < 0 || entry.currentTransientSides == 0 )
 			{
 				continue;
 			}
@@ -1455,9 +1885,9 @@ void R_ShadowCachePlanAtlas( viewDef_t* viewDef )
 			}
 			const int area = Max( 0, vLight->scissorRect.x2 - vLight->scissorRect.x1 + 1 ) * Max( 0, vLight->scissorRect.y2 - vLight->scissorRect.y1 + 1 );
 			bool better;
-			if( victim == NULL || shrinks != victimShrinks )
+			if( victimEntry == NULL || shrinks != victimShrinks )
 			{
-				better = ( victim == NULL ) || shrinks;
+				better = ( victimEntry == NULL ) || shrinks;
 			}
 			else if( tier != victimTier )
 			{
@@ -1473,19 +1903,19 @@ void R_ShadowCachePlanAtlas( viewDef_t* viewDef )
 			}
 			if( better )
 			{
-				victim = vLight;
+				victimEntry = &entry;
 				victimShrinks = shrinks;
 				victimTier = tier;
 				victimArea = area;
 				victimRes = res;
 			}
 		}
-		if( victim == NULL )
+		if( victimEntry == NULL )
 		{
 			break;
 		}
 
-		const int64 sides = R_ShadowCacheNumSides( victim, skipSet );
+		viewLight_t* victim = victimEntry->vLight;
 		if( victimShrinks )
 		{
 			// one size down: the next level with a smaller map ( two levels share one size )
@@ -1494,8 +1924,18 @@ void R_ShadowCachePlanAtlas( viewDef_t* viewDef )
 			{
 				level++;
 			}
-			const int64 res = shadowMapResolutions[level];
-			demand -= sides * ( ( int64 )victimRes * victimRes - res * res );
+			const int64 newRes = shadowMapResolutions[level];
+			const int64 oldCharge = ( int64 )victimEntry->currentTransientSides * ( int64 )victimRes * ( int64 )victimRes;
+			// WP-RR6 (R-15a): shrinking a cached victim below its cached size disables direct-cache reuse,
+			// so re-charge its previously exempted static sides back into transient atlas demand.
+			if( victimEntry->cachedSize != 0 && newRes < victimEntry->cachedSize )
+			{
+				victimEntry->directExemptMask = 0;
+				victimEntry->cachedSize = 0;
+				victimEntry->currentTransientSides = victimEntry->totalAllocSides;
+			}
+			const int64 newCharge = ( int64 )victimEntry->currentTransientSides * newRes * newRes;
+			demand += ( newCharge - oldCharge );
 			victim->shadowLOD = level;
 			if( victim->shadowSoftHalvings < MAX_SHADOWMAP_RESOLUTIONS - 1 )
 			{
@@ -1505,7 +1945,10 @@ void R_ShadowCachePlanAtlas( viewDef_t* viewDef )
 		}
 		else
 		{
-			demand -= sides * ( int64 )victimRes * victimRes;
+			demand -= ( int64 )victimEntry->currentTransientSides * ( int64 )victimRes * ( int64 )victimRes;
+			victimEntry->directExemptMask = 0;
+			victimEntry->cachedSize = 0;
+			victimEntry->currentTransientSides = 0;
 			victim->shadowLOD = -1;
 			shadowCachePlan.dropped++;
 		}
@@ -1596,7 +2039,7 @@ bool R_ShadowCacheEntityCacheable( const idRenderEntityLocal* def )
 	}
 	// the cullShadow distance cull ( R_CullEntityDistance ) depends on the camera: an entity it can
 	// remove is not cacheable, so it stays an active caster
-	if( parms.cullShadow && r_distanceCull.GetBool() && !model->IsStaticWorldModel() && !parms.weaponDepthHack && parms.modelDepthHack == 0.0f )
+	if( parms.cullShadow && r_distanceCull.GetBool() && !model->IsStaticWorldModel() && !parms.weaponDepthHack && parms.modelDepthHack == 0.0f && model->DepthHack() == 0.0f )
 	{
 		return false;
 	}
@@ -1740,6 +2183,7 @@ bool R_ShadowCacheBuild( shadowCachePick_t& pick )
 	rec.casters = pick.casters;
 	rec.serial = s.nextSerial + 1;
 	s.nextSerial += rec.numSides;
+	rec.builtFrame = tr.frameCount;
 	rec.heldThrough = tr.frameCount;
 	rec.epoch = s.epoch;
 	rec.doorSig = pick.doorSig;

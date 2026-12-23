@@ -1274,13 +1274,23 @@ void R_RenderView( viewDef_t* parms )
 	// ---- END WP-J15 & WP-J25 ----
 	// ---- TRACK K end ----
 
-	// Parse once before entity jobs; every worker reads the same immutable thresholds.
-	if( sscanf( r_modelLodPixels.GetString(), "%f %f %f", &parms->modelLodPixels[0], &parms->modelLodPixels[1], &parms->modelLodPixels[2] ) != 3 )
+	// Parse once before entity jobs; cached until r_modelLodPixels changes (WP-RR6 / F-09).
+	static float cachedModelLodPixels[3] = { 256.0f, 128.0f, 64.0f };
+	static bool cachedModelLodPixelsInit = false;
+	if( !cachedModelLodPixelsInit || r_modelLodPixels.IsModified() )
 	{
-		parms->modelLodPixels[0] = 256.0f;
-		parms->modelLodPixels[1] = 128.0f;
-		parms->modelLodPixels[2] = 64.0f;
+		if( sscanf( r_modelLodPixels.GetString(), "%f %f %f", &cachedModelLodPixels[0], &cachedModelLodPixels[1], &cachedModelLodPixels[2] ) != 3 )
+		{
+			cachedModelLodPixels[0] = 256.0f;
+			cachedModelLodPixels[1] = 128.0f;
+			cachedModelLodPixels[2] = 64.0f;
+		}
+		r_modelLodPixels.ClearModified();
+		cachedModelLodPixelsInit = true;
 	}
+	parms->modelLodPixels[0] = cachedModelLodPixels[0];
+	parms->modelLodPixels[1] = cachedModelLodPixels[1];
+	parms->modelLodPixels[2] = cachedModelLodPixels[2];
 	parms->modelLodScale = Max( 0.0f, r_modelLodScale.GetFloat() );
 
 	// every view, subviews included, measures its relative quantities from its own eye; a subview

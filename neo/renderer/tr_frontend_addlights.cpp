@@ -39,6 +39,7 @@ If you have questions concerning this license or the applicable additional terms
 #endif
 
 #include "RenderCommon.h"
+#include <vector>
 
 extern idCVar r_useAreasConnectedForShadowCulling;
 extern idCVar r_useParallelAddShadows;
@@ -1051,10 +1052,8 @@ static void R_AddSingleLight_Impl( viewLight_t* vLight )
 	//--------------------------------------------
 	const int renderViewID = viewDef->renderView.viewID;
 
-	// this bool array will be set true whenever the entity will visibly interact with the light
-	vLight->entityInteractionState = ( byte* )R_ClearedFrameAlloc( light->world->entityDefs.Num() * sizeof( vLight->entityInteractionState[0] ), FRAME_ALLOC_INTERACTION_STATE );
-
 	const idRenderWorldLocal* world = light->world;
+	const int numEntityDefs = world->entityDefs.Num();
 	const bool useAreaPack = r_areaEntityPack.GetBool() && world->cullHot != NULL;
 	int contactSlot = -1;
 	if( useAreaPack && viewDef->lightContactLists != NULL && viewDef->lightContactDefToSlot != NULL &&
@@ -1062,7 +1061,7 @@ static void R_AddSingleLight_Impl( viewLight_t* vLight )
 	{
 		contactSlot = viewDef->lightContactDefToSlot[ light->index ];
 	}
-	lightContactList_t localContacts = { NULL, NULL, 0 };
+	lightContactList_t localContacts = { NULL, NULL, 0, 0 };
 	const renderEntityCullHot_t* cullHot = world->cullHot;
 	const int curViewCount = tr.viewCount;
 	const bool distCullEnabled = r_distanceCull.GetBool();
@@ -1071,7 +1070,40 @@ static void R_AddSingleLight_Impl( viewLight_t* vLight )
 	const int lightId = light->parms.lightId;
 #if !defined( ID_RETAIL )
 	const bool verify = r_areaEntityVerify.GetBool();
+#else
+	const bool verify = false;
 #endif
+
+	// WP-RR6 (F-09): when using the area entity pack without r_areaEntityVerify, skip per-light
+	// R_ClearedFrameAlloc(numEntityDefs) zeroing and deduplicate via a thread-local generation stamp.
+	const bool useStampDedup = ( contactSlot >= 0 && !verify );
+	uint32* entityStamps = NULL;
+	uint32 entityStampGen = 0u;
+	if( useStampDedup )
+	{
+		vLight->entityInteractionState = NULL;
+		thread_local std::vector<uint32> s_lightEntityStamps;
+		thread_local uint32 s_lightEntityGen = 0u;
+		if( ( int )s_lightEntityStamps.size() < numEntityDefs )
+		{
+			s_lightEntityStamps.resize( ( size_t )numEntityDefs, 0u );
+		}
+		if( ++s_lightEntityGen == 0u )
+		{
+			if( !s_lightEntityStamps.empty() )
+			{
+				memset( s_lightEntityStamps.data(), 0, s_lightEntityStamps.size() * sizeof( uint32 ) );
+			}
+			s_lightEntityGen = 1u;
+		}
+		entityStamps = s_lightEntityStamps.data();
+		entityStampGen = s_lightEntityGen;
+	}
+	else
+	{
+		// this bool array will be set true whenever the entity will visibly interact with the light
+		vLight->entityInteractionState = ( byte* )R_ClearedFrameAlloc( numEntityDefs * sizeof( vLight->entityInteractionState[0] ), FRAME_ALLOC_INTERACTION_STATE );
+	}
 
 	for( areaReference_t* lref = light->references; lref != NULL; lref = lref->ownerNext )
 	{
@@ -1205,12 +1237,23 @@ static void R_AddSingleLight_Impl( viewLight_t* vLight )
 					localProbes++;
 				}
 
-				if( vLight->entityInteractionState[ eIdx ] != viewLight_t::INTERACTION_UNCHECKED )
+				if( useStampDedup )
 				{
-					continue;
+					if( entityStamps[ eIdx ] == entityStampGen )
+					{
+						continue;
+					}
+					entityStamps[ eIdx ] = entityStampGen;
 				}
-				// until proven otherwise
-				vLight->entityInteractionState[ eIdx ] = viewLight_t::INTERACTION_NO;
+				else
+				{
+					if( vLight->entityInteractionState[ eIdx ] != viewLight_t::INTERACTION_UNCHECKED )
+					{
+						continue;
+					}
+					// until proven otherwise
+					vLight->entityInteractionState[ eIdx ] = viewLight_t::INTERACTION_NO;
+				}
 
 				const idInteraction* inter = world->GetInteraction( light->index, eIdx );
 				if constexpr( FeCensus )
@@ -1286,7 +1329,10 @@ static void R_AddSingleLight_Impl( viewLight_t* vLight )
 				// we now know that the entity and light do overlap
 				if( directlyVisible )
 				{
-					vLight->entityInteractionState[ eIdx ] = viewLight_t::INTERACTION_YES;
+					if( !useStampDedup )
+					{
+						vLight->entityInteractionState[ eIdx ] = viewLight_t::INTERACTION_YES;
+					}
 					if( contactSlot >= 0 )
 					{
 						R_AppendLightContact( localContacts, eIdx );
@@ -1361,7 +1407,10 @@ static void R_AddSingleLight_Impl( viewLight_t* vLight )
 				}
 
 				// we do need it for shadows
-				vLight->entityInteractionState[ eIdx ] = viewLight_t::INTERACTION_YES;
+				if( !useStampDedup )
+				{
+					vLight->entityInteractionState[ eIdx ] = viewLight_t::INTERACTION_YES;
+				}
 				if( contactSlot >= 0 )
 				{
 					R_AppendLightContact( localContacts, eIdx );
@@ -1545,6 +1594,7 @@ static void R_AddSingleLight_Impl( viewLight_t* vLight )
 
 	if( contactSlot >= 0 )
 	{
+		localContacts.populated = 1;
 		viewDef->lightContactLists[ contactSlot ] = localContacts;
 	}
 

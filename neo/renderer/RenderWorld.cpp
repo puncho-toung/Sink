@@ -322,17 +322,21 @@ static uint32 R_BuildEntityCullHotFlags( const idRenderEntityLocal* def, uint16&
 
 	uint32 flags = REHF_LIVE;
 	uint16 numSurfs = 0;
+	dynamicModel_t dynType = DM_STATIC;
 	bool isDynamicModel = false;
 	bool hasLods = false;
+	bool isStaticWorld = false;
 
 	if( hModel != NULL )
 	{
 		flags |= REHF_HAS_HMODEL;
-		if( hModel->IsStaticWorldModel() )
+		isStaticWorld = hModel->IsStaticWorldModel();
+		if( isStaticWorld )
 		{
 			flags |= REHF_STATIC_WORLD_MODEL;
 		}
-		isDynamicModel = ( hModel->IsDynamicModel() != DM_STATIC );
+		dynType = hModel->IsDynamicModel();
+		isDynamicModel = ( dynType != DM_STATIC );
 		if( isDynamicModel )
 		{
 			flags |= REHF_DYNAMIC_MODEL;
@@ -366,7 +370,7 @@ static uint32 R_BuildEntityCullHotFlags( const idRenderEntityLocal* def, uint16&
 	{
 		flags |= REHF_WEAPON_DEPTH_HACK;
 	}
-	if( parms.modelDepthHack != 0.0f )
+	if( parms.modelDepthHack != 0.0f || ( hModel != NULL && hModel->DepthHack() != 0.0f ) )
 	{
 		flags |= REHF_MODEL_DEPTH_HACK;
 	}
@@ -395,6 +399,35 @@ static uint32 R_BuildEntityCullHotFlags( const idRenderEntityLocal* def, uint16&
 		parms.suppressShadowInViewID == 0 && parms.suppressShadowInLightID == 0 )
 	{
 		flags |= REHF_SHADOW_CACHEABLE_STATIC;
+	}
+
+	// WP-RR6 (R-19 / F-09): RT-SSR static/skinned eligibility and MOC occluder candidacy in hot 64-B row.
+	if( hModel != NULL && ( parms.entityFlags & ( RE_FLAG_GPU_CLOTH | RE_FLAG_DEBRIS_PIECE ) ) == 0 )
+	{
+		if( parms.xrayIndex != 2 )
+		{
+			if( dynType == DM_STATIC && hModel->AsStaticModel() != NULL &&
+				parms.callback == NULL && ( parms.entityFlags & RE_FLAG_NO_STATIC_SHADOW_CACHE ) == 0 )
+			{
+				flags |= REHF_RT_STATIC_MODEL;
+			}
+			else if( dynType == DM_CACHED && hModel->NumJoints() > 0 && hModel->NumRtSkinSurfaces() > 0 )
+			{
+				flags |= REHF_RT_SKINNED_MODEL;
+			}
+		}
+
+		const bool isStructuralFlagged = parms.callback == NULL && parms.joints == NULL &&
+			!isDynamicModel && !hasLods &&
+			( parms.entityFlags & RE_FLAG_STRUCTURAL_OCCLUDER ) != 0;
+		if( isStaticWorld ||
+			isStructuralFlagged ||
+			hModel->ModelHasOccluderSurfaces() ||
+			( parms.customShader != NULL && parms.customShader->IsOccluder() ) ||
+			( parms.customSkin != NULL && parms.customSkin->HasOccluderMapping() ) )
+		{
+			flags |= REHF_MOC_CANDIDATE;
+		}
 	}
 
 	outNumSurfaces = numSurfs;
@@ -587,7 +620,6 @@ void idRenderWorldLocal::PackAppendEntityRef( portalArea_t* area, areaReference_
 	pack.entries[slot] = ( uint32 )entityIndex;
 	pack.refs[slot] = ref;
 	pack.live++;
-	pack.packRevision++;
 	ref->packSlot = slot;
 }
 
@@ -612,7 +644,6 @@ void idRenderWorldLocal::PackRemoveEntityRef( portalArea_t* area, areaReference_
 	pack.refs[slot] = NULL;
 	ref->packSlot = -1;
 	pack.live--;
-	pack.packRevision++;
 
 	if( pack.live * 2 < pack.num && pack.num >= 32 )
 	{
@@ -649,7 +680,6 @@ void idRenderWorldLocal::PackCompactArea( portalArea_t* area )
 	}
 	assert( w == pack.live );
 	pack.num = w;
-	pack.packRevision++;
 }
 
 void idRenderWorldLocal::FreeAreaEntityPack( portalArea_t* area )
@@ -672,7 +702,6 @@ void idRenderWorldLocal::FreeAreaEntityPack( portalArea_t* area )
 	pack.num = 0;
 	pack.cap = 0;
 	pack.live = 0;
-	pack.packRevision = 0;
 }
 
 void idRenderWorldLocal::ResetAllAreaEntityPacksKeepBuffers()
@@ -686,7 +715,6 @@ void idRenderWorldLocal::ResetAllAreaEntityPacksKeepBuffers()
 		portalAreaEntityPack_t& pack = portalAreas[i].entityPack;
 		pack.num = 0;
 		pack.live = 0;
-		pack.packRevision++;
 	}
 }
 

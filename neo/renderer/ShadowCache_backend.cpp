@@ -57,6 +57,7 @@ void idRenderBackend::ShadowCacheClearCaches()
 	// a member sees its own private members: the layout checks live here
 	static_assert( sizeof( shadowCacheBuilt ) == sizeof( unsigned int ) * SHADOWCACHE_MAX_SLOTS, "one stamp per slot" );
 	static_assert( sizeof( shadowCacheMissed ) == sizeof( unsigned int ) * SHADOWCACHE_MISS_RING, "the frontend's copy is as wide as the backend's ring" );
+	static_assert( sizeof( shadowRectBuckets ) / sizeof( shadowRectBuckets[0] ) == SHADOWCACHE_MAX_RECTS, "one bucket per cascade repair/strip rect" );
 
 	shadowCacheCopyVS = nullptr;
 	shadowCacheCopyPS = nullptr;
@@ -815,25 +816,82 @@ void idRenderBackend::ShadowCacheDrawStaticMaps()
 					continue;
 				}
 
-				// the static casters that reach each rectangle; with no caster in the chain the rectangles stay clear
-				for( int r = 0; r < numRects && bits != NULL; r++ )
+				// WP-RR6 (R-15b): single walk over vLight->globalShadows bucketing matching static casters
+				// into per-rect and SCOP_ADD flat arrays instead of re-walking the chain per (rect, piece).
+				const bool wantAdd = !heal && ( op.flags & SCOP_ADD ) != 0;
+				if( bits != NULL && ( numRects > 0 || wantAdd ) )
 				{
-					for( int p = 0; p < numPieces[r]; p++ )
+					for( int r = 0; r < numRects; r++ )
 					{
-						ShadowMapPassFast( vLight->globalShadows, vLight, i, false, bits, masks[r], masks[r], &op, target, &pieces[r][p] );
+						shadowRectBuckets[r].SetNum( 0 );
 					}
-				}
+					shadowAddBucket.SetNum( 0 );
 
-				// S5: the casters that joined the static maps this frame, on top of the whole window
-				if( !heal && ( op.flags & SCOP_ADD ) != 0 && bits != NULL )
-				{
-					mark( op.target, SCDM_ADDED, 0, 0, op.size, op.size );
-					const shadowCacheRect_t whole = { 0, 0, op.size, op.size };
-					shadowCacheToroidalRect_t wholePieces[4];
-					const int numWhole = R_ShadowCacheToroidalRects( op.wrap[0], op.wrap[1], op.size, whole, wholePieces );
-					for( int p = 0; p < numWhole; p++ )
+					int casterIndex = 0;
+					const int numBits = vLight->numShadowCasterBits;
+					for( const drawSurf_t* drawSurf = vLight->globalShadows; drawSurf != NULL; drawSurf = drawSurf->nextOnLight, casterIndex++ )
 					{
-						ShadowMapPassFast( vLight->globalShadows, vLight, i, false, bits, SCB_STATIC | SCB_ADDED, SCB_STATIC | SCB_ADDED, &op, target, &wholePieces[p] );
+						assert( casterIndex < numBits );
+						const int b = ( casterIndex < numBits ) ? bits[casterIndex] : SCB_SIDE_MASK;
+						if( ( b & SCB_STATIC ) == 0 )
+						{
+							continue;
+						}
+						if( drawSurf->numIndexes == 0 || drawSurf->material == NULL || drawSurf->material->Coverage() == MC_TRANSLUCENT )
+						{
+							continue;
+						}
+						if( heal )
+						{
+							if( ( b & masks[0] ) == masks[0] )
+							{
+								shadowRectBuckets[0].Append( drawSurf );
+							}
+						}
+						else
+						{
+							for( int r = 0; r < numRects; r++ )
+							{
+								if( ( b & ( 1 << r ) ) != 0 )
+								{
+									shadowRectBuckets[r].Append( drawSurf );
+								}
+							}
+							if( wantAdd && ( b & SCB_ADDED ) != 0 )
+							{
+								shadowAddBucket.Append( drawSurf );
+							}
+						}
+					}
+
+					for( int r = 0; r < numRects; r++ )
+					{
+						const int bucketNum = shadowRectBuckets[r].Num();
+						if( bucketNum == 0 )
+						{
+							continue;
+						}
+						for( int p = 0; p < numPieces[r]; p++ )
+						{
+							ShadowMapPassFastArray( shadowRectBuckets[r].Ptr(), bucketNum, vLight, i, false, &op, target, &pieces[r][p] );
+						}
+					}
+
+					// S5: the casters that joined the static maps this frame, on top of the whole window
+					if( wantAdd )
+					{
+						mark( op.target, SCDM_ADDED, 0, 0, op.size, op.size );
+						const int addNum = shadowAddBucket.Num();
+						if( addNum > 0 )
+						{
+							const shadowCacheRect_t whole = { 0, 0, op.size, op.size };
+							shadowCacheToroidalRect_t wholePieces[4];
+							const int numWhole = R_ShadowCacheToroidalRects( op.wrap[0], op.wrap[1], op.size, whole, wholePieces );
+							for( int p = 0; p < numWhole; p++ )
+							{
+								ShadowMapPassFastArray( shadowAddBucket.Ptr(), addNum, vLight, i, false, &op, target, &wholePieces[p] );
+							}
+						}
 					}
 				}
 

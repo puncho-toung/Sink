@@ -113,6 +113,7 @@ struct shadowCacheLightRec_t
 {
 	int				uniqueId;		// idRenderLightLocal::uniqueId of the light the record is for; 0 = none
 	unsigned int	serial;			// side i's static map is build serial + i
+	int				builtFrame;		// WP-RR6 (R-15a): tr.frameCount when R_ShadowCacheBuild last built this record (0 = unbuilt/freed)
 	int				heldThrough;	// tr.frameCount of the decide pass that last ordered the maps built: decides which entities they hold ( R_ShadowCacheInUnit )
 	int				changesSeen;	// shadowCacheState.changes.total when a decide pass last looked at this light
 	int				shapeFrame;		// tr.frameCount of the light's last change of shape ( the light hook ); SHADOWCACHE_LONG_AGO = none seen
