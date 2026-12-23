@@ -124,7 +124,7 @@ idCollisionModelManagerLocal::CollisionBetweenEdgeBounds
 */
 int idCollisionModelManagerLocal::CollisionBetweenEdgeBounds( cm_traceWork_t* tw, const idVec3& va, const idVec3& vb,
 		const idVec3& vc, const idVec3& vd, float tanHalfAngle,
-		idVec3& collisionPoint, idVec3& collisionNormal )
+		idVec3& collisionPoint, idVec3& collisionNormal ) const
 {
 	float d1, d2, d;
 	idVec3 at, bt, dir, dir1, dir2;
@@ -198,7 +198,7 @@ idCollisionModelManagerLocal::RotateEdgeThroughEdge
 */
 int idCollisionModelManagerLocal::RotateEdgeThroughEdge( cm_traceWork_t* tw, const idPluecker& pl1,
 		const idVec3& vc, const idVec3& vd,
-		const float minTan, float& tanHalfAngle )
+		const float minTan, float& tanHalfAngle ) const
 {
 	double v0, v1, v2, a, b, c, d, sqrtd, q, frac1, frac2;
 	idVec3 ct, dt;
@@ -379,7 +379,7 @@ idCollisionModelManagerLocal::EdgeFurthestFromEdge
 */
 int idCollisionModelManagerLocal::EdgeFurthestFromEdge( cm_traceWork_t* tw, const idPluecker& pl1,
 		const idVec3& vc, const idVec3& vd,
-		float& tanHalfAngle, float& dir )
+		float& tanHalfAngle, float& dir ) const
 {
 	double v0, v1, v2, a, b, c, d, sqrtd, q, frac1, frac2;
 	idVec3 ct, dt;
@@ -515,15 +515,17 @@ int idCollisionModelManagerLocal::EdgeFurthestFromEdge( cm_traceWork_t* tw, cons
 idCollisionModelManagerLocal::RotateTrmEdgeThroughPolygon
 ================
 */
-void idCollisionModelManagerLocal::RotateTrmEdgeThroughPolygon( cm_traceWork_t* tw, cm_polygon_t* poly, cm_trmEdge_t* trmEdge )
+void idCollisionModelManagerLocal::RotateTrmEdgeThroughPolygon( cm_traceWork_t* tw, const cm_polygon_t* poly, cm_trmEdge_t* trmEdge ) const
 {
 	int i, j, edgeNum;
 	float f1, f2, startTan, dir, tanHalfAngle;
-	cm_edge_t* edge;
-	cm_vertex_t* v1, *v2;
+	const cm_edge_t* edge;
+	const cm_vertex_t* v1, *v2;
 	idVec3 collisionPoint, collisionNormal, origin, epsDir;
 	idPluecker epsPl;
 	idBounds bounds;
+	const cmQueryContext_t* const ctx = tw->ctx;
+	const uint32 doneStamp = ctx->checkCount;
 
 	// if the trm is convex and the rotation axis intersects the trm
 	if( tw->isConvex && tw->axisIntersectsTrm )
@@ -551,10 +553,11 @@ void idCollisionModelManagerLocal::RotateTrmEdgeThroughPolygon( cm_traceWork_t* 
 	for( i = 0; i < poly->numEdges; i++ )
 	{
 		edgeNum = poly->edges[i];
-		edge = tw->model->edges + abs( edgeNum );
+		const int absEdgeNum = abs( edgeNum );
+		edge = tw->model->edges + absEdgeNum;
 
 		// if this edge is already checked
-		if( edge->checkcount == idCollisionModelManagerLocal::checkCount )
+		if( ctx->edgeSideCache[ absEdgeNum ].stamp == doneStamp )
 		{
 			continue;
 		}
@@ -688,7 +691,7 @@ idCollisionModelManagerLocal::RotatePointThroughPlane
 ================
 */
 int idCollisionModelManagerLocal::RotatePointThroughPlane( const cm_traceWork_t* tw, const idVec3& point, const idPlane& plane,
-		const float angle, const float minTan, float& tanHalfAngle )
+		const float angle, const float minTan, float& tanHalfAngle ) const
 {
 	double v0, v1, v2, a, b, c, d, sqrtd, q, frac1, frac2;
 	idVec3 p, normal;
@@ -804,7 +807,7 @@ idCollisionModelManagerLocal::PointFurthestFromPlane
 ================
 */
 int idCollisionModelManagerLocal::PointFurthestFromPlane( const cm_traceWork_t* tw, const idVec3& point, const idPlane& plane,
-		const float angle, float& tanHalfAngle, float& dir )
+		const float angle, float& tanHalfAngle, float& dir ) const
 {
 
 	double v1, v2, a, b, c, d, sqrtd, q, frac1, frac2;
@@ -924,7 +927,7 @@ idCollisionModelManagerLocal::RotatePointThroughEpsilonPlane
 */
 int idCollisionModelManagerLocal::RotatePointThroughEpsilonPlane( const cm_traceWork_t* tw, const idVec3& point, const idVec3& endPoint,
 		const idPlane& plane, const float angle, const idVec3& origin,
-		float& tanHalfAngle, idVec3& collisionPoint, idVec3& endDir )
+		float& tanHalfAngle, idVec3& collisionPoint, idVec3& endDir ) const
 {
 	float d, dir, startTan;
 	idVec3 vec, startDir;
@@ -1029,7 +1032,7 @@ int idCollisionModelManagerLocal::RotatePointThroughEpsilonPlane( const cm_trace
 idCollisionModelManagerLocal::RotateTrmVertexThroughPolygon
 ================
 */
-void idCollisionModelManagerLocal::RotateTrmVertexThroughPolygon( cm_traceWork_t* tw, cm_polygon_t* poly, cm_trmVertex_t* v, int vertexNum )
+void idCollisionModelManagerLocal::RotateTrmVertexThroughPolygon( cm_traceWork_t* tw, const cm_polygon_t* poly, cm_trmVertex_t* v, int vertexNum ) const
 {
 	int i;
 	float tanHalfAngle;
@@ -1100,7 +1103,7 @@ void idCollisionModelManagerLocal::RotateTrmVertexThroughPolygon( cm_traceWork_t
 idCollisionModelManagerLocal::RotateVertexThroughTrmPolygon
 ================
 */
-void idCollisionModelManagerLocal::RotateVertexThroughTrmPolygon( cm_traceWork_t* tw, cm_trmPolygon_t* trmpoly, cm_polygon_t* poly, cm_vertex_t* v, idVec3& rotationOrigin )
+void idCollisionModelManagerLocal::RotateVertexThroughTrmPolygon( cm_traceWork_t* tw, cm_trmPolygon_t* trmpoly, const cm_polygon_t* poly, const cm_vertex_t* v, idVec3& rotationOrigin ) const
 {
 	int i, edgeNum;
 	float tanHalfAngle;
@@ -1181,23 +1184,26 @@ idCollisionModelManagerLocal::RotateTrmThroughPolygon
   returns true if the polygon blocks the complete rotation
 ================
 */
-bool idCollisionModelManagerLocal::RotateTrmThroughPolygon( cm_traceWork_t* tw, cm_polygon_t* p )
+bool idCollisionModelManagerLocal::RotateTrmThroughPolygon( cm_traceWork_t* tw, const cm_polygon_t* p ) const
 {
 	int i, j, k, edgeNum;
 	float d;
 	cm_trmVertex_t* bv;
 	cm_trmEdge_t* be;
 	cm_trmPolygon_t* bp;
-	cm_vertex_t* v;
-	cm_edge_t* e;
+	const cm_vertex_t* v;
+	const cm_edge_t* e;
 	idVec3* rotationOrigin;
+	cmQueryContext_t* const ctx = tw->ctx;
+	const uint32 doneStamp = ctx->checkCount;
 
+	assert( p->checkIndex >= 0 && p->checkIndex < ctx->polyStampsCap );
 	// if already checked this polygon
-	if( p->checkcount == idCollisionModelManagerLocal::checkCount )
+	if( ctx->polyStamps[ p->checkIndex ] == doneStamp )
 	{
 		return false;
 	}
-	p->checkcount = idCollisionModelManagerLocal::checkCount;
+	ctx->polyStamps[ p->checkIndex ] = doneStamp;
 
 	// if this polygon does not have the right contents behind it
 	if( !( p->contents & tw->contents ) )
@@ -1309,14 +1315,15 @@ bool idCollisionModelManagerLocal::RotateTrmThroughPolygon( cm_traceWork_t* tw, 
 		for( i = 0; i < p->numEdges; i++ )
 		{
 			edgeNum = p->edges[i];
-			e = tw->model->edges + abs( edgeNum );
+			const int absEdgeNum = abs( edgeNum );
+			e = tw->model->edges + absEdgeNum;
 
-			if( e->checkcount == idCollisionModelManagerLocal::checkCount )
+			if( ctx->edgeSideCache[ absEdgeNum ].stamp == doneStamp )
 			{
 				continue;
 			}
 			// set edge check count
-			e->checkcount = idCollisionModelManagerLocal::checkCount;
+			ctx->edgeSideCache[ absEdgeNum ].stamp = doneStamp;
 			// can never collide with internal edges
 			if( e->internal )
 			{
@@ -1325,16 +1332,16 @@ bool idCollisionModelManagerLocal::RotateTrmThroughPolygon( cm_traceWork_t* tw, 
 			// got to check both vertices because we skip internal edges
 			for( k = 0; k < 2; k++ )
 			{
-
-				v = tw->model->vertices + e->vertexNum[k ^ INT32_SIGNBITSET( edgeNum )];
+				const int vIdx = e->vertexNum[k ^ INT32_SIGNBITSET( edgeNum )];
+				v = tw->model->vertices + vIdx;
 
 				// if this vertex is already checked
-				if( v->checkcount == idCollisionModelManagerLocal::checkCount )
+				if( ctx->vertexSideCache[ vIdx ].stamp == doneStamp )
 				{
 					continue;
 				}
 				// set vertex check count
-				v->checkcount = idCollisionModelManagerLocal::checkCount;
+				ctx->vertexSideCache[ vIdx ].stamp = doneStamp;
 
 				// if the vertex is outside the trm rotation bounds
 				if( !tw->bounds.ContainsPoint( v->p ) )
@@ -1366,7 +1373,7 @@ idCollisionModelManagerLocal::BoundsForRotation
   only for rotations < 180 degrees
 ================
 */
-void idCollisionModelManagerLocal::BoundsForRotation( const idVec3& origin, const idVec3& axis, const idVec3& start, const idVec3& end, idBounds& bounds )
+void idCollisionModelManagerLocal::BoundsForRotation( const idVec3& origin, const idVec3& axis, const idVec3& start, const idVec3& end, idBounds& bounds ) const
 {
 	int i;
 	float radiusSqr;
@@ -1413,10 +1420,10 @@ void idCollisionModelManagerLocal::BoundsForRotation( const idVec3& origin, cons
 idCollisionModelManagerLocal::Rotation180
 ================
 */
-void idCollisionModelManagerLocal::Rotation180( trace_t* results, const idVec3& rorg, const idVec3& axis,
+void idCollisionModelManagerLocal::Rotation180( cmQueryContext_t* ctx, trace_t* results, const idVec3& rorg, const idVec3& axis,
 		const float startAngle, const float endAngle, const idVec3& start,
 		const idTraceModel* trm, const idMat3& trmAxis, int contentMask,
-		cmHandle_t model, const idVec3& modelOrigin, const idMat3& modelAxis )
+		cmHandle_t model, const idVec3& modelOrigin, const idMat3& modelAxis ) const
 {
 	int i, j, edgeNum;
 	float d, maxErr, initialTan;
@@ -1428,23 +1435,24 @@ void idCollisionModelManagerLocal::Rotation180( trace_t* results, const idVec3& 
 	cm_trmPolygon_t* poly;
 	cm_trmEdge_t* edge;
 	cm_trmVertex_t* vert;
-	ALIGN16( static cm_traceWork_t tw );
+	ALIGN16( cm_traceWork_t tw );
 
-	//puncho start - R1.3: allow the trace slot at maxModels and reject a cleared table before indexing
-	if( model < 0 || model >= MAX_CM_MODELS || model > idCollisionModelManagerLocal::maxModels )
+	if( ctx == NULL )
 	{
-		common->Printf( "idCollisionModelManagerLocal::Rotation180: invalid model handle\n" );
 		return;
 	}
-	if( !idCollisionModelManagerLocal::models || !idCollisionModelManagerLocal::models[model] )
+
+	const cm_model_t* cmModel = ResolveModel( ctx, model );
+	if( cmModel == NULL )
 	{
 		common->Printf( "idCollisionModelManagerLocal::Rotation180: invalid model\n" );
 		return;
 	}
-	//puncho end
 
-	idCollisionModelManagerLocal::NextCheckCount();
+	ctx->EnsureModelCapacity( cmModel );
+	ctx->NextCheckCount();
 
+	memset( &tw.trace, 0, sizeof( tw.trace ) );
 	tw.trace.fraction = 1.0f;
 	tw.trace.c.contents = 0;
 	tw.trace.c.type = CONTACT_NONE;
@@ -1453,11 +1461,16 @@ void idCollisionModelManagerLocal::Rotation180( trace_t* results, const idVec3& 
 	tw.rotation = true;
 	tw.positionTest = false;
 	tw.axisIntersectsTrm = false;
+	tw.getContacts = false;
+	tw.contacts = NULL;
+	tw.maxContacts = 0;
+	tw.numContacts = 0;
 	tw.quickExit = false;
 	tw.angle = endAngle - startAngle;
 	assert( tw.angle > -180.0f && tw.angle < 180.0f );
 	tw.maxTan = initialTan = idMath::Fabs( tan( ( idMath::PI / 360.0f ) * tw.angle ) );
-	tw.model = idCollisionModelManagerLocal::models[model];
+	tw.ctx = ctx;
+	tw.model = cmModel;
 	tw.start = start - modelOrigin;
 	// rotation axis, axis is assumed to be normalized
 	tw.axis = axis;
@@ -1837,16 +1850,12 @@ void idCollisionModelManagerLocal::Rotation180( trace_t* results, const idVec3& 
 
 /*
 ================
-idCollisionModelManagerLocal::Rotation
+idCollisionModelManagerLocal::RotationWithContext
 ================
 */
-#ifdef _DEBUG
-	static int entered = 0;
-#endif
-
-void idCollisionModelManagerLocal::Rotation( trace_t* results, const idVec3& start, const idRotation& rotation,
+void idCollisionModelManagerLocal::RotationWithContext( cmQueryContext_t* ctx, trace_t* results, const idVec3& start, const idRotation& rotation,
 		const idTraceModel* trm, const idMat3& trmAxis, int contentMask,
-		cmHandle_t model, const idVec3& modelOrigin, const idMat3& modelAxis )
+		cmHandle_t model, const idVec3& modelOrigin, const idMat3& modelAxis ) const
 {
 	idVec3 tmp;
 	float maxa, stepa, a, lasta;
@@ -1856,10 +1865,15 @@ void idCollisionModelManagerLocal::Rotation( trace_t* results, const idVec3& sta
 
 	memset( results, 0, sizeof( *results ) );
 
+	if( ctx == NULL )
+	{
+		return;
+	}
+
 	// if special position test
 	if( rotation.GetAngle() == 0.0f )
 	{
-		idCollisionModelManagerLocal::ContentsTrm( results, start, trm, trmAxis, contentMask, model, modelOrigin, modelAxis );
+		idCollisionModelManagerLocal::ContentsTrm( ctx, results, start, trm, trmAxis, contentMask, model, modelOrigin, modelAxis );
 		return;
 	}
 
@@ -1868,17 +1882,18 @@ void idCollisionModelManagerLocal::Rotation( trace_t* results, const idVec3& sta
 	// test whether or not stuck to begin with
 	if( cm_debugCollision.GetBool() )
 	{
-		if( !entered )
+		if( !ctx->debugEntered )
 		{
-			entered = 1;
+			ctx->debugEntered = true;
 			// if already messed up to begin with
-			if( idCollisionModelManagerLocal::Contents( start, trm, trmAxis, -1, model, modelOrigin, modelAxis ) & contentMask )
+			if( idCollisionModelManagerLocal::ContentsWithContext( ctx, start, trm, trmAxis, -1, model, modelOrigin, modelAxis ) & contentMask )
 			{
 				startsolid = true;
 			}
-			entered = 0;
+			ctx->debugEntered = false;
 		}
 	}
+	( void )startsolid;
 #endif
 
 	if( rotation.GetAngle() >= 180.0f || rotation.GetAngle() <= -180.0f )
@@ -1901,7 +1916,7 @@ void idCollisionModelManagerLocal::Rotation( trace_t* results, const idVec3& sta
 		for( lasta = 0.0f, a = stepa; fabs( a ) < fabs( maxa ) + 1.0f; lasta = a, a += stepa )
 		{
 			// partial rotation
-			idCollisionModelManagerLocal::Rotation180( results, rotation.GetOrigin(), rotation.GetVec(), lasta, a, start, trm, trmAxis, contentMask, model, modelOrigin, modelAxis );
+			idCollisionModelManagerLocal::Rotation180( ctx, results, rotation.GetOrigin(), rotation.GetVec(), lasta, a, start, trm, trmAxis, contentMask, model, modelOrigin, modelAxis );
 			// if there is a collision
 			if( results->fraction < 1.0f )
 			{
@@ -1914,27 +1929,39 @@ void idCollisionModelManagerLocal::Rotation( trace_t* results, const idVec3& sta
 		return;
 	}
 
-	idCollisionModelManagerLocal::Rotation180( results, rotation.GetOrigin(), rotation.GetVec(), 0.0f, rotation.GetAngle(), start, trm, trmAxis, contentMask, model, modelOrigin, modelAxis );
+	idCollisionModelManagerLocal::Rotation180( ctx, results, rotation.GetOrigin(), rotation.GetVec(), 0.0f, rotation.GetAngle(), start, trm, trmAxis, contentMask, model, modelOrigin, modelAxis );
 
 #ifdef _DEBUG
 	// test for missed collisions
 	if( cm_debugCollision.GetBool() )
 	{
-		if( !entered )
+		if( !ctx->debugEntered )
 		{
-			entered = 1;
+			ctx->debugEntered = true;
 			// if the trm is stuck in the model
-			if( idCollisionModelManagerLocal::Contents( results->endpos, trm, results->endAxis, -1, model, modelOrigin, modelAxis ) & contentMask )
+			if( idCollisionModelManagerLocal::ContentsWithContext( ctx, results->endpos, trm, results->endAxis, -1, model, modelOrigin, modelAxis ) & contentMask )
 			{
 				trace_t tr;
 
 				// test where the trm is stuck in the model
-				idCollisionModelManagerLocal::Contents( results->endpos, trm, results->endAxis, -1, model, modelOrigin, modelAxis );
+				idCollisionModelManagerLocal::ContentsWithContext( ctx, results->endpos, trm, results->endAxis, -1, model, modelOrigin, modelAxis );
 				// re-run collision detection to find out where it failed
-				idCollisionModelManagerLocal::Rotation( &tr, start, rotation, trm, trmAxis, contentMask, model, modelOrigin, modelAxis );
+				idCollisionModelManagerLocal::RotationWithContext( ctx, &tr, start, rotation, trm, trmAxis, contentMask, model, modelOrigin, modelAxis );
 			}
-			entered = 0;
+			ctx->debugEntered = false;
 		}
 	}
 #endif
+}
+
+/*
+================
+idCollisionModelManagerLocal::Rotation
+================
+*/
+void idCollisionModelManagerLocal::Rotation( trace_t* results, const idVec3& start, const idRotation& rotation,
+		const idTraceModel* trm, const idMat3& trmAxis, int contentMask,
+		cmHandle_t model, const idVec3& modelOrigin, const idMat3& modelAxis )
+{
+	RotationWithContext( GetMainQueryContext(), results, start, rotation, trm, trmAxis, contentMask, model, modelOrigin, modelAxis );
 }

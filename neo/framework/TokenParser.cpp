@@ -29,6 +29,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "precompiled.h"
 #pragma hdrstop
 
+#include "AtomicFileStage.h"
+
 void idTokenParser::LoadFromParser( idParser& parser, const char* guiName )
 {
 	idToken tok;
@@ -42,51 +44,108 @@ void idTokenParser::LoadFromParser( idParser& parser, const char* guiName )
 	currentToken = 0;
 }
 
-void idTokenParser::LoadFromFile( const char* filename )
+bool idTokenParser::LoadFromFile( const char* filename )
 {
 	Clear();
-	idFile* inFile = fileSystem->OpenFileReadMemory( filename );
-	if( inFile != NULL )
+	if( filename == NULL || filename[ 0 ] == '\0' )
 	{
-		int num;
-		inFile->ReadBig( num );
-		guiTokenIndexes.SetNum( num );
-		for( int i = 0; i < num; i++ )
+		return false;
+	}
+	idFileLocal inFile( fileSystem->OpenFileReadMemory( filename ) );
+	if( inFile == NULL || inFile->Length64() < ( int64 )( sizeof( int ) * 2 ) )
+	{
+		return false;
+	}
+
+	int num = 0;
+	if( inFile->ReadBig( num ) != sizeof( num ) ||
+		!CacheFile_Fits( inFile, num, 8, 65536 ) )
+	{
+		Clear();
+		return false;
+	}
+	guiTokenIndexes.SetNum( num );
+	for( int i = 0; i < num; i++ )
+	{
+		if( !guiTokenIndexes[ i ].Read( inFile ) )
 		{
-			guiTokenIndexes[ i ].Read( inFile );
-		}
-		inFile->ReadBig( num );
-		tokens.SetNum( num );
-		for( int i = 0; i < num; i++ )
-		{
-			tokens[ i ].Read( inFile );
+			Clear();
+			return false;
 		}
 	}
-	delete inFile;
-	preloaded = ( tokens.Num() > 0 );
+
+	num = 0;
+	if( inFile->ReadBig( num ) != sizeof( num ) ||
+		!CacheFile_Fits( inFile, num, 7, 65536 ) )
+	{
+		Clear();
+		return false;
+	}
+	tokens.SetNum( num );
+	for( int i = 0; i < num; i++ )
+	{
+		if( !tokens[ i ].Read( inFile ) )
+		{
+			Clear();
+			return false;
+		}
+	}
+
+	// Validate every stored short token index against tokens.Num() before marking loaded.
+	const int numTokens = tokens.Num();
+	for( int i = 0; i < guiTokenIndexes.Num(); i++ )
+	{
+		const int idxCount = guiTokenIndexes[ i ].Num();
+		for( int j = 0; j < idxCount; j++ )
+		{
+			const short idx = guiTokenIndexes[ i ][ j ];
+			if( idx < 0 || idx >= numTokens )
+			{
+				Clear();
+				return false;
+			}
+		}
+	}
+
+	preloaded = ( numTokens > 0 );
+	return preloaded;
 }
 
 void idTokenParser::WriteToFile( const char* filename )
 {
-	if( preloaded )
+	if( preloaded || filename == NULL || filename[ 0 ] == '\0' )
 	{
 		return;
 	}
-	idFile* outFile = fileSystem->OpenFileWrite( filename, "fs_basepath" );
-	if( outFile != NULL )
+	if( ( fileSystem->InProductionMode() && !cvarSystem->GetCVarBool( "fs_buildresources" ) ) ||
+		( cvarSystem->GetCVarInteger( "fs_resourceLoadPriority" ) == 1 && FS_LayerPackHoldsFile( filename, fileSystem->GetWriteLayer() ) ) )
 	{
-		outFile->WriteBig( ( int )guiTokenIndexes.Num() );
-		for( int i = 0; i < guiTokenIndexes.Num(); i++ )
-		{
-			guiTokenIndexes[ i ].Write( outFile );
-		}
-		outFile->WriteBig( ( int )tokens.Num() );
-		for( int i = 0; i < tokens.Num(); i++ )
-		{
-			tokens[ i ].Write( outFile );
-		}
+		return;
 	}
-	delete outFile;
+
+	idAtomicFileStage stage;
+	if( !stage.BeginRelative( filename, "fs_basepath", false ) )
+	{
+		return;
+	}
+	idFile* outFile = stage.GetFile();
+	bool writeOk = ( outFile->WriteBig( ( int )guiTokenIndexes.Num() ) == sizeof( int ) );
+	for( int i = 0; writeOk && i < guiTokenIndexes.Num(); i++ )
+	{
+		writeOk = guiTokenIndexes[ i ].Write( outFile );
+	}
+	if( writeOk )
+	{
+		writeOk = ( outFile->WriteBig( ( int )tokens.Num() ) == sizeof( int ) );
+	}
+	for( int i = 0; writeOk && i < tokens.Num(); i++ )
+	{
+		writeOk = tokens[ i ].Write( outFile );
+	}
+	if( !writeOk || !stage.Commit() )
+	{
+		stage.Abort();
+	}
 }
 
 bool idTokenParser::StartParsing( const char* filename )
@@ -106,10 +165,16 @@ bool idTokenParser::StartParsing( const char* filename )
 
 bool idTokenParser::ReadToken( idToken* tok )
 {
-	if( currentToken >= 0 && currentToken < guiTokenIndexes[ currentTokenList ].Num() )
+	if( currentTokenList >= 0 && currentTokenList < guiTokenIndexes.Num() &&
+		currentToken >= 0 && currentToken < guiTokenIndexes[ currentTokenList ].Num() )
 	{
+		const short tokIdx = guiTokenIndexes[ currentTokenList ][ currentToken ];
+		if( tokIdx < 0 || tokIdx >= tokens.Num() )
+		{
+			return false;
+		}
 		tok->Clear();
-		idBinaryToken& btok = tokens[ guiTokenIndexes[ currentTokenList ][ currentToken ] ];
+		idBinaryToken& btok = tokens[ tokIdx ];
 		*tok = btok.token;
 		tok->type = btok.tokenType;
 		tok->subtype = btok.tokenSubType;
@@ -240,7 +305,8 @@ int idTokenParser::ExpectAnyToken( idToken* token )
 
 void idTokenParser::UnreadToken( const idToken* token )
 {
-	if( currentToken == 0 || currentToken >=  guiTokenIndexes[ currentTokenList ].Num() )
+	if( currentTokenList < 0 || currentTokenList >= guiTokenIndexes.Num() ||
+		currentToken == 0 || currentToken >= guiTokenIndexes[ currentTokenList ].Num() )
 	{
 		idLib::common->FatalError( "idTokenParser::unreadToken, unread token twice\n" );
 	}

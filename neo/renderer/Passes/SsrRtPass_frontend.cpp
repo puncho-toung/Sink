@@ -39,8 +39,6 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 
 #include "SsrRtPass_local.h"
 
-static std::atomic<uint64>	s_NextModelId( 1 );
-
 // =========================================================================
 // Frontend Cache & Payload Reclamation State
 // =========================================================================
@@ -911,6 +909,7 @@ static ssrRtModelPayload_t* R_SsrRtBuildModelPayloadInternal(
 	payload->customSkin = customSkin;
 	payload->isAnimated = isAnimated;
 	payload->hasAnyGeometry = false;
+	payload->singleSurfAmbientCache = 0ull;
 	for( int b = 0; b < SSR_RT_NUM_BUCKETS; b++ )
 	{
 		payload->buckets[b].localBounds.Clear();
@@ -949,6 +948,7 @@ static ssrRtModelPayload_t* R_SsrRtBuildModelPayloadInternal(
 
 	const int numSrcSurfs = isAnimated ? model->NumRtSkinSurfaces() : staticModel->NumSurfaces();
 	const uint32 maxJointIdx = ( numJoints > 0 ) ? ( uint32 )( numJoints - 1 ) : 0u;
+	uint64 firstAnimAmbientCache = 0ull;
 	for( int s = 0; s < numSrcSurfs; s++ )
 	{
 		const idMaterial* shader = NULL;
@@ -956,9 +956,10 @@ static ssrRtModelPayload_t* R_SsrRtBuildModelPayloadInternal(
 		const triIndex_t* srcIndexes = NULL;
 		int numVerts = 0;
 		int numIndexes = 0;
+		uint64 surfAmbientCache = 0ull;
 		if( isAnimated )
 		{
-			rtSkinSurface_t rs;
+			rtSkinSurface_t rs = {};
 			if( !model->GetRtSkinSurface( s, rs ) )
 			{
 				continue;
@@ -968,6 +969,7 @@ static ssrRtModelPayload_t* R_SsrRtBuildModelPayloadInternal(
 			srcIndexes = rs.indexes;
 			numVerts = rs.numVerts;
 			numIndexes = rs.numIndexes;
+			surfAmbientCache = rs.ambientCache;
 		}
 		else
 		{
@@ -1043,6 +1045,10 @@ static ssrRtModelPayload_t* R_SsrRtBuildModelPayloadInternal(
 		}
 
 		const uint32 localSurfIdx = ( uint32 )payload->surfaces.Num();
+		if( isAnimated && localSurfIdx == 0u )
+		{
+			firstAnimAmbientCache = surfAmbientCache;
+		}
 		ssrRtFeSurfMeta_t meta;
 		meta.origSurfIdx = s;
 		meta.localSurfIdx = localSurfIdx;
@@ -1237,6 +1243,7 @@ static ssrRtModelPayload_t* R_SsrRtBuildModelPayloadInternal(
 		payload->hasAnyGeometry = true;
 	}
 
+	payload->singleSurfAmbientCache = ( isAnimated && payload->surfaces.Num() == 1 ) ? firstAnimAmbientCache : 0ull;
 	feEntry->numRtSurfaces = ( uint32 )payload->surfaces.Num();
 	feEntry->hasAnyGeometry = payload->hasAnyGeometry;
 	return payload;
@@ -1453,11 +1460,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 									 bool isAnimated, int numJoints, uint32 firstJoint, uint64 poseHash, float distSq )
 	{
 		const renderEntity_t& parms = edef->parms;
-		if( staticModel->ssrRtModelId == 0 )
-		{
-			staticModel->ssrRtModelId = s_NextModelId.fetch_add( 1, std::memory_order_relaxed );
-		}
-		const uint64 modelId = staticModel->ssrRtModelId;
+		const uint64 modelId = staticModel->EnsureSsrRtModelId();
 		const uint32 geomGen = staticModel->ssrRtGeomGen;
 
 		ssrRtFeModel_t* feEntry = R_SsrRtFindFeModel( modelId, geomGen, parms.customShader, parms.customSkin );

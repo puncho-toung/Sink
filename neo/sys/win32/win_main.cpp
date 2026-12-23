@@ -1926,6 +1926,18 @@ void Sys_Init()
 		{
 			string += "SSE3 & ";
 		}
+		if( win32.cpuid & CPUID_AVX )
+		{
+			string += "AVX & ";
+		}
+		if( win32.cpuid & CPUID_AVX2 )
+		{
+			string += "AVX2 & ";
+		}
+		if( win32.cpuid & CPUID_FMA )
+		{
+			string += "FMA & ";
+		}
 		if( win32.cpuid & CPUID_HTT )
 		{
 			string += "HTT & ";
@@ -1974,6 +1986,18 @@ void Sys_Init()
 			else if( token.Icmp( "sse3" ) == 0 )
 			{
 				id |= CPUID_SSE3;
+			}
+			else if( token.Icmp( "avx" ) == 0 )
+			{
+				id |= CPUID_AVX;
+			}
+			else if( token.Icmp( "avx2" ) == 0 )
+			{
+				id |= CPUID_AVX2;
+			}
+			else if( token.Icmp( "fma" ) == 0 )
+			{
+				id |= CPUID_FMA;
 			}
 			else if( token.Icmp( "htt" ) == 0 )
 			{

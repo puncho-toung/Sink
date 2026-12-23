@@ -32,10 +32,13 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #include "Prefetch.h"
 #include "../aas/AASFile.h"
 #include "../sound/snd_acousticfile.h"
+#include "../d3xp/anim/Anim.h"
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdarg>
+#include <limits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -279,6 +282,26 @@ struct bcToolInfo_t
 
 	std::vector<bcToolSection_t> sections;
 };
+
+const char* UbcAssetTypeDescription( const std::string& assetType )
+{
+	if( assetType == "BGLB" ) return "glTF Render Model Cache";
+	if( assetType == "BMD5" ) return "MD5 Skinned Mesh Cache";
+	if( assetType == "BANM" ) return "MD5/glTF Animation Clip Cache";
+	if( assetType == "BRMS" ) return "Static Render Model Cache";
+	if( assetType == "CMBF" ) return "Collision Map File";
+	if( assetType == "CMBM" ) return "Collision Model Cache";
+	if( assetType == "BPRC" ) return "Compiled World Proc";
+	if( assetType == "BLGR" ) return "LightGrid Irradiance Volume";
+	if( assetType == "LSET" ) return "Baked GI LightSets";
+	if( assetType == "BAAS" ) return "Binary Area Awareness System";
+	if( assetType == "SNDM" ) return "Acoustic Scene Mesh";
+	if( assetType == "SNDB" ) return "Acoustic Baked Data";
+	if( assetType == "NLWP" ) return "AAS Navigation Link Waypoints";
+	if( assetType == "NLDR" ) return "AAS Navigation Link Directory";
+	if( assetType == "BMAP" ) return "Binary Map Entity Cache";
+	return NULL;
+}
 
 const char* SndSectionName( uint32_t id )
 {
@@ -985,6 +1008,36 @@ idStr DeriveDefaultSourcePath( const char* assetPath )
 	}
 	idStr ext;
 	p.ExtractFileExtension( ext );
+	const bool isModelExt = ( ext.Icmp( "bobj" ) == 0 || ext.Icmp( "blwo" ) == 0 ||
+							  ext.Icmp( "base" ) == 0 || ext.Icmp( "bma" ) == 0 ||
+							  ext.Icmp( "bflt" ) == 0 || ext.Icmp( "bmd5mesh" ) == 0 ||
+							  ext.Icmp( "bglb" ) == 0 || ext.Icmp( "bgltf" ) == 0 );
+	if( isModelExt )
+	{
+		if( p.Icmpn( "rendermodels/", 13 ) == 0 )
+		{
+			p = p.Mid( 13, p.Length() - 13 );
+		}
+		else if( p.Icmpn( "models/models/", 14 ) == 0 )
+		{
+			p = p.Mid( 7, p.Length() - 7 );
+		}
+	}
+	else if( ext.Icmp( "bmd5anim" ) == 0 )
+	{
+		if( p.Icmpn( "anim/", 5 ) == 0 )
+		{
+			p = p.Mid( 5, p.Length() - 5 );
+		}
+	}
+	else if( ext.Icmp( "bcmodel" ) == 0 )
+	{
+		if( p.Icmpn( "collision/", 10 ) == 0 )
+		{
+			p = p.Mid( 10, p.Length() - 10 );
+		}
+	}
+
 	if( ext.Icmp( "bcm" ) == 0 )
 	{
 		p.SetFileExtension( "cm" );
@@ -1009,6 +1062,10 @@ idStr DeriveDefaultSourcePath( const char* assetPath )
 	{
 		p.SetFileExtension( "glb" );
 	}
+	else if( ext.Icmp( "bgltf" ) == 0 )
+	{
+		p.SetFileExtension( "gltf" );
+	}
 	else if( ext.Icmp( "blwo" ) == 0 )
 	{
 		p.SetFileExtension( "lwo" );
@@ -1017,15 +1074,248 @@ idStr DeriveDefaultSourcePath( const char* assetPath )
 	{
 		p.SetFileExtension( "ase" );
 	}
+	else if( ext.Icmp( "bma" ) == 0 )
+	{
+		p.SetFileExtension( "ma" );
+	}
 	else if( ext.Icmp( "bobj" ) == 0 )
 	{
 		p.SetFileExtension( "obj" );
+	}
+	else if( ext.Icmp( "bflt" ) == 0 )
+	{
+		p.SetFileExtension( "flt" );
 	}
 	else if( ext.Icmp( "baas" ) == 0 )
 	{
 		p.StripFileExtension();
 	}
 	return p;
+}
+
+const bcToolSection_t* FindToolSectionPtr( const bcToolInfo_t& info, const char* name )
+{
+	for( size_t i = 0; i < info.sections.size(); ++i )
+	{
+		if( info.sections[ i ].name == name )
+		{
+			return &info.sections[ i ];
+		}
+	}
+	return NULL;
+}
+
+uint32_t ReadToolU32LE( const byte* p )
+{
+	uint32_t v = 0;
+	std::memcpy( &v, p, sizeof( v ) );
+	return v;
+}
+
+bool ReadToolStringAt( const bcToolByteSource_t& src, const bcToolSection_t& strsSec, uint32_t strOff, idStr& outStr )
+{
+	outStr.Clear();
+	if( ( uint64_t )strOff >= strsSec.size )
+	{
+		return false;
+	}
+	const size_t maxRead = ( size_t )Min<uint64_t>( strsSec.size - ( uint64_t )strOff, 4096ULL );
+	if( maxRead == 0 )
+	{
+		return false;
+	}
+	char buf[ 4096 ];
+	if( !src.ReadExact( strsSec.offset + ( uint64_t )strOff, buf, maxRead ) )
+	{
+		return false;
+	}
+	if( std::memchr( buf, '\0', maxRead ) == NULL )
+	{
+		return false;
+	}
+	outStr = buf;
+	return !outStr.IsEmpty();
+}
+
+void StripToolSourceIdentifiers( idStr& path )
+{
+	path.BackSlashesToSlashes();
+	const int slashPos = path.Last( '/' );
+	int cutPos = path.Length();
+	const int hashPos = path.Find( '#' );
+	if( hashPos > 0 && hashPos > slashPos && hashPos < cutPos )
+	{
+		cutPos = hashPos;
+	}
+	const int atPos = path.Find( '@' );
+	if( atPos > 0 && atPos > slashPos && atPos < cutPos )
+	{
+		cutPos = atPos;
+	}
+	if( cutPos < path.Length() )
+	{
+		path = path.Left( cutPos );
+	}
+}
+
+bool ResolveCheckSourcePath( const bcToolByteSource_t& src,
+							 const bcToolInfo_t& info,
+							 const char* targetPath,
+							 resolvedFile_t& outLoc,
+							 idStr& outResolvedPath )
+{
+	const idStr defaultSrc = DeriveDefaultSourcePath( targetPath );
+	outResolvedPath = defaultSrc;
+	if( fileSystem == NULL )
+	{
+		return false;
+	}
+
+	auto tryLocate = [&]( const idStr& rawCandidate ) -> bool
+	{
+		idStr cand = rawCandidate;
+		StripToolSourceIdentifiers( cand );
+		if( cand.IsEmpty() )
+		{
+			return false;
+		}
+		std::memset( &outLoc, 0, sizeof( outLoc ) );
+		if( fileSystem->LocateFile( cand.c_str(), outLoc, FSFLAG_SEARCH_DIRS ) )
+		{
+			outResolvedPath = cand;
+			return true;
+		}
+		return false;
+	};
+
+	// 1. Prefer exact embedded source/model path from UBC1 'META' + 'STRS' for 'BGLB', 'BRMS', 'BMD5'.
+	if( info.format == BC_FMT_UBC1 )
+	{
+		const bcToolSection_t* metaSec = FindToolSectionPtr( info, "META" );
+		const bcToolSection_t* strsSec = FindToolSectionPtr( info, "STRS" );
+		if( metaSec != NULL && strsSec != NULL )
+		{
+			if( info.assetType == "BGLB" && metaSec->size == 96ULL )
+			{
+				byte metaBuf[ 96 ];
+				if( src.ReadExact( metaSec->offset, metaBuf, sizeof( metaBuf ) ) )
+				{
+					// ubcBglbMeta_t offsets: nameStrOff=64, gltfFileNameStrOff=76, resolvedGltfSourceStrOff=84
+					const uint32_t offs[ 3 ] =
+					{
+						ReadToolU32LE( metaBuf + 84 ),
+						ReadToolU32LE( metaBuf + 76 ),
+						ReadToolU32LE( metaBuf + 64 )
+					};
+					for( int i = 0; i < 3; ++i )
+					{
+						idStr s;
+						if( offs[ i ] != 0u && ReadToolStringAt( src, *strsSec, offs[ i ], s ) && tryLocate( s ) )
+						{
+							return true;
+						}
+					}
+				}
+			}
+			else if( info.assetType == "BRMS" && metaSec->size == 48ULL )
+			{
+				byte metaBuf[ 48 ];
+				if( src.ReadExact( metaSec->offset, metaBuf, sizeof( metaBuf ) ) )
+				{
+					// ubcBrmsMeta_t offset: nameStrOff=44
+					const uint32_t nameOff = ReadToolU32LE( metaBuf + 44 );
+					idStr s;
+					if( nameOff != 0u && ReadToolStringAt( src, *strsSec, nameOff, s ) && tryLocate( s ) )
+					{
+						return true;
+					}
+				}
+			}
+			else if( info.assetType == "BMD5" && metaSec->size == 48ULL )
+			{
+				byte metaBuf[ 48 ];
+				if( src.ReadExact( metaSec->offset, metaBuf, sizeof( metaBuf ) ) )
+				{
+					// ubcBmd5Meta_t offset: nameStrOff=36
+					const uint32_t nameOff = ReadToolU32LE( metaBuf + 36 );
+					idStr s;
+					if( nameOff != 0u && ReadToolStringAt( src, *strsSec, nameOff, s ) && tryLocate( s ) )
+					{
+						return true;
+					}
+				}
+			}
+		}
+	}
+
+	// 2. Direct default path derivation
+	if( tryLocate( defaultSrc ) )
+	{
+		return true;
+	}
+
+	// 3. Suffix-peeling for .g2.bmd5anim and suffixed .bglb/.bgltf caches (.nm_*, .id_*, .leg_*, .<16hex>)
+	idStr p = targetPath;
+	p.BackSlashesToSlashes();
+	if( p.Icmpn( "generated/", 10 ) == 0 )
+	{
+		p = p.Mid( 10, p.Length() - 10 );
+	}
+	idStr ext;
+	p.ExtractFileExtension( ext );
+
+	idStr peelStem;
+	bool peelGltf = false;
+	if( ext.Icmp( "bmd5anim" ) == 0 )
+	{
+		if( p.Icmpn( "anim/", 5 ) == 0 )
+		{
+			p = p.Mid( 5, p.Length() - 5 );
+		}
+		peelStem = p;
+		peelStem.StripFileExtension();
+		if( peelStem.Length() > 3 && idStr::Icmp( peelStem.c_str() + peelStem.Length() - 3, ".g2" ) == 0 )
+		{
+			peelStem = peelStem.Left( peelStem.Length() - 3 );
+		}
+		peelGltf = true;
+	}
+	else if( ext.Icmp( "bglb" ) == 0 || ext.Icmp( "bgltf" ) == 0 )
+	{
+		if( p.Icmpn( "rendermodels/", 13 ) == 0 )
+		{
+			p = p.Mid( 13, p.Length() - 13 );
+		}
+		else if( p.Icmpn( "models/models/", 14 ) == 0 )
+		{
+			p = p.Mid( 7, p.Length() - 7 );
+		}
+		peelStem = p;
+		peelStem.StripFileExtension();
+		peelGltf = true;
+	}
+
+	if( peelGltf && !peelStem.IsEmpty() )
+	{
+		const int slashPos = peelStem.Last( '/' );
+		idStr cur = peelStem;
+		while( !cur.IsEmpty() )
+		{
+			if( tryLocate( cur + ".glb" ) || tryLocate( cur + ".gltf" ) )
+			{
+				return true;
+			}
+			const int dotPos = cur.Last( '.' );
+			if( dotPos <= 0 || ( slashPos >= 0 && dotPos <= slashPos + 1 ) )
+			{
+				break;
+			}
+			cur = cur.Left( dotPos );
+		}
+	}
+
+	outResolvedPath = defaultSrc;
+	return false;
 }
 
 int CmdInspect( const std::vector<std::string>& args, const bcToolOut_t& out )
@@ -1116,12 +1406,18 @@ int CmdInspect( const std::vector<std::string>& args, const bcToolOut_t& out )
 		} );
 	}
 
+	const char* assetDesc = UbcAssetTypeDescription( info.assetType );
+
 	if( asJson )
 	{
 		out.Printf( "{\n" );
 		out.Printf( "  \"path\": \"%s\",\n", EscapeJsonString( targetPath ).c_str() );
 		out.Printf( "  \"format\": \"%s\",\n", info.formatName.c_str() );
 		out.Printf( "  \"assetType\": \"%s\",\n", EscapeJsonString( info.assetType ).c_str() );
+		if( assetDesc != NULL )
+		{
+			out.Printf( "  \"assetDescription\": \"%s\",\n", EscapeJsonString( assetDesc ).c_str() );
+		}
 		out.Printf( "  \"formatVersion\": %u,\n", ( unsigned int )info.formatVersion );
 		out.Printf( "  \"flags\": %u,\n", ( unsigned int )info.flags );
 		out.Printf( "  \"sourceCRC\": \"0x%08x\",\n", ( unsigned int )info.sourceCRC );
@@ -1151,8 +1447,16 @@ int CmdInspect( const std::vector<std::string>& args, const bcToolOut_t& out )
 	else
 	{
 		out.Printf( "File:          %s\n", targetPath.c_str() );
-		out.Printf( "Format:        %s (assetType=%s, version=%u)\n",
-					info.formatName.c_str(), info.assetType.c_str(), ( unsigned int )info.formatVersion );
+		if( assetDesc != NULL )
+		{
+			out.Printf( "Format:        %s (assetType=%s [%s], version=%u)\n",
+						info.formatName.c_str(), info.assetType.c_str(), assetDesc, ( unsigned int )info.formatVersion );
+		}
+		else
+		{
+			out.Printf( "Format:        %s (assetType=%s, version=%u)\n",
+						info.formatName.c_str(), info.assetType.c_str(), ( unsigned int )info.formatVersion );
+		}
 		out.Printf( "FileBytes:     %llu\n", ( unsigned long long )info.fileBytes );
 		out.Printf( "Flags:         0x%08x (assetFlags=0x%08x)\n",
 					( unsigned int )info.flags, ( unsigned int )info.assetFlags );
@@ -1162,6 +1466,22 @@ int CmdInspect( const std::vector<std::string>& args, const bcToolOut_t& out )
 		{
 			out.Printf( "SourceMeta:    timestamp=%lld length=%llu\n",
 						( long long )info.sourceTimestamp, ( unsigned long long )info.sourceLength );
+			if( info.assetType == "BANM" && info.formatVersion == BANM_UBC_FORMAT_VERSION )
+			{
+				const int metaIdx = FindToolSection( info, "META" );
+				if( metaIdx >= 0 && info.sections[ ( size_t )metaIdx ].size == sizeof( ubcAnimMeta_t ) )
+				{
+					ubcAnimMeta_t meta{};
+					if( src.ReadExact( info.sections[ ( size_t )metaIdx ].offset, &meta, sizeof( meta ) ) )
+					{
+						out.Printf( "BANM Meta:     frames=%d rate=%d length=%dms joints=%d animComps=%d pad=%d declTs=%lld delta=(%.3f, %.3f, %.3f)\n",
+									( int )meta.numFrames, ( int )meta.frameRate, ( int )meta.animLength,
+									( int )meta.numJoints, ( int )meta.numAnimatedComponents, ( int )meta.jointFramePad,
+									( long long )meta.declSourceTimeStamp,
+									( double )meta.totaldelta[0], ( double )meta.totaldelta[1], ( double )meta.totaldelta[2] );
+					}
+				}
+			}
 		}
 		else if( info.format == BC_FMT_BAAS )
 		{
@@ -1371,10 +1691,20 @@ int CmdVerify( const std::vector<std::string>& args, const bcToolOut_t& out )
 		}
 		else
 		{
-			idStr srcRel = explicitSourcePath.empty() ? DeriveDefaultSourcePath( targetPath.c_str() ) : idStr( explicitSourcePath.c_str() );
 			resolvedFile_t loc;
 			memset( &loc, 0, sizeof( loc ) );
-			if( fileSystem == NULL || !fileSystem->LocateFile( srcRel.c_str(), loc, FSFLAG_SEARCH_DIRS ) )
+			idStr srcRel;
+			bool foundSource = false;
+			if( !explicitSourcePath.empty() )
+			{
+				srcRel = explicitSourcePath.c_str();
+				foundSource = ( fileSystem != NULL && fileSystem->LocateFile( srcRel.c_str(), loc, FSFLAG_SEARCH_DIRS ) );
+			}
+			else
+			{
+				foundSource = ResolveCheckSourcePath( src, info, targetPath.c_str(), loc, srcRel );
+			}
+			if( !foundSource )
 			{
 				out.Errorf( "FAIL: %s: source VFS file '%s' not found\n", targetPath.c_str(), srcRel.c_str() );
 				return 1;
@@ -1796,4 +2126,561 @@ CONSOLE_COMMAND( assetDiff, "Diff two binary containers: assetDiff <lhs> <rhs> [
 		subArgs.emplace_back( args.Argv( i ) );
 	}
 	DispatchSubcommand( "diff", subArgs, false );
+}
+
+/*
+===============================================================================
+	WP-BC3-Anims Self-Test: UBC1 'BANM' v102 Round-Trip, Fuzz & Gate BC-MEM-1
+===============================================================================
+*/
+
+namespace
+{
+
+void RecomputeUbcAnimCRCs( std::vector<byte>& buf )
+{
+	if( buf.size() < sizeof( ubcHeader_t ) )
+	{
+		return;
+	}
+	ubcHeader_t hdr{};
+	memcpy( &hdr, buf.data(), sizeof( hdr ) );
+	hdr.totalFileBytes = ( uint64_t )buf.size();
+
+	const size_t dirBytes = ( size_t )hdr.numSections * sizeof( ubcSectionEntry_t );
+	if( hdr.numSections > 0 && sizeof( ubcHeader_t ) + dirBytes <= buf.size() )
+	{
+		ubcSectionEntry_t* dir = reinterpret_cast<ubcSectionEntry_t*>( buf.data() + sizeof( ubcHeader_t ) );
+		for( uint16_t i = 0; i < hdr.numSections; ++i )
+		{
+			if( ( dir[ i ].flags & UBC_SEC_FLAG_HAS_CRC32 ) != 0 &&
+				dir[ i ].size <= buf.size() &&
+				dir[ i ].offset <= buf.size() - dir[ i ].size )
+			{
+				dir[ i ].crc32 = UbcCRC32( buf.data() + dir[ i ].offset, ( size_t )dir[ i ].size );
+			}
+		}
+		hdr.sectionsCRC32 = UbcCRC32( dir, dirBytes );
+	}
+	else
+	{
+		hdr.sectionsCRC32 = UbcCRC32( NULL, 0 );
+	}
+
+	hdr.headerCRC32 = UbcCRC32( &hdr, offsetof( ubcHeader_t, headerCRC32 ) );
+	memcpy( buf.data(), &hdr, sizeof( hdr ) );
+}
+
+int FindRawUbcSection( const std::vector<byte>& buf, const char fourCC[4], ubcSectionEntry_t& outSec )
+{
+	if( buf.size() < sizeof( ubcHeader_t ) )
+	{
+		return -1;
+	}
+	ubcHeader_t hdr{};
+	memcpy( &hdr, buf.data(), sizeof( hdr ) );
+	const size_t dirBytes = ( size_t )hdr.numSections * sizeof( ubcSectionEntry_t );
+	if( sizeof( ubcHeader_t ) + dirBytes > buf.size() )
+	{
+		return -1;
+	}
+	const ubcSectionEntry_t* dir = reinterpret_cast<const ubcSectionEntry_t*>( buf.data() + sizeof( ubcHeader_t ) );
+	for( uint16_t i = 0; i < hdr.numSections; ++i )
+	{
+		if( memcmp( dir[ i ].fourCC, fourCC, 4 ) == 0 )
+		{
+			outSec = dir[ i ];
+			return ( int )i;
+		}
+	}
+	return -1;
+}
+
+bool TryLoadBanmBuffer( const std::vector<byte>& buf,
+						ID_TIME_T expectedDeclTs = 0,
+						bool checkDeclTs = false )
+{
+	byte* aligned = ( byte* )Mem_AllocAligned( buf.size(), 64, TAG_IDFILE );
+	if( aligned == NULL )
+	{
+		return false;
+	}
+	if( !buf.empty() )
+	{
+		memcpy( aligned, buf.data(), buf.size() );
+	}
+	idFile_Memory mem( "banm_fuzz", ( const char* )aligned, ( int )buf.size() );
+	mem.TakeDataOwnership( 64 );
+	idMD5Anim anim;
+	return anim.LoadBinaryUBC( &mem, expectedDeclTs, checkDeclTs, 0, false );
+}
+
+} // namespace
+
+CONSOLE_COMMAND( bcAnimSelfTest, "Run WP-BC3-Anims UBC1 'BANM' v102 round-trip, fuzz, and Gate BC-MEM-1 zero-copy tests", NULL )
+{
+	( void )args;
+
+	int failures = 0;
+	auto report = [&]( const char* name, bool ok, const char* detail = NULL )
+	{
+		if( ok )
+		{
+			common->Printf( "  [PASS] %s\n", name );
+		}
+		else
+		{
+			++failures;
+			common->Printf( "  [FAIL] %s%s%s\n", name, ( detail != NULL ? ": " : "" ), ( detail != NULL ? detail : "" ) );
+		}
+	};
+
+	common->Printf( "=== bcAnimSelfTest (WP-BC3-Anims / UBC1 'BANM' v102 / Gate BC-MEM-1) ===\n" );
+
+	// Synthetic 4-joint, 5-frame clip with animated root + hips + head and static spine
+	static constexpr int kNumFrames = 5;
+	static constexpr int kFrameRate = 24;
+	static constexpr int kAnimLength = ( ( kNumFrames - 1 ) * 1000 + kFrameRate - 1 ) / kFrameRate;
+	static constexpr int kNumJoints = 4;
+	static constexpr int kNumComps  = 8;
+	static constexpr int kFramePad  = 1;
+	static constexpr ID_TIME_T kSrcTs  = 1700000123LL;
+	static constexpr uint64_t  kSrcLen = 4096ULL;
+	static constexpr ID_TIME_T kDeclTs = 1712345678LL;
+
+	const char* jointNames[ kNumJoints ]  = { "origin", "hips", "spine", "head" };
+	const int   jointParents[ kNumJoints ] = { -1, 0, 1, 2 };
+	const int   jointBits[ kNumJoints ]    = { ANIM_TX | ANIM_TY | ANIM_TZ, ANIM_QX | ANIM_QY | ANIM_QZ, 0, ANIM_TY | ANIM_QZ };
+	const int   jointFirst[ kNumJoints ]   = { 0, 3, 0, 6 };
+
+	idBounds bounds[ kNumFrames ];
+	for( int f = 0; f < kNumFrames; ++f )
+	{
+		bounds[ f ][ 0 ].Set( -10.0f - ( float )f, -12.0f, 0.0f );
+		bounds[ f ][ 1 ].Set( 10.0f + ( float )f, 12.0f, 72.0f );
+	}
+
+	idJointQuat baseFrame[ kNumJoints ];
+	for( int j = 0; j < kNumJoints; ++j )
+	{
+		baseFrame[ j ].q.Set( 0.0f, 0.0f, 0.0f, 1.0f );
+		baseFrame[ j ].t.Set( ( float )j * 2.0f, ( float )j * -1.0f, ( float )j * 16.0f );
+		baseFrame[ j ].w = 1234.5f; // deliberately dirty: writer MUST zero w = 0.0f on disk!
+	}
+	baseFrame[ 0 ].t.Zero();
+
+	float compFrames[ kNumFrames * kNumComps + kFramePad ];
+	for( int f = 0; f < kNumFrames; ++f )
+	{
+		float* dst = compFrames + f * kNumComps;
+		dst[ 0 ] = ( float )f * 1.0f;          // origin.tx
+		dst[ 1 ] = ( float )f * -0.5f;         // origin.ty
+		dst[ 2 ] = ( float )f * 0.125f;        // origin.tz
+		dst[ 3 ] = 0.05f * ( float )f;         // hips.qx
+		dst[ 4 ] = 0.02f * ( float )f;         // hips.qy
+		dst[ 5 ] = -0.03f * ( float )f;        // hips.qz
+		dst[ 6 ] = 2.5f + 0.25f * ( float )f;  // head.ty
+		dst[ 7 ] = 0.1f * ( float )f;          // head.qz
+	}
+	compFrames[ kNumFrames * kNumComps ] = 999.0f; // deliberately dirty: writer MUST zero pad float = 0.0f!
+
+	ubcAnimWriteInput_t in{};
+	in.numFrames             = kNumFrames;
+	in.frameRate             = kFrameRate;
+	in.animLength            = kAnimLength;
+	in.numJoints             = kNumJoints;
+	in.numAnimatedComponents = kNumComps;
+	in.jointFramePad         = kFramePad;
+	in.totaldelta            = idVec3( 4.0f, -2.0f, 0.5f );
+	in.animFlags             = 0;
+	in.bounds                = bounds;
+	in.jointNames            = jointNames;
+	in.jointParents          = jointParents;
+	in.jointAnimBits         = jointBits;
+	in.jointFirstComp        = jointFirst;
+	in.baseFrame             = baseFrame;
+	in.componentFrames       = compFrames;
+	in.sourceTimeStamp       = kSrcTs;
+	in.sourceLength          = kSrcLen;
+	in.declSourceTimeStamp   = kDeclTs;
+
+	std::vector<byte> validBanmBytes;
+
+	// 1. Write UBC1 'BANM' v102 + strict wire validation (CRCs, 0x00 pads, zeroed w & comp pad)
+	{
+		idFile_Memory mem( "banm_rt_write" );
+		idStr err;
+		bool ok = idMD5Anim::WriteBinaryUBCToMemory( &mem, in, &err );
+		if( ok )
+		{
+			validBanmBytes.assign( ( const byte* )mem.GetDataPtr(), ( const byte* )mem.GetDataPtr() + mem.Length64() );
+
+			idBinOwnedSlab verifySlab;
+			ok = verifySlab.Allocate( validBanmBytes.size(), TAG_TEMP );
+			if( ok )
+			{
+				memcpy( verifySlab.MutableData(), validBanmBytes.data(), validBanmBytes.size() );
+				idBinContainerReader r;
+				ok = r.OpenFromSlab( std::move( verifySlab ), BANM_UBC_ASSET_TYPE, BANM_UBC_FORMAT_VERSION, BANM_UBC_FORMAT_VERSION, 2 );
+				if( ok )
+				{
+					const ubcHeader_t& h = r.GetHeader();
+					const uint16_t expectedFlags = UBC_FLAG_FROM_SOURCE_CACHE | UBC_FLAG_ALIGN_64 | UBC_FLAG_SECTION_CRCS;
+					if( h.containerFlags != expectedFlags ||
+						h.sourceTimestamp != ( int64_t )kSrcTs ||
+						h.sourceLength != kSrcLen ||
+						h.numSections != 7 )
+					{
+						ok = false;
+						err = "unexpected UBC1 header flags/metadata/section count";
+					}
+					const int baseIdx = r.FindSection( "BASE" );
+					const int compIdx = r.FindSection( "COMP" );
+					if( ok && ( baseIdx < 0 || compIdx < 0 ||
+								( r.GetSection( compIdx ).flags & UBC_SEC_FLAG_BULK_MEDIA ) == 0 ||
+								( r.GetSection( compIdx ).offset & 63ULL ) != 0ULL ) )
+					{
+						ok = false;
+						err = "COMP flags or 64-B alignment mismatch";
+					}
+					if( ok )
+					{
+						idBinSpanReader baseSpan, compSpan;
+						ok = r.GetSectionSpanByIndex( baseIdx, baseSpan ) && r.GetSectionSpanByIndex( compIdx, compSpan );
+						const idJointQuat* diskBase = ok ? baseSpan.ReadArrayView<idJointQuat>( kNumJoints, 16 ) : nullptr;
+						const float* diskComp = ok ? compSpan.ReadArrayView<float>( kNumFrames * kNumComps + kFramePad, 64 ) : nullptr;
+						if( diskBase == nullptr || diskComp == nullptr )
+						{
+							ok = false;
+							err = "ReadArrayView failed on BASE/COMP";
+						}
+						else
+						{
+							for( int j = 0; j < kNumJoints; ++j )
+							{
+								if( diskBase[ j ].w != 0.0f )
+								{
+									ok = false;
+									err = "BASE joint w was not zeroed on disk";
+									break;
+								}
+							}
+							if( ok && diskComp[ kNumFrames * kNumComps ] != 0.0f )
+							{
+								ok = false;
+								err = "COMP trailing pad float was not zeroed on disk";
+							}
+						}
+					}
+				}
+				else
+				{
+					err = r.GetLastError();
+				}
+			}
+		}
+		report( "1. UBC1 'BANM' v102 write & strict wire validation", ok, err.IsEmpty() ? NULL : err.c_str() );
+	}
+
+	// 2. Single-slab zero-copy adoption directly from WriteBinaryUBCToMemory's idFile_Memory
+	//    (Gate BC-MEM-1: TAG_IDFILE delta == 0, TAG_MD5_ANIM delta == 0) + decode & re-write parity
+	{
+		bool ok = true;
+		idStr detail;
+
+		idFile_Memory mem( "banm_zerocopy" );
+		if( !idMD5Anim::WriteBinaryUBCToMemory( &mem, in, &detail ) )
+		{
+			ok = false;
+			if( detail.IsEmpty() )
+			{
+				detail = "WriteBinaryUBCToMemory failed";
+			}
+		}
+		else
+		{
+			const unsigned int idfileBefore = Mem_GetTagAllocationCount( TAG_IDFILE );
+			const unsigned int animBefore   = Mem_GetTagAllocationCount( TAG_MD5_ANIM );
+			const unsigned int totalBefore  = Mem_GetAllocationCount();
+
+			idMD5Anim anim;
+			const bool loaded = anim.LoadBinaryUBC( &mem, kDeclTs, true, kSrcTs, true, &detail );
+
+			const unsigned int idfileDelta = Mem_GetTagAllocationCount( TAG_IDFILE ) - idfileBefore;
+			const unsigned int animDelta   = Mem_GetTagAllocationCount( TAG_MD5_ANIM ) - animBefore;
+			const unsigned int totalDelta  = Mem_GetAllocationCount() - totalBefore;
+
+			if( !loaded || !anim.HasSlab() || !anim.SlabWasAdoptedZeroCopy() )
+			{
+				ok = false;
+				if( detail.IsEmpty() )
+				{
+					detail = "LoadBinaryUBC did not adopt single slab zero-copy";
+				}
+			}
+			else if( idfileDelta != 0 || animDelta != 0 || totalDelta != 0 )
+			{
+				ok = false;
+				detail.Format( "Gate BC-MEM-1 alloc delta non-zero (TAG_IDFILE=%u TAG_MD5_ANIM=%u total=%u)",
+							   idfileDelta, animDelta, totalDelta );
+			}
+			else if( anim.NumFrames() != kNumFrames || anim.NumJoints() != kNumJoints ||
+					 anim.Length() != kAnimLength || anim.TotalMovementDelta() != in.totaldelta )
+			{
+				ok = false;
+				detail = "scalar metadata mismatch after load";
+			}
+
+			// Verify single-frame & interpolated-frame decode + origin/bounds
+			if( ok )
+			{
+				const int indexes[ kNumJoints ] = { 0, 1, 2, 3 };
+				idJointQuat pose[ kNumJoints ];
+				anim.GetSingleFrame( 2, pose, indexes, kNumJoints );
+				if( std::fabs( pose[ 0 ].t.x - 2.0f ) > 1e-5f ||
+					std::fabs( pose[ 0 ].t.y - ( -1.0f ) ) > 1e-5f ||
+					std::fabs( pose[ 0 ].t.z - 0.25f ) > 1e-5f ||
+					std::fabs( pose[ 2 ].t.z - 32.0f ) > 1e-5f ||
+					std::fabs( pose[ 3 ].t.y - 3.0f ) > 1e-5f ||
+					std::fabs( pose[ 3 ].q.z - 0.2f ) > 1e-5f )
+				{
+					ok = false;
+					detail = "GetSingleFrame decoded values mismatch";
+				}
+
+				if( ok )
+				{
+					frameBlend_t blend{};
+					blend.cycleCount = 2;
+					blend.frame1     = 1;
+					blend.frame2     = 3;
+					blend.frontlerp  = 0.5f;
+					blend.backlerp   = 0.5f;
+					anim.GetInterpolatedFrame( blend, pose, indexes, kNumJoints );
+					// Expected origin.t = lerp(frame1=(1,-0.5,0.125), frame3=(3,-1.5,0.375), 0.5) + 2*(4,-2,0.5) = (10,-5,1.25)
+					if( std::fabs( pose[ 0 ].t.x - 10.0f ) > 1e-4f ||
+						std::fabs( pose[ 0 ].t.y - ( -5.0f ) ) > 1e-4f ||
+						std::fabs( pose[ 0 ].t.z - 1.25f ) > 1e-4f )
+					{
+						ok = false;
+						detail = "GetInterpolatedFrame values mismatch";
+					}
+				}
+
+				if( ok )
+				{
+					idVec3 originOut;
+					anim.GetOrigin( originOut, 0, 0 );
+					idBounds bndsOut;
+					anim.GetBounds( bndsOut, 0, 0 );
+					idBounds expectedBnds = bounds[ 0 ];
+					expectedBnds.AddBounds( bounds[ 1 ] );
+					if( originOut != vec3_origin || bndsOut != expectedBnds )
+					{
+						ok = false;
+						detail = "GetOrigin/GetBounds mismatch";
+					}
+				}
+
+				// Slab-backed re-serialization must be bit-for-bit identical
+				if( ok )
+				{
+					idFile_Memory rtMem( "banm_rt_second" );
+					if( !anim.WriteBinaryUBC( &rtMem, kSrcTs, kSrcLen, kDeclTs ) ||
+						( size_t )rtMem.Length64() != validBanmBytes.size() ||
+						memcmp( rtMem.GetDataPtr(), validBanmBytes.data(), validBanmBytes.size() ) != 0 )
+					{
+						ok = false;
+						detail = "re-serialized BANM bytes differ from original";
+					}
+				}
+			}
+		}
+
+		report( "2. Gate BC-MEM-1 zero-copy single-slab adopt, decode & bit-exact round-trip", ok, detail.IsEmpty() ? NULL : detail.c_str() );
+	}
+
+	// 3. Write-time uint16_t / int16_t overflow protection (never silently truncate!)
+	{
+		bool ok = true;
+		idFile_Memory dummy( "banm_overflow" );
+		ubcAnimWriteInput_t badJoints = in;
+		badJoints.numJoints = 32768;
+		if( idMD5Anim::WriteBinaryUBCToMemory( &dummy, badJoints ) )
+		{
+			ok = false;
+		}
+		ubcAnimWriteInput_t badComps = in;
+		badComps.numAnimatedComponents = 65536;
+		if( idMD5Anim::WriteBinaryUBCToMemory( &dummy, badComps ) )
+		{
+			ok = false;
+		}
+		report( "3. Write-time overflow guards (numJoints > 32767, numAnimatedComponents > 65535)", ok );
+	}
+
+	// 4. Malformed 'BANM' v102 fuzz suite (valid CRCs, invalid section payloads)
+	{
+		bool ok = !validBanmBytes.empty();
+		idStr detail;
+
+		auto expectReject = [&]( const char* caseName, const std::vector<byte>& mutated, ID_TIME_T declTs = 0, bool checkDecl = false )
+		{
+			if( TryLoadBanmBuffer( mutated, declTs, checkDecl ) )
+			{
+				ok = false;
+				if( detail.IsEmpty() )
+				{
+					detail = caseName;
+				}
+			}
+		};
+
+		if( ok )
+		{
+			// Fuzz 4a: Bad 'META' size (44 B instead of 48 B)
+			{
+				std::vector<byte> m = validBanmBytes;
+				ubcSectionEntry_t sec{};
+				const int idx = FindRawUbcSection( m, "META", sec );
+				if( idx >= 0 )
+				{
+					ubcSectionEntry_t* dir = reinterpret_cast<ubcSectionEntry_t*>( m.data() + sizeof( ubcHeader_t ) );
+					dir[ idx ].size = 44;
+					RecomputeUbcAnimCRCs( m );
+					expectReject( "fuzz_bad_meta_size", m );
+				}
+			}
+
+			// Fuzz 4b: OOB firstComponent (firstComponent + popcount(animBits) > numAnimatedComponents)
+			{
+				std::vector<byte> m = validBanmBytes;
+				ubcSectionEntry_t sec{};
+				if( FindRawUbcSection( m, "JHOT", sec ) >= 0 )
+				{
+					ubcAnimJointHot_t* hot = reinterpret_cast<ubcAnimJointHot_t*>( m.data() + sec.offset );
+					hot[ 3 ].firstComponent = 7; // popcount(ANIM_TY|ANIM_QZ) == 2 -> 7 + 2 = 9 > 8!
+					RecomputeUbcAnimCRCs( m );
+					expectReject( "fuzz_oob_firstComponent", m );
+				}
+			}
+
+			// Fuzz 4c: Truncated 'COMP' section (missing trailing jointFramePad float)
+			{
+				std::vector<byte> m = validBanmBytes;
+				ubcSectionEntry_t sec{};
+				const int idx = FindRawUbcSection( m, "COMP", sec );
+				if( idx >= 0 && sec.size >= 4 )
+				{
+					ubcSectionEntry_t* dir = reinterpret_cast<ubcSectionEntry_t*>( m.data() + sizeof( ubcHeader_t ) );
+					dir[ idx ].size -= 4;
+					RecomputeUbcAnimCRCs( m );
+					expectReject( "fuzz_truncated_comp", m );
+				}
+			}
+
+			// Fuzz 4d: Non-NUL-terminated 'STRS' (trailing byte != '\0')
+			{
+				std::vector<byte> m = validBanmBytes;
+				ubcSectionEntry_t sec{};
+				if( FindRawUbcSection( m, "STRS", sec ) >= 0 && sec.size >= 1 )
+				{
+					m[ ( size_t )( sec.offset + sec.size - 1 ) ] = 'X';
+					RecomputeUbcAnimCRCs( m );
+					expectReject( "fuzz_non_nul_strs_tail", m );
+				}
+			}
+
+			// Fuzz 4e: Leading 'STRS'[0] != '\0'
+			{
+				std::vector<byte> m = validBanmBytes;
+				ubcSectionEntry_t sec{};
+				if( FindRawUbcSection( m, "STRS", sec ) >= 0 && sec.size >= 1 )
+				{
+					m[ ( size_t )sec.offset ] = 'A';
+					RecomputeUbcAnimCRCs( m );
+					expectReject( "fuzz_non_nul_strs_head", m );
+				}
+			}
+
+			// Fuzz 4f: OOB nameStrOff in 'JHIE'
+			{
+				std::vector<byte> m = validBanmBytes;
+				ubcSectionEntry_t jhieSec{}, strsSec{};
+				if( FindRawUbcSection( m, "JHIE", jhieSec ) >= 0 && FindRawUbcSection( m, "STRS", strsSec ) >= 0 )
+				{
+					ubcAnimJointHie_t* hie = reinterpret_cast<ubcAnimJointHie_t*>( m.data() + jhieSec.offset );
+					hie[ 1 ].nameStrOff = ( uint32_t )strsSec.size;
+					RecomputeUbcAnimCRCs( m );
+					expectReject( "fuzz_oob_nameStrOff", m );
+				}
+			}
+
+			// Fuzz 4g: Invalid animBits (> 63)
+			{
+				std::vector<byte> m = validBanmBytes;
+				ubcSectionEntry_t sec{};
+				if( FindRawUbcSection( m, "JHOT", sec ) >= 0 )
+				{
+					ubcAnimJointHot_t* hot = reinterpret_cast<ubcAnimJointHot_t*>( m.data() + sec.offset );
+					hot[ 0 ].animBits = 0x40;
+					RecomputeUbcAnimCRCs( m );
+					expectReject( "fuzz_invalid_animBits", m );
+				}
+			}
+
+			// Fuzz 4h: Out-of-order parentNum (self-parent cycle)
+			{
+				std::vector<byte> m = validBanmBytes;
+				ubcSectionEntry_t sec{};
+				if( FindRawUbcSection( m, "JHIE", sec ) >= 0 )
+				{
+					ubcAnimJointHie_t* hie = reinterpret_cast<ubcAnimJointHie_t*>( m.data() + sec.offset );
+					hie[ 1 ].parentNum = 1;
+					RecomputeUbcAnimCRCs( m );
+					expectReject( "fuzz_bad_parentNum", m );
+				}
+			}
+
+			// Fuzz 4i: declSourceTimeStamp mismatch
+			expectReject( "fuzz_declSourceTimeStamp_mismatch", validBanmBytes, kDeclTs + 1LL, true );
+
+			// Fuzz 4j: jointFramePad == 0 in 'META'
+			{
+				std::vector<byte> m = validBanmBytes;
+				ubcSectionEntry_t sec{};
+				if( FindRawUbcSection( m, "META", sec ) >= 0 )
+				{
+					ubcAnimMeta_t* meta = reinterpret_cast<ubcAnimMeta_t*>( m.data() + sec.offset );
+					meta->jointFramePad = 0;
+					RecomputeUbcAnimCRCs( m );
+					expectReject( "fuzz_zero_jointFramePad", m );
+				}
+			}
+
+			// Fuzz 4k: Non-finite totaldelta in 'META'
+			{
+				std::vector<byte> m = validBanmBytes;
+				ubcSectionEntry_t sec{};
+				if( FindRawUbcSection( m, "META", sec ) >= 0 )
+				{
+					ubcAnimMeta_t* meta = reinterpret_cast<ubcAnimMeta_t*>( m.data() + sec.offset );
+					meta->totaldelta[ 0 ] = std::numeric_limits<float>::quiet_NaN();
+					RecomputeUbcAnimCRCs( m );
+					expectReject( "fuzz_nan_totaldelta", m );
+				}
+			}
+		}
+
+		report( "4. Malformed 'BANM' v102 fuzz suite (11 cases)", ok, detail.IsEmpty() ? NULL : detail.c_str() );
+	}
+
+	if( failures == 0 )
+	{
+		common->Printf( "bcAnimSelfTest: PASS\n" );
+	}
+	else
+	{
+		common->Printf( "bcAnimSelfTest: FAIL (%d failures)\n", failures );
+	}
 }

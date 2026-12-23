@@ -33,6 +33,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "precompiled.h"
 #pragma hdrstop
 
+#include "TraceSkinCache.h"
 #include "imgui.h"
 
 #if defined(USE_INTRINSICS_SSE)
@@ -804,6 +805,7 @@ void R_InitCommands()
 	cmdSystem->AddCommand( "fxVolumeSet", R_FxVolumeSet_f, CMD_FL_RENDERER, "inspects or overrides live WP-SPRITE-FX 3D FX volumes" );
 	cmdSystem->AddCommand( "editFxVolumes", ImGuiTools::Cmd_EditFxVolumes_f, CMD_FL_RENDERER | CMD_FL_TOOL, "toggles the in-game ImGui FX Volume live-tweaker" );
 	cmdSystem->AddCommand( "skinCensus", R_SkinCensus_f, CMD_FL_RENDERER, "prints skinning and animation telemetry census: skinCensus [reset|N]" );
+	cmdSystem->AddCommand( "traceSkinCacheStats", R_TraceSkinCacheStats_f, CMD_FL_RENDERER, "prints or resets WP-CQ3 traceSkinCache_t statistics: traceSkinCacheStats [reset]" );
 	cmdSystem->AddCommand( "frontendCensus", R_FrontendCensus_f, CMD_FL_RENDERER, "prints or resets WP-AD0 frontend cull/light/model census: frontendCensus [reset]" );
 	R_LightListInitCommands();		// F1: the light lists' commands
 }

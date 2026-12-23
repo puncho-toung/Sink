@@ -688,7 +688,7 @@ void idCollisionModelManagerLocal::ConvertBrush( cm_model_t* model, const idMapB
 	}
 	// create brush for position test
 	brush = AllocBrush( model, mapBrush->GetNumSides() );
-	brush->checkcount = 0;
+	brush->checkIndex = -1;
 	brush->contents = contents;
 	brush->material = material;
 	brush->primitiveNum = primitiveNum;
@@ -838,10 +838,10 @@ int CM_GetNodeContents( cm_node_t* node )
 
 /*
 ==================
-idCollisionModelManagerLocal::RemapEdges
+idCollisionModelManagerLocal::RemapEdges_r
 ==================
 */
-void idCollisionModelManagerLocal::RemapEdges( cm_node_t* node, int* edgeRemap )
+void idCollisionModelManagerLocal::RemapEdges_r( cm_node_t* node, int* edgeRemap, cmVisitedSet_t& visited )
 {
 	cm_polygonRef_t* pref;
 	cm_polygon_t* p;
@@ -853,11 +853,10 @@ void idCollisionModelManagerLocal::RemapEdges( cm_node_t* node, int* edgeRemap )
 		{
 			p = pref->p;
 			// if we checked this polygon already
-			if( p->checkcount == checkCount )
+			if( !visited.Visit( p ) )
 			{
 				continue;
 			}
-			p->checkcount = checkCount;
 			for( i = 0; i < p->numEdges; i++ )
 			{
 				if( p->edges[i] < 0 )
@@ -875,9 +874,25 @@ void idCollisionModelManagerLocal::RemapEdges( cm_node_t* node, int* edgeRemap )
 			break;
 		}
 
-		RemapEdges( node->children[1], edgeRemap );
+		RemapEdges_r( node->children[1], edgeRemap, visited );
 		node = node->children[0];
 	}
+}
+
+/*
+==================
+idCollisionModelManagerLocal::RemapEdges
+==================
+*/
+void idCollisionModelManagerLocal::RemapEdges( cm_node_t* node, int* edgeRemap, int expectedPolygons )
+{
+	if( node == NULL )
+	{
+		return;
+	}
+	cmVisitedSet_t visited;
+	visited.Reserve( expectedPolygons );
+	RemapEdges_r( node, edgeRemap, visited );
 }
 
 /*
@@ -935,8 +950,7 @@ void idCollisionModelManagerLocal::OptimizeArrays( cm_model_t* model )
 		}
 	}
 	// change polygon edge indexes
-	NextCheckCount();
-	RemapEdges( model->node, remap );
+	RemapEdges( model->node, remap, model->numPolygons );
 	model->numEdges = newNumEdges;
 
 	Mem_Free( remap );
@@ -995,7 +1009,7 @@ static ID_INLINE int CM_PolygonIdKey( const cm_polygon_t* p )
 idCollisionModelManagerLocal::AllocPolygonIds
 ================
 */
-void idCollisionModelManagerLocal::AllocPolygonIds( cm_model_t* model, int numPolygons )
+void idCollisionModelManagerLocal::AllocPolygonIds( cm_model_t* model, int numPolygons ) const
 {
 	numPolygons = Max( numPolygons, 1 );
 	Mem_Free( model->polygonsById );
@@ -1010,7 +1024,7 @@ void idCollisionModelManagerLocal::AllocPolygonIds( cm_model_t* model, int numPo
 idCollisionModelManagerLocal::AddPolygonId
 ================
 */
-void idCollisionModelManagerLocal::AddPolygonId( cm_model_t* model, cm_polygon_t* p )
+void idCollisionModelManagerLocal::AddPolygonId( cm_model_t* model, cm_polygon_t* p ) const
 {
 	if( model->numPolygonIds >= model->maxPolygonIds )
 	{
@@ -1115,13 +1129,10 @@ idCollisionModelManagerLocal::FinishModel
 void idCollisionModelManagerLocal::FinishModel( cm_model_t* model )
 {
 	// try to merge polygons
-	NextCheckCount();
 	MergeTreePolygons( model, model->node );
 	// find internal edges (no mesh can ever collide with internal edges)
-	NextCheckCount();
 	FindInternalEdges( model, model->node );
 	// calculate edge normals
-	NextCheckCount();
 	CalculateEdgeNormals( model, model->node );
 
 	//common->Printf( "%s vertex hash spread is %d\n", model->name.c_str(), cm_vertexHash->GetSpread() );
@@ -1143,6 +1154,7 @@ void idCollisionModelManagerLocal::FinishModel( cm_model_t* model )
 						model->numBrushRefs * sizeof( cm_brushRef_t );
 
 	NumberPolygons( model );	//puncho - OQ-B4: after the merges, when the polygons are final
+	AssignCheckIndices( model );
 }
 
 static const byte BCM_VERSION = 100;
@@ -1279,14 +1291,16 @@ cm_model_t* idCollisionModelManagerLocal::LoadLegacyBinaryModelFromFile( idFile*
 		model->vertices = ( cm_vertex_t* ) Mem_ClearedAlloc( ( size_t )expectedVertices * sizeof( cm_vertex_t ), TAG_COLLISION );
 		for( int i = 0; i < expectedVertices; i++ )
 		{
+			unsigned int dummyCheck = 0u;
+			unsigned int dummySide = 0u;
+			unsigned int dummySideSet = 0u;
 			if( file->ReadBig( model->vertices[ i ].p ) != sizeof( model->vertices[ i ].p ) ||
-				file->ReadBig( model->vertices[ i ].checkcount ) != sizeof( model->vertices[ i ].checkcount ) ||
-				file->ReadBig( model->vertices[ i ].side ) != sizeof( model->vertices[ i ].side ) ||
-				file->ReadBig( model->vertices[ i ].sideSet ) != sizeof( model->vertices[ i ].sideSet ) )
+				file->ReadBig( dummyCheck ) != sizeof( dummyCheck ) ||
+				file->ReadBig( dummySide ) != sizeof( dummySide ) ||
+				file->ReadBig( dummySideSet ) != sizeof( dummySideSet ) )
 			{
 				return failCleanup();
 			}
-			model->vertices[ i ].checkcount = 0;
 		}
 	}
 
@@ -1297,18 +1311,20 @@ cm_model_t* idCollisionModelManagerLocal::LoadLegacyBinaryModelFromFile( idFile*
 		model->edges = ( cm_edge_t* ) Mem_ClearedAlloc( ( size_t )expectedEdges * sizeof( cm_edge_t ), TAG_COLLISION );
 		for( int i = 0; i < expectedEdges; i++ )
 		{
-			if( file->ReadBig( model->edges[ i ].checkcount ) != sizeof( model->edges[ i ].checkcount ) ||
+			unsigned int dummyCheck = 0u;
+			unsigned int dummySide = 0u;
+			unsigned int dummySideSet = 0u;
+			if( file->ReadBig( dummyCheck ) != sizeof( dummyCheck ) ||
 				file->ReadBig( model->edges[ i ].internal ) != sizeof( model->edges[ i ].internal ) ||
 				file->ReadBig( model->edges[ i ].numUsers ) != sizeof( model->edges[ i ].numUsers ) ||
-				file->ReadBig( model->edges[ i ].side ) != sizeof( model->edges[ i ].side ) ||
-				file->ReadBig( model->edges[ i ].sideSet ) != sizeof( model->edges[ i ].sideSet ) ||
+				file->ReadBig( dummySide ) != sizeof( dummySide ) ||
+				file->ReadBig( dummySideSet ) != sizeof( dummySideSet ) ||
 				file->ReadBig( model->edges[ i ].vertexNum[ 0 ] ) != sizeof( model->edges[ i ].vertexNum[ 0 ] ) ||
 				file->ReadBig( model->edges[ i ].vertexNum[ 1 ] ) != sizeof( model->edges[ i ].vertexNum[ 1 ] ) ||
 				file->ReadBig( model->edges[ i ].normal ) != sizeof( model->edges[ i ].normal ) )
 			{
 				return failCleanup();
 			}
-			model->edges[ i ].checkcount = 0;
 
 			const int v0 = model->edges[ i ].vertexNum[ 0 ];
 			const int v1 = model->edges[ i ].vertexNum[ 1 ];
@@ -1450,14 +1466,15 @@ cm_model_t* idCollisionModelManagerLocal::LoadLegacyBinaryModelFromFile( idFile*
 		polys[ i ] = poly;
 		poly->numEdges = numEdges;
 		poly->material = ( materialIndex >= 0 ) ? materials[ materialIndex ] : NULL;
+		unsigned int dummyCheck = 0u;
 		if( file->ReadBig( poly->bounds ) != sizeof( poly->bounds ) ||
-			file->ReadBig( poly->checkcount ) != sizeof( poly->checkcount ) ||
+			file->ReadBig( dummyCheck ) != sizeof( dummyCheck ) ||
 			file->ReadBig( poly->contents ) != sizeof( poly->contents ) ||
 			file->ReadBig( poly->plane ) != sizeof( poly->plane ) )
 		{
 			return failCleanup();
 		}
-		poly->checkcount = 0;
+		poly->checkIndex = -1;
 		if( numEdges > 0 )
 		{
 			if( file->ReadBigArray( poly->edges, numEdges ) != ( size_t )numEdges * sizeof( poly->edges[ 0 ] ) )
@@ -1497,14 +1514,15 @@ cm_model_t* idCollisionModelManagerLocal::LoadLegacyBinaryModelFromFile( idFile*
 		brushes[ i ] = brush;
 		brush->numPlanes = numPlanes;
 		brush->material = ( materialIndex >= 0 ) ? materials[ materialIndex ] : NULL;
-		if( file->ReadBig( brush->checkcount ) != sizeof( brush->checkcount ) ||
+		unsigned int dummyCheck = 0u;
+		if( file->ReadBig( dummyCheck ) != sizeof( dummyCheck ) ||
 			file->ReadBig( brush->bounds ) != sizeof( brush->bounds ) ||
 			file->ReadBig( brush->contents ) != sizeof( brush->contents ) ||
 			file->ReadBig( brush->primitiveNum ) != sizeof( brush->primitiveNum ) )
 		{
 			return failCleanup();
 		}
-		brush->checkcount = 0;
+		brush->checkIndex = -1;
 		if( numPlanes > 0 )
 		{
 			if( file->ReadBigArray( brush->planes, numPlanes ) != ( size_t )numPlanes * sizeof( brush->planes[ 0 ] ) )
@@ -1679,6 +1697,7 @@ cm_model_t* idCollisionModelManagerLocal::LoadLegacyBinaryModelFromFile( idFile*
 		AddPolygonId( model, polys[ i ] );
 	}
 	//puncho end
+	AssignCheckIndices( model );
 
 	model->usedMemory = model->numVertices * sizeof( cm_vertex_t ) +
 						model->numEdges * sizeof( cm_edge_t ) +
@@ -1943,20 +1962,21 @@ void idCollisionModelManagerLocal::WriteBinaryModelToFile( cm_model_t* model, id
 	file->WriteBig( model->numRemovedPolys );
 	file->WriteBig( model->numMergedPolys );
 
+	const unsigned int zeroU32 = 0u;
 	for( int i = 0; i < model->numVertices; i++ )
 	{
 		file->WriteBig( model->vertices[i].p );
-		file->WriteBig( model->vertices[i].checkcount );
-		file->WriteBig( model->vertices[i].side );
-		file->WriteBig( model->vertices[i].sideSet );
+		file->WriteBig( zeroU32 );
+		file->WriteBig( zeroU32 );
+		file->WriteBig( zeroU32 );
 	}
 	for( int i = 0; i < model->numEdges; i++ )
 	{
-		file->WriteBig( model->edges[i].checkcount );
+		file->WriteBig( zeroU32 );
 		file->WriteBig( model->edges[i].internal );
 		file->WriteBig( model->edges[i].numUsers );
-		file->WriteBig( model->edges[i].side );
-		file->WriteBig( model->edges[i].sideSet );
+		file->WriteBig( zeroU32 );
+		file->WriteBig( zeroU32 );
 		file->WriteBig( model->edges[i].vertexNum[0] );
 		file->WriteBig( model->edges[i].vertexNum[1] );
 		file->WriteBig( model->edges[i].normal );
@@ -2038,7 +2058,7 @@ void idCollisionModelManagerLocal::WriteBinaryModelToFile( cm_model_t* model, id
 		file->WriteBig( ( int )CM_WriteFindIndex( materials, materialIndex, polys[i]->material ) );
 		file->WriteBig( polys[i]->numEdges );
 		file->WriteBig( polys[i]->bounds );
-		file->WriteBig( polys[i]->checkcount );
+		file->WriteBig( zeroU32 );
 		file->WriteBig( polys[i]->contents );
 		file->WriteBig( polys[i]->plane );
 		file->WriteBigArray( polys[i]->edges, polys[i]->numEdges );
@@ -2047,7 +2067,7 @@ void idCollisionModelManagerLocal::WriteBinaryModelToFile( cm_model_t* model, id
 	{
 		file->WriteBig( ( int )CM_WriteFindIndex( materials, materialIndex, brushes[i]->material ) );
 		file->WriteBig( brushes[i]->numPlanes );
-		file->WriteBig( brushes[i]->checkcount );
+		file->WriteBig( zeroU32 );
 		file->WriteBig( brushes[i]->bounds );
 		file->WriteBig( brushes[i]->contents );
 		file->WriteBig( brushes[i]->primitiveNum );

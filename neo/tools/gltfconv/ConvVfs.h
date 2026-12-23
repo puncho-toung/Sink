@@ -31,7 +31,7 @@ struct VfsEntry
 class ConvVfs
 {
 public:
-	// Mounts baseDir: loose files > .pk4 (reverse-lex wins) > .resources (_common > _ordered > maps/*).
+	// Mounts baseDir: loose files > .smf > .pk4 (reverse-lex wins) > .resources (_common > _ordered > maps/*).
 	bool MountDir( const std::string& baseDir, std::string& outErr );
 
 	bool Exists( const std::string& vpath ) const;

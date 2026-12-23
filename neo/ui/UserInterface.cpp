@@ -132,7 +132,10 @@ void idUserInterfaceManagerLocal::Preload( const char* mapName )
 
 	if( mapName != NULL && mapName[ 0 ] != '\0' )
 	{
-		mapParser.LoadFromFile( va( "generated/guis/%s.bgui", mapName ) );
+		if( !mapParser.LoadFromFile( va( "generated/guis/%s.bgui", mapName ) ) )
+		{
+			mapParser.Clear();
+		}
 	}
 }
 

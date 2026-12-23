@@ -115,6 +115,8 @@ private:
 	int						video_stream_index;
 	int						audio_stream_index; //GK: Make extra indexer for audio
 	AVFormatContext*		fmt_ctx;
+	AVIOContext*			avio_ctx;
+	idFile*					ffmpegFile;
 	AVFrame*				frame;
 	AVFrame*				frame2;
 	AVFrame*				frame3; //GK: make extra frame for audio
@@ -135,6 +137,7 @@ private:
 	SwrContext*				swr_ctx;
 	cinData_t				ImageForTimeFFMPEG( int milliseconds, nvrhi::ICommandList* commandList );
 	bool					InitFromFFMPEGFile( const char* qpath, bool looping, nvrhi::ICommandList* commandList );
+	void					CleanupFFMPEG();
 	void					FFMPEGReset();
 	std::queue<uint8_t*>	lagBuffer;
 	std::queue<int>			lagBufSize;
@@ -297,6 +300,10 @@ void idCinematic::InitCinematic()
 	vq4 = ( word* )Mem_Alloc( 256 * 64 * 4 * sizeof( word ), TAG_CINEMATIC );
 	vq8 = ( word* )Mem_Alloc( 256 * 256 * 4 * sizeof( word ), TAG_CINEMATIC );
 
+#if !defined( ID_RETAIL ) && defined( USE_BINKDEC )
+	extern void R_BinkSelfTest_f( const idCmdArgs& args );
+	cmdSystem->AddCommand( "binkSelfTest", R_BinkSelfTest_f, CMD_FL_RENDERER, "verifies libbinkdec hardening, streaming VFS read-ahead, and non-16-aligned decode" );
+#endif
 }
 
 /*
@@ -468,6 +475,8 @@ idCinematicLocal::idCinematicLocal()
 	dec_ctx = NULL;
 	dec_ctx2 = NULL;
 	fmt_ctx = NULL;
+	avio_ctx = NULL;
+	ffmpegFile = NULL;
 	video_stream_index = -1;
 	audio_stream_index = -1;
 	hasplanar = false;
@@ -627,6 +636,116 @@ const char* GetSampleFormat( AVSampleFormat sample_fmt )
 	}
 }
 
+static const int FFMPEG_AVIO_BUFFER_SIZE = 32768;
+
+static int FFmpegVfsReadPacket( void* opaque, uint8_t* buf, int buf_size )
+{
+	idFile* f = static_cast<idFile*>( opaque );
+	if( f == NULL || buf == NULL || buf_size <= 0 )
+	{
+		return AVERROR_EOF;
+	}
+	const int got = f->Read( buf, buf_size );
+	return ( got > 0 ) ? got : AVERROR_EOF;
+}
+
+static int64_t FFmpegVfsSeek( void* opaque, int64_t offset, int whence )
+{
+	idFile* f = static_cast<idFile*>( opaque );
+	if( f == NULL )
+	{
+		return -1;
+	}
+	const int baseWhence = whence & ~AVSEEK_FORCE;
+	if( baseWhence == AVSEEK_SIZE )
+	{
+		return f->Length64();
+	}
+	int res = -1;
+	if( baseWhence == SEEK_SET )
+	{
+		res = f->Seek64( offset, FS_SEEK_SET );
+	}
+	else if( baseWhence == SEEK_CUR )
+	{
+		res = f->Seek64( offset, FS_SEEK_CUR );
+	}
+	else if( baseWhence == SEEK_END )
+	{
+		const int64 len = f->Length64();
+		if( len < 0 || offset > 0 || offset < -len )
+		{
+			return -1;
+		}
+		res = f->Seek64( len + offset, FS_SEEK_SET );
+	}
+	else
+	{
+		return -1;
+	}
+	return ( res == 0 ) ? f->Tell64() : -1;
+}
+
+/*
+==============
+idCinematicLocal::CleanupFFMPEG
+==============
+*/
+void idCinematicLocal::CleanupFFMPEG()
+{
+	if( cinematicAudio != NULL )
+	{
+		cinematicAudio->ShutdownAudio();
+		delete cinematicAudio;
+		cinematicAudio = NULL;
+	}
+	if( image != NULL )
+	{
+		Mem_Free( ( void* )image );
+		image = NULL;
+		buf = NULL;
+	}
+	if( img_convert_ctx )
+	{
+		sws_freeContext( img_convert_ctx );
+		img_convert_ctx = NULL;
+	}
+	if( dec_ctx2 )
+	{
+		avcodec_free_context( &dec_ctx2 );
+	}
+	if( swr_ctx )
+	{
+		swr_free( &swr_ctx );
+	}
+	while( !lagBuffer.empty() )
+	{
+		av_freep( &lagBuffer.front() );
+		lagBuffer.pop();
+		lagBufSize.pop();
+	}
+	if( dec_ctx )
+	{
+		avcodec_free_context( &dec_ctx );
+	}
+	if( fmt_ctx )
+	{
+		avformat_close_input( &fmt_ctx );
+	}
+	if( avio_ctx )
+	{
+		av_freep( &avio_ctx->buffer );
+		avio_context_free( &avio_ctx );
+	}
+	if( ffmpegFile )
+	{
+		fileSystem->CloseFile( ffmpegFile );
+		ffmpegFile = NULL;
+	}
+	video_stream_index = -1;
+	audio_stream_index = -1;
+}
+
 /*
 ==============
 idCinematicLocal::InitFromFFMPEGFile
@@ -636,64 +755,80 @@ bool idCinematicLocal::InitFromFFMPEGFile( const char* qpath, bool amilooping, n
 {
 	int ret;
 	int ret2;
-	int file_size;
+	int64 file_size = 0;
 	char error[64];
+	CleanupFFMPEG();
 	looping = amilooping;
 	startTime = 0;
 	isRoQ = false;
 	CIN_HEIGHT = DEFAULT_CIN_HEIGHT;
 	CIN_WIDTH  =  DEFAULT_CIN_WIDTH;
 
-	idStr fullpath;
 	idFile* testFile = fileSystem->OpenFileRead( qpath );
-	if( testFile )
-	{
-		fullpath = testFile->GetFullPath();
-		file_size = testFile->Length();
-		fileSystem->CloseFile( testFile );
-	}
 	// RB: case sensitivity HACK for Linux
-	else if( idStr::Cmpn( qpath, "sound/vo", 8 ) == 0 )
+	if( testFile == NULL && idStr::Cmpn( qpath, "sound/vo", 8 ) == 0 )
 	{
 		idStr newPath( qpath );
 		newPath.Replace( "sound/vo", "sound/VO" );
-
 		testFile = fileSystem->OpenFileRead( newPath );
-		if( testFile )
-		{
-			fullpath = testFile->GetFullPath();
-			file_size = testFile->Length();
-			fileSystem->CloseFile( testFile );
-		}
-		else
-		{
-			common->Warning( "idCinematic: Cannot open FFMPEG video file: '%s', %d\n", qpath, looping );
-			return false;
-		}
 	}
-
-	//idStr fullpath = fileSystem->RelativePathToOSPath( qpath, "fs_basepath" );
-
-	if( ( ret = avformat_open_input( &fmt_ctx, fullpath, NULL, NULL ) ) < 0 )
+	// SRS: case sensitivity HACK for Linux .RoQ extension
+	if( testFile == NULL )
 	{
-		// SRS - another case sensitivity HACK for Linux, this time for ffmpeg and RoQ files
+		idStr roqPath( qpath );
 		idStr ext;
-		fullpath.ExtractFileExtension( ext );
+		roqPath.ExtractFileExtension( ext );
 		if( idStr::Cmp( ext.c_str(), "roq" ) == 0 )
 		{
-			// SRS - If ffmpeg can't open .roq file, then try again with .RoQ extension instead
-			fullpath.Replace( ".roq", ".RoQ" );
-			ret = avformat_open_input( &fmt_ctx, fullpath, NULL, NULL );
+			roqPath.Replace( ".roq", ".RoQ" );
+			testFile = fileSystem->OpenFileRead( roqPath );
 		}
-		if( ret < 0 )
-		{
-			common->Warning( "idCinematic: Cannot open FFMPEG video file: '%s', %d\n", qpath, looping );
-			return false;
-		}
+	}
+	if( testFile == NULL )
+	{
+		common->Warning( "idCinematic: Cannot open FFMPEG video file: '%s', %d\n", qpath, looping );
+		return false;
+	}
+
+	ffmpegFile = testFile;
+	file_size = ffmpegFile->Length64();
+
+	uint8_t* avioBuffer = static_cast<uint8_t*>( av_malloc( FFMPEG_AVIO_BUFFER_SIZE ) );
+	if( avioBuffer == NULL )
+	{
+		common->Warning( "idCinematic: Out of memory allocating AVIO buffer for '%s'\n", qpath );
+		CleanupFFMPEG();
+		return false;
+	}
+	avio_ctx = avio_alloc_context( avioBuffer, FFMPEG_AVIO_BUFFER_SIZE, 0, ffmpegFile, &FFmpegVfsReadPacket, NULL, &FFmpegVfsSeek );
+	if( avio_ctx == NULL )
+	{
+		av_free( avioBuffer );
+		common->Warning( "idCinematic: Cannot allocate AVIOContext for '%s'\n", qpath );
+		CleanupFFMPEG();
+		return false;
+	}
+
+	fmt_ctx = avformat_alloc_context();
+	if( fmt_ctx == NULL )
+	{
+		common->Warning( "idCinematic: Cannot allocate AVFormatContext for '%s'\n", qpath );
+		CleanupFFMPEG();
+		return false;
+	}
+	fmt_ctx->pb = avio_ctx;
+	fmt_ctx->flags |= AVFMT_FLAG_CUSTOM_IO;
+
+	if( ( ret = avformat_open_input( &fmt_ctx, qpath, NULL, NULL ) ) < 0 )
+	{
+		common->Warning( "idCinematic: Cannot open FFMPEG video file: '%s', %d\n", qpath, looping );
+		CleanupFFMPEG();
+		return false;
 	}
 	if( ( ret = avformat_find_stream_info( fmt_ctx, NULL ) ) < 0 )
 	{
 		common->Warning( "idCinematic: Cannot find stream info: '%s', %d\n", qpath, looping );
+		CleanupFFMPEG();
 		return false;
 	}
 	/* select the video stream */
@@ -701,6 +836,7 @@ bool idCinematicLocal::InitFromFFMPEGFile( const char* qpath, bool amilooping, n
 	if( ret < 0 )
 	{
 		common->Warning( "idCinematic: Cannot find a video stream in: '%s', %d\n", qpath, looping );
+		CleanupFFMPEG();
 		return false;
 	}
 	video_stream_index = ret;
@@ -718,6 +854,7 @@ bool idCinematicLocal::InitFromFFMPEGFile( const char* qpath, bool amilooping, n
 	{
 		av_strerror( ret, error, sizeof( error ) );
 		common->Warning( "idCinematic: Cannot open video decoder for: '%s', %d, with error: %s\n", qpath, looping, error );
+		CleanupFFMPEG();
 		return false;
 	}
 	//GK:Begin
@@ -888,41 +1025,115 @@ idCinematicLocal::InitFromBinkDecFile
 ==============
 */
 #ifdef USE_BINKDEC
+static int32_t BinkVfsRead( void* user, uint8_t* dst, uint32_t bytes )
+{
+	idFile* f = static_cast<idFile*>( user );
+	if( f == NULL || dst == NULL || bytes == 0u )
+	{
+		return 0;
+	}
+	const int want = ( bytes > static_cast<uint32_t>( INT_MAX ) ) ? INT_MAX : static_cast<int>( bytes );
+	const int r = f->Read( dst, want );
+	return ( r > 0 ) ? r : 0;
+}
+
+static int64_t BinkVfsSeek( void* user, int64_t offset, int origin )
+{
+	idFile* f = static_cast<idFile*>( user );
+	if( f == NULL )
+	{
+		return -1;
+	}
+	int res = -1;
+	if( origin == 1 ) // BinkCommon::FileStream::kSeekStart
+	{
+		res = f->Seek64( offset, FS_SEEK_SET );
+	}
+	else if( origin == 0 ) // BinkCommon::FileStream::kSeekCurrent
+	{
+		res = f->Seek64( offset, FS_SEEK_CUR );
+	}
+	else if( origin == 2 ) // BinkCommon::FileStream::kSeekEnd
+	{
+		const int64 len = f->Length64();
+		if( len < 0 || offset > 0 || offset < -len )
+		{
+			return -1;
+		}
+		res = f->Seek64( len + offset, FS_SEEK_SET );
+	}
+	else
+	{
+		return -1;
+	}
+	return ( res == 0 ) ? f->Tell64() : -1;
+}
+
+static int64_t BinkVfsTell( void* user )
+{
+	idFile* f = static_cast<idFile*>( user );
+	return ( f != NULL ) ? f->Tell64() : -1;
+}
+
+static int64_t BinkVfsLength( void* user )
+{
+	idFile* f = static_cast<idFile*>( user );
+	return ( f != NULL ) ? f->Length64() : -1;
+}
+
+static void BinkVfsClose( void* user )
+{
+	if( user != NULL )
+	{
+		fileSystem->CloseFile( static_cast<idFile*>( user ) );
+	}
+}
+
 bool idCinematicLocal::InitFromBinkDecFile( const char* qpath, bool amilooping, nvrhi::ICommandList* commandList )
 {
+	if( binkHandle.isValid )
+	{
+		memset( yuvBuffer, 0, sizeof( yuvBuffer ) );
+		Bink_Close( binkHandle );
+	}
+	if( cinematicAudio != NULL )
+	{
+		cinematicAudio->ShutdownAudio();
+		delete cinematicAudio;
+		cinematicAudio = NULL;
+	}
+
 	looping = amilooping;
 	startTime = 0;
 	isRoQ = false;
 	CIN_HEIGHT = DEFAULT_CIN_HEIGHT;
 	CIN_WIDTH  =  DEFAULT_CIN_WIDTH;
 
-	idStr fullpath;
-	idFile* testFile = fileSystem->OpenFileRead( qpath );
-	if( testFile )
-	{
-		fullpath = testFile->GetFullPath();
-		fileSystem->CloseFile( testFile );
-	}
+	idFile* binkFile = fileSystem->OpenFileRead( qpath );
 	// RB: case sensitivity HACK for Linux
-	else if( idStr::Cmpn( qpath, "sound/vo", 8 ) == 0 )
+	if( binkFile == NULL && idStr::Cmpn( qpath, "sound/vo", 8 ) == 0 )
 	{
 		idStr newPath( qpath );
 		newPath.Replace( "sound/vo", "sound/VO" );
-
-		testFile = fileSystem->OpenFileRead( newPath );
-		if( testFile )
-		{
-			fullpath = testFile->GetFullPath();
-			fileSystem->CloseFile( testFile );
-		}
-		else
-		{
-			common->Warning( "idCinematic: Cannot open Bink video file: '%s', %d\n", qpath, looping );
-			return false;
-		}
+		binkFile = fileSystem->OpenFileRead( newPath );
+	}
+	if( binkFile == NULL )
+	{
+		common->Warning( "idCinematic: Cannot open Bink video file: '%s', %d\n", qpath, looping );
+		return false;
 	}
 
-	binkHandle = Bink_Open( fullpath );
+	BinkStreamCallbacks callbacks = {};
+	callbacks.user   = binkFile;
+	callbacks.read   = &BinkVfsRead;
+	callbacks.seek   = &BinkVfsSeek;
+	callbacks.tell   = &BinkVfsTell;
+	callbacks.length = &BinkVfsLength;
+	callbacks.close  = &BinkVfsClose;
+
+	// Ownership of binkFile transfers to Bink_OpenStream; callbacks.close invokes
+	// fileSystem->CloseFile exactly once on open failure or later in Bink_Close().
+	binkHandle = Bink_OpenStream( callbacks );
 	if( !binkHandle.isValid )
 	{
 		common->Warning( "idCinematic: Cannot open Bink video file: '%s', %d\n", qpath, looping );
@@ -988,6 +1199,525 @@ void idCinematicLocal::BinkDecReset()
 	Bink_GotoFrame( binkHandle, 0 );
 	status = FMV_LOOPED;
 }
+
+#if !defined( ID_RETAIL )
+struct binkMemStream_t
+{
+	const uint8_t*	data;
+	int64_t			len;
+	int64_t			pos;
+	int				closeCount;
+};
+
+static int32_t BinkMemRead( void* user, uint8_t* dst, uint32_t bytes )
+{
+	binkMemStream_t* s = static_cast<binkMemStream_t*>( user );
+	if( s == NULL || dst == NULL || bytes == 0u || s->pos >= s->len )
+	{
+		return 0;
+	}
+	const int64_t avail = s->len - s->pos;
+	const uint32_t take = ( static_cast<int64_t>( bytes ) < avail ) ? bytes : static_cast<uint32_t>( avail );
+	memcpy( dst, s->data + s->pos, take );
+	s->pos += static_cast<int64_t>( take );
+	return static_cast<int32_t>( take );
+}
+
+static int64_t BinkMemSeek( void* user, int64_t offset, int origin )
+{
+	binkMemStream_t* s = static_cast<binkMemStream_t*>( user );
+	if( s == NULL )
+	{
+		return -1;
+	}
+	int64_t target = 0;
+	if( origin == 1 )
+	{
+		target = offset;
+	}
+	else if( origin == 0 )
+	{
+		target = s->pos + offset;
+	}
+	else if( origin == 2 )
+	{
+		target = s->len + offset;
+	}
+	else
+	{
+		return -1;
+	}
+	if( target < 0 || target > s->len )
+	{
+		return -1;
+	}
+	s->pos = target;
+	return s->pos;
+}
+
+static int64_t BinkMemTell( void* user )
+{
+	binkMemStream_t* s = static_cast<binkMemStream_t*>( user );
+	return ( s != NULL ) ? s->pos : -1;
+}
+
+static int64_t BinkMemLength( void* user )
+{
+	binkMemStream_t* s = static_cast<binkMemStream_t*>( user );
+	return ( s != NULL ) ? s->len : -1;
+}
+
+static void BinkMemClose( void* user )
+{
+	binkMemStream_t* s = static_cast<binkMemStream_t*>( user );
+	if( s != NULL )
+	{
+		s->closeCount++;
+	}
+}
+
+static BinkStreamCallbacks BinkMakeMemCallbacks( binkMemStream_t& s )
+{
+	BinkStreamCallbacks cb = {};
+	cb.user   = &s;
+	cb.read   = &BinkMemRead;
+	cb.seek   = &BinkMemSeek;
+	cb.tell   = &BinkMemTell;
+	cb.length = &BinkMemLength;
+	cb.close  = &BinkMemClose;
+	return cb;
+}
+
+static void BinkPutU32LE( uint8_t* dst, uint32_t v )
+{
+	dst[0] = static_cast<uint8_t>( v & 0xFFu );
+	dst[1] = static_cast<uint8_t>( ( v >> 8 ) & 0xFFu );
+	dst[2] = static_cast<uint8_t>( ( v >> 16 ) & 0xFFu );
+	dst[3] = static_cast<uint8_t>( ( v >> 24 ) & 0xFFu );
+}
+
+static void BinkPutU16LE( uint8_t* dst, uint16_t v )
+{
+	dst[0] = static_cast<uint8_t>( v & 0xFFu );
+	dst[1] = static_cast<uint8_t>( ( v >> 8 ) & 0xFFu );
+}
+
+static void BinkWriteHeader( uint8_t* buf, uint32_t fileSize, uint32_t nFrames, uint32_t largestFrame,
+							 uint32_t w, uint32_t h, uint32_t fpsNum, uint32_t fpsDen, uint32_t flags, uint32_t nAudio )
+{
+	buf[0] = 'B';
+	buf[1] = 'I';
+	buf[2] = 'K';
+	buf[3] = 'i';
+	BinkPutU32LE( buf + 4, ( fileSize >= 8u ) ? ( fileSize - 8u ) : 0u );
+	BinkPutU32LE( buf + 8, nFrames );
+	BinkPutU32LE( buf + 12, largestFrame );
+	BinkPutU32LE( buf + 16, 0u );
+	BinkPutU32LE( buf + 20, w );
+	BinkPutU32LE( buf + 24, h );
+	BinkPutU32LE( buf + 28, fpsNum );
+	BinkPutU32LE( buf + 32, fpsDen );
+	BinkPutU32LE( buf + 36, flags );
+	BinkPutU32LE( buf + 40, nAudio );
+}
+
+struct binkCountStream_t
+{
+	idFile*		file;
+	uint64_t	readCalls;
+	uint64_t	bytesRead;
+	uint64_t	seekCalls;
+	int			closeCount;
+};
+
+static int32_t BinkCountRead( void* user, uint8_t* dst, uint32_t bytes )
+{
+	binkCountStream_t* s = static_cast<binkCountStream_t*>( user );
+	if( s == NULL || s->file == NULL || dst == NULL || bytes == 0u )
+	{
+		return 0;
+	}
+	s->readCalls++;
+	const int32_t r = BinkVfsRead( s->file, dst, bytes );
+	if( r > 0 )
+	{
+		s->bytesRead += static_cast<uint64_t>( r );
+	}
+	return r;
+}
+
+static int64_t BinkCountSeek( void* user, int64_t offset, int origin )
+{
+	binkCountStream_t* s = static_cast<binkCountStream_t*>( user );
+	if( s == NULL || s->file == NULL )
+	{
+		return -1;
+	}
+	s->seekCalls++;
+	return BinkVfsSeek( s->file, offset, origin );
+}
+
+static int64_t BinkCountTell( void* user )
+{
+	binkCountStream_t* s = static_cast<binkCountStream_t*>( user );
+	return ( s != NULL && s->file != NULL ) ? BinkVfsTell( s->file ) : -1;
+}
+
+static int64_t BinkCountLength( void* user )
+{
+	binkCountStream_t* s = static_cast<binkCountStream_t*>( user );
+	return ( s != NULL && s->file != NULL ) ? BinkVfsLength( s->file ) : -1;
+}
+
+static void BinkCountClose( void* user )
+{
+	binkCountStream_t* s = static_cast<binkCountStream_t*>( user );
+	if( s != NULL )
+	{
+		if( s->file != NULL )
+		{
+			fileSystem->CloseFile( s->file );
+			s->file = NULL;
+		}
+		s->closeCount++;
+	}
+}
+
+void R_BinkSelfTest_f( const idCmdArgs& args )
+{
+	( void )args;
+	bool subtest1Pass = true;
+	bool subtest2Pass = true;
+	bool subtest3Pass = true;
+
+	// -------------------------------------------------------------------------
+	// Subtest 1: Synthetic malformed/corrupt streams & hasAlpha YUVbuffer[3] canary
+	// -------------------------------------------------------------------------
+	int synthPassed = 0;
+	int synthTotal = 0;
+	auto expectReject = [&]( const char* label, const uint8_t* data, int64_t len )
+	{
+		synthTotal++;
+		binkMemStream_t ms = { data, len, 0, 0 };
+		BinkHandle h = Bink_OpenStream( BinkMakeMemCallbacks( ms ) );
+		const bool ok = ( !h.isValid ) && ( ms.closeCount == 1 );
+		if( h.isValid )
+		{
+			Bink_Close( h );
+		}
+		if( ok )
+		{
+			synthPassed++;
+		}
+		else
+		{
+			subtest1Pass = false;
+			common->Printf( "  Subtest 1 [%s]: FAIL (isValid=%d closeCount=%d)\n", label, h.isValid ? 1 : 0, ms.closeCount );
+		}
+	};
+
+	{
+		// 1a. 0-byte stream
+		const uint8_t emptyByte = 0;
+		expectReject( "0-byte", &emptyByte, 0 );
+
+		// 1b. bad magic
+		uint8_t badMagic[64];
+		memset( badMagic, 0, sizeof( badMagic ) );
+		badMagic[0] = 'N';
+		badMagic[1] = 'O';
+		badMagic[2] = 'P';
+		badMagic[3] = 'E';
+		expectReject( "bad-magic", badMagic, sizeof( badMagic ) );
+
+		// 1c. fpsDividend = 0
+		uint8_t hdr[128];
+		memset( hdr, 0, sizeof( hdr ) );
+		BinkWriteHeader( hdr, 64, 1, 16, 32, 32, 0, 1, 0, 0 );
+		BinkPutU32LE( hdr + 44, 48 );
+		expectReject( "fpsDividend=0", hdr, 64 );
+
+		// 1d. fpsDivider = 0
+		memset( hdr, 0, sizeof( hdr ) );
+		BinkWriteHeader( hdr, 64, 1, 16, 32, 32, 30, 0, 0, 0 );
+		BinkPutU32LE( hdr + 44, 48 );
+		expectReject( "fpsDivider=0", hdr, 64 );
+
+		// 1e. frameWidth = 0
+		memset( hdr, 0, sizeof( hdr ) );
+		BinkWriteHeader( hdr, 64, 1, 16, 0, 32, 30, 1, 0, 0 );
+		BinkPutU32LE( hdr + 44, 48 );
+		expectReject( "frameWidth=0", hdr, 64 );
+
+		// 1f. frameWidth = 99999
+		memset( hdr, 0, sizeof( hdr ) );
+		BinkWriteHeader( hdr, 64, 1, 16, 99999, 32, 30, 1, 0, 0 );
+		BinkPutU32LE( hdr + 44, 48 );
+		expectReject( "frameWidth=99999", hdr, 64 );
+
+		// 1g. nAudioTracks = 999
+		memset( hdr, 0, sizeof( hdr ) );
+		BinkWriteHeader( hdr, 64, 1, 16, 32, 32, 30, 1, 0, 999 );
+		expectReject( "nAudioTracks=999", hdr, 64 );
+
+		// 1h. negative / wrap frame size (offset[1] < offset[0])
+		memset( hdr, 0, sizeof( hdr ) );
+		BinkWriteHeader( hdr, 80, 2, 16, 32, 32, 30, 1, 0, 0 );
+		BinkPutU32LE( hdr + 44, 64 );
+		BinkPutU32LE( hdr + 48, 52 );
+		expectReject( "wrap-frame-size", hdr, 80 );
+
+		// 1i. truncated frame table
+		memset( hdr, 0, sizeof( hdr ) );
+		BinkWriteHeader( hdr, 1024, 100, 16, 32, 32, 30, 1, 0, 0 );
+		expectReject( "truncated-frame-table", hdr, 60 );
+
+		// 1j. frame-0 audio reportedSize = 0xFFFFFFFF
+		memset( hdr, 0, sizeof( hdr ) );
+		BinkWriteHeader( hdr, 72, 1, 12, 32, 32, 30, 1, 0, 1 );
+		BinkPutU16LE( hdr + 48, 44100 ); // sampleRate
+		BinkPutU16LE( hdr + 50, 0 );     // flags
+		BinkPutU32LE( hdr + 56, 60 );    // frame[0].offset
+		BinkPutU32LE( hdr + 60, 8 );     // audioPacketSize
+		BinkPutU32LE( hdr + 64, 0xFFFFFFFFu ); // reportedSize
+		expectReject( "audio-reportedSize-4GiB", hdr, 72 );
+
+		// 1k. audioPacketSize > frameSize underflow + out-of-range GotoFrame guard
+		synthTotal++;
+		memset( hdr, 0, sizeof( hdr ) );
+		BinkWriteHeader( hdr, 80, 2, 8, 32, 32, 30, 1, 0, 1 );
+		BinkPutU16LE( hdr + 48, 44100 ); // sampleRate
+		BinkPutU16LE( hdr + 50, 0 );     // flags
+		BinkPutU32LE( hdr + 56, 64 );    // frame[0].offset (size = 8: 4 pktSize + 4 reportedSize, 0 video bytes)
+		BinkPutU32LE( hdr + 60, 72 );    // frame[1].offset (size = 8)
+		BinkPutU32LE( hdr + 64, 4 );     // frame 0 audioPacketSize = 4
+		BinkPutU32LE( hdr + 68, 64 );    // frame 0 reportedSize = 64
+		BinkPutU32LE( hdr + 72, 0x00010000u ); // frame 1 audioPacketSize > frameSize - 4 (would underflow)
+		binkMemStream_t msAudio = { hdr, 80, 0, 0 };
+		BinkHandle hAudio = Bink_OpenStream( BinkMakeMemCallbacks( msAudio ) );
+		bool audioOk = hAudio.isValid;
+		if( audioOk )
+		{
+			YUVbuffer yuv;
+			memset( yuv, 0, sizeof( yuv ) );
+			Bink_GotoFrame( hAudio, 1 );
+			Bink_GetNextFrame( hAudio, yuv );
+			audioOk = ( yuv[0].data != NULL && yuv[0].width == 32 && yuv[0].height == 32 );
+			// Also verify GotoFrame clamp + currentFrame >= nFrames guard
+			Bink_GotoFrame( hAudio, 9999 );
+			Bink_GetNextFrame( hAudio, yuv );
+			Bink_Close( hAudio );
+		}
+		audioOk = audioOk && ( msAudio.closeCount == 1 );
+		if( audioOk )
+		{
+			synthPassed++;
+		}
+		else
+		{
+			subtest1Pass = false;
+			common->Printf( "  Subtest 1 [audio-underflow-guard]: FAIL (closeCount=%d)\n", msAudio.closeCount );
+		}
+
+		// 1l. valid-header hasAlpha stream + odd non-16-aligned dimensions + YUVbuffer[3] canary
+		synthTotal++;
+		memset( hdr, 0, sizeof( hdr ) );
+		BinkWriteHeader( hdr, 48, 1, 0, 19, 17, 30, 1, kFlagAlpha, 0 );
+		BinkPutU32LE( hdr + 44, 48 ); // frame[0].offset = 48, size = 0
+		binkMemStream_t msAlpha = { hdr, 48, 0, 0 };
+		BinkHandle hAlpha = Bink_OpenStream( BinkMakeMemCallbacks( msAlpha ) );
+		bool alphaOk = hAlpha.isValid;
+		if( alphaOk )
+		{
+			struct yuvCanary_t
+			{
+				YUVbuffer	yuv;
+				ImagePlane	canary;
+			} guarded;
+			memset( &guarded, 0, sizeof( guarded ) );
+			uint8_t* const canaryPtr = reinterpret_cast<uint8_t*>( static_cast<uintptr_t>( 0x55AA55AAu ) );
+			guarded.canary.width  = 0xCAFEBABEu;
+			guarded.canary.height = 0xDEADBEEFu;
+			guarded.canary.pitch  = 0x12345678u;
+			guarded.canary.data   = canaryPtr;
+
+			Bink_GetNextFrame( hAlpha, guarded.yuv );
+			const bool lumaOk = ( guarded.yuv[0].width == 32u && guarded.yuv[0].height == 32u &&
+								  guarded.yuv[0].pitch == 32u && guarded.yuv[0].data != NULL );
+			const bool chromaOk = ( guarded.yuv[1].width == 16u && guarded.yuv[1].height == 16u &&
+									guarded.yuv[1].pitch == 16u && guarded.yuv[1].data != NULL &&
+									guarded.yuv[2].width == 16u && guarded.yuv[2].height == 16u &&
+									guarded.yuv[2].pitch == 16u && guarded.yuv[2].data != NULL );
+			const bool canaryIntact = ( guarded.canary.width == 0xCAFEBABEu &&
+										guarded.canary.height == 0xDEADBEEFu &&
+										guarded.canary.pitch == 0x12345678u &&
+										guarded.canary.data == canaryPtr );
+			alphaOk = lumaOk && chromaOk && canaryIntact;
+			Bink_Close( hAlpha );
+		}
+		alphaOk = alphaOk && ( msAlpha.closeCount == 1 );
+		if( alphaOk )
+		{
+			synthPassed++;
+		}
+		else
+		{
+			subtest1Pass = false;
+			common->Printf( "  Subtest 1 [hasAlpha-canary-odd-align]: FAIL (closeCount=%d)\n", msAlpha.closeCount );
+		}
+	}
+	common->Printf( "  Subtest 1 (Synthetic Malformed & Alpha Canary): %d/%d passed: %s\n",
+					synthPassed, synthTotal, subtest1Pass ? "PASS" : "FAIL" );
+
+	// -------------------------------------------------------------------------
+	// Subtest 2: video/loadvideo.bik (< 8 MiB) streaming idFile_InSmf + 32 KiB read-ahead
+	// -------------------------------------------------------------------------
+	idFile* loadVid = fileSystem->OpenFileRead( "video/loadvideo.bik" );
+	if( loadVid == NULL )
+	{
+		common->Printf( "  Subtest 2 (video/loadvideo.bik streaming): SKIPPED (not present in VFS)\n" );
+	}
+	else
+	{
+		const bool isStreaming = ( loadVid->GetMemoryBuffer( NULL ) == NULL );
+		binkCountStream_t cs = { loadVid, 0, 0, 0, 0 };
+		BinkStreamCallbacks cb = {};
+		cb.user   = &cs;
+		cb.read   = &BinkCountRead;
+		cb.seek   = &BinkCountSeek;
+		cb.tell   = &BinkCountTell;
+		cb.length = &BinkCountLength;
+		cb.close  = &BinkCountClose;
+
+		BinkHandle h = Bink_OpenStream( cb );
+		uint32_t decoded = 0;
+		bool planesOk = true;
+		if( h.isValid )
+		{
+			const uint32_t targetFrames = Min( Bink_GetNumFrames( h ), 10u );
+			for( uint32_t f = 0; f < targetFrames; f++ )
+			{
+				YUVbuffer yuv;
+				memset( yuv, 0, sizeof( yuv ) );
+				Bink_GetNextFrame( h, yuv );
+				for( int p = 0; p < 3; p++ )
+				{
+					if( yuv[p].data == NULL || yuv[p].width == 0 || yuv[p].height == 0 || yuv[p].pitch != yuv[p].width )
+					{
+						planesOk = false;
+					}
+				}
+				decoded++;
+			}
+			Bink_Close( h );
+		}
+		else
+		{
+			planesOk = false;
+		}
+		const uint64_t maxAllowedReads = ( cs.bytesRead + 32767ull ) / 32768ull + 6ull;
+		const bool readAheadOk = ( cs.bytesRead > 0ull ) && ( cs.readCalls <= maxAllowedReads );
+		subtest2Pass = isStreaming && planesOk && ( decoded > 0u ) && readAheadOk && ( cs.closeCount == 1 );
+		common->Printf( "  Subtest 2 (video/loadvideo.bik streaming): streaming=%s frames=%u bytesRead=%llu readCalls=%llu (limit=%llu) seeks=%llu close=%d: %s\n",
+						isStreaming ? "yes" : "no", decoded,
+						static_cast<unsigned long long>( cs.bytesRead ),
+						static_cast<unsigned long long>( cs.readCalls ),
+						static_cast<unsigned long long>( maxAllowedReads ),
+						static_cast<unsigned long long>( cs.seekCalls ),
+						cs.closeCount,
+						subtest2Pass ? "PASS" : "FAIL" );
+	}
+
+	// -------------------------------------------------------------------------
+	// Subtest 3: video/mars_rotation.bik (1567x406 non-16-aligned) decode + re-open check
+	// -------------------------------------------------------------------------
+	{
+		idFile* probe = fileSystem->OpenFileRead( "video/mars_rotation.bik" );
+		if( probe == NULL )
+		{
+			common->Printf( "  Subtest 3 (video/mars_rotation.bik non-16-aligned): SKIPPED (not present in VFS)\n" );
+		}
+		else
+		{
+			uint32_t vidW = 0, vidH = 0;
+			uint32_t lumaW = 0, lumaH = 0, chromaW = 0, chromaH = 0;
+			uint32_t passFrames[2] = { 0, 0 };
+			uint64_t passUs[2] = { 0, 0 };
+
+			for( int pass = 0; pass < 2; pass++ )
+			{
+				idFile* f = ( pass == 0 ) ? probe : fileSystem->OpenFileRead( "video/mars_rotation.bik" );
+				if( f == NULL )
+				{
+					subtest3Pass = false;
+					break;
+				}
+				const bool isStreaming = ( f->GetMemoryBuffer( NULL ) == NULL );
+				BinkStreamCallbacks cb = {};
+				cb.user   = f;
+				cb.read   = &BinkVfsRead;
+				cb.seek   = &BinkVfsSeek;
+				cb.tell   = &BinkVfsTell;
+				cb.length = &BinkVfsLength;
+				cb.close  = &BinkVfsClose;
+
+				const uint64 t0 = Sys_Microseconds();
+				BinkHandle h = Bink_OpenStream( cb );
+				if( !h.isValid )
+				{
+					subtest3Pass = false;
+					break;
+				}
+
+				uint32_t w = 0, hgt = 0;
+				Bink_GetFrameSize( h, w, hgt );
+				vidW = w;
+				vidH = hgt;
+				const uint32_t expectLumaW = ( w + 15u ) & ~15u;
+				const uint32_t expectLumaH = ( hgt + 15u ) & ~15u;
+				const uint32_t expectChromaW = ( ( ( w + 1u ) / 2u ) + 15u ) & ~15u;
+				const uint32_t expectChromaH = ( ( ( hgt + 1u ) / 2u ) + 15u ) & ~15u;
+
+				const uint32_t targetFrames = Min( Bink_GetNumFrames( h ), 12u );
+				for( uint32_t i = 0; i < targetFrames; i++ )
+				{
+					YUVbuffer yuv;
+					memset( yuv, 0, sizeof( yuv ) );
+					Bink_GetNextFrame( h, yuv );
+					lumaW   = yuv[0].width;
+					lumaH   = yuv[0].height;
+					chromaW = yuv[1].width;
+					chromaH = yuv[1].height;
+					if( !isStreaming ||
+						yuv[0].data == NULL || yuv[1].data == NULL || yuv[2].data == NULL ||
+						yuv[0].width != expectLumaW || yuv[0].height != expectLumaH || yuv[0].pitch != expectLumaW ||
+						yuv[1].width != expectChromaW || yuv[1].height != expectChromaH || yuv[1].pitch != expectChromaW ||
+						yuv[2].width != expectChromaW || yuv[2].height != expectChromaH || yuv[2].pitch != expectChromaW )
+					{
+						subtest3Pass = false;
+					}
+					passFrames[pass]++;
+				}
+				Bink_Close( h );
+				passUs[pass] = Sys_Microseconds() - t0;
+				if( passFrames[pass] < 10u )
+				{
+					subtest3Pass = false;
+				}
+			}
+
+			common->Printf( "  Subtest 3 (video/mars_rotation.bik %ux%u -> luma=%ux%u chroma=%ux%u): pass0=%u frames (%llu us) pass1=%u frames (%llu us): %s\n",
+							vidW, vidH, lumaW, lumaH, chromaW, chromaH,
+							passFrames[0], static_cast<unsigned long long>( passUs[0] ),
+							passFrames[1], static_cast<unsigned long long>( passUs[1] ),
+							subtest3Pass ? "PASS" : "FAIL" );
+		}
+	}
+
+	const bool overallPass = subtest1Pass && subtest2Pass && subtest3Pass;
+	common->Printf( "binkSelfTest: OVERALL %s\n", overallPass ? "PASS" : "FAIL" );
+}
+#endif // !ID_RETAIL
 #endif // USE_BINKDEC
 
 /*
@@ -1029,35 +1759,39 @@ bool idCinematicLocal::InitFromFile( const char* qpath, bool amilooping, nvrhi::
 
 	temp.ExtractFileExtension( ext );
 	ext.ToLower();
+#if defined(USE_FFMPEG)
+	iFile = NULL;
+	bool foundRoq = false;
 	if( ext == "roq" )
 	{
-		temp = temp.StripFileExtension() + ".roq";			// Force lower case .roq extension
-		iFile = fileSystem->OpenFileRead( temp );
-	}
-	else
-	{
-		iFile = NULL;
+		idStr stem = temp;
+		stem.StripFileExtension();
+		temp = stem + ".roq";								// Force lower case .roq extension
+		foundRoq = ( fileSystem->FindFile( temp ) == FIND_YES );
+		if( !foundRoq )
+		{
+			const idStr upperRoq = stem + ".RoQ";
+			if( fileSystem->FindFile( upperRoq ) == FIND_YES )
+			{
+				temp = upperRoq;
+				foundRoq = true;
+			}
+		}
 	}
 
 	// Carl: If the RoQ file doesn't exist, try using bik file extension instead:
-	if( !iFile )
+	if( !foundRoq )
 	{
-		//idLib::Warning( "Original Doom 3 RoQ Cinematic not found: '%s'\n", temp.c_str() );
-#if defined(USE_FFMPEG)
 		if( fileName == "video\\loadvideo.bik" )
 		{
 			temp = "video\\loadvideo";						// Check for loadvideo.xxx mod videos
-			if( ( iFile = fileSystem->OpenFileRead( temp + ".mp4" ) ) )
+			if( fileSystem->FindFile( temp + ".mp4" ) == FIND_YES )
 			{
-				fileSystem->CloseFile( iFile );				// Close the mp4 file and reopen in ffmpeg
-				iFile = NULL;
 				temp = temp + ".mp4";
 				ext = "mp4";
 			}
-			else if( ( iFile = fileSystem->OpenFileRead( temp + ".webm" ) ) )
+			else if( fileSystem->FindFile( temp + ".webm" ) == FIND_YES )
 			{
-				fileSystem->CloseFile( iFile );				// Close the webm file and reopen in ffmpeg
-				iFile = NULL;
 				temp = temp + ".webm";
 				ext = "webm";
 			}
@@ -1077,23 +1811,30 @@ bool idCinematicLocal::InitFromFile( const char* qpath, bool amilooping, nvrhi::
 		{
 			skipLag = true;				// SRS - Disable lag buffer for ffmpeg mp4/webm decoder AV sync
 		}
-
-		// SRS - Support RoQ cinematic playback via ffmpeg decoder - better quality plus audio support
 	}
 	else
 	{
-		fileSystem->CloseFile( iFile );	// SRS - Close the RoQ file and let ffmpeg reopen it
-		iFile = NULL;
 		skipLag = true;					// SRS - Disable lag buffer for ffmpeg RoQ decoder AV sync
 	}
-	{
-		// SRS End
 
-		animationLength = 0;
-		fileName = temp;
-		//idLib::Warning( "New filename: '%s'\n", fileName.c_str() );
-		return InitFromFFMPEGFile( fileName.c_str(), amilooping, commandList );
-#elif defined(USE_BINKDEC)
+	animationLength = 0;
+	fileName = temp;
+	return InitFromFFMPEGFile( fileName.c_str(), amilooping, commandList );
+#else
+	if( ext == "roq" )
+	{
+		temp = temp.StripFileExtension() + ".roq";			// Force lower case .roq extension
+		iFile = fileSystem->OpenFileRead( temp );
+	}
+	else
+	{
+		iFile = NULL;
+	}
+
+	// Carl: If the RoQ file doesn't exist, try using bik file extension instead:
+	if( !iFile )
+	{
+#if defined(USE_BINKDEC)
 		temp = fileName.StripFileExtension() + ".bik";
 		animationLength = 0;
 		fileName = temp;
@@ -1104,6 +1845,7 @@ bool idCinematicLocal::InitFromFile( const char* qpath, bool amilooping, nvrhi::
 		return false;
 #endif
 	}
+#endif
 	// Carl: The rest of this function is for original Doom 3 RoQ files:
 	isRoQ = true;
 	fileName = temp;
@@ -1163,43 +1905,7 @@ void idCinematicLocal::Close()
 #if defined(USE_FFMPEG)
 	else //if( !isRoQ )
 	{
-		if( img_convert_ctx )
-		{
-			sws_freeContext( img_convert_ctx );
-			img_convert_ctx = NULL;
-		}
-
-		// SRS - If we have cinematic audio, free audio codec context, resample context, and any lagged audio buffers
-		if( cinematicAudio )
-		{
-			if( dec_ctx2 )
-			{
-				avcodec_free_context( &dec_ctx2 );
-			}
-
-			// SRS - Free resample context if we were decoding planar audio
-			if( swr_ctx )
-			{
-				swr_free( &swr_ctx );
-			}
-
-			while( !lagBuffer.empty() )
-			{
-				av_freep( &lagBuffer.front() );
-				lagBuffer.pop();
-				lagBufSize.pop();
-			}
-		}
-
-		if( dec_ctx )
-		{
-			avcodec_free_context( &dec_ctx );
-		}
-
-		if( fmt_ctx )
-		{
-			avformat_close_input( &fmt_ctx );
-		}
+		CleanupFFMPEG();
 		status = FMV_EOF;
 	}
 #elif defined(USE_BINKDEC)
@@ -1209,6 +1915,12 @@ void idCinematicLocal::Close()
 		{
 			memset( yuvBuffer, 0 , sizeof( yuvBuffer ) );
 			Bink_Close( binkHandle );
+		}
+		if( cinematicAudio != NULL )
+		{
+			cinematicAudio->ShutdownAudio();
+			delete cinematicAudio;
+			cinematicAudio = NULL;
 		}
 		status = FMV_EOF;
 	}

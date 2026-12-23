@@ -32,5 +32,6 @@ void AnimCensus_Print();
 void AnimCensus_Reset();
 void AnimCensus_RecordInterpBlend( float backlerp );
 void AnimCensus_RecordExplicitSingle();
+void AnimCensus_RecordDecodeTicks( uint64 ticks );
 
 #endif // !__ANIMCENSUS_H__

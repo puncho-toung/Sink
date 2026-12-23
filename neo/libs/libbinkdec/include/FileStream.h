@@ -25,13 +25,33 @@
 #include <fstream>
 #include <stdint.h>
 
+// Engine-header-free plain-C stream callbacks for reading Bink files from VFS / pack archives
+struct BinkStreamCallbacks
+{
+	void*    user;
+	int32_t  (*read)( void* user, uint8_t* dst, uint32_t bytes );
+	int64_t  (*seek)( void* user, int64_t offset, int origin ); // origin: 0=cur, 1=start, 2=end; returns new pos or -1
+	int64_t  (*tell)( void* user );
+	int64_t  (*length)( void* user );
+	void     (*close)( void* user ); // optional, invoked at most once in Close() / ~FileStream()
+};
+
 namespace BinkCommon {
 
 class FileStream
 {
 	public:
 
+		static const uint32_t kReadAheadSize = 32768u;
+
+		FileStream();
+		~FileStream();
+
+		FileStream(const FileStream&) = delete;
+		FileStream& operator=(const FileStream&) = delete;
+
 		bool Open(const std::string &fileName);
+		bool OpenStream(const BinkStreamCallbacks &callbacks);
 		bool Is_Open();
 		void Close();
 
@@ -51,14 +71,25 @@ class FileStream
 			kSeekEnd     = 2
 		};
 
-		bool Seek(int32_t offset, SeekDirection = kSeekStart);
-		bool Skip(int32_t offset);
+		bool Seek(int64_t offset, SeekDirection = kSeekStart);
+		bool Skip(int64_t offset);
 
-		int32_t GetPosition();
+		int64_t GetPosition();
 		bool Is_Eos();
 
 	private:
+		bool RefillBuffer();
+
 		std::ifstream file;
+
+		bool                useStream;
+		bool                streamEos;
+		BinkStreamCallbacks callbacks;
+		int64_t             streamPos;
+		int64_t             bufStartPos;
+		uint32_t            bufPos;
+		uint32_t            bufValid;
+		uint8_t             readBuf[kReadAheadSize];
 };
 
 } // close namespace BinkCommon

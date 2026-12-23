@@ -29,10 +29,15 @@ If you have questions concerning this license or the applicable additional terms
 #include "precompiled.h"
 #pragma hdrstop
 
+#include "AtomicFileStage.h"
+
 idCVar binaryLoadParticles( "binaryLoadParticles", "1", 0, "enable binary load/write of particle decls" );
+extern idCVar fs_resourceLoadPriority;
 
 static const byte BPRT_VERSION = 101;
 static const unsigned int BPRT_MAGIC = ( 'B' << 24 ) | ( 'P' << 16 ) | ( 'R' << 8 ) | BPRT_VERSION;
+
+static bool WriteParticleBinaryChecked( const idDeclParticle& decl, idFile* file, unsigned int checksum );
 
 struct ParticleParmDesc
 {
@@ -609,7 +614,7 @@ bool idDeclParticle::Parse( const char* text, const int textLength, bool allowBi
 	// a real decl parsed from text there ( the resources hold no binary of it: a new or changed .prt ) needs its bounds:
 	// without them its surface reaches the occlusion test with a cleared box and its entity is culled by +-8 units
 	// ( Session T, 2026-11-29: the owed fixtures' particles vanished at r_mocFixes 7 )
-	if( fileSystem->UsingResourceFiles() && !allowBinaryVersion )
+	if( fileSystem->UsingResourceBuild() && !allowBinaryVersion )
 	{
 		bounds = idBounds( vec3_origin ).Expand( 8.0f );
 		return true;
@@ -629,11 +634,20 @@ bool idDeclParticle::Parse( const char* text, const int textLength, bool allowBi
 		bounds = idBounds( vec3_origin ).Expand( 8.0f );
 	}
 
-	if( allowBinaryVersion && binaryLoadParticles.GetBool() && !fileSystem->UsingResourceFiles() )
+	const bool suppressBprtWrite = fileSystem->UsingResourceBuild() ||
+		fileSystem->InProductionMode() ||
+		( fs_resourceLoadPriority.GetInteger() == 1 && FS_LayerPackHoldsFile( generatedFileName, fileSystem->GetWriteLayer() ) );
+	if( allowBinaryVersion && binaryLoadParticles.GetBool() && !suppressBprtWrite )
 	{
 		idLib::Printf( "Writing %s\n", generatedFileName.c_str() );
-		idFileLocal outputFile( fileSystem->OpenFileWrite( generatedFileName, "fs_basepath" ) );
-		WriteBinary( outputFile, sourceChecksum );
+		idAtomicFileStage stage;
+		if( stage.BeginRelative( generatedFileName, "fs_basepath", false ) )
+		{
+			if( !WriteParticleBinaryChecked( *this, stage.GetFile(), sourceChecksum ) || !stage.Commit() )
+			{
+				stage.Abort();
+			}
+		}
 	}
 
 	return true;
@@ -646,7 +660,6 @@ idDeclParticle::LoadBinary
 */
 bool idDeclParticle::LoadBinary( idFile* file, unsigned int checksum )
 {
-
 	if( file == NULL )
 	{
 		return false;
@@ -654,10 +667,13 @@ bool idDeclParticle::LoadBinary( idFile* file, unsigned int checksum )
 
 	struct local
 	{
-		static void LoadParticleParm( idFile* file, idParticleParm& parm )
+		static bool LoadParticleParm( idFile* file, idParticleParm& parm )
 		{
 			idStr name;
-			file->ReadString( name );
+			if( !CacheFile_ReadString( file, name, 1024 ) )
+			{
+				return false;
+			}
 			if( name.IsEmpty() )
 			{
 				parm.table = NULL;
@@ -667,36 +683,53 @@ bool idDeclParticle::LoadBinary( idFile* file, unsigned int checksum )
 				parm.table = ( idDeclTable* )declManager->FindType( DECL_TABLE, name, false );
 			}
 
-			file->ReadFloat( parm.from );
-			file->ReadFloat( parm.to );
+			return file->ReadFloat( parm.from ) == ( int )sizeof( parm.from ) &&
+				file->ReadFloat( parm.to ) == ( int )sizeof( parm.to );
 		}
 	};
 
 	unsigned int magic = 0;
-	file->ReadBig( magic );
-	if( magic != BPRT_MAGIC )
+	if( file->ReadBig( magic ) != sizeof( magic ) || magic != BPRT_MAGIC )
 	{
 		return false;
 	}
 
-	unsigned int loadedChecksum;
-	file->ReadBig( loadedChecksum );
+	unsigned int loadedChecksum = 0;
+	if( file->ReadBig( loadedChecksum ) != sizeof( loadedChecksum ) )
+	{
+		return false;
+	}
 	if( checksum != loadedChecksum && !fileSystem->InProductionMode() )
 	{
 		return false;
 	}
 
-	int numStages;
-	file->ReadBig( numStages );
+	int numStages = 0;
+	if( file->ReadBig( numStages ) != sizeof( numStages ) )
+	{
+		return false;
+	}
+
+	// Minimum serialized bytes per stage is > 240 B, plus 28 B trailing bounds + depthHack.
+	if( numStages < 0 || numStages > MAX_PARTICLE_STAGES ||
+		CacheFile_BytesLeft( file ) < ( int64 )numStages * 200 + 28 )
+	{
+		return false;
+	}
+
+	stages.DeleteContents( true );
 
 	for( int i = 0; i < numStages; i++ )
 	{
 		idParticleStage* s = new( TAG_DECL ) idParticleStage;
 		stages.Append( s );
-		assert( stages.Num() <= MAX_PARTICLE_STAGES );
 
 		idStr name;
-		file->ReadString( name );
+		if( !CacheFile_ReadString( file, name, MAX_OSPATH ) )
+		{
+			stages.DeleteContents( true );
+			return false;
+		}
 		if( name.IsEmpty() )
 		{
 			s->material = NULL;
@@ -706,49 +739,145 @@ bool idDeclParticle::LoadBinary( idFile* file, unsigned int checksum )
 			s->material = declManager->FindMaterial( name );
 		}
 
-		file->ReadBig( s->totalParticles );
-		file->ReadFloat( s->cycles );
-		file->ReadBig( s->cycleMsec );
-		file->ReadFloat( s->spawnBunching );
-		file->ReadFloat( s->particleLife );
-		file->ReadFloat( s->timeOffset );
-		file->ReadFloat( s->deadTime );
-		file->ReadBig( s->distributionType );
-		file->ReadBigArray( s->distributionParms, sizeof( s->distributionParms ) / sizeof( s->distributionParms[0] ) );
-		file->ReadBig( s->directionType );
-		file->ReadBigArray( s->directionParms, sizeof( s->directionParms ) / sizeof( s->directionParms[0] ) );
-		local::LoadParticleParm( file, s->speed );
-		file->ReadFloat( s->gravity );
-		file->ReadBig( s->worldGravity );
-		file->ReadBig( s->randomDistribution );
-		file->ReadBig( s->entityColor );
-		file->ReadBig( s->customPathType );
-		file->ReadBigArray( s->customPathParms, sizeof( s->customPathParms ) / sizeof( s->customPathParms[0] ) );
-		file->ReadVec3( s->offset );
-		file->ReadBig( s->animationFrames );
-		file->ReadFloat( s->animationRate );
-		file->ReadFloat( s->initialAngle );
-		local::LoadParticleParm( file, s->rotationSpeed );
-		file->ReadBig( s->orientation );
-		file->ReadBigArray( s->orientationParms, sizeof( s->orientationParms ) / sizeof( s->orientationParms[0] ) );
-		local::LoadParticleParm( file, s->size );
-		local::LoadParticleParm( file, s->aspect );
-		file->ReadVec4( s->color );
-		file->ReadVec4( s->fadeColor );
-		file->ReadFloat( s->fadeInFraction );
-		file->ReadFloat( s->fadeOutFraction );
-		file->ReadFloat( s->fadeIndexFraction );
-		file->ReadBig( s->hidden );
-		file->ReadFloat( s->boundsExpansion );
-		file->ReadVec3( s->bounds[0] );
-		file->ReadVec3( s->bounds[1] );
+		const bool ok =
+			file->ReadBig( s->totalParticles ) == sizeof( s->totalParticles ) &&
+			file->ReadFloat( s->cycles ) == ( int )sizeof( s->cycles ) &&
+			file->ReadBig( s->cycleMsec ) == sizeof( s->cycleMsec ) &&
+			file->ReadFloat( s->spawnBunching ) == ( int )sizeof( s->spawnBunching ) &&
+			file->ReadFloat( s->particleLife ) == ( int )sizeof( s->particleLife ) &&
+			file->ReadFloat( s->timeOffset ) == ( int )sizeof( s->timeOffset ) &&
+			file->ReadFloat( s->deadTime ) == ( int )sizeof( s->deadTime ) &&
+			file->ReadBig( s->distributionType ) == sizeof( s->distributionType ) &&
+			file->ReadBigArray( s->distributionParms, sizeof( s->distributionParms ) / sizeof( s->distributionParms[0] ) ) == sizeof( s->distributionParms ) &&
+			file->ReadBig( s->directionType ) == sizeof( s->directionType ) &&
+			file->ReadBigArray( s->directionParms, sizeof( s->directionParms ) / sizeof( s->directionParms[0] ) ) == sizeof( s->directionParms ) &&
+			local::LoadParticleParm( file, s->speed ) &&
+			file->ReadFloat( s->gravity ) == ( int )sizeof( s->gravity ) &&
+			file->ReadBig( s->worldGravity ) == sizeof( s->worldGravity ) &&
+			file->ReadBig( s->randomDistribution ) == sizeof( s->randomDistribution ) &&
+			file->ReadBig( s->entityColor ) == sizeof( s->entityColor ) &&
+			file->ReadBig( s->customPathType ) == sizeof( s->customPathType ) &&
+			file->ReadBigArray( s->customPathParms, sizeof( s->customPathParms ) / sizeof( s->customPathParms[0] ) ) == sizeof( s->customPathParms ) &&
+			file->ReadVec3( s->offset ) == ( int )sizeof( s->offset ) &&
+			file->ReadBig( s->animationFrames ) == sizeof( s->animationFrames ) &&
+			file->ReadFloat( s->animationRate ) == ( int )sizeof( s->animationRate ) &&
+			file->ReadFloat( s->initialAngle ) == ( int )sizeof( s->initialAngle ) &&
+			local::LoadParticleParm( file, s->rotationSpeed ) &&
+			file->ReadBig( s->orientation ) == sizeof( s->orientation ) &&
+			file->ReadBigArray( s->orientationParms, sizeof( s->orientationParms ) / sizeof( s->orientationParms[0] ) ) == sizeof( s->orientationParms ) &&
+			local::LoadParticleParm( file, s->size ) &&
+			local::LoadParticleParm( file, s->aspect ) &&
+			file->ReadVec4( s->color ) == ( int )sizeof( s->color ) &&
+			file->ReadVec4( s->fadeColor ) == ( int )sizeof( s->fadeColor ) &&
+			file->ReadFloat( s->fadeInFraction ) == ( int )sizeof( s->fadeInFraction ) &&
+			file->ReadFloat( s->fadeOutFraction ) == ( int )sizeof( s->fadeOutFraction ) &&
+			file->ReadFloat( s->fadeIndexFraction ) == ( int )sizeof( s->fadeIndexFraction ) &&
+			file->ReadBig( s->hidden ) == sizeof( s->hidden ) &&
+			file->ReadFloat( s->boundsExpansion ) == ( int )sizeof( s->boundsExpansion ) &&
+			file->ReadVec3( s->bounds[0] ) == ( int )sizeof( s->bounds[0] ) &&
+			file->ReadVec3( s->bounds[1] ) == ( int )sizeof( s->bounds[1] );
+		if( !ok )
+		{
+			stages.DeleteContents( true );
+			return false;
+		}
 	}
 
-	file->ReadVec3( bounds[0] );
-	file->ReadVec3( bounds[1] );
-	file->ReadFloat( depthHack );
+	if( file->ReadVec3( bounds[0] ) != ( int )sizeof( bounds[0] ) ||
+		file->ReadVec3( bounds[1] ) != ( int )sizeof( bounds[1] ) ||
+		file->ReadFloat( depthHack ) != ( int )sizeof( depthHack ) )
+	{
+		stages.DeleteContents( true );
+		return false;
+	}
 
 	return true;
+}
+
+static bool WriteParticleStringChecked( idFile* file, const char* s )
+{
+	const char* str = ( s != NULL ) ? s : "";
+	const int len = idStr::Length( str );
+	return file->WriteInt( len ) == ( int )sizeof( len ) &&
+		( len == 0 || file->Write( str, len ) == len );
+}
+
+static bool WriteParticleParmChecked( idFile* file, const idParticleParm& parm )
+{
+	const char* tableName = ( parm.table != NULL && parm.table->GetName() != NULL ) ? parm.table->GetName() : "";
+	return WriteParticleStringChecked( file, tableName ) &&
+		file->WriteFloat( parm.from ) == ( int )sizeof( parm.from ) &&
+		file->WriteFloat( parm.to ) == ( int )sizeof( parm.to );
+}
+
+static bool WriteParticleBinaryChecked( const idDeclParticle& decl, idFile* file, unsigned int checksum )
+{
+	if( file == NULL )
+	{
+		return false;
+	}
+
+	bool ok =
+		file->WriteBig( BPRT_MAGIC ) == sizeof( BPRT_MAGIC ) &&
+		file->WriteBig( checksum ) == sizeof( checksum ) &&
+		file->WriteBig( decl.stages.Num() ) == sizeof( int );
+
+	for( int i = 0; ok && i < decl.stages.Num(); i++ )
+	{
+		const idParticleStage* s = decl.stages[i];
+		if( s == NULL )
+		{
+			return false;
+		}
+		const char* matName = ( s->material != NULL && s->material->GetName() != NULL ) ? s->material->GetName() : "";
+		ok =
+			WriteParticleStringChecked( file, matName ) &&
+			file->WriteBig( s->totalParticles ) == sizeof( s->totalParticles ) &&
+			file->WriteFloat( s->cycles ) == ( int )sizeof( s->cycles ) &&
+			file->WriteBig( s->cycleMsec ) == sizeof( s->cycleMsec ) &&
+			file->WriteFloat( s->spawnBunching ) == ( int )sizeof( s->spawnBunching ) &&
+			file->WriteFloat( s->particleLife ) == ( int )sizeof( s->particleLife ) &&
+			file->WriteFloat( s->timeOffset ) == ( int )sizeof( s->timeOffset ) &&
+			file->WriteFloat( s->deadTime ) == ( int )sizeof( s->deadTime ) &&
+			file->WriteBig( s->distributionType ) == sizeof( s->distributionType ) &&
+			file->WriteBigArray( s->distributionParms, sizeof( s->distributionParms ) / sizeof( s->distributionParms[0] ) ) == sizeof( s->distributionParms ) &&
+			file->WriteBig( s->directionType ) == sizeof( s->directionType ) &&
+			file->WriteBigArray( s->directionParms, sizeof( s->directionParms ) / sizeof( s->directionParms[0] ) ) == sizeof( s->directionParms ) &&
+			WriteParticleParmChecked( file, s->speed ) &&
+			file->WriteFloat( s->gravity ) == ( int )sizeof( s->gravity ) &&
+			file->WriteBig( s->worldGravity ) == sizeof( s->worldGravity ) &&
+			file->WriteBig( s->randomDistribution ) == sizeof( s->randomDistribution ) &&
+			file->WriteBig( s->entityColor ) == sizeof( s->entityColor ) &&
+			file->WriteBig( s->customPathType ) == sizeof( s->customPathType ) &&
+			file->WriteBigArray( s->customPathParms, sizeof( s->customPathParms ) / sizeof( s->customPathParms[0] ) ) == sizeof( s->customPathParms ) &&
+			file->WriteVec3( s->offset ) == ( int )sizeof( s->offset ) &&
+			file->WriteBig( s->animationFrames ) == sizeof( s->animationFrames ) &&
+			file->WriteFloat( s->animationRate ) == ( int )sizeof( s->animationRate ) &&
+			file->WriteFloat( s->initialAngle ) == ( int )sizeof( s->initialAngle ) &&
+			WriteParticleParmChecked( file, s->rotationSpeed ) &&
+			file->WriteBig( s->orientation ) == sizeof( s->orientation ) &&
+			file->WriteBigArray( s->orientationParms, sizeof( s->orientationParms ) / sizeof( s->orientationParms[0] ) ) == sizeof( s->orientationParms ) &&
+			WriteParticleParmChecked( file, s->size ) &&
+			WriteParticleParmChecked( file, s->aspect ) &&
+			file->WriteVec4( s->color ) == ( int )sizeof( s->color ) &&
+			file->WriteVec4( s->fadeColor ) == ( int )sizeof( s->fadeColor ) &&
+			file->WriteFloat( s->fadeInFraction ) == ( int )sizeof( s->fadeInFraction ) &&
+			file->WriteFloat( s->fadeOutFraction ) == ( int )sizeof( s->fadeOutFraction ) &&
+			file->WriteFloat( s->fadeIndexFraction ) == ( int )sizeof( s->fadeIndexFraction ) &&
+			file->WriteBig( s->hidden ) == sizeof( s->hidden ) &&
+			file->WriteFloat( s->boundsExpansion ) == ( int )sizeof( s->boundsExpansion ) &&
+			file->WriteVec3( s->bounds[0] ) == ( int )sizeof( s->bounds[0] ) &&
+			file->WriteVec3( s->bounds[1] ) == ( int )sizeof( s->bounds[1] );
+	}
+
+	if( ok )
+	{
+		ok =
+			file->WriteVec3( decl.bounds[0] ) == ( int )sizeof( decl.bounds[0] ) &&
+			file->WriteVec3( decl.bounds[1] ) == ( int )sizeof( decl.bounds[1] ) &&
+			file->WriteFloat( decl.depthHack ) == ( int )sizeof( decl.depthHack );
+	}
+	return ok;
 }
 
 /*
@@ -758,86 +887,7 @@ idDeclParticle::WriteBinary
 */
 void idDeclParticle::WriteBinary( idFile* file, unsigned int checksum )
 {
-
-	if( file == NULL )
-	{
-		return;
-	}
-
-	struct local
-	{
-		static void WriteParticleParm( idFile* file, idParticleParm& parm )
-		{
-			if( parm.table != NULL && parm.table->GetName() != NULL )
-			{
-				file->WriteString( parm.table->GetName() );
-			}
-			else
-			{
-				file->WriteString( "" );
-			}
-			file->WriteFloat( parm.from );
-			file->WriteFloat( parm.to );
-		}
-	};
-
-	file->WriteBig( BPRT_MAGIC );
-	file->WriteBig( checksum );
-	file->WriteBig( stages.Num() );
-
-	for( int i = 0; i < stages.Num(); i++ )
-	{
-		idParticleStage* s = stages[i];
-
-		if( s->material != NULL && s->material->GetName() != NULL )
-		{
-			file->WriteString( s->material->GetName() );
-		}
-		else
-		{
-			file->WriteString( "" );
-		}
-		file->WriteBig( s->totalParticles );
-		file->WriteFloat( s->cycles );
-		file->WriteBig( s->cycleMsec );
-		file->WriteFloat( s->spawnBunching );
-		file->WriteFloat( s->particleLife );
-		file->WriteFloat( s->timeOffset );
-		file->WriteFloat( s->deadTime );
-		file->WriteBig( s->distributionType );
-		file->WriteBigArray( s->distributionParms, sizeof( s->distributionParms ) / sizeof( s->distributionParms[0] ) );
-		file->WriteBig( s->directionType );
-		file->WriteBigArray( s->directionParms, sizeof( s->directionParms ) / sizeof( s->directionParms[0] ) );
-		local::WriteParticleParm( file, s->speed );
-		file->WriteFloat( s->gravity );
-		file->WriteBig( s->worldGravity );
-		file->WriteBig( s->randomDistribution );
-		file->WriteBig( s->entityColor );
-		file->WriteBig( s->customPathType );
-		file->WriteBigArray( s->customPathParms, sizeof( s->customPathParms ) / sizeof( s->customPathParms[0] ) );
-		file->WriteVec3( s->offset );
-		file->WriteBig( s->animationFrames );
-		file->WriteFloat( s->animationRate );
-		file->WriteFloat( s->initialAngle );
-		local::WriteParticleParm( file, s->rotationSpeed );
-		file->WriteBig( s->orientation );
-		file->WriteBigArray( s->orientationParms, sizeof( s->orientationParms ) / sizeof( s->orientationParms[0] ) );
-		local::WriteParticleParm( file, s->size );
-		local::WriteParticleParm( file, s->aspect );
-		file->WriteVec4( s->color );
-		file->WriteVec4( s->fadeColor );
-		file->WriteFloat( s->fadeInFraction );
-		file->WriteFloat( s->fadeOutFraction );
-		file->WriteFloat( s->fadeIndexFraction );
-		file->WriteBig( s->hidden );
-		file->WriteFloat( s->boundsExpansion );
-		file->WriteVec3( s->bounds[0] );
-		file->WriteVec3( s->bounds[1] );
-	}
-
-	file->WriteVec3( bounds[0] );
-	file->WriteVec3( bounds[1] );
-	file->WriteFloat( depthHack );
+	( void )WriteParticleBinaryChecked( *this, file, checksum );
 }
 
 /*

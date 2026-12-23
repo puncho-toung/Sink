@@ -271,6 +271,7 @@ public:
 		granularity = g;
 	}
 	void					PreAllocate( size_t len );
+	void					SetAllocAlign( size_t align );
 
 	// Doesn't change how much is allocated, but allows you to set the size of the file to smaller than it should be.
 	// Useful for stripping off a checksum at the end of the file
@@ -392,67 +393,6 @@ private:
 	idFileHandle			o;				// file handle
 	bool					handleSync;		// true if written data is immediately flushed
 	bool					writeFailed;	// sticky write error flag checked by FlushChecked/SyncChecked
-};
-
-class idFile_Cached : public idFile_Permanent
-{
-	friend class			idFileSystemLocal;
-public:
-	idFile_Cached();
-	virtual					~idFile_Cached();
-
-	void					CacheData( uint64 offset, uint64 length );
-
-	virtual int				Read( void* buffer, int len );
-
-	virtual int				Tell() const;
-	virtual int64			Tell64() const;
-	virtual int				Seek( long offset, fsOrigin_t origin );
-	virtual int				Seek64( int64 offset, fsOrigin_t origin );
-
-private:
-	uint64				internalFilePos;
-	uint64				bufferedStartOffset;
-	uint64				bufferedEndOffset;
-	byte* 				buffered;
-};
-
-
-class idFile_InZip : public idFile
-{
-	//friend class			idFileSystemLocal;
-	friend class			idZipContainer;
-
-public:
-	idFile_InZip();
-	virtual					~idFile_InZip();
-
-	virtual const char* 	GetName() const
-	{
-		return name.c_str();
-	}
-	virtual const char* 	GetFullPath() const
-	{
-		return fullPath.c_str();
-	}
-	virtual int				Read( void* buffer, int len );
-	virtual int				Write( const void* buffer, int len );
-	virtual int				Length() const;
-	virtual ID_TIME_T		Timestamp() const;
-	virtual int				Tell() const;
-	virtual void			ForceFlush();
-	virtual void			Flush();
-	virtual int				Seek( long offset, fsOrigin_t origin );
-
-private:
-	idStr					name;			// name of the file in the pak
-	idStr					fullPath;		// full file path including pak file name
-	// DG: use ZPOS64_T, it's the type minizip uses and should also work with zip64 files > 2GB
-	ZPOS64_T				zipFilePos;		// zip file info position in pak
-	// DG end
-	int						fileSize;		// size of the file
-	void* 					z;				// unzip info
-	ID_TIME_T				timestamp;		//puncho - OQ-B5: the entry's modification time (idZipContainer::OpenFile)
 };
 
 class idFile_InnerResource : public idFile

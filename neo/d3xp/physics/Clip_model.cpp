@@ -532,6 +532,8 @@ void idClipModel::Init()
 	traceModelIndex = -1;
 	clipLinks = NULL;
 	touchCount = 0;
+	touchSlot = INVALID_TOUCH_SLOT;
+	clipWorld = NULL;
 }
 
 /*
@@ -617,6 +619,8 @@ idClipModel::idClipModel( const idClipModel* model )
 	renderModelHandle = model->renderModelHandle;
 	clipLinks = NULL;
 	touchCount = 0;
+	touchSlot = INVALID_TOUCH_SLOT;
+	clipWorld = NULL;
 }
 
 /*
@@ -724,6 +728,12 @@ void idClipModel::Restore( idRestoreGame* savefile )
 	renderModelHandle = -1;
 	clipLinks = NULL;
 	touchCount = 0;
+	if( clipWorld != NULL && touchSlot != INVALID_TOUCH_SLOT )
+	{
+		clipWorld->FreeTouchSlot( touchSlot );
+	}
+	touchSlot = INVALID_TOUCH_SLOT;
+	clipWorld = NULL;
 
 	if( linked )
 	{
@@ -753,6 +763,16 @@ idClipModel::Handle
 */
 cmHandle_t idClipModel::Handle() const
 {
+	return Handle( NULL );
+}
+
+/*
+================
+idClipModel::Handle
+================
+*/
+cmHandle_t idClipModel::Handle( cmQueryContext_t* ctx ) const
+{
 	assert( renderModelHandle == -1 );
 	if( collisionModelLoaded )	//puncho - R1.3: a loaded model includes the world's handle 0
 	{
@@ -760,12 +780,20 @@ cmHandle_t idClipModel::Handle() const
 	}
 	else if( traceModelIndex != -1 )
 	{
+		if( ctx != NULL )
+		{
+			return collisionModelManager->SetupTrmModelWithContext( ctx, *GetCachedTraceModel( traceModelIndex ), material );
+		}
 		return collisionModelManager->SetupTrmModel( *GetCachedTraceModel( traceModelIndex ), material );
 	}
 	else
 	{
 		// this happens in multiplayer on the combat models
-		gameLocal.Warning( "idClipModel::Handle: clip model %d on '%s' (%x) is not a collision or trace model", id, entity->name.c_str(), entity->entityNumber );
+		if( ctx == NULL )
+		{
+			gameLocal.Warning( "idClipModel::Handle: clip model %d on '%s' (%x) is not a collision or trace model",
+							   id, entity != NULL ? entity->name.c_str() : "<null>", entity != NULL ? entity->entityNumber : -1 );
+		}
 		return 0;
 	}
 }
@@ -810,10 +838,10 @@ void idClipModel::SyncPackContents()
 
 /*
 ===============
-idClipModel::Unlink
+idClipModel::UnlinkSectorNodes
 ===============
 */
-void idClipModel::Unlink()
+void idClipModel::UnlinkSectorNodes()
 {
 	touchCount = 0;
 	clipLink_t* link;
@@ -835,6 +863,23 @@ void idClipModel::Unlink()
 		}
 		RemoveSectorPackSlot( link->sector, link );
 		clipLinkAllocator.Free( link );
+	}
+}
+
+/*
+===============
+idClipModel::Unlink
+===============
+*/
+void idClipModel::Unlink()
+{
+	UnlinkSectorNodes();
+
+	if( clipWorld != NULL && touchSlot != INVALID_TOUCH_SLOT )
+	{
+		clipWorld->FreeTouchSlot( touchSlot );
+		touchSlot = INVALID_TOUCH_SLOT;
+		clipWorld = NULL;
 	}
 }
 
@@ -923,14 +968,30 @@ void idClipModel::Link( idClip& clp )
 		return;
 	}
 
-	if( clipLinks )
-	{
-		Unlink();	// unlink from old position
-	}
-
 	if( bounds.IsCleared() )
 	{
+		if( clipLinks || ( clipWorld != NULL && touchSlot != INVALID_TOUCH_SLOT ) )
+		{
+			Unlink();
+		}
 		return;
+	}
+
+	if( clipWorld == &clp && touchSlot != INVALID_TOUCH_SLOT )
+	{
+		if( clipLinks )
+		{
+			UnlinkSectorNodes();	// unlink from old sectors while preserving touchSlot
+		}
+	}
+	else
+	{
+		if( clipLinks || ( clipWorld != NULL && touchSlot != INVALID_TOUCH_SLOT ) )
+		{
+			Unlink();	// unlink from old position / previous clipWorld
+		}
+		touchSlot = clp.AllocTouchSlot();
+		clipWorld = &clp;
 	}
 
 	// set the abs box
@@ -1018,12 +1079,13 @@ idClip::idClip()
 	sectorDepth = 12;
 	worldBounds.Zero();
 	touchCount = 0;
+	nextTouchSlot = 0;
 #if !defined( ID_RETAIL )
 	verifyBuffer = NULL;
 	verifyBufferCap = 0;
 #endif
 	numRotations = numTranslations = numMotions = numRenderModelTraces = numContents = numContacts = 0;
-	numGathers = numGatherCandidates = numTrmQueries = 0;	//puncho - ai-harness
+	numGathers = numGatherCandidates = numTrmQueries = numDeferredRenderTraces = 0;	//puncho - ai-harness
 }
 
 /*
@@ -1106,6 +1168,8 @@ void idClip::Init()
 
 	numClipSectors = 0;
 	touchCount = 0;
+	nextTouchSlot = 0;
+	freeTouchSlots.Clear();
 
 	// get world map bounds
 	//puncho start - R1.3: refuse a missing world before using its bounds
@@ -1143,7 +1207,7 @@ void idClip::Init()
 
 	// set counters to zero
 	numRotations = numTranslations = numMotions = numRenderModelTraces = numContents = numContacts = 0;
-	numGathers = numGatherCandidates = numTrmQueries = 0;	//puncho - ai-harness
+	numGathers = numGatherCandidates = numTrmQueries = numDeferredRenderTraces = 0;	//puncho - ai-harness
 	ResetCensus();	//puncho - WP-U0: no counts of the last map, whose tic numbers this one repeats
 }
 
@@ -1177,6 +1241,8 @@ void idClip::Shutdown()
 		clipSectors = NULL;
 	}
 	numClipSectors = 0;
+	nextTouchSlot = 0;
+	freeTouchSlots.Clear();
 
 #if !defined( ID_RETAIL )
 	if( verifyBuffer != NULL )
@@ -1195,4 +1261,45 @@ void idClip::Shutdown()
 	}
 
 	clipLinkAllocator.Shutdown();
+}
+
+/*
+===============
+idClip::AllocTouchSlot
+===============
+*/
+uint32 idClip::AllocTouchSlot()
+{
+	if( freeTouchSlots.Num() > 0 )
+	{
+		const int last = freeTouchSlots.Num() - 1;
+		const uint32 slot = freeTouchSlots[last];
+		freeTouchSlots.SetNum( last );
+		return slot;
+	}
+	return nextTouchSlot++;
+}
+
+/*
+===============
+idClip::FreeTouchSlot
+===============
+*/
+void idClip::FreeTouchSlot( uint32 slot )
+{
+	if( clipSectors == NULL || slot == idClipModel::INVALID_TOUCH_SLOT || slot >= nextTouchSlot )
+	{
+		return;
+	}
+	freeTouchSlots.Append( slot );
+}
+
+/*
+===============
+idClip::GetMaxTouchSlot
+===============
+*/
+uint32 idClip::GetMaxTouchSlot() const
+{
+	return ( nextTouchSlot > 0 ) ? ( nextTouchSlot - 1 ) : 0u;
 }

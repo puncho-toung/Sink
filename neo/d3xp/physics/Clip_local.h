@@ -105,6 +105,21 @@ typedef struct listParms_s
 	//puncho end
 } listParms_t;
 
+// WP-CQ4: thread-safe gather parameters writing exclusively into a worker clipQueryContext_t.
+typedef struct ctxListParms_s
+{
+	idBounds		bounds;
+	int				contentMask;
+	idClipModel**	list;
+	int				count;
+	int				maxCount;
+	uint32*			touchStamps;
+	int				touchStampsCap;
+	uint32			touchCount;
+	uint64*			capHits;
+	bool			parallelWorker;
+} ctxListParms_t;
+
 typedef struct trmCache_s
 {
 	idTraceModel			trm;

@@ -435,9 +435,13 @@ bool idBinContainerReader::ValidateHeaderAndDirectory( const ubcHeader_t& hdr,
 
 	if( expectedAssetType != NULL && expectedAssetType[ 0 ] != '\0' )
 	{
-		if( strlen( expectedAssetType ) != 4 || memcmp( hdr.assetType, expectedAssetType, 4 ) != 0 )
+		const bool hasFourBytes = ( expectedAssetType[ 0 ] != '\0' &&
+									expectedAssetType[ 1 ] != '\0' &&
+									expectedAssetType[ 2 ] != '\0' &&
+									expectedAssetType[ 3 ] != '\0' );
+		if( !hasFourBytes || memcmp( hdr.assetType, expectedAssetType, 4 ) != 0 )
 		{
-			return fail( "unexpected assetType '%.4s' (expected '%s')", hdr.assetType, expectedAssetType );
+			return fail( "unexpected assetType '%.4s' (expected '%.4s')", hdr.assetType, expectedAssetType );
 		}
 	}
 
@@ -1198,6 +1202,10 @@ bool idBinContainerWriter::BeginMemory( idFile_Memory* targetMemFile,
 		targetMemFile->Clear( false );
 	}
 	targetMemFile->MakeWritable();
+	if( ( containerFlags & UBC_FLAG_ALIGN_64 ) != 0 )
+	{
+		targetMemFile->SetAllocAlign( 64 );
+	}
 
 	const size_t minReserve = sizeof( ubcHeader_t ) + ( size_t )inMaxSections * sizeof( ubcSectionEntry_t );
 	const size_t wantReserve = Max<size_t>( reserveBytes, minReserve );
@@ -1518,13 +1526,12 @@ bool BC_EvaluateCacheFreshness( const char* generatedRelPath,
 
 	if( fileSystem != NULL && sourceRelPath != NULL && sourceRelPath[ 0 ] != '\0' )
 	{
-		const int srcLayer = fileSystem->GetFileLayer( sourceRelPath );
 		resolvedFile_t srcLoc;
 		memset( &srcLoc, 0, sizeof( srcLoc ) );
-		if( srcLayer >= 0 && fileSystem->LocateFile( sourceRelPath, srcLoc, FSFLAG_SEARCH_DIRS ) )
+		if( fileSystem->LocateFile( sourceRelPath, srcLoc, FSFLAG_SEARCH_DIRS ) && srcLoc.layer >= 0 )
 		{
 			out.hasSource = true;
-			out.sourceLayer = srcLayer;
+			out.sourceLayer = srcLoc.layer;
 			out.sourceTimestamp = srcLoc.timestamp;
 			out.sourceLength = ( uint64_t )srcLoc.length;
 		}
@@ -1538,11 +1545,12 @@ bool BC_EvaluateCacheFreshness( const char* generatedRelPath,
 							 FS_LayerPackHoldsFile( generatedRelPath, fileSystem->GetWriteLayer() );
 
 	const bool shadowedByHigherSource = out.hasSource && cacheLayer >= 0 && out.sourceLayer > cacheLayer;
-	const bool canUnlinkLoose = !cachedFromPack &&
+	const bool isWriteLayerLoose = !cachedFromPack &&
+								   fileSystem != NULL &&
+								   cacheLayer == fileSystem->GetWriteLayer();
+	const bool canUnlinkLoose = isWriteLayerLoose &&
 								cachedLooseOSPath != NULL &&
-								cachedLooseOSPath[ 0 ] != '\0' &&
-								fileSystem != NULL &&
-								cacheLayer == fileSystem->GetWriteLayer();
+								cachedLooseOSPath[ 0 ] != '\0';
 
 	out.useLegacyOrPackedFallback = !shadowedByHigherSource && (
 									!out.hasSource ||
@@ -1551,12 +1559,27 @@ bool BC_EvaluateCacheFreshness( const char* generatedRelPath,
 
 	if( cachedHdr != NULL )
 	{
+		const bool exactSourceMatch = out.hasSource &&
+									  ( cachedHdr->containerFlags & UBC_FLAG_FROM_SOURCE_CACHE ) != 0 &&
+									  cachedHdr->sourceTimestamp == ( int64_t )out.sourceTimestamp &&
+									  cachedHdr->sourceLength == out.sourceLength;
+
 		if( shadowedByHigherSource )
 		{
-			out.useCached = false;
-			if( canUnlinkLoose && FS_RemoveExplicitOSFile( cachedLooseOSPath ) )
+			// Allow exact (sourceTimestamp, sourceLength) match to bypass shadowedByHigherSource
+			// ONLY for a loose cache in the active write layer (e.g. fs_mods overlay when writeLayer == 0 < sourceLayer).
+			// NEVER allow a packed lower-layer cache to bypass a higher-layer source!
+			if( isWriteLayerLoose && exactSourceMatch )
 			{
-				out.deletedStaleLoose = true;
+				out.useCached = true;
+			}
+			else
+			{
+				out.useCached = false;
+				if( canUnlinkLoose && FS_RemoveExplicitOSFile( cachedLooseOSPath ) )
+				{
+					out.deletedStaleLoose = true;
+				}
 			}
 		}
 		else if( ( cachedHdr->containerFlags & UBC_FLAG_FROM_SOURCE_CACHE ) == 0 )
@@ -1569,8 +1592,7 @@ bool BC_EvaluateCacheFreshness( const char* generatedRelPath,
 			// caches (sourceLayer <= cacheLayer) are always treated as fresh and never deleted.
 			out.useCached = true;
 		}
-		else if( cachedHdr->sourceTimestamp == ( int64_t )out.sourceTimestamp &&
-				 cachedHdr->sourceLength == out.sourceLength )
+		else if( exactSourceMatch )
 		{
 			out.useCached = true;
 		}

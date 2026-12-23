@@ -48,6 +48,7 @@ uint8_t VLC_GetCodeBits(BitReader &bits, VLCtable &table)
 
 void VLC_InitTable(VLCtable &table, uint32_t maxLength, uint32_t size, const uint8_t *lengths, const uint8_t *bits)
 {
+	table.clear();
 	table.resize(maxLength);
 
 	for (uint32_t i = 0; i < size; i++)

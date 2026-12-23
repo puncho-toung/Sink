@@ -200,6 +200,28 @@ void SsrRtPass::BeginBackendFrame( SsrRtPass* pass, int frameIndex, bool feature
 	pass->RetireRetiredSlot( retireSlotA );
 	pass->RetireRetiredSlot( retireSlotB );
 
+	// O2-2 / Trap 2: retire any cached miss binding sets holding a stale preSkinPool handle
+	// into retireSlotA (freshly drained above) so in-flight GPU frames keep descriptors alive
+	// for a full NUM_FRAME_DATA cycle while guaranteeing VRAM release even when SSR RT sleeps.
+	{
+		const bool preSkinActive = preSkinManager.IsActive();
+		const uint64 curPreSkinGen = preSkinManager.GetPreSkinPoolGen();
+		for( int s = 0; s < SSR_RT_RING_SLOTS; s++ )
+		{
+			for( int f = 0; f < SSR_RT_FOG_SLOTS; f++ )
+			{
+				if( pass->m_MissBindingSet[s][f] != nullptr &&
+					pass->m_MissSetPreSkinGen[s][f] != 0 &&
+					( !preSkinActive || pass->m_MissSetPreSkinGen[s][f] != curPreSkinGen ) )
+				{
+					pass->RetireBindingSet( retireSlotA, pass->m_MissBindingSet[s][f] );
+					pass->m_MissSetPreSkinGen[s][f] = 0;
+					memset( pass->m_MissSetKeys[s][f], 0, sizeof( pass->m_MissSetKeys[s][f] ) );
+				}
+			}
+		}
+	}
+
 	if( !featureEnabled )
 	{
 		if( pass->m_CachedWorldKey != 0 || pass->m_ModelCache.Num() > 0 || pass->m_VertBuf ||
@@ -269,6 +291,7 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 	, m_StageUploaded( 0 )
 	, m_DualLayerUploaded( 0 )
 	, m_SkinSrcUploaded( 0 )
+	, m_SkinSrcDirty( false )
 	, m_OrphanedBytes( 0 )
 	, m_TotalPoolBytes( 0 )
 	, m_SkinSrcCap( 0 )
@@ -301,6 +324,7 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 	{
 		m_AnimJointCap[s] = 0;
 		m_SkinJobCap[s] = 0;
+		m_SkinGroupCap[s] = 0;
 		memset( m_SkinSetKeys[s], 0, sizeof( m_SkinSetKeys[s] ) );
 		for( int z = 0; z < SSR_RT_ZONE_COUNT; z++ )
 		{
@@ -334,6 +358,7 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 		for( int f = 0; f < SSR_RT_FOG_SLOTS; f++ )
 		{
 			memset( m_MissSetKeys[i][f], 0, sizeof( m_MissSetKeys[i][f] ) );
+			m_MissSetPreSkinGen[i][f] = 0;
 			m_MissSetStamp[i][f] = 0;
 		}
 	}
@@ -540,6 +565,7 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 38 ),
 			nvrhi::BindingLayoutItem::Texture_SRV( 39 ),
 			nvrhi::BindingLayoutItem::Texture_SRV( 40 ),
+			nvrhi::BindingLayoutItem::RawBuffer_SRV( 41 ),
 			nvrhi::BindingLayoutItem::Sampler( 0 ),
 			nvrhi::BindingLayoutItem::Sampler( 1 ),
 			nvrhi::BindingLayoutItem::Sampler( 2 ),
@@ -569,6 +595,7 @@ SsrRtPass::SsrRtPass( nvrhi::IDevice* device )
 			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 0 ),
 			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 1 ),
 			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 2 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 3 ),
 			nvrhi::BindingLayoutItem::StructuredBuffer_UAV( 0 )
 		};
 		m_SkinLayout = m_Device->createBindingLayout( desc );
@@ -1059,6 +1086,8 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 	}
 
 	// Build TLAS instances from snapshot
+	nvrhi::IBuffer* const preSkinPoolBuf = preSkinManager.GetPreSkinPoolBuffer();
+	const uint64 curPreSkinPoolGen = ( preSkinPoolBuf != nullptr ) ? preSkinManager.GetPreSkinPoolGen() : 0ull;
 	m_FrameInstances.SetNum( 0 );
 	m_FrameInstanceData.SetNum( 0 );
 	bool anyDecalInst = false;
@@ -1129,7 +1158,18 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 					continue;
 				}
 				blasPtr = ab.blas[animSubSlot].Get();
-				vertMeta = ( animEnt->vertBase[animSubSlot] + bucket.animLocalVertOffset ) | SSR_RT_ANIM_VERT_BIT;
+				if( animEnt->activeUsesPreSkin )
+				{
+					if( preSkinPoolBuf == nullptr || animEnt->preSkinPoolGen != curPreSkinPoolGen )
+					{
+						continue;
+					}
+					vertMeta = RT_PRESKIN_VERT_BIT | ( ( animEnt->preSkinVertBase[animSubSlot] + bucket.animLocalVertOffset ) & RT_VERT_INDEX_MASK );
+				}
+				else
+				{
+					vertMeta = ( animEnt->vertBase[animSubSlot] + bucket.animLocalVertOffset ) | SSR_RT_ANIM_VERT_BIT;
+				}
 			}
 			else
 			{
@@ -1755,8 +1795,13 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 	{
 		return false;
 	}
+	nvrhi::IBuffer* const preSkinVertSrv = ( preSkinPoolBuf != nullptr ) ? preSkinPoolBuf : preSkinManager.GetDummyRawBuffer();
+	if( preSkinVertSrv == nullptr )
+	{
+		return false;
+	}
 	nvrhi::IBuffer* const animVertSrv = m_AnimVertBuf ? m_AnimVertBuf.Get() : m_VertBuf.Get();
-	void* keys[46] =
+	void* keys[47] =
 	{
 		m_Tlas[slot].Get(), ssrConstBuf, fogParmsBuf, hiZ, normals,
 		fogVolume, fogResolved, traceTex, debugTex,
@@ -1768,7 +1813,7 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 		m_AlphaBuf.Get(), m_StageBuf.Get(), m_DualLayerBuf.Get(), m_MissList.Get(), m_MissCounter.Get(),
 		skyTex( 0 ), skyTex( 1 ), skyTex( 2 ), skyTex( 3 ),
 		radTex( 0 ), radTex( 1 ), radTex( 2 ), brdfTex, depthCubeTex, chainTex, animVertSrv,
-		shadowRowsSrv, shadowAtlasTex, shadowCacheAtlasTex, shadowCompareSampler
+		shadowRowsSrv, shadowAtlasTex, shadowCacheAtlasTex, preSkinVertSrv, shadowCompareSampler
 	};
 	static_assert( sizeof( m_MissSetKeys[0][0] ) == sizeof( keys ), "m_MissSetKeys size mismatch" );
 
@@ -1776,7 +1821,7 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 	int fogIdx = -1;
 	for( int f = 0; f < SSR_RT_FOG_SLOTS; f++ )
 	{
-		if( m_MissBindingSet[slot][f] && memcmp( m_MissSetKeys[slot][f], keys, sizeof( keys ) ) == 0 )
+		if( m_MissBindingSet[slot][f] && m_MissSetPreSkinGen[slot][f] == curPreSkinPoolGen && memcmp( m_MissSetKeys[slot][f], keys, sizeof( keys ) ) == 0 )
 		{
 			fogIdx = f;
 			break;
@@ -1832,6 +1877,7 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 			nvrhi::BindingSetItem::StructuredBuffer_SRV( 38, shadowRowsSrv ),
 			nvrhi::BindingSetItem::Texture_SRV( 39, shadowAtlasTex ),
 			nvrhi::BindingSetItem::Texture_SRV( 40, shadowCacheAtlasTex ),
+			nvrhi::BindingSetItem::RawBuffer_SRV( 41, preSkinVertSrv ),
 			nvrhi::BindingSetItem::Sampler( 0, m_MaterialSampler ),
 			nvrhi::BindingSetItem::Sampler( 1, m_LightBorderSampler ),
 			nvrhi::BindingSetItem::Sampler( 2, m_LinearClampSampler ),
@@ -1844,6 +1890,7 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 		RetireBindingSet( slot, m_MissBindingSet[slot][fogIdx] );
 		m_MissBindingSet[slot][fogIdx] = m_Device->createBindingSet( msDesc, m_MissLayout );
 		memcpy( m_MissSetKeys[slot][fogIdx], keys, sizeof( keys ) );
+		m_MissSetPreSkinGen[slot][fogIdx] = curPreSkinPoolGen;
 	}
 	m_MissSetStamp[slot][fogIdx] = m_MissSetStampSeq++;
 

@@ -1146,39 +1146,119 @@ int idParser::Directive_include( idToken* token, bool supressWarning )
 	}
 	if( token->type == TT_STRING )
 	{
+		auto isOSPath = []( const char* p ) -> bool
+		{
+			if( p == NULL )
+			{
+				return false;
+			}
+			if( idStr::Icmpn( p, "mtp:", 4 ) == 0 )
+			{
+				return true;
+			}
+			if( idStr::Length( p ) >= 2 )
+			{
+				if( p[1] == ':' && ( ( p[0] > 64 && p[0] < 91 ) || ( p[0] > 96 && p[0] < 123 ) ) )
+				{
+					return true;
+				}
+				if( p[0] == '\\' || p[0] == '/' )
+				{
+					return true;
+				}
+			}
+			return false;
+		};
+
 		script = new( TAG_IDLIB_PARSER ) idLexer;
-		// try relative to the current file
-		path = scriptstack->GetFileName();
-		path.StripFilename();
+		const char* includer = scriptstack->GetFileName();
+		const bool includerIsOS = isOSPath( includer );
 
 		// first remove any trailing path overlap with token
 		idStr token_path = *token;
-		if( !path.StripTrailingOnce( token_path.StripFilename() ) )
-		{
-			// if no path overlap add separator before token
-			path += "/";
-		}
-		path += *token;
+		token_path.StripFilename();
 
-		// try assuming a full os path from GetFileName()
-		//puncho - P1-A3b: not with LEXFL_INCLUDETHROUGHLAYERS. That path is the including file's directory in the layer
-		// that served it, so a higher layer's copy of the included file would be passed over (the script compiler, K21a)
-		if( ( idParser::flags & LEXFL_INCLUDETHROUGHLAYERS ) || !script->LoadFile( path, true ) )
+		bool loaded = false;
+
+		if( !( idParser::flags & LEXFL_INCLUDETHROUGHLAYERS ) )
 		{
-			// try from the token path
-			path = *token;
-			bool loaded = ( script->LoadFile( path, OSPath ) != 0 );
-			//puncho start - MP-A5 (K42): through the layers, a file next to the including one is tried by its relative
-			// path, so whichever layer serves it is read
-			if( !loaded && ( idParser::flags & LEXFL_INCLUDETHROUGHLAYERS ) )
+			// 1. Explicit OS path adjacent to includer ONLY when includer is an OS path
+			if( includerIsOS )
 			{
-				path = idLib::fileSystem->OSPathToRelativePath( scriptstack->GetFileName() );
+				path = includer;
 				path.StripFilename();
 				if( !path.StripTrailingOnce( token_path ) )
 				{
 					path += "/";
 				}
 				path += *token;
+				loaded = ( script->LoadFile( path, true ) != 0 );
+			}
+
+			// 2. If !isOSPath(includer) (e.g. .smf / .resources) OR explicit OS open failed
+			//    (loose includer #include'ing a .smf-packed sibling), immediately try VFS
+			//    relative-to-includer BEFORE falling back to *token (preserves adjacent > token).
+			if( !loaded )
+			{
+				path = ( includerIsOS && idLib::fileSystem != NULL )
+					? idLib::fileSystem->OSPathToRelativePath( includer )
+					: includer;
+				path.StripFilename();
+				if( !path.IsEmpty() )
+				{
+					if( !path.StripTrailingOnce( token_path ) )
+					{
+						path += "/";
+					}
+					path += *token;
+				}
+				else
+				{
+					path = *token;
+				}
+				loaded = ( script->LoadFile( path, OSPath ) != 0 );
+			}
+
+			// 3. Relative OS-path includers (e.g. relative fs_basepath): if VFS relative open missed,
+			//    retry explicit open adjacent to includer before falling back to *token.
+			if( !loaded && !includerIsOS )
+			{
+				path = includer;
+				path.StripFilename();
+				if( !path.StripTrailingOnce( token_path ) )
+				{
+					path += "/";
+				}
+				path += *token;
+				loaded = ( script->LoadFile( path, true ) != 0 );
+			}
+		}
+
+		if( !loaded )
+		{
+			// try from the token path
+			path = *token;
+			loaded = ( script->LoadFile( path, OSPath ) != 0 );
+			//puncho start - MP-A5 (K42): through the layers, a file next to the including one is tried by its relative
+			// path, so whichever layer serves it is read
+			if( !loaded && ( idParser::flags & LEXFL_INCLUDETHROUGHLAYERS ) )
+			{
+				path = ( includerIsOS && idLib::fileSystem != NULL )
+					? idLib::fileSystem->OSPathToRelativePath( includer )
+					: includer;
+				path.StripFilename();
+				if( !path.IsEmpty() )
+				{
+					if( !path.StripTrailingOnce( token_path ) )
+					{
+						path += "/";
+					}
+					path += *token;
+				}
+				else
+				{
+					path = *token;
+				}
 				loaded = ( script->LoadFile( path, OSPath ) != 0 );
 			}
 			//puncho end

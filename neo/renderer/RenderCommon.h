@@ -95,7 +95,9 @@ enum
 {
 	SURF_FLAG_DECAL_PROJ		= BIT( 0 ),	// WP-DL1: static surface carries compile-time func_decal dual-layer projection
 	SURF_FLAG_REFRACT_MIRROR	= BIT( 1 ),	// WP-J25 ( Wave 4C ): planar refract surface shares active hero mirror plane
-	SURF_FLAG_PARTICLE_QUAD		= BIT( 2 )	// Wave 4D ( AVBOIT ): particle quads ( Model_prt / SmokeParticles / R_ParticleDeform )
+	SURF_FLAG_PARTICLE_QUAD		= BIT( 2 ),	// Wave 4D ( AVBOIT ): particle quads ( Model_prt / SmokeParticles / R_ParticleDeform )
+	SURF_FLAG_PRESKINNED		= BIT( 3 ),	// WP-SK2: surface vertex data comes from PreSkinManager unified 32-B pool
+	SURF_FLAG_NO_PRESKIN		= BIT( 4 )	// WP-SK2 (G-3): exclude biased shadow-LOD drawSurfs from base lodSource preSkinEntityEntry_t
 };
 
 struct drawSurf_t
@@ -349,6 +351,7 @@ public:
 	idRenderModel* 			dynamicModel;			// if parms.model->IsDynamicModel(), this is the generated data
 	int						dynamicModelFrameCount;	// continuously animating dynamic models will recreate
 	// dynamicModel if this doesn't == tr.viewCount
+	int						dynamicModelGameTime = -1;	// game time when dynamicModel was built (-1 = unset; dedicated server fallback when tr.frameCount == 0)
 	idRenderModel* 			cachedDynamicModel;
 	bool					dynamicModelGpuSkinned;	// r_useGPUSkinning when dynamicModel was built: its vertices are the bind pose
 	// for the shader or the pose skinned on the CPU, and every reader asks the cvar how to draw them
@@ -360,8 +363,12 @@ public:
 
 	// WP-F1 / WP-AD2 B2.3: monotonic pose version caching, callback tracking, and shared-rig cache state
 	uint64					lastBuiltPoseVersion = 0;
+	uint64					lastCallbackPoseVersion = 0;
 	int						callbackFrameCount = 0;
 	int						callbackViewCount = 0;
+	int						callbackGameTime = -1;
+	int						prepareTraceFrameCount = 0;
+	int						prepareTraceGameTime = -1;
 	bool					sharedJointsValid = false;
 	uint64					sharedJointsPoseVersion = 0;
 
@@ -736,6 +743,13 @@ struct viewEntity_t
 	// WP-AD2: pre-collected contacted lights slice for this viewEntity (frame memory, viewLights order)
 	viewLight_t**		preContactedLights;
 	int					numPreContactedLights;
+
+	// WP-SK2: unified compute pre-skinning keying & per-view pool lookup
+	uint64				preSkinEntityKey;		// deterministic entity/model/geomGen key (0 = ineligible)
+	uint64				preSkinPoseVersion;		// WP-F1 poseVersion snapshot copied in frontend (SMP-safe)
+	uint32				preSkinModelId;			// model identity hash for (entity, model, geomGen) keying
+	uint32				preSkinGeomGen;			// dynamic/LOD generation counter
+	mutable int32		preSkinEntryIdx;		// stamped by PreSkinManager::PreSkinView() (-1 = VS skinning fallback)
 };
 
 // RB: viewEnvprobes are allocated on the frame temporary stack memory
@@ -1551,6 +1565,8 @@ enum vertexLayoutType_t
 	LAYOUT_UNKNOWN = 0,	// RB: TODO -1
 	LAYOUT_DRAW_VERT,
 	LAYOUT_DRAW_IMGUI_VERT, // unused
+	LAYOUT_DRAW_VERT_SKINNED,
+	LAYOUT_DRAW_VERT_PRESKINNED,
 	NUM_VERTEX_LAYOUTS
 };
 
@@ -3002,6 +3018,7 @@ TR_FRONTEND_ADDMODELS
 ============================================================
 */
 
+int R_GetEntityCurrentGameTime( const idRenderEntityLocal* def, const viewDef_t* view = NULL );
 bool R_EnsureEntityDefCallback( idRenderEntityLocal* def, const renderView_t* view );
 void R_RunViewEntityCallbacks( viewDef_t* viewDef );
 idRenderModel* R_EntityDefDynamicModel( idRenderEntityLocal* def );
@@ -3058,7 +3075,7 @@ struct decalProjRuntime_t
 // ---- END WP-DL1 ----
 
 void R_SetupDrawSurfShader( drawSurf_t* drawSurf, const idMaterial* shader, const renderEntity_t* renderEntity, const emissivePanel_t* emissivePanel = NULL );
-void R_SetupDrawSurfJoints( drawSurf_t* drawSurf, const srfTriangles_t* tri, const idMaterial* shader, nvrhi::ICommandList* commandList = nullptr );
+bool R_SetupDrawSurfJoints( drawSurf_t* drawSurf, const srfTriangles_t* tri, const idMaterial* shader, nvrhi::ICommandList* commandList = nullptr );
 void R_LinkDrawSurfToView( drawSurf_t* drawSurf, viewDef_t* viewDef );
 
 void R_AddModels();
@@ -3253,6 +3270,8 @@ struct deformInfo_t
 
 	vertCacheHandle_t	staticIndexCache;		// GL_INDEX_TYPE
 	vertCacheHandle_t	staticAmbientCache;		// idDrawVert
+
+	bool				referencedData;			// WP-BC3: if true, verts/indexes/silIndexes/mirroredVerts/dupVerts point into owned binarySlab
 };
 
 

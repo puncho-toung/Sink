@@ -34,6 +34,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "Model_local.h"
 #include "Model_gltf.h"
 #include "Model_gltf_local.h"
+#if !defined( DMAP )
+#include "TraceSkinCache.h"
+#endif
 
 #include <cmath>
 #include <ctype.h>
@@ -881,12 +884,20 @@ idRenderModelGLTF::idRenderModelGLTF()
 	, hasAnimations( false )
 	, maxJointVertDist( 1.0f )
 	, model_state( DM_STATIC )
+	, binaryGltfJointsPool( NULL )
+	, binaryGltfJointsPoolCount( 0 )
+	, binaryGltfSkinBoundsPool( NULL )
+	, binaryGltfSkinBoundsPoolCount( 0 )
 {
 }
 
 idRenderModelGLTF::~idRenderModelGLTF()
 {
-	// Clear glTF-specific allocations only; ~idRenderModelStatic() calls idRenderModelStatic::PurgeModel() once.
+#if !defined( DMAP )
+	R_TraceSkinCache_PurgeModel( this );
+#endif
+	// Clear glTF-specific allocations (destroying placement-new'd arrays in binaryTriPool's tail)
+	// strictly BEFORE ~idRenderModelStatic() runs PurgeModel() to free binaryTriPool and binarySlab.
 	ClearGLTFData();
 }
 
@@ -900,6 +911,25 @@ void idRenderModelGLTF::ClearGLTFData()
 	defaultPose.Clear();
 	invertedDefaultPose.Clear();
 	surfaceSkinBounds.Clear();
+
+	if( binaryGltfSkinBoundsPool != NULL )
+	{
+		for( int i = 0; i < binaryGltfSkinBoundsPoolCount; i++ )
+		{
+			binaryGltfSkinBoundsPool[i].~surfaceSkinBounds_t();
+		}
+		binaryGltfSkinBoundsPool = NULL;
+		binaryGltfSkinBoundsPoolCount = 0;
+	}
+	if( binaryGltfJointsPool != NULL )
+	{
+		for( int i = 0; i < binaryGltfJointsPoolCount; i++ )
+		{
+			binaryGltfJointsPool[i].~idMD5Joint();
+		}
+		binaryGltfJointsPool = NULL;
+		binaryGltfJointsPoolCount = 0;
+	}
 }
 
 void idRenderModelGLTF::BuildSurfaceSkinBounds()
@@ -945,12 +975,435 @@ void idRenderModelGLTF::LoadModel()
 
 void idRenderModelGLTF::PurgeModel()
 {
-	idRenderModelStatic::PurgeModel();
+#if !defined( DMAP )
+	R_TraceSkinCache_PurgeModel( this );
+#endif
+	// Destroy placement-new'd glTF metadata in binaryTriPool's tail BEFORE freeing binaryTriPool/binarySlab.
 	ClearGLTFData();
+	idRenderModelStatic::PurgeModel();
+}
+
+static ID_INLINE bool GltfVertWeightsAreCanonical( const idDrawVert& dv, int numJoints ) noexcept
+{
+	const int wsum = ( int )dv.color2[0] + ( int )dv.color2[1] + ( int )dv.color2[2] + ( int )dv.color2[3];
+	if( wsum != 255 )
+	{
+		return false;
+	}
+	for( int k = 0; k < 4; ++k )
+	{
+		if( dv.color2[k] == 0 )
+		{
+			if( dv.color[k] != 0 )
+			{
+				return false;
+			}
+		}
+		else if( ( int )dv.color[k] >= numJoints )
+		{
+			return false;
+		}
+	}
+	for( int k = 0; k < 3; ++k )
+	{
+		if( dv.color2[k] < dv.color2[k + 1] )
+		{
+			return false;
+		}
+		if( dv.color2[k] == dv.color2[k + 1] && dv.color2[k] > 0 && dv.color[k] >= dv.color[k + 1] )
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+bool idRenderModelGLTF::LoadUbcBglbModel( idFile* file, const ID_TIME_T sourceTimeStamp, const ID_TIME_T declSourceTimeStamp )
+{
+	if( file == NULL )
+	{
+		return false;
+	}
+
+	idBinContainerReader reader;
+	if( !reader.OpenFromFile( file, UBC_MODEL_ASSET_BGLB, UBC_BGLB_FORMAT_VERSION, UBC_BGLB_FORMAT_VERSION ) )
+	{
+		common->Warning( "binary model %s: UBC1 BGLB open failed (%s): the cache is not used", file->GetName(), reader.GetLastError() );
+		return false;
+	}
+
+	static const char* const kKnownSections[] =
+	{
+		"META", "STRS", "SURF", "VERT", "INDX", "SILX", "MIRV", "DUPV", "DTRI", "MOCV", "MOCI",
+		"JNTS", "DPOS", "IPOS", "SBND"
+	};
+	if( !reader.ValidateRequiredSections( kKnownSections, ( int )( sizeof( kKnownSections ) / sizeof( kKnownSections[0] ) ) ) )
+	{
+		common->Warning( "binary model %s: %s: the cache is not used", file->GetName(), reader.GetLastError() );
+		return false;
+	}
+
+	const ubcHeader_t& hdr = reader.GetHeader();
+	if( ( hdr.assetFlags & ~UBC_BGLB_KNOWN_AFLAGS ) != 0u )
+	{
+		common->Warning( "binary model %s: unknown BGLB assetFlags 0x%08x: the cache is not used", file->GetName(), ( unsigned int )hdr.assetFlags );
+		return false;
+	}
+
+	idBinSpanReader metaSpan;
+	ubcBglbMeta_t meta;
+	if( !reader.GetSectionSpan( "META", metaSpan ) ||
+		metaSpan.Size() != sizeof( meta ) ||
+		!metaSpan.ReadPOD( meta ) )
+	{
+		common->Warning( "binary model %s: missing or invalid BGLB META section: the cache is not used", file->GetName() );
+		return false;
+	}
+
+	if( meta.reserved != 0u ||
+		!R_AllFiniteFloats( meta.bounds, 6 ) ||
+		!std::isfinite( meta.maxJointVertDist ) ||
+		meta.numJoints > 256u ||
+		( meta.modelFlags & ~UBC_MODEL_KNOWN_FLAGS ) != 0u ||
+		meta.gltfFlags != hdr.assetFlags ||
+		( ( hdr.assetFlags & UBC_BGLB_AFLAG_IS_SKINNED ) != 0u ) != ( meta.numJoints > 0u ) ||
+		( meta.modelState != DM_STATIC && meta.modelState != DM_CACHED && meta.modelState != DM_CONTINUOUS ) )
+	{
+		common->Warning( "binary model %s: invalid BGLB META fields: the cache is not used", file->GetName() );
+		return false;
+	}
+
+	// Only skinned/rigged glTF caches depend on r_gltfMergeSkinnedSurfaces; static glTF models hit cache regardless.
+	if( meta.numJoints > 0u )
+	{
+		const bool cachedMerged = ( ( hdr.assetFlags & UBC_BGLB_AFLAG_MERGED_SKINNED ) != 0u );
+		if( cachedMerged != r_gltfMergeSkinnedSurfaces.GetBool() )
+		{
+			return false;
+		}
+	}
+
+	// Equality check on declSourceTimeStamp
+	if( !fileSystem->InProductionMode() &&
+		declSourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP && declSourceTimeStamp != 0 &&
+		( int64_t )declSourceTimeStamp != meta.declSourceTimeStamp )
+	{
+		return false;
+	}
+
+	ubcModelSurfacesView_t surfView;
+	idStr surfErr;
+	if( !R_ValidateModelSurfacesUBC( reader, meta.numSurfaces, surfView, &surfErr ) )
+	{
+		common->Warning( "binary model %s: %s: the cache is not used", file->GetName(), surfErr.c_str() );
+		return false;
+	}
+
+	const byte* strsPtr = reader.GetSlab().Data() + surfView.strsOff;
+	if( !R_ValidateUbcStringOffset( strsPtr, surfView.strsSize, meta.nameStrOff, 4096u ) ||
+		!R_ValidateUbcStringOffset( strsPtr, surfView.strsSize, meta.declModelDefNameStrOff, 4096u ) ||
+		!R_ValidateUbcStringOffset( strsPtr, surfView.strsSize, meta.commandLineStrOff, 4096u ) ||
+		!R_ValidateUbcStringOffset( strsPtr, surfView.strsSize, meta.gltfFileNameStrOff, 4096u ) ||
+		!R_ValidateUbcStringOffset( strsPtr, surfView.strsSize, meta.rootNameStrOff, 4096u ) ||
+		!R_ValidateUbcStringOffset( strsPtr, surfView.strsSize, meta.resolvedGltfSourceStrOff, 4096u ) )
+	{
+		common->Warning( "binary model %s: invalid BGLB META string offset: the cache is not used", file->GetName() );
+		return false;
+	}
+
+	const char* cmdStr = reinterpret_cast<const char*>( strsPtr + meta.commandLineStrOff );
+	const size_t cmdLen = strlen( cmdStr );
+	const uint32_t expectedCmdCRC = ( cmdLen > 0u ) ? UbcCRC32( cmdStr, cmdLen ) : 0u;
+	if( hdr.sourceCRC != expectedCmdCRC )
+	{
+		common->Warning( "binary model %s: BGLB commandLine CRC32 mismatch: the cache is not used", file->GetName() );
+		return false;
+	}
+
+	idStr cleanSrc = !resolvedGltfSource.IsEmpty() ? resolvedGltfSource
+		: ( strsPtr[ meta.gltfFileNameStrOff ] != 0u ? idStr( reinterpret_cast<const char*>( strsPtr + meta.gltfFileNameStrOff ) ) : name );
+	gltfManager::StripIdentifier( cleanSrc );
+	StripGltfOptionsSuffix( cleanSrc );
+	const bool preferPacked = R_CheckLegacyModelFallbackAllowed( cleanSrc.c_str(), file->GetName(), sourceTimeStamp );
+
+	// Check effectiveSourceTimeStamp (catches external .bin buffer edits on .gltf files as well as direct caller staleness)
+	if( !fileSystem->InProductionMode() && !preferPacked &&
+		sourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP && sourceTimeStamp != 0 )
+	{
+		const int64_t storedEffTs = ( meta.effectiveSourceTimeStamp != 0 ) ? meta.effectiveSourceTimeStamp : hdr.sourceTimestamp;
+		if( storedEffTs != ( int64_t )sourceTimeStamp )
+		{
+			return false;
+		}
+	}
+
+	ubcRiggedSkeletonView_t skelView;
+	idStr skelErr;
+	bool anyWeightViolation = false;
+	if( meta.numJoints > 0u )
+	{
+		if( !R_ValidateRiggedSkeletonUBC( reader, strsPtr, surfView.strsSize, meta.numJoints, meta.numSurfaces, skelView, &skelErr ) )
+		{
+			common->Warning( "binary model %s: %s: the cache is not used", file->GetName(), skelErr.c_str() );
+			return false;
+		}
+
+		// Belt-and-suspenders WP-F2 read-only vertex weight audit before adopting slab
+		const ubcModelSurfaceDesc_t* diskSurfs = ( surfView.numSurfaces > 0u )
+			? reinterpret_cast<const ubcModelSurfaceDesc_t*>( reader.GetSlab().Data() + surfView.surfOff )
+			: NULL;
+		const idDrawVert* diskVerts = ( surfView.totalVerts > 0u )
+			? reinterpret_cast<const idDrawVert*>( reader.GetSlab().Data() + surfView.vertOff )
+			: NULL;
+		for( uint32_t s = 0u; s < surfView.numSurfaces; ++s )
+		{
+			const ubcModelSurfaceDesc_t& sd = diskSurfs[s];
+			if( ( sd.triFlags & UBC_SURF_FLAG_HAS_GEOMETRY ) == 0u ||
+				( sd.triFlags & UBC_SURF_FLAG_HAS_VERTS ) == 0u ||
+				sd.numVerts == 0u )
+			{
+				continue;
+			}
+			for( uint32_t v = 0u; v < sd.numVerts; ++v )
+			{
+				const idDrawVert& dv = diskVerts[ sd.firstVert + v ];
+				int wsum = 0;
+				for( int k = 0; k < 4; ++k )
+				{
+					wsum += dv.color2[k];
+					if( dv.color2[k] > 0 && ( uint32_t )dv.color[k] >= meta.numJoints )
+					{
+						common->Warning( "binary model %s: BGLB vertex weight joint OOB: the cache is not used", file->GetName() );
+						return false;
+					}
+				}
+				if( wsum == 0 )
+				{
+					common->Warning( "binary model %s: BGLB vertex has zero total weight: the cache is not used", file->GetName() );
+					return false;
+				}
+				if( !GltfVertWeightsAreCanonical( dv, ( int )meta.numJoints ) )
+				{
+					anyWeightViolation = true;
+				}
+			}
+		}
+
+		if( anyWeightViolation && !preferPacked )
+		{
+			common->Warning( "binary model %s: BGLB v111 vertex weights violated canonical invariants: the cache is not used", file->GetName() );
+			return false;
+		}
+	}
+
+	// PurgeModel() does not clear name or resolvedGltfSource, so no pre-purge idStr copies are needed.
+	common->UpdateLevelLoadPacifier();
+	PurgeModel();
+
+	if( !reader.DetachSlab( binarySlab ) )
+	{
+		return false;
+	}
+
+	// Pack binaryTriPool + optional rigged (idMD5Joint[] + surfaceSkinBounds_t[]) into ONE single TAG_MODEL allocation!
+	size_t extraBytes = 0u;
+	size_t jointsTailOff = 0u;
+	size_t sbndTailOff = 0u;
+	const size_t extraAlign = ( alignof( idMD5Joint ) > alignof( surfaceSkinBounds_t ) )
+		? alignof( idMD5Joint )
+		: alignof( surfaceSkinBounds_t );
+	if( meta.numJoints > 0u )
+	{
+		jointsTailOff = 0u;
+		const size_t jointsBytes = ( size_t )meta.numJoints * sizeof( idMD5Joint );
+		const size_t sbndAlign = alignof( surfaceSkinBounds_t );
+		sbndTailOff = ( jointsBytes + sbndAlign - 1u ) & ~( sbndAlign - 1u );
+		extraBytes = sbndTailOff + ( size_t )meta.numSurfaces * sizeof( surfaceSkinBounds_t );
+	}
+
+	void* extraRaw = NULL;
+	srfTriangles_t* triPool = NULL;
+	if( surfView.numSurfaces > 0u || extraBytes > 0u )
+	{
+		triPool = AllocateBinaryTriPool( ( int )surfView.numSurfaces, extraBytes, extraAlign, &extraRaw );
+		if( triPool == NULL )
+		{
+			binarySlab.Reset();
+			return false;
+		}
+	}
+
+	byte* const slabBase = binarySlab.MutableData();
+	R_BindModelSurfacesFromSlab( slabBase, surfView, surfaces, triPool );
+
+	if( meta.numJoints > 0u )
+	{
+		byte* const extraBytesPtr = reinterpret_cast<byte*>( extraRaw );
+		binaryGltfJointsPool = reinterpret_cast<idMD5Joint*>( extraBytesPtr + jointsTailOff );
+		binaryGltfJointsPoolCount = ( int )meta.numJoints;
+		if( meta.numSurfaces > 0u )
+		{
+			binaryGltfSkinBoundsPool = reinterpret_cast<surfaceSkinBounds_t*>( extraBytesPtr + sbndTailOff );
+			binaryGltfSkinBoundsPoolCount = ( int )meta.numSurfaces;
+		}
+
+		idJointQuat* dposSlabPtr = NULL;
+		idJointMat* iposSlabPtr = NULL;
+		R_BindRiggedSkeletonFromSlab( slabBase, surfView.strsOff, skelView,
+									  binaryGltfJointsPool, binaryGltfSkinBoundsPool,
+									  dposSlabPtr, iposSlabPtr );
+		md5joints.SetExternal( binaryGltfJointsPool, ( int )meta.numJoints );
+		defaultPose.SetExternal( dposSlabPtr, ( int )meta.numJoints );
+		invertedDefaultPose.SetExternal( iposSlabPtr, ( int )skelView.numInvJoints );
+		if( meta.numSurfaces > 0u )
+		{
+			surfaceSkinBounds.SetExternal( binaryGltfSkinBoundsPool, ( int )meta.numSurfaces );
+		}
+	}
+
+	const char* const strs = reinterpret_cast<const char*>( slabBase + surfView.strsOff );
+	bounds[0].Set( meta.bounds[0], meta.bounds[1], meta.bounds[2] );
+	bounds[1].Set( meta.bounds[3], meta.bounds[4], meta.bounds[5] );
+	timeStamp = ( meta.effectiveSourceTimeStamp != 0 ) ? ( ID_TIME_T )meta.effectiveSourceTimeStamp : ( ID_TIME_T )hdr.sourceTimestamp;
+	declTimeStamp = ( ID_TIME_T )meta.declSourceTimeStamp;
+
+	if( name.IsEmpty() || name.Icmp( "<undefined>" ) == 0 )
+	{
+		name = strs + meta.nameStrOff;
+	}
+	declModelDefName = strs + meta.declModelDefNameStrOff;
+	commandLine = strs + meta.commandLineStrOff;
+	gltfFileName = strs + meta.gltfFileNameStrOff;
+	rootName = strs + meta.rootNameStrOff;
+	if( resolvedGltfSource.IsEmpty() )
+	{
+		resolvedGltfSource = strs + meta.resolvedGltfSourceStrOff;
+	}
+
+	rootID = meta.rootID;
+	hasAnimations = ( ( hdr.assetFlags & UBC_BGLB_AFLAG_HAS_ANIMATIONS ) != 0u );
+	maxJointVertDist = meta.maxJointVertDist;
+	model_state = ( md5joints.Num() > 0 ) ? DM_CACHED : DM_STATIC;
+
+	isStaticWorldModel       = ( meta.modelFlags & UBC_MODEL_FLAG_STATIC_WORLD ) != 0u;
+	defaulted                = ( meta.modelFlags & UBC_MODEL_FLAG_DEFAULTED ) != 0u;
+	fastLoad                 = ( meta.modelFlags & UBC_MODEL_FLAG_FAST_LOAD ) != 0u;
+	reloadable               = ( meta.modelFlags & UBC_MODEL_FLAG_RELOADABLE ) != 0u;
+	levelLoadReferenced      = ( meta.modelFlags & UBC_MODEL_FLAG_LEVEL_REFERENCED ) != 0u;
+	hasDrawingSurfaces       = ( meta.modelFlags & UBC_MODEL_FLAG_HAS_DRAW ) != 0u;
+	hasInteractingSurfaces   = ( meta.modelFlags & UBC_MODEL_FLAG_HAS_INTERACT ) != 0u;
+	hasShadowCastingSurfaces = ( meta.modelFlags & UBC_MODEL_FLAG_HAS_SHADOW ) != 0u;
+	referencedSurfaces       = false;
+	purged                   = false;
+
+	hasOccluderSurfaces = false;
+	hasShadowProxySurfaces = false;
+	for( int s = 0; s < surfaces.Num(); ++s )
+	{
+		srfTriangles_t* tri = surfaces[s].geometry;
+		if( tri == NULL )
+		{
+			continue;
+		}
+		const bool isOcc = ( surfaces[s].shader != NULL && surfaces[s].shader->IsOccluder() );
+		if( isOcc )
+		{
+			hasOccluderSurfaces = true;
+		}
+		if( surfaces[s].shader != NULL && surfaces[s].shader->IsShadowProxy() )
+		{
+			hasShadowProxySurfaces = true;
+		}
+		if( isStaticWorldModel || isOcc )
+		{
+			if( tri->mocVerts == NULL || tri->mocIndexes == NULL )
+			{
+				R_CreateMaskedOcclusionCullingTris( tri );
+			}
+		}
+		else
+		{
+			tri->mocVerts = NULL;
+			tri->mocIndexes = NULL;
+		}
+	}
+
+	if( md5joints.Num() > 0 && anyWeightViolation )
+	{
+		common->Warning( "binary model %s: sourceless BGLB v111 vertex weights violated canonical invariants and were repaired in-place", file->GetName() );
+		for( int s = 0; s < surfaces.Num(); ++s )
+		{
+			srfTriangles_t* tri = surfaces[s].geometry;
+			if( tri == NULL || tri->verts == NULL )
+			{
+				continue;
+			}
+			bool repaired = false;
+			for( int v = 0; v < tri->numVerts; ++v )
+			{
+				if( R_NormalizeSkinWeights( tri->verts[v].color, tri->verts[v].color2, md5joints.Num() ) )
+				{
+					repaired = true;
+				}
+			}
+			if( repaired && s < surfaceSkinBounds.Num() )
+			{
+				R_BuildSurfaceSkinBounds( tri->verts, tri->numVerts, invertedDefaultPose.Ptr(), md5joints.Num(), surfaceSkinBounds[s] );
+				surfaceSkinBounds[s].untrusted = true;
+			}
+		}
+	}
+
+	return true;
 }
 
 bool idRenderModelGLTF::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTimeStamp, const ID_TIME_T declSourceTimeStamp )
 {
+	if( file == NULL )
+	{
+		return false;
+	}
+
+	// WP-BC3: Sniff "UBC1" BEFORE calling legacy idRenderModelStatic::LoadBinaryModel!
+	const int64 startPos = file->Tell64();
+	byte sniff[4] = {};
+	bool haveSniff = false;
+	if( startPos == 0 )
+	{
+		int64 memLen = 0;
+		const byte* memPtr = file->GetMemoryBuffer( &memLen );
+		if( memPtr != NULL )
+		{
+			if( memLen >= 4 && memcmp( memPtr, UBC_MAGIC, 4 ) == 0 )
+			{
+				return LoadUbcBglbModel( file, sourceTimeStamp, declSourceTimeStamp );
+			}
+		}
+		else
+		{
+			if( file->Read( sniff, 4 ) != 4 )
+			{
+				return false;
+			}
+			haveSniff = true;
+			if( memcmp( sniff, UBC_MAGIC, 4 ) == 0 )
+			{
+				file->Seek64( 0, FS_SEEK_SET );
+				return LoadUbcBglbModel( file, sourceTimeStamp, declSourceTimeStamp );
+			}
+		}
+	}
+
+	// Legacy chained BRM + GLMB v110 read-only fallback:
+	// Reject when loose .glb/.gltf exists and !preferPacked so it regenerates standalone UBC1 'BGLB' v111.
+	idStr cleanSrcCheck = !resolvedGltfSource.IsEmpty() ? resolvedGltfSource : ( !gltfFileName.IsEmpty() ? gltfFileName : name );
+	gltfManager::StripIdentifier( cleanSrcCheck );
+	StripGltfOptionsSuffix( cleanSrcCheck );
+	if( !R_CheckLegacyModelFallbackAllowed( cleanSrcCheck.c_str(), file->GetName(), sourceTimeStamp ) )
+	{
+		return false;
+	}
+
 	struct gltfBinaryFields_t
 	{
 		idStr		name;
@@ -1018,7 +1471,7 @@ bool idRenderModelGLTF::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTim
 	hasAnimations = false;
 	maxJointVertDist = 1.0f;
 
-	if( !idRenderModelStatic::LoadBinaryModel( file, sourceTimeStamp, declSourceTimeStamp ) )
+	if( !LoadLegacyBrmModel( file, sourceTimeStamp, true, haveSniff ? sniff : NULL ) )
 	{
 		return false;
 	}
@@ -1218,6 +1671,18 @@ bool idRenderModelGLTF::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTim
 		return false;
 	}
 
+	if( cleanSrcCheck.IsEmpty() || cleanSrcCheck.Icmp( "<undefined>" ) == 0 )
+	{
+		idStr postSrc = !resolvedGltfSource.IsEmpty() ? resolvedGltfSource : ( !gltfFileName.IsEmpty() ? gltfFileName : name );
+		gltfManager::StripIdentifier( postSrc );
+		StripGltfOptionsSuffix( postSrc );
+		if( !R_CheckLegacyModelFallbackAllowed( postSrc.c_str(), file->GetName(), sourceTimeStamp ) )
+		{
+			refuse();
+			return false;
+		}
+	}
+
 	if( md5joints.Num() > 0 && anyRepaired )
 	{
 		idStr cleanSrc = !resolvedGltfSource.IsEmpty() ? resolvedGltfSource : ( !gltfFileName.IsEmpty() ? gltfFileName : name );
@@ -1225,11 +1690,9 @@ bool idRenderModelGLTF::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTim
 		const int sourceLayer = ( sourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP && !cleanSrc.IsEmpty() ) ? fileSystem->GetFileLayer( cleanSrc.c_str() ) : -1;
 		const char* cacheName = file->GetName();
 		const int cacheLayer = ( cacheName != NULL && cacheName[0] != '\0' ) ? fileSystem->GetFileLayer( cacheName ) : -1;
-		idResourceCacheEntry rc;
-		const bool inResource = ( cacheLayer >= 0 ) && fileSystem->UsingResourceFiles()
-			&& fileSystem->GetResourceCacheEntry( cacheName, rc, cacheLayer );
+		const bool inPack = ( cacheLayer >= 0 ) && FS_LayerPackHoldsFile( cacheName, cacheLayer );
 		const bool preferPacked = fileSystem->InProductionMode()
-			|| ( inResource && cvarSystem->GetCVarInteger( "fs_resourceLoadPriority" ) == 1 && sourceLayer <= cacheLayer );
+			|| ( inPack && cvarSystem->GetCVarInteger( "fs_resourceLoadPriority" ) == 1 && sourceLayer <= cacheLayer );
 		if( sourceLayer >= 0 && !preferPacked )
 		{
 			common->Warning( "binary model %s: v110 vertex weights violated canonical invariants: the cache is not used", file->GetName() );
@@ -1258,53 +1721,144 @@ bool idRenderModelGLTF::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTim
 	return true;
 }
 
-void idRenderModelGLTF::WriteBinaryModel( idFile* file, ID_TIME_T* _timeStamp ) const
+bool idRenderModelGLTF::WriteBinaryModelWithLength( idFile* file, ID_TIME_T sourceTimeStamp, uint64 sourceLength ) const
 {
-	idRenderModelStatic::WriteBinaryModel( file, _timeStamp );
 	if( file == NULL )
 	{
-		return;
+		return false;
 	}
 
-	file->WriteBig( GLMB_MAGIC );
-	const byte mergeSkinnedFlag = ( md5joints.Num() > 0 && r_gltfMergeSkinnedSurfaces.GetBool() ) ? 1 : 0;
-	file->WriteBig( mergeSkinnedFlag );
-	file->WriteBig( declTimeStamp );
-	file->WriteString( declModelDefName );
-	file->WriteString( commandLine );
-	file->WriteBig( model_state );
-	file->WriteBig( rootID );
-	file->WriteBig( hasAnimations );
-	file->WriteFloat( maxJointVertDist );
-	file->WriteString( gltfFileName );
-	file->WriteString( rootName );
-	file->WriteString( resolvedGltfSource );
-
-	file->WriteBig( md5joints.Num() );
-	for( int i = 0; i < md5joints.Num(); i++ )
+	const int numJoints = md5joints.Num();
+	if( numJoints < 0 || numJoints > 256 )
 	{
-		file->WriteString( md5joints[i].name );
-		int offset = ( md5joints[i].parent != NULL ) ? ( int )( md5joints[i].parent - md5joints.Ptr() ) : -1;
-		file->WriteBig( offset );
+		return false;
 	}
 
-	file->WriteBig( defaultPose.Num() );
-	for( int i = 0; i < defaultPose.Num(); i++ )
+	ubcStringPoolBuilder_t strs;
+	idList<ubcModelSurfaceDesc_t, TAG_TEMP> surfDescs;
+	ubcModelSurfacesPlan_t surfPlan;
+	if( !R_PrepareModelSurfacesUBC( surfaces, strs, surfDescs, surfPlan ) )
 	{
-		file->WriteBig( defaultPose[i].q.x );
-		file->WriteBig( defaultPose[i].q.y );
-		file->WriteBig( defaultPose[i].q.z );
-		file->WriteBig( defaultPose[i].q.w );
-		file->WriteVec3( defaultPose[i].t );
+		common->Warning( "idRenderModelGLTF::WriteBinaryModelWithLength(%s): invalid surface geometry", name.c_str() );
+		return false;
 	}
 
-	file->WriteBig( invertedDefaultPose.Num() );
-	for( int i = 0; i < invertedDefaultPose.Num(); i++ )
+	ubcBglbMeta_t meta;
+	memset( &meta, 0, sizeof( meta ) );
+	meta.bounds[0] = bounds[0][0];
+	meta.bounds[1] = bounds[0][1];
+	meta.bounds[2] = bounds[0][2];
+	meta.bounds[3] = bounds[1][0];
+	meta.bounds[4] = bounds[1][1];
+	meta.bounds[5] = bounds[1][2];
+	meta.numSurfaces = ( uint32_t )surfaces.Num();
+	meta.numJoints = ( uint32_t )numJoints;
+
+	uint32_t mFlags = 0u;
+	if( isStaticWorldModel )       { mFlags |= UBC_MODEL_FLAG_STATIC_WORLD; }
+	if( defaulted )                { mFlags |= UBC_MODEL_FLAG_DEFAULTED; }
+	if( fastLoad )                 { mFlags |= UBC_MODEL_FLAG_FAST_LOAD; }
+	if( reloadable )               { mFlags |= UBC_MODEL_FLAG_RELOADABLE; }
+	if( levelLoadReferenced )      { mFlags |= UBC_MODEL_FLAG_LEVEL_REFERENCED; }
+	if( hasDrawingSurfaces )       { mFlags |= UBC_MODEL_FLAG_HAS_DRAW; }
+	if( hasInteractingSurfaces )   { mFlags |= UBC_MODEL_FLAG_HAS_INTERACT; }
+	if( hasShadowCastingSurfaces ) { mFlags |= UBC_MODEL_FLAG_HAS_SHADOW; }
+	if( hasOccluderSurfaces )      { mFlags |= UBC_MODEL_FLAG_HAS_OCCLUDER; }
+	if( hasShadowProxySurfaces )   { mFlags |= UBC_MODEL_FLAG_HAS_SHADOW_PROXY; }
+	meta.modelFlags = mFlags;
+	meta.modelState = ( int32_t )model_state;
+	meta.rootID = rootID;
+	meta.maxJointVertDist = maxJointVertDist;
+	meta.declSourceTimeStamp = ( int64_t )declTimeStamp;
+	const bool isGltfJson = idStr::CheckExtension( gltfFileName.c_str(), ".gltf" ) || idStr::CheckExtension( resolvedGltfSource.c_str(), ".gltf" );
+	meta.effectiveSourceTimeStamp = isGltfJson
+		? ( ( timeStamp != 0 && timeStamp != FILE_NOT_FOUND_TIMESTAMP ) ? ( int64_t )timeStamp : ( int64_t )sourceTimeStamp )
+		: 0LL;
+
+	meta.nameStrOff = strs.Add( name.c_str() );
+	meta.declModelDefNameStrOff = strs.Add( declModelDefName.c_str() );
+	meta.commandLineStrOff = strs.Add( commandLine.c_str() );
+	meta.gltfFileNameStrOff = strs.Add( gltfFileName.c_str() );
+	meta.rootNameStrOff = strs.Add( rootName.c_str() );
+	meta.resolvedGltfSourceStrOff = strs.Add( resolvedGltfSource.c_str() );
+
+	uint32_t aFlags = 0u;
+	if( numJoints > 0 && r_gltfMergeSkinnedSurfaces.GetBool() )
 	{
-		file->WriteBigArray( invertedDefaultPose[i].ToFloatPtr(), JOINTMAT_TYPESIZE );
+		aFlags |= UBC_BGLB_AFLAG_MERGED_SKINNED;
+	}
+	if( hasAnimations )
+	{
+		aFlags |= UBC_BGLB_AFLAG_HAS_ANIMATIONS;
+	}
+	if( numJoints > 0 )
+	{
+		aFlags |= UBC_BGLB_AFLAG_IS_SKINNED;
+	}
+	meta.gltfFlags = aFlags;
+
+	ubcJointDesc_t jointDescs[ 256 ];
+	for( int i = 0; i < numJoints; ++i )
+	{
+		jointDescs[i].nameStrOff = strs.Add( md5joints[i].name.c_str() );
+		jointDescs[i].parentIndex = ( md5joints[i].parent != NULL ) ? ( int32_t )( md5joints[i].parent - md5joints.Ptr() ) : -1;
+	}
+
+	const uint32_t cmdCRC = ( !commandLine.IsEmpty() )
+		? UbcCRC32( commandLine.c_str(), ( size_t )commandLine.Length() )
+		: 0u;
+
+	const uint16_t totalSections = ( uint16_t )( 2u + surfPlan.numSections + ( ( numJoints > 0 ) ? 4u : 0u ) );
+	const size_t reserveBytes =
+		sizeof( ubcHeader_t ) + ( size_t )totalSections * sizeof( ubcSectionEntry_t ) +
+		sizeof( meta ) + ( size_t )strs.Size() + surfPlan.estimatedPayloadBytes +
+		( ( numJoints > 0 )
+			? ( ( size_t )numJoints * ( sizeof( ubcJointDesc_t ) + sizeof( idJointQuat ) ) +
+				( size_t )SIMD_ROUND_JOINTS( numJoints ) * sizeof( idJointMat ) +
+				( size_t )surfaces.Num() * ( sizeof( ubcSurfaceSkinBoundsDesc_t ) + 16u ) )
+			: 0u );
+
+	idFile_Memory mem( "bglb_ubc" );
+	idBinContainerWriter writer;
+	if( !writer.BeginMemory( &mem, UBC_MODEL_ASSET_BGLB, UBC_BGLB_FORMAT_VERSION, totalSections,
+							 UBC_FLAG_FROM_SOURCE_CACHE | UBC_FLAG_ALIGN_64 | UBC_FLAG_SECTION_CRCS,
+							 reserveBytes ) )
+	{
+		return false;
+	}
+	writer.SetMetadata( cmdCRC, 0ULL, ( int64_t )sourceTimeStamp, ( uint64_t )sourceLength, aFlags );
+
+	const uint16_t kMeta = UBC_SEC_FLAG_HAS_CRC32 | UBC_SEC_FLAG_REQUIRED;
+	bool ok = writer.WriteSection( "META", &meta, sizeof( meta ), 1, kMeta, 0 ) &&
+			  writer.WriteSection( "STRS", strs.Data(), strs.Size(), 1, kMeta, 0 ) &&
+			  R_WriteModelSurfacesUBC( writer, surfaces, surfDescs, surfPlan );
+
+	if( ok && numJoints > 0 )
+	{
+		ok = R_WriteRiggedSkeletonUBC( writer,
+									   md5joints.Ptr(), numJoints,
+									   defaultPose.Ptr(), defaultPose.Num(),
+									   invertedDefaultPose.Ptr(), invertedDefaultPose.Num(),
+									   ( surfaceSkinBounds.Num() == surfaces.Num() ) ? surfaceSkinBounds.Ptr() : NULL,
+									   surfaces.Num(),
+									   jointDescs );
+	}
+
+	ok = ok && writer.Commit();
+	if( !ok )
+	{
+		common->Warning( "idRenderModelGLTF::WriteBinaryModelWithLength(%s): %s", name.c_str(), writer.GetLastError() );
+		return false;
 	}
 
 	common->UpdateLevelLoadPacifier();
+	return R_WriteUbcMemoryToFile( mem, file );
+}
+
+void idRenderModelGLTF::WriteBinaryModel( idFile* file, ID_TIME_T* _timeStamp ) const
+{
+	const ID_TIME_T ts = ( _timeStamp != NULL ) ? *_timeStamp : timeStamp;
+	WriteBinaryModelWithLength( file, ts, 0ULL );
 }
 
 void idRenderModelGLTF::TouchData()
@@ -1331,10 +1885,49 @@ void idRenderModelGLTF::List() const
 int idRenderModelGLTF::Memory() const
 {
 	int total = idRenderModelStatic::Memory();
+	total += ( int )( sizeof( idRenderModelGLTF ) - sizeof( idRenderModelStatic ) );
+	total += rootName.DynamicMemoryUsed();
+	total += gltfFileName.DynamicMemoryUsed();
+	total += resolvedGltfSource.DynamicMemoryUsed();
+	total += commandLine.DynamicMemoryUsed();
+
+	if( binarySlab.Data() != NULL )
+	{
+		// binarySlab.Size() and binaryTriPoolBytes (including aligned joints/skinBounds tail) are already counted in idRenderModelStatic::Memory().
+		if( !md5joints.IsExternal() )
+		{
+			total += ( int )md5joints.MemoryUsed();
+		}
+		if( !defaultPose.IsExternal() )
+		{
+			total += ( int )defaultPose.MemoryUsed();
+		}
+		if( !invertedDefaultPose.IsExternal() )
+		{
+			total += ( int )invertedDefaultPose.MemoryUsed();
+		}
+		if( !surfaceSkinBounds.IsExternal() )
+		{
+			total += ( int )surfaceSkinBounds.MemoryUsed();
+		}
+		for( int i = 0; i < surfaceSkinBounds.Num(); i++ )
+		{
+			if( surfaceSkinBounds[i].slabJoints == NULL )
+			{
+				total += ( int )surfaceSkinBounds[i].joints.MemoryUsed();
+			}
+		}
+		for( int i = 0; i < md5joints.Num(); i++ )
+		{
+			total += ( int )md5joints[i].name.DynamicMemoryUsed();
+		}
+		return total;
+	}
+
 	total += ( int )( md5joints.MemoryUsed() + defaultPose.MemoryUsed() + invertedDefaultPose.MemoryUsed() + surfaceSkinBounds.MemoryUsed() );
 	for( int i = 0; i < surfaceSkinBounds.Num(); i++ )
 	{
-		total += ( int )surfaceSkinBounds[i].joints.MemoryUsed();
+		total += ( int )surfaceSkinBounds[i].JointsMemoryUsed();
 	}
 	for( int i = 0; i < md5joints.Num(); i++ )
 	{
@@ -1458,6 +2051,67 @@ bool idRenderModelGLTF::GetRtSkinSurface( int index, rtSkinSurface_t& out ) cons
 	out.indexes = s.geometry->indexes;
 	out.numVerts = s.geometry->numVerts;
 	out.numIndexes = s.geometry->numIndexes;
+	out.ambientCache = s.geometry->ambientCache;
+	return true;
+}
+
+bool idRenderModelGLTF::TraceSurfaceBounds( int surfaceNum, const struct renderEntity_s* ent, idBounds& outLocalBounds ) const
+{
+	if( purged )
+	{
+		outLocalBounds.Clear();
+		return false;
+	}
+	if( model_state == DM_STATIC )
+	{
+		return idRenderModelStatic::TraceSurfaceBounds( surfaceNum, ent, outLocalBounds );
+	}
+	if( ent == NULL )
+	{
+		outLocalBounds.Clear();
+		return false;
+	}
+	return R_ComputePosedSurfaceSkinBounds( GetSurfaceSkinBounds( surfaceNum ), ent->joints, md5joints.Num(), ent->numJoints, outLocalBounds );
+}
+
+int idRenderModelGLTF::NumTraceSurfaces() const
+{
+	if( purged )
+	{
+		return 0;
+	}
+	if( model_state != DM_STATIC && md5joints.Num() > 0 )
+	{
+		return surfaces.Num();
+	}
+	return NumBaseSurfaces();
+}
+
+bool idRenderModelGLTF::GetTraceSurface( int surfaceNum, traceSurface_t& out ) const
+{
+	if( purged )
+	{
+		return false;
+	}
+	const bool isSkeletal = ( model_state != DM_STATIC && md5joints.Num() > 0 );
+	const int numSurfs = isSkeletal ? surfaces.Num() : NumBaseSurfaces();
+	if( surfaceNum < 0 || surfaceNum >= numSurfs || surfaceNum >= surfaces.Num() )
+	{
+		return false;
+	}
+	const modelSurface_t& s = surfaces[surfaceNum];
+	if( s.geometry == NULL || s.geometry->verts == NULL || s.geometry->indexes == NULL ||
+		s.geometry->numVerts <= 0 || s.geometry->numIndexes < 3 )
+	{
+		return false;
+	}
+	out.shader = s.shader;
+	out.verts = s.geometry->verts;
+	out.indexes = s.geometry->indexes;
+	out.numVerts = s.geometry->numVerts;
+	out.numIndexes = s.geometry->numIndexes;
+	out.surfaceId = isSkeletal ? surfaceNum : s.id;
+	out.geometry = s.geometry;
 	return true;
 }
 

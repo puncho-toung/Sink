@@ -185,6 +185,7 @@ bool IsConvertibleStaticExt( const std::string& path )
 		ext == ".ase" || ext == ".base" ||
 		ext == ".ma" || ext == ".bma" ||
 		ext == ".obj" || ext == ".bobj" ||
+		ext == ".bflt" ||
 		ext == ".md3" || ext == ".fbx";
 }
 
@@ -419,7 +420,8 @@ bool LoadModelFromVfsOrDisk( const std::vector<uint8_t>& bytes, const std::strin
 	int fbxFps, float scaleOverride, ModelData& outModel, std::string& outErr )
 {
 	const std::string ext = FileExtensionLower( path );
-	if( isBinary || ext == ".bmd5mesh" || ext == ".blwo" || ext == ".base" || ext == ".bma" || ext == ".bobj" )
+	if( isBinary || ext == ".bmd5mesh" || ext == ".blwo" || ext == ".base" || ext == ".bma" || ext == ".bobj" ||
+		ext == ".bflt" || ext == ".bglb" || ext == ".bgltf" )
 	{
 		if( ext == ".bmd5mesh" ) return LoadBmd5MeshBinary( bytes, path, outModel, outErr );
 		return LoadBrmStaticModel( bytes, path, outModel, outErr );
@@ -880,7 +882,8 @@ bool RunBatchConversion( const ConvVfs& vfs, const std::string& outDir, int numT
 				ModelData m;
 				std::string err;
 				const std::string ext = FileExtensionLower( sp.vfsPath );
-				const bool isBin = ( ext == ".blwo" || ext == ".base" || ext == ".bma" || ext == ".bobj" );
+				const bool isBin = ( ext == ".blwo" || ext == ".base" || ext == ".bma" || ext == ".bobj" ||
+					ext == ".bflt" || ext == ".bglb" || ext == ".bgltf" );
 				if( !LoadModelFromVfsOrDisk( bytes, sp.vfsPath, isBin, 24, 1.0f, m, err ) )
 				{
 					std::lock_guard<std::mutex> lk( repMtx );

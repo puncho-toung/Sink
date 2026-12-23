@@ -3471,25 +3471,32 @@ R_FreeDeformInfo
 */
 void R_FreeDeformInfo( deformInfo_t* deformInfo )
 {
-	if( deformInfo->verts != NULL )
+	if( deformInfo == NULL )
 	{
-		Mem_Free( deformInfo->verts );
+		return;
 	}
-	if( deformInfo->indexes != NULL )
+	if( !deformInfo->referencedData )
 	{
-		Mem_Free( deformInfo->indexes );
-	}
-	if( deformInfo->silIndexes != NULL )
-	{
-		Mem_Free( deformInfo->silIndexes );
-	}
-	if( deformInfo->mirroredVerts != NULL )
-	{
-		Mem_Free( deformInfo->mirroredVerts );
-	}
-	if( deformInfo->dupVerts != NULL )
-	{
-		Mem_Free( deformInfo->dupVerts );
+		if( deformInfo->verts != NULL )
+		{
+			Mem_Free( deformInfo->verts );
+		}
+		if( deformInfo->indexes != NULL )
+		{
+			Mem_Free( deformInfo->indexes );
+		}
+		if( deformInfo->silIndexes != NULL )
+		{
+			Mem_Free( deformInfo->silIndexes );
+		}
+		if( deformInfo->mirroredVerts != NULL )
+		{
+			Mem_Free( deformInfo->mirroredVerts );
+		}
+		if( deformInfo->dupVerts != NULL )
+		{
+			Mem_Free( deformInfo->dupVerts );
+		}
 	}
 	R_StaticFree( deformInfo );
 }

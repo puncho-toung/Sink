@@ -32,6 +32,12 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "win_local.h"
 
+#if defined( _MSC_VER )
+	#include <intrin.h>
+#elif ( defined( __GNUC__ ) || defined( __clang__ ) ) && ( defined( __x86_64__ ) || defined( __i386__ ) )
+	#include <cpuid.h>
+#endif
+
 #pragma warning(disable:4740)	// warning C4740: flow in or out of inline asm code suppresses global optimization
 #pragma warning(disable:4731)	// warning C4731: 'XXX' : frame pointer register 'ebx' modified by inline assembly code
 
@@ -807,12 +813,113 @@ Sys_GetCPUId
 */
 cpuid_t Sys_GetCPUId()
 {
-	// RB: we assume a modern x86 chip
+	// CPUID_FTZ and CPUID_DAZ must NEVER be set: idSIMD::InitProcessor would flush MXCSR subnormals
+	// and shift physics/collision tolerances.
 #if defined(_WIN64)
-	int flags = CPUID_GENERIC;
-	
-	flags |= CPUID_SSE;
-	flags |= CPUID_SSE2;
+	int flags = CPUID_NONE;
+
+#if defined(_M_X64) || defined(__x86_64__)
+	flags |= CPUID_SSE | CPUID_SSE2;
+
+#if defined(_MSC_VER)
+	int regs[4] = { 0, 0, 0, 0 };
+	__cpuid( regs, 0 );
+	const int maxLeaf = regs[0];
+	if ( ( unsigned int )regs[1] == 0x756e6547u && ( unsigned int )regs[3] == 0x49656e69u && ( unsigned int )regs[2] == 0x6c65746eu ) {
+		flags |= CPUID_INTEL;
+	} else if ( ( unsigned int )regs[1] == 0x68747541u && ( unsigned int )regs[3] == 0x69746e65u && ( unsigned int )regs[2] == 0x444d4163u ) {
+		flags |= CPUID_AMD;
+	} else {
+		flags |= CPUID_GENERIC;
+	}
+
+	if ( maxLeaf >= 1 ) {
+		__cpuid( regs, 1 );
+		const unsigned int ecx = ( unsigned int )regs[2];
+		const unsigned int edx = ( unsigned int )regs[3];
+
+		if ( edx & ( 1u << 15 ) ) {
+			flags |= CPUID_CMOV;
+		}
+		if ( edx & ( 1u << 23 ) ) {
+			flags |= CPUID_MMX;
+		}
+		if ( ecx & ( 1u << 0 ) ) {
+			flags |= CPUID_SSE3;
+		}
+
+		// Verify OSXSAVE (leaf 1 ECX bit 27) and OS XMM+YMM state save (XCR0 bits 1 & 2)
+		if ( ecx & ( 1u << 27 ) ) {
+			const unsigned __int64 xcr0 = _xgetbv( 0 );
+			if ( ( xcr0 & 0x6ULL ) == 0x6ULL ) {
+				if ( ecx & ( 1u << 28 ) ) {
+					flags |= CPUID_AVX;
+				}
+				if ( ecx & ( 1u << 12 ) ) {
+					flags |= CPUID_FMA;
+				}
+				if ( maxLeaf >= 7 ) {
+					int leaf7[4] = { 0, 0, 0, 0 };
+					__cpuidex( leaf7, 7, 0 );
+					if ( ( unsigned int )leaf7[1] & ( 1u << 5 ) ) {
+						flags |= CPUID_AVX2;
+					}
+				}
+			}
+		}
+	}
+#elif defined(__GNUC__) || defined(__clang__)
+	unsigned int maxLeaf = 0, ebx = 0, ecx = 0, edx = 0;
+	if ( __get_cpuid( 0, &maxLeaf, &ebx, &ecx, &edx ) ) {
+		if ( ebx == 0x756e6547u && edx == 0x49656e69u && ecx == 0x6c65746eu ) {
+			flags |= CPUID_INTEL;
+		} else if ( ebx == 0x68747541u && edx == 0x69746e65u && ecx == 0x444d4163u ) {
+			flags |= CPUID_AMD;
+		} else {
+			flags |= CPUID_GENERIC;
+		}
+
+		unsigned int l1eax = 0, l1ebx = 0, l1ecx = 0, l1edx = 0;
+		if ( maxLeaf >= 1u && __get_cpuid( 1, &l1eax, &l1ebx, &l1ecx, &l1edx ) ) {
+			if ( l1edx & ( 1u << 15 ) ) {
+				flags |= CPUID_CMOV;
+			}
+			if ( l1edx & ( 1u << 23 ) ) {
+				flags |= CPUID_MMX;
+			}
+			if ( l1ecx & ( 1u << 0 ) ) {
+				flags |= CPUID_SSE3;
+			}
+			if ( l1ecx & ( 1u << 27 ) ) {
+				unsigned int xcr0_lo = 0, xcr0_hi = 0;
+				__asm__ volatile( "xgetbv" : "=a"( xcr0_lo ), "=d"( xcr0_hi ) : "c"( 0 ) );
+				if ( ( xcr0_lo & 0x6u ) == 0x6u ) {
+					if ( l1ecx & ( 1u << 28 ) ) {
+						flags |= CPUID_AVX;
+					}
+					if ( l1ecx & ( 1u << 12 ) ) {
+						flags |= CPUID_FMA;
+					}
+					if ( maxLeaf >= 7u ) {
+						unsigned int l7eax = 0, l7ebx = 0, l7ecx = 0, l7edx = 0;
+						if ( __get_cpuid_count( 7, 0, &l7eax, &l7ebx, &l7ecx, &l7edx ) ) {
+							if ( l7ebx & ( 1u << 5 ) ) {
+								flags |= CPUID_AVX2;
+							}
+						}
+					}
+				}
+			}
+		}
+	} else {
+		flags |= CPUID_GENERIC;
+	}
+#else
+	flags |= CPUID_GENERIC;
+#endif
+#else
+	flags = CPUID_GENERIC;
+#endif
 
 	return (cpuid_t)flags;
 #else
@@ -840,9 +947,9 @@ cpuid_t Sys_GetCPUId()
 		flags |= CPUID_3DNOW;
 	}
 
-	// check for Streaming SIMD Extensions
+	// check for Streaming SIMD Extensions (never emit CPUID_FTZ)
 	if ( HasSSE() ) {
-		flags |= CPUID_SSE | CPUID_FTZ;
+		flags |= CPUID_SSE;
 	}
 
 	// check for Streaming SIMD Extensions 2
@@ -865,10 +972,67 @@ cpuid_t Sys_GetCPUId()
 		flags |= CPUID_CMOV;
 	}
 
-	// check for Denormals-Are-Zero mode
-	if ( HasDAZ() ) {
-		flags |= CPUID_DAZ;
+	// Verify OSXSAVE (leaf 1 ECX bit 27) and OS XMM+YMM state save (XCR0 bits 1 & 2)
+	// before reporting AVX, FMA, or AVX2.
+#if defined(_MSC_VER)
+	{
+		int regs[4] = { 0, 0, 0, 0 };
+		__cpuid( regs, 0 );
+		const int maxLeaf = regs[0];
+		if ( maxLeaf >= 1 ) {
+			__cpuid( regs, 1 );
+			const unsigned int ecx = ( unsigned int )regs[2];
+			if ( ecx & ( 1u << 27 ) ) {
+				const unsigned __int64 xcr0 = _xgetbv( 0 );
+				if ( ( xcr0 & 0x6ULL ) == 0x6ULL ) {
+					if ( ecx & ( 1u << 28 ) ) {
+						flags |= CPUID_AVX;
+					}
+					if ( ecx & ( 1u << 12 ) ) {
+						flags |= CPUID_FMA;
+					}
+					if ( maxLeaf >= 7 ) {
+						int leaf7[4] = { 0, 0, 0, 0 };
+						__cpuidex( leaf7, 7, 0 );
+						if ( ( unsigned int )leaf7[1] & ( 1u << 5 ) ) {
+							flags |= CPUID_AVX2;
+						}
+					}
+				}
+			}
+		}
 	}
+#elif ( defined(__GNUC__) || defined(__clang__) ) && defined(__i386__)
+	{
+		unsigned int maxLeaf = 0, ebx = 0, ecx = 0, edx = 0;
+		if ( __get_cpuid( 0, &maxLeaf, &ebx, &ecx, &edx ) && maxLeaf >= 1u ) {
+			unsigned int l1eax = 0, l1ebx = 0, l1ecx = 0, l1edx = 0;
+			if ( __get_cpuid( 1, &l1eax, &l1ebx, &l1ecx, &l1edx ) && ( l1ecx & ( 1u << 27 ) ) ) {
+				unsigned int xcr0_lo = 0, xcr0_hi = 0;
+				__asm__ volatile( "xgetbv" : "=a"( xcr0_lo ), "=d"( xcr0_hi ) : "c"( 0 ) );
+				if ( ( xcr0_lo & 0x6u ) == 0x6u ) {
+					if ( l1ecx & ( 1u << 28 ) ) {
+						flags |= CPUID_AVX;
+					}
+					if ( l1ecx & ( 1u << 12 ) ) {
+						flags |= CPUID_FMA;
+					}
+					if ( maxLeaf >= 7u ) {
+						unsigned int l7eax = 0, l7ebx = 0, l7ecx = 0, l7edx = 0;
+						if ( __get_cpuid_count( 7, 0, &l7eax, &l7ebx, &l7ecx, &l7edx ) ) {
+							if ( l7ebx & ( 1u << 5 ) ) {
+								flags |= CPUID_AVX2;
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+#endif
+
+	// Never emit CPUID_DAZ (flushing subnormals breaks physics/collision tolerances).
+	( void )HasDAZ;
 
 	return (cpuid_t)flags;
 #endif

@@ -161,10 +161,10 @@ const char* idCollisionModelManagerLocal::StringFromContents( const int contents
 idCollisionModelManagerLocal::DrawEdge
 ================
 */
-void idCollisionModelManagerLocal::DrawEdge( cm_model_t* model, int edgeNum, const idVec3& origin, const idMat3& axis )
+void idCollisionModelManagerLocal::DrawEdge( const cm_model_t* model, int edgeNum, const idVec3& origin, const idMat3& axis )
 {
 	int side;
-	cm_edge_t* edge;
+	const cm_edge_t* edge;
 	idVec3 start, end, mid;
 	bool isRotated;
 
@@ -222,10 +222,10 @@ void idCollisionModelManagerLocal::DrawEdge( cm_model_t* model, int edgeNum, con
 idCollisionModelManagerLocal::DrawPolygon
 ================
 */
-void idCollisionModelManagerLocal::DrawPolygon( cm_model_t* model, cm_polygon_t* p, const idVec3& origin, const idMat3& axis, const idVec3& viewOrigin )
+void idCollisionModelManagerLocal::DrawPolygon( const cm_model_t* model, const cm_polygon_t* p, const idVec3& origin, const idMat3& axis, const idVec3& viewOrigin, idList< byte >& visitedEdges )
 {
 	int i, edgeNum;
-	cm_edge_t* edge;
+	const cm_edge_t* edge;
 	idVec3 center, end, dir;
 
 	if( cm_backFaceCull.GetBool() )
@@ -278,12 +278,15 @@ void idCollisionModelManagerLocal::DrawPolygon( cm_model_t* model, cm_polygon_t*
 		for( i = 0; i < p->numEdges; i++ )
 		{
 			edgeNum = p->edges[i];
-			edge = model->edges + abs( edgeNum );
-			if( edge->checkcount == checkCount )
+			const int absEdgeNum = abs( edgeNum );
+			if( absEdgeNum < visitedEdges.Num() )
 			{
-				continue;
+				if( visitedEdges[ absEdgeNum ] != 0 )
+				{
+					continue;
+				}
+				visitedEdges[ absEdgeNum ] = 1;
 			}
-			edge->checkcount = checkCount;
 			DrawEdge( model, edgeNum, origin, axis );
 		}
 	}
@@ -294,13 +297,14 @@ void idCollisionModelManagerLocal::DrawPolygon( cm_model_t* model, cm_polygon_t*
 idCollisionModelManagerLocal::DrawNodePolygons
 ================
 */
-void idCollisionModelManagerLocal::DrawNodePolygons( cm_model_t* model, cm_node_t* node,
+void idCollisionModelManagerLocal::DrawNodePolygons( const cm_model_t* model, const cm_node_t* node,
 		const idVec3& origin, const idMat3& axis,
-		const idVec3& viewOrigin, const float radius )
+		const idVec3& viewOrigin, const float radius,
+		cmVisitedSet_t& visitedPolys, idList< byte >& visitedEdges )
 {
 	int i;
-	cm_polygon_t* p;
-	cm_polygonRef_t* pref;
+	const cm_polygon_t* p;
+	const cm_polygonRef_t* pref;
 
 	while( 1 )
 	{
@@ -326,17 +330,16 @@ void idCollisionModelManagerLocal::DrawNodePolygons( cm_model_t* model, cm_node_
 					continue;
 				}
 			}
-			if( p->checkcount == checkCount )
-			{
-				continue;
-			}
 			if( !( p->contents & cm_contentsFlagByIndex[cm_drawMask.GetInteger()] ) )
 			{
 				continue;
 			}
+			if( !visitedPolys.Visit( p ) )
+			{
+				continue;
+			}
 
-			DrawPolygon( model, p, origin, axis, viewOrigin );
-			p->checkcount = checkCount;
+			DrawPolygon( model, p, origin, axis, viewOrigin, visitedEdges );
 		}
 		if( node->planeType == -1 )
 		{
@@ -352,7 +355,7 @@ void idCollisionModelManagerLocal::DrawNodePolygons( cm_model_t* model, cm_node_
 		}
 		else
 		{
-			DrawNodePolygons( model, node->children[1], origin, axis, viewOrigin, radius );
+			DrawNodePolygons( model, node->children[1], origin, axis, viewOrigin, radius, visitedPolys, visitedEdges );
 			node = node->children[0];
 		}
 	}
@@ -367,10 +370,11 @@ void idCollisionModelManagerLocal::DrawModel( cmHandle_t handle, const idVec3& m
 		const idVec3& viewOrigin, const float radius )
 {
 
-	cm_model_t* model;
+	const cm_model_t* model;
 	idVec3 viewPos;
 
-	if( !models || handle < 0 || handle >= MAX_CM_MODELS || handle > maxModels || !models[ handle ] )	//puncho - R1.3: reject invalid slots while keeping the trace model drawable
+	model = ResolveModel( mainQueryCtx, handle );
+	if( model == NULL || model->node == NULL )
 	{
 		return;
 	}
@@ -381,10 +385,17 @@ void idCollisionModelManagerLocal::DrawModel( cmHandle_t handle, const idVec3& m
 		cm_drawColor.ClearModified();
 	}
 
-	model = models[ handle ];
 	viewPos = ( viewOrigin - modelOrigin ) * modelAxis.Transpose();
-	NextCheckCount();
-	DrawNodePolygons( model, model->node, modelOrigin, modelAxis, viewPos, radius );
+	cmVisitedSet_t visitedPolys;
+	visitedPolys.Reserve( model->numPolygons );
+	idList< byte > visitedEdges;
+	const int edgeCap = Max( model->numEdges + 1, model->maxEdges );
+	if( edgeCap > 0 )
+	{
+		visitedEdges.SetNum( edgeCap );
+		memset( visitedEdges.Ptr(), 0, ( size_t )edgeCap );
+	}
+	DrawNodePolygons( model, model->node, modelOrigin, modelAxis, viewPos, radius, visitedPolys, visitedEdges );
 }
 
 /*
@@ -656,17 +667,16 @@ unsigned int idCollisionModelManagerLocal::SelfTestDigest( int count, int seed )
 	return crc;
 }
 
-//puncho start - P2b F2: the pointContents audit's reference: every brush of a model once (stamped with the check
-// count), each tested as PointContentsInNode tests a brush
-static void CM_SelfTestCollectBrushes( cm_node_t* node, unsigned int stamp, idList<const cm_brush_t*>& brushes )
+//puncho start - P2b F2: the pointContents audit's reference: every brush of a model once (via local visited set),
+// each tested as PointContentsInNode tests a brush
+static void CM_SelfTestCollectBrushes( const cm_node_t* node, cmVisitedSet_t& visited, idList<const cm_brush_t*>& brushes )
 {
 	for( ; node != NULL; node = node->children[0] )
 	{
-		for( cm_brushRef_t* bref = node->brushes; bref; bref = bref->next )
+		for( const cm_brushRef_t* bref = node->brushes; bref; bref = bref->next )
 		{
-			if( bref->b->checkcount != stamp )
+			if( visited.Visit( bref->b ) )
 			{
-				bref->b->checkcount = stamp;
 				brushes.Append( bref->b );
 			}
 		}
@@ -674,7 +684,7 @@ static void CM_SelfTestCollectBrushes( cm_node_t* node, unsigned int stamp, idLi
 		{
 			break;
 		}
-		CM_SelfTestCollectBrushes( node->children[1], stamp, brushes );
+		CM_SelfTestCollectBrushes( node->children[1], visited, brushes );
 	}
 }
 
@@ -697,8 +707,6 @@ static bool CM_SelfTestBrushHoldsPoint( const cm_brush_t* b, const idVec3& p )
 	return true;
 }
 //puncho end
-
-bool idCollisionModelManagerLocal::selfTestFullTraversal = false;
 
 int idCollisionModelManagerLocal::SelfTestScaledModels()
 {
@@ -785,18 +793,19 @@ int idCollisionModelManagerLocal::SelfTestScaledModels()
 		cubeTrm.SetupBox( idBounds( idVec3( -16.0f, -16.0f, -16.0f ), idVec3( 16.0f, 16.0f, 16.0f ) ) );
 		const idMaterial* solidMat = declManager->FindMaterial( "_default" );
 		SetupTrmModel( cubeTrm, solidMat );
-		const int savedTrmEdges = models[CM_MODEL_TRACE]->numEdges;
-		models[CM_MODEL_TRACE]->numEdges = cubeTrm.numEdges + 1;
+		cm_model_t* trmCm = GetMainQueryContext()->trmModel;
+		const int savedTrmEdges = trmCm->numEdges;
+		trmCm->numEdges = cubeTrm.numEdges + 1;
 		for( int e = 1; e <= cubeTrm.numEdges; e++ )
 		{
-			models[CM_MODEL_TRACE]->edges[e].numUsers = 2;
+			trmCm->edges[e].numUsers = 2;
 		}
-		cm_model_t* baseCube = CloneScaledModel( models[CM_MODEL_TRACE], "__cm_selftest_cube_base", idVec3( 1.0f, 1.0f, 1.0f ) );
+		cm_model_t* baseCube = CloneScaledModel( trmCm, "__cm_selftest_cube_base", idVec3( 1.0f, 1.0f, 1.0f ) );
 		for( int e = 1; e <= cubeTrm.numEdges; e++ )
 		{
-			models[CM_MODEL_TRACE]->edges[e].numUsers = 0;
+			trmCm->edges[e].numUsers = 0;
 		}
-		models[CM_MODEL_TRACE]->numEdges = savedTrmEdges;
+		trmCm->numEdges = savedTrmEdges;
 		if( baseCube == NULL )
 		{
 			common->Printf( "cm_selfTest scaled: failed to clone analytic base cube\n" );
@@ -1030,8 +1039,11 @@ void idCollisionModelManagerLocal::SelfTest( int count, int seed )
 	// (v0001.8), B = PointContents as cm_pointContentsAncestors sets it, the reference = every brush of the world model
 	idList<const cm_brush_t*> worldBrushes;
 	worldBrushes.SetGranularity( 4096 );
-	NextCheckCount();
-	CM_SelfTestCollectBrushes( models[0]->node, checkCount, worldBrushes );
+	{
+		cmVisitedSet_t brushVisited;
+		brushVisited.Reserve( models[0]->numBrushes );
+		CM_SelfTestCollectBrushes( models[0]->node, brushVisited, worldBrushes );
+	}
 	int pcChanged = 0, pcWater = 0, pcSolid = 0, pcPlayerClip = 0, pcMonsterClip = 0, pcOther = 0, pcMismatch = 0, pcMiss = 0;
 	//puncho end
 	for( int i = 0; i < count; i++ )
@@ -1149,9 +1161,9 @@ void idCollisionModelManagerLocal::SelfTest( int count, int seed )
 		Rotation( &full, point, rotation, NULL, mat3_identity, -1, 0, vec3_origin, mat3_identity );
 		// Splitting the sweep restarts the expel-zone rules at every boundary and is
 		// not an oracle for the original sweep. Keep its start and angle identical.
-		selfTestFullTraversal = true;
+		GetMainQueryContext()->selfTestFullTraversal = true;
 		Rotation( &part, point, rotation, NULL, mat3_identity, -1, 0, vec3_origin, mat3_identity );
-		selfTestFullTraversal = false;
+		GetMainQueryContext()->selfTestFullTraversal = false;
 		const float referenceFraction = part.fraction;
 		if( ( full.fraction < 1.0f ) != ( referenceFraction < 1.0f ) || idMath::Fabs( full.fraction - referenceFraction ) > 0.00001f )
 		{
@@ -1166,7 +1178,7 @@ void idCollisionModelManagerLocal::SelfTest( int count, int seed )
 	common->Printf( "cm_selfTest: pointContents samples %d changed %d water %d solid %d playerclip %d monsterclip %d other %d mismatch %d miss %d\n",
 		count, pcChanged, pcWater, pcSolid, pcPlayerClip, pcMonsterClip, pcOther, pcMismatch, pcMiss );	//puncho - P2b F2
 	unsigned int digest = SelfTestDigest( count, seed );
-	checkCount = 0xFFFFFFFFU - count / 2;
+	GetMainQueryContext()->checkCount = 0xFFFFFFFEu - ( uint32 )( count & ~1 );
 	unsigned int wrapDigest = SelfTestDigest( count, seed );
 	bool equal = digest == wrapDigest;
 	const int scaledFailures = SelfTestScaledModels();

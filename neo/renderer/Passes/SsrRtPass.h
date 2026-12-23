@@ -49,6 +49,9 @@ static const uint32 SSR_RT_DYN_BIT				= 0x80000000u;
 static const uint32 SSR_RT_INST_IS_ALPHA		= 0x80000000u;
 // Bit 31 set in rtInstanceData_t::meta[1] when the instance reads skinned vertices from t_AnimVertexes (t37) and computes worldGeomN on the fly
 static const uint32 SSR_RT_ANIM_VERT_BIT		= 0x80000000u;
+// WP-SK2: bit 30 set in rtInstanceData_t::meta[1] when the instance reads pre-skinned 32 B vertices from t_PreSkinVertexes (t41)
+static const uint32 RT_PRESKIN_VERT_BIT			= 0x40000000u;
+static const uint32 RT_VERT_INDEX_MASK			= 0x3FFFFFFFu;
 
 static const uint32 SSR_RT_INTER_SSR			= 2u;
 static const uint32 SSR_RT_INTER_DIFFUSE_BC7	= 4u;	// the diffuse is BC7_SRGB: hardware-linearized RGB, no YCoCg decode / sRGB conversion
@@ -322,6 +325,7 @@ private:
 		uint32					poolDualLayers;
 		rtModelBucket_t			buckets[SSR_RT_NUM_BUCKETS];
 		uint32					totalAnimVerts;
+		uint64					singleSurfAmbientCache = 0;
 		bool					isAnimated;
 		bool					hasAnyGeometry;
 	};
@@ -352,6 +356,7 @@ private:
 		uint32							vertCount;
 		bool							isAlpha;
 		bool							blasBuilt[NUM_FRAME_DATA];
+		bool							blasPreSkinned[NUM_FRAME_DATA];
 		uint32							refitCount[NUM_FRAME_DATA];
 	};
 
@@ -367,6 +372,10 @@ private:
 		uint32									vertBase[NUM_FRAME_DATA];
 		bool									hasVertBase[NUM_FRAME_DATA];
 		int										activeSubSlot;
+		bool									activeUsesPreSkin;
+		uint32									preSkinVertBase[NUM_FRAME_DATA];
+		int										preSkinPoolSlot[NUM_FRAME_DATA];
+		uint64									preSkinPoolGen;
 		uint64									poseHash;
 		int										lastUsedFrame;
 		int										lastUpdatedFrame;
@@ -382,6 +391,7 @@ private:
 	rtModelEntry_t*	BuildModelFromPayload( const ssrRtModelPayload_t& payload, nvrhi::ICommandList* commandList, int retireSlot );
 	void			RetireRetiredSlot( int slot );
 	bool			UploadScenePools( nvrhi::ICommandList* commandList );
+	bool			EnsureSkinSrcUploaded( nvrhi::ICommandList* commandList, int slot );
 	bool			EnsurePerFrameBuffers( uint32 maxMissPixels, uint32 instCount, uint32 lightCount, uint32 gridAreaCount,
 										   uint32 dynMapCount, uint32 dynSurfCount, uint32 dynInterCount, uint32 dynAlphaCount, uint32 dynStageCount,
 										   uint32 dynDualLayerCount, uint32 lightAreaCount, uint32 instAreaCount, int slot );
@@ -442,7 +452,7 @@ private:
 	uint32							m_MissListCapacity;
 	nvrhi::BufferHandle				m_SkinConstBuf;
 	nvrhi::BindingSetHandle			m_SkinSet[NUM_FRAME_DATA];
-	void*							m_SkinSetKeys[NUM_FRAME_DATA][4];
+	void*							m_SkinSetKeys[NUM_FRAME_DATA][5];
 
 	// Classify & finalize binding sets (per stereo/ring slot for classify)
 	nvrhi::BindingSetHandle			m_ClassifySet[SSR_RT_RING_SLOTS];
@@ -479,6 +489,7 @@ private:
 	nvrhi::BufferHandle				m_DualLayerBuf;
 	idList<rtSkinVert_t, TAG_RENDER> m_SkinSrcVerts;
 	uint32							m_SkinSrcUploaded;
+	bool							m_SkinSrcDirty;
 	nvrhi::BufferHandle				m_SkinSrcBuf;
 	uint32							m_SkinSrcCap;
 	uint32							m_VertCap;
@@ -501,6 +512,8 @@ private:
 	uint32							m_AnimJointCap[NUM_FRAME_DATA];
 	nvrhi::BufferHandle				m_SkinJobBuf[NUM_FRAME_DATA];
 	uint32							m_SkinJobCap[NUM_FRAME_DATA];
+	nvrhi::BufferHandle				m_SkinGroupBuf[NUM_FRAME_DATA];
+	uint32							m_SkinGroupCap[NUM_FRAME_DATA];
 	idList<rtAnimEntity_t*, TAG_RENDER>	m_AnimEntities;
 	idHashIndex						m_AnimEntityHash;
 	idList<rtAnimBlasPoolEntry_t, TAG_RENDER> m_AnimBlasPool;
@@ -569,7 +582,8 @@ private:
 	int								m_TableMaxWritten[SSR_RT_RING_SLOTS];
 
 	nvrhi::BindingSetHandle			m_MissBindingSet[SSR_RT_RING_SLOTS][SSR_RT_FOG_SLOTS];
-	void*							m_MissSetKeys[SSR_RT_RING_SLOTS][SSR_RT_FOG_SLOTS][46];
+	void*							m_MissSetKeys[SSR_RT_RING_SLOTS][SSR_RT_FOG_SLOTS][47];
+	uint64							m_MissSetPreSkinGen[SSR_RT_RING_SLOTS][SSR_RT_FOG_SLOTS];
 	uint32							m_MissSetStamp[SSR_RT_RING_SLOTS][SSR_RT_FOG_SLOTS];
 	uint32							m_MissSetStampSeq;
 
@@ -592,6 +606,7 @@ private:
 	idList<uint32, TAG_RENDER>					m_FrameLightAreas;
 	idList<idVec4, TAG_RENDER>					m_FrameAnimJoints;
 	idList<rtSkinJob_t, TAG_RENDER>				m_FrameSkinJobs;
+	idList<uint32, TAG_RENDER>					m_FrameSkinGroups;
 };
 
 #endif // RENDERER_PASSES_SSR_RT_PASS_H_

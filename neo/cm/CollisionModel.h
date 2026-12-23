@@ -87,6 +87,12 @@ typedef int cmHandle_t;
 #define CM_MODEL_INFO_ALL ( -1 )
 //puncho end
 
+// Opaque per-worker collision query context (internally cache-line aligned >= 64/128 B).
+struct cmQueryContext_t;
+
+// Sentinel handle returned by SetupTrmModelWithContext() to reference ctx->trmModel.
+static constexpr cmHandle_t CM_HANDLE_CTX_TRM = -2;
+
 #define CM_CLIP_EPSILON		0.25f			// always stay this distance away from any model
 #define CM_BOX_EPSILON		1.0f			// should always be larger than clip epsilon
 #define CM_MAX_TRACE_DIST	4096.0f			// maximum distance a trace model may be traced, point traces are unlimited
@@ -201,6 +207,27 @@ public:
 
 	// Writes a collision model file for the given map entity.
 	virtual bool			WriteCollisionModelForMapEntity( const idMapEntity* mapEnt, const char* filename, const bool testTraceModel = true ) = 0;
+
+	// WP-CQ4: thread-safe per-worker collision query context API
+	virtual cmQueryContext_t*	AllocQueryContext() const = 0;
+	virtual void				FreeQueryContext( cmQueryContext_t* ctx ) const = 0;
+	virtual cmHandle_t			SetupTrmModelWithContext( cmQueryContext_t* ctx, const idTraceModel& trm, const idMaterial* material ) const = 0;
+	virtual void				TranslationWithContext( cmQueryContext_t* ctx, trace_t* results, const idVec3& start, const idVec3& end,
+														const idTraceModel* trm, const idMat3& trmAxis, int contentMask,
+														cmHandle_t model, const idVec3& modelOrigin, const idMat3& modelAxis ) const = 0;
+	virtual void				RotationWithContext( cmQueryContext_t* ctx, trace_t* results, const idVec3& start, const idRotation& rotation,
+													 const idTraceModel* trm, const idMat3& trmAxis, int contentMask,
+													 cmHandle_t model, const idVec3& modelOrigin, const idMat3& modelAxis ) const = 0;
+	virtual int					ContentsWithContext( cmQueryContext_t* ctx, const idVec3& start,
+													 const idTraceModel* trm, const idMat3& trmAxis, int contentMask,
+													 cmHandle_t model, const idVec3& modelOrigin, const idMat3& modelAxis ) const = 0;
+	virtual int					ContactsWithContext( cmQueryContext_t* ctx, contactInfo_t* contacts, const int maxContacts,
+													 const idVec3& start, const idVec6& dir, const float depth,
+													 const idTraceModel* trm, const idMat3& trmAxis, int contentMask,
+													 cmHandle_t model, const idVec3& modelOrigin, const idMat3& modelAxis ) const = 0;
+	virtual bool				GetModelVertexWithContext( cmQueryContext_t* ctx, cmHandle_t model, int vertexNum, idVec3& vertex ) const = 0;
+	virtual bool				GetModelEdgeWithContext( cmQueryContext_t* ctx, cmHandle_t model, int edgeNum, idVec3& start, idVec3& end ) const = 0;
+	virtual bool				GetModelPolygonWithContext( cmQueryContext_t* ctx, cmHandle_t model, int polygonNum, idFixedWinding& winding ) const = 0;
 };
 
 extern idCollisionModelManager* 		collisionModelManager;

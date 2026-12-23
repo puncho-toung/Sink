@@ -113,7 +113,8 @@ int CmdConvert( int argc, char** argv )
 
 	gltfconv::ModelData model;
 	std::string err;
-	bool isBin = ( ext == ".bmd5mesh" || ext == ".blwo" || ext == ".base" || ext == ".bma" || ext == ".bobj" );
+	bool isBin = ( ext == ".bmd5mesh" || ext == ".blwo" || ext == ".base" || ext == ".bma" || ext == ".bobj" ||
+		ext == ".bflt" || ext == ".bglb" || ext == ".bgltf" );
 	if( !gltfconv::LoadModelFromVfsOrDisk( bytes, inputPath, isBin, fps, scale, model, err ) )
 	{
 		std::cerr << "Error loading model '" << inputPath << "': " << err << "\n";
@@ -146,7 +147,7 @@ int CmdConvert( int argc, char** argv )
 	}
 
 	gltfconv::GlbWriteOptions writeOpts;
-	writeOpts.legacyDoomTangents = ( ext != ".fbx" && ext != ".obj" );
+	writeOpts.legacyDoomTangents = ( ext != ".fbx" && ext != ".obj" && ext != ".bglb" && ext != ".bgltf" );
 	if( !gltfconv::WriteModelGlb( model, outPath, writeOpts, err ) )
 	{
 		std::cerr << "Error writing GLB '" << outPath << "': " << err << "\n";

@@ -32,6 +32,10 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "../Game_local.h"
 #include "../../renderer/Model_gltf.h"
+#include "../../framework/Prefetch.h"
+
+#include <cmath>
+#include <vector>
 
 #if !defined( DMAP )
 #include "AnimCensus.h"
@@ -44,8 +48,72 @@ static const byte B_ANIM_MD5_VERSION = 101;
 static const unsigned int B_ANIM_MD5_MAGIC = ( 'B' << 24 ) | ( 'M' << 16 ) | ( 'D' << 8 ) | B_ANIM_MD5_VERSION;
 
 static const int JOINT_FRAME_PAD	= 1;	// one extra to be able to read one more float than is necessary
+static const int BANM_MAX_FRAMES	= 1000000;
+static const int BANM_MAX_JOINTS	= 32767;
+static const int BANM_MAX_COMPONENTS = 65535;
+static const int BANM_MAX_FRAME_PAD	= 64;
+static const uint64_t BANM_MAX_COMP_FLOATS = 0x1FFFFFFFULL; // <= ~2 GiB
+static const uint64_t BANM_MAX_STRS_BYTES = 16ULL * 1024ULL * 1024ULL;
+static const uint16_t BANM_CONTAINER_FLAGS = UBC_FLAG_FROM_SOURCE_CACHE | UBC_FLAG_ALIGN_64 | UBC_FLAG_SECTION_CRCS;
+
+static_assert( sizeof( idBounds ) == 24 );
+static_assert( sizeof( idJointQuat ) == 32 );
 
 bool idAnimManager::forceExport = false;
+
+static ID_INLINE bool IsFiniteFloat3( const float v[3] ) noexcept
+{
+	return std::isfinite( v[0] ) && std::isfinite( v[1] ) && std::isfinite( v[2] );
+}
+
+static ID_INLINE int CountAnimBits( uint8_t bits ) noexcept
+{
+	int c = 0;
+	for( int b = 0; b < 6; ++b )
+	{
+		c += ( ( bits >> b ) & 1 );
+	}
+	return c;
+}
+
+#if !defined( DMAP )
+static bool WriteSlabAtomically( const char* generatedRelPath, const char* basePath, const idBinOwnedSlab& slab )
+{
+	if( generatedRelPath == NULL || generatedRelPath[0] == '\0' || slab.Data() == NULL || slab.Size() == 0 )
+	{
+		return false;
+	}
+
+	idAtomicFileStage stage;
+	if( !stage.BeginRelative( generatedRelPath, basePath, false ) )
+	{
+		return false;
+	}
+
+	idFile* f = stage.GetFile();
+	if( f == NULL )
+	{
+		stage.Abort();
+		return false;
+	}
+
+	const byte* p = slab.Data();
+	size_t rem = slab.Size();
+	while( rem > 0 )
+	{
+		const int chunk = ( rem > ( size_t )0x40000000u ) ? ( int )0x40000000u : ( int )rem;
+		if( f->Write( p, chunk ) != chunk )
+		{
+			stage.Abort();
+			return false;
+		}
+		p += chunk;
+		rem -= ( size_t )chunk;
+	}
+
+	return stage.Commit();
+}
+#endif
 
 /***********************************************************************
 
@@ -111,17 +179,92 @@ idMD5Anim::idMD5Anim()
 	frameRate	= 24;
 	animLength	= 0;
 	numAnimatedComponents = 0;
+	ClearSlabPointers();
 	totaldelta.Zero();
 }
 
 /*
 ====================
-idMD5Anim::idMD5Anim
+idMD5Anim::~idMD5Anim
 ====================
 */
 idMD5Anim::~idMD5Anim()
 {
 	Free();
+}
+
+/*
+====================
+idMD5Anim::ClearSlabPointers
+====================
+*/
+void idMD5Anim::ClearSlabPointers() noexcept
+{
+	slabBounds			= NULL;
+	slabJointHot		= NULL;
+	slabJointHie		= NULL;
+	slabStrs			= NULL;
+	slabStrsSize		= 0;
+	slabBaseFrame		= NULL;
+	slabComponentFrames	= NULL;
+}
+
+/*
+====================
+idMD5Anim::JointName
+====================
+*/
+const char* idMD5Anim::JointName( int i ) const
+{
+	if( slabJointHie != NULL )
+	{
+		return slabStrs + slabJointHie[ i ].nameStrOff;
+	}
+	return animationLib.JointName( jointInfo[ i ].nameIndex );
+}
+
+/*
+====================
+idMD5Anim::JointParent
+====================
+*/
+int idMD5Anim::JointParent( int i ) const
+{
+	if( slabJointHie != NULL )
+	{
+		return ( int )slabJointHie[ i ].parentNum;
+	}
+	return jointInfo[ i ].parentNum;
+}
+
+/*
+====================
+idMD5Anim::RebuildJointHotFromJointInfo
+====================
+*/
+bool idMD5Anim::RebuildJointHotFromJointInfo()
+{
+	const int n = jointInfo.Num();
+	if( n > BANM_MAX_JOINTS || numAnimatedComponents > BANM_MAX_COMPONENTS )
+	{
+		jointHot.Clear();
+		return false;
+	}
+	jointHot.SetGranularity( 1 );
+	jointHot.SetNum( n );
+	for( int i = 0; i < n; ++i )
+	{
+		const jointAnimInfo_t& ji = jointInfo[ i ];
+		if( ji.animBits < 0 || ji.animBits > 63 || ji.firstComponent < 0 || ji.firstComponent > BANM_MAX_COMPONENTS )
+		{
+			jointHot.Clear();
+			return false;
+		}
+		jointHot[ i ].animBits       = ( uint8_t )ji.animBits;
+		jointHot[ i ].pad            = 0;
+		jointHot[ i ].firstComponent = ( uint16_t )ji.firstComponent;
+	}
+	return true;
 }
 
 /*
@@ -140,11 +283,14 @@ void idMD5Anim::Free()
 
 	totaldelta.Zero();
 
+	ClearSlabPointers();
+	binarySlab.Reset();
+
 	jointInfo.Clear();
+	jointHot.Clear();
 	bounds.Clear();
 	baseFrame.Clear();
 	componentFrames.Clear();
-	skeletonModelName.Clear();
 }
 
 /*
@@ -227,7 +373,15 @@ idMD5Anim::Allocated
 */
 size_t idMD5Anim::Allocated() const
 {
-	size_t	size = bounds.Allocated() + jointInfo.Allocated() + baseFrame.Allocated() + componentFrames.Allocated() + name.Allocated() + cacheKey.Allocated();
+	size_t size = binarySlab.Size()
+				+ bounds.Allocated()
+				+ jointInfo.Allocated()
+				+ jointHot.Allocated()
+				+ baseFrame.Allocated()
+				+ componentFrames.Allocated()
+				+ name.Allocated()
+				+ skeletonModelName.Allocated()
+				+ cacheKey.Allocated();
 	return size;
 }
 
@@ -245,11 +399,13 @@ bool idMD5Anim::LoadAnim( const char* filename, const idImportOptions* options, 
 	filenameStr.ExtractFileExtension( extension );
 
 	idStr generatedFileName = "generated/anim/";
+	idStr sourceRelPath = filenameStr;
 
 	// Get the timestamp on the original file, if it's newer than what is stored in binary model, regenerate it
-	ID_TIME_T sourceTimeStamp;
+	ID_TIME_T sourceTimeStamp = FILE_NOT_FOUND_TIMESTAMP;
 
 	bool isGLTF = gltfManager::IsGltfFile( filenameStr.c_str() );
+	bool isGltfJson = false;
 	if( isGLTF )
 	{
 		if( skeletonModel != NULL && skeletonModel->Name() != NULL && skeletonModel->Name()[0] != '\0' )
@@ -266,7 +422,8 @@ bool idMD5Anim::LoadAnim( const char* filename, const idImportOptions* options, 
 		idStr gltfAnimName;
 
 		bool hasIdent = gltfManager::ExtractIdentifier( gltfFileName, gltfAnimId, gltfAnimName );
-		sourceTimeStamp = idRenderModelGLTF::GetSourceTimestamp( gltfFileName.c_str() );
+		sourceRelPath = gltfFileName;
+		isGltfJson = gltfFileName.CheckExtension( ".gltf" );
 
 		if( options != NULL )
 		{
@@ -313,74 +470,189 @@ bool idMD5Anim::LoadAnim( const char* filename, const idImportOptions* options, 
 		skeletonModelName.Clear();
 		generatedFileName.AppendPath( filename );
 		generatedFileName.SetFileExtension( ".bMD5anim" );
-		sourceTimeStamp = fileSystem->GetTimestamp( filename );
 	}
 
-	idFile* fileptr = nullptr;
-	bool openedFromCache = false;
-	bool doWrite = false;
+	const ID_TIME_T rawDeclTs = ( isGLTF && options != NULL ) ? options->declSourceTimeStamp : 0;
+	const ID_TIME_T expectedDeclTs = ( rawDeclTs > 0 && rawDeclTs != FILE_NOT_FOUND_TIMESTAMP ) ? rawDeclTs : 0;
 
-	ID_TIME_T binTimeStamp = fileSystem->GetTimestamp( generatedFileName );
-	if( isGLTF )
-	{
-		const ID_TIME_T declTimeStamp = ( options != NULL ) ? options->declSourceTimeStamp : 0;
-		const bool sourceOk = ( sourceTimeStamp == FILE_NOT_FOUND_TIMESTAMP || sourceTimeStamp == 0 || sourceTimeStamp <= binTimeStamp );
-		const bool declOk = ( declTimeStamp == FILE_NOT_FOUND_TIMESTAMP || declTimeStamp == 0 || declTimeStamp <= binTimeStamp );
-		if( binTimeStamp != FILE_NOT_FOUND_TIMESTAMP && sourceOk && declOk )
-		{
-			fileptr = fileSystem->OpenFileReadMemory( generatedFileName );
-			openedFromCache = ( fileptr != nullptr );
-		}
-		else if( binTimeStamp != FILE_NOT_FOUND_TIMESTAMP )
-		{
-			idLib::Printf( "Regenerating %s\n", generatedFileName.c_str() );
-		}
-
-		if( fileptr == nullptr )
-		{
-#if !defined( DMAP )
-			fileptr = idRenderModelGLTF::GetAnimBin( filenameStr, sourceTimeStamp, options, skeletonModel );
-#endif
-			doWrite = fileptr != nullptr;
-		}
-	}
-	else
-	{
-		fileptr = fileSystem->OpenFileReadMemory( generatedFileName );
-	}
+	bcCacheFreshness_t fresh;
+	bool evaluatedFresh = false;
+	bool resolvedGltfJsonTs = false;
 
 	bool loadedBinary = false;
+	if( binaryLoadAnim.GetBool() || isGLTF )
 	{
-		idFileLocal file( fileptr );
-		if( ( binaryLoadAnim.GetBool() || isGLTF ) && LoadBinary( file, sourceTimeStamp ) )
+		resolvedFile_t cacheLoc;
+		memset( &cacheLoc, 0, sizeof( cacheLoc ) );
+		const bool hasCacheLoc = fileSystem->LocateFile( generatedFileName.c_str(), cacheLoc, FSFLAG_SEARCH_DIRS );
+		if( hasCacheLoc )
 		{
-			loadedBinary = true;
-			if( doWrite && binaryLoadAnim.GetBool() )
+			const bool cachedFromPack = ( cacheLoc.kind != 0 );
+			const int cacheLayer = cacheLoc.layer;
+			const char* cachedLooseOSPath = ( !cachedFromPack && cacheLoc.osPath[0] != '\0' ) ? cacheLoc.osPath : NULL;
+			const bool canUnlinkWriteLayerLoose = !cachedFromPack &&
+												  cachedLooseOSPath != NULL &&
+												  cacheLayer == fileSystem->GetWriteLayer();
+
+			idFileLocal file( fileSystem->OpenFileReadMemory( generatedFileName ) );
+			if( file != NULL )
 			{
-				idLib::Printf( "Writing %s\n", generatedFileName.c_str() );
-				fileptr->Seek( 0, FS_SEEK_SET );
-				idFile_Memory* memFile = static_cast<idFile_Memory*>( fileptr );
-				fileSystem->WriteFile( generatedFileName, memFile->GetDataPtr(), memFile->Length(), "fs_basepath" );
+				int64 memLen = 0;
+				const byte* memPtr = file->GetMemoryBuffer( &memLen );
+				bool startsWithUbc = false;
+				bool hasUbcHdr = false;
+				ubcHeader_t hdr;
+				memset( &hdr, 0, sizeof( hdr ) );
+
+				if( memPtr != NULL )
+				{
+					if( memLen >= 4 && memcmp( memPtr, UBC_MAGIC, 4 ) == 0 )
+					{
+						startsWithUbc = true;
+						if( memLen >= ( int64 )sizeof( ubcHeader_t ) )
+						{
+							memcpy( &hdr, memPtr, sizeof( hdr ) );
+							hasUbcHdr = true;
+						}
+					}
+				}
+				else
+				{
+					byte sniff[4] = {};
+					if( file->Read( sniff, 4 ) == 4 && memcmp( sniff, UBC_MAGIC, 4 ) == 0 )
+					{
+						startsWithUbc = true;
+						file->Seek64( 0, FS_SEEK_SET );
+						if( file->Read( &hdr, ( int )sizeof( hdr ) ) == ( int )sizeof( hdr ) )
+						{
+							hasUbcHdr = true;
+						}
+					}
+					file->Seek64( 0, FS_SEEK_SET );
+				}
+
+				BC_EvaluateCacheFreshness( generatedFileName.c_str(), sourceRelPath.c_str(),
+										   ( startsWithUbc && hasUbcHdr ) ? &hdr : NULL,
+										   cachedFromPack, cacheLayer, cachedLooseOSPath, fresh );
+				evaluatedFresh = true;
+
+				if( startsWithUbc )
+				{
+					if( isGltfJson && fresh.hasSource && !fresh.useLegacyOrPackedFallback && !fileSystem->InProductionMode() )
+					{
+						sourceTimeStamp = idRenderModelGLTF::GetSourceTimestamp( sourceRelPath.c_str() );
+						resolvedGltfJsonTs = true;
+					}
+					else
+					{
+						sourceTimeStamp = fresh.hasSource ? fresh.sourceTimestamp : FILE_NOT_FOUND_TIMESTAMP;
+					}
+
+					// External .bin buffer paired with a .gltf may have a newer mtime than the primary .gltf JSON
+					const bool externalBinNewer = isGltfJson &&
+												  fresh.hasSource &&
+												  !fresh.useLegacyOrPackedFallback &&
+												  sourceTimeStamp > 0 &&
+												  sourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP &&
+												  sourceTimeStamp > fresh.sourceTimestamp &&
+												  cacheLoc.timestamp > 0 &&
+												  sourceTimeStamp > cacheLoc.timestamp;
+
+					const bool checkDeclTs = isGLTF &&
+											 fresh.hasSource &&
+											 !fresh.useLegacyOrPackedFallback &&
+											 !fileSystem->InProductionMode();
+
+					if( hasUbcHdr && fresh.useCached && !externalBinNewer )
+					{
+						idStr loadErr;
+						if( LoadBinaryUBC( file, expectedDeclTs, checkDeclTs, 0, false, &loadErr ) )
+						{
+							loadedBinary = true;
+						}
+						else
+						{
+							if( !loadErr.IsEmpty() && loadErr.Find( "declSourceTimeStamp" ) < 0 )
+							{
+								common->Warning( "binary anim %s: %s: the cache is not used", generatedFileName.c_str(), loadErr.c_str() );
+							}
+							if( canUnlinkWriteLayerLoose && fresh.hasSource && !fresh.useLegacyOrPackedFallback )
+							{
+								FS_RemoveExplicitOSFile( cachedLooseOSPath );
+							}
+						}
+					}
+					else if( !fresh.deletedStaleLoose && canUnlinkWriteLayerLoose && fresh.hasSource && !fresh.useLegacyOrPackedFallback )
+					{
+						FS_RemoveExplicitOSFile( cachedLooseOSPath );
+					}
+				}
+				else
+				{
+					// Read-only retail v101 "BMDe" fallback (2,681 retail .resources clips).
+					// Reject v101 to regenerate 'BANM' v102 whenever loose source exists and !InProductionMode()
+					// (unless served from a pack under fs_resourceLoadPriority == 1 with sourceLayer <= cacheLayer).
+					if( fresh.useLegacyOrPackedFallback )
+					{
+						if( file->Tell64() != 0 )
+						{
+							file->Seek64( 0, FS_SEEK_SET );
+						}
+						if( LoadBinaryLegacyV101( file, false, 0 ) )
+						{
+							loadedBinary = true;
+						}
+					}
+				}
 			}
 		}
 	}
 
 #if !defined( DMAP )
-	// Fallback: if cached .g2.bMD5anim failed LoadBinary (version bump / timestamp mismatch), regenerate from glTF (R3-07)
-	if( !loadedBinary && isGLTF && openedFromCache )
+	if( !loadedBinary && isGLTF )
 	{
-		idLib::Printf( "Regenerating %s after binary load rejection\n", generatedFileName.c_str() );
+		if( !evaluatedFresh )
+		{
+			BC_EvaluateCacheFreshness( generatedFileName.c_str(), sourceRelPath.c_str(), NULL, false, -1, NULL, fresh );
+			evaluatedFresh = true;
+		}
+		if( !resolvedGltfJsonTs )
+		{
+			if( isGltfJson && fresh.hasSource && !fresh.useLegacyOrPackedFallback && !fileSystem->InProductionMode() )
+			{
+				sourceTimeStamp = idRenderModelGLTF::GetSourceTimestamp( sourceRelPath.c_str() );
+				resolvedGltfJsonTs = true;
+			}
+			else
+			{
+				sourceTimeStamp = fresh.hasSource ? fresh.sourceTimestamp : FILE_NOT_FOUND_TIMESTAMP;
+			}
+		}
+
 		idFile* regenPtr = idRenderModelGLTF::GetAnimBin( filenameStr, sourceTimeStamp, options, skeletonModel );
 		idFileLocal regenFile( regenPtr );
-		if( regenPtr != nullptr && LoadBinary( regenFile, sourceTimeStamp ) )
+		if( regenPtr != NULL )
 		{
-			loadedBinary = true;
-			if( binaryLoadAnim.GetBool() )
+			idStr loadErr;
+			if( LoadBinaryUBC( regenFile, expectedDeclTs, false, 0, false, &loadErr ) )
 			{
-				idLib::Printf( "Writing %s\n", generatedFileName.c_str() );
-				regenPtr->Seek( 0, FS_SEEK_SET );
-				idFile_Memory* memFile = static_cast<idFile_Memory*>( regenPtr );
-				fileSystem->WriteFile( generatedFileName, memFile->GetDataPtr(), memFile->Length(), "fs_basepath" );
+				loadedBinary = true;
+				if( binaryLoadAnim.GetBool() && !fileSystem->InProductionMode() )
+				{
+					if( !fresh.suppressLooseWrite && binarySlab.Data() != NULL && binarySlab.Size() > 0 )
+					{
+						idLib::Printf( "Writing %s\n", generatedFileName.c_str() );
+						if( !WriteSlabAtomically( generatedFileName.c_str(), "fs_basepath", binarySlab ) )
+						{
+							common->Warning( "idMD5Anim::LoadAnim: failed atomic write of %s", generatedFileName.c_str() );
+						}
+					}
+				}
+			}
+			else
+			{
+				common->Warning( "idMD5Anim::LoadAnim(%s): failed loading freshly cooked glTF anim: %s",
+								 filename, loadErr.IsEmpty() ? "unknown error" : loadErr.c_str() );
 			}
 		}
 	}
@@ -597,11 +869,29 @@ bool idMD5Anim::LoadAnim( const char* filename, const idImportOptions* options, 
 	// we don't count last frame because it would cause a 1 frame pause at the end
 	animLength = ( ( numFrames - 1 ) * 1000 + frameRate - 1 ) / frameRate;
 
-	if( binaryLoadAnim.GetBool() )
+	if( !RebuildJointHotFromJointInfo() )
 	{
-		idLib::Printf( "Writing %s\n", generatedFileName.c_str() );
-		idFileLocal outputFile( fileSystem->OpenFileWrite( generatedFileName, "fs_basepath" ) );
-		WriteBinary( outputFile, sourceTimeStamp );
+		parser.Error( "Animation '%s' exceeds joint/component limits (%d joints, %d components)", filename, numJoints, numAnimatedComponents );
+	}
+
+	if( binaryLoadAnim.GetBool() && !fileSystem->InProductionMode() )
+	{
+		if( !evaluatedFresh )
+		{
+			BC_EvaluateCacheFreshness( generatedFileName.c_str(), filename, NULL, false, -1, NULL, fresh );
+			evaluatedFresh = true;
+		}
+		if( !fresh.suppressLooseWrite )
+		{
+			const ID_TIME_T writeTs = fresh.hasSource ? fresh.sourceTimestamp : ( ( sourceTimeStamp > 0 && sourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP ) ? sourceTimeStamp : 0 );
+			const uint64_t writeLen = fresh.hasSource ? fresh.sourceLength : 0ULL;
+			idLib::Printf( "Writing %s\n", generatedFileName.c_str() );
+			idStr writeErr;
+			if( !WriteBinaryUBCToRelative( generatedFileName.c_str(), "fs_basepath", writeTs, writeLen, 0, &writeErr ) )
+			{
+				common->Warning( "idMD5Anim::LoadAnim: failed writing %s: %s", generatedFileName.c_str(), writeErr.c_str() );
+			}
+		}
 	}
 
 	// done
@@ -610,16 +900,280 @@ bool idMD5Anim::LoadAnim( const char* filename, const idImportOptions* options, 
 
 /*
 ========================
-idMD5Anim::LoadBinary
+idMD5Anim::LoadBinaryUBC
 ========================
 */
-bool idMD5Anim::LoadBinary( idFile* file, ID_TIME_T sourceTimeStamp )
+bool idMD5Anim::LoadBinaryUBC( idFile* file,
+							   ID_TIME_T expectedDeclSourceTimeStamp,
+							   bool checkDeclTimeStamp,
+							   ID_TIME_T expectedSourceTimeStamp,
+							   bool checkSourceTimeStamp,
+							   idStr* outError )
 {
+	auto fail = [&]( const char* msg ) -> bool
+	{
+		if( outError != NULL )
+		{
+			*outError = msg;
+		}
+		Free();
+		return false;
+	};
 
+	if( file == NULL )
+	{
+		return fail( "null idFile pointer" );
+	}
+
+	idBinContainerReader reader;
+	if( !reader.OpenFromFile( file, BANM_UBC_ASSET_TYPE, BANM_UBC_FORMAT_VERSION, BANM_UBC_FORMAT_VERSION ) )
+	{
+		return fail( reader.GetLastError() );
+	}
+
+	if( checkSourceTimeStamp &&
+		expectedSourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP &&
+		expectedSourceTimeStamp != 0 &&
+		reader.GetHeader().sourceTimestamp != ( int64_t )expectedSourceTimeStamp )
+	{
+		return fail( "sourceTimestamp mismatch" );
+	}
+
+	static const char* const kKnownSections[] = { "META", "STRS", "JHOT", "JHIE", "BNDS", "BASE", "COMP" };
+	if( !reader.ValidateRequiredSections( kKnownSections, 7 ) )
+	{
+		return fail( reader.GetLastError() );
+	}
+
+	const int metaIdx = reader.FindSection( "META" );
+	const int strsIdx = reader.FindSection( "STRS" );
+	const int jhotIdx = reader.FindSection( "JHOT" );
+	const int jhieIdx = reader.FindSection( "JHIE" );
+	const int bndsIdx = reader.FindSection( "BNDS" );
+	const int baseIdx = reader.FindSection( "BASE" );
+	const int compIdx = reader.FindSection( "COMP" );
+	if( metaIdx < 0 || strsIdx < 0 || jhotIdx < 0 || jhieIdx < 0 || bndsIdx < 0 || baseIdx < 0 || compIdx < 0 )
+	{
+		return fail( "missing required BANM section" );
+	}
+
+	// 1. Validate 'META' (exact 48 B)
+	idBinSpanReader metaSpan;
+	if( !reader.GetSectionSpanByIndex( metaIdx, metaSpan ) || metaSpan.Size() != sizeof( ubcAnimMeta_t ) )
+	{
+		return fail( "invalid META section size" );
+	}
+	ubcAnimMeta_t meta{};
+	if( !metaSpan.ReadPOD( meta ) || metaSpan.Remaining() != 0 )
+	{
+		return fail( "failed reading META payload" );
+	}
+
+	if( checkDeclTimeStamp )
+	{
+		const int64_t normExpectedDecl = ( expectedDeclSourceTimeStamp > 0 && expectedDeclSourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP )
+											 ? ( int64_t )expectedDeclSourceTimeStamp
+											 : 0LL;
+		if( meta.declSourceTimeStamp != normExpectedDecl )
+		{
+			return fail( "declSourceTimeStamp mismatch" );
+		}
+	}
+
+	if( meta.numFrames <= 0 || meta.numFrames > BANM_MAX_FRAMES ||
+		meta.frameRate <= 0 ||
+		meta.numJoints <= 0 || meta.numJoints > BANM_MAX_JOINTS ||
+		meta.numAnimatedComponents < 0 ||
+		meta.numAnimatedComponents > BANM_MAX_COMPONENTS ||
+		( int64_t )meta.numAnimatedComponents > ( int64_t )meta.numJoints * 6LL ||
+		meta.jointFramePad < 1 || meta.jointFramePad > BANM_MAX_FRAME_PAD )
+	{
+		return fail( "META counts out of range" );
+	}
+
+	const int64_t expectedAnimLength = ( ( int64_t )( meta.numFrames - 1 ) * 1000LL + ( int64_t )meta.frameRate - 1LL ) / ( int64_t )meta.frameRate;
+	if( ( int64_t )meta.animLength != expectedAnimLength )
+	{
+		return fail( "META animLength does not match frames and frameRate" );
+	}
+	if( !IsFiniteFloat3( meta.totaldelta ) )
+	{
+		return fail( "META totaldelta is non-finite" );
+	}
+
+	const uint64_t frameFloats64 = ( uint64_t )meta.numFrames * ( uint64_t )meta.numAnimatedComponents;
+	if( frameFloats64 > BANM_MAX_COMP_FLOATS - ( uint64_t )meta.jointFramePad )
+	{
+		return fail( "COMP float count overflow" );
+	}
+	const uint64_t totalCompFloats64 = frameFloats64 + ( uint64_t )meta.jointFramePad;
+
+	// 2. Validate 'STRS' (offset 0 == "", NUL-terminated at end)
+	idBinSpanReader strsSpan;
+	if( !reader.GetSectionSpanByIndex( strsIdx, strsSpan ) || strsSpan.Size() < 1 || strsSpan.Size() > BANM_MAX_STRS_BYTES )
+	{
+		return fail( "invalid STRS section size" );
+	}
+	const char* strsPtr = strsSpan.ReadArrayView<char>( ( uint32_t )strsSpan.Size(), 1 );
+	if( strsPtr == nullptr || strsPtr[ 0 ] != '\0' || strsPtr[ strsSpan.Size() - 1 ] != '\0' )
+	{
+		return fail( "STRS pool missing leading or trailing NUL terminator" );
+	}
+	const uint32_t strsSizeU32 = ( uint32_t )strsSpan.Size();
+
+	// 3. Validate 'JHOT' (4 B x numJoints)
+	idBinSpanReader jhotSpan;
+	if( !reader.GetSectionSpanByIndex( jhotIdx, jhotSpan ) ||
+		jhotSpan.Size() != ( size_t )meta.numJoints * sizeof( ubcAnimJointHot_t ) )
+	{
+		return fail( "invalid JHOT section size" );
+	}
+	const ubcAnimJointHot_t* jhotPtr = jhotSpan.ReadArrayView<ubcAnimJointHot_t>( ( uint32_t )meta.numJoints, 4 );
+	if( jhotPtr == nullptr )
+	{
+		return fail( "JHOT alignment/bounds check failed" );
+	}
+	for( int i = 0; i < meta.numJoints; ++i )
+	{
+		if( ( jhotPtr[ i ].animBits & ~63u ) != 0u )
+		{
+			return fail( "JHOT animBits out of range" );
+		}
+		const uint32_t popcnt = ( uint32_t )CountAnimBits( jhotPtr[ i ].animBits );
+		if( ( uint32_t )jhotPtr[ i ].firstComponent + popcnt > ( uint32_t )meta.numAnimatedComponents )
+		{
+			return fail( "JHOT firstComponent + popcount(animBits) exceeds numAnimatedComponents" );
+		}
+	}
+
+	// 4. Validate 'JHIE' (8 B x numJoints)
+	idBinSpanReader jhieSpan;
+	if( !reader.GetSectionSpanByIndex( jhieIdx, jhieSpan ) ||
+		jhieSpan.Size() != ( size_t )meta.numJoints * sizeof( ubcAnimJointHie_t ) )
+	{
+		return fail( "invalid JHIE section size" );
+	}
+	const ubcAnimJointHie_t* jhiePtr = jhieSpan.ReadArrayView<ubcAnimJointHie_t>( ( uint32_t )meta.numJoints, 4 );
+	if( jhiePtr == nullptr )
+	{
+		return fail( "JHIE alignment/bounds check failed" );
+	}
+	for( int i = 0; i < meta.numJoints; ++i )
+	{
+		const int16_t p = jhiePtr[ i ].parentNum;
+		if( ( i == 0 ) ? ( p != -1 ) : ( p < -1 || p >= i ) )
+		{
+			return fail( "JHIE parentNum out of hierarchy order" );
+		}
+		const uint32_t nameOff = jhiePtr[ i ].nameStrOff;
+		if( nameOff >= strsSizeU32 || strsPtr[ nameOff ] == '\0' )
+		{
+			return fail( "JHIE nameStrOff out of range or empty" );
+		}
+	}
+
+	// 5. Validate 'BNDS' (24 B x numFrames)
+	idBinSpanReader bndsSpan;
+	if( !reader.GetSectionSpanByIndex( bndsIdx, bndsSpan ) ||
+		bndsSpan.Size() != ( size_t )meta.numFrames * sizeof( idBounds ) )
+	{
+		return fail( "invalid BNDS section size" );
+	}
+	const idBounds* bndsPtr = bndsSpan.ReadArrayView<idBounds>( ( uint32_t )meta.numFrames, 4 );
+	if( bndsPtr == nullptr )
+	{
+		return fail( "BNDS alignment/bounds check failed" );
+	}
+	for( int f = 0; f < meta.numFrames; ++f )
+	{
+		if( !IsFiniteFloat3( bndsPtr[ f ][ 0 ].ToFloatPtr() ) || !IsFiniteFloat3( bndsPtr[ f ][ 1 ].ToFloatPtr() ) )
+		{
+			return fail( "BNDS contains non-finite value" );
+		}
+	}
+
+	// 6. Validate 'BASE' (32 B x numJoints)
+	idBinSpanReader baseSpan;
+	if( !reader.GetSectionSpanByIndex( baseIdx, baseSpan ) ||
+		baseSpan.Size() != ( size_t )meta.numJoints * sizeof( idJointQuat ) )
+	{
+		return fail( "invalid BASE section size" );
+	}
+	const idJointQuat* basePtr = baseSpan.ReadArrayView<idJointQuat>( ( uint32_t )meta.numJoints, 16 );
+	if( basePtr == nullptr )
+	{
+		return fail( "BASE alignment/bounds check failed" );
+	}
+	for( int i = 0; i < meta.numJoints; ++i )
+	{
+		const idJointQuat& jq = basePtr[ i ];
+		if( !std::isfinite( jq.q.x ) || !std::isfinite( jq.q.y ) || !std::isfinite( jq.q.z ) || !std::isfinite( jq.q.w ) ||
+			!IsFiniteFloat3( jq.t.ToFloatPtr() ) || !std::isfinite( jq.w ) )
+		{
+			return fail( "BASE contains non-finite joint quaternion" );
+		}
+	}
+
+	// 7. Validate 'COMP' (4 B x (numFrames * numAnimatedComponents + jointFramePad), 64-B aligned)
+	idBinSpanReader compSpan;
+	if( !reader.GetSectionSpanByIndex( compIdx, compSpan ) ||
+		compSpan.Size() != ( size_t )( totalCompFloats64 * sizeof( float ) ) )
+	{
+		return fail( "invalid COMP section size" );
+	}
+	const float* compPtr = compSpan.ReadArrayView<float>( ( uint32_t )totalCompFloats64, 64 );
+	if( compPtr == nullptr )
+	{
+		return fail( "COMP alignment/bounds check failed" );
+	}
+
+	// Capture section offsets before detaching slab (zero heap allocations from here!)
+	const uint64_t bndsOff = reader.GetSection( bndsIdx ).offset;
+	const uint64_t jhotOff = reader.GetSection( jhotIdx ).offset;
+	const uint64_t jhieOff = reader.GetSection( jhieIdx ).offset;
+	const uint64_t strsOff = reader.GetSection( strsIdx ).offset;
+	const uint64_t baseOff = reader.GetSection( baseIdx ).offset;
+	const uint64_t compOff = reader.GetSection( compIdx ).offset;
+
+	Free();
+
+	if( !reader.DetachSlab( binarySlab ) || binarySlab.Data() == NULL )
+	{
+		return fail( "failed to detach UBC1 slab" );
+	}
+
+	const byte* slabBase    = binarySlab.Data();
+	numFrames               = meta.numFrames;
+	frameRate               = meta.frameRate;
+	animLength              = meta.animLength;
+	numJoints               = meta.numJoints;
+	numAnimatedComponents   = meta.numAnimatedComponents;
+	totaldelta.Set( meta.totaldelta[ 0 ], meta.totaldelta[ 1 ], meta.totaldelta[ 2 ] );
+
+	slabBounds              = reinterpret_cast<const idBounds*>( slabBase + bndsOff );
+	slabJointHot            = reinterpret_cast<const ubcAnimJointHot_t*>( slabBase + jhotOff );
+	slabJointHie            = reinterpret_cast<const ubcAnimJointHie_t*>( slabBase + jhieOff );
+	slabStrs                = reinterpret_cast<const char*>( slabBase + strsOff );
+	slabStrsSize            = strsSizeU32;
+	slabBaseFrame           = reinterpret_cast<const idJointQuat*>( slabBase + baseOff );
+	slabComponentFrames     = reinterpret_cast<const float*>( slabBase + compOff );
+
+	return true;
+}
+
+/*
+========================
+idMD5Anim::LoadBinaryLegacyV101
+========================
+*/
+bool idMD5Anim::LoadBinaryLegacyV101( idFile* file, bool checkTimeStamp, ID_TIME_T sourceTimeStamp )
+{
 	if( file == NULL )
 	{
 		return false;
 	}
+
+	Free();
 
 	unsigned int magic = 0;
 	if( file->ReadBig( magic ) != sizeof( magic ) || magic != B_ANIM_MD5_MAGIC )
@@ -636,7 +1190,7 @@ bool idMD5Anim::LoadBinary( idFile* file, ID_TIME_T sourceTimeStamp )
 	file->ReadBig( loadedTimeStamp );
 
 	// RB: source might be from .resources, so we ignore the time stamp and assume a release build
-	if( !fileSystem->InProductionMode() && ( sourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP ) && ( sourceTimeStamp != 0 ) && ( sourceTimeStamp != loadedTimeStamp ) )
+	if( checkTimeStamp && !fileSystem->InProductionMode() && ( sourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP ) && ( sourceTimeStamp != 0 ) && ( sourceTimeStamp != loadedTimeStamp ) )
 	{
 		return false;
 	}
@@ -655,7 +1209,9 @@ bool idMD5Anim::LoadBinary( idFile* file, ID_TIME_T sourceTimeStamp )
 		file->ReadBig( animLength );
 		file->ReadBig( numJoints );
 		file->ReadBig( numAnimatedComponents );
-		if( ( frameRate <= 0 ) || ( numFrames <= 0 ) || ( numJoints <= 0 ) || ( numJoints > 256 ) || ( numAnimatedComponents < 0 ) || ( numAnimatedComponents > numJoints * 6 ) )
+		if( ( frameRate <= 0 ) || ( numFrames <= 0 ) || ( numFrames > BANM_MAX_FRAMES ) ||
+			( numJoints <= 0 ) || ( numJoints > 256 ) ||
+			( numAnimatedComponents < 0 ) || ( numAnimatedComponents > numJoints * 6 ) )
 		{
 			return "a header value out of range";
 		}
@@ -680,6 +1236,10 @@ bool idMD5Anim::LoadBinary( idFile* file, ID_TIME_T sourceTimeStamp )
 			idBounds& b = bounds[i];
 			file->ReadBig( b[0] );
 			file->ReadBig( b[1] );
+			if( !IsFiniteFloat3( b[0].ToFloatPtr() ) || !IsFiniteFloat3( b[1].ToFloatPtr() ) )
+			{
+				return "non-finite bounds";
+			}
 		}
 
 		if( CacheFile_BytesLeft( file ) < 4 )
@@ -692,6 +1252,7 @@ bool idMD5Anim::LoadBinary( idFile* file, ID_TIME_T sourceTimeStamp )
 			return "joints of another count";
 		}
 		jointInfo.SetNum( num );
+		jointHot.SetNum( num );
 		for( int i = 0; i < num; i++ )
 		{
 			jointAnimInfo_t& j = jointInfo[i];
@@ -707,11 +1268,7 @@ bool idMD5Anim::LoadBinary( idFile* file, ID_TIME_T sourceTimeStamp )
 			file->ReadBig( j.animBits );
 			file->ReadBig( j.firstComponent );
 
-			int componentsOfJoint = 0;
-			for( int bit = 0; bit < 6; bit++ )
-			{
-				componentsOfJoint += ( j.animBits >> bit ) & 1;
-			}
+			const int componentsOfJoint = ( j.animBits >= 0 && j.animBits <= 63 ) ? CountAnimBits( ( uint8_t )j.animBits ) : 0;
 			if( ( i == 0 ) ? ( j.parentNum != -1 ) : ( j.parentNum < 0 || j.parentNum >= i ) )
 			{
 				return "a joint parent out of order";
@@ -722,6 +1279,9 @@ bool idMD5Anim::LoadBinary( idFile* file, ID_TIME_T sourceTimeStamp )
 			{
 				return "a joint's components out of range";
 			}
+			jointHot[ i ].animBits       = ( uint8_t )j.animBits;
+			jointHot[ i ].pad            = 0;
+			jointHot[ i ].firstComponent = ( uint16_t )j.firstComponent;
 		}
 
 		if( CacheFile_BytesLeft( file ) < 4 )
@@ -767,6 +1327,10 @@ bool idMD5Anim::LoadBinary( idFile* file, ID_TIME_T sourceTimeStamp )
 			return "cut short at its end";
 		}
 		file->ReadVec3( totaldelta );
+		if( !IsFiniteFloat3( totaldelta.ToFloatPtr() ) )
+		{
+			return "non-finite totaldelta";
+		}
 		//file->ReadBig( ref_count );
 		return NULL;
 	};
@@ -784,65 +1348,464 @@ bool idMD5Anim::LoadBinary( idFile* file, ID_TIME_T sourceTimeStamp )
 
 /*
 ========================
+idMD5Anim::LoadBinary
+========================
+*/
+bool idMD5Anim::LoadBinary( idFile* file, ID_TIME_T sourceTimeStamp )
+{
+	if( file == NULL )
+	{
+		return false;
+	}
+
+	bool startsWithUbc = false;
+	int64 memLen = 0;
+	const byte* memPtr = file->GetMemoryBuffer( &memLen );
+	if( memPtr != NULL )
+	{
+		startsWithUbc = ( memLen >= 4 && memcmp( memPtr, UBC_MAGIC, 4 ) == 0 );
+	}
+	else
+	{
+		byte sniff[4] = {};
+		if( file->Read( sniff, 4 ) == 4 && memcmp( sniff, UBC_MAGIC, 4 ) == 0 )
+		{
+			startsWithUbc = true;
+		}
+		file->Seek64( 0, FS_SEEK_SET );
+	}
+
+	if( startsWithUbc )
+	{
+		const bool checkSrcTs = ( fileSystem != NULL && !fileSystem->InProductionMode() &&
+								  sourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP && sourceTimeStamp != 0 );
+		idStr err;
+		if( !LoadBinaryUBC( file, 0, false, sourceTimeStamp, checkSrcTs, &err ) )
+		{
+			if( !err.IsEmpty() && err.Find( "sourceTimestamp" ) < 0 )
+			{
+				common->Warning( "binary anim %s: %s: the cache is not used", file->GetName(), err.c_str() );
+			}
+			return false;
+		}
+		return true;
+	}
+
+	return LoadBinaryLegacyV101( file, true, sourceTimeStamp );
+}
+
+/*
+========================
+idMD5Anim::WriteBinaryUBCFromRaw
+========================
+*/
+bool idMD5Anim::WriteBinaryUBCFromRaw( idBinContainerWriter& writer, const ubcAnimWriteInput_t& in, idStr* outError )
+{
+	auto fail = [&]( const char* msg ) -> bool
+	{
+		if( outError != NULL )
+		{
+			*outError = msg;
+		}
+		return false;
+	};
+
+	if( !writer.IsOpen() )
+	{
+		return fail( "idBinContainerWriter is not open" );
+	}
+	if( in.numFrames <= 0 || in.numFrames > BANM_MAX_FRAMES ||
+		in.frameRate <= 0 ||
+		in.numJoints <= 0 || in.numJoints > BANM_MAX_JOINTS ||
+		in.numAnimatedComponents < 0 || in.numAnimatedComponents > BANM_MAX_COMPONENTS ||
+		( int64_t )in.numAnimatedComponents > ( int64_t )in.numJoints * 6LL ||
+		in.jointFramePad < 1 || in.jointFramePad > BANM_MAX_FRAME_PAD )
+	{
+		return fail( "BANM write counts exceed wire limits" );
+	}
+	if( in.bounds == NULL || in.jointNames == NULL || in.jointParents == NULL ||
+		in.jointAnimBits == NULL || in.jointFirstComp == NULL ||
+		in.baseFrame == NULL || in.componentFrames == NULL )
+	{
+		return fail( "BANM write input contains null pointer" );
+	}
+
+	const uint64_t frameFloats64 = ( uint64_t )in.numFrames * ( uint64_t )in.numAnimatedComponents;
+	if( frameFloats64 > BANM_MAX_COMP_FLOATS - ( uint64_t )in.jointFramePad )
+	{
+		return fail( "BANM component frame float count overflow" );
+	}
+	const uint64_t totalCompFloats64 = frameFloats64 + ( uint64_t )in.jointFramePad;
+
+	// Build deterministic 'STRS' (offset 0 = ""), 'JHOT' (4 B/joint), and 'JHIE' (8 B/joint)
+	std::vector<char> strs;
+	strs.reserve( ( size_t )in.numJoints * 24u + 1u );
+	strs.push_back( '\0' );
+
+	std::vector<ubcAnimJointHot_t> jhot( ( size_t )in.numJoints );
+	std::vector<ubcAnimJointHie_t> jhie( ( size_t )in.numJoints );
+
+	for( int i = 0; i < in.numJoints; ++i )
+	{
+		const int p = in.jointParents[ i ];
+		if( p < -1 || p > BANM_MAX_JOINTS || ( ( i == 0 ) ? ( p != -1 ) : ( p >= i ) ) )
+		{
+			return fail( "BANM write joint parent out of range" );
+		}
+		const int bits = in.jointAnimBits[ i ];
+		const int firstComp = in.jointFirstComp[ i ];
+		if( bits < 0 || bits > 63 || firstComp < 0 || firstComp > BANM_MAX_COMPONENTS )
+		{
+			return fail( "BANM write joint animBits/firstComponent out of range" );
+		}
+		const uint32_t popcnt = ( uint32_t )CountAnimBits( ( uint8_t )bits );
+		if( ( uint32_t )firstComp + popcnt > ( uint32_t )in.numAnimatedComponents )
+		{
+			return fail( "BANM write joint component range exceeds numAnimatedComponents" );
+		}
+
+		const char* jname = in.jointNames[ i ];
+		if( jname == NULL || jname[ 0 ] == '\0' )
+		{
+			return fail( "BANM write joint name is empty" );
+		}
+		const size_t nameLen = strlen( jname );
+		if( strs.size() + nameLen + 1u > ( size_t )BANM_MAX_STRS_BYTES )
+		{
+			return fail( "BANM STRS pool exceeds limit" );
+		}
+		const uint32_t nameOff = ( uint32_t )strs.size();
+		strs.insert( strs.end(), jname, jname + nameLen );
+		strs.push_back( '\0' );
+
+		jhot[ ( size_t )i ].animBits       = ( uint8_t )bits;
+		jhot[ ( size_t )i ].pad            = 0;
+		jhot[ ( size_t )i ].firstComponent = ( uint16_t )firstComp;
+
+		jhie[ ( size_t )i ].nameStrOff     = nameOff;
+		jhie[ ( size_t )i ].parentNum      = ( int16_t )p;
+		jhie[ ( size_t )i ].pad            = 0;
+	}
+
+	const int64_t normSrcTs = ( in.sourceTimeStamp > 0 && in.sourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP )
+								  ? ( int64_t )in.sourceTimeStamp
+								  : 0LL;
+	const int64_t normDeclTs = ( in.declSourceTimeStamp > 0 && in.declSourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP )
+								   ? ( int64_t )in.declSourceTimeStamp
+								   : 0LL;
+	writer.SetMetadata( 0u, 0ULL, normSrcTs, in.sourceLength, 0u );
+
+	// 1. 'META' (48 B)
+	ubcAnimMeta_t meta{};
+	meta.numFrames             = in.numFrames;
+	meta.frameRate             = in.frameRate;
+	meta.animLength            = in.animLength;
+	meta.numJoints             = in.numJoints;
+	meta.numAnimatedComponents = in.numAnimatedComponents;
+	meta.jointFramePad         = in.jointFramePad;
+	meta.totaldelta[ 0 ]       = in.totaldelta.x;
+	meta.totaldelta[ 1 ]       = in.totaldelta.y;
+	meta.totaldelta[ 2 ]       = in.totaldelta.z;
+	meta.animFlags             = in.animFlags;
+	meta.declSourceTimeStamp   = normDeclTs;
+
+	const uint16_t secReqFlags = UBC_SEC_FLAG_HAS_CRC32 | UBC_SEC_FLAG_REQUIRED;
+	if( !writer.WriteSection( "META", &meta, sizeof( meta ), 1, secReqFlags, 1 ) )
+	{
+		return fail( writer.GetLastError() );
+	}
+
+	// 2. 'STRS'
+	if( !writer.WriteSection( "STRS", strs.data(), ( uint64_t )strs.size(), 1, secReqFlags, 0 ) )
+	{
+		return fail( writer.GetLastError() );
+	}
+
+	// 3. 'JHOT'
+	if( !writer.WriteSection( "JHOT", jhot.data(), ( uint64_t )jhot.size() * sizeof( ubcAnimJointHot_t ), 1, secReqFlags, ( uint32_t )in.numJoints ) )
+	{
+		return fail( writer.GetLastError() );
+	}
+
+	// 4. 'JHIE'
+	if( !writer.WriteSection( "JHIE", jhie.data(), ( uint64_t )jhie.size() * sizeof( ubcAnimJointHie_t ), 1, secReqFlags, ( uint32_t )in.numJoints ) )
+	{
+		return fail( writer.GetLastError() );
+	}
+
+	// 5. 'BNDS'
+	if( !writer.WriteSection( "BNDS", in.bounds, ( uint64_t )in.numFrames * sizeof( idBounds ), 1, secReqFlags, ( uint32_t )in.numFrames ) )
+	{
+		return fail( writer.GetLastError() );
+	}
+
+	// 6. 'BASE' (explicitly zero w = 0.0f for every joint so zero undefined bytes hit disk)
+	if( !writer.BeginSection( "BASE", 1, secReqFlags, ( uint32_t )in.numJoints ) )
+	{
+		return fail( writer.GetLastError() );
+	}
+	for( int i = 0; i < in.numJoints; ++i )
+	{
+		const idJointQuat& src = in.baseFrame[ i ];
+		const float raw[ 8 ] = { src.q.x, src.q.y, src.q.z, src.q.w, src.t.x, src.t.y, src.t.z, 0.0f };
+		if( !writer.WriteSectionBytes( raw, sizeof( raw ) ) )
+		{
+			return fail( writer.GetLastError() );
+		}
+	}
+	if( !writer.EndSection() )
+	{
+		return fail( writer.GetLastError() );
+	}
+
+	// 7. 'COMP' (64-B aligned, UBC_SEC_FLAG_BULK_MEDIA, trailing pad float(s) explicitly 0.0f)
+	const uint16_t compFlags = UBC_SEC_FLAG_HAS_CRC32 | UBC_SEC_FLAG_REQUIRED | UBC_SEC_FLAG_BULK_MEDIA | UBC_SEC_FLAG_ALIGN_64;
+	if( !writer.BeginSection( "COMP", 1, compFlags, ( uint32_t )totalCompFloats64 ) )
+	{
+		return fail( writer.GetLastError() );
+	}
+	if( frameFloats64 > 0 && !writer.WriteSectionBytes( in.componentFrames, frameFloats64 * sizeof( float ) ) )
+	{
+		return fail( writer.GetLastError() );
+	}
+	const float zeroPad = 0.0f;
+	for( int p = 0; p < in.jointFramePad; ++p )
+	{
+		if( !writer.WriteSectionBytes( &zeroPad, sizeof( zeroPad ) ) )
+		{
+			return fail( writer.GetLastError() );
+		}
+	}
+	if( !writer.EndSection() )
+	{
+		return fail( writer.GetLastError() );
+	}
+
+	return true;
+}
+
+/*
+========================
+idMD5Anim::WriteBinaryUBCToMemory
+========================
+*/
+bool idMD5Anim::WriteBinaryUBCToMemory( idFile_Memory* targetMemFile, const ubcAnimWriteInput_t& in, idStr* outError )
+{
+	if( targetMemFile == NULL )
+	{
+		if( outError != NULL )
+		{
+			*outError = "null targetMemFile";
+		}
+		return false;
+	}
+
+	const uint64_t frameFloats = ( in.numFrames > 0 && in.numAnimatedComponents >= 0 )
+									 ? ( ( uint64_t )in.numFrames * ( uint64_t )in.numAnimatedComponents )
+									 : 0ULL;
+	const uint64_t estBytes = 1024ULL
+							+ ( uint64_t )Max( in.numFrames, 0 ) * sizeof( idBounds )
+							+ ( uint64_t )Max( in.numJoints, 0 ) * 64ULL
+							+ ( frameFloats + ( uint64_t )Max( in.jointFramePad, 1 ) ) * sizeof( float );
+
+	idBinContainerWriter writer;
+	if( !writer.BeginMemory( targetMemFile, BANM_UBC_ASSET_TYPE, BANM_UBC_FORMAT_VERSION, 7,
+							 BANM_CONTAINER_FLAGS, ( size_t )Min<uint64_t>( estBytes, 64ULL * 1024ULL * 1024ULL ) ) )
+	{
+		if( outError != NULL )
+		{
+			*outError = writer.GetLastError();
+		}
+		return false;
+	}
+
+	if( !WriteBinaryUBCFromRaw( writer, in, outError ) )
+	{
+		writer.Abort();
+		return false;
+	}
+
+	if( !writer.Commit() )
+	{
+		if( outError != NULL )
+		{
+			*outError = writer.GetLastError();
+		}
+		return false;
+	}
+
+	targetMemFile->MakeReadOnly();
+	return true;
+}
+
+/*
+========================
+idMD5Anim::WriteBinaryUBCToRelative (static)
+========================
+*/
+bool idMD5Anim::WriteBinaryUBCToRelative( const char* generatedRelPath, const char* basePath, const ubcAnimWriteInput_t& in, idStr* outError )
+{
+	idBinContainerWriter writer;
+	if( !writer.BeginRelative( generatedRelPath, basePath, BANM_UBC_ASSET_TYPE, BANM_UBC_FORMAT_VERSION, 7,
+							   BANM_CONTAINER_FLAGS, false ) )
+	{
+		if( outError != NULL )
+		{
+			*outError = writer.GetLastError();
+		}
+		return false;
+	}
+
+	if( !WriteBinaryUBCFromRaw( writer, in, outError ) )
+	{
+		writer.Abort();
+		return false;
+	}
+
+	if( !writer.Commit() )
+	{
+		if( outError != NULL )
+		{
+			*outError = writer.GetLastError();
+		}
+		return false;
+	}
+
+	return true;
+}
+
+/*
+========================
+idMD5Anim::WriteBinaryUBCToRelative (member)
+========================
+*/
+bool idMD5Anim::WriteBinaryUBCToRelative( const char* generatedRelPath,
+										  const char* basePath,
+										  ID_TIME_T sourceTimeStamp,
+										  uint64_t sourceLength,
+										  ID_TIME_T declSourceTimeStamp,
+										  idStr* outError ) const
+{
+	if( numFrames <= 0 || numJoints <= 0 || BoundsPtr() == NULL || JointHotPtr() == NULL || BaseFramePtr() == NULL || ComponentFramesPtr() == NULL )
+	{
+		if( outError != NULL )
+		{
+			*outError = "idMD5Anim has no loaded data to serialize";
+		}
+		return false;
+	}
+
+	std::vector<const char*> jNames( ( size_t )numJoints );
+	std::vector<int> jParents( ( size_t )numJoints );
+	std::vector<int> jBits( ( size_t )numJoints );
+	std::vector<int> jFirst( ( size_t )numJoints );
+	const ubcAnimJointHot_t* hot = JointHotPtr();
+	for( int i = 0; i < numJoints; ++i )
+	{
+		jNames[ ( size_t )i ]   = JointName( i );
+		jParents[ ( size_t )i ] = JointParent( i );
+		jBits[ ( size_t )i ]    = ( int )hot[ i ].animBits;
+		jFirst[ ( size_t )i ]   = ( int )hot[ i ].firstComponent;
+	}
+
+	ubcAnimWriteInput_t in{};
+	in.numFrames             = numFrames;
+	in.frameRate             = frameRate;
+	in.animLength            = animLength;
+	in.numJoints             = numJoints;
+	in.numAnimatedComponents = numAnimatedComponents;
+	in.jointFramePad         = JOINT_FRAME_PAD;
+	in.totaldelta            = totaldelta;
+	in.animFlags             = 0;
+	in.bounds                = BoundsPtr();
+	in.jointNames            = jNames.data();
+	in.jointParents          = jParents.data();
+	in.jointAnimBits         = jBits.data();
+	in.jointFirstComp        = jFirst.data();
+	in.baseFrame             = BaseFramePtr();
+	in.componentFrames       = ComponentFramesPtr();
+	in.sourceTimeStamp       = sourceTimeStamp;
+	in.sourceLength          = sourceLength;
+	in.declSourceTimeStamp   = declSourceTimeStamp;
+
+	return WriteBinaryUBCToRelative( generatedRelPath, basePath, in, outError );
+}
+
+/*
+========================
+idMD5Anim::WriteBinaryUBC
+========================
+*/
+bool idMD5Anim::WriteBinaryUBC( idFile* file, ID_TIME_T sourceTimeStamp, uint64_t sourceLength, ID_TIME_T declSourceTimeStamp ) const
+{
+	if( file == NULL || numFrames <= 0 || numJoints <= 0 ||
+		BoundsPtr() == NULL || JointHotPtr() == NULL || BaseFramePtr() == NULL || ComponentFramesPtr() == NULL )
+	{
+		return false;
+	}
+
+	std::vector<const char*> jNames( ( size_t )numJoints );
+	std::vector<int> jParents( ( size_t )numJoints );
+	std::vector<int> jBits( ( size_t )numJoints );
+	std::vector<int> jFirst( ( size_t )numJoints );
+	const ubcAnimJointHot_t* hot = JointHotPtr();
+	for( int i = 0; i < numJoints; ++i )
+	{
+		jNames[ ( size_t )i ]   = JointName( i );
+		jParents[ ( size_t )i ] = JointParent( i );
+		jBits[ ( size_t )i ]    = ( int )hot[ i ].animBits;
+		jFirst[ ( size_t )i ]   = ( int )hot[ i ].firstComponent;
+	}
+
+	ubcAnimWriteInput_t in{};
+	in.numFrames             = numFrames;
+	in.frameRate             = frameRate;
+	in.animLength            = animLength;
+	in.numJoints             = numJoints;
+	in.numAnimatedComponents = numAnimatedComponents;
+	in.jointFramePad         = JOINT_FRAME_PAD;
+	in.totaldelta            = totaldelta;
+	in.animFlags             = 0;
+	in.bounds                = BoundsPtr();
+	in.jointNames            = jNames.data();
+	in.jointParents          = jParents.data();
+	in.jointAnimBits         = jBits.data();
+	in.jointFirstComp        = jFirst.data();
+	in.baseFrame             = BaseFramePtr();
+	in.componentFrames       = ComponentFramesPtr();
+	in.sourceTimeStamp       = sourceTimeStamp;
+	in.sourceLength          = sourceLength;
+	in.declSourceTimeStamp   = declSourceTimeStamp;
+
+	idFile_Memory mem( "banm_write_mem" );
+	if( !WriteBinaryUBCToMemory( &mem, in ) )
+	{
+		return false;
+	}
+
+	const byte* p = ( const byte* )mem.GetDataPtr();
+	int64 rem = mem.Length64();
+	while( rem > 0 )
+	{
+		const int chunk = ( rem > ( int64 )0x40000000LL ) ? ( int )0x40000000 : ( int )rem;
+		if( file->Write( p, chunk ) != chunk )
+		{
+			return false;
+		}
+		p += chunk;
+		rem -= chunk;
+	}
+	return true;
+}
+
+/*
+========================
 idMD5Anim::WriteBinary
 ========================
 */
 void idMD5Anim::WriteBinary( idFile* file, ID_TIME_T sourceTimeStamp )
 {
-
-	if( file == NULL )
-	{
-		return;
-	}
-
-	file->WriteBig( B_ANIM_MD5_MAGIC );
-	file->WriteBig( sourceTimeStamp );
-
-	file->WriteBig( numFrames );
-	file->WriteBig( frameRate );
-	file->WriteBig( animLength );
-	file->WriteBig( numJoints );
-	file->WriteBig( numAnimatedComponents );
-
-	file->WriteBig( bounds.Num() );
-	for( int i = 0; i < bounds.Num(); i++ )
-	{
-		idBounds& b = bounds[i];
-		file->WriteBig( b[0] );
-		file->WriteBig( b[1] );
-	}
-
-	file->WriteBig( jointInfo.Num() );
-	for( int i = 0; i < jointInfo.Num(); i++ )
-	{
-		jointAnimInfo_t& j = jointInfo[i];
-		idStr jointName = animationLib.JointName( j.nameIndex );
-		file->WriteString( jointName );
-		file->WriteBig( j.parentNum );
-		file->WriteBig( j.animBits );
-		file->WriteBig( j.firstComponent );
-	}
-
-	file->WriteBig( baseFrame.Num() );
-	for( int i = 0; i < baseFrame.Num(); i++ )
-	{
-		idJointQuat& j = baseFrame[i];
-		file->WriteBig( j.q.x );
-		file->WriteBig( j.q.y );
-		file->WriteBig( j.q.z );
-		file->WriteBig( j.q.w );
-		file->WriteVec3( j.t );
-	}
-
-	file->WriteBig( componentFrames.Num() - JOINT_FRAME_PAD );
-	for( int i = 0; i < componentFrames.Num(); i++ )
-	{
-		file->WriteFloat( componentFrames[i] );
-	}
-
-	//file->WriteString( name );
-	file->WriteVec3( totaldelta );
-	//file->WriteBig( ref_count );
+	( void )WriteBinaryUBC( file, sourceTimeStamp, 0, 0 );
 }
 
 /*
@@ -965,8 +1928,11 @@ idMD5Anim::GetOrigin
 */
 void idMD5Anim::GetOrigin( idVec3& offset, int time, int cyclecount ) const
 {
-	offset = baseFrame[ 0 ].t;
-	if( !( jointInfo[ 0 ].animBits & ( ANIM_TX | ANIM_TY | ANIM_TZ ) ) )
+	const idJointQuat* basePtr = BaseFramePtr();
+	const ubcAnimJointHot_t* hotPtr = JointHotPtr();
+	offset = basePtr[ 0 ].t;
+	const int animBits = hotPtr[ 0 ].animBits;
+	if( !( animBits & ( ANIM_TX | ANIM_TY | ANIM_TZ ) ) )
 	{
 		// just use the baseframe
 		return;
@@ -975,24 +1941,25 @@ void idMD5Anim::GetOrigin( idVec3& offset, int time, int cyclecount ) const
 	frameBlend_t frame;
 	ConvertTimeToFrame( time, cyclecount, frame );
 
-	const float* componentPtr1 = &componentFrames[ numAnimatedComponents * frame.frame1 + jointInfo[ 0 ].firstComponent ];
-	const float* componentPtr2 = &componentFrames[ numAnimatedComponents * frame.frame2 + jointInfo[ 0 ].firstComponent ];
+	const float* compPtr = ComponentFramesPtr();
+	const float* componentPtr1 = compPtr + ( size_t )numAnimatedComponents * ( size_t )frame.frame1 + hotPtr[ 0 ].firstComponent;
+	const float* componentPtr2 = compPtr + ( size_t )numAnimatedComponents * ( size_t )frame.frame2 + hotPtr[ 0 ].firstComponent;
 
-	if( jointInfo[ 0 ].animBits & ANIM_TX )
+	if( animBits & ANIM_TX )
 	{
 		offset.x = *componentPtr1 * frame.frontlerp + *componentPtr2 * frame.backlerp;
 		componentPtr1++;
 		componentPtr2++;
 	}
 
-	if( jointInfo[ 0 ].animBits & ANIM_TY )
+	if( animBits & ANIM_TY )
 	{
 		offset.y = *componentPtr1 * frame.frontlerp + *componentPtr2 * frame.backlerp;
 		componentPtr1++;
 		componentPtr2++;
 	}
 
-	if( jointInfo[ 0 ].animBits & ANIM_TZ )
+	if( animBits & ANIM_TZ )
 	{
 		offset.z = *componentPtr1 * frame.frontlerp + *componentPtr2 * frame.backlerp;
 	}
@@ -1010,19 +1977,22 @@ idMD5Anim::GetOriginRotation
 */
 void idMD5Anim::GetOriginRotation( idQuat& rotation, int time, int cyclecount ) const
 {
-	int animBits = jointInfo[ 0 ].animBits;
+	const idJointQuat* basePtr = BaseFramePtr();
+	const ubcAnimJointHot_t* hotPtr = JointHotPtr();
+	const int animBits = hotPtr[ 0 ].animBits;
 	if( !( animBits & ( ANIM_QX | ANIM_QY | ANIM_QZ ) ) )
 	{
 		// just use the baseframe
-		rotation = baseFrame[ 0 ].q;
+		rotation = basePtr[ 0 ].q;
 		return;
 	}
 
 	frameBlend_t frame;
 	ConvertTimeToFrame( time, cyclecount, frame );
 
-	const float*	jointframe1 = &componentFrames[ numAnimatedComponents * frame.frame1 + jointInfo[ 0 ].firstComponent ];
-	const float*	jointframe2 = &componentFrames[ numAnimatedComponents * frame.frame2 + jointInfo[ 0 ].firstComponent ];
+	const float* compPtr = ComponentFramesPtr();
+	const float* jointframe1 = compPtr + ( size_t )numAnimatedComponents * ( size_t )frame.frame1 + hotPtr[ 0 ].firstComponent;
+	const float* jointframe2 = compPtr + ( size_t )numAnimatedComponents * ( size_t )frame.frame2 + hotPtr[ 0 ].firstComponent;
 
 	if( animBits & ANIM_TX )
 	{
@@ -1050,9 +2020,9 @@ void idMD5Anim::GetOriginRotation( idQuat& rotation, int time, int cyclecount ) 
 		case ANIM_QX:
 			q1.x = jointframe1[0];
 			q2.x = jointframe2[0];
-			q1.y = baseFrame[ 0 ].q.y;
+			q1.y = basePtr[ 0 ].q.y;
 			q2.y = q1.y;
-			q1.z = baseFrame[ 0 ].q.z;
+			q1.z = basePtr[ 0 ].q.z;
 			q2.z = q1.z;
 			q1.w = q1.CalcW();
 			q2.w = q2.CalcW();
@@ -1060,9 +2030,9 @@ void idMD5Anim::GetOriginRotation( idQuat& rotation, int time, int cyclecount ) 
 		case ANIM_QY:
 			q1.y = jointframe1[0];
 			q2.y = jointframe2[0];
-			q1.x = baseFrame[ 0 ].q.x;
+			q1.x = basePtr[ 0 ].q.x;
 			q2.x = q1.x;
-			q1.z = baseFrame[ 0 ].q.z;
+			q1.z = basePtr[ 0 ].q.z;
 			q2.z = q1.z;
 			q1.w = q1.CalcW();
 			q2.w = q2.CalcW();
@@ -1070,9 +2040,9 @@ void idMD5Anim::GetOriginRotation( idQuat& rotation, int time, int cyclecount ) 
 		case ANIM_QZ:
 			q1.z = jointframe1[0];
 			q2.z = jointframe2[0];
-			q1.x = baseFrame[ 0 ].q.x;
+			q1.x = basePtr[ 0 ].q.x;
 			q2.x = q1.x;
-			q1.y = baseFrame[ 0 ].q.y;
+			q1.y = basePtr[ 0 ].q.y;
 			q2.y = q1.y;
 			q1.w = q1.CalcW();
 			q2.w = q2.CalcW();
@@ -1082,7 +2052,7 @@ void idMD5Anim::GetOriginRotation( idQuat& rotation, int time, int cyclecount ) 
 			q1.y = jointframe1[1];
 			q2.x = jointframe2[0];
 			q2.y = jointframe2[1];
-			q1.z = baseFrame[ 0 ].q.z;
+			q1.z = basePtr[ 0 ].q.z;
 			q2.z = q1.z;
 			q1.w = q1.CalcW();
 			q2.w = q2.CalcW();
@@ -1092,7 +2062,7 @@ void idMD5Anim::GetOriginRotation( idQuat& rotation, int time, int cyclecount ) 
 			q1.z = jointframe1[1];
 			q2.x = jointframe2[0];
 			q2.z = jointframe2[1];
-			q1.y = baseFrame[ 0 ].q.y;
+			q1.y = basePtr[ 0 ].q.y;
 			q2.y = q1.y;
 			q1.w = q1.CalcW();
 			q2.w = q2.CalcW();
@@ -1102,7 +2072,7 @@ void idMD5Anim::GetOriginRotation( idQuat& rotation, int time, int cyclecount ) 
 			q1.z = jointframe1[1];
 			q2.y = jointframe2[0];
 			q2.z = jointframe2[1];
-			q1.x = baseFrame[ 0 ].q.x;
+			q1.x = basePtr[ 0 ].q.x;
 			q2.x = q1.x;
 			q1.w = q1.CalcW();
 			q2.w = q2.CalcW();
@@ -1132,31 +2102,37 @@ void idMD5Anim::GetBounds( idBounds& bnds, int time, int cyclecount ) const
 	frameBlend_t frame;
 	ConvertTimeToFrame( time, cyclecount, frame );
 
-	bnds = bounds[ frame.frame1 ];
-	bnds.AddBounds( bounds[ frame.frame2 ] );
+	const idBounds* boundsPtr = BoundsPtr();
+	const idJointQuat* basePtr = BaseFramePtr();
+	const ubcAnimJointHot_t* hotPtr = JointHotPtr();
+
+	bnds = boundsPtr[ frame.frame1 ];
+	bnds.AddBounds( boundsPtr[ frame.frame2 ] );
 
 	// origin position
-	idVec3 offset = baseFrame[ 0 ].t;
-	if( jointInfo[ 0 ].animBits & ( ANIM_TX | ANIM_TY | ANIM_TZ ) )
+	idVec3 offset = basePtr[ 0 ].t;
+	const int animBits = hotPtr[ 0 ].animBits;
+	if( animBits & ( ANIM_TX | ANIM_TY | ANIM_TZ ) )
 	{
-		const float* componentPtr1 = &componentFrames[ numAnimatedComponents * frame.frame1 + jointInfo[ 0 ].firstComponent ];
-		const float* componentPtr2 = &componentFrames[ numAnimatedComponents * frame.frame2 + jointInfo[ 0 ].firstComponent ];
+		const float* compPtr = ComponentFramesPtr();
+		const float* componentPtr1 = compPtr + ( size_t )numAnimatedComponents * ( size_t )frame.frame1 + hotPtr[ 0 ].firstComponent;
+		const float* componentPtr2 = compPtr + ( size_t )numAnimatedComponents * ( size_t )frame.frame2 + hotPtr[ 0 ].firstComponent;
 
-		if( jointInfo[ 0 ].animBits & ANIM_TX )
+		if( animBits & ANIM_TX )
 		{
 			offset.x = *componentPtr1 * frame.frontlerp + *componentPtr2 * frame.backlerp;
 			componentPtr1++;
 			componentPtr2++;
 		}
 
-		if( jointInfo[ 0 ].animBits & ANIM_TY )
+		if( animBits & ANIM_TY )
 		{
 			offset.y = *componentPtr1 * frame.frontlerp + *componentPtr2 * frame.backlerp;
 			componentPtr1++;
 			componentPtr2++;
 		}
 
-		if( jointInfo[ 0 ].animBits & ANIM_TZ )
+		if( animBits & ANIM_TZ )
 		{
 			offset.z = *componentPtr1 * frame.frontlerp + *componentPtr2 * frame.backlerp;
 		}
@@ -1173,13 +2149,13 @@ DecodeInterpolatedFrames
 ====================
 */
 int DecodeInterpolatedFrames( idJointQuat* joints, idJointQuat* blendJoints, int* lerpIndex, const float* frame1, const float* frame2,
-							  const jointAnimInfo_t* jointInfo, const int* index, const int numIndexes )
+							  const ubcAnimJointHot_t* jointHot, const int* index, const int numIndexes )
 {
 	int numLerpJoints = 0;
 	for( int i = 0; i < numIndexes; i++ )
 	{
 		const int j = index[i];
-		const jointAnimInfo_t* infoPtr = &jointInfo[j];
+		const ubcAnimJointHot_t* infoPtr = &jointHot[j];
 
 		const int animBits = infoPtr->animBits;
 		if( animBits != 0 )
@@ -1240,7 +2216,7 @@ int DecodeInterpolatedFrames( idJointQuat* joints, idJointQuat* blendJoints, int
 }
 
 void DecodeSingleFrame( idJointQuat* joints, const float* frame,
-						const jointAnimInfo_t* jointInfo, const int* index, const int numIndexes );
+						const ubcAnimJointHot_t* jointHot, const int* index, const int numIndexes );
 
 /*
 ====================
@@ -1249,41 +2225,95 @@ idMD5Anim::GetInterpolatedFrame
 */
 void idMD5Anim::GetInterpolatedFrame( frameBlend_t& frame, idJointQuat* joints, const int* index, int numIndexes ) const
 {
+#if !defined( DMAP )
+	const bool profileAnim = unlikely( g_skinProfile.GetInteger() > 0 );
+	uint64 tDecodeStart = 0;
+	if( profileAnim )
+	{
+		tDecodeStart = ( uint64 )Sys_GetClockTicks();
+	}
+#endif
+
+	const idJointQuat* basePtr = BaseFramePtr();
 	// copy the baseframe
-	SIMDProcessor->Memcpy( joints, baseFrame.Ptr(), baseFrame.Num() * sizeof( baseFrame[ 0 ] ) );
+	SIMDProcessor->Memcpy( joints, basePtr, numJoints * sizeof( idJointQuat ) );
 
 	if( numAnimatedComponents == 0 )
 	{
+#if !defined( DMAP )
+		if( profileAnim )
+		{
+			const uint64 tDecodeEnd = ( uint64 )Sys_GetClockTicks();
+			if( tDecodeEnd > tDecodeStart )
+			{
+				AnimCensus_RecordDecodeTicks( tDecodeEnd - tDecodeStart );
+			}
+		}
+#endif
 		// just use the base frame
 		return;
 	}
 
 #if !defined( DMAP )
-	if( unlikely( g_skinProfile.GetInteger() > 0 ) )
+	if( profileAnim )
 	{
 		AnimCensus_RecordInterpBlend( frame.backlerp );
 	}
 #endif
 
+	const float* compPtr = ComponentFramesPtr();
+	const ubcAnimJointHot_t* hotPtr = JointHotPtr();
+
 	if( frame.backlerp <= 0.0f )
 	{
-		const float* frame1 = &componentFrames[ frame.frame1 * numAnimatedComponents ];
-		DecodeSingleFrame( joints, frame1, jointInfo.Ptr(), index, numIndexes );
+		const float* frame1 = compPtr + ( size_t )frame.frame1 * ( size_t )numAnimatedComponents;
+		DecodeSingleFrame( joints, frame1, hotPtr, index, numIndexes );
+#if !defined( DMAP )
+		if( profileAnim )
+		{
+			const uint64 tDecodeEnd = ( uint64 )Sys_GetClockTicks();
+			if( tDecodeEnd > tDecodeStart )
+			{
+				AnimCensus_RecordDecodeTicks( tDecodeEnd - tDecodeStart );
+			}
+		}
+#endif
 	}
 	else if( frame.backlerp >= 1.0f )
 	{
-		const float* frame2 = &componentFrames[ frame.frame2 * numAnimatedComponents ];
-		DecodeSingleFrame( joints, frame2, jointInfo.Ptr(), index, numIndexes );
+		const float* frame2 = compPtr + ( size_t )frame.frame2 * ( size_t )numAnimatedComponents;
+		DecodeSingleFrame( joints, frame2, hotPtr, index, numIndexes );
+#if !defined( DMAP )
+		if( profileAnim )
+		{
+			const uint64 tDecodeEnd = ( uint64 )Sys_GetClockTicks();
+			if( tDecodeEnd > tDecodeStart )
+			{
+				AnimCensus_RecordDecodeTicks( tDecodeEnd - tDecodeStart );
+			}
+		}
+#endif
 	}
 	else
 	{
-		idJointQuat* blendJoints = ( idJointQuat* )_alloca16( baseFrame.Num() * sizeof( blendJoints[ 0 ] ) );
-		int* lerpIndex = ( int* )_alloca16( baseFrame.Num() * sizeof( lerpIndex[ 0 ] ) );
+		idJointQuat* blendJoints = ( idJointQuat* )_alloca16( numJoints * sizeof( blendJoints[ 0 ] ) );
+		int* lerpIndex = ( int* )_alloca16( numJoints * sizeof( lerpIndex[ 0 ] ) );
 
-		const float* frame1 = &componentFrames[frame.frame1 * numAnimatedComponents];
-		const float* frame2 = &componentFrames[frame.frame2 * numAnimatedComponents];
+		const float* frame1 = compPtr + ( size_t )frame.frame1 * ( size_t )numAnimatedComponents;
+		const float* frame2 = compPtr + ( size_t )frame.frame2 * ( size_t )numAnimatedComponents;
 
-		int numLerpJoints = DecodeInterpolatedFrames( joints, blendJoints, lerpIndex, frame1, frame2, jointInfo.Ptr(), index, numIndexes );
+		int numLerpJoints = DecodeInterpolatedFrames( joints, blendJoints, lerpIndex, frame1, frame2, hotPtr, index, numIndexes );
+
+#if !defined( DMAP )
+		if( profileAnim )
+		{
+			const uint64 tDecodeEnd = ( uint64 )Sys_GetClockTicks();
+			if( tDecodeEnd > tDecodeStart )
+			{
+				AnimCensus_RecordDecodeTicks( tDecodeEnd - tDecodeStart );
+			}
+		}
+#endif
 
 		SIMDProcessor->BlendJoints( joints, blendJoints, frame.backlerp, lerpIndex, numLerpJoints );
 	}
@@ -1301,12 +2331,12 @@ DecodeSingleFrame
 ====================
 */
 void DecodeSingleFrame( idJointQuat* joints, const float* frame,
-						const jointAnimInfo_t* jointInfo, const int* index, const int numIndexes )
+						const ubcAnimJointHot_t* jointHot, const int* index, const int numIndexes )
 {
 	for( int i = 0; i < numIndexes; i++ )
 	{
 		const int j = index[i];
-		const jointAnimInfo_t* infoPtr = &jointInfo[j];
+		const ubcAnimJointHot_t* infoPtr = &jointHot[j];
 
 		const int animBits = infoPtr->animBits;
 		if( animBits != 0 )
@@ -1359,21 +2389,52 @@ idMD5Anim::GetSingleFrame
 */
 void idMD5Anim::GetSingleFrame( int framenum, idJointQuat* joints, const int* index, int numIndexes ) const
 {
+#if !defined( DMAP )
+	const bool profileAnim = unlikely( g_skinProfile.GetInteger() > 0 );
+	uint64 tDecodeStart = 0;
+	if( profileAnim )
+	{
+		tDecodeStart = ( uint64 )Sys_GetClockTicks();
+	}
+#endif
+
+	const idJointQuat* basePtr = BaseFramePtr();
 	// copy the baseframe
-	SIMDProcessor->Memcpy( joints, baseFrame.Ptr(), baseFrame.Num() * sizeof( baseFrame[ 0 ] ) );
+	SIMDProcessor->Memcpy( joints, basePtr, numJoints * sizeof( idJointQuat ) );
 
 	// M1: frame 0 is decoded from componentFrames too (glTF & modern exporters may store bind pose in baseFrame)
 	if( numAnimatedComponents == 0 || numFrames <= 0 )
 	{
+#if !defined( DMAP )
+		if( profileAnim )
+		{
+			const uint64 tDecodeEnd = ( uint64 )Sys_GetClockTicks();
+			if( tDecodeEnd > tDecodeStart )
+			{
+				AnimCensus_RecordDecodeTicks( tDecodeEnd - tDecodeStart );
+			}
+		}
+#endif
 		// just use the base frame
 		return;
 	}
 
 	framenum = idMath::ClampInt( 0, numFrames - 1, framenum );
 
-	const float* frame = &componentFrames[framenum * numAnimatedComponents];
+	const float* frame = ComponentFramesPtr() + ( size_t )framenum * ( size_t )numAnimatedComponents;
 
-	DecodeSingleFrame( joints, frame, jointInfo.Ptr(), index, numIndexes );
+	DecodeSingleFrame( joints, frame, JointHotPtr(), index, numIndexes );
+
+#if !defined( DMAP )
+	if( profileAnim )
+	{
+		const uint64 tDecodeEnd = ( uint64 )Sys_GetClockTicks();
+		if( tDecodeEnd > tDecodeStart )
+		{
+			AnimCensus_RecordDecodeTicks( tDecodeEnd - tDecodeStart );
+		}
+	}
+#endif
 }
 
 /*
@@ -1390,7 +2451,7 @@ void idMD5Anim::CheckModelHierarchy( const idRenderModel* model ) const
 		return;
 	}
 
-	if( jointInfo.Num() != model->NumJoints() )
+	if( numJoints != model->NumJoints() )
 	{
 		if( !fileSystem->InProductionMode() )
 		{
@@ -1406,11 +2467,10 @@ void idMD5Anim::CheckModelHierarchy( const idRenderModel* model ) const
 	// the names and parents of the joints both have; past the shorter list there is nothing to compare ( and BlendAnim
 	// skips a clip of another joint count )
 	const idMD5Joint* modelJoints = model->GetJoints();
-	const int numCommon = Min( jointInfo.Num(), model->NumJoints() );
+	const int numCommon = Min( numJoints, model->NumJoints() );
 	for( int i = 0; i < numCommon; i++ )
 	{
-		int jointNum = jointInfo[ i ].nameIndex;
-		if( modelJoints[ i ].name != animationLib.JointName( jointNum ) )
+		if( modelJoints[ i ].name != JointName( i ) )
 		{
 			gameLocal.Error( "Model '%s''s joint names don't match anim '%s''s", model->Name(), name.c_str() );
 		}
@@ -1418,10 +2478,10 @@ void idMD5Anim::CheckModelHierarchy( const idRenderModel* model ) const
 		int parent = -1;
 		if( modelJoints[ i ].parent )
 		{
-			parent = modelJoints[ i ].parent - modelJoints;
+			parent = ( int )( modelJoints[ i ].parent - modelJoints );
 		}
 
-		if( i > 0 && parent != jointInfo[ i ].parentNum )
+		if( i > 0 && parent != JointParent( i ) )
 		{
 			gameLocal.Error( "Model '%s' has different joint hierarchy than anim '%s'", model->Name(), name.c_str() );
 		}

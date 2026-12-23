@@ -1280,45 +1280,46 @@ uint32 idMapGraphDirector::WorldDigest() const
 				if( !gotHeaderCRC )
 				{
 					const int layer = fileSystem->GetFileLayer( file );
-					idFile* source = ( layer >= 0 ) ? fileSystem->OpenFileReadFromLayer( file, layer ) : NULL;
-					if( source )
+					if( layer >= 0 )
 					{
 						char header[512];
-						const int length = source->Read( header, sizeof( header ) - 1 );
-						header[Max( 0, length )] = 0;
-						const bool isUbcMagic = ( length >= 4 && memcmp( header, UBC_MAGIC, 4 ) == 0 );
-						if( isUbcMagic && length >= ( int )sizeof( ubcHeader_t ) )
+						const int length = fileSystem->ReadFilePrefix( file, header, ( int )sizeof( header ) - 1, layer );
+						if( length >= 0 )
 						{
-							ubcHeader_t ubcHdr;
-							memcpy( &ubcHdr, header, sizeof( ubcHdr ) );
-							if( ubcHdr.formatVersion >= 1u &&
-								ubcHdr.reserved == 0u &&
-								( ubcHdr.containerFlags & ~UBC_KNOWN_CONTAINER_FLAGS ) == 0u &&
-								UbcCRC32( &ubcHdr, offsetof( ubcHeader_t, headerCRC32 ) ) == ubcHdr.headerCRC32 )
+							header[length] = 0;
+							const bool isUbcMagic = ( length >= 4 && memcmp( header, UBC_MAGIC, 4 ) == 0 );
+							if( isUbcMagic && length >= ( int )sizeof( ubcHeader_t ) )
 							{
-								headerCRC = ubcHdr.sourceCRC;
-								if( a == 0 )
+								ubcHeader_t ubcHdr;
+								memcpy( &ubcHdr, header, sizeof( ubcHdr ) );
+								if( ubcHdr.formatVersion >= 1u &&
+									ubcHdr.reserved == 0u &&
+									( ubcHdr.containerFlags & ~UBC_KNOWN_CONTAINER_FLAGS ) == 0u &&
+									UbcCRC32( &ubcHdr, offsetof( ubcHeader_t, headerCRC32 ) ) == ubcHdr.headerCRC32 )
 								{
-									cmCRC = headerCRC;
-									haveCmCRC = true;
+									headerCRC = ubcHdr.sourceCRC;
+									if( a == 0 )
+									{
+										cmCRC = headerCRC;
+										haveCmCRC = true;
+									}
+								}
+							}
+							else if( !isUbcMagic )
+							{
+								idLexer lexer( header, length, file, LEXFL_NOERRORS | LEXFL_NOWARNINGS | LEXFL_NOFATALERRORS );
+								idToken token;
+								if( lexer.ReadToken( &token ) && lexer.ReadToken( &token ) && lexer.ReadToken( &token ) && token.type == TT_NUMBER )
+								{
+									headerCRC = ( uint32 )strtoull( token.c_str(), NULL, 10 );
+									if( a == 0 )
+									{
+										cmCRC = headerCRC;
+										haveCmCRC = true;
+									}
 								}
 							}
 						}
-						else if( !isUbcMagic )
-						{
-							idLexer lexer( header, Max( 0, length ), file, LEXFL_NOERRORS | LEXFL_NOWARNINGS | LEXFL_NOFATALERRORS );
-							idToken token;
-							if( lexer.ReadToken( &token ) && lexer.ReadToken( &token ) && lexer.ReadToken( &token ) && token.type == TT_NUMBER )
-							{
-								headerCRC = ( uint32 )strtoull( token.c_str(), NULL, 10 );
-								if( a == 0 )
-								{
-									cmCRC = headerCRC;
-									haveCmCRC = true;
-								}
-							}
-						}
-						fileSystem->CloseFile( source );
 					}
 				}
 				le = LittleLong( headerCRC );

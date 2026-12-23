@@ -36,12 +36,15 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "Simd_Generic.h"
 #include "Simd_SSE.h"
+#include "Simd_AVX2.h"
 
-idSIMDProcessor*		processor = NULL;			// pointer to SIMD processor
+idSIMDProcessor*		processor = NULL;			// pointer to active SIMD processor
+idSIMDProcessor*		processorSSE = NULL;		// persistent SSE2 SIMD implementation
+idSIMDProcessor*		processorAVX2 = NULL;		// persistent AVX2 SIMD implementation
 idSIMDProcessor* 	generic = NULL;				// pointer to generic SIMD implementation
 idSIMDProcessorPtr	SIMDProcessor;
 
-idCVar com_simdMode( "com_simdMode", "1", CVAR_SYSTEM | CVAR_INTEGER | CVAR_ARCHIVE, "joint maths: 0 = generic code, 1 = SSE2, with the same results", 0, 1, idCmdSystem::ArgCompletion_Integer<0, 1> );
+idCVar com_simdMode( "com_simdMode", "2", CVAR_SYSTEM | CVAR_INTEGER, "joint maths: 0 = generic, 1 = SSE2, 2 = AVX2 (non-FMA, bit-exact)", 0, 2, idCmdSystem::ArgCompletion_Integer<0, 2> );
 
 /*
 ================
@@ -53,6 +56,8 @@ void idSIMD::Init()
 	generic = new( TAG_MATH ) idSIMD_Generic;
 	generic->cpuid = CPUID_GENERIC;
 	processor = NULL;
+	processorSSE = NULL;
+	processorAVX2 = NULL;
 	SIMDProcessor.Set( generic );
 }
 
@@ -65,30 +70,38 @@ Called by the main thread at startup, and again whenever com_forceGenericSIMD or
 */
 void idSIMD::InitProcessor( const char* module, bool forceGeneric )
 {
-	cpuid_t cpuid;
-	idSIMDProcessor* newProcessor;
+	const cpuid_t cpuid = idLib::sys->GetProcessorId();
+	const int mode = forceGeneric ? 0 : com_simdMode.GetInteger();
+	idSIMDProcessor* newProcessor = generic;
 
-	cpuid = idLib::sys->GetProcessorId();
-
-	// made by the first call and kept until Shutdown, so a change of mode only swaps the pointer
-	// and never frees a processor that another thread is inside
-	if( processor == NULL )
+	// Allocated once on demand and kept until Shutdown, so a live change of mode only swaps the atomic
+	// pointer and never frees a processor that another thread is inside.
+#if defined( ID_SIMD_HAVE_AVX2 )
+	if( mode >= 2 && ( cpuid & CPUID_AVX2 ) )
 	{
-#if defined(USE_INTRINSICS_SSE)
-		// the kernels need SSE2 and no MMX, which the 64-bit Windows build does not report
-		if( ( cpuid & CPUID_SSE ) && ( cpuid & CPUID_SSE2 ) )
+		if( processorAVX2 == NULL )
 		{
-			processor = new( TAG_MATH ) idSIMD_SSE;
+			processorAVX2 = new( TAG_MATH ) idSIMD_AVX2;
+			processorAVX2->cpuid = cpuid;
 		}
-		else
-#endif
-		{
-			processor = generic;
-		}
-		processor->cpuid = cpuid;
+		newProcessor = processorAVX2;
 	}
+	else
+#endif
+#if defined(USE_INTRINSICS_SSE)
+	if( mode >= 1 && ( cpuid & CPUID_SSE ) && ( cpuid & CPUID_SSE2 ) )
+	{
+		// the kernels need SSE2 and no MMX, which the 64-bit Windows build does not report
+		if( processorSSE == NULL )
+		{
+			processorSSE = new( TAG_MATH ) idSIMD_SSE;
+			processorSSE->cpuid = cpuid;
+		}
+		newProcessor = processorSSE;
+	}
+#endif
 
-	newProcessor = ( forceGeneric || com_simdMode.GetInteger() <= 0 ) ? generic : processor;
+	processor = newProcessor;
 	com_simdMode.ClearModified();
 
 	if( newProcessor != SIMDProcessor.Get() )
@@ -118,11 +131,11 @@ idSIMD::Shutdown
 void idSIMD::Shutdown()
 {
 	SIMDProcessor.Set( NULL );
-	if( processor != generic )
-	{
-		delete processor;
-	}
+	delete processorAVX2;
+	delete processorSSE;
 	delete generic;
+	processorAVX2 = NULL;
+	processorSSE = NULL;
 	generic = NULL;
 	processor = NULL;
 }
@@ -1370,14 +1383,8 @@ idSIMD::Test_f
 */
 void idSIMD::Test_f( const idCmdArgs& args )
 {
-
-	// RB begin
-#if defined(_WIN32)
-	SetThreadPriority( GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL );
-#endif
-	// RB end
-
-	p_simd = processor;
+	bool ownedSimd = false;
+	p_simd = ( processor != NULL ) ? processor : generic;
 	p_generic = generic;
 
 	if( idStr::Length( args.Argv( 1 ) ) != 0 )
@@ -1387,23 +1394,83 @@ void idSIMD::Test_f( const idCmdArgs& args )
 
 		argString.Replace( " ", "" );
 
+#if defined( ID_SIMD_HAVE_AVX2 )
+		if( idStr::Icmp( argString, "AVX2" ) == 0 )
+		{
+			if( !( cpuid & CPUID_AVX2 ) )
+			{
+				common->Printf( "CPU does not support AVX2\n" );
+				p_simd = NULL;
+				p_generic = NULL;
+				return;
+			}
+			p_simd = new( TAG_MATH ) idSIMD_AVX2;
+			ownedSimd = true;
+		}
+		else
+#endif
 #if defined(USE_INTRINSICS_SSE)
 		if( idStr::Icmp( argString, "SSE" ) == 0 || idStr::Icmp( argString, "SSE2" ) == 0 )
 		{
 			if( !( cpuid & CPUID_SSE ) || !( cpuid & CPUID_SSE2 ) )
 			{
 				common->Printf( "CPU does not support SSE2\n" );
+				p_simd = NULL;
+				p_generic = NULL;
 				return;
 			}
 			p_simd = new( TAG_MATH ) idSIMD_SSE;
+			ownedSimd = true;
 		}
 		else
 #endif
 		{
-			common->Printf( "invalid argument, use: MMX, 3DNow, SSE, SSE2, SSE3, AltiVec\n" );
+			common->Printf( "invalid argument, use: SSE, SSE2, AVX2\n" );
+			p_simd = NULL;
+			p_generic = NULL;
 			return;
 		}
 	}
+	else if( p_simd == generic )
+	{
+		// O1-7: when com_simdMode == 0 and no CLI arg is given, test the best supported SIMD ISA instead of generic vs generic
+		const cpuid_t cpuid = idLib::sys->GetProcessorId();
+#if defined( ID_SIMD_HAVE_AVX2 )
+		if( cpuid & CPUID_AVX2 )
+		{
+			if( processorAVX2 != NULL )
+			{
+				p_simd = processorAVX2;
+			}
+			else
+			{
+				p_simd = new( TAG_MATH ) idSIMD_AVX2;
+				ownedSimd = true;
+			}
+		}
+		else
+#endif
+#if defined(USE_INTRINSICS_SSE)
+		if( ( cpuid & CPUID_SSE ) && ( cpuid & CPUID_SSE2 ) )
+		{
+			if( processorSSE != NULL )
+			{
+				p_simd = processorSSE;
+			}
+			else
+			{
+				p_simd = new( TAG_MATH ) idSIMD_SSE;
+				ownedSimd = true;
+			}
+		}
+#endif
+	}
+
+	// RB begin
+#if defined(_WIN32)
+	SetThreadPriority( GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL );
+#endif
+	// RB end
 
 	idLib::common->SetRefreshOnPrint( true );
 
@@ -1429,7 +1496,7 @@ void idSIMD::Test_f( const idCmdArgs& args )
 
 	idLib::common->SetRefreshOnPrint( false );
 
-	if( p_simd != processor )
+	if( ownedSimd )
 	{
 		delete p_simd;
 	}
@@ -1625,7 +1692,7 @@ void idSIMD::ParityTest_f( const idCmdArgs& args )
 	const int count = ( args.Argc() > 1 ) ? idMath::ClampInt( 1, 100000, atoi( args.Argv( 1 ) ) ) : 2000;
 	const int seed = ( args.Argc() > 2 ) ? atoi( args.Argv( 2 ) ) : 1;
 
-	idSIMDProcessor* modes[2] = { generic, NULL };
+	idSIMDProcessor* modes[3] = { generic, NULL, NULL };
 	int numModes = 1;
 #if defined(USE_INTRINSICS_SSE)
 	idSIMD_SSE sse;
@@ -1634,6 +1701,13 @@ void idSIMD::ParityTest_f( const idCmdArgs& args )
 	{
 		modes[numModes++] = &sse;
 	}
+#if defined( ID_SIMD_HAVE_AVX2 )
+	idSIMD_AVX2 avx2;
+	if( cpuid & CPUID_AVX2 )
+	{
+		modes[numModes++] = &avx2;
+	}
+#endif
 #endif
 
 	idTempArray< parityPose_t > poses( PARITY_TIME_POSES );
@@ -1641,8 +1715,8 @@ void idSIMD::ParityTest_f( const idCmdArgs& args )
 	idTempArray< idJointMat > mats( PARITY_TIME_POSES * PARITY_MAX_JOINTS );
 
 	// the results: the first pose's worth of quats and mats is the generic code's, the second the other mode's
-	float worst[2][NUM_PARITY_KERNELS] = {};
-	int numOtherBits[2][NUM_PARITY_KERNELS] = {};
+	float worst[3][NUM_PARITY_KERNELS] = {};
+	int numOtherBits[3][NUM_PARITY_KERNELS] = {};
 	int numValues[NUM_PARITY_KERNELS] = {};
 
 	idRandom2 random( seed );
@@ -1686,7 +1760,7 @@ void idSIMD::ParityTest_f( const idCmdArgs& args )
 
 	// the best of many runs over a set of poses, as the clock only has ticks of 100 ns on Windows
 	const double nsPerTick = 1000000000.0 / idLib::sys->ClockTicksPerSecond();
-	double nsPerCall[2][NUM_PARITY_KERNELS] = {};
+	double nsPerCall[3][NUM_PARITY_KERNELS] = {};
 
 	for( int i = 0; i < PARITY_TIME_POSES; i++ )
 	{

@@ -31,15 +31,9 @@ If you have questions concerning this license or the applicable additional terms
 #define __FILESYSTEM_LOCAL_H__
 
 #include "Prefetch.h"
+#include "File_Smf.h"
 
-#if !defined( TYPEINFOPROJECT ) && !defined( DMAP  )
-	#include "Zip.h"
-#endif
-
-#define MAX_ZIPPED_FILE_NAME	2048
 #define FILE_HASH_SIZE			1024
-
-#define	DOOM3_PAK0_CHECKSUM		0x28d208f1
 
 struct searchpath_t
 {
@@ -49,7 +43,8 @@ struct searchpath_t
 
 	// RB: moved global resourcesFiles here
 	idList< idResourceContainer* > resourceFiles;
-	idList< idZipContainer* > zipFiles;
+	idList< uint32 > resourcePackIds;
+	idList< idSmfContainer* > smfFiles;
 };
 
 class idFileSystemLocal : public idFileSystem
@@ -86,7 +81,6 @@ public:
 	virtual idFile* 		OpenFileByMode( const char* relativePath, fsMode_t mode );
 	virtual idFile* 		OpenExplicitFileRead( const char* OSPath );
 	virtual idFile* 		OpenExplicitFileWrite( const char* OSPath );
-	virtual idFile_Cached* 		OpenExplicitPakFile( const char* OSPath );
 #if defined( USE_SOUND_MIXER )
 	//puncho - DLE5 (R-DLE-7, AXDLEB-3): the exact-path calls, the last virtuals of idFileSystem
 	virtual idFile*			OpenExplicitFileReadStatus( const char* OSPath, bool& absent, int& osError );
@@ -141,17 +135,22 @@ public:
 	{
 		return doom2019Found;
 	}
-
-	virtual bool			UsingZipFiles()
-	{
-		return zipFilesFound;
-	}
 	// RB end
 	virtual bool			UsingResourceFiles()
 	{
 		// was return resourceFiles.Num() > 0;
 		return resourceFilesFound;
 	}
+	virtual bool			UsingSmfFiles() const
+	{
+		return smfFilesFound;
+	}
+	virtual bool			UsingResourceBuild() const
+	{
+		return resourceFilesFound || resourceBuildSmfFound;
+	}
+	virtual bool			GetPackSortKey( const char* fileName, uint32& outPackId, uint64& outOffset, int layer = -1 );
+	virtual int				ReadFilePrefix( const char* relativePath, void* dst, int maxBytes, int layer = -1 );
 	virtual void			UnloadMapResources( const char* name );
 	virtual void			UnloadResourceContainer( const char* name );
 
@@ -205,6 +204,7 @@ public:
 	static void				GenerateResourceCRCs_f( const idCmdArgs& args );
 	static void				CreateCRCsForResourceFileList( const idFileList& list );
 	static void				ListModConflicts_f( const idCmdArgs& args );	//puncho - MP-A5 (K43)
+	static void				SmfSelfTest_f( const idCmdArgs& args );
 
 	void					BuildOrderedStartupContainer();
 private:
@@ -238,8 +238,6 @@ private:
 	idStrList				fileManifest;
 	idPreloadManifest		preloadList;
 
-	int		numFilesOpenedAsCached;
-
 	//puncho - transitions (stage 3 review): the predicted map's container, opened for LocateFile only, outside the
 	// search order, so it neither stays mounted nor shadows the current map's container for on-demand loads
 	idResourceContainer*	prefetchResource = NULL;
@@ -247,9 +245,11 @@ private:
 
 	// RB: shortcut
 	bool	resourceFilesFound = false;
-	bool	zipFilesFound = false;
+	bool	smfFilesFound = false;
+	bool	resourceBuildSmfFound = false;
 	bool	doom2004Found = false;
 	bool	doom2019Found = false;
+	uint32	nextPackId = 1;
 
 private:
 
@@ -270,15 +270,20 @@ private:
 
 	// RB: added bool allowSubdirsForResourcePaks
 	int						GetFileList( const char* relativePath, const idStrList& extensions, idStrList& list, idHashIndex& hashIndex, bool fullRelativePath, bool allowSubdirsForResourcePaks = false, const char* gamedir = NULL );
+	int						GetFileListInternal( const char* relativePath, const idStrList& extensions, idStrList& list, idHashIndex& hashIndex, bool fullRelativePath, bool allowSubdirsForResourcePaks, const char* gamedir, bool includeSmf );
 	int						GetFileListTree( const char* relativePath, const idStrList& extensions, idStrList& list, idHashIndex& hashIndex, bool allowSubdirsForResourcePaks = false, const char* gamedir = NULL );
+	int						GetFileListTree_r( const char* relativePath, const idStrList& extensions, idStrList& list, idHashIndex& hashIndex, bool allowSubdirsForResourcePaks, const char* gamedir );
 	void					AddGameDirectory( const char* path, const char* dir, int layer );
 	//puncho start - MP-A5 (K21, K21a, K43)
 	void					GetLayerFileList( const char* relativePath, const idStrList& extensions, idStrList& list, idHashIndex& hashIndex, bool fullRelativePath, bool allowSubdirsForResourcePaks, const char* gamedir, int layer );
+	void					GetLayerFileListInternal( const char* relativePath, const idStrList& extensions, idStrList& list, idHashIndex& hashIndex, bool fullRelativePath, bool allowSubdirsForResourcePaks, const char* gamedir, int layer, bool includeSmf );
 	idFile*					OpenLayerFile( const char* relativePath, int searchFlags, bool allowCopyFiles, const char* gamedir, int layer );
 	// P2b.1.5: the one search of a read, the identity of what it found, and the open half
-	bool					FindInLayer( const char* relativePath, int searchFlags, const char* gamedir, int layer, int resolveFlags, resolvedFile_t& out );
+	bool					FindInLayer( const char* relativePath, int searchFlags, const char* gamedir, int layer, int resolveFlags, resolvedFile_t& out, uint32* outPackId = NULL );
+	bool					FindAcrossLayers( const char* relativePath, int searchFlags, const char* gamedir, int layer, resolvedFile_t& out, uint32* outPackId = NULL );
 	bool					FillIdentity( const char* relativePath, const resolvedFile_t& found, resolvedFile_t& out );
 	idFile*					OpenResolvedFile( const char* relativePath, int searchFlags, bool allowCopyFiles, const resolvedFile_t& found );
+	void					RecordManifestPath( const char* relativePath );
 	idFile*					ServePrefetched( const char* relativePath, int layer, const resolvedFile_t& found );
 	bool					LayerHoldsFile( const char* relativePath, int layer );
 	void					AddLayerPath( int layer, const char* relativePath );
@@ -299,10 +304,9 @@ private:
 	void					InitPrecache();
 	void					ReOpenCacheFiles();
 
-	// RB: PK4 support
-	//puncho - P2b.1.5: rc is FindInLayer's entry in its container's table; the lookup and its static copy are gone
-	idFile* 				GetZipFile( const idZipCacheEntry& rc, const char* fileName, bool memFile );
-	bool					GetZipCacheEntry( const char* fileName, idZipCacheEntry& rc, int layer = -1 );
+	// WP-SMF1: SMF outer pack helpers
+	idFile*					GetSmfFile( const idSmfContainer* smf, int entryIdx, bool memFile, bool preferStream = false );
+	bool					FindSmfEntry( const char* fileName, const idSmfContainer*& outContainer, int& outEntryIdx, int layer = -1 ) const;
 };
 
 extern idFileSystemLocal	fileSystemLocal;
@@ -313,6 +317,7 @@ extern idCVar	fs_resourceLoadPriority;
 extern idCVar	fs_enableBackgroundCaching;
 
 bool FS_IsOSPath( const char* path );
+bool FS_NormalizeVfsPath( const char* in, idStrStatic< MAX_OSPATH >& out );
 #if !defined( ID_RETAIL )
 void FS_TraceOpens_f( const idCmdArgs& args );
 #endif

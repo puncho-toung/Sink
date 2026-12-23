@@ -36,7 +36,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "Model_gltf_local.h"
 #if !defined( DMAP )
 	#include "../d3xp/anim/Anim.h"
-	extern idAnimManager animationLib;
+	#include "../framework/Prefetch.h"
 	extern idCVar r_useGPUSkinning;
 	static const char* GLTF_SnapshotName = "_GLTF_Snapshot_";
 #endif
@@ -362,9 +362,6 @@ static idMat4 NodeLocalTRSToIdMat4( const float t[3], const float r[4], const fl
 idFile_Memory* idRenderModelGLTF::GetAnimBin( const idStr& animName, const ID_TIME_T sourceTimeStamp,
 											  const idImportOptions* options, const idRenderModel* skeletonModel )
 {
-	static const byte B_ANIM_MD5_VERSION = 101;
-	static const unsigned int B_ANIM_MD5_MAGIC = ( 'B' << 24 ) | ( 'M' << 16 ) | ( 'D' << 8 ) | B_ANIM_MD5_VERSION;
-
 	idStr gltfPath = animName;
 	int clipId = -1;
 	idStr clipName;
@@ -1020,16 +1017,18 @@ idFile_Memory* idRenderModelGLTF::GetAnimBin( const idStr& animName, const ID_TI
 	const float xyzEps = ( options != NULL && options->xyzPrecision > 0.0f && options->xyzPrecision < 1e-3f ) ? options->xyzPrecision : 1e-4f;
 	const float quatEps = ( options != NULL && options->quatPrecision > 0.0f && options->quatPrecision < 1e-3f ) ? options->quatPrecision : 1e-5f;
 
-	idList<jointAnimInfo_t, TAG_MD5_ANIM> jointInfo;
-	jointInfo.SetNum( numJoints );
+	idTempArray<const char*> jointNames( numJoints );
+	idTempArray<int> jointParents( numJoints );
+	idTempArray<int> jointAnimBits( numJoints );
+	idTempArray<int> jointFirstComp( numJoints );
 	int numAnimatedComponents = 0;
 
 	for( int j = 0; j < numJoints; j++ )
 	{
-		jointInfo[j].nameIndex = animationLib.JointIndex( animJoints[j].doomName.c_str() );
-		jointInfo[j].parentNum = animJoints[j].parentNum;
-		jointInfo[j].animBits = 0;
-		jointInfo[j].firstComponent = 0;
+		jointNames[j] = animJoints[j].doomName.c_str();
+		jointParents[j] = animJoints[j].parentNum;
+		jointAnimBits[j] = 0;
+		jointFirstComp[j] = 0;
 
 		int bits = 0;
 		for( int f = 1; f < numFrames; f++ )
@@ -1045,8 +1044,8 @@ idFile_Memory* idRenderModelGLTF::GetAnimBin( const idStr& animName, const ID_TI
 		}
 		if( bits != 0 )
 		{
-			jointInfo[j].animBits = bits;
-			jointInfo[j].firstComponent = numAnimatedComponents;
+			jointAnimBits[j] = bits;
+			jointFirstComp[j] = numAnimatedComponents;
 			if( bits & ANIM_TX ) numAnimatedComponents++;
 			if( bits & ANIM_TY ) numAnimatedComponents++;
 			if( bits & ANIM_TZ ) numAnimatedComponents++;
@@ -1066,13 +1065,13 @@ idFile_Memory* idRenderModelGLTF::GetAnimBin( const idStr& animName, const ID_TI
 		float* dst = componentFrames.Ptr() + f * numAnimatedComponents;
 		for( int j = 0; j < numJoints; j++ )
 		{
-			const int bits = jointInfo[j].animBits;
+			const int bits = jointAnimBits[j];
 			if( bits == 0 )
 			{
 				continue;
 			}
 			const idJointQuat& cur = frameJoints[f * numJoints + j];
-			float* p = dst + jointInfo[j].firstComponent;
+			float* p = dst + jointFirstComp[j];
 			if( bits & ANIM_TX ) *p++ = cur.t.x;
 			if( bits & ANIM_TY ) *p++ = cur.t.y;
 			if( bits & ANIM_TZ ) *p++ = cur.t.z;
@@ -1086,8 +1085,8 @@ idFile_Memory* idRenderModelGLTF::GetAnimBin( const idStr& animName, const ID_TI
 	idVec3 totaldelta = vec3_origin;
 	if( numAnimatedComponents > 0 )
 	{
-		float* rootComp = componentFrames.Ptr() + jointInfo[0].firstComponent;
-		if( jointInfo[0].animBits & ANIM_TX )
+		float* rootComp = componentFrames.Ptr() + jointFirstComp[0];
+		if( jointAnimBits[0] & ANIM_TX )
 		{
 			for( int f = 0; f < numFrames; f++ )
 			{
@@ -1096,7 +1095,7 @@ idFile_Memory* idRenderModelGLTF::GetAnimBin( const idStr& animName, const ID_TI
 			totaldelta.x = rootComp[numAnimatedComponents * ( numFrames - 1 )];
 			rootComp++;
 		}
-		if( jointInfo[0].animBits & ANIM_TY )
+		if( jointAnimBits[0] & ANIM_TY )
 		{
 			for( int f = 0; f < numFrames; f++ )
 			{
@@ -1105,7 +1104,7 @@ idFile_Memory* idRenderModelGLTF::GetAnimBin( const idStr& animName, const ID_TI
 			totaldelta.y = rootComp[numAnimatedComponents * ( numFrames - 1 )];
 			rootComp++;
 		}
-		if( jointInfo[0].animBits & ANIM_TZ )
+		if( jointAnimBits[0] & ANIM_TZ )
 		{
 			for( int f = 0; f < numFrames; f++ )
 			{
@@ -1125,53 +1124,48 @@ idFile_Memory* idRenderModelGLTF::GetAnimBin( const idStr& animName, const ID_TI
 		frameBounds[f][1] -= removedOffset;
 	}
 
-	// Serialize binary .bMD5anim stream matching idMD5Anim::LoadBinary
+	// Resolve primary source metadata (sourceTimestamp, sourceLength, declSourceTimeStamp)
+	resolvedFile_t srcLoc;
+	memset( &srcLoc, 0, sizeof( srcLoc ) );
+	const bool hasSrcLoc = ( fileSystem != NULL ) && fileSystem->LocateFile( gltfPath.c_str(), srcLoc, FSFLAG_SEARCH_DIRS );
+	const ID_TIME_T writeSrcTs = hasSrcLoc
+									 ? srcLoc.timestamp
+									 : ( ( sourceTimeStamp > 0 && sourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP ) ? sourceTimeStamp : 0 );
+	const uint64_t writeSrcLen = hasSrcLoc ? ( uint64_t )srcLoc.length : 0ULL;
+	const ID_TIME_T writeDeclTs = ( options != NULL && options->declSourceTimeStamp > 0 && options->declSourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP )
+									  ? options->declSourceTimeStamp
+									  : 0;
+
+	// Serialize unified UBC1 'BANM' v102 stream via the shared idMD5Anim writer (zero duplicate codec)
+	ubcAnimWriteInput_t writeIn{};
+	writeIn.numFrames             = numFrames;
+	writeIn.frameRate             = frameRate;
+	writeIn.animLength            = animLength;
+	writeIn.numJoints             = numJoints;
+	writeIn.numAnimatedComponents = numAnimatedComponents;
+	writeIn.jointFramePad         = JOINT_FRAME_PAD_LOCAL;
+	writeIn.totaldelta            = totaldelta;
+	writeIn.animFlags             = 0;
+	writeIn.bounds                = frameBounds.Ptr();
+	writeIn.jointNames            = jointNames.Ptr();
+	writeIn.jointParents          = jointParents.Ptr();
+	writeIn.jointAnimBits         = jointAnimBits.Ptr();
+	writeIn.jointFirstComp        = jointFirstComp.Ptr();
+	writeIn.baseFrame             = baseFrame.Ptr();
+	writeIn.componentFrames       = componentFrames.Ptr();
+	writeIn.sourceTimeStamp       = writeSrcTs;
+	writeIn.sourceLength          = writeSrcLen;
+	writeIn.declSourceTimeStamp   = writeDeclTs;
+
 	idFile_Memory* file = new idFile_Memory();
-	file->WriteBig( B_ANIM_MD5_MAGIC );
-	file->WriteBig( sourceTimeStamp );
-	file->WriteBig( numFrames );
-	file->WriteBig( frameRate );
-	file->WriteBig( animLength );
-	file->WriteBig( numJoints );
-	file->WriteBig( numAnimatedComponents );
-
-	file->WriteBig( frameBounds.Num() );
-	for( int i = 0; i < frameBounds.Num(); i++ )
+	idStr writeErr;
+	if( !idMD5Anim::WriteBinaryUBCToMemory( file, writeIn, &writeErr ) )
 	{
-		file->WriteBig( frameBounds[i][0] );
-		file->WriteBig( frameBounds[i][1] );
+		common->Warning( "idRenderModelGLTF::GetAnimBin: failed encoding UBC1 BANM v102 for '%s': %s",
+						 animName.c_str(), writeErr.c_str() );
+		delete file;
+		return NULL;
 	}
-
-	file->WriteBig( jointInfo.Num() );
-	for( int i = 0; i < jointInfo.Num(); i++ )
-	{
-		idStr jointName = animationLib.JointName( jointInfo[i].nameIndex );
-		file->WriteString( jointName );
-		file->WriteBig( jointInfo[i].parentNum );
-		file->WriteBig( jointInfo[i].animBits );
-		file->WriteBig( jointInfo[i].firstComponent );
-	}
-
-	file->WriteBig( baseFrame.Num() );
-	for( int i = 0; i < baseFrame.Num(); i++ )
-	{
-		const idJointQuat& j = baseFrame[i];
-		file->WriteBig( j.q.x );
-		file->WriteBig( j.q.y );
-		file->WriteBig( j.q.z );
-		file->WriteBig( j.q.w );
-		file->WriteVec3( j.t );
-	}
-
-	file->WriteBig( componentFrames.Num() - JOINT_FRAME_PAD_LOCAL );
-	for( int i = 0; i < componentFrames.Num(); i++ )
-	{
-		file->WriteFloat( componentFrames[i] );
-	}
-
-	file->WriteVec3( totaldelta );
-	file->Seek( 0, FS_SEEK_SET );
-	file->TakeDataOwnership();
 	common->UpdateLevelLoadPacifier();
 	return file;
 }

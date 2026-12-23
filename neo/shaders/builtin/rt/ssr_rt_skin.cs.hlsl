@@ -52,46 +52,31 @@ struct rtSkinJob_t
 
 cbuffer c_Skin : register( b0 VK_DESCRIPTOR_SET( 0 ) )
 {
-	uint4	g_SkinParms;	// x = numJobs, y = totalSkinVerts
+	uint4	g_SkinParms;	// x = numJobs, y = totalSkinVerts, z = totalGroups
 };
 
-StructuredBuffer<rtSkinVert_t>	t_SkinSrc	: register( t0 VK_DESCRIPTOR_SET( 0 ) );
-StructuredBuffer<float4>		t_AnimJoints : register( t1 VK_DESCRIPTOR_SET( 0 ) );
-StructuredBuffer<rtSkinJob_t>	t_SkinJobs	: register( t2 VK_DESCRIPTOR_SET( 0 ) );
-RWStructuredBuffer<rtVertex_t>	u_AnimVerts	: register( u0 VK_DESCRIPTOR_SET( 0 ) );
+StructuredBuffer<rtSkinVert_t>	t_SkinSrc		: register( t0 VK_DESCRIPTOR_SET( 0 ) );
+StructuredBuffer<float4>		t_AnimJoints	: register( t1 VK_DESCRIPTOR_SET( 0 ) );
+StructuredBuffer<rtSkinJob_t>	t_SkinJobs		: register( t2 VK_DESCRIPTOR_SET( 0 ) );
+StructuredBuffer<uint>			t_GroupToJob	: register( t3 VK_DESCRIPTOR_SET( 0 ) );
+RWStructuredBuffer<rtVertex_t>	u_AnimVerts		: register( u0 VK_DESCRIPTOR_SET( 0 ) );
 // *INDENT-ON*
 
 [numthreads( 64, 1, 1 )]
-void main( uint3 dispatchId : SV_DispatchThreadID )
+void main( uint3 groupId : SV_GroupID, uint groupIndex : SV_GroupIndex )
 {
-	const uint tid = dispatchId.x;
-	const uint numJobs = g_SkinParms.x;
-	if( numJobs == 0u || tid >= g_SkinParms.y )
+	const uint flatGroup = groupId.y * 64u + groupId.x;
+	if( flatGroup >= g_SkinParms.z )
 	{
 		return;
 	}
 
-	uint lo = 0u;
-	uint hi = numJobs;
-	while( lo + 1u < hi )
-	{
-		const uint mid = ( lo + hi ) >> 1u;
-		if( t_SkinJobs[mid].dispatchStart <= tid )
-		{
-			lo = mid;
-		}
-		else
-		{
-			hi = mid;
-		}
-	}
+	const uint packed = t_GroupToJob[flatGroup];
+	const uint jobIdx = packed >> 16u;
+	const uint localGroupIdx = packed & 0xFFFFu;
 
-	const rtSkinJob_t job = t_SkinJobs[lo];
-	if( tid < job.dispatchStart )
-	{
-		return;
-	}
-	const uint localV = tid - job.dispatchStart;
+	const rtSkinJob_t job = t_SkinJobs[jobIdx];
+	const uint localV = localGroupIdx * 64u + groupIndex;
 	if( localV >= job.vertCount )
 	{
 		return;
@@ -100,41 +85,50 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 	const rtSkinVert_t sv = t_SkinSrc[job.srcFirstVert + localV];
 
 	const uint j0 = sv.jointsPacked & 0xFFu;
-	const uint j1 = ( sv.jointsPacked >> 8u ) & 0xFFu;
-	const uint j2 = ( sv.jointsPacked >> 16u ) & 0xFFu;
-	const uint j3 = ( sv.jointsPacked >> 24u ) & 0xFFu;
-
-	const float inv255 = 1.0 / 255.0;
-	const float w0 = float( sv.weightsPacked & 0xFFu ) * inv255;
-	const float w1 = float( ( sv.weightsPacked >> 8u ) & 0xFFu ) * inv255;
-	const float w2 = float( ( sv.weightsPacked >> 16u ) & 0xFFu ) * inv255;
-	const float w3 = float( ( sv.weightsPacked >> 24u ) & 0xFFu ) * inv255;
-
+	const uint w1Byte = ( sv.weightsPacked >> 8u ) & 0xFFu;
 	const uint baseJ0 = job.jointFloat4Off + j0 * 3u;
-	float4 matX = t_AnimJoints[baseJ0 + 0u] * w0;
-	float4 matY = t_AnimJoints[baseJ0 + 1u] * w0;
-	float4 matZ = t_AnimJoints[baseJ0 + 2u] * w0;
-
-	if( w1 > 0.0 )
+	const float4 j0MatX = t_AnimJoints[baseJ0 + 0u];
+	const float4 j0MatY = t_AnimJoints[baseJ0 + 1u];
+	const float4 j0MatZ = t_AnimJoints[baseJ0 + 2u];
+	float4 matX, matY, matZ;
+	if( w1Byte == 0u )
 	{
+		matX = j0MatX;
+		matY = j0MatY;
+		matZ = j0MatZ;
+	}
+	else
+	{
+		const float inv255 = 1.0 / 255.0;
+		const float w0 = float( sv.weightsPacked & 0xFFu ) * inv255;
+		const float w1 = float( w1Byte ) * inv255;
+		const uint j1 = ( sv.jointsPacked >> 8u ) & 0xFFu;
 		const uint baseJ1 = job.jointFloat4Off + j1 * 3u;
-		matX += t_AnimJoints[baseJ1 + 0u] * w1;
-		matY += t_AnimJoints[baseJ1 + 1u] * w1;
-		matZ += t_AnimJoints[baseJ1 + 2u] * w1;
-	}
-	if( w2 > 0.0 )
-	{
-		const uint baseJ2 = job.jointFloat4Off + j2 * 3u;
-		matX += t_AnimJoints[baseJ2 + 0u] * w2;
-		matY += t_AnimJoints[baseJ2 + 1u] * w2;
-		matZ += t_AnimJoints[baseJ2 + 2u] * w2;
-	}
-	if( w3 > 0.0 )
-	{
-		const uint baseJ3 = job.jointFloat4Off + j3 * 3u;
-		matX += t_AnimJoints[baseJ3 + 0u] * w3;
-		matY += t_AnimJoints[baseJ3 + 1u] * w3;
-		matZ += t_AnimJoints[baseJ3 + 2u] * w3;
+		matX = j0MatX * w0 + t_AnimJoints[baseJ1 + 0u] * w1;
+		matY = j0MatY * w0 + t_AnimJoints[baseJ1 + 1u] * w1;
+		matZ = j0MatZ * w0 + t_AnimJoints[baseJ1 + 2u] * w1;
+
+		const uint w2Byte = ( sv.weightsPacked >> 16u ) & 0xFFu;
+		if( w2Byte != 0u )
+		{
+			const float w2 = float( w2Byte ) * inv255;
+			const uint j2 = ( sv.jointsPacked >> 16u ) & 0xFFu;
+			const uint baseJ2 = job.jointFloat4Off + j2 * 3u;
+			matX += t_AnimJoints[baseJ2 + 0u] * w2;
+			matY += t_AnimJoints[baseJ2 + 1u] * w2;
+			matZ += t_AnimJoints[baseJ2 + 2u] * w2;
+
+			const uint w3Byte = ( sv.weightsPacked >> 24u ) & 0xFFu;
+			if( w3Byte != 0u )
+			{
+				const float w3 = float( w3Byte ) * inv255;
+				const uint j3 = ( sv.jointsPacked >> 24u ) & 0xFFu;
+				const uint baseJ3 = job.jointFloat4Off + j3 * 3u;
+				matX += t_AnimJoints[baseJ3 + 0u] * w3;
+				matY += t_AnimJoints[baseJ3 + 1u] * w3;
+				matZ += t_AnimJoints[baseJ3 + 2u] * w3;
+			}
+		}
 	}
 
 	const float4 pos4 = float4( sv.pos, 1.0 );
@@ -150,7 +144,9 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 	const float tLen2 = dot( outT, outT );
 	outT = ( tLen2 > 1e-20 ) ? ( outT * rsqrt( tLen2 ) ) : float3( 1.0, 0.0, 0.0 );
 
-	const float3 outB = cross( outN, outT ) * sv.bitangentSign;
+	const float3 rawB = cross( outN, outT );
+	const float bLen2 = dot( rawB, rawB );
+	const float3 outB = ( bLen2 > 1e-20 ) ? ( rawB * rsqrt( bLen2 ) * sv.bitangentSign ) : float3( 0.0, 0.0, 0.0 );
 
 	rtVertex_t dst;
 	dst.pos = outPos;

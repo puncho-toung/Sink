@@ -1361,7 +1361,13 @@ void idCommonLocal::Init( int argc, const char* const* argv, const char* cmdline
 		globalImages->LoadDeferredImages();
 
 		const int legalMinTime = 4000;
-		const bool showVideo = ( !com_skipIntroVideos.GetBool() && fileSystem->UsingResourceFiles() );
+		const bool showVideo = ( !com_skipIntroVideos.GetBool() &&
+			( fileSystem->UsingResourceBuild() || ( fileSystem->UsingSmfFiles() && !fileSystem->IsDoom2004() ) ) &&
+			( fileSystem->FindFile( "video/loadvideo.bik" ) == FIND_YES ||
+			  fileSystem->FindFile( "video/loadvideo.mp4" ) == FIND_YES ||
+			  fileSystem->FindFile( "video/loadvideo.webm" ) == FIND_YES ||
+			  fileSystem->FindFile( "video/idlogo.roq" ) == FIND_YES ||
+			  fileSystem->FindFile( "video/idlogo.RoQ" ) == FIND_YES ) );
 		const bool showSplash = true;
 		if( showVideo )
 		{
@@ -1417,7 +1423,7 @@ void idCommonLocal::Init( int argc, const char* const* argv, const char* cmdline
 		LoadGameDLL();
 
 		// On the PC touch them all so they get included in the resource build
-		if( !fileSystem->UsingResourceFiles() )
+		if( !fileSystem->UsingResourceBuild() && !fileSystem->UsingSmfFiles() )
 		{
 			declManager->FindMaterial( "guis/assets/splash/legal_english" );
 			declManager->FindMaterial( "guis/assets/splash/legal_french" );
@@ -1483,7 +1489,7 @@ void idCommonLocal::Init( int argc, const char* const* argv, const char* cmdline
 		CheckStartupStorageRequirements();
 
 
-		if( preload_CommonAssets.GetBool() && fileSystem->UsingResourceFiles() )
+		if( preload_CommonAssets.GetBool() && ( fileSystem->UsingResourceBuild() || ( fileSystem->UsingSmfFiles() && !fileSystem->IsDoom2004() ) ) )
 		{
 			idPreloadManifest manifest;
 			manifest.LoadManifest( "_common.preload" );

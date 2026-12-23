@@ -84,54 +84,68 @@ void idCollisionModelManagerLocal::WriteNodes( idFile* fp, cm_node_t* node )
 
 /*
 ================
-idCollisionModelManagerLocal::CountPolygonMemory
+idCollisionModelManagerLocal::CountPolygonMemory_r
 ================
 */
-int idCollisionModelManagerLocal::CountPolygonMemory( cm_node_t* node ) const
+int idCollisionModelManagerLocal::CountPolygonMemory_r( const cm_node_t* node, cmVisitedSet_t& visited ) const
 {
-	cm_polygonRef_t* pref;
-	cm_polygon_t* p;
+	const cm_polygonRef_t* pref;
+	const cm_polygon_t* p;
 	int memory;
 
 	memory = 0;
 	for( pref = node->polygons; pref; pref = pref->next )
 	{
 		p = pref->p;
-		if( p->checkcount == checkCount )
+		if( !visited.Visit( p ) )
 		{
 			continue;
 		}
-		p->checkcount = checkCount;
 
 		memory += ( int )CM_AlignedPolygonSize( p->numEdges );
 	}
 	if( node->planeType != -1 )
 	{
-		memory += CountPolygonMemory( node->children[0] );
-		memory += CountPolygonMemory( node->children[1] );
+		memory += CountPolygonMemory_r( node->children[0], visited );
+		memory += CountPolygonMemory_r( node->children[1], visited );
 	}
 	return memory;
 }
 
 /*
 ================
-idCollisionModelManagerLocal::WritePolygons
+idCollisionModelManagerLocal::CountPolygonMemory
 ================
 */
-void idCollisionModelManagerLocal::WritePolygons( idFile* fp, cm_node_t* node )
+int idCollisionModelManagerLocal::CountPolygonMemory( cm_node_t* node, int expectedPolygons ) const
 {
-	cm_polygonRef_t* pref;
-	cm_polygon_t* p;
+	if( node == NULL )
+	{
+		return 0;
+	}
+	cmVisitedSet_t visited;
+	visited.Reserve( expectedPolygons );
+	return CountPolygonMemory_r( node, visited );
+}
+
+/*
+================
+idCollisionModelManagerLocal::WritePolygons_r
+================
+*/
+void idCollisionModelManagerLocal::WritePolygons_r( idFile* fp, const cm_node_t* node, cmVisitedSet_t& visited )
+{
+	const cm_polygonRef_t* pref;
+	const cm_polygon_t* p;
 	int i;
 
 	for( pref = node->polygons; pref; pref = pref->next )
 	{
 		p = pref->p;
-		if( p->checkcount == checkCount )
+		if( !visited.Visit( p ) )
 		{
 			continue;
 		}
-		p->checkcount = checkCount;
 		fp->WriteFloatString( "\t%d (", p->numEdges );
 		for( i = 0; i < p->numEdges; i++ )
 		{
@@ -144,9 +158,55 @@ void idCollisionModelManagerLocal::WritePolygons( idFile* fp, cm_node_t* node )
 	}
 	if( node->planeType != -1 )
 	{
-		WritePolygons( fp, node->children[0] );
-		WritePolygons( fp, node->children[1] );
+		WritePolygons_r( fp, node->children[0], visited );
+		WritePolygons_r( fp, node->children[1], visited );
 	}
+}
+
+/*
+================
+idCollisionModelManagerLocal::WritePolygons
+================
+*/
+void idCollisionModelManagerLocal::WritePolygons( idFile* fp, cm_node_t* node, int expectedPolygons )
+{
+	if( node == NULL )
+	{
+		return;
+	}
+	cmVisitedSet_t visited;
+	visited.Reserve( expectedPolygons );
+	WritePolygons_r( fp, node, visited );
+}
+
+/*
+================
+idCollisionModelManagerLocal::CountBrushMemory_r
+================
+*/
+int idCollisionModelManagerLocal::CountBrushMemory_r( const cm_node_t* node, cmVisitedSet_t& visited ) const
+{
+	const cm_brushRef_t* bref;
+	const cm_brush_t* b;
+	int memory;
+
+	memory = 0;
+	for( bref = node->brushes; bref; bref = bref->next )
+	{
+		b = bref->b;
+		if( !visited.Visit( b ) )
+		{
+			continue;
+		}
+
+		memory += ( int )CM_AlignedBrushSize( b->numPlanes );
+	}
+	if( node->planeType != -1 )
+	{
+		memory += CountBrushMemory_r( node->children[0], visited );
+		memory += CountBrushMemory_r( node->children[1], visited );
+	}
+	return memory;
 }
 
 /*
@@ -154,51 +214,35 @@ void idCollisionModelManagerLocal::WritePolygons( idFile* fp, cm_node_t* node )
 idCollisionModelManagerLocal::CountBrushMemory
 ================
 */
-int idCollisionModelManagerLocal::CountBrushMemory( cm_node_t* node ) const
+int idCollisionModelManagerLocal::CountBrushMemory( cm_node_t* node, int expectedBrushes ) const
 {
-	cm_brushRef_t* bref;
-	cm_brush_t* b;
-	int memory;
-
-	memory = 0;
-	for( bref = node->brushes; bref; bref = bref->next )
+	if( node == NULL )
 	{
-		b = bref->b;
-		if( b->checkcount == checkCount )
-		{
-			continue;
-		}
-		b->checkcount = checkCount;
-
-		memory += ( int )CM_AlignedBrushSize( b->numPlanes );
+		return 0;
 	}
-	if( node->planeType != -1 )
-	{
-		memory += CountBrushMemory( node->children[0] );
-		memory += CountBrushMemory( node->children[1] );
-	}
-	return memory;
+	cmVisitedSet_t visited;
+	visited.Reserve( expectedBrushes );
+	return CountBrushMemory_r( node, visited );
 }
 
 /*
 ================
-idCollisionModelManagerLocal::WriteBrushes
+idCollisionModelManagerLocal::WriteBrushes_r
 ================
 */
-void idCollisionModelManagerLocal::WriteBrushes( idFile* fp, cm_node_t* node )
+void idCollisionModelManagerLocal::WriteBrushes_r( idFile* fp, const cm_node_t* node, cmVisitedSet_t& visited )
 {
-	cm_brushRef_t* bref;
-	cm_brush_t* b;
+	const cm_brushRef_t* bref;
+	const cm_brush_t* b;
 	int i;
 
 	for( bref = node->brushes; bref; bref = bref->next )
 	{
 		b = bref->b;
-		if( b->checkcount == checkCount )
+		if( !visited.Visit( b ) )
 		{
 			continue;
 		}
-		b->checkcount = checkCount;
 		fp->WriteFloatString( "\t%d {\n", b->numPlanes );
 		for( i = 0; i < b->numPlanes; i++ )
 		{
@@ -209,9 +253,25 @@ void idCollisionModelManagerLocal::WriteBrushes( idFile* fp, cm_node_t* node )
 	}
 	if( node->planeType != -1 )
 	{
-		WriteBrushes( fp, node->children[0] );
-		WriteBrushes( fp, node->children[1] );
+		WriteBrushes_r( fp, node->children[0], visited );
+		WriteBrushes_r( fp, node->children[1], visited );
 	}
+}
+
+/*
+================
+idCollisionModelManagerLocal::WriteBrushes
+================
+*/
+void idCollisionModelManagerLocal::WriteBrushes( idFile* fp, cm_node_t* node, int expectedBrushes )
+{
+	if( node == NULL )
+	{
+		return;
+	}
+	cmVisitedSet_t visited;
+	visited.Reserve( expectedBrushes );
+	WriteBrushes_r( fp, node, visited );
 }
 
 /*
@@ -250,23 +310,19 @@ void idCollisionModelManagerLocal::WriteCollisionModel( idFile* fp, cm_model_t* 
 	}
 	fp->WriteFloatString( "\t}\n" );
 	// polygons
-	NextCheckCount();
-	polygonMemory = ( model->node != NULL ) ? CountPolygonMemory( model->node ) : 0;
+	polygonMemory = ( model->node != NULL ) ? CountPolygonMemory( model->node, model->numPolygons ) : 0;
 	fp->WriteFloatString( "\tpolygons /* polygonMemory = */ %d {\n", polygonMemory );
 	if( model->node != NULL )
 	{
-		NextCheckCount();
-		WritePolygons( fp, model->node );
+		WritePolygons( fp, model->node, model->numPolygons );
 	}
 	fp->WriteFloatString( "\t}\n" );
 	// brushes
-	NextCheckCount();
-	brushMemory = ( model->node != NULL ) ? CountBrushMemory( model->node ) : 0;
+	brushMemory = ( model->node != NULL ) ? CountBrushMemory( model->node, model->numBrushes ) : 0;
 	fp->WriteFloatString( "\tbrushes /* brushMemory = */ %d {\n", brushMemory );
 	if( model->node != NULL )
 	{
-		NextCheckCount();
-		WriteBrushes( fp, model->node );
+		WriteBrushes( fp, model->node, model->numBrushes );
 	}
 	fp->WriteFloatString( "\t}\n" );
 	// closing brace
@@ -957,9 +1013,6 @@ void idCollisionModelManagerLocal::ParseVertices( idLexer* src, cm_model_t* mode
 	for( i = 0; i < model->numVertices; i++ )
 	{
 		src->Parse1DMatrix( 3, model->vertices[i].p.ToFloatPtr() );
-		model->vertices[i].side = 0;
-		model->vertices[i].sideSet = 0;
-		model->vertices[i].checkcount = 0;
 	}
 	src->ExpectTokenString( "}" );
 }
@@ -988,12 +1041,9 @@ void idCollisionModelManagerLocal::ParseEdges( idLexer* src, cm_model_t* model )
 		model->edges[i].vertexNum[0] = src->ParseInt();
 		model->edges[i].vertexNum[1] = src->ParseInt();
 		src->ExpectTokenString( ")" );
-		model->edges[i].side = 0;
-		model->edges[i].sideSet = 0;
 		model->edges[i].internal = src->ParseInt();
 		model->edges[i].numUsers = src->ParseInt();
 		model->edges[i].normal = vec3_origin;
-		model->edges[i].checkcount = 0;
 		model->numInternalEdges += model->edges[i].internal;
 	}
 	src->ExpectTokenString( "}" );
@@ -1116,7 +1166,7 @@ bool idCollisionModelManagerLocal::ParsePolygons( idLexer* src, cm_model_t* mode
 		// get material
 		p->material = declManager->FindMaterial( token );
 		p->contents = ( p->material != NULL ) ? p->material->GetContentFlags() : 0;
-		p->checkcount = 0;
+		p->checkIndex = -1;
 		// filter polygon into tree
 		R_FilterPolygonIntoTree( model, model->node, NULL, p );
 	}
@@ -1191,7 +1241,7 @@ bool idCollisionModelManagerLocal::ParseBrushes( idLexer* src, cm_model_t* model
 		{
 			b->contents = ContentsFromString( token );
 		}
-		b->checkcount = 0;
+		b->checkIndex = -1;
 		b->primitiveNum = 0;
 		b->material = NULL;
 		// filter brush into tree
@@ -1316,7 +1366,6 @@ cm_model_t* idCollisionModelManagerLocal::ParseSingleCollisionModel( idLexer* sr
 	}
 
 	// calculate edge normals
-	NextCheckCount();
 	CalculateEdgeNormals( model, model->node );
 	// get model bounds from brush and polygon bounds
 	CM_GetNodeBounds( &model->bounds, model->node );
@@ -1332,6 +1381,7 @@ cm_model_t* idCollisionModelManagerLocal::ParseSingleCollisionModel( idLexer* sr
 						model->numBrushRefs * sizeof( cm_brushRef_t );
 
 	NumberPolygons( model );	//puncho - OQ-B4
+	AssignCheckIndices( model );
 
 	return model;
 }

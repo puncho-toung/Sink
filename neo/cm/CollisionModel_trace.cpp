@@ -52,10 +52,10 @@ Trace through the spatial subdivision
 idCollisionModelManagerLocal::TraceTrmThroughNode
 ================
 */
-void idCollisionModelManagerLocal::TraceTrmThroughNode( cm_traceWork_t* tw, cm_node_t* node )
+void idCollisionModelManagerLocal::TraceTrmThroughNode( cm_traceWork_t* tw, const cm_node_t* node ) const
 {
-	cm_polygonRef_t* pref;
-	cm_brushRef_t* bref;
+	const cm_polygonRef_t* pref;
+	const cm_brushRef_t* bref;
 
 	// position test
 	if( tw->positionTest )
@@ -118,7 +118,7 @@ idCollisionModelManagerLocal::TraceThroughAxialBSPTree_r
 */
 //#define NO_SPATIAL_SUBDIVISION
 
-void idCollisionModelManagerLocal::TraceThroughAxialBSPTree_r( cm_traceWork_t* tw, cm_node_t* node, float p1f, float p2f, idVec3& p1, idVec3& p2 )
+void idCollisionModelManagerLocal::TraceThroughAxialBSPTree_r( cm_traceWork_t* tw, const cm_node_t* node, float p1f, float p2f, idVec3& p1, idVec3& p2 ) const
 {
 	float		t1, t2, offset;
 	float		frac, frac2;
@@ -248,7 +248,7 @@ idCollisionModelManagerLocal::TraceAllNodes_r
 Self-test oracle: visit every polygon using the same unsplit analytic sweep.
 ================
 */
-void idCollisionModelManagerLocal::TraceAllNodes_r( cm_traceWork_t* tw, cm_node_t* node )
+void idCollisionModelManagerLocal::TraceAllNodes_r( cm_traceWork_t* tw, const cm_node_t* node ) const
 {
 	if( node == NULL )
 	{
@@ -268,15 +268,20 @@ void idCollisionModelManagerLocal::TraceAllNodes_r( cm_traceWork_t* tw, cm_node_
 idCollisionModelManagerLocal::TraceThroughModel
 ================
 */
-void idCollisionModelManagerLocal::TraceThroughModel( cm_traceWork_t* tw )
+void idCollisionModelManagerLocal::TraceThroughModel( cm_traceWork_t* tw ) const
 {
 	float d;
 	int i, numSteps;
 	idVec3 start, end;
 	idRotation rot;
 
+	if( tw->model == NULL || tw->model->node == NULL )
+	{
+		return;
+	}
+
 #if !defined( ID_RETAIL )
-	if( selfTestFullTraversal )
+	if( tw->ctx->selfTestFullTraversal )
 	{
 		TraceAllNodes_r( tw, tw->model->node );
 		return;

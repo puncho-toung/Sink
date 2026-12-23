@@ -3,6 +3,7 @@ EXPORTS
 
 ; functions
 Bink_Open
+Bink_OpenStream
 Bink_Close
 Bink_GetNumAudioTracks
 Bink_GetAudioTrackDetails

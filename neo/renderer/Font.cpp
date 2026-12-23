@@ -159,12 +159,17 @@ LoadOldGlyphData
 */
 bool LoadOldGlyphData( const char* filename, oldGlyphInfo_t glyphInfo[GLYPHS_PER_FONT] )
 {
-	idFile* fd = fileSystem->OpenFileRead( filename );
+	idFileLocal fd( fileSystem->OpenFileRead( filename ) );
 	if( fd == NULL )
 	{
 		return false;
 	}
-	fd->Read( glyphInfo, GLYPHS_PER_FONT * sizeof( oldGlyphInfo_t ) );
+	const int expectedBytes = GLYPHS_PER_FONT * ( int )sizeof( oldGlyphInfo_t );
+	if( CacheFile_BytesLeft( fd ) < ( int64 )expectedBytes ||
+		fd->Read( glyphInfo, expectedBytes ) != expectedBytes )
+	{
+		return false;
+	}
 	for( int i = 0; i < GLYPHS_PER_FONT; i++ )
 	{
 		idSwap::Little( glyphInfo[i].height );
@@ -184,7 +189,6 @@ bool LoadOldGlyphData( const char* filename, oldGlyphInfo_t glyphInfo[GLYPHS_PER
 		assert( glyphInfo[i].imageHeight == ( glyphInfo[i].t2 - glyphInfo[i].t ) * 256 );
 		assert( glyphInfo[i].junk == 0 );
 	}
-	delete fd;
 	return true;
 }
 
@@ -195,62 +199,97 @@ idFont::LoadFont
 */
 bool idFont::LoadFont()
 {
+	// Retail 48.dat stores 10-byte glyphInfo_t records with 1 pad byte at offset 5 before uint16 s, t.
+	static_assert( sizeof( glyphInfo_t ) == 10, "retail 48.dat glyphInfo_t must be 10 bytes" );
+	static_assert( offsetof( glyphInfo_t, s ) == 6 && offsetof( glyphInfo_t, t ) == 8, "retail 48.dat glyphInfo_t byte-5 pad layout" );
+
 	idStr fontName = va( "newfonts/%s/48.dat", GetName() );
-	idFile* fd = fileSystem->OpenFileRead( fontName );
+	idFileLocal fd( fileSystem->OpenFileRead( fontName ) );
 	if( fd == NULL )
 	{
 		return false;
 	}
 
-	const int FONT_INFO_VERSION = 42;
-	const int FONT_INFO_MAGIC = ( FONT_INFO_VERSION | ( 'i' << 24 ) | ( 'd' << 16 ) | ( 'f' << 8 ) );
+	const uint32 FONT_INFO_VERSION = 42u;
+	const uint32 FONT_INFO_MAGIC = ( FONT_INFO_VERSION | ( 'i' << 24 ) | ( 'd' << 16 ) | ( 'f' << 8 ) );
 
 	uint32 version = 0;
-	fd->ReadBig( version );
-	if( version != FONT_INFO_MAGIC )
+	if( fd->ReadBig( version ) != sizeof( version ) || version != FONT_INFO_MAGIC )
 	{
 		idLib::Warning( "Wrong version in %s", GetName() );
-		delete fd;
 		return false;
 	}
 
-	fontInfo = new( TAG_FONT ) fontInfo_t;
-
 	short pointSize = 0;
-
-	fd->ReadBig( pointSize );
+	short ascender = 0;
+	short descender = 0;
+	short diskNumGlyphs = 0;
+	if( fd->ReadBig( pointSize ) != sizeof( pointSize ) ||
+		fd->ReadBig( ascender ) != sizeof( ascender ) ||
+		fd->ReadBig( descender ) != sizeof( descender ) ||
+		fd->ReadBig( diskNumGlyphs ) != sizeof( diskNumGlyphs ) )
+	{
+		idLib::Warning( "Truncated header in font %s", GetName() );
+		return false;
+	}
 	assert( pointSize == 48 );
 
-	fd->ReadBig( fontInfo->ascender );
-	fd->ReadBig( fontInfo->descender );
-
-	fd->ReadBig( fontInfo->numGlyphs );
-
-	fontInfo->glyphData = ( glyphInfo_t* )Mem_Alloc( sizeof( glyphInfo_t ) * fontInfo->numGlyphs, TAG_FONT );
-	fontInfo->charIndex = ( uint32* )Mem_Alloc( sizeof( uint32 ) * fontInfo->numGlyphs, TAG_FONT );
-
-	fd->Read( fontInfo->glyphData, fontInfo->numGlyphs * sizeof( glyphInfo_t ) );
-
-	for( int i = 0; i < fontInfo->numGlyphs; i++ )
+	const int numGlyphs = ( int )diskNumGlyphs;
+	if( numGlyphs <= 0 || numGlyphs > 65536 )
 	{
-		idSwap::Little( fontInfo->glyphData[i].width );
-		idSwap::Little( fontInfo->glyphData[i].height );
-		idSwap::Little( fontInfo->glyphData[i].top );
-		idSwap::Little( fontInfo->glyphData[i].left );
-		idSwap::Little( fontInfo->glyphData[i].xSkip );
-		idSwap::Little( fontInfo->glyphData[i].s );
-		idSwap::Little( fontInfo->glyphData[i].t );
+		idLib::Warning( "Invalid glyph count %d in font %s", numGlyphs, GetName() );
+		return false;
 	}
 
-	fd->Read( fontInfo->charIndex, fontInfo->numGlyphs * sizeof( uint32 ) );
-	idSwap::LittleArray( fontInfo->charIndex, fontInfo->numGlyphs );
-
-	memset( fontInfo->ascii, -1, sizeof( fontInfo->ascii ) );
-	for( int i = 0; i < fontInfo->numGlyphs; i++ )
+	const int64 glyphBytes = ( int64 )numGlyphs * ( int64 )sizeof( glyphInfo_t );
+	const int64 indexBytes = ( int64 )numGlyphs * ( int64 )sizeof( uint32 );
+	if( CacheFile_BytesLeft( fd ) < glyphBytes + indexBytes )
 	{
-		if( fontInfo->charIndex[i] < 128 )
+		idLib::Warning( "Truncated glyph table in font %s", GetName() );
+		return false;
+	}
+
+	fontInfo_t* info = new( TAG_FONT ) fontInfo_t;
+	memset( info, 0, sizeof( *info ) );
+	info->ascender = ascender;
+	info->descender = descender;
+	info->numGlyphs = numGlyphs;
+	info->glyphData = ( glyphInfo_t* )Mem_Alloc( ( size_t )glyphBytes, TAG_FONT );
+	info->charIndex = ( uint32* )Mem_Alloc( ( size_t )indexBytes, TAG_FONT );
+	if( info->glyphData == NULL || info->charIndex == NULL ||
+		fd->Read( info->glyphData, ( int )glyphBytes ) != ( int )glyphBytes ||
+		fd->Read( info->charIndex, ( int )indexBytes ) != ( int )indexBytes )
+	{
+		Mem_Free( info->glyphData );
+		Mem_Free( info->charIndex );
+		delete info;
+		idLib::Warning( "Truncated data in font %s", GetName() );
+		return false;
+	}
+
+	for( int i = 0; i < info->numGlyphs; i++ )
+	{
+		idSwap::Little( info->glyphData[i].width );
+		idSwap::Little( info->glyphData[i].height );
+		idSwap::Little( info->glyphData[i].top );
+		idSwap::Little( info->glyphData[i].left );
+		idSwap::Little( info->glyphData[i].xSkip );
+		info->glyphData[i].pad = 0;
+		idSwap::Little( info->glyphData[i].s );
+		idSwap::Little( info->glyphData[i].t );
+	}
+
+	idSwap::LittleArray( info->charIndex, info->numGlyphs );
+
+	memset( info->ascii, -1, sizeof( info->ascii ) );
+	for( int i = 0; i < info->numGlyphs; i++ )
+	{
+		if( info->charIndex[i] < 128 )
 		{
-			fontInfo->ascii[fontInfo->charIndex[i]] = i;
+			if( i < 128 )
+			{
+				info->ascii[info->charIndex[i]] = ( char )i;
+			}
 		}
 		else
 		{
@@ -262,8 +301,11 @@ bool idFont::LoadFont()
 	idStr fontTextureName = fontName;
 	fontTextureName.SetFileExtension( "tga" );
 
-	fontInfo->material = declManager->FindMaterial( fontTextureName );
-	fontInfo->material->SetSort( SS_GUI );
+	info->material = declManager->FindMaterial( fontTextureName );
+	if( info->material != NULL )
+	{
+		info->material->SetSort( SS_GUI );
+	}
 
 	// Load the old glyph data because we want our new fonts to fit in the old glyph metrics
 	int pointSizes[3] = { 12, 24, 48 };
@@ -287,29 +329,30 @@ bool idFont::LoadFont()
 					mw = oldGlyphInfo[g].xSkip;
 				}
 			}
-			fontInfo->oldInfo[i].maxWidth = scales[i] * mw;
-			fontInfo->oldInfo[i].maxHeight = scales[i] * mh;
+			info->oldInfo[i].maxWidth = scales[i] * mw;
+			info->oldInfo[i].maxHeight = scales[i] * mh;
 		}
 		else
 		{
 			int mh = 0;
 			int mw = 0;
-			for( int g = 0; g < fontInfo->numGlyphs; g++ )
+			for( int g = 0; g < info->numGlyphs; g++ )
 			{
-				if( mh < fontInfo->glyphData[g].height )
+				if( mh < info->glyphData[g].height )
 				{
-					mh = fontInfo->glyphData[g].height;
+					mh = info->glyphData[g].height;
 				}
-				if( mw < fontInfo->glyphData[g].xSkip )
+				if( mw < info->glyphData[g].xSkip )
 				{
-					mw = fontInfo->glyphData[g].xSkip;
+					mw = info->glyphData[g].xSkip;
 				}
 			}
-			fontInfo->oldInfo[i].maxWidth = mw;
-			fontInfo->oldInfo[i].maxHeight = mh;
+			info->oldInfo[i].maxWidth = mw;
+			info->oldInfo[i].maxHeight = mh;
 		}
 	}
-	delete fd;
+
+	fontInfo = info;
 	return true;
 }
 

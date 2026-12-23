@@ -54,6 +54,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "Passes/GtaoPass.h"			// GTAO ( 2026-12-03 )
 
 #include "PipelineCache.h"
+#include "PreSkinManager.h"
 
 class PprPass;
 class SsrRtPass;
@@ -186,16 +187,7 @@ public:
 	//puncho start - static index (2R R3.3): when a static set of the vertex cache grows, its buffer is replaced by a larger one. The
 	// handles and offsets of the buffers bound last must not outlive the old buffer (idVertexCache::GrowStaticSet calls
 	// this, with the back end idle). It is the reset every view starts with
-	void				ClearGeometryBufferCache()
-	{
-		currentVertexBuffer = nullptr;
-		currentIndexBuffer = nullptr;
-		currentJointBuffer = nullptr;
-		currentVertexOffset = 0;
-		currentIndexOffset = 0;
-		currentIndexFormat = nvrhi::Format::R16_UINT;
-		currentJointOffset = 0;
-	}
+	void				ClearGeometryBufferCache();
 	//puncho end
 
 	static void			ImGui_RenderDrawLists( ImDrawData* draw_data );
@@ -471,7 +463,7 @@ private:
 	void				SkinProfileBeginBackendFrame();
 	void				SkinProfileEndBackendFrame();
 	void				SkinProfilePublishCompletedFrame();
-	void				SkinProfileRecordDraw( const drawSurf_t* surf );
+	void				SkinProfileRecordDraw( const drawSurf_t* surf, bool preSkinned );
 	void				SkinProfileRecordBindSkinnedCreated();
 	void				SkinProfileRecordDepthMsaa( uint32 cpuMicroSec, uint32 draws );
 
@@ -716,8 +708,8 @@ private:
 	bool							MotionVectorsWanted() const;
 	void							DrawMotionVectorMask();
 	// ---- END TRACK J ----
-	// ---- Track A.5: per-object motion vectors (0: rigid, 1: skinned, 2: cloth dual-stream; lazily created per mode x cull) ----
-	static const int				OBJ_MV_NUM_MODES = 3;
+	// ---- Track A.5 / WP-SK2: per-object motion vectors (0: rigid, 1: skinned, 2: cloth dual-stream, 3: pre-skinned curr + VS-skinned prev; lazily created per mode x cull) ----
+	static const int				OBJ_MV_NUM_MODES = 4;
 	static const int				OBJ_MV_MAX_SKINNED_BINDING_SETS = 16;
 	struct objMvSkinnedBinding_t
 	{
@@ -945,6 +937,13 @@ private:
 	SamplerCache					samplerCache;
 	PipelineCache					pipelineCache;
 
+	// ---- WP-SK2 (O2-3): PreSkin GPU timer query ring (allocated lazily when skinProfileMode > 0) ----
+	nvrhi::TimerQueryHandle			preSkinTimerQueries[NUM_FRAME_DATA];
+	bool							preSkinTimerUsed[NUM_FRAME_DATA];
+	int								preSkinTimerFrame[NUM_FRAME_DATA];
+	int								preSkinTimerSlot;
+	void							PreSkinReadTimerQuery( int frameIndex );
+
 	nvrhi::InputLayoutHandle		inputLayout;
 
 	nvrhi::ShaderHandle             vertexShader;
@@ -980,6 +979,10 @@ public:
 	CommonRenderPasses& GetCommonPasses()
 	{
 		return commonPasses;
+	}
+	idPreSkinManager& GetPreSkinManager()
+	{
+		return preSkinManager;
 	}
 };
 

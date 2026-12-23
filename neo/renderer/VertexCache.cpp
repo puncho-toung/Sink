@@ -200,7 +200,7 @@ static void ClearGeoBufferSet( geoBufferSet_t& gbs )
 	gbs.indexMemUsed.SetValue( 0 );
 	gbs.vertexMemUsed.SetValue( 0 );
 	gbs.jointMemUsed.SetValue( 0 );
-	gbs.allocations = 0;
+	gbs.allocations.SetValue( 0 );
 }
 
 /*
@@ -1217,7 +1217,7 @@ vertCacheHandle_t idVertexCache::AllocStaticArena( const void* data, int bytes, 
 			staticData.vertexBuffer.Update( data, bytes, offset, false, commandList );
 		}
 	}
-	staticData.allocations++;
+	staticData.allocations.Increment();
 #if !defined( ID_RETAIL )
 	//puncho - static index (2R R3.3): test only, the readback check's record: where the block lies and a checksum of the bytes just handed
 	// to the buffer (StaticVerifyRun compares)
@@ -1485,34 +1485,11 @@ vertCacheHandle_t idVertexCache::ActuallyAlloc( geoBufferSet_t& vcs, const void*
 
 			break;
 		}
-		case CACHE_JOINT:
-		{
-			// SRS - calculate alignedBytes retaining original to prevent read beyond data boundary during update
-			int alignedBytes = ALIGN( bytes, uniformBufferOffsetAlignment );
-			endPos = vcs.jointMemUsed.Add( alignedBytes );
-			if( endPos > vcs.jointBuffer.GetAllocedSize() )
-			{
-				idLib::Error( "Out of joint buffer cache" );
-			}
-
-			offset = endPos - alignedBytes;
-
-			if( data != NULL )
-			{
-				if( vcs.jointBuffer.GetUsage() == BU_DYNAMIC )
-				{
-					MapGeoBufferSet( vcs );
-				}
-				vcs.jointBuffer.Update( data, bytes, offset, false, commandList );
-			}
-
-			break;
-		}
 		default:
 			assert( false );
 	}
 
-	vcs.allocations++;
+	vcs.allocations.Increment();
 
 	//puncho - static index (2R R3.1): the per-frame sets only, whose offset field counts bytes. A static block comes from
 	// AllocStaticArena, whose offset field counts 16-byte units
@@ -1864,12 +1841,63 @@ vertCacheHandle_t idVertexCache::AllocIndex( const void* data, int num, size_t s
 
 /*
 ==============
-idVertexCache::AllocJoint
+idVertexCache::TryAllocJoint
+
+WP-SK1-delta: atomic CAS non-throwing per-frame joint allocation. Checks block limit and remaining
+capacity (honoring optional reserveBytes) atomically without TOCTOU races and returns 0 on overflow.
 ==============
 */
-vertCacheHandle_t idVertexCache::AllocJoint( const void* data, int num, size_t size /*= sizeof( idJointMat ) */, nvrhi::ICommandList* commandList )
+vertCacheHandle_t idVertexCache::TryAllocJoint( const void* data, int num, size_t size /*= sizeof( idJointMat ) */, nvrhi::ICommandList* commandList /*= NULL */, int64 reserveBytes /*= 0 */ )
 {
-	return ActuallyAlloc( frameData[ listNum ], data, num * size, CACHE_JOINT, commandList );
+	if( num <= 0 || size == 0 )
+	{
+		return ( vertCacheHandle_t )0;
+	}
+
+	const uint64 rawBytes = ( uint64 )num * ( uint64 )size;
+	if( rawBytes > ( uint64 )VERTCACHE_SIZE_MASK )
+	{
+		return ( vertCacheHandle_t )0;
+	}
+
+	const int bytes = ( int )rawBytes;
+	assert( ( ( ( uintptr_t )( data ) ) & 15 ) == 0 );
+
+	geoBufferSet_t& vcs = frameData[ listNum ];
+	const int64 alloced = vcs.jointBuffer.GetAllocedSize();
+	const int64 clampReserve = Max<int64>( 0, reserveBytes );
+	if( alloced <= clampReserve )
+	{
+		return ( vertCacheHandle_t )0;
+	}
+	const int64 maxEnd = alloced - clampReserve;
+	const int alignedBytes = ALIGN( bytes, idVertexCache::JOINT_CACHE_ALIGN );
+	if( alignedBytes <= 0 || ( int64 )alignedBytes > maxEnd )
+	{
+		return ( vertCacheHandle_t )0;
+	}
+
+	int offset = 0;
+	if( !vcs.jointMemUsed.TryReserve( alignedBytes, maxEnd, offset ) )
+	{
+		return ( vertCacheHandle_t )0;
+	}
+
+	if( data != NULL )
+	{
+		if( vcs.jointBuffer.GetUsage() == BU_DYNAMIC && vcs.mappedJointBase == NULL )
+		{
+			MapGeoBufferSet( vcs );
+		}
+		vcs.jointBuffer.Update( data, bytes, offset, false, commandList );
+	}
+
+	vcs.allocations.Increment();
+
+	vertCacheHandle_t handle =	( ( uint64 )( currentFrame & VERTCACHE_FRAME_MASK ) << VERTCACHE_FRAME_SHIFT ) |
+								( ( uint64 )( offset & VERTCACHE_OFFSET_MASK ) << VERTCACHE_OFFSET_SHIFT ) |
+								( ( uint64 )( bytes & VERTCACHE_SIZE_MASK ) << VERTCACHE_SIZE_SHIFT );
+	return handle;
 }
 
 /*
@@ -1931,6 +1959,10 @@ idVertexCache::CacheIsCurrent
 */
 bool idVertexCache::CacheIsCurrent( const vertCacheHandle_t handle )
 {
+	if( handle == 0 )
+	{
+		return false;
+	}
 	const int isStatic = handle & VERTCACHE_STATIC;
 	if( isStatic )
 	{
@@ -2058,7 +2090,7 @@ void idVertexCache::BeginBackEnd()
 	if( r_showVertexCache.GetBool() )
 	{
 		idLib::Printf( "%08d: %d allocations, %dkB vertex, %dkB index, %ikB joint : %dkB vertex, %dkB index, %ikB joint\n",
-					   currentFrame, frameData[ listNum ].allocations,
+					   currentFrame, frameData[ listNum ].allocations.GetValue(),
 					   frameData[ listNum ].vertexMemUsed.GetValue() / 1024,
 					   frameData[ listNum ].indexMemUsed.GetValue() / 1024,
 					   frameData[ listNum ].jointMemUsed.GetValue() / 1024,

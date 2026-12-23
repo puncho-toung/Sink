@@ -204,4 +204,201 @@ ID_INLINE_EXTERN idVec3 Scalar_LoadSkinnedDrawVertPosition( const idDrawVert& ve
 	return accum * idVec4( vert.xyz.x, vert.xyz.y, vert.xyz.z, 1.0f );
 }
 
+/*
+====================
+Scalar_SkinDrawVertPositions
+
+WP-CQ3: Portable scalar position-only skinning with empty-count guard,
+optional active-joint clamping & zero-weight lane skip, and single-bone fast path.
+====================
+*/
+ID_INLINE_EXTERN void Scalar_SkinDrawVertPositions( idVec3* outPositions, const idDrawVert* baseVerts, int numVerts,
+													const idJointMat* joints, int numJoints, bool validateZeroWeight )
+{
+	if( outPositions == NULL || baseVerts == NULL || joints == NULL || numVerts <= 0 || numJoints <= 0 )
+	{
+		return;
+	}
+
+	const int maxJoint = numJoints - 1;
+	for( int i = 0; i < numVerts; i++ )
+	{
+		const idDrawVert& base = baseVerts[i];
+
+		// Single-bone rigid fast path (exact: 255.0f * (1.0f / 255.0f) == 1.0f in IEEE-754 float32)
+		if( base.color2[0] == 255 && base.color2[1] == 0 && base.color2[2] == 0 && base.color2[3] == 0 )
+		{
+			const int idx0 = ( validateZeroWeight && ( int )base.color[0] > maxJoint ) ? maxJoint : ( int )base.color[0];
+			joints[idx0].Transform( outPositions[i], base.xyz );
+			continue;
+		}
+
+		idJointMat accum;
+		if( base.color2[0] != 0 )
+		{
+			const int idx0 = ( validateZeroWeight && ( int )base.color[0] > maxJoint ) ? maxJoint : ( int )base.color[0];
+			idJointMat::Mul( accum, joints[idx0], ( float )base.color2[0] * ( 1.0f / 255.0f ) );
+		}
+		else
+		{
+			memset( &accum, 0, sizeof( accum ) );
+		}
+
+		if( base.color2[1] != 0 )
+		{
+			const int idx1 = ( validateZeroWeight && ( int )base.color[1] > maxJoint ) ? maxJoint : ( int )base.color[1];
+			idJointMat::Mad( accum, joints[idx1], ( float )base.color2[1] * ( 1.0f / 255.0f ) );
+		}
+		if( base.color2[2] != 0 )
+		{
+			const int idx2 = ( validateZeroWeight && ( int )base.color[2] > maxJoint ) ? maxJoint : ( int )base.color[2];
+			idJointMat::Mad( accum, joints[idx2], ( float )base.color2[2] * ( 1.0f / 255.0f ) );
+		}
+		if( base.color2[3] != 0 )
+		{
+			const int idx3 = ( validateZeroWeight && ( int )base.color[3] > maxJoint ) ? maxJoint : ( int )base.color[3];
+			idJointMat::Mad( accum, joints[idx3], ( float )base.color2[3] * ( 1.0f / 255.0f ) );
+		}
+
+		accum.Transform( outPositions[i], base.xyz );
+	}
+}
+
+#if defined(USE_INTRINSICS_SSE)
+/*
+====================
+SSE_SkinDrawVertPositions
+
+WP-CQ3: SSE2 position-only skinning with empty-count guard, safe 12-byte stores,
+single-bone fast path, and safe zero-weight / active-joint bounds validation.
+====================
+*/
+ID_INLINE_EXTERN void SSE_SkinDrawVertPositions( idVec3* outPositions, const idDrawVert* baseVerts, int numVerts,
+												 const idJointMat* joints, int numJoints, bool validateZeroWeight )
+{
+	if( outPositions == NULL || baseVerts == NULL || joints == NULL || numVerts <= 0 || numJoints <= 0 )
+	{
+		return;
+	}
+
+	const int maxJoint = numJoints - 1;
+	const __m128 zeroF = _mm_setzero_ps();
+
+	for( int i = 0; i < numVerts; i++ )
+	{
+		const idDrawVert& base = baseVerts[i];
+
+		__m128 matX;
+		__m128 matY;
+		__m128 matZ;
+
+		if( base.color2[0] == 255 && base.color2[1] == 0 && base.color2[2] == 0 && base.color2[3] == 0 )
+		{
+			const int idx0 = ( validateZeroWeight && ( int )base.color[0] > maxJoint ) ? maxJoint : ( int )base.color[0];
+			const float* m0 = joints[idx0].ToFloatPtr();
+			matX = _mm_loadu_ps( m0 + 0 * 4 );
+			matY = _mm_loadu_ps( m0 + 1 * 4 );
+			matZ = _mm_loadu_ps( m0 + 2 * 4 );
+		}
+		else
+		{
+			unsigned int packedWeights = 0;
+			memcpy( &packedWeights, base.color2, sizeof( packedWeights ) );
+			__m128i weights_b = _mm_cvtsi32_si128( ( int )packedWeights );
+			__m128i weights_s = _mm_unpacklo_epi8( weights_b, vector_int_zero );
+			__m128i weights_i = _mm_unpacklo_epi16( weights_s, vector_int_zero );
+			__m128 weights = _mm_mul_ps( _mm_cvtepi32_ps( weights_i ), vector_float_1_over_255 );
+
+			if( base.color2[0] != 0 )
+			{
+				const int idx0 = ( validateZeroWeight && ( int )base.color[0] > maxJoint ) ? maxJoint : ( int )base.color[0];
+				const float* m0 = joints[idx0].ToFloatPtr();
+				__m128 w0 = _mm_splat_ps( weights, 0 );
+				matX = _mm_mul_ps( _mm_loadu_ps( m0 + 0 * 4 ), w0 );
+				matY = _mm_mul_ps( _mm_loadu_ps( m0 + 1 * 4 ), w0 );
+				matZ = _mm_mul_ps( _mm_loadu_ps( m0 + 2 * 4 ), w0 );
+			}
+			else
+			{
+				matX = zeroF;
+				matY = zeroF;
+				matZ = zeroF;
+			}
+
+			if( base.color2[1] != 0 )
+			{
+				const int idx1 = ( validateZeroWeight && ( int )base.color[1] > maxJoint ) ? maxJoint : ( int )base.color[1];
+				const float* m1 = joints[idx1].ToFloatPtr();
+				__m128 w1 = _mm_splat_ps( weights, 1 );
+				matX = _mm_madd_ps( _mm_loadu_ps( m1 + 0 * 4 ), w1, matX );
+				matY = _mm_madd_ps( _mm_loadu_ps( m1 + 1 * 4 ), w1, matY );
+				matZ = _mm_madd_ps( _mm_loadu_ps( m1 + 2 * 4 ), w1, matZ );
+			}
+			if( base.color2[2] != 0 )
+			{
+				const int idx2 = ( validateZeroWeight && ( int )base.color[2] > maxJoint ) ? maxJoint : ( int )base.color[2];
+				const float* m2 = joints[idx2].ToFloatPtr();
+				__m128 w2 = _mm_splat_ps( weights, 2 );
+				matX = _mm_madd_ps( _mm_loadu_ps( m2 + 0 * 4 ), w2, matX );
+				matY = _mm_madd_ps( _mm_loadu_ps( m2 + 1 * 4 ), w2, matY );
+				matZ = _mm_madd_ps( _mm_loadu_ps( m2 + 2 * 4 ), w2, matZ );
+			}
+			if( base.color2[3] != 0 )
+			{
+				const int idx3 = ( validateZeroWeight && ( int )base.color[3] > maxJoint ) ? maxJoint : ( int )base.color[3];
+				const float* m3 = joints[idx3].ToFloatPtr();
+				__m128 w3 = _mm_splat_ps( weights, 3 );
+				matX = _mm_madd_ps( _mm_loadu_ps( m3 + 0 * 4 ), w3, matX );
+				matY = _mm_madd_ps( _mm_loadu_ps( m3 + 1 * 4 ), w3, matY );
+				matZ = _mm_madd_ps( _mm_loadu_ps( m3 + 2 * 4 ), w3, matZ );
+			}
+		}
+
+		// sizeof(idDrawVert) == 32 and xyz is at offset 0, so loading 16 bytes stays strictly inside base.
+		__m128 v = _mm_loadu_ps( base.xyz.ToFloatPtr() );
+		v = _mm_and_ps( v, vector_float_mask_clear_last );
+		v = _mm_or_ps( v, vector_float_last_one );
+
+		__m128 t0 = _mm_mul_ps( matX, v );
+		__m128 t1 = _mm_mul_ps( matY, v );
+		__m128 t2 = _mm_mul_ps( matZ, v );
+		__m128 t3 = zeroF;
+
+		__m128 s0 = _mm_unpacklo_ps( t0, t2 );	// x0, z0, x1, z1
+		__m128 s1 = _mm_unpackhi_ps( t0, t2 );	// x2, z2, x3, z3
+		__m128 s2 = _mm_unpacklo_ps( t1, t3 );	// y0,  0, y1,  0
+		__m128 s3 = _mm_unpackhi_ps( t1, t3 );	// y2,  0, y3,  0
+
+		__m128 r0 = _mm_unpacklo_ps( s0, s2 );	// x0, y0, z0,  0
+		__m128 r1 = _mm_unpackhi_ps( s0, s2 );	// x1, y1, z1,  0
+		__m128 r2 = _mm_unpacklo_ps( s1, s3 );	// x2, y2, z2,  0
+		__m128 r3 = _mm_unpackhi_ps( s1, s3 );	// x3, y3, z3,  0
+
+		r0 = _mm_add_ps( r0, r1 );
+		r2 = _mm_add_ps( r2, r3 );
+		r0 = _mm_add_ps( r0, r2 );
+
+		// Exact 12-byte store (never writes past outPositions[i].z)
+		outPositions[i].x = _mm_cvtss_f32( r0 );
+		outPositions[i].y = _mm_cvtss_f32( _mm_shuffle_ps( r0, r0, _MM_SHUFFLE( 1, 1, 1, 1 ) ) );
+		outPositions[i].z = _mm_cvtss_f32( _mm_movehl_ps( r0, r0 ) );
+	}
+}
+#endif
+
+ID_INLINE_EXTERN void SkinDrawVertPositions( idVec3* outPositions, const idDrawVert* baseVerts, int numVerts,
+											 const idJointMat* joints, int numJoints, bool useSIMD, bool validateZeroWeight )
+{
+#if defined(USE_INTRINSICS_SSE)
+	if( useSIMD )
+	{
+		SSE_SkinDrawVertPositions( outPositions, baseVerts, numVerts, joints, numJoints, validateZeroWeight );
+		return;
+	}
+#else
+	( void )useSIMD;
+#endif
+	Scalar_SkinDrawVertPositions( outPositions, baseVerts, numVerts, joints, numJoints, validateZeroWeight );
+}
+
 #endif /* !__DRAWVERT_INTRINSICS_H__ */

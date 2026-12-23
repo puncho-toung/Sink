@@ -402,6 +402,49 @@ const idList<renderParm_t, TAG_RENDER> rpMaximalSet14 = { RENDERPARM_WINDOWCOORD
 
 const idList<bindingLayoutType_t, TAG_RENDER> rpMaximalSet14LayoutTypes = { BINDING_LAYOUT_OCTAHEDRON_CUBE, BINDING_LAYOUT_OCTAHEDRON_CUBE_SKINNED };
 
+// WP-SK1-delta: unified 32-entry skinned binding layout predicate (shared by RenderProgs, RenderProgs_NVRHI, RenderBackend_NVRHI)
+static ID_INLINE bool R_IsSkinnedBindingLayout( bindingLayoutType_t layoutType )
+{
+	switch( layoutType )
+	{
+		case BINDING_LAYOUT_DEFAULT_SKINNED:
+		case BINDING_LAYOUT_GBUFFER_SKINNED:
+		case BINDING_LAYOUT_TEXTURE_SKINNED:
+		case BINDING_LAYOUT_DEBUG_SKINNED:
+		case BINDING_LAYOUT_CONSTANT_BUFFER_ONLY_SKINNED:
+		case BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SKINNED:
+		case BINDING_LAYOUT_DRAW_INTERACTION_SKINNED:
+		case BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED:
+		case BINDING_LAYOUT_FOG_SKINNED:
+		case BINDING_LAYOUT_BLENDLIGHT_SKINNED:
+		case BINDING_LAYOUT_NORMAL_CUBE_SKINNED:
+		case BINDING_LAYOUT_OCTAHEDRON_CUBE_SKINNED:
+		case BINDING_LAYOUT_POST_PROCESS_INGAME_SKINNED:
+		case BINDING_LAYOUT_FORWARD_SKINNED:
+		case BINDING_LAYOUT_TEXTURE_SKINNED_FOG:
+		case BINDING_LAYOUT_INTERACTION_SM_SKINNED_FOG:
+		case BINDING_LAYOUT_DRAW_INTERACTION_SKINNED_FOG:
+		case BINDING_LAYOUT_SSR_GBUFFER_SKINNED:
+		case BINDING_LAYOUT_SSR_CENSUS_SKINNED:
+		case BINDING_LAYOUT_FORWARD_SSR_SKINNED:
+		case BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED:
+		case BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED:
+		case BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED_FOG:
+		case BINDING_LAYOUT_DECAL_NORMALS_SKINNED:
+		case BINDING_LAYOUT_DECAL_NORMALS_RMW_SKINNED:
+		case BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR_SKINNED:
+		case BINDING_LAYOUT_FORWARD_SSS_SKINNED:
+		case BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED:
+		case BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG:
+		case BINDING_LAYOUT_REFRACT_SKINNED:
+		case BINDING_LAYOUT_REFRACT_SKINNED_FOG:
+		case BINDING_LAYOUT_GLASS_PBR_SKINNED:
+			return true;
+		default:
+			return false;
+	}
+}
+
 enum rpStage_t
 {
 	SHADER_STAGE_VERTEX		= BIT( 0 ),
@@ -936,6 +979,7 @@ enum
 	BUILTIN_GLASS_PBR_SKINNED,
 	BUILTIN_GLASS_PBR_SKINNED_FOG,
 	BUILTIN_MIPMAPGEN_COLOR_CS,
+	BUILTIN_SKIN_PRESKIN_CS,
 	MAX_BUILTINS
 };
 
@@ -966,6 +1010,8 @@ public:
 	nvrhi::ShaderHandle GetShader( int index );
 
 	programInfo_t GetProgramInfo( int index );
+	bool HasPreSkinnedVariant( int progIndex );
+	bool GetPreSkinnedProgramInfo( int progIndex, programInfo_t& outInfo );
 
 	int		CurrentProgram() const
 	{
@@ -2023,11 +2069,14 @@ private:
 			vertexShaderIndex( -1 ),
 			fragmentShaderIndex( -1 ),
 			computeShaderIndex( -1 ),
+			preSkinnedVertexShaderIndex( -1 ),
+			preSkinnedResolved( false ),
 			builtin( true ),
 			usesJoints( false ),
 			vertexLayout( LAYOUT_UNKNOWN ),
 			bindingLayoutType( BINDING_LAYOUT_DEFAULT ),
 			inputLayout( nullptr ),
+			preSkinnedInputLayout( nullptr ),
 			bindingLayouts()
 		{
 		}
@@ -2036,15 +2085,19 @@ private:
 		int							vertexShaderIndex;
 		int							fragmentShaderIndex;
 		int							computeShaderIndex;
+		int							preSkinnedVertexShaderIndex;
+		bool						preSkinnedResolved;
 		bool						builtin;
 		bool						usesJoints;
 		vertexLayoutType_t			vertexLayout;
 		bindingLayoutType_t			bindingLayoutType;
 		nvrhi::InputLayoutHandle	inputLayout;
+		nvrhi::InputLayoutHandle	preSkinnedInputLayout;
 		idStaticList< nvrhi::BindingLayoutHandle, nvrhi::c_MaxBindingLayouts > bindingLayouts;
 	};
 
 	void	LoadShader( shader_t& shader );
+	bool	EnsurePreSkinnedVariant( int progIndex );
 
 	struct layoutTypeAttributes_t
 	{
@@ -2077,5 +2130,6 @@ private:
 };
 
 extern idRenderProgManager renderProgManager;
+extern idCVar r_skinVsOpt;
 
 #endif

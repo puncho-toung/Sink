@@ -30,9 +30,49 @@ If you have questions concerning this license or the applicable additional terms
 float4 modelPosition = vertex.position;
 
 // RB: no GPU skinning with ES 2.0
-#if USE_GPU_SKINNING
+#if USE_GPU_SKINNING && !( defined( USE_PRESKINNED ) && USE_PRESKINNED )
 BRANCH if( pc.rpEnableSkinning.x > 0.0 )
 {
+	float4 matX, matY, matZ;	// must be float4 for vec4
+	const uint jointBase = asuint( pc.rpJointOffset.x );
+
+#if defined( USE_SKIN_VS_OPT ) && USE_SKIN_VS_OPT
+	const uint j0 = jointBase + vertex.color.x * 3u;
+	const float4 j0MatX = matrices[j0 + 0u];
+	const float4 j0MatY = matrices[j0 + 1u];
+	const float4 j0MatZ = matrices[j0 + 2u];
+	const float w1 = vertex.color2.y;
+	if( w1 == 0.0 )
+	{
+		matX = j0MatX;
+		matY = j0MatY;
+		matZ = j0MatZ;
+	}
+	else
+	{
+		const float w0 = vertex.color2.x;
+		const uint j1 = jointBase + vertex.color.y * 3u;
+		matX = j0MatX * w0 + matrices[j1 + 0u] * w1;
+		matY = j0MatY * w0 + matrices[j1 + 1u] * w1;
+		matZ = j0MatZ * w0 + matrices[j1 + 2u] * w1;
+		const float w2 = vertex.color2.z;
+		if( w2 > 0.0 )
+		{
+			const uint j2 = jointBase + vertex.color.z * 3u;
+			matX += matrices[j2 + 0u] * w2;
+			matY += matrices[j2 + 1u] * w2;
+			matZ += matrices[j2 + 2u] * w2;
+			const float w3 = vertex.color2.w;
+			if( w3 > 0.0 )
+			{
+				const uint j3 = jointBase + vertex.color.w * 3u;
+				matX += matrices[j3 + 0u] * w3;
+				matY += matrices[j3 + 1u] * w3;
+				matZ += matrices[j3 + 2u] * w3;
+			}
+		}
+	}
+#else
 	//--------------------------------------------------------------
 	// GPU transformation of the normal / binormal / bitangent
 	//
@@ -43,8 +83,6 @@ BRANCH if( pc.rpEnableSkinning.x > 0.0 )
 	const float w2 = vertex.color2.z;
 	const float w3 = vertex.color2.w;
 
-	float4 matX, matY, matZ;	// must be float4 for vec4
-	const uint jointBase = asuint( pc.rpJointOffset.x );
 	int joint = int( vertex.color.x * 255.1 * 3.0 );
 	matX = matrices[jointBase + uint( joint + 0 )] * w0;
 	matY = matrices[jointBase + uint( joint + 1 )] * w0;
@@ -64,6 +102,7 @@ BRANCH if( pc.rpEnableSkinning.x > 0.0 )
 	matX += matrices[jointBase + uint( joint + 0 )] * w3;
 	matY += matrices[jointBase + uint( joint + 1 )] * w3;
 	matZ += matrices[jointBase + uint( joint + 2 )] * w3;
+#endif
 
 	modelPosition.x = dot4( matX, vertex.position );
 	modelPosition.y = dot4( matY, vertex.position );

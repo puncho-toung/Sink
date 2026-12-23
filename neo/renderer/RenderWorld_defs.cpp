@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "RenderCommon.h"
+#include "TraceSkinCache.h"
 
 /*
 =================================================================================
@@ -73,7 +74,11 @@ void R_FreeEntityDefDerivedData( idRenderEntityLocal* def, bool keepDecals, bool
 	// at function top BEFORE any keepCachedDynamicModel branch or early exit.
 	def->callbackFrameCount = 0;
 	def->callbackViewCount = 0;
+	def->callbackGameTime = -1;
+	def->prepareTraceFrameCount = 0;
+	def->prepareTraceGameTime = -1;
 	def->lastBuiltPoseVersion = 0;
+	def->lastCallbackPoseVersion = 0;
 	def->sharedJointsValid = false;
 	def->sharedJointsPoseVersion = 0;
 	for( int i = 0; i < 3; i++ )
@@ -88,6 +93,7 @@ void R_FreeEntityDefDerivedData( idRenderEntityLocal* def, bool keepDecals, bool
 		def->firstInteraction->UnlinkAndFree();
 	}
 	def->dynamicModelFrameCount = 0;
+	def->dynamicModelGameTime = -1;
 
 	// clear the dynamic model if present
 	if( def->dynamicModel )
@@ -103,6 +109,7 @@ void R_FreeEntityDefDerivedData( idRenderEntityLocal* def, bool keepDecals, bool
 
 	if( !keepCachedDynamicModel )
 	{
+		R_TraceSkinCache_InvalidateEntity( def );
 		delete def->cachedDynamicModel;
 		def->cachedDynamicModel = NULL;
 		for( int i = 0; i < 3; i++ )
@@ -1295,6 +1302,7 @@ void R_FreeDerivedData()
 	// ---- TRACK S: this free reaches no notify call ----
 	R_ShadowCacheInvalidateAll();
 	// ---- END TRACK S ----
+	R_TraceSkinCache_PurgeAll();
 	for( int j = 0; j < tr.worlds.Num(); j++ )
 	{
 		idRenderWorldLocal* rw = tr.worlds[j];
@@ -1340,6 +1348,7 @@ R_CheckForEntityDefsUsingModel
 */
 void R_CheckForEntityDefsUsingModel( idRenderModel* model )
 {
+	R_TraceSkinCache_PurgeModel( model );
 	// ---- TRACK S: this free reaches no notify call ----
 	//puncho - H7: the whole cache used to be thrown away for any entity on this model, even one that could
 	// never have been in a static map ( no shadow, skinned, or H7-flagged ). Collect whether at least one

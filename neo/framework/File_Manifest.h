@@ -182,15 +182,28 @@ struct preloadEntry_s
 
 struct preloadSort_t
 {
-	int idx;
-	int ofs;
+	uint32	packId;
+	int		idx;
+	uint64	ofs;
 };
 class idSort_Preload : public idSort_Quick< preloadSort_t, idSort_Preload >
 {
 public:
 	int Compare( const preloadSort_t& a, const preloadSort_t& b ) const
 	{
-		return a.ofs - b.ofs;
+		if( a.packId != b.packId )
+		{
+			return ( a.packId < b.packId ) ? -1 : 1;
+		}
+		if( a.ofs != b.ofs )
+		{
+			return ( a.ofs < b.ofs ) ? -1 : 1;
+		}
+		if( a.idx != b.idx )
+		{
+			return ( a.idx < b.idx ) ? -1 : 1;
+		}
+		return 0;
 	}
 };
 

@@ -71,6 +71,7 @@ private:
 		signed char	top;	// distance in pixels from the base line to the top of the glyph
 		signed char	left;	// distance in pixels from the pen to the left edge of the glyph
 		byte	xSkip;	// x adjustment after rendering this glyph
+		byte	pad;	// explicit byte-5 pad matching retail 48.dat 10-byte glyph record
 		uint16	s;		// x offset in image where glyph starts (in pixels)
 		uint16	t;		// y offset in image where glyph starts (in pixels)
 	};
@@ -85,7 +86,7 @@ private:
 		short		ascender;
 		short		descender;
 
-		short		numGlyphs;
+		int			numGlyphs;
 		glyphInfo_t* glyphData;
 
 		// This is a sorted array of all characters in the font

@@ -90,6 +90,7 @@ struct ImagePlane
 typedef ImagePlane YUVbuffer[3];
 
 BinkHandle Bink_Open                 (const char* fileName);
+BinkHandle Bink_OpenStream           (const BinkStreamCallbacks &callbacks);
 void       Bink_Close                (BinkHandle &handle);
 uint32_t   Bink_GetNumAudioTracks    (BinkHandle &handle);
 void       Bink_GetFrameSize         (BinkHandle &handle, uint32_t &width, uint32_t &height);
@@ -104,24 +105,30 @@ void       Bink_GotoFrame            (BinkHandle &handle, uint32_t frameNum);
 // for internal use only
 struct Plane
 {
-	uint8_t *current;
-	uint8_t *last;
+	uint8_t *current = nullptr;
+	uint8_t *last    = nullptr;
 
-	uint32_t width;
-	uint32_t height;
-	uint32_t pitch;
+	uint32_t width  = 0;
+	uint32_t height = 0;
+	uint32_t pitch  = 0;
 
-	bool Init(uint32_t width, uint32_t height)
+	bool Init(uint32_t w, uint32_t h)
 	{
-		// align to 16 bytes
-		width  += width  % 16;
-		height += height % 16;
+		if (w == 0 || h == 0 || w > 16384u || h > 16384u)
+		{
+			return false;
+		}
 
-		current = new uint8_t[width * height];
-		last    = new uint8_t[width * height];
-		this->width  = width;
-		this->height = height;
-		this->pitch  = width;
+		// align up to 16-pixel macroblock multiple; keep pitch == width for UploadScratch
+		w = (w + 15u) & ~15u;
+		h = (h + 15u) & ~15u;
+
+		const size_t bytes = static_cast<size_t>(w) * static_cast<size_t>(h);
+		current = new uint8_t[bytes]();
+		last    = new uint8_t[bytes]();
+		this->width  = w;
+		this->height = h;
+		this->pitch  = w;
 
 		return true;
 	}
@@ -143,6 +150,7 @@ class BinkDecoder
 		~BinkDecoder();
 
 		bool Open(const std::string &fileName);
+		bool OpenStream(const BinkStreamCallbacks &callbacks);
 		uint32_t GetNumFrames();
 		uint32_t GetCurrentFrameNum();
 		float GetFrameRate();
@@ -154,6 +162,8 @@ class BinkDecoder
 		uint32_t GetAudioData(uint32_t trackIndex, int16_t *audioBuffer);
 
 	private:
+
+		bool OpenCommon();
 
 		BinkCommon::FileStream file;
 

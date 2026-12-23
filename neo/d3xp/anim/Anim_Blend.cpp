@@ -944,16 +944,17 @@ idStr idAnim::AddFrameCommand( const idDeclModelDef* modelDef, int framenum, idL
 		return va( "Unknown command '%s'", token.c_str() );
 	}
 
-	// check if we've initialized the frame loopup table
-	if( !frameLookup.Num() )
+	// check if we've initialized the frame lookup table (or if a reloaded clip grew larger)
+	const int animFrames = anims[ 0 ]->NumFrames();
+	if( frameLookup.Num() < animFrames )
 	{
-		// we haven't, so allocate the table and initialize it
+		const int oldNum = frameLookup.Num();
 		frameLookup.SetGranularity( 1 );
-		frameLookup.SetNum( anims[ 0 ]->NumFrames() );
-		for( i = 0; i < frameLookup.Num(); i++ )
+		frameLookup.SetNum( animFrames );
+		for( i = oldNum; i < animFrames; i++ )
 		{
 			frameLookup[ i ].num = 0;
-			frameLookup[ i ].firstCommand = 0;
+			frameLookup[ i ].firstCommand = frameCommands.Num();
 		}
 	}
 
@@ -998,15 +999,30 @@ void idAnim::CallFrameCommands( idEntity* ent, int from, int to ) const
 	int frame;
 	int numframes;
 
-	numframes = anims[ 0 ]->NumFrames();
+	if( !anims[ 0 ] || !frameLookup.Num() )
+	{
+		return;
+	}
 
-	frame = from;
+	numframes = anims[ 0 ]->NumFrames();
+	if( numframes <= 0 || to < 0 || to >= numframes )
+	{
+		return;
+	}
+
+	frame = ( from < -1 ) ? -1 : from;
 	while( frame != to )
 	{
 		frame++;
 		if( frame >= numframes )
 		{
 			frame = 0;
+		}
+
+		// reloadAnims may reload a clip with more frames than frameLookup was sized for
+		if( frame >= frameLookup.Num() )
+		{
+			continue;
 		}
 
 		index = frameLookup[ frame ].firstCommand;
@@ -1297,11 +1313,13 @@ void idAnim::CallFrameCommands( idEntity* ent, int from, int to ) const
 						idStr particle = command.string->Right( command.string->Length() - index - 1 );
 						ent->ProcessEvent( &AI_StartEmitter, name.c_str(), modelDef->GetJointName( command.index ), particle.c_str() );
 					}
+					break;
 				}
 
 				case FC_STOP_EMITTER:
 				{
 					ent->ProcessEvent( &AI_StopEmitter, command.string->c_str() );
+					break;
 				}
 				case FC_FOOTSTEP :
 				{
@@ -1415,12 +1433,12 @@ int	idAnim::FindFrameForFrameCommand( frameCommandType_t framecommand, const fra
 	int numframes;
 	int end;
 
-	if( !frameCommands.Num() )
+	if( !frameCommands.Num() || !anims[ 0 ] || !frameLookup.Num() )
 	{
 		return -1;
 	}
 
-	numframes = anims[ 0 ]->NumFrames();
+	numframes = Min( anims[ 0 ]->NumFrames(), frameLookup.Num() );
 	for( frame = 0; frame < numframes; frame++ )
 	{
 		end = frameLookup[ frame ].firstCommand + frameLookup[ frame ].num;

@@ -58,6 +58,10 @@ enum animStat_t
 	ANIM_STAT_BUILT,
 	ANIM_STAT_TICKS,
 	ANIM_STAT_BUILT_TICKS,
+	ANIM_STAT_DECODE_TICKS,
+	ANIM_STAT_BLEND_TICKS,
+	ANIM_STAT_CONVERT_TICKS,
+	ANIM_STAT_HIERARCHY_TICKS,
 	ANIM_STAT_JOINTS,
 	ANIM_STAT_AF_OR_MOD,
 	ANIM_STAT_AF,
@@ -95,6 +99,10 @@ struct animFrameAcc_t
 	uint32	interpBacklerpZero;
 	uint32	interpBacklerpOne;
 	uint32	explicitSingleFrames;
+	uint64	decodeTicks;
+	uint64	blendTicks;
+	uint64	convertTicks;
+	uint64	hierarchyTicks;
 };
 
 static std::atomic<uint64>			s_animStats[ ANIM_STAT_COUNT ];
@@ -147,6 +155,14 @@ void AnimCensus_RecordExplicitSingle()
 	acc->explicitSingleFrames++;
 }
 
+// Called from idMD5Anim::GetInterpolatedFrame / GetSingleFrame (Anim.cpp) when g_skinProfile > 0.
+void AnimCensus_RecordDecodeTicks( uint64 ticks )
+{
+	animFrameAcc_t* acc = t_animFrameAcc;
+	if( acc == NULL ) { return; }
+	acc->decodeTicks += ticks;
+}
+
 struct animCreateFrameScope_t
 {
 	int				profileLevel;
@@ -194,6 +210,10 @@ struct animCreateFrameScope_t
 		if( isBuilt )
 		{
 			AnimAdd( s_animStats[ ANIM_STAT_BUILT_TICKS ], elapsed );
+			AnimAdd( s_animStats[ ANIM_STAT_DECODE_TICKS ], acc.decodeTicks );
+			AnimAdd( s_animStats[ ANIM_STAT_BLEND_TICKS ], acc.blendTicks );
+			AnimAdd( s_animStats[ ANIM_STAT_CONVERT_TICKS ], acc.convertTicks );
+			AnimAdd( s_animStats[ ANIM_STAT_HIERARCHY_TICKS ], acc.hierarchyTicks );
 			AnimAdd( s_animStats[ ANIM_STAT_JOINTS ], jointsProduced );
 			AnimAdd( s_animStats[ ANIM_STAT_AF ], hasAF ? 1 : 0 );
 			AnimAdd( s_animStats[ ANIM_STAT_JOINT_MOD ], hasJointMods ? 1 : 0 );
@@ -278,6 +298,13 @@ void AnimCensus_Print()
 					( unsigned long long )s[ ANIM_STAT_BUILT_TICKS ], ( double )s[ ANIM_STAT_BUILT_TICKS ] * tickToMs,
 					( double )s[ ANIM_STAT_TICKS ] * tickToUs / ( double )calls,
 					( built > 0 ) ? ( ( double )s[ ANIM_STAT_BUILT_TICKS ] * tickToUs / ( double )built ) : 0.0 );
+	const uint64 builtTicks = s[ ANIM_STAT_BUILT_TICKS ];
+	const double stagePct = ( builtTicks > 0 ) ? ( 100.0 / ( double )builtTicks ) : 0.0;
+	common->Printf( "  stages       : decode %.3f ms (%.1f%%), blend+ch %.3f ms (%.1f%%), convert %.3f ms (%.1f%%), hier+mods %.3f ms (%.1f%%)\n",
+					( double )s[ ANIM_STAT_DECODE_TICKS ] * tickToMs, ( double )s[ ANIM_STAT_DECODE_TICKS ] * stagePct,
+					( double )s[ ANIM_STAT_BLEND_TICKS ] * tickToMs, ( double )s[ ANIM_STAT_BLEND_TICKS ] * stagePct,
+					( double )s[ ANIM_STAT_CONVERT_TICKS ] * tickToMs, ( double )s[ ANIM_STAT_CONVERT_TICKS ] * stagePct,
+					( double )s[ ANIM_STAT_HIERARCHY_TICKS ] * tickToMs, ( double )s[ ANIM_STAT_HIERARCHY_TICKS ] * stagePct );
 	common->Printf( "  joints       : total %llu (avg %.1f/built) | afOrMod %llu/%llu (%.2f%%: af %llu, jointMod %llu)\n",
 					( unsigned long long )s[ ANIM_STAT_JOINTS ], ( built > 0 ) ? ( ( double )s[ ANIM_STAT_JOINTS ] / ( double )built ) : 0.0,
 					( unsigned long long )s[ ANIM_STAT_AF_OR_MOD ], ( unsigned long long )built,
@@ -1134,6 +1161,10 @@ void idAnimator::SetJointPos( jointHandle_t jointnum, jointModTransform_t transf
 		jointMod->transform_axis = JOINTMOD_NONE;
 		jointMods.Insert( jointMod, i );
 	}
+	else if( jointMod->transform_pos == transform_type && memcmp( &jointMod->pos, &pos, sizeof( idVec3 ) ) == 0 )
+	{
+		return;
+	}
 
 	jointMod->pos = pos;
 	jointMod->transform_pos = transform_type;
@@ -1143,7 +1174,6 @@ void idAnimator::SetJointPos( jointHandle_t jointnum, jointModTransform_t transf
 		entity->BecomeActive( TH_ANIMATE );
 	}
 	ForceUpdate();
-	BumpPoseVersion();
 }
 
 /*
@@ -1183,6 +1213,10 @@ void idAnimator::SetJointAxis( jointHandle_t jointnum, jointModTransform_t trans
 		jointMod->transform_pos = JOINTMOD_NONE;
 		jointMods.Insert( jointMod, i );
 	}
+	else if( jointMod->transform_axis == transform_type && memcmp( &jointMod->mat, &mat, sizeof( idMat3 ) ) == 0 )
+	{
+		return;
+	}
 
 	jointMod->mat = mat;
 	jointMod->transform_axis = transform_type;
@@ -1192,7 +1226,6 @@ void idAnimator::SetJointAxis( jointHandle_t jointnum, jointModTransform_t trans
 		entity->BecomeActive( TH_ANIMATE );
 	}
 	ForceUpdate();
-	BumpPoseVersion();
 }
 
 /*
@@ -1216,7 +1249,6 @@ void idAnimator::ClearJoint( jointHandle_t jointnum )
 			delete jointMods[ i ];
 			jointMods.RemoveIndex( i );
 			ForceUpdate();
-			BumpPoseVersion();
 			break;
 		}
 		else if( jointMods[ i ]->jointnum > jointnum )
@@ -1236,7 +1268,6 @@ void idAnimator::ClearAllJoints()
 	if( jointMods.Num() )
 	{
 		ForceUpdate();
-		BumpPoseVersion();
 	}
 	jointMods.DeleteContents( true );
 }
@@ -1681,7 +1712,6 @@ void idAnimator::FinishAFPose( int animNum, const idBounds& bounds, const int ti
 	AFPoseTime = time;
 
 	ForceUpdate();
-	BumpPoseVersion();
 }
 
 /*
@@ -1726,7 +1756,6 @@ void idAnimator::ClearAFPose()
 	if( AFPoseJoints.Num() )
 	{
 		ForceUpdate();
-		BumpPoseVersion();
 	}
 	AFPoseBlendWeight = 1.0f;
 	AFPoseJoints.SetNum( 0 );
@@ -1963,6 +1992,12 @@ bool idAnimator::CreateFrame( int currentTime, bool force )
 
 	hasAnim = false;
 
+	uint64 blendBlockStart = 0;
+	if( unlikely( profileLevel > 0 ) )
+	{
+		blendBlockStart = ( uint64 )Sys_GetClockTicks();
+	}
+
 	// blend the all channel
 	baseBlend = 0.0f;
 	blend = channels[ ANIMCHANNEL_ALL ];
@@ -2039,6 +2074,15 @@ bool idAnimator::CreateFrame( int currentTime, bool force )
 		hasAnim = true;
 	}
 
+	if( unlikely( profileLevel > 0 ) )
+	{
+		const uint64 blendBlockEnd = ( uint64 )Sys_GetClockTicks();
+		const uint64 blendBlockElapsed = ( blendBlockEnd > blendBlockStart ) ? ( blendBlockEnd - blendBlockStart ) : 0;
+		profileScope.acc.blendTicks = ( blendBlockElapsed > profileScope.acc.decodeTicks )
+									  ? ( blendBlockElapsed - profileScope.acc.decodeTicks )
+									  : 0;
+	}
+
 	if( !hasAnim && !jointMods.Num() )
 	{
 		// no animations were updated
@@ -2049,8 +2093,24 @@ bool idAnimator::CreateFrame( int currentTime, bool force )
 		return false;
 	}
 
+	uint64 stageTick = 0;
+	if( unlikely( profileLevel > 0 ) )
+	{
+		stageTick = ( uint64 )Sys_GetClockTicks();
+	}
+
 	// convert the joint quaternions to rotation matrices
 	SIMDProcessor->ConvertJointQuatsToJointMats( joints, jointFrame, numJoints );
+
+	if( unlikely( profileLevel > 0 ) )
+	{
+		const uint64 afterConvert = ( uint64 )Sys_GetClockTicks();
+		if( afterConvert > stageTick )
+		{
+			profileScope.acc.convertTicks += afterConvert - stageTick;
+		}
+		stageTick = afterConvert;
+	}
 
 	// check if we need to modify the origin (scan cleanly past any <= 0 entries)
 	for( j = 0; j < jointMods.Num() && jointMods[j]->jointnum <= 0; j++ )
@@ -2206,6 +2266,15 @@ bool idAnimator::CreateFrame( int currentTime, bool force )
 	// transform the rest of the hierarchy
 	SIMDProcessor->TransformJoints( joints, jointParent, i, numJoints - 1 );
 
+	if( unlikely( profileLevel > 0 ) )
+	{
+		const uint64 afterHierarchy = ( uint64 )Sys_GetClockTicks();
+		if( afterHierarchy > stageTick )
+		{
+			profileScope.acc.hierarchyTicks += afterHierarchy - stageTick;
+		}
+	}
+
 	// WP-F1: publish fresh monotonic pose version ONLY after joints are fully written
 	poseVersion.store( Anim_AllocPoseVersion(), std::memory_order_release );
 
@@ -2229,6 +2298,7 @@ void idAnimator::ForceUpdate()
 {
 	lastTransformTime = -1;
 	forceUpdate = true;
+	BumpPoseVersion();
 }
 
 /*

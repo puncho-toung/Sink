@@ -31,16 +31,18 @@ If you have questions concerning this license or the applicable additional terms
 #ifndef __VERTEXCACHE_H__
 #define __VERTEXCACHE_H__
 
+#include <atomic>
+
 #if 1
 
 	// RB: quadruppled static memory limits for custom content
 
 	const int VERTCACHE_INDEX_MEMORY_PER_FRAME = 31 * 1024 * 1024;
 	const int VERTCACHE_VERTEX_MEMORY_PER_FRAME = 31 * 1024 * 1024;
-	//puncho start - ai-harness: 2560 KB (was 1280 KB). The joint buffer is a structured SRV bound at an offset, so
-	// no 64 KB constant-buffer limit applies; the only cost is NUM_FRAME_DATA x this much host-visible memory.
-	// A skinned monster with its head uploads about 3.1 KB per frame (256 B alignment): 256 KB overflowed at
-	// about 85 in view with "Out of joint buffer cache" (a map-dropping idLib::Error), this holds about 800.
+	//puncho start - ai-harness: 2560 KB (was 1280 KB). The joint buffer is a StructuredBuffer<float4> bound as
+	// nvrhi::EntireBuffer on t11 (F9 / WP-SK1) with per-draw vec4 offsets in RENDERPARM_JOINT_OFFSET, so no 64 KB
+	// constant-buffer limit or 256 B uniform-buffer alignment applies; allocations use JOINT_CACHE_ALIGN (16 B).
+	// A skinned monster with its head (e.g. zombie guard + head) uploads ~4.9 KB per frame, so 2560 KB holds ~535 active palettes without overflow.
 	const int VERTCACHE_JOINT_MEMORY_PER_FRAME = 2560 * 1024;
 	//puncho end
 
@@ -332,6 +334,42 @@ enum cacheType_t
 	CACHE_JOINT
 };
 
+// WP-SK1-delta: atomic per-frame joint memory counter supporting non-throwing CAS reservation (TryAllocJoint)
+struct jointMemCounter_t
+{
+	std::atomic<int> value{ 0 };
+
+	int GetValue() const
+	{
+		return value.load( std::memory_order_relaxed );
+	}
+	void SetValue( int v )
+	{
+		value.store( v, std::memory_order_relaxed );
+	}
+	int Add( int delta )
+	{
+		return value.fetch_add( delta, std::memory_order_relaxed ) + delta;
+	}
+	bool TryReserve( int alignedBytes, int64 maxEndBytes, int& outOffset )
+	{
+		int cur = value.load( std::memory_order_relaxed );
+		for( ;; )
+		{
+			const int64 endPos = ( int64 )cur + ( int64 )alignedBytes;
+			if( endPos > maxEndBytes )
+			{
+				return false;
+			}
+			if( value.compare_exchange_weak( cur, ( int )endPos, std::memory_order_relaxed, std::memory_order_relaxed ) )
+			{
+				outOffset = cur;
+				return true;
+			}
+		}
+	}
+};
+
 struct geoBufferSet_t
 {
 	idIndexBuffer			indexBuffer;
@@ -342,8 +380,8 @@ struct geoBufferSet_t
 	byte* 					mappedJointBase;
 	idSysInterlockedInteger	indexMemUsed;
 	idSysInterlockedInteger	vertexMemUsed;
-	idSysInterlockedInteger	jointMemUsed;
-	int						allocations;	// number of index and vertex allocations combined
+	jointMemCounter_t		jointMemUsed;
+	idSysInterlockedInteger	allocations;	// number of index, vertex and joint allocations combined
 };
 
 //puncho start - static arena (P2b.1.8): one static set's bookkeeping, staticSets[ CACHE_VERTEX ], [ CACHE_INDEX ]; high
@@ -393,6 +431,8 @@ enum
 class idVertexCache
 {
 public:
+	static constexpr int JOINT_CACHE_ALIGN = 16;
+
 	void			Init( int uniformBufferOffsetAlignment, nvrhi::ICommandList* commandList );
 	void			Shutdown();
 	void			PurgeAll( nvrhi::ICommandList* commandList );
@@ -441,7 +481,8 @@ public:
 	// this data is only valid for one frame of rendering
 	vertCacheHandle_t	AllocVertex( const void* data, int num, size_t size = sizeof( idDrawVert ), nvrhi::ICommandList* commandList = nullptr );
 	vertCacheHandle_t	AllocIndex( const void* data, int num, size_t size = sizeof( triIndex_t ), nvrhi::ICommandList* commandList = nullptr );
-	vertCacheHandle_t	AllocJoint( const void* data, int num, size_t size = sizeof( idJointMat ), nvrhi::ICommandList* commandList = nullptr );
+	// WP-SK1-delta: non-throwing atomic per-frame joint allocation (returns 0 on overflow)
+	vertCacheHandle_t	TryAllocJoint( const void* data, int num, size_t size = sizeof( idJointMat ), nvrhi::ICommandList* commandList = NULL, int64 reserveBytes = 0 );
 
 	// this data is valid until the next map load
 	vertCacheHandle_t	AllocStaticVertex( const void* data, int bytes, nvrhi::ICommandList* commandList );

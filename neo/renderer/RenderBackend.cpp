@@ -147,6 +147,18 @@ void idRenderBackend::MarkBackendPass( backendPass_t nextPass )
 	currentPass = nextPass;
 }
 
+void idRenderBackend::ClearGeometryBufferCache()
+{
+	currentVertexBuffer = nullptr;
+	currentIndexBuffer = nullptr;
+	currentJointBuffer = nullptr;
+	currentVertexOffset = 0;
+	currentIndexOffset = 0;
+	currentIndexFormat = nvrhi::Format::R16_UINT;
+	currentJointOffset = 0;
+	preSkinManager.ClearComputeBindingSets();
+}
+
 idCVar r_drawEyeColor( "r_drawEyeColor", "0", CVAR_RENDERER | CVAR_BOOL, "Draw a colored box, red = left eye, blue = right eye, grey = non-stereo" );
 // ---- TRACK J ( WP-J17 ): the colour resolve's weight, a developer's comparison ( msaa_resolve.ps.hlsl ) ----
 idCVar r_msaaResolve( "r_msaaResolve", "2", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "developer, WP-J17: MSAA's colour resolve: 2 = matched to the tone curve ( the samples' tonemapped mean, made linear again ), 1 = each sample weighted 1 / ( 1 + E max( r, g, b ) ) ( the timing prototype's ), 0 = the plain mean", 0, 2 );
@@ -1299,6 +1311,51 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 
 	// ---- TRACK K ( WP-K4 ): whether this view records the reflections' inputs ----
 	SsrViewBegin( _viewDef, is3D );
+
+	// ---- WP-SK2 (O2-3): unified GPU compute pre-skinning (before SsrRtPass so RT sees freshly pre-skinned verts) ----
+	if( is3D && ( r_skinCompute.GetBool() || preSkinManager.IsActive() ) )
+	{
+		renderLog.OpenBlock( "PreSkin" );
+		const bool recordGpuTimer = ( skinProfileMode > 0 ) && _viewDef->isMainView && glConfig.timerQueryAvailable &&
+									( preSkinTimerSlot >= 0 && preSkinTimerSlot < ( int )NUM_FRAME_DATA ) &&
+									!preSkinTimerUsed[preSkinTimerSlot];
+		nvrhi::ITimerQuery* gpuQuery = nullptr;
+		if( recordGpuTimer )
+		{
+			nvrhi::IDevice* const dev = ( deviceManager != NULL ) ? deviceManager->GetDevice() : NULL;
+			if( !preSkinTimerQueries[preSkinTimerSlot] && dev != NULL )
+			{
+				preSkinTimerQueries[preSkinTimerSlot] = dev->createTimerQuery();
+			}
+			gpuQuery = preSkinTimerQueries[preSkinTimerSlot].Get();
+			if( gpuQuery != nullptr )
+			{
+				commandList->beginTimerQuery( gpuQuery );
+			}
+		}
+		const uint64 preSkinStartUs = ( skinProfileMode > 0 ) ? Sys_Microseconds() : 0ull;
+		const bool preSkinnedAny = preSkinManager.PreSkinView( commandList, _viewDef );
+		if( skinProfileMode > 0 )
+		{
+			const uint64 preSkinEndUs = Sys_Microseconds();
+			if( preSkinEndUs > preSkinStartUs )
+			{
+				pc.cpuPreSkinMicroSec += ( preSkinEndUs - preSkinStartUs );
+			}
+		}
+		if( gpuQuery != nullptr )
+		{
+			commandList->endTimerQuery( gpuQuery );
+			preSkinTimerUsed[preSkinTimerSlot] = true;
+		}
+		if( preSkinnedAny || gpuQuery != nullptr )
+		{
+			ResetGraphicsStateCache();
+		}
+		renderLog.CloseBlock();
+	}
+	// ---- END WP-SK2 ----
+
 	if( is3D && ( ssrView || pprOpaqueView ) && ssrRtPass != nullptr && r_ssrRtFallback.GetBool() && ssrRtPass->IsValid() && _viewDef->ssrRtView != NULL )
 	{
 		if( ssrRtPass->PrebuildNewModels( commandList, _viewDef ) )

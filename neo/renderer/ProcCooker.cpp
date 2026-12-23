@@ -2509,16 +2509,17 @@ bool ReadUbcProcNodesFromPath( const char* procRelPath,
 		return false;
 	}
 
-	// 1. Probe primary maps/<map>.proc via OpenFileReadFromLayer (never steals Prefetch_Take)
+	// 1. Probe primary maps/<map>.proc via ReadFilePrefix (zero full-file LZ4 decode on text .proc, never steals Prefetch_Take)
 	const int procLayer = fileSystem->GetFileLayer( procRelPath );
 	if( procLayer >= 0 )
 	{
-		idFileLocal procFile( fileSystem->OpenFileReadFromLayer( procRelPath, procLayer ) );
-		if( procFile != NULL )
+		byte magic[ 4 ] = {};
+		const bool procIsUbc = ( fileSystem->ReadFilePrefix( procRelPath, magic, 4, procLayer ) == 4 &&
+								 std::memcmp( magic, UBC_MAGIC, 4 ) == 0 );
+		if( procIsUbc )
 		{
-			byte magic[ 4 ] = {};
-			const bool procIsUbc = ( procFile->Read( magic, 4 ) == 4 && std::memcmp( magic, UBC_MAGIC, 4 ) == 0 );
-			if( procIsUbc )
+			idFileLocal procFile( fileSystem->OpenFileReadFromLayer( procRelPath, procLayer ) );
+			if( procFile != NULL )
 			{
 				outWasUbc = true;
 				if( checkMinFileTime && procFile->Timestamp() < minFileTime )
@@ -2534,7 +2535,12 @@ bool ReadUbcProcNodesFromPath( const char* procRelPath,
 				common->Warning( "ReadUbcProcNodesFromPath(%s): %s", procRelPath, err.c_str() );
 				return false;
 			}
-			else if( checkMinFileTime && procFile->Timestamp() < minFileTime )
+		}
+		else if( checkMinFileTime )
+		{
+			ID_TIME_T procTime = FILE_NOT_FOUND_TIMESTAMP;
+			fileSystem->ReadFile( procRelPath, NULL, &procTime );
+			if( procTime != FILE_NOT_FOUND_TIMESTAMP && procTime < minFileTime )
 			{
 				outTooOld = true;
 				return false;

@@ -11,6 +11,8 @@
 // USE_STEAMAUDIO_BAKE keeps the command and the stub of BakeAcoustics (C-SB49).
 #if !defined( DMAP )
 
+#include "../../framework/AtomicFileStage.h"
+
 #if defined( USE_STEAMAUDIO_BAKE )
 
 //puncho - SB2-B: the bake step's library table (phonon.h), the estimator and the phase slot
@@ -2471,7 +2473,29 @@ bool BakeAcoustics( const char* mapName, bool fast )
 		map = map.Right( map.Length() - 5 );
 	}
 
-	fileSystem->RemoveFile( va( "maps/%s.sndbake.tmp", map.c_str() ) );	//puncho - SB2-B (R-SB2-25): a kill can leave one
+	const idStr bakeFinal = va( "maps/%s.sndbake", map.c_str() );
+	fileSystem->RemoveFile( va( "%s.tmp", bakeFinal.c_str() ) );	//puncho - SB2-B (R-SB2-25): a kill can leave one
+	{
+		idStr bakeDir = bakeFinal;
+		bakeDir.StripFilename();
+		idStr bakePrefix = bakeFinal;
+		bakePrefix.StripPath();
+		bakePrefix += ".tmp.";
+		idFileList* orphans = fileSystem->ListFiles( bakeDir.c_str(), ".tmp.*", false, true );
+		if( orphans != NULL )
+		{
+			for( int i = 0; i < orphans->GetNumFiles(); i++ )
+			{
+				idStr entryBase = orphans->GetFile( i );
+				entryBase.StripPath();
+				if( entryBase.Icmpn( bakePrefix.c_str(), bakePrefix.Length() ) == 0 )
+				{
+					fileSystem->RemoveFile( orphans->GetFile( i ) );
+				}
+			}
+			fileSystem->FreeFileList( orphans );
+		}
+	}
 
 	// refused before the scope object exists, so the owning run's flag stays set
 	if( acousticBakeRunning )
@@ -2679,6 +2703,7 @@ void BakeAcoustics_f( const idCmdArgs& args )
 
 	common->ClearWarnings( "running bakeAcoustics" );
 	{
+		idScopedAtomicToolMode toolModeGuard;
 		idScopedRefreshOnPrint refreshGuard;
 		BakeAcoustics( map.c_str(), fast );
 	}

@@ -43,6 +43,8 @@ If you have questions concerning this license or the applicable additional terms
 #include "RenderCommon.h"
 #include "DXT/DXTCodec.h"
 #include "Color/ColorSpace.h"
+#include "../framework/AtomicFileStage.h"
+#include "../framework/PositionedIO.h"
 
 #include "../libs/mesa/format_r11g11b10f.h"
 
@@ -1432,37 +1434,65 @@ ID_TIME_T idBinaryImage::WriteGeneratedFile( ID_TIME_T sourceFileTime )
 {
 	idStr binaryFileName;
 	MakeGeneratedFileName( binaryFileName );
-	idFileLocal file( fileSystem->OpenFileWrite( binaryFileName, "fs_basepath" ) );
-	if( file == NULL )
+	if( cvarSystem->GetCVarInteger( "fs_resourceLoadPriority" ) == 1 &&
+		FS_LayerPackHoldsFile( binaryFileName, fileSystem->GetWriteLayer() ) )
+	{
+		return FILE_NOT_FOUND_TIMESTAMP;
+	}
+
+	idAtomicFileStage stage;
+	if( !stage.BeginRelative( binaryFileName, "fs_basepath", false ) )
 	{
 		idLib::Warning( "idBinaryImage: Could not open file '%s'", binaryFileName.c_str() );
 		return FILE_NOT_FOUND_TIMESTAMP;
 	}
+	idFile* file = stage.GetFile();
 	//idLib::Printf( "Writing %s: %ix%i\n", binaryFileName.c_str(), fileData.width, fileData.height );
 
 	fileData.headerMagic = BImageMagicForFormat( fileData.format == FMT_BC7 || fileData.format == FMT_BC7_SRGB );
 	fileData.sourceFileTime = sourceFileTime;
 
-	file->WriteBig( fileData.sourceFileTime );
-	file->WriteBig( fileData.headerMagic );
-	file->WriteBig( fileData.textureType );
-	file->WriteBig( fileData.format );
-	file->WriteBig( fileData.colorFormat );
-	file->WriteBig( fileData.width );
-	file->WriteBig( fileData.height );
-	file->WriteBig( fileData.numLevels );
+	bool writeOk =
+		file->WriteBig( fileData.sourceFileTime ) == sizeof( fileData.sourceFileTime ) &&
+		file->WriteBig( fileData.headerMagic ) == sizeof( fileData.headerMagic ) &&
+		file->WriteBig( fileData.textureType ) == sizeof( fileData.textureType ) &&
+		file->WriteBig( fileData.format ) == sizeof( fileData.format ) &&
+		file->WriteBig( fileData.colorFormat ) == sizeof( fileData.colorFormat ) &&
+		file->WriteBig( fileData.width ) == sizeof( fileData.width ) &&
+		file->WriteBig( fileData.height ) == sizeof( fileData.height ) &&
+		file->WriteBig( fileData.numLevels ) == sizeof( fileData.numLevels );
 
-	for( int i = 0; i < images.Num(); i++ )
+	for( int i = 0; writeOk && i < images.Num(); i++ )
 	{
 		idBinaryImageData& img = images[ i ];
-		file->WriteBig( img.level );
-		file->WriteBig( img.destZ );
-		file->WriteBig( img.width );
-		file->WriteBig( img.height );
-		file->WriteBig( img.dataSize );
-		file->Write( img.data, img.dataSize );
+		if( img.dataSize < 0 || ( img.dataSize > 0 && img.data == NULL ) )
+		{
+			writeOk = false;
+			break;
+		}
+		writeOk =
+			file->WriteBig( img.level ) == sizeof( img.level ) &&
+			file->WriteBig( img.destZ ) == sizeof( img.destZ ) &&
+			file->WriteBig( img.width ) == sizeof( img.width ) &&
+			file->WriteBig( img.height ) == sizeof( img.height ) &&
+			file->WriteBig( img.dataSize ) == sizeof( img.dataSize ) &&
+			( img.dataSize == 0 || file->Write( img.data, img.dataSize ) == img.dataSize );
 	}
-	return file->Timestamp();
+
+	const idStr finalOSPath = stage.GetFinalOSPath();
+	if( !writeOk || !stage.Commit() )
+	{
+		stage.Abort();
+		idLib::Warning( "idBinaryImage: Failed writing file '%s'", binaryFileName.c_str() );
+		return FILE_NOT_FOUND_TIMESTAMP;
+	}
+
+	fsStat64_t st;
+	if( FS_Stat64( finalOSPath.c_str(), st ) )
+	{
+		return st.mtime;
+	}
+	return FILE_NOT_FOUND_TIMESTAMP;
 }
 
 // ---- VB ( light image banding, 2026-12-02 ) ----
@@ -1750,7 +1780,11 @@ Load the preprocessed image from the generated folder.
 */
 bool idBinaryImage::LoadFromGeneratedFile( idFile* bFile, ID_TIME_T sourceTimeStamp )
 {
-	if( bFile->Read( &fileData, sizeof( fileData ) ) <= 0 )
+	if( bFile == NULL )
+	{
+		return false;
+	}
+	if( bFile->Read( &fileData, sizeof( fileData ) ) != ( int )sizeof( fileData ) )
 	{
 		return false;
 	}
@@ -1764,7 +1798,8 @@ bool idBinaryImage::LoadFromGeneratedFile( idFile* bFile, ID_TIME_T sourceTimeSt
 	swap.Big( fileData.height );
 	swap.Big( fileData.numLevels );
 
-	if( fileData.headerMagic != BIMAGE_MAGIC_BFG && fileData.headerMagic != BIMAGE_MAGIC && fileData.headerMagic != BIMAGE_MAGIC_BC7 )
+	const unsigned int hdrMagic = ( unsigned int )fileData.headerMagic;
+	if( hdrMagic != BIMAGE_MAGIC_BFG && hdrMagic != BIMAGE_MAGIC && hdrMagic != BIMAGE_MAGIC_BC7 )
 	{
 		return false;
 	}
@@ -1776,10 +1811,33 @@ bool idBinaryImage::LoadFromGeneratedFile( idFile* bFile, ID_TIME_T sourceTimeSt
 	}
 	// RB end
 
+	static constexpr int BIMAGE_MAX_DIM = 32768;
+	static constexpr int BIMAGE_MAX_LEVELS = 16;
+	static constexpr int BIMAGE_MAX_DISK_BYTES = 256 * 1024 * 1024;
+	static constexpr int64 BIMAGE_MAX_ALLOC_BYTES = 512LL * 1024LL * 1024LL;
+
+	if( ( fileData.textureType != DTT_2D && fileData.textureType != DTT_CUBIC ) ||
+		fileData.format <= FMT_NONE || fileData.format > FMT_BC7_SRGB ||
+		BitsForFormat( ( textureFormat_t )fileData.format ) <= 0 ||
+		fileData.colorFormat < CFM_DEFAULT || fileData.colorFormat > CFM_NORMAL_DXT5_NV ||
+		fileData.width <= 0 || fileData.width > BIMAGE_MAX_DIM ||
+		fileData.height <= 0 || fileData.height > BIMAGE_MAX_DIM ||
+		fileData.numLevels <= 0 || fileData.numLevels > BIMAGE_MAX_LEVELS )
+	{
+		images.Clear();
+		return false;
+	}
+
 	int numImages = fileData.numLevels;
 	if( fileData.textureType == DTT_CUBIC )
 	{
 		numImages *= 6;
+	}
+
+	if( !CacheFile_Fits( bFile, numImages, ( int64 )sizeof( bimageImage_t ) + 1, BIMAGE_MAX_LEVELS * 6 ) )
+	{
+		images.Clear();
+		return false;
 	}
 
 	images.SetNum( numImages );
@@ -1789,8 +1847,9 @@ bool idBinaryImage::LoadFromGeneratedFile( idFile* bFile, ID_TIME_T sourceTimeSt
 	for( int i = 0; i < numImages; i++ )
 	{
 		idBinaryImageData& img = images[ i ];
-		if( bFile->Read( &img, sizeof( bimageImage_t ) ) <= 0 )
+		if( bFile->Read( &img, sizeof( bimageImage_t ) ) != ( int )sizeof( bimageImage_t ) )
 		{
+			images.Clear();
 			return false;
 		}
 		idSwapClass<bimageImage_t> swap;
@@ -1799,14 +1858,28 @@ bool idBinaryImage::LoadFromGeneratedFile( idFile* bFile, ID_TIME_T sourceTimeSt
 		swap.Big( img.width );
 		swap.Big( img.height );
 		swap.Big( img.dataSize );
-		assert( img.level >= 0 && img.level < fileData.numLevels );
-		assert( img.destZ == 0 || fileData.textureType == DTT_CUBIC );
-		assert( img.dataSize > 0 );
+
+		if( img.level < 0 || img.level >= fileData.numLevels ||
+			img.destZ < 0 || ( img.destZ != 0 && fileData.textureType != DTT_CUBIC ) ||
+			( fileData.textureType == DTT_CUBIC && img.destZ >= 6 ) ||
+			img.width <= 0 || img.width > BIMAGE_MAX_DIM ||
+			img.height <= 0 || img.height > BIMAGE_MAX_DIM ||
+			img.dataSize <= 0 || img.dataSize > BIMAGE_MAX_DISK_BYTES ||
+			( int64 )img.dataSize > CacheFile_BytesLeft( bFile ) )
+		{
+			images.Clear();
+			return false;
+		}
 
 		// DXT images need to be padded to 4x4 block sizes, but the original image
 		// sizes are still retained, so the stored data size may be larger than
 		// just the multiplication of dimensions
-		assert( img.dataSize >= img.width * img.height * BitsForFormat( ( textureFormat_t )fileData.format ) / 8 );
+		const int64 minRawBytes = ( ( int64 )img.width * ( int64 )img.height * ( int64 )BitsForFormat( ( textureFormat_t )fileData.format ) ) / 8;
+		if( ( int64 )img.dataSize < minRawBytes )
+		{
+			images.Clear();
+			return false;
+		}
 
 #if ( defined( __APPLE__ ) && defined( USE_VULKAN ) ) || defined( USE_NVRHI )
 		int imgfile_dataSize = img.dataSize;
@@ -1814,31 +1887,63 @@ bool idBinaryImage::LoadFromGeneratedFile( idFile* bFile, ID_TIME_T sourceTimeSt
 		// SRS - Allocate 2x memory to prepare for in-place conversion from FMT_RGB565 to FMT_RGBA8
 		if( ( textureFormat_t )fileData.format == FMT_RGB565 )
 		{
-			img.Alloc( img.dataSize * 2 );
+			const int mipWidth = Max( img.width, Max( 1, fileData.width >> img.level ) );
+			const int mipHeight = Max( img.height, Max( 1, fileData.height >> img.level ) );
+			const int rowPitch = GetRowPitch( FMT_RGB565, mipWidth );
+			const int64 minDiskBytes = ( int64 )rowPitch * ( int64 )mipHeight;
+			if( rowPitch <= 0 || mipHeight <= 0 || ( imgfile_dataSize & 1 ) != 0 ||
+				( int64 )imgfile_dataSize < minDiskBytes || imgfile_dataSize > ( BIMAGE_MAX_DISK_BYTES / 2 ) )
+			{
+				images.Clear();
+				return false;
+			}
+			img.Alloc( imgfile_dataSize * 2 );
 		}
 		// SRS - For compressed formats, match allocation to what NVRHI expects for the texture's mip variants
 		else if( ( textureFormat_t )fileData.format == FMT_DXT1 || ( textureFormat_t )fileData.format == FMT_DXT5 || ( textureFormat_t )fileData.format == FMT_BC6H || ( textureFormat_t )fileData.format == FMT_BC7 || ( textureFormat_t )fileData.format == FMT_BC7_SRGB )
 		{
-			int rowPitch = GetRowPitch( ( textureFormat_t )fileData.format, img.width );
+			const int rowPitch = GetRowPitch( ( textureFormat_t )fileData.format, img.width );
 			// ---- MS ( M2 ) ----
-			int mipRows = ( Max( 1, Max( img.height, ( ( fileData.height + 3 ) & ~3 ) >> img.level ) ) + 3 ) / 4;
+			const int mipRows = ( Max( 1, Max( img.height, ( ( fileData.height + 3 ) & ~3 ) >> img.level ) ) + 3 ) / 4;
 			// ---- END MS ----
-			img.Alloc( Max( img.dataSize, rowPitch * mipRows ) );
+			const int64 paddedBytes = ( int64 )rowPitch * ( int64 )mipRows;
+			const int64 allocBytes = Max( ( int64 )imgfile_dataSize, paddedBytes );
+			if( rowPitch <= 0 || mipRows <= 0 || allocBytes <= 0 || allocBytes > BIMAGE_MAX_ALLOC_BYTES )
+			{
+				images.Clear();
+				return false;
+			}
+			img.Alloc( ( int )allocBytes );
 		}
 		else
 		{
-			img.Alloc( img.dataSize );
+			const int mipWidth = Max( img.width, Max( 1, fileData.width >> img.level ) );
+			const int mipHeight = Max( img.height, Max( 1, fileData.height >> img.level ) );
+			const int rowPitch = GetRowPitch( ( textureFormat_t )fileData.format, mipWidth );
+			const int64 minDiskBytes = ( int64 )rowPitch * ( int64 )mipHeight;
+			if( rowPitch <= 0 || mipHeight <= 0 || ( int64 )imgfile_dataSize < minDiskBytes )
+			{
+				images.Clear();
+				return false;
+			}
+			img.Alloc( imgfile_dataSize );
 		}
 
 		if( img.data == NULL )
 		{
+			images.Clear();
 			return false;
 		}
 
 		// SRS - Read image data using actual on-disk data size
-		if( bFile->Read( img.data, imgfile_dataSize ) <= 0 )
+		if( bFile->Read( img.data, imgfile_dataSize ) != imgfile_dataSize )
 		{
+			images.Clear();
 			return false;
+		}
+		if( img.dataSize > imgfile_dataSize && ( textureFormat_t )fileData.format != FMT_RGB565 )
+		{
+			memset( img.data + imgfile_dataSize, 0, ( size_t )( img.dataSize - imgfile_dataSize ) );
 		}
 
 		// SRS - Convert FMT_RGB565 16-bits to FMT_RGBA8 32-bits in place using pre-allocated space
@@ -1865,7 +1970,7 @@ bool idBinaryImage::LoadFromGeneratedFile( idFile* bFile, ID_TIME_T sourceTimeSt
 				img.data[pixelIndex * 2 + 3] = 0xFF;
 			}
 			// ---- VB ( light image banding ) ----
-			if( image_lightDeband.GetBool() )
+			if( image_lightDeband.GetBool() && ( int64 )img.dataSize >= ( int64 )img.width * ( int64 )img.height * 4 )
 			{
 				R_DebandRGB565Level( img.data, img.width, img.height );
 			}
@@ -1877,11 +1982,13 @@ bool idBinaryImage::LoadFromGeneratedFile( idFile* bFile, ID_TIME_T sourceTimeSt
 		img.Alloc( img.dataSize );
 		if( img.data == NULL )
 		{
+			images.Clear();
 			return false;
 		}
 
-		if( bFile->Read( img.data, img.dataSize ) <= 0 )
+		if( bFile->Read( img.data, img.dataSize ) != img.dataSize )
 		{
+			images.Clear();
 			return false;
 		}
 #endif

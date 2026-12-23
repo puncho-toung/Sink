@@ -737,6 +737,12 @@ idRenderBackend::idRenderBackend()
 	//puncho
 	concurrencyStats = false;
 	skinProfileMode = 0;
+	for( uint32 s = 0; s < NUM_FRAME_DATA; s++ )
+	{
+		preSkinTimerUsed[s] = false;
+		preSkinTimerFrame[s] = -1000;
+	}
+	preSkinTimerSlot = 0;
 	passStartMicroSec = 0;
 	passStartDraws = 0;
 	currentPass = BP_START;

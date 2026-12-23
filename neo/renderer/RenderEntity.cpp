@@ -43,6 +43,10 @@ idRenderEntityLocal::idRenderEntityLocal()
 	lastModifiedFrameNum	= 0;
 	dynamicModel			= NULL;
 	dynamicModelFrameCount	= 0;
+	dynamicModelGameTime	= -1;
+	callbackGameTime		= -1;
+	prepareTraceFrameCount	= 0;
+	prepareTraceGameTime	= -1;
 	cachedDynamicModel		= NULL;
 	dynamicModelGpuSkinned	= false;
 	for( int i = 0; i < 3; i++ )

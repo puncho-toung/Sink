@@ -30,7 +30,19 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 #include "../renderer/Font.h"
 #include "../renderer/Image.h"
+#include "../framework/AtomicFileStage.h"
 //#include "../../libs/rapidjson/include/rapidjson/document.h"
+
+bool SWFSprite_ReadChecked( idSWFSprite* sprite, idFile* f );
+bool SWFSprite_WriteChecked( idSWFSprite* sprite, idFile* f );
+
+static bool SWF_WriteStringChecked( idFile* f, const char* s )
+{
+	const char* str = ( s != NULL ) ? s : "";
+	const int len = idStr::Length( str );
+	return f->WriteInt( len ) == ( int )sizeof( len ) &&
+		( len == 0 || f->Write( str, len ) == len );
+}
 
 using namespace rapidjson;
 
@@ -404,28 +416,44 @@ idSWF::LoadBinary
 */
 bool idSWF::LoadBinary( const char* bfilename, ID_TIME_T sourceTimeStamp )
 {
-	idFile* f = fileSystem->OpenFileReadMemory( bfilename );
-	if( f == NULL || f->Length() <= 0 )
+	idFileLocal f( fileSystem->OpenFileReadMemory( bfilename ) );
+	if( f == NULL || f->Length64() < ( int64 )( sizeof( uint32 ) + sizeof( ID_TIME_T ) ) )
 	{
 		return false;
 	}
 
+	auto failReset = [ this ]() -> bool
+	{
+		dictionary.Clear();
+		delete mainsprite;
+		mainsprite = new( TAG_SWF ) idSWFSprite( this );
+		frameWidth = 0;
+		frameHeight = 0;
+		frameRate = 0;
+		return false;
+	};
+
 	uint32 magic = 0;
 	ID_TIME_T btimestamp = 0;
-	f->ReadBig( magic );
-	f->ReadBig( btimestamp );
+	if( f->ReadBig( magic ) != sizeof( magic ) ||
+		f->ReadBig( btimestamp ) != sizeof( btimestamp ) )
+	{
+		return false;
+	}
 
 	// RB: source might be from .resources, so we ignore the time stamp and assume a release build
 	if( magic != BSWF_MAGIC || ( !fileSystem->InProductionMode() && ( sourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP ) && ( sourceTimeStamp != 0 ) && ( sourceTimeStamp != btimestamp ) ) )
 	{
-		delete f;
 		return false;
 	}
 	// RB end
 
-	f->ReadBig( frameWidth );
-	f->ReadBig( frameHeight );
-	f->ReadBig( frameRate );
+	if( f->ReadBig( frameWidth ) != sizeof( frameWidth ) ||
+		f->ReadBig( frameHeight ) != sizeof( frameHeight ) ||
+		f->ReadBig( frameRate ) != sizeof( frameRate ) )
+	{
+		return failReset();
+	}
 
 	if( mouseX == -1 )
 	{
@@ -437,21 +465,36 @@ bool idSWF::LoadBinary( const char* bfilename, ID_TIME_T sourceTimeStamp )
 		mouseY = ( frameHeight / 2 );
 	}
 
-	mainsprite->Read( f );
+	if( !SWFSprite_ReadChecked( mainsprite, f ) )
+	{
+		return failReset();
+	}
 
 	int num = 0;
-	f->ReadBig( num );
+	if( f->ReadBig( num ) != sizeof( num ) ||
+		!CacheFile_Fits( f, num, ( int64 )sizeof( swfDictType_t ), ( 1 << 20 ) ) )
+	{
+		return failReset();
+	}
 	dictionary.SetNum( num );
 	for( int i = 0; i < dictionary.Num(); i++ )
 	{
-		f->ReadBig( dictionary[i].type );
+		if( f->ReadBig( dictionary[i].type ) != sizeof( dictionary[i].type ) )
+		{
+			return failReset();
+		}
 		switch( dictionary[i].type )
 		{
+			case SWF_DICT_NULL:
+				break;
 			case SWF_DICT_IMAGE:
 			{
 				idStr imageName;
-				f->ReadString( imageName );
-				if( imageName[0] == '.' )
+				if( !CacheFile_ReadString( f, imageName, MAX_OSPATH ) )
+				{
+					return failReset();
+				}
+				if( !imageName.IsEmpty() && imageName[0] == '.' )
 				{
 					// internal image in the atlas
 					dictionary[i].material = NULL;
@@ -460,14 +503,20 @@ bool idSWF::LoadBinary( const char* bfilename, ID_TIME_T sourceTimeStamp )
 				{
 					dictionary[i].material = declManager->FindMaterial( imageName );
 				}
-				for( int j = 0 ; j < 2 ; j++ )
+				for( int j = 0; j < 2; j++ )
 				{
-					f->ReadBig( dictionary[i].imageSize[j] );
-					f->ReadBig( dictionary[i].imageAtlasOffset[j] );
+					if( f->ReadBig( dictionary[i].imageSize[j] ) != sizeof( dictionary[i].imageSize[j] ) ||
+						f->ReadBig( dictionary[i].imageAtlasOffset[j] ) != sizeof( dictionary[i].imageAtlasOffset[j] ) )
+					{
+						return failReset();
+					}
 				}
-				for( int j = 0 ; j < 4 ; j++ )
+				for( int j = 0; j < 4; j++ )
 				{
-					f->ReadBig( dictionary[i].channelScale[j] );
+					if( f->ReadBig( dictionary[i].channelScale[j] ) != sizeof( dictionary[i].channelScale[j] ) )
+					{
+						return failReset();
+					}
 				}
 				break;
 			}
@@ -476,66 +525,135 @@ bool idSWF::LoadBinary( const char* bfilename, ID_TIME_T sourceTimeStamp )
 			{
 				dictionary[i].shape = new( TAG_SWF ) idSWFShape;
 				idSWFShape* shape = dictionary[i].shape;
-				f->ReadBig( shape->startBounds.tl );
-				f->ReadBig( shape->startBounds.br );
-				f->ReadBig( shape->endBounds.tl );
-				f->ReadBig( shape->endBounds.br );
-				f->ReadBig( num );
+				if( f->ReadBig( shape->startBounds.tl ) != sizeof( shape->startBounds.tl ) ||
+					f->ReadBig( shape->startBounds.br ) != sizeof( shape->startBounds.br ) ||
+					f->ReadBig( shape->endBounds.tl ) != sizeof( shape->endBounds.tl ) ||
+					f->ReadBig( shape->endBounds.br ) != sizeof( shape->endBounds.br ) )
+				{
+					return failReset();
+				}
+				if( f->ReadBig( num ) != sizeof( num ) ||
+					!CacheFile_Fits( f, num, 64, 65536 ) )
+				{
+					return failReset();
+				}
 				shape->fillDraws.SetNum( num );
 				for( int d = 0; d < shape->fillDraws.Num(); d++ )
 				{
 					idSWFShapeDrawFill& fillDraw = shape->fillDraws[d];
-					f->ReadBig( fillDraw.style.type );
-					f->ReadBig( fillDraw.style.subType );
-					f->Read( &fillDraw.style.startColor, 4 );
-					f->Read( &fillDraw.style.endColor, 4 );
-					f->ReadBigArray( ( float* )&fillDraw.style.startMatrix, 6 );
-					f->ReadBigArray( ( float* )&fillDraw.style.endMatrix, 6 );
-					f->ReadBig( fillDraw.style.gradient.numGradients );
+					if( f->ReadBig( fillDraw.style.type ) != sizeof( fillDraw.style.type ) ||
+						f->ReadBig( fillDraw.style.subType ) != sizeof( fillDraw.style.subType ) ||
+						f->Read( &fillDraw.style.startColor, 4 ) != 4 ||
+						f->Read( &fillDraw.style.endColor, 4 ) != 4 ||
+						f->ReadBigArray( ( float* )&fillDraw.style.startMatrix, 6 ) != 6 * sizeof( float ) ||
+						f->ReadBigArray( ( float* )&fillDraw.style.endMatrix, 6 ) != 6 * sizeof( float ) ||
+						f->ReadBig( fillDraw.style.gradient.numGradients ) != sizeof( fillDraw.style.gradient.numGradients ) ||
+						fillDraw.style.gradient.numGradients > 16 )
+					{
+						return failReset();
+					}
 					for( int g = 0; g < fillDraw.style.gradient.numGradients; g++ )
 					{
-						f->ReadBig( fillDraw.style.gradient.gradientRecords[g].startRatio );
-						f->ReadBig( fillDraw.style.gradient.gradientRecords[g].endRatio );
-						f->Read( &fillDraw.style.gradient.gradientRecords[g].startColor, 4 );
-						f->Read( &fillDraw.style.gradient.gradientRecords[g].endColor, 4 );
+						if( f->ReadBig( fillDraw.style.gradient.gradientRecords[g].startRatio ) != sizeof( uint8 ) ||
+							f->ReadBig( fillDraw.style.gradient.gradientRecords[g].endRatio ) != sizeof( uint8 ) ||
+							f->Read( &fillDraw.style.gradient.gradientRecords[g].startColor, 4 ) != 4 ||
+							f->Read( &fillDraw.style.gradient.gradientRecords[g].endColor, 4 ) != 4 )
+						{
+							return failReset();
+						}
 					}
-					f->ReadBig( fillDraw.style.focalPoint );
-					f->ReadBig( fillDraw.style.bitmapID );
-					f->ReadBig( num );
+					if( f->ReadBig( fillDraw.style.focalPoint ) != sizeof( fillDraw.style.focalPoint ) ||
+						f->ReadBig( fillDraw.style.bitmapID ) != sizeof( fillDraw.style.bitmapID ) )
+					{
+						return failReset();
+					}
+					if( f->ReadBig( num ) != sizeof( num ) ||
+						!CacheFile_Fits( f, num, ( int64 )sizeof( idVec2 ), ( 1 << 20 ) ) )
+					{
+						return failReset();
+					}
 					fillDraw.startVerts.SetNum( num );
-					f->ReadBigArray( fillDraw.startVerts.Ptr(), fillDraw.startVerts.Num() );
-					f->ReadBig( num );
+					if( num > 0 && f->ReadBigArray( fillDraw.startVerts.Ptr(), num ) != ( size_t )num * sizeof( idVec2 ) )
+					{
+						return failReset();
+					}
+					if( f->ReadBig( num ) != sizeof( num ) ||
+						!CacheFile_Fits( f, num, ( int64 )sizeof( idVec2 ), ( 1 << 20 ) ) )
+					{
+						return failReset();
+					}
 					fillDraw.endVerts.SetNum( num );
-					f->ReadBigArray( fillDraw.endVerts.Ptr(), fillDraw.endVerts.Num() );
-					f->ReadBig( num );
+					if( num > 0 && f->ReadBigArray( fillDraw.endVerts.Ptr(), num ) != ( size_t )num * sizeof( idVec2 ) )
+					{
+						return failReset();
+					}
+					if( f->ReadBig( num ) != sizeof( num ) ||
+						!CacheFile_Fits( f, num, ( int64 )sizeof( uint16 ), ( 1 << 21 ) ) )
+					{
+						return failReset();
+					}
 					fillDraw.indices.SetNum( num );
-					f->ReadBigArray( fillDraw.indices.Ptr(), fillDraw.indices.Num() );
+					if( num > 0 && f->ReadBigArray( fillDraw.indices.Ptr(), num ) != ( size_t )num * sizeof( uint16 ) )
+					{
+						return failReset();
+					}
 				}
-				f->ReadBig( num );
+				if( f->ReadBig( num ) != sizeof( num ) ||
+					!CacheFile_Fits( f, num, 24, 65536 ) )
+				{
+					return failReset();
+				}
 				shape->lineDraws.SetNum( num );
 				for( int d = 0; d < shape->lineDraws.Num(); d++ )
 				{
 					idSWFShapeDrawLine& lineDraw = shape->lineDraws[d];
-					f->ReadBig( lineDraw.style.startWidth );
-					f->ReadBig( lineDraw.style.endWidth );
-					f->Read( &lineDraw.style.startColor, 4 );
-					f->Read( &lineDraw.style.endColor, 4 );
-					f->ReadBig( num );
+					if( f->ReadBig( lineDraw.style.startWidth ) != sizeof( lineDraw.style.startWidth ) ||
+						f->ReadBig( lineDraw.style.endWidth ) != sizeof( lineDraw.style.endWidth ) ||
+						f->Read( &lineDraw.style.startColor, 4 ) != 4 ||
+						f->Read( &lineDraw.style.endColor, 4 ) != 4 )
+					{
+						return failReset();
+					}
+					if( f->ReadBig( num ) != sizeof( num ) ||
+						!CacheFile_Fits( f, num, ( int64 )sizeof( idVec2 ), ( 1 << 20 ) ) )
+					{
+						return failReset();
+					}
 					lineDraw.startVerts.SetNum( num );
-					f->ReadBigArray( lineDraw.startVerts.Ptr(), lineDraw.startVerts.Num() );
-					f->ReadBig( num );
+					if( num > 0 && f->ReadBigArray( lineDraw.startVerts.Ptr(), num ) != ( size_t )num * sizeof( idVec2 ) )
+					{
+						return failReset();
+					}
+					if( f->ReadBig( num ) != sizeof( num ) ||
+						!CacheFile_Fits( f, num, ( int64 )sizeof( idVec2 ), ( 1 << 20 ) ) )
+					{
+						return failReset();
+					}
 					lineDraw.endVerts.SetNum( num );
-					f->ReadBigArray( lineDraw.endVerts.Ptr(), lineDraw.endVerts.Num() );
-					f->ReadBig( num );
+					if( num > 0 && f->ReadBigArray( lineDraw.endVerts.Ptr(), num ) != ( size_t )num * sizeof( idVec2 ) )
+					{
+						return failReset();
+					}
+					if( f->ReadBig( num ) != sizeof( num ) ||
+						!CacheFile_Fits( f, num, ( int64 )sizeof( uint16 ), ( 1 << 21 ) ) )
+					{
+						return failReset();
+					}
 					lineDraw.indices.SetNum( num );
-					f->ReadBigArray( lineDraw.indices.Ptr(), lineDraw.indices.Num() );
+					if( num > 0 && f->ReadBigArray( lineDraw.indices.Ptr(), num ) != ( size_t )num * sizeof( uint16 ) )
+					{
+						return failReset();
+					}
 				}
 				break;
 			}
 			case SWF_DICT_SPRITE:
 			{
 				dictionary[i].sprite = new( TAG_SWF ) idSWFSprite( this );
-				dictionary[i].sprite->Read( f );
+				if( !SWFSprite_ReadChecked( dictionary[i].sprite, f ) )
+				{
+					return failReset();
+				}
 				break;
 			}
 			case SWF_DICT_FONT:
@@ -543,23 +661,50 @@ bool idSWF::LoadBinary( const char* bfilename, ID_TIME_T sourceTimeStamp )
 				dictionary[i].font = new( TAG_SWF ) idSWFFont;
 				idSWFFont* font = dictionary[i].font;
 				idStr fontName;
-				f->ReadString( fontName );
+				if( !CacheFile_ReadString( f, fontName, MAX_OSPATH ) )
+				{
+					return failReset();
+				}
 				font->fontID = renderSystem->RegisterFont( fontName );
-				f->ReadBig( font->ascent );
-				f->ReadBig( font->descent );
-				f->ReadBig( font->leading );
-				f->ReadBig( num );
+				if( f->ReadBig( font->ascent ) != sizeof( font->ascent ) ||
+					f->ReadBig( font->descent ) != sizeof( font->descent ) ||
+					f->ReadBig( font->leading ) != sizeof( font->leading ) )
+				{
+					return failReset();
+				}
+				if( f->ReadBig( num ) != sizeof( num ) ||
+					!CacheFile_Fits( f, num, 12, 65536 ) )
+				{
+					return failReset();
+				}
 				font->glyphs.SetNum( num );
 				for( int g = 0; g < font->glyphs.Num(); g++ )
 				{
-					f->ReadBig( font->glyphs[g].code );
-					f->ReadBig( font->glyphs[g].advance );
-					f->ReadBig( num );
+					if( f->ReadBig( font->glyphs[g].code ) != sizeof( font->glyphs[g].code ) ||
+						f->ReadBig( font->glyphs[g].advance ) != sizeof( font->glyphs[g].advance ) )
+					{
+						return failReset();
+					}
+					if( f->ReadBig( num ) != sizeof( num ) ||
+						!CacheFile_Fits( f, num, ( int64 )sizeof( idVec2 ), ( 1 << 20 ) ) )
+					{
+						return failReset();
+					}
 					font->glyphs[g].verts.SetNum( num );
-					f->ReadBigArray( font->glyphs[g].verts.Ptr(), font->glyphs[g].verts.Num() );
-					f->ReadBig( num );
+					if( num > 0 && f->ReadBigArray( font->glyphs[g].verts.Ptr(), num ) != ( size_t )num * sizeof( idVec2 ) )
+					{
+						return failReset();
+					}
+					if( f->ReadBig( num ) != sizeof( num ) ||
+						!CacheFile_Fits( f, num, ( int64 )sizeof( uint16 ), ( 1 << 21 ) ) )
+					{
+						return failReset();
+					}
 					font->glyphs[g].indices.SetNum( num );
-					f->ReadBigArray( font->glyphs[g].indices.Ptr(), font->glyphs[g].indices.Num() );
+					if( num > 0 && f->ReadBigArray( font->glyphs[g].indices.Ptr(), num ) != ( size_t )num * sizeof( uint16 ) )
+					{
+						return failReset();
+					}
 				}
 				break;
 			}
@@ -567,28 +712,45 @@ bool idSWF::LoadBinary( const char* bfilename, ID_TIME_T sourceTimeStamp )
 			{
 				dictionary[i].text = new( TAG_SWF ) idSWFText;
 				idSWFText* text = dictionary[i].text;
-				f->ReadBig( text->bounds.tl );
-				f->ReadBig( text->bounds.br );
-				f->ReadBigArray( ( float* )&text->matrix, 6 );
-				f->ReadBig( num );
+				if( f->ReadBig( text->bounds.tl ) != sizeof( text->bounds.tl ) ||
+					f->ReadBig( text->bounds.br ) != sizeof( text->bounds.br ) ||
+					f->ReadBigArray( ( float* )&text->matrix, 6 ) != 6 * sizeof( float ) )
+				{
+					return failReset();
+				}
+				if( f->ReadBig( num ) != sizeof( num ) ||
+					!CacheFile_Fits( f, num, 15, 65536 ) )
+				{
+					return failReset();
+				}
 				text->textRecords.SetNum( num );
 				for( int t = 0; t < text->textRecords.Num(); t++ )
 				{
 					idSWFTextRecord& textRecord = text->textRecords[t];
-					f->ReadBig( textRecord.fontID );
-					f->Read( &textRecord.color, 4 );
-					f->ReadBig( textRecord.xOffset );
-					f->ReadBig( textRecord.yOffset );
-					f->ReadBig( textRecord.textHeight );
-					f->ReadBig( textRecord.firstGlyph );
-					f->ReadBig( textRecord.numGlyphs );
+					if( f->ReadBig( textRecord.fontID ) != sizeof( textRecord.fontID ) ||
+						f->Read( &textRecord.color, 4 ) != 4 ||
+						f->ReadBig( textRecord.xOffset ) != sizeof( textRecord.xOffset ) ||
+						f->ReadBig( textRecord.yOffset ) != sizeof( textRecord.yOffset ) ||
+						f->ReadBig( textRecord.textHeight ) != sizeof( textRecord.textHeight ) ||
+						f->ReadBig( textRecord.firstGlyph ) != sizeof( textRecord.firstGlyph ) ||
+						f->ReadBig( textRecord.numGlyphs ) != sizeof( textRecord.numGlyphs ) )
+					{
+						return failReset();
+					}
 				}
-				f->ReadBig( num );
+				if( f->ReadBig( num ) != sizeof( num ) ||
+					!CacheFile_Fits( f, num, 8, ( 1 << 20 ) ) )
+				{
+					return failReset();
+				}
 				text->glyphs.SetNum( num );
 				for( int g = 0; g < text->glyphs.Num(); g++ )
 				{
-					f->ReadBig( text->glyphs[g].index );
-					f->ReadBig( text->glyphs[g].advance );
+					if( f->ReadBig( text->glyphs[g].index ) != sizeof( text->glyphs[g].index ) ||
+						f->ReadBig( text->glyphs[g].advance ) != sizeof( text->glyphs[g].advance ) )
+					{
+						return failReset();
+					}
 				}
 				break;
 			}
@@ -596,25 +758,29 @@ bool idSWF::LoadBinary( const char* bfilename, ID_TIME_T sourceTimeStamp )
 			{
 				dictionary[i].edittext = new( TAG_SWF ) idSWFEditText;
 				idSWFEditText* edittext = dictionary[i].edittext;
-				f->ReadBig( edittext->bounds.tl );
-				f->ReadBig( edittext->bounds.br );
-				f->ReadBig( edittext->flags );
-				f->ReadBig( edittext->fontID );
-				f->ReadBig( edittext->fontHeight );
-				f->Read( &edittext->color, 4 );
-				f->ReadBig( edittext->maxLength );
-				f->ReadBig( edittext->align );
-				f->ReadBig( edittext->leftMargin );
-				f->ReadBig( edittext->rightMargin );
-				f->ReadBig( edittext->indent );
-				f->ReadBig( edittext->leading );
-				f->ReadString( edittext->variable );
-				f->ReadString( edittext->initialText );
+				if( f->ReadBig( edittext->bounds.tl ) != sizeof( edittext->bounds.tl ) ||
+					f->ReadBig( edittext->bounds.br ) != sizeof( edittext->bounds.br ) ||
+					f->ReadBig( edittext->flags ) != sizeof( edittext->flags ) ||
+					f->ReadBig( edittext->fontID ) != sizeof( edittext->fontID ) ||
+					f->ReadBig( edittext->fontHeight ) != sizeof( edittext->fontHeight ) ||
+					f->Read( &edittext->color, 4 ) != 4 ||
+					f->ReadBig( edittext->maxLength ) != sizeof( edittext->maxLength ) ||
+					f->ReadBig( edittext->align ) != sizeof( edittext->align ) ||
+					f->ReadBig( edittext->leftMargin ) != sizeof( edittext->leftMargin ) ||
+					f->ReadBig( edittext->rightMargin ) != sizeof( edittext->rightMargin ) ||
+					f->ReadBig( edittext->indent ) != sizeof( edittext->indent ) ||
+					f->ReadBig( edittext->leading ) != sizeof( edittext->leading ) ||
+					!CacheFile_ReadString( f, edittext->variable, 4096 ) ||
+					!CacheFile_ReadString( f, edittext->initialText, 65536 ) )
+				{
+					return failReset();
+				}
 				break;
 			}
+			default:
+				return failReset();
 		}
 	}
-	delete f;
 
 	return true;
 }
@@ -626,44 +792,53 @@ idSWF::WriteBinary
 */
 void idSWF::WriteBinary( const char* bfilename )
 {
-	idFileLocal file( fileSystem->OpenFileWrite( bfilename, "fs_basepath" ) );
-	if( file == NULL )
+	if( bfilename == NULL || bfilename[ 0 ] == '\0' )
 	{
 		return;
 	}
-	file->WriteBig( BSWF_MAGIC );
-	file->WriteBig( timestamp );
-
-	file->WriteBig( frameWidth );
-	file->WriteBig( frameHeight );
-	file->WriteBig( frameRate );
-
-	mainsprite->Write( file );
-
-	file->WriteBig( dictionary.Num() );
-	for( int i = 0; i < dictionary.Num(); i++ )
+	if( fileSystem->InProductionMode() ||
+		( cvarSystem->GetCVarInteger( "fs_resourceLoadPriority" ) == 1 && FS_LayerPackHoldsFile( bfilename, fileSystem->GetWriteLayer() ) ) )
 	{
-		file->WriteBig( dictionary[i].type );
+		return;
+	}
+
+	idAtomicFileStage stage;
+	if( !stage.BeginRelative( bfilename, "fs_basepath", false ) )
+	{
+		return;
+	}
+	idFile* file = stage.GetFile();
+	bool ok =
+		file->WriteBig( BSWF_MAGIC ) == sizeof( uint32 ) &&
+		file->WriteBig( timestamp ) == sizeof( timestamp ) &&
+		file->WriteBig( frameWidth ) == sizeof( frameWidth ) &&
+		file->WriteBig( frameHeight ) == sizeof( frameHeight ) &&
+		file->WriteBig( frameRate ) == sizeof( frameRate ) &&
+		SWFSprite_WriteChecked( mainsprite, file ) &&
+		file->WriteBig( dictionary.Num() ) == sizeof( int );
+
+	for( int i = 0; ok && i < dictionary.Num(); i++ )
+	{
+		ok = ( file->WriteBig( dictionary[i].type ) == sizeof( dictionary[i].type ) );
+		if( !ok )
+		{
+			break;
+		}
 		switch( dictionary[i].type )
 		{
+			case SWF_DICT_NULL:
+				break;
 			case SWF_DICT_IMAGE:
 			{
-				if( dictionary[i].material )
+				ok = SWF_WriteStringChecked( file, dictionary[i].material != NULL ? dictionary[i].material->GetName() : "." );
+				for( int j = 0; ok && j < 2; j++ )
 				{
-					file->WriteString( dictionary[i].material->GetName() );
+					ok = file->WriteBig( dictionary[i].imageSize[j] ) == sizeof( dictionary[i].imageSize[j] ) &&
+						file->WriteBig( dictionary[i].imageAtlasOffset[j] ) == sizeof( dictionary[i].imageAtlasOffset[j] );
 				}
-				else
+				for( int j = 0; ok && j < 4; j++ )
 				{
-					file->WriteString( "." );
-				}
-				for( int j = 0 ; j < 2 ; j++ )
-				{
-					file->WriteBig( dictionary[i].imageSize[j] );
-					file->WriteBig( dictionary[i].imageAtlasOffset[j] );
-				}
-				for( int j = 0 ; j < 4 ; j++ )
-				{
-					file->WriteBig( dictionary[i].channelScale[j] );
+					ok = ( file->WriteBig( dictionary[i].channelScale[j] ) == sizeof( dictionary[i].channelScale[j] ) );
 				}
 				break;
 			}
@@ -671,124 +846,170 @@ void idSWF::WriteBinary( const char* bfilename )
 			case SWF_DICT_SHAPE:
 			{
 				idSWFShape* shape = dictionary[i].shape;
-				file->WriteBig( shape->startBounds.tl );
-				file->WriteBig( shape->startBounds.br );
-				file->WriteBig( shape->endBounds.tl );
-				file->WriteBig( shape->endBounds.br );
-				file->WriteBig( shape->fillDraws.Num() );
-				for( int d = 0; d < shape->fillDraws.Num(); d++ )
+				if( shape == NULL )
+				{
+					ok = false;
+					break;
+				}
+				ok =
+					file->WriteBig( shape->startBounds.tl ) == sizeof( shape->startBounds.tl ) &&
+					file->WriteBig( shape->startBounds.br ) == sizeof( shape->startBounds.br ) &&
+					file->WriteBig( shape->endBounds.tl ) == sizeof( shape->endBounds.tl ) &&
+					file->WriteBig( shape->endBounds.br ) == sizeof( shape->endBounds.br ) &&
+					file->WriteBig( shape->fillDraws.Num() ) == sizeof( int );
+				for( int d = 0; ok && d < shape->fillDraws.Num(); d++ )
 				{
 					idSWFShapeDrawFill& fillDraw = shape->fillDraws[d];
-					file->WriteBig( fillDraw.style.type );
-					file->WriteBig( fillDraw.style.subType );
-					file->Write( &fillDraw.style.startColor, 4 );
-					file->Write( &fillDraw.style.endColor, 4 );
-					file->WriteBigArray( ( float* )&fillDraw.style.startMatrix, 6 );
-					file->WriteBigArray( ( float* )&fillDraw.style.endMatrix, 6 );
-					file->WriteBig( fillDraw.style.gradient.numGradients );
-					for( int g = 0; g < fillDraw.style.gradient.numGradients; g++ )
+					ok =
+						fillDraw.style.gradient.numGradients <= 16 &&
+						file->WriteBig( fillDraw.style.type ) == sizeof( fillDraw.style.type ) &&
+						file->WriteBig( fillDraw.style.subType ) == sizeof( fillDraw.style.subType ) &&
+						file->Write( &fillDraw.style.startColor, 4 ) == 4 &&
+						file->Write( &fillDraw.style.endColor, 4 ) == 4 &&
+						file->WriteBigArray( ( float* )&fillDraw.style.startMatrix, 6 ) == 6 * sizeof( float ) &&
+						file->WriteBigArray( ( float* )&fillDraw.style.endMatrix, 6 ) == 6 * sizeof( float ) &&
+						file->WriteBig( fillDraw.style.gradient.numGradients ) == sizeof( fillDraw.style.gradient.numGradients );
+					for( int g = 0; ok && g < fillDraw.style.gradient.numGradients; g++ )
 					{
-						file->WriteBig( fillDraw.style.gradient.gradientRecords[g].startRatio );
-						file->WriteBig( fillDraw.style.gradient.gradientRecords[g].endRatio );
-						file->Write( &fillDraw.style.gradient.gradientRecords[g].startColor, 4 );
-						file->Write( &fillDraw.style.gradient.gradientRecords[g].endColor, 4 );
+						ok =
+							file->WriteBig( fillDraw.style.gradient.gradientRecords[g].startRatio ) == sizeof( uint8 ) &&
+							file->WriteBig( fillDraw.style.gradient.gradientRecords[g].endRatio ) == sizeof( uint8 ) &&
+							file->Write( &fillDraw.style.gradient.gradientRecords[g].startColor, 4 ) == 4 &&
+							file->Write( &fillDraw.style.gradient.gradientRecords[g].endColor, 4 ) == 4;
 					}
-					file->WriteBig( fillDraw.style.focalPoint );
-					file->WriteBig( fillDraw.style.bitmapID );
-					file->WriteBig( fillDraw.startVerts.Num() );
-					file->WriteBigArray( fillDraw.startVerts.Ptr(), fillDraw.startVerts.Num() );
-					file->WriteBig( fillDraw.endVerts.Num() );
-					file->WriteBigArray( fillDraw.endVerts.Ptr(), fillDraw.endVerts.Num() );
-					file->WriteBig( fillDraw.indices.Num() );
-					file->WriteBigArray( fillDraw.indices.Ptr(), fillDraw.indices.Num() );
+					if( ok )
+					{
+						ok =
+							file->WriteBig( fillDraw.style.focalPoint ) == sizeof( fillDraw.style.focalPoint ) &&
+							file->WriteBig( fillDraw.style.bitmapID ) == sizeof( fillDraw.style.bitmapID ) &&
+							file->WriteBig( fillDraw.startVerts.Num() ) == sizeof( int ) &&
+							( fillDraw.startVerts.Num() == 0 || file->WriteBigArray( fillDraw.startVerts.Ptr(), fillDraw.startVerts.Num() ) == ( size_t )fillDraw.startVerts.Num() * sizeof( idVec2 ) ) &&
+							file->WriteBig( fillDraw.endVerts.Num() ) == sizeof( int ) &&
+							( fillDraw.endVerts.Num() == 0 || file->WriteBigArray( fillDraw.endVerts.Ptr(), fillDraw.endVerts.Num() ) == ( size_t )fillDraw.endVerts.Num() * sizeof( idVec2 ) ) &&
+							file->WriteBig( fillDraw.indices.Num() ) == sizeof( int ) &&
+							( fillDraw.indices.Num() == 0 || file->WriteBigArray( fillDraw.indices.Ptr(), fillDraw.indices.Num() ) == ( size_t )fillDraw.indices.Num() * sizeof( uint16 ) );
+					}
 				}
-				file->WriteBig( shape->lineDraws.Num() );
-				for( int d = 0; d < shape->lineDraws.Num(); d++ )
+				if( ok )
+				{
+					ok = ( file->WriteBig( shape->lineDraws.Num() ) == sizeof( int ) );
+				}
+				for( int d = 0; ok && d < shape->lineDraws.Num(); d++ )
 				{
 					idSWFShapeDrawLine& lineDraw = shape->lineDraws[d];
-					file->WriteBig( lineDraw.style.startWidth );
-					file->WriteBig( lineDraw.style.endWidth );
-					file->Write( &lineDraw.style.startColor, 4 );
-					file->Write( &lineDraw.style.endColor, 4 );
-					file->WriteBig( lineDraw.startVerts.Num() );
-					file->WriteBigArray( lineDraw.startVerts.Ptr(), lineDraw.startVerts.Num() );
-					file->WriteBig( lineDraw.endVerts.Num() );
-					file->WriteBigArray( lineDraw.endVerts.Ptr(), lineDraw.endVerts.Num() );
-					file->WriteBig( lineDraw.indices.Num() );
-					file->WriteBigArray( lineDraw.indices.Ptr(), lineDraw.indices.Num() );
+					ok =
+						file->WriteBig( lineDraw.style.startWidth ) == sizeof( lineDraw.style.startWidth ) &&
+						file->WriteBig( lineDraw.style.endWidth ) == sizeof( lineDraw.style.endWidth ) &&
+						file->Write( &lineDraw.style.startColor, 4 ) == 4 &&
+						file->Write( &lineDraw.style.endColor, 4 ) == 4 &&
+						file->WriteBig( lineDraw.startVerts.Num() ) == sizeof( int ) &&
+						( lineDraw.startVerts.Num() == 0 || file->WriteBigArray( lineDraw.startVerts.Ptr(), lineDraw.startVerts.Num() ) == ( size_t )lineDraw.startVerts.Num() * sizeof( idVec2 ) ) &&
+						file->WriteBig( lineDraw.endVerts.Num() ) == sizeof( int ) &&
+						( lineDraw.endVerts.Num() == 0 || file->WriteBigArray( lineDraw.endVerts.Ptr(), lineDraw.endVerts.Num() ) == ( size_t )lineDraw.endVerts.Num() * sizeof( idVec2 ) ) &&
+						file->WriteBig( lineDraw.indices.Num() ) == sizeof( int ) &&
+						( lineDraw.indices.Num() == 0 || file->WriteBigArray( lineDraw.indices.Ptr(), lineDraw.indices.Num() ) == ( size_t )lineDraw.indices.Num() * sizeof( uint16 ) );
 				}
 				break;
 			}
 			case SWF_DICT_SPRITE:
 			{
-				dictionary[i].sprite->Write( file );
+				ok = SWFSprite_WriteChecked( dictionary[i].sprite, file );
 				break;
 			}
 			case SWF_DICT_FONT:
 			{
 				idSWFFont* font = dictionary[i].font;
-				file->WriteString( font->fontID->GetName() );
-				file->WriteBig( font->ascent );
-				file->WriteBig( font->descent );
-				file->WriteBig( font->leading );
-				file->WriteBig( font->glyphs.Num() );
-				for( int g = 0; g < font->glyphs.Num(); g++ )
+				if( font == NULL || font->fontID == NULL )
 				{
-					file->WriteBig( font->glyphs[g].code );
-					file->WriteBig( font->glyphs[g].advance );
-					file->WriteBig( font->glyphs[g].verts.Num() );
-					file->WriteBigArray( font->glyphs[g].verts.Ptr(), font->glyphs[g].verts.Num() );
-					file->WriteBig( font->glyphs[g].indices.Num() );
-					file->WriteBigArray( font->glyphs[g].indices.Ptr(), font->glyphs[g].indices.Num() );
+					ok = false;
+					break;
+				}
+				ok =
+					SWF_WriteStringChecked( file, font->fontID->GetName() ) &&
+					file->WriteBig( font->ascent ) == sizeof( font->ascent ) &&
+					file->WriteBig( font->descent ) == sizeof( font->descent ) &&
+					file->WriteBig( font->leading ) == sizeof( font->leading ) &&
+					file->WriteBig( font->glyphs.Num() ) == sizeof( int );
+				for( int g = 0; ok && g < font->glyphs.Num(); g++ )
+				{
+					ok =
+						file->WriteBig( font->glyphs[g].code ) == sizeof( font->glyphs[g].code ) &&
+						file->WriteBig( font->glyphs[g].advance ) == sizeof( font->glyphs[g].advance ) &&
+						file->WriteBig( font->glyphs[g].verts.Num() ) == sizeof( int ) &&
+						( font->glyphs[g].verts.Num() == 0 || file->WriteBigArray( font->glyphs[g].verts.Ptr(), font->glyphs[g].verts.Num() ) == ( size_t )font->glyphs[g].verts.Num() * sizeof( idVec2 ) ) &&
+						file->WriteBig( font->glyphs[g].indices.Num() ) == sizeof( int ) &&
+						( font->glyphs[g].indices.Num() == 0 || file->WriteBigArray( font->glyphs[g].indices.Ptr(), font->glyphs[g].indices.Num() ) == ( size_t )font->glyphs[g].indices.Num() * sizeof( uint16 ) );
 				}
 				break;
 			}
 			case SWF_DICT_TEXT:
 			{
 				idSWFText* text = dictionary[i].text;
-				file->WriteBig( text->bounds.tl );
-				file->WriteBig( text->bounds.br );
-				file->WriteBigArray( ( float* )&text->matrix, 6 );
-				file->WriteBig( text->textRecords.Num() );
-				for( int t = 0; t < text->textRecords.Num(); t++ )
+				if( text == NULL )
+				{
+					ok = false;
+					break;
+				}
+				ok =
+					file->WriteBig( text->bounds.tl ) == sizeof( text->bounds.tl ) &&
+					file->WriteBig( text->bounds.br ) == sizeof( text->bounds.br ) &&
+					file->WriteBigArray( ( float* )&text->matrix, 6 ) == 6 * sizeof( float ) &&
+					file->WriteBig( text->textRecords.Num() ) == sizeof( int );
+				for( int t = 0; ok && t < text->textRecords.Num(); t++ )
 				{
 					idSWFTextRecord& textRecord = text->textRecords[t];
-					file->WriteBig( textRecord.fontID );
-					file->Write( &textRecord.color, 4 );
-					file->WriteBig( textRecord.xOffset );
-					file->WriteBig( textRecord.yOffset );
-					file->WriteBig( textRecord.textHeight );
-					file->WriteBig( textRecord.firstGlyph );
-					file->WriteBig( textRecord.numGlyphs );
+					ok =
+						file->WriteBig( textRecord.fontID ) == sizeof( textRecord.fontID ) &&
+						file->Write( &textRecord.color, 4 ) == 4 &&
+						file->WriteBig( textRecord.xOffset ) == sizeof( textRecord.xOffset ) &&
+						file->WriteBig( textRecord.yOffset ) == sizeof( textRecord.yOffset ) &&
+						file->WriteBig( textRecord.textHeight ) == sizeof( textRecord.textHeight ) &&
+						file->WriteBig( textRecord.firstGlyph ) == sizeof( textRecord.firstGlyph ) &&
+						file->WriteBig( textRecord.numGlyphs ) == sizeof( textRecord.numGlyphs );
 				}
-				file->WriteBig( text->glyphs.Num() );
-				for( int g = 0; g < text->glyphs.Num(); g++ )
+				if( ok )
 				{
-					file->WriteBig( text->glyphs[g].index );
-					file->WriteBig( text->glyphs[g].advance );
+					ok = ( file->WriteBig( text->glyphs.Num() ) == sizeof( int ) );
+				}
+				for( int g = 0; ok && g < text->glyphs.Num(); g++ )
+				{
+					ok =
+						file->WriteBig( text->glyphs[g].index ) == sizeof( text->glyphs[g].index ) &&
+						file->WriteBig( text->glyphs[g].advance ) == sizeof( text->glyphs[g].advance );
 				}
 				break;
 			}
 			case SWF_DICT_EDITTEXT:
 			{
 				idSWFEditText* edittext = dictionary[i].edittext;
-				file->WriteBig( edittext->bounds.tl );
-				file->WriteBig( edittext->bounds.br );
-				file->WriteBig( edittext->flags );
-				file->WriteBig( edittext->fontID );
-				file->WriteBig( edittext->fontHeight );
-				file->Write( &edittext->color, 4 );
-				file->WriteBig( edittext->maxLength );
-				file->WriteBig( edittext->align );
-				file->WriteBig( edittext->leftMargin );
-				file->WriteBig( edittext->rightMargin );
-				file->WriteBig( edittext->indent );
-				file->WriteBig( edittext->leading );
-				file->WriteString( edittext->variable );
-				file->WriteString( edittext->initialText );
+				if( edittext == NULL )
+				{
+					ok = false;
+					break;
+				}
+				ok =
+					file->WriteBig( edittext->bounds.tl ) == sizeof( edittext->bounds.tl ) &&
+					file->WriteBig( edittext->bounds.br ) == sizeof( edittext->bounds.br ) &&
+					file->WriteBig( edittext->flags ) == sizeof( edittext->flags ) &&
+					file->WriteBig( edittext->fontID ) == sizeof( edittext->fontID ) &&
+					file->WriteBig( edittext->fontHeight ) == sizeof( edittext->fontHeight ) &&
+					file->Write( &edittext->color, 4 ) == 4 &&
+					file->WriteBig( edittext->maxLength ) == sizeof( edittext->maxLength ) &&
+					file->WriteBig( edittext->align ) == sizeof( edittext->align ) &&
+					file->WriteBig( edittext->leftMargin ) == sizeof( edittext->leftMargin ) &&
+					file->WriteBig( edittext->rightMargin ) == sizeof( edittext->rightMargin ) &&
+					file->WriteBig( edittext->indent ) == sizeof( edittext->indent ) &&
+					file->WriteBig( edittext->leading ) == sizeof( edittext->leading ) &&
+					SWF_WriteStringChecked( file, edittext->variable ) &&
+					SWF_WriteStringChecked( file, edittext->initialText );
 				break;
 			}
 		}
+	}
+
+	if( !ok || !stage.Commit() )
+	{
+		stage.Abort();
 	}
 }
 

@@ -29,6 +29,7 @@ If you have questions concerning this license or the applicable additional terms
 #define __ANIM_H__
 
 #include <atomic>
+#include "../../framework/BinaryContainer.h"
 
 //
 // animation channels
@@ -199,6 +200,72 @@ typedef struct
 /*
 ==============================================================================================
 
+	UBC1 'BANM' v102 Wire Format (Pinned Single-Slab Animation Container)
+
+==============================================================================================
+*/
+
+inline constexpr char     BANM_UBC_ASSET_TYPE[4]  = { 'B', 'A', 'N', 'M' };
+inline constexpr uint16_t BANM_UBC_FORMAT_VERSION = 102u;
+
+struct ubcAnimMeta_t
+{
+	int32_t		numFrames;
+	int32_t		frameRate;
+	int32_t		animLength;
+	int32_t		numJoints;
+	int32_t		numAnimatedComponents;
+	int32_t		jointFramePad;			// >= 1 (typically JOINT_FRAME_PAD = 1)
+	float		totaldelta[3];
+	uint32_t	animFlags;
+	int64_t		declSourceTimeStamp;	// 0 if none
+};
+static_assert( sizeof( ubcAnimMeta_t ) == 48 );
+static_assert( std::is_trivially_copyable_v< ubcAnimMeta_t > );
+
+struct ubcAnimJointHot_t
+{
+	uint8_t		animBits;
+	uint8_t		pad;
+	uint16_t	firstComponent;
+};
+static_assert( sizeof( ubcAnimJointHot_t ) == 4 );
+static_assert( std::is_trivially_copyable_v< ubcAnimJointHot_t > );
+
+struct ubcAnimJointHie_t
+{
+	uint32_t	nameStrOff;
+	int16_t		parentNum;
+	uint16_t	pad;
+};
+static_assert( sizeof( ubcAnimJointHie_t ) == 8 );
+static_assert( std::is_trivially_copyable_v< ubcAnimJointHie_t > );
+
+struct ubcAnimWriteInput_t
+{
+	int32_t					numFrames;
+	int32_t					frameRate;
+	int32_t					animLength;
+	int32_t					numJoints;
+	int32_t					numAnimatedComponents;
+	int32_t					jointFramePad;
+	idVec3					totaldelta;
+	uint32_t				animFlags;
+	const idBounds*			bounds;				// [numFrames]
+	const char* const*		jointNames;			// [numJoints]
+	const int*				jointParents;		// [numJoints]
+	const int*				jointAnimBits;		// [numJoints]
+	const int*				jointFirstComp;		// [numJoints]
+	const idJointQuat*		baseFrame;			// [numJoints]
+	const float*			componentFrames;	// [numFrames * numAnimatedComponents + jointFramePad]
+	ID_TIME_T				sourceTimeStamp;
+	uint64_t				sourceLength;
+	ID_TIME_T				declSourceTimeStamp;
+};
+
+/*
+==============================================================================================
+
 	idMD5Anim
 
 ==============================================================================================
@@ -212,10 +279,21 @@ private:
 	int						animLength;
 	int						numJoints;
 	int						numAnimatedComponents;
-	idList<idBounds, TAG_MD5_ANIM>		bounds;
+	// Single-slab UBC1 'BANM' v102 storage (zero-copy adopted; all slab* pointers are non-owning views)
+	idBinOwnedSlab			binarySlab;
+	const idBounds*			slabBounds;
+	const ubcAnimJointHot_t* slabJointHot;
+	const ubcAnimJointHie_t* slabJointHie;
+	const char*				slabStrs;
+	uint32_t				slabStrsSize;
+	const idJointQuat*		slabBaseFrame;
+	const float*			slabComponentFrames;
+	// Fallback heap storage used ONLY for text .md5anim and legacy retail v101 loads
+	idList<idBounds, TAG_MD5_ANIM>			bounds;
 	idList<jointAnimInfo_t, TAG_MD5_ANIM>	jointInfo;
+	idList<ubcAnimJointHot_t, TAG_MD5_ANIM>	jointHot;
 	idList<idJointQuat, TAG_MD5_ANIM>		baseFrame;
-	idList<float, TAG_MD5_ANIM>			componentFrames;
+	idList<float, TAG_MD5_ANIM>				componentFrames;
 	idStr					name;
 	idVec3					totaldelta;
 	mutable int				ref_count;
@@ -224,9 +302,34 @@ private:
 	idStr					skeletonModelName;
 	idStr					cacheKey;
 
+	const idBounds*			BoundsPtr() const noexcept
+	{
+		return ( slabBounds != NULL ) ? slabBounds : bounds.Ptr();
+	}
+	const ubcAnimJointHot_t* JointHotPtr() const noexcept
+	{
+		return ( slabJointHot != NULL ) ? slabJointHot : jointHot.Ptr();
+	}
+	const idJointQuat*		BaseFramePtr() const noexcept
+	{
+		return ( slabBaseFrame != NULL ) ? slabBaseFrame : baseFrame.Ptr();
+	}
+	const float*			ComponentFramesPtr() const noexcept
+	{
+		return ( slabComponentFrames != NULL ) ? slabComponentFrames : componentFrames.Ptr();
+	}
+	const char*				JointName( int i ) const;
+	int						JointParent( int i ) const;
+	void					ClearSlabPointers() noexcept;
+	bool					RebuildJointHotFromJointInfo();
+	bool					LoadBinaryLegacyV101( idFile* file, bool checkTimeStamp, ID_TIME_T sourceTimeStamp );
+
 public:
 	idMD5Anim();
 	~idMD5Anim();
+
+	idMD5Anim( const idMD5Anim& ) = delete;
+	idMD5Anim& operator=( const idMD5Anim& ) = delete;
 
 	void					Free();
 	bool					Reload();
@@ -235,9 +338,44 @@ public:
 	{
 		return sizeof( *this ) + Allocated();
 	};
+	bool					HasSlab() const noexcept
+	{
+		return binarySlab.Data() != NULL;
+	}
+	bool					SlabWasAdoptedZeroCopy() const noexcept
+	{
+		return binarySlab.WasAdoptedZeroCopy();
+	}
 	bool					LoadAnim( const char* filename, const idImportOptions* options, const idRenderModel* skeletonModel = NULL );
 	bool					LoadBinary( idFile* file, ID_TIME_T sourceTimeStamp );
+	bool					LoadBinaryUBC( idFile* file,
+										   ID_TIME_T expectedDeclSourceTimeStamp = 0,
+										   bool checkDeclTimeStamp = false,
+										   ID_TIME_T expectedSourceTimeStamp = 0,
+										   bool checkSourceTimeStamp = false,
+										   idStr* outError = NULL );
 	void					WriteBinary( idFile* file, ID_TIME_T sourceTimeStamp );
+	bool					WriteBinaryUBC( idFile* file,
+											ID_TIME_T sourceTimeStamp,
+											uint64_t sourceLength = 0,
+											ID_TIME_T declSourceTimeStamp = 0 ) const;
+	bool					WriteBinaryUBCToRelative( const char* generatedRelPath,
+													  const char* basePath,
+													  ID_TIME_T sourceTimeStamp,
+													  uint64_t sourceLength,
+													  ID_TIME_T declSourceTimeStamp = 0,
+													  idStr* outError = NULL ) const;
+
+	static bool				WriteBinaryUBCFromRaw( idBinContainerWriter& writer,
+												   const ubcAnimWriteInput_t& in,
+												   idStr* outError = NULL );
+	static bool				WriteBinaryUBCToMemory( idFile_Memory* targetMemFile,
+													const ubcAnimWriteInput_t& in,
+													idStr* outError = NULL );
+	static bool				WriteBinaryUBCToRelative( const char* generatedRelPath,
+													  const char* basePath,
+													  const ubcAnimWriteInput_t& in,
+													  idStr* outError = NULL );
 
 	void					IncreaseRefs() const;
 	void					DecreaseRefs() const;

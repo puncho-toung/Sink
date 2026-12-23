@@ -3,7 +3,7 @@
 #include "Prefetch.h"
 #include "BinaryContainer.h"
 #include "PositionedIO.h"
-#include "Unzip.h"
+#include "File_Smf.h"
 #include "../renderer/Image.h"
 #include "../renderer/BinaryImage.h"
 #include <atomic>
@@ -29,7 +29,7 @@ struct prefetchEntry_t
 	bool ready, used;
 	int error;
 };
-//puncho - transitions (stage 3 review): 4096 MAX_OSPATH paths and descriptors are 16 MiB. Allocated on the first request,
+//puncho - transitions (stage 3 review): 4096 MAX_OSPATH paths and descriptors are ~8.6 MiB. Allocated on the first request,
 // so a process at com_prefetch 0 never holds it, and only [0, entryCount) is touched: Add initialises each entry
 static prefetchEntry_t* prefetchEntries;
 static const int MAX_PREFETCH_ALT_GROUPS = 256;
@@ -46,7 +46,7 @@ static int entryCount, resolveIndex, completedCount, hitCount, missCount, skippe
 static uint64 reservedBytes, hitBytes, maxSliceUs;
 static uint64 maxResolveUs, maxResolveStepUs, maxCompletionUs, maxPublishUs, maxRequestUs;
 //puncho - transitions (stage 3 review): admission step costs are decaying maxima that survive requests, so one slow OS
-// call (a cold stat or unzOpen, a preemption, a large Mem_Free) raises the next slices' reservation for a few steps; as
+// call (a cold stat or pack open, a preemption, a large Mem_Free) raises the next slices' reservation for a few steps; as
 // process-lifetime maxima it held every later pump to one resolve and one completion. The reporting maxima are per request
 static uint64 admissionResolveStepUs, admissionCompletionUs;
 static int sliceOverruns, resolveOverruns, completionOverruns;
@@ -67,75 +67,243 @@ bool Prefetch_IsWorker()
 class idPrefetchThread : public idSysThread
 {
 private:
+	static const int PACK_LRU_SLOTS = 8;
+	static const uint64 STORE_ABORT_SLICE_BYTES = 1024ULL * 1024ULL;
+
+	struct packLruSlot_t
+	{
+		char				osPath[MAX_OSPATH];
+		idPositionedFile	file;
+		uint64				lastUsed;
+		bool				inUse;
+	};
+
+	packLruSlot_t	packLru[PACK_LRU_SLOTS];
+	uint64			packLruClock;
+
+	static bool ShouldAbortWorker( void* user )
+	{
+		const idPrefetchThread* self = static_cast<const idPrefetchThread*>( user );
+		return prefetchAbort.load( std::memory_order_relaxed ) || self->IsTerminating();
+	}
+
+	void ClearPackLru()
+	{
+		for( int i = 0; i < PACK_LRU_SLOTS; ++i )
+		{
+			packLru[i].file.Close();
+			packLru[i].osPath[0] = '\0';
+			packLru[i].lastUsed = 0;
+			packLru[i].inUse = false;
+		}
+		packLruClock = 0;
+	}
+
+	// Pack-only (kind == 1 || kind == 3) 8-slot LRU handle cache.
+	// NEVER called for kind == 0 loose files so Win32 AtomicFileStage renames are never blocked.
+	idPositionedFile* AcquirePackHandle( const char* path, uint64 expectedSize, ID_TIME_T expectedTime )
+	{
+		for( int i = 0; i < PACK_LRU_SLOTS; ++i )
+		{
+			if( packLru[i].inUse && strcmp( packLru[i].osPath, path ) == 0 )
+			{
+				uint64 curSize = 0;
+				ID_TIME_T curTime = 0;
+				if( packLru[i].file.GetFileSizeAndTime( curSize, curTime ) &&
+					curSize == expectedSize && curTime == expectedTime )
+				{
+					packLru[i].lastUsed = ++packLruClock;
+					return &packLru[i].file;
+				}
+				packLru[i].file.Close();
+				packLru[i].osPath[0] = '\0';
+				packLru[i].lastUsed = 0;
+				packLru[i].inUse = false;
+				break;
+			}
+		}
+
+		int victim = 0;
+		for( int i = 0; i < PACK_LRU_SLOTS; ++i )
+		{
+			if( !packLru[i].inUse )
+			{
+				victim = i;
+				break;
+			}
+			if( packLru[i].lastUsed < packLru[victim].lastUsed )
+			{
+				victim = i;
+			}
+		}
+
+		packLruSlot_t& slot = packLru[victim];
+		slot.file.Close();
+		slot.inUse = false;
+		slot.osPath[0] = '\0';
+
+		if( !slot.file.Open( path ) )
+		{
+			return NULL;
+		}
+
+		uint64 curSize = 0;
+		ID_TIME_T curTime = 0;
+		if( !slot.file.GetFileSizeAndTime( curSize, curTime ) ||
+			curSize != expectedSize || curTime != expectedTime )
+		{
+			slot.file.Close();
+			return NULL;
+		}
+
+		idStr::Copynz( slot.osPath, path, sizeof( slot.osPath ) );
+		slot.inUse = true;
+		slot.lastUsed = ++packLruClock;
+		return &slot.file;
+	}
+
 	void ReadSourceIntoEntry( prefetchEntry_t& entry )
 	{
 		const resolvedFile_t& source = entry.source;
-		fsStat64_t st;
 		entry.error = 1;
-		if( source.length == 0 || source.length > INT_MAX )
+		if( source.length == 0 || source.length > SMF_MAX_MEMORY_ENTRY_BYTES )
 		{
 			entry.error = 2;
 			return;
 		}
-		if( !FS_Stat64( source.osPath, st ) || st.size != source.archiveSize || st.mtime != source.archiveTime )
+
+		if( source.kind == 0 )
 		{
+			// Loose files NEVER enter packLru; open, validate handle stat, read, re-stat, and close immediately.
+			idPositionedFile looseFile;
+			if( !looseFile.Open( source.osPath ) )
+			{
+				return;
+			}
+			uint64 curSize = 0;
+			ID_TIME_T curTime = 0;
+			if( !looseFile.GetFileSizeAndTime( curSize, curTime ) ||
+				curSize != source.archiveSize || curTime != source.archiveTime )
+			{
+				looseFile.Close();
+				return;
+			}
+			entry.bytes = ( byte* )Mem_AllocAligned( ( size_t )source.length, 64, TAG_IDFILE );
+			uint64 read = 0;
+			if( entry.bytes != NULL )
+			{
+				while( read < source.length && !prefetchAbort.load( std::memory_order_relaxed ) && !IsTerminating() )
+				{
+					const size_t amount = ( size_t )Min<uint64>( STORE_ABORT_SLICE_BYTES, source.length - read );
+					const int64 got = looseFile.ReadAt( source.offset + read, entry.bytes + read, amount, false );
+					if( got <= 0 ) { break; }
+					read += ( uint64 )got;
+				}
+			}
+			entry.error = ( entry.bytes != NULL && read == source.length ) ? 0 : 2;
+			if( entry.error == 0 &&
+				( !looseFile.GetFileSizeAndTime( curSize, curTime ) ||
+				  curSize != source.archiveSize || curTime != source.archiveTime ) )
+			{
+				entry.error = 3;
+			}
+			looseFile.Close();
 			return;
 		}
-		entry.bytes = ( byte* )Mem_AllocAligned( ( size_t )source.length, 64, TAG_IDFILE );
-		uint64 read = 0;
-		if( entry.bytes != NULL )
+
+		if( source.kind == 1 || source.kind == 3 )
 		{
-			if( source.kind == 2 )
+			idPositionedFile* pf = AcquirePackHandle( source.osPath, source.archiveSize, source.archiveTime );
+			if( pf == NULL )
 			{
-				// Never share the VFS zip handle or its mutable cursor.
-				unzFile zip = unzOpen( source.osPath );
-				unz_file_info64 info;
-				char name[2048];
-				bool opened = false;
-				if( zip != NULL && unzSetOffset64( zip, source.offset ) == UNZ_OK &&
-					unzGetCurrentFileInfo64( zip, &info, name, sizeof( name ), NULL, 0, NULL, 0 ) == UNZ_OK &&
-					idStr::Cmp( name, source.entryName ) == 0 && info.crc == source.crc &&
-					info.compressed_size == source.compressedSize && info.uncompressed_size == source.length )
-				{
-					opened = unzOpenCurrentFile( zip ) == UNZ_OK;
-					while( opened && read < source.length && !prefetchAbort.load( std::memory_order_relaxed ) && !IsTerminating() )
-					{
-						const int amount = ( int )Min( ( uint64 )65536, source.length - read );
-						const int got = unzReadCurrentFile( zip, entry.bytes + read, amount );
-						if( got <= 0 ) { break; }
-						read += got;
-					}
-				}
-				if( opened && unzCloseCurrentFile( zip ) != UNZ_OK ) { read = 0; }
-				if( zip != NULL ) { unzClose( zip ); }
+				return;
 			}
-			else
+			entry.bytes = ( byte* )Mem_AllocAligned( ( size_t )source.length, 64, TAG_IDFILE );
+			if( entry.bytes == NULL )
 			{
-				idPositionedFile posFile;
-				if( posFile.Open( source.osPath ) )
+				entry.error = 2;
+				return;
+			}
+
+			bool readOk = false;
+			if( source.kind == 3 && source.compression == SMF_COMP_LZ4_CHUNKED )
+			{
+				readOk = idSmfContainer::DecodeLz4Chunked(
+					*pf, source.offset, source.length, source.compressedSize,
+					entry.bytes, false, false, &ShouldAbortWorker, this, NULL );
+			}
+			else if( source.kind == 1 || source.compression == SMF_COMP_NONE )
+			{
+				uint64 read = 0;
+				while( read < source.length && !prefetchAbort.load( std::memory_order_relaxed ) && !IsTerminating() )
 				{
-					while( read < source.length && !prefetchAbort.load( std::memory_order_relaxed ) && !IsTerminating() )
+					const size_t amount = ( size_t )Min<uint64>( STORE_ABORT_SLICE_BYTES, source.length - read );
+					const int64 got = pf->ReadAt( source.offset + read, entry.bytes + read, amount, false );
+					if( got <= 0 ) { break; }
+					read += ( uint64 )got;
+				}
+				readOk = ( read == source.length );
+			}
+
+			entry.error = readOk ? 0 : 2;
+			uint64 curSize = 0;
+			ID_TIME_T curTime = 0;
+			if( entry.error == 0 &&
+				( !pf->GetFileSizeAndTime( curSize, curTime ) ||
+				  curSize != source.archiveSize || curTime != source.archiveTime ) )
+			{
+				entry.error = 3;
+			}
+
+			// Verify full SMF uncompressedCRC32 off-thread (in 1 MiB abort-checked slices).
+			if( entry.error == 0 && source.kind == 3 )
+			{
+				uint32_t crc = UbcCRC32_Init();
+				size_t done = 0;
+				const size_t total = ( size_t )source.length;
+				while( done < total )
+				{
+					if( prefetchAbort.load( std::memory_order_relaxed ) || IsTerminating() )
 					{
-						const size_t amount = ( size_t )Min<uint64>( 65536ULL, source.length - read );
-						const int64 got = posFile.ReadAt( source.offset + read, entry.bytes + read, amount, false );
-						if( got <= 0 ) { break; }
-						read += ( uint64 )got;
+						entry.error = 2;
+						break;
 					}
-					posFile.Close();
+					const size_t chunk = Min<size_t>( ( size_t )STORE_ABORT_SLICE_BYTES, total - done );
+					crc = UbcCRC32_Update( crc, entry.bytes + done, chunk );
+					done += chunk;
+				}
+				if( entry.error == 0 && UbcCRC32_Finish( crc ) != source.crc )
+				{
+					entry.error = 5;
 				}
 			}
+			return;
 		}
-		entry.error = ( entry.bytes != NULL && read == source.length ) ? 0 : 2;
-		if( entry.error == 0 && ( !FS_Stat64( source.osPath, st ) || st.size != source.archiveSize || st.mtime != source.archiveTime ) )
-		{
-			entry.error = 3;
-		}
+
+		entry.error = 2;
 	}
 
 public:
+	idPrefetchThread() : packLruClock( 0 )
+	{
+		for( int i = 0; i < PACK_LRU_SLOTS; ++i )
+		{
+			packLru[i].osPath[0] = '\0';
+			packLru[i].lastUsed = 0;
+			packLru[i].inUse = false;
+		}
+	}
+
+	virtual ~idPrefetchThread()
+	{
+		StopThread( true );
+		ClearPackLru();
+	}
+
 	virtual int Run()
 	{
 		onPrefetchWorker = true;
+		ClearPackLru();
 		//puncho - transitions (stage 3 review): IsTerminating as well, so the static object's destructor (FatalError's
 		// exit() runs it without fileSystem->Shutdown) can join a worker that is waiting for requestsDone
 		while( !prefetchAbort.load( std::memory_order_acquire ) && !IsTerminating() )
@@ -241,6 +409,7 @@ public:
 			}
 			completionHead.store( head, std::memory_order_release );
 		}
+		ClearPackLru();
 		onPrefetchWorker = false;
 		workerFinished.store( true, std::memory_order_release );
 		return 0;
@@ -277,6 +446,10 @@ static void Prefetch_Drain( int limit, uint64 deadline, uint64 sliceBudget )
 		entry.ready = entry.error == 0;
 		if( entry.error != 0 )
 		{
+			if( entry.error == 5 )
+			{
+				idLib::Warning( "Prefetch: CRC verification failed for '%s' in '%s'", entry.path, entry.source.osPath );
+			}
 			Mem_FreeAligned( entry.bytes );
 			entry.bytes = NULL;
 		}
@@ -621,11 +794,12 @@ void Prefetch_Pump()
 				const int genLayer = entry.source.layer;
 				const int srcLayer = pairedSrc.layer;
 				const bool resourcePriority = ( fs_resourceLoadPriority.GetInteger() == 1 );
-				if( srcLayer > genLayer )
+				const bool isWriteLayerLoose = ( entry.source.kind == 0 && genLayer == fileSystem->GetWriteLayer() );
+				if( srcLayer > genLayer && !isWriteLayerLoose )
 				{
 					skipShadowedCache = true;
 				}
-				else if( fileSystem->InProductionMode() || ( entry.source.kind != 0 && resourcePriority && srcLayer <= genLayer ) )
+				else if( srcLayer <= genLayer && ( fileSystem->InProductionMode() || ( entry.source.kind != 0 && resourcePriority ) ) )
 				{
 					entry.hasPairedSource = false;
 				}
@@ -727,14 +901,35 @@ const resolvedFile_t* Prefetch_Ready( const char* path )
 	return &prefetchEntries[index].source;
 }
 
+static bool Prefetch_IdentityMatches( const resolvedFile_t& a, const resolvedFile_t& b )
+{
+	if( a.kind != b.kind ||
+		a.layer != b.layer ||
+		a.compression != b.compression ||
+		a.offset != b.offset ||
+		a.length != b.length ||
+		a.compressedSize != b.compressedSize ||
+		a.archiveSize != b.archiveSize ||
+		a.timestamp != b.timestamp ||
+		a.archiveTime != b.archiveTime ||
+		a.crc != b.crc )
+	{
+		return false;
+	}
+	if( strcmp( a.osPath, b.osPath ) != 0 )
+	{
+		return false;
+	}
+	return true;
+}
+
 idFile* Prefetch_Take( const char* path, const resolvedFile_t& source )
 {
 	if( !prefetchServing ) { return NULL; }
 	const int index = Prefetch_Find( path );
 	if( index == -1 ) { return NULL; }
 	prefetchEntry_t& entry = prefetchEntries[index];
-	// both descriptors were zeroed whole before their identity was filled (FillIdentity), so memcmp compares fields
-	if( !entry.ready || source.kind < 0 || memcmp( &source, &entry.source, sizeof( source ) ) != 0 )
+	if( !entry.ready || source.kind < 0 || !Prefetch_IdentityMatches( source, entry.source ) )
 	{
 		missCount++;
 		return NULL;

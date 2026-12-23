@@ -409,6 +409,9 @@ struct backEndCounters_t
 	uint64	gpuSsrRtZoneMicroSec[6];
 	uint64	gpuSsrRtBlasStaticMicroSec;	// WP-U0: static BLAS GPU time split out of gpuSsrRtZoneMicroSec[1]
 	uint64	gpuSsrRtBlasAnimMicroSec;	// WP-U0: animated BLAS build/refit GPU time split out of gpuSsrRtZoneMicroSec[1]
+	// ---- WP-SK2 (O2-3): compute pre-skinning CPU & GPU timing ----
+	uint64	cpuPreSkinMicroSec;
+	uint64	gpuPreSkinMicroSec;
 	// ---- TRACK L ( WP-L1 ) ----
 	uint64	gpuLightFroxelsMicroSec;
 	// ---- TRACK L end ----

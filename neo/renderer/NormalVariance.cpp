@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "RenderCommon.h"
 #include "DXT/DXTCodec.h"
 #include "NormalVariance.h"
+#include "../framework/AtomicFileStage.h"
 #include <atomic>					// WP-J12c, review fix F3: the temporary files' sequence
 #if !defined( _WIN32 )
 	#include <unistd.h>				// getpid
@@ -1262,13 +1263,19 @@ bool idBinaryImage::WriteGeneratedFileUnder( ID_TIME_T sourceFileTime, const cha
 {
 	idStr binaryFileName;
 	MakeGeneratedFileName( binaryFileName );
-	idFile* destination = fileSystem->OpenFileWrite( binaryFileName, basePath );
-	if( destination == NULL )
+	idAtomicFileStage stage;
+	if( !stage.BeginRelative( binaryFileName, basePath, false ) )
 	{
 		return false;
 	}
+	idFile* destination = stage.DetachFile();
+	if( destination == NULL )
+	{
+		stage.Abort();
+		return false;
+	}
 	idFile_WriteBuffer file;
-	file.Init( destination );		// it owns the file from here: Close or Abort closes it
+	file.Init( destination );		// it owns the staged file from here: Close or Abort closes it
 
 	fileData.headerMagic = BImageMagicForFormat( fileData.format == FMT_BC7 || fileData.format == FMT_BC7_SRGB );
 	fileData.sourceFileTime = sourceFileTime;
@@ -1286,20 +1293,42 @@ bool idBinaryImage::WriteGeneratedFileUnder( ID_TIME_T sourceFileTime, const cha
 	for( int i = 0; i < images.Num(); i++ )
 	{
 		const idBinaryImageData& img = images[i];
-		expected += 5 * sizeof( int ) + img.dataSize;
+		if( img.dataSize < 0 || ( img.dataSize > 0 && img.data == NULL ) )
+		{
+			file.Abort();
+			stage.Abort();
+			return false;
+		}
+		expected += 5 * sizeof( int ) + ( size_t )img.dataSize;
 		written += file.WriteBig( img.level );
 		written += file.WriteBig( img.destZ );
 		written += file.WriteBig( img.width );
 		written += file.WriteBig( img.height );
 		written += file.WriteBig( img.dataSize );
-		written += file.Write( img.data, img.dataSize );
+		if( img.dataSize > 0 )
+		{
+			const int bytesWritten = file.Write( img.data, img.dataSize );
+			if( bytesWritten != img.dataSize )
+			{
+				file.Abort();
+				stage.Abort();
+				return false;
+			}
+			written += ( size_t )bytesWritten;
+		}
 	}
-	if( written != expected )
+	if( written != expected || !file.FlushChecked() )
 	{
 		file.Abort();
+		stage.Abort();
 		return false;
 	}
-	return file.Close();
+	if( !file.Close() )
+	{
+		stage.Abort();
+		return false;
+	}
+	return stage.CommitClosed();
 }
 
 /*
@@ -1597,6 +1626,69 @@ bool R_NormalVarianceLoadBaseFrom( idBinaryImage& image, idFile* file, ID_TIME_T
 	baseFile.fullPath = file->GetFullPath();
 	if( !image.LoadFromGeneratedFile( file, sourceFileTime ) )
 	{
+		// WP-BC4: LoadFromGeneratedFile now strictly rejects truncated level payloads.
+		// Detect when a valid-header normal-map .bimage was cut short inside its levels
+		// so baseFile.cut (and normalVarianceProbe self-tests) stay accurate.
+		if( baseFile.length >= ( int64 )sizeof( bimageFile_t ) && file->Seek( 0, FS_SEEK_SET ) == 0 )
+		{
+			bimageFile_t hdr;
+			if( file->Read( &hdr, sizeof( hdr ) ) == ( int )sizeof( hdr ) )
+			{
+				idSwapClass<bimageFile_t> swap;
+				swap.Big( hdr.sourceFileTime );
+				swap.Big( hdr.headerMagic );
+				swap.Big( hdr.textureType );
+				swap.Big( hdr.format );
+				swap.Big( hdr.colorFormat );
+				swap.Big( hdr.width );
+				swap.Big( hdr.height );
+				swap.Big( hdr.numLevels );
+
+				const unsigned int hdrMagic = ( unsigned int )hdr.headerMagic;
+				const bool magicOk = ( hdrMagic == BIMAGE_MAGIC_BFG || hdrMagic == BIMAGE_MAGIC || hdrMagic == BIMAGE_MAGIC_BC7 );
+				const bool timeOk = ( fileSystem->InProductionMode() || sourceFileTime == FILE_NOT_FOUND_TIMESTAMP || sourceFileTime == 0 || sourceFileTime == hdr.sourceFileTime );
+				if( magicOk && timeOk && hdr.textureType == DTT_2D && R_NormalVarianceFormatSupported( hdr.format )
+						&& hdr.colorFormat == CFM_NORMAL_DXT5 && hdr.numLevels >= 1 && hdr.numLevels <= MAX_TEXTURE_LEVELS
+						&& hdr.width > 0 && hdr.height > 0 )
+				{
+					int64 levelsEnd = ( int64 )sizeof( bimageFile_t );
+					bool cutDetected = false;
+					for( int i = 0; i < hdr.numLevels; i++ )
+					{
+						bimageImage_t lvl;
+						if( file->Read( &lvl, sizeof( lvl ) ) != ( int )sizeof( lvl ) )
+						{
+							cutDetected = true;
+							break;
+						}
+						idSwapClass<bimageImage_t> lvlSwap;
+						lvlSwap.Big( lvl.level );
+						lvlSwap.Big( lvl.destZ );
+						lvlSwap.Big( lvl.width );
+						lvlSwap.Big( lvl.height );
+						lvlSwap.Big( lvl.dataSize );
+						if( lvl.level < 0 || lvl.level >= hdr.numLevels || lvl.destZ != 0 || lvl.width <= 0 || lvl.height <= 0 || lvl.dataSize <= 0 )
+						{
+							cutDetected = false;
+							break;
+						}
+						const int expectedBytes = R_NormalVarianceLevelBytes( lvl, hdr.format );
+						levelsEnd += ( int64 )sizeof( bimageImage_t ) + ( int64 )Max( lvl.dataSize, expectedBytes );
+						if( levelsEnd > baseFile.length )
+						{
+							cutDetected = true;
+							break;
+						}
+						if( file->Seek( lvl.dataSize, FS_SEEK_CUR ) != 0 )
+						{
+							cutDetected = true;
+							break;
+						}
+					}
+					baseFile.cut = cutDetected;
+				}
+			}
+		}
 		return false;
 	}
 	const bimageFile_t& header = image.GetFileHeader();
@@ -3452,7 +3544,7 @@ static void R_NormalVarianceLoadedCensus()
 	}
 	// review fix F3: a temporary file of a packed base left by an engine killed while writing it ( each process names its
 	// own, so none is written again )
-	idFileList* temporaries = fileSystem->ListFilesTree( "generated/images", ".tmp", false, false );
+	idFileList* temporaries = fileSystem->ListFilesTree( "generated/images", ".tmp|.tmp.*", false, false );
 	const int temporaryFiles = temporaries->GetList().Num();
 	fileSystem->FreeFileList( temporaries );
 	common->Printf( "normalVarianceProbe loaded: image_normalVariance %d; %d normal maps loaded: %d packed ( %d with the trailer's CRC unchecked ), %d from their side files, %d plain ( %d waiting for a side file the backend may not make ), %d owed a pack at the next level load, %d whose pack in place failed this session, %d not chains the bake takes, %d intrinsic; %d temporary files under generated/images\n",

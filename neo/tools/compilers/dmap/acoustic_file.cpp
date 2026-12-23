@@ -4,6 +4,7 @@
 #pragma hdrstop
 
 #include "acoustic.h"
+#include "../../../framework/AtomicFileStage.h"
 
 // the first buffer; a .sndmesh is about 0.66 MB per 30,000 triangles, so a few doublings reach it
 static const int	SND_FILE_FIRST_CAPACITY	= 64 * 1024;
@@ -176,30 +177,17 @@ bool SndFile_Finish( sndFileBuilder_t& b, const char* relativePath )
 	// computed last, over the whole buffer with its own field 0 (DR-62)
 	header->payloadCRC = SndFile_PayloadCRC( b.data, b.size );	//puncho - SB1b-P: the one CRC of a file
 
-	idStr tmpPath = relativePath;
-	tmpPath += ".tmp";
-
-	fileSystem->RemoveFile( tmpPath.c_str() );
-
-	idFile* f = fileSystem->OpenFileWrite( tmpPath.c_str(), "fs_basepath" );
-	if( f == NULL )
+	idAtomicFileStage stage;
+	if( !stage.BeginRelative( relativePath, "fs_basepath", AtomicFileStage_IsToolMode() ) )
 	{
-		fileSystem->RemoveFile( tmpPath.c_str() );
 		common->Printf( "Error writing %s\n", relativePath );
 		return false;
 	}
-	// FlushChecked drains and checks stdio off Windows; on Windows it only checks the handle (WriteFile has no
-	// stdio buffer), so ForceFlush (FlushFileBuffers) still puts the bytes on disk before the rename (DR-33)
-	const bool written = ( f->Write( b.data, b.size ) == b.size ) && f->FlushChecked();
-	if( written )
+	idFile* f = stage.GetFile();
+	const bool written = ( f != NULL ) && ( f->Write( b.data, b.size ) == b.size );
+	if( !written || !stage.Commit() )
 	{
-		f->ForceFlush();
-	}
-	fileSystem->CloseFile( f );
-
-	if( !written || !fileSystem->RenameFile( tmpPath.c_str(), relativePath, "fs_basepath" ) )
-	{
-		fileSystem->RemoveFile( tmpPath.c_str() );
+		stage.Abort();
 		common->Printf( "Error writing %s\n", relativePath );
 		return false;
 	}
@@ -420,6 +408,10 @@ CRC32 over the whole file with the four bytes of payloadCRC taken as 0 (DR-62). 
 uint32 SndFile_PayloadCRC( const byte* data, int length )
 {
 	assert( length >= SND_HEADER_SIZE );
+	if( data == NULL || length < SND_HEADER_SIZE )
+	{
+		return 0;
+	}
 	const int crcOffset = ( int )offsetof( sndFileHeader_t, payloadCRC );
 	const uint32 zero = 0;
 	unsigned int crc;
@@ -441,7 +433,15 @@ directory lies inside the buffer.
 */
 const sndSection_t* SndFile_FindSection( const byte* data, uint32 id )
 {
+	if( data == NULL )
+	{
+		return NULL;
+	}
 	const sndFileHeader_t* header = ( const sndFileHeader_t* )data;
+	if( header->numSections > ( uint32 )SND_MAX_SECTIONS )
+	{
+		return NULL;
+	}
 	const sndSection_t* directory = ( const sndSection_t* )( data + SND_HEADER_SIZE );
 	for( uint32 i = 0; i < header->numSections; i++ )
 	{
@@ -468,16 +468,23 @@ one of the ten sections hashed is missing, or MSH_SETTINGS is shorter than its r
 */
 uint64 SndFile_MeshInputHash( const byte* data )
 {
+	if( data == NULL )
+	{
+		return 0;
+	}
 	const sndSection_t* settings = SndFile_FindSection( data, MSH_SETTINGS );
 	const sndSection_t* materials = SndFile_FindSection( data, MSH_MATERIALS );
 	const sndSection_t* doors = SndFile_FindSection( data, MSH_DOORS );
-	if( settings == NULL || materials == NULL || doors == NULL || settings->size < SND_SIZE_MESH_SETTINGS )
+	if( settings == NULL || materials == NULL || doors == NULL ||
+		settings->size < SND_SIZE_MESH_SETTINGS || settings->size > ( uint32 )SND_FILE_MAX_SIZE ||
+		materials->size > ( uint32 )SND_FILE_MAX_SIZE || doors->size > ( uint32 )SND_FILE_MAX_SIZE )
 	{
 		return 0;
 	}
 	for( int id = MSH_VERTS; id <= MSH_PORTALS; id++ )
 	{
-		if( SndFile_FindSection( data, ( uint32 )id ) == NULL )
+		const sndSection_t* section = SndFile_FindSection( data, ( uint32 )id );
+		if( section == NULL || section->size > ( uint32 )SND_FILE_MAX_SIZE )
 		{
 			return 0;
 		}
@@ -580,4 +587,28 @@ void AcousticDeleteOutputs( const char* mapFileBase )
 	fileSystem->RemoveFile( va( "%s.sndmesh.tmp", mapFileBase ) );
 	fileSystem->RemoveFile( va( "%s.sndbake.tmp", mapFileBase ) );
 	fileSystem->RemoveFile( va( "%s_acoustic.obj", mapFileBase ) );	//puncho - SB1a-D (review M3-10): Stage A's dump
+
+	idStr dir = mapFileBase;
+	dir.BackSlashesToSlashes();
+	dir.StripFilename();
+	idStr base = mapFileBase;
+	base.BackSlashesToSlashes();
+	base.StripPath();
+	const idStr meshPrefix = base + ".sndmesh.tmp.";
+	const idStr bakePrefix = base + ".sndbake.tmp.";
+	idFileList* orphans = fileSystem->ListFiles( dir.c_str(), ".tmp.*", false, true );
+	if( orphans != NULL )
+	{
+		for( int i = 0; i < orphans->GetNumFiles(); i++ )
+		{
+			idStr entryBase = orphans->GetFile( i );
+			entryBase.StripPath();
+			if( entryBase.Icmpn( meshPrefix.c_str(), meshPrefix.Length() ) == 0 ||
+				entryBase.Icmpn( bakePrefix.c_str(), bakePrefix.Length() ) == 0 )
+			{
+				fileSystem->RemoveFile( orphans->GetFile( i ) );
+			}
+		}
+		fileSystem->FreeFileList( orphans );
+	}
 }

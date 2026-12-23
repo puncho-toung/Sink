@@ -3970,11 +3970,7 @@ bool idAASFileLocal::LoadBinary( const idStr& baasFileName, unsigned int mapFile
 	const bool census = unlikely( aasLoadCensus.GetBool() );
 	const uint64 loadStartUs = census ? Sys_Microseconds() : 0;
 
-	resolvedFile_t loc;
-	const bool located = fileSystem->LocateFile( baasFileName.c_str(), loc, FSFLAG_SEARCH_DIRS );
-	idFile* fp = ( located && loc.kind == 2 )
-				 ? fileSystem->OpenFileReadMemory( baasFileName )
-				 : fileSystem->OpenFileRead( baasFileName );
+	idFile* fp = fileSystem->OpenFileRead( baasFileName );
 	if( fp == NULL )
 	{
 		return false;
@@ -5524,14 +5520,8 @@ bool idAASFile::ReadBinaryHeader( const char* baasPath, baasHeader_t& outHeader 
 	{
 		return false;
 	}
-	idFile* fp = fileSystem->OpenFileReadFromLayer( baasPath, layer );
-	if( fp == NULL )
-	{
-		return false;
-	}
 	baasHeader_t hdr;
-	const int bytesRead = fp->Read( &hdr, sizeof( hdr ) );
-	fileSystem->CloseFile( fp );
+	const int bytesRead = fileSystem->ReadFilePrefix( baasPath, &hdr, ( int )sizeof( hdr ), layer );
 	if( bytesRead != ( int )sizeof( hdr ) )
 	{
 		return false;

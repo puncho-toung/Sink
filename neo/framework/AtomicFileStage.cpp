@@ -348,6 +348,11 @@ bool idAtomicFileStage::CommitClosed()
 	int osErr = 0;
 	if( !FS_AtomicReplaceOSFile( stagedOSPath.c_str(), finalOSPath.c_str(), AtomicFileStage_IsToolMode(), &osErr ) )
 	{
+		if( common != NULL )
+		{
+			common->Warning( "idAtomicFileStage::CommitClosed: failed replacing '%s' with '%s' (osError=%d)",
+							 finalOSPath.c_str(), stagedOSPath.c_str(), osErr );
+		}
 		Abort();
 		return false;
 	}

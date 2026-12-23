@@ -57,7 +57,6 @@ uint64 LoadThreadPacifierUs()
 	return loadPacifierUs;
 }
 
-#include "Unzip.h"
 #include "PositionedIO.h"
 #include "Prefetch.h"
 
@@ -1321,6 +1320,55 @@ void idFile_Memory::SetLength( size_t len )
 
 /*
 ========================
+idFile_Memory::SetAllocAlign
+========================
+*/
+void idFile_Memory::SetAllocAlign( size_t align )
+{
+	if( align < 16 || ( align & ( align - 1 ) ) != 0 )
+	{
+		return;
+	}
+	if( filePtr == NULL )
+	{
+		allocAlign = align;
+		return;
+	}
+	if( !ownsMemory || maxSize != 0 )
+	{
+		return;
+	}
+	if( allocAlign >= align && ( ( uintptr_t )filePtr & ( align - 1 ) ) == 0 )
+	{
+		return;
+	}
+	allocAlign = align;
+	if( allocated > 0 )
+	{
+		if( fileSize == 0 )
+		{
+			Mem_FreeAligned( filePtr );
+			filePtr = NULL;
+			curPtr = NULL;
+			allocated = 0;
+			return;
+		}
+		const size_t curOffset = ( curPtr != NULL ) ? ( size_t )( curPtr - filePtr ) : 0;
+		char* newPtr = ( char* )Mem_AllocAligned( allocated, allocAlign, TAG_IDFILE );
+		if( newPtr == NULL )
+		{
+			idLib::FatalError( "idFile_Memory::SetAllocAlign: out of memory allocating %" PRIuSIZE " bytes", allocated );
+			return;
+		}
+		memcpy( newPtr, filePtr, allocated );
+		Mem_FreeAligned( filePtr );
+		filePtr = newPtr;
+		curPtr = newPtr + curOffset;
+	}
+}
+
+/*
+========================
 idFile_Memory::PreAllocate
 ========================
 */
@@ -1469,14 +1517,8 @@ int idFile_Memory::Seek64( int64 offset, fsOrigin_t origin )
 		}
 		return -1;
 	}
-	if( target < 0 )
+	if( target < 0 || target > ( int64 )fileSize )
 	{
-		curPtr = filePtr;
-		return -1;
-	}
-	if( target > ( int64 )fileSize )
-	{
-		curPtr = filePtr + fileSize;
 		return -1;
 	}
 	curPtr = filePtr + target;
@@ -2239,383 +2281,6 @@ int idFile_Permanent::Seek64( int64 offset, fsOrigin_t origin )
 	}
 	return 0;
 #endif
-}
-
-#if 1
-/*
-=================================================================================
-
-idFile_Cached
-
-=================================================================================
-*/
-
-/*
-=================
-idFile_Cached::idFile_Cached
-=================
-*/
-idFile_Cached::idFile_Cached() : idFile_Permanent()
-{
-	internalFilePos = 0;
-	bufferedStartOffset = 0;
-	bufferedEndOffset = 0;
-	buffered = NULL;
-}
-
-/*
-=================
-idFile_Cached::~idFile_Cached
-=================
-*/
-idFile_Cached::~idFile_Cached()
-{
-	Mem_Free( buffered );
-}
-
-/*
-=================
-idFile_ReadBuffered::BufferData
-
-Buffer a section of the file
-=================
-*/
-void idFile_Cached::CacheData( uint64 offset, uint64 length )
-{
-	Mem_Free( buffered );
-	buffered = NULL;
-	bufferedStartOffset = 0;
-	bufferedEndOffset = 0;
-	if( length == 0 || length > ( uint64 )INT_MAX || offset > ( uint64 )INT64_MAX - length )
-	{
-		return;
-	}
-	byte* tmp = ( byte* )Mem_Alloc( ( size_t )length, TAG_RESOURCE );
-	if( tmp == NULL )
-	{
-		return;
-	}
-	const int64 savedPos = idFile_Permanent::Tell64();
-	const bool ok = ( idFile_Permanent::Seek64( ( int64 )offset, FS_SEEK_SET ) == 0 ) &&
-					( idFile_Permanent::Read( tmp, ( int )length ) == ( int )length );
-	if( savedPos >= 0 )
-	{
-		idFile_Permanent::Seek64( savedPos, FS_SEEK_SET );
-	}
-	if( !ok )
-	{
-		Mem_Free( tmp );
-		return;
-	}
-	buffered = tmp;
-	bufferedStartOffset = offset;
-	bufferedEndOffset = offset + length;
-}
-
-/*
-=================
-idFile_ReadBuffered::Read
-
-=================
-*/
-int idFile_Cached::Read( void* buffer, int len )
-{
-	if( len <= 0 )
-	{
-		return 0;
-	}
-	if( buffered != NULL &&
-		internalFilePos >= bufferedStartOffset &&
-		internalFilePos <= bufferedEndOffset &&
-		( uint64 )len <= bufferedEndOffset - internalFilePos )
-	{
-		// this is in the buffer
-		memcpy( buffer, ( void* )&buffered[ internalFilePos - bufferedStartOffset ], ( size_t )len );
-		internalFilePos += ( uint64 )len;
-		return len;
-	}
-	if( idFile_Permanent::Tell64() != ( int64 )internalFilePos )
-	{
-		if( idFile_Permanent::Seek64( ( int64 )internalFilePos, FS_SEEK_SET ) != 0 )
-		{
-			return 0;
-		}
-	}
-	int read = idFile_Permanent::Read( buffer, len );
-	if( read > 0 )
-	{
-		internalFilePos += ( uint64 )read;
-	}
-	return read;
-}
-
-/*
-=================
-idFile_Cached::Tell
-=================
-*/
-int idFile_Cached::Tell() const
-{
-	return ( internalFilePos > ( uint64 )INT_MAX ) ? -1 : ( int )internalFilePos;
-}
-
-/*
-=================
-idFile_Cached::Tell64
-=================
-*/
-int64 idFile_Cached::Tell64() const
-{
-	return ( int64 )internalFilePos;
-}
-
-/*
-=================
-idFile_Cached::Seek
-
-  returns zero on success and -1 on failure
-=================
-*/
-int idFile_Cached::Seek( long offset, fsOrigin_t origin )
-{
-	return Seek64( ( int64 )offset, origin );
-}
-
-/*
-=================
-idFile_Cached::Seek64
-
-  returns zero on success and -1 on failure
-=================
-*/
-int idFile_Cached::Seek64( int64 offset, fsOrigin_t origin )
-{
-	int64 target = offset;
-	fsOrigin_t effOrigin = origin;
-	if( origin == FS_SEEK_CUR )
-	{
-		if( ( offset > 0 && internalFilePos > ( uint64 )INT64_MAX - ( uint64 )offset ) ||
-			( offset < 0 && ( uint64 )( -( offset + 1 ) ) + 1ULL > internalFilePos ) )
-		{
-			return -1;
-		}
-		target = ( int64 )internalFilePos + offset;
-		effOrigin = FS_SEEK_SET;
-	}
-	if( effOrigin == FS_SEEK_SET && buffered != NULL && target >= 0 &&
-		( uint64 )target >= bufferedStartOffset && ( uint64 )target <= bufferedEndOffset )
-	{
-		// don't do anything to the actual file ptr, just update our internal position
-		internalFilePos = ( uint64 )target;
-		return 0;
-	}
-
-	const int retVal = idFile_Permanent::Seek64( target, effOrigin );
-	if( retVal == 0 )
-	{
-		const int64 pos = idFile_Permanent::Tell64();
-		if( pos >= 0 )
-		{
-			internalFilePos = ( uint64 )pos;
-		}
-	}
-	return retVal;
-}
-#endif
-
-/*
-=================================================================================
-
-idFile_InZip
-
-=================================================================================
-*/
-
-/*
-=================
-idFile_InZip::idFile_InZip
-=================
-*/
-idFile_InZip::idFile_InZip()
-{
-	name = "invalid";
-	zipFilePos = 0;
-	fileSize = 0;
-	memset( &z, 0, sizeof( z ) );
-	timestamp = 0;	//puncho - OQ-B5
-}
-
-/*
-=================
-idFile_InZip::~idFile_InZip
-=================
-*/
-idFile_InZip::~idFile_InZip()
-{
-	unzCloseCurrentFile( z );
-	unzClose( z );
-}
-
-/*
-=================
-idFile_InZip::Read
-
-Properly handles partial reads
-=================
-*/
-int idFile_InZip::Read( void* buffer, int len )
-{
-	// a leaf too (a .resources opened from a .pk4 is read through here), and its time includes the inflate CPU
-	const bool timed = loadSpanTiming.load( std::memory_order_relaxed );
-	const uint64 readStart = timed ? Sys_Microseconds() : 0;
-	int l = unzReadCurrentFile( z, buffer, len );
-	if( timed )
-	{
-		fileThreadReadUs += Sys_Microseconds() - readStart;
-	}
-	if( l > 0 )
-	{
-		fileReadBytes.Add( l );
-		if( timed )
-		{
-			fileThreadReadBytes += l;
-		}
-	}
-	return l;
-}
-
-/*
-=================
-idFile_InZip::Write
-=================
-*/
-int idFile_InZip::Write( const void* buffer, int len )
-{
-	common->FatalError( "idFile_InZip::Write: cannot write to the zipped file %s", name.c_str() );
-	return 0;
-}
-
-/*
-=================
-idFile_InZip::ForceFlush
-=================
-*/
-void idFile_InZip::ForceFlush()
-{
-	common->FatalError( "idFile_InZip::ForceFlush: cannot flush the zipped file %s", name.c_str() );
-}
-
-/*
-=================
-idFile_InZip::Flush
-=================
-*/
-void idFile_InZip::Flush()
-{
-	common->FatalError( "idFile_InZip::Flush: cannot flush the zipped file %s", name.c_str() );
-}
-
-/*
-=================
-idFile_InZip::Tell
-=================
-*/
-int idFile_InZip::Tell() const
-{
-	// DG: make sure the value fits into an int
-	// it's a long after all, and there'S also unztell64 that returns ZPOS64_T
-	// OTOH idFile in general seems to assume file-length <= INT_MAX so it may be ok..
-	z_off_t ret = unztell( z );
-	assert( ret <= INT_MAX );
-	return ret;
-	// DG end
-}
-
-/*
-================
-idFile_InZip::Length
-================
-*/
-int idFile_InZip::Length() const
-{
-	return fileSize;
-}
-
-/*
-================
-idFile_InZip::Timestamp
-================
-*/
-ID_TIME_T idFile_InZip::Timestamp() const
-{
-	return timestamp;	//puncho - OQ-B5: was 0, so no cache built from a .pk4 file ever went stale
-}
-
-/*
-=================
-idFile_InZip::Seek
-
-  returns zero on success and -1 on failure
-=================
-*/
-#define ZIP_SEEK_BUF_SIZE	(1<<15)
-
-int idFile_InZip::Seek( long offset, fsOrigin_t origin )
-{
-	int res, i;
-	char* buf;
-
-	switch( origin )
-	{
-		case FS_SEEK_END:
-		{
-			offset = fileSize - offset;
-		}
-		// FALLTHROUGH
-		case FS_SEEK_SET:
-		{
-			// set the file position in the zip file (also sets the current file info)
-			// DG use standard unzip.h function instead of custom one (not needed anymore with minizip 1.1)
-			unzSetOffset64( z, zipFilePos );
-			unzOpenCurrentFile( z );
-			if( offset <= 0 )
-			{
-				return 0;
-			}
-		}
-		// FALLTHROUGH
-		case FS_SEEK_CUR:
-		{
-			//puncho - P2b.0.4b: inflating to skip is read time for the spans; no bytes reach the caller, so none count
-			const bool timed = loadSpanTiming.load( std::memory_order_relaxed );
-			const uint64 seekStart = timed ? Sys_Microseconds() : 0;
-			buf = ( char* ) _alloca16( ZIP_SEEK_BUF_SIZE );
-			for( i = 0; i < ( offset - ZIP_SEEK_BUF_SIZE ); i += ZIP_SEEK_BUF_SIZE )
-			{
-				res = unzReadCurrentFile( z, buf, ZIP_SEEK_BUF_SIZE );
-				if( res < ZIP_SEEK_BUF_SIZE )
-				{
-					if( timed )
-					{
-						fileThreadReadUs += Sys_Microseconds() - seekStart;
-					}
-					return -1;
-				}
-			}
-			res = i + unzReadCurrentFile( z, buf, offset - i );
-			if( timed )
-			{
-				fileThreadReadUs += Sys_Microseconds() - seekStart;
-			}
-			return ( res == offset ) ? 0 : -1;
-		}
-		default:
-		{
-			common->FatalError( "idFile_InZip::Seek: bad origin for %s\n", name.c_str() );
-			break;
-		}
-	}
-	return -1;
 }
 
 /*

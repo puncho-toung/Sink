@@ -58,7 +58,10 @@ enum cpuid_t
 	CPUID_FTZ							= 0x04000,	// Flush-To-Zero mode (denormal results are flushed to zero)
 	CPUID_DAZ							= 0x08000,	// Denormals-Are-Zero mode (denormal source operands are set to zero)
 	CPUID_XENON							= 0x10000,	// Xbox 360
-	CPUID_CELL							= 0x20000	// PS3
+	CPUID_CELL							= 0x20000,	// PS3
+	CPUID_AVX							= 0x40000,	// Advanced Vector Extensions (OSXSAVE + YMM state verified)
+	CPUID_AVX2							= 0x80000,	// Advanced Vector Extensions 2 (OSXSAVE + YMM state verified)
+	CPUID_FMA							= 0x100000	// Fused Multiply-Add (OSXSAVE + YMM state verified)
 };
 
 enum fpuExceptions_t

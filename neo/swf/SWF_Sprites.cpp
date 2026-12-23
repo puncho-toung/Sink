@@ -189,6 +189,39 @@ void idSWFSprite::Load( idSWFBitStream& bitstream, bool parseDictionary )
 	}
 }
 
+static thread_local bool t_swfSpriteLastIOOk = true;
+
+bool SWFSprite_ReadChecked( idSWFSprite* sprite, idFile* f )
+{
+	t_swfSpriteLastIOOk = true;
+	if( sprite == NULL || f == NULL )
+	{
+		t_swfSpriteLastIOOk = false;
+		return false;
+	}
+	sprite->Read( f );
+	return t_swfSpriteLastIOOk;
+}
+
+bool SWFSprite_WriteChecked( idSWFSprite* sprite, idFile* f )
+{
+	t_swfSpriteLastIOOk = true;
+	if( sprite == NULL || f == NULL )
+	{
+		t_swfSpriteLastIOOk = false;
+		return false;
+	}
+	sprite->Write( f );
+	return t_swfSpriteLastIOOk;
+}
+
+static bool SWFSprite_WriteStringChecked( idFile* f, const idStr& s )
+{
+	const int len = s.Length();
+	return f->WriteInt( len ) == ( int )sizeof( len ) &&
+		( len == 0 || f->Write( s.c_str(), len ) == len );
+}
+
 /*
 ========================
 idSWFSprite::Read
@@ -196,49 +229,140 @@ idSWFSprite::Read
 */
 void idSWFSprite::Read( idFile* f )
 {
+	auto fail = [ this ]()
+	{
+		Mem_Free( commandBuffer );
+		commandBuffer = NULL;
+		frameCount = 0;
+		frameOffsets.Clear();
+		frameLabels.Clear();
+		commands.Clear();
+		doInitActions.Clear();
+		t_swfSpriteLastIOOk = false;
+	};
+
+	if( f == NULL )
+	{
+		fail();
+		return;
+	}
+
+	Mem_Free( commandBuffer );
+	commandBuffer = NULL;
+
 	int num = 0;
-	f->ReadBig( frameCount );
-	f->ReadBig( num );
+	if( f->ReadBig( frameCount ) != sizeof( frameCount ) ||
+		f->ReadBig( num ) != sizeof( num ) ||
+		!CacheFile_Fits( f, num, ( int64 )sizeof( uint32 ), ( 1 << 20 ) ) )
+	{
+		fail();
+		return;
+	}
 	frameOffsets.SetNum( num );
-	f->ReadBigArray( frameOffsets.Ptr(), frameOffsets.Num() );
-	f->ReadBig( num );
+	if( num > 0 && f->ReadBigArray( frameOffsets.Ptr(), num ) != ( size_t )num * sizeof( uint32 ) )
+	{
+		fail();
+		return;
+	}
+
+	num = 0;
+	if( f->ReadBig( num ) != sizeof( num ) ||
+		!CacheFile_Fits( f, num, ( int64 )( sizeof( uint32 ) + sizeof( int ) ), 65536 ) )
+	{
+		fail();
+		return;
+	}
 	frameLabels.SetNum( num );
 	for( int i = 0; i < frameLabels.Num(); i++ )
 	{
-		f->ReadBig( frameLabels[i].frameNum );
-		f->ReadString( frameLabels[i].frameLabel );
+		if( f->ReadBig( frameLabels[i].frameNum ) != sizeof( frameLabels[i].frameNum ) ||
+			!CacheFile_ReadString( f, frameLabels[i].frameLabel, 4096 ) )
+		{
+			fail();
+			return;
+		}
 	}
 
-	uint32 bufferSize;
-	f->ReadBig( bufferSize );
+	uint32 bufferSize = 0;
+	static constexpr uint32 SWF_MAX_COMMAND_BUFFER = 64u * 1024u * 1024u;
+	if( f->ReadBig( bufferSize ) != sizeof( bufferSize ) ||
+		bufferSize > SWF_MAX_COMMAND_BUFFER ||
+		( int64 )bufferSize > CacheFile_BytesLeft( f ) )
+	{
+		fail();
+		return;
+	}
 
-	commandBuffer = ( byte* )Mem_Alloc( bufferSize, TAG_SWF );
-	f->Read( commandBuffer, bufferSize );
+	if( bufferSize > 0 )
+	{
+		commandBuffer = ( byte* )Mem_Alloc( bufferSize, TAG_SWF );
+		if( commandBuffer == NULL || f->Read( commandBuffer, ( int )bufferSize ) != ( int )bufferSize )
+		{
+			fail();
+			return;
+		}
+	}
 
-	byte* currentBuffer = commandBuffer;
+	uint64 consumed = 0;
 
-	f->ReadBig( num );
+	num = 0;
+	if( f->ReadBig( num ) != sizeof( num ) ||
+		!CacheFile_Fits( f, num, ( int64 )( sizeof( swfTag_t ) + sizeof( uint32 ) ), ( 1 << 20 ) ) )
+	{
+		fail();
+		return;
+	}
 	commands.SetNum( num );
 	for( int i = 0; i < commands.Num(); i++ )
 	{
 		uint32 streamLength = 0;
 
-		f->ReadBig( commands[i].tag );
-		f->ReadBig( streamLength );
+		if( f->ReadBig( commands[i].tag ) != sizeof( commands[i].tag ) ||
+			f->ReadBig( streamLength ) != sizeof( streamLength ) ||
+			( uint64 )streamLength > ( uint64 )bufferSize - consumed )
+		{
+			fail();
+			return;
+		}
 
-		commands[i].stream.Load( currentBuffer, streamLength, false );
-		currentBuffer += streamLength;
+		if( streamLength > 0 )
+		{
+			commands[i].stream.Load( commandBuffer + consumed, streamLength, false );
+			consumed += streamLength;
+		}
+		else
+		{
+			commands[i].stream.Free();
+		}
 	}
 
-	uint32 doInitActionLength = 0;
-	f->ReadBig( num );
+	num = 0;
+	if( f->ReadBig( num ) != sizeof( num ) ||
+		!CacheFile_Fits( f, num, ( int64 )sizeof( uint32 ), 65536 ) )
+	{
+		fail();
+		return;
+	}
 	doInitActions.SetNum( num );
 	for( int i = 0; i < num; i++ )
 	{
-		f->ReadBig( doInitActionLength );
+		uint32 doInitActionLength = 0;
+		if( f->ReadBig( doInitActionLength ) != sizeof( doInitActionLength ) ||
+			( uint64 )doInitActionLength > ( uint64 )bufferSize - consumed )
+		{
+			fail();
+			return;
+		}
 		idSWFBitStream& initaction = doInitActions[i];
-		initaction.Load( currentBuffer, doInitActionLength, true );
-		currentBuffer += doInitActionLength;
+		if( doInitActionLength > 0 )
+		{
+			initaction.Load( commandBuffer + consumed, doInitActionLength, true );
+			consumed += doInitActionLength;
+		}
+		else
+		{
+			initaction.Free();
+		}
 	}
 }
 
@@ -249,45 +373,80 @@ idSWFSprite::Write
 */
 void idSWFSprite::Write( idFile* f )
 {
-	f->WriteBig( frameCount );
-	f->WriteBig( frameOffsets.Num() );
-	f->WriteBigArray( frameOffsets.Ptr(), frameOffsets.Num() );
-	f->WriteBig( frameLabels.Num() );
-	for( int i = 0; i < frameLabels.Num(); i++ )
+	if( f == NULL )
 	{
-		f->WriteBig( frameLabels[i].frameNum );
-		f->WriteString( frameLabels[i].frameLabel );
+		t_swfSpriteLastIOOk = false;
+		return;
 	}
-	uint32 totalLength = 0;
-	for( int i = 0; i < commands.Num(); i++ )
+	bool ok =
+		f->WriteBig( frameCount ) == sizeof( frameCount ) &&
+		f->WriteBig( frameOffsets.Num() ) == sizeof( int ) &&
+		( frameOffsets.Num() == 0 || f->WriteBigArray( frameOffsets.Ptr(), frameOffsets.Num() ) == ( size_t )frameOffsets.Num() * sizeof( uint32 ) ) &&
+		f->WriteBig( frameLabels.Num() ) == sizeof( int );
+	for( int i = 0; ok && i < frameLabels.Num(); i++ )
 	{
-		totalLength += commands[i].stream.Length();
-	}
-	for( int i = 0; i < doInitActions.Num(); i++ )
-	{
-		totalLength += doInitActions[i].Length();
-	}
-	f->WriteBig( totalLength );
-	for( int i = 0; i < commands.Num(); i++ )
-	{
-		f->Write( commands[i].stream.Ptr(), commands[i].stream.Length() );
-	}
-	for( int i = 0; i < doInitActions.Num(); i++ )
-	{
-		f->Write( doInitActions[i].Ptr(), doInitActions[i].Length() );
+		ok = f->WriteBig( frameLabels[i].frameNum ) == sizeof( frameLabels[i].frameNum ) &&
+			SWFSprite_WriteStringChecked( f, frameLabels[i].frameLabel );
 	}
 
-	f->WriteBig( commands.Num() );
+	uint64 totalLength64 = 0;
 	for( int i = 0; i < commands.Num(); i++ )
 	{
-		f->WriteBig( commands[i].tag );
-		f->WriteBig( commands[i].stream.Length() );
+		totalLength64 += commands[i].stream.Length();
 	}
-
-	f->WriteBig( doInitActions.Num() );
 	for( int i = 0; i < doInitActions.Num(); i++ )
 	{
-		f->WriteBig( doInitActions[i].Length() );
+		totalLength64 += doInitActions[i].Length();
+	}
+	if( totalLength64 > 0x7FFFFFFFu )
+	{
+		t_swfSpriteLastIOOk = false;
+		return;
+	}
+	const uint32 totalLength = ( uint32 )totalLength64;
+	if( ok )
+	{
+		ok = ( f->WriteBig( totalLength ) == sizeof( totalLength ) );
+	}
+	for( int i = 0; ok && i < commands.Num(); i++ )
+	{
+		const uint32 len = commands[i].stream.Length();
+		if( len > 0 )
+		{
+			ok = ( f->Write( commands[i].stream.Ptr(), ( int )len ) == ( int )len );
+		}
+	}
+	for( int i = 0; ok && i < doInitActions.Num(); i++ )
+	{
+		const uint32 len = doInitActions[i].Length();
+		if( len > 0 )
+		{
+			ok = ( f->Write( doInitActions[i].Ptr(), ( int )len ) == ( int )len );
+		}
+	}
+
+	if( ok )
+	{
+		ok = ( f->WriteBig( commands.Num() ) == sizeof( int ) );
+	}
+	for( int i = 0; ok && i < commands.Num(); i++ )
+	{
+		ok = f->WriteBig( commands[i].tag ) == sizeof( commands[i].tag ) &&
+			f->WriteBig( commands[i].stream.Length() ) == sizeof( uint32 );
+	}
+
+	if( ok )
+	{
+		ok = ( f->WriteBig( doInitActions.Num() ) == sizeof( int ) );
+	}
+	for( int i = 0; ok && i < doInitActions.Num(); i++ )
+	{
+		ok = ( f->WriteBig( doInitActions[i].Length() ) == sizeof( uint32 ) );
+	}
+
+	if( !ok )
+	{
+		t_swfSpriteLastIOOk = false;
 	}
 }
 

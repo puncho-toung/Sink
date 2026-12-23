@@ -315,7 +315,7 @@ void idCollisionModelManagerLocal::ChopWindingListWithBrush( cm_windingList_t* l
 idCollisionModelManagerLocal::R_ChopWindingListWithTreeBrushes
 ============
 */
-void idCollisionModelManagerLocal::R_ChopWindingListWithTreeBrushes( cm_windingList_t* list, cm_node_t* node )
+void idCollisionModelManagerLocal::R_ChopWindingListWithTreeBrushes( cm_windingList_t* list, cm_node_t* node, cmVisitedSet_t& visited )
 {
 	int i;
 	cm_brushRef_t* bref;
@@ -327,11 +327,10 @@ void idCollisionModelManagerLocal::R_ChopWindingListWithTreeBrushes( cm_windingL
 		{
 			b = bref->b;
 			// if we checked this brush already
-			if( b->checkcount == checkCount )
+			if( !visited.Visit( b ) )
 			{
 				continue;
 			}
-			b->checkcount = checkCount;
 			// if the windings in the list originate from this brush
 			if( b->primitiveNum == list->primitiveNum )
 			{
@@ -381,7 +380,7 @@ void idCollisionModelManagerLocal::R_ChopWindingListWithTreeBrushes( cm_windingL
 		}
 		else
 		{
-			R_ChopWindingListWithTreeBrushes( list, node->children[1] );
+			R_ChopWindingListWithTreeBrushes( list, node->children[1], visited );
 			if( !list->numWindings )
 			{
 				return;
@@ -423,8 +422,8 @@ idFixedWinding* idCollisionModelManagerLocal::WindingOutsideBrushes( idFixedWind
 	cm_windingList->contents = contents;
 	cm_windingList->primitiveNum = primitiveNum;
 	//
-	NextCheckCount();
-	R_ChopWindingListWithTreeBrushes( cm_windingList, headNode );
+	cmVisitedSet_t visited;
+	R_ChopWindingListWithTreeBrushes( cm_windingList, headNode, visited );
 	//
 	if( !cm_windingList->numWindings )
 	{
@@ -776,7 +775,7 @@ cm_polygon_t* idCollisionModelManagerLocal::TryMergePolygons( cm_model_t* model,
 	memcpy( newp, p1, sizeof( cm_polygon_t ) );
 	memcpy( newp->edges, newEdges, newNumEdges * sizeof( int ) );
 	newp->numEdges = newNumEdges;
-	newp->checkcount = 0;
+	newp->checkIndex = -1;
 	// increase usage count for the edges of this polygon
 	for( i = 0; i < newp->numEdges; i++ )
 	{
@@ -801,7 +800,7 @@ cm_polygon_t* idCollisionModelManagerLocal::TryMergePolygons( cm_model_t* model,
 idCollisionModelManagerLocal::MergePolygonWithTreePolygons
 =============
 */
-bool idCollisionModelManagerLocal::MergePolygonWithTreePolygons( cm_model_t* model, cm_node_t* node, cm_polygon_t* polygon )
+bool idCollisionModelManagerLocal::MergePolygonWithTreePolygons( cm_model_t* model, cm_node_t* node, cm_polygon_t* polygon, cmVisitedSet_t& visited )
 {
 	int i;
 	cm_polygonRef_t* pref;
@@ -834,6 +833,9 @@ bool idCollisionModelManagerLocal::MergePolygonWithTreePolygons( cm_model_t* mod
 				{
 					model->edges[abs( p->edges[i] )].numUsers--;
 				}
+				// erase freed addresses so allocator reuse of a freed polygon slot is treated as unvisited
+				visited.Erase( polygon );
+				visited.Erase( p );
 				// free merged polygons
 				FreePolygon( model, polygon );
 				FreePolygon( model, p );
@@ -856,7 +858,7 @@ bool idCollisionModelManagerLocal::MergePolygonWithTreePolygons( cm_model_t* mod
 		}
 		else
 		{
-			if( MergePolygonWithTreePolygons( model, node->children[1], polygon ) )
+			if( MergePolygonWithTreePolygons( model, node->children[1], polygon, visited ) )
 			{
 				return true;
 			}
@@ -868,12 +870,12 @@ bool idCollisionModelManagerLocal::MergePolygonWithTreePolygons( cm_model_t* mod
 
 /*
 =============
-idCollisionModelManagerLocal::MergeTreePolygons
+idCollisionModelManagerLocal::MergeTreePolygons_r
 
   try to merge any two polygons with the same surface flags and the same contents
 =============
 */
-void idCollisionModelManagerLocal::MergeTreePolygons( cm_model_t* model, cm_node_t* node )
+void idCollisionModelManagerLocal::MergeTreePolygons_r( cm_model_t* model, cm_node_t* node, cmVisitedSet_t& visited )
 {
 	cm_polygonRef_t* pref;
 	cm_polygon_t* p;
@@ -888,13 +890,12 @@ void idCollisionModelManagerLocal::MergeTreePolygons( cm_model_t* model, cm_node
 			{
 				p = pref->p;
 				// if we checked this polygon already
-				if( p->checkcount == checkCount )
+				if( !visited.Visit( p ) )
 				{
 					continue;
 				}
-				p->checkcount = checkCount;
 				// try to merge this polygon with other polygons in the tree
-				if( MergePolygonWithTreePolygons( model, model->node, p ) )
+				if( MergePolygonWithTreePolygons( model, model->node, p, visited ) )
 				{
 					merge = true;
 					break;
@@ -907,9 +908,25 @@ void idCollisionModelManagerLocal::MergeTreePolygons( cm_model_t* model, cm_node
 		{
 			break;
 		}
-		MergeTreePolygons( model, node->children[1] );
+		MergeTreePolygons_r( model, node->children[1], visited );
 		node = node->children[0];
 	}
+}
+
+/*
+=============
+idCollisionModelManagerLocal::MergeTreePolygons
+=============
+*/
+void idCollisionModelManagerLocal::MergeTreePolygons( cm_model_t* model, cm_node_t* node )
+{
+	if( model == NULL || node == NULL )
+	{
+		return;
+	}
+	cmVisitedSet_t visited;
+	visited.Reserve( model->numPolygons );
+	MergeTreePolygons_r( model, node, visited );
 }
 
 /*
@@ -1174,10 +1191,10 @@ void idCollisionModelManagerLocal::FindContainedEdges( cm_model_t* model, cm_pol
 
 /*
 =============
-idCollisionModelManagerLocal::FindInternalEdges
+idCollisionModelManagerLocal::FindInternalEdges_r
 =============
 */
-void idCollisionModelManagerLocal::FindInternalEdges( cm_model_t* model, cm_node_t* node )
+void idCollisionModelManagerLocal::FindInternalEdges_r( cm_model_t* model, cm_node_t* node, cmVisitedSet_t& visited )
 {
 	cm_polygonRef_t* pref;
 	cm_polygon_t* p;
@@ -1188,11 +1205,10 @@ void idCollisionModelManagerLocal::FindInternalEdges( cm_model_t* model, cm_node
 		{
 			p = pref->p;
 			// if we checked this polygon already
-			if( p->checkcount == checkCount )
+			if( !visited.Visit( p ) )
 			{
 				continue;
 			}
-			p->checkcount = checkCount;
 
 			FindInternalPolygonEdges( model, model->node, p );
 
@@ -1203,9 +1219,25 @@ void idCollisionModelManagerLocal::FindInternalEdges( cm_model_t* model, cm_node
 		{
 			break;
 		}
-		FindInternalEdges( model, node->children[1] );
+		FindInternalEdges_r( model, node->children[1], visited );
 		node = node->children[0];
 	}
+}
+
+/*
+=============
+idCollisionModelManagerLocal::FindInternalEdges
+=============
+*/
+void idCollisionModelManagerLocal::FindInternalEdges( cm_model_t* model, cm_node_t* node )
+{
+	if( model == NULL || node == NULL )
+	{
+		return;
+	}
+	cmVisitedSet_t visited;
+	visited.Reserve( model->numPolygons );
+	FindInternalEdges_r( model, node, visited );
 }
 
 /*
@@ -1782,7 +1814,6 @@ int idCollisionModelManagerLocal::GetVertex( cm_model_t* model, const idVec3& v,
 		cm_vertexHash->ResizeIndex( model->maxVertices );
 	}
 	model->vertices[model->numVertices].p = vert;
-	model->vertices[model->numVertices].checkcount = 0;
 	*vertexNum = model->numVertices;
 	// add vertice to hash
 	cm_vertexHash->Add( hashKey, model->numVertices );
@@ -1877,7 +1908,6 @@ int idCollisionModelManagerLocal::GetEdge( cm_model_t* model, const idVec3& v1, 
 	model->edges[model->numEdges].vertexNum[0] = v1num;
 	model->edges[model->numEdges].vertexNum[1] = v2num;
 	model->edges[model->numEdges].internal = false;
-	model->edges[model->numEdges].checkcount = 0;
 	model->edges[model->numEdges].numUsers = 1; // used by one polygon atm
 	model->edges[model->numEdges].normal.Zero();
 	//
@@ -1949,7 +1979,7 @@ void idCollisionModelManagerLocal::CreatePolygon( cm_model_t* model, idFixedWind
 	p->numEdges = numPolyEdges;
 	p->contents = material->GetContentFlags();
 	p->material = material;
-	p->checkcount = 0;
+	p->checkIndex = -1;
 	p->plane = plane;
 	p->bounds = bounds;
 	for( i = 0; i < numPolyEdges; i++ )

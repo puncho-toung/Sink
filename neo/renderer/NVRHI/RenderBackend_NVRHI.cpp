@@ -225,6 +225,7 @@ void idRenderBackend::Init()
 	samplerCache.Init( deviceManager->GetDevice() );
 	pipelineCache.Init( deviceManager->GetDevice() );
 	commonPasses.Init( deviceManager->GetDevice() );
+	preSkinManager.Init( deviceManager->GetDevice() );
 	hiZGenPass = nullptr;
 	gtaoPass = nullptr;		// GTAO ( 2026-12-03 )
 	aoDumpStaging = nullptr;
@@ -420,6 +421,14 @@ void idRenderBackend::Shutdown()
 		ssrRtPass = nullptr;
 	}
 	SsrRtPass::SetDeviceSupported( false );
+	for( uint32 s = 0; s < NUM_FRAME_DATA; s++ )
+	{
+		preSkinTimerQueries[s].Reset();
+		preSkinTimerUsed[s] = false;
+		preSkinTimerFrame[s] = -1000;
+	}
+	preSkinTimerSlot = 0;
+	preSkinManager.Shutdown();
 	pipelineCache.Shutdown();
 
 	// ---- TRACK J ( WP-J29 ): the light sets' program, layout and buffer, before the device goes ( a static's destructor
@@ -676,48 +685,6 @@ bool idRenderBackend::ResolveJointBufferHandle( vertCacheHandle_t jointHandle, n
 	return ( outBuffer != nullptr ) && ( ( offset % sizeof( idVec4 ) ) == 0 );
 }
 
-static ID_INLINE bool R_IsSkinnedBindingLayout( int layoutType )
-{
-	switch( layoutType )
-	{
-		case BINDING_LAYOUT_DEFAULT_SKINNED:
-		case BINDING_LAYOUT_GBUFFER_SKINNED:
-		case BINDING_LAYOUT_TEXTURE_SKINNED:
-		case BINDING_LAYOUT_DEBUG_SKINNED:
-		case BINDING_LAYOUT_CONSTANT_BUFFER_ONLY_SKINNED:
-		case BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SKINNED:
-		case BINDING_LAYOUT_DRAW_INTERACTION_SKINNED:
-		case BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED:
-		case BINDING_LAYOUT_FOG_SKINNED:
-		case BINDING_LAYOUT_BLENDLIGHT_SKINNED:
-		case BINDING_LAYOUT_NORMAL_CUBE_SKINNED:
-		case BINDING_LAYOUT_OCTAHEDRON_CUBE_SKINNED:
-		case BINDING_LAYOUT_POST_PROCESS_INGAME_SKINNED:
-		case BINDING_LAYOUT_FORWARD_SKINNED:
-		case BINDING_LAYOUT_TEXTURE_SKINNED_FOG:
-		case BINDING_LAYOUT_INTERACTION_SM_SKINNED_FOG:
-		case BINDING_LAYOUT_DRAW_INTERACTION_SKINNED_FOG:
-		case BINDING_LAYOUT_SSR_GBUFFER_SKINNED:
-		case BINDING_LAYOUT_SSR_CENSUS_SKINNED:
-		case BINDING_LAYOUT_FORWARD_SSR_SKINNED:
-		case BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED:
-		case BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED:
-		case BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED_FOG:
-		case BINDING_LAYOUT_DECAL_NORMALS_SKINNED:
-		case BINDING_LAYOUT_DECAL_NORMALS_RMW_SKINNED:
-		case BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR_SKINNED:
-		case BINDING_LAYOUT_FORWARD_SSS_SKINNED:
-		case BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED:
-		case BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG:
-		case BINDING_LAYOUT_REFRACT_SKINNED:
-		case BINDING_LAYOUT_REFRACT_SKINNED_FOG:
-		case BINDING_LAYOUT_GLASS_PBR_SKINNED:
-			return true;
-		default:
-			return false;
-	}
-}
-
 /*
 =============
 idRenderBackend::DrawElementsWithCounters
@@ -734,6 +701,26 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 	if( !ResolveDrawSurfBuffers( surf, desiredVB, vertOffset, desiredIB, indexOffset, desiredIndexFormat ) )
 	{
 		return;
+	}
+
+	const int program = renderProgManager.CurrentProgram();
+	uint8 preSkinned = 0;
+	if( unlikely( ( surf->surfFlags & SURF_FLAG_PRESKINNED ) != 0 ) &&
+		preSkinManager.IsActive() &&
+		surf->space != NULL &&
+		renderProgManager.HasPreSkinnedVariant( program ) )
+	{
+		const int32 poolVertBase = preSkinManager.ResolveDrawSurfVertBase( surf->space->preSkinEntryIdx, surf->ambientCache );
+		if( poolVertBase >= 0 )
+		{
+			nvrhi::IBuffer* const poolBuf = preSkinManager.GetPreSkinPoolBuffer();
+			if( poolBuf != nullptr )
+			{
+				desiredVB = poolBuf;
+				vertOffset = static_cast<uint>( static_cast<uint64>( poolVertBase ) * idPreSkinManager::PRESKIN_VERT_STRIDE );
+				preSkinned = 1;
+			}
+		}
 	}
 
 	bool changeState = false;
@@ -844,6 +831,18 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 	// set up matching binding layout
 	//
 	const int bindingLayoutType = renderProgManager.BindingLayoutType();
+	if( unlikely( currentJointBuffer == nullptr && R_IsSkinnedBindingLayout( ( bindingLayoutType_t )bindingLayoutType ) ) )
+	{
+		// WP-SK1-delta: never bind a null StructuredBuffer_SRV(11) if a skinned draw lost its joint allocation.
+		currentVertexBuffer = nullptr;
+		currentVertexOffset = 0;
+		currentIndexBuffer = nullptr;
+		currentIndexOffset = 0;
+		currentIndexFormat = nvrhi::Format::R16_UINT;
+		currentJointBuffer = nullptr;
+		currentJointOffset = 0;
+		return;
+	}
 
 	idStaticList<nvrhi::BindingLayoutHandle, nvrhi::c_MaxBindingLayouts>* layouts
 		= renderProgManager.GetBindingLayout( bindingLayoutType );
@@ -856,7 +855,7 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 		{
 			if( !currentBindingSets[i] || *currentBindingSets[i]->getDesc() != pendingBindingSetDescs[bindingLayoutType][i] || bindingLayoutType != prevBindingLayoutType )
 			{
-				if( i == 0 && unlikely( skinProfileMode > 0 ) && R_IsSkinnedBindingLayout( bindingLayoutType ) )
+				if( i == 0 && unlikely( skinProfileMode > 0 ) && R_IsSkinnedBindingLayout( ( bindingLayoutType_t )bindingLayoutType ) )
 				{
 					nvrhi::BindingSetHandle cachedSet = bindingCache.GetCachedBindingSet( pendingBindingSetDescs[bindingLayoutType][0], ( *layouts )[0] );
 					if( cachedSet )
@@ -881,7 +880,9 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 		}
 	}
 
-	const int program = renderProgManager.CurrentProgram();
+	PipelineKey key{};
+	key.state = glStateBits;
+	key.program = program;
 #if ID_REVERSED_Z
 	// The depth bias is part of the PSO key, so the reversed sign and magnitude are substituted
 	// here, before the key is built: a new r_offsetUnitsReversed then builds new pipelines. The
@@ -906,12 +907,21 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 		keyDepthBias = 0.0f;
 		keySlopeBias = 0.0f;
 	}
-	const PipelineKey key{ glStateBits, program, static_cast<int>( keyDepthBias ), keySlopeBias, currentFrameBuffer };
+	key.depthBias = static_cast<int>( keyDepthBias );
+	key.slopeBias = keySlopeBias;
 #else
 	const bool keyOffset = ( glStateBits & GLS_POLYGON_OFFSET ) != 0;		// F5 ( review O2-5 of F4 ): as above
-	const PipelineKey key{ glStateBits, program, keyOffset ? static_cast<int>( depthBias ) : 0, keyOffset ? slopeScaleBias : 0.0f, currentFrameBuffer };
+	key.depthBias = keyOffset ? static_cast<int>( depthBias ) : 0;
+	key.slopeBias = keyOffset ? slopeScaleBias : 0.0f;
 #endif
+	key.framebuffer = currentFrameBuffer;
+	key.preSkinned = preSkinned;
 	const auto pipeline = pipelineCache.GetOrCreatePipeline( key );
+	if( !pipeline )
+	{
+		ResetGraphicsStateCache();
+		return;
+	}
 
 	if( currentPipeline != pipeline )
 	{
@@ -1023,7 +1033,7 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 
 	if( unlikely( skinProfileMode > 0 ) && jointHandle != 0 )
 	{
-		SkinProfileRecordDraw( surf );
+		SkinProfileRecordDraw( surf, preSkinned != 0 );
 	}
 
 	if( shadowCounter )
@@ -1040,6 +1050,35 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 
 /*
 ==================
+idRenderBackend::PreSkinReadTimerQuery
+==================
+*/
+void idRenderBackend::PreSkinReadTimerQuery( int frameIndex )
+{
+	pc.gpuPreSkinMicroSec = 0;
+	const int slot = ( ( frameIndex >= 0 ) ? frameIndex : 0 ) % ( int )NUM_FRAME_DATA;
+	preSkinTimerSlot = slot;
+	const bool older = ( preSkinTimerFrame[slot] < frameIndex );
+	const bool current = ( preSkinTimerFrame[slot] == frameIndex - ( int )NUM_FRAME_DATA );
+	nvrhi::IDevice* const dev = ( deviceManager != NULL ) ? deviceManager->GetDevice() : NULL;
+	if( preSkinTimerUsed[slot] && older && preSkinTimerQueries[slot] && dev != NULL )
+	{
+		const double seconds = dev->getTimerQueryTime( preSkinTimerQueries[slot] );
+		dev->resetTimerQuery( preSkinTimerQueries[slot] );
+		preSkinTimerUsed[slot] = false;
+		if( current )
+		{
+			pc.gpuPreSkinMicroSec = ( uint64 )( seconds * 1000000.0 );
+		}
+	}
+	if( older )
+	{
+		preSkinTimerFrame[slot] = frameIndex;
+	}
+}
+
+/*
+==================
 idRenderBackend::GL_StartFrame
 ==================
 */
@@ -1049,11 +1088,13 @@ void idRenderBackend::GL_StartFrame()
 
 	// fetch GPU timer queries of last frame
 	renderLog.FetchGPUTimers( pc );
+	PreSkinReadTimerQuery( tr.frameCount );
 
 	deviceManager->BeginFrame();
 
 	extern idCVar r_ssr;
 	extern idCVar r_ppr;
+	preSkinManager.BeginFrame( tr.frameCount );
 	SsrRtPass::BeginBackendFrame( ssrRtPass, tr.frameCount, ( r_ssr.GetBool() || r_ppr.GetBool() ) && r_ssrRtFallback.GetBool() );
 
 #if defined( USE_AMD_ALLOCATOR )

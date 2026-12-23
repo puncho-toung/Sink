@@ -33,6 +33,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "RenderCommon.h"
 #include "Model_local.h"
+#include "TraceSkinCache.h"
 
 #if defined(USE_INTRINSICS_SSE)
 static const __m128 vector_float_posInfinity		= { idMath::INFINITUM, idMath::INFINITUM, idMath::INFINITUM, idMath::INFINITUM };
@@ -696,6 +697,15 @@ idRenderModelMD5::idRenderModelMD5
 ====================
 */
 idRenderModelMD5::idRenderModelMD5()
+	: binaryDeformPool( NULL )
+	, binaryDeformPoolCount( 0 )
+	, binaryDeformPoolBytes( 0 )
+	, binaryJointsPool( NULL )
+	, binaryJointsPoolCount( 0 )
+	, binaryMeshesPool( NULL )
+	, binaryMeshesPoolCount( 0 )
+	, binarySkinBoundsPool( NULL )
+	, binarySkinBoundsPoolCount( 0 )
 {
 }
 
@@ -706,18 +716,80 @@ idRenderModelMD5::~idRenderModelMD5
 */
 idRenderModelMD5::~idRenderModelMD5()
 {
-	// Clear MD5-specific allocations only; ~idRenderModelStatic() calls idRenderModelStatic::PurgeModel() once.
+	R_TraceSkinCache_PurgeModel( this );
+	// Clear MD5-specific allocations and slab/deform pool before ~idRenderModelStatic() runs PurgeModel().
 	ClearMD5Data();
 }
 
 void idRenderModelMD5::ClearMD5Data()
 {
 	sharesRigWithBase = false;
+
+	const uintptr_t slabBegin = reinterpret_cast<uintptr_t>( binarySlab.Data() );
+	const uintptr_t slabEnd = slabBegin + binarySlab.Size();
+
+	for( int i = 0; i < meshes.Num(); i++ )
+	{
+		idMD5Mesh& mesh = meshes[i];
+		if( IsBinaryPooledDeform( mesh.deformInfo ) )
+		{
+			mesh.deformInfo->staticIndexCache = 0;
+			mesh.deformInfo->staticAmbientCache = 0;
+			mesh.deformInfo = NULL;
+		}
+		if( mesh.meshJoints != NULL )
+		{
+			const uintptr_t p = reinterpret_cast<uintptr_t>( mesh.meshJoints );
+			if( p >= slabBegin && p < slabEnd )
+			{
+				mesh.meshJoints = NULL;
+			}
+		}
+	}
+
 	joints.Clear();
 	defaultPose.Clear();
 	invertedDefaultPose.Clear();
 	meshes.Clear();
 	surfaceSkinBounds.Clear();
+
+	if( binaryMeshesPool != NULL )
+	{
+		for( int i = 0; i < binaryMeshesPoolCount; i++ )
+		{
+			binaryMeshesPool[i].~idMD5Mesh();
+		}
+		binaryMeshesPool = NULL;
+		binaryMeshesPoolCount = 0;
+	}
+	if( binarySkinBoundsPool != NULL )
+	{
+		for( int i = 0; i < binarySkinBoundsPoolCount; i++ )
+		{
+			binarySkinBoundsPool[i].~surfaceSkinBounds_t();
+		}
+		binarySkinBoundsPool = NULL;
+		binarySkinBoundsPoolCount = 0;
+	}
+	if( binaryJointsPool != NULL )
+	{
+		for( int i = 0; i < binaryJointsPoolCount; i++ )
+		{
+			binaryJointsPool[i].~idMD5Joint();
+		}
+		binaryJointsPool = NULL;
+		binaryJointsPoolCount = 0;
+	}
+
+	if( binaryDeformPool != NULL )
+	{
+		Mem_Free( binaryDeformPool );
+		binaryDeformPool = NULL;
+		binaryDeformPoolCount = 0;
+		binaryDeformPoolBytes = 0;
+	}
+
+	binarySlab.Reset();
 }
 
 /*
@@ -794,6 +866,679 @@ void idRenderModelMD5::InitFromFile( const char* fileName, const idImportOptions
 	LoadModel();
 }
 
+static ID_INLINE uint32_t Md5PadAlignElems( uint32_t count, uint32_t alignElems ) noexcept
+{
+	if( count == 0u || alignElems <= 1u )
+	{
+		return count;
+	}
+	return ( count + alignElems - 1u ) & ~( alignElems - 1u );
+}
+
+static ID_INLINE bool Md5VertWeightsAreCanonical( const idDrawVert& dv, int numJoints ) noexcept
+{
+	const int wsum = ( int )dv.color2[0] + ( int )dv.color2[1] + ( int )dv.color2[2] + ( int )dv.color2[3];
+	if( wsum != 255 )
+	{
+		return false;
+	}
+	for( int k = 0; k < 4; ++k )
+	{
+		if( dv.color2[k] == 0 )
+		{
+			if( dv.color[k] != 0 )
+			{
+				return false;
+			}
+		}
+		else if( ( int )dv.color[k] >= numJoints )
+		{
+			return false;
+		}
+	}
+	for( int k = 0; k < 3; ++k )
+	{
+		if( dv.color2[k] < dv.color2[k + 1] )
+		{
+			return false;
+		}
+		if( dv.color2[k] == dv.color2[k + 1] && dv.color2[k] > 0 && dv.color[k] >= dv.color[k + 1] )
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool Md5AlignCursor( size_t& cursor, size_t bytes, size_t align, size_t& outOff ) noexcept
+{
+	const size_t a = ( align > 1u ) ? align : 1u;
+	if( cursor > SIZE_MAX - ( a - 1u ) )
+	{
+		return false;
+	}
+	const size_t aligned = ( cursor + a - 1u ) & ~( a - 1u );
+	if( bytes > SIZE_MAX - aligned )
+	{
+		return false;
+	}
+	outOff = aligned;
+	cursor = aligned + bytes;
+	return true;
+}
+
+/*
+========================
+idRenderModelMD5::LoadUbcBmd5Model
+========================
+*/
+bool idRenderModelMD5::LoadUbcBmd5Model( idFile* file, const ID_TIME_T sourceTimeStamp )
+{
+	if( file == NULL )
+	{
+		return false;
+	}
+
+	idBinContainerReader reader;
+	if( !reader.OpenFromFile( file, UBC_MODEL_ASSET_BMD5, UBC_BMD5_FORMAT_VERSION, UBC_BMD5_FORMAT_VERSION ) )
+	{
+		common->Warning( "binary model %s: UBC1 BMD5 open failed (%s): the cache is not used", file->GetName(), reader.GetLastError() );
+		return false;
+	}
+
+	static const char* const kKnownSections[] =
+	{
+		"META", "STRS", "JNTS", "DPOS", "IPOS", "MESH", "MJNT", "VERT", "INDX", "SILX", "MIRV", "DUPV", "SBND"
+	};
+	if( !reader.ValidateRequiredSections( kKnownSections, ( int )( sizeof( kKnownSections ) / sizeof( kKnownSections[0] ) ) ) )
+	{
+		common->Warning( "binary model %s: %s: the cache is not used", file->GetName(), reader.GetLastError() );
+		return false;
+	}
+
+	const ubcHeader_t& hdr = reader.GetHeader();
+
+	idBinSpanReader metaSpan;
+	ubcBmd5Meta_t meta;
+	if( !reader.GetSectionSpan( "META", metaSpan ) ||
+		metaSpan.Size() != sizeof( meta ) ||
+		!metaSpan.ReadPOD( meta ) )
+	{
+		common->Warning( "binary model %s: missing or invalid META section: the cache is not used", file->GetName() );
+		return false;
+	}
+	if( !R_AllFiniteFloats( meta.bounds, 6 ) ||
+		meta.numJoints > 256u ||
+		meta.numMeshes > ( 1u << 12 ) ||
+		( meta.modelFlags & ~UBC_MODEL_KNOWN_FLAGS ) != 0u ||
+		meta.reserved[0] != 0u || meta.reserved[1] != 0u )
+	{
+		common->Warning( "binary model %s: invalid BMD5 META fields: the cache is not used", file->GetName() );
+		return false;
+	}
+	if( meta.numJoints == 0u && meta.numMeshes > 0u )
+	{
+		common->Warning( "binary model %s: BMD5 has meshes with 0 joints: the cache is not used", file->GetName() );
+		return false;
+	}
+
+	const int strsIdx = reader.FindSection( "STRS" );
+	const int meshIdx = reader.FindSection( "MESH" );
+	const int mjntIdx = reader.FindSection( "MJNT" );
+	const int vertIdx = reader.FindSection( "VERT" );
+	const int indxIdx = reader.FindSection( "INDX" );
+	if( strsIdx < 0 || meshIdx < 0 || mjntIdx < 0 || vertIdx < 0 || indxIdx < 0 )
+	{
+		common->Warning( "binary model %s: missing required BMD5 sections: the cache is not used", file->GetName() );
+		return false;
+	}
+
+	uint64_t strsSize = 0, meshSize = 0, mjntSize = 0, vertSize = 0, indxSize = 0;
+	const byte* strsPtr = reader.GetSectionPtr( strsIdx, &strsSize );
+	const byte* meshPtr = reader.GetSectionPtr( meshIdx, &meshSize );
+	const byte* mjntPtr = reader.GetSectionPtr( mjntIdx, &mjntSize );
+	const byte* vertPtr = reader.GetSectionPtr( vertIdx, &vertSize );
+	const byte* indxPtr = reader.GetSectionPtr( indxIdx, &indxSize );
+
+	if( strsPtr == NULL || strsSize == 0ULL || strsPtr[0] != 0u ||
+		!R_ValidateUbcStringOffset( strsPtr, strsSize, meta.nameStrOff, 1024u ) )
+	{
+		common->Warning( "binary model %s: invalid BMD5 STRS pool: the cache is not used", file->GetName() );
+		return false;
+	}
+
+	const char* metaNameCheck = reinterpret_cast<const char*>( strsPtr + meta.nameStrOff );
+	const char* srcNameCheck = ( !name.IsEmpty() && name.Icmp( "<undefined>" ) != 0 ) ? name.c_str() : metaNameCheck;
+	const bool preferPacked = R_CheckLegacyModelFallbackAllowed( srcNameCheck, file->GetName(), sourceTimeStamp );
+	if( !fileSystem->InProductionMode() &&
+		sourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP && sourceTimeStamp != 0 &&
+		hdr.sourceTimestamp != ( int64_t )sourceTimeStamp &&
+		!preferPacked )
+	{
+		return false;
+	}
+
+	ubcRiggedSkeletonView_t skelView;
+	idStr skelErr;
+	if( !R_ValidateRiggedSkeletonUBC( reader, strsPtr, strsSize, meta.numJoints, meta.numMeshes, skelView, &skelErr ) )
+	{
+		common->Warning( "binary model %s: %s: the cache is not used", file->GetName(), skelErr.c_str() );
+		return false;
+	}
+
+	const ubcSectionEntry_t& meshSec = reader.GetSection( meshIdx );
+	const ubcSectionEntry_t& mjntSec = reader.GetSection( mjntIdx );
+	const ubcSectionEntry_t& vertSec = reader.GetSection( vertIdx );
+	const ubcSectionEntry_t& indxSec = reader.GetSection( indxIdx );
+
+	if( meshSec.elemCount != meta.numMeshes ||
+		meshSize != ( uint64_t )meta.numMeshes * sizeof( ubcMd5MeshDesc_t ) ||
+		( meta.numMeshes > 0u && ( reinterpret_cast<uintptr_t>( meshPtr ) % alignof( ubcMd5MeshDesc_t ) ) != 0u ) ||
+		mjntSize != ( uint64_t )mjntSec.elemCount ||
+		vertSize != ( uint64_t )vertSec.elemCount * sizeof( idDrawVert ) ||
+		( vertSec.elemCount > 0u && ( reinterpret_cast<uintptr_t>( vertPtr ) % 16u ) != 0u ) ||
+		indxSize != ( uint64_t )indxSec.elemCount * sizeof( triIndex_t ) ||
+		( indxSec.elemCount > 0u && ( reinterpret_cast<uintptr_t>( indxPtr ) % 16u ) != 0u ) )
+	{
+		common->Warning( "binary model %s: BMD5 MESH/MJNT/VERT/INDX size or align mismatch: the cache is not used", file->GetName() );
+		return false;
+	}
+
+	const int silxIdx = reader.FindSection( "SILX" );
+	const int mirvIdx = reader.FindSection( "MIRV" );
+	const int dupvIdx = reader.FindSection( "DUPV" );
+
+	uint64_t silxOff = 0, mirvOff = 0, dupvOff = 0;
+	uint32_t totalSilx = 0, totalMirv = 0, totalDupPairs = 0;
+	const triIndex_t* diskSilx = NULL;
+	const int32_t* diskMirv = NULL;
+	const int32_t* diskDupv = NULL;
+
+	if( silxIdx >= 0 )
+	{
+		uint64_t sz = 0;
+		const byte* p = reader.GetSectionPtr( silxIdx, &sz );
+		const ubcSectionEntry_t& sec = reader.GetSection( silxIdx );
+		if( sz != ( uint64_t )sec.elemCount * sizeof( triIndex_t ) ||
+			( sec.elemCount > 0u && ( reinterpret_cast<uintptr_t>( p ) % 16u ) != 0u ) )
+		{
+			common->Warning( "binary model %s: BMD5 SILX size/align mismatch: the cache is not used", file->GetName() );
+			return false;
+		}
+		silxOff = sec.offset;
+		totalSilx = sec.elemCount;
+		diskSilx = ( sec.elemCount > 0u ) ? reinterpret_cast<const triIndex_t*>( p ) : NULL;
+	}
+	if( mirvIdx >= 0 )
+	{
+		uint64_t sz = 0;
+		const byte* p = reader.GetSectionPtr( mirvIdx, &sz );
+		const ubcSectionEntry_t& sec = reader.GetSection( mirvIdx );
+		if( sz != ( uint64_t )sec.elemCount * sizeof( int32_t ) ||
+			( sec.elemCount > 0u && ( reinterpret_cast<uintptr_t>( p ) % alignof( int32_t ) ) != 0u ) )
+		{
+			common->Warning( "binary model %s: BMD5 MIRV size/align mismatch: the cache is not used", file->GetName() );
+			return false;
+		}
+		mirvOff = sec.offset;
+		totalMirv = sec.elemCount;
+		diskMirv = ( sec.elemCount > 0u ) ? reinterpret_cast<const int32_t*>( p ) : NULL;
+	}
+	if( dupvIdx >= 0 )
+	{
+		uint64_t sz = 0;
+		const byte* p = reader.GetSectionPtr( dupvIdx, &sz );
+		const ubcSectionEntry_t& sec = reader.GetSection( dupvIdx );
+		if( ( sec.elemCount % 2u ) != 0u ||
+			sz != ( uint64_t )sec.elemCount * sizeof( int32_t ) ||
+			( sec.elemCount > 0u && ( reinterpret_cast<uintptr_t>( p ) % alignof( int32_t ) ) != 0u ) )
+		{
+			common->Warning( "binary model %s: BMD5 DUPV size/align mismatch: the cache is not used", file->GetName() );
+			return false;
+		}
+		dupvOff = sec.offset;
+		totalDupPairs = sec.elemCount / 2u;
+		diskDupv = ( sec.elemCount > 0u ) ? reinterpret_cast<const int32_t*>( p ) : NULL;
+	}
+
+	const ubcMd5MeshDesc_t* diskMeshes = ( meta.numMeshes > 0u )
+		? reinterpret_cast<const ubcMd5MeshDesc_t*>( meshPtr )
+		: NULL;
+	const idDrawVert* diskVerts = ( vertSec.elemCount > 0u )
+		? reinterpret_cast<const idDrawVert*>( vertPtr )
+		: NULL;
+	const triIndex_t* diskIndx = ( indxSec.elemCount > 0u )
+		? reinterpret_cast<const triIndex_t*>( indxPtr )
+		: NULL;
+
+	uint32_t runMjnt = 0u, runVert = 0u, runIdx = 0u, runSil = 0u, runMir = 0u, runDup = 0u;
+	bool anyWeightViolation = false;
+
+	for( uint32_t i = 0u; i < meta.numMeshes; ++i )
+	{
+		const ubcMd5MeshDesc_t& d = diskMeshes[i];
+		if( !R_ValidateUbcStringOffset( strsPtr, strsSize, d.shaderStrOff, 1024u ) ||
+			( d.meshFlags & ~UBC_MD5_MESH_KNOWN_FLAGS ) != 0u ||
+			!std::isfinite( d.maxJointVertDist ) ||
+			d.numVerts > 65536u || d.numTris > ( 1u << 24 ) ||
+			d.numSourceVerts != d.numVerts ||
+			d.numMirroredVerts > 65536u ||
+			d.numOutputVerts != d.numSourceVerts + d.numMirroredVerts ||
+			d.numOutputVerts > 65536u ||
+			d.numIndexes != d.numTris * 3u ||
+			d.numDupVerts > d.numOutputVerts ||
+			d.numMeshJoints > meta.numJoints )
+		{
+			common->Warning( "binary model %s: BMD5 mesh[%u] invalid counts/flags: the cache is not used", file->GetName(), ( unsigned int )i );
+			return false;
+		}
+
+		if( d.firstMeshJoint != runMjnt || d.numMeshJoints > mjntSec.elemCount - runMjnt )
+		{
+			common->Warning( "binary model %s: BMD5 mesh[%u] MJNT slice out of range: the cache is not used", file->GetName(), ( unsigned int )i );
+			return false;
+		}
+		for( uint32_t j = 0u; j < d.numMeshJoints; ++j )
+		{
+			if( mjntPtr[ d.firstMeshJoint + j ] >= meta.numJoints )
+			{
+				common->Warning( "binary model %s: BMD5 mesh[%u] meshJoint OOB: the cache is not used", file->GetName(), ( unsigned int )i );
+				return false;
+			}
+		}
+		runMjnt += d.numMeshJoints;
+
+		if( d.firstVert != runVert || d.numOutputVerts > vertSec.elemCount - runVert )
+		{
+			common->Warning( "binary model %s: BMD5 mesh[%u] VERT slice out of range: the cache is not used", file->GetName(), ( unsigned int )i );
+			return false;
+		}
+		for( uint32_t v = 0u; v < d.numOutputVerts; ++v )
+		{
+			const idDrawVert& dv = diskVerts[ d.firstVert + v ];
+			int wsum = 0;
+			for( int k = 0; k < 4; ++k )
+			{
+				wsum += dv.color2[k];
+				if( dv.color2[k] > 0 && ( uint32_t )dv.color[k] >= meta.numJoints )
+				{
+					common->Warning( "binary model %s: BMD5 mesh[%u] vertex joint index OOB: the cache is not used", file->GetName(), ( unsigned int )i );
+					return false;
+				}
+			}
+			if( wsum == 0 )
+			{
+				common->Warning( "binary model %s: BMD5 mesh[%u] vertex has zero total weight: the cache is not used", file->GetName(), ( unsigned int )i );
+				return false;
+			}
+			if( !Md5VertWeightsAreCanonical( dv, ( int )meta.numJoints ) )
+			{
+				anyWeightViolation = true;
+			}
+		}
+		runVert += d.numOutputVerts;
+
+		const uint32_t paddedIdx = Md5PadAlignElems( d.numIndexes, UBC_MODEL_TRI_IDX_ALIGN_ELEMS );
+		if( ( d.firstIndex % UBC_MODEL_TRI_IDX_ALIGN_ELEMS ) != 0u ||
+			d.firstIndex != runIdx || paddedIdx > indxSec.elemCount - runIdx )
+		{
+			common->Warning( "binary model %s: BMD5 mesh[%u] INDX slice invalid: the cache is not used", file->GetName(), ( unsigned int )i );
+			return false;
+		}
+		for( uint32_t k = 0u; k < d.numIndexes; ++k )
+		{
+			if( ( uint32_t )diskIndx[ d.firstIndex + k ] >= d.numOutputVerts )
+			{
+				common->Warning( "binary model %s: BMD5 mesh[%u] index OOB: the cache is not used", file->GetName(), ( unsigned int )i );
+				return false;
+			}
+		}
+		for( uint32_t k = d.numIndexes; k < paddedIdx; ++k )
+		{
+			if( diskIndx[ d.firstIndex + k ] != 0u )
+			{
+				common->Warning( "binary model %s: BMD5 mesh[%u] INDX non-zero alignment pad: the cache is not used", file->GetName(), ( unsigned int )i );
+				return false;
+			}
+		}
+		runIdx += paddedIdx;
+
+		const bool hasSil = ( d.meshFlags & UBC_MD5_MESH_FLAG_HAS_SIL_INDEXES ) != 0u;
+		if( hasSil && d.numIndexes > 0u )
+		{
+			if( silxIdx < 0 || ( d.firstSilIndex % UBC_MODEL_TRI_IDX_ALIGN_ELEMS ) != 0u ||
+				d.firstSilIndex != runSil || paddedIdx > totalSilx - runSil )
+			{
+				common->Warning( "binary model %s: BMD5 mesh[%u] SILX slice invalid: the cache is not used", file->GetName(), ( unsigned int )i );
+				return false;
+			}
+			for( uint32_t k = 0u; k < d.numIndexes; ++k )
+			{
+				if( ( uint32_t )diskSilx[ d.firstSilIndex + k ] >= d.numOutputVerts )
+				{
+					common->Warning( "binary model %s: BMD5 mesh[%u] silIndex OOB: the cache is not used", file->GetName(), ( unsigned int )i );
+					return false;
+				}
+			}
+			for( uint32_t k = d.numIndexes; k < paddedIdx; ++k )
+			{
+				if( diskSilx[ d.firstSilIndex + k ] != 0u )
+				{
+					common->Warning( "binary model %s: BMD5 mesh[%u] SILX non-zero alignment pad: the cache is not used", file->GetName(), ( unsigned int )i );
+					return false;
+				}
+			}
+			runSil += paddedIdx;
+		}
+		else if( d.firstSilIndex != runSil )
+		{
+			common->Warning( "binary model %s: BMD5 mesh[%u] firstSilIndex cursor mismatch: the cache is not used", file->GetName(), ( unsigned int )i );
+			return false;
+		}
+
+		if( d.numMirroredVerts > 0u )
+		{
+			if( mirvIdx < 0 || d.firstMirroredVert != runMir || d.numMirroredVerts > totalMirv - runMir )
+			{
+				common->Warning( "binary model %s: BMD5 mesh[%u] MIRV slice invalid: the cache is not used", file->GetName(), ( unsigned int )i );
+				return false;
+			}
+			for( uint32_t k = 0u; k < d.numMirroredVerts; ++k )
+			{
+				const int32_t mv = diskMirv[ d.firstMirroredVert + k ];
+				if( mv < 0 || ( uint32_t )mv >= d.numSourceVerts )
+				{
+					common->Warning( "binary model %s: BMD5 mesh[%u] mirroredVert OOB: the cache is not used", file->GetName(), ( unsigned int )i );
+					return false;
+				}
+			}
+			runMir += d.numMirroredVerts;
+		}
+		else if( d.firstMirroredVert != runMir )
+		{
+			common->Warning( "binary model %s: BMD5 mesh[%u] firstMirroredVert cursor mismatch: the cache is not used", file->GetName(), ( unsigned int )i );
+			return false;
+		}
+
+		if( d.numDupVerts > 0u )
+		{
+			if( dupvIdx < 0 || d.firstDupVert != runDup || d.numDupVerts > totalDupPairs - runDup )
+			{
+				common->Warning( "binary model %s: BMD5 mesh[%u] DUPV slice invalid: the cache is not used", file->GetName(), ( unsigned int )i );
+				return false;
+			}
+			for( uint32_t k = 0u; k < d.numDupVerts * 2u; ++k )
+			{
+				const int32_t dv = diskDupv[ ( size_t )d.firstDupVert * 2u + k ];
+				if( dv < 0 || ( uint32_t )dv >= d.numOutputVerts )
+				{
+					common->Warning( "binary model %s: BMD5 mesh[%u] dupVert OOB: the cache is not used", file->GetName(), ( unsigned int )i );
+					return false;
+				}
+			}
+			runDup += d.numDupVerts;
+		}
+		else if( d.firstDupVert != runDup )
+		{
+			common->Warning( "binary model %s: BMD5 mesh[%u] firstDupVert cursor mismatch: the cache is not used", file->GetName(), ( unsigned int )i );
+			return false;
+		}
+	}
+
+	if( runMjnt != mjntSec.elemCount || runVert != vertSec.elemCount || runIdx != indxSec.elemCount ||
+		runSil != totalSilx || runMir != totalMirv || runDup != totalDupPairs )
+	{
+		common->Warning( "binary model %s: BMD5 bulk sections have unreferenced trailing elements: the cache is not used", file->GetName() );
+		return false;
+	}
+
+	if( anyWeightViolation && !preferPacked )
+	{
+		common->Warning( "binary model %s: BMD5 v108 vertex weights violated canonical invariants: the cache is not used", file->GetName() );
+		return false;
+	}
+
+	// Capture section file offsets before DetachSlab invalidates reader
+	const uint64_t strsOff = reader.GetSection( strsIdx ).offset;
+	const uint64_t meshOff = meshSec.offset;
+	const uint64_t mjntOff = mjntSec.offset;
+	const uint64_t vertOff = vertSec.offset;
+	const uint64_t indxOff = indxSec.offset;
+	const uint32_t totalMjnt = mjntSec.elemCount;
+	const uint32_t totalVerts = vertSec.elemCount;
+	const uint32_t totalIndx = indxSec.elemCount;
+
+	// Compute ONE single TAG_MODEL pool holding:
+	//   [ deformInfo_t[numMeshes] | idMD5Joint[numJoints] | idMD5Mesh[numMeshes] | surfaceSkinBounds_t[numMeshes] ]
+	size_t poolCursor = 0u;
+	size_t deformOff = 0u, jntsPoolOff = 0u, meshesPoolOff = 0u, sbndPoolOff = 0u;
+	if( !Md5AlignCursor( poolCursor, ( size_t )meta.numMeshes * sizeof( deformInfo_t ), alignof( deformInfo_t ), deformOff ) ||
+		!Md5AlignCursor( poolCursor, ( size_t )meta.numJoints * sizeof( idMD5Joint ), alignof( idMD5Joint ), jntsPoolOff ) ||
+		!Md5AlignCursor( poolCursor, ( size_t )meta.numMeshes * sizeof( idMD5Mesh ), alignof( idMD5Mesh ), meshesPoolOff ) ||
+		!Md5AlignCursor( poolCursor, ( size_t )meta.numMeshes * sizeof( surfaceSkinBounds_t ), alignof( surfaceSkinBounds_t ), sbndPoolOff ) )
+	{
+		return false;
+	}
+
+	common->UpdateLevelLoadPacifier();
+
+	// PurgeModel() does not clear name, so no pre-purge idStr copy is needed.
+	PurgeModel();
+
+	if( !reader.DetachSlab( binarySlab ) )
+	{
+		return false;
+	}
+
+	byte* rawPool = NULL;
+	if( poolCursor > 0u )
+	{
+		rawPool = ( byte* )Mem_ClearedAlloc( poolCursor, TAG_MODEL );
+		if( rawPool == NULL )
+		{
+			binarySlab.Reset();
+			return false;
+		}
+		binaryDeformPool = reinterpret_cast<deformInfo_t*>( rawPool + deformOff );
+		binaryDeformPoolCount = ( int )meta.numMeshes;
+		binaryDeformPoolBytes = poolCursor;
+	}
+
+	byte* const slabBase = binarySlab.MutableData();
+	const char* const strs = reinterpret_cast<const char*>( slabBase + strsOff );
+
+	if( meta.numJoints > 0u )
+	{
+		binaryJointsPool = reinterpret_cast<idMD5Joint*>( rawPool + jntsPoolOff );
+		binaryJointsPoolCount = ( int )meta.numJoints;
+		if( meta.numMeshes > 0u )
+		{
+			binarySkinBoundsPool = reinterpret_cast<surfaceSkinBounds_t*>( rawPool + sbndPoolOff );
+			binarySkinBoundsPoolCount = ( int )meta.numMeshes;
+		}
+
+		idJointQuat* dposSlabPtr = NULL;
+		idJointMat* iposSlabPtr = NULL;
+		R_BindRiggedSkeletonFromSlab( slabBase, strsOff, skelView,
+									  binaryJointsPool, binarySkinBoundsPool,
+									  dposSlabPtr, iposSlabPtr );
+		joints.SetExternal( binaryJointsPool, ( int )meta.numJoints );
+		defaultPose.SetExternal( dposSlabPtr, ( int )meta.numJoints );
+		invertedDefaultPose.SetExternal( iposSlabPtr, ( int )skelView.numInvJoints );
+		if( meta.numMeshes > 0u )
+		{
+			surfaceSkinBounds.SetExternal( binarySkinBoundsPool, ( int )meta.numMeshes );
+		}
+	}
+
+	if( meta.numMeshes > 0u )
+	{
+		binaryMeshesPool = reinterpret_cast<idMD5Mesh*>( rawPool + meshesPoolOff );
+		binaryMeshesPoolCount = ( int )meta.numMeshes;
+		const ubcMd5MeshDesc_t* const descs = reinterpret_cast<const ubcMd5MeshDesc_t*>( slabBase + meshOff );
+		byte*       const slabMjnt = ( totalMjnt > 0u )     ? ( slabBase + mjntOff ) : NULL;
+		idDrawVert* const slabVert = ( totalVerts > 0u )    ? reinterpret_cast<idDrawVert*>( slabBase + vertOff ) : NULL;
+		triIndex_t* const slabIndx = ( totalIndx > 0u )     ? reinterpret_cast<triIndex_t*>( slabBase + indxOff ) : NULL;
+		triIndex_t* const slabSilx = ( totalSilx > 0u )     ? reinterpret_cast<triIndex_t*>( slabBase + silxOff ) : NULL;
+		int*        const slabMirv = ( totalMirv > 0u )     ? reinterpret_cast<int*>( slabBase + mirvOff ) : NULL;
+		int*        const slabDupv = ( totalDupPairs > 0u ) ? reinterpret_cast<int*>( slabBase + dupvOff ) : NULL;
+
+		for( uint32_t i = 0u; i < meta.numMeshes; ++i )
+		{
+			new( &binaryMeshesPool[i] ) idMD5Mesh();
+			idMD5Mesh& mesh = binaryMeshesPool[i];
+			const ubcMd5MeshDesc_t& d = descs[i];
+			const char* shaderName = strs + d.shaderStrOff;
+			mesh.shader = ( shaderName[0] != '\0' ) ? declManager->FindMaterial( shaderName ) : NULL;
+			mesh.numVerts = ( int )d.numVerts;
+			mesh.numTris = ( int )d.numTris;
+			mesh.numMeshJoints = ( int )d.numMeshJoints;
+			mesh.meshJoints = ( d.numMeshJoints > 0u ) ? ( slabMjnt + d.firstMeshJoint ) : NULL;
+			mesh.maxJointVertDist = d.maxJointVertDist;
+			mesh.surfaceNum = d.surfaceNum;
+
+			deformInfo_t& deform = binaryDeformPool[i];
+			deform.numSourceVerts = ( int )d.numSourceVerts;
+			deform.numOutputVerts = ( int )d.numOutputVerts;
+			deform.verts = ( d.numOutputVerts > 0u ) ? ( slabVert + d.firstVert ) : NULL;
+			deform.numIndexes = ( int )d.numIndexes;
+			deform.indexes = ( d.numIndexes > 0u ) ? ( slabIndx + d.firstIndex ) : NULL;
+			deform.silIndexes = ( ( d.meshFlags & UBC_MD5_MESH_FLAG_HAS_SIL_INDEXES ) != 0u && d.numIndexes > 0u ) ? ( slabSilx + d.firstSilIndex ) : NULL;
+			deform.numMirroredVerts = ( int )d.numMirroredVerts;
+			deform.mirroredVerts = ( d.numMirroredVerts > 0u ) ? ( slabMirv + d.firstMirroredVert ) : NULL;
+			deform.numDupVerts = ( int )d.numDupVerts;
+			deform.dupVerts = ( d.numDupVerts > 0u ) ? ( slabDupv + ( size_t )d.firstDupVert * 2u ) : NULL;
+			deform.staticIndexCache = 0;
+			deform.staticAmbientCache = 0;
+			deform.referencedData = true;
+			mesh.deformInfo = &deform;
+		}
+		meshes.SetExternal( binaryMeshesPool, ( int )meta.numMeshes );
+	}
+
+	bounds[0].Set( meta.bounds[0], meta.bounds[1], meta.bounds[2] );
+	bounds[1].Set( meta.bounds[3], meta.bounds[4], meta.bounds[5] );
+	timeStamp = ( ID_TIME_T )hdr.sourceTimestamp;
+	if( name.IsEmpty() || name.Icmp( "<undefined>" ) == 0 )
+	{
+		name = strs + meta.nameStrOff;
+	}
+	isStaticWorldModel       = ( meta.modelFlags & UBC_MODEL_FLAG_STATIC_WORLD ) != 0u;
+	defaulted                = ( meta.modelFlags & UBC_MODEL_FLAG_DEFAULTED ) != 0u;
+	fastLoad                 = ( meta.modelFlags & UBC_MODEL_FLAG_FAST_LOAD ) != 0u;
+	reloadable               = ( meta.modelFlags & UBC_MODEL_FLAG_RELOADABLE ) != 0u;
+	levelLoadReferenced      = ( meta.modelFlags & UBC_MODEL_FLAG_LEVEL_REFERENCED ) != 0u;
+	hasDrawingSurfaces       = ( meta.modelFlags & UBC_MODEL_FLAG_HAS_DRAW ) != 0u;
+	hasInteractingSurfaces   = ( meta.modelFlags & UBC_MODEL_FLAG_HAS_INTERACT ) != 0u;
+	hasShadowCastingSurfaces = ( meta.modelFlags & UBC_MODEL_FLAG_HAS_SHADOW ) != 0u;
+	referencedSurfaces       = false;
+	purged                   = false;
+
+	// Sourceless / packed repair fallback if vertex weights violated canonical WP-F2 invariants
+	if( anyWeightViolation && joints.Num() > 0 )
+	{
+		common->Warning( "binary model %s: sourceless BMD5 v108 vertex weights violated canonical invariants and were repaired in-place", file->GetName() );
+		idJointMat bindMats[256];
+		for( int j = 0; j < joints.Num(); ++j )
+		{
+			bindMats[j].SetRotation( defaultPose[j].q.ToMat3() );
+			bindMats[j].SetTranslation( defaultPose[j].t );
+			if( joints[j].parent != NULL )
+			{
+				const int parentIdx = ( int )( joints[j].parent - joints.Ptr() );
+				bindMats[j] *= bindMats[parentIdx];
+			}
+		}
+		const uintptr_t sBegin = reinterpret_cast<uintptr_t>( binarySlab.Data() );
+		const uintptr_t sEnd = sBegin + binarySlab.Size();
+		for( int i = 0; i < meshes.Num(); ++i )
+		{
+			idMD5Mesh& mesh = meshes[i];
+			bool meshRepaired = false;
+			if( mesh.deformInfo != NULL && mesh.deformInfo->verts != NULL )
+			{
+				for( int v = 0; v < mesh.deformInfo->numOutputVerts; ++v )
+				{
+					idDrawVert& dv = mesh.deformInfo->verts[v];
+					if( R_NormalizeSkinWeights( dv.color, dv.color2, joints.Num() ) )
+					{
+						meshRepaired = true;
+					}
+				}
+			}
+			if( meshRepaired )
+			{
+				bool jointUsed[256];
+				memset( jointUsed, 0, sizeof( jointUsed ) );
+				float maxDist = 0.0f;
+				for( int v = 0; v < mesh.deformInfo->numOutputVerts; ++v )
+				{
+					const idDrawVert& dv = mesh.deformInfo->verts[v];
+					for( int k = 0; k < 4; ++k )
+					{
+						if( dv.color2[k] > 0 )
+						{
+							jointUsed[ dv.color[k] ] = true;
+							const float dist = ( dv.xyz - bindMats[ dv.color[k] ].GetTranslation() ).Length();
+							if( dist > maxDist )
+							{
+								maxDist = dist;
+							}
+						}
+					}
+				}
+				int activeCount = 0;
+				for( int j = 0; j < joints.Num(); ++j )
+				{
+					if( jointUsed[j] ) { activeCount++; }
+				}
+				if( mesh.meshJoints != NULL )
+				{
+					const uintptr_t mp = reinterpret_cast<uintptr_t>( mesh.meshJoints );
+					if( mp < sBegin || mp >= sEnd )
+					{
+						Mem_Free( mesh.meshJoints );
+					}
+					mesh.meshJoints = NULL;
+				}
+				mesh.meshJoints = ( byte* )Mem_Alloc( Max( activeCount, 1 ), TAG_MODEL );
+				int wIdx = 0;
+				for( int j = 0; j < joints.Num(); ++j )
+				{
+					if( jointUsed[j] ) { mesh.meshJoints[wIdx++] = ( byte )j; }
+				}
+				mesh.numMeshJoints = activeCount;
+				mesh.maxJointVertDist = maxDist;
+				if( i < surfaceSkinBounds.Num() )
+				{
+					R_BuildSurfaceSkinBounds( mesh.deformInfo->verts, mesh.deformInfo->numOutputVerts,
+											  invertedDefaultPose.Ptr(), joints.Num(), surfaceSkinBounds[i] );
+					surfaceSkinBounds[i].untrusted = true;
+				}
+			}
+		}
+	}
+
+	hasOccluderSurfaces = false;
+	hasShadowProxySurfaces = false;
+	for( int i = 0; i < meshes.Num(); i++ )
+	{
+		if( meshes[i].shader != NULL )
+		{
+			if( meshes[i].shader->IsOccluder() )
+			{
+				hasOccluderSurfaces = true;
+			}
+			if( meshes[i].shader->IsShadowProxy() )
+			{
+				hasShadowProxySurfaces = true;
+			}
+		}
+	}
+
+	return true;
+}
+
 /*
 ========================
 idRenderModelMD5::LoadBinaryModel
@@ -801,6 +1546,50 @@ idRenderModelMD5::LoadBinaryModel
 */
 bool idRenderModelMD5::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTimeStamp, const ID_TIME_T declSourceTimeStamp )
 {
+	if( file == NULL )
+	{
+		return false;
+	}
+
+	// WP-BC3: Sniff "UBC1" BEFORE calling legacy idRenderModelStatic::LoadBinaryModel!
+	const int64 startPos = file->Tell64();
+	byte sniff[4] = {};
+	bool haveSniff = false;
+	if( startPos == 0 )
+	{
+		int64 memLen = 0;
+		const byte* memPtr = file->GetMemoryBuffer( &memLen );
+		if( memPtr != NULL )
+		{
+			if( memLen >= 4 && memcmp( memPtr, UBC_MAGIC, 4 ) == 0 )
+			{
+				return LoadUbcBmd5Model( file, sourceTimeStamp );
+			}
+		}
+		else
+		{
+			if( file->Read( sniff, 4 ) != 4 )
+			{
+				return false;
+			}
+			haveSniff = true;
+			if( memcmp( sniff, UBC_MAGIC, 4 ) == 0 )
+			{
+				file->Seek64( 0, FS_SEEK_SET );
+				return LoadUbcBmd5Model( file, sourceTimeStamp );
+			}
+		}
+	}
+
+	// Legacy chained BRM + MD5B v106 / v107 read-only fallback:
+	// Reject when loose .md5mesh source exists and !preferPacked so it regenerates standalone UBC1 'BMD5' v108.
+	const idStr srcNameCheck = ( !name.IsEmpty() && name.Icmp( "<undefined>" ) != 0 ) ? name : idStr();
+	if( !srcNameCheck.IsEmpty() &&
+		!R_CheckLegacyModelFallbackAllowed( srcNameCheck.c_str(), file->GetName(), sourceTimeStamp ) )
+	{
+		return false;
+	}
+
 	struct md5BinaryFields_t
 	{
 		idStr		name;
@@ -855,7 +1644,8 @@ bool idRenderModelMD5::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTime
 		PurgeModel();
 	};
 
-	if( !idRenderModelStatic::LoadBinaryModel( file, sourceTimeStamp, declSourceTimeStamp ) )
+	( void )declSourceTimeStamp;
+	if( !LoadLegacyBrmModel( file, sourceTimeStamp, true, haveSniff ? sniff : NULL ) )
 	{
 		return false;
 	}
@@ -878,22 +1668,14 @@ bool idRenderModelMD5::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTime
 		return false;
 	}
 
-	// WP-F2 Contract 3.2: zero-I/O layer/pack check (never call FindFile, which destroys Prefetch_Take buffers).
-	// Reject loose v106 caches when a live .md5mesh source exists, while preserving read-only retail .resources fallback.
 	const idStr& srcName = ( !before.name.IsEmpty() && before.name.Icmp( "<undefined>" ) != 0 ) ? before.name : name;
-	const int sourceLayer = ( sourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP && !srcName.IsEmpty() ) ? fileSystem->GetFileLayer( srcName.c_str() ) : -1;
-	const char* cacheName = file->GetName();
-	const int cacheLayer = ( cacheName != NULL && cacheName[0] != '\0' ) ? fileSystem->GetFileLayer( cacheName ) : -1;
-	idResourceCacheEntry rc;
-	const bool inResource = ( cacheLayer >= 0 ) && fileSystem->UsingResourceFiles()
-		&& fileSystem->GetResourceCacheEntry( cacheName, rc, cacheLayer );
-	const bool preferPacked = fileSystem->InProductionMode()
-		|| ( inResource && cvarSystem->GetCVarInteger( "fs_resourceLoadPriority" ) == 1 && sourceLayer <= cacheLayer );
-	if( isV106 && sourceLayer >= 0 && !preferPacked )
+	const bool preferPacked = R_CheckLegacyModelFallbackAllowed( srcName.c_str(), file->GetName(), sourceTimeStamp );
+	if( !preferPacked )
 	{
 		refuse();
 		return false;
 	}
+	const int sourceLayer = ( sourceTimeStamp != FILE_NOT_FOUND_TIMESTAMP && !srcName.IsEmpty() ) ? fileSystem->GetFileLayer( srcName.c_str() ) : -1;
 
 	// P2-1: validate every count and index against remaining bytes and hard limits before allocating or reading
 	const int MAX_NAME = 1024;
@@ -1301,102 +2083,272 @@ bool idRenderModelMD5::LoadBinaryModel( idFile* file, const ID_TIME_T sourceTime
 
 /*
 ========================
+idRenderModelMD5::WriteBinaryModelWithLength
+========================
+*/
+bool idRenderModelMD5::WriteBinaryModelWithLength( idFile* file, ID_TIME_T sourceTimeStamp, uint64 sourceLength ) const
+{
+	if( file == NULL )
+	{
+		return false;
+	}
+
+	const int numJoints = joints.Num();
+	const int numMeshes = meshes.Num();
+	if( numJoints < 0 || numJoints > 256 || numMeshes < 0 )
+	{
+		return false;
+	}
+
+	ubcStringPoolBuilder_t strs;
+
+	ubcBmd5Meta_t meta;
+	memset( &meta, 0, sizeof( meta ) );
+	meta.bounds[0] = bounds[0][0];
+	meta.bounds[1] = bounds[0][1];
+	meta.bounds[2] = bounds[0][2];
+	meta.bounds[3] = bounds[1][0];
+	meta.bounds[4] = bounds[1][1];
+	meta.bounds[5] = bounds[1][2];
+	meta.numJoints = ( uint32_t )numJoints;
+	meta.numMeshes = ( uint32_t )numMeshes;
+
+	uint32_t mFlags = 0u;
+	if( isStaticWorldModel )       { mFlags |= UBC_MODEL_FLAG_STATIC_WORLD; }
+	if( defaulted )                { mFlags |= UBC_MODEL_FLAG_DEFAULTED; }
+	if( fastLoad )                 { mFlags |= UBC_MODEL_FLAG_FAST_LOAD; }
+	if( reloadable )               { mFlags |= UBC_MODEL_FLAG_RELOADABLE; }
+	if( levelLoadReferenced )      { mFlags |= UBC_MODEL_FLAG_LEVEL_REFERENCED; }
+	if( hasDrawingSurfaces )       { mFlags |= UBC_MODEL_FLAG_HAS_DRAW; }
+	if( hasInteractingSurfaces )   { mFlags |= UBC_MODEL_FLAG_HAS_INTERACT; }
+	if( hasShadowCastingSurfaces ) { mFlags |= UBC_MODEL_FLAG_HAS_SHADOW; }
+	if( hasOccluderSurfaces )      { mFlags |= UBC_MODEL_FLAG_HAS_OCCLUDER; }
+	if( hasShadowProxySurfaces )   { mFlags |= UBC_MODEL_FLAG_HAS_SHADOW_PROXY; }
+	meta.modelFlags = mFlags;
+	meta.nameStrOff = strs.Add( name.c_str() );
+
+	ubcJointDesc_t jointDescs[ 256 ];
+	for( int i = 0; i < numJoints; ++i )
+	{
+		jointDescs[i].nameStrOff = strs.Add( joints[i].name.c_str() );
+		jointDescs[i].parentIndex = ( joints[i].parent != NULL ) ? ( int32_t )( joints[i].parent - joints.Ptr() ) : -1;
+	}
+
+	idList<ubcMd5MeshDesc_t, TAG_TEMP> meshDescs;
+	meshDescs.SetGranularity( 1 );
+	meshDescs.SetNum( numMeshes );
+
+	uint32_t totalMjnt = 0u, totalVerts = 0u, totalIdx = 0u, totalSil = 0u, totalMir = 0u, totalDup = 0u;
+	for( int i = 0; i < numMeshes; ++i )
+	{
+		const idMD5Mesh& m = meshes[i];
+		if( m.deformInfo == NULL )
+		{
+			return false;
+		}
+		const deformInfo_t& df = *m.deformInfo;
+		if( m.numVerts < 0 || m.numTris < 0 || m.numMeshJoints < 0 ||
+			df.numSourceVerts < 0 || df.numOutputVerts < 0 || df.numIndexes < 0 ||
+			df.numMirroredVerts < 0 || df.numDupVerts < 0 )
+		{
+			return false;
+		}
+
+		ubcMd5MeshDesc_t& d = meshDescs[i];
+		memset( &d, 0, sizeof( d ) );
+		const char* shaderName = ( m.shader != NULL && m.shader->GetName() != NULL ) ? m.shader->GetName() : "";
+		d.shaderStrOff = strs.Add( shaderName );
+		d.surfaceNum = m.surfaceNum;
+		d.numVerts = ( uint32_t )m.numVerts;
+		d.numTris = ( uint32_t )m.numTris;
+		d.numMeshJoints = ( m.numMeshJoints > 0 && m.meshJoints != NULL ) ? ( uint32_t )m.numMeshJoints : 0u;
+		d.firstMeshJoint = totalMjnt;
+		totalMjnt += d.numMeshJoints;
+		d.maxJointVertDist = m.maxJointVertDist;
+
+		d.numSourceVerts = ( uint32_t )df.numSourceVerts;
+		d.numOutputVerts = ( uint32_t )df.numOutputVerts;
+		d.numIndexes = ( uint32_t )df.numIndexes;
+		d.numMirroredVerts = ( df.numMirroredVerts > 0 && df.mirroredVerts != NULL ) ? ( uint32_t )df.numMirroredVerts : 0u;
+		d.numDupVerts = ( df.numDupVerts > 0 && df.dupVerts != NULL ) ? ( uint32_t )df.numDupVerts : 0u;
+
+		d.firstVert = totalVerts;
+		totalVerts += d.numOutputVerts;
+
+		const uint32_t paddedIdx = Md5PadAlignElems( d.numIndexes, UBC_MODEL_TRI_IDX_ALIGN_ELEMS );
+		d.firstIndex = totalIdx;
+		totalIdx += paddedIdx;
+
+		d.firstSilIndex = totalSil;
+		if( d.numIndexes > 0u && df.silIndexes != NULL )
+		{
+			d.meshFlags |= UBC_MD5_MESH_FLAG_HAS_SIL_INDEXES;
+			totalSil += paddedIdx;
+		}
+
+		d.firstMirroredVert = totalMir;
+		totalMir += d.numMirroredVerts;
+
+		d.firstDupVert = totalDup;
+		totalDup += d.numDupVerts;
+	}
+
+	uint16_t numSections = 6u; // META, STRS, MESH, MJNT, VERT, INDX
+	if( numJoints > 0 )  { numSections += 4u; } // JNTS, DPOS, IPOS, SBND
+	if( totalSil > 0u )  { numSections++; }
+	if( totalMir > 0u )  { numSections++; }
+	if( totalDup > 0u )  { numSections++; }
+
+	const size_t reserveBytes =
+		sizeof( ubcHeader_t ) + ( size_t )numSections * sizeof( ubcSectionEntry_t ) +
+		sizeof( meta ) + ( size_t )strs.Size() +
+		( size_t )numJoints * ( sizeof( ubcJointDesc_t ) + sizeof( idJointQuat ) ) +
+		( size_t )SIMD_ROUND_JOINTS( numJoints ) * sizeof( idJointMat ) +
+		( size_t )numMeshes * ( sizeof( ubcMd5MeshDesc_t ) + sizeof( ubcSurfaceSkinBoundsDesc_t ) + 16u ) +
+		( size_t )totalMjnt +
+		( size_t )totalVerts * sizeof( idDrawVert ) +
+		( size_t )( totalIdx + totalSil ) * sizeof( triIndex_t ) +
+		( size_t )( totalMir + totalDup * 2u ) * sizeof( int32_t ) + 1024u;
+
+	idFile_Memory mem( "bmd5_ubc" );
+	idBinContainerWriter writer;
+	if( !writer.BeginMemory( &mem, UBC_MODEL_ASSET_BMD5, UBC_BMD5_FORMAT_VERSION, numSections,
+							 UBC_FLAG_FROM_SOURCE_CACHE | UBC_FLAG_ALIGN_64 | UBC_FLAG_SECTION_CRCS,
+							 reserveBytes ) )
+	{
+		return false;
+	}
+	writer.SetMetadata( 0u, 0ULL, ( int64_t )sourceTimeStamp, ( uint64_t )sourceLength, 0u );
+
+	static const byte kZeroPad[ 16 ] = {};
+	const uint16_t kMeta = UBC_SEC_FLAG_HAS_CRC32 | UBC_SEC_FLAG_REQUIRED;
+	const uint16_t kBulk = UBC_SEC_FLAG_HAS_CRC32 | UBC_SEC_FLAG_REQUIRED | UBC_SEC_FLAG_BULK_MEDIA;
+	const uint16_t kBulk64 = kBulk | UBC_SEC_FLAG_ALIGN_64;
+
+	bool ok = writer.WriteSection( "META", &meta, sizeof( meta ), 1, kMeta, 0 ) &&
+			  writer.WriteSection( "STRS", strs.Data(), strs.Size(), 1, kMeta, 0 );
+
+	if( ok && numJoints > 0 )
+	{
+		ok = R_WriteRiggedSkeletonUBC( writer,
+									   joints.Ptr(), numJoints,
+									   defaultPose.Ptr(), defaultPose.Num(),
+									   invertedDefaultPose.Ptr(), invertedDefaultPose.Num(),
+									   ( surfaceSkinBounds.Num() == numMeshes ) ? surfaceSkinBounds.Ptr() : NULL,
+									   numMeshes,
+									   jointDescs );
+	}
+
+	ok = ok && writer.WriteSection( "MESH", ( numMeshes > 0 ) ? meshDescs.Ptr() : NULL,
+									( uint64_t )numMeshes * sizeof( ubcMd5MeshDesc_t ), 1, kMeta, ( uint32_t )numMeshes );
+
+	if( ok )
+	{
+		ok = writer.BeginSection( "MJNT", 1, kMeta, totalMjnt );
+		for( int i = 0; ok && i < numMeshes; ++i )
+		{
+			if( meshDescs[i].numMeshJoints > 0u )
+			{
+				ok = writer.WriteSectionBytes( meshes[i].meshJoints, ( uint64_t )meshDescs[i].numMeshJoints );
+			}
+		}
+		ok = ok && writer.EndSection();
+	}
+
+	if( ok )
+	{
+		ok = writer.BeginSection( "VERT", 1, kBulk64, totalVerts );
+		for( int i = 0; ok && i < numMeshes; ++i )
+		{
+			if( meshDescs[i].numOutputVerts > 0u )
+			{
+				ok = writer.WriteSectionBytes( meshes[i].deformInfo->verts, ( uint64_t )meshDescs[i].numOutputVerts * sizeof( idDrawVert ) );
+			}
+		}
+		ok = ok && writer.EndSection();
+	}
+
+	if( ok )
+	{
+		ok = writer.BeginSection( "INDX", 1, kBulk, totalIdx );
+		for( int i = 0; ok && i < numMeshes; ++i )
+		{
+			if( meshDescs[i].numIndexes > 0u )
+			{
+				ok = writer.WriteSectionBytes( meshes[i].deformInfo->indexes, ( uint64_t )meshDescs[i].numIndexes * sizeof( triIndex_t ) );
+				const uint32_t padded = Md5PadAlignElems( meshDescs[i].numIndexes, UBC_MODEL_TRI_IDX_ALIGN_ELEMS );
+				if( ok && padded > meshDescs[i].numIndexes )
+				{
+					ok = writer.WriteSectionBytes( kZeroPad, ( uint64_t )( padded - meshDescs[i].numIndexes ) * sizeof( triIndex_t ) );
+				}
+			}
+		}
+		ok = ok && writer.EndSection();
+	}
+
+	if( ok && totalSil > 0u )
+	{
+		ok = writer.BeginSection( "SILX", 1, kBulk, totalSil );
+		for( int i = 0; ok && i < numMeshes; ++i )
+		{
+			if( ( meshDescs[i].meshFlags & UBC_MD5_MESH_FLAG_HAS_SIL_INDEXES ) != 0u && meshDescs[i].numIndexes > 0u )
+			{
+				ok = writer.WriteSectionBytes( meshes[i].deformInfo->silIndexes, ( uint64_t )meshDescs[i].numIndexes * sizeof( triIndex_t ) );
+				const uint32_t padded = Md5PadAlignElems( meshDescs[i].numIndexes, UBC_MODEL_TRI_IDX_ALIGN_ELEMS );
+				if( ok && padded > meshDescs[i].numIndexes )
+				{
+					ok = writer.WriteSectionBytes( kZeroPad, ( uint64_t )( padded - meshDescs[i].numIndexes ) * sizeof( triIndex_t ) );
+				}
+			}
+		}
+		ok = ok && writer.EndSection();
+	}
+
+	if( ok && totalMir > 0u )
+	{
+		ok = writer.BeginSection( "MIRV", 1, kBulk, totalMir );
+		for( int i = 0; ok && i < numMeshes; ++i )
+		{
+			if( meshDescs[i].numMirroredVerts > 0u )
+			{
+				ok = writer.WriteSectionBytes( meshes[i].deformInfo->mirroredVerts, ( uint64_t )meshDescs[i].numMirroredVerts * sizeof( int32_t ) );
+			}
+		}
+		ok = ok && writer.EndSection();
+	}
+
+	if( ok && totalDup > 0u )
+	{
+		ok = writer.BeginSection( "DUPV", 1, kBulk, totalDup * 2u );
+		for( int i = 0; ok && i < numMeshes; ++i )
+		{
+			if( meshDescs[i].numDupVerts > 0u )
+			{
+				ok = writer.WriteSectionBytes( meshes[i].deformInfo->dupVerts, ( uint64_t )meshDescs[i].numDupVerts * 2ULL * sizeof( int32_t ) );
+			}
+		}
+		ok = ok && writer.EndSection();
+	}
+
+	ok = ok && writer.Commit();
+	if( !ok )
+	{
+		common->Warning( "idRenderModelMD5::WriteBinaryModelWithLength(%s): %s", name.c_str(), writer.GetLastError() );
+		return false;
+	}
+
+	return R_WriteUbcMemoryToFile( mem, file );
+}
+
+/*
+========================
 idRenderModelMD5::WriteBinaryModel
 ========================
 */
 void idRenderModelMD5::WriteBinaryModel( idFile* file, ID_TIME_T* _timeStamp ) const
 {
-
-	idRenderModelStatic::WriteBinaryModel( file );
-
-	if( file == NULL )
-	{
-		return;
-	}
-
-	file->WriteBig( MD5B_MAGIC );
-
-	file->WriteBig( joints.Num() );
-	for( int i = 0; i < joints.Num(); i++ )
-	{
-		file->WriteString( joints[i].name );
-		int offset = -1;
-		if( joints[i].parent != NULL )
-		{
-			offset = joints[i].parent - joints.Ptr();
-		}
-		file->WriteBig( offset );
-	}
-
-	file->WriteBig( defaultPose.Num() );
-	for( int i = 0; i < defaultPose.Num(); i++ )
-	{
-		file->WriteBig( defaultPose[i].q.x );
-		file->WriteBig( defaultPose[i].q.y );
-		file->WriteBig( defaultPose[i].q.z );
-		file->WriteBig( defaultPose[i].q.w );
-		file->WriteVec3( defaultPose[i].t );
-	}
-
-	file->WriteBig( invertedDefaultPose.Num() );
-	for( int i = 0; i < invertedDefaultPose.Num(); i++ )
-	{
-		file->WriteBigArray( invertedDefaultPose[ i ].ToFloatPtr(), JOINTMAT_TYPESIZE );
-	}
-
-	file->WriteBig( meshes.Num() );
-	for( int i = 0; i < meshes.Num(); i++ )
-	{
-
-		if( meshes[i].shader != NULL && meshes[i].shader->GetName() != NULL )
-		{
-			file->WriteString( meshes[i].shader->GetName() );
-		}
-		else
-		{
-			file->WriteString( "" );
-		}
-
-		file->WriteBig( meshes[i].numVerts );
-		file->WriteBig( meshes[i].numTris );
-
-		file->WriteBig( meshes[i].numMeshJoints );
-		file->WriteBigArray( meshes[i].meshJoints, meshes[i].numMeshJoints );
-		file->WriteBig( meshes[i].maxJointVertDist );
-
-		deformInfo_t& deform = *meshes[i].deformInfo;
-
-		file->WriteBig( deform.numSourceVerts );
-		file->WriteBig( deform.numOutputVerts );
-		file->WriteBig( deform.numIndexes );
-		file->WriteBig( deform.numMirroredVerts );
-		file->WriteBig( deform.numDupVerts );
-		int silDummy = 0;
-		file->WriteBig( silDummy ); // deform.numSilEdges
-
-		if( deform.numOutputVerts > 0 )
-		{
-			file->WriteBigArray( deform.verts, deform.numOutputVerts );
-		}
-
-		if( deform.numIndexes > 0 )
-		{
-			file->WriteBigArray( deform.indexes, deform.numIndexes );
-			file->WriteBigArray( deform.silIndexes, deform.numIndexes );
-		}
-
-		if( deform.numMirroredVerts > 0 )
-		{
-			file->WriteBigArray( deform.mirroredVerts, deform.numMirroredVerts );
-		}
-
-		if( deform.numDupVerts > 0 )
-		{
-			file->WriteBigArray( deform.dupVerts, deform.numDupVerts * 2 );
-		}
-
-		file->WriteBig( meshes[i].surfaceNum );
-	}
+	const ID_TIME_T ts = ( _timeStamp != NULL ) ? *_timeStamp : timeStamp;
+	WriteBinaryModelWithLength( file, ts, 0ULL );
 }
 
 /*
@@ -2151,12 +3103,50 @@ bool idRenderModelMD5::GetRtSkinSurface( int index, rtSkinSurface_t& out ) const
 	out.indexes = m.deformInfo->indexes;
 	out.numVerts = m.deformInfo->numOutputVerts;
 	out.numIndexes = m.deformInfo->numIndexes;
+	out.ambientCache = m.deformInfo->staticAmbientCache;
 	return true;
 }
 
 const idJointMat* idRenderModelMD5::GetInvertedDefaultPose() const
 {
 	return ( !purged && invertedDefaultPose.Num() > 0 ) ? invertedDefaultPose.Ptr() : NULL;
+}
+
+bool idRenderModelMD5::TraceSurfaceBounds( int surfaceNum, const struct renderEntity_s* ent, idBounds& outLocalBounds ) const
+{
+	if( purged || ent == NULL )
+	{
+		outLocalBounds.Clear();
+		return false;
+	}
+	return R_ComputePosedSurfaceSkinBounds( GetSurfaceSkinBounds( surfaceNum ), ent->joints, joints.Num(), ent->numJoints, outLocalBounds );
+}
+
+int idRenderModelMD5::NumTraceSurfaces() const
+{
+	return purged ? 0 : meshes.Num();
+}
+
+bool idRenderModelMD5::GetTraceSurface( int surfaceNum, traceSurface_t& out ) const
+{
+	if( purged || surfaceNum < 0 || surfaceNum >= meshes.Num() )
+	{
+		return false;
+	}
+	const idMD5Mesh& m = meshes[surfaceNum];
+	if( m.deformInfo == NULL || m.deformInfo->verts == NULL || m.deformInfo->indexes == NULL ||
+		m.deformInfo->numOutputVerts <= 0 || m.deformInfo->numIndexes < 3 )
+	{
+		return false;
+	}
+	out.shader = m.shader;
+	out.verts = m.deformInfo->verts;
+	out.indexes = m.deformInfo->indexes;
+	out.numVerts = m.deformInfo->numOutputVerts;
+	out.numIndexes = m.deformInfo->numIndexes;
+	out.surfaceId = surfaceNum;
+	out.geometry = NULL;
+	return true;
 }
 
 /*
@@ -2186,8 +3176,9 @@ which can regenerate the data with LoadModel()
 */
 void idRenderModelMD5::PurgeModel()
 {
-	idRenderModelStatic::PurgeModel();
+	R_TraceSkinCache_PurgeModel( this );
 	ClearMD5Data();
+	idRenderModelStatic::PurgeModel();
 }
 
 /*
@@ -2198,10 +3189,50 @@ idRenderModelMD5::Memory
 int	idRenderModelMD5::Memory() const
 {
 	int total = sizeof( *this );
+	total += name.DynamicMemoryUsed();
+	total += declModelDefName.DynamicMemoryUsed();
+
+	if( binarySlab.Data() != NULL )
+	{
+		total += ( int )binarySlab.Size();
+		total += ( int )binaryDeformPoolBytes;
+
+		const uintptr_t slabBegin = reinterpret_cast<uintptr_t>( binarySlab.Data() );
+		const uintptr_t slabEnd = slabBegin + binarySlab.Size();
+		for( int i = 0; i < joints.Num(); i++ )
+		{
+			total += joints[i].name.DynamicMemoryUsed();
+		}
+		for( int i = 0; i < surfaceSkinBounds.Num(); i++ )
+		{
+			if( surfaceSkinBounds[i].slabJoints == NULL )
+			{
+				total += ( int )surfaceSkinBounds[i].joints.MemoryUsed();
+			}
+		}
+		for( int i = 0; i < meshes.Num(); i++ )
+		{
+			const idMD5Mesh* mesh = &meshes[i];
+			if( mesh->meshJoints != NULL )
+			{
+				const uintptr_t mp = reinterpret_cast<uintptr_t>( mesh->meshJoints );
+				if( mp < slabBegin || mp >= slabEnd )
+				{
+					total += mesh->numMeshJoints * sizeof( mesh->meshJoints[0] );
+				}
+			}
+			if( mesh->deformInfo != NULL && !IsBinaryPooledDeform( mesh->deformInfo ) )
+			{
+				total += R_DeformInfoMemoryUsed( mesh->deformInfo );
+			}
+		}
+		return total;
+	}
+
 	total += ( int )( joints.MemoryUsed() + defaultPose.MemoryUsed() + invertedDefaultPose.MemoryUsed() + meshes.MemoryUsed() + surfaceSkinBounds.MemoryUsed() );
 	for( int i = 0; i < surfaceSkinBounds.Num(); i++ )
 	{
-		total += ( int )surfaceSkinBounds[i].joints.MemoryUsed();
+		total += ( int )surfaceSkinBounds[i].JointsMemoryUsed();
 	}
 
 	// count up strings
@@ -2219,7 +3250,10 @@ int	idRenderModelMD5::Memory() const
 
 		// sum up deform info
 		total += sizeof( mesh->deformInfo );
-		total += R_DeformInfoMemoryUsed( mesh->deformInfo );
+		if( mesh->deformInfo != NULL )
+		{
+			total += R_DeformInfoMemoryUsed( mesh->deformInfo );
+		}
 	}
 	return total;
 }
@@ -2297,17 +3331,18 @@ void R_AuditSkinnedSurfaceVerts( const char* modelName, int surfIdx, const idDra
 	}
 	else
 	{
-		if( ssb->joints.Num() <= 0 || !std::isfinite( ssb->maxDist ) )
+		if( ssb->NumJoints() <= 0 || !std::isfinite( ssb->maxDist ) )
 		{
-			report( "trusted surfaceSkinBounds has empty joints or non-finite maxDist", ssb->joints.Num(), 0 );
+			report( "trusted surfaceSkinBounds has empty joints or non-finite maxDist", ssb->NumJoints(), 0 );
 		}
 		else
 		{
 			ssbValid = true;
 			int prevJ = -1;
-			for( int j = 0; j < ssb->joints.Num(); j++ )
+			const byte* activeJoints = ssb->JointPtr();
+			for( int j = 0; j < ssb->NumJoints(); j++ )
 			{
-				const int jIdx = ssb->joints[j];
+				const int jIdx = activeJoints[j];
 				if( jIdx <= prevJ || jIdx >= numJoints )
 				{
 					report( "surfaceSkinBounds joints unsorted or out of range", jIdx, numJoints );

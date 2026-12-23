@@ -3655,6 +3655,23 @@ void AASToolkitTest_Command_f( const idCmdArgs& args )
 
 	gameLocal.Printf( "aasToolkitTest (%s): %s\n", sub, ok ? "PASS" : "FAIL" );
 }
+
+/*
+==================
+Cmd_ClipParallelTest_f
+==================
+*/
+static void Cmd_ClipParallelTest_f( const idCmdArgs& args )
+{
+	if( !gameLocal.CheatsOk( false ) )
+	{
+		return;
+	}
+	const int count = ( args.Argc() > 1 ) ? atoi( args.Argv( 1 ) ) : 4000;
+	const int seed = ( args.Argc() > 2 ) ? atoi( args.Argv( 2 ) ) : 1;
+	const int threads = ( args.Argc() > 3 ) ? atoi( args.Argv( 3 ) ) : 8;
+	gameLocal.clip.ParallelTest( count, seed, threads );
+}
 #endif
 
 /*
@@ -3689,6 +3706,7 @@ void idGameLocal::InitConsoleCommands()
 	cmdSystem->AddCommand( "clipSelfTest", Cmd_ClipSelfTest_f, CMD_FL_GAME | CMD_FL_CHEAT, "seeded clip gather wrap test" );
 	cmdSystem->AddCommand( "clipTraceTest", Cmd_ClipTraceTest_f, CMD_FL_GAME | CMD_FL_CHEAT, "clipTraceTest [count] [seed]: digests of seeded clip queries against probes and the map's collision, to compare two builds" );
 	cmdSystem->AddCommand( "clipSectorTest", Cmd_ClipSectorTest_f, CMD_FL_GAME | CMD_FL_CHEAT, "clipSectorTest [count] [seed]: digests of seeded clip model gathers over probes, checked against a plain scan" );
+	cmdSystem->AddCommand( "clipParallelTest", Cmd_ClipParallelTest_f, CMD_FL_GAME | CMD_FL_CHEAT, "clipParallelTest [count] [seed] [threads]: WP-CQ4 multi-threaded bit-exact parity and Hazard 7 animated-actor TSan stress harness" );
 	cmdSystem->AddCommand( "poseCacheTest", Cmd_PoseCacheTest_f, CMD_FL_GAME | CMD_FL_CHEAT, "poseCacheTest: WP-F1 Gate F1-A same-tic ModelTrace freshness check and Gate AD2-3 animated joints CRC" );
 	cmdSystem->AddCommand( "recordDump", Cmd_RecordDump_f, CMD_FL_GAME, "write the world store's records, raw and decoded, and the bytes of the recipe this map loaded with" );	//puncho - P2b.1.0
 #endif

@@ -215,6 +215,7 @@ bool idVertexBuffer::AllocBufferObject( const void* data, int64 allocSize, buffe
 	}
 	else
 	{
+		vertexBufferDesc.canHaveRawViews = true;	// WP-SK2: allow ByteAddressBuffer SRV in skin_preskin.cs.hlsl
 		vertexBufferDesc.keepInitialState = true;
 		vertexBufferDesc.debugName = "Static idDrawVert vertex buffer";
 	}
@@ -774,7 +775,7 @@ bool idUniformBuffer::AllocBufferObject( const void* data, int64 allocSize, buff
 	// exists, so a refused allocation leaves this object empty. Initial data goes through Update, whose length is an int
 	int64 alignedSize = 0;
 	int64 numBytes = 0;
-	if( allocSize <= 0 || !RoundUpBytes( allocSize, vertexCache.uniformBufferOffsetAlignment, alignedSize ) || !RoundUpBytes( alignedSize, 16, numBytes ) || ( data != NULL && allocSize > INT_MAX - 15 ) )
+	if( allocSize <= 0 || !RoundUpBytes( allocSize, idVertexCache::JOINT_CACHE_ALIGN, alignedSize ) || !RoundUpBytes( alignedSize, 16, numBytes ) || ( data != NULL && allocSize > INT_MAX - 15 ) )
 	{
 		idLib::Error( "idUniformBuffer::AllocBufferObject: allocSize = %lld", ( long long )allocSize );
 	}
@@ -790,8 +791,8 @@ bool idUniformBuffer::AllocBufferObject( const void* data, int64 allocSize, buff
 	usage = allocatedUsage;
 	//puncho end
 
-	// This buffer is a shader resource as opposed to a constant buffer due to
-	// constant buffers not being able to be sub-ranged.
+	// F9 / WP-SK1-delta: StructuredBuffer<float4> bound via nvrhi::EntireBuffer on t11; per-draw vec4 base
+	// offsets travel in RENDERPARM_JOINT_OFFSET, so 16-byte JOINT_CACHE_ALIGN suffices (no 256-byte CB alignment).
 	nvrhi::BufferDesc bufferDesc;
 	bufferDesc.byteSize = numBytes;
 	bufferDesc.structStride = sizeof( idVec4 );						// SRS - this defines a structured storage buffer vs. a constant buffer
@@ -925,7 +926,7 @@ void idUniformBuffer::Update( const void* data, int updateSize, int64 offset, bo
 	assert( bufferHandle );
 	assert_16_byte_aligned( data );
 	assert( ( GetOffset() & 15 ) == 0 );
-	assert( ( offset & vertexCache.uniformBufferOffsetAlignment - 1 ) == 0 );
+	assert( ( offset & ( idVertexCache::JOINT_CACHE_ALIGN - 1 ) ) == 0 );
 
 	//puncho start - static index (2R R3.2): the length is rounded and the span tested in 64 bits (idBufferObject::UpdateSpan)
 	int64 numBytes = 0;

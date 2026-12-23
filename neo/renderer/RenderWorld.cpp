@@ -31,6 +31,8 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "RenderCommon.h"
+#include "Model_local.h"
+#include "TraceSkinCache.h"
 #include "RenderWorld_lightsets.h"		// TRACK J ( WP-J29 ): lightSetsLightWas_t
 // ---- TRACK V: the froxel fog's frontend hooks ----
 #include "VolumetricFog.h"
@@ -1160,8 +1162,13 @@ void idRenderWorldLocal::UpdateEntityDef( qhandle_t entityHandle, const renderEn
 						def->parms = *re;
 						SyncEntityCullHot( def );
 						def->dynamicModelFrameCount = 0;
+						def->dynamicModelGameTime = -1;
 						def->callbackFrameCount = 0;
 						def->callbackViewCount = 0;
+						def->callbackGameTime = -1;
+						def->prepareTraceFrameCount = 0;
+						def->prepareTraceGameTime = -1;
+						def->lastCallbackPoseVersion = 0;
 						return;
 					}
 
@@ -1170,10 +1177,19 @@ void idRenderWorldLocal::UpdateEntityDef( qhandle_t entityHandle, const renderEn
 					R_VolumetricFogCasterChanged( def );
 					// ---- END TRACK V ----
 					R_ClearEntityDefDynamicModel( def );
+					if( def->parms.hModel != re->hModel || def->parms.joints != re->joints || def->parms.numJoints != re->numJoints || re->forceUpdate )
+					{
+						R_TraceSkinCache_InvalidateEntity( def );
+					}
 					def->parms = *re;
 					SyncEntityCullHot( def );
+					def->dynamicModelGameTime = -1;
 					def->callbackFrameCount = 0;
 					def->callbackViewCount = 0;
+					def->callbackGameTime = -1;
+					def->prepareTraceFrameCount = 0;
+					def->prepareTraceGameTime = -1;
+					def->lastCallbackPoseVersion = 0;
 					return;
 				}
 			}
@@ -1190,6 +1206,10 @@ void idRenderWorldLocal::UpdateEntityDef( qhandle_t entityHandle, const renderEn
 		if( def->parms.hModel == re->hModel )
 		{
 			R_FreeEntityDefDerivedData( def, true, true );
+			if( def->parms.joints != re->joints || def->parms.numJoints != re->numJoints || re->forceUpdate )
+			{
+				R_TraceSkinCache_InvalidateEntity( def );
+			}
 			if( ( re->joints == NULL || re->numJoints <= 0 ) && ( def->prevJoints != NULL || def->stagedJoints != NULL ) )
 			{
 				def->FreeJointHistory();
@@ -1198,6 +1218,7 @@ void idRenderWorldLocal::UpdateEntityDef( qhandle_t entityHandle, const renderEn
 		else
 		{
 			R_FreeEntityDefDerivedData( def, false, false );
+			R_TraceSkinCache_InvalidateEntity( def );
 			def->prevModelFrame = -1;
 			def->stagedModelFrame = -1;
 			def->hasPrevModelMatrix = false;
@@ -2592,6 +2613,664 @@ static ID_INLINE idVec3 R_TransformLocalNormalToWorld( const idVec3& localNormal
 
 /*
 ===================
+R_RaySegmentIntersectsBounds
+
+WP-CQ3: Conservative slab test for local segment start + t * (end - start), t in [0, maxFraction],
+against bounds expanded by a scale-aware + radius margin. Returns true on cleared/non-finite bounds.
+===================
+*/
+static ID_INLINE bool R_RaySegmentIntersectsBounds( const idVec3& start, const idVec3& end,
+													const idBounds& bounds, const float margin,
+													const float maxFraction )
+{
+	if( bounds.IsCleared() || !std::isfinite( margin ) || !std::isfinite( maxFraction ) )
+	{
+		return true;
+	}
+	float tmin = 0.0f;
+	float tmax = maxFraction;
+	if( tmax < 0.0f )
+	{
+		return false;
+	}
+	for( int axis = 0; axis < 3; axis++ )
+	{
+		const float bmin = bounds[0][axis] - margin;
+		const float bmax = bounds[1][axis] + margin;
+		const float s = start[axis];
+		const float d = end[axis] - s;
+		if( !std::isfinite( bmin ) || !std::isfinite( bmax ) || !std::isfinite( s ) || !std::isfinite( d ) )
+		{
+			return true;
+		}
+		if( idMath::Fabs( d ) < 1e-12f )
+		{
+			const float segEnd = s + d * maxFraction;
+			if( ( s < bmin && segEnd < bmin ) || ( s > bmax && segEnd > bmax ) )
+			{
+				return false;
+			}
+		}
+		else
+		{
+			const float invD = 1.0f / d;
+			float t0 = ( bmin - s ) * invD;
+			float t1 = ( bmax - s ) * invD;
+			if( t0 > t1 )
+			{
+				SwapValues( t0, t1 );
+			}
+			if( t0 > tmin )
+			{
+				tmin = t0;
+			}
+			if( t1 < tmax )
+			{
+				tmax = t1;
+			}
+			if( tmin > tmax )
+			{
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+/*
+===================
+R_TraceBaselineModel / R_VerifyModelTraceResult
+
+WP-CQ3: Unculled baseline trace against an already-resolved model (never instantiating twice)
+and exact A/B verification under r_traceVerify 1.
+===================
+*/
+static idSysInterlockedInteger s_traceVerifyMismatches;
+
+static void R_TraceBaselineModel( modelTrace_t& outTrace, const idRenderEntityLocal* def, const idRenderModel* model,
+								  const float modelMatrix[16], const idVec3& localStart, const idVec3& localEnd,
+								  const float localRadius, const bool axisScaled, const idVec3& invRowLenSqr,
+								  const idVec3& worldEnd )
+{
+	memset( &outTrace, 0, sizeof( outTrace ) );
+	outTrace.fraction = 1.0f;
+	outTrace.point = worldEnd;
+
+	if( model == NULL )
+	{
+		return;
+	}
+
+	const renderEntity_t* refEnt = &def->parms;
+	const int numBase = model->NumBaseSurfaces();
+
+	bool collisionSurface = false;
+	for( int i = 0; i < numBase; i++ )
+	{
+		const modelSurface_t* surf = model->Surface( i );
+		if( surf == NULL )
+		{
+			continue;
+		}
+		const idMaterial* shader = R_RemapShaderBySkin( surf->shader, def->parms.customSkin, def->parms.customShader );
+		if( shader != NULL && ( shader->GetSurfaceFlags() & SURF_COLLISION ) )
+		{
+			collisionSurface = true;
+			break;
+		}
+	}
+
+	for( int i = 0; i < numBase; i++ )
+	{
+		const modelSurface_t* surf = model->Surface( i );
+		if( surf == NULL || surf->geometry == NULL )
+		{
+			continue;
+		}
+		const idMaterial* shader = R_RemapShaderBySkin( surf->shader, def->parms.customSkin, def->parms.customShader );
+		if( shader == NULL )
+		{
+			continue;
+		}
+
+		if( collisionSurface )
+		{
+			if( ( shader->GetSurfaceFlags() & SURF_COLLISION ) == 0 )
+			{
+				continue;
+			}
+		}
+		else
+		{
+			if( !shader->IsDrawn() || ( shader->Coverage() != MC_OPAQUE && shader->Coverage() != MC_PERFORATED ) )
+			{
+				continue;
+			}
+		}
+
+		localTrace_t localTrace = R_LocalTrace( localStart, localEnd, localRadius, surf->geometry );
+
+		if( localTrace.fraction < outTrace.fraction )
+		{
+			outTrace.fraction = localTrace.fraction;
+			R_LocalPointToGlobal( modelMatrix, localTrace.point, outTrace.point );
+			outTrace.normal = R_TransformLocalNormalToWorld( localTrace.normal, refEnt->axis, axisScaled, invRowLenSqr );
+			outTrace.material = shader;
+			outTrace.entity = &def->parms;
+			outTrace.jointNumber = refEnt->hModel->NearestJoint( surf->id, localTrace.indexes[0], localTrace.indexes[1], localTrace.indexes[2] );
+		}
+	}
+}
+
+static void R_VerifyModelTraceResult( const modelTrace_t& fastTrace, const modelTrace_t& baseTrace,
+									  qhandle_t entityHandle, const char* modelName,
+									  const idVec3& start, const idVec3& end )
+{
+	const bool fastHit = ( fastTrace.fraction < 1.0f );
+	const bool baseHit = ( baseTrace.fraction < 1.0f );
+
+	bool mismatch = ( fastHit != baseHit );
+	if( !mismatch && fastHit )
+	{
+		const float fracDiff = idMath::Fabs( fastTrace.fraction - baseTrace.fraction );
+		const float pointTol = 0.03f;
+		const float pointDiff = ( fastTrace.point - baseTrace.point ).Length();
+		const float normalDiff = ( fastTrace.normal - baseTrace.normal ).Length();
+
+		if( fracDiff > 1e-3f || pointDiff > pointTol || normalDiff > 1e-2f ||
+			fastTrace.material != baseTrace.material || fastTrace.jointNumber != baseTrace.jointNumber )
+		{
+			mismatch = true;
+		}
+	}
+
+	if( mismatch )
+	{
+		const int count = s_traceVerifyMismatches.Increment();
+		if( count <= 64 || ( count % 1000 ) == 0 )
+		{
+			common->Warning( "r_traceVerify mismatch #%d on entity %d (%s): hit=%d/%d frac=%.6f/%.6f pt=(%.3f %.3f %.3f)/(%.3f %.3f %.3f) n=(%.3f %.3f %.3f)/(%.3f %.3f %.3f) mat=%s/%s joint=%d/%d",
+							 count, ( int )entityHandle, ( modelName != NULL ) ? modelName : "<null>",
+							 fastHit ? 1 : 0, baseHit ? 1 : 0,
+							 fastTrace.fraction, baseTrace.fraction,
+							 fastTrace.point.x, fastTrace.point.y, fastTrace.point.z,
+							 baseTrace.point.x, baseTrace.point.y, baseTrace.point.z,
+							 fastTrace.normal.x, fastTrace.normal.y, fastTrace.normal.z,
+							 baseTrace.normal.x, baseTrace.normal.y, baseTrace.normal.z,
+							 ( fastTrace.material != NULL ) ? fastTrace.material->GetName() : "<null>",
+							 ( baseTrace.material != NULL ) ? baseTrace.material->GetName() : "<null>",
+							 fastTrace.jointNumber, baseTrace.jointNumber );
+		}
+	}
+}
+
+/*
+===================
+R_CanUseFastSkeletalModelTrace / R_ModelTraceCallbackIsPrepared
+
+WP-CQ4 (Hazard 7): Shared fast-skeletal eligibility predicate and read-only callback
+freshness check used by ModelTrace, PrepareModelTrace, and ModelTraceReadOnly.
+===================
+*/
+static ID_INLINE bool R_CanUseFastSkeletalModelTrace( const renderEntity_t* refEnt )
+{
+	if( refEnt == NULL || !( r_traceSurfaceCull.GetBool() || r_traceSkinCache.GetBool() ) || r_showSkel.GetInteger() > 1 )
+	{
+		return false;
+	}
+	const idRenderModel* baseModel = refEnt->hModel;
+	if( baseModel == NULL || baseModel->IsDynamicModel() == DM_STATIC )
+	{
+		return false;
+	}
+	const int numTraceSurfaces = baseModel->NumTraceSurfaces();
+	const idJointMat* invDefaultPose = baseModel->GetInvertedDefaultPose();
+	const int numModelJoints = baseModel->NumJoints();
+	return ( numTraceSurfaces > 0 &&
+			 invDefaultPose != NULL &&
+			 refEnt->joints != NULL &&
+			 numModelJoints > 0 &&
+			 numModelJoints <= 256 &&
+			 refEnt->numJoints == numModelJoints );
+}
+
+static ID_INLINE bool R_ModelTraceCallbackIsPrepared( const idRenderEntityLocal* def )
+{
+	if( def->parms.callback == NULL )
+	{
+		return true;
+	}
+	const int curGameTime = R_GetEntityCurrentGameTime( def, tr.viewDef );
+	if( curGameTime >= 0 && def->prepareTraceFrameCount == tr.frameCount && def->prepareTraceGameTime == curGameTime )
+	{
+		if( def->parms.poseSortKey == 0 )
+		{
+			return true;
+		}
+		const uint64 curPose = R_ReadEntityPoseVersion( &def->parms );
+		const uint64 expectedPose = ( def->dynamicModel != NULL ) ? def->lastBuiltPoseVersion : def->lastCallbackPoseVersion;
+		if( curPose == 0 || curPose == expectedPose )
+		{
+			return true;
+		}
+	}
+	if( tr.viewDef != NULL && def->callbackViewCount == tr.viewCount && def->callbackViewCount != 0 )
+	{
+		return true;
+	}
+	if( def->parms.poseSortKey != 0 && curGameTime >= 0 &&
+		def->callbackFrameCount == tr.frameCount && def->callbackGameTime == curGameTime )
+	{
+		const uint64 curPose = R_ReadEntityPoseVersion( &def->parms );
+		const uint64 expectedPose = ( def->dynamicModel != NULL ) ? def->lastBuiltPoseVersion : def->lastCallbackPoseVersion;
+		if( curPose != 0 && curPose == expectedPose )
+		{
+			return true;
+		}
+	}
+	if( def->dynamicModel != NULL && tr.frameCount > 0 && def->dynamicModelFrameCount == tr.frameCount &&
+		curGameTime >= 0 && def->callbackGameTime == curGameTime &&
+		( def->parms.poseSortKey == 0 || R_ReadEntityPoseVersion( &def->parms ) == 0 ) )
+	{
+		return true;
+	}
+	return false;
+}
+
+/*
+===================
+idRenderWorldLocal::PrepareModelTrace
+
+WP-CQ4 (Hazard 7): Main-thread-only pre-pass before parallel collision workers run.
+Ensures deferred entity callbacks are current and materializes def->dynamicModel for
+any non-static entity that cannot use the read-only fast skeletal trace path.
+===================
+*/
+void idRenderWorldLocal::PrepareModelTrace( qhandle_t entityHandle ) const
+{
+	if( entityHandle < 0 || entityHandle >= entityDefs.Num() )
+	{
+		return;
+	}
+
+	idRenderEntityLocal* def = entityDefs[entityHandle];
+	if( def == NULL )
+	{
+		return;
+	}
+
+	R_EnsureEntityDefCallback( def, NULL );
+
+	const int curGameTime = R_GetEntityCurrentGameTime( def, tr.viewDef );
+	const renderEntity_t* refEnt = &def->parms;
+	const idRenderModel* baseModel = refEnt->hModel;
+	if( baseModel == NULL )
+	{
+		def->prepareTraceFrameCount = tr.frameCount;
+		def->prepareTraceGameTime = curGameTime;
+		return;
+	}
+
+	const bool useFastSkeletal = R_CanUseFastSkeletalModelTrace( refEnt );
+	const bool needsDynamicModel =
+		( baseModel->IsDynamicModel() != DM_STATIC ) &&
+		( !useFastSkeletal || ( refEnt->callback != NULL && refEnt->poseSortKey == 0 ) );
+	if( needsDynamicModel )
+	{
+		R_EntityDefDynamicModel( def );
+	}
+	def->prepareTraceFrameCount = tr.frameCount;
+	def->prepareTraceGameTime = curGameTime;
+}
+
+/*
+===================
+idRenderWorldLocal::ModelTraceReadOnly
+
+WP-CQ4 (Hazard 7): Strictly read-only, thread-safe model trace for parallel workers.
+Never invokes callbacks, never instantiates or clears dynamicModel, never touches
+cullHot, tr.pc, or r_traceVerify. Sets outNeedsSerialPrepare = true and returns false
+whenever the entity requires main-thread preparation.
+===================
+*/
+bool idRenderWorldLocal::ModelTraceReadOnly( modelTrace_t& trace, qhandle_t entityHandle, const idVec3& start, const idVec3& end, const float radius, bool& outNeedsSerialPrepare ) const
+{
+	outNeedsSerialPrepare = false;
+	memset( &trace, 0, sizeof( trace ) );
+	trace.fraction = 1.0f;
+	trace.point = end;
+
+	if( entityHandle < 0 || entityHandle >= entityDefs.Num() )
+	{
+		return false;
+	}
+
+	const idRenderEntityLocal* def = entityDefs[entityHandle];
+	if( def == NULL )
+	{
+		return false;
+	}
+
+	if( !R_ModelTraceCallbackIsPrepared( def ) )
+	{
+		outNeedsSerialPrepare = true;
+		return false;
+	}
+
+	const renderEntity_t* refEnt = &def->parms;
+	const idRenderModel* baseModel = refEnt->hModel;
+	if( baseModel == NULL )
+	{
+		return false;
+	}
+
+	float modelMatrix[16];
+	idVec3 localStart;
+	idVec3 localEnd;
+	float localRadius = radius;
+	bool axisScaled = false;
+	idVec3 invRowLenSqr;
+	R_PrepareScaledTrace( refEnt->axis, refEnt->origin, start, end, radius, modelMatrix, localStart, localEnd, localRadius, axisScaled, invRowLenSqr );
+
+	const float maxAbs = Max(
+		Max( idMath::Fabs( localStart.x ), Max( idMath::Fabs( localStart.y ), idMath::Fabs( localStart.z ) ) ),
+		Max( idMath::Fabs( localEnd.x ), Max( idMath::Fabs( localEnd.y ), idMath::Fabs( localEnd.z ) ) ) );
+	const float cullMargin = Max( 1e-4f, 1e-5f * maxAbs ) + Max( 0.0f, localRadius );
+
+	if( R_CanUseFastSkeletalModelTrace( refEnt ) )
+	{
+		const idJointMat* invDefaultPose = baseModel->GetInvertedDefaultPose();
+		const int numTraceSurfaces = baseModel->NumTraceSurfaces();
+		const int numModelJoints = baseModel->NumJoints();
+		const uint64 curPose = R_ReadEntityPoseVersion( refEnt );
+
+		bool collisionSurface = false;
+		for( int i = 0; i < numTraceSurfaces; i++ )
+		{
+			traceSurface_t ts;
+			if( !baseModel->GetTraceSurface( i, ts ) )
+			{
+				continue;
+			}
+			const idMaterial* shader = R_RemapShaderBySkin( ts.shader, refEnt->customSkin, refEnt->customShader );
+			if( shader == NULL || ( !shader->IsDrawn() && !shader->SurfaceCastsShadow() ) )
+			{
+				continue;
+			}
+			if( shader->GetSurfaceFlags() & SURF_COLLISION )
+			{
+				collisionSurface = true;
+				break;
+			}
+		}
+
+		// Compute skinning matrices strictly into worker stack-local storage from immutable
+		// refEnt->joints and invDefaultPose (never touching cachedDynamicModel / sharedJointsValid).
+		alignas( 16 ) idJointMat localSkinMats[256];
+		bool skinMatsReady = false;
+		const bool allowCache = ( r_traceSkinCache.GetBool() && curPose != 0 );
+
+		auto ensureSkinMats = [&]() -> const idJointMat*
+		{
+			if( !skinMatsReady )
+			{
+				R_TraceSkinComputeJoints( localSkinMats, numModelJoints, refEnt->joints, invDefaultPose );
+				skinMatsReady = true;
+			}
+			return localSkinMats;
+		};
+
+		struct scratchPosGuard_t
+		{
+			idVec3* ptr;
+			int		cap;
+			scratchPosGuard_t() : ptr( NULL ), cap( 0 ) {}
+			~scratchPosGuard_t()
+			{
+				if( ptr != NULL )
+				{
+					Mem_Free16( ptr );
+					ptr = NULL;
+					cap = 0;
+				}
+			}
+		} heapScratch;
+		idVec3 stackPositions[2048];
+
+		for( int i = 0; i < numTraceSurfaces; i++ )
+		{
+			traceSurface_t ts;
+			if( !baseModel->GetTraceSurface( i, ts ) )
+			{
+				continue;
+			}
+
+			const idMaterial* shader = R_RemapShaderBySkin( ts.shader, refEnt->customSkin, refEnt->customShader );
+			if( shader == NULL || ( !shader->IsDrawn() && !shader->SurfaceCastsShadow() ) )
+			{
+				continue;
+			}
+
+			if( collisionSurface )
+			{
+				if( ( shader->GetSurfaceFlags() & SURF_COLLISION ) == 0 )
+				{
+					continue;
+				}
+			}
+			else
+			{
+				if( !shader->IsDrawn() || ( shader->Coverage() != MC_OPAQUE && shader->Coverage() != MC_PERFORATED ) )
+				{
+					continue;
+				}
+			}
+
+			localTrace_t localTrace;
+			localTrace.fraction = 1.0f;
+
+			if( allowCache )
+			{
+				traceSkinPin_t pin;
+				bool havePos = R_TraceSkinCache_TryPinSurface( def, baseModel, curPose, i, ts.numVerts, pin );
+				if( havePos )
+				{
+					if( r_traceSurfaceCull.GetBool() && pin.hasBounds &&
+						!R_RaySegmentIntersectsBounds( localStart, localEnd, pin.bounds, cullMargin, trace.fraction ) )
+					{
+						continue;
+					}
+				}
+				else
+				{
+					if( r_traceSurfaceCull.GetBool() )
+					{
+						idBounds surfBounds;
+						if( baseModel->TraceSurfaceBounds( i, refEnt, surfBounds ) )
+						{
+							if( !R_RaySegmentIntersectsBounds( localStart, localEnd, surfBounds, cullMargin, trace.fraction ) )
+							{
+								continue;
+							}
+						}
+					}
+					const idJointMat* sm = ensureSkinMats();
+					havePos = R_TraceSkinCache_AcquireSurface( def, baseModel, curPose, i, ts.verts, ts.numVerts, sm, numModelJoints, pin );
+					if( havePos && r_traceSurfaceCull.GetBool() && pin.hasBounds &&
+						!R_RaySegmentIntersectsBounds( localStart, localEnd, pin.bounds, cullMargin, trace.fraction ) )
+					{
+						continue;
+					}
+				}
+				if( !havePos || !pin.IsValid() )
+				{
+					continue;
+				}
+				localTrace = R_LocalTracePositions( localStart, localEnd, localRadius, pin.positions, pin.numVerts, ts.indexes, ts.numIndexes );
+			}
+			else
+			{
+				if( r_traceSurfaceCull.GetBool() )
+				{
+					idBounds surfBounds;
+					if( baseModel->TraceSurfaceBounds( i, refEnt, surfBounds ) )
+					{
+						if( !R_RaySegmentIntersectsBounds( localStart, localEnd, surfBounds, cullMargin, trace.fraction ) )
+						{
+							continue;
+						}
+					}
+				}
+				const idJointMat* sm = ensureSkinMats();
+				idVec3* scratchPos = stackPositions;
+				if( ts.numVerts > 2048 )
+				{
+					if( ts.numVerts > heapScratch.cap )
+					{
+						if( heapScratch.ptr != NULL )
+						{
+							Mem_Free16( heapScratch.ptr );
+							heapScratch.ptr = NULL;
+							heapScratch.cap = 0;
+						}
+						heapScratch.ptr = ( idVec3* )Mem_Alloc16( ( size_t )ts.numVerts * sizeof( idVec3 ), TAG_TEMP );
+						heapScratch.cap = ( heapScratch.ptr != NULL ) ? ts.numVerts : 0;
+					}
+					scratchPos = heapScratch.ptr;
+				}
+				if( scratchPos == NULL )
+				{
+					continue;
+				}
+				R_TraceSkinPositions( scratchPos, ts.verts, ts.numVerts, sm, numModelJoints );
+				localTrace = R_LocalTracePositions( localStart, localEnd, localRadius, scratchPos, ts.numVerts, ts.indexes, ts.numIndexes );
+			}
+
+			if( localTrace.fraction < trace.fraction )
+			{
+				trace.fraction = localTrace.fraction;
+				R_LocalPointToGlobal( modelMatrix, localTrace.point, trace.point );
+				trace.normal = R_TransformLocalNormalToWorld( localTrace.normal, refEnt->axis, axisScaled, invRowLenSqr );
+				trace.material = shader;
+				trace.entity = refEnt;
+				trace.jointNumber = baseModel->NearestJoint( ts.surfaceId, localTrace.indexes[0], localTrace.indexes[1], localTrace.indexes[2] );
+			}
+		}
+
+		return ( trace.fraction < 1.0f );
+	}
+
+	const idRenderModel* model = NULL;
+	if( baseModel->IsDynamicModel() == DM_STATIC )
+	{
+		model = baseModel;
+	}
+	else
+	{
+		const uint64 curPose = R_ReadEntityPoseVersion( refEnt );
+		const int curGameTime = R_GetEntityCurrentGameTime( def, tr.viewDef );
+		const bool dynTimeCurrent = ( tr.frameCount > 0 ) ? ( def->dynamicModelFrameCount == tr.frameCount ) : ( curGameTime >= 0 && def->dynamicModelGameTime == curGameTime );
+		const bool poseFresh = ( curPose == 0 ) || ( curPose == def->lastBuiltPoseVersion );
+		const bool contFresh = ( baseModel->IsDynamicModel() != DM_CONTINUOUS ) || dynTimeCurrent;
+		const bool skinModeFresh = ( refEnt->numJoints <= 0 ) || ( def->dynamicModelGpuSkinned == r_useGPUSkinning.GetBool() );
+		if( def->dynamicModel == NULL )
+		{
+			if( !dynTimeCurrent || !poseFresh || !skinModeFresh )
+			{
+				outNeedsSerialPrepare = true;
+			}
+			return false;
+		}
+		if( !poseFresh || !contFresh || !skinModeFresh )
+		{
+			outNeedsSerialPrepare = true;
+			return false;
+		}
+		model = def->dynamicModel;
+	}
+
+	bool collisionSurface = false;
+	for( int i = 0; i < model->NumBaseSurfaces(); i++ )
+	{
+		const modelSurface_t* surf = model->Surface( i );
+		if( surf == NULL )
+		{
+			continue;
+		}
+		const idMaterial* shader = R_RemapShaderBySkin( surf->shader, refEnt->customSkin, refEnt->customShader );
+		if( shader != NULL && ( shader->GetSurfaceFlags() & SURF_COLLISION ) )
+		{
+			collisionSurface = true;
+			break;
+		}
+	}
+
+	for( int i = 0; i < model->NumBaseSurfaces(); i++ )
+	{
+		const modelSurface_t* surf = model->Surface( i );
+		if( surf == NULL || surf->geometry == NULL )
+		{
+			continue;
+		}
+		const idMaterial* shader = R_RemapShaderBySkin( surf->shader, refEnt->customSkin, refEnt->customShader );
+		if( shader == NULL )
+		{
+			continue;
+		}
+
+		if( collisionSurface )
+		{
+			if( ( shader->GetSurfaceFlags() & SURF_COLLISION ) == 0 )
+			{
+				continue;
+			}
+		}
+		else
+		{
+			if( !shader->IsDrawn() || ( shader->Coverage() != MC_OPAQUE && shader->Coverage() != MC_PERFORATED ) )
+			{
+				continue;
+			}
+		}
+
+		const srfTriangles_t* tri = surf->geometry;
+		if( tri->verts == NULL || tri->indexes == NULL || tri->numVerts <= 0 || tri->numIndexes < 3 )
+		{
+			continue;
+		}
+
+		if( r_traceSurfaceCull.GetBool() )
+		{
+			const idRenderModel* boundsModel = ( refEnt->hModel != NULL ) ? refEnt->hModel : model;
+			const int boundsSurfIdx = ( boundsModel == model ) ? i : surf->id;
+			idBounds surfBounds;
+			if( boundsModel->TraceSurfaceBounds( boundsSurfIdx, refEnt, surfBounds ) )
+			{
+				if( !R_RaySegmentIntersectsBounds( localStart, localEnd, surfBounds, cullMargin, trace.fraction ) )
+				{
+					continue;
+				}
+			}
+		}
+
+		localTrace_t localTrace = R_LocalTrace( localStart, localEnd, localRadius, tri );
+
+		if( localTrace.fraction < trace.fraction )
+		{
+			trace.fraction = localTrace.fraction;
+			R_LocalPointToGlobal( modelMatrix, localTrace.point, trace.point );
+			trace.normal = R_TransformLocalNormalToWorld( localTrace.normal, refEnt->axis, axisScaled, invRowLenSqr );
+			trace.material = shader;
+			trace.entity = refEnt;
+			trace.jointNumber = baseModel->NearestJoint( surf->id, localTrace.indexes[0], localTrace.indexes[1], localTrace.indexes[2] );
+		}
+	}
+
+	return ( trace.fraction < 1.0f );
+}
+
+/*
+===================
 idRenderWorldLocal::ModelTrace
 ===================
 */
@@ -2615,12 +3294,8 @@ bool idRenderWorldLocal::ModelTrace( modelTrace_t& trace, qhandle_t entityHandle
 
 	renderEntity_t* refEnt = &def->parms;
 
+	// Contract 5.2: run entity callback strictly BEFORE reading hModel, joints, or poseVersion.
 	R_EnsureEntityDefCallback( def, NULL );
-	idRenderModel* model = R_EntityDefDynamicModel( def );
-	if( model == NULL )
-	{
-		return false;
-	}
 
 	// transform the points into local space
 	float modelMatrix[16];
@@ -2631,16 +3306,256 @@ bool idRenderWorldLocal::ModelTrace( modelTrace_t& trace, qhandle_t entityHandle
 	idVec3 invRowLenSqr;
 	R_PrepareScaledTrace( refEnt->axis, refEnt->origin, start, end, radius, modelMatrix, localStart, localEnd, localRadius, axisScaled, invRowLenSqr );
 
+	const float maxAbs = Max(
+		Max( idMath::Fabs( localStart.x ), Max( idMath::Fabs( localStart.y ), idMath::Fabs( localStart.z ) ) ),
+		Max( idMath::Fabs( localEnd.x ), Max( idMath::Fabs( localEnd.y ), idMath::Fabs( localEnd.z ) ) ) );
+	const float cullMargin = Max( 1e-4f, 1e-5f * maxAbs ) + Max( 0.0f, localRadius );
+
+	const idRenderModel* baseModel = refEnt->hModel;
+	const idJointMat* invDefaultPose = ( baseModel != NULL ) ? baseModel->GetInvertedDefaultPose() : NULL;
+	const int numTraceSurfaces = ( baseModel != NULL ) ? baseModel->NumTraceSurfaces() : 0;
+	const int numModelJoints = ( baseModel != NULL ) ? baseModel->NumJoints() : 0;
+
+	const bool useFastSkeletal = R_CanUseFastSkeletalModelTrace( refEnt );
+
+	if( useFastSkeletal )
+	{
+		const uint64 curPose = R_ReadEntityPoseVersion( refEnt );
+
+		// Pre-pass: match InstantiateDynamicModel nodraw filtering and detect explicit SURF_COLLISION surfaces
+		bool collisionSurface = false;
+		for( int i = 0; i < numTraceSurfaces; i++ )
+		{
+			traceSurface_t ts;
+			if( !baseModel->GetTraceSurface( i, ts ) )
+			{
+				continue;
+			}
+			const idMaterial* shader = R_RemapShaderBySkin( ts.shader, def->parms.customSkin, def->parms.customShader );
+			if( shader == NULL || ( !shader->IsDrawn() && !shader->SurfaceCastsShadow() ) )
+			{
+				continue;
+			}
+			if( shader->GetSurfaceFlags() & SURF_COLLISION )
+			{
+				collisionSurface = true;
+				break;
+			}
+		}
+
+		alignas( 16 ) idJointMat localSkinMats[256];
+		const idJointMat* skinMatsPtr = NULL;
+		bool skinMatsReady = false;
+		const bool allowCache = ( r_traceSkinCache.GetBool() && curPose != 0 );
+
+		auto ensureSkinMats = [&]() -> const idJointMat*
+		{
+			if( skinMatsReady )
+			{
+				return skinMatsPtr;
+			}
+			skinMatsReady = true;
+			if( curPose != 0 && def->sharedJointsValid && def->sharedJointsPoseVersion == curPose &&
+				def->lastBuiltPoseVersion == curPose && def->dynamicModel != NULL &&
+				def->dynamicModel == def->cachedDynamicModel )
+			{
+				const idRenderModelStatic* dynStatic = static_cast<const idRenderModelStatic*>( def->cachedDynamicModel );
+				if( dynStatic != NULL && dynStatic->jointsInverted != NULL && dynStatic->numInvertedJoints >= numModelJoints )
+				{
+					skinMatsPtr = dynStatic->jointsInverted;
+					return skinMatsPtr;
+				}
+			}
+			R_TraceSkinComputeJoints( localSkinMats, numModelJoints, refEnt->joints, invDefaultPose );
+			skinMatsPtr = localSkinMats;
+			return skinMatsPtr;
+		};
+
+		struct scratchPosGuard_t
+		{
+			idVec3* ptr;
+			int		cap;
+			scratchPosGuard_t() : ptr( NULL ), cap( 0 ) {}
+			~scratchPosGuard_t()
+			{
+				if( ptr != NULL )
+				{
+					Mem_Free16( ptr );
+					ptr = NULL;
+					cap = 0;
+				}
+			}
+		} heapScratch;
+		idVec3 stackPositions[2048];
+
+		for( int i = 0; i < numTraceSurfaces; i++ )
+		{
+			traceSurface_t ts;
+			if( !baseModel->GetTraceSurface( i, ts ) )
+			{
+				continue;
+			}
+
+			const idMaterial* shader = R_RemapShaderBySkin( ts.shader, def->parms.customSkin, def->parms.customShader );
+			if( shader == NULL || ( !shader->IsDrawn() && !shader->SurfaceCastsShadow() ) )
+			{
+				continue;
+			}
+
+			if( collisionSurface )
+			{
+				if( ( shader->GetSurfaceFlags() & SURF_COLLISION ) == 0 )
+				{
+					continue;
+				}
+			}
+			else
+			{
+				if( !shader->IsDrawn() || ( shader->Coverage() != MC_OPAQUE && shader->Coverage() != MC_PERFORATED ) )
+				{
+					continue;
+				}
+			}
+
+			localTrace_t localTrace;
+			localTrace.fraction = 1.0f;
+
+			if( allowCache )
+			{
+				traceSkinPin_t pin;
+				bool havePos = R_TraceSkinCache_TryPinSurface( def, baseModel, curPose, i, ts.numVerts, pin );
+				if( havePos )
+				{
+					if( r_traceSurfaceCull.GetBool() && pin.hasBounds &&
+						!R_RaySegmentIntersectsBounds( localStart, localEnd, pin.bounds, cullMargin, trace.fraction ) )
+					{
+						continue;
+					}
+				}
+				else
+				{
+					if( r_traceSurfaceCull.GetBool() )
+					{
+						idBounds surfBounds;
+						if( baseModel->TraceSurfaceBounds( i, refEnt, surfBounds ) )
+						{
+							if( !R_RaySegmentIntersectsBounds( localStart, localEnd, surfBounds, cullMargin, trace.fraction ) )
+							{
+								continue;
+							}
+						}
+					}
+					const idJointMat* sm = ensureSkinMats();
+					havePos = R_TraceSkinCache_AcquireSurface( def, baseModel, curPose, i, ts.verts, ts.numVerts, sm, numModelJoints, pin );
+					if( havePos && r_traceSurfaceCull.GetBool() && pin.hasBounds &&
+						!R_RaySegmentIntersectsBounds( localStart, localEnd, pin.bounds, cullMargin, trace.fraction ) )
+					{
+						continue;
+					}
+				}
+				if( !havePos || !pin.IsValid() )
+				{
+					continue;
+				}
+				localTrace = R_LocalTracePositions( localStart, localEnd, localRadius, pin.positions, pin.numVerts, ts.indexes, ts.numIndexes );
+			}
+			else
+			{
+				if( r_traceSurfaceCull.GetBool() )
+				{
+					idBounds surfBounds;
+					if( baseModel->TraceSurfaceBounds( i, refEnt, surfBounds ) )
+					{
+						if( !R_RaySegmentIntersectsBounds( localStart, localEnd, surfBounds, cullMargin, trace.fraction ) )
+						{
+							continue;
+						}
+					}
+				}
+				const idJointMat* sm = ensureSkinMats();
+				idVec3* scratchPos = stackPositions;
+				if( ts.numVerts > 2048 )
+				{
+					if( ts.numVerts > heapScratch.cap )
+					{
+						if( heapScratch.ptr != NULL )
+						{
+							Mem_Free16( heapScratch.ptr );
+							heapScratch.ptr = NULL;
+							heapScratch.cap = 0;
+						}
+						heapScratch.ptr = ( idVec3* )Mem_Alloc16( ( size_t )ts.numVerts * sizeof( idVec3 ), TAG_TEMP );
+						heapScratch.cap = ( heapScratch.ptr != NULL ) ? ts.numVerts : 0;
+					}
+					scratchPos = heapScratch.ptr;
+				}
+				if( scratchPos == NULL )
+				{
+					continue;
+				}
+				R_TraceSkinPositions( scratchPos, ts.verts, ts.numVerts, sm, numModelJoints );
+				localTrace = R_LocalTracePositions( localStart, localEnd, localRadius, scratchPos, ts.numVerts, ts.indexes, ts.numIndexes );
+			}
+
+			if( localTrace.fraction < trace.fraction )
+			{
+				trace.fraction = localTrace.fraction;
+				R_LocalPointToGlobal( modelMatrix, localTrace.point, trace.point );
+				trace.normal = R_TransformLocalNormalToWorld( localTrace.normal, refEnt->axis, axisScaled, invRowLenSqr );
+				trace.material = shader;
+				trace.entity = &def->parms;
+				trace.jointNumber = refEnt->hModel->NearestJoint( ts.surfaceId, localTrace.indexes[0], localTrace.indexes[1], localTrace.indexes[2] );
+			}
+		}
+
+		if( r_traceVerify.GetBool() )
+		{
+			const bool hadDynamicModel = ( def->dynamicModel != NULL );
+			const int savedCbFrame = def->callbackFrameCount;
+			const int savedCbView = def->callbackViewCount;
+			const uint64 savedCbPose = def->lastCallbackPoseVersion;
+			def->callbackFrameCount = 0;
+			def->callbackViewCount = 0;
+			def->lastCallbackPoseVersion = 0;
+
+			idRenderModel* baselineModel = R_EntityDefDynamicModel( def );
+			modelTrace_t baseTrace;
+			R_TraceBaselineModel( baseTrace, def, baselineModel, modelMatrix, localStart, localEnd, localRadius, axisScaled, invRowLenSqr, end );
+			R_VerifyModelTraceResult( trace, baseTrace, entityHandle, baseModel->Name(), start, end );
+
+			if( !hadDynamicModel )
+			{
+				R_ClearEntityDefDynamicModel( def );
+				def->callbackFrameCount = savedCbFrame;
+				def->callbackViewCount = savedCbView;
+				def->lastCallbackPoseVersion = savedCbPose;
+			}
+		}
+
+		return ( trace.fraction < 1.0f );
+	}
+
+	// Static / non-skeletal path (resolves dynamic model at most ONCE even when r_traceVerify 1)
+	idRenderModel* model = R_EntityDefDynamicModel( def );
+	if( model == NULL )
+	{
+		return false;
+	}
+
 	// if we have explicit collision surfaces, only collide against them
 	// (FIXME, should probably have a parm to control this)
 	bool collisionSurface = false;
 	for( int i = 0; i < model->NumBaseSurfaces(); i++ )
 	{
 		const modelSurface_t* surf = model->Surface( i );
+		if( surf == NULL )
+		{
+			continue;
+		}
 
 		const idMaterial* shader = R_RemapShaderBySkin( surf->shader, def->parms.customSkin, def->parms.customShader );
 
-		if( shader->GetSurfaceFlags() & SURF_COLLISION )
+		if( shader != NULL && ( shader->GetSurfaceFlags() & SURF_COLLISION ) )
 		{
 			collisionSurface = true;
 			break;
@@ -2651,10 +3566,13 @@ bool idRenderWorldLocal::ModelTrace( modelTrace_t& trace, qhandle_t entityHandle
 	for( int i = 0; i < model->NumBaseSurfaces(); i++ )
 	{
 		const modelSurface_t* surf = model->Surface( i );
+		if( surf == NULL || surf->geometry == NULL )
+		{
+			continue;
+		}
 
 		const idMaterial* shader = R_RemapShaderBySkin( surf->shader, def->parms.customSkin, def->parms.customShader );
-
-		if( surf->geometry == NULL || shader == NULL )
+		if( shader == NULL )
 		{
 			continue;
 		}
@@ -2676,7 +3594,27 @@ bool idRenderWorldLocal::ModelTrace( modelTrace_t& trace, qhandle_t entityHandle
 			}
 		}
 
-		localTrace_t localTrace = R_LocalTrace( localStart, localEnd, localRadius, surf->geometry );
+		const srfTriangles_t* tri = surf->geometry;
+		if( tri->verts == NULL || tri->indexes == NULL || tri->numVerts <= 0 || tri->numIndexes < 3 )
+		{
+			continue;
+		}
+
+		if( r_traceSurfaceCull.GetBool() )
+		{
+			const idRenderModel* boundsModel = ( refEnt->hModel != NULL ) ? refEnt->hModel : model;
+			const int boundsSurfIdx = ( boundsModel == model ) ? i : surf->id;
+			idBounds surfBounds;
+			if( boundsModel->TraceSurfaceBounds( boundsSurfIdx, refEnt, surfBounds ) )
+			{
+				if( !R_RaySegmentIntersectsBounds( localStart, localEnd, surfBounds, cullMargin, trace.fraction ) )
+				{
+					continue;
+				}
+			}
+		}
+
+		localTrace_t localTrace = R_LocalTrace( localStart, localEnd, localRadius, tri );
 
 		if( localTrace.fraction < trace.fraction )
 		{
@@ -2687,6 +3625,13 @@ bool idRenderWorldLocal::ModelTrace( modelTrace_t& trace, qhandle_t entityHandle
 			trace.entity = &def->parms;
 			trace.jointNumber = refEnt->hModel->NearestJoint( surf->id, localTrace.indexes[0], localTrace.indexes[1], localTrace.indexes[2] );
 		}
+	}
+
+	if( r_traceVerify.GetBool() )
+	{
+		modelTrace_t baseTrace;
+		R_TraceBaselineModel( baseTrace, def, model, modelMatrix, localStart, localEnd, localRadius, axisScaled, invRowLenSqr, end );
+		R_VerifyModelTraceResult( trace, baseTrace, entityHandle, model->Name(), start, end );
 	}
 
 	return ( trace.fraction < 1.0f );

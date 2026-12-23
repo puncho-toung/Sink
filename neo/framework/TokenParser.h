@@ -46,17 +46,26 @@ public:
 	{
 		return ( tokenType == b.tokenType && tokenSubType == b.tokenSubType && token.Cmp( b.token ) == 0 );
 	}
-	void Read( idFile* inFile )
+	bool Read( idFile* inFile )
 	{
-		inFile->ReadString( token );
-		inFile->ReadBig( tokenType );
-		inFile->ReadBig( tokenSubType );
+		if( inFile == NULL || !CacheFile_ReadString( inFile, token, 65536 ) )
+		{
+			return false;
+		}
+		return inFile->ReadBig( tokenType ) == sizeof( tokenType ) &&
+			inFile->ReadBig( tokenSubType ) == sizeof( tokenSubType );
 	}
-	void Write( idFile* inFile )
+	bool Write( idFile* inFile )
 	{
-		inFile->WriteString( token );
-		inFile->WriteBig( tokenType );
-		inFile->WriteBig( tokenSubType );
+		if( inFile == NULL )
+		{
+			return false;
+		}
+		const int len = token.Length();
+		return inFile->WriteInt( len ) == ( int )sizeof( len ) &&
+			( len == 0 || inFile->Write( token.c_str(), len ) == len ) &&
+			inFile->WriteBig( tokenType ) == sizeof( tokenType ) &&
+			inFile->WriteBig( tokenSubType ) == sizeof( tokenSubType );
 	}
 	idStr token;
 	int8  tokenType;
@@ -95,19 +104,44 @@ public:
 	{
 		return fileName.c_str();
 	}
-	void Write( idFile* outFile )
+	bool Write( idFile* outFile )
 	{
-		outFile->WriteString( fileName );
-		outFile->WriteBig( ( int )tokenIndexes.Num() );
-		outFile->WriteBigArray( tokenIndexes.Ptr(), tokenIndexes.Num() );
+		if( outFile == NULL )
+		{
+			return false;
+		}
+		const int nameLen = fileName.Length();
+		const int count = tokenIndexes.Num();
+		return outFile->WriteInt( nameLen ) == ( int )sizeof( nameLen ) &&
+			( nameLen == 0 || outFile->Write( fileName.c_str(), nameLen ) == nameLen ) &&
+			outFile->WriteBig( count ) == sizeof( count ) &&
+			( count == 0 || outFile->WriteBigArray( tokenIndexes.Ptr(), count ) == ( size_t )count * sizeof( short ) );
 	}
-	void Read( idFile* inFile )
+	bool Read( idFile* inFile )
 	{
-		inFile->ReadString( fileName );
-		int num;
-		inFile->ReadBig( num );
+		if( inFile == NULL || !CacheFile_ReadString( inFile, fileName, 4096 ) )
+		{
+			tokenIndexes.Clear();
+			return false;
+		}
+		int num = 0;
+		if( inFile->ReadBig( num ) != sizeof( num ) )
+		{
+			tokenIndexes.Clear();
+			return false;
+		}
+		if( !CacheFile_Fits( inFile, num, ( int64 )sizeof( short ), ( 1 << 22 ) ) )
+		{
+			tokenIndexes.Clear();
+			return false;
+		}
 		tokenIndexes.SetNum( num );
-		inFile->ReadBigArray( tokenIndexes.Ptr(), num );
+		if( num > 0 && inFile->ReadBigArray( tokenIndexes.Ptr(), num ) != ( size_t )num * sizeof( short ) )
+		{
+			tokenIndexes.Clear();
+			return false;
+		}
+		return true;
 	}
 private:
 	idList< short > tokenIndexes;
@@ -136,7 +170,7 @@ public:
 		currentTokenList = -1;
 		preloaded = false;
 	}
-	void LoadFromFile( const char* filename );
+	bool LoadFromFile( const char* filename );
 	void WriteToFile( const char* filename );
 	void LoadFromParser( idParser& parser, const char* guiName );
 

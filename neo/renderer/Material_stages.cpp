@@ -87,16 +87,19 @@ void R_CompileLegacyPostProgram( const char* matName, const char* vertProg, cons
 	}
 	stage.glslProgram = renderProgManager.FindProgram( matName, stage.vertexProgram, stage.fragmentProgram, BINDING_LAYOUT_POST_PROCESS_INGAME );
 
-	const idList<shaderMacro_t> skinnedMacros = { { "USE_GPU_SKINNING", "1" }, { "USE_PUSH_CONSTANTS", usePushConstantsSkinned } };
+	const bool skinVsOpt = r_skinVsOpt.GetBool();
+	const idList<shaderMacro_t> skinnedVsMacros = { { "USE_GPU_SKINNING", "1" }, { "USE_PUSH_CONSTANTS", usePushConstantsSkinned }, { "USE_SKIN_VS_OPT", skinVsOpt ? "1" : "0" } };
+	const idList<shaderMacro_t> skinnedFsMacros = { { "USE_GPU_SKINNING", "1" }, { "USE_PUSH_CONSTANTS", usePushConstantsSkinned } };
+	const vertexLayoutType_t skinnedLayout = skinVsOpt ? LAYOUT_DRAW_VERT_SKINNED : LAYOUT_DRAW_VERT;
 	int skinnedVS = -1;
 	int skinnedFS = -1;
 	if( vertProg != NULL && vertProg[0] != '\0' )
 	{
-		skinnedVS = renderProgManager.FindShader( ResolveLegacyHeatHazeShader( vertProg ), SHADER_STAGE_VERTEX, "_skinned", skinnedMacros, false );
+		skinnedVS = renderProgManager.FindShader( ResolveLegacyHeatHazeShader( vertProg ), SHADER_STAGE_VERTEX, "_skinned", skinnedVsMacros, false, skinnedLayout );
 	}
 	if( fragProg != NULL && fragProg[0] != '\0' )
 	{
-		skinnedFS = renderProgManager.FindShader( ResolveLegacyHeatHazeShader( fragProg ), SHADER_STAGE_FRAGMENT, "_skinned", skinnedMacros, false );
+		skinnedFS = renderProgManager.FindShader( ResolveLegacyHeatHazeShader( fragProg ), SHADER_STAGE_FRAGMENT, "_skinned", skinnedFsMacros, false );
 	}
 	if( skinnedVS >= 0 && skinnedFS >= 0 )
 	{

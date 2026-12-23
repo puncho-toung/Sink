@@ -36,6 +36,7 @@ struct PipelineKey
 	float slopeBias;
 
 	Framebuffer* framebuffer;
+	uint8 preSkinned = 0;
 };
 
 inline bool operator==( const PipelineKey& lhs, const PipelineKey& rhs )
@@ -44,7 +45,8 @@ inline bool operator==( const PipelineKey& lhs, const PipelineKey& rhs )
 		   lhs.program == rhs.program &&
 		   lhs.framebuffer == rhs.framebuffer &&
 		   lhs.depthBias == rhs.depthBias &&
-		   lhs.slopeBias == rhs.slopeBias;
+		   lhs.slopeBias == rhs.slopeBias &&
+		   lhs.preSkinned == rhs.preSkinned;
 }
 
 template<>
@@ -58,6 +60,7 @@ struct std::hash<PipelineKey>
 		nvrhi::hash_combine( h, key.framebuffer );
 		nvrhi::hash_combine( h, key.depthBias );
 		nvrhi::hash_combine( h, key.slopeBias );
+		nvrhi::hash_combine( h, key.preSkinned );
 		return h;
 	}
 };
@@ -131,6 +134,7 @@ private:
 		idStr							framebuffer;
 		idStr							program;
 		int								runsUnused;
+		uint8							preSkinned;
 		bool							drawn;		// in this run
 	};
 

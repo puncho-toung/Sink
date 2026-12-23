@@ -32,6 +32,11 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "../Game_local.h"
 #include "Clip_local.h"
+#include "../../renderer/TraceSkinCache.h"
+
+#include <atomic>
+#include <thread>
+#include <vector>
 
 #if !defined( ID_RETAIL )	//puncho - dev guard (P2 review): clipSelfTest rewrites the live touchCount; test scaffolding
 void idClip::SelfTest( int count, int seed )
@@ -114,6 +119,8 @@ typedef struct clipTestScene_s
 	clipSector_t* 			liveSectors;
 	int						liveNumSectors;
 	unsigned int			liveTouchCount;
+	uint32					liveNextTouchSlot;
+	idList<uint32, TAG_PHYSICS_CLIP> liveFreeTouchSlots;
 	clipStats_t				liveMapStats;
 	clipStats_t				liveStats;			// the num* counters
 	uint64					liveVerifyChecks;	// CQ2: keep clipCensus untouched by tests
@@ -144,6 +151,8 @@ void idClip::BeginTest( clipTestScene_t& scene )
 	scene.liveSectors = clipSectors;
 	scene.liveNumSectors = numClipSectors;
 	scene.liveTouchCount = touchCount;
+	scene.liveNextTouchSlot = nextTouchSlot;
+	scene.liveFreeTouchSlots = freeTouchSlots;
 	scene.liveMapStats = mapStats;
 	GetStatistics( scene.liveStats );
 	Clip_GetSectorVerifyCounts( scene.liveVerifyChecks, scene.liveVerifyDiffs );
@@ -155,6 +164,8 @@ void idClip::BeginTest( clipTestScene_t& scene )
 	numClipSectors = 0;
 	CreateClipSectors_r( 0, worldBounds, maxSector );
 	touchCount = 0;
+	nextTouchSlot = 0;
+	freeTouchSlots.Clear();
 	for( int i = 0; i < scene.probes.Num(); i++ )
 	{
 		scene.probes[i]->Link( *this );
@@ -180,6 +191,8 @@ void idClip::EndTest( clipTestScene_t& scene )
 	clipSectors = scene.liveSectors;
 	numClipSectors = scene.liveNumSectors;
 	touchCount = scene.liveTouchCount;
+	nextTouchSlot = scene.liveNextTouchSlot;
+	freeTouchSlots = scene.liveFreeTouchSlots;
 	queryDepth--;
 
 	mapStats = scene.liveMapStats;
@@ -1600,6 +1613,1205 @@ void idClip::SectorTest( int count, int seed )
 					  setCRC[0], orderCRC[0], repeats ? "equal" : "DIFFERENT", missed, wrong, repeats && missed == 0 && wrong == 0 ? "PASS" : "FAIL" );
 	gameLocal.Printf( "clipSectorTest: pack parity %d gathers (links, unlinks, enable/disable, contents, wrap): %d diffs: %s\n",
 					  packChecks, packDiffs, packDiffs == 0 ? "PASS" : "FAIL" );
+}
+
+/*
+===============================================================================
+
+	WP-CQ4: 8-Thread Parallel Collision Stress & Bit-Exact Determinism Harness
+
+===============================================================================
+*/
+
+static bool ClipParallel_ContactBitsEqual( const contactInfo_t& a, const contactInfo_t& b )
+{
+	return memcmp( &a.type, &b.type, sizeof( a.type ) ) == 0 &&
+		   memcmp( &a.point, &b.point, sizeof( a.point ) ) == 0 &&
+		   memcmp( &a.normal, &b.normal, sizeof( a.normal ) ) == 0 &&
+		   memcmp( &a.dist, &b.dist, sizeof( a.dist ) ) == 0 &&
+		   memcmp( &a.contents, &b.contents, sizeof( a.contents ) ) == 0 &&
+		   memcmp( &a.material, &b.material, sizeof( a.material ) ) == 0 &&
+		   memcmp( &a.modelFeature, &b.modelFeature, sizeof( a.modelFeature ) ) == 0 &&
+		   memcmp( &a.trmFeature, &b.trmFeature, sizeof( a.trmFeature ) ) == 0 &&
+		   memcmp( &a.entityNum, &b.entityNum, sizeof( a.entityNum ) ) == 0 &&
+		   memcmp( &a.id, &b.id, sizeof( a.id ) ) == 0;
+}
+
+static bool ClipParallel_TraceBitsEqual( const trace_t& a, const trace_t& b, bool hitValid )
+{
+	if( memcmp( &a.fraction, &b.fraction, sizeof( a.fraction ) ) != 0 ||
+		memcmp( &a.endpos, &b.endpos, sizeof( a.endpos ) ) != 0 ||
+		memcmp( &a.endAxis, &b.endAxis, sizeof( a.endAxis ) ) != 0 )
+	{
+		return false;
+	}
+	if( hitValid )
+	{
+		return ClipParallel_ContactBitsEqual( a.c, b.c );
+	}
+	return true;
+}
+
+// WP-CQ4 (O1-3): Sync worker thread SSE FTZ/DAZ control bits to match main-thread baseline.
+struct clipParallelMxcsrScope_t
+{
+#if defined( USE_INTRINSICS_SSE )
+	unsigned int savedMxcsr;
+	explicit clipParallelMxcsrScope_t( unsigned int targetMxcsr )
+	{
+		savedMxcsr = _mm_getcsr();
+		_mm_setcsr( ( targetMxcsr & ~0x3Fu ) | ( savedMxcsr & 0x3Fu ) );
+	}
+	~clipParallelMxcsrScope_t()
+	{
+		_mm_setcsr( savedMxcsr );
+	}
+#else
+	explicit clipParallelMxcsrScope_t( unsigned int ) {}
+#endif
+};
+
+/*
+================
+idClip::ParallelTest
+
+clipParallelTest [count] [seed] [threads]:
+  1) Mixed-Query Multi-Thread Bit-Exact Parity (Gate CQ4-B):
+     Translation (point + box trm + rotated trm), TraceBounds (stack-local TRM),
+     Rotation, Motion, Contents, Contacts, and GetModelContactFeature across world BSP,
+     brush models, StaticPropTable rows, temporary multi-clipModel ragdoll/shard probes
+     (with touchSlot free-list recycling & dynamic maxTouchSlot + 1 buffer sizing), and
+     linked render models.
+  2) Hazard 7 Single Animated Actor Simultaneous Multi-Thread Stress (Contract 5.3):
+     - Subtest A (Prepared): 8 threads x 256 simultaneous rays against one animated actor,
+       verifying bit-identical trace_t (incl. limb/headshot joint c.id), zero touch->id
+       mutation (Hazard 3), and zero deferredRenderTrace.
+     - Subtest B (Unprepared Worker-Defer): forces callback state unprepared on main thread,
+       launches 8 simultaneous workers, asserts all workers cleanly set deferredRenderTrace
+       with zero mutation/race, then verifies serial fallback produces bit-identical hit.
+================
+*/
+void idClip::ParallelTest( int count, int seed, int numThreads )
+{
+	if( clipSectors == NULL || gameLocal.entities[ENTITYNUM_WORLD] == NULL || gameRenderWorld == NULL )
+	{
+		gameLocal.Printf( "clipParallelTest: load a map first\n" );
+		return;
+	}
+
+	count = idMath::ClampInt( 1, 100000, count );
+	numThreads = idMath::ClampInt( 1, 32, numThreads );
+
+	enum parallelQueryKind_t
+	{
+		PQ_TRANSLATION_POINT = 0,
+		PQ_TRANSLATION_BOX,
+		PQ_TRANSLATION_ROTATED,
+		PQ_TRACE_BOUNDS,
+		PQ_ROTATION,
+		PQ_MOTION,
+		PQ_CONTENTS,
+		PQ_CONTACTS,
+		PQ_NUM
+	};
+	static const char* kindNames[PQ_NUM] =
+	{
+		"Translation(point)",
+		"Translation(box)",
+		"Translation(rot)",
+		"TraceBounds",
+		"Rotation",
+		"Motion",
+		"Contents",
+		"Contacts"
+	};
+
+	static const int PARALLEL_MAX_CONTACTS = 16;
+	static const int PARALLEL_MAX_FEATURE_PTS = 8;
+	static const int TEMP_PROBE_COUNT = 64;
+	static const int TEMP_PROBE_ID_BASE = 100000;
+
+	bool part1Pass = false;
+	bool touchSlotRecycleOk = true;
+	bool traceBoundsNoLeak = false;
+	bool ctxAlignOk = true;
+	int serialHits = 0;
+	int serialFeatureChecks = 0;
+	int mixedMismatches = 0;
+	int mixedDeferred = 0;
+	int firstFailIdx = -1;
+	idStr firstFailDetail;
+	size_t numStaticPropAnchors = 0;
+	size_t numBrushAnchors = 0;
+	size_t numRenderAnchors = 0;
+	size_t numRagdollAnchors = 0;
+	size_t numFractureAnchors = 0;
+	int contentsTrmQueries = 0;
+	int totalKindCounts[PQ_NUM] = {};
+	int kindThreadCoverage[PQ_NUM] = {};
+#if defined( USE_INTRINSICS_SSE )
+	const unsigned int callerMxcsr = _mm_getcsr();
+#else
+	const unsigned int callerMxcsr = 0u;
+#endif
+
+	// -------------------------------------------------------------------------
+	// Part 1: Mixed-Query Multi-Thread Bit-Exact Parity (Gate CQ4-B)
+	// -------------------------------------------------------------------------
+	{
+		struct parallelTempGuard_t
+		{
+			idList<idClipModel*, TAG_PHYSICS_CLIP> probes;
+			idList<idClipModel*, TAG_PHYSICS_CLIP> movers;
+			~parallelTempGuard_t()
+			{
+				probes.DeleteContents( true );
+				movers.DeleteContents( true );
+			}
+		} tempObjs;
+
+		idRandom2 random( ( unsigned int )seed );
+
+		idVec3 clusterCenter = worldBounds.GetCenter();
+		const idPlayer* localPlayer = gameLocal.GetLocalPlayer();
+		if( localPlayer != NULL )
+		{
+			clusterCenter = localPlayer->GetPhysics()->GetOrigin() + idVec3( 0.0f, 0.0f, 36.0f );
+		}
+
+		for( int k = 0; k < TEMP_PROBE_COUNT; k++ )
+		{
+			idTraceModel trm;
+			ClipTest_Shape( k % CLIP_TEST_SHAPES, trm );
+			idClipModel* probe = new( TAG_PHYSICS_CLIP ) idClipModel( trm, false );
+			probe->SetContents( clipTestContents[k % NUM_CLIP_TEST_CONTENTS] );
+			probe->SetEntity( gameLocal.entities[ENTITYNUM_WORLD] );
+			probe->SetId( TEMP_PROBE_ID_BASE + k );
+			const idVec3 pos = clusterCenter + ClipTest_Vec( random, 256.0f );
+			const idMat3 axis = ( ( k & 1 ) != 0 ) ? ClipTest_Axis( random ) : mat3_identity;
+			probe->SetPosition( pos, axis );
+			tempObjs.probes.Append( probe );
+			probe->Link( *this );
+		}
+
+		// Verify unique dense touchSlot assignment + O(1) free-list recycling without slot leak
+		{
+			const uint32 maxSlotNow = GetMaxTouchSlot();
+			idList<byte, TAG_PHYSICS_CLIP> usedSlots;
+			usedSlots.SetNum( ( int )maxSlotNow + 1 );
+			memset( usedSlots.Ptr(), 0, ( size_t )( maxSlotNow + 1 ) );
+			for( int k = 0; k < TEMP_PROBE_COUNT; k++ )
+			{
+				const uint32 slot = tempObjs.probes[k]->GetTouchSlot();
+				if( slot == idClipModel::INVALID_TOUCH_SLOT || slot > maxSlotNow || usedSlots[slot] != 0 )
+				{
+					touchSlotRecycleOk = false;
+					break;
+				}
+				usedSlots[slot] = 1;
+			}
+
+			const uint32 nextSlotBeforeRecycle = nextTouchSlot;
+			for( int k = 1; k < TEMP_PROBE_COUNT; k += 2 )
+			{
+				tempObjs.probes[k]->Unlink();
+				if( tempObjs.probes[k]->GetTouchSlot() != idClipModel::INVALID_TOUCH_SLOT )
+				{
+					touchSlotRecycleOk = false;
+				}
+			}
+			for( int k = 1; k < TEMP_PROBE_COUNT; k += 2 )
+			{
+				tempObjs.probes[k]->Link( *this );
+				if( tempObjs.probes[k]->GetTouchSlot() == idClipModel::INVALID_TOUCH_SLOT )
+				{
+					touchSlotRecycleOk = false;
+				}
+			}
+			if( nextTouchSlot != nextSlotBeforeRecycle )
+			{
+				touchSlotRecycleOk = false;
+			}
+			// G-6: same-world re-link preserves existing touchSlot without free-list churn
+			const uint32 slotBeforeRelink = tempObjs.probes[0]->GetTouchSlot();
+			tempObjs.probes[0]->Link( *this );
+			if( tempObjs.probes[0]->GetTouchSlot() != slotBeforeRelink || nextTouchSlot != nextSlotBeforeRecycle )
+			{
+				touchSlotRecycleOk = false;
+			}
+		}
+
+		for( int i = 0; i < CLIP_TEST_SHAPES; i++ )
+		{
+			idTraceModel trm;
+			ClipTest_Shape( i, trm );
+			tempObjs.movers.Append( new( TAG_PHYSICS_CLIP ) idClipModel( trm, false ) );
+		}
+
+		std::vector<idBounds> staticPropAnchors;
+		std::vector<idBounds> brushAnchors;
+		std::vector<idBounds> renderAnchors;
+		std::vector<idBounds> specialAnchors;
+		std::vector<idBounds> tempAnchors;
+
+		const int numStaticProps = gameLocal.staticProps.Num();
+		for( int r = 0; r < numStaticProps && staticPropAnchors.size() < 32u; r++ )
+		{
+			const idClipModel* propCM = gameLocal.staticProps.GetClipModel( r );
+			if( propCM != NULL && propCM->IsLinked() && propCM->IsEnabled() )
+			{
+				staticPropAnchors.push_back( propCM->GetAbsBounds() );
+			}
+		}
+
+		for( int k = 0; k < TEMP_PROBE_COUNT; k++ )
+		{
+			tempAnchors.push_back( tempObjs.probes[k]->GetAbsBounds() );
+		}
+
+		{
+			const uint32 slotCap = GetMaxTouchSlot() + 1;
+			idList<byte, TAG_PHYSICS_CLIP> seen;
+			seen.SetNum( ( int )slotCap );
+			memset( seen.Ptr(), 0, ( size_t )slotCap );
+
+			for( int s = 0; s < numClipSectors; s++ )
+			{
+				if( clipSectors[s].axis != -1 )
+				{
+					continue;
+				}
+				for( clipLink_t* link = clipSectors[s].clipLinks; link != NULL; link = link->nextInSector )
+				{
+					const idClipModel* cm = link->clipModel;
+					if( cm == NULL || !cm->IsEnabled() )
+					{
+						continue;
+					}
+					const uint32 slot = cm->GetTouchSlot();
+					if( slot < slotCap )
+					{
+						if( seen[slot] != 0 )
+						{
+							continue;
+						}
+						seen[slot] = 1;
+					}
+					const idEntity* ent = cm->GetEntity();
+					if( ent != NULL && ( ent->IsType( idAFEntity_Generic::Type ) || ent->IsType( idAFEntity_Base::Type ) ) )
+					{
+						numRagdollAnchors++;
+						if( specialAnchors.size() < 32u )
+						{
+							specialAnchors.push_back( cm->GetAbsBounds() );
+						}
+					}
+					else if( ent != NULL && ent->IsType( idBrittleFracture::Type ) )
+					{
+						numFractureAnchors++;
+						if( specialAnchors.size() < 32u )
+						{
+							specialAnchors.push_back( cm->GetAbsBounds() );
+						}
+					}
+					if( cm->IsRenderModel() )
+					{
+						if( renderAnchors.size() < 16u )
+						{
+							renderAnchors.push_back( cm->GetAbsBounds() );
+						}
+					}
+					else if( !cm->IsTraceModel() && ent != gameLocal.entities[ENTITYNUM_WORLD] )
+					{
+						if( brushAnchors.size() < 32u )
+						{
+							brushAnchors.push_back( cm->GetAbsBounds() );
+						}
+					}
+				}
+			}
+		}
+
+		numStaticPropAnchors = staticPropAnchors.size();
+		numBrushAnchors = brushAnchors.size();
+		numRenderAnchors = renderAnchors.size();
+
+		// Prepare all linked render models serially ONCE before baseline & parallel runs
+		PrepareRenderModelsForParallelQueries();
+
+		struct parallelQuery_t
+		{
+			parallelQueryKind_t	kind;
+			idVec3				start;
+			idVec3				end;
+			idBounds			tbBounds;
+			idRotation			rotation;
+			idVec6				contactDir;
+			idMat3				trmAxis;
+			int					moverIdx;
+			int					contentMask;
+			const idEntity*		passEntity;
+		};
+
+		struct parallelResult_t
+		{
+			int				ret;
+			trace_t			trace;
+			contactInfo_t	contacts[PARALLEL_MAX_CONTACTS];
+			bool			deferred;
+			bool			hasFeature;
+			int				featureNumPts;
+			idVec3			featurePts[PARALLEL_MAX_FEATURE_PTS];
+		};
+
+		std::vector<parallelQuery_t> queries( ( size_t )count );
+		for( int i = 0; i < count; i++ )
+		{
+			idRandom2 qRand( ( unsigned int )seed * 7919U + ( unsigned int )i * 65537U );
+			parallelQuery_t& q = queries[( size_t )i];
+			q.kind = ( parallelQueryKind_t )ClipTest_Pick( qRand, PQ_NUM );
+			q.moverIdx = -1;
+			q.trmAxis = mat3_identity;
+			q.tbBounds.Zero();
+			q.contactDir.Zero();
+			q.passEntity = ( localPlayer != NULL && ClipTest_Pick( qRand, 8 ) == 7 ) ? static_cast<const idEntity*>( localPlayer ) : NULL;
+			q.contentMask = clipTestMasks[ClipTest_Pick( qRand, NUM_CLIP_TEST_MASKS )];
+
+			idVec3 aim;
+			const int poolPick = ClipTest_Pick( qRand, specialAnchors.empty() ? 5 : 6 );
+			if( poolPick == 0 && !tempAnchors.empty() )
+			{
+				aim = ClipTest_Point( qRand, tempAnchors[( size_t )ClipTest_Pick( qRand, ( int )tempAnchors.size() )] );
+			}
+			else if( poolPick == 1 && !staticPropAnchors.empty() )
+			{
+				aim = ClipTest_Point( qRand, staticPropAnchors[( size_t )ClipTest_Pick( qRand, ( int )staticPropAnchors.size() )] );
+			}
+			else if( poolPick == 2 && !brushAnchors.empty() )
+			{
+				aim = ClipTest_Point( qRand, brushAnchors[( size_t )ClipTest_Pick( qRand, ( int )brushAnchors.size() )] );
+			}
+			else if( poolPick == 3 && !renderAnchors.empty() )
+			{
+				aim = ClipTest_Point( qRand, renderAnchors[( size_t )ClipTest_Pick( qRand, ( int )renderAnchors.size() )] );
+				q.contentMask = MASK_SHOT_RENDERMODEL;
+			}
+			else if( poolPick == 5 && !specialAnchors.empty() )
+			{
+				aim = ClipTest_Point( qRand, specialAnchors[( size_t )ClipTest_Pick( qRand, ( int )specialAnchors.size() )] );
+			}
+			else
+			{
+				aim = ClipTest_Point( qRand, worldBounds );
+			}
+
+			const idVec3 dir = ClipTest_Dir( qRand );
+			const float before = ClipTest_Range( qRand, 24.0f, 384.0f );
+			const float after = ClipTest_Range( qRand, 24.0f, 384.0f );
+			q.start = aim - dir * before;
+			q.end = aim + dir * after;
+			q.rotation.Set( q.start, dir, 0.0f );
+
+			switch( q.kind )
+			{
+				case PQ_TRANSLATION_POINT:
+					break;
+				case PQ_TRANSLATION_BOX:
+					q.moverIdx = ClipTest_Pick( qRand, tempObjs.movers.Num() );
+					break;
+				case PQ_TRANSLATION_ROTATED:
+					q.moverIdx = ClipTest_Pick( qRand, tempObjs.movers.Num() );
+					q.trmAxis = ClipTest_Axis( qRand );
+					break;
+				case PQ_TRACE_BOUNDS:
+				{
+					const float hx = 2.125f + ( float )ClipTest_Pick( qRand, 16 ) * 1.375f;
+					const float hy = 2.625f + ( float )ClipTest_Pick( qRand, 16 ) * 1.125f;
+					const float hz = 3.25f + ( float )ClipTest_Pick( qRand, 7 ) * 2.5f;
+					q.tbBounds = idBounds( idVec3( -hx, -hy, -hz ), idVec3( hx, hy, hz ) );
+					break;
+				}
+				case PQ_ROTATION:
+				{
+					q.moverIdx = ClipTest_Pick( qRand, tempObjs.movers.Num() );
+					q.trmAxis = ClipTest_Axis( qRand );
+					q.start = aim + ClipTest_Vec( qRand, 16.0f );
+					q.end = q.start;
+					const idVec3 pivot = q.start + ClipTest_Vec( qRand, 48.0f );
+					const float angle = ClipTest_Range( qRand, 5.0f, 180.0f ) * ClipTest_Sign( qRand );
+					q.rotation.Set( pivot, dir, angle );
+					break;
+				}
+				case PQ_MOTION:
+				{
+					q.moverIdx = ClipTest_Pick( qRand, tempObjs.movers.Num() );
+					q.trmAxis = ClipTest_Axis( qRand );
+					q.start = aim - dir * ClipTest_Range( qRand, 8.0f, 64.0f );
+					q.end = aim + dir * ClipTest_Range( qRand, 8.0f, 64.0f );
+					const idVec3 rotAxis = ClipTest_Dir( qRand );
+					const float angle = ClipTest_Range( qRand, 5.0f, 90.0f ) * ClipTest_Sign( qRand );
+					q.rotation.Set( q.start, rotAxis, angle );
+					break;
+				}
+				case PQ_CONTENTS:
+				{
+					if( ClipTest_Pick( qRand, 2 ) != 0 )
+					{
+						q.moverIdx = ClipTest_Pick( qRand, tempObjs.movers.Num() );
+						q.trmAxis = ClipTest_Axis( qRand );
+						contentsTrmQueries++;
+					}
+					q.start = aim + ClipTest_Vec( qRand, 8.0f );
+					q.end = q.start;
+					break;
+				}
+				case PQ_CONTACTS:
+				{
+					q.moverIdx = ClipTest_Pick( qRand, tempObjs.movers.Num() );
+					q.trmAxis = ClipTest_Axis( qRand );
+					q.start = aim + ClipTest_Vec( qRand, 12.0f );
+					q.end = q.start;
+					q.contactDir.SubVec3( 0 ) = dir;
+					break;
+				}
+				default:
+					break;
+			}
+		}
+
+		auto resolveFeatureClipModel = [&]( const contactInfo_t& c ) -> const idClipModel*
+		{
+			if( c.entityNum == ENTITYNUM_WORLD )
+			{
+				if( c.id >= TEMP_PROBE_ID_BASE && c.id < TEMP_PROBE_ID_BASE + TEMP_PROBE_COUNT )
+				{
+					return tempObjs.probes[c.id - TEMP_PROBE_ID_BASE];
+				}
+				return NULL;
+			}
+			if( c.entityNum >= 0 && c.entityNum < MAX_GENTITIES )
+			{
+				const idEntity* ent = gameLocal.entities[c.entityNum];
+				if( ent != NULL )
+				{
+					if( c.id < 0 && ent->IsType( idActor::Type ) )
+					{
+						return static_cast<const idActor*>( ent )->GetCombatModel();
+					}
+					if( ent->GetPhysics() != NULL )
+					{
+						const int numCM = ent->GetPhysics()->GetNumClipModels();
+						for( int m = 0; m < numCM; m++ )
+						{
+							const idClipModel* cm = ent->GetPhysics()->GetClipModel( m );
+							if( cm != NULL && cm->GetId() == c.id )
+							{
+								return cm;
+							}
+						}
+					}
+				}
+			}
+			return NULL;
+		};
+
+		const int savedCacheBefore = idClipModel::GetTraceModelCacheCount();
+		const int unsavedCacheBefore = Clip_GetUnsavedTraceModelCacheCount();
+
+		std::vector<parallelResult_t> serialRes( ( size_t )count );
+		std::vector<parallelResult_t> parallelRes( ( size_t )count );
+		memset( serialRes.data(), 0, serialRes.size() * sizeof( parallelResult_t ) );
+		memset( parallelRes.data(), 0, parallelRes.size() * sizeof( parallelResult_t ) );
+
+		// Serial ground-truth pass
+		for( int i = 0; i < count; i++ )
+		{
+			const parallelQuery_t& q = queries[( size_t )i];
+			parallelResult_t& r = serialRes[( size_t )i];
+			const idClipModel* mdl = ( q.moverIdx >= 0 ) ? tempObjs.movers[q.moverIdx] : NULL;
+
+			switch( q.kind )
+			{
+				case PQ_TRANSLATION_POINT:
+				case PQ_TRANSLATION_BOX:
+				case PQ_TRANSLATION_ROTATED:
+					r.ret = Translation( r.trace, q.start, q.end, mdl, q.trmAxis, q.contentMask, q.passEntity ) ? 1 : 0;
+					break;
+				case PQ_TRACE_BOUNDS:
+					r.ret = TraceBounds( r.trace, q.start, q.end, q.tbBounds, q.contentMask, q.passEntity ) ? 1 : 0;
+					break;
+				case PQ_ROTATION:
+					r.ret = Rotation( r.trace, q.start, q.rotation, mdl, q.trmAxis, q.contentMask, q.passEntity ) ? 1 : 0;
+					break;
+				case PQ_MOTION:
+					r.ret = Motion( r.trace, q.start, q.end, q.rotation, mdl, q.trmAxis, q.contentMask, q.passEntity ) ? 1 : 0;
+					break;
+				case PQ_CONTENTS:
+					r.ret = Contents( q.start, mdl, q.trmAxis, q.contentMask, q.passEntity );
+					break;
+				case PQ_CONTACTS:
+					r.ret = Contacts( r.contacts, PARALLEL_MAX_CONTACTS, q.start, q.contactDir, CONTACT_EPSILON, mdl, q.trmAxis, q.contentMask, q.passEntity );
+					break;
+				default:
+					break;
+			}
+
+			if( r.ret != 0 )
+			{
+				serialHits++;
+				if( q.kind == PQ_TRANSLATION_POINT || q.kind == PQ_TRANSLATION_BOX )
+				{
+					const idClipModel* hitCM = resolveFeatureClipModel( r.trace.c );
+					idFixedWinding winding;
+					if( GetModelContactFeature( r.trace.c, hitCM, winding, NULL ) )
+					{
+						r.hasFeature = true;
+						r.featureNumPts = Min( winding.GetNumPoints(), PARALLEL_MAX_FEATURE_PTS );
+						for( int p = 0; p < r.featureNumPts; p++ )
+						{
+							r.featurePts[p] = winding[p].ToVec3();
+						}
+						serialFeatureChecks++;
+					}
+				}
+			}
+		}
+
+		// Parallel multi-thread pass
+		std::vector<clipQueryContext_t*> workerCtxs( ( size_t )numThreads, NULL );
+		for( int t = 0; t < numThreads; t++ )
+		{
+			workerCtxs[( size_t )t] = AllocQueryContext();
+			if( workerCtxs[( size_t )t] == NULL || ( ( ( uintptr_t )workerCtxs[( size_t )t] ) & 127u ) != 0u )
+			{
+				ctxAlignOk = false;
+			}
+			else if( ( t & 1 ) != 0 )
+			{
+				// Force per-context touchCount wraparound live across concurrent threads
+				workerCtxs[( size_t )t]->touchCount = 0xFFFFFFFFu - ( uint32 )Max( 1, count / ( numThreads * 2 ) );
+			}
+		}
+
+		std::vector<int> workerKindCounts( ( size_t )numThreads * PQ_NUM, 0 );
+		std::atomic<int> readyCount( 0 );
+		std::atomic<bool> goFlag( false );
+		std::vector<std::thread> threads;
+		threads.reserve( ( size_t )numThreads );
+
+		for( int t = 0; t < numThreads; t++ )
+		{
+			threads.emplace_back( [&, t]()
+			{
+				clipParallelMxcsrScope_t mxcsrScope( callerMxcsr );
+				clipQueryContext_t* ctx = workerCtxs[( size_t )t];
+				readyCount.fetch_add( 1, std::memory_order_release );
+				while( !goFlag.load( std::memory_order_acquire ) )
+				{
+					std::this_thread::yield();
+				}
+				if( ctx == NULL )
+				{
+					return;
+				}
+
+				// O1-1: hashed worker assignment so all threads execute all 8 query kinds concurrently
+				for( int i = 0; i < count; i++ )
+				{
+					if( ( int )( ( ( ( uint32 )i * 2654435761u ) >> 16 ) % ( uint32 )numThreads ) != t )
+					{
+						continue;
+					}
+					const parallelQuery_t& q = queries[( size_t )i];
+					parallelResult_t& r = parallelRes[( size_t )i];
+					workerKindCounts[( size_t )t * PQ_NUM + ( size_t )q.kind]++;
+					const idClipModel* mdl = ( q.moverIdx >= 0 ) ? tempObjs.movers[q.moverIdx] : NULL;
+
+					switch( q.kind )
+					{
+						case PQ_TRANSLATION_POINT:
+						case PQ_TRANSLATION_BOX:
+						case PQ_TRANSLATION_ROTATED:
+							r.ret = TranslationWithContext( *ctx, r.trace, q.start, q.end, mdl, q.trmAxis, q.contentMask, q.passEntity ) ? 1 : 0;
+							break;
+						case PQ_TRACE_BOUNDS:
+							r.ret = TraceBoundsWithContext( *ctx, r.trace, q.start, q.end, q.tbBounds, q.contentMask, q.passEntity ) ? 1 : 0;
+							break;
+						case PQ_ROTATION:
+							r.ret = RotationWithContext( *ctx, r.trace, q.start, q.rotation, mdl, q.trmAxis, q.contentMask, q.passEntity ) ? 1 : 0;
+							break;
+						case PQ_MOTION:
+							r.ret = MotionWithContext( *ctx, r.trace, q.start, q.end, q.rotation, mdl, q.trmAxis, q.contentMask, q.passEntity ) ? 1 : 0;
+							break;
+						case PQ_CONTENTS:
+							r.ret = ContentsWithContext( *ctx, q.start, mdl, q.trmAxis, q.contentMask, q.passEntity );
+							break;
+						case PQ_CONTACTS:
+							r.ret = ContactsWithContext( *ctx, r.contacts, PARALLEL_MAX_CONTACTS, q.start, q.contactDir, CONTACT_EPSILON, mdl, q.trmAxis, q.contentMask, q.passEntity );
+							break;
+						default:
+							break;
+					}
+					r.deferred = ctx->deferredRenderTrace;
+
+					if( r.ret != 0 && ( q.kind == PQ_TRANSLATION_POINT || q.kind == PQ_TRANSLATION_BOX ) )
+					{
+						const idClipModel* hitCM = resolveFeatureClipModel( r.trace.c );
+						idFixedWinding winding;
+						if( GetModelContactFeature( r.trace.c, hitCM, winding, ctx->cmCtx ) )
+						{
+							r.hasFeature = true;
+							r.featureNumPts = Min( winding.GetNumPoints(), PARALLEL_MAX_FEATURE_PTS );
+							for( int p = 0; p < r.featureNumPts; p++ )
+							{
+								r.featurePts[p] = winding[p].ToVec3();
+							}
+						}
+					}
+				}
+			} );
+		}
+
+		while( readyCount.load( std::memory_order_acquire ) < numThreads )
+		{
+			std::this_thread::yield();
+		}
+		goFlag.store( true, std::memory_order_release );
+
+		for( int t = 0; t < numThreads; t++ )
+		{
+			threads[( size_t )t].join();
+		}
+
+		for( int k = 0; k < PQ_NUM; k++ )
+		{
+			int kindSum = 0;
+			int kindThreads = 0;
+			for( int t = 0; t < numThreads; t++ )
+			{
+				const int c = workerKindCounts[( size_t )t * PQ_NUM + ( size_t )k];
+				kindSum += c;
+				if( c > 0 )
+				{
+					kindThreads++;
+				}
+			}
+			totalKindCounts[k] = kindSum;
+			kindThreadCoverage[k] = kindThreads;
+		}
+
+		uint64 totalWorkerGathers = 0;
+		for( int t = 0; t < numThreads; t++ )
+		{
+			if( workerCtxs[( size_t )t] != NULL )
+			{
+				totalWorkerGathers += workerCtxs[( size_t )t]->gathers;
+				FreeQueryContext( workerCtxs[( size_t )t] );
+				workerCtxs[( size_t )t] = NULL;
+			}
+		}
+
+		const int savedCacheAfter = idClipModel::GetTraceModelCacheCount();
+		const int unsavedCacheAfter = Clip_GetUnsavedTraceModelCacheCount();
+		traceBoundsNoLeak = ( savedCacheAfter == savedCacheBefore ) && ( unsavedCacheAfter == unsavedCacheBefore );
+
+		for( int i = 0; i < count; i++ )
+		{
+			const parallelQuery_t& q = queries[( size_t )i];
+			const parallelResult_t& sr = serialRes[( size_t )i];
+			const parallelResult_t& pr = parallelRes[( size_t )i];
+
+			if( pr.deferred )
+			{
+				mixedDeferred++;
+			}
+
+			bool match = ( sr.ret == pr.ret );
+			if( match )
+			{
+				if( q.kind == PQ_CONTACTS )
+				{
+					for( int j = 0; j < sr.ret; j++ )
+					{
+						if( !ClipParallel_ContactBitsEqual( sr.contacts[j], pr.contacts[j] ) )
+						{
+							match = false;
+							break;
+						}
+					}
+				}
+				else if( q.kind != PQ_CONTENTS )
+				{
+					match = ClipParallel_TraceBitsEqual( sr.trace, pr.trace, sr.ret != 0 );
+				}
+			}
+
+			if( match && ( q.kind == PQ_TRANSLATION_POINT || q.kind == PQ_TRANSLATION_BOX ) )
+			{
+				if( sr.hasFeature != pr.hasFeature || sr.featureNumPts != pr.featureNumPts ||
+					( sr.featureNumPts > 0 && memcmp( sr.featurePts, pr.featurePts, ( size_t )sr.featureNumPts * sizeof( idVec3 ) ) != 0 ) )
+				{
+					match = false;
+				}
+			}
+
+			if( !match )
+			{
+				mixedMismatches++;
+				if( firstFailIdx == -1 )
+				{
+					firstFailIdx = i;
+					firstFailDetail = va( "q#%d %s serial(ret=%d frac=%.6f ent=%d id=%d) vs parallel(ret=%d frac=%.6f ent=%d id=%d def=%d)",
+										  i, kindNames[q.kind],
+										  sr.ret, sr.trace.fraction, sr.trace.c.entityNum, sr.trace.c.id,
+										  pr.ret, pr.trace.fraction, pr.trace.c.entityNum, pr.trace.c.id,
+										  pr.deferred ? 1 : 0 );
+				}
+			}
+		}
+
+		part1Pass = ( mixedMismatches == 0 ) && ( mixedDeferred == 0 ) && touchSlotRecycleOk && traceBoundsNoLeak && ctxAlignOk && ( totalWorkerGathers > 0 );
+	}
+
+	// -------------------------------------------------------------------------
+	// Part 2: Hazard 7 Single Animated Actor Simultaneous Multi-Thread Stress
+	// -------------------------------------------------------------------------
+	idActor* targetActor = NULL;
+	idClipModel* targetCombat = NULL;
+	qhandle_t targetRenderHandle = -1;
+	idRenderWorldLocal* rwLocal = static_cast<idRenderWorldLocal*>( gameRenderWorld );
+	idRenderEntityLocal* targetDef = NULL;
+	bool hasAnimatedActor = false;
+
+	for( int pass = 0; pass < 2; pass++ )
+	{
+		for( int e = 0; e < MAX_GENTITIES; e++ )
+		{
+			idEntity* ent = gameLocal.entities[e];
+			if( ent == NULL || ent->IsHidden() )
+			{
+				continue;
+			}
+			if( pass == 0 && !ent->IsType( idAI::Type ) )
+			{
+				continue;
+			}
+			if( pass == 1 && !ent->IsType( idActor::Type ) )
+			{
+				continue;
+			}
+			idActor* actor = static_cast<idActor*>( ent );
+			idClipModel* combat = actor->GetCombatModel();
+			if( combat == NULL || !combat->IsLinked() || !combat->IsEnabled() || !combat->IsRenderModel() )
+			{
+				continue;
+			}
+			const qhandle_t rh = combat->renderModelHandle;
+			if( rh < 0 || rh >= rwLocal->entityDefs.Num() )
+			{
+				continue;
+			}
+			idRenderEntityLocal* def = rwLocal->entityDefs[rh];
+			if( def == NULL || def->parms.hModel == NULL || def->parms.hModel->IsDynamicModel() == DM_STATIC )
+			{
+				continue;
+			}
+			if( def->parms.callback == NULL || def->parms.poseSortKey == 0 || def->parms.joints == NULL || def->parms.numJoints <= 0 )
+			{
+				continue;
+			}
+			hasAnimatedActor = true;
+			if( targetActor == NULL )
+			{
+				targetActor = actor;
+				targetCombat = combat;
+				targetRenderHandle = rh;
+				targetDef = def;
+			}
+			break;
+		}
+		if( targetActor != NULL )
+		{
+			break;
+		}
+	}
+
+	bool part2Executed = false;
+	bool subtestAPass = true;
+	bool subtestBPass = true;
+	bool subtestBHasBehindHit = false;
+	int actorSerialHits = 0;
+	int actorJointHits = 0;
+	int subtestAMismatches = 0;
+	int subtestADeferred = 0;
+	bool subtestAIdPreserved = true;
+	int subtestBWorkersDeferred = 0;
+	int subtestBWorkerHits = 0;
+	bool subtestBZeroMutation = true;
+	bool subtestBFallbackParity = true;
+
+	if( targetActor != NULL && targetCombat != NULL && targetDef != NULL )
+	{
+		part2Executed = true;
+		static const int ACTOR_RAY_COUNT = 256;
+
+		// Subtest A (Prepared): 8 workers firing 256 concurrent rays each at the exact same actor
+		PrepareRenderModelsForParallelQueries();
+		gameRenderWorld->PrepareModelTrace( targetRenderHandle );
+		const int origCombatId = targetCombat->GetId();
+		const idBounds actorBounds = targetCombat->GetAbsBounds();
+		const idVec3 actorCenter = actorBounds.GetCenter();
+		const float actorRadius = Max( 32.0f, actorBounds.GetRadius() );
+		const idEntity* worldPass = gameLocal.entities[ENTITYNUM_WORLD];
+
+		struct actorRay_t
+		{
+			idVec3 start;
+			idVec3 end;
+		};
+		std::vector<actorRay_t> actorRays( ACTOR_RAY_COUNT );
+		idRandom2 aRand( ( unsigned int )seed ^ 0xA7C0BEEFU );
+		for( int r = 0; r < ACTOR_RAY_COUNT; r++ )
+		{
+			const idVec3 rawPt = ClipTest_Point( aRand, actorBounds );
+			const idVec3 aim = actorCenter + ( rawPt - actorCenter ) * 0.85f;
+			const idVec3 dir = ClipTest_Dir( aRand );
+			actorRays[( size_t )r].start = aim - dir * ( actorRadius + 24.0f );
+			actorRays[( size_t )r].end = aim + dir * ( actorRadius + 24.0f );
+		}
+
+		std::vector<trace_t> serialActorTraces( ACTOR_RAY_COUNT );
+		std::vector<int> serialActorHits( ACTOR_RAY_COUNT, 0 );
+		memset( serialActorTraces.data(), 0, serialActorTraces.size() * sizeof( trace_t ) );
+
+		int firstActorHitRay = -1;
+		for( int r = 0; r < ACTOR_RAY_COUNT; r++ )
+		{
+			serialActorHits[( size_t )r] = Translation( serialActorTraces[( size_t )r],
+														actorRays[( size_t )r].start, actorRays[( size_t )r].end,
+														NULL, mat3_identity, MASK_SHOT_RENDERMODEL, worldPass ) ? 1 : 0;
+			if( serialActorHits[( size_t )r] != 0 && serialActorTraces[( size_t )r].c.entityNum == targetActor->entityNumber )
+			{
+				actorSerialHits++;
+				if( CLIPMODEL_ID_TO_JOINT_HANDLE( serialActorTraces[( size_t )r].c.id ) != INVALID_JOINT )
+				{
+					actorJointHits++;
+				}
+				if( firstActorHitRay == -1 )
+				{
+					firstActorHitRay = r;
+				}
+			}
+		}
+		if( targetCombat->GetId() != origCombatId )
+		{
+			subtestAIdPreserved = false;
+		}
+
+		// Cold-cache contention: invalidate actor's traceSkinCache entries right before launching workers
+		R_TraceSkinCache_InvalidateEntity( targetDef );
+
+		std::vector<clipQueryContext_t*> actorCtxs( ( size_t )numThreads, NULL );
+		for( int t = 0; t < numThreads; t++ )
+		{
+			actorCtxs[( size_t )t] = AllocQueryContext();
+		}
+
+		std::vector<int> workerMismatches( ( size_t )numThreads, 0 );
+		std::vector<int> workerDeferred( ( size_t )numThreads, 0 );
+		std::atomic<int> aReady( 0 );
+		std::atomic<bool> aGo( false );
+		std::vector<std::thread> aThreads;
+		aThreads.reserve( ( size_t )numThreads );
+
+		for( int t = 0; t < numThreads; t++ )
+		{
+			aThreads.emplace_back( [&, t]()
+			{
+				clipParallelMxcsrScope_t mxcsrScope( callerMxcsr );
+				clipQueryContext_t* ctx = actorCtxs[( size_t )t];
+				aReady.fetch_add( 1, std::memory_order_release );
+				while( !aGo.load( std::memory_order_acquire ) )
+				{
+					std::this_thread::yield();
+				}
+				if( ctx == NULL )
+				{
+					workerMismatches[( size_t )t] = ACTOR_RAY_COUNT;
+					return;
+				}
+				for( int r = 0; r < ACTOR_RAY_COUNT; r++ )
+				{
+					trace_t tr;
+					memset( &tr, 0, sizeof( tr ) );
+					const int hit = TranslationWithContext( *ctx, tr, actorRays[( size_t )r].start, actorRays[( size_t )r].end,
+															NULL, mat3_identity, MASK_SHOT_RENDERMODEL, worldPass ) ? 1 : 0;
+					if( ctx->deferredRenderTrace )
+					{
+						workerDeferred[( size_t )t]++;
+					}
+					if( hit != serialActorHits[( size_t )r] ||
+						!ClipParallel_TraceBitsEqual( tr, serialActorTraces[( size_t )r], hit != 0 ) )
+					{
+						workerMismatches[( size_t )t]++;
+					}
+				}
+			} );
+		}
+
+		while( aReady.load( std::memory_order_acquire ) < numThreads )
+		{
+			std::this_thread::yield();
+		}
+		aGo.store( true, std::memory_order_release );
+
+		for( int t = 0; t < numThreads; t++ )
+		{
+			aThreads[( size_t )t].join();
+			subtestAMismatches += workerMismatches[( size_t )t];
+			subtestADeferred += workerDeferred[( size_t )t];
+			FreeQueryContext( actorCtxs[( size_t )t] );
+			actorCtxs[( size_t )t] = NULL;
+		}
+		if( targetCombat->GetId() != origCombatId )
+		{
+			subtestAIdPreserved = false;
+		}
+
+		subtestAPass = ( subtestAMismatches == 0 ) && ( subtestADeferred == 0 ) && subtestAIdPreserved && ( actorSerialHits > 0 );
+
+		// Subtest B (Unprepared Worker-Defer + G-1 Behind-Actor Wall Suppression):
+		// Aim a ray through targetActor extended past the actor into world geometry behind it
+		// (passEntity = NULL), force unprepared callback state on main thread, launch numThreads
+		// workers, and assert deferredRenderTrace == true, deferredRenderTraces >= 1, hit == 0,
+		// and tr.fraction == 1.0f (proving behind-actor world hits never mask an unprepared actor).
+		const int hitRayIdx = ( firstActorHitRay >= 0 ) ? firstActorHitRay : 0;
+		idVec3 subtestBStart = actorRays[( size_t )hitRayIdx].start;
+		idVec3 subtestBEnd = actorRays[( size_t )hitRayIdx].end;
+		const idEntity* subtestBPassEntity = NULL;
+		trace_t serialSubtestBTrace;
+		memset( &serialSubtestBTrace, 0, sizeof( serialSubtestBTrace ) );
+		int serialSubtestBHit = 0;
+
+		for( int r = 0; r < ACTOR_RAY_COUNT; r++ )
+		{
+			const idVec3 rStart = actorRays[( size_t )r].start;
+			idVec3 rDir = actorRays[( size_t )r].end - rStart;
+			const float rLen = rDir.Normalize();
+			if( rLen <= 1e-4f )
+			{
+				continue;
+			}
+			const idVec3 rExtEnd = rStart + rDir * 4096.0f;
+			trace_t trWithWorld;
+			memset( &trWithWorld, 0, sizeof( trWithWorld ) );
+			if( !Translation( trWithWorld, rStart, rExtEnd, NULL, mat3_identity, MASK_SHOT_RENDERMODEL, NULL ) )
+			{
+				continue;
+			}
+			if( trWithWorld.c.entityNum != targetActor->entityNumber )
+			{
+				continue;
+			}
+			// Check whether world/solid geometry exists behind targetActor along the same ray
+			trace_t trBehind;
+			memset( &trBehind, 0, sizeof( trBehind ) );
+			const bool behindHit = Translation( trBehind, rStart, rExtEnd, NULL, mat3_identity, MASK_SHOT_RENDERMODEL, targetActor );
+			if( behindHit && trBehind.fraction > trWithWorld.fraction && trBehind.fraction < 1.0f )
+			{
+				subtestBStart = rStart;
+				subtestBEnd = rExtEnd;
+				serialSubtestBTrace = trWithWorld;
+				serialSubtestBHit = 1;
+				subtestBHasBehindHit = true;
+				break;
+			}
+			if( serialSubtestBHit == 0 )
+			{
+				subtestBStart = rStart;
+				subtestBEnd = rExtEnd;
+				serialSubtestBTrace = trWithWorld;
+				serialSubtestBHit = 1;
+			}
+		}
+		if( serialSubtestBHit == 0 )
+		{
+			subtestBPassEntity = worldPass;
+			serialSubtestBTrace = serialActorTraces[( size_t )hitRayIdx];
+			serialSubtestBHit = serialActorHits[( size_t )hitRayIdx];
+		}
+
+		const int savedCbFrame = targetDef->callbackFrameCount;
+		const int savedCbView = targetDef->callbackViewCount;
+		const int savedCbTime = targetDef->callbackGameTime;
+		const int savedPrepFrame = targetDef->prepareTraceFrameCount;
+		const int savedPrepTime = targetDef->prepareTraceGameTime;
+		const int savedDynFrame = targetDef->dynamicModelFrameCount;
+		const int savedDynTime = targetDef->dynamicModelGameTime;
+		const uint64 savedCbPose = targetDef->lastCallbackPoseVersion;
+
+		targetDef->callbackFrameCount = -1;
+		targetDef->callbackViewCount = -1;
+		targetDef->callbackGameTime = -1;
+		targetDef->prepareTraceFrameCount = -1;
+		targetDef->prepareTraceGameTime = -1;
+		targetDef->dynamicModelFrameCount = -1;
+		targetDef->dynamicModelGameTime = -1;
+		targetDef->lastCallbackPoseVersion = 0;
+
+		for( int t = 0; t < numThreads; t++ )
+		{
+			actorCtxs[( size_t )t] = AllocQueryContext();
+		}
+
+		std::vector<int> bDeferred( ( size_t )numThreads, 0 );
+		std::vector<int> bHits( ( size_t )numThreads, 0 );
+		std::atomic<int> bReady( 0 );
+		std::atomic<bool> bGo( false );
+		std::vector<std::thread> bThreads;
+		bThreads.reserve( ( size_t )numThreads );
+
+		for( int t = 0; t < numThreads; t++ )
+		{
+			bThreads.emplace_back( [&, t]()
+			{
+				clipParallelMxcsrScope_t mxcsrScope( callerMxcsr );
+				clipQueryContext_t* ctx = actorCtxs[( size_t )t];
+				bReady.fetch_add( 1, std::memory_order_release );
+				while( !bGo.load( std::memory_order_acquire ) )
+				{
+					std::this_thread::yield();
+				}
+				if( ctx == NULL )
+				{
+					return;
+				}
+				trace_t tr;
+				memset( &tr, 0, sizeof( tr ) );
+				const int hit = TranslationWithContext( *ctx, tr, subtestBStart, subtestBEnd,
+														NULL, mat3_identity, MASK_SHOT_RENDERMODEL, subtestBPassEntity ) ? 1 : 0;
+				if( ctx->deferredRenderTrace && ctx->deferredRenderTraces >= 1u && hit == 0 && tr.fraction == 1.0f )
+				{
+					bDeferred[( size_t )t] = 1;
+				}
+				if( hit != 0 || tr.fraction != 1.0f )
+				{
+					bHits[( size_t )t] = 1;
+				}
+			} );
+		}
+
+		while( bReady.load( std::memory_order_acquire ) < numThreads )
+		{
+			std::this_thread::yield();
+		}
+		bGo.store( true, std::memory_order_release );
+
+		for( int t = 0; t < numThreads; t++ )
+		{
+			bThreads[( size_t )t].join();
+			subtestBWorkersDeferred += bDeferred[( size_t )t];
+			subtestBWorkerHits += bHits[( size_t )t];
+			FreeQueryContext( actorCtxs[( size_t )t] );
+			actorCtxs[( size_t )t] = NULL;
+		}
+
+		if( targetDef->callbackFrameCount != -1 ||
+			targetDef->callbackViewCount != -1 ||
+			targetDef->callbackGameTime != -1 ||
+			targetDef->prepareTraceFrameCount != -1 ||
+			targetDef->prepareTraceGameTime != -1 ||
+			targetDef->dynamicModelFrameCount != -1 ||
+			targetDef->dynamicModelGameTime != -1 ||
+			targetDef->lastCallbackPoseVersion != 0 ||
+			targetCombat->GetId() != origCombatId )
+		{
+			subtestBZeroMutation = false;
+		}
+
+		// Serial fallback on main thread after worker defer
+		trace_t fallbackTrace;
+		memset( &fallbackTrace, 0, sizeof( fallbackTrace ) );
+		const int fallbackHit = Translation( fallbackTrace, subtestBStart, subtestBEnd,
+											 NULL, mat3_identity, MASK_SHOT_RENDERMODEL, subtestBPassEntity ) ? 1 : 0;
+		if( fallbackHit != serialSubtestBHit ||
+			!ClipParallel_TraceBitsEqual( fallbackTrace, serialSubtestBTrace, fallbackHit != 0 ) ||
+			targetCombat->GetId() != origCombatId )
+		{
+			subtestBFallbackParity = false;
+		}
+
+		// Cleanly restore saved callback tracking fields on main thread
+		targetDef->callbackFrameCount = savedCbFrame;
+		targetDef->callbackViewCount = savedCbView;
+		targetDef->callbackGameTime = savedCbTime;
+		targetDef->prepareTraceFrameCount = savedPrepFrame;
+		targetDef->prepareTraceGameTime = savedPrepTime;
+		targetDef->dynamicModelFrameCount = savedDynFrame;
+		targetDef->dynamicModelGameTime = savedDynTime;
+		targetDef->lastCallbackPoseVersion = savedCbPose;
+
+		subtestBPass = ( subtestBWorkersDeferred == numThreads ) &&
+					   ( subtestBWorkerHits == 0 ) &&
+					   subtestBZeroMutation &&
+					   subtestBFallbackParity;
+	}
+
+	const bool part2Required = ( targetActor != NULL ) || hasAnimatedActor;
+	const bool overallPass = part1Pass && ( !part2Required || ( part2Executed && subtestAPass && subtestBPass ) );
+
+	gameLocal.Printf( "clipParallelTest: map=%s count=%d seed=%d threads=%d (anchors: staticProps=%zu brush=%zu render=%zu ragdoll=%zu fracture=%zu tempProbes=%d)\n",
+					  gameLocal.GetMapName(), count, seed, numThreads,
+					  numStaticPropAnchors, numBrushAnchors, numRenderAnchors, numRagdollAnchors, numFractureAnchors, TEMP_PROBE_COUNT );
+	if( numBrushAnchors == 0 && numStaticPropAnchors == 0 )
+	{
+		gameLocal.Printf( "  WARNING: [PARTIAL-COVERAGE: brush=0 staticProps=0] map '%s' has no brush or staticProp anchors\n", gameLocal.GetMapName() );
+	}
+	gameLocal.Printf( "  Part 1 (Mixed Parity): hits=%d features=%d mismatches=%d deferred=%d touchSlotRecycle=%s tbNoLeak=%s align128=%s: %s\n",
+					  serialHits, serialFeatureChecks, mixedMismatches, mixedDeferred,
+					  touchSlotRecycleOk ? "PASS" : "FAIL",
+					  traceBoundsNoLeak ? "PASS" : "FAIL",
+					  ctxAlignOk ? "PASS" : "FAIL",
+					  part1Pass ? "PASS" : "FAIL" );
+	{
+		idStr kindLine = "  Part 1 Kind Coverage:";
+		for( int k = 0; k < PQ_NUM; k++ )
+		{
+			kindLine += va( " %s=%d(%d/%dt)", kindNames[k], totalKindCounts[k], kindThreadCoverage[k], numThreads );
+		}
+		kindLine += va( " [ContentsTrm=%d/%d]\n", contentsTrmQueries, totalKindCounts[PQ_CONTENTS] );
+		gameLocal.Printf( "%s", kindLine.c_str() );
+	}
+	if( firstFailIdx != -1 )
+	{
+		gameLocal.Printf( "    first mismatch: %s\n", firstFailDetail.c_str() );
+	}
+	if( part2Executed )
+	{
+		gameLocal.Printf( "  Part 2A (Actor Prepared '%s' #%d, %dx256 rays): hits=%d jointHits=%d mismatches=%d deferred=%d idPreserved=%s: %s\n",
+						  targetActor->GetName(), targetActor->entityNumber, numThreads,
+						  actorSerialHits, actorJointHits, subtestAMismatches, subtestADeferred,
+						  subtestAIdPreserved ? "PASS" : "FAIL",
+						  subtestAPass ? "PASS" : "FAIL" );
+		gameLocal.Printf( "  Part 2B (Actor Unprepared Defer, behindWall=%s): workersDeferred=%d/%d workerHits=%d zeroMutation=%s serialFallback=%s: %s\n",
+						  subtestBHasBehindHit ? "yes" : "no",
+						  subtestBWorkersDeferred, numThreads, subtestBWorkerHits,
+						  subtestBZeroMutation ? "PASS" : "FAIL",
+						  subtestBFallbackParity ? "PASS" : "FAIL",
+						  subtestBPass ? "PASS" : "FAIL" );
+	}
+	else
+	{
+		gameLocal.Printf( "  Part 2 (Hazard 7 Animated Actor): SKIPPED (no active animated skeletal actor on map '%s')\n", gameLocal.GetMapName() );
+	}
+	gameLocal.Printf( "clipParallelTest: OVERALL %s\n", overallPass ? "PASS" : "FAIL" );
+
+	if( !overallPass )
+	{
+		gameLocal.Warning( "clipParallelTest: FAILED (part1=%d subA=%d subB=%d mixedMismatches=%d firstFail='%s')",
+						   part1Pass ? 1 : 0, subtestAPass ? 1 : 0, subtestBPass ? 1 : 0,
+						   mixedMismatches, firstFailDetail.c_str() );
+	}
 }
 //puncho end
 #endif

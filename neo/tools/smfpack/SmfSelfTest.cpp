@@ -311,7 +311,13 @@ std::vector<uint8_t> BuildSyntheticResources( const std::vector<std::pair<std::s
 	return out;
 }
 
-std::vector<uint8_t> MakeUbc1Payload( uint16_t containerFlags, int64_t sourceTs, uint16_t secFlags = 0u )
+std::vector<uint8_t> MakeUbc1Payload(
+	uint16_t containerFlags,
+	int64_t sourceTs,
+	uint16_t secFlags = 0u,
+	const char assetType[4] = "CMBF",
+	uint16_t formatVersion = 2u,
+	uint64_t sourceLength = 0ULL )
 {
 	const uint16_t numSec = ( secFlags != 0u ) ? 1u : 0u;
 	const size_t total = 64u + static_cast<size_t>( numSec ) * 32u + 512u;
@@ -319,10 +325,11 @@ std::vector<uint8_t> MakeUbc1Payload( uint16_t containerFlags, int64_t sourceTs,
 
 	ubcHeader_t h{};
 	std::memcpy( h.magic, UBC_MAGIC, 4 );
-	std::memcpy( h.assetType, "CMBF", 4 );
-	h.formatVersion   = 2u;
+	std::memcpy( h.assetType, assetType, 4 );
+	h.formatVersion   = formatVersion;
 	h.containerFlags  = containerFlags;
 	h.sourceTimestamp = sourceTs;
+	h.sourceLength    = sourceLength;
 	h.totalFileBytes  = static_cast<uint64_t>( total );
 	h.numSections     = numSec;
 	if( numSec == 1u )
@@ -827,6 +834,64 @@ int RunSelfTest()
 		t.Check( runReleaseCheck( "", "generated/maps/test.bcm", MakeUbc1Payload( UBC_FLAG_FROM_SOURCE_CACHE, kBad ) ) == 0,
 			"--release ignores sourceless cache when raw source is not co-packed", err );
 
+		// Truncated UBC1 (< 64 B) co-packed with raw source MUST FAIL (exit 2)!
+		{
+			std::vector<uint8_t> truncUbc = { 'U', 'B', 'C', '1', 'B', 'A', 'N', 'M', 0, 0, 0, 0 };
+			t.Check( runReleaseCheck( "models/idle.md5anim", "generated/anim/models/idle.bmd5anim", truncUbc ) == 2,
+				"--release rejects truncated UBC1 cache (< 64 B) with exit 2" );
+		}
+
+		// WP-BC3 UBC1 'BANM' v102, 'BGLB' v111, 'BMD5' v108, 'BRMS' v113 co-packed caches (sourceTimestamp + sourceLength)
+		{
+			const uint16_t kCacheFlags = UBC_FLAG_FROM_SOURCE_CACHE | UBC_FLAG_ALIGN_64 | UBC_FLAG_SECTION_CRCS;
+			// 'BANM' v102 (.md5anim -> .bmd5anim and .glb -> .g2.bmd5anim)
+			t.Check( runReleaseCheck( "models/idle.md5anim", "generated/anim/models/idle.bmd5anim",
+				MakeUbc1Payload( kCacheFlags, kBad, 0u, "BANM", 102u, 4ULL ) ) == 2,
+				"--release rejects mismatched UBC1 'BANM' .bmd5anim timestamp with exit 2" );
+			t.Check( runReleaseCheck( "models/idle.md5anim", "generated/anim/models/idle.bmd5anim",
+				MakeUbc1Payload( kCacheFlags, kEpoch, 0u, "BANM", 102u, 999ULL ) ) == 2,
+				"--release rejects mismatched UBC1 'BANM' .bmd5anim sourceLength with exit 2" );
+			t.Check( runReleaseCheck( "models/idle.md5anim", "generated/anim/models/idle.bmd5anim",
+				MakeUbc1Payload( kCacheFlags, kEpoch, 0u, "BANM", 102u, 4ULL ) ) == 0,
+				"--release accepts matching UBC1 'BANM' .bmd5anim", err );
+			t.Check( runReleaseCheck( "models/imp.glb", "generated/anim/models/imp.nm_walk.0123456789abcdef.g2.bmd5anim",
+				MakeUbc1Payload( kCacheFlags, kBad, 0u, "BANM", 102u, 4ULL ) ) == 2,
+				"--release rejects mismatched UBC1 'BANM' .g2.bmd5anim timestamp with exit 2" );
+			t.Check( runReleaseCheck( "models/imp.glb", "generated/anim/models/imp.nm_walk.0123456789abcdef.g2.bmd5anim",
+				MakeUbc1Payload( kCacheFlags, kEpoch, 0u, "BANM", 102u, 4ULL ) ) == 0,
+				"--release accepts matching UBC1 'BANM' .g2.bmd5anim", err );
+			t.Check( runReleaseCheck( "", "generated/anim/models/idle.bmd5anim",
+				MakeUbc1Payload( kCacheFlags, kBad, 0u, "BANM", 102u, 999ULL ) ) == 0,
+				"--release accepts sourceless UBC1 'BANM' .bmd5anim", err );
+
+			// 'BGLB' v111 (.glb / .gltf -> .bglb / .bgltf)
+			t.Check( runReleaseCheck( "models/imp.glb", "generated/rendermodels/models/imp.nm_body.0123456789abcdef.bglb",
+				MakeUbc1Payload( kCacheFlags, kBad, 0u, "BGLB", 111u, 4ULL ) ) == 2,
+				"--release rejects mismatched UBC1 'BGLB' .bglb timestamp with exit 2" );
+			t.Check( runReleaseCheck( "models/imp.glb", "generated/rendermodels/models/imp.nm_body.0123456789abcdef.bglb",
+				MakeUbc1Payload( kCacheFlags, kEpoch, 0u, "BGLB", 111u, 999ULL ) ) == 2,
+				"--release rejects mismatched UBC1 'BGLB' .bglb sourceLength with exit 2" );
+			t.Check( runReleaseCheck( "models/imp.glb", "generated/rendermodels/models/imp.nm_body.0123456789abcdef.bglb",
+				MakeUbc1Payload( kCacheFlags, kEpoch, 0u, "BGLB", 111u, 4ULL ) ) == 0,
+				"--release accepts matching UBC1 'BGLB' .bglb", err );
+
+			// 'BMD5' v108 (.md5mesh -> .bmd5mesh)
+			t.Check( runReleaseCheck( "models/imp.md5mesh", "generated/rendermodels/models/imp.bmd5mesh",
+				MakeUbc1Payload( kCacheFlags, kBad, 0u, "BMD5", 108u, 4ULL ) ) == 2,
+				"--release rejects mismatched UBC1 'BMD5' .bmd5mesh timestamp with exit 2" );
+			t.Check( runReleaseCheck( "models/imp.md5mesh", "generated/rendermodels/models/imp.bmd5mesh",
+				MakeUbc1Payload( kCacheFlags, kEpoch, 0u, "BMD5", 108u, 4ULL ) ) == 0,
+				"--release accepts matching UBC1 'BMD5' .bmd5mesh", err );
+
+			// 'BRMS' v113 (.lwo -> .blwo)
+			t.Check( runReleaseCheck( "models/crate.lwo", "generated/rendermodels/models/crate.blwo",
+				MakeUbc1Payload( kCacheFlags, kBad, 0u, "BRMS", 113u, 4ULL ) ) == 2,
+				"--release rejects mismatched UBC1 'BRMS' .blwo timestamp with exit 2" );
+			t.Check( runReleaseCheck( "models/crate.lwo", "generated/rendermodels/models/crate.blwo",
+				MakeUbc1Payload( kCacheFlags, kEpoch, 0u, "BRMS", 113u, 4ULL ) ) == 0,
+				"--release accepts matching UBC1 'BRMS' .blwo", err );
+		}
+
 		// .bimage (offset 0 BE)
 		{
 			std::vector<uint8_t> bimg( 32, 0u );
@@ -895,21 +960,39 @@ int RunSelfTest()
 				"--release rejects mismatched co-packed .bproc with exit 2" );
 		}
 
-		// .bcanim v101 (0x41434265 BE @ 4..11) and v100 (0x41434264 rejected!)
+		// .bcanim v101 (0x41434265 BE @ 4..11 sourceTimeStamp, @ 12..19 sourceLength) and v100 (0x41434264 rejected!)
 		{
 			std::vector<uint8_t> v100( 16, 0u );
 			WriteBE32( v100.data() + 0, 0x41434264u );
 			t.Check( runReleaseCheck( "cameras/intro.md5camera", "generated/cameraanim/cameras/intro.bcanim", v100 ) == 2,
 				"--release rejects legacy .bcanim v100 when source is co-packed" );
+			t.Check( runReleaseCheck( "", "generated/cameraanim/cameras/intro.bcanim", v100 ) == 0,
+				"--release accepts sourceless .bcanim v100 when raw source is absent", err );
+
+			std::vector<uint8_t> v101Trunc( 16, 0u );
+			WriteBE32( v101Trunc.data() + 0, 0x41434265u );
+			WriteBE64( v101Trunc.data() + 4, static_cast<uint64_t>( kEpoch ) );
+			t.Check( runReleaseCheck( "cameras/intro.md5camera", "generated/cameraanim/cameras/intro.bcanim", v101Trunc ) == 2,
+				"--release rejects truncated .bcanim v101 (< 20 B) with exit 2" );
 
 			std::vector<uint8_t> v101( 24, 0u );
 			WriteBE32( v101.data() + 0, 0x41434265u );
 			WriteBE64( v101.data() + 4, static_cast<uint64_t>( kBad ) );
+			WriteBE64( v101.data() + 12, 4ULL );
 			t.Check( runReleaseCheck( "cameras/intro.md5camera", "generated/cameraanim/cameras/intro.bcanim", v101 ) == 2,
-				"--release rejects mismatched .bcanim v101 with exit 2" );
+				"--release rejects mismatched .bcanim v101 timestamp with exit 2" );
 			WriteBE64( v101.data() + 4, static_cast<uint64_t>( kEpoch ) );
+			WriteBE64( v101.data() + 12, 999ULL );
+			t.Check( runReleaseCheck( "cameras/intro.md5camera", "generated/cameraanim/cameras/intro.bcanim", v101 ) == 2,
+				"--release rejects mismatched .bcanim v101 sourceLength with exit 2" );
+			WriteBE64( v101.data() + 12, 4ULL );
 			t.Check( runReleaseCheck( "cameras/intro.md5camera", "generated/cameraanim/cameras/intro.bcanim", v101 ) == 0,
-				"--release accepts matching .bcanim v101", err );
+				"--release accepts matching .bcanim v101 (timestamp + sourceLength)", err );
+
+			std::vector<uint8_t> unknownBcanim( 24, 0u );
+			WriteBE32( unknownBcanim.data() + 0, 0x41434299u );
+			t.Check( runReleaseCheck( "cameras/intro.md5camera", "generated/cameraanim/cameras/intro.bcanim", unknownBcanim ) == 2,
+				"--release rejects unknown .bcanim magic with exit 2" );
 		}
 
 		// Video refusal without --include-video

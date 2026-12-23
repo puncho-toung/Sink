@@ -30,8 +30,8 @@ cp build/tools/compilers/release/rbdmap.exe .
 7z a "$filename" base/_tb/ -xr!*.png -xr!*.tga
 7z a "$filename" base/_bl/*.json
 
-7z a "$filename" base/_rbdoom_blood.pk4
-7z a "$filename" base/_rbdoom_core.pk4
+7z a "$filename" base/01_rbdoom_blood.smf
+7z a "$filename" base/01_rbdoom_core.smf
 
 7z a "$filename" tools/trenchbroom -xr!TrenchBroom-nomanual* -xr!TrenchBroom.pdb
 7z a "$filename" tools/optick-profiler
@@ -41,7 +41,7 @@ cp build/tools/compilers/release/rbdmap.exe .
 fullname="RBDOOM-3-BFG-${buildversion}-full-win64-${date_string}-git-${git_hash}.7z"
 cp "$filename" "$fullname"
 
-7z a "$fullname" base/_rbdoom_global_illumination_data.pk4
+7z a "$fullname" base/01_rbdoom_gi.smf
 
 # Pause for user input
 #read -p "Press any key to exit..."

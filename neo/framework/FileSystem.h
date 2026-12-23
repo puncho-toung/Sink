@@ -109,9 +109,10 @@ private:
 #define FSFLAG_SEARCH_DIRS		( 1 << 0 )
 #define FSFLAG_RETURN_FILE_MEM	( 1 << 1 )
 //puncho - P2b.1.5: LocateFile's searchFlags only, the prefetch walk's: the predicted map's container, which
-// MountPrefetchResource opens outside the search order, answers in its layer after the .pk4 tables, ahead of the
+// MountPrefetchResource opens outside the search order, answers in its layer after the .smf packs, ahead of the
 // .resources
 #define RESOLVE_PREDICTED		( 1 << 2 )
+#define FSFLAG_STREAM_PACK		( 1 << 3 )
 
 struct resolvedFile_t;
 
@@ -214,9 +215,6 @@ public:
 	// Opens a file for writing to a full OS path.
 	virtual idFile* 		OpenExplicitFileWrite( const char* OSPath ) = 0;
 
-	// opens a zip container
-	virtual idFile_Cached* 		OpenExplicitPakFile( const char* OSPath ) = 0;
-
 	// Closes a file.
 	virtual void			CloseFile( idFile* f ) = 0;
 
@@ -256,7 +254,6 @@ public:
 	virtual void			EndLevelLoad() = 0;
 	virtual bool			InProductionMode() = 0;
 	virtual bool			UsingResourceFiles() = 0;
-	virtual bool			UsingZipFiles() = 0; // RB
 	virtual void			UnloadMapResources( const char* name ) = 0;
 	virtual void			UnloadResourceContainer( const char* name ) = 0;
 	virtual void			StartPreload( const idStrList& _preload ) = 0;
@@ -316,6 +313,13 @@ public:
 	// that one is BFG without Doom 1 & 2 and without multiplayer
 	virtual bool			IsDoom2019() const = 0;
 	// RB end
+
+	// WP-SMF1: outer .smf pack queries, unified preload sort key, and zero-alloc prefix header probe.
+	// Unconditional virtuals inserted strictly BEFORE #if defined( USE_SOUND_MIXER ) per DR-586 ABI rules.
+	virtual bool			UsingSmfFiles() const = 0;
+	virtual bool			UsingResourceBuild() const = 0;
+	virtual bool			GetPackSortKey( const char* fileName, uint32& outPackId, uint64& outOffset, int layer = -1 ) = 0;
+	virtual int				ReadFilePrefix( const char* relativePath, void* dst, int maxBytes, int layer = -1 ) = 0;
 #if defined( USE_SOUND_MIXER )
 	//puncho start - DLE5 (R-DLE-7, AXDLEB-3): exact-path calls for the sound editor's verified saves; the last virtuals of
 	// the class and mixer only (DR-586: idlib and rbdmap compile this interface without the define, so no earlier slot

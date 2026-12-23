@@ -830,34 +830,112 @@ Then includepath + token (:1186-1194), which with no include path is the path as
 calls as the game's, on the same names, so dmap, rbdmap and the game resolve alike.
 ============
 */
+static bool Acoustic_IsOSPath( const char* p )
+{
+	if( p == NULL )
+	{
+		return false;
+	}
+	if( idStr::Icmpn( p, "mtp:", 4 ) == 0 )
+	{
+		return true;
+	}
+	if( idStr::Length( p ) >= 2 )
+	{
+		if( p[1] == ':' && ( ( p[0] > 64 && p[0] < 91 ) || ( p[0] > 96 && p[0] < 123 ) ) )
+		{
+			return true;
+		}
+		if( p[0] == '\\' || p[0] == '/' )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 static void AcousticScriptInclude_r( acousticScriptWalk_t& walk, const char* token, const char* includerName, const char* includerGamePath, int depth )
 {
 	// the token's own directory, stripped once off the includer's directory when it ends with it (:1155-1156)
 	idStr tokenPath = token;
 	tokenPath.StripFilename();
 
+	const bool includerIsOS = Acoustic_IsOSPath( includerName );
+
 	if( !walk.throughLayers )
 	{
-		idStr path = includerName;
-		path.StripFilename();
-		if( !path.StripTrailingOnce( tokenPath ) )
+		// 1. Explicit OS path adjacent to includer ONLY when includer is an OS path
+		if( includerIsOS )
 		{
-			path += "/";
+			idStr path = includerName;
+			path.StripFilename();
+			if( !path.StripTrailingOnce( tokenPath ) )
+			{
+				path += "/";
+			}
+			path += token;
+			idFile* f = fileSystem->OpenExplicitFileRead( path.c_str() );
+			if( f != NULL )
+			{
+				// the same file named by the game path: the includer's game directory, joined the same way
+				idStr gamePath = includerGamePath;
+				gamePath.StripFilename();
+				if( !gamePath.StripTrailingOnce( tokenPath ) )
+				{
+					gamePath += "/";
+				}
+				gamePath += token;
+				AcousticScriptIncludeOpened_r( walk, f, gamePath.c_str(), depth );
+				return;
+			}
 		}
-		path += token;
-		idFile* f = fileSystem->OpenExplicitFileRead( path.c_str() );
+
+		// 2. If !isOSPath(includer) (.smf / .resources) OR explicit OS open failed (loose includer
+		//    including a .smf-packed sibling), try VFS relative-to-includer BEFORE falling back to token.
+		idStr relPath = includerIsOS ? fileSystem->OSPathToRelativePath( includerName ) : includerName;
+		relPath.StripFilename();
+		if( !relPath.IsEmpty() )
+		{
+			if( !relPath.StripTrailingOnce( tokenPath ) )
+			{
+				relPath += "/";
+			}
+			relPath += token;
+		}
+		else
+		{
+			relPath = token;
+		}
+		idFile* f = fileSystem->OpenFileRead( relPath.c_str() );
 		if( f != NULL )
 		{
-			// the same file named by the game path: the includer's game directory, joined the same way
-			idStr gamePath = includerGamePath;
-			gamePath.StripFilename();
-			if( !gamePath.StripTrailingOnce( tokenPath ) )
-			{
-				gamePath += "/";
-			}
-			gamePath += token;
-			AcousticScriptIncludeOpened_r( walk, f, gamePath.c_str(), depth );
+			AcousticScriptIncludeOpened_r( walk, f, relPath.c_str(), depth );
 			return;
+		}
+
+		// 3. Relative OS-path includer fallback: retry explicit open adjacent to includer before token.
+		if( !includerIsOS )
+		{
+			idStr path = includerName;
+			path.StripFilename();
+			if( !path.StripTrailingOnce( tokenPath ) )
+			{
+				path += "/";
+			}
+			path += token;
+			f = fileSystem->OpenExplicitFileRead( path.c_str() );
+			if( f != NULL )
+			{
+				idStr gamePath = includerGamePath;
+				gamePath.StripFilename();
+				if( !gamePath.StripTrailingOnce( tokenPath ) )
+				{
+					gamePath += "/";
+				}
+				gamePath += token;
+				AcousticScriptIncludeOpened_r( walk, f, gamePath.c_str(), depth );
+				return;
+			}
 		}
 	}
 
@@ -870,13 +948,20 @@ static void AcousticScriptInclude_r( acousticScriptWalk_t& walk, const char* tok
 
 	if( walk.throughLayers )
 	{
-		idStr path = fileSystem->OSPathToRelativePath( includerName );
+		idStr path = includerIsOS ? fileSystem->OSPathToRelativePath( includerName ) : includerName;
 		path.StripFilename();
-		if( !path.StripTrailingOnce( tokenPath ) )
+		if( !path.IsEmpty() )
 		{
-			path += "/";
+			if( !path.StripTrailingOnce( tokenPath ) )
+			{
+				path += "/";
+			}
+			path += token;
 		}
-		path += token;
+		else
+		{
+			path = token;
+		}
 		f = fileSystem->OpenFileRead( path.c_str() );
 		if( f != NULL )
 		{

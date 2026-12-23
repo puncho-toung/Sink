@@ -96,8 +96,8 @@ RBDOOM-3-BFG allows mod editing and has many tiny fixes so custom content can be
 * com_showFPS bigger than 1 uses ImGui to show more detailed renderer stats like the original console prints with r_speeds
 * .png .exr .hdr image support
 * .ogg sound file support
-* .pk4 archive support
-* Reworked virtual filesystem so .resources and .pk4 archives in mod directories have a higher priority than in base/
+* .smf archive support (migrate legacy .pk4 packs using `smfpack repack <src_dir> <dst_dir> --include-video`)
+* Reworked virtual filesystem so .smf and .resources archives in mod directories have a higher priority than in base/
 * Native C++ AI & Weapons framework instead of Doomscript in the IcedHellfire mod by Justin Marshall (`mods/icedhellfire` Git branch)
 
 
@@ -481,7 +481,7 @@ Recommended in this case is `cmake-vs2022-win64-no-ffmpeg.bat`
 
 6. Copy the base folder of your `Steam/steamapps/common/DOOM 3 BFG Edition/base/` over to `DoomCode/base/` See also [Installation](#installation)
 
-7. Download the 7z from https://github.com/RobertBeckebans/RBDOOM-3-BFG/releases/tag/v1.6.0 and unpack the base/*.pk4 files into your `DoomCode/base/` folder
+7. Download the 7z from https://github.com/RobertBeckebans/RBDOOM-3-BFG/releases/tag/v1.6.0 and unpack the base/*.smf files into your `DoomCode/base/` folder (if migrating older `.pk4` archives, convert them with `smfpack repack <src_dir> <dst_dir> --include-video`)
 
 8. Copy `DoomCode/build/RBDoom3BFG` to `DoomCode/`
 
@@ -553,7 +553,7 @@ This should also work fine with your GOG installation.
 ---
 ## The following instructions are primarily intended for `Linux` and `macOS` users and all hackers on other operating systems.
 
-Linux users are advised to compile the engine from the Github source code and to put the `base/` data from the retail game into the `DoomCode/base/` or `$XDG_DATA_HOME/rbdoom3bfg/base` directory. macOS users are also advised to compile the engine from the Github source code but to put the `base/` data from the retail game into their `~/Library/Application Support/RBDOOM-3-BFG/base/` directory. For both Linux and macOS you must also copy the `base/*.pk4` files from the unzipped RBDOOM-3-BFG ModDB download (or the [RBDOOM-3-BFG 1.6.0 Release](https://github.com/RobertBeckebans/RBDOOM-3-BFG/releases/download/v1.6.0/RBDOOM-3-BFG-1.6.0.22-full-win64-20250510-git-ba39ba6.7z)) into your `DoomCode/base/` directory.
+Linux users are advised to compile the engine from the Github source code and to put the `base/` data from the retail game into the `DoomCode/base/` or `$XDG_DATA_HOME/rbdoom3bfg/base` directory. macOS users are also advised to compile the engine from the Github source code but to put the `base/` data from the retail game into their `~/Library/Application Support/RBDOOM-3-BFG/base/` directory. For both Linux and macOS you must also copy the `base/*.smf` pack files from the unzipped RBDOOM-3-BFG ModDB download (or convert legacy `.pk4` archives using `smfpack repack <src_dir> <dst_dir> --include-video`) into your `DoomCode/base/` directory.
 
 On Linux and macOS the easiest way to install is with SteamCMD: https://developer.valvesoftware.com/wiki/SteamCMD.
 See the description on https://developer.valvesoftware.com/wiki/SteamCMD#Linux (macOS is directly below that) on how to install SteamCMD on your system. You won't have to create a new user.

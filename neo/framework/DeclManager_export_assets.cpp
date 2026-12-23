@@ -171,14 +171,18 @@ void idDeclManagerLocal::ExportImagesToTrenchBroom_f( const idCmdArgs& args )
 		}
 
 		idBinaryImage im( imageName );
-		ID_TIME_T binaryFileTime = im.LoadFromGeneratedFile( bFile, FILE_NOT_FOUND_TIMESTAMP );
+		const bool loaded = im.LoadFromGeneratedFile( bFile, FILE_NOT_FOUND_TIMESTAMP );
 
-		if( binaryFileTime != FILE_NOT_FOUND_TIMESTAMP )
+		if( loaded && im.NumImages() > 0 )
 		{
 			const bimageFile_t& imgHeader = im.GetFileHeader();
 			const bimageImage_t& img = im.GetImageHeader( 0 );
 
 			const byte* data = im.GetImageData( 0 );
+			if( data == NULL || img.width <= 0 || img.height <= 0 || img.width > 32768 || img.height > 32768 )
+			{
+				continue;
+			}
 
 			if( ( imgHeader.format == FMT_DXT5 || imgHeader.format == FMT_DXT1 || imgHeader.format == FMT_BC7 || imgHeader.format == FMT_BC7_SRGB ) && ( imgHeader.colorFormat != CFM_GREEN_ALPHA ) )
 			{
@@ -204,7 +208,17 @@ void idDeclManagerLocal::ExportImagesToTrenchBroom_f( const idCmdArgs& args )
 					}
 				}
 
-				idTempArray<byte> rgba( dxtWidth * dxtHeight * 4 );
+				const int64 pixelCount = ( int64 )dxtWidth * ( int64 )dxtHeight;
+				const int64 rgbaBytes64 = pixelCount * 4;
+				const int64 blockBytes64 = ( int64 )( dxtWidth / 4 ) * ( int64 )( dxtHeight / 4 ) * 16;
+				const int64 minDiskBytes64 = ( imgHeader.format == FMT_DXT1 ) ? ( blockBytes64 / 2 ) : blockBytes64;
+				if( dxtWidth <= 0 || dxtHeight <= 0 || pixelCount <= 0 || rgbaBytes64 <= 0 || rgbaBytes64 > ( 256LL * 1024LL * 1024LL )
+					|| blockBytes64 <= 0 || blockBytes64 > ( 256LL * 1024LL * 1024LL ) || ( int64 )img.dataSize < minDiskBytes64 )
+				{
+					continue;
+				}
+
+				idTempArray<byte> rgba( ( int )rgbaBytes64 );
 				memset( rgba.Ptr(), 255, rgba.Size() );
 
 				if( imgHeader.format == FMT_DXT1 )

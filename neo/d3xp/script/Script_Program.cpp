@@ -1848,7 +1848,7 @@ idCVar net_debugScriptNameBackslashes( "net_debugScriptNameBackslashes", "0", CV
 NormaliseSourceName
 
 A source file's name as the compiler stored it, made the same on every platform and package: '/' separators (a Windows
-build names files with '\'), no "<pak>.pk4/" in front (a .pk4 entry is named after its package), lower case
+build names files with '\'), no legacy "<pak>.pk4/" prefix in front, lower case
 ================
 */
 static void NormaliseSourceName( const char* name, idStr& normal )
@@ -1896,8 +1896,8 @@ function_t& idProgram::AllocFunction( idVarDef* def )
 	//puncho start - map scripts on clients (P1-I2, K31): the client marks are read once here and never saved: idThread
 	// refuses a map function on a client unless it is client-side. Map functions are maps/<map>.script, the SP namespaces
 	// in script/map_*.script, and, by convention, any function inside a namespace whose name starts with map_. The global
-	// namespace has no name to compare. The file name is tested normalised, so a map helper included from a .pk4 mod,
-	// named <pak>.pk4/maps/..., counts too
+	// namespace has no name to compare. The file name is tested normalised, so a map helper included from a pack mod,
+	// or a legacy <pak>.pk4/maps/... name, counts too
 	idStr fileName;
 	NormaliseSourceName( fileList[ filenum ], fileName );
 	func.clientSide		= ( idStr::Cmpn( def->Name(), "client_", 7 ) == 0 ) || ( def->scope != &def_namespace && def->scope->Type() == ev_namespace && idStr::Cmp( def->scope->Name(), "client" ) == 0 );
@@ -2674,8 +2674,8 @@ idProgram::RecordInclude
 
 idParser hands over each file an #include loads, before its first token: the content layer it was read from and a CRC32
 of its text, '\r' dropped, wait here until GetFilenum meets the file. An included file's own includes are read before
-its first token, so several can wait at once. A name that is an OS path is a loose file in one layer's game dir, or an
-entry of a .pk4 there; any other name came through the layers out of a .resources file.
+its first token, so several can wait at once. A name that is an OS path is a loose file in one layer's game dir;
+any other name came through the layers out of an .smf or .resources pack.
 ================
 */
 void idProgram::RecordInclude( const char* fileName, const char* text, int length )
@@ -2804,7 +2804,7 @@ idProgram::GetLayerChecksums
 
 Per content layer, a CRC32 over the name and text CRC of each source file the compiler read from it, in the order it met
 them: doom_main and its includes, each layer's mod_main.script, then the map script. Names are hashed normalised, so a
-Windows and a Linux peer, or a mod loose and the same mod in a .pk4, agree; fileList keeps them as stored, since saves
+Windows and a Linux peer, or a mod loose and the same mod in an .smf pack, agree; fileList keeps them as stored, since saves
 write it. crcs holds numLayers values.
 ================
 */

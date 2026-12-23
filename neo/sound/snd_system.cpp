@@ -925,7 +925,6 @@ void idSoundSystemLocal::Preload( idPreloadManifest& manifest )
 	for( int i = 0; i < manifest.NumResources(); i++ )
 	{
 		const preloadEntry_s& p = manifest.GetPreloadByIndex( i );
-		idResourceCacheEntry rc;
 		// FIXME: write these out sorted
 		if( p.resType == PRELOAD_SAMPLE )
 		{
@@ -936,11 +935,14 @@ void idSoundSystemLocal::Preload( idPreloadManifest& manifest )
 			filename  = "generated/";
 			filename += p.resourceName;
 			filename.SetFileExtension( "idwav" );
-			if( fileSystem->GetResourceCacheEntry( filename, rc ) )
+			uint32 sortPackId = 0;
+			uint64 sortOfs = 0;
+			if( fileSystem->GetPackSortKey( filename, sortPackId, sortOfs ) )
 			{
 				preloadSort_t ps = {};
+				ps.packId = sortPackId;
 				ps.idx = i;
-				ps.ofs = rc.offset;
+				ps.ofs = sortOfs;
 				preloadSort.Append( ps );
 			}
 		}
@@ -1039,13 +1041,9 @@ void idSoundSystemLocal::EndLevelLoad()
 			filename.SetFileExtension( "idwav" );
 			preloadSort_t ps = {};
 			ps.idx = i;
-			idResourceCacheEntry rc;
-			if( fileSystem->GetResourceCacheEntry( filename, rc ) )
+			if( !fileSystem->GetPackSortKey( filename, ps.packId, ps.ofs ) )
 			{
-				ps.ofs = rc.offset;
-			}
-			else
-			{
+				ps.packId = 0;
 				ps.ofs = 0;
 			}
 			preloadSort.Append( ps );

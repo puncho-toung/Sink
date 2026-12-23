@@ -1840,6 +1840,8 @@ bool LoadUbcCollisionFromReader( const idBinContainerReader& reader,
 		model->maxPolygonIds    = ( int )desc.numPolygons;
 		model->numPolygonIds    = ( int )desc.numPolygons;
 		model->polygonsById     = NULL;
+		model->numCheckPolys    = ( int )desc.numPolygons;
+		model->numCheckBrushes  = ( int )desc.numBrushes;
 		model->numPolygons      = ( int )desc.numPolygons;
 		model->polygonMemory    = 0;
 		model->numBrushes       = ( int )desc.numBrushes;
@@ -1875,9 +1877,6 @@ bool LoadUbcCollisionFromReader( const idBinContainerReader& reader,
 				const cmUbcVertex_t v = ReadElem<cmUbcVertex_t>( secPtr[ SEC_VERT ], desc.firstVertex + vi );
 				cm_vertex_t& dstV = model->vertices[ vi ];
 				dstV.p.Set( v.p[ 0 ], v.p[ 1 ], v.p[ 2 ] );
-				dstV.checkcount = 0u;
-				dstV.side       = 0u;
-				dstV.sideSet    = 0u;
 			}
 		}
 
@@ -1891,11 +1890,8 @@ bool LoadUbcCollisionFromReader( const idBinContainerReader& reader,
 			{
 				const cmUbcEdge_t e = ReadElem<cmUbcEdge_t>( secPtr[ SEC_EDGE ], desc.firstEdge + ei );
 				cm_edge_t& dstE = model->edges[ ei ];
-				dstE.checkcount     = 0u;
 				dstE.internal       = e.internal;
 				dstE.numUsers       = e.numUsers;
-				dstE.side           = 0u;
-				dstE.sideSet        = 0u;
 				dstE.vertexNum[ 0 ] = e.vertexNum[ 0 ];
 				dstE.vertexNum[ 1 ] = e.vertexNum[ 1 ];
 				dstE.normal.Set( e.normal[ 0 ], e.normal[ 1 ], e.normal[ 2 ] );
@@ -1925,7 +1921,7 @@ bool LoadUbcCollisionFromReader( const idBinContainerReader& reader,
 
 				p->bounds[ 0 ].Set( dp.bounds[ 0 ], dp.bounds[ 1 ], dp.bounds[ 2 ] );
 				p->bounds[ 1 ].Set( dp.bounds[ 3 ], dp.bounds[ 4 ], dp.bounds[ 5 ] );
-				p->checkcount = 0u;
+				p->checkIndex = ( int )pi;
 				p->material   = ( dp.materialIndex >= 0 ) ? matTable[ dp.materialIndex ] : NULL;
 				p->contents   = ( p->material != NULL ) ? p->material->GetContentFlags() : dp.contents;
 				liveContents |= p->contents;
@@ -1972,7 +1968,7 @@ bool LoadUbcCollisionFromReader( const idBinContainerReader& reader,
 				writeCursor += brushSize;
 				brushBytes  += brushSize;
 
-				b->checkcount   = 0u;
+				b->checkIndex   = ( int )bi;
 				b->bounds[ 0 ].Set( db.bounds[ 0 ], db.bounds[ 1 ], db.bounds[ 2 ] );
 				b->bounds[ 1 ].Set( db.bounds[ 3 ], db.bounds[ 4 ], db.bounds[ 5 ] );
 				b->contents     = db.contents;
@@ -2332,6 +2328,18 @@ bool CompareCollisionModels( const cm_model_t* a,
 		}
 	}
 
+	// Verify dense checkIndex table invariants (WP-CQ4)
+	if( a->numCheckPolys != ( int )polysA.size() || b->numCheckPolys != ( int )polysB.size() ||
+		a->numCheckBrushes != ( int )brushesA.size() || b->numCheckBrushes != ( int )brushesB.size() )
+	{
+		SetErrorFmt( outDiff, "checkIndex counts mismatch (polys %d/%llu vs %d/%llu, brushes %d/%llu vs %d/%llu)",
+					 a->numCheckPolys, ( unsigned long long )polysA.size(),
+					 b->numCheckPolys, ( unsigned long long )polysB.size(),
+					 a->numCheckBrushes, ( unsigned long long )brushesA.size(),
+					 b->numCheckBrushes, ( unsigned long long )brushesB.size() );
+		return finish( false );
+	}
+
 	// Compare every polygon
 	bool anyLiveRefresh = false;
 	int expectedModelContents = 0;
@@ -2339,6 +2347,13 @@ bool CompareCollisionModels( const cm_model_t* a,
 	{
 		const cm_polygon_t* pa = polysA[ i ];
 		const cm_polygon_t* pb = polysB[ i ];
+		if( pa->checkIndex < 0 || pa->checkIndex >= a->numCheckPolys ||
+			pb->checkIndex < 0 || pb->checkIndex >= b->numCheckPolys )
+		{
+			SetErrorFmt( outDiff, "poly[%llu] invalid checkIndex (%d/%d vs %d/%d)",
+						 ( unsigned long long )i, pa->checkIndex, a->numCheckPolys, pb->checkIndex, b->numCheckPolys );
+			return finish( false );
+		}
 		if( !CompareMaterialPtr( pa->material, pb->material, "polygon", outDiff ) )
 		{
 			return finish( false );
@@ -2380,6 +2395,13 @@ bool CompareCollisionModels( const cm_model_t* a,
 	{
 		const cm_brush_t* ba = brushesA[ i ];
 		const cm_brush_t* bb = brushesB[ i ];
+		if( ba->checkIndex < 0 || ba->checkIndex >= a->numCheckBrushes ||
+			bb->checkIndex < 0 || bb->checkIndex >= b->numCheckBrushes )
+		{
+			SetErrorFmt( outDiff, "brush[%llu] invalid checkIndex (%d/%d vs %d/%d)",
+						 ( unsigned long long )i, ba->checkIndex, a->numCheckBrushes, bb->checkIndex, b->numCheckBrushes );
+			return finish( false );
+		}
 		if( !CompareMaterialPtr( ba->material, bb->material, "brush", outDiff ) )
 		{
 			return finish( false );
@@ -2743,7 +2765,7 @@ void idCollisionModelManagerLocal::VerifyBinaryCommand( const idCmdArgs& args )
 		{
 			cm_polygon_t* p = AllocPolygon( m, 4 );
 			p->numEdges   = 4;
-			p->checkcount = 0;
+			p->checkIndex = -1;
 			p->material   = solidMat;
 			p->contents   = solidContents;
 			p->plane.SetNormal( idVec3( faces[ fi ].n[ 0 ], faces[ fi ].n[ 1 ], faces[ fi ].n[ 2 ] ) );
@@ -2761,7 +2783,7 @@ void idCollisionModelManagerLocal::VerifyBinaryCommand( const idCmdArgs& args )
 
 		// 1 solid brush (NULL material) with 6 planes
 		cm_brush_t* b = AllocBrush( m, 6 );
-		b->checkcount   = 0;
+		b->checkIndex   = -1;
 		b->contents     = CONTENTS_SOLID;
 		b->material     = NULL;
 		b->primitiveNum = 0;
@@ -2775,7 +2797,6 @@ void idCollisionModelManagerLocal::VerifyBinaryCommand( const idCmdArgs& args )
 		}
 		R_FilterBrushIntoTree( m, m->node, NULL, b );
 
-		NextCheckCount();
 		CalculateEdgeNormals( m, m->node );
 		CM_GetNodeBounds( &m->bounds, m->node );
 		m->contents = CM_GetNodeContents( m->node );
@@ -2788,6 +2809,7 @@ void idCollisionModelManagerLocal::VerifyBinaryCommand( const idCmdArgs& args )
 			( size_t )m->numPolygonRefs * sizeof( cm_polygonRef_t ) +
 			( size_t )m->numBrushRefs * sizeof( cm_brushRef_t ) );
 		NumberPolygons( m );
+		AssignCheckIndices( m );
 		return m;
 	};
 
@@ -2843,7 +2865,7 @@ void idCollisionModelManagerLocal::VerifyBinaryCommand( const idCmdArgs& args )
 		// prepending places NULL-material polygon at head (OQ-B4 id 0) and solid at id 1.
 		cm_polygon_t* p1 = AllocPolygon( m, 4 );
 		p1->numEdges   = 4;
-		p1->checkcount = 0;
+		p1->checkIndex = -1;
 		p1->material   = solidMat;
 		p1->contents   = solidContents;
 		p1->plane.SetNormal( idVec3( 0.0f, 0.0f, -1.0f ) );
@@ -2855,7 +2877,7 @@ void idCollisionModelManagerLocal::VerifyBinaryCommand( const idCmdArgs& args )
 
 		cm_polygon_t* p0 = AllocPolygon( m, 4 );
 		p0->numEdges   = 4;
-		p0->checkcount = 0;
+		p0->checkIndex = -1;
 		p0->material   = NULL;
 		p0->contents   = CONTENTS_SOLID;
 		p0->plane.SetNormal( idVec3( 0.0f, 0.0f, 1.0f ) );
@@ -2867,7 +2889,7 @@ void idCollisionModelManagerLocal::VerifyBinaryCommand( const idCmdArgs& args )
 
 		// Brush 0: NULL material
 		cm_brush_t* b = AllocBrush( m, 6 );
-		b->checkcount   = 0;
+		b->checkIndex   = -1;
 		b->contents     = CONTENTS_SOLID;
 		b->material     = NULL;
 		b->primitiveNum = 3;
@@ -2882,7 +2904,6 @@ void idCollisionModelManagerLocal::VerifyBinaryCommand( const idCmdArgs& args )
 		b->planes[ 5 ] = idPlane(  0.0f,  0.0f, -1.0f, -8.0f );
 		R_FilterBrushIntoTree( m, m->node, NULL, b );
 
-		NextCheckCount();
 		CalculateEdgeNormals( m, m->node );
 		CM_GetNodeBounds( &m->bounds, m->node );
 		m->contents = CM_GetNodeContents( m->node );
@@ -2895,6 +2916,7 @@ void idCollisionModelManagerLocal::VerifyBinaryCommand( const idCmdArgs& args )
 			( size_t )m->numPolygonRefs * sizeof( cm_polygonRef_t ) +
 			( size_t )m->numBrushRefs * sizeof( cm_brushRef_t ) );
 		NumberPolygons( m );
+		AssignCheckIndices( m );
 		return m;
 	};
 

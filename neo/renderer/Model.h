@@ -136,11 +136,23 @@ struct modelSurface_t
 
 struct rtSkinSurface_t
 {
+	const idMaterial*			shader = NULL;
+	const idDrawVert*			verts = NULL;
+	const triIndex_t*			indexes = NULL;
+	int							numVerts = 0;
+	int							numIndexes = 0;
+	uint64						ambientCache = 0;
+};
+
+struct traceSurface_t
+{
 	const idMaterial*			shader;
 	const idDrawVert*			verts;
 	const triIndex_t*			indexes;
 	int							numVerts;
 	int							numIndexes;
+	int							surfaceId;
+	const srfTriangles_t*		geometry;
 };
 
 enum dynamicModel_t
@@ -335,6 +347,32 @@ public:
 	virtual int					NumRtSkinSurfaces() const { return 0; }
 	virtual bool				GetRtSkinSurface( int index, rtSkinSurface_t& out ) const { ( void )index; ( void )out; return false; }
 	virtual const idJointMat*	GetInvertedDefaultPose() const { return NULL; }
+
+	// WP-SK2 (G-2 / O2-5): zero-RTTI static model accessor & unified pre-skin/RT model identity
+	virtual class idRenderModelStatic*			AsStaticModel() { return NULL; }
+	virtual const class idRenderModelStatic*	AsStaticModel() const { return NULL; }
+	virtual bool								GetPreSkinIdentity( uint32& outModelId, uint32& outGeomGen ) const
+	{
+		( void )outModelId;
+		( void )outGeomGen;
+		return false;
+	}
+
+	// WP-CQ3: surface-aware render-model line tracing & posed local bounds accessors
+	virtual bool				TraceSurfaceBounds( int surfaceNum, const struct renderEntity_s* ent, idBounds& outLocalBounds ) const
+	{
+		( void )surfaceNum;
+		( void )ent;
+		outLocalBounds.Clear();
+		return false;
+	}
+	virtual int					NumTraceSurfaces() const { return 0; }
+	virtual bool				GetTraceSurface( int surfaceNum, traceSurface_t& out ) const
+	{
+		( void )surfaceNum;
+		( void )out;
+		return false;
+	}
 
 	// if false, the model doesn't need to be linked into the world, because it
 	// can't contribute visually -- triggers, etc

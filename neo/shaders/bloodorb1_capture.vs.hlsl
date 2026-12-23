@@ -38,8 +38,14 @@ struct VS_IN
 	float2 texcoord	: TEXCOORD0;
 	float4 normal	: NORMAL;
 	float4 tangent	: TANGENT;
+#if defined( USE_PRESKINNED ) && USE_PRESKINNED
+#elif defined( USE_GPU_SKINNING ) && USE_GPU_SKINNING && defined( USE_SKIN_VS_OPT ) && USE_SKIN_VS_OPT
+	uint4 color		: BLENDINDICES0;
+	float4 color2	: BLENDWEIGHT0;
+#else
 	float4 color	: COLOR0;
 	float4 color2	: COLOR1;
+#endif
 };
 
 struct VS_OUT {

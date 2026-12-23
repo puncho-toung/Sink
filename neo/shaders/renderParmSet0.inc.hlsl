@@ -44,7 +44,9 @@ struct renderParmSet0_t
 
 	float4 rpPSXDistortions;
 
+#if defined( USE_GPU_SKINNING ) && USE_GPU_SKINNING
 	float4 rpJointOffset;
+#endif
 };
 
 #if USE_PUSH_CONSTANTS

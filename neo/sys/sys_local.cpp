@@ -291,15 +291,15 @@ const char* Sys_DefaultLanguage()
 	// else if english exists, defaults to english
 	// otherwise, french
 
-	if( !fileSystem->UsingResourceFiles() )
-	{
-		return ID_LANG_ENGLISH;
-	}
-
-	// GK: Prevent sys_lang to revert to english if is set manually
+	// GK: Prevent sys_lang to revert to english if is set manually (checked FIRST so +set sys_lang is never clobbered)
 	if( idStr::Icmp( ID_LANG_ENGLISH, sys_lang.GetString() ) != 0 )
 	{
 		return sys_lang.GetString();
+	}
+
+	if( !( fileSystem->UsingResourceBuild() || ( fileSystem->UsingSmfFiles() && !fileSystem->IsDoom2004() ) ) )
+	{
+		return ID_LANG_ENGLISH;
 	}
 
 	idStr fileName;

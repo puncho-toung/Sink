@@ -38,6 +38,13 @@ If you have questions concerning this license or the applicable additional terms
 // DG end
 
 #include <SDL_cpuinfo.h>
+#include <SDL_version.h>
+
+#if defined( _MSC_VER ) && ( defined( _M_X64 ) || defined( _M_IX86 ) )
+	#include <intrin.h>
+#elif ( defined( __GNUC__ ) || defined( __clang__ ) ) && ( defined( __x86_64__ ) || defined( __i386__ ) )
+	#include <cpuid.h>
+#endif
 
 
 #pragma warning(disable:4740)	// warning C4740: flow in or out of inline asm code suppresses global optimization
@@ -214,32 +221,60 @@ cpuid_t Sys_GetCPUId()
 	}
 
 	// check for Streaming SIMD Extensions 3 aka Prescott's New Instructions
-#if 0
 	if( SDL_HasSSE3() )
 	{
 		flags |= CPUID_SSE3;
 	}
+
+	// Verify OS YMM state save on x86/x86_64 before reporting AVX / AVX2 / FMA.
+	// CPUID_FTZ and CPUID_DAZ must NEVER be set (breaks physics/collision tolerances).
+	bool osYmmEnabled = false;
+	bool hasFma = false;
+#if defined( _MSC_VER ) && ( defined( _M_X64 ) || defined( _M_IX86 ) )
+	{
+		int regs[4] = { 0, 0, 0, 0 };
+		__cpuid( regs, 1 );
+		if( ( regs[2] & ( 1 << 27 ) ) != 0 && ( _xgetbv( 0 ) & 0x6ULL ) == 0x6ULL )
+		{
+			osYmmEnabled = true;
+			hasFma = ( regs[2] & ( 1 << 12 ) ) != 0;
+		}
+	}
+#elif ( defined( __GNUC__ ) || defined( __clang__ ) ) && ( defined( __x86_64__ ) || defined( __i386__ ) )
+	{
+		unsigned int eax = 0, ebx = 0, ecx = 0, edx = 0;
+		if( __get_cpuid( 1, &eax, &ebx, &ecx, &edx ) && ( ecx & ( 1u << 27 ) ) )
+		{
+			unsigned int xcr0_lo = 0, xcr0_hi = 0;
+			__asm__ volatile( "xgetbv" : "=a"( xcr0_lo ), "=d"( xcr0_hi ) : "c"( 0 ) );
+			if( ( xcr0_lo & 0x6u ) == 0x6u )
+			{
+				osYmmEnabled = true;
+				hasFma = ( ecx & ( 1u << 12 ) ) != 0;
+			}
+		}
+	}
 #endif
 
-	/*
-	// check for Hyper-Threading Technology
-	if( HasHTT() )
+	if( osYmmEnabled )
 	{
-		flags |= CPUID_HTT;
+#if SDL_VERSION_ATLEAST( 2, 0, 2 )
+		if( SDL_HasAVX() )
+		{
+			flags |= CPUID_AVX;
+		}
+#endif
+#if SDL_VERSION_ATLEAST( 2, 0, 4 )
+		if( SDL_HasAVX2() )
+		{
+			flags |= CPUID_AVX2;
+		}
+#endif
+		if( hasFma )
+		{
+			flags |= CPUID_FMA;
+		}
 	}
-
-	// check for Conditional Move (CMOV) and fast floating point comparison (FCOMI) instructions
-	if( HasCMOV() )
-	{
-		flags |= CPUID_CMOV;
-	}
-
-	// check for Denormals-Are-Zero mode
-	if( HasDAZ() )
-	{
-		flags |= CPUID_DAZ;
-	}
-	*/
 
 	return ( cpuid_t )flags;
 }

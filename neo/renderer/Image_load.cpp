@@ -1636,7 +1636,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	// ---- END TRACK J ----
 
 	// BFHACK, do not want to tweak on buildgame so catch these images here
-	if( binaryFileTime == FILE_NOT_FOUND_TIMESTAMP && fileSystem->UsingResourceFiles() )
+	if( binaryFileTime == FILE_NOT_FOUND_TIMESTAMP && fileSystem->UsingResourceBuild() )
 	{
 		int c = 1;
 		while( c-- > 0 )
@@ -1736,7 +1736,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 		//else if( toolUsage )
 		//	binarizeReason = va( "binarize: tool usage '%s'", generatedName.c_str() );
 		// ---- TRACK J ( WP-J12c ) ----
-		if( baseStale )
+		if( baseStale || ( usage == TD_BUMP && baseFile.cut ) )
 		{
 			binarizeReason = va( "binarize: normal map %s '%s'", baseFile.cut ? "cut short" : "damaged", generatedName.c_str() );
 		}
@@ -2025,8 +2025,20 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 		// a packed normal map through the checked writer only ( a temporary file renamed over the base, never under
 		// fs_savepath ), its orphan _nv2 side file removed once the packed base is in place. Review fix F1: a failed write
 		// changes nothing on disk and never falls back to the unchecked writer; this load uploads the packed image from
-		// memory, and the next converts again. Any other image: the plain base as before
-		binaryFileTime = R_NormalVarianceWriteConversion( im, packed, packedBaked, sourceFileTime, packedBaked ? R_NormalVarianceOpenTemporary( generatedName ) : NULL );
+		// memory, and the next converts again. Any other image: the plain base as before.
+		// WP-BC4: suppress loose generated/ writes when fs_resourceLoadPriority == 1 and a write-layer pack already shadows it.
+		idStr generatedBimagePath;
+		idBinaryImage::GetGeneratedFileName( generatedBimagePath, generatedName );
+		const bool suppressPackShadowWrite = ( cvarSystem->GetCVarInteger( "fs_resourceLoadPriority" ) == 1 ) &&
+			FS_LayerPackHoldsFile( generatedBimagePath, fileSystem->GetWriteLayer() );
+		if( suppressPackShadowWrite )
+		{
+			binaryFileTime = FILE_NOT_FOUND_TIMESTAMP;
+		}
+		else
+		{
+			binaryFileTime = R_NormalVarianceWriteConversion( im, packed, packedBaked, sourceFileTime, packedBaked ? R_NormalVarianceOpenTemporary( generatedName ) : NULL );
+		}
 #if !defined( DMAP )
 		if( bc7RepackFromSource && binaryFileTime == FILE_NOT_FOUND_TIMESTAMP )
 		{

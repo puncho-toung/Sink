@@ -1,25 +1,52 @@
 #ifndef __FRAMEWORK_PREFETCH_H__
 #define __FRAMEWORK_PREFETCH_H__
 
+class idSmfContainer;
+struct smfEntry_t;
+
 // Main resolves; the worker owns only this immutable description and its byte buffer.
 struct resolvedFile_t
 {
-	int kind; // 0 loose, 1 resource, 2 zip; -1 an open's source with nothing to compare (P2b.1.5)
-	int layer; // VFS layer index where resolved (-1 when unresolved)
-	char osPath[MAX_OSPATH];
-	char entryName[2048];
-	uint64 offset, length, compressedSize, archiveSize;
-	ID_TIME_T timestamp, archiveTime;
-	unsigned int crc;
+	uint64						offset;
+	uint64						length;
+	uint64						compressedSize;
+	uint64						archiveSize;
+	ID_TIME_T					timestamp;
+	ID_TIME_T					archiveTime;
+
+	int							kind;				// 0 loose, 1 resource, 3 smf; -1 an open's source with nothing to compare (P2b.1.5)
+	int							layer;				// VFS layer index where resolved (-1 when unresolved)
+	unsigned int				crc;				// SMF uncompressedCRC32
+	int							searchPath;			// FindInLayer loose search path (zeroed by FillIdentity)
+	int							smfEntryIndex;		// FindInLayer SMF entry index (zeroed by FillIdentity)
+
+	uint8						compression;		// SMF compression codec (0 = NONE, 1 = LZ4_CHUNKED)
+	uint8						pad[3];				// Explicit zeroed padding (zero implicit compiler holes)
+
 	//puncho start - P2b.1.5: idFileSystemLocal::FindInLayer's container and entry, read by the open that searched: a
 	// packed file's entry in its container's table, or a loose file's open handle (the searcher's to open from or close),
 	// search path and OS path (osPath). FillIdentity zeroes them, so a stored descriptor holds no pointer
-	const idZipCacheEntry* zipEntry;
-	const idResourceCacheEntry* resourceEntry;
-	idFileHandle handle;
-	int searchPath;
+	const idResourceCacheEntry*	resourceEntry;
+	const idSmfContainer*		smfContainer;
+	const smfEntry_t*			smfEntry;
+	idFileHandle				handle;
 	//puncho end
+
+	char						osPath[MAX_OSPATH];
 };
+
+static_assert( sizeof( resolvedFile_t ) ==
+	sizeof( uint64 ) * 4 +
+	sizeof( ID_TIME_T ) * 2 +
+	sizeof( int ) * 4 +
+	sizeof( unsigned int ) +
+	sizeof( uint8 ) * 4 +
+	sizeof( const idResourceCacheEntry* ) +
+	sizeof( const idSmfContainer* ) +
+	sizeof( const smfEntry_t* ) +
+	sizeof( idFileHandle ) +
+	MAX_OSPATH,
+	"resolvedFile_t must have zero implicit compiler padding" );
 
 #if defined( DMAP )
 // The offline compiler shares the VFS but has no game transition worker.

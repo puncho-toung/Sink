@@ -32,8 +32,10 @@ If you have questions concerning this license or the applicable additional terms
 #include "renderer/RenderCommon.h"
 #include "PipelineCache.h"
 #include "sys/DeviceManager.h"
+#include "framework/AtomicFileStage.h"
 
 extern DeviceManager* deviceManager;
+extern idCVar r_skinCompute;
 
 static idCVar r_pipelineWarmUp( "r_pipelineWarmUp", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "a level load makes the graphics pipelines that earlier runs drew with ( generated/pipelines_*.txt ), so that no draw waits for one in play" );
 
@@ -91,6 +93,10 @@ nvrhi::GraphicsPipelineHandle PipelineCache::GetOrCreatePipelineWithMemo( const 
 		}
 
 		nvrhi::GraphicsPipelineHandle pipeline = FindOrCreatePipeline( key );
+		if( !pipeline )
+		{
+			return nullptr;
+		}
 		memoKey = key;
 		memoPipeline = pipeline.Get();
 		memoValid = true;
@@ -120,11 +126,15 @@ nvrhi::GraphicsPipelineHandle PipelineCache::FindOrCreatePipeline( const Pipelin
 
 	const uint64 start = Sys_Microseconds();
 	nvrhi::GraphicsPipelineHandle pipeline = MakePipeline( key );
+	if( !pipeline )
+	{
+		return nullptr;
+	}
 	float milliseconds;
 	if( R_SlowCreate( start, milliseconds ) )
 	{
-		common->DPrintf( "frame %d: a draw waited %.1f ms for a pipeline: %s into %s, state %016llx\n", idLib::frameNumber, milliseconds,
-						 idRenderBackend::GetRenderProgramId( key.program ).c_str(), key.framebuffer->GetName(), ( unsigned long long )key.state );
+		common->DPrintf( "frame %d: a draw waited %.1f ms for a pipeline: %s into %s, state %016llx, preSkinned=%d\n", idLib::frameNumber, milliseconds,
+						 idRenderBackend::GetRenderProgramId( key.program ).c_str(), key.framebuffer->GetName(), ( unsigned long long )key.state, ( int )key.preSkinned );
 	}
 
 	const pipelineEntry_t entry = { key, pipeline, true };
@@ -137,7 +147,19 @@ nvrhi::GraphicsPipelineHandle PipelineCache::FindOrCreatePipeline( const Pipelin
 nvrhi::GraphicsPipelineHandle PipelineCache::MakePipeline( const PipelineKey& key )
 {
 	nvrhi::GraphicsPipelineDesc pipelineDesc;
-	const programInfo_t progInfo = renderProgManager.GetProgramInfo( key.program );
+	programInfo_t progInfo;
+	if( key.preSkinned != 0 )
+	{
+		if( !renderProgManager.GetPreSkinnedProgramInfo( key.program, progInfo ) || progInfo.vs == nullptr || progInfo.inputLayout == nullptr )
+		{
+			assert( false && "PipelineCache::MakePipeline: missing pre-skinned VS/input layout for preSkinned=1 key" );
+			return nullptr;
+		}
+	}
+	else
+	{
+		progInfo = renderProgManager.GetProgramInfo( key.program );
+	}
 	pipelineDesc.setVertexShader( progInfo.vs ).setFragmentShader( progInfo.ps );
 	pipelineDesc.inputLayout = progInfo.inputLayout;
 	for( int i = 0; i < progInfo.bindingLayouts->Num(); i++ )
@@ -175,7 +197,7 @@ void PipelineCache::NoteDrawn( const PipelineKey& key )
 	{
 		pipelineRecord_t& r = records[i];
 		if( r.state == key.state && r.depthBias == key.depthBias && r.slopeBias == key.slopeBias &&
-				r.program == program && r.framebuffer == key.framebuffer->GetName() )
+				r.preSkinned == key.preSkinned && r.program == program && r.framebuffer == key.framebuffer->GetName() )
 		{
 			r.drawn = true;
 			return;
@@ -188,13 +210,14 @@ void PipelineCache::NoteDrawn( const PipelineKey& key )
 	r.framebuffer = key.framebuffer->GetName();
 	r.program = program;
 	r.runsUnused = 0;
+	r.preSkinned = key.preSkinned;
 	r.drawn = true;
 }
 
 // what the state bits ( GLS_* ), the layouts' numbers and the programs' ids in the file mean: raise it when one of them changes. It
 // was the time of compilation, so each new build started with an empty list and waited for every pipeline in play again. A key
 // this build does not know is passed over
-static const char* const PIPELINE_LIST_VERSION = "pipelines 2";
+static const char* const PIPELINE_LIST_VERSION = "pipelines 3";
 
 idStr PipelineCache::ListName() const
 {
@@ -211,25 +234,26 @@ void PipelineCache::ReadList()
 	{
 		return;
 	}
-	// "state depth-bias slope-bias's-bits runs-unused" "framebuffer" "program"
+	// "state depth-bias slope-bias's-bits runs-unused pre-skinned" "framebuffer" "program"
 	idToken framebuffer, program;
 	while( src.ReadToken( &token ) && src.ReadToken( &framebuffer ) && src.ReadToken( &program ) )
 	{
 		unsigned long long state;
 		int depthBias, runsUnused;
-		unsigned int slopeBits;
-		if( sscanf( token.c_str(), "%llx %d %x %d", &state, &depthBias, &slopeBits, &runsUnused ) != 4 )
+		unsigned int slopeBits, preSkinnedVal;
+		if( sscanf( token.c_str(), "%llx %d %x %d %u", &state, &depthBias, &slopeBits, &runsUnused, &preSkinnedVal ) != 5 )
 		{
 			return;
 		}
 		float slopeBias;
 		memcpy( &slopeBias, &slopeBits, sizeof( slopeBias ) );
+		const uint8 preSkinned = ( preSkinnedVal != 0u ) ? 1 : 0;
 
 		bool known = false;		// drawn with before the first level was loaded
 		for( int i = 0; i < records.Num() && !known; i++ )
 		{
 			const pipelineRecord_t& r = records[i];
-			known = r.state == state && r.depthBias == depthBias && r.slopeBias == slopeBias && r.program == program && r.framebuffer == framebuffer;
+			known = r.state == state && r.depthBias == depthBias && r.slopeBias == slopeBias && r.preSkinned == preSkinned && r.program == program && r.framebuffer == framebuffer;
 		}
 		if( !known )
 		{
@@ -240,6 +264,7 @@ void PipelineCache::ReadList()
 			r.framebuffer = framebuffer;
 			r.program = program;
 			r.runsUnused = runsUnused;
+			r.preSkinned = preSkinned;
 			r.drawn = false;
 		}
 	}
@@ -252,13 +277,14 @@ void PipelineCache::WriteList( bool endOfRun )
 	{
 		return;
 	}
-	idFile* file = fileSystem->OpenFileWrite( ListName(), "fs_savepath" );
-	if( file == NULL )
+	idAtomicFileStage stage;
+	if( !stage.BeginRelative( ListName(), "fs_savepath", false ) )
 	{
 		return;
 	}
-	file->Printf( "\"%s\"\n", PIPELINE_LIST_VERSION );
-	for( int i = 0; i < records.Num(); i++ )
+	idFile* file = stage.GetFile();
+	bool writeOk = ( file->Printf( "\"%s\"\n", PIPELINE_LIST_VERSION ) > 0 );
+	for( int i = 0; writeOk && i < records.Num(); i++ )
 	{
 		const pipelineRecord_t& r = records[i];
 		const int runsUnused = r.drawn ? 0 : ( r.runsUnused + ( endOfRun ? 1 : 0 ) );
@@ -268,9 +294,12 @@ void PipelineCache::WriteList( bool endOfRun )
 		}
 		unsigned int slopeBits;
 		memcpy( &slopeBits, &r.slopeBias, sizeof( slopeBits ) );
-		file->Printf( "\"%016llx %d %08x %d\" \"%s\" \"%s\"\n", ( unsigned long long )r.state, r.depthBias, slopeBits, runsUnused, r.framebuffer.c_str(), r.program.c_str() );
+		writeOk = ( file->Printf( "\"%016llx %d %08x %d %u\" \"%s\" \"%s\"\n", ( unsigned long long )r.state, r.depthBias, slopeBits, runsUnused, ( unsigned int )r.preSkinned, r.framebuffer.c_str(), r.program.c_str() ) > 0 );
 	}
-	fileSystem->CloseFile( file );
+	if( !writeOk || !stage.Commit() )
+	{
+		stage.Abort();
+	}
 }
 
 void PipelineCache::WarmUp()
@@ -297,15 +326,22 @@ void PipelineCache::WarmUp()
 	int passedOver = 0;
 	bool outOfTime = false;
 	DefaultMessageCallback::GetInstance().BeginSoftErrors();	// what the device refuses is made, or refused, at its draw
+	const bool skinComputeEnabled = r_skinCompute.GetBool();
 	for( int i = 0; i < records.Num() && !outOfTime; i++ )
 	{
 		const pipelineRecord_t& r = records[i];
+		if( r.preSkinned != 0 && !skinComputeEnabled )
+		{
+			passedOver++;
+			continue;
+		}
 		PipelineKey key;
 		key.state = r.state;
 		key.program = -1;
 		key.depthBias = r.depthBias;
 		key.slopeBias = r.slopeBias;
 		key.framebuffer = Framebuffer::Find( r.framebuffer );
+		key.preSkinned = r.preSkinned;
 		const int nameKey = programHash.GenerateKey( r.program );
 		for( int p = programHash.First( nameKey ); p != -1; p = programHash.Next( p ) )
 		{
@@ -314,7 +350,9 @@ void PipelineCache::WarmUp()
 				key.program = p;		// of twins the first made, the last found
 			}
 		}
-		if( key.framebuffer == NULL || key.framebuffer->GetApiObject() == NULL || key.program == -1 || !renderProgManager.GetProgramInfo( key.program ).vs )
+		const bool validProgram = ( key.program != -1 ) &&
+								  ( key.preSkinned != 0 ? renderProgManager.HasPreSkinnedVariant( key.program ) : ( renderProgManager.GetProgramInfo( key.program ).vs != nullptr ) );
+		if( key.framebuffer == NULL || key.framebuffer->GetApiObject() == NULL || !validProgram )
 		{
 			passedOver++;
 			continue;

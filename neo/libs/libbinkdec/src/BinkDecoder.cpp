@@ -49,11 +49,43 @@
 
 std::vector<class BinkDecoder*> classInstances;
 
+static BinkHandle RegisterBinkInstance(BinkDecoder *newDecoder)
+{
+	BinkHandle newHandle;
+	newHandle.isValid = true;
+	newHandle.instanceIndex = -1;
+
+	// find a free slot if available
+	for (size_t i = 0; i < classInstances.size(); i++)
+	{
+		if (!classInstances[i])
+		{
+			classInstances[i] = newDecoder;
+			newHandle.instanceIndex = static_cast<int>(i);
+			return newHandle;
+		}
+	}
+
+	// add instance to global instance vector
+	classInstances.push_back(newDecoder);
+
+	// get a handle ID
+	// SRS - added int cast for type consistency
+	newHandle.instanceIndex = static_cast<int>(classInstances.size()) - 1;
+
+	return newHandle;
+}
+
 BinkHandle Bink_Open(const char* fileName)
 {
 	BinkHandle newHandle;
 	newHandle.isValid = false;
 	newHandle.instanceIndex = -1;
+
+	if (!fileName)
+	{
+		return newHandle;
+	}
 
 	BinkDecoder *newDecoder = new BinkDecoder();
 	if (!newDecoder->Open(fileName))
@@ -62,33 +94,40 @@ BinkHandle Bink_Open(const char* fileName)
 		return newHandle;
 	}
 
-	// loaded ok, make handle valid
-	newHandle.isValid = true;
-#if 0
-	// find a free slot if available
-	for (int i = 0; i < classInstances.size(); i++)
-	{
-		if (!classInstances[i])
-		{
-			class
-		}
-	}
-#endif
-	// add instance to global instance vector
-	classInstances.push_back(newDecoder);
+	return RegisterBinkInstance(newDecoder);
+}
 
-	// get a handle ID
-	// SRS - added int cast for type consistency
-	newHandle.instanceIndex = (int)classInstances.size() - 1;
-	
-	return newHandle;
+BinkHandle Bink_OpenStream(const BinkStreamCallbacks &callbacks)
+{
+	BinkHandle newHandle;
+	newHandle.isValid = false;
+	newHandle.instanceIndex = -1;
+
+	BinkDecoder *newDecoder = new BinkDecoder();
+	if (!newDecoder->OpenStream(callbacks))
+	{
+		delete newDecoder;
+		return newHandle;
+	}
+
+	return RegisterBinkInstance(newDecoder);
 }
 
 void Bink_Close(BinkHandle &handle)
 {
-	if (!classInstances.at(handle.instanceIndex))
+	if (handle.instanceIndex < 0 || handle.instanceIndex >= static_cast<int>(classInstances.size()))
 	{
 		// invalid handle
+		handle.instanceIndex = -1;
+		handle.isValid = false;
+		return;
+	}
+
+	if (!classInstances[handle.instanceIndex])
+	{
+		// invalid handle
+		handle.instanceIndex = -1;
+		handle.isValid = false;
 		return;
 	}
 
@@ -163,8 +202,20 @@ void Bink_GotoFrame(BinkHandle &handle, uint32_t frameNum)
 
 BinkDecoder::BinkDecoder()
 {
+	frameWidth = 0;
+	frameHeight = 0;
+	signature = 0;
+	fileSize = 0;
 	nFrames = 0;
+	largestFrameSize = 0;
+	fpsDividend = 0;
+	fpsDivider = 1;
+	videoFlags = 0;
+	hasAlpha = false;
+	swapPlanes = false;
 	currentFrame = 0;
+	col_lastval = 0;
+	nAudioTracks = 0;
 	for (int i = 0; i < BINK_NB_SRC; i++)
 	{
 		bundle[i].data = NULL;
@@ -212,171 +263,293 @@ float BinkDecoder::GetFrameRate()
 
 void BinkDecoder::GotoFrame(uint32_t frameNum)
 {
-	// seek to the desired frame (just set currentFrame)
-	currentFrame = frameNum;
-
-	// what else? (memset some stuff?)
+	// seek to the desired frame (clamp to valid range)
+	currentFrame = (frameNum < nFrames) ? frameNum : nFrames;
 }
 
 bool BinkDecoder::Open(const std::string &fileName)
 {
 	// open the file (read only)
-	file.Open(fileName);
-	if (!file.Is_Open())
+	if (!file.Open(fileName) || !file.Is_Open())
 	{
 		BinkCommon::LogError("Can't open file " + fileName);
 		return false;
 	}
 
+	if (!OpenCommon())
+	{
+		file.Close();
+		return false;
+	}
+
+	return true;
+}
+
+bool BinkDecoder::OpenStream(const BinkStreamCallbacks &callbacks)
+{
+	if (!file.OpenStream(callbacks) || !file.Is_Open())
+	{
+		BinkCommon::LogError("Can't open Bink stream");
+		return false;
+	}
+
+	if (!OpenCommon())
+	{
+		file.Close();
+		return false;
+	}
+
+	return true;
+}
+
+bool BinkDecoder::OpenCommon()
+{
 	// check the file signature
 	signature = file.ReadUint32BE();
-	if ((signature != kBIKfID) 
+	if (file.Is_Eos() ||
+		((signature != kBIKfID)
 		&& (signature != kBIKgID)
 		&& (signature != kBIKhID)
-		&& (signature != kBIKiID))
+		&& (signature != kBIKiID)))
 	{
 		BinkCommon::LogError("Unknown Bink signature");
 		return false;
 	}
 
-	fileSize = file.ReadUint32LE() + 8;
+	const uint32_t rawFileSize = file.ReadUint32LE();
+	if (file.Is_Eos() || rawFileSize > 0xFFFFFFFFu - 8u)
+	{
+		BinkCommon::LogError("Invalid Bink file size");
+		return false;
+	}
+	fileSize = rawFileSize + 8u;
 
 	nFrames = file.ReadUint32LE();
-
-	if (nFrames > 1000000)
+	if (file.Is_Eos() || nFrames == 0 || nFrames > 1000000u)
 	{
-		BinkCommon::LogError("Invalid header, more than 1000000 frames");
+		BinkCommon::LogError("Invalid header, invalid frame count");
 		return false;
 	}
 
 	largestFrameSize = file.ReadUint32LE();
-	if (largestFrameSize > fileSize)
+	if (file.Is_Eos() || largestFrameSize > fileSize)
 	{
 		BinkCommon::LogError("Largest frame size is greater than file size");
 		return false;
 	}
 
 	// skip some unknown data
-	file.Skip(4);
+	if (!file.Skip(4))
+	{
+		BinkCommon::LogError("Truncated Bink header");
+		return false;
+	}
 
 	frameWidth  = file.ReadUint32LE();
 	frameHeight = file.ReadUint32LE();
 	fpsDividend = file.ReadUint32LE();
 	fpsDivider  = file.ReadUint32LE();
 	videoFlags  = file.ReadUint32LE();
-	
+
+	if (file.Is_Eos() || frameWidth == 0 || frameWidth > 8192u || frameHeight == 0 || frameHeight > 8192u)
+	{
+		BinkCommon::LogError("Invalid header, invalid frame dimensions");
+		return false;
+	}
+
+	if (fpsDividend == 0 || fpsDivider == 0)
+	{
+		BinkCommon::LogError("Invalid header, zero frame rate");
+		return false;
+	}
+
 	nAudioTracks = file.ReadUint32LE();
+	if (file.Is_Eos() || nAudioTracks > 16u)
+	{
+		BinkCommon::LogError("Invalid header, invalid audio track count");
+		return false;
+	}
 
 	// audio is available
 	if (nAudioTracks)
 	{
 		// skip some useless values (unknown and audio channels)
-		file.Skip(4 * nAudioTracks);
+		if (!file.Skip(static_cast<int64_t>(4) * static_cast<int64_t>(nAudioTracks)))
+		{
+			BinkCommon::LogError("Truncated Bink audio header");
+			return false;
+		}
 
 		for (uint32_t i = 0; i < nAudioTracks; i++)
 		{
 			uint16_t sampleRate = file.ReadUint16LE();
 			uint16_t flags      = file.ReadUint16LE();
+			if (file.Is_Eos())
+			{
+				BinkCommon::LogError("Truncated Bink audio track info");
+				return false;
+			}
 
-			CreateAudioTrack(sampleRate, flags);
+			if (!CreateAudioTrack(sampleRate, flags))
+			{
+				BinkCommon::LogError("Failed to create Bink audio track");
+				return false;
+			}
 		}
 
 		// skip the audio track IDs
-		file.Skip(4 * nAudioTracks);
+		if (!file.Skip(static_cast<int64_t>(4) * static_cast<int64_t>(nAudioTracks)))
+		{
+			BinkCommon::LogError("Truncated Bink audio track IDs");
+			return false;
+		}
 	}
 
-	// read the video frames
-	frames.resize(nFrames);
+	// read the video frames (grow incrementally so tiny truncated streams cannot force huge allocations)
+	frames.clear();
+	frames.reserve(nFrames < 4096u ? nFrames : 4096u);
 
-	uint32_t pos, nextPos;
+	uint32_t pos = 0;
+	uint32_t nextPos = file.ReadUint32LE();
+	if (file.Is_Eos())
+	{
+		BinkCommon::LogError("Truncated Bink frame table");
+		return false;
+	}
 
-	nextPos = file.ReadUint32LE();
-	
 	for (uint32_t i = 0; i < nFrames; i++)
 	{
 		pos = nextPos;
+		VideoFrame vf;
 		if (i == nFrames - 1)
 		{
 			nextPos = fileSize;
-			frames[i].keyFrame = 0;
+			vf.keyFrame = 0;
 		}
 		else
 		{
 			nextPos = file.ReadUint32LE();
-			frames[i].keyFrame = pos & 1;
+			if (file.Is_Eos())
+			{
+				BinkCommon::LogError("Truncated Bink frame table");
+				return false;
+			}
+			vf.keyFrame = pos & 1;
 		}
 
-		pos &= ~1;
-		nextPos &= ~1;
+		pos &= ~1u;
+		const uint32_t nextOffset = nextPos & ~1u;
 
-		frames[i].offset = pos;
-		frames[i].size   = nextPos - pos;
+		if (nextOffset < pos || (nextOffset - pos) > (1u << 28))
+		{
+			BinkCommon::LogError("Invalid Bink frame table entry");
+			return false;
+		}
+
+		vf.offset = pos;
+		vf.size   = nextOffset - pos;
+		frames.push_back(vf);
 	}
 
 	// determine buffer sizes for audio tracks
-	file.Seek(frames[0].offset);
+	if (!file.Seek(frames[0].offset))
+	{
+		BinkCommon::LogError("Failed to seek to first Bink frame");
+		return false;
+	}
 
 	for (uint32_t trackIndex = 0; trackIndex < audioTracks.size(); trackIndex++)
 	{
 		// check for audio
 		uint32_t audioPacketSize = file.ReadUint32LE();
-			
+		if (file.Is_Eos())
+		{
+			BinkCommon::LogError("Truncated Bink audio header in frame 0");
+			return false;
+		}
+
 		if (audioPacketSize >= 4)
 		{
 			// size in bytes of largest decoded audio
 			uint32_t reportedSize = file.ReadUint32LE();
+			if (file.Is_Eos() || reportedSize > (1u << 26))
+			{
+				BinkCommon::LogError("Invalid Bink audio buffer size");
+				return false;
+			}
 
 			AudioTrack *track = audioTracks[trackIndex];
 
 			// size in bytes
 			track->bufferSize = reportedSize;
-			track->buffer = new uint8_t[reportedSize];
+			if (reportedSize > 0)
+			{
+				track->buffer = new uint8_t[reportedSize]();
+			}
 
-			// skip to next audio track (and -4 for reportedSize int we read) 
-			file.Skip(audioPacketSize-4);
+			// skip to next audio track (and -4 for reportedSize int we read)
+			if (!file.Skip(static_cast<int64_t>(audioPacketSize - 4u)))
+			{
+				BinkCommon::LogError("Truncated Bink audio packet in frame 0");
+				return false;
+			}
 		}
 		else
 		{
-			file.Skip(audioPacketSize);
+			if (!file.Skip(static_cast<int64_t>(audioPacketSize)))
+			{
+				BinkCommon::LogError("Truncated Bink audio packet in frame 0");
+				return false;
+			}
 		}
 	}
 
-	hasAlpha = videoFlags & kFlagAlpha;
+	hasAlpha = (videoFlags & kFlagAlpha) != 0;
 	swapPlanes = signature >= kBIKhID;
 
 	InitBundles();
 	InitTrees();
 
-	uint32_t width  = frameWidth;
-	uint32_t height = frameHeight;
-
 	// init plane memory
 	Plane newPlane;
-	planes.push_back(newPlane);
 
 	// luma plane
-	planes.back().Init(width, height);
+	planes.push_back(newPlane);
+	if (!planes.back().Init(frameWidth, frameHeight))
+	{
+		BinkCommon::LogError("Failed to initialize Bink luma plane");
+		return false;
+	}
 
-	// chroma planes
-	width  /= 2;
-	height /= 2;
+	// chroma planes (round up for odd frame dimensions)
+	const uint32_t chromaWidth  = (frameWidth + 1u) / 2u;
+	const uint32_t chromaHeight = (frameHeight + 1u) / 2u;
 
 	// 1
 	planes.push_back(newPlane);
-	planes.back().Init(width, height);
+	if (!planes.back().Init(chromaWidth, chromaHeight))
+	{
+		BinkCommon::LogError("Failed to initialize Bink chroma plane 1");
+		return false;
+	}
 
 	// 2
 	planes.push_back(newPlane);
-	planes.back().Init(width, height);
+	if (!planes.back().Init(chromaWidth, chromaHeight))
+	{
+		BinkCommon::LogError("Failed to initialize Bink chroma plane 2");
+		return false;
+	}
 
 	// alpha plane
 	if (hasAlpha)
 	{
-		width  *= 2;
-		height *= 2;
-
 		planes.push_back(newPlane);
-		planes.back().Init(width, height);
+		if (!planes.back().Init(frameWidth, frameHeight))
+		{
+			BinkCommon::LogError("Failed to initialize Bink alpha plane");
+			return false;
+		}
 	}
 
 	return true;
@@ -384,8 +557,27 @@ bool BinkDecoder::Open(const std::string &fileName)
 
 void BinkDecoder::GetNextFrame(YUVbuffer yuv)
 {
-	// seek to fame offset
-	file.Seek(frames[currentFrame].offset);
+	if (currentFrame >= nFrames)
+	{
+		return;
+	}
+
+	const uint32_t maxOutPlanes = (planes.size() < 3u) ? static_cast<uint32_t>(planes.size()) : 3u;
+
+	// seek to frame offset
+	if (!file.Seek(frames[currentFrame].offset))
+	{
+		for (uint32_t i = 0; i < maxOutPlanes; i++)
+		{
+			yuv[i].width  = planes[i].width;
+			yuv[i].height = planes[i].height;
+			yuv[i].pitch  = planes[i].pitch;
+			yuv[i].data   = planes[i].last;
+		}
+		currentFrame++;
+		return;
+	}
+
 	uint32_t frameSize = frames[currentFrame].size;
 
 	for (uint32_t trackIndex = 0; trackIndex < audioTracks.size(); trackIndex++)
@@ -393,16 +585,28 @@ void BinkDecoder::GetNextFrame(YUVbuffer yuv)
 		// reset bytes read per frame (we might not get any audio for this frame)
 		audioTracks[trackIndex]->bytesReadThisFrame = 0;
 
+		if (frameSize < 4u)
+		{
+			frameSize = 0;
+			break;
+		}
+
 		// check for audio
 		uint32_t audioPacketSize = file.ReadUint32LE();
+		if (file.Is_Eos() || audioPacketSize > frameSize - 4u)
+		{
+			frameSize = 0;
+			break;
+		}
 
-		frameSize -= 4 + audioPacketSize;
-			
-		if (audioPacketSize >= 4)
+		frameSize -= 4u + audioPacketSize;
+
+		if (audioPacketSize >= 4u)
 		{
 			uint32_t nSamples = file.ReadUint32LE();
+			(void)nSamples;
 
-			AudioPacket(trackIndex, audioPacketSize-4);
+			AudioPacket(trackIndex, audioPacketSize - 4u);
 		}
 		else
 		{
@@ -411,10 +615,13 @@ void BinkDecoder::GetNextFrame(YUVbuffer yuv)
 	}
 
 	// get video packet
-	VideoPacket(frameSize);
+	if (frameSize > 0)
+	{
+		VideoPacket(frameSize);
+	}
 
-	// set planes data
-	for (uint32_t i = 0; i < planes.size(); i++)
+	// set planes data (strictly cap to 3 YUV planes so hasAlpha never overflows YUVbuffer[3])
+	for (uint32_t i = 0; i < maxOutPlanes; i++)
 	{
 		yuv[i].width  = planes[i].width;
 		yuv[i].height = planes[i].height;

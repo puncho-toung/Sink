@@ -1,5 +1,7 @@
 #include "ConvVfs.h"
 
+#include "idlib/containers/SmfFormat.h"
+#include "lz4.h"
 #include "zlib.h"
 
 #include <algorithm>
@@ -54,6 +56,87 @@ inline int32_t ReadBEI32( const uint8_t* p )
 }
 
 static constexpr size_t kMaxInflateBytes = 512u * 1024u * 1024u;
+static constexpr uint16_t kCompResources = 0u;
+static constexpr uint16_t kCompSmfNone   = 0x5300u;
+static constexpr uint16_t kCompSmfLz4    = 0x5301u;
+
+void MountSmfFile( std::unordered_map<std::string, VfsEntry>& entries, const std::string& smfPath )
+{
+	std::ifstream f( fs::u8path( smfPath ), std::ios::binary | std::ios::ate );
+	if( !f )
+	{
+		return;
+	}
+	const std::streamoff fsz = f.tellg();
+	if( fsz < static_cast<std::streamoff>( sizeof( smfHeader_t ) ) )
+	{
+		return;
+	}
+	const uint64_t fileSize = static_cast<uint64_t>( fsz );
+	f.seekg( 0, std::ios::beg );
+
+	smfHeader_t hdr{};
+	if( !f.read( reinterpret_cast<char*>( &hdr ), sizeof( hdr ) ) )
+	{
+		return;
+	}
+	if( !SmfValidateHeader( hdr, fileSize ) )
+	{
+		return;
+	}
+	if( hdr.entryCount == 0u )
+	{
+		return;
+	}
+
+	smfIndexLayout_t layout{};
+	if( !SmfComputeIndexLayout( hdr.entryCount, hdr.stringPoolBytes, layout ) || layout.indexBytes == 0ULL )
+	{
+		return;
+	}
+
+	std::vector<uint8_t> slab( static_cast<size_t>( layout.indexBytes ) );
+	f.seekg( static_cast<std::streamoff>( hdr.indexOffset ), std::ios::beg );
+	if( !f.read( reinterpret_cast<char*>( slab.data() ), static_cast<std::streamsize>( slab.size() ) ) )
+	{
+		return;
+	}
+	if( !SmfValidateIndex( hdr, slab.data(), slab.size() ) )
+	{
+		return;
+	}
+
+	const smfEntry_t* smfEntries = reinterpret_cast<const smfEntry_t*>( slab.data() );
+	const char* stringPool       = reinterpret_cast<const char*>( slab.data() + layout.stringPoolRelOffset );
+
+	for( uint32_t i = 0u; i < hdr.entryCount; ++i )
+	{
+		const smfEntry_t& se = smfEntries[i];
+		if( se.compression != SMF_COMP_NONE && se.compression != SMF_COMP_LZ4_CHUNKED )
+		{
+			continue;
+		}
+		if( se.uncompressedSize > kMaxInflateBytes )
+		{
+			continue;
+		}
+		std::string rawName( stringPool + se.nameOffset, se.nameLen );
+		std::string cname = CanonicalPath( rawName );
+		if( cname.empty() )
+		{
+			continue;
+		}
+		VfsEntry e;
+		e.type              = VfsEntry::SourceType::Resources;
+		e.canonicalName     = cname;
+		e.containerPath     = smfPath;
+		e.offset            = se.dataOffset;
+		e.compressedSize    = se.storedSize;
+		e.uncompressedSize  = se.uncompressedSize;
+		e.compressionMethod = ( se.compression == SMF_COMP_NONE ) ? kCompSmfNone : kCompSmfLz4;
+		entries[cname]      = std::move( e );
+	}
+}
 
 fs::path PathFromUtf8( const std::string& p )
 {
@@ -355,7 +438,7 @@ void ConvVfs::MountLooseTree( const std::string& baseDir )
 			if( !entryEc && !rel.empty() )
 			{
 				std::string ext = FileExtensionLower( rel );
-				if( ext != ".pk4" && ext != ".resources" && ext != ".crc" )
+				if( ext != ".pk4" && ext != ".smf" && ext != ".resources" && ext != ".crc" )
 				{
 					std::string cname = CanonicalPath( rel );
 					if( !cname.empty() )
@@ -473,7 +556,50 @@ bool ConvVfs::MountDir( const std::string& baseDir, std::string& outErr )
 		MountPk4File( pk );
 	}
 
-	// 3. Loose files on disk have highest priority
+	// 3. Collect <dir>/*.smf and <dir>/maps/*.smf (Stage-2 precedence: loose > .smf > .pk4 > .resources)
+	auto collectDirSmfs = []( const fs::path& dir, std::vector<std::string>& outList )
+	{
+		std::error_code dirEc;
+		if( !fs::exists( dir, dirEc ) || !fs::is_directory( dir, dirEc ) )
+		{
+			return;
+		}
+		for( fs::directory_iterator it( dir, fs::directory_options::skip_permission_denied, dirEc );
+			 it != fs::directory_iterator(); )
+		{
+			std::error_code entryEc;
+			if( it->is_regular_file( entryEc ) && !entryEc )
+			{
+				std::string p = Utf8FromPath( it->path() );
+				if( EndsWithNoCase( p, ".smf" ) )
+				{
+					outList.push_back( p );
+				}
+			}
+			std::error_code stepEc;
+			it.increment( stepEc );
+			if( stepEc )
+			{
+				break;
+			}
+		}
+		std::sort( outList.begin(), outList.end() );
+	};
+
+	std::vector<std::string> rootSmfs;
+	std::vector<std::string> mapSmfs;
+	collectDirSmfs( basePath, rootSmfs );
+	collectDirSmfs( basePath / "maps", mapSmfs );
+	for( const std::string& s : rootSmfs )
+	{
+		MountSmfFile( m_entries, s );
+	}
+	for( const std::string& s : mapSmfs )
+	{
+		MountSmfFile( m_entries, s );
+	}
+
+	// 4. Loose files on disk have highest priority
 	MountLooseTree( baseDir );
 	return true;
 }
@@ -509,16 +635,87 @@ bool ConvVfs::ReadFile( const std::string& vpath, std::vector<uint8_t>& outBytes
 			return false;
 		}
 		const std::streamoff fsz = f.tellg();
-		if( fsz < 0 || e.offset > static_cast<uint64_t>( fsz ) ||
-			e.uncompressedSize > static_cast<uint64_t>( fsz ) - e.offset ||
-			e.uncompressedSize > kMaxInflateBytes )
+		if( fsz < 0 || e.uncompressedSize > kMaxInflateBytes )
+		{
+			return false;
+		}
+		const uint64_t fileSize = static_cast<uint64_t>( fsz );
+
+		if( e.compressionMethod == kCompSmfLz4 )
+		{
+			if( e.uncompressedSize == 0ULL || e.uncompressedSize > SMF_MAX_COMPRESSED_ENTRY_BYTES ||
+				e.compressedSize < 17ULL || e.offset > fileSize || e.compressedSize > fileSize - e.offset )
+			{
+				return false;
+			}
+			std::vector<uint8_t> comp( static_cast<size_t>( e.compressedSize ) );
+			f.seekg( static_cast<std::streamoff>( e.offset ), std::ios::beg );
+			if( !f.read( reinterpret_cast<char*>( comp.data() ), static_cast<std::streamsize>( comp.size() ) ) )
+			{
+				return false;
+			}
+			const uint32_t chunkSize = ReadLE32( comp.data() + 0u );
+			const uint32_t numChunks = ReadLE32( comp.data() + 4u );
+			const uint64_t tableBytes = 8ULL + ( static_cast<uint64_t>( numChunks ) + 1ULL ) * 4ULL;
+			if( tableBytes > comp.size() )
+			{
+				return false;
+			}
+			std::vector<uint32_t> offsets( static_cast<size_t>( numChunks ) + 1u );
+			for( uint32_t k = 0u; k <= numChunks; ++k )
+			{
+				offsets[k] = ReadLE32( comp.data() + 8u + static_cast<size_t>( k ) * 4u );
+			}
+			if( !SmfValidateLz4ChunkTable( e.uncompressedSize, e.compressedSize, chunkSize, numChunks, offsets.data() ) )
+			{
+				return false;
+			}
+			outBytes.resize( static_cast<size_t>( e.uncompressedSize ) );
+			for( uint32_t k = 0u; k < numChunks; ++k )
+			{
+				const uint32_t rawChunkLen = ( k + 1u < numChunks )
+					? SMF_LZ4_CHUNK_BYTES
+					: static_cast<uint32_t>( e.uncompressedSize - static_cast<uint64_t>( k ) * static_cast<uint64_t>( SMF_LZ4_CHUNK_BYTES ) );
+				const uint32_t curOff   = offsets[k];
+				const uint32_t chunkLen = offsets[k + 1u] - curOff;
+				uint8_t* dstChunk       = outBytes.data() + static_cast<size_t>( k ) * static_cast<size_t>( SMF_LZ4_CHUNK_BYTES );
+				if( chunkLen == rawChunkLen )
+				{
+					std::memcpy( dstChunk, comp.data() + curOff, rawChunkLen );
+				}
+				else
+				{
+					const int dec = LZ4_decompress_safe(
+						reinterpret_cast<const char*>( comp.data() + curOff ),
+						reinterpret_cast<char*>( dstChunk ),
+						static_cast<int>( chunkLen ),
+						static_cast<int>( rawChunkLen ) );
+					if( dec != static_cast<int>( rawChunkLen ) )
+					{
+						return false;
+					}
+				}
+			}
+			return true;
+		}
+
+		// Legacy .resources or SMF_COMP_NONE (STORE)
+		if( e.compressionMethod != kCompResources && e.compressionMethod != kCompSmfNone )
+		{
+			return false;
+		}
+		if( e.uncompressedSize == 0ULL )
+		{
+			outBytes.clear();
+			return true;
+		}
+		if( e.offset > fileSize || e.uncompressedSize > fileSize - e.offset )
 		{
 			return false;
 		}
 		outBytes.resize( static_cast<size_t>( e.uncompressedSize ) );
 		f.seekg( static_cast<std::streamoff>( e.offset ), std::ios::beg );
-		if( e.uncompressedSize > 0 &&
-			!f.read( reinterpret_cast<char*>( outBytes.data() ), static_cast<std::streamsize>( e.uncompressedSize ) ) )
+		if( !f.read( reinterpret_cast<char*>( outBytes.data() ), static_cast<std::streamsize>( e.uncompressedSize ) ) )
 		{
 			return false;
 		}
@@ -623,7 +820,8 @@ bool ConvVfs::ResolveModel( const std::string& requestedPath, std::string& outRe
 	{
 		outResolvedVfsPath = canon;
 		std::string ext = FileExtensionLower( canon );
-		outIsBinary = ( ext == ".bmd5mesh" || ext == ".blwo" || ext == ".base" || ext == ".bma" || ext == ".bobj" );
+		outIsBinary = ( ext == ".bmd5mesh" || ext == ".blwo" || ext == ".base" || ext == ".bma" || ext == ".bobj" ||
+			ext == ".bflt" || ext == ".bglb" || ext == ".bgltf" );
 		return true;
 	}
 

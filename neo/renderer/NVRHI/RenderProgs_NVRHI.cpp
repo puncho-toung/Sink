@@ -35,6 +35,8 @@ If you have questions concerning this license or the applicable additional terms
 #include <ShaderMake/ShaderBlob.h>
 #include <sys/DeviceManager.h>
 
+extern idCVar r_skinCompute;
+
 
 /*
 ========================
@@ -227,7 +229,7 @@ void idRenderProgManager::LoadShader( shader_t& shader )
 	ShaderMake::ShaderConstant* shaderConstant( nullptr );
 
 	nvrhi::ShaderHandle shaderHandle = createShaderPermutation( device, descCopy, shaderBlob.data, shaderBlob.size,
-									   ( constants.Num() > 0 ) ? &constants[0] : shaderConstant, uint32_t( constants.Num() ) );
+									   ( constants.Num() > 0 ) ? &constants[0] : shaderConstant, uint32_t( constants.Num() ), !shader.optional );
 
 	shader.handle = shaderHandle;
 
@@ -360,6 +362,72 @@ void idRenderProgManager::LoadProgram( const int programIndex, const int vertexS
 							   shaders[prog.vertexShaderIndex].handle );
 	}
 	prog.bindingLayouts = bindingLayouts[prog.bindingLayoutType];
+
+	// WP-SK2 (O2-5): defer optional USE_PRESKINNED=1 VS variant + 32-B input layout until r_skinCompute is enabled
+	prog.preSkinnedVertexShaderIndex = -1;
+	prog.preSkinnedInputLayout = nullptr;
+	prog.preSkinnedResolved = false;
+}
+
+bool idRenderProgManager::EnsurePreSkinnedVariant( int progIndex )
+{
+	if( progIndex < 0 || progIndex >= renderProgs.Num() )
+	{
+		return false;
+	}
+	renderProg_t& prog = renderProgs[progIndex];
+	if( prog.preSkinnedResolved )
+	{
+		return ( prog.preSkinnedVertexShaderIndex >= 0 &&
+				 prog.preSkinnedVertexShaderIndex < shaders.Num() &&
+				 shaders[prog.preSkinnedVertexShaderIndex].handle != nullptr &&
+				 prog.preSkinnedInputLayout != nullptr );
+	}
+	if( !r_skinCompute.GetBool() )
+	{
+		return false;
+	}
+	prog.preSkinnedResolved = true;
+	prog.preSkinnedVertexShaderIndex = -1;
+	prog.preSkinnedInputLayout = nullptr;
+
+	const int vertexShaderIndex = prog.vertexShaderIndex;
+	if( device != nullptr &&
+		R_IsSkinnedBindingLayout( prog.bindingLayoutType ) &&
+		vertexShaderIndex >= 0 && vertexShaderIndex < shaders.Num() &&
+		shaders[vertexShaderIndex].handle != nullptr )
+	{
+		const idStr vsName = shaders[vertexShaderIndex].name;
+		const idStr preSkinSuffix = shaders[vertexShaderIndex].nameOutSuffix + "_preskinned";
+		const bool isBuiltin = prog.builtin;
+		idList<shaderMacro_t> preSkinMacros;
+		const idList<shaderMacro_t>& srcMacros = shaders[vertexShaderIndex].macros;
+		for( int m = 0; m < srcMacros.Num(); m++ )
+		{
+			if( srcMacros[m].name.Cmp( "USE_SKIN_VS_OPT" ) != 0 && srcMacros[m].name.Cmp( "USE_PRESKINNED" ) != 0 )
+			{
+				preSkinMacros.Append( srcMacros[m] );
+			}
+		}
+		preSkinMacros.Append( shaderMacro_t( "USE_PRESKINNED", "1" ) );
+
+		const int preSkinVsIdx = FindOptionalShader( vsName.c_str(), SHADER_STAGE_VERTEX, preSkinSuffix.c_str(), preSkinMacros, isBuiltin, LAYOUT_DRAW_VERT_PRESKINNED );
+		if( preSkinVsIdx >= 0 && preSkinVsIdx < shaders.Num() && shaders[preSkinVsIdx].handle != nullptr )
+		{
+			renderProg_t& progOut = renderProgs[progIndex];
+			progOut.preSkinnedVertexShaderIndex = preSkinVsIdx;
+			progOut.preSkinnedInputLayout = device->createInputLayout(
+												&vertexLayoutDescs[LAYOUT_DRAW_VERT_PRESKINNED][0],
+												vertexLayoutDescs[LAYOUT_DRAW_VERT_PRESKINNED].Num(),
+												shaders[preSkinVsIdx].handle );
+		}
+	}
+
+	const renderProg_t& progCheck = renderProgs[progIndex];
+	return ( progCheck.preSkinnedVertexShaderIndex >= 0 &&
+			 progCheck.preSkinnedVertexShaderIndex < shaders.Num() &&
+			 shaders[progCheck.preSkinnedVertexShaderIndex].handle != nullptr &&
+			 progCheck.preSkinnedInputLayout != nullptr );
 }
 
 /*
@@ -397,11 +465,12 @@ int	 idRenderProgManager::FindProgram( const char* name, int vIndex, int fIndex,
 		}
 	}
 
+	const bool isSkinned = R_IsSkinnedBindingLayout( bindingType );
 	renderProg_t program;
 	program.name = name;
-	program.vertexLayout = LAYOUT_DRAW_VERT;
+	program.vertexLayout = ( isSkinned && r_skinVsOpt.GetBool() ) ? LAYOUT_DRAW_VERT_SKINNED : LAYOUT_DRAW_VERT;
 	program.bindingLayoutType = bindingType;
-	program.usesJoints = ( bindingType == BINDING_LAYOUT_POST_PROCESS_INGAME_SKINNED );
+	program.usesJoints = isSkinned;
 	int index = renderProgs.Append( program );
 	LoadProgram( index, vIndex, fIndex );
 	return index;
@@ -438,6 +507,12 @@ void idRenderProgManager::KillAllShaders()
 		{
 			shaders[i].handle.Reset();
 		}
+	}
+	for( int i = 0; i < renderProgs.Num(); i++ )
+	{
+		renderProgs[i].preSkinnedInputLayout.Reset();
+		renderProgs[i].preSkinnedVertexShaderIndex = -1;
+		renderProgs[i].preSkinnedResolved = false;
 	}
 }
 
@@ -495,7 +570,8 @@ void idRenderProgManager::SelectUniforms( renderParmSet_t* renderParmSet, int bi
 	{
 		case renderParmSet0:
 		{
-			for( int i = 0; i < rpMinimalSet0.Num(); i++ )
+			const int numParms = Min( rpMinimalSet0.Num(), ( int )( layoutTypeAttributes[bindingLayoutType].rpBufSize / sizeof( idVec4 ) ) );
+			for( int i = 0; i < numParms; i++ )
 			{
 				memcpy( &renderParmSet->nominalSet[i], &uniforms[rpMinimalSet0[i]], sizeof( idVec4 ) );
 			}

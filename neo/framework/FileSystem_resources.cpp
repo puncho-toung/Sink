@@ -764,7 +764,7 @@ int idFileSystemLocal::AddUnique( const char* name, idStrList& list, idHashIndex
 {
 	int i, hashKey;
 
-	hashKey = hashIndex.GenerateKey( name );
+	hashKey = hashIndex.GenerateKey( name, false );
 	for( i = hashIndex.First( hashKey ); i >= 0; i = hashIndex.Next( i ) )
 	{
 		if( list[i].Icmp( name ) == 0 )
@@ -775,6 +775,34 @@ int idFileSystemLocal::AddUnique( const char* name, idStrList& list, idHashIndex
 	i = list.Append( name );
 	hashIndex.Add( hashKey, i );
 	return i;
+}
+
+static void FS_NormalizeListDir( const char* relativePath, idStrStatic< MAX_OSPATH >& out )
+{
+	out.Empty();
+	if( relativePath == NULL )
+	{
+		return;
+	}
+	const char* s = relativePath;
+	while( *s == '/' || *s == '\\' )
+	{
+		++s;
+	}
+	int len = ( int )strlen( s );
+	while( len > 0 && ( s[ len - 1 ] == '/' || s[ len - 1 ] == '\\' ) )
+	{
+		--len;
+	}
+	if( len == 1 && s[ 0 ] == '.' )
+	{
+		return;
+	}
+	if( len > 0 )
+	{
+		out.CopyRange( s, 0, Min( len, MAX_OSPATH - 1 ) );
+		out.BackSlashesToSlashes();
+	}
 }
 
 /*
@@ -814,6 +842,11 @@ When 'sort' is true only the new files added to the list are sorted.
 */
 int idFileSystemLocal::GetFileList( const char* relativePath, const idStrList& extensions, idStrList& list, idHashIndex& hashIndex, bool fullRelativePath, bool allowSubdirsForResourcePaks, const char* gamedir )
 {
+	return GetFileListInternal( relativePath, extensions, list, hashIndex, fullRelativePath, allowSubdirsForResourcePaks, gamedir, true );
+}
+
+int idFileSystemLocal::GetFileListInternal( const char* relativePath, const idStrList& extensions, idStrList& list, idHashIndex& hashIndex, bool fullRelativePath, bool allowSubdirsForResourcePaks, const char* gamedir, bool includeSmf )
+{
 	if( !IsInitialized() )
 	{
 		common->FatalError( "Filesystem call made without initialization\n" );
@@ -829,10 +862,10 @@ int idFileSystemLocal::GetFileList( const char* relativePath, const idStrList& e
 		return 0;
 	}
 
-	//puncho start - MP-A5 (K21a): layer by layer, top down; inside a layer .resources, then .pk4, then loose files
+	//puncho start - MP-A5 (K21a): layer by layer, top down; inside a layer .resources, then .smf, then loose files
 	for( int layer = layerNames.Num() - 1; layer >= 0; layer-- )
 	{
-		GetLayerFileList( relativePath, extensions, list, hashIndex, fullRelativePath, allowSubdirsForResourcePaks, gamedir, layer );
+		GetLayerFileListInternal( relativePath, extensions, list, hashIndex, fullRelativePath, allowSubdirsForResourcePaks, gamedir, layer, includeSmf );
 	}
 
 	return list.Num();
@@ -847,8 +880,16 @@ One layer's part of GetFileList
 */
 void idFileSystemLocal::GetLayerFileList( const char* relativePath, const idStrList& extensions, idStrList& list, idHashIndex& hashIndex, bool fullRelativePath, bool allowSubdirsForResourcePaks, const char* gamedir, int layer )
 {
+	GetLayerFileListInternal( relativePath, extensions, list, hashIndex, fullRelativePath, allowSubdirsForResourcePaks, gamedir, layer, true );
+}
+
+void idFileSystemLocal::GetLayerFileListInternal( const char* relativePath, const idStrList& extensions, idStrList& list, idHashIndex& hashIndex, bool fullRelativePath, bool allowSubdirsForResourcePaks, const char* gamedir, int layer, bool includeSmf )
+{
 	//puncho end
-	int pathLength = strlen( relativePath );
+	idStrStatic< MAX_OSPATH > normPath;
+	FS_NormalizeListDir( relativePath, normPath );
+	const char* normDir = normPath.c_str();
+	int pathLength = normPath.Length();
 	if( pathLength )
 	{
 		pathLength++;	// for the trailing '/'
@@ -861,6 +902,10 @@ void idFileSystemLocal::GetLayerFileList( const char* relativePath, const idStrL
 		{
 			const searchpath_t& searchpath = fileSystemLocal.searchPaths[sp];
 			if( searchpath.layer != layer )	//puncho - MP-A5 (K21a)
+			{
+				continue;
+			}
+			if( gamedir != NULL && gamedir[0] != 0 && searchpath.gamedir.Icmp( gamedir ) != 0 )
 			{
 				continue;
 			}
@@ -878,7 +923,7 @@ void idFileSystemLocal::GetLayerFileList( const char* relativePath, const idStrL
 					}
 
 					// check for a path match without the trailing '/'
-					if( pathLength && idStr::Icmpn( rt.filename, relativePath, pathLength - 1 ) != 0 )
+					if( pathLength && idStr::Icmpn( rt.filename, normDir, pathLength - 1 ) != 0 )
 					{
 						continue;
 					}
@@ -923,9 +968,9 @@ void idFileSystemLocal::GetLayerFileList( const char* relativePath, const idStrL
 					}
 
 					// unique the match
-					if( fullRelativePath )
+					if( fullRelativePath && !normPath.IsEmpty() )
 					{
-						idStr work = relativePath;
+						idStr work = normDir;
 						work += "/";
 						work += rt.filename.c_str() + pathLength;
 						work.StripTrailing( '/' );
@@ -943,95 +988,39 @@ void idFileSystemLocal::GetLayerFileList( const char* relativePath, const idStrL
 		}
 	}
 
-	// RB: .pk4 file support
-	if( UsingZipFiles() )
+	// WP-SMF1: sorted-TOC O(log N + K) listing for mounted .smf packs
+	if( includeSmf && UsingSmfFiles() )
 	{
+		struct smfEmitCtx_t
+		{
+			const idFileSystemLocal*	fs;
+			idStrList*					list;
+			idHashIndex*				hashIndex;
+		};
+		smfEmitCtx_t emitCtx = { this, &list, &hashIndex };
+		auto emitFn = []( const char* path, void* user )
+		{
+			smfEmitCtx_t* ctx = static_cast<smfEmitCtx_t*>( user );
+			ctx->fs->AddUnique( path, *ctx->list, *ctx->hashIndex );
+		};
+
 		for( int sp = fileSystemLocal.searchPaths.Num() - 1; sp >= 0; sp-- )
 		{
 			const searchpath_t& searchpath = fileSystemLocal.searchPaths[sp];
-			if( searchpath.layer != layer )	//puncho - MP-A5 (K21a)
+			if( searchpath.layer != layer )
 			{
 				continue;
 			}
-			int idx = searchpath.zipFiles.Num() - 1;
-			while( idx >= 0 )
+			if( gamedir != NULL && gamedir[0] != 0 && searchpath.gamedir.Icmp( gamedir ) != 0 )
 			{
-				for( int i = 0; i < searchpath.zipFiles[ idx ]->cacheTable.Num(); i++ )
-				{
-					idZipCacheEntry& rt = searchpath.zipFiles[ idx ]->cacheTable[ i ];
-					// if the name is not long anough to at least contain the path
-
-					if( rt.filename.Length() <= pathLength )
-					{
-						continue;
-					}
-
-					// check for a path match without the trailing '/'
-					if( pathLength && idStr::Icmpn( rt.filename, relativePath, pathLength - 1 ) != 0 )
-					{
-						continue;
-					}
-
-					// ensure we have a path, and not just a filename containing the path
-					if( rt.filename[ pathLength ] == '\0' || ( pathLength && rt.filename[pathLength - 1] != '/' ) )
-					{
-						continue;
-					}
-
-					// make sure the file is not in a subdirectory
-					int j = pathLength;
-
-					// RB: expose this to an option for exportModelsToTrenchBroom
-					// so it doesn't break loading of sounds
-					if( !allowSubdirsForResourcePaks )
-					{
-						for( ; rt.filename[j + 1] != '\0'; j++ )
-						{
-							if( rt.filename[ j ] == '/' )
-							{
-								break;
-							}
-						}
-						if( rt.filename[ j + 1 ] )
-						{
-							continue;
-						}
-					}
-
-					// check for extension match
-					for( j = 0; j < extensions.Num(); j++ )
-					{
-						if( rt.filename.Length() >= extensions[j].Length() && extensions[j].Icmp( rt.filename.c_str() +   rt.filename.Length() - extensions[j].Length() ) == 0 )
-						{
-							break;
-						}
-					}
-					if( j >= extensions.Num() )
-					{
-						continue;
-					}
-
-					// unique the match
-					if( fullRelativePath )
-					{
-						idStr work = relativePath;
-						work += "/";
-						work += rt.filename.c_str() + pathLength;
-						work.StripTrailing( '/' );
-						AddUnique( work, list, hashIndex );
-					}
-					else
-					{
-						idStr work = rt.filename.c_str() + pathLength;
-						work.StripTrailing( '/' );
-						AddUnique( work, list, hashIndex );
-					}
-				}
-				idx--;
+				continue;
+			}
+			for( int idx = searchpath.smfFiles.Num() - 1; idx >= 0; idx-- )
+			{
+				searchpath.smfFiles[ idx ]->ListFiles( normDir, extensions, fullRelativePath, allowSubdirsForResourcePaks, emitFn, &emitCtx );
 			}
 		}
 	}
-	// RB end
 
 	// search through the path, one element at a time, adding to list
 	for( int sp = searchPaths.Num() - 1; sp >= 0; sp-- )
@@ -1048,7 +1037,11 @@ void idFileSystemLocal::GetLayerFileList( const char* relativePath, const idStrL
 			}
 		}
 
-		idStr netpath = BuildOSPath( searchPaths[sp].path, searchPaths[sp].gamedir, relativePath );
+		idStr netpath = BuildOSPath( searchPaths[sp].path, searchPaths[sp].gamedir, normDir );
+		if( normPath.IsEmpty() )
+		{
+			netpath.StripTrailing( PATHSEPARATOR_CHAR );
+		}
 
 		for( int i = 0; i < extensions.Num(); i++ )
 		{
@@ -1067,9 +1060,9 @@ void idFileSystemLocal::GetLayerFileList( const char* relativePath, const idStrL
 			for( int j = 0; j < sysFiles.Num(); j++ )
 			{
 				// unique the match
-				if( fullRelativePath )
+				if( fullRelativePath && !normPath.IsEmpty() )
 				{
-					idStr work = relativePath;
+					idStr work = normDir;
 					work += "/";
 					work += sysFiles[j];
 					AddUnique( work, list, hashIndex );
@@ -1110,18 +1103,20 @@ idFileList* idFileSystemLocal::ListFiles( const char* relativePath, const char* 
 
 /*
 ===============
-idFileSystemLocal::GetFileListTree
+idFileSystemLocal::GetFileListTree_r
+
+Recursive folder walk for loose, .pk4, and .resources (skips .smf, which is swept once O(log N + K) by GetFileListTree).
 ===============
 */
-int idFileSystemLocal::GetFileListTree( const char* relativePath, const idStrList& extensions, idStrList& list, idHashIndex& hashIndex, bool allowSubdirsForResourcePaks, const char* gamedir )
+int idFileSystemLocal::GetFileListTree_r( const char* relativePath, const idStrList& extensions, idStrList& list, idHashIndex& hashIndex, bool allowSubdirsForResourcePaks, const char* gamedir )
 {
 	int i;
 	idStrList slash, folders( 128 );
 	idHashIndex folderHashIndex( 1024, 128 );
 
-	// recurse through the subdirectories
+	// recurse through the subdirectories (skip .smf inside per-folder recursion)
 	slash.Append( "/" );
-	GetFileList( relativePath, slash, folders, folderHashIndex, true, allowSubdirsForResourcePaks, gamedir );
+	GetFileListInternal( relativePath, slash, folders, folderHashIndex, true, allowSubdirsForResourcePaks, gamedir, false );
 	for( i = 0; i < folders.Num(); i++ )
 	{
 		if( folders[i][0] == '.' )
@@ -1132,11 +1127,74 @@ int idFileSystemLocal::GetFileListTree( const char* relativePath, const idStrLis
 		{
 			continue;
 		}
-		GetFileListTree( folders[i], extensions, list, hashIndex, allowSubdirsForResourcePaks, gamedir );
+		GetFileListTree_r( folders[i], extensions, list, hashIndex, allowSubdirsForResourcePaks, gamedir );
 	}
 
-	// list files in the current directory
-	GetFileList( relativePath, extensions, list, hashIndex, true, allowSubdirsForResourcePaks, gamedir );
+	// list files in the current directory (skip .smf inside per-folder recursion)
+	GetFileListInternal( relativePath, extensions, list, hashIndex, true, allowSubdirsForResourcePaks, gamedir, false );
+
+	return list.Num();
+}
+
+/*
+===============
+idFileSystemLocal::GetFileListTree
+===============
+*/
+int idFileSystemLocal::GetFileListTree( const char* relativePath, const idStrList& extensions, idStrList& list, idHashIndex& hashIndex, bool allowSubdirsForResourcePaks, const char* gamedir )
+{
+	if( !IsInitialized() )
+	{
+		common->FatalError( "Filesystem call made without initialization\n" );
+	}
+	if( !extensions.Num() || !relativePath )
+	{
+		return 0;
+	}
+
+	idStrStatic< MAX_OSPATH > normPath;
+	FS_NormalizeListDir( relativePath, normPath );
+
+	// Run loose / .pk4 / .resources tree walk FIRST so exact loose mod casing on Linux is preserved
+	// before case-insensitive AddUnique absorbs lowercased .smf entries.
+	GetFileListTree_r( normPath.c_str(), extensions, list, hashIndex, allowSubdirsForResourcePaks, gamedir );
+
+	// Run idSmfContainer::ListFilesTree ONCE per layer (O(log N + K) sorted sweep)
+	if( UsingSmfFiles() )
+	{
+		struct smfEmitCtx_t
+		{
+			const idFileSystemLocal*	fs;
+			idStrList*					list;
+			idHashIndex*				hashIndex;
+		};
+		smfEmitCtx_t emitCtx = { this, &list, &hashIndex };
+		auto emitFn = []( const char* path, void* user )
+		{
+			smfEmitCtx_t* ctx = static_cast<smfEmitCtx_t*>( user );
+			ctx->fs->AddUnique( path, *ctx->list, *ctx->hashIndex );
+		};
+
+		for( int layer = layerNames.Num() - 1; layer >= 0; layer-- )
+		{
+			for( int sp = searchPaths.Num() - 1; sp >= 0; sp-- )
+			{
+				const searchpath_t& searchpath = searchPaths[sp];
+				if( searchpath.layer != layer )
+				{
+					continue;
+				}
+				if( gamedir != NULL && gamedir[0] != 0 && searchpath.gamedir.Icmp( gamedir ) != 0 )
+				{
+					continue;
+				}
+				for( int idx = searchpath.smfFiles.Num() - 1; idx >= 0; idx-- )
+				{
+					searchpath.smfFiles[ idx ]->ListFilesTree( normPath.c_str(), extensions, emitFn, &emitCtx );
+				}
+			}
+		}
+	}
 
 	return list.Num();
 }
@@ -1402,10 +1460,10 @@ void idFileSystemLocal::Path_f( const idCmdArgs& args )
 
 		common->Printf( "%s/%s (layer %d)\n", search.path.c_str(), search.gamedir.c_str(), search.layer );	//puncho - MP-A5 (K40)
 
-		int idx = search.zipFiles.Num() - 1;
+		int idx = search.smfFiles.Num() - 1;
 		while( idx >= 0 )
 		{
-			common->Printf( "%s (%i files)\n", search.zipFiles[idx]->GetFileName(), search.zipFiles[idx]->GetNumFileResources() );
+			common->Printf( "%s/%s/%s (%u files)\n", search.path.c_str(), search.gamedir.c_str(), search.smfFiles[idx]->GetFileName(), search.smfFiles[idx]->GetNumEntries() );
 			idx--;
 		}
 
@@ -1567,11 +1625,13 @@ int idFileSystemLocal::FindLayerShadows( idStrList& paths, idList<int>& pathLaye
 		idStr osPath = BuildOSPath( search.path, search.gamedir, "" );
 		osPath.StripTrailing( PATHSEPARATOR_CHAR );
 		ListLayerFiles_r( osPath, "", files, hashIndex );
-		for( int i = 0; i < search.zipFiles.Num(); i++ )
+		for( int i = 0; i < search.smfFiles.Num(); i++ )
 		{
-			for( int j = 0; j < search.zipFiles[i]->cacheTable.Num(); j++ )
+			const idSmfContainer* smf = search.smfFiles[i];
+			const uint32_t count = smf->GetNumEntries();
+			for( uint32_t j = 0; j < count; j++ )
 			{
-				AddUnique( search.zipFiles[i]->cacheTable[j].filename, files, hashIndex );
+				AddUnique( smf->GetEntryName( ( int )j ), files, hashIndex );
 			}
 		}
 		for( int i = 0; i < search.resourceFiles.Num(); i++ )
@@ -1593,7 +1653,7 @@ int idFileSystemLocal::FindLayerShadows( idStrList& paths, idList<int>& pathLaye
 	{
 		idStr ext;
 		files[i].ExtractFileExtension( ext );
-		if( ext.Icmp( "pk4" ) == 0 || ext.Icmp( "resources" ) == 0 )
+		if( ext.Icmp( "pk4" ) == 0 || ext.Icmp( "smf" ) == 0 || ext.Icmp( "resources" ) == 0 )
 		{
 			continue;
 		}

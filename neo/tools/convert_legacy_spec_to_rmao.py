@@ -94,6 +94,7 @@ import sys
 import tempfile
 import time
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
@@ -1085,8 +1086,195 @@ def build_resources(entries: List[Tuple[str, bytes]]) -> bytes:
     return struct.pack(">III", RESOURCE_FILE_MAGIC, 12 + len(body), len(table)) + bytes(body) + bytes(table)
 
 
+# ----------------------------------------------------------------------------------------
+# SMF1 outer pack container + pure-Python raw LZ4 block decoder (zero pip dependencies)
+# ----------------------------------------------------------------------------------------
+SMF_MAGIC = b"SMF1"
+SMF_HEADER_STRUCT = struct.Struct("<4sHHIIQQQQIIII")
+SMF_ENTRY_STRUCT = struct.Struct("<QQQqIIIHBB")
+assert SMF_HEADER_STRUCT.size == 64 and SMF_ENTRY_STRUCT.size == 48
+SMF_COMP_NONE = 0
+SMF_COMP_LZ4_CHUNKED = 1
+SMF_LZ4_CHUNK_BYTES = 65536
+
+
+def lz4_decompress_block(src: bytes, expected_size: int) -> bytes:
+    """Pure-Python raw LZ4 block decoder (zero pip dependencies)."""
+    if expected_size == 0:
+        return b""
+    out = bytearray()
+    pos = 0
+    end = len(src)
+    while pos < end:
+        token = src[pos]
+        pos += 1
+        lit_len = token >> 4
+        if lit_len == 15:
+            while True:
+                if pos >= end:
+                    raise ValueError("truncated LZ4 literal length")
+                b = src[pos]
+                pos += 1
+                lit_len += b
+                if b != 255:
+                    break
+        if pos + lit_len > end or len(out) + lit_len > expected_size:
+            raise ValueError("LZ4 literal out of bounds")
+        if lit_len:
+            out.extend(src[pos:pos + lit_len])
+            pos += lit_len
+        if pos >= end:
+            break
+        if pos + 2 > end:
+            raise ValueError("truncated LZ4 match offset")
+        offset = src[pos] | (src[pos + 1] << 8)
+        pos += 2
+        if offset == 0 or offset > len(out):
+            raise ValueError("invalid LZ4 match offset %d" % offset)
+        match_len = (token & 0x0F) + 4
+        if (token & 0x0F) == 15:
+            while True:
+                if pos >= end:
+                    raise ValueError("truncated LZ4 match length")
+                b = src[pos]
+                pos += 1
+                match_len += b
+                if b != 255:
+                    break
+        if len(out) + match_len > expected_size:
+            raise ValueError("LZ4 match output overflow")
+        start = len(out) - offset
+        if offset >= match_len:
+            out.extend(out[start:start + match_len])
+        else:
+            for _ in range(match_len):
+                out.append(out[start])
+                start += 1
+    if len(out) != expected_size:
+        raise ValueError("LZ4 decoded size mismatch: got %d expected %d" % (len(out), expected_size))
+    return bytes(out)
+
+
+class SmfContainer:
+    """Read-only SMF1 outer pack parser supporting SMF_COMP_NONE and SMF_COMP_LZ4_CHUNKED."""
+
+    def __init__(self, path: str):
+        self.path = path
+        self.entries: List[Tuple[str, int, int, int, int]] = []
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            file_size = fh.tell()
+            if file_size < SMF_HEADER_STRUCT.size:
+                raise ValueError("%s: truncated SMF header" % path)
+            fh.seek(0)
+            hdr_bytes = fh.read(SMF_HEADER_STRUCT.size)
+            (magic, version, pack_flags, entry_count, hash_slot_count,
+             total_bytes, index_offset, index_bytes, data_start,
+             string_pool_bytes, _content_crc, index_crc, header_crc) = SMF_HEADER_STRUCT.unpack(hdr_bytes)
+            if magic != SMF_MAGIC:
+                raise ValueError("%s: invalid SMF magic %r" % (path, magic))
+            if version != 1:
+                raise ValueError("%s: unsupported SMF version %d" % (path, version))
+            if (zlib.crc32(hdr_bytes[:60]) & 0xFFFFFFFF) != header_crc:
+                raise ValueError("%s: SMF headerCRC32 mismatch" % path)
+            if (pack_flags & 1) == 0 or index_offset != 64 or total_bytes != file_size or data_start > total_bytes:
+                raise ValueError("%s: invalid SMF header layout" % path)
+            if entry_count == 0:
+                return
+            fh.seek(index_offset)
+            slab = fh.read(index_bytes)
+            if len(slab) != index_bytes:
+                raise ValueError("%s: truncated SMF index slab" % path)
+            if (zlib.crc32(slab) & 0xFFFFFFFF) != index_crc:
+                raise ValueError("%s: SMF indexCRC32 mismatch" % path)
+        entries_bytes = entry_count * SMF_ENTRY_STRUCT.size
+        hash_rel_off = (entries_bytes + 63) & ~63
+        hash_bytes = hash_slot_count * 8
+        str_rel_off = (hash_rel_off + hash_bytes + 63) & ~63
+        if str_rel_off + string_pool_bytes != index_bytes:
+            raise ValueError("%s: SMF index layout mismatch" % path)
+        for i in range(entry_count):
+            (data_off, uncomp_sz, stored_sz, _ts, name_off,
+             _uncomp_crc, _stored_crc, name_len, comp, _flags) = SMF_ENTRY_STRUCT.unpack_from(slab, i * 48)
+            if comp not in (SMF_COMP_NONE, SMF_COMP_LZ4_CHUNKED):
+                continue
+            name_start = str_rel_off + name_off
+            name = slab[name_start:name_start + name_len].decode("latin-1")
+            self.entries.append((name, data_off, uncomp_sz, stored_sz, comp))
+
+    @staticmethod
+    def read_entry(path: str, data_off: int, uncomp_sz: int, stored_sz: int, comp: int) -> bytes:
+        if uncomp_sz == 0:
+            return b""
+        with open(path, "rb") as fh:
+            fh.seek(data_off)
+            raw = fh.read(stored_sz)
+        if len(raw) != stored_sz:
+            raise IOError("short read from %s at %d" % (path, data_off))
+        if comp == SMF_COMP_NONE:
+            return raw
+        if comp != SMF_COMP_LZ4_CHUNKED:
+            raise ValueError("unsupported SMF compression %d in %s" % (comp, path))
+        if stored_sz < 17:
+            raise ValueError("truncated SMF LZ4 payload in %s" % path)
+        chunk_size, num_chunks = struct.unpack_from("<II", raw, 0)
+        expected_chunks = (uncomp_sz + SMF_LZ4_CHUNK_BYTES - 1) // SMF_LZ4_CHUNK_BYTES
+        if chunk_size != SMF_LZ4_CHUNK_BYTES or num_chunks != expected_chunks:
+            raise ValueError("invalid SMF LZ4 chunk header in %s" % path)
+        table_bytes = 8 + (num_chunks + 1) * 4
+        if table_bytes > stored_sz:
+            raise ValueError("SMF LZ4 offset table exceeds stored size in %s" % path)
+        offsets = struct.unpack_from("<%dI" % (num_chunks + 1), raw, 8)
+        if offsets[0] != table_bytes or offsets[num_chunks] != stored_sz:
+            raise ValueError("invalid SMF LZ4 chunk offset endpoints in %s" % path)
+        parts: List[bytes] = []
+        for k in range(num_chunks):
+            raw_chunk_len = SMF_LZ4_CHUNK_BYTES if (k + 1 < num_chunks) else (uncomp_sz - k * SMF_LZ4_CHUNK_BYTES)
+            c0, c1 = offsets[k], offsets[k + 1]
+            chunk_len = c1 - c0
+            if chunk_len <= 0 or chunk_len > raw_chunk_len or c1 > stored_sz:
+                raise ValueError("invalid SMF LZ4 chunk bounds in %s" % path)
+            if chunk_len == raw_chunk_len:
+                parts.append(raw[c0:c1])
+            else:
+                parts.append(lz4_decompress_block(raw[c0:c1], raw_chunk_len))
+        return b"".join(parts)
+
+    @staticmethod
+    def read_entry_head(path: str, data_off: int, uncomp_sz: int, stored_sz: int, comp: int, n: int) -> bytes:
+        if n <= 0 or uncomp_sz == 0:
+            return b""
+        if comp == SMF_COMP_NONE:
+            with open(path, "rb") as fh:
+                fh.seek(data_off)
+                return fh.read(min(n, uncomp_sz))
+        if comp == SMF_COMP_LZ4_CHUNKED and n <= SMF_LZ4_CHUNK_BYTES:
+            with open(path, "rb") as fh:
+                fh.seek(data_off)
+                hdr4 = fh.read(16)
+                if len(hdr4) != 16:
+                    raise ValueError("truncated SMF LZ4 chunk-0 header in %s" % path)
+                chunk_size, num_chunks, off0, off1 = struct.unpack("<4I", hdr4)
+                expected_chunks = (uncomp_sz + SMF_LZ4_CHUNK_BYTES - 1) // SMF_LZ4_CHUNK_BYTES
+                expected_off0 = 8 + (num_chunks + 1) * 4
+                raw_chunk0_len = min(uncomp_sz, SMF_LZ4_CHUNK_BYTES)
+                chunk0_len = off1 - off0
+                if (chunk_size != SMF_LZ4_CHUNK_BYTES or num_chunks != expected_chunks or
+                        off0 != expected_off0 or off1 <= off0 or off1 > stored_sz or
+                        chunk0_len <= 0 or chunk0_len > raw_chunk0_len):
+                    raise ValueError("invalid SMF LZ4 chunk-0 header in %s" % path)
+                fh.seek(data_off + off0)
+                if chunk0_len == raw_chunk0_len:
+                    return fh.read(min(n, raw_chunk0_len))
+                chunk0 = fh.read(chunk0_len)
+            return lz4_decompress_block(chunk0, raw_chunk0_len)[:n]
+        return SmfContainer.read_entry(path, data_off, uncomp_sz, stored_sz, comp)[:n]
+
+
 # a source descriptor is a plain tuple ( picklable for worker processes ):
-#   ( "loose", abs_path )   ( "pk4", zip_path, member )   ( "res", res_path, offset, length, name )
+#   ( "loose", abs_path )   ( "pk4", zip_path, member )
+#   ( "smf", smf_path, offset, uncomp_size, stored_size, comp, name )
+#   ( "res", res_path, offset, length, name )
 _ZIP_CACHE: Dict[str, zipfile.ZipFile] = {}
 
 
@@ -1110,6 +1298,8 @@ def read_source(desc: tuple) -> bytes:
         if zf is None:
             zf = _ZIP_CACHE[desc[1]] = zipfile.ZipFile(desc[1])
         return zf.read(desc[2])
+    if kind == "smf":
+        return SmfContainer.read_entry(desc[1], desc[2], desc[3], desc[4], desc[5])
     if kind == "res":
         with open(desc[1], "rb") as fh:
             fh.seek(desc[2])
@@ -1125,6 +1315,8 @@ def read_source_head(desc: tuple, n: int) -> bytes:
         with open(desc[1], "rb") as fh:
             fh.seek(desc[2])
             return fh.read(min(n, desc[3]))
+    if desc[0] == "smf":
+        return SmfContainer.read_entry_head(desc[1], desc[2], desc[3], desc[4], desc[5], n)
     if desc[0] == "loose":
         with open(desc[1], "rb") as fh:
             return fh.read(n)
@@ -1136,11 +1328,20 @@ def describe_source(desc: tuple) -> str:
         return desc[1]
     if desc[0] == "pk4":
         return "%s:%s" % (desc[1], desc[2])
+    if desc[0] == "smf":
+        return "%s:%s" % (desc[1], desc[6])
     return "%s:%s" % (desc[1], desc[4])
 
 
 def desc_ext(desc: tuple) -> str:
-    name = desc[1] if desc[0] == "loose" else (desc[2] if desc[0] == "pk4" else desc[4])
+    if desc[0] == "loose":
+        name = desc[1]
+    elif desc[0] == "pk4":
+        name = desc[2]
+    elif desc[0] == "smf":
+        name = desc[6]
+    else:
+        name = desc[4]
     return os.path.splitext(name)[1].lower()
 
 
@@ -1257,7 +1458,8 @@ class VFS:
         self.generated_meta: Dict[Tuple[int, str], dict] = {}
         self._png_tag_cache: Dict[str, Optional[str]] = {}
         self.stats = {
-            "loose_images": 0, "pk4": 0, "pk4_images": 0, "resources": 0, "resources_entries": 0,
+            "loose_images": 0, "pk4": 0, "pk4_images": 0, "smf": 0, "smf_entries": 0,
+            "resources": 0, "resources_entries": 0,
             "bimages": 0, "mtr": 0, "errors": [],
         }
         for i, r in enumerate(self.roots):
@@ -1395,7 +1597,7 @@ class VFS:
     def _index_root(self, ri: int, root: str) -> None:
         if not os.path.isdir(root):
             raise SystemExit("error: root %r is not a directory" % root)
-        pk4s, resources, seen = [], [], set()
+        pk4s, smfs, resources, seen = [], [], [], set()
         for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
             real = os.path.realpath(dirpath)
             if real in seen:
@@ -1425,10 +1627,13 @@ class VFS:
                 full = os.path.join(dirpath, fn)
                 if low.endswith(".pk4"):
                     pk4s.append(full)
+                elif low.endswith(".smf") and rel_dir.lower() in ("", "maps"):
+                    smfs.append((rel_dir.lower() == "maps", low, full))
                 elif low.endswith(".resources"):
                     resources.append((low, full))
                 elif low.endswith(IMAGE_EXTS) or low.endswith(".bimage") or low.endswith(".mtr"):
                     self._add_entry(low, ri, TIER_LOOSE, ("loose", full), rel)
+        # Stage-1 pack precedence: .pk4 > .smf > .resources (highest priority appended first)
         # .pk4: later ( alphabetically ) archives override earlier ones, as in idFileSystem
         for zp in sorted(pk4s, key=lambda p: os.path.basename(p).lower(), reverse=True):
             try:
@@ -1446,6 +1651,24 @@ class VFS:
                 if low.endswith(IMAGE_EXTS) or low.endswith(".bimage") or low.endswith(".mtr"):
                     self._add_entry(low, ri, TIER_PK4, ("pk4", zp, info.filename), "%s:%s" % (zp, info.filename))
             zf.close()
+        # .smf: maps/*.smf then root *.smf, reverse-lex within each (matching idFileSystemLocal::AddGameDirectory)
+        for _is_map, _low_smf, sp in sorted(
+            smfs, key=lambda item: (1 if item[0] else 0, os.path.basename(item[2]).lower()), reverse=True
+        ):
+            try:
+                sc = SmfContainer(sp)
+            except Exception as e:  # noqa: BLE001
+                self.stats["errors"].append("smf %s: %s" % (sp, e))
+                continue
+            self.stats["smf"] += 1
+            self.stats["smf_entries"] += len(sc.entries)
+            for name, data_off, uncomp_sz, stored_sz, comp in sc.entries:
+                if name.endswith(".bimage") or name.endswith(".mtr") or name.endswith(IMAGE_EXTS):
+                    self._add_entry(
+                        name, ri, TIER_PK4,
+                        ("smf", sp, data_off, uncomp_sz, stored_sz, comp, name),
+                        "%s:%s" % (sp, name),
+                    )
         # .resources: _ordered, _common, then the rest ( maps/*.resources ) by name
         def res_order(item):
             low = item[0]
@@ -2738,7 +2961,7 @@ def find_pk4_override_mtrs(vfs: VFS, scan_roots: Sequence[int],
         if not key.startswith("materials/_") or key in emitted_keys:
             continue
         entries = vfs.mtrs[key]
-        if not any(e[0] in scan_set and e[1][0] == "pk4" for e in entries):
+        if not any(e[0] in scan_set and e[1][0] in ("pk4", "smf") for e in entries):
             continue
         ordered = sorted(entries, key=lambda e: (e[0], 0 if e[1][0] == "loose" else 1))
         ri, desc, display = ordered[0]
@@ -3498,9 +3721,11 @@ def run_convert(args) -> int:
         % (repack_spec, repack_glass, repack_dn, metallic_mode, roughness_curve))
     log("indexing VFS roots: %s" % ", ".join([game_dir] + base_dirs))
     vfs = VFS([game_dir] + base_dirs, skip_dirs=CLEAN_SOURCE_SKIP_DIRS)
-    log("  loose images %d, pk4 %d (%d images), resources %d (%d entries), bimages %d, mtr entries %d"
-        % (vfs.stats["loose_images"], vfs.stats["pk4"], vfs.stats["pk4_images"], vfs.stats["resources"],
-           vfs.stats["resources_entries"], vfs.stats["bimages"], vfs.stats["mtr"]))
+    log("  loose images %d, pk4 %d (%d images), smf %d (%d entries), resources %d (%d entries), bimages %d, mtr entries %d"
+        % (vfs.stats["loose_images"], vfs.stats["pk4"], vfs.stats["pk4_images"],
+           vfs.stats["smf"], vfs.stats["smf_entries"],
+           vfs.stats["resources"], vfs.stats["resources_entries"],
+           vfs.stats["bimages"], vfs.stats["mtr"]))
     for e in vfs.stats["errors"]:
         warn(e)
 

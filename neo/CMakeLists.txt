@@ -352,10 +352,8 @@ if(USE_SYSTEM_ZLIB)
 endif()
 
 if(ZLIB_FOUND)
-	include_directories(${ZLIB_INCLUDE_DIRS})
 	set(ZLIB_LIBRARY ${ZLIB_LIBRARIES})
 else()
-	include_directories("libs/zlib")
 	set(ZLIB_LIBRARY "" )
 endif()
 
@@ -374,6 +372,7 @@ endif()
 include_directories("libs/imgui")
 include_directories("libs/mikktspace")
 include_directories("libs/cgltf")
+include_directories("libs/lz4")
 
 macro(SET_OPTION option value)
   set(${option} ${value} CACHE "" INTERNAL FORCE)
@@ -517,6 +516,13 @@ if(BUILD_SMFPACK)
 	add_subdirectory(tools/smfpack)
 endif()
 
+# Add zlib include directory only after tools/compilers so rbdmap inherits zero zlib include paths.
+if(ZLIB_FOUND)
+	include_directories(${ZLIB_INCLUDE_DIRS})
+else()
+	include_directories("libs/zlib")
+endif()
+
 file(GLOB NATVIS_SOURCES .natvis)
 
 file(GLOB AAS_INCLUDES aas/*.h)
@@ -568,6 +574,9 @@ file(GLOB MIKKTSPACE_SOURCES libs/mikktspace/*.c)
 set(CGLTF_INCLUDES libs/cgltf/cgltf.h)
 set(CGLTF_SOURCES libs/cgltf/cgltf_impl.c)
 
+set(LZ4_INCLUDES libs/lz4/lz4.h)
+set(LZ4_SOURCES libs/lz4/lz4.c)
+
 #puncho - C1-K (WP-C1 R-C1-2): PFFFT, vendored but for R-R4-10's setup checks (SOURCE.txt). C files, compiled outside
 # the precompiled header (below). Its NEON path needs the define; without it an ARM64 build gets the scalar path.
 file(GLOB PFFFT_INCLUDES libs/pffft/*.h libs/pffft/simd/*.h)
@@ -591,10 +600,6 @@ if(BINKDEC)
 	add_definitions(-DUSE_BINKDEC)
 	include_directories("libs/libbinkdec/include")
 endif()
-
-file(GLOB MINIZIP_INCLUDES libs/zlib/minizip/*.h)
-file(GLOB MINIZIP_SOURCES libs/zlib/minizip/*.c libs/zlib/minizip/*.cpp)
-file(GLOB MINIZIP_C_SOURCES libs/zlib/minizip/*.c)
 
 set(SOUND_INCLUDES
 	sound/snd_local.h
@@ -1071,6 +1076,9 @@ source_group("libs\\mikktspace" FILES ${MIKKTSPACE_SOURCES})
 source_group("libs\\cgltf" FILES ${CGLTF_INCLUDES})
 source_group("libs\\cgltf" FILES ${CGLTF_SOURCES})
 
+source_group("libs\\lz4" FILES ${LZ4_INCLUDES})
+source_group("libs\\lz4" FILES ${LZ4_SOURCES})
+
 source_group("libs\\pffft" FILES ${PFFFT_INCLUDES})
 source_group("libs\\pffft" FILES ${PFFFT_SOURCES})
 
@@ -1079,9 +1087,6 @@ source_group("libs\\libbinkdec" FILES ${BINKDEC_SOURCES})
 
 source_group("libs\\zlib" FILES ${ZLIB_INCLUDES})
 source_group("libs\\zlib" FILES ${ZLIB_SOURCES})
-
-source_group("libs\\zlib\\minizip" FILES ${MINIZIP_INCLUDES})
-source_group("libs\\zlib\\minizip" FILES ${MINIZIP_SOURCES})
 
 source_group("libs\\rapidjson" FILES ${RAPIDJSON_INCLUDES})
 
@@ -1159,9 +1164,9 @@ set(RBDOOM3_INCLUDES
 			${TINYEXR_INCLUDES}
 			${MIKKTSPACE_INCLUDES}
 			${CGLTF_INCLUDES}
+			${LZ4_INCLUDES}
 			${PFFFT_INCLUDES}
 			${ZLIB_INCLUDES}
-			${MINIZIP_INCLUDES}
 			${BINKDEC_INCLUDES}
 			${RAPIDJSON_INCLUDES}
 			${SOUND_INCLUDES}
@@ -1206,9 +1211,9 @@ set(RBDOOM3_SOURCES
 			${IMGUI_SOURCES}
 			${MIKKTSPACE_SOURCES}
 			${CGLTF_SOURCES}
+			${LZ4_SOURCES}
 			${PFFFT_SOURCES}
 			${ZLIB_SOURCES}
-			${MINIZIP_SOURCES}
 			${BINKDEC_SOURCES}
 			${SOUND_SOURCES}
 			${OGGVORBIS_SOURCES}
@@ -1394,10 +1399,9 @@ if(MSVC)
 	
 	if(USE_PRECOMPILED_HEADERS) 
 		set(RBDOOM3_PRECOMPILED_SOURCES ${RBDOOM3_SOURCES})
-		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${TIMIDITY_SOURCES} ${ZLIB_SOURCES} ${BINKDEC_SOURCES} ${IMGUI_SOURCES} ${MIKKTSPACE_SOURCES} ${CGLTF_SOURCES} ${OGGVORBIS_SOURCES} ${OPTICK_SOURCES})
+		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${TIMIDITY_SOURCES} ${ZLIB_SOURCES} ${BINKDEC_SOURCES} ${IMGUI_SOURCES} ${MIKKTSPACE_SOURCES} ${CGLTF_SOURCES} ${LZ4_SOURCES} ${OGGVORBIS_SOURCES} ${OPTICK_SOURCES})
 		#puncho - C1-K, C2-I, H1-W, M1-K (EC-2): PFFFT is C, and the four step 3 files include no precompiled.h
 		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${PFFFT_SOURCES} sound/snd_convolver.cpp sound/snd_irbuilder.cpp sound/snd_hdr.cpp sound/snd_master.cpp sound/snd_voice.cpp sound/snd_mixer.cpp sound/snd_mixlink.cpp sound/snd_reverbmix.cpp sound/snd_roomroute.cpp sound/snd_hrtf.cpp sound/snd_fielddecode.cpp ${HRTF_TABLE_CIPIC124})
-		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/libs/zlib/minizip/ioapi.c)
 		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/renderer/DXT/DXTDecoder.cpp)
 		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/renderer/DXT/DXTEncoder.cpp)
 		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/renderer/DXT/DXTEncoder_SSE2.cpp)
@@ -1428,6 +1432,7 @@ if(MSVC)
 			)
 	set_source_files_properties(
 			${CGLTF_SOURCES}
+			${LZ4_SOURCES}
 			PROPERTIES
 			COMPILE_FLAGS "/W0"
 			)
@@ -1584,78 +1589,24 @@ else()
 	endif()
 
 	list(REMOVE_DUPLICATES RBDOOM3_SOURCES)
-	
-	if(USE_PRECOMPILED_HEADERS)
-		# we need to recreate the precompiled header for RBDoom3BFG
-		# (i.e. can't use the one created for idlib before)
-		# because some definitions (e.g. -D__IDLIB__ -D__DOOM_DLL__) differ
-
-		set(RBDOOM3_PRECOMPILED_SOURCES ${RBDOOM3_SOURCES})
-		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${TIMIDITY_SOURCES} ${ZLIB_SOURCES} ${BINKDEC_SOURCES} ${IMGUI_SOURCES} ${MIKKTSPACE_SOURCES} ${CGLTF_SOURCES} ${OGGVORBIS_SOURCES} ${OPTICK_SOURCES})
-		#puncho - C1-K, C2-I, H1-W, M1-K (EC-2): PFFFT is C, and the four step 3 files include no precompiled.h
-		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${PFFFT_SOURCES} sound/snd_convolver.cpp sound/snd_irbuilder.cpp sound/snd_hdr.cpp sound/snd_master.cpp sound/snd_voice.cpp sound/snd_mixer.cpp sound/snd_mixlink.cpp sound/snd_reverbmix.cpp sound/snd_roomroute.cpp sound/snd_hrtf.cpp sound/snd_fielddecode.cpp ${HRTF_TABLE_CIPIC124})
-		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/libs/zlib/minizip/ioapi.c)
-		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/renderer/DXT/DXTDecoder.cpp)
-		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/renderer/DXT/DXTEncoder.cpp)
-		list(REMOVE_ITEM RBDOOM3_PRECOMPILED_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/renderer/DXT/DXTEncoder_SSE2.cpp)
-
-		foreach( src_file ${RBDOOM3_PRECOMPILED_SOURCES} )
-			#message(STATUS "-include precompiled.h for ${src_file}")
-			set_source_files_properties(
-				${src_file}
-				PROPERTIES
-				COMPILE_FLAGS "-include ${CMAKE_CURRENT_SOURCE_DIR}/idlib/precompiled.h"
-				)
-		endforeach()
-
-		# precompiled magic for GCC/clang, adapted from https://gist.github.com/573926
-		STRING(TOUPPER "CMAKE_CXX_FLAGS_${CMAKE_BUILD_TYPE}" _flags_var_name)
-		SET(_compiler_FLAGS "${${_flags_var_name}} -std=c++${CMAKE_CXX_STANDARD}")
-		GET_DIRECTORY_PROPERTY(_directory_flags INCLUDE_DIRECTORIES)
-		FOREACH(item ${_directory_flags})
-			LIST(APPEND _compiler_FLAGS " -I${item}")
-		ENDFOREACH(item)
-
-		GET_DIRECTORY_PROPERTY(_directory_flags COMPILE_OPTIONS)
-		LIST(APPEND _compiler_FLAGS ${_directory_flags})
-		SEPARATE_ARGUMENTS(_compiler_FLAGS)
-
-		GET_DIRECTORY_PROPERTY(_directory_flags COMPILE_DEFINITIONS)
-		FOREACH(item ${_directory_flags})
-			LIST(APPEND _compiler_FLAGS "-D${item}")
-		ENDFOREACH(item)
-
-		if(OPTICK)
-			LIST(APPEND _compiler_FLAGS -DUSE_OPTICK=1)
-		else()
-			LIST(APPEND _compiler_FLAGS -DUSE_OPTICK=0)
-		endif()
-
-		add_custom_target(precomp_header_rbdoom3bfg ALL
-				COMMAND ${CMAKE_CXX_COMPILER} ${_compiler_FLAGS} -x c++-header idlib/precompiled.h -o idlib/precompiled.h.gch
-				WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-				COMMENT "Creating idlib/precompiled.h.gch for ${APP_NAME}"
-				)
-
-		# make sure this is run after creating idlib
-		add_dependencies(precomp_header_rbdoom3bfg idlib)
-	endif()
 
 	# SRS - disable certain gcc/clang warnings for select third-party source libraries, consider updating versions in the future?
-	set_source_files_properties(
-			${ZLIB_SOURCES}
-			${MINIZIP_C_SOURCES}
-			PROPERTIES
-			COMPILE_FLAGS "-Wno-stringop-overread -Wno-deprecated-non-prototype -Wno-old-style-definition"
-			)
+	if(ZLIB_SOURCES)
+		set_source_files_properties(
+				${ZLIB_SOURCES}
+				PROPERTIES
+				COMPILE_FLAGS "-Wno-stringop-overread -Wno-deprecated-non-prototype -Wno-old-style-definition"
+				)
+	endif()
 	set_source_files_properties(
 			${CGLTF_SOURCES}
+			${LZ4_SOURCES}
 			PROPERTIES
 			COMPILE_FLAGS "-w"
 			)
 		
 	# SRS - if using gcc compiler enable gnu extensions for ##__VA_ARGS__ support within optick profiler (i.e. __STRICT_ANSI__ not set)
-	if(CMAKE_COMPILER_IS_GNUCC)
+	if(CMAKE_COMPILER_IS_GNUCC AND OPTICK_SOURCES)
 		set_source_files_properties(
 				${OPTICK_SOURCES}
 				PROPERTIES
@@ -1701,34 +1652,21 @@ else()
 		endif()
 	endif()
 
-	if (USE_PRECOMPILED_HEADERS)
-		# make sure precompiled header is created before executable is compiled
-		add_dependencies(${APP_NAME} precomp_header_rbdoom3bfg)
-		
-		if(WIN32)
-			set(remove_command "del")
-		else()
-			set(remove_command "rm")
-		endif()
-
-		# delete precompiled header file after executable is compiled: command line build case
-		if(CMAKE_GENERATOR MATCHES "Makefiles" OR CMAKE_GENERATOR MATCHES "Ninja")
-			add_custom_target(rm_precomp_header ALL
-					COMMAND ${remove_command} "idlib/precompiled.h.gch"
-					WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-					COMMENT "remove idlib/precompiled.h.gch"
-					)
-			add_dependencies(rm_precomp_header ${APP_NAME})
-
-		# delete precompiled header file after executable is compiled: IDE build case (e.g. Xcode)
-		else()
-			add_custom_command(TARGET ${APP_NAME} POST_BUILD
-					# SRS - added wildcards to remove tmp files from cmake ZERO_CHECK regeneration
-					COMMAND ${remove_command} "idlib/precompiled.h*.gch*"
-					WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-					COMMENT "remove idlib/precompiled.h.gch"
-			)
-		endif()
+	if(USE_PRECOMPILED_HEADERS)
+		target_precompile_headers(${APP_NAME} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/idlib/precompiled.h>")
+		set(_rbdoom3_skip_pch
+			${TIMIDITY_SOURCES} ${ZLIB_SOURCES} ${BINKDEC_SOURCES} ${IMGUI_SOURCES}
+			${MIKKTSPACE_SOURCES} ${CGLTF_SOURCES} ${LZ4_SOURCES} ${OGGVORBIS_SOURCES}
+			${OPTICK_SOURCES} ${PFFFT_SOURCES}
+			sound/snd_convolver.cpp sound/snd_irbuilder.cpp sound/snd_hdr.cpp
+			sound/snd_master.cpp sound/snd_voice.cpp sound/snd_mixer.cpp
+			sound/snd_mixlink.cpp sound/snd_reverbmix.cpp sound/snd_roomroute.cpp
+			sound/snd_hrtf.cpp sound/snd_fielddecode.cpp ${HRTF_TABLE_CIPIC124}
+			"${CMAKE_CURRENT_SOURCE_DIR}/renderer/DXT/DXTDecoder.cpp"
+			"${CMAKE_CURRENT_SOURCE_DIR}/renderer/DXT/DXTEncoder.cpp"
+			"${CMAKE_CURRENT_SOURCE_DIR}/renderer/DXT/DXTEncoder_SSE2.cpp"
+		)
+		set_source_files_properties(${_rbdoom3_skip_pch} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 	endif()
 
 	if(NOT WIN32)

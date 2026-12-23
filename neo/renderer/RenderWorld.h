@@ -751,6 +751,11 @@ public:
 	}
 	virtual const struct decalProjRuntime_t* GetDecalProjRuntime( uint16 decalProjId ) const { return NULL; }
 	// ---- END WP-DL1 ----
+
+	// ---- WP-CQ4 ( Hazard 7 ): serial-prepare & thread-safe read-only model trace ----
+	virtual void			PrepareModelTrace( qhandle_t entityHandle ) const = 0;
+	virtual bool			ModelTraceReadOnly( modelTrace_t& trace, qhandle_t entityHandle, const idVec3& start, const idVec3& end, const float radius, bool& outNeedsSerialPrepare ) const = 0;
+	// ---- END WP-CQ4 ----
 };
 
 #endif /* !__RENDERWORLD_H__ */

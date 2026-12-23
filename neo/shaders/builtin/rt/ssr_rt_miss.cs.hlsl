@@ -84,6 +84,7 @@ StructuredBuffer<rtVertex_t>	t_AnimVertexes	: register( t37 VK_DESCRIPTOR_SET( 0
 StructuredBuffer<shadowRow_t>	t_ShadowRows	: register( t38 VK_DESCRIPTOR_SET( 0 ) );
 Texture2D						t_ShadowAtlas	: register( t39 VK_DESCRIPTOR_SET( 0 ) );
 Texture2D						t_ShadowCacheAtlas : register( t40 VK_DESCRIPTOR_SET( 0 ) );
+ByteAddressBuffer				t_PreSkinVertexes : register( t41 VK_DESCRIPTOR_SET( 0 ) );
 #define NUM_RADIANCE_MIPS 10
 
 SamplerState					s_Material		: register( s0 VK_DESCRIPTOR_SET( 0 ) );
@@ -133,9 +134,60 @@ rtSurface_t RtResolveSurface( rtInstanceData_t inst, uint localSurf, out bool is
 	return t_Surfaces[inst.extra.x + localSurf];
 }
 
+float2 RtUnpackSnorm16x2( uint packed )
+{
+	const int lo = int( packed << 16u ) >> 16;
+	const int hi = int( packed ) >> 16;
+	return float2( max( float( lo ) * ( 1.0 / 32767.0 ), -1.0 ), max( float( hi ) * ( 1.0 / 32767.0 ), -1.0 ) );
+}
+
+float3 RtLoadPreSkinPos( uint vertIdx )
+{
+	return asfloat( t_PreSkinVertexes.Load3( vertIdx * 32u ) );
+}
+
+rtVertex_t RtLoadPreSkinVert( uint vertIdx )
+{
+	const uint byteOff = vertIdx * 32u;
+	const uint4 w0 = t_PreSkinVertexes.Load4( byteOff );
+	const uint4 w1 = t_PreSkinVertexes.Load4( byteOff + 16u );
+
+	const float3 pos = asfloat( w0.xyz );
+	const float2 st = float2( f16tof32( w0.w & 0xFFFFu ), f16tof32( w0.w >> 16u ) );
+	const float2 nXY = RtUnpackSnorm16x2( w1.x );
+	const float2 nZW = RtUnpackSnorm16x2( w1.y );
+	const float2 tXY = RtUnpackSnorm16x2( w1.z );
+	const float2 tZW = RtUnpackSnorm16x2( w1.w );
+
+	float3 outN = float3( nXY, nZW.x );
+	const float nLen2 = dot( outN, outN );
+	outN = ( nLen2 > 1e-20 ) ? ( outN * rsqrt( nLen2 ) ) : float3( 0.0, 0.0, 1.0 );
+
+	float3 outT = float3( tXY, tZW.x );
+	const float tLen2 = dot( outT, outT );
+	outT = ( tLen2 > 1e-20 ) ? ( outT * rsqrt( tLen2 ) ) : float3( 1.0, 0.0, 0.0 );
+
+	const float signB = ( tZW.y >= 0.0 ) ? 1.0 : -1.0;
+	const float3 rawB = cross( outN, outT );
+	const float bLen2 = dot( rawB, rawB );
+	const float3 outB = ( bLen2 > 1e-20 ) ? ( rawB * rsqrt( bLen2 ) * signB ) : float3( 0.0, 0.0, 0.0 );
+
+	rtVertex_t v;
+	v.pos = pos;
+	v.color = 0xFFFFFFFFu;
+	v.normalS = float4( outN, st.x );
+	v.tangentT = float4( outT, st.y );
+	v.bitangent = float4( outB, 0.0 );
+	return v;
+}
+
 rtVertex_t RtLoadVertex( uint firstVertexMeta, uint localVert )
 {
-	const uint baseVert = firstVertexMeta & ~RT_ANIM_VERT_BIT;
+	const uint baseVert = firstVertexMeta & RT_VERT_INDEX_MASK;
+	if( ( firstVertexMeta & RT_PRESKIN_VERT_BIT ) != 0u )
+	{
+		return RtLoadPreSkinVert( baseVert + localVert );
+	}
 	if( ( firstVertexMeta & RT_ANIM_VERT_BIT ) != 0u )
 	{
 		return t_AnimVertexes[baseVert + localVert];
@@ -145,12 +197,26 @@ rtVertex_t RtLoadVertex( uint firstVertexMeta, uint localVert )
 
 float3 RtComputeWorldGeomNormal( rtInstanceData_t inst, uint tri, float3 staticLocalN )
 {
+	if( ( inst.meta.y & RT_PRESKIN_VERT_BIT ) != 0u )
+	{
+		const uint3 vi = t_TriVerts[tri].xyz;
+		const uint baseVert = inst.meta.y & RT_VERT_INDEX_MASK;
+		const float3 p0 = RtLoadPreSkinPos( baseVert + vi.x );
+		const float3 p1 = RtLoadPreSkinPos( baseVert + vi.y );
+		const float3 p2 = RtLoadPreSkinPos( baseVert + vi.z );
+		const float3 localGn = cross( p2 - p0, p1 - p0 );
+		if( dot( localGn, localGn ) > 1e-20 )
+		{
+			return RtTransformNormal( inst.modelToWorld, localGn );
+		}
+		return RtTransformNormal( inst.modelToWorld, RtLoadPreSkinVert( baseVert + vi.x ).normalS.xyz );
+	}
 	if( ( inst.meta.y & RT_ANIM_VERT_BIT ) == 0u )
 	{
 		return RtTransformNormal( inst.modelToWorld, staticLocalN );
 	}
 	const uint3 vi = t_TriVerts[tri].xyz;
-	const uint baseVert = inst.meta.y & ~RT_ANIM_VERT_BIT;
+	const uint baseVert = inst.meta.y & RT_VERT_INDEX_MASK;
 	const float3 p0 = t_AnimVertexes[baseVert + vi.x].pos;
 	const float3 p1 = t_AnimVertexes[baseVert + vi.y].pos;
 	const float3 p2 = t_AnimVertexes[baseVert + vi.z].pos;
@@ -1309,7 +1375,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 	const float3 localN = b.x * v0.normalS.xyz + b.y * v1.normalS.xyz + b.z * v2.normalS.xyz;
 	const float3 wVN = RtTransformNormal( inst.modelToWorld, localN );
 	float3 worldGeomN;
-	if( ( inst.meta.y & RT_ANIM_VERT_BIT ) != 0u )
+	if( ( inst.meta.y & ( RT_ANIM_VERT_BIT | RT_PRESKIN_VERT_BIT ) ) != 0u )
 	{
 		const float3 animGn = -crossW;
 		const float animGnLen2 = dot( animGn, animGn );

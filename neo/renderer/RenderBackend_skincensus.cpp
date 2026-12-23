@@ -121,6 +121,10 @@ struct skinBackendSlot_t
 	// Backend frame totals
 	uint64	skinnedDraws;
 	uint64	skinnedIndexes;
+	uint64	vsSkinnedDraws;
+	uint64	vsSkinnedIndexes;
+	uint64	preSkinnedDraws;
+	uint64	preSkinnedIndexes;
 	uint64	uniqueSkinnedIndexes;
 	uint64	skinnedVerts;
 	uint64	uniqueSkinnedVerts;
@@ -128,6 +132,8 @@ struct skinBackendSlot_t
 	uint64	dedupOverflows;
 	uint64	bindSkinnedCreated;
 	uint64	jointBufferBytes;
+	uint64	preSkinCpuMicroSec;
+	uint64	preSkinGpuMicroSec;
 
 	// Per-BP_* pass metrics
 	uint64	passCpuMicroSec[BP_COUNT];
@@ -347,7 +353,7 @@ void idRenderBackend::SkinProfileRecordBindSkinnedCreated()
 	s_skinBeCurrent.bindSkinnedCreated++;
 }
 
-void idRenderBackend::SkinProfileRecordDraw( const drawSurf_t* surf )
+void idRenderBackend::SkinProfileRecordDraw( const drawSurf_t* surf, bool preSkinned )
 {
 	skinBackendSlot_t& slot = s_skinBeCurrent;
 	const uint32 pass = ( ( uint32 )currentPass < ( uint32 )BP_COUNT ) ? ( uint32 )currentPass : ( uint32 )BP_COMMANDS;
@@ -356,6 +362,16 @@ void idRenderBackend::SkinProfileRecordDraw( const drawSurf_t* surf )
 
 	slot.skinnedDraws++;
 	slot.skinnedIndexes += numIndexes;
+	if( preSkinned )
+	{
+		slot.preSkinnedDraws++;
+		slot.preSkinnedIndexes += numIndexes;
+	}
+	else
+	{
+		slot.vsSkinnedDraws++;
+		slot.vsSkinnedIndexes += numIndexes;
+	}
 	slot.skinnedVerts += numVerts;
 
 	slot.passSkinnedDraws[pass]++;
@@ -477,6 +493,8 @@ void idRenderBackend::SkinProfileEndBackendFrame()
 	slot.rtGpuClassifyUs = pc.gpuSsrRtZoneMicroSec[3];
 	slot.rtGpuMissUs = pc.gpuSsrRtZoneMicroSec[4];
 	slot.rtGpuSkinUs = pc.gpuSsrRtZoneMicroSec[5];
+	slot.preSkinCpuMicroSec = pc.cpuPreSkinMicroSec;
+	slot.preSkinGpuMicroSec = pc.gpuPreSkinMicroSec;
 
 	s_skinBeCurrentReady = true;
 }
@@ -523,6 +541,10 @@ void idRenderBackend::SkinProfilePublishCompletedFrame()
 
 			sum.skinnedDraws += src.skinnedDraws;
 			sum.skinnedIndexes += src.skinnedIndexes;
+			sum.vsSkinnedDraws += src.vsSkinnedDraws;
+			sum.vsSkinnedIndexes += src.vsSkinnedIndexes;
+			sum.preSkinnedDraws += src.preSkinnedDraws;
+			sum.preSkinnedIndexes += src.preSkinnedIndexes;
 			sum.uniqueSkinnedIndexes += src.uniqueSkinnedIndexes;
 			sum.skinnedVerts += src.skinnedVerts;
 			sum.uniqueSkinnedVerts += src.uniqueSkinnedVerts;
@@ -530,6 +552,8 @@ void idRenderBackend::SkinProfilePublishCompletedFrame()
 			sum.dedupOverflows += src.dedupOverflows;
 			sum.bindSkinnedCreated += src.bindSkinnedCreated;
 			sum.jointBufferBytes += src.jointBufferBytes;
+			sum.preSkinCpuMicroSec += src.preSkinCpuMicroSec;
+			sum.preSkinGpuMicroSec += src.preSkinGpuMicroSec;
 
 			for( int p = 0; p < BP_COUNT; p++ )
 			{
@@ -612,6 +636,7 @@ static void R_SkinCensusReset()
 	s_skinHasLast = false;
 	s_skinWarmupRemaining = ( int )NUM_FRAME_DATA;
 	s_skinAutoPrintRemaining = 0;
+	preSkinManager.ResetCensusStats();
 	AnimCensus_Reset();
 }
 
@@ -701,6 +726,11 @@ static void R_SkinCensusPrint()
 	common->Printf( "  skinnedDraws : last %5llu | avg/f %7.2f | total %llu (uniqueSurfs: last %llu, avg/f %.2f)\n",
 					( unsigned long long )last.skinnedDraws, ( double )sum.skinnedDraws * invFrames,
 					( unsigned long long )sum.skinnedDraws, ( unsigned long long )last.uniqueSkinnedSurfs, ( double )sum.uniqueSkinnedSurfs * invFrames );
+	common->Printf( "  drawSplit    : vsSkinned last %5llu drw %8llu idx (avg/f %7.2f drw %9.1f idx) | preSkinned last %5llu drw %8llu idx (avg/f %7.2f drw %9.1f idx)\n",
+					( unsigned long long )last.vsSkinnedDraws, ( unsigned long long )last.vsSkinnedIndexes,
+					( double )sum.vsSkinnedDraws * invFrames, ( double )sum.vsSkinnedIndexes * invFrames,
+					( unsigned long long )last.preSkinnedDraws, ( unsigned long long )last.preSkinnedIndexes,
+					( double )sum.preSkinnedDraws * invFrames, ( double )sum.preSkinnedIndexes * invFrames );
 	common->Printf( "  skinIndexes  : last %8llu / unique %8llu (multipassFactor %5.2fx) | avg/f %9.1f / unique %9.1f (rolling multipassFactor %5.2fx)\n",
 					( unsigned long long )last.skinnedIndexes, ( unsigned long long )last.uniqueSkinnedIndexes, lastMultipass,
 					( double )sum.skinnedIndexes * invFrames, ( double )sum.uniqueSkinnedIndexes * invFrames, rollMultipass );
@@ -804,6 +834,35 @@ static void R_SkinCensusPrint()
 					( double )sum.rtGpuClassifyUs * 0.001 * invFrames,
 					( double )sum.rtGpuMissUs * 0.001 * invFrames,
 					( double )sum.rtGpuSkinUs * 0.001 * invFrames );
+
+	// WP-SK2: unified GPU compute pre-skinning telemetry
+	{
+		preSkinCensusStats_t ps;
+		preSkinManager.GetCensusStats( ps );
+		const double psInvFrames = ( ps.totalFramesActive > 0 ) ? ( 1.0 / ( double )ps.totalFramesActive ) : 0.0;
+		const double usedMB = ( double )ps.poolUsedBytes / ( 1024.0 * 1024.0 );
+		const double peakMB = ( double )ps.poolPeakBytes / ( 1024.0 * 1024.0 );
+		const double capMB = ( double )ps.poolCapBytes / ( 1024.0 * 1024.0 );
+		common->Printf( "PreSkin (WP-SK2):\n" );
+		common->Printf( "  state        : %s (r_skinCompute=%d, r_skinComputePoolMB=%d) | pool %.2f / %.2f MiB (peak %.2f MiB, %u active entities)\n",
+						ps.active ? "ACTIVE" : "OFF",
+						r_skinCompute.GetInteger(), r_skinComputePoolMB.GetInteger(),
+						usedMB, capMB, peakMB, ps.activeEntities );
+		common->Printf( "  timers       : cpuPreSkin last %5llu us (avg/f %6.1f us) | gpuPreSkin[-%df] last %5llu us (avg/f %6.1f us)\n",
+						( unsigned long long )last.preSkinCpuMicroSec, ( double )sum.preSkinCpuMicroSec * invFrames,
+						( int )NUM_FRAME_DATA,
+						( unsigned long long )last.preSkinGpuMicroSec, ( double )sum.preSkinGpuMicroSec * invFrames );
+		if( ps.active || ps.totalFramesActive > 0 || ps.totalJobs > 0 || ps.totalOverflowFallbacks > 0 )
+		{
+			common->Printf( "  dispatch     : last %u skinned / %u reused, %u jobs, %u verts, %u overflow | avg/f %.2f skinned / %.2f reused, %.2f jobs, %.1f verts | total %llu jobs, %llu verts, %llu overflow\n",
+							ps.lastFrameEntitiesSkinned, ps.lastFrameEntitiesReused,
+							ps.lastFrameJobs, ps.lastFrameVerts, ps.lastFrameOverflowFallbacks,
+							( double )ps.totalEntitiesSkinned * psInvFrames, ( double )ps.totalEntitiesReused * psInvFrames,
+							( double )ps.totalJobs * psInvFrames, ( double )ps.totalVerts * psInvFrames,
+							( unsigned long long )ps.totalJobs, ( unsigned long long )ps.totalVerts,
+							( unsigned long long )ps.totalOverflowFallbacks );
+		}
+	}
 
 	AnimCensus_Print();
 }

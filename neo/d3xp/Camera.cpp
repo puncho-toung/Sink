@@ -33,10 +33,16 @@ If you have questions concerning this license or the applicable additional terms
 #include "Game_local.h"
 #include "gltfParser.h"
 #include "gltfExtras.h"
+#include "../framework/AtomicFileStage.h"
+#include "../framework/BinaryContainer.h"
+#include "../framework/PositionedIO.h"
+#include "../framework/Prefetch.h"
 
 
-static const byte BCANIM_VERSION = 100;
-static const unsigned int BCANIM_MAGIC = ( 'A' << 24 ) | ( 'C' << 16 ) | ( 'B' << 8 ) | BCANIM_VERSION;
+static const byte BCANIM_VERSION_V100 = 100;
+static const uint32 BCANIM_MAGIC_V100 = ( 'A' << 24 ) | ( 'C' << 16 ) | ( 'B' << 8 ) | BCANIM_VERSION_V100; // 0x41434264 BE
+static const byte BCANIM_VERSION = 101;
+static const uint32 BCANIM_MAGIC = ( 'A' << 24 ) | ( 'C' << 16 ) | ( 'B' << 8 ) | BCANIM_VERSION; // 0x41434265 BE
 #define CAMERA_ANIM_BINARYFILE_EXT	"bcanim"
 static const idMat4 blenderToDoomTransform( idAngles( 0.0f, 0.0f, 90 ).ToMat3(), vec3_origin );
 /*
@@ -410,29 +416,59 @@ void idCameraAnim::LoadAnim()
 	generatedFileName.AppendPath( key );
 	generatedFileName.SetFileExtension( CAMERA_ANIM_BINARYFILE_EXT );
 
-	ID_TIME_T currentTimeStamp = FILE_NOT_FOUND_TIMESTAMP;
+	idStrStatic< MAX_OSPATH > sourceFileName;
 	if( isGLTF )
 	{
-		currentTimeStamp = fileSystem->GetTimestamp( gltfFileName );
+		sourceFileName = gltfFileName;
 	}
 	else
 	{
-		currentTimeStamp = fileSystem->GetTimestamp( key );
+		filename.SetFileExtension( MD5_CAMERA_EXT );
+		sourceFileName = filename;
 	}
 
-
-	// if we are reloading the same map, check the timestamp
-	// and try to skip all the work
-	ID_TIME_T generatedTimeStamp = fileSystem->GetTimestamp( generatedFileName );
-	ID_TIME_T sourceTimeStamp = currentTimeStamp;
-
-
-	if( ( generatedTimeStamp != FILE_NOT_FOUND_TIMESTAMP ) && ( sourceTimeStamp != 0 ) && ( sourceTimeStamp < generatedTimeStamp ) )
+	bcCacheFreshness_t fresh;
+	bool evaluatedFresh = false;
+	bool loadedFromCache = false;
 	{
-		idFileLocal file( fileSystem->OpenFileReadMemory( generatedFileName ) );
-		LoadBinaryCamAnim( file, currentTimeStamp );
+		resolvedFile_t cacheLoc;
+		memset( &cacheLoc, 0, sizeof( cacheLoc ) );
+		if( fileSystem->LocateFile( generatedFileName, cacheLoc, FSFLAG_SEARCH_DIRS ) && cacheLoc.layer >= 0 )
+		{
+			const bool cachedFromPack = ( cacheLoc.kind != 0 );
+			const int cacheLayer = cacheLoc.layer;
+			const char* cachedLooseOSPath = ( !cachedFromPack && cacheLoc.osPath[ 0 ] != '\0' ) ? cacheLoc.osPath : NULL;
+
+			idFileLocal file( fileSystem->OpenFileReadMemory( generatedFileName ) );
+			if( file != NULL )
+			{
+				evaluatedFresh = true;
+				if( LoadBinaryCamAnim( file, generatedFileName.c_str(), sourceFileName.c_str(),
+									   cachedFromPack, cacheLayer, cachedLooseOSPath, fresh ) )
+				{
+					loadedFromCache = true;
+				}
+			}
+
+			if( !loadedFromCache )
+			{
+				if( !evaluatedFresh )
+				{
+					BC_EvaluateCacheFreshness( generatedFileName.c_str(), sourceFileName.c_str(),
+											   NULL, cachedFromPack, cacheLayer, cachedLooseOSPath, fresh );
+					evaluatedFresh = true;
+				}
+				// Delete stale/corrupt write-layer loose .bcanim by exact OS path ONLY when hasSource is true and not already deleted.
+				if( !fresh.deletedStaleLoose && fresh.hasSource && !fresh.useLegacyOrPackedFallback &&
+					!cachedFromPack && cacheLayer == fileSystem->GetWriteLayer() && cachedLooseOSPath != NULL )
+				{
+					FS_RemoveExplicitOSFile( cachedLooseOSPath );
+				}
+			}
+		}
 	}
-	else
+
+	if( !loadedFromCache )
 	{
 		if( isGLTF )
 		{
@@ -440,7 +476,6 @@ void idCameraAnim::LoadAnim()
 		}
 		else
 		{
-			filename.SetFileExtension( MD5_CAMERA_EXT );
 			if( !parser.LoadFile( filename ) )
 			{
 				gameLocal.Error( "Unable to load '%s' on '%s'", filename.c_str(), name.c_str() );
@@ -513,8 +548,30 @@ void idCameraAnim::LoadAnim()
 			parser.ExpectTokenString( "}" );
 		}
 
-		idFileLocal file( fileSystem->OpenFileWrite( generatedFileName, "fs_basepath" ) );
-		WriteBinaryCamAnim( file );
+		if( !evaluatedFresh )
+		{
+			BC_EvaluateCacheFreshness( generatedFileName.c_str(), sourceFileName.c_str(), NULL, false, -1, NULL, fresh );
+			evaluatedFresh = true;
+		}
+
+		const bool suppressWrite = fileSystem->InProductionMode() || fresh.suppressLooseWrite;
+		if( !suppressWrite )
+		{
+			idAtomicFileStage stage;
+			if( stage.BeginRelative( generatedFileName, "fs_basepath", false ) )
+			{
+				const bool writeOk = WriteBinaryCamAnim( stage.GetFile(), fresh.sourceTimestamp, ( uint64 )fresh.sourceLength );
+				if( !writeOk || !stage.Commit() )
+				{
+					stage.Abort();
+					common->Warning( "idCameraAnim::LoadAnim: failed writing binary camera anim %s", generatedFileName.c_str() );
+				}
+			}
+			else
+			{
+				common->Warning( "idCameraAnim::LoadAnim: failed staging binary camera anim %s", generatedFileName.c_str() );
+			}
+		}
 	}
 }
 
@@ -916,68 +973,252 @@ void idCameraAnim::gltfLoadAnim( idStr gltfFileName, idStr animName )
 	}
 }
 
-void idCameraAnim::WriteBinaryCamAnim( idFile* file, ID_TIME_T* _timeStamp /*= NULL*/ )
+bool idCameraAnim::WriteBinaryCamAnim( idFile* file, ID_TIME_T sourceTimeStamp, uint64 sourceLength ) const
 {
-	if( file != NULL )
+	if( file == NULL )
 	{
-		file->WriteBig( BCANIM_MAGIC );
-		file->WriteInt( frameRate );
-		file->WriteInt( cameraCuts.Num() );
-
-		for( auto cut : cameraCuts )
-		{
-			file->WriteInt( cut );
-		}
-
-		file->WriteInt( camera.Num() );
-
-		for( auto cam : camera )
-		{
-			file->WriteBig( cam.fov );
-			file->WriteBigArray( cam.q.ToFloatPtr(), 3 );
-			file->WriteVec3( cam.t );
-		}
+		return false;
 	}
+
+	if( frameRate <= 0 || camera.Num() <= 0 || cameraCuts.Num() < 0 || cameraCuts.Num() > camera.Num() )
+	{
+		return false;
+	}
+
+	const int64 diskTimeStamp = ( int64 )sourceTimeStamp;
+	const uint64 diskSourceLength = sourceLength;
+
+	// .bcanim v101 wire layout (must match neo/tools/smfpack/SmfWriter.cpp):
+	//   [0..3]   uint32 magic = 0x41434265 BE
+	//   [4..11]  int64  sourceTimeStamp BE
+	//   [12..19] uint64 sourceLength BE
+	//   then: frameRate, numFrames, numCuts, cameraCuts[], camera[]
+	bool ok =
+		file->WriteBig( BCANIM_MAGIC ) == sizeof( BCANIM_MAGIC ) &&
+		file->WriteBig( diskTimeStamp ) == sizeof( diskTimeStamp ) &&
+		file->WriteBig( diskSourceLength ) == sizeof( diskSourceLength ) &&
+		file->WriteInt( frameRate ) == ( int )sizeof( frameRate ) &&
+		file->WriteInt( camera.Num() ) == ( int )sizeof( int ) &&
+		file->WriteInt( cameraCuts.Num() ) == ( int )sizeof( int );
+
+	for( int i = 0; ok && i < cameraCuts.Num(); i++ )
+	{
+		ok = ( file->WriteInt( cameraCuts[ i ] ) == ( int )sizeof( int ) );
+	}
+
+	for( int i = 0; ok && i < camera.Num(); i++ )
+	{
+		const cameraFrame_t& cam = camera[ i ];
+		ok =
+			file->WriteBig( cam.fov ) == sizeof( cam.fov ) &&
+			file->WriteBigArray( cam.q.ToFloatPtr(), 3 ) == 3 * sizeof( float ) &&
+			file->WriteVec3( cam.t ) == ( int )sizeof( cam.t );
+	}
+
+	return ok;
 }
 
-bool idCameraAnim::LoadBinaryCamAnim( idFile* file, const ID_TIME_T sourceTimeStamp )
+bool idCameraAnim::LoadBinaryCamAnim( idFile* file,
+									  const char* generatedRelPath,
+									  const char* sourceRelPath,
+									  bool cachedFromPack,
+									  int cacheLayer,
+									  const char* cachedLooseOSPath,
+									  bcCacheFreshness_t& outFresh )
 {
-	if( file != NULL )
+	outFresh = bcCacheFreshness_t{};
+	if( file == NULL )
 	{
-		unsigned int magic = 0;
-		file->ReadBig( magic );
-		if( magic != BCANIM_MAGIC )
+		return false;
+	}
+
+	auto fail = [ this ]() -> bool
+	{
+		cameraCuts.Clear();
+		camera.Clear();
+		frameRate = 0;
+		return false;
+	};
+
+	static constexpr int BCANIM_MAX_FRAMERATE = 10000;
+	static constexpr int BCANIM_MAX_FRAMES = 1000000;
+	static constexpr int64 BCANIM_FRAME_DISK_BYTES = ( int64 )( sizeof( float ) + 3 * sizeof( float ) + sizeof( idVec3 ) );
+
+	uint32 magic = 0;
+	if( CacheFile_BytesLeft( file ) < ( int64 )sizeof( magic ) ||
+		file->ReadBig( magic ) != sizeof( magic ) )
+	{
+		BC_EvaluateCacheFreshness( generatedRelPath, sourceRelPath, NULL, cachedFromPack, cacheLayer, cachedLooseOSPath, outFresh );
+		return false;
+	}
+
+	if( magic == BCANIM_MAGIC )
+	{
+		int64 diskTimeStamp = 0;
+		uint64 diskSourceLength = 0;
+		if( CacheFile_BytesLeft( file ) < ( int64 )( sizeof( diskTimeStamp ) + sizeof( diskSourceLength ) + 3 * sizeof( int ) ) ||
+			file->ReadBig( diskTimeStamp ) != sizeof( diskTimeStamp ) ||
+			file->ReadBig( diskSourceLength ) != sizeof( diskSourceLength ) )
+		{
+			BC_EvaluateCacheFreshness( generatedRelPath, sourceRelPath, NULL, cachedFromPack, cacheLayer, cachedLooseOSPath, outFresh );
+			return false;
+		}
+
+		ubcHeader_t synthHdr;
+		memset( &synthHdr, 0, sizeof( synthHdr ) );
+		synthHdr.containerFlags = UBC_FLAG_FROM_SOURCE_CACHE;
+		synthHdr.sourceTimestamp = ( int64_t )diskTimeStamp;
+		synthHdr.sourceLength = ( uint64_t )diskSourceLength;
+		BC_EvaluateCacheFreshness( generatedRelPath, sourceRelPath, &synthHdr,
+								   cachedFromPack, cacheLayer, cachedLooseOSPath, outFresh );
+		if( !outFresh.useCached )
 		{
 			return false;
 		}
 
-		file->ReadInt( frameRate );
-
-		int count = 0;
-
-		file->ReadInt( count );
-
-		for( int i = 0; i < count; i++ )
+		int inFrameRate = 0;
+		int numFrames = 0;
+		int numCuts = 0;
+		if( file->ReadInt( inFrameRate ) != ( int )sizeof( inFrameRate ) ||
+			file->ReadInt( numFrames ) != ( int )sizeof( numFrames ) ||
+			file->ReadInt( numCuts ) != ( int )sizeof( numCuts ) )
 		{
-			file->ReadInt( cameraCuts.Alloc() );
+			return fail();
 		}
 
-		count = 0;
-
-		file->ReadInt( count );
-		int i = 0;
-		for( i = 0; i < count; i++ )
+		if( inFrameRate <= 0 || inFrameRate > BCANIM_MAX_FRAMERATE ||
+			numFrames <= 0 || numFrames > BCANIM_MAX_FRAMES ||
+			numCuts < 0 || numCuts > numFrames )
 		{
-			cameraFrame_t& cam = camera.Alloc();
-			file->ReadBig( cam.fov );
-			file->ReadBigArray( cam.q.ToFloatPtr(), 3 );
-			file->ReadVec3( cam.t );
+			return fail();
 		}
 
-		assert( i == count );
+		const int64 neededBytes = ( int64 )numCuts * ( int64 )sizeof( int ) + ( int64 )numFrames * BCANIM_FRAME_DISK_BYTES;
+		if( CacheFile_BytesLeft( file ) < neededBytes )
+		{
+			return fail();
+		}
+
+		cameraCuts.Clear();
+		cameraCuts.SetGranularity( 1 );
+		camera.Clear();
+		camera.SetGranularity( 1 );
+		frameRate = inFrameRate;
+
+		cameraCuts.SetNum( numCuts );
+		for( int i = 0; i < numCuts; i++ )
+		{
+			int cut = 0;
+			if( file->ReadInt( cut ) != ( int )sizeof( cut ) || cut < 1 || cut >= numFrames )
+			{
+				return fail();
+			}
+			cameraCuts[ i ] = cut;
+		}
+
+		camera.SetNum( numFrames );
+		for( int i = 0; i < numFrames; i++ )
+		{
+			cameraFrame_t& cam = camera[ i ];
+			if( file->ReadBig( cam.fov ) != sizeof( cam.fov ) ||
+				file->ReadBigArray( cam.q.ToFloatPtr(), 3 ) != 3 * sizeof( float ) ||
+				file->ReadVec3( cam.t ) != ( int )sizeof( cam.t ) )
+			{
+				return fail();
+			}
+		}
+
 		return true;
 	}
 
+	if( magic == BCANIM_MAGIC_V100 )
+	{
+		// Read-only fallback for the 227 legacy v100 (0x41434264) .bcanim caches shipped in _rbdoom_core.pk4.
+		// Accepted ONLY when sourceless, InProductionMode(), or packed under fs_resourceLoadPriority 1 (sourceLayer <= cacheLayer).
+		BC_EvaluateCacheFreshness( generatedRelPath, sourceRelPath, NULL,
+								   cachedFromPack, cacheLayer, cachedLooseOSPath, outFresh );
+		if( !outFresh.useLegacyOrPackedFallback )
+		{
+			return false;
+		}
+
+		// Legacy v100 wire layout: [frameRate, numCuts, cuts[numCuts], numFrames, camera[numFrames]]
+		int inFrameRate = 0;
+		int numCuts = 0;
+		if( CacheFile_BytesLeft( file ) < ( int64 )( 2 * sizeof( int ) ) ||
+			file->ReadInt( inFrameRate ) != ( int )sizeof( inFrameRate ) ||
+			file->ReadInt( numCuts ) != ( int )sizeof( numCuts ) )
+		{
+			return fail();
+		}
+
+		if( inFrameRate <= 0 || inFrameRate > BCANIM_MAX_FRAMERATE ||
+			numCuts < 0 || numCuts > BCANIM_MAX_FRAMES )
+		{
+			return fail();
+		}
+
+		const int64 cutsAndCountBytes = ( int64 )numCuts * ( int64 )sizeof( int ) + ( int64 )sizeof( int );
+		if( CacheFile_BytesLeft( file ) < cutsAndCountBytes )
+		{
+			return fail();
+		}
+
+		cameraCuts.Clear();
+		cameraCuts.SetGranularity( 1 );
+		camera.Clear();
+		camera.SetGranularity( 1 );
+
+		cameraCuts.SetNum( numCuts );
+		for( int i = 0; i < numCuts; i++ )
+		{
+			int cut = 0;
+			if( file->ReadInt( cut ) != ( int )sizeof( cut ) || cut < 1 )
+			{
+				return fail();
+			}
+			cameraCuts[ i ] = cut;
+		}
+
+		int numFrames = 0;
+		if( file->ReadInt( numFrames ) != ( int )sizeof( numFrames ) ||
+			numFrames <= 0 || numFrames > BCANIM_MAX_FRAMES ||
+			numCuts > numFrames )
+		{
+			return fail();
+		}
+
+		for( int i = 0; i < numCuts; i++ )
+		{
+			if( cameraCuts[ i ] < 1 || cameraCuts[ i ] >= numFrames )
+			{
+				return fail();
+			}
+		}
+
+		const int64 framesBytes = ( int64 )numFrames * BCANIM_FRAME_DISK_BYTES;
+		if( CacheFile_BytesLeft( file ) < framesBytes )
+		{
+			return fail();
+		}
+
+		frameRate = inFrameRate;
+		camera.SetNum( numFrames );
+		for( int i = 0; i < numFrames; i++ )
+		{
+			cameraFrame_t& cam = camera[ i ];
+			if( file->ReadBig( cam.fov ) != sizeof( cam.fov ) ||
+				file->ReadBigArray( cam.q.ToFloatPtr(), 3 ) != 3 * sizeof( float ) ||
+				file->ReadVec3( cam.t ) != ( int )sizeof( cam.t ) )
+			{
+				return fail();
+			}
+		}
+
+		return true;
+	}
+
+	BC_EvaluateCacheFreshness( generatedRelPath, sourceRelPath, NULL, cachedFromPack, cacheLayer, cachedLooseOSPath, outFresh );
 	return false;
 }
 // HarrievG end

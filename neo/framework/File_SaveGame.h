@@ -28,7 +28,9 @@ If you have questions concerning this license or the applicable additional terms
 #ifndef __FILE_SAVEGAME_H__
 #define __FILE_SAVEGAME_H__
 
-#include <zlib.h>
+#if !defined( DMAP )
+	#include <zlib.h>
+#endif
 
 // Listing of the types of files within a savegame package
 enum saveGameType_t
@@ -77,6 +79,9 @@ public: // TODO_KC_CR for now...
 	bool				error;			// when loading, this is set if there is a problem
 };
 
+class idFile_SaveGamePipelined;
+
+#if !defined( DMAP )
 /*
 ================================================
 idFile_SaveGamePipelined uses threads to pipeline overlap compression and IO
@@ -293,5 +298,6 @@ private:
 	void					DecompressBlock();
 	void					ReadBlock();
 };
+#endif // !defined( DMAP )
 
 #endif // !__FILE_SAVEGAME_H__

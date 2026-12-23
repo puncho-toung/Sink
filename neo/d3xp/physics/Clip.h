@@ -43,6 +43,7 @@ If you have questions concerning this license or the applicable additional terms
 class idClip;
 class idClipModel;
 class idEntity;
+struct cmQueryContext_t;
 
 //===============================================================
 //
@@ -56,6 +57,8 @@ class idClipModel
 	friend class idClip;
 
 public:
+	static constexpr uint32 INVALID_TOUCH_SLOT = 0xFFFFFFFFu;
+
 	idClipModel();
 	explicit idClipModel( const char* name );
 	explicit idClipModel( const idTraceModel& trm );
@@ -63,6 +66,9 @@ public:
 	explicit idClipModel( const int renderModelHandle );
 	explicit idClipModel( const idClipModel* model );
 	~idClipModel();
+
+	idClipModel( const idClipModel& ) = delete;
+	idClipModel&			operator=( const idClipModel& ) = delete;
 
 	bool					LoadModel( const char* name );
 	void					LoadModel( const idTraceModel& trm, bool persistantThroughSave = true );
@@ -105,6 +111,8 @@ public:
 	bool					IsEnabled() const;			// returns true if enabled for collision detection
 	bool					IsEqual( const idTraceModel& trm ) const;
 	cmHandle_t				Handle() const;				// returns handle used to collide vs this model
+	cmHandle_t				Handle( cmQueryContext_t* ctx ) const;	// WP-CQ4: thread-safe handle resolution using per-worker TRM slot
+	uint32					GetTouchSlot() const;		// WP-CQ4: dense free-list-recycled touch slot (INVALID_TOUCH_SLOT when unlinked)
 	const idTraceModel* 	GetTraceModel() const;
 	void					GetMassProperties( const float density, float& mass, idVec3& centerOfMass, idMat3& inertiaTensor ) const;
 
@@ -137,8 +145,11 @@ private:
 
 	struct clipLink_s* 		clipLinks;				// links into sectors
 	unsigned int			touchCount;
+	uint32					touchSlot;				// WP-CQ4: dense per-clipWorld dedup slot (unsaved; assigned in Link, recycled in Unlink)
+	idClip*					clipWorld;				// WP-CQ4: clip world owning touchSlot (unsaved; NULL when unlinked)
 
 	void					Init();			// initialize
+	void					UnlinkSectorNodes();	// unlink from sector tree without releasing touchSlot
 	void					Link_r( struct clipSector_s* node );
 	void					SyncPackContents();		// CQ2: keep linked sectors' packed activeContents true
 
@@ -310,12 +321,56 @@ ID_INLINE const idTraceModel* idClipModel::GetTraceModel() const
 	return idClipModel::GetCachedTraceModel( traceModelIndex );
 }
 
+ID_INLINE uint32 idClipModel::GetTouchSlot() const
+{
+	return touchSlot;
+}
+
 
 //===============================================================
 //
 //	idClip
 //
 //===============================================================
+
+extern idCVar g_clipParallel;
+
+#ifdef _MSC_VER
+	#pragma warning( push )
+	#pragma warning( disable : 4324 )	// structure was padded due to alignment specifier
+#endif
+// WP-CQ4: Per-worker collision query context aligned to 128 B to eliminate L2 cache-line false sharing.
+struct alignas( 128 ) clipQueryContext_t
+{
+	cmQueryContext_t*		cmCtx;
+	uint32					touchCount;
+	uint32*					touchStamps;
+	int						touchStampsCap;
+	idClipModel**			gatherBuf;
+	int						gatherBufCap;
+
+	// Per-context local stat accumulators (workers never write shared idClip/mapStats/aiStats)
+	uint64					translations;
+	uint64					rotations;
+	uint64					motions;
+	uint64					renderModelTraces;
+	uint64					contents;
+	uint64					contacts;
+	uint64					gathers;
+	uint64					gatherCandidates;
+	uint64					trmQueries;
+	uint64					capHits;
+	uint64					clipGroupSkipped;
+
+	uint32					deferredRenderTraces = 0;	// cumulative across queries on this context (summed on merge)
+	uint32					invalidMoverErrors = 0;		// cumulative non-TRM mover errors (reported on main-thread merge)
+
+	bool					parallelWorker = false;
+	bool					deferredRenderTrace = false;	// per-query flag reset at top of each top-level query
+};
+#ifdef _MSC_VER
+	#pragma warning( pop )
+#endif
 
 //puncho start - ai-harness: the statistics as one block, so idGameLocal::RunFrame can read them by
 // difference around the think loop (plans/ai-harness/00-PLAN.md §2.2, measure-plan §2.1)
@@ -411,12 +466,37 @@ public:
 			const idClipModel* mdl, const idMat3& trmAxis, int contentMask, const idEntity* passEntity );
 
 	// get a contact feature
-	bool					GetModelContactFeature( const contactInfo_t& contact, const idClipModel* clipModel, idFixedWinding& winding ) const;
+	bool					GetModelContactFeature( const contactInfo_t& contact, const idClipModel* clipModel, idFixedWinding& winding, cmQueryContext_t* ctx = NULL ) const;
 
 	// get entities/clip models within or touching the given bounds
 	int						EntitiesTouchingBounds( const idBounds& bounds, int contentMask, idEntity** entityList, int maxCount ) const;
 	int						ClipModelsTouchingBounds( const idBounds& bounds, int contentMask, idClipModel** clipModelList, int maxCount ) const;
 	int						GetMaxGatherClipModels() const;
+	uint32					GetMaxTouchSlot() const;
+
+	// WP-CQ4: thread-safe parallel collision query API
+	clipQueryContext_t*		AllocQueryContext() const;
+	void					FreeQueryContext( clipQueryContext_t* ctx ) const;
+	void					MergeQueryContextStats( clipQueryContext_t& ctx );
+	void					PrepareRenderModelsForParallelQueries() const;
+
+	int						ClipModelsTouchingBoundsWithContext( clipQueryContext_t& ctx, const idBounds& bounds, int contentMask, idClipModel** clipModelList, int maxCount ) const;
+	bool					TranslationWithContext( clipQueryContext_t& ctx, trace_t& results, const idVec3& start, const idVec3& end,
+													const idClipModel* mdl, const idMat3& trmAxis, int contentMask, const idEntity* passEntity ) const;
+	bool					TracePointWithContext( clipQueryContext_t& ctx, trace_t& results, const idVec3& start, const idVec3& end,
+												   int contentMask, const idEntity* passEntity ) const;
+	bool					TraceBoundsWithContext( clipQueryContext_t& ctx, trace_t& results, const idVec3& start, const idVec3& end,
+													const idBounds& bounds, int contentMask, const idEntity* passEntity ) const;
+	bool					RotationWithContext( clipQueryContext_t& ctx, trace_t& results, const idVec3& start, const idRotation& rotation,
+												 const idClipModel* mdl, const idMat3& trmAxis, int contentMask, const idEntity* passEntity ) const;
+	bool					MotionWithContext( clipQueryContext_t& ctx, trace_t& results, const idVec3& start, const idVec3& end,
+											   const idRotation& rotation, const idClipModel* mdl, const idMat3& trmAxis,
+											   int contentMask, const idEntity* passEntity ) const;
+	int						ContentsWithContext( clipQueryContext_t& ctx, const idVec3& start,
+												 const idClipModel* mdl, const idMat3& trmAxis, int contentMask, const idEntity* passEntity ) const;
+	int						ContactsWithContext( clipQueryContext_t& ctx, contactInfo_t* contacts, const int maxContacts,
+												 const idVec3& start, const idVec6& dir, const float depth,
+												 const idClipModel* mdl, const idMat3& trmAxis, int contentMask, const idEntity* passEntity ) const;
 
 	const idBounds& 		GetWorldBounds() const;
 	idClipModel* 			DefaultClipModel();
@@ -428,6 +508,7 @@ public:
 	void					TraceTest( int count, int seed );
 	void					SectorTest( int count, int seed );
 	//puncho end
+	void					ParallelTest( int count, int seed, int numThreads );
 #endif
 	void					PrintStatistics();
 	//puncho start - WP-U0: clipCensus; the last numTics tics, or everything since the reset or the map load when numTics is 0
@@ -462,6 +543,8 @@ private:
 	uint64 BeginQuery( clipQuery_t type ) const;
 	void EndQuery( uint64 start ) const;
 	mutable unsigned int				touchCount;
+	uint32								nextTouchSlot;
+	idList<uint32, TAG_PHYSICS_CLIP>	freeTouchSlots;
 #if !defined( ID_RETAIL )
 	mutable idClipModel**	verifyBuffer;		// CQ2: persistent heap scratch for g_clipSectorVerify (never on stack)
 	mutable int				verifyBufferCap;
@@ -477,29 +560,43 @@ private:
 	mutable unsigned int	numGathers;
 	mutable unsigned int	numGatherCandidates;
 	unsigned int			numTrmQueries;
+	unsigned int			numDeferredRenderTraces;
 	//puncho end
 
 private:
 	struct clipSector_s* 	CreateClipSectors_r( const int depth, const idBounds& bounds, idVec3& maxSector );
+	uint32					AllocTouchSlot();
+	void					FreeTouchSlot( uint32 slot );
 	void					AdvanceTouchCount() const;
 	template< bool CENSUS >
 	void					ClipModelsTouchingBounds_r( const struct clipSector_s* node, struct listParms_s& parms ) const;
 	template< bool CENSUS >
 	void					ClipModelsTouchingBoundsPacked_r( const struct clipSector_s* node, struct listParms_s& parms ) const;
+	void					ClipModelsTouchingBoundsCtx_r( const struct clipSector_s* node, struct ctxListParms_s& parms ) const;
+	void					ClipModelsTouchingBoundsPackedCtx_r( const struct clipSector_s* node, struct ctxListParms_s& parms ) const;
 #if !defined( ID_RETAIL )
 	void					VerifyGather( const struct listParms_s& parms, bool usedPack ) const;
 #endif
 	int						GatherClipModels( clipQuery_t type, const idBounds& bounds, int contentMask, idClipModel** clipModelList, int maxCount ) const;	//puncho - WP-U0: ClipModelsTouchingBounds, filed under type
 	const idTraceModel* 	TraceModelForClipModel( const idClipModel* mdl ) const;
 	int						GetTraceClipModels( const idBounds& bounds, int contentMask, const idEntity* passEntity, const idClipModel* mdl, idClipModel** clipModelList, int maxCount ) const;	//puncho - ai-avoidance (WP-A3): mdl is the moving model, its group skips candidates
+	int						GetTraceClipModelsWithContext( clipQueryContext_t& ctx, const idBounds& bounds, int contentMask, const idEntity* passEntity, const idClipModel* mdl, idClipModel** clipModelList, int maxCount ) const;
 	bool					TranslationWithTrm( trace_t& results, const idVec3& start, const idVec3& end,
 												const idClipModel* mdl, const idTraceModel* trm, const idMat3& trmAxis,
 												int contentMask, const idEntity* passEntity );
+	bool					TranslationWithTrmWithContext( clipQueryContext_t& ctx, trace_t& results, const idVec3& start, const idVec3& end,
+														   const idClipModel* mdl, const idTraceModel* trm, const idMat3& trmAxis,
+														   int contentMask, const idEntity* passEntity ) const;
 	bool					TestCandidateTranslation( trace_t& results, const idVec3& start, const idVec3& end,
 													  const idTraceModel* trm, const idMat3& trmAxis, const float radius,
 													  int contentMask, idClipModel* touch, const struct clipCullQuery_s* cullQuery,
 													  bool cullEnabled, bool verifyEnabled, unsigned int* trmQueries );
-	void					TraceRenderModel( trace_t& trace, const idVec3& start, const idVec3& end, const float radius, const idMat3& axis, idClipModel* touch ) const;
+	bool					TestCandidateTranslationWithContext( clipQueryContext_t& ctx, trace_t& results, const idVec3& start, const idVec3& end,
+																 const idTraceModel* trm, const idMat3& trmAxis, const float radius,
+																 int contentMask, const idClipModel* touch, const struct clipCullQuery_s* cullQuery,
+																 bool cullEnabled, uint64* trmQueries ) const;
+	void					TraceRenderModel( trace_t& trace, const idVec3& start, const idVec3& end, const float radius, const idMat3& axis, const idClipModel* touch, int& outHitId ) const;
+	bool					TraceRenderModelWithContext( clipQueryContext_t& ctx, trace_t& trace, const idVec3& start, const idVec3& end, const float radius, const idMat3& axis, const idClipModel* touch, int& outHitId ) const;
 	//puncho start - WP-U0: one collision manager call just made, for the census; touch is NULL for the world
 	void					CountModel( const idClipModel* touch, const idTraceModel* trm, bool hit ) const;
 	void					CountHandle( cmHandle_t model, const idTraceModel* trm, bool hit ) const;

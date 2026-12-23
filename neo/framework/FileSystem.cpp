@@ -198,7 +198,6 @@ idFileSystemLocal::idFileSystemLocal()
 	loadCount = 0;
 	loadStack = 0;
 	writeLayer = 0;
-	numFilesOpenedAsCached = 0;
 }
 
 /*
@@ -252,9 +251,6 @@ idFileSystemLocal::GetFileLength
 */
 int idFileSystemLocal::GetFileLength( const char* relativePath )
 {
-	idFile* 	f;
-	int			len;
-
 	if( !IsInitialized() )
 	{
 		idLib::FatalError( "Filesystem call made without initialization" );
@@ -266,43 +262,38 @@ int idFileSystemLocal::GetFileLength( const char* relativePath )
 		return -1;
 	}
 
-	// RB: TODO this should probably be guarded by fs_resourceLoadPriority
-
-	//puncho - MP-A5 (K21a): only the serving layer's containers answer, so a loose mod file is not measured by a packed
-	// base copy; with one layer the lookup is skipped and every container answers
-	const int layer = ( layerNames.Num() > 1 ) ? GetFileLayer( relativePath ) : -1;
-
-	// RB: .pk4 files have a higher priority than .resources because they are aimed for modding
-	if( UsingZipFiles() )
-	{
-		idZipCacheEntry rc;
-		if( GetZipCacheEntry( relativePath, rc, layer ) )
-		{
-			return rc.length;
-		}
-	}
-	// RB end
-
-	if( UsingResourceFiles() )
-	{
-		idResourceCacheEntry rc;
-		if( GetResourceCacheEntry( relativePath, rc, layer ) )
-		{
-			return rc.length;
-		}
-	}
-
-	// look for it in the filesystem or pack files
-	f = OpenFileRead( relativePath, false );
-	if( f == NULL )
+	idStrStatic< MAX_OSPATH > normPath;
+	if( !FS_NormalizeVfsPath( relativePath, normPath ) )
 	{
 		return -1;
 	}
 
-	len = ( int )f->Length();
+	resolvedFile_t found = {};
+	if( !FindAcrossLayers( normPath.c_str(), FSFLAG_SEARCH_DIRS, NULL, -1, found ) )
+	{
+		return -1;
+	}
 
-	delete f;
-	return len;
+	int64 len64 = -1;
+	if( found.kind == 0 )
+	{
+		len64 = DirectFileLength( found.handle );
+		CloseOSFile( found.handle );
+	}
+	else if( found.kind == 1 )
+	{
+		len64 = ( found.resourceEntry != NULL ) ? ( int64 )found.resourceEntry->length : -1;
+	}
+	else if( found.kind == 3 )
+	{
+		len64 = ( found.smfEntry != NULL ) ? ( int64 )found.smfEntry->uncompressedSize : -1;
+	}
+
+	if( len64 < 0 )
+	{
+		return -1;
+	}
+	return ( len64 > ( int64 )INT_MAX ) ? INT_MAX : ( int )len64;
 }
 
 /*
@@ -1163,89 +1154,115 @@ int idFileSystemLocal::ReadFile( const char* relativePath, void** buffer, ID_TIM
 	buf = NULL;	// quiet compiler warning
 
 	// if this is a .cfg file and we are playing back a journal, read
-	// it from the journal file
-	if( strstr( relativePath, ".cfg" ) == relativePath + strlen( relativePath ) - 4 )
+	// it from the journal file (skip journal playback when buffer == NULL stat query!)
+	const size_t relPathLen = strlen( relativePath );
+	isConfig = ( relPathLen >= 4u && idStr::Icmp( relativePath + relPathLen - 4u, ".cfg" ) == 0 );
+	if( isConfig && buffer != NULL && eventLoop && eventLoop->JournalLevel() == 2 )
 	{
-		isConfig = true;
-		if( eventLoop && eventLoop->JournalLevel() == 2 )
+		int		r;
+
+		loadCount++;
+		loadStack++;
+
+		common->DPrintf( "Loading %s from journal file.\n", relativePath );
+		len = 0;
+		r = eventLoop->com_journalDataFile->Read( &len, sizeof( len ) );
+		if( r != sizeof( len ) )
 		{
-			int		r;
-
-			loadCount++;
-			loadStack++;
-
-			common->DPrintf( "Loading %s from journal file.\n", relativePath );
-			len = 0;
-			r = eventLoop->com_journalDataFile->Read( &len, sizeof( len ) );
-			if( r != sizeof( len ) )
-			{
-				*buffer = NULL;
-				return -1;
-			}
-			buf = ( byte* )Mem_ClearedAlloc( len + 1, TAG_IDFILE );
-			*buffer = buf;
-			r = eventLoop->com_journalDataFile->Read( buf, len );
-			if( r != len )
-			{
-				common->FatalError( "Read from journalDataFile failed" );
-			}
-
-			// guarantee that it will have a trailing 0 for string operations
-			buf[len] = 0;
-
-			return len;
+			*buffer = NULL;
+			return -1;
 		}
+		buf = ( byte* )Mem_ClearedAlloc( ( size_t )len + 1u, TAG_IDFILE );
+		*buffer = buf;
+		r = eventLoop->com_journalDataFile->Read( buf, len );
+		if( r != len )
+		{
+			common->FatalError( "Read from journalDataFile failed" );
+		}
+
+		// guarantee that it will have a trailing 0 for string operations
+		buf[len] = 0;
+
+		return len;
 	}
-	else
+
+	// Fast zero-allocation stat path when buffer == NULL (honors fs_resourceLoadPriority, does not consume Prefetch)
+	if( buffer == NULL )
 	{
-		isConfig = false;
+		idStrStatic< MAX_OSPATH > normPath;
+		if( !FS_NormalizeVfsPath( relativePath, normPath ) )
+		{
+			return -1;
+		}
+		resolvedFile_t found = {};
+		if( !FindAcrossLayers( normPath.c_str(), FSFLAG_SEARCH_DIRS, NULL, -1, found ) )
+		{
+			return -1;
+		}
+		int64 len64 = -1;
+		ID_TIME_T ts = FILE_NOT_FOUND_TIMESTAMP;
+		if( found.kind == 0 )
+		{
+			len64 = DirectFileLength( found.handle );
+			if( timestamp != NULL )
+			{
+				ts = Sys_FileTimeStamp( found.handle );
+			}
+			CloseOSFile( found.handle );
+		}
+		else if( found.kind == 1 )
+		{
+			len64 = ( found.resourceEntry != NULL ) ? ( int64 )found.resourceEntry->length : -1;
+			ts = 0;
+		}
+		else if( found.kind == 3 )
+		{
+			len64 = ( found.smfEntry != NULL ) ? ( int64 )found.smfEntry->uncompressedSize : -1;
+			ts = ( found.smfEntry != NULL ) ? ( ID_TIME_T )found.smfEntry->timestamp : FILE_NOT_FOUND_TIMESTAMP;
+		}
+
+		if( len64 < 0 )
+		{
+			return -1;
+		}
+		if( timestamp != NULL )
+		{
+			*timestamp = ts;
+		}
+		return ( len64 > ( int64 )INT_MAX ) ? INT_MAX : ( int )len64;
 	}
 
 	// look for it in the filesystem or pack files
-	f = OpenFileRead( relativePath, ( buffer != NULL ) );
+	f = OpenFileRead( relativePath, true );
 	if( f == NULL )
 	{
-		// RB: moved here
-		if( buffer == NULL && timestamp != NULL && UsingResourceFiles() )
-		{
-			idResourceCacheEntry rc;	// was static: ReadFile runs on several threads, and a hit writes rc
-			int size = 0;
-			if( GetResourceCacheEntry( relativePath, rc ) )
-			{
-				*timestamp = 0;
-				size = rc.length;
-			}
-			return size;
-		}
-		// RB end
-
-		if( buffer )
-		{
-			*buffer = NULL;
-		}
-
+		*buffer = NULL;
 		return -1;
 	}
-	len = f->Length();
+	const int64 len64 = f->Length64();
+	if( len64 < 0 || ( uint64 )len64 > SMF_MAX_MEMORY_ENTRY_BYTES )
+	{
+		CloseFile( f );
+		*buffer = NULL;
+		return -1;
+	}
+	len = ( int )len64;
 
 	if( timestamp )
 	{
 		*timestamp = f->Timestamp();
 	}
 
-	if( !buffer )
-	{
-		CloseFile( f );
-		return len;
-	}
-
 	loadCount++;
 	loadStack++;
 
-	buf = ( byte* )Mem_ClearedAlloc( len + 1, TAG_IDFILE );
+	buf = ( byte* )Mem_ClearedAlloc( ( size_t )len + 1u, TAG_IDFILE );
 	*buffer = buf;
 
-	f->Read( buf, len );
+	if( len > 0 )
+	{
+		f->Read( buf, len );
+	}
 
 	// guarantee that it will have a trailing 0 for string operations
 	buf[len] = 0;
@@ -1418,6 +1435,7 @@ idVec2i idFileSystemLocal::AddResourceFile( const char* resourceFileName )
 		if( rc->Init( fullOSPath.c_str(), resourceFile.c_str(), true ) )
 		{
 			search.resourceFiles.Append( rc );
+			search.resourcePackIds.Append( nextPackId++ );
 			common->Printf( "Loaded resource file %s\n", resourceFile.c_str() );
 			return idVec2i( sp, search.resourceFiles.Num() - 1 );
 		}
@@ -1526,6 +1544,10 @@ void idFileSystemLocal::RemoveResourceFileByIndex( const idVec2i& idx )
 		{
 			delete search.resourceFiles[ idx.y ];
 			search.resourceFiles.RemoveIndex( idx.y );
+			if( idx.y < search.resourcePackIds.Num() )
+			{
+				search.resourcePackIds.RemoveIndex( idx.y );
+			}
 		}
 	}
 }
@@ -1589,7 +1611,7 @@ void idFileSystemLocal::AddGameDirectory( const char* path, const char* dir, int
 	search.gamedir = dir;
 	search.layer = layer;
 
-	// RB: add all *.resources in <dir> and <dir>/maps, and *.pk4 in <dir> ONLY
+	// RB: add all *.resources and *.smf in <dir> and <dir>/maps; warn on retired *.pk4 in <dir>
 	for( int i = 0; i < 2; i++ )
 	{
 		idStr dirPath;
@@ -1623,6 +1645,7 @@ void idFileSystemLocal::AddGameDirectory( const char* path, const char* dir, int
 				if( rc->Init( fullOSPath.c_str(), relName.c_str() ) )
 				{
 					search.resourceFiles.Append( rc );
+					search.resourcePackIds.Append( nextPackId++ );
 					common->Printf( "Loaded resource file %s\n", relName.c_str() );
 					//com_productionMode.SetInteger( 2 );
 
@@ -1635,40 +1658,63 @@ void idFileSystemLocal::AddGameDirectory( const char* path, const char* dir, int
 			}
 		}
 
-		// RB: Zip support (strictly <dir> ONLY)
-		if( i == 0 )
+		// WP-SMF1: mount *.smf in <dir> and <dir>/maps
 		{
-			idStrList zipfiles;
-			FS_ListPackFiles( dirPath.c_str(), ".pk4", zipfiles );
-			if( zipfiles.Num() > 0 )
+			idStrList smffiles;
+			FS_ListPackFiles( dirPath.c_str(), ".smf", smffiles );
+			for( int j = 0; j < smffiles.Num(); j++ )
 			{
-				for( int j = 0; j < zipfiles.Num(); j++ )
+				idStr relName = smffiles[j];
+				if( i == 1 )
 				{
-					idStr fullOSPath = BuildOSPath( path, dir, zipfiles[j].c_str() );
-					idZipContainer* zip = new idZipContainer();
-					if( zip->Init( fullOSPath.c_str() ) )
+					relName.Insert( "maps/", 0 );
+				}
+				idStr fullOSPath = BuildOSPath( path, dir, relName.c_str() );
+				idSmfContainer* smf = new idSmfContainer();
+				const uint32 assignedPackId = nextPackId++;
+				if( smf->Init( fullOSPath.c_str(), relName.c_str(), assignedPackId ) )
+				{
+					search.smfFiles.Append( smf );
+					common->Printf( "Loaded SMF file %s (%u files)\n", relName.c_str(), smf->GetNumEntries() );
+					smfFilesFound = true;
+
+					// Edition hints honored from layer-0 packs ONLY
+					if( layer == 0 )
 					{
-						search.zipFiles.Append( zip );
-						common->Printf( "Loaded zip file %s\n", fullOSPath.c_str() );
-						common->Printf( "Loaded pk4 %s with checksum 0x%x\n", fullOSPath.c_str(), zip->GetChecksum() );
-						//com_productionMode.SetInteger( 2 );
-
-						zipFilesFound = true;
-
-						if( zip->GetChecksum() == DOOM3_PAK0_CHECKSUM )
+						const uint16_t packFlags = smf->GetPackFlags();
+						if( ( packFlags & SMF_FLAG_EDITION_D3_2004 ) != 0u )
 						{
 							doom2004Found = true;
-							common->Warning( "Doom 3 2004 Edition detected\n" );
+							common->Warning( "Doom 3 2004 Edition detected (SMF layer-0 flag)\n" );
+						}
+						if( ( packFlags & SMF_FLAG_EDITION_D3_2019 ) != 0u )
+						{
+							doom2019Found = true;
+						}
+						if( ( packFlags & SMF_FLAG_RESOURCE_BUILD ) != 0u )
+						{
+							resourceBuildSmfFound = true;
 						}
 					}
-					else
-					{
-						delete zip;
-					}
+				}
+				else
+				{
+					smf->Release();
 				}
 			}
 		}
-		// RB end
+
+		// WP-SMF2: .pk4 support retired; emit migration warning if any legacy .pk4 files exist in <dir>
+		if( i == 0 )
+		{
+			idStrList legacyPk4s;
+			FS_ListPackFiles( dirPath.c_str(), ".pk4", legacyPk4s );
+			for( int j = 0; j < legacyPk4s.Num(); j++ )
+			{
+				idStr fullOSPath = BuildOSPath( path, dir, legacyPk4s[j].c_str() );
+				common->Warning( "Ignoring legacy .pk4 archive '%s' (.pk4 support has been retired; migrate with: smfpack repack <src_dir> <dst_dir> --include-video)", fullOSPath.c_str() );
+			}
+		}
 #endif
 	}
 	// RB end
@@ -1706,7 +1752,6 @@ void idFileSystemLocal::InitPrecache()
 	{
 		return;
 	}
-	numFilesOpenedAsCached = 0;
 }
 
 /*
@@ -1816,6 +1861,7 @@ void idFileSystemLocal::Startup()
 
 	cmdSystem->AddCommand( "generateResourceCRCs", GenerateResourceCRCs_f, CMD_FL_SYSTEM, "Generates CRC checksums for all the resource files." );
 	cmdSystem->AddCommand( "listModConflicts", ListModConflicts_f, CMD_FL_SYSTEM, "lists every file that more than one content layer holds" );	//puncho - MP-A5 (K43)
+	cmdSystem->AddCommand( "smfSelfTest", SmfSelfTest_f, CMD_FL_SYSTEM, "runs SMF1 runtime VFS, LZ4, listing, and Restart self-tests" );
 #if !defined( ID_RETAIL )
 	cmdSystem->AddCommand( "fs_traceOpens", FS_TraceOpens_f, CMD_FL_SYSTEM, "trace every read open and resolve to a file under fs_savepath; no argument ends the trace" );	//puncho - P2b.1.0
 #endif
@@ -1833,6 +1879,12 @@ void idFileSystemLocal::Startup()
 	}
 	common->Printf( "content layers: %d above base of MAX_MOD_LAYERS %d (%s), writing to %s\n", layerNames.Num() - 1, MAX_MOD_LAYERS, layerList.c_str(), gameFolder.c_str() );
 	//puncho end
+
+	// RB: check for Doom 3 2019 Edition (evaluated at end of Startup() so Restart() re-evaluates cleanly)
+	if( !doom2019Found && ReadFile( "generated/images/ui/assets/guicursor_hand_xbone_a#__0200.bimage", NULL, NULL ) > 0 )
+	{
+		doom2019Found = true;
+	}
 
 	common->Printf( "file system initialized.\n" );
 	common->Printf( "--------------------------------------\n" );
@@ -1870,15 +1922,6 @@ void idFileSystemLocal::Init()
 
 	// try to start up normally
 	Startup();
-
-	// RB: check for Doom 3 2019 Edition
-	// This edition does not come with .crc files but the game content is almost the same except for some updated magics in the binary file headers.
-	// We also don't have the luxury of .pk4 files where we can calculate quickly a checksum from the files inside
-	// so we just test for a file that isn't in the BFG edition
-	if( ReadFile( "generated/images/ui/assets/guicursor_hand_xbone_a#__0200.bimage", NULL, NULL ) > 0 )
-	{
-		doom2019Found = true;
-	}
 
 	// if we can't find default.cfg, assume that the paths are
 	// busted and error out now, rather than getting an unreadable
@@ -1920,25 +1963,62 @@ Frees all resources and closes all files
 */
 void idFileSystemLocal::Shutdown( bool reloading )
 {
+	( void )reloading;
 	Prefetch_Clear();
+	ReleasePrefetchResource();
+
+#if !defined( ID_RETAIL )
+	//puncho - P2b.1.0 / WP-SMF1 (P3-B4): execute FS_TraceOpens_f strictly BEFORE clearing searchPaths
+	cmdSystem->RemoveCommand( "fs_traceOpens" );
+	FS_TraceOpens_f( idCmdArgs() );
+#endif
+
 	gameFolder.Clear();
 
 	for( int sp = fileSystemLocal.searchPaths.Num() - 1; sp >= 0; sp-- )
 	{
 		searchpath_t& search = fileSystemLocal.searchPaths[sp];
 		search.resourceFiles.DeleteContents();
-		search.zipFiles.DeleteContents();
+		search.resourcePackIds.Clear();
+		for( int i = 0; i < search.smfFiles.Num(); i++ )
+		{
+			idSmfContainer* smf = search.smfFiles[i];
+			if( smf != NULL )
+			{
+				if( smf->GetRefCount() > 1u )
+				{
+					idLib::Warning( "idFileSystemLocal::Shutdown: SMF pack '%s' still has %u active streaming handle(s)",
+									smf->GetFileName(), smf->GetRefCount() - 1u );
+				}
+				smf->Release();
+			}
+		}
+		search.smfFiles.Clear();
 	}
+
+	searchPaths.Clear();
+	layerNames.Clear();
+	ClearLayerSets();
+
+	smfFilesFound = false;
+	resourceFilesFound = false;
+	resourceBuildSmfFound = false;
+	doom2004Found = false;
+	doom2019Found = false;
+	nextPackId = 1;
 
 	cmdSystem->RemoveCommand( "path" );
 	cmdSystem->RemoveCommand( "dir" );
 	cmdSystem->RemoveCommand( "dirtree" );
 	cmdSystem->RemoveCommand( "touchFile" );
-#if !defined( ID_RETAIL )
-	//puncho - P2b.1.0: a trace ends with the search paths it traced
-	cmdSystem->RemoveCommand( "fs_traceOpens" );
-	FS_TraceOpens_f( idCmdArgs() );
-#endif
+	cmdSystem->RemoveCommand( "touchFileList" );
+	cmdSystem->RemoveCommand( "buildGame" );
+	cmdSystem->RemoveCommand( "writeResourceFile" );
+	cmdSystem->RemoveCommand( "extractResourceFile" );
+	cmdSystem->RemoveCommand( "updateResourceFile" );
+	cmdSystem->RemoveCommand( "generateResourceCRCs" );
+	cmdSystem->RemoveCommand( "listModConflicts" );
+	cmdSystem->RemoveCommand( "smfSelfTest" );
 }
 
 /*

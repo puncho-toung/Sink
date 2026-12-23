@@ -25,6 +25,7 @@ set(GLTFCONV_SOURCES
 set(GLTFCONV_THIRDPARTY_SOURCES
 	cgltf_write_impl.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../../libs/cgltf/cgltf_impl.c
+	${CMAKE_CURRENT_SOURCE_DIR}/../../libs/lz4/lz4.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../../libs/ufbx/ufbx.c
 	${CMAKE_CURRENT_SOURCE_DIR}/../../libs/mikktspace/mikktspace.c
 )
@@ -44,6 +45,7 @@ target_include_directories(rbgltfconv PRIVATE
 	.
 	${CMAKE_CURRENT_SOURCE_DIR}/../..
 	${CMAKE_CURRENT_SOURCE_DIR}/../../libs/cgltf
+	${CMAKE_CURRENT_SOURCE_DIR}/../../libs/lz4
 	${CMAKE_CURRENT_SOURCE_DIR}/../../libs/ufbx
 	${CMAKE_CURRENT_SOURCE_DIR}/../../libs/mikktspace
 )

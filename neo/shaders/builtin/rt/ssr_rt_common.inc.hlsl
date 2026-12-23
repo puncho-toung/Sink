@@ -46,6 +46,9 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #define RT_INST_IS_ALPHA		0x80000000u
 // Bit 31 set in rtInstanceData_t.meta.y when instance reads skinned vertices from t_AnimVertexes (t37) and computes worldGeomN on the fly
 #define RT_ANIM_VERT_BIT		0x80000000u
+// Bit 30 set in rtInstanceData_t.meta.y when instance reads pre-skinned 32-B vertices from t_PreSkinVertexes
+static const uint RT_PRESKIN_VERT_BIT = 0x40000000u;
+static const uint RT_VERT_INDEX_MASK  = 0x3FFFFFFFu;
 
 // Stage & interaction flags matching raybake.inc.hlsl ( interaction bit 0, once the PBR flag, is retired )
 #define RT_INTER_SSR			2u

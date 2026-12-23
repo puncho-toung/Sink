@@ -300,7 +300,7 @@ void SsrRtPass::InvalidateWorld( bool waitIdle )
 					 m_AnimEntities.Num() > 0 || m_AnimBlasPool.Num() > 0 );
 	for( uint32 s = 0; s < NUM_FRAME_DATA && !anyLive; s++ )
 	{
-		anyLive = ( m_SkinSet[s] || m_AnimJointBuf[s] || m_SkinJobBuf[s] );
+		anyLive = ( m_SkinSet[s] || m_AnimJointBuf[s] || m_SkinJobBuf[s] || m_SkinGroupBuf[s] );
 	}
 	for( int i = 0; i < SSR_RT_RING_SLOTS && !anyLive; i++ )
 	{
@@ -351,6 +351,7 @@ void SsrRtPass::InvalidateWorld( bool waitIdle )
 	m_StageUploaded = 0;
 	m_DualLayerUploaded = 0;
 	m_SkinSrcUploaded = 0;
+	m_SkinSrcDirty = false;
 	m_OrphanedBytes = 0;
 	m_TotalPoolBytes = 0;
 
@@ -375,7 +376,10 @@ void SsrRtPass::InvalidateWorld( bool waitIdle )
 		memset( m_SkinSetKeys[s], 0, sizeof( m_SkinSetKeys[s] ) );
 		m_AnimJointBuf[s] = nullptr;	m_AnimJointCap[s] = 0;
 		m_SkinJobBuf[s] = nullptr;		m_SkinJobCap[s] = 0;
+		m_SkinGroupBuf[s] = nullptr;	m_SkinGroupCap[s] = 0;
 	}
+	m_FrameSkinJobs.Clear();
+	m_FrameSkinGroups.Clear();
 	m_AnimUpdateEpoch++;
 	m_LastAnimBuildMode = -1;
 
@@ -397,6 +401,7 @@ void SsrRtPass::InvalidateWorld( bool waitIdle )
 		{
 			m_MissBindingSet[i][f] = nullptr;
 			memset( m_MissSetKeys[i][f], 0, sizeof( m_MissSetKeys[i][f] ) );
+			m_MissSetPreSkinGen[i][f] = 0;
 			m_MissSetStamp[i][f] = 0;
 		}
 		m_TableTex[i].Clear();
@@ -526,6 +531,7 @@ void SsrRtPass::ClearSsrSetCache( bool waitIdle )
 		{
 			m_MissBindingSet[i][f] = nullptr;
 			memset( m_MissSetKeys[i][f], 0, sizeof( m_MissSetKeys[i][f] ) );
+			m_MissSetPreSkinGen[i][f] = 0;
 			m_MissSetStamp[i][f] = 0;
 		}
 		m_RetiredBindingSets[i].Clear();
@@ -549,7 +555,7 @@ void SsrRtPass::ReleaseFrameResources( bool waitIdle )
 	}
 	for( uint32 s = 0; s < NUM_FRAME_DATA && !anyLive; s++ )
 	{
-		anyLive = ( m_SkinSet[s] || m_AnimJointBuf[s] || m_SkinJobBuf[s] );
+		anyLive = ( m_SkinSet[s] || m_AnimJointBuf[s] || m_SkinJobBuf[s] || m_SkinGroupBuf[s] );
 		for( int z = 0; z < SSR_RT_ZONE_COUNT && !anyLive; z++ )
 		{
 			anyLive = ( bool )m_ProfileQueries[s][z];
@@ -578,6 +584,7 @@ void SsrRtPass::ReleaseFrameResources( bool waitIdle )
 		memset( m_SkinSetKeys[s], 0, sizeof( m_SkinSetKeys[s] ) );
 		m_AnimJointBuf[s] = nullptr;	m_AnimJointCap[s] = 0;
 		m_SkinJobBuf[s] = nullptr;		m_SkinJobCap[s] = 0;
+		m_SkinGroupBuf[s] = nullptr;	m_SkinGroupCap[s] = 0;
 		for( int z = 0; z < SSR_RT_ZONE_COUNT; z++ )
 		{
 			m_ProfileQueries[s][z] = nullptr;
@@ -615,6 +622,7 @@ void SsrRtPass::ReleaseFrameResources( bool waitIdle )
 		{
 			m_MissBindingSet[i][f] = nullptr;
 			memset( m_MissSetKeys[i][f], 0, sizeof( m_MissSetKeys[i][f] ) );
+			m_MissSetPreSkinGen[i][f] = 0;
 			m_MissSetStamp[i][f] = 0;
 		}
 		m_TableTex[i].Clear();
@@ -623,6 +631,8 @@ void SsrRtPass::ReleaseFrameResources( bool waitIdle )
 	}
 	m_FrameInstances.Clear();
 	m_FrameInstanceData.Clear();
+	m_FrameSkinJobs.Clear();
+	m_FrameSkinGroups.Clear();
 }
 
 void SsrRtPass::DrainBuiltKeys( idList<ssrRtBuiltKey_t, TAG_RENDER>& out )
@@ -891,6 +901,7 @@ SsrRtPass::rtModelEntry_t* SsrRtPass::BuildModelFromPayload( const ssrRtModelPay
 	entry->poolStages = 0u;
 	entry->poolDualLayers = 0u;
 	entry->totalAnimVerts = 0u;
+	entry->singleSurfAmbientCache = payload.singleSurfAmbientCache;
 	entry->isAnimated = payload.isAnimated;
 	entry->hasAnyGeometry = false;
 	for( int b = 0; b < SSR_RT_NUM_BUCKETS; b++ )
@@ -1094,6 +1105,7 @@ SsrRtPass::rtModelEntry_t* SsrRtPass::BuildModelFromPayload( const ssrRtModelPay
 			const int oldSV = m_SkinSrcVerts.Num();
 			SsrRtReserve( m_SkinSrcVerts, oldSV + bb.skinVerts.Num() );
 			memcpy( m_SkinSrcVerts.Ptr() + oldSV, bb.skinVerts.Ptr(), ( size_t )bb.skinVerts.Num() * sizeof( rtSkinVert_t ) );
+			m_SkinSrcDirty = true;
 
 			const int oldTV = m_TriVerts.Num();
 			SsrRtReserve( m_TriVerts, oldTV + bb.triVerts.Num() );
@@ -1241,7 +1253,11 @@ bool SsrRtPass::UploadScenePools( nvrhi::ICommandList* commandList )
 	};
 
 	if( !syncPool( m_Verts, m_VertBuf, m_VertCap, m_VertUploaded, sizeof( rtVertex_t ), "SsrRt/Verts" ) ) return false;
-	if( !syncPool( m_SkinSrcVerts, m_SkinSrcBuf, m_SkinSrcCap, m_SkinSrcUploaded, sizeof( rtSkinVert_t ), "SsrRt/SkinSrcVerts" ) ) return false;
+	// G-2: defer m_SkinSrcBuf GPU allocation/upload until ProcessAnimatedEntities actually queues a fallback skin job
+	if( ( uint32 )m_SkinSrcVerts.Num() > m_SkinSrcUploaded )
+	{
+		m_SkinSrcDirty = true;
+	}
 	if( !syncPool( m_TriVerts, m_TriVertBuf, m_TriVertCap, m_TriVertUploaded, sizeof( uint32 ), "SsrRt/TriVerts" ) ) return false;
 	if( !syncPool( m_Tris, m_TriBuf, m_TriCap, m_TriUploaded, sizeof( idVec4 ), "SsrRt/Tris" ) ) return false;
 	if( !syncPool( m_Surfaces, m_SurfaceBuf, m_SurfaceCap, m_SurfaceUploaded, sizeof( rtSurface_t ), "SsrRt/Surfaces" ) ) return false;
@@ -1250,6 +1266,41 @@ bool SsrRtPass::UploadScenePools( nvrhi::ICommandList* commandList )
 	if( !syncPool( m_Stages, m_StageBuf, m_StageCap, m_StageUploaded, sizeof( rtStage_t ), "SsrRt/Stages" ) ) return false;
 	if( !syncPool( m_DualLayers, m_DualLayerBuf, m_DualLayerCap, m_DualLayerUploaded, sizeof( rtDualLayer_t ), "SsrRt/DualLayers" ) ) return false;
 	return true;
+}
+
+bool SsrRtPass::EnsureSkinSrcUploaded( nvrhi::ICommandList* commandList, int slot )
+{
+	const uint32 count = ( uint32 )m_SkinSrcVerts.Num();
+	if( count == 0u || commandList == nullptr || m_Device == nullptr )
+	{
+		return false;
+	}
+	if( !m_SkinSrcBuf || count > m_SkinSrcCap )
+	{
+		RetireBuffer( slot, m_SkinSrcBuf );
+		m_SkinSrcCap = Max( count, Max( m_SkinSrcCap * 2u, 64u ) );
+		m_SkinSrcBuf = RtCreateStructBuffer( m_Device, "SsrRt/SkinSrcVerts", m_SkinSrcCap, sizeof( rtSkinVert_t ) );
+		if( !m_SkinSrcBuf )
+		{
+			m_SkinSrcCap = 0u;
+			m_SkinSrcUploaded = 0u;
+			m_SkinSrcDirty = true;
+			return false;
+		}
+		m_SkinSrcUploaded = 0u;
+		m_SkinSrcDirty = true;
+	}
+	if( m_SkinSrcDirty || count > m_SkinSrcUploaded )
+	{
+		if( count > m_SkinSrcUploaded )
+		{
+			const uint32 delta = count - m_SkinSrcUploaded;
+			commandList->writeBuffer( m_SkinSrcBuf, m_SkinSrcVerts.Ptr() + m_SkinSrcUploaded, ( size_t )delta * sizeof( rtSkinVert_t ), ( uint64 )m_SkinSrcUploaded * sizeof( rtSkinVert_t ) );
+			m_SkinSrcUploaded = count;
+		}
+		m_SkinSrcDirty = false;
+	}
+	return ( m_SkinSrcBuf != nullptr );
 }
 
 void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const ssrRtView_t* rtView, int frameIndex, int baseSlot, int slot, bool firstExecInFrame )
@@ -1278,6 +1329,7 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 					RetireAccelStruct( slot, ab.blas[k] );
 					ab.blas[k] = AcquireAnimBlas( ab.triCount, ab.vertCount, curBuildMode, ab.isAlpha, ab.capTris, ab.capVerts );
 					ab.blasBuilt[k] = false;
+					ab.blasPreSkinned[k] = false;
 					ab.refitCount[k] = 0u;
 				}
 			}
@@ -1310,6 +1362,45 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 		RebuildAnimEntityHash();
 	}
 
+	// WP-SK2: check whether unified preSkinPool is active for this frame
+	const bool preSkinActive = preSkinManager.IsActive();
+	nvrhi::IBuffer* const preSkinPoolBuf = preSkinActive ? preSkinManager.GetPreSkinPoolBuffer() : nullptr;
+	const uint64 curPreSkinPoolGen = preSkinManager.GetPreSkinPoolGen();
+
+	auto lookupPreSkinForEntry = [&]( const ssrRtInstSnapshot_t& src, const rtModelEntry_t* entry,
+									  uint32& outVertBase, uint32& outVertCount, int& outSlot ) -> bool
+	{
+		if( preSkinPoolBuf == nullptr || src.entityUniqueId <= 0 || entry->numSurfaces != 1u || entry->singleSurfAmbientCache == 0ull )
+		{
+			return false;
+		}
+		int validBuckets = 0;
+		int onlyBucket = -1;
+		for( int b = 0; b < SSR_RT_NUM_BUCKETS; b++ )
+		{
+			if( entry->buckets[b].valid )
+			{
+				validBuckets++;
+				onlyBucket = b;
+			}
+		}
+		if( validBuckets != 1 || onlyBucket < 0 ||
+			entry->buckets[onlyBucket].animLocalVertOffset != 0u ||
+			entry->buckets[onlyBucket].vertCount != entry->totalAnimVerts )
+		{
+			return false;
+		}
+		if( !preSkinManager.LookupEntityRtSlot( ( uint64 )( uint32 )src.entityUniqueId, ( uint32 )src.modelId, src.geomGen,
+												( vertCacheHandle_t )entry->singleSurfAmbientCache,
+												outVertBase, outVertCount, outSlot ) )
+		{
+			return false;
+		}
+		return ( outVertCount == entry->totalAnimVerts ) &&
+			   ( outVertBase <= RT_VERT_INDEX_MASK ) &&
+			   ( ( uint64 )outVertBase + ( uint64 )outVertCount <= ( uint64 )RT_VERT_INDEX_MASK + 1ull );
+	};
+
 	// Pass 1: admit/validate animated entities and allocate vertex spans + per-slot BLAS handles
 	int newAdmissions = 0;
 	const int maxNew = Max( 1, r_ssrRtAnimMaxNewPerFrame.GetInteger() );
@@ -1332,6 +1423,10 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 		{
 			continue;
 		}
+
+		uint32 tmpBase = 0u, tmpCount = 0u;
+		int tmpSlot = -1;
+		const bool canUsePreSkin = lookupPreSkinForEntry( src, entry, tmpBase, tmpCount, tmpSlot );
 
 		rtAnimEntity_t* animEnt = FindAnimEntity( src.entityUniqueId );
 		if( animEnt != NULL &&
@@ -1369,14 +1464,26 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 			animEnt->buildMode = curBuildMode;
 			animEnt->totalAnimVerts = entry->totalAnimVerts;
 			animEnt->activeSubSlot = -1;
+			animEnt->activeUsesPreSkin = false;
+			animEnt->preSkinPoolGen = 0;
 			animEnt->poseHash = 0ull;
 			animEnt->lastUsedFrame = frameIndex;
 			animEnt->lastUpdatedFrame = -1;
 			animEnt->forceRebuild = true;
 			for( uint32 k = 0; k < NUM_FRAME_DATA; k++ )
 			{
-				animEnt->vertBase[k] = AllocAnimVertSpan( entry->totalAnimVerts );
-				animEnt->hasVertBase[k] = true;
+				animEnt->preSkinVertBase[k] = 0u;
+				animEnt->preSkinPoolSlot[k] = -1;
+				if( canUsePreSkin )
+				{
+					animEnt->vertBase[k] = 0u;
+					animEnt->hasVertBase[k] = false;
+				}
+				else
+				{
+					animEnt->vertBase[k] = AllocAnimVertSpan( entry->totalAnimVerts );
+					animEnt->hasVertBase[k] = true;
+				}
 			}
 			for( int b = 0; b < SSR_RT_NUM_BUCKETS; b++ )
 			{
@@ -1396,6 +1503,7 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 				for( uint32 k = 0; k < NUM_FRAME_DATA; k++ )
 				{
 					ab.blasBuilt[k] = false;
+					ab.blasPreSkinned[k] = false;
 					ab.refitCount[k] = 0u;
 					ab.blas[k] = AcquireAnimBlas( mb.triCount, mb.vertCount, curBuildMode, mb.isAlpha, ab.capTris, ab.capVerts );
 					if( !ab.blas[k] )
@@ -1415,6 +1523,18 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 		else
 		{
 			animEnt->lastUsedFrame = frameIndex;
+			// Lazily allocate m_AnimVertBuf spans if this entity fell back from preSkinPool (e.g. offscreen or r_skinCompute 0)
+			if( !canUsePreSkin )
+			{
+				for( uint32 k = 0; k < NUM_FRAME_DATA; k++ )
+				{
+					if( !animEnt->hasVertBase[k] )
+					{
+						animEnt->vertBase[k] = AllocAnimVertSpan( entry->totalAnimVerts );
+						animEnt->hasVertBase[k] = true;
+					}
+				}
+			}
 		}
 	}
 
@@ -1423,7 +1543,7 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 		return;
 	}
 
-	if( m_AnimEntities.Num() > 0 && ( !m_AnimVertBuf || m_AnimVertHighWater > m_AnimVertCap ) )
+	if( m_AnimVertHighWater > 0u && ( !m_AnimVertBuf || m_AnimVertHighWater > m_AnimVertCap ) )
 	{
 		RetireBuffer( slot, m_AnimVertBuf );
 		m_AnimVertCap = Max( 65536u, Max( m_AnimVertHighWater, m_AnimVertCap * 2u ) );
@@ -1441,19 +1561,24 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 		for( int i = 0; i < m_AnimEntities.Num(); i++ )
 		{
 			rtAnimEntity_t* e = m_AnimEntities[i];
+			if( e->activeUsesPreSkin )
+			{
+				continue;
+			}
 			e->forceRebuild = true;
 			for( int bi = 0; bi < e->buckets.Num(); bi++ )
 			{
 				for( uint32 k = 0; k < NUM_FRAME_DATA; k++ )
 				{
 					e->buckets[bi].blasBuilt[k] = false;
+					e->buckets[bi].blasPreSkinned[k] = false;
 					e->buckets[bi].refitCount[k] = 0u;
 				}
 			}
 		}
 	}
 
-	if( !m_AnimVertBuf )
+	if( !m_AnimVertBuf && preSkinPoolBuf == nullptr )
 	{
 		return;
 	}
@@ -1464,23 +1589,34 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 		rtAnimEntity_t*		ent;
 		int					entBucketIdx;
 		int					subSlot;
+		nvrhi::IBuffer*		vertexBuf;
+		uint32				vertexStride;
 		uint32				dstFirstVert;
 		uint32				vertCount;
 		uint32				triCount;
 		nvrhi::IBuffer*		indexBuf;
 		bool				isAlpha;
+		bool				usePreSkin;
 	};
 	struct rtAnimPendingUpdate_t
 	{
 		rtAnimEntity_t*	ent;
 		int				nextSub;
 		uint64			poseHash;
+		bool			usePreSkin;
+		uint32			preSkinVertBase;
+		int				preSkinPoolSlot;
 	};
 	idList<rtAnimBlasReq_t, TAG_RENDER> blasReqs;
 	idList<rtAnimPendingUpdate_t, TAG_RENDER> pendingUpdates;
 	m_FrameAnimJoints.SetNum( 0 );
 	m_FrameSkinJobs.SetNum( 0 );
+	m_FrameSkinGroups.SetNum( 0 );
 	uint32 totalSkinVerts = 0u;
+
+	static constexpr uint32 MAX_SKIN_JOB_VERTS = 65535u * 64u;
+	static constexpr uint32 MAX_SKIN_JOBS = 65536u;
+	static constexpr uint32 MAX_SKIN_GROUPS = 65535u * 64u;
 
 	const float halfRateDist = r_ssrRtAnimHalfRateDist.GetFloat();
 	const float halfRateDistSq = halfRateDist * halfRateDist;
@@ -1508,17 +1644,97 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 			continue;
 		}
 
+		uint32 poolVertBase = 0u;
+		uint32 poolVertCount = 0u;
+		int poolSlot = -1;
+		const bool usePreSkin = ( animEnt->buckets.Num() == 1 ) &&
+								lookupPreSkinForEntry( src, entry, poolVertBase, poolVertCount, poolSlot );
+
 		const bool neverBuilt = ( animEnt->activeSubSlot < 0 );
+		const bool modeChanged = !neverBuilt && ( animEnt->activeUsesPreSkin != usePreSkin );
+		const bool poolSpanInvalid = usePreSkin && animEnt->activeUsesPreSkin &&
+			( animEnt->preSkinPoolGen != curPreSkinPoolGen ||
+			  !preSkinManager.IsRtBoundSlotValid( ( uint64 )( uint32 )src.entityUniqueId, ( uint32 )src.modelId, src.geomGen,
+												  animEnt->preSkinPoolSlot[animEnt->activeSubSlot],
+												  animEnt->preSkinVertBase[animEnt->activeSubSlot],
+												  ( vertCacheHandle_t )entry->singleSurfAmbientCache ) );
 		const bool poseChanged = ( animEnt->poseHash != src.poseHash );
-		const bool halfRateSkip = !neverBuilt && !animEnt->forceRebuild && ( halfRateDist > 0.0f ) &&
+		const bool halfRateSkip = !neverBuilt && !animEnt->forceRebuild && !modeChanged && !poolSpanInvalid && ( halfRateDist > 0.0f ) &&
 			( src.distToEyeSq > halfRateDistSq ) && ( ( ( frameIndex + animEnt->entityUniqueId ) & 1 ) != 0 );
-		const bool needsUpdate = neverBuilt || animEnt->forceRebuild || ( poseChanged && !halfRateSkip );
-		if( !needsUpdate || src.numJoints == 0u || rtView->animJoints == NULL || ( int )( src.firstJoint + src.numJoints ) > rtView->numAnimJoints )
+		const bool needsUpdate = neverBuilt || animEnt->forceRebuild || modeChanged || poolSpanInvalid || ( poseChanged && !halfRateSkip );
+
+		if( !needsUpdate )
 		{
+			// Renew half-rate / stationary RT slot pin so PreSkinManager never overwrites the in-use BLAS slot
+			if( usePreSkin && animEnt->activeUsesPreSkin && animEnt->activeSubSlot >= 0 )
+			{
+				preSkinManager.PinRtBoundSlot( ( uint64 )( uint32 )src.entityUniqueId, ( uint32 )src.modelId, src.geomGen,
+											   animEnt->preSkinPoolSlot[animEnt->activeSubSlot] );
+			}
 			continue;
 		}
 
 		const int nextSub = ( animEnt->activeSubSlot < 0 ) ? 0 : ( ( animEnt->activeSubSlot + 1 ) % ( int )NUM_FRAME_DATA );
+
+		if( usePreSkin )
+		{
+			// WP-SK2 unified path: skip m_SkinSrcBuf / m_AnimVertBuf compute skinning and build/refit BLAS directly from preSkinPool
+			for( int bi = 0; bi < animEnt->buckets.Num(); bi++ )
+			{
+				const rtModelBucket_t& mb = entry->buckets[animEnt->buckets[bi].bucketIdx];
+				rtAnimBlasReq_t req;
+				req.ent = animEnt;
+				req.entBucketIdx = bi;
+				req.subSlot = nextSub;
+				req.vertexBuf = preSkinPoolBuf;
+				req.vertexStride = idPreSkinManager::PRESKIN_VERT_STRIDE;
+				req.dstFirstVert = poolVertBase + mb.animLocalVertOffset;
+				req.vertCount = mb.vertCount;
+				req.triCount = mb.triCount;
+				req.indexBuf = mb.blasIndexBuf.Get();
+				req.isAlpha = mb.isAlpha;
+				req.usePreSkin = true;
+				blasReqs.Append( req );
+			}
+
+			rtAnimPendingUpdate_t upd;
+			upd.ent = animEnt;
+			upd.nextSub = nextSub;
+			upd.poseHash = src.poseHash;
+			upd.usePreSkin = true;
+			upd.preSkinVertBase = poolVertBase;
+			upd.preSkinPoolSlot = poolSlot;
+			pendingUpdates.Append( upd );
+			continue;
+		}
+
+		if( !m_AnimVertBuf || !animEnt->hasVertBase[nextSub] ||
+			src.numJoints == 0u || rtView->animJoints == NULL || ( int )( src.firstJoint + src.numJoints ) > rtView->numAnimJoints )
+		{
+			continue;
+		}
+
+		// Pre-check packed (jobIdx:16 | localGroupIdx:16) and 2D dispatch (64 x <=65535) capacity atomically per entity
+		uint32 entNeededJobs = 0u;
+		uint32 entNeededGroups = 0u;
+		for( int bi = 0; bi < animEnt->buckets.Num(); bi++ )
+		{
+			const rtModelBucket_t& mb = entry->buckets[animEnt->buckets[bi].bucketIdx];
+			uint32 rem = mb.vertCount;
+			while( rem > 0u )
+			{
+				const uint32 chunkVerts = Min( rem, MAX_SKIN_JOB_VERTS );
+				entNeededJobs++;
+				entNeededGroups += ( chunkVerts + 63u ) / 64u;
+				rem -= chunkVerts;
+			}
+		}
+		if( ( uint32 )m_FrameSkinJobs.Num() + entNeededJobs > MAX_SKIN_JOBS ||
+			( uint32 )m_FrameSkinGroups.Num() + entNeededGroups > MAX_SKIN_GROUPS )
+		{
+			continue;
+		}
+
 		const uint32 jointFloat4Off = ( uint32 )m_FrameAnimJoints.Num();
 		const uint32 jointFloat4Count = src.numJoints * 3u;
 		SsrRtReserve( m_FrameAnimJoints, ( int )( jointFloat4Off + jointFloat4Count ) );
@@ -1529,27 +1745,49 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 			const rtModelBucket_t& mb = entry->buckets[animEnt->buckets[bi].bucketIdx];
 			const uint32 dstFirstVert = animEnt->vertBase[nextSub] + mb.animLocalVertOffset;
 
-			rtSkinJob_t job;
-			job.dispatchStart = totalSkinVerts;
-			job.srcFirstVert = mb.firstVertex;
-			job.dstFirstVert = dstFirstVert;
-			job.vertCount = mb.vertCount;
-			job.jointFloat4Off = jointFloat4Off;
-			job.pad0 = 0u;
-			job.pad1 = 0u;
-			job.pad2 = 0u;
-			m_FrameSkinJobs.Append( job );
-			totalSkinVerts += mb.vertCount;
+			uint32 chunkOffset = 0u;
+			while( chunkOffset < mb.vertCount )
+			{
+				const uint32 chunkVerts = Min( mb.vertCount - chunkOffset, MAX_SKIN_JOB_VERTS );
+				const uint32 jobIdx = ( uint32 )m_FrameSkinJobs.Num();
+				const uint32 chunkGroups = ( chunkVerts + 63u ) / 64u;
+
+				rtSkinJob_t job;
+				job.dispatchStart = totalSkinVerts;
+				job.srcFirstVert = mb.firstVertex + chunkOffset;
+				job.dstFirstVert = dstFirstVert + chunkOffset;
+				job.vertCount = chunkVerts;
+				job.jointFloat4Off = jointFloat4Off;
+				job.pad0 = 0u;
+				job.pad1 = 0u;
+				job.pad2 = 0u;
+				m_FrameSkinJobs.Append( job );
+
+				const int groupBase = m_FrameSkinGroups.Num();
+				SsrRtReserve( m_FrameSkinGroups, groupBase + ( int )chunkGroups );
+				uint32* dstGroups = m_FrameSkinGroups.Ptr() + groupBase;
+				const uint32 jobPrefix = jobIdx << 16u;
+				for( uint32 g = 0u; g < chunkGroups; g++ )
+				{
+					dstGroups[g] = jobPrefix | g;
+				}
+
+				totalSkinVerts += chunkVerts;
+				chunkOffset += chunkVerts;
+			}
 
 			rtAnimBlasReq_t req;
 			req.ent = animEnt;
 			req.entBucketIdx = bi;
 			req.subSlot = nextSub;
+			req.vertexBuf = m_AnimVertBuf.Get();
+			req.vertexStride = ( uint32 )sizeof( rtVertex_t );
 			req.dstFirstVert = dstFirstVert;
 			req.vertCount = mb.vertCount;
 			req.triCount = mb.triCount;
 			req.indexBuf = mb.blasIndexBuf.Get();
 			req.isAlpha = mb.isAlpha;
+			req.usePreSkin = false;
 			blasReqs.Append( req );
 		}
 
@@ -1557,12 +1795,17 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 		upd.ent = animEnt;
 		upd.nextSub = nextSub;
 		upd.poseHash = src.poseHash;
+		upd.usePreSkin = false;
+		upd.preSkinVertBase = 0u;
+		upd.preSkinPoolSlot = -1;
 		pendingUpdates.Append( upd );
 	}
 
-	// Pass 3: dispatch batched GPU compute skinning, then build/refit animated BLASes
+	// Pass 3: dispatch batched GPU compute skinning (for fallback entities), then build/refit animated BLASes
 	bool skinDispatched = false;
-	if( m_FrameSkinJobs.Num() > 0 && totalSkinVerts > 0u && m_SkinSrcBuf )
+	const uint32 totalGroups = ( uint32 )m_FrameSkinGroups.Num();
+	const uint32 dispatchY = ( totalGroups + 63u ) / 64u;
+	if( m_FrameSkinJobs.Num() > 0 && totalSkinVerts > 0u && totalGroups > 0u && dispatchY <= 65535u && m_AnimVertBuf && EnsureSkinSrcUploaded( commandList, slot ) )
 	{
 		auto ensureSkinUpload = [&]( nvrhi::BufferHandle& buf, uint32& cap, uint32 needed, uint32 stride, const char* name ) -> bool
 		{
@@ -1582,14 +1825,17 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 		};
 
 		if( ensureSkinUpload( m_AnimJointBuf[baseSlot], m_AnimJointCap[baseSlot], ( uint32 )m_FrameAnimJoints.Num(), sizeof( idVec4 ), va( "SsrRt/AnimJoints_%i", baseSlot ) ) &&
-			ensureSkinUpload( m_SkinJobBuf[baseSlot], m_SkinJobCap[baseSlot], ( uint32 )m_FrameSkinJobs.Num(), sizeof( rtSkinJob_t ), va( "SsrRt/SkinJobs_%i", baseSlot ) ) )
+			ensureSkinUpload( m_SkinJobBuf[baseSlot], m_SkinJobCap[baseSlot], ( uint32 )m_FrameSkinJobs.Num(), sizeof( rtSkinJob_t ), va( "SsrRt/SkinJobs_%i", baseSlot ) ) &&
+			ensureSkinUpload( m_SkinGroupBuf[baseSlot], m_SkinGroupCap[baseSlot], totalGroups, sizeof( uint32 ), va( "SsrRt/SkinGroups_%i", baseSlot ) ) )
 		{
 			commandList->writeBuffer( m_AnimJointBuf[baseSlot], m_FrameAnimJoints.Ptr(), ( size_t )m_FrameAnimJoints.Num() * sizeof( idVec4 ) );
 			commandList->writeBuffer( m_SkinJobBuf[baseSlot], m_FrameSkinJobs.Ptr(), ( size_t )m_FrameSkinJobs.Num() * sizeof( rtSkinJob_t ) );
-			const uint32 skinParms[4] = { ( uint32 )m_FrameSkinJobs.Num(), totalSkinVerts, 0u, 0u };
+			commandList->writeBuffer( m_SkinGroupBuf[baseSlot], m_FrameSkinGroups.Ptr(), ( size_t )totalGroups * sizeof( uint32 ) );
+			const uint32 skinParms[4] = { ( uint32 )m_FrameSkinJobs.Num(), totalSkinVerts, totalGroups, 0u };
 			commandList->writeBuffer( m_SkinConstBuf, skinParms, sizeof( skinParms ) );
 
-			void* skinKeys[4] = { m_SkinSrcBuf.Get(), m_AnimJointBuf[baseSlot].Get(), m_SkinJobBuf[baseSlot].Get(), m_AnimVertBuf.Get() };
+			void* skinKeys[5] = { m_SkinSrcBuf.Get(), m_AnimJointBuf[baseSlot].Get(), m_SkinJobBuf[baseSlot].Get(), m_SkinGroupBuf[baseSlot].Get(), m_AnimVertBuf.Get() };
+			static_assert( sizeof( skinKeys ) == sizeof( m_SkinSetKeys[0] ), "m_SkinSetKeys size mismatch" );
 			if( !m_SkinSet[baseSlot] || memcmp( m_SkinSetKeys[baseSlot], skinKeys, sizeof( skinKeys ) ) != 0 )
 			{
 				RetireBindingSet( slot, m_SkinSet[baseSlot] );
@@ -1600,6 +1846,7 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 					nvrhi::BindingSetItem::StructuredBuffer_SRV( 0, m_SkinSrcBuf ),
 					nvrhi::BindingSetItem::StructuredBuffer_SRV( 1, m_AnimJointBuf[baseSlot] ),
 					nvrhi::BindingSetItem::StructuredBuffer_SRV( 2, m_SkinJobBuf[baseSlot] ),
+					nvrhi::BindingSetItem::StructuredBuffer_SRV( 3, m_SkinGroupBuf[baseSlot] ),
 					nvrhi::BindingSetItem::StructuredBuffer_UAV( 0, m_AnimVertBuf )
 				};
 				m_SkinSet[baseSlot] = m_Device->createBindingSet( skDesc, m_SkinLayout );
@@ -1613,7 +1860,7 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 				state.pipeline = m_SkinPipeline;
 				state.bindings = { m_SkinSet[baseSlot] };
 				commandList->setComputeState( state );
-				commandList->dispatch( ( totalSkinVerts + 63u ) / 64u, 1u, 1u );
+				commandList->dispatch( 64u, dispatchY, 1u );
 				nvrhi::utils::BufferUavBarrier( commandList, m_AnimVertBuf );
 				ProfileZoneEnd( commandList, SSR_RT_ZONE_SKIN );
 				skinDispatched = true;
@@ -1621,22 +1868,36 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 		}
 	}
 
-	if( skinDispatched && blasReqs.Num() > 0 )
+	bool anyBlasReady = false;
+	for( int i = 0; i < blasReqs.Num(); i++ )
+	{
+		if( blasReqs[i].usePreSkin || skinDispatched )
+		{
+			anyBlasReady = true;
+			break;
+		}
+	}
+
+	if( anyBlasReady )
 	{
 		ProfileZoneBegin( commandList, SSR_RT_ZONE_BLAS_ANIM );
 		int staggeredRebuilds = 0;
 		for( int i = 0; i < blasReqs.Num(); i++ )
 		{
 			const rtAnimBlasReq_t& req = blasReqs[i];
+			if( !req.usePreSkin && !skinDispatched )
+			{
+				continue;
+			}
 			rtAnimEntityBucket_t& ab = req.ent->buckets[req.entBucketIdx];
-			if( !ab.blas[req.subSlot] || req.indexBuf == nullptr )
+			if( !ab.blas[req.subSlot] || req.vertexBuf == nullptr || req.indexBuf == nullptr )
 			{
 				continue;
 			}
 
 			nvrhi::rt::GeometryTriangles triangles;
-			triangles.setVertexBuffer( m_AnimVertBuf ).setVertexOffset( ( uint64 )req.dstFirstVert * sizeof( rtVertex_t ) )
-			.setVertexFormat( nvrhi::Format::RGB32_FLOAT ).setVertexStride( sizeof( rtVertex_t ) ).setVertexCount( req.vertCount )
+			triangles.setVertexBuffer( req.vertexBuf ).setVertexOffset( ( uint64 )req.dstFirstVert * ( uint64 )req.vertexStride )
+			.setVertexFormat( nvrhi::Format::RGB32_FLOAT ).setVertexStride( req.vertexStride ).setVertexCount( req.vertCount )
 			.setIndexBuffer( req.indexBuf ).setIndexOffset( 0 ).setIndexFormat( nvrhi::Format::R32_UINT ).setIndexCount( req.triCount * 3u );
 
 			nvrhi::rt::GeometryDesc geom;
@@ -1646,7 +1907,8 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 			nvrhi::rt::AccelStructBuildFlags buildFlags = SsrRtAnimBuildFlags( curBuildMode );
 			if( curBuildMode == 1 )
 			{
-				if( !ab.blasBuilt[req.subSlot] )
+				// Never refit across a vertexStride change (32 B preSkinPool <-> 64 B m_AnimVertBuf)
+				if( !ab.blasBuilt[req.subSlot] || ab.blasPreSkinned[req.subSlot] != req.usePreSkin )
 				{
 					ab.refitCount[req.subSlot] = 0u;
 				}
@@ -1664,16 +1926,34 @@ void SsrRtPass::ProcessAnimatedEntities( nvrhi::ICommandList* commandList, const
 
 			commandList->buildBottomLevelAccelStruct( ab.blas[req.subSlot], &geom, 1, buildFlags );
 			ab.blasBuilt[req.subSlot] = true;
+			ab.blasPreSkinned[req.subSlot] = req.usePreSkin;
 		}
 		ProfileZoneEnd( commandList, SSR_RT_ZONE_BLAS_ANIM );
 
 		for( int i = 0; i < pendingUpdates.Num(); i++ )
 		{
 			const rtAnimPendingUpdate_t& u = pendingUpdates[i];
+			if( !u.usePreSkin && !skinDispatched )
+			{
+				continue;
+			}
 			u.ent->activeSubSlot = u.nextSub;
+			u.ent->activeUsesPreSkin = u.usePreSkin;
 			u.ent->poseHash = u.poseHash;
 			u.ent->forceRebuild = false;
 			u.ent->lastUpdatedFrame = frameIndex;
+			if( u.usePreSkin )
+			{
+				u.ent->preSkinVertBase[u.nextSub] = u.preSkinVertBase;
+				u.ent->preSkinPoolSlot[u.nextSub] = u.preSkinPoolSlot;
+				u.ent->preSkinPoolGen = curPreSkinPoolGen;
+				preSkinManager.PinRtBoundSlot( ( uint64 )( uint32 )u.ent->entityUniqueId, ( uint32 )u.ent->modelId, u.ent->geomGen, u.preSkinPoolSlot );
+			}
+			else
+			{
+				u.ent->preSkinVertBase[u.nextSub] = 0u;
+				u.ent->preSkinPoolSlot[u.nextSub] = -1;
+			}
 			m_AnimUpdateEpoch++;
 		}
 	}

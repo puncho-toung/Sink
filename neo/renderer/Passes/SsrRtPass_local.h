@@ -198,6 +198,7 @@ struct ssrRtModelPayload_t
 	const idDeclSkin*						customSkin;
 	bool									isAnimated;
 	bool									hasAnyGeometry;
+	uint64									singleSurfAmbientCache = 0;
 	ssrRtBucketBuild_t						buckets[SSR_RT_NUM_BUCKETS];
 	idList<ssrRtSurfaceEval_t, TAG_RENDER>	surfaces;
 	idList<ssrRtInterEval_t, TAG_RENDER>	inters;

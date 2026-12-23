@@ -134,8 +134,14 @@ private:
 	void					Event_Activate( idEntity* activator );
 
 	void					gltfLoadAnim( idStr gltfFileName, idStr animName );
-	void					WriteBinaryCamAnim( idFile* file, ID_TIME_T* _timeStamp = NULL );
-	bool					LoadBinaryCamAnim( idFile* file, const ID_TIME_T sourceTimeStamp );
+	bool					WriteBinaryCamAnim( idFile* file, ID_TIME_T sourceTimeStamp, uint64 sourceLength ) const;
+	bool					LoadBinaryCamAnim( idFile* file,
+											   const char* generatedRelPath,
+											   const char* sourceRelPath,
+											   bool cachedFromPack,
+											   int cacheLayer,
+											   const char* cachedLooseOSPath,
+											   struct bcCacheFreshness_t& outFresh );
 };
 
 #endif /* !__GAME_CAMERA_H__ */

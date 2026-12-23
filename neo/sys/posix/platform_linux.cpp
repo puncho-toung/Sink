@@ -50,6 +50,10 @@ static int cmdargc = 0;
 #include <cstring>
 // RB end
 
+#if defined( __x86_64__ ) || defined( __i386__ )
+	#include <cpuid.h>
+#endif
+
 #ifdef ID_MCHECK
 	#include <mcheck.h>
 #endif
@@ -85,12 +89,92 @@ Sys_GetProcessorId
 */
 cpuid_t Sys_GetProcessorId()
 {
-	int flags = CPUID_GENERIC;
+	int flags = CPUID_NONE;
 
-	// No need to ask the CPU: where the compiler defines this, the whole program already uses SSE2.
-	// CPUID_FTZ and CPUID_DAZ stay out, idSIMD::InitProcessor would change the floating-point mode for them.
+	// CPUID_FTZ and CPUID_DAZ must NEVER be set: idSIMD::InitProcessor would flush MXCSR subnormals
+	// and shift physics/collision tolerances.
+#if defined( __x86_64__ ) || defined( __i386__ )
+	unsigned int maxLeaf = 0, ebx = 0, ecx = 0, edx = 0;
+	if( __get_cpuid( 0, &maxLeaf, &ebx, &ecx, &edx ) )
+	{
+		// Vendor string: EBX, EDX, ECX
+		if( ebx == 0x756e6547u && edx == 0x49656e69u && ecx == 0x6c65746eu )
+		{
+			flags |= CPUID_INTEL;
+		}
+		else if( ebx == 0x68747541u && edx == 0x69746e65u && ecx == 0x444d4163u )
+		{
+			flags |= CPUID_AMD;
+		}
+		else
+		{
+			flags |= CPUID_GENERIC;
+		}
+
+		unsigned int l1eax = 0, l1ebx = 0, l1ecx = 0, l1edx = 0;
+		if( maxLeaf >= 1u && __get_cpuid( 1, &l1eax, &l1ebx, &l1ecx, &l1edx ) )
+		{
+			if( l1edx & ( 1u << 15 ) )
+			{
+				flags |= CPUID_CMOV;
+			}
+			if( l1edx & ( 1u << 23 ) )
+			{
+				flags |= CPUID_MMX;
+			}
+			if( l1edx & ( 1u << 25 ) )
+			{
+				flags |= CPUID_SSE;
+			}
+			if( l1edx & ( 1u << 26 ) )
+			{
+				flags |= CPUID_SSE2;
+			}
+			if( l1ecx & ( 1u << 0 ) )
+			{
+				flags |= CPUID_SSE3;
+			}
+
+			// Verify OSXSAVE (leaf 1 ECX bit 27) and OS XMM+YMM state save (XCR0 bits 1 & 2)
+			// before reporting AVX, FMA, or AVX2.
+			if( l1ecx & ( 1u << 27 ) )
+			{
+				unsigned int xcr0_lo = 0, xcr0_hi = 0;
+				__asm__ volatile( "xgetbv" : "=a"( xcr0_lo ), "=d"( xcr0_hi ) : "c"( 0 ) );
+				if( ( xcr0_lo & 0x6u ) == 0x6u )
+				{
+					if( l1ecx & ( 1u << 28 ) )
+					{
+						flags |= CPUID_AVX;
+					}
+					if( l1ecx & ( 1u << 12 ) )
+					{
+						flags |= CPUID_FMA;
+					}
+					if( maxLeaf >= 7u )
+					{
+						unsigned int l7eax = 0, l7ebx = 0, l7ecx = 0, l7edx = 0;
+						if( __get_cpuid_count( 7, 0, &l7eax, &l7ebx, &l7ecx, &l7edx ) )
+						{
+							if( l7ebx & ( 1u << 5 ) )
+							{
+								flags |= CPUID_AVX2;
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	else
+	{
+		flags = CPUID_GENERIC;
+	}
+#else
+	flags = CPUID_GENERIC;
 #if defined( __SSE2__ )
 	flags |= CPUID_SSE | CPUID_SSE2;
+#endif
 #endif
 
 	return ( cpuid_t )flags;

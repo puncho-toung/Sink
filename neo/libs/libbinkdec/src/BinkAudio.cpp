@@ -102,6 +102,11 @@ float BinkDecoder::GetAudioFloat(BinkCommon::BitReader &bits)
 
 bool BinkDecoder::CreateAudioTrack(uint32_t sampleRate, uint16_t flags)
 {
+	if (sampleRate == 0)
+	{
+		return false;
+	}
+
 	AudioTrack *track = new AudioTrack;
 
 	// determine frame length
@@ -221,12 +226,19 @@ void BinkDecoder::AudioPacket(uint32_t trackIndex, uint32_t packetSize)
 
 	while (bits.GetPosition() < bits.GetSize())
 	{
+		if (track->buffer == nullptr || track->bytesReadThisFrame >= track->bufferSize)
+		{
+			break;
+		}
+
 		DecodeAudioBlock(trackIndex, bits);
 
-		memcpy(bufferPtr, track->blockBuffer, std::min(track->bufferSize - track->bytesReadThisFrame, bytesDone));
-		bufferPtr += bytesDone;
+		const uint32_t avail = track->bufferSize - track->bytesReadThisFrame;
+		const uint32_t toCopy = std::min(avail, bytesDone);
+		memcpy(bufferPtr, track->blockBuffer, toCopy);
+		bufferPtr += toCopy;
 
-		track->bytesReadThisFrame += bytesDone;
+		track->bytesReadThisFrame += toCopy;
 
 		// align to a 32 bit boundary
 		int n = (-(int)bits.GetPosition()) & 31;
@@ -374,9 +386,11 @@ uint32_t BinkDecoder::GetAudioData(uint32_t trackIndex, int16_t *audioBuffer)
 		return 0;
 
 	AudioTrack *track = audioTracks[trackIndex];
+	if (track->buffer == nullptr || track->bytesReadThisFrame == 0)
+		return 0;
 
-	if (track->bytesReadThisFrame)
-		memcpy(audioBuffer, track->buffer, std::min(track->bufferSize, track->bytesReadThisFrame));
+	const uint32_t toCopy = std::min(track->bufferSize, track->bytesReadThisFrame);
+	memcpy(audioBuffer, track->buffer, toCopy);
 
-	return track->bytesReadThisFrame;
+	return toCopy;
 }

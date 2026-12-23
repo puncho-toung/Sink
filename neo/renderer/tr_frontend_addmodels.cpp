@@ -46,6 +46,7 @@ If you have questions concerning this license or the applicable additional terms
 #include <algorithm>
 #include <cmath>
 extern idCVar com_concurrencyStats;
+extern idCVar r_skinCompute;
 
 idCVar r_skipStaticShadows( "r_skipStaticShadows", "0", CVAR_RENDERER | CVAR_BOOL, "skip static shadows" );
 idCVar r_skipDynamicShadows( "r_skipDynamicShadows", "0", CVAR_RENDERER | CVAR_BOOL, "skip dynamic shadows" );
@@ -91,6 +92,7 @@ void R_ClearEntityDefDynamicModel( idRenderEntityLocal* def )
 		def->dynamicModel = NULL;
 	}
 	def->dynamicModelFrameCount = 0;
+	def->dynamicModelGameTime = -1;
 	def->lastBuiltPoseVersion = 0;
 	def->sharedJointsValid = false;
 	def->sharedJointsPoseVersion = 0;
@@ -104,13 +106,49 @@ void R_ClearEntityDefDynamicModel( idRenderEntityLocal* def )
 
 static bool s_inParallelModelLanes = false;
 
+static const int MAX_RENDERENTITY_TIMEGROUPS = 2;
+
+/*
+==================
+R_GetEntityCurrentGameTime
+
+G-1: Resolves the entity's active timeGroup clock from the view if rendering, or from
+game->GetTimeGroupTime(tg) during game-thread ModelTrace / dedicated-server ticks.
+==================
+*/
+int R_GetEntityCurrentGameTime( const idRenderEntityLocal* def, const viewDef_t* view )
+{
+	if( def == NULL )
+	{
+		return -1;
+	}
+	compile_time_assert( MAX_RENDERENTITY_TIMEGROUPS == ( int )( sizeof( ( ( renderView_t* )0 )->time ) / sizeof( ( ( renderView_t* )0 )->time[0] ) ) );
+	const int tg = idMath::ClampInt( 0, MAX_RENDERENTITY_TIMEGROUPS - 1, def->parms.timeGroup );
+	if( view != NULL )
+	{
+		return view->renderView.time[tg];
+	}
+	if( tr.viewDef != NULL )
+	{
+		return tr.viewDef->renderView.time[tg];
+	}
+#if !defined( DMAP )
+	if( game != NULL )
+	{
+		return game->GetTimeGroupTime( tg );
+	}
+#endif
+	return -1;
+}
+
 /*
 ==================
 R_CallbackAlreadyCurrent
 
 Shared predicate between R_RunViewEntityCallbacks and R_EnsureEntityDefCallback so any def
-already ensured for this view (or animator-backed def already current for this frame with matching
-poseVersion) returns immediately with zero mutation inside parallel R_AddSingleModel jobs.
+already ensured for this view (or animator-backed def already current for this frame and
+timeGroup game time with matching poseVersion) returns immediately with zero mutation inside
+parallel R_AddSingleModel jobs.
 ==================
 */
 static ID_INLINE bool R_CallbackAlreadyCurrent( const idRenderEntityLocal* def, bool hasView )
@@ -121,14 +159,15 @@ static ID_INLINE bool R_CallbackAlreadyCurrent( const idRenderEntityLocal* def, 
 	}
 	if( def->parms.poseSortKey != 0 && def->callbackFrameCount == tr.frameCount )
 	{
-		if( def->dynamicModel == NULL )
+		const int curGameTime = R_GetEntityCurrentGameTime( def, tr.viewDef );
+		if( curGameTime >= 0 && def->callbackGameTime == curGameTime )
 		{
-			return true;
-		}
-		const uint64 curPose = R_ReadEntityPoseVersion( &def->parms );
-		if( curPose != 0 && curPose == def->lastBuiltPoseVersion )
-		{
-			return true;
+			const uint64 curPose = R_ReadEntityPoseVersion( &def->parms );
+			const uint64 expectedPose = ( def->dynamicModel != NULL ) ? def->lastBuiltPoseVersion : def->lastCallbackPoseVersion;
+			if( curPose != 0 && curPose == expectedPose )
+			{
+				return true;
+			}
 		}
 	}
 	return false;
@@ -164,18 +203,22 @@ static void R_FinishEntityDefCallbackPhaseB( idRenderEntityLocal* def, const idB
 		}
 	}
 
+	const uint64 curPose = R_ReadEntityPoseVersion( &def->parms );
+	const int curGameTime = R_GetEntityCurrentGameTime( def, tr.viewDef );
+
 	// Contract 2.4: stamp callbackFrameCount ONLY for animator-backed defs (poseSortKey != 0)
 	// so portal-sky / multi-view SmokeParticles (poseSortKey == 0) still rebuild per view.
+	def->callbackGameTime = curGameTime;
 	if( def->parms.poseSortKey != 0 )
 	{
 		def->callbackFrameCount = tr.frameCount;
+		def->lastCallbackPoseVersion = curPose;
 	}
 	if( hasView && tr.viewDef != NULL )
 	{
 		def->callbackViewCount = tr.viewCount;
 	}
 
-	const uint64 curPose = R_ReadEntityPoseVersion( &def->parms );
 	const bool poseDirty = updated || ( curPose != def->lastBuiltPoseVersion ) || ( curPose == 0 && def->dynamicModel != NULL );
 	if( poseDirty )
 	{
@@ -234,7 +277,9 @@ idRenderModel* R_EntityDefDynamicModel( idRenderEntityLocal* def )
 {
 	const uint64 prePose = R_ReadEntityPoseVersion( &def->parms );
 	const bool preHasView = ( tr.viewDef != NULL );
-	if( def->dynamicModelFrameCount == tr.frameCount &&
+	if( def->dynamicModel != NULL &&
+		tr.frameCount > 0 &&
+		def->dynamicModelFrameCount == tr.frameCount &&
 		!r_showSkel.GetInteger() &&
 		( prePose == 0 || prePose == def->lastBuiltPoseVersion ) &&
 		( def->parms.callback == NULL || R_CallbackAlreadyCurrent( def, preHasView ) ) )
@@ -264,6 +309,7 @@ idRenderModel* R_EntityDefDynamicModel( idRenderEntityLocal* def )
 	{
 		def->dynamicModel = NULL;
 		def->dynamicModelFrameCount = 0;
+		def->dynamicModelGameTime = -1;
 		def->lastBuiltPoseVersion = 0;
 		def->sharedJointsValid = false;
 		def->sharedJointsPoseVersion = 0;
@@ -274,13 +320,15 @@ idRenderModel* R_EntityDefDynamicModel( idRenderEntityLocal* def )
 		return model;
 	}
 
+	const int curGameTime = R_GetEntityCurrentGameTime( def, tr.viewDef );
+	const bool dynTimeCurrent = ( tr.frameCount > 0 ) ? ( def->dynamicModelFrameCount == tr.frameCount ) : ( curGameTime >= 0 && def->dynamicModelGameTime == curGameTime );
 	const uint64 postPose = R_ReadEntityPoseVersion( &def->parms );
 	const bool hasPoseData = ( def->parms.joints != NULL && def->parms.numJoints > 0 );
 	const bool poseMismatch = ( def->dynamicModel != NULL ) &&
 		( ( postPose != def->lastBuiltPoseVersion ) || ( postPose == 0 && ( hasPoseData || def->parms.callback != NULL ) ) );
 
 	// continously animating models (particle systems, etc) will have their snapshot updated every single view
-	if( ( model->IsDynamicModel() == DM_CONTINUOUS && def->dynamicModelFrameCount != tr.frameCount ) ||
+	if( ( model->IsDynamicModel() == DM_CONTINUOUS && !dynTimeCurrent ) ||
 		( def->dynamicModel != NULL && r_showSkel.GetInteger() != 0 ) ||
 		poseMismatch )
 	{
@@ -318,8 +366,9 @@ idRenderModel* R_EntityDefDynamicModel( idRenderEntityLocal* def )
 
 		def->dynamicModel = def->cachedDynamicModel;
 		def->dynamicModelFrameCount = tr.frameCount;
+		def->dynamicModelGameTime = curGameTime;
 		def->lastBuiltPoseVersion = postPose;
-		const idRenderModelStatic* dynStatic = dynamic_cast<const idRenderModelStatic*>( def->dynamicModel );
+		const idRenderModelStatic* dynStatic = ( def->dynamicModel != NULL ) ? def->dynamicModel->AsStaticModel() : NULL;
 		if( dynStatic != NULL && dynStatic->jointsInverted != NULL && dynStatic->numInvertedJoints > 0 && postPose != 0 )
 		{
 			def->sharedJointsValid = true;
@@ -335,6 +384,7 @@ idRenderModel* R_EntityDefDynamicModel( idRenderEntityLocal* def )
 	{
 		// Cached dynamic model survived keepCachedPose with matching poseVersion: mark current for this frame.
 		def->dynamicModelFrameCount = tr.frameCount;
+		def->dynamicModelGameTime = curGameTime;
 	}
 
 	// set model depth hack value
@@ -448,13 +498,13 @@ void R_SetupDrawSurfShader( drawSurf_t* drawSurf, const idMaterial* shader, cons
 R_SetupDrawSurfJoints
 ===================
 */
-void R_SetupDrawSurfJoints( drawSurf_t* drawSurf, const srfTriangles_t* tri, const idMaterial* shader, nvrhi::ICommandList* commandList )
+bool R_SetupDrawSurfJoints( drawSurf_t* drawSurf, const srfTriangles_t* tri, const idMaterial* shader, nvrhi::ICommandList* commandList )
 {
 	// RB: added check wether GPU skinning is available at all
 	if( tri->staticModelWithJoints == NULL || !r_useGPUSkinning.GetBool() )
 	{
 		drawSurf->jointCache = 0;
-		return;
+		return true;
 	}
 	// RB end
 
@@ -463,9 +513,24 @@ void R_SetupDrawSurfJoints( drawSurf_t* drawSurf, const srfTriangles_t* tri, con
 
 	if( !vertexCache.CacheIsCurrent( model->jointsInvertedBuffer ) )
 	{
-		model->jointsInvertedBuffer = vertexCache.AllocJoint( model->jointsInverted, model->numInvertedJoints, sizeof( idJointMat ), commandList );
+		const vertCacheHandle_t handle = vertexCache.TryAllocJoint( model->jointsInverted, model->numInvertedJoints, sizeof( idJointMat ), commandList );
+		if( handle == 0 )
+		{
+			static std::atomic<int> lastWarnFrame( -1000 );
+			const int curFrame = tr.frameCount;
+			int prevWarn = lastWarnFrame.load( std::memory_order_relaxed );
+			if( ( curFrame - prevWarn >= 120 || curFrame < prevWarn ) && lastWarnFrame.compare_exchange_strong( prevWarn, curFrame, std::memory_order_relaxed ) )
+			{
+				idLib::Warning( "R_SetupDrawSurfJoints: out of per-frame joint buffer cache (%d joints)", model->numInvertedJoints );
+			}
+			model->jointsInvertedBuffer = 0;
+			drawSurf->jointCache = 0;
+			return false;
+		}
+		model->jointsInvertedBuffer = handle;
 	}
 	drawSurf->jointCache = model->jointsInvertedBuffer;
+	return true;
 }
 
 /*
@@ -577,20 +642,12 @@ static void R_TrackSkinnedMotionHistory( idRenderEntityLocal* entityDef, viewEnt
 	{
 		if( memcmp( entityDef->prevJoints, model->jointsInverted, jointBytes ) != 0 )
 		{
-			if( jointBytes <= ( size_t )VERTCACHE_SIZE_MASK )
+			const int64 alloced = vertexCache.frameData[vertexCache.listNum].jointBuffer.GetAllocedSize();
+			const int64 reserve = Max<int64>( 262144, alloced / 4 );
+			vEntity->prevJointCache = vertexCache.TryAllocJoint( entityDef->prevJoints, entityDef->prevJointCount, sizeof( idJointMat ), NULL, reserve );
+			if( vEntity->prevJointCache != 0 )
 			{
-				const int alignedJointBytes = ALIGN( ( int )jointBytes, vertexCache.uniformBufferOffsetAlignment );
-				const geoBufferSet_t& vcs = vertexCache.frameData[vertexCache.listNum];
-				const int64 alloced = vcs.jointBuffer.GetAllocedSize();
-				const int64 reserve = Min<int64>( 65536, alloced / 4 );
-				if( alloced > reserve && ( ( int64 )vcs.jointMemUsed.GetValue() + alignedJointBytes ) <= ( alloced - reserve ) )
-				{
-					vEntity->prevJointCache = vertexCache.AllocJoint( entityDef->prevJoints, entityDef->prevJointCount, sizeof( idJointMat ) );
-					if( vEntity->prevJointCache != 0 )
-					{
-						vEntity->skinMotionChanged = true;
-					}
-				}
+				vEntity->skinMotionChanged = true;
 			}
 		}
 		else if( vEntity->rigidMotionChanged )
@@ -974,6 +1031,11 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 	vEntity->drawSurfs = NULL;
 	vEntity->contactedCapHits = 0;
 	vEntity->surfLightPairs = 0;		// track F ( F7a )
+	vEntity->preSkinEntityKey = 0;
+	vEntity->preSkinPoseVersion = 0;
+	vEntity->preSkinModelId = 0;
+	vEntity->preSkinGeomGen = 0;
+	vEntity->preSkinEntryIdx = -1;
 
 	// globals we really should pass in...
 	const viewDef_t* viewDef = tr.viewDef;
@@ -1274,20 +1336,17 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 				if( r_frontendPoseCache.GetBool() && r_useGPUSkinning.GetBool() && model != NULL && entityDef->sharedJointsValid &&
 					curPose != 0 && entityDef->sharedJointsPoseVersion == curPose )
 				{
-					const idRenderModelStatic* sibStatic = dynamic_cast<const idRenderModelStatic*>( sibling );
-					idRenderModelStatic* baseStatic = dynamic_cast<idRenderModelStatic*>( baseGeometry );
-					idRenderModelStatic* lodStatic = dynamic_cast<idRenderModelStatic*>( model );
+					const idRenderModelStatic* sibStatic = ( sibling != NULL ) ? sibling->AsStaticModel() : NULL;
+					idRenderModelStatic* baseStatic = ( baseGeometry != NULL ) ? baseGeometry->AsStaticModel() : NULL;
+					idRenderModelStatic* lodStatic = model->AsStaticModel();
 					if( sibStatic != NULL && sibStatic->sharesRigWithBase && baseStatic != NULL && lodStatic != NULL &&
 						baseStatic->jointsInverted != NULL && baseStatic->numInvertedJoints == lodStatic->numInvertedJoints )
 					{
 						if( !vertexCache.CacheIsCurrent( baseStatic->jointsInvertedBuffer ) )
 						{
-							baseStatic->jointsInvertedBuffer = vertexCache.AllocJoint( baseStatic->jointsInverted, baseStatic->numInvertedJoints, sizeof( idJointMat ) );
+							baseStatic->jointsInvertedBuffer = vertexCache.TryAllocJoint( baseStatic->jointsInverted, baseStatic->numInvertedJoints, sizeof( idJointMat ) );
 						}
-						if( baseStatic->jointsInvertedBuffer != 0 )
-						{
-							lodStatic->jointsInvertedBuffer = baseStatic->jointsInvertedBuffer;
-						}
+						lodStatic->jointsInvertedBuffer = baseStatic->jointsInvertedBuffer;
 					}
 				}
 			}
@@ -1327,6 +1386,30 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 	// copy matrix related stuff for back-end use
 	// and setup a render matrix for faster culling
 	//---------------------------
+	// WP-SK2 (G-2 / O2-5 / Trap 6): populate unified pre-skinning key tuple strictly when r_skinCompute is active
+	if( r_skinCompute.GetBool() && r_useGPUSkinning.GetBool() && !vEntity->isGuiSurface && model != NULL )
+	{
+		const idRenderModel* lodSource = ( lodLevel > 0 && source != NULL && source->Lod( lodLevel ) != NULL ) ? source->Lod( lodLevel ) : source;
+		if( lodSource != NULL && !lodSource->IsStaticWorldModel() && lodSource->NumJoints() > 0 )
+		{
+			const idRenderModelStatic* dynStatic = model->AsStaticModel();
+			if( dynStatic != NULL && dynStatic->jointsInverted != NULL && dynStatic->numInvertedJoints > 0 )
+			{
+				uint32 modelIdHash = 0u;
+				uint32 geomGen = 0u;
+				if( lodSource->GetPreSkinIdentity( modelIdHash, geomGen ) )
+				{
+					const uint64 entityUid = ( uint64 )( uint32 )( ( entityDef->uniqueId != 0 ) ? entityDef->uniqueId : ( entityDef->index + 1 ) );
+					vEntity->preSkinEntityKey = entityUid;
+					vEntity->preSkinPoseVersion = R_ReadEntityPoseVersion( renderEntity );
+					vEntity->preSkinModelId = modelIdHash;
+					vEntity->preSkinGeomGen = geomGen;
+					vEntity->preSkinEntryIdx = -1;
+				}
+			}
+		}
+	}
+
 	vEntity->modelDepthHack = renderEntity->modelDepthHack;
 	vEntity->weaponDepthHack = renderEntity->weaponDepthHack;
 	vEntity->noShadow = renderEntity->noShadow;
@@ -1651,20 +1734,17 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 					if( r_frontendPoseCache.GetBool() && r_useGPUSkinning.GetBool() && shadowModel != NULL && entityDef->sharedJointsValid &&
 						curPose != 0 && entityDef->sharedJointsPoseVersion == curPose )
 					{
-						const idRenderModelStatic* sibStatic = dynamic_cast<const idRenderModelStatic*>( sibling );
-						idRenderModelStatic* baseStatic = dynamic_cast<idRenderModelStatic*>( baseGeometry );
-						idRenderModelStatic* lodStatic = dynamic_cast<idRenderModelStatic*>( shadowModel );
+						const idRenderModelStatic* sibStatic = sibling->AsStaticModel();
+						idRenderModelStatic* baseStatic = ( baseGeometry != NULL ) ? baseGeometry->AsStaticModel() : NULL;
+						idRenderModelStatic* lodStatic = shadowModel->AsStaticModel();
 						if( sibStatic != NULL && sibStatic->sharesRigWithBase && baseStatic != NULL && lodStatic != NULL &&
 							baseStatic->jointsInverted != NULL && baseStatic->numInvertedJoints == lodStatic->numInvertedJoints )
 						{
 							if( !vertexCache.CacheIsCurrent( baseStatic->jointsInvertedBuffer ) )
 							{
-								baseStatic->jointsInvertedBuffer = vertexCache.AllocJoint( baseStatic->jointsInverted, baseStatic->numInvertedJoints, sizeof( idJointMat ) );
+								baseStatic->jointsInvertedBuffer = vertexCache.TryAllocJoint( baseStatic->jointsInverted, baseStatic->numInvertedJoints, sizeof( idJointMat ) );
 							}
-							if( baseStatic->jointsInvertedBuffer != 0 )
-							{
-								lodStatic->jointsInvertedBuffer = baseStatic->jointsInvertedBuffer;
-							}
+							lodStatic->jointsInvertedBuffer = baseStatic->jointsInvertedBuffer;
 						}
 					}
 				}
@@ -1985,38 +2065,40 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 					tri->indexCache = vertexCache.AllocIndex( tri->indexes, tri->numIndexes );
 				}
 
-				R_SetupDrawSurfJoints( baseDrawSurf, tri, shader );
-				if( isMainMotionView && isMotionTrackedEntity && !skinHistoryResolved && baseDrawSurf->jointCache != 0 && tri->staticModelWithJoints != NULL )
+				if( R_SetupDrawSurfJoints( baseDrawSurf, tri, shader ) )
 				{
-					R_TrackSkinnedMotionHistory( entityDef, vEntity, viewDef, tri->staticModelWithJoints, baseDrawSurf->jointCache );
-					skinHistoryResolved = true;
-				}
-
-				baseDrawSurf->numIndexes = tri->numIndexes;
-				baseDrawSurf->ambientCache = tri->ambientCache;
-				baseDrawSurf->indexCache = tri->indexCache;
-
-				// ---- TRACK T ( WP-T2 ): the near-camera cull of a .prt surface, per view on its index list: the snapshot's
-				// vertices are shared by every view of the frame, so they are never touched ----
-				if( tri->particleQuads && shaderDeform == DFRM_NONE && tri->staticModelWithJoints == NULL )
-				{
-					float nearBaseDepth = 0.0f, nearThreshold = 0.0f;
-					idVec3 nearLocalForward( vec3_zero );
-					if( R_SoftParticleNearCullSetup( vEntity, renderEntity, viewDef, shader, nearBaseDepth, nearLocalForward, nearThreshold ) )
+					if( isMainMotionView && isMotionTrackedEntity && !skinHistoryResolved && baseDrawSurf->jointCache != 0 && tri->staticModelWithJoints != NULL )
 					{
-						const int culled = R_SoftParticleCullNearIndexes( baseDrawSurf, tri, nearBaseDepth, nearLocalForward, nearThreshold );
-						if( culled > 0 )
+						R_TrackSkinnedMotionHistory( entityDef, vEntity, viewDef, tri->staticModelWithJoints, baseDrawSurf->jointCache );
+						skinHistoryResolved = true;
+					}
+
+					baseDrawSurf->numIndexes = tri->numIndexes;
+					baseDrawSurf->ambientCache = tri->ambientCache;
+					baseDrawSurf->indexCache = tri->indexCache;
+
+					// ---- TRACK T ( WP-T2 ): the near-camera cull of a .prt surface, per view on its index list: the snapshot's
+					// vertices are shared by every view of the frame, so they are never touched ----
+					if( tri->particleQuads && shaderDeform == DFRM_NONE && tri->staticModelWithJoints == NULL )
+					{
+						float nearBaseDepth = 0.0f, nearThreshold = 0.0f;
+						idVec3 nearLocalForward( vec3_zero );
+						if( R_SoftParticleNearCullSetup( vEntity, renderEntity, viewDef, shader, nearBaseDepth, nearLocalForward, nearThreshold ) )
 						{
-							tr.softParticleQuadsCulled.Add( culled );
+							const int culled = R_SoftParticleCullNearIndexes( baseDrawSurf, tri, nearBaseDepth, nearLocalForward, nearThreshold );
+							if( culled > 0 )
+							{
+								tr.softParticleQuadsCulled.Add( culled );
+							}
 						}
 					}
-				}
-				// ---- END TRACK T ----
+					// ---- END TRACK T ----
 
-				baseDrawSurf->linkChain = NULL;		// link to the view
-				baseLinked = true;
-				baseDrawSurf->nextOnLight = vEntity->drawSurfs;
-				vEntity->drawSurfs = baseDrawSurf;
+					baseDrawSurf->linkChain = NULL;		// link to the view
+					baseLinked = true;
+					baseDrawSurf->nextOnLight = vEntity->drawSurfs;
+					vEntity->drawSurfs = baseDrawSurf;
+				}
 			}
 
 			// RB: use area the surface is in because a model can span multiple areas #965
@@ -2264,25 +2346,26 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 						lightDrawSurf->sort = 0.0f;
 						lightDrawSurf->shaderRegisters = shaderRegisters;
 
-						R_SetupDrawSurfJoints( lightDrawSurf, tri, shader );
-
-						// Determine which linked list to add the light surface to.
-						// There will only be localSurfaces if the light casts shadows and
-						// there are surfaces with NOSELFSHADOW.
-						if( shader->Coverage() == MC_TRANSLUCENT )
+						if( R_SetupDrawSurfJoints( lightDrawSurf, tri, shader ) )
 						{
-							lightDrawSurf->linkChain = &vLight->translucentInteractions;
+							// Determine which linked list to add the light surface to.
+							// There will only be localSurfaces if the light casts shadows and
+							// there are surfaces with NOSELFSHADOW.
+							if( shader->Coverage() == MC_TRANSLUCENT )
+							{
+								lightDrawSurf->linkChain = &vLight->translucentInteractions;
+							}
+							else if( !lightDef->parms.noShadows && shader->TestMaterialFlag( MF_NOSELFSHADOW ) )
+							{
+								lightDrawSurf->linkChain = &vLight->localInteractions;
+							}
+							else
+							{
+								lightDrawSurf->linkChain = &vLight->globalInteractions;
+							}
+							lightDrawSurf->nextOnLight = vEntity->drawSurfs;
+							vEntity->drawSurfs = lightDrawSurf;
 						}
-						else if( !lightDef->parms.noShadows && shader->TestMaterialFlag( MF_NOSELFSHADOW ) )
-						{
-							lightDrawSurf->linkChain = &vLight->localInteractions;
-						}
-						else
-						{
-							lightDrawSurf->linkChain = &vLight->globalInteractions;
-						}
-						lightDrawSurf->nextOnLight = vEntity->drawSurfs;
-						vEntity->drawSurfs = lightDrawSurf;
 					}
 				}
 			}
@@ -2447,18 +2530,19 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 						shadowDrawSurf->shaderRegisters = shaderRegisters;
 					}
 
-					R_SetupDrawSurfJoints( shadowDrawSurf, tri, shader );
+					if( R_SetupDrawSurfJoints( shadowDrawSurf, tri, shader ) )
+					{
+						R_AccumulateShadowSideStats( viewDef, vEntity, vLight, tri );
 
-					R_AccumulateShadowSideStats( viewDef, vEntity, vLight, tri );
+						// determine which linked list to add the shadow surface to
 
-					// determine which linked list to add the shadow surface to
+						//shadowDrawSurf->linkChain = shader->TestMaterialFlag( MF_NOSELFSHADOW ) ? &vLight->localShadows : &vLight->globalShadows;
 
-					//shadowDrawSurf->linkChain = shader->TestMaterialFlag( MF_NOSELFSHADOW ) ? &vLight->localShadows : &vLight->globalShadows;
+						shadowDrawSurf->linkChain = &vLight->globalShadows;
+						shadowDrawSurf->nextOnLight = vEntity->drawSurfs;
 
-					shadowDrawSurf->linkChain = &vLight->globalShadows;
-					shadowDrawSurf->nextOnLight = vEntity->drawSurfs;
-
-					vEntity->drawSurfs = shadowDrawSurf;
+						vEntity->drawSurfs = shadowDrawSurf;
+					}
 
 				}
 			}
@@ -2569,7 +2653,7 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 				drawSurf_t* shadowDrawSurf = ( drawSurf_t* )R_FrameAlloc( sizeof( *shadowDrawSurf ), FRAME_ALLOC_DRAW_SURFACE );
 				shadowDrawSurf->gxBufferHandle = shadowClothGxHandle;
 				shadowDrawSurf->decalProjId = 0;
-				shadowDrawSurf->surfFlags = 0;
+				shadowDrawSurf->surfFlags = SURF_FLAG_NO_PRESKIN;
 				shadowDrawSurf->pprPanelId = 0;
 				shadowDrawSurf->numIndexes = tri->numIndexes;
 				shadowDrawSurf->indexCache = tri->indexCache;
@@ -2590,11 +2674,13 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 					shadowDrawSurf->sort = shader->GetSort();
 					shadowDrawSurf->shaderRegisters = shadowRegs;
 				}
-				R_SetupDrawSurfJoints( shadowDrawSurf, tri, shader );
-				R_AccumulateShadowSideStats( viewDef, vEntity, vLight, tri );
-				shadowDrawSurf->linkChain = &vLight->globalShadows;
-				shadowDrawSurf->nextOnLight = vEntity->drawSurfs;
-				vEntity->drawSurfs = shadowDrawSurf;
+				if( R_SetupDrawSurfJoints( shadowDrawSurf, tri, shader ) )
+				{
+					R_AccumulateShadowSideStats( viewDef, vEntity, vLight, tri );
+					shadowDrawSurf->linkChain = &vLight->globalShadows;
+					shadowDrawSurf->nextOnLight = vEntity->drawSurfs;
+					vEntity->drawSurfs = shadowDrawSurf;
+				}
 			}
 		}
 	}
@@ -2642,10 +2728,16 @@ REGISTER_PARALLEL_JOB( R_AddModelBatch, "R_AddModelBatch" );
 // WP-F1 + WP-AD2 B2.3: Two-Phase Parallel R_RunViewEntityCallbacks & R_RunPoseBatchJob
 // =========================================================================
 
-struct poseBatchJob_t
+struct alignas( 64 ) poseUpdatedSlot_t
+{
+	byte	flag;
+	byte	pad[63];
+};
+
+struct alignas( 64 ) poseBatchJob_t
 {
 	idRenderEntityLocal**	defs;
-	byte*					updated;
+	poseUpdatedSlot_t*		updated;
 	const renderView_t*		renderView;
 	int						count;
 };
@@ -2656,7 +2748,7 @@ static void R_RunPoseBatchJob( poseBatchJob_t* job )
 	for( int i = 0; i < job->count; i++ )
 	{
 		idRenderEntityLocal* def = job->defs[ i ];
-		job->updated[ i ] = def->parms.callback( &def->parms, view ) ? 1 : 0;
+		job->updated[ i ].flag = def->parms.callback( &def->parms, view ) ? 1 : 0;
 	}
 }
 
@@ -2873,7 +2965,7 @@ void R_RunViewEntityCallbacks( viewDef_t* viewDef )
 	}
 
 	idRenderEntityLocal** orderedDefs = ( idRenderEntityLocal** )R_FrameAlloc( numCands * ( int )sizeof( idRenderEntityLocal* ), FRAME_ALLOC_UNKNOWN );
-	byte* updatedFlags = ( byte* )R_ClearedFrameAlloc( numCands * ( int )sizeof( byte ), FRAME_ALLOC_UNKNOWN );
+	poseUpdatedSlot_t* updatedFlags = ( poseUpdatedSlot_t* )R_ClearedFrameAlloc( numCands * ( int )sizeof( poseUpdatedSlot_t ), FRAME_ALLOC_UNKNOWN );
 	int outCursor = 0;
 	for( int g = 0; g < numGroups; g++ )
 	{
@@ -2930,7 +3022,7 @@ void R_RunViewEntityCallbacks( viewDef_t* viewDef )
 		for( int i = 0; i < numCands; i++ )
 		{
 			idRenderEntityLocal* def = orderedDefs[ i ];
-			updatedFlags[ i ] = def->parms.callback( &def->parms, activeView ) ? 1 : 0;
+			updatedFlags[ i ].flag = def->parms.callback( &def->parms, activeView ) ? 1 : 0;
 		}
 	}
 
@@ -2938,7 +3030,7 @@ void R_RunViewEntityCallbacks( viewDef_t* viewDef )
 	for( int k = 0; k < numCands; k++ )
 	{
 		idRenderEntityLocal* def = origDefs[ k ];
-		const bool updated = ( updatedFlags[ origToOrdered[ k ] ] != 0 );
+		const bool updated = ( updatedFlags[ origToOrdered[ k ] ].flag != 0 );
 		R_FinishEntityDefCallbackPhaseB( def, savedBounds[ k ], updated, true );
 	}
 }
@@ -3168,6 +3260,11 @@ void R_AddModels()
 
 	// WP-AD2: Serial 3-pass preContactedLights builder (preserves exact viewDef->viewLights order)
 	tr.viewDef->hasPreContactedLights = false;
+	tr.viewDef->worldSpace.preSkinEntityKey = 0;
+	tr.viewDef->worldSpace.preSkinPoseVersion = 0;
+	tr.viewDef->worldSpace.preSkinModelId = 0;
+	tr.viewDef->worldSpace.preSkinGeomGen = 0;
+	tr.viewDef->worldSpace.preSkinEntryIdx = -1;
 	for( viewEntity_t* vEntity = tr.viewDef->viewEntitys; vEntity != NULL; vEntity = vEntity->next )
 	{
 		vEntity->preContactedLights = NULL;

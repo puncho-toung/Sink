@@ -33,7 +33,6 @@ If you have questions concerning this license or the applicable additional terms
 #include "FileSystem_local.h"
 #include "PositionedIO.h"
 
-#include "Unzip.h"
 #include <time.h>
 
 #if !defined( _WIN32 )
@@ -219,129 +218,107 @@ bool idFileSystemLocal::GetResourceCacheEntry( const char* fileName, idResourceC
 	return false;
 }
 
+/*
+========================
+FS_NormalizeVfsPath
+
+Strips all leading '/' and '\\', rejects NULL, empty, "..", "::", and overlong paths.
+========================
+*/
+bool FS_NormalizeVfsPath( const char* in, idStrStatic< MAX_OSPATH >& out )
+{
+	out.Empty();
+	if( in == NULL )
+	{
+		return false;
+	}
+	while( *in == '/' || *in == '\\' )
+	{
+		++in;
+	}
+	if( in[ 0 ] == '\0' )
+	{
+		return false;
+	}
+	if( strstr( in, ".." ) != NULL || strstr( in, "::" ) != NULL )
+	{
+		return false;
+	}
+	const size_t len = strlen( in );
+	if( len >= ( size_t )MAX_OSPATH )
+	{
+		return false;
+	}
+	out = in;
+	return true;
+}
 
 /*
 ========================
-idFileSystemLocal::GetZipCacheEntry
-
-Returns false if the entry isn't found
+idFileSystemLocal::FindSmfEntry
 ========================
 */
-// RB begin
-bool idFileSystemLocal::GetZipCacheEntry( const char* fileName, idZipCacheEntry& rc, int layer )
+bool idFileSystemLocal::FindSmfEntry( const char* fileName, const idSmfContainer*& outContainer, int& outEntryIdx, int layer ) const
 {
-	idStrStatic< MAX_OSPATH > canonical;
-	if( strstr( fileName, ":" ) != NULL )
+	outContainer = NULL;
+	outEntryIdx  = -1;
+	if( !UsingSmfFiles() || fileName == NULL || strchr( fileName, ':' ) != NULL )
 	{
-		// os path, convert to relative? scripts can pass in an OS path
-		//idLib::Printf( "RESOURCE: os path passed %s\n", fileName );
 		return false;
 	}
-	else
+
+	idStrStatic< MAX_OSPATH > normPath;
+	if( !FS_NormalizeVfsPath( fileName, normPath ) )
 	{
-		canonical = fileName;
+		return false;
 	}
 
-	canonical.BackSlashesToSlashes();
-	canonical.ToLower();
-
-	for( int sp = fileSystemLocal.searchPaths.Num() - 1; sp >= 0; sp-- )
+	char canon[ SMF_MAX_PATH_LEN + 1u ];
+	uint16_t canonLen = 0u;
+	if( !SmfNormalizePath( normPath.c_str(), ( size_t )normPath.Length(), canon, sizeof( canon ), &canonLen ) )
 	{
-		const searchpath_t& search = fileSystemLocal.searchPaths[sp];
-		if( layer >= 0 && search.layer != layer )	//puncho - MP-A5 (K21a): -1 searches every layer
+		return false;
+	}
+
+	for( int sp = searchPaths.Num() - 1; sp >= 0; sp-- )
+	{
+		const searchpath_t& search = searchPaths[ sp ];
+		if( layer >= 0 && search.layer != layer )
 		{
 			continue;
 		}
-
-		int idx = search.zipFiles.Num() - 1;
-		while( idx >= 0 )
+		for( int idx = search.smfFiles.Num() - 1; idx >= 0; idx-- )
 		{
-			const int key = search.zipFiles[ idx ]->cacheHash.GenerateKey( canonical, false );
-			for( int index = search.zipFiles[ idx ]->cacheHash.GetFirst( key ); index != idHashIndex::NULL_INDEX; index = search.zipFiles[ idx ]->cacheHash.GetNext( index ) )
+			const idSmfContainer* smf = search.smfFiles[ idx ];
+			const int entryIdx = smf->FindEntryCanonical( canon, canonLen );
+			if( entryIdx >= 0 )
 			{
-				idZipCacheEntry& rt = search.zipFiles[ idx ]->cacheTable[ index ];
-				if( idStr::Icmp( rt.filename, canonical ) == 0 )
-				{
-					rc.filename = rt.filename;
-					rc.length = rt.length;
-					rc.offset = rt.offset;
-					rc.owner = search.zipFiles[idx];
-
-					return true;
-				}
+				outContainer = smf;
+				outEntryIdx  = entryIdx;
+				return true;
 			}
-			idx--;
 		}
 	}
-
 	return false;
 }
 
 /*
 ========================
-idFileSystemLocal::GetZipFile
-
-The open of the .pk4 entry FindInLayer found, rc in its container's table
+idFileSystemLocal::GetSmfFile
 ========================
 */
-//puncho - P2b.1.5: rc is FindInLayer's entry in its container's table; the lookup and its static copy are gone
-idFile* idFileSystemLocal::GetZipFile( const idZipCacheEntry& rc, const char* fileName, bool memFile )
+idFile* idFileSystemLocal::GetSmfFile( const idSmfContainer* smf, int entryIdx, bool memFile, bool preferStream )
 {
-	if( fs_debugResources.GetBool() )
-	{
-		idLib::Printf( "RES: loading file %s\n", rc.filename.c_str() );
-	}
-
-	idFile_InZip* file = rc.owner->OpenFile( rc, fileName );
-	if( file == NULL )
+	if( smf == NULL || entryIdx < 0 )
 	{
 		return NULL;
 	}
-
-	if( memFile || rc.length < 8 * 1024 * 1024 )
+	if( fs_debugResources.GetBool() )
 	{
-		if( rc.length > ( uint64 )INT_MAX )
-		{
-			delete file;
-			return NULL;
-		}
-		if( rc.length == 0 )
-		{
-			idFile_Memory* mfile = new( TAG_IDFILE ) idFile_Memory( rc.filename, ( const char* )NULL, 0 );
-			mfile->TakeDataOwnership( 64 );
-			mfile->SetTimestamp( file->Timestamp() );
-			delete file;
-			return mfile;
-		}
-
-		if( fs_debugResources.GetBool() )
-		{
-			idLib::Printf( "MEM: Allocating %05llu bytes for a resource load\n", ( unsigned long long )rc.length );
-		}
-		byte* buf = ( byte* )Mem_AllocAligned( ( size_t )rc.length, 64, TAG_IDFILE );
-		if( buf == NULL )
-		{
-			delete file;
-			return NULL;
-		}
-		const int got = file->Read( ( void* )buf, ( int )rc.length );
-		if( got != ( int )rc.length )
-		{
-			Mem_FreeAligned( buf );
-			delete file;
-			return NULL;
-		}
-
-		idFile_Memory* mfile = new( TAG_IDFILE ) idFile_Memory( rc.filename, ( const char* )buf, ( int )rc.length );
-		mfile->TakeDataOwnership( 64 );
-		mfile->SetTimestamp( file->Timestamp() );	//puncho - OQ-B5: the copy keeps the entry's time
-		delete file;
-		return mfile;
+		idLib::Printf( "SMF: loading file %s from %s\n", smf->GetEntryName( entryIdx ), smf->GetFileName() );
 	}
-	return file;
+	return smf->OpenEntry( entryIdx, memFile, preferStream );
 }
-
-// RB en
 
 /*
 ========================
@@ -412,38 +389,46 @@ its load appends it to, after that layer's .pk4 tables and ahead of its .resourc
 GetResourceCacheEntry finds the same entry once the load mounts it
 ===========
 */
-bool idFileSystemLocal::FindInLayer( const char* relativePath, int searchFlags, const char* gamedir, int layer, int resolveFlags, resolvedFile_t& out )
+bool idFileSystemLocal::FindInLayer( const char* relativePath, int searchFlags, const char* gamedir, int layer, int resolveFlags, resolvedFile_t& out, uint32* outPackId )
 {
 	const int priority = fs_resourceLoadPriority.GetInteger();
 	for( int pass = 0; pass < 2; pass++ )
 	{
-		if( priority == ( pass == 0 ? 1 : 0 ) && ( UsingZipFiles() || UsingResourceFiles() ) && strchr( relativePath, ':' ) == NULL )
+		if( priority == ( pass == 0 ? 1 : 0 ) && ( UsingSmfFiles() || UsingResourceFiles() ) && strchr( relativePath, ':' ) == NULL )
 		{
-			// the name the container tables hash, as GetZipCacheEntry and GetResourceCacheEntry build it
+			// the name the container tables hash, as GetResourceCacheEntry builds it
 			idStrStatic< MAX_OSPATH > canonical = relativePath;
 			canonical.BackSlashesToSlashes();
 			canonical.ToLower();
 
-			// RB: .pk4 files have a higher priority than .resources because they are aimed for modding
-			if( UsingZipFiles() )
+			// Precedence inside one layer: .smf > .resources
+			if( UsingSmfFiles() )
 			{
-				for( int sp = searchPaths.Num() - 1; sp >= 0; sp-- )
+				char smfCanon[ SMF_MAX_PATH_LEN + 1u ];
+				uint16_t smfCanonLen = 0u;
+				if( SmfNormalizePath( relativePath, strlen( relativePath ), smfCanon, sizeof( smfCanon ), &smfCanonLen ) )
 				{
-					if( searchPaths[sp].layer != layer )
+					for( int sp = searchPaths.Num() - 1; sp >= 0; sp-- )
 					{
-						continue;
-					}
-					for( int idx = searchPaths[sp].zipFiles.Num() - 1; idx >= 0; idx-- )
-					{
-						const idZipContainer* zip = searchPaths[sp].zipFiles[idx];
-						const int key = zip->cacheHash.GenerateKey( canonical, false );
-						for( int index = zip->cacheHash.GetFirst( key ); index != idHashIndex::NULL_INDEX; index = zip->cacheHash.GetNext( index ) )
+						if( searchPaths[sp].layer != layer || ( gamedir != NULL && gamedir[0] != 0 && searchPaths[sp].gamedir.Icmp( gamedir ) != 0 ) )
 						{
-							if( idStr::Icmp( zip->cacheTable[index].filename, canonical ) == 0 )
+							continue;
+						}
+						for( int idx = searchPaths[sp].smfFiles.Num() - 1; idx >= 0; idx-- )
+						{
+							const idSmfContainer* smf = searchPaths[sp].smfFiles[idx];
+							const int entryIdx = smf->FindEntryCanonical( smfCanon, smfCanonLen );
+							if( entryIdx >= 0 )
 							{
-								out.kind = 2;
+								out.kind = 3;
 								out.layer = layer;
-								out.zipEntry = &zip->cacheTable[index];
+								out.smfContainer = smf;
+								out.smfEntry = &smf->GetEntry( entryIdx );
+								out.smfEntryIndex = entryIdx;
+								if( outPackId != NULL )
+								{
+									*outPackId = smf->GetPackId();
+								}
 								return true;
 							}
 						}
@@ -463,13 +448,17 @@ bool idFileSystemLocal::FindInLayer( const char* relativePath, int searchFlags, 
 							out.kind = 1;
 							out.layer = layer;
 							out.resourceEntry = &prefetchResource->cacheTable[index];
+							if( outPackId != NULL )
+							{
+								*outPackId = 0u;
+							}
 							return true;
 						}
 					}
 				}
 				for( int sp = searchPaths.Num() - 1; sp >= 0; sp-- )
 				{
-					if( searchPaths[sp].layer != layer )
+					if( searchPaths[sp].layer != layer || ( gamedir != NULL && gamedir[0] != 0 && searchPaths[sp].gamedir.Icmp( gamedir ) != 0 ) )
 					{
 						continue;
 					}
@@ -484,6 +473,10 @@ bool idFileSystemLocal::FindInLayer( const char* relativePath, int searchFlags, 
 								out.kind = 1;
 								out.layer = layer;
 								out.resourceEntry = &rc->cacheTable[index];
+								if( outPackId != NULL )
+								{
+									*outPackId = ( idx < searchPaths[sp].resourcePackIds.Num() ) ? searchPaths[sp].resourcePackIds[idx] : 0u;
+								}
 								return true;
 							}
 						}
@@ -510,9 +503,38 @@ bool idFileSystemLocal::FindInLayer( const char* relativePath, int searchFlags, 
 					out.kind = 0;
 					out.layer = layer;
 					out.searchPath = sp;
+					if( outPackId != NULL )
+					{
+						*outPackId = 0u;
+					}
 					return true;
 				}
 			}
+		}
+	}
+	return false;
+}
+
+/*
+===========
+idFileSystemLocal::FindAcrossLayers
+===========
+*/
+bool idFileSystemLocal::FindAcrossLayers( const char* relativePath, int searchFlags, const char* gamedir, int layer, resolvedFile_t& out, uint32* outPackId )
+{
+	if( layer >= 0 )
+	{
+		if( layer >= layerNames.Num() )
+		{
+			return false;
+		}
+		return FindInLayer( relativePath, searchFlags, gamedir, layer, 0, out, outPackId );
+	}
+	for( int l = layerNames.Num() - 1; l >= 0; --l )
+	{
+		if( FindInLayer( relativePath, searchFlags, gamedir, l, 0, out, outPackId ) )
+		{
+			return true;
 		}
 	}
 	return false;
@@ -532,30 +554,21 @@ bool idFileSystemLocal::FillIdentity( const char* relativePath, const resolvedFi
 	assert( &found != &out );
 	memset( &out, 0, sizeof( out ) );
 	out.layer = found.layer;
-	if( found.kind == 2 )
+	if( found.kind == 3 )
 	{
-		const idZipCacheEntry& zip = *found.zipEntry;
-		idStr::Copynz( out.osPath, zip.owner->GetFileName(), sizeof( out.osPath ) );
-		//puncho - transitions (stage 3 review): one open per resolve. OpenFile, as any VFS open does, positions
-		// the container's parsed handle on the entry, which then gives its descriptor; a separate unzOpen
-		// re-read the archive's end of central directory for every resolve and every prefetch hit
-		idFile* file = zip.owner->OpenFile( zip, relativePath );
-		if( file == NULL ) { return false; }
-		unz_file_info64 info;
-		const bool valid = unzGetCurrentFileInfo64( zip.owner->zipFileHandle, &info, out.entryName, sizeof( out.entryName ), NULL, 0, NULL, 0 ) == UNZ_OK;
-		out.timestamp = file->Timestamp();
-		delete file;
-		if( !valid ) { return false; }
-		out.kind = 2;
-		out.offset = zip.offset;
-		out.length = info.uncompressed_size;
-		out.compressedSize = info.compressed_size;
-		out.crc = info.crc;
-		fsStat64_t st;
-		if( !FS_Stat64( out.osPath, st ) ) { return false; }
-		out.archiveTime = st.mtime;
-		out.archiveSize = st.size;
-		TraceOpensLine( "resolve zip", relativePath, out.length );	//puncho - P2b.1.0
+		const idSmfContainer* smf = found.smfContainer;
+		const smfEntry_t* entry = found.smfEntry;
+		if( smf == NULL || entry == NULL ) { return false; }
+		out.kind = 3;
+		out.compression = entry->compression;
+		idStr::Copynz( out.osPath, smf->GetOSPath(), sizeof( out.osPath ) );
+		out.offset = entry->dataOffset;
+		out.length = entry->uncompressedSize;
+		out.compressedSize = entry->storedSize;
+		out.timestamp = ( ID_TIME_T )entry->timestamp;
+		out.crc = entry->uncompressedCRC32;
+		if( !smf->GetFileSizeAndTime( out.archiveSize, out.archiveTime ) ) { return false; }
+		TraceOpensLine( "resolve smf", relativePath, ( int64 )out.length );
 		return true;
 	}
 	if( found.kind == 1 )
@@ -605,19 +618,19 @@ when no layer holds it
 bool idFileSystemLocal::LocateFile( const char* path, resolvedFile_t& out, int searchFlags, const char* gamedir )
 {
 	assert( !Prefetch_IsWorker() );
-	if( path == NULL || path[0] == 0 || strstr( path, ".." ) || strstr( path, "::" ) )
+	idStrStatic< MAX_OSPATH > normPath;
+	if( !FS_NormalizeVfsPath( path, normPath ) )
 	{
 		memset( &out, 0, sizeof( out ) );
 		out.layer = -1;
 		return false;
 	}
-	if( path[0] == '/' || path[0] == '\\' ) { path++; }
 	for( int layer = layerNames.Num() - 1; layer >= 0; layer-- )
 	{
-		resolvedFile_t found;
-		if( FindInLayer( path, searchFlags, gamedir, layer, searchFlags & RESOLVE_PREDICTED, found ) )
+		resolvedFile_t found = {};
+		if( FindInLayer( normPath.c_str(), searchFlags, gamedir, layer, searchFlags & RESOLVE_PREDICTED, found ) )
 		{
-			const bool identified = FillIdentity( path, found, out );
+			const bool identified = FillIdentity( normPath.c_str(), found, out );
 			if( found.kind == 0 )
 			{
 				CloseOSFile( found.handle );
@@ -625,7 +638,7 @@ bool idFileSystemLocal::LocateFile( const char* path, resolvedFile_t& out, int s
 			return identified;
 		}
 	}
-	TraceOpensLine( "resolve miss", path, 0 );	//puncho - P2b.1.0
+	TraceOpensLine( "resolve miss", normPath.c_str(), 0 );	//puncho - P2b.1.0
 	memset( &out, 0, sizeof( out ) );
 	out.layer = -1;
 	return false;
@@ -657,25 +670,12 @@ idFile* idFileSystemLocal::OpenFileReadFlags( const char* relativePath, int sear
 		return NULL;
 	}
 
-	// qpaths are not supposed to have a leading slash
-	if( relativePath[0] == '/' || relativePath[0] == '\\' )
-	{
-		relativePath++;
-	}
-
-	// make absolutely sure that it can't back up the path.
-	// The searchpaths do guarantee that something will always
-	// be prepended, so we don't need to worry about "c:" or "//limbo"
-	if( strstr( relativePath, ".." ) || strstr( relativePath, "::" ) )
+	idStrStatic< MAX_OSPATH > normPath;
+	if( !FS_NormalizeVfsPath( relativePath, normPath ) )
 	{
 		return NULL;
 	}
-
-	// edge case
-	if( relativePath[0] == '\0' )
-	{
-		return NULL;
-	}
+	relativePath = normPath.c_str();
 
 	if( fs_debug.GetBool() )
 	{
@@ -686,7 +686,7 @@ idFile* idFileSystemLocal::OpenFileReadFlags( const char* relativePath, int sear
 
 	//puncho start - MP-A5 (K21a): files are served layer by layer, top down, so a packed file in a higher layer beats
 	// a loose copy in a lower one; with one layer this is the single search of every path
-	resolvedFile_t found;
+	resolvedFile_t found = {};
 	int layer = layerNames.Num() - 1;
 	while( layer >= 0 && !FindInLayer( relativePath, searchFlags, gamedir, layer, 0, found ) )
 	{
@@ -697,7 +697,7 @@ idFile* idFileSystemLocal::OpenFileReadFlags( const char* relativePath, int sear
 	//puncho start - P2b.1.5: while a load is served from the prefetch store, a path it holds ready takes the identity
 	// of what this search found, and Prefetch_Take serves its bytes only when they are what the walk read: one search
 	// either way, and no identity work for any other open (at com_prefetch 0 an open pays the one branch)
-	if( prefetchServing && !fs_buildResources.GetBool() && !fs_copyfiles.GetBool() )
+	if( prefetchServing && !fs_buildResources.GetBool() && !fs_copyfiles.GetBool() && ( searchFlags & FSFLAG_STREAM_PACK ) == 0 )
 	{
 		idFile* prefetched = ServePrefetched( relativePath, layer, found );
 		if( prefetched != NULL )
@@ -765,12 +765,86 @@ One layer's copy of a file, for OpenFileReadFromLayer: FindInLayer, then its ope
 */
 idFile* idFileSystemLocal::OpenLayerFile( const char* relativePath, int searchFlags, bool allowCopyFiles, const char* gamedir, int layer )
 {
-	resolvedFile_t found;
+	resolvedFile_t found = {};
 	if( !FindInLayer( relativePath, searchFlags, gamedir, layer, 0, found ) )
 	{
 		return NULL;
 	}
 	return OpenResolvedFile( relativePath, searchFlags, allowCopyFiles, found );
+}
+
+/*
+===========
+idFileSystemLocal::RecordManifestPath
+
+Records an opened relative path into fileManifest when fs_buildResources is active.
+Shared across loose and .smf opens (without indexing searchPaths or invoking CopyFile).
+===========
+*/
+void idFileSystemLocal::RecordManifestPath( const char* inPath )
+{
+	if( inPath == NULL || inPath[ 0 ] == '\0' )
+	{
+		return;
+	}
+	idStrStatic< MAX_OSPATH > relPath = FS_IsOSPath( inPath ) ? OSPathToRelativePath( inPath ) : inPath;
+	relPath.BackSlashesToSlashes();
+	relPath.ToLower();
+
+	if( IsSoundSample( relPath ) )
+	{
+		idStrStatic< MAX_OSPATH > samplePath = relPath;
+		samplePath.SetFileExtension( "idwav" );
+		if( samplePath.Find( "generated/" ) == -1 )
+		{
+			samplePath.Insert( "generated/", 0 );
+		}
+		fileManifest.AddUnique( samplePath );
+		if( relPath.Find( "/vo/", false ) >= 0 )
+		{
+			// this is vo so add the language variants
+			for( int i = 0; i < Sys_NumLangs(); i++ )
+			{
+				const char* lang = Sys_Lang( i );
+				if( idStr::Icmp( lang, ID_LANG_ENGLISH ) == 0 )
+				{
+					continue;
+				}
+				samplePath = relPath;
+				samplePath.Replace( "/vo/", va( "/vo/%s/", lang ) );
+				samplePath.SetFileExtension( "idwav" );
+				if( samplePath.Find( "generated/" ) == -1 )
+				{
+					samplePath.Insert( "generated/", 0 );
+				}
+				fileManifest.AddUnique( samplePath );
+			}
+		}
+	}
+	else if( relPath.Icmpn( "guis/", 5 ) == 0 )
+	{
+		// this is a gui so add the language variants
+		for( int i = 0; i < Sys_NumLangs(); i++ )
+		{
+			const char* lang = Sys_Lang( i );
+			if( idStr::Icmp( lang, ID_LANG_ENGLISH ) == 0 )
+			{
+				fileManifest.Append( relPath );
+				continue;
+			}
+			idStrStatic< MAX_OSPATH > guiPath = relPath;
+			guiPath.Replace( "guis/", va( "guis/%s/", lang ) );
+			fileManifest.Append( guiPath );
+		}
+	}
+	else
+	{
+		// never add .amp files
+		if( strstr( relPath, ".amp" ) == NULL )
+		{
+			fileManifest.Append( relPath );
+		}
+	}
 }
 
 /*
@@ -782,9 +856,16 @@ The open half of a read: the file FindInLayer found, a loose one with fs_copyfil
 */
 idFile* idFileSystemLocal::OpenResolvedFile( const char* relativePath, int searchFlags, bool allowCopyFiles, const resolvedFile_t& found )
 {
-	if( found.kind == 2 )
+	if( found.kind == 3 )
 	{
-		return TraceOpen( "zip", relativePath, GetZipFile( *found.zipEntry, relativePath, ( searchFlags & FSFLAG_RETURN_FILE_MEM ) != 0 ) );	//puncho - P2b.1.0
+		idFile* f = GetSmfFile( found.smfContainer, found.smfEntryIndex,
+								( searchFlags & FSFLAG_RETURN_FILE_MEM ) != 0,
+								( searchFlags & FSFLAG_STREAM_PACK ) != 0 );
+		if( f != NULL && allowCopyFiles && fs_buildResources.GetBool() )
+		{
+			RecordManifestPath( relativePath );
+		}
+		return TraceOpen( "smf", relativePath, f );
 	}
 	if( found.kind == 1 )
 	{
@@ -804,85 +885,28 @@ idFile* idFileSystemLocal::OpenResolvedFile( const char* relativePath, int searc
 		common->Printf( "idFileSystem::OpenFileRead: %s (found in '%s/%s')\n", relativePath, searchPaths[sp].path.c_str(), searchPaths[sp].gamedir.c_str() );
 	}
 
-	// if fs_copyfiles is set
+	// if fs_copyfiles or fs_buildResources is set
 	if( allowCopyFiles )
 	{
-
-		idStr copypath;
-		idStr name;
-		copypath = BuildOSPath( fs_savepath.GetString(), searchPaths[sp].gamedir, relativePath );
-		file->fullPath.ExtractFileName( name );
-		copypath.StripFilename();
-		copypath += PATHSEPARATOR_STR;
-		copypath += name;
-
-		if( fs_buildResources.GetBool() )
+		if( fs_buildResources.GetBool() || fs_copyfiles.GetBool() )
 		{
-			idStrStatic< MAX_OSPATH > relativePath = OSPathToRelativePath( copypath );
-			relativePath.BackSlashesToSlashes();
-			relativePath.ToLower();
+			idStr copypath;
+			idStr name;
+			copypath = BuildOSPath( fs_savepath.GetString(), searchPaths[sp].gamedir, relativePath );
+			file->fullPath.ExtractFileName( name );
+			copypath.StripFilename();
+			copypath += PATHSEPARATOR_STR;
+			copypath += name;
 
-			if( IsSoundSample( relativePath ) )
+			if( fs_buildResources.GetBool() )
 			{
-				idStrStatic< MAX_OSPATH > samplePath = relativePath;
-				samplePath.SetFileExtension( "idwav" );
-				if( samplePath.Find( "generated/" ) == -1 )
-				{
-					samplePath.Insert( "generated/", 0 );
-				}
-				fileManifest.AddUnique( samplePath );
-				if( relativePath.Find( "/vo/", false ) >= 0 )
-				{
-					// this is vo so add the language variants
-					for( int i = 0; i < Sys_NumLangs(); i++ )
-					{
-						const char* lang = Sys_Lang( i );
-						if( idStr::Icmp( lang, ID_LANG_ENGLISH ) == 0 )
-						{
-							continue;
-						}
-						samplePath = relativePath;
-						samplePath.Replace( "/vo/", va( "/vo/%s/", lang ) );
-						samplePath.SetFileExtension( "idwav" );
-						if( samplePath.Find( "generated/" ) == -1 )
-						{
-							samplePath.Insert( "generated/", 0 );
-						}
-						fileManifest.AddUnique( samplePath );
-
-					}
-				}
-			}
-			else if( relativePath.Icmpn( "guis/", 5 ) == 0 )
-			{
-				// this is a gui so add the language variants
-				for( int i = 0; i < Sys_NumLangs(); i++ )
-				{
-					const char* lang = Sys_Lang( i );
-					if( idStr::Icmp( lang, ID_LANG_ENGLISH ) == 0 )
-					{
-						fileManifest.Append( relativePath );
-						continue;
-					}
-					idStrStatic< MAX_OSPATH > guiPath = relativePath;
-					guiPath.Replace( "guis/", va( "guis/%s/", lang ) );
-					fileManifest.Append( guiPath );
-				}
-			}
-			else
-			{
-				// never add .amp files
-				if( strstr( relativePath, ".amp" ) == NULL )
-				{
-					fileManifest.Append( relativePath );
-				}
+				RecordManifestPath( copypath.c_str() );
 			}
 
-		}
-
-		if( fs_copyfiles.GetBool() )
-		{
-			CopyFile( file->fullPath, copypath );
+			if( fs_copyfiles.GetBool() )
+			{
+				CopyFile( file->fullPath, copypath );
+			}
 		}
 	}
 
@@ -937,32 +961,35 @@ Copies are allowed as for OpenFileRead, so fs_buildResources still lists a patch
 */
 idFile* idFileSystemLocal::OpenFileReadFromLayer( const char* relativePath, int layer )
 {
-	if( layer < 0 || layer >= layerNames.Num() || relativePath == NULL || relativePath[0] == '\0' || strstr( relativePath, ".." ) || strstr( relativePath, "::" ) )
+	idStrStatic< MAX_OSPATH > normPath;
+	if( layer < 0 || layer >= layerNames.Num() || !FS_NormalizeVfsPath( relativePath, normPath ) )
 	{
 		return NULL;
 	}
-	return OpenLayerFile( relativePath, FSFLAG_SEARCH_DIRS, true, NULL, layer );
+	return OpenLayerFile( normPath.c_str(), FSFLAG_SEARCH_DIRS, true, NULL, layer );
 }
 
 /*
 ===========
 idFileSystemLocal::LayerHoldsFile
 
-Whether one layer holds a copy of relativePath, loose, in a .pk4 or in a .resources. With more than one layer every
-probe is a hash lookup, after one listing of the file's directory per layer; with one, whose few callers predate the
-sets, a loose file is opened.
+Whether one layer holds a copy of relativePath, loose, in a .pk4, in a .smf or in a .resources. With more than one
+layer every probe is a hash lookup, after one listing of the file's directory per layer; with one, whose few callers
+predate the sets, a loose file is opened.
 ===========
 */
 bool idFileSystemLocal::LayerPackHoldsFile( const char* relativePath, int layer )
 {
-	if( relativePath == NULL || relativePath[ 0 ] == '\0' )
+	idStrStatic< MAX_OSPATH > normPath;
+	if( !FS_NormalizeVfsPath( relativePath, normPath ) )
 	{
 		return false;
 	}
-	if( UsingZipFiles() )
+	if( UsingSmfFiles() )
 	{
-		idZipCacheEntry rc;
-		if( GetZipCacheEntry( relativePath, rc, layer ) )
+		const idSmfContainer* smf = NULL;
+		int entryIdx = -1;
+		if( FindSmfEntry( normPath.c_str(), smf, entryIdx, layer ) )
 		{
 			return true;
 		}
@@ -970,7 +997,7 @@ bool idFileSystemLocal::LayerPackHoldsFile( const char* relativePath, int layer 
 	if( UsingResourceFiles() )
 	{
 		idResourceCacheEntry rc;
-		if( GetResourceCacheEntry( relativePath, rc, layer ) )
+		if( GetResourceCacheEntry( normPath.c_str(), rc, layer ) )
 		{
 			return true;
 		}
@@ -998,7 +1025,12 @@ void FS_RegisterLayerPath( int layer, const char* relativePath )
 
 bool idFileSystemLocal::LayerHoldsFile( const char* relativePath, int layer )
 {
-	if( LayerPackHoldsFile( relativePath, layer ) )
+	idStrStatic< MAX_OSPATH > normPath;
+	if( !FS_NormalizeVfsPath( relativePath, normPath ) )
+	{
+		return false;
+	}
+	if( LayerPackHoldsFile( normPath.c_str(), layer ) )
 	{
 		return true;
 	}
@@ -1011,7 +1043,7 @@ bool idFileSystemLocal::LayerHoldsFile( const char* relativePath, int layer )
 		// no loose sets with one layer; the few who ask (the script's per-file layer) open the file
 		for( int sp = searchPaths.Num() - 1; sp >= 0; sp-- )
 		{
-			idFileHandle fp = OpenOSFile( BuildOSPath( searchPaths[sp].path, searchPaths[sp].gamedir, relativePath ), FS_READ );
+			idFileHandle fp = OpenOSFile( BuildOSPath( searchPaths[sp].path, searchPaths[sp].gamedir, normPath.c_str() ), FS_READ );
 			if( fp )
 			{
 				CloseOSFile( fp );
@@ -1020,8 +1052,7 @@ bool idFileSystemLocal::LayerHoldsFile( const char* relativePath, int layer )
 		}
 		return false;
 	}
-	idStrStatic< MAX_OSPATH > path = relativePath;
-	path.BackSlashesToSlashes();
+	idStrStatic< MAX_OSPATH > path = normPath;
 	idStrStatic< MAX_OSPATH > dir = path;
 	dir.StripFilename();
 	idScopedCriticalSection lock( layerSetMutex );
@@ -1079,7 +1110,21 @@ idFileSystemLocal::OpenFileRead
 */
 idFile* idFileSystemLocal::OpenFileRead( const char* relativePath, bool allowCopyFiles, const char* gamedir )
 {
-	return OpenFileReadFlags( relativePath, FSFLAG_SEARCH_DIRS, allowCopyFiles, gamedir );
+	int flags = FSFLAG_SEARCH_DIRS;
+	if( relativePath != NULL )
+	{
+		const char* dot = strrchr( relativePath, '.' );
+		if( dot != NULL &&
+			( idStr::Icmp( dot, ".bik" ) == 0 ||
+			  idStr::Icmp( dot, ".roq" ) == 0 ||
+			  idStr::Icmp( dot, ".mp4" ) == 0 ||
+			  idStr::Icmp( dot, ".webm" ) == 0 ||
+			  idStr::Icmp( dot, ".ogv" ) == 0 ) )
+		{
+			flags |= FSFLAG_STREAM_PACK;
+		}
+	}
+	return OpenFileReadFlags( relativePath, flags, allowCopyFiles, gamedir );
 }
 
 /*
@@ -1168,42 +1213,6 @@ idFile* idFileSystemLocal::OpenExplicitFileRead( const char* OSPath )
 	//common->DPrintf( "idFileSystem::OpenExplicitFileRead - reading from: %s\n", OSPath );
 
 	f = new( TAG_IDFILE ) idFile_Permanent();
-	f->o = OpenOSFile( OSPath, FS_READ );
-	if( !f->o )
-	{
-		delete f;
-		return NULL;
-	}
-	f->name = OSPath;
-	f->fullPath = OSPath;
-	f->mode = ( 1 << FS_READ );
-	f->handleSync = false;
-	f->fileSize = DirectFileLength( f->o );
-
-	return f;
-}
-
-/*
-===========
-idFileSystemLocal::OpenExplicitPakFile
-===========
-*/
-idFile_Cached* idFileSystemLocal::OpenExplicitPakFile( const char* OSPath )
-{
-	idFile_Cached* f;
-
-	if( !IsInitialized() )
-	{
-		common->FatalError( "Filesystem call made without initialization\n" );
-	}
-
-	//if ( fs_debug.GetInteger() ) {
-	//	common->Printf( "idFileSystem::OpenExplicitFileRead: %s\n", OSPath );
-	//}
-
-	//common->DPrintf( "idFileSystem::OpenExplicitFileRead - reading from: %s\n", OSPath );
-
-	f = new( TAG_IDFILE ) idFile_Cached();
 	f->o = OpenOSFile( OSPath, FS_READ );
 	if( !f->o )
 	{
@@ -1727,11 +1736,156 @@ idFileSystemLocal::CloseFile
 */
 void idFileSystemLocal::CloseFile( idFile* f )
 {
+	// WP-SMF1 (P3-B4): allow ref-counted handles (e.g. idFile_InSmf) that outlive
+	// Shutdown(false) to close cleanly without FatalError.
+	delete f;
+}
+
+/*
+=================
+idFileSystemLocal::GetPackSortKey
+=================
+*/
+bool idFileSystemLocal::GetPackSortKey( const char* fileName, uint32& outPackId, uint64& outOffset, int layer )
+{
+	outPackId = 0u;
+	outOffset = 0ULL;
 	if( !IsInitialized() )
 	{
 		common->FatalError( "Filesystem call made without initialization\n" );
+		return false;
 	}
-	delete f;
+
+	idStrStatic< MAX_OSPATH > normPath;
+	if( !FS_NormalizeVfsPath( fileName, normPath ) )
+	{
+		return false;
+	}
+
+	resolvedFile_t found = {};
+	uint32 packId = 0u;
+	// Pack-first hash lookup avoids probing loose directories on the main thread for packed preload entries;
+	// only fall back to loose dirs on a pack miss so loose overrides / redirects still return (0, 0).
+	if( !FindAcrossLayers( normPath.c_str(), 0, NULL, layer, found, &packId ) &&
+		!FindAcrossLayers( normPath.c_str(), FSFLAG_SEARCH_DIRS, NULL, layer, found, &packId ) )
+	{
+		return false;
+	}
+
+	if( found.kind == 0 )
+	{
+		CloseOSFile( found.handle );
+		outPackId = 0u;
+		outOffset = 0ULL;
+		return true;
+	}
+	if( found.kind == 1 && found.resourceEntry != NULL )
+	{
+		outPackId = packId;
+		outOffset = ( uint64 )found.resourceEntry->offset;
+		return true;
+	}
+	if( found.kind == 3 && found.smfContainer != NULL && found.smfEntry != NULL )
+	{
+		outPackId = found.smfContainer->GetPackId();
+		outOffset = found.smfEntry->dataOffset;
+		return true;
+	}
+	return false;
+}
+
+/*
+=================
+idFileSystemLocal::ReadFilePrefix
+=================
+*/
+int idFileSystemLocal::ReadFilePrefix( const char* relativePath, void* dst, int maxBytes, int layer )
+{
+	if( !IsInitialized() )
+	{
+		common->FatalError( "Filesystem call made without initialization\n" );
+		return -1;
+	}
+	if( maxBytes < 0 || ( maxBytes > 0 && dst == NULL ) )
+	{
+		return -1;
+	}
+
+	idStrStatic< MAX_OSPATH > normPath;
+	if( !FS_NormalizeVfsPath( relativePath, normPath ) )
+	{
+		return -1;
+	}
+
+	const int clampedMax = Min( maxBytes, ( int )SMF_LZ4_CHUNK_BYTES );
+	resolvedFile_t found = {};
+	if( !FindAcrossLayers( normPath.c_str(), FSFLAG_SEARCH_DIRS, NULL, layer, found ) )
+	{
+		return -1;
+	}
+
+	if( clampedMax == 0 )
+	{
+		if( found.kind == 0 )
+		{
+			CloseOSFile( found.handle );
+		}
+		return 0;
+	}
+
+	if( found.kind == 0 )
+	{
+		const bool timed = File_IsLoadSpanTiming();
+		const uint64 startUs = timed ? Sys_Microseconds() : 0;
+		int got = -1;
+#if defined( _WIN32 )
+		DWORD bytesRead = 0;
+		if( ::ReadFile( found.handle, dst, ( DWORD )clampedMax, &bytesRead, NULL ) )
+		{
+			got = ( int )bytesRead;
+		}
+#else
+		const size_t bytesRead = fread( dst, 1u, ( size_t )clampedMax, found.handle );
+		if( ferror( found.handle ) == 0 )
+		{
+			got = ( int )bytesRead;
+		}
+#endif
+		CloseOSFile( found.handle );
+		if( got > 0 )
+		{
+			const uint64 elapsedUs = timed ? ( Sys_Microseconds() - startUs ) : 0;
+			File_RecordPositionedRead( ( size_t )got, elapsedUs, true );
+		}
+		return got;
+	}
+
+	if( found.kind == 1 )
+	{
+		if( found.resourceEntry == NULL || found.resourceEntry->owner == NULL ||
+			found.resourceEntry->offset < 0 || found.resourceEntry->length < 0 )
+		{
+			return -1;
+		}
+		const size_t want = ( size_t )Min<int>( clampedMax, found.resourceEntry->length );
+		if( want == 0u )
+		{
+			return 0;
+		}
+		const int64 got = found.resourceEntry->owner->ReadAt( ( uint64 )found.resourceEntry->offset, dst, want, true );
+		return ( got == ( int64 )want ) ? ( int )got : -1;
+	}
+
+	if( found.kind == 3 )
+	{
+		if( found.smfContainer == NULL || found.smfEntryIndex < 0 )
+		{
+			return -1;
+		}
+		return found.smfContainer->ReadEntryHeader( found.smfEntryIndex, dst, ( size_t )clampedMax );
+	}
+
+	return -1;
 }
 
 /*
@@ -1770,12 +1924,25 @@ idFileSystemLocal::FindFile
 */
 findFile_t idFileSystemLocal::FindFile( const char* path )
 {
-	idFile* f = OpenFileReadFlags( path, FSFLAG_SEARCH_DIRS );
-	if( f == NULL )
+	if( !IsInitialized() )
+	{
+		common->FatalError( "Filesystem call made without initialization\n" );
+		return FIND_NO;
+	}
+	idStrStatic< MAX_OSPATH > normPath;
+	if( !FS_NormalizeVfsPath( path, normPath ) )
 	{
 		return FIND_NO;
 	}
-	delete f;
+	resolvedFile_t found = {};
+	if( !FindAcrossLayers( normPath.c_str(), FSFLAG_SEARCH_DIRS, NULL, -1, found ) )
+	{
+		return FIND_NO;
+	}
+	if( found.kind == 0 )
+	{
+		CloseOSFile( found.handle );
+	}
 	return FIND_YES;
 }
 

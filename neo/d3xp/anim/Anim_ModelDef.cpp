@@ -519,6 +519,9 @@ bool idDeclModelDef::ParseAnim( idLexer& src, int numDefaultAnims, const idStr& 
 			MakeDefault();
 			return false;
 		}
+		options.modelDefName = base->GetName();
+		options.modelDefFileName = base->GetFileName();
+		options.declSourceTimeStamp = base->GetSourceFileTimestamp();
 		// RB end
 
 		// lookup the animation

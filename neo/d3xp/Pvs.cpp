@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "Game_local.h"
 #include "../idlib/hashing/CRC32.h"
+#include "../framework/AtomicFileStage.h"
 #include <atomic>	//puncho - Phase 2C 2C-7 K3: pvsBuild_t::stopPassages
 
 extern idCVar dmap_phaseTimes; //puncho - TC0
@@ -1485,17 +1486,20 @@ void idPVS::Init()
 	cachePath.StripFileExtension();
 	cachePath += ".bpvs";
 	const int cacheBytes = numAreas * areaVisBytes;
+	const int64 cacheBytes64 = ( int64 )numAreas * ( int64 )areaVisBytes;
 	const char* cacheResult = g_pvsCache.GetBool() ? "miss" : "disabled";
 	bool cacheHit = false;
 	byte* verifiedPVS = NULL;
-	if( g_pvsCache.GetBool() )
+	if( g_pvsCache.GetBool() && cacheBytes >= 0 && cacheBytes64 == ( int64 )cacheBytes )
 	{
-		idFile* cache = fileSystem->OpenFileReadMemory( cachePath );
+		idFileLocal cache( fileSystem->OpenFileReadMemory( cachePath ) );
 		if( cache != NULL )
 		{
 			unsigned int magic = 0, key = 0, checksum = 0;
 			int version = 0, areas = 0, portals = 0, visBytes = 0;
-			bool valid = cache->ReadUnsignedInt( magic ) == 4 && cache->ReadInt( version ) == 4 &&
+			const bool valid =
+				CacheFile_BytesLeft( cache ) >= 24 &&
+				cache->ReadUnsignedInt( magic ) == 4 && cache->ReadInt( version ) == 4 &&
 				cache->ReadUnsignedInt( key ) == 4 && cache->ReadInt( areas ) == 4 &&
 				cache->ReadInt( portals ) == 4 && cache->ReadInt( visBytes ) == 4;
 			cacheResult = "corrupt";
@@ -1505,15 +1509,17 @@ void idPVS::Init()
 				if( version == PVS_CACHE_VERSION && key == cacheKey && areas == numAreas && portals == numPortals && visBytes == areaVisBytes )
 				{
 					cacheResult = "corrupt";
-					if( cache->Length() == 28 + cacheBytes && cache->Read( areaPVS, cacheBytes ) == cacheBytes &&
-						cache->ReadUnsignedInt( checksum ) == 4 && checksum == CRC32_BlockChecksum( areaPVS, cacheBytes ) )
+					if( cache->Length64() == ( int64 )28 + cacheBytes64 &&
+						CacheFile_BytesLeft( cache ) == cacheBytes64 + 4 &&
+						( cacheBytes == 0 || cache->Read( areaPVS, cacheBytes ) == cacheBytes ) &&
+						cache->ReadUnsignedInt( checksum ) == 4 &&
+						checksum == CRC32_BlockChecksum( areaPVS, cacheBytes ) )
 					{
 						cacheHit = true;
 						cacheResult = "hit";
 					}
 				}
 			}
-			fileSystem->CloseFile( cache );
 		}
 	}
 	if( cacheHit && !g_pvsCacheVerify.GetBool() )
@@ -1582,21 +1588,32 @@ void idPVS::Init()
 		}
 		delete[] verifiedPVS;
 	}
-	if( g_pvsCache.GetBool() && !cacheHit && !limited && !fileSystem->InProductionMode() )	//puncho - Phase 2C 2C-7 K3: !limited
+	const bool suppressPvsWrite = fileSystem->InProductionMode() ||
+		( cvarSystem->GetCVarInteger( "fs_resourceLoadPriority" ) == 1 && FS_LayerPackHoldsFile( cachePath, fileSystem->GetWriteLayer() ) );
+	if( g_pvsCache.GetBool() && !cacheHit && !limited && !suppressPvsWrite && cacheBytes >= 0 && cacheBytes64 == ( int64 )cacheBytes )	//puncho - Phase 2C 2C-7 K3: !limited
 	{
-		idFile* cache = fileSystem->OpenFileWrite( cachePath, "fs_basepath" );
-		if( cache != NULL )
+		idAtomicFileStage stage;
+		if( stage.BeginRelative( cachePath, "fs_basepath", false ) )
 		{
-			cache->WriteUnsignedInt( PVS_CACHE_MAGIC );
-			cache->WriteInt( PVS_CACHE_VERSION );
-			cache->WriteUnsignedInt( cacheKey );
-			cache->WriteInt( numAreas );
-			cache->WriteInt( numPortals );
-			cache->WriteInt( areaVisBytes );
-			cache->Write( areaPVS, cacheBytes );
-			cache->WriteUnsignedInt( CRC32_BlockChecksum( areaPVS, cacheBytes ) );
-			fileSystem->CloseFile( cache );
-			gameLocal.Printf( "PVS cache written %s\n", cachePath.c_str() );
+			idFile* cache = stage.GetFile();
+			const unsigned int crc = CRC32_BlockChecksum( areaPVS, cacheBytes );
+			const bool writeOk =
+				cache->WriteUnsignedInt( PVS_CACHE_MAGIC ) == 4 &&
+				cache->WriteInt( PVS_CACHE_VERSION ) == 4 &&
+				cache->WriteUnsignedInt( cacheKey ) == 4 &&
+				cache->WriteInt( numAreas ) == 4 &&
+				cache->WriteInt( numPortals ) == 4 &&
+				cache->WriteInt( areaVisBytes ) == 4 &&
+				( cacheBytes == 0 || cache->Write( areaPVS, cacheBytes ) == cacheBytes ) &&
+				cache->WriteUnsignedInt( crc ) == 4;
+			if( writeOk && stage.Commit() )
+			{
+				gameLocal.Printf( "PVS cache written %s\n", cachePath.c_str() );
+			}
+			else
+			{
+				stage.Abort();
+			}
 		}
 	}
 	//puncho - TC0: includes PVS construction and the optional cache write/close.

@@ -60,7 +60,7 @@ set(MC_FRAMEWORK_INCLUDES
 	../../framework/File.h
 	../../framework/File_Manifest.h
 	../../framework/File_Resource.h
-	../../framework/File_Zip.h
+	../../framework/File_Smf.h
 	../../framework/FileSystem.h
 	../../framework/FileSystem_local.h
 	../../framework/Licensee.h
@@ -76,7 +76,7 @@ set(MC_FRAMEWORK_SOURCES
 	../../framework/File.cpp
 	../../framework/File_Manifest.cpp
 	../../framework/File_Resource.cpp
-	../../framework/File_Zip.cpp
+	../../framework/File_Smf.cpp
 	../../framework/FileSystem.cpp
 	../../framework/FileSystem_resources.cpp
 	../../framework/FileSystem_open.cpp
@@ -147,6 +147,9 @@ file(GLOB MC_MIKKTSPACE_SOURCES ../../libs/mikktspace/*.c)
 set(MC_CGLTF_INCLUDES ../../libs/cgltf/cgltf.h)
 set(MC_CGLTF_SOURCES ../../libs/cgltf/cgltf_impl.c)
 
+set(MC_LZ4_INCLUDES ../../libs/lz4/lz4.h)
+set(MC_LZ4_SOURCES ../../libs/lz4/lz4.c)
+
 file(GLOB MC_IMTUI_INCLUDES ../../libs/imtui/*.h)
 file(GLOB MC_IMTUI_SOURCES ../../libs/imtui/*.cpp)
 
@@ -156,25 +159,6 @@ file(GLOB MC_IMTUI_SOURCES ../../libs/imtui/*.cpp)
 
 file(GLOB MC_IMGUI_INCLUDES ../../libs/imtui/imgui/*.h)
 file(GLOB MC_IMGUI_SOURCES ../../libs/imtui/imgui/*.cpp)
-
-if(ZLIB_FOUND)
-	include_directories(${ZLIB_INCLUDE_DIRS})
-	set(ZLIB_LIBRARY ${ZLIB_LIBRARIES})
-
-	set(MC_ZLIB_INCLUDES "")
-	set(MC_ZLIB_SOURCES "")
-else()
-	include_directories("libs/zlib")
-	set(ZLIB_LIBRARY "" )
-	
-	file(GLOB MC_ZLIB_INCLUDES ../../libs/zlib/*.h)
-	file(GLOB MC_ZLIB_SOURCES ../../libs/zlib/*.c)
-endif()
-
-
-file(GLOB MC_MINIZIP_INCLUDES ../../libs/zlib/minizip/*.h)
-file(GLOB MC_MINIZIP_SOURCES ../../libs/zlib/minizip/*.c ../../libs/zlib/minizip/*.cpp)
-file(GLOB MC_MINIZIP_C_SOURCES ../../libs/zlib/minizip/*.c)
 
 if(MSVC)
 	file(GLOB CURSES_INCLUDES ../../libs/imtui/pdcurses/*.h)
@@ -225,11 +209,10 @@ set(MC_INCLUDES_ALL
 			${MC_CM_INCLUDES}
 			${MC_MIKKTSPACE_INCLUDES}
 			${MC_CGLTF_INCLUDES}
+			${MC_LZ4_INCLUDES}
 			${MC_DECLS_INCLUDES}
 			${MC_IMGUI_INCLUDES}
 			${MC_IMTUI_INCLUDES}
-			${MC_ZLIB_INCLUDES}
-			${MC_MINIZIP_INCLUDES}
 			)
 			
 set(MC_SOURCES_ALL
@@ -242,11 +225,10 @@ set(MC_SOURCES_ALL
 			${MC_CM_SOURCES}
 			${MC_MIKKTSPACE_SOURCES}
 			${MC_CGLTF_SOURCES}
+			${MC_LZ4_SOURCES}
 			${MC_DECLS_SOURCES}
 			${MC_IMGUI_SOURCES}
 			${MC_IMTUI_SOURCES}
-			${MC_ZLIB_SOURCES}
-			${MC_MINIZIP_SOURCES}
 			)
 
 source_group("main" FILES ${MC_INCLUDES})
@@ -268,21 +250,18 @@ source_group("libs\\mikktspace" FILES ${MC_MIKKTSPACE_INCLUDES})
 source_group("libs\\mikktspace" FILES ${MC_MIKKTSPACE_SOURCES})
 source_group("libs\\cgltf" FILES ${MC_CGLTF_INCLUDES})
 source_group("libs\\cgltf" FILES ${MC_CGLTF_SOURCES})
+source_group("libs\\lz4" FILES ${MC_LZ4_INCLUDES})
+source_group("libs\\lz4" FILES ${MC_LZ4_SOURCES})
 source_group("libs\\imtui" FILES ${MC_IMTUI_INCLUDES})
 source_group("libs\\imtui" FILES ${MC_IMTUI_SOURCES})
 source_group("libs\\imtui\\imgui" FILES ${MC_IMGUI_INCLUDES})
 source_group("libs\\imtui\\imgui" FILES ${MC_IMGUI_SOURCES})
 
-source_group("libs\\zlib" FILES ${MC_ZLIB_INCLUDES})
-source_group("libs\\zlib" FILES ${MC_ZLIB_SOURCES})
-source_group("libs\\zlib\\minizip" FILES ${MC_MINIZIP_INCLUDES})
-source_group("libs\\zlib\\minizip" FILES ${MC_MINIZIP_SOURCES})
-
 source_group("decls" FILES ${MC_DECLS_INCLUDES})
 source_group("decls" FILES ${MC_DECLS_SOURCES})
 
 set(MC_PRECOMPILED_SOURCES ${MC_SOURCES_ALL})
-list(REMOVE_ITEM MC_PRECOMPILED_SOURCES ${MC_MIKKTSPACE_SOURCES} ${MC_CGLTF_SOURCES} ${MC_IMGUI_SOURCES} ${MC_IMTUI_SOURCES} ${MC_ZLIB_SOURCES} ${MC_MINIZIP_SOURCES})
+list(REMOVE_ITEM MC_PRECOMPILED_SOURCES ${MC_MIKKTSPACE_SOURCES} ${MC_CGLTF_SOURCES} ${MC_LZ4_SOURCES} ${MC_IMGUI_SOURCES} ${MC_IMTUI_SOURCES})
 # puncho - join 91: DXTDecoder.cpp does not include precompiled.h (matches neo/CMakeLists.txt; avoids MSVC C1010)
 list(REMOVE_ITEM MC_PRECOMPILED_SOURCES ../../renderer/DXT/DXTDecoder.cpp)
 
@@ -291,6 +270,7 @@ include_directories(
 	../../idlib
 	../../libs/
 	../../libs/cgltf
+	../../libs/lz4
 	)
 
 if(MSVC)
@@ -331,13 +311,14 @@ if(MSVC)
 			)
 	set_source_files_properties(
 			${MC_CGLTF_SOURCES}
+			${MC_LZ4_SOURCES}
 			PROPERTIES
 			COMPILE_FLAGS "/W0"
 			)
 
     add_executable(rbdmap ${MC_SOURCES_ALL} ${MC_INCLUDES_ALL})
 	add_dependencies(rbdmap idlib  ${ISPC_TEXCOMP_LIBRARY})
-	target_link_libraries(rbdmap idlib winmm imtui-pdcurses Shlwapi ${ZLIB_LIBRARY} ${ISPC_TEXCOMP_LIBRARY})
+	target_link_libraries(rbdmap idlib winmm imtui-pdcurses Shlwapi ${ISPC_TEXCOMP_LIBRARY})
 	# the same stack as the game ( see the game target in ../../CMakeLists.txt ): the compiler is the game's own code,
 	# written for a 16 MB reserve, and its tree builders recurse by the depth of the map
 	set_property(TARGET rbdmap APPEND_STRING PROPERTY LINK_FLAGS " /STACK:16777216,65536")
@@ -350,56 +331,10 @@ if(MSVC)
 else()
 	include_directories(.)
 
-	if (USE_PRECOMPILED_HEADERS)
-		foreach( src_file ${MC_PRECOMPILED_SOURCES} )
-			#message(STATUS "-include precompiled.h for ${src_file}")
-			set_source_files_properties(
-				${src_file}
-				PROPERTIES
-				COMPILE_FLAGS "-include ${CMAKE_CURRENT_SOURCE_DIR}/precompiled.h"
-				)
-		endforeach()
-
-		# precompiled magic for GCC/clang, adapted from https://gist.github.com/573926
-		STRING(TOUPPER "CMAKE_CXX_FLAGS_${CMAKE_BUILD_TYPE}" _flags_var_name)
-		SET(_compiler_FLAGS "${${_flags_var_name}} -std=c++${CMAKE_CXX_STANDARD}")
-		GET_DIRECTORY_PROPERTY(_directory_flags INCLUDE_DIRECTORIES)
-		FOREACH(item ${_directory_flags})
-			LIST(APPEND _compiler_FLAGS " -I${item}")
-		ENDFOREACH(item)
-
-		GET_DIRECTORY_PROPERTY(_directory_flags COMPILE_OPTIONS)
-		LIST(APPEND _compiler_FLAGS ${_directory_flags})
-		SEPARATE_ARGUMENTS(_compiler_FLAGS)
-
-		GET_DIRECTORY_PROPERTY(_directory_flags COMPILE_DEFINITIONS)
-		FOREACH(item ${_directory_flags})
-			LIST(APPEND _compiler_FLAGS "-D${item}")
-		ENDFOREACH(item)
-
-		# SRS - USE_OPTICK not useful for rbdmap, but definition required to avoid mismatch with idlib precompiled header
-		if(OPTICK)
-			LIST(APPEND _compiler_FLAGS -DUSE_OPTICK=1)
-		else()
-			LIST(APPEND _compiler_FLAGS -DUSE_OPTICK=0)
-		endif()
-
-		add_custom_target(precomp_header_rbdmap ALL
-						COMMAND ${CMAKE_CXX_COMPILER} ${_compiler_FLAGS} -x c++-header precompiled.h -o precompiled.h.gch
-						WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-						COMMENT "Creating tools/compilers/precompiled.h.gch for rbdmap"
-						)
-	endif()
-
 	# SRS - disable certain gcc/clang warnings for select third-party source libraries, consider updating versions in the future?
 	set_source_files_properties(
-			${MC_ZLIB_SOURCES}
-			${MC_MINIZIP_C_SOURCES}
-			PROPERTIES
-			COMPILE_FLAGS "-Wno-stringop-overread -Wno-deprecated-non-prototype -Wno-old-style-definition"
-			)
-	set_source_files_properties(
 			${MC_CGLTF_SOURCES}
+			${MC_LZ4_SOURCES}
 			PROPERTIES
 			COMPILE_FLAGS "-w"
 			)
@@ -407,39 +342,17 @@ else()
 	add_executable(rbdmap ${MC_SOURCES_ALL} ${MC_INCLUDES_ALL})
 	add_dependencies(rbdmap idlib ${ISPC_TEXCOMP_LIBRARY})
 
-	if (USE_PRECOMPILED_HEADERS)
-		add_dependencies(rbdmap precomp_header_rbdmap)
-
-		if(WIN32)
-			set(remove_command "del")
-			set(idlib_dir_slash "${CMAKE_SOURCE_DIR}\\idlib\\")
-		else()
-			set(remove_command "rm")
-			set(idlib_dir_slash "${CMAKE_SOURCE_DIR}/idlib/")
-		endif()
-
-		# SRS - delete precompiled header file after executable is compiled: command line build case
-		if(CMAKE_GENERATOR MATCHES "Makefiles" OR CMAKE_GENERATOR MATCHES "Ninja")
-			add_custom_target(rm_precomp_header_rbdmap ALL
-					COMMAND ${remove_command} "precompiled.h.gch"
-					WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-					COMMENT "remove tools/compilers/precompiled.h.gch"
-					)
-			add_dependencies(rm_precomp_header_rbdmap rbdmap)
-
-		# SRS - delete precompiled header files after executable is compiled: IDE build case (e.g. Xcode)
-		else()
-			add_custom_command(TARGET rbdmap POST_BUILD
-					# SRS - added wildcards to remove tmp files from cmake ZERO_CHECK regeneration
-					COMMAND ${remove_command} "${idlib_dir_slash}precompiled.h*.gch*"
-					COMMAND ${remove_command} "precompiled.h*.gch*"
-					WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-					COMMENT "remove idlib/precompiled.h.gch and tools/compilers/precompiled.h.gch"
-			)
-		endif()
+	if(USE_PRECOMPILED_HEADERS)
+		target_precompile_headers(rbdmap PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/precompiled.h>")
+		set_source_files_properties(
+			${MC_MIKKTSPACE_SOURCES} ${MC_CGLTF_SOURCES} ${MC_LZ4_SOURCES}
+			${MC_IMGUI_SOURCES} ${MC_IMTUI_SOURCES}
+			../../renderer/DXT/DXTDecoder.cpp
+			PROPERTIES SKIP_PRECOMPILE_HEADERS ON
+		)
 	endif()
 
-	target_link_libraries(rbdmap idlib ${CURSES_NCURSES_LIBRARY} ${ZLIB_LIBRARY} ${ISPC_TEXCOMP_LIBRARY})
+	target_link_libraries(rbdmap idlib ${CURSES_NCURSES_LIBRARY} ${ISPC_TEXCOMP_LIBRARY})
 endif()
 	
 

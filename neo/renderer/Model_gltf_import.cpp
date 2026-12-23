@@ -712,7 +712,14 @@ void idRenderModelGLTF::InitFromFile( const char* fileName, const idImportOption
 		return;
 	}
 
-	timeStamp = ComputeSourceTimestampFromCgltf( gltfFileName.c_str(), cdata );
+	if( gltfFileName.CheckExtension( ".gltf" ) )
+	{
+		timeStamp = ComputeSourceTimestampFromCgltf( gltfFileName.c_str(), cdata );
+	}
+	else
+	{
+		timeStamp = fileSystem->GetTimestamp( gltfFileName.c_str() );
+	}
 
 	// Locate target skin and/or root node
 	const cgltf_skin* targetSkin = NULL;

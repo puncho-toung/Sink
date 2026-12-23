@@ -1046,7 +1046,7 @@ void idCommonLocal::ExecuteMapChange()
 
 
 	LoadPhase( LOAD_PRELOAD );
-	if( fileSystem->UsingResourceFiles() )
+	if( fileSystem->UsingResourceBuild() || ( fileSystem->UsingSmfFiles() && !fileSystem->IsDoom2004() ) )
 	{
 		idStr manifestName;
 		PreloadManifestName( currentMapName, manifestName );

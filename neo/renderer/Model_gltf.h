@@ -39,6 +39,7 @@ public:
 	virtual void				InitFromFile( const char* fileName, const idImportOptions* options ) override;
 	virtual bool				LoadBinaryModel( idFile* file, const ID_TIME_T sourceTimeStamp, const ID_TIME_T declSourceTimeStamp ) override;
 	virtual void				WriteBinaryModel( idFile* file, ID_TIME_T* _timeStamp = NULL ) const override;
+	virtual bool				WriteBinaryModelWithLength( idFile* file, ID_TIME_T sourceTimeStamp, uint64 sourceLength ) const override;
 	virtual dynamicModel_t		IsDynamicModel() const override;
 	virtual idBounds			Bounds( const struct renderEntity_s* ent ) const override;
 	virtual void				Print() const override;
@@ -56,6 +57,9 @@ public:
 	virtual int					NearestJoint( int surfaceNum, int a, int b, int c ) const override;
 	virtual int					NumRtSkinSurfaces() const override;
 	virtual bool				GetRtSkinSurface( int index, rtSkinSurface_t& out ) const override;
+	virtual bool				TraceSurfaceBounds( int surfaceNum, const struct renderEntity_s* ent, idBounds& outLocalBounds ) const override;
+	virtual int					NumTraceSurfaces() const override;
+	virtual bool				GetTraceSurface( int surfaceNum, traceSurface_t& out ) const override;
 	virtual bool				SupportsBinaryModel() override
 	{
 		return true;
@@ -82,7 +86,7 @@ public:
 
 	virtual const idJointMat*	GetInvertedDefaultPose() const override
 	{
-		return ( !purged && invertedDefaultPose.Num() > 0 ) ? invertedDefaultPose.Ptr() : NULL;
+		return ( !purged && model_state != DM_STATIC && invertedDefaultPose.Num() > 0 ) ? invertedDefaultPose.Ptr() : NULL;
 	}
 
 	float						GetMaxJointVertDist() const
@@ -109,6 +113,7 @@ public:
 private:
 	void						ClearGLTFData();
 	void						BuildSurfaceSkinBounds();
+	bool						LoadUbcBglbModel( idFile* file, const ID_TIME_T sourceTimeStamp, const ID_TIME_T declSourceTimeStamp );
 	void						UpdateSurface( const struct renderEntity_s* ent, const idBounds& jointBounds, const idJointMat* entJointsInverted, modelSurface_t* surf, const modelSurface_t& sourceSurf );
 	void						DrawJoints( const struct renderEntity_s* ent, const viewDef_t* view );
 
@@ -121,8 +126,14 @@ private:
 	idStr						resolvedGltfSource;
 	idStr						commandLine;
 
-	idList<idMD5Joint, TAG_MODEL>	md5joints;
-	idList<idJointQuat, TAG_MODEL>	defaultPose;
-	idList<idJointMat, TAG_MODEL>	invertedDefaultPose;
-	idList<surfaceSkinBounds_t, TAG_MODEL>	surfaceSkinBounds;
+	idSlabOrList<idMD5Joint, TAG_MODEL>		md5joints;
+	idSlabOrList<idJointQuat, TAG_MODEL>	defaultPose;
+	idSlabOrList<idJointMat, TAG_MODEL>		invertedDefaultPose;
+	idSlabOrList<surfaceSkinBounds_t, TAG_MODEL>	surfaceSkinBounds;
+
+	// WP-BC3: placement-new'd arrays living in the aligned tail of binaryTriPool (freed by idRenderModelStatic::PurgeModel)
+	idMD5Joint*					binaryGltfJointsPool;
+	int							binaryGltfJointsPoolCount;
+	surfaceSkinBounds_t*		binaryGltfSkinBoundsPool;
+	int							binaryGltfSkinBoundsPoolCount;
 };

@@ -24,6 +24,7 @@ and 10-pack repack topology classification.
 #include <exception>
 #include <new>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace smfpack
@@ -53,17 +54,39 @@ std::string StripExtension( const std::string& p )
 	return p.substr( 0, dot );
 }
 
-// Validates embedded sourceTimestamp == expectedEpoch on a co-packed cache binary.
+// Validates embedded sourceTimestamp == expectedEpoch (and optional non-zero sourceLength) on a co-packed cache binary.
 bool ValidateEmbeddedCacheTimestamp(
 	const std::string& canonPath,
 	const uint8_t* data,
 	size_t len,
 	int64_t expectedEpoch,
+	const std::vector<uint64_t>& matchedSourceSizes,
 	std::string& err )
 {
-	// 1. UBC1 container (offset 24 LE, ONLY when UBC_FLAG_FROM_SOURCE_CACHE is set)
-	if( len >= sizeof( ubcHeader_t ) && std::memcmp( data, UBC_MAGIC, sizeof( UBC_MAGIC ) ) == 0 )
+	auto matchesSourceLength = [&]( uint64_t embeddedLen ) -> bool
 	{
+		if( embeddedLen == 0ULL || matchedSourceSizes.empty() )
+		{
+			return true;
+		}
+		for( uint64_t sz : matchedSourceSizes )
+		{
+			if( sz == embeddedLen )
+			{
+				return true;
+			}
+		}
+		return false;
+	};
+
+	// 1. UBC1 container (offset 24 LE sourceTimestamp, offset 40 LE sourceLength; ONLY when UBC_FLAG_FROM_SOURCE_CACHE is set)
+	if( len >= sizeof( UBC_MAGIC ) && std::memcmp( data, UBC_MAGIC, sizeof( UBC_MAGIC ) ) == 0 )
+	{
+		if( len < sizeof( ubcHeader_t ) )
+		{
+			err = "truncated UBC1 cache '" + canonPath + "'";
+			return false;
+		}
 		ubcHeader_t uh{};
 		std::memcpy( &uh, data, sizeof( uh ) );
 		if( ( uh.containerFlags & UBC_FLAG_FROM_SOURCE_CACHE ) == 0u )
@@ -75,6 +98,12 @@ bool ValidateEmbeddedCacheTimestamp(
 			err = "--release timestamp mismatch in UBC1 cache '" + canonPath +
 			      "': embedded=" + std::to_string( uh.sourceTimestamp ) +
 			      ", expected=" + std::to_string( expectedEpoch );
+			return false;
+		}
+		if( !matchesSourceLength( uh.sourceLength ) )
+		{
+			err = "--release sourceLength mismatch in UBC1 cache '" + canonPath +
+			      "': embedded=" + std::to_string( uh.sourceLength );
 			return false;
 		}
 		return true;
@@ -128,7 +157,7 @@ bool ValidateEmbeddedCacheTimestamp(
 		return true;
 	}
 
-	// 4. .bcanim (v101 0x41434265 BE @ 4..11; reject v100 0x41434264 when co-packed with source)
+	// 4. .bcanim (v101 0x41434265 BE @ 4..11 sourceTimeStamp, @ 12..19 sourceLength; reject v100 0x41434264 when co-packed with source)
 	if( ext == ".bcanim" )
 	{
 		if( len < 4 )
@@ -157,8 +186,17 @@ bool ValidateEmbeddedCacheTimestamp(
 				      ", expected=" + std::to_string( expectedEpoch );
 				return false;
 			}
+			const uint64_t embeddedLen = ReadBE64( data + 12 );
+			if( !matchesSourceLength( embeddedLen ) )
+			{
+				err = "--release sourceLength mismatch in .bcanim v101 cache '" + canonPath +
+				      "': embedded=" + std::to_string( embeddedLen );
+				return false;
+			}
+			return true;
 		}
-		return true;
+		err = "--release rejects unknown .bcanim magic (expected v101 0x41434265) in '" + canonPath + "'";
+		return false;
 	}
 
 	// 5. Legacy .bproc ('PRO\x01'..'PRO\x06', optional flags in v6, numEntries BE, mapName LE-len string, mapTimeStamp BE)
@@ -505,6 +543,7 @@ std::vector<std::string> CandidateRawSourcesForCache( const std::string& canonCa
 		else if( ext == ".base" )     out.push_back( stem + ".ase" );
 		else if( ext == ".bma" )      out.push_back( stem + ".ma" );
 		else if( ext == ".bobj" )     out.push_back( stem + ".obj" );
+		else if( ext == ".bflt" )     out.push_back( stem + ".flt" );
 		else if( ext == ".bmd5mesh" ) out.push_back( stem + ".md5mesh" );
 		else if( ext == ".bglb" || ext == ".bgltf" )
 		{
@@ -728,8 +767,8 @@ int WriteSmfPack(
 	// Validate path normalization, video policy, --timestamp 0 policy, MikkTSpace warning, and dir-prefix clashes
 	std::vector<std::string> sortedNames;
 	sortedNames.reserve( sorted.size() );
-	std::unordered_set<std::string> allPathsSet;
-	allPathsSet.reserve( sorted.size() * 2 + 1 );
+	std::unordered_map<std::string, uint64_t> allPathSizes;
+	allPathSizes.reserve( sorted.size() * 2 + 1 );
 
 	char normBuf[SMF_MAX_PATH_LEN + 1u];
 	for( const SourceEntry* se : sorted )
@@ -768,7 +807,7 @@ int WriteSmfPack(
 			}
 		}
 		sortedNames.push_back( se->canonPath );
-		allPathsSet.insert( se->canonPath );
+		allPathSizes.emplace( se->canonPath, se->uncompressedSize );
 	}
 
 	if( !ValidateDirectoryPrefixClashes( sortedNames, err ) )
@@ -928,23 +967,23 @@ int WriteSmfPack(
 
 			out.timestamp = resolveTimestamp( se );
 
-			// Under --release --timestamp <epoch>, verify embedded sourceTimestamp strictly on
-			// caches whose raw source path is ALSO present in this pack.
+			// Under --release --timestamp <epoch>, verify embedded sourceTimestamp (and optional sourceLength)
+			// strictly on caches whose raw source path is ALSO present in this pack.
 			if( opts.releaseMode && opts.timestampMode == TimestampMode::FixedEpoch )
 			{
 				const std::vector<std::string> candidates = CandidateRawSourcesForCache( se.canonPath );
-				bool coPackedSource = false;
+				std::vector<uint64_t> matchedSizes;
 				for( const std::string& cand : candidates )
 				{
-					if( allPathsSet.find( cand ) != allPathsSet.end() )
+					auto it = allPathSizes.find( cand );
+					if( it != allPathSizes.end() )
 					{
-						coPackedSource = true;
-						break;
+						matchedSizes.push_back( it->second );
 					}
 				}
-				if( coPackedSource )
+				if( !matchedSizes.empty() )
 				{
-					if( !ValidateEmbeddedCacheTimestamp( se.canonPath, raw.data(), raw.size(), opts.fixedEpoch, out.error ) )
+					if( !ValidateEmbeddedCacheTimestamp( se.canonPath, raw.data(), raw.size(), opts.fixedEpoch, matchedSizes, out.error ) )
 					{
 						out.ok = false;
 						return;
@@ -1075,16 +1114,16 @@ int WriteSmfPack(
 			if( opts.releaseMode && opts.timestampMode == TimestampMode::FixedEpoch )
 			{
 				const std::vector<std::string> candidates = CandidateRawSourcesForCache( se.canonPath );
-				bool coPackedSource = false;
+				std::vector<uint64_t> matchedSizes;
 				for( const std::string& cand : candidates )
 				{
-					if( allPathsSet.find( cand ) != allPathsSet.end() )
+					auto it = allPathSizes.find( cand );
+					if( it != allPathSizes.end() )
 					{
-						coPackedSource = true;
-						break;
+						matchedSizes.push_back( it->second );
 					}
 				}
-				if( coPackedSource && !ValidateEmbeddedCacheTimestamp( se.canonPath, headBuf, headGot, opts.fixedEpoch, err ) )
+				if( !matchedSizes.empty() && !ValidateEmbeddedCacheTimestamp( se.canonPath, headBuf, headGot, opts.fixedEpoch, matchedSizes, err ) )
 				{
 					writer.Abort();
 					return 2;

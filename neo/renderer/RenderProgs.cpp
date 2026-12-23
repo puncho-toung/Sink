@@ -51,38 +51,7 @@ idRenderProgManager renderProgManager;
 #define RENDER_PARM_SKINNED_BITS	13
 
 idCVar r_renderParmVersions( "r_renderParmVersions", "32768", CVAR_RENDERER | CVAR_INTEGER | CVAR_INIT | CVAR_ARCHIVE | CVAR_NEW, "versions of each non-skinned volatile render-parm buffer; restart", 1 << RENDER_PARM_MIN_BITS, 1 << RENDER_PARM_MAX_BITS );
-
-//puncho - R1 close: a plain table, so static initialisation allocates nothing
-static const bindingLayoutType_t rpSkinnedLayoutTypes[] =
-{
-	BINDING_LAYOUT_DEFAULT_SKINNED, BINDING_LAYOUT_GBUFFER_SKINNED, BINDING_LAYOUT_TEXTURE_SKINNED, BINDING_LAYOUT_DEBUG_SKINNED,
-	BINDING_LAYOUT_CONSTANT_BUFFER_ONLY_SKINNED, BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SKINNED, BINDING_LAYOUT_DRAW_INTERACTION_SKINNED,
-	BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED, BINDING_LAYOUT_FOG_SKINNED, BINDING_LAYOUT_BLENDLIGHT_SKINNED,
-	BINDING_LAYOUT_NORMAL_CUBE_SKINNED, BINDING_LAYOUT_OCTAHEDRON_CUBE_SKINNED,
-	// the skinned layouts of the renderer upgrade: the forward pass ( F2 ) and the fog twins ( X0 )
-	BINDING_LAYOUT_FORWARD_SKINNED, BINDING_LAYOUT_TEXTURE_SKINNED_FOG, BINDING_LAYOUT_INTERACTION_SM_SKINNED_FOG,
-	BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED, BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED_FOG,
-	// ---- WP-DEC1 ( Wave 3A / H5 ) ----
-	BINDING_LAYOUT_DECAL_NORMALS_SKINNED, BINDING_LAYOUT_DECAL_NORMALS_RMW_SKINNED,
-	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ) ----
-	BINDING_LAYOUT_FORWARD_SSS_SKINNED, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED, BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG,
-	// ---- WP-J15 & WP-J25 ( Wave 4C ) ----
-	BINDING_LAYOUT_REFRACT_SKINNED, BINDING_LAYOUT_REFRACT_SKINNED_FOG,
-	BINDING_LAYOUT_GLASS_PBR_SKINNED,
-	BINDING_LAYOUT_POST_PROCESS_INGAME_SKINNED
-};
-
-static bool R_IsSkinnedBindingLayout( bindingLayoutType_t layoutType )
-{
-	for( int j = 0; j < ( int )ARRAY_COUNT( rpSkinnedLayoutTypes ); j++ )
-	{
-		if( rpSkinnedLayoutTypes[ j ] == layoutType )
-		{
-			return true;
-		}
-	}
-	return false;
-}
+idCVar r_skinVsOpt( "r_skinVsOpt", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_INIT | CVAR_NEW, "Use uint4 BLENDINDICES/BLENDWEIGHT vertex layout and sorted-weight fast path in skinned vertex shaders (restart)" );
 //puncho end
 
 /*
@@ -244,6 +213,78 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		.setOffset( offsetof( idDrawVert, color ) )
 		.setElementStride( sizeof( idDrawVert ) ) );
 
+	// === WP-SK1-delta: Skinned draw vertex layout (uint4 BLENDINDICES + unorm4 BLENDWEIGHT) ===
+	vertexLayoutDescs[LAYOUT_DRAW_VERT_SKINNED].Append(
+		nvrhi::VertexAttributeDesc()
+		.setName( "POSITION" )
+		.setFormat( nvrhi::Format::RGB32_FLOAT )
+		.setOffset( offsetof( idDrawVert, xyz ) )
+		.setElementStride( sizeof( idDrawVert ) ) );
+
+	vertexLayoutDescs[LAYOUT_DRAW_VERT_SKINNED].Append(
+		nvrhi::VertexAttributeDesc()
+		.setName( "TEXCOORD" )
+		.setFormat( nvrhi::Format::RG16_FLOAT )
+		.setOffset( offsetof( idDrawVert, st ) )
+		.setElementStride( sizeof( idDrawVert ) ) );
+
+	vertexLayoutDescs[LAYOUT_DRAW_VERT_SKINNED].Append(
+		nvrhi::VertexAttributeDesc()
+		.setName( "NORMAL" )
+		.setFormat( nvrhi::Format::RGBA8_UNORM )
+		.setOffset( offsetof( idDrawVert, normal ) )
+		.setElementStride( sizeof( idDrawVert ) ) );
+
+	vertexLayoutDescs[LAYOUT_DRAW_VERT_SKINNED].Append(
+		nvrhi::VertexAttributeDesc()
+		.setName( "TANGENT" )
+		.setFormat( nvrhi::Format::RGBA8_UNORM )
+		.setOffset( offsetof( idDrawVert, tangent ) )
+		.setElementStride( sizeof( idDrawVert ) ) );
+
+	vertexLayoutDescs[LAYOUT_DRAW_VERT_SKINNED].Append(
+		nvrhi::VertexAttributeDesc()
+		.setName( "BLENDINDICES" )
+		.setFormat( nvrhi::Format::RGBA8_UINT )
+		.setOffset( offsetof( idDrawVert, color ) )
+		.setElementStride( sizeof( idDrawVert ) ) );
+
+	vertexLayoutDescs[LAYOUT_DRAW_VERT_SKINNED].Append(
+		nvrhi::VertexAttributeDesc()
+		.setName( "BLENDWEIGHT" )
+		.setFormat( nvrhi::Format::RGBA8_UNORM )
+		.setOffset( offsetof( idDrawVert, color2 ) )
+		.setElementStride( sizeof( idDrawVert ) ) );
+
+	// === WP-SK2: Pre-skinned draw vertex layout (32 B unified pool: pos RGB32F @0, st RG16F @12, normal RGBA16_SNORM @16, tangent RGBA16_SNORM @24) ===
+	vertexLayoutDescs[LAYOUT_DRAW_VERT_PRESKINNED].Append(
+		nvrhi::VertexAttributeDesc()
+		.setName( "POSITION" )
+		.setFormat( nvrhi::Format::RGB32_FLOAT )
+		.setOffset( 0 )
+		.setElementStride( 32 ) );
+
+	vertexLayoutDescs[LAYOUT_DRAW_VERT_PRESKINNED].Append(
+		nvrhi::VertexAttributeDesc()
+		.setName( "TEXCOORD" )
+		.setFormat( nvrhi::Format::RG16_FLOAT )
+		.setOffset( 12 )
+		.setElementStride( 32 ) );
+
+	vertexLayoutDescs[LAYOUT_DRAW_VERT_PRESKINNED].Append(
+		nvrhi::VertexAttributeDesc()
+		.setName( "NORMAL" )
+		.setFormat( nvrhi::Format::RGBA16_SNORM )
+		.setOffset( 16 )
+		.setElementStride( 32 ) );
+
+	vertexLayoutDescs[LAYOUT_DRAW_VERT_PRESKINNED].Append(
+		nvrhi::VertexAttributeDesc()
+		.setName( "TANGENT" )
+		.setFormat( nvrhi::Format::RGBA16_SNORM )
+		.setOffset( 24 )
+		.setElementStride( 32 ) );
+
 	/*
 	// === Shadow vertex ===
 
@@ -301,12 +342,16 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		// SRS - Define renderparm subset attributes for each binding layout type
 		if( rpMinimalSet0LayoutTypes.Find( ( bindingLayoutType_t )layoutType ) )
 		{
+			// WP-SK1-delta: non-skinned Set 0 layouts omit rpJointOffset (8 vec4s = 128 B -> fits 128 B Vulkan push constants);
+			// skinned Set 0 layouts keep all 9 vec4s (144 B). Paired with #if USE_GPU_SKINNING in renderParmSet0.inc.hlsl.
+			assert( rpMinimalSet0[rpMinimalSet0.Num() - 1] == RENDERPARM_JOINT_OFFSET );
+			const int numParms = R_IsSkinnedBindingLayout( ( bindingLayoutType_t )layoutType ) ? rpMinimalSet0.Num() : ( rpMinimalSet0.Num() - 1 );
 			layoutTypeAttributes[layoutType].rpSubSet  = renderParmSet0;
-			layoutTypeAttributes[layoutType].rpBufSize = rpMinimalSet0.Num() * sizeof( idVec4 );
+			layoutTypeAttributes[layoutType].rpBufSize = numParms * sizeof( idVec4 );
 			layoutTypeAttributes[layoutType].cbStatic  = false;
 
 			// SRS - create renderparm to binding layout types mapping for efficient render-time lookups
-			for( int i = 0; i < rpMinimalSet0.Num(); i++ )
+			for( int i = 0; i < numParms; i++ )
 			{
 				renderParmLayoutTypes[rpMinimalSet0[i]].AddUnique( ( bindingLayoutType_t )layoutType );
 			}
@@ -1256,15 +1301,7 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		{
 			nvrhi::BufferDesc constantBufferDesc;
 			//puncho start - R1 close: named layouts select the skinned capacity and accounting
-			bool skinned = false;
-			for( int j = 0; j < ( int )ARRAY_COUNT( rpSkinnedLayoutTypes ); j++ )
-			{
-				if( rpSkinnedLayoutTypes[ j ] == ( bindingLayoutType_t )i )
-				{
-					skinned = true;
-					break;
-				}
-			}
+			const bool skinned = R_IsSkinnedBindingLayout( ( bindingLayoutType_t )i );
 			// the preflight's stride and versions, which the created desc must repeat
 			int layoutVersions = 0;
 			uint64 stride = 0;
@@ -1844,20 +1881,26 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		{ BUILTIN_GLASS_PBR_SKINNED, "builtin/lighting/glass_pbr", "_skinned", { { "USE_GPU_SKINNING", "1" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_SHADING_EXT", "2" }, { "USE_FROXEL_FOG", "0" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_GLASS_PBR_SKINNED },
 		{ BUILTIN_GLASS_PBR_SKINNED_FOG, "builtin/lighting/glass_pbr", "_skinned_fog", { { "USE_GPU_SKINNING", "1" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_SHADING_EXT", "2" }, { "USE_FROXEL_FOG", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_GLASS_PBR_SKINNED },
 		{ BUILTIN_MIPMAPGEN_COLOR_CS, "builtin/mipmapgen", "_color", { { "MODE", std::to_string( MipMapGenPass::Mode::MODE_COLOR ).c_str() }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_MIPMAPGEN ) } }, false, SHADER_STAGE_COMPUTE, LAYOUT_UNKNOWN, BINDING_LAYOUT_MIPMAPGEN },
+		{ BUILTIN_SKIN_PRESKIN_CS, "builtin/skin_preskin", "", {}, false, SHADER_STAGE_COMPUTE, LAYOUT_UNKNOWN, BINDING_LAYOUT_CONSTANT_BUFFER_ONLY },
 	};
 	int numBuiltins = sizeof( builtins ) / sizeof( builtins[0] );
 
 	renderProgs.SetNum( numBuiltins );
 
+	const bool skinVsOpt = r_skinVsOpt.GetBool();
+	const char* skinVsOptDef = skinVsOpt ? "1" : "0";
+
 	BlobCacheBegin();		// TRACK V ( V6, row 179 ): the rows of one file read it once
 	for( int i = 0; i < numBuiltins; i++ )
 	{
 		renderProg_t& prog = renderProgs[i];
+		const bool isSkinnedLayout = R_IsSkinnedBindingLayout( builtins[i].bindingLayout );
 
 		prog.name = builtins[i].name;
 		prog.builtin = true;
-		prog.vertexLayout = builtins[i].layout;
+		prog.vertexLayout = ( isSkinnedLayout && skinVsOpt ) ? LAYOUT_DRAW_VERT_SKINNED : builtins[i].layout;
 		prog.bindingLayoutType = builtins[i].bindingLayout;
+		prog.usesJoints = isSkinnedLayout;
 
 		builtinShaders[builtins[i].index] = i;
 		// ---- TRACK V ( V5 ): BindShader_Builtin( i ) binds program i, and the fog twins' map ( FroxelFogTwin ) rests on it:
@@ -1882,19 +1925,28 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		int vIndex = -1;
 		if( builtins[i].stages & SHADER_STAGE_VERTEX )
 		{
-			vIndex = FindShader( builtins[i].name, SHADER_STAGE_VERTEX, builtins[i].nameOutSuffix, builtins[i].macros, true, builtins[i].layout );
+			if( isSkinnedLayout )
+			{
+				idList<shaderMacro_t> vsMacros = builtins[i].macros;
+				vsMacros.Append( shaderMacro_t( "USE_SKIN_VS_OPT", skinVsOptDef ) );
+				vIndex = FindShader( builtins[i].name, SHADER_STAGE_VERTEX, builtins[i].nameOutSuffix, vsMacros, true, prog.vertexLayout );
+			}
+			else
+			{
+				vIndex = FindShader( builtins[i].name, SHADER_STAGE_VERTEX, builtins[i].nameOutSuffix, builtins[i].macros, true, prog.vertexLayout );
+			}
 		}
 
 		int fIndex = -1;
 		if( builtins[i].stages & SHADER_STAGE_FRAGMENT )
 		{
-			fIndex = FindShader( builtins[i].name, SHADER_STAGE_FRAGMENT, builtins[i].nameOutSuffix, builtins[i].macros, true, builtins[i].layout );
+			fIndex = FindShader( builtins[i].name, SHADER_STAGE_FRAGMENT, builtins[i].nameOutSuffix, builtins[i].macros, true, prog.vertexLayout );
 		}
 
 		int cIndex = -1;
 		if( builtins[i].stages & SHADER_STAGE_COMPUTE )
 		{
-			cIndex = FindShader( builtins[i].name, SHADER_STAGE_COMPUTE, builtins[i].nameOutSuffix, builtins[i].macros, true, builtins[i].layout );
+			cIndex = FindShader( builtins[i].name, SHADER_STAGE_COMPUTE, builtins[i].nameOutSuffix, builtins[i].macros, true, prog.vertexLayout );
 		}
 
 		idLib::Printf( "Loading shader program %s\n", prog.name.c_str() );
@@ -1913,95 +1965,7 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 
 	uniforms.SetNum( RENDERPARM_TOTAL, vec4_zero );
 
-	{
-		renderProgs[builtinShaders[BUILTIN_COLOR_SKINNED]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_TEXTURE_VERTEXCOLOR_SKINNED]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_INTERACTION_SKINNED]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_INTERACTION_AMBIENT_SKINNED]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_ENVIRONMENT_SKINNED]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_BUMPY_ENVIRONMENT_SKINNED]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_BUMPY_ENVIRONMENT2_SKINNED]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_BUMPY_ENVIRONMENT2_SSR_SKINNED]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_DEPTH_SKINNED]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_DEPTH_ONLY_SKINNED]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_BLENDLIGHT_SKINNED]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_FOG_SKINNED]].usesJoints = true;
-
-		renderProgs[builtinShaders[BUILTIN_DEBUG_LIGHTGRID_SKINNED]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_DEBUG_OCTAHEDRON_SKINNED]].usesJoints = true;
-
-		renderProgs[builtinShaders[BUILTIN_AMBIENT_LIGHTING_IBL_SKINNED]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_AMBIENT_LIGHTGRID_IBL_SKINNED]].usesJoints = true;
-
-		// ---- TRACK K ( WP-K4 ): the ROUGHNESS rows with skinning ( every second row, skinning fastest ) ----
-		for( int k = BUILTIN_SSR_GBUFFER; k <= BUILTIN_SSR_GBUFFER_SKINNED_DSET_CENSUS; k++ )
-		{
-			if( ( ( k - BUILTIN_SSR_GBUFFER ) & 1 ) != 0 )
-			{
-				renderProgs[builtinShaders[k]].usesJoints = true;
-			}
-		}
-		// ---- TRACK K end ----
-		// ---- TRACK K ( WP-K5 ): the SSR twins with skinning ( every second row, skinning fastest ) ----
-		for( int k = BUILTIN_AMBIENT_LIGHTING_IBL_XSSR; k <= BUILTIN_FORWARD_LIGHTGRID_SKINNED_XSSR; k++ )
-		{
-			if( ( ( k - BUILTIN_AMBIENT_LIGHTING_IBL_XSSR ) & 1 ) != 0 )
-			{
-				renderProgs[builtinShaders[k]].usesJoints = true;
-			}
-		}
-		// ---- TRACK K end ----
-		// ---- TRACK L ( WP-L1 ): skinned light froxel interactionSM twins ----
-		for( int k = BUILTIN_INTERACTION_SHADOW_MAPPING_SPOT_XLF; k <= BUILTIN_INTERACTION_SHADOW_ATLAS_PARALLEL_SKINNED_FOG_XLF; k++ )
-		{
-			if( ( ( k - BUILTIN_INTERACTION_SHADOW_MAPPING_SPOT_XLF ) & 1 ) != 0 )
-			{
-				renderProgs[builtinShaders[k]].usesJoints = true;
-			}
-		}
-		// ---- TRACK L end ----
-
-		// track F ( F2 )
-		renderProgs[builtinShaders[BUILTIN_FORWARD_SKINNED]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_FORWARD_LIGHTGRID_SKINNED]].usesJoints = true;
-		// ---- WP-PPR2 ( Wave 3C ): skinned translucent forward + XPPR builtins ----
-		renderProgs[builtinShaders[BUILTIN_FORWARD_TRANSLUCENT_SKINNED]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_FORWARD_TRANSLUCENT_SKINNED_XPPR]].usesJoints = true;
-
-		renderProgs[builtinShaders[BUILTIN_SMALL_GEOMETRY_BUFFER_SKINNED]].usesJoints = true;
-		// ---- WP-DEC1 ( Wave 3A / H5 ) ----
-		renderProgs[builtinShaders[BUILTIN_DECAL_NORMALS_SKINNED]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_DECAL_NORMALS_RMW_SKINNED]].usesJoints = true;
-
-		renderProgs[builtinShaders[BUILTIN_INTERACTION_SHADOW_MAPPING_SPOT_SKINNED]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_INTERACTION_SHADOW_MAPPING_POINT_SKINNED]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_INTERACTION_SHADOW_MAPPING_PARALLEL_SKINNED]].usesJoints = true;
-
-		renderProgs[builtinShaders[BUILTIN_INTERACTION_SHADOW_ATLAS_SPOT_SKINNED]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_INTERACTION_SHADOW_ATLAS_POINT_SKINNED]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_INTERACTION_SHADOW_ATLAS_PARALLEL_SKINNED]].usesJoints = true;
-
-		// ---- TRACK V ( V5 ): the skinned fog twins, as their bases ----
-		renderProgs[builtinShaders[BUILTIN_TEXTURE_VERTEXCOLOR_SKINNED_FOG]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_TEXTURE_VERTEXCOLOR_SKINNED_GLOW]].usesJoints = true;			// WP-J21
-		renderProgs[builtinShaders[BUILTIN_TEXTURE_VERTEXCOLOR_SKINNED_FOG_GLOW]].usesJoints = true;		// WP-J21
-		renderProgs[builtinShaders[BUILTIN_TEXTURE_VERTEXCOLOR_SKINNED_A2C]].usesJoints = true;			// TRACK J ( WP-J17 )
-		renderProgs[builtinShaders[BUILTIN_INTERACTION_SHADOW_MAPPING_SPOT_SKINNED_FOG]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_INTERACTION_SHADOW_MAPPING_POINT_SKINNED_FOG]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_INTERACTION_SHADOW_MAPPING_PARALLEL_SKINNED_FOG]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_INTERACTION_SHADOW_ATLAS_SPOT_SKINNED_FOG]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_INTERACTION_SHADOW_ATLAS_POINT_SKINNED_FOG]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_INTERACTION_SHADOW_ATLAS_PARALLEL_SKINNED_FOG]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_INTERACTION_SKINNED_FOG]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_INTERACTION_AMBIENT_SKINNED_FOG]].usesJoints = true;
-		// ---- END TRACK V ----
-		// ---- WP-J15 & WP-J25 ( Wave 4C ) ----
-		renderProgs[builtinShaders[BUILTIN_REFRACT_SKINNED]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_REFRACT_SKINNED_FOG]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_REFRACT_SKINNED_MIRROR]].usesJoints = true;
-		renderProgs[builtinShaders[BUILTIN_REFRACT_SKINNED_MIRROR_FOG]].usesJoints = true;
-		// ---- END WP-J15 & WP-J25 ----
-	}
+	// WP-SK1-delta: prog.usesJoints is already set uniformly from R_IsSkinnedBindingLayout( builtins[i].bindingLayout ) in the loop above.
 
 	// ---- MS ( S-b1 EXT ): the twin table, from the rows' names: a row whose suffix ends in "_ext" is the twin of the earlier
 	// row with the same name and the suffix without it. Fails at start-up on an unmatched or doubled twin, a twin whose binding
@@ -2284,6 +2248,10 @@ void idRenderProgManager::Shutdown()
 	// SRS - Delete renderprogs builtin binding layouts
 	for( int i = 0; i < renderProgs.Num(); i++ )
 	{
+		renderProgs[i].inputLayout.Reset();
+		renderProgs[i].preSkinnedInputLayout.Reset();
+		renderProgs[i].preSkinnedVertexShaderIndex = -1;
+		renderProgs[i].preSkinnedResolved = false;
 		for( int j = 0; j < renderProgs[i].bindingLayouts.Num(); j++ )
 		{
 			renderProgs[i].bindingLayouts[j].Reset();
@@ -2350,12 +2318,13 @@ int idRenderProgManager::FindShader( const char* name, rpStage_t stage, const ch
 	idStr effectiveSuffix( nameOutSuffix );
 	idList<shaderMacro_t> filteredMacros;
 	const idList<shaderMacro_t>* effectiveMacros = &macros;
-	// ---- WP-J15 & WP-J25 ( Wave 4C ): refract VS only permutes USE_GPU_SKINNING; PS only permutes USE_MIRROR & USE_FROXEL_FOG ----
+	// ---- WP-J15 & WP-J25 ( Wave 4C ): refract VS only permutes USE_GPU_SKINNING (+ USE_PRESKINNED or USE_SKIN_VS_OPT when skinned); PS only permutes USE_MIRROR & USE_FROXEL_FOG ----
 	if( idStr::Icmp( shaderName, "refract" ) == 0 )
 	{
 		if( stage == SHADER_STAGE_VERTEX )
 		{
 			bool isSkinned = false;
+			bool isPreSkinned = false;
 			for( int i = 0; i < macros.Num(); i++ )
 			{
 				if( macros[i].name.Cmp( "USE_GPU_SKINNING" ) == 0 )
@@ -2364,8 +2333,31 @@ int idRenderProgManager::FindShader( const char* name, rpStage_t stage, const ch
 					isSkinned = ( macros[i].definition.Cmp( "1" ) == 0 );
 				}
 			}
+			if( isSkinned )
+			{
+				for( int i = 0; i < macros.Num(); i++ )
+				{
+					if( macros[i].name.Cmp( "USE_PRESKINNED" ) == 0 && macros[i].definition.Cmp( "1" ) == 0 )
+					{
+						filteredMacros.Append( macros[i] );
+						isPreSkinned = true;
+						break;
+					}
+				}
+				if( !isPreSkinned )
+				{
+					for( int i = 0; i < macros.Num(); i++ )
+					{
+						if( macros[i].name.Cmp( "USE_SKIN_VS_OPT" ) == 0 )
+						{
+							filteredMacros.Append( macros[i] );
+							break;
+						}
+					}
+				}
+			}
 			effectiveMacros = &filteredMacros;
-			effectiveSuffix = isSkinned ? "_skinned" : "";
+			effectiveSuffix = isPreSkinned ? "_skinned_preskinned" : ( isSkinned ? "_skinned" : "" );
 		}
 		else if( stage == SHADER_STAGE_FRAGMENT )
 		{
@@ -2377,6 +2369,7 @@ int idRenderProgManager::FindShader( const char* name, rpStage_t stage, const ch
 				}
 			}
 			effectiveMacros = &filteredMacros;
+			effectiveSuffix.Replace( "_preskinned", "" );
 			effectiveSuffix.Replace( "_skinned", "" );
 		}
 	}
@@ -2385,6 +2378,7 @@ int idRenderProgManager::FindShader( const char* name, rpStage_t stage, const ch
 		if( stage == SHADER_STAGE_VERTEX )
 		{
 			bool isSkinned = false;
+			bool isPreSkinned = false;
 			for( int i = 0; i < macros.Num(); i++ )
 			{
 				if( macros[i].name.Cmp( "USE_GPU_SKINNING" ) == 0 )
@@ -2393,8 +2387,31 @@ int idRenderProgManager::FindShader( const char* name, rpStage_t stage, const ch
 					isSkinned = ( macros[i].definition.Cmp( "1" ) == 0 );
 				}
 			}
+			if( isSkinned )
+			{
+				for( int i = 0; i < macros.Num(); i++ )
+				{
+					if( macros[i].name.Cmp( "USE_PRESKINNED" ) == 0 && macros[i].definition.Cmp( "1" ) == 0 )
+					{
+						filteredMacros.Append( macros[i] );
+						isPreSkinned = true;
+						break;
+					}
+				}
+				if( !isPreSkinned )
+				{
+					for( int i = 0; i < macros.Num(); i++ )
+					{
+						if( macros[i].name.Cmp( "USE_SKIN_VS_OPT" ) == 0 )
+						{
+							filteredMacros.Append( macros[i] );
+							break;
+						}
+					}
+				}
+			}
 			effectiveMacros = &filteredMacros;
-			effectiveSuffix = isSkinned ? "_skinned" : "";
+			effectiveSuffix = isPreSkinned ? "_skinned_preskinned" : ( isSkinned ? "_skinned" : "" );
 		}
 		else if( stage == SHADER_STAGE_FRAGMENT )
 		{
@@ -2406,31 +2423,65 @@ int idRenderProgManager::FindShader( const char* name, rpStage_t stage, const ch
 				}
 			}
 			effectiveMacros = &filteredMacros;
+			effectiveSuffix.Replace( "_preskinned", "" );
 			effectiveSuffix.Replace( "_skinned", "" );
 		}
 	}
-	else if( stage == SHADER_STAGE_VERTEX )
+	else
 	{
+		bool hasSkinnedVS = false;
+		bool hasPreSkinnedVS = false;
+		if( stage == SHADER_STAGE_VERTEX )
+		{
+			for( int i = 0; i < macros.Num(); i++ )
+			{
+				if( ( macros[i].name.Cmp( "USE_GPU_SKINNING" ) == 0 && macros[i].definition.Cmp( "1" ) == 0 ) ||
+					( macros[i].name.Cmp( "MV_MODE" ) == 0 && ( macros[i].definition.Cmp( "1" ) == 0 || macros[i].definition.Cmp( "3" ) == 0 ) ) )
+				{
+					hasSkinnedVS = true;
+				}
+				else if( macros[i].name.Cmp( "USE_PRESKINNED" ) == 0 && macros[i].definition.Cmp( "1" ) == 0 )
+				{
+					hasPreSkinnedVS = true;
+				}
+			}
+		}
+		hasPreSkinnedVS = hasPreSkinnedVS && hasSkinnedVS;
+
 		bool droppedShadingExt = false;
 		bool droppedEmissive = false;
+		bool droppedSkinVsOpt = false;
+		bool droppedPreSkinned = false;
 		for( int i = 0; i < macros.Num(); i++ )
 		{
-			if( macros[i].name.Cmp( "USE_SHADING_EXT" ) == 0 || macros[i].name.Cmp( "USE_LIGHTFROXEL" ) == 0 || macros[i].name.Cmp( "USE_SLOT_MODE" ) == 0 || macros[i].name.Cmp( "USE_SSS" ) == 0 )
+			if( stage == SHADER_STAGE_VERTEX && ( macros[i].name.Cmp( "USE_SHADING_EXT" ) == 0 || macros[i].name.Cmp( "USE_LIGHTFROXEL" ) == 0 || macros[i].name.Cmp( "USE_SLOT_MODE" ) == 0 || macros[i].name.Cmp( "USE_SSS" ) == 0 ) )
 			{
 				droppedShadingExt = true;
 			}
-			else if( macros[i].name.Cmp( "USE_EMISSIVE" ) == 0 )
+			else if( stage == SHADER_STAGE_VERTEX && macros[i].name.Cmp( "USE_EMISSIVE" ) == 0 )
 			{
 				droppedEmissive = true;
+			}
+			else if( macros[i].name.Cmp( "USE_PRESKINNED" ) == 0 && ( stage == SHADER_STAGE_FRAGMENT || !hasPreSkinnedVS ) )
+			{
+				droppedPreSkinned = true;
+			}
+			else if( macros[i].name.Cmp( "USE_SKIN_VS_OPT" ) == 0 && ( stage == SHADER_STAGE_FRAGMENT || !hasSkinnedVS || hasPreSkinnedVS ) )
+			{
+				droppedSkinVsOpt = true;
 			}
 			else
 			{
 				filteredMacros.Append( macros[i] );
 			}
 		}
-		if( droppedShadingExt || droppedEmissive )
+		if( droppedShadingExt || droppedEmissive || droppedSkinVsOpt || droppedPreSkinned )
 		{
 			effectiveMacros = &filteredMacros;
+			if( droppedPreSkinned )
+			{
+				effectiveSuffix.Replace( "_preskinned", "" );
+			}
 			if( droppedEmissive )
 			{
 				effectiveSuffix.Replace( "_emissive", "" );
@@ -2493,11 +2544,23 @@ int idRenderProgManager::FindOptionalShader( const char* name, rpStage_t stage, 
 	for( int i = 0; i < shaders.Num(); i++ )
 	{
 		shader_t& shader = shaders[i];
-		if( shader.name.Icmp( shaderName ) == 0 && shader.stage == stage && shader.nameOutSuffix.Icmp( nameOutSuffix ) == 0 )
+		if( shader.name.Icmp( shaderName ) == 0 && shader.stage == stage && shader.nameOutSuffix.Icmp( nameOutSuffix ) == 0 && shader.macros.Num() == macros.Num() )
 		{
-			shader.optional = true;
-			LoadShader( i, stage );
-			return i;
+			bool macrosMatch = true;
+			for( int m = 0; m < macros.Num(); m++ )
+			{
+				if( shader.macros[m].name.Cmp( macros[m].name ) != 0 || shader.macros[m].definition.Cmp( macros[m].definition ) != 0 )
+				{
+					macrosMatch = false;
+					break;
+				}
+			}
+			if( macrosMatch )
+			{
+				shader.optional = true;
+				LoadShader( i, stage );
+				return i;
+			}
 		}
 	}
 
@@ -2547,6 +2610,28 @@ programInfo_t idRenderProgManager::GetProgramInfo( int index )
 	info.bindingLayouts = &prog.bindingLayouts;
 
 	return info;
+}
+
+bool idRenderProgManager::HasPreSkinnedVariant( int progIndex )
+{
+	return EnsurePreSkinnedVariant( progIndex );
+}
+
+bool idRenderProgManager::GetPreSkinnedProgramInfo( int progIndex, programInfo_t& outInfo )
+{
+	if( !EnsurePreSkinnedVariant( progIndex ) )
+	{
+		return false;
+	}
+	const renderProg_t& prog = renderProgs[progIndex];
+	outInfo.bindingLayoutType = prog.bindingLayoutType;
+	outInfo.usesPushConstants = layoutTypeAttributes[prog.bindingLayoutType].pcEnabled;
+	outInfo.vs = shaders[prog.preSkinnedVertexShaderIndex].handle;
+	outInfo.ps = ( prog.fragmentShaderIndex > -1 && prog.fragmentShaderIndex < shaders.Num() ) ? shaders[prog.fragmentShaderIndex].handle : nullptr;
+	outInfo.cs = ( prog.computeShaderIndex > -1 && prog.computeShaderIndex < shaders.Num() ) ? shaders[prog.computeShaderIndex].handle : nullptr;
+	outInfo.inputLayout = prog.preSkinnedInputLayout;
+	outInfo.bindingLayouts = &renderProgs[progIndex].bindingLayouts;
+	return true;
 }
 
 bool idRenderProgManager::IsShaderBound() const

@@ -415,9 +415,9 @@ bool idRenderBackend::ObjMvEnsureMode( int mode )
 	}
 	if( objMvModeTried[mode] )
 	{
-		if( mode == 1 )
+		if( mode == 1 || mode == 3 )
 		{
-			return objMvVS[1] != nullptr && objMvInputLayout[1] != nullptr && objMvSkinnedLayout != nullptr;
+			return objMvVS[mode] != nullptr && objMvInputLayout[mode] != nullptr && objMvSkinnedLayout != nullptr;
 		}
 		return objMvVS[mode] != nullptr && objMvInputLayout[mode] != nullptr && objMvSimpleLayout != nullptr && objMvSimpleBindingSet != nullptr;
 	}
@@ -430,10 +430,17 @@ bool idRenderBackend::ObjMvEnsureMode( int mode )
 		return false;
 	}
 
-	static const char* const modeSuffixes[OBJ_MV_NUM_MODES] = { "_mv0", "_mv1", "_mv2" };
-	static const char* const modeDefs[OBJ_MV_NUM_MODES] = { "0", "1", "2" };
-	const idList<shaderMacro_t> vsMacros = { { "MV_MODE", modeDefs[mode] } };
-	const int vsIdx = renderProgManager.FindOptionalShader( "builtin/post/object_motion_vectors", SHADER_STAGE_VERTEX, modeSuffixes[mode], vsMacros, true, LAYOUT_DRAW_VERT );
+	static const char* const modeSuffixes[OBJ_MV_NUM_MODES] = { "_mv0", "_mv1", "_mv2", "_mv3" };
+	static const char* const modeDefs[OBJ_MV_NUM_MODES] = { "0", "1", "2", "3" };
+	const bool skinVsOpt = ( mode == 1 || mode == 3 ) && r_skinVsOpt.GetBool();
+	idList<shaderMacro_t> vsMacros;
+	vsMacros.Append( shaderMacro_t( "MV_MODE", modeDefs[mode] ) );
+	if( mode == 1 || mode == 3 )
+	{
+		vsMacros.Append( shaderMacro_t( "USE_SKIN_VS_OPT", skinVsOpt ? "1" : "0" ) );
+	}
+	const vertexLayoutType_t vsLayout = skinVsOpt ? LAYOUT_DRAW_VERT_SKINNED : LAYOUT_DRAW_VERT;
+	const int vsIdx = renderProgManager.FindOptionalShader( "builtin/post/object_motion_vectors", SHADER_STAGE_VERTEX, modeSuffixes[mode], vsMacros, true, vsLayout );
 	objMvVS[mode] = ( vsIdx >= 0 ) ? renderProgManager.GetShader( vsIdx ) : nullptr;
 	if( objMvVS[mode] == nullptr )
 	{
@@ -453,23 +460,48 @@ bool idRenderBackend::ObjMvEnsureMode( int mode )
 	}
 	else if( mode == 1 )
 	{
-		static const nvrhi::VertexAttributeDesc skinnedAttrs[2] =
+		if( skinVsOpt )
 		{
-			nvrhi::VertexAttributeDesc()
-				.setName( "POSITION" )
-				.setFormat( nvrhi::Format::RGB32_FLOAT )
-				.setOffset( offsetof( idDrawVert, xyz ) )
-				.setElementStride( sizeof( idDrawVert ) ),
-			nvrhi::VertexAttributeDesc()
-				.setName( "COLOR" )
-				.setArraySize( 2 )
-				.setFormat( nvrhi::Format::RGBA8_UNORM )
-				.setOffset( offsetof( idDrawVert, color ) )
-				.setElementStride( sizeof( idDrawVert ) )
-		};
-		objMvInputLayout[1] = device->createInputLayout( skinnedAttrs, 2, objMvVS[1] );
+			static const nvrhi::VertexAttributeDesc skinnedOptAttrs[3] =
+			{
+				nvrhi::VertexAttributeDesc()
+					.setName( "POSITION" )
+					.setFormat( nvrhi::Format::RGB32_FLOAT )
+					.setOffset( offsetof( idDrawVert, xyz ) )
+					.setElementStride( sizeof( idDrawVert ) ),
+				nvrhi::VertexAttributeDesc()
+					.setName( "BLENDINDICES" )
+					.setFormat( nvrhi::Format::RGBA8_UINT )
+					.setOffset( offsetof( idDrawVert, color ) )
+					.setElementStride( sizeof( idDrawVert ) ),
+				nvrhi::VertexAttributeDesc()
+					.setName( "BLENDWEIGHT" )
+					.setFormat( nvrhi::Format::RGBA8_UNORM )
+					.setOffset( offsetof( idDrawVert, color2 ) )
+					.setElementStride( sizeof( idDrawVert ) )
+			};
+			objMvInputLayout[1] = device->createInputLayout( skinnedOptAttrs, 3, objMvVS[1] );
+		}
+		else
+		{
+			static const nvrhi::VertexAttributeDesc skinnedAttrs[2] =
+			{
+				nvrhi::VertexAttributeDesc()
+					.setName( "POSITION" )
+					.setFormat( nvrhi::Format::RGB32_FLOAT )
+					.setOffset( offsetof( idDrawVert, xyz ) )
+					.setElementStride( sizeof( idDrawVert ) ),
+				nvrhi::VertexAttributeDesc()
+					.setName( "COLOR" )
+					.setArraySize( 2 )
+					.setFormat( nvrhi::Format::RGBA8_UNORM )
+					.setOffset( offsetof( idDrawVert, color ) )
+					.setElementStride( sizeof( idDrawVert ) )
+			};
+			objMvInputLayout[1] = device->createInputLayout( skinnedAttrs, 2, objMvVS[1] );
+		}
 	}
-	else
+	else if( mode == 2 )
 	{
 		static const nvrhi::VertexAttributeDesc clothAttrs[2] =
 		{
@@ -488,6 +520,66 @@ bool idRenderBackend::ObjMvEnsureMode( int mode )
 		};
 		objMvInputLayout[2] = device->createInputLayout( clothAttrs, 2, objMvVS[2] );
 	}
+	else
+	{
+		if( skinVsOpt )
+		{
+			static const nvrhi::VertexAttributeDesc preSkinnedOptAttrs[4] =
+			{
+				nvrhi::VertexAttributeDesc()
+					.setName( "POSITION" )
+					.setFormat( nvrhi::Format::RGB32_FLOAT )
+					.setBufferIndex( 0 )
+					.setOffset( 0 )
+					.setElementStride( idPreSkinManager::PRESKIN_VERT_STRIDE ),
+				nvrhi::VertexAttributeDesc()
+					.setName( "TEXCOORD" )
+					.setFormat( nvrhi::Format::RGB32_FLOAT )
+					.setBufferIndex( 1 )
+					.setOffset( offsetof( idDrawVert, xyz ) )
+					.setElementStride( sizeof( idDrawVert ) ),
+				nvrhi::VertexAttributeDesc()
+					.setName( "BLENDINDICES" )
+					.setFormat( nvrhi::Format::RGBA8_UINT )
+					.setBufferIndex( 1 )
+					.setOffset( offsetof( idDrawVert, color ) )
+					.setElementStride( sizeof( idDrawVert ) ),
+				nvrhi::VertexAttributeDesc()
+					.setName( "BLENDWEIGHT" )
+					.setFormat( nvrhi::Format::RGBA8_UNORM )
+					.setBufferIndex( 1 )
+					.setOffset( offsetof( idDrawVert, color2 ) )
+					.setElementStride( sizeof( idDrawVert ) )
+			};
+			objMvInputLayout[3] = device->createInputLayout( preSkinnedOptAttrs, 4, objMvVS[3] );
+		}
+		else
+		{
+			static const nvrhi::VertexAttributeDesc preSkinnedAttrs[3] =
+			{
+				nvrhi::VertexAttributeDesc()
+					.setName( "POSITION" )
+					.setFormat( nvrhi::Format::RGB32_FLOAT )
+					.setBufferIndex( 0 )
+					.setOffset( 0 )
+					.setElementStride( idPreSkinManager::PRESKIN_VERT_STRIDE ),
+				nvrhi::VertexAttributeDesc()
+					.setName( "TEXCOORD" )
+					.setFormat( nvrhi::Format::RGB32_FLOAT )
+					.setBufferIndex( 1 )
+					.setOffset( offsetof( idDrawVert, xyz ) )
+					.setElementStride( sizeof( idDrawVert ) ),
+				nvrhi::VertexAttributeDesc()
+					.setName( "COLOR" )
+					.setArraySize( 2 )
+					.setFormat( nvrhi::Format::RGBA8_UNORM )
+					.setBufferIndex( 1 )
+					.setOffset( offsetof( idDrawVert, color ) )
+					.setElementStride( sizeof( idDrawVert ) )
+			};
+			objMvInputLayout[3] = device->createInputLayout( preSkinnedAttrs, 3, objMvVS[3] );
+		}
+	}
 
 	if( objMvInputLayout[mode] == nullptr )
 	{
@@ -496,7 +588,7 @@ bool idRenderBackend::ObjMvEnsureMode( int mode )
 		return false;
 	}
 
-	if( mode == 1 )
+	if( mode == 1 || mode == 3 )
 	{
 		if( objMvSkinnedLayout == nullptr )
 		{
@@ -511,9 +603,9 @@ bool idRenderBackend::ObjMvEnsureMode( int mode )
 			objMvSkinnedLayout = device->createBindingLayout( layoutDesc );
 			if( objMvSkinnedLayout == nullptr )
 			{
-				objMvInputLayout[1] = nullptr;
-				objMvVS[1] = nullptr;
-				objMvModeFailed[1] = true;
+				objMvInputLayout[mode] = nullptr;
+				objMvVS[mode] = nullptr;
+				objMvModeFailed[mode] = true;
 				return false;
 			}
 		}
@@ -628,7 +720,7 @@ nvrhi::IGraphicsPipeline* idRenderBackend::ObjMvGetPipeline( int mode, int cullI
 		return nullptr;
 	}
 
-	nvrhi::IBindingLayout* layout = ( mode == 1 ) ? objMvSkinnedLayout.Get() : objMvSimpleLayout.Get();
+	nvrhi::IBindingLayout* layout = ( mode == 1 || mode == 3 ) ? objMvSkinnedLayout.Get() : objMvSimpleLayout.Get();
 	if( layout == nullptr || objMvInputLayout[mode] == nullptr || objMvVS[mode] == nullptr || objMvPS == nullptr )
 	{
 		objMvPipelineFailed[mode][cullIdx] = true;
@@ -815,9 +907,9 @@ void idRenderBackend::DrawObjectMotionVectors()
 	nvrhi::IGraphicsPipeline* lastPipeline = nullptr;
 	nvrhi::IBindingSet* lastBindingSet = nullptr;
 	nvrhi::IBuffer* lastVB = nullptr;
-	uint lastVBOffset = 0;
+	uint64 lastVBOffset = 0;
 	nvrhi::IBuffer* lastPrevVB = nullptr;
-	uint lastPrevVBOffset = 0;
+	uint64 lastPrevVBOffset = 0;
 	nvrhi::IBuffer* lastIB = nullptr;
 	nvrhi::Format lastIndexFormat = nvrhi::Format::R16_UINT;
 	nvrhi::Rect lastScissor( 0, 0, 0, 0 );
@@ -843,8 +935,8 @@ void idRenderBackend::DrawObjectMotionVectors()
 		nvrhi::IBuffer* ib = nullptr;
 		uint vertOffset = 0;
 		uint indexOffset = 0;
-		uint vbOffset = 0;
-		uint prevVBOffset = 0;
+		uint64 vbOffset = 0;
+		uint64 prevVBOffset = 0;
 		nvrhi::Format indexFormat = nvrhi::Format::R16_UINT;
 		if( mode == 2 )
 		{
@@ -910,20 +1002,48 @@ void idRenderBackend::DrawObjectMotionVectors()
 				cullIdx = 0;
 				break;
 		}
-		nvrhi::IGraphicsPipeline* pipeline = ObjMvGetPipeline( mode, cullIdx, target );
+
+		// O2-1 / Contract 4.4 / Trap 1: for pre-skinned surfaces, use MV_MODE == 3 reading
+		// currLocalPos from Stream 0 (preSkinPool @ poolVertBase * 32) and rest+weights from
+		// Stream 1 (staticVB @ vertOffset) with startVertexLocation = 0 so SV_Position matches
+		// depth.vs.hlsl (USE_PRESKINNED=1) bit-for-bit under ComparisonFunc::Equal.
+		nvrhi::IGraphicsPipeline* pipeline = nullptr;
+		if( mode == 1 && ( surf->surfFlags & SURF_FLAG_PRESKINNED ) != 0 && preSkinManager.IsActive() )
+		{
+			const int32 poolVertBase = preSkinManager.ResolveDrawSurfVertBase( surf->space->preSkinEntryIdx, surf->ambientCache );
+			nvrhi::IBuffer* const poolBuf = ( poolVertBase >= 0 ) ? preSkinManager.GetPreSkinPoolBuffer() : nullptr;
+			if( poolBuf != nullptr )
+			{
+				pipeline = ObjMvGetPipeline( 3, cullIdx, target );
+				if( pipeline != nullptr )
+				{
+					mode = 3;
+					prevVB = vb;
+					prevVBOffset = ( uint64 )vertOffset;
+					vb = poolBuf;
+					vbOffset = ( uint64 )poolVertBase * ( uint64 )idPreSkinManager::PRESKIN_VERT_STRIDE;
+				}
+			}
+		}
+		if( pipeline == nullptr )
+		{
+			pipeline = ObjMvGetPipeline( mode, cullIdx, target );
+		}
 		if( pipeline == nullptr )
 		{
 			continue;
 		}
 
-		nvrhi::IBindingSet* bindingSet = ( mode == 1 ) ? ObjMvGetSkinnedBindingSet( currJointBuf, prevJointBuf ) : objMvSimpleBindingSet.Get();
+		const bool isSkinnedMode = ( mode == 1 || mode == 3 );
+		nvrhi::IBindingSet* bindingSet = isSkinnedMode ? ObjMvGetSkinnedBindingSet( currJointBuf, prevJointBuf ) : objMvSimpleBindingSet.Get();
 		if( bindingSet == nullptr )
 		{
 			continue;
 		}
 
+		const bool lastWasSkinnedMode = ( lastCbMode == 1 || lastCbMode == 3 );
 		const bool needCbUpdate = ( surf->space != lastSpace )
-								  || ( mode == 1 && ( lastCbMode != 1 || surf->jointCache != lastCurrJointCache || surf->space->prevJointCache != lastPrevJointCache ) );
+								  || ( isSkinnedMode && ( !lastWasSkinnedMode || surf->jointCache != lastCurrJointCache || surf->space->prevJointCache != lastPrevJointCache ) );
 		if( needCbUpdate && cbWrites >= OBJ_MV_MAX_CB_VERSIONS )
 		{
 			break;
@@ -956,7 +1076,7 @@ void idRenderBackend::DrawObjectMotionVectors()
 			cb.currUnjitteredMVP = space->unjitteredMVP;
 			idRenderMatrix::Multiply( prevMVP[mvpIndex], prevModelRow, cb.prevUnjitteredMVP );
 			cb.viewportSize.Set( float( w ), float( h ), 1.0f / float( w ), 1.0f / float( h ) );
-			if( mode == 1 )
+			if( isSkinnedMode )
 			{
 				const uint32_t currVecOff = static_cast<uint32_t>( currJointOffset / sizeof( idVec4 ) );
 				const uint32_t prevVecOff = static_cast<uint32_t>( prevJointOffset / sizeof( idVec4 ) );
@@ -982,7 +1102,7 @@ void idRenderBackend::DrawObjectMotionVectors()
 		{
 			nvrhi::GraphicsState state = {};
 			state.indexBuffer = { ib, indexFormat, 0 };
-			if( mode == 2 )
+			if( mode == 2 || mode == 3 )
 			{
 				state.vertexBuffers = { { vb, 0, vbOffset }, { prevVB, 1, prevVBOffset } };
 			}
@@ -1011,7 +1131,7 @@ void idRenderBackend::DrawObjectMotionVectors()
 		const uint indexStride = ( indexFormat == nvrhi::Format::R32_UINT ) ? 4u : ( uint )sizeof( triIndex_t );
 		nvrhi::DrawArguments args;
 		args.instanceCount = 1;
-		args.startVertexLocation = ( mode == 2 ) ? 0u : ( vertOffset / sizeof( idDrawVert ) );
+		args.startVertexLocation = ( mode == 2 || mode == 3 ) ? 0u : ( vertOffset / sizeof( idDrawVert ) );
 		args.startIndexLocation = indexOffset / indexStride;
 		args.vertexCount = surf->numIndexes;
 		commandList->drawIndexed( args );
