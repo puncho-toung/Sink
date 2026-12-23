@@ -1567,6 +1567,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 	const renderEntityCullHot_t* cullHot = world->cullHot;
 	const int cullHotCap = world->cullHotCap;
 	const int ssrViewID = viewDef->renderView.viewID;
+	const uint32 rtWantedMask = REHF_RT_STATIC_MODEL | ( animEnabled ? REHF_RT_SKINNED_MODEL : 0u );
 #if !defined( ID_RETAIL )
 	const bool verifyAreaPack = useAreaPack && r_areaEntityVerify.GetBool();
 	int packSeenCount = 0;
@@ -1629,7 +1630,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 			return;
 		}
 
-		const idRenderModelStatic* staticModel = dynamic_cast<const idRenderModelStatic*>( parms.hModel );
+		const idRenderModelStatic* staticModel = parms.hModel->AsStaticModel();
 		if( staticModel == NULL )
 		{
 			return;
@@ -1682,7 +1683,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 				{
 					const renderEntityCullHot_t& hot = cullHot[ eIdx ];
 					const uint32 hFlags = hot.flags;
-					if( ( hFlags & REHF_HAS_HMODEL ) == 0 ||
+					if( ( hFlags & rtWantedMask ) == 0 ||
 						( hFlags & ( REHF_WEAPON_DEPTH_HACK | REHF_MODEL_DEPTH_HACK ) ) != 0 )
 					{
 						continue;
@@ -1691,7 +1692,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 						? ( int )hot.suppressSurfaceInViewID
 						: ( ( edef = world->entityDefs[ eIdx ] ) != NULL ? edef->parms.suppressSurfaceInViewID : 0 );
 					isPlayerSuppressed = ( suppressID != 0 && suppressID == ssrViewID );
-					if( isPlayerSuppressed && !allowPlayerBody )
+					if( isPlayerSuppressed && ( !allowPlayerBody || ( hFlags & REHF_RT_SKINNED_MODEL ) == 0 ) )
 					{
 						continue;
 					}
@@ -1719,7 +1720,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 						continue;
 					}
 					const renderEntity_t& parms = edef->parms;
-					if( parms.hModel == NULL || parms.weaponDepthHack || parms.modelDepthHack != 0.0f )
+					if( parms.hModel == NULL || parms.weaponDepthHack || parms.modelDepthHack != 0.0f || parms.hModel->DepthHack() != 0.0f )
 					{
 						continue;
 					}
@@ -1753,7 +1754,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 				entitySeenStamp[edef->index] = seenStamp;
 
 				const renderEntity_t& parms = edef->parms;
-				if( parms.hModel == NULL || parms.weaponDepthHack || parms.modelDepthHack != 0.0f )
+				if( parms.hModel == NULL || parms.weaponDepthHack || parms.modelDepthHack != 0.0f || parms.hModel->DepthHack() != 0.0f )
 				{
 					continue;
 				}
@@ -2075,7 +2076,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 			ssrRtAnimCand_t c = animOffscreenCands[i];
 			R_EntityDefDynamicModel( c.edef );
 			const renderEntity_t& p2 = c.edef->parms;
-			if( c.edef->dynamicModel == NULL || p2.hModel == NULL || p2.weaponDepthHack || p2.modelDepthHack != 0.0f ||
+			if( c.edef->dynamicModel == NULL || p2.hModel == NULL || p2.weaponDepthHack || p2.modelDepthHack != 0.0f || p2.hModel->DepthHack() != 0.0f ||
 				p2.hModel->IsDynamicModel() != DM_CACHED || p2.hModel->NumJoints() <= 0 || p2.hModel->NumRtSkinSurfaces() <= 0 )
 			{
 				continue;
@@ -2111,7 +2112,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 			const ssrRtAnimCand_t& c = animReadyCands[ci];
 			idRenderEntityLocal* edef = c.edef;
 			const renderEntity_t& parms = edef->parms;
-			const idRenderModelStatic* snap = dynamic_cast<const idRenderModelStatic*>( edef->dynamicModel );
+			const idRenderModelStatic* snap = ( edef->dynamicModel != NULL ) ? edef->dynamicModel->AsStaticModel() : NULL;
 			idRenderModel* baseModel = parms.hModel;
 			const int numJoints = baseModel->NumJoints();
 			if( snap == NULL || snap->jointsInverted == NULL || snap->numInvertedJoints < numJoints || numJoints <= 0 )
@@ -2129,8 +2130,8 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 				if( sib != NULL && sib != baseModel && sib->IsDynamicModel() == DM_CACHED && sib->NumJoints() == numJoints && sib->NumRtSkinSurfaces() > 0 )
 				{
 					const int slot = pickLod - 1;
-					const idRenderModelStatic* lodSnap = ( slot >= 0 && slot < 3 && edef->lodDynamicModelFrameCount[slot] == tr.frameCount )
-						? dynamic_cast<const idRenderModelStatic*>( edef->lodDynamicModel[slot] )
+					const idRenderModelStatic* lodSnap = ( slot >= 0 && slot < 3 && edef->lodDynamicModelFrameCount[slot] == tr.frameCount && edef->lodDynamicModel[slot] != NULL )
+						? edef->lodDynamicModel[slot]->AsStaticModel()
 						: NULL;
 					if( lodSnap != NULL && lodSnap->jointsInverted != NULL && lodSnap->numInvertedJoints >= numJoints )
 					{
@@ -2151,7 +2152,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 				}
 			}
 
-			const idRenderModelStatic* rtStatic = dynamic_cast<const idRenderModelStatic*>( rtSource );
+			const idRenderModelStatic* rtStatic = ( rtSource != NULL ) ? rtSource->AsStaticModel() : NULL;
 			if( rtStatic == NULL )
 			{
 				continue;

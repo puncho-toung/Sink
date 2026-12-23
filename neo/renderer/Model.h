@@ -367,6 +367,12 @@ public:
 	{
 		return true;
 	};
+
+	// WP-RR6 (R-19): zero-RTTI downcast to idRenderModelStatic (replaces per-frame dynamic_cast)
+	virtual const idRenderModelStatic* AsStaticModel() const
+	{
+		return NULL;
+	}
 };
 
 #endif /* !__MODEL_H__ */

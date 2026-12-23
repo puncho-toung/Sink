@@ -1121,7 +1121,11 @@ struct lightContactList_t
 	lightContactChunk_t*	head;
 	lightContactChunk_t*	tail;
 	int						total;
+	int						populated;		// WP-RR6 (F-09): sits in trailing padding (0 B growth); 1 once R_AddSingleLight populates slot
 };
+#if defined( __LP64__ ) || defined( _WIN64 )
+compile_time_assert( sizeof( lightContactList_t ) == 24 );
+#endif
 // ---- END WP-AD2 ----
 
 struct viewDef_t
@@ -3424,6 +3428,31 @@ void R_FrontendCensus_f( const idCmdArgs& args );
 #include "ShadowCache.h"
 #include "LightLists.h"
 #include "GLMatrix.h"
+
+// WP-RR6 (R-19): compute per-view modelDepthHack without mutating persistent renderEntity_t::modelDepthHack.
+ID_INLINE float R_ComputeViewModelDepthHack( const viewDef_t* viewDef, const renderEntity_t* renderEntity, const idRenderModel* sourceModel )
+{
+	if( renderEntity == NULL )
+	{
+		return 0.0f;
+	}
+	const float modelHack = ( sourceModel != NULL ) ? sourceModel->DepthHack() : 0.0f;
+	if( modelHack != 0.0f && viewDef != NULL )
+	{
+		idPlane eye, clip;
+		idVec3 ndc;
+		const idVec3d& renderOrigin = viewDef->renderOrigin;
+		const idVec3 origin = renderOrigin.IsZero() ? renderEntity->origin : ( idVec3d( renderEntity->origin ) - renderOrigin ).ToVec3();
+		R_TransformModelToClip( origin, viewDef->worldSpace.modelViewMatrix, viewDef->unjitteredProjectionMatrix, eye, clip );
+		R_TransformClipToDevice( clip, ndc );
+#if ID_REVERSED_Z
+		return modelHack * ndc.z;
+#else
+		return modelHack * ( 1.0f - ndc.z );
+#endif
+	}
+	return renderEntity->modelDepthHack;
+}
 
 #include "BufferObject.h"
 #include "RenderProgs.h"

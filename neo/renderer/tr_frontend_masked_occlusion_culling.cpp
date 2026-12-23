@@ -39,6 +39,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "RenderCommon.h"
 #include "Model_local.h"
+#include <vector>
 
 float R_MocNearRadius( const viewDef_t* view )
 {
@@ -398,7 +399,7 @@ Collects candidate occluder surfaces for front-to-back MOC fill.
 ===================
 */
 #if defined(USE_INTRINSICS_SSE)
-static void R_CollectModelOccluders( viewEntity_t* vEntity, idList<mocOccluderCandidate_t>& candidates )
+static void R_CollectModelOccluders( viewEntity_t* vEntity, std::vector<mocOccluderCandidate_t>& candidates )
 {
 	const viewDef_t* viewDef = tr.viewDef;
 
@@ -444,7 +445,8 @@ static void R_CollectModelOccluders( viewEntity_t* vEntity, idList<mocOccluderCa
 	//---------------------------
 	// setup relative modelView / unjitteredMVP / cullMVP (jittered mvp is unused in MOC)
 	//---------------------------
-	vEntity->modelDepthHack = renderEntity->modelDepthHack;
+	const float modelDepthHack = R_ComputeViewModelDepthHack( viewDef, renderEntity, renderEntity->hModel );
+	vEntity->modelDepthHack = modelDepthHack;
 	vEntity->weaponDepthHack = renderEntity->weaponDepthHack;
 	vEntity->skipMotionBlur = renderEntity->skipMotionBlur;
 	vEntity->bloomStyle = renderEntity->bloomStyle;		// WP-J27: the source's own bloom, for the stage loop
@@ -471,9 +473,9 @@ static void R_CollectModelOccluders( viewEntity_t* vEntity, idList<mocOccluderCa
 	{
 		idRenderMatrix::ApplyDepthHack( cullMVP );
 	}
-	if( renderEntity->modelDepthHack != 0.0f )
+	if( modelDepthHack != 0.0f )
 	{
-		idRenderMatrix::ApplyModelDepthHack( cullMVP, renderEntity->modelDepthHack );
+		idRenderMatrix::ApplyModelDepthHack( cullMVP, modelDepthHack );
 	}
 
 	idRenderMatrix mvpT;
@@ -554,7 +556,7 @@ static void R_CollectModelOccluders( viewEntity_t* vEntity, idList<mocOccluderCa
 			( renderEntity->entityFlags & RE_FLAG_STRUCTURAL_OCCLUDER ) != 0 &&
 			( renderEntity->entityFlags & ( RE_FLAG_GPU_CLOTH | RE_FLAG_DEBRIS_PIECE ) ) == 0;
 		const bool isStructuralOpaque = ( isStaticWorld || isStructuralFlagged ) && shader->IsDrawn() && shader->Coverage() == MC_OPAQUE &&
-										  !renderEntity->weaponDepthHack && renderEntity->modelDepthHack == 0.0f &&
+										  !renderEntity->weaponDepthHack && modelDepthHack == 0.0f &&
 										  shader->Deform() == DFRM_NONE && !shader->TestMaterialFlag( MF_POLYGONOFFSET ) &&
 										  !shader->IsPortalSky() && !shader->HasSubview();
 
@@ -664,13 +666,14 @@ static void R_CollectModelOccluders( viewEntity_t* vEntity, idList<mocOccluderCa
 			bfWinding = ( det > 0.0f ) ? MaskedOcclusionCulling::BACKFACE_CCW : MaskedOcclusionCulling::BACKFACE_CW;
 		}
 
-		mocOccluderCandidate_t& cand = candidates.Alloc();
+		candidates.emplace_back();
+		mocOccluderCandidate_t& cand = candidates.back();
 		cand.tri = tri;
 		cand.mvpT = mvpT;
 		cand.sortDistSqr = distSqr;
 		cand.negBoundsDiagSqr = -( worldBounds[1] - worldBounds[0] ).LengthSqr();
 		cand.isWorldArea = isStaticWorld ? 1 : 0;
-		cand.orderIndex = candidates.Num() - 1;
+		cand.orderIndex = ( int )candidates.size() - 1;
 		cand.isDynamic = isDynamicModel;
 		cand.bfWinding = bfWinding;
 	}
@@ -754,8 +757,18 @@ void R_FillMaskedOcclusionBufferWithModels( viewDef_t* viewDef )
 	// apply triangle budget to nearest surfaces, and rasterize.
 	//-------------------------------------------------
 	{
-		idList<mocOccluderCandidate_t> candidates;
-		candidates.SetGranularity( 128 );
+		// WP-RR6 (F-09): persistent std::vector avoids per-view heap churn and idList static teardown after Mem_Shutdown.
+		static std::vector<mocOccluderCandidate_t> candidates;
+		candidates.clear();
+		if( candidates.capacity() < 128 )
+		{
+			candidates.reserve( 128 );
+		}
+
+		const idRenderWorldLocal* world = static_cast<const idRenderWorldLocal*>( viewDef->renderWorld );
+		const bool useAreaPack = r_areaEntityPack.GetBool() && world != NULL && world->cullHot != NULL;
+		const renderEntityCullHot_t* cullHot = useAreaPack ? world->cullHot : NULL;
+		const int cullHotCap = useAreaPack ? world->cullHotCap : 0;
 
 		for( viewEntity_t* vEntity = tr.viewDef->viewEntitys; vEntity != NULL; vEntity = vEntity->next )
 		{
@@ -763,40 +776,60 @@ void R_FillMaskedOcclusionBufferWithModels( viewDef_t* viewDef )
 			{
 				continue;
 			}
-			const renderEntity_t& parms = vEntity->entityDef->parms;
-			if( ( viewDef->isXraySubview && parms.xrayIndex == 1 ) || ( !viewDef->isXraySubview && parms.xrayIndex == 2 ) )
+			const idRenderEntityLocal* edef = vEntity->entityDef;
+			if( edef == NULL )
 			{
 				continue;
 			}
-			if( parms.hModel == NULL )
+			if( useAreaPack && edef->index >= 0 && edef->index < cullHotCap )
 			{
-				continue;
+				if( ( cullHot[ edef->index ].flags & REHF_MOC_CANDIDATE ) == 0 )
+				{
+					continue;
+				}
+				const renderEntity_t& parms = edef->parms;
+				if( ( viewDef->isXraySubview && parms.xrayIndex == 1 ) || ( !viewDef->isXraySubview && parms.xrayIndex == 2 ) )
+				{
+					continue;
+				}
 			}
-			if( ( parms.entityFlags & ( RE_FLAG_GPU_CLOTH | RE_FLAG_DEBRIS_PIECE ) ) != 0 )
+			else
 			{
-				continue;
-			}
-			// H7: an intact non-world structural piece carries RE_FLAG_STRUCTURAL_OCCLUDER so its opaque
-			// surfaces can occlude; cloth, debris, callbacks, skinned, and LOD models are excluded
-			const bool isStructuralFlagged = parms.callback == NULL && parms.joints == NULL &&
-				( parms.hModel->IsDynamicModel() == DM_STATIC ) && parms.hModel->NumLods() == 0 &&
-				( parms.entityFlags & RE_FLAG_STRUCTURAL_OCCLUDER ) != 0 &&
-				( parms.entityFlags & ( RE_FLAG_GPU_CLOTH | RE_FLAG_DEBRIS_PIECE ) ) == 0;
-			if( !( parms.hModel->IsStaticWorldModel() ||
-					isStructuralFlagged ||
-					parms.hModel->ModelHasOccluderSurfaces() ||
-					( parms.customShader != NULL && parms.customShader->IsOccluder() ) ||
-					( parms.customSkin != NULL && parms.customSkin->HasOccluderMapping() ) ) )
-			{
-				continue;
+				const renderEntity_t& parms = edef->parms;
+				if( ( viewDef->isXraySubview && parms.xrayIndex == 1 ) || ( !viewDef->isXraySubview && parms.xrayIndex == 2 ) )
+				{
+					continue;
+				}
+				if( parms.hModel == NULL )
+				{
+					continue;
+				}
+				if( ( parms.entityFlags & ( RE_FLAG_GPU_CLOTH | RE_FLAG_DEBRIS_PIECE ) ) != 0 )
+				{
+					continue;
+				}
+				// H7: an intact non-world structural piece carries RE_FLAG_STRUCTURAL_OCCLUDER so its opaque
+				// surfaces can occlude; cloth, debris, callbacks, skinned, and LOD models are excluded
+				const bool isStructuralFlagged = parms.callback == NULL && parms.joints == NULL &&
+					( parms.hModel->IsDynamicModel() == DM_STATIC ) && parms.hModel->NumLods() == 0 &&
+					( parms.entityFlags & RE_FLAG_STRUCTURAL_OCCLUDER ) != 0 &&
+					( parms.entityFlags & ( RE_FLAG_GPU_CLOTH | RE_FLAG_DEBRIS_PIECE ) ) == 0;
+				if( !( parms.hModel->IsStaticWorldModel() ||
+						isStructuralFlagged ||
+						parms.hModel->ModelHasOccluderSurfaces() ||
+						( parms.customShader != NULL && parms.customShader->IsOccluder() ) ||
+						( parms.customSkin != NULL && parms.customSkin->HasOccluderMapping() ) ) )
+				{
+					continue;
+				}
 			}
 
 			R_CollectModelOccluders( vEntity, candidates );
 		}
 
-		if( candidates.Num() > 1 )
+		if( candidates.size() > 1 )
 		{
-			std::sort( candidates.Ptr(), candidates.Ptr() + candidates.Num(),
+			std::sort( candidates.begin(), candidates.end(),
 					   []( const mocOccluderCandidate_t& a, const mocOccluderCandidate_t& b )
 			{
 				if( a.sortDistSqr != b.sortDistSqr )
@@ -819,7 +852,8 @@ void R_FillMaskedOcclusionBufferWithModels( viewDef_t* viewDef )
 		// perf counter it is reported through, so it holds whatever reads or resets tr.pc
 		int occluderTris = 0;
 		const int triBudget = r_mocTriangleBudget.GetInteger();
-		for( int i = 0; i < candidates.Num(); i++ )
+		const int numCandidates = ( int )candidates.size();
+		for( int i = 0; i < numCandidates; i++ )
 		{
 			const mocOccluderCandidate_t& cand = candidates[i];
 			srfTriangles_t* tri = cand.tri;
