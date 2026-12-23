@@ -34,6 +34,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "sys/DeviceManager.h"
 #include <atomic>
 #include <thread>
+#include <utility>
 #include <vector>
 
 extern DeviceManager* deviceManager;
