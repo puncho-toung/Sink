@@ -1378,13 +1378,14 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		msaaSubviewRect.Union( rect );
 	}
 	msaaDepthOnlyEligible = false;
+	hdrDepthOnlyEligible = false;
+	// cleared as the frame's debug clear cleared _hdr where that is on ( r_clear, r_singleArea, r_showOverDraw ), else (0,0,0,1)
+	float clear[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+	const bool debugClear = R_DebugClearColor( clear );
+	const bool nonBlackDebugClear = debugClear && ( clear[0] != 0.0f || clear[1] != 0.0f || clear[2] != 0.0f );
 	if( msaaView )
 	{
 		globalFramebuffers.msaaFBO->Bind();
-		// cleared as the frame's debug clear cleared _hdr where that is on ( r_clear, r_singleArea, r_showOverDraw ), else (0,0,0,1)
-		float clear[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
-		const bool debugClear = R_DebugClearColor( clear );
-		const bool nonBlackDebugClear = debugClear && ( clear[0] != 0.0f || clear[1] != 0.0f || clear[2] != 0.0f );
 		if( ( !r_depthOnlyPrepass.GetBool() || msaaSeed ) && !nonBlackDebugClear )
 		{
 			clear[3] = 0.0f;
@@ -1409,6 +1410,25 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		msaaActive = true;
 		msaaDepthOnlyEligible = !msaaSeed && !nonBlackDebugClear;
 	}
+	else
+	{
+		// WP-RR5 Step 5B (RR-D2): capture-safe non-MSAA depth-only prepass into hdrDepthFBO
+		const bool hasSubview = ( numDrawSurfs > 0 && drawSurfs[0]->material->GetSort() == SS_SUBVIEW );
+		hdrDepthOnlyEligible = r_depthOnlyPrepass.GetBool()
+			&& globalFramebuffers.hdrDepthFBO != NULL
+			&& Framebuffer::GetActiveFramebuffer() == globalFramebuffers.hdrFBO
+			&& is3D
+			&& !_viewDef->isSubview
+			&& _viewDef->targetRender == NULL
+			&& ( _viewDef->renderView.rdflags & RDF_IRRADIANCE ) == 0
+			&& !bakeCaptureView
+			&& !hasSubview
+			&& !nonBlackDebugClear;
+		if( hdrDepthOnlyEligible )
+		{
+			GL_Clear( true, false, false, 0, 0.0f, 0.0f, 0.0f, 1.0f );
+		}
+	}
 	// ---- END TRACK J ----
 	const bool optStages = r_stagePassOptimize.GetBool();
 	const bool needGtaoGbuffer = r_useSSAO.GetBool() && gtaoPass != NULL && gtaoPass->IsValid()
@@ -1424,6 +1444,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 
 	FillDepthBufferFast( drawSurfs, numDrawSurfs );
 	msaaDepthOnlyEligible = false;
+	hdrDepthOnlyEligible = false;
 	if( msaaView && unlikely( skinProfileMode > 0 ) )
 	{
 		const uint64 msaaEndUs = Sys_Microseconds();
@@ -2327,6 +2348,56 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 			blitParms.targetViewport = nvrhi::Viewport( copyTarget->GetWidth(), copyTarget->GetHeight() );
 			ssSceneCopyBound = ( copyTarget != globalFramebuffers.postProcFBO );
 			// ---- END TRACK J ----
+
+			// WP-RR4 (H-03): copy only the padded union scissor of SS_POST_PROCESS surfaces when it covers < 55% of the viewport
+			const nvrhi::TextureDesc& srcDesc = blitParms.sourceTexture->getDesc();
+			const bool canScissorCopy = r_useScissor.GetBool()
+				&& !avboitDistortionValid
+				&& copyTarget->GetWidth() <= ( int )srcDesc.width
+				&& copyTarget->GetHeight() <= ( int )srcDesc.height
+				&& ( !R_ViewIsScaled( _viewDef ) || copyTarget != globalFramebuffers.postProcFBO );
+			if( canScissorCopy )
+			{
+				idScreenRect postUnionRect;
+				postUnionRect.Clear();
+				bool forceFullCopy = false;
+				for( int i = processed; i < numDrawSurfs; i++ )
+				{
+					const drawSurf_t* surf = drawSurfs[i];
+					if( surf->scissorRect.IsEmpty() )
+					{
+						forceFullCopy = true;
+						break;
+					}
+					idScreenRect r;
+					r.Clear();
+					r.x1 = ( short )Max( ( int )_viewDef->viewport.x1, _viewDef->viewport.x1 + surf->scissorRect.x1 );
+					r.x2 = ( short )Min( ( int )_viewDef->viewport.x2, _viewDef->viewport.x1 + surf->scissorRect.x2 );
+					r.y1 = ( short )Max( ( int )_viewDef->viewport.y1, _viewDef->viewport.y2 - surf->scissorRect.y2 );
+					r.y2 = ( short )Min( ( int )_viewDef->viewport.y2, _viewDef->viewport.y2 - surf->scissorRect.y1 );
+					if( !r.IsEmpty() )
+					{
+						postUnionRect.Union( r );
+					}
+				}
+				if( !forceFullCopy && !postUnionRect.IsEmpty() )
+				{
+					const int padPx = Max( 64, idMath::Ftoi( 64.0f * ( float )h / 1080.0f + 0.5f ) );
+					const int rx0 = idMath::ClampInt( 0, copyTarget->GetWidth() - 1, Max( ( int )_viewDef->viewport.x1, ( int )postUnionRect.x1 - padPx ) );
+					const int ry0 = idMath::ClampInt( 0, copyTarget->GetHeight() - 1, Max( ( int )_viewDef->viewport.y1, ( int )postUnionRect.y1 - padPx ) );
+					const int rx1 = idMath::ClampInt( rx0 + 1, copyTarget->GetWidth(), Min( ( int )_viewDef->viewport.x2, ( int )postUnionRect.x2 + padPx ) + 1 );
+					const int ry1 = idMath::ClampInt( ry0 + 1, copyTarget->GetHeight(), Min( ( int )_viewDef->viewport.y2, ( int )postUnionRect.y2 + padPx ) + 1 );
+					const int64 rectArea = ( int64 )( rx1 - rx0 ) * ( int64 )( ry1 - ry0 );
+					const int64 vpArea = ( int64 )Max( 1, w ) * ( int64 )Max( 1, h );
+					if( rectArea * 100 < vpArea * 55 )
+					{
+						const float invSrcW = 1.0f / ( float )Max( 1u, srcDesc.width );
+						const float invSrcH = 1.0f / ( float )Max( 1u, srcDesc.height );
+						blitParms.targetViewport = nvrhi::Viewport( ( float )rx0, ( float )rx1, ( float )ry0, ( float )ry1, 0.0f, 1.0f );
+						blitParms.sourceBox = idVec4( ( float )rx0 * invSrcW, ( float )ry0 * invSrcH, ( float )( rx1 - rx0 ) * invSrcW, ( float )( ry1 - ry0 ) * invSrcH );
+					}
+				}
+			}
 			commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
 		}
 		ResetGraphicsStateCache();

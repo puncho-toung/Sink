@@ -63,7 +63,7 @@ static idCVar r_gtaoThickness( "r_gtaoThickness", "0.25", CVAR_RENDERER | CVAR_F
 static idCVar r_gtaoThicknessMode( "r_gtaoThicknessMode", "0", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "visibility bitmasks' thickness: 0 = uniform, 1 = linear ( r_gtaoThickness at 5 meters from the eye, growing in proportion to the distance )", 0, 1 );
 static idCVar r_gtaoThinCompensation( "r_gtaoThinCompensation", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "the horizon search's thin occluder compensation ( XeGTAO ): samples behind the point count sooner as out of reach", 0.0f, 0.7f );
 static idCVar r_gtaoMinRadiusPixels( "r_gtaoMinRadiusPixels", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "GTAO's search radius on screen never shrinks under this many pixels, so far surfaces keep their occlusion; 0 = it shrinks with distance", 0.0f, 128.0f );
-static idCVar r_gtaoMaxRadiusPixels( "r_gtaoMaxRadiusPixels", "256", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "GTAO's search radius on screen never grows over this many pixels ( what is right at the eye )", 16.0f, 1024.0f );
+static idCVar r_gtaoMaxRadiusPixels( "r_gtaoMaxRadiusPixels", "256", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "GTAO's search radius cap on screen at 1080p, scaled with viewport height (capped at 1024 pixels)", 16.0f, 1024.0f );
 static idCVar r_gtaoFadeStart( "r_gtaoFadeStart", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "GTAO fades out from this distance, in meters", 0.0f, 10000.0f );
 static idCVar r_gtaoFadeEnd( "r_gtaoFadeEnd", "0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "GTAO is gone ( and not computed ) past this distance, in meters; 0 = no fade", 0.0f, 10000.0f );
 static idCVar r_gtaoDither( "r_gtaoDither", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "GTAO's term is dithered by under one step of its 8 bits, so its gradients do not band" );
@@ -726,8 +726,9 @@ bool GtaoPass::Render( nvrhi::ICommandList* commandList, const viewDef_t* viewDe
 	constants.shapeParms[3] = r_gtaoDither.GetBool() ? ( 1.0f / 255.0f ) : 0.0f;
 
 	const float thickness = idMath::ClampFloat( 0.01f, 5.0f, r_gtaoThickness.GetFloat() ) * GTAO_UNITS_PER_METRE;
+	const float resScale = Max( 0.25f, float( vh ) / 1080.0f );
 	constants.pixelParms[0] = Max( 0.0f, r_gtaoMinRadiusPixels.GetFloat() );
-	constants.pixelParms[1] = Max( 16.0f, Max( constants.pixelParms[0], r_gtaoMaxRadiusPixels.GetFloat() ) );
+	constants.pixelParms[1] = Max( 16.0f, Max( constants.pixelParms[0], Min( r_gtaoMaxRadiusPixels.GetFloat() * resScale, 1024.0f ) ) );
 	constants.pixelParms[2] = ( r_gtaoThicknessMode.GetInteger() == 1 ) ? 0.0f : thickness;
 	constants.pixelParms[3] = ( r_gtaoThicknessMode.GetInteger() == 1 ) ? thickness / ( GTAO_LINEAR_THICKNESS_AT * GTAO_UNITS_PER_METRE ) : 0.0f;
 

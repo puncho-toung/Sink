@@ -248,6 +248,7 @@ void idRenderBackend::Init()
 	msaaSubviewRect.Clear();
 	// ---- END TRACK J ----
 	msaaDepthOnlyEligible = false;
+	hdrDepthOnlyEligible = false;
 	swapchainNeedsBlit = false;
 	hiZCleared = false;
 	hiZForceAllMips = false;
@@ -1445,9 +1446,6 @@ void idRenderBackend::GL_EndFrame()
 	{
 		fractalMaterialPass->CommitSubmitted();
 	}
-
-	// update jitter for perspective matrix
-	taaPass->AdvanceFrame();
 
 	// ---- TRACK F ( F3 ): this frame's commits of the render parms, against their rings ----
 	renderProgManager.CheckFrameCommits();

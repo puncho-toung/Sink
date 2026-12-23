@@ -53,12 +53,13 @@ bool idRenderBackend::MotionVectorsWanted() const
 	}
 
 	// TRACK J ( WP-J32 ): in a scaled view TAA is what the frame decided ( R_SupersampleViewTaa ), not the cvar of now
-	if( !R_SupersampleViewTaa( viewDef ) && r_motionBlur.GetInteger() <= 0 )
+	// WP-RR4 (F-15c): MotionBlur() is #if 0 (RR-D5); TAA is the sole MV consumer
+	if( !R_SupersampleViewTaa( viewDef ) )
 	{
 		return false;
 	}
 
-	if( viewDef->isSubview )
+	if( viewDef->isSubview || !viewDef->isMainView )
 	{
 		return false;
 	}
@@ -70,7 +71,7 @@ bool idRenderBackend::MotionVectorsWanted() const
 	}
 	// ---- END TRACK J ----
 
-	if( viewDef->renderView.rdflags & ( RDF_NOAMBIENT | RDF_IRRADIANCE ) )
+	if( viewDef->renderView.rdflags & ( RDF_NOAMBIENT | RDF_IRRADIANCE | RDF_PORTALSKY ) )
 	{
 		return false;
 	}
@@ -136,7 +137,8 @@ void idRenderBackend::DrawMotionVectorMask()
 	{
 		const drawSurf_t* surf = drawSurfs[ surfNum ];
 
-		if( !surf->space->weaponDepthHack && !( surf->space->skipMotionBlur && !R_ClothHasObjectMotionVectors( surf, viewDef ) ) && !surf->material->HasSubview() )//&& !surf->space->isGuiSurface )
+		// WP-RR4 (R-17b): do not mask skipMotionBlur movers — carried lifts/platforms need exact per-object MVs under TAA
+		if( !surf->space->weaponDepthHack && !surf->material->HasSubview() )//&& !surf->space->isGuiSurface )
 		{
 			// don't apply TAA to this object
 			continue;
@@ -198,13 +200,6 @@ void idRenderBackend::DrawMotionVectors()
 	renderLog.OpenMainBlock( MRB_MOTION_VECTORS );
 	renderLog.OpenBlock( "Render_MotionVectors" );
 
-	DrawMotionVectorMask();
-
-	globalFramebuffers.taaMotionVectorsFBO->Bind();
-
-	commandList->clearTextureFloat( globalImages->taaMotionVectorsImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.f ) );
-	ResetGraphicsStateCache();
-
 	// in stereo rendering, each eye needs to get a separate previous frame mvp
 	int mvpIndex = ( viewDef->renderView.viewEyeBuffer == 1 ) ? 1 : 0;
 
@@ -258,6 +253,18 @@ void idRenderBackend::DrawMotionVectors()
 		}
 	}
 
+	// WP-RR4 (F-15d): only paint currentRenderHDRImage.a mask (while hdrFBO is still bound!) when camera MVs will actually run
+	const bool needCameraMVs = r_taaMotionVectors.GetBool() && prevViewsValid && cameraMoved;
+	if( needCameraMVs )
+	{
+		DrawMotionVectorMask();
+	}
+
+	globalFramebuffers.taaMotionVectorsFBO->Bind();
+
+	commandList->clearTextureFloat( globalImages->taaMotionVectorsImage->GetTextureHandle(), nvrhi::AllSubresources, nvrhi::Color( 0.f ) );
+	ResetGraphicsStateCache();
+
 	// make sure rpWindowCoord is set even without post processing surfaces in the view
 	int x = viewDef->viewport.x1;
 	int y = viewDef->viewport.y1;
@@ -285,7 +292,7 @@ void idRenderBackend::DrawMotionVectors()
 	screenCorrectionParm[3] = jitterShiftY / float( h );
 	SetFragmentParm( RENDERPARM_SCREENCORRECTIONFACTOR, screenCorrectionParm ); // rpScreenCorrectionFactor
 
-	if( r_taaMotionVectors.GetBool() && prevViewsValid && cameraMoved )
+	if( needCameraMVs )
 	{
 		RB_SetMVP( motionMatrix );
 
@@ -689,11 +696,8 @@ static bool R_IsEligibleMotionSurf( const drawSurf_t* surf, const viewDef_t* vie
 	{
 		return false;
 	}
+	// WP-RR4 (R-17b): allow skipMotionBlur movers to emit per-object MVs for TAA
 	const bool clothHasMv = R_ClothHasObjectMotionVectors( surf, viewDef );
-	if( surf->space->skipMotionBlur && !clothHasMv )
-	{
-		return false;
-	}
 	if( ( surf->surfFlags & SURF_FLAG_PARTICLE_QUAD ) != 0 || surf->softParticle != 0 || surf->numIndexes <= 0 )
 	{
 		return false;
@@ -1044,7 +1048,8 @@ void idRenderBackend::TemporalAAPass( const viewDef_t* _viewDef )
 		return;
 	}
 
-	if( viewDef->isSubview )
+	// WP-RR4 (R-17c): only the main view resolves into and validates TAA history
+	if( viewDef->isSubview || !viewDef->isMainView )
 	{
 		return;
 	}

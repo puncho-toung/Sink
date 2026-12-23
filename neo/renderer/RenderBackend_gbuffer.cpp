@@ -400,7 +400,7 @@ void idRenderBackend::FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSu
 	const bool weaponFirst = r_depthOnlyPrepass.GetBool();
 	const bool depthOnlyOpaque = weaponFirst
 		&& ( ( msaaActive && msaaDepthOnlyEligible && globalFramebuffers.msaaDepthFBO != NULL )
-			 || ( !msaaActive && depthFillMask == ( GLS_COLORMASK | GLS_ALPHAMASK ) && globalFramebuffers.hdrDepthFBO != NULL ) );
+			 || ( !msaaActive && ( depthFillMask == ( GLS_COLORMASK | GLS_ALPHAMASK ) || hdrDepthOnlyEligible ) && globalFramebuffers.hdrDepthFBO != NULL ) );
 	Framebuffer* restoreFBO = Framebuffer::GetActiveFramebuffer();
 	Framebuffer* depthOnlyFBO = msaaActive ? globalFramebuffers.msaaDepthFBO : globalFramebuffers.hdrDepthFBO;
 	bool depthOnlyBound = false;

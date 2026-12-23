@@ -393,6 +393,7 @@ void idRenderBackend::MsaaClearCaches()
 	ssrColorPrebuiltMips = 0;
 	depthFillMask = 0;
 	msaaDepthOnlyEligible = false;
+	hdrDepthOnlyEligible = false;
 }
 
 /*
@@ -854,6 +855,7 @@ idRenderBackend::idRenderBackend()
 	msaaSubviewRect.Clear();
 	// ---- END TRACK J ----
 	msaaDepthOnlyEligible = false;
+	hdrDepthOnlyEligible = false;
 	swapchainNeedsBlit = false;
 	hiZCleared = false;
 	hiZForceAllMips = false;
