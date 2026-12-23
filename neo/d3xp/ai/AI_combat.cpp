@@ -1571,7 +1571,9 @@ void idAI::TriggerWeaponEffects( const idVec3& muzzle )
 			{
 				worldMuzzleFlashHandle = gameRenderWorld->AddLightDef( &worldMuzzleFlash );
 			}
-			muzzleFlashEnd = gameLocal.time + flashTime;
+			// WP-RR8 (T1.2): keep at least 16 ms visual persistence at 120-360+ Hz
+			const int effectiveFlashMs = ( flashTime > 0 && flashTime < 16 ) ? 16 : flashTime;
+			muzzleFlashEnd = gameLocal.time + effectiveFlashMs;
 			UpdateVisuals();
 		}
 	}

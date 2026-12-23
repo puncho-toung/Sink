@@ -987,9 +987,14 @@ void GfxInfo_f( const idCmdArgs& args )
 
 	//common->Printf( "\nPIXELFORMAT: color(%d-bits) Z(%d-bit) stencil(%d-bits)\n", glConfig.colorBits, glConfig.depthBits, glConfig.stencilBits );
 	common->Printf( "MODE: %d, %d x %d %s hz:", r_vidMode.GetInteger(), renderSystem->GetWidth(), renderSystem->GetHeight(), fsstrings[r_fullscreen.GetBool()] );
-	if( glConfig.displayFrequency )
+	if( glConfig.displayRefreshNumerator > 0 && glConfig.displayRefreshDenominator > 0 )
 	{
-		common->Printf( "%d\n", glConfig.displayFrequency );
+		const double exactHz = ( double )glConfig.displayRefreshNumerator / ( double )glConfig.displayRefreshDenominator;
+		common->Printf( "%.3f (%u/%u, %s)\n", exactHz, glConfig.displayRefreshNumerator, glConfig.displayRefreshDenominator, glConfig.displayIsVRR ? "VRR" : "fixed" );
+	}
+	else if( glConfig.displayFrequency )
+	{
+		common->Printf( "%d (%s)\n", glConfig.displayFrequency, glConfig.displayIsVRR ? "VRR" : "fixed" );
 	}
 	else
 	{

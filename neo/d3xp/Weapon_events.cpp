@@ -323,10 +323,12 @@ void idWeapon::PresentWeapon( bool showViewModel )
 		viewWeaponOrigin = playerViewOrigin;
 		viewWeaponAxis = playerViewAxis;
 
-		fraccos = cos( ( gameLocal.framenum & 255 ) / 127.0f * idMath::PI );
+		// WP-RR8 (T1.2): derive sway phase from time (60 Hz equivalent ticks) so high-FPS com_engineHz does not accelerate sway
+		const unsigned int swayFrame = ( unsigned int )( gameLocal.time / 16 );
+		fraccos = cos( ( swayFrame & 255 ) / 127.0f * idMath::PI );
 
 		static unsigned int divisor = 32;
-		unsigned int val = ( gameLocal.framenum + gameLocal.framenum / divisor ) & 255;
+		unsigned int val = ( swayFrame + swayFrame / divisor ) & 255;
 		fraccos2 = cos( val / 127.0f * idMath::PI );
 
 		static idVec3 baseAdjustPos = idVec3( -8.0f, -20.0f, -10.0f );		// rt, fwd, up

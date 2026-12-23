@@ -49,10 +49,591 @@ If you have questions concerning this license or the applicable additional terms
 #include "rc/doom_resource.h"
 #include "../../renderer/RenderCommon.h"
 
+#include <atomic>
+#include <vector>
+#include <cmath>
+
 #include <sys/DeviceManager.h>
 extern DeviceManager* deviceManager;
 extern idCVar r_rayTracing;		// WP-RTSSR, DeviceManager.cpp; read by the Vulkan device only
 extern idCVar r_bakeRayTracing;	// TRACK J ( WP-J33 ), DeviceManager.cpp; read by the Vulkan device only
+
+// ============================================================================
+// WP-RR8 (T1.4): Rational Display Refresh (QueryDisplayConfig) & Auto-VRR Probe (D3DKMT)
+// ============================================================================
+namespace
+{
+	typedef LONG D3DKMT_NTSTATUS_LOCAL;
+	typedef UINT D3DKMT_HANDLE_LOCAL;
+	typedef UINT D3DDDI_VIDPNSOURCEID_LOCAL;
+
+	struct D3DKMT_OPENADAPTERFROMLUID_LOCAL
+	{
+		LUID				AdapterLuid;
+		D3DKMT_HANDLE_LOCAL	hAdapter;
+	};
+
+	struct D3DKMT_WAITFORVERTICALBLANKEVENT_LOCAL
+	{
+		D3DKMT_HANDLE_LOCAL			hAdapter;
+		D3DKMT_HANDLE_LOCAL			hDevice;
+		D3DDDI_VIDPNSOURCEID_LOCAL	VidPnSourceId;
+	};
+
+	struct D3DKMT_CLOSEADAPTER_LOCAL
+	{
+		D3DKMT_HANDLE_LOCAL	hAdapter;
+	};
+
+	typedef D3DKMT_NTSTATUS_LOCAL( APIENTRY* PFN_D3DKMTOpenAdapterFromLuid )( D3DKMT_OPENADAPTERFROMLUID_LOCAL* );
+	typedef D3DKMT_NTSTATUS_LOCAL( APIENTRY* PFN_D3DKMTWaitForVerticalBlankEvent )( const D3DKMT_WAITFORVERTICALBLANKEVENT_LOCAL* );
+	typedef D3DKMT_NTSTATUS_LOCAL( APIENTRY* PFN_D3DKMTCloseAdapter )( const D3DKMT_CLOSEADAPTER_LOCAL* );
+
+	// Local ABI-matched Win7+ DisplayConfig definitions so compilation does not depend on precompiled.h's _WIN32_WINNT.
+	static const UINT32 RR8_QDC_ONLY_ACTIVE_PATHS = 0x00000002;
+	static const UINT32 RR8_DISPLAYCONFIG_PATH_ACTIVE = 0x00000001;
+	static const UINT32 RR8_DISPLAYCONFIG_MODE_INFO_TYPE_TARGET = 2;
+	static const UINT32 RR8_DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME = 1;
+
+	struct RR8_DISPLAYCONFIG_RATIONAL
+	{
+		UINT32	Numerator;
+		UINT32	Denominator;
+	};
+
+	struct RR8_DISPLAYCONFIG_2DREGION
+	{
+		UINT32	cx;
+		UINT32	cy;
+	};
+
+	struct RR8_DISPLAYCONFIG_VIDEO_SIGNAL_INFO
+	{
+		UINT64						pixelRate;
+		RR8_DISPLAYCONFIG_RATIONAL	hSyncFreq;
+		RR8_DISPLAYCONFIG_RATIONAL	vSyncFreq;
+		RR8_DISPLAYCONFIG_2DREGION	activeSize;
+		RR8_DISPLAYCONFIG_2DREGION	totalSize;
+		UINT32						videoStandard;
+		UINT32						scanLineOrdering;
+	};
+
+	struct RR8_DISPLAYCONFIG_MODE_INFO
+	{
+		UINT32	infoType;
+		UINT32	id;
+		LUID	adapterId;
+		union
+		{
+			RR8_DISPLAYCONFIG_VIDEO_SIGNAL_INFO	targetVideoSignalInfo;
+			BYTE								rawBytes[48];
+		};
+	};
+
+	struct RR8_DISPLAYCONFIG_PATH_SOURCE_INFO
+	{
+		LUID	adapterId;
+		UINT32	id;
+		UINT32	modeInfoIdx;
+		UINT32	statusFlags;
+	};
+
+	struct RR8_DISPLAYCONFIG_PATH_TARGET_INFO
+	{
+		LUID						adapterId;
+		UINT32						id;
+		UINT32						modeInfoIdx;
+		UINT32						outputTechnology;
+		UINT32						rotation;
+		UINT32						scaling;
+		RR8_DISPLAYCONFIG_RATIONAL	refreshRate;
+		UINT32						scanLineOrdering;
+		BOOL						targetAvailable;
+		UINT32						statusFlags;
+	};
+
+	struct RR8_DISPLAYCONFIG_PATH_INFO
+	{
+		RR8_DISPLAYCONFIG_PATH_SOURCE_INFO	sourceInfo;
+		RR8_DISPLAYCONFIG_PATH_TARGET_INFO	targetInfo;
+		UINT32								flags;
+	};
+
+	struct RR8_DISPLAYCONFIG_DEVICE_INFO_HEADER
+	{
+		UINT32	type;
+		UINT32	size;
+		LUID	adapterId;
+		UINT32	id;
+	};
+
+	struct RR8_DISPLAYCONFIG_SOURCE_DEVICE_NAME
+	{
+		RR8_DISPLAYCONFIG_DEVICE_INFO_HEADER	header;
+		WCHAR									viewGdiDeviceName[CCHDEVICENAME];
+	};
+
+	static_assert( sizeof( RR8_DISPLAYCONFIG_MODE_INFO ) == 64, "RR8_DISPLAYCONFIG_MODE_INFO ABI size mismatch" );
+	static_assert( sizeof( RR8_DISPLAYCONFIG_PATH_INFO ) == 72, "RR8_DISPLAYCONFIG_PATH_INFO ABI size mismatch" );
+	static_assert( sizeof( RR8_DISPLAYCONFIG_SOURCE_DEVICE_NAME ) == 84, "RR8_DISPLAYCONFIG_SOURCE_DEVICE_NAME ABI size mismatch" );
+
+	typedef LONG( WINAPI* PFN_GetDisplayConfigBufferSizes )( UINT32, UINT32*, UINT32* );
+	typedef LONG( WINAPI* PFN_QueryDisplayConfig )( UINT32, UINT32*, RR8_DISPLAYCONFIG_PATH_INFO*, UINT32*, RR8_DISPLAYCONFIG_MODE_INFO*, UINT32* );
+	typedef LONG( WINAPI* PFN_DisplayConfigGetDeviceInfo )( RR8_DISPLAYCONFIG_DEVICE_INFO_HEADER* );
+
+	struct rationalRefreshInfo_t
+	{
+		uint32	numerator = 60;
+		uint32	denominator = 1;
+		int		displayHz = 60;
+		LUID	adapterLuid = { 0, 0 };
+		uint32	vidPnSourceId = 0;
+		bool	hasDisplayConfig = false;
+	};
+
+	struct vrrProbeState_t
+	{
+		HANDLE					threadHandle = NULL;
+		std::atomic<bool>		stopRequested{ false };
+		std::atomic<bool>		displayChanged{ false };
+		std::atomic<bool>		probedVrr{ false };
+		std::atomic<bool>		probeSettled{ false };
+		std::atomic<bool>		probeFailed{ false };
+		std::atomic<int>		lastDeviations{ 0 };
+		std::atomic<int>		lastWindowCount{ 0 };
+		std::atomic<uint32>		lastErrorStatus{ 0 };
+		std::atomic<uint64>		lastVBlankUs{ 0 };
+		std::atomic<uint32>		logGeneration{ 0 };
+
+		// Snapshot written before thread start / synced on main thread
+		LUID					adapterLuid = { 0, 0 };
+		uint32					vidPnSourceId = 0;
+		uint32					refreshNum = 60;
+		uint32					refreshDen = 1;
+		HMONITOR				lastMonitor = NULL;
+		uint32					loggedGeneration = 0;
+		bool					lastLoggedVrr = false;
+		bool					hasLoggedAny = false;
+	};
+
+	vrrProbeState_t s_vrrProbe;
+
+	bool QueryRationalDisplayRefresh( HWND hWnd, const char* fallbackDeviceName, rationalRefreshInfo_t& outInfo )
+	{
+		outInfo = {};
+
+		WCHAR targetGdiName[CCHDEVICENAME] = {};
+		bool haveTargetName = false;
+
+		if( hWnd != NULL )
+		{
+			HMONITOR hMon = MonitorFromWindow( hWnd, MONITOR_DEFAULTTOPRIMARY );
+			MONITORINFOEXW mi = {};
+			mi.cbSize = sizeof( mi );
+			if( hMon != NULL && GetMonitorInfoW( hMon, &mi ) )
+			{
+				wcsncpy( targetGdiName, mi.szDevice, CCHDEVICENAME - 1 );
+				targetGdiName[CCHDEVICENAME - 1] = L'\0';
+				haveTargetName = true;
+			}
+		}
+		if( !haveTargetName && fallbackDeviceName != NULL && fallbackDeviceName[0] != '\0' )
+		{
+			if( MultiByteToWideChar( CP_ACP, 0, fallbackDeviceName, -1, targetGdiName, CCHDEVICENAME ) > 0 )
+			{
+				targetGdiName[CCHDEVICENAME - 1] = L'\0';
+				haveTargetName = true;
+			}
+		}
+
+		// QueryDisplayConfig( QDC_ONLY_ACTIVE_PATHS ) gives exact rational refresh (e.g. 60000/1001, 144000/1000)
+		// plus adapter LUID and VidPnSourceId for D3DKMT vblank probing.
+		HMODULE hUser32 = GetModuleHandleA( "user32.dll" );
+		auto fnGetSizes = hUser32 ? reinterpret_cast<PFN_GetDisplayConfigBufferSizes>( GetProcAddress( hUser32, "GetDisplayConfigBufferSizes" ) ) : NULL;
+		auto fnQueryConfig = hUser32 ? reinterpret_cast<PFN_QueryDisplayConfig>( GetProcAddress( hUser32, "QueryDisplayConfig" ) ) : NULL;
+		auto fnGetDevInfo = hUser32 ? reinterpret_cast<PFN_DisplayConfigGetDeviceInfo>( GetProcAddress( hUser32, "DisplayConfigGetDeviceInfo" ) ) : NULL;
+
+		UINT32 numPaths = 0;
+		UINT32 numModes = 0;
+		std::vector<RR8_DISPLAYCONFIG_PATH_INFO> paths;
+		std::vector<RR8_DISPLAYCONFIG_MODE_INFO> modes;
+
+		LONG qdcRes = ERROR_GEN_FAILURE;
+		if( fnGetSizes != NULL && fnQueryConfig != NULL && fnGetDevInfo != NULL )
+		{
+			for( int attempt = 0; attempt < 4; attempt++ )
+			{
+				qdcRes = fnGetSizes( RR8_QDC_ONLY_ACTIVE_PATHS, &numPaths, &numModes );
+				if( qdcRes != ERROR_SUCCESS || numPaths == 0 )
+				{
+					break;
+				}
+				paths.resize( numPaths );
+				modes.resize( numModes );
+				qdcRes = fnQueryConfig( RR8_QDC_ONLY_ACTIVE_PATHS, &numPaths, paths.data(), &numModes, modes.data(), NULL );
+				if( qdcRes != ERROR_INSUFFICIENT_BUFFER )
+				{
+					break;
+				}
+			}
+		}
+
+		if( qdcRes == ERROR_SUCCESS )
+		{
+			for( UINT32 i = 0; i < numPaths; i++ )
+			{
+				const RR8_DISPLAYCONFIG_PATH_INFO& path = paths[i];
+				if( ( path.flags & RR8_DISPLAYCONFIG_PATH_ACTIVE ) == 0 )
+				{
+					continue;
+				}
+
+				RR8_DISPLAYCONFIG_SOURCE_DEVICE_NAME srcName = {};
+				srcName.header.type = RR8_DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+				srcName.header.size = sizeof( srcName );
+				srcName.header.adapterId = path.sourceInfo.adapterId;
+				srcName.header.id = path.sourceInfo.id;
+
+				if( fnGetDevInfo( &srcName.header ) != ERROR_SUCCESS )
+				{
+					continue;
+				}
+
+				const bool matched = !haveTargetName || ( _wcsicmp( srcName.viewGdiDeviceName, targetGdiName ) == 0 );
+				if( !matched )
+				{
+					continue;
+				}
+
+				UINT32 num = path.targetInfo.refreshRate.Numerator;
+				UINT32 den = path.targetInfo.refreshRate.Denominator;
+				if( path.targetInfo.modeInfoIdx < numModes && modes[path.targetInfo.modeInfoIdx].infoType == RR8_DISPLAYCONFIG_MODE_INFO_TYPE_TARGET )
+				{
+					const RR8_DISPLAYCONFIG_RATIONAL& vs = modes[path.targetInfo.modeInfoIdx].targetVideoSignalInfo.vSyncFreq;
+					if( vs.Numerator > 0 && vs.Denominator > 0 )
+					{
+						const double vsHz = ( double )vs.Numerator / ( double )vs.Denominator;
+						if( vsHz >= 20.0 && vsHz <= 1000.0 )
+						{
+							num = vs.Numerator;
+							den = vs.Denominator;
+						}
+					}
+				}
+				if( num > 0 && den > 0 )
+				{
+					const double hz = ( double )num / ( double )den;
+					if( hz >= 20.0 && hz <= 1000.0 )
+					{
+						outInfo.numerator = num;
+						outInfo.denominator = den;
+						outInfo.displayHz = ( int )llround( hz );
+						outInfo.adapterLuid = path.sourceInfo.adapterId;
+						outInfo.vidPnSourceId = path.sourceInfo.id;
+						outInfo.hasDisplayConfig = true;
+						return true;
+					}
+				}
+			}
+		}
+
+		// Safe fallback to EnumDisplaySettings integer Hz
+		DEVMODEW dm = {};
+		dm.dmSize = sizeof( dm );
+		const LPCWSTR queryDev = haveTargetName ? targetGdiName : NULL;
+		if( EnumDisplaySettingsW( queryDev, ENUM_CURRENT_SETTINGS, &dm ) && dm.dmDisplayFrequency >= 20 )
+		{
+			outInfo.numerator = dm.dmDisplayFrequency;
+			outInfo.denominator = 1;
+			outInfo.displayHz = ( int )dm.dmDisplayFrequency;
+			return true;
+		}
+
+		return false;
+	}
+
+	DWORD WINAPI VrrProbeThreadProc( LPVOID /*param*/ )
+	{
+		HMODULE hGdi32 = GetModuleHandleA( "gdi32.dll" );
+		if( hGdi32 == NULL )
+		{
+			s_vrrProbe.probeFailed.store( true, std::memory_order_release );
+			s_vrrProbe.logGeneration.fetch_add( 1u, std::memory_order_release );
+			return 0;
+		}
+
+		auto fnOpenFromLuid = reinterpret_cast<PFN_D3DKMTOpenAdapterFromLuid>( GetProcAddress( hGdi32, "D3DKMTOpenAdapterFromLuid" ) );
+		auto fnWaitVBlank = reinterpret_cast<PFN_D3DKMTWaitForVerticalBlankEvent>( GetProcAddress( hGdi32, "D3DKMTWaitForVerticalBlankEvent" ) );
+		auto fnCloseAdapter = reinterpret_cast<PFN_D3DKMTCloseAdapter>( GetProcAddress( hGdi32, "D3DKMTCloseAdapter" ) );
+
+		if( fnOpenFromLuid == NULL || fnWaitVBlank == NULL || fnCloseAdapter == NULL )
+		{
+			s_vrrProbe.probeFailed.store( true, std::memory_order_release );
+			s_vrrProbe.logGeneration.fetch_add( 1u, std::memory_order_release );
+			return 0;
+		}
+
+		D3DKMT_OPENADAPTERFROMLUID_LOCAL openArgs = {};
+		openArgs.AdapterLuid = s_vrrProbe.adapterLuid;
+		const D3DKMT_NTSTATUS_LOCAL openStatus = fnOpenFromLuid( &openArgs );
+		if( openStatus < 0 || openArgs.hAdapter == 0 )
+		{
+			s_vrrProbe.lastErrorStatus.store( ( uint32 )openStatus, std::memory_order_relaxed );
+			s_vrrProbe.probeFailed.store( true, std::memory_order_release );
+			s_vrrProbe.logGeneration.fetch_add( 1u, std::memory_order_release );
+			return 0;
+		}
+
+		const double nominalHz = ( s_vrrProbe.refreshNum > 0 && s_vrrProbe.refreshDen > 0 )
+								 ? ( ( double )s_vrrProbe.refreshNum / ( double )s_vrrProbe.refreshDen )
+								 : 60.0;
+
+		D3DKMT_WAITFORVERTICALBLANKEVENT_LOCAL waitArgs = {};
+		waitArgs.hAdapter = openArgs.hAdapter;
+		waitArgs.hDevice = 0;
+		waitArgs.VidPnSourceId = s_vrrProbe.vidPnSourceId;
+
+		// Initial priming wait
+		D3DKMT_NTSTATUS_LOCAL st = fnWaitVBlank( &waitArgs );
+		if( st < 0 )
+		{
+			D3DKMT_CLOSEADAPTER_LOCAL closeArgs = { openArgs.hAdapter };
+			fnCloseAdapter( &closeArgs );
+			s_vrrProbe.lastErrorStatus.store( ( uint32 )st, std::memory_order_relaxed );
+			s_vrrProbe.probeFailed.store( true, std::memory_order_release );
+			s_vrrProbe.logGeneration.fetch_add( 1u, std::memory_order_release );
+			return 0;
+		}
+
+		uint64 prevUs = Sys_Microseconds();
+		s_vrrProbe.lastVBlankUs.store( prevUs, std::memory_order_release );
+
+		static const int INIT_WINDOW = 24;
+		static const int LIVE_WINDOW = 256;
+		uint8_t ring[LIVE_WINDOW] = {};
+		int ringPos = 0;
+		int ringCount = 0;
+		int ringDeviations = 0;
+		int consecutiveFast = 0;
+		bool initDone = false;
+		bool lastClassifiedVrr = false;
+
+		while( !s_vrrProbe.stopRequested.load( std::memory_order_acquire ) )
+		{
+			st = fnWaitVBlank( &waitArgs );
+			if( st < 0 )
+			{
+				s_vrrProbe.lastErrorStatus.store( ( uint32 )st, std::memory_order_relaxed );
+				s_vrrProbe.probeFailed.store( true, std::memory_order_release );
+				s_vrrProbe.logGeneration.fetch_add( 1u, std::memory_order_release );
+				break;
+			}
+
+			const uint64 nowUs = Sys_Microseconds();
+			s_vrrProbe.lastVBlankUs.store( nowUs, std::memory_order_release );
+			const uint64 dtUs = ( nowUs > prevUs ) ? ( nowUs - prevUs ) : 0;
+			prevUs = nowUs;
+
+			// Guard against dummy/non-blocking vblank drivers so we never spin a core
+			if( dtUs < 200 )
+			{
+				if( ++consecutiveFast >= 16 )
+				{
+					s_vrrProbe.probeFailed.store( true, std::memory_order_release );
+					s_vrrProbe.logGeneration.fetch_add( 1u, std::memory_order_release );
+					break;
+				}
+				continue;
+			}
+			consecutiveFast = 0;
+
+			// Skip sleep/alt-tab/monitor-off gaps (> 500 ms)
+			if( dtUs > 500000 )
+			{
+				continue;
+			}
+
+			const double dtSec = ( double )dtUs * 1e-6;
+			const double cycles = dtSec * nominalHz;
+			const double err = fabs( cycles - floor( cycles + 0.5 ) );
+			const uint8_t deviated = ( err > 0.2 ) ? 1 : 0;
+
+			if( ringCount < LIVE_WINDOW )
+			{
+				ring[ringPos] = deviated;
+				ringDeviations += deviated;
+				ringCount++;
+			}
+			else
+			{
+				ringDeviations -= ring[ringPos];
+				ring[ringPos] = deviated;
+				ringDeviations += deviated;
+			}
+			ringPos = ( ringPos + 1 ) & ( LIVE_WINDOW - 1 );
+
+			if( !initDone && ringCount >= INIT_WINDOW )
+			{
+				initDone = true;
+				lastClassifiedVrr = ( ringDeviations >= 4 );
+				s_vrrProbe.probedVrr.store( lastClassifiedVrr, std::memory_order_release );
+				s_vrrProbe.lastDeviations.store( ringDeviations, std::memory_order_relaxed );
+				s_vrrProbe.lastWindowCount.store( ringCount, std::memory_order_relaxed );
+				s_vrrProbe.probeSettled.store( true, std::memory_order_release );
+				s_vrrProbe.logGeneration.fetch_add( 1u, std::memory_order_release );
+			}
+			else if( initDone && ringCount == LIVE_WINDOW )
+			{
+				const bool liveVrr = ( ringDeviations >= 26 );
+				s_vrrProbe.lastDeviations.store( ringDeviations, std::memory_order_relaxed );
+				s_vrrProbe.lastWindowCount.store( LIVE_WINDOW, std::memory_order_relaxed );
+				if( liveVrr != lastClassifiedVrr )
+				{
+					lastClassifiedVrr = liveVrr;
+					s_vrrProbe.probedVrr.store( liveVrr, std::memory_order_release );
+					s_vrrProbe.logGeneration.fetch_add( 1u, std::memory_order_release );
+				}
+			}
+		}
+
+		D3DKMT_CLOSEADAPTER_LOCAL closeArgs = { openArgs.hAdapter };
+		fnCloseAdapter( &closeArgs );
+		return 0;
+	}
+
+	void StopVrrProbeThread()
+	{
+		if( s_vrrProbe.threadHandle != NULL )
+		{
+			s_vrrProbe.stopRequested.store( true, std::memory_order_release );
+			// Wait up to 250 ms for the current vblank wait to return
+			WaitForSingleObject( s_vrrProbe.threadHandle, 250 );
+			CloseHandle( s_vrrProbe.threadHandle );
+			s_vrrProbe.threadHandle = NULL;
+		}
+	}
+
+	void StartVrrProbeThread( const rationalRefreshInfo_t& info )
+	{
+		StopVrrProbeThread();
+
+		s_vrrProbe.stopRequested.store( false, std::memory_order_release );
+		s_vrrProbe.probeSettled.store( false, std::memory_order_release );
+		s_vrrProbe.probeFailed.store( false, std::memory_order_release );
+		s_vrrProbe.probedVrr.store( false, std::memory_order_release );
+		s_vrrProbe.lastDeviations.store( 0, std::memory_order_relaxed );
+		s_vrrProbe.lastWindowCount.store( 0, std::memory_order_relaxed );
+		s_vrrProbe.lastErrorStatus.store( 0, std::memory_order_relaxed );
+		s_vrrProbe.adapterLuid = info.adapterLuid;
+		s_vrrProbe.vidPnSourceId = info.vidPnSourceId;
+		s_vrrProbe.refreshNum = info.numerator;
+		s_vrrProbe.refreshDen = info.denominator;
+		s_vrrProbe.lastMonitor = ( win32.hWnd != NULL ) ? MonitorFromWindow( win32.hWnd, MONITOR_DEFAULTTOPRIMARY ) : NULL;
+
+		if( !info.hasDisplayConfig )
+		{
+			s_vrrProbe.probeFailed.store( true, std::memory_order_release );
+			s_vrrProbe.logGeneration.fetch_add( 1u, std::memory_order_release );
+			return;
+		}
+
+		DWORD tid = 0;
+		s_vrrProbe.threadHandle = CreateThread( NULL, 64 * 1024, VrrProbeThreadProc, NULL, 0, &tid );
+		if( s_vrrProbe.threadHandle != NULL )
+		{
+			SetThreadPriority( s_vrrProbe.threadHandle, THREAD_PRIORITY_BELOW_NORMAL );
+		}
+	}
+
+	void ApplyDisplayRefreshToConfig( const rationalRefreshInfo_t& info )
+	{
+		glConfig.displayRefreshNumerator = info.numerator;
+		glConfig.displayRefreshDenominator = ( info.denominator > 0 ) ? info.denominator : 1;
+		glConfig.displayFrequency = ( info.displayHz > 0 ) ? info.displayHz : 60;
+
+		const int mode = r_vrrPacing.GetInteger();
+		if( mode == 2 )
+		{
+			glConfig.displayIsVRR = true;
+		}
+		else if( mode == 3 )
+		{
+			glConfig.displayIsVRR = false;
+		}
+		else
+		{
+			glConfig.displayIsVRR = s_vrrProbe.probedVrr.load( std::memory_order_acquire );
+		}
+	}
+}
+
+void GLimp_OnDisplayChanged()
+{
+	s_vrrProbe.displayChanged.store( true, std::memory_order_release );
+}
+
+uint64 Sys_GetLastVBlankMicroSec()
+{
+	return s_vrrProbe.lastVBlankUs.load( std::memory_order_acquire );
+}
+
+void Sys_SyncDisplayPacingState()
+{
+	if( win32.hWnd != NULL )
+	{
+		HMONITOR curMon = MonitorFromWindow( win32.hWnd, MONITOR_DEFAULTTOPRIMARY );
+		if( curMon != NULL && curMon != s_vrrProbe.lastMonitor )
+		{
+			s_vrrProbe.displayChanged.store( true, std::memory_order_release );
+		}
+	}
+
+	if( s_vrrProbe.displayChanged.exchange( false, std::memory_order_acq_rel ) )
+	{
+		rationalRefreshInfo_t info;
+		if( QueryRationalDisplayRefresh( win32.hWnd, NULL, info ) )
+		{
+			ApplyDisplayRefreshToConfig( info );
+			common->Printf( "Display refresh updated: %.3f Hz (%u/%u)\n",
+							( double )info.numerator / ( double )info.denominator,
+							info.numerator, info.denominator );
+			StartVrrProbeThread( info );
+		}
+	}
+
+	const int mode = r_vrrPacing.GetInteger();
+	const bool detectedVrr = s_vrrProbe.probedVrr.load( std::memory_order_acquire );
+	const bool effectiveVrr = ( mode == 2 ) ? true : ( mode == 3 ) ? false : detectedVrr;
+	glConfig.displayIsVRR = effectiveVrr;
+
+	const uint32 gen = s_vrrProbe.logGeneration.load( std::memory_order_acquire );
+	if( gen != s_vrrProbe.loggedGeneration )
+	{
+		s_vrrProbe.loggedGeneration = gen;
+		const double hz = ( glConfig.displayRefreshDenominator > 0 )
+						  ? ( ( double )glConfig.displayRefreshNumerator / ( double )glConfig.displayRefreshDenominator )
+						  : ( double )glConfig.displayFrequency;
+		if( s_vrrProbe.probeFailed.load( std::memory_order_acquire ) )
+		{
+			common->Printf( "VRR probe: D3DKMT vblank unavailable (status=0x%08x), defaulting to fixed-refresh (%.3f Hz = %u/%u)\n",
+							s_vrrProbe.lastErrorStatus.load( std::memory_order_relaxed ),
+							hz, glConfig.displayRefreshNumerator, glConfig.displayRefreshDenominator );
+		}
+		else if( s_vrrProbe.probeSettled.load( std::memory_order_acquire ) )
+		{
+			if( !s_vrrProbe.hasLoggedAny || detectedVrr != s_vrrProbe.lastLoggedVrr )
+			{
+				s_vrrProbe.hasLoggedAny = true;
+				s_vrrProbe.lastLoggedVrr = detectedVrr;
+				common->Printf( "VRR probe: classified display as %s (%.3f Hz = %u/%u, deviations %d/%d)\n",
+								detectedVrr ? "VRR" : "fixed-refresh",
+								hz, glConfig.displayRefreshNumerator, glConfig.displayRefreshDenominator,
+								s_vrrProbe.lastDeviations.load( std::memory_order_relaxed ),
+								s_vrrProbe.lastWindowCount.load( std::memory_order_relaxed ) );
+			}
+		}
+	}
+}
 
 
 
@@ -817,6 +1398,23 @@ bool DeviceManager::CreateWindowDeviceAndSwapChain( const glimpParms_t& parms, c
 	m_DeviceParams.vsyncEnabled = m_RequestedVSync;
 	m_DeviceParams.enableRayTracingExtensions = r_rayTracing.GetBool() || r_bakeRayTracing.GetBool();	// TRACK J ( WP-J33 ) + WP-RTSSR
 
+	// WP-RR8 (T1.4): Query exact rational display refresh via QueryDisplayConfig before swapchain creation
+	{
+		rationalRefreshInfo_t refreshInfo;
+		if( QueryRationalDisplayRefresh( win32.hWnd, NULL, refreshInfo ) )
+		{
+			m_DeviceParams.refreshRate = ( uint32_t )refreshInfo.displayHz;
+			m_DeviceParams.refreshRateNumerator = refreshInfo.numerator;
+			m_DeviceParams.refreshRateDenominator = refreshInfo.denominator;
+		}
+		else
+		{
+			m_DeviceParams.refreshRate = ( parms.displayHz > 0 ) ? ( uint32_t )parms.displayHz : 60u;
+			m_DeviceParams.refreshRateNumerator = m_DeviceParams.refreshRate;
+			m_DeviceParams.refreshRateDenominator = 1u;
+		}
+	}
+
 	if( !CreateDeviceAndSwapChain() )
 	{
 		return false;
@@ -834,7 +1432,7 @@ void DeviceManager::UpdateWindowSize( const glimpParms_t& parms )
 
 	if( int( m_DeviceParams.backBufferWidth ) != parms.width ||
 			int( m_DeviceParams.backBufferHeight ) != parms.height ||
-			( m_DeviceParams.vsyncEnabled != m_RequestedVSync && GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN ) )
+			( ( m_DeviceParams.vsyncEnabled != m_RequestedVSync || NeedsSwapChainRecreate() ) && GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN ) )
 	{
 		// window is not minimized, and the size has changed
 
@@ -1076,7 +1674,25 @@ bool GLimp_Init( glimpParms_t parms )
 		deviceManager->GetWindowDimensions( glConfig.nativeScreenWidth, glConfig.nativeScreenHeight );
 	}
 
-	glConfig.displayFrequency = GetDisplayFrequency( parms );
+	{
+		rationalRefreshInfo_t refreshInfo;
+		if( QueryRationalDisplayRefresh( win32.hWnd, NULL, refreshInfo ) )
+		{
+			ApplyDisplayRefreshToConfig( refreshInfo );
+			common->Printf( "Display refresh: %.3f Hz (%u/%u via %s)\n",
+							( double )refreshInfo.numerator / ( double )refreshInfo.denominator,
+							refreshInfo.numerator, refreshInfo.denominator,
+							refreshInfo.hasDisplayConfig ? "QueryDisplayConfig" : "EnumDisplaySettings" );
+			StartVrrProbeThread( refreshInfo );
+		}
+		else
+		{
+			glConfig.displayFrequency = GetDisplayFrequency( parms );
+			glConfig.displayRefreshNumerator = ( glConfig.displayFrequency > 0 ) ? ( uint32 )glConfig.displayFrequency : 60u;
+			glConfig.displayRefreshDenominator = 1u;
+			glConfig.displayIsVRR = ( r_vrrPacing.GetInteger() == 2 );
+		}
+	}
 	glConfig.multisamples = parms.multiSamples;
 
 	glConfig.pixelAspect = 1.0f;	// FIXME: some monitor modes may be distorted
@@ -1158,7 +1774,20 @@ bool GLimp_SetScreenParms( glimpParms_t parms )
 	glConfig.nativeScreenWidth = rect.right - rect.left;
 	glConfig.nativeScreenHeight = rect.bottom - rect.top;
 
-	glConfig.displayFrequency = GetDisplayFrequency( parms );
+	{
+		rationalRefreshInfo_t refreshInfo;
+		if( QueryRationalDisplayRefresh( win32.hWnd, NULL, refreshInfo ) )
+		{
+			ApplyDisplayRefreshToConfig( refreshInfo );
+			StartVrrProbeThread( refreshInfo );
+		}
+		else
+		{
+			glConfig.displayFrequency = GetDisplayFrequency( parms );
+			glConfig.displayRefreshNumerator = ( glConfig.displayFrequency > 0 ) ? ( uint32 )glConfig.displayFrequency : 60u;
+			glConfig.displayRefreshDenominator = 1u;
+		}
+	}
 	glConfig.multisamples = parms.multiSamples;
 
 	return true;
@@ -1200,6 +1829,8 @@ subsystem.
 */
 void GLimp_Shutdown()
 {
+	StopVrrProbeThread();
+
 	if( deviceManager )
 	{
 		deviceManager->Shutdown();

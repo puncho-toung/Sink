@@ -32,8 +32,40 @@ If you have questions concerning this license or the applicable additional terms
 #include "renderer/RenderCommon.h"
 #include "PipelineCache.h"
 #include "sys/DeviceManager.h"
+#include <atomic>
 
 extern DeviceManager* deviceManager;
+
+// WP-RR8 (T1.12): Monotonic renderer hitch counters (relaxed atomics, zero normal-frame overhead).
+static std::atomic<uint64> g_hitchPipelineCompiles( 0 );
+static std::atomic<uint64> g_hitchPipelineCompileUs( 0 );
+static std::atomic<uint64> g_hitchVmaAllocs( 0 );
+static std::atomic<uint64> g_hitchGpuTexAllocs( 0 );
+
+void R_NotePipelineCompile( uint64 compileUs )
+{
+	g_hitchPipelineCompiles.fetch_add( 1, std::memory_order_relaxed );
+	g_hitchPipelineCompileUs.fetch_add( compileUs, std::memory_order_relaxed );
+}
+
+void R_NoteVmaAlloc()
+{
+	g_hitchVmaAllocs.fetch_add( 1, std::memory_order_relaxed );
+}
+
+void R_NoteGpuTexAlloc()
+{
+	g_hitchGpuTexAllocs.fetch_add( 1, std::memory_order_relaxed );
+}
+
+void R_GetHitchCounters( renderHitchCounters_t& out )
+{
+	out.pipelineCompiles = g_hitchPipelineCompiles.load( std::memory_order_relaxed );
+	out.pipelineCompileUs = g_hitchPipelineCompileUs.load( std::memory_order_relaxed );
+	out.imageLoadBytes = R_GetImageLoadBytes();
+	out.vmaAllocs = g_hitchVmaAllocs.load( std::memory_order_relaxed );
+	out.gpuTexAllocs = g_hitchGpuTexAllocs.load( std::memory_order_relaxed );
+}
 
 static idCVar r_pipelineWarmUp( "r_pipelineWarmUp", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "a level load makes the graphics pipelines that earlier runs drew with ( generated/pipelines_*.txt ), so that no draw waits for one in play" );
 
@@ -120,6 +152,8 @@ nvrhi::GraphicsPipelineHandle PipelineCache::FindOrCreatePipeline( const Pipelin
 
 	const uint64 start = Sys_Microseconds();
 	nvrhi::GraphicsPipelineHandle pipeline = MakePipeline( key );
+	const uint64 compileUs = Sys_Microseconds() - start;
+	R_NotePipelineCompile( compileUs );
 	float milliseconds;
 	if( R_SlowCreate( start, milliseconds ) )
 	{

@@ -611,6 +611,11 @@ void			Sys_EndKeyboardInputEvents();
 // mouse input polling
 static const int MAX_MOUSE_EVENTS = 256;
 int				Sys_PollMouseInputEvents( int mouseEvents[MAX_MOUSE_EVENTS][2] );
+void			Sys_DrainRawMouseInput();
+
+// WP-RR8 (T1.4): sync display rational refresh / VRR probe state on main thread
+void			Sys_SyncDisplayPacingState();
+uint64			Sys_GetLastVBlankMicroSec();
 
 // joystick input polling
 void			Sys_SetRumble( int device, int low, int hi );

@@ -1552,6 +1552,12 @@ void idCommonLocal::Shutdown()
 	}
 	com_shuttingDown = true;
 
+	// WP-RR8 (T1.4 & T1.12): Stop render stall watchdog and release pacer timer before GPU/thread teardown.
+	extern void ShutdownRenderWatchdog();
+	extern void ShutdownFramePacer();
+	ShutdownRenderWatchdog();
+	ShutdownFramePacer();
+
 	// Flush open System Options changes, D3BFGConfig.cfg, and any pending profile.bin save before terminating saves
 	if( com_fullyInitialized && idLib::IsMainThread() )
 	{

@@ -33,7 +33,293 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "win_local.h"
 
+#include <atomic>
+
 #define DINPUT_BUFFERSIZE           256
+
+idCVar in_rawMouse( "in_rawMouse", "1", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL, "Use WM_INPUT + batched GetRawInputBuffer mouse input (0 = legacy DirectInput8)" );
+
+// WP-RR8 (T1.2): Lock-free RawInput mouse accumulator & monotonic button-press counters
+namespace
+{
+	static const int RAW_MOUSE_NUM_BUTTONS = 5;
+	static const int RAW_INPUT_BATCH_BYTES = 32 * 1024;
+	static const int RAW_INPUT_MAX_BATCHES = 64;
+
+	struct rawMouseState_t
+	{
+		std::atomic<int64_t>	deltaX{ 0 };
+		std::atomic<int64_t>	deltaY{ 0 };
+		std::atomic<int>		wheelDelta{ 0 };
+		std::atomic<uint32_t>	pressCount[RAW_MOUSE_NUM_BUTTONS];
+		std::atomic<uint32_t>	releaseCount[RAW_MOUSE_NUM_BUTTONS];
+		std::atomic<uint32_t>	downMask{ 0 };
+
+		// Consumed on main thread only inside Sys_PollMouseInputEvents / reset
+		uint32_t				consumedPress[RAW_MOUSE_NUM_BUTTONS] = {};
+		uint32_t				consumedRelease[RAW_MOUSE_NUM_BUTTONS] = {};
+		bool					emittedDown[RAW_MOUSE_NUM_BUTTONS] = {};
+		int						wheelRemainder = 0;
+
+		// Diagnostics
+		uint64					packetsTotal = 0;
+		uint64					batchesTotal = 0;
+		uint32					maxBatchPackets = 0;
+		uint64					pumpLagWarnings = 0;
+		DWORD					lastLagWarnTick = 0;
+
+		rawMouseState_t()
+		{
+			for( int i = 0; i < RAW_MOUSE_NUM_BUTTONS; i++ )
+			{
+				pressCount[i].store( 0, std::memory_order_relaxed );
+				releaseCount[i].store( 0, std::memory_order_relaxed );
+			}
+		}
+	};
+
+	rawMouseState_t s_rawMouse;
+}
+
+static void IN_ResetRawMouseState()
+{
+	s_rawMouse.deltaX.store( 0, std::memory_order_release );
+	s_rawMouse.deltaY.store( 0, std::memory_order_release );
+	s_rawMouse.wheelDelta.store( 0, std::memory_order_release );
+	s_rawMouse.downMask.store( 0, std::memory_order_release );
+	for( int b = 0; b < RAW_MOUSE_NUM_BUTTONS; b++ )
+	{
+		s_rawMouse.consumedPress[b] = s_rawMouse.pressCount[b].load( std::memory_order_acquire );
+		s_rawMouse.consumedRelease[b] = s_rawMouse.releaseCount[b].load( std::memory_order_acquire );
+		s_rawMouse.emittedDown[b] = false;
+	}
+	s_rawMouse.wheelRemainder = 0;
+}
+
+static void IN_ProcessRawMousePacket( const RAWINPUT* raw )
+{
+	if( raw == NULL || raw->header.dwType != RIM_TYPEMOUSE )
+	{
+		return;
+	}
+
+	s_rawMouse.packetsTotal++;
+	if( !win32.mouseGrabbed )
+	{
+		return;
+	}
+
+	const RAWMOUSE& m = raw->data.mouse;
+
+	// Only accumulate true relative hardware deltas; ignore absolute pointer packets (e.g. RDP/tablet)
+	if( ( m.usFlags & MOUSE_MOVE_ABSOLUTE ) == 0 )
+	{
+		if( m.lLastX != 0 )
+		{
+			s_rawMouse.deltaX.fetch_add( ( int64_t )m.lLastX, std::memory_order_relaxed );
+		}
+		if( m.lLastY != 0 )
+		{
+			s_rawMouse.deltaY.fetch_add( ( int64_t )m.lLastY, std::memory_order_relaxed );
+		}
+	}
+
+	const USHORT flags = m.usButtonFlags;
+	if( flags != 0 )
+	{
+		static const USHORT kDownFlags[RAW_MOUSE_NUM_BUTTONS] =
+		{
+			RI_MOUSE_BUTTON_1_DOWN,
+			RI_MOUSE_BUTTON_2_DOWN,
+			RI_MOUSE_BUTTON_3_DOWN,
+			RI_MOUSE_BUTTON_4_DOWN,
+			RI_MOUSE_BUTTON_5_DOWN
+		};
+		static const USHORT kUpFlags[RAW_MOUSE_NUM_BUTTONS] =
+		{
+			RI_MOUSE_BUTTON_1_UP,
+			RI_MOUSE_BUTTON_2_UP,
+			RI_MOUSE_BUTTON_3_UP,
+			RI_MOUSE_BUTTON_4_UP,
+			RI_MOUSE_BUTTON_5_UP
+		};
+
+		for( int b = 0; b < RAW_MOUSE_NUM_BUTTONS; b++ )
+		{
+			if( ( flags & kDownFlags[b] ) != 0 )
+			{
+				s_rawMouse.pressCount[b].fetch_add( 1u, std::memory_order_release );
+				s_rawMouse.downMask.fetch_or( 1u << b, std::memory_order_release );
+			}
+			if( ( flags & kUpFlags[b] ) != 0 )
+			{
+				s_rawMouse.releaseCount[b].fetch_add( 1u, std::memory_order_release );
+				s_rawMouse.downMask.fetch_and( ~( 1u << b ), std::memory_order_release );
+			}
+		}
+
+		if( ( flags & RI_MOUSE_WHEEL ) != 0 )
+		{
+			const int wheel = ( int )( SHORT )m.usButtonData;
+			if( wheel != 0 )
+			{
+				s_rawMouse.wheelDelta.fetch_add( wheel, std::memory_order_relaxed );
+			}
+		}
+	}
+}
+
+void IN_DrainRawInputBuffer()
+{
+	if( !win32.rawMouseActive || !win32.rawMouseRegistered )
+	{
+		return;
+	}
+
+	alignas( 8 ) static BYTE rawBuf[RAW_INPUT_BATCH_BYTES];
+
+	for( int batch = 0; batch < RAW_INPUT_MAX_BATCHES; batch++ )
+	{
+		UINT cbSize = sizeof( rawBuf );
+		const UINT count = GetRawInputBuffer( reinterpret_cast<PRAWINPUT>( rawBuf ), &cbSize, sizeof( RAWINPUTHEADER ) );
+		if( count == 0 || count == ( UINT )-1 )
+		{
+			break;
+		}
+
+		s_rawMouse.batchesTotal++;
+		if( count > s_rawMouse.maxBatchPackets )
+		{
+			s_rawMouse.maxBatchPackets = count;
+		}
+
+		PRAWINPUT pRaw = reinterpret_cast<PRAWINPUT>( rawBuf );
+		const uintptr_t rawEnd = reinterpret_cast<uintptr_t>( rawBuf ) + sizeof( rawBuf );
+		for( UINT i = 0; i < count; i++ )
+		{
+			IN_ProcessRawMousePacket( pRaw );
+			if( pRaw->header.dwSize < sizeof( RAWINPUTHEADER ) )
+			{
+				break;
+			}
+			const uintptr_t nextAddr = ( reinterpret_cast<uintptr_t>( pRaw ) + pRaw->header.dwSize + ( sizeof( void* ) - 1u ) ) & ~( sizeof( void* ) - 1u );
+			if( nextAddr + sizeof( RAWINPUTHEADER ) > rawEnd )
+			{
+				break;
+			}
+			pRaw = reinterpret_cast<PRAWINPUT>( nextAddr );
+		}
+	}
+}
+
+void IN_HandleRawInputMessage( LPARAM lParam )
+{
+	if( !win32.rawMouseActive )
+	{
+		return;
+	}
+
+	// Detect Win32 message-pump starvation (>30 ms lag from kernel enqueue to dispatch)
+	const DWORD nowTick = GetTickCount();
+	const DWORD msgTime = GetMessageTime();
+	const DWORD lagMs = nowTick - msgTime;
+	if( lagMs > 30 && lagMs < 60000 )
+	{
+		s_rawMouse.pumpLagWarnings++;
+		if( nowTick - s_rawMouse.lastLagWarnTick >= 500 )
+		{
+			s_rawMouse.lastLagWarnTick = nowTick;
+			common->DPrintf( "in_rawMouse: Win32 message-pump lag %u ms (total lag events: %llu)\n",
+							 ( unsigned int )lagMs, ( unsigned long long )s_rawMouse.pumpLagWarnings );
+		}
+	}
+
+	alignas( 8 ) BYTE packetBuf[128];
+	UINT cbSize = sizeof( packetBuf );
+	const UINT bytes = GetRawInputData( reinterpret_cast<HRAWINPUT>( lParam ), RID_INPUT, packetBuf, &cbSize, sizeof( RAWINPUTHEADER ) );
+	if( bytes != ( UINT )-1 && bytes >= sizeof( RAWINPUTHEADER ) )
+	{
+		IN_ProcessRawMousePacket( reinterpret_cast<const RAWINPUT*>( packetBuf ) );
+	}
+
+	// Drain any remaining queued WM_INPUT packets in batched kernel calls
+	IN_DrainRawInputBuffer();
+}
+
+void IN_UpdateRawMouseClip()
+{
+	if( !win32.rawMouseActive || !win32.mouseGrabbed || win32.hWnd == NULL )
+	{
+		return;
+	}
+
+	RECT rect;
+	if( GetClientRect( win32.hWnd, &rect ) && rect.right > rect.left && rect.bottom > rect.top )
+	{
+		POINT tl = { rect.left, rect.top };
+		POINT br = { rect.right, rect.bottom };
+		ClientToScreen( win32.hWnd, &tl );
+		ClientToScreen( win32.hWnd, &br );
+		RECT clipRect = { tl.x, tl.y, br.x, br.y };
+		ClipCursor( &clipRect );
+	}
+}
+
+bool IN_IsRawMouseActive()
+{
+	return win32.rawMouseActive;
+}
+
+bool IN_IsRawMouseGrabbed()
+{
+	return win32.rawMouseActive && win32.mouseGrabbed;
+}
+
+static bool IN_InitRawMouse()
+{
+	if( win32.hWnd == NULL )
+	{
+		return false;
+	}
+
+	RAWINPUTDEVICE rid = {};
+	rid.usUsagePage = 0x01; // HID_USAGE_PAGE_GENERIC
+	rid.usUsage = 0x02;     // HID_USAGE_GENERIC_MOUSE
+	rid.dwFlags = 0;        // Foreground only (no RIDEV_INPUTSINK, keep legacy WM_* for ungrabbed UI/ImGui)
+	rid.hwndTarget = win32.hWnd;
+
+	if( !RegisterRawInputDevices( &rid, 1, sizeof( rid ) ) )
+	{
+		common->Printf( "mouse: RegisterRawInputDevices failed (error %lu), falling back to DirectInput8\n", GetLastError() );
+		return false;
+	}
+
+	win32.rawMouseRegistered = true;
+	win32.rawMouseActive = true;
+	IN_ResetRawMouseState();
+	IN_DrainRawInputBuffer();
+	IN_ResetRawMouseState();
+
+	common->Printf( "mouse: RawInput (WM_INPUT + batched GetRawInputBuffer) initialized.\n" );
+	return true;
+}
+
+static void IN_ShutdownRawMouse()
+{
+	if( win32.rawMouseRegistered )
+	{
+		RAWINPUTDEVICE rid = {};
+		rid.usUsagePage = 0x01;
+		rid.usUsage = 0x02;
+		rid.dwFlags = RIDEV_REMOVE;
+		rid.hwndTarget = NULL;
+		RegisterRawInputDevices( &rid, 1, sizeof( rid ) );
+		win32.rawMouseRegistered = false;
+	}
+	win32.rawMouseActive = false;
+	ClipCursor( NULL );
+	IN_ResetRawMouseState();
+}
 
 /*
 ============================================================
@@ -298,7 +584,28 @@ void IN_ActivateMouse()
 	int i;
 	HRESULT hr;
 
-	if( !win32.in_mouse.GetBool() || win32.mouseGrabbed || !win32.g_pMouse )
+	if( !win32.in_mouse.GetBool() || win32.mouseGrabbed )
+	{
+		return;
+	}
+
+	if( win32.rawMouseActive )
+	{
+		win32.mouseGrabbed = true;
+		for( i = 0; i < 10; i++ )
+		{
+			if( ::ShowCursor( false ) < 0 )
+			{
+				break;
+			}
+		}
+		IN_UpdateRawMouseClip();
+		IN_DrainRawInputBuffer();
+		IN_ResetRawMouseState();
+		return;
+	}
+
+	if( !win32.g_pMouse )
 	{
 		return;
 	}
@@ -332,7 +639,27 @@ void IN_DeactivateMouse()
 {
 	int i;
 
-	if( !win32.g_pMouse || !win32.mouseGrabbed )
+	if( !win32.mouseGrabbed )
+	{
+		return;
+	}
+
+	if( win32.rawMouseActive )
+	{
+		ClipCursor( NULL );
+		IN_ResetRawMouseState();
+		for( i = 0; i < 10; i++ )
+		{
+			if( ::ShowCursor( true ) >= 0 )
+			{
+				break;
+			}
+		}
+		win32.mouseGrabbed = false;
+		return;
+	}
+
+	if( !win32.g_pMouse )
 	{
 		return;
 	}
@@ -379,6 +706,7 @@ Sys_ShutdownInput
 void Sys_ShutdownInput()
 {
 	IN_DeactivateMouse();
+	IN_ShutdownRawMouse();
 	IN_DeactivateKeyboard();
 	if( win32.g_pKeyboard )
 	{
@@ -410,7 +738,15 @@ void Sys_InitInput()
 	IN_InitDirectInput();
 	if( win32.in_mouse.GetBool() )
 	{
-		IN_InitDIMouse();
+		bool rawOk = false;
+		if( in_rawMouse.GetBool() )
+		{
+			rawOk = IN_InitRawMouse();
+		}
+		if( !rawOk )
+		{
+			IN_InitDIMouse();
+		}
 		// don't grab the mouse on initialization
 		Sys_GrabMouseCursor( false );
 	}
@@ -422,6 +758,7 @@ void Sys_InitInput()
 
 	common->Printf( "------------------------------------\n" );
 	win32.in_mouse.ClearModified();
+	in_rawMouse.ClearModified();
 }
 
 /*
@@ -433,6 +770,41 @@ Called every frame, even if not generating commands
 */
 void IN_Frame()
 {
+	if( in_rawMouse.IsModified() )
+	{
+		in_rawMouse.ClearModified();
+		const bool wantRaw = in_rawMouse.GetBool();
+		if( wantRaw != win32.rawMouseActive && win32.in_mouse.GetBool() )
+		{
+			const bool wasGrabbed = win32.mouseGrabbed;
+			if( wasGrabbed )
+			{
+				IN_DeactivateMouse();
+			}
+			if( wantRaw )
+			{
+				if( win32.g_pMouse != NULL )
+				{
+					win32.g_pMouse->Release();
+					win32.g_pMouse = NULL;
+				}
+				if( !IN_InitRawMouse() )
+				{
+					IN_InitDIMouse();
+				}
+			}
+			else
+			{
+				IN_ShutdownRawMouse();
+				IN_InitDIMouse();
+			}
+			if( wasGrabbed )
+			{
+				IN_ActivateMouse();
+			}
+		}
+	}
+
 	bool	shouldGrab = true;
 
 	if( !win32.in_mouse.GetBool() )
@@ -661,8 +1033,141 @@ void Sys_EndKeyboardInputEvents()
 //=====================================================================================
 
 
+void Sys_DrainRawMouseInput()
+{
+	if( !win32.rawMouseActive || !win32.mouseGrabbed || win32.hWnd == NULL )
+	{
+		return;
+	}
+
+	// Pull only WM_INPUT messages so window/paint/timer callbacks never re-enter common->Frame().
+	MSG msg;
+	int drainedMsgs = 0;
+	while( drainedMsgs < 64 && PeekMessage( &msg, win32.hWnd, WM_INPUT, WM_INPUT, PM_REMOVE ) )
+	{
+		DispatchMessage( &msg );
+		drainedMsgs++;
+	}
+
+	IN_DrainRawInputBuffer();
+}
+
 int Sys_PollMouseInputEvents( int mouseEvents[MAX_MOUSE_EVENTS][2] )
 {
+	if( win32.rawMouseActive )
+	{
+		if( !win32.mouseGrabbed )
+		{
+			return 0;
+		}
+
+		// Sweep any queued RawInput reports right before building usercmd
+		IN_DrainRawInputBuffer();
+
+		int numEvents = 0;
+
+		const int64_t dx64 = s_rawMouse.deltaX.exchange( 0, std::memory_order_acq_rel );
+		const int64_t dy64 = s_rawMouse.deltaY.exchange( 0, std::memory_order_acq_rel );
+		const int dx = ( int )idMath::ClampInt( -32768, 32767, ( int )dx64 );
+		const int dy = ( int )idMath::ClampInt( -32768, 32767, ( int )dy64 );
+
+		if( dx != 0 && numEvents < MAX_MOUSE_EVENTS )
+		{
+			mouseEvents[numEvents][0] = M_DELTAX;
+			mouseEvents[numEvents][1] = dx;
+			numEvents++;
+		}
+		if( dy != 0 && numEvents < MAX_MOUSE_EVENTS )
+		{
+			mouseEvents[numEvents][0] = M_DELTAY;
+			mouseEvents[numEvents][1] = dy;
+			numEvents++;
+		}
+		if( dx != 0 || dy != 0 )
+		{
+			Sys_QueEvent( SE_MOUSE, dx, dy, 0, NULL, 0 );
+		}
+
+		// Monotonic press/release counters preserve sub-tick taps (DOWN+UP within one frame):
+		// emit DOWN this frame and defer the paired UP to the next poll so CmdButtons() never misses a click.
+		for( int b = 0; b < RAW_MOUSE_NUM_BUTTONS && numEvents < MAX_MOUSE_EVENTS; b++ )
+		{
+			const uint32_t presses = s_rawMouse.pressCount[b].load( std::memory_order_acquire );
+			const uint32_t releases = s_rawMouse.releaseCount[b].load( std::memory_order_acquire );
+			const uint32_t newPresses = presses - s_rawMouse.consumedPress[b];
+			const uint32_t newReleases = releases - s_rawMouse.consumedRelease[b];
+
+			if( !s_rawMouse.emittedDown[b] )
+			{
+				if( newPresses > 0 )
+				{
+					mouseEvents[numEvents][0] = M_ACTION1 + b;
+					mouseEvents[numEvents][1] = 1;
+					numEvents++;
+					Sys_QueEvent( SE_KEY, K_MOUSE1 + b, true, 0, NULL, 0 );
+					s_rawMouse.emittedDown[b] = true;
+					s_rawMouse.consumedPress[b] = presses;
+					// If it was also released in the same tick, keep one release pending for next poll.
+					if( newReleases > 1 )
+					{
+						s_rawMouse.consumedRelease[b] = releases - 1u;
+					}
+				}
+				else if( newReleases > 0 )
+				{
+					s_rawMouse.consumedRelease[b] = releases;
+				}
+			}
+			else
+			{
+				if( newReleases > 0 )
+				{
+					mouseEvents[numEvents][0] = M_ACTION1 + b;
+					mouseEvents[numEvents][1] = 0;
+					numEvents++;
+					Sys_QueEvent( SE_KEY, K_MOUSE1 + b, false, 0, NULL, 0 );
+					s_rawMouse.emittedDown[b] = false;
+					s_rawMouse.consumedRelease[b] = releases;
+
+					// If button was released AND re-pressed in the same tick, re-press immediately too
+					if( newPresses > 0 && numEvents < MAX_MOUSE_EVENTS )
+					{
+						mouseEvents[numEvents][0] = M_ACTION1 + b;
+						mouseEvents[numEvents][1] = 1;
+						numEvents++;
+						Sys_QueEvent( SE_KEY, K_MOUSE1 + b, true, 0, NULL, 0 );
+						s_rawMouse.emittedDown[b] = true;
+						s_rawMouse.consumedPress[b] = presses;
+					}
+				}
+				else if( newPresses > 0 )
+				{
+					s_rawMouse.consumedPress[b] = presses;
+				}
+			}
+		}
+
+		const int rawWheel = s_rawMouse.wheelDelta.exchange( 0, std::memory_order_acq_rel ) + s_rawMouse.wheelRemainder;
+		const int wheelSteps = rawWheel / WHEEL_DELTA;
+		s_rawMouse.wheelRemainder = rawWheel - wheelSteps * WHEEL_DELTA;
+		if( wheelSteps != 0 && numEvents < MAX_MOUSE_EVENTS )
+		{
+			mouseEvents[numEvents][0] = M_DELTAZ;
+			mouseEvents[numEvents][1] = wheelSteps;
+			numEvents++;
+
+			const int key = wheelSteps < 0 ? K_MWHEELDOWN : K_MWHEELUP;
+			const int iterations = abs( wheelSteps );
+			for( int w = 0; w < iterations; w++ )
+			{
+				Sys_QueEvent( SE_KEY, key, true, 0, NULL, 0 );
+				Sys_QueEvent( SE_KEY, key, false, 0, NULL, 0 );
+			}
+		}
+
+		return numEvents;
+	}
+
 	DWORD				dwElements;
 	HRESULT				hr;
 
