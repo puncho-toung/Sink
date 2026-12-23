@@ -30,6 +30,8 @@
 #include <string>
 #include <queue>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 #include <cstdio>
 
 #include "renderer/RenderCommon.h"

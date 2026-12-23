@@ -694,7 +694,7 @@ public:
 	idList<causticSurface_t, TAG_RENDER>		causticSurfaces;
 	// ---- END WP-J16 ----
 
-	// ---- WP-RR10 ( RR-D6 ): sparse per-world ellipsoid gore cutout pool (slot 0 = inactive sentinel) ----
+	// ---- WP-RR10 ( RR-D6 ): sparse per-world ellipsoid gore cutout pool (RenderWorld_wounds.cpp; slot 0 = inactive sentinel) ----
 	idList<gpuWoundRecord_t, TAG_RENDER>		entityWounds;
 	idList<int16, TAG_RENDER>					entityWoundSlot;	// indexed by entityHandle (-1 = unwounded)
 	idList<uint16, TAG_RENDER>					freeEntityWoundSlots;

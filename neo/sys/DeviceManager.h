@@ -28,20 +28,20 @@
 
 #include <atomic>
 
-#if USE_DX11 || USE_DX12
+#if ( defined( USE_DX11 ) && USE_DX11 ) || ( defined( USE_DX12 ) && USE_DX12 )
 	#include <DXGI.h>
 	#include <dxgi1_6.h>
 #endif
 
-#if USE_DX11
+#if defined( USE_DX11 ) && USE_DX11
 	#include <d3d11.h>
 #endif
 
-#if USE_DX12
+#if defined( USE_DX12 ) && USE_DX12
 	#include <d3d12.h>
 #endif
 
-#if USE_VK
+#if defined( USE_VK ) && USE_VK
 	#include <nvrhi/vulkan.h>
 #endif
 
@@ -69,12 +69,12 @@ struct DeviceCreationParameters
 	bool enableComputeQueue = false;
 	bool enableCopyQueue = false;
 
-#if _WIN32
+#if defined( _WIN32 )
 	HINSTANCE	hInstance;
 	HWND		hWnd;
 #endif
 
-#if USE_DX11 || USE_DX12
+#if ( defined( USE_DX11 ) && USE_DX11 ) || ( defined( USE_DX12 ) && USE_DX12 )
 	// Adapter to create the device on. Setting this to non-null overrides adapterNameSubstring.
 	// If device creation fails on the specified adapter, it will *not* try any other adapters.
 	IDXGIAdapter* adapter = nullptr;
@@ -96,12 +96,12 @@ struct DeviceCreationParameters
 	// and respond to DPI scale factor changes by resizing the backbuffer explicitly
 	bool enablePerMonitorDPI = false;
 
-#if USE_DX11 || USE_DX12
+#if ( defined( USE_DX11 ) && USE_DX11 ) || ( defined( USE_DX12 ) && USE_DX12 )
 	DXGI_USAGE swapChainUsage = DXGI_USAGE_SHADER_INPUT | DXGI_USAGE_RENDER_TARGET_OUTPUT;
 	D3D_FEATURE_LEVEL featureLevel = D3D_FEATURE_LEVEL_11_1;
 #endif
 
-#if USE_VK
+#if defined( USE_VK ) && USE_VK
 	std::vector<std::string> requiredVulkanInstanceExtensions;
 	std::vector<std::string> requiredVulkanDeviceExtensions;
 	std::vector<std::string> requiredVulkanLayers;
@@ -205,7 +205,7 @@ class DeviceManager
 public:
 	static DeviceManager* Create( nvrhi::GraphicsAPI api );
 
-#if USE_VK && defined( VULKAN_USE_PLATFORM_SDL )
+#if defined( USE_VK ) && USE_VK && defined( VULKAN_USE_PLATFORM_SDL )
 	// SRS - Helper method for creating SDL Vulkan surface within DeviceManager_VK()
 	VkResult CreateSDLWindowSurface( VkInstance instance, VkSurfaceKHR* surface );
 #endif

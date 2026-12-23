@@ -262,11 +262,11 @@ struct alignas( 16 ) gpuWoundRecord_t
 	idVec4	e0Row0;			// affine bind-pose -> ellipsoid 0 local X row
 	idVec4	e0Row1;			// affine bind-pose -> ellipsoid 0 local Y row
 	idVec4	e0Row2;			// affine bind-pose -> ellipsoid 0 local Z row
-	idVec4	e0Parms;		// ( cutoutBias, cullType, rimWidth, bloodRoughness )
+	idVec4	e0Parms;		// ( rimWidth, cutoutBias, cullType, bloodRoughness ) — matches wound_cutout.inc.hlsl
 	idVec4	e1Row0;			// affine bind-pose -> ellipsoid 1 local X row
 	idVec4	e1Row1;			// affine bind-pose -> ellipsoid 1 local Y row
 	idVec4	e1Row2;			// affine bind-pose -> ellipsoid 1 local Z row
-	idVec4	e1Parms;		// ( cutoutBias, cullType, rimWidth, bloodRoughness )
+	idVec4	e1Parms;		// ( rimWidth, cutoutBias, cullType, bloodRoughness ) — matches wound_cutout.inc.hlsl
 };
 static_assert( sizeof( gpuWoundRecord_t ) == 128, "gpuWoundRecord_t must stay 128 bytes to match HLSL StructuredBuffer stride" );
 
