@@ -1378,13 +1378,14 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		msaaSubviewRect.Union( rect );
 	}
 	msaaDepthOnlyEligible = false;
+	hdrDepthOnlyEligible = false;
+	// cleared as the frame's debug clear cleared _hdr where that is on ( r_clear, r_singleArea, r_showOverDraw ), else (0,0,0,1)
+	float clear[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+	const bool debugClear = R_DebugClearColor( clear );
+	const bool nonBlackDebugClear = debugClear && ( clear[0] != 0.0f || clear[1] != 0.0f || clear[2] != 0.0f );
 	if( msaaView )
 	{
 		globalFramebuffers.msaaFBO->Bind();
-		// cleared as the frame's debug clear cleared _hdr where that is on ( r_clear, r_singleArea, r_showOverDraw ), else (0,0,0,1)
-		float clear[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
-		const bool debugClear = R_DebugClearColor( clear );
-		const bool nonBlackDebugClear = debugClear && ( clear[0] != 0.0f || clear[1] != 0.0f || clear[2] != 0.0f );
 		if( ( !r_depthOnlyPrepass.GetBool() || msaaSeed ) && !nonBlackDebugClear )
 		{
 			clear[3] = 0.0f;
@@ -1409,6 +1410,25 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		msaaActive = true;
 		msaaDepthOnlyEligible = !msaaSeed && !nonBlackDebugClear;
 	}
+	else
+	{
+		// WP-RR5 Step 5B (RR-D2): capture-safe non-MSAA depth-only prepass into hdrDepthFBO
+		const bool hasSubview = ( numDrawSurfs > 0 && drawSurfs[0]->material->GetSort() == SS_SUBVIEW );
+		hdrDepthOnlyEligible = r_depthOnlyPrepass.GetBool()
+			&& globalFramebuffers.hdrDepthFBO != NULL
+			&& Framebuffer::GetActiveFramebuffer() == globalFramebuffers.hdrFBO
+			&& is3D
+			&& !_viewDef->isSubview
+			&& _viewDef->targetRender == NULL
+			&& ( _viewDef->renderView.rdflags & RDF_IRRADIANCE ) == 0
+			&& !bakeCaptureView
+			&& !hasSubview
+			&& !nonBlackDebugClear;
+		if( hdrDepthOnlyEligible )
+		{
+			GL_Clear( true, false, false, 0, 0.0f, 0.0f, 0.0f, 1.0f );
+		}
+	}
 	// ---- END TRACK J ----
 	const bool optStages = r_stagePassOptimize.GetBool();
 	const bool needGtaoGbuffer = r_useSSAO.GetBool() && gtaoPass != NULL && gtaoPass->IsValid()
@@ -1424,6 +1444,7 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 
 	FillDepthBufferFast( drawSurfs, numDrawSurfs );
 	msaaDepthOnlyEligible = false;
+	hdrDepthOnlyEligible = false;
 	if( msaaView && unlikely( skinProfileMode > 0 ) )
 	{
 		const uint64 msaaEndUs = Sys_Microseconds();

@@ -248,6 +248,7 @@ void idRenderBackend::Init()
 	msaaSubviewRect.Clear();
 	// ---- END TRACK J ----
 	msaaDepthOnlyEligible = false;
+	hdrDepthOnlyEligible = false;
 	swapchainNeedsBlit = false;
 	hiZCleared = false;
 	hiZForceAllMips = false;
