@@ -67,6 +67,7 @@ extern idCVar r_ssrRays;
 extern idCVar r_gtaoWeapon;
 extern idCVar r_joinDraws;
 extern idCVar r_depthOnlyPrepass;
+extern idCVar r_gbufferMergeDepth;
 extern idCVar r_coalescePostBlits;
 extern idCVar r_hiZFastDispatch;
 extern idCVar r_stagePassOptimize;

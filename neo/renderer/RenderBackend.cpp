@@ -66,6 +66,7 @@ idCVar r_joinDraws( "r_joinDraws", "1", CVAR_RENDERER | CVAR_BOOL, "draw neighbo
 
 // Wave 4 cvars ( default on, toggleable 0 for A/B and #off gates )
 idCVar r_depthOnlyPrepass( "r_depthOnlyPrepass", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 4 (M1/M2): draw MSAA Pass-1 and single-sampled Pass-2 opaque prepass on depth-only FBO with PS=nullptr, weapon-first" );
+idCVar r_gbufferMergeDepth( "r_gbufferMergeDepth", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-RR5 5C: merge single-sampled Pass-2 depth write into G-buffer normals pass under MSAA (keep 0 unless Gate RR5-3 proves net GPU-ms win)" );
 idCVar r_coalescePostBlits( "r_coalescePostBlits", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 4 (T4): coalesce redundant ldrImage->swapchain blits, guard ldrImage->postProcFBO copy, skip unscaled SS_SUBVIEW tonemap, and skip idle CRTPostProcess" );
 idCVar r_hiZFastDispatch( "r_hiZFastDispatch", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 4 (H1): fix per-pass Hi-Z dispatch scaling, clear _cszBuffer once per resize, and cap mips dynamically to actual consumers" );
 idCVar r_stagePassOptimize( "r_stagePassOptimize", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 4 (H2/H3/H4/H5/H7/H8a): skip redundant G-buffer clears/parms/passes, coalesce empty stage splits, pre-clear glow mask, and cache blood SSR matrices" );
@@ -1462,15 +1463,32 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	// Track B.1a: when G-buffer and motion vectors are not needed (and sampleRateShading is supported for per-sample fog),
 	// resolve conservative farthest depth from _msaaDepth instead of re-rasterizing Pass-2 geometry ----
 	bool msaaDepthResolved = false;
+	bool gbufferFilledInDepthPass = false;
 	if( msaaView )
 	{
 		msaaActive = false;
 		const bool motionWanted = MotionVectorsWanted();
 		const bool sampleRateOk = ( deviceManager != NULL && deviceManager->GetSampleRateShadingSupported() );
 		const bool allowDepthResolve = ( r_msaaDepthResolve.GetInteger() >= 1 ) && !needGbuffer && !motionWanted && sampleRateOk && ( r_showLightCount.GetInteger() == 0 );
+		const bool mergeDepthGbuffer = !allowDepthResolve
+			&& needGbuffer
+			&& r_gbufferMergeDepth.GetBool()
+			&& r_gbufferNormalFix.GetBool()
+			&& !ssrCensusView
+			&& !motionWanted
+			&& globalFramebuffers.geometryBufferFBO != NULL
+			&& globalFramebuffers.hdrDepthFBO != NULL
+			&& ( _viewDef->renderView.rdflags & ( RDF_NOAMBIENT | RDF_PROBECAPTURE ) ) == 0;
 		if( allowDepthResolve && MsaaResolveDepth( _viewDef ) )
 		{
 			msaaDepthResolved = true;
+		}
+		else if( mergeDepthGbuffer )
+		{
+			globalFramebuffers.hdrFBO->Bind();
+			ResetGraphicsStateCache();
+			FillDepthAndGbufferMerged( drawSurfs, numDrawSurfs );
+			gbufferFilledInDepthPass = true;
 		}
 		else
 		{
@@ -1635,25 +1653,28 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	}
 	if( needGbuffer )
 	{
-		//OPTICK_EVENT( "Render_GeometryBuffer" );
-		OPTICK_GPU_EVENT( "Render_GeometryBuffer" );
+		if( !gbufferFilledInDepthPass )
+		{
+			//OPTICK_EVENT( "Render_GeometryBuffer" );
+			OPTICK_GPU_EVENT( "Render_GeometryBuffer" );
 
-		// ---- TRACK K ( WP-K4 ): a census's counters, cleared right before the G-buffer that adds into them ----
-		if( ssrCensusView )
-		{
-			ssrCensusView = ssrPass->CensusBegin( commandList );
-			ResetGraphicsStateCache();
+			// ---- TRACK K ( WP-K4 ): a census's counters, cleared right before the G-buffer that adds into them ----
+			if( ssrCensusView )
+			{
+				ssrCensusView = ssrPass->CensusBegin( commandList );
+				ResetGraphicsStateCache();
+			}
+			// ---- TRACK K end ----
+			AmbientPass( drawSurfs, numDrawSurfs, true );
+			// ---- TRACK K ( WP-K4 ) ----
+			ssrRoughSurf = false;
+			if( ssrCensusView )
+			{
+				ssrPass->CensusEnd( commandList, tr.frameCount );
+				ssrCensusView = false;
+			}
+			// ---- TRACK K end ----
 		}
-		// ---- TRACK K end ----
-		AmbientPass( drawSurfs, numDrawSurfs, true );
-		// ---- TRACK K ( WP-K4 ) ----
-		ssrRoughSurf = false;
-		if( ssrCensusView )
-		{
-			ssrPass->CensusEnd( commandList, tr.frameCount );
-			ssrCensusView = false;
-		}
-		// ---- TRACK K end ----
 		// ---- WP-DEC1 / H5 ( Wave 3A ): stamp runtime decalNormals + H5 G-buffer stamps before GTAO and SSR read _currentNormals ----
 		RB_StampDecalNormals( drawSurfs, numDrawSurfs );
 		RB_RunH5GbufferStamps( _viewDef );

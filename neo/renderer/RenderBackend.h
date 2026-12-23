@@ -232,6 +232,8 @@ private:
 
 	void				FillDepthBufferGeneric( const drawSurf_t* const* drawSurfs, int numDrawSurfs );
 	void				FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSurfs );
+	void				FillDepthAndGbufferMerged( drawSurf_t** drawSurfs, int numDrawSurfs );
+	bool				GbufferOpaqueWillDraw( const drawSurf_t* surf, const idVec4& diffuseColor, const idVec4& specularColor );
 
 	void				T_BlendLight( const drawSurf_t* drawSurfs, const viewLight_t* vLight );
 	void				BlendLight( const drawSurf_t* drawSurfs, const drawSurf_t* drawSurfs2, const viewLight_t* vLight );
@@ -280,9 +282,9 @@ private:
 	// RB
 	void				AmbientPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, bool fillGbuffer,
 									 const int stereoEye = 0, const refractFilter_t refractFilter = REFRACT_FILTER_NONE,
-									 const bool openMainBlock = true );
+									 const bool openMainBlock = true, const bool mergeDepthWrite = false, const bool clearNormals = true );
 	bool				IsComplementVertexBlend( const idMaterial* mat, const float* regs, const idVec4& diffuseColor, const idVec4& specularColor );
-	void				SetGBufferInteractionState( const drawInteraction_t& din, bool gbufNormalFix, bool hasComplementBlend, int& gbufInteractionNum );
+	void				SetGBufferInteractionState( const drawInteraction_t& din, bool gbufNormalFix, bool hasComplementBlend, int& gbufInteractionNum, bool mergeDepthWrite = false, bool dualLayerSurf = false );
 
 	// ---- X0: renderer upgrade seams ----
 	bool				ForwardPass( const drawSurf_t* const* drawSurfs, int numDrawSurfs, bool translucent,
@@ -520,6 +522,9 @@ private:
 	// stack. Num() is the list's capacity: it grows by doubling and never shrinks. The two passes never run inside each
 	// other, and each has used the array before it returns
 	idList<const drawSurf_t*, TAG_RENDER>	perforatedScratch;
+	idList<const drawSurf_t*, TAG_RENDER>	gbufOpaqueScratch;
+	idList<const drawSurf_t*, TAG_RENDER>	nonGbufOpaqueScratch;
+	idList<const drawSurf_t*, TAG_RENDER>	nonGbufPerforatedScratch;
 
 	Framebuffer*					currentFrameBuffer;
 	Framebuffer*					lastFrameBuffer;
