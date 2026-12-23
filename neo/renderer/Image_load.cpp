@@ -310,7 +310,7 @@ int BitsForFormat( textureFormat_t format )
 		case FMT_Y16_X16:
 			return 32;
 		case FMT_R8F:
-			return 4;
+			return 8;
 		default:
 			assert( 0 );
 			return 0;
@@ -2261,6 +2261,11 @@ int idImage::StorageSize() const
 	{
 		baseSize *= 4;
 		baseSize /= 3;
+	}
+
+	if( opts.textureType == DTT_2D_ARRAY && opts.format != FMT_SHADOW_ARRAY )
+	{
+		baseSize *= ( size_t )( opts.arraySize > 0 ? opts.arraySize : 6 );
 	}
 
 	baseSize *= BitsForFormat( opts.format );

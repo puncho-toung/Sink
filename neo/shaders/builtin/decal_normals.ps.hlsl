@@ -53,6 +53,7 @@ struct PS_IN
 {
 	float4 position		: SV_Position;
 	float3 texcoord0	: TEXCOORD0_centroid;
+	float3 texcoord1	: TEXCOORD1_centroid;	// WP-RR11: must match gbuffer.vs.hlsl SPIR-V stage interface
 	float3 texcoord2	: TEXCOORD2_centroid;
 	float3 texcoord3	: TEXCOORD3_centroid;
 	float3 texcoord4	: TEXCOORD4_centroid;

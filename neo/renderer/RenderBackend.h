@@ -897,6 +897,13 @@ private:
 	bool							interactionLfParmsModified;
 	idVec4							fastPathSpecMod;
 	// ---- END TRACK L ----
+	// ---- WP-RR11: Decoupled sparse world-space splat atlas dummy stand-ins & active view bindings ----
+	nvrhi::TextureHandle			worldSplatDummyAtlas;
+	nvrhi::BufferHandle				worldSplatDummyTable;
+	nvrhi::ITexture*				worldSplatAtlasTex;
+	nvrhi::IBuffer*					worldSplatTileTableBuf;
+	bool							worldSplatActiveView;
+	// ---- END WP-RR11 ----
 	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): Kulla-Conty SSS profile table (64 B x 64 max, lazy, 0 B idle) ----
 	static const int				MAX_SSS_PROFILES = 64;
 	nvrhi::BufferHandle				sssProfilesBuffer;
@@ -1027,6 +1034,7 @@ private:
 public:
 
 	void				ResetPipelineCache();
+	void				InvalidateWorldSplatBindings( nvrhi::IResource* res );	// WP-RR11
 	void				SsrRtInvalidateWorld( const idRenderWorldLocal* world = NULL );
 	void				SsrRtInvalidateImages();
 	void				SsrRtInvalidateModel( uint64 modelId, uint32 geomGen );

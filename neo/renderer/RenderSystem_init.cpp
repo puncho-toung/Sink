@@ -803,6 +803,9 @@ void R_InitCommands()
 	cmdSystem->AddCommand( "editFxVolumes", ImGuiTools::Cmd_EditFxVolumes_f, CMD_FL_RENDERER | CMD_FL_TOOL, "toggles the in-game ImGui FX Volume live-tweaker" );
 	cmdSystem->AddCommand( "skinCensus", R_SkinCensus_f, CMD_FL_RENDERER, "prints skinning and animation telemetry census: skinCensus [reset|N]" );
 	cmdSystem->AddCommand( "frontendCensus", R_FrontendCensus_f, CMD_FL_RENDERER, "prints or resets WP-AD0 frontend cull/light/model census: frontendCensus [reset]" );
+	cmdSystem->AddCommand( "testWorldSplats", R_TestWorldSplats_f, CMD_FL_RENDERER | CMD_FL_CHEAT, "WP-RR11: project N organic world-atlas splats onto nearby surfaces: testWorldSplats <count> [type 0..7]" );
+	cmdSystem->AddCommand( "clearWorldSplats", R_ClearWorldSplats_f, CMD_FL_RENDERER | CMD_FL_CHEAT, "WP-RR11: clear all world-atlas splats" );
+	cmdSystem->AddCommand( "worldSplatInfo", R_WorldSplatInfo_f, CMD_FL_RENDERER, "WP-RR11: print world-atlas splat tile, page, upload, and RLE telemetry" );
 	R_LightListInitCommands();		// F1: the light lists' commands
 }
 

@@ -175,6 +175,10 @@ public:
 	byte				coverageThreshold;	// M3: quantised constant alphaTest threshold (0 = off / expression)
 	bool				mipFilter;			// true when resolved under image_mipFilter != 0
 	// ---- END MS ----
+	// ---- WP-RR11: dynamic R8_UNORM 2D-array atlas support (in-memory only, 0 .bimage change) ----
+	int					arraySize;			// slice count for DTT_2D_ARRAY (0 = default 6 for shadow arrays)
+	bool				isDynamic;			// ShaderResource initialState + keepInitialState for frequent SubImageUpload
+	// ---- END WP-RR11 ----
 };
 
 /*
@@ -198,6 +202,8 @@ ID_INLINE idImageOpts::idImageOpts()
 	readback		= false;
 	isRenderTarget	= false;
 	isUAV			= false;
+	arraySize		= 0;
+	isDynamic		= false;
 }
 
 /*
@@ -819,6 +825,7 @@ public:
 	idImage*			randomImage256;
 	idImage*			blueNoiseImage256;
 	idImage*			woundCutoutMaskImage;			// WP-RR10: procedural 256x256 radial splatter heightfield for ellipsoid gore cutouts
+	idImage*			worldSplatDetailImage;			// WP-RR11: 256x256 tileable organic edge breakup + micro-fleck detail mask
 	idImage*			currentRenderHDRImage;
 	idImage*			ldrImage;						// tonemapped result which can be used for further post processing
 	idImage*			taaMotionVectorsImage;			// motion vectors for TAA projection

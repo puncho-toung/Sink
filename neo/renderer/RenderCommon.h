@@ -728,7 +728,8 @@ struct viewEntity_t
 	// tic may free while this frame waits for the back end. In the padding after the bools
 	byte					xrayIndex;
 	bool					isBeamOrMd3;			// WP-E1 (Wave 2C): legacy beam/MD3 entities reuse parms 8..11; ignore parm10 bake boost
-	uint16					woundSlot;				// WP-RR10 (RR-D6): copied from entityDef->woundSlot in R_AddSingleModel (0 = unwounded; fits in 3-byte pad before modelDepthHack)
+	bool					hasWorldSplats;			// WP-RR11: entity overlaps a splatted portal area (packs with isBeamOrMd3 + woundSlot -> 0 B growth)
+	uint16					woundSlot;				// WP-RR10 (RR-D6): copied from entityDef->woundSlot in R_AddSingleModel (0 = unwounded; packs in 4B word before modelDepthHack)
 	float					modelDepthHack;
 	uint32					pbrStatusPacked;		// WP-RR1 (T1.8 / RR-D6): copied from entityDef->pbrStatusPacked in R_AddSingleModel
 

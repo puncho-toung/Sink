@@ -43,6 +43,13 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #if MS_LIVE
 #include "material_slots.inc.hlsl"
 #include "wound_cutout.inc.hlsl"
+#if SSR_CENSUS
+#define WORLD_SPLAT_SRV_SET 4
+#else
+#define WORLD_SPLAT_SRV_SET 3
+#endif
+#define WORLD_SPLAT_OWN_SAMPLERS 1
+#include "world_splat.inc.hlsl"
 #endif
 #if defined( USE_FLOWMAP ) && USE_FLOWMAP
 #include "flowmap.inc.hlsl"
@@ -228,13 +235,13 @@ void main( PS_IN fragment, out PS_OUT result )
 #if SSR_CENSUS
 	// a census draws every lit material: only a tagged one in a view that traces ( or an opaque PPR surface ) writes its roughness ( rpLocalLightOrigin.z / .w ),
 	// every other keeps the plain program's 1, so a census frame's alpha is the frame's as without it
-	const float alphaOut = ( pc.rpLocalLightOrigin.z > 0.5 || pc.rpLocalLightOrigin.w > 0.5 ) ? gbufRoughness : 1.0;
+	float alphaOut = ( pc.rpLocalLightOrigin.z > 0.5 || pc.rpLocalLightOrigin.w > 0.5 ) ? gbufRoughness : 1.0;
 #elif MS_LIVE
 	// WP-RR10: rpLocalLightOrigin.z < -1.5 = depth-hacked non-SSR (1.0); < -0.5 = non-SSR matte promoted for wound/flowmap (matte 1.0 except wet-blood rim); >= -0.5 = real SSR/PPR
-	const float alphaOut = ( pc.rpLocalLightOrigin.z < -1.5 ) ? 1.0
+	float alphaOut = ( pc.rpLocalLightOrigin.z < -1.5 ) ? 1.0
 		: ( ( pc.rpLocalLightOrigin.z < -0.5 ) ? lerp( 1.0, woundBloodRoughness, woundBloodMask ) : gbufRoughness );
 #else
-	const float alphaOut = gbufRoughness;
+	float alphaOut = gbufRoughness;
 #endif
 
 	float3 globalNormal;
@@ -257,6 +264,35 @@ void main( PS_IN fragment, out PS_OUT result )
 		globalNormal.x = dot3( localNormal, fragment.texcoord4.xyz );
 		globalNormal.y = dot3( localNormal, fragment.texcoord5.xyz );
 		globalNormal.z = dot3( localNormal, fragment.texcoord6.xyz );
+
+#if MS_LIVE
+		// WP-RR11: sparse world-splat meniscus normal & roughness override (0 cost when rpShading.z bit 15 is 0)
+		[branch]
+		if( ( shadingSwitches & 32768u ) != 0u )
+		{
+			const float gn2 = dot( globalNormal, globalNormal );
+			const float3 unitN = ( gn2 > 1e-12 ) ? ( globalNormal * rsqrt( gn2 ) ) : float3( 0.0, 0.0, 1.0 );
+			const float3 rawSplatNg = float3( fragment.texcoord4.z, fragment.texcoord5.z, fragment.texcoord6.z );
+			const float splatNg2 = dot( rawSplatNg, rawSplatNg );
+			const float3 splatNg = ( splatNg2 > 1e-12 ) ? ( rawSplatNg * rsqrt( splatNg2 ) ) : unitN;
+			WorldSplatSample ws;
+			if( WorldSplatEvaluate( fragment.texcoord7.xyz, splatNg, unitN, float3( 0.0, 0.0, 1.0 ), false, s_SplatClamp, s_SplatWrap, ws ) )
+			{
+				globalNormal = ws.normalWS;
+				unbentGlobalNormal = ws.normalWS;
+				gbufRoughness = lerp( gbufRoughness, ws.roughness, ws.thickness );
+				roughness = lerp( roughness, ws.roughness, ws.thickness );
+#if SSR_CENSUS
+				slotBaseColor = lerp( slotBaseColor, ws.albedo, ws.thickness );
+				slotMetallic = lerp( slotMetallic, 0.0, ws.thickness );
+				alphaOut = ( pc.rpLocalLightOrigin.z > 0.5 || pc.rpLocalLightOrigin.w > 0.5 ) ? gbufRoughness : lerp( 1.0, ws.roughness, ws.thickness );
+#else
+				alphaOut = ( pc.rpLocalLightOrigin.z < -1.5 ) ? 1.0
+					: ( ( pc.rpLocalLightOrigin.z < -0.5 ) ? lerp( alphaOut, ws.roughness, ws.thickness ) : gbufRoughness );
+#endif
+			}
+		}
+#endif
 
 		result.color.rgb = ( globalNormal.xyz * 0.5 + 0.5 ) * fragment.color.rgb;
 		const float pprBias = ( pc.rpLocalLightOrigin.w > 0.5 ) ? 2.0 : 0.0;
@@ -309,6 +345,31 @@ void main( PS_IN fragment, out PS_OUT result )
 				float3( fragment.texcoord4.y, fragment.texcoord5.y, fragment.texcoord6.y ),
 				anisoT, anisoB );
 			globalNormal = AnisoBentNormal( globalNormal, anisoT, anisoB, fixGlobalView, roughness, anisoAmt );
+		}
+
+		// WP-RR11: sparse world-splat meniscus normal & roughness override (0 cost when rpShading.z bit 15 is 0)
+		[branch]
+		if( ( shadingSwitches & 32768u ) != 0u )
+		{
+			const float3 rawSplatNg = float3( fragment.texcoord4.z, fragment.texcoord5.z, fragment.texcoord6.z );
+			const float splatNg2 = dot( rawSplatNg, rawSplatNg );
+			const float3 splatNg = ( splatNg2 > 1e-12 ) ? ( rawSplatNg * rsqrt( splatNg2 ) ) : globalNormal;
+			WorldSplatSample ws;
+			if( WorldSplatEvaluate( fixGlobalPosition, splatNg, globalNormal, fixGlobalView, false, s_SplatClamp, s_SplatWrap, ws ) )
+			{
+				globalNormal = ws.normalWS;
+				unbentGlobalNormal = ws.normalWS;
+				gbufRoughness = lerp( gbufRoughness, ws.roughness, ws.thickness );
+				roughness = lerp( roughness, ws.roughness, ws.thickness );
+#if SSR_CENSUS
+				slotBaseColor = lerp( slotBaseColor, ws.albedo, ws.thickness );
+				slotMetallic = lerp( slotMetallic, 0.0, ws.thickness );
+				alphaOut = ( pc.rpLocalLightOrigin.z > 0.5 || pc.rpLocalLightOrigin.w > 0.5 ) ? gbufRoughness : lerp( 1.0, ws.roughness, ws.thickness );
+#else
+				alphaOut = ( pc.rpLocalLightOrigin.z < -1.5 ) ? 1.0
+					: ( ( pc.rpLocalLightOrigin.z < -0.5 ) ? lerp( alphaOut, ws.roughness, ws.thickness ) : gbufRoughness );
+#endif
+			}
 		}
 #endif
 

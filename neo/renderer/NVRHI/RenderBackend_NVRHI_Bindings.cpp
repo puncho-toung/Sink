@@ -117,6 +117,14 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		uniformsBindingSetItem = nvrhi::BindingSetItem::PushConstants( 0, renderProgManager.layoutTypeAttributes[type].rpBufSize );
 	}
 
+	// WP-RR11: active world-splat atlas handles (always non-null, falling back to 1x1x1 / 32B dummies at 0 splats)
+	nvrhi::ITexture* splatAtlasTex = ( worldSplatAtlasTex != nullptr ) ? worldSplatAtlasTex : worldSplatDummyAtlas.Get();
+	nvrhi::IBuffer* splatTableBuf = ( worldSplatTileTableBuf != nullptr ) ? worldSplatTileTableBuf : worldSplatDummyTable.Get();
+	nvrhi::ITexture* splatDetailTex = ( globalImages->worldSplatDetailImage != nullptr && globalImages->worldSplatDetailImage->IsLoaded() )
+									  ? ( nvrhi::ITexture* )globalImages->worldSplatDetailImage->GetTextureID()
+									  : ( nvrhi::ITexture* )globalImages->whiteImage->GetTextureID();
+	nvrhi::ISampler* splatWrapSampler = R_UsePixelatedLook() ? commonPasses.m_PointWrapSampler.Get() : commonPasses.m_AnisotropicWrapSampler.Get();
+
 	// WP-RR7 (R-13): O(1) switch jump table across all binding layouts
 	switch( type )
 	{
@@ -331,6 +339,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		auto& dualDesc = pendingBindingSetDescs[type];
 		CopyBindingSetDescInPlace( dualDesc[0], baseDesc[0] );
 		CopyBindingSetDescInPlace( dualDesc[2], baseDesc[2] );
+		CopyBindingSetDescInPlace( dualDesc[3], baseDesc[3] );
 		idImage* bumpA = GetImageAt( 0 ) ? GetImageAt( 0 ) : globalImages->flatNormalMap;
 		idImage* specA = GetImageAt( 1 ) ? GetImageAt( 1 ) : globalImages->defaultRmaoImage;
 		idImage* diffA = GetImageAt( 2 ) ? GetImageAt( 2 ) : globalImages->whiteImage;
@@ -388,6 +397,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		auto& flowDesc = pendingBindingSetDescs[type];
 		CopyBindingSetDescInPlace( flowDesc[0], baseDesc[0] );
 		CopyBindingSetDescInPlace( flowDesc[2], baseDesc[2] );
+		CopyBindingSetDescInPlace( flowDesc[3], baseDesc[3] );
 		idImage* bumpA = GetImageAt( 0 ) ? GetImageAt( 0 ) : globalImages->flatNormalMap;
 		idImage* specA = GetImageAt( 1 ) ? GetImageAt( 1 ) : globalImages->defaultRmaoImage;
 		idImage* diffA = GetImageAt( 2 ) ? GetImageAt( 2 ) : globalImages->whiteImage;
@@ -597,8 +607,6 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	// ---- END WP-J15 & WP-J25 ----
 
 	case BINDING_LAYOUT_DEFAULT:
-	case BINDING_LAYOUT_GBUFFER:
-	case BINDING_LAYOUT_GBUFFER_WINDSWAY:
 	case BINDING_LAYOUT_TEXTURE:
 	case BINDING_LAYOUT_TEXTURE_WINDSWAY:
 	case BINDING_LAYOUT_TEXGEN:
@@ -643,8 +651,87 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		}
 	}
 	break;
-	case BINDING_LAYOUT_DEFAULT_SKINNED:
+	case BINDING_LAYOUT_GBUFFER:
+	case BINDING_LAYOUT_GBUFFER_WINDSWAY:
 	case BINDING_LAYOUT_GBUFFER_SKINNED:
+	{
+		if( type == BINDING_LAYOUT_GBUFFER_SKINNED )
+		{
+			if( desc[0].bindings.empty() )
+			{
+				desc[0].bindings =
+				{
+					uniformsBindingSetItem,
+					nvrhi::BindingSetItem::StructuredBuffer_SRV( 11, currentJointBuffer, nvrhi::Format::UNKNOWN, jointBufferRange )
+				};
+			}
+			else
+			{
+				auto& bindings = desc[0].bindings;
+				bindings[0] = uniformsBindingSetItem;
+				bindings[1].resourceHandle = currentJointBuffer;
+				bindings[1].range = jointBufferRange;
+			}
+		}
+		else
+		{
+			if( desc[0].bindings.empty() )
+			{
+				desc[0].bindings = { uniformsBindingSetItem };
+			}
+			else
+			{
+				desc[0].bindings[0] = uniformsBindingSetItem;
+			}
+		}
+
+		if( desc[1].bindings.empty() )
+		{
+			desc[1].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 0, ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID() )
+			};
+		}
+		else
+		{
+			desc[1].bindings[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+		}
+
+		if( desc[2].bindings.empty() )
+		{
+			desc[2].bindings =
+			{
+				nvrhi::BindingSetItem::Sampler( 0, ( nvrhi::ISampler* )GetImageAt( 0 )->GetSampler( samplerCache ) )
+			};
+		}
+		else
+		{
+			desc[2].bindings[0].resourceHandle = ( nvrhi::ISampler* )GetImageAt( 0 )->GetSampler( samplerCache );
+		}
+
+		// WP-RR11: Set 3 worldSplatLayout (t39 atlas array, t40 tile table, t41 detail mask, s7 clamp, s8 wrap)
+		if( desc[3].bindings.empty() )
+		{
+			desc[3].bindings =
+			{
+				nvrhi::BindingSetItem::Texture_SRV( 39, splatAtlasTex ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 40, splatTableBuf ),
+				nvrhi::BindingSetItem::Texture_SRV( 41, splatDetailTex ),
+				nvrhi::BindingSetItem::Sampler( 7, commonPasses.m_LinearClampSampler ),
+				nvrhi::BindingSetItem::Sampler( 8, splatWrapSampler )
+			};
+		}
+		else
+		{
+			desc[3].bindings[0].resourceHandle = splatAtlasTex;
+			desc[3].bindings[1].resourceHandle = splatTableBuf;
+			desc[3].bindings[2].resourceHandle = splatDetailTex;
+			desc[3].bindings[3].resourceHandle = commonPasses.m_LinearClampSampler;
+			desc[3].bindings[4].resourceHandle = splatWrapSampler;
+		}
+	}
+	break;
+	case BINDING_LAYOUT_DEFAULT_SKINNED:
 	case BINDING_LAYOUT_TEXTURE_SKINNED:
 	case BINDING_LAYOUT_DEBUG_SKINNED:
 	{
@@ -951,7 +1038,10 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 				nvrhi::BindingSetItem::Texture_SRV( 12, (nvrhi::ITexture* )GetImageAt( 12 )->GetTextureID() ),
 				nvrhi::BindingSetItem::Texture_SRV( 13, (nvrhi::ITexture* )GetImageAt( 13 )->GetTextureID() ),	
 				nvrhi::BindingSetItem::Texture_SRV( 14, (nvrhi::ITexture* )GetImageAt( 14 )->GetTextureID() ),
-				nvrhi::BindingSetItem::Texture_SRV( 25, brdfConeLut ? brdfConeLut : froxelDummyVolume )
+				nvrhi::BindingSetItem::Texture_SRV( 25, brdfConeLut ? brdfConeLut : froxelDummyVolume ),
+				nvrhi::BindingSetItem::Texture_SRV( 39, splatAtlasTex ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 40, splatTableBuf ),
+				nvrhi::BindingSetItem::Texture_SRV( 41, splatDetailTex )
 			};
 		}
 		else
@@ -966,6 +1056,9 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[2].bindings[7].resourceHandle = ( nvrhi::ITexture*)GetImageAt( 13 )->GetTextureID();	
 			desc[2].bindings[8].resourceHandle = ( nvrhi::ITexture*)GetImageAt( 14 )->GetTextureID();	
 			desc[2].bindings[9].resourceHandle = brdfConeLut ? brdfConeLut : froxelDummyVolume;
+			desc[2].bindings[10].resourceHandle = splatAtlasTex;
+			desc[2].bindings[11].resourceHandle = splatTableBuf;
+			desc[2].bindings[12].resourceHandle = splatDetailTex;
 		}
 
 		if( R_UsePixelatedLook() )
@@ -1057,7 +1150,10 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 				nvrhi::BindingSetItem::Texture_SRV( 12, ( nvrhi::ITexture* )GetImageAt( 12 )->GetTextureID() ),
 				nvrhi::BindingSetItem::Texture_SRV( 13, ( nvrhi::ITexture* )GetImageAt( 13 )->GetTextureID() ),	
 				nvrhi::BindingSetItem::Texture_SRV( 14, ( nvrhi::ITexture* )GetImageAt( 14 )->GetTextureID() ),
-				nvrhi::BindingSetItem::Texture_SRV( 25, brdfConeLut ? brdfConeLut : froxelDummyVolume )
+				nvrhi::BindingSetItem::Texture_SRV( 25, brdfConeLut ? brdfConeLut : froxelDummyVolume ),
+				nvrhi::BindingSetItem::Texture_SRV( 39, splatAtlasTex ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 40, splatTableBuf ),
+				nvrhi::BindingSetItem::Texture_SRV( 41, splatDetailTex )
 			};
 		}
 		else
@@ -1072,6 +1168,9 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[2].bindings[7].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 13 )->GetTextureID();	
 			desc[2].bindings[8].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 14 )->GetTextureID();	
 			desc[2].bindings[9].resourceHandle = brdfConeLut ? brdfConeLut : froxelDummyVolume;
+			desc[2].bindings[10].resourceHandle = splatAtlasTex;
+			desc[2].bindings[11].resourceHandle = splatTableBuf;
+			desc[2].bindings[12].resourceHandle = splatDetailTex;
 		}
 
 		if( R_UsePixelatedLook() )
@@ -2279,7 +2378,10 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 				nvrhi::BindingSetItem::Texture_SRV( 24, R_ShadowCacheAtlasTexture() ),
 				nvrhi::BindingSetItem::StructuredBuffer_SRV( 28, lightFroxelRows ),
 				nvrhi::BindingSetItem::Texture_SRV( 29, lightFroxelAtlas ),
-				nvrhi::BindingSetItem::Texture_SRV( 25, brdfConeLut ? brdfConeLut : froxelDummyVolume )
+				nvrhi::BindingSetItem::Texture_SRV( 25, brdfConeLut ? brdfConeLut : froxelDummyVolume ),
+				nvrhi::BindingSetItem::Texture_SRV( 39, splatAtlasTex ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 40, splatTableBuf ),
+				nvrhi::BindingSetItem::Texture_SRV( 41, splatDetailTex )
 			};
 		}
 		else
@@ -2310,6 +2412,9 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			bindings[20].resourceHandle = lightFroxelRows;
 			bindings[21].resourceHandle = lightFroxelAtlas;
 			bindings[22].resourceHandle = brdfConeLut ? brdfConeLut : froxelDummyVolume;
+			bindings[23].resourceHandle = splatAtlasTex;
+			bindings[24].resourceHandle = splatTableBuf;
+			bindings[25].resourceHandle = splatDetailTex;
 		}
 
 		if( R_UsePixelatedLook() )
@@ -2432,7 +2537,10 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 				nvrhi::BindingSetItem::Texture_SRV( 24, R_ShadowCacheAtlasTexture() ),
 				nvrhi::BindingSetItem::StructuredBuffer_SRV( 28, lightFroxelRows ),
 				nvrhi::BindingSetItem::Texture_SRV( 29, lightFroxelAtlas ),
-				nvrhi::BindingSetItem::Texture_SRV( 25, brdfConeLut ? brdfConeLut : froxelDummyVolume )
+				nvrhi::BindingSetItem::Texture_SRV( 25, brdfConeLut ? brdfConeLut : froxelDummyVolume ),
+				nvrhi::BindingSetItem::Texture_SRV( 39, splatAtlasTex ),
+				nvrhi::BindingSetItem::StructuredBuffer_SRV( 40, splatTableBuf ),
+				nvrhi::BindingSetItem::Texture_SRV( 41, splatDetailTex )
 			};
 		}
 		else
@@ -2463,6 +2571,9 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			bindings[20].resourceHandle = lightFroxelRows;
 			bindings[21].resourceHandle = lightFroxelAtlas;
 			bindings[22].resourceHandle = brdfConeLut ? brdfConeLut : froxelDummyVolume;
+			bindings[23].resourceHandle = splatAtlasTex;
+			bindings[24].resourceHandle = splatTableBuf;
+			bindings[25].resourceHandle = splatDetailTex;
 		}
 
 		if( R_UsePixelatedLook() )
@@ -2707,6 +2818,15 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 				nvrhi::BindingSetItem::RawBuffer_UAV( 0, ssrPass != NULL ? ssrPass->GetCensusBuffer() : NULL )
 			};
 		}
+		// WP-RR11: worldSplatLayout in Set 3 (SSR_GBUFFER*) or Set 4 (SSR_CENSUS*)
+		desc[census ? 4 : 3].bindings =
+		{
+			nvrhi::BindingSetItem::Texture_SRV( 39, splatAtlasTex ),
+			nvrhi::BindingSetItem::StructuredBuffer_SRV( 40, splatTableBuf ),
+			nvrhi::BindingSetItem::Texture_SRV( 41, splatDetailTex ),
+			nvrhi::BindingSetItem::Sampler( 7, commonPasses.m_LinearClampSampler ),
+			nvrhi::BindingSetItem::Sampler( 8, splatWrapSampler )
+		};
 	}
 	break;
 	// ---- TRACK K end ----

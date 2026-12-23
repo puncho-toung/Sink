@@ -918,6 +918,99 @@ static void R_CreateBlueNoise256Image( idImage* image, nvrhi::ICommandList* comm
 	image->GenerateImage( ( byte* )data, BLUENOISE_TEX_WIDTH, BLUENOISE_TEX_HEIGHT, TF_NEAREST, TR_REPEAT, TD_LOOKUP_TABLE_RGBA, commandList );
 }
 
+// WP-RR11: seamlessly tileable 256x256 procedural organic detail mask for world-atlas splats.
+// R,G = micro-surface variation & parallax fleck offset; B = interior speckle/bubble mask; A = organic edge breakup mask.
+static float R_WorldSplatHash2D( int ix, int iy, int period, uint32 seed )
+{
+	int wx = ix % period;
+	if( wx < 0 )
+	{
+		wx += period;
+	}
+	int wy = iy % period;
+	if( wy < 0 )
+	{
+		wy += period;
+	}
+	uint32 h = ( uint32 )wx * 374761393u + ( uint32 )wy * 668265263u + seed * 1442695041u;
+	h = ( h ^ ( h >> 13u ) ) * 1274126177u;
+	h ^= ( h >> 16u );
+	return ( float )( h & 0x00ffffffu ) * ( 1.0f / 16777215.0f );
+}
+
+static float R_WorldSplatTileValueNoise( float u, float v, int period, uint32 seed )
+{
+	const float fu = u * ( float )period;
+	const float fv = v * ( float )period;
+	const int x0 = ( int )idMath::Floor( fu );
+	const int y0 = ( int )idMath::Floor( fv );
+	const float tx = fu - ( float )x0;
+	const float ty = fv - ( float )y0;
+	const float sx = tx * tx * ( 3.0f - 2.0f * tx );
+	const float sy = ty * ty * ( 3.0f - 2.0f * ty );
+
+	const float v00 = R_WorldSplatHash2D( x0,     y0,     period, seed );
+	const float v10 = R_WorldSplatHash2D( x0 + 1, y0,     period, seed );
+	const float v01 = R_WorldSplatHash2D( x0,     y0 + 1, period, seed );
+	const float v11 = R_WorldSplatHash2D( x0 + 1, y0 + 1, period, seed );
+
+	const float a = v00 + ( v10 - v00 ) * sx;
+	const float b = v01 + ( v11 - v01 ) * sx;
+	return a + ( b - a ) * sy;
+}
+
+static float R_WorldSplatTileFbm( float u, float v, uint32 seed )
+{
+	float sum = 0.0f;
+	float amp = 0.50f;
+	float norm = 0.0f;
+	int period = 4;
+	for( int oct = 0; oct < 5; ++oct )
+	{
+		sum += amp * R_WorldSplatTileValueNoise( u, v, period, seed + ( uint32 )oct * 17u );
+		norm += amp;
+		amp *= 0.50f;
+		period <<= 1;
+	}
+	return sum / norm;
+}
+
+static void R_CreateWorldSplatDetailImage( idImage* image, nvrhi::ICommandList* commandList )
+{
+	static const int SPLAT_DETAIL_SIZE = 256;
+	idTempArray<byte> data( SPLAT_DETAIL_SIZE * SPLAT_DETAIL_SIZE * 4 );
+
+	for( int y = 0; y < SPLAT_DETAIL_SIZE; ++y )
+	{
+		const float v = ( float )y / ( float )SPLAT_DETAIL_SIZE;
+		for( int x = 0; x < SPLAT_DETAIL_SIZE; ++x )
+		{
+			const float u = ( float )x / ( float )SPLAT_DETAIL_SIZE;
+
+			// Mild domain warp for organic fluid / spatter edge silhouette breakup
+			const float warpU = ( R_WorldSplatTileValueNoise( u, v, 8, 101u ) - 0.5f ) * 0.08f;
+			const float warpV = ( R_WorldSplatTileValueNoise( u, v, 8, 211u ) - 0.5f ) * 0.08f;
+			const float edgeFbm = R_WorldSplatTileFbm( u + warpU, v + warpV, 13u );
+			const float spatter = R_WorldSplatTileValueNoise( u, v, 32, 307u );
+			const float breakup = idMath::ClampFloat( 0.0f, 1.0f, edgeFbm * 0.78f + spatter * 0.22f );
+
+			// Micro-grain normal variation (RG) and coagulated interior parallax flecks (B)
+			const float grainX = R_WorldSplatTileFbm( u, v, 409u );
+			const float grainY = R_WorldSplatTileFbm( u, v, 521u );
+			const float fleckRaw = R_WorldSplatTileValueNoise( u, v, 48, 631u ) * R_WorldSplatTileValueNoise( u, v, 24, 733u );
+			const float fleck = idMath::ClampFloat( 0.0f, 1.0f, ( fleckRaw - 0.16f ) * 2.6f );
+
+			byte* dst = &data[ ( y * SPLAT_DETAIL_SIZE + x ) * 4 ];
+			dst[0] = ( byte )idMath::ClampInt( 0, 255, idMath::Ftoi( grainX * 255.0f + 0.5f ) );
+			dst[1] = ( byte )idMath::ClampInt( 0, 255, idMath::Ftoi( grainY * 255.0f + 0.5f ) );
+			dst[2] = ( byte )idMath::ClampInt( 0, 255, idMath::Ftoi( fleck * 255.0f + 0.5f ) );
+			dst[3] = ( byte )idMath::ClampInt( 0, 255, idMath::Ftoi( breakup * 255.0f + 0.5f ) );
+		}
+	}
+
+	image->GenerateImage( data.Ptr(), SPLAT_DETAIL_SIZE, SPLAT_DETAIL_SIZE, TF_LINEAR, TR_REPEAT, TD_LOOKUP_TABLE_RGBA, commandList );
+}
+
 
 static void R_CreateHeatmap5ColorsImage( idImage* image, nvrhi::ICommandList* commandList )
 {
@@ -1221,6 +1314,7 @@ void idImageManager::CreateIntrinsicImages()
 	randomImage256 = globalImages->ImageFromFunction( "_random256", R_CreateRandom256Image );
 	blueNoiseImage256 = globalImages->ImageFromFunction( "_blueNoise256", R_CreateBlueNoise256Image );
 	woundCutoutMaskImage = globalImages->ImageFromFunction( "_woundCutoutMask", R_CreateWoundCutoutMaskImage );
+	worldSplatDetailImage = globalImages->ImageFromFunction( "_worldSplatDetail", R_CreateWorldSplatDetailImage );
 
 	currentRenderHDRImage = globalImages->ImageFromFunction( "_currentRenderHDR", R_HDR_RGBA16FImage_ResNative_MSAAOpt );
 	ldrImage = globalImages->ImageFromFunction( "_currentRenderLDR", R_LdrNativeImage );
