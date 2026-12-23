@@ -38,6 +38,7 @@ If you have questions concerning this license or the applicable additional terms
 #define DINPUT_BUFFERSIZE           256
 
 idCVar in_rawMouse( "in_rawMouse", "1", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL, "Use WM_INPUT + batched GetRawInputBuffer mouse input (0 = legacy DirectInput8)" );
+idCVar in_rawMouseDebug( "in_rawMouseDebug", "0", CVAR_SYSTEM | CVAR_BOOL, "Log diagnostic RawInput Win32 message-pump lag warnings when >100 ms" );
 
 // WP-RR8 (T1.2): Lock-free RawInput mouse accumulator & monotonic button-press counters
 namespace
@@ -67,6 +68,7 @@ namespace
 		uint32					maxBatchPackets = 0;
 		uint64					pumpLagWarnings = 0;
 		DWORD					lastLagWarnTick = 0;
+		DWORD					activateTick = 0;
 
 		rawMouseState_t()
 		{
@@ -219,18 +221,26 @@ void IN_HandleRawInputMessage( LPARAM lParam )
 		return;
 	}
 
-	// Detect Win32 message-pump starvation (>30 ms lag from kernel enqueue to dispatch)
-	const DWORD nowTick = GetTickCount();
-	const DWORD msgTime = GetMessageTime();
-	const DWORD lagMs = nowTick - msgTime;
-	if( lagMs > 30 && lagMs < 60000 )
+	// Detect severe Win32 message-pump starvation (>100 ms lag from kernel enqueue to dispatch)
+	// while actively grabbed and past the post-grab/map-load grace period. Avoid <100 ms thresholds
+	// because GetTickCount() has 15.625 ms granularity (two ticks = 31 ms on a normal 60 Hz frame).
+	if( win32.mouseGrabbed && win32.activeApp )
 	{
-		s_rawMouse.pumpLagWarnings++;
-		if( nowTick - s_rawMouse.lastLagWarnTick >= 500 )
+		const DWORD nowTick = GetTickCount();
+		if( nowTick - s_rawMouse.activateTick >= 500 )
 		{
-			s_rawMouse.lastLagWarnTick = nowTick;
-			common->DPrintf( "in_rawMouse: Win32 message-pump lag %u ms (total lag events: %llu)\n",
-							 ( unsigned int )lagMs, ( unsigned long long )s_rawMouse.pumpLagWarnings );
+			const DWORD msgTime = GetMessageTime();
+			const DWORD lagMs = nowTick - msgTime;
+			if( lagMs > 100 && lagMs < 60000 )
+			{
+				s_rawMouse.pumpLagWarnings++;
+				if( in_rawMouseDebug.GetBool() && nowTick - s_rawMouse.lastLagWarnTick >= 500 )
+				{
+					s_rawMouse.lastLagWarnTick = nowTick;
+					common->DPrintf( "in_rawMouse: Win32 message-pump lag %u ms (total lag events: %llu)\n",
+									 ( unsigned int )lagMs, ( unsigned long long )s_rawMouse.pumpLagWarnings );
+				}
+			}
 		}
 	}
 
@@ -602,6 +612,7 @@ void IN_ActivateMouse()
 		IN_UpdateRawMouseClip();
 		IN_DrainRawInputBuffer();
 		IN_ResetRawMouseState();
+		s_rawMouse.activateTick = GetTickCount();
 		return;
 	}
 
@@ -1040,15 +1051,9 @@ void Sys_DrainRawMouseInput()
 		return;
 	}
 
-	// Pull only WM_INPUT messages so window/paint/timer callbacks never re-enter common->Frame().
-	MSG msg;
-	int drainedMsgs = 0;
-	while( drainedMsgs < 64 && PeekMessage( &msg, win32.hWnd, WM_INPUT, WM_INPUT, PM_REMOVE ) )
-	{
-		DispatchMessage( &msg );
-		drainedMsgs++;
-	}
-
+	// Drain queued RawInput reports directly from the kernel via GetRawInputBuffer without calling
+	// PeekMessage/DispatchMessage, which can synchronously dispatch inter-thread QS_SENDMESSAGE
+	// traffic and stall the main thread mid-frame.
 	IN_DrainRawInputBuffer();
 }
 

@@ -827,6 +827,26 @@ void R_BakeEnd( bool printStages )
 	memset( bake, 0, sizeof( *bake ) );
 
 	tr.bake = NULL;
+
+	extern void R_NoteBakeCompleted();
+	R_NoteBakeCompleted();
+}
+
+static uint64 g_bakeCompletedCount = 0;
+
+void R_NoteBakeCompleted()
+{
+	g_bakeCompletedCount++;
+}
+
+bool R_IsTakingEnvprobe()
+{
+	return tr.takingEnvprobe;
+}
+
+uint64 R_GetBakeCount()
+{
+	return g_bakeCompletedCount;
 }
 
 // RA2-04: idCommonLocal::Frame's catch, after an error unwound a command; nothing to do unless a bake was running

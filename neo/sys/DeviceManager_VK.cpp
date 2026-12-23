@@ -71,6 +71,7 @@ idCVar r_vkEmulateVendor( "r_vkEmulateVendor", "0", CVAR_RENDERER | CVAR_INTEGER
 
 extern idCVar com_noSleep;
 extern idCVar com_fixedTic;
+extern bool R_IsTakingEnvprobe();
 
 // Define the Vulkan dynamic dispatcher - this needs to occur in exactly one cpp file in the program.
 VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
@@ -411,9 +412,9 @@ private:
 				const int vrrMode = r_vrrPacing.GetInteger();
 				if( vrrMode > 0 )
 				{
-					// WP-RR8 (T1.4): eImmediate for uncapped & VRR-paced modes; eMailbox for fixed-refresh paced modes
+					// WP-RR8 (T1.4): eImmediate for uncapped, probe-baking & VRR-paced modes; eMailbox for fixed-refresh paced modes
 					const bool isVrr = ( vrrMode == 2 ) || ( vrrMode == 1 && glConfig.displayIsVRR );
-					const bool isUncapped = com_noSleep.GetBool() || ( com_fixedTic.GetInteger() > 0 );
+					const bool isUncapped = com_noSleep.GetBool() || ( com_fixedTic.GetInteger() > 0 ) || R_IsTakingEnvprobe();
 					if( isVrr || isUncapped )
 					{
 						preferMailbox = false;

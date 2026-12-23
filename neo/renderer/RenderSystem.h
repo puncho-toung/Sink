@@ -744,6 +744,8 @@ void	R_GetHitchCounters( renderHitchCounters_t& out );
 void	R_NotePipelineCompile( uint64 compileUs );
 void	R_NoteVmaAlloc();
 void	R_NoteGpuTexAlloc();
+bool	R_IsTakingEnvprobe();
+uint64	R_GetBakeCount();
 // ---- END WP-RR8 ----
 
 #endif /* !__RENDERER_H__ */

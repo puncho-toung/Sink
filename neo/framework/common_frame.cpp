@@ -34,6 +34,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "Common_local.h"
 #include "Prefetch.h"
 #include "../renderer/Image.h"
+#include "../sys/DeviceManager.h"
 #include "../imgui/SystemOptionsPanel.h"
 #if defined( USE_SOUND_MIXER )
 #include "../tools/imgui/soundeditor/SoundEditor.h"	//puncho - DLE r3 (AXDLEBR-5, -8): the sound editor's frame boundary
@@ -103,7 +104,9 @@ idCVar timescale( "timescale", "1", CVAR_SYSTEM | CVAR_FLOAT, "Number of game fr
 idCVar com_hitchThresholdMs( "com_hitchThresholdMs", "40.0", CVAR_SYSTEM | CVAR_FLOAT | CVAR_NOCHEAT, "Log counter-delta autopsy whenever a frame exceeds this duration in ms (0 = off)" );
 
 extern idCVar r_vrrPacing;
+extern idCVar r_swapInterval;
 extern glconfig_t glConfig;
+extern DeviceManager* deviceManager;
 
 extern idCVar com_transitionOverlayMs;	// Common_load.cpp
 
@@ -224,6 +227,7 @@ struct hitchFrameSnapshot_t
 	uint64	vmaAllocs;
 	uint64	gpuTexAllocs;
 	uint64	frontendJobWaitUs;
+	uint64	bakeCount;
 	bool	mapSpawned;
 	bool	activeApp;
 	int		graceFrames;
@@ -1901,6 +1905,23 @@ void idCommonLocal::Frame()
 					s_pacerOriginUs = entryUs;
 					s_pacerDeadlineRelUs = 0.0;
 				}
+				else if( deviceManager != NULL
+						 && deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::D3D12
+						 && cvarSystem->GetCVarInteger( "r_dxMaxFrameLatency" ) > 0
+						 && r_swapInterval.GetInteger() == 2 && !glConfig.displayIsVRR && com_activeApp.GetBool()
+						 && displayHz >= 24.0 && targetHz >= displayHz - 0.5 && fabs( ts - 1.0 ) < 1e-4 )
+				{
+					// DX12 waitable swapchain VSync (r_swapInterval 2) at native fixed-refresh rate already paces
+					// every single frame cleanly to VBlank inside SwapCommandBuffers; Vulkan eFifo has no waitable
+					// frame-latency object and stays CPU-paced below to prevent 2-frame burst / 33 ms FIFO blocks.
+					numGameFrames = 1;
+					gameFrame++;
+					gameTimeResidual = 0;
+					s_gameTimeResidualUs = 0.0;
+					s_lastPacerMicroSec = entryUs;
+					s_pacerOriginUs = entryUs;
+					s_pacerDeadlineRelUs = 0.0;
+				}
 				else
 				{
 					const double realStepUs = periodUs / ts;
@@ -1908,19 +1929,21 @@ void idCommonLocal::Frame()
 
 					if( !com_noSleep.GetBool() )
 					{
-						s_pacerDeadlineRelUs += realStepUs;
 						const double nowRelUs = ( double )( entryUs - s_pacerOriginUs );
-						if( s_pacerDeadlineRelUs > nowRelUs )
+						if( nowRelUs > s_pacerDeadlineRelUs + Min( 2500.0, realStepUs * 0.20 ) )
+						{
+							// Previous frame overran past deadline (e.g. OS stall or heavy frame):
+							// re-anchor pacer phase so the next frame paces cleanly instead of a short catch-up burst.
+							s_pacerOriginUs = entryUs;
+							s_pacerDeadlineRelUs = 0.0;
+						}
+						s_pacerDeadlineRelUs += realStepUs;
+						const double curRelUs = ( double )( entryUs - s_pacerOriginUs );
+						if( s_pacerDeadlineRelUs > curRelUs )
 						{
 							const uint64 targetUs = s_pacerOriginUs + ( uint64 )llround( s_pacerDeadlineRelUs );
 							PacerSleepUntilUs( targetUs );
 							waitedForDeadline = true;
-						}
-						else if( nowRelUs - s_pacerDeadlineRelUs > realStepUs )
-						{
-							// Stall/overrun reset so future frames pace smoothly without burst catch-up.
-							s_pacerOriginUs = entryUs;
-							s_pacerDeadlineRelUs = 0.0;
 						}
 					}
 
@@ -2043,9 +2066,6 @@ void idCommonLocal::Frame()
 				}
 			}
 		}
-
-		// WP-RR8 (T1.2): Drain queued Win32 RawInput immediately after the frame pacer wakes.
-		Sys_DrainRawMouseInput();
 
 		// don't run any frames when paused
 		// RB: reset numGameFrames here so we use the sleep above
@@ -2321,12 +2341,15 @@ void idCommonLocal::Frame()
 			renderHitchCounters_t curRenderCounters = {};
 			R_GetHitchCounters( curRenderCounters );
 			const uint64 curFeWaitUs = ParallelJob_GetFrontendWaitMicroSec();
+			const uint64 curBakeCount = R_GetBakeCount();
 			const bool activeAppNow = com_activeApp.GetBool();
 			const float thresholdMs = com_hitchThresholdMs.GetFloat();
 			const bool loadingOrPaused = pauseGame || !mapSpawned || loadTransition != 0 || insideExecuteMapChange
-										 || loadGUI != NULL || LoadPacifierRunning() || loadPacifierBinarizeActive || !activeAppNow;
+										 || loadGUI != NULL || LoadPacifierRunning() || loadPacifierBinarizeActive || !activeAppNow
+										 || R_IsTakingEnvprobe();
 
-			if( !g_hitchSnap.valid || g_hitchSnap.mapSpawned != mapSpawned || g_hitchSnap.activeApp != activeAppNow || loadingOrPaused )
+			if( !g_hitchSnap.valid || g_hitchSnap.mapSpawned != mapSpawned || g_hitchSnap.activeApp != activeAppNow
+					|| g_hitchSnap.bakeCount != curBakeCount || loadingOrPaused )
 			{
 				g_hitchSnap.graceFrames = 3;
 			}
@@ -2372,6 +2395,7 @@ void idCommonLocal::Frame()
 			g_hitchSnap.vmaAllocs = curRenderCounters.vmaAllocs;
 			g_hitchSnap.gpuTexAllocs = curRenderCounters.gpuTexAllocs;
 			g_hitchSnap.frontendJobWaitUs = curFeWaitUs;
+			g_hitchSnap.bakeCount = curBakeCount;
 			g_hitchSnap.mapSpawned = mapSpawned;
 			g_hitchSnap.activeApp = activeAppNow;
 			g_hitchSnap.valid = true;
