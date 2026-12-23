@@ -285,11 +285,117 @@ void idImage::CopyDepthbuffer( int x, int y, int imageWidth, int imageHeight )
 /*
 ========================
 idImage::SubImageUpload
+WP-RR11: Full-slice writeTexture fast path + partial-rect transient staging copyTexture path.
+CRITICAL: Callers MUST NOT invoke this inside an active Vulkan/DX12 render pass.
 ========================
 */
 void idImage::SubImageUpload( int mipLevel, int x, int y, int z, int width, int height, const void* pic, nvrhi::ICommandList* commandList, int pixelPitch )
 {
-	assert( x >= 0 && y >= 0 && mipLevel >= 0 && width >= 0 && height >= 0 && mipLevel < opts.numLevels );
+	if( width <= 0 || height <= 0 || pic == NULL || !texture )
+	{
+		return;
+	}
+
+	assert( x >= 0 && y >= 0 && z >= 0 && mipLevel >= 0 && mipLevel < opts.numLevels );
+
+	const nvrhi::TextureDesc& desc = texture->getDesc();
+	const uint32 mipWidth = Max( 1u, desc.width >> mipLevel );
+	const uint32 mipHeight = Max( 1u, desc.height >> mipLevel );
+
+	if( ( uint32 )x >= mipWidth || ( uint32 )y >= mipHeight || ( uint32 )z >= desc.arraySize )
+	{
+		return;
+	}
+
+	const uint32 uploadW = Min( ( uint32 )width, mipWidth - ( uint32 )x );
+	const uint32 uploadH = Min( ( uint32 )height, mipHeight - ( uint32 )y );
+	if( uploadW == 0u || uploadH == 0u )
+	{
+		return;
+	}
+
+	const int srcWidthForPitch = ( pixelPitch > 0 ) ? pixelPitch : width;
+	const size_t srcRowPitch = ( size_t )GetRowPitch( opts.format, srcWidthForPitch );
+	if( srcRowPitch == 0 )
+	{
+		return;
+	}
+
+	nvrhi::CommandListHandle localCommandList;
+	nvrhi::ICommandList* cl = commandList;
+	if( cl == NULL )
+	{
+		localCommandList = deviceManager->GetDevice()->createCommandList();
+		cl = localCommandList.Get();
+		cl->open();
+	}
+
+	if( x == 0 && y == 0 && uploadW == mipWidth && uploadH == mipHeight )
+	{
+		// Full-slice fast path
+		cl->writeTexture( texture, ( uint32 )z, ( uint32 )mipLevel, pic, srcRowPitch );
+	}
+	else
+	{
+		// Partial-rect path via transient staging texture + copyTexture
+		nvrhi::TextureDesc stagingDesc;
+		stagingDesc.dimension = nvrhi::TextureDimension::Texture2D;
+		stagingDesc.width = uploadW;
+		stagingDesc.height = uploadH;
+		stagingDesc.depth = 1;
+		stagingDesc.arraySize = 1;
+		stagingDesc.mipLevels = 1;
+		stagingDesc.format = desc.format;
+		stagingDesc.debugName = "SubImageUploadStaging";
+
+		nvrhi::StagingTextureHandle staging = deviceManager->GetDevice()->createStagingTexture( stagingDesc, nvrhi::CpuAccessMode::Write );
+		if( staging )
+		{
+			size_t dstRowPitch = 0;
+			void* mapped = deviceManager->GetDevice()->mapStagingTexture( staging, nvrhi::TextureSlice(), nvrhi::CpuAccessMode::Write, &dstRowPitch );
+			if( mapped != NULL )
+			{
+				const nvrhi::FormatInfo& fmtInfo = nvrhi::getFormatInfo( desc.format );
+				const uint32 blockSize = Max( 1u, ( uint32 )fmtInfo.blockSize );
+				const uint32 bytesPerBlock = Max( 1u, ( uint32 )fmtInfo.bytesPerBlock );
+				const uint32 numBlocksX = ( uploadW + blockSize - 1u ) / blockSize;
+				const uint32 numBlocksY = ( uploadH + blockSize - 1u ) / blockSize;
+				const size_t copyRowBytes = ( size_t )numBlocksX * ( size_t )bytesPerBlock;
+
+				const byte* srcBytes = static_cast<const byte*>( pic );
+				byte* dstBytes = static_cast<byte*>( mapped );
+				for( uint32 row = 0; row < numBlocksY; ++row )
+				{
+					memcpy( dstBytes + ( size_t )row * dstRowPitch, srcBytes + ( size_t )row * srcRowPitch, copyRowBytes );
+				}
+				deviceManager->GetDevice()->unmapStagingTexture( staging );
+
+				nvrhi::TextureSlice dstSlice;
+				dstSlice.setOrigin( ( uint32 )x, ( uint32 )y, 0 )
+						.setSize( uploadW, uploadH, 1 )
+						.setMipLevel( ( uint32 )mipLevel )
+						.setArraySlice( ( uint32 )z );
+
+				nvrhi::TextureSlice srcSlice;
+				srcSlice.setOrigin( 0, 0, 0 )
+						.setSize( uploadW, uploadH, 1 )
+						.setMipLevel( 0 )
+						.setArraySlice( 0 );
+
+				cl->copyTexture( texture, dstSlice, staging, srcSlice );
+			}
+		}
+	}
+
+	if( localCommandList )
+	{
+		cl->close();
+		deviceManager->GetDevice()->executeCommandList( cl );
+	}
+	else
+	{
+		backEnd.ResetGraphicsStateCache();
+	}
 }
 
 /*
@@ -613,6 +719,13 @@ void idImage::AllocImage()
 		.setKeepInitialState( true );
 	}
 	// ---- END TRACK J ----
+	// ---- WP-RR11: dynamic sampled textures (world-splat atlas) rest as ShaderResource between passes ----
+	else if( opts.isDynamic )
+	{
+		textureDesc.setInitialState( nvrhi::ResourceStates::ShaderResource )
+		.setKeepInitialState( true );
+	}
+	// ---- END WP-RR11 ----
 
 	if( opts.textureType == DTT_2D )
 	{
@@ -626,7 +739,7 @@ void idImage::AllocImage()
 	else if( opts.textureType == DTT_2D_ARRAY )
 	{
 		textureDesc.setDimension( nvrhi::TextureDimension::Texture2DArray );
-		textureDesc.setArraySize( 6 );
+		textureDesc.setArraySize( opts.arraySize > 0 ? opts.arraySize : 6 );
 	}
 	else if( opts.textureType == DTT_2D_MULTISAMPLE )
 	{
@@ -635,7 +748,7 @@ void idImage::AllocImage()
 	}
 
 #if defined( USE_AMD_ALLOCATOR )
-	if( m_VmaAllocator )
+	if( m_VmaAllocator && !opts.isDynamic )
 	{
 		VkImageCreateInfo imageCreateInfo = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
 		imageCreateInfo.flags = ( opts.textureType == DTT_CUBIC ) ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;

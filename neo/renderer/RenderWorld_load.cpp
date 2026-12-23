@@ -57,6 +57,11 @@ void idRenderWorldLocal::FreeWorld()
 	R_LightSetsFree( this );
 	// ---- END TRACK J ----
 
+	// ---- WP-RR11: sparse world-space splat atlas ----
+	extern void R_WorldSplatsFree( idRenderWorldLocal* world );
+	R_WorldSplatsFree( this );
+	// ---- END WP-RR11 ----
+
 	// free all the portals and check light/model references
 	for( int i = 0; i < numPortalAreas; i++ )
 	{
@@ -1803,6 +1808,10 @@ void idRenderWorldLocal::FreeDefs()
 	{
 		memset( cullHot, 0, ( size_t )cullHotCap * sizeof( renderEntityCullHot_t ) );
 	}
+
+	// WP-RR11: retained-map reload clears active splats and areaHasSplats flags
+	extern void R_WorldSplatsClear( idRenderWorldLocal* world );
+	R_WorldSplatsClear( this );
 
 	// RB: free all envprobeDefs
 	for( int i = 0; i < envprobeDefs.Num(); i++ )

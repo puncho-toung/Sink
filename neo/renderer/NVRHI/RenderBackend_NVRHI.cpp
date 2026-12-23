@@ -238,6 +238,9 @@ void idRenderBackend::Init()
 	lightFroxelRows = nullptr;
 	lightFroxelAtlas = nullptr;
 	currentInteractionLightFroxelRow = 0;
+	worldSplatAtlasTex = nullptr;
+	worldSplatTileTableBuf = nullptr;
+	worldSplatActiveView = false;
 	bloomPass = nullptr;		// TRACK G: the bloom pass; GL_StartFrame makes it while r_bloom is on
 	supersamplePass = nullptr;	// TRACK J ( WP-J32 ): GL_StartFrame makes it while the images are above the window's size
 	ssrRtPass = nullptr;
@@ -466,6 +469,13 @@ void idRenderBackend::Shutdown()
 	lightFroxelRows = nullptr;
 	lightFroxelAtlas = nullptr;
 	currentInteractionLightFroxelRow = 0;
+	// ---- WP-RR11 ----
+	worldSplatDummyAtlas.Reset();
+	worldSplatDummyTable.Reset();
+	worldSplatAtlasTex = nullptr;
+	worldSplatTileTableBuf = nullptr;
+	worldSplatActiveView = false;
+	// ---- END WP-RR11 ----
 
 	// ---- TRACK T ( WP-T1 ) ----
 	softParticleParms.Reset();
@@ -1444,7 +1454,75 @@ void idRenderBackend::GL_StartFrame()
 		lightFroxelAtlas = lightFroxelDummyAtlas.Get();
 	}
 
+	// ---- WP-RR11: 1x1x1 R8_UNORM 2D array + 32 B tile table dummy stand-ins bound when 0 splats active ----
+	if( !worldSplatDummyAtlas )
+	{
+		nvrhi::TextureDesc sd;
+		sd.dimension = nvrhi::TextureDimension::Texture2DArray;
+		sd.width = 1;
+		sd.height = 1;
+		sd.arraySize = 1;
+		sd.mipLevels = 1;
+		sd.format = nvrhi::Format::R8_UNORM;
+		sd.initialState = nvrhi::ResourceStates::ShaderResource;
+		sd.keepInitialState = true;
+		sd.debugName = "WorldSplatDummyAtlas";
+		worldSplatDummyAtlas = deviceManager->GetDevice()->createTexture( sd );
+		const byte zeroTexel = 0;
+		commandList->writeTexture( worldSplatDummyAtlas, 0, 0, &zeroTexel, 1 );
+	}
+	if( !worldSplatDummyTable )
+	{
+		nvrhi::BufferDesc td;
+		td.byteSize = 32;
+		td.structStride = 32;
+		td.initialState = nvrhi::ResourceStates::ShaderResource;
+		td.keepInitialState = true;
+		td.debugName = "WorldSplatDummyTable";
+		worldSplatDummyTable = deviceManager->GetDevice()->createBuffer( td );
+		const byte zeroEntry[32] = {};
+		commandList->writeBuffer( worldSplatDummyTable, zeroEntry, sizeof( zeroEntry ) );
+	}
+	if( !worldSplatAtlasTex )
+	{
+		worldSplatAtlasTex = worldSplatDummyAtlas.Get();
+	}
+	if( !worldSplatTileTableBuf )
+	{
+		worldSplatTileTableBuf = worldSplatDummyTable.Get();
+	}
+	// ---- END WP-RR11 ----
+
 	// S6: start each frame's command list with clean cached graphics state
+	ResetGraphicsStateCache();
+}
+
+/*
+==================
+idRenderBackend::InvalidateWorldSplatBindings
+WP-RR11: Evict cached binding sets referencing a resizing/destroyed world-splat GPU resource.
+==================
+*/
+void idRenderBackend::InvalidateWorldSplatBindings( nvrhi::IResource* res )
+{
+	if( res == nullptr )
+	{
+		return;
+	}
+	bindingCache.EraseReferencing( res );
+	for( int i = 0; i < currentBindingSets.Num(); i++ )
+	{
+		currentBindingSets[i].Reset();
+	}
+	if( worldSplatAtlasTex == res )
+	{
+		worldSplatAtlasTex = worldSplatDummyAtlas.Get();
+	}
+	if( worldSplatTileTableBuf == res )
+	{
+		worldSplatTileTableBuf = worldSplatDummyTable.Get();
+	}
+	prevBindingLayoutType = -1;
 	ResetGraphicsStateCache();
 }
 

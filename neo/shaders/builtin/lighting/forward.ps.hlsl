@@ -46,6 +46,11 @@ If you have questions concerning this license or the applicable additional terms
 // ---- WP-BC7-SLOTS ( Stage 2 ): diffuseSlot / specSlot / blanket metallic, the _ext rows only ( no new permutation ) ----
 #if MS_LIVE
 #include "material_slots.inc.hlsl"
+#if !USE_TRANSLUCENT
+#define WORLD_SPLAT_SRV_SET 2
+#define WORLD_SPLAT_OWN_SAMPLERS 0
+#include "world_splat.inc.hlsl"
+#endif
 #endif
 // ---- END WP-BC7-SLOTS ----
 #include "emitter.inc.hlsl"	//puncho - reconcile: emitter in place of the math light
@@ -1082,7 +1087,7 @@ void main( PS_IN fragment, out PS_OUT result )
 #else
 	const float roughness = dlRawRoughness;
 #endif
-	const float glossiness = 1.0 - roughness;
+	float glossiness = 1.0 - roughness;
 
 	float3 kS = Fresnel_SchlickRoughness( specularColor, vDotN, roughness );
 	float3 kD = ( float3( 1.0, 1.0, 1.0 ) - kS );
@@ -1107,7 +1112,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float3 baseColor = diffuseMap;
 #endif
 	// ---- END MS ----
-	const float glossiness = 1.0 - roughness;
+	float glossiness = 1.0 - roughness;
 	float ao = specMapSRGB.b;
 
 	// the vast majority of real-world materials (anything not metal or gems) have F(0)
@@ -1125,6 +1130,55 @@ void main( PS_IN fragment, out PS_OUT result )
 	float3 kD = ( float3( 1.0, 1.0, 1.0 ) - kS );
 
 #endif // USE_DUAL_LAYER
+
+	// ---- WP-RR11: sparse world-space splat atlas evaluation (0 cost when rpShading.z bit 15 is 0) ----
+#if MS_LIVE && !USE_TRANSLUCENT
+	float3 worldSplatEmissive = float3( 0.0, 0.0, 0.0 );
+	float worldSplatThickness = 0.0;
+	float worldSplatRawRoughness = 1.0;
+	[branch]
+	if( ( shadingSwitches & 32768u ) != 0u )
+	{
+		WorldSplatSample ws;
+		if( WorldSplatEvaluate( globalPosition, Ng, globalNormal, globalView, true, s_LinearClamp, s_Material, ws ) )
+		{
+			worldSplatThickness = ws.thickness;
+			worldSplatRawRoughness = ws.roughness;
+			worldSplatEmissive = ws.emissive;
+
+			globalNormal = ws.normalWS;
+			reflectionVector = normalize( globalNormal * ( 2.0 * dot3( globalView, globalNormal ) ) - globalView );
+			vDotN = saturate( dot3( globalView, globalNormal ) );
+
+			// Transform perturbed world normal back to tangent space for clustered direct lights
+			const float3 wsT = float3( fragment.texcoord4.x, fragment.texcoord5.x, fragment.texcoord6.x );
+			const float3 wsB = float3( fragment.texcoord4.y, fragment.texcoord5.y, fragment.texcoord6.y );
+			const float3 wsN = float3( fragment.texcoord4.z, fragment.texcoord5.z, fragment.texcoord6.z );
+			const float3 splatTS = float3( dot( globalNormal, wsT ), dot( globalNormal, wsB ), dot( globalNormal, wsN ) );
+			const float splatTSLen2 = dot( splatTS, splatTS );
+			if( splatTSLen2 > 1e-12 )
+			{
+				llLocalNormal = splatTS * rsqrt( splatTSLen2 );
+			}
+
+			roughness = lerp( roughness, ws.roughness, ws.thickness );
+			glossiness = 1.0 - roughness;
+			metallic = lerp( metallic, 0.0, ws.thickness );
+#if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
+			dlDiffuseNoSpecular = lerp( dlDiffuseNoSpecular, ws.albedo, ws.thickness );
+			diffuseColor = lerp( diffuseColor, ws.albedo, ws.thickness );
+			specularColor = lerp( specularColor, dielectricColor, ws.thickness );
+#else
+			baseColor = lerp( baseColor, ws.albedo, ws.thickness );
+			diffuseColor = baseColor * ( 1.0 - metallic );
+			specularColor = lerp( dielectricColor, baseColor, metallic );
+#endif
+			kS = Fresnel_SchlickRoughness( specularColor, vDotN, roughness );
+			kD = float3( 1.0, 1.0, 1.0 ) - kS;
+		}
+	}
+#endif
+	// ---- END WP-RR11 ----
 
 	//diffuseColor = float3( 1.0, 1.0, 1.0 );
 	//diffuseColor = float3( 0.0, 0.0, 0.0 );
@@ -2010,6 +2064,12 @@ void main( PS_IN fragment, out PS_OUT result )
 	llSurface.specularColor = lerp( _float3( 0.04 ), diffuseMap, llMetallic );
 #endif
 #endif // USE_DUAL_LAYER
+#if MS_LIVE && !USE_TRANSLUCENT
+	if( worldSplatThickness > 0.005 )
+	{
+		llRoughness = lerp( llRoughness, max( 0.045, worldSplatRawRoughness ), worldSplatThickness );
+	}
+#endif
 	llSurface.rr = llRoughness * llRoughness;
 	// ---- WP-R2 ( Wave 1B ): the Chan diffuse precompute for the forward light loop ( BRDF.inc.hlsl ); formed once a pixel, only when the model is Chan ----
 #if MS_LIVE
@@ -2167,6 +2227,9 @@ void main( PS_IN fragment, out PS_OUT result )
 	{
 		result.color.rgb += LL_AccumulateLights( llPath, llFirst, llCount, llPixel, llViewZ, llSurface );
 	}
+#if MS_LIVE
+	result.color.rgb += worldSplatEmissive;
+#endif
 #endif
 	const uint llShow = uint( pc.rpZBinScale.w );
 	if( llShow >= 2 )											// uniform: off, the views cost one branch per pixel

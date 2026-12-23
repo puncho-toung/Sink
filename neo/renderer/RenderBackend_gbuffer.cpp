@@ -1556,11 +1556,17 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 		const bool canJoin = r_joinDraws.GetBool() && ( fillGbuffer || ( !forwardTranslucent && r_staticModelBlocks.GetBool() && surfaceMaterial->Coverage() == MC_OPAQUE ) );
 		if( canJoin )		// F7m: no lookahead when joining is off
 		{
+			const bool drawSurfSplat = worldSplatActiveView && drawSurf->space != NULL && !drawSurf->space->isGuiSurface
+									   && !drawSurf->space->weaponDepthHack && drawSurf->space->modelDepthHack == 0.0f
+									   && ( drawSurf->space->hasWorldSplats || ( drawSurf->area != NULL && drawSurf->area->areaHasSplats ) );
 			vertCacheHandle_t runIndexCache = drawSurf->indexCache;
 			int runNumIndexes = drawSurf->numIndexes;
 			while( i + 1 < numDrawSurfs )
 			{
 				const drawSurf_t* next = drawSurfs[ i + 1 ];
+				const bool nextSurfSplat = worldSplatActiveView && next->space != NULL && !next->space->isGuiSurface
+										   && !next->space->weaponDepthHack && next->space->modelDepthHack == 0.0f
+										   && ( next->space->hasWorldSplats || ( next->area != NULL && next->area->areaHasSplats ) );
 				if( next->material != surfaceMaterial || next->shaderRegisters != surfaceRegs ||
 						next->extraGLState != drawSurf->extraGLState ||
 						next->surfFlags != drawSurf->surfFlags ||
@@ -1568,6 +1574,7 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 						next->pprPanelId != drawSurf->pprPanelId ||
 						next->gxBufferHandle != drawSurf->gxBufferHandle ||
 						next->gxBufferHandle != 0 ||
+						nextSurfSplat != drawSurfSplat ||
 						( fillGbuffer && ssrRoughSurf && ( ( next->area == NULL ) != ( drawSurf->area == NULL ) ) ) ||
 						( !fillGbuffer && ( next->area != drawSurf->area || !R_LightListParmsMatch( next->lightList, drawSurf->lightList ) ) ) ||
 						!RB_JoinTouching( drawSurf, runIndexCache, runNumIndexes, next ) )

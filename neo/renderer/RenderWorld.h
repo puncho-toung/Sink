@@ -753,6 +753,14 @@ public:
 	virtual void			ClearEntityPbrStatus( qhandle_t entityHandle ) {}
 	virtual uint32			GetEntityPbrStatusPacked( qhandle_t entityHandle ) const { return 0u; }
 	// ---- END WP-RR1 ----
+
+	// ---- WP-RR11 ( RR-D8 ): decoupled sparse world-space splat atlas (default no-op keeps rbdmap clean) ----
+	virtual bool			ProjectWorldSplat( const idVec3& origin, const idVec3& dir, float radius, byte splatType, float strength = 1.0f ) { return false; }
+	virtual void			ClearWorldSplats() {}
+	virtual bool			HasAnyWorldSplats() const { return false; }
+	virtual void			SerializeWorldSplatsRLE( idList<byte>& outBytes ) const { outBytes.Clear(); }
+	virtual bool			DeserializeWorldSplatsRLE( const byte* data, int len ) { return false; }
+	// ---- END WP-RR11 ----
 };
 
 #endif /* !__RENDERWORLD_H__ */

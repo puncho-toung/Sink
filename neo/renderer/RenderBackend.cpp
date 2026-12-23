@@ -35,6 +35,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "framework/Common_local.h"
 #include "RenderCommon.h"
+#include "RenderWorld_splats.h"
 #include "Framebuffer.h"
 
 #include "imgui/ImGui_Hooks.h"
@@ -1319,6 +1320,24 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	{
 		ResetGraphicsStateCache();
 	}
+
+	// ---- WP-RR11: flush dirty world-splat atlas sub-rects & per-view renderOrigin before any render pass ----
+	worldSplatAtlasTex = worldSplatDummyAtlas.Get();
+	worldSplatTileTableBuf = worldSplatDummyTable.Get();
+	worldSplatActiveView = false;
+	if( is3D && r_worldSplatAtlas.GetBool() && _viewDef->renderWorld != NULL && _viewDef->renderWorld->HasAnyWorldSplats() )
+	{
+		nvrhi::ITexture* atlasTex = NULL;
+		nvrhi::IBuffer* tableBuf = NULL;
+		R_WorldSplatsFlushForView( _viewDef->renderWorld, commandList, _viewDef, atlasTex, tableBuf );
+		if( atlasTex != NULL && tableBuf != NULL )
+		{
+			worldSplatAtlasTex = atlasTex;
+			worldSplatTileTableBuf = tableBuf;
+			worldSplatActiveView = true;
+		}
+	}
+	// ---- END WP-RR11 ----
 
 	//-------------------------------------------------
 	// fill the depth buffer and clear color buffer to black except on subviews

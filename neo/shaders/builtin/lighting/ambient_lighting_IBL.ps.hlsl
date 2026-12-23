@@ -34,6 +34,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "BRDF.inc.hlsl"
 #if MS_LIVE
 #include "material_slots.inc.hlsl"
+#define WORLD_SPLAT_SRV_SET 2
+#define WORLD_SPLAT_OWN_SAMPLERS 0
+#include "world_splat.inc.hlsl"
 #endif
 
 
@@ -332,7 +335,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float roughness = specMapSRGB.r;
 	const float3 baseColor = diffuseMap;
 #endif
-	const float glossiness = 1.0 - roughness;
+	float glossiness = 1.0 - roughness;
 	float ao = specMapSRGB.b;
 
 	// the vast majority of real-world materials (anything not metal or gems) have F(0)
@@ -346,6 +349,30 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	float3 kS = Fresnel_SchlickRoughness( specularColor, vDotN, roughness );
 	float3 kD = ( float3( 1.0, 1.0, 1.0 ) - kS );
+
+#if MS_LIVE
+	float3 worldSplatEmissive = float3( 0.0, 0.0, 0.0 );
+	[branch]
+	if( ( shadingSwitches & 32768u ) != 0u )
+	{
+		WorldSplatSample ws;
+		if( WorldSplatEvaluate( globalPosition, Ng, globalNormal, globalView, true, s_LinearClamp, s_Material, ws ) )
+		{
+			worldSplatEmissive = ws.emissive;
+			globalNormal = ws.normalWS;
+			reflectionVector = normalize( globalNormal * ( 2.0 * dot3( globalView, globalNormal ) ) - globalView );
+			vDotN = saturate( dot3( globalView, globalNormal ) );
+			roughness = lerp( roughness, ws.roughness, ws.thickness );
+			glossiness = 1.0 - roughness;
+			metallic = lerp( metallic, 0.0, ws.thickness );
+			baseColor = lerp( baseColor, ws.albedo, ws.thickness );
+			diffuseColor = baseColor * ( 1.0 - metallic );
+			specularColor = lerp( dielectricColor, baseColor, metallic );
+			kS = Fresnel_SchlickRoughness( specularColor, vDotN, roughness );
+			kD = float3( 1.0, 1.0, 1.0 ) - kS;
+		}
+	}
+#endif
 
 	//diffuseColor = float3( 1.0, 1.0, 1.0 );
 	//diffuseColor = float3( 0.0, 0.0, 0.0 );
@@ -756,6 +783,9 @@ void main( PS_IN fragment, out PS_OUT result )
 
 #if 0
 	result.color.rgb = float3( envBRDF.x, envBRDF.y, 0.0 );
+#if MS_LIVE
+	result.color.rgb += worldSplatEmissive;
+#endif
 	result.color.w = fragment.color.a;
 	return;
 #endif
@@ -839,5 +869,8 @@ void main( PS_IN fragment, out PS_OUT result )
 	// ---- TRACK K end ----
 	//result.color.rgb = localNormal.xyz * 0.5 + 0.5;
 	//result.color.rgb = float3( ao );
+#if MS_LIVE
+	result.color.rgb += worldSplatEmissive;
+#endif
 	result.color.w = fragment.color.a;
 }

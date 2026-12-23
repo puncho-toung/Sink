@@ -393,6 +393,14 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		&& !( gbufferOnly && ssrCensusView )
 		&& R_DualLayerDrawActive( viewDef, din->surf, dlIsDecalProj, dlRuntime );
 	// ---- END WP-DL0/1 ----
+	// ---- WP-RR11: per-draw world-splat eligibility (0-cost skip on clean portal areas, translucents, and depth-hacked models) ----
+	const bool drawWorldSplat = worldSplatActiveView && !forwardTranslucent && !setInteractionShader
+		&& din->surf != NULL && din->surf->material != NULL
+		&& din->surf->material->Coverage() != MC_TRANSLUCENT
+		&& din->surf->space != NULL && !din->surf->space->isGuiSurface
+		&& !din->surf->space->weaponDepthHack && din->surf->space->modelDepthHack == 0.0f
+		&& ( din->surf->space->hasWorldSplats || ( din->surf->area != NULL && din->surf->area->areaHasSplats ) );
+	// ---- END WP-RR11 ----
 
 	// WP-RR7 (R-11): update RENDERPARM_SPECULARMODIFIER directly without per-draw save/restore ping-pong;
 	// SetUniformValue skips dirtying when consecutive fast-path draws stay in the same specular lane.
@@ -550,9 +558,9 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 			ssrSet = 1;
 		}
 		// ---- END WP-R0 ----
-		// ---- WP-BC7-SLOTS ( Stage 2 ) + WP-RR1 ( T1.8 ): promote to _ext when material slots OR runtime PBR status overrides are active ----
+		// ---- WP-BC7-SLOTS ( Stage 2 ) + WP-RR1 ( T1.8 ) + WP-RR11: promote to _ext when material slots, PBR status overrides, OR world splats are active ----
 		const bool drawPbrStatusGbuf = r_pbrStatusOverrides.GetBool() && din->surf != NULL && din->surf->space != NULL && din->surf->space->pbrStatusPacked != 0u;
-		if( ( ( din->surf != NULL && din->surf->material != NULL && din->surf->material->HasMaterialSlots() ) || drawPbrStatusGbuf ) && ssrSet != 1 )
+		if( ( ( din->surf != NULL && din->surf->material != NULL && din->surf->material->HasMaterialSlots() ) || drawPbrStatusGbuf || drawWorldSplat ) && ssrSet != 1 )
 		{
 			ssrSet = 1;
 		}
@@ -571,7 +579,8 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 			// keeps the plain program's 1 there ( Neon's review, 1 )
 			const bool ssrGridSurf = din->surf->area != NULL && r_useLightGrid.GetBool();
 			const bool ssrTagged = ssrView && ( din->surf->material->TestMaterialFlag( MF_SSR )
-												|| ( din->surf->material->TestMaterialFlag( MF_PPR ) && din->surf->pprPanelId == 0xFF ) );
+												|| ( din->surf->material->TestMaterialFlag( MF_PPR ) && din->surf->pprPanelId == 0xFF )
+												|| drawWorldSplat );
 			lane = idVec4( ssrGridSurf ? 1.0f : 0.0f, ( float )ssrPass->CensusSlot( din->surf->material ), ssrTagged ? 1.0f : 0.0f, pprOpaqueSurf ? 1.0f : 0.0f );
 		}
 		else if( r_gbufferNormalFix.GetBool() )
@@ -1112,7 +1121,8 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 								 && din->surf->space->modelDepthHack == 0.0f;
 	const bool ssrOpaqueSurf = ssrEligibleSurf && ssrView
 							   && ( din->surf->material->TestMaterialFlag( MF_SSR )
-									|| ( din->surf->material->TestMaterialFlag( MF_PPR ) && din->surf->pprPanelId == 0xFF ) );
+									|| ( din->surf->material->TestMaterialFlag( MF_PPR ) && din->surf->pprPanelId == 0xFF )
+									|| drawWorldSplat );
 	const bool pprOpaqueSurfTwin = ssrEligibleSurf && pprOpaqueView
 								   && din->surf->material->TestMaterialFlag( MF_PPR )
 								   && din->surf->pprPanelId >= 1 && din->surf->pprPanelId <= PPR_MAX_PLANES;
@@ -1220,7 +1230,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		shadingBucket = 1;
 		shadingSetDraws[1]++;
 	}
-	else if( ( useIBL || setInteractionShader ) && ( shadingExtView || drawAniso || drawLamp || ssrTwin || drawRetro || ( slotVariant > 0 ) || drawCaustic || drawSss || drawMaterialSlots || drawPbrStatus ) )	// TRACK K ( WP-K5 ): ssrTwin; WP-RETRO: drawRetro; WP-SLOT/WP-J16; WP-SSS; WP-BC7-SLOTS; WP-RR1: drawPbrStatus
+	else if( ( useIBL || setInteractionShader ) && ( shadingExtView || drawAniso || drawLamp || ssrTwin || drawRetro || ( slotVariant > 0 ) || drawCaustic || drawSss || drawMaterialSlots || drawPbrStatus || drawWorldSplat ) )	// TRACK K ( WP-K5 ): ssrTwin; WP-RETRO: drawRetro; WP-SLOT/WP-J16; WP-SSS; WP-BC7-SLOTS; WP-RR1: drawPbrStatus; WP-RR11: drawWorldSplat
 	{
 		renderProgManager.BindShader_ShadingExtTwin();
 		shadingBucket = 1;
@@ -1440,8 +1450,9 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	// ---- END WP-BC7-SLOTS ----
 	const float* curShading = renderProgManager.GetUniformValue( RENDERPARM_SHADING );
 	const uint32 curSw = ( uint32 )idMath::Ftoi( curShading[2] + 0.5f );
-	uint32 newSw = ( curSw & ~( uint32 )( 128u | 0x7C00u ) ) | ( wantSlotInlineSsr ? 128u : 0u )
-				   | ( activeDiffuseSlot << 10u ) | ( activeSpecGSlot << 12u ) | ( activeScalarMetal << 14u );	// WP-BC7-SLOTS: bits 10..14
+	uint32 newSw = ( curSw & ~( uint32 )( 128u | 0xFC00u ) ) | ( wantSlotInlineSsr ? 128u : 0u )
+				   | ( activeDiffuseSlot << 10u ) | ( activeSpecGSlot << 12u ) | ( activeScalarMetal << 14u )
+				   | ( drawWorldSplat ? 32768u : 0u );	// WP-BC7-SLOTS: bits 10..14; WP-RR11: bit 15 (32768u)
 	if( baseColorBound )
 	{
 		newSw = ( newSw & ~512u ) | ( baseColorIsLinear ? 512u : 0u );
@@ -1452,6 +1463,18 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		memcpy( modShading.ToFloatPtr(), curShading, sizeof( idVec4 ) );
 		modShading.z = ( float )newSw;
 		renderProgManager.SetUniformValue( RENDERPARM_SHADING, modShading.ToFloatPtr() );
+	}
+
+	// WP-RR11: Set 3 (gbuffer.ps.hlsl) has no RENDERPARM_SHADING; signal splat-active via rpSpecularMatrixT.z > 0.5
+	if( gbufferOnly && !ssrRoughSurf && !dualLayerActive )
+	{
+		const float* curSpecT = renderProgManager.GetUniformValue( RENDERPARM_SPECULARMATRIX_T );
+		const float wantSplatFlag = drawWorldSplat ? 1.0f : 0.0f;
+		if( curSpecT[2] != wantSplatFlag )
+		{
+			const float modSpecT[4] = { curSpecT[0], curSpecT[1], wantSplatFlag, curSpecT[3] };
+			SetVertexParm( RENDERPARM_SPECULARMATRIX_T, modSpecT );
+		}
 	}
 
 	DrawElementsWithCounters( din->surf );

@@ -604,12 +604,22 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 								  .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 16 ) );			// scene depth (_cszBuffer mip 0)
 	auto softParticleLayout = device->createBindingLayout( softParticleLayoutDesc );
 	// ---- END TRACK T ----
+	// ---- WP-RR11: sparse world-space splat atlas set (t39 atlas array, t40 tile table, t41 detail mask, s7 clamp, s8 wrap) ----
+	auto worldSplatLayoutDesc = nvrhi::BindingLayoutDesc()
+								.setVisibility( nvrhi::ShaderType::Pixel )
+								.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 39 ) )
+								.addItem( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 40 ) )
+								.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 41 ) )
+								.addItem( nvrhi::BindingLayoutItem::Sampler( 7 ) )
+								.addItem( nvrhi::BindingLayoutItem::Sampler( 8 ) );
+	auto worldSplatLayout = device->createBindingLayout( worldSplatLayoutDesc );
+	// ---- END WP-RR11 ----
 
 	bindingLayouts[BINDING_LAYOUT_DEFAULT] = { uniformsLayout( BINDING_LAYOUT_DEFAULT, false ), defaultLayout, samplerOneBindingLayout };
 	bindingLayouts[BINDING_LAYOUT_DEFAULT_SKINNED] = { uniformsLayout( BINDING_LAYOUT_DEFAULT_SKINNED, true ), defaultLayout, samplerOneBindingLayout };
 
-	bindingLayouts[BINDING_LAYOUT_GBUFFER] = { uniformsLayout( BINDING_LAYOUT_GBUFFER, false ), defaultLayout, samplerOneBindingLayout };
-	bindingLayouts[BINDING_LAYOUT_GBUFFER_SKINNED] = { uniformsLayout( BINDING_LAYOUT_GBUFFER_SKINNED, true ), defaultLayout, samplerOneBindingLayout };
+	bindingLayouts[BINDING_LAYOUT_GBUFFER] = { uniformsLayout( BINDING_LAYOUT_GBUFFER, false ), defaultLayout, samplerOneBindingLayout, worldSplatLayout };
+	bindingLayouts[BINDING_LAYOUT_GBUFFER_SKINNED] = { uniformsLayout( BINDING_LAYOUT_GBUFFER_SKINNED, true ), defaultLayout, samplerOneBindingLayout, worldSplatLayout };
 
 	bindingLayouts[BINDING_LAYOUT_TEXTURE] = { uniformsLayout( BINDING_LAYOUT_TEXTURE, false ), defaultLayout, samplerOneBindingLayout };
 	bindingLayouts[BINDING_LAYOUT_TEXTURE_SKINNED] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_SKINNED, true ), defaultLayout, samplerOneBindingLayout };
@@ -661,10 +671,11 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 									.addItem( nvrhi::BindingLayoutItem::RawBuffer_UAV( 0 ) );	// the census's counters
 		auto ssrCensusLayout = device->createBindingLayout( ssrCensusLayoutDesc );
 		// WP-BC7-SLOTS ( Stage 2 ): include t2 ( BaseColor ) on non-census SSR G-buffer rows too so diffuseSlot wear can shift roughness cleanly
-		bindingLayouts[BINDING_LAYOUT_SSR_GBUFFER] = { uniformsLayout( BINDING_LAYOUT_SSR_GBUFFER, false ), ssrCensusMaterialLayout, ssrSamplerLayout };
-		bindingLayouts[BINDING_LAYOUT_SSR_GBUFFER_SKINNED] = { uniformsLayout( BINDING_LAYOUT_SSR_GBUFFER_SKINNED, true ), ssrCensusMaterialLayout, ssrSamplerLayout };
-		bindingLayouts[BINDING_LAYOUT_SSR_CENSUS] = { uniformsLayout( BINDING_LAYOUT_SSR_CENSUS, false ), ssrCensusMaterialLayout, ssrSamplerLayout, ssrCensusLayout };
-		bindingLayouts[BINDING_LAYOUT_SSR_CENSUS_SKINNED] = { uniformsLayout( BINDING_LAYOUT_SSR_CENSUS_SKINNED, true ), ssrCensusMaterialLayout, ssrSamplerLayout, ssrCensusLayout };
+		// WP-RR11: append worldSplatLayout as Set 3 on SSR_GBUFFER* and Set 4 on SSR_CENSUS* (5 sets total)
+		bindingLayouts[BINDING_LAYOUT_SSR_GBUFFER] = { uniformsLayout( BINDING_LAYOUT_SSR_GBUFFER, false ), ssrCensusMaterialLayout, ssrSamplerLayout, worldSplatLayout };
+		bindingLayouts[BINDING_LAYOUT_SSR_GBUFFER_SKINNED] = { uniformsLayout( BINDING_LAYOUT_SSR_GBUFFER_SKINNED, true ), ssrCensusMaterialLayout, ssrSamplerLayout, worldSplatLayout };
+		bindingLayouts[BINDING_LAYOUT_SSR_CENSUS] = { uniformsLayout( BINDING_LAYOUT_SSR_CENSUS, false ), ssrCensusMaterialLayout, ssrSamplerLayout, ssrCensusLayout, worldSplatLayout };
+		bindingLayouts[BINDING_LAYOUT_SSR_CENSUS_SKINNED] = { uniformsLayout( BINDING_LAYOUT_SSR_CENSUS_SKINNED, true ), ssrCensusMaterialLayout, ssrSamplerLayout, ssrCensusLayout, worldSplatLayout };
 	}
 	// ---- TRACK K end ----
 	// ---- WP-DEC1 ( Wave 3A / H5 ): decalNormals G-buffer stamp layouts ( normal + mask, optional prev normals RMW ) ----
@@ -722,7 +733,10 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 								.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 12 ) )     // depth cube
 								.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 13 ) )	    // inter-probe distance, probe 1
 								.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 14 ) )     // inter-probe distance, probe 2
-								.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 25 ) );    // 3D cone BRDF LUT ( WP-R7 )
+								.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 25 ) )     // 3D cone BRDF LUT ( WP-R7 )
+								.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 39 ) )     // WP-RR11: world-splat atlas array
+								.addItem( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 40 ) ) // WP-RR11: world-splat tile table
+								.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 41 ) );    // WP-RR11: world-splat detail mask
 								
 								
 
@@ -754,7 +768,10 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 							 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 24 ) )					// shadow cache atlas
 							 .addItem( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 28 ) )		// light froxel rows
 							 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 29 ) )					// light froxel atlas
-							 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 25 ) );					// 3D cone BRDF LUT ( WP-R7 )
+							 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 25 ) )					// 3D cone BRDF LUT ( WP-R7 )
+							 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 39 ) )					// WP-RR11: world-splat atlas array
+							 .addItem( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 40 ) )			// WP-RR11: world-splat tile table
+							 .addItem( nvrhi::BindingLayoutItem::Texture_SRV( 41 ) );					// WP-RR11: world-splat detail mask
 	auto forwardLayout = device->createBindingLayout( forwardLayoutDesc );
 
 	auto samplerTwoBindingLayoutDesc = nvrhi::BindingLayoutDesc()
@@ -916,7 +933,7 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 
 		bindingLayouts[BINDING_LAYOUT_GBUFFER_DUAL] =
 		{
-			uniformsLayout( BINDING_LAYOUT_GBUFFER_DUAL, false ), defaultMaterialDualLayout, ssrSamplerLayout
+			uniformsLayout( BINDING_LAYOUT_GBUFFER_DUAL, false ), defaultMaterialDualLayout, ssrSamplerLayout, worldSplatLayout
 		};
 		bindingLayouts[BINDING_LAYOUT_FORWARD_DUAL] =
 		{

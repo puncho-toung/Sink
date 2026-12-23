@@ -31,6 +31,9 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #include "dual_layer.inc.hlsl"
 #if MS_LIVE
 #include "material_slots.inc.hlsl"
+#define WORLD_SPLAT_SRV_SET 3
+#define WORLD_SPLAT_OWN_SAMPLERS 1
+#include "world_splat.inc.hlsl"
 #endif
 
 // *INDENT-OFF*
@@ -209,7 +212,9 @@ void main( PS_IN fragment, out PS_OUT result )
 #elif MS_DEF
 	roughness = ApplySpecularAA( roughness, xSpecAdd );
 #endif
-	const float alphaOut = roughness;
+	float alphaOut = roughness;
+#else
+	float alphaOut = 1.0;
 #endif // WRITE_ROUGHNESS
 
 	float3 globalNormal;
@@ -222,12 +227,25 @@ void main( PS_IN fragment, out PS_OUT result )
 		const float gn2 = dot( globalNormal, globalNormal );
 		globalNormal = ( gn2 > 1e-12 ) ? ( globalNormal * rsqrt( gn2 ) ) : float3( 0.0, 0.0, 1.0 );
 
+#if MS_LIVE
+		[branch]
+		if( ( uint( round( pc.rpShading.z ) ) & 32768u ) != 0u )
+		{
+			WorldSplatSample ws;
+			if( WorldSplatEvaluate( fragment.texcoord7.xyz, geomN, globalNormal, float3( 0.0, 0.0, 1.0 ), false, s_SplatClamp, s_SplatWrap, ws ) )
+			{
+				globalNormal = ws.normalWS;
+				alphaOut = lerp( alphaOut, ws.roughness, ws.thickness );
+			}
+		}
+#endif
+
 		result.color.rgb = ( globalNormal.xyz * 0.5 + 0.5 ) * fragment.color.rgb;
 #if WRITE_ROUGHNESS
 		const float pprBias = ( pc.rpLocalLightOrigin.w > 0.5 ) ? 2.0 : 0.0;
 		result.color.a = alphaOut + pprBias;
 #else
-		result.color.a = 1.0;
+		result.color.a = alphaOut;
 #endif
 	}
 	else
@@ -278,13 +296,26 @@ void main( PS_IN fragment, out PS_OUT result )
 		}
 #endif
 
+#if MS_LIVE
+		[branch]
+		if( ( uint( round( pc.rpShading.z ) ) & 32768u ) != 0u )
+		{
+			WorldSplatSample ws;
+			if( WorldSplatEvaluate( fragment.texcoord7.xyz, geomN, globalNormal, fixGlobalView, false, s_SplatClamp, s_SplatWrap, ws ) )
+			{
+				globalNormal = ws.normalWS;
+				alphaOut = lerp( alphaOut, ws.roughness, ws.thickness );
+			}
+		}
+#endif
+
 		const float w = ( pc.rpPSXDistortions.w < -1.5 ) ? saturate( dot( fragment.color.rgb, float3( 0.2126, 0.7152, 0.0722 ) ) ) : 1.0;
 		result.color.rgb = ( globalNormal * 0.5 + 0.5 ) * w;
 #if WRITE_ROUGHNESS
 		const float pprBias = ( pc.rpLocalLightOrigin.w > 0.5 ) ? 2.0 : 0.0;
 		result.color.a = ( alphaOut + pprBias ) * w;
 #else
-		result.color.a = w;
+		result.color.a = alphaOut * w;
 #endif
 	}
 }

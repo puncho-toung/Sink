@@ -251,6 +251,7 @@ typedef struct portalArea_s
 	areaReference_t	lightRefs;		// head/tail of doubly linked list, may change
 	areaReference_t	envprobeRefs;	// head/tail of doubly linked list, may change
 	portalAreaEntityPack_t entityPack;	// WP-AD2: POD dense forward-iterating entity index array (zero-init safe)
+	bool			areaHasSplats;	// WP-RR11: true when any world-splat tile overlaps this area (0-cost clean-room skip)
 } portalArea_t;
 
 // ParseModel moves each world area model to a chunk origin, so the model's vertices and
@@ -690,6 +691,15 @@ public:
 	};
 	idList<causticSurface_t, TAG_RENDER>		causticSurfaces;
 	// ---- END WP-J16 ----
+
+	// ---- WP-RR11 ( RR-D8 ): sparse world-space splat atlas ----
+	class idWorldSplatAtlas*	worldSplats;
+	virtual bool				ProjectWorldSplat( const idVec3& origin, const idVec3& dir, float radius, byte splatType, float strength = 1.0f ) override;
+	virtual void				ClearWorldSplats() override;
+	virtual bool				HasAnyWorldSplats() const override;
+	virtual void				SerializeWorldSplatsRLE( idList<byte>& outBytes ) const override;
+	virtual bool				DeserializeWorldSplatsRLE( const byte* data, int len ) override;
+	// ---- END WP-RR11 ----
 };
 
 // if an entity / light combination has been evaluated and found to not genrate any surfaces or shadows,
@@ -723,6 +733,9 @@ void R_CheckOpenAreas_f( const idCmdArgs& args );
 void R_ListRenderEntityDefs_f( const idCmdArgs& args );
 void R_ListRenderDefCounts_f( const idCmdArgs& args );	//puncho - render defs (2R R4.3)
 void R_ListEmissivePanels_f( const idCmdArgs& args );		// WP-E3 (Wave 2C)
+void R_TestWorldSplats_f( const idCmdArgs& args );			// WP-RR11
+void R_ClearWorldSplats_f( const idCmdArgs& args );			// WP-RR11
+void R_WorldSplatInfo_f( const idCmdArgs& args );			// WP-RR11
 
 // X0 ( D42, D73 ): flags the one parallel light of the world that is its sun; per world, never per view
 void R_PickPrimarySun( idRenderWorldLocal* world );

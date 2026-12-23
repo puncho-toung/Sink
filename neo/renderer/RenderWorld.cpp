@@ -232,6 +232,7 @@ idRenderWorldLocal::idRenderWorldLocal
 idRenderWorldLocal::idRenderWorldLocal()
 {
 	lightSets = NULL;		// TRACK J ( WP-J29 )
+	worldSplats = NULL;		// WP-RR11
 	mapName.Clear();
 	mapTimeStamp = FILE_NOT_FOUND_TIMESTAMP;
 

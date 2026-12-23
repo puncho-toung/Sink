@@ -1142,6 +1142,32 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 	vEntity->isBeamOrMd3 = source->UsesLegacyModelParms();	// WP-E1 ( Wave 2C )
 	vEntity->pbrStatusPacked = entityDef->pbrStatusPacked;	// WP-RR1 ( T1.8 / RR-D6 )
 
+	// WP-RR11: mark viewEntity if any of its referenced portal areas carry world-atlas splats (0-cost skip in clean rooms)
+	{
+		extern idCVar r_worldSplatAtlas;
+		bool entityHasSplats = false;
+		if( r_worldSplatAtlas.GetBool() && viewDef->renderWorld != NULL && viewDef->renderWorld->HasAnyWorldSplats()
+			&& !renderEntity->weaponDepthHack && modelDepthHack == 0.0f && renderEntity->joints == NULL )
+		{
+			if( viewDef->renderWorld->numPortalAreas <= 1 )
+			{
+				entityHasSplats = true;
+			}
+			else
+			{
+				for( const areaReference_t* ref = entityDef->entityRefs; ref != NULL; ref = ref->ownerNext )
+				{
+					if( ref->area != NULL && ref->area->areaHasSplats )
+					{
+						entityHasSplats = true;
+						break;
+					}
+				}
+			}
+		}
+		vEntity->hasWorldSplats = entityHasSplats;
+	}
+
 	// the absolute matrix for the frontend, and the matrix relative to the render origin for the
 	// model view and the backend; at a zero origin both are the def's matrix
 	const idVec3d& renderOrigin = viewDef->renderOrigin;
@@ -2465,9 +2491,11 @@ void R_LinkDrawSurfToView( drawSurf_t* drawSurf, viewDef_t* viewDef )
 	// ---- END TRACK J ----
 	// ---- TRACK K ( WP-K4 ): the view holds a surface that opts in to screen-space reflections; without it the back end
 	// records none of their passes. A translucent one is not in the G-buffer and does not count ----
-	if( drawSurf->material != NULL && drawSurf->material->TestMaterialFlag( MF_SSR ) && drawSurf->material->Coverage() != MC_TRANSLUCENT
+	// WP-RR11: opaque non-depth-hacked surfaces carrying world-atlas splats also enable SSR so wet blood/acid/oil puddles reflect on normal floors!
+	if( drawSurf->material != NULL && drawSurf->material->Coverage() != MC_TRANSLUCENT
 			&& drawSurf->space != NULL && !drawSurf->space->isGuiSurface && !drawSurf->space->weaponDepthHack
-			&& drawSurf->space->modelDepthHack == 0.0f )		// review K-b ( Neon 4 ): the back end draws no twin for it
+			&& drawSurf->space->modelDepthHack == 0.0f
+			&& ( drawSurf->material->TestMaterialFlag( MF_SSR ) || drawSurf->space->hasWorldSplats ) )
 	{
 		viewDef->ssrSurfaces = true;
 	}
