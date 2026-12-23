@@ -30,6 +30,8 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "BindingCache.h"
+#include "RenderCommon.h"
+#include "RenderBackend.h"
 
 static const int BINDING_SET_KEEP_FRAMES = 600;
 static const int BINDING_SET_SWEEP = 64;		// entries EndFrame looks at
@@ -38,7 +40,9 @@ BindingCache::BindingCache()
 	: device( nullptr )
 	, bindingSets()
 	, bindingHash()
-	, mutex()
+#ifdef _DEBUG
+	, ownerThreadId( 0 )
+#endif
 	, frame( 0 )
 	, sweep( 0 )
 	, numMade( 0 )
@@ -47,12 +51,27 @@ BindingCache::BindingCache()
 	bindingSets.SetGranularity( 1024 );
 }
 
+#ifdef _DEBUG
+void BindingCache::AssertOwnerThread() const
+{
+	const uintptr_t tid = Sys_GetCurrentThreadID();
+	if( ownerThreadId == 0 )
+	{
+		ownerThreadId = tid;
+	}
+	else
+	{
+		assert( ownerThreadId == tid );
+	}
+}
+#endif
+
 void BindingCache::Init( nvrhi::IDevice* _device )
 {
 	device = _device;
 }
 
-// with the mutex held; -1 where there is none
+// single-threaded backend lookup; -1 where there is none
 int BindingCache::FindIndex( const nvrhi::BindingSetDesc& desc, nvrhi::IBindingLayout* layout, int key )
 {
 	for( int i = bindingHash.First( key ); i != -1; i = bindingHash.Next( i ) )
@@ -71,12 +90,12 @@ int BindingCache::FindIndex( const nvrhi::BindingSetDesc& desc, nvrhi::IBindingL
 
 nvrhi::BindingSetHandle BindingCache::GetCachedBindingSet( const nvrhi::BindingSetDesc& desc, nvrhi::IBindingLayout* layout )
 {
+	AssertOwnerThread();
+
 	size_t hash = 0;
 	nvrhi::hash_combine( hash, desc );
 	nvrhi::hash_combine( hash, layout );
 	const int key = ( int )hash;
-
-	mutex.Lock();
 
 	nvrhi::BindingSetHandle result = nullptr;
 	const int index = FindIndex( desc, layout, key );
@@ -84,8 +103,6 @@ nvrhi::BindingSetHandle BindingCache::GetCachedBindingSet( const nvrhi::BindingS
 	{
 		result = bindingSets[index].set;
 	}
-
-	mutex.Unlock();
 
 	if( result )
 	{
@@ -97,12 +114,12 @@ nvrhi::BindingSetHandle BindingCache::GetCachedBindingSet( const nvrhi::BindingS
 
 nvrhi::BindingSetHandle BindingCache::GetOrCreateBindingSet( const nvrhi::BindingSetDesc& desc, nvrhi::IBindingLayout* layout )
 {
+	AssertOwnerThread();
+
 	size_t hash = 0;
 	nvrhi::hash_combine( hash, desc );
 	nvrhi::hash_combine( hash, layout );
 	const int key = ( int )hash;
-
-	mutex.Lock();
 
 	nvrhi::BindingSetHandle result = nullptr;
 	const int index = FindIndex( desc, layout, key );
@@ -110,8 +127,6 @@ nvrhi::BindingSetHandle BindingCache::GetOrCreateBindingSet( const nvrhi::Bindin
 	{
 		result = bindingSets[index].set;
 	}
-
-	mutex.Unlock();
 
 	if( !result )
 	{
@@ -121,35 +136,23 @@ nvrhi::BindingSetHandle BindingCache::GetOrCreateBindingSet( const nvrhi::Bindin
 			return nullptr;
 		}
 
-		mutex.Lock();
-
-		const int madeMeanwhile = FindIndex( desc, layout, key );
-		if( madeMeanwhile != -1 )
+		result = created;
+		const bindingSetEntry_t entry = { created, key, frame };
+		const int entryIndex = bindingSets.Append( entry );
+		numMade++;
+		if( bindingSets.Num() > bindingHash.GetHashSize() )
 		{
-			result = bindingSets[madeMeanwhile].set;
+			const int newSize = bindingHash.GetHashSize() * 2;
+			bindingHash.Clear( newSize, newSize );
+			for( int i = 0; i < bindingSets.Num(); i++ )
+			{
+				bindingHash.Add( bindingSets[i].key, i );
+			}
 		}
 		else
 		{
-			result = created;
-			const bindingSetEntry_t entry = { created, key, frame };
-			const int entryIndex = bindingSets.Append( entry );
-			numMade++;
-			if( bindingSets.Num() > bindingHash.GetHashSize() )
-			{
-				const int newSize = bindingHash.GetHashSize() * 2;
-				bindingHash.Clear( newSize, newSize );
-				for( int i = 0; i < bindingSets.Num(); i++ )
-				{
-					bindingHash.Add( bindingSets[i].key, i );
-				}
-			}
-			else
-			{
-				bindingHash.Add( key, entryIndex );
-			}
+			bindingHash.Add( key, entryIndex );
 		}
-
-		mutex.Unlock();
 	}
 
 	if( result )
@@ -162,33 +165,106 @@ nvrhi::BindingSetHandle BindingCache::GetOrCreateBindingSet( const nvrhi::Bindin
 
 void BindingCache::Clear()
 {
-	// RB FIXME void StaticDescriptorHeap::releaseDescriptors(DescriptorIndex baseIndex, uint32_t count)
-	// will try to gain a conflicting mutex lock and cause an abort signal
-
-	mutex.Lock();
 	for( int i = 0; i < bindingSets.Num(); i++ )
 	{
 		bindingSets[i].set.Reset();
 	}
 	bindingSets.Clear();
 	bindingHash.Clear();
+#ifdef _DEBUG
+	ownerThreadId = 0;
+#endif
 	sweep = 0;
 	numMade = 0;
 	numDropped = 0;
-	mutex.Unlock();
+}
+
+static bool BindingSetReferencesResource( const nvrhi::IBindingSet* set, const nvrhi::IResource* resource )
+{
+	if( set == nullptr || resource == nullptr )
+	{
+		return false;
+	}
+	const nvrhi::BindingSetDesc* desc = set->getDesc();
+	if( desc == nullptr )
+	{
+		return false;
+	}
+	for( const nvrhi::BindingSetItem& item : desc->bindings )
+	{
+		if( item.resourceHandle == resource )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+// WP-RR7 (R-12): targeted eviction of only binding sets referencing a released GPU resource,
+// avoiding global cache flushes on idle pass teardown.
+int BindingCache::EraseReferencing( nvrhi::IResource* resource )
+{
+	if( resource == nullptr )
+	{
+		return 0;
+	}
+	AssertOwnerThread();
+
+	int erased = 0;
+	for( int i = 0; i < bindingSets.Num(); )
+	{
+		if( !BindingSetReferencesResource( bindingSets[i].set.Get(), resource ) )
+		{
+			i++;
+			continue;
+		}
+		const int last = bindingSets.Num() - 1;
+		bindingHash.Remove( bindingSets[i].key, i );
+		if( i != last )
+		{
+			bindingHash.Remove( bindingSets[last].key, last );
+			bindingSets[i] = bindingSets[last];
+			bindingHash.Add( bindingSets[i].key, i );
+		}
+		bindingSets[last].set.Reset();
+		bindingSets.SetNum( last );
+		numDropped++;
+		erased++;
+	}
+	if( sweep >= bindingSets.Num() )
+	{
+		sweep = 0;
+	}
+
+	if( this == &backEnd.bindingCache )
+	{
+		bool clearedActive = false;
+		for( int i = 0; i < backEnd.currentBindingSets.Num(); i++ )
+		{
+			if( BindingSetReferencesResource( backEnd.currentBindingSets[i].Get(), resource ) )
+			{
+				backEnd.currentBindingSets[i] = nullptr;
+				clearedActive = true;
+			}
+		}
+		if( clearedActive )
+		{
+			backEnd.prevBindingLayoutType = -1;
+		}
+	}
+
+	return erased;
 }
 
 int BindingCache::Num()
 {
-	mutex.Lock();
-	const int n = bindingSets.Num();
-	mutex.Unlock();
-	return n;
+	AssertOwnerThread();
+	return bindingSets.Num();
 }
 
 void BindingCache::EndFrame()
 {
-	mutex.Lock();
+	AssertOwnerThread();
 	frame++;
 	for( int i = 0; i < BINDING_SET_SWEEP && bindingSets.Num() > 0; i++ )
 	{
@@ -214,17 +290,14 @@ void BindingCache::EndFrame()
 		bindingSets.SetNum( last );
 		numDropped++;
 	}
-	mutex.Unlock();
 }
 
 void BindingCache::GetStats( int& numSets, int& numBuckets, int& made, int& dropped ) const
 {
-	mutex.Lock();
 	numSets = bindingSets.Num();
 	numBuckets = bindingHash.GetHashSize();
 	made = numMade;
 	dropped = numDropped;
-	mutex.Unlock();
 }
 
 void SamplerCache::Init( nvrhi::IDevice* _device )

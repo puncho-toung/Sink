@@ -43,8 +43,60 @@ If you have questions concerning this license or the applicable additional terms
 #include <sys/DeviceManager.h>
 #include "RenderBackend_NVRHI_local.h"
 
+bool idRenderBackend::CanFastUpdateMaterialSet1( int type ) const
+{
+	switch( type )
+	{
+		case BINDING_LAYOUT_FORWARD:
+		case BINDING_LAYOUT_FORWARD_SKINNED:
+		case BINDING_LAYOUT_FORWARD_SSR:
+		case BINDING_LAYOUT_FORWARD_SSR_SKINNED:
+		case BINDING_LAYOUT_FORWARD_SSS:
+		case BINDING_LAYOUT_FORWARD_SSS_SKINNED:
+		case BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR:
+		case BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR_SKINNED:
+		case BINDING_LAYOUT_FORWARD_DUAL:
+		case BINDING_LAYOUT_AMBIENT_LIGHTING_IBL:
+		case BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SKINNED:
+		case BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR:
+		case BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED:
+		case BINDING_LAYOUT_DRAW_INTERACTION:
+		case BINDING_LAYOUT_DRAW_INTERACTION_FOG:
+		case BINDING_LAYOUT_DRAW_INTERACTION_SKINNED:
+		case BINDING_LAYOUT_DRAW_INTERACTION_SKINNED_FOG:
+		case BINDING_LAYOUT_DRAW_INTERACTION_SM:
+		case BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED:
+		case BINDING_LAYOUT_INTERACTION_SM_FOG:
+		case BINDING_LAYOUT_INTERACTION_SM_SKINNED_FOG:
+		case BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL:
+		case BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED:
+		case BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_FOG:
+		case BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED_FOG:
+		case BINDING_LAYOUT_INTERACTION_SM_SSS:
+		case BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED:
+		case BINDING_LAYOUT_INTERACTION_SM_SSS_FOG:
+		case BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG:
+			return true;
+		default:
+			return false;
+	}
+}
+
+void idRenderBackend::UpdateMaterialBindingSet1( int type )
+{
+	auto& set1 = pendingBindingSetDescs[type][1].bindings;
+	set1[0].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 0 )->GetTextureID();
+	set1[1].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 1 )->GetTextureID();
+	set1[2].resourceHandle = ( nvrhi::ITexture* )GetImageAt( 2 )->GetTextureID();
+}
+
 void idRenderBackend::GetCurrentBindingLayout( int type )
 {
+	if( type < 0 || type >= NUM_BINDING_LAYOUTS )
+	{
+		common->FatalError( "Invalid binding set %d\n", type );
+	}
+
 	// F9: bind the entire joint buffer once per buffer handle; per-draw vec4 base offset
 	// is supplied through RENDERPARM_JOINT_OFFSET instead of per-offset BindingSets.
 	const nvrhi::BufferRange jointBufferRange = nvrhi::EntireBuffer;
@@ -55,10 +107,25 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		desc.SetNum( nvrhi::c_MaxBindingLayouts );
 	}
 
+	nvrhi::IBuffer* paramCb = renderProgManager.ConstantBuffer();
+	auto range = nvrhi::EntireBuffer;
+
+	auto uniformsBindingSetItem = nvrhi::BindingSetItem::ConstantBuffer( 0, paramCb, range );
+	if( renderProgManager.layoutTypeAttributes[type].pcEnabled )
+	{
+		uniformsBindingSetItem = nvrhi::BindingSetItem::PushConstants( 0, renderProgManager.layoutTypeAttributes[type].rpBufSize );
+	}
+
+	// WP-RR7 (R-13): O(1) switch jump table across all binding layouts
+	switch( type )
+	{
 	// ---- TRACK K ( WP-K5 ): an SSR twin's sets are its base's ( built by the base's branch below, item for item ) with the
 	// resolved reflections appended to set 2, as its layout appends t26 ( RenderProgs.cpp ). Only tagged draws in a view that
 	// traces bind a twin ( DrawSingleInteraction ), and the pass exists there ----
-	if( type == BINDING_LAYOUT_FORWARD_SSR || type == BINDING_LAYOUT_FORWARD_SSR_SKINNED || type == BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR || type == BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED )
+	case BINDING_LAYOUT_FORWARD_SSR:
+	case BINDING_LAYOUT_FORWARD_SSR_SKINNED:
+	case BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR:
+	case BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED:
 	{
 		const int baseType = ( type == BINDING_LAYOUT_FORWARD_SSR ) ? BINDING_LAYOUT_FORWARD :
 							 ( type == BINDING_LAYOUT_FORWARD_SSR_SKINNED ) ? BINDING_LAYOUT_FORWARD_SKINNED :
@@ -87,7 +154,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	}
 	// ---- TRACK K end ----
 	// Unified Source-caliber + 3D volumetric glass (Sets 0,2,3,4 copied from FORWARD_SSR[_SKINNED]; Set 1 holds 10 glass/scene SRVs)
-	if( type == BINDING_LAYOUT_GLASS_PBR || type == BINDING_LAYOUT_GLASS_PBR_SKINNED )
+	case BINDING_LAYOUT_GLASS_PBR:
+	case BINDING_LAYOUT_GLASS_PBR_SKINNED:
 	{
 		const bool skinned = ( type == BINDING_LAYOUT_GLASS_PBR_SKINNED );
 		const int baseType = skinned ? BINDING_LAYOUT_FORWARD_SSR_SKINNED : BINDING_LAYOUT_FORWARD_SSR;
@@ -200,7 +268,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		return;
 	}
 	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): Forward+ SSS layout (+t27 StructuredBuffer<sssProfile_t> in Set 2) ----
-	if( type == BINDING_LAYOUT_FORWARD_SSS || type == BINDING_LAYOUT_FORWARD_SSS_SKINNED )
+	case BINDING_LAYOUT_FORWARD_SSS:
+	case BINDING_LAYOUT_FORWARD_SSS_SKINNED:
 	{
 		const int baseType = ( type == BINDING_LAYOUT_FORWARD_SSS ) ? BINDING_LAYOUT_FORWARD : BINDING_LAYOUT_FORWARD_SKINNED;
 		GetCurrentBindingLayout( baseType );
@@ -215,7 +284,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	}
 	// ---- END WP-SSS0/1 + WP-J14 ----
 	// ---- WP-PPR2 ( Wave 3C ): translucent planar PPR forward layout extends BINDING_LAYOUT_FORWARD[_SKINNED] set 2 with t26, t33, t34, t35 ----
-	if( type == BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR || type == BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR_SKINNED )
+	case BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR:
+	case BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR_SKINNED:
 	{
 		const int baseType = ( type == BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR ) ? BINDING_LAYOUT_FORWARD : BINDING_LAYOUT_FORWARD_SKINNED;
 		GetCurrentBindingLayout( baseType );
@@ -253,7 +323,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	// ---- END WP-PPR2 ----
 
 	// ---- WP-DL0 ( Wave 3D ): One-Pass Dual-Layer PBR G-buffer & Forward layouts (+t30..t32 in Set 1) ----
-	if( type == BINDING_LAYOUT_GBUFFER_DUAL )
+	case BINDING_LAYOUT_GBUFFER_DUAL:
 	{
 		GetCurrentBindingLayout( BINDING_LAYOUT_SSR_GBUFFER );
 		const auto& baseDesc = pendingBindingSetDescs[BINDING_LAYOUT_SSR_GBUFFER];
@@ -289,7 +359,7 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		}
 		return;
 	}
-	if( type == BINDING_LAYOUT_FORWARD_DUAL )
+	case BINDING_LAYOUT_FORWARD_DUAL:
 	{
 		GetCurrentBindingLayout( BINDING_LAYOUT_FORWARD_SSR );
 		const auto& baseDesc = pendingBindingSetDescs[BINDING_LAYOUT_FORWARD_SSR];
@@ -310,8 +380,10 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	// ---- END WP-DL0 ----
 
 	// ---- TRACK L ( WP-L1 ): interactionSM light froxel twins (+t8/t9 in set 2, +s4 LinearClamp in set 3) ----
-	if( type == BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL || type == BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED
-			|| type == BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_FOG || type == BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED_FOG )
+	case BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL:
+	case BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED:
+	case BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_FOG:
+	case BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED_FOG:
 	{
 		const int baseType = ( type == BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL ) ? BINDING_LAYOUT_DRAW_INTERACTION_SM :
 							 ( type == BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED ) ? BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED :
@@ -334,8 +406,10 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	}
 	// ---- TRACK L end ----
 	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ): interactionSM SSS layouts (+t27 StructuredBuffer<sssProfile_t> in Set 2) ----
-	if( type == BINDING_LAYOUT_INTERACTION_SM_SSS || type == BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED
-			|| type == BINDING_LAYOUT_INTERACTION_SM_SSS_FOG || type == BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG )
+	case BINDING_LAYOUT_INTERACTION_SM_SSS:
+	case BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED:
+	case BINDING_LAYOUT_INTERACTION_SM_SSS_FOG:
+	case BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG:
 	{
 		const int lfBaseType = ( type == BINDING_LAYOUT_INTERACTION_SM_SSS ) ? BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL :
 							   ( type == BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED ) ? BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED :
@@ -353,18 +427,11 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	}
 	// ---- END WP-SSS0/1 + WP-J14 ----
 
-	nvrhi::IBuffer* paramCb = renderProgManager.ConstantBuffer();
-	auto range = nvrhi::EntireBuffer;
-
-	auto uniformsBindingSetItem = nvrhi::BindingSetItem::ConstantBuffer( 0, paramCb, range );
-	if( renderProgManager.layoutTypeAttributes[type].pcEnabled )
-	{
-		uniformsBindingSetItem = nvrhi::BindingSetItem::PushConstants( 0, renderProgManager.layoutTypeAttributes[type].rpBufSize );
-	}
-
 	// ---- WP-J15 & WP-J25 ( Wave 4C ): unified refractive / frosted / hero-mirror layouts ----
-	if( type == BINDING_LAYOUT_REFRACT || type == BINDING_LAYOUT_REFRACT_SKINNED
-			|| type == BINDING_LAYOUT_REFRACT_FOG || type == BINDING_LAYOUT_REFRACT_SKINNED_FOG )
+	case BINDING_LAYOUT_REFRACT:
+	case BINDING_LAYOUT_REFRACT_SKINNED:
+	case BINDING_LAYOUT_REFRACT_FOG:
+	case BINDING_LAYOUT_REFRACT_SKINNED_FOG:
 	{
 		const bool skinned = ( type == BINDING_LAYOUT_REFRACT_SKINNED || type == BINDING_LAYOUT_REFRACT_SKINNED_FOG );
 		const bool fog = ( type == BINDING_LAYOUT_REFRACT_FOG || type == BINDING_LAYOUT_REFRACT_SKINNED_FOG );
@@ -459,7 +526,13 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 	}
 	// ---- END WP-J15 & WP-J25 ----
 
-	if( type == BINDING_LAYOUT_DEFAULT || type == BINDING_LAYOUT_GBUFFER || type == BINDING_LAYOUT_TEXTURE || type == BINDING_LAYOUT_TEXGEN || type == BINDING_LAYOUT_LEGACY || type == BINDING_LAYOUT_DEBUG || type == BINDING_LAYOUT_POST_PROCESS )
+	case BINDING_LAYOUT_DEFAULT:
+	case BINDING_LAYOUT_GBUFFER:
+	case BINDING_LAYOUT_TEXTURE:
+	case BINDING_LAYOUT_TEXGEN:
+	case BINDING_LAYOUT_LEGACY:
+	case BINDING_LAYOUT_DEBUG:
+	case BINDING_LAYOUT_POST_PROCESS:
 	{
 		if( desc[0].bindings.empty() )
 		{
@@ -497,7 +570,11 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[2].bindings[0].resourceHandle = ( nvrhi::ISampler* )GetImageAt( 0 )->GetSampler( samplerCache );
 		}
 	}
-	else if( type == BINDING_LAYOUT_DEFAULT_SKINNED || type == BINDING_LAYOUT_GBUFFER_SKINNED || type == BINDING_LAYOUT_TEXTURE_SKINNED || type == BINDING_LAYOUT_DEBUG_SKINNED )
+	break;
+	case BINDING_LAYOUT_DEFAULT_SKINNED:
+	case BINDING_LAYOUT_GBUFFER_SKINNED:
+	case BINDING_LAYOUT_TEXTURE_SKINNED:
+	case BINDING_LAYOUT_DEBUG_SKINNED:
 	{
 		if( desc[0].bindings.empty() )
 		{
@@ -539,7 +616,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[2].bindings[0].resourceHandle = ( nvrhi::ISampler* )GetImageAt( 0 )->GetSampler( samplerCache );
 		}
 	}
-	else if( type == BINDING_LAYOUT_CONSTANT_BUFFER_ONLY )
+	break;
+	case BINDING_LAYOUT_CONSTANT_BUFFER_ONLY:
 	{
 		if( desc[0].bindings.empty() )
 		{
@@ -553,7 +631,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[0].bindings[0] = uniformsBindingSetItem;
 		}
 	}
-	else if( type == BINDING_LAYOUT_CONSTANT_BUFFER_ONLY_SKINNED )
+	break;
+	case BINDING_LAYOUT_CONSTANT_BUFFER_ONLY_SKINNED:
 	{
 		if( desc[0].bindings.empty() )
 		{
@@ -571,7 +650,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			bindings[1].range = jointBufferRange;
 		}
 	}
-	else if( type == BINDING_LAYOUT_AMBIENT_LIGHTING_IBL )
+	break;
+	case BINDING_LAYOUT_AMBIENT_LIGHTING_IBL:
 	{
 		if( desc[0].bindings.empty() )
 		{
@@ -664,7 +744,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			}
 		}
 	}
-	else if( type == BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SKINNED )
+	break;
+	case BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SKINNED:
 	{
 		if( desc[0].bindings.empty() )
 		{
@@ -761,7 +842,9 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			}
 		}
 	}
-	else if( type == BINDING_LAYOUT_DRAW_INTERACTION || type == BINDING_LAYOUT_DRAW_INTERACTION_FOG )		// TRACK V ( V5 ): and its fog twin
+	break;
+	case BINDING_LAYOUT_DRAW_INTERACTION:
+	case BINDING_LAYOUT_DRAW_INTERACTION_FOG:		// TRACK V ( V5 ): and its fog twin
 	{
 		// renderparms: 0
 		if( desc[0].bindings.empty() )
@@ -849,7 +932,9 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		}
 		// ---- END TRACK V ----
 	}
-	else if( type == BINDING_LAYOUT_DRAW_INTERACTION_SKINNED || type == BINDING_LAYOUT_DRAW_INTERACTION_SKINNED_FOG )		// TRACK V ( V5 ): and its fog twin
+	break;
+	case BINDING_LAYOUT_DRAW_INTERACTION_SKINNED:
+	case BINDING_LAYOUT_DRAW_INTERACTION_SKINNED_FOG:		// TRACK V ( V5 ): and its fog twin
 	{
 		// renderparms / skinning joints: 0
 		if( desc[0].bindings.empty() )
@@ -941,7 +1026,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		}
 		// ---- END TRACK V ----
 	}
-	else if( type == BINDING_LAYOUT_DRAW_INTERACTION_SM )
+	break;
+	case BINDING_LAYOUT_DRAW_INTERACTION_SM:
 	{
 		// renderparms: 0
 		if( desc[0].bindings.empty() )
@@ -1043,7 +1129,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			}
 		}
 	}
-	else if( type == BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED )
+	break;
+	case BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED:
 	{
 		// renderparms: 0
 		if( desc[0].bindings.empty() )
@@ -1149,7 +1236,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			}
 		}
 	}
-	else if( type == BINDING_LAYOUT_FOG )
+	break;
+	case BINDING_LAYOUT_FOG:
 	{
 		if( desc[0].bindings.empty() )
 		{
@@ -1193,7 +1281,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			bindings[1].resourceHandle = commonPasses.m_LinearClampSampler;
 		}
 	}
-	else if( type == BINDING_LAYOUT_FOG_SKINNED )
+	break;
+	case BINDING_LAYOUT_FOG_SKINNED:
 	{
 		if( desc[0].bindings.empty() )
 		{
@@ -1241,7 +1330,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			bindings[1].resourceHandle = commonPasses.m_LinearClampSampler;
 		}
 	}
-	else if( type == BINDING_LAYOUT_BLENDLIGHT )
+	break;
+	case BINDING_LAYOUT_BLENDLIGHT:
 	{
 		if( desc[0].bindings.empty() )
 		{
@@ -1282,7 +1372,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[2].bindings[0].resourceHandle = commonPasses.m_LinearBorderSampler;
 		}
 	}
-	else if( type == BINDING_LAYOUT_BLENDLIGHT_SKINNED )
+	break;
+	case BINDING_LAYOUT_BLENDLIGHT_SKINNED:
 	{
 		if( desc[0].bindings.empty() )
 		{
@@ -1327,7 +1418,9 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[2].bindings[0].resourceHandle = commonPasses.m_LinearBorderSampler;
 		}
 	}
-	else if( type == BINDING_LAYOUT_POST_PROCESS_INGAME || type == BINDING_LAYOUT_POST_PROCESS_INGAME_SKINNED )
+	break;
+	case BINDING_LAYOUT_POST_PROCESS_INGAME:
+	case BINDING_LAYOUT_POST_PROCESS_INGAME_SKINNED:
 	{
 		const bool skinnedPost = ( type == BINDING_LAYOUT_POST_PROCESS_INGAME_SKINNED );
 		nvrhi::ITexture* avboitTransTex = ( avboitDistortionValid && avboitPass != NULL && CurrentProgramIsBuiltInHeatHaze() )
@@ -1399,7 +1492,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[1].bindings[1].resourceHandle = wrapSamp;
 		}
 	}
-	else if( type == BINDING_LAYOUT_POST_PROCESS_FINAL )
+	break;
+	case BINDING_LAYOUT_POST_PROCESS_FINAL:
 	{
 		if( desc[0].bindings.empty() )
 		{
@@ -1431,7 +1525,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[1].bindings[1].resourceHandle = commonPasses.m_LinearWrapSampler;
 		}
 	}
-	else if( type == BINDING_LAYOUT_POST_PROCESS_FINAL2 )
+	break;
+	case BINDING_LAYOUT_POST_PROCESS_FINAL2:
 	{
 		if( desc[0].bindings.empty() )
 		{
@@ -1467,7 +1562,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[1].bindings[1].resourceHandle = commonPasses.m_LinearWrapSampler;
 		}
 	}
-	else if( type == BINDING_LAYOUT_POST_PROCESS_CRT )
+	break;
+	case BINDING_LAYOUT_POST_PROCESS_CRT:
 	{
 		if( desc[0].bindings.empty() )
 		{
@@ -1499,7 +1595,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[1].bindings[1].resourceHandle = commonPasses.m_LinearWrapSampler;
 		}
 	}
-	else if( type == BINDING_LAYOUT_NORMAL_CUBE )
+	break;
+	case BINDING_LAYOUT_NORMAL_CUBE:
 	{
 		if( desc[0].bindings.empty() )
 		{
@@ -1557,7 +1654,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			}
 		}
 	}
-	else if( type == BINDING_LAYOUT_NORMAL_CUBE_SKINNED )
+	break;
+	case BINDING_LAYOUT_NORMAL_CUBE_SKINNED:
 	{
 		if( desc[0].bindings.empty() )
 		{
@@ -1619,7 +1717,9 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			}
 		}
 	}
-	else if( type == BINDING_LAYOUT_OCTAHEDRON_CUBE || type == BINDING_LAYOUT_OCTAHEDRON_CUBE_SKINNED )
+	break;
+	case BINDING_LAYOUT_OCTAHEDRON_CUBE:
+	case BINDING_LAYOUT_OCTAHEDRON_CUBE_SKINNED:
 	{
 		if( type == BINDING_LAYOUT_OCTAHEDRON_CUBE_SKINNED )
 		{
@@ -1722,7 +1822,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			}
 		}
 	}
-	else if( type == BINDING_LAYOUT_BINK_VIDEO )
+	break;
+	case BINDING_LAYOUT_BINK_VIDEO:
 	{
 		if( desc[0].bindings.empty() )
 		{
@@ -1771,7 +1872,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			}
 		}
 	}
-	else if( type == BINDING_LAYOUT_TAA_MOTION_VECTORS )
+	break;
+	case BINDING_LAYOUT_TAA_MOTION_VECTORS:
 	{
 		if( desc[0].bindings.empty() )
 		{
@@ -1801,7 +1903,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			desc[1].bindings[0].resourceHandle = commonPasses.m_LinearClampSampler;
 		}
 	}
-	else if( type == BINDING_LAYOUT_FORWARD )
+	break;
+	case BINDING_LAYOUT_FORWARD:
 	{
 		// X0: each of the seven seam layouts has a branch of its own although five repeat an existing branch
 		// plus the fog set. The plan asks for it ( D35, S82a ): the shared branches serve layouts with one set
@@ -1952,7 +2055,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		// fog: 4 - update in-place (track V swaps froxelVolume between dummy and real volume)
 		SetFogBindingSetInPlace( desc[4], froxelFogParms, froxelVolume, commonPasses.m_LinearClampSampler );
 	}
-	else if( type == BINDING_LAYOUT_FORWARD_SKINNED )
+	break;
+	case BINDING_LAYOUT_FORWARD_SKINNED:
 	{
 		if( desc[0].bindings.empty() )
 		{
@@ -2097,7 +2201,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		SetFogBindingSetInPlace( desc[4], froxelFogParms, froxelVolume, commonPasses.m_LinearClampSampler );
 		// ---- END TRACK F ----
 	}
-	else if( type == BINDING_LAYOUT_TEXTURE_FOG )
+	break;
+	case BINDING_LAYOUT_TEXTURE_FOG:
 	{
 		if( desc[0].bindings.empty() )
 		{
@@ -2143,8 +2248,10 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			nvrhi::BindingSetItem::Sampler( 5, commonPasses.m_LinearClampSampler )
 		};
 	}
+	break;
 	// ---- TRACK T ( WP-T1 ) ----
-	else if( type == BINDING_LAYOUT_TEXTURE_SOFT || type == BINDING_LAYOUT_TEXTURE_SOFT_FOG )
+	case BINDING_LAYOUT_TEXTURE_SOFT:
+	case BINDING_LAYOUT_TEXTURE_SOFT_FOG:
 	{
 		if( desc[0].bindings.empty() )
 		{
@@ -2192,9 +2299,11 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			nvrhi::BindingSetItem::Texture_SRV( 16, globalImages->hierarchicalZbufferImage->GetTextureHandle() )
 		};
 	}
+	break;
 	// ---- END TRACK T ----
 	// ---- WP-E1 ( Wave 2C ): unskinned emissive stage variants (t0 base colour, t1 specular mask) ----
-	else if( type == BINDING_LAYOUT_TEXTURE_EMISSIVE || type == BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG )
+	case BINDING_LAYOUT_TEXTURE_EMISSIVE:
+	case BINDING_LAYOUT_TEXTURE_EMISSIVE_FOG:
 	{
 		if( desc[0].bindings.empty() )
 		{
@@ -2230,10 +2339,14 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			};
 		}
 	}
+	break;
 	// ---- END WP-E1 ----
 	// ---- TRACK K ( WP-K4 ): the G-buffer's ROUGHNESS program ( RenderProgs.cpp ). Written whole every call; the program is
 	// bound only while the pass exists ( DrawSingleInteraction ), so its census buffer is there ----
-	else if( type == BINDING_LAYOUT_SSR_GBUFFER || type == BINDING_LAYOUT_SSR_GBUFFER_SKINNED || type == BINDING_LAYOUT_SSR_CENSUS || type == BINDING_LAYOUT_SSR_CENSUS_SKINNED )
+	case BINDING_LAYOUT_SSR_GBUFFER:
+	case BINDING_LAYOUT_SSR_GBUFFER_SKINNED:
+	case BINDING_LAYOUT_SSR_CENSUS:
+	case BINDING_LAYOUT_SSR_CENSUS_SKINNED:
 	{
 		const bool census = ( type == BINDING_LAYOUT_SSR_CENSUS || type == BINDING_LAYOUT_SSR_CENSUS_SKINNED );
 		if( type == BINDING_LAYOUT_SSR_GBUFFER_SKINNED || type == BINDING_LAYOUT_SSR_CENSUS_SKINNED )
@@ -2271,9 +2384,13 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			};
 		}
 	}
+	break;
 	// ---- TRACK K end ----
 	// ---- WP-DEC1 ( Wave 3A / H5 ): decalNormals G-buffer stamp ( normal t0, mask t1, optional prev _currentNormals scratch t2 ) ----
-	else if( type == BINDING_LAYOUT_DECAL_NORMALS || type == BINDING_LAYOUT_DECAL_NORMALS_SKINNED || type == BINDING_LAYOUT_DECAL_NORMALS_RMW || type == BINDING_LAYOUT_DECAL_NORMALS_RMW_SKINNED )
+	case BINDING_LAYOUT_DECAL_NORMALS:
+	case BINDING_LAYOUT_DECAL_NORMALS_SKINNED:
+	case BINDING_LAYOUT_DECAL_NORMALS_RMW:
+	case BINDING_LAYOUT_DECAL_NORMALS_RMW_SKINNED:
 	{
 		const bool rmw = ( type == BINDING_LAYOUT_DECAL_NORMALS_RMW || type == BINDING_LAYOUT_DECAL_NORMALS_RMW_SKINNED );
 		if( type == BINDING_LAYOUT_DECAL_NORMALS_SKINNED || type == BINDING_LAYOUT_DECAL_NORMALS_RMW_SKINNED )
@@ -2304,8 +2421,9 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			nvrhi::BindingSetItem::Sampler( 1, ( nvrhi::ISampler* )GetImageAt( 1 )->GetSampler( samplerCache ) )
 		};
 	}
+	break;
 	// ---- END WP-DEC1 ----
-	else if( type == BINDING_LAYOUT_TEXTURE_SKINNED_FOG )
+	case BINDING_LAYOUT_TEXTURE_SKINNED_FOG:
 	{
 		if( desc[0].bindings.empty() )
 		{
@@ -2355,7 +2473,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			nvrhi::BindingSetItem::Sampler( 5, commonPasses.m_LinearClampSampler )
 		};
 	}
-	else if( type == BINDING_LAYOUT_TEXGEN_FOG )
+	break;
+	case BINDING_LAYOUT_TEXGEN_FOG:
 	{
 		if( desc[0].bindings.empty() )
 		{
@@ -2401,7 +2520,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 			nvrhi::BindingSetItem::Sampler( 5, commonPasses.m_LinearClampSampler )
 		};
 	}
-	else if( type == BINDING_LAYOUT_INTERACTION_SM_FOG )
+	break;
+	case BINDING_LAYOUT_INTERACTION_SM_FOG:
 	{
 		// renderparms: 0
 		if( desc[0].bindings.empty() )
@@ -2506,7 +2626,8 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		// fog: 4 - update in-place
 		SetFogBindingSetInPlace( desc[4], froxelFogParms, froxelVolume, commonPasses.m_LinearClampSampler );
 	}
-	else if( type == BINDING_LAYOUT_INTERACTION_SM_SKINNED_FOG )
+	break;
+	case BINDING_LAYOUT_INTERACTION_SM_SKINNED_FOG:
 	{
 		// renderparms: 0
 		if( desc[0].bindings.empty() )
@@ -2615,9 +2736,12 @@ void idRenderBackend::GetCurrentBindingLayout( int type )
 		// fog: 4 - update in-place
 		SetFogBindingSetInPlace( desc[4], froxelFogParms, froxelVolume, commonPasses.m_LinearClampSampler );
 	}
-	else
+	break;
+	default:
 	{
 		common->FatalError( "Invalid binding set %d\n", renderProgManager.BindingLayoutType() );
+	}
+	break;
 	}
 }
 

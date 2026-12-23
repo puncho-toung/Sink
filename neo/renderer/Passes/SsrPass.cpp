@@ -479,12 +479,9 @@ void SsrPass::ReleaseColorImages()
 		m_ColorIdleFrames = 0;
 		return;
 	}
+	nvrhi::ITexture* oldColor = m_Color.Get();
 	m_Color = nullptr;
-	backEnd.bindingCache.Clear();
-	for( int i = 0; i < backEnd.currentBindingSets.Num(); i++ )
-	{
-		backEnd.currentBindingSets[i] = nullptr;
-	}
+	backEnd.bindingCache.EraseReferencing( oldColor );
 	backEnd.ssrBloodChainLast = NULL;
 	backEnd.ResetGraphicsStateCache();
 	if( backEnd.taaPass != NULL )
@@ -586,7 +583,10 @@ _ssrResolved dies ( its sets hold the image alive ). The programs, the constants
 */
 void SsrPass::ReleaseImages()
 {
-	const bool hadBoundImages = m_Resolved || m_Color || m_Debug;		// WP-K6 ( Neon's review, 2 ): asked before they are dropped
+	nvrhi::ITexture* oldColor = m_Color.Get();
+	nvrhi::ITexture* oldDebug = m_Debug.Get();
+	nvrhi::ITexture* oldResolved = m_Resolved.Get();
+	const bool hadBoundImages = ( oldResolved != nullptr || oldColor != nullptr || oldDebug != nullptr );		// WP-K6 ( Neon's review, 2 ): asked before they are dropped
 	m_Depth[0] = nullptr;
 	m_Depth[1] = nullptr;
 	m_DepthIdx = 0;
@@ -594,17 +594,22 @@ void SsrPass::ReleaseImages()
 	m_PrevDepthFrame = -1;
 	m_Color = nullptr;
 	m_Debug = nullptr;
-	// ---- TRACK K ( WP-K5 ) ----
-	// the engine's binding cache keeps the SSR twins' sets, which name _ssrResolved, for as long as it lives: it starts again
-	// when the image dies, as the fog pass's ReleaseVolume does ( Neon's review, 2 )
+	m_Trace = nullptr;
+	m_Resolved = nullptr;
+	// ---- TRACK K ( WP-K5 ) + WP-RR7 (R-12): targeted eviction of sets referencing released SSR images ----
 	if( hadBoundImages )		// WP-K6: the blood stage's sets name the chain too
 	{
-		backEnd.bindingCache.Clear();
-		// WP-K6 ( Neon's design read, E ): the sets in hand hold the images too, and a new image may take the old one's address:
-		// the next draw builds its sets again
-		for( int i = 0; i < backEnd.currentBindingSets.Num(); i++ )
+		if( oldResolved != nullptr )
 		{
-			backEnd.currentBindingSets[i] = nullptr;
+			backEnd.bindingCache.EraseReferencing( oldResolved );
+		}
+		if( oldColor != nullptr )
+		{
+			backEnd.bindingCache.EraseReferencing( oldColor );
+		}
+		if( oldDebug != nullptr )
+		{
+			backEnd.bindingCache.EraseReferencing( oldDebug );
 		}
 		backEnd.ssrBloodChainLast = NULL;
 		backEnd.ResetGraphicsStateCache();
@@ -613,8 +618,6 @@ void SsrPass::ReleaseImages()
 			backEnd.taaPass->ClearSsrCache();
 		}
 	}
-	m_Trace = nullptr;
-	m_Resolved = nullptr;
 	if( backEnd.pprPass != NULL )
 	{
 		backEnd.pprPass->ClearSsrCache();

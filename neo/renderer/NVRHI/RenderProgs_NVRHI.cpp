@@ -663,8 +663,29 @@ bool idRenderProgManager::CommitConstantBuffer( nvrhi::ICommandList* commandList
 
 		SelectUniforms( &renderParmSet, bindingLayoutType );
 
+		const int parmRing = FroxelFogParmRing( bindingLayoutType );
+		if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN && !frameEmergencyDrained && constantBuffer[bindingLayoutType] != nullptr )
+		{
+			const uint32 maxVersions = constantBuffer[bindingLayoutType]->getDesc().maxVersions;
+			if( maxVersions > 32u )
+			{
+				const int halfRing = ( int )( maxVersions / 2u );
+				if( frameCommits[parmRing] >= halfRing - 16 || frameCommits[parmRing] + prevFrameCommits[parmRing] >= ( int )maxVersions - 16 )
+				{
+					// WP-RR7 (R-11 / RR-D3): in-place GPU drain without closing or executing commandList,
+					// preserving m_VolatileBufferStates and open idRenderLog GPU timer queries.
+					common->Warning( "render parms: emergency Vulkan GC drain on ring %d (frameCommits=%d, prevFrameCommits=%d, maxVersions=%u)",
+									 parmRing, frameCommits[parmRing], prevFrameCommits[parmRing], maxVersions );
+					device->waitForIdle();
+					device->runGarbageCollection();
+					memset( prevFrameCommits, 0, sizeof( prevFrameCommits ) );
+					frameEmergencyDrained = true;
+				}
+			}
+		}
+
 		commandList->writeBuffer( constantBuffer[bindingLayoutType], &renderParmSet, layoutTypeAttributes[bindingLayoutType].rpBufSize );
-		frameCommits[ FroxelFogParmRing( bindingLayoutType ) ]++;		// F3: one version of the layout's ring ( CheckFrameCommits ); V5e: a fog twin's is its base's ( O2-1 )
+		frameCommits[parmRing]++;		// F3: one version of the layout's ring ( CheckFrameCommits ); V5e: a fog twin's is its base's ( O2-1 )
 
 		uniformsChanged[bindingLayoutType] = false;
 
@@ -717,11 +738,21 @@ void idRenderProgManager::CheckFrameCommits()
 	const bool ring = ( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN );
 	for( int i = 0; i < NUM_BINDING_LAYOUTS; i++ )
 	{
-		if( ring && frameCommits[i] > RP_FRAME_COMMITS_LOUD && !frameCommitsWarned[i] )
+		if( ring && constantBuffer[i] != nullptr && !layoutTypeAttributes[i].pcEnabled && !layoutTypeAttributes[i].cbStatic )
 		{
-			frameCommitsWarned[i] = true;
-			common->Warning( "render parms: notice only, nothing has failed. Binding layout %d committed its constants %d times in one frame. This notice is printed once per layout, past %d commits, three quarters of the %d that one frame may take. Beyond those, on Vulkan, the layout's ring of %d buffer versions cannot hold two frames and NVRHI's \"maxVersions\" error stops the engine", i, frameCommits[i], RP_FRAME_COMMITS_LOUD, RP_FRAME_COMMITS_MAX, RP_PARM_VERSIONS );
+			// WP-RR7 (R-11 / RR-D3): steady-state Vulkan ring capacity is maxVersions / 2 under NUM_FRAME_DATA == 3;
+			// warn once at 3/4 of half-ring capacity (37.5% of maxVersions).
+			const uint32 maxVersions = constantBuffer[i]->getDesc().maxVersions;
+			const int halfRing = ( int )( maxVersions / 2u );
+			const int loudThreshold = ( halfRing * 3 ) / 4;
+			if( loudThreshold > 0 && frameCommits[i] > loudThreshold && !frameCommitsWarned[i] )
+			{
+				frameCommitsWarned[i] = true;
+				common->Warning( "render parms: notice only, nothing has failed. Binding layout %d committed its constants %d times in one frame. This notice is printed once per layout, past %d commits, three quarters of the %d that one frame may take. Beyond those, on Vulkan, the layout's ring of %d buffer versions cannot hold two frames and NVRHI's \"maxVersions\" error stops the engine", i, frameCommits[i], loudThreshold, halfRing, ( int )maxVersions );
+			}
 		}
+		prevFrameCommits[i] = frameCommits[i];
 		frameCommits[i] = 0;
 	}
+	frameEmergencyDrained = false;
 }

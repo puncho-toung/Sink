@@ -434,7 +434,7 @@ void idRenderBackend::ClearCaches( bool keepPipelines )
 	}
 	else
 	{
-		pipelineCache.Clear();
+		pipelineCache.Clear( true );
 	}
 	bindingCache.Clear();
 	samplerCache.Clear();
@@ -615,6 +615,7 @@ void idRenderBackend::ClearCaches( bool keepPipelines )
 	currentVertexOffset = -1;
 	currentBindingLayout = nullptr;
 	currentPipeline = nullptr;
+	lastPipelineKeyValid = false;
 }
 
 /*
@@ -915,6 +916,11 @@ idRenderBackend::idRenderBackend()
 	currentIndexOffset = 0;
 	currentIndexFormat = nvrhi::Format::R16_UINT;
 	currentJointOffset = 0;
+	memset( &lastPipelineKey, 0, sizeof( lastPipelineKey ) );
+	lastPipelineKeyValid = false;
+	baseInteractionLfParms.Zero();
+	interactionLfParmsModified = false;
+	fastPathSpecMod.Zero();
 
 	memset( &glConfig, 0, sizeof( glConfig ) );
 
@@ -1015,6 +1021,7 @@ idStr idRenderBackend::GetRenderProgramId( int index )
 
 void idRenderBackend::ResetPipelineCache()
 {
+	lastPipelineKeyValid = false;
 	pipelineCache.Clear();
 	commonPasses.ResetPipelines();
 	// ---- TRACK S: the shadow cache's copy pipeline holds the old shaders too ----
@@ -1277,7 +1284,7 @@ void idRenderBackend::SsrRtClearSsrCache()
 {
 	if( ssrRtPass != nullptr )
 	{
-		ssrRtPass->ClearSsrSetCache();
+		ssrRtPass->ClearSsrSetCache( false );
 	}
 }
 

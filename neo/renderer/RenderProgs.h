@@ -2061,7 +2061,9 @@ private:
 	idStaticList< idVec4, RENDERPARM_TOTAL >	uniforms;
 	bool										uniformsChanged[NUM_BINDING_LAYOUTS];
 	int											frameCommits[NUM_BINDING_LAYOUTS];			// F3: this frame's commits of each layout's buffer ( CommitConstantBuffer counts, CheckFrameCommits reads and clears; the backend's thread only )
+	int											prevFrameCommits[NUM_BINDING_LAYOUTS];		// WP-RR7 (R-11): previous frame's commits per ring for Vulkan half-ring emergency GC check
 	bool										frameCommitsWarned[NUM_BINDING_LAYOUTS];	// F3: a layout is warned about once a run
+	bool										frameEmergencyDrained;						// WP-RR7 (R-11): in-place waitForIdle + GC fired at most once per frame on Vulkan
 	layoutTypeAttributes_t						layoutTypeAttributes[NUM_BINDING_LAYOUTS];
 	idList<bindingLayoutType_t, TAG_RENDER>		renderParmLayoutTypes[RENDERPARM_TOTAL];
 	nvrhi::IDevice*								device;

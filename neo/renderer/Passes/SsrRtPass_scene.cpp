@@ -517,21 +517,40 @@ void SsrRtPass::ClearSsrSetCache( bool waitIdle )
 			hadSets = ( bool )m_MissBindingSet[i][f];
 		}
 	}
-	if( waitIdle && m_Device && hadSets )
+	if( waitIdle )
 	{
-		m_Device->waitForIdle();
+		if( m_Device && hadSets )
+		{
+			m_Device->waitForIdle();
+		}
+		for( int i = 0; i < SSR_RT_RING_SLOTS; i++ )
+		{
+			m_ClassifySet[i] = nullptr;
+			memset( m_ClassifyInputs[i], 0, sizeof( m_ClassifyInputs[i] ) );
+			for( int f = 0; f < SSR_RT_FOG_SLOTS; f++ )
+			{
+				m_MissBindingSet[i][f] = nullptr;
+				memset( m_MissSetKeys[i][f], 0, sizeof( m_MissSetKeys[i][f] ) );
+				m_MissSetStamp[i][f] = 0;
+			}
+			m_RetiredBindingSets[i].Clear();
+		}
+		return;
 	}
+
+	// WP-RR7 (R-12): zero-stall deferred retirement into the active frame's ring slot
+	const int baseSlot = ( ( m_FrameExecSeq >= 0 ) ? m_FrameExecSeq : 0 ) % NUM_FRAME_DATA;
+	const int retireSlot = baseSlot * 2;
 	for( int i = 0; i < SSR_RT_RING_SLOTS; i++ )
 	{
-		m_ClassifySet[i] = nullptr;
+		RetireBindingSet( retireSlot, m_ClassifySet[i] );
 		memset( m_ClassifyInputs[i], 0, sizeof( m_ClassifyInputs[i] ) );
 		for( int f = 0; f < SSR_RT_FOG_SLOTS; f++ )
 		{
-			m_MissBindingSet[i][f] = nullptr;
+			RetireBindingSet( retireSlot, m_MissBindingSet[i][f] );
 			memset( m_MissSetKeys[i][f], 0, sizeof( m_MissSetKeys[i][f] ) );
 			m_MissSetStamp[i][f] = 0;
 		}
-		m_RetiredBindingSets[i].Clear();
 	}
 }
 

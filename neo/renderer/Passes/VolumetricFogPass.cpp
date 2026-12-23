@@ -615,10 +615,39 @@ starts again. A pass that never applied has handed out nothing and clears nothin
 void VolumetricFogPass::ReleaseVolume()
 {
 	m_Layers.ReleaseVolumes();		// TRACK M ( WP-M1b )
+	nvrhi::ITexture* oldIntegrated = m_Integrated.Get();
+	nvrhi::ITexture* oldResolved0 = m_Resolved[0].Get();
+	nvrhi::ITexture* oldResolved1 = m_Resolved[1].Get();
+	bool resetState = false;
 	if( m_Integrated && backEnd.froxelVolume == m_Integrated )
 	{
 		backEnd.froxelVolume = backEnd.froxelDummyVolume;
-		backEnd.bindingCache.Clear();
+		resetState = true;
+	}
+	if( oldIntegrated != nullptr )
+	{
+		if( backEnd.bindingCache.EraseReferencing( oldIntegrated ) > 0 )
+		{
+			resetState = true;
+		}
+	}
+	if( oldResolved0 != nullptr )
+	{
+		if( backEnd.bindingCache.EraseReferencing( oldResolved0 ) > 0 )
+		{
+			resetState = true;
+		}
+	}
+	if( oldResolved1 != nullptr )
+	{
+		if( backEnd.bindingCache.EraseReferencing( oldResolved1 ) > 0 )
+		{
+			resetState = true;
+		}
+	}
+	if( resetState )
+	{
+		backEnd.ResetGraphicsStateCache();
 	}
 	// WP-J21: the bloom forgets the never-glowing integral with it
 	if( m_NoGlowIntegrated && backEnd.froxelNoGlowVolume == m_NoGlowIntegrated.Get() )

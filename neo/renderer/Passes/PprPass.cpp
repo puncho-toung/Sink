@@ -256,19 +256,15 @@ void PprPass::ReleaseOpaqueHistoryImages()
 
 void PprPass::ReleaseDebugImage()
 {
-	const bool hadDebug = ( m_Debug != nullptr );
+	nvrhi::ITexture* oldDebug = m_Debug.Get();
 	m_Debug = nullptr;
 	m_DebugSet = nullptr;
 	memset( m_DebugInputs, 0, sizeof( m_DebugInputs ) );
 	m_DebugInterInput = NULL;
 	m_DebugIdleFrames = 0;
-	if( hadDebug )
+	if( oldDebug != nullptr )
 	{
-		backEnd.bindingCache.Clear();
-		for( int i = 0; i < backEnd.currentBindingSets.Num(); i++ )
-		{
-			backEnd.currentBindingSets[i] = nullptr;
-		}
+		backEnd.bindingCache.EraseReferencing( oldDebug );
 		backEnd.ResetGraphicsStateCache();
 	}
 	if( !m_Intermediate && !m_PrevColor )
@@ -307,7 +303,9 @@ void PprPass::UpdateOpaqueHysteresis( bool opaqueWanted )
 
 void PprPass::ReleaseTranslucentImages()
 {
-	const bool hadTransBindings = ( m_TransAtlas != nullptr || m_TransDataBuffer != nullptr );
+	nvrhi::IBuffer* oldTransAtlas = m_TransAtlas.Get();
+	nvrhi::IBuffer* oldTransData = m_TransDataBuffer.Get();
+	const bool hadTransBindings = ( oldTransAtlas != nullptr || oldTransData != nullptr );
 	m_TransProjectSet = nullptr;
 	m_TransProjectHiZInput = NULL;
 	m_TransAtlas = nullptr;
@@ -320,10 +318,13 @@ void PprPass::ReleaseTranslucentImages()
 	if( hadTransBindings )
 	{
 		backEnd.pprTranslucentReady = false;
-		backEnd.bindingCache.Clear();
-		for( int i = 0; i < backEnd.currentBindingSets.Num(); i++ )
+		if( oldTransAtlas != nullptr )
 		{
-			backEnd.currentBindingSets[i] = nullptr;
+			backEnd.bindingCache.EraseReferencing( oldTransAtlas );
+		}
+		if( oldTransData != nullptr )
+		{
+			backEnd.bindingCache.EraseReferencing( oldTransData );
 		}
 		backEnd.ResetGraphicsStateCache();
 	}
@@ -849,7 +850,7 @@ nvrhi::ITexture* PprPass::DrawDebug( nvrhi::ICommandList* commandList, int mode,
 	}
 	if( !m_Debug || ( int )m_Debug->getDesc().width != ( int )hiZDesc.width || ( int )m_Debug->getDesc().height != ( int )hiZDesc.height )
 	{
-		const bool hadOldDebug = ( m_Debug != nullptr );
+		nvrhi::ITexture* oldDebug = m_Debug.Get();
 		nvrhi::TextureDesc dbgDesc;
 		dbgDesc.dimension = nvrhi::TextureDimension::Texture2D;
 		dbgDesc.width = hiZDesc.width;
@@ -869,13 +870,9 @@ nvrhi::ITexture* PprPass::DrawDebug( nvrhi::ICommandList* commandList, int mode,
 			m_RenderSize[0] = hiZDesc.width;
 			m_RenderSize[1] = hiZDesc.height;
 		}
-		if( hadOldDebug )
+		if( oldDebug != nullptr )
 		{
-			backEnd.bindingCache.Clear();
-			for( int i = 0; i < backEnd.currentBindingSets.Num(); i++ )
-			{
-				backEnd.currentBindingSets[i] = nullptr;
-			}
+			backEnd.bindingCache.EraseReferencing( oldDebug );
 			backEnd.ResetGraphicsStateCache();
 		}
 	}

@@ -26,6 +26,7 @@
 #include "precompiled.h"
 #pragma hdrstop
 
+#include <mutex>
 #include "DeviceManager.h"
 
 // Either move RenderPass to sys or move window resizing logic
@@ -129,29 +130,78 @@ DefaultMessageCallback& DefaultMessageCallback::GetInstance()
 	return instance;
 }
 
+static thread_local int tlsSoftErrorDepth = 0;
+static thread_local int tlsSoftErrors = 0;
+static std::mutex g_nvrhiMessagePrintMutex;
+
+void DefaultMessageCallback::BeginSoftErrors()
+{
+	if( tlsSoftErrorDepth == 0 )
+	{
+		tlsSoftErrors = 0;
+	}
+	tlsSoftErrorDepth++;
+}
+
+int DefaultMessageCallback::EndSoftErrors()
+{
+	if( tlsSoftErrorDepth > 0 )
+	{
+		tlsSoftErrorDepth--;
+	}
+	return tlsSoftErrors;
+}
+
 void DefaultMessageCallback::message( nvrhi::MessageSeverity severity, const char* messageText )
 {
+	const char* text = ( messageText != nullptr ) ? messageText : "";
 	switch( severity )
 	{
 		case nvrhi::MessageSeverity::Info:
-			common->Printf( messageText );
+			if( idLib::IsMainThread() )
+			{
+				common->Printf( "%s", text );
+			}
+			else
+			{
+				std::lock_guard<std::mutex> lock( g_nvrhiMessagePrintMutex );
+				common->Printf( "%s", text );
+			}
 			break;
 		case nvrhi::MessageSeverity::Warning:
-			common->Warning( messageText );
+			if( idLib::IsMainThread() )
+			{
+				common->Warning( "%s", text );
+			}
+			else
+			{
+				std::lock_guard<std::mutex> lock( g_nvrhiMessagePrintMutex );
+				common->Warning( "%s", text );
+			}
 			break;
 		case nvrhi::MessageSeverity::Error:
-			//puncho start - static index (2R R3.3): not fatal between BeginSoftErrors and EndSoftErrors (the growth of a static set)
-			if( idLib::IsMainThread() && softErrorDepth > 0 )
+			//puncho start - static index (2R R3.3) + WP-RR7 (T1.3):
+			// Thread-local soft error suppression (safe on both main thread and parallel PSO warmup workers).
+			if( tlsSoftErrorDepth > 0 )
 			{
-				softErrors++;
-				common->Warning( "%s", messageText );
+				tlsSoftErrors++;
+				totalSoftErrors.fetch_add( 1, std::memory_order_relaxed );
+				if( idLib::IsMainThread() )
+				{
+					common->Warning( "%s", text );
+				}
+				else
+				{
+					std::lock_guard<std::mutex> lock( g_nvrhiMessagePrintMutex );
+					common->Warning( "%s", text );
+				}
 				break;
 			}
 			//puncho end
-			common->FatalError( "%s", messageText );
+			common->FatalError( "%s", text );
 			break;
 		case nvrhi::MessageSeverity::Fatal:
-			common->FatalError( "%s", messageText );
+			common->FatalError( "%s", text );
 			break;
 	}
 }

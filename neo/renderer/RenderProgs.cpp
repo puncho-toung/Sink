@@ -201,9 +201,11 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 
 	ZeroUniforms();
 
-	// F3: the commit counters ( CheckFrameCommits )
+	// F3 + WP-RR7 (R-11): the commit counters ( CheckFrameCommits )
 	memset( frameCommits, 0, sizeof( frameCommits ) );
+	memset( prevFrameCommits, 0, sizeof( prevFrameCommits ) );
 	memset( frameCommitsWarned, 0, sizeof( frameCommitsWarned ) );
+	frameEmergencyDrained = false;
 
 	// === Main draw vertex layout ===
 	vertexLayoutDescs.SetNum( NUM_VERTEX_LAYOUTS, {} );
@@ -1279,8 +1281,10 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 			}
 			else
 			{
-				//puncho start - R1.2: preflight every version's dynamic offset before allocating versioned storage
-				layoutVersions = skinned ? ( 1 << RENDER_PARM_SKINNED_BITS ) : versions;
+				//puncho start - R1.2 + WP-RR7 (R-11 Stage 1 & T1.7):
+				// Raise skinned volatile CB rings to r_renderParmVersions (32768 = 16,384 steady commits/frame on Vulkan)
+				// and pass aligned stride into CreateVolatileConstantBufferDesc so emulated 256B alignment passes preflight.
+				layoutVersions = versions;
 				if( alignment != 0 )
 				{
 					// nvrhi narrows each dynamic offset version * stride to uint32 (vulkan-resource-bindings.cpp:919-922);
@@ -1291,7 +1295,7 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 						common->FatalError( "render-parm dynamic offset exceeds uint32" );
 					}
 				}
-				constantBufferDesc = nvrhi::utils::CreateVolatileConstantBufferDesc( layoutTypeAttributes[i].rpBufSize, va( "RenderParams_%d", i ), layoutVersions );
+				constantBufferDesc = nvrhi::utils::CreateVolatileConstantBufferDesc( ( alignment != 0 ) ? ( uint32 )stride : layoutTypeAttributes[i].rpBufSize, va( "RenderParams_%d", i ), layoutVersions );
 				//puncho end
 			}
 
