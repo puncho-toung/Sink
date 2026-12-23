@@ -28,6 +28,9 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "global_inc.hlsl"
 #include "renderParmSet4.inc.hlsl"
+#if defined( USE_WOUND_CUTOUT ) && USE_WOUND_CUTOUT
+#include "wound_cutout.inc.hlsl"
+#endif
 
 
 // *INDENT-OFF*
@@ -63,6 +66,10 @@ struct PS_IN {
 	float4 position		: SV_POSITION;
 	float3 texcoord0	: TEXCOORD0_centroid;
 	float4 color		: COLOR0;
+#if defined( USE_WOUND_CUTOUT ) && USE_WOUND_CUTOUT
+	float3 woundPos0	: TEXCOORD10;
+	float3 woundPos1	: TEXCOORD11;
+#endif
 };
 
 struct PS_OUT {
@@ -85,6 +92,12 @@ void main( in PS_IN fragment, out PS_OUT result )
 	}
 
 	float4 color = t_BaseColor.Sample( s_Sampler, uv ) * fragment.color;
+#if defined( USE_WOUND_CUTOUT ) && USE_WOUND_CUTOUT
+	float unusedBloodMask;
+	float unusedBloodRough;
+	const float woundClip = WoundEvalFragment( fragment.woundPos0, fragment.woundPos1, asuint( pc.rpJointOffset.y ), s_Sampler, unusedBloodMask, unusedBloodRough );
+	clip( woundClip );
+#endif
 #if defined( USE_ALPHA_TO_COVERAGE ) && USE_ALPHA_TO_COVERAGE
 	// ---- TRACK J ( WP-J17 ): the multisampled prepass's alpha-tested stage with alpha to coverage: the alpha's distance from
 	// the test's value in units of its own screen-space change, so the cut-out edge is about a pixel wide whatever the

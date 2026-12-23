@@ -1106,6 +1106,78 @@ static void R_GuiEditDepthStencilFunction( idImage* image, nvrhi::ICommandList* 
 	image->GenerateImage( nullptr, 640, 480, TF_NEAREST, TR_CLAMP, TD_DEPTH_STENCIL, nullptr, true, false, 1 );
 }
 
+// ---- WP-RR10: Procedural 256x256 organic radial splatter cutout mask (1.0 at center -> ragged 0.0 at r=1.0) ----
+static float R_WoundHash2D( int ix, int iy )
+{
+	uint32 h = ( uint32 )( ix * 374761393 + iy * 668265263 );
+	h = ( h ^ ( h >> 13u ) ) * 1274126177u;
+	h = h ^ ( h >> 16u );
+	return ( float )( h & 0x00FFFFFFu ) * ( 1.0f / 16777216.0f );
+}
+
+static float R_WoundValueNoise2D( float x, float y )
+{
+	const int ix = idMath::Ftoi( idMath::Floor( x ) );
+	const int iy = idMath::Ftoi( idMath::Floor( y ) );
+	const float fx = x - ( float )ix;
+	const float fy = y - ( float )iy;
+	const float ux = fx * fx * ( 3.0f - 2.0f * fx );
+	const float uy = fy * fy * ( 3.0f - 2.0f * fy );
+
+	const float a = R_WoundHash2D( ix, iy );
+	const float b = R_WoundHash2D( ix + 1, iy );
+	const float c = R_WoundHash2D( ix, iy + 1 );
+	const float d = R_WoundHash2D( ix + 1, iy + 1 );
+	const float ab = a + ( b - a ) * ux;
+	const float cd = c + ( d - c ) * ux;
+	return ab + ( cd - ab ) * uy;
+}
+
+static void R_CreateWoundCutoutMaskImage( idImage* image, nvrhi::ICommandList* commandList )
+{
+	static const int WOUND_MASK_SIZE = 256;
+	idTempArray<byte> data( WOUND_MASK_SIZE * WOUND_MASK_SIZE * 4 );
+
+	for( int y = 0; y < WOUND_MASK_SIZE; y++ )
+	{
+		const float ny = ( ( ( float )y + 0.5f ) / ( float )WOUND_MASK_SIZE ) * 2.0f - 1.0f;
+		for( int x = 0; x < WOUND_MASK_SIZE; x++ )
+		{
+			const float nx = ( ( ( float )x + 0.5f ) / ( float )WOUND_MASK_SIZE ) * 2.0f - 1.0f;
+			const float r = idMath::Sqrt( nx * nx + ny * ny );
+			const float angle = idMath::ATan( ny, nx );
+
+			// Multi-frequency organic fBm + directional tear streaks for ragged gore edges
+			const float n1 = R_WoundValueNoise2D( nx * 4.5f + 13.7f, ny * 4.5f + 7.1f );
+			const float n2 = R_WoundValueNoise2D( nx * 9.5f - 5.3f, ny * 9.5f + 19.4f );
+			const float n3 = R_WoundValueNoise2D( nx * 20.0f + 3.1f, ny * 20.0f - 11.9f );
+			const float fbm = n1 * 0.55f + n2 * 0.30f + n3 * 0.15f;
+
+			const float lobes = 0.08f * idMath::Sin( angle * 5.0f + 0.7f )
+								+ 0.05f * idMath::Cos( angle * 9.0f - 1.2f )
+								+ 0.03f * idMath::Sin( angle * 15.0f + 2.1f );
+
+			// Effective warped radius: center stays 1.0, outer silhouette raggedly decays to 0.0 before r = 0.96
+			const float warpedR = r + ( fbm - 0.5f ) * 0.38f + lobes;
+			float mask = 1.0f - idMath::ClampFloat( 0.0f, 1.0f, ( warpedR - 0.12f ) / 0.78f );
+			// Smooth S-curve + guaranteed zero border so square UV boundaries never clip sharply
+			mask = mask * mask * ( 3.0f - 2.0f * mask );
+			const float borderFade = idMath::ClampFloat( 0.0f, 1.0f, ( 0.96f - r ) / 0.14f );
+			mask *= borderFade * borderFade * ( 3.0f - 2.0f * borderFade );
+
+			const byte bVal = ( byte )idMath::ClampInt( 0, 255, idMath::Ftoi( mask * 255.0f + 0.5f ) );
+			const int idx = ( y * WOUND_MASK_SIZE + x ) * 4;
+			data[idx + 0] = bVal;
+			data[idx + 1] = bVal;
+			data[idx + 2] = bVal;
+			data[idx + 3] = 255;
+		}
+	}
+
+	image->GenerateImage( data.Ptr(), WOUND_MASK_SIZE, WOUND_MASK_SIZE, TF_LINEAR, TR_CLAMP, TD_LOOKUP_TABLE_RGBA, commandList );
+}
+// ---- END WP-RR10 ----
+
 /*
 ================
 idImageManager::CreateIntrinsicImages
@@ -1148,6 +1220,7 @@ void idImageManager::CreateIntrinsicImages()
 
 	randomImage256 = globalImages->ImageFromFunction( "_random256", R_CreateRandom256Image );
 	blueNoiseImage256 = globalImages->ImageFromFunction( "_blueNoise256", R_CreateBlueNoise256Image );
+	woundCutoutMaskImage = globalImages->ImageFromFunction( "_woundCutoutMask", R_CreateWoundCutoutMaskImage );
 
 	currentRenderHDRImage = globalImages->ImageFromFunction( "_currentRenderHDR", R_HDR_RGBA16FImage_ResNative_MSAAOpt );
 	ldrImage = globalImages->ImageFromFunction( "_currentRenderLDR", R_LdrNativeImage );

@@ -2027,6 +2027,11 @@ bool R_ShadowCacheEntityCacheable( const idRenderEntityLocal* def )
 	{
 		return false;
 	}
+	// WP-RR10: wounded entities perforate shadows dynamically and must stay active casters
+	if( def->woundSlot != 0u )
+	{
+		return false;
+	}
 	// H7: the game flags an entity whose geometry moves on its own ( a destructible, an adaptive-subdiv
 	// surface, GPU cloth, a debris shard ) so its shadow is never left in a static map
 	if( ( parms.entityFlags & ( RE_FLAG_NO_STATIC_SHADOW_CACHE | RE_FLAG_GPU_CLOTH | RE_FLAG_DEBRIS_PIECE ) ) != 0 )

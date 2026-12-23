@@ -402,6 +402,7 @@ public:
 
 	uint32					pbrStatusPacked = 0u;	// WP-RR1 (T1.8 / RR-D6): packed R8G8B8A8_UNORM (wetness, blood, char, frost); ephemeral, 0 B renderEntity_t growth
 	bool					needsPortalSky;
+	uint16					woundSlot = 0u;			// WP-RR10 (RR-D6): 1-based sparse slot into idRenderWorldLocal::entityWounds (0 = unwounded; fits in tail padding)
 };
 
 struct shadowOnlyEntity_t
@@ -727,6 +728,7 @@ struct viewEntity_t
 	// tic may free while this frame waits for the back end. In the padding after the bools
 	byte					xrayIndex;
 	bool					isBeamOrMd3;			// WP-E1 (Wave 2C): legacy beam/MD3 entities reuse parms 8..11; ignore parm10 bake boost
+	uint16					woundSlot;				// WP-RR10 (RR-D6): copied from entityDef->woundSlot in R_AddSingleModel (0 = unwounded; fits in 3-byte pad before modelDepthHack)
 	float					modelDepthHack;
 	uint32					pbrStatusPacked;		// WP-RR1 (T1.8 / RR-D6): copied from entityDef->pbrStatusPacked in R_AddSingleModel
 
@@ -1348,6 +1350,11 @@ struct viewDef_t
 	int							numLightContactLists;
 	bool						hasPreContactedLights;
 	// ---- END WP-AD2 ----
+
+	// ---- WP-RR10 ( RR-D6 ): frame-memory snapshot of active GPU wound records (NULL / 0 when no entity in view is wounded) ----
+	const gpuWoundRecord_t*		woundRecords;
+	int							numWoundRecords;
+	// ---- END WP-RR10 ----
 };
 
 /*
@@ -1738,6 +1745,14 @@ enum bindingLayoutType_t
 	// Unified Source-caliber + 3D volumetric glass (5-set Forward+ + SSR + FroxelFog layout)
 	BINDING_LAYOUT_GLASS_PBR,
 	BINDING_LAYOUT_GLASS_PBR_SKINNED,
+	// ---- WP-RR10: opaque Forward+ flowmap layouts (reuse Set 1 t30..t32 dual slots) & wound-cutout depth/texture layouts ----
+	BINDING_LAYOUT_GBUFFER_FLOW,
+	BINDING_LAYOUT_FORWARD_FLOW,
+	BINDING_LAYOUT_DEPTH_WOUND,
+	BINDING_LAYOUT_DEPTH_WOUND_SKINNED,
+	BINDING_LAYOUT_TEXTURE_WOUND,
+	BINDING_LAYOUT_TEXTURE_WOUND_SKINNED,
+	// ---- END WP-RR10 ----
 	NUM_BINDING_LAYOUTS
 };
 
@@ -2303,6 +2318,10 @@ extern idCVar r_iblSpecularScale;
 extern idCVar r_probeContactFloor;
 extern idCVar r_pbrStatusOverrides;
 // ---- END WP-RR1 ----
+// ---- WP-RR10: Dual-Phase FLOWMAP + Sludge & Dual Ellipsoid Gore Cutouts ----
+extern idCVar r_flowMap;
+extern idCVar r_woundCutouts;
+// ---- END WP-RR10 ----
 // ---- WP-R1 / WP-R2 ( Wave 1B ) ----
 extern idCVar r_probeSpecularCullThreshold;
 extern idCVar r_probeRoughMarchCap;

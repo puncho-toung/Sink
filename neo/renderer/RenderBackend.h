@@ -903,6 +903,14 @@ private:
 	nvrhi::IBuffer*					GetSssProfileBuffer();
 	void							RB_UploadSssProfiles( const viewDef_t* viewDef );
 	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-RR10 ( RR-D6 ): per-view entity ellipsoid gore cutout SSBO (t37) & opaque flowmap parms ----
+	nvrhi::BufferHandle				entityWoundsBuffer;
+	nvrhi::BufferHandle				entityWoundsDummyBuffer;
+	int								entityWoundsBufferCap;
+	nvrhi::IBuffer*					GetEntityWoundsBuffer();
+	void							RB_UploadEntityWounds( const viewDef_t* viewDef );
+	void							SetupFlowMapParms( const drawInteraction_t* din, bool useSsr );
+	// ---- END WP-RR10 ----
 	// ---- TRACK T ( WP-T1 ) ----
 	// the volatile buffer holds only per-VIEW values, written once in every 3D view whose depth soft particles may read ( r_softParticles 1, any particle or none ); the per-stage
 	// values ride the spare lanes of the per-draw render parm rpAlphaTest ( y invDistance, z blendRule, w debug )

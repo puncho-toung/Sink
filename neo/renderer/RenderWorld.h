@@ -238,6 +238,48 @@ ID_INLINE uint32 R_PackPbrStatusRGBA8( const renderEntityPbrStatus_t& status )
 	return r | ( g << 8u ) | ( b << 16u ) | ( a << 24u );
 }
 
+// WP-RR10 ( RR-D6 ): dual bind-pose object-space ellipsoid gore cutout + wet-blood rim descriptors.
+// Stored sparsely on idRenderWorldLocal ( 0 B renderEntity_t growth, ephemeral across save/load ).
+struct renderWoundEllipsoid_t
+{
+	idVec3	center;			// bind-pose local center
+	idMat3	axis;			// orthonormal local orientation rows (identity if uninitialized)
+	idVec3	radii;			// positive semi-axes (> 0); <= 0 disables ellipsoid
+	float	cutoutBias;		// [0.05, 0.95] splatter threshold (default 0.55)
+	float	rimWidth;		// [0.0, 0.5] wet-blood rim width (default 0.22)
+	float	bloodRoughness;	// [0.02, 0.4] wet-blood rim roughness (default 0.06)
+	int		cullType;		// 0 = clean ellipsoid kill, 1 = organic splatter mask cut
+};
+
+struct renderWoundDesc_t
+{
+	renderWoundEllipsoid_t	ellipsoids[2];
+	int						numEllipsoids;	// 0 = clear, 1 or 2 = active
+};
+
+struct alignas( 16 ) gpuWoundRecord_t
+{
+	idVec4	e0Row0;			// affine bind-pose -> ellipsoid 0 local X row
+	idVec4	e0Row1;			// affine bind-pose -> ellipsoid 0 local Y row
+	idVec4	e0Row2;			// affine bind-pose -> ellipsoid 0 local Z row
+	idVec4	e0Parms;		// ( cutoutBias, cullType, rimWidth, bloodRoughness )
+	idVec4	e1Row0;			// affine bind-pose -> ellipsoid 1 local X row
+	idVec4	e1Row1;			// affine bind-pose -> ellipsoid 1 local Y row
+	idVec4	e1Row2;			// affine bind-pose -> ellipsoid 1 local Z row
+	idVec4	e1Parms;		// ( cutoutBias, cullType, rimWidth, bloodRoughness )
+};
+static_assert( sizeof( gpuWoundRecord_t ) == 128, "gpuWoundRecord_t must stay 128 bytes to match HLSL StructuredBuffer stride" );
+
+ID_INLINE gpuWoundRecord_t R_MakeInactiveWoundRecord()
+{
+	gpuWoundRecord_t rec = {};
+	rec.e0Row0.Set( 0.0f, 0.0f, 0.0f, 1e6f );
+	rec.e0Parms.Set( 0.0f, 0.0f, 0.0f, 0.06f );
+	rec.e1Row0.Set( 0.0f, 0.0f, 0.0f, 1e6f );
+	rec.e1Parms.Set( 0.0f, 0.0f, 0.0f, 0.06f );
+	return rec;
+}
+
 typedef struct renderEntity_s
 {
 	idRenderModel* 			hModel;				// this can only be null if callback is set
@@ -753,6 +795,11 @@ public:
 	virtual void			ClearEntityPbrStatus( qhandle_t entityHandle ) {}
 	virtual uint32			GetEntityPbrStatusPacked( qhandle_t entityHandle ) const { return 0u; }
 	// ---- END WP-RR1 ----
+
+	// ---- WP-RR10 ( RR-D6 ): ephemeral per-entity dual bind-pose ellipsoid gore cutouts (0 B renderEntity_t growth, not saved) ----
+	virtual void			SetEntityWounds( qhandle_t entityHandle, const renderWoundDesc_t* desc ) {}
+	virtual bool			HasEntityWounds( qhandle_t entityHandle ) const { return false; }
+	// ---- END WP-RR10 ----
 };
 
 #endif /* !__RENDERWORLD_H__ */

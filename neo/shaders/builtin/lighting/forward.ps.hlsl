@@ -46,6 +46,10 @@ If you have questions concerning this license or the applicable additional terms
 // ---- WP-BC7-SLOTS ( Stage 2 ): diffuseSlot / specSlot / blanket metallic, the _ext rows only ( no new permutation ) ----
 #if MS_LIVE
 #include "material_slots.inc.hlsl"
+#include "wound_cutout.inc.hlsl"
+#endif
+#if defined( USE_FLOWMAP ) && USE_FLOWMAP
+#include "flowmap.inc.hlsl"
 #endif
 // ---- END WP-BC7-SLOTS ----
 #include "emitter.inc.hlsl"	//puncho - reconcile: emitter in place of the math light
@@ -55,6 +59,11 @@ If you have questions concerning this license or the applicable additional terms
 Texture2D t_Normal				: register( t0 VK_DESCRIPTOR_SET( 1 ) );
 Texture2D t_Specular			: register( t1 VK_DESCRIPTOR_SET( 1 ) );
 Texture2D t_BaseColor			: register( t2 VK_DESCRIPTOR_SET( 1 ) );
+#if defined( USE_FLOWMAP ) && USE_FLOWMAP
+Texture2D t_FlowMap				: register( t30 VK_DESCRIPTOR_SET( 1 ) );
+Texture2D t_FlowNoise			: register( t31 VK_DESCRIPTOR_SET( 1 ) );
+Texture2D t_SludgeMap			: register( t32 VK_DESCRIPTOR_SET( 1 ) );
+#endif
 
 Texture2D t_BrdfLut				: register( t3 VK_DESCRIPTOR_SET( 2 ) );
 Texture3D<float2> t_BrdfConeLut	: register( t25 VK_DESCRIPTOR_SET( 2 ) );
@@ -76,8 +85,8 @@ SamplerState s_Material			: register( s0 VK_DESCRIPTOR_SET( 3 ) ); // (Wrap) Ani
 SamplerState s_LinearClamp		: register( s1 VK_DESCRIPTOR_SET( 3 ) ); // (Clamp) Linear sampler: brdf lut sampler & ssao sampler
 //SamplerState s_Light			: register( s2 VK_DESCRIPTOR_SET( 3 )); // (Clamp) Anisotropic sampler: irradiance, radiance 1, 2 and 3.
 
-// ---- TRACK K ( WP-K5 ): slot-mode permutations also read _ssrResolved & _froxelResolved ----
-#if defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
+// ---- TRACK K ( WP-K5 ): slot-mode & opaque flowmap permutations also read _ssrResolved & _froxelResolved ----
+#if ( defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0 ) || ( defined( USE_FLOWMAP ) && USE_FLOWMAP )
 #ifndef USE_SSR
 #define USE_SSR 1
 #endif
@@ -487,6 +496,8 @@ struct PS_IN
 	centroid float4 texcoord9	: TEXCOORD9_centroid;
 	// ---- END MS ----
 	float4 color		: COLOR0;
+	float3 woundPos0	: TEXCOORD10;
+	float3 woundPos1	: TEXCOORD11;
 };
 
 struct PS_OUT
@@ -764,6 +775,30 @@ void main( PS_IN fragment, out PS_OUT result )
 	localNormal.z = sqrt( abs( dot( localNormal.xy, localNormal.xy ) - 0.25 ) );
 	localNormal = normalize( localNormal );
 	float3 llLocalNormal = localNormal;				// track F: the decoded normal, before the ambient term's contrast below changes it
+
+#if defined( USE_FLOWMAP ) && USE_FLOWMAP
+	const uint flowFlags = uint( pc.rpLayerBBumpMatrixS.y + 0.5 );
+	const bool flowUseSsr = ( flowFlags & 2u ) != 0u;
+	const float3 flowViewTS = normalize( fragment.texcoord8.xyz );
+	const FlowAdvectResult flowRes = FlowEvaluateSurface(
+		t_FlowMap, t_FlowNoise, t_SludgeMap, t_Normal, s_Material,
+		baseUV, bumpUV, flowViewTS, pc.rpLayerBBumpMatrixS.x,
+		pc.rpLayerBDiffuseModifier, pc.rpLayerBSpecularModifier,
+		( flowFlags & 1u ) != 0u, ( flowFlags & 64u ) != 0u, ( flowFlags & 32u ) != 0u );
+	localNormal = flowRes.normalTS;
+	llLocalNormal = localNormal;
+	if( ( flowFlags & 1u ) != 0u )
+	{
+		diffuseMap = lerp( diffuseMap, flowRes.sludgeColor.rgb, max( flowRes.submerged * 0.75, flowRes.floating ) );
+	}
+#endif
+
+#if MS_LIVE
+	float woundBloodMask = 0.0;
+	float woundBloodRoughness = 0.06;
+	const float woundClip = WoundEvalFragment( fragment.woundPos0, fragment.woundPos1, asuint( pc.rpJointOffset.y ), s_Material, woundBloodMask, woundBloodRoughness );
+	clip( woundClip );
+#endif
 
 #if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
 	const float dlSharpRaw = pc.rpLayerBDiffuseModifier.w;
@@ -1066,9 +1101,10 @@ void main( PS_IN fragment, out PS_OUT result )
 #if MS_LIVE
 	const uint pbrStatusPacked = asuint( pc.rpJointOffset.z );
 	[branch]
-	if( pbrStatusPacked != 0u )
+	if( pbrStatusPacked != 0u || woundBloodMask > 0.001 )
 	{
 		MatSlotApplyPbrStatus( pbrStatusPacked, dlDiffuseNoSpecular, metallic, dlRawRoughness );
+		WoundApplyWetBlood( woundBloodMask, woundBloodRoughness, dlDiffuseNoSpecular, metallic, dlRawRoughness );
 		diffuseColor = dlDiffuseNoSpecular * ( 1.0 - metallic );
 		specularColor = lerp( dielectricColor, dlDiffuseNoSpecular, metallic );
 	}
@@ -1090,9 +1126,14 @@ void main( PS_IN fragment, out PS_OUT result )
 #if MS_LIVE
 	float metallic = slotMetallic;		// WP-BC7-SLOTS: scalar > spec.g ( specSlot metallic ) > 0
 	float3 baseColor = slotBaseColor;	// WP-BC7-SLOTS: tint / wear before the split
-	// WP-BC7-SLOTS + WP-RR1 (T1.8): wear shift + ephemeral runtime PBR status on raw roughness before T1 / J12
+	// WP-BC7-SLOTS + WP-RR1 (T1.8) + WP-RR10: wear shift, runtime PBR status, flowmap floating sludge, and wet-blood rim before T1 / J12
 	float roughness = saturate( specMapSRGB.r + wearRoughShift );
 	MatSlotApplyPbrStatus( asuint( pc.rpJointOffset.z ), baseColor, metallic, roughness );
+#if defined( USE_FLOWMAP ) && USE_FLOWMAP
+	roughness = lerp( roughness, flowRes.sludgeRoughness, flowRes.floating );
+	metallic = lerp( metallic, 0.0, flowRes.floating );
+#endif
+	WoundApplyWetBlood( woundBloodMask, woundBloodRoughness, baseColor, metallic, roughness );
 	if( specAAOn )
 	{
 		roughness = ApplySpecularAA( roughness, xSpecAdd );
@@ -1605,6 +1646,8 @@ void main( PS_IN fragment, out PS_OUT result )
 #if USE_SSR
 #if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
 	const float4 ssrTap = dlUseSsr ? SsrTapLoad( fragment.position.xy ) : float4( 0.0, 0.0, 0.0, 0.0 );
+#elif defined( USE_FLOWMAP ) && USE_FLOWMAP
+	const float4 ssrTap = flowUseSsr ? SsrTapLoad( fragment.position.xy ) : float4( 0.0, 0.0, 0.0, 0.0 );
 #elif defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
 	const bool slotUseSsr = ( uint( pc.rpShading.z ) & 128u ) != 0u;
 	const float4 ssrTap = slotUseSsr ? SsrTapLoad( fragment.position.xy ) : float4( 0.0, 0.0, 0.0, 0.0 );
@@ -1796,6 +1839,8 @@ void main( PS_IN fragment, out PS_OUT result )
 #if USE_SSR
 #if USE_DUAL_LAYER
 	const bool ssrProbeFogActive = dlUseSsr;
+#elif defined( USE_FLOWMAP ) && USE_FLOWMAP
+	const bool ssrProbeFogActive = flowUseSsr;
 #elif defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
 	const bool ssrProbeFogActive = slotUseSsr;
 #else
@@ -1824,6 +1869,11 @@ void main( PS_IN fragment, out PS_OUT result )
 	float3 ssrSpec = dlUseSsr
 		? SsrTapSpecularFrom( ssrTap, ssrBaseHitW, ssrBaseMissW, ssrProbeOccluded )
 		: ( specularLight * horiz * fragment.color.rgb );
+#elif defined( USE_FLOWMAP ) && USE_FLOWMAP
+	float3 ssrSpec = flowUseSsr
+		? SsrTapSpecularFrom( ssrTap, ssrBaseHitW, ssrBaseMissW, ssrProbeOccluded )
+		: ( specularLight * horiz * fragment.color.rgb );
+	ssrSpec *= ( 1.0 - flowRes.floating );
 #elif defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
 	float3 ssrSpec = slotUseSsr
 		? SsrTapSpecularFrom( ssrTap, ssrBaseHitW, ssrBaseMissW, ssrProbeOccluded )
@@ -1984,9 +2034,16 @@ void main( PS_IN fragment, out PS_OUT result )
 #else
 	// ---- MS ( T1 ) ----
 #if MS_LIVE
-	// WP-BC7-SLOTS + WP-RR1 (T1.8): wear shift + ephemeral runtime PBR status on floored roughness before T1 / J12
+	// WP-BC7-SLOTS + WP-RR1 (T1.8) + WP-RR10: wear shift, runtime PBR status, flowmap floating sludge, and wet-blood rim on floored roughness before T1 / J12
 	float llRoughness = clamp( max( 0.045, specMapSRGB.r ) + wearRoughShift, 0.045, 1.0 );
 	MatSlotApplyPbrStatusRoughness( asuint( pc.rpJointOffset.z ), llRoughness );
+#if defined( USE_FLOWMAP ) && USE_FLOWMAP
+	llRoughness = lerp( llRoughness, max( 0.045, flowRes.sludgeRoughness ), flowRes.floating );
+#endif
+	if( woundBloodMask > 0.001 )
+	{
+		llRoughness = lerp( llRoughness, max( 0.045, woundBloodRoughness ), woundBloodMask );
+	}
 	if( specAAOn )
 	{
 		llRoughness = ApplySpecularAA( llRoughness, xSpecAdd );

@@ -185,7 +185,7 @@ bool R_DualLayerDrawActive( const viewDef_t* viewDef, const drawSurf_t* surf, bo
 	{
 		return false;
 	}
-	if( surf == NULL || surf->jointCache != 0 || surf->material == NULL )
+	if( surf == NULL || surf->jointCache != 0 || surf->material == NULL || R_SurfaceIsWounded( surf ) )
 	{
 		return false;
 	}
@@ -324,6 +324,87 @@ void idRenderBackend::SetupDualLayerParms( const drawInteraction_t* din, bool is
 }
 // ---- END WP-DL0/1 ----
 
+// ---- WP-RR10: Opaque wet PBR FlowMap + floating/submerged sludge activation & Layer-B parm reuse ----
+bool R_FlowMapDrawActive( const viewDef_t* viewDef, const drawSurf_t* surf )
+{
+	if( !r_flowMap.GetBool() || viewDef == NULL || viewDef->isSubview )
+	{
+		return false;
+	}
+	if( ( viewDef->renderView.rdflags & RDF_IRRADIANCE ) != 0 )
+	{
+		return false;
+	}
+	const lightListView_t* llv = viewDef->lightListView;
+	if( !viewDef->listsBuilt || llv == NULL || !llv->lists )
+	{
+		return false;
+	}
+	if( surf == NULL || surf->jointCache != 0 || surf->material == NULL )
+	{
+		return false;
+	}
+	const idMaterial* mat = surf->material;
+	if( mat->Coverage() == MC_TRANSLUCENT || mat->Deform() != DFRM_NONE )
+	{
+		return false;
+	}
+	if( !mat->TestMaterialFlag( MF_FLOWMAP ) || mat->GetFlowMapImage() == NULL || mat->TestMaterialFlag( MF_DUAL_LAYER ) )
+	{
+		return false;
+	}
+	if( !( llv->allMaterials || mat->TestMaterialFlag( MF_FORWARD ) ) )
+	{
+		return false;
+	}
+	const bool eligible = llv->expandMaterials ? mat->CanForwardList() : ( mat->GetFastPathBumpImage() != NULL );
+	return eligible;
+}
+
+void idRenderBackend::SetupFlowMapParms( const drawInteraction_t* din, bool useSsr )
+{
+	const idMaterial* mat = ( din->surf != NULL ) ? din->surf->material : NULL;
+	idImage* flowImg = ( mat != NULL && mat->GetFlowMapImage() != NULL ) ? mat->GetFlowMapImage() : globalImages->flatNormalMap;
+	idImage* noiseImg = ( mat != NULL && mat->GetFlowNoiseImage() != NULL ) ? mat->GetFlowNoiseImage() : globalImages->blueNoiseImage256;
+	idImage* sludgeImg = ( mat != NULL && mat->GetSludgeMapImage() != NULL ) ? mat->GetSludgeMapImage() : globalImages->blackImage;
+
+	GL_SelectTexture( INTERACTION_TEXUNIT_BUMP2 );
+	flowImg->Bind();
+	GL_SelectTexture( INTERACTION_TEXUNIT_SPECULAR2 );
+	noiseImg->Bind();
+	GL_SelectTexture( INTERACTION_TEXUNIT_DIFFUSE2 );
+	sludgeImg->Bind();
+
+	uint32 flowFlags = 0u;
+	const bool hasSludge = ( mat != NULL && mat->TestMaterialFlag( MF_SLUDGE ) && mat->GetSludgeMapImage() != NULL && !sludgeImg->IsDefaulted() );
+	if( hasSludge )
+	{
+		flowFlags |= 1u;
+		if( sludgeImg->GetOpts().format == FMT_BC7_SRGB )
+		{
+			flowFlags |= 64u;
+		}
+		else if( sludgeImg->GetOpts().colorFormat == CFM_YCOCG_DXT5 )
+		{
+			flowFlags |= 32u;
+		}
+	}
+	if( useSsr )
+	{
+		flowFlags |= 2u;
+	}
+
+	const idVec4 flowP = ( mat != NULL ) ? mat->GetFlowParams() : idVec4( 0.08f, 1.0f, 1.0f, 1.0f );
+	const idVec4 sludgeP = ( mat != NULL ) ? mat->GetSludgeParams() : idVec4( 1.0f, 0.0f, 1.0f, 0.72f );
+	const float timeSec = ( viewDef != NULL ) ? ( viewDef->renderView.time[0] * 0.001f ) : 0.0f;
+	const idVec4 flowMeta( timeSec, ( float )flowFlags, 0.0f, 0.0f );
+
+	SetFragmentParm( RENDERPARM_LAYERB_DIFFUSEMODIFIER, flowP.ToFloatPtr() );
+	SetFragmentParm( RENDERPARM_LAYERB_SPECULARMODIFIER, sludgeP.ToFloatPtr() );
+	SetFragmentParm( RENDERPARM_LAYERB_BUMPMATRIX_S, flowMeta.ToFloatPtr() );
+}
+// ---- END WP-RR10 ----
+
 // Wave 9 (seg_17 M1): scale weight-space probe specular early-cull threshold by the brightest active bound probe's
 // L2 radiance luminance upper bound (from viewDef->probeGuardSH, already folded on CPU in R_FindClosestEnvironmentProbes),
 // clamped below at 1.0 so dim probes never loosen the cull while bright HDR probes stay bounded in linear output units.
@@ -393,6 +474,14 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		&& !( gbufferOnly && ssrCensusView )
 		&& R_DualLayerDrawActive( viewDef, din->surf, dlIsDecalProj, dlRuntime );
 	// ---- END WP-DL0/1 ----
+	// ---- WP-RR10: opaque wet PBR FlowMap, dual-ellipsoid wound cutouts, and retroEyeGlow ----
+	const bool drawWounded = R_SurfaceIsWounded( din->surf );
+	const bool drawRetroEye = ( useIBL || setInteractionShader ) && !drawRetro && din->surf != NULL && din->surf->material != NULL
+		&& din->surf->material->HasRetroEyeGlow();
+	const bool flowMapActive = !setInteractionShader && !forwardTranslucent && !dualLayerActive
+		&& !( gbufferOnly && ssrCensusView )
+		&& R_FlowMapDrawActive( viewDef, din->surf );
+	// ---- END WP-RR10 ----
 
 	// WP-RR7 (R-11): update RENDERPARM_SPECULARMODIFIER directly without per-draw save/restore ping-pong;
 	// SetUniformValue skips dirtying when consecutive fast-path draws stay in the same specular lane.
@@ -412,7 +501,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	{
 		if( din->bumpImage == NULL )
 		{
-			if( !pprTransSurf && !dualLayerActive )
+			if( !pprTransSurf && !dualLayerActive && !flowMapActive )
 			{
 				// stage wasn't actually an interaction
 				return;
@@ -471,7 +560,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 									|| ( ( din->diffuseColor[0] <= 0 ) && ( din->diffuseColor[1] <= 0 ) && ( din->diffuseColor[2] <= 0 ) );
 		const bool specularIsBlack = R_IsFallbackSpecular( din->specularImage )
 									 || ( ( din->specularColor[0] <= 0 ) && ( din->specularColor[1] <= 0 ) && ( din->specularColor[2] <= 0 ) );
-		if( diffuseIsBlack && specularIsBlack && !pprTransSurf && !dualLayerActive )
+		if( diffuseIsBlack && specularIsBlack && !pprTransSurf && !dualLayerActive && !flowMapActive )
 		{
 			return;
 		}
@@ -482,20 +571,19 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		SetVertexParm( RENDERPARM_BUMPMATRIX_S, din->bumpMatrix[0].ToFloatPtr() );
 		SetVertexParm( RENDERPARM_BUMPMATRIX_T, din->bumpMatrix[1].ToFloatPtr() );
 
-		if( !optGbuffer || dualLayerActive || ( ssrRoughSurf && ssrCensusView ) || slotsBaseColorInGbuffer )	// WP-BC7-SLOTS: slotsBaseColorInGbuffer
+		if( !optGbuffer || dualLayerActive || flowMapActive || ( ssrRoughSurf && ssrCensusView ) || slotsBaseColorInGbuffer )	// WP-BC7-SLOTS: slotsBaseColorInGbuffer; WP-RR10: flowMapActive
 		{
 			// diffuse matrix
 			SetVertexParm( RENDERPARM_DIFFUSEMATRIX_S, din->diffuseMatrix[0].ToFloatPtr() );
 			SetVertexParm( RENDERPARM_DIFFUSEMATRIX_T, din->diffuseMatrix[1].ToFloatPtr() );
-			// ---- WP-RETRO ( Wave 1A ): rpDiffuseModifier.w carries the retro lobe's packed parms ( or 0: the
-			// shaders trigger on w >= 1, and din->diffuseColor enters with w == 1, so every draw must clear it ) ----
+			// ---- WP-RETRO ( Wave 1A ) + WP-RR10: rpDiffuseModifier.w carries packed retro parms (>0), -retroEyeGlow (<0), or 0 ----
 			idVec4 diffMod = din->diffuseColor;
-			diffMod[3] = drawRetro ? RB_PackRetroParms( din->surf->material ) : 0.0f;
+			diffMod[3] = drawRetro ? RB_PackRetroParms( din->surf->material ) : ( drawRetroEye ? -din->surf->material->GetRetroEyeGlow() : 0.0f );
 			SetFragmentParm( RENDERPARM_DIFFUSEMODIFIER, diffMod.ToFloatPtr() );
 			// ---- END WP-RETRO ----
 		}
 
-		if( !optGbuffer || ssrRoughSurf || dualLayerActive )
+		if( !optGbuffer || ssrRoughSurf || dualLayerActive || flowMapActive )
 		{
 			// specular matrix
 			SetVertexParm( RENDERPARM_SPECULARMATRIX_S, din->specularMatrix[0].ToFloatPtr() );
@@ -539,6 +627,24 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		const idVec4 lane( ssrGridSurf ? 1.0f : 0.0f, 0.0f, 0.0f, pprOpaqueSurf ? 1.0f : 0.0f );
 		renderProgManager.SetUniformValue( RENDERPARM_LOCALLIGHTORIGIN, lane.ToFloatPtr() );
 	}
+	else if( flowMapActive && gbufferOnly )
+	{
+		renderProgManager.BindShader_GBufferFlow();
+		const bool depthEligible = din->surf != NULL && din->surf->space != NULL
+								   && !din->surf->space->weaponDepthHack && din->surf->space->modelDepthHack == 0.0f;
+		const bool pprOpaqueSurf = depthEligible && pprOpaqueView && din->surf->material != NULL
+								   && din->surf->material->TestMaterialFlag( MF_PPR )
+								   && din->surf->material->Coverage() != MC_TRANSLUCENT
+								   && din->surf->pprPanelId >= 1 && din->surf->pprPanelId <= PPR_MAX_PLANES;
+		const bool isRealSsrOrPpr = pprOpaqueSurf
+									|| ( depthEligible && ssrView && din->surf->material != NULL
+										 && ( din->surf->material->TestMaterialFlag( MF_SSR )
+											  || ( din->surf->material->TestMaterialFlag( MF_PPR ) && din->surf->pprPanelId == 0xFF ) ) );
+		const bool ssrGridSurf = din->surf->area != NULL && r_useLightGrid.GetBool();
+		const float roughModeZ = isRealSsrOrPpr ? 0.0f : ( depthEligible ? -1.0f : -2.0f );
+		const idVec4 lane( ssrGridSurf ? 1.0f : 0.0f, 0.0f, roughModeZ, pprOpaqueSurf ? 1.0f : 0.0f );
+		renderProgManager.SetUniformValue( RENDERPARM_LOCALLIGHTORIGIN, lane.ToFloatPtr() );
+	}
 	else if( ssrRoughSurf && gbufferOnly )
 	{
 		int ssrSet = shadingExtView ? 1 : ( shadingDefView ? 2 : 0 );
@@ -550,20 +656,24 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 			ssrSet = 1;
 		}
 		// ---- END WP-R0 ----
-		// ---- WP-BC7-SLOTS ( Stage 2 ) + WP-RR1 ( T1.8 ): promote to _ext when material slots OR runtime PBR status overrides are active ----
+		// ---- WP-BC7-SLOTS ( Stage 2 ) + WP-RR1 ( T1.8 ) + WP-RR10: promote to _ext when material slots, PBR status, or wounds are active ----
 		const bool drawPbrStatusGbuf = r_pbrStatusOverrides.GetBool() && din->surf != NULL && din->surf->space != NULL && din->surf->space->pbrStatusPacked != 0u;
-		if( ( ( din->surf != NULL && din->surf->material != NULL && din->surf->material->HasMaterialSlots() ) || drawPbrStatusGbuf ) && ssrSet != 1 )
+		if( ( ( din->surf != NULL && din->surf->material != NULL && din->surf->material->HasMaterialSlots() ) || drawPbrStatusGbuf || drawWounded ) && ssrSet != 1 )
 		{
 			ssrSet = 1;
 		}
 		// ---- END WP-BC7-SLOTS ----
 		renderProgManager.BindShader_SsrGBuffer( din->surf->jointCache != 0, ssrSet, ssrCensusView );
-		const bool pprOpaqueSurf = pprOpaqueView && din->surf != NULL && din->surf->material != NULL
+		const bool depthEligible = din->surf != NULL && din->surf->space != NULL
+								   && !din->surf->space->weaponDepthHack && din->surf->space->modelDepthHack == 0.0f;
+		const bool pprOpaqueSurf = depthEligible && pprOpaqueView && din->surf->material != NULL
 									 && din->surf->material->TestMaterialFlag( MF_PPR )
 									 && din->surf->material->Coverage() != MC_TRANSLUCENT
-									 && din->surf->pprPanelId >= 1 && din->surf->pprPanelId <= PPR_MAX_PLANES
-									 && din->surf->space != NULL && !din->surf->space->weaponDepthHack
-									 && din->surf->space->modelDepthHack == 0.0f;
+									 && din->surf->pprPanelId >= 1 && din->surf->pprPanelId <= PPR_MAX_PLANES;
+		const bool isRealSsrOrPpr = pprOpaqueSurf
+									|| ( depthEligible && ssrView && din->surf->material != NULL
+										 && ( din->surf->material->TestMaterialFlag( MF_SSR )
+											  || ( din->surf->material->TestMaterialFlag( MF_PPR ) && din->surf->pprPanelId == 0xFF ) ) );
 		idVec4 lane( 0.0f, 0.0f, 0.0f, pprOpaqueSurf ? 1.0f : 0.0f );
 		if( ssrCensusView )
 		{
@@ -574,10 +684,17 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 												|| ( din->surf->material->TestMaterialFlag( MF_PPR ) && din->surf->pprPanelId == 0xFF ) );
 			lane = idVec4( ssrGridSurf ? 1.0f : 0.0f, ( float )ssrPass->CensusSlot( din->surf->material ), ssrTagged ? 1.0f : 0.0f, pprOpaqueSurf ? 1.0f : 0.0f );
 		}
-		else if( r_gbufferNormalFix.GetBool() )
+		else
 		{
-			const bool ssrGridSurf = din->surf->area != NULL && r_useLightGrid.GetBool();
-			lane[0] = ssrGridSurf ? 1.0f : 0.0f;
+			if( r_gbufferNormalFix.GetBool() )
+			{
+				const bool ssrGridSurf = din->surf->area != NULL && r_useLightGrid.GetBool();
+				lane[0] = ssrGridSurf ? 1.0f : 0.0f;
+			}
+			if( drawWounded && !isRealSsrOrPpr )
+			{
+				lane[2] = depthEligible ? -1.0f : -2.0f;
+			}
 		}
 		renderProgManager.SetUniformValue( RENDERPARM_LOCALLIGHTORIGIN, lane.ToFloatPtr() );
 	}
@@ -591,7 +708,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	// surface is drawn once. viewDef->listsBuilt, never the cvar ( C3 )
 	const bool listsActive = viewDef->listsBuilt && viewDef->lightListView != NULL;
 	const bool hasLightList = listsActive && din->surf->lightList != NULL && din->surf->lightList->run != NULL;
-	const bool forwardSurf = useIBL && ( hasLightList || pprTransSurf || ( listsActive && dualLayerActive ) );
+	const bool forwardSurf = useIBL && ( hasLightList || pprTransSurf || ( listsActive && ( dualLayerActive || flowMapActive ) ) );
 	// F5 ( review F1-4 ): r_useLightGrid read once for this draw, so the set-up below and the program agree
 	// ---- TRACK J ( WP-J28 ) ----
 	// a light-grid capture always reads the grid: its bounces 2+ are made of it, and the probes are kept out of it
@@ -1086,6 +1203,10 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 			{
 				renderProgManager.BindShader_ForwardDual( lightGridSurf );
 			}
+			else if( flowMapActive )
+			{
+				renderProgManager.BindShader_ForwardFlow( lightGridSurf );
+			}
 			else
 			{
 				renderProgManager.BindShader_Forward( din->surf->jointCache != 0, lightGridSurf );
@@ -1122,7 +1243,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	const int slotCvar = r_slotMode.GetInteger();
 	const bool isAmbientLight = ( din->vLight != NULL && din->vLight->lightShader->IsAmbientLight() );
 	const bool slotMatEligible = ( useIBL || setInteractionShader ) && slotCvar > 0 && !gbufferOnly && !forwardTranslucent
-								 && !dualLayerActive && !pprTransSurf && !useFastPath && !isAmbientLight && !froxelFogTranslucent
+								 && !dualLayerActive && !flowMapActive && !pprTransSurf && !useFastPath && !isAmbientLight && !froxelFogTranslucent
 								 && din->surf != NULL && din->surf->material != NULL && din->surf->material->HasActiveSlotFamily()
 								 && specUsage == TD_SPECULAR_PBR_RMAOD && !din->specularImage->IsDefaulted();
 	int effectiveSlotMode = 0;
@@ -1150,7 +1271,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 								 || curLayout == BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED
 								 || curLayout == BINDING_LAYOUT_INTERACTION_SM_FOG
 								 || curLayout == BINDING_LAYOUT_INTERACTION_SM_SKINNED_FOG );
-	const bool sssMatEligible = ( useIBL || setInteractionShader ) && !gbufferOnly && !dualLayerActive && !pprTransSurf
+	const bool sssMatEligible = ( useIBL || setInteractionShader ) && !gbufferOnly && !dualLayerActive && !flowMapActive && !pprTransSurf
 								&& !useFastPath && !isAmbientLight
 								&& din->surf != NULL && din->surf->material != NULL
 								&& din->surf->material->TestMaterialFlag( MF_SSS )
@@ -1214,13 +1335,13 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		shadingBucket = 1;
 		shadingSetDraws[1]++;
 	}
-	else if( forwardSurf && dualLayerActive )
+	else if( forwardSurf && ( dualLayerActive || flowMapActive ) )
 	{
-		// WP-DL0/1: forward_dual is already compiled with USE_SHADING_EXT=1 and inline USE_SSR=1 ( _xdual )
+		// WP-DL0/1 + WP-RR10: forward_dual (_xdual) and forward_flow (_xflow) are already compiled with USE_SHADING_EXT=1 and inline USE_SSR=1
 		shadingBucket = 1;
 		shadingSetDraws[1]++;
 	}
-	else if( ( useIBL || setInteractionShader ) && ( shadingExtView || drawAniso || drawLamp || ssrTwin || drawRetro || ( slotVariant > 0 ) || drawCaustic || drawSss || drawMaterialSlots || drawPbrStatus ) )	// TRACK K ( WP-K5 ): ssrTwin; WP-RETRO: drawRetro; WP-SLOT/WP-J16; WP-SSS; WP-BC7-SLOTS; WP-RR1: drawPbrStatus
+	else if( ( useIBL || setInteractionShader ) && ( shadingExtView || drawAniso || drawLamp || ssrTwin || drawRetro || drawRetroEye || drawWounded || ( slotVariant > 0 ) || drawCaustic || drawSss || drawMaterialSlots || drawPbrStatus ) )	// TRACK K ( WP-K5 ): ssrTwin; WP-RETRO: drawRetro; WP-SLOT/WP-J16; WP-SSS; WP-BC7-SLOTS; WP-RR1: drawPbrStatus; WP-RR10: drawWounded, drawRetroEye
 	{
 		renderProgManager.BindShader_ShadingExtTwin();
 		shadingBucket = 1;
@@ -1291,14 +1412,14 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	const bool wantSlotInlineSsr = ( slotBound && ssrTwin && useIBL );
 	// ---- END WP-SLOT ----
 	// ---- TRACK K ( WP-K5 ): the _ext row's SSR twin, which reads the resolved reflections ( t26 ) ----
-	if( ssrTwin && !dualLayerActive && !slotBound )
+	if( ssrTwin && !dualLayerActive && !flowMapActive && !slotBound )
 	{
 		renderProgManager.BindShader_SsrTwin();
 	}
 	// ---- TRACK K end ----
 	// ---- WP-SSS0/1 + WP-J14 ( Wave 4B ) + WP-RR7 (R-11): bind _xsss twin & push packed SSS metadata without per-draw save/restore ping-pong ----
 	bool sssBound = false;
-	if( drawSss && !dualLayerActive && !slotBound )
+	if( drawSss && !dualLayerActive && !flowMapActive && !slotBound )
 	{
 		sssBound = renderProgManager.BindShader_SssTwin();
 		if( sssBound )
@@ -1363,6 +1484,10 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	{
 		SetupDualLayerParms( din, dlIsDecalProj, dlRuntime, gbufferOnly ? false : ssrOpaqueSurf );
 	}
+	else if( flowMapActive )
+	{
+		SetupFlowMapParms( din, gbufferOnly ? false : ssrTwin );
+	}
 
 	const bool optGbufferBind = gbufferOnly && r_stagePassOptimize.GetBool();
 
@@ -1371,15 +1496,15 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	din->bumpImage->Bind();
 
 	// texture 1 is the per-surface specular map (unused in plain fillGbuffer)
-	if( !optGbufferBind || ssrRoughSurf || dualLayerActive )
+	if( !optGbufferBind || ssrRoughSurf || dualLayerActive || flowMapActive )
 	{
 		GL_SelectTexture( INTERACTION_TEXUNIT_SPECULARMIX );
 		din->specularImage->Bind();
 	}
 
-	// texture 2 is the per-surface diffuse map (unused unless ssrCensusView or dual-layer in fillGbuffer)
+	// texture 2 is the per-surface diffuse map (unused unless ssrCensusView or dual-layer/flowmap in fillGbuffer)
 	// WP-BC7-SLOTS: or a G-buffer roughness draw whose wear mask shifts the roughness it writes ( slotsBaseColorInGbuffer )
-	const bool baseColorBound = ( !optGbufferBind || dualLayerActive || ( ssrRoughSurf && ssrCensusView ) || slotsBaseColorInGbuffer );
+	const bool baseColorBound = ( !optGbufferBind || dualLayerActive || flowMapActive || ( ssrRoughSurf && ssrCensusView ) || slotsBaseColorInGbuffer );
 	if( baseColorBound )
 	{
 		GL_SelectTexture( INTERACTION_TEXUNIT_BASECOLOR );
@@ -1423,7 +1548,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		}
 	}
 	// the specular map is bound and is the material's own ( not the fallback RMAO, whose .g is no mask )
-	const bool specValid = ( !optGbufferBind || ssrRoughSurf || dualLayerActive ) && !r_skipSpecular.GetBool() && !R_IsFallbackSpecular( din->specularImage );
+	const bool specValid = ( !optGbufferBind || ssrRoughSurf || dualLayerActive || flowMapActive ) && !r_skipSpecular.GetBool() && !R_IsFallbackSpecular( din->specularImage );
 	const uint32 activeSpecGSlot = ( shadingMaterialSlotsView && slotsMat != NULL && slotsMat->GetSpecGSlotMode() != SPEC_G_SLOT_METALLIC && specValid )
 								   ? ( ( uint32 )slotsMat->GetSpecGSlotMode() & 3u ) : 0u;
 	const uint32 activeScalarMetal = ( matHasRepurposedSpecG && specValid ) ? 1u : 0u;
@@ -1620,6 +1745,8 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 		if( surfaceShader->GetFastPathBumpImage() && surfaceShader->GetAnisotropy() == 0.0f
 			&& !r_pbrDebug.GetBool()
 			&& !( shadingRetroView && surfaceShader->TestMaterialFlag( MF_RETROREFLECTIVE ) && surfaceShader->GetRetroWeight() > 0.0f )
+			&& !surfaceShader->HasRetroEyeGlow()
+			&& !R_SurfaceIsWounded( walk )
 			&& !( r_slotMode.GetInteger() > 0 && surfaceShader->HasActiveSlotFamily() )
 			&& !( ( r_sss.GetBool() || r_transmission.GetBool() ) && surfaceShader->TestMaterialFlag( MF_SSS ) )
 			&& !surfaceShader->HasMaterialSlots() )	// WP-BC7-SLOTS: whatever r_materialSlots, a repurposed RMAO.g needs _ext
@@ -2092,6 +2219,8 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 			if( surfaceShader->GetFastPathBumpImage() && !r_skipInteractionFastPath.GetBool() && surfaceShader->GetAnisotropy() == 0.0f
 				&& !r_pbrDebug.GetBool()
 				&& !( shadingRetroView && surfaceShader->TestMaterialFlag( MF_RETROREFLECTIVE ) && surfaceShader->GetRetroWeight() > 0.0f )
+				&& !surfaceShader->HasRetroEyeGlow()
+				&& !R_SurfaceIsWounded( surf )
 				&& !( r_slotMode.GetInteger() > 0 && surfaceShader->HasActiveSlotFamily() )
 				&& !( ( r_sss.GetBool() || r_transmission.GetBool() ) && surfaceShader->TestMaterialFlag( MF_SSS ) )
 				&& !surfaceShader->HasMaterialSlots() )	// WP-BC7-SLOTS: whatever r_materialSlots, a repurposed RMAO.g needs _ext

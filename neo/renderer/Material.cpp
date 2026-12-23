@@ -232,6 +232,14 @@ void idMaterial::CommonInit()
 	// ---- GX6: GPU fractal material ----
 	fractalDecl = NULL;
 	// ---- END GX6 ----
+	// ---- WP-RR10: Dual-Phase FLOWMAP + Sludge & Retroreflective Eye Glow ----
+	flowMapImage = NULL;
+	flowNoiseImage = NULL;
+	sludgeMapImage = NULL;
+	flowParams.Set( 0.15f, 1.0f, 1.0f, 1.0f );
+	sludgeParams.Set( 1.0f, 0.05f, 0.5f, 0.45f );
+	retroEyeGlow = 0.0f;
+	// ---- END WP-RR10 ----
 
 	decalInfo.stayTime = 10000;
 	decalInfo.fadeTime = 4000;
@@ -1434,6 +1442,20 @@ void idMaterial::ReloadImages( bool force, nvrhi::ICommandList* commandList ) co
 			fxVolumeSpec->top.image->Reload( force, commandList );
 		}
 	}
+	// ---- WP-RR10: reload flowmap / sludge textures ----
+	if( flowMapImage != NULL )
+	{
+		flowMapImage->Reload( force, commandList );
+	}
+	if( flowNoiseImage != NULL )
+	{
+		flowNoiseImage->Reload( force, commandList );
+	}
+	if( sludgeMapImage != NULL )
+	{
+		sludgeMapImage->Reload( force, commandList );
+	}
+	// ---- END WP-RR10 ----
 }
 #endif
 
@@ -2132,6 +2154,20 @@ void idMaterial::TouchMedia()
 		globalImages->TouchImage( fxVolumeSpec->bottom.image );
 		globalImages->TouchImage( fxVolumeSpec->top.image );
 	}
+	// ---- WP-RR10: touch flowmap / sludge textures ----
+	if( flowMapImage != NULL )
+	{
+		globalImages->TouchImage( flowMapImage );
+	}
+	if( flowNoiseImage != NULL )
+	{
+		globalImages->TouchImage( flowNoiseImage );
+	}
+	if( sludgeMapImage != NULL )
+	{
+		globalImages->TouchImage( sludgeMapImage );
+	}
+	// ---- END WP-RR10 ----
 	if( gui != NULL )
 	{
 		gui = uiManager->FindGui( gui->Name(), true, false, true );

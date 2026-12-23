@@ -668,6 +668,7 @@ void idRenderBackend::ShadowMapPassPerforated( const drawSurf_t** drawSurfs, int
 		}
 
 		bool didDraw = false;
+		const bool woundedSurf = R_SurfaceIsWounded( drawSurf );
 
 		const idMaterial* shader = drawSurf->material;
 
@@ -734,7 +735,11 @@ void idRenderBackend::ShadowMapPassPerforated( const drawSurf_t** drawSurfs, int
 				idVec4 alphaTestValue( regs[ pStage->alphaTestRegister ] );
 				SetFragmentParm( RENDERPARM_ALPHA_TEST, alphaTestValue.ToFloatPtr() );
 
-				if( drawSurf->jointCache )
+				if( woundedSurf )
+				{
+					renderProgManager.BindShader_TextureVertexColorWound( drawSurf->jointCache != 0, false );
+				}
+				else if( drawSurf->jointCache )
 				{
 					renderProgManager.BindShader_TextureVertexColorSkinned();
 				}
@@ -772,7 +777,11 @@ void idRenderBackend::ShadowMapPassPerforated( const drawSurf_t** drawSurfs, int
 		if( !didDraw )
 		{
 			GL_State( surfGLState );
-			if( drawSurf->jointCache )
+			if( woundedSurf )
+			{
+				renderProgManager.BindShader_DepthWound( drawSurf->jointCache != 0 );
+			}
+			else if( drawSurf->jointCache )
 			{
 				renderProgManager.BindShader_DepthSkinned();
 			}
@@ -942,7 +951,7 @@ void idRenderBackend::ShadowMapPassFast( const drawSurf_t* drawSurfs, viewLight_
 			continue;
 		}
 
-		if( shader->Coverage() == MC_PERFORATED )
+		if( shader->Coverage() == MC_PERFORATED || R_SurfaceIsWounded( drawSurf ) )
 		{
 			// save for later drawing
 			if( numPerforatedSurfaces >= perforatedScratch.Num() )
@@ -1021,7 +1030,7 @@ void idRenderBackend::ShadowMapPassFast( const drawSurf_t* drawSurfs, viewLight_
 			const drawSurf_t* next = drawSurf->nextOnLight;
 			const int nextBits = ( casterBits != NULL && casterIndex + 1 < vLight->numShadowCasterBits ) ? casterBits[casterIndex + 1] : SCB_SIDE_MASK;
 			const bool nextDrawn = ( casterBits == NULL || ( nextBits & casterMask ) == casterWant ) && next->numIndexes > 0 && next->material != NULL &&
-								  next->material->Coverage() != MC_TRANSLUCENT && next->material->Coverage() != MC_PERFORATED;
+								  next->material->Coverage() != MC_TRANSLUCENT && next->material->Coverage() != MC_PERFORATED && !R_SurfaceIsWounded( next );
 			if( !nextDrawn || !RB_JoinTouching( runFirst, runIndexCache, runNumIndexes, next ) )
 			{
 				break;
@@ -1178,7 +1187,7 @@ void idRenderBackend::ShadowMapPassFastArray( const drawSurf_t* const* drawSurfs
 			continue;
 		}
 
-		if( shader->Coverage() == MC_PERFORATED )
+		if( shader->Coverage() == MC_PERFORATED || R_SurfaceIsWounded( drawSurf ) )
 		{
 			if( numPerforatedSurfaces >= perforatedScratch.Num() )
 			{
@@ -1246,7 +1255,7 @@ void idRenderBackend::ShadowMapPassFastArray( const drawSurf_t* const* drawSurfs
 		{
 			const drawSurf_t* next = drawSurfs[si + 1];
 			const bool nextDrawn = next->numIndexes > 0 && next->material != NULL &&
-								   next->material->Coverage() != MC_TRANSLUCENT && next->material->Coverage() != MC_PERFORATED;
+								   next->material->Coverage() != MC_TRANSLUCENT && next->material->Coverage() != MC_PERFORATED && !R_SurfaceIsWounded( next );
 			if( !nextDrawn || !RB_JoinTouching( runFirst, runIndexCache, runNumIndexes, next ) )
 			{
 				break;

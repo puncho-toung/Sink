@@ -1198,6 +1198,15 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 	}
 	// ---- END WP-RETRO ----
 
+	// ---- WP-RR10: retroEyeGlow shares rpDiffuseModifier.w sign with retroreflective ----
+	if( TestMaterialFlag( MF_RETRO_EYE_GLOW ) && retroEyeGlow > 0.0f && TestMaterialFlag( MF_RETROREFLECTIVE ) && retroWeight > 0.0f )
+	{
+		common->Warning( "material '%s': 'retroEyeGlow' is mutually exclusive with 'retroreflective'; 'retroEyeGlow' ignored", GetName() );
+		ClearMaterialFlag( MF_RETRO_EYE_GLOW );
+		retroEyeGlow = 0.0f;
+	}
+	// ---- END WP-RR10 ----
+
 	// ---- WP-DL0 ( Wave 3D ): dual-layer Form (c) validation ( opaque/perforated 1-interaction Forward+ only; SSR allowed ) ----
 	if( TestMaterialFlag( MF_DUAL_LAYER ) )
 	{
@@ -1451,6 +1460,95 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 	}
 	// ---- TRACK K end ----
 
+	// ---- WP-RR10: Dual-Phase FLOWMAP & Sludge validation ----
+	if( TestMaterialFlag( MF_SLUDGE ) && ( !TestMaterialFlag( MF_FLOWMAP ) || flowMapImage == NULL ) )
+	{
+		common->Warning( "material '%s': 'sludgeMap' requires 'flowMap'; ignored", GetName() );
+		ClearMaterialFlag( MF_SLUDGE );
+		sludgeMapImage = NULL;
+	}
+	if( TestMaterialFlag( MF_FLOWMAP ) )
+	{
+		if( flowMapImage == NULL )
+		{
+			ClearMaterialFlag( MF_FLOWMAP );
+			ClearMaterialFlag( MF_SLUDGE );
+			flowNoiseImage = NULL;
+			sludgeMapImage = NULL;
+		}
+		else if( TestMaterialFlag( MF_REFRACT ) )
+		{
+			// Translucent refractive water/sludge surface: valid!
+			flowParams.y = Max( flowParams.y, 0.05f );
+#if !defined( DMAP )
+			if( flowNoiseImage == NULL )
+			{
+				flowNoiseImage = globalImages->blueNoiseImage256;
+			}
+#endif
+		}
+		else if( coverage != MC_TRANSLUCENT )
+		{
+			bool flowOk = true;
+			const bool retroActive = TestMaterialFlag( MF_RETROREFLECTIVE ) && retroWeight > 0.0f;
+			if( TestMaterialFlag( MF_DUAL_LAYER ) || TestMaterialFlag( MF_UNLIT ) || TestMaterialFlag( MF_DECAL_NORMALS )
+				|| TestMaterialFlag( MF_PPR ) || TestMaterialFlag( MF_SSS ) || HasActiveSlotFamily() || retroActive )
+			{
+				common->Warning( "material '%s': opaque 'flowMap' is mutually exclusive with 'dualHeightBlend', 'unlit', 'decalNormals', 'ppr', 'subsurface'/'transmission', 'slot', and 'retroreflective'; ignored", GetName() );
+				flowOk = false;
+			}
+			else
+			{
+				int counts[3] = { 0, 0, 0 };
+				for( i = 0; i < numStages; i++ )
+				{
+					counts[0] += ( pd->parseStages[i].lighting == SL_BUMP ) ? 1 : 0;
+					counts[1] += ( pd->parseStages[i].lighting == SL_DIFFUSE ) ? 1 : 0;
+					counts[2] += ( pd->parseStages[i].lighting == SL_SPECULAR ) ? 1 : 0;
+				}
+				if( counts[0] > 1 || counts[1] > 1 || counts[2] > 1 || ( counts[0] + counts[1] + counts[2] == 0 ) )
+				{
+					common->Warning( "material '%s': opaque 'flowMap' needs one lit interaction ( %i bump, %i diffuse, %i specular ); ignored", GetName(), counts[0], counts[1], counts[2] );
+					flowOk = false;
+				}
+				else if( deform != DFRM_NONE || !R_EvaluateCanForwardList( pd->parseStages, numStages, pd->shaderOps, numOps, pd->shaderRegisters, numRegisters ) )
+				{
+					common->Warning( "material '%s': opaque 'flowMap' requires Forward+-eligible single-interaction base stages without deform or vertexColor/texmatrix; ignored", GetName() );
+					flowOk = false;
+				}
+			}
+			if( !flowOk )
+			{
+				ClearMaterialFlag( MF_FLOWMAP );
+				ClearMaterialFlag( MF_SLUDGE );
+				flowMapImage = NULL;
+				flowNoiseImage = NULL;
+				sludgeMapImage = NULL;
+			}
+			else
+			{
+				flowParams.y = Max( flowParams.y, 0.05f );
+				SetMaterialFlag( MF_FORWARD );
+#if !defined( DMAP )
+				if( flowNoiseImage == NULL )
+				{
+					flowNoiseImage = globalImages->blueNoiseImage256;
+				}
+#endif
+			}
+		}
+		else
+		{
+			common->Warning( "material '%s': translucent 'flowMap' requires 'program refract'; ignored", GetName() );
+			ClearMaterialFlag( MF_FLOWMAP );
+			ClearMaterialFlag( MF_SLUDGE );
+			flowMapImage = NULL;
+			flowNoiseImage = NULL;
+			sludgeMapImage = NULL;
+		}
+	}
+	// ---- END WP-RR10 ----
+
 	// ---- WP-BC7-SLOTS ( Stage 2 ): validate metallic / diffuseSlot / specSlot against the final material ----
 	{
 		bool anyAlphaTest = false;
@@ -1476,9 +1574,9 @@ bool idMaterial::Parse( const char* text, const int textLength, bool allowBinary
 		}
 		const bool anySlotKeyword = diffuseSlotMode != DIFFUSE_SLOT_NONE || specGSlotMode != SPEC_G_SLOT_METALLIC || metallicOverride >= 0.0f;
 		if( anySlotKeyword && ( coverage == MC_TRANSLUCENT || TestMaterialFlag( MF_UNLIT ) || TestMaterialFlag( MF_DUAL_LAYER )
-								|| TestMaterialFlag( MF_DECAL_NORMALS ) || TestMaterialFlag( MF_REFRACT ) ) )
+								|| TestMaterialFlag( MF_FLOWMAP ) || TestMaterialFlag( MF_DECAL_NORMALS ) || TestMaterialFlag( MF_REFRACT ) ) )
 		{
-			common->Warning( "material '%s': 'metallic' / 'diffuseSlot' / 'specSlot' require an opaque/perforated lit PBR material without 'unlit', 'dualHeightBlend', 'decalNormals', or 'program refract'; ignored", GetName() );
+			common->Warning( "material '%s': 'metallic' / 'diffuseSlot' / 'specSlot' require an opaque/perforated lit PBR material without 'unlit', 'dualHeightBlend', 'flowMap', 'decalNormals', or 'program refract'; ignored", GetName() );
 			diffuseSlotMode = DIFFUSE_SLOT_NONE;
 			specGSlotMode = SPEC_G_SLOT_METALLIC;
 			metallicOverride = -1.0f;

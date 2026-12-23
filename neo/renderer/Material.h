@@ -441,6 +441,12 @@ typedef enum
 	// specular takes the minimal retroreflective microfacet lobe when r_retroreflective is on ----
 	MF_RETROREFLECTIVE			= BIT( 26 ),
 	// ---- END WP-RETRO ----
+	// BIT( 27 ) reserved for WP-RR9 (do not allocate here)
+	// ---- WP-RR10: Dual-Phase FLOWMAP + Floating/Submerged Sludge & Retroreflective Eye Glow ----
+	MF_FLOWMAP					= BIT( 28 ),
+	MF_SLUDGE					= BIT( 29 ),
+	MF_RETRO_EYE_GLOW			= BIT( 30 ),
+	// ---- END WP-RR10 ----
 } materialFlags_t;
 
 // WP-SLOT ( Wave 4A ): mutually exclusive per-material usage of the 8-bit _rmaod alpha slot
@@ -1378,6 +1384,17 @@ public:
 	// ---- WP-SPRITE-FX ( Stage 4 ) ----
 	const fxVolumeSpec_t* GetFxVolumeSpec() const { return fxVolumeSpec; }
 	// ---- END WP-SPRITE-FX ----
+	// ---- WP-RR10: Dual-Phase FLOWMAP + Floating/Submerged Sludge & Retroreflective Eye Glow ----
+	bool				HasFlowMap() const { return TestMaterialFlag( MF_FLOWMAP ) && flowMapImage != NULL; }
+	bool				HasSludgeMap() const { return TestMaterialFlag( MF_SLUDGE ) && sludgeMapImage != NULL; }
+	bool				HasRetroEyeGlow() const { return TestMaterialFlag( MF_RETRO_EYE_GLOW ) && retroEyeGlow > 0.0f; }
+	idImage*			GetFlowMapImage() const { return flowMapImage; }
+	idImage*			GetFlowNoiseImage() const { return flowNoiseImage; }
+	idImage*			GetSludgeMapImage() const { return sludgeMapImage; }
+	const idVec4&		GetFlowParams() const { return flowParams; }
+	const idVec4&		GetSludgeParams() const { return sludgeParams; }
+	float				GetRetroEyeGlow() const { return retroEyeGlow; }
+	// ---- END WP-RR10 ----
 
 	float				GetSurfaceArea() const
 	{
@@ -1734,6 +1751,14 @@ private:
 	// ---- GX6: GPU fractal material ----
 	fractalDecl_t*		fractalDecl;			// NULL for normal materials; freed in FreeData()
 	// ---- END GX6 ----
+	// ---- WP-RR10: Dual-Phase FLOWMAP + Floating/Submerged Sludge & Retroreflective Eye Glow ----
+	idImage*			flowMapImage;			// TD_LOOKUP_TABLE_RGBA linear uncompressed RG flow vector
+	idImage*			flowNoiseImage;			// phase-decorrelation tileable noise (fallback _blueNoise256)
+	idImage*			sludgeMapImage;			// TD_DIFFUSE_SLOT sRGB RGB albedo + linear A depth/density
+	idVec4				flowParams;				// ( speed, interval >= 0.05, uvScale, bumpScale )
+	idVec4				sludgeParams;			// ( scale, parallax, flowMult, roughness )
+	float				retroEyeGlow;			// [0..16] narrow-cone retroreflective eye-glow gain
+	// ---- END WP-RR10 ----
 };
 
 typedef idList<const idMaterial*, TAG_MATERIAL> idMatList;

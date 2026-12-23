@@ -1272,6 +1272,10 @@ void R_RenderView( viewDef_t* parms )
 	parms->hasHeroMirrorPlane = false;
 	parms->heroMirrorPlane.Zero();
 	// ---- END WP-J15 & WP-J25 ----
+	// ---- WP-RR10 ( RR-D6 ): subviews never inherit parent wound snapshot ----
+	parms->woundRecords = NULL;
+	parms->numWoundRecords = 0;
+	// ---- END WP-RR10 ----
 	// ---- TRACK K end ----
 
 	// Parse once before entity jobs; cached until r_modelLodPixels changes (WP-RR6 / F-09).

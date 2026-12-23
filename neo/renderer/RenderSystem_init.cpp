@@ -399,6 +399,10 @@ idCVar r_iblSpecularScale( "r_iblSpecularScale", "1.0", CVAR_RENDERER | CVAR_FLO
 idCVar r_probeContactFloor( "r_probeContactFloor", "0.65", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-RR1: minimum probe parallax occlusion floor near walls (0.65 = soft short-range contact ramp; 0.0 = legacy full-box ramp)", 0.0f, 1.0f );
 idCVar r_pbrStatusOverrides( "r_pbrStatusOverrides", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-RR1: enable per-entity ephemeral runtime PBR status overrides (wetness, blood, char, frost) in rpJointOffset.z" );
 // ---- END WP-RR1 ----
+// ---- WP-RR10: Dual-Phase FLOWMAP + Floating/Submerged Sludge & Dual Object-Space Ellipsoid Gore Cutouts ----
+idCVar r_flowMap( "r_flowMap", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "WP-RR10: enable dual-phase flowmap advection and floating/submerged sludge on flowMap materials" );
+idCVar r_woundCutouts( "r_woundCutouts", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE | CVAR_NEW, "WP-RR10: enable dual bind-pose ellipsoid gore cutouts and wet-blood PBR rims" );
+// ---- END WP-RR10 ----
 // ---- WP-R1 / WP-R2 ( Wave 1B ) ----
 idCVar r_probeSpecularCullThreshold( "r_probeSpecularCullThreshold", "0.0005", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-R1: weight-space heuristic to early-cull envprobe depth march and cubemap fetches when max weight <= threshold ( 0 = off )", 0.0f, 0.1f );
 idCVar r_probeRoughMarchCap( "r_probeRoughMarchCap", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R1: smoothly reduce ParallaxCorrectAndOcclude march steps down to 2 on rough surfaces" );

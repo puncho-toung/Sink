@@ -1803,6 +1803,7 @@ void idRenderWorldLocal::FreeDefs()
 	{
 		memset( cullHot, 0, ( size_t )cullHotCap * sizeof( renderEntityCullHot_t ) );
 	}
+	ResetEntityWounds();
 
 	// RB: free all envprobeDefs
 	for( int i = 0; i < envprobeDefs.Num(); i++ )

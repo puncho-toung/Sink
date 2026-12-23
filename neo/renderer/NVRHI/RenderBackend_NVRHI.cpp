@@ -328,6 +328,11 @@ void idRenderBackend::Init()
 	sssDummyBuffer.Reset();
 	sssViewMaterials.Clear();
 	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-RR10 ----
+	entityWoundsBuffer.Reset();
+	entityWoundsDummyBuffer.Reset();
+	entityWoundsBufferCap = 0;
+	// ---- END WP-RR10 ----
 	// ---- WP-PPR0..2 ( Wave 3C ) ----
 	pprOpaqueView = false;
 	pprWantPrevColor = false;
@@ -528,6 +533,11 @@ void idRenderBackend::Shutdown()
 	sssDummyBuffer.Reset();
 	sssViewMaterials.Clear();
 	// ---- END WP-SSS0/1 + WP-J14 ----
+	// ---- WP-RR10 ----
+	entityWoundsBuffer.Reset();
+	entityWoundsDummyBuffer.Reset();
+	entityWoundsBufferCap = 0;
+	// ---- END WP-RR10 ----
 	// ---- WP-PPR0..2 ( Wave 3C ) ----
 	pprOpaqueView = false;
 	pprWantPrevColor = false;
@@ -730,6 +740,8 @@ static ID_INLINE bool R_IsSkinnedBindingLayout( int layoutType )
 		case BINDING_LAYOUT_REFRACT_SKINNED:
 		case BINDING_LAYOUT_REFRACT_SKINNED_FOG:
 		case BINDING_LAYOUT_GLASS_PBR_SKINNED:
+		case BINDING_LAYOUT_DEPTH_WOUND_SKINNED:
+		case BINDING_LAYOUT_TEXTURE_WOUND_SKINNED:
 			return true;
 		default:
 			return false;
@@ -843,16 +855,18 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 		currentJointBuffer = jointBuffer->GetAPIObject();
 		currentJointOffset = offset;
 
-		// F9 + WP-RR1 (T1.8 / RR-D6): upload joint-buffer vec4 base offset in .x and ephemeral PBR status RGBA8 in .z,
-		// preserving .y (reserved for WP-RR10 woundSlot) and .w bitwise so SSE DAZ/FTZ cannot corrupt subnormal uint32 bits.
+		// F9 + WP-RR1 (T1.8 / RR-D6) + WP-RR10: upload joint-buffer vec4 base offset in .x, woundSlot in .y,
+		// and ephemeral PBR status RGBA8 in .z bitwise so SSE DAZ/FTZ cannot corrupt subnormal uint32 bits.
 		assert( ( currentJointOffset % sizeof( idVec4 ) ) == 0 );
 		const uint32_t jointVecOffset = static_cast<uint32_t>( currentJointOffset / sizeof( idVec4 ) );
+		const uint32_t wantWoundY = ( r_woundCutouts.GetBool() && surf->space != NULL ) ? static_cast<uint32_t>( surf->space->woundSlot ) : 0u;
 		const uint32_t wantStatusZ = ( r_pbrStatusOverrides.GetBool() && surf->space != NULL ) ? surf->space->pbrStatusPacked : 0u;
 		uint32_t curJointBits[4];
 		memcpy( curJointBits, renderProgManager.GetUniformValue( RENDERPARM_JOINT_OFFSET ), sizeof( curJointBits ) );
-		if( curJointBits[0] != jointVecOffset || curJointBits[2] != wantStatusZ )
+		if( curJointBits[0] != jointVecOffset || curJointBits[1] != wantWoundY || curJointBits[2] != wantStatusZ )
 		{
 			curJointBits[0] = jointVecOffset;
+			curJointBits[1] = wantWoundY;
 			curJointBits[2] = wantStatusZ;
 			renderProgManager.SetRenderParm( RENDERPARM_JOINT_OFFSET, reinterpret_cast<const float*>( curJointBits ) );
 		}
@@ -863,12 +877,14 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 		currentJointBuffer = nullptr;
 		currentJointOffset = 0;
 
-		// WP-RR1 (T1.8 / RR-D6): update .z only when PBR status actually changes, preserving .x and .y bitwise.
+		// WP-RR1 (T1.8 / RR-D6) + WP-RR10: update .y (woundSlot) and .z (pbrStatusPacked) bitwise, preserving .x and .w.
+		const uint32_t wantWoundY = ( r_woundCutouts.GetBool() && surf->space != NULL ) ? static_cast<uint32_t>( surf->space->woundSlot ) : 0u;
 		const uint32_t wantStatusZ = ( r_pbrStatusOverrides.GetBool() && surf->space != NULL ) ? surf->space->pbrStatusPacked : 0u;
 		uint32_t curJointBits[4];
 		memcpy( curJointBits, renderProgManager.GetUniformValue( RENDERPARM_JOINT_OFFSET ), sizeof( curJointBits ) );
-		if( curJointBits[2] != wantStatusZ )
+		if( curJointBits[1] != wantWoundY || curJointBits[2] != wantStatusZ )
 		{
+			curJointBits[1] = wantWoundY;
 			curJointBits[2] = wantStatusZ;
 			renderProgManager.SetRenderParm( RENDERPARM_JOINT_OFFSET, reinterpret_cast<const float*>( curJointBits ) );
 		}

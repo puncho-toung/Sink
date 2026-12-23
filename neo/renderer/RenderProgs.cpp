@@ -69,8 +69,68 @@ static const bindingLayoutType_t rpSkinnedLayoutTypes[] =
 	// ---- WP-J15 & WP-J25 ( Wave 4C ) ----
 	BINDING_LAYOUT_REFRACT_SKINNED, BINDING_LAYOUT_REFRACT_SKINNED_FOG,
 	BINDING_LAYOUT_GLASS_PBR_SKINNED,
-	BINDING_LAYOUT_POST_PROCESS_INGAME_SKINNED
+	BINDING_LAYOUT_POST_PROCESS_INGAME_SKINNED,
+	// ---- WP-RR10 ----
+	BINDING_LAYOUT_DEPTH_WOUND_SKINNED,
+	BINDING_LAYOUT_TEXTURE_WOUND_SKINNED
 };
+
+static bool R_LayoutHasWoundBindings( bindingLayoutType_t layoutType )
+{
+	switch( layoutType )
+	{
+		case BINDING_LAYOUT_DEPTH_WOUND:
+		case BINDING_LAYOUT_DEPTH_WOUND_SKINNED:
+		case BINDING_LAYOUT_TEXTURE_WOUND:
+		case BINDING_LAYOUT_TEXTURE_WOUND_SKINNED:
+		case BINDING_LAYOUT_SSR_GBUFFER:
+		case BINDING_LAYOUT_SSR_GBUFFER_SKINNED:
+		case BINDING_LAYOUT_SSR_CENSUS:
+		case BINDING_LAYOUT_SSR_CENSUS_SKINNED:
+		case BINDING_LAYOUT_GBUFFER_DUAL:
+		case BINDING_LAYOUT_GBUFFER_FLOW:
+		case BINDING_LAYOUT_AMBIENT_LIGHTING_IBL:
+		case BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SKINNED:
+		case BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR:
+		case BINDING_LAYOUT_AMBIENT_LIGHTING_IBL_SSR_SKINNED:
+		case BINDING_LAYOUT_FORWARD:
+		case BINDING_LAYOUT_FORWARD_SKINNED:
+		case BINDING_LAYOUT_FORWARD_SSR:
+		case BINDING_LAYOUT_FORWARD_SSR_SKINNED:
+		case BINDING_LAYOUT_FORWARD_SSS:
+		case BINDING_LAYOUT_FORWARD_SSS_SKINNED:
+		case BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR:
+		case BINDING_LAYOUT_FORWARD_TRANSLUCENT_PPR_SKINNED:
+		case BINDING_LAYOUT_FORWARD_DUAL:
+		case BINDING_LAYOUT_FORWARD_FLOW:
+		case BINDING_LAYOUT_GLASS_PBR:
+		case BINDING_LAYOUT_GLASS_PBR_SKINNED:
+		case BINDING_LAYOUT_DRAW_INTERACTION:
+		case BINDING_LAYOUT_DRAW_INTERACTION_SKINNED:
+		case BINDING_LAYOUT_DRAW_INTERACTION_FOG:
+		case BINDING_LAYOUT_DRAW_INTERACTION_SKINNED_FOG:
+		case BINDING_LAYOUT_DRAW_INTERACTION_SM:
+		case BINDING_LAYOUT_DRAW_INTERACTION_SM_SKINNED:
+		case BINDING_LAYOUT_INTERACTION_SM_FOG:
+		case BINDING_LAYOUT_INTERACTION_SM_SKINNED_FOG:
+		case BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL:
+		case BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED:
+		case BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_FOG:
+		case BINDING_LAYOUT_INTERACTION_SM_LIGHTFROXEL_SKINNED_FOG:
+		case BINDING_LAYOUT_INTERACTION_SM_SSS:
+		case BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED:
+		case BINDING_LAYOUT_INTERACTION_SM_SSS_FOG:
+		case BINDING_LAYOUT_INTERACTION_SM_SSS_SKINNED_FOG:
+			return true;
+		default:
+			return false;
+	}
+}
+
+static bool R_LayoutHasWoundSampler( bindingLayoutType_t layoutType )
+{
+	return ( layoutType == BINDING_LAYOUT_DEPTH_WOUND || layoutType == BINDING_LAYOUT_DEPTH_WOUND_SKINNED );
+}
 
 static bool R_IsSkinnedBindingLayout( bindingLayoutType_t layoutType )
 {
@@ -152,35 +212,35 @@ nvrhi::BindingLayoutHandle idRenderProgManager::uniformsLayout( bindingLayoutTyp
 	}
 
 	// SRS - Create and return uniforms layout based on above choices and skinning enablement
+	auto desc = nvrhi::BindingLayoutDesc()
+				.setVisibility( nvrhi::ShaderType::All )
+				.addItem( rpLayoutItem );
+
 	if( skinning )
 	{
-		auto skinningLayoutDesc = nvrhi::BindingLayoutDesc()
-								  .setVisibility( nvrhi::ShaderType::All )
-								  .addItem( rpLayoutItem )
-								  .addItem( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 11 ) ); // joint buffer;
-
-		// ---- TRACK F ( F3 ): the per-draw lane's push-constant range, the set's last item ----
-		if( layoutTypeAttributes[layoutType].pcSurfLights )
-		{
-			skinningLayoutDesc.addItem( nvrhi::BindingLayoutItem::PushConstants( RP_SURFLIGHTS_SLOT, sizeof( idVec4 ) ) );
-		}
-		// ---- END TRACK F ----
-		return device->createBindingLayout( skinningLayoutDesc );
+		desc.addItem( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 11 ) ); // joint buffer
 	}
-	else
+
+	// ---- TRACK F ( F3 ): the per-draw lane's push-constant range ----
+	if( layoutTypeAttributes[layoutType].pcSurfLights )
 	{
-		auto uniformsLayoutDesc = nvrhi::BindingLayoutDesc()
-								  .setVisibility( nvrhi::ShaderType::All )
-								  .addItem( rpLayoutItem );
-
-		// ---- TRACK F ( F3 ): the per-draw lane's push-constant range, the set's last item ----
-		if( layoutTypeAttributes[layoutType].pcSurfLights )
-		{
-			uniformsLayoutDesc.addItem( nvrhi::BindingLayoutItem::PushConstants( RP_SURFLIGHTS_SLOT, sizeof( idVec4 ) ) );
-		}
-		// ---- END TRACK F ----
-		return device->createBindingLayout( uniformsLayoutDesc );
+		desc.addItem( nvrhi::BindingLayoutItem::PushConstants( RP_SURFLIGHTS_SLOT, sizeof( idVec4 ) ) );
 	}
+	// ---- END TRACK F ----
+
+	// ---- WP-RR10: Set 0 wound SSBO (t37), splatter cutout mask (t38), and depth-only linear clamp sampler (s6) ----
+	if( R_LayoutHasWoundBindings( layoutType ) )
+	{
+		desc.addItem( nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 37 ) );
+		desc.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 38 ) );
+		if( R_LayoutHasWoundSampler( layoutType ) )
+		{
+			desc.addItem( nvrhi::BindingLayoutItem::Sampler( 6 ) );
+		}
+	}
+	// ---- END WP-RR10 ----
+
+	return device->createBindingLayout( desc );
 }
 
 /*
@@ -351,9 +411,10 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		}
 		else if( rpNominalSet4LayoutTypes.Find( ( bindingLayoutType_t )layoutType ) )
 		{
-			// A-P5: non-skinned Set 4 layouts omit rpJointOffset (16 vec4s = 256 B -> push constants on Vulkan);
-			// skinned Set 4 layouts keep all 17 vec4s (272 B -> volatile CB).
-			const int numParms = R_IsSkinnedBindingLayout( ( bindingLayoutType_t )layoutType ) ? rpNominalSet4.Num() : ( rpNominalSet4.Num() - 1 );
+			// A-P5 + WP-RR10: non-skinned Set 4 layouts omit rpJointOffset (16 vec4s = 256 B -> push constants on Vulkan);
+			// skinned Set 4 layouts and BINDING_LAYOUT_TEXTURE_WOUND keep all 17 vec4s (272 B -> volatile CB) so rpJointOffset.y carries woundSlot.
+			const bool keepJointOffset = R_IsSkinnedBindingLayout( ( bindingLayoutType_t )layoutType ) || layoutType == BINDING_LAYOUT_TEXTURE_WOUND;
+			const int numParms = keepJointOffset ? rpNominalSet4.Num() : ( rpNominalSet4.Num() - 1 );
 			layoutTypeAttributes[layoutType].rpSubSet  = renderParmSet4;
 			layoutTypeAttributes[layoutType].rpBufSize = numParms * sizeof( idVec4 );
 			layoutTypeAttributes[layoutType].cbStatic  = false;
@@ -577,6 +638,15 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 	layoutTypeAttributes[BINDING_LAYOUT_GLASS_PBR_SKINNED].pcEnabled = false;
 	layoutTypeAttributes[BINDING_LAYOUT_GLASS_PBR].pcSurfLights = true;
 	layoutTypeAttributes[BINDING_LAYOUT_GLASS_PBR_SKINNED].pcSurfLights = true;
+	// ---- WP-RR10: opaque flowmap & wound depth/texture layouts always use volatile constant buffers ----
+	layoutTypeAttributes[BINDING_LAYOUT_GBUFFER_FLOW].pcEnabled = false;
+	layoutTypeAttributes[BINDING_LAYOUT_FORWARD_FLOW].pcEnabled = false;
+	layoutTypeAttributes[BINDING_LAYOUT_FORWARD_FLOW].pcSurfLights = true;
+	layoutTypeAttributes[BINDING_LAYOUT_DEPTH_WOUND].pcEnabled = false;
+	layoutTypeAttributes[BINDING_LAYOUT_DEPTH_WOUND_SKINNED].pcEnabled = false;
+	layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_WOUND].pcEnabled = false;
+	layoutTypeAttributes[BINDING_LAYOUT_TEXTURE_WOUND_SKINNED].pcEnabled = false;
+	// ---- END WP-RR10 ----
 
 	auto defaultLayoutDesc = nvrhi::BindingLayoutDesc()
 							 .setVisibility( nvrhi::ShaderType::Pixel )
@@ -702,6 +772,12 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 
 	bindingLayouts[BINDING_LAYOUT_CONSTANT_BUFFER_ONLY] = { uniformsLayout( BINDING_LAYOUT_CONSTANT_BUFFER_ONLY, false ) };
 	bindingLayouts[BINDING_LAYOUT_CONSTANT_BUFFER_ONLY_SKINNED] = { uniformsLayout( BINDING_LAYOUT_CONSTANT_BUFFER_ONLY_SKINNED, true ) };
+	// ---- WP-RR10: wound-cutout depth & alpha-test layouts (Set 0 carries t37/t38 [+s6 on DEPTH_WOUND*]) ----
+	bindingLayouts[BINDING_LAYOUT_DEPTH_WOUND] = { uniformsLayout( BINDING_LAYOUT_DEPTH_WOUND, false ) };
+	bindingLayouts[BINDING_LAYOUT_DEPTH_WOUND_SKINNED] = { uniformsLayout( BINDING_LAYOUT_DEPTH_WOUND_SKINNED, true ) };
+	bindingLayouts[BINDING_LAYOUT_TEXTURE_WOUND] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_WOUND, false ), defaultLayout, samplerOneBindingLayout };
+	bindingLayouts[BINDING_LAYOUT_TEXTURE_WOUND_SKINNED] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_WOUND_SKINNED, true ), defaultLayout, samplerOneBindingLayout };
+	// ---- END WP-RR10 ----
 
 	auto defaultMaterialLayoutDesc = nvrhi::BindingLayoutDesc()
 									 .setVisibility( nvrhi::ShaderType::Pixel )
@@ -842,7 +918,10 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 										.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 1 ) )		// t1: normal map
 										.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 2 ) )		// t2: _cszBuffer mip 0
 										.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 3 ) )		// t3: _currentRenderFrost
-										.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 4 ) );		// t4: _mirrorRender0
+										.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 4 ) )		// t4: _mirrorRender0
+										.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 5 ) )		// WP-RR10 t5: flowMap
+										.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 6 ) )		// WP-RR10 t6: flowNoise
+										.addItem( nvrhi::BindingLayoutItem::Texture_SRV( 7 ) );		// WP-RR10 t7: sludgeMap
 		auto refractTextureLayout = device->createBindingLayout( refractTextureLayoutDesc );
 		bindingLayouts[BINDING_LAYOUT_REFRACT] =
 		{
@@ -922,6 +1001,16 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		{
 			uniformsLayout( BINDING_LAYOUT_FORWARD_DUAL, false ), defaultMaterialDualLayout, forwardSsrLayout, samplerFiveBindingLayout, froxelFogLayout
 		};
+		// ---- WP-RR10: opaque Forward+ flowmap layouts reuse defaultMaterialDualLayout (t30=flowMap, t31=flowNoise, t32=sludgeMap) ----
+		bindingLayouts[BINDING_LAYOUT_GBUFFER_FLOW] =
+		{
+			uniformsLayout( BINDING_LAYOUT_GBUFFER_FLOW, false ), defaultMaterialDualLayout, ssrSamplerLayout
+		};
+		bindingLayouts[BINDING_LAYOUT_FORWARD_FLOW] =
+		{
+			uniformsLayout( BINDING_LAYOUT_FORWARD_FLOW, false ), defaultMaterialDualLayout, forwardSsrLayout, samplerFiveBindingLayout, froxelFogLayout
+		};
+		// ---- END WP-RR10 ----
 	}
 	// ---- END WP-DL0 ----
 
@@ -1847,6 +1936,17 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		{ BUILTIN_GLASS_PBR_FOG, "builtin/lighting/glass_pbr", "_fog", { { "USE_GPU_SKINNING", "0" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_SHADING_EXT", "2" }, { "USE_FROXEL_FOG", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_GLASS_PBR },
 		{ BUILTIN_GLASS_PBR_SKINNED, "builtin/lighting/glass_pbr", "_skinned", { { "USE_GPU_SKINNING", "1" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_SHADING_EXT", "2" }, { "USE_FROXEL_FOG", "0" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_GLASS_PBR_SKINNED },
 		{ BUILTIN_GLASS_PBR_SKINNED_FOG, "builtin/lighting/glass_pbr", "_skinned_fog", { { "USE_GPU_SKINNING", "1" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_SHADING_EXT", "2" }, { "USE_FROXEL_FOG", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_GLASS_PBR_SKINNED },
+		// ---- WP-RR10: opaque Forward+ flowmap & wound-cutout depth/texture builtins ----
+		{ BUILTIN_SSR_GBUFFER_XFLOW, "builtin/ssr/ssr_gbuffer", "_rough_xflow", { { "USE_GPU_SKINNING", "0" }, { "SSR_CENSUS", "0" }, { "USE_SHADING_EXT", "1" }, { "USE_FLOWMAP", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_GBUFFER_FLOW },
+		{ BUILTIN_FORWARD_XFLOW, "builtin/lighting/forward", "_xflow", { { "USE_GPU_SKINNING", "0" }, { "USE_LIGHTGRID", "0" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" }, { "USE_FLOWMAP", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_FLOW },
+		{ BUILTIN_FORWARD_LIGHTGRID_XFLOW, "builtin/lighting/forward", "_lightgrid_xflow", { { "USE_GPU_SKINNING", "0" }, { "USE_LIGHTGRID", "1" }, { "USE_WAVE_OPS", useWaveOps }, { "USE_TRANSLUCENT", "0" }, { "USE_SHADING_EXT", "1" }, { "USE_FLOWMAP", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_FORWARD_FLOW },
+		{ BUILTIN_DEPTH_WOUND, "builtin/depth", "_wound", { { "USE_GPU_SKINNING", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_WOUND_CUTOUT", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DEPTH_WOUND },
+		{ BUILTIN_DEPTH_WOUND_SKINNED, "builtin/depth", "_wound_skinned", { { "USE_GPU_SKINNING", "1" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_WOUND_CUTOUT", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_DEPTH_WOUND_SKINNED },
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_WOUND, "builtin/texture_color", "_wound", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_WOUND_CUTOUT", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WOUND },
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_SKINNED, "builtin/texture_color", "_wound_skinned", { { "USE_GPU_SKINNING", "1" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_WOUND_CUTOUT", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WOUND_SKINNED },
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_A2C, "builtin/texture_color", "_wound_a2c", { { "USE_GPU_SKINNING", "0" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_ALPHA_TO_COVERAGE", "1" }, { "USE_WOUND_CUTOUT", "1" } }, false, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WOUND },
+		{ BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_SKINNED_A2C, "builtin/texture_color", "_wound_skinned_a2c", { { "USE_GPU_SKINNING", "1" }, { "USE_SRGB", "0" }, { "USE_PUSH_CONSTANTS", "0" }, { "USE_ALPHA_TO_COVERAGE", "1" }, { "USE_WOUND_CUTOUT", "1" } }, true, SHADER_STAGE_DEFAULT, LAYOUT_DRAW_VERT, BINDING_LAYOUT_TEXTURE_WOUND_SKINNED },
+		// ---- END WP-RR10 ----
 		{ BUILTIN_MIPMAPGEN_COLOR_CS, "builtin/mipmapgen", "_color", { { "MODE", std::to_string( MipMapGenPass::Mode::MODE_COLOR ).c_str() }, { "USE_PUSH_CONSTANTS", usePushConstants( BINDING_LAYOUT_MIPMAPGEN ) } }, false, SHADER_STAGE_COMPUTE, LAYOUT_UNKNOWN, BINDING_LAYOUT_MIPMAPGEN },
 	};
 	int numBuiltins = sizeof( builtins ) / sizeof( builtins[0] );
@@ -2005,6 +2105,11 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		renderProgs[builtinShaders[BUILTIN_REFRACT_SKINNED_MIRROR]].usesJoints = true;
 		renderProgs[builtinShaders[BUILTIN_REFRACT_SKINNED_MIRROR_FOG]].usesJoints = true;
 		// ---- END WP-J15 & WP-J25 ----
+		// ---- WP-RR10 ----
+		renderProgs[builtinShaders[BUILTIN_DEPTH_WOUND_SKINNED]].usesJoints = true;
+		renderProgs[builtinShaders[BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_SKINNED]].usesJoints = true;
+		renderProgs[builtinShaders[BUILTIN_TEXTURE_VERTEXCOLOR_WOUND_SKINNED_A2C]].usesJoints = true;
+		// ---- END WP-RR10 ----
 	}
 
 	// ---- MS ( S-b1 EXT ): the twin table, from the rows' names: a row whose suffix ends in "_ext" is the twin of the earlier
@@ -2419,7 +2524,7 @@ int idRenderProgManager::FindShader( const char* name, rpStage_t stage, const ch
 		bool droppedEmissive = false;
 		for( int i = 0; i < macros.Num(); i++ )
 		{
-			if( macros[i].name.Cmp( "USE_SHADING_EXT" ) == 0 || macros[i].name.Cmp( "USE_LIGHTFROXEL" ) == 0 || macros[i].name.Cmp( "USE_SLOT_MODE" ) == 0 || macros[i].name.Cmp( "USE_SSS" ) == 0 )
+			if( macros[i].name.Cmp( "USE_SHADING_EXT" ) == 0 || macros[i].name.Cmp( "USE_LIGHTFROXEL" ) == 0 || macros[i].name.Cmp( "USE_SLOT_MODE" ) == 0 || macros[i].name.Cmp( "USE_SSS" ) == 0 || macros[i].name.Cmp( "USE_FLOWMAP" ) == 0 )
 			{
 				droppedShadingExt = true;
 			}
@@ -2451,8 +2556,9 @@ int idRenderProgManager::FindShader( const char* name, rpStage_t stage, const ch
 			{
 				effectiveSuffix.CapLength( effectiveSuffix.Length() - 4 );
 			}
-			// "_xslot" (6) / "_xpom" (5) reuse base row vertex shaders directly
-			if( droppedShadingExt && effectiveSuffix.Length() >= 6 && idStr::Icmp( effectiveSuffix.c_str() + effectiveSuffix.Length() - 6, "_xslot" ) == 0 )
+			// "_xslot" (6) / "_xpom" (5) / "_xflow" (6) reuse base row vertex shaders directly
+			if( droppedShadingExt && effectiveSuffix.Length() >= 6 && ( idStr::Icmp( effectiveSuffix.c_str() + effectiveSuffix.Length() - 6, "_xslot" ) == 0 ||
+												   idStr::Icmp( effectiveSuffix.c_str() + effectiveSuffix.Length() - 6, "_xflow" ) == 0 ) )
 			{
 				effectiveSuffix.CapLength( effectiveSuffix.Length() - 6 );
 			}
