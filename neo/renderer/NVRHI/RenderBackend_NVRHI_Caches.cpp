@@ -514,6 +514,9 @@ void idRenderBackend::ClearCaches( bool keepPipelines )
 	}
 	// ---- WP-PPR0..2 ( Wave 3C ): delete before SsrPass so cached binding sets release cleanly ----
 	pprOpaqueView = false;
+	pprWantPrevColor = false;
+	pprFallbackWantPrevFrames = 0;
+	ssrLastMainTrFrame = -1;
 	pprTranslucentView = false;
 	pprTranslucentReady = false;
 	pprCapturedSceneColor = NULL;
@@ -806,10 +809,13 @@ idRenderBackend::idRenderBackend()
 	bloodPrevClipComputed = false;
 	bloodPrevClipIsPreTrans = false;
 	ssrFrameIndex = 0;
+	ssrLastMainTrFrame = -1;
 	// ---- TRACK K end ----
 	// ---- WP-PPR0..2 ( Wave 3C ) ----
 	pprPass = nullptr;
 	pprOpaqueView = false;
+	pprWantPrevColor = false;
+	pprFallbackWantPrevFrames = 0;
 	pprTranslucentView = false;
 	// ---- END WP-PPR0..2 ----
 	// ---- WP-J15 & WP-J25 ( Wave 4C ) ----
@@ -888,6 +894,8 @@ idRenderBackend::idRenderBackend()
 	// ---- END WP-RETRO ----
 	// ---- WP-PPR0..2 ( Wave 3C ) ----
 	pprOpaqueView = false;
+	pprWantPrevColor = false;
+	pprFallbackWantPrevFrames = 0;
 	pprTranslucentView = false;
 	pprTranslucentReady = false;
 	pprCapturedSceneColor = NULL;
@@ -1075,6 +1083,9 @@ void idRenderBackend::ResetPipelineCache()
 		supersamplePass = nullptr;
 	}
 	pprOpaqueView = false;
+	pprWantPrevColor = false;
+	pprFallbackWantPrevFrames = 0;
+	ssrLastMainTrFrame = -1;
 	pprTranslucentView = false;
 	pprTranslucentReady = false;
 	pprCapturedSceneColor = NULL;

@@ -1137,12 +1137,13 @@ void main( PS_IN fragment, out PS_OUT result )
 	MatSlotApplyDiffuse( shadingSwitches, pc.rpDiffuseSlotParms, diffuseAlpha, baseColor, wearRoughShift, retroMask );
 	const uint specGMode = MatSlotSpecGMode( shadingSwitches );
 	const float specGMask = specMapSRGB.g;
+	float metallic = MatSlotResolveMetallic( shadingSwitches, pc.rpSpecGParms, specGMask );
 	float roughness = clamp( max( 0.045, specMapSRGB.r ) + wearRoughShift, 0.045, 1.0 );
+	MatSlotApplyPbrStatus( asuint( pc.rpJointOffset.z ), baseColor, metallic, roughness );
 	if( specAAOn )
 	{
 		roughness = ApplySpecularAA( roughness, xSpecAdd );
 	}
-	const float metallic = MatSlotResolveMetallic( shadingSwitches, pc.rpSpecGParms, specGMask );
 #else
 	float roughness = max( 0.045, specMapSRGB.r );
 #if MS_DEF

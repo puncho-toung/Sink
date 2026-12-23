@@ -1287,10 +1287,10 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		// ---- TRACK K end ----
 
 		const float shading[4] = { ( float )diffuseModel, modelValue, ( float )switchBits, contrastScale };
-		// w: T1's filter variance, Tokuyoshi's 1 / ( 2 pi ) times r_specularAAStrength ( 2026-11-30 ); S2's steepness, which held
-		// this lane, is the shaders' constant MS_FACING_STEEPNESS ( 8 )
+		// z: WP-RR1 (R-16) probe contact floor (reuses retired S4 lane); w: T1's filter variance, Tokuyoshi's 1 / ( 2 pi ) times r_specularAAStrength
 		const float specAAStrength = idMath::ClampFloat( 0.25f, 2.0f, r_specularAAStrength.GetFloat() );
-		const float shadingTune[4] = { bendStrength, bendOffset, 0.0f, 0.15915494f * specAAStrength };
+		const float probeContactFloor = idMath::ClampFloat( 0.0f, 1.0f, r_probeContactFloor.GetFloat() );
+		const float shadingTune[4] = { bendStrength, bendOffset, probeContactFloor, 0.15915494f * specAAStrength };
 		SetFragmentParm( RENDERPARM_SHADING, shading );
 		SetFragmentParm( RENDERPARM_SHADING_TUNE, shadingTune );
 		// ---- END MS ----

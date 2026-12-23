@@ -65,7 +65,7 @@ struct PS_OUT
 };
 // *INDENT-ON*
 
-void main( PS_IN fragment, out PS_OUT result )
+void main( PS_IN fragment, bool isFrontFace : SV_IsFrontFace, out PS_OUT result )
 {
 	float2 uv = fragment.texcoord0.xy;
 
@@ -88,6 +88,15 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float geomLen2 = dot( geomN, geomN );
 	geomN = ( geomLen2 > 1e-12 ) ? ( geomN * rsqrt( geomLen2 ) ) : float3( 0.0f, 0.0f, 1.0f );
 
+	// WP-RR1 (C-03): two-sided normal-axis orientation (Doom 3 CW-front with FrontCounterClockwise=true + GLS_MIRROR_VIEW)
+	const bool twoSided = ( pc.rpSpecularMatrixT.x > 0.5 );
+	const bool isMirror = ( pc.rpSpecularMatrixT.y > 0.5 );
+	const bool flipBack = twoSided && ( isMirror ? !isFrontFace : isFrontFace );
+	if( flipBack )
+	{
+		geomN = -geomN;
+	}
+
 	float3 decalN = geomN;
 	if( pc.rpSpecularMatrixS.z > 0.5 )
 	{
@@ -95,6 +104,10 @@ void main( PS_IN fragment, out PS_OUT result )
 
 		float3 localN = float3( bump.wy, 0.0f );
 		localN.z = sqrt( max( 1.0f - dot( localN.xy, localN.xy ), 0.0f ) );
+		if( flipBack )
+		{
+			localN.z = -localN.z;
+		}
 
 		// rotate the decal's normal into world space
 		decalN.x = dot3( localN, fragment.texcoord2 );

@@ -974,10 +974,18 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 		ambientColor.x = r_forceAmbient.GetFloat() * ambientBoost;
 		ambientColor.y = r_forceAmbient.GetFloat() * ambientBoost;
 		ambientColor.z = r_forceAmbient.GetFloat() * ambientBoost;
-		ambientColor.w = 1;
+		ambientColor.w = Max( 0.0f, r_iblSpecularScale.GetFloat() );
 	}
 
 	renderProgManager.SetRenderParm( RENDERPARM_AMBIENT_COLOR, ambientColor.ToFloatPtr() );
+
+	// WP-RR1 (R-03 / RR-D1): guarantee valid pc.rpForwardView.z = 1 / lightScale in legacy non-Forward+ AmbientPass (r_useLightLists 0)
+	if( !fillGbuffer && !( viewDef->listsBuilt && viewDef->lightListView != NULL ) && !( forwardTranslucent && pprTranslucentReady ) )
+	{
+		const float ambLightScale = ( viewDef->renderView.rdflags & RDF_IRRADIANCE ) ? 1.0f : R_LightScaleForView( viewDef );
+		const float forwardView[4] = { ( float )viewDef->viewport.x1, ( float )viewDef->viewport.y1, 1.0f / Max( ambLightScale, 0.001f ), 1.0f };
+		renderProgManager.SetUniformValue( RENDERPARM_FORWARDVIEW, forwardView );
+	}
 
 	bool useIBL = !fillGbuffer;
 
@@ -1737,6 +1745,14 @@ void idRenderBackend::RB_StampDecalNormals( const drawSurf_t* const* drawSurfs, 
 				0.002f
 			};
 			SetFragmentParm( RENDERPARM_SPECULARMATRIX_S, decalParms );
+			// WP-RR1 (C-03): pass two-sided & mirror-view flags for SV_IsFrontFace normal-axis orientation
+			const float decalCullParms[4] = {
+				( surfaceMaterial->GetCullType() == CT_TWO_SIDED ) ? 1.0f : 0.0f,
+				viewDef->isMirror ? 1.0f : 0.0f,
+				0.0f,
+				0.0f
+			};
+			SetFragmentParm( RENDERPARM_SPECULARMATRIX_T, decalCullParms );
 
 			const float polyScale = surfaceMaterial->TestMaterialFlag( MF_POLYGONOFFSET ) ? surfaceMaterial->GetPolygonOffset() : 1.0f;
 			GL_PolygonOffset( r_offsetFactor.GetFloat(), r_offsetUnits.GetFloat() * polyScale );

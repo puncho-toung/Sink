@@ -49,7 +49,8 @@ float4 SsrTapLoad( float2 svPosition )
 	return t_SsrResolved.Load( int3( int2( svPosition ), 0 ) );
 }
 
-float3 SsrTapSpecularFrom( float4 ssr, float3 weight, float3 probeOccluded )
+float3 SsrTapSpecularFrom( float4 ssr, float3 hitWeight, float3 missWeight, float3 probeOccluded )
 {
-	return min( weight, float3( SSR_WEIGHT_BOUND, SSR_WEIGHT_BOUND, SSR_WEIGHT_BOUND ) ) * ( ssr.rgb + saturate( 1.0 - ssr.a ) * probeOccluded );
+	return min( hitWeight, float3( SSR_WEIGHT_BOUND, SSR_WEIGHT_BOUND, SSR_WEIGHT_BOUND ) ) * ssr.rgb
+		 + missWeight * ( saturate( 1.0 - ssr.a ) * probeOccluded );
 }

@@ -105,6 +105,7 @@ SsrPass::SsrPass( nvrhi::IDevice* device )
 	m_WakeDiscardBefore = 0;
 	m_Sleeping = false;
 	m_ResolvedZero = false;
+	m_ResolvedHasSsrPixels = false;
 	m_FreshDepth = false;
 	m_FreshTrace = false;
 
@@ -644,6 +645,7 @@ void SsrPass::ReleaseImages()
 	m_ColorIdleFrames = 0;
 	m_DepthIdleFrames = 0;
 	m_ResolvedZero = false;
+	m_ResolvedHasSsrPixels = false;
 	m_Sleeping = false;
 	m_WakeCountRead = -1;			// K5b form A: a new map or size counts again before it sleeps
 	m_WakeZeroReads = 0;
@@ -994,6 +996,7 @@ void SsrPass::ClearFreshImages( nvrhi::ICommandList* commandList )
 		}
 		m_FreshResolved = false;
 		m_ResolvedZero = true;
+		m_ResolvedHasSsrPixels = false;
 	}
 	if( m_FreshDepth )
 	{
@@ -1769,6 +1772,7 @@ bool SsrPass::Resolve( nvrhi::ICommandList* commandList )
 	nvrhi::ComputeState state;
 	state.pipeline = m_TracePipelines[1];
 	m_ResolvedZero = false;
+	m_ResolvedHasSsrPixels = true;
 	state.bindings = { m_TraceSets[1] };
 	commandList->setComputeState( state );
 	commandList->dispatch( ( m_ViewSize[0] + 7 ) / 8, ( m_ViewSize[1] + 7 ) / 8, 1 );
@@ -1920,6 +1924,11 @@ bool SsrPass::ResolvedIsZero() const
 	return m_ResolvedZero;
 }
 
+bool SsrPass::ResolvedHasSsrPixels() const
+{
+	return m_ResolvedHasSsrPixels;
+}
+
 bool SsrPass::ClearResolved( nvrhi::ICommandList* commandList )
 {
 	if( !m_Resolved )
@@ -1929,6 +1938,7 @@ bool SsrPass::ClearResolved( nvrhi::ICommandList* commandList )
 	commandList->clearTextureFloat( m_Resolved, nvrhi::AllSubresources, nvrhi::Color( 0.0f ) );
 	memset( &m_LastConstants, 0, sizeof( m_LastConstants ) );
 	m_ResolvedZero = true;
+	m_ResolvedHasSsrPixels = false;
 	return true;
 }
 

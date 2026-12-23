@@ -504,6 +504,7 @@ private:
 	idList<rtAnimEntity_t*, TAG_RENDER>	m_AnimEntities;
 	idHashIndex						m_AnimEntityHash;
 	idList<rtAnimBlasPoolEntry_t, TAG_RENDER> m_AnimBlasPool;
+	idList<rtAnimBlasPoolEntry_t, TAG_RENDER> m_PendingPoolBlas[SSR_RT_RING_SLOTS];
 	uint64							m_AnimUpdateEpoch;
 	int								m_LastAnimBuildMode;
 

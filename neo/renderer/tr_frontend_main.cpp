@@ -822,23 +822,37 @@ static void R_FindClosestEnvironmentProbes()
 		? Max(probeDist[3], 1e-4f)
 		: Max(probeDist[Max(0, numProbes - 1)] * 1.5f, 1e-4f);
 
-	idVec3 bary(0.0f, 0.0f, 0.0f);
+	idVec3 bary( 0.0f, 0.0f, 0.0f );
 	float  weightSum = 0.0f;
-	for (int i = 0; i < 3 && i < numProbes; i++)
+	int    firstValidProbe = -1;
+	for( int i = 0; i < 3 && i < numProbes; i++ )
 	{
-		float w = Max(0.0f, 1.0f - probeDist[i] / dCut);
+		const idImage* radImg = viewEnvprobes[i]->radianceImage;
+		if( radImg == NULL || radImg->IsDefaulted() )
+		{
+			continue;
+		}
+		if( firstValidProbe < 0 )
+		{
+			firstValidProbe = i;
+		}
+		float w = Max( 0.0f, 1.0f - probeDist[i] / dCut );
 		w *= w;												// squared -> weight AND its slope reach 0 at dCut (tunable)
 		bary[i] = w;
 		weightSum += w;
 	}
 
-	if (weightSum > 1e-4f)
+	if( weightSum > 1e-4f )
 	{
 		bary /= weightSum;
 	}
+	else if( firstValidProbe >= 0 )
+	{
+		bary[firstValidProbe] = 1.0f;						// degenerate -> nearest valid probe only
+	}
 	else
 	{
-		bary.Set(1.0f, 0.0f, 0.0f);							// degenerate -> nearest probe only
+		bary.Set( 1.0f, 0.0f, 0.0f );						// all probes defaulted -> fallback to default slot 0
 	}
 
 	// Diffuse SH irradiance: blend the L2 coefficients with the SAME weights, every
@@ -923,7 +937,7 @@ static void R_FindClosestEnvironmentProbes()
 
 	for( int i = 0; i < numViewEnvprobes && i < 3; i++ )
 	{
-		if( !viewEnvprobes[i]->radianceImage->IsDefaulted() )
+		if( viewEnvprobes[i]->radianceImage != NULL && !viewEnvprobes[i]->radianceImage->IsDefaulted() )
 		{
 			tr.viewDef->radianceImages[i] = viewEnvprobes[i]->radianceImage;
 		}

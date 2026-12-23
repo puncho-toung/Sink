@@ -555,10 +555,9 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 			ssrSet = 1;
 		}
 		// ---- END WP-R0 ----
-		// ---- WP-BC7-SLOTS ( Stage 2 ): a material with metallic / diffuseSlot / specSlot writes its G-buffer roughness
-		// and metalness through the _ext row's material_slots path ( wear's roughness shift, the blanket metal ), as its
-		// forward _ext draw does ----
-		if( din->surf != NULL && din->surf->material != NULL && din->surf->material->HasMaterialSlots() && ssrSet != 1 )
+		// ---- WP-BC7-SLOTS ( Stage 2 ) + WP-RR1 ( T1.8 ): promote to _ext when material slots OR runtime PBR status overrides are active ----
+		const bool drawPbrStatusGbuf = r_pbrStatusOverrides.GetBool() && din->surf != NULL && din->surf->space != NULL && din->surf->space->pbrStatusPacked != 0u;
+		if( ( ( din->surf != NULL && din->surf->material != NULL && din->surf->material->HasMaterialSlots() ) || drawPbrStatusGbuf ) && ssrSet != 1 )
 		{
 			ssrSet = 1;
 		}
@@ -623,6 +622,15 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 			if( !pprHasSpecStage )
 			{
 				packedFlags |= ( 1u << 14u );
+			}
+			// WP-RR1 (C-03): bits 15..16 carry CT_TWO_SIDED and isMirror for SV_IsFrontFace normal-axis orientation
+			if( din->surf->material->GetCullType() == CT_TWO_SIDED )
+			{
+				packedFlags |= ( 1u << 15u );
+			}
+			if( viewDef->isMirror )
+			{
+				packedFlags |= ( 1u << 16u );
 			}
 			surfLights[3] = ( float )packedFlags;
 		}
@@ -696,6 +704,12 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 				ambientFlags |= 512;
 			}
 			// ---- END WP-R7 ----
+			// ---- WP-RR1 ( R-03 / RR-D1 ): bit 1024 evaluates SSR/RT taps & IBL specular in 1x physical HDR space ----
+			if( r_ssrWeightFix.GetBool() )
+			{
+				ambientFlags |= 1024;
+			}
+			// ---- END WP-RR1 ----
 		}
 		probeMaxs[3] = ( float )ambientFlags;
 		// ---- END TRACK J ----
@@ -852,6 +866,12 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 				ambientFlags |= 512;
 			}
 			// ---- END WP-R7 ----
+			// ---- WP-RR1 ( R-03 / RR-D1 ): bit 1024 evaluates SSR/RT taps & IBL specular in 1x physical HDR space ----
+			if( r_ssrWeightFix.GetBool() )
+			{
+				ambientFlags |= 1024;
+			}
+			// ---- END WP-RR1 ----
 		}
 		probeMaxs[3] = ( float )ambientFlags;
 		// ---- END TRACK J ----
@@ -1195,6 +1215,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	// ---- WP-BC7-SLOTS ( Stage 2 ): the slots live in material_slots.inc.hlsl inside _ext ( and its _xslot / _xpom / _xsss /
 	// _xssr twins ). A repurposed RMAO.g always promotes ( the scalar metal must replace .g even with r_materialSlots 0 ) ----
 	const bool drawMaterialSlots = matHasRepurposedSpecG || ( shadingMaterialSlotsView && matHasDiffuseSlot );
+	const bool drawPbrStatus = r_pbrStatusOverrides.GetBool() && din->surf != NULL && din->surf->space != NULL && din->surf->space->pbrStatusPacked != 0u;
 	// ---- END WP-BC7-SLOTS ----
 	int shadingBucket = -1;
 	if( pprTransSurf )
@@ -1209,7 +1230,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 		shadingBucket = 1;
 		shadingSetDraws[1]++;
 	}
-	else if( ( useIBL || setInteractionShader ) && ( shadingExtView || drawAniso || drawLamp || ssrTwin || drawRetro || ( slotVariant > 0 ) || drawCaustic || drawSss || drawMaterialSlots ) )	// TRACK K ( WP-K5 ): ssrTwin; WP-RETRO: drawRetro; WP-SLOT/WP-J16; WP-SSS; WP-BC7-SLOTS
+	else if( ( useIBL || setInteractionShader ) && ( shadingExtView || drawAniso || drawLamp || ssrTwin || drawRetro || ( slotVariant > 0 ) || drawCaustic || drawSss || drawMaterialSlots || drawPbrStatus ) )	// TRACK K ( WP-K5 ): ssrTwin; WP-RETRO: drawRetro; WP-SLOT/WP-J16; WP-SSS; WP-BC7-SLOTS; WP-RR1: drawPbrStatus
 	{
 		renderProgManager.BindShader_ShadingExtTwin();
 		shadingBucket = 1;

@@ -121,6 +121,78 @@ uint MatSlotSpecGMode( uint sw )
 	return ( sw >> 12u ) & 3u;
 }
 
+// ---- WP-RR1 ( T1.8 / RR-D6 ): ephemeral per-entity runtime PBR status overrides ( packed R8G8B8A8_UNORM in rpJointOffset.z ) ----
+//   r (bits  0..7)  = wetness     : darkens dielectric albedo toward 0.55x, pulls roughness toward 0.06
+//   g (bits  8..15) = bloodSoak   : arterial crimson coat (0.18, 0.012, 0.010), pulls roughness toward 0.07, dielectric F0
+//   b (bits 16..23) = charAmount  : carbonized matte (0.03), pulls roughness toward 0.88, suppresses metallic toward 0
+//   a (bits 24..31) = frostAmount : icy/frosty coat (0.72, 0.82, 0.90), modulates roughness toward 0.28, suppresses metallic
+void MatSlotApplyPbrStatus( uint packedStatus, inout float3 baseColor, inout float metallic, inout float roughness )
+{
+	[branch]
+	if( packedStatus == 0u )
+	{
+		return;
+	}
+	const float wetness   = float( packedStatus & 0xFFu ) * ( 1.0 / 255.0 );
+	const float bloodSoak = float( ( packedStatus >> 8u ) & 0xFFu ) * ( 1.0 / 255.0 );
+	const float charAmt   = float( ( packedStatus >> 16u ) & 0xFFu ) * ( 1.0 / 255.0 );
+	const float frostAmt  = float( ( packedStatus >> 24u ) & 0xFFu ) * ( 1.0 / 255.0 );
+
+	if( wetness > 0.0 )
+	{
+		baseColor *= lerp( 1.0, 0.55, wetness * ( 1.0 - metallic ) );
+		roughness = lerp( roughness, 0.06, wetness );
+	}
+	if( bloodSoak > 0.0 )
+	{
+		baseColor = lerp( baseColor, float3( 0.18, 0.012, 0.010 ), bloodSoak );
+		metallic = lerp( metallic, 0.0, bloodSoak );
+		roughness = lerp( roughness, 0.07, bloodSoak );
+	}
+	if( charAmt > 0.0 )
+	{
+		baseColor = lerp( baseColor, float3( 0.03, 0.03, 0.03 ), charAmt );
+		metallic = lerp( metallic, 0.0, charAmt );
+		roughness = lerp( roughness, 0.88, charAmt );
+	}
+	if( frostAmt > 0.0 )
+	{
+		baseColor = lerp( baseColor, float3( 0.72, 0.82, 0.90 ), frostAmt * 0.75 );
+		metallic = lerp( metallic, 0.0, frostAmt * 0.85 );
+		roughness = lerp( roughness, 0.28, frostAmt );
+	}
+}
+
+void MatSlotApplyPbrStatusRoughness( uint packedStatus, inout float roughness )
+{
+	[branch]
+	if( packedStatus == 0u )
+	{
+		return;
+	}
+	const float wetness   = float( packedStatus & 0xFFu ) * ( 1.0 / 255.0 );
+	const float bloodSoak = float( ( packedStatus >> 8u ) & 0xFFu ) * ( 1.0 / 255.0 );
+	const float charAmt   = float( ( packedStatus >> 16u ) & 0xFFu ) * ( 1.0 / 255.0 );
+	const float frostAmt  = float( ( packedStatus >> 24u ) & 0xFFu ) * ( 1.0 / 255.0 );
+
+	if( wetness > 0.0 )
+	{
+		roughness = lerp( roughness, 0.06, wetness );
+	}
+	if( bloodSoak > 0.0 )
+	{
+		roughness = lerp( roughness, 0.07, bloodSoak );
+	}
+	if( charAmt > 0.0 )
+	{
+		roughness = lerp( roughness, 0.88, charAmt );
+	}
+	if( frostAmt > 0.0 )
+	{
+		roughness = lerp( roughness, 0.28, frostAmt );
+	}
+}
+
 // ---- diffuseSlot ----
 
 // tint / wear on the albedo ( before the metallic split ), wear's roughness shift, retroreflective's mask. none leaves

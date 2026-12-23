@@ -325,6 +325,9 @@ void idRenderBackend::Init()
 	// ---- END WP-SSS0/1 + WP-J14 ----
 	// ---- WP-PPR0..2 ( Wave 3C ) ----
 	pprOpaqueView = false;
+	pprWantPrevColor = false;
+	pprFallbackWantPrevFrames = 0;
+	ssrLastMainTrFrame = -1;
 	pprTranslucentView = false;
 	pprTranslucentReady = false;
 	pprCapturedSceneColor = NULL;
@@ -515,6 +518,9 @@ void idRenderBackend::Shutdown()
 	// ---- END WP-SSS0/1 + WP-J14 ----
 	// ---- WP-PPR0..2 ( Wave 3C ) ----
 	pprOpaqueView = false;
+	pprWantPrevColor = false;
+	pprFallbackWantPrevFrames = 0;
+	ssrLastMainTrFrame = -1;
 	pprTranslucentView = false;
 	pprTranslucentReady = false;
 	pprCapturedSceneColor = NULL;
@@ -825,19 +831,35 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 		currentJointBuffer = jointBuffer->GetAPIObject();
 		currentJointOffset = offset;
 
-		// F9: upload the joint-buffer vec4 base offset (raw uint32 bits in .x, decoded via asuint() in HLSL)
-		// Only set for skinned draws so unskinned transitions do not dirty unskinned layouts.
+		// F9 + WP-RR1 (T1.8 / RR-D6): upload joint-buffer vec4 base offset in .x and ephemeral PBR status RGBA8 in .z,
+		// preserving .y (reserved for WP-RR10 woundSlot) and .w bitwise so SSE DAZ/FTZ cannot corrupt subnormal uint32 bits.
 		assert( ( currentJointOffset % sizeof( idVec4 ) ) == 0 );
 		const uint32_t jointVecOffset = static_cast<uint32_t>( currentJointOffset / sizeof( idVec4 ) );
-		idVec4 jointOffsetParm( 0.0f, 0.0f, 0.0f, 0.0f );
-		memcpy( &jointOffsetParm.x, &jointVecOffset, sizeof( jointVecOffset ) );
-		renderProgManager.SetRenderParm( RENDERPARM_JOINT_OFFSET, jointOffsetParm.ToFloatPtr() );
+		const uint32_t wantStatusZ = ( r_pbrStatusOverrides.GetBool() && surf->space != NULL ) ? surf->space->pbrStatusPacked : 0u;
+		uint32_t curJointBits[4];
+		memcpy( curJointBits, renderProgManager.GetUniformValue( RENDERPARM_JOINT_OFFSET ), sizeof( curJointBits ) );
+		if( curJointBits[0] != jointVecOffset || curJointBits[2] != wantStatusZ )
+		{
+			curJointBits[0] = jointVecOffset;
+			curJointBits[2] = wantStatusZ;
+			renderProgManager.SetRenderParm( RENDERPARM_JOINT_OFFSET, reinterpret_cast<const float*>( curJointBits ) );
+		}
 	}
 	else
 	{
 		//puncho - preserve the unskinned assignment without forcing a state change.
 		currentJointBuffer = nullptr;
 		currentJointOffset = 0;
+
+		// WP-RR1 (T1.8 / RR-D6): update .z only when PBR status actually changes, preserving .x and .y bitwise.
+		const uint32_t wantStatusZ = ( r_pbrStatusOverrides.GetBool() && surf->space != NULL ) ? surf->space->pbrStatusPacked : 0u;
+		uint32_t curJointBits[4];
+		memcpy( curJointBits, renderProgManager.GetUniformValue( RENDERPARM_JOINT_OFFSET ), sizeof( curJointBits ) );
+		if( curJointBits[2] != wantStatusZ )
+		{
+			curJointBits[2] = wantStatusZ;
+			renderProgManager.SetRenderParm( RENDERPARM_JOINT_OFFSET, reinterpret_cast<const float*>( curJointBits ) );
+		}
 	}
 
 	//

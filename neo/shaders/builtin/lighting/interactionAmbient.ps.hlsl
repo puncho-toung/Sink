@@ -143,10 +143,10 @@ void main( PS_IN fragment, out PS_OUT result )
     float retroMaskUnused;
     MatSlotApplyDiffuse( shadingSwitches, pc.rpDiffuseSlotParms, YCoCG.a, baseColor, wearRoughShift, retroMaskUnused );
 
-    float3 diffuseColor = baseColor * (pc.rpDiffuseModifier.xyz);
-
     float roughness = saturate( specMapSRGB.r + wearRoughShift );
     float metallic  = MatSlotResolveMetallic( shadingSwitches, pc.rpSpecGParms, specMapSRGB.g );
+    MatSlotApplyPbrStatus( asuint( pc.rpJointOffset.z ), baseColor, metallic, roughness );
+    float3 diffuseColor = baseColor * (pc.rpDiffuseModifier.xyz);
     float ao        = specMapSRGB.b;
 
     float3 F0 = lerp( _float3( 0.04 ), baseColor, metallic );
