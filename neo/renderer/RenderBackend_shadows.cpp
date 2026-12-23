@@ -734,9 +734,15 @@ void idRenderBackend::ShadowMapPassPerforated( const drawSurf_t** drawSurfs, int
 				idVec4 alphaTestValue( regs[ pStage->alphaTestRegister ] );
 				SetFragmentParm( RENDERPARM_ALPHA_TEST, alphaTestValue.ToFloatPtr() );
 
+				const bool useWind = !drawSurf->jointCache && r_windSway.GetBool() && shader->HasWindSway();
+				RB_SetWindSwayParms( drawSurf->space, useWind ? shader : NULL );
 				if( drawSurf->jointCache )
 				{
 					renderProgManager.BindShader_TextureVertexColorSkinned();
+				}
+				else if( useWind )
+				{
+					renderProgManager.BindShader_TextureVertexColorWindSway();
 				}
 				else
 				{
@@ -772,9 +778,15 @@ void idRenderBackend::ShadowMapPassPerforated( const drawSurf_t** drawSurfs, int
 		if( !didDraw )
 		{
 			GL_State( surfGLState );
+			const bool useWind = !drawSurf->jointCache && r_windSway.GetBool() && shader != NULL && shader->HasWindSway();
+			RB_SetWindSwayParms( drawSurf->space, useWind ? shader : NULL );
 			if( drawSurf->jointCache )
 			{
 				renderProgManager.BindShader_DepthSkinned();
+			}
+			else if( useWind )
+			{
+				renderProgManager.BindShader_DepthWindSway();
 			}
 			else
 			{
@@ -791,6 +803,324 @@ void idRenderBackend::ShadowMapPassPerforated( const drawSurf_t** drawSurfs, int
 	}
 
 	renderLog.CloseBlock();
+}
+
+/*
+=====================
+idRenderBackend::DrawShadowOpaqueArray
+
+WP-RR9: shared opaque shadow-caster emitter for ShadowMapPassFast and ShadowMapPassFastArray.
+Batches repeated non-skinned cross-entity opaque meshes into instanced depth draws (count >= 2)
+while preserving RB_JoinTouching on single-entity chunks and supporting GPU wind sway.
+=====================
+*/
+void idRenderBackend::DrawShadowOpaqueArray( const drawSurf_t* const* drawSurfs, int numDrawSurfs, viewLight_t* vLight, int side, const idRenderMatrix& lightProjectionRenderMatrix, const idRenderMatrix& lightViewRenderMatrix )
+{
+	if( numDrawSurfs <= 0 )
+	{
+		return;
+	}
+
+	auto computeShadowMVP = [&]( const viewEntity_t* space, idRenderMatrix& outMVP )
+	{
+		idRenderMatrix modelRenderMatrix;
+		idRenderMatrix::Transpose( *( const idRenderMatrix* )space->modelMatrixRel, modelRenderMatrix );
+
+		idRenderMatrix modelToLightRenderMatrix;
+		idRenderMatrix::Multiply( lightViewRenderMatrix, modelRenderMatrix, modelToLightRenderMatrix );
+
+		idRenderMatrix clipMVP;
+		idRenderMatrix::Multiply( lightProjectionRenderMatrix, modelToLightRenderMatrix, clipMVP );
+
+		if( vLight->parallel || side >= 0 )
+		{
+			outMVP = clipMVP;
+		}
+		else
+		{
+			idRenderMatrix::Multiply( renderMatrix_windowSpaceToClipSpace, clipMVP, outMVP );
+		}
+	};
+
+	const bool useWindSway = r_windSway.GetBool();
+	const bool logSurfs = r_logLevel.GetInteger() > 0;
+
+	depthInstBatches.SetNum( 0 );
+	depthInstanceStaging.SetNum( 0 );
+	if( numDrawSurfs > depthInstMarked.Num() )
+	{
+		depthInstMarked.SetNum( idMath::CeilPowerOfTwo( Max( numDrawSurfs, 1024 ) ) );
+	}
+	memset( depthInstMarked.Ptr(), 0, ( size_t )numDrawSurfs );
+
+	if( r_depthShadowInstancing.GetBool() && numDrawSurfs >= 2 && depthInstanceFrameOffset < MAX_DEPTH_INSTANCES )
+	{
+		if( numDrawSurfs > depthInstNext.Num() )
+		{
+			depthInstNext.SetNum( idMath::CeilPowerOfTwo( Max( numDrawSurfs, 1024 ) ) );
+		}
+		const int tableSize = idMath::CeilPowerOfTwo( Max( 256, numDrawSurfs * 2 ) );
+		depthInstHashHeads.SetNum( tableSize );
+		memset( depthInstHashHeads.Ptr(), -1, ( size_t )tableSize * sizeof( int ) );
+		depthInstBucketRep.SetNum( 0 );
+		depthInstBucketCount.SetNum( 0 );
+
+		auto keysMatch = [&]( const drawSurf_t* a, const drawSurf_t* b ) -> bool
+		{
+			if( a->ambientCache != b->ambientCache || a->indexCache != b->indexCache || a->numIndexes != b->numIndexes )
+			{
+				return false;
+			}
+			const idMaterial* ma = a->material;
+			const idMaterial* mb = b->material;
+			if( ma->GetCullType() != mb->GetCullType() )
+			{
+				return false;
+			}
+			if( useWindSway )
+			{
+				const bool wa = ma->HasWindSway();
+				const bool wb = mb->HasWindSway();
+				if( wa != wb )
+				{
+					return false;
+				}
+				if( wa && ( ma->GetWindSwayMode() != mb->GetWindSwayMode()
+						|| memcmp( ma->GetWindSwayParms().ToFloatPtr(), mb->GetWindSwayParms().ToFloatPtr(), sizeof( idVec4 ) ) != 0 ) )
+				{
+					return false;
+				}
+			}
+			return true;
+		};
+
+		const int tableMask = tableSize - 1;
+		for( int i = 0; i < numDrawSurfs; i++ )
+		{
+			const drawSurf_t* s = drawSurfs[i];
+			if( s == NULL || s->numIndexes <= 0 || s->material == NULL || s->space == NULL
+					|| s->space == &viewDef->worldSpace
+					|| s->jointCache != 0 || s->gxBufferHandle != 0
+					|| s->space->weaponDepthHack || s->space->modelDepthHack != 0.0f
+					|| s->extraGLState != 0
+					|| s->ambientCache == 0 || s->indexCache == 0 )
+			{
+				continue;
+			}
+			const idMaterial* mat = s->material;
+			if( mat->Coverage() != MC_OPAQUE || mat->TestMaterialFlag( MF_POLYGONOFFSET ) )
+			{
+				continue;
+			}
+
+			const uint64 windKey = useWindSway ? mat->GetWindSwayKey() : 0ull;
+			uint64 h = 14695981039346656037ull;
+			h = ( h ^ ( uint64 )s->ambientCache ) * 1099511628211ull;
+			h = ( h ^ ( uint64 )s->indexCache ) * 1099511628211ull;
+			h = ( h ^ ( uint64 )( uint32 )s->numIndexes ) * 1099511628211ull;
+			h = ( h ^ windKey ) * 1099511628211ull;
+			h = ( h ^ ( uint64 )( uint32 )mat->GetCullType() ) * 1099511628211ull;
+			h ^= ( h >> 33 );
+
+			int slot = ( int )( h & ( uint64 )tableMask );
+			int foundBucket = -1;
+			while( depthInstHashHeads[slot] != -1 )
+			{
+				const int b = depthInstHashHeads[slot];
+				if( keysMatch( drawSurfs[depthInstBucketRep[b]], s ) )
+				{
+					foundBucket = b;
+					break;
+				}
+				slot = ( slot + 1 ) & tableMask;
+			}
+			if( foundBucket >= 0 )
+			{
+				depthInstNext[i] = depthInstBucketRep[foundBucket];
+				depthInstBucketRep[foundBucket] = i;
+				depthInstBucketCount[foundBucket]++;
+			}
+			else
+			{
+				const int b = depthInstBucketCount.Num();
+				depthInstHashHeads[slot] = b;
+				depthInstBucketRep.Append( i );
+				depthInstBucketCount.Append( 1 );
+				depthInstNext[i] = -1;
+			}
+		}
+
+		for( int b = 0; b < depthInstBucketCount.Num(); b++ )
+		{
+			const uint32_t cnt = ( uint32_t )depthInstBucketCount[b];
+			if( cnt < 2u )
+			{
+				continue;
+			}
+			if( depthInstanceFrameOffset + ( uint32_t )depthInstanceStaging.Num() + cnt > MAX_DEPTH_INSTANCES )
+			{
+				continue;
+			}
+
+			const int headIdx = depthInstBucketRep[b];
+			const drawSurf_t* repSurf = drawSurfs[headIdx];
+			depthInstBatch_t batch;
+			batch.repSurf = repSurf;
+			batch.baseInstance = depthInstanceFrameOffset + ( uint32_t )depthInstanceStaging.Num();
+			batch.count = cnt;
+			batch.hasWindSway = useWindSway && repSurf->material->HasWindSway();
+
+			for( int idx = headIdx; idx != -1; idx = depthInstNext[idx] )
+			{
+				depthInstMarked[idx] = 1;
+				const drawSurf_t* instSurf = drawSurfs[idx];
+				idRenderMatrix shadowMVP;
+				computeShadowMVP( instSurf->space, shadowMVP );
+				depthInstance_t inst;
+				inst.mvpX.Set( shadowMVP[0][0], shadowMVP[0][1], shadowMVP[0][2], shadowMVP[0][3] );
+				inst.mvpY.Set( shadowMVP[1][0], shadowMVP[1][1], shadowMVP[1][2], shadowMVP[1][3] );
+				inst.mvpZ.Set( shadowMVP[2][0], shadowMVP[2][1], shadowMVP[2][2], shadowMVP[2][3] );
+				inst.mvpW.Set( shadowMVP[3][0], shadowMVP[3][1], shadowMVP[3][2], shadowMVP[3][3] );
+				if( batch.hasWindSway )
+				{
+					RB_ComputeWindDirPhaseOS( viewDef, instSurf->space, inst.windDirPhaseOS );
+				}
+				else
+				{
+					inst.windDirPhaseOS.Zero();
+				}
+				depthInstanceStaging.Append( inst );
+			}
+			depthInstBatches.Append( batch );
+		}
+
+		if( depthInstanceStaging.Num() > 0 )
+		{
+			if( EnsureDepthInstanceBuffer() )
+			{
+				UploadDepthInstances( depthInstanceFrameOffset, depthInstanceStaging.Ptr(), ( uint32_t )depthInstanceStaging.Num() );
+				depthInstanceFrameOffset += ( uint32_t )depthInstanceStaging.Num();
+			}
+			else
+			{
+				memset( depthInstMarked.Ptr(), 0, ( size_t )numDrawSurfs );
+				depthInstBatches.SetNum( 0 );
+			}
+		}
+	}
+
+	currentSpace = NULL;
+	int lastShaderMode = -1; // 0 = Depth, 1 = DepthSkinned, 2 = DepthWindSway
+	for( int si = 0; si < numDrawSurfs; si++ )
+	{
+		if( depthInstMarked[si] != 0 )
+		{
+			continue;
+		}
+		const drawSurf_t* drawSurf = drawSurfs[si];
+		const idMaterial* shader = drawSurf->material;
+
+		if( drawSurf->space != currentSpace )
+		{
+			idRenderMatrix shadowMVP;
+			computeShadowMVP( drawSurf->space, shadowMVP );
+			RB_SetMVP( shadowMVP );
+			currentSpace = drawSurf->space;
+		}
+
+		if( logSurfs )
+		{
+			renderLog.OpenBlock( shader->GetName(), colorMdGrey );
+		}
+
+		const bool skinned = ( drawSurf->jointCache != 0 );
+		const bool surfWind = !skinned && useWindSway && shader->HasWindSway();
+		RB_SetWindSwayParms( drawSurf->space, surfWind ? shader : NULL );
+
+		const int wantMode = skinned ? 1 : ( surfWind ? 2 : 0 );
+		if( wantMode != lastShaderMode )
+		{
+			if( wantMode == 1 )
+			{
+				renderProgManager.BindShader_DepthSkinned();
+			}
+			else if( wantMode == 2 )
+			{
+				renderProgManager.BindShader_DepthWindSway();
+			}
+			else
+			{
+				renderProgManager.BindShader_Depth();
+			}
+			lastShaderMode = wantMode;
+		}
+
+		assert( ( GL_GetCurrentState() & GLS_DEPTHFUNC_BITS ) == GLS_DEPTHFUNC_LESS );
+
+		const uint64 surfWindKey = surfWind ? shader->GetWindSwayKey() : 0ull;
+		const drawSurf_t* runFirst = drawSurf;
+		vertCacheHandle_t runIndexCache = drawSurf->indexCache;
+		int runNumIndexes = drawSurf->numIndexes;
+		while( si + 1 < numDrawSurfs )
+		{
+			if( depthInstMarked[si + 1] != 0 )
+			{
+				break;
+			}
+			const drawSurf_t* next = drawSurfs[si + 1];
+			if( ( useWindSway && next->material->GetWindSwayKey() != surfWindKey )
+					|| !RB_JoinTouching( runFirst, runIndexCache, runNumIndexes, next ) )
+			{
+				break;
+			}
+			si++;
+		}
+
+		if( runNumIndexes != runFirst->numIndexes )
+		{
+			drawSurf_t joined = *runFirst;
+			joined.indexCache = runIndexCache;
+			joined.numIndexes = runNumIndexes;
+			DrawElementsWithCounters( &joined, true );
+		}
+		else
+		{
+			DrawElementsWithCounters( runFirst, true );
+		}
+
+		if( logSurfs )
+		{
+			renderLog.CloseBlock();
+		}
+	}
+
+	// Emit cross-entity instanced shadow batches
+	for( int b = 0; b < depthInstBatches.Num(); b++ )
+	{
+		const depthInstBatch_t& batch = depthInstBatches[b];
+		if( logSurfs )
+		{
+			renderLog.OpenBlock( batch.repSurf->material->GetName(), colorMdGrey );
+		}
+		if( batch.hasWindSway )
+		{
+			RB_SetWindSwayParms( batch.repSurf->space, batch.repSurf->material );
+			renderProgManager.BindShader_DepthInstancedWindSway();
+		}
+		else
+		{
+			renderProgManager.BindShader_DepthInstanced();
+		}
+		DrawElementsWithCountersInstanced( batch.repSurf, batch.baseInstance, batch.count, true );
+		if( logSurfs )
+		{
+			renderLog.CloseBlock();
+		}
+	}
+	if( depthInstBatches.Num() > 0 )
+	{
+		currentSpace = NULL;
+	}
 }
 
 /*
@@ -816,9 +1146,6 @@ void idRenderBackend::ShadowMapPassFast( const drawSurf_t* drawSurfs, viewLight_
 	}
 
 	renderLog.OpenBlock( "Render_ShadowMaps", colorBrown );
-
-	renderProgManager.BindShader_Depth();
-	bool lastSkinned = false;
 
 	const float polygonFactor = r_shadowMapPolygonFactor.GetFloat();
 	float polygonOffset = r_dxShadowMapPolygonOffset.GetFloat();
@@ -899,12 +1226,9 @@ void idRenderBackend::ShadowMapPassFast( const drawSurf_t* drawSurfs, viewLight_
 
 	pc.c_shadowViews++;
 
-	// process the chain of shadows with the current rendering state
-	currentSpace = NULL;
-
-	//puncho - stack (2R R4.3): single-pass dynamic growth into perforatedScratch without pre-counting
+	// Collect opaque & perforated casters into scratch arrays for shared instanced + RB_JoinTouching pass
 	int numPerforatedSurfaces = 0;
-	const bool logSurfs = r_logLevel.GetInteger() > 0;
+	depthInstCandidates.SetNum( 0 );
 
 	int casterIndex = -1;
 	for( const drawSurf_t* drawSurf = drawSurfs; drawSurf != NULL; drawSurf = drawSurf->nextOnLight )
@@ -914,8 +1238,6 @@ void idRenderBackend::ShadowMapPassFast( const drawSurf_t* drawSurfs, viewLight_
 		// TRACK S ( S2a ): the frontend's bits for this caster ( the per-side cull, later static or active )
 		if( casterBits != NULL )
 		{
-			// the chain must be the one the decide pass walked; a surface past its end is drawn into every
-			// side, as an active caster ( SCB_SIDE_MASK has no static bit )
 			assert( casterIndex < vLight->numShadowCasterBits );
 			const int bits = ( casterIndex < vLight->numShadowCasterBits ) ? casterBits[casterIndex] : SCB_SIDE_MASK;
 			if( ( bits & casterMask ) != casterWant )
@@ -930,21 +1252,13 @@ void idRenderBackend::ShadowMapPassFast( const drawSurf_t* drawSurfs, viewLight_
 		}
 
 		const idMaterial* shader = drawSurf->material;
-
-		if( shader == NULL )
-		{
-			continue;
-		}
-
-		// translucent surfaces don't put anything in the depth buffer
-		if( shader->Coverage() == MC_TRANSLUCENT )
+		if( shader == NULL || shader->Coverage() == MC_TRANSLUCENT )
 		{
 			continue;
 		}
 
 		if( shader->Coverage() == MC_PERFORATED )
 		{
-			// save for later drawing
 			if( numPerforatedSurfaces >= perforatedScratch.Num() )
 			{
 				perforatedScratch.SetNum( Max( perforatedScratch.Num() * 2, 1024 ) );
@@ -953,100 +1267,12 @@ void idRenderBackend::ShadowMapPassFast( const drawSurf_t* drawSurfs, viewLight_
 			continue;
 		}
 
-		if( drawSurf->space != currentSpace )
-		{
-			// model -> world
-			idRenderMatrix modelRenderMatrix;
-			idRenderMatrix::Transpose( *( idRenderMatrix* )drawSurf->space->modelMatrixRel, modelRenderMatrix );
+		depthInstCandidates.Append( drawSurf );
+	}
 
-			// world -> light = light camera view of model in Doom
-			idRenderMatrix modelToLightRenderMatrix;
-			idRenderMatrix::Multiply( lightViewRenderMatrix, modelRenderMatrix, modelToLightRenderMatrix );
-
-			idRenderMatrix clipMVP;
-			idRenderMatrix::Multiply( lightProjectionRenderMatrix, modelToLightRenderMatrix, clipMVP );
-
-			if( vLight->parallel )
-			{
-				// cascaded sun light shadowmap
-				RB_SetMVP( clipMVP );
-			}
-			else if( side < 0 )
-			{
-				// spot light
-				idRenderMatrix MVP;
-				idRenderMatrix::Multiply( renderMatrix_windowSpaceToClipSpace, clipMVP, MVP );
-
-				RB_SetMVP( MVP );
-			}
-			else
-			{
-				// point light
-				RB_SetMVP( clipMVP );
-			}
-
-			currentSpace = drawSurf->space;
-		}
-
-		if( logSurfs )
-		{
-			renderLog.OpenBlock( shader->GetName(), colorMdGrey );
-		}
-
-		const bool skinned = ( drawSurf->jointCache != 0 );
-		if( skinned != lastSkinned )
-		{
-			if( skinned )
-			{
-				renderProgManager.BindShader_DepthSkinned();
-			}
-			else
-			{
-				renderProgManager.BindShader_Depth();
-			}
-			lastSkinned = skinned;
-		}
-
-		// must render with less-equal for Z-Cull to work properly
-		assert( ( GL_GetCurrentState() & GLS_DEPTHFUNC_BITS ) == GLS_DEPTHFUNC_LESS );
-
-		// track F ( F7k ): with the next casters of its static vertex block whose indexes touch, each drawn into this side
-		// and opaque, as one draw; no material is compared because this loop sets no per-material state for an opaque
-		// caster ( the MVP of its space and the depth shader only: review O2-S S-7 )
-		const drawSurf_t* runFirst = drawSurf;
-		vertCacheHandle_t runIndexCache = drawSurf->indexCache;
-		int runNumIndexes = drawSurf->numIndexes;
-		while( drawSurf->nextOnLight != NULL )
-		{
-			const drawSurf_t* next = drawSurf->nextOnLight;
-			const int nextBits = ( casterBits != NULL && casterIndex + 1 < vLight->numShadowCasterBits ) ? casterBits[casterIndex + 1] : SCB_SIDE_MASK;
-			const bool nextDrawn = ( casterBits == NULL || ( nextBits & casterMask ) == casterWant ) && next->numIndexes > 0 && next->material != NULL &&
-								  next->material->Coverage() != MC_TRANSLUCENT && next->material->Coverage() != MC_PERFORATED;
-			if( !nextDrawn || !RB_JoinTouching( runFirst, runIndexCache, runNumIndexes, next ) )
-			{
-				break;
-			}
-			drawSurf = next;
-			casterIndex++;
-		}
-
-		// draw it solid
-		if( runNumIndexes != runFirst->numIndexes )
-		{
-			drawSurf_t joined = *runFirst;
-			joined.indexCache = runIndexCache;
-			joined.numIndexes = runNumIndexes;
-			DrawElementsWithCounters( &joined , true );
-		}
-		else
-		{
-			DrawElementsWithCounters( runFirst , true );
-		}
-
-		if( logSurfs )
-		{
-			renderLog.CloseBlock();
-		}
+	if( depthInstCandidates.Num() > 0 )
+	{
+		DrawShadowOpaqueArray( depthInstCandidates.Ptr(), depthInstCandidates.Num(), vLight, side, lightProjectionRenderMatrix, lightViewRenderMatrix );
 	}
 
 	// draw all perforated surfaces with the general code path
@@ -1062,8 +1288,8 @@ void idRenderBackend::ShadowMapPassFast( const drawSurf_t* drawSurfs, viewLight_
 =====================
 idRenderBackend::ShadowMapPassFastArray
 
-WP-RR6 (R-15b): flat-array counterpart to ShadowMapPassFast for pre-bucketed shadow casters
-(avoids re-walking vLight->globalShadows per toroidal rect piece while preserving RB_JoinTouching).
+WP-RR6 (R-15b) + WP-RR9: flat-array counterpart to ShadowMapPassFast for pre-bucketed shadow casters
+(avoids re-walking vLight->globalShadows per toroidal rect piece while preserving RB_JoinTouching and instancing).
 =====================
 */
 void idRenderBackend::ShadowMapPassFastArray( const drawSurf_t* const* drawSurfs, int numDrawSurfs, viewLight_t* vLight, int side, bool atlas, const shadowCacheOp_t* cacheOp, Framebuffer* cacheTarget, const shadowCacheToroidalRect_t* cachePiece )
@@ -1079,9 +1305,6 @@ void idRenderBackend::ShadowMapPassFastArray( const drawSurf_t* const* drawSurfs
 	}
 
 	renderLog.OpenBlock( "Render_ShadowMaps", colorBrown );
-
-	renderProgManager.BindShader_Depth();
-	bool lastSkinned = false;
 
 	const float polygonFactor = r_shadowMapPolygonFactor.GetFloat();
 	float polygonOffset = r_dxShadowMapPolygonOffset.GetFloat();
@@ -1158,10 +1381,8 @@ void idRenderBackend::ShadowMapPassFastArray( const drawSurf_t* const* drawSurfs
 
 	pc.c_shadowViews++;
 
-	currentSpace = NULL;
-
 	int numPerforatedSurfaces = 0;
-	const bool logSurfs = r_logLevel.GetInteger() > 0;
+	depthInstCandidates.SetNum( 0 );
 
 	for( int si = 0; si < numDrawSurfs; si++ )
 	{
@@ -1188,89 +1409,12 @@ void idRenderBackend::ShadowMapPassFastArray( const drawSurf_t* const* drawSurfs
 			continue;
 		}
 
-		if( drawSurf->space != currentSpace )
-		{
-			idRenderMatrix modelRenderMatrix;
-			idRenderMatrix::Transpose( *( idRenderMatrix* )drawSurf->space->modelMatrixRel, modelRenderMatrix );
+		depthInstCandidates.Append( drawSurf );
+	}
 
-			idRenderMatrix modelToLightRenderMatrix;
-			idRenderMatrix::Multiply( lightViewRenderMatrix, modelRenderMatrix, modelToLightRenderMatrix );
-
-			idRenderMatrix clipMVP;
-			idRenderMatrix::Multiply( lightProjectionRenderMatrix, modelToLightRenderMatrix, clipMVP );
-
-			if( vLight->parallel )
-			{
-				RB_SetMVP( clipMVP );
-			}
-			else if( side < 0 )
-			{
-				idRenderMatrix MVP;
-				idRenderMatrix::Multiply( renderMatrix_windowSpaceToClipSpace, clipMVP, MVP );
-
-				RB_SetMVP( MVP );
-			}
-			else
-			{
-				RB_SetMVP( clipMVP );
-			}
-
-			currentSpace = drawSurf->space;
-		}
-
-		if( logSurfs )
-		{
-			renderLog.OpenBlock( shader->GetName(), colorMdGrey );
-		}
-
-		const bool skinned = ( drawSurf->jointCache != 0 );
-		if( skinned != lastSkinned )
-		{
-			if( skinned )
-			{
-				renderProgManager.BindShader_DepthSkinned();
-			}
-			else
-			{
-				renderProgManager.BindShader_Depth();
-			}
-			lastSkinned = skinned;
-		}
-
-		assert( ( GL_GetCurrentState() & GLS_DEPTHFUNC_BITS ) == GLS_DEPTHFUNC_LESS );
-
-		const drawSurf_t* runFirst = drawSurf;
-		vertCacheHandle_t runIndexCache = drawSurf->indexCache;
-		int runNumIndexes = drawSurf->numIndexes;
-		while( si + 1 < numDrawSurfs )
-		{
-			const drawSurf_t* next = drawSurfs[si + 1];
-			const bool nextDrawn = next->numIndexes > 0 && next->material != NULL &&
-								   next->material->Coverage() != MC_TRANSLUCENT && next->material->Coverage() != MC_PERFORATED;
-			if( !nextDrawn || !RB_JoinTouching( runFirst, runIndexCache, runNumIndexes, next ) )
-			{
-				break;
-			}
-			drawSurf = next;
-			si++;
-		}
-
-		if( runNumIndexes != runFirst->numIndexes )
-		{
-			drawSurf_t joined = *runFirst;
-			joined.indexCache = runIndexCache;
-			joined.numIndexes = runNumIndexes;
-			DrawElementsWithCounters( &joined, true );
-		}
-		else
-		{
-			DrawElementsWithCounters( runFirst, true );
-		}
-
-		if( logSurfs )
-		{
-			renderLog.CloseBlock();
-		}
+	if( depthInstCandidates.Num() > 0 )
+	{
+		DrawShadowOpaqueArray( depthInstCandidates.Ptr(), depthInstCandidates.Num(), vLight, side, lightProjectionRenderMatrix, lightViewRenderMatrix );
 	}
 
 	if( numPerforatedSurfaces > 0 )

@@ -441,6 +441,9 @@ typedef enum
 	// specular takes the minimal retroreflective microfacet lobe when r_retroreflective is on ----
 	MF_RETROREFLECTIVE			= BIT( 26 ),
 	// ---- END WP-RETRO ----
+	// ---- WP-RR9: GPU procedural wind sway ("windSway" / "windTarp"); BIT(28..30) reserved for WP-RR10, BIT(31) forbidden ----
+	MF_WIND_SWAY				= BIT( 27 ),
+	// ---- END WP-RR9 ----
 } materialFlags_t;
 
 // WP-SLOT ( Wave 4A ): mutually exclusive per-material usage of the 8-bit _rmaod alpha slot
@@ -1316,6 +1319,37 @@ public:
 		return TestMaterialFlag( MF_RETROREFLECTIVE );
 	}
 	// ---- END WP-RETRO ----
+	// ---- WP-RR9: GPU Procedural Wind Sway ----
+	bool				HasWindSway() const
+	{
+		return TestMaterialFlag( MF_WIND_SWAY ) && windSwayMode != 0;
+	}
+	byte				GetWindSwayMode() const
+	{
+		return windSwayMode;
+	}
+	const idVec4&		GetWindSwayParms() const
+	{
+		return windSwayParms;
+	}
+	uint64				GetWindSwayKey() const
+	{
+		if( !HasWindSway() )
+		{
+			return 0ull;
+		}
+		uint32 bits[4];
+		memcpy( bits, windSwayParms.ToFloatPtr(), sizeof( bits ) );
+		uint64 h = 14695981039346656037ull ^ ( uint64 )windSwayMode;
+		h *= 1099511628211ull;
+		for( int i = 0; i < 4; i++ )
+		{
+			h ^= ( uint64 )bits[i];
+			h *= 1099511628211ull;
+		}
+		return ( h == 0ull ) ? 1ull : h;
+	}
+	// ---- END WP-RR9 ----
 	// ---- WP-DEC1 ( Wave 3A / H5 ) ----
 	float				GetDecalRoughness() const { return decalRoughness; }
 	idImage*			GetDecalNormalImage() const { return decalNormalImage; }
@@ -1734,6 +1768,10 @@ private:
 	// ---- GX6: GPU fractal material ----
 	fractalDecl_t*		fractalDecl;			// NULL for normal materials; freed in FreeData()
 	// ---- END GX6 ----
+	// ---- WP-RR9: GPU procedural wind sway ----
+	byte				windSwayMode;			// 0 = none, 1 = tree (windSway), 2 = tarp (windTarp)
+	idVec4				windSwayParms;			// Mode 1: (trunkAmp, branchAmp, flutterAmp, heightScale); Mode 2: (amp, freq, 0, 0)
+	// ---- END WP-RR9 ----
 };
 
 typedef idList<const idMaterial*, TAG_MATERIAL> idMatList;

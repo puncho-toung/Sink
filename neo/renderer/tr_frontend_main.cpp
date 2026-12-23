@@ -1311,6 +1311,25 @@ void R_RenderView( viewDef_t* parms )
 	// use this same frame index for the projection matrix jittering here and in the backend!
 	tr.viewDef->taaFrameCount = tr.frameCount;
 
+	// ---- WP-RR9: deterministic per-view GPU procedural wind sway snapshot ----
+	{
+		static float s_prevMainWindTime = 10.0f;
+		const float curWindTime = ( float )Max( 0, parms->renderView.time[0] ) * 0.001f + 10.0f;
+		tr.viewDef->windDirWorld.Set( 0.8f, 0.6f, 0.0f );
+		tr.viewDef->windIntensity = r_windSway.GetBool() ? 1.0f : 0.0f;
+		tr.viewDef->windTime = curWindTime;
+		if( tr.viewDef->isMainView )
+		{
+			tr.viewDef->prevWindTime = tr.viewDef->invalidateHistory ? curWindTime : s_prevMainWindTime;
+			s_prevMainWindTime = curWindTime;
+		}
+		else
+		{
+			tr.viewDef->prevWindTime = curWindTime;
+		}
+	}
+	// ---- END WP-RR9 ----
+
 	// setup the matrix for world space to eye space. The frontend culls keep this absolute view
 	// ( a zero origin ); worldSpace is then rebuilt relative to the render origin unless it is zero
 	R_SetupViewMatrix( tr.viewDef, idVec3d() );

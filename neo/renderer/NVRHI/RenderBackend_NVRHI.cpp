@@ -245,6 +245,10 @@ void idRenderBackend::Init()
 	// ---- TRACK J ( WP-J17 ) ----
 	MsaaClearCaches();
 	ObjMvClearCaches();
+	currentDepthInstanceBuffer = nullptr;
+	depthInstanceFrameSlot = 0;
+	depthInstanceFrameOffset = 0u;
+	lastWindSwayActive = false;
 	msaaLastSamples = 1;
 	msaaLastSeeded = false;
 	msaaLastDepthResolved = false;
@@ -424,6 +428,15 @@ void idRenderBackend::Shutdown()
 
 	// Clear all cached pipeline data
 	backEnd.ClearCaches();
+	ReleaseDepthInstanceBuffers();
+	depthInstanceStaging.Clear();
+	depthInstBatches.Clear();
+	depthInstMarked.Clear();
+	depthInstHashHeads.Clear();
+	depthInstNext.Clear();
+	depthInstBucketCount.Clear();
+	depthInstBucketRep.Clear();
+	depthInstCandidates.Clear();
 	for( int r = 0; r < 6; r++ )
 	{
 		shadowRectBuckets[r].Clear();
@@ -738,10 +751,79 @@ static ID_INLINE bool R_IsSkinnedBindingLayout( int layoutType )
 
 /*
 =============
-idRenderBackend::DrawElementsWithCounters
+idRenderBackend::EnsureDepthInstanceBuffer / ReleaseDepthInstanceBuffers / UploadDepthInstances
+
+WP-RR9: per-frame NUM_FRAME_DATA-buffered GPU StructuredBuffer<depthInstance_t> ring (t11).
+=============
+*/
+bool idRenderBackend::EnsureDepthInstanceBuffer()
+{
+	if( deviceManager == nullptr || deviceManager->GetDevice() == nullptr )
+	{
+		return false;
+	}
+	const int slot = depthInstanceFrameSlot % NUM_FRAME_DATA;
+	if( !depthInstanceBuffers[slot] )
+	{
+		nvrhi::BufferDesc desc;
+		desc.byteSize = ( uint64_t )MAX_DEPTH_INSTANCES * sizeof( depthInstance_t );
+		desc.structStride = sizeof( depthInstance_t );
+		desc.initialState = nvrhi::ResourceStates::ShaderResource;
+		desc.keepInitialState = true;
+		desc.debugName = va( "DepthShadowInstances_%d", slot );
+		depthInstanceBuffers[slot] = deviceManager->GetDevice()->createBuffer( desc );
+	}
+	currentDepthInstanceBuffer = depthInstanceBuffers[slot].Get();
+	return currentDepthInstanceBuffer != nullptr;
+}
+
+void idRenderBackend::ReleaseDepthInstanceBuffers()
+{
+	for( int i = 0; i < NUM_FRAME_DATA; i++ )
+	{
+		if( depthInstanceBuffers[i] )
+		{
+			bindingCache.EraseReferencing( depthInstanceBuffers[i] );
+			depthInstanceBuffers[i].Reset();
+		}
+	}
+	currentDepthInstanceBuffer = nullptr;
+	depthInstanceFrameOffset = 0u;
+}
+
+void idRenderBackend::UploadDepthInstances( uint32_t baseInstance, const depthInstance_t* data, uint32_t count )
+{
+	if( count == 0u || data == nullptr || !EnsureDepthInstanceBuffer() )
+	{
+		return;
+	}
+	assert( baseInstance + count <= MAX_DEPTH_INSTANCES );
+	commandList->writeBuffer( currentDepthInstanceBuffer, data,
+							  ( size_t )count * sizeof( depthInstance_t ),
+							  ( uint64_t )baseInstance * sizeof( depthInstance_t ) );
+	ResetGraphicsStateCache();
+}
+
+/*
+=============
+idRenderBackend::DrawElementsWithCounters / DrawElementsWithCountersInstanced
 =============
 */
 void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool shadowCounter )
+{
+	DrawElementsInternal( surf, shadowCounter, false, 0u, 1u );
+}
+
+void idRenderBackend::DrawElementsWithCountersInstanced( const drawSurf_t* surf, uint32_t baseInstance, uint32_t instanceCount, bool shadowCounter )
+{
+	if( instanceCount == 0u )
+	{
+		return;
+	}
+	DrawElementsInternal( surf, shadowCounter, true, baseInstance, instanceCount );
+}
+
+void idRenderBackend::DrawElementsInternal( const drawSurf_t* surf, bool shadowCounter, bool instanced, uint32_t baseInstance, uint32_t instanceCount )
 {
 	nvrhi::IBuffer* desiredVB = nullptr;
 	uint vertOffset = 0;
@@ -863,11 +945,21 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 		currentJointBuffer = nullptr;
 		currentJointOffset = 0;
 
-		// WP-RR1 (T1.8 / RR-D6): update .z only when PBR status actually changes, preserving .x and .y bitwise.
+		// WP-RR1 (T1.8 / RR-D6) + WP-RR9: update .x (baseInstance when instanced) and .z (PBR status)
+		// bitwise via SetRenderParm, preserving .y (WP-RR10 woundSlot) and .w!
 		const uint32_t wantStatusZ = ( r_pbrStatusOverrides.GetBool() && surf->space != NULL ) ? surf->space->pbrStatusPacked : 0u;
 		uint32_t curJointBits[4];
 		memcpy( curJointBits, renderProgManager.GetUniformValue( RENDERPARM_JOINT_OFFSET ), sizeof( curJointBits ) );
-		if( curJointBits[2] != wantStatusZ )
+		if( instanced )
+		{
+			if( curJointBits[0] != baseInstance || curJointBits[2] != wantStatusZ )
+			{
+				curJointBits[0] = baseInstance;
+				curJointBits[2] = wantStatusZ;
+				renderProgManager.SetRenderParm( RENDERPARM_JOINT_OFFSET, reinterpret_cast<const float*>( curJointBits ) );
+			}
+		}
+		else if( curJointBits[2] != wantStatusZ )
 		{
 			curJointBits[2] = wantStatusZ;
 			renderProgManager.SetRenderParm( RENDERPARM_JOINT_OFFSET, reinterpret_cast<const float*>( curJointBits ) );
@@ -1072,6 +1164,8 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 	args.startVertexLocation = currentVertexOffset / sizeof( idDrawVert );
 	args.startIndexLocation = currentIndexOffset / indexStride;
 	args.vertexCount = surf->numIndexes;
+	args.instanceCount = instanceCount;
+	args.startInstanceLocation = 0; // WP-RR9: ALWAYS 0 on both DX12 and Vulkan; baseInstance travels in rpJointOffset.x
 	commandList->drawIndexed( args );
 
 	// keep track of last context to avoid setting up the binding layout and binding set again.
@@ -1086,12 +1180,12 @@ void idRenderBackend::DrawElementsWithCounters( const drawSurf_t* surf, bool sha
 	if( shadowCounter )
 	{
 		pc.c_shadowElements++;
-		pc.c_shadowIndexes += surf->numIndexes;
+		pc.c_shadowIndexes += surf->numIndexes * ( int )instanceCount;
 	}
 	else
 	{
 		pc.c_drawElements++;
-		pc.c_drawIndexes += surf->numIndexes;
+		pc.c_drawIndexes += surf->numIndexes * ( int )instanceCount;
 	}
 }
 
@@ -1119,6 +1213,11 @@ void idRenderBackend::GL_StartFrame()
 
 	commandList->open();
 	fhImmediateMode::StartFrame();	//puncho - Phase 2C K5 fix1: the frame's debug draws from the immediate buffer's start
+
+	// WP-RR9: rotate per-frame depth/shadow instance ring slot & reset cursor
+	depthInstanceFrameSlot = ( depthInstanceFrameSlot + 1 ) % NUM_FRAME_DATA;
+	depthInstanceFrameOffset = 0u;
+	currentDepthInstanceBuffer = depthInstanceBuffers[depthInstanceFrameSlot].Get();
 
 	renderLog.StartFrame( commandList );
 	renderLog.OpenMainBlock( MRB_GPU_TIME );

@@ -208,6 +208,7 @@ public:
 		return !viewHistoryCut && prevViewsValid;
 	}
 	void				DrawElementsWithCounters( const drawSurf_t* surf, bool shadowCounter = false );
+	void				DrawElementsWithCountersInstanced( const drawSurf_t* surf, uint32_t baseInstance, uint32_t instanceCount, bool shadowCounter = false );
 	void				ResetGraphicsStateCache();
 	void				DropBindingSets();
 	void				InvalidateBoundImageSlot( int unit );
@@ -298,6 +299,7 @@ private:
 	void				SetupShadowMapMatrices( viewLight_t* vLight, int side, idRenderMatrix& lightProjectionRenderMatrix, idRenderMatrix& lightViewRenderMatrix );
 	void				ShadowMapPassFast( const drawSurf_t* drawSurfs, viewLight_t* vLight, int side, bool atlas, const byte* casterBits = NULL, int casterMask = 0, int casterWant = 0, const struct shadowCacheOp_t* cacheOp = NULL, Framebuffer* cacheTarget = NULL, const struct shadowCacheToroidalRect_t* cachePiece = NULL );
 	void				ShadowMapPassFastArray( const drawSurf_t* const* drawSurfs, int numDrawSurfs, viewLight_t* vLight, int side, bool atlas, const struct shadowCacheOp_t* cacheOp = NULL, Framebuffer* cacheTarget = NULL, const struct shadowCacheToroidalRect_t* cachePiece = NULL );
+	void				DrawShadowOpaqueArray( const drawSurf_t* const* drawSurfs, int numDrawSurfs, viewLight_t* vLight, int side, const idRenderMatrix& lightProjectionRenderMatrix, const idRenderMatrix& lightViewRenderMatrix );
 	void				ShadowMapPassPerforated( const drawSurf_t** drawSurfs, int numDrawSurfs, viewLight_t* vLight, int side, const idRenderMatrix& lightProjectionRenderMatrix, const idRenderMatrix& lightViewRenderMatrix );
 	void				ShadowMapsForLightNoAtlas( const viewLight_t* vLight, Framebuffer* previousFramebuffer );
 
@@ -970,6 +972,48 @@ private:
 	nvrhi::ShaderHandle             vertexShader;
 	nvrhi::ShaderHandle             pixelShader;
 
+	void				DrawElementsInternal( const drawSurf_t* surf, bool shadowCounter, bool instanced, uint32_t baseInstance, uint32_t instanceCount );
+	// ---- WP-RR9: DX12/Vulkan-safe cross-entity depth/shadow instancing & wind sway ----
+	struct depthInstance_t
+	{
+		idVec4			mvpX;
+		idVec4			mvpY;
+		idVec4			mvpZ;
+		idVec4			mvpW;
+		idVec4			windDirPhaseOS;
+	};
+	compile_time_assert( sizeof( depthInstance_t ) == 80 );
+	static const uint32_t MAX_DEPTH_INSTANCES = 16384u;
+
+	struct depthInstBatch_t
+	{
+		const drawSurf_t* repSurf;
+		uint32_t		baseInstance;
+		uint32_t		count;
+		bool			hasWindSway;
+	};
+
+	nvrhi::BufferHandle			depthInstanceBuffers[NUM_FRAME_DATA];
+	nvrhi::IBuffer*				currentDepthInstanceBuffer;
+	int							depthInstanceFrameSlot;
+	uint32_t					depthInstanceFrameOffset;
+	idList<depthInstance_t>		depthInstanceStaging;
+	idList<depthInstBatch_t>	depthInstBatches;
+	idList<byte>				depthInstMarked;
+	idList<int>					depthInstHashHeads;
+	idList<int>					depthInstNext;
+	idList<int>					depthInstBucketCount;
+	idList<int>					depthInstBucketRep;
+	idList<const drawSurf_t*>	depthInstCandidates;
+	bool						lastWindSwayActive;
+
+	bool				EnsureDepthInstanceBuffer();
+	void				ReleaseDepthInstanceBuffers();
+	void				UploadDepthInstances( uint32_t baseInstance, const depthInstance_t* data, uint32_t count );
+	void				RB_SetWindSwayParms( const viewEntity_t* space, const idMaterial* material );
+	static void			RB_ComputeWindDirPhaseOS( const viewDef_t* vd, const viewEntity_t* space, idVec4& outDirPhase );
+	static void			RB_ComputeWindAmpsTime( const viewDef_t* vd, const idMaterial* material, idVec4& outAmpsTime );
+	// ---- END WP-RR9 ----
 	int								prevBindingLayoutType;
 
 public:

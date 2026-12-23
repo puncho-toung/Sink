@@ -2183,6 +2183,78 @@ void idMaterial::ParseMaterial( idLexer& src )
 			src.SkipRestOfLine();
 			continue;
 		}
+		// ---- WP-RR9: GPU procedural wind sway keywords ----
+		else if( !token.Icmp( "windSway" ) )
+		{
+			auto readWindFloat = [&]( float defaultVal ) -> float
+			{
+				idToken t;
+				if( !src.ReadTokenOnLine( &t ) )
+				{
+					return defaultVal;
+				}
+				float sign = 1.0f;
+				if( t.type == TT_PUNCTUATION && ( t == "-" || t == "+" ) )
+				{
+					sign = ( t == "-" ) ? -1.0f : 1.0f;
+					if( !src.ReadTokenOnLine( &t ) )
+					{
+						return defaultVal;
+					}
+				}
+				if( t.type != TT_NUMBER )
+				{
+					src.UnreadToken( &t );
+					return defaultVal;
+				}
+				const float v = sign * t.GetFloatValue();
+				return ( v == v ) ? v : defaultVal;
+			};
+			const float trunkAmp = Max( 0.0f, readWindFloat( 4.0f ) );
+			const float branchAmp = Max( 0.0f, readWindFloat( 1.5f ) );
+			const float flutterAmp = Max( 0.0f, readWindFloat( 0.4f ) );
+			const float heightScale = Max( 1.0f, readWindFloat( 128.0f ) );
+			windSwayMode = 1;
+			windSwayParms.Set( trunkAmp, branchAmp, flutterAmp, heightScale );
+			SetMaterialFlag( MF_WIND_SWAY );
+			src.SkipRestOfLine();
+			continue;
+		}
+		else if( !token.Icmp( "windTarp" ) )
+		{
+			auto readWindFloat = [&]( float defaultVal ) -> float
+			{
+				idToken t;
+				if( !src.ReadTokenOnLine( &t ) )
+				{
+					return defaultVal;
+				}
+				float sign = 1.0f;
+				if( t.type == TT_PUNCTUATION && ( t == "-" || t == "+" ) )
+				{
+					sign = ( t == "-" ) ? -1.0f : 1.0f;
+					if( !src.ReadTokenOnLine( &t ) )
+					{
+						return defaultVal;
+					}
+				}
+				if( t.type != TT_NUMBER )
+				{
+					src.UnreadToken( &t );
+					return defaultVal;
+				}
+				const float v = sign * t.GetFloatValue();
+				return ( v == v ) ? v : defaultVal;
+			};
+			const float amp = Max( 0.0f, readWindFloat( 3.0f ) );
+			const float freq = Max( 0.01f, readWindFloat( 2.5f ) );
+			windSwayMode = 2;
+			windSwayParms.Set( amp, freq, 0.0f, 0.0f );
+			SetMaterialFlag( MF_WIND_SWAY );
+			src.SkipRestOfLine();
+			continue;
+		}
+		// ---- END WP-RR9 ----
 		else
 		{
 			common->Warning( "unknown general material parameter '%s' in '%s'", token.c_str(), GetName() );

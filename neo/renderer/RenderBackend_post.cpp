@@ -159,9 +159,15 @@ void idRenderBackend::DrawMotionVectorMask()
 		}
 
 		// this could just be a color, but we don't have a skinned color-only prog
+		const bool useWind = !surf->jointCache && r_windSway.GetBool() && shader->HasWindSway();
+		RB_SetWindSwayParms( surf->space, useWind ? shader : NULL );
 		if( surf->jointCache )
 		{
 			renderProgManager.BindShader_TextureVertexColorSkinned();
+		}
+		else if( useWind )
+		{
+			renderProgManager.BindShader_TextureVertexColorWindSway();
 		}
 		else
 		{
@@ -451,12 +457,26 @@ bool idRenderBackend::ObjMvEnsureMode( int mode )
 
 	if( mode == 0 )
 	{
-		static const nvrhi::VertexAttributeDesc rigidAttr = nvrhi::VertexAttributeDesc()
-			.setName( "POSITION" )
-			.setFormat( nvrhi::Format::RGB32_FLOAT )
-			.setOffset( offsetof( idDrawVert, xyz ) )
-			.setElementStride( sizeof( idDrawVert ) );
-		objMvInputLayout[0] = device->createInputLayout( &rigidAttr, 1, objMvVS[0] );
+		// WP-RR9: include NORMAL and COLOR0 in MV_MODE=0 so windSway & windTarp match prepass bit-identically
+		static const nvrhi::VertexAttributeDesc rigidAttrs[3] =
+		{
+			nvrhi::VertexAttributeDesc()
+				.setName( "POSITION" )
+				.setFormat( nvrhi::Format::RGB32_FLOAT )
+				.setOffset( offsetof( idDrawVert, xyz ) )
+				.setElementStride( sizeof( idDrawVert ) ),
+			nvrhi::VertexAttributeDesc()
+				.setName( "NORMAL" )
+				.setFormat( nvrhi::Format::RGBA8_UNORM )
+				.setOffset( offsetof( idDrawVert, normal ) )
+				.setElementStride( sizeof( idDrawVert ) ),
+			nvrhi::VertexAttributeDesc()
+				.setName( "COLOR" )
+				.setFormat( nvrhi::Format::RGBA8_UNORM )
+				.setOffset( offsetof( idDrawVert, color ) )
+				.setElementStride( sizeof( idDrawVert ) )
+		};
+		objMvInputLayout[0] = device->createInputLayout( rigidAttrs, 3, objMvVS[0] );
 	}
 	else if( mode == 1 )
 	{
@@ -684,11 +704,19 @@ nvrhi::IGraphicsPipeline* idRenderBackend::ObjMvGetPipeline( int mode, int cullI
 
 static bool R_IsEligibleMotionSurf( const drawSurf_t* surf, const viewDef_t* viewDef, int* outMode = NULL )
 {
-	if( surf == NULL || viewDef == NULL || surf->space == NULL || surf->space == &viewDef->worldSpace || surf->space->isGuiSurface )
+	if( surf == NULL || viewDef == NULL || surf->space == NULL || surf->space->isGuiSurface )
 	{
 		return false;
 	}
-	if( !surf->space->hasPrevModelMatrix )
+	const idMaterial* shader = surf->material;
+	if( shader == NULL )
+	{
+		return false;
+	}
+	const bool windSwaySurf = r_windSway.GetBool() && shader->HasWindSway()
+							  && surf->jointCache == 0 && surf->gxBufferHandle == 0
+							  && viewDef->windIntensity > 0.0f;
+	if( !windSwaySurf && ( surf->space == &viewDef->worldSpace || !surf->space->hasPrevModelMatrix ) )
 	{
 		return false;
 	}
@@ -699,11 +727,6 @@ static bool R_IsEligibleMotionSurf( const drawSurf_t* surf, const viewDef_t* vie
 	// WP-RR4 (R-17b): allow skipMotionBlur movers to emit per-object MVs for TAA
 	const bool clothHasMv = R_ClothHasObjectMotionVectors( surf, viewDef );
 	if( ( surf->surfFlags & SURF_FLAG_PARTICLE_QUAD ) != 0 || surf->softParticle != 0 || surf->numIndexes <= 0 )
-	{
-		return false;
-	}
-	const idMaterial* shader = surf->material;
-	if( shader == NULL )
 	{
 		return false;
 	}
@@ -740,7 +763,7 @@ static bool R_IsEligibleMotionSurf( const drawSurf_t* surf, const viewDef_t* vie
 	}
 	else
 	{
-		if( !surf->space->rigidMotionChanged )
+		if( !surf->space->rigidMotionChanged && !windSwaySurf )
 		{
 			return false;
 		}
@@ -814,6 +837,7 @@ void idRenderBackend::DrawObjectMotionVectors()
 	uint32_t cbWrites = 0;
 	const viewEntity_t* lastSpace = NULL;
 	int lastCbMode = -1;
+	uint64 lastWindKey = 0ull;
 	vertCacheHandle_t lastCurrJointCache = 0;
 	vertCacheHandle_t lastPrevJointCache = 0;
 	nvrhi::IGraphicsPipeline* lastPipeline = nullptr;
@@ -926,7 +950,10 @@ void idRenderBackend::DrawObjectMotionVectors()
 			continue;
 		}
 
+		const uint64 surfWindKey = ( mode == 0 && r_windSway.GetBool() && surf->material->HasWindSway() && viewDef->windIntensity > 0.0f )
+								   ? surf->material->GetWindSwayKey() : 0ull;
 		const bool needCbUpdate = ( surf->space != lastSpace )
+								  || ( mode == 0 && ( lastCbMode != 0 || surfWindKey != lastWindKey ) )
 								  || ( mode == 1 && ( lastCbMode != 1 || surf->jointCache != lastCurrJointCache || surf->space->prevJointCache != lastPrevJointCache ) );
 		if( needCbUpdate && cbWrites >= OBJ_MV_MAX_CB_VERSIONS )
 		{
@@ -945,7 +972,19 @@ void idRenderBackend::DrawObjectMotionVectors()
 		{
 			const viewEntity_t* space = surf->space;
 			float prevModelRel[16];
-			memcpy( prevModelRel, space->prevModelMatrix, sizeof( prevModelRel ) );
+			if( space == &viewDef->worldSpace )
+			{
+				memset( prevModelRel, 0, sizeof( prevModelRel ) );
+				prevModelRel[0] = prevModelRel[5] = prevModelRel[10] = prevModelRel[15] = 1.0f;
+			}
+			else if( space->hasPrevModelMatrix )
+			{
+				memcpy( prevModelRel, space->prevModelMatrix, sizeof( prevModelRel ) );
+			}
+			else
+			{
+				memcpy( prevModelRel, space->modelMatrixAbs, sizeof( prevModelRel ) );
+			}
 			if( !prevRenderOrigin[mvpIndex].IsZero() )
 			{
 				prevModelRel[3 * 4 + 0] = float( double( prevModelRel[3 * 4 + 0] ) - prevRenderOrigin[mvpIndex].x );
@@ -969,6 +1008,38 @@ void idRenderBackend::DrawObjectMotionVectors()
 				lastCurrJointCache = surf->jointCache;
 				lastPrevJointCache = space->prevJointCache;
 			}
+			else if( mode == 0 && surfWindKey != 0ull )
+			{
+				// WP-RR9: pack curr windDirPhaseOS (pad[0]), curr windAmpsAndTime (pad[1]),
+				// and prev windDirOS + prevWindTime (pad[2]) for exact TAA motion vectors on swaying foliage/tarps.
+				RB_ComputeWindDirPhaseOS( viewDef, space, cb.pad[0] );
+				RB_ComputeWindAmpsTime( viewDef, surf->material, cb.pad[1] );
+				idVec3 prevLocalDir;
+				if( space == &viewDef->worldSpace )
+				{
+					prevLocalDir = viewDef->windDirWorld * viewDef->windIntensity;
+				}
+				else
+				{
+					const idVec3& wd = viewDef->windDirWorld;
+					prevLocalDir.Set(
+						wd.x * prevModelRel[0] + wd.y * prevModelRel[1] + wd.z * prevModelRel[2],
+						wd.x * prevModelRel[4] + wd.y * prevModelRel[5] + wd.z * prevModelRel[6],
+						wd.x * prevModelRel[8] + wd.y * prevModelRel[9] + wd.z * prevModelRel[10] );
+					const float pLen = prevLocalDir.Length();
+					if( pLen > 1e-6f )
+					{
+						prevLocalDir *= ( viewDef->windIntensity / pLen );
+					}
+					else
+					{
+						prevLocalDir = wd * viewDef->windIntensity;
+					}
+				}
+				cb.pad[2].Set( prevLocalDir.x, prevLocalDir.y, prevLocalDir.z, viewDef->prevWindTime );
+				lastCurrJointCache = 0;
+				lastPrevJointCache = 0;
+			}
 			else
 			{
 				lastCurrJointCache = 0;
@@ -979,6 +1050,7 @@ void idRenderBackend::DrawObjectMotionVectors()
 			cbWrites++;
 			lastSpace = space;
 			lastCbMode = mode;
+			lastWindKey = surfWindKey;
 		}
 
 		if( needCbUpdate || pipeline != lastPipeline || bindingSet != lastBindingSet || vb != lastVB || vbOffset != lastVBOffset
@@ -1409,9 +1481,15 @@ bool idRenderBackend::DrawGtaoMask( const viewDef_t* _viewDef )
 		GL_Color( ( bits & 1 ) ? 1.0f : 0.0f, ( bits & 2 ) ? 1.0f : 0.0f, 0.0f, 1.0f );
 
 		// a colour alone would do, but there is no skinned colour-only program ( as DrawMotionVectorMask )
+		const bool useWind = !surf->jointCache && r_windSway.GetBool() && surf->material->HasWindSway();
+		RB_SetWindSwayParms( surf->space, useWind ? surf->material : NULL );
 		if( surf->jointCache )
 		{
 			renderProgManager.BindShader_TextureVertexColorSkinned();
+		}
+		else if( useWind )
+		{
+			renderProgManager.BindShader_TextureVertexColorWindSway();
 		}
 		else
 		{
@@ -2111,9 +2189,15 @@ void idRenderBackend::MotionBlur()
 		}
 
 		// this could just be a color, but we don't have a skinned color-only prog
+		const bool useWind = !surf->jointCache && r_windSway.GetBool() && shader->HasWindSway();
+		RB_SetWindSwayParms( surf->space, useWind ? shader : NULL );
 		if( surf->jointCache )
 		{
 			renderProgManager.BindShader_TextureVertexColorSkinned();
+		}
+		else if( useWind )
+		{
+			renderProgManager.BindShader_TextureVertexColorWindSway();
 		}
 		else
 		{

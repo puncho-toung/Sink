@@ -58,6 +58,10 @@ struct renderParmSet3_t
 #if defined( USE_GPU_SKINNING ) && USE_GPU_SKINNING
 	float4 rpJointOffset;
 #endif
+#if defined( USE_WIND_SWAY ) && USE_WIND_SWAY
+	float4 rpWindDirPhaseOS;
+	float4 rpWindAmpsAndTime;
+#endif
 };
 
 #if USE_PUSH_CONSTANTS

@@ -228,6 +228,10 @@ void idMaterial::CommonInit()
 	glassPbrParms.baseRoughness = 0.038f;
 	// ---- WP-SPRITE-FX ( Stage 4 ) ----
 	fxVolumeSpec = NULL;
+	// ---- WP-RR9: GPU procedural wind sway ----
+	windSwayMode = 0;
+	windSwayParms.Zero();
+	// ---- END WP-RR9 ----
 	// ---- END WP-SPRITE-FX ----
 	// ---- GX6: GPU fractal material ----
 	fractalDecl = NULL;

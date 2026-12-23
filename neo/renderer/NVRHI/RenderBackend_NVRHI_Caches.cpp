@@ -605,6 +605,7 @@ void idRenderBackend::ClearCaches( bool keepPipelines )
 	// are found and the pipelines made again at their next use ----
 	MsaaClearCaches();
 	ObjMvClearCaches();
+	ReleaseDepthInstanceBuffers();
 	// ---- END TRACK J ----
 
 	currentVertexBuffer = nullptr;
@@ -849,6 +850,10 @@ idRenderBackend::idRenderBackend()
 	// ---- TRACK J ( WP-J17 ) ----
 	MsaaClearCaches();
 	ObjMvClearCaches();
+	currentDepthInstanceBuffer = nullptr;
+	depthInstanceFrameSlot = 0;
+	depthInstanceFrameOffset = 0u;
+	lastWindSwayActive = false;
 	msaaLastSamples = 1;
 	msaaLastSeeded = false;
 	msaaLastDepthResolved = false;
@@ -1030,6 +1035,7 @@ void idRenderBackend::ResetPipelineCache()
 	// ---- TRACK J ( WP-J17 ): and MSAA's resolve and copy ( reloadShaders; found and made again at their next use ) ----
 	MsaaClearCaches();
 	ObjMvClearCaches();
+	ReleaseDepthInstanceBuffers();
 	// ---- END TRACK J ----
 	// ---- TRACK F: and the heatmap's; DBG_LightLists makes them again at its next use ----
 	lightListHeatmapVS = nullptr;

@@ -28,6 +28,9 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "global_inc.hlsl"
 #include "renderParmSet4.inc.hlsl"
+#if defined( USE_WIND_SWAY ) && USE_WIND_SWAY
+#include "wind_sway.inc.hlsl"
+#endif
 
 #if defined( USE_FROXEL_FOG ) && USE_FROXEL_FOG
 	// X0 stub ( D33, D83 ): the froxel fog permutation. Track V ( V5 ) fogs this stage here; nothing is sampled yet.
@@ -50,7 +53,7 @@ struct VS_IN
 
 struct VS_OUT
 {
-	float4 position	: SV_Position;
+	precise float4 position	: SV_Position;
 	float3 texcoord0 : TEXCOORD0_centroid;
 	float4 color	: COLOR0;
 };
@@ -100,6 +103,9 @@ void main( VS_IN vertex, out VS_OUT result )
 #else
 
 	float4 modelPosition = vertex.position;
+#if defined( USE_WIND_SWAY ) && USE_WIND_SWAY
+	modelPosition = float4( ApplyWindSwayOS( modelPosition.xyz, vertex.normal.xyz * 2.0 - 1.0, vertex.color, pc.rpWindDirPhaseOS, pc.rpWindAmpsAndTime ), 1.0 );
+#endif
 
 #endif
 

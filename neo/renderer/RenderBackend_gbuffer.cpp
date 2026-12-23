@@ -226,12 +226,18 @@ void idRenderBackend::FillDepthBufferGeneric( const drawSurf_t* const* drawSurfs
 				GL_State( stageGLState );
 				SetFragmentParm( RENDERPARM_ALPHA_TEST, alphaTestValue.ToFloatPtr() );
 
+				const bool useWind = !drawSurf->jointCache && r_windSway.GetBool() && shader->HasWindSway();
+				RB_SetWindSwayParms( drawSurf->space, useWind ? shader : NULL );
 				if( alphaToCoverage )
 				{
-					// TRACK J ( WP-J17 )
+					// TRACK J ( WP-J17 ) + WP-RR9
 					if( drawSurf->jointCache )
 					{
 						renderProgManager.BindShader_TextureVertexColorSkinnedA2C();
+					}
+					else if( useWind )
+					{
+						renderProgManager.BindShader_TextureVertexColorA2CWindSway();
 					}
 					else
 					{
@@ -241,6 +247,10 @@ void idRenderBackend::FillDepthBufferGeneric( const drawSurf_t* const* drawSurfs
 				else if( drawSurf->jointCache )
 				{
 					renderProgManager.BindShader_TextureVertexColorSkinned();
+				}
+				else if( useWind )
+				{
+					renderProgManager.BindShader_TextureVertexColorWindSway();
 				}
 				else
 				{
@@ -296,9 +306,15 @@ void idRenderBackend::FillDepthBufferGeneric( const drawSurf_t* const* drawSurfs
 			}
 			else
 			{
+				const bool useWind = !drawSurf->jointCache && r_windSway.GetBool() && shader->HasWindSway();
+				RB_SetWindSwayParms( drawSurf->space, useWind ? shader : NULL );
 				if( drawSurf->jointCache )
 				{
 					renderProgManager.BindShader_DepthSkinned();
+				}
+				else if( useWind )
+				{
+					renderProgManager.BindShader_DepthWindSway();
 				}
 				else
 				{
@@ -405,6 +421,177 @@ void idRenderBackend::FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSu
 	Framebuffer* depthOnlyFBO = msaaActive ? globalFramebuffers.msaaDepthFBO : globalFramebuffers.hdrDepthFBO;
 	bool depthOnlyBound = false;
 
+	// WP-RR9: O(N) cross-entity opaque depth instancing scan + single pre-pass upload (outside render pass).
+	// Keeps single-instance entities and worldSpace unmarked so RB_JoinTouching remains 100% intact.
+	const bool useWindSway = r_windSway.GetBool();
+	depthInstBatches.SetNum( 0 );
+	depthInstanceStaging.SetNum( 0 );
+	if( numDrawSurfs > depthInstMarked.Num() )
+	{
+		depthInstMarked.SetNum( idMath::CeilPowerOfTwo( Max( numDrawSurfs, 1024 ) ) );
+	}
+	if( surfNum < numDrawSurfs )
+	{
+		memset( depthInstMarked.Ptr() + surfNum, 0, ( size_t )( numDrawSurfs - surfNum ) );
+	}
+
+	if( r_depthShadowInstancing.GetBool() && ( numDrawSurfs - surfNum ) >= 2 && depthInstanceFrameOffset < MAX_DEPTH_INSTANCES )
+	{
+		const int remSurfs = numDrawSurfs - surfNum;
+		if( numDrawSurfs > depthInstNext.Num() )
+		{
+			depthInstNext.SetNum( idMath::CeilPowerOfTwo( Max( numDrawSurfs, 1024 ) ) );
+		}
+		const int tableSize = idMath::CeilPowerOfTwo( Max( 256, remSurfs * 2 ) );
+		depthInstHashHeads.SetNum( tableSize );
+		memset( depthInstHashHeads.Ptr(), -1, ( size_t )tableSize * sizeof( int ) );
+		depthInstBucketRep.SetNum( 0 );
+		depthInstBucketCount.SetNum( 0 );
+
+		auto keysMatch = [&]( const drawSurf_t* a, const drawSurf_t* b ) -> bool
+		{
+			if( a->ambientCache != b->ambientCache || a->indexCache != b->indexCache || a->numIndexes != b->numIndexes )
+			{
+				return false;
+			}
+			const idMaterial* ma = a->material;
+			const idMaterial* mb = b->material;
+			if( ma->GetCullType() != mb->GetCullType() )
+			{
+				return false;
+			}
+			if( useWindSway )
+			{
+				const bool wa = ma->HasWindSway();
+				const bool wb = mb->HasWindSway();
+				if( wa != wb )
+				{
+					return false;
+				}
+				if( wa && ( ma->GetWindSwayMode() != mb->GetWindSwayMode()
+						|| memcmp( ma->GetWindSwayParms().ToFloatPtr(), mb->GetWindSwayParms().ToFloatPtr(), sizeof( idVec4 ) ) != 0 ) )
+				{
+					return false;
+				}
+			}
+			return true;
+		};
+
+		const int tableMask = tableSize - 1;
+		for( int i = surfNum; i < numDrawSurfs; i++ )
+		{
+			const drawSurf_t* s = drawSurfs[i];
+			if( s == NULL || s->numIndexes <= 0 || s->material == NULL || s->space == NULL
+					|| s->space == &viewDef->worldSpace
+					|| s->jointCache != 0 || s->gxBufferHandle != 0
+					|| s->space->weaponDepthHack || s->space->modelDepthHack != 0.0f
+					|| s->extraGLState != 0
+					|| s->ambientCache == 0 || s->indexCache == 0 )
+			{
+				continue;
+			}
+			const idMaterial* mat = s->material;
+			if( mat->Coverage() != MC_OPAQUE || mat->TestMaterialFlag( MF_POLYGONOFFSET ) || mat->GetSort() == SS_SUBVIEW )
+			{
+				continue;
+			}
+
+			const uint64 windKey = useWindSway ? mat->GetWindSwayKey() : 0ull;
+			uint64 h = 14695981039346656037ull;
+			h = ( h ^ ( uint64 )s->ambientCache ) * 1099511628211ull;
+			h = ( h ^ ( uint64 )s->indexCache ) * 1099511628211ull;
+			h = ( h ^ ( uint64 )( uint32 )s->numIndexes ) * 1099511628211ull;
+			h = ( h ^ windKey ) * 1099511628211ull;
+			h = ( h ^ ( uint64 )( uint32 )mat->GetCullType() ) * 1099511628211ull;
+			h ^= ( h >> 33 );
+
+			int slot = ( int )( h & ( uint64 )tableMask );
+			int foundBucket = -1;
+			while( depthInstHashHeads[slot] != -1 )
+			{
+				const int b = depthInstHashHeads[slot];
+				if( keysMatch( drawSurfs[depthInstBucketRep[b]], s ) )
+				{
+					foundBucket = b;
+					break;
+				}
+				slot = ( slot + 1 ) & tableMask;
+			}
+			if( foundBucket >= 0 )
+			{
+				depthInstNext[i] = depthInstBucketRep[foundBucket];
+				depthInstBucketRep[foundBucket] = i;
+				depthInstBucketCount[foundBucket]++;
+			}
+			else
+			{
+				const int b = depthInstBucketCount.Num();
+				depthInstHashHeads[slot] = b;
+				depthInstBucketRep.Append( i );
+				depthInstBucketCount.Append( 1 );
+				depthInstNext[i] = -1;
+			}
+		}
+
+		for( int b = 0; b < depthInstBucketCount.Num(); b++ )
+		{
+			const uint32_t cnt = ( uint32_t )depthInstBucketCount[b];
+			if( cnt < 2u )
+			{
+				continue;
+			}
+			if( depthInstanceFrameOffset + ( uint32_t )depthInstanceStaging.Num() + cnt > MAX_DEPTH_INSTANCES )
+			{
+				continue;
+			}
+
+			const int headIdx = depthInstBucketRep[b];
+			const drawSurf_t* repSurf = drawSurfs[headIdx];
+			depthInstBatch_t batch;
+			batch.repSurf = repSurf;
+			batch.baseInstance = depthInstanceFrameOffset + ( uint32_t )depthInstanceStaging.Num();
+			batch.count = cnt;
+			batch.hasWindSway = useWindSway && repSurf->material->HasWindSway();
+
+			for( int idx = headIdx; idx != -1; idx = depthInstNext[idx] )
+			{
+				depthInstMarked[idx] = 1;
+				const drawSurf_t* instSurf = drawSurfs[idx];
+				const idRenderMatrix& mvp = instSurf->space->mvp;
+				depthInstance_t inst;
+				inst.mvpX.Set( mvp[0][0], mvp[0][1], mvp[0][2], mvp[0][3] );
+				inst.mvpY.Set( mvp[1][0], mvp[1][1], mvp[1][2], mvp[1][3] );
+				inst.mvpZ.Set( mvp[2][0], mvp[2][1], mvp[2][2], mvp[2][3] );
+				inst.mvpW.Set( mvp[3][0], mvp[3][1], mvp[3][2], mvp[3][3] );
+				if( batch.hasWindSway )
+				{
+					RB_ComputeWindDirPhaseOS( viewDef, instSurf->space, inst.windDirPhaseOS );
+				}
+				else
+				{
+					inst.windDirPhaseOS.Zero();
+				}
+				depthInstanceStaging.Append( inst );
+			}
+			depthInstBatches.Append( batch );
+		}
+
+		if( depthInstanceStaging.Num() > 0 )
+		{
+			if( EnsureDepthInstanceBuffer() )
+			{
+				UploadDepthInstances( depthInstanceFrameOffset, depthInstanceStaging.Ptr(), ( uint32_t )depthInstanceStaging.Num() );
+				depthInstanceFrameOffset += ( uint32_t )depthInstanceStaging.Num();
+			}
+			else
+			{
+				// Allocation failed: unmark so surfaces draw normally
+				memset( depthInstMarked.Ptr() + surfNum, 0, ( size_t )( numDrawSurfs - surfNum ) );
+				depthInstBatches.SetNum( 0 );
+			}
+		}
+	}
+
 	auto drawOpaqueRun = [&]( int& idx, const drawSurf_t* surf, bool onlyWeapon )
 	{
 		if( depthOnlyOpaque && !depthOnlyBound )
@@ -425,11 +612,17 @@ void idRenderBackend::FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSu
 
 		renderLog.OpenBlock( surf->material->GetName(), colorMdGrey );
 
+		const bool surfWind = !surf->jointCache && useWindSway && surf->material->HasWindSway();
+		RB_SetWindSwayParms( surf->space, surfWind ? surf->material : NULL );
 		if( depthOnlyOpaque )
 		{
 			if( surf->jointCache )
 			{
 				renderProgManager.BindShader_DepthOnlySkinned();
+			}
+			else if( surfWind )
+			{
+				renderProgManager.BindShader_DepthOnlyWindSway();
 			}
 			else
 			{
@@ -442,6 +635,10 @@ void idRenderBackend::FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSu
 			{
 				renderProgManager.BindShader_DepthSkinned();
 			}
+			else if( surfWind )
+			{
+				renderProgManager.BindShader_DepthWindSway();
+			}
 			else
 			{
 				renderProgManager.BindShader_Depth();
@@ -451,17 +648,19 @@ void idRenderBackend::FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSu
 		// must render with less-equal for Z-Cull to work properly
 		assert( ( GL_GetCurrentState() & GLS_DEPTHFUNC_BITS ) == GLS_DEPTHFUNC_LESS );
 
-		// track F ( F7k ): with the next opaque surfaces of its static vertex block whose indexes touch, as one draw; no
-		// material is compared because this loop sets no per-material state for an opaque surface ( the MVP of its space
-		// and the depth shader only: review O2-S S-7 )
+		// track F ( F7k ): with the next opaque surfaces of its static vertex block whose indexes touch, as one draw;
+		// WP-RR9: break on instanced members or differing wind-sway parms so single-entity RB_JoinTouching stays exact.
+		const uint64 surfWindKey = surfWind ? surf->material->GetWindSwayKey() : 0ull;
 		vertCacheHandle_t runIndexCache = surf->indexCache;
 		int runNumIndexes = surf->numIndexes;
 		while( idx + 1 < numDrawSurfs )
 		{
 			const drawSurf_t* next = drawSurfs[ idx + 1 ];
 			const materialCoverage_t nextCoverage = next->material->Coverage();
-			if( nextCoverage == MC_TRANSLUCENT || nextCoverage == MC_PERFORATED
+			if( depthInstMarked[ idx + 1 ] != 0
+					|| nextCoverage == MC_TRANSLUCENT || nextCoverage == MC_PERFORATED
 					|| ( weaponFirst && ( ( bool )next->space->weaponDepthHack != onlyWeapon ) )
+					|| ( useWindSway && ( next->material->GetWindSwayKey() != surfWindKey ) )
 					|| !RB_JoinTouching( surf, runIndexCache, runNumIndexes, next ) )
 			{
 				break;
@@ -522,8 +721,55 @@ void idRenderBackend::FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSu
 		{
 			continue;
 		}
+		if( depthInstMarked[ surfNum ] != 0 )
+		{
+			continue;
+		}
 
 		drawOpaqueRun( surfNum, surf, false );
+	}
+
+	// WP-RR9: draw cross-entity instanced opaque depth batches
+	if( depthInstBatches.Num() > 0 )
+	{
+		if( depthOnlyOpaque && !depthOnlyBound )
+		{
+			depthOnlyFBO->Bind();
+			ResetGraphicsStateCache();
+			GL_State( GLS_DEFAULT );
+			depthOnlyBound = true;
+		}
+		for( int b = 0; b < depthInstBatches.Num(); b++ )
+		{
+			const depthInstBatch_t& batch = depthInstBatches[b];
+			renderLog.OpenBlock( batch.repSurf->material->GetName(), colorMdGrey );
+			if( batch.hasWindSway )
+			{
+				RB_SetWindSwayParms( batch.repSurf->space, batch.repSurf->material );
+				if( depthOnlyOpaque )
+				{
+					renderProgManager.BindShader_DepthOnlyInstancedWindSway();
+				}
+				else
+				{
+					renderProgManager.BindShader_DepthInstancedWindSway();
+				}
+			}
+			else
+			{
+				if( depthOnlyOpaque )
+				{
+					renderProgManager.BindShader_DepthOnlyInstanced();
+				}
+				else
+				{
+					renderProgManager.BindShader_DepthInstanced();
+				}
+			}
+			DrawElementsWithCountersInstanced( batch.repSurf, batch.baseInstance, batch.count, false );
+			renderLog.CloseBlock();
+		}
+		currentSpace = NULL;
 	}
 
 	if( depthOnlyBound )
@@ -1008,6 +1254,7 @@ void idRenderBackend::FillDepthAndGbufferMerged( drawSurf_t** drawSurfs, int num
 			GL_State( GLS_DEFAULT );
 			currentSpace = NULL;
 
+			const bool useWindSwayA = r_windSway.GetBool();
 			const drawSurf_t* const* nonGbufPtr = nonGbufOpaqueScratch.Ptr();
 			for( int idx = 0; idx < numNonGbufOpaque; idx++ )
 			{
@@ -1020,9 +1267,15 @@ void idRenderBackend::FillDepthAndGbufferMerged( drawSurf_t** drawSurfs, int num
 
 				renderLog.OpenBlock( surf->material->GetName(), colorMdGrey );
 
+				const bool surfWind = !surf->jointCache && useWindSwayA && surf->material->HasWindSway();
+				RB_SetWindSwayParms( surf->space, surfWind ? surf->material : NULL );
 				if( surf->jointCache )
 				{
 					renderProgManager.BindShader_DepthOnlySkinned();
+				}
+				else if( surfWind )
+				{
+					renderProgManager.BindShader_DepthOnlyWindSway();
 				}
 				else
 				{
@@ -1031,12 +1284,14 @@ void idRenderBackend::FillDepthAndGbufferMerged( drawSurf_t** drawSurfs, int num
 
 				assert( ( GL_GetCurrentState() & GLS_DEPTHFUNC_BITS ) == GLS_DEPTHFUNC_LESS );
 
+				const uint64 surfWindKey = surfWind ? surf->material->GetWindSwayKey() : 0ull;
 				vertCacheHandle_t runIndexCache = surf->indexCache;
 				int runNumIndexes = surf->numIndexes;
 				while( idx + 1 < numNonGbufOpaque )
 				{
 					const drawSurf_t* next = nonGbufPtr[ idx + 1 ];
-					if( !RB_JoinTouching( surf, runIndexCache, runNumIndexes, next ) )
+					if( ( useWindSwayA && next->material->GetWindSwayKey() != surfWindKey )
+							|| !RB_JoinTouching( surf, runIndexCache, runNumIndexes, next ) )
 					{
 						break;
 					}
@@ -1464,6 +1719,10 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 				{
 					renderProgManager.BindShader_SmallGeometryBufferSkinned();
 				}
+				else if( r_windSway.GetBool() && surfaceMaterial->HasWindSway() )
+				{
+					renderProgManager.BindShader_SmallGeometryBufferWindSway();
+				}
 				else
 				{
 					renderProgManager.BindShader_SmallGeometryBuffer();
@@ -1509,6 +1768,9 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 				SetVertexParms( RENDERPARM_MODELVIEWMATRIX_X, modelViewMatrixTranspose, 4 );
 			}
 		}
+
+		// WP-RR9: set per-surface GPU wind sway parms (zeroes cleanly when switching back to non-wind)
+		RB_SetWindSwayParms( drawSurf->space, drawSurf->jointCache ? NULL : surfaceMaterial );
 
 		/*
 		uint64 surfGLState = 0;

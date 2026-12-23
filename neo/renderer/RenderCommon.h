@@ -1348,6 +1348,12 @@ struct viewDef_t
 	int							numLightContactLists;
 	bool						hasPreContactedLights;
 	// ---- END WP-AD2 ----
+	// ---- WP-RR9: deterministic per-view wind snapshot (frontend -> backend) ----
+	idVec3						windDirWorld;
+	float						windIntensity;
+	float						windTime;
+	float						prevWindTime;
+	// ---- END WP-RR9 ----
 };
 
 /*
@@ -1738,6 +1744,13 @@ enum bindingLayoutType_t
 	// Unified Source-caliber + 3D volumetric glass (5-set Forward+ + SSR + FroxelFog layout)
 	BINDING_LAYOUT_GLASS_PBR,
 	BINDING_LAYOUT_GLASS_PBR_SKINNED,
+	// ---- WP-RR9: Cross-entity depth/shadow instancing & wind-sway layouts ----
+	BINDING_LAYOUT_DEPTH_INSTANCED,
+	BINDING_LAYOUT_DEPTH_WINDSWAY,
+	BINDING_LAYOUT_DEPTH_INSTANCED_WINDSWAY,
+	BINDING_LAYOUT_GBUFFER_WINDSWAY,
+	BINDING_LAYOUT_TEXTURE_WINDSWAY,
+	// ---- END WP-RR9 ----
 	NUM_BINDING_LAYOUTS
 };
 
@@ -2435,6 +2448,7 @@ bool R_UseTemporalAA();
 // Framebuffer::ResizeFramebuffers ( R_MsaaTargetsMade ), again wherever the two differ ( R_MsaaTargetsStale ) ----
 extern idCVar r_msaa;
 extern idCVar r_msaaAlphaToCoverage;
+extern idCVar r_windSway;
 extern idCVar r_ssrFuseResolve;
 extern idCVar r_rayTracing;
 extern idCVar r_ssrRtFallback;

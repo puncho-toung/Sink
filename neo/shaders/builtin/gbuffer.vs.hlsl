@@ -29,6 +29,9 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "global_inc.hlsl"
 #include "renderParmSet3.inc.hlsl"
+#if defined( USE_WIND_SWAY ) && USE_WIND_SWAY
+#include "wind_sway.inc.hlsl"
+#endif
 
 // *INDENT-OFF*
 #if USE_GPU_SKINNING
@@ -47,7 +50,7 @@ struct VS_IN
 
 struct VS_OUT
 {
-	float4 position		: SV_Position;
+	precise float4 position		: SV_Position;
 	float3 texcoord0	: TEXCOORD0_centroid;
 	float3 texcoord2	: TEXCOORD2_centroid;
 	float3 texcoord3	: TEXCOORD3_centroid;
@@ -121,6 +124,9 @@ void main( VS_IN vertex, out VS_OUT result )
 
 #else
 	float4 modelPosition = vertex.position;
+#if defined( USE_WIND_SWAY ) && USE_WIND_SWAY
+	modelPosition = float4( ApplyWindSwayOS( modelPosition.xyz, vNormal.xyz, vertex.color, pc.rpWindDirPhaseOS, pc.rpWindAmpsAndTime ), 1.0 );
+#endif
 	float3 normal = vNormal.xyz;
 	float3 tangent = vTangent.xyz;
 	float3 bitangent = vBitangent.xyz;

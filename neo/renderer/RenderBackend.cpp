@@ -64,6 +64,9 @@ idCVar r_aoMicroShadows( "r_aoMicroShadows", "1", CVAR_RENDERER | CVAR_FLOAT | C
 // track F ( F7k ): neighbouring draws of one static vertex block whose index ranges touch, drawn as one
 idCVar r_joinDraws( "r_joinDraws", "1", CVAR_RENDERER | CVAR_BOOL, "draw neighbouring surfaces of one static vertex block whose indexes touch as one draw ( the depth pre-pass, shadow maps, the G-buffer fill ); 0 = a draw each" );
 
+// WP-RR9: DX12/Vulkan-safe cross-entity depth/shadow instancing (promoted to "1" after multi-batch DX12+VK Gate RR9-1 passed)
+idCVar r_depthShadowInstancing( "r_depthShadowInstancing", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-RR9: batch repeated non-skinned static/mover meshes across entities into instanced depth and shadow draws" );
+
 // Wave 4 cvars ( default on, toggleable 0 for A/B and #off gates )
 idCVar r_depthOnlyPrepass( "r_depthOnlyPrepass", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "Wave 4 (M1/M2): draw MSAA Pass-1 and single-sampled Pass-2 opaque prepass on depth-only FBO with PS=nullptr, weapon-first" );
 idCVar r_gbufferMergeDepth( "r_gbufferMergeDepth", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-RR5 5C: merge single-sampled Pass-2 depth write into G-buffer normals pass under MSAA (keep 0 unless Gate RR5-3 proves net GPU-ms win)" );
@@ -464,6 +467,122 @@ void RB_BakeTextureMatrixIntoTexgen( idPlane lightProject[3], const float* textu
 	lightProject[1][2] = final[2 * 4 + 1];
 	lightProject[1][3] = final[3 * 4 + 1];
 }
+
+// ---- WP-RR9: GPU Procedural Wind Sway uniform helpers ----
+static ID_INLINE uint16_t R_WindFloatToHalfNonNeg( float v )
+{
+	if( !( v > 0.0f ) )
+	{
+		return 0u;
+	}
+	if( v >= 65504.0f )
+	{
+		return 0x7BFFu;
+	}
+	uint32_t fbits = 0u;
+	memcpy( &fbits, &v, sizeof( fbits ) );
+	const int exp = ( int )( ( fbits >> 23 ) & 0xFFu ) - 127 + 15;
+	const uint32_t mant = fbits & 0x7FFFFFu;
+	if( exp <= 0 )
+	{
+		if( exp < -10 )
+		{
+			return 0u;
+		}
+		return ( uint16_t )( ( mant | 0x800000u ) >> ( 14 - exp ) );
+	}
+	if( exp >= 31 )
+	{
+		return 0x7BFFu;
+	}
+	return ( uint16_t )( ( ( uint32_t )exp << 10 ) | ( mant >> 13 ) );
+}
+
+void idRenderBackend::RB_ComputeWindDirPhaseOS( const viewDef_t* vd, const viewEntity_t* space, idVec4& outDirPhase )
+{
+	if( vd == NULL || space == NULL || vd->windIntensity <= 0.0f )
+	{
+		outDirPhase.Zero();
+		return;
+	}
+	if( space == &vd->worldSpace )
+	{
+		const idVec3 dir = vd->windDirWorld * vd->windIntensity;
+		outDirPhase.Set( dir.x, dir.y, dir.z, 0.0f );
+		return;
+	}
+	const float* m = space->modelMatrixAbs;
+	const idVec3& w = vd->windDirWorld;
+	idVec3 localDir(
+		w.x * m[0] + w.y * m[1] + w.z * m[2],
+		w.x * m[4] + w.y * m[5] + w.z * m[6],
+		w.x * m[8] + w.y * m[9] + w.z * m[10] );
+	const float len = localDir.Length();
+	if( len > 1e-6f )
+	{
+		localDir *= ( vd->windIntensity / len );
+	}
+	else
+	{
+		localDir = w * vd->windIntensity;
+	}
+	const float phase = fmodf( m[12] * 0.037f + m[13] * 0.053f + m[14] * 0.029f, 6.28318530718f );
+	outDirPhase.Set( localDir.x, localDir.y, localDir.z, phase );
+}
+
+void idRenderBackend::RB_ComputeWindAmpsTime( const viewDef_t* vd, const idMaterial* material, idVec4& outAmpsTime )
+{
+	if( vd == NULL || material == NULL || !r_windSway.GetBool() || !material->HasWindSway() || vd->windIntensity <= 0.0f )
+	{
+		outAmpsTime.Zero();
+		return;
+	}
+	const idVec4& p = material->GetWindSwayParms();
+	if( material->GetWindSwayMode() == 2 )
+	{
+		// Mode 2: corner-pinned tarp (bit 31 of .z set to 1)
+		const uint32_t mode2Bits = 0x80000000u;
+		outAmpsTime.x = p.x;
+		outAmpsTime.y = p.y;
+		memcpy( &outAmpsTime.z, &mode2Bits, sizeof( mode2Bits ) );
+		outAmpsTime.w = vd->windTime;
+	}
+	else
+	{
+		// Mode 1: tree 3-tier sway (bit 31 of .z = 0; lo16 = flutterAmp, hi15 = invHeightScale)
+		const float invHeightScale = 1.0f / Max( 1.0f, p.w );
+		const uint32_t packedZ = ( uint32_t )R_WindFloatToHalfNonNeg( p.z )
+								 | ( ( uint32_t )R_WindFloatToHalfNonNeg( invHeightScale ) << 16 );
+		outAmpsTime.x = p.x;
+		outAmpsTime.y = p.y;
+		memcpy( &outAmpsTime.z, &packedZ, sizeof( packedZ ) );
+		outAmpsTime.w = vd->windTime;
+	}
+}
+
+void idRenderBackend::RB_SetWindSwayParms( const viewEntity_t* space, const idMaterial* material )
+{
+	const bool wantWind = r_windSway.GetBool() && viewDef != NULL && viewDef->viewEntitys != NULL
+						  && space != NULL && !space->isGuiSurface
+						  && material != NULL && material->HasWindSway() && viewDef->windIntensity > 0.0f;
+	if( !wantWind )
+	{
+		if( lastWindSwayActive )
+		{
+			renderProgManager.SetRenderParm( RENDERPARM_WIND_AMPS_TIME, vec4_zero.ToFloatPtr() );
+			lastWindSwayActive = false;
+		}
+		return;
+	}
+	idVec4 dirPhase;
+	idVec4 ampsTime;
+	RB_ComputeWindDirPhaseOS( viewDef, space, dirPhase );
+	RB_ComputeWindAmpsTime( viewDef, material, ampsTime );
+	renderProgManager.SetRenderParm( RENDERPARM_WIND_DIR_PHASE_OS, dirPhase.ToFloatPtr() );
+	renderProgManager.SetRenderParm( RENDERPARM_WIND_AMPS_TIME, ampsTime.ToFloatPtr() );
+	lastWindSwayActive = true;
+}
+// ---- END WP-RR9 ----
 
 // RB: moved this up because we need to call this several times for shadow mapping
 void idRenderBackend::ResetViewportAndScissorToDefaultCamera( const viewDef_t* _viewDef )
@@ -1149,6 +1268,11 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 		parm[3] = idMath::ClampFloat( 0.0f, 1.0f, r_aoMicroShadows.GetFloat() );
 
 		SetVertexParm( RENDERPARM_PSX_DISTORTIONS, parm );
+
+		// WP-RR9: guarantee wind sway uniforms start cleanly zeroed at every view (2D/HUD and 3D)
+		renderProgManager.SetRenderParm( RENDERPARM_WIND_DIR_PHASE_OS, vec4_zero.ToFloatPtr() );
+		renderProgManager.SetRenderParm( RENDERPARM_WIND_AMPS_TIME, vec4_zero.ToFloatPtr() );
+		lastWindSwayActive = false;
 
 		// make sure rpWindowCoord is set even without post processing surfaces in the view
 		int x = viewDef->viewport.x1;

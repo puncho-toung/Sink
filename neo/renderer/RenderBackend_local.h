@@ -66,6 +66,7 @@ extern idCVar r_ssrRays;
 // ---- CVars canonically defined in RenderBackend.cpp and shared across sibling TUs ----
 extern idCVar r_gtaoWeapon;
 extern idCVar r_joinDraws;
+extern idCVar r_depthShadowInstancing;
 extern idCVar r_depthOnlyPrepass;
 extern idCVar r_gbufferMergeDepth;
 extern idCVar r_coalescePostBlits;
