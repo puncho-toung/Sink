@@ -507,7 +507,7 @@ void VolumetricFogPass::Render( nvrhi::ICommandList* commandList, const viewDef_
 			break;
 		}
 	}
-	constants.shadowParms.Set( r_shadowMapSunDepthBiasScale.GetFloat(), r_shadowMapRegularDepthBiasScale.GetFloat(), parallelRows, r_volumetricFogShadows.GetBool() ? 1.0f : 0.0f );
+	constants.shadowParms.Set( r_shadowMapSunDepthBiasScale.GetFloat(), R_LocalShadowBiasScale(), parallelRows, r_volumetricFogShadows.GetBool() ? 1.0f : 0.0f );
 	int numTakeable = 0;
 	if( numRecords > 0 )
 	{

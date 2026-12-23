@@ -2073,8 +2073,8 @@ void main( PS_IN fragment, out PS_OUT result )
 	if( pc.rpForwardView.w == 0.0 && ( uint( pcSurf.rpSurfLights.w ) & LLF_SHADOWED ) != 0u )
 	{
 		const float llNoise = t_Jitter.SampleLevel( s_PointWrap, fragment.position.xy * pc.rpShadowFilter.z, 0 ).r + c_goldenRatioConjugate * pc.rpShadowFilter.w;
-		// ---- MS ( S-a F2 ) ----
-		const float llVogelPhi = llNoise - floor( llNoise );
+		// ---- MS ( S-a F2 ) / WP-RR3 ( F-07 ): full [0, 2*pi) Vogel disk rotation ----
+		const float llVogelPhi = ( llNoise - floor( llNoise ) ) * 6.2831853;
 		sincos( llVogelPhi, llSurface.vogelSinPhi, llSurface.vogelCosPhi );
 		llSurface.vogelInvSqrtSamples = rsqrt( max( pc.rpShadowFilter.x, 1.0 ) );
 		// ---- END MS ----

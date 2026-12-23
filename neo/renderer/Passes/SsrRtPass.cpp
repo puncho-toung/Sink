@@ -1673,7 +1673,7 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 	const float invShadowCache = 1.0f / ( float )Max( 1u, shadowCacheAtlasTex->getDesc().width );
 	rtConst.shadowBias.Set(
 		R_SoftShadowBiasScale( r_shadowMapSunDepthBiasScale.GetFloat(), sunHalvings ),
-		r_shadowMapRegularDepthBiasScale.GetFloat(),
+		R_LocalShadowBiasScale(),
 		( shadowAtlasEnabled && numCascades > 0 ) ? ( float )numCascades : 0.0f,
 		sunFade );
 	rtConst.shadowFilter.Set(

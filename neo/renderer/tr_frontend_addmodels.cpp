@@ -1567,12 +1567,6 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 			continue;
 		}
 
-		// motorsep 11-24-2014; checking for LOD surface for LOD1 iteration
-		if( !R_SurfaceLodVisible( shader, tri, vEntity->entityDef->localReferenceBounds, localViewOrigin ) )
-		{
-			continue;
-		}
-
 		// foresthale 2014-09-01: don't skip surfaces that use the "forceShadows" flag
 		if( !shader->IsDrawn() && !shader->SurfaceCastsShadow() )
 		{
@@ -1602,6 +1596,13 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 			{
 				continue;
 			}
+		}
+
+		// motorsep 11-24-2014; checking for LOD surface for LOD1 iteration
+		// WP-RR3 (H-07b): evaluate LOD visibility on post-remap shader so it matches R_ShadowCacheSurfaceCacheable
+		if( !R_SurfaceLodVisible( shader, tri, vEntity->entityDef->localReferenceBounds, localViewOrigin ) )
+		{
+			continue;
 		}
 
 		// optionally override with the renderView->globalMaterial

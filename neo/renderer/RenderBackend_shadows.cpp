@@ -1778,9 +1778,73 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 	const nvrhi::FramebufferAttachment& attDepth = currentFrameBuffer->GetApiObject()->getDesc().depthAttachment;
 	if( attDepth.texture )
 	{
-		commandList->clearDepthStencilTexture( attDepth.texture, nvrhi::AllSubresources, true, 1.0f, false, 0x80 );
-		ResetGraphicsStateCache();
-		shadowAtlasClearedTex = attDepth.texture;
+		// WP-RR3 (F-18): avoid clearing the entire 8192^2 atlas unconditionally once initialized:
+		// skip clear when 100% of placed tiles are copied from cache; scissor-clear only non-copied tiles when < 50% area.
+		bool needFullClear = ( attDepth.texture != shadowAtlasClearedTex );
+		if( !needFullClear )
+		{
+			int nonCopiedCount = 0;
+			int64 nonCopiedArea = 0;
+			const int numTiles = inputSizes.Num();
+			for( int ti = 0; ti < numTiles; ti++ )
+			{
+				if( outputPositions[ti].x < 0 || outputPositions[ti].y < 0 )
+				{
+					continue;
+				}
+				if( tileCopied != NULL && tileCopied[ti] != 0 )
+				{
+					continue;
+				}
+				const int sz = outputSizes[ti];
+				nonCopiedArea += ( int64 )sz * ( int64 )sz;
+				nonCopiedCount++;
+			}
+			const int64 atlasArea = ( int64 )atlasSize * ( int64 )atlasSize;
+			if( nonCopiedCount == 0 )
+			{
+				// Every placed tile will be overwritten with ComparisonFunc::Always by ShadowCacheCopy*
+			}
+			else if( nonCopiedArea * 2 < atlasArea )
+			{
+				bool allCleared = true;
+				nvrhi::IFramebuffer* atlasFb = currentFrameBuffer->GetApiObject();
+				for( int ti = 0; ti < numTiles; ti++ )
+				{
+					if( outputPositions[ti].x < 0 || outputPositions[ti].y < 0 )
+					{
+						continue;
+					}
+					if( tileCopied != NULL && tileCopied[ti] != 0 )
+					{
+						continue;
+					}
+					const int x0 = outputPositions[ti].x;
+					const int y0 = outputPositions[ti].y;
+					const int sz = outputSizes[ti];
+					if( !ShadowCacheClearDraw( atlasFb, x0, x0 + sz, y0, y0 + sz ) )
+					{
+						allCleared = false;
+						break;
+					}
+				}
+				ResetGraphicsStateCache();
+				if( !allCleared )
+				{
+					needFullClear = true;
+				}
+			}
+			else
+			{
+				needFullClear = true;
+			}
+		}
+		if( needFullClear )
+		{
+			commandList->clearDepthStencilTexture( attDepth.texture, nvrhi::AllSubresources, true, 1.0f, false, 0x80 );
+			ResetGraphicsStateCache();
+			shadowAtlasClearedTex = attDepth.texture;
+		}
 	}
 
 	// ---- TRACK S ( S3b ): every copy of this view before any light is drawn, so that the copies follow one
@@ -1929,6 +1993,7 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 		vLight->imageSize.y = lodSize;
 
 		bool imageFitsIntoAtlas = true;
+		bool anySidePlaced = false;
 
 		for( ; side < sideStop ; side++ )
 		{
@@ -1940,6 +2005,7 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 			}
 			if( vLight->IsSideDirectCache( slice ) )
 			{
+				anySidePlaced = true;
 				idRenderMatrix lightProjectionRenderMatrix;
 				idRenderMatrix lightViewRenderMatrix;
 				SetupShadowMapMatrices( vLight, side, lightProjectionRenderMatrix, lightViewRenderMatrix );
@@ -1960,6 +2026,7 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 				failedNum++;
 				continue;
 			}
+			anySidePlaced = true;
 			// ---- TRACK V ( V5, row 66 ): this side's texels, where the light lights only the fog ----
 			if( R_ViewLightLightsOnlyFog( vLight ) )
 			{
@@ -1996,7 +2063,8 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 			}
 		}
 
-		if( !imageFitsIntoAtlas )
+		// WP-RR3 (R-14): preserve placed sides under partial atlas pressure; only mark the whole light unplaced if no side fit.
+		if( !anySidePlaced )
 		{
 			vLight->imageSize.x = -1;
 		}

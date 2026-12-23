@@ -1648,8 +1648,10 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
 		m_VulkanPhysicalDevice.getProperties2( &deviceProperties2 );
 
 		const vk::SubgroupFeatureFlags neededOperations = vk::SubgroupFeatureFlagBits::eBasic | vk::SubgroupFeatureFlagBits::eArithmetic | vk::SubgroupFeatureFlagBits::eBallot;
+		const vk::SubgroupFeatureFlags fragmentOperations = neededOperations | vk::SubgroupFeatureFlagBits::eQuad;
 		const bool hasNeededOps = ( subgroupProperties.supportedOperations & neededOperations ) == neededOperations;
-		m_DeviceParams.waveOps = hasNeededOps
+		const bool hasFragmentOps = ( subgroupProperties.supportedOperations & fragmentOperations ) == fragmentOperations;
+		m_DeviceParams.waveOps = hasFragmentOps
 								 && ( subgroupProperties.supportedStages & vk::ShaderStageFlagBits::eFragment ) == vk::ShaderStageFlagBits::eFragment;
 		// WP-R3: the froxel inject's wave cull runs these intrinsics in a compute shader, so the same sets must be
 		// supported in the compute stage; a device may offer them in one stage and not the other

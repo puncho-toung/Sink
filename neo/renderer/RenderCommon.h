@@ -608,13 +608,55 @@ ID_INLINE float R_SoftShadowBiasScale( const float scale, const int halvings )
 // of the picked map. Applied to the forward rows ( R_BuildShadowRows ) and the legacy matrices alike; a row without a perspective w
 // ( none here ) is left ----
 extern idCVar r_shadowSoftnessLocalBias;
-ID_INLINE void R_SoftShadowDepthShift( float* row2, const float* row3, const int halvings )
+extern idCVar r_shadowBaseLocalBias;
+extern idCVar r_shadowCascadeBlend;
+extern idCVar r_shadowPcfEarlyOut;
+extern idCVar r_shadowLodTapScale;
+extern idCVar r_shadowReceiverPlaneBias;
+extern idCVar r_shadowMapRegularDepthBiasScale;
+extern idCVar r_shadowMapFrustumFOV;
+
+// WP-RR3 (R-09): when r_shadowBaseLocalBias > 0, perspective local lights take their exact texel/FOV-scaled depth shift
+// in row2 and multiply receiver depth by 1.0 (zero O(d^2) peter-panning); at 0, falls back to legacy multiplicative scale.
+ID_INLINE float R_LocalShadowBiasScale()
 {
-	if( halvings <= 0 )
+	return ( r_shadowBaseLocalBias.GetFloat() > 0.0f ) ? 1.0f : r_shadowMapRegularDepthBiasScale.GetFloat();
+}
+
+// WP-RR3 (R-09): backend-safe tan(halfFov) from a spotlight's [0,1] UV-space shadowP matrix (zero lightDef read, preserves sizeof(viewLight_t) == 1264).
+ID_INLINE float R_SpotShadowTanHalfFov( const idRenderMatrix& shadowP )
+{
+	const idVec3 r0( shadowP[0][0], shadowP[0][1], shadowP[0][2] );
+	const idVec3 r1( shadowP[1][0], shadowP[1][1], shadowP[1][2] );
+	const idVec3 r3( shadowP[3][0], shadowP[3][1], shadowP[3][2] );
+	const float w2 = r3.LengthSqr();
+	if( !( w2 > 1e-12f ) )
 	{
-		return;
+		return 1.0f;
 	}
-	const float k = idMath::ClampFloat( 0.0f, 1.0f, r_shadowSoftnessLocalBias.GetFloat() ) * float( ( 1 << halvings ) - 1 );
+	const float invW2 = 1.0f / w2;
+	const idVec3 r0Perp = r0 - r3 * ( ( r0 * r3 ) * invW2 );
+	const idVec3 r1Perp = r1 - r3 * ( ( r1 * r3 ) * invW2 );
+	const float r0Len = r0Perp.Length();
+	const float r1Len = r1Perp.Length();
+	const float wLen = idMath::Sqrt( w2 );
+	const float tanH = ( r0Len > 1e-6f ) ? ( 0.5f * wLen / r0Len ) : 1.0f;
+	const float tanV = ( r1Len > 1e-6f ) ? ( 0.5f * wLen / r1Len ) : 1.0f;
+	return idMath::ClampFloat( 0.05f, 4.0f, Max( tanH, tanV ) );
+}
+
+ID_INLINE float R_LocalShadowDepthShiftK( const int drawnRes, const float tanHalfFov, const int halvings )
+{
+	const float baseTexels = idMath::ClampFloat( 0.0f, 8.0f, r_shadowBaseLocalBias.GetFloat() );
+	// drawnRes already reflects shadowSoftHalvings; do NOT double-count halvings in baseK.
+	const float baseK = ( baseTexels > 0.0f && drawnRes > 0 ) ? ( baseTexels * ( 2.0f * tanHalfFov ) / float( drawnRes ) ) : 0.0f;
+	const float softK = ( halvings > 0 ) ? ( idMath::ClampFloat( 0.0f, 1.0f, r_shadowSoftnessLocalBias.GetFloat() ) * float( ( 1 << halvings ) - 1 ) ) : 0.0f;
+	return idMath::ClampFloat( 0.0f, 0.25f, baseK + softK );
+}
+
+ID_INLINE void R_LocalShadowDepthShift( float* row2, const float* row3, const int drawnRes, const float tanHalfFov, const int halvings )
+{
+	const float k = R_LocalShadowDepthShiftK( drawnRes, tanHalfFov, halvings );
 	const float w2 = row3[0] * row3[0] + row3[1] * row3[1] + row3[2] * row3[2];
 	if( k <= 0.0f || !( w2 > 0.0f ) )
 	{
@@ -626,13 +668,10 @@ ID_INLINE void R_SoftShadowDepthShift( float* row2, const float* row3, const int
 		row2[i] = ( 1.0f + k ) * row2[i] - k * A * row3[i];
 	}
 }
-ID_INLINE float R_SoftShadowInvDepthShift( const int halvings )
+
+ID_INLINE float R_LocalShadowInvDepthShift( const int drawnRes, const float tanHalfFov, const int halvings )
 {
-	if( halvings <= 0 )
-	{
-		return 1.0f;
-	}
-	const float k = idMath::ClampFloat( 0.0f, 1.0f, r_shadowSoftnessLocalBias.GetFloat() ) * float( ( 1 << halvings ) - 1 );
+	const float k = R_LocalShadowDepthShiftK( drawnRes, tanHalfFov, halvings );
 	return ( k > 0.0f ) ? ( 1.0f / ( 1.0f + k ) ) : 1.0f;
 }
 // ---- END TRACK J ----
@@ -1324,6 +1363,21 @@ ID_INLINE idVec3 R_RelativeEye( const viewDef_t* viewDef )
 		return viewDef->renderView.vieworg;
 	}
 	return ( idVec3d( viewDef->renderView.vieworg ) - viewDef->renderOrigin ).ToVec3();
+}
+
+// WP-RR3 (R-09): backend-safe tan(halfFov) for local shadow maps (point uses snapshotted FOV; spot derives from shadowP[0]).
+ID_INLINE float R_LocalShadowTanHalfFov( const viewLight_t* vLight, const viewDef_t* viewDef )
+{
+	if( vLight == NULL || vLight->parallel )
+	{
+		return 1.0f;
+	}
+	if( vLight->pointLight )
+	{
+		const float fov = ( viewDef != NULL && viewDef->shadowSkipSet.valid ) ? viewDef->shadowSkipSet.shadowMapFrustumFOV : r_shadowMapFrustumFOV.GetFloat();
+		return idMath::ClampFloat( 0.05f, 4.0f, idMath::Tan( fov * idMath::PI / 360.0f ) );
+	}
+	return vLight->ImageAtlasPlaced() ? R_SpotShadowTanHalfFov( vLight->shadowP[0] ) : 1.0f;
 }
 
 // ---- WP-PPR0 / H4 ( Wave 3C ): zero-authoring planar reflector extraction & external plane hook ----

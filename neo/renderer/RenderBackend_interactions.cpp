@@ -1341,8 +1341,16 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 				memcpy( sssSavedLf.ToFloatPtr(), renderProgManager.GetUniformValue( RENDERPARM_LIGHTFROXEL_PARMS ), sizeof( idVec4 ) );
 				idVec4 modLf = sssSavedLf;
 				modLf.y = ( float )sssMetaBits;
-				modLf.z = ( din->vLight != NULL && !din->vLight->parallel ) ? R_SoftShadowInvDepthShift( din->vLight->shadowSoftHalvings ) : 1.0f;
-				modLf.w = 0.0f;
+				float invShift = 1.0f;
+				if( din->vLight != NULL && !din->vLight->parallel )
+				{
+					const int drawnRes = ( din->vLight->imageSize.x > 0 )
+										 ? din->vLight->imageSize.x
+										 : ( ( din->vLight->shadowLOD >= 0 && din->vLight->shadowLOD < MAX_SHADOWMAP_RESOLUTIONS ) ? shadowMapResolutions[din->vLight->shadowLOD] : 0 );
+					invShift = R_LocalShadowInvDepthShift( drawnRes, R_LocalShadowTanHalfFov( din->vLight, viewDef ), din->vLight->shadowSoftHalvings );
+				}
+				modLf.z = invShift;
+				modLf.w = sssSavedLf.w;
 				SetFragmentParm( RENDERPARM_LIGHTFROXEL_PARMS, modLf.ToFloatPtr() );
 				sssRestoreLf = true;
 			}
@@ -1531,7 +1539,7 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 	}
 
 	currentInteractionLightFroxelRow = ( lightFroxelPass != NULL && lightFroxelPass->RenderedForView( viewDef ) ) ? lightFroxelPass->RowForViewLight( vLight ) : 0;
-	const float lfParms[4] = { ( float )currentInteractionLightFroxelRow, 0.0f, 0.0f, 0.0f };
+	const float lfParms[4] = { ( float )currentInteractionLightFroxelRow, 0.0f, 0.0f, r_shadowPcfEarlyOut.GetBool() ? 1.0f : 0.0f };
 	SetFragmentParm( RENDERPARM_LIGHTFROXEL_PARMS, lfParms );
 
 	// change the scissor if needed, it will be constant across all the surfaces lit by the light
@@ -1661,15 +1669,26 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 
 		// default high quality
 		float jitterSampleScale = 1.0f;
-		float shadowMapSamples = ( float )r_shadowMapSamples.GetInteger();
+		int effectiveSamples = idMath::ClampInt( 1, 64, r_shadowMapSamples.GetInteger() );
 		if( ( vLight->noSpecular & viewLight_t::VLSF_FAST_PCF ) != 0 )
 		{
 			const int dynCap = r_dynamicShadowSamples.GetInteger();
-			if( dynCap > 0 && dynCap < ( int )shadowMapSamples )
+			if( dynCap > 0 && dynCap < effectiveSamples )
 			{
-				shadowMapSamples = ( float )dynCap;
+				effectiveSamples = dynCap;
 			}
 		}
+		// WP-RR3 (T1.5): scale PCF tap count by picked resolution (preserving full taps on close-up softened lights)
+		if( r_shadowLodTapScale.GetBool() && !vLight->parallel && vLight->shadowLOD >= 0 && vLight->shadowLOD < MAX_SHADOWMAP_RESOLUTIONS )
+		{
+			const int pickedRes = shadowMapResolutions[vLight->shadowLOD] << Min( ( int )vLight->shadowSoftHalvings, 4 );
+			const int lodCap = ( pickedRes <= 128 ) ? 4 : ( ( pickedRes <= 256 ) ? 8 : effectiveSamples );
+			if( lodCap < effectiveSamples )
+			{
+				effectiveSamples = lodCap;
+			}
+		}
+		float shadowMapSamples = ( float )effectiveSamples;
 
 		float jitterTexOffset[4];
 		jitterTexOffset[0] = 1.0f / globalImages->blueNoiseImage256->GetUploadWidth();
@@ -1729,7 +1748,7 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 			screenCorrectionParm[0] = 1.0f / ( JITTER_SIZE * shadowMapSamples ) ;
 			screenCorrectionParm[1] = 1.0f / JITTER_SIZE;
 			screenCorrectionParm[2] = invAtlas; // atlas sample scale
-			screenCorrectionParm[3] = vLight->parallel ? R_SoftShadowBiasScale( r_shadowMapSunDepthBiasScale.GetFloat(), vLight->shadowSoftHalvings ) : r_shadowMapRegularDepthBiasScale.GetFloat();	// TRACK J ( WP-J10 ): a softened sun's bias grows ( a local light's in its matrices )
+			screenCorrectionParm[3] = vLight->parallel ? R_SoftShadowBiasScale( r_shadowMapSunDepthBiasScale.GetFloat(), vLight->shadowSoftHalvings ) : R_LocalShadowBiasScale();	// WP-RR3 / TRACK J
 			SetFragmentParm( RENDERPARM_SCREENCORRECTIONFACTOR, screenCorrectionParm ); // rpScreenCorrectionFactor
 
 			float jitterTexScale[4];
@@ -1747,7 +1766,7 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 			{
 				if( !vLight->IsSidePlaced( i ) )
 				{
-					shadowOffsets[ i ].Set( 0.0f, 0.0f, 0.0f, 0.0f );
+					shadowOffsets[ i ].Set( 0.0f, 0.0f, -1.0f, 0.0f );
 				}
 				else
 				{
@@ -1770,7 +1789,7 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 			screenCorrectionParm[0] = 1.0f / ( JITTER_SIZE * shadowMapSamples ) ;
 			screenCorrectionParm[1] = 1.0f / JITTER_SIZE;
 			screenCorrectionParm[2] = 1.0f / shadowMapResolutions[vLight->shadowLOD];
-			screenCorrectionParm[3] = vLight->parallel ? R_SoftShadowBiasScale( r_shadowMapSunDepthBiasScale.GetFloat(), vLight->shadowSoftHalvings ) : r_shadowMapRegularDepthBiasScale.GetFloat();	// TRACK J ( WP-J10 ): a softened sun's bias grows ( a local light's in its matrices )
+			screenCorrectionParm[3] = vLight->parallel ? R_SoftShadowBiasScale( r_shadowMapSunDepthBiasScale.GetFloat(), vLight->shadowSoftHalvings ) : R_LocalShadowBiasScale();	// WP-RR3 / TRACK J
 			SetFragmentParm( RENDERPARM_SCREENCORRECTIONFACTOR, screenCorrectionParm ); // rpScreenCorrectionFactor
 
 			float jitterTexScale[4];
@@ -2009,10 +2028,23 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 				// RB begin
 				if( !r_skipShadows.GetBool() && vLight->ImageAtlasPlaced() )
 				{
+					static const float alwaysLitShadowMVP[16] =
+					{
+						0.0f, 0.0f, 0.0f,  0.0f,
+						0.0f, 0.0f, 0.0f,  0.0f,
+						0.0f, 0.0f, 0.0f, -1.0f,
+						0.0f, 0.0f, 0.0f,  1.0f
+					};
 					if( vLight->parallel )
 					{
-						for( int i = 0; i < ( r_shadowMapSplits.GetInteger() + 1 ); i++ )
+						const int numCascades = ( viewDef->shadowSkipSet.valid ? viewDef->shadowSkipSet.shadowMapSplits : r_shadowMapSplits.GetInteger() ) + 1;
+						for( int i = 0; i < numCascades; i++ )
 						{
+							if( r_useShadowAtlas.GetBool() && !vLight->IsSidePlaced( i ) )
+							{
+								SetVertexParms( ( renderParm_t )( RENDERPARM_SHADOW_MATRIX_0_X + i * 4 ), alwaysLitShadowMVP, 4 );
+								continue;
+							}
 							idRenderMatrix modelToShadowMatrix;
 							idRenderMatrix::Multiply( vLight->shadowV[i], modelMatrix, modelToShadowMatrix );
 
@@ -2027,13 +2059,10 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 					}
 					else if( vLight->pointLight )
 					{
-						static const float alwaysLitShadowMVP[16] =
-						{
-							0.0f, 0.0f, 0.0f,  0.0f,
-							0.0f, 0.0f, 0.0f,  0.0f,
-							0.0f, 0.0f, 0.0f, -1.0f,
-							0.0f, 0.0f, 0.0f,  1.0f
-						};
+						const int drawnRes = ( vLight->imageSize.x > 0 )
+											 ? vLight->imageSize.x
+											 : ( ( vLight->shadowLOD >= 0 && vLight->shadowLOD < MAX_SHADOWMAP_RESOLUTIONS ) ? shadowMapResolutions[vLight->shadowLOD] : 0 );
+						const float tanHalfFov = R_LocalShadowTanHalfFov( vLight, viewDef );
 						for( int i = 0; i < 6; i++ )
 						{
 							if( r_useShadowAtlas.GetBool() && !vLight->IsSidePlaced( i ) )
@@ -2049,7 +2078,7 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 
 							idRenderMatrix shadowWindowMVP;
 							idRenderMatrix::Multiply( renderMatrix_clipSpaceToWindowSpace, shadowClipMVP, shadowWindowMVP );
-							R_SoftShadowDepthShift( shadowWindowMVP[2], shadowWindowMVP[3], vLight->shadowSoftHalvings );		// TRACK J ( WP-J10 ): a softened light's receivers nearer
+							R_LocalShadowDepthShift( shadowWindowMVP[2], shadowWindowMVP[3], drawnRes, tanHalfFov, vLight->shadowSoftHalvings );
 
 							SetVertexParms( ( renderParm_t )( RENDERPARM_SHADOW_MATRIX_0_X + i * 4 ), shadowWindowMVP[0], 4 );
 						}
@@ -2057,15 +2086,26 @@ void idRenderBackend::RenderInteractions( const drawSurf_t* surfList, const view
 					else
 					{
 						// spot light
+						if( r_useShadowAtlas.GetBool() && !vLight->IsSidePlaced( 0 ) )
+						{
+							SetVertexParms( ( renderParm_t )( RENDERPARM_SHADOW_MATRIX_0_X ), alwaysLitShadowMVP, 4 );
+						}
+						else
+						{
+							const int drawnRes = ( vLight->imageSize.x > 0 )
+												 ? vLight->imageSize.x
+												 : ( ( vLight->shadowLOD >= 0 && vLight->shadowLOD < MAX_SHADOWMAP_RESOLUTIONS ) ? shadowMapResolutions[vLight->shadowLOD] : 0 );
+							const float tanHalfFov = R_LocalShadowTanHalfFov( vLight, viewDef );
 
-						idRenderMatrix modelToShadowMatrix;
-						idRenderMatrix::Multiply( vLight->shadowV[0], modelMatrix, modelToShadowMatrix );
+							idRenderMatrix modelToShadowMatrix;
+							idRenderMatrix::Multiply( vLight->shadowV[0], modelMatrix, modelToShadowMatrix );
 
-						idRenderMatrix shadowClipMVP;
-						idRenderMatrix::Multiply( vLight->shadowP[0], modelToShadowMatrix, shadowClipMVP );
-						R_SoftShadowDepthShift( shadowClipMVP[2], shadowClipMVP[3], vLight->shadowSoftHalvings );		// TRACK J ( WP-J10 ): a softened light's receivers nearer
+							idRenderMatrix shadowClipMVP;
+							idRenderMatrix::Multiply( vLight->shadowP[0], modelToShadowMatrix, shadowClipMVP );
+							R_LocalShadowDepthShift( shadowClipMVP[2], shadowClipMVP[3], drawnRes, tanHalfFov, vLight->shadowSoftHalvings );
 
-						SetVertexParms( ( renderParm_t )( RENDERPARM_SHADOW_MATRIX_0_X ), shadowClipMVP[0], 4 );
+							SetVertexParms( ( renderParm_t )( RENDERPARM_SHADOW_MATRIX_0_X ), shadowClipMVP[0], 4 );
+						}
 					}
 				}
 				// RB end

@@ -1242,15 +1242,30 @@ static void R_LightListFlattenRecord( const viewLight_t* vLight, uint32 flags, i
 	// xy = optional dynamic PCF sample count override and 1 / sqrt( samples ) when RL_DYNSHADOW_FAST_PCF is set
 	float dynSamples = 0.0f;
 	float dynInvSqrtSamples = 0.0f;
+	const int baseSamples = idMath::ClampInt( 1, 64, r_shadowMapSamples.GetInteger() );
+	int cappedSamples = baseSamples;
 	if( ( light->parms.dynamicShadowFlags & RL_DYNSHADOW_FAST_PCF ) != 0 )
 	{
-		const int baseSamples = idMath::ClampInt( 1, 64, r_shadowMapSamples.GetInteger() );
 		const int dynCap = r_dynamicShadowSamples.GetInteger();
-		if( dynCap > 0 && dynCap < baseSamples )
+		if( dynCap > 0 && dynCap < cappedSamples )
 		{
-			dynSamples = ( float )dynCap;
-			dynInvSqrtSamples = idMath::InvSqrt( dynSamples );
+			cappedSamples = dynCap;
 		}
+	}
+	// WP-RR3 (T1.5): scale PCF tap count by picked resolution (preserving full taps on close-up softened lights)
+	if( r_shadowLodTapScale.GetBool() && !vLight->parallel && vLight->shadowLOD >= 0 && vLight->shadowLOD < MAX_SHADOWMAP_RESOLUTIONS )
+	{
+		const int pickedRes = shadowMapResolutions[vLight->shadowLOD] << Min( ( int )vLight->shadowSoftHalvings, 4 );
+		const int lodCap = ( pickedRes <= 128 ) ? 4 : ( ( pickedRes <= 256 ) ? 8 : cappedSamples );
+		if( lodCap < cappedSamples )
+		{
+			cappedSamples = lodCap;
+		}
+	}
+	if( cappedSamples < baseSamples )
+	{
+		dynSamples = ( float )cappedSamples;
+		dynInvSqrtSamples = idMath::InvSqrt( dynSamples );
 	}
 	rec.spotDir.Set( dynSamples, dynInvSqrtSamples, 1.0f, vLight->ShadowStepScale() );
 	rec.shadowRow = -1;
