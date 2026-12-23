@@ -192,14 +192,16 @@ void idSmokeParticles::FreeSmokes()
 			next = smoke->next;
 
 			float frac;
+			// WP-RR8 (T1.2): keep at least 16 ms (~1 60 Hz frame) minimum display persistence for short muzzle/spark bursts at 120-360+ Hz
+			const float minParticleLifeMs = Max( stage->particleLife * 1000.0f, 16.0f );
 
 			if( smoke->timeGroup )
 			{
-				frac = ( float )( gameLocal.fast.time - smoke->privateStartTime ) / ( stage->particleLife * 1000 );
+				frac = ( float )( gameLocal.fast.time - smoke->privateStartTime ) / minParticleLifeMs;
 			}
 			else
 			{
-				frac = ( float )( gameLocal.slow.time - smoke->privateStartTime ) / ( stage->particleLife * 1000 );
+				frac = ( float )( gameLocal.slow.time - smoke->privateStartTime ) / minParticleLifeMs;
 			}
 			if( frac >= 1.0f )
 			{

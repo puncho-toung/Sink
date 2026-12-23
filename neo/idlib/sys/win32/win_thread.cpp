@@ -40,6 +40,93 @@ If you have questions concerning this license or the applicable additional terms
 	#define STACK_SIZE_PARAM_IS_A_RESERVATION 0x00010000
 #endif
 
+// WP-RR8 (T1.6): Dynamic Win10/11 EcoQoS opt-out and WaitOnAddress resolution.
+// Resolved dynamically so idlib/rbdmap do not require linking Synchronization.lib and stay
+// clean across Windows SDK versions.
+typedef struct rr8_THREAD_POWER_THROTTLING_STATE
+{
+	ULONG Version;
+	ULONG ControlMask;
+	ULONG StateMask;
+} rr8_THREAD_POWER_THROTTLING_STATE;
+
+static const DWORD RR8_ThreadPowerThrottling = 3; // THREAD_INFORMATION_CLASS::ThreadPowerThrottling
+static const ULONG RR8_THREAD_POWER_THROTTLING_CURRENT_VERSION = 1;
+static const ULONG RR8_THREAD_POWER_THROTTLING_EXECUTION_SPEED = 0x1;
+
+typedef BOOL ( WINAPI* PFN_SetThreadInformation )( HANDLE, DWORD, LPVOID, DWORD );
+typedef BOOL ( WINAPI* PFN_WaitOnAddress )( volatile VOID*, PVOID, SIZE_T, DWORD );
+typedef VOID ( WINAPI* PFN_WakeByAddressSingle )( PVOID );
+typedef VOID ( WINAPI* PFN_WakeByAddressAll )( PVOID );
+
+static INIT_ONCE					g_winThreadApiOnce = INIT_ONCE_STATIC_INIT;
+static PFN_SetThreadInformation		g_pSetThreadInformation = NULL;
+static PFN_WaitOnAddress			g_pWaitOnAddress = NULL;
+static PFN_WakeByAddressSingle		g_pWakeByAddressSingle = NULL;
+static PFN_WakeByAddressAll			g_pWakeByAddressAll = NULL;
+static bool							g_hasWaitOnAddress = false;
+static bool							g_enableSignalSpin = false;
+static LARGE_INTEGER				g_qpcFreq = {};
+
+static BOOL CALLBACK InitWinThreadApisOnce( PINIT_ONCE, PVOID, PVOID* )
+{
+	QueryPerformanceFrequency( &g_qpcFreq );
+
+	SYSTEM_INFO sysInfo = {};
+	GetSystemInfo( &sysInfo );
+	g_enableSignalSpin = ( sysInfo.dwNumberOfProcessors >= 8 );
+
+	HMODULE hKernel32 = GetModuleHandleA( "kernel32.dll" );
+	if( hKernel32 != NULL )
+	{
+		g_pSetThreadInformation = ( PFN_SetThreadInformation )GetProcAddress( hKernel32, "SetThreadInformation" );
+	}
+
+	HMODULE hSynch = GetModuleHandleA( "kernelbase.dll" );
+	if( hSynch != NULL )
+	{
+		g_pWaitOnAddress = ( PFN_WaitOnAddress )GetProcAddress( hSynch, "WaitOnAddress" );
+		g_pWakeByAddressSingle = ( PFN_WakeByAddressSingle )GetProcAddress( hSynch, "WakeByAddressSingle" );
+		g_pWakeByAddressAll = ( PFN_WakeByAddressAll )GetProcAddress( hSynch, "WakeByAddressAll" );
+	}
+	if( g_pWaitOnAddress == NULL || g_pWakeByAddressSingle == NULL || g_pWakeByAddressAll == NULL )
+	{
+		HMODULE hApiSet = LoadLibraryA( "api-ms-win-core-synch-l1-2-0.dll" );
+		if( hApiSet != NULL )
+		{
+			g_pWaitOnAddress = ( PFN_WaitOnAddress )GetProcAddress( hApiSet, "WaitOnAddress" );
+			g_pWakeByAddressSingle = ( PFN_WakeByAddressSingle )GetProcAddress( hApiSet, "WakeByAddressSingle" );
+			g_pWakeByAddressAll = ( PFN_WakeByAddressAll )GetProcAddress( hApiSet, "WakeByAddressAll" );
+		}
+	}
+	g_hasWaitOnAddress = ( g_pWaitOnAddress != NULL && g_pWakeByAddressSingle != NULL && g_pWakeByAddressAll != NULL );
+	return TRUE;
+}
+
+static ID_INLINE void InitWinThreadApis()
+{
+	InitOnceExecuteOnce( &g_winThreadApiOnce, InitWinThreadApisOnce, NULL, NULL );
+}
+
+static void Sys_DisableThreadEcoQoS( HANDLE hThread )
+{
+	InitWinThreadApis();
+	if( g_pSetThreadInformation == NULL || hThread == NULL )
+	{
+		return;
+	}
+	rr8_THREAD_POWER_THROTTLING_STATE throttling;
+	throttling.Version = RR8_THREAD_POWER_THROTTLING_CURRENT_VERSION;
+	throttling.ControlMask = RR8_THREAD_POWER_THROTTLING_EXECUTION_SPEED;
+	throttling.StateMask = 0; // Explicitly opt out of EcoQoS throttling; never hard-pin core affinity.
+	g_pSetThreadInformation( hThread, RR8_ThreadPowerThrottling, &throttling, sizeof( throttling ) );
+}
+
+void Sys_DisableCurrentThreadEcoQoS()
+{
+	Sys_DisableThreadEcoQoS( GetCurrentThread() );
+}
+
 typedef struct tagTHREADNAME_INFO
 {
 	DWORD dwType;		// Must be 0x1000.
@@ -140,6 +227,14 @@ uintptr_t Sys_CreateThread( xthread_t function, void* parms, xthreadPriority pri
 		SetThreadPriority( ( HANDLE )handle, THREAD_PRIORITY_LOWEST );
 	}
 
+	// WP-RR8 (T1.6): Opt frame-critical threads (NORMAL+ workers and Game/Draw) out of Win11 EcoQoS
+	// execution-speed throttling without hard-pinning P/E core affinity masks. Background pools
+	// (e.g. JOBLIST_BACKGROUND / JLBkg_*) remain BELOW_NORMAL and EcoQoS-eligible.
+	if( priority >= THREAD_NORMAL || ( name != NULL && idStr::Cmp( name, "Game/Draw" ) == 0 ) )
+	{
+		Sys_DisableThreadEcoQoS( handle );
+	}
+
 	// Under Windows, we don't set the thread affinity and let the OS deal with scheduling
 
 	return ( uintptr_t )handle;
@@ -189,6 +284,25 @@ void Sys_Yield()
 ================================================================================================
 */
 
+struct alignas( 64 ) winSignalState_t
+{
+	volatile LONG	state;				// 0 = nonsignaled, 1 = signaled
+	volatile LONG	waiters;			// threads currently registered to sleep in WaitOnAddress
+	bool			manualReset;
+	bool			useWaitOnAddress;
+	HANDLE			fallbackEvent;
+};
+
+static_assert( sizeof( winSignalState_t ) <= 64, "winSignalState_t must fit inside one 64-byte cache line" );
+static_assert( sizeof( signalHandle_t ) >= 128, "signalHandle_t must hold a 64-byte-aligned winSignalState_t" );
+
+static ID_INLINE winSignalState_t* GetWinSignalState( signalHandle_t& handle )
+{
+	const uintptr_t raw = reinterpret_cast< uintptr_t >( handle.storage );
+	const uintptr_t aligned = ( raw + 63u ) & ~static_cast< uintptr_t >( 63u );
+	return reinterpret_cast< winSignalState_t* >( aligned );
+}
+
 /*
 ========================
 Sys_SignalCreate
@@ -196,7 +310,14 @@ Sys_SignalCreate
 */
 void Sys_SignalCreate( signalHandle_t& handle, bool manualReset )
 {
-	handle = CreateEvent( NULL, manualReset, FALSE, NULL );
+	InitWinThreadApis();
+	memset( handle.storage, 0, sizeof( handle.storage ) );
+	winSignalState_t* s = GetWinSignalState( handle );
+	s->state = 0;
+	s->waiters = 0;
+	s->manualReset = manualReset;
+	s->useWaitOnAddress = g_hasWaitOnAddress;
+	s->fallbackEvent = g_hasWaitOnAddress ? NULL : CreateEvent( NULL, manualReset, FALSE, NULL );
 }
 
 /*
@@ -206,7 +327,14 @@ Sys_SignalDestroy
 */
 void Sys_SignalDestroy( signalHandle_t& handle )
 {
-	CloseHandle( handle );
+	winSignalState_t* s = GetWinSignalState( handle );
+	if( s->fallbackEvent != NULL )
+	{
+		CloseHandle( s->fallbackEvent );
+		s->fallbackEvent = NULL;
+	}
+	s->state = 0;
+	s->waiters = 0;
 }
 
 /*
@@ -216,7 +344,25 @@ Sys_SignalRaise
 */
 void Sys_SignalRaise( signalHandle_t& handle )
 {
-	SetEvent( handle );
+	winSignalState_t* s = GetWinSignalState( handle );
+	if( !s->useWaitOnAddress )
+	{
+		SetEvent( s->fallbackEvent );
+		return;
+	}
+
+	InterlockedExchange( &s->state, 1 );
+	if( InterlockedCompareExchange( &s->waiters, 0, 0 ) > 0 )
+	{
+		if( s->manualReset )
+		{
+			g_pWakeByAddressAll( const_cast< LONG* >( &s->state ) );
+		}
+		else
+		{
+			g_pWakeByAddressSingle( const_cast< LONG* >( &s->state ) );
+		}
+	}
 }
 
 /*
@@ -226,8 +372,14 @@ Sys_SignalClear
 */
 void Sys_SignalClear( signalHandle_t& handle )
 {
-	// events are created as auto-reset so this should never be needed
-	ResetEvent( handle );
+	winSignalState_t* s = GetWinSignalState( handle );
+	if( !s->useWaitOnAddress )
+	{
+		ResetEvent( s->fallbackEvent );
+		return;
+	}
+
+	InterlockedExchange( &s->state, 0 );
 }
 
 /*
@@ -237,9 +389,145 @@ Sys_SignalWait
 */
 bool Sys_SignalWait( signalHandle_t& handle, int timeout )
 {
-	DWORD result = WaitForSingleObject( handle, timeout == idSysSignal::WAIT_INFINITE ? INFINITE : timeout );
-	assert( result == WAIT_OBJECT_0 || ( timeout != idSysSignal::WAIT_INFINITE && result == WAIT_TIMEOUT ) );
-	return ( result == WAIT_OBJECT_0 );
+	winSignalState_t* s = GetWinSignalState( handle );
+	if( !s->useWaitOnAddress )
+	{
+		DWORD result = WaitForSingleObject( s->fallbackEvent, timeout == idSysSignal::WAIT_INFINITE ? INFINITE : timeout );
+		assert( result == WAIT_OBJECT_0 || ( timeout != idSysSignal::WAIT_INFINITE && result == WAIT_TIMEOUT ) );
+		return ( result == WAIT_OBJECT_0 );
+	}
+
+	// Fast user-space acquire path (zero kernel transitions).
+	if( s->manualReset )
+	{
+		if( InterlockedCompareExchange( &s->state, 0, 0 ) != 0 )
+		{
+			return true;
+		}
+	}
+	else
+	{
+		if( InterlockedCompareExchange( &s->state, 0, 1 ) == 1 )
+		{
+			return true;
+		}
+	}
+
+	if( timeout == 0 )
+	{
+		return false;
+	}
+
+	// Short user-space spin on >= 8 logical core systems to absorb sub-microsecond job-wakeup latency.
+	if( g_enableSignalSpin )
+	{
+		for( int spin = 0; spin < 100; spin++ )
+		{
+			if( s->state != 0 )
+			{
+				if( s->manualReset )
+				{
+					if( InterlockedCompareExchange( &s->state, 0, 0 ) != 0 )
+					{
+						return true;
+					}
+				}
+				else
+				{
+					if( InterlockedCompareExchange( &s->state, 0, 1 ) == 1 )
+					{
+						return true;
+					}
+				}
+			}
+			YieldProcessor();
+		}
+	}
+
+	const bool infinite = ( timeout == idSysSignal::WAIT_INFINITE || timeout < 0 );
+	LONGLONG deadlineTicks = 0;
+	if( !infinite && g_qpcFreq.QuadPart > 0 )
+	{
+		LARGE_INTEGER now = {};
+		QueryPerformanceCounter( &now );
+		deadlineTicks = now.QuadPart + ( ( LONGLONG )timeout * g_qpcFreq.QuadPart ) / 1000LL;
+	}
+
+	for( ;; )
+	{
+		// Dekker publish: increment waiters with full fence before re-checking state.
+		InterlockedIncrement( &s->waiters );
+		bool acquired = false;
+		if( s->manualReset )
+		{
+			acquired = ( InterlockedCompareExchange( &s->state, 0, 0 ) != 0 );
+		}
+		else
+		{
+			acquired = ( InterlockedCompareExchange( &s->state, 0, 1 ) == 1 );
+		}
+		if( acquired )
+		{
+			InterlockedDecrement( &s->waiters );
+			return true;
+		}
+
+		DWORD waitMs = INFINITE;
+		if( !infinite )
+		{
+			if( g_qpcFreq.QuadPart > 0 )
+			{
+				LARGE_INTEGER now = {};
+				QueryPerformanceCounter( &now );
+				const LONGLONG remTicks = deadlineTicks - now.QuadPart;
+				if( remTicks <= 0 )
+				{
+					InterlockedDecrement( &s->waiters );
+					return false;
+				}
+				const LONGLONG remMs = ( remTicks * 1000LL + g_qpcFreq.QuadPart - 1LL ) / g_qpcFreq.QuadPart;
+				waitMs = ( remMs > ( LONGLONG )0xFFFFFFFEu ) ? 0xFFFFFFFEu : static_cast< DWORD >( remMs );
+			}
+			else
+			{
+				waitMs = static_cast< DWORD >( timeout );
+			}
+		}
+
+		LONG expected = 0;
+		const BOOL ok = g_pWaitOnAddress( &s->state, &expected, sizeof( LONG ), waitMs );
+		const DWORD err = ok ? ERROR_SUCCESS : GetLastError();
+		InterlockedDecrement( &s->waiters );
+
+		if( s->manualReset )
+		{
+			if( InterlockedCompareExchange( &s->state, 0, 0 ) != 0 )
+			{
+				return true;
+			}
+		}
+		else
+		{
+			if( InterlockedCompareExchange( &s->state, 0, 1 ) == 1 )
+			{
+				return true;
+			}
+		}
+
+		if( !infinite && !ok && err == ERROR_TIMEOUT )
+		{
+			if( g_qpcFreq.QuadPart <= 0 )
+			{
+				return false;
+			}
+			LARGE_INTEGER now = {};
+			QueryPerformanceCounter( &now );
+			if( now.QuadPart >= deadlineTicks )
+			{
+				return false;
+			}
+		}
+	}
 }
 
 /*

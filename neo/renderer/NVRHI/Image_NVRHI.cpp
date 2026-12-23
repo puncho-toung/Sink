@@ -657,6 +657,10 @@ void idImage::AllocImage()
 
 		VkResult result = vmaCreateImage( m_VmaAllocator, &imageCreateInfo, &allocCreateInfo, &image, &allocation, NULL );
 		assert( result == VK_SUCCESS );
+		if( result == VK_SUCCESS )
+		{
+			R_NoteVmaAlloc();
+		}
 
 		texture = deviceManager->GetDevice()->createHandleForNativeTexture( nvrhi::ObjectTypes::VK_Image, image, textureDesc );
 	}
@@ -667,6 +671,10 @@ void idImage::AllocImage()
 	}
 
 	assert( texture );
+	if( texture )
+	{
+		R_NoteGpuTexAlloc();
+	}
 }
 
 /*

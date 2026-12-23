@@ -2258,6 +2258,9 @@ int WINAPI WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 	// DG: tell Windows 8+ we're high dpi aware, otherwise display scaling screws up the game
 	Sys_SetDPIAwareness();
 
+	// WP-RR8 (T1.6): Opt the main thread out of Win11 EcoQoS execution-speed throttling.
+	Sys_DisableCurrentThreadEcoQoS();
+
 	// Setting memory allocators
 #if USE_OPTICK
 	OPTICK_SET_MEMORY_ALLOCATOR(

@@ -120,7 +120,8 @@ const char* jobNames[] =
 	ASSERT_ENUM_STRING( JOBLIST_RENDERER_BACKEND,	1 ),
 	"joblist2", "joblist3", "joblist4", "joblist5", "joblist6", "joblist7", "joblist8",
 	ASSERT_ENUM_STRING( JOBLIST_UTILITY,			9 ),
-	"joblist10", "joblist11", "joblist12", "joblist13", "joblist14", "joblist15",
+	ASSERT_ENUM_STRING( JOBLIST_BACKGROUND,			10 ),
+	"joblist11", "joblist12", "joblist13", "joblist14", "joblist15",
 	"joblist16", "joblist17", "joblist18", "joblist19", "joblist20", "joblist21", "joblist22", "joblist23",
 	"joblist24", "joblist25", "joblist26", "joblist27", "joblist28", "joblist29", "joblist30", "joblist31"
 };
@@ -228,6 +229,14 @@ idParallelJobList_Threads
 */
 
 static idCVar jobs_longJobMicroSec( "jobs_longJobMicroSec", "10000", CVAR_INTEGER, "print a warning for jobs that take more than this number of microseconds" );
+
+// WP-RR8 (T1.12): Monotonic frontend wait counter for always-armed hitch autopsy.
+static std::atomic<uint64> g_frontendJobWaitUs( 0 );
+
+uint64 ParallelJob_GetFrontendWaitMicroSec()
+{
+	return g_frontendJobWaitUs.load( std::memory_order_relaxed );
+}
 
 
 //puncho - C1a: copying is only used by idList growth while the list is unsubmitted.
@@ -704,6 +713,10 @@ void idParallelJobList_Threads::Wait()
 
 		uint64 waitEnd = Sys_Microseconds();
 		deferredThreadStats.waitTime = waited ? ( waitEnd - waitStart ) : 0;
+		if( waited && listId == JOBLIST_RENDERER_FRONTEND )
+		{
+			g_frontendJobWaitUs.fetch_add( deferredThreadStats.waitTime, std::memory_order_relaxed );
+		}
 	}
 	//puncho - C1a: every accepted visitor has published its statistics before the drain.
 	deferredThreadStats.startTime = startTime.load( std::memory_order_acquire );
@@ -955,7 +968,8 @@ int idParallelJobList_Threads::RunJobsInternal( unsigned int threadNum, threadJo
 			if( jobs_longJobMicroSec.GetInteger() > 0 )
 			{
 				if( jobEnd - jobStart > jobs_longJobMicroSec.GetInteger()
-						&& GetId() != JOBLIST_UTILITY )
+						&& GetId() != JOBLIST_UTILITY
+						&& GetId() != JOBLIST_BACKGROUND )
 				{
 					//puncho - C1a: diagnostics belong to this callback, not shared globals.
 					const float longJobTime = ( jobEnd - jobStart ) * ( 1.0f / 1000.0f );
@@ -1300,13 +1314,13 @@ struct threadJobList_t
 
 static idCVar jobs_prioritize( "jobs_prioritize", "1", CVAR_BOOL | CVAR_NOCHEAT, "prioritize job lists" );
 
-class idJobThread : public idSysThread
+class alignas( 64 ) idJobThread : public idSysThread
 {
 public:
 	idJobThread();
 	~idJobThread();
 
-	void						Start( core_t core, unsigned int threadNum );
+	void						Start( core_t core, unsigned int threadNum, xthreadPriority priority = THREAD_NORMAL, const char* namePrefix = "JLProc" );
 
 	void						AddJobList( idParallelJobList_Threads* jobList );
 
@@ -1350,7 +1364,7 @@ idJobThread::~idJobThread()
 idJobThread::Start
 ========================
 */
-void idJobThread::Start( core_t core, unsigned int threadNum )
+void idJobThread::Start( core_t core, unsigned int threadNum, xthreadPriority priority, const char* namePrefix )
 {
 	this->threadNum = threadNum;
 	fpStateInitialized = false; //puncho - C1a: a restarted OS thread needs its own setup
@@ -1358,8 +1372,8 @@ void idJobThread::Start( core_t core, unsigned int threadNum )
 	// has a 15 (+ \0) char limit for threadnames.
 	// furthermore: va is not thread safe, use snPrintf instead
 	char name[16];
-	idStr::snPrintf( name, 16, "JLProc_%d", threadNum );
-	StartWorkerThread( name, core, THREAD_NORMAL, JOB_THREAD_STACK_SIZE );
+	idStr::snPrintf( name, sizeof( name ), "%s_%u", namePrefix, threadNum );
+	StartWorkerThread( name, core, priority, JOB_THREAD_STACK_SIZE );
 	// DG end
 }
 
@@ -1555,6 +1569,13 @@ static int ResolveJobThreads( int requested, int physicalCores )
 class idParallelJobManagerLocal : public idParallelJobManager
 {
 public:
+	idParallelJobManagerLocal() :
+		maxThreads( 0 ),
+		numBackgroundThreads( 0 ),
+		numPhysicalCpuCores( 0 ),
+		numLogicalCpuCores( 0 ),
+		numCpuPackages( 0 )
+	{}
 	virtual						~idParallelJobManagerLocal() {}
 
 	virtual void				Init();
@@ -1581,8 +1602,11 @@ public:
 	void						Submit( idParallelJobList_Threads* jobList, int parallelism );
 
 private:
-	idJobThread						threads[MAX_JOB_THREADS];
+	static const int				MAX_BACKGROUND_JOB_THREADS = 2;
+	alignas( 64 ) idJobThread		threads[MAX_JOB_THREADS];
+	alignas( 64 ) idJobThread		backgroundThreads[MAX_BACKGROUND_JOB_THREADS];
 	unsigned int					maxThreads;
+	int								numBackgroundThreads;
 	int								numPhysicalCpuCores;
 	int								numLogicalCpuCores;
 	int								numCpuPackages;
@@ -1617,14 +1641,23 @@ void idParallelJobManagerLocal::Init()
 	core_t cores[] = JOB_THREAD_CORES;
 	assert( sizeof( cores ) / sizeof( cores[0] ) >= MAX_JOB_THREADS );
 
-	for( int i = 0; i < MAX_JOB_THREADS; i++ )
-	{
-		threads[i].Start( cores[i], i );
-	}
 	Sys_CPUCount( numLogicalCpuCores, numPhysicalCpuCores, numCpuPackages );
 	//puncho - G1: topology resolution is init/cvar-change work, never per job.
 	maxThreads = ResolveJobThreads( jobs_numThreads.GetInteger(), numPhysicalCpuCores );
 	jobs_numThreads.ClearModified();
+
+	for( int i = 0; i < MAX_JOB_THREADS; i++ )
+	{
+		threads[i].Start( cores[i], i, THREAD_NORMAL, "JLProc" );
+	}
+
+	// WP-RR8 (T1.6): Dedicated 1-2 BELOW_NORMAL background workers for JOBLIST_BACKGROUND.
+	// JOBLIST_UTILITY remains on the full all-core worker pool (bakeEnvironmentProbes, bakeLightGrids, Pvs).
+	numBackgroundThreads = ( numPhysicalCpuCores >= 6 ) ? MAX_BACKGROUND_JOB_THREADS : 1;
+	for( int i = 0; i < numBackgroundThreads; i++ )
+	{
+		backgroundThreads[i].Start( CORE_ANY, i, THREAD_BELOW_NORMAL, "JLBkg" );
+	}
 }
 
 /*
@@ -1637,6 +1670,10 @@ void idParallelJobManagerLocal::Shutdown()
 	for( int i = 0; i < MAX_JOB_THREADS; i++ )
 	{
 		threads[i].StopThread();
+	}
+	for( int i = 0; i < numBackgroundThreads; i++ )
+	{
+		backgroundThreads[i].StopThread();
 	}
 }
 
@@ -1683,6 +1720,10 @@ void idParallelJobManagerLocal::FreeJobList( idParallelJobList* jobList )
 	for( int i = 0; i < MAX_JOB_THREADS; i++ )
 	{
 		threads[i].WaitForThread();
+	}
+	for( int i = 0; i < numBackgroundThreads; i++ )
+	{
+		backgroundThreads[i].WaitForThread();
 	}
 	int index = jobLists.FindIndex( jobList );
 	assert( index >= 0 && jobLists[index] == jobList );
@@ -1769,6 +1810,32 @@ idParallelJobManagerLocal::Submit
 */
 void idParallelJobManagerLocal::Submit( idParallelJobList_Threads* jobList, int parallelism )
 {
+	if( jobList->GetId() == JOBLIST_BACKGROUND )
+	{
+		int bgThreads = numBackgroundThreads;
+		if( parallelism == 0 )
+		{
+			bgThreads = 0;
+		}
+		else if( parallelism > 0 )
+		{
+			bgThreads = Min( parallelism, numBackgroundThreads );
+		}
+		if( bgThreads <= 0 )
+		{
+			threadJobListState_t state( jobList->GetVersion() );
+			jobList->RunJobs( 0, state, false );
+			return;
+		}
+		bgThreads = Min( bgThreads, jobList->GetNumRealJobs() );
+		for( int i = 0; i < bgThreads; i++ )
+		{
+			backgroundThreads[i].AddJobList( jobList );
+			backgroundThreads[i].SignalWork();
+		}
+		return;
+	}
+
 	if( jobs_numThreads.IsModified() )
 	{
 		maxThreads = ResolveJobThreads( jobs_numThreads.GetInteger(), numPhysicalCpuCores ); //puncho - G1

@@ -54,6 +54,8 @@ struct DeviceCreationParameters
 	uint32_t backBufferHeight = 720;
 	uint32_t backBufferSampleCount = 1;  // optional HDR Framebuffer MSAA
 	uint32_t refreshRate = 0;
+	uint32_t refreshRateNumerator = 0;		// WP-RR8 (T1.4): exact rational refresh rate numerator
+	uint32_t refreshRateDenominator = 1;	// WP-RR8 (T1.4): exact rational refresh rate denominator
 	uint32_t swapChainBufferCount = NUM_FRAME_DATA;	// SRS - default matches GPU frames, can be overridden by renderer
 	nvrhi::Format swapChainFormat = nvrhi::Format::RGBA8_UNORM; // RB: don't do the sRGB gamma ramp with the swapchain
 	uint32_t swapChainSampleCount = 1;
@@ -253,6 +255,10 @@ public:
 	{
 		m_RequestedVSync = vsyncMode; /* will be processed later */
 	}
+	virtual bool NeedsSwapChainRecreate() const
+	{
+		return false;
+	}
 	virtual void ReportLiveObjects() {}
 
 	[[nodiscard]] uint32_t GetFrameIndex() const
@@ -349,5 +355,7 @@ private:
 
 	std::string m_WindowTitle;
 };
+
+extern idCVar r_vrrPacing;
 
 #endif

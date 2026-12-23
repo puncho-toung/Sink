@@ -1727,7 +1727,9 @@ void idWeapon::MuzzleFlashLight()
 	worldMuzzleFlash.shaderParms[ SHADERPARM_DIVERSITY ]	= renderEntity.shaderParms[ SHADERPARM_DIVERSITY ];
 
 	// the light will be removed at this time
-	muzzleFlashEnd = gameLocal.time + flashTime;
+	// WP-RR8 (T1.2): ensure transient muzzle flashes keep at least 16 ms (~1 60 Hz frame) of display persistence at 120-360+ Hz
+	const int effectiveFlashMs = ( !lightOn && flashTime > 0 && flashTime < 16 ) ? 16 : flashTime;
+	muzzleFlashEnd = gameLocal.time + effectiveFlashMs;
 
 	if( muzzleFlashHandle != -1 )
 	{

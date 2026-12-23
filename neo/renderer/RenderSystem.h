@@ -451,6 +451,9 @@ struct glconfig_t
 	int					nativeScreenHeight; // this is the native screen height resolution of the renderer
 
 	int					displayFrequency;
+	uint32				displayRefreshNumerator;	// WP-RR8 (T1.4): exact rational refresh numerator (e.g. 60000, 144000)
+	uint32				displayRefreshDenominator;	// WP-RR8 (T1.4): exact rational refresh denominator (e.g. 1001, 1000)
+	bool				displayIsVRR;				// WP-RR8 (T1.4): true when display is classified/forced as VRR
 
 	int					isFullscreen;					// monitor number
 	int					multisamples;
@@ -726,5 +729,21 @@ struct skinInstScope_t
 	}
 };
 // ---- END WP-U0 ----
+
+// ---- WP-RR8 (T1.12): always-armed hitch counter-delta autopsy counters ----
+struct renderHitchCounters_t
+{
+	uint64	pipelineCompiles;
+	uint64	pipelineCompileUs;
+	uint64	imageLoadBytes;
+	uint64	vmaAllocs;
+	uint64	gpuTexAllocs;
+};
+
+void	R_GetHitchCounters( renderHitchCounters_t& out );
+void	R_NotePipelineCompile( uint64 compileUs );
+void	R_NoteVmaAlloc();
+void	R_NoteGpuTexAlloc();
+// ---- END WP-RR8 ----
 
 #endif /* !__RENDERER_H__ */

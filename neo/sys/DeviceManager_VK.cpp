@@ -67,6 +67,9 @@
 idCVar r_vkPreferFastSync( "r_vkPreferFastSync", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL | CVAR_NEW, "Prefer Fast Sync/no-tearing in place of VSync off/tearing" );
 idCVar r_vkUsePushConstants( "r_vkUsePushConstants", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_INIT | CVAR_NEW, "Use push constants for Vulkan renderer" );
 
+extern idCVar com_noSleep;
+extern idCVar com_fixedTic;
+
 // Define the Vulkan dynamic dispatcher - this needs to occur in exactly one cpp file in the program.
 VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
 
@@ -384,6 +387,50 @@ private:
 	bool enablePModeMailbox = false;		// r_swapInterval = 0 (defaults to eImmediate if not available)
 	bool enablePModeImmediate = false;		// r_swapInterval = 0 (defaults to eFifo if not available)
 	bool enablePModeFifoRelaxed = false;	// r_swapInterval = 1 (defaults to eFifo if not available)
+	vk::PresentModeKHR m_ActivePresentMode = vk::PresentModeKHR::eFifo;
+
+	vk::PresentModeKHR ChoosePresentMode( int vsyncMode ) const
+	{
+		switch( vsyncMode )
+		{
+			case 0:
+			{
+				bool preferMailbox = enablePModeMailbox && r_vkPreferFastSync.GetBool();
+				const int vrrMode = r_vrrPacing.GetInteger();
+				if( vrrMode > 0 )
+				{
+					// WP-RR8 (T1.4): eImmediate for uncapped & VRR-paced modes; eMailbox for fixed-refresh paced modes
+					const bool isVrr = ( vrrMode == 2 ) || ( vrrMode == 1 && glConfig.displayIsVRR );
+					const bool isUncapped = com_noSleep.GetBool() || ( com_fixedTic.GetInteger() > 0 );
+					if( isVrr || isUncapped )
+					{
+						preferMailbox = false;
+					}
+					else
+					{
+						preferMailbox = enablePModeMailbox;
+					}
+				}
+				return preferMailbox ? vk::PresentModeKHR::eMailbox :
+					   ( enablePModeImmediate ? vk::PresentModeKHR::eImmediate :
+						 ( enablePModeMailbox ? vk::PresentModeKHR::eMailbox : vk::PresentModeKHR::eFifo ) );
+			}
+			case 1:
+				return enablePModeFifoRelaxed ? vk::PresentModeKHR::eFifoRelaxed : vk::PresentModeKHR::eFifo;
+			case 2:
+			default:
+				return vk::PresentModeKHR::eFifo;	// eFifo always supported according to Vulkan spec
+		}
+	}
+
+	bool NeedsSwapChainRecreate() const override
+	{
+		if( !m_SwapChain )
+		{
+			return false;
+		}
+		return ChoosePresentMode( m_RequestedVSync ) != m_ActivePresentMode;
+	}
 
 	// SRS - flag indicating support for presentation timing via VK_GOOGLE_display_timing extension
 	bool displayTimingEnabled = false;
@@ -1381,21 +1428,9 @@ bool DeviceManager_VK::createSwapChain()
 
 	const bool enableSwapChainSharing = queues.size() > 1;
 
-	// SRS/rg3 - set up Vulkan present mode based on vsync setting and available surface features
-	vk::PresentModeKHR presentMode;
-	switch( m_DeviceParams.vsyncEnabled )
-	{
-		case 0:
-			presentMode = enablePModeMailbox && r_vkPreferFastSync.GetBool() ? vk::PresentModeKHR::eMailbox :
-						  ( enablePModeImmediate ? vk::PresentModeKHR::eImmediate : vk::PresentModeKHR::eFifo );
-			break;
-		case 1:
-			presentMode = enablePModeFifoRelaxed ? vk::PresentModeKHR::eFifoRelaxed : vk::PresentModeKHR::eFifo;
-			break;
-		case 2:
-		default:
-			presentMode = vk::PresentModeKHR::eFifo;	// eFifo always supported according to Vulkan spec
-	}
+	// SRS/rg3 + WP-RR8 (T1.4): set up Vulkan present mode based on vsync setting, VRR state, and surface features
+	const vk::PresentModeKHR presentMode = ChoosePresentMode( m_DeviceParams.vsyncEnabled );
+	m_ActivePresentMode = presentMode;
 
 	auto desc = vk::SwapchainCreateInfoKHR()
 				.setSurface( m_WindowSurface )

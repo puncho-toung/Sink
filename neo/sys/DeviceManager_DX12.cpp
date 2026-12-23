@@ -51,6 +51,9 @@ idCVar r_graphicsAdapter( "r_graphicsAdapter", "", CVAR_RENDERER | CVAR_INIT | C
 idCVar r_dxMaxFrameLatency( "r_dxMaxFrameLatency", "2", CVAR_RENDERER | CVAR_INIT | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NEW, "Maximum frame latency for DXGI swap chains (DX12 only)", 0, NUM_FRAME_DATA );
 idCVar r_dxUsePushConstants( "r_dxUsePushConstants", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_INIT | CVAR_NEW, "Use D3D12 root constants / push constants for DX12 renderer" );
 
+extern idCVar com_noSleep;
+extern idCVar com_fixedTic;
+
 class DeviceManager_DX12 : public DeviceManager
 {
 	RefCountPtr<ID3D12Device>                   m_Device12;
@@ -440,8 +443,17 @@ bool DeviceManager_DX12::CreateDeviceAndSwapChain()
 	}
 
 	m_FullScreenDesc = {};
-	m_FullScreenDesc.RefreshRate.Numerator = m_DeviceParams.refreshRate;
-	m_FullScreenDesc.RefreshRate.Denominator = 1;
+	// WP-RR8 (T1.4): preserve exact rational refresh rate (e.g. 60000/1001, 144000/1000) from QueryDisplayConfig
+	if( m_DeviceParams.refreshRateNumerator > 0 && m_DeviceParams.refreshRateDenominator > 0 )
+	{
+		m_FullScreenDesc.RefreshRate.Numerator = m_DeviceParams.refreshRateNumerator;
+		m_FullScreenDesc.RefreshRate.Denominator = m_DeviceParams.refreshRateDenominator;
+	}
+	else
+	{
+		m_FullScreenDesc.RefreshRate.Numerator = m_DeviceParams.refreshRate;
+		m_FullScreenDesc.RefreshRate.Denominator = 1;
+	}
 	m_FullScreenDesc.ScanlineOrdering = DXGI_MODE_SCANLINE_ORDER_PROGRESSIVE;
 	m_FullScreenDesc.Scaling = DXGI_MODE_SCALING_UNSPECIFIED;
 	m_FullScreenDesc.Windowed = !m_DeviceParams.startFullscreen;
@@ -735,9 +747,23 @@ void DeviceManager_DX12::Present()
 	UINT presentFlags = 0;
 
 	// SRS - DXGI docs say fullscreen must be disabled for unlocked fps/tear, but this does not seem to be true
+	// WP-RR8 (T1.4): use DXGI_PRESENT_ALLOW_TEARING for uncapped & VRR-paced modes; omit for fixed-refresh paced modes (DWM mailbox-style non-tearing flip)
 	if( m_DeviceParams.vsyncEnabled == 0 && m_TearingSupported ) //&& !glConfig.isFullscreen )
 	{
-		presentFlags |= DXGI_PRESENT_ALLOW_TEARING;
+		const int vrrMode = r_vrrPacing.GetInteger();
+		if( vrrMode == 0 )
+		{
+			presentFlags |= DXGI_PRESENT_ALLOW_TEARING;
+		}
+		else
+		{
+			const bool isVrr = ( vrrMode == 2 ) || ( vrrMode == 1 && glConfig.displayIsVRR );
+			const bool isUncapped = com_noSleep.GetBool() || ( com_fixedTic.GetInteger() > 0 );
+			if( isVrr || isUncapped )
+			{
+				presentFlags |= DXGI_PRESENT_ALLOW_TEARING;
+			}
+		}
 	}
 
 	OPTICK_GPU_FLIP( m_SwapChain.Get(), idLib::frameNumber - 1 );

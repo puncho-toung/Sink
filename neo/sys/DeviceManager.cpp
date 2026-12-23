@@ -37,6 +37,9 @@ idCVar r_rayTracing( "r_rayTracing", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BO
 idCVar r_bakeRayTracing( "r_bakeRayTracing", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_INIT | CVAR_NEW, "Vulkan: enable ray queries and acceleration structures on the device for bakeLightGrids rays ( enabled by default alongside r_rayTracing; startup only )" );
 // ---- END TRACK J ----
 
+// WP-RR8 (T1.4): Auto fixed-vs-VRR detection & sub-millisecond high-res frame pacer
+idCVar r_vrrPacing( "r_vrrPacing", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "0 = legacy 1ms limiter, 1 = auto fixed/VRR detection + high-res waitable timer, 2 = force VRR pacing, 3 = force fixed-refresh pacing", 0, 3 );
+
 DeviceManager* DeviceManager::Create( nvrhi::GraphicsAPI api )
 {
 	switch( api )
