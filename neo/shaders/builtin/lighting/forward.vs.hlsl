@@ -68,14 +68,13 @@ struct VS_OUT
 	float4 texcoord8	: TEXCOORD8_centroid;
 	float4 texcoord9	: TEXCOORD9_centroid;
 	float4 color		: COLOR0;
-	float3 woundPos0	: TEXCOORD10;
-	float3 woundPos1	: TEXCOORD11;
 };
 // *INDENT-ON*
 
 void main( VS_IN vertex, out VS_OUT result )
 {
-	WoundEvalVertex( vertex.position.xyz, asuint( pc.rpJointOffset.y ), result.woundPos0, result.woundPos1 );
+	float3 woundPos0, woundPos1;
+	WoundEvalVertex( vertex.position.xyz, asuint( pc.rpJointOffset.y ), woundPos0, woundPos1 );
 	float4 vNormal = vertex.normal * 2.0 - 1.0;
 	float4 vTangent = vertex.tangent * 2.0 - 1.0;
 	float3 vBitangent = cross( vNormal.xyz, vTangent.xyz ) * vTangent.w;
@@ -237,8 +236,13 @@ void main( VS_IN vertex, out VS_OUT result )
 	const float3 frameT = float3( result.texcoord4.x, result.texcoord5.x, result.texcoord6.x );
 	const float3 frameB = float3( result.texcoord4.y, result.texcoord5.y, result.texcoord6.y );
 	const float3 frameN = float3( result.texcoord4.z, result.texcoord5.z, result.texcoord6.z );
-	result.texcoord8 = float4( dot( frameT, toEyeWorld ), dot( frameB, toEyeWorld ), dot( frameN, toEyeWorld ), 1.0f );
-	result.texcoord9 = float4( dot( frameT, worldPosition.xyz ), dot( frameB, worldPosition.xyz ), dot( frameN, worldPosition.xyz ), 1.0f );
+	result.texcoord8 = float4( dot( frameT, toEyeWorld ), dot( frameB, toEyeWorld ), dot( frameN, toEyeWorld ), woundPos1.x );
+	result.texcoord9 = float4( dot( frameT, worldPosition.xyz ), dot( frameB, worldPosition.xyz ), dot( frameN, worldPosition.xyz ), woundPos1.y );
+	// Pack bind-pose wound ellipsoid coordinates into unused .w lanes (keeps VS_OUT at 11 slots, 0 extra interpolators).
+	result.texcoord4.w = woundPos0.x;
+	result.texcoord5.w = woundPos0.y;
+	result.texcoord6.w = woundPos0.z;
+	result.texcoord0.w = woundPos1.z;
 
 #if USE_GPU_SKINNING
 	// for joint transformation of the tangent space, we use color and
