@@ -76,67 +76,52 @@ void main( PS_IN fragment, out PS_OUT result )
 	// ---- WP-R0 ( Wave 1A ): guard sqrt against BC5 overshoot, unit-length the world normal so multi-stage
 	// blending does not drift, weight only complementary vertex blends ( rpPSXDistortions.w < -1.5 ) and store
 	// that weight in alpha; keep exact legacy arithmetic when r_gbufferNormalFix == 0 ( w >= 0.0 ) ----
-	if( pc.rpPSXDistortions.w < 0.0 )
+	const bool normalFix = ( pc.rpPSXDistortions.w < 0.0 );
+	const float nz2 = 1.0f - dot3( localNormal, localNormal );
+	localNormal.z = sqrt( normalFix ? max( nz2, 0.0f ) : nz2 );
+
+	float3 globalNormal;
+	// rotate normal into world space
+	globalNormal.x = dot3( localNormal, fragment.texcoord2 );
+	globalNormal.y = dot3( localNormal, fragment.texcoord3 );
+	globalNormal.z = dot3( localNormal, fragment.texcoord4 );
+	if( normalFix )
 	{
-		localNormal.z = sqrt( max( 1.0f - dot3( localNormal, localNormal ), 0.0f ) );
-
-		float3 globalNormal;
-
-		// rotate normal into world space
-		globalNormal.x = dot3( localNormal, fragment.texcoord2 );
-		globalNormal.y = dot3( localNormal, fragment.texcoord3 );
-		globalNormal.z = dot3( localNormal, fragment.texcoord4 );
 		const float gn2 = dot( globalNormal, globalNormal );
 		globalNormal = ( gn2 > 1e-12 ) ? ( globalNormal * rsqrt( gn2 ) ) : float3( 0.0f, 0.0f, 1.0f );
+	}
 
-		float alphaOut = 1.0f;
-		// WP-RR11: sparse world-splat meniscus normal & roughness write into _currentNormals (0 cost when rpSpecularMatrixT.z <= 0.5)
-		[branch]
-		if( pc.rpSpecularMatrixT.z > 0.5 )
+	float alphaOut = 1.0f;
+	// WP-RR11: sparse world-splat meniscus normal & roughness write into _currentNormals (0 cost when rpSpecularMatrixT.z <= 0.5).
+	// Single WorldSplatEvaluate call site avoids 2x shader bloat across normalFix arms.
+	[branch]
+	if( pc.rpSpecularMatrixT.z > 0.5 )
+	{
+		float3 unitN = globalNormal;
+		if( !normalFix )
 		{
-			const float3 rawNg = float3( fragment.texcoord2.z, fragment.texcoord3.z, fragment.texcoord4.z );
-			const float ng2 = dot( rawNg, rawNg );
-			const float3 geomN = ( ng2 > 1e-12 ) ? ( rawNg * rsqrt( ng2 ) ) : globalNormal;
-			WorldSplatSample ws;
-			if( WorldSplatEvaluate( fragment.texcoord1, geomN, globalNormal, float3( 0.0f, 0.0f, 1.0f ), false, s_SplatClamp, s_SplatWrap, ws ) )
-			{
-				globalNormal = ws.normalWS;
-				alphaOut = ( ws.thickness > 0.01 ) ? lerp( 1.0f, ws.roughness, ws.thickness ) : 1.0f;
-			}
+			const float gn2 = dot( globalNormal, globalNormal );
+			unitN = ( gn2 > 1e-12 ) ? ( globalNormal * rsqrt( gn2 ) ) : float3( 0.0f, 0.0f, 1.0f );
 		}
+		const float3 rawNg = float3( fragment.texcoord2.z, fragment.texcoord3.z, fragment.texcoord4.z );
+		const float ng2 = dot( rawNg, rawNg );
+		const float3 geomN = ( ng2 > 1e-12 ) ? ( rawNg * rsqrt( ng2 ) ) : unitN;
+		WorldSplatSample ws;
+		if( WorldSplatEvaluate( fragment.texcoord1, geomN, unitN, float3( 0.0f, 0.0f, 1.0f ), false, s_SplatClamp, s_SplatWrap, ws ) )
+		{
+			globalNormal = ws.normalWS;
+			alphaOut = ( ws.thickness > 0.01 ) ? lerp( 1.0f, ws.roughness, ws.thickness ) : 1.0f;
+		}
+	}
 
+	if( normalFix )
+	{
 		const float w = ( pc.rpPSXDistortions.w < -1.5 ) ? saturate( dot( fragment.color.rgb, float3( 0.2126f, 0.7152f, 0.0722f ) ) ) : 1.0f;
 		result.color.rgb = ( globalNormal.xyz * 0.5f + 0.5f ) * w;
 		result.color.a = alphaOut * w;
 	}
 	else
 	{
-		localNormal.z = sqrt( 1.0f - dot3( localNormal, localNormal ) );
-
-		float3 globalNormal;
-
-		// rotate normal into world space
-		globalNormal.x = dot3( localNormal, fragment.texcoord2 );
-		globalNormal.y = dot3( localNormal, fragment.texcoord3 );
-		globalNormal.z = dot3( localNormal, fragment.texcoord4 );
-
-		float alphaOut = 1.0f;
-		[branch]
-		if( pc.rpSpecularMatrixT.z > 0.5 )
-		{
-			const float gn2 = dot( globalNormal, globalNormal );
-			const float3 unitN = ( gn2 > 1e-12 ) ? ( globalNormal * rsqrt( gn2 ) ) : float3( 0.0f, 0.0f, 1.0f );
-			const float3 rawNg = float3( fragment.texcoord2.z, fragment.texcoord3.z, fragment.texcoord4.z );
-			const float ng2 = dot( rawNg, rawNg );
-			const float3 geomN = ( ng2 > 1e-12 ) ? ( rawNg * rsqrt( ng2 ) ) : unitN;
-			WorldSplatSample ws;
-			if( WorldSplatEvaluate( fragment.texcoord1, geomN, unitN, float3( 0.0f, 0.0f, 1.0f ), false, s_SplatClamp, s_SplatWrap, ws ) )
-			{
-				globalNormal = ws.normalWS;
-				alphaOut = ( ws.thickness > 0.01 ) ? lerp( 1.0f, ws.roughness, ws.thickness ) : 1.0f;
-			}
-		}
-
 		// RB: rpColor is white and only used to generate the _fa_ uniform array
 		result.color.rgb = ( globalNormal.xyz * 0.5 + 0.5 ) * fragment.color.rgb;// * pc.rpColor;
 		result.color.a = alphaOut;

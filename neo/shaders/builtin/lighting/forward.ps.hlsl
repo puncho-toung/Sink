@@ -501,8 +501,6 @@ struct PS_IN
 	centroid float4 texcoord9	: TEXCOORD9_centroid;
 	// ---- END MS ----
 	float4 color		: COLOR0;
-	float3 woundPos0	: TEXCOORD10;
-	float3 woundPos1	: TEXCOORD11;
 };
 
 struct PS_OUT
@@ -801,7 +799,9 @@ void main( PS_IN fragment, out PS_OUT result )
 #if MS_LIVE
 	float woundBloodMask = 0.0;
 	float woundBloodRoughness = 0.06;
-	const float woundClip = WoundEvalFragment( fragment.woundPos0, fragment.woundPos1, asuint( pc.rpJointOffset.y ), s_Material, woundBloodMask, woundBloodRoughness );
+	const float3 woundPos0 = float3( fragment.texcoord4.w, fragment.texcoord5.w, fragment.texcoord6.w );
+	const float3 woundPos1 = float3( fragment.texcoord8.w, fragment.texcoord9.w, fragment.texcoord0.w );
+	const float woundClip = WoundEvalFragment( woundPos0, woundPos1, asuint( pc.rpJointOffset.y ), s_Material, woundBloodMask, woundBloodRoughness );
 	clip( woundClip );
 #endif
 
@@ -1114,14 +1114,18 @@ void main( PS_IN fragment, out PS_OUT result )
 		specularColor = lerp( dielectricColor, dlDiffuseNoSpecular, metallic );
 	}
 	float roughness = dlRawRoughness;
+	float llRoughness = max( 0.045, dlRawRoughness );
 	if( specAAOn )
 	{
 		roughness = ApplySpecularAA( roughness, xSpecAdd );
+		llRoughness = ApplySpecularAA( llRoughness, xSpecAdd );
 	}
 #elif MS_DEF
 	const float roughness = ApplySpecularAA( dlRawRoughness, xSpecAdd );
+	const float llRoughness = ApplySpecularAA( max( 0.045, dlRawRoughness ), xSpecAdd );
 #else
 	const float roughness = dlRawRoughness;
+	const float llRoughness = max( 0.045, dlRawRoughness );
 #endif
 	float glossiness = 1.0 - roughness;
 
@@ -1133,23 +1137,34 @@ void main( PS_IN fragment, out PS_OUT result )
 	float3 baseColor = slotBaseColor;	// WP-BC7-SLOTS: tint / wear before the split
 	// WP-BC7-SLOTS + WP-RR1 (T1.8) + WP-RR10: wear shift, runtime PBR status, flowmap floating sludge, and wet-blood rim before T1 / J12
 	float roughness = saturate( specMapSRGB.r + wearRoughShift );
-	MatSlotApplyPbrStatus( asuint( pc.rpJointOffset.z ), baseColor, metallic, roughness );
+	float llRoughness = clamp( max( 0.045, specMapSRGB.r ) + wearRoughShift, 0.045, 1.0 );
+	const uint pbrStatusPacked = asuint( pc.rpJointOffset.z );
+	MatSlotApplyPbrStatus( pbrStatusPacked, baseColor, metallic, roughness );
+	MatSlotApplyPbrStatusRoughness( pbrStatusPacked, llRoughness );
 #if defined( USE_FLOWMAP ) && USE_FLOWMAP
 	roughness = lerp( roughness, flowRes.sludgeRoughness, flowRes.floating );
+	llRoughness = lerp( llRoughness, max( 0.045, flowRes.sludgeRoughness ), flowRes.floating );
 	metallic = lerp( metallic, 0.0, flowRes.floating );
 #endif
 	WoundApplyWetBlood( woundBloodMask, woundBloodRoughness, baseColor, metallic, roughness );
+	if( woundBloodMask > 0.001 )
+	{
+		llRoughness = lerp( llRoughness, max( 0.045, woundBloodRoughness ), woundBloodMask );
+	}
 	if( specAAOn )
 	{
 		roughness = ApplySpecularAA( roughness, xSpecAdd );
+		llRoughness = ApplySpecularAA( llRoughness, xSpecAdd );
 	}
 #elif MS_DEF
 	const float metallic = specMapSRGB.g;
 	const float roughness = ApplySpecularAA( specMapSRGB.r, xSpecAdd );		// the _def rows: J12 on by ruling
+	const float llRoughness = ApplySpecularAA( max( 0.045, specMapSRGB.r ), xSpecAdd );
 	const float3 baseColor = diffuseMap;
 #else
 	const float metallic = specMapSRGB.g;
 	const float roughness = specMapSRGB.r;
+	const float llRoughness = max( 0.045, specMapSRGB.r );
 	const float3 baseColor = diffuseMap;
 #endif
 	// ---- END MS ----
@@ -1175,16 +1190,12 @@ void main( PS_IN fragment, out PS_OUT result )
 	// ---- WP-RR11: sparse world-space splat atlas evaluation (0 cost when rpShading.z bit 15 is 0) ----
 #if MS_LIVE && !USE_TRANSLUCENT
 	float3 worldSplatEmissive = float3( 0.0, 0.0, 0.0 );
-	float worldSplatThickness = 0.0;
-	float worldSplatRawRoughness = 1.0;
 	[branch]
 	if( ( shadingSwitches & 32768u ) != 0u )
 	{
 		WorldSplatSample ws;
 		if( WorldSplatEvaluate( globalPosition, Ng, globalNormal, globalView, true, s_LinearClamp, s_Material, ws ) )
 		{
-			worldSplatThickness = ws.thickness;
-			worldSplatRawRoughness = ws.roughness;
 			worldSplatEmissive = ws.emissive;
 
 			globalNormal = ws.normalWS;
@@ -1203,6 +1214,7 @@ void main( PS_IN fragment, out PS_OUT result )
 			}
 
 			roughness = lerp( roughness, ws.roughness, ws.thickness );
+			llRoughness = lerp( llRoughness, max( 0.045, ws.roughness ), ws.thickness );
 			glossiness = 1.0 - roughness;
 			metallic = lerp( metallic, 0.0, ws.thickness );
 #if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
@@ -1999,6 +2011,10 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 #endif
 	// ---- END TRACK J ----
+#if MS_LIVE && !USE_TRANSLUCENT
+	// Fold world-splat emissive before the Forward+ light loop so its 3 VGPRs do not cross LL_AccumulateLights.
+	result.color.rgb += worldSplatEmissive;
+#endif
 #if USE_TRANSLUCENT
 	// F4 ( D50, C6 ): a lit translucent adds its listed lights alone over what lies behind it ( ONE, ONE ): no ambient,
 	// IBL or SSAO term, and the target's alpha stays as it is ( a legacy interaction adds 1 per light there, which no
@@ -2050,7 +2066,9 @@ void main( PS_IN fragment, out PS_OUT result )
 	// the _def rows ( the owner's defaults of 2026-12-05 ): r_normalContrastScale 0, a flat contrast of 1 on both bodies: one
 	// normal, normalised as the _ext arm normalises its two at 0
 	llSurface.nPlain = normalize( llNormal );
+#if !LL_COMPACT_SURFACE
 	llSurface.nShadowed = llSurface.nPlain;
+#endif
 #else
 #if MS_LIVE
 	llNormal.xy *= lerp( 1.0 + ( 0.8 - 1.0 ) * pc.rpShading.w, 1.0 + ( 1.2 - 1.0 ) * pc.rpShading.w, llGrazing );
@@ -2067,53 +2085,42 @@ void main( PS_IN fragment, out PS_OUT result )
 	llSurface.nShadowed = normalize( llNormal );
 #endif
 	// ---- END MS ----
+#if !LL_COMPACT_SURFACE
 	llSurface.vdotNPlain = clamp( dot( llSurface.viewTS, llSurface.nPlain ), 0.0, 1.0 );
 	llSurface.vdotNShadowed = clamp( dot( llSurface.viewTS, llSurface.nShadowed ), 0.0, 1.0 );
-	// the interaction shaders' material ( their roughness is not the ambient term's: the 0.045 floor )
-#if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
-#if MS_LIVE
-	float llRoughness = max( 0.045, dlRawRoughness );
-	if( specAAOn )
-	{
-		llRoughness = ApplySpecularAA( llRoughness, xSpecAdd );
-	}
-#elif MS_DEF
-	const float llRoughness = ApplySpecularAA( max( 0.045, dlRawRoughness ), xSpecAdd );
-#else
-	const float llRoughness = max( 0.045, dlRawRoughness );
 #endif
+	// the interaction shaders' material ( their roughness is not the ambient term's: the 0.045 floor; llRoughness formed above )
+	const float llRR = llRoughness * llRoughness;
+	const float llRrrr = llRR * llRR;
+#if LL_COMPACT_SURFACE
+	llSurface.roughness = llRoughness;
+#else
+	llSurface.rr = llRR;
+#endif
+	llSurface.microCone = 0.0;
+	[branch]
+	if( pv.rpPSXDistortions.w > 0.0 )
+	{
+#if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
+		llSurface.microCone = LK_MicroShadowCone( matAO, llRrrr );
+#else
+		llSurface.microCone = LK_MicroShadowCone( specMapSRGB.b, llRrrr );
+#endif
+	}
+#if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
 	llSurface.diffuseColor = diffuseColor;
 	llSurface.diffuseNoSpecular = dlDiffuseNoSpecular;
 	llSurface.specularColor = specularColor;
 #else
-	// ---- MS ( T1 ) ----
-#if MS_LIVE
-	// WP-BC7-SLOTS + WP-RR1 (T1.8) + WP-RR10: wear shift, runtime PBR status, flowmap floating sludge, and wet-blood rim on floored roughness before T1 / J12
-	float llRoughness = clamp( max( 0.045, specMapSRGB.r ) + wearRoughShift, 0.045, 1.0 );
-	MatSlotApplyPbrStatusRoughness( asuint( pc.rpJointOffset.z ), llRoughness );
-#if defined( USE_FLOWMAP ) && USE_FLOWMAP
-	llRoughness = lerp( llRoughness, max( 0.045, flowRes.sludgeRoughness ), flowRes.floating );
-#endif
-	if( woundBloodMask > 0.001 )
-	{
-		llRoughness = lerp( llRoughness, max( 0.045, woundBloodRoughness ), woundBloodMask );
-	}
-	if( specAAOn )
-	{
-		llRoughness = ApplySpecularAA( llRoughness, xSpecAdd );
-	}
-#elif MS_DEF
-	const float llRoughness = ApplySpecularAA( max( 0.045, specMapSRGB.r ), xSpecAdd );		// the _def rows: J12 on by ruling
-#else
-	const float llRoughness = max( 0.045, specMapSRGB.r );
-#endif
-	// ---- END MS ----
 #if MS_LIVE
 	// WP-BC7-SLOTS: the probe term's material, decoded once ( tinted / worn albedo, resolved metallic ); a nospecular light
 	// takes the unsplit albedo
 	llSurface.diffuseColor = diffuseColor;
 	llSurface.diffuseNoSpecular = baseColor;
 	llSurface.specularColor = specularColor;
+#elif LL_COMPACT_SURFACE
+	llSurface.diffuseNoSpecular = diffuseMap;
+	llSurface.metallic = specMapSRGB.g;
 #else
 	const float llMetallic = specMapSRGB.g;
 	llSurface.diffuseColor = diffuseMap * ( 1.0 - llMetallic );
@@ -2121,13 +2128,6 @@ void main( PS_IN fragment, out PS_OUT result )
 	llSurface.specularColor = lerp( _float3( 0.04 ), diffuseMap, llMetallic );
 #endif
 #endif // USE_DUAL_LAYER
-#if MS_LIVE && !USE_TRANSLUCENT
-	if( worldSplatThickness > 0.005 )
-	{
-		llRoughness = lerp( llRoughness, max( 0.045, worldSplatRawRoughness ), worldSplatThickness );
-	}
-#endif
-	llSurface.rr = llRoughness * llRoughness;
 	// ---- WP-R2 ( Wave 1B ): the Chan diffuse precompute for the forward light loop ( BRDF.inc.hlsl ); formed once a pixel, only when the model is Chan ----
 #if MS_LIVE
 	llSurface.chanT = 0.0;
@@ -2143,21 +2143,6 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 #endif
 	// ---- END WP-R2 ----
-	const float llRrrr = llSurface.rr * llSurface.rr;
-	// ---- TRACK J ( WP-J9 ) ----
-	// the AO microshadow's cone for every light of the loop, from the material's own occlusion ( the specular image's blue,
-	// before the screen's ambient occlusion is folded into ao above ). rpPSXDistortions.w is r_aoMicroShadows, one for the view
-	llSurface.microCone = 0.0;
-	[branch]
-	if( pv.rpPSXDistortions.w > 0.0 )
-	{
-#if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
-		llSurface.microCone = LK_MicroShadowCone( matAO, llRrrr );
-#else
-		llSurface.microCone = LK_MicroShadowCone( specMapSRGB.b, llRrrr );
-#endif
-	}
-	// ---- END TRACK J ----
 	// ---- TRACK J ( WP-J12b ) ----
 #if MS_LIVE
 	// the stretched pair of GGX alphas for every light of the loop, before A2's, faded in from the round alpha ( fix F1, F2 );
@@ -2174,7 +2159,9 @@ void main( PS_IN fragment, out PS_OUT result )
 	// S1's roughness and A2's frame are formed per light in LL_EvaluateRecord, inside their branches
 	// ---- END MS ----
 	// ---- MS ( S-a F3 ) ----
+#if !LL_COMPACT_SURFACE
 	llSurface.energyFactor = 1.0 / max( EnvBRDFEnergyApprox( llRoughness, 0.0 ), 1e-3 ) - 1.0;
+#endif
 	// ---- END MS ----
 	// the ambient pass's modifiers hold the surface's stage colours times r_lightScale, which a record's colour holds too
 	llSurface.diffuseStage = effDiffuseModifier * pv.rpForwardView.z;
@@ -2185,7 +2172,9 @@ void main( PS_IN fragment, out PS_OUT result )
 	// Wave 3 ( F3 ): gate t_Jitter / sincos / rsqrt on uniform LLF_SHADOWED and active forward loop
 	llSurface.vogelSinPhi = 0.0;
 	llSurface.vogelCosPhi = 1.0;
+#if !LL_COMPACT_SURFACE
 	llSurface.vogelInvSqrtSamples = 0.0;
+#endif
 	[branch]
 	if( pv.rpForwardView.w == 0.0 && ( uint( pcSurf.rpSurfLights.w ) & LLF_SHADOWED ) != 0u )
 	{
@@ -2193,7 +2182,9 @@ void main( PS_IN fragment, out PS_OUT result )
 		// ---- MS ( S-a F2 ) / WP-RR3 ( F-07 ): full [0, 2*pi) Vogel disk rotation ----
 		const float llVogelPhi = ( llNoise - floor( llNoise ) ) * 6.2831853;
 		sincos( llVogelPhi, llSurface.vogelSinPhi, llSurface.vogelCosPhi );
+#if !LL_COMPACT_SURFACE
 		llSurface.vogelInvSqrtSamples = rsqrt( max( pv.rpShadowFilter.x, 1.0 ) );
+#endif
 		// ---- END MS ----
 	}
 	llSurface.viewDepth = llViewZ;								// F4: the sun's cascade, chosen on the depth the bins use
@@ -2284,9 +2275,6 @@ void main( PS_IN fragment, out PS_OUT result )
 	{
 		result.color.rgb += LL_AccumulateLights( llPath, llFirst, llCount, llPixel, llViewZ, llSurface );
 	}
-#if MS_LIVE
-	result.color.rgb += worldSplatEmissive;
-#endif
 #endif
 	const uint llShow = uint( pv.rpZBinScale.w );
 	if( llShow >= 2 )											// uniform: off, the views cost one branch per pixel
