@@ -139,8 +139,12 @@ again ( D34 ). S4: a clear may cover any rectangle, clearRect, in place of the s
 of a cascade's strip ).
 =============
 */
-void idRenderBackend::ShadowCacheCopyDraw( nvrhi::IFramebuffer* target, int targetKind, nvrhi::ITexture* source, const shadowCacheCopyConstants_t& constants, const shadowCacheRect_t* clearRect )
+bool idRenderBackend::ShadowCacheCopyDraw( nvrhi::IFramebuffer* target, int targetKind, nvrhi::ITexture* source, const shadowCacheCopyConstants_t& constants, const shadowCacheRect_t* clearRect )
 {
+	if( target == NULL || source == NULL )
+	{
+		return false;
+	}
 	nvrhi::IDevice* device = deviceManager->GetDevice();
 
 	if( !shadowCacheCopyVS )
@@ -157,6 +161,10 @@ void idRenderBackend::ShadowCacheCopyDraw( nvrhi::IFramebuffer* target, int targ
 			nvrhi::BindingLayoutItem::Texture_SRV( 0 )
 		};
 		shadowCacheCopyLayout = device->createBindingLayout( layoutDesc );
+	}
+	if( !shadowCacheCopyVS || !shadowCacheCopyPS || !shadowCacheCopyLayout )
+	{
+		return false;
 	}
 
 	// the pipeline must agree with the framebuffer's formats
@@ -177,6 +185,10 @@ void idRenderBackend::ShadowCacheCopyDraw( nvrhi::IFramebuffer* target, int targ
 		shadowCacheCopyPipeline[targetKind] = device->createGraphicsPipeline( psoDesc, target );
 		shadowCacheCopyPipelineInfo[targetKind] = info;
 	}
+	if( !shadowCacheCopyPipeline[targetKind] )
+	{
+		return false;
+	}
 
 	// S3b: one binding set per source image, kept while the source stays the same: the copies of a view
 	// follow one another, and the local lights share one cache image
@@ -190,6 +202,10 @@ void idRenderBackend::ShadowCacheCopyDraw( nvrhi::IFramebuffer* target, int targ
 		};
 		shadowCacheCopyBindingSet = bindingCache.GetOrCreateBindingSet( bindingSetDesc, shadowCacheCopyLayout );
 		shadowCacheCopySource = source;
+	}
+	if( !shadowCacheCopyBindingSet )
+	{
+		return false;
 	}
 
 	assert( clearRect == NULL || constants.res == 0 );		// a rectangle that is not the tile is only ever cleared
@@ -218,6 +234,7 @@ void idRenderBackend::ShadowCacheCopyDraw( nvrhi::IFramebuffer* target, int targ
 	{
 		pc.passDraws[currentPass]++;
 	}
+	return true;
 }
 
 /*
@@ -364,8 +381,12 @@ idRenderBackend::ShadowCacheClearDraw
 Depth-only (PS = nullptr) full-screen triangle clear to z = 1.0 over [x0, x1) x [y0, y1) of target.
 =============
 */
-void idRenderBackend::ShadowCacheClearDraw( nvrhi::IFramebuffer* target, int x0, int x1, int y0, int y1 )
+bool idRenderBackend::ShadowCacheClearDraw( nvrhi::IFramebuffer* target, int x0, int x1, int y0, int y1 )
 {
+	if( target == NULL )
+	{
+		return false;
+	}
 	nvrhi::IDevice* device = deviceManager->GetDevice();
 
 	if( !shadowCacheClearVS )
@@ -374,7 +395,7 @@ void idRenderBackend::ShadowCacheClearDraw( nvrhi::IFramebuffer* target, int x0,
 	}
 	if( !shadowCacheClearVS )
 	{
-		return;
+		return false;
 	}
 
 	const nvrhi::FramebufferInfo& info = target->getFramebufferInfo();
@@ -395,7 +416,7 @@ void idRenderBackend::ShadowCacheClearDraw( nvrhi::IFramebuffer* target, int x0,
 	}
 	if( !shadowCacheClearPipeline )
 	{
-		return;
+		return false;
 	}
 
 	const nvrhi::Viewport viewport( ( float )x0, ( float )x1, ( float )y0, ( float )y1, 0.0f, 1.0f );
@@ -417,6 +438,7 @@ void idRenderBackend::ShadowCacheClearDraw( nvrhi::IFramebuffer* target, int x0,
 	{
 		pc.passDraws[currentPass]++;
 	}
+	return true;
 }
 
 // S5: what drew a place of a cache image ( idRenderBackend::shadowCacheMark_t::kind ), and its colour in r_shadowCacheDebug
@@ -761,6 +783,7 @@ void idRenderBackend::ShadowCacheDrawStaticMaps()
 				}
 				shadowCacheToroidalRect_t pieces[SHADOWCACHE_MAX_RECTS][4];
 				int numPieces[SHADOWCACHE_MAX_RECTS];
+				bool clearOk = true;
 				for( int r = 0; r < numRects; r++ )
 				{
 					numPieces[r] = R_ShadowCacheToroidalRects( op.wrap[0], op.wrap[1], op.size, rects[r], pieces[r] );
@@ -769,19 +792,28 @@ void idRenderBackend::ShadowCacheDrawStaticMaps()
 						const shadowCacheRect_t& ph = pieces[r][p].physical;
 						mark( op.target, heal ? SCDM_HEALED : ( ( ( op.repairs >> r ) & 1 ) ? SCDM_REPAIR : SCDM_STRIP ), ph.x0, ph.y0, ph.x1, ph.y1 );
 						// the piece back to the far depth ( res 0: a clear, as below )
+						bool ok = false;
 						if( r_shadowCacheInstancedCopy.GetBool() )
 						{
-							ShadowCacheClearDraw( target->GetApiObject(), ph.x0, ph.x1, ph.y0, ph.y1 );
+							ok = ShadowCacheClearDraw( target->GetApiObject(), ph.x0, ph.x1, ph.y0, ph.y1 );
 						}
 						else
 						{
 							shadowCacheCopyConstants_t constants;
 							memset( &constants, 0, sizeof( constants ) );
-							ShadowCacheCopyDraw( target->GetApiObject(), 1, globalImages->blackImage->GetTextureHandle().Get(), constants, &pieces[r][p].physical );
+							ok = ShadowCacheCopyDraw( target->GetApiObject(), 1, globalImages->blackImage->GetTextureHandle().Get(), constants, &pieces[r][p].physical );
+						}
+						if( !ok )
+						{
+							clearOk = false;
 						}
 					}
 				}
 				ResetGraphicsStateCache();
+				if( !clearOk )
+				{
+					continue;
+				}
 
 				// the static casters that reach each rectangle; with no caster in the chain the rectangles stay clear
 				for( int r = 0; r < numRects && bits != NULL; r++ )
@@ -809,9 +841,10 @@ void idRenderBackend::ShadowCacheDrawStaticMaps()
 				continue;
 			}
 
+			bool clearOk = false;
 			if( r_shadowCacheInstancedCopy.GetBool() )
 			{
-				ShadowCacheClearDraw( target->GetApiObject(), op.x, op.x + op.size, op.y, op.y + op.size );
+				clearOk = ShadowCacheClearDraw( target->GetApiObject(), op.x, op.x + op.size, op.y, op.y + op.size );
 			}
 			else
 			{
@@ -822,9 +855,13 @@ void idRenderBackend::ShadowCacheDrawStaticMaps()
 				constants.tileRes = op.size;
 				// the unit's region back to the far depth. The clear mode reads no texel, but the layout needs a
 				// texture: one that is never a render target, so the clear causes no state change anywhere
-				ShadowCacheCopyDraw( target->GetApiObject(), 1, globalImages->blackImage->GetTextureHandle().Get(), constants );
+				clearOk = ShadowCacheCopyDraw( target->GetApiObject(), 1, globalImages->blackImage->GetTextureHandle().Get(), constants );
 			}
 			ResetGraphicsStateCache();
+			if( !clearOk )
+			{
+				continue;
+			}
 
 			// the static casters that reach this side
 			ShadowMapPassFast( vLight->globalShadows, vLight, spot ? -1 : i, false, vLight->shadowCasterBits, bit | SCB_STATIC, bit | SCB_STATIC, &op, target );

@@ -1929,7 +1929,7 @@ bool idRenderBackend::ForwardPass( const drawSurf_t* const* drawSurfs, int numDr
 			}
 		}
 		const float sunRows = ( llv->tables.numRecords > 0 ) ? ( float )llv->rowsOfRecord[0] : 0.0f;
-		const float shadowBias[4] = { R_SoftShadowBiasScale( r_shadowMapSunDepthBiasScale.GetFloat(), sunHalvings ), r_shadowMapRegularDepthBiasScale.GetFloat(), sunRows, sunFade };
+		const float shadowBias[4] = { R_SoftShadowBiasScale( r_shadowMapSunDepthBiasScale.GetFloat(), sunHalvings ), R_LocalShadowBiasScale(), sunRows, sunFade };
 		renderProgManager.SetUniformValue( RENDERPARM_SHADOWBIAS, shadowBias );
 		const float shadowFilter[4] = { ( float )r_shadowMapSamples.GetInteger(), ( 1.0f / r_shadowMapAtlasSize.GetInteger() ) * r_shadowMapJitterScale.GetFloat(),
 										1.0f / globalImages->blueNoiseImage256->GetUploadWidth(), R_ShadowFilterRotates( viewDef ) ? ( float )( tr.frameCount % 64 ) : 0.0f		// TRACK J ( WP-J17 )
@@ -1975,7 +1975,13 @@ bool idRenderBackend::ForwardPass( const drawSurf_t* const* drawSurfs, int numDr
 	}
 	// ---- END TRACK F ----
 
-	const float forwardCausticParms[4] = { 0.0f, 0.0f, r_caustics.GetBool() ? r_causticsScale.GetFloat() : 0.0f, 0.0f };
+	const float forwardCausticParms[4] =
+	{
+		idMath::ClampFloat( 0.0f, 0.5f, r_shadowCascadeBlend.GetFloat() ),
+		idMath::ClampFloat( 0.0f, 4.0f, r_shadowReceiverPlaneBias.GetFloat() ),
+		r_caustics.GetBool() ? r_causticsScale.GetFloat() : 0.0f,
+		r_shadowPcfEarlyOut.GetBool() ? 1.0f : 0.0f
+	};
 	renderProgManager.SetUniformValue( RENDERPARM_LIGHTFROXEL_PARMS, forwardCausticParms );
 
 	forwardTranslucent = translucent;			// F4: the glass's call takes only the listed glass ( AmbientPass, DrawSingleInteraction )

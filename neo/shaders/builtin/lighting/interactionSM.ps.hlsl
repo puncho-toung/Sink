@@ -184,7 +184,14 @@ float SssSampleRawShadowSM( float4 Pshadow, int shadowIndex, float2 fragPosXY, f
 	shadowTexcoord.w = dot4( Pshadow, shadowMatrixW );
 	shadowTexcoord.xyz /= shadowTexcoord.w;
 	const float receiver = shadowTexcoord.z * pc.rpScreenCorrectionFactor.w;
-	const float vogelPhi = BlueNoise( fragPosXY, 1.0 );
+#if USE_SHADOW_ATLAS
+	const float4 atlasOff = pc.rpShadowAtlasOffsets[ shadowIndex ];
+	if( atlasOff.z < 0.0 )
+	{
+		return unplacedValue;
+	}
+#endif
+	const float vogelPhi = BlueNoise( fragPosXY, 1.0 ) * 6.2831853;
 	const uint sampleCount = min( uint( pc.rpJitterTexScale.w ), 64u );
 	const float invSqrtSamples = rsqrt( max( float( sampleCount ), 1.0 ) );
 	float vogelSinPhi, vogelCosPhi;
@@ -192,7 +199,6 @@ float SssSampleRawShadowSM( float4 Pshadow, int shadowIndex, float2 fragPosXY, f
 	float shadowTexelSize = pc.rpScreenCorrectionFactor.z * pc.rpJitterTexScale.x;
 	float shadow = 0.0;
 #if USE_SHADOW_ATLAS
-	const float4 atlasOff = pc.rpShadowAtlasOffsets[ shadowIndex ];
 	const bool useCache = ( atlasOff.x >= 1.5 );
 	const float2 rectOrigin = float2( useCache ? ( atlasOff.x - 2.0 ) : atlasOff.x, atlasOff.y );
 	float tileScale = pc.rpJitterTexScale.y;
@@ -959,58 +965,165 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	//float vogelPhi = InterleavedGradientNoiseAnim( fragment.position.xy, pc.rpJitterTexOffset.w );
 
-	// ---- MS ( S-a F2 ) ----
+	// ---- MS ( S-a F2 ) / WP-RR3 ( F-07, R-14, RR-D7 ) ----
 	if( !beyondCascades )
 	{
-		float vogelPhi = BlueNoise( fragment.position.xy, 1.0 );
+		float vogelPhi = BlueNoise( fragment.position.xy, 1.0 ) * 6.2831853;
 		const uint sampleCount = min( uint( numSamples ), 64u );
 		const float invSqrtSamples = rsqrt( max( float( sampleCount ), 1.0 ) );
+		const float invSamples = 1.0 / max( float( sampleCount ), 1.0 );
+		const bool earlyOut = ( pc.rpLightFroxelParms.w > 0.5 ) && ( sampleCount >= 12u );
 		float vogelSinPhi, vogelCosPhi;
 		sincos( vogelPhi, vogelSinPhi, vogelCosPhi );
 		float shadowTexelSize = pc.rpScreenCorrectionFactor.z * pc.rpJitterTexScale.x;
 #if USE_SHADOW_ATLAS
 		const float4 atlasOff = pc.rpShadowAtlasOffsets[ shadowIndex ];
-		const bool useCache = ( atlasOff.x >= 1.5 );
-		const float2 rectOrigin = float2( useCache ? ( atlasOff.x - 2.0 ) : atlasOff.x, atlasOff.y );
-		float tileScale = pc.rpJitterTexScale.y;
-		if( useCache )
+		if( atlasOff.z < 0.0 )
 		{
-			tileScale *= pc.rpShadowCascadeFar.y;
-			shadowTexelSize *= pc.rpShadowCascadeFar.y;
+			shadow = 1.0;
 		}
-		const float clampPad = useCache ? pc.rpShadowCascadeFar.w : pc.rpShadowCascadeFar.z;
-		const bool tileClamp = ( clampPad > 0.0 );
-		const float2 clampMin = tileClamp ? ( rectOrigin + clampPad ) : float2( -3.4e38, -3.4e38 );
-		const float2 clampMax = tileClamp ? ( rectOrigin + tileScale - clampPad ) : float2( 3.4e38, 3.4e38 );
-		const float2 shadowTexcoordAtlas = shadowTexcoord.xy * tileScale + rectOrigin;
-		[branch]
-		if( useCache )
+		else
 		{
-			for( uint si = 0u; si < sampleCount; ++si )
+			const bool useCache = ( atlasOff.x >= 1.5 );
+			const float2 rectOrigin = float2( useCache ? ( atlasOff.x - 2.0 ) : atlasOff.x, atlasOff.y );
+			float tileScale = pc.rpJitterTexScale.y;
+			if( useCache )
 			{
-				float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
-				float2 shadowTexcoordJittered = clamp( shadowTexcoordAtlas + jitter * shadowTexelSize, clampMin, clampMax );
-				shadow += t_ShadowCacheAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordJittered, receiver );
+				tileScale *= pc.rpShadowCascadeFar.y;
+				shadowTexelSize *= pc.rpShadowCascadeFar.y;
+			}
+			const float clampPad = useCache ? pc.rpShadowCascadeFar.w : pc.rpShadowCascadeFar.z;
+			const bool tileClamp = ( clampPad > 0.0 );
+			const float2 clampMin = tileClamp ? ( rectOrigin + clampPad ) : float2( -3.4e38, -3.4e38 );
+			const float2 clampMax = tileClamp ? ( rectOrigin + tileScale - clampPad ) : float2( 3.4e38, 3.4e38 );
+			const float2 shadowTexcoordAtlas = shadowTexcoord.xy * tileScale + rectOrigin;
+			[branch]
+			if( useCache )
+			{
+				[branch]
+				if( earlyOut )
+				{
+					float earlySum = t_ShadowCacheAtlas.SampleCmpLevelZero( s_Shadow, clamp( shadowTexcoordAtlas + VogelDiskOffset( 0u, invSqrtSamples, vogelSinPhi, vogelCosPhi ) * shadowTexelSize, clampMin, clampMax ), receiver );
+					[unroll]
+					for( uint ei = 0u; ei < 5u; ++ei )
+					{
+						const uint si = ( sampleCount - 5u ) + ei;
+						const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
+						earlySum += t_ShadowCacheAtlas.SampleCmpLevelZero( s_Shadow, clamp( shadowTexcoordAtlas + jitter * shadowTexelSize, clampMin, clampMax ), receiver );
+					}
+					if( earlySum <= 0.0001 || earlySum >= 5.9999 )
+					{
+						shadow = earlySum * ( 1.0 / 6.0 );
+					}
+					else
+					{
+						shadow = earlySum;
+						const uint remEnd = sampleCount - 5u;
+						[loop]
+						for( uint si = 1u; si < remEnd; ++si )
+						{
+							const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
+							shadow += t_ShadowCacheAtlas.SampleCmpLevelZero( s_Shadow, clamp( shadowTexcoordAtlas + jitter * shadowTexelSize, clampMin, clampMax ), receiver );
+						}
+						shadow *= invSamples;
+					}
+				}
+				else
+				{
+					[loop]
+					for( uint si = 0u; si < sampleCount; ++si )
+					{
+						float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
+						float2 shadowTexcoordJittered = clamp( shadowTexcoordAtlas + jitter * shadowTexelSize, clampMin, clampMax );
+						shadow += t_ShadowCacheAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordJittered, receiver );
+					}
+					shadow *= invSamples;
+				}
+			}
+			else
+			{
+				[branch]
+				if( earlyOut )
+				{
+					float earlySum = t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, clamp( shadowTexcoordAtlas + VogelDiskOffset( 0u, invSqrtSamples, vogelSinPhi, vogelCosPhi ) * shadowTexelSize, clampMin, clampMax ), receiver );
+					[unroll]
+					for( uint ei = 0u; ei < 5u; ++ei )
+					{
+						const uint si = ( sampleCount - 5u ) + ei;
+						const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
+						earlySum += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, clamp( shadowTexcoordAtlas + jitter * shadowTexelSize, clampMin, clampMax ), receiver );
+					}
+					if( earlySum <= 0.0001 || earlySum >= 5.9999 )
+					{
+						shadow = earlySum * ( 1.0 / 6.0 );
+					}
+					else
+					{
+						shadow = earlySum;
+						const uint remEnd = sampleCount - 5u;
+						[loop]
+						for( uint si = 1u; si < remEnd; ++si )
+						{
+							const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
+							shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, clamp( shadowTexcoordAtlas + jitter * shadowTexelSize, clampMin, clampMax ), receiver );
+						}
+						shadow *= invSamples;
+					}
+				}
+				else
+				{
+					[loop]
+					for( uint si = 0u; si < sampleCount; ++si )
+					{
+						float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
+						float2 shadowTexcoordJittered = clamp( shadowTexcoordAtlas + jitter * shadowTexelSize, clampMin, clampMax );
+						shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordJittered, receiver );
+					}
+					shadow *= invSamples;
+				}
+			}
+		}
+#else
+		[branch]
+		if( earlyOut )
+		{
+			float earlySum = t_ShadowMapArray.SampleCmpLevelZero( s_Shadow, float3( shadowTexcoord.xy + VogelDiskOffset( 0u, invSqrtSamples, vogelSinPhi, vogelCosPhi ) * shadowTexelSize, shadowTexcoord.w ), receiver );
+			[unroll]
+			for( uint ei = 0u; ei < 5u; ++ei )
+			{
+				const uint si = ( sampleCount - 5u ) + ei;
+				const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
+				earlySum += t_ShadowMapArray.SampleCmpLevelZero( s_Shadow, float3( shadowTexcoord.xy + jitter * shadowTexelSize, shadowTexcoord.w ), receiver );
+			}
+			if( earlySum <= 0.0001 || earlySum >= 5.9999 )
+			{
+				shadow = earlySum * ( 1.0 / 6.0 );
+			}
+			else
+			{
+				shadow = earlySum;
+				const uint remEnd = sampleCount - 5u;
+				[loop]
+				for( uint si = 1u; si < remEnd; ++si )
+				{
+					const float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
+					shadow += t_ShadowMapArray.SampleCmpLevelZero( s_Shadow, float3( shadowTexcoord.xy + jitter * shadowTexelSize, shadowTexcoord.w ), receiver );
+				}
+				shadow *= invSamples;
 			}
 		}
 		else
 		{
+			[loop]
 			for( uint si = 0u; si < sampleCount; ++si )
 			{
 				float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
-				float2 shadowTexcoordJittered = clamp( shadowTexcoordAtlas + jitter * shadowTexelSize, clampMin, clampMax );
-				shadow += t_ShadowAtlas.SampleCmpLevelZero( s_Shadow, shadowTexcoordJittered, receiver );
+				float3 shadowTexcoordJittered = float3( shadowTexcoord.xy + jitter * shadowTexelSize, shadowTexcoord.w );
+				shadow += t_ShadowMapArray.SampleCmpLevelZero( s_Shadow, shadowTexcoordJittered, receiver );
 			}
-		}
-#else
-		for( uint si = 0u; si < sampleCount; ++si )
-		{
-			float2 jitter = VogelDiskOffset( si, invSqrtSamples, vogelSinPhi, vogelCosPhi );
-			float3 shadowTexcoordJittered = float3( shadowTexcoord.xy + jitter * shadowTexelSize, shadowTexcoord.w );
-			shadow += t_ShadowMapArray.SampleCmpLevelZero( s_Shadow, shadowTexcoordJittered, receiver );
+			shadow *= invSamples;
 		}
 #endif
-		shadow *= ( 1.0 / max( float( sampleCount ), 1.0 ) );
 	}
 	// ---- END MS ----
 #endif
