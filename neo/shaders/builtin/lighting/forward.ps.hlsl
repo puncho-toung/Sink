@@ -695,7 +695,11 @@ float3 LL_DebugView( uint show, uint path, uint first, uint count, uint2 pixel, 
 }
 // ---- end track F ----
 
+#if USE_TRANSLUCENT_PPR
+void main( PS_IN fragment, bool isFrontFace : SV_IsFrontFace, out PS_OUT result )
+#else
 void main( PS_IN fragment, out PS_OUT result )
+#endif
 {
 	float2 baseUV = fragment.texcoord1.xy;
 	float2 bumpUV = fragment.texcoord0.xy;
@@ -870,6 +874,17 @@ void main( PS_IN fragment, out PS_OUT result )
 #endif
 #endif
 	// ---- END MS ----
+#if USE_TRANSLUCENT_PPR
+	// WP-RR1 (C-03): two-sided normal-axis orientation (Doom 3 CW-front with FrontCounterClockwise=true + GLS_MIRROR_VIEW)
+	const uint pprSurfFlags = uint( pcSurf.rpSurfLights.w + 0.5 );
+	const bool pprTwoSided = ( pprSurfFlags & ( 1u << 15u ) ) != 0u;
+	const bool pprIsMirror = ( pprSurfFlags & ( 1u << 16u ) ) != 0u;
+	const bool pprFlipBack = pprTwoSided && ( pprIsMirror ? !isFrontFace : isFrontFace );
+	if( pprFlipBack )
+	{
+		localNormal.z = -localNormal.z;
+	}
+#endif
 #if MS_DEF
 	// the _def rows ( the owner's defaults of 2026-12-05 ): r_normalContrastScale 0, a flat contrast of 1. What is left of the
 	// block below is its last normalize, kept so the defaults draw what the _ext arm draws at 0
@@ -899,7 +914,12 @@ void main( PS_IN fragment, out PS_OUT result )
 
 	const float3 rawNg = float3( fragment.texcoord4.z, fragment.texcoord5.z, fragment.texcoord6.z );
 	const float lenNg = length( rawNg );
-	const float3 Ng = ( lenNg > 1e-6 ) ? ( rawNg / lenNg ) : globalNormal;
+	const float3 NgUnflipped = ( lenNg > 1e-6 ) ? ( rawNg / lenNg ) : globalNormal;
+#if USE_TRANSLUCENT_PPR
+	const float3 Ng = pprFlipBack ? -NgUnflipped : NgUnflipped;
+#else
+	const float3 Ng = NgUnflipped;
+#endif
 
 	// ---- MS ( T1 ) + TRACK J ( WP-J12 ) ----
 #if MS_LIVE
@@ -1037,9 +1057,21 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float3 diffuseColorB = diffuseMapB * ( 1.0 - metallicB );
 	const float3 specularColorB = lerp( dielectricColor, diffuseMapB, metallicB );
 
-	const float metallic = dlNormalAOOnly ? metallicA : lerp( metallicA, metallicB, dlW );
-	const float dlRawRoughness = dlNormalAOOnly ? rawRoughnessA : lerp( rawRoughnessA, rawRoughnessB, dlW );
+	float metallic = dlNormalAOOnly ? metallicA : lerp( metallicA, metallicB, dlW );
+	float dlRawRoughness = dlNormalAOOnly ? rawRoughnessA : lerp( rawRoughnessA, rawRoughnessB, dlW );
+	float ao = dlNormalAOOnly ? lerp( aoA, min( aoA, aoB ), dlW ) : lerp( aoA, aoB, dlW );
+	float3 diffuseColor = dlNormalAOOnly ? diffuseColorA : lerp( diffuseColorA, diffuseColorB, dlW );
+	float3 specularColor = dlNormalAOOnly ? specularColorA : lerp( specularColorA, specularColorB, dlW );
+	float3 dlDiffuseNoSpecular = dlNormalAOOnly ? baseColorA : lerp( baseColorA, diffuseMapB, dlW );
 #if MS_LIVE
+	const uint pbrStatusPacked = asuint( pc.rpJointOffset.z );
+	[branch]
+	if( pbrStatusPacked != 0u )
+	{
+		MatSlotApplyPbrStatus( pbrStatusPacked, dlDiffuseNoSpecular, metallic, dlRawRoughness );
+		diffuseColor = dlDiffuseNoSpecular * ( 1.0 - metallic );
+		specularColor = lerp( dielectricColor, dlDiffuseNoSpecular, metallic );
+	}
 	float roughness = dlRawRoughness;
 	if( specAAOn )
 	{
@@ -1051,31 +1083,28 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float roughness = dlRawRoughness;
 #endif
 	const float glossiness = 1.0 - roughness;
-	float ao = dlNormalAOOnly ? lerp( aoA, min( aoA, aoB ), dlW ) : lerp( aoA, aoB, dlW );
-	float3 diffuseColor = dlNormalAOOnly ? diffuseColorA : lerp( diffuseColorA, diffuseColorB, dlW );
-	float3 specularColor = dlNormalAOOnly ? specularColorA : lerp( specularColorA, specularColorB, dlW );
-	const float3 dlDiffuseNoSpecular = dlNormalAOOnly ? baseColorA : lerp( baseColorA, diffuseMapB, dlW );
 
 	float3 kS = Fresnel_SchlickRoughness( specularColor, vDotN, roughness );
 	float3 kD = ( float3( 1.0, 1.0, 1.0 ) - kS );
 #else
 #if MS_LIVE
-	const float metallic = slotMetallic;		// WP-BC7-SLOTS: scalar > spec.g ( specSlot metallic ) > 0
-#else
-	const float metallic = specMapSRGB.g;
-#endif
-	// ---- MS ( T1 ) ----
-#if MS_LIVE
-	// WP-BC7-SLOTS: wear's shift on the raw ( unfloored ) probe roughness, before T1 / J12; 0 leaves spec.r exactly
+	float metallic = slotMetallic;		// WP-BC7-SLOTS: scalar > spec.g ( specSlot metallic ) > 0
+	float3 baseColor = slotBaseColor;	// WP-BC7-SLOTS: tint / wear before the split
+	// WP-BC7-SLOTS + WP-RR1 (T1.8): wear shift + ephemeral runtime PBR status on raw roughness before T1 / J12
 	float roughness = saturate( specMapSRGB.r + wearRoughShift );
+	MatSlotApplyPbrStatus( asuint( pc.rpJointOffset.z ), baseColor, metallic, roughness );
 	if( specAAOn )
 	{
 		roughness = ApplySpecularAA( roughness, xSpecAdd );
 	}
 #elif MS_DEF
+	const float metallic = specMapSRGB.g;
 	const float roughness = ApplySpecularAA( specMapSRGB.r, xSpecAdd );		// the _def rows: J12 on by ruling
+	const float3 baseColor = diffuseMap;
 #else
+	const float metallic = specMapSRGB.g;
 	const float roughness = specMapSRGB.r;
+	const float3 baseColor = diffuseMap;
 #endif
 	// ---- END MS ----
 	const float glossiness = 1.0 - roughness;
@@ -1088,11 +1117,6 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float3 dielectricColor = _float3( 0.04 );
 
 	// derive diffuse and specular from albedo(m) base color
-#if MS_LIVE
-	const float3 baseColor = slotBaseColor;		// WP-BC7-SLOTS: tint / wear before the split
-#else
-	const float3 baseColor = diffuseMap;
-#endif
 
 	float3 diffuseColor = baseColor * ( 1.0 - metallic );
 	float3 specularColor = lerp( dielectricColor, baseColor, metallic );
@@ -1624,10 +1648,16 @@ void main( PS_IN fragment, out PS_OUT result )
 #else
 	const float probeCullSpecAO = specAO;
 #endif
-	float3 maxProbeW_A = specularScatterMat * effSpecularModifier * probeHorizShare * fragment.color.rgb * ( specVisibility * j35Upper * probeCullSpecAO );
+	// WP-RR1 (R-03 / RR-D1): unified 1x physical reflection calibration (strips redundant r_lightScale from SSR/IBL; keeps direct lights untouched)
+	const bool ssrWeightFixOn = ( ambientFlags & 1024u ) != 0u;
+	const float iblSpecScale = max( pc.rpAmbientColor.w, 0.0 );
+	const float3 ssrHitSpecMod = ssrWeightFixOn ? ( effSpecularModifier * pc.rpForwardView.z ) : effSpecularModifier;
+	const float3 iblSpecMod = ssrWeightFixOn ? ( effSpecularModifier * ( pc.rpForwardView.z * iblSpecScale ) ) : effSpecularModifier;
+
+	float3 maxProbeW_A = specularScatterMat * iblSpecMod * probeHorizShare * fragment.color.rgb * ( specVisibility * j35Upper * probeCullSpecAO );
 #if MS_LIVE && !USE_TRANSLUCENT
 	// WP-BC7-SLOTS: the clearcoat's probe weight prices the probe too ( a glossy coat over a rough or dark base )
-	maxProbeW_A += effSpecularModifier * fragment.color.rgb * ( coatMask * coatFresnel * coatSpecAO * coatHoriz * probeShare * specVisibility * j35Upper );
+	maxProbeW_A += iblSpecMod * fragment.color.rgb * ( coatMask * coatFresnel * coatSpecAO * coatHoriz * probeShare * specVisibility * j35Upper );
 #endif
 	const bool passStageA = !probeCullOn || ( max( maxProbeW_A.r, max( maxProbeW_A.g, maxProbeW_A.b ) ) > probeCullThresh );
 	// ---- Stage B: the probes' visibility, the exact guard, then the march and the three taps ----
@@ -1639,7 +1669,7 @@ void main( PS_IN fragment, out PS_OUT result )
 		float v3 = ( pc.rpTexGen0Q.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap3, s_LinearClamp, fragment.texcoord7.xyz, pc.rpTexGen0Q.xyz, probeFarDist ) : 1.0;
 		float3 w = blend * float3( v1, v2, v3 );
 		float s = w.x + w.y + w.z;
-		blend = ( s > 0.02 ) ? ( w / s ) : blend;
+		blend = lerp( blend, w / max( s, 1e-4 ), smoothstep( 0.005, 0.05, s ) );
 	}
 #if USE_LIGHTGRID
 	[branch]
@@ -1648,9 +1678,9 @@ void main( PS_IN fragment, out PS_OUT result )
 		specVisibility *= J35_ProbeReflectionGuardFromE( irradianceLum, j35E, j35EBlendRaw, blend, pc.rpLocalLightOrigin.xyz, ( ambientFlags & 1u ) != 0u, j35RawRatio );
 	}
 #endif
-	float3 maxProbeW_B = specularScatterMat * effSpecularModifier * probeHorizShare * fragment.color.rgb * ( specVisibility * probeCullSpecAO );
+	float3 maxProbeW_B = specularScatterMat * iblSpecMod * probeHorizShare * fragment.color.rgb * ( specVisibility * probeCullSpecAO );
 #if MS_LIVE && !USE_TRANSLUCENT
-	maxProbeW_B += effSpecularModifier * fragment.color.rgb * ( coatMask * coatFresnel * coatSpecAO * coatHoriz * probeShare * specVisibility );
+	maxProbeW_B += iblSpecMod * fragment.color.rgb * ( coatMask * coatFresnel * coatSpecAO * coatHoriz * probeShare * specVisibility );
 #endif
 	const bool passStageB = passStageA && ( !probeCullOn || ( max( maxProbeW_B.r, max( maxProbeW_B.g, maxProbeW_B.b ) ) > probeCullThresh ) );
 	float3 radiance = float3( 0.0, 0.0, 0.0 );
@@ -1673,7 +1703,7 @@ void main( PS_IN fragment, out PS_OUT result )
 			const float marchRough = roughness;
 #endif
 			// march the depth cube from its capture origin (rpTexGen0S); the box only sizes the march
-			reflDir = ParallaxCorrectAndOcclude( t_DepthCubeMap, s_LinearClamp, fragment.texcoord7.xyz, probeReflRay, pc.rpTexGen0S.xyz, probeFarDist, marchRough, roughMarchCap, reflOcclusion, reflHitDist );
+			reflDir = ParallaxCorrectAndOcclude( t_DepthCubeMap, s_LinearClamp, fragment.texcoord7.xyz, probeReflRay, pc.rpTexGen0S.xyz, probeFarDist, marchRough, roughMarchCap, pc.rpShadingTune.z, reflOcclusion, reflHitDist );
 			// distant reflected geometry blurs with roughness (optional)
 			mip = min( MAX_REFLECTION_LOD, baseMip + roughness * saturate( reflHitDist / max( probeFarDist, 1e-4 ) ) * 2.0 );
 			// the march walked along the reflection ray from the fragment, so hitPos sits on that ray; re-project it into each probe
@@ -1720,7 +1750,7 @@ void main( PS_IN fragment, out PS_OUT result )
 		if( probesActive )
 		{
 			float retroHitDist;
-			const float3 rDir = ParallaxCorrectAndOcclude( t_DepthCubeMap, s_LinearClamp, fragment.texcoord7.xyz, retroRay, pc.rpTexGen0S.xyz, probeFarDist, roughness, roughMarchCap, retroOcclusion, retroHitDist );
+			const float3 rDir = ParallaxCorrectAndOcclude( t_DepthCubeMap, s_LinearClamp, fragment.texcoord7.xyz, retroRay, pc.rpTexGen0S.xyz, probeFarDist, roughness, roughMarchCap, pc.rpShadingTune.z, retroOcclusion, retroHitDist );
 			retroMip = min( MAX_REFLECTION_LOD, baseMip + roughness * saturate( retroHitDist / max( probeFarDist, 1e-4 ) ) * 2.0 );
 			const float3 retroHitPos = fragment.texcoord7.xyz + retroRay * retroHitDist;
 			rDir1 = ( pc.rpTexGen0S.w > 0.0 ) ? normalize( retroHitPos - pc.rpTexGen0S.xyz ) : rDir;
@@ -1742,14 +1772,15 @@ void main( PS_IN fragment, out PS_OUT result )
 #endif
 
 	// TRACK J ( WP-J35 ): the guard rides in specVisibility, so the guarded probe term is radiance * specVisibility * reflOcclusion
-	// ( probe x occlusion for track K's WP-K5 ), weighted here by specularScatter * specAO * rpSpecularModifier; specularLight
-	// is today's whole probe reflection, and the fade horiz multiplies it below
-	float3 specularLight = radiance * specularScatterMat * specAO * specVisibility * reflOcclusion * effSpecularModifier;
+	// ( probe x occlusion for track K's WP-K5 ), weighted here by specularScatter * specAO * iblSpecMod; specularLight
+	// is the whole probe reflection, and the fade horiz multiplies it below
+	float3 specularLight = radiance * specularScatterMat * specAO * specVisibility * reflOcclusion * iblSpecMod;
 	// ---- WP-BC7-SLOTS: the clearcoat's probe term, split as the base's for the SSR tap: its weight ( mask x Fresnel x the
 	// modifier x its own fade ) over its occluded radiance ( specVisibility with WP-J35's guard, the march's occlusion where it
 	// rode the march, the coat's specular AO ). Added after WP-RETRO's blend, which is the base lobe's alone ----
 #if MS_LIVE && !USE_TRANSLUCENT
-	const float3 coatWeight = ( coatMask * coatFresnel * coatHoriz ) * effSpecularModifier;
+	const float3 coatHitWeight = ( coatMask * coatFresnel * coatHoriz ) * ssrHitSpecMod;
+	const float3 coatIblWeight = ( coatMask * coatFresnel * coatHoriz ) * iblSpecMod;
 	float3 coatProbeOccluded = coatRadiance * ( specVisibility * coatOcclusion * coatSpecAO );
 #endif
 	// ---- END WP-BC7-SLOTS ----
@@ -1785,22 +1816,26 @@ void main( PS_IN fragment, out PS_OUT result )
 		}
 #endif
 	}
+	const float3 ssrBaseHitW = specularScatterMat * ssrHitSpecMod * horiz * fragment.color.rgb;
+	const float3 ssrBaseMissW = ssrWeightFixOn
+		? ( specularScatterMat * iblSpecMod * horiz * fragment.color.rgb )
+		: min( ssrBaseHitW, float3( SSR_WEIGHT_BOUND, SSR_WEIGHT_BOUND, SSR_WEIGHT_BOUND ) );
 #if USE_DUAL_LAYER
 	float3 ssrSpec = dlUseSsr
-		? SsrTapSpecularFrom( ssrTap, specularScatterMat * effSpecularModifier * horiz * fragment.color.rgb, ssrProbeOccluded )
+		? SsrTapSpecularFrom( ssrTap, ssrBaseHitW, ssrBaseMissW, ssrProbeOccluded )
 		: ( specularLight * horiz * fragment.color.rgb );
 #elif defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
 	float3 ssrSpec = slotUseSsr
-		? SsrTapSpecularFrom( ssrTap, specularScatterMat * effSpecularModifier * horiz * fragment.color.rgb, ssrProbeOccluded )
+		? SsrTapSpecularFrom( ssrTap, ssrBaseHitW, ssrBaseMissW, ssrProbeOccluded )
 		: ( specularLight * horiz * fragment.color.rgb );
 #else
-	float3 ssrSpec = SsrTapSpecularFrom( ssrTap, specularScatterMat * effSpecularModifier * horiz * fragment.color.rgb, ssrProbeOccluded );
+	float3 ssrSpec = SsrTapSpecularFrom( ssrTap, ssrBaseHitW, ssrBaseMissW, ssrProbeOccluded );
 #endif
 	#if MS_LIVE
 	[branch]
 	if( retroBlend )
 	{
-		const float3 specRetro = retroRadiance * specularScatterMat * retroSpecAO * specVisibility * retroOcclusion * effSpecularModifier * fragment.color.rgb;
+		const float3 specRetro = retroRadiance * specularScatterMat * retroSpecAO * specVisibility * retroOcclusion * iblSpecMod * fragment.color.rgb;
 		ssrSpec = lerp( ssrSpec, specRetro * retroHoriz * retroAtten, retroWeight );
 	}
 	#endif
@@ -1810,9 +1845,13 @@ void main( PS_IN fragment, out PS_OUT result )
 	[branch]
 	if( coatMask > 0.001 )
 	{
+		const float3 coatHitW = coatHitWeight * fragment.color.rgb;
+		const float3 coatMissW = ssrWeightFixOn
+			? ( coatIblWeight * fragment.color.rgb )
+			: min( coatHitW, float3( SSR_WEIGHT_BOUND, SSR_WEIGHT_BOUND, SSR_WEIGHT_BOUND ) );
 		ssrSpec += ssrProbeFogActive
-			? SsrTapSpecularFrom( ssrTap, coatWeight * fragment.color.rgb, coatProbeOccluded )
-			: ( ( coatWeight * coatProbeOccluded ) * fragment.color.rgb );
+			? SsrTapSpecularFrom( ssrTap, coatHitW, coatMissW, coatProbeOccluded )
+			: ( ( coatIblWeight * coatProbeOccluded ) * fragment.color.rgb );
 	}
 #endif
 	result.color.rgb = diffuseLight * lightColor * fragment.color.rgb + ssrSpec;
@@ -1823,7 +1862,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	[branch]
 	if( retroBlend )
 	{
-		const float3 specRetro = retroRadiance * specularScatterMat * retroSpecAO * specVisibility * retroOcclusion * effSpecularModifier;
+		const float3 specRetro = retroRadiance * specularScatterMat * retroSpecAO * specVisibility * retroOcclusion * iblSpecMod;
 		result.color.rgb = ( diffuseLight * lightColor + lerp( specularLight * horiz, specRetro * retroHoriz * retroAtten, retroWeight ) ) * fragment.color.rgb;
 	}
 	else
@@ -1833,11 +1872,11 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 	// ---- END WP-RETRO ----
 #if MS_LIVE && !USE_TRANSLUCENT
-	// WP-BC7-SLOTS: the coat's probe term ( its own fade inside coatWeight; no lightColor, as the base's specular )
+	// WP-BC7-SLOTS: the coat's probe term ( its own fade inside coatIblWeight; no lightColor, as the base's specular )
 	[branch]
 	if( coatMask > 0.001 )
 	{
-		result.color.rgb += ( coatWeight * coatProbeOccluded ) * fragment.color.rgb;
+		result.color.rgb += ( coatIblWeight * coatProbeOccluded ) * fragment.color.rgb;
 	}
 #endif
 #endif
@@ -1891,6 +1930,13 @@ void main( PS_IN fragment, out PS_OUT result )
 	// pixel, as the legacy interaction stages do; and the position in the frame ( texcoord9 )
 	llSurface.positionTS = fragment.texcoord9.xyz;
 	llSurface.viewTS = normalize( fragment.texcoord8.xyz );
+#if USE_TRANSLUCENT_PPR
+	if( pprFlipBack )
+	{
+		llSurface.normal = -llSurface.normal;
+		llSurface.viewTS.z = -llSurface.viewTS.z;
+	}
+#endif
 	// the two bodies' contrast: 0.8 head-on to 1.2 ( interaction.ps.hlsl ) or to 1.0 ( interactionSM.ps.hlsl ) at
 	// grazing, against the vertex normal
 	const float llGrazing = 1.0 - saturate( llSurface.viewTS.z );
@@ -1938,8 +1984,9 @@ void main( PS_IN fragment, out PS_OUT result )
 #else
 	// ---- MS ( T1 ) ----
 #if MS_LIVE
-	// WP-BC7-SLOTS: wear's shift on the floored roughness, before T1 / J12 ( 0 leaves today's max( 0.045, spec.r ) )
+	// WP-BC7-SLOTS + WP-RR1 (T1.8): wear shift + ephemeral runtime PBR status on floored roughness before T1 / J12
 	float llRoughness = clamp( max( 0.045, specMapSRGB.r ) + wearRoughShift, 0.045, 1.0 );
+	MatSlotApplyPbrStatusRoughness( asuint( pc.rpJointOffset.z ), llRoughness );
 	if( specAAOn )
 	{
 		llRoughness = ApplySpecularAA( llRoughness, xSpecAdd );
@@ -2084,7 +2131,7 @@ void main( PS_IN fragment, out PS_OUT result )
 		if( probesActive )
 		{
 			float pprHitDist = probeFarDist;
-			const float3 pprParDir = ParallaxCorrectAndOcclude( t_DepthCubeMap, s_LinearClamp, fragment.texcoord7.xyz, pprReflVec, pc.rpTexGen0S.xyz, probeFarDist, pprRough, roughMarchCap, pprProbeOcc, pprHitDist );
+			const float3 pprParDir = ParallaxCorrectAndOcclude( t_DepthCubeMap, s_LinearClamp, fragment.texcoord7.xyz, pprReflVec, pc.rpTexGen0S.xyz, probeFarDist, pprRough, roughMarchCap, pc.rpShadingTune.z, pprProbeOcc, pprHitDist );
 			pprMip = min( float( NUM_RADIANCE_MIPS - 1 ), pprMip + pprRough * saturate( pprHitDist / max( probeFarDist, 1e-4 ) ) * 2.0 );
 			pprHitPos = fragment.texcoord7.xyz + pprReflVec * pprHitDist;
 			pprDir1 = ( pc.rpTexGen0S.w > 0.0 ) ? normalize( pprHitPos - pc.rpTexGen0S.xyz ) : pprParDir;

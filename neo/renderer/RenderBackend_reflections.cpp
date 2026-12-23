@@ -250,16 +250,27 @@ void idRenderBackend::SetupGlassPbrViewParms( const viewDef_t* viewDef, const id
 	const idVec4 avboitParm = ( avboitDistortionValid && avboitPass != NULL && avboitPass->HasAlphaThisView() ) ? avboitDistortionParms : vec4_zero;
 	SetFragmentParm( RENDERPARM_LAYERB_SPECULARMODIFIER, avboitParm.ToFloatPtr() );
 
-	// Probe parallax uniforms (WOBBLESKY_X/Y/Z match forward.ps.hlsl: mins, maxs, center)
-	outProbesActive = !isCaptureView && !viewDef->probeBoundsRel.IsCleared() && viewDef->radianceImages[0] != NULL;
-	const idVec4 probeMins( viewDef->probeBoundsRel[0][0], viewDef->probeBoundsRel[0][1], viewDef->probeBoundsRel[0][2], outProbesActive ? 1.0f : 0.0f );
-	const idVec4 probeMaxs( viewDef->probeBoundsRel[1][0], viewDef->probeBoundsRel[1][1], viewDef->probeBoundsRel[1][2], 0.0f );
-	const idVec3 center = viewDef->probeBoundsRel.GetCenter();
-	const idVec4 probeCenter( center.x, center.y, center.z, 0.0f );
+	// Probe parallax uniforms (WOBBLESKY_X/Y/Z match forward.ps.hlsl: mins, maxs, center; X.w = depth march valid, Z.w = contactFloor)
+	// WP-RR1 (R-16): decouple valid radiance/SH probes from depth-cube march eligibility, zeroing cleared idBounds (+/-1e30) when !canMarchDepth
+	const bool hasValidRadianceProbe = !isCaptureView && (
+		( viewDef->radianceImages[0] != NULL && viewDef->radianceImages[0] != globalImages->defaultUACRadianceCube ) ||
+		( viewDef->radianceImages[1] != NULL && viewDef->radianceImages[1] != globalImages->defaultUACRadianceCube ) ||
+		( viewDef->radianceImages[2] != NULL && viewDef->radianceImages[2] != globalImages->defaultUACRadianceCube ) );
+	const bool canMarchDepth = hasValidRadianceProbe && !viewDef->probeBoundsRel.IsCleared();
+	outProbesActive = hasValidRadianceProbe;
+	const float probeContactFloor = idMath::ClampFloat( 0.0f, 1.0f, r_probeContactFloor.GetFloat() );
+	const idVec4 probeMins = canMarchDepth
+							 ? idVec4( viewDef->probeBoundsRel[0][0], viewDef->probeBoundsRel[0][1], viewDef->probeBoundsRel[0][2], 1.0f )
+							 : idVec4( 0.0f, 0.0f, 0.0f, 0.0f );
+	const idVec4 probeMaxs = canMarchDepth
+							 ? idVec4( viewDef->probeBoundsRel[1][0], viewDef->probeBoundsRel[1][1], viewDef->probeBoundsRel[1][2], 0.0f )
+							 : idVec4( 0.0f, 0.0f, 0.0f, 0.0f );
+	const idVec3 center = canMarchDepth ? viewDef->probeBoundsRel.GetCenter() : vec3_origin;
+	const idVec4 probeCenter( center.x, center.y, center.z, probeContactFloor );
 	SetVertexParm( RENDERPARM_WOBBLESKY_X, probeMins.ToFloatPtr() );
 	SetVertexParm( RENDERPARM_WOBBLESKY_Y, probeMaxs.ToFloatPtr() );
 	SetVertexParm( RENDERPARM_WOBBLESKY_Z, probeCenter.ToFloatPtr() );
-	if( outProbesActive )
+	if( canMarchDepth )
 	{
 		SetVertexParm( RENDERPARM_TEXGEN_0_S, viewDef->probePositionsRel[0].ToFloatPtr() );
 		SetVertexParm( RENDERPARM_TEXGEN_0_T, viewDef->probePositionsRel[1].ToFloatPtr() );

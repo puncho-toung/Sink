@@ -1366,7 +1366,7 @@ void R_GatherSsrRtView( viewDef_t* viewDef )
 		{
 			continue;
 		}
-		if( grid.irradianceImage == NULL )
+		if( grid.lightGridPoints.Num() <= 0 || grid.irradianceImage == NULL || grid.irradianceImage->IsDefaulted() )
 		{
 			continue;
 		}

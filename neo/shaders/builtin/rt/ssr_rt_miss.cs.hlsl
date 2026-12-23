@@ -437,7 +437,7 @@ float RtDualLayerHeightWeight( float hA, float hB, float mask, bool useHeight, f
 	return ( sum > 1e-6 ) ? ( wB / sum ) : m;
 }
 
-float3 RtParallaxCorrectAndOcclude( float3 worldPos, float3 reflDir, float3 probeCentre, float probeFarDist, float roughness, out float occlusion, out float hitDist )
+float3 RtParallaxCorrectAndOcclude( float3 worldPos, float3 reflDir, float3 probeCentre, float probeFarDist, float roughness, float contactFloor, out float occlusion, out float hitDist )
 {
 	occlusion = 1.0;
 	hitDist = probeFarDist;
@@ -528,7 +528,8 @@ float3 RtParallaxCorrectAndOcclude( float3 worldPos, float3 reflDir, float3 prob
 				if( ( afterLen - afterScn ) > 0.0 && ( afterScn - hiScn ) <= stepLen * 0.5 )
 				{
 					hitDist = length( hitPos - worldPos );
-					occlusion = saturate( hitDist / max( probeFarDist * 0.5, 1e-4 ) );
+					const float contactRange = ( contactFloor > 0.0 ) ? min( probeFarDist * 0.15, 64.0 ) : ( probeFarDist * 0.5 );
+					occlusion = lerp( contactFloor, 1.0, saturate( hitDist / max( contactRange, 1e-4 ) ) );
 					const float3 hitD = hitPos - probeCentre;
 					return hitD / max( length( hitD ), 1e-5 );
 				}
@@ -579,7 +580,8 @@ float3 RtParallaxCorrectAndOcclude( float3 worldPos, float3 reflDir, float3 prob
 		const float t = saturate( lastFreeDiff / min( lastFreeDiff - endDiff, -1e-4 ) );
 		const float3 hitPos = lerp( lastFreePos, endPos, t );
 		hitDist = length( hitPos - worldPos );
-		occlusion = saturate( hitDist / max( probeFarDist * 0.5, 1e-4 ) );
+		const float contactRange = ( contactFloor > 0.0 ) ? min( probeFarDist * 0.15, 64.0 ) : ( probeFarDist * 0.5 );
+		occlusion = lerp( contactFloor, 1.0, saturate( hitDist / max( contactRange, 1e-4 ) ) );
 		const float3 hitD = hitPos - probeCentre;
 		return hitD / max( length( hitD ), 1e-5 );
 	}
@@ -1476,11 +1478,9 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 			effSpecStage = lerp( effSpecStage, DL.specularColor.rgb, dlW );
 		}
 
-		float3 nModel = localBump.x * localT + localBump.y * localB + localBump.z * localN;
-		if( flipNormal )
-		{
-			nModel = -nModel;
-		}
+		// WP-RR1 (C-03): negate only the normal axis on backface hits, preserving T/B bump relief matching R_ReverseTriangles
+		const float nSign = flipNormal ? -1.0 : 1.0;
+		const float3 nModel = localBump.x * localT + localBump.y * localB + ( localBump.z * nSign ) * localN;
 		const float3 worldN = RtTransformNormal( inst.modelToWorld, nModel );
 		debugNormal = worldN;
 
@@ -1509,7 +1509,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 		const bool hasSpecEnv = any( effSpecStage > 0.0 );
 
 		const bool hasProbes = ( g_Rt.probeParms0.y + g_Rt.probeParms0.z + g_Rt.probeParms0.w ) > 0.0;
-		const bool probesActive = hasProbes && ( g_Rt.probeParms1.x > 0.0 );
+		const bool canMarchDepth = hasProbes && ( g_Rt.probeParms1.x > 0.0 );
 		const bool useLightGrid = ( g_Rt.probeParms1.y > 0.5 ) && ( areaIdx < g_Rt.counts.y ) && ( t_GridAreas[areaIdx].image.y != 0u );
 
 		float3 baseIrr;
@@ -1539,7 +1539,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 			float horiz = saturate( 1.0 + 1.3 * min( dot( rRaw, worldN ), dot( rRaw, worldGeomN ) ) );
 			horiz *= horiz;
 
-			if( probesActive )
+			if( hasProbes )
 			{
 				const float irradianceLum = dot( baseIrr, float3( 0.2126, 0.7152, 0.0722 ) );
 				const float specGate = smoothstep( 0.0, 0.005, irradianceLum );
@@ -1555,11 +1555,21 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 					}
 				}
 
+				const bool ssrWeightFix = ( shadeFlags & 8u ) != 0u;
 				const bool isSsrMat = ( I.images.w & RT_INTER_SSR ) != 0u;
 				float3 probeSpecWeight = specularScatter * ( effSpecStage * g_Rt.probeParms0.x ) * horiz * vcolMod;
-				if( isSsrMat )
+				float3 screenSpecW;
+				if( ssrWeightFix )
 				{
-					probeSpecWeight = min( probeSpecWeight, float3( 0.9, 0.9, 0.9 ) );
+					screenSpecW = min( specularScatter * effSpecStage * horiz * vcolMod, float3( 0.9, 0.9, 0.9 ) );
+				}
+				else
+				{
+					if( isSsrMat )
+					{
+						probeSpecWeight = min( probeSpecWeight, float3( 0.9, 0.9, 0.9 ) );
+					}
+					screenSpecW = probeSpecWeight;
 				}
 				const float3 effProbeW = probeSpecWeight * ( specVisibility * specAO_hit );
 
@@ -1569,7 +1579,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 				float3 screenColour = float3( 0.0, 0.0, 0.0 );
 				float3 screenPoint = hitPos;
 				float3 screenPixel = float3( 0.0, 0.0, 0.0 );
-				if( useChain && isSsrMat && max( probeSpecWeight.r, max( probeSpecWeight.g, probeSpecWeight.b ) ) > 0.015 )
+				if( useChain && isSsrMat && max( screenSpecW.r, max( screenSpecW.g, screenSpecW.b ) ) > 0.015 )
 				{
 					const float bounceFade = 1.0 - smoothstep( g_Ssr.parms0.y - g_Ssr.parms0.z, g_Ssr.parms0.y, hitRoughness );
 					if( bounceFade > 0.0 )
@@ -1584,11 +1594,11 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 				const float MAX_REFLECTION_LOD = float( NUM_RADIANCE_MIPS - 1 );
 				float mip = hitRoughness * MAX_REFLECTION_LOD;
 				float reflOcc2 = 1.0;
-				float reflHitDist2 = g_Rt.probeParms1.x;
+				float reflHitDist2 = canMarchDepth ? g_Rt.probeParms1.x : 256.0;
 				float3 parDir = domR;
-				if( doSecondBounce && hitRoughness < 0.35 && g_Rt.shadeParms.y > 0.5 && g_Rt.probePos[0].w > 0.0 )
+				if( canMarchDepth && doSecondBounce && hitRoughness < 0.35 && g_Rt.shadeParms.y > 0.5 && g_Rt.probePos[0].w > 0.0 )
 				{
-					parDir = RtParallaxCorrectAndOcclude( hitPos, domR, g_Rt.probePos[0].xyz, g_Rt.probeParms1.x, hitRoughness, reflOcc2, reflHitDist2 );
+					parDir = RtParallaxCorrectAndOcclude( hitPos, domR, g_Rt.probePos[0].xyz, g_Rt.probeParms1.x, hitRoughness, g_Rt.decalBoundsMin.w, reflOcc2, reflHitDist2 );
 					mip = min( MAX_REFLECTION_LOD, mip + hitRoughness * saturate( reflHitDist2 / max( g_Rt.probeParms1.x, 1e-4 ) ) * 2.0 );
 				}
 				const float3 probeHitPos = hitPos + domR * reflHitDist2;
@@ -1598,9 +1608,9 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 				const float d0Len2 = dot( d0, d0 );
 				const float d1Len2 = dot( d1, d1 );
 				const float d2Len2 = dot( d2, d2 );
-				const float3 dir0 = ( doSecondBounce && g_Rt.probePos[0].w > 0.0 && d0Len2 > 1e-8 ) ? ( d0 * rsqrt( d0Len2 ) ) : parDir;
-				const float3 dir1 = ( doSecondBounce && g_Rt.probePos[1].w > 0.0 && d1Len2 > 1e-8 ) ? ( d1 * rsqrt( d1Len2 ) ) : parDir;
-				const float3 dir2 = ( doSecondBounce && g_Rt.probePos[2].w > 0.0 && d2Len2 > 1e-8 ) ? ( d2 * rsqrt( d2Len2 ) ) : parDir;
+				const float3 dir0 = ( canMarchDepth && doSecondBounce && g_Rt.probePos[0].w > 0.0 && d0Len2 > 1e-8 ) ? ( d0 * rsqrt( d0Len2 ) ) : parDir;
+				const float3 dir1 = ( canMarchDepth && doSecondBounce && g_Rt.probePos[1].w > 0.0 && d1Len2 > 1e-8 ) ? ( d1 * rsqrt( d1Len2 ) ) : parDir;
+				const float3 dir2 = ( canMarchDepth && doSecondBounce && g_Rt.probePos[2].w > 0.0 && d2Len2 > 1e-8 ) ? ( d2 * rsqrt( d2Len2 ) ) : parDir;
 
 				float3 radiance = float3( 0.0, 0.0, 0.0 );
 				if( needProbe && g_Rt.probeParms0.y > 0.0 )
@@ -1644,7 +1654,7 @@ void main( uint3 dispatchId : SV_DispatchThreadID )
 						screenTerm = bounceFogIn + max( screenTerm - fogAtPoint.rgb, 0.0 ) * unfogScale;
 					}
 				}
-				hitColor += lerp( probeTerm, screenTerm, screenShare ) * probeSpecWeight;
+				hitColor += probeTerm * probeSpecWeight * ( 1.0 - screenShare ) + screenTerm * screenSpecW * screenShare;
 			}
 			else
 			{

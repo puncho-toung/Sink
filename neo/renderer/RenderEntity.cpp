@@ -71,6 +71,7 @@ idRenderEntityLocal::idRenderEntityLocal()
 	stagedJointCount		= 0;
 	prevJointFrame			= -1;
 	stagedJointFrame		= -1;
+	pbrStatusPacked			= 0u;
 	needsPortalSky			= false;
 }
 

@@ -156,6 +156,12 @@ void main( PS_IN fragment, out PS_OUT result )
 	float unusedRetroMask;
 	MatSlotApplyDiffuse( shadingSwitches, pc.rpDiffuseSlotParms, baseAlpha, slotBaseColor, wearRoughShift, unusedRetroMask );
 	float roughness = saturate( specMapSRGB.r + wearRoughShift );
+#if SSR_CENSUS
+	float slotMetallic = MatSlotResolveMetallic( shadingSwitches, pc.rpSpecGParms, specMapSRGB.g );
+	MatSlotApplyPbrStatus( asuint( pc.rpJointOffset.z ), slotBaseColor, slotMetallic, roughness );
+#else
+	MatSlotApplyPbrStatusRoughness( asuint( pc.rpJointOffset.z ), roughness );
+#endif
 	if( specAAOn )
 	{
 		roughness = ApplySpecularAA( roughness, xSpecAdd );
@@ -316,7 +322,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float vDotN = saturate( dot3( globalView, cNormal ) );
 
 #if MS_LIVE
-	const float metallic = MatSlotResolveMetallic( shadingSwitches, pc.rpSpecGParms, specMapSRGB.g );
+	const float metallic = slotMetallic;
 	const float3 baseColor = slotBaseColor;
 #else
 	const float metallic = specMapSRGB.g;

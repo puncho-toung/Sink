@@ -400,6 +400,7 @@ public:
 
 	void					FreeJointHistory();
 
+	uint32					pbrStatusPacked = 0u;	// WP-RR1 (T1.8 / RR-D6): packed R8G8B8A8_UNORM (wetness, blood, char, frost); ephemeral, 0 B renderEntity_t growth
 	bool					needsPortalSky;
 };
 
@@ -688,6 +689,7 @@ struct viewEntity_t
 	byte					xrayIndex;
 	bool					isBeamOrMd3;			// WP-E1 (Wave 2C): legacy beam/MD3 entities reuse parms 8..11; ignore parm10 bake boost
 	float					modelDepthHack;
+	uint32					pbrStatusPacked;		// WP-RR1 (T1.8 / RR-D6): copied from entityDef->pbrStatusPacked in R_AddSingleModel
 
 	// two frames ( viewDef_t::renderOrigin ): the backend reads only the relative one
 	float					modelMatrixAbs[16];		// local coords to absolute map coords, the def's matrix; frontend only
@@ -2237,6 +2239,12 @@ extern idCVar r_ambientMultiBounce;
 // ---- TRACK J ( WP-J35 ) ----
 extern idCVar r_probeReflectionDim;
 // ---- END TRACK J ----
+// ---- WP-RR1 ----
+extern idCVar r_ssrWeightFix;
+extern idCVar r_iblSpecularScale;
+extern idCVar r_probeContactFloor;
+extern idCVar r_pbrStatusOverrides;
+// ---- END WP-RR1 ----
 // ---- WP-R1 / WP-R2 ( Wave 1B ) ----
 extern idCVar r_probeSpecularCullThreshold;
 extern idCVar r_probeRoughMarchCap;

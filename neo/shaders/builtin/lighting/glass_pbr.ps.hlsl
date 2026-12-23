@@ -235,7 +235,7 @@ struct LL_SURFACE
 };
 
 float3 GlassParallaxProbeDir( TextureCube depthCube, SamplerState linearClamp, float3 worldPos, float3 reflDir,
-							  float3 probeCentre, float probeFarDist, out float occlusion, out float hitDist )
+							  float3 probeCentre, float probeFarDist, float contactFloor, out float occlusion, out float hitDist )
 {
 	occlusion = 1.0;
 	hitDist = probeFarDist;
@@ -286,7 +286,8 @@ float3 GlassParallaxProbeDir( TextureCube depthCube, SamplerState linearClamp, f
 			const float t = saturate( loDiff / min( loDiff - hiDiff, -1e-4 ) );
 			const float3 hitPos = lerp( loPos, hiPos, t );
 			hitDist = length( hitPos - worldPos );
-			occlusion = saturate( hitDist / max( probeFarDist * 0.5, 1e-4 ) );
+			const float contactRange = ( contactFloor > 0.0 ) ? min( probeFarDist * 0.15, 64.0 ) : ( probeFarDist * 0.5 );
+			occlusion = lerp( contactFloor, 1.0, saturate( hitDist / max( contactRange, 1e-4 ) ) );
 			const float3 hitD = hitPos - probeCentre;
 			return hitD / max( length( hitD ), 1e-5 );
 		}
@@ -456,22 +457,24 @@ float3 LL_EvaluateRecord( uint r, LL_SURFACE s )
 			const float rClean = ApplySpecularAA( s.baseRoughness, s.specAAKernel );
 			const float rrC = max( rClean * rClean, 0.0012 );
 			const float rrrrC = rrC * rrC;
-			const float DClean = ( lampS > 0.0 ) ? LampSpecD( rrC, rrrrC, HdotN, lampS, PI ) : Distribution_GGX( HdotN, rrrrC );
+			const float DClean = ( lampS > 0.0 ) ? LampSpecD( rrC, rrrrC, HdotN, lampS, PI ) : Distribution_GGX( HdotN, rrC );
 			const float VisClean = Visibility_SmithGGXHammon( s.NdotV, NdotL, rrC );
+			const float specDvClean = ( lampS > 0.0 ) ? ( DClean * VisClean ) : min( DClean * VisClean, 256.0 );
 			const float FClean = GlassSlabFresnel( VdotH, s.F0 );
-			float specScalar = FClean * DClean * VisClean * ( 1.0 - 0.5 * s.smudgeWeight );
+			float specScalar = FClean * specDvClean * ( 1.0 - 0.5 * s.smudgeWeight );
 
 			if( s.smudgeWeight > 0.01 )
 			{
 				const float rSmudge = ApplySpecularAA( s.smudgeRoughness, s.specAAKernel );
 				const float rrS = max( rSmudge * rSmudge, 0.01 );
 				const float rrrrS = rrS * rrS;
-				const float DSmudge = ( lampS > 0.0 ) ? LampSpecD( rrS, rrrrS, HdotN, lampS, PI ) : Distribution_GGX( HdotN, rrrrS );
+				const float DSmudge = ( lampS > 0.0 ) ? LampSpecD( rrS, rrrrS, HdotN, lampS, PI ) : Distribution_GGX( HdotN, rrS );
 				const float VisSmudge = Visibility_SmithGGXHammon( s.NdotV, NdotL, rrS );
+				const float specDvSmudge = ( lampS > 0.0 ) ? ( DSmudge * VisSmudge ) : min( DSmudge * VisSmudge, 256.0 );
 				const float m = 1.0 - VdotH;
 				const float m2 = m * m;
 				const float F1 = s.F0 + ( 1.0 - s.F0 ) * ( m2 * m2 * m );
-				specScalar += F1 * DSmudge * VisSmudge * s.smudgeWeight * 0.70;
+				specScalar += F1 * specDvSmudge * s.smudgeWeight * 0.70;
 			}
 			contrib += lightRGB * ( specScalar * NdotL * s.specBoost );
 		}
@@ -938,38 +941,46 @@ void main( PS_IN fragment, out PS_OUT result )
 		}
 
 		float3 probeRad = float3( 0.0, 0.0, 0.0 );
-		const float probeFarDist = probesActive ? length( pc.rpWobbleSkyY.xyz - pc.rpWobbleSkyZ.xyz ) : 0.0;
-		float reflHitDist = probeFarDist;
-		// A-P3: skip 15-tap envprobe parallax reflection block when inline SSR already returned full coverage (>= 0.995).
+		const bool canMarchDepth = probesActive && ( pc.rpWobbleSkyX.w > 0.5 );
+		const float probeFarDist = canMarchDepth ? length( pc.rpWobbleSkyY.xyz - pc.rpWobbleSkyZ.xyz ) : 0.0;
+		const bool marchDepthActive = canMarchDepth && ( probeFarDist > 1e-2 );
+		float reflHitDist = marchDepthActive ? probeFarDist : 256.0;
+		// A-P3: skip envprobe reflection block when inline SSR already returned full coverage (>= 0.995).
 		[branch]
-		if( probesActive && ssrConf < 0.995 && probeFarDist > 1e-2 )
+		if( probesActive && ssrConf < 0.995 )
 		{
 			float3 blend = pc.rpLocalLightOrigin.xyz;
-			const float v1 = ( blend.x > 1e-4 && pc.rpTexGen0S.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap, s_LinearClamp, P_rel, pc.rpTexGen0S.xyz, probeFarDist ) : 1.0;
-			const float v2 = ( blend.y > 1e-4 && pc.rpTexGen0T.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap2, s_LinearClamp, P_rel, pc.rpTexGen0T.xyz, probeFarDist ) : 1.0;
-			const float v3 = ( blend.z > 1e-4 && pc.rpTexGen0Q.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap3, s_LinearClamp, P_rel, pc.rpTexGen0Q.xyz, probeFarDist ) : 1.0;
-			const float3 w = blend * float3( v1, v2, v3 );
-			const float wSum = w.x + w.y + w.z;
-			blend = ( wSum > 0.02 ) ? ( w / wSum ) : blend;
-
 			float reflOcc = 1.0;
-			const float3 marchDir = GlassParallaxProbeDir( t_DepthCubeMap, s_LinearClamp, P_rel, reflWS, pc.rpTexGen0S.xyz, probeFarDist, reflOcc, reflHitDist );
-			const float3 hitPos = P_rel + reflWS * reflHitDist;
+			float3 dir1 = reflWS;
+			float3 dir2 = reflWS;
+			float3 dir3 = reflWS;
+			if( marchDepthActive )
+			{
+				const float v1 = ( blend.x > 1e-4 && pc.rpTexGen0S.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap, s_LinearClamp, P_rel, pc.rpTexGen0S.xyz, probeFarDist ) : 1.0;
+				const float v2 = ( blend.y > 1e-4 && pc.rpTexGen0T.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap2, s_LinearClamp, P_rel, pc.rpTexGen0T.xyz, probeFarDist ) : 1.0;
+				const float v3 = ( blend.z > 1e-4 && pc.rpTexGen0Q.w > 0.0 ) ? ProbeVisibility( t_DepthCubeMap3, s_LinearClamp, P_rel, pc.rpTexGen0Q.xyz, probeFarDist ) : 1.0;
+				const float3 w = blend * float3( v1, v2, v3 );
+				const float wSum = w.x + w.y + w.z;
+				blend = lerp( blend, w / max( wSum, 1e-4 ), smoothstep( 0.005, 0.05, wSum ) );
+
+				const float3 marchDir = GlassParallaxProbeDir( t_DepthCubeMap, s_LinearClamp, P_rel, reflWS, pc.rpTexGen0S.xyz, probeFarDist, pc.rpWobbleSkyZ.w, reflOcc, reflHitDist );
+				const float3 hitPos = P_rel + reflWS * reflHitDist;
+				dir1 = ( pc.rpTexGen0S.w > 0.0 ) ? normalize( hitPos - pc.rpTexGen0S.xyz ) : marchDir;
+				dir2 = ( pc.rpTexGen0T.w > 0.0 ) ? normalize( hitPos - pc.rpTexGen0T.xyz ) : marchDir;
+				dir3 = ( pc.rpTexGen0Q.w > 0.0 ) ? normalize( hitPos - pc.rpTexGen0Q.xyz ) : marchDir;
+			}
 			const float mipCube = clamp( effRoughness * 9.0, 0.0, 9.0 );
 
 			if( blend.x > 1e-4 )
 			{
-				const float3 dir1 = ( pc.rpTexGen0S.w > 0.0 ) ? normalize( hitPos - pc.rpTexGen0S.xyz ) : marchDir;
 				probeRad += t_RadianceCubeMap1.SampleLevel( s_LinearClamp, dir1, mipCube ).rgb * blend.x;
 			}
 			if( blend.y > 1e-4 )
 			{
-				const float3 dir2 = ( pc.rpTexGen0T.w > 0.0 ) ? normalize( hitPos - pc.rpTexGen0T.xyz ) : marchDir;
 				probeRad += t_RadianceCubeMap2.SampleLevel( s_LinearClamp, dir2, mipCube ).rgb * blend.y;
 			}
 			if( blend.z > 1e-4 )
 			{
-				const float3 dir3 = ( pc.rpTexGen0Q.w > 0.0 ) ? normalize( hitPos - pc.rpTexGen0Q.xyz ) : marchDir;
 				probeRad += t_RadianceCubeMap3.SampleLevel( s_LinearClamp, dir3, mipCube ).rgb * blend.z;
 			}
 			probeRad = GlassScrub3( probeRad ) * reflOcc;
@@ -1111,7 +1122,7 @@ void main( PS_IN fragment, out PS_OUT result )
 
 		if( hasFrost && frostScale > 1e-4 && frostFactor > 0.02 )
 		{
-			const float frostBlend = saturate( frostFactor * frostScale );
+			const float frostBlend = saturate( frostFactor * frostScale ) * fgTrans;
 			const float frostMip = clamp( frostBlend * 1.4, 0.0, 1.5 );
 			const float2 halfF = frostMip0Inv * exp2( frostMip ) * 0.5;
 			const float2 extraInset = max( halfF - 2.0 * frostMip0Inv, float2( 0.0, 0.0 ) );
@@ -1138,7 +1149,8 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 	else
 	{
-		float3 sceneRgb = bgColor * T_total + ( 1.0 - T_total ) * fog.rgb + fog.a * surfaceAdd;
+		const float3 T_eff = lerp( float3( 1.0, 1.0, 1.0 ), T_total, fgTrans );
+		float3 sceneRgb = bgColor * T_eff + ( ( 1.0 - T_total ) * fgTrans ) * fog.rgb + fog.a * surfaceAdd;
 		if( shardAlpha < 0.999 )
 		{
 			// A-m3: fade glass shard edges toward unrefracted scene background instead of refracted bgColor.

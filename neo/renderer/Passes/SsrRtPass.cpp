@@ -1601,19 +1601,26 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 		rtConst.decalBoundsMin.Zero();
 		rtConst.decalBoundsMax.Zero();
 	}
+	// WP-RR1 (R-16): plumb r_probeContactFloor unconditionally in unused decalBoundsMin.w
+	rtConst.decalBoundsMin.w = idMath::ClampFloat( 0.0f, 1.0f, r_probeContactFloor.GetFloat() );
 	VolumetricFogPass::FillRtFogFallback( viewDef, rtConst.fogFallback0, rtConst.fogFallback1 );
 
 	const float lightScale = R_LightScaleForView( viewDef );
-	const bool probesActive = !viewDef->probeBoundsRel.IsCleared() && viewDef->radianceImages[0] != NULL;
-	const float probeFarDist = probesActive ? ( viewDef->probeBoundsRel[1] - viewDef->probeBoundsRel.GetCenter() ).Length() : 0.0f;
+	// WP-RR1 (R-16): decouple valid radiance/SH probes from depth-cube march eligibility
+	const bool canMarchDepth = !viewDef->probeBoundsRel.IsCleared();
+	const bool hasProbes =
+		( viewDef->radianceImages[0] != NULL && viewDef->radianceImages[0] != globalImages->defaultUACRadianceCube ) ||
+		( viewDef->radianceImages[1] != NULL && viewDef->radianceImages[1] != globalImages->defaultUACRadianceCube ) ||
+		( viewDef->radianceImages[2] != NULL && viewDef->radianceImages[2] != globalImages->defaultUACRadianceCube );
+	const float probeFarDist = ( hasProbes && canMarchDepth ) ? ( viewDef->probeBoundsRel[1] - viewDef->probeBoundsRel.GetCenter() ).Length() : 0.0f;
 	float blend0 = 0.0f;
 	float blend1 = 0.0f;
 	float blend2 = 0.0f;
-	if( probesActive )
+	if( hasProbes )
 	{
-		blend0 = ( viewDef->radianceImages[0] != NULL ) ? Max( 0.0f, viewDef->radianceImageBlends.x ) : 0.0f;
-		blend1 = ( viewDef->radianceImages[1] != NULL ) ? Max( 0.0f, viewDef->radianceImageBlends.y ) : 0.0f;
-		blend2 = ( viewDef->radianceImages[2] != NULL ) ? Max( 0.0f, viewDef->radianceImageBlends.z ) : 0.0f;
+		blend0 = ( viewDef->radianceImages[0] != NULL && viewDef->radianceImages[0] != globalImages->defaultUACRadianceCube ) ? Max( 0.0f, viewDef->radianceImageBlends.x ) : 0.0f;
+		blend1 = ( viewDef->radianceImages[1] != NULL && viewDef->radianceImages[1] != globalImages->defaultUACRadianceCube ) ? Max( 0.0f, viewDef->radianceImageBlends.y ) : 0.0f;
+		blend2 = ( viewDef->radianceImages[2] != NULL && viewDef->radianceImages[2] != globalImages->defaultUACRadianceCube ) ? Max( 0.0f, viewDef->radianceImageBlends.z ) : 0.0f;
 		const float blendSum = blend0 + blend1 + blend2;
 		if( blendSum > 1e-4f )
 		{
@@ -1622,14 +1629,22 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 			blend1 *= invSum;
 			blend2 *= invSum;
 		}
-		else
+		else if( viewDef->radianceImages[0] != NULL && viewDef->radianceImages[0] != globalImages->defaultUACRadianceCube )
 		{
 			blend0 = 1.0f;
-			blend1 = 0.0f;
-			blend2 = 0.0f;
+		}
+		else if( viewDef->radianceImages[1] != NULL && viewDef->radianceImages[1] != globalImages->defaultUACRadianceCube )
+		{
+			blend1 = 1.0f;
+		}
+		else
+		{
+			blend2 = 1.0f;
 		}
 	}
-	rtConst.probeParms0.Set( lightScale, blend0, blend1, blend2 );
+	const bool ssrWeightFix = r_ssrWeightFix.GetBool();
+	const float rtIblScale = ssrWeightFix ? Max( 0.0f, r_iblSpecularScale.GetFloat() ) : lightScale;
+	rtConst.probeParms0.Set( rtIblScale, blend0, blend1, blend2 );
 	rtConst.probeParms1.Set(
 		probeFarDist,
 		r_useLightGrid.GetBool() ? 1.0f : 0.0f,
@@ -1637,11 +1652,11 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 		( r_ambientMultiBounce.GetInteger() > 0 ) ? 1.0f : 0.0f );
 	for( int i = 0; i < 3; i++ )
 	{
-		rtConst.probePos[i] = probesActive ? viewDef->probePositionsRel[i] : vec4_zero;
+		rtConst.probePos[i] = ( hasProbes && canMarchDepth ) ? viewDef->probePositionsRel[i] : vec4_zero;
 	}
 	for( int i = 0; i < 9; i++ )
 	{
-		rtConst.probeSh[i] = probesActive ? viewDef->shIrradiance[i] : vec4_zero;
+		rtConst.probeSh[i] = hasProbes ? viewDef->shIrradiance[i] : vec4_zero;
 	}
 	const float decalNormStrength = r_decalNormals.GetBool() ? Max( 0.0f, r_decalNormalsStrength.GetFloat() ) : 0.0f;
 	// TRACK K ( 2026-12-13 ): last frame's picture ( the reflections' colour chain ) gives a reflecting hit the reflection the
@@ -1649,7 +1664,10 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 	// in a view whose screen-space trace ran ( the caller's chainWhole ); elsewhere the shader keeps the probe
 	nvrhi::ITexture* const chainColor = ssrPass->GetColor();
 	const bool useChain = chainWhole && chainColor != NULL && ScreenBounceEnabled();
-	const float shadeFlags = ( r_ssrRtEyeShade.GetBool() ? 1.0f : 0.0f ) + ( useChain ? 2.0f : 0.0f ) + ( shadowAtlasEnabled ? 4.0f : 0.0f );
+	const float shadeFlags = ( r_ssrRtEyeShade.GetBool() ? 1.0f : 0.0f )
+							 + ( useChain ? 2.0f : 0.0f )
+							 + ( shadowAtlasEnabled ? 4.0f : 0.0f )
+							 + ( ssrWeightFix ? 8.0f : 0.0f );
 	rtConst.shadeParms.Set( idMath::ClampFloat( 0.0f, 1.0f, r_aoMicroShadows.GetFloat() ), depthCubeValid ? 1.0f : 0.0f, decalNormStrength, shadeFlags );
 	const float invShadowAtlas = 1.0f / ( float )Max( 1u, shadowAtlasTex->getDesc().width );
 	const float invShadowCache = 1.0f / ( float )Max( 1u, shadowCacheAtlasTex->getDesc().width );

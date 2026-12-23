@@ -1163,6 +1163,7 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 	vEntity->bloomStyle = renderEntity->bloomStyle;		// WP-J27: the source's own bloom, for the stage loop
 	vEntity->noGlow = renderEntity->noGlow;				// WP-J21: the glow switch, read there too
 	vEntity->isBeamOrMd3 = source->UsesLegacyModelParms();	// WP-E1 ( Wave 2C )
+	vEntity->pbrStatusPacked = entityDef->pbrStatusPacked;	// WP-RR1 ( T1.8 / RR-D6 )
 
 	// the absolute matrix for the frontend, and the matrix relative to the render origin for the
 	// model view and the backend; at a zero origin both are the def's matrix

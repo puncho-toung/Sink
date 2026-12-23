@@ -216,8 +216,27 @@ enum renderEntityFlags_t
 	RE_FLAG_NO_STATIC_SHADOW_CACHE	= BIT( 0 ),	// H7: exclude from r_shadowCache 2 static shadow maps (destructibles, adaptive subdiv)
 	RE_FLAG_STRUCTURAL_OCCLUDER		= BIT( 1 ),	// H7: admit intact non-world structural occluder to MOC isStructuralOpaque
 	RE_FLAG_GPU_CLOTH				= BIT( 2 ),	// H7: GPU-simulated cloth panel (excluded from static shadow cache and MOC)
-	RE_FLAG_DEBRIS_PIECE			= BIT( 3 )	// H7: transient debris shard (excluded from static shadow cache, MOC, and WP-PPR0)
+	RE_FLAG_DEBRIS_PIECE			= BIT( 3 ),	// H7: transient debris shard (excluded from static shadow cache, MOC, and WP-PPR0)
+	RE_FLAG_PBR_STATUS				= BIT( 4 )	// WP-RR1 (T1.8 / RR-D6): entity carries ephemeral runtime PBR status overrides (0 B renderEntity_t growth, not saved)
 };
+
+// WP-RR1 ( T1.8 / RR-D6 ): ephemeral per-entity runtime PBR status overrides ( packed R8G8B8A8_UNORM into rpJointOffset.z )
+struct renderEntityPbrStatus_t
+{
+	float	wetness;		// [0, 1]: darkens dielectric albedo, lowers roughness toward 0.06
+	float	bloodSoak;		// [0, 1]: arterial crimson coat, lowers roughness toward 0.07, dielectric F0
+	float	charAmount;		// [0, 1]: carbonized matte coat, raises roughness toward 0.88, suppresses metallic
+	float	frostAmount;	// [0, 1]: icy/frosty coat tint and roughness modulation
+};
+
+ID_INLINE uint32 R_PackPbrStatusRGBA8( const renderEntityPbrStatus_t& status )
+{
+	const uint32 r = ( uint32 )idMath::ClampInt( 0, 255, idMath::Ftoi( idMath::ClampFloat( 0.0f, 1.0f, status.wetness ) * 255.0f + 0.5f ) );
+	const uint32 g = ( uint32 )idMath::ClampInt( 0, 255, idMath::Ftoi( idMath::ClampFloat( 0.0f, 1.0f, status.bloodSoak ) * 255.0f + 0.5f ) );
+	const uint32 b = ( uint32 )idMath::ClampInt( 0, 255, idMath::Ftoi( idMath::ClampFloat( 0.0f, 1.0f, status.charAmount ) * 255.0f + 0.5f ) );
+	const uint32 a = ( uint32 )idMath::ClampInt( 0, 255, idMath::Ftoi( idMath::ClampFloat( 0.0f, 1.0f, status.frostAmount ) * 255.0f + 0.5f ) );
+	return r | ( g << 8u ) | ( b << 16u ) | ( a << 24u );
+}
 
 typedef struct renderEntity_s
 {
@@ -728,6 +747,12 @@ public:
 	}
 	virtual const struct decalProjRuntime_t* GetDecalProjRuntime( uint16 decalProjId ) const { return NULL; }
 	// ---- END WP-DL1 ----
+
+	// ---- WP-RR1 ( T1.8 / RR-D6 ): ephemeral per-entity runtime PBR status overrides (0 B renderEntity_t growth, not saved) ----
+	virtual void			SetEntityPbrStatus( qhandle_t entityHandle, const renderEntityPbrStatus_t& status ) {}
+	virtual void			ClearEntityPbrStatus( qhandle_t entityHandle ) {}
+	virtual uint32			GetEntityPbrStatusPacked( qhandle_t entityHandle ) const { return 0u; }
+	// ---- END WP-RR1 ----
 };
 
 #endif /* !__RENDERWORLD_H__ */

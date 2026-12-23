@@ -192,6 +192,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 
 #if MS_LIVE
+	MatSlotApplyPbrStatusRoughness( asuint( pc.rpJointOffset.z ), roughness );
 	if( specAAOn )
 	{
 		roughness = ApplySpecularAA( roughness, xSpecAdd );

@@ -325,6 +325,9 @@ public:
 	virtual	void			UpdateEntityDef( qhandle_t entityHandle, const renderEntity_t* re );
 	virtual	void			FreeEntityDef( qhandle_t entityHandle );
 	virtual const renderEntity_t* GetRenderEntity( qhandle_t entityHandle ) const;
+	virtual void			SetEntityPbrStatus( qhandle_t entityHandle, const renderEntityPbrStatus_t& status ) override;
+	virtual void			ClearEntityPbrStatus( qhandle_t entityHandle ) override;
+	virtual uint32			GetEntityPbrStatusPacked( qhandle_t entityHandle ) const override;
 
 	virtual	qhandle_t		AddLightDef( const renderLight_t* rlight );
 	virtual	void			UpdateLightDef( qhandle_t lightHandle, const renderLight_t* rlight );

@@ -1242,6 +1242,52 @@ void idRenderWorldLocal::FreeEntityDef( qhandle_t entityHandle )
 }
 
 /*
+===================
+SetEntityPbrStatus / ClearEntityPbrStatus / GetEntityPbrStatusPacked
+
+WP-RR1 ( T1.8 / RR-D6 ): ephemeral per-entity runtime PBR status overrides stored strictly on
+idRenderEntityLocal ( never mutating def->parms, keeping sizeof(renderEntity_t) and UpdateEntityDef memcmp intact ).
+===================
+*/
+void idRenderWorldLocal::SetEntityPbrStatus( qhandle_t entityHandle, const renderEntityPbrStatus_t& status )
+{
+	if( entityHandle < 0 || entityHandle >= entityDefs.Num() )
+	{
+		return;
+	}
+	idRenderEntityLocal* def = entityDefs[entityHandle];
+	if( def == NULL )
+	{
+		return;
+	}
+	def->pbrStatusPacked = R_PackPbrStatusRGBA8( status );
+}
+
+void idRenderWorldLocal::ClearEntityPbrStatus( qhandle_t entityHandle )
+{
+	if( entityHandle < 0 || entityHandle >= entityDefs.Num() )
+	{
+		return;
+	}
+	idRenderEntityLocal* def = entityDefs[entityHandle];
+	if( def == NULL )
+	{
+		return;
+	}
+	def->pbrStatusPacked = 0u;
+}
+
+uint32 idRenderWorldLocal::GetEntityPbrStatusPacked( qhandle_t entityHandle ) const
+{
+	if( entityHandle < 0 || entityHandle >= entityDefs.Num() )
+	{
+		return 0u;
+	}
+	const idRenderEntityLocal* def = entityDefs[entityHandle];
+	return ( def != NULL ) ? def->pbrStatusPacked : 0u;
+}
+
+/*
 ==================
 GetRenderEntity
 ==================

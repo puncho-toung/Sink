@@ -393,6 +393,12 @@ idCVar r_ambientMultiBounce( "r_ambientMultiBounce", "2", CVAR_RENDERER | CVAR_I
 // ---- TRACK J ( WP-J35 ) ----
 idCVar r_probeReflectionDim( "r_probeReflectionDim", "1", CVAR_RENDERER | CVAR_INTEGER | CVAR_NEW, "WP-J35: dim each probe reflection on a light-grid surface by the grid's light there over the three probes' light for the same normal, per pixel ( never brightens; with r_probeNormalize 1 it keeps D2's ratio too ); 0 = off ( D2 as built ), 2 = debug view of the unclamped ratio ( blue: no data )", 0, 2 );
 // ---- END TRACK J ----
+// ---- WP-RR1: Direct PBR, glass GGX, 1x physical IBL/SSR calibration, probe contact floor & runtime PBR status ----
+idCVar r_ssrWeightFix( "r_ssrWeightFix", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-RR1: evaluate SSR/RT taps and specular IBL in physical 1x HDR space before min(W, 0.9)" );
+idCVar r_iblSpecularScale( "r_iblSpecularScale", "1.0", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-RR1: specular IBL multiplier under r_ssrWeightFix 1 (1.0 = physical 1x parity with probes & SSR; 3.0 = legacy comparison)", 0.0f, 10.0f );
+idCVar r_probeContactFloor( "r_probeContactFloor", "0.65", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-RR1: minimum probe parallax occlusion floor near walls (0.65 = soft short-range contact ramp; 0.0 = legacy full-box ramp)", 0.0f, 1.0f );
+idCVar r_pbrStatusOverrides( "r_pbrStatusOverrides", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-RR1: enable per-entity ephemeral runtime PBR status overrides (wetness, blood, char, frost) in rpJointOffset.z" );
+// ---- END WP-RR1 ----
 // ---- WP-R1 / WP-R2 ( Wave 1B ) ----
 idCVar r_probeSpecularCullThreshold( "r_probeSpecularCullThreshold", "0.0005", CVAR_RENDERER | CVAR_FLOAT | CVAR_NEW, "WP-R1: weight-space heuristic to early-cull envprobe depth march and cubemap fetches when max weight <= threshold ( 0 = off )", 0.0f, 0.1f );
 idCVar r_probeRoughMarchCap( "r_probeRoughMarchCap", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_NEW, "WP-R1: smoothly reduce ParallaxCorrectAndOcclude march steps down to 2 on rough surfaces" );
