@@ -1253,6 +1253,14 @@ bool idRenderBackend::GL_StartFrame()
 
 	if( deviceManager != nullptr && !deviceManager->HasAcquiredSwapChainImage() && !tr.takingEnvprobe )
 	{
+		if( nvrhi::IDevice* dev = deviceManager->GetDevice() )
+		{
+			dev->waitForIdle();
+			dev->runGarbageCollection();
+		}
+#if defined( USE_AMD_ALLOCATOR )
+		idImage::EmptyGarbage();
+#endif
 		return false;
 	}
 
