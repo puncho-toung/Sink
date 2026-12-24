@@ -501,6 +501,9 @@ struct PS_IN
 	centroid float4 texcoord9	: TEXCOORD9_centroid;
 	// ---- END MS ----
 	float4 color		: COLOR0;
+	// Non-centroid wound ellipsoid coordinates matching depth.vs/ps for identical MSAA 4x cutout evaluation.
+	float3 woundPos0	: TEXCOORD10;
+	float3 woundPos1	: TEXCOORD11;
 };
 
 struct PS_OUT
@@ -790,19 +793,12 @@ void main( PS_IN fragment, out PS_OUT result )
 		( flowFlags & 1u ) != 0u, ( flowFlags & 64u ) != 0u, ( flowFlags & 32u ) != 0u );
 	localNormal = flowRes.normalTS;
 	llLocalNormal = localNormal;
+	// Feed the advected bump sample (not unadvected bumpMap) into NormalVariance below.
+	bumpMap = flowRes.advectedBump;
 	if( ( flowFlags & 1u ) != 0u )
 	{
 		diffuseMap = lerp( diffuseMap, flowRes.sludgeColor.rgb, max( flowRes.submerged * 0.75, flowRes.floating ) );
 	}
-#endif
-
-#if MS_LIVE
-	float woundBloodMask = 0.0;
-	float woundBloodRoughness = 0.06;
-	const float3 woundPos0 = float3( fragment.texcoord4.w, fragment.texcoord5.w, fragment.texcoord6.w );
-	const float3 woundPos1 = float3( fragment.texcoord8.w, fragment.texcoord9.w, fragment.texcoord0.w );
-	const float woundClip = WoundEvalFragment( woundPos0, woundPos1, asuint( pc.rpJointOffset.y ), s_Material, woundBloodMask, woundBloodRoughness );
-	clip( woundClip );
 #endif
 
 #if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
@@ -1003,6 +999,21 @@ void main( PS_IN fragment, out PS_OUT result )
 #endif
 	// ---- END MS / TRACK J ----
 
+	// Hoist all remaining implicit-derivative ops (screen-space SSAO sample, world-position ddx/ddy for
+	// WorldSplatEvaluateWithGrad and receiver-plane shadow bias) BEFORE clip(woundClip) so Vulkan 1.2 OpKill
+	// cannot corrupt helper-lane derivatives.
+	const float2 screenTexCoord = fragment.position.xy * pv.rpWindowCoord.xy;
+	const float4 ssaoSample = t_Ssao.Sample( s_LinearClamp, screenTexCoord );
+	const float3 llDPdx = ddx( fragment.texcoord7.xyz );
+	const float3 llDPdy = ddy( fragment.texcoord7.xyz );
+
+#if MS_LIVE
+	float woundBloodMask = 0.0;
+	float woundBloodRoughness = 0.06;
+	const float woundClip = WoundEvalFragment( fragment.woundPos0, fragment.woundPos1, asuint( pc.rpJointOffset.y ), s_Material, woundBloodMask, woundBloodRoughness );
+	clip( woundClip );
+#endif
+
 	float3 reflectionVector = globalNormal * dot3( globalView, globalNormal );
 	reflectionVector = normalize( ( reflectionVector * 2.0f ) - globalView );
 
@@ -1194,7 +1205,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	if( ( shadingSwitches & 32768u ) != 0u )
 	{
 		WorldSplatSample ws;
-		if( WorldSplatEvaluate( globalPosition, Ng, globalNormal, globalView, true, s_LinearClamp, s_Material, ws ) )
+		if( WorldSplatEvaluateWithGrad( globalPosition, llDPdx, llDPdy, Ng, globalNormal, globalView, true, s_LinearClamp, s_Material, ws ) )
 		{
 			worldSplatEmissive = ws.emissive;
 
@@ -1236,13 +1247,8 @@ void main( PS_IN fragment, out PS_OUT result )
 	//diffuseColor = float3( 1.0, 1.0, 1.0 );
 	//diffuseColor = float3( 0.0, 0.0, 0.0 );
 
-	// calculate the screen texcoord in the 0.0 to 1.0 range
-	//float2 screenTexCoord = vposToScreenPosTexCoord( fragment.position.xy );
-	float2 screenTexCoord = fragment.position.xy * pv.rpWindowCoord.xy;
-
 	// ---- WP-R1 / WP-R2 / WP-R6: ambientFlags & GTAO bent-normal decode ( bit 256 gates RGBA8 .a=AO, .rgb=Nb ) ----
 	const uint ambientFlags = ( uint )( pv.rpWobbleSkyY.w + 0.5 );
-	const float4 ssaoSample = t_Ssao.Sample( s_LinearClamp, screenTexCoord );
 	const float ssaoScalar = ( ( ambientFlags & 256u ) != 0u ) ? ssaoSample.a : ssaoSample.r;
 	const float matAO = ao;
 	ao = min( ao, ssaoScalar );
@@ -1713,7 +1719,10 @@ void main( PS_IN fragment, out PS_OUT result )
 #if defined( USE_DUAL_LAYER ) && USE_DUAL_LAYER
 	const float4 ssrTap = dlUseSsr ? SsrTapLoad( fragment.position.xy ) : float4( 0.0, 0.0, 0.0, 0.0 );
 #elif defined( USE_FLOWMAP ) && USE_FLOWMAP
-	const float4 ssrTap = flowUseSsr ? SsrTapLoad( fragment.position.xy ) : float4( 0.0, 0.0, 0.0, 0.0 );
+	// Attenuate SSR hit confidence on floating sludge so it transitions to rough dielectric IBL specular
+	// instead of zeroing all indirect specular below.
+	const float4 ssrTapRaw = flowUseSsr ? SsrTapLoad( fragment.position.xy ) : float4( 0.0, 0.0, 0.0, 0.0 );
+	const float4 ssrTap = float4( ssrTapRaw.rgb, ssrTapRaw.a * ( 1.0 - flowRes.floating ) );
 #elif defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
 	const bool slotUseSsr = ( uint( pc.rpShading.z ) & 128u ) != 0u;
 	const float4 ssrTap = slotUseSsr ? SsrTapLoad( fragment.position.xy ) : float4( 0.0, 0.0, 0.0, 0.0 );
@@ -1939,7 +1948,6 @@ void main( PS_IN fragment, out PS_OUT result )
 	float3 ssrSpec = flowUseSsr
 		? SsrTapSpecularFrom( ssrTap, ssrBaseHitW, ssrBaseMissW, ssrProbeOccluded )
 		: ( specularLight * horiz * fragment.color.rgb );
-	ssrSpec *= ( 1.0 - flowRes.floating );
 #elif defined( USE_SLOT_MODE ) && USE_SLOT_MODE > 0
 	float3 ssrSpec = slotUseSsr
 		? SsrTapSpecularFrom( ssrTap, ssrBaseHitW, ssrBaseMissW, ssrProbeOccluded )
@@ -2040,8 +2048,8 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float llViewZ = fragment.texcoord7.w;					// the linear view depth from the vertex stage ( D54 )
 	LL_SURFACE llSurface;
 	llSurface.position = fragment.texcoord7.xyz;
-	llSurface.dPdx = ddx( fragment.texcoord7.xyz );
-	llSurface.dPdy = ddy( fragment.texcoord7.xyz );
+	llSurface.dPdx = llDPdx;
+	llSurface.dPdy = llDPdy;
 	// the vertex frame: texcoord4, 5 and 6 hold its x, y and z components ( tangent, bitangent, normal in .x, .y, .z )
 	llSurface.tangent = float3( fragment.texcoord4.x, fragment.texcoord5.x, fragment.texcoord6.x );
 	llSurface.bitangent = float3( fragment.texcoord4.y, fragment.texcoord5.y, fragment.texcoord6.y );

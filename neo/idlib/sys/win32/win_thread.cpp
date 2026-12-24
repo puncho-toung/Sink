@@ -284,11 +284,18 @@ void Sys_Yield()
 ================================================================================================
 */
 
+// P0-2: Pack { signaled (bit 0), waiters (bits 1..15, max 32767), generation (bits 16..31) }
+// into one 32-bit atomic word so Sys_SignalRaise() performs ONE CAS and NEVER dereferences *s
+// afterward (a woken waiter may immediately destroy *s on stack or heap).
+static const uint32 WIN_SIGNAL_SIGNALED_BIT = 0x00000001u;
+static const uint32 WIN_SIGNAL_WAITERS_SHIFT = 1u;
+static const uint32 WIN_SIGNAL_WAITERS_MASK = 0x00007FFFu;
+static const uint32 WIN_SIGNAL_WAITERS_STEP = ( 1u << WIN_SIGNAL_WAITERS_SHIFT );
+static const uint32 WIN_SIGNAL_GEN_SHIFT = 16u;
+
 struct alignas( 64 ) winSignalState_t
 {
-	volatile LONG	state;				// 0 = nonsignaled, 1 = signaled
-	volatile LONG	waiters;			// threads currently registered to sleep in WaitOnAddress
-	volatile LONG	generation;			// incremented on every manual-reset Sys_SignalRaise (prevents missed pulses)
+	volatile LONG	stateWord;			// bit 0: signaled, bits 1..15: waiters, bits 16..31: generation (manual-reset)
 	bool			manualReset;
 	bool			useWaitOnAddress;
 	HANDLE			fallbackEvent;
@@ -314,9 +321,7 @@ void Sys_SignalCreate( signalHandle_t& handle, bool manualReset )
 	InitWinThreadApis();
 	memset( handle.storage, 0, sizeof( handle.storage ) );
 	winSignalState_t* s = GetWinSignalState( handle );
-	s->state = 0;
-	s->waiters = 0;
-	s->generation = 0;
+	s->stateWord = 0;
 	s->manualReset = manualReset;
 	s->useWaitOnAddress = g_hasWaitOnAddress;
 	s->fallbackEvent = g_hasWaitOnAddress ? NULL : CreateEvent( NULL, manualReset, FALSE, NULL );
@@ -335,9 +340,7 @@ void Sys_SignalDestroy( signalHandle_t& handle )
 		CloseHandle( s->fallbackEvent );
 		s->fallbackEvent = NULL;
 	}
-	s->state = 0;
-	s->waiters = 0;
-	s->generation = 0;
+	s->stateWord = 0;
 }
 
 /*
@@ -348,24 +351,48 @@ Sys_SignalRaise
 void Sys_SignalRaise( signalHandle_t& handle )
 {
 	winSignalState_t* s = GetWinSignalState( handle );
-	if( !s->useWaitOnAddress )
+	const bool manualReset = s->manualReset;
+	const bool useWaitOnAddress = s->useWaitOnAddress;
+	if( !useWaitOnAddress )
 	{
 		SetEvent( s->fallbackEvent );
 		return;
 	}
 
-	InterlockedExchange( &s->state, 1 );
-	if( s->manualReset )
+	// Capture the wait address before the atomic transition; after the CAS succeeds, a woken
+	// waiter may immediately destroy *s, so *s MUST NOT be read or written again.
+	// Windows WakeByAddressSingle/All only hash the pointer value and never dereference it.
+	LONG* const addr = const_cast< LONG* >( &s->stateWord );
+
+	LONG oldWord = InterlockedCompareExchange( &s->stateWord, 0, 0 );
+	for( ;; )
 	{
-		InterlockedIncrement( &s->generation );
-		if( InterlockedCompareExchange( &s->waiters, 0, 0 ) > 0 )
+		const uint32 oldU = static_cast< uint32 >( oldWord );
+		uint32 nextU = oldU | WIN_SIGNAL_SIGNALED_BIT;
+		if( manualReset )
 		{
-			g_pWakeByAddressAll( const_cast< LONG* >( &s->generation ) );
+			const uint32 nextGen = ( ( oldU >> WIN_SIGNAL_GEN_SHIFT ) + 1u ) & 0xFFFFu;
+			nextU = ( nextU & 0x0000FFFFu ) | ( nextGen << WIN_SIGNAL_GEN_SHIFT );
 		}
-	}
-	else if( InterlockedCompareExchange( &s->waiters, 0, 0 ) > 0 )
-	{
-		g_pWakeByAddressSingle( const_cast< LONG* >( &s->state ) );
+		const LONG nextWord = static_cast< LONG >( nextU );
+		const LONG prev = InterlockedCompareExchange( &s->stateWord, nextWord, oldWord );
+		if( prev == oldWord )
+		{
+			const uint32 oldWaiters = ( oldU >> WIN_SIGNAL_WAITERS_SHIFT ) & WIN_SIGNAL_WAITERS_MASK;
+			if( oldWaiters > 0u )
+			{
+				if( manualReset )
+				{
+					g_pWakeByAddressAll( addr );
+				}
+				else
+				{
+					g_pWakeByAddressSingle( addr );
+				}
+			}
+			return;
+		}
+		oldWord = prev;
 	}
 }
 
@@ -383,7 +410,22 @@ void Sys_SignalClear( signalHandle_t& handle )
 		return;
 	}
 
-	InterlockedExchange( &s->state, 0 );
+	LONG oldWord = InterlockedCompareExchange( &s->stateWord, 0, 0 );
+	for( ;; )
+	{
+		const uint32 oldU = static_cast< uint32 >( oldWord );
+		if( ( oldU & WIN_SIGNAL_SIGNALED_BIT ) == 0u )
+		{
+			return;
+		}
+		const LONG nextWord = static_cast< LONG >( oldU & ~WIN_SIGNAL_SIGNALED_BIT );
+		const LONG prev = InterlockedCompareExchange( &s->stateWord, nextWord, oldWord );
+		if( prev == oldWord )
+		{
+			return;
+		}
+		oldWord = prev;
+	}
 }
 
 /*
@@ -401,21 +443,43 @@ bool Sys_SignalWait( signalHandle_t& handle, int timeout )
 		return ( result == WAIT_OBJECT_0 );
 	}
 
-	// Fast user-space acquire path (zero kernel transitions).
-	// For manual-reset signals, capture generation BEFORE checking state so a concurrent Raise()+Clear()
-	// pulse after we begin waiting is always observed via generation != startGen.
-	const LONG startGen = s->manualReset ? InterlockedCompareExchange( &s->generation, 0, 0 ) : 0;
-	if( s->manualReset )
+	const bool manualReset = s->manualReset;
+
+	auto tryAcquireAuto = [s]() -> bool
 	{
-		if( InterlockedCompareExchange( &s->state, 0, 0 ) != 0
-				|| InterlockedCompareExchange( &s->generation, 0, 0 ) != startGen )
+		LONG cur = InterlockedCompareExchange( &s->stateWord, 0, 0 );
+		for( ;; )
+		{
+			const uint32 curU = static_cast< uint32 >( cur );
+			if( ( curU & WIN_SIGNAL_SIGNALED_BIT ) == 0u )
+			{
+				return false;
+			}
+			const LONG nextWord = static_cast< LONG >( curU & ~WIN_SIGNAL_SIGNALED_BIT );
+			const LONG prev = InterlockedCompareExchange( &s->stateWord, nextWord, cur );
+			if( prev == cur )
+			{
+				return true;
+			}
+			cur = prev;
+		}
+	};
+
+	// Fast user-space acquire path (zero kernel transitions).
+	// For manual-reset signals, capture the 16-bit generation atomically with signaled so a concurrent
+	// Raise()+Clear() pulse after we begin waiting is always observed via gen != startGen.
+	const uint32 initU = static_cast< uint32 >( InterlockedCompareExchange( &s->stateWord, 0, 0 ) );
+	const uint32 startGen = ( initU >> WIN_SIGNAL_GEN_SHIFT ) & 0xFFFFu;
+	if( manualReset )
+	{
+		if( ( initU & WIN_SIGNAL_SIGNALED_BIT ) != 0u )
 		{
 			return true;
 		}
 	}
-	else
+	else if( ( initU & WIN_SIGNAL_SIGNALED_BIT ) != 0u )
 	{
-		if( InterlockedCompareExchange( &s->state, 0, 1 ) == 1 )
+		if( tryAcquireAuto() )
 		{
 			return true;
 		}
@@ -431,20 +495,21 @@ bool Sys_SignalWait( signalHandle_t& handle, int timeout )
 	{
 		for( int spin = 0; spin < 100; spin++ )
 		{
-			if( s->manualReset )
+			const uint32 curU = static_cast< uint32 >( s->stateWord );
+			if( manualReset )
 			{
-				if( s->state != 0 || s->generation != startGen )
+				if( ( curU & WIN_SIGNAL_SIGNALED_BIT ) != 0u || ( ( curU >> WIN_SIGNAL_GEN_SHIFT ) & 0xFFFFu ) != startGen )
 				{
-					if( InterlockedCompareExchange( &s->state, 0, 0 ) != 0
-							|| InterlockedCompareExchange( &s->generation, 0, 0 ) != startGen )
+					const uint32 acqU = static_cast< uint32 >( InterlockedCompareExchange( &s->stateWord, 0, 0 ) );
+					if( ( acqU & WIN_SIGNAL_SIGNALED_BIT ) != 0u || ( ( acqU >> WIN_SIGNAL_GEN_SHIFT ) & 0xFFFFu ) != startGen )
 					{
 						return true;
 					}
 				}
 			}
-			else if( s->state != 0 )
+			else if( ( curU & WIN_SIGNAL_SIGNALED_BIT ) != 0u )
 			{
-				if( InterlockedCompareExchange( &s->state, 0, 1 ) == 1 )
+				if( tryAcquireAuto() )
 				{
 					return true;
 				}
@@ -462,23 +527,81 @@ bool Sys_SignalWait( signalHandle_t& handle, int timeout )
 		deadlineTicks = now.QuadPart + ( ( LONGLONG )timeout * g_qpcFreq.QuadPart ) / 1000LL;
 	}
 
+	auto unregisterAndTryAcquire = [s, manualReset, startGen]( bool waiterRegistered ) -> bool
+	{
+		LONG post = InterlockedCompareExchange( &s->stateWord, 0, 0 );
+		for( ;; )
+		{
+			const uint32 postU = static_cast< uint32 >( post );
+			const uint32 w = ( postU >> WIN_SIGNAL_WAITERS_SHIFT ) & WIN_SIGNAL_WAITERS_MASK;
+			uint32 nextU = ( waiterRegistered && w > 0u ) ? ( postU - WIN_SIGNAL_WAITERS_STEP ) : postU;
+			bool tryAcquire = false;
+			if( manualReset )
+			{
+				tryAcquire = ( ( postU & WIN_SIGNAL_SIGNALED_BIT ) != 0u )
+							 || ( ( ( postU >> WIN_SIGNAL_GEN_SHIFT ) & 0xFFFFu ) != startGen );
+			}
+			else if( ( postU & WIN_SIGNAL_SIGNALED_BIT ) != 0u )
+			{
+				nextU &= ~WIN_SIGNAL_SIGNALED_BIT;
+				tryAcquire = true;
+			}
+			const LONG nextWord = static_cast< LONG >( nextU );
+			const LONG prev = InterlockedCompareExchange( &s->stateWord, nextWord, post );
+			if( prev == post )
+			{
+				return tryAcquire;
+			}
+			post = prev;
+		}
+	};
+
 	for( ;; )
 	{
-		// Dekker publish: increment waiters with full fence before re-checking state/generation.
-		InterlockedIncrement( &s->waiters );
+		// Atomically either acquire (if signaled / generation advanced) or register as a waiter.
+		LONG registeredWord = 0;
 		bool acquired = false;
-		if( s->manualReset )
+		bool waiterRegistered = false;
+		LONG cur = InterlockedCompareExchange( &s->stateWord, 0, 0 );
+		for( ;; )
 		{
-			acquired = ( InterlockedCompareExchange( &s->state, 0, 0 ) != 0 )
-					   || ( InterlockedCompareExchange( &s->generation, 0, 0 ) != startGen );
-		}
-		else
-		{
-			acquired = ( InterlockedCompareExchange( &s->state, 0, 1 ) == 1 );
+			const uint32 curU = static_cast< uint32 >( cur );
+			if( manualReset )
+			{
+				if( ( curU & WIN_SIGNAL_SIGNALED_BIT ) != 0u || ( ( curU >> WIN_SIGNAL_GEN_SHIFT ) & 0xFFFFu ) != startGen )
+				{
+					acquired = true;
+					break;
+				}
+			}
+			else if( ( curU & WIN_SIGNAL_SIGNALED_BIT ) != 0u )
+			{
+				const LONG consumed = static_cast< LONG >( curU & ~WIN_SIGNAL_SIGNALED_BIT );
+				const LONG prev = InterlockedCompareExchange( &s->stateWord, consumed, cur );
+				if( prev == cur )
+				{
+					acquired = true;
+					break;
+				}
+				cur = prev;
+				continue;
+			}
+
+			const uint32 curWaiters = ( curU >> WIN_SIGNAL_WAITERS_SHIFT ) & WIN_SIGNAL_WAITERS_MASK;
+			assert( curWaiters < WIN_SIGNAL_WAITERS_MASK );
+			const bool canInc = ( curWaiters < WIN_SIGNAL_WAITERS_MASK );
+			const LONG nextWord = static_cast< LONG >( canInc ? ( curU + WIN_SIGNAL_WAITERS_STEP ) : curU );
+			const LONG prev = InterlockedCompareExchange( &s->stateWord, nextWord, cur );
+			if( prev == cur )
+			{
+				registeredWord = nextWord;
+				waiterRegistered = canInc;
+				break;
+			}
+			cur = prev;
 		}
 		if( acquired )
 		{
-			InterlockedDecrement( &s->waiters );
 			return true;
 		}
 
@@ -492,8 +615,7 @@ bool Sys_SignalWait( signalHandle_t& handle, int timeout )
 				const LONGLONG remTicks = deadlineTicks - now.QuadPart;
 				if( remTicks <= 0 )
 				{
-					InterlockedDecrement( &s->waiters );
-					return false;
+					return unregisterAndTryAcquire( waiterRegistered );
 				}
 				const LONGLONG remMs = ( remTicks * 1000LL + g_qpcFreq.QuadPart - 1LL ) / g_qpcFreq.QuadPart;
 				waitMs = ( remMs > ( LONGLONG )0xFFFFFFFEu ) ? 0xFFFFFFFEu : static_cast< DWORD >( remMs );
@@ -504,34 +626,13 @@ bool Sys_SignalWait( signalHandle_t& handle, int timeout )
 			}
 		}
 
-		BOOL ok = FALSE;
-		if( s->manualReset )
-		{
-			LONG expectedGen = startGen;
-			ok = g_pWaitOnAddress( &s->generation, &expectedGen, sizeof( LONG ), waitMs );
-		}
-		else
-		{
-			LONG expected = 0;
-			ok = g_pWaitOnAddress( &s->state, &expected, sizeof( LONG ), waitMs );
-		}
+		LONG expected = registeredWord;
+		const BOOL ok = g_pWaitOnAddress( &s->stateWord, &expected, sizeof( LONG ), waitMs );
 		const DWORD err = ok ? ERROR_SUCCESS : GetLastError();
-		InterlockedDecrement( &s->waiters );
 
-		if( s->manualReset )
+		if( unregisterAndTryAcquire( waiterRegistered ) )
 		{
-			if( InterlockedCompareExchange( &s->state, 0, 0 ) != 0
-					|| InterlockedCompareExchange( &s->generation, 0, 0 ) != startGen )
-			{
-				return true;
-			}
-		}
-		else
-		{
-			if( InterlockedCompareExchange( &s->state, 0, 1 ) == 1 )
-			{
-				return true;
-			}
+			return true;
 		}
 
 		if( !infinite && !ok && err == ERROR_TIMEOUT )

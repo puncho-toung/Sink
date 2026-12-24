@@ -1608,7 +1608,8 @@ private:
 	alignas( 64 ) idJobThread		backgroundThreads[MAX_BACKGROUND_JOB_THREADS];
 	unsigned int					maxThreads;
 	int								numBackgroundThreads;
-	bool							backgroundThreadsStarted;
+	std::atomic<bool>				backgroundThreadsStarted;
+	idSysMutex						backgroundThreadsMutex;
 	int								numPhysicalCpuCores;
 	int								numLogicalCpuCores;
 	int								numCpuPackages;
@@ -1658,21 +1659,27 @@ void idParallelJobManagerLocal::Init()
 	// WP-RR8 (T1.6) / OA-18: Lazy-start dedicated BELOW_NORMAL background workers on first
 	// AllocJobList(JOBLIST_BACKGROUND) so zero idle threads are spawned while unused.
 	numBackgroundThreads = 0;
-	backgroundThreadsStarted = false;
+	backgroundThreadsStarted.store( false, std::memory_order_release );
 }
 
 void idParallelJobManagerLocal::EnsureBackgroundThreadsStarted()
 {
-	if( backgroundThreadsStarted )
+	if( backgroundThreadsStarted.load( std::memory_order_acquire ) )
 	{
 		return;
 	}
-	backgroundThreadsStarted = true;
-	numBackgroundThreads = ( numPhysicalCpuCores >= 6 ) ? MAX_BACKGROUND_JOB_THREADS : 1;
-	for( int i = 0; i < numBackgroundThreads; i++ )
+	idScopedCriticalSection lock( backgroundThreadsMutex );
+	if( backgroundThreadsStarted.load( std::memory_order_relaxed ) )
+	{
+		return;
+	}
+	const int count = ( numPhysicalCpuCores >= 6 ) ? MAX_BACKGROUND_JOB_THREADS : 1;
+	for( int i = 0; i < count; i++ )
 	{
 		backgroundThreads[i].Start( CORE_ANY, i, THREAD_BELOW_NORMAL, "JLBkg" );
 	}
+	numBackgroundThreads = count;
+	backgroundThreadsStarted.store( true, std::memory_order_release );
 }
 
 /*
@@ -1686,12 +1693,15 @@ void idParallelJobManagerLocal::Shutdown()
 	{
 		threads[i].StopThread();
 	}
-	for( int i = 0; i < numBackgroundThreads; i++ )
 	{
-		backgroundThreads[i].StopThread();
+		idScopedCriticalSection lock( backgroundThreadsMutex );
+		for( int i = 0; i < numBackgroundThreads; i++ )
+		{
+			backgroundThreads[i].StopThread();
+		}
+		numBackgroundThreads = 0;
+		backgroundThreadsStarted.store( false, std::memory_order_release );
 	}
-	numBackgroundThreads = 0;
-	backgroundThreadsStarted = false;
 }
 
 /*

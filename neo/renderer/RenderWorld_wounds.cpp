@@ -27,6 +27,12 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #pragma hdrstop
 
 #include "RenderCommon.h"
+#include <cmath>
+
+static ID_INLINE bool R_IsFiniteVec3( const idVec3& v )
+{
+	return std::isfinite( v.x ) && std::isfinite( v.y ) && std::isfinite( v.z );
+}
 
 /*
 ===================
@@ -35,7 +41,8 @@ WP-RR10 ( RR-D6 ): Sparse Per-Entity Ellipsoid Gore Cutout Pool
 */
 static void R_PackWoundEllipsoid( const renderWoundEllipsoid_t& src, idVec4& row0, idVec4& row1, idVec4& row2, idVec4& parms )
 {
-	if( src.radii.x <= 1e-4f || src.radii.y <= 1e-4f || src.radii.z <= 1e-4f )
+	if( !R_IsFiniteVec3( src.center ) || !R_IsFiniteVec3( src.radii )
+			|| src.radii.x <= 1e-4f || src.radii.y <= 1e-4f || src.radii.z <= 1e-4f )
 	{
 		row0.Set( 0.0f, 0.0f, 0.0f, 1e6f );
 		row1.Set( 0.0f, 0.0f, 0.0f, 0.0f );
@@ -47,7 +54,8 @@ static void R_PackWoundEllipsoid( const renderWoundEllipsoid_t& src, idVec4& row
 	idVec3 ax = src.axis[0];
 	idVec3 ay = src.axis[1];
 	idVec3 az = src.axis[2];
-	if( ax.LengthSqr() < 1e-6f || ay.LengthSqr() < 1e-6f || az.LengthSqr() < 1e-6f )
+	if( !R_IsFiniteVec3( ax ) || !R_IsFiniteVec3( ay ) || !R_IsFiniteVec3( az )
+			|| ax.LengthSqr() < 1e-6f || ay.LengthSqr() < 1e-6f || az.LengthSqr() < 1e-6f )
 	{
 		ax.Set( 1.0f, 0.0f, 0.0f );
 		ay.Set( 0.0f, 1.0f, 0.0f );
@@ -69,13 +77,15 @@ static void R_PackWoundEllipsoid( const renderWoundEllipsoid_t& src, idVec4& row
 	row2.Set( rz.x, rz.y, rz.z, -( rz * src.center ) );
 
 	const float cullType = ( src.cullType != 0 ) ? 1.0f : 0.0f;
-	const float biasDefault = ( src.cullType != 0 ) ? 0.55f : 1.0f;
-	const float cutoutBias = ( src.cutoutBias > 0.0f )
-							 ? idMath::ClampFloat( 0.05f, 0.99f, src.cutoutBias )
-							 : biasDefault;
-	const float rimWidth = idMath::ClampFloat( 0.0f, 0.75f, src.rimWidth );
-	const float bloodRough = idMath::ClampFloat( 0.02f, 0.40f, ( src.bloodRoughness > 0.0f ) ? src.bloodRoughness : 0.06f );
-	// Must match wound_cutout.inc.hlsl (WoundEvalSingle): ( rimWidth, cutoutBias, cullType, bloodRoughness )
+	const float biasDefault = ( src.cullType != 0 ) ? 0.55f : 0.98f;
+	const float rawBias = ( std::isfinite( src.cutoutBias ) && src.cutoutBias > 0.0f ) ? src.cutoutBias : biasDefault;
+	const float rawRim = std::isfinite( src.rimWidth ) ? src.rimWidth : 0.0f;
+	const float rawRough = ( std::isfinite( src.bloodRoughness ) && src.bloodRoughness > 0.0f ) ? src.bloodRoughness : 0.06f;
+	// Clamp ranges match wound_cutout.inc.hlsl (WoundEvalSingle):
+	//   rimWidth >= 0.0 (capped at 0.75), cutoutBias in [0.02, 0.98], cullType in {0, 1}, bloodRoughness in [0.04, 1.0].
+	const float cutoutBias = idMath::ClampFloat( 0.02f, 0.98f, rawBias );
+	const float rimWidth = idMath::ClampFloat( 0.0f, 0.75f, rawRim );
+	const float bloodRough = idMath::ClampFloat( 0.04f, 1.0f, rawRough );
 	parms.Set( rimWidth, cutoutBias, cullType, bloodRough );
 }
 
@@ -132,6 +142,7 @@ void idRenderWorldLocal::SetEntityWounds( qhandle_t entityHandle, const renderWo
 		{
 			SyncEntityCullHot( def );
 			R_ShadowCacheNotifyEntity( def, &def->parms, SC_UPDATE );
+			def->lastModifiedFrameNum = tr.frameCount;
 		}
 		return;
 	}
@@ -180,6 +191,7 @@ void idRenderWorldLocal::SetEntityWounds( qhandle_t entityHandle, const renderWo
 	def->woundSlot = ( uint16 )slot;
 	SyncEntityCullHot( def );
 	R_ShadowCacheNotifyEntity( def, &def->parms, SC_UPDATE );
+	def->lastModifiedFrameNum = tr.frameCount;
 }
 
 bool idRenderWorldLocal::HasEntityWounds( qhandle_t entityHandle ) const

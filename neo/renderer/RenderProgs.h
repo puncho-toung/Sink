@@ -2093,6 +2093,14 @@ public:
 	{
 		return &bindingLayouts[layoutType];
 	}
+	ID_INLINE idStaticList<nvrhi::BindingLayoutHandle, nvrhi::c_MaxBindingLayouts>* GetCurrentBindingLayouts()
+	{
+		return &renderProgs[currentIndex].bindingLayouts;
+	}
+	ID_INLINE int							GetBuiltinProgramIndex( int builtin ) const
+	{
+		return ( builtin >= 0 && builtin < MAX_BUILTINS ) ? builtinShaders[builtin] : -1;
+	}
 
 	idUniformBuffer									renderParmUbo;
 	idArray<idUniformBuffer, NUM_BINDING_LAYOUTS>	bindingParmUbo;
@@ -2213,16 +2221,19 @@ private:
 	idStaticList< idVec4, RENDERPARM_TOTAL >	uniforms;
 	bool										uniformsChanged[NUM_BINDING_LAYOUTS];
 	int											frameCommits[NUM_BINDING_LAYOUTS];			// F3: this frame's commits of each layout's buffer ( CommitConstantBuffer counts, CheckFrameCommits reads and clears; the backend's thread only )
-	int											prevFrameCommits[NUM_BINDING_LAYOUTS];		// WP-RR7 (R-11): previous frame's commits per ring for Vulkan half-ring emergency GC check
+	int											prevFrameCommits[NUM_BINDING_LAYOUTS];		// WP-RR7 (R-11): frame N-1 commits per ring for Vulkan 3-frame emergency GC check
+	int											prevPrevFrameCommits[NUM_BINDING_LAYOUTS];	// P0-4: frame N-2 commits per ring (NUM_FRAME_DATA == 3 in-flight tracking)
 	bool										frameCommitsWarned[NUM_BINDING_LAYOUTS];	// F3: a layout is warned about once a run
-	bool										frameEmergencyDrained;						// WP-RR7 (R-11): in-place waitForIdle + GC fired at most once per frame on Vulkan
+	bool										ringCapWarned[NUM_BINDING_LAYOUTS];			// P0-4: warn once if a single frame hits maxVersions - 16
 	bool										drawWrittenThisFrame[NUM_BINDING_LAYOUTS];	// WP-RR7 Stage 2: ensures every volatile ring is written at least once per commandList open()
 	uint8										renderParmViewMask[RENDERPARM_TOTAL];		// WP-RR7 Stage 2: bit 0 = Set 9 view CB, bit 1 = Set 11 view CB
 	bool										viewUniformsChanged[VIEW_PARM_COUNT];		// WP-RR7 Stage 2: dirty flag per view CB (b3)
 	bool										viewWrittenThisFrame[VIEW_PARM_COUNT];		// WP-RR7 Stage 2: guarantees writeBuffer after every commandList->open()
 	int											viewFrameCommits[VIEW_PARM_COUNT];			// WP-RR7 Stage 2: commits per view CB ring this frame
-	int											prevViewFrameCommits[VIEW_PARM_COUNT];		// WP-RR7 Stage 2: previous frame's view CB commits for Vulkan half-ring check
+	int											prevViewFrameCommits[VIEW_PARM_COUNT];		// WP-RR7 Stage 2: frame N-1 view CB commits for Vulkan 3-frame check
+	int											prevPrevViewFrameCommits[VIEW_PARM_COUNT];	// P0-4: frame N-2 view CB commits (NUM_FRAME_DATA == 3 in-flight tracking)
 	bool										viewFrameCommitsWarned[VIEW_PARM_COUNT];	// WP-RR7 Stage 2: warn once per view CB ring
+	bool										viewRingCapWarned[VIEW_PARM_COUNT];			// P0-4: warn once if a single frame view CB hits maxVersions - 16
 	uint32_t									viewBufSize[VIEW_PARM_COUNT];				// WP-RR7 Stage 2: payload byte size of rpViewSet9 / rpViewSet11
 	nvrhi::ICommandList*						lastCommitCommandList;						// WP-RR7 Stage 2: detects commandList switch to force volatile CB re-write
 	// WP-RR7 Stage 2: per-frame volatile CB upload telemetry (r_showRenderParmStats)
@@ -2251,6 +2262,7 @@ private:
 	idStaticList< VertexAttribDescList, NUM_VERTEX_LAYOUTS > vertexLayoutDescs;
 
 	idStaticList< idStaticList<nvrhi::BindingLayoutHandle, nvrhi::c_MaxBindingLayouts>, NUM_BINDING_LAYOUTS > bindingLayouts;
+	nvrhi::BindingLayoutHandle					worldSplatBindingLayout;	// 2B-P1-1: Set 3 layout attached only to _splat G-buffer permutations
 
 	idArray<nvrhi::BufferHandle, NUM_BINDING_LAYOUTS>	constantBuffer;
 	idArray<nvrhi::BufferHandle, VIEW_PARM_COUNT>		viewConstantBuffer;

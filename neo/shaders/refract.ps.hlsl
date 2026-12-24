@@ -291,10 +291,15 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 
 	// 5. Beer-Lambert absorption, Schlick Fresnel, WP-RR10 dual-regime sludge, WP-J14 energy conservation, WP-J25 hero mirror
+	// Estimate local scene illumination from the captured HDR scene so sludge never glows in dark rooms.
+	const float bgLuma = dot( bgColor, float3( 0.2126, 0.7152, 0.0722 ) );
+	const float3 sludgeIllum = lerp( float3( bgLuma, bgLuma, bgLuma ), bgColor, 0.35 );
 	if( hasSludgeMap )
 	{
-		// Submerged sludge tints the underwater background prior to Beer-Lambert water absorption
-		bgColor = lerp( bgColor, flowSludgeRgb, flowSubmerged * ( 1.0 - flowFloating ) );
+		// Submerged sludge absorbs/tints the lit underwater background prior to Beer-Lambert water absorption
+		const float subW = flowSubmerged * ( 1.0 - flowFloating );
+		const float3 submergedLit = bgColor * lerp( float3( 1.0, 1.0, 1.0 ), flowSludgeRgb, 0.75 ) + ( flowSludgeRgb * sludgeIllum ) * 0.25;
+		bgColor = lerp( bgColor, submergedLit, subW );
 	}
 	const float3 absorb = exp( -max( user1.xyz, 0.0 ) * absorbPath );
 	const float f0Sqrt = ( ior - 1.0 ) / ( ior + 1.0 );
@@ -316,23 +321,25 @@ void main( PS_IN fragment, out PS_OUT result )
 		const float4 mirrorSample = t_MirrorRender.SampleLevel( s_LinearClamp, mirrorUV, 0.0 );
 		m = saturate( mirrorSample.a );
 		float3 mirrorRgb = RefractScrub3( mirrorSample.rgb );
+		const float3 floatingSludgeLit = flowSludgeRgb * max( sludgeIllum, mirrorRgb * ( 0.5 * m ) );
 #if USE_FROXEL_FOG
 		const float4 fog = FroxelFogSamplePixel( fragment.position.xy, zSurf );
 		mirrorRgb = mirrorRgb * fog.a + fog.rgb;
 		const float3 T_total = absorb * T_scene;
-		finalRgb += ( flowSludgeRgb * fog.a ) * flowFloating + mirrorRgb * ( F * m ) + max( 1.0 - T_total - F * m, 0.0 ) * fog.rgb;
+		finalRgb += ( floatingSludgeLit * fog.a ) * flowFloating + mirrorRgb * ( F * m ) + max( 1.0 - T_total - F * m, 0.0 ) * fog.rgb;
 #else
-		finalRgb += flowSludgeRgb * flowFloating + mirrorRgb * ( F * m );
+		finalRgb += floatingSludgeLit * flowFloating + mirrorRgb * ( F * m );
 #endif
 	}
 #elif USE_FROXEL_FOG
 	{
 		const float3 T_total = absorb * T_scene;
 		const float4 fog = FroxelFogSamplePixel( fragment.position.xy, zSurf );
-		finalRgb += ( flowSludgeRgb * fog.a ) * flowFloating + ( 1.0 - T_total ) * fog.rgb;
+		const float3 floatingSludgeLit = flowSludgeRgb * sludgeIllum;
+		finalRgb += ( floatingSludgeLit * fog.a ) * flowFloating + ( 1.0 - T_total ) * fog.rgb;
 	}
 #else
-	finalRgb += flowSludgeRgb * flowFloating;
+	finalRgb += ( flowSludgeRgb * sludgeIllum ) * flowFloating;
 #endif
 
 	if( debugMode == 1u )

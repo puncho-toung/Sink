@@ -527,7 +527,8 @@ void idRenderBackend::RB_ComputeWindDirPhaseOS( const viewDef_t* vd, const viewE
 	{
 		localDir = w * vd->windIntensity;
 	}
-	const float phase = fmodf( m[12] * 0.037f + m[13] * 0.053f + m[14] * 0.029f, 6.28318530718f );
+	// Keep phase continuously unwrapped so moving entities never snap on non-integer harmonics in wind_sway.inc.hlsl.
+	const float phase = m[12] * 0.037f + m[13] * 0.053f + m[14] * 0.029f;
 	outDirPhase.Set( localDir.x, localDir.y, localDir.z, phase );
 }
 
@@ -579,6 +580,14 @@ void idRenderBackend::RB_SetWindSwayParms( const viewEntity_t* space, const idMa
 	idVec4 ampsTime;
 	RB_ComputeWindDirPhaseOS( viewDef, space, dirPhase );
 	RB_ComputeWindAmpsTime( viewDef, material, ampsTime );
+	if( space == &viewDef->worldSpace && material->GetWindSwayMode() != 2 )
+	{
+		// Bit 15 of packedZ (unused sign bit of non-negative f16 flutterAmp) flags static world-space .proc brushes.
+		uint32_t packedZ = 0u;
+		memcpy( &packedZ, &ampsTime.z, sizeof( packedZ ) );
+		packedZ |= 0x00008000u;
+		memcpy( &ampsTime.z, &packedZ, sizeof( packedZ ) );
+	}
 	renderProgManager.SetRenderParm( RENDERPARM_WIND_DIR_PHASE_OS, dirPhase.ToFloatPtr() );
 	renderProgManager.SetRenderParm( RENDERPARM_WIND_AMPS_TIME, ampsTime.ToFloatPtr() );
 	lastWindSwayActive = true;
@@ -1452,11 +1461,13 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	}
 	// ---- END WP-RR10 ----
 
-	// ---- WP-RR11: flush dirty world-splat atlas sub-rects & per-view renderOrigin before any render pass ----
+	// ---- WP-RR11: flush dirty world-splat atlas sub-rects, pendingGpuClear, & per-view renderOrigin before any render pass ----
+	// Do NOT gate on HasAnyWorldSplats() here: pendingGpuClear after a retained-map reload has activeTileCount == 0
+	// and must flush immediately rather than staying dead code until the first new splat hitches.
 	worldSplatAtlasTex = worldSplatDummyAtlas.Get();
 	worldSplatTileTableBuf = worldSplatDummyTable.Get();
 	worldSplatActiveView = false;
-	if( is3D && r_worldSplatAtlas.GetBool() && _viewDef->renderWorld != NULL && _viewDef->renderWorld->HasAnyWorldSplats() )
+	if( is3D && _viewDef->renderWorld != NULL && R_WorldSplatsNeedsFlush( _viewDef->renderWorld ) )
 	{
 		nvrhi::ITexture* atlasTex = NULL;
 		nvrhi::IBuffer* tableBuf = NULL;

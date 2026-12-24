@@ -217,6 +217,8 @@ namespace
 
 		// Snapshot synced on main thread
 		HMONITOR				lastMonitor = NULL;
+		rationalRefreshInfo_t	lastRefreshInfo;
+		bool					hasLastRefreshInfo = false;
 		uint32					loggedGeneration = 0;
 		bool					lastLoggedVrr = false;
 		bool					hasLoggedAny = false;
@@ -379,6 +381,9 @@ namespace
 			return 0;
 		}
 
+		// Prevent Windows EcoQoS efficiency-core throttling from introducing >1 ms vblank wakeup jitter.
+		Sys_DisableCurrentThreadEcoQoS();
+
 		HMODULE hGdi32 = GetModuleHandleA( "gdi32.dll" );
 		if( hGdi32 == NULL )
 		{
@@ -428,12 +433,19 @@ namespace
 		waitArgs.VidPnSourceId = args.vidPnSourceId;
 
 		static const uint32 STATUS_GRAPHICS_PRESENT_OCCLUDED_LOCAL = 0xC01E0006u;
-		static const int INIT_WINDOW = 24;
+		static const int INIT_WINDOW = 64;
 		static const int LIVE_WINDOW = 256;
+		// Discard initial ~1.5s of vblanks so startup / shader-compile CPU spikes cannot poison classification.
+		const int warmupDiscard = idMath::ClampInt( 60, 360, ( int )( nominalHz * 1.5 ) );
+		int warmupSeen = 0;
 		uint8_t ring[LIVE_WINDOW] = {};
 		int ringPos = 0;
 		int ringCount = 0;
 		int ringDeviations = 0;
+		int lastRingIdx = -1;
+		int liveWindowSamples = 0;
+		int consecutiveLiveAgree = 0;
+		bool pendingLiveVrr = false;
 		int consecutiveFast = 0;
 		int consecutiveErrors = 0;
 		bool hasPrev = false;
@@ -510,32 +522,62 @@ namespace
 			// Skip sleep/alt-tab/monitor-off gaps (> 500 ms)
 			if( dtUs > 500000 )
 			{
+				lastRingIdx = -1;
+				continue;
+			}
+
+			if( warmupSeen < warmupDiscard )
+			{
+				warmupSeen++;
 				continue;
 			}
 
 			const double dtSec = ( double )dtUs * 1e-6;
 			const double cycles = dtSec * nominalHz;
 			const double err = fabs( cycles - floor( cycles + 0.5 ) );
-			const uint8_t deviated = ( err > 0.2 ) ? 1 : 0;
 
+			// On a real VRR panel, vblank intervals are always >= 1 / maxHz (cycles >= 1.0).
+			// A short recovery tick (cycles < 0.85) is the signature of a delayed OS wakeup on a
+			// fixed-refresh panel (T + delta followed by T - delta): clear the prior jitter mark
+			// and treat this sample as non-deviated so 240-360 Hz fixed panels never false-positive.
+			uint8_t deviated = 0;
+			if( cycles < 0.85 )
+			{
+				if( lastRingIdx >= 0 && ring[lastRingIdx] != 0 )
+				{
+					ring[lastRingIdx] = 0;
+					ringDeviations--;
+				}
+				deviated = 0;
+			}
+			else
+			{
+				deviated = ( err > 0.25 ) ? 1 : 0;
+			}
+
+			const int writeIdx = ringPos;
 			if( ringCount < LIVE_WINDOW )
 			{
-				ring[ringPos] = deviated;
+				ring[writeIdx] = deviated;
 				ringDeviations += deviated;
 				ringCount++;
 			}
 			else
 			{
-				ringDeviations -= ring[ringPos];
-				ring[ringPos] = deviated;
+				ringDeviations -= ring[writeIdx];
+				ring[writeIdx] = deviated;
 				ringDeviations += deviated;
 			}
+			lastRingIdx = writeIdx;
 			ringPos = ( ringPos + 1 ) & ( LIVE_WINDOW - 1 );
 
 			if( !initDone && ringCount >= INIT_WINDOW )
 			{
 				initDone = true;
-				lastClassifiedVrr = ( ringDeviations >= 4 );
+				// Require >= 25% sustained non-integer vblanks (16 / 64) for initial VRR classification.
+				lastClassifiedVrr = ( ringDeviations >= 16 );
+				liveWindowSamples = 0;
+				consecutiveLiveAgree = 0;
 				if( isCurrent() )
 				{
 					s_vrrProbe.probedVrr.store( lastClassifiedVrr, std::memory_order_release );
@@ -547,16 +589,42 @@ namespace
 			}
 			else if( initDone && ringCount == LIVE_WINDOW )
 			{
-				const bool liveVrr = ( ringDeviations >= 26 );
-				if( isCurrent() )
+				liveWindowSamples++;
+				// Evaluate non-overlapping full LIVE_WINDOW epochs with hysteresis and require
+				// 2 consecutive agreeing epochs before flipping classification mid-game.
+				if( liveWindowSamples >= LIVE_WINDOW )
 				{
-					s_vrrProbe.lastDeviations.store( ringDeviations, std::memory_order_relaxed );
-					s_vrrProbe.lastWindowCount.store( LIVE_WINDOW, std::memory_order_relaxed );
-					if( liveVrr != lastClassifiedVrr )
+					liveWindowSamples = 0;
+					const bool candidateVrr = lastClassifiedVrr ? ( ringDeviations > 16 ) : ( ringDeviations >= 64 );
+					if( candidateVrr != lastClassifiedVrr )
 					{
-						lastClassifiedVrr = liveVrr;
-						s_vrrProbe.probedVrr.store( liveVrr, std::memory_order_release );
-						s_vrrProbe.logGeneration.fetch_add( 1u, std::memory_order_release );
+						if( consecutiveLiveAgree > 0 && pendingLiveVrr == candidateVrr )
+						{
+							consecutiveLiveAgree++;
+						}
+						else
+						{
+							pendingLiveVrr = candidateVrr;
+							consecutiveLiveAgree = 1;
+						}
+						if( consecutiveLiveAgree >= 2 && isCurrent() )
+						{
+							consecutiveLiveAgree = 0;
+							lastClassifiedVrr = candidateVrr;
+							s_vrrProbe.probedVrr.store( candidateVrr, std::memory_order_release );
+							s_vrrProbe.lastDeviations.store( ringDeviations, std::memory_order_relaxed );
+							s_vrrProbe.lastWindowCount.store( LIVE_WINDOW, std::memory_order_relaxed );
+							s_vrrProbe.logGeneration.fetch_add( 1u, std::memory_order_release );
+						}
+					}
+					else
+					{
+						consecutiveLiveAgree = 0;
+						if( isCurrent() )
+						{
+							s_vrrProbe.lastDeviations.store( ringDeviations, std::memory_order_relaxed );
+							s_vrrProbe.lastWindowCount.store( LIVE_WINDOW, std::memory_order_relaxed );
+						}
 					}
 				}
 			}
@@ -573,17 +641,49 @@ namespace
 		s_vrrProbe.stopRequested.store( true, std::memory_order_release );
 		if( s_vrrProbe.threadHandle != NULL )
 		{
-			// Wait up to 250 ms for the current vblank wait to return; even if still blocked,
-			// the incremented threadGen guarantees any surviving thread exits cleanly without touching shared state.
-			WaitForSingleObject( s_vrrProbe.threadHandle, 250 );
-			CloseHandle( s_vrrProbe.threadHandle );
-			s_vrrProbe.threadHandle = NULL;
+			// Wait cleanly up to 2000 ms for the blocking D3DKMT vblank wait to return and exit.
+			// Only close the handle once the thread has actually terminated so shutdown never races it.
+			const DWORD waitRes = WaitForSingleObject( s_vrrProbe.threadHandle, 2000 );
+			if( waitRes == WAIT_OBJECT_0 )
+			{
+				CloseHandle( s_vrrProbe.threadHandle );
+				s_vrrProbe.threadHandle = NULL;
+			}
 		}
 	}
 
 	void StartVrrProbeThread( const rationalRefreshInfo_t& info )
 	{
 		StopVrrProbeThread();
+
+		s_vrrProbe.lastMonitor = ( win32.hWnd != NULL ) ? MonitorFromWindow( win32.hWnd, MONITOR_DEFAULTTOPRIMARY ) : NULL;
+		s_vrrProbe.lastRefreshInfo = info;
+		s_vrrProbe.hasLastRefreshInfo = true;
+
+		// Only spawn the VRR probe thread in auto mode (r_vrrPacing == 1); modes 0 (off),
+		// 2 (force VRR), and 3 (force fixed) do not need background D3DKMT vblank polling.
+		if( r_vrrPacing.GetInteger() != 1 )
+		{
+			s_vrrProbe.probeSettled.store( false, std::memory_order_release );
+			s_vrrProbe.probeFailed.store( false, std::memory_order_release );
+			s_vrrProbe.probedVrr.store( false, std::memory_order_release );
+			return;
+		}
+
+		// If a previous probe thread is still stuck inside a hung kernel vblank wait,
+		// do not overwrite its handle or spawn a second concurrent probe thread.
+		if( s_vrrProbe.threadHandle != NULL )
+		{
+			if( WaitForSingleObject( s_vrrProbe.threadHandle, 0 ) == WAIT_OBJECT_0 )
+			{
+				CloseHandle( s_vrrProbe.threadHandle );
+				s_vrrProbe.threadHandle = NULL;
+			}
+			else
+			{
+				return;
+			}
+		}
 
 		const uint32 myGen = s_vrrProbe.threadGen.fetch_add( 1u, std::memory_order_acq_rel ) + 1u;
 		s_vrrProbe.stopRequested.store( false, std::memory_order_release );
@@ -593,7 +693,6 @@ namespace
 		s_vrrProbe.lastDeviations.store( 0, std::memory_order_relaxed );
 		s_vrrProbe.lastWindowCount.store( 0, std::memory_order_relaxed );
 		s_vrrProbe.lastErrorStatus.store( 0, std::memory_order_relaxed );
-		s_vrrProbe.lastMonitor = ( win32.hWnd != NULL ) ? MonitorFromWindow( win32.hWnd, MONITOR_DEFAULTTOPRIMARY ) : NULL;
 
 		if( !info.hasDisplayConfig )
 		{
@@ -610,10 +709,12 @@ namespace
 		pArgs->refreshDen = info.denominator;
 
 		DWORD tid = 0;
-		s_vrrProbe.threadHandle = CreateThread( NULL, 64 * 1024, VrrProbeThreadProc, pArgs, 0, &tid );
+		s_vrrProbe.threadHandle = CreateThread( NULL, 0, VrrProbeThreadProc, pArgs, 0, &tid );
 		if( s_vrrProbe.threadHandle != NULL )
 		{
-			SetThreadPriority( s_vrrProbe.threadHandle, THREAD_PRIORITY_BELOW_NORMAL );
+			// Use ABOVE_NORMAL priority (never BELOW_NORMAL) so vblank timestamp measurements
+			// are not preempted by shader compilation or heavy game-thread bursts.
+			SetThreadPriority( s_vrrProbe.threadHandle, THREAD_PRIORITY_ABOVE_NORMAL );
 		}
 		else
 		{
@@ -632,13 +733,13 @@ namespace
 		{
 			glConfig.displayIsVRR = true;
 		}
-		else if( mode == 3 )
+		else if( mode == 1 )
 		{
-			glConfig.displayIsVRR = false;
+			glConfig.displayIsVRR = s_vrrProbe.probedVrr.load( std::memory_order_acquire );
 		}
 		else
 		{
-			glConfig.displayIsVRR = s_vrrProbe.probedVrr.load( std::memory_order_acquire );
+			glConfig.displayIsVRR = false;
 		}
 	}
 }
@@ -678,8 +779,30 @@ void Sys_SyncDisplayPacingState()
 	}
 
 	const int mode = r_vrrPacing.GetInteger();
+	if( mode != 1 )
+	{
+		if( s_vrrProbe.threadHandle != NULL )
+		{
+			StopVrrProbeThread();
+		}
+	}
+	else if( s_vrrProbe.threadHandle == NULL && !s_vrrProbe.probeFailed.load( std::memory_order_acquire ) )
+	{
+		rationalRefreshInfo_t info;
+		if( s_vrrProbe.hasLastRefreshInfo )
+		{
+			info = s_vrrProbe.lastRefreshInfo;
+			StartVrrProbeThread( info );
+		}
+		else if( QueryRationalDisplayRefresh( win32.hWnd, NULL, info ) )
+		{
+			ApplyDisplayRefreshToConfig( info );
+			StartVrrProbeThread( info );
+		}
+	}
+
 	const bool detectedVrr = s_vrrProbe.probedVrr.load( std::memory_order_acquire );
-	const bool effectiveVrr = ( mode == 2 ) ? true : ( mode == 3 ) ? false : detectedVrr;
+	const bool effectiveVrr = ( mode == 2 ) ? true : ( mode == 1 ) ? detectedVrr : false;
 	glConfig.displayIsVRR = effectiveVrr;
 
 	const uint32 gen = s_vrrProbe.logGeneration.load( std::memory_order_acquire );

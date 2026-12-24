@@ -68,6 +68,9 @@ struct VS_OUT
 	float4 texcoord8	: TEXCOORD8_centroid;
 	float4 texcoord9	: TEXCOORD9_centroid;
 	float4 color		: COLOR0;
+	// Non-centroid wound ellipsoid coordinates matching depth.vs/ps for identical MSAA 4x cutout evaluation.
+	float3 woundPos0	: TEXCOORD10;
+	float3 woundPos1	: TEXCOORD11;
 };
 // *INDENT-ON*
 
@@ -236,13 +239,14 @@ void main( VS_IN vertex, out VS_OUT result )
 	const float3 frameT = float3( result.texcoord4.x, result.texcoord5.x, result.texcoord6.x );
 	const float3 frameB = float3( result.texcoord4.y, result.texcoord5.y, result.texcoord6.y );
 	const float3 frameN = float3( result.texcoord4.z, result.texcoord5.z, result.texcoord6.z );
-	result.texcoord8 = float4( dot( frameT, toEyeWorld ), dot( frameB, toEyeWorld ), dot( frameN, toEyeWorld ), woundPos1.x );
-	result.texcoord9 = float4( dot( frameT, worldPosition.xyz ), dot( frameB, worldPosition.xyz ), dot( frameN, worldPosition.xyz ), woundPos1.y );
-	// Pack bind-pose wound ellipsoid coordinates into unused .w lanes (keeps VS_OUT at 11 slots, 0 extra interpolators).
-	result.texcoord4.w = woundPos0.x;
-	result.texcoord5.w = woundPos0.y;
-	result.texcoord6.w = woundPos0.z;
-	result.texcoord0.w = woundPos1.z;
+	result.texcoord8 = float4( dot( frameT, toEyeWorld ), dot( frameB, toEyeWorld ), dot( frameN, toEyeWorld ), 0.0 );
+	result.texcoord9 = float4( dot( frameT, worldPosition.xyz ), dot( frameB, worldPosition.xyz ), dot( frameN, worldPosition.xyz ), 0.0 );
+	result.texcoord4.w = 0.0;
+	result.texcoord5.w = 0.0;
+	result.texcoord6.w = 0.0;
+	result.texcoord0.w = 0.0;
+	result.woundPos0 = woundPos0;
+	result.woundPos1 = woundPos1;
 
 #if USE_GPU_SKINNING
 	// for joint transformation of the tangent space, we use color and

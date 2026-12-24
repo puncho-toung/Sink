@@ -1567,18 +1567,18 @@ void idRestoreGame::RestoreObjects()
 			int chunkLen = 0;
 			ReadInt( chunkVersion );
 			ReadInt( chunkLen );
-			if( chunkLen > 16 * 1024 * 1024 )
+			if( chunkLen < 0 || chunkLen > 16 * 1024 * 1024 )
 			{
-				common->Warning( "idRestoreGame::RestoreObjects: worldsplats chunkLen %d exceeds 16 MB cap; dropping splats", chunkLen );
+				common->Warning( "idRestoreGame::RestoreObjects: invalid worldsplats chunkLen %d (must be 0..16 MB); dropping splats", chunkLen );
 			}
 			else if( chunkVersion == 1 && chunkLen > 0 )
 			{
 				idList<byte> splatChunk;
 				splatChunk.SetNum( chunkLen );
 				const int bytesRead = file->Read( splatChunk.Ptr(), chunkLen );
-				if( streamTrace != NULL )
+				if( streamTrace != NULL && bytesRead > 0 )
 				{
-					streamTrace->Primitive( SP_RAW, chunkLen, 0 );
+					streamTrace->Primitive( SP_RAW, bytesRead, 0 );
 				}
 				if( bytesRead != chunkLen )
 				{
@@ -1598,9 +1598,9 @@ void idRestoreGame::RestoreObjects()
 				idList<byte> skipBuf;
 				skipBuf.SetNum( chunkLen );
 				const int bytesRead = file->Read( skipBuf.Ptr(), chunkLen );
-				if( streamTrace != NULL )
+				if( streamTrace != NULL && bytesRead > 0 )
 				{
-					streamTrace->Primitive( SP_RAW, chunkLen, 0 );
+					streamTrace->Primitive( SP_RAW, bytesRead, 0 );
 				}
 				if( bytesRead != chunkLen )
 				{

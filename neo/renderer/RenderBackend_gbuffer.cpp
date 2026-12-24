@@ -471,10 +471,6 @@ void idRenderBackend::FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSu
 			}
 			const idMaterial* ma = a->material;
 			const idMaterial* mb = b->material;
-			if( ma->GetCullType() != mb->GetCullType() )
-			{
-				return false;
-			}
 			if( useWindSway )
 			{
 				const bool wa = ma->HasWindSway();
@@ -517,7 +513,6 @@ void idRenderBackend::FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSu
 			h = ( h ^ ( uint64 )s->indexCache ) * 1099511628211ull;
 			h = ( h ^ ( uint64 )( uint32 )s->numIndexes ) * 1099511628211ull;
 			h = ( h ^ windKey ) * 1099511628211ull;
-			h = ( h ^ ( uint64 )( uint32 )mat->GetCullType() ) * 1099511628211ull;
 			h ^= ( h >> 33 );
 
 			int slot = ( int )( h & ( uint64 )tableMask );
@@ -1266,9 +1261,17 @@ void idRenderBackend::FillDepthAndGbufferMerged( drawSurf_t** drawSurfs, int num
 
 		if( numNonGbufOpaque > 0 )
 		{
-			globalFramebuffers.hdrDepthFBO->Bind();
-			ResetGraphicsStateCache();
-			GL_State( GLS_DEFAULT );
+			const bool hasHdrDepthFBO = ( globalFramebuffers.hdrDepthFBO != NULL );
+			if( hasHdrDepthFBO )
+			{
+				globalFramebuffers.hdrDepthFBO->Bind();
+				ResetGraphicsStateCache();
+				GL_State( GLS_DEFAULT );
+			}
+			else
+			{
+				GL_State( GLS_DEFAULT | depthFillMask );
+			}
 			currentSpace = NULL;
 
 			const bool useWindSwayA = r_windSway.GetBool();
@@ -1284,19 +1287,37 @@ void idRenderBackend::FillDepthAndGbufferMerged( drawSurf_t** drawSurfs, int num
 
 				renderLog.OpenBlock( surf->material->GetName(), colorMdGrey );
 
-				const bool surfWind = !surf->jointCache && useWindSwayA && surf->material->HasWindSway();
+				const bool surfWind = !R_SurfaceIsWounded( surf ) && !surf->jointCache && useWindSwayA && surf->material->HasWindSway();
 				RB_SetWindSwayParms( surf->space, surfWind ? surf->material : NULL );
-				if( surf->jointCache )
+				if( hasHdrDepthFBO )
 				{
-					renderProgManager.BindShader_DepthOnlySkinned();
-				}
-				else if( surfWind )
-				{
-					renderProgManager.BindShader_DepthOnlyWindSway();
+					if( surf->jointCache )
+					{
+						renderProgManager.BindShader_DepthOnlySkinned();
+					}
+					else if( surfWind )
+					{
+						renderProgManager.BindShader_DepthOnlyWindSway();
+					}
+					else
+					{
+						renderProgManager.BindShader_DepthOnly();
+					}
 				}
 				else
 				{
-					renderProgManager.BindShader_DepthOnly();
+					if( surf->jointCache )
+					{
+						renderProgManager.BindShader_DepthSkinned();
+					}
+					else if( surfWind )
+					{
+						renderProgManager.BindShader_DepthWindSway();
+					}
+					else
+					{
+						renderProgManager.BindShader_Depth();
+					}
 				}
 
 				assert( ( GL_GetCurrentState() & GLS_DEPTHFUNC_BITS ) == GLS_DEPTHFUNC_LESS );
@@ -1307,7 +1328,8 @@ void idRenderBackend::FillDepthAndGbufferMerged( drawSurf_t** drawSurfs, int num
 				while( idx + 1 < numNonGbufOpaque )
 				{
 					const drawSurf_t* next = nonGbufPtr[ idx + 1 ];
-					if( ( useWindSwayA && next->material->GetWindSwayKey() != surfWindKey )
+					if( R_SurfaceIsWounded( next )
+							|| ( useWindSwayA && next->material->GetWindSwayKey() != surfWindKey )
 							|| !RB_JoinTouching( surf, runIndexCache, runNumIndexes, next ) )
 					{
 						break;
@@ -1330,9 +1352,12 @@ void idRenderBackend::FillDepthAndGbufferMerged( drawSurf_t** drawSurfs, int num
 				renderLog.CloseBlock();
 			}
 
-			globalFramebuffers.hdrFBO->Bind();
-			ResetGraphicsStateCache();
-			currentSpace = NULL;
+			if( hasHdrDepthFBO )
+			{
+				globalFramebuffers.hdrFBO->Bind();
+				ResetGraphicsStateCache();
+				currentSpace = NULL;
+			}
 			GL_State( GLS_DEFAULT | depthFillMask );
 		}
 

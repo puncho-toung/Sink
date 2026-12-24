@@ -453,18 +453,15 @@ bool idSmokeParticles::UpdateRenderEntity( renderEntity_s* renderEntity, const r
 		}
 
 		tri->numVerts = 0;
+		// WP-RR8 (T1.2): align UpdateRenderEntity() expiration with FreeSmokes()'s 16 ms minimum persistence clamp
+		// so short muzzle/spark bursts are not prematurely freed at 120-360+ Hz.
+		const float minParticleLifeMs = Max( stage->particleLife * 1000.0f, 16.0f );
 		for( last = NULL, smoke = active->smokes; smoke; smoke = next )
 		{
 			next = smoke->next;
 
-			if( smoke->timeGroup )
-			{
-				g.frac = ( float )( gameLocal.fast.time - smoke->privateStartTime ) / ( stage->particleLife * 1000 );
-			}
-			else
-			{
-				g.frac = ( float )( gameLocal.time - smoke->privateStartTime ) / ( stage->particleLife * 1000 );
-			}
+			const float elapsedMs = ( float )( ( smoke->timeGroup ? gameLocal.fast.time : gameLocal.time ) - smoke->privateStartTime );
+			g.frac = elapsedMs / minParticleLifeMs;
 			if( g.frac >= 1.0f )
 			{
 				// remove the particle from the stage list

@@ -81,14 +81,18 @@ void WoundEvalSingle( float3 wPos, float4 parms, SamplerState sampMask, inout fl
 		else
 		{
 			// Organic splatter cutout using pole-safe ellipsoid UV projection + Z/radial envelope.
-			// Uses SampleLevel(..., 0.0) inside per-pixel branch -> zero implicit-gradient warnings.
+			// Bounds-check and clamp projUV so wrap samplers (s_Material / s_Sampler) match depth.ps's clamp sampler
+			// without wrap-around holes, and fade cleanly before _woundCutoutMask's r = 0.96 radial falloff.
 			const float2 projUV = wPos.xy * rsqrt( max( 1.0 - wPos.z * wPos.z, 0.04 ) ) * 0.5 + 0.5;
-			const float rawMask = t_WoundCutoutMask.SampleLevel( sampMask, projUV, 0.0 ).r;
-			const float envZ = 1.0 - smoothstep( 0.72, max( 0.73, 1.0 + rimWidth ), abs( wPos.z ) );
-			const float envR = 1.0 - smoothstep( 0.85, max( 0.86, 1.0 + rimWidth ), r );
+			const bool uvInBounds = all( projUV >= 0.0 ) && all( projUV <= 1.0 );
+			const float rawMask = uvInBounds ? t_WoundCutoutMask.SampleLevel( sampMask, clamp( projUV, 0.002, 0.998 ), 0.0 ).r : 0.0;
+			const float envZ = 1.0 - smoothstep( 0.72, 1.0, abs( wPos.z ) );
+			const float envR = 1.0 - smoothstep( 0.85, 0.96, r );
 			const float mask = rawMask * envZ * envR;
 			dist = cutoutBias - mask;
-			blood = ( rimWidth > 0.001 ) ? smoothstep( max( cutoutBias - rimWidth, 0.0 ), cutoutBias, mask ) : 0.0;
+			const float rimLo = max( cutoutBias - rimWidth, cutoutBias * 0.15 );
+			const float rimFade = 1.0 - smoothstep( 0.82, 0.96, r );
+			blood = ( rimWidth > 0.001 && cutoutBias > rimLo ) ? ( smoothstep( rimLo, cutoutBias, mask ) * rimFade ) : 0.0;
 		}
 
 		clipVal = min( clipVal, dist );

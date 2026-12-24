@@ -700,7 +700,7 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 				const bool ssrGridSurf = din->surf->area != NULL && r_useLightGrid.GetBool();
 				lane[0] = ssrGridSurf ? 1.0f : 0.0f;
 			}
-			if( drawWounded && !isRealSsrOrPpr )
+			if( ( drawWounded || drawWorldSplat ) && !isRealSsrOrPpr )
 			{
 				lane[2] = depthEligible ? -1.0f : -2.0f;
 			}
@@ -1243,7 +1243,8 @@ void idRenderBackend::DrawSingleInteraction( drawInteraction_t* din, bool useFas
 	const bool ssrOpaqueSurf = ssrEligibleSurf && ssrView
 							   && ( din->surf->material->TestMaterialFlag( MF_SSR )
 									|| ( din->surf->material->TestMaterialFlag( MF_PPR ) && din->surf->pprPanelId == 0xFF )
-									|| drawWorldSplat );
+									|| drawWorldSplat
+									|| drawWounded );
 	const bool pprOpaqueSurfTwin = ssrEligibleSurf && pprOpaqueView
 								   && din->surf->material->TestMaterialFlag( MF_PPR )
 								   && din->surf->pprPanelId >= 1 && din->surf->pprPanelId <= PPR_MAX_PLANES;

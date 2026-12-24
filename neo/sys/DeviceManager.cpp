@@ -155,30 +155,21 @@ int DefaultMessageCallback::EndSoftErrors()
 void DefaultMessageCallback::message( nvrhi::MessageSeverity severity, const char* messageText )
 {
 	const char* text = ( messageText != nullptr ) ? messageText : "";
+	const bool mainThread = idLib::IsMainThread();
 	switch( severity )
 	{
 		case nvrhi::MessageSeverity::Info:
-			if( idLib::IsMainThread() )
-			{
-				common->Printf( "%s", text );
-			}
-			else
-			{
-				std::lock_guard<std::mutex> lock( g_nvrhiMessagePrintMutex );
-				common->Printf( "%s", text );
-			}
+		{
+			std::lock_guard<std::mutex> lock( g_nvrhiMessagePrintMutex );
+			common->Printf( "%s", text );
 			break;
+		}
 		case nvrhi::MessageSeverity::Warning:
-			if( idLib::IsMainThread() )
-			{
-				common->Warning( "%s", text );
-			}
-			else
-			{
-				std::lock_guard<std::mutex> lock( g_nvrhiMessagePrintMutex );
-				common->Warning( "%s", text );
-			}
+		{
+			std::lock_guard<std::mutex> lock( g_nvrhiMessagePrintMutex );
+			common->Warning( "%s", text );
 			break;
+		}
 		case nvrhi::MessageSeverity::Error:
 			//puncho start - static index (2R R3.3) + WP-RR7 (T1.3):
 			// Thread-local soft error suppression (safe on both main thread and parallel PSO warmup workers).
@@ -186,21 +177,28 @@ void DefaultMessageCallback::message( nvrhi::MessageSeverity severity, const cha
 			{
 				tlsSoftErrors++;
 				totalSoftErrors.fetch_add( 1, std::memory_order_relaxed );
-				if( idLib::IsMainThread() )
-				{
-					common->Warning( "%s", text );
-				}
-				else
-				{
-					std::lock_guard<std::mutex> lock( g_nvrhiMessagePrintMutex );
-					common->Warning( "%s", text );
-				}
+				std::lock_guard<std::mutex> lock( g_nvrhiMessagePrintMutex );
+				common->Warning( "%s", text );
 				break;
 			}
 			//puncho end
+			if( !mainThread )
+			{
+				totalSoftErrors.fetch_add( 1, std::memory_order_relaxed );
+				std::lock_guard<std::mutex> lock( g_nvrhiMessagePrintMutex );
+				common->Warning( "[NVRHI worker error] %s", text );
+				break;
+			}
 			common->FatalError( "%s", text );
 			break;
 		case nvrhi::MessageSeverity::Fatal:
+			if( !mainThread )
+			{
+				totalSoftErrors.fetch_add( 1, std::memory_order_relaxed );
+				std::lock_guard<std::mutex> lock( g_nvrhiMessagePrintMutex );
+				common->Warning( "[NVRHI worker fatal] %s", text );
+				break;
+			}
 			common->FatalError( "%s", text );
 			break;
 	}

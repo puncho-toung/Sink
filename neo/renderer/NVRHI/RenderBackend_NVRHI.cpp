@@ -249,10 +249,6 @@ void idRenderBackend::Init()
 	MsaaClearCaches();
 	ObjMvClearCaches();
 	currentDepthInstanceBuffer = nullptr;
-	for( int i = 0; i < NUM_FRAME_DATA; i++ )
-	{
-		depthInstanceMapped[i] = nullptr;
-	}
 	depthInstanceFrameSlot = 0;
 	depthInstanceFrameOffset = 0u;
 	lastWindSwayActive = false;
@@ -381,9 +377,32 @@ void idRenderBackend::Init()
 		commandList = deviceManager->GetDevice()->createCommandList( params );
 	}
 
-	// allocate the vertex array range or vertex objects
+	// allocate the vertex array range or vertex objects and eagerly populate dummy SSBOs outside any render pass
 	commandList->open();
 	vertexCache.Init( glConfig.uniformBufferOffsetAlignment, commandList );
+	{
+		nvrhi::BufferDesc sssDesc;
+		sssDesc.byteSize = sizeof( sssProfile_t );
+		sssDesc.structStride = sizeof( sssProfile_t );
+		sssDesc.debugName = "SssDummyProfile";
+		sssDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+		sssDesc.keepInitialState = true;
+		sssDummyBuffer = deviceManager->GetDevice()->createBuffer( sssDesc );
+		sssProfile_t zeroProf;
+		memset( &zeroProf, 0, sizeof( zeroProf ) );
+		commandList->writeBuffer( sssDummyBuffer, &zeroProf, sizeof( zeroProf ) );
+	}
+	{
+		nvrhi::BufferDesc woundDesc;
+		woundDesc.byteSize = sizeof( gpuWoundRecord_t );
+		woundDesc.structStride = sizeof( gpuWoundRecord_t );
+		woundDesc.debugName = "EntityWoundsDummy";
+		woundDesc.initialState = nvrhi::ResourceStates::ShaderResource;
+		woundDesc.keepInitialState = true;
+		entityWoundsDummyBuffer = deviceManager->GetDevice()->createBuffer( woundDesc );
+		const gpuWoundRecord_t inactive = R_MakeInactiveWoundRecord();
+		commandList->writeBuffer( entityWoundsDummyBuffer, &inactive, sizeof( inactive ) );
+	}
 	commandList->close();
 	deviceManager->GetDevice()->executeCommandList( commandList );
 
@@ -419,6 +438,7 @@ void idRenderBackend::Init()
 	currentIndexFormat = nvrhi::Format::R16_UINT;
 	currentJointOffset = 0;
 	prevBindingLayoutType = -1;
+	prevBindingLayoutCount = 0;
 	memset( &lastPipelineKey, 0, sizeof( lastPipelineKey ) );
 	lastPipelineKeyValid = false;
 
@@ -440,6 +460,7 @@ void idRenderBackend::Shutdown()
 
 	// Clear all cached pipeline data
 	backEnd.ClearCaches();
+	idImage::ClearSubImageUploadCache();
 	ReleaseDepthInstanceBuffers();
 	depthInstanceStaging.Clear();
 	depthInstBatches.Clear();
@@ -794,43 +815,24 @@ bool idRenderBackend::EnsureDepthInstanceBuffer()
 		nvrhi::BufferDesc desc;
 		desc.byteSize = ( uint64_t )MAX_DEPTH_INSTANCES * sizeof( depthInstance_t );
 		desc.structStride = sizeof( depthInstance_t );
-		desc.cpuAccess = nvrhi::CpuAccessMode::Write;
+		desc.cpuAccess = nvrhi::CpuAccessMode::None;
 		desc.initialState = nvrhi::ResourceStates::ShaderResource;
 		desc.keepInitialState = true;
 		desc.debugName = va( "DepthShadowInstances_%d", slot );
 		depthInstanceBuffers[slot] = deviceManager->GetDevice()->createBuffer( desc );
-		if( depthInstanceBuffers[slot] )
-		{
-			depthInstanceMapped[slot] = static_cast<depthInstance_t*>(
-				deviceManager->GetDevice()->mapBuffer( depthInstanceBuffers[slot], nvrhi::CpuAccessMode::Write, nvrhi::EntireBuffer ) );
-			if( depthInstanceMapped[slot] == nullptr )
-			{
-				depthInstanceBuffers[slot].Reset();
-			}
-		}
 	}
 	currentDepthInstanceBuffer = depthInstanceBuffers[slot].Get();
-	return ( currentDepthInstanceBuffer != nullptr ) && ( depthInstanceMapped[slot] != nullptr );
+	return ( currentDepthInstanceBuffer != nullptr );
 }
 
 void idRenderBackend::ReleaseDepthInstanceBuffers()
 {
-	nvrhi::IDevice* dev = ( deviceManager != nullptr ) ? deviceManager->GetDevice() : nullptr;
 	for( int i = 0; i < NUM_FRAME_DATA; i++ )
 	{
 		if( depthInstanceBuffers[i] )
 		{
-			if( depthInstanceMapped[i] != nullptr && dev != nullptr )
-			{
-				dev->unmapBuffer( depthInstanceBuffers[i] );
-			}
-			depthInstanceMapped[i] = nullptr;
-			bindingCache.EraseReferencing( depthInstanceBuffers[i] );
+			EraseBindingCacheReferencing( depthInstanceBuffers[i] );
 			depthInstanceBuffers[i].Reset();
-		}
-		else
-		{
-			depthInstanceMapped[i] = nullptr;
 		}
 	}
 	currentDepthInstanceBuffer = nullptr;
@@ -839,13 +841,13 @@ void idRenderBackend::ReleaseDepthInstanceBuffers()
 
 void idRenderBackend::UploadDepthInstances( uint32_t baseInstance, const depthInstance_t* data, uint32_t count )
 {
-	if( count == 0u || data == nullptr || !EnsureDepthInstanceBuffer() )
+	if( count == 0u || data == nullptr || baseInstance > MAX_DEPTH_INSTANCES || count > MAX_DEPTH_INSTANCES - baseInstance || !EnsureDepthInstanceBuffer() )
 	{
 		return;
 	}
-	assert( baseInstance + count <= MAX_DEPTH_INSTANCES );
 	const int slot = depthInstanceFrameSlot % NUM_FRAME_DATA;
-	memcpy( depthInstanceMapped[slot] + baseInstance, data, ( size_t )count * sizeof( depthInstance_t ) );
+	commandList->writeBuffer( depthInstanceBuffers[slot], data, ( size_t )count * sizeof( depthInstance_t ), ( size_t )baseInstance * sizeof( depthInstance_t ) );
+	ResetGraphicsStateCache();
 }
 
 /*
@@ -1013,12 +1015,13 @@ void idRenderBackend::DrawElementsInternal( const drawSurf_t* surf, bool shadowC
 	const int bindingLayoutType = renderProgManager.BindingLayoutType();
 
 	idStaticList<nvrhi::BindingLayoutHandle, nvrhi::c_MaxBindingLayouts>* layouts
-		= renderProgManager.GetBindingLayout( bindingLayoutType );
+		= renderProgManager.GetCurrentBindingLayouts();
 
+	const bool bindingLayoutChanged = ( bindingLayoutType != prevBindingLayoutType || layouts->Num() != prevBindingLayoutCount );
 	const uint32_t changedImgMask = context.DiffImageMask( prevContext );
-	if( changeState || bindingLayoutType != prevBindingLayoutType || changedImgMask != 0u )
+	if( changeState || bindingLayoutChanged || changedImgMask != 0u )
 	{
-		if( !changeState && bindingLayoutType == prevBindingLayoutType && ( changedImgMask & ~0x7u ) == 0u
+		if( !changeState && !bindingLayoutChanged && ( changedImgMask & ~0x7u ) == 0u
 				&& CanFastUpdateMaterialSet1( bindingLayoutType )
 				&& pendingBindingSetDescs[bindingLayoutType].Num() > 1
 				&& pendingBindingSetDescs[bindingLayoutType][1].bindings.size() >= 3
@@ -1038,7 +1041,7 @@ void idRenderBackend::DrawElementsInternal( const drawSurf_t* surf, bool shadowC
 
 			for( int i = 0; i < layouts->Num(); i++ )
 			{
-				if( !currentBindingSets[i] || *currentBindingSets[i]->getDesc() != pendingBindingSetDescs[bindingLayoutType][i] || bindingLayoutType != prevBindingLayoutType )
+				if( !currentBindingSets[i] || *currentBindingSets[i]->getDesc() != pendingBindingSetDescs[bindingLayoutType][i] || bindingLayoutChanged )
 				{
 					if( i == 0 && unlikely( skinProfileMode > 0 ) && R_IsSkinnedBindingLayout( bindingLayoutType ) )
 					{
@@ -1123,7 +1126,7 @@ void idRenderBackend::DrawElementsInternal( const drawSurf_t* surf, bool shadowC
 
 	// SRS - generate and commit a new volatile constant buffer if uniforms or binding layout type have changed
 	//     - for push constants return change status only, uniforms will be written after set graphics state
-	if( renderProgManager.CommitConstantBuffer( commandList, bindingLayoutType != prevBindingLayoutType ) )
+	if( renderProgManager.CommitConstantBuffer( commandList, bindingLayoutChanged ) )
 	{
 		if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN )
 		{
@@ -1212,6 +1215,7 @@ void idRenderBackend::DrawElementsInternal( const drawSurf_t* surf, bool shadowC
 	// keep track of last context to avoid setting up the binding layout and binding set again.
 	prevContext = context;
 	prevBindingLayoutType = bindingLayoutType;
+	prevBindingLayoutCount = layouts->Num();
 
 	if( unlikely( skinProfileMode > 0 ) && jointHandle != 0 )
 	{
@@ -1938,6 +1942,7 @@ void idRenderBackend::ResetGraphicsStateCache()
 {
 	currentPipeline = nullptr;
 	prevBindingLayoutType = -1;
+	prevBindingLayoutCount = 0;
 	lastPipelineKeyValid = false;
 }
 
@@ -1948,20 +1953,16 @@ void idRenderBackend::InvalidateBoundImageSlot( int unit )
 		prevContext.imageParms[unit] = NULL;
 	}
 	prevBindingLayoutType = -1;
+	prevBindingLayoutCount = 0;
 }
 
 void idRenderBackend::SetCurrentImage( idImage* image )
 {
-	// OB-10: never let a NULL image or failed texture-less image enter context.imageParms[]
+	// Allow explicit NULL so RenderBackend_NVRHI_Bindings.cpp applies each slot's true
+	// semantic fallback (flatNormalMap, defaultRmaoImage, whiteImage, blueNoise, cubemap, etc.).
 	if( image == NULL )
 	{
-		static bool warnedNullPtr = false;
-		if( !warnedNullPtr )
-		{
-			warnedNullPtr = true;
-			common->Warning( "idRenderBackend::SetCurrentImage: NULL image on unit %d; substituting _black", context.currentImageParm );
-		}
-		context.imageParms[context.currentImageParm] = globalImages->blackImage;
+		context.imageParms[context.currentImageParm] = NULL;
 		return;
 	}
 
@@ -2002,7 +2003,7 @@ void idRenderBackend::SetCurrentImage( idImage* image )
 		if( s_nullTexWarnCount < 16 )
 		{
 			s_nullTexWarnCount++;
-			common->Warning( "idRenderBackend::SetCurrentImage: null GPU texture on '%s' (unit %d, cube=%d); substituting fallback",
+			common->Warning( "idRenderBackend::SetCurrentImage: null GPU texture on '%s' (unit %d, cube=%d); deferring to slot semantic fallback",
 							 ( image != NULL ) ? image->GetName() : "<null>", context.currentImageParm, isCube ? 1 : 0 );
 		}
 		if( isCube && globalImages->defaultUACRadianceCube != NULL && globalImages->defaultUACRadianceCube->GetTextureID() != NULL )
@@ -2011,7 +2012,7 @@ void idRenderBackend::SetCurrentImage( idImage* image )
 		}
 		else
 		{
-			image = globalImages->blackImage;
+			image = NULL;
 		}
 	}
 
@@ -2021,12 +2022,16 @@ void idRenderBackend::SetCurrentImage( idImage* image )
 idImage* idRenderBackend::GetCurrentImage()
 {
 	idImage* img = context.imageParms[context.currentImageParm];
-	return ( img != NULL && img->GetTextureID() != NULL ) ? img : globalImages->blackImage;
+	return ( img != NULL && img->GetTextureID() != NULL ) ? img : NULL;
 }
 
 idImage* idRenderBackend::GetImageAt( int index )
 {
+	if( index < 0 || index >= context.imageParms.Num() )
+	{
+		return NULL;
+	}
 	idImage* img = context.imageParms[index];
-	return ( img != NULL && img->GetTextureID() != NULL ) ? img : globalImages->blackImage;
+	return ( img != NULL && img->GetTextureID() != NULL ) ? img : NULL;
 }
 

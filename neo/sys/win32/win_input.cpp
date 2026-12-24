@@ -818,11 +818,11 @@ void IN_Frame()
 
 	bool	shouldGrab = true;
 
-	if( !win32.in_mouse.GetBool() )
+	if( !win32.in_mouse.GetBool() || !win32.activeApp )
 	{
 		shouldGrab = false;
 	}
-	// if fullscreen, we always want the mouse
+	// if fullscreen and active, we always want the mouse
 	if( !win32.cdsFullscreen )
 	{
 		if( win32.mouseReleased )
@@ -830,10 +830,6 @@ void IN_Frame()
 			shouldGrab = false;
 		}
 		if( win32.movingWindow )
-		{
-			shouldGrab = false;
-		}
-		if( !win32.activeApp )
 		{
 			shouldGrab = false;
 		}
@@ -1073,8 +1069,10 @@ int Sys_PollMouseInputEvents( int mouseEvents[MAX_MOUSE_EVENTS][2] )
 
 		const int64_t dx64 = s_rawMouse.deltaX.exchange( 0, std::memory_order_acq_rel );
 		const int64_t dy64 = s_rawMouse.deltaY.exchange( 0, std::memory_order_acq_rel );
-		const int dx = ( int )idMath::ClampInt( -32768, 32767, ( int )dx64 );
-		const int dy = ( int )idMath::ClampInt( -32768, 32767, ( int )dy64 );
+		const int64_t clampedX64 = ( dx64 < -32768 ) ? -32768 : ( ( dx64 > 32767 ) ? 32767 : dx64 );
+		const int64_t clampedY64 = ( dy64 < -32768 ) ? -32768 : ( ( dy64 > 32767 ) ? 32767 : dy64 );
+		const int dx = ( int )clampedX64;
+		const int dy = ( int )clampedY64;
 
 		if( dx != 0 && numEvents < MAX_MOUSE_EVENTS )
 		{
@@ -1093,18 +1091,22 @@ int Sys_PollMouseInputEvents( int mouseEvents[MAX_MOUSE_EVENTS][2] )
 			Sys_QueEvent( SE_MOUSE, dx, dy, 0, NULL, 0 );
 		}
 
-		// Monotonic press/release counters preserve sub-tick taps (DOWN+UP within one frame):
-		// emit DOWN this frame and defer the paired UP to the next poll so CmdButtons() never misses a click.
+		// Reconcile monotonic press/release counters with physical downMask ground truth:
+		// - UP->DOWN->UP within 1 frame emits DOWN this poll and UP on the next poll (never stuck firing).
+		// - DOWN->UP->DOWN within 1 frame emits UP then DOWN (or re-presses on next poll if buffer full, never dropping a held button).
+		// - UP->DOWN->UP->DOWN within 1 frame emits DOWN and stays cleanly held.
+		const uint32_t downMask = s_rawMouse.downMask.load( std::memory_order_acquire );
 		for( int b = 0; b < RAW_MOUSE_NUM_BUTTONS && numEvents < MAX_MOUSE_EVENTS; b++ )
 		{
 			const uint32_t presses = s_rawMouse.pressCount[b].load( std::memory_order_acquire );
 			const uint32_t releases = s_rawMouse.releaseCount[b].load( std::memory_order_acquire );
 			const uint32_t newPresses = presses - s_rawMouse.consumedPress[b];
 			const uint32_t newReleases = releases - s_rawMouse.consumedRelease[b];
+			const bool physDown = ( ( downMask & ( 1u << b ) ) != 0u );
 
 			if( !s_rawMouse.emittedDown[b] )
 			{
-				if( newPresses > 0 )
+				if( newPresses > 0 || physDown )
 				{
 					mouseEvents[numEvents][0] = M_ACTION1 + b;
 					mouseEvents[numEvents][1] = 1;
@@ -1112,11 +1114,9 @@ int Sys_PollMouseInputEvents( int mouseEvents[MAX_MOUSE_EVENTS][2] )
 					Sys_QueEvent( SE_KEY, K_MOUSE1 + b, true, 0, NULL, 0 );
 					s_rawMouse.emittedDown[b] = true;
 					s_rawMouse.consumedPress[b] = presses;
-					// If it was also released in the same tick, keep one release pending for next poll.
-					if( newReleases > 1 )
-					{
-						s_rawMouse.consumedRelease[b] = releases - 1u;
-					}
+					s_rawMouse.consumedRelease[b] = releases;
+					// If !physDown (UP->DOWN->UP within one frame), the next poll sees
+					// emittedDown && !physDown and emits the paired UP cleanly.
 				}
 				else if( newReleases > 0 )
 				{
@@ -1125,7 +1125,7 @@ int Sys_PollMouseInputEvents( int mouseEvents[MAX_MOUSE_EVENTS][2] )
 			}
 			else
 			{
-				if( newReleases > 0 )
+				if( newReleases > 0 || !physDown )
 				{
 					mouseEvents[numEvents][0] = M_ACTION1 + b;
 					mouseEvents[numEvents][1] = 0;
@@ -1134,14 +1134,22 @@ int Sys_PollMouseInputEvents( int mouseEvents[MAX_MOUSE_EVENTS][2] )
 					s_rawMouse.emittedDown[b] = false;
 					s_rawMouse.consumedRelease[b] = releases;
 
-					// If button was released AND re-pressed in the same tick, re-press immediately too
-					if( newPresses > 0 && numEvents < MAX_MOUSE_EVENTS )
+					if( physDown )
 					{
-						mouseEvents[numEvents][0] = M_ACTION1 + b;
-						mouseEvents[numEvents][1] = 1;
-						numEvents++;
-						Sys_QueEvent( SE_KEY, K_MOUSE1 + b, true, 0, NULL, 0 );
-						s_rawMouse.emittedDown[b] = true;
+						// DOWN->UP->DOWN within one frame and button is still physically held:
+						// re-press immediately if room remains, otherwise next poll sees !emittedDown && physDown.
+						if( numEvents < MAX_MOUSE_EVENTS )
+						{
+							mouseEvents[numEvents][0] = M_ACTION1 + b;
+							mouseEvents[numEvents][1] = 1;
+							numEvents++;
+							Sys_QueEvent( SE_KEY, K_MOUSE1 + b, true, 0, NULL, 0 );
+							s_rawMouse.emittedDown[b] = true;
+							s_rawMouse.consumedPress[b] = presses;
+						}
+					}
+					else
+					{
 						s_rawMouse.consumedPress[b] = presses;
 					}
 				}
@@ -1157,12 +1165,13 @@ int Sys_PollMouseInputEvents( int mouseEvents[MAX_MOUSE_EVENTS][2] )
 		s_rawMouse.wheelRemainder = rawWheel - wheelSteps * WHEEL_DELTA;
 		if( wheelSteps != 0 && numEvents < MAX_MOUSE_EVENTS )
 		{
+			const int clampedSteps = idMath::ClampInt( -32, 32, wheelSteps );
 			mouseEvents[numEvents][0] = M_DELTAZ;
-			mouseEvents[numEvents][1] = wheelSteps;
+			mouseEvents[numEvents][1] = clampedSteps;
 			numEvents++;
 
-			const int key = wheelSteps < 0 ? K_MWHEELDOWN : K_MWHEELUP;
-			const int iterations = abs( wheelSteps );
+			const int key = clampedSteps < 0 ? K_MWHEELDOWN : K_MWHEELUP;
+			const int iterations = abs( clampedSteps );
 			for( int w = 0; w < iterations; w++ )
 			{
 				Sys_QueEvent( SE_KEY, key, true, 0, NULL, 0 );

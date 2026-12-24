@@ -944,10 +944,8 @@ static void R_FindClosestEnvironmentProbes()
 		}
 
 		// K ( slot 3's .w ): the most WP-J8's per-channel clamp of the camera blend can add to the blend's luminance for any
-		// normal, sum_c W_c max( 0, -min_n B_c( n ) ), B the blended RGB harmonics J8 uploads ( shIrradiance, folded here ).
-		// The shader takes max( its per-probe clamped sum, the unclamped blend + K ) as its copy of D2's denominator, which is
-		// then never below J8's; K = 0 ( no channel of the blend below zero for any normal ) leaves the picture as without it.
-		// A blend that is not finite gives a huge K: the copy of D2's ratio goes to 0, as J8's does ( review stage 2 )
+		// normal, sum_c W_c max( 0, -min_n B_c( n ) ). Compute B using radBary (matching the shader's eBlendRaw = dot(e, cameraBlend)
+		// where cameraBlend == radianceImageBlends == radBary) rather than shBary.
 		const double lumW[3] = { 0.2126, 0.7152, 0.0722 };
 		double K = 0.0;
 		for( int c = 0; c < 3; c++ )
@@ -955,7 +953,16 @@ static void R_FindClosestEnvironmentProbes()
 			double a[9];
 			for( int j = 0; j < 9; j++ )
 			{
-				a[j] = ( double )tr.viewDef->shIrradiance[j][c] * fold[j];
+				double blended = 0.0;
+				for( int p = 0; p < 3 && p < numProbes; p++ )
+				{
+					const float coeff = viewEnvprobes[p]->shIrradiance[j][c];
+					if( std::isfinite( coeff ) )
+					{
+						blended += ( double )coeff * ( double )radBary[p];
+					}
+				}
+				a[j] = blended * fold[j];
 			}
 			K += lumW[c] * Max( 0.0, -R_J35SphereMinLowerBound( a ) );
 		}

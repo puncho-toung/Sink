@@ -28,6 +28,12 @@ If you have questions concerning this license or the applicable additional terms
 #ifndef RENDERER_PIPELINECACHE_H_
 #define RENDERER_PIPELINECACHE_H_
 
+// Canonicalize -0.0f to +0.0f so PipelineKey / warmedPipelineKey_t hashes and equality never diverge.
+ID_INLINE float CanonicalSlopeBias( float v )
+{
+	return ( v == 0.0f ) ? 0.0f : v;
+}
+
 struct PipelineKey
 {
 	uint64 state;
@@ -44,7 +50,7 @@ inline bool operator==( const PipelineKey& lhs, const PipelineKey& rhs )
 		   lhs.program == rhs.program &&
 		   lhs.framebuffer == rhs.framebuffer &&
 		   lhs.depthBias == rhs.depthBias &&
-		   lhs.slopeBias == rhs.slopeBias;
+		   CanonicalSlopeBias( lhs.slopeBias ) == CanonicalSlopeBias( rhs.slopeBias );
 }
 
 template<>
@@ -52,12 +58,15 @@ struct std::hash<PipelineKey>
 {
 	std::size_t operator()( const PipelineKey& key ) const noexcept
 	{
+		const float canonicalSlope = CanonicalSlopeBias( key.slopeBias );
+		uint32_t slopeBits = 0;
+		memcpy( &slopeBits, &canonicalSlope, sizeof( slopeBits ) );
 		std::size_t h = 0;
 		nvrhi::hash_combine( h, key.state );
 		nvrhi::hash_combine( h, key.program );
 		nvrhi::hash_combine( h, key.framebuffer );
 		nvrhi::hash_combine( h, key.depthBias );
-		nvrhi::hash_combine( h, key.slopeBias );
+		nvrhi::hash_combine( h, slopeBits );
 		return h;
 	}
 };
@@ -133,7 +142,7 @@ public:
 	void Clear( bool keepFormatWarmed = false );
 
 	void WarmUp();							// at the end of a level load
-	void WriteList( bool endOfRun );
+	void WriteList( bool endOfRun, bool saveDriverCache = false );
 
 	//puncho - keep the disabled path to one test followed by the original lookup.
 	ID_INLINE nvrhi::GraphicsPipelineHandle GetOrCreatePipeline( const PipelineKey& key )
@@ -179,7 +188,7 @@ private:
 			return state == rhs.state
 				   && program == rhs.program
 				   && depthBias == rhs.depthBias
-				   && slopeBias == rhs.slopeBias
+				   && CanonicalSlopeBias( slopeBias ) == CanonicalSlopeBias( rhs.slopeBias )
 				   && fbFormat == rhs.fbFormat;
 		}
 	};

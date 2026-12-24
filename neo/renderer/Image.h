@@ -400,6 +400,7 @@ public:
 #if defined( USE_AMD_ALLOCATOR )
 	static void	EmptyGarbage();
 #endif
+	static void	ClearSubImageUploadCache();
 
 	void		AllocImage( const idImageOpts& imgOpts, textureFilter_t filter, textureRepeat_t repeat );
 
@@ -693,6 +694,7 @@ private:
 #if !defined( DMAP )
 	nvrhi::TextureHandle	scratchRingTextures[ NUM_FRAME_DATA ];
 	int						scratchRingIndex = 0;
+	int						scratchRingLastFrame = -1;
 #endif
 	nvrhi::SamplerHandle	sampler;
 	nvrhi::SamplerDesc		samplerDesc;

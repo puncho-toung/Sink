@@ -172,6 +172,7 @@ bool idRenderBackend::ShadowCacheCopyDraw( nvrhi::IFramebuffer* target, int targ
 	const nvrhi::FramebufferInfo& info = target->getFramebufferInfo();
 	if( !shadowCacheCopyPipeline[targetKind] || !( shadowCacheCopyPipelineInfo[targetKind] == info ) )
 	{
+		const uint64 compileStart = Sys_Microseconds();
 		nvrhi::GraphicsPipelineDesc psoDesc;
 		psoDesc.bindingLayouts = { shadowCacheCopyLayout };
 		psoDesc.VS = shadowCacheCopyVS;
@@ -185,6 +186,7 @@ bool idRenderBackend::ShadowCacheCopyDraw( nvrhi::IFramebuffer* target, int targ
 
 		shadowCacheCopyPipeline[targetKind] = device->createGraphicsPipeline( psoDesc, target );
 		shadowCacheCopyPipelineInfo[targetKind] = info;
+		R_NotePipelineCompile( Sys_Microseconds() - compileStart );
 	}
 	if( !shadowCacheCopyPipeline[targetKind] )
 	{
@@ -314,6 +316,7 @@ void idRenderBackend::ShadowCacheCopyInstancedDraw( nvrhi::IFramebuffer* target,
 	const nvrhi::FramebufferInfo& info = target->getFramebufferInfo();
 	if( !shadowCacheCopyInstPipeline || !( shadowCacheCopyInstPipelineInfo == info ) )
 	{
+		const uint64 compileStart = Sys_Microseconds();
 		nvrhi::GraphicsPipelineDesc psoDesc;
 		psoDesc.bindingLayouts = { shadowCacheCopyInstLayout };
 		psoDesc.VS = shadowCacheCopyInstVS;
@@ -327,6 +330,7 @@ void idRenderBackend::ShadowCacheCopyInstancedDraw( nvrhi::IFramebuffer* target,
 
 		shadowCacheCopyInstPipeline = device->createGraphicsPipeline( psoDesc, target );
 		shadowCacheCopyInstPipelineInfo = info;
+		R_NotePipelineCompile( Sys_Microseconds() - compileStart );
 	}
 	if( !shadowCacheCopyInstPipeline )
 	{
@@ -402,6 +406,7 @@ bool idRenderBackend::ShadowCacheClearDraw( nvrhi::IFramebuffer* target, int x0,
 	const nvrhi::FramebufferInfo& info = target->getFramebufferInfo();
 	if( !shadowCacheClearPipeline || !( shadowCacheClearPipelineInfo == info ) )
 	{
+		const uint64 compileStart = Sys_Microseconds();
 		nvrhi::GraphicsPipelineDesc psoDesc;
 		psoDesc.VS = shadowCacheClearVS;
 		psoDesc.PS = nullptr;
@@ -414,6 +419,7 @@ bool idRenderBackend::ShadowCacheClearDraw( nvrhi::IFramebuffer* target, int x0,
 
 		shadowCacheClearPipeline = device->createGraphicsPipeline( psoDesc, target );
 		shadowCacheClearPipelineInfo = info;
+		R_NotePipelineCompile( Sys_Microseconds() - compileStart );
 	}
 	if( !shadowCacheClearPipeline )
 	{
@@ -440,6 +446,122 @@ bool idRenderBackend::ShadowCacheClearDraw( nvrhi::IFramebuffer* target, int x0,
 		pc.passDraws[currentPass]++;
 	}
 	return true;
+}
+
+/*
+=============
+idRenderBackend::ShadowCacheWarmUpPipelines
+
+Pre-compiles the shadow-cache copy, instanced copy, and depth-only clear PSOs during level-load
+warmup so they never stall mid-gameplay on first shadow-cache draw.
+=============
+*/
+void idRenderBackend::ShadowCacheWarmUpPipelines()
+{
+	if( deviceManager == nullptr )
+	{
+		return;
+	}
+	nvrhi::IDevice* device = deviceManager->GetDevice();
+	if( device == nullptr || globalFramebuffers.shadowAtlasFBO == NULL || globalFramebuffers.shadowAtlasFBO->GetApiObject() == NULL )
+	{
+		return;
+	}
+
+	nvrhi::IFramebuffer* atlasTarget = globalFramebuffers.shadowAtlasFBO->GetApiObject();
+	const nvrhi::FramebufferInfo& atlasInfo = atlasTarget->getFramebufferInfo();
+
+	if( !shadowCacheCopyVS )
+	{
+		shadowCacheCopyVS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/shadow_cache_copy", SHADER_STAGE_VERTEX, "", idList<shaderMacro_t>(), true, LAYOUT_DRAW_VERT ) );
+		shadowCacheCopyPS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/shadow_cache_copy", SHADER_STAGE_FRAGMENT, "", idList<shaderMacro_t>(), true, LAYOUT_DRAW_VERT ) );
+
+		nvrhi::BindingLayoutDesc layoutDesc;
+		layoutDesc.visibility = nvrhi::ShaderType::All;
+		layoutDesc.bindings =
+		{
+			nvrhi::BindingLayoutItem::PushConstants( 0, sizeof( shadowCacheCopyConstants_t ) ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 0 )
+		};
+		shadowCacheCopyLayout = device->createBindingLayout( layoutDesc );
+	}
+	if( shadowCacheCopyVS && shadowCacheCopyPS && shadowCacheCopyLayout
+			&& ( !shadowCacheCopyPipeline[0] || !( shadowCacheCopyPipelineInfo[0] == atlasInfo ) ) )
+	{
+		nvrhi::GraphicsPipelineDesc psoDesc;
+		psoDesc.bindingLayouts = { shadowCacheCopyLayout };
+		psoDesc.VS = shadowCacheCopyVS;
+		psoDesc.PS = shadowCacheCopyPS;
+		psoDesc.primType = nvrhi::PrimitiveType::TriangleList;
+		psoDesc.renderState.rasterState.setCullNone();
+		psoDesc.renderState.depthStencilState.depthTestEnable = true;
+		psoDesc.renderState.depthStencilState.depthWriteEnable = true;
+		psoDesc.renderState.depthStencilState.depthFunc = nvrhi::ComparisonFunc::Always;
+		psoDesc.renderState.depthStencilState.stencilEnable = false;
+
+		shadowCacheCopyPipeline[0] = device->createGraphicsPipeline( psoDesc, atlasTarget );
+		shadowCacheCopyPipelineInfo[0] = atlasInfo;
+	}
+	if( shadowCacheCopyPipeline[0] && !shadowCacheCopyPipeline[1] )
+	{
+		// Cache target images share the same depth-only D32 format as shadowAtlasFBO; adopt directly
+		// (ShadowCacheCopyDraw verifies shadowCacheCopyPipelineInfo[1] == info if formats ever differ).
+		shadowCacheCopyPipeline[1] = shadowCacheCopyPipeline[0];
+		shadowCacheCopyPipelineInfo[1] = shadowCacheCopyPipelineInfo[0];
+	}
+
+	if( !shadowCacheCopyInstVS )
+	{
+		shadowCacheCopyInstVS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/shadow_cache_copy_inst", SHADER_STAGE_VERTEX, "", idList<shaderMacro_t>(), true, LAYOUT_DRAW_VERT ) );
+		shadowCacheCopyInstPS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/shadow_cache_copy_inst", SHADER_STAGE_FRAGMENT, "", idList<shaderMacro_t>(), true, LAYOUT_DRAW_VERT ) );
+
+		nvrhi::BindingLayoutDesc layoutDesc;
+		layoutDesc.visibility = nvrhi::ShaderType::All;
+		layoutDesc.bindings =
+		{
+			nvrhi::BindingLayoutItem::PushConstants( 0, sizeof( shadowCacheCopyBatchConstants_t ) ),
+			nvrhi::BindingLayoutItem::Texture_SRV( 0 ),
+			nvrhi::BindingLayoutItem::StructuredBuffer_SRV( 1 )
+		};
+		shadowCacheCopyInstLayout = device->createBindingLayout( layoutDesc );
+	}
+	if( shadowCacheCopyInstVS && shadowCacheCopyInstPS && shadowCacheCopyInstLayout
+			&& ( !shadowCacheCopyInstPipeline || !( shadowCacheCopyInstPipelineInfo == atlasInfo ) ) )
+	{
+		nvrhi::GraphicsPipelineDesc psoDesc;
+		psoDesc.bindingLayouts = { shadowCacheCopyInstLayout };
+		psoDesc.VS = shadowCacheCopyInstVS;
+		psoDesc.PS = shadowCacheCopyInstPS;
+		psoDesc.primType = nvrhi::PrimitiveType::TriangleList;
+		psoDesc.renderState.rasterState.setCullNone();
+		psoDesc.renderState.depthStencilState.depthTestEnable = true;
+		psoDesc.renderState.depthStencilState.depthWriteEnable = true;
+		psoDesc.renderState.depthStencilState.depthFunc = nvrhi::ComparisonFunc::Always;
+		psoDesc.renderState.depthStencilState.stencilEnable = false;
+
+		shadowCacheCopyInstPipeline = device->createGraphicsPipeline( psoDesc, atlasTarget );
+		shadowCacheCopyInstPipelineInfo = atlasInfo;
+	}
+
+	if( !shadowCacheClearVS )
+	{
+		shadowCacheClearVS = renderProgManager.GetShader( renderProgManager.FindShader( "builtin/shadow_cache_clear", SHADER_STAGE_VERTEX, "", idList<shaderMacro_t>(), true, LAYOUT_DRAW_VERT ) );
+	}
+	if( shadowCacheClearVS && ( !shadowCacheClearPipeline || !( shadowCacheClearPipelineInfo == atlasInfo ) ) )
+	{
+		nvrhi::GraphicsPipelineDesc psoDesc;
+		psoDesc.VS = shadowCacheClearVS;
+		psoDesc.PS = nullptr;
+		psoDesc.primType = nvrhi::PrimitiveType::TriangleList;
+		psoDesc.renderState.rasterState.setCullNone();
+		psoDesc.renderState.depthStencilState.depthTestEnable = true;
+		psoDesc.renderState.depthStencilState.depthWriteEnable = true;
+		psoDesc.renderState.depthStencilState.depthFunc = nvrhi::ComparisonFunc::Always;
+		psoDesc.renderState.depthStencilState.stencilEnable = false;
+
+		shadowCacheClearPipeline = device->createGraphicsPipeline( psoDesc, atlasTarget );
+		shadowCacheClearPipelineInfo = atlasInfo;
+	}
 }
 
 // S5: what drew a place of a cache image ( idRenderBackend::shadowCacheMark_t::kind ), and its colour in r_shadowCacheDebug

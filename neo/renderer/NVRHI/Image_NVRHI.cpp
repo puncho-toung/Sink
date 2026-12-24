@@ -282,10 +282,108 @@ void idImage::CopyDepthbuffer( int x, int y, int imageWidth, int imageHeight )
 	backEnd.pc.c_copyFrameBuffer++;
 }
 
+namespace
+{
+	struct subImageTempTexEntry_t
+	{
+		nvrhi::IDevice*			device = nullptr;
+		nvrhi::Format			format = nvrhi::Format::UNKNOWN;
+		uint32					width = 0;
+		uint32					height = 0;
+		uint64					lastUseSeq = 0;
+		nvrhi::TextureHandle	texture;
+	};
+
+	static const int SUBIMAGE_TEMP_POOL_SIZE = 8;
+	static subImageTempTexEntry_t s_subImageTempPool[ SUBIMAGE_TEMP_POOL_SIZE ];
+	static uint64 s_subImageTempSeq = 0;
+
+	static nvrhi::ITexture* GetOrCreateSubImageTempTexture( nvrhi::IDevice* device, nvrhi::Format format, uint32 width, uint32 height )
+	{
+		if( device == nullptr || width == 0u || height == 0u )
+		{
+			return nullptr;
+		}
+
+		// Reset cached temp textures if the NVRHI device changed (e.g. vid_restart).
+		for( int i = 0; i < SUBIMAGE_TEMP_POOL_SIZE; i++ )
+		{
+			if( s_subImageTempPool[i].texture && s_subImageTempPool[i].device != device )
+			{
+				idImage::ClearSubImageUploadCache();
+				break;
+			}
+		}
+
+		int lruIdx = 0;
+		uint64 lruSeq = UINT64_MAX;
+		for( int i = 0; i < SUBIMAGE_TEMP_POOL_SIZE; i++ )
+		{
+			subImageTempTexEntry_t& entry = s_subImageTempPool[i];
+			if( entry.texture && entry.format == format && entry.width == width && entry.height == height )
+			{
+				entry.lastUseSeq = ++s_subImageTempSeq;
+				return entry.texture.Get();
+			}
+			if( !entry.texture )
+			{
+				lruIdx = i;
+				lruSeq = 0;
+			}
+			else if( entry.lastUseSeq < lruSeq )
+			{
+				lruSeq = entry.lastUseSeq;
+				lruIdx = i;
+			}
+		}
+
+		nvrhi::TextureDesc tempDesc;
+		tempDesc.dimension = nvrhi::TextureDimension::Texture2D;
+		tempDesc.width = width;
+		tempDesc.height = height;
+		tempDesc.depth = 1;
+		tempDesc.arraySize = 1;
+		tempDesc.mipLevels = 1;
+		tempDesc.format = format;
+		tempDesc.initialState = nvrhi::ResourceStates::CopySource;
+		tempDesc.keepInitialState = true;
+		tempDesc.debugName = "SubImageUploadTemp";
+
+		nvrhi::TextureHandle created = device->createTexture( tempDesc );
+		if( !created )
+		{
+			return nullptr;
+		}
+
+		subImageTempTexEntry_t& slot = s_subImageTempPool[lruIdx];
+		slot.device = device;
+		slot.format = format;
+		slot.width = width;
+		slot.height = height;
+		slot.lastUseSeq = ++s_subImageTempSeq;
+		slot.texture = created;
+		return slot.texture.Get();
+	}
+}
+
+void idImage::ClearSubImageUploadCache()
+{
+	for( int i = 0; i < SUBIMAGE_TEMP_POOL_SIZE; i++ )
+	{
+		s_subImageTempPool[i].texture.Reset();
+		s_subImageTempPool[i].device = nullptr;
+		s_subImageTempPool[i].format = nvrhi::Format::UNKNOWN;
+		s_subImageTempPool[i].width = 0;
+		s_subImageTempPool[i].height = 0;
+		s_subImageTempPool[i].lastUseSeq = 0;
+	}
+	s_subImageTempSeq = 0;
+}
+
 /*
 ========================
 idImage::SubImageUpload
-WP-RR11: Full-slice writeTexture fast path + partial-rect transient staging copyTexture path.
+WP-RR11: Full-slice writeTexture fast path + partial-rect reusable device-local temp texture copyTexture path.
 CRITICAL: Callers MUST NOT invoke this inside an active Vulkan/DX12 render pass.
 ========================
 */
@@ -297,6 +395,10 @@ void idImage::SubImageUpload( int mipLevel, int x, int y, int z, int width, int 
 	}
 
 	assert( x >= 0 && y >= 0 && z >= 0 && mipLevel >= 0 && mipLevel < opts.numLevels );
+	if( x < 0 || y < 0 || z < 0 || mipLevel < 0 || mipLevel >= opts.numLevels )
+	{
+		return;
+	}
 
 	const nvrhi::TextureDesc& desc = texture->getDesc();
 	const uint32 mipWidth = Max( 1u, desc.width >> mipLevel );
@@ -312,6 +414,26 @@ void idImage::SubImageUpload( int mipLevel, int x, int y, int z, int width, int 
 	if( uploadW == 0u || uploadH == 0u )
 	{
 		return;
+	}
+
+	const nvrhi::FormatInfo& fmtInfo = nvrhi::getFormatInfo( desc.format );
+	const uint32 blockSize = Max( 1u, ( uint32 )fmtInfo.blockSize );
+	if( blockSize > 1u )
+	{
+		const bool originAligned = ( ( ( uint32 )x % blockSize ) == 0u ) && ( ( ( uint32 )y % blockSize ) == 0u );
+		const bool widthValid = ( ( uploadW % blockSize ) == 0u ) || ( ( uint32 )x + uploadW == mipWidth );
+		const bool heightValid = ( ( uploadH % blockSize ) == 0u ) || ( ( uint32 )y + uploadH == mipHeight );
+		if( !originAligned || !widthValid || !heightValid )
+		{
+			static int s_bcAlignWarnCount = 0;
+			if( s_bcAlignWarnCount < 16 )
+			{
+				s_bcAlignWarnCount++;
+				common->Warning( "idImage::SubImageUpload('%s'): misaligned BC partial rect (%d,%d %ux%u) on %ux%u mip %d (blockSize=%u)",
+								 GetName(), x, y, uploadW, uploadH, mipWidth, mipHeight, mipLevel, blockSize );
+			}
+			return;
+		}
 	}
 
 	const int srcWidthForPitch = ( pixelPitch > 0 ) ? pixelPitch : width;
@@ -337,53 +459,26 @@ void idImage::SubImageUpload( int mipLevel, int x, int y, int z, int width, int 
 	}
 	else
 	{
-		// Partial-rect path via transient staging texture + copyTexture
-		nvrhi::TextureDesc stagingDesc;
-		stagingDesc.dimension = nvrhi::TextureDimension::Texture2D;
-		stagingDesc.width = uploadW;
-		stagingDesc.height = uploadH;
-		stagingDesc.depth = 1;
-		stagingDesc.arraySize = 1;
-		stagingDesc.mipLevels = 1;
-		stagingDesc.format = desc.format;
-		stagingDesc.debugName = "SubImageUploadStaging";
-
-		nvrhi::StagingTextureHandle staging = deviceManager->GetDevice()->createStagingTexture( stagingDesc, nvrhi::CpuAccessMode::Write );
-		if( staging )
+		// Partial-rect path via reusable device-local temp texture + writeTexture + copyTexture.
+		// Avoids Vulkan non-coherent mapStagingTexture flush hazards and per-call staging churn.
+		nvrhi::ITexture* tempTex = GetOrCreateSubImageTempTexture( deviceManager->GetDevice(), desc.format, uploadW, uploadH );
+		if( tempTex != nullptr )
 		{
-			size_t dstRowPitch = 0;
-			void* mapped = deviceManager->GetDevice()->mapStagingTexture( staging, nvrhi::TextureSlice(), nvrhi::CpuAccessMode::Write, &dstRowPitch );
-			if( mapped != NULL )
-			{
-				const nvrhi::FormatInfo& fmtInfo = nvrhi::getFormatInfo( desc.format );
-				const uint32 blockSize = Max( 1u, ( uint32 )fmtInfo.blockSize );
-				const uint32 bytesPerBlock = Max( 1u, ( uint32 )fmtInfo.bytesPerBlock );
-				const uint32 numBlocksX = ( uploadW + blockSize - 1u ) / blockSize;
-				const uint32 numBlocksY = ( uploadH + blockSize - 1u ) / blockSize;
-				const size_t copyRowBytes = ( size_t )numBlocksX * ( size_t )bytesPerBlock;
+			cl->writeTexture( tempTex, 0, 0, pic, srcRowPitch );
 
-				const byte* srcBytes = static_cast<const byte*>( pic );
-				byte* dstBytes = static_cast<byte*>( mapped );
-				for( uint32 row = 0; row < numBlocksY; ++row )
-				{
-					memcpy( dstBytes + ( size_t )row * dstRowPitch, srcBytes + ( size_t )row * srcRowPitch, copyRowBytes );
-				}
-				deviceManager->GetDevice()->unmapStagingTexture( staging );
+			nvrhi::TextureSlice dstSlice;
+			dstSlice.setOrigin( ( uint32 )x, ( uint32 )y, 0 )
+					.setSize( uploadW, uploadH, 1 )
+					.setMipLevel( ( uint32 )mipLevel )
+					.setArraySlice( ( uint32 )z );
 
-				nvrhi::TextureSlice dstSlice;
-				dstSlice.setOrigin( ( uint32 )x, ( uint32 )y, 0 )
-						.setSize( uploadW, uploadH, 1 )
-						.setMipLevel( ( uint32 )mipLevel )
-						.setArraySlice( ( uint32 )z );
+			nvrhi::TextureSlice srcSlice;
+			srcSlice.setOrigin( 0, 0, 0 )
+					.setSize( uploadW, uploadH, 1 )
+					.setMipLevel( 0 )
+					.setArraySlice( 0 );
 
-				nvrhi::TextureSlice srcSlice;
-				srcSlice.setOrigin( 0, 0, 0 )
-						.setSize( uploadW, uploadH, 1 )
-						.setMipLevel( 0 )
-						.setArraySlice( 0 );
-
-				cl->copyTexture( texture, dstSlice, staging, srcSlice );
-			}
+			cl->copyTexture( texture, dstSlice, tempTex, srcSlice );
 		}
 	}
 
@@ -871,37 +966,62 @@ bool idImage::RotateScratchTexture()
 		return false;
 	}
 
+	const int curFrame = tr.frameCount;
 	if( !scratchRingTextures[0] )
 	{
 		scratchRingIndex = 0;
 	}
-	else
+	else if( scratchRingLastFrame != curFrame )
 	{
+		// Advance ring slot at most once per frame so multiple UploadScratch() calls
+		// within the same frame never wrap around onto an in-flight frame N-1 / N-2 slot.
 		scratchRingIndex = ( scratchRingIndex + 1 ) % NUM_FRAME_DATA;
 	}
 
 	if( !scratchRingTextures[scratchRingIndex] )
 	{
-		nvrhi::TextureDesc desc = texture->getDesc();
-		desc.setInitialState( nvrhi::ResourceStates::ShaderResource )
-		.setKeepInitialState( true );
-		scratchRingTextures[scratchRingIndex] = deviceManager->GetDevice()->createTexture( desc );
-		if( !scratchRingTextures[scratchRingIndex] )
-		{
-			return false;
-		}
+		const nvrhi::TextureDesc& curDesc = texture->getDesc();
 #if defined( USE_AMD_ALLOCATOR )
-		if( scratchRingIndex == 0 && m_VmaAllocator && image != VK_NULL_HANDLE )
-		{
-			imageGarbage[ garbageIndex ].Append( image );
-			allocationGarbage[ garbageIndex ].Append( allocation );
-			image = VK_NULL_HANDLE;
-			allocation = NULL;
-		}
+		const bool hasVmaBacking = ( m_VmaAllocator != NULL && image != VK_NULL_HANDLE );
+#else
+		const bool hasVmaBacking = false;
 #endif
+		if( scratchRingIndex == 0 && !hasVmaBacking && curDesc.keepInitialState
+				&& curDesc.initialState == nvrhi::ResourceStates::ShaderResource )
+		{
+			// Adopt the freshly allocated dynamic texture directly into slot 0 without an extra allocation.
+			scratchRingTextures[0] = texture;
+		}
+		else
+		{
+			nvrhi::TextureDesc desc = curDesc;
+			desc.setInitialState( nvrhi::ResourceStates::ShaderResource )
+			.setKeepInitialState( true );
+			scratchRingTextures[scratchRingIndex] = deviceManager->GetDevice()->createTexture( desc );
+			if( !scratchRingTextures[scratchRingIndex] )
+			{
+				return false;
+			}
+			if( scratchRingIndex == 0 )
+			{
+				// Evict any cached binding sets referencing the initial texture before releasing it /
+				// pushing its VMA VkImage to 3-frame garbage (prevents dangling VkImageView UAF).
+				backEnd.EraseBindingCacheReferencing( texture.Get() );
+#if defined( USE_AMD_ALLOCATOR )
+				if( m_VmaAllocator && image != VK_NULL_HANDLE )
+				{
+					imageGarbage[ garbageIndex ].Append( image );
+					allocationGarbage[ garbageIndex ].Append( allocation );
+					image = VK_NULL_HANDLE;
+					allocation = NULL;
+				}
+#endif
+			}
+		}
 	}
 
 	texture = scratchRingTextures[scratchRingIndex];
+	scratchRingLastFrame = curFrame;
 	return texture != nullptr;
 }
 
@@ -915,12 +1035,25 @@ void idImage::PurgeImage()
 #if !defined( DMAP )
 	FreePendingUpload();
 #endif
-	texture.Reset();
+	// Evict BindingCache / active binding-set references BEFORE releasing handles or deferring
+	// VMA VkImages to 3-frame imageGarbage so BindingCache never retains a dangling VkImageView.
+	nvrhi::ITexture* curTex = texture.Get();
+	if( curTex != nullptr )
+	{
+		backEnd.EraseBindingCacheReferencing( curTex );
+	}
 	for( int i = 0; i < NUM_FRAME_DATA; i++ )
 	{
+		nvrhi::ITexture* ringTex = scratchRingTextures[i].Get();
+		if( ringTex != nullptr && ringTex != curTex )
+		{
+			backEnd.EraseBindingCacheReferencing( ringTex );
+		}
 		scratchRingTextures[i].Reset();
 	}
+	texture.Reset();
 	scratchRingIndex = 0;
+	scratchRingLastFrame = -1;
 
 #if defined( USE_AMD_ALLOCATOR )
 	if( m_VmaAllocator && image != VK_NULL_HANDLE )

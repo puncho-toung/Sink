@@ -166,14 +166,20 @@ idRenderProgManager::idRenderProgManager()
 	}
 	// ---- END MS ----
 	// WP-RR7 Stage 2 (R-11 / RR-D3): zero-init view/light CB state and telemetry
-	frameEmergencyDrained = false;
+	memset( frameCommits, 0, sizeof( frameCommits ) );
+	memset( prevFrameCommits, 0, sizeof( prevFrameCommits ) );
+	memset( prevPrevFrameCommits, 0, sizeof( prevPrevFrameCommits ) );
+	memset( frameCommitsWarned, 0, sizeof( frameCommitsWarned ) );
+	memset( ringCapWarned, 0, sizeof( ringCapWarned ) );
 	memset( drawWrittenThisFrame, 0, sizeof( drawWrittenThisFrame ) );
 	memset( renderParmViewMask, 0, sizeof( renderParmViewMask ) );
 	memset( viewUniformsChanged, 0, sizeof( viewUniformsChanged ) );
 	memset( viewWrittenThisFrame, 0, sizeof( viewWrittenThisFrame ) );
 	memset( viewFrameCommits, 0, sizeof( viewFrameCommits ) );
 	memset( prevViewFrameCommits, 0, sizeof( prevViewFrameCommits ) );
+	memset( prevPrevViewFrameCommits, 0, sizeof( prevPrevViewFrameCommits ) );
 	memset( viewFrameCommitsWarned, 0, sizeof( viewFrameCommitsWarned ) );
+	memset( viewRingCapWarned, 0, sizeof( viewRingCapWarned ) );
 	memset( viewBufSize, 0, sizeof( viewBufSize ) );
 	lastCommitCommandList = nullptr;
 	frameAllVolCommits = 0;
@@ -293,18 +299,21 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 
 	ZeroUniforms();
 
-	// F3 + WP-RR7 (R-11): the commit counters ( CheckFrameCommits )
+	// F3 + WP-RR7 (R-11) + P0-4: the commit counters ( CheckFrameCommits )
 	memset( frameCommits, 0, sizeof( frameCommits ) );
 	memset( prevFrameCommits, 0, sizeof( prevFrameCommits ) );
+	memset( prevPrevFrameCommits, 0, sizeof( prevPrevFrameCommits ) );
 	memset( frameCommitsWarned, 0, sizeof( frameCommitsWarned ) );
-	frameEmergencyDrained = false;
+	memset( ringCapWarned, 0, sizeof( ringCapWarned ) );
 	memset( drawWrittenThisFrame, 0, sizeof( drawWrittenThisFrame ) );
 	memset( renderParmViewMask, 0, sizeof( renderParmViewMask ) );
 	memset( viewUniformsChanged, 0, sizeof( viewUniformsChanged ) );
 	memset( viewWrittenThisFrame, 0, sizeof( viewWrittenThisFrame ) );
 	memset( viewFrameCommits, 0, sizeof( viewFrameCommits ) );
 	memset( prevViewFrameCommits, 0, sizeof( prevViewFrameCommits ) );
+	memset( prevPrevViewFrameCommits, 0, sizeof( prevPrevViewFrameCommits ) );
 	memset( viewFrameCommitsWarned, 0, sizeof( viewFrameCommitsWarned ) );
+	memset( viewRingCapWarned, 0, sizeof( viewRingCapWarned ) );
 	viewBufSize[VIEW_PARM_SET9] = rpViewSet9.Num() * sizeof( idVec4 );
 	viewBufSize[VIEW_PARM_SET11] = rpViewSet11.Num() * sizeof( idVec4 );
 	lastCommitCommandList = nullptr;
@@ -801,14 +810,17 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 								.addItem( nvrhi::BindingLayoutItem::Sampler( 7 ) )
 								.addItem( nvrhi::BindingLayoutItem::Sampler( 8 ) );
 	auto worldSplatLayout = device->createBindingLayout( worldSplatLayoutDesc );
+	worldSplatBindingLayout = worldSplatLayout;
 	// ---- END WP-RR11 ----
 
 	bindingLayouts[BINDING_LAYOUT_DEFAULT] = { uniformsLayout( BINDING_LAYOUT_DEFAULT, false ), defaultLayout, samplerOneBindingLayout };
 	bindingLayouts[BINDING_LAYOUT_DEFAULT_SKINNED] = { uniformsLayout( BINDING_LAYOUT_DEFAULT_SKINNED, true ), defaultLayout, samplerOneBindingLayout };
 
-	bindingLayouts[BINDING_LAYOUT_GBUFFER] = { uniformsLayout( BINDING_LAYOUT_GBUFFER, false ), defaultLayout, samplerOneBindingLayout, worldSplatLayout };
-	bindingLayouts[BINDING_LAYOUT_GBUFFER_SKINNED] = { uniformsLayout( BINDING_LAYOUT_GBUFFER_SKINNED, true ), defaultLayout, samplerOneBindingLayout, worldSplatLayout };
-	bindingLayouts[BINDING_LAYOUT_GBUFFER_WINDSWAY] = { uniformsLayout( BINDING_LAYOUT_GBUFFER_WINDSWAY, false ), defaultLayout, samplerOneBindingLayout, worldSplatLayout };
+	// 2B-P1-1: Plain/skinned/windSway G-buffer layouts omit Set 3 worldSplatLayout;
+	// LoadProgram appends worldSplatBindingLayout only to the _splat G-buffer permutations.
+	bindingLayouts[BINDING_LAYOUT_GBUFFER] = { uniformsLayout( BINDING_LAYOUT_GBUFFER, false ), defaultLayout, samplerOneBindingLayout };
+	bindingLayouts[BINDING_LAYOUT_GBUFFER_SKINNED] = { uniformsLayout( BINDING_LAYOUT_GBUFFER_SKINNED, true ), defaultLayout, samplerOneBindingLayout };
+	bindingLayouts[BINDING_LAYOUT_GBUFFER_WINDSWAY] = { uniformsLayout( BINDING_LAYOUT_GBUFFER_WINDSWAY, false ), defaultLayout, samplerOneBindingLayout };
 
 	bindingLayouts[BINDING_LAYOUT_TEXTURE] = { uniformsLayout( BINDING_LAYOUT_TEXTURE, false ), defaultLayout, samplerOneBindingLayout };
 	bindingLayouts[BINDING_LAYOUT_TEXTURE_SKINNED] = { uniformsLayout( BINDING_LAYOUT_TEXTURE_SKINNED, true ), defaultLayout, samplerOneBindingLayout };
@@ -1470,7 +1482,10 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 	int volatileCount = 0;
 	uint64 familyBytes = 0;	// aligned bytes of one version of every non-skinned volatile buffer
 	uint64 totalBytes = 0;
-	uint32 skinnedVersions = 0;	//puncho - R1 close: the skinned descs' actual maxVersions, for the bytes line
+	uint32 minVersions = UINT32_MAX;
+	uint32 maxVersionsSeen = 0;
+	uint32 skinnedMinVersions = UINT32_MAX;
+	uint32 skinnedMaxVersions = 0;
 	//puncho end
 	for( int i = 0; i < NUM_BINDING_LAYOUTS; i++ )
 	{
@@ -1526,6 +1541,10 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 					case BINDING_LAYOUT_GBUFFER:
 					case BINDING_LAYOUT_TEXTURE:
 						tierVersions = versions;
+						break;
+					case BINDING_LAYOUT_CONSTANT_BUFFER_ONLY:
+						// P0-4: depth & shadow passes when !pcEnabled commit per-surface; 4096 is too small for 3 frames in flight.
+						tierVersions = Min( versions, 16384 );
 						break;
 					case BINDING_LAYOUT_GBUFFER_SKINNED:
 					case BINDING_LAYOUT_TEXTURE_SKINNED:
@@ -1584,24 +1603,27 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 				//puncho end
 				volatileCount++;
 				totalBytes += actual.byteSize * actual.maxVersions;	// Vulkan's desc holds the aligned stride
+				minVersions = Min( minVersions, actual.maxVersions );
+				maxVersionsSeen = Max( maxVersionsSeen, actual.maxVersions );
 				if( !skinned )
 				{
 					familyBytes += actual.byteSize;
 				}
 				else
 				{
-					skinnedVersions = actual.maxVersions;	//puncho - R1 close
+					skinnedMinVersions = Min( skinnedMinVersions, actual.maxVersions );
+					skinnedMaxVersions = Max( skinnedMaxVersions, actual.maxVersions );
 				}
 			}
 			//puncho end
 		}
 	}
 
-	// WP-RR7 Stage 2 (R-11 / RR-D3) + OA-11: allocate shared volatile View/Light CBs (b3) for Set 9 and Set 11
-	// Set 9 view ring commits once per view/area/probe change (4096 -> 2048/frame); Set 11 commits per light/entity (8192 -> 4096/frame + emergency GC).
+	// WP-RR7 Stage 2 (R-11 / RR-D3) + OA-11 + P0-4: allocate shared volatile View/Light CBs (b3) for Set 9 and Set 11.
+	// Raise VIEW_PARM_SET9 to Min(versions, 16384) so r_parmViewSplit 0 and per-surface rpViewSet9 churn never overflow.
 	for( int v = 0; v < VIEW_PARM_COUNT; v++ )
 	{
-		const int tierViewVersions = ( v == VIEW_PARM_SET9 ) ? Min( versions, 4096 ) : Min( versions, 8192 );
+		const int tierViewVersions = ( v == VIEW_PARM_SET9 ) ? Min( versions, 16384 ) : Min( versions, 8192 );
 		const int viewVersions = Max( 1 << RENDER_PARM_MIN_BITS, tierViewVersions );
 		uint64 stride = 0;
 		if( alignment != 0 )
@@ -1627,13 +1649,17 @@ void idRenderProgManager::Init( nvrhi::IDevice* device )
 		volatileCount++;
 		totalBytes += actual.byteSize * actual.maxVersions;
 		familyBytes += actual.byteSize;
+		minVersions = Min( minVersions, actual.maxVersions );
+		maxVersionsSeen = Max( maxVersionsSeen, actual.maxVersions );
 	}
 
-	//puncho start - R1.2: report allocated versioned storage only on APIs that keep it
+	//puncho start - R1.2 + 2B-P2-2: report accurate tiered version ranges on APIs that keep versioned storage
 	if( alignment != 0 )
 	{
-		common->Printf( "render-parm buffers: %d volatile, %d + %d versions, alignment %u B, %llu B/family-version, %llu B (%.1f MiB)\n",
-						volatileCount, versions, ( int )skinnedVersions, ( unsigned int )alignment, ( unsigned long long )familyBytes,
+		const uint32 allMin = ( minVersions <= maxVersionsSeen ) ? minVersions : 0u;
+		const uint32 skMin = ( skinnedMinVersions <= skinnedMaxVersions ) ? skinnedMinVersions : 0u;
+		common->Printf( "render-parm buffers: %d volatile, tiered versions %u..%u (skinned %u..%u), alignment %u B, %llu B/family-version, %llu B (%.1f MiB)\n",
+						volatileCount, allMin, maxVersionsSeen, skMin, skinnedMaxVersions, ( unsigned int )alignment, ( unsigned long long )familyBytes,
 						( unsigned long long )totalBytes, ( double )totalBytes / ( 1024.0 * 1024.0 ) );
 	}
 	//puncho end
@@ -2635,6 +2661,7 @@ void idRenderProgManager::Shutdown()
 			bindingLayouts[i][j].Reset();
 		}
 	}
+	worldSplatBindingLayout.Reset();
 
 	// SRS - Unmap buffer memory using overloaded = operator
 	for( int i = 0; i < constantBuffer.Num(); i++ )

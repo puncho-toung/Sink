@@ -26,7 +26,7 @@ struct ObjectMotionVectorsConstants
 	float4 currMVP[4];
 	float4 currUnjitteredMVP[4];
 	float4 prevUnjitteredMVP[4];
-	float4 viewportSize;		// xy = (w, h), zw = (1/w, 1/h)
+	float4 viewportSize;		// xy = (w, h), z = prevWindPhase (MV_MODE==0), w = 1/h
 	float4 pad[3];				// MV_MODE==1: pad[0].xy = joint offsets; MV_MODE==0: pad[0]=windDirPhaseOS, pad[1]=windAmpsAndTime, pad[2]=(prevWindDirOS, prevWindTime)
 };
 
@@ -124,13 +124,21 @@ void main( VS_IN vertex, out VS_OUT result )
 #else
 	float3 currPosOS = vertex.position;
 	float3 prevPosOS = vertex.position;
-	if( g_ObjMV.pad[1].w != 0.0 )
+	const bool currWindActive = ( g_ObjMV.pad[1].w != 0.0 );
+	const bool prevWindActive = ( g_ObjMV.pad[2].w != 0.0 );
+	if( currWindActive || prevWindActive )
 	{
 		const float3 normalOS = vertex.normal.xyz * 2.0 - 1.0;
-		currPosOS = ApplyWindSwayOS( vertex.position, normalOS, vertex.color, g_ObjMV.pad[0], g_ObjMV.pad[1] );
-		const float4 prevWindDirPhaseOS = float4( g_ObjMV.pad[2].xyz, g_ObjMV.pad[0].w );
-		const float4 prevWindAmpsAndTime = float4( g_ObjMV.pad[1].xyz, g_ObjMV.pad[2].w );
-		prevPosOS = ApplyWindSwayOS( vertex.position, normalOS, vertex.color, prevWindDirPhaseOS, prevWindAmpsAndTime );
+		if( currWindActive )
+		{
+			currPosOS = ApplyWindSwayOS( vertex.position, normalOS, vertex.color, g_ObjMV.pad[0], g_ObjMV.pad[1] );
+		}
+		if( prevWindActive )
+		{
+			const float4 prevWindDirPhaseOS = float4( g_ObjMV.pad[2].xyz, g_ObjMV.viewportSize.z );
+			const float4 prevWindAmpsAndTime = float4( g_ObjMV.pad[1].xyz, g_ObjMV.pad[2].w );
+			prevPosOS = ApplyWindSwayOS( vertex.position, normalOS, vertex.color, prevWindDirPhaseOS, prevWindAmpsAndTime );
+		}
 	}
 	const float4 currLocalPos = float4( currPosOS, 1.0 );
 	const float4 prevLocalPos = float4( prevPosOS, 1.0 );

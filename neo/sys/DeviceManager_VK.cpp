@@ -396,9 +396,11 @@ private:
 	nvrhi::vulkan::DeviceHandle m_NvrhiDevice;
 	nvrhi::DeviceHandle m_ValidationLayer;
 
-	//nvrhi::CommandListHandle m_BarrierCommandList;		// SRS - no longer needed
-	std::queue<vk::Semaphore> m_PresentSemaphoreQueue;
-	vk::Semaphore m_PresentSemaphore;
+	// P1-VK-SWAPCHAIN: Separate acquire semaphore ring and per-swapchain-image render-finished semaphores
+	// eliminate VUID-vkQueueSubmit-pSignalSemaphores-00067 and rebuild cleanly on ResizeSwapChain().
+	std::vector<vk::Semaphore> m_AcquireSemaphores;
+	std::vector<vk::Semaphore> m_RenderFinishedSemaphores;
+	size_t m_AcquireSemaphoreIndex = 0;
 
 	nvrhi::EventQueryHandle m_FrameWaitQuery;
 
@@ -698,6 +700,42 @@ namespace
 	}
 #endif
 
+	static FILE* OpenVkCacheFile( const char* path, const char* mode )
+	{
+		if( path == nullptr || path[0] == '\0' || mode == nullptr )
+		{
+			return nullptr;
+		}
+#if defined( _WIN32 )
+		const std::wstring wPath = NarrowToWidePath( path );
+		const std::wstring wMode = NarrowToWidePath( mode );
+		if( wPath.empty() || wMode.empty() )
+		{
+			return nullptr;
+		}
+		return _wfopen( wPath.c_str(), wMode.c_str() );
+#else
+		return fopen( path, mode );
+#endif
+	}
+
+	static void RemoveVkCacheFile( const char* path )
+	{
+		if( path == nullptr || path[0] == '\0' )
+		{
+			return;
+		}
+#if defined( _WIN32 )
+		const std::wstring wPath = NarrowToWidePath( path );
+		if( !wPath.empty() )
+		{
+			_wremove( wPath.c_str() );
+		}
+#else
+		remove( path );
+#endif
+	}
+
 	static void PruneStaleVkDriverCaches( const idStr& activePath, uint32_t vendorID, uint32_t deviceID )
 	{
 		if( activePath.IsEmpty() )
@@ -753,7 +791,7 @@ namespace
 			while( struct dirent* ent = readdir( dir ) )
 			{
 				const idStr name( ent->d_name );
-				if( name.IcmpPrefixn( prefix.c_str(), prefixLen ) == 0
+				if( idStr::Icmpn( name.c_str(), prefix.c_str(), prefixLen ) == 0
 						&& name.Length() > prefixLen + 4
 						&& idStr::Icmp( name.c_str() + name.Length() - 4, ".bin" ) == 0
 						&& name.Icmp( activeName.c_str() ) != 0 )
@@ -1650,6 +1688,25 @@ void DeviceManager_VK::destroySwapChain()
 		m_VulkanDevice.waitIdle();
 	}
 
+	for( vk::Semaphore sem : m_AcquireSemaphores )
+	{
+		if( sem )
+		{
+			m_VulkanDevice.destroySemaphore( sem );
+		}
+	}
+	m_AcquireSemaphores.clear();
+	m_AcquireSemaphoreIndex = 0;
+
+	for( vk::Semaphore sem : m_RenderFinishedSemaphores )
+	{
+		if( sem )
+		{
+			m_VulkanDevice.destroySemaphore( sem );
+		}
+	}
+	m_RenderFinishedSemaphores.clear();
+
 	while( !m_SwapChainImages.empty() )
 	{
 		auto sci = m_SwapChainImages.back();
@@ -1735,6 +1792,21 @@ bool DeviceManager_VK::createSwapChain()
 
 		sci.rhiHandle = m_NvrhiDevice->createHandleForNativeTexture( nvrhi::ObjectTypes::VK_Image, nvrhi::Object( sci.image ), textureDesc );
 		m_SwapChainImages.push_back( sci );
+	}
+
+	// P1-VK-SWAPCHAIN: Build acquire semaphore ring and per-swapchain-image render-finished semaphore pool.
+	const size_t acquireCount = std::max<size_t>( NUM_FRAME_DATA + 1, m_SwapChainImages.size() + 1 );
+	m_AcquireSemaphores.reserve( acquireCount );
+	for( size_t i = 0; i < acquireCount; i++ )
+	{
+		m_AcquireSemaphores.push_back( m_VulkanDevice.createSemaphore( vk::SemaphoreCreateInfo() ) );
+	}
+	m_AcquireSemaphoreIndex = 0;
+
+	m_RenderFinishedSemaphores.reserve( m_SwapChainImages.size() );
+	for( size_t i = 0; i < m_SwapChainImages.size(); i++ )
+	{
+		m_RenderFinishedSemaphores.push_back( m_VulkanDevice.createSemaphore( vk::SemaphoreCreateInfo() ) );
 	}
 
 	m_SwapChainIndex = 0;
@@ -1891,7 +1963,7 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
 			fileSystem->CreateOSPath( m_PipelineCachePath.c_str() );
 			PruneStaleVkDriverCaches( m_PipelineCachePath, m_PipelineCacheVendorID, m_PipelineCacheDeviceID );
 
-			FILE* fp = fopen( m_PipelineCachePath.c_str(), "rb" );
+			FILE* fp = OpenVkCacheFile( m_PipelineCachePath.c_str(), "rb" );
 			if( fp != nullptr )
 			{
 				vkDriverCacheHeader_t hdr = {};
@@ -1927,14 +1999,21 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
 											 initialPipelineCacheData.empty() ? nullptr : initialPipelineCacheData.data(),
 											 initialPipelineCacheData.size() );
 		m_NvrhiDevice = nvrhi::vulkan::createDevice( deviceDesc );
-		m_NvrhiPipelineCache = ScopedVkPipelineCacheHook::s_capturedCache;
-		if( ScopedVkPipelineCacheHook::s_usedInitialData )
+		if( m_NvrhiDevice != nullptr )
 		{
-			common->Printf( "Vulkan pipeline cache: loaded %zu bytes from %s\n", initialPipelineCacheData.size(), m_PipelineCachePath.c_str() );
+			m_NvrhiPipelineCache = ScopedVkPipelineCacheHook::s_capturedCache;
+			if( ScopedVkPipelineCacheHook::s_usedInitialData )
+			{
+				common->Printf( "Vulkan pipeline cache: loaded %zu bytes from %s\n", initialPipelineCacheData.size(), m_PipelineCachePath.c_str() );
+			}
+			else if( m_NvrhiPipelineCache != VK_NULL_HANDLE )
+			{
+				common->Printf( "Vulkan pipeline cache: created fresh cache (%s)\n", m_PipelineCachePath.c_str() );
+			}
 		}
-		else if( m_NvrhiPipelineCache != VK_NULL_HANDLE )
+		else
 		{
-			common->Printf( "Vulkan pipeline cache: created fresh cache (%s)\n", m_PipelineCachePath.c_str() );
+			m_NvrhiPipelineCache = VK_NULL_HANDLE;
 		}
 	}
 
@@ -2019,15 +2098,6 @@ bool DeviceManager_VK::CreateDeviceAndSwapChain()
 
 	CHECK( createSwapChain() );
 
-	//m_BarrierCommandList = m_NvrhiDevice->createCommandList();		// SRS - no longer needed
-
-	// SRS - Give each swapchain image its own semaphore in case of overlap (e.g. MoltenVK async queue submit)
-	for( int i = 0; i < m_SwapChainImages.size(); i++ )
-	{
-		m_PresentSemaphoreQueue.push( m_VulkanDevice.createSemaphore( vk::SemaphoreCreateInfo() ) );
-	}
-	m_PresentSemaphore = m_PresentSemaphoreQueue.front();
-
 	m_FrameWaitQuery = m_NvrhiDevice->createEventQuery();
 	m_NvrhiDevice->setEventQuery( m_FrameWaitQuery, nvrhi::CommandQueue::Graphics );
 
@@ -2052,15 +2122,6 @@ void DeviceManager_VK::DestroyDeviceAndSwapChain()
 	}
 
 	m_FrameWaitQuery = nullptr;
-
-	for( int i = 0; i < m_SwapChainImages.size(); i++ )
-	{
-		m_VulkanDevice.destroySemaphore( m_PresentSemaphoreQueue.front() );
-		m_PresentSemaphoreQueue.pop();
-	}
-	m_PresentSemaphore = vk::Semaphore();
-
-	//m_BarrierCommandList = nullptr;		// SRS - no longer needed
 
 	destroySwapChain();
 
@@ -2127,22 +2188,25 @@ void DeviceManager_VK::BeginFrame()
 	}
 	commonLocal.SetRendererGpuMemoryMB( gpuMemoryAllocated / 1024 / 1024 );
 
+	vk::Semaphore acquireSem = m_AcquireSemaphores[m_AcquireSemaphoreIndex];
+	m_AcquireSemaphoreIndex = ( m_AcquireSemaphoreIndex + 1 ) % m_AcquireSemaphores.size();
+
 	const vk::Result res = m_VulkanDevice.acquireNextImageKHR( m_SwapChain,
 						   std::numeric_limits<uint64_t>::max(), // timeout
-						   m_PresentSemaphore,
+						   acquireSem,
 						   vk::Fence(),
 						   &m_SwapChainIndex );
 
 	assert( res == vk::Result::eSuccess || res == vk::Result::eSuboptimalKHR );
 
-	m_NvrhiDevice->queueWaitForSemaphore( nvrhi::CommandQueue::Graphics, m_PresentSemaphore, 0 );
+	m_NvrhiDevice->queueWaitForSemaphore( nvrhi::CommandQueue::Graphics, acquireSem, 0 );
 }
 
 void DeviceManager_VK::EndFrame()
 {
 	OPTICK_CATEGORY( "Vulkan_EndFrame", Optick::Category::Wait );
 
-	m_NvrhiDevice->queueSignalSemaphore( nvrhi::CommandQueue::Graphics, m_PresentSemaphore, 0 );
+	m_NvrhiDevice->queueSignalSemaphore( nvrhi::CommandQueue::Graphics, m_RenderFinishedSemaphores[m_SwapChainIndex], 0 );
 
 	// SRS - Don't need barrier commandlist if EndFrame() is called before executeCommandList() in idRenderBackend::GL_EndFrame()
 	//m_BarrierCommandList->open(); // umm...
@@ -2178,9 +2242,10 @@ void DeviceManager_VK::Present()
 	}
 #endif
 
+	vk::Semaphore renderFinishedSem = m_RenderFinishedSemaphores[m_SwapChainIndex];
 	vk::PresentInfoKHR info = vk::PresentInfoKHR()
 							  .setWaitSemaphoreCount( 1 )
-							  .setPWaitSemaphores( &m_PresentSemaphore )
+							  .setPWaitSemaphores( &renderFinishedSem )
 							  .setSwapchainCount( 1 )
 							  .setPSwapchains( &m_SwapChain )
 							  .setPImageIndices( &m_SwapChainIndex )
@@ -2188,11 +2253,6 @@ void DeviceManager_VK::Present()
 
 	const vk::Result res = m_PresentQueue.presentKHR( &info );
 	assert( res == vk::Result::eSuccess || res == vk::Result::eErrorOutOfDateKHR || res == vk::Result::eSuboptimalKHR );
-
-	// SRS - Cycle the semaphore queue and setup m_PresentSemaphore for the next swapchain image
-	m_PresentSemaphoreQueue.pop();
-	m_PresentSemaphoreQueue.push( m_PresentSemaphore );
-	m_PresentSemaphore = m_PresentSemaphoreQueue.front();
 
 	// SRS - The following event queries provide explicit CPU/GPU synchronization (supports validation layer if enabled)
 	if constexpr( NUM_FRAME_DATA > 2 )
@@ -2285,7 +2345,20 @@ void DeviceManager_VK::SaveDriverPipelineCache()
 
 	std::vector<uint8_t> data( dataSize );
 	res = m_VulkanDevice.getPipelineCacheData( vk::PipelineCache( m_NvrhiPipelineCache ), &dataSize, data.data() );
-	if( ( res != vk::Result::eSuccess && res != vk::Result::eIncomplete ) || dataSize == 0 )
+	if( res == vk::Result::eIncomplete )
+	{
+		// Cache grew between size query and readback; retry once with updated size.
+		size_t retrySize = 0;
+		res = m_VulkanDevice.getPipelineCacheData( vk::PipelineCache( m_NvrhiPipelineCache ), &retrySize, nullptr );
+		if( res != vk::Result::eSuccess || retrySize == 0 || retrySize > ( 256u * 1024u * 1024u ) )
+		{
+			return;
+		}
+		data.resize( retrySize );
+		dataSize = retrySize;
+		res = m_VulkanDevice.getPipelineCacheData( vk::PipelineCache( m_NvrhiPipelineCache ), &dataSize, data.data() );
+	}
+	if( res != vk::Result::eSuccess || dataSize == 0 )
 	{
 		return;
 	}
@@ -2315,7 +2388,7 @@ void DeviceManager_VK::SaveDriverPipelineCache()
 		fileSystem->CreateOSPath( tmpPath.c_str() );
 	}
 
-	FILE* fp = fopen( tmpPath.c_str(), "wb" );
+	FILE* fp = OpenVkCacheFile( tmpPath.c_str(), "wb" );
 	if( fp == nullptr )
 	{
 		return;
@@ -2327,7 +2400,7 @@ void DeviceManager_VK::SaveDriverPipelineCache()
 	const bool closed = ( fclose( fp ) == 0 ) && flushed;
 	if( !closed )
 	{
-		remove( tmpPath.c_str() );
+		RemoveVkCacheFile( tmpPath.c_str() );
 		return;
 	}
 
@@ -2350,7 +2423,7 @@ void DeviceManager_VK::SaveDriverPipelineCache()
 	}
 	else
 	{
-		remove( tmpPath.c_str() );
+		RemoveVkCacheFile( tmpPath.c_str() );
 	}
 }
 

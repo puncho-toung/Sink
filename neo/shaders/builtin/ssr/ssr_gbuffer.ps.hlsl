@@ -123,6 +123,14 @@ void main( PS_IN fragment, out PS_OUT result )
 	// when < 0.0 perform a single t_Normal fetch via s_Material, guard sqrt, apply MS_LIVE bump contrast &
 	// aniso bent-normal parity, weight complementary vertex blends and output alpha * w ----
 	const bool gbufFix = ( pv.rpPSXDistortions.w < 0.0 );
+	const float2 bumpUVdx = ddx( bumpUV );
+	const float2 bumpUVdy = ddy( bumpUV );
+	const float2 baseUVdx = ddx( baseUV );
+	const float2 baseUVdy = ddy( baseUV );
+#if MS_LIVE
+	const float3 splatRelPosDx = ddx( fragment.texcoord7.xyz );
+	const float3 splatRelPosDy = ddy( fragment.texcoord7.xyz );
+#endif
 	float4 bumpMap = t_Normal.Sample( s_Material, bumpUV );
 	float4 specMapSRGB = t_Specular.Sample( s_Material, specUV );
 
@@ -137,7 +145,9 @@ void main( PS_IN fragment, out PS_OUT result )
 	const float3 flowT = float3( fragment.texcoord4.x, fragment.texcoord5.x, fragment.texcoord6.x );
 	const float3 flowB = float3( fragment.texcoord4.y, fragment.texcoord5.y, fragment.texcoord6.y );
 	const float3 flowN = float3( fragment.texcoord4.z, fragment.texcoord5.z, fragment.texcoord6.z );
-	const float3 flowViewTS = float3( dot( flowT, flowViewW ), dot( flowB, flowViewW ), dot( flowN, flowViewW ) );
+	const float3 rawFlowViewTS = float3( dot( flowT, flowViewW ), dot( flowB, flowViewW ), dot( flowN, flowViewW ) );
+	const float fvLen2 = dot( rawFlowViewTS, rawFlowViewTS );
+	const float3 flowViewTS = ( fvLen2 > 1e-12 ) ? ( rawFlowViewTS * rsqrt( fvLen2 ) ) : float3( 0.0, 0.0, 1.0 );
 	const uint flowFlags = uint( pc.rpLayerBBumpMatrixS.y + 0.5 );
 	const FlowAdvectResult flowRes = FlowEvaluateSurface(
 		t_FlowMap, t_FlowNoise, t_SludgeMap, t_Normal, s_Material,
@@ -145,13 +155,7 @@ void main( PS_IN fragment, out PS_OUT result )
 		pc.rpLayerBDiffuseModifier, pc.rpLayerBSpecularModifier,
 		( flowFlags & 1u ) != 0u, ( flowFlags & 64u ) != 0u, ( flowFlags & 32u ) != 0u );
 	fwdLocalNormal = flowRes.normalTS;
-#endif
-
-#if MS_LIVE && !SSR_CENSUS
-	float woundBloodMask = 0.0;
-	float woundBloodRoughness = 0.06;
-	const float woundClip = WoundEvalFragment( fragment.woundPos0, fragment.woundPos1, asuint( pc.rpJointOffset.y ), s_Material, woundBloodMask, woundBloodRoughness );
-	clip( woundClip );
+	bumpMap = flowRes.advectedBump;
 #endif
 
 #if MS_LIVE
@@ -159,6 +163,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	const bool t1On = ( shadingSwitches & 8u ) != 0u;
 	const bool nvOn = ( shadingSwitches & 16u ) != 0u;
 	const bool specAAOn = t1On || nvOn;
+	// Hoist SpecularAAKernel (uses ddx/ddy) BEFORE clip(woundClip) so OpKill cannot corrupt helper lanes.
 	float xSpecAdd = 0.0;
 	[branch]
 	if( t1On )
@@ -169,6 +174,12 @@ void main( PS_IN fragment, out PS_OUT result )
 	{
 		xSpecAdd = min( xSpecAdd + NormalVarianceKernel( bumpMap.x ), 0.18 );
 	}
+
+	// Clip wounds even when SSR_CENSUS == 1 so census frames never write unwounded depth/normal over holes.
+	float woundBloodMask = 0.0;
+	float woundBloodRoughness = 0.06;
+	const float woundClip = WoundEvalFragment( fragment.woundPos0, fragment.woundPos1, asuint( pc.rpJointOffset.y ), s_Material, woundBloodMask, woundBloodRoughness );
+	clip( woundClip );
 #elif MS_DEF
 	// the _def rows: J12 on ( 2026-12-01 ) and T1 on ( the owner's defaults of 2026-12-05; its strength in the _ext arm's lane )
 	float xSpecAdd = SpecularAAKernel( fwdLocalNormal, pv.rpShadingTune.w );
@@ -179,7 +190,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	const uint specGMode = MatSlotSpecGMode( shadingSwitches );
 	const uint diffSlotMode = MatSlotDiffuseMode( shadingSwitches );
 #if SSR_CENSUS
-	const float4 YCoCG = t_BaseColor.Sample( s_Material, baseUV );
+	const float4 YCoCG = t_BaseColor.SampleGrad( s_Material, baseUV, baseUVdx, baseUVdy );
 	const bool baseColorIsLinearBC7 = ( ( shadingSwitches & MAT_SLOT_SW_DIFFUSE_BC7 ) != 0u );
 	float3 slotBaseColor = baseColorIsLinearBC7 ? YCoCG.rgb : sRGBToLinearRGB( ConvertYCoCgToRGB( YCoCG ) );
 	const float baseAlpha = YCoCG.a;
@@ -189,7 +200,7 @@ void main( PS_IN fragment, out PS_OUT result )
 	[branch]
 	if( diffSlotMode == MAT_SLOT_DIFFUSE_WEAR )
 	{
-		baseAlpha = t_BaseColor.Sample( s_Material, baseUV ).a;
+		baseAlpha = t_BaseColor.SampleGrad( s_Material, baseUV, baseUVdx, baseUVdy ).a;
 	}
 #endif
 	float wearRoughShift;
@@ -199,6 +210,13 @@ void main( PS_IN fragment, out PS_OUT result )
 #if SSR_CENSUS
 	float slotMetallic = MatSlotResolveMetallic( shadingSwitches, pc.rpSpecGParms, specMapSRGB.g );
 	MatSlotApplyPbrStatus( asuint( pc.rpJointOffset.z ), slotBaseColor, slotMetallic, roughness );
+#if defined( USE_FLOWMAP ) && USE_FLOWMAP
+	roughness = lerp( roughness, flowRes.sludgeRoughness, flowRes.floating );
+#endif
+	if( woundBloodMask > 0.001 )
+	{
+		WoundApplyWetBlood( woundBloodMask, woundBloodRoughness, slotBaseColor, slotMetallic, roughness );
+	}
 #else
 	MatSlotApplyPbrStatusRoughness( asuint( pc.rpJointOffset.z ), roughness );
 #if defined( USE_FLOWMAP ) && USE_FLOWMAP
@@ -254,7 +272,7 @@ void main( PS_IN fragment, out PS_OUT result )
 #if defined( USE_FLOWMAP ) && USE_FLOWMAP
 		float3 localNormal = fwdLocalNormal;
 #else
-		float4 bump = t_Normal.Sample( s_Image, bumpUV ) * 2.0f - 1.0f;
+		float4 bump = t_Normal.SampleGrad( s_Image, bumpUV, bumpUVdx, bumpUVdy ) * 2.0f - 1.0f;
 
 		float3 localNormal;
 		localNormal = float3( bump.wy, 0.0f );
@@ -276,7 +294,7 @@ void main( PS_IN fragment, out PS_OUT result )
 			const float splatNg2 = dot( rawSplatNg, rawSplatNg );
 			const float3 splatNg = ( splatNg2 > 1e-12 ) ? ( rawSplatNg * rsqrt( splatNg2 ) ) : unitN;
 			WorldSplatSample ws;
-			if( WorldSplatEvaluate( fragment.texcoord7.xyz, splatNg, unitN, float3( 0.0, 0.0, 1.0 ), false, s_SplatClamp, s_SplatWrap, ws ) )
+			if( WorldSplatEvaluateWithGrad( fragment.texcoord7.xyz, splatRelPosDx, splatRelPosDy, splatNg, unitN, float3( 0.0, 0.0, 1.0 ), false, s_SplatClamp, s_SplatWrap, ws ) )
 			{
 				globalNormal = ws.normalWS;
 				unbentGlobalNormal = ws.normalWS;
@@ -355,7 +373,7 @@ void main( PS_IN fragment, out PS_OUT result )
 			const float splatNg2 = dot( rawSplatNg, rawSplatNg );
 			const float3 splatNg = ( splatNg2 > 1e-12 ) ? ( rawSplatNg * rsqrt( splatNg2 ) ) : globalNormal;
 			WorldSplatSample ws;
-			if( WorldSplatEvaluate( fixGlobalPosition, splatNg, globalNormal, fixGlobalView, false, s_SplatClamp, s_SplatWrap, ws ) )
+			if( WorldSplatEvaluateWithGrad( fixGlobalPosition, splatRelPosDx, splatRelPosDy, splatNg, globalNormal, fixGlobalView, false, s_SplatClamp, s_SplatWrap, ws ) )
 			{
 				globalNormal = ws.normalWS;
 				unbentGlobalNormal = ws.normalWS;

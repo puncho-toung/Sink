@@ -1091,11 +1091,13 @@ void idRenderSystemLocal::Shutdown()
 	// ---- TRACK J ( WP-J29, Neon's fix check 1 ): every world's light-set atlases and buffers given back while the worlds are
 	// still listed and the images and the device live ( Clear() below empties the list before the back end's Shutdown ) ----
 	extern void R_LightSetsShutdownWorlds();
+	extern void R_WorldSplatsShutdownWorlds();
 	if( deviceManager != NULL && deviceManager->GetDevice() != NULL )
 	{
 		deviceManager->GetDevice()->waitForIdle();		// as at a bake's end ( Neon's read of the fixes 2 )
 	}
 	R_LightSetsShutdownWorlds();
+	R_WorldSplatsShutdownWorlds();
 	// ---- END TRACK J ----
 
 	fonts.DeleteContents();

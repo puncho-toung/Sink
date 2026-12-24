@@ -51,6 +51,7 @@ If you have questions concerning this license or the applicable additional terms
 		#pragma warning( pop )
 	#endif
 #else
+	#include <errno.h>
 	#include <time.h>
 #endif
 
@@ -199,13 +200,24 @@ static void PacerSleepUntilUs( uint64 targetUs )
 	if( remUs > PACER_SPIN_LEAD_US + 100.0 )
 	{
 		const uint64 sleepUs = ( uint64 )( remUs - PACER_SPIN_LEAD_US );
-		struct timespec ts;
-		ts.tv_sec = ( time_t )( sleepUs / 1000000ULL );
-		ts.tv_nsec = ( long )( ( sleepUs % 1000000ULL ) * 1000ULL );
-		nanosleep( &ts, NULL );
+		struct timespec req;
+		req.tv_sec = ( time_t )( sleepUs / 1000000ULL );
+		req.tv_nsec = ( long )( ( sleepUs % 1000000ULL ) * 1000ULL );
+		struct timespec rem = {};
+		while( nanosleep( &req, &rem ) == -1 && errno == EINTR )
+		{
+			req = rem;
+		}
 	}
 	while( Sys_Microseconds() < targetUs )
 	{
+#if defined( __x86_64__ ) || defined( __i386__ )
+		__asm__ volatile( "pause" ::: "memory" );
+#elif defined( __aarch64__ ) || defined( __arm__ )
+		__asm__ volatile( "yield" ::: "memory" );
+#else
+		Sys_Yield();
+#endif
 	}
 }
 #endif
@@ -270,10 +282,71 @@ static bool			g_wdStarted = false;
 static bool			g_wdSymInitialized = false;
 static char			g_wdReportBuf[4096];
 
+static const SIZE_T	RENDER_WATCHDOG_STACK_SNAP_BYTES = 16384;
+
 #if defined(_M_X64) || defined(_M_AMD64)
-static int UnwindContextX64( CONTEXT* ctx, DWORD64* outPcs, int maxFrames )
+static SIZE_T CopyStackSnapshotSafe( DWORD64 rsp, BYTE* dst, SIZE_T maxBytes )
+{
+	if( rsp < 0x10000ULL || dst == NULL || maxBytes == 0 )
+	{
+		return 0;
+	}
+	SIZE_T copied = 0;
+#if defined(_MSC_VER)
+	__try
+#endif
+	{
+		while( copied < maxBytes )
+		{
+			const DWORD64 addr = rsp + copied;
+			const SIZE_T toPageEnd = 4096u - static_cast<SIZE_T>( addr & 4095u );
+			const SIZE_T rem = maxBytes - copied;
+			const SIZE_T chunk = ( rem < toPageEnd ) ? rem : toPageEnd;
+			memcpy( dst + copied, reinterpret_cast<const void*>( static_cast<uintptr_t>( addr ) ), chunk );
+			copied += chunk;
+		}
+	}
+#if defined(_MSC_VER)
+	__except( EXCEPTION_EXECUTE_HANDLER )
+	{
+	}
+#endif
+	return copied;
+}
+
+static void RemapContextStackPtrs( CONTEXT& ctx, DWORD64 rangeStart, DWORD64 rangeEnd, intptr_t delta )
+{
+	auto remap = [rangeStart, rangeEnd, delta]( DWORD64& reg )
+	{
+		if( reg >= rangeStart && reg <= rangeEnd )
+		{
+			reg = static_cast<DWORD64>( static_cast<intptr_t>( reg ) + delta );
+		}
+	};
+	remap( ctx.Rax );
+	remap( ctx.Rcx );
+	remap( ctx.Rdx );
+	remap( ctx.Rbx );
+	remap( ctx.Rsp );
+	remap( ctx.Rbp );
+	remap( ctx.Rsi );
+	remap( ctx.Rdi );
+	remap( ctx.R8 );
+	remap( ctx.R9 );
+	remap( ctx.R10 );
+	remap( ctx.R11 );
+	remap( ctx.R12 );
+	remap( ctx.R13 );
+	remap( ctx.R14 );
+	remap( ctx.R15 );
+}
+
+static int UnwindContextFromSnapshotX64( CONTEXT* ctx, const BYTE* stackBuf, SIZE_T copiedBytes, DWORD64 origRsp, DWORD64* outPcs, int maxFrames )
 {
 	int count = 0;
+	const DWORD64 snapStart = static_cast<DWORD64>( reinterpret_cast<uintptr_t>( stackBuf ) );
+	const DWORD64 snapEnd = snapStart + static_cast<DWORD64>( copiedBytes );
+	const intptr_t toSnapDelta = static_cast<intptr_t>( snapStart ) - static_cast<intptr_t>( origRsp );
 #if defined(_MSC_VER)
 	__try
 #endif
@@ -284,21 +357,39 @@ static int UnwindContextX64( CONTEXT* ctx, DWORD64* outPcs, int maxFrames )
 
 			const DWORD64 prevRip = ctx->Rip;
 			const DWORD64 prevRsp = ctx->Rsp;
+			if( copiedBytes < sizeof( DWORD64 ) || ctx->Rsp < origRsp || ctx->Rsp >= origRsp + copiedBytes )
+			{
+				break;
+			}
+
 			DWORD64 imageBase = 0;
 			PRUNTIME_FUNCTION func = RtlLookupFunctionEntry( ctx->Rip, &imageBase, NULL );
 			if( func != NULL )
 			{
+				CONTEXT stepCtx = *ctx;
+				RemapContextStackPtrs( stepCtx, origRsp, origRsp + copiedBytes, toSnapDelta );
+				const DWORD64 prevStepRsp = stepCtx.Rsp;
+
 				PVOID handlerData = NULL;
 				DWORD64 establisherFrame = 0;
-				RtlVirtualUnwind( UNW_FLAG_NHANDLER, imageBase, ctx->Rip, func, ctx, &handlerData, &establisherFrame, NULL );
-			}
-			else
-			{
-				if( ctx->Rsp < 0x10000ULL || ( ctx->Rsp & 0x7ULL ) != 0 )
+				RtlVirtualUnwind( UNW_FLAG_NHANDLER, imageBase, stepCtx.Rip, func, &stepCtx, &handlerData, &establisherFrame, NULL );
+
+				if( stepCtx.Rsp < prevStepRsp || stepCtx.Rsp > snapEnd )
 				{
 					break;
 				}
-				ctx->Rip = *reinterpret_cast< const DWORD64* >( ctx->Rsp );
+				RemapContextStackPtrs( stepCtx, snapStart, snapEnd, -toSnapDelta );
+				*ctx = stepCtx;
+			}
+			else
+			{
+				if( ( ctx->Rsp & 0x7ULL ) != 0 || ctx->Rsp + sizeof( DWORD64 ) > origRsp + copiedBytes )
+				{
+					break;
+				}
+				DWORD64 retAddr = 0;
+				memcpy( &retAddr, stackBuf + static_cast<SIZE_T>( ctx->Rsp - origRsp ), sizeof( DWORD64 ) );
+				ctx->Rip = retAddr;
 				ctx->Rsp += sizeof( DWORD64 );
 			}
 
@@ -323,23 +414,67 @@ static int CaptureSuspendedThreadStack( HANDLE hThread, DWORD64* outPcs, int max
 	{
 		return 0;
 	}
-	int count = 0;
+
+	// P0-3: While target thread is suspended, ONLY capture CONTEXT and a bounded raw stack
+	// snapshot, then ResumeThread() IMMEDIATELY so RtlLookupFunctionEntry / RtlVirtualUnwind
+	// never touch loader or symbol locks while any thread is suspended.
+	CONTEXT ctx = {};
+	ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+	bool gotContext = false;
+#if defined(_M_X64) || defined(_M_AMD64)
+	BYTE stackSnapshot[RENDER_WATCHDOG_STACK_SNAP_BYTES];
+	SIZE_T copiedBytes = 0;
+	DWORD64 origRsp = 0;
+#endif
+
 	if( SuspendThread( hThread ) != ( DWORD )-1 )
 	{
-		CONTEXT ctx = {};
-		ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
 		if( GetThreadContext( hThread, &ctx ) )
 		{
+			gotContext = true;
 #if defined(_M_X64) || defined(_M_AMD64)
-			count = UnwindContextX64( &ctx, outPcs, maxFrames );
-#else
-			outPcs[0] = ( DWORD64 )ctx.Eip;
-			count = 1;
+			origRsp = ctx.Rsp;
+			copiedBytes = CopyStackSnapshotSafe( origRsp, stackSnapshot, sizeof( stackSnapshot ) );
 #endif
 		}
 		ResumeThread( hThread );
 	}
-	return count;
+
+	if( !gotContext )
+	{
+		return 0;
+	}
+
+#if defined(_M_X64) || defined(_M_AMD64)
+	return UnwindContextFromSnapshotX64( &ctx, stackSnapshot, copiedBytes, origRsp, outPcs, maxFrames );
+#else
+	outPcs[0] = ( DWORD64 )ctx.Eip;
+	return 1;
+#endif
+}
+
+static void WatchdogAppendFmt( char* dst, int dstSize, int& used, const char* fmt, ... )
+{
+	if( dst == NULL || dstSize <= 1 || used < 0 || used >= dstSize - 1 )
+	{
+		return;
+	}
+	va_list args;
+	va_start( args, fmt );
+	const int written = vsnprintf( dst + used, static_cast<size_t>( dstSize - used ), fmt, args );
+	va_end( args );
+	if( written > 0 )
+	{
+		if( written >= dstSize - used )
+		{
+			used = dstSize - 1;
+		}
+		else
+		{
+			used += written;
+		}
+	}
+	dst[dstSize - 1] = '\0';
 }
 
 static void AppendSymbolizedStack( char* dst, int dstSize, int& used, const char* label, const DWORD64* pcs, int count )
@@ -348,7 +483,7 @@ static void AppendSymbolizedStack( char* dst, int dstSize, int& used, const char
 	{
 		return;
 	}
-	used += idStr::snPrintf( dst + used, dstSize - used, "  [%s stack (%d frames)]\n", label, count );
+	WatchdogAppendFmt( dst, dstSize, used, "  [%s stack (%d frames)]\n", label, count );
 
 	HANDLE proc = GetCurrentProcess();
 	BYTE symStorage[sizeof( SYMBOL_INFO ) + 256];
@@ -372,13 +507,13 @@ static void AppendSymbolizedStack( char* dst, int dstSize, int& used, const char
 		DWORD lineDisp = 0;
 		if( g_wdSymInitialized && SymGetLineFromAddr64( proc, pcs[i], &lineDisp, &line ) && line.FileName != NULL )
 		{
-			used += idStr::snPrintf( dst + used, dstSize - used, "    #%02d 0x%016llx %s+0x%llx (%s:%lu)\n",
-									 i, ( unsigned long long )pcs[i], symName, ( unsigned long long )disp, line.FileName, ( unsigned long )line.LineNumber );
+			WatchdogAppendFmt( dst, dstSize, used, "    #%02d 0x%016llx %s+0x%llx (%s:%lu)\n",
+							   i, ( unsigned long long )pcs[i], symName, ( unsigned long long )disp, line.FileName, ( unsigned long )line.LineNumber );
 		}
 		else
 		{
-			used += idStr::snPrintf( dst + used, dstSize - used, "    #%02d 0x%016llx %s+0x%llx\n",
-									 i, ( unsigned long long )pcs[i], symName, ( unsigned long long )disp );
+			WatchdogAppendFmt( dst, dstSize, used, "    #%02d 0x%016llx %s+0x%llx\n",
+							   i, ( unsigned long long )pcs[i], symName, ( unsigned long long )disp );
 		}
 	}
 }
@@ -427,7 +562,7 @@ static DWORD WINAPI RenderWatchdogThreadProc( LPVOID )
 			continue;
 		}
 
-		// Step 1: Capture raw PCs while suspended (zero heap/loader/symbol locks while suspended).
+		// Step 1: Capture CONTEXT + raw stack snapshot while suspended, then unwind AFTER ResumeThread.
 		DWORD64 mainPcs[RENDER_WATCHDOG_MAX_FRAMES] = {};
 		DWORD64 gamePcs[RENDER_WATCHDOG_MAX_FRAMES] = {};
 		const int mainCount = CaptureSuspendedThreadStack( g_wdMainThread, mainPcs, RENDER_WATCHDOG_MAX_FRAMES );
@@ -441,11 +576,13 @@ static DWORD WINAPI RenderWatchdogThreadProc( LPVOID )
 		}
 
 		char localReport[4096];
+		localReport[0] = '\0';
 		const char* phaseName = ( phase == 1 ) ? "SwapCommandBuffers/Present" : "RenderCommandBuffers/GPU";
 		const double stallSec = ( double )( nowUs - enterUs ) * 1e-6;
-		int used = idStr::snPrintf( localReport, sizeof( localReport ),
-									"RENDER WATCHDOG: Main/Render thread stalled %.2fs in %s (frame=%d)\n",
-									stallSec, phaseName, idLib::frameNumber );
+		int used = 0;
+		WatchdogAppendFmt( localReport, ( int )sizeof( localReport ), used,
+						   "RENDER WATCHDOG: Main/Render thread stalled %.2fs in %s (frame=%d)\n",
+						   stallSec, phaseName, idLib::frameNumber );
 		AppendSymbolizedStack( localReport, ( int )sizeof( localReport ), used, "Main/Render", mainPcs, mainCount );
 		if( gameCount > 0 )
 		{
@@ -458,7 +595,9 @@ static DWORD WINAPI RenderWatchdogThreadProc( LPVOID )
 
 		if( !g_wdReportReady.load( std::memory_order_acquire ) )
 		{
-			idStr::Copynz( g_wdReportBuf, localReport, sizeof( g_wdReportBuf ) );
+			const size_t copyLen = ( used > 0 && ( size_t )used < sizeof( g_wdReportBuf ) ) ? ( size_t )used : ( sizeof( g_wdReportBuf ) - 1 );
+			memcpy( g_wdReportBuf, localReport, copyLen );
+			g_wdReportBuf[copyLen] = '\0';
 			g_wdReportReady.store( true, std::memory_order_release );
 		}
 
@@ -479,6 +618,7 @@ static void EnsureRenderWatchdogStarted( uintptr_t gameThreadHandle )
 	g_wdWakeEvent = CreateEvent( NULL, TRUE, FALSE, NULL );
 	if( g_wdWakeEvent == NULL )
 	{
+		g_wdStarted = false;
 		return;
 	}
 	HANDLE proc = GetCurrentProcess();
@@ -488,7 +628,8 @@ static void EnsureRenderWatchdogStarted( uintptr_t gameThreadHandle )
 	{
 		DuplicateHandle( proc, ( HANDLE )gameThreadHandle, proc, &g_wdGameThread, access, FALSE, 0 );
 	}
-	g_wdThread = CreateThread( NULL, 64 * 1024, RenderWatchdogThreadProc, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL );
+	// P0-3: Use standard 1 MB stack so dbghelp.dll SymInitialize/SymFromAddr and stack snapshots never overflow.
+	g_wdThread = CreateThread( NULL, 0, RenderWatchdogThreadProc, NULL, 0, NULL );
 }
 
 static void FlushRenderWatchdogReport()
@@ -514,7 +655,13 @@ void ShutdownRenderWatchdog()
 	}
 	if( g_wdThread != NULL )
 	{
-		WaitForSingleObject( g_wdThread, 2000 );
+		const DWORD waitRes = WaitForSingleObject( g_wdThread, 5000 );
+		if( waitRes != WAIT_OBJECT_0 )
+		{
+			// P0-3: Watchdog thread did not exit in time; keep handles and dbghelp state alive to avoid UAF.
+			g_wdStarted = false;
+			return;
+		}
 		CloseHandle( g_wdThread );
 		g_wdThread = NULL;
 	}
@@ -1261,6 +1408,18 @@ idCommonLocal::Draw
 */
 void idCommonLocal::Draw()
 {
+	// P1-PACER-HUD: When TakeScreenshot() calls Draw() out-of-sequence inside RunEventLoop(),
+	// suppress false views=0 hitch autopsy logs for the screenshot & settling frames and ensure
+	// finishSyncTime is not stale relative to mainFrameTiming.
+	if( renderSystem != NULL && renderSystem->IsTakingScreenshot() )
+	{
+		g_hitchSnap.graceFrames = Max( g_hitchSnap.graceFrames, 3 );
+		if( frameTiming.finishSyncTime < mainFrameTiming.finishSyncTime_EndFrame )
+		{
+			frameTiming.finishSyncTime = Sys_Microseconds();
+		}
+	}
+
 	// debugging tool to test frame dropping behavior
 	if( com_sleepDraw.GetInteger() )
 	{
@@ -1504,6 +1663,12 @@ void idCommonLocal::UpdateScreen( bool captureToImage, bool releaseMouse )
 	const float bakeSoundLevel = materialBakeSoundLevel;
 	materialBakeSoundLevel = -1.0f;
 	// ---- END TRACK J ----
+
+	// P1-PACER-HUD: Update finishSyncTime BEFORE Draw() so out-of-sequence UpdateScreen() calls
+	// (e.g. console commands / screenshots inside RunEventLoop before Frame's SwapCommandBuffers)
+	// never leave frameTiming.finishSyncTime older than mainFrameTiming and produce negative HUD Sync/Total.
+	frameTiming.finishSyncTime = Sys_Microseconds();
+	g_hitchSnap.graceFrames = Max( g_hitchSnap.graceFrames, 3 );
 
 	// build all the draw commands without running a new game tic
 	Draw();
@@ -1861,7 +2026,7 @@ void idCommonLocal::Frame()
 				}
 
 				const double ts = Max( 0.001, ( double )timescale.GetFloat() );
-				if( !glConfig.displayIsVRR && displayHz >= 24.0 && com_activeApp.GetBool() && fabs( ts - 1.0 ) < 1e-4 )
+				if( !IsMultiplayer() && !glConfig.displayIsVRR && displayHz >= 24.0 && com_activeApp.GetBool() && fabs( ts - 1.0 ) < 1e-4 )
 				{
 					const double ratio = displayHz / targetHz;
 					const double nearestDiv = floor( ratio + 0.5 );
@@ -1884,6 +2049,11 @@ void idCommonLocal::Frame()
 					s_gameTimeResidualUs = ( double )gameTimeResidual * 1000.0;
 				}
 
+				const bool hwVsyncPaced = ( deviceManager != NULL )
+										  && ( ( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::D3D12
+												 && cvarSystem->GetCVarInteger( "r_dxMaxFrameLatency" ) > 0 )
+											   || deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN );
+
 				if( com_fixedTic.GetInteger() > 0 )
 				{
 					numGameFrames = com_fixedTic.GetInteger();
@@ -1905,15 +2075,13 @@ void idCommonLocal::Frame()
 					s_pacerOriginUs = entryUs;
 					s_pacerDeadlineRelUs = 0.0;
 				}
-				else if( deviceManager != NULL
-						 && deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::D3D12
-						 && cvarSystem->GetCVarInteger( "r_dxMaxFrameLatency" ) > 0
+				else if( hwVsyncPaced
 						 && r_swapInterval.GetInteger() == 2 && !glConfig.displayIsVRR && com_activeApp.GetBool()
 						 && displayHz >= 24.0 && fabs( targetHz - displayHz ) < 0.5 && fabs( ts - 1.0 ) < 1e-4 )
 				{
-					// DX12 waitable swapchain VSync (r_swapInterval 2) at native fixed-refresh rate already paces
-					// presentation to VBlank inside SwapCommandBuffers; skip CPU sleep, but advance game tics
-					// from clamped elapsed time so missed VBlanks catch up cleanly instead of running in slow-mo.
+					// Hardware VSync (DX12 waitable swapchain or Vulkan eFifo with r_swapInterval 2) at native
+					// fixed-refresh rate already paces presentation to VBlank inside SwapCommandBuffers/Present;
+					// skip CPU sleep to avoid phase-ratcheting, while advancing game tics from clamped elapsed time.
 					const double deltaUs = ( entryUs >= s_lastPacerMicroSec ) ? ( double )( entryUs - s_lastPacerMicroSec ) : 0.0;
 					s_lastPacerMicroSec = entryUs;
 					const double clampedDeltaUs = Min( deltaUs, maxClampUs );
@@ -1961,18 +2129,32 @@ void idCommonLocal::Frame()
 
 					if( !com_noSleep.GetBool() )
 					{
-						s_pacerDeadlineRelUs += realStepUs;
-						const double nowRelUs = ( entryUs >= s_pacerOriginUs ) ? ( double )( entryUs - s_pacerOriginUs ) : 0.0;
-						if( nowRelUs >= s_pacerDeadlineRelUs )
+						// Couple the sleep deadline to the accumulated game-time residual so residual
+						// carryover cannot drift independently of s_pacerDeadlineRelUs and cause 2-tic spikes.
+						const double elapsedSinceLastUs = ( entryUs >= s_lastPacerMicroSec ) ? ( double )( entryUs - s_lastPacerMicroSec ) : 0.0;
+						const double projResUs = s_gameTimeResidualUs + Min( elapsedSinceLastUs, maxClampUs ) * ts;
+						if( projResUs >= periodUs )
 						{
-							// This frame's new deadline has already passed (heavy frame or OS stall):
-							// re-anchor pacer phase to now without sleeping so we do not stack a full extra period.
+							// A full game tic is already due: do not sleep; re-anchor phase cleanly.
 							s_pacerOriginUs = entryUs;
 							s_pacerDeadlineRelUs = 0.0;
 							waitedForDeadline = false;
 						}
 						else
 						{
+							const double neededFromEntryUs = ( periodUs - projResUs ) / ts;
+							s_pacerDeadlineRelUs += realStepUs;
+							const double nowRelUs = ( entryUs >= s_pacerOriginUs ) ? ( double )( entryUs - s_pacerOriginUs ) : 0.0;
+							const double coupledDeadlineRelUs = nowRelUs + neededFromEntryUs;
+							if( nowRelUs >= s_pacerDeadlineRelUs )
+							{
+								s_pacerOriginUs = entryUs;
+								s_pacerDeadlineRelUs = neededFromEntryUs;
+							}
+							else if( s_pacerDeadlineRelUs > coupledDeadlineRelUs )
+							{
+								s_pacerDeadlineRelUs = coupledDeadlineRelUs;
+							}
 							const uint64 targetUs = s_pacerOriginUs + ( uint64 )llround( s_pacerDeadlineRelUs );
 							PacerSleepUntilUs( targetUs );
 							waitedForDeadline = true;
@@ -2017,7 +2199,10 @@ void idCommonLocal::Frame()
 						}
 
 						const double needUs = Max( 100.0, ( periodUs - s_gameTimeResidualUs ) / ts );
-						PacerSleepUntilUs( wakeUs + ( uint64 )llround( needUs ) );
+						const uint64 targetUs = wakeUs + ( uint64 )llround( needUs );
+						PacerSleepUntilUs( targetUs );
+						s_pacerOriginUs = targetUs;
+						s_pacerDeadlineRelUs = 0.0;
 						waitedForDeadline = true;
 					}
 
@@ -2378,7 +2563,7 @@ void idCommonLocal::Frame()
 			const float thresholdMs = com_hitchThresholdMs.GetFloat();
 			const bool loadingOrPaused = pauseGame || !mapSpawned || loadTransition != 0 || insideExecuteMapChange
 										 || loadGUI != NULL || LoadPacifierRunning() || loadPacifierBinarizeActive || !activeAppNow
-										 || R_IsTakingEnvprobe() || R_IsBaking();
+										 || R_IsTakingEnvprobe() || R_IsBaking() || renderSystem->IsTakingScreenshot();
 
 			if( !g_hitchSnap.valid || g_hitchSnap.mapSpawned != mapSpawned || g_hitchSnap.activeApp != activeAppNow
 					|| g_hitchSnap.bakeCount != curBakeCount || loadingOrPaused )

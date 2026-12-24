@@ -1476,9 +1476,28 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 			// ---- TRACK T ( WP-T1 ) ----
 			bool softDebugActive = false;		// set by a debug-mode bind below; it keeps the glow twin and its mask out
 			// ---- END TRACK T ----
+			const bool woundedSurf = R_SurfaceIsWounded( surf );
+			const bool woundedStage = woundedSurf && !surf->space->isGuiSurface && !pStage->texture.cinematic && pStage->texture.texgen == TG_EXPLICIT;
 			idImage* emissiveMaskImg = NULL;
 			bool stageEmissiveBound = false;
-			if( emissiveStage )
+			if( emissiveStage && woundedStage )
+			{
+				// P1-WOUND-SHADING: clip emissive stages on wounded models so glowing eyes/emissives
+				// never float inside wound holes; preserve HDR emissiveScale via vertex/GL color.
+				idVec4 woundedEmissiveColor = color;
+				woundedEmissiveColor[0] *= emissiveScale;
+				woundedEmissiveColor[1] *= emissiveScale;
+				woundedEmissiveColor[2] *= emissiveScale;
+				GL_Color( woundedEmissiveColor );
+				renderProgManager.BindShader_TextureVertexColorWound( surf->jointCache != 0, false );
+				if( pStage->hasAlphaTest )
+				{
+					const idVec4 alphaParms( regs[ pStage->alphaTestRegister ], 0.0f, 0.0f, 0.0f );
+					renderProgManager.SetRenderParm( RENDERPARM_ALPHA_TEST, alphaParms.ToFloatPtr() );
+					alphaTestExtParmsDirty = true;
+				}
+			}
+			else if( emissiveStage )
 			{
 				// ---- WP-E1 ( Wave 2C ): emissive stage checked BEFORE soft-particle path ( mutual exclusion ) ----
 				if( surf->softParticle != 0 )
@@ -1578,6 +1597,18 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 			{
 				renderProgManager.BindShader_Bink();
 			}
+			else if( woundedStage )
+			{
+				// P1-WOUND-SHADING: clip additive/blend shader stages on wounded models (skinned or unskinned)
+				// so emissive eyes/overlays/decals do not float inside cutout holes.
+				renderProgManager.BindShader_TextureVertexColorWound( surf->jointCache != 0, false );
+				if( pStage->hasAlphaTest )
+				{
+					const idVec4 alphaParms( regs[ pStage->alphaTestRegister ], 0.0f, 0.0f, 0.0f );
+					renderProgManager.SetRenderParm( RENDERPARM_ALPHA_TEST, alphaParms.ToFloatPtr() );
+					alphaTestExtParmsDirty = true;
+				}
+			}
 			else
 			{
 				if( surf->jointCache )
@@ -1650,14 +1681,17 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 					}
 					else
 					// ---- END TRACK T ----
-					if( fogKind >= 0 )
+					if( !woundedSurf && !surf->space->isGuiSurface && r_windSway.GetBool() && shader->HasWindSway() )
 					{
-						renderProgManager.BindShader_TextureVertexColorFog();		// TRACK V ( V5 )
-					}
-					else if( !surf->space->isGuiSurface && r_windSway.GetBool() && shader->HasWindSway() )
-					{
+						// P1-WINDSWAY + P1-WOUND-SHADING: guard wind sway with !R_SurfaceIsWounded(surf) and
+						// preserve wind sway even when froxel fog is active (fogKind >= 0) so swayed geometry
+						// matches the depth prepass EQUAL test instead of snapping to unswayed positions.
 						RB_SetWindSwayParms( surf->space, shader );
 						renderProgManager.BindShader_TextureVertexColorWindSway();
+					}
+					else if( fogKind >= 0 )
+					{
+						renderProgManager.BindShader_TextureVertexColorFog();		// TRACK V ( V5 )
 					}
 					else
 					{

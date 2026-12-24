@@ -291,6 +291,7 @@ LONG WINAPI MainWndProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam )
 			{
 				idKeyInput::ClearStates();
 				Sys_GrabMouseCursor( true );
+				IN_UpdateRawMouseClip();
 				if( common->IsInitialized() )
 				{
 					SetCursor( NULL );
@@ -300,6 +301,7 @@ LONG WINAPI MainWndProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam )
 			if( fActive == WA_INACTIVE )
 			{
 				win32.movingWindow = false;
+				ClipCursor( NULL );
 				if( common->IsInitialized() )
 				{
 					SetCursor( LoadCursor( 0, IDC_ARROW ) );
@@ -316,6 +318,30 @@ LONG WINAPI MainWndProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam )
 
 			// we do not actually grab or release the mouse here,
 			// that will be done next time through the main loop
+		}
+		break;
+
+		case WM_ACTIVATEAPP:
+		{
+			const bool appActive = ( wParam != FALSE );
+			win32.activeApp = appActive;
+			if( appActive )
+			{
+				IN_UpdateRawMouseClip();
+			}
+			else
+			{
+				ClipCursor( NULL );
+			}
+		}
+		break;
+
+		case WM_SETFOCUS:
+		{
+			if( win32.activeApp && win32.mouseGrabbed )
+			{
+				IN_UpdateRawMouseClip();
+			}
 		}
 		break;
 		case WM_TIMER:

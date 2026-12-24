@@ -418,6 +418,39 @@ void idRenderBackend::DropBindingSets()
 	ResetGraphicsStateCache();
 }
 
+void idRenderBackend::EraseBindingCacheReferencing( nvrhi::IResource* resource )
+{
+	if( resource == nullptr )
+	{
+		return;
+	}
+	const int erased = bindingCache.EraseReferencing( resource );
+	bool clearedCurrent = false;
+	for( int i = 0; i < currentBindingSets.Num(); i++ )
+	{
+		if( currentBindingSets[i] )
+		{
+			const nvrhi::BindingSetDesc* desc = currentBindingSets[i]->getDesc();
+			if( desc != nullptr )
+			{
+				for( const nvrhi::BindingSetItem& item : desc->bindings )
+				{
+					if( item.resourceHandle == resource )
+					{
+						currentBindingSets[i] = nullptr;
+						clearedCurrent = true;
+						break;
+					}
+				}
+			}
+		}
+	}
+	if( erased > 0 || clearedCurrent )
+	{
+		ResetGraphicsStateCache();
+	}
+}
+
 /*
 =============
 idRenderBackend::ClearCaches
@@ -430,7 +463,7 @@ void idRenderBackend::ClearCaches( bool keepPipelines )
 {
 	if( keepPipelines )
 	{
-		pipelineCache.WriteList( false );
+		pipelineCache.WriteList( false, false );
 	}
 	else
 	{
@@ -851,13 +884,11 @@ idRenderBackend::idRenderBackend()
 	MsaaClearCaches();
 	ObjMvClearCaches();
 	currentDepthInstanceBuffer = nullptr;
-	for( int i = 0; i < NUM_FRAME_DATA; i++ )
-	{
-		depthInstanceMapped[i] = nullptr;
-	}
 	depthInstanceFrameSlot = 0;
 	depthInstanceFrameOffset = 0u;
 	lastWindSwayActive = false;
+	prevBindingLayoutType = -1;
+	prevBindingLayoutCount = 0;
 	msaaLastSamples = 1;
 	msaaLastSeeded = false;
 	msaaLastDepthResolved = false;
@@ -1194,19 +1225,7 @@ nvrhi::IBuffer* idRenderBackend::GetSssProfileBuffer()
 	{
 		return sssProfilesBuffer.Get();
 	}
-	if( sssDummyBuffer == nullptr )
-	{
-		nvrhi::BufferDesc desc;
-		desc.byteSize = sizeof( sssProfile_t );
-		desc.structStride = sizeof( sssProfile_t );
-		desc.debugName = "SssDummyProfile";
-		desc.initialState = nvrhi::ResourceStates::ShaderResource;
-		desc.keepInitialState = true;
-		sssDummyBuffer = deviceManager->GetDevice()->createBuffer( desc );
-		sssProfile_t zeroProf;
-		memset( &zeroProf, 0, sizeof( zeroProf ) );
-		commandList->writeBuffer( sssDummyBuffer, &zeroProf, sizeof( zeroProf ) );
-	}
+	assert( sssDummyBuffer != nullptr );
 	return sssDummyBuffer.Get();
 }
 
@@ -1295,18 +1314,9 @@ nvrhi::IBuffer* idRenderBackend::GetEntityWoundsBuffer()
 	{
 		return entityWoundsBuffer.Get();
 	}
-	if( entityWoundsDummyBuffer == nullptr )
-	{
-		nvrhi::BufferDesc desc;
-		desc.byteSize = sizeof( gpuWoundRecord_t );
-		desc.structStride = sizeof( gpuWoundRecord_t );
-		desc.debugName = "EntityWoundsDummy";
-		desc.initialState = nvrhi::ResourceStates::ShaderResource;
-		desc.keepInitialState = true;
-		entityWoundsDummyBuffer = deviceManager->GetDevice()->createBuffer( desc );
-		const gpuWoundRecord_t inactive = R_MakeInactiveWoundRecord();
-		commandList->writeBuffer( entityWoundsDummyBuffer, &inactive, sizeof( inactive ) );
-	}
+	// entityWoundsDummyBuffer is eagerly created and uploaded in idRenderBackend::Init()
+	// outside any render pass so this draw-time lookup NEVER issues writeBuffer() mid-pass.
+	assert( entityWoundsDummyBuffer != nullptr );
 	return entityWoundsDummyBuffer.Get();
 }
 

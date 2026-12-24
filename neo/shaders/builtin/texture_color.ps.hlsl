@@ -92,6 +92,14 @@ void main( in PS_IN fragment, out PS_OUT result )
 	}
 
 	float4 color = t_BaseColor.Sample( s_Sampler, uv ) * fragment.color;
+	// Hoist all implicit derivatives BEFORE clip() so Vulkan 1.2 OpKill cannot corrupt helper-lane derivatives.
+#if defined( USE_ALPHA_TO_COVERAGE ) && USE_ALPHA_TO_COVERAGE
+	const float alphaDeriv = max( fwidth( color.a ), 1.0 / 256.0 );
+#endif
+#if defined( USE_EMISSIVE ) && USE_EMISSIVE
+	const float2 uvDx = ddx( uv );
+	const float2 uvDy = ddy( uv );
+#endif
 #if defined( USE_WOUND_CUTOUT ) && USE_WOUND_CUTOUT
 	float unusedBloodMask;
 	float unusedBloodRough;
@@ -106,7 +114,7 @@ void main( in PS_IN fragment, out PS_OUT result )
 	// against them. The colour is the prepass's black, as the plain test writes for a stage whose colour is black ----
 	// an alpha of 0 under a test above 0 covers nothing, as the plain test cuts it, even where the alpha does not change
 	// over the pixel and the test is within half a step of 0 ( a fade's first frames; the Neon review's 5 )
-	const float coverage = ( color.a - pc.rpAlphaTest.x ) / max( fwidth( color.a ), 1.0 / 256.0 ) + 0.5;
+	const float coverage = ( color.a - pc.rpAlphaTest.x ) / alphaDeriv + 0.5;
 	clip( ( color.a <= 0.0 && pc.rpAlphaTest.x > 0.0 ) ? -1.0 : coverage );
 	result.color = float4( 0.0, 0.0, 0.0, saturate( coverage ) );
 	// ---- END TRACK J ----
@@ -126,7 +134,7 @@ void main( in PS_IN fragment, out PS_OUT result )
 		const float maskMode = pc.rpAlphaTest.w;
 		if( maskStrength > 0.0 && maskMode >= 0.5 )
 		{
-			const float3 specSample = t_EmissiveMask.Sample( s_Sampler, uv ).rgb;
+			const float3 specSample = t_EmissiveMask.SampleGrad( s_Sampler, uv, uvDx, uvDy ).rgb;
 			if( maskMode < 1.5 )
 			{
 				mask = 1.0 - specSample.r;

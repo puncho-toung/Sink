@@ -644,6 +644,64 @@ static bool R_ModelHasShadowProxy( const idRenderModel* m, const renderEntity_t*
 	return false;
 }
 
+static ID_INLINE float R_ComputeWindSwayCullPad( const idMaterial* shader, float windIntensity )
+{
+	if( shader == NULL || !shader->HasWindSway() || windIntensity <= 0.0f )
+	{
+		return 0.0f;
+	}
+	const idVec4& wp = shader->GetWindSwayParms();
+	// Exact peak displacement upper bounds matching wind_sway.inc.hlsl:
+	// Mode 1: trunkWave <= 1.45, branchWave <= 1.35, flutterWave <= 1.0; Mode 2: (wave1 + wave2) * gust <= 1.35.
+	const float rawAmp = ( shader->GetWindSwayMode() == 1 )
+						 ? ( 1.45f * idMath::Fabs( wp.x ) + 1.35f * idMath::Fabs( wp.y ) + idMath::Fabs( wp.z ) )
+						 : ( 1.35f * idMath::Fabs( wp.x ) );
+	return rawAmp * windIntensity;
+}
+
+static float R_ComputeEntityWindSwayPad( const idRenderEntityLocal* entityDef, float windIntensity )
+{
+	if( entityDef == NULL || windIntensity <= 0.0f || entityDef->parms.joints != NULL )
+	{
+		return 0.0f;
+	}
+	const idMaterial* customShader = entityDef->parms.customShader;
+	if( customShader != NULL )
+	{
+		return R_ComputeWindSwayCullPad( customShader, windIntensity );
+	}
+	const idRenderModel* hModel = entityDef->parms.hModel;
+	if( hModel == NULL || hModel->IsDynamicModel() != DM_STATIC )
+	{
+		return 0.0f;
+	}
+	float maxPad = 0.0f;
+	const int numSurfs = hModel->NumSurfaces();
+	for( int s = 0; s < numSurfs; s++ )
+	{
+		const modelSurface_t* surf = hModel->Surface( s );
+		if( surf == NULL || surf->shader == NULL )
+		{
+			continue;
+		}
+		const idMaterial* mat = surf->shader;
+		if( entityDef->parms.customSkin != NULL )
+		{
+			mat = entityDef->parms.customSkin->RemapShaderBySkin( mat );
+			if( mat == NULL )
+			{
+				continue;
+			}
+		}
+		const float pad = R_ComputeWindSwayCullPad( mat, windIntensity );
+		if( pad > maxPad )
+		{
+			maxPad = pad;
+		}
+	}
+	return maxPad;
+}
+
 static bool R_SurfaceLodVisible( const idMaterial* shader, const srfTriangles_t* tri, const idBounds& entityLocalBounds, const idVec3& localViewOrigin )
 {
 	if( !shader->IsLOD() )
@@ -935,6 +993,18 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 		}
 		else
 		{
+			idBounds entityGlobalCullBounds = entityDef->globalReferenceBounds;
+			idBounds entityLocalCullBounds = entityDef->localReferenceBounds;
+			if( r_windSway.GetBool() && viewDef->windIntensity > 0.0f && renderEntity->joints == NULL )
+			{
+				const float entityWindPad = R_ComputeEntityWindSwayPad( entityDef, viewDef->windIntensity );
+				if( entityWindPad > 0.0f )
+				{
+					entityGlobalCullBounds.ExpandSelf( entityWindPad );
+					entityLocalCullBounds.ExpandSelf( entityWindPad );
+				}
+			}
+
 			for( viewLight_t* vLight = viewDef->viewLights; vLight != NULL; vLight = vLight->next )
 			{
 				if constexpr( FeCensus )
@@ -967,12 +1037,12 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 
 				const idRenderLightLocal* lightDef = vLight->lightDef;
 
-				if( !lightDef->globalLightBounds.IntersectsBounds( entityDef->globalReferenceBounds ) )
+				if( !lightDef->globalLightBounds.IntersectsBounds( entityGlobalCullBounds ) )
 				{
 					continue;
 				}
 
-				if( R_CullModelBoundsToLight( lightDef, entityDef->localReferenceBounds, entityDef->modelRenderMatrix ) )
+				if( R_CullModelBoundsToLight( lightDef, entityLocalCullBounds, entityDef->modelRenderMatrix ) )
 				{
 					continue;
 				}
@@ -1002,7 +1072,7 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 
 					// check more precisely for shadow visibility
 					idBounds shadowBounds;
-					R_ShadowBounds( entityDef->globalReferenceBounds, lightDef->globalLightBounds, lightDef->globalLightOrigin, shadowBounds );
+					R_ShadowBounds( entityGlobalCullBounds, lightDef->globalLightBounds, lightDef->globalLightOrigin, shadowBounds );
 
 					// this doesn't say that the shadow can't effect anything, only that it can't
 					// effect anything in the view
@@ -1664,14 +1734,11 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 		// than the entire entity reference bounds
 		// If the entire model wasn't visible, there is no need to check the
 		// individual surfaces.
-		// OB-12: expand local cull/MOC bounds by wind sway amplitude so swaying foliage never pops out at screen/occluder edges.
+		// OB-12 + P1-WINDSWAY: expand local cull/MOC/light bounds by exact peak wind sway displacement (1.45x/1.35x * windIntensity)
 		idBounds surfCullBounds = tri->bounds;
 		if( r_windSway.GetBool() && shader->HasWindSway() && tri->staticModelWithJoints == NULL )
 		{
-			const idVec4& wp = shader->GetWindSwayParms();
-			const float windPad = ( shader->GetWindSwayMode() == 1 )
-								  ? ( idMath::Fabs( wp.x ) + idMath::Fabs( wp.y ) + idMath::Fabs( wp.z ) )
-								  : idMath::Fabs( wp.x );
+			const float windPad = R_ComputeWindSwayCullPad( shader, viewDef->windIntensity );
 			if( windPad > 0.0f )
 			{
 				surfCullBounds.ExpandSelf( windPad );
@@ -1767,8 +1834,8 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 			baseDrawSurf->gxBufferHandle = clothGxHandle;
 			baseDrawSurf->decalProjId = surfDecalProjId;
 			byte baseSurfFlags = ( ( surfDecalProjId != 0 ) ? SURF_FLAG_DECAL_PROJ : 0 ) | ( tri->particleQuads ? SURF_FLAG_PARTICLE_QUAD : 0 );
-			// OA-06: tighten splat promotion to per-surface world AABB intersection so clean surfaces in a splatted room avoid _ext/_splat shaders
-			if( vEntity->hasWorldSplats && shader->Coverage() != MC_TRANSLUCENT && shader->Deform() == DFRM_NONE && !tri->particleQuads && viewDef->renderWorld != NULL )
+			// OA-06 + 1A-P2-3: tighten splat promotion to per-surface world AABB intersection (guarding cleared tri->bounds)
+			if( vEntity->hasWorldSplats && shader->Coverage() != MC_TRANSLUCENT && shader->Deform() == DFRM_NONE && !tri->particleQuads && !tri->bounds.IsCleared() && viewDef->renderWorld != NULL )
 			{
 				idBounds surfWorldBounds;
 				for( int r = 0; r < 3; ++r )
@@ -2030,7 +2097,7 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 			if( surfInter == NULL )
 			{
 				// try to do a more precise cull of this model surface to the light
-				if( R_CullModelBoundsToLight( lightDef, tri->bounds, entityDef->modelRenderMatrix ) )
+				if( R_CullModelBoundsToLight( lightDef, surfCullBounds, entityDef->modelRenderMatrix ) )
 				{
 					continue;
 				}
@@ -2389,6 +2456,15 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 			const uint16 shadowClothGxHandle = ( ( entityDef->parms.entityFlags & RE_FLAG_GPU_CLOTH ) != 0 && shader->Deform() == DFRM_NONE )
 											   ? R_ClothResolveGxHandleForEntity( entityDef->parms.entityNum, viewDef->taaFrameCount, surfaceNum )
 											   : 0;
+			idBounds shadowSurfBounds = tri->bounds;
+			if( r_windSway.GetBool() && shader->HasWindSway() && tri->staticModelWithJoints == NULL )
+			{
+				const float windPad = R_ComputeWindSwayCullPad( shader, viewDef->windIntensity );
+				if( windPad > 0.0f )
+				{
+					shadowSurfBounds.ExpandSelf( windPad );
+				}
+			}
 			const float* shadowRegs = NULL;
 			for( int lightIdx = 0; lightIdx < numContactedLights; lightIdx++ )
 			{
@@ -2406,7 +2482,7 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 				{
 					continue;
 				}
-				if( R_CullModelBoundsToLight( lightDef, tri->bounds, entityDef->modelRenderMatrix ) )
+				if( R_CullModelBoundsToLight( lightDef, shadowSurfBounds, entityDef->modelRenderMatrix ) )
 				{
 					continue;
 				}

@@ -180,6 +180,7 @@ public:
 	void				WarmUpPipelines()
 	{
 		pipelineCache.WarmUp();
+		ShadowCacheWarmUpPipelines();
 	}
 	static int			GetNumRenderPrograms();
 	static idStr		GetRenderProgramId( int index );
@@ -211,6 +212,7 @@ public:
 	void				DrawElementsWithCountersInstanced( const drawSurf_t* surf, uint32_t baseInstance, uint32_t instanceCount, bool shadowCounter = false );
 	void				ResetGraphicsStateCache();
 	void				DropBindingSets();
+	void				EraseBindingCacheReferencing( nvrhi::IResource* resource );
 	void				InvalidateBoundImageSlot( int unit );
 	bool				CurrentProgramIsBuiltInHeatHaze() const;
 
@@ -831,6 +833,7 @@ private:
 	Framebuffer*		ShadowCacheTarget( int which, bool* recreated );		// which: -1 the cache atlas, 0..4 a cascade map
 	void				ShadowCacheDrawStaticMaps();
 	void				ShadowCacheClearCaches();
+	void				ShadowCacheWarmUpPipelines();
 	// ---- END TRACK S ----
 	// ---- TRACK F: light lists ----
 	void							R_BuildShadowRows( const viewDef_t* viewDef );
@@ -1009,7 +1012,6 @@ private:
 	};
 
 	nvrhi::BufferHandle			depthInstanceBuffers[NUM_FRAME_DATA];
-	depthInstance_t*			depthInstanceMapped[NUM_FRAME_DATA];
 	nvrhi::IBuffer*				currentDepthInstanceBuffer;
 	int							depthInstanceFrameSlot;
 	uint32_t					depthInstanceFrameOffset;
@@ -1031,6 +1033,7 @@ private:
 	static void			RB_ComputeWindAmpsTime( const viewDef_t* vd, const idMaterial* material, idVec4& outAmpsTime );
 	// ---- END WP-RR9 ----
 	int								prevBindingLayoutType;
+	int								prevBindingLayoutCount;
 
 public:
 

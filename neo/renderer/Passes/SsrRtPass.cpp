@@ -1783,6 +1783,43 @@ bool SsrRtPass::Execute( nvrhi::ICommandList* commandList, const viewDef_t* view
 	{
 		return false;
 	}
+	// 2B-P2-1: refresh m_MaterialSampler if pixelated/anisotropic settings changed since Init()
+	// (or after invalidation), retiring cached miss binding sets that hold the previous sampler.
+	{
+		const bool wantPixelated = R_UsePixelatedLook();
+		const float wantMaxAniso = wantPixelated ? 1.0f : ( float )idMath::ClampInt( 1, 16, r_maxAnisotropicFiltering.GetInteger() );
+		const bool wantLinear = !wantPixelated;
+		bool needSamplerRefresh = !m_MaterialSampler;
+		if( !needSamplerRefresh )
+		{
+			const nvrhi::SamplerDesc& curDesc = m_MaterialSampler->getDesc();
+			if( curDesc.minFilter != wantLinear || curDesc.magFilter != wantLinear || curDesc.mipFilter != wantLinear
+					|| curDesc.maxAnisotropy != wantMaxAniso )
+			{
+				needSamplerRefresh = true;
+			}
+		}
+		if( needSamplerRefresh )
+		{
+			nvrhi::SamplerDesc sd;
+			sd.setAllFilters( wantLinear ).setAllAddressModes( nvrhi::SamplerAddressMode::Repeat ).setMaxAnisotropy( wantMaxAniso );
+			nvrhi::SamplerHandle newSampler = m_Device->createSampler( sd );
+			if( newSampler )
+			{
+				m_MaterialSampler = newSampler;
+				for( int rs = 0; rs < SSR_RT_RING_SLOTS; rs++ )
+				{
+					for( int fs = 0; fs < SSR_RT_FOG_SLOTS; fs++ )
+					{
+						RetireBindingSet( slot, m_MissBindingSet[rs][fs] );
+						m_MissBindingSet[rs][fs] = nullptr;
+						memset( m_MissSetKeys[rs][fs], 0, sizeof( m_MissSetKeys[rs][fs] ) );
+					}
+				}
+			}
+		}
+	}
+
 	nvrhi::IBuffer* const animVertSrv = m_AnimVertBuf ? m_AnimVertBuf.Get() : m_VertBuf.Get();
 	void* keys[46] =
 	{

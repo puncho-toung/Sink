@@ -37,6 +37,7 @@ GNU General Public License for more details.
 struct FlowAdvectResult
 {
 	float3	normalTS;
+	float4	advectedBump;		// blended advected raw normal-map sample (carries normal variance for SpecularAA / NormalVariance)
 	float	flowMagSq;
 	float4	sludgeColor;		// rgb = linear sludge albedo, a = raw sludge density [0..1]
 	float	submerged;			// saturate( sludge.a * 2.0 )
@@ -85,8 +86,11 @@ FlowAdvectResult FlowEvaluateSurface(
 	FlowAdvectResult outRes;
 
 	const float2 flowRaw = texFlowMap.Sample( sampWrap, baseUV ).rg;
-	const float2 flow = ( flowRaw * 2.0 - 1.0 ) * flowParams.x;
-	const float flowMagSq = dot( flow, flow );
+	const float2 flowUnscaled = flowRaw * 2.0 - 1.0;
+	// Compute flow magnitude from the raw unscaled flow vector BEFORE multiplying by speed (default 0.15)
+	// so eddyScale does not crush water normals down to ~12%.
+	const float flowMagSq = dot( flowUnscaled, flowUnscaled );
+	const float2 flow = flowUnscaled * flowParams.x;
 
 	// Tileable phase-decorrelation noise breaks visible half-cycle pulsing waves
 	const float noise = texFlowNoise.Sample( sampWrap, baseUV * 0.5 ).r;
@@ -112,8 +116,11 @@ FlowAdvectResult FlowEvaluateSurface(
 	const float2 uv0 = scaledNormalUV - flow * p0 + jitter0;
 	const float2 uv1 = scaledNormalUV - flow * p1 + jitter1;
 
-	const float2 nXY0 = FlowDecodeNormalXY( texNormal.SampleGrad( sampWrap, uv0, nDx, nDy ) );
-	const float2 nXY1 = FlowDecodeNormalXY( texNormal.SampleGrad( sampWrap, uv1, nDx, nDy ) );
+	const float4 bumpSample0 = texNormal.SampleGrad( sampWrap, uv0, nDx, nDy );
+	const float4 bumpSample1 = texNormal.SampleGrad( sampWrap, uv1, nDx, nDy );
+	const float2 nXY0 = FlowDecodeNormalXY( bumpSample0 );
+	const float2 nXY1 = FlowDecodeNormalXY( bumpSample1 );
+	outRes.advectedBump = lerp( bumpSample0, bumpSample1, blendW );
 
 	// Eddy / rapid normal scaling: calm eddies flatten softly, rapids intensify turbulence
 	const float eddyScale = ( flowMagSq + 0.1 ) * max( flowParams.w, 0.0 );
@@ -140,18 +147,19 @@ FlowAdvectResult FlowEvaluateSurface(
 	[branch]
 	if( hasSludge )
 	{
-		// Gentle tangent-space parallax so submerged sludge sits visually below the water meniscus
+		// Gentle tangent-space parallax so submerged sludge recesses visually below the water meniscus
 		const float2 parallaxOff = ( viewTS.xy / max( abs( viewTS.z ), 0.35 ) ) * sludgeParams.y;
 		const float2 sFlow = flow * sludgeParams.z;
-		const float2 sUV0 = sludgeBaseUV + parallaxOff - sFlow * p0 + jitter0;
-		const float2 sUV1 = sludgeBaseUV + parallaxOff - sFlow * p1 + jitter1;
+		const float2 sUV0 = sludgeBaseUV - parallaxOff - sFlow * p0 + jitter0;
+		const float2 sUV1 = sludgeBaseUV - parallaxOff - sFlow * p1 + jitter1;
 
 		const float4 sRaw0 = texSludgeMap.SampleGrad( sampWrap, sUV0, sDx, sDy );
 		const float4 sRaw1 = texSludgeMap.SampleGrad( sampWrap, sUV1, sDx, sDy );
 		const float3 sRGB0 = FlowDecodeSludgeRGB( sRaw0, sludgeIsLinearBC7, sludgeIsYCoCg );
 		const float3 sRGB1 = FlowDecodeSludgeRGB( sRaw1, sludgeIsLinearBC7, sludgeIsYCoCg );
 		const float3 sRGB = lerp( sRGB0, sRGB1, blendW );
-		const float sA = lerp( sRaw0.a, sRaw1.a, blendW );
+		// YCoCg-DXT5 stores luminance Y in .a (no alpha channel); never misread luminance as sludge density.
+		const float sA = sludgeIsYCoCg ? 0.0 : lerp( sRaw0.a, sRaw1.a, blendW );
 
 		outRes.sludgeColor = float4( sRGB, sA );
 		outRes.submerged = saturate( sA * 2.0 );

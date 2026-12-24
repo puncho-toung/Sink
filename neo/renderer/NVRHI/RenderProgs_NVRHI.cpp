@@ -368,6 +368,14 @@ void idRenderProgManager::LoadProgram( const int programIndex, const int vertexS
 							   shaders[prog.vertexShaderIndex].handle );
 	}
 	prog.bindingLayouts = bindingLayouts[prog.bindingLayoutType];
+	// 2B-P1-1: Attach Set 3 worldSplatBindingLayout only to G-buffer permutations compiled with USE_WORLD_SPLATS=1.
+	if( worldSplatBindingLayout != nullptr
+			&& ( programIndex == BUILTIN_SMALL_GEOMETRY_BUFFER_SPLAT
+				 || programIndex == BUILTIN_SMALL_GEOMETRY_BUFFER_SKINNED_SPLAT
+				 || programIndex == BUILTIN_SMALL_GEOMETRY_BUFFER_WINDSWAY_SPLAT ) )
+	{
+		prog.bindingLayouts.Append( worldSplatBindingLayout );
+	}
 }
 
 /*
@@ -767,49 +775,67 @@ bool idRenderProgManager::CommitConstantBuffer( nvrhi::ICommandList* commandList
 
 			SelectUniforms( &renderParmSet, bindingLayoutType );
 
-			if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN && !frameEmergencyDrained && constantBuffer[bindingLayoutType] != nullptr )
+			bool allowWrite = true;
+			if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN && constantBuffer[bindingLayoutType] != nullptr )
 			{
 				const uint32 maxVersions = constantBuffer[bindingLayoutType]->getDesc().maxVersions;
 				if( maxVersions > 32u )
 				{
-					const int halfRing = ( int )( maxVersions / 2u );
-					if( frameCommits[parmRing] >= halfRing - 16 || frameCommits[parmRing] + prevFrameCommits[parmRing] >= ( int )maxVersions - 16 )
+					const int priorInFlight = prevFrameCommits[parmRing] + prevPrevFrameCommits[parmRing];
+					if( priorInFlight > 0 && frameCommits[parmRing] + priorInFlight >= ( int )maxVersions - 32 )
 					{
-						// WP-RR7 (R-11 / RR-D3): in-place GPU drain without closing or executing commandList,
-						// preserving m_VolatileBufferStates and open idRenderLog GPU timer queries.
-						common->Warning( "render parms: emergency Vulkan GC drain on ring %d (frameCommits=%d, prevFrameCommits=%d, maxVersions=%u)",
-										 parmRing, frameCommits[parmRing], prevFrameCommits[parmRing], maxVersions );
+						// P0-4 / WP-RR7 (R-11): 3-frame-in-flight emergency GC drain without closing commandList;
+						// clears prior frame N-1 and N-2 counts across all rings without disarming other rings.
+						common->Warning( "render parms: emergency Vulkan GC drain on ring %d (frame=%d, prev=%d, prevPrev=%d, maxVersions=%u)",
+										 parmRing, frameCommits[parmRing], prevFrameCommits[parmRing], prevPrevFrameCommits[parmRing], maxVersions );
 						device->waitForIdle();
 						device->runGarbageCollection();
 						memset( prevFrameCommits, 0, sizeof( prevFrameCommits ) );
+						memset( prevPrevFrameCommits, 0, sizeof( prevPrevFrameCommits ) );
 						memset( prevViewFrameCommits, 0, sizeof( prevViewFrameCommits ) );
+						memset( prevPrevViewFrameCommits, 0, sizeof( prevPrevViewFrameCommits ) );
 						for( int v = 0; v < VIEW_PARM_COUNT; v++ )
 						{
 							viewUniformsChanged[v] = true;
 						}
-						frameEmergencyDrained = true;
+					}
+					if( frameCommits[parmRing] >= ( int )maxVersions - 16 )
+					{
+						if( !ringCapWarned[parmRing] )
+						{
+							ringCapWarned[parmRing] = true;
+							common->Warning( "render parms: ring %d reached single-frame cap (%d / %u maxVersions); clamping writeBuffer to prevent Vulkan maxVersions overflow",
+											 parmRing, frameCommits[parmRing], maxVersions );
+						}
+						if( drawWrittenThisFrame[parmRing] )
+						{
+							allowWrite = false;
+						}
 					}
 				}
 			}
 
-			commandList->writeBuffer( constantBuffer[bindingLayoutType], &renderParmSet, attrs.rpBufSize );
-			frameCommits[parmRing]++;		// F3: one version of the layout's ring ( CheckFrameCommits ); V5e: a fog twin's is its base's ( O2-1 )
-			drawWrittenThisFrame[parmRing] = true;
-			uniformsChanged[bindingLayoutType] = false;
-			didDrawCommit = true;
+			if( allowWrite )
+			{
+				commandList->writeBuffer( constantBuffer[bindingLayoutType], &renderParmSet, attrs.rpBufSize );
+				frameCommits[parmRing]++;		// F3: one version of the layout's ring ( CheckFrameCommits ); V5e: a fog twin's is its base's ( O2-1 )
+				drawWrittenThisFrame[parmRing] = true;
+				didDrawCommit = true;
 
-			frameAllVolCommits++;
-			frameAllVolBytes += attrs.rpBufSize;
-			if( viewSet == VIEW_PARM_SET9 )
-			{
-				frameSet9DrawCommits++;
-				frameSet9DrawBytes += attrs.rpBufSize;
+				frameAllVolCommits++;
+				frameAllVolBytes += attrs.rpBufSize;
+				if( viewSet == VIEW_PARM_SET9 )
+				{
+					frameSet9DrawCommits++;
+					frameSet9DrawBytes += attrs.rpBufSize;
+				}
+				else if( viewSet == VIEW_PARM_SET11 )
+				{
+					frameSet11DrawCommits++;
+					frameSet11DrawBytes += attrs.rpBufSize;
+				}
 			}
-			else if( viewSet == VIEW_PARM_SET11 )
-			{
-				frameSet11DrawCommits++;
-				frameSet11DrawBytes += attrs.rpBufSize;
-			}
+			uniformsChanged[bindingLayoutType] = false;
 
 			// SRS - Writing to a volatile constant buffer no longer ends the renderpass, so indicate state change only if binding layout type has changed
 			//     - for nvrhi Vulkan see related commit https://github.com/NVIDIA-RTX/NVRHI/commit/dafbd407f6fb8b91078da72ca1712dbbd6ac2496
@@ -840,46 +866,64 @@ bool idRenderProgManager::CommitConstantBuffer( nvrhi::ICommandList* commandList
 			renderParmSet_t viewParmSet;
 			SelectViewUniforms( &viewParmSet, viewSet );
 
-			if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN && !frameEmergencyDrained )
+			bool allowViewWrite = true;
+			if( deviceManager->GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN )
 			{
 				const uint32 maxVersions = viewConstantBuffer[viewSet]->getDesc().maxVersions;
 				if( maxVersions > 32u )
 				{
-					const int halfRing = ( int )( maxVersions / 2u );
-					if( viewFrameCommits[viewSet] >= halfRing - 16 || viewFrameCommits[viewSet] + prevViewFrameCommits[viewSet] >= ( int )maxVersions - 16 )
+					const int priorInFlight = prevViewFrameCommits[viewSet] + prevPrevViewFrameCommits[viewSet];
+					if( priorInFlight > 0 && viewFrameCommits[viewSet] + priorInFlight >= ( int )maxVersions - 32 )
 					{
-						common->Warning( "render parms: emergency Vulkan GC drain on view ring %d (frameCommits=%d, prevFrameCommits=%d, maxVersions=%u)",
-										 viewSet, viewFrameCommits[viewSet], prevViewFrameCommits[viewSet], maxVersions );
+						common->Warning( "render parms: emergency Vulkan GC drain on view ring %d (frame=%d, prev=%d, prevPrev=%d, maxVersions=%u)",
+										 viewSet, viewFrameCommits[viewSet], prevViewFrameCommits[viewSet], prevPrevViewFrameCommits[viewSet], maxVersions );
 						device->waitForIdle();
 						device->runGarbageCollection();
 						memset( prevFrameCommits, 0, sizeof( prevFrameCommits ) );
+						memset( prevPrevFrameCommits, 0, sizeof( prevPrevFrameCommits ) );
 						memset( prevViewFrameCommits, 0, sizeof( prevViewFrameCommits ) );
+						memset( prevPrevViewFrameCommits, 0, sizeof( prevPrevViewFrameCommits ) );
 						for( int v = 0; v < VIEW_PARM_COUNT; v++ )
 						{
 							viewUniformsChanged[v] = true;
 						}
-						frameEmergencyDrained = true;
+					}
+					if( viewFrameCommits[viewSet] >= ( int )maxVersions - 16 )
+					{
+						if( !viewRingCapWarned[viewSet] )
+						{
+							viewRingCapWarned[viewSet] = true;
+							common->Warning( "render parms: view ring %d reached single-frame cap (%d / %u maxVersions); clamping writeBuffer to prevent Vulkan maxVersions overflow",
+											 viewSet, viewFrameCommits[viewSet], maxVersions );
+						}
+						if( viewWrittenThisFrame[viewSet] )
+						{
+							allowViewWrite = false;
+						}
 					}
 				}
 			}
 
-			commandList->writeBuffer( viewConstantBuffer[viewSet], &viewParmSet, viewBufSize[viewSet] );
-			viewFrameCommits[viewSet]++;
-			viewUniformsChanged[viewSet] = false;
-			viewWrittenThisFrame[viewSet] = true;
+			if( allowViewWrite )
+			{
+				commandList->writeBuffer( viewConstantBuffer[viewSet], &viewParmSet, viewBufSize[viewSet] );
+				viewFrameCommits[viewSet]++;
+				viewWrittenThisFrame[viewSet] = true;
 
-			frameAllVolCommits++;
-			frameAllVolBytes += viewBufSize[viewSet];
-			if( viewSet == VIEW_PARM_SET9 )
-			{
-				frameSet9ViewCommits++;
-				frameSet9ViewBytes += viewBufSize[viewSet];
+				frameAllVolCommits++;
+				frameAllVolBytes += viewBufSize[viewSet];
+				if( viewSet == VIEW_PARM_SET9 )
+				{
+					frameSet9ViewCommits++;
+					frameSet9ViewBytes += viewBufSize[viewSet];
+				}
+				else
+				{
+					frameSet11ViewCommits++;
+					frameSet11ViewBytes += viewBufSize[viewSet];
+				}
 			}
-			else
-			{
-				frameSet11ViewCommits++;
-				frameSet11ViewBytes += viewBufSize[viewSet];
-			}
+			viewUniformsChanged[viewSet] = false;
 		}
 	}
 
@@ -928,17 +972,18 @@ void idRenderProgManager::CheckFrameCommits()
 	{
 		if( ring && constantBuffer[i] != nullptr && !layoutTypeAttributes[i].pcEnabled && !layoutTypeAttributes[i].cbStatic )
 		{
-			// WP-RR7 (R-11 / RR-D3): steady-state Vulkan ring capacity is maxVersions / 2 under NUM_FRAME_DATA == 3;
-			// warn once at 3/4 of half-ring capacity (37.5% of maxVersions).
+			// P0-4: steady-state Vulkan ring capacity is maxVersions / 3 under NUM_FRAME_DATA == 3;
+			// warn once at 3/4 of per-frame steady-state budget.
 			const uint32 maxVersions = constantBuffer[i]->getDesc().maxVersions;
-			const int halfRing = ( int )( maxVersions / 2u );
-			const int loudThreshold = ( halfRing * 3 ) / 4;
+			const int steadyBudget = ( int )( maxVersions / 3u );
+			const int loudThreshold = ( steadyBudget * 3 ) / 4;
 			if( loudThreshold > 0 && frameCommits[i] > loudThreshold && !frameCommitsWarned[i] )
 			{
 				frameCommitsWarned[i] = true;
-				common->Warning( "render parms: notice only, nothing has failed. Binding layout %d committed its constants %d times in one frame. This notice is printed once per layout, past %d commits, three quarters of the %d that one frame may take. Beyond those, on Vulkan, the layout's ring of %d buffer versions cannot hold two frames and NVRHI's \"maxVersions\" error stops the engine", i, frameCommits[i], loudThreshold, halfRing, ( int )maxVersions );
+				common->Warning( "render parms: notice only, nothing has failed. Binding layout %d committed its constants %d times in one frame. This notice is printed once per layout, past %d commits, three quarters of the %d per-frame budget across 3 frames in flight (%d maxVersions)", i, frameCommits[i], loudThreshold, steadyBudget, ( int )maxVersions );
 			}
 		}
+		prevPrevFrameCommits[i] = prevFrameCommits[i];
 		prevFrameCommits[i] = frameCommits[i];
 		frameCommits[i] = 0;
 	}
@@ -947,15 +992,16 @@ void idRenderProgManager::CheckFrameCommits()
 		if( ring && viewConstantBuffer[v] != nullptr )
 		{
 			const uint32 maxVersions = viewConstantBuffer[v]->getDesc().maxVersions;
-			const int halfRing = ( int )( maxVersions / 2u );
-			const int loudThreshold = ( halfRing * 3 ) / 4;
+			const int steadyBudget = ( int )( maxVersions / 3u );
+			const int loudThreshold = ( steadyBudget * 3 ) / 4;
 			if( loudThreshold > 0 && viewFrameCommits[v] > loudThreshold && !viewFrameCommitsWarned[v] )
 			{
 				viewFrameCommitsWarned[v] = true;
-				common->Warning( "render parms: notice only, nothing has failed. View CB ring %d committed %d times in one frame (threshold %d of %d half-ring, %d maxVersions)",
-								 v, viewFrameCommits[v], loudThreshold, halfRing, ( int )maxVersions );
+				common->Warning( "render parms: notice only, nothing has failed. View CB ring %d committed %d times in one frame (threshold %d of %d 3-frame budget, %d maxVersions)",
+								 v, viewFrameCommits[v], loudThreshold, steadyBudget, ( int )maxVersions );
 			}
 		}
+		prevPrevViewFrameCommits[v] = prevViewFrameCommits[v];
 		prevViewFrameCommits[v] = viewFrameCommits[v];
 		viewFrameCommits[v] = 0;
 	}
@@ -992,5 +1038,4 @@ void idRenderProgManager::CheckFrameCommits()
 	frameSet11DrawBytes = 0;
 	frameSet11ViewCommits = 0;
 	frameSet11ViewBytes = 0;
-	frameEmergencyDrained = false;
 }

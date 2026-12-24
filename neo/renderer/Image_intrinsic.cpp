@@ -1008,7 +1008,7 @@ static void R_CreateWorldSplatDetailImage( idImage* image, nvrhi::ICommandList* 
 		}
 	}
 
-	image->GenerateImage( data.Ptr(), SPLAT_DETAIL_SIZE, SPLAT_DETAIL_SIZE, TF_LINEAR, TR_REPEAT, TD_LOOKUP_TABLE_RGBA, commandList );
+	image->GenerateImage( data.Ptr(), SPLAT_DETAIL_SIZE, SPLAT_DETAIL_SIZE, TF_DEFAULT, TR_REPEAT, TD_LOOKUP_TABLE_RGBA, commandList );
 }
 
 

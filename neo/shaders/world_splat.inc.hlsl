@@ -205,11 +205,14 @@ uint WorldSplatHashKey( int uTile, int vTile, uint axis6 )
 	return h;
 }
 
-// Evaluates sparse world-space splat coverage, normal perturbation, and PBR palette at a surface point.
+// Evaluates sparse world-space splat coverage, normal perturbation, and PBR palette at a surface point
+// using caller-hoisted world-position derivatives (safe after clip() and inside divergent branches).
 // relPosWS is camera-relative (fragment.texcoord7.xyz / gbuffer texcoord1.xyz); header[0] adds view renderOrigin.
 // Returns true if splat thickness > 0.005.
-bool WorldSplatEvaluate(
+bool WorldSplatEvaluateWithGrad(
 	float3 relPosWS,
+	float3 relPosDx,
+	float3 relPosDy,
 	float3 geomNormalWS,
 	float3 shadedNormalWS,
 	float3 viewDirWS,
@@ -358,9 +361,13 @@ bool WorldSplatEvaluate(
 		return false;
 	}
 
-	// High-frequency tiled organic breakup detail mask (world-space UVs, 1 repeat per 48u)
+	// High-frequency tiled organic breakup detail mask (world-space UVs, 1 repeat per 48u).
+	// Project hoisted world-position derivatives onto the tile tangent plane and use SampleGrad
+	// so divergent axis6 / early-out branches never corrupt hardware implicit derivatives.
 	const float2 detailUV = float2( uCoord, vCoord ) * ( 1.0 / 48.0 );
-	const float4 detailMask = t_SplatDetailMask.Sample( wrapSamp, detailUV );
+	const float2 detailDx = float2( dot( relPosDx, T_axis ), dot( relPosDx, B_axis ) ) * ( 1.0 / 48.0 );
+	const float2 detailDy = float2( dot( relPosDy, T_axis ), dot( relPosDy, B_axis ) ) * ( 1.0 / 48.0 );
+	const float4 detailMask = t_SplatDetailMask.SampleGrad( wrapSamp, detailUV, detailDx, detailDy );
 
 	const float combined  = ( atlasAlpha + detailMask.a ) * 0.5;
 	const float thickness = smoothstep( 0.34, 0.63, combined );
@@ -395,8 +402,8 @@ bool WorldSplatEvaluate(
 		const float interiorMask = saturate( ( thickness - 0.6 ) * 2.5 ) * pal.parallaxFleckStrength;
 		const float nDotV = max( abs( dot( viewDirWS, geomNormalWS ) ), 0.35 );
 		const float2 viewProj = float2( dot( viewDirWS, T_axis ), dot( viewDirWS, B_axis ) ) / nDotV;
-		const float fleck1 = t_SplatDetailMask.Sample( wrapSamp, detailUV * 1.75 - viewProj * 0.018 ).b;
-		const float fleck2 = t_SplatDetailMask.Sample( wrapSamp, detailUV * 3.10 - viewProj * 0.038 + float2( 0.37, 0.61 ) ).b;
+		const float fleck1 = t_SplatDetailMask.SampleGrad( wrapSamp, detailUV * 1.75 - viewProj * 0.018, detailDx * 1.75, detailDy * 1.75 ).b;
+		const float fleck2 = t_SplatDetailMask.SampleGrad( wrapSamp, detailUV * 3.10 - viewProj * 0.038 + float2( 0.37, 0.61 ), detailDx * 3.10, detailDy * 3.10 ).b;
 		const float flecks = saturate( fleck1 * 0.6 + fleck2 * 0.4 );
 		// Deepen translucent liquid interior while highlighting suspended flecks/bubbles
 		splatAlbedo *= lerp( 1.0, 0.68 + 0.55 * flecks, interiorMask );
@@ -410,6 +417,22 @@ bool WorldSplatEvaluate(
 	outSplat.normalWS  = splatN;
 	outSplat.splatType = domType;
 	return true;
+}
+
+// Convenience wrapper that hoists ddx/ddy of relPosWS before any divergent early-out or axis6 branch.
+bool WorldSplatEvaluate(
+	float3 relPosWS,
+	float3 geomNormalWS,
+	float3 shadedNormalWS,
+	float3 viewDirWS,
+	bool   computeLightingDetails,
+	SamplerState clampSamp,
+	SamplerState wrapSamp,
+	out WorldSplatSample outSplat )
+{
+	const float3 relPosDx = ddx( relPosWS );
+	const float3 relPosDy = ddy( relPosWS );
+	return WorldSplatEvaluateWithGrad( relPosWS, relPosDx, relPosDy, geomNormalWS, shadedNormalWS, viewDirWS, computeLightingDetails, clampSamp, wrapSamp, outSplat );
 }
 
 #endif // __WORLD_SPLAT_INC_HLSL__

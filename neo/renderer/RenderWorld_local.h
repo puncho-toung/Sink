@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 #ifndef __RENDERWORLDLOCAL_H__
 #define __RENDERWORLDLOCAL_H__
 
+#include <atomic>
 #include "BoundsTrack.h"
 
 //puncho - render defs (2R R4.3): the caps of the three lists of definitions, named as bit counts. They are capacities,
@@ -704,7 +705,7 @@ public:
 	// ---- END WP-RR10 ----
 
 	// ---- WP-RR11 ( RR-D8 ): sparse world-space splat atlas ----
-	class idWorldSplatAtlas*	worldSplats;
+	std::atomic<class idWorldSplatAtlas*>	worldSplats{ nullptr };
 	virtual bool				ProjectWorldSplat( const idVec3& origin, const idVec3& dir, float radius, byte splatType, float strength = 1.0f ) override;
 	virtual void				ClearWorldSplats() override;
 	virtual bool				HasAnyWorldSplats() const override;
@@ -748,6 +749,8 @@ void R_ListEmissivePanels_f( const idCmdArgs& args );		// WP-E3 (Wave 2C)
 void R_TestWorldSplats_f( const idCmdArgs& args );			// WP-RR11
 void R_ClearWorldSplats_f( const idCmdArgs& args );			// WP-RR11
 void R_WorldSplatInfo_f( const idCmdArgs& args );			// WP-RR11
+bool R_WorldSplatsNeedsFlush( const idRenderWorldLocal* world );	// WP-RR11
+void R_WorldSplatsShutdownWorlds();							// WP-RR11
 
 // X0 ( D42, D73 ): flags the one parallel light of the world that is its sun; per world, never per view
 void R_PickPrimarySun( idRenderWorldLocal* world );

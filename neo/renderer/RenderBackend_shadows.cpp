@@ -882,10 +882,6 @@ void idRenderBackend::DrawShadowOpaqueArray( const drawSurf_t* const* drawSurfs,
 			}
 			const idMaterial* ma = a->material;
 			const idMaterial* mb = b->material;
-			if( ma->GetCullType() != mb->GetCullType() )
-			{
-				return false;
-			}
 			if( useWindSway )
 			{
 				const bool wa = ma->HasWindSway();
@@ -928,7 +924,6 @@ void idRenderBackend::DrawShadowOpaqueArray( const drawSurf_t* const* drawSurfs,
 			h = ( h ^ ( uint64 )s->indexCache ) * 1099511628211ull;
 			h = ( h ^ ( uint64 )( uint32 )s->numIndexes ) * 1099511628211ull;
 			h = ( h ^ windKey ) * 1099511628211ull;
-			h = ( h ^ ( uint64 )( uint32 )mat->GetCullType() ) * 1099511628211ull;
 			h ^= ( h >> 33 );
 
 			int slot = ( int )( h & ( uint64 )tableMask );
@@ -2197,9 +2192,10 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 	const nvrhi::FramebufferAttachment& attDepth = currentFrameBuffer->GetApiObject()->getDesc().depthAttachment;
 	if( attDepth.texture )
 	{
-		// WP-RR3 (F-18): avoid clearing the entire 8192^2 atlas unconditionally once initialized:
-		// skip clear when 100% of placed tiles are copied from cache; scissor-clear only non-copied tiles when < 50% area.
-		bool needFullClear = ( attDepth.texture != shadowAtlasClearedTex );
+		// WP-RR3 (F-18) + 1A-P2-4: avoid clearing the entire 8192^2 atlas unconditionally once initialized,
+		// EXCEPT when r_shadowTileClamp == 0 (unclamped PCF filter taps can bleed across tile borders into
+		// stale previous-frame depth unless the full atlas is cleared).
+		bool needFullClear = ( attDepth.texture != shadowAtlasClearedTex ) || !r_shadowTileClamp.GetBool();
 		if( !needFullClear )
 		{
 			int nonCopiedCount = 0;
@@ -2281,13 +2277,41 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 
 		if( totalCopies > 0 )
 		{
+			nvrhi::IFramebuffer* atlasFb = globalFramebuffers.shadowAtlasFBO->GetApiObject();
+			bool anyCopyFailed = false;
+			auto copyOrClearSlotGroup = [&]( int slot )
+			{
+				for( int k = 0; k < groupCount[slot]; k++ )
+				{
+					const shadowCacheCopyConstants_t& c = sortedCopies[groupStart[slot] + k];
+					if( !ShadowCacheCopyDraw( atlasFb, 0, copySrcTex[slot], c ) )
+					{
+						// 1A-P2-4: never leave stale prior-frame shadow depth in a tile whose copy failed
+						if( !ShadowCacheClearDraw( atlasFb, ( int )c.tileOrigin[0], ( int )( c.tileOrigin[0] + c.tileRes ), ( int )c.tileOrigin[1], ( int )( c.tileOrigin[1] + c.tileRes ) ) )
+						{
+							anyCopyFailed = true;
+						}
+					}
+				}
+			};
 			if( r_shadowCacheInstancedCopy.GetBool() )
 			{
 				for( int slot = 0; slot < 6; slot++ )
 				{
 					if( groupCount[slot] > 0 )
 					{
-						ShadowCacheCopyInstancedDraw( globalFramebuffers.shadowAtlasFBO->GetApiObject(), atlasSize, copySrcTex[slot], ( uint32 )groupStart[slot], ( uint32 )groupCount[slot] );
+						if( shadowCacheCopyInstanceBuffer && copySrcTex[slot] != NULL )
+						{
+							ShadowCacheCopyInstancedDraw( atlasFb, atlasSize, copySrcTex[slot], ( uint32 )groupStart[slot], ( uint32 )groupCount[slot] );
+							if( !shadowCacheCopyInstPipeline )
+							{
+								copyOrClearSlotGroup( slot );
+							}
+						}
+						else
+						{
+							copyOrClearSlotGroup( slot );
+						}
 					}
 				}
 			}
@@ -2295,10 +2319,19 @@ void idRenderBackend::ShadowAtlasPass( const viewDef_t* _viewDef )
 			{
 				for( int slot = 0; slot < 6; slot++ )
 				{
-					for( int k = 0; k < groupCount[slot]; k++ )
+					if( groupCount[slot] > 0 )
 					{
-						ShadowCacheCopyDraw( globalFramebuffers.shadowAtlasFBO->GetApiObject(), 0, copySrcTex[slot], sortedCopies[groupStart[slot] + k] );
+						copyOrClearSlotGroup( slot );
 					}
+				}
+			}
+			if( anyCopyFailed )
+			{
+				// Fallback: invalidate cleared-atlas tracking and clear depth cleanly so no stale shadows persist
+				shadowAtlasClearedTex = NULL;
+				if( attDepth.texture )
+				{
+					commandList->clearDepthStencilTexture( attDepth.texture, nvrhi::AllSubresources, true, 1.0f, false, 0x80 );
 				}
 			}
 

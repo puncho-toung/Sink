@@ -1635,7 +1635,12 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 #endif
 	// ---- END TRACK J ----
 
-	// BFHACK, do not want to tweak on buildgame so catch these images here
+	// BFHACK, do not want to tweak on buildgame so catch these images here.
+	// Keep origGeneratedName so if the fallback file is missing OR fails format/colorFormat
+	// compatibility below (e.g. bulletglass1_d#__0100 BC7_SRGB vs #__0200 RGBA8), we restore
+	// origGeneratedName before binarizing instead of overwriting the sibling .bimage on disk.
+	const idStr origGeneratedName = generatedName;
+	bool usedFallbackGeneratedName = false;
 	if( binaryFileTime == FILE_NOT_FOUND_TIMESTAMP && fileSystem->UsingResourceFiles() )
 	{
 		int c = 1;
@@ -1646,6 +1651,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 				generatedName.Replace( "white#__0000", "white#__0200" );
 				im.SetName( generatedName );
 				binaryFileTime = im.LoadFromGeneratedFile( sourceFileTime );
+				usedFallbackGeneratedName = true;
 				break;
 			}
 			if( generatedName.Find( "guis/assets/white#__0100", false ) >= 0 )
@@ -1653,6 +1659,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 				generatedName.Replace( "white#__0100", "white#__0200" );
 				im.SetName( generatedName );
 				binaryFileTime = im.LoadFromGeneratedFile( sourceFileTime );
+				usedFallbackGeneratedName = true;
 				break;
 			}
 			if( generatedName.Find( "textures/black#__0100", false ) >= 0 )
@@ -1660,6 +1667,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 				generatedName.Replace( "black#__0100", "black#__0200" );
 				im.SetName( generatedName );
 				binaryFileTime = im.LoadFromGeneratedFile( sourceFileTime );
+				usedFallbackGeneratedName = true;
 				break;
 			}
 			if( generatedName.Find( "textures/decals/bulletglass1_d#__0100", false ) >= 0 )
@@ -1667,6 +1675,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 				generatedName.Replace( "bulletglass1_d#__0100", "bulletglass1_d#__0200" );
 				im.SetName( generatedName );
 				binaryFileTime = im.LoadFromGeneratedFile( sourceFileTime );
+				usedFallbackGeneratedName = true;
 				break;
 			}
 			if( generatedName.Find( "models/monsters/skeleton/skeleton01_d#__1000", false ) >= 0 )
@@ -1674,6 +1683,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 				generatedName.Replace( "skeleton01_d#__1000", "skeleton01_d#__0100" );
 				im.SetName( generatedName );
 				binaryFileTime = im.LoadFromGeneratedFile( sourceFileTime );
+				usedFallbackGeneratedName = true;
 				break;
 			}
 		}
@@ -1710,6 +1720,12 @@ void idImage::ActuallyLoadImage( bool fromBackEnd, nvrhi::ICommandList* commandL
 	}
 	else
 	{
+		if( usedFallbackGeneratedName )
+		{
+			generatedName = origGeneratedName;
+			im.SetName( generatedName );
+		}
+
 		// RB: try to read the source image from disk
 
 		idStr binarizeReason = "binarize: unknown reason";
@@ -2147,6 +2163,10 @@ if rows = cols * 6, assume it is a cube map animation
 void idImage::UploadScratch( const byte* data, int cols, int rows, nvrhi::ICommandList* commandList )
 {
 #if !defined( DMAP )
+	if( data == NULL || cols <= 0 || rows <= 0 )
+	{
+		return;
+	}
 
 	// if rows = cols * 6, assume it is a cube map animation
 	if( rows == cols * 6 )
@@ -2156,11 +2176,12 @@ void idImage::UploadScratch( const byte* data, int cols, int rows, nvrhi::IComma
 
 		for( int i = 0; i < 6; i++ )
 		{
-			pic[i] = data + cols * rows * 4 * i;
+			pic[i] = data + ( size_t )cols * ( size_t )rows * 4u * ( size_t )i;
 		}
 
 		if( opts.textureType != DTT_CUBIC || usage != TD_LOOKUP_TABLE_RGBA )
 		{
+			opts.isDynamic = true;
 			GenerateCubeImage( pic, cols, TF_LINEAR, TD_LOOKUP_TABLE_RGBA, commandList );
 			return;
 		}
@@ -2169,12 +2190,13 @@ void idImage::UploadScratch( const byte* data, int cols, int rows, nvrhi::IComma
 		{
 			opts.width = cols;
 			opts.height = rows;
+			opts.isDynamic = true;
 
 			AllocImage();
 		}
 
 #if defined( USE_NVRHI )
-		if( data != NULL && commandList != NULL )
+		if( commandList != NULL )
 		{
 			SetSamplerState( TF_LINEAR, TR_CLAMP );
 
@@ -2204,11 +2226,12 @@ void idImage::UploadScratch( const byte* data, int cols, int rows, nvrhi::IComma
 		{
 			opts.width = cols;
 			opts.height = rows;
+			opts.isDynamic = true;
 
 			AllocImage();
 		}
 
-		if( data != NULL && commandList != NULL )
+		if( commandList != NULL )
 		{
 			SetSamplerState( TF_LINEAR, TR_REPEAT );
 
@@ -2236,10 +2259,9 @@ void idImage::UploadScratch( const byte* data, int cols, int rows, nvrhi::IComma
 
 		SetSamplerState( TF_LINEAR, TR_REPEAT );
 		SubImageUpload( 0, 0, 0, 0, opts.width, opts.height, data );
+		isLoaded = true;
 #endif
 	}
-
-	isLoaded = true;
 
 #endif
 }

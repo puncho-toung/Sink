@@ -55,16 +55,26 @@ float3 ApplyWindSwayOS( float3 posOS, float3 normalOS, float4 vertexColor, float
 	else
 	{
 		// Mode 1: L4D2 3-tier botanical wind sway (trunk bend + orthogonal branch sway + leaf flutter)
+		// Bit 15 of packedZ (unused sign bit of non-negative f16 flutterAmp) signals a static world-space
+		// .proc brush where posOS is in world coordinates rather than root-anchored local coordinates.
+		// Note: phase arrives continuously unwrapped (no fmodf(2*PI) snap on non-integer harmonics).
+		const bool isWorldBrush = ( ( packedZ & 0x00008000u ) != 0u );
 		const float trunkAmp = windAmpsAndTime.x * windSpeed;
 		const float branchAmp = windAmpsAndTime.y * windSpeed;
-		const float flutterAmp = f16tof32( packedZ & 0xFFFFu ) * windSpeed;
+		const float flutterAmp = f16tof32( packedZ & 0x7FFFu ) * windSpeed;
 		const float invHeightScale = f16tof32( ( packedZ >> 16 ) & 0x7FFFu );
 
-		const float h = saturate( max( posOS.z, 0.0 ) * invHeightScale );
+		// For static .proc world brushes, arbitrary world Z cannot serve as height above root (negative Z
+		// would freeze sway at 0 and high Z would detach the entire brush at h = 1). Anchor height via
+		// vertex color weight instead, and add a gentle low-frequency XY phase so separate bushes decorrelate.
+		const float h = isWorldBrush
+			? saturate( max( vertexColor.b, max( vertexColor.r, vertexColor.g ) ) )
+			: saturate( max( posOS.z, 0.0 ) * invHeightScale );
 		const float hBend = h * h;
+		const float trunkPhase = isWorldBrush ? ( phase + dot( posOS.xy, float2( 0.008, 0.006 ) ) ) : phase;
 
 		// Tier 1: primary trunk bend along wind direction + low-frequency gust modulation
-		const float trunkWave = sin( t * 1.35 + phase ) + 0.45 * sin( t * 0.61 + phase * 1.7 );
+		const float trunkWave = sin( t * 1.35 + trunkPhase ) + 0.45 * sin( t * 0.61 + trunkPhase * 1.7 );
 		float3 delta = windDir * ( trunkAmp * hBend * trunkWave );
 
 		// Orthogonal horizontal axis for secondary branch sway

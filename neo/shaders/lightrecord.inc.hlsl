@@ -264,8 +264,8 @@ static const float LL_VOGEL_SIN24 =  0.675463181f;
 float LL_SampleShadowRow( uint row, bool parallel, float4 P, float3 dPdx, float3 dPdy, float vogelInvSqrtSamples, float vogelSinPhi, float vogelCosPhi, float4 spotDir )
 {
 	const float4 atlasRect = t_ShadowRows[ row ].atlasRect;
-	const bool useCache = ( atlasRect.x < 0.0 );
-	const float2 rectOrigin = float2( useCache ? ( -atlasRect.x - 1.0 ) : atlasRect.x, atlasRect.y );
+	const bool useCache = ( atlasRect.x >= 1.5 );
+	const float2 rectOrigin = float2( useCache ? ( atlasRect.x - 2.0 ) : atlasRect.x, atlasRect.y );
 	const float atlasSize = atlasRect.z;
 	const float biasScale = parallel ? pv.rpShadowBias.x : pv.rpShadowBias.y;
 
@@ -370,9 +370,17 @@ float LL_SampleShadowRow( uint row, bool parallel, float4 P, float3 dPdx, float3
 		}
 		return shadow * ( 1.0 / 16.0 );
 	}
-	else if( !useCache && !needsClamp && sampleCount == 8u )
+	else if( !needsClamp && sampleCount == 8u )
 	{
-		LL_TAPS_8( t_ShadowAtlas );
+		[branch]
+		if( useCache )
+		{
+			LL_TAPS_8( t_ShadowCacheAtlas );
+		}
+		else
+		{
+			LL_TAPS_8( t_ShadowAtlas );
+		}
 		return shadow * ( 1.0 / 8.0 );
 	}
 	else
@@ -464,7 +472,7 @@ float LL_SampleSunCascadeBlendRow( uint nextRowIdx, float4 P, float3 dPdx, float
 	}
 	outValid = true;
 
-	const float2 rectOrigin = float2( ( atlasRect.x < 0.0 ) ? ( -atlasRect.x - 1.0 ) : atlasRect.x, atlasRect.y );
+	const float2 rectOrigin = float2( ( atlasRect.x >= 1.5 ) ? ( atlasRect.x - 2.0 ) : atlasRect.x, atlasRect.y );
 	const float biasScale = pv.rpShadowBias.x;
 	const float2 shadowTexcoordAtlas = float2( tileX, tileY ) * atlasSize + rectOrigin;
 	const float receiver = tileZ * biasScale;
