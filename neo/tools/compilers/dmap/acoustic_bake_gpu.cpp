@@ -90,6 +90,35 @@ static_assert( sizeof( idVec4 ) == 16, "idVec4 must be 16 bytes" );
 
 static const uint32 ACOUSTIC_GPU_SEED_LO = 0x85A308D3u;
 static const uint32 ACOUSTIC_GPU_SEED_HI = 0x243F6A88u;
+static const int    ACOUSTIC_GPU_BASE_BINS = 208;
+static const uint32 ACOUSTIC_GPU_BASE_SHARED_MEMORY = 20480u;	// 20 KiB (USE_EXTENDED_BINS=0: 19,968 B LDS)
+static const uint32 ACOUSTIC_GPU_EXT_SHARED_MEMORY  = 40960u;	// 40 KiB (USE_EXTENDED_BINS=1: 39,936 B LDS)
+
+static bool AcousticBakeGpu_CheckSharedMemory( nvrhi::IDevice* device, uint32 requiredBytes, bool printWhy )
+{
+	VkPhysicalDevice physDev = ( VkPhysicalDevice )device->getNativeObject( nvrhi::ObjectTypes::VK_PhysicalDevice );
+	if( physDev == VK_NULL_HANDLE || VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceProperties == nullptr )
+	{
+		if( printWhy )
+		{
+			common->Printf( "bakeAcoustics: GPU unavailable (could not query Vulkan physical device shared memory limit); falling back to CPU phonon.dll\n" );
+		}
+		return false;
+	}
+	VkPhysicalDeviceProperties props = {};
+	VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceProperties( physDev, &props );
+	if( props.limits.maxComputeSharedMemorySize < requiredBytes )
+	{
+		if( printWhy )
+		{
+			common->Printf( "bakeAcoustics: GPU unavailable (maxComputeSharedMemorySize %u B < %u B required); falling back to CPU phonon.dll\n",
+							( unsigned int )props.limits.maxComputeSharedMemorySize,
+							( unsigned int )requiredBytes );
+		}
+		return false;
+	}
+	return true;
+}
 
 // Bit reversal matching Steam Audio Sampling::hammersley(i)
 static float AcousticGpu_Hammersley( int i )
@@ -305,28 +334,11 @@ bool AcousticBakeGpu_Available( bool printWhy )
 		return false;
 	}
 
-	// acoustic_trace.cs.hlsl allocates 39,936 B of groupshared memory (2 * 4992 * 4 B fixed64 histogram);
-	// require >= 40 KiB maxComputeSharedMemorySize before enabling the GPU tracer.
-	static const uint32 ACOUSTIC_GPU_MIN_SHARED_MEMORY = 40960u;
-	VkPhysicalDevice physDev = ( VkPhysicalDevice )device->getNativeObject( nvrhi::ObjectTypes::VK_PhysicalDevice );
-	if( physDev == VK_NULL_HANDLE || VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceProperties == nullptr )
+	// acoustic_trace.cs.hlsl allocates 19,968 B LDS for USE_EXTENDED_BINS=0 (<= 208 bins)
+	// and 39,936 B LDS for USE_EXTENDED_BINS=1 (209..416 bins). Require >= 20 KiB for base
+	// availability; AcousticBakeGpu_Run enforces >= 40 KiB when numBins > 208.
+	if( !AcousticBakeGpu_CheckSharedMemory( device, ACOUSTIC_GPU_BASE_SHARED_MEMORY, printWhy ) )
 	{
-		if( printWhy )
-		{
-			common->Printf( "bakeAcoustics: GPU unavailable (could not query Vulkan physical device shared memory limit); falling back to CPU phonon.dll\n" );
-		}
-		return false;
-	}
-	VkPhysicalDeviceProperties props = {};
-	VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceProperties( physDev, &props );
-	if( props.limits.maxComputeSharedMemorySize < ACOUSTIC_GPU_MIN_SHARED_MEMORY )
-	{
-		if( printWhy )
-		{
-			common->Printf( "bakeAcoustics: GPU unavailable (maxComputeSharedMemorySize %u B < %u B required); falling back to CPU phonon.dll\n",
-							( unsigned int )props.limits.maxComputeSharedMemorySize,
-							( unsigned int )ACOUSTIC_GPU_MIN_SHARED_MEMORY );
-		}
 		return false;
 	}
 	return true;
@@ -384,16 +396,30 @@ acousticGpuResult_t AcousticBakeGpu_Run( const acousticGpuInput_t& input, acoust
 	const uint64 totalStartUs = Sys_Microseconds();
 	nvrhi::IDevice* device = deviceManager->GetDevice();
 
+	const bool useExtendedBins = ( numBins > ACOUSTIC_GPU_BASE_BINS );
+	const uint32 requiredSharedMem = useExtendedBins ? ACOUSTIC_GPU_EXT_SHARED_MEMORY : ACOUSTIC_GPU_BASE_SHARED_MEMORY;
+	if( useExtendedBins && !AcousticBakeGpu_CheckSharedMemory( device, requiredSharedMem, true ) )
+	{
+		return ACOUSTIC_GPU_FALLBACK;
+	}
+
 	AcousticGpuState state;
 	state.device = device;
 
 	// 1. Load compute shader (optional so missing SPIR-V blob falls back cleanly instead of FatalError)
-	const idList<shaderMacro_t> noMacros;
-	const int shaderIdx = renderProgManager.FindOptionalShader( "builtin/bake/acoustic_trace", SHADER_STAGE_COMPUTE, "", noMacros, true, LAYOUT_DRAW_VERT );
+	idList<shaderMacro_t> shaderMacros;
+	shaderMacros.Append( shaderMacro_t( "USE_EXTENDED_BINS", useExtendedBins ? "1" : "0" ) );
+	const char* nameOutSuffix = useExtendedBins ? "_extbins" : "";
+	int shaderIdx = -1;
+	{
+		DefaultMessageCallback::ScopedSoftErrors softErrors;
+		shaderIdx = renderProgManager.FindOptionalShader( "builtin/bake/acoustic_trace", SHADER_STAGE_COMPUTE, nameOutSuffix, shaderMacros, true, LAYOUT_DRAW_VERT );
+	}
 	nvrhi::ShaderHandle traceCS = ( shaderIdx >= 0 ) ? renderProgManager.GetShader( shaderIdx ) : nullptr;
 	if( traceCS == nullptr )
 	{
-		common->Printf( "bakeAcoustics: GPU fallback: shader builtin/bake/acoustic_trace did not load; falling back to CPU phonon.dll\n" );
+		common->Printf( "bakeAcoustics: GPU fallback: shader builtin/bake/acoustic_trace (USE_EXTENDED_BINS=%i) did not load; falling back to CPU phonon.dll\n",
+						useExtendedBins ? 1 : 0 );
 		return ACOUSTIC_GPU_FALLBACK;
 	}
 

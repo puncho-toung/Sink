@@ -121,6 +121,7 @@ viewEntity_t* R_SetEntityDefViewEntity( idRenderEntityLocal* def )
 
 	viewEntity_t* vModel = ( viewEntity_t* )R_ClearedFrameAlloc( sizeof( *vModel ), FRAME_ALLOC_VIEW_ENTITY );
 	vModel->entityDef = def;
+	vModel->isStaticWorldModel = ( def->parms.hModel != NULL && def->parms.hModel->IsStaticWorldModel() );
 
 	// the scissorRect will be expanded as the model bounds is accepted into visible portal chains
 	// It will remain clear if the model is only needed for shadows.

@@ -160,7 +160,7 @@ void idRenderBackend::DrawMotionVectorMask()
 
 		// this could just be a color, but we don't have a skinned color-only prog
 		const bool useWind = !R_SurfaceIsWounded( surf ) && !surf->jointCache && r_windSway.GetBool() && shader->HasWindSway();
-		RB_SetWindSwayParms( surf->space, useWind ? shader : NULL, ( useWind && surf->space == &viewDef->worldSpace ) ? RB_ComputeWindWorldBaseZ( surf ) : 0.0f );
+		RB_SetWindSwayParms( surf, useWind ? shader : NULL );
 		if( surf->jointCache )
 		{
 			renderProgManager.BindShader_TextureVertexColorSkinned();
@@ -953,7 +953,7 @@ void idRenderBackend::DrawObjectMotionVectors()
 
 		const uint64 surfWindKey = ( mode == 0 && !R_SurfaceIsWounded( surf ) && r_windSway.GetBool() && surf->material->HasWindSway() && viewDef->windIntensity > 0.0f )
 								   ? surf->material->GetWindSwayKey() : 0ull;
-		const bool worldBrushMode1 = ( surfWindKey != 0ull && surf->space == &viewDef->worldSpace && surf->material->GetWindSwayMode() != 2 );
+		const bool worldBrushMode1 = ( surfWindKey != 0ull && R_IsWorldBrushSpace( viewDef, surf->space ) && surf->material->GetWindSwayMode() == 1 );
 		const float surfWorldBaseZ = worldBrushMode1 ? RB_ComputeWindWorldBaseZ( surf ) : 0.0f;
 		const bool needCbUpdate = ( surf->space != lastSpace )
 								  || ( mode == 0 && ( lastCbMode != 0 || surfWindKey != lastWindKey || ( worldBrushMode1 && surfWorldBaseZ != lastWorldBaseZ ) ) )
@@ -1020,9 +1020,9 @@ void idRenderBackend::DrawObjectMotionVectors()
 			}
 			else if( mode == 0 && surfWindKey != 0ull )
 			{
-				// WP-RR9 + A-P2-18: pack curr windDirPhaseOS (pad[0]), curr windAmpsAndTime (pad[1]),
+				// WP-RR9 + A-P2-18 + R1-F1: pack curr windDirPhaseOS (pad[0]), curr windAmpsAndTime (pad[1]),
 				// prev windDirOS + prevWindTime (pad[2]), and prevWindPhase (viewportSize.z) for exact TAA motion vectors.
-				RB_ComputeWindDirPhaseOS( viewDef, space, cb.pad[0], surfWorldBaseZ );
+				RB_ComputeWindDirPhaseOS( viewDef, space, cb.pad[0], worldBrushMode1, surfWorldBaseZ );
 				RB_ComputeWindAmpsTime( viewDef, surf->material, cb.pad[1] );
 				if( worldBrushMode1 )
 				{
@@ -1036,7 +1036,7 @@ void idRenderBackend::DrawObjectMotionVectors()
 				if( space == &viewDef->worldSpace )
 				{
 					prevLocalDir = viewDef->windDirWorld * viewDef->windIntensity;
-					prevPhase = surfWorldBaseZ;
+					prevPhase = worldBrushMode1 ? surfWorldBaseZ : 0.0f;
 				}
 				else
 				{
@@ -1054,7 +1054,7 @@ void idRenderBackend::DrawObjectMotionVectors()
 					{
 						prevLocalDir = wd * viewDef->windIntensity;
 					}
-					prevPhase = prevAbsX * 0.037f + prevAbsY * 0.053f + prevAbsZ * 0.029f;
+					prevPhase = worldBrushMode1 ? surfWorldBaseZ : ( prevAbsX * 0.037f + prevAbsY * 0.053f + prevAbsZ * 0.029f );
 				}
 				cb.viewportSize.z = prevPhase;
 				cb.pad[2].Set( prevLocalDir.x, prevLocalDir.y, prevLocalDir.z, viewDef->prevWindTime );
@@ -1504,7 +1504,7 @@ bool idRenderBackend::DrawGtaoMask( const viewDef_t* _viewDef )
 
 		// a colour alone would do, but there is no skinned colour-only program ( as DrawMotionVectorMask )
 		const bool useWind = !R_SurfaceIsWounded( surf ) && !surf->jointCache && r_windSway.GetBool() && surf->material->HasWindSway();
-		RB_SetWindSwayParms( surf->space, useWind ? surf->material : NULL, ( useWind && surf->space == &viewDef->worldSpace ) ? RB_ComputeWindWorldBaseZ( surf ) : 0.0f );
+		RB_SetWindSwayParms( surf, useWind ? surf->material : NULL );
 		if( surf->jointCache )
 		{
 			renderProgManager.BindShader_TextureVertexColorSkinned();
@@ -2212,7 +2212,7 @@ void idRenderBackend::MotionBlur()
 
 		// this could just be a color, but we don't have a skinned color-only prog
 		const bool useWind = !R_SurfaceIsWounded( surf ) && !surf->jointCache && r_windSway.GetBool() && shader->HasWindSway();
-		RB_SetWindSwayParms( surf->space, useWind ? shader : NULL, ( useWind && surf->space == &viewDef->worldSpace ) ? RB_ComputeWindWorldBaseZ( surf ) : 0.0f );
+		RB_SetWindSwayParms( surf, useWind ? shader : NULL );
 		if( surf->jointCache )
 		{
 			renderProgManager.BindShader_TextureVertexColorSkinned();
@@ -2287,20 +2287,23 @@ void idRenderBackend::PostProcess( const void* data )
 
 	if( viewDef->renderView.rdflags & RDF_IRRADIANCE )
 	{
-		OPTICK_GPU_EVENT( "Blit_EnvProbePostFX" );
+		if( deviceManager == nullptr || deviceManager->HasAcquiredSwapChainImage() )
+		{
+			OPTICK_GPU_EVENT( "Blit_EnvProbePostFX" );
 
-		// we haven't changed ldrImage so it's basically the previewsRenderLDR
-		BlitParameters blitParms;
-		blitParms.sourceTexture = ( nvrhi::ITexture* )globalImages->ldrImage->GetTextureID();
-		blitParms.targetFramebuffer = deviceManager->GetCurrentFramebuffer();
-		blitParms.targetViewport = nvrhi::Viewport( renderSystem->GetNativeWidth(), renderSystem->GetNativeHeight() );
-		commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
+			// we haven't changed ldrImage so it's basically the previewsRenderLDR
+			BlitParameters blitParms;
+			blitParms.sourceTexture = ( nvrhi::ITexture* )globalImages->ldrImage->GetTextureID();
+			blitParms.targetFramebuffer = deviceManager->GetCurrentFramebuffer();
+			blitParms.targetViewport = nvrhi::Viewport( renderSystem->GetNativeWidth(), renderSystem->GetNativeHeight() );
+			commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
 
-		blitParms.sourceTexture = ( nvrhi::ITexture* )globalImages->envprobeHDRImage->GetTextureID();
-		blitParms.targetFramebuffer = deviceManager->GetCurrentFramebuffer();
-		blitParms.targetViewport = nvrhi::Viewport( ENVPROBE_CAPTURE_SIZE, ENVPROBE_CAPTURE_SIZE );
-		commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
-		ResetGraphicsStateCache();
+			blitParms.sourceTexture = ( nvrhi::ITexture* )globalImages->envprobeHDRImage->GetTextureID();
+			blitParms.targetFramebuffer = deviceManager->GetCurrentFramebuffer();
+			blitParms.targetViewport = nvrhi::Viewport( ENVPROBE_CAPTURE_SIZE, ENVPROBE_CAPTURE_SIZE );
+			commonPasses.BlitTexture( commandList, blitParms, &bindingCache );
+			ResetGraphicsStateCache();
+		}
 		swapchainNeedsBlit = false;
 
 		return;
@@ -2551,12 +2554,13 @@ void idRenderBackend::PostProcess( const void* data )
 	GL_SelectTexture( 0 );
 	renderProgManager.Unbind();
 
-	if( !coalesce || needPostProcCopy )
+	const bool doSwapBlit = !coalesce && ( deviceManager == nullptr || deviceManager->HasAcquiredSwapChainImage() );
+	if( doSwapBlit || needPostProcCopy )
 	{
 		OPTICK_GPU_EVENT( "Blit_FilmicPostFX" );
 
 		BlitParameters blitParms;
-		if( !coalesce )
+		if( doSwapBlit )
 		{
 			// copy LDR result to DX12 / Vulkan swapchain image
 			blitParms.sourceTexture = ( nvrhi::ITexture* )globalImages->ldrImage->GetTextureID();
@@ -2724,7 +2728,7 @@ void idRenderBackend::CRTPostProcess()
 	//GL_SelectTexture( 0 );
 	//renderProgManager.Unbind();
 
-	if( !coalesce )
+	if( !coalesce && ( deviceManager == nullptr || deviceManager->HasAcquiredSwapChainImage() ) )
 	{
 		OPTICK_GPU_EVENT( "Blit_CRTPostFX" );
 

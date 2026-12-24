@@ -736,7 +736,7 @@ void idRenderBackend::ShadowMapPassPerforated( const drawSurf_t** drawSurfs, int
 				SetFragmentParm( RENDERPARM_ALPHA_TEST, alphaTestValue.ToFloatPtr() );
 
 				const bool useWind = !woundedSurf && !drawSurf->jointCache && r_windSway.GetBool() && shader->HasWindSway();
-				RB_SetWindSwayParms( drawSurf->space, useWind ? shader : NULL, ( useWind && drawSurf->space == &viewDef->worldSpace ) ? RB_ComputeWindWorldBaseZ( drawSurf ) : 0.0f );
+				RB_SetWindSwayParms( drawSurf, useWind ? shader : NULL );
 				if( woundedSurf )
 				{
 					renderProgManager.BindShader_TextureVertexColorWound( drawSurf->jointCache != 0, false );
@@ -784,7 +784,7 @@ void idRenderBackend::ShadowMapPassPerforated( const drawSurf_t** drawSurfs, int
 		{
 			GL_State( surfGLState );
 			const bool useWind = !woundedSurf && !drawSurf->jointCache && r_windSway.GetBool() && shader != NULL && shader->HasWindSway();
-			RB_SetWindSwayParms( drawSurf->space, useWind ? shader : NULL, ( useWind && drawSurf->space == &viewDef->worldSpace ) ? RB_ComputeWindWorldBaseZ( drawSurf ) : 0.0f );
+			RB_SetWindSwayParms( drawSurf, useWind ? shader : NULL );
 			if( woundedSurf )
 			{
 				renderProgManager.BindShader_DepthWound( drawSurf->jointCache != 0 );
@@ -904,7 +904,7 @@ void idRenderBackend::DrawShadowOpaqueArray( const drawSurf_t* const* drawSurfs,
 		{
 			const drawSurf_t* s = drawSurfs[i];
 			if( s == NULL || s->numIndexes <= 0 || s->material == NULL || s->space == NULL
-					|| s->space == &viewDef->worldSpace
+					|| R_IsWorldBrushSpace( viewDef, s->space )
 					|| s->jointCache != 0 || s->gxBufferHandle != 0
 					|| s->space->weaponDepthHack || s->space->modelDepthHack != 0.0f
 					|| s->extraGLState != 0
@@ -1039,8 +1039,9 @@ void idRenderBackend::DrawShadowOpaqueArray( const drawSurf_t* const* drawSurfs,
 
 		const bool skinned = ( drawSurf->jointCache != 0 );
 		const bool surfWind = !skinned && useWindSway && shader->HasWindSway();
-		const float surfWorldBaseZ = ( surfWind && drawSurf->space == &viewDef->worldSpace ) ? RB_ComputeWindWorldBaseZ( drawSurf ) : 0.0f;
-		RB_SetWindSwayParms( drawSurf->space, surfWind ? shader : NULL, surfWorldBaseZ );
+		const bool surfWorldBrushMode1 = ( surfWind && shader->GetWindSwayMode() == 1 && R_IsWorldBrushSpace( viewDef, drawSurf->space ) );
+		const float surfWorldBaseZ = surfWorldBrushMode1 ? RB_ComputeWindWorldBaseZ( drawSurf ) : 0.0f;
+		RB_SetWindSwayParms( drawSurf, surfWind ? shader : NULL );
 
 		const int wantMode = skinned ? 1 : ( surfWind ? 2 : 0 );
 		if( wantMode != lastShaderMode )
@@ -1074,7 +1075,7 @@ void idRenderBackend::DrawShadowOpaqueArray( const drawSurf_t* const* drawSurfs,
 			}
 			const drawSurf_t* next = drawSurfs[si + 1];
 			if( ( useWindSway && next->material->GetWindSwayKey() != surfWindKey )
-					|| ( surfWind && drawSurf->space == &viewDef->worldSpace && RB_ComputeWindWorldBaseZ( next ) != surfWorldBaseZ )
+					|| ( surfWorldBrushMode1 && RB_ComputeWindWorldBaseZ( next ) != surfWorldBaseZ )
 					|| R_SurfaceIsWounded( next )
 					|| !RB_JoinTouching( runFirst, runIndexCache, runNumIndexes, next ) )
 			{
@@ -1111,7 +1112,7 @@ void idRenderBackend::DrawShadowOpaqueArray( const drawSurf_t* const* drawSurfs,
 		}
 		if( batch.hasWindSway )
 		{
-			RB_SetWindSwayParms( batch.repSurf->space, batch.repSurf->material );
+			RB_SetWindSwayParms( batch.repSurf, batch.repSurf->material );
 			renderProgManager.BindShader_DepthInstancedWindSway();
 		}
 		else

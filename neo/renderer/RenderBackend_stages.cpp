@@ -1671,9 +1671,9 @@ int idRenderBackend::DrawShaderPasses( const drawSurf_t* const* const drawSurfs,
 					// ---- END TRACK T ----
 					if( !woundedSurf && !surf->space->isGuiSurface && r_windSway.GetBool() && shader->HasWindSway() )
 					{
-						// P1-WINDSWAY + A-P2-16 + A-P2-18: preserve wind sway with froxel fog, GlowTwin() bloom mask,
+						// P1-WINDSWAY + A-P2-16 + A-P2-18 + R1-F1: preserve wind sway with froxel fog, GlowTwin() bloom mask,
 						// and per-surface world-space baseZ anchoring.
-						RB_SetWindSwayParms( surf->space, shader, ( surf->space == &viewDef->worldSpace ) ? RB_ComputeWindWorldBaseZ( surf ) : 0.0f );
+						RB_SetWindSwayParms( surf, shader );
 						if( fogKind >= 0 )
 						{
 							renderProgManager.BindShader_TextureVertexColorWindSwayFog();

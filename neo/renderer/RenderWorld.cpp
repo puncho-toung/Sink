@@ -1147,11 +1147,13 @@ void idRenderWorldLocal::UpdateEntityDef( qhandle_t entityHandle, const renderEn
 
 				bool axisMatch = ( re->axis == def->parms.axis );
 				bool originMatch = ( re->origin == def->parms.origin );
-				bool boundsMatch = ( re->bounds == def->localReferenceBounds );
+				bool boundsMatch = ( ( ( def->appliedWindPad > 0.0f && !re->bounds.IsCleared() ) ? re->bounds.Expand( def->appliedWindPad ) : re->bounds ) == def->localReferenceBounds );
 				bool modelMatch = ( re->hModel == def->parms.hModel );
 				bool cacheKeysMatch = ( def->parms.entityFlags == re->entityFlags ) &&
 									  ( def->parms.noShadow == re->noShadow ) &&
-									  ( def->parms.joints == re->joints );
+									  ( def->parms.joints == re->joints ) &&
+									  ( def->parms.customShader == re->customShader ) &&
+									  ( def->parms.customSkin == re->customSkin );
 
 				if( boundsMatch && originMatch && axisMatch && modelMatch && cacheKeysMatch )
 				{

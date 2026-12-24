@@ -146,17 +146,19 @@ static void IN_ProcessRawMousePacket( const RAWINPUT* raw )
 			RI_MOUSE_BUTTON_5_UP
 		};
 
+		const bool swapButtons = ( ::GetSystemMetrics( SM_SWAPBUTTON ) != 0 );
 		for( int b = 0; b < RAW_MOUSE_NUM_BUTTONS; b++ )
 		{
+			const int dst = ( b < 2 && swapButtons ) ? ( 1 - b ) : b;
 			if( ( flags & kDownFlags[b] ) != 0 )
 			{
-				s_rawMouse.pressCount[b].fetch_add( 1u, std::memory_order_release );
-				s_rawMouse.downMask.fetch_or( 1u << b, std::memory_order_release );
+				s_rawMouse.pressCount[dst].fetch_add( 1u, std::memory_order_release );
+				s_rawMouse.downMask.fetch_or( 1u << dst, std::memory_order_release );
 			}
 			if( ( flags & kUpFlags[b] ) != 0 )
 			{
-				s_rawMouse.releaseCount[b].fetch_add( 1u, std::memory_order_release );
-				s_rawMouse.downMask.fetch_and( ~( 1u << b ), std::memory_order_release );
+				s_rawMouse.releaseCount[dst].fetch_add( 1u, std::memory_order_release );
+				s_rawMouse.downMask.fetch_and( ~( 1u << dst ), std::memory_order_release );
 			}
 		}
 
@@ -620,12 +622,14 @@ void IN_ActivateMouse()
 			VK_XBUTTON1,
 			VK_XBUTTON2
 		};
+		const bool swapButtons = ( ::GetSystemMetrics( SM_SWAPBUTTON ) != 0 );
 		uint32_t seedMask = 0u;
 		for( int b = 0; b < RAW_MOUSE_NUM_BUTTONS; b++ )
 		{
 			if( idKeyInput::IsDown( K_MOUSE1 + b ) )
 			{
-				if( ( GetAsyncKeyState( kVkMouseButtons[b] ) & 0x8000 ) != 0 )
+				const int vk = kVkMouseButtons[( b < 2 && swapButtons ) ? ( 1 - b ) : b];
+				if( ( GetAsyncKeyState( vk ) & 0x8000 ) != 0 )
 				{
 					s_rawMouse.emittedDown[b] = true;
 					seedMask |= ( 1u << b );

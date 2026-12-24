@@ -750,12 +750,30 @@ bool Framebuffer::IsBound()
 
 void Framebuffer::Unbind()
 {
-	globalFramebuffers.swapFramebuffers[deviceManager->GetCurrentBackBufferIndex()]->Bind();
+	const uint32_t currentBackBuffer = ( deviceManager != nullptr ) ? deviceManager->GetCurrentBackBufferIndex() : 0u;
+	if( globalFramebuffers.swapFramebuffers.Num() == 0 || currentBackBuffer >= ( uint32_t )globalFramebuffers.swapFramebuffers.Num()
+		|| globalFramebuffers.swapFramebuffers[currentBackBuffer] == NULL )
+	{
+		if( backEnd.currentFrameBuffer != NULL )
+		{
+			backEnd.currentPipeline = nullptr;
+		}
+		backEnd.lastFrameBuffer = backEnd.currentFrameBuffer;
+		backEnd.currentFrameBuffer = NULL;
+		return;
+	}
+	globalFramebuffers.swapFramebuffers[currentBackBuffer]->Bind();
 }
 
 bool Framebuffer::IsDefaultFramebufferActive()
 {
-	return backEnd.currentFrameBuffer == globalFramebuffers.swapFramebuffers[deviceManager->GetCurrentBackBufferIndex()];
+	const uint32_t currentBackBuffer = ( deviceManager != nullptr ) ? deviceManager->GetCurrentBackBufferIndex() : 0u;
+	if( globalFramebuffers.swapFramebuffers.Num() == 0 || currentBackBuffer >= ( uint32_t )globalFramebuffers.swapFramebuffers.Num()
+		|| globalFramebuffers.swapFramebuffers[currentBackBuffer] == NULL )
+	{
+		return false;
+	}
+	return backEnd.currentFrameBuffer == globalFramebuffers.swapFramebuffers[currentBackBuffer];
 }
 
 Framebuffer* Framebuffer::GetActiveFramebuffer()

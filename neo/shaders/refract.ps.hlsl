@@ -311,25 +311,25 @@ void main( PS_IN fragment, out PS_OUT result )
 	}
 
 	// 5. Beer-Lambert absorption, Schlick Fresnel, WP-RR10 dual-regime sludge, WP-J14 energy conservation, WP-J25 hero mirror
-	// A-P2-23: Drive sludge illumination from ambient room L2 SH irradiance at geoN_ws (blended with clamped coarse
-	// frost-chain room bounce when available) rather than multiplying scum albedo by a single refracted floor texel.
+	// A-P2-23 + R1-F2: Drive sludge illumination directly from ambient room L2 SH irradiance at geoN_ws when
+	// present (skipping t_FrostChain for zero view-dependent pop when unrelated frosted glass enters/leaves view),
+	// falling back to clamped coarse frost-chain mip 2.0 or desaturated background color when SH is absent.
 	float3 sludgeIllum = float3( 0.0, 0.0, 0.0 );
 	if( hasSludgeMap )
 	{
 		const float3 shN = backSide ? -geoN_ws : geoN_ws;
 		const float3 shIrrad = min( RefractEvalDiffuseSH( shN ), float3( 4.0, 4.0, 4.0 ) );
 		const bool hasShIrrad = ( dot( shIrrad, float3( 1.0, 1.0, 1.0 ) ) > 1e-4 );
-		if( hasFrostTex )
-		{
-			const float2 coarseUV = clamp( sceneUV0 * frostUvScale, frostMinUV, frostMaxUV );
-			const float3 coarseRaw = RefractScrub3( t_FrostChain.SampleLevel( s_LinearClamp, coarseUV, 4.0 ).rgb );
-			const float coarseLuma = dot( coarseRaw, float3( 0.2126, 0.7152, 0.0722 ) );
-			const float3 coarseBounce = min( lerp( float3( coarseLuma, coarseLuma, coarseLuma ), coarseRaw, 0.35 ), float3( 4.0, 4.0, 4.0 ) );
-			sludgeIllum = hasShIrrad ? max( shIrrad, coarseBounce * 0.5 ) : coarseBounce;
-		}
-		else if( hasShIrrad )
+		if( hasShIrrad )
 		{
 			sludgeIllum = shIrrad;
+		}
+		else if( hasFrostTex )
+		{
+			const float2 coarseUV = clamp( sceneUV0 * frostUvScale, frostMinUV, frostMaxUV );
+			const float3 coarseRaw = RefractScrub3( t_FrostChain.SampleLevel( s_LinearClamp, coarseUV, 2.0 ).rgb );
+			const float coarseLuma = dot( coarseRaw, float3( 0.2126, 0.7152, 0.0722 ) );
+			sludgeIllum = min( lerp( float3( coarseLuma, coarseLuma, coarseLuma ), coarseRaw, 0.35 ), float3( 4.0, 4.0, 4.0 ) );
 		}
 		else
 		{

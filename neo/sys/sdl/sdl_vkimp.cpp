@@ -126,6 +126,11 @@ void DeviceManager::UpdateWindowSize( const glimpParms_t& parms )
 			int( m_DeviceParams.backBufferHeight ) != parms.height ||
 			( ( m_DeviceParams.vsyncEnabled != m_RequestedVSync || NeedsSwapChainRecreate() ) && GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN ) )
 	{
+		if( parms.width <= 0 || parms.height <= 0 || !CanResizeSwapChain() )
+		{
+			return;
+		}
+
 		// window is not minimized, and the size has changed
 
 		BackBufferResizing();

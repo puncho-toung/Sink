@@ -508,7 +508,7 @@ float idRenderBackend::RB_ComputeWindWorldBaseZ( const drawSurf_t* surf )
 	return 0.0f;
 }
 
-void idRenderBackend::RB_ComputeWindDirPhaseOS( const viewDef_t* vd, const viewEntity_t* space, idVec4& outDirPhase, float worldBaseZ )
+void idRenderBackend::RB_ComputeWindDirPhaseOS( const viewDef_t* vd, const viewEntity_t* space, idVec4& outDirPhase, bool useWorldBaseZ, float worldBaseZ )
 {
 	if( vd == NULL || space == NULL || vd->windIntensity <= 0.0f )
 	{
@@ -518,7 +518,7 @@ void idRenderBackend::RB_ComputeWindDirPhaseOS( const viewDef_t* vd, const viewE
 	if( space == &vd->worldSpace )
 	{
 		const idVec3 dir = vd->windDirWorld * vd->windIntensity;
-		outDirPhase.Set( dir.x, dir.y, dir.z, worldBaseZ );
+		outDirPhase.Set( dir.x, dir.y, dir.z, useWorldBaseZ ? worldBaseZ : 0.0f );
 		return;
 	}
 	const float* m = space->modelMatrixAbs;
@@ -537,7 +537,7 @@ void idRenderBackend::RB_ComputeWindDirPhaseOS( const viewDef_t* vd, const viewE
 		localDir = w * vd->windIntensity;
 	}
 	// Keep phase continuously unwrapped so moving entities never snap on non-integer harmonics in wind_sway.inc.hlsl.
-	const float phase = m[12] * 0.037f + m[13] * 0.053f + m[14] * 0.029f;
+	const float phase = useWorldBaseZ ? worldBaseZ : ( m[12] * 0.037f + m[13] * 0.053f + m[14] * 0.029f );
 	outDirPhase.Set( localDir.x, localDir.y, localDir.z, phase );
 }
 
@@ -571,8 +571,9 @@ void idRenderBackend::RB_ComputeWindAmpsTime( const viewDef_t* vd, const idMater
 	}
 }
 
-void idRenderBackend::RB_SetWindSwayParms( const viewEntity_t* space, const idMaterial* material, float worldBaseZ )
+void idRenderBackend::RB_SetWindSwayParms( const drawSurf_t* surf, const idMaterial* material )
 {
+	const viewEntity_t* space = ( surf != NULL ) ? surf->space : NULL;
 	const bool wantWind = r_windSway.GetBool() && viewDef != NULL && viewDef->viewEntitys != NULL
 						  && space != NULL && !space->isGuiSurface
 						  && material != NULL && material->HasWindSway() && viewDef->windIntensity > 0.0f;
@@ -585,10 +586,11 @@ void idRenderBackend::RB_SetWindSwayParms( const viewEntity_t* space, const idMa
 		}
 		return;
 	}
-	const bool worldBrushMode1 = ( space == &viewDef->worldSpace && material->GetWindSwayMode() != 2 );
+	const bool worldBrushMode1 = ( material->GetWindSwayMode() == 1 && R_IsWorldBrushSpace( viewDef, space ) );
+	const float worldBaseZ = worldBrushMode1 ? RB_ComputeWindWorldBaseZ( surf ) : 0.0f;
 	idVec4 dirPhase;
 	idVec4 ampsTime;
-	RB_ComputeWindDirPhaseOS( viewDef, space, dirPhase, worldBrushMode1 ? worldBaseZ : 0.0f );
+	RB_ComputeWindDirPhaseOS( viewDef, space, dirPhase, worldBrushMode1, worldBaseZ );
 	RB_ComputeWindAmpsTime( viewDef, material, ampsTime );
 	if( worldBrushMode1 )
 	{
@@ -754,17 +756,20 @@ void idRenderBackend::ExecuteBackEndCommands( const emptyCommand_t* cmds )
 	//puncho - include command-list opening, uploads and submission in the frame edges.
 	const bool collectConcurrencyStats = com_concurrencyStats.GetBool();
 	concurrencyStats = collectConcurrencyStats || ( skinProfileMode > 0 );
-	if( unlikely( skinProfileMode > 0 ) )
-	{
-		SkinProfileBeginBackendFrame();
-	}
 	if( concurrencyStats )
 	{
 		currentPass = BP_START;
 		passStartDraws = pc.c_drawElements + pc.c_shadowElements;
 		passStartMicroSec = Sys_Microseconds();
 	}
-	GL_StartFrame();
+	if( !GL_StartFrame() )
+	{
+		return;
+	}
+	if( unlikely( skinProfileMode > 0 ) )
+	{
+		SkinProfileBeginBackendFrame();
+	}
 	//puncho
 	if( concurrencyStats )
 	{
@@ -875,7 +880,8 @@ void idRenderBackend::ExecuteBackEndCommands( const emptyCommand_t* cmds )
 		}
 	}
 
-	if( r_coalescePostBlits.GetBool() && swapchainNeedsBlit )
+	if( r_coalescePostBlits.GetBool() && swapchainNeedsBlit
+		&& ( deviceManager == nullptr || deviceManager->HasAcquiredSwapChainImage() ) )
 	{
 		OPTICK_GPU_EVENT( "Blit_Rendered2SwapChain" );
 		renderLog.OpenBlock( "Blit_Rendered2SwapChain", colorBlue );
@@ -891,7 +897,10 @@ void idRenderBackend::ExecuteBackEndCommands( const emptyCommand_t* cmds )
 		renderLog.CloseBlock();
 	}
 
-	DrawFlickerBox();
+	if( deviceManager == nullptr || deviceManager->HasAcquiredSwapChainImage() )
+	{
+		DrawFlickerBox();
+	}
 
 	// stop rendering on this thread
 	uint64 backEndFinishTime = Sys_Microseconds();
@@ -2874,7 +2883,8 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 	if( _viewDef->renderView.rdflags & RDF_IRRADIANCE )
 	{
 		//puncho - concurrency TB3a: a bake's capture view ( RDF_BAKE_NODISPLAY, RenderCommon.h ) is not shown
-		if( !( _viewDef->renderView.rdflags & RDF_BAKE_NODISPLAY ) )
+		if( !( _viewDef->renderView.rdflags & RDF_BAKE_NODISPLAY )
+			&& ( deviceManager == nullptr || deviceManager->HasAcquiredSwapChainImage() ) )
 		{
 			OPTICK_GPU_EVENT( "Blit_EnvProbeRendered" );
 
@@ -2955,7 +2965,8 @@ void idRenderBackend::DrawViewInternal( const viewDef_t* _viewDef, const int ste
 #endif
 				//if( stereoEye == 1 || stereoEye == 0 )
 				// TRACK J ( WP-J32 ): not in a scaled mirror or portal subview, which left _ldr as it was ( above ); nor in WP-J25 hero mirror
-				if( !( scaledView && _viewDef->isSubview ) && !_viewDef->isRefractMirror )
+				if( !( scaledView && _viewDef->isSubview ) && !_viewDef->isRefractMirror
+					&& ( deviceManager == nullptr || deviceManager->HasAcquiredSwapChainImage() ) )
 				{
 					BlitParameters blitParms;
 					blitParms.sourceTexture = ( nvrhi::ITexture* )globalImages->ldrImage->GetTextureID();

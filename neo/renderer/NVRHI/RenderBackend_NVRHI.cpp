@@ -790,6 +790,7 @@ static ID_INLINE bool R_IsSkinnedBindingLayout( int layoutType )
 		case BINDING_LAYOUT_GLASS_PBR_SKINNED:
 		case BINDING_LAYOUT_DEPTH_WOUND_SKINNED:
 		case BINDING_LAYOUT_TEXTURE_WOUND_SKINNED:
+		case BINDING_LAYOUT_TEXTURE_WOUND_SKINNED_FOG:
 			return true;
 		default:
 			return false;
@@ -1241,7 +1242,7 @@ void idRenderBackend::DrawElementsInternal( const drawSurf_t* surf, bool shadowC
 idRenderBackend::GL_StartFrame
 ==================
 */
-void idRenderBackend::GL_StartFrame()
+bool idRenderBackend::GL_StartFrame()
 {
 	OPTICK_EVENT( "StartFrame" );
 
@@ -1249,6 +1250,11 @@ void idRenderBackend::GL_StartFrame()
 	renderLog.FetchGPUTimers( pc );
 
 	deviceManager->BeginFrame();
+
+	if( deviceManager != nullptr && !deviceManager->HasAcquiredSwapChainImage() && !tr.takingEnvprobe )
+	{
+		return false;
+	}
 
 	extern idCVar r_ssr;
 	extern idCVar r_ppr;
@@ -1632,6 +1638,7 @@ void idRenderBackend::GL_StartFrame()
 
 	// S6: start each frame's command list with clean cached graphics state
 	ResetGraphicsStateCache();
+	return true;
 }
 
 /*

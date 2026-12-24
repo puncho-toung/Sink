@@ -294,6 +294,7 @@ static SIZE_T CopyStackSnapshotSafe( DWORD64 rsp, BYTE* dst, SIZE_T maxBytes )
 	static const DWORD kReadableProtect = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY
 										  | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
 	SIZE_T copied = 0;
+	PVOID stackAllocBase = NULL;
 	while( copied < maxBytes )
 	{
 		const DWORD64 addr = rsp + copied;
@@ -303,6 +304,18 @@ static SIZE_T CopyStackSnapshotSafe( DWORD64 rsp, BYTE* dst, SIZE_T maxBytes )
 		}
 		MEMORY_BASIC_INFORMATION mbi = {};
 		if( VirtualQuery( reinterpret_cast<LPCVOID>( static_cast<uintptr_t>( addr ) ), &mbi, sizeof( mbi ) ) == 0 )
+		{
+			break;
+		}
+		if( copied == 0 )
+		{
+			stackAllocBase = mbi.AllocationBase;
+			if( stackAllocBase == NULL )
+			{
+				break;
+			}
+		}
+		else if( mbi.AllocationBase != stackAllocBase )
 		{
 			break;
 		}
@@ -2026,7 +2039,7 @@ void idCommonLocal::Frame()
 			static uint64	s_pacerOriginUs = 0;
 			static double	s_pacerDeadlineRelUs = 0.0;
 			static double	s_gameTimeResidualUs = 0.0;
-			static int		s_fastVsyncFrames = 0;
+			static double	s_vsyncSimDebtUs = 0.0;
 			static bool		s_hwVsyncBypassDisabled = false;
 			static int		s_lastVsyncInterval = -1;
 			static double	s_lastDisplayHz = 0.0;
@@ -2056,7 +2069,7 @@ void idCommonLocal::Frame()
 						|| curVrrPacing != s_lastVrrPacing
 						|| ( curActiveApp && !s_lastActiveApp ) )
 				{
-					s_fastVsyncFrames = 0;
+					s_vsyncSimDebtUs = 0.0;
 					s_hwVsyncBypassDisabled = false;
 				}
 				s_lastVsyncInterval = curVsyncInterval;
@@ -2079,7 +2092,8 @@ void idCommonLocal::Frame()
 				const double maxClampUs = ( double )Max( 1, com_deltaTimeClamp.GetInteger() ) * 1000.0;
 
 				const uint64 entryUs = Sys_Microseconds();
-				if( !s_wasSubMsPacer || s_lastPacerMicroSec == 0 || entryUs < s_lastPacerMicroSec )
+				const bool isFirstPacerSample = ( !s_wasSubMsPacer || s_lastPacerMicroSec == 0 || entryUs < s_lastPacerMicroSec );
+				if( isFirstPacerSample )
 				{
 					s_wasSubMsPacer = true;
 					s_lastPacerMicroSec = entryUs;
@@ -2103,6 +2117,7 @@ void idCommonLocal::Frame()
 					s_lastPacerMicroSec = entryUs;
 					s_pacerOriginUs = entryUs;
 					s_pacerDeadlineRelUs = 0.0;
+					s_vsyncSimDebtUs = 0.0;
 				}
 				else if( syncNextGameFrame )
 				{
@@ -2114,7 +2129,7 @@ void idCommonLocal::Frame()
 					s_lastPacerMicroSec = entryUs;
 					s_pacerOriginUs = entryUs;
 					s_pacerDeadlineRelUs = 0.0;
-					s_fastVsyncFrames = 0;
+					s_vsyncSimDebtUs = 0.0;
 				}
 				else if( hwVsyncPaced
 						 && !IsMultiplayer()
@@ -2123,26 +2138,13 @@ void idCommonLocal::Frame()
 				{
 					// Hardware VSync (DX12 waitable swapchain or Vulkan eFifo with r_swapInterval 2) at native
 					// fixed-refresh rate already paces presentation to VBlank inside SwapCommandBuffers/Present;
-					// skip CPU sleep to avoid phase-ratcheting, while enforcing a wall-clock floor against
-					// driver-forced VSync off / Fast Sync / non-blocking Present.
+					// skip CPU sleep to avoid phase-ratcheting, while tracking sim-time conservation debt to
+					// catch driver-forced VSync off / Fast Sync / non-blocking Present.
 					const double deltaUs = ( entryUs >= s_lastPacerMicroSec ) ? ( double )( entryUs - s_lastPacerMicroSec ) : 0.0;
 					s_lastPacerMicroSec = entryUs;
-					uint64 endUs = entryUs;
 					const double clampedDeltaUs = Min( deltaUs, maxClampUs );
 					s_gameTimeResidualUs += clampedDeltaUs * ts;
-
-					if( deltaUs < periodUs * 0.75 )
-					{
-						s_fastVsyncFrames++;
-						if( s_fastVsyncFrames >= 3 )
-						{
-							s_hwVsyncBypassDisabled = true;
-						}
-					}
-					else if( deltaUs >= periodUs * 0.85 )
-					{
-						s_fastVsyncFrames = 0;
-					}
+					const double preSnapResidualUs = s_gameTimeResidualUs;
 
 					if( s_gameTimeResidualUs >= periodUs * 0.90 && s_gameTimeResidualUs <= periodUs * 1.10 )
 					{
@@ -2168,42 +2170,26 @@ void idCommonLocal::Frame()
 						}
 						else if( numGameFrames == 0 )
 						{
-							if( s_gameTimeResidualUs < periodUs * 0.50 && !com_noSleep.GetBool() )
-							{
-								// Non-blocking Present woke far earlier than 1 VBlank period: sleep out the
-								// remaining real time so simulation speed can never exceed real time.
-								const double remainingRealUs = Max( 0.0, ( periodUs - s_gameTimeResidualUs ) / ts );
-								PacerSleepUntilUs( entryUs + ( uint64 )llround( remainingRealUs ) );
-								const uint64 nowUs = Sys_Microseconds();
-								const double sleepDeltaUs = ( nowUs >= s_lastPacerMicroSec ) ? ( double )( nowUs - s_lastPacerMicroSec ) : 0.0;
-								s_lastPacerMicroSec = nowUs;
-								endUs = nowUs;
-								s_gameTimeResidualUs += Min( sleepDeltaUs, maxClampUs ) * ts;
-								while( s_gameTimeResidualUs >= periodUs )
-								{
-									s_gameTimeResidualUs -= periodUs;
-									gameFrame++;
-									numGameFrames++;
-								}
-								if( numGameFrames == 0 )
-								{
-									numGameFrames = 1;
-									gameFrame++;
-									s_gameTimeResidualUs = 0.0;
-								}
-							}
-							else
-							{
-								// Mild early VBlank wake (>= 50% period elapsed): emit 1 tic without spin-waiting.
-								numGameFrames = 1;
-								gameFrame++;
-								s_gameTimeResidualUs = 0.0;
-							}
+							// Early VBlank wake / swapchain FIFO refill: emit 1 tic without sleeping in-branch so
+							// the hardware swapchain FIFO fills naturally; sim-time debt below catches broken VSync.
+							numGameFrames = 1;
+							gameFrame++;
+							s_gameTimeResidualUs = 0.0;
+						}
+					}
+
+					if( !isFirstPacerSample )
+					{
+						const double errUs = ( ( double )numGameFrames * periodUs + s_gameTimeResidualUs ) - preSnapResidualUs;
+						s_vsyncSimDebtUs = Max( 0.0, s_vsyncSimDebtUs + errUs - periodUs * 0.005 );
+						if( s_vsyncSimDebtUs > periodUs * 4.5 )
+						{
+							s_hwVsyncBypassDisabled = true;
 						}
 					}
 
 					gameTimeResidual = ( int )( s_gameTimeResidualUs * 0.001 );
-					s_pacerOriginUs = endUs;
+					s_pacerOriginUs = entryUs;
 					s_pacerDeadlineRelUs = 0.0;
 				}
 				else
@@ -2296,7 +2282,7 @@ void idCommonLocal::Frame()
 			else
 			{
 				s_wasSubMsPacer = false;
-				s_fastVsyncFrames = 0;
+				s_vsyncSimDebtUs = 0.0;
 				s_hwVsyncBypassDisabled = false;
 				s_lastVrrPacing = 0;
 				for( ;; )

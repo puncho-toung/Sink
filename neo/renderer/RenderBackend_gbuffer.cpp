@@ -228,7 +228,7 @@ void idRenderBackend::FillDepthBufferGeneric( const drawSurf_t* const* drawSurfs
 				SetFragmentParm( RENDERPARM_ALPHA_TEST, alphaTestValue.ToFloatPtr() );
 
 				const bool useWind = !woundedSurf && !drawSurf->jointCache && r_windSway.GetBool() && shader->HasWindSway();
-				RB_SetWindSwayParms( drawSurf->space, useWind ? shader : NULL, ( useWind && drawSurf->space == &viewDef->worldSpace ) ? RB_ComputeWindWorldBaseZ( drawSurf ) : 0.0f );
+				RB_SetWindSwayParms( drawSurf, useWind ? shader : NULL );
 				if( woundedSurf )
 				{
 					renderProgManager.BindShader_TextureVertexColorWound( drawSurf->jointCache != 0, alphaToCoverage );
@@ -312,7 +312,7 @@ void idRenderBackend::FillDepthBufferGeneric( const drawSurf_t* const* drawSurfs
 			else
 			{
 				const bool useWind = !woundedSurf && !drawSurf->jointCache && r_windSway.GetBool() && shader->HasWindSway();
-				RB_SetWindSwayParms( drawSurf->space, useWind ? shader : NULL, ( useWind && drawSurf->space == &viewDef->worldSpace ) ? RB_ComputeWindWorldBaseZ( drawSurf ) : 0.0f );
+				RB_SetWindSwayParms( drawSurf, useWind ? shader : NULL );
 				if( woundedSurf )
 				{
 					renderProgManager.BindShader_DepthWound( drawSurf->jointCache != 0 );
@@ -493,7 +493,7 @@ void idRenderBackend::FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSu
 		{
 			const drawSurf_t* s = drawSurfs[i];
 			if( s == NULL || s->numIndexes <= 0 || s->material == NULL || s->space == NULL
-					|| s->space == &viewDef->worldSpace
+					|| R_IsWorldBrushSpace( viewDef, s->space )
 					|| s->jointCache != 0 || s->gxBufferHandle != 0
 					|| s->space->weaponDepthHack || s->space->modelDepthHack != 0.0f
 					|| s->extraGLState != 0
@@ -623,8 +623,9 @@ void idRenderBackend::FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSu
 		renderLog.OpenBlock( surf->material->GetName(), colorMdGrey );
 
 		const bool surfWind = !surf->jointCache && useWindSway && surf->material->HasWindSway();
-		const float surfWorldBaseZ = ( surfWind && surf->space == &viewDef->worldSpace ) ? RB_ComputeWindWorldBaseZ( surf ) : 0.0f;
-		RB_SetWindSwayParms( surf->space, surfWind ? surf->material : NULL, surfWorldBaseZ );
+		const bool surfWorldBrushMode1 = ( surfWind && surf->material->GetWindSwayMode() == 1 && R_IsWorldBrushSpace( viewDef, surf->space ) );
+		const float surfWorldBaseZ = surfWorldBrushMode1 ? RB_ComputeWindWorldBaseZ( surf ) : 0.0f;
+		RB_SetWindSwayParms( surf, surfWind ? surf->material : NULL );
 		if( depthOnlyOpaque )
 		{
 			if( surf->jointCache )
@@ -672,7 +673,7 @@ void idRenderBackend::FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSu
 					|| nextCoverage == MC_TRANSLUCENT || nextCoverage == MC_PERFORATED || R_SurfaceIsWounded( next )
 					|| ( weaponFirst && ( ( bool )next->space->weaponDepthHack != onlyWeapon ) )
 					|| ( useWindSway && ( next->material->GetWindSwayKey() != surfWindKey ) )
-					|| ( surfWind && surf->space == &viewDef->worldSpace && RB_ComputeWindWorldBaseZ( next ) != surfWorldBaseZ )
+					|| ( surfWorldBrushMode1 && RB_ComputeWindWorldBaseZ( next ) != surfWorldBaseZ )
 					|| !RB_JoinTouching( surf, runIndexCache, runNumIndexes, next ) )
 			{
 				break;
@@ -757,7 +758,7 @@ void idRenderBackend::FillDepthBufferFast( drawSurf_t** drawSurfs, int numDrawSu
 			renderLog.OpenBlock( batch.repSurf->material->GetName(), colorMdGrey );
 			if( batch.hasWindSway )
 			{
-				RB_SetWindSwayParms( batch.repSurf->space, batch.repSurf->material );
+				RB_SetWindSwayParms( batch.repSurf, batch.repSurf->material );
 				if( depthOnlyOpaque )
 				{
 					renderProgManager.BindShader_DepthOnlyInstancedWindSway();
@@ -1290,7 +1291,9 @@ void idRenderBackend::FillDepthAndGbufferMerged( drawSurf_t** drawSurfs, int num
 				renderLog.OpenBlock( surf->material->GetName(), colorMdGrey );
 
 				const bool surfWind = !R_SurfaceIsWounded( surf ) && !surf->jointCache && useWindSwayA && surf->material->HasWindSway();
-				RB_SetWindSwayParms( surf->space, surfWind ? surf->material : NULL, ( surfWind && surf->space == &viewDef->worldSpace ) ? RB_ComputeWindWorldBaseZ( surf ) : 0.0f );
+				const bool surfWorldBrushMode1 = ( surfWind && surf->material->GetWindSwayMode() == 1 && R_IsWorldBrushSpace( viewDef, surf->space ) );
+				const float surfWorldBaseZ = surfWorldBrushMode1 ? RB_ComputeWindWorldBaseZ( surf ) : 0.0f;
+				RB_SetWindSwayParms( surf, surfWind ? surf->material : NULL );
 				if( hasHdrDepthFBO )
 				{
 					if( surf->jointCache )
@@ -1332,6 +1335,7 @@ void idRenderBackend::FillDepthAndGbufferMerged( drawSurf_t** drawSurfs, int num
 					const drawSurf_t* next = nonGbufPtr[ idx + 1 ];
 					if( R_SurfaceIsWounded( next )
 							|| ( useWindSwayA && next->material->GetWindSwayKey() != surfWindKey )
+							|| ( surfWorldBrushMode1 && RB_ComputeWindWorldBaseZ( next ) != surfWorldBaseZ )
 							|| !RB_JoinTouching( surf, runIndexCache, runNumIndexes, next ) )
 					{
 						break;
@@ -1839,9 +1843,9 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 			}
 		}
 
-		// WP-RR9 + OB-12 + A-P2-18: set per-surface GPU wind sway parms (disabled on skinned & wounded surfaces to match unswayed depth prepass)
+		// WP-RR9 + OB-12 + A-P2-18 + R1-F1: set per-surface GPU wind sway parms (disabled on skinned & wounded surfaces to match unswayed depth prepass)
 		const bool allowGbufWind = !drawSurf->jointCache && !woundedSurf;
-		RB_SetWindSwayParms( drawSurf->space, allowGbufWind ? surfaceMaterial : NULL, ( allowGbufWind && drawSurf->space == &viewDef->worldSpace ) ? RB_ComputeWindWorldBaseZ( drawSurf ) : 0.0f );
+		RB_SetWindSwayParms( drawSurf, allowGbufWind ? surfaceMaterial : NULL );
 
 		/*
 		uint64 surfGLState = 0;
@@ -1892,6 +1896,9 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 			const bool drawSurfSplat = worldSplatActiveView && drawSurf->space != NULL && !drawSurf->space->isGuiSurface
 									   && !drawSurf->space->weaponDepthHack && drawSurf->space->modelDepthHack == 0.0f
 									   && ( ( drawSurf->surfFlags & SURF_FLAG_HAS_SPLATS ) != 0 );
+			const bool drawSurfWorldWindMode1 = allowGbufWind && r_windSway.GetBool() && surfaceMaterial->HasWindSway()
+												&& surfaceMaterial->GetWindSwayMode() == 1 && R_IsWorldBrushSpace( viewDef, drawSurf->space );
+			const float drawSurfWorldBaseZ = drawSurfWorldWindMode1 ? RB_ComputeWindWorldBaseZ( drawSurf ) : 0.0f;
 			vertCacheHandle_t runIndexCache = drawSurf->indexCache;
 			int runNumIndexes = drawSurf->numIndexes;
 			while( i + 1 < numDrawSurfs )
@@ -1908,6 +1915,7 @@ void idRenderBackend::AmbientPass( const drawSurf_t* const* drawSurfs, int numDr
 						next->gxBufferHandle != drawSurf->gxBufferHandle ||
 						next->gxBufferHandle != 0 ||
 						nextSurfSplat != drawSurfSplat ||
+						( drawSurfWorldWindMode1 && RB_ComputeWindWorldBaseZ( next ) != drawSurfWorldBaseZ ) ||
 						( fillGbuffer && ssrRoughSurf && ( ( next->area == NULL ) != ( drawSurf->area == NULL ) ) ) ||
 						( !fillGbuffer && ( next->area != drawSurf->area || !R_LightListParmsMatch( next->lightList, drawSurf->lightList ) ) ) ||
 						!RB_JoinTouching( drawSurf, runIndexCache, runNumIndexes, next ) )

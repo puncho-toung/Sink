@@ -808,28 +808,35 @@ void Sys_SyncDisplayPacingState()
 			StopVrrProbeThread( false );
 		}
 	}
-	else if( s_vrrProbe.threadHandle == NULL && !s_vrrProbe.probeFailed.load( std::memory_order_acquire ) )
+	else
 	{
-		rationalRefreshInfo_t info;
-		if( s_vrrProbe.hasLastRefreshInfo )
+		if( s_vrrProbe.stopTimedOut && s_vrrProbe.threadHandle != NULL )
 		{
-			info = s_vrrProbe.lastRefreshInfo;
-			StartVrrProbeThread( info );
+			StopVrrProbeThread( false );
 		}
-		else
+		if( s_vrrProbe.threadHandle == NULL && !s_vrrProbe.probeFailed.load( std::memory_order_acquire ) )
 		{
-			if( curMon != NULL )
+			rationalRefreshInfo_t info;
+			if( s_vrrProbe.hasLastRefreshInfo )
 			{
-				s_vrrProbe.lastMonitor = curMon;
-			}
-			if( QueryRationalDisplayRefresh( win32.hWnd, NULL, info ) )
-			{
-				ApplyDisplayRefreshToConfig( info );
+				info = s_vrrProbe.lastRefreshInfo;
 				StartVrrProbeThread( info );
 			}
 			else
 			{
-				s_vrrProbe.probeFailed.store( true, std::memory_order_release );
+				if( curMon != NULL )
+				{
+					s_vrrProbe.lastMonitor = curMon;
+				}
+				if( QueryRationalDisplayRefresh( win32.hWnd, NULL, info ) )
+				{
+					ApplyDisplayRefreshToConfig( info );
+					StartVrrProbeThread( info );
+				}
+				else
+				{
+					s_vrrProbe.probeFailed.store( true, std::memory_order_release );
+				}
 			}
 		}
 	}
@@ -1667,6 +1674,11 @@ void DeviceManager::UpdateWindowSize( const glimpParms_t& parms )
 			int( m_DeviceParams.backBufferHeight ) != parms.height ||
 			( ( m_DeviceParams.vsyncEnabled != m_RequestedVSync || NeedsSwapChainRecreate() ) && GetGraphicsAPI() == nvrhi::GraphicsAPI::VULKAN ) )
 	{
+		if( parms.width <= 0 || parms.height <= 0 || !CanResizeSwapChain() )
+		{
+			return;
+		}
+
 		// window is not minimized, and the size has changed
 
 		BackBufferResizing();

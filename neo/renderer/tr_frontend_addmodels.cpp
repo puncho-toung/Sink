@@ -1213,6 +1213,7 @@ static void R_AddSingleModel_Core( viewEntity_t* vEntity, frontendModelJobCensus
 	vEntity->noGlow = renderEntity->noGlow;				// WP-J21: the glow switch, read there too
 	vEntity->isBeamOrMd3 = source->UsesLegacyModelParms();	// WP-E1 ( Wave 2C )
 	vEntity->pbrStatusPacked = entityDef->pbrStatusPacked;	// WP-RR1 ( T1.8 / RR-D6 )
+	vEntity->isStaticWorldModel = ( renderEntity->hModel != NULL && renderEntity->hModel->IsStaticWorldModel() );
 
 	// WP-RR11 (OA-06): mark viewEntity only if its world AABB intersects active world-splat tiles (0-cost skip in clean areas/rooms)
 	{

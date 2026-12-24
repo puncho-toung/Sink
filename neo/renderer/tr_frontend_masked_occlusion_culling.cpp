@@ -451,6 +451,7 @@ static void R_CollectModelOccluders( viewEntity_t* vEntity, std::vector<mocOcclu
 	vEntity->skipMotionBlur = renderEntity->skipMotionBlur;
 	vEntity->bloomStyle = renderEntity->bloomStyle;		// WP-J27: the source's own bloom, for the stage loop
 	vEntity->noGlow = renderEntity->noGlow;				// WP-J21: the glow switch, read there too
+	vEntity->isStaticWorldModel = ( renderEntity->hModel != NULL && renderEntity->hModel->IsStaticWorldModel() );
 
 	const idVec3d& renderOrigin = viewDef->renderOrigin;
 	memcpy( vEntity->modelMatrixAbs, entityDef->modelMatrix, sizeof( vEntity->modelMatrixAbs ) );

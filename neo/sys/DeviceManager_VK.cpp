@@ -190,12 +190,33 @@ public:
 
 	void SaveDriverPipelineCache() override;
 
+	bool CanResizeSwapChain() const override
+	{
+		if( !m_VulkanPhysicalDevice || !m_WindowSurface )
+		{
+			return false;
+		}
+		vk::SurfaceCapabilitiesKHR caps = {};
+		return m_VulkanPhysicalDevice.getSurfaceCapabilitiesKHR( m_WindowSurface, &caps ) == vk::Result::eSuccess
+			   && caps.maxImageExtent.width > 0 && caps.maxImageExtent.height > 0;
+	}
+
+	bool HasAcquiredSwapChainImage() const override
+	{
+		return m_AcquiredThisFrame;
+	}
+
 protected:
 	bool CreateDeviceAndSwapChain() override;
 	void DestroyDeviceAndSwapChain() override;
 
 	void ResizeSwapChain() override
 	{
+		if( !CanResizeSwapChain() )
+		{
+			m_SwapChainSuboptimalOrOutOfDate = true;
+			return;
+		}
 		if( m_VulkanDevice )
 		{
 			destroySwapChain();
@@ -1738,14 +1759,21 @@ bool DeviceManager_VK::createSwapChain()
 	};
 
 	// SRS - Clamp swap chain extent within the range supported by the device / window surface
-	auto surfaceCaps = m_VulkanPhysicalDevice.getSurfaceCapabilitiesKHR( m_WindowSurface );
-	m_DeviceParams.backBufferWidth = idMath::ClampInt( surfaceCaps.minImageExtent.width, surfaceCaps.maxImageExtent.width, m_DeviceParams.backBufferWidth );
-	m_DeviceParams.backBufferHeight = idMath::ClampInt( surfaceCaps.minImageExtent.height, surfaceCaps.maxImageExtent.height, m_DeviceParams.backBufferHeight );
-	if( m_DeviceParams.backBufferWidth == 0 || m_DeviceParams.backBufferHeight == 0 )
+	vk::SurfaceCapabilitiesKHR surfaceCaps = {};
+	if( m_VulkanPhysicalDevice.getSurfaceCapabilitiesKHR( m_WindowSurface, &surfaceCaps ) != vk::Result::eSuccess )
 	{
 		m_SwapChainSuboptimalOrOutOfDate = true;
 		return false;
 	}
+	const uint32_t clampedWidth = std::min<uint32_t>( surfaceCaps.maxImageExtent.width, std::max<uint32_t>( surfaceCaps.minImageExtent.width, m_DeviceParams.backBufferWidth ) );
+	const uint32_t clampedHeight = std::min<uint32_t>( surfaceCaps.maxImageExtent.height, std::max<uint32_t>( surfaceCaps.minImageExtent.height, m_DeviceParams.backBufferHeight ) );
+	if( clampedWidth == 0 || clampedHeight == 0 )
+	{
+		m_SwapChainSuboptimalOrOutOfDate = true;
+		return false;
+	}
+	m_DeviceParams.backBufferWidth = clampedWidth;
+	m_DeviceParams.backBufferHeight = clampedHeight;
 
 	vk::Extent2D extent = vk::Extent2D( m_DeviceParams.backBufferWidth, m_DeviceParams.backBufferHeight );
 

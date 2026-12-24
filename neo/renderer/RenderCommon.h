@@ -747,6 +747,7 @@ struct viewEntity_t
 	float					prevModelMatrix[16];	// Track A.5: previous frame's absolute modelMatrix for rigid per-object MVs
 	bool					hasPrevModelMatrix;
 	bool					rigidMotionChanged;
+	bool					isStaticWorldModel;		// R1-F1: packs into 6-byte padding before prevJointCache (0 B growth)
 	vertCacheHandle_t		prevJointCache;			// Track A.5 (Phase 2): previous frame's joint matrices handle
 	bool					skinMotionChanged;
 

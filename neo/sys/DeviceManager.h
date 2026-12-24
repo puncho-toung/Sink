@@ -275,6 +275,14 @@ public:
 	{
 		return false;
 	}
+	virtual bool CanResizeSwapChain() const
+	{
+		return true;
+	}
+	virtual bool HasAcquiredSwapChainImage() const
+	{
+		return true;
+	}
 	virtual void ReportLiveObjects() {}
 	virtual void SaveDriverPipelineCache() {}
 	virtual uint32_t GetVulkanDeviceApiVersion() const
