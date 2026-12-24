@@ -1071,6 +1071,215 @@ static void PutWindingIntoAreas_r( uEntity_t* e, const idWinding* w, side_t* sid
 }
 
 /*
+====================
+WP-SL3 / WP-SL6: CollectWindingAreas_r & ShareCensusAndBounds
+
+Routes a visible hull down e->tree->headnode identically to PutWindingIntoAreas_r
+(including on-plane handling and !fullCarve/NoFragment handling) to:
+  1. Classify each info_shareplace record as 0-area, single-area, or multi-area (C-14: drawn/shadow/occluder sides only).
+  2. Accumulate exact visible-hull area bounds for every copy's visible faces (C-22, later unioned with world area vertices in output.cpp).
+====================
+*/
+static bool SideHasVisibleOutput( const side_t* s )
+{
+	const idMaterial* si = s->material;
+	if( !si )
+	{
+		return false;
+	}
+	if( !si->SurfaceCastsShadow() && !si->IsDrawn() && !si->IsOccluder() )
+	{
+		return false;
+	}
+	return true;
+}
+
+static void CollectWindingAreas_r( const idWinding* w, const side_t* side, node_t* node,
+								   idList<int>* outAreas, idList<idBounds>& areaBounds )
+{
+	if( !w )
+	{
+		return;
+	}
+
+	if( node->planenum != PLANENUM_LEAF )
+	{
+		if( side->planenum == node->planenum )
+		{
+			CollectWindingAreas_r( w, side, node->children[0], outAreas, areaBounds );
+			return;
+		}
+		if( side->planenum == ( node->planenum ^ 1 ) )
+		{
+			CollectWindingAreas_r( w, side, node->children[1], outAreas, areaBounds );
+			return;
+		}
+
+		if( !dmapGlobals.fullCarve || side->material->NoFragment() )
+		{
+			const int area = CheckWindingInAreas_r( w, node );
+			if( area >= 0 )
+			{
+				if( w->GetNumPoints() >= 3 )
+				{
+					if( outAreas != NULL )
+					{
+						outAreas->AddUnique( area );
+					}
+					if( area < areaBounds.Num() )
+					{
+						for( int k = 0; k < w->GetNumPoints(); k++ )
+						{
+							areaBounds[area].AddPoint( ( *w )[k].ToVec3() );
+						}
+					}
+				}
+				return;
+			}
+		}
+
+		idWinding* front = NULL;
+		idWinding* back = NULL;
+		w->Split( dmapGlobals.mapPlanes[ node->planenum ], ON_EPSILON, &front, &back );
+
+		CollectWindingAreas_r( front, side, node->children[0], outAreas, areaBounds );
+		if( front )
+		{
+			delete front;
+		}
+
+		CollectWindingAreas_r( back, side, node->children[1], outAreas, areaBounds );
+		if( back )
+		{
+			delete back;
+		}
+		return;
+	}
+
+	if( node->area >= 0 && !node->opaque && w->GetNumPoints() >= 3 )
+	{
+		const int area = node->area;
+		if( outAreas != NULL )
+		{
+			outAreas->AddUnique( area );
+		}
+		if( area < areaBounds.Num() )
+		{
+			for( int k = 0; k < w->GetNumPoints(); k++ )
+			{
+				areaBounds[area].AddPoint( ( *w )[k].ToVec3() );
+			}
+		}
+	}
+}
+
+void ShareCensusAndBounds( uEntity_t* e )
+{
+	const int numPlaces = dmapGlobals.sharePlaces.Num();
+	if( numPlaces <= 0 || e == NULL || e->tree == NULL || e->tree->headnode == NULL )
+	{
+		return;
+	}
+
+	dmapGlobals.shareAreaBounds.SetNum( Max( e->numAreas, 0 ) );
+	for( int a = 0; a < dmapGlobals.shareAreaBounds.Num(); a++ )
+	{
+		dmapGlobals.shareAreaBounds[a].Clear();
+	}
+
+	idList< idList<int> > recAreas;
+	recAreas.SetNum( numPlaces );
+
+	for( primitive_t* prim = e->primitives; prim != NULL; prim = prim->next )
+	{
+		uBrush_t* b = prim->brush;
+		if( b == NULL )
+		{
+			continue;
+		}
+
+		const int rec = b->shareRecord;
+		if( rec >= 0 && rec < numPlaces )
+		{
+			for( int i = 0; i < b->numsides; i++ )
+			{
+				const side_t* side = &b->sides[i];
+				if( side->visibleHull == NULL || !SideHasVisibleOutput( side ) )
+				{
+					continue;
+				}
+				CollectWindingAreas_r( side->visibleHull, side, e->tree->headnode,
+									   &recAreas[rec], dmapGlobals.shareAreaBounds );
+			}
+		}
+		else
+		{
+			// Also accumulate ordinary world brushes' visible hulls so C-22 shareAreaBounds covers
+			// every drawn/shadow/occluder brush face (world curves/inlined models are also unioned in output.cpp).
+			for( int i = 0; i < b->numsides; i++ )
+			{
+				const side_t* side = &b->sides[i];
+				if( side->visibleHull == NULL || !SideHasVisibleOutput( side ) )
+				{
+					continue;
+				}
+				CollectWindingAreas_r( side->visibleHull, side, e->tree->headnode,
+									   NULL, dmapGlobals.shareAreaBounds );
+			}
+		}
+	}
+
+	// WP-SL3 / WP-SL5 (Fable M2): Candidate B stamps each record whole into its _area<N> model, so
+	// linking a straddling copy into multiple areas causes double-drawing & doubled additive lights
+	// through open portals. Force straddling copies into world geometry until Candidate A exists.
+	if( dmap_shareStraddle.GetInteger() != 0 )
+	{
+		common->Warning( "dmap_shareStraddle 1 is disabled under Candidate B area stamping (would double-draw across open portals); emitting straddling copies in world" );
+	}
+	const bool keepStraddlingShared = false;
+	for( int r = 0; r < numPlaces; r++ )
+	{
+		dmapSharePlace_t& place = dmapGlobals.sharePlaces[r];
+		dmapShareChunk_t* chunk = ( place.chunkIndex >= 0 && place.chunkIndex < dmapGlobals.shareChunks.Num() )
+								  ? &dmapGlobals.shareChunks[place.chunkIndex]
+								  : NULL;
+		idList<int>& areas = recAreas[r];
+		if( areas.Num() == 0 )
+		{
+			place.flags = DMAP_SHARE_PLACE_NO_AREA;
+			place.areaNum = -1;
+			if( chunk != NULL )
+			{
+				chunk->numNoArea++;
+			}
+		}
+		else if( areas.Num() == 1 )
+		{
+			place.flags = 0;
+			place.areaNum = areas[0];
+			if( chunk != NULL )
+			{
+				chunk->numSingleArea++;
+			}
+		}
+		else
+		{
+			if( chunk != NULL )
+			{
+				chunk->numStraddle++;
+			}
+			( void )keepStraddlingShared;
+			place.flags = DMAP_SHARE_PLACE_EMITTED_IN_WORLD;
+			place.areaNum = -1;
+			if( chunk != NULL )
+			{
+				chunk->numEmittedInWorld++;
+			}
+		}
+	}
+}
+
+/*
 ==================
 AddMapTriToAreas
 
@@ -1178,6 +1387,19 @@ void PutPrimitivesInAreas( uEntity_t* e )
 			}
 			// RB end
 			continue;
+		}
+
+		// WP-SL3: skip emitting world area faces for sharelocked copy brushes that remain shared (or have no area).
+		// Copies flagged EMITTED_IN_WORLD (straddling a visportal with dmap_shareStraddle 0) and dmap_shareExpand 2 emit normally.
+		if( e == &dmapGlobals.uEntities[0]
+				&& b->shareRecord >= 0
+				&& dmap_shareExpand.GetInteger() == 1
+				&& b->shareRecord < dmapGlobals.sharePlaces.Num() )
+		{
+			if( ( dmapGlobals.sharePlaces[b->shareRecord].flags & DMAP_SHARE_PLACE_EMITTED_IN_WORLD ) == 0 )
+			{
+				continue;
+			}
 		}
 
 		// clip in brush sides

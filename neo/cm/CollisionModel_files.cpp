@@ -39,6 +39,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "CollisionModel_local.h"
 #include "CollisionModel_ubc.h"
+#include "CollisionModel_share.h"
 #include "../framework/BinaryContainer.h"
 #include "../framework/AtomicFileStage.h"
 #include "../framework/PositionedIO.h"
@@ -529,7 +530,7 @@ bool idCollisionModelManagerLocal::CanonicalizeModelsViaText( cm_model_t* const*
 idCollisionModelManagerLocal::WriteCollisionModelsToFile
 ================
 */
-bool idCollisionModelManagerLocal::WriteCollisionModelsToFile( const char* filename, int firstModel, int lastModel, unsigned int mapFileCRC )
+bool idCollisionModelManagerLocal::WriteCollisionModelsToFile( const char* filename, int firstModel, int lastModel, unsigned int mapFileCRC, const idMapFile* shareMapFile )
 {
 	idStr name = filename;
 	name.SetFileExtension( CM_FILE_EXT );
@@ -541,18 +542,33 @@ bool idCollisionModelManagerLocal::WriteCollisionModelsToFile( const char* filen
 	const int modelCount = Max( 0, lastModel - firstModel );
 	const bool toolDurable = AtomicFileStage_IsToolMode();
 
-	auto verifyUbcBufferInMemory = [&]( const idFile_Memory& ubcMem, const char* label, cm_model_t* const* expectedModels, int expectedCount ) -> bool
+	// WP-SL4: extract sharelock chunks/records when writing world model 0 from a sharelocked map
+	const bool emitShare = ( shareMapFile != NULL && firstModel == 0 && modelCount > 0 &&
+							 cm_shareWrite.GetBool() && shareMapFile->GetNumSharePlaces() > 0 );
+	cmShareEncodeInput_t shareInput;
+	if( emitShare )
+	{
+		idStr shareErr;
+		if( !CM_BuildShareEncodeInputFromMap( shareMapFile, true /* textCanonFloats */, shareInput, &shareErr ) )
+		{
+			common->Warning( "idCollisionModelManagerLocal::WriteCollisionModelsToFile: failed extracting sharelock input for %s (%s)",
+							 name.c_str(), shareErr.c_str() );
+			return false;
+		}
+	}
+
+	auto verifyUbcBufferInMemory = [&]( const idFile_Memory& ubcMem, const char* label, cm_model_t* const* expectedModels, int expectedCount, bool checkShareDigest ) -> bool
 	{
 		const int64 ubcLen = ubcMem.Length64();
 		if( ubcLen <= 0 || ubcLen > ( int64 )INT_MAX )
 		{
-			common->Warning( "WriteCollisionModelsToFile: cm_binaryVerify invalid buffer size for %s", label );
+			common->Warning( "WriteCollisionModelsToFile: verify invalid buffer size for %s", label );
 			return false;
 		}
 		byte* alignedCopy = ( byte* )Mem_AllocAligned( ( size_t )ubcLen, 64, TAG_IDFILE );
 		if( alignedCopy == NULL )
 		{
-			common->Warning( "WriteCollisionModelsToFile: cm_binaryVerify OOM for %s", label );
+			common->Warning( "WriteCollisionModelsToFile: verify OOM for %s", label );
 			return false;
 		}
 		memcpy( alignedCopy, ubcMem.GetDataPtr(), ( size_t )ubcLen );
@@ -578,16 +594,27 @@ bool idCollisionModelManagerLocal::WriteCollisionModelsToFile( const char* filen
 			{
 				if( !CompareCollisionModels( expectedModels[ k ], rtModels[ k ], 0.0f, NULL, &diff ) )
 				{
-					common->Warning( "WriteCollisionModelsToFile: cm_binaryVerify mismatch on %s model[%d] '%s': %s",
+					common->Warning( "WriteCollisionModelsToFile: verify mismatch on %s model[%d] '%s': %s",
 									 label, k, expectedModels[ k ]->GetName(), diff.c_str() );
 					verifyOk = false;
 					break;
 				}
 			}
+			if( verifyOk && checkShareDigest && expectedCount > 0 )
+			{
+				const uint64_t expectedDigest = CM_ComputeModelDigest64( expectedModels[ 0 ] );
+				const uint64_t actualDigest   = CM_ComputeModelDigest64( rtModels[ 0 ] );
+				if( expectedDigest != actualDigest )
+				{
+					common->Warning( "WriteCollisionModelsToFile: cm_shareVerify 64-bit digest mismatch on %s model[0] (expected 0x%016llx != actual 0x%016llx)",
+									 label, ( unsigned long long )expectedDigest, ( unsigned long long )actualDigest );
+					verifyOk = false;
+				}
+			}
 		}
 		else
 		{
-			common->Warning( "WriteCollisionModelsToFile: cm_binaryVerify reload failed for %s (%s, count=%d/%d)",
+			common->Warning( "WriteCollisionModelsToFile: verify reload failed for %s (%s, count=%d/%d)",
 							 label, loadErr.c_str(), rtCount, expectedCount );
 		}
 		for( int k = 0; k < rtModels.Num(); k++ )
@@ -618,15 +645,16 @@ bool idCollisionModelManagerLocal::WriteCollisionModelsToFile( const char* filen
 		idStr err;
 		const bool builtOk = WriteUbcCollisionToMemory( &ubcMem, CM_UBC_ASSET_MAP,
 														( modelCount > 0 ) ? canonModels.Ptr() : NULL, modelCount,
-														mapFileCRC, false /* fromSourceCache */, 0, 0, &err );
+														mapFileCRC, false /* fromSourceCache */, 0, 0, &err,
+														emitShare ? &shareInput : NULL );
 		bool ok = builtOk;
 		if( !builtOk )
 		{
 			common->Warning( "idCollisionModelManagerLocal::WriteCollisionModelsToFile: Error serializing binary %s (%s)", name.c_str(), err.c_str() );
 		}
-		if( ok && cm_binaryVerify.GetBool() )
+		if( ok && ( cm_binaryVerify.GetBool() || ( emitShare && cm_shareVerify.GetBool() ) ) )
 		{
-			ok = verifyUbcBufferInMemory( ubcMem, name.c_str(), ( modelCount > 0 ) ? canonModels.Ptr() : NULL, modelCount );
+			ok = verifyUbcBufferInMemory( ubcMem, name.c_str(), ( modelCount > 0 ) ? canonModels.Ptr() : NULL, modelCount, emitShare );
 		}
 		for( int k = 0; k < canonModels.Num(); k++ )
 		{
@@ -765,12 +793,13 @@ bool idCollisionModelManagerLocal::WriteCollisionModelsToFile( const char* filen
 						idStr err;
 						if( WriteUbcCollisionToMemory( &bcmMem, CM_UBC_ASSET_MAP,
 													   canonModels.Ptr(), canonModels.Num(), mapFileCRC,
-													   true /* fromSourceCache */, cmTime, cmSize, &err ) )
+													   true /* fromSourceCache */, cmTime, cmSize, &err,
+													   emitShare ? &shareInput : NULL ) )
 						{
 							bool okToCommit = true;
-							if( cm_binaryVerify.GetBool() )
+							if( cm_binaryVerify.GetBool() || ( emitShare && cm_shareVerify.GetBool() ) )
 							{
-								okToCommit = verifyUbcBufferInMemory( bcmMem, generatedFileName.c_str(), canonModels.Ptr(), canonModels.Num() );
+								okToCommit = verifyUbcBufferInMemory( bcmMem, generatedFileName.c_str(), canonModels.Ptr(), canonModels.Num(), emitShare );
 								if( !okToCommit )
 								{
 									verifyFailed = true;
@@ -793,6 +822,10 @@ bool idCollisionModelManagerLocal::WriteCollisionModelsToFile( const char* filen
 						else
 						{
 							common->Warning( "WriteCollisionModelsToFile: failed serializing cache %s (%s)", generatedFileName.c_str(), err.c_str() );
+							if( emitShare && cm_shareVerify.GetBool() )
+							{
+								verifyFailed = true;
+							}
 						}
 					}
 
@@ -1371,14 +1404,14 @@ cm_model_t* idCollisionModelManagerLocal::ParseSingleCollisionModel( idLexer* sr
 	CM_GetNodeBounds( &model->bounds, model->node );
 	// get model contents
 	model->contents = CM_GetNodeContents( model->node );
-	// total memory used by this model
-	model->usedMemory = model->numVertices * sizeof( cm_vertex_t ) +
-						model->numEdges * sizeof( cm_edge_t ) +
-						model->polygonMemory +
-						model->brushMemory +
-						model->numNodes * sizeof( cm_node_t ) +
-						model->numPolygonRefs * sizeof( cm_polygonRef_t ) +
-						model->numBrushRefs * sizeof( cm_brushRef_t );
+	// total memory used by this model (SL4 §2.9 64-bit accumulation)
+	model->usedMemory = ( int64 )model->numVertices * ( int64 )sizeof( cm_vertex_t ) +
+						( int64 )model->numEdges * ( int64 )sizeof( cm_edge_t ) +
+						( int64 )model->polygonMemory +
+						( int64 )model->brushMemory +
+						( int64 )model->numNodes * ( int64 )sizeof( cm_node_t ) +
+						( int64 )model->numPolygonRefs * ( int64 )sizeof( cm_polygonRef_t ) +
+						( int64 )model->numBrushRefs * ( int64 )sizeof( cm_brushRef_t );
 
 	NumberPolygons( model );	//puncho - OQ-B4
 	AssignCheckIndices( model );

@@ -1201,6 +1201,12 @@ void idGameLocal::LoadMap( const char* mapName, int randseed, bool allowStaticPr
 #endif
 	}
 	mapFileName = mapFile->GetName();
+	// WP-SL2 (§2.8 b / Fable m3): refuse maps requiring a newer or unsupported share_version
+	if( mapFile->GetShareVersion() > MAP_SHARE_VERSION || mapFile->GetShareVersion() < 0 )
+	{
+		Error( "idGameLocal::LoadMap: map '%s' has unsupported share_version %d (engine supports %d)",
+			   mapName, mapFile->GetShareVersion(), MAP_SHARE_VERSION );
+	}
 #if defined( USE_SOUND_MIXER )
 	//puncho - DLE r4 (AXDLEB-4): the sound editor keeps the physical file and the content this parse read (an editor's
 	// reparse through GetLevelMap never replaces them), so Save Map writes only into the file the world was built from

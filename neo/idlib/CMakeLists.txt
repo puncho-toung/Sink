@@ -101,6 +101,19 @@ if(USE_INTRINSICS_SSE AND (CMAKE_SYSTEM_PROCESSOR MATCHES "(x86)|(X86)|(amd64)|(
 	endif()
 endif()
 
+# WP-SL2: Ensure MapShare.cpp is explicitly listed and never contracts FMA (even in Debug builds).
+list(FIND ID_SOURCES_ALL "${CMAKE_CURRENT_SOURCE_DIR}/MapShare.cpp" _mapshare_idx)
+if(_mapshare_idx EQUAL -1)
+	list(APPEND ID_SOURCES_ALL "${CMAKE_CURRENT_SOURCE_DIR}/MapShare.cpp")
+endif()
+if(CMAKE_COMPILER_IS_GNUCC OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+	set_source_files_properties(
+		${CMAKE_CURRENT_SOURCE_DIR}/MapShare.cpp
+		PROPERTIES
+		COMPILE_OPTIONS "-ffp-contract=off"
+		)
+endif()
+
 if(MSVC)
     list(REMOVE_ITEM ID_PRECOMPILED_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/precompiled.cpp)
 

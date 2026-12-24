@@ -71,7 +71,8 @@ static const char* const dressEntityClasses[] = { FUNC_DECAL_CLASSNAME, FUNC_VER
 // Phase 2C 2C-2: func_terrain's rows are read at the parse (idMapTerrain), not by a dress pass
 // Phase 2C H12: the AAS compiler reads func_aas_solid's brushes (AASBuild.cpp, AddBrushesForMapFile) and, matched by the
 // prefix "aas_seed" below, the flood seeds aas_seed and aas_seed_<type> (CheckForEntities)
-static const char* const mapReadEntityClasses[] = { "info_landmark", "trigger_transition", "info_landing", "info_lightgrid_hint", "func_terrain", "func_aas_solid", NULL };
+// WP-SL2: func_sharechunk and info_shareplace are read at parse by idMapFile
+static const char* const mapReadEntityClasses[] = { "info_landmark", "trigger_transition", "info_landing", "info_lightgrid_hint", "func_terrain", "func_aas_solid", "func_sharechunk", "info_shareplace", NULL };
 
 // the mapOnlyKind values the game reads (idMapLandmarks::MapOnlyKind), NULL terminated
 static const char* const mapReadKinds[] = { "landmark", "volume", "landing", NULL };

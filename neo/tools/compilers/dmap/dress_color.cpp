@@ -514,6 +514,13 @@ void DressColorPostTjunction( uEntity_t* e )
 		return;
 	}
 
+	// WP-SL3 (C-6): skip vertex-color volume and slope passes on sharelocked chunks
+	// (a chunk is compiled once in chunk-local space and cannot hold per-copy volumes or rotated slopes)
+	if( e->isShareChunk )
+	{
+		return;
+	}
+
 	if( !colorVolumesRead )
 	{
 		colorVolumesRead = true;

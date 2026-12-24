@@ -33,6 +33,9 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "../renderer/Image.h"
+#include <algorithm>
+#include <climits>
+#include <cstdlib>
 
 
 idCVar gltf_MapSceneName( "gltf_MapSceneName", "Scene", CVAR_SYSTEM , "Scene to use when d-mapping a gltf/glb" );
@@ -1022,6 +1025,58 @@ bool idMapBrush::WriteValve220( idFile* fp, int primitiveNum, const idVec3& orig
 
 /*
 ============
+idMapBrush::WriteValve220Precise
+
+WP-SL2: writes a Valve 220 brush with 17 significant digits for plane points
+(from double precision when kept) and 9 significant digits for float texture
+vectors and scales, so expanded brushes round-trip accurately through ParseValve220.
+============
+*/
+bool idMapBrush::WriteValve220Precise( idFile* fp, int primitiveNum ) const
+{
+	int i;
+	idMapBrushSide* side;
+
+	fp->WriteFloatString( "// brush %d\n{\n", primitiveNum );
+
+	for( i = 0; i < epairs.GetNumKeyVals(); i++ )
+	{
+		fp->WriteFloatString( "  \"%s\" \"%s\"\n", epairs.GetKeyVal( i )->GetKey().c_str(), epairs.GetKeyVal( i )->GetValue().c_str() );
+	}
+
+	for( i = 0; i < GetNumSides(); i++ )
+	{
+		side = GetSide( i );
+		double pts[3][3];
+		side->GetPlanePoints( pts, true );
+
+		fp->WriteFloatString( "( %.17g %.17g %.17g ) ( %.17g %.17g %.17g ) ( %.17g %.17g %.17g )",
+							  pts[0][0], pts[0][1], pts[0][2],
+							  pts[1][0], pts[1][1], pts[1][2],
+							  pts[2][0], pts[2][1], pts[2][2] );
+
+		if( idStr::Icmpn( side->material.c_str(), "textures/", 9 ) == 0 )
+		{
+			fp->WriteFloatString( " %s ", side->material.c_str() + 9 );
+		}
+		else
+		{
+			fp->WriteFloatString( " %s ", side->material.c_str() );
+		}
+
+		fp->WriteFloatString( "[ %.9g %.9g %.9g %.9g ] [ %.9g %.9g %.9g %.9g ] 0 %.9g %.9g 0 0 0\n",
+							  ( double )side->texValve[0][0], ( double )side->texValve[0][1], ( double )side->texValve[0][2], ( double )side->texValve[0][3],
+							  ( double )side->texValve[1][0], ( double )side->texValve[1][1], ( double )side->texValve[1][2], ( double )side->texValve[1][3],
+							  ( double )side->texScale[0], ( double )side->texScale[1] );
+	}
+
+	fp->WriteFloatString( "}\n" );
+
+	return true;
+}
+
+/*
+============
 RB idMapBrush::SetPlanePointsFromWindings
 ============
 */
@@ -1763,6 +1818,12 @@ bool idMapFile::Parse( const char* filename, bool ignoreRegion, bool osPath, boo
 	terrain = NULL;
 	numTerrainEntities = 0;
 	//puncho end
+	// WP-SL2: clear prior sharelocked data before parsing
+	ClearShareData();
+	shareVersion = 0;
+	fileEntityCount = 0;
+	valve220Format = false;
+	gltfFormat = false;
 
 	//puncho start - MP-A5 (K21a): with layers the form served from the highest layer is read, so a mod's .map replaces
 	// a lower layer's .json or glTF; the json > glb > gltf > map order breaks ties inside one layer only
@@ -1984,6 +2045,11 @@ bool idMapFile::Parse( const char* filename, bool ignoreRegion, bool osPath, boo
 		}
 	}
 	//puncho end
+	fileEntityCount = entities.Num();
+
+	// WP-SL2 (C-13): move func_sharechunk and info_shareplace out of entities[] before SetGeometryCRC(),
+	// removeEntities, overrideMaterial, FixDuplicatedNamesInGroupInstances, and the spawn / ordinal loops.
+	ExtractAndValidateShareEntities();
 
 	SetGeometryCRC();
 
@@ -2023,6 +2089,27 @@ bool idMapFile::Parse( const char* filename, bool ignoreRegion, bool osPath, boo
 						{
 							static_cast<idMapPatch*>( mapPrimitive )->SetMaterial( material );
 							break;
+						}
+					}
+				}
+			}
+			// WP-SL2 (A-27): overrideMaterial reaches sharechunk brush sides too so expanded copies match all-unique
+			for( i = 0; i < shareChunks.Num(); i++ )
+			{
+				mapEnt = shareChunks[i].entity;
+				if( mapEnt == NULL )
+				{
+					continue;
+				}
+				for( j = 0; j < mapEnt->GetNumPrimitives(); j++ )
+				{
+					idMapPrimitive* mapPrimitive = mapEnt->GetPrimitive( j );
+					if( mapPrimitive->GetType() == idMapPrimitive::TYPE_BRUSH )
+					{
+						idMapBrush* mapBrush = static_cast<idMapBrush*>( mapPrimitive );
+						for( k = 0; k < mapBrush->GetNumSides(); k++ )
+						{
+							mapBrush->GetSide( k )->SetMaterial( material );
 						}
 					}
 				}
@@ -2178,6 +2265,12 @@ bool idMapFile::Parse( const char* filename, bool ignoreRegion, bool osPath, boo
 	}
 	//puncho end
 
+	// WP-SL2: expand sharelocked placements into worldspawn brushes for compilers that opted in
+	if( expandShare && sharePlaces.Num() > 0 && !HasShareErrors() && entities.Num() > 0 )
+	{
+		ExpandSharePlaces();
+	}
+
 	hasPrimitiveData = true;
 	return true;
 }
@@ -2244,6 +2337,34 @@ void idMapFile::MergePatch( const idMapFile& patch, int layer, bool mergeOnly )
 	int numMerged = 0;
 	int numAppended = 0;
 	int numSkipped = 0;
+	// WP-SL2 (§2.7): a layer patch may never introduce or modify func_sharechunk / info_shareplace
+	for( int sc = 0; sc < patch.shareChunks.Num(); sc++ )
+	{
+		mapPatchEntity_t relightRecord;
+		mapPatchEntity_t& record = mergeOnly ? relightRecord : patchEntities.Alloc();
+		record.layer = layer;
+		record.file = patch.sourceName;
+		record.line = 0;
+		record.entity = -1;
+		record.result = MAP_PATCH_SKIPPED;
+		numSkipped++;
+		patchLog.Append( va( "%s %s: skipped a patch of a func_sharechunk ('%s'): sharelocked chunks are geometry",
+							 layerName, patch.sourceName.c_str(), patch.shareChunks[sc].name.c_str() ) );
+	}
+	for( int sp = 0; sp < patch.sharePlaces.Num(); sp++ )
+	{
+		mapPatchEntity_t relightRecord;
+		mapPatchEntity_t& record = mergeOnly ? relightRecord : patchEntities.Alloc();
+		record.layer = layer;
+		record.file = patch.sourceName;
+		record.line = 0;
+		record.entity = -1;
+		record.result = MAP_PATCH_SKIPPED;
+		numSkipped++;
+		const char* cname = ( sp < patch.sharePlaceRawChunkNames.Num() ) ? patch.sharePlaceRawChunkNames[sp].c_str() : "";
+		patchLog.Append( va( "%s %s: skipped a patch of an info_shareplace (chunk '%s'): sharelocked placements are geometry",
+							 layerName, patch.sourceName.c_str(), cname ) );
+	}
 	for( int i = 0; i < patch.entities.Num(); i++ )
 	{
 		const idMapEntity* extraEnt = patch.entities[i];
@@ -2260,6 +2381,15 @@ void idMapFile::MergePatch( const idMapFile& patch, int layer, bool mergeOnly )
 		record.line = line;
 
 		const idKeyValue* kv = extraEnt->epairs.FindKey( "name" );
+		if( idStr::Icmp( classname, "func_sharechunk" ) == 0 || idStr::Icmp( classname, "info_shareplace" ) == 0 )
+		{
+			numSkipped++;
+			record.entity = -1;
+			record.result = MAP_PATCH_SKIPPED;
+			patchLog.Append( va( "%s %s:%d: skipped a patch of %s (%s): sharelocked entities are geometry", layerName, patch.sourceName.c_str(), line,
+								 classname, kv ? kv->GetValue().c_str() : classname ) );
+			continue;
+		}
 		//puncho start - Phase 2C 2C-2 (WP2.4, TC5): a patch may neither create nor address a func_terrain, nor set a terrain_*
 		// key: the geometry CRC was taken before the merge, without it
 		if( idStr::Icmp( classname, idMapTerrain::CLASSNAME ) == 0 ||
@@ -2520,13 +2650,196 @@ bool idMapFile::Write( const char* fileName, const char* ext, bool fromBasePath 
 		fp->WriteFloatString( "Version %d\n", CURRENT_MAP_VERSION );
 	}
 
+	idList<idMapPrimitive*> heldShare;
 	idList<idMapPrimitive*> held;	//puncho - Phase 2C 2C-2 (E8)
+	HoldSharePrimitives( heldShare );
 	HoldTerrainPrimitives( held );
-	for( i = 0; i < entities.Num(); i++ )
+
+	const bool writingOwnFile = ( !name.IsEmpty() && idStr::Icmp( qpath.c_str(), name.c_str() ) == 0 );
+
+	if( shareChunks.Num() == 0 && sharePlaces.Num() == 0 )
 	{
-		entities[i]->Write( fp, i, valve220Format );
+		for( i = 0; i < entities.Num(); i++ )
+		{
+			entities[i]->Write( fp, i, valve220Format );
+			if( writingOwnFile )
+			{
+				entities[i]->fileNumber = i;
+			}
+		}
+		if( writingOwnFile )
+		{
+			fileEntityCount = entities.Num();
+		}
 	}
+	else
+	{
+		// WP-SL2 (A-28, C-10): write entities, shareChunks and sharePlaces in ascending fileNumber order
+		struct writeOrderItem_t
+		{
+			int sortKey;
+			int kind; // 0 = entity, 1 = shareChunk, 2 = sharePlace
+			int index;
+		};
+		idList<writeOrderItem_t> order;
+		order.Resize( entities.Num() + shareChunks.Num() + sharePlaces.Num() );
+		const int tailBase = INT_MAX / 2;
+		for( i = 0; i < entities.Num(); i++ )
+		{
+			writeOrderItem_t item;
+			item.sortKey = ( entities[i]->fileNumber >= 0 ) ? entities[i]->fileNumber : ( tailBase + i );
+			item.kind = 0;
+			item.index = i;
+			order.Append( item );
+		}
+		for( i = 0; i < shareChunks.Num(); i++ )
+		{
+			writeOrderItem_t item;
+			item.sortKey = ( shareChunks[i].fileNumber >= 0 ) ? shareChunks[i].fileNumber : ( tailBase + entities.Num() + i );
+			item.kind = 1;
+			item.index = i;
+			order.Append( item );
+		}
+		for( i = 0; i < sharePlaces.Num(); i++ )
+		{
+			writeOrderItem_t item;
+			item.sortKey = ( sharePlaces[i].fileNumber >= 0 ) ? sharePlaces[i].fileNumber : ( tailBase + entities.Num() + shareChunks.Num() + i );
+			item.kind = 2;
+			item.index = i;
+			order.Append( item );
+		}
+		std::stable_sort( order.Ptr(), order.Ptr() + order.Num(), []( const writeOrderItem_t& a, const writeOrderItem_t& b )
+		{
+			return a.sortKey < b.sortKey;
+		} );
+
+		auto findExtraEpairs = [&]( int placeIdx ) -> const idDict*
+		{
+			int lo = 0;
+			int hi = sharePlaceExtraEpairs.Num();
+			while( lo < hi )
+			{
+				const int mid = lo + ( hi - lo ) / 2;
+				if( sharePlaceExtraEpairs[mid].placeIndex < placeIdx )
+				{
+					lo = mid + 1;
+				}
+				else
+				{
+					hi = mid;
+				}
+			}
+			if( lo < sharePlaceExtraEpairs.Num() && sharePlaceExtraEpairs[lo].placeIndex == placeIdx )
+			{
+				return &sharePlaceExtraEpairs[lo].epairs;
+			}
+			return NULL;
+		};
+
+		for( int outIdx = 0; outIdx < order.Num(); outIdx++ )
+		{
+			const writeOrderItem_t& item = order[outIdx];
+			if( item.kind == 0 )
+			{
+				entities[item.index]->Write( fp, outIdx, valve220Format );
+				if( writingOwnFile )
+				{
+					entities[item.index]->fileNumber = outIdx;
+				}
+			}
+			else if( item.kind == 1 )
+			{
+				idMapEntity* chunkEnt = shareChunks[item.index].entity;
+				if( chunkEnt != NULL )
+				{
+					if( valve220Format )
+					{
+						// WP-SL2 (Fable m6a): write chunk brushes with WriteValve220Precise so kept double points survive Write()
+						fp->WriteFloatString( "// entity %d\n{\n", outIdx );
+						for( int kv = 0; kv < chunkEnt->epairs.GetNumKeyVals(); kv++ )
+						{
+							fp->WriteFloatString( "\"%s\" \"%s\"\n",
+												  chunkEnt->epairs.GetKeyVal( kv )->GetKey().c_str(),
+												  chunkEnt->epairs.GetKeyVal( kv )->GetValue().c_str() );
+						}
+						for( int p = 0; p < chunkEnt->GetNumPrimitives(); p++ )
+						{
+							idMapPrimitive* mp = chunkEnt->GetPrimitive( p );
+							if( mp->GetType() == idMapPrimitive::TYPE_BRUSH )
+							{
+								static_cast<idMapBrush*>( mp )->WriteValve220Precise( fp, p );
+							}
+						}
+						fp->WriteFloatString( "}\n" );
+					}
+					else
+					{
+						chunkEnt->Write( fp, outIdx, valve220Format );
+					}
+					if( writingOwnFile )
+					{
+						chunkEnt->fileNumber = outIdx;
+					}
+				}
+				if( writingOwnFile )
+				{
+					shareChunks[item.index].fileNumber = outIdx;
+				}
+			}
+			else
+			{
+				const idMapSharePlace& rec = sharePlaces[item.index];
+				idMapEntity placeEnt;
+				const idDict* extras = findExtraEpairs( item.index );
+				if( extras != NULL )
+				{
+					placeEnt.epairs.Copy( *extras );
+				}
+				placeEnt.epairs.Set( "classname", "info_shareplace" );
+				const char* cname = ( rec.chunkIndex >= 0 && rec.chunkIndex < shareChunks.Num() )
+									? shareChunks[rec.chunkIndex].name.c_str()
+									: ( ( item.index < sharePlaceRawChunkNames.Num() ) ? sharePlaceRawChunkNames[item.index].c_str() : "" );
+				if( cname[0] != '\0' )
+				{
+					placeEnt.epairs.Set( "chunk", cname );
+				}
+				// WP-SL2 (Fable m6b): for flagged invalid records, preserve raw unparsed origin/rotation if saved in extras
+				if( ( rec.flags & 1u ) == 0u || placeEnt.epairs.FindKey( "origin" ) == NULL )
+				{
+					idStr orgStr;
+					orgStr.Format( "%.17g %.17g %.17g", rec.origin[0], rec.origin[1], rec.origin[2] );
+					placeEnt.epairs.Set( "origin", orgStr.c_str() );
+				}
+				if( ( rec.flags & 1u ) == 0u || placeEnt.epairs.FindKey( "rotation" ) == NULL )
+				{
+					const bool isIdentity = ( rec.rotation[0] == 1.0 && rec.rotation[1] == 0.0 && rec.rotation[2] == 0.0
+											  && rec.rotation[3] == 0.0 && rec.rotation[4] == 1.0 && rec.rotation[5] == 0.0
+											  && rec.rotation[6] == 0.0 && rec.rotation[7] == 0.0 && rec.rotation[8] == 1.0 );
+					if( !isIdentity )
+					{
+						idStr rotStr;
+						rotStr.Format( "%.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g",
+									   rec.rotation[0], rec.rotation[1], rec.rotation[2],
+									   rec.rotation[3], rec.rotation[4], rec.rotation[5],
+									   rec.rotation[6], rec.rotation[7], rec.rotation[8] );
+						placeEnt.epairs.Set( "rotation", rotStr.c_str() );
+					}
+				}
+				placeEnt.Write( fp, outIdx, valve220Format );
+				if( writingOwnFile )
+				{
+					sharePlaces[item.index].fileNumber = outIdx;
+				}
+			}
+		}
+		if( writingOwnFile )
+		{
+			fileEntityCount = order.Num();
+		}
+	}
+
 	RestoreTerrainPrimitives( held );
+	RestoreSharePrimitives( heldShare );
 
 	idLib::fileSystem->CloseFile( fp );
 
@@ -2572,13 +2885,127 @@ bool idMapFile::WriteJSON( const char* fileName, const char* ext, bool fromBaseP
 	fp->WriteFloatString( "\t\"version\": \"%d\",\n", CURRENT_MAP_VERSION );
 	fp->Printf( "\t\"entities\": \n\t[\n" );
 
+	idList<idMapPrimitive*> heldShare;
 	idList<idMapPrimitive*> held;	//puncho - Phase 2C 2C-2 (E8)
+	HoldSharePrimitives( heldShare );
 	HoldTerrainPrimitives( held );
-	for( i = 0; i < entities.Num(); i++ )
+
+	if( shareChunks.Num() == 0 && sharePlaces.Num() == 0 )
 	{
-		entities[i]->WriteJSON( fp, i, entities.Num() );
+		for( i = 0; i < entities.Num(); i++ )
+		{
+			entities[i]->WriteJSON( fp, i, entities.Num() );
+		}
 	}
+	else
+	{
+		struct writeOrderItem_t
+		{
+			int sortKey;
+			int kind;
+			int index;
+		};
+		idList<writeOrderItem_t> order;
+		order.Resize( entities.Num() + shareChunks.Num() + sharePlaces.Num() );
+		const int tailBase = INT_MAX / 2;
+		for( i = 0; i < entities.Num(); i++ )
+		{
+			writeOrderItem_t item;
+			item.sortKey = ( entities[i]->fileNumber >= 0 ) ? entities[i]->fileNumber : ( tailBase + i );
+			item.kind = 0;
+			item.index = i;
+			order.Append( item );
+		}
+		for( i = 0; i < shareChunks.Num(); i++ )
+		{
+			if( shareChunks[i].entity == NULL )
+			{
+				continue;
+			}
+			writeOrderItem_t item;
+			item.sortKey = ( shareChunks[i].fileNumber >= 0 ) ? shareChunks[i].fileNumber : ( tailBase + entities.Num() + i );
+			item.kind = 1;
+			item.index = i;
+			order.Append( item );
+		}
+		for( i = 0; i < sharePlaces.Num(); i++ )
+		{
+			writeOrderItem_t item;
+			item.sortKey = ( sharePlaces[i].fileNumber >= 0 ) ? sharePlaces[i].fileNumber : ( tailBase + entities.Num() + shareChunks.Num() + i );
+			item.kind = 2;
+			item.index = i;
+			order.Append( item );
+		}
+		std::stable_sort( order.Ptr(), order.Ptr() + order.Num(), []( const writeOrderItem_t& a, const writeOrderItem_t& b )
+		{
+			return a.sortKey < b.sortKey;
+		} );
+
+		for( int outIdx = 0; outIdx < order.Num(); outIdx++ )
+		{
+			const writeOrderItem_t& item = order[outIdx];
+			if( item.kind == 0 )
+			{
+				entities[item.index]->WriteJSON( fp, outIdx, order.Num() );
+			}
+			else if( item.kind == 1 )
+			{
+				shareChunks[item.index].entity->WriteJSON( fp, outIdx, order.Num() );
+			}
+			else
+			{
+				const idMapSharePlace& rec = sharePlaces[item.index];
+				idMapEntity placeEnt;
+				{
+					int lo = 0;
+					int hi = sharePlaceExtraEpairs.Num();
+					while( lo < hi )
+					{
+						const int mid = lo + ( hi - lo ) / 2;
+						if( sharePlaceExtraEpairs[mid].placeIndex < item.index ) { lo = mid + 1; }
+						else { hi = mid; }
+					}
+					if( lo < sharePlaceExtraEpairs.Num() && sharePlaceExtraEpairs[lo].placeIndex == item.index )
+					{
+						placeEnt.epairs.Copy( sharePlaceExtraEpairs[lo].epairs );
+					}
+				}
+				placeEnt.epairs.Set( "classname", "info_shareplace" );
+				const char* cname = ( rec.chunkIndex >= 0 && rec.chunkIndex < shareChunks.Num() )
+									? shareChunks[rec.chunkIndex].name.c_str()
+									: ( ( item.index < sharePlaceRawChunkNames.Num() ) ? sharePlaceRawChunkNames[item.index].c_str() : "" );
+				if( cname[0] != '\0' )
+				{
+					placeEnt.epairs.Set( "chunk", cname );
+				}
+				if( ( rec.flags & 1u ) == 0u || placeEnt.epairs.FindKey( "origin" ) == NULL )
+				{
+					idStr orgStr;
+					orgStr.Format( "%.17g %.17g %.17g", rec.origin[0], rec.origin[1], rec.origin[2] );
+					placeEnt.epairs.Set( "origin", orgStr.c_str() );
+				}
+				if( ( rec.flags & 1u ) == 0u || placeEnt.epairs.FindKey( "rotation" ) == NULL )
+				{
+					const bool isIdentity = ( rec.rotation[0] == 1.0 && rec.rotation[1] == 0.0 && rec.rotation[2] == 0.0
+											  && rec.rotation[3] == 0.0 && rec.rotation[4] == 1.0 && rec.rotation[5] == 0.0
+											  && rec.rotation[6] == 0.0 && rec.rotation[7] == 0.0 && rec.rotation[8] == 1.0 );
+					if( !isIdentity )
+					{
+						idStr rotStr;
+						rotStr.Format( "%.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g",
+									   rec.rotation[0], rec.rotation[1], rec.rotation[2],
+									   rec.rotation[3], rec.rotation[4], rec.rotation[5],
+									   rec.rotation[6], rec.rotation[7], rec.rotation[8] );
+						placeEnt.epairs.Set( "rotation", rotStr.c_str() );
+					}
+				}
+				placeEnt.WriteJSON( fp, outIdx, order.Num() );
+			}
+		}
+	}
+
 	RestoreTerrainPrimitives( held );
+	RestoreSharePrimitives( heldShare );
 
 	fp->Printf( "\t]\n" );
 	fp->Printf( "}\n" );
@@ -2644,6 +3071,12 @@ bool idMapFile::WriteDiff( const idMapFile* otherMap, const char* fileName, cons
 	for( i = 1; i < otherMap->entities.Num(); i++ )
 	{
 		idMapEntity* otherEnt = otherMap->entities[i];
+		// WP-SL2 (C-10): never write func_sharechunk or info_shareplace into _extra_ents.map
+		const char* otherClass = otherEnt->epairs.GetString( "classname" );
+		if( idStr::Icmp( otherClass, "func_sharechunk" ) == 0 || idStr::Icmp( otherClass, "info_shareplace" ) == 0 )
+		{
+			continue;
+		}
 
 		idDict epairs;
 
@@ -2898,6 +3331,64 @@ void idMapFile::SetGeometryCRC()
 		}
 	}
 
+	// WP-SL2: hash sharechunk brushes identically to entity brushes
+	for( i = 0; i < shareChunks.Num(); i++ )
+	{
+		geometryCRC ^= shareChunks[i].geometryCRC;
+	}
+
+	// WP-SL2 (§2.6, C-9, Fable m5): order-sensitive CRC32 over share recipe version, chunk (name, geometryCRC) pairs,
+	// and all placement records. Maps with zero shareChunks and zero sharePlaces keep their exact bit-identical geometryCRC.
+	if( shareChunks.Num() > 0 || sharePlaces.Num() > 0 )
+	{
+		unsigned int shareCrc;
+		CRC32_InitChecksum( shareCrc );
+		const int ver = LittleLong( MAP_SHARE_VERSION );
+		CRC32_UpdateChecksum( shareCrc, &ver, sizeof( ver ) );
+		const int numChunks = LittleLong( shareChunks.Num() );
+		CRC32_UpdateChecksum( shareCrc, &numChunks, sizeof( numChunks ) );
+		for( i = 0; i < shareChunks.Num(); i++ )
+		{
+			const char* chName = shareChunks[i].name.c_str();
+			CRC32_UpdateChecksum( shareCrc, chName, ( int )strlen( chName ) + 1 );
+			const unsigned int chCrc = LittleLong( static_cast<int>( shareChunks[i].geometryCRC ) );
+			CRC32_UpdateChecksum( shareCrc, &chCrc, sizeof( chCrc ) );
+		}
+		const int numPlaces = LittleLong( sharePlaces.Num() );
+		CRC32_UpdateChecksum( shareCrc, &numPlaces, sizeof( numPlaces ) );
+		auto updateCanonDouble = [&]( double d )
+		{
+			if( d == 0.0 )
+			{
+				d = 0.0;
+			}
+			uint64 bits = 0;
+			memcpy( &bits, &d, sizeof( bits ) );
+			const unsigned int lo = LittleLong( static_cast<unsigned int>( bits & 0xFFFFFFFFULL ) );
+			const unsigned int hi = LittleLong( static_cast<unsigned int>( ( bits >> 32 ) & 0xFFFFFFFFULL ) );
+			CRC32_UpdateChecksum( shareCrc, &lo, sizeof( lo ) );
+			CRC32_UpdateChecksum( shareCrc, &hi, sizeof( hi ) );
+		};
+		for( i = 0; i < sharePlaces.Num(); i++ )
+		{
+			const idMapSharePlace& rec = sharePlaces[i];
+			const char* cname = ( rec.chunkIndex >= 0 && rec.chunkIndex < shareChunks.Num() )
+								? shareChunks[rec.chunkIndex].name.c_str()
+								: ( ( i < sharePlaceRawChunkNames.Num() ) ? sharePlaceRawChunkNames[i].c_str() : "" );
+			CRC32_UpdateChecksum( shareCrc, cname, ( int )strlen( cname ) + 1 );
+			for( int k = 0; k < 3; k++ )
+			{
+				updateCanonDouble( rec.origin[k] );
+			}
+			for( int k = 0; k < 9; k++ )
+			{
+				updateCanonDouble( rec.rotation[k] );
+			}
+		}
+		CRC32_FinishChecksum( shareCrc );
+		geometryCRC ^= shareCrc;
+	}
+
 	//puncho start - Phase 2C 2C-2 (2C README section 3): the cache identity of a map with terrain takes TERRAIN_FOLD_VERSION
 	// and terrain_xsplit, so a .cm or .aas folded under another rule is refused. Once per map: a map without func_terrain
 	// keeps its CRC
@@ -2916,6 +3407,7 @@ idMapFile::~idMapFile
 */
 idMapFile::~idMapFile()
 {
+	ClearShareData();
 	entities.DeleteContents( true );
 	delete terrain;
 }
@@ -3017,6 +3509,537 @@ void idMapFile::RestoreTerrainPrimitives( idList<idMapPrimitive*>& held )
 }
 //puncho end
 
+/*
+===============
+WP-SL2: idMapFile sharelocked prefabs methods & helpers
+===============
+*/
+void idMapFile::SetExpandShare( bool expand )
+{
+	expandShare = expand;
+}
+
+bool idMapFile::GetExpandShare() const
+{
+	return expandShare;
+}
+
+int idMapFile::GetNumShareChunks() const
+{
+	return shareChunks.Num();
+}
+
+const idMapShareChunk& idMapFile::GetShareChunk( int i ) const
+{
+	return shareChunks[i];
+}
+
+int idMapFile::FindShareChunk( const char* chunkName ) const
+{
+	if( chunkName == NULL || chunkName[0] == '\0' )
+	{
+		return -1;
+	}
+	const int hashKey = shareChunkHash.GenerateKey( chunkName, false );
+	for( int i = shareChunkHash.First( hashKey ); i != -1; i = shareChunkHash.Next( i ) )
+	{
+		if( shareChunks[i].name.Icmp( chunkName ) == 0 )
+		{
+			return i;
+		}
+	}
+	return -1;
+}
+
+int idMapFile::GetNumSharePlaces() const
+{
+	return sharePlaces.Num();
+}
+
+const idMapSharePlace& idMapFile::GetSharePlace( int i ) const
+{
+	return sharePlaces[i];
+}
+
+bool idMapFile::HasShareErrors() const
+{
+	return shareErrors.Num() > 0;
+}
+
+const idStrList& idMapFile::GetShareErrors() const
+{
+	return shareErrors;
+}
+
+int idMapFile::GetShareVersion() const
+{
+	return shareVersion;
+}
+
+int idMapFile::FindSharePlaceByFileNumber( int fileNum ) const
+{
+	if( fileNum < 0 || sharePlaces.Num() == 0 )
+	{
+		return -1;
+	}
+	// sharePlaces are populated in strictly ascending fileNumber order
+	int lo = 0;
+	int hi = sharePlaces.Num() - 1;
+	while( lo <= hi )
+	{
+		const int mid = lo + ( hi - lo ) / 2;
+		const int cur = sharePlaces[mid].fileNumber;
+		if( cur == fileNum )
+		{
+			return mid;
+		}
+		if( cur < fileNum )
+		{
+			lo = mid + 1;
+		}
+		else
+		{
+			hi = mid - 1;
+		}
+	}
+	return -1;
+}
+
+int idMapFile::FindShareChunkByFileNumber( int fileNum ) const
+{
+	if( fileNum < 0 )
+	{
+		return -1;
+	}
+	for( int i = 0; i < shareChunks.Num(); i++ )
+	{
+		if( shareChunks[i].fileNumber == fileNum )
+		{
+			return i;
+		}
+	}
+	return -1;
+}
+
+int idMapFile::GetFileEntityCount() const
+{
+	return ( fileEntityCount >= entities.Num() ) ? fileEntityCount : entities.Num();
+}
+
+void idMapFile::ClearShareData()
+{
+	for( int i = 0; i < shareChunks.Num(); i++ )
+	{
+		delete shareChunks[i].entity;
+		shareChunks[i].entity = NULL;
+	}
+	shareChunks.Clear();
+	shareChunkHash.Clear();
+	sharePlaces.Clear();
+	sharePlaceRawChunkNames.Clear();
+	sharePlaceExtraEpairs.Clear();
+	shareErrors.Clear();
+}
+
+void idMapFile::ExtractAndValidateShareEntities()
+{
+	if( entities.Num() == 0 )
+	{
+		return;
+	}
+
+	// Check worldspawn "share_version" key
+	const idKeyValue* svKv = entities[0]->epairs.FindKey( "share_version" );
+	if( svKv != NULL )
+	{
+		const char* s = svKv->GetValue().c_str();
+		char* end = NULL;
+		const long parsed = std::strtol( s, &end, 10 );
+		bool ok = ( end != s );
+		while( ok && *end != '\0' )
+		{
+			if( !isspace( static_cast<unsigned char>( *end ) ) )
+			{
+				ok = false;
+			}
+			end++;
+		}
+		if( !ok || parsed < 1 || parsed > MAP_SHARE_VERSION )
+		{
+			shareVersion = ok ? static_cast<int>( parsed ) : -1;
+			idStr err;
+			err.Format( "worldspawn: unsupported share_version '%s' (supported: 1..%d)", s, MAP_SHARE_VERSION );
+			shareErrors.Append( err );
+			idLib::Warning( "map share: %s", err.c_str() );
+		}
+		else
+		{
+			shareVersion = static_cast<int>( parsed );
+		}
+	}
+
+	const bool hasEntityLines = ( entityLines.Num() == entities.Num() );
+	idList<idMapEntity*> placeEntities;
+
+	// Pass 1: separate func_sharechunk and info_shareplace out of entities[]
+	int kept = 0;
+	for( int i = 0; i < entities.Num(); i++ )
+	{
+		idMapEntity* ent = entities[i];
+		const char* cls = ( i > 0 ) ? ent->epairs.GetString( "classname" ) : "";
+
+		if( i > 0 && idStr::Icmp( cls, "func_sharechunk" ) == 0 )
+		{
+			const int chunkIdx = shareChunks.Num();
+			idMapShareChunk& chunk = shareChunks.Alloc();
+			chunk.fileNumber = ent->fileNumber;
+			chunk.entity = ent;
+			chunk.name = ent->epairs.GetString( "name" );
+			chunk.geometryCRC = 0;
+
+			if( chunk.name.IsEmpty() )
+			{
+				idStr err;
+				err.Format( "entity %d (func_sharechunk): missing or empty 'name' key", chunk.fileNumber );
+				shareErrors.Append( err );
+				idLib::Warning( "map share: %s", err.c_str() );
+			}
+			else if( FindShareChunk( chunk.name.c_str() ) >= 0 )
+			{
+				idStr err;
+				err.Format( "entity %d (func_sharechunk): duplicate chunk name '%s'", chunk.fileNumber, chunk.name.c_str() );
+				shareErrors.Append( err );
+				idLib::Warning( "map share: %s", err.c_str() );
+			}
+			else
+			{
+				const int hashKey = shareChunkHash.GenerateKey( chunk.name.c_str(), false );
+				shareChunkHash.Add( hashKey, chunkIdx );
+			}
+
+			// Validate that chunk holds only Valve 220 brushes, and normalize any non-zero entity origin
+			// to vec3_origin so dmap, MapShare_ExpandBrush, CM, and AASBuild share identical raw chunk coordinates.
+			for( int p = 0; p < ent->GetNumPrimitives(); p++ )
+			{
+				idMapPrimitive* prim = ent->GetPrimitive( p );
+				if( prim->GetType() != idMapPrimitive::TYPE_BRUSH )
+				{
+					idStr err;
+					err.Format( "entity %d (func_sharechunk '%s') primitive %d: only brush primitives are supported (found type %d)",
+								chunk.fileNumber, chunk.name.c_str(), p, prim->GetType() );
+					shareErrors.Append( err );
+					idLib::Warning( "map share: %s", err.c_str() );
+					continue;
+				}
+				idMapBrush* brush = static_cast<idMapBrush*>( prim );
+				for( int s = 0; s < brush->GetNumSides(); s++ )
+				{
+					idMapBrushSide* side = brush->GetSide( s );
+					if( side->GetProjectionType() != idMapBrushSide::PROJECTION_VALVE220 )
+					{
+						idStr err;
+						err.Format( "entity %d (func_sharechunk '%s') brush %d side %d: non-Valve220 brush side not supported",
+									chunk.fileNumber, chunk.name.c_str(), p, s );
+						shareErrors.Append( err );
+						idLib::Warning( "map share: %s", err.c_str() );
+						break;
+					}
+					if( side->GetOrigin() != vec3_origin )
+					{
+						double ptsDbl[3][3];
+						side->GetPlanePoints( ptsDbl, true );
+						idVec3 ptsFloat[3] = { side->planepts[0], side->planepts[1], side->planepts[2] };
+						float valve[2][4];
+						for( int axis = 0; axis < 2; axis++ )
+						{
+							for( int comp = 0; comp < 4; comp++ )
+							{
+								valve[axis][comp] = side->texValve[axis][comp];
+							}
+						}
+						float scale[2] = { side->texScale[0], side->texScale[1] };
+						idStr matCopy = side->GetMaterial();
+						side->ClearPlanePointsDouble();
+						side->SetValve220( ptsFloat, ptsDbl, vec3_origin, matCopy.c_str(), valve, scale );
+					}
+				}
+			}
+			chunk.geometryCRC = ent->GetGeometryCRC();
+			continue;
+		}
+
+		if( i > 0 && idStr::Icmp( cls, "info_shareplace" ) == 0 )
+		{
+			placeEntities.Append( ent );
+			continue;
+		}
+
+		entities[kept] = ent;
+		if( hasEntityLines )
+		{
+			entityLines[kept] = entityLines[i];
+		}
+		kept++;
+	}
+
+	entities.SetNum( kept );
+	if( hasEntityLines )
+	{
+		entityLines.SetNum( kept );
+	}
+
+	// Pass 2: validate and convert info_shareplace entities into compact idMapSharePlace records
+	if( placeEntities.Num() > 0 )
+	{
+		sharePlaces.SetGranularity( 1024 );
+		sharePlaceRawChunkNames.SetGranularity( 1024 );
+	}
+
+	for( int i = 0; i < placeEntities.Num(); i++ )
+	{
+		idMapEntity* ent = placeEntities[i];
+		idMapSharePlace& place = sharePlaces.Alloc();
+		place.fileNumber = ent->fileNumber;
+
+		idStr& rawChunk = sharePlaceRawChunkNames.Alloc();
+		rawChunk = ent->epairs.GetString( "chunk" );
+
+		if( rawChunk.IsEmpty() )
+		{
+			place.chunkIndex = -1;
+			place.flags |= 1u;
+			idStr err;
+			err.Format( "entity %d (info_shareplace): missing 'chunk' key", place.fileNumber );
+			shareErrors.Append( err );
+			idLib::Warning( "map share: %s", err.c_str() );
+		}
+		else
+		{
+			place.chunkIndex = FindShareChunk( rawChunk.c_str() );
+			if( place.chunkIndex < 0 )
+			{
+				place.flags |= 1u;
+				idStr err;
+				err.Format( "entity %d (info_shareplace): unknown chunk '%s'", place.fileNumber, rawChunk.c_str() );
+				shareErrors.Append( err );
+				idLib::Warning( "map share: %s", err.c_str() );
+			}
+		}
+
+		static constexpr double kMaxShareOriginCoord = ( double )MAX_WORLD_COORD * 4.0;
+		bool originInvalid = false;
+		bool rotationInvalid = false;
+
+		const idKeyValue* orgKv = ent->epairs.FindKey( "origin" );
+		if( orgKv != NULL )
+		{
+			if( !MapShare_ParseDoubles( orgKv->GetValue().c_str(), place.origin, 3 ) )
+			{
+				place.flags |= 1u;
+				originInvalid = true;
+				idStr err;
+				err.Format( "entity %d (info_shareplace): invalid origin '%s'", place.fileNumber, orgKv->GetValue().c_str() );
+				shareErrors.Append( err );
+				idLib::Warning( "map share: %s", err.c_str() );
+			}
+			else
+			{
+				for( int k = 0; k < 3; k++ )
+				{
+					if( place.origin[k] == 0.0 )
+					{
+						place.origin[k] = 0.0;
+					}
+					if( std::fabs( place.origin[k] ) > kMaxShareOriginCoord )
+					{
+						place.flags |= 1u;
+						originInvalid = true;
+						idStr err;
+						err.Format( "entity %d (info_shareplace): origin[%d]=%g exceeds world coordinate bound (%.0f)",
+									place.fileNumber, k, place.origin[k], kMaxShareOriginCoord );
+						shareErrors.Append( err );
+						idLib::Warning( "map share: %s", err.c_str() );
+					}
+				}
+			}
+		}
+
+		const idKeyValue* rotKv = ent->epairs.FindKey( "rotation" );
+		if( rotKv != NULL )
+		{
+			if( !MapShare_ParseDoubles( rotKv->GetValue().c_str(), place.rotation, 9 ) )
+			{
+				place.flags |= 1u;
+				rotationInvalid = true;
+				idStr err;
+				err.Format( "entity %d (info_shareplace): invalid rotation '%s'", place.fileNumber, rotKv->GetValue().c_str() );
+				shareErrors.Append( err );
+				idLib::Warning( "map share: %s", err.c_str() );
+			}
+			else
+			{
+				for( int k = 0; k < 9; k++ )
+				{
+					if( place.rotation[k] == 0.0 )
+					{
+						place.rotation[k] = 0.0;
+					}
+				}
+				double maxErr = 0.0;
+				double det = 0.0;
+				if( !MapShare_CheckRigid( place.rotation, &maxErr, &det ) )
+				{
+					place.flags |= 1u;
+					rotationInvalid = true;
+					idStr err;
+					err.Format( "entity %d (info_shareplace): non-rigid rotation (maxErr=%g, det=%g)", place.fileNumber, maxErr, det );
+					shareErrors.Append( err );
+					idLib::Warning( "map share: %s", err.c_str() );
+				}
+			}
+		}
+
+		// Preserve non-canonical editor epairs (e.g. _tb_group, _tb_layer, name) for lossless Write()/WriteJSON(),
+		// plus raw origin/rotation strings on flagged invalid records (Fable m6b).
+		const int numKv = ent->epairs.GetNumKeyVals();
+		sharePlaceExtraEpairs_t* extra = NULL;
+		for( int kvIdx = 0; kvIdx < numKv; kvIdx++ )
+		{
+			const idKeyValue* kv = ent->epairs.GetKeyVal( kvIdx );
+			const char* key = kv->GetKey().c_str();
+			if( idStr::Icmp( key, "classname" ) == 0 ||
+				idStr::Icmp( key, "chunk" ) == 0 ||
+				( idStr::Icmp( key, "origin" ) == 0 && !originInvalid ) ||
+				( idStr::Icmp( key, "rotation" ) == 0 && !rotationInvalid ) )
+			{
+				continue;
+			}
+			if( extra == NULL )
+			{
+				extra = &sharePlaceExtraEpairs.Alloc();
+				extra->placeIndex = i;
+			}
+			extra->epairs.Set( key, kv->GetValue().c_str() );
+		}
+
+		delete ent;
+	}
+}
+
+void idMapFile::ExpandSharePlaces()
+{
+	if( entities.Num() == 0 || sharePlaces.Num() == 0 )
+	{
+		return;
+	}
+
+	int totalExpanded = 0;
+	for( int r = 0; r < sharePlaces.Num(); r++ )
+	{
+		const idMapSharePlace& rec = sharePlaces[r];
+		if( ( rec.flags & 1u ) != 0 || rec.chunkIndex < 0 || rec.chunkIndex >= shareChunks.Num() )
+		{
+			continue;
+		}
+		const idMapEntity* chunkEnt = shareChunks[rec.chunkIndex].entity;
+		if( chunkEnt != NULL )
+		{
+			totalExpanded += chunkEnt->GetNumPrimitives();
+		}
+	}
+
+	if( totalExpanded <= 0 )
+	{
+		return;
+	}
+
+	idList<idMapPrimitive*, TAG_IDLIB_LIST_MAP>& worldPrims = entities[0]->primitives;
+	worldPrims.Resize( worldPrims.Num() + totalExpanded );
+
+	for( int r = 0; r < sharePlaces.Num(); r++ )
+	{
+		const idMapSharePlace& rec = sharePlaces[r];
+		if( ( rec.flags & 1u ) != 0 || rec.chunkIndex < 0 || rec.chunkIndex >= shareChunks.Num() )
+		{
+			continue;
+		}
+		const idMapEntity* chunkEnt = shareChunks[rec.chunkIndex].entity;
+		if( chunkEnt == NULL )
+		{
+			continue;
+		}
+		for( int p = 0; p < chunkEnt->GetNumPrimitives(); p++ )
+		{
+			const idMapPrimitive* srcPrim = chunkEnt->GetPrimitive( p );
+			if( srcPrim->GetType() != idMapPrimitive::TYPE_BRUSH )
+			{
+				continue;
+			}
+			idMapBrush* expanded = new( TAG_IDLIB ) idMapBrush();
+			if( MapShare_ExpandBrush( *static_cast<const idMapBrush*>( srcPrim ), rec, *expanded, r, p ) )
+			{
+				worldPrims.Append( expanded );
+			}
+			else
+			{
+				delete expanded;
+			}
+		}
+	}
+}
+
+void idMapFile::HoldSharePrimitives( idList<idMapPrimitive*>& held )
+{
+	held.Clear();
+	if( entities.Num() == 0 )
+	{
+		return;
+	}
+	idList<idMapPrimitive*, TAG_IDLIB_LIST_MAP>& list = entities[0]->primitives;
+	bool hasAny = false;
+	for( int i = 0; i < list.Num(); i++ )
+	{
+		if( list[i]->GetShareRecord() >= 0 )
+		{
+			hasAny = true;
+			break;
+		}
+	}
+	if( !hasAny )
+	{
+		return;
+	}
+	held.SetNum( list.Num() );
+	for( int i = 0; i < list.Num(); i++ )
+	{
+		held[i] = list[i];
+	}
+	int kept = 0;
+	for( int i = 0; i < held.Num(); i++ )
+	{
+		if( held[i]->GetShareRecord() < 0 )
+		{
+			list[kept++] = held[i];
+		}
+	}
+	list.SetNum( kept );
+}
+
+void idMapFile::RestoreSharePrimitives( idList<idMapPrimitive*>& held )
+{
+	if( held.Num() == 0 || entities.Num() == 0 )
+	{
+		return;
+	}
+	idList<idMapPrimitive*, TAG_IDLIB_LIST_MAP>& list = entities[0]->primitives;
+	list.SetNum( held.Num() );
+	for( int i = 0; i < held.Num(); i++ )
+	{
+		list[i] = held[i];
+	}
+	held.Clear();
+}
+
 //puncho start - content check (P1-A3a, K37)
 /*
 ===============
@@ -3101,6 +4124,18 @@ idMapFile::AddEntity
 */
 int idMapFile::AddEntity( idMapEntity* mapEnt )
 {
+	if( fileEntityCount < entities.Num() )
+	{
+		fileEntityCount = entities.Num();
+	}
+	if( mapEnt->fileNumber < 0 )
+	{
+		mapEnt->fileNumber = fileEntityCount++;
+	}
+	else if( mapEnt->fileNumber >= fileEntityCount )
+	{
+		fileEntityCount = mapEnt->fileNumber + 1;
+	}
 	int ret = entities.Append( mapEnt );
 	return ret;
 }
@@ -3227,7 +4262,9 @@ idMapFile::RemoveAllEntities
 */
 void idMapFile::RemoveAllEntities()
 {
+	ClearShareData();
 	entities.DeleteContents( true );
+	fileEntityCount = 0;
 	hasPrimitiveData = false;
 }
 
@@ -3242,6 +4279,13 @@ void idMapFile::RemovePrimitiveData()
 	{
 		idMapEntity* ent = entities[i];
 		ent->RemovePrimitiveData();
+	}
+	for( int i = 0; i < shareChunks.Num(); i++ )
+	{
+		if( shareChunks[i].entity != NULL )
+		{
+			shareChunks[i].entity->RemovePrimitiveData();
+		}
 	}
 	hasPrimitiveData = false;
 }

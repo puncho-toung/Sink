@@ -44,12 +44,17 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 
 #include "CollisionModel_local.h"
 
-static constexpr uint16_t CM_UBC_FORMAT_VERSION    = 2u;
-static constexpr uint32_t CM_UBC_MODEL_FLAG_CONVEX = 1u << 0;
+static constexpr uint16_t CM_UBC_FORMAT_VERSION           = 2u;
+static constexpr uint32_t CM_UBC_MODEL_FLAG_CONVEX        = 1u << 0;
+static constexpr uint32_t CM_UBC_MODEL_FLAG_SHARE_STAMPED = 1u << 1;
+static constexpr uint32_t CM_UBC_KNOWN_MODEL_FLAGS        = CM_UBC_MODEL_FLAG_CONVEX | CM_UBC_MODEL_FLAG_SHARE_STAMPED;
 
-static constexpr char     CM_UBC_ASSET_MAP[5]      = "CMBF";
-static constexpr char     CM_UBC_ASSET_MODEL[5]    = "CMBM";
-static constexpr uint32_t CM_UBC_LEGACY_BCM_MAGIC  = 0x424F0064u;
+static constexpr char     CM_UBC_ASSET_MAP[5]             = "CMBF";
+static constexpr char     CM_UBC_ASSET_MODEL[5]           = "CMBM";
+static constexpr char     CM_UBC_SEC_CMSH[5]              = "CMSH";
+static constexpr uint32_t CM_UBC_LEGACY_BCM_MAGIC         = 0x424F0064u;
+
+struct cmShareEncodeInput_t;
 
 extern idCVar cm_writeBinary;
 extern idCVar cm_binaryVerify;
@@ -183,7 +188,8 @@ bool WriteUbcCollisionModelsToWriter( idBinContainerWriter& writer,
 									  int64_t sourceTimestamp,
 									  uint64_t sourceLength,
 									  uint64_t* outContentHash64 = NULL,
-									  idStr* outError = NULL );
+									  idStr* outError = NULL,
+									  const cmShareEncodeInput_t* shareInput = NULL );
 
 bool WriteUbcCollisionFile( const char* relPath,
 							const char* basePath,
@@ -195,7 +201,8 @@ bool WriteUbcCollisionFile( const char* relPath,
 							int64_t sourceTimestamp,
 							uint64_t sourceLength,
 							bool durableSync,
-							idStr* outError = NULL );
+							idStr* outError = NULL,
+							const cmShareEncodeInput_t* shareInput = NULL );
 
 bool WriteUbcCollisionToMemory( idFile_Memory* targetMemFile,
 								const char assetType[4],
@@ -205,7 +212,8 @@ bool WriteUbcCollisionToMemory( idFile_Memory* targetMemFile,
 								bool fromSourceCache,
 								int64_t sourceTimestamp,
 								uint64_t sourceLength,
-								idStr* outError = NULL );
+								idStr* outError = NULL,
+								const cmShareEncodeInput_t* shareInput = NULL );
 
 bool LoadUbcCollisionFromReader( const idBinContainerReader& reader,
 								 const char expectedAssetType[4],

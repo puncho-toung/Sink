@@ -696,6 +696,51 @@ public:
 	};
 	idList<causticSurface_t, TAG_RENDER>		causticSurfaces;
 	// ---- END WP-J16 ----
+
+	// ---- WP-SL5: brush sharelocks ('SHRL') & Candidate (B) area stamping ----
+	struct shareChunk_t
+	{
+		idStr		modelName;
+	};
+	struct sharePlace_t
+	{
+		int32_t		chunkIndex = -1;
+		uint32_t	flags = 0u;
+		int32_t		areaNum = -1;
+		double		origin[3] = { 0.0, 0.0, 0.0 };
+		double		rotation[9] = { 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0 };
+	};
+	struct shareAreaBounds_t
+	{
+		int32_t		areaNum = -1;
+		idBounds	bounds;
+		shareAreaBounds_t() { bounds.Clear(); }
+	};
+	struct shareAreaStats_t
+	{
+		int			areaNum = -1;
+		int			copies = 0;
+		int			surfaces = 0;
+		int			verts = 0;
+		int			indexes = 0;
+		size_t		bytes = 0;
+	};
+
+	idList<shareChunk_t, TAG_RENDER>			shareChunks;
+	idList<sharePlace_t, TAG_RENDER>			sharePlaces;
+	idList<shareAreaBounds_t, TAG_RENDER>		shareAreaBounds;
+	bool										shareStamped = false;
+	int											shareStampedCopies = 0;
+	int											shareStampedSurfaces = 0;
+	int											shareStampedVerts = 0;
+	size_t										shareStampedBytes = 0;
+	idList<shareAreaStats_t, TAG_RENDER>		shareAreaStats;
+
+	void					ParseSharePlaces( idLexer* src );
+	void					StampSharePlaces( bool registerNewAreaModels = true );
+	bool					IsBprocReferencedModel( const idRenderModel* model ) const;
+	void					TrackBprocStampedTri( srfTriangles_t* tri );
+	// ---- END WP-SL5 ----
 };
 
 // if an entity / light combination has been evaluated and found to not genrate any surfaces or shadows,

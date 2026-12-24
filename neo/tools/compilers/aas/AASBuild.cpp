@@ -535,6 +535,36 @@ int idAASBuild::ContentsForAAS( int contents )
 static idCVar aas_mapPointsDouble( "aas_mapPointsDouble", "1", CVAR_TOOL | CVAR_BOOL, "1 = a Valve 220 side whose map points float does not hold takes its plane from the points as the map's text has them (the parser keeps them in double), rounded once, and its plane kept in double (aas_brushWindingsDouble) from them too; 0 = the planes from the points rounded to float, as in v0001.7l" );
 //puncho end
 
+// WP-SL6 (C-16): per-(chunk, primitive) chunk-local brush cut-source cache built once per chunk brush
+struct aasShareChunkBrushCacheEntry_t
+{
+	bool			built;
+	bool			valid;
+	idVec3			parseOrigin;
+	idBounds		fileBounds;
+	idVec3			fileCentroid;
+	idList<idPlane>	filePlanes;
+
+	aasShareChunkBrushCacheEntry_t() : built( false ), valid( false ), parseOrigin( vec3_origin ), fileCentroid( vec3_origin )
+	{
+		fileBounds.Clear();
+	}
+};
+
+static idList< idList< aasShareChunkBrushCacheEntry_t > > aasShareChunkCache;
+
+struct aasScopedShareChunkCache_t
+{
+	aasScopedShareChunkCache_t()
+	{
+		aasShareChunkCache.Clear();
+	}
+	~aasScopedShareChunkCache_t()
+	{
+		aasShareChunkCache.Clear();
+	}
+};
+
 /*
 ============
 idAASBuild::AddBrushForMapBrush
@@ -615,24 +645,134 @@ idBrushList idAASBuild::AddBrushesForMapBrush( const idMapBrush* mapBrush, const
 	// planes in the file's coordinates (the brush is still at them, less the origin the parser took off)
 	if( aasCutSources )
 	{
-		const idVec3 parseOrigin = mapBrush->GetNumSides() > 0 ? mapBrush->GetSide( 0 )->GetOrigin() : vec3_origin;
-		const idBounds fileBounds( brush->GetBounds()[0] + parseOrigin, brush->GetBounds()[1] + parseOrigin );
-		idList<idVec3> corners;	// the corners of its sides' polygons, for the centroid
-		for( i = 0; i < brush->GetNumSides(); i++ )
+		bool handledShare = false;
+		const int shareRecIdx = mapBrush->GetShareRecord();
+		if( shareRecIdx >= 0 && brushMapFile != NULL && shareRecIdx < brushMapFile->GetNumSharePlaces() )
 		{
-			const idWinding* w = brush->GetSide( i )->GetWinding();
-			for( int j = 0; w && j < w->GetNumPoints(); j++ )
+			// WP-SL6 (C-16): bounds, centroid and side planes in the chunk's own coordinates (built once per chunk brush),
+			// paired with the placement record's rigid transform (t, R).
+			const idMapSharePlace& rec = brushMapFile->GetSharePlace( shareRecIdx );
+			const int chunkIdx = rec.chunkIndex;
+			const int srcIdx = mapBrush->GetShareSource();
+			if( chunkIdx >= 0 && chunkIdx < brushMapFile->GetNumShareChunks() )
 			{
-				corners.Append( ( *w )[j].ToVec3() + parseOrigin );
+				const idMapEntity* chunkEnt = brushMapFile->GetShareChunk( chunkIdx ).entity;
+				if( chunkEnt != NULL && srcIdx >= 0 && srcIdx < chunkEnt->GetNumPrimitives() )
+				{
+					if( aasShareChunkCache.Num() < brushMapFile->GetNumShareChunks() )
+					{
+						aasShareChunkCache.SetNum( brushMapFile->GetNumShareChunks() );
+					}
+					idList< aasShareChunkBrushCacheEntry_t >& chunkCache = aasShareChunkCache[chunkIdx];
+					if( chunkCache.Num() < chunkEnt->GetNumPrimitives() )
+					{
+						chunkCache.SetNum( chunkEnt->GetNumPrimitives() );
+					}
+					aasShareChunkBrushCacheEntry_t& entry = chunkCache[srcIdx];
+					if( !entry.built )
+					{
+						entry.built = true;
+						entry.valid = false;
+						const idMapPrimitive* srcPrim = chunkEnt->GetPrimitive( srcIdx );
+						if( srcPrim != NULL && srcPrim->GetType() == idMapPrimitive::TYPE_BRUSH )
+						{
+							const idMapBrush* srcBrush = static_cast<const idMapBrush*>( srcPrim );
+							idList<idBrushSide*> chunkSideList;
+							for( i = 0; i < srcBrush->GetNumSides(); i++ )
+							{
+								const idMapBrushSide* srcSide = srcBrush->GetSide( i );
+								idPlane srcPlane = srcSide->GetPlane();
+								srcPlane.FixDegeneracies( DEGENERATE_DIST_EPSILON );
+								idDPlane srcDPlane;
+								bool hasSrcPlane = false;
+								if( srcSide->GetProjectionType() == idMapBrushSide::PROJECTION_VALVE220 )
+								{
+									double pts[3][3];
+									srcSide->GetPlanePoints( pts, aas_mapPointsDouble.GetBool() );
+									hasSrcPlane = worldFrame.PlaneFromPointsDouble( pts, srcSide->GetOrigin(), srcPlane, srcDPlane );
+								}
+								if( hasSrcPlane && aas_mapPointsDouble.GetBool() && srcSide->HasPlanePointsDouble() )
+								{
+									srcPlane = srcDPlane.ToPlane();
+									srcPlane.FixDegeneracies( DEGENERATE_DIST_EPSILON );
+								}
+								chunkSideList.Append( new idBrushSide( srcPlane, -1 ) );
+								if( aas_brushWindingsDouble.GetBool() && hasSrcPlane )
+								{
+									chunkSideList[chunkSideList.Num() - 1]->SetDPlane( srcDPlane );
+								}
+							}
+							idBrush chunkBrush;
+							chunkBrush.SetContents( contents );
+							if( chunkBrush.FromSides( chunkSideList ) )
+							{
+								entry.parseOrigin = srcBrush->GetNumSides() > 0 ? srcBrush->GetSide( 0 )->GetOrigin() : vec3_origin;
+								entry.fileBounds = idBounds( chunkBrush.GetBounds()[0] + entry.parseOrigin, chunkBrush.GetBounds()[1] + entry.parseOrigin );
+								idList<idVec3> corners;
+								for( i = 0; i < chunkBrush.GetNumSides(); i++ )
+								{
+									const idWinding* w = chunkBrush.GetSide( i )->GetWinding();
+									for( int j = 0; w && j < w->GetNumPoints(); j++ )
+									{
+										corners.Append( ( *w )[j].ToVec3() + entry.parseOrigin );
+									}
+								}
+								entry.fileCentroid = CutCentroid( corners );
+								entry.filePlanes.SetNum( chunkBrush.GetNumSides() );
+								for( i = 0; i < chunkBrush.GetNumSides(); i++ )
+								{
+									idPlane fp = chunkBrush.GetSide( i )->GetPlane();
+									fp.TranslateSelf( entry.parseOrigin );
+									entry.filePlanes[i] = fp;
+								}
+								entry.valid = true;
+							}
+						}
+					}
+
+					if( entry.valid && entry.filePlanes.Num() == brush->GetNumSides() )
+					{
+						const idVec3 recOrigin( ( float )rec.origin[0], ( float )rec.origin[1], ( float )rec.origin[2] );
+						const idMat3 recMat3(
+							( float )rec.rotation[0], ( float )rec.rotation[1], ( float )rec.rotation[2],
+							( float )rec.rotation[3], ( float )rec.rotation[4], ( float )rec.rotation[5],
+							( float )rec.rotation[6], ( float )rec.rotation[7], ( float )rec.rotation[8] );
+						const int prim = aasCutSources->AddPrim( AASCUTPRIM_BRUSH, entityNum, primitiveNum, entry.filePlanes.Num(),
+											 entry.fileBounds, entry.fileCentroid,
+											 aasCutSources->AddXform( entry.parseOrigin, recOrigin, recMat3 ) );
+						for( i = 0; i < brush->GetNumSides(); i++ )
+						{
+							brush->GetSide( i )->SetCutSource( aasCutSources->Add( AASCUT_SIDE, prim, i, entry.filePlanes[i] ) );
+						}
+					}
+					// WP-SL6 (Fable m10): never fall back to recording world-space coordinates under the share
+					// record's identity if chunk-space FromSides failed or plane counts diverged.
+					handledShare = true;
+				}
 			}
 		}
-		const int prim = aasCutSources->AddPrim( cutTerrain ? AASCUTPRIM_TERRAIN : AASCUTPRIM_BRUSH, entityNum, primitiveNum, mapBrush->GetNumSides(),
-							 fileBounds, CutCentroid( corners ), aasCutSources->AddXform( parseOrigin, origin, axis ) );
-		for( i = 0; i < brush->GetNumSides(); i++ )
+
+		if( !handledShare )
 		{
-			idPlane filePlane = brush->GetSide( i )->GetPlane();
-			filePlane.TranslateSelf( parseOrigin );
-			brush->GetSide( i )->SetCutSource( aasCutSources->Add( cutTerrain ? AASCUT_TERRAIN : AASCUT_SIDE, prim, i, filePlane ) );
+			const idVec3 parseOrigin = mapBrush->GetNumSides() > 0 ? mapBrush->GetSide( 0 )->GetOrigin() : vec3_origin;
+			const idBounds fileBounds( brush->GetBounds()[0] + parseOrigin, brush->GetBounds()[1] + parseOrigin );
+			idList<idVec3> corners;	// the corners of its sides' polygons, for the centroid
+			for( i = 0; i < brush->GetNumSides(); i++ )
+			{
+				const idWinding* w = brush->GetSide( i )->GetWinding();
+				for( int j = 0; w && j < w->GetNumPoints(); j++ )
+				{
+					corners.Append( ( *w )[j].ToVec3() + parseOrigin );
+				}
+			}
+			const int prim = aasCutSources->AddPrim( cutTerrain ? AASCUTPRIM_TERRAIN : AASCUTPRIM_BRUSH, entityNum, primitiveNum, mapBrush->GetNumSides(),
+								 fileBounds, CutCentroid( corners ), aasCutSources->AddXform( parseOrigin, origin, axis ) );
+			for( i = 0; i < brush->GetNumSides(); i++ )
+			{
+				idPlane filePlane = brush->GetSide( i )->GetPlane();
+				filePlane.TranslateSelf( parseOrigin );
+				brush->GetSide( i )->SetCutSource( aasCutSources->Add( cutTerrain ? AASCUT_TERRAIN : AASCUT_SIDE, prim, i, filePlane ) );
+			}
 		}
 	}
 	//puncho end
@@ -1018,6 +1158,22 @@ idStr idAASBuild::EditorEntityName( int fileEntity ) const
 			const char* name = ent->epairs.GetString( "name" );
 			return name[0] ? idStr( va( " '%s'", name ) ) : idStr();
 		}
+	}
+	// WP-SL2 / WP-SL6 (A-28): resolve info_shareplace / func_sharechunk file numbers
+	const int placeIdx = brushMapFile->FindSharePlaceByFileNumber( fileEntity );
+	if( placeIdx >= 0 )
+	{
+		const idMapSharePlace& rec = brushMapFile->GetSharePlace( placeIdx );
+		const char* cname = ( rec.chunkIndex >= 0 && rec.chunkIndex < brushMapFile->GetNumShareChunks() )
+							? brushMapFile->GetShareChunk( rec.chunkIndex ).name.c_str()
+							: "<unknown>";
+		return idStr( va( " 'info_shareplace #%d (%s)'", placeIdx, cname ) );
+	}
+	const int chunkIdx = brushMapFile->FindShareChunkByFileNumber( fileEntity );
+	if( chunkIdx >= 0 )
+	{
+		const idMapShareChunk& chunk = brushMapFile->GetShareChunk( chunkIdx );
+		return idStr( va( " 'func_sharechunk %s'", chunk.name.c_str() ) );
 	}
 	return idStr();
 }
@@ -2068,6 +2224,7 @@ idBrushList idAASBuild::AddBrushesForMapFile( const idMapFile* mapFile, idBrushL
 
 	common->Printf( "[Brush Load]\n" );
 
+	aasScopedShareChunkCache_t shareCacheGuard;	// WP-SL6 (C-16): build each chunk brush once, free on exit
 	brushMapFile = mapFile;	//puncho - Phase 2C H3
 	brushList = AddBrushesForMapEntity( mapFile->GetEntity( 0 ), 0, brushList );
 
@@ -2226,11 +2383,22 @@ aasBuildResult_t idAASBuild::Build( const idStr& fileName, const idAASSettings* 
 	terrainSettings.numWorkers = dmap_terrainWorkers.GetInteger();
 	mapFile->SetFoldTerrain( true, &terrainSettings );
 	//puncho end
+	mapFile->SetExpandShare( true );	// WP-SL6: expand sharelocked placements into worldspawn brushes
 	if( !mapFile->Parse( name ) )
 	{
 		delete mapFile;
 		common->Error( "Couldn't load map file: '%s'", name.c_str() );
 		return AAS_BUILD_SKIPPED;
+	}
+	if( mapFile->HasShareErrors() )
+	{
+		const idStrList& errs = mapFile->GetShareErrors();
+		for( int e = 0; e < errs.Num(); e++ )
+		{
+			common->Warning( "AAS share error: %s", errs[e].c_str() );
+		}
+		delete mapFile;
+		return AAS_BUILD_REFUSED;
 	}
 	Dmap_TerrainReport( mapFile, false );	//puncho - Phase 2C 2C-2 (WP2.6)
 
@@ -2763,11 +2931,28 @@ aasBuildResult_t idAASBuild::BuildReachability( const idStr& fileName, const idA
 	name.SetFileExtension( "map" );
 
 	mapFile = new idMapFile;
+	// WP-SL6 (§2.7 item 4): keep BuildReachability's parse flags aligned with Build()
+	terrainFoldSettings_t terrainSettings;
+	terrainSettings.materialTest = CM_TerrainMaterialTest;
+	terrainSettings.selfTest = false;
+	terrainSettings.numWorkers = dmap_terrainWorkers.GetInteger();
+	mapFile->SetFoldTerrain( true, &terrainSettings );
+	mapFile->SetExpandShare( true );
 	if( !mapFile->Parse( name ) )
 	{
 		delete mapFile;
 		common->Error( "Couldn't load map file: '%s'", name.c_str() );
 		return AAS_BUILD_SKIPPED;
+	}
+	if( mapFile->HasShareErrors() )
+	{
+		const idStrList& errs = mapFile->GetShareErrors();
+		for( int e = 0; e < errs.Num(); e++ )
+		{
+			common->Warning( "AAS share error: %s", errs[e].c_str() );
+		}
+		delete mapFile;
+		return AAS_BUILD_REFUSED;
 	}
 
 	file = new idAASFileLocal();

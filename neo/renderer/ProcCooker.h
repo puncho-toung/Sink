@@ -87,14 +87,13 @@ inline constexpr char BPRC_SEC_MOCG[5] = "MOCG";
 inline constexpr char BPRC_SEC_EMIS[5] = "EMIS";
 inline constexpr char BPRC_SEC_DECL[5] = "DECL";
 
-// Pre-reserved for WP-SL5 (baked static shadow light-linking / shadow volumes).
-// CRITICAL: When WP-SL5 lands, 'SHRL' MUST carry UBC_SEC_FLAG_REQUIRED so pre-WP-SL5
+// WP-SL5: brush sharelocks section ('SHRL') carries UBC_SEC_FLAG_REQUIRED so pre-WP-SL5
 // builds reject 'SHRL' containers cleanly via ValidateRequiredSections().
-// DO NOT include 'SHRL' or 'SHAD' in ValidateRequiredSections' allowlist in WP-BC2.
+// 'SHAD' remains pre-reserved and excluded from ValidateRequiredSections' allowlist.
 inline constexpr char BPRC_SEC_SHRL[5] = "SHRL";
 inline constexpr char BPRC_SEC_SHAD[5] = "SHAD";
 
-inline constexpr int BPRC_KNOWN_SECTION_COUNT = 13;
+inline constexpr int BPRC_KNOWN_SECTION_COUNT = 14;
 
 // ubcHeader_t::assetFlags (identical between direct maps/*.proc and derived generated/*.bproc)
 inline constexpr uint32_t BPRC_ASSET_FLAG_AREA_TANGENTS = ( 1u << 0 );
@@ -102,7 +101,16 @@ inline constexpr uint32_t BPRC_ASSET_FLAG_SIL_REMAP     = ( 1u << 1 );
 inline constexpr uint32_t BPRC_ASSET_FLAG_HAS_MOC       = ( 1u << 2 );
 inline constexpr uint32_t BPRC_ASSET_FLAG_HAS_EMIS      = ( 1u << 3 );
 inline constexpr uint32_t BPRC_ASSET_FLAG_HAS_DECAL     = ( 1u << 4 );
-inline constexpr uint32_t BPRC_KNOWN_ASSET_FLAGS        = 0x0000001Fu;
+inline constexpr uint32_t BPRC_ASSET_FLAG_HAS_SHARELOCK = ( 1u << 5 );
+inline constexpr uint32_t BPRC_KNOWN_ASSET_FLAGS        = 0x0000003Fu;
+
+// WP-SL5: sharelock placement flags and 'SHRL' wire constants
+inline constexpr uint32_t BPRC_SHRL_VERSION                 = 1u;
+inline constexpr uint32_t PROC_SHARE_PLACE_EMITTED_IN_WORLD = ( 1u << 0 );
+inline constexpr uint32_t PROC_SHARE_PLACE_NO_AREA          = ( 1u << 1 );
+inline constexpr uint32_t PROC_SHARE_PLACE_NOTHING_TO_DRAW  = ( 1u << 2 );
+inline constexpr uint32_t BPRC_KNOWN_SHARE_PLACE_FLAGS      =
+	PROC_SHARE_PLACE_EMITTED_IN_WORLD | PROC_SHARE_PLACE_NO_AREA | PROC_SHARE_PLACE_NOTHING_TO_DRAW;
 
 // bprocDiskModel_t::flags
 inline constexpr uint32_t BPRC_MODEL_FLAG_WORLD_AREA       = ( 1u << 0 );
@@ -322,6 +330,39 @@ struct bprocDiskDecalProj_t
 static_assert( sizeof( bprocDiskDecalProj_t ) == 112 );
 static_assert( std::is_trivially_copyable_v< bprocDiskDecalProj_t > );
 
+// WP-SL5: 'SHRL' section wire structs (zero padding holes, 8-byte aligned before doubles)
+// Layout: bprocShrlHead_t, bprocStringRef_t[numChunks], bprocDiskSharePlace_t[numPlaces], bprocDiskShareAreaBounds_t[numAreaBounds]
+struct bprocShrlHead_t
+{
+	uint32_t version;               //  0..3   must be BPRC_SHRL_VERSION (1)
+	uint32_t numChunks;             //  4..7
+	uint32_t numPlaces;             //  8..11
+	uint32_t numAreaBounds;         // 12..15
+};
+static_assert( sizeof( bprocShrlHead_t ) == 16 );
+static_assert( std::is_trivially_copyable_v< bprocShrlHead_t > );
+
+struct bprocDiskSharePlace_t
+{
+	int32_t  chunkIndex;            //   0..3
+	uint32_t flags;                 //   4..7  PROC_SHARE_PLACE_*
+	int32_t  areaNum;               //   8..11 >= 0 for single-area shared copy, -1 otherwise
+	uint32_t pad;                   //  12..15 must be 0
+	double   origin[3];             //  16..39 exact IEEE-754 float64
+	double   rotation[9];           //  40..111 row-major 3x3 exact IEEE-754 float64
+};
+static_assert( sizeof( bprocDiskSharePlace_t ) == 112 );
+static_assert( std::is_trivially_copyable_v< bprocDiskSharePlace_t > );
+
+struct bprocDiskShareAreaBounds_t
+{
+	int32_t  areaNum;               //  0..3
+	float    mins[3];               //  4..15
+	float    maxs[3];               // 16..27
+};
+static_assert( sizeof( bprocDiskShareAreaBounds_t ) == 28 );
+static_assert( std::is_trivially_copyable_v< bprocDiskShareAreaBounds_t > );
+
 // Wire-compatibility checks for zero-copy bulk arrays
 static_assert( sizeof( idDrawVert ) == 32 );
 static_assert( sizeof( idVec4 ) == 16 );
@@ -382,6 +423,26 @@ struct procDecalProjInput_t
 	std::vector<idVec2i> fallbackSurfaces;
 };
 
+struct procShareChunk_t
+{
+	idStr modelName;
+};
+
+struct procSharePlace_t
+{
+	int32_t  chunkIndex;
+	uint32_t flags;
+	int32_t  areaNum;		// >= 0 for single-area shared copy, -1 otherwise
+	double   origin[3];
+	double   rotation[9];	// row-major 3x3 matching idMapSharePlace
+};
+
+struct procShareAreaBounds_t
+{
+	int32_t  areaNum;
+	idBounds bounds;		// exact visible-hull union of world + copy drawn faces in this area (C-22)
+};
+
 struct procCookInput_t
 {
 	uint32_t                              procSourceVersion = 5u;
@@ -392,6 +453,9 @@ struct procCookInput_t
 	std::vector<bprocDiskNode_t>          nodes;
 	std::vector<procEmissivePanelInput_t> emissivePanels;
 	std::vector<procDecalProjInput_t>     decalProjs;
+	std::vector<procShareChunk_t>         shareChunks;
+	std::vector<procSharePlace_t>         sharePlaces;
+	std::vector<procShareAreaBounds_t>    shareAreaBounds;
 };
 
 struct procCookedModel_t
@@ -418,6 +482,9 @@ struct procCookedWorld_t
 	std::vector<bprocDiskNode_t>          nodes;
 	std::vector<procEmissivePanelInput_t> emissivePanels;
 	std::vector<procDecalProjInput_t>     decalProjs;
+	std::vector<procShareChunk_t>         shareChunks;
+	std::vector<procSharePlace_t>         sharePlaces;
+	std::vector<procShareAreaBounds_t>    shareAreaBounds;
 	bool                                  ownsModels = true;
 
 	procCookedWorld_t() = default;
@@ -452,6 +519,27 @@ uint64_t Proc_ComputeStructureCompileId( uint32_t numPortalAreas,
 										 const bprocDiskNode_t* nodes,
 										 uint32_t numNodes );
 
+// Computes BPRC container contentHash64. When hasShrl is false, returns baseCompileId unchanged
+// (byte-identical to pre-WP-SL5 BPRC v2); when hasShrl is true, folds 'SHRL' payload deterministically.
+uint64_t Proc_ComputeBprocContentHash64( uint64_t baseCompileId,
+										 bool hasShrl,
+										 const bprocShrlHead_t* shrlHead,
+										 const char* const* chunkNames,
+										 const bprocDiskSharePlace_t* places,
+										 const bprocDiskShareAreaBounds_t* areaBounds );
+
+// Validates and decodes a BPRC 'SHRL' section payload against STRT and effective portal area count.
+bool Proc_ValidateAndReadShrlSection( const byte* shrlPtr,
+									  uint64_t shrlSize,
+									  const byte* strtPtr,
+									  uint64_t strtSize,
+									  uint32_t effectiveAreas,
+									  bprocShrlHead_t& outHead,
+									  std::vector<procShareChunk_t>& outChunks,
+									  std::vector<procSharePlace_t>& outPlaces,
+									  std::vector<procShareAreaBounds_t>& outAreaBounds,
+									  idStr* outError = NULL );
+
 // Deterministic FNV-64a over r_useSilRemap, r_areaTangents, sizeof(triIndex_t), sizeof(idDrawVert),
 // and each material name (incl. NUL) + 8-bit cook-affecting material flags mask in 'MATS' order.
 uint32_t Proc_MaterialCookFlagsMask( const idMaterial* mat );
@@ -460,7 +548,7 @@ uint64_t Proc_ComputeCookRecipeHash64( const char* const* materialNames,
 									   bool useSilRemap,
 									   bool areaTangents );
 
-// Exact 13-entry WP-BC2 known-section allowlist (explicitly excludes 'SHRL' and 'SHAD').
+// Exact 14-entry WP-SL5 known-section allowlist (includes 'SHRL', excludes 'SHAD').
 const char* const* Proc_GetKnownSectionFourCCs( int& outCount );
 
 // Validates node planes finiteness, child index bounds (and area bounds when numPortalAreas >= 0),

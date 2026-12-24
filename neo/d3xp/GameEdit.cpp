@@ -1854,10 +1854,26 @@ bool idGameEdit::MapCommitSpeaker( const dleMapCommit_t& c, const dleSpeakerHand
 		return false;
 	}
 
+	// WP-SL2 (A-25, Gate SL2-F): locate a loaded entity by its .map file block number (func_sharechunk / info_shareplace
+	// blocks leave map->entities[] at parse, shifting compacted indices relative to file block ordinals).
+	auto findByFileNumber = [map]( int fileOrdinal ) -> idMapEntity*
+	{
+		for( int i = 0; i < map->GetNumEntities(); i++ )
+		{
+			idMapEntity* e = map->GetEntity( i );
+			const int fn = e->GetFileNumber();
+			if( ( fn >= 0 ? fn : i ) == fileOrdinal )
+			{
+				return e;
+			}
+		}
+		return NULL;
+	};
+
 	idMapEntity* mapEnt = NULL;
 	if( c.append )
 	{
-		if( c.ordinal == map->GetNumEntities() )
+		if( c.ordinal == map->GetFileEntityCount() )
 		{
 			if( map->FindEntity( c.name.c_str() ) != NULL )
 			{
@@ -1868,25 +1884,25 @@ bool idGameEdit::MapCommitSpeaker( const dleMapCommit_t& c, const dleSpeakerHand
 			mapEnt->epairs = c.keys;
 			map->AddEntity( mapEnt );
 		}
-		else if( c.ordinal >= 0 && c.ordinal < map->GetNumEntities() )
+		else if( ( mapEnt = findByFileNumber( c.ordinal ) ) != NULL )
 		{
-			mapEnt = map->GetEntity( c.ordinal );
+			// already appended by an earlier reconcile attempt
 		}
 		else
 		{
-			why.Format( "the loaded map holds %d entities and the file held %d before the append: reload the map",
-						map->GetNumEntities(), c.ordinal );
+			why.Format( "the loaded map holds %d file entity blocks and the file held %d before the append: reload the map",
+						map->GetFileEntityCount(), c.ordinal );
 			return false;
 		}
 	}
 	else
 	{
-		if( c.ordinal < 0 || c.ordinal >= map->GetNumEntities() )
+		mapEnt = findByFileNumber( c.ordinal );
+		if( mapEnt == NULL )
 		{
-			why.Format( "the loaded map has no entity %d: reload the map", c.ordinal );
+			why.Format( "the loaded map has no entity at file block %d: reload the map", c.ordinal );
 			return false;
 		}
-		mapEnt = map->GetEntity( c.ordinal );
 
 		// the block before the write, or after an earlier attempt applied the record
 		idBounds nearBounds( c.fromOrigin );

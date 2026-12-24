@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 #define __MAPFILE_H__
 #include "gltfProperties.h"
 #include "MapTerrain.h"	//puncho - Phase 2C 2C-2 (WP2.3): the terrain fold seam
+#include "MapShare.h"	// WP-SL2: sharelocked prefabs (func_sharechunk / info_shareplace)
 
 /*
 ===============================================================================
@@ -94,11 +95,27 @@ public:
 		filePrimitive = primitive;
 	}
 	//puncho end
+	// WP-SL2: provenance for brushes expanded from an info_shareplace (-1 for ordinary primitives)
+	int						GetShareRecord() const
+	{
+		return shareRecord;
+	}
+	int						GetShareSource() const
+	{
+		return shareSource;
+	}
+	void					SetShareProvenance( int rec, int src )
+	{
+		shareRecord = rec;
+		shareSource = src;
+	}
 
 protected:
 	int						type;
 	int						fileEntity = -1;	//puncho - Phase 2C H3
 	int						filePrimitive = -1;	//puncho - Phase 2C H3
+	int						shareRecord = -1;	// WP-SL2
+	int						shareSource = -1;	// WP-SL2
 };
 
 
@@ -278,6 +295,7 @@ public:
 	static idMapBrush* 		ParseValve220( idLexer& src, const idVec3& origin ); // RB
 	bool					Write( idFile* fp, int primitiveNum, const idVec3& origin ) const;
 	bool					WriteValve220( idFile* fp, int primitiveNum, const idVec3& origin ) const; // RB
+	bool					WriteValve220Precise( idFile* fp, int primitiveNum ) const; // WP-SL2: 17-digit double points for mapShareExpand
 
 	// returns an origin brush with the size of (2, 2, 2) by default
 	// so we can center the brush on a grid size of 1 in TrenchBroom
@@ -753,6 +771,21 @@ public:
 	bool					GetTerrainSideRole( int worldPrimitive, int side, int& role, int& flags ) const;
 	//puncho end
 
+	// WP-SL2: sharelocked prefabs (func_sharechunk / info_shareplace)
+	void					SetExpandShare( bool expand );
+	bool					GetExpandShare() const;
+	int						GetNumShareChunks() const;
+	const idMapShareChunk&	GetShareChunk( int i ) const;
+	int						FindShareChunk( const char* name ) const;
+	int						GetNumSharePlaces() const;
+	const idMapSharePlace&	GetSharePlace( int i ) const;
+	bool					HasShareErrors() const;
+	const idStrList&		GetShareErrors() const;
+	int						GetShareVersion() const;
+	int						FindSharePlaceByFileNumber( int fileNum ) const;
+	int						FindShareChunkByFileNumber( int fileNum ) const;
+	int						GetFileEntityCount() const;
+
 protected:
 	int						version;
 	ID_TIME_T					fileTime;
@@ -781,6 +814,21 @@ protected:
 	int						relightMode;		// TRACK J ( WP-J22 ): SetRelightMode
 	ID_TIME_T				relightFileTime;	// TRACK J ( WP-J22 ): the merged relight patch's time, for NeedsReload
 	bool					RelightWanted() const;	// TRACK J ( WP-J22 ): relightMode, else g_relight
+	// WP-SL2: sharelocked prefabs
+	struct sharePlaceExtraEpairs_t
+	{
+		int					placeIndex;
+		idDict				epairs;
+	};
+	bool					expandShare;
+	int						shareVersion;
+	int						fileEntityCount;
+	idList<idMapShareChunk>	shareChunks;
+	idHashIndex				shareChunkHash;
+	idList<idMapSharePlace>	sharePlaces;
+	idList<idStr>			sharePlaceRawChunkNames;
+	idList<sharePlaceExtraEpairs_t> sharePlaceExtraEpairs;
+	idStrList				shareErrors;
 
 private:
 	void					SetGeometryCRC();
@@ -788,6 +836,12 @@ private:
 	void					HoldTerrainPrimitives( idList<idMapPrimitive*>& held );
 	void					RestoreTerrainPrimitives( idList<idMapPrimitive*>& held );
 	//puncho end
+	// WP-SL2: sharelocked prefabs helpers
+	void					ClearShareData();
+	void					ExtractAndValidateShareEntities();
+	void					ExpandSharePlaces();
+	void					HoldSharePrimitives( idList<idMapPrimitive*>& held );
+	void					RestoreSharePrimitives( idList<idMapPrimitive*>& held );
 	bool					LoadLayerSource( idLexer& src, const char* fileName, idList<char>& text );	//puncho - MP-A5 (K41)
 	void					MergePatch( const idMapFile& patch, int layer, bool mergeOnly = false );	//puncho - MP-A5 (K41, K41b); TRACK J ( WP-J22 ): mergeOnly
 	const char*				GetUniqueEntityName( const char* classname ) const; // RB
@@ -815,6 +869,9 @@ ID_INLINE idMapFile::idMapFile()
 	relightSkipped = 0;
 	relightMode = -1;
 	relightFileTime = 0;
+	expandShare = false;
+	shareVersion = 0;
+	fileEntityCount = 0;
 }
 
 #endif /* !__MAPFILE_H__ */

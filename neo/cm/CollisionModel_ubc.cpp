@@ -27,6 +27,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 #pragma hdrstop
 
 #include "CollisionModel_ubc.h"
+#include "CollisionModel_share.h"
 #include "../framework/BinaryContainer.h"
 #include "../idlib/hashing/FNV64.h"
 
@@ -53,9 +54,10 @@ idCVar cm_binaryVerify( "cm_binaryVerify", "0", CVAR_SYSTEM | CVAR_BOOL,
 namespace
 {
 
-static constexpr uint16_t CM_UBC_SECTION_VERSION = 1u;
-static constexpr uint32_t CM_UBC_MAX_BRUSH_PLANES = ( uint32_t )CM_MAX_BRUSH_PLANES;
-static constexpr int      CM_UBC_CORE_SECTION_COUNT = 12;
+static constexpr uint16_t CM_UBC_SECTION_VERSION     = 1u;
+static constexpr uint32_t CM_UBC_MAX_BRUSH_PLANES    = ( uint32_t )CM_MAX_BRUSH_PLANES;
+static constexpr int      CM_UBC_CORE_SECTION_COUNT  = 12;
+static constexpr int      CM_UBC_KNOWN_SECTION_COUNT = 13;
 
 enum cmUbcSectionId_t
 {
@@ -77,6 +79,13 @@ static const char* const kCmUbcCoreFourCCs[ CM_UBC_CORE_SECTION_COUNT ] =
 {
 	"MODL", "STRT", "MATS", "VERT", "EDGE", "POLY",
 	"PEDG", "BRSH", "BPLN", "NODE", "PREF", "BREF"
+};
+
+static const char* const kCmUbcKnownFourCCs[ CM_UBC_KNOWN_SECTION_COUNT ] =
+{
+	"MODL", "STRT", "MATS", "VERT", "EDGE", "POLY",
+	"PEDG", "BRSH", "BPLN", "NODE", "PREF", "BREF",
+	CM_UBC_SEC_CMSH
 };
 
 void SetErrorFmt( idStr* outError, const char* fmt, ... )
@@ -477,7 +486,8 @@ bool WriteUbcCollisionModelsToWriter( idBinContainerWriter& writer,
 									  int64_t sourceTimestamp,
 									  uint64_t sourceLength,
 									  uint64_t* outContentHash64,
-									  idStr* outError )
+									  idStr* outError,
+									  const cmShareEncodeInput_t* shareInput )
 {
 	if( outError != NULL )
 	{
@@ -602,6 +612,10 @@ bool WriteUbcCollisionModelsToWriter( idBinContainerWriter& writer,
 	std::unordered_map<const cm_brush_t*, uint32_t>  brushIndexMap;
 	std::vector<const cm_node_t*>                    nodeWalkStack;
 
+	const bool emitCmsh = ( !isCmbm && modelCount > 0 && shareInput != NULL &&
+							!shareInput->chunks.empty() && !shareInput->records.empty() );
+	cmShareEncodedModel_t encodedShare;
+
 	for( int m = 0; m < modelCount; ++m )
 	{
 		const cm_model_t* model = modelArray[ m ];
@@ -638,10 +652,14 @@ bool WriteUbcCollisionModelsToWriter( idBinContainerWriter& writer,
 		desc.nameOffset = nameRef.nameOffset;
 		desc.nameLength = nameRef.nameLength;
 
-		// Vertices
-		if( ( size_t )model->numVertices > ( size_t )UINT32_MAX - vertVec.size() )
+		// Collect unique polygons & brushes in canonical pre-order (OQ-B4 order)
+		if( !CollectModelPrimitives( model->node, modelPolys, polyIndexMap, modelBrushes, brushIndexMap, outError ) )
 		{
-			SetErrorFmt( outError, "total vertex count exceeds UINT32_MAX" );
+			return false;
+		}
+		if( model->numVertices == 0 && !modelPolys.empty() )
+		{
+			SetErrorFmt( outError, "model[%d] has polygons with numVertices=0", m );
 			return false;
 		}
 		if( model->numVertices > 0 && model->vertices == NULL )
@@ -649,48 +667,70 @@ bool WriteUbcCollisionModelsToWriter( idBinContainerWriter& writer,
 			SetErrorFmt( outError, "model[%d] has numVertices=%d with NULL vertices", m, model->numVertices );
 			return false;
 		}
-		desc.firstVertex = ( uint32_t )vertVec.size();
-		desc.numVertices = ( uint32_t )model->numVertices;
-		for( int i = 0; i < model->numVertices; ++i )
-		{
-			cmUbcVertex_t v;
-			v.p[ 0 ] = model->vertices[ i ].p[ 0 ];
-			v.p[ 1 ] = model->vertices[ i ].p[ 1 ];
-			v.p[ 2 ] = model->vertices[ i ].p[ 2 ];
-			vertVec.push_back( v );
-		}
-
-		// Edges
-		if( ( size_t )model->numEdges > ( size_t )UINT32_MAX - edgeVec.size() )
-		{
-			SetErrorFmt( outError, "total edge count exceeds UINT32_MAX" );
-			return false;
-		}
 		if( model->numEdges > 0 && model->edges == NULL )
 		{
 			SetErrorFmt( outError, "model[%d] has numEdges=%d with NULL edges", m, model->numEdges );
 			return false;
 		}
-		desc.firstEdge = ( uint32_t )edgeVec.size();
-		desc.numEdges  = ( uint32_t )model->numEdges;
-		for( int i = 0; i < model->numEdges; ++i )
+
+		const bool isShareModel0 = ( m == 0 && emitCmsh );
+		if( isShareModel0 )
 		{
-			const cm_edge_t& srcE = model->edges[ i ];
+			if( !CM_ShareEncodeModel0( model, modelPolys, modelBrushes, mapFileCRC, *shareInput,
+									   addMaterial, encodedShare, outError ) )
+			{
+				return false;
+			}
+			desc.flags |= CM_UBC_MODEL_FLAG_SHARE_STAMPED;
+		}
+
+		// Vertices (full for ordinary models; base subset only for 'CMSH' model 0)
+		const size_t emitVertCount = isShareModel0 ? encodedShare.baseVertIndices.size() : ( size_t )model->numVertices;
+		if( emitVertCount > ( size_t )UINT32_MAX - vertVec.size() )
+		{
+			SetErrorFmt( outError, "total vertex count exceeds UINT32_MAX" );
+			return false;
+		}
+		desc.firstVertex = ( uint32_t )vertVec.size();
+		desc.numVertices = ( uint32_t )emitVertCount;
+		for( size_t idx = 0; idx < emitVertCount; ++idx )
+		{
+			const uint32_t vi = isShareModel0 ? encodedShare.baseVertIndices[ idx ] : ( uint32_t )idx;
+			cmUbcVertex_t v;
+			v.p[ 0 ] = model->vertices[ vi ].p[ 0 ];
+			v.p[ 1 ] = model->vertices[ vi ].p[ 1 ];
+			v.p[ 2 ] = model->vertices[ vi ].p[ 2 ];
+			vertVec.push_back( v );
+		}
+
+		// Edges (full for ordinary models; base subset only for 'CMSH' model 0)
+		const size_t emitEdgeCount = isShareModel0 ? encodedShare.baseEdgeIndices.size() : ( size_t )model->numEdges;
+		if( emitEdgeCount > ( size_t )UINT32_MAX - edgeVec.size() )
+		{
+			SetErrorFmt( outError, "total edge count exceeds UINT32_MAX" );
+			return false;
+		}
+		desc.firstEdge = ( uint32_t )edgeVec.size();
+		desc.numEdges  = ( uint32_t )emitEdgeCount;
+		for( size_t idx = 0; idx < emitEdgeCount; ++idx )
+		{
+			const uint32_t ei = isShareModel0 ? encodedShare.baseEdgeIndices[ idx ] : ( uint32_t )idx;
+			const cm_edge_t& srcE = model->edges[ ei ];
 			if( model->numVertices > 0 )
 			{
 				if( srcE.vertexNum[ 0 ] < 0 || srcE.vertexNum[ 0 ] >= model->numVertices ||
 					srcE.vertexNum[ 1 ] < 0 || srcE.vertexNum[ 1 ] >= model->numVertices )
 				{
-					SetErrorFmt( outError, "model[%d] edge[%d] vertexNum (%d,%d) OOB for numVertices=%d",
-								 m, i, srcE.vertexNum[ 0 ], srcE.vertexNum[ 1 ], model->numVertices );
+					SetErrorFmt( outError, "model[%d] edge[%u] vertexNum (%d,%d) OOB for numVertices=%d",
+								 m, ( unsigned int )ei, srcE.vertexNum[ 0 ], srcE.vertexNum[ 1 ], model->numVertices );
 					return false;
 				}
 			}
-			else if( !( model->numEdges == 1 && i == 0 &&
+			else if( !( model->numEdges == 1 && ei == 0u &&
 						srcE.vertexNum[ 0 ] == 0 && srcE.vertexNum[ 1 ] == 0 &&
 						srcE.internal == 0 && srcE.numUsers == 0 ) )
 			{
-				SetErrorFmt( outError, "model[%d] has non-dummy edge[%d] with numVertices=0", m, i );
+				SetErrorFmt( outError, "model[%d] has non-dummy edge[%u] with numVertices=0", m, ( unsigned int )ei );
 				return false;
 			}
 			cmUbcEdge_t e;
@@ -704,34 +744,25 @@ bool WriteUbcCollisionModelsToWriter( idBinContainerWriter& writer,
 			edgeVec.push_back( e );
 		}
 
-		// Collect unique polygons & brushes in canonical pre-order (OQ-B4 order)
-		if( !CollectModelPrimitives( model->node, modelPolys, polyIndexMap, modelBrushes, brushIndexMap, outError ) )
-		{
-			return false;
-		}
-		if( model->numVertices == 0 && !modelPolys.empty() )
-		{
-			SetErrorFmt( outError, "model[%d] has polygons with numVertices=0", m );
-			return false;
-		}
-
-		// Polygons + PEDG
-		if( modelPolys.size() > ( size_t )UINT32_MAX - polyVec.size() )
+		// Polygons + PEDG (full for ordinary models; base subset only for 'CMSH' model 0)
+		const size_t emitPolyCount = isShareModel0 ? encodedShare.basePolyIndices.size() : modelPolys.size();
+		if( emitPolyCount > ( size_t )UINT32_MAX - polyVec.size() )
 		{
 			SetErrorFmt( outError, "total polygon count exceeds UINT32_MAX" );
 			return false;
 		}
 		desc.firstPolygon  = ( uint32_t )polyVec.size();
-		desc.numPolygons   = ( uint32_t )modelPolys.size();
+		desc.numPolygons   = ( uint32_t )emitPolyCount;
 		desc.firstPolyEdge = ( uint32_t )pedgVec.size();
 
-		for( size_t pi = 0; pi < modelPolys.size(); ++pi )
+		for( size_t idx = 0; idx < emitPolyCount; ++idx )
 		{
+			const uint32_t pi = isShareModel0 ? encodedShare.basePolyIndices[ idx ] : ( uint32_t )idx;
 			const cm_polygon_t* p = modelPolys[ pi ];
 			if( p->numEdges < 0 || p->numEdges > CM_MAX_POLYGON_EDGES )
 			{
-				SetErrorFmt( outError, "model[%d] poly[%llu] invalid numEdges=%d",
-							 m, ( unsigned long long )pi, p->numEdges );
+				SetErrorFmt( outError, "model[%d] poly[%u] invalid numEdges=%d",
+							 m, ( unsigned int )pi, p->numEdges );
 				return false;
 			}
 			if( ( size_t )p->numEdges > ( size_t )UINT32_MAX - pedgVec.size() )
@@ -767,15 +798,15 @@ bool WriteUbcCollisionModelsToWriter( idBinContainerWriter& writer,
 				const int32_t edgeNum = p->edges[ eIdx ];
 				if( edgeNum == INT32_MIN )
 				{
-					SetErrorFmt( outError, "model[%d] poly[%llu] edge[%d] == INT32_MIN",
-								 m, ( unsigned long long )pi, eIdx );
+					SetErrorFmt( outError, "model[%d] poly[%u] edge[%d] == INT32_MIN",
+								 m, ( unsigned int )pi, eIdx );
 					return false;
 				}
 				const int absEdge = ( edgeNum < 0 ) ? -edgeNum : edgeNum;
 				if( absEdge >= model->numEdges )
 				{
-					SetErrorFmt( outError, "model[%d] poly[%llu] edge[%d]=%d OOB for numEdges=%d",
-								 m, ( unsigned long long )pi, eIdx, edgeNum, model->numEdges );
+					SetErrorFmt( outError, "model[%d] poly[%u] edge[%d]=%d OOB for numEdges=%d",
+								 m, ( unsigned int )pi, eIdx, edgeNum, model->numEdges );
 					return false;
 				}
 				pedgVec.push_back( edgeNum );
@@ -783,23 +814,25 @@ bool WriteUbcCollisionModelsToWriter( idBinContainerWriter& writer,
 		}
 		desc.numPolyEdges = ( uint32_t )( pedgVec.size() - desc.firstPolyEdge );
 
-		// Brushes + BPLN
-		if( modelBrushes.size() > ( size_t )UINT32_MAX - brshVec.size() )
+		// Brushes + BPLN (full for ordinary models; base subset only for 'CMSH' model 0)
+		const size_t emitBrushCount = isShareModel0 ? encodedShare.baseBrushIndices.size() : modelBrushes.size();
+		if( emitBrushCount > ( size_t )UINT32_MAX - brshVec.size() )
 		{
 			SetErrorFmt( outError, "total brush count exceeds UINT32_MAX" );
 			return false;
 		}
 		desc.firstBrush      = ( uint32_t )brshVec.size();
-		desc.numBrushes      = ( uint32_t )modelBrushes.size();
+		desc.numBrushes      = ( uint32_t )emitBrushCount;
 		desc.firstBrushPlane = ( uint32_t )( bplnVec.size() / 4u );
 
-		for( size_t bi = 0; bi < modelBrushes.size(); ++bi )
+		for( size_t idx = 0; idx < emitBrushCount; ++idx )
 		{
+			const uint32_t bi = isShareModel0 ? encodedShare.baseBrushIndices[ idx ] : ( uint32_t )idx;
 			const cm_brush_t* b = modelBrushes[ bi ];
 			if( b->numPlanes < 0 || ( uint32_t )b->numPlanes > CM_UBC_MAX_BRUSH_PLANES )
 			{
-				SetErrorFmt( outError, "model[%d] brush[%llu] invalid numPlanes=%d",
-							 m, ( unsigned long long )bi, b->numPlanes );
+				SetErrorFmt( outError, "model[%d] brush[%u] invalid numPlanes=%d",
+							 m, ( unsigned int )bi, b->numPlanes );
 				return false;
 			}
 			const size_t curPlanes = bplnVec.size() / 4u;
@@ -968,7 +1001,7 @@ bool WriteUbcCollisionModelsToWriter( idBinContainerWriter& writer,
 		{ "BREF", brefVec.empty() ? NULL : brefVec.data(), ( uint64_t )brefVec.size() * sizeof( uint32_t ),         ( uint32_t )brefVec.size() }
 	};
 
-	// Deterministic contentHash64 over canonical section payloads
+	// Deterministic contentHash64 over canonical section payloads (identical when !emitCmsh)
 	uint64_t contentHash = FNV64_Init();
 	contentHash = FNV64_Update( contentHash, assetType, 4 );
 	contentHash = FNV64_UpdateU16( contentHash, CM_UBC_FORMAT_VERSION );
@@ -982,6 +1015,18 @@ bool WriteUbcCollisionModelsToWriter( idBinContainerWriter& writer,
 			contentHash = FNV64_Update( contentHash, emits[ i ].data, ( size_t )emits[ i ].size );
 		}
 	}
+	if( emitCmsh )
+	{
+		const uint64_t cmshBytes = ( uint64_t )encodedShare.cmshPayload.size();
+		const uint32_t cmshElems = ( uint32_t )shareInput->records.size();
+		contentHash = FNV64_Update( contentHash, CM_UBC_SEC_CMSH, 4 );
+		contentHash = FNV64_UpdateU64( contentHash, cmshBytes );
+		contentHash = FNV64_UpdateU32( contentHash, cmshElems );
+		if( cmshBytes > 0u )
+		{
+			contentHash = FNV64_Update( contentHash, encodedShare.cmshPayload.data(), ( size_t )cmshBytes );
+		}
+	}
 
 	writer.SetMetadata( mapFileCRC, contentHash, sourceTimestamp, sourceLength, 0u );
 
@@ -992,6 +1037,18 @@ bool WriteUbcCollisionModelsToWriter( idBinContainerWriter& writer,
 								  CM_UBC_SECTION_VERSION, secFlags, emits[ i ].elemCount ) )
 		{
 			SetErrorFmt( outError, "WriteSection('%s') failed: %s", emits[ i ].fourCC, writer.GetLastError() );
+			return false;
+		}
+	}
+	if( emitCmsh )
+	{
+		if( !writer.WriteSection( CM_UBC_SEC_CMSH,
+								  encodedShare.cmshPayload.empty() ? NULL : encodedShare.cmshPayload.data(),
+								  ( uint64_t )encodedShare.cmshPayload.size(),
+								  CM_UBC_SECTION_VERSION, secFlags,
+								  ( uint32_t )shareInput->records.size() ) )
+		{
+			SetErrorFmt( outError, "WriteSection('CMSH') failed: %s", writer.GetLastError() );
 			return false;
 		}
 	}
@@ -1018,17 +1075,24 @@ bool WriteUbcCollisionFile( const char* relPath,
 							int64_t sourceTimestamp,
 							uint64_t sourceLength,
 							bool durableSync,
-							idStr* outError )
+							idStr* outError,
+							const cmShareEncodeInput_t* shareInput )
 {
 	if( outError != NULL )
 	{
 		outError->Clear();
 	}
+	const bool isCmbm = ( assetType != NULL && std::memcmp( assetType, CM_UBC_ASSET_MODEL, 4 ) == 0 );
+	const bool emitCmsh = ( !isCmbm && modelCount > 0 && shareInput != NULL &&
+							!shareInput->chunks.empty() && !shareInput->records.empty() );
+	const uint16_t numSections = emitCmsh
+		? ( uint16_t )( CM_UBC_CORE_SECTION_COUNT + 1 )
+		: ( uint16_t )CM_UBC_CORE_SECTION_COUNT;
 	const uint16_t containerFlags = UBC_FLAG_ALIGN_64 | UBC_FLAG_HAS_CONTENT_HASH |
 									( fromSourceCache ? UBC_FLAG_FROM_SOURCE_CACHE : 0u );
 	idBinContainerWriter writer;
 	if( !writer.BeginRelative( relPath, basePath, assetType, CM_UBC_FORMAT_VERSION,
-							   ( uint16_t )CM_UBC_CORE_SECTION_COUNT, containerFlags, durableSync ) )
+							   numSections, containerFlags, durableSync ) )
 	{
 		SetErrorFmt( outError, "BeginRelative('%s') failed: %s",
 					 ( relPath != NULL ) ? relPath : "", writer.GetLastError() );
@@ -1036,7 +1100,7 @@ bool WriteUbcCollisionFile( const char* relPath,
 	}
 
 	if( !WriteUbcCollisionModelsToWriter( writer, assetType, modelArray, modelCount,
-										  mapFileCRC, sourceTimestamp, sourceLength, NULL, outError ) )
+										  mapFileCRC, sourceTimestamp, sourceLength, NULL, outError, shareInput ) )
 	{
 		writer.Abort();
 		return false;
@@ -1064,24 +1128,31 @@ bool WriteUbcCollisionToMemory( idFile_Memory* targetMemFile,
 								bool fromSourceCache,
 								int64_t sourceTimestamp,
 								uint64_t sourceLength,
-								idStr* outError )
+								idStr* outError,
+								const cmShareEncodeInput_t* shareInput )
 {
 	if( outError != NULL )
 	{
 		outError->Clear();
 	}
+	const bool isCmbm = ( assetType != NULL && std::memcmp( assetType, CM_UBC_ASSET_MODEL, 4 ) == 0 );
+	const bool emitCmsh = ( !isCmbm && modelCount > 0 && shareInput != NULL &&
+							!shareInput->chunks.empty() && !shareInput->records.empty() );
+	const uint16_t numSections = emitCmsh
+		? ( uint16_t )( CM_UBC_CORE_SECTION_COUNT + 1 )
+		: ( uint16_t )CM_UBC_CORE_SECTION_COUNT;
 	const uint16_t containerFlags = UBC_FLAG_ALIGN_64 | UBC_FLAG_HAS_CONTENT_HASH |
 									( fromSourceCache ? UBC_FLAG_FROM_SOURCE_CACHE : 0u );
 	idBinContainerWriter writer;
 	if( !writer.BeginMemory( targetMemFile, assetType, CM_UBC_FORMAT_VERSION,
-							 ( uint16_t )CM_UBC_CORE_SECTION_COUNT, containerFlags ) )
+							 numSections, containerFlags ) )
 	{
 		SetErrorFmt( outError, "BeginMemory failed: %s", writer.GetLastError() );
 		return false;
 	}
 
 	if( !WriteUbcCollisionModelsToWriter( writer, assetType, modelArray, modelCount,
-										  mapFileCRC, sourceTimestamp, sourceLength, NULL, outError ) )
+										  mapFileCRC, sourceTimestamp, sourceLength, NULL, outError, shareInput ) )
 	{
 		writer.Abort();
 		return false;
@@ -1158,7 +1229,7 @@ bool LoadUbcCollisionFromReader( const idBinContainerReader& reader,
 					 ( unsigned int )hdr.sourceCRC, expectedMapCRC );
 		return false;
 	}
-	if( !reader.ValidateRequiredSections( kCmUbcCoreFourCCs, CM_UBC_CORE_SECTION_COUNT ) )
+	if( !reader.ValidateRequiredSections( kCmUbcKnownFourCCs, CM_UBC_KNOWN_SECTION_COUNT ) )
 	{
 		SetErrorFmt( outError, "ValidateRequiredSections failed: %s", reader.GetLastError() );
 		return false;
@@ -1243,15 +1314,41 @@ bool LoadUbcCollisionFromReader( const idBinContainerReader& reader,
 	const uint32_t totalPolyRefs = secCount[ SEC_PREF ];
 	const uint32_t totalBrushRef = secCount[ SEC_BREF ];
 
+	const int   cmshSecIdx = reader.FindSection( CM_UBC_SEC_CMSH );
+	const byte* cmshPtr    = NULL;
+	uint64_t    cmshSize   = 0ULL;
+	if( cmshSecIdx >= 0 )
+	{
+		const ubcSectionEntry_t& entry = reader.GetSection( cmshSecIdx );
+		if( entry.sectionVersion != CM_UBC_SECTION_VERSION )
+		{
+			SetErrorFmt( outError, "section 'CMSH' unsupported sectionVersion %u", ( unsigned int )entry.sectionVersion );
+			return false;
+		}
+		uint64_t actualSz = 0ULL;
+		cmshPtr = reader.GetSectionPtr( cmshSecIdx, &actualSz );
+		if( cmshPtr == NULL || actualSz != entry.size )
+		{
+			SetErrorFmt( outError, "section 'CMSH' pointer/size mismatch" );
+			return false;
+		}
+		cmshSize = entry.size;
+	}
+
 	const bool isCmbm = ( std::memcmp( expectedAssetType, CM_UBC_ASSET_MODEL, 4 ) == 0 );
 	if( isCmbm && numModels != 1u )
 	{
 		SetErrorFmt( outError, "CMBM container has %u models (expected 1)", ( unsigned int )numModels );
 		return false;
 	}
+	if( isCmbm && cmshSecIdx >= 0 )
+	{
+		SetErrorFmt( outError, "CMBM container must not contain 'CMSH' section" );
+		return false;
+	}
 	if( numModels == 0u )
 	{
-		if( totalVertices != 0u || totalEdges != 0u || totalPolys != 0u || totalPolyEdge != 0u ||
+		if( cmshSecIdx >= 0 || totalVertices != 0u || totalEdges != 0u || totalPolys != 0u || totalPolyEdge != 0u ||
 			totalBrushes != 0u || totalBPlanes != 0u || totalNodes != 0u || totalPolyRefs != 0u ||
 			totalBrushRef != 0u )
 		{
@@ -1304,6 +1401,9 @@ bool LoadUbcCollisionFromReader( const idBinContainerReader& reader,
 	uint32_t runPolyRefs    = 0u;
 	uint32_t runBrushRefs   = 0u;
 
+	bool                 hasShareModel0 = false;
+	cmShareDecodedPlan_t sharePlan;
+
 	for( uint32_t m = 0; m < numModels; ++m )
 	{
 		const cmUbcModelDesc_t desc = ReadElem<cmUbcModelDesc_t>( secPtr[ SEC_MODL ], m );
@@ -1314,10 +1414,26 @@ bool LoadUbcCollisionFromReader( const idBinContainerReader& reader,
 			SetErrorFmt( outError, "model[%u] has non-zero reserved field", ( unsigned int )m );
 			return false;
 		}
-		if( ( desc.flags & ~CM_UBC_MODEL_FLAG_CONVEX ) != 0u )
+		if( ( desc.flags & ~CM_UBC_KNOWN_MODEL_FLAGS ) != 0u )
 		{
 			SetErrorFmt( outError, "model[%u] has unknown flags 0x%08x",
 						 ( unsigned int )m, ( unsigned int )desc.flags );
+			return false;
+		}
+		const bool flagShare = ( ( desc.flags & CM_UBC_MODEL_FLAG_SHARE_STAMPED ) != 0u );
+		if( m == 0u )
+		{
+			if( flagShare != ( cmshSecIdx >= 0 ) )
+			{
+				SetErrorFmt( outError, "model[0] SHARE_STAMPED flag (%d) disagrees with 'CMSH' section presence (%d)",
+							 flagShare ? 1 : 0, ( cmshSecIdx >= 0 ) ? 1 : 0 );
+				return false;
+			}
+			hasShareModel0 = flagShare;
+		}
+		else if( flagShare )
+		{
+			SetErrorFmt( outError, "model[%u] must not set CM_UBC_MODEL_FLAG_SHARE_STAMPED", ( unsigned int )m );
 			return false;
 		}
 		if( !ValidateStrtEntry( strtPtr, strtSize, desc.nameOffset, desc.nameLength, true ) )
@@ -1379,25 +1495,41 @@ bool LoadUbcCollisionFromReader( const idBinContainerReader& reader,
 			return false;
 		}
 
-		// Validate EDGE
+		const bool isShareModel0 = ( m == 0u && hasShareModel0 );
+		if( isShareModel0 )
+		{
+			if( !CM_ShareParseAndValidate( cmshPtr, cmshSize, desc,
+										   secPtr[ SEC_POLY ], secPtr[ SEC_BRSH ],
+										   numMaterials, expectedMapCRC, sharePlan, outError ) )
+			{
+				return false;
+			}
+		}
+
+		const uint32_t effNumVertices = isShareModel0 ? sharePlan.header.totalVertices : desc.numVertices;
+		const uint32_t effNumEdges    = isShareModel0 ? sharePlan.header.totalEdges    : desc.numEdges;
+		const uint32_t effNumPolygons = isShareModel0 ? sharePlan.header.totalPolygons : desc.numPolygons;
+		const uint32_t effNumBrushes  = isShareModel0 ? sharePlan.header.totalBrushes  : desc.numBrushes;
+
+		// Validate EDGE (against total vertex count for 'CMSH' model 0)
 		for( uint32_t ei = 0; ei < desc.numEdges; ++ei )
 		{
 			const cmUbcEdge_t e = ReadElem<cmUbcEdge_t>( secPtr[ SEC_EDGE ], desc.firstEdge + ei );
-			if( desc.numVertices > 0u )
+			if( effNumVertices > 0u )
 			{
-				if( e.vertexNum[ 0 ] < 0 || ( uint32_t )e.vertexNum[ 0 ] >= desc.numVertices ||
-					e.vertexNum[ 1 ] < 0 || ( uint32_t )e.vertexNum[ 1 ] >= desc.numVertices )
+				if( e.vertexNum[ 0 ] < 0 || ( uint32_t )e.vertexNum[ 0 ] >= effNumVertices ||
+					e.vertexNum[ 1 ] < 0 || ( uint32_t )e.vertexNum[ 1 ] >= effNumVertices )
 				{
 					SetErrorFmt( outError, "model[%u] edge[%u] vertexNum (%d,%d) OOB for numVertices=%u",
 								 ( unsigned int )m, ( unsigned int )ei,
-								 e.vertexNum[ 0 ], e.vertexNum[ 1 ], ( unsigned int )desc.numVertices );
+								 e.vertexNum[ 0 ], e.vertexNum[ 1 ], ( unsigned int )effNumVertices );
 					return false;
 				}
 			}
 			else
 			{
 				// Allow only Doom 3 OptimizeArrays' canonical dummy edge 0 on 0-polygon models
-				if( !( desc.numEdges == 1u && ei == 0u && desc.numPolygons == 0u &&
+				if( !( effNumEdges == 1u && ei == 0u && effNumPolygons == 0u &&
 					   e.vertexNum[ 0 ] == 0 && e.vertexNum[ 1 ] == 0 &&
 					   e.internal == 0u && e.numUsers == 0u ) )
 				{
@@ -1408,7 +1540,7 @@ bool LoadUbcCollisionFromReader( const idBinContainerReader& reader,
 			}
 		}
 
-		// Validate POLY + PEDG
+		// Validate POLY + PEDG (against total edge count for 'CMSH' model 0)
 		uint64_t polyEdgeCursor = 0ULL;
 		size_t   modelPolyBytes = 0u;
 		for( uint32_t pi = 0; pi < desc.numPolygons; ++pi )
@@ -1448,11 +1580,11 @@ bool LoadUbcCollisionFromReader( const idBinContainerReader& reader,
 					return false;
 				}
 				const int absEdge = ( edgeNum < 0 ) ? -edgeNum : edgeNum;
-				if( ( uint32_t )absEdge >= desc.numEdges )
+				if( ( uint32_t )absEdge >= effNumEdges )
 				{
 					SetErrorFmt( outError, "model[%u] poly[%u] edge[%u]=%d OOB (numEdges=%u)",
 								 ( unsigned int )m, ( unsigned int )pi, ( unsigned int )k,
-								 edgeNum, ( unsigned int )desc.numEdges );
+								 edgeNum, ( unsigned int )effNumEdges );
 					return false;
 				}
 			}
@@ -1513,6 +1645,9 @@ bool LoadUbcCollisionFromReader( const idBinContainerReader& reader,
 						 ( unsigned int )m, ( unsigned long long )brushPlaneCursor, ( unsigned int )desc.numBrushPlanes );
 			return false;
 		}
+
+		const size_t effPolyBytes  = isShareModel0 ? sharePlan.totalPolyBytes  : modelPolyBytes;
+		const size_t effBrushBytes = isShareModel0 ? sharePlan.totalBrushBytes : modelBrushBytes;
 
 		// Validate NODE + PREF + BREF + exact pre-order binary tree balance & bounded depth (zero heap allocs)
 		{
@@ -1586,22 +1721,22 @@ bool LoadUbcCollisionFromReader( const idBinContainerReader& reader,
 				for( uint32_t k = 0; k < dn.numPolyRefs; ++k )
 				{
 					const uint32_t pIdx = ReadElem<uint32_t>( secPtr[ SEC_PREF ], desc.firstPolyRef + dn.firstPolyRef + k );
-					if( pIdx >= desc.numPolygons )
+					if( pIdx >= effNumPolygons )
 					{
 						SetErrorFmt( outError, "model[%u] node[%u] polyRef[%u]=%u OOB (%u)",
 									 ( unsigned int )m, ( unsigned int )ni, ( unsigned int )k,
-									 ( unsigned int )pIdx, ( unsigned int )desc.numPolygons );
+									 ( unsigned int )pIdx, ( unsigned int )effNumPolygons );
 						return false;
 					}
 				}
 				for( uint32_t k = 0; k < dn.numBrushRefs; ++k )
 				{
 					const uint32_t bIdx = ReadElem<uint32_t>( secPtr[ SEC_BREF ], desc.firstBrushRef + dn.firstBrushRef + k );
-					if( bIdx >= desc.numBrushes )
+					if( bIdx >= effNumBrushes )
 					{
 						SetErrorFmt( outError, "model[%u] node[%u] brushRef[%u]=%u OOB (%u)",
 									 ( unsigned int )m, ( unsigned int )ni, ( unsigned int )k,
-									 ( unsigned int )bIdx, ( unsigned int )desc.numBrushes );
+									 ( unsigned int )bIdx, ( unsigned int )effNumBrushes );
 						return false;
 					}
 				}
@@ -1623,24 +1758,24 @@ bool LoadUbcCollisionFromReader( const idBinContainerReader& reader,
 			}
 		}
 
-		// Verify usedMemory fits in int
+		// Verify usedMemory fits in int64 (SL4 §2.9)
 		const uint64_t usedMem64 =
-			( uint64_t )desc.numVertices * ( uint64_t )sizeof( cm_vertex_t ) +
-			( uint64_t )desc.numEdges * ( uint64_t )sizeof( cm_edge_t ) +
-			( uint64_t )modelPolyBytes +
-			( uint64_t )modelBrushBytes +
+			( uint64_t )effNumVertices * ( uint64_t )sizeof( cm_vertex_t ) +
+			( uint64_t )effNumEdges * ( uint64_t )sizeof( cm_edge_t ) +
+			( uint64_t )effPolyBytes +
+			( uint64_t )effBrushBytes +
 			( uint64_t )desc.numNodes * ( uint64_t )sizeof( cm_node_t ) +
 			( uint64_t )desc.numPolyRefs * ( uint64_t )sizeof( cm_polygonRef_t ) +
 			( uint64_t )desc.numBrushRefs * ( uint64_t )sizeof( cm_brushRef_t );
-		if( usedMem64 > ( uint64_t )INT_MAX )
+		if( usedMem64 > ( uint64_t )INT64_MAX )
 		{
-			SetErrorFmt( outError, "model[%u] usedMemory exceeds INT_MAX", ( unsigned int )m );
+			SetErrorFmt( outError, "model[%u] usedMemory exceeds INT64_MAX", ( unsigned int )m );
 			return false;
 		}
 
-		if( desc.numBrushes > maxModelBrushes )
+		if( effNumBrushes > maxModelBrushes )
 		{
-			maxModelBrushes = desc.numBrushes;
+			maxModelBrushes = effNumBrushes;
 		}
 
 		// Reserve exact single-slab layout for model m (identical order to Pass 2)
@@ -1649,27 +1784,27 @@ bool LoadUbcCollisionFromReader( const idBinContainerReader& reader,
 			SetErrorFmt( outError, "model[%u] slab size overflow (name)", ( unsigned int )m );
 			return false;
 		}
-		if( desc.numVertices > 0u &&
-			!SlabReserve( slabCursor, ( size_t )desc.numVertices * sizeof( cm_vertex_t ), alignof( cm_vertex_t ) ) )
+		if( effNumVertices > 0u &&
+			!SlabReserve( slabCursor, ( size_t )effNumVertices * sizeof( cm_vertex_t ), alignof( cm_vertex_t ) ) )
 		{
 			SetErrorFmt( outError, "model[%u] slab size overflow (vertices)", ( unsigned int )m );
 			return false;
 		}
-		if( desc.numEdges > 0u &&
-			!SlabReserve( slabCursor, ( size_t )desc.numEdges * sizeof( cm_edge_t ), alignof( cm_edge_t ) ) )
+		if( effNumEdges > 0u &&
+			!SlabReserve( slabCursor, ( size_t )effNumEdges * sizeof( cm_edge_t ), alignof( cm_edge_t ) ) )
 		{
 			SetErrorFmt( outError, "model[%u] slab size overflow (edges)", ( unsigned int )m );
 			return false;
 		}
-		if( desc.numPolygons > 0u &&
-			( !SlabReserve( slabCursor, ( size_t )desc.numPolygons * sizeof( cm_polygon_t* ), alignof( cm_polygon_t* ) ) ||
-			  !SlabReserve( slabCursor, modelPolyBytes, alignof( cm_polygon_t ) ) ) )
+		if( effNumPolygons > 0u &&
+			( !SlabReserve( slabCursor, ( size_t )effNumPolygons * sizeof( cm_polygon_t* ), alignof( cm_polygon_t* ) ) ||
+			  !SlabReserve( slabCursor, effPolyBytes, alignof( cm_polygon_t ) ) ) )
 		{
 			SetErrorFmt( outError, "model[%u] slab size overflow (polygons)", ( unsigned int )m );
 			return false;
 		}
-		if( desc.numBrushes > 0u &&
-			!SlabReserve( slabCursor, modelBrushBytes, alignof( cm_brush_t ) ) )
+		if( effNumBrushes > 0u &&
+			!SlabReserve( slabCursor, effBrushBytes, alignof( cm_brush_t ) ) )
 		{
 			SetErrorFmt( outError, "model[%u] slab size overflow (brushes)", ( unsigned int )m );
 			return false;
@@ -1816,6 +1951,11 @@ bool LoadUbcCollisionFromReader( const idBinContainerReader& reader,
 	for( uint32_t m = 0; m < numModels; ++m )
 	{
 		const cmUbcModelDesc_t desc = ReadElem<cmUbcModelDesc_t>( secPtr[ SEC_MODL ], m );
+		const bool isShareModel0 = ( m == 0u && hasShareModel0 );
+		const uint32_t effNumVertices = isShareModel0 ? sharePlan.header.totalVertices : desc.numVertices;
+		const uint32_t effNumEdges    = isShareModel0 ? sharePlan.header.totalEdges    : desc.numEdges;
+		const uint32_t effNumPolygons = isShareModel0 ? sharePlan.header.totalPolygons : desc.numPolygons;
+		const uint32_t effNumBrushes  = isShareModel0 ? sharePlan.header.totalBrushes  : desc.numBrushes;
 
 		cm_model_t* const model = new( modelsBase + m ) cm_model_t();
 		constructedModels = m + 1u;
@@ -1825,11 +1965,11 @@ bool LoadUbcCollisionFromReader( const idBinContainerReader& reader,
 		model->bounds[ 1 ].Set( desc.bounds[ 3 ], desc.bounds[ 4 ], desc.bounds[ 5 ] );
 		model->contents         = desc.contents;
 		model->isConvex         = ( ( desc.flags & CM_UBC_MODEL_FLAG_CONVEX ) != 0u );
-		model->maxVertices      = ( int )desc.numVertices;
-		model->numVertices      = ( int )desc.numVertices;
+		model->maxVertices      = ( int )effNumVertices;
+		model->numVertices      = ( int )effNumVertices;
 		model->vertices         = NULL;
-		model->maxEdges         = ( int )desc.numEdges;
-		model->numEdges         = ( int )desc.numEdges;
+		model->maxEdges         = ( int )effNumEdges;
+		model->numEdges         = ( int )effNumEdges;
 		model->edges            = NULL;
 		model->node             = NULL;
 		model->nodeBlocks       = NULL;
@@ -1837,14 +1977,14 @@ bool LoadUbcCollisionFromReader( const idBinContainerReader& reader,
 		model->brushRefBlocks   = NULL;
 		model->polygonBlock     = NULL;
 		model->brushBlock       = NULL;
-		model->maxPolygonIds    = ( int )desc.numPolygons;
-		model->numPolygonIds    = ( int )desc.numPolygons;
+		model->maxPolygonIds    = ( int )effNumPolygons;
+		model->numPolygonIds    = ( int )effNumPolygons;
 		model->polygonsById     = NULL;
-		model->numCheckPolys    = ( int )desc.numPolygons;
-		model->numCheckBrushes  = ( int )desc.numBrushes;
-		model->numPolygons      = ( int )desc.numPolygons;
+		model->numCheckPolys    = ( int )effNumPolygons;
+		model->numCheckBrushes  = ( int )effNumBrushes;
+		model->numPolygons      = ( int )effNumPolygons;
 		model->polygonMemory    = 0;
-		model->numBrushes       = ( int )desc.numBrushes;
+		model->numBrushes       = ( int )effNumBrushes;
 		model->brushMemory      = 0;
 		model->numNodes         = ( int )desc.numNodes;
 		model->numBrushRefs     = ( int )desc.numBrushRefs;
@@ -1867,135 +2007,170 @@ bool LoadUbcCollisionFromReader( const idBinContainerReader& reader,
 		model->slabName = nameDst;
 
 		// Vertices
-		if( desc.numVertices > 0u )
+		if( effNumVertices > 0u )
 		{
 			size_t vertOff = 0;
-			SlabReserve( writeCursor, ( size_t )desc.numVertices * sizeof( cm_vertex_t ), alignof( cm_vertex_t ), &vertOff );
+			SlabReserve( writeCursor, ( size_t )effNumVertices * sizeof( cm_vertex_t ), alignof( cm_vertex_t ), &vertOff );
 			model->vertices = ( cm_vertex_t* )( slabMem + vertOff );
-			for( uint32_t vi = 0; vi < desc.numVertices; ++vi )
+			if( !isShareModel0 )
 			{
-				const cmUbcVertex_t v = ReadElem<cmUbcVertex_t>( secPtr[ SEC_VERT ], desc.firstVertex + vi );
-				cm_vertex_t& dstV = model->vertices[ vi ];
-				dstV.p.Set( v.p[ 0 ], v.p[ 1 ], v.p[ 2 ] );
+				for( uint32_t vi = 0; vi < desc.numVertices; ++vi )
+				{
+					const cmUbcVertex_t v = ReadElem<cmUbcVertex_t>( secPtr[ SEC_VERT ], desc.firstVertex + vi );
+					cm_vertex_t& dstV = model->vertices[ vi ];
+					dstV.p.Set( v.p[ 0 ], v.p[ 1 ], v.p[ 2 ] );
+				}
 			}
 		}
 
 		// Edges
-		if( desc.numEdges > 0u )
+		if( effNumEdges > 0u )
 		{
 			size_t edgeOff = 0;
-			SlabReserve( writeCursor, ( size_t )desc.numEdges * sizeof( cm_edge_t ), alignof( cm_edge_t ), &edgeOff );
+			SlabReserve( writeCursor, ( size_t )effNumEdges * sizeof( cm_edge_t ), alignof( cm_edge_t ), &edgeOff );
 			model->edges = ( cm_edge_t* )( slabMem + edgeOff );
-			for( uint32_t ei = 0; ei < desc.numEdges; ++ei )
+			if( !isShareModel0 )
 			{
-				const cmUbcEdge_t e = ReadElem<cmUbcEdge_t>( secPtr[ SEC_EDGE ], desc.firstEdge + ei );
-				cm_edge_t& dstE = model->edges[ ei ];
-				dstE.internal       = e.internal;
-				dstE.numUsers       = e.numUsers;
-				dstE.vertexNum[ 0 ] = e.vertexNum[ 0 ];
-				dstE.vertexNum[ 1 ] = e.vertexNum[ 1 ];
-				dstE.normal.Set( e.normal[ 0 ], e.normal[ 1 ], e.normal[ 2 ] );
+				for( uint32_t ei = 0; ei < desc.numEdges; ++ei )
+				{
+					const cmUbcEdge_t e = ReadElem<cmUbcEdge_t>( secPtr[ SEC_EDGE ], desc.firstEdge + ei );
+					cm_edge_t& dstE = model->edges[ ei ];
+					dstE.internal       = e.internal;
+					dstE.numUsers       = e.numUsers;
+					dstE.vertexNum[ 0 ] = e.vertexNum[ 0 ];
+					dstE.vertexNum[ 1 ] = e.vertexNum[ 1 ];
+					dstE.normal.Set( e.normal[ 0 ], e.normal[ 1 ], e.normal[ 2 ] );
+				}
 			}
 		}
 
 		// Polygons + polygonsById (strictly ascending addresses in OQ-B4 file order)
 		bool anyPolyContentsChanged = false;
 		int  liveContents = 0;
-		if( desc.numPolygons > 0u )
+		if( effNumPolygons > 0u )
 		{
 			size_t polyIdsOff = 0;
-			SlabReserve( writeCursor, ( size_t )desc.numPolygons * sizeof( cm_polygon_t* ), alignof( cm_polygon_t* ), &polyIdsOff );
+			SlabReserve( writeCursor, ( size_t )effNumPolygons * sizeof( cm_polygon_t* ), alignof( cm_polygon_t* ), &polyIdsOff );
 			model->polygonsById = ( cm_polygon_t** )( slabMem + polyIdsOff );
 
 			SlabReserve( writeCursor, 0u, alignof( cm_polygon_t ) );
 			size_t polyBytes = 0u;
-			uint32_t pedgCursor = 0u;
 
-			for( uint32_t pi = 0; pi < desc.numPolygons; ++pi )
+			if( isShareModel0 )
 			{
-				const cmUbcPolygon_t dp = ReadElem<cmUbcPolygon_t>( secPtr[ SEC_POLY ], desc.firstPolygon + pi );
-				const size_t polySize = CM_AlignedPolygonSize( ( int )dp.numEdges );
-				cm_polygon_t* const p = ( cm_polygon_t* )( slabMem + writeCursor );
-				writeCursor += polySize;
-				polyBytes   += polySize;
-
-				p->bounds[ 0 ].Set( dp.bounds[ 0 ], dp.bounds[ 1 ], dp.bounds[ 2 ] );
-				p->bounds[ 1 ].Set( dp.bounds[ 3 ], dp.bounds[ 4 ], dp.bounds[ 5 ] );
-				p->checkIndex = ( int )pi;
-				p->material   = ( dp.materialIndex >= 0 ) ? matTable[ dp.materialIndex ] : NULL;
-				p->contents   = ( p->material != NULL ) ? p->material->GetContentFlags() : dp.contents;
-				liveContents |= p->contents;
-				if( p->contents != dp.contents )
+				// Pre-lay out all totalPolygons slots in strictly ascending slot order 0..N-1 (OQ-B4 binary-search invariant!)
+				for( uint32_t pi = 0; pi < effNumPolygons; ++pi )
 				{
-					anyPolyContentsChanged = true;
+					const size_t polySize = CM_AlignedPolygonSize( ( int )sharePlan.polyEdgeCounts[ pi ] );
+					cm_polygon_t* const p = ( cm_polygon_t* )( slabMem + writeCursor );
+					writeCursor += polySize;
+					polyBytes   += polySize;
+					model->polygonsById[ pi ] = p;
 				}
-				p->plane[ 0 ] = dp.plane[ 0 ];
-				p->plane[ 1 ] = dp.plane[ 1 ];
-				p->plane[ 2 ] = dp.plane[ 2 ];
-				p->plane[ 3 ] = dp.plane[ 3 ];
-				p->numEdges   = ( int )dp.numEdges;
+			}
+			else
+			{
+				uint32_t pedgCursor = 0u;
+				for( uint32_t pi = 0; pi < desc.numPolygons; ++pi )
+				{
+					const cmUbcPolygon_t dp = ReadElem<cmUbcPolygon_t>( secPtr[ SEC_POLY ], desc.firstPolygon + pi );
+					const size_t polySize = CM_AlignedPolygonSize( ( int )dp.numEdges );
+					cm_polygon_t* const p = ( cm_polygon_t* )( slabMem + writeCursor );
+					writeCursor += polySize;
+					polyBytes   += polySize;
 
-				if( dp.numEdges == 0u )
-				{
-					p->edges[ 0 ] = 0;
-				}
-				else
-				{
-					for( uint16_t k = 0; k < dp.numEdges; ++k )
+					p->bounds[ 0 ].Set( dp.bounds[ 0 ], dp.bounds[ 1 ], dp.bounds[ 2 ] );
+					p->bounds[ 1 ].Set( dp.bounds[ 3 ], dp.bounds[ 4 ], dp.bounds[ 5 ] );
+					p->checkIndex = ( int )pi;
+					p->material   = ( dp.materialIndex >= 0 ) ? matTable[ dp.materialIndex ] : NULL;
+					p->contents   = ( p->material != NULL ) ? p->material->GetContentFlags() : dp.contents;
+					liveContents |= p->contents;
+					if( p->contents != dp.contents )
 					{
-						p->edges[ k ] = ReadElem<int32_t>( secPtr[ SEC_PEDG ], desc.firstPolyEdge + pedgCursor + ( uint32_t )k );
+						anyPolyContentsChanged = true;
 					}
-					pedgCursor += ( uint32_t )dp.numEdges;
-				}
+					p->plane[ 0 ] = dp.plane[ 0 ];
+					p->plane[ 1 ] = dp.plane[ 1 ];
+					p->plane[ 2 ] = dp.plane[ 2 ];
+					p->plane[ 3 ] = dp.plane[ 3 ];
+					p->numEdges   = ( int )dp.numEdges;
 
-				model->polygonsById[ pi ] = p;
+					if( dp.numEdges == 0u )
+					{
+						p->edges[ 0 ] = 0;
+					}
+					else
+					{
+						for( uint16_t k = 0; k < dp.numEdges; ++k )
+						{
+							p->edges[ k ] = ReadElem<int32_t>( secPtr[ SEC_PEDG ], desc.firstPolyEdge + pedgCursor + ( uint32_t )k );
+						}
+						pedgCursor += ( uint32_t )dp.numEdges;
+					}
+
+					model->polygonsById[ pi ] = p;
+				}
 			}
 			model->polygonMemory = ( int )polyBytes;
 		}
 
 		// Brushes
-		if( desc.numBrushes > 0u )
+		if( effNumBrushes > 0u )
 		{
 			SlabReserve( writeCursor, 0u, alignof( cm_brush_t ) );
 			size_t brushBytes = 0u;
-			uint32_t bplnCursor = 0u;
 
-			for( uint32_t bi = 0; bi < desc.numBrushes; ++bi )
+			if( isShareModel0 )
 			{
-				const cmUbcBrush_t db = ReadElem<cmUbcBrush_t>( secPtr[ SEC_BRSH ], desc.firstBrush + bi );
-				const size_t brushSize = CM_AlignedBrushSize( ( int )db.numPlanes );
-				cm_brush_t* const b = new( slabMem + writeCursor ) cm_brush_t();
-				writeCursor += brushSize;
-				brushBytes  += brushSize;
-
-				b->checkIndex   = ( int )bi;
-				b->bounds[ 0 ].Set( db.bounds[ 0 ], db.bounds[ 1 ], db.bounds[ 2 ] );
-				b->bounds[ 1 ].Set( db.bounds[ 3 ], db.bounds[ 4 ], db.bounds[ 5 ] );
-				b->contents     = db.contents;
-				liveContents   |= b->contents;
-				b->material     = ( db.materialIndex >= 0 ) ? matTable[ db.materialIndex ] : NULL;
-				b->primitiveNum = db.primitiveNum;
-				b->numPlanes    = ( int )db.numPlanes;
-
-				if( db.numPlanes == 0u )
+				for( uint32_t bi = 0; bi < effNumBrushes; ++bi )
 				{
-					b->planes[ 0 ].Zero();
+					const size_t brushSize = CM_AlignedBrushSize( ( int )sharePlan.brushPlaneCounts[ bi ] );
+					cm_brush_t* const b = new( slabMem + writeCursor ) cm_brush_t();
+					writeCursor += brushSize;
+					brushBytes  += brushSize;
+					brushTable[ bi ] = b;
 				}
-				else
+			}
+			else
+			{
+				uint32_t bplnCursor = 0u;
+				for( uint32_t bi = 0; bi < desc.numBrushes; ++bi )
 				{
-					for( uint32_t k = 0; k < db.numPlanes; ++k )
+					const cmUbcBrush_t db = ReadElem<cmUbcBrush_t>( secPtr[ SEC_BRSH ], desc.firstBrush + bi );
+					const size_t brushSize = CM_AlignedBrushSize( ( int )db.numPlanes );
+					cm_brush_t* const b = new( slabMem + writeCursor ) cm_brush_t();
+					writeCursor += brushSize;
+					brushBytes  += brushSize;
+
+					b->checkIndex   = ( int )bi;
+					b->bounds[ 0 ].Set( db.bounds[ 0 ], db.bounds[ 1 ], db.bounds[ 2 ] );
+					b->bounds[ 1 ].Set( db.bounds[ 3 ], db.bounds[ 4 ], db.bounds[ 5 ] );
+					b->contents     = db.contents;
+					liveContents   |= b->contents;
+					b->material     = ( db.materialIndex >= 0 ) ? matTable[ db.materialIndex ] : NULL;
+					b->primitiveNum = db.primitiveNum;
+					b->numPlanes    = ( int )db.numPlanes;
+
+					if( db.numPlanes == 0u )
 					{
-						float pl[ 4 ];
-						std::memcpy( pl, secPtr[ SEC_BPLN ] + ( size_t )( desc.firstBrushPlane + bplnCursor + k ) * ( 4u * sizeof( float ) ), sizeof( pl ) );
-						b->planes[ k ][ 0 ] = pl[ 0 ];
-						b->planes[ k ][ 1 ] = pl[ 1 ];
-						b->planes[ k ][ 2 ] = pl[ 2 ];
-						b->planes[ k ][ 3 ] = pl[ 3 ];
+						b->planes[ 0 ].Zero();
 					}
-					bplnCursor += db.numPlanes;
-				}
+					else
+					{
+						for( uint32_t k = 0; k < db.numPlanes; ++k )
+						{
+							float pl[ 4 ];
+							std::memcpy( pl, secPtr[ SEC_BPLN ] + ( size_t )( desc.firstBrushPlane + bplnCursor + k ) * ( 4u * sizeof( float ) ), sizeof( pl ) );
+							b->planes[ k ][ 0 ] = pl[ 0 ];
+							b->planes[ k ][ 1 ] = pl[ 1 ];
+							b->planes[ k ][ 2 ] = pl[ 2 ];
+							b->planes[ k ][ 3 ] = pl[ 3 ];
+						}
+						bplnCursor += db.numPlanes;
+					}
 
-				brushTable[ bi ] = b;
+					brushTable[ bi ] = b;
+				}
 			}
 			model->brushMemory = ( int )brushBytes;
 		}
@@ -2100,20 +2275,33 @@ bool LoadUbcCollisionFromReader( const idBinContainerReader& reader,
 			}
 		}
 
-		// Non-recursive live material contents refresh (avoids CM_GetNodeContents stack recursion)
-		if( anyPolyContentsChanged )
+		// WP-SL4: Stamp base + sharelocked records into pre-laid-out model 0 slab and run mandatory B-30 digest check
+		if( isShareModel0 )
 		{
+			if( !CM_ShareStampAndVerifyModel0( sharePlan, model, brushTable, matTable, desc,
+											   secPtr[ SEC_VERT ], secPtr[ SEC_EDGE ],
+											   secPtr[ SEC_POLY ], secPtr[ SEC_PEDG ],
+											   secPtr[ SEC_BRSH ], secPtr[ SEC_BPLN ],
+											   cmshSize, outError ) )
+			{
+				abortSlab();
+				return false;
+			}
+		}
+		else if( anyPolyContentsChanged )
+		{
+			// Non-recursive live material contents refresh (avoids CM_GetNodeContents stack recursion)
 			model->contents = liveContents;
 		}
 
-		model->usedMemory = ( int )(
-			( size_t )model->numVertices * sizeof( cm_vertex_t ) +
-			( size_t )model->numEdges * sizeof( cm_edge_t ) +
-			( size_t )model->polygonMemory +
-			( size_t )model->brushMemory +
-			( size_t )model->numNodes * sizeof( cm_node_t ) +
-			( size_t )model->numPolygonRefs * sizeof( cm_polygonRef_t ) +
-			( size_t )model->numBrushRefs * sizeof( cm_brushRef_t ) );
+		model->usedMemory =
+			( int64 )model->numVertices * ( int64 )sizeof( cm_vertex_t ) +
+			( int64 )model->numEdges * ( int64 )sizeof( cm_edge_t ) +
+			( int64 )model->polygonMemory +
+			( int64 )model->brushMemory +
+			( int64 )model->numNodes * ( int64 )sizeof( cm_node_t ) +
+			( int64 )model->numPolygonRefs * ( int64 )sizeof( cm_polygonRef_t ) +
+			( int64 )model->numBrushRefs * ( int64 )sizeof( cm_brushRef_t );
 
 		outModels[ m ] = model;
 	}
@@ -3328,10 +3516,33 @@ void idCollisionModelManagerLocal::VerifyBinaryCommand( const idCmdArgs& args )
 			}
 		}
 
-		// Case 3: Unknown 'CMSH' section WITH UBC_SEC_FLAG_REQUIRED -> REJECTED
+		// Case 3: Unknown 'XXXX' section WITH UBC_SEC_FLAG_REQUIRED -> REJECTED
+		//         AND stray/unflagged 'CMSH' without CM_UBC_MODEL_FLAG_SHARE_STAMPED -> REJECTED
 		if( ok )
 		{
-			idFile_Memory cmshMem( "cmVerify_cmsh.bcm" );
+			idFile_Memory xxxxMem( "cmVerify_xxxx.bcm" );
+			idBinContainerWriter w;
+			const byte dummyXxxx[ 16 ] = {};
+			if( !w.BeginMemory( &xxxxMem, CM_UBC_ASSET_MAP, CM_UBC_FORMAT_VERSION, 13u,
+								UBC_FLAG_ALIGN_64 | UBC_FLAG_HAS_CONTENT_HASH ) ||
+				!WriteUbcCollisionModelsToWriter( w, CM_UBC_ASSET_MAP, fuzzArr, 1, 0u, 0, 0, NULL, &baseErr ) ||
+				!w.WriteSection( "XXXX", dummyXxxx, sizeof( dummyXxxx ), 1u,
+								 UBC_SEC_FLAG_HAS_CRC32 | UBC_SEC_FLAG_REQUIRED, 0u ) ||
+				!w.Commit() )
+			{
+				ok = false;
+				detail = "case03_required_unknown_XXXX write failed";
+			}
+			else
+			{
+				std::vector<byte> buf( ( const byte* )xxxxMem.GetDataPtr(),
+									   ( const byte* )xxxxMem.GetDataPtr() + ( size_t )xxxxMem.Length64() );
+				expectReject( "case03_required_unknown_XXXX", buf );
+			}
+		}
+		if( ok )
+		{
+			idFile_Memory cmshMem( "cmVerify_unflagged_cmsh.bcm" );
 			idBinContainerWriter w;
 			const byte dummyCmsh[ 16 ] = {};
 			if( !w.BeginMemory( &cmshMem, CM_UBC_ASSET_MAP, CM_UBC_FORMAT_VERSION, 13u,
@@ -3342,13 +3553,13 @@ void idCollisionModelManagerLocal::VerifyBinaryCommand( const idCmdArgs& args )
 				!w.Commit() )
 			{
 				ok = false;
-				detail = "case03_required_CMSH write failed";
+				detail = "case03b_unflagged_CMSH write failed";
 			}
 			else
 			{
 				std::vector<byte> buf( ( const byte* )cmshMem.GetDataPtr(),
 									   ( const byte* )cmshMem.GetDataPtr() + ( size_t )cmshMem.Length64() );
-				expectReject( "case03_required_CMSH", buf );
+				expectReject( "case03b_unflagged_CMSH", buf );
 			}
 		}
 
@@ -3744,9 +3955,9 @@ void idCollisionModelManagerLocal::VerifyBinaryCommand( const idCmdArgs& args )
 
 		if( ok )
 		{
-			detail.Format( "%d/22 fuzz/feature sub-checks passed", casesPassed );
+			detail.Format( "%d/23 fuzz/feature sub-checks passed", casesPassed );
 		}
-		reportLine( "3. 20-case malformed CMBF/legacy fuzz + MBVH/CMSH/PIDS/materialIdx==-1", ok, detail.c_str() );
+		reportLine( "3. 20-case malformed CMBF/legacy fuzz + MBVH/XXXX/CMSH/PIDS/materialIdx==-1", ok, detail.c_str() );
 	}
 
 	// -------------------------------------------------------------------------
@@ -3945,6 +4156,341 @@ void idCollisionModelManagerLocal::VerifyBinaryCommand( const idCmdArgs& args )
 						   ( int )textSrcModels.size(), ( unsigned long long )hashA );
 		}
 		reportLine( "4. Gate BC-FLOAT BranchA vs BranchB canonical parity", ok, detail.c_str() );
+	}
+
+	// -------------------------------------------------------------------------
+	// Check 5 — WP-SL4 'CMSH' Sharelock Round-Trip + Gate SL4-F 1-Byte Mutation Rejection
+	// -------------------------------------------------------------------------
+	{
+		bool ok = true;
+		idStr detail;
+
+		const idMaterial* solidMat = pickSolidMaterial();
+		const int solidContents = ( solidMat != NULL ) ? ( solidMat->GetContentFlags() & CONTENTS_REMOVE_UTIL ) : CONTENTS_SOLID;
+		const char* solidMatName = ( solidMat != NULL ) ? solidMat->GetName() : "";
+
+		// Build a synthetic sharelocked world model:
+		//   - 1 world-base solid box at (0, 0, 0), half-extent 16
+		//   - 2 sharelocked copies of a chunk box (half-extent 8):
+		//       rec 0: origin (128, 0, 0), identity rotation
+		//       rec 1: origin (256, 64, 0), 90-deg Z rotation
+		cmShareEncodeInput_t shareInput;
+		shareInput.textCanonFloats = false;
+		shareInput.localWindings   = false;
+		shareInput.doubleWindings  = false;
+		shareInput.mapPointsDouble = true;
+
+		// Chunk 0: 6-sided Valve220 cube [-8, 8]^3 (points ordered so FromPoints(p0,p1,p2) has outward normal)
+		cmShareChunkDef_t chunk0;
+		cmShareChunkBrush_t cBrush;
+		cBrush.contents = solidContents;
+		struct sidePts_t { double p[3][3]; };
+		const sidePts_t cubeSides[ 6 ] =
+		{
+			{ { { -8, -8, -8 }, {  8, -8, -8 }, {  8,  8, -8 } } }, // -Z (normal 0,0,-1)
+			{ { { -8, -8,  8 }, { -8,  8,  8 }, {  8,  8,  8 } } }, // +Z (normal 0,0,+1)
+			{ { { -8, -8, -8 }, { -8, -8,  8 }, {  8, -8,  8 } } }, // -Y (normal 0,-1,0)
+			{ { { -8,  8, -8 }, {  8,  8, -8 }, {  8,  8,  8 } } }, // +Y (normal 0,+1,0)
+			{ { {  8, -8, -8 }, {  8, -8,  8 }, {  8,  8,  8 } } }, // +X (normal +1,0,0)
+			{ { { -8, -8, -8 }, { -8,  8, -8 }, { -8,  8,  8 } } }  // -X (normal -1,0,0)
+		};
+		cBrush.sides.resize( 6u );
+		for( int s = 0; s < 6; ++s )
+		{
+			cBrush.sides[ ( size_t )s ].materialName = solidMatName;
+			cBrush.sides[ ( size_t )s ].sideFlags    = CMSH_SIDE_VALVE220 | CMSH_SIDE_SOLID;
+			std::memcpy( cBrush.sides[ ( size_t )s ].pts, cubeSides[ s ].p, sizeof( cubeSides[ s ].p ) );
+		}
+		chunk0.brushes.push_back( cBrush );
+		shareInput.chunks.push_back( chunk0 );
+
+		cmShareRecordDef_t rec0, rec1;
+		rec0.chunkIndex = 0u;
+		rec0.origin[ 0 ] = 128.0; rec0.origin[ 1 ] = 0.0; rec0.origin[ 2 ] = 0.0;
+		rec1.chunkIndex = 0u;
+		rec1.origin[ 0 ] = 256.0; rec1.origin[ 1 ] = 64.0; rec1.origin[ 2 ] = 0.0;
+		rec1.rotation[ 0 ] =  0.0; rec1.rotation[ 1 ] = 1.0; rec1.rotation[ 2 ] = 0.0;
+		rec1.rotation[ 3 ] = -1.0; rec1.rotation[ 4 ] = 0.0; rec1.rotation[ 5 ] = 0.0;
+		rec1.rotation[ 6 ] =  0.0; rec1.rotation[ 7 ] = 0.0; rec1.rotation[ 8 ] = 1.0;
+		shareInput.records.push_back( rec0 );
+		shareInput.records.push_back( rec1 );
+
+		// Build M_U with 3 disjoint boxes (24 verts, 37 edges, 18 polys, 3 brushes)
+		scopedModels_t shareSrcOwned( this );
+		cm_model_t* mU = AllocModel();
+		shareSrcOwned.list.push_back( mU );
+		mU->name        = "worldMap";
+		mU->isConvex    = false;
+		mU->numVertices = 24;
+		mU->maxVertices = 24;
+		mU->vertices    = ( cm_vertex_t* )Mem_ClearedAlloc( 24 * sizeof( cm_vertex_t ), TAG_COLLISION );
+		mU->numEdges    = 37; // edge 0 dummy + 12 edges * 3 boxes
+		mU->maxEdges    = 37;
+		mU->edges       = ( cm_edge_t* )Mem_ClearedAlloc( 37 * sizeof( cm_edge_t ), TAG_COLLISION );
+
+		cm_node_t* root = AllocNode( mU, NODE_BLOCK_SIZE_SMALL );
+		cm_node_t* c0   = AllocNode( mU, NODE_BLOCK_SIZE_SMALL );
+		cm_node_t* c1   = AllocNode( mU, NODE_BLOCK_SIZE_SMALL );
+		root->planeType = 0; root->planeDist = 64.0f; root->parent = NULL;
+		root->children[ 0 ] = c0; root->children[ 1 ] = c1;
+		c0->planeType = -1; c0->planeDist = 0.0f; c0->parent = root;
+		c1->planeType = -1; c1->planeDist = 0.0f; c1->parent = root;
+		mU->node = root; mU->numNodes = 3;
+
+		const double baseOrigin[ 3 ] = { 0.0, 0.0, 0.0 };
+		const double identRot[ 9 ]   = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+		const double* boxOrigins[ 3 ] = { baseOrigin, rec0.origin, rec1.origin };
+		const double* boxRots[ 3 ]    = { identRot,   rec0.rotation, rec1.rotation };
+		const double  boxHalf[ 3 ]    = { 16.0, 8.0, 8.0 };
+
+		const double unitVerts[ 8 ][ 3 ] =
+		{
+			{ -1, -1, -1 }, {  1, -1, -1 }, {  1,  1, -1 }, { -1,  1, -1 },
+			{ -1, -1,  1 }, {  1, -1,  1 }, {  1,  1,  1 }, { -1,  1,  1 }
+		};
+		const int unitEdges[ 12 ][ 2 ] =
+		{
+			{ 0, 1 }, { 1, 2 }, { 2, 3 }, { 3, 0 },
+			{ 4, 5 }, { 5, 6 }, { 6, 7 }, { 7, 4 },
+			{ 0, 4 }, { 1, 5 }, { 2, 6 }, { 3, 7 }
+		};
+		const int unitFaces[ 6 ][ 4 ] =
+		{
+			{  1,  2,  3,  4 }, {  5,  6,  7,  8 }, {  1, 10, -5, -9 },
+			{  3, 12, -7,-11 }, {  2, 11, -6,-10 }, {  4,  9, -8,-12 }
+		};
+
+		for( int bIdx = 0; bIdx < 3; ++bIdx )
+		{
+			const int vBase = bIdx * 8;
+			const int eBase = 1 + bIdx * 12;
+			for( int v = 0; v < 8; ++v )
+			{
+				const double lp[ 3 ] = { unitVerts[ v ][ 0 ] * boxHalf[ bIdx ], unitVerts[ v ][ 1 ] * boxHalf[ bIdx ], unitVerts[ v ][ 2 ] * boxHalf[ bIdx ] };
+				double wp[ 3 ];
+				MapShare_TransformPoint( boxRots[ bIdx ], boxOrigins[ bIdx ], lp, wp );
+				mU->vertices[ vBase + v ].p.Set( ( float )wp[ 0 ], ( float )wp[ 1 ], ( float )wp[ 2 ] );
+			}
+			for( int e = 0; e < 12; ++e )
+			{
+				mU->edges[ eBase + e ].vertexNum[ 0 ] = vBase + unitEdges[ e ][ 0 ];
+				mU->edges[ eBase + e ].vertexNum[ 1 ] = vBase + unitEdges[ e ][ 1 ];
+				mU->edges[ eBase + e ].internal       = 0;
+				mU->edges[ eBase + e ].numUsers       = 2;
+			}
+
+			cm_brush_t* br = AllocBrush( mU, 6 );
+			br->checkIndex   = -1;
+			br->contents     = solidContents;
+			br->material     = NULL;
+			br->primitiveNum = 0;
+			br->numPlanes    = 6;
+			br->bounds.Clear();
+			for( int v = 0; v < 8; ++v )
+			{
+				br->bounds.AddPoint( mU->vertices[ vBase + v ].p );
+			}
+
+			for( int fi = 0; fi < 6; ++fi )
+			{
+				idVec3 fp[ 3 ];
+				for( int k = 0; k < 3; ++k )
+				{
+					const double lp[ 3 ] =
+					{
+						( cubeSides[ fi ].p[ k ][ 0 ] / 8.0 ) * boxHalf[ bIdx ],
+						( cubeSides[ fi ].p[ k ][ 1 ] / 8.0 ) * boxHalf[ bIdx ],
+						( cubeSides[ fi ].p[ k ][ 2 ] / 8.0 ) * boxHalf[ bIdx ]
+					};
+					double wp[ 3 ];
+					MapShare_TransformPoint( boxRots[ bIdx ], boxOrigins[ bIdx ], lp, wp );
+					fp[ k ].Set( ( float )wp[ 0 ], ( float )wp[ 1 ], ( float )wp[ 2 ] );
+				}
+				idPlane pl;
+				pl.FromPoints( fp[ 0 ], fp[ 1 ], fp[ 2 ] );
+				pl.FixDegeneracies( DEGENERATE_DIST_EPSILON );
+				br->planes[ fi ] = pl;
+
+				cm_polygon_t* p = AllocPolygon( mU, 4 );
+				p->numEdges   = 4;
+				p->checkIndex = -1;
+				p->material   = solidMat;
+				p->contents   = ( solidMat != NULL ) ? solidMat->GetContentFlags() : solidContents;
+				p->plane      = pl;
+				p->bounds.Clear();
+				for( int k = 0; k < 4; ++k )
+				{
+					const int rawE = unitFaces[ fi ][ k ];
+					const int signedE = ( rawE > 0 ) ? ( eBase + rawE - 1 ) : -( eBase + ( -rawE ) - 1 );
+					p->edges[ k ] = signedE;
+					const int ae = ( signedE < 0 ) ? -signedE : signedE;
+					p->bounds.AddPoint( mU->vertices[ mU->edges[ ae ].vertexNum[ 0 ] ].p );
+					p->bounds.AddPoint( mU->vertices[ mU->edges[ ae ].vertexNum[ 1 ] ].p );
+				}
+				R_FilterPolygonIntoTree( mU, mU->node, NULL, p );
+			}
+			R_FilterBrushIntoTree( mU, mU->node, NULL, br );
+		}
+
+		CalculateEdgeNormals( mU, mU->node );
+		CM_GetNodeBounds( &mU->bounds, mU->node );
+		mU->contents = CM_GetNodeContents( mU->node );
+		mU->usedMemory =
+			( int64 )mU->numVertices * ( int64 )sizeof( cm_vertex_t ) +
+			( int64 )mU->numEdges * ( int64 )sizeof( cm_edge_t ) +
+			( int64 )mU->polygonMemory +
+			( int64 )mU->brushMemory +
+			( int64 )mU->numNodes * ( int64 )sizeof( cm_node_t ) +
+			( int64 )mU->numPolygonRefs * ( int64 )sizeof( cm_polygonRef_t ) +
+			( int64 )mU->numBrushRefs * ( int64 )sizeof( cm_brushRef_t );
+		NumberPolygons( mU );
+		AssignCheckIndices( mU );
+
+		const uint64_t srcDigest = CM_ComputeModelDigest64( mU );
+		idFile_Memory cmshRawMem( "cmVerify_cmsh_rt.bcm" );
+		idStr err;
+		cm_model_t* mUArr[ 1 ] = { mU };
+		if( !WriteUbcCollisionToMemory( &cmshRawMem, CM_UBC_ASSET_MAP, mUArr, 1,
+										kTestMapCRC, false, 0, 0, &err, &shareInput ) )
+		{
+			ok = false;
+			detail.Format( "WriteUbcCollisionToMemory(CMSH) failed: %s", err.c_str() );
+		}
+
+		std::vector<byte> cmshBuf;
+		ubcSectionEntry_t secCmsh{};
+		ubcSectionEntry_t secModl{};
+		if( ok )
+		{
+			cmshBuf.assign( ( const byte* )cmshRawMem.GetDataPtr(),
+							( const byte* )cmshRawMem.GetDataPtr() + ( size_t )cmshRawMem.Length64() );
+			if( !FindRawSection( cmshBuf, CM_UBC_SEC_CMSH, secCmsh ) ||
+				!FindRawSection( cmshBuf, "MODL", secModl ) )
+			{
+				ok = false;
+				detail = "serialized CMBF missing 'CMSH' or 'MODL' section";
+			}
+			else if( ( secCmsh.flags & UBC_SEC_FLAG_REQUIRED ) == 0u )
+			{
+				ok = false;
+				detail = "'CMSH' section missing UBC_SEC_FLAG_REQUIRED";
+			}
+			else
+			{
+				cmUbcModelDesc_t d0;
+				std::memcpy( &d0, cmshBuf.data() + ( size_t )secModl.offset, sizeof( d0 ) );
+				if( ( d0.flags & CM_UBC_MODEL_FLAG_SHARE_STAMPED ) == 0u ||
+					d0.numVertices >= ( uint32_t )mU->numVertices ||
+					d0.numEdges >= ( uint32_t )mU->numEdges ||
+					d0.numPolygons >= ( uint32_t )mU->numPolygons ||
+					d0.numBrushes >= ( uint32_t )mU->numBrushes )
+				{
+					ok = false;
+					detail.Format( "'CMSH' deduplication did not shrink base arrays (v:%u/%d e:%u/%d p:%u/%d b:%u/%d)",
+								   ( unsigned int )d0.numVertices, mU->numVertices,
+								   ( unsigned int )d0.numEdges, mU->numEdges,
+								   ( unsigned int )d0.numPolygons, mU->numPolygons,
+								   ( unsigned int )d0.numBrushes, mU->numBrushes );
+				}
+			}
+		}
+
+		// Round-trip load into 64-B-aligned single slab & verify 0 diffs + exact 64-bit digest + OQ-B4 lockstep
+		if( ok )
+		{
+			idFile_Memory alignedCmsh( "cmVerify_cmsh_aligned.bcm" );
+			if( !makeAlignedMemFile( cmshBuf.data(), cmshBuf.size(), alignedCmsh ) )
+			{
+				ok = false;
+				detail = "failed allocating 64-B aligned CMSH copy";
+			}
+			else
+			{
+				scopedModels_t rtGuard( this );
+				rtGuard.list.assign( 1u, NULL );
+				int rtCount = 0;
+				if( !LoadUbcCollisionModelsFromFile( &alignedCmsh, CM_UBC_ASSET_MAP, kTestMapCRC,
+													 rtGuard.list.data(), 1, rtCount, &err ) ||
+					rtCount != 1 || rtGuard.list[ 0 ] == NULL )
+				{
+					ok = false;
+					detail.Format( "CMSH reload failed: %s", err.c_str() );
+				}
+				else
+				{
+					const uint64_t rtDigest = CM_ComputeModelDigest64( rtGuard.list[ 0 ] );
+					float maxDelta = 0.0f;
+					idStr diff;
+					if( rtDigest != srcDigest )
+					{
+						ok = false;
+						detail.Format( "CMSH digest mismatch (0x%016llx vs 0x%016llx)",
+									   ( unsigned long long )rtDigest, ( unsigned long long )srcDigest );
+					}
+					else if( !CompareCollisionModels( mU, rtGuard.list[ 0 ], 0.0f, &maxDelta, &diff, false ) )
+					{
+						ok = false;
+						detail.Format( "CMSH model diff: %s", diff.c_str() );
+					}
+					else if( !verifyPolygonIdLockstep( mU, rtGuard.list[ 0 ], diff ) )
+					{
+						ok = false;
+						detail.Format( "CMSH PolygonId check failed: %s", diff.c_str() );
+					}
+				}
+			}
+		}
+
+		// Gate SL4-F: 1-byte mutation of fullModelDigest64 inside 'CMSH' header -> clean B-30 rejection
+		if( ok )
+		{
+			std::vector<byte> mutDigest = cmshBuf;
+			mutDigest[ ( size_t )secCmsh.offset + offsetof( cmshHeader_t, fullModelDigest64 ) ] ^= 0x01u;
+			RecomputeAllUbcCRCs( mutDigest );
+			idFile_Memory mf( "cmVerify_cmsh_mutDigest.bcm", ( const char* )mutDigest.data(), ( int )mutDigest.size() );
+			scopedModels_t g( this );
+			g.list.assign( 1u, NULL );
+			int cnt = -1;
+			idStr mutErr;
+			const bool accepted = LoadUbcCollisionModelsFromFile( &mf, CM_UBC_ASSET_MAP, kTestMapCRC, g.list.data(), 1, cnt, &mutErr );
+			if( accepted || cnt != 0 )
+			{
+				ok = false;
+				detail = "Gate SL4-F digest 1-byte tamper was not cleanly rejected";
+			}
+		}
+
+		// Gate SL4-F: 1-byte mutation inside 'CMSH' payload body -> clean rejection with zero leaks/crashes
+		if( ok && secCmsh.size > sizeof( cmshHeader_t ) + 8u )
+		{
+			std::vector<byte> mutBody = cmshBuf;
+			mutBody[ ( size_t )secCmsh.offset + sizeof( cmshHeader_t ) + 4u ] ^= 0xFFu;
+			RecomputeAllUbcCRCs( mutBody );
+			idFile_Memory mf( "cmVerify_cmsh_mutBody.bcm", ( const char* )mutBody.data(), ( int )mutBody.size() );
+			scopedModels_t g( this );
+			g.list.assign( 1u, NULL );
+			int cnt = -1;
+			idStr mutErr;
+			const bool accepted = LoadUbcCollisionModelsFromFile( &mf, CM_UBC_ASSET_MAP, kTestMapCRC, g.list.data(), 1, cnt, &mutErr );
+			if( accepted || cnt != 0 )
+			{
+				ok = false;
+				detail = "Gate SL4-F CMSH payload 1-byte mutation was not cleanly rejected";
+			}
+		}
+
+		if( ok )
+		{
+			const cmShareStats_t& st = CM_ShareGetLastStats();
+			detail.Format( "cmsh=%llu B, base v=%u/%u e=%u/%u p=%u/%u b=%u/%u, digest=0x%016llx, 2/2 SL4-F tamper rejected",
+						   ( unsigned long long )secCmsh.size,
+						   ( unsigned int )st.baseVertices, ( unsigned int )st.totalVertices,
+						   ( unsigned int )st.baseEdges, ( unsigned int )st.totalEdges,
+						   ( unsigned int )st.basePolygons, ( unsigned int )st.totalPolygons,
+						   ( unsigned int )st.baseBrushes, ( unsigned int )st.totalBrushes,
+						   ( unsigned long long )srcDigest );
+		}
+		reportLine( "5. WP-SL4 'CMSH' round-trip + Gate SL4-F 1-byte tamper rejection", ok, detail.c_str() );
 	}
 
 	if( failures == 0 )

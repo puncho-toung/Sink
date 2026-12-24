@@ -40,9 +40,11 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 
 struct bprocWorldOwned_t
 {
-	idBinOwnedSlab  slab;
-	srfTriangles_t* triPool = NULL;
-	int             triPoolCount = 0;
+	idBinOwnedSlab                    slab;
+	srfTriangles_t*                   triPool = NULL;
+	int                               triPoolCount = 0;
+	std::vector<const idRenderModel*> referencedModels;
+	std::vector<srfTriangles_t*>      stampedTris;
 };
 
 namespace
@@ -388,6 +390,41 @@ void BuildWorldViewFromRenderWorld( const idRenderWorldLocal* world, procCookedW
 		}
 		out.decalProjs.push_back( std::move( dst ) );
 	}
+
+	// WP-SL5 (MAJOR-3): once StampSharePlaces() has appended stamped surfaces onto _area<N> models,
+	// localModels already represent the stamped world; omit 'SHRL' so a reload never double-stamps.
+	if( !world->shareStamped )
+	{
+		out.shareChunks.reserve( ( size_t )world->shareChunks.Num() );
+		for( int i = 0; i < world->shareChunks.Num(); ++i )
+		{
+			procShareChunk_t sc;
+			sc.modelName = world->shareChunks[ i ].modelName;
+			out.shareChunks.push_back( std::move( sc ) );
+		}
+
+		out.sharePlaces.reserve( ( size_t )world->sharePlaces.Num() );
+		for( int i = 0; i < world->sharePlaces.Num(); ++i )
+		{
+			const idRenderWorldLocal::sharePlace_t& srcSp = world->sharePlaces[ i ];
+			procSharePlace_t sp;
+			sp.chunkIndex = srcSp.chunkIndex;
+			sp.flags      = srcSp.flags;
+			sp.areaNum    = srcSp.areaNum;
+			for( int k = 0; k < 3; ++k ) { sp.origin[ k ] = srcSp.origin[ k ]; }
+			for( int k = 0; k < 9; ++k ) { sp.rotation[ k ] = srcSp.rotation[ k ]; }
+			out.sharePlaces.push_back( sp );
+		}
+
+		out.shareAreaBounds.reserve( ( size_t )world->shareAreaBounds.Num() );
+		for( int i = 0; i < world->shareAreaBounds.Num(); ++i )
+		{
+			procShareAreaBounds_t sab;
+			sab.areaNum = world->shareAreaBounds[ i ].areaNum;
+			sab.bounds  = world->shareAreaBounds[ i ].bounds;
+			out.shareAreaBounds.push_back( sab );
+		}
+	}
 }
 
 bool TryLoadFuzzBuffer( const std::vector<byte>& buf, bool* outRecipeMismatch = NULL )
@@ -406,12 +443,12 @@ bool TryLoadFuzzBuffer( const std::vector<byte>& buf, bool* outRecipeMismatch = 
 	return ok;
 }
 
-// Builds a tiny synthetic valid BPRC v2 container (used to test fuzz cases like SHRL, EMIS, DECL,
+// Builds a tiny synthetic valid BPRC v2 container (used to test fuzz cases like unknown REQUIRED, EMIS, DECL,
 // AUXV, MOCG, cyclic NODE, depth>512 NODE independently of whether the current live map has them).
 bool BuildSyntheticBprocBuffer( std::vector<byte>& outBuf,
 								bool includeEmis,
 								bool includeDecl,
-								bool includeExtraRequiredShrl,
+								bool includeExtraRequiredUnknown,
 								int nodeChainLen )
 {
 	outBuf.clear();
@@ -574,7 +611,7 @@ bool BuildSyntheticBprocBuffer( std::vector<byte>& outBuf,
 	if( includeEmis )              { assetFlags |= BPRC_ASSET_FLAG_HAS_EMIS; }
 	if( includeDecl )              { assetFlags |= BPRC_ASSET_FLAG_HAS_DECAL; }
 
-	const uint16_t numSections = ( uint16_t )( 11u + ( includeEmis ? 1u : 0u ) + ( includeDecl ? 1u : 0u ) + ( includeExtraRequiredShrl ? 1u : 0u ) );
+	const uint16_t numSections = ( uint16_t )( 11u + ( includeEmis ? 1u : 0u ) + ( includeDecl ? 1u : 0u ) + ( includeExtraRequiredUnknown ? 1u : 0u ) );
 	const uint16_t kMeta   = UBC_SEC_FLAG_HAS_CRC32 | UBC_SEC_FLAG_REQUIRED;
 	const uint16_t kMeta64 = UBC_SEC_FLAG_HAS_CRC32 | UBC_SEC_FLAG_REQUIRED | UBC_SEC_FLAG_ALIGN_64;
 	const uint16_t kBulk64 = UBC_SEC_FLAG_HAS_CRC32 | UBC_SEC_FLAG_REQUIRED | UBC_SEC_FLAG_BULK_MEDIA | UBC_SEC_FLAG_ALIGN_64;
@@ -654,10 +691,10 @@ bool BuildSyntheticBprocBuffer( std::vector<byte>& outBuf,
 				   w.WriteSectionBytes( &pair, sizeof( pair ) ) &&
 				   w.EndSection();
 	}
-	if( includeExtraRequiredShrl )
+	if( includeExtraRequiredUnknown )
 	{
-		const uint32_t dummyShrl = 0u;
-		ok = ok && w.WriteSection( BPRC_SEC_SHRL, &dummyShrl, sizeof( dummyShrl ), 1, kMeta, 0 );
+		const uint32_t dummyUnknown = 0u;
+		ok = ok && w.WriteSection( "XXXX", &dummyUnknown, sizeof( dummyUnknown ), 1, kMeta, 0 );
 	}
 
 	ok = ok && w.Commit();
@@ -717,8 +754,43 @@ void idRenderWorldLocal::FreeBprocOwned()
 		bprocOwned->triPoolCount = 0;
 	}
 
+	for( size_t i = 0; i < bprocOwned->stampedTris.size(); ++i )
+	{
+		if( bprocOwned->stampedTris[ i ] != NULL )
+		{
+			R_FreeStaticTriSurf( bprocOwned->stampedTris[ i ] );
+			bprocOwned->stampedTris[ i ] = NULL;
+		}
+	}
+	bprocOwned->stampedTris.clear();
+	bprocOwned->referencedModels.clear();
+
 	delete bprocOwned;
 	bprocOwned = NULL;
+}
+
+bool idRenderWorldLocal::IsBprocReferencedModel( const idRenderModel* model ) const
+{
+	if( bprocOwned == NULL || model == NULL )
+	{
+		return false;
+	}
+	for( size_t i = 0; i < bprocOwned->referencedModels.size(); ++i )
+	{
+		if( bprocOwned->referencedModels[ i ] == model )
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void idRenderWorldLocal::TrackBprocStampedTri( srfTriangles_t* tri )
+{
+	if( bprocOwned != NULL && tri != NULL )
+	{
+		bprocOwned->stampedTris.push_back( tri );
+	}
 }
 
 /*
@@ -913,17 +985,7 @@ bool idRenderWorldLocal::LoadUbcProcFromFile( idFile* file,
 		}
 	}
 
-	// Verify structure compile ID against container contentHash64
-	const uint64_t expectedCompileId = Proc_ComputeStructureCompileId( head.numPortalAreas, diskPortals,
-																	   head.numInterAreaPortals, diskNodes, head.numAreaNodes );
-	if( ( hdr.containerFlags & UBC_FLAG_HAS_CONTENT_HASH ) == 0u || hdr.contentHash64 != expectedCompileId )
-	{
-		common->Warning( "LoadUbcProcFromFile(%s): contentHash64 mismatch (stored=0x%016llx expected=0x%016llx)",
-						 label, ( unsigned long long )hdr.contentHash64, ( unsigned long long )expectedCompileId );
-		return false;
-	}
-
-	// 4. Validate STRT & MATS + Cook Recipe Hash
+	// 4. Validate STRT & MATS + Cook Recipe Hash (before contentHash64 so SHRL chunk names can be hashed)
 	const int strtSecIdx = reader.FindSection( BPRC_SEC_STRT );
 	const int matsSecIdx = reader.FindSection( BPRC_SEC_MATS );
 	if( strtSecIdx < 0 || matsSecIdx < 0 )
@@ -954,6 +1016,66 @@ bool idRenderWorldLocal::LoadUbcProcFromFile( idFile* file,
 			return false;
 		}
 		matNames[ i ] = reinterpret_cast<const char*>( strtPtr + diskMats[ i ].nameOffset );
+	}
+
+	// 4b. Validate optional WP-SL5 'SHRL' section & verify container contentHash64
+	const int shrlSecIdx = reader.FindSection( BPRC_SEC_SHRL );
+	const bool flagShrl  = ( hdr.assetFlags & BPRC_ASSET_FLAG_HAS_SHARELOCK ) != 0u;
+	if( ( shrlSecIdx >= 0 ) != flagShrl )
+	{
+		common->Warning( "LoadUbcProcFromFile(%s): SHRL section presence (%d) disagrees with BPRC_ASSET_FLAG_HAS_SHARELOCK (%d)",
+						 label, ( shrlSecIdx >= 0 ) ? 1 : 0, flagShrl ? 1 : 0 );
+		return false;
+	}
+
+	bprocShrlHead_t shrlHead;
+	std::memset( &shrlHead, 0, sizeof( shrlHead ) );
+	std::vector<procShareChunk_t>      parsedShareChunks;
+	std::vector<procSharePlace_t>      parsedSharePlaces;
+	std::vector<procShareAreaBounds_t> parsedShareAreaBounds;
+
+	const uint64_t baseCompileId = Proc_ComputeStructureCompileId( head.numPortalAreas, diskPortals,
+																   head.numInterAreaPortals, diskNodes, head.numAreaNodes );
+	uint64_t expectedContentHash = baseCompileId;
+	if( shrlSecIdx >= 0 )
+	{
+		uint64_t shrlSize = 0;
+		const byte* shrlPtr = reader.GetSectionPtr( shrlSecIdx, &shrlSize );
+		const uint32_t effectiveAreas = ( head.numPortalAreas > 0u ) ? head.numPortalAreas : 1u;
+		idStr shrlErr;
+		if( !Proc_ValidateAndReadShrlSection( shrlPtr, shrlSize, strtPtr, strtSize, effectiveAreas,
+											  shrlHead, parsedShareChunks, parsedSharePlaces, parsedShareAreaBounds, &shrlErr ) )
+		{
+			common->Warning( "LoadUbcProcFromFile(%s): %s", label, shrlErr.c_str() );
+			return false;
+		}
+		if( reader.GetSection( shrlSecIdx ).elemCount != shrlHead.numPlaces )
+		{
+			common->Warning( "LoadUbcProcFromFile(%s): SHRL elemCount %u != numPlaces %u",
+							 label, ( unsigned int )reader.GetSection( shrlSecIdx ).elemCount, ( unsigned int )shrlHead.numPlaces );
+			return false;
+		}
+		std::vector<const char*> chunkNamePtrs( parsedShareChunks.size(), NULL );
+		for( size_t i = 0; i < parsedShareChunks.size(); ++i )
+		{
+			chunkNamePtrs[ i ] = parsedShareChunks[ i ].modelName.c_str();
+		}
+		const uint64_t placesOff = sizeof( bprocShrlHead_t ) + ( uint64_t )shrlHead.numChunks * sizeof( bprocStringRef_t );
+		const uint64_t boundsOff = placesOff + ( uint64_t )shrlHead.numPlaces * sizeof( bprocDiskSharePlace_t );
+		const bprocDiskSharePlace_t* diskShrlPlaces = reinterpret_cast<const bprocDiskSharePlace_t*>( shrlPtr + placesOff );
+		const bprocDiskShareAreaBounds_t* diskShrlBounds = ( shrlHead.numAreaBounds > 0u )
+			? reinterpret_cast<const bprocDiskShareAreaBounds_t*>( shrlPtr + boundsOff )
+			: NULL;
+		expectedContentHash = Proc_ComputeBprocContentHash64( baseCompileId, true, &shrlHead,
+															  chunkNamePtrs.empty() ? NULL : chunkNamePtrs.data(),
+															  diskShrlPlaces, diskShrlBounds );
+	}
+
+	if( ( hdr.containerFlags & UBC_FLAG_HAS_CONTENT_HASH ) == 0u || hdr.contentHash64 != expectedContentHash )
+	{
+		common->Warning( "LoadUbcProcFromFile(%s): contentHash64 mismatch (stored=0x%016llx expected=0x%016llx)",
+						 label, ( unsigned long long )hdr.contentHash64, ( unsigned long long )expectedContentHash );
+		return false;
 	}
 
 	const uint64_t liveRecipeHash = Proc_ComputeCookRecipeHash64( matNames.empty() ? NULL : matNames.data(),
@@ -1652,6 +1774,7 @@ bool idRenderWorldLocal::LoadUbcProcFromFile( idFile* file,
 			renderModelManager->AddModel( model );
 		}
 		localModels.Append( model );
+		owned->referencedModels.push_back( model );
 
 		if( ( dm.flags & BPRC_MODEL_FLAG_WORLD_AREA ) != 0u && dm.areaNum >= 0 )
 		{
@@ -1719,6 +1842,47 @@ bool idRenderWorldLocal::LoadUbcProcFromFile( idFile* file,
 				const bprocAreaSurfPair_t& pair = diskDeclFallbacks[ ddp.firstFallback + s ];
 				dp.fallbackSurfaces[ ( int )s ].Set( pair.areaNum, pair.surfNum );
 			}
+		}
+	}
+
+	// Build shareChunks / sharePlaces / shareAreaBounds (WP-SL5)
+	shareChunks.Clear();
+	sharePlaces.Clear();
+	shareAreaBounds.Clear();
+	shareAreaStats.Clear();
+	shareStamped = false;
+	shareStampedCopies = 0;
+	shareStampedSurfaces = 0;
+	shareStampedVerts = 0;
+	shareStampedBytes = 0;
+	if( !parsedShareChunks.empty() )
+	{
+		shareChunks.SetNum( ( int )parsedShareChunks.size() );
+		for( size_t i = 0; i < parsedShareChunks.size(); ++i )
+		{
+			shareChunks[ ( int )i ].modelName = parsedShareChunks[ i ].modelName;
+		}
+	}
+	if( !parsedSharePlaces.empty() )
+	{
+		sharePlaces.SetNum( ( int )parsedSharePlaces.size() );
+		for( size_t i = 0; i < parsedSharePlaces.size(); ++i )
+		{
+			sharePlace_t& dst = sharePlaces[ ( int )i ];
+			dst.chunkIndex = parsedSharePlaces[ i ].chunkIndex;
+			dst.flags      = parsedSharePlaces[ i ].flags;
+			dst.areaNum    = parsedSharePlaces[ i ].areaNum;
+			for( int k = 0; k < 3; ++k ) { dst.origin[ k ] = parsedSharePlaces[ i ].origin[ k ]; }
+			for( int k = 0; k < 9; ++k ) { dst.rotation[ k ] = parsedSharePlaces[ i ].rotation[ k ]; }
+		}
+	}
+	if( !parsedShareAreaBounds.empty() )
+	{
+		shareAreaBounds.SetNum( ( int )parsedShareAreaBounds.size() );
+		for( size_t i = 0; i < parsedShareAreaBounds.size(); ++i )
+		{
+			shareAreaBounds[ ( int )i ].areaNum = parsedShareAreaBounds[ i ].areaNum;
+			shareAreaBounds[ ( int )i ].bounds  = parsedShareAreaBounds[ i ].bounds;
 		}
 	}
 
@@ -2159,6 +2323,46 @@ void R_ProcVerifyBinary_f( const idCmdArgs& args )
 			}
 		}
 
+		// WP-SL5 shareChunks / sharePlaces / shareAreaBounds (compare against serialized worldView, which omits SHRL once stamped)
+		if( cmpOk && ( ( size_t )tmp.world.shareChunks.Num() != worldView.shareChunks.size() ||
+					   ( size_t )tmp.world.sharePlaces.Num() != worldView.sharePlaces.size() ||
+					   ( size_t )tmp.world.shareAreaBounds.Num() != worldView.shareAreaBounds.size() ) )
+		{
+			failCmp( "SHRL counts mismatch (chunks %d/%u places %d/%u bounds %d/%u)",
+					 tmp.world.shareChunks.Num(), ( unsigned int )worldView.shareChunks.size(),
+					 tmp.world.sharePlaces.Num(), ( unsigned int )worldView.sharePlaces.size(),
+					 tmp.world.shareAreaBounds.Num(), ( unsigned int )worldView.shareAreaBounds.size() );
+		}
+		for( size_t i = 0; cmpOk && i < worldView.shareChunks.size(); ++i )
+		{
+			if( worldView.shareChunks[ i ].modelName != tmp.world.shareChunks[ ( int )i ].modelName )
+			{
+				failCmp( "shareChunks[%u] name mismatch", ( unsigned int )i );
+				break;
+			}
+		}
+		for( size_t i = 0; cmpOk && i < worldView.sharePlaces.size(); ++i )
+		{
+			const procSharePlace_t& a = worldView.sharePlaces[ i ];
+			const idRenderWorldLocal::sharePlace_t& b = tmp.world.sharePlaces[ ( int )i ];
+			if( a.chunkIndex != b.chunkIndex || a.flags != b.flags || a.areaNum != b.areaNum ||
+				std::memcmp( a.origin, b.origin, sizeof( a.origin ) ) != 0 ||
+				std::memcmp( a.rotation, b.rotation, sizeof( a.rotation ) ) != 0 )
+			{
+				failCmp( "sharePlaces[%u] mismatch", ( unsigned int )i );
+				break;
+			}
+		}
+		for( size_t i = 0; cmpOk && i < worldView.shareAreaBounds.size(); ++i )
+		{
+			if( worldView.shareAreaBounds[ i ].areaNum != tmp.world.shareAreaBounds[ ( int )i ].areaNum ||
+				std::memcmp( &worldView.shareAreaBounds[ i ].bounds, &tmp.world.shareAreaBounds[ ( int )i ].bounds, sizeof( idBounds ) ) != 0 )
+			{
+				failCmp( "shareAreaBounds[%u] mismatch", ( unsigned int )i );
+				break;
+			}
+		}
+
 		// GetMapCompileId() & CONTENT_DIGEST_RENDER_WORLD
 		const uint64 idA = primary->GetMapCompileId();
 		const uint64 idB = tmp.world.GetMapCompileId();
@@ -2313,14 +2517,14 @@ void R_ProcVerifyBinary_f( const idCmdArgs& args )
 				RecomputeBprocCRCs( b );
 				runFuzz( "nonzero_hdr_reserved", b );
 			}
-			// F06: Pre-reserved WP-SL5 'SHRL' with UBC_SEC_FLAG_REQUIRED (MUST reject!)
+			// F06: Unknown section 'XXXX' with UBC_SEC_FLAG_REQUIRED (MUST reject!)
 			{
 				std::vector<byte> b;
-				BuildSyntheticBprocBuffer( b, false, false, /*includeExtraRequiredShrl=*/true, 1 );
-				runFuzz( "required_SHRL_WP_SL5", b );
-				// Also verify ReadUbcProcNodesOnly rejects REQUIRED 'SHRL'!
+				BuildSyntheticBprocBuffer( b, false, false, /*includeExtraRequiredUnknown=*/true, 1 );
+				runFuzz( "required_unknown_XXXX", b );
+				// Also verify ReadUbcProcNodesOnly rejects REQUIRED 'XXXX'!
 				fuzzTotal++;
-				idFile_Memory mf( "fuzz_shrl_nodes", reinterpret_cast<const char*>( b.data() ), ( int )b.size() );
+				idFile_Memory mf( "fuzz_xxxx_nodes", reinterpret_cast<const char*>( b.data() ), ( int )b.size() );
 				mf.MakeReadOnly();
 				idList<bprocDiskNode_t> tmpNodes;
 				if( !ReadUbcProcNodesOnly( &mf, tmpNodes ) )
@@ -2329,7 +2533,7 @@ void R_ProcVerifyBinary_f( const idCmdArgs& args )
 				}
 				else if( firstFuzzFail.IsEmpty() )
 				{
-					firstFuzzFail = "ReadUbcProcNodesOnly accepted REQUIRED SHRL";
+					firstFuzzFail = "ReadUbcProcNodesOnly accepted REQUIRED XXXX";
 				}
 			}
 			// F07: Non-zero bprocHead_t::reserved
@@ -2694,6 +2898,358 @@ void R_ProcVerifyBinary_f( const idCmdArgs& args )
 				fuzzOk, fuzzOk ? NULL : fuzzDetail.c_str() );
 	}
 
+	// 7. WP-SL5 'SHRL' round-trip (exact float64), StampSharePlaces() idempotency, and malformed 'SHRL' fuzz
+	{
+		bool shrlOk = true;
+		idStr shrlDetail;
+		int shrlFuzzPassed = 0;
+		int shrlFuzzTotal = 0;
+
+		procCookInput_t shrlInput;
+		shrlInput.procSourceVersion  = 5u;
+		shrlInput.mapFileGeometryCRC = 0x51A50001u;
+		shrlInput.numPortalAreas     = 2u;
+		{
+			// 2 areas connected by 1 portal, 1 BSP split node
+			procPortalInput_t p;
+			p.area0 = 0;
+			p.area1 = 1;
+			p.points = { idVec3( 0.0f, 0.0f, 0.0f ), idVec3( 0.0f, 64.0f, 0.0f ), idVec3( 0.0f, 64.0f, 64.0f ) };
+			shrlInput.portals.push_back( std::move( p ) );
+
+			bprocDiskNode_t n0;
+			n0.plane[ 0 ] = 1.0f; n0.plane[ 1 ] = 0.0f; n0.plane[ 2 ] = 0.0f; n0.plane[ 3 ] = 0.0f;
+			n0.children[ 0 ] = -1;
+			n0.children[ 1 ] = -2;
+			shrlInput.nodes.push_back( n0 );
+
+			// Chunk model with 1 quad (4 verts, 6 indexes)
+			procRawModelInput_t chunkM;
+			chunkM.name = "__sharechunk_test0";
+			chunkM.isWorldArea = false;
+			chunkM.areaNum = -1;
+			{
+				procRawSurfaceInput_t s;
+				s.materialName = "_default";
+				s.vertexFormat = PROC_VERTEX_FORMAT_BASIC;
+				s.numVerts = 4;
+				s.numIndexes = 6;
+				s.verts =
+				{
+					0.0f,  0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f,
+					32.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f,
+					32.0f, 32.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f,
+					0.0f,  32.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f
+				};
+				s.indexes = { 0, 1, 2, 0, 2, 3 };
+				chunkM.surfaces.push_back( std::move( s ) );
+			}
+			shrlInput.models.push_back( std::move( chunkM ) );
+
+			// _area0 with 1 world triangle
+			procRawModelInput_t area0M;
+			area0M.name = "_area0";
+			area0M.isWorldArea = true;
+			area0M.areaNum = 0;
+			{
+				procRawSurfaceInput_t s;
+				s.materialName = "_default";
+				s.vertexFormat = PROC_VERTEX_FORMAT_BASIC;
+				s.numVerts = 3;
+				s.numIndexes = 3;
+				s.verts =
+				{
+					0.0f,   0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f,
+					128.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f,
+					0.0f, 128.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f
+				};
+				s.indexes = { 0, 1, 2 };
+				area0M.surfaces.push_back( std::move( s ) );
+			}
+			shrlInput.models.push_back( std::move( area0M ) );
+
+			// _area1 empty (only shared copies!)
+			procRawModelInput_t area1M;
+			area1M.name = "_area1";
+			area1M.isWorldArea = true;
+			area1M.areaNum = 1;
+			shrlInput.models.push_back( std::move( area1M ) );
+
+			// SHRL chunks, places (with exact 64-bit doubles), and C-22 areaBounds
+			procShareChunk_t sc;
+			sc.modelName = "__sharechunk_test0";
+			shrlInput.shareChunks.push_back( sc );
+
+			procSharePlace_t sp0;
+			sp0.chunkIndex = 0;
+			sp0.flags      = 0u;
+			sp0.areaNum    = 0;
+			sp0.origin[ 0 ] = 1024.1234567890123;
+			sp0.origin[ 1 ] = -512.9876543210987;
+			sp0.origin[ 2 ] = 64.25;
+			// 90-degree Z rotation (row-major: row0=(0,1,0), row1=(-1,0,0), row2=(0,0,1))
+			sp0.rotation[ 0 ] =  0.0; sp0.rotation[ 1 ] = 1.0; sp0.rotation[ 2 ] = 0.0;
+			sp0.rotation[ 3 ] = -1.0; sp0.rotation[ 4 ] = 0.0; sp0.rotation[ 5 ] = 0.0;
+			sp0.rotation[ 6 ] =  0.0; sp0.rotation[ 7 ] = 0.0; sp0.rotation[ 8 ] = 1.0;
+			shrlInput.sharePlaces.push_back( sp0 );
+
+			procSharePlace_t sp1 = sp0;
+			sp1.areaNum     = 1;
+			sp1.origin[ 0 ] = -2048.5;
+			sp1.origin[ 1 ] = 256.75;
+			sp1.origin[ 2 ] = 16.0;
+			shrlInput.sharePlaces.push_back( sp1 );
+
+			procSharePlace_t sp2 = sp0;
+			sp2.flags   = PROC_SHARE_PLACE_EMITTED_IN_WORLD;
+			sp2.areaNum = -1;
+			shrlInput.sharePlaces.push_back( sp2 );
+
+			procShareAreaBounds_t ab0;
+			ab0.areaNum = 0;
+			ab0.bounds[ 0 ].Set( 0.0f, -544.0f, 0.0f );
+			ab0.bounds[ 1 ].Set( 1056.0f, 128.0f, 64.25f );
+			shrlInput.shareAreaBounds.push_back( ab0 );
+
+			procShareAreaBounds_t ab1;
+			ab1.areaNum = 1;
+			ab1.bounds[ 0 ].Set( -2080.5f, 256.75f, 16.0f );
+			ab1.bounds[ 1 ].Set( -2048.5f, 288.75f, 16.0f );
+			shrlInput.shareAreaBounds.push_back( ab1 );
+		}
+
+		procCookedWorld_t cookedShrl;
+		idStr cookErr;
+		idFile_Memory shrlMem( "procVerify_shrl.bproc" );
+		if( !Proc_CookWorld( shrlInput, cookedShrl, &cookErr ) )
+		{
+			shrlOk = false;
+			shrlDetail.Format( "Proc_CookWorld(SHRL) failed: %s", cookErr.c_str() );
+		}
+		else if( !WriteUbcProcToMemory( &shrlMem, cookedShrl, false, 0, 0, &cookErr ) )
+		{
+			shrlOk = false;
+			shrlDetail.Format( "WriteUbcProcToMemory(SHRL) failed: %s", cookErr.c_str() );
+		}
+		else
+		{
+			std::vector<byte> shrlBuf( ( size_t )shrlMem.Length64() );
+			std::memcpy( shrlBuf.data(), shrlMem.GetDataPtr(), shrlBuf.size() );
+
+			// ValidateUbcProcMemoryBuffer + ReadUbcProcNodesOnly acceptance of SHRL
+			if( !ValidateUbcProcMemoryBuffer( shrlBuf.data(), shrlBuf.size(), &cookedShrl, &cookErr ) )
+			{
+				shrlOk = false;
+				shrlDetail.Format( "ValidateUbcProcMemoryBuffer(SHRL) failed: %s", cookErr.c_str() );
+			}
+			else
+			{
+				idFile_Memory mfNodes( "shrl_nodes", reinterpret_cast<const char*>( shrlBuf.data() ), ( int )shrlBuf.size() );
+				mfNodes.MakeReadOnly();
+				idList<bprocDiskNode_t> seekN;
+				if( !ReadUbcProcNodesOnly( &mfNodes, seekN, &cookErr ) || seekN.Num() != 1 )
+				{
+					shrlOk = false;
+					shrlDetail.Format( "ReadUbcProcNodesOnly(SHRL) failed: %s", cookErr.c_str() );
+				}
+			}
+
+			// Reload via LoadUbcProcFromFile, verify exact 64-bit doubles + StampSharePlaces idempotency
+			if( shrlOk )
+			{
+				scopedTempProcWorld_t shrlWorld;
+				idFile_Memory mfLoad( "shrl_load", reinterpret_cast<const char*>( shrlBuf.data() ), ( int )shrlBuf.size() );
+				mfLoad.MakeReadOnly();
+				bool mm = false, zc = false;
+				if( !shrlWorld.world.LoadUbcProcFromFile( &mfLoad, "shrl_load", "maps/_shrl", 0, false, false, false, mm, zc ) )
+				{
+					shrlOk = false;
+					shrlDetail = "LoadUbcProcFromFile(SHRL) failed";
+				}
+				else if( shrlWorld.world.shareChunks.Num() != 1 ||
+						 shrlWorld.world.sharePlaces.Num() != 3 ||
+						 shrlWorld.world.shareAreaBounds.Num() != 2 ||
+						 std::memcmp( shrlWorld.world.sharePlaces[ 0 ].origin, shrlInput.sharePlaces[ 0 ].origin, sizeof( double ) * 3 ) != 0 ||
+						 std::memcmp( shrlWorld.world.sharePlaces[ 0 ].rotation, shrlInput.sharePlaces[ 0 ].rotation, sizeof( double ) * 9 ) != 0 )
+				{
+					shrlOk = false;
+					shrlDetail = "SHRL float64 origin/rotation or counts did not round-trip bit-exactly";
+				}
+				else
+				{
+					const idRenderModel* a0Pre = NULL;
+					for( int m = 0; m < shrlWorld.world.localModels.Num(); ++m )
+					{
+						if( idStr::Cmp( shrlWorld.world.localModels[ m ]->Name(), "_area0" ) == 0 ) { a0Pre = shrlWorld.world.localModels[ m ]; }
+					}
+					const int preA0Surfs = ( a0Pre != NULL ) ? a0Pre->NumSurfaces() : -1;
+
+					shrlWorld.world.StampSharePlaces( false );
+					// Verify area0 has preA0Surfs + 1 stamped surfaces, area1 has 0 world + 1 stamped = 1 surface
+					const idRenderModel* a0 = NULL;
+					const idRenderModel* a1 = NULL;
+					for( int m = 0; m < shrlWorld.world.localModels.Num(); ++m )
+					{
+						if( idStr::Cmp( shrlWorld.world.localModels[ m ]->Name(), "_area0" ) == 0 ) { a0 = shrlWorld.world.localModels[ m ]; }
+						if( idStr::Cmp( shrlWorld.world.localModels[ m ]->Name(), "_area1" ) == 0 ) { a1 = shrlWorld.world.localModels[ m ]; }
+					}
+					if( preA0Surfs < 1 || a0 == NULL || a1 == NULL ||
+						a0->NumSurfaces() != preA0Surfs + 1 || a1->NumSurfaces() != 1 ||
+						a0->Surface( preA0Surfs )->geometry == NULL || a0->Surface( preA0Surfs )->geometry->mocVerts == NULL ||
+						a1->Surface( 0 )->geometry == NULL || a1->Surface( 0 )->geometry->mocVerts == NULL ||
+						shrlWorld.world.shareStampedCopies != 2 )
+					{
+						shrlOk = false;
+						shrlDetail.Format( "StampSharePlaces() mismatch (preA0=%d a0=%d a1=%d copies=%d)",
+										   preA0Surfs,
+										   a0 ? a0->NumSurfaces() : -1,
+										   a1 ? a1->NumSurfaces() : -1,
+										   shrlWorld.world.shareStampedCopies );
+					}
+					else
+					{
+						// Gate SL5-D: second call MUST be a no-op
+						shrlWorld.world.StampSharePlaces( false );
+						if( a0->NumSurfaces() != preA0Surfs + 1 || a1->NumSurfaces() != 1 )
+						{
+							shrlOk = false;
+							shrlDetail = "StampSharePlaces() double-stamped on second call";
+						}
+					}
+				}
+			}
+
+			// Malformed SHRL fuzz sub-cases
+			if( shrlOk )
+			{
+				auto runShrlFuzz = [&]( const char* name, const std::vector<byte>& bad )
+				{
+					shrlFuzzTotal++;
+					if( !TryLoadFuzzBuffer( bad ) )
+					{
+						shrlFuzzPassed++;
+					}
+					else if( shrlDetail.IsEmpty() )
+					{
+						shrlOk = false;
+						shrlDetail.Format( "malformed SHRL case '%s' was unexpectedly accepted", name );
+					}
+				};
+
+				ubcSectionEntry_t shrlSec;
+				const bool foundShrl = FindRawBprocSection( shrlBuf, BPRC_SEC_SHRL, shrlSec );
+				if( !foundShrl )
+				{
+					shrlOk = false;
+					shrlDetail = "SHRL section missing in serialized buffer";
+				}
+				else
+				{
+					// S1: SHRL section present but assetFlag cleared
+					{
+						std::vector<byte> b = shrlBuf;
+						ubcHeader_t h;
+						std::memcpy( &h, b.data(), sizeof( h ) );
+						h.assetFlags &= ~BPRC_ASSET_FLAG_HAS_SHARELOCK;
+						std::memcpy( b.data(), &h, sizeof( h ) );
+						RecomputeBprocCRCs( b );
+						runShrlFuzz( "shrl_missing_asset_flag", b );
+					}
+					// S2: assetFlag set on non-SHRL buffer
+					{
+						std::vector<byte> b = baselineBuf;
+						ubcHeader_t h;
+						std::memcpy( &h, b.data(), sizeof( h ) );
+						h.assetFlags |= BPRC_ASSET_FLAG_HAS_SHARELOCK;
+						std::memcpy( b.data(), &h, sizeof( h ) );
+						RecomputeBprocCRCs( b );
+						runShrlFuzz( "shrl_flag_without_section", b );
+					}
+					// S3: Bad SHRL version (99)
+					{
+						std::vector<byte> b = shrlBuf;
+						bprocShrlHead_t sh;
+						std::memcpy( &sh, b.data() + ( size_t )shrlSec.offset, sizeof( sh ) );
+						sh.version = 99u;
+						std::memcpy( b.data() + ( size_t )shrlSec.offset, &sh, sizeof( sh ) );
+						RecomputeBprocCRCs( b );
+						runShrlFuzz( "shrl_bad_version", b );
+					}
+					// S4: OOB chunkIndex
+					{
+						std::vector<byte> b = shrlBuf;
+						const size_t pOff = ( size_t )shrlSec.offset + sizeof( bprocShrlHead_t ) + sizeof( bprocStringRef_t );
+						bprocDiskSharePlace_t p;
+						std::memcpy( &p, b.data() + pOff, sizeof( p ) );
+						p.chunkIndex = 99;
+						std::memcpy( b.data() + pOff, &p, sizeof( p ) );
+						RecomputeBprocCRCs( b );
+						runShrlFuzz( "shrl_oob_chunkIndex", b );
+					}
+					// S5: OOB areaNum
+					{
+						std::vector<byte> b = shrlBuf;
+						const size_t pOff = ( size_t )shrlSec.offset + sizeof( bprocShrlHead_t ) + sizeof( bprocStringRef_t );
+						bprocDiskSharePlace_t p;
+						std::memcpy( &p, b.data() + pOff, sizeof( p ) );
+						p.areaNum = 99;
+						std::memcpy( b.data() + pOff, &p, sizeof( p ) );
+						RecomputeBprocCRCs( b );
+						runShrlFuzz( "shrl_oob_areaNum", b );
+					}
+					// S6: Non-zero pad
+					{
+						std::vector<byte> b = shrlBuf;
+						const size_t pOff = ( size_t )shrlSec.offset + sizeof( bprocShrlHead_t ) + sizeof( bprocStringRef_t );
+						bprocDiskSharePlace_t p;
+						std::memcpy( &p, b.data() + pOff, sizeof( p ) );
+						p.pad = 1u;
+						std::memcpy( b.data() + pOff, &p, sizeof( p ) );
+						RecomputeBprocCRCs( b );
+						runShrlFuzz( "shrl_nonzero_pad", b );
+					}
+					// S7: Unknown place flags
+					{
+						std::vector<byte> b = shrlBuf;
+						const size_t pOff = ( size_t )shrlSec.offset + sizeof( bprocShrlHead_t ) + sizeof( bprocStringRef_t );
+						bprocDiskSharePlace_t p;
+						std::memcpy( &p, b.data() + pOff, sizeof( p ) );
+						p.flags = 0x80u;
+						std::memcpy( b.data() + pOff, &p, sizeof( p ) );
+						RecomputeBprocCRCs( b );
+						runShrlFuzz( "shrl_unknown_flags", b );
+					}
+					// S8: NaN origin double
+					{
+						std::vector<byte> b = shrlBuf;
+						const size_t pOff = ( size_t )shrlSec.offset + sizeof( bprocShrlHead_t ) + sizeof( bprocStringRef_t );
+						bprocDiskSharePlace_t p;
+						std::memcpy( &p, b.data() + pOff, sizeof( p ) );
+						p.origin[ 0 ] = std::nan( "" );
+						std::memcpy( b.data() + pOff, &p, sizeof( p ) );
+						RecomputeBprocCRCs( b );
+						runShrlFuzz( "shrl_nan_origin", b );
+					}
+					// S9: Tampered SHRL payload without updating contentHash64 (valid CRCs!)
+					{
+						std::vector<byte> b = shrlBuf;
+						const size_t pOff = ( size_t )shrlSec.offset + sizeof( bprocShrlHead_t ) + sizeof( bprocStringRef_t );
+						bprocDiskSharePlace_t p;
+						std::memcpy( &p, b.data() + pOff, sizeof( p ) );
+						p.origin[ 0 ] += 1.0;
+						std::memcpy( b.data() + pOff, &p, sizeof( p ) );
+						RecomputeBprocCRCs( b );
+						runShrlFuzz( "shrl_tampered_contentHash64", b );
+					}
+				}
+			}
+		}
+
+		report( va( "7. WP-SL5 SHRL float64 round-trip, StampSharePlaces() idempotency, and %d/%d SHRL fuzz rejections",
+					shrlFuzzPassed, shrlFuzzTotal ),
+				shrlOk, shrlOk ? NULL : shrlDetail.c_str() );
+	}
+
 	if( failures == 0 )
 	{
 		common->Printf( "procVerifyBinary: PASS\n" );
@@ -2889,6 +3445,47 @@ void R_ProcDumpText_f( const idCmdArgs& args )
 				emit( "  [%u] ( %.9g %.9g %.9g %.9g ) %d %d\n",
 					  ( unsigned int )i, ns[ i ].plane[ 0 ], ns[ i ].plane[ 1 ], ns[ i ].plane[ 2 ], ns[ i ].plane[ 3 ],
 					  ( int )ns[ i ].children[ 0 ], ( int )ns[ i ].children[ 1 ] );
+			}
+		}
+
+		const int shrlIdx = reader.FindSection( BPRC_SEC_SHRL );
+		if( shrlIdx >= 0 )
+		{
+			uint64_t shrlSz = 0;
+			const byte* shrlPtr = reader.GetSectionPtr( shrlIdx, &shrlSz );
+			if( shrlSz >= sizeof( bprocShrlHead_t ) )
+			{
+				bprocShrlHead_t sh;
+				std::memcpy( &sh, shrlPtr, sizeof( sh ) );
+				emit( "SHRL (v%u chunks=%u places=%u areaBounds=%u):\n",
+					  ( unsigned int )sh.version, ( unsigned int )sh.numChunks,
+					  ( unsigned int )sh.numPlaces, ( unsigned int )sh.numAreaBounds );
+				const uint64_t cOff = sizeof( bprocShrlHead_t );
+				const uint64_t pOff = cOff + ( uint64_t )sh.numChunks * sizeof( bprocStringRef_t );
+				const uint64_t bOff = pOff + ( uint64_t )sh.numPlaces * sizeof( bprocDiskSharePlace_t );
+				for( uint32_t i = 0; i < sh.numChunks && cOff + ( ( uint64_t )i + 1ULL ) * sizeof( bprocStringRef_t ) <= shrlSz; ++i )
+				{
+					bprocStringRef_t ref;
+					std::memcpy( &ref, shrlPtr + cOff + ( uint64_t )i * sizeof( ref ), sizeof( ref ) );
+					emit( "  chunk[%u] \"%s\"\n", ( unsigned int )i, strAt( ref.nameOffset, ref.nameLength ) );
+				}
+				for( uint32_t i = 0; i < sh.numPlaces && pOff + ( ( uint64_t )i + 1ULL ) * sizeof( bprocDiskSharePlace_t ) <= shrlSz; ++i )
+				{
+					bprocDiskSharePlace_t p;
+					std::memcpy( &p, shrlPtr + pOff + ( uint64_t )i * sizeof( p ), sizeof( p ) );
+					emit( "  place[%u] chunk=%d flags=0x%x area=%d origin=(%.17g %.17g %.17g)\n",
+						  ( unsigned int )i, ( int )p.chunkIndex, ( unsigned int )p.flags, ( int )p.areaNum,
+						  p.origin[ 0 ], p.origin[ 1 ], p.origin[ 2 ] );
+				}
+				for( uint32_t i = 0; i < sh.numAreaBounds && bOff + ( ( uint64_t )i + 1ULL ) * sizeof( bprocDiskShareAreaBounds_t ) <= shrlSz; ++i )
+				{
+					bprocDiskShareAreaBounds_t ab;
+					std::memcpy( &ab, shrlPtr + bOff + ( uint64_t )i * sizeof( ab ), sizeof( ab ) );
+					emit( "  areaBounds[%u] area=%d mins=(%.6g %.6g %.6g) maxs=(%.6g %.6g %.6g)\n",
+						  ( unsigned int )i, ( int )ab.areaNum,
+						  ab.mins[ 0 ], ab.mins[ 1 ], ab.mins[ 2 ],
+						  ab.maxs[ 0 ], ab.maxs[ 1 ], ab.maxs[ 2 ] );
+				}
 			}
 		}
 	}

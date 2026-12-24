@@ -858,6 +858,21 @@ static void WriteOutputSurfaces( int entityNum, int areaNum, idFile* procFile, i
 			common->Error( "WriteUTriangles: %i vertexes in one surface, the .proc index is 16-bit (max 65535)", uTri->numVerts );
 		}
 
+		// WP-SL6 (C-22): union emitted world area vertices (curves, meshes, inlined models, decals, emitted-in-world copies)
+		// into shareAreaBounds so the bounds cover every drawn vertex in the area without buried copy faces.
+		if( entityNum == 0 && dmap_shareExpand.GetInteger() == 1
+				&& areaNum >= 0 && areaNum < dmapGlobals.shareAreaBounds.Num() )
+		{
+			idBounds& ab = dmapGlobals.shareAreaBounds[areaNum];
+			for( int v = 0; v < uTri->numVerts; v++ )
+			{
+				const idDrawVert* dv = &uTri->verts[v];
+				ab.AddPoint( idVec3( dv->xyz[0] - entity->originOffset.x,
+									 dv->xyz[1] - entity->originOffset.y,
+									 dv->xyz[2] - entity->originOffset.z ) );
+			}
+		}
+
 		if( procFile != NULL )
 		{
 			procFile->WriteFloatString( "/* surface %i */ { ", surfaceNum );
@@ -953,6 +968,271 @@ static void WriteOutputSurfaces( int entityNum, int areaNum, idFile* procFile, i
 			WriteObjTriangles( objFile, debugArea, uTri, surfaces[surfaceNum].texCoords, entityToWorldTransform, matName );
 		}
 		// RB end
+
+		R_FreeStaticTriSurf( uTri );
+
+		if( procFile != NULL )
+		{
+			procFile->WriteFloatString( "}\n\n" );
+		}
+	}
+
+	if( procFile != NULL )
+	{
+		procFile->WriteFloatString( "}\n\n" );
+	}
+}
+
+/*
+====================
+WP-SL3: WriteShareChunkModel
+
+Emits a single model block named "<chunkName>" combining surfaces across ALL
+areas of a sharelocked chunk (C-3: hollow chunks must NOT drop areas > 0).
+If 0 non-degenerate surfaces remain (C-14: caulk/portal-only chunk), emits no model and flags
+all placements referencing this chunk with DMAP_SHARE_PLACE_NOTHING_TO_DRAW.
+====================
+*/
+static void WriteShareChunkModel( int chunkIdx, dmapShareChunk_t& sc, idFile* procFile, idFile* objFile, procCookInput_t* cookInput )
+{
+	const bool phaseTimes = dmap_phaseTimes.GetBool();
+	int phaseStart = phaseTimes ? Sys_Milliseconds() : 0;
+
+	sc.numOutSurfaces = 0;
+	sc.numOutTris = 0;
+
+	if( !sc.hasDrawnGeometry || sc.entity.areas == NULL || sc.entity.numAreas <= 0 )
+	{
+		sc.hasDrawnGeometry = false;
+		return;
+	}
+
+	typedef struct
+	{
+		const idMaterial*	material;
+		srfTriangles_t*		tri;
+		int					vertexFormat;
+		idList<idVec2>		texCoords;
+	} chunkOutputSurface_t;
+
+	idList<chunkOutputSurface_t> surfaces;
+	const int maxVerts = dmap_maxSurfaceVerts.GetInteger();
+
+	// Collect all unemitted optimizeGroups across EVERY area of the chunk (C-3)
+	std::vector<optimizeGroup_t*> members;
+	for( int a = 0; a < sc.entity.numAreas; a++ )
+	{
+		for( optimizeGroup_t* group = sc.entity.areas[a].groups; group != NULL; group = group->nextGroup )
+		{
+			if( !group->surfaceEmited )
+			{
+				members.push_back( group );
+			}
+		}
+	}
+
+	std::vector<int> chainFirst, chainLast, nextMember( members.size(), -1 );
+	size_t numSlots = 16;
+	while( numSlots < 2 * members.size() )
+	{
+		numSlots *= 2;
+	}
+	std::vector<int> slots( numSlots, -1 );
+	for( int m = 0; m < ( int )members.size(); m++ )
+	{
+		const optimizeGroup_t* member = members[m];
+		uint64 key = ( uint64 )( uintptr_t )member->material * 0x9E3779B97F4A7C15ULL;
+		key = ( key ^ ( uint64 )( uintptr_t )member->mergeGroup ) * 0xC2B2AE3D27D4EB4FULL;
+		key = ( key ^ ( ( ( uint64 )( unsigned int )member->emissivePanel << 32 ) ^ ( ( uint64 )( unsigned int )member->decalProj << 16 ) ^ ( uint64 )( unsigned int )member->decalFallback ) ) * 0xFF51AFD7ED558CCDULL;
+		size_t slot = ( size_t )( key >> 32 ) & ( numSlots - 1 );
+		while( slots[slot] >= 0 && !GroupsAreSurfaceCompatible( members[chainFirst[slots[slot]]], member ) )
+		{
+			slot = ( slot + 1 ) & ( numSlots - 1 );
+		}
+		if( slots[slot] < 0 )
+		{
+			slots[slot] = ( int )chainFirst.size();
+			chainFirst.push_back( m );
+			chainLast.push_back( m );
+		}
+		else
+		{
+			nextMember[chainLast[slots[slot]]] = m;
+			chainLast[slots[slot]] = m;
+		}
+	}
+
+	for( size_t c = 0; c < chainFirst.size(); c++ )
+	{
+		optimizeGroup_t* group = members[chainFirst[c]];
+		mapTri_t* ambient = NULL;
+		mapTri_t* ambientLast = NULL;
+
+		for( int m = chainFirst[c]; m >= 0; m = nextMember[m] )
+		{
+			optimizeGroup_t* groupStep = members[m];
+			if( groupStep->vertexColor != group->vertexColor )
+			{
+				common->Error( "WriteShareChunkModel: merge group of '%s' in chunk '%s' mixes coloured and plain groups",
+							   group->material->GetName(), sc.name.c_str() );
+			}
+			mapTri_t* copy = CopyTriList( groupStep->triList );
+			if( copy != NULL )
+			{
+				if( ambientLast == NULL )
+				{
+					ambient = copy;
+				}
+				else
+				{
+					ambientLast->next = copy;
+				}
+				ambientLast = copy;
+				while( ambientLast->next != NULL )
+				{
+					ambientLast = ambientLast->next;
+				}
+			}
+			groupStep->surfaceEmited = true;
+		}
+
+		if( ambient == NULL )
+		{
+			continue;
+		}
+
+		const mapTri_t* tris = ambient;
+		while( tris != NULL )
+		{
+			chunkOutputSurface_t& surface = surfaces.Alloc();
+			surface.material = ambient->material;
+			surface.tri = ShareMapTriVerts( tris, maxVerts, &tris, group->vertexColor, surface.texCoords );
+			surface.vertexFormat = group->vertexColor ? PROC_VERTEX_FORMAT_COLOR : PROC_VERTEX_FORMAT_BASIC;
+		}
+
+		FreeTriList( ambient );
+	}
+
+	// Clean up each surface up front so degenerate-only chunks emit no empty model (C-14)
+	int keptSurfaces = 0;
+	for( int s = 0; s < surfaces.Num(); s++ )
+	{
+		CleanupUTriangles( surfaces[s].tri );
+		if( surfaces[s].tri->numVerts <= 0 || surfaces[s].tri->numIndexes <= 0 )
+		{
+			R_FreeStaticTriSurf( surfaces[s].tri );
+			continue;
+		}
+		if( keptSurfaces != s )
+		{
+			surfaces[keptSurfaces] = surfaces[s];
+		}
+		keptSurfaces++;
+	}
+	surfaces.SetNum( keptSurfaces );
+
+	if( phaseTimes )
+	{
+		DmapPhaseAdd( DP_WRITE_SURFACES, Sys_Milliseconds() - phaseStart );
+	}
+
+	if( surfaces.Num() == 0 )
+	{
+		sc.hasDrawnGeometry = false;
+		for( int r = 0; r < dmapGlobals.sharePlaces.Num(); r++ )
+		{
+			dmapSharePlace_t& sp = dmapGlobals.sharePlaces[r];
+			if( sp.chunkIndex == chunkIdx )
+			{
+				sp.flags |= DMAP_SHARE_PLACE_NOTHING_TO_DRAW;
+				sp.flags &= ~DMAP_SHARE_PLACE_EMITTED_IN_WORLD;
+				sp.areaNum = -1;
+			}
+		}
+		return;
+	}
+
+	sc.numOutSurfaces = surfaces.Num();
+	const char* modelName = sc.name.c_str();
+	if( procFile != NULL )
+	{
+		procFile->WriteFloatString( "model { /* name = */ \"%s\" /* numSurfaces = */ %i\n\n",
+									modelName, surfaces.Num() );
+	}
+	if( objFile != NULL )
+	{
+		objFile->Printf( "g sharechunk_%s\n", modelName );
+	}
+
+	procRawModelInput_t* rawModel = NULL;
+	if( cookInput != NULL )
+	{
+		cookInput->models.emplace_back();
+		rawModel = &cookInput->models.back();
+		rawModel->name        = modelName;
+		rawModel->isWorldArea = false;
+		rawModel->areaNum     = -1;
+		rawModel->surfaces.reserve( ( size_t )surfaces.Num() );
+	}
+
+	for( int surfaceNum = 0; surfaceNum < surfaces.Num(); surfaceNum++ )
+	{
+		srfTriangles_t* uTri = surfaces[surfaceNum].tri;
+		const char* matName = surfaces[surfaceNum].material->GetName();
+		sc.numOutTris += uTri->numIndexes / 3;
+
+		if( uTri->numVerts > 65535 )
+		{
+			common->Error( "WriteUTriangles: %i vertexes in one surface, the .proc index is 16-bit (max 65535)", uTri->numVerts );
+		}
+
+		if( procFile != NULL )
+		{
+			procFile->WriteFloatString( "/* surface %i */ { ", surfaceNum );
+			procFile->WriteFloatString( "\"%s\" ", matName );
+			WriteUTriangles( procFile, uTri, surfaces[surfaceNum].texCoords, vec3_origin, surfaces[surfaceNum].vertexFormat );
+		}
+
+		if( rawModel != NULL )
+		{
+			rawModel->surfaces.emplace_back();
+			procRawSurfaceInput_t& rawSurf = rawModel->surfaces.back();
+			rawSurf.materialName = matName;
+			rawSurf.vertexFormat = surfaces[surfaceNum].vertexFormat;
+			rawSurf.numVerts     = uTri->numVerts;
+			rawSurf.numIndexes   = uTri->numIndexes;
+			const int floatsPerVert = ( rawSurf.vertexFormat == PROC_VERTEX_FORMAT_COLOR ) ? PROC_VERTEX_FLOATS_COLOR : PROC_VERTEX_FLOATS_BASIC;
+			rawSurf.verts.resize( ( size_t )uTri->numVerts * ( size_t )floatsPerVert );
+			for( int v = 0; v < uTri->numVerts; v++ )
+			{
+				const idDrawVert* dv = &uTri->verts[v];
+				float* dst = &rawSurf.verts[ ( size_t )v * ( size_t )floatsPerVert ];
+				dst[ 0 ] = Proc_CanonicalizeWriteFloat( dv->xyz[ 0 ] );
+				dst[ 1 ] = Proc_CanonicalizeWriteFloat( dv->xyz[ 1 ] );
+				dst[ 2 ] = Proc_CanonicalizeWriteFloat( dv->xyz[ 2 ] );
+				dst[ 3 ] = Proc_CanonicalizeWriteFloat( surfaces[surfaceNum].texCoords[ v ].x );
+				dst[ 4 ] = Proc_CanonicalizeWriteFloat( surfaces[surfaceNum].texCoords[ v ].y );
+				const idVec3 normal = dv->GetNormal();
+				dst[ 5 ] = Proc_CanonicalizeWriteFloat( normal.x );
+				dst[ 6 ] = Proc_CanonicalizeWriteFloat( normal.y );
+				dst[ 7 ] = Proc_CanonicalizeWriteFloat( normal.z );
+				if( rawSurf.vertexFormat == PROC_VERTEX_FORMAT_COLOR )
+				{
+					idVec4 color;
+					UnpackColor( dv->GetColor(), color );
+					dst[ 8 ]  = Proc_CanonicalizeWriteFloat( color.x );
+					dst[ 9 ]  = Proc_CanonicalizeWriteFloat( color.y );
+					dst[ 10 ] = Proc_CanonicalizeWriteFloat( color.z );
+					dst[ 11 ] = Proc_CanonicalizeWriteFloat( color.w );
+				}
+			}
+			rawSurf.indexes.assign( uTri->indexes, uTri->indexes + uTri->numIndexes );
+		}
+
+		if( objFile != NULL )
+		{
+			WriteObjTriangles( objFile, -1, uTri, surfaces[surfaceNum].texCoords, mat4_identity, matName );
+		}
 
 		R_FreeStaticTriSurf( uTri );
 
@@ -1473,6 +1753,15 @@ bool WriteOutputFile() //puncho - TC1: return through dmap cleanup before report
 		procFile->WriteFloatString( "%s\n\n", PROC_FILE_ID );
 	}
 
+	// WP-SL3: emit non-empty sharelocked chunk models before world entity 0 (and before interAreaPortals / nodes)
+	if( dmap_shareExpand.GetInteger() == 1 && dmapGlobals.shareChunks.Num() > 0 )
+	{
+		for( int c = 0; c < dmapGlobals.shareChunks.Num(); c++ )
+		{
+			WriteShareChunkModel( c, dmapGlobals.shareChunks[c], procFile, objFile, &cookInput );
+		}
+	}
+
 	// write the entity models and information, writing entities first
 	for( i = dmapGlobals.numEntities - 1 ; i >= 0 ; i-- )
 	{
@@ -1583,6 +1872,102 @@ bool WriteOutputFile() //puncho - TC1: return through dmap cleanup before report
 		if( procFile != NULL )
 		{
 			procFile->WriteFloatString( "}\n\n" );
+		}
+	}
+
+	// WP-SL3 / WP-SL5 / WP-SL6: write sharePlaces block AFTER nodes (and after emissivePanels / decalProj, per C-5)
+	// ONLY when dmap_shareExpand == 1 and sharePlaces.Num() > 0. Maps without share records stay 100% byte-identical.
+	if( dmap_shareExpand.GetInteger() == 1 && dmapGlobals.sharePlaces.Num() > 0 )
+	{
+		static_assert( DMAP_SHARE_PLACE_EMITTED_IN_WORLD == PROC_SHARE_PLACE_EMITTED_IN_WORLD, "share flag mismatch" );
+		static_assert( DMAP_SHARE_PLACE_NO_AREA          == PROC_SHARE_PLACE_NO_AREA, "share flag mismatch" );
+		static_assert( DMAP_SHARE_PLACE_NOTHING_TO_DRAW  == PROC_SHARE_PLACE_NOTHING_TO_DRAW, "share flag mismatch" );
+
+		const int numChunks = dmapGlobals.shareChunks.Num();
+		const int numPlaces = dmapGlobals.sharePlaces.Num();
+
+		idList<int> validBoundAreas;
+		for( int a = 0; a < dmapGlobals.shareAreaBounds.Num(); a++ )
+		{
+			if( !dmapGlobals.shareAreaBounds[a].IsCleared() )
+			{
+				validBoundAreas.Append( a );
+			}
+		}
+		const int numAreaBounds = validBoundAreas.Num();
+
+		if( procFile != NULL )
+		{
+			procFile->WriteFloatString( "sharePlaces { /* numChunks = */ %i /* numPlaces = */ %i /* numAreaBounds = */ %i\n",
+										numChunks, numPlaces, numAreaBounds );
+			for( int c = 0; c < numChunks; c++ )
+			{
+				procFile->WriteFloatString( "\"%s\"\n", dmapGlobals.shareChunks[c].name.c_str() );
+			}
+			for( int r = 0; r < numPlaces; r++ )
+			{
+				const dmapSharePlace_t& sp = dmapGlobals.sharePlaces[r];
+				procFile->WriteFloatString( "( %i %u %i  %.17g %.17g %.17g  %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g )\n",
+											sp.chunkIndex, sp.flags, sp.areaNum,
+											sp.origin[0], sp.origin[1], sp.origin[2],
+											sp.rotation[0], sp.rotation[1], sp.rotation[2],
+											sp.rotation[3], sp.rotation[4], sp.rotation[5],
+											sp.rotation[6], sp.rotation[7], sp.rotation[8] );
+			}
+			for( int b = 0; b < numAreaBounds; b++ )
+			{
+				const int a = validBoundAreas[b];
+				const idBounds& ab = dmapGlobals.shareAreaBounds[a];
+				procFile->WriteFloatString( "areaBounds ( %i  %.9g %.9g %.9g  %.9g %.9g %.9g )\n",
+											a,
+											( double )ab[0][0], ( double )ab[0][1], ( double )ab[0][2],
+											( double )ab[1][0], ( double )ab[1][1], ( double )ab[1][2] );
+			}
+			procFile->WriteFloatString( "}\n\n" );
+		}
+
+		cookInput.shareChunks.reserve( ( size_t )numChunks );
+		for( int c = 0; c < numChunks; c++ )
+		{
+			procShareChunk_t sc;
+			sc.modelName = dmapGlobals.shareChunks[c].name;
+			cookInput.shareChunks.push_back( std::move( sc ) );
+		}
+		cookInput.sharePlaces.reserve( ( size_t )numPlaces );
+		for( int r = 0; r < numPlaces; r++ )
+		{
+			const dmapSharePlace_t& sp = dmapGlobals.sharePlaces[r];
+			procSharePlace_t dst;
+			dst.chunkIndex = sp.chunkIndex;
+			dst.flags      = sp.flags;
+			dst.areaNum    = sp.areaNum;
+			memcpy( dst.origin, sp.origin, sizeof( dst.origin ) );
+			memcpy( dst.rotation, sp.rotation, sizeof( dst.rotation ) );
+			cookInput.sharePlaces.push_back( dst );
+		}
+		cookInput.shareAreaBounds.reserve( ( size_t )numAreaBounds );
+		for( int b = 0; b < numAreaBounds; b++ )
+		{
+			const int a = validBoundAreas[b];
+			const idBounds& ab = dmapGlobals.shareAreaBounds[a];
+			procShareAreaBounds_t dst;
+			dst.areaNum = a;
+			dst.bounds[0].Set( Proc_CanonicalizeG9Float( ab[0][0] ), Proc_CanonicalizeG9Float( ab[0][1] ), Proc_CanonicalizeG9Float( ab[0][2] ) );
+			dst.bounds[1].Set( Proc_CanonicalizeG9Float( ab[1][0] ), Proc_CanonicalizeG9Float( ab[1][1] ), Proc_CanonicalizeG9Float( ab[1][2] ) );
+			cookInput.shareAreaBounds.push_back( dst );
+		}
+
+		if( dmap_shareReport.GetBool() )
+		{
+			common->Printf( "--- Sharelocked Chunks (%i chunks, %i places, %i area bounds) ---\n",
+							numChunks, numPlaces, numAreaBounds );
+			for( int c = 0; c < numChunks; c++ )
+			{
+				const dmapShareChunk_t& sc = dmapGlobals.shareChunks[c];
+				common->Printf( "  chunk '%s': %i places (0-area: %i, 1-area: %i, multi-area: %i, emitted-in-world: %i), model: %i surfs, %i tris%s\n",
+								sc.name.c_str(), sc.numPlaces, sc.numNoArea, sc.numSingleArea, sc.numStraddle, sc.numEmittedInWorld,
+								sc.numOutSurfaces, sc.numOutTris, sc.hasDrawnGeometry ? "" : " [nothing to draw]" );
+			}
 		}
 	}
 

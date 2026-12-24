@@ -566,7 +566,18 @@ bool SoundEditor::SaveSpeakerMap( idStr& why )
 		why.Format( "%s: the .map was not written", spliceWhy.c_str() );
 		return false;
 	}
-	const int expected = ( status == POINT_SPLICE_APPENDED ) ? loaded->GetNumEntities() : locatorOrdinal;
+	// WP-SL2 (A-25, Gate SL2-F): map loaded entities through their original .map file block number
+	// (func_sharechunk / info_shareplace blocks are moved out of loaded->entities[] at parse).
+	int expected = locatorOrdinal;
+	if( status == POINT_SPLICE_APPENDED )
+	{
+		expected = loaded->GetFileEntityCount();
+	}
+	else
+	{
+		const int fileNum = loaded->GetEntity( locatorOrdinal )->GetFileNumber();
+		expected = ( fileNum >= 0 ) ? fileNum : locatorOrdinal;
+	}
 	if( ordinal != expected )
 	{
 		why.Format( "the file's block %d is the loaded map's %d: the .map was not written; reload the map", ordinal, expected );
@@ -809,7 +820,17 @@ bool SoundEditor::CommitSavedSpeaker( idStr& why, bool recapture )
 	}
 	selectedProvisional = false;
 	CaptureBaseline( ent, NULL );
-	if( selectedReadOnly || locatorOrdinal != commit.ordinal )
+	const idMapFile* reloaded = gameEdit->MapGetLoadedFile();
+	int locatedFileNum = locatorOrdinal;
+	if( reloaded != NULL && locatorOrdinal >= 0 && locatorOrdinal < reloaded->GetNumEntities() )
+	{
+		const int fn = reloaded->GetEntity( locatorOrdinal )->GetFileNumber();
+		if( fn >= 0 )
+		{
+			locatedFileNum = fn;
+		}
+	}
+	if( selectedReadOnly || locatedFileNum != commit.ordinal )
 	{
 		common->Warning( "SoundEditor: the saved speaker is not located again at entity %d: %s", commit.ordinal,
 						 selectedReadOnlyWhy.c_str() );

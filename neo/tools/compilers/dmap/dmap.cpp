@@ -43,6 +43,11 @@ idCVar dmap_verbose( "dmap_verbose", "0", CVAR_BOOL | CVAR_SYSTEM | CVAR_NEW, "d
 // exist to exercise the split, higher ones make WriteUTriangles stop with an error
 idCVar dmap_maxSurfaceVerts( "dmap_maxSurfaceVerts", "65535", CVAR_INTEGER | CVAR_SYSTEM | CVAR_TOOL | CVAR_NEW, "dmap starts a new output surface before one would exceed this many vertexes; a test knob: lower it to test the surface split, the .proc limit is 65535", 3, idMath::INFINITUM );
 
+// WP-SL2 / WP-SL3: sharelocked prefab compilation controls
+idCVar dmap_shareExpand( "dmap_shareExpand", "1", CVAR_TOOL | CVAR_INTEGER, "sharelocked prefabs: 0 = refuse maps with share records, 1 = compile shared chunks (sharePlaces), 2 = compile all expanded copies as unique world faces (reference)", 0.0f, 2.0f );
+idCVar dmap_shareStraddle( "dmap_shareStraddle", "0", CVAR_TOOL | CVAR_INTEGER, "sharelocked copy straddling multiple areas: 0 = emit as unique world faces (required for Candidate B area stamping; 1 forces 0 with warning)", 0.0f, 1.0f );
+idCVar dmap_shareReport( "dmap_shareReport", "1", CVAR_TOOL | CVAR_BOOL, "print per-chunk sharelocked prefab compile summary" );
+
 dmapGlobals_t	dmapGlobals;
 
 idCVar dmap_phaseTimes( "dmap_phaseTimes", "1", CVAR_TOOL | CVAR_BOOL, "print summed compiler phase milliseconds" );
@@ -280,6 +285,13 @@ bool ProcessModel( uEntity_t* e, bool floodFillWorld )
 		phaseStart = Sys_Milliseconds();
 		PortalCheck( e );
 		DmapPhaseEnd( DP_PORTAL_CHECK, phaseStart );
+
+		// WP-SL3 / WP-SL6: classify each sharelocked placement's touched areas (C-14) and accumulate
+		// exact visible-hull area bounds (C-22) before PutPrimitivesInAreas skips shared copies.
+		if( dmap_shareExpand.GetInteger() == 1 && dmapGlobals.sharePlaces.Num() > 0 )
+		{
+			ShareCensusAndBounds( e );
+		}
 	}
 	//puncho end
 
@@ -392,6 +404,63 @@ bool ProcessModels()
 		}
 	}
 
+	// WP-SL3: compile each referenced sharelocked chunk once in its own chunk-local coordinates.
+	// Keep dmapGlobals.entityNum != 0 so world-only passes (Prelight, decals, chunkGrid, inlining) do not run on chunks.
+	if( dmap_shareExpand.GetInteger() == 1 && dmapGlobals.shareChunks.Num() > 0 )
+	{
+		dmapGlobals.entityNum = dmapGlobals.numEntities;
+		for( int c = 0; c < dmapGlobals.shareChunks.Num(); c++ )
+		{
+			dmapShareChunk_t& sc = dmapGlobals.shareChunks[c];
+			if( !sc.entity.primitives )
+			{
+				sc.hasDrawnGeometry = false;
+				continue;
+			}
+
+			common->DmapPacifierInfo( "Current share chunk: %s", sc.name.c_str() );
+			common->VerbosePrintf( "############### share chunk %i (%s) ###############\n", c, sc.name.c_str() );
+
+			if( !ProcessModel( &sc.entity, false ) )
+			{
+				dmap_verbose.SetBool( oldVerbose );
+				return false;
+			}
+
+			bool hasTris = false;
+			for( int a = 0; a < sc.entity.numAreas && !hasTris; a++ )
+			{
+				for( optimizeGroup_t* g = sc.entity.areas[a].groups; g != NULL; g = g->nextGroup )
+				{
+					if( g->triList != NULL )
+					{
+						hasTris = true;
+						break;
+					}
+				}
+			}
+			sc.hasDrawnGeometry = hasTris;
+
+			if( !dmapGlobals.verboseentities )
+			{
+				dmap_verbose.SetBool( false );
+			}
+		}
+
+		// C-14: mark all placements of caulk/portal-only chunks as NOTHING_TO_DRAW
+		for( int r = 0; r < dmapGlobals.sharePlaces.Num(); r++ )
+		{
+			dmapSharePlace_t& sp = dmapGlobals.sharePlaces[r];
+			if( sp.chunkIndex >= 0 && sp.chunkIndex < dmapGlobals.shareChunks.Num()
+					&& !dmapGlobals.shareChunks[sp.chunkIndex].hasDrawnGeometry )
+			{
+				sp.flags |= DMAP_SHARE_PLACE_NOTHING_TO_DRAW;
+				sp.flags &= ~DMAP_SHARE_PLACE_EMITTED_IN_WORLD;
+				sp.areaNum = -1;
+			}
+		}
+	}
+
 	dmap_verbose.SetBool( oldVerbose );
 
 	return true;
@@ -461,6 +530,10 @@ void ResetDmapGlobals()
 	dmapGlobals.chunkGrid = -1;	// renderer upgrade F6, F7: not given; the worldspawn key chunkGrid decides, else 512 ( dress_chunk.cpp )
 	dmapGlobals.totalInlinedModels = 0;
 	dmapGlobals.decalProjs.Clear();
+	dmapGlobals.loadRefused = false;
+	dmapGlobals.shareChunks.Clear();
+	dmapGlobals.sharePlaces.Clear();
+	dmapGlobals.shareAreaBounds.Clear();
 }
 
 /*
@@ -795,6 +868,10 @@ bool Dmap( const idCmdArgs& args ) //puncho - TC1: command errors follow cleanup
 	int phaseStart = Sys_Milliseconds();
 	if( !LoadDMapFile( passedName ) )
 	{
+		if( dmapGlobals.loadRefused )
+		{
+			return false;
+		}
 		//puncho - SB1a (R-SB1a-2): say what was taken for the map name; LoadDMapFile freed its idMapFile and
 		// allocated nothing else before it failed
 		common->Warning( "dmap: cannot read '%s' (a misspelt option is read as the map name)", passedName.c_str() );

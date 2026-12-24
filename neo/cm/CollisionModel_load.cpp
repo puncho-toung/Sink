@@ -968,7 +968,8 @@ cm_model_t* idCollisionModelManagerLocal::AllocModel() const
 										 model->numNodes = model->numBrushRefs =
 												 model->numPolygonRefs = model->numInternalEdges =
 														 model->numSharpEdges = model->numRemovedPolys =
-																 model->numMergedPolys = model->usedMemory = 0;
+																 model->numMergedPolys = 0;
+	model->usedMemory = 0;
 	model->fileSlab = NULL;
 	model->slabName = NULL;
 
@@ -1369,7 +1370,7 @@ void idCollisionModelManagerLocal::PrintModelInfo( const cm_model_t* model )
 	common->Printf( "%6i sharp edges\n", model->numSharpEdges );
 	common->Printf( "%6i contained polygons removed\n", model->numRemovedPolys );
 	common->Printf( "%6i polygons merged\n", model->numMergedPolys );
-	common->Printf( "%6i KB total memory used\n", model->usedMemory >> 10 );
+	common->Printf( "%6lld KB total memory used\n", ( long long )( model->usedMemory >> 10 ) );
 }
 
 /*
@@ -1417,7 +1418,10 @@ int64 idCollisionModelManagerLocal::GetModelMemory() const
 	int64 bytes = 0;
 	for( int i = 0; i < numModels; i++ )
 	{
-		bytes += models[i]->usedMemory;
+		if( models[i] != NULL )
+		{
+			bytes += models[i]->usedMemory;
+		}
 	}
 	return bytes;
 }
@@ -1471,15 +1475,16 @@ idCollisionModelManagerLocal::ListModels
 */
 void idCollisionModelManagerLocal::ListModels()
 {
-	int i, totalMemory;
+	int i;
+	int64 totalMemory;
 
 	totalMemory = 0;
 	for( i = 0; i < numModels; i++ )
 	{
-		common->Printf( "%4d: %5d KB   %s\n", i, ( models[i]->usedMemory >> 10 ), models[i]->GetName() );
+		common->Printf( "%4d: %5lld KB   %s\n", i, ( long long )( models[i]->usedMemory >> 10 ), models[i]->GetName() );
 		totalMemory += models[i]->usedMemory;
 	}
-	common->Printf( "%4d KB in %d models\n", ( totalMemory >> 10 ), numModels );
+	common->Printf( "%4lld KB in %d models\n", ( long long )( totalMemory >> 10 ), numModels );
 }
 
 /*
@@ -1528,6 +1533,10 @@ static idMapFile* CM_FoldedTerrainMap( const idMapFile* mapFile, idStr& refusal 
 	settings.selfTest = false;
 	settings.numWorkers = 0;
 	folded->SetFoldTerrain( true, &settings );
+	if( mapFile->GetExpandShare() )
+	{
+		folded->SetExpandShare( true );
+	}
 	//puncho start - Phase 2C review F1: the reason, for BuildModels' error
 	if( !folded->Parse( mapFile->GetName() ) )
 	{
@@ -1586,6 +1595,17 @@ bool idCollisionModelManagerLocal::BuildModels( const idMapFile* mapFile, bool i
 			return true;
 		}
 
+		// WP-SL4 / SL2 A-26: game runtime parses .map without expanding sharelocked brushes.
+		// Never silently compile or write a hole-ridden .cm under the map's valid geometry CRC.
+		if( mapFile->GetNumSharePlaces() > 0 && !mapFile->GetExpandShare() )
+		{
+			loaded = true;
+			FreeMap();
+			common->Error( "idCollisionModelManagerLocal::LoadMap: map '%s' has %d sharelocked placement(s) and no up-to-date compiled collision file (.cm/.bcm); compile the map with rbdmap first",
+						   mapFile->GetName(), mapFile->GetNumSharePlaces() );
+			return false;
+		}
+
 		//puncho - Phase 2C 2C-2 (WP2.6, TC7): the game's map with terrain builds from a folded private parse
 		idStr foldRefusal;	//puncho - Phase 2C review F1
 		idMapFile* foldedMap = CM_FoldedTerrainMap( mapFile, foldRefusal );
@@ -1636,7 +1656,6 @@ bool idCollisionModelManagerLocal::BuildModels( const idMapFile* mapFile, bool i
 		// free the proc bsp which is only used for data optimization
 		Mem_Free( procNodes );
 		procNodes = NULL;
-		delete foldedMap;	//puncho - Phase 2C 2C-2
 
 		//puncho - TC0
 		if( phaseTimes )
@@ -1645,8 +1664,10 @@ bool idCollisionModelManagerLocal::BuildModels( const idMapFile* mapFile, bool i
 			DmapPhaseAdd( DP_CM_BUILD, now - phaseStart );
 			phaseStart = now;
 		}
-		// write the collision models to a file
-		written = WriteCollisionModelsToFile( mapFile->GetName(), 0, numModels, mapFile->GetGeometryCRC() ); //puncho - TC1
+		// write the collision models to a file (pass sourceMap while alive if sharelocked copies are expanded)
+		const idMapFile* shareMapForWrite = ( sourceMap->GetNumSharePlaces() > 0 && sourceMap->GetExpandShare() ) ? sourceMap : NULL;
+		written = WriteCollisionModelsToFile( mapFile->GetName(), 0, numModels, mapFile->GetGeometryCRC(), shareMapForWrite ); //puncho - TC1
+		delete foldedMap;	//puncho - Phase 2C 2C-2
 		if( phaseTimes )
 		{
 			DmapPhaseAdd( DP_CM_WRITE, Sys_Milliseconds() - phaseStart );
@@ -2902,13 +2923,13 @@ cm_model_t* idCollisionModelManagerLocal::CloneScaledModel( const cm_model_t* sr
 		dst->bounds.Zero();
 	}
 	dst->contents = CM_GetNodeContents( dst->node );
-	dst->usedMemory = dst->numVertices * sizeof( cm_vertex_t ) +
-					  dst->numEdges * sizeof( cm_edge_t ) +
-					  dst->polygonMemory +
-					  dst->brushMemory +
-					  dst->numNodes * sizeof( cm_node_t ) +
-					  dst->numPolygonRefs * sizeof( cm_polygonRef_t ) +
-					  dst->numBrushRefs * sizeof( cm_brushRef_t );
+	dst->usedMemory = ( int64 )dst->numVertices * ( int64 )sizeof( cm_vertex_t ) +
+					  ( int64 )dst->numEdges * ( int64 )sizeof( cm_edge_t ) +
+					  ( int64 )dst->polygonMemory +
+					  ( int64 )dst->brushMemory +
+					  ( int64 )dst->numNodes * ( int64 )sizeof( cm_node_t ) +
+					  ( int64 )dst->numPolygonRefs * ( int64 )sizeof( cm_polygonRef_t ) +
+					  ( int64 )dst->numBrushRefs * ( int64 )sizeof( cm_brushRef_t );
 	NumberPolygons( dst );
 	AssignCheckIndices( dst );
 

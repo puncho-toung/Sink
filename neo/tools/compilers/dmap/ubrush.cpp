@@ -95,6 +95,7 @@ uBrush_t* AllocBrush( int numsides )
 
 	bb = ( uBrush_t* )Mem_Alloc( c, TAG_TOOLS );
 	memset( bb, 0, c );
+	bb->shareRecord = -1;
 	c_active_brushes++;
 	return bb;
 }

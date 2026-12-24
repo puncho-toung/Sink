@@ -68,6 +68,33 @@ static	uEntity_t*	uEntity;
 static	uBrush_t*	buildBrush;
 const idMapBrush*	dmapSourceBrush;	//puncho - Phase 2C P2 (S5b): see dmap.h
 
+/*
+===========
+ShareBrushLabel
+
+WP-SL2 §2.5: formats a human-readable identity for brush warnings/errors,
+naming the info_shareplace file number, chunk name, and chunk brush index for copies.
+===========
+*/
+static idStr ShareBrushLabel( const uBrush_t* b )
+{
+	if( b != NULL && b->shareRecord >= 0 && dmapGlobals.dmapFile != NULL
+			&& b->shareRecord < dmapGlobals.dmapFile->GetNumSharePlaces() )
+	{
+		const idMapSharePlace& rec = dmapGlobals.dmapFile->GetSharePlace( b->shareRecord );
+		const char* cname = ( rec.chunkIndex >= 0 && rec.chunkIndex < dmapGlobals.dmapFile->GetNumShareChunks() )
+							? dmapGlobals.dmapFile->GetShareChunk( rec.chunkIndex ).name.c_str()
+							: "<unknown>";
+		return idStr( va( "Entity %i (info_shareplace chunk '%s'), Brush %i", rec.fileNumber, cname, b->shareSource ) );
+	}
+	if( uEntity != NULL && uEntity->isShareChunk )
+	{
+		const char* cname = ( uEntity->mapEntity != NULL ) ? uEntity->mapEntity->epairs.GetString( "name", "<chunk>" ) : "<chunk>";
+		return idStr( va( "ShareChunk '%s', Brush %i", cname, b ? b->brushnum : entityPrimitive ) );
+	}
+	return idStr( va( "Entity %i, Brush %i", b ? b->entitynum : ( dmapGlobals.numEntities - 1 ), b ? b->brushnum : entityPrimitive ) );
+}
+
 
 #define	NORMAL_EPSILON			0.00001f
 #define	DIST_EPSILON			0.01f
@@ -196,12 +223,16 @@ static uBrush_t* FinishBrush()
 
 	if( buildBrush->contents & CONTENTS_AREAPORTAL )
 	{
-		if( dmapGlobals.numEntities != 1 )
+		if( uEntity != &dmapGlobals.uEntities[0] )
 		{
-			// a warning, not a print: if this drops every brush of the entity, its inline
-			// model is missing from the .proc and the game draws a default cube instead
-			common->Warning( "Entity %i, Brush %i: areaportals only allowed in world"
-							 ,  dmapGlobals.numEntities - 1, entityPrimitive );
+			// WP-SL3: suppress warning on share chunks; their areaportals are emitted by the expanded copies in worldspawn
+			if( !uEntity->isShareChunk )
+			{
+				// a warning, not a print: if this drops every brush of the entity, its inline
+				// model is missing from the .proc and the game draws a default cube instead
+				common->Warning( "Entity %i, Brush %i: areaportals only allowed in world"
+								 ,  dmapGlobals.numEntities - 1, entityPrimitive );
+			}
 			FreeBuildBrush();
 			return NULL;
 		}
@@ -212,7 +243,7 @@ static uBrush_t* FinishBrush()
 
 	FreeBuildBrush();
 
-	b->entitynum = dmapGlobals.numEntities - 1;
+	b->entitynum = ( uEntity->isShareChunk && uEntity->mapEntity != NULL ) ? uEntity->mapEntity->GetFileNumber() : ( dmapGlobals.numEntities - 1 );
 	b->brushnum = entityPrimitive;
 
 	b->original = b;
@@ -292,8 +323,7 @@ static bool RemoveDuplicateBrushPlanes( uBrush_t* b )
 		// check for a degenerate plane
 		if( sides[i].planenum == -1 )
 		{
-			common->Printf( "Entity %i, Brush %i: degenerate plane\n"
-							, b->entitynum, b->brushnum );
+			common->Printf( "%s: degenerate plane\n", ShareBrushLabel( b ).c_str() );
 			// remove it
 			for( k = i + 1 ; k < b->numsides ; k++ )
 			{
@@ -309,8 +339,7 @@ static bool RemoveDuplicateBrushPlanes( uBrush_t* b )
 		{
 			if( sides[i].planenum == sides[j].planenum )
 			{
-				common->Printf( "Entity %i, Brush %i: duplicate plane\n"
-								, b->entitynum, b->brushnum );
+				common->Printf( "%s: duplicate plane\n", ShareBrushLabel( b ).c_str() );
 				// remove the second duplicate
 				for( k = i + 1 ; k < b->numsides ; k++ )
 				{
@@ -324,8 +353,7 @@ static bool RemoveDuplicateBrushPlanes( uBrush_t* b )
 			if( sides[i].planenum == ( sides[j].planenum ^ 1 ) )
 			{
 				// mirror plane, brush is invalid
-				common->Printf( "Entity %i, Brush %i: mirrored plane\n"
-								, b->entitynum, b->brushnum );
+				common->Printf( "%s: mirrored plane\n", ShareBrushLabel( b ).c_str() );
 				return false;
 			}
 		}
@@ -347,12 +375,14 @@ static void ParseBrush( const idMapBrush* mapBrush, int primitiveNum )
 	int			i;
 	bool		fixedDegeneracies = false;
 
-	buildBrush->entitynum = dmapGlobals.numEntities - 1;
+	buildBrush->entitynum = ( uEntity->isShareChunk && uEntity->mapEntity != NULL ) ? uEntity->mapEntity->GetFileNumber() : ( dmapGlobals.numEntities - 1 );
 	buildBrush->brushnum = entityPrimitive;
+	buildBrush->shareRecord = mapBrush->GetShareRecord();
+	buildBrush->shareSource = mapBrush->GetShareSource();
 	//puncho start - R1.4: check before copying into the fixed side buffer
 	if( mapBrush->GetNumSides() > MAX_BUILD_SIDES )
 	{
-		common->Error( "ParseBrush: entity %d brush %d has %d sides, MAX_BUILD_SIDES is %d", buildBrush->entitynum, buildBrush->brushnum, mapBrush->GetNumSides(), MAX_BUILD_SIDES );
+		common->Error( "ParseBrush: %s has %d sides, MAX_BUILD_SIDES is %d", ShareBrushLabel( buildBrush ).c_str(), mapBrush->GetNumSides(), MAX_BUILD_SIDES );
 		return;
 	}
 	//puncho end
@@ -419,7 +449,7 @@ static void ParseBrush( const idMapBrush* mapBrush, int primitiveNum )
 
 	if( fixedDegeneracies && dmapGlobals.verboseentities )
 	{
-		common->Warning( "brush %d has degenerate plane equations", primitiveNum );
+		common->Warning( "%s has degenerate plane equations", ShareBrushLabel( b ).c_str() );
 	}
 }
 
@@ -1024,12 +1054,65 @@ bool LoadDMapFile( const char* filename )
 	terrainSettings.numWorkers = dmap_terrainWorkers.GetInteger();
 	dmapGlobals.dmapFile->SetFoldTerrain( true, &terrainSettings );
 	//puncho end
+	// WP-SL2 / WP-SL3: expand sharelocked placements into worldspawn when dmap_shareExpand > 0
+	if( dmap_shareExpand.GetInteger() > 0 )
+	{
+		dmapGlobals.dmapFile->SetExpandShare( true );
+	}
 	if( !dmapGlobals.dmapFile->Parse( filename ) )
 	{
 		delete dmapGlobals.dmapFile;
 		dmapGlobals.dmapFile = NULL;
 		common->Warning( "Couldn't load map file: '%s'", filename );
 		return false;
+	}
+	if( dmapGlobals.dmapFile->HasShareErrors() )
+	{
+		const idStrList& errs = dmapGlobals.dmapFile->GetShareErrors();
+		for( int e = 0; e < errs.Num(); e++ )
+		{
+			common->Warning( "dmap share error: %s", errs[e].c_str() );
+		}
+		delete dmapGlobals.dmapFile;
+		dmapGlobals.dmapFile = NULL;
+		dmapGlobals.loadRefused = true;
+		return false;
+	}
+	if( dmapGlobals.dmapFile->GetNumSharePlaces() > 0 && dmap_shareExpand.GetInteger() == 0 )
+	{
+		common->Warning( "dmap: dmap_shareExpand 0 refuses maps with %d sharelocked placements", dmapGlobals.dmapFile->GetNumSharePlaces() );
+		delete dmapGlobals.dmapFile;
+		dmapGlobals.dmapFile = NULL;
+		dmapGlobals.loadRefused = true;
+		return false;
+	}
+	// WP-SL3 (Fable m8): reject func_sharechunk names that collide with _area<N> or any entity name/model in the .proc namespace
+	if( dmapGlobals.dmapFile->GetNumShareChunks() > 0 )
+	{
+		for( int c = 0; c < dmapGlobals.dmapFile->GetNumShareChunks(); c++ )
+		{
+			const idMapShareChunk& mc = dmapGlobals.dmapFile->GetShareChunk( c );
+			bool collides = ( idStr::Icmpn( mc.name.c_str(), "_area", 5 ) == 0 );
+			for( int e = 1; !collides && e < dmapGlobals.dmapFile->GetNumEntities(); e++ )
+			{
+				const idMapEntity* me = dmapGlobals.dmapFile->GetEntity( e );
+				if( me != NULL &&
+					( idStr::Icmp( me->epairs.GetString( "name" ), mc.name.c_str() ) == 0 ||
+					  idStr::Icmp( me->epairs.GetString( "model" ), mc.name.c_str() ) == 0 ) )
+				{
+					collides = true;
+				}
+			}
+			if( collides )
+			{
+				common->Warning( "dmap share error: func_sharechunk '%s' (entity %d) collides with _area<N> or another entity model name",
+								 mc.name.c_str(), mc.fileNumber );
+				delete dmapGlobals.dmapFile;
+				dmapGlobals.dmapFile = NULL;
+				dmapGlobals.loadRefused = true;
+				return false;
+			}
+		}
 	}
 	Dmap_TerrainReport( dmapGlobals.dmapFile, true );	//puncho - Phase 2C 2C-2 (WP2.6)
 
@@ -1092,6 +1175,114 @@ bool LoadDMapFile( const char* filename )
 	for( i = 0 ; i < dmapGlobals.dmapFile->GetNumEntities() ; i++ )
 	{
 		ProcessMapEntity( dmapGlobals.dmapFile->GetEntity( i ) );
+	}
+
+	// WP-SL3: warn on unused sharelocked chunks and build separate chunk uEntity_t list when dmap_shareExpand == 1.
+	// Keeping chunk entities outside uEntities[] preserves dmapGlobals.numEntities == dmapFile->GetNumEntities() (AcousticStageA).
+	dmapGlobals.shareChunks.Clear();
+	dmapGlobals.sharePlaces.Clear();
+	dmapGlobals.shareAreaBounds.Clear();
+	{
+		const int numMapChunks = dmapGlobals.dmapFile->GetNumShareChunks();
+		const int numMapPlaces = dmapGlobals.dmapFile->GetNumSharePlaces();
+		if( numMapChunks > 0 )
+		{
+			idList<int> refCounts;
+			refCounts.SetNum( numMapChunks );
+			for( int c = 0; c < numMapChunks; c++ )
+			{
+				refCounts[c] = 0;
+			}
+			for( int r = 0; r < numMapPlaces; r++ )
+			{
+				const idMapSharePlace& rec = dmapGlobals.dmapFile->GetSharePlace( r );
+				if( ( rec.flags & 1u ) == 0 && rec.chunkIndex >= 0 && rec.chunkIndex < numMapChunks )
+				{
+					refCounts[rec.chunkIndex]++;
+				}
+			}
+
+			idList<int> mapChunkToCompiled;
+			mapChunkToCompiled.SetNum( numMapChunks );
+			int numReferenced = 0;
+			for( int c = 0; c < numMapChunks; c++ )
+			{
+				if( refCounts[c] == 0 )
+				{
+					const idMapShareChunk& mc = dmapGlobals.dmapFile->GetShareChunk( c );
+					common->Warning( "func_sharechunk '%s' (entity %d): unused (0 placements), nothing compiled",
+									 mc.name.c_str(), mc.fileNumber );
+					mapChunkToCompiled[c] = -1;
+				}
+				else
+				{
+					mapChunkToCompiled[c] = numReferenced++;
+				}
+			}
+
+			if( dmap_shareExpand.GetInteger() == 1 && numMapPlaces > 0 && numReferenced > 0 )
+			{
+				dmapGlobals.shareChunks.SetNum( numReferenced );
+				for( int c = 0; c < numMapChunks; c++ )
+				{
+					const int dstIdx = mapChunkToCompiled[c];
+					if( dstIdx < 0 )
+					{
+						continue;
+					}
+					const idMapShareChunk& mc = dmapGlobals.dmapFile->GetShareChunk( c );
+					dmapShareChunk_t& sc = dmapGlobals.shareChunks[dstIdx];
+					sc.chunkIndex = c;
+					sc.name = mc.name;
+					memset( &sc.entity, 0, sizeof( sc.entity ) );
+					sc.entity.mapEntity = mc.entity;
+					sc.entity.isShareChunk = true;
+					sc.numPlaces = 0;
+					sc.numNoArea = 0;
+					sc.numSingleArea = 0;
+					sc.numStraddle = 0;
+					sc.numEmittedInWorld = 0;
+					sc.hasDrawnGeometry = false;
+					sc.numOutSurfaces = 0;
+					sc.numOutTris = 0;
+
+					if( mc.entity != NULL )
+					{
+						if( mc.entity->epairs.GetVector( "origin", "0 0 0" ) != vec3_zero )
+						{
+							common->Warning( "func_sharechunk '%s' (entity %d) has non-zero 'origin'; chunk geometry is compiled in chunk-local coordinates",
+											 mc.name.c_str(), mc.fileNumber );
+						}
+						uEntity = &sc.entity;
+						for( entityPrimitive = 0; entityPrimitive < mc.entity->GetNumPrimitives(); entityPrimitive++ )
+						{
+							idMapPrimitive* cprim = mc.entity->GetPrimitive( entityPrimitive );
+							if( cprim->GetType() == idMapPrimitive::TYPE_BRUSH )
+							{
+								ParseBrush( static_cast<idMapBrush*>( cprim ), entityPrimitive );
+							}
+						}
+					}
+				}
+				uEntity = NULL;
+
+				dmapGlobals.sharePlaces.SetNum( numMapPlaces );
+				for( int r = 0; r < numMapPlaces; r++ )
+				{
+					const idMapSharePlace& src = dmapGlobals.dmapFile->GetSharePlace( r );
+					dmapSharePlace_t& dst = dmapGlobals.sharePlaces[r];
+					dst.chunkIndex = ( src.chunkIndex >= 0 && src.chunkIndex < numMapChunks ) ? mapChunkToCompiled[src.chunkIndex] : -1;
+					dst.flags = 0;
+					dst.areaNum = -1;
+					memcpy( dst.origin, src.origin, sizeof( dst.origin ) );
+					memcpy( dst.rotation, src.rotation, sizeof( dst.rotation ) );
+					if( dst.chunkIndex >= 0 && dst.chunkIndex < dmapGlobals.shareChunks.Num() )
+					{
+						dmapGlobals.shareChunks[dst.chunkIndex].numPlaces++;
+					}
+				}
+			}
+		}
 	}
 
 	CreateMapLights( dmapGlobals.dmapFile );
@@ -1220,6 +1411,48 @@ void FreeDMapFile()
 	Mem_Free( dmapGlobals.uEntities );
 
 	dmapGlobals.numEntities = 0;
+
+	// WP-SL3: free sharelocked chunk trees, primitives, and area groups (mapEntity belongs to idMapFile)
+	for( i = 0; i < dmapGlobals.shareChunks.Num(); i++ )
+	{
+		uEntity_t* ent = &dmapGlobals.shareChunks[i].entity;
+		FreeTree( ent->tree );
+		ent->tree = NULL;
+
+		primitive_t* prim, *nextPrim;
+		for( prim = ent->primitives; prim; prim = nextPrim )
+		{
+			nextPrim = prim->next;
+			if( prim->brush )
+			{
+				FreeBrush( prim->brush );
+			}
+			if( prim->curveTris )
+			{
+				FreeTriList( prim->curveTris );
+			}
+			if( prim->polyTris )
+			{
+				FreeTriList( prim->polyTris );
+			}
+			Mem_Free( prim );
+		}
+		ent->primitives = NULL;
+
+		if( ent->areas )
+		{
+			for( j = 0; j < ent->numAreas; j++ )
+			{
+				FreeOptimizeGroupList( ent->areas[j].groups );
+			}
+			Mem_Free( ent->areas );
+			ent->areas = NULL;
+		}
+		ent->numAreas = 0;
+	}
+	dmapGlobals.shareChunks.Clear();
+	dmapGlobals.sharePlaces.Clear();
+	dmapGlobals.shareAreaBounds.Clear();
 
 	// free the map lights
 	for( i = 0; i < dmapGlobals.mapLights.Num(); i++ )

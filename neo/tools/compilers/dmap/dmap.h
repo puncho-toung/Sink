@@ -61,6 +61,7 @@ typedef struct
 	primitive_t* 		primitives;
 	bool				hasPolyTris;	// true if any of the primitives are polyTris
 	bool				dmapOnly;		// its entityDef says dmapOnly: compile-time helper, no primitives
+	bool				isShareChunk;	// WP-SL3: compiled chunk model (kept outside uEntities[])
 	struct tree_s* 		tree;
 
 	int					numAreas;
@@ -154,6 +155,8 @@ typedef struct bspBrush_s
 
 	int					entitynum;			// editor numbering for messages
 	int					brushnum;			// editor numbering for messages
+	int					shareRecord;		// WP-SL3: index into idMapFile::sharePlaces (-1 = ordinary brush)
+	int					shareSource;		// WP-SL3: chunk primitive index (-1 = ordinary brush)
 
 	const idMaterial* 	contentShader;		// one face's shader will determine the volume attributes
 
@@ -317,6 +320,37 @@ typedef struct
 	idList<idVec2i>		fallbackSurfaces;	// ( areaNum, surfaceNum ) on discrete fallback geometry
 } dmapDecalProj_t;
 
+// WP-SL3: sharelocked prefab flags (must match PROC_SHARE_PLACE_* in ProcCooker.h)
+static constexpr uint32 DMAP_SHARE_PLACE_EMITTED_IN_WORLD = ( 1u << 0 );
+static constexpr uint32 DMAP_SHARE_PLACE_NO_AREA          = ( 1u << 1 );
+static constexpr uint32 DMAP_SHARE_PLACE_NOTHING_TO_DRAW  = ( 1u << 2 );
+
+// WP-SL3: one referenced func_sharechunk compiled once in its own chunk-local coordinates
+typedef struct
+{
+	int			chunkIndex;			// index into idMapFile::shareChunks
+	idStr		name;				// chunk model name
+	uEntity_t	entity;				// compiled chunk entity (isShareChunk = true)
+	int			numPlaces;			// total placements referencing this chunk
+	int			numNoArea;			// placements touching 0 areas
+	int			numSingleArea;		// placements kept shared in 1 area
+	int			numStraddle;		// placements touching >1 areas
+	int			numEmittedInWorld;	// placements emitted as unique world faces
+	bool		hasDrawnGeometry;	// false for caulk/portal-only chunks (C-14)
+	int			numOutSurfaces;		// emitted surfaces for dmap_shareReport
+	int			numOutTris;			// emitted triangles for dmap_shareReport
+} dmapShareChunk_t;
+
+// WP-SL3: one placement record classified by the world area census
+typedef struct
+{
+	int			chunkIndex;			// index into dmapGlobals.shareChunks
+	uint32		flags;				// DMAP_SHARE_PLACE_*
+	int			areaNum;			// >= 0 for single-area shared copy, -1 otherwise
+	double		origin[3];
+	double		rotation[9];		// row-major 3x3 matching idMapSharePlace
+} dmapSharePlace_t;
+
 typedef struct
 {
 	// mapFileBase will contain the qpath without any extension: "maps/test_box"
@@ -359,9 +393,18 @@ typedef struct
 
 	idList<dmapEmissivePanel_t>	emissivePanels;	// func_emissive panels folded into worldspawn; filled in LoadDMapFile before the dress passes
 	idList<dmapDecalProj_t>		decalProjs;		// WP-DL1 brush-blended func_decal projectors; filled in DressDecalsPreOptimize
+
+	// WP-SL3: kept separate from uEntities[] so dmapGlobals.numEntities == dmapFile->GetNumEntities() always holds (AcousticStageA)
+	bool						loadRefused;		// true when LoadDMapFile refused a map (share errors / dmap_shareExpand 0)
+	idList<dmapShareChunk_t>	shareChunks;		// referenced chunks compiled once each
+	idList<dmapSharePlace_t>	sharePlaces;		// per-record area census classification
+	idList<idBounds>			shareAreaBounds;	// C-22: per-area exact visible-hull union of world + copy drawn faces
 } dmapGlobals_t;
 
 extern dmapGlobals_t dmapGlobals;
+extern idCVar dmap_shareExpand;
+extern idCVar dmap_shareStraddle;
+extern idCVar dmap_shareReport;
 extern const idMapBrush* dmapSourceBrush;	//puncho - Phase 2C P2 (S5b): the map brush ParseBrush is turning into buildBrush, else NULL
 extern idCVar dmap_blockSplitFix;	//puncho - Phase 2C P2.5: facebsp.cpp's; LeakFill (ubrush.cpp) acts only with it
 extern idCVar dmap_brushBaseWindings;	//puncho - Phase 2C P2.1: ubrush.cpp's; dmap_visibleHullFix (usurface.cpp) acts only with it
@@ -504,6 +547,7 @@ node_t*		NodeForPoint( node_t* node, const idVec3& origin );
 
 mapTri_t* CullTrisInOpaqueLeafs( mapTri_t* triList, tree_t* tree );
 void	ClipSidesByTree( uEntity_t* e );
+void	ShareCensusAndBounds( uEntity_t* e );	// WP-SL3 / WP-SL6: area census (C-14) and visible-hull area bounds (C-22)
 void	SplitTrisToSurfaces( mapTri_t* triList, tree_t* tree );
 void	PutPrimitivesInAreas( uEntity_t* e );
 void	GroupIndexEnd();	//puncho - Phase 2C wave 2 (dmap_groupIndex): ends the group index PutPrimitivesInAreas begins; ProcessModel calls it after DressAreasPreOptimize

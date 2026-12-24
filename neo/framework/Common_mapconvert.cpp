@@ -466,8 +466,20 @@ CONSOLE_COMMAND( exportMapToOBJ, "Convert .map file to .obj/.mtl ", idCmdSystem:
 	sprintf( mapName, "maps/%s.map", filename.c_str() );
 
 	idMapFile map;
+	map.SetExpandShare( true );
 	if( map.Parse( mapName, false, false ) )
 	{
+		if( map.HasShareErrors() )
+		{
+			common->Warning( "exportMapToOBJ: '%s' has sharelocked prefab errors; aborting export:", mapName.c_str() );
+			const idStrList& errs = map.GetShareErrors();
+			for( int e = 0; e < errs.Num(); e++ )
+			{
+				common->Warning( "  %s", errs[e].c_str() );
+			}
+			common->SetRefreshOnPrint( false );
+			return;
+		}
 		OBJExporter exporter;
 
 		int count = map.GetNumEntities();
@@ -630,6 +642,13 @@ CONSOLE_COMMAND( convertMap, "Convert .map file to new map format with polygons 
 	idMapFile map;
 	if( map.Parse( mapName, true, false ) )
 	{
+		if( map.GetNumShareChunks() > 0 || map.GetNumSharePlaces() > 0 )
+		{
+			common->Warning( "convertMap: '%s' contains %d sharelocked chunks and %d placements; run mapShareExpand first before converting",
+							 mapName.c_str(), map.GetNumShareChunks(), map.GetNumSharePlaces() );
+			common->SetRefreshOnPrint( false );
+			return;
+		}
 		map.ConvertToPolygonMeshFormat();
 
 		idStrStatic< MAX_OSPATH > canonical = mapName;
@@ -675,6 +694,13 @@ CONSOLE_COMMAND( convertMapToJSON, "Convert .map file to new .json map format wi
 	// a patch for it, which the written map would bake in; with one layer the merged map is converted
 	if( !( fileSystem->GetNumLayers() > 1 && idMapFile::RefuseWholeMapWrite( mapName ) ) && map.Parse( mapName, true, false ) )
 	{
+		if( map.GetNumShareChunks() > 0 || map.GetNumSharePlaces() > 0 )
+		{
+			common->Warning( "convertMapToJSON: '%s' contains %d sharelocked chunks and %d placements; run mapShareExpand first before converting",
+							 mapName.c_str(), map.GetNumShareChunks(), map.GetNumSharePlaces() );
+			common->SetRefreshOnPrint( false );
+			return;
+		}
 		map.ConvertToPolygonMeshFormat();
 
 		idStrStatic< MAX_OSPATH > canonical = mapName;
@@ -717,6 +743,13 @@ CONSOLE_COMMAND_SHIP( convertMapToValve220, "Convert .map file to the Valve 220 
 	idMapFile map;
 	if( map.Parse( mapName, true, false ) )
 	{
+		if( map.GetNumShareChunks() > 0 || map.GetNumSharePlaces() > 0 )
+		{
+			common->Warning( "convertMapToValve220: '%s' contains %d sharelocked chunks and %d placements; run mapShareExpand first before converting",
+							 mapName.c_str(), map.GetNumShareChunks(), map.GetNumSharePlaces() );
+			common->SetRefreshOnPrint( false );
+			return;
+		}
 		// make sure we have access to all .bimage files for that map
 		fileSystem->BeginLevelLoad( filename, NULL, 0 );
 
@@ -826,6 +859,13 @@ CONSOLE_COMMAND_SHIP( convertMapQuakeToDoom, "Convert Quake .map in Valve 220 ma
 	// a patch for it, which the written map would bake in; with one layer the merged map is converted
 	if( !( fileSystem->GetNumLayers() > 1 && idMapFile::RefuseWholeMapWrite( mapName ) ) && map.Parse( mapName, true, false ) )
 	{
+		if( map.GetNumShareChunks() > 0 || map.GetNumSharePlaces() > 0 )
+		{
+			common->Warning( "convertMapQuakeToDoom: '%s' contains %d sharelocked chunks and %d placements; run mapShareExpand first before converting",
+							 mapName.c_str(), map.GetNumShareChunks(), map.GetNumSharePlaces() );
+			common->SetRefreshOnPrint( false );
+			return;
+		}
 		map.ConvertQuakeToDoom();
 
 		idStrStatic< MAX_OSPATH > canonical = mapName;
@@ -842,4 +882,259 @@ CONSOLE_COMMAND_SHIP( convertMapQuakeToDoom, "Convert Quake .map in Valve 220 ma
 	}
 
 	common->SetRefreshOnPrint( false );
+}
+
+/*
+============
+WP-SL2: NormalizeMapCommandPath
+============
+*/
+static idStr NormalizeMapCommandPath( const char* arg )
+{
+	idStr path = arg;
+	path.BackSlashesToSlashes();
+	path.StripFileExtension();
+	if( path.Icmpn( "maps/", 5 ) != 0 )
+	{
+		path = "maps/" + path;
+	}
+	return path;
+}
+
+/*
+============
+WP-SL2: mapShareInfo
+
+Parse a map and report sharelocked chunks, placement records, geometry/entities CRCs,
+rigid-transform check summary, and any validation errors.
+============
+*/
+CONSOLE_COMMAND( mapShareInfo, "Inspect sharelocked prefab chunks and placements in a .map file", idCmdSystem::ArgCompletion_MapNameNoJson )
+{
+	if( args.Argc() != 2 )
+	{
+		common->Printf( "Usage: mapShareInfo <map>\n" );
+		return;
+	}
+
+	idStr mapName = NormalizeMapCommandPath( args.Argv( 1 ) );
+	mapName.SetFileExtension( "map" );
+
+	idMapFile map;
+	if( !map.Parse( mapName, true, false ) )
+	{
+		common->Warning( "mapShareInfo: could not parse '%s'", mapName.c_str() );
+		return;
+	}
+
+	const int numChunks = map.GetNumShareChunks();
+	const int numPlaces = map.GetNumSharePlaces();
+
+	common->Printf( "=== mapShareInfo: %s ===\n", mapName.c_str() );
+	common->Printf( "  share_version : %d (engine supports %d)\n", map.GetShareVersion(), MAP_SHARE_VERSION );
+	common->Printf( "  entities      : %d (file blocks: %d)\n", map.GetNumEntities(), map.GetFileEntityCount() );
+	common->Printf( "  geometryCRC   : 0x%08x (%u)\n", map.GetGeometryCRC(), map.GetGeometryCRC() );
+	common->Printf( "  entitiesCRC   : 0x%08x (%u)\n", map.GetEntitiesCRC(), map.GetEntitiesCRC() );
+	common->Printf( "  shareChunks   : %d\n", numChunks );
+	common->Printf( "  sharePlaces   : %d\n", numPlaces );
+
+	idList<int> placeCounts;
+	placeCounts.SetNum( numChunks );
+	for( int c = 0; c < numChunks; c++ )
+	{
+		placeCounts[c] = 0;
+	}
+
+	int validPlaces = 0;
+	int invalidPlaces = 0;
+	double worstErr = 0.0;
+	double minDet = 0.0;
+	double maxDet = 0.0;
+	bool haveDet = false;
+
+	for( int r = 0; r < numPlaces; r++ )
+	{
+		const idMapSharePlace& rec = map.GetSharePlace( r );
+		if( rec.chunkIndex >= 0 && rec.chunkIndex < numChunks )
+		{
+			placeCounts[rec.chunkIndex]++;
+		}
+		double err = 0.0;
+		double det = 0.0;
+		const bool rigidOk = MapShare_CheckRigid( rec.rotation, &err, &det );
+		if( ( rec.flags & 1u ) == 0 && rigidOk )
+		{
+			validPlaces++;
+			if( err > worstErr )
+			{
+				worstErr = err;
+			}
+			if( !haveDet )
+			{
+				minDet = maxDet = det;
+				haveDet = true;
+			}
+			else
+			{
+				if( det < minDet )
+				{
+					minDet = det;
+				}
+				if( det > maxDet )
+				{
+					maxDet = det;
+				}
+			}
+		}
+		else
+		{
+			invalidPlaces++;
+		}
+	}
+
+	for( int c = 0; c < numChunks; c++ )
+	{
+		const idMapShareChunk& chunk = map.GetShareChunk( c );
+		const int numPrims = ( chunk.entity != NULL ) ? chunk.entity->GetNumPrimitives() : 0;
+		common->Printf( "  chunk[%d] '%s': fileEnt=%d, prims=%d, crc=0x%08x, places=%d\n",
+						c, chunk.name.c_str(), chunk.fileNumber, numPrims, chunk.geometryCRC, placeCounts[c] );
+	}
+
+	if( numPlaces > 0 )
+	{
+		if( haveDet )
+		{
+			common->Printf( "  rigid check   : %d valid, %d invalid (maxErr=%.3e, det=[%.9g .. %.9g])\n",
+							validPlaces, invalidPlaces, worstErr, minDet, maxDet );
+		}
+		else
+		{
+			common->Printf( "  rigid check   : %d valid, %d invalid\n", validPlaces, invalidPlaces );
+		}
+	}
+
+	if( map.HasShareErrors() )
+	{
+		const idStrList& errs = map.GetShareErrors();
+		common->Printf( "  ERRORS (%d):\n", errs.Num() );
+		for( int e = 0; e < errs.Num(); e++ )
+		{
+			common->Printf( "    %s\n", errs[e].c_str() );
+		}
+	}
+	else
+	{
+		common->Printf( "  errors        : 0\n" );
+	}
+}
+
+/*
+============
+WP-SL2: mapShareExpand
+
+Expand all sharelocked placements in <map> into plain Valve 220 world brushes
+written with 17-digit double plane points (WriteValve220Precise) and no
+func_sharechunk / info_shareplace entities, producing the reference .map for
+an unchanged compiler.
+============
+*/
+CONSOLE_COMMAND( mapShareExpand, "Expand sharelocked placements to a plain Valve 220 .map (17-digit precision): mapShareExpand <map> <out>", idCmdSystem::ArgCompletion_MapNameNoJson )
+{
+	if( args.Argc() != 3 )
+	{
+		common->Printf( "Usage: mapShareExpand <map> <out>\n" );
+		return;
+	}
+
+	idStr inName = NormalizeMapCommandPath( args.Argv( 1 ) );
+	inName.SetFileExtension( "map" );
+
+	idStr outName = NormalizeMapCommandPath( args.Argv( 2 ) );
+	outName.SetFileExtension( "map" );
+
+	idMapFile map;
+	map.SetExpandShare( true );
+	if( !map.Parse( inName, true, false ) )
+	{
+		common->Warning( "mapShareExpand: could not parse '%s'", inName.c_str() );
+		return;
+	}
+
+	if( map.HasShareErrors() )
+	{
+		common->Warning( "mapShareExpand: '%s' has %d share error(s); refusing to write '%s':",
+						 inName.c_str(), map.GetShareErrors().Num(), outName.c_str() );
+		const idStrList& errs = map.GetShareErrors();
+		for( int e = 0; e < errs.Num(); e++ )
+		{
+			common->Warning( "  %s", errs[e].c_str() );
+		}
+		return;
+	}
+
+	idFile* fp = fileSystem->OpenFileWrite( outName, "fs_basepath" );
+	if( fp == NULL )
+	{
+		common->Warning( "mapShareExpand: could not open '%s' for writing", outName.c_str() );
+		return;
+	}
+
+	fp->WriteFloatString( "// Game: Doom 3 BFG\n// Format: Doom3 (Valve)\n" );
+
+	int expandedBrushes = 0;
+	for( int e = 0; e < map.GetNumEntities(); e++ )
+	{
+		const idMapEntity* ent = map.GetEntity( e );
+		fp->WriteFloatString( "// entity %d\n{\n", e );
+
+		for( int k = 0; k < ent->epairs.GetNumKeyVals(); k++ )
+		{
+			const idKeyValue* kv = ent->epairs.GetKeyVal( k );
+			// Strip share_version on worldspawn so an unchanged compiler reads a plain Valve 220 map
+			if( e == 0 && idStr::Icmp( kv->GetKey().c_str(), "share_version" ) == 0 )
+			{
+				continue;
+			}
+			fp->WriteFloatString( "\"%s\" \"%s\"\n", kv->GetKey().c_str(), kv->GetValue().c_str() );
+		}
+
+		const idVec3 origin = ent->epairs.GetVector( "origin", "0 0 0" );
+		for( int p = 0; p < ent->GetNumPrimitives(); p++ )
+		{
+			const idMapPrimitive* prim = ent->GetPrimitive( p );
+			if( prim->GetShareRecord() >= 0 )
+			{
+				expandedBrushes++;
+			}
+			switch( prim->GetType() )
+			{
+				case idMapPrimitive::TYPE_BRUSH:
+				{
+					const idMapBrush* brush = static_cast<const idMapBrush*>( prim );
+					if( brush->GetNumSides() > 0 && brush->GetSide( 0 )->GetProjectionType() == idMapBrushSide::PROJECTION_VALVE220 )
+					{
+						brush->WriteValve220Precise( fp, p );
+					}
+					else
+					{
+						brush->Write( fp, p, origin );
+					}
+					break;
+				}
+				case idMapPrimitive::TYPE_PATCH:
+					static_cast<const idMapPatch*>( prim )->Write( fp, p, origin );
+					break;
+				case idMapPrimitive::TYPE_MESH:
+					static_cast<const MapPolygonMesh*>( prim )->Write( fp, p, origin );
+					break;
+			}
+		}
+
+		fp->WriteFloatString( "}\n" );
+	}
+
+	fileSystem->CloseFile( fp );
+
+	common->Printf( "mapShareExpand: wrote '%s' (%d entities, %d places from %d chunks -> %d expanded brushes)\n",
+					outName.c_str(), map.GetNumEntities(), map.GetNumSharePlaces(), map.GetNumShareChunks(), expandedBrushes );
 }

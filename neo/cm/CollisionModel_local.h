@@ -260,7 +260,7 @@ typedef struct cm_model_s
 	int						numSharpEdges;
 	int						numRemovedPolys;
 	int						numMergedPolys;
-	int						usedMemory;
+	int64					usedMemory;
 	// WP-BC1: single-slab UBC1 ownership (non-NULL when backed by a shared cm_fileSlab_t)
 	cm_fileSlab_t*			fileSlab = NULL;
 	const char*				slabName = NULL;
@@ -719,6 +719,7 @@ public:
 	void			VerifyBinaryCommand( const idCmdArgs& args );
 	void			DumpTextCommand( const idCmdArgs& args );
 	void			FreeCollisionModelPublic( cm_model_t* model ) { FreeModel( model ); }
+	void			CalculateEdgeNormalsPublic( cm_model_t* model, cm_node_t* node ) { CalculateEdgeNormals( model, node ); }
 
 private:			// CollisionMap_translate.cpp
 	int				TranslateEdgeThroughEdge( idVec3& cross, idPluecker& l1, idPluecker& l2, float* fraction ) const;
@@ -896,7 +897,7 @@ private:			// CollisionMap_files.cpp
 	void			WriteBrushes_r( idFile* fp, const cm_node_t* node, cmVisitedSet_t& visited );
 	void			WriteBrushes( idFile* fp, cm_node_t* node, int expectedBrushes = 0 );
 	void			WriteCollisionModel( idFile* fp, cm_model_t* model );
-	bool			WriteCollisionModelsToFile( const char* filename, int firstModel, int lastModel, unsigned int mapFileCRC );
+	bool			WriteCollisionModelsToFile( const char* filename, int firstModel, int lastModel, unsigned int mapFileCRC, const idMapFile* shareMapFile = NULL );
 	bool			CanonicalizeModelsViaText( cm_model_t* const* srcModels, int count, unsigned int mapFileCRC, idList< cm_model_t* >& outModels );
 	// loading
 	cm_node_t* 		ParseNodes( idLexer* src, cm_model_t* model, cm_node_t* parent, int depth = 0 );

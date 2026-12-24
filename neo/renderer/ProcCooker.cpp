@@ -55,8 +55,7 @@ idCVar proc_binaryVerify( "proc_binaryVerify", "0", CVAR_RENDERER | CVAR_BOOL,
 namespace
 {
 
-// Exact 13-entry WP-BC2 known-section allowlist.
-// Pre-reserved 'SHRL' and 'SHAD' (WP-SL5) are intentionally EXCLUDED here.
+// Exact 14-entry WP-SL5 known-section allowlist (includes 'SHRL', excludes 'SHAD').
 static const char* const kBprcKnownFourCCs[ BPRC_KNOWN_SECTION_COUNT ] =
 {
 	BPRC_SEC_HEAD,
@@ -71,7 +70,8 @@ static const char* const kBprcKnownFourCCs[ BPRC_KNOWN_SECTION_COUNT ] =
 	BPRC_SEC_AUXV,
 	BPRC_SEC_MOCG,
 	BPRC_SEC_EMIS,
-	BPRC_SEC_DECL
+	BPRC_SEC_DECL,
+	BPRC_SEC_SHRL
 };
 
 void SetErrFmt( idStr* outError, const char* fmt, ... )
@@ -125,6 +125,29 @@ bool AllFinite( const float* v, int count ) noexcept
 		}
 	}
 	return true;
+}
+
+bool AllFiniteDouble( const double* v, int count ) noexcept
+{
+	for( int i = 0; i < count; ++i )
+	{
+		if( !std::isfinite( v[ i ] ) )
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+uint64_t FNV64_UpdateDouble( uint64_t h, double v ) noexcept
+{
+	if( v == 0.0 )
+	{
+		v = 0.0;
+	}
+	uint64_t bits = 0ULL;
+	std::memcpy( &bits, &v, sizeof( bits ) );
+	return FNV64_UpdateU64( h, bits );
 }
 
 // Exact idLexer::ParseFloat() + idToken::NumberValue() (Token.cpp:71-130) accumulation loop.
@@ -317,11 +340,17 @@ struct bprocPackedData_t
 	std::vector<bprocDiskDecalProj_t>     declProjs;
 	std::vector<bprocAreaSurfPair_t>      declSurfs;
 	std::vector<bprocAreaSurfPair_t>      declFallbackSurfs;
+	bprocShrlHead_t                       shrlHead;
+	std::vector<bprocStringRef_t>         shrlChunkRefs;
+	std::vector<const char*>              shrlChunkNamePtrs;
+	std::vector<bprocDiskSharePlace_t>    shrlPlaces;
+	std::vector<bprocDiskShareAreaBounds_t> shrlAreaBounds;
 
 	bool hasAuxv = false;
 	bool hasMocg = false;
 	bool hasEmis = false;
 	bool hasDecl = false;
+	bool hasShrl = false;
 };
 
 bool BuildPackedBprocData( const procCookedWorld_t& world, bprocPackedData_t& out, idStr* outError )
@@ -333,6 +362,7 @@ bool BuildPackedBprocData( const procCookedWorld_t& world, bprocPackedData_t& ou
 	std::memset( &out.mocHead, 0, sizeof( out.mocHead ) );
 	std::memset( &out.emisHead, 0, sizeof( out.emisHead ) );
 	std::memset( &out.declHead, 0, sizeof( out.declHead ) );
+	std::memset( &out.shrlHead, 0, sizeof( out.shrlHead ) );
 
 	if( world.procSourceVersion != 3u && world.procSourceVersion != 4u && world.procSourceVersion != 5u )
 	{
@@ -922,6 +952,124 @@ bool BuildPackedBprocData( const procCookedWorld_t& world, bprocPackedData_t& ou
 		out.hasDecl = true;
 	}
 
+	// WP-SL5: Brush Sharelocks ('SHRL') — omitted completely when world.sharePlaces is empty
+	if( !world.sharePlaces.empty() )
+	{
+		const uint32_t effectiveAreas = ( world.numPortalAreas > 0u ) ? world.numPortalAreas : 1u;
+		if( world.shareChunks.empty() || world.shareChunks.size() > ( 1u << 16 ) )
+		{
+			SetErrFmt( outError, "SHRL invalid shareChunks count %llu", ( unsigned long long )world.shareChunks.size() );
+			return false;
+		}
+		if( world.sharePlaces.size() > ( 1u << 22 ) )
+		{
+			SetErrFmt( outError, "SHRL sharePlaces count %llu exceeds limit", ( unsigned long long )world.sharePlaces.size() );
+			return false;
+		}
+		if( world.shareAreaBounds.size() > ( size_t )effectiveAreas )
+		{
+			SetErrFmt( outError, "SHRL shareAreaBounds count %llu exceeds effectiveAreas %u",
+					   ( unsigned long long )world.shareAreaBounds.size(), ( unsigned int )effectiveAreas );
+			return false;
+		}
+
+		out.shrlChunkRefs.reserve( world.shareChunks.size() );
+		for( size_t i = 0; i < world.shareChunks.size(); ++i )
+		{
+			const idStr& modelName = world.shareChunks[ i ].modelName;
+			if( modelName.IsEmpty() )
+			{
+				SetErrFmt( outError, "SHRL shareChunks[%llu] has empty modelName", ( unsigned long long )i );
+				return false;
+			}
+			bprocStringRef_t nameRef;
+			if( !addString( modelName.c_str(), nameRef ) )
+			{
+				return false;
+			}
+			out.shrlChunkRefs.push_back( nameRef );
+		}
+
+		out.shrlPlaces.reserve( world.sharePlaces.size() );
+		for( size_t i = 0; i < world.sharePlaces.size(); ++i )
+		{
+			const procSharePlace_t& sp = world.sharePlaces[ i ];
+			if( sp.chunkIndex < 0 || ( size_t )sp.chunkIndex >= world.shareChunks.size() )
+			{
+				SetErrFmt( outError, "SHRL sharePlaces[%llu] chunkIndex %d OOB (%llu)",
+						   ( unsigned long long )i, ( int )sp.chunkIndex, ( unsigned long long )world.shareChunks.size() );
+				return false;
+			}
+			if( ( sp.flags & ~BPRC_KNOWN_SHARE_PLACE_FLAGS ) != 0u )
+			{
+				SetErrFmt( outError, "SHRL sharePlaces[%llu] unknown flags 0x%08x",
+						   ( unsigned long long )i, ( unsigned int )sp.flags );
+				return false;
+			}
+			if( sp.areaNum < -1 || ( sp.areaNum >= 0 && ( uint32_t )sp.areaNum >= effectiveAreas ) )
+			{
+				SetErrFmt( outError, "SHRL sharePlaces[%llu] areaNum %d OOB (effectiveAreas=%u)",
+						   ( unsigned long long )i, ( int )sp.areaNum, ( unsigned int )effectiveAreas );
+				return false;
+			}
+			if( !AllFiniteDouble( sp.origin, 3 ) || !AllFiniteDouble( sp.rotation, 9 ) )
+			{
+				SetErrFmt( outError, "SHRL sharePlaces[%llu] non-finite origin/rotation", ( unsigned long long )i );
+				return false;
+			}
+			bprocDiskSharePlace_t dsp;
+			std::memset( &dsp, 0, sizeof( dsp ) );
+			dsp.chunkIndex = sp.chunkIndex;
+			dsp.flags      = sp.flags;
+			dsp.areaNum    = sp.areaNum;
+			dsp.pad        = 0u;
+			for( int k = 0; k < 3; ++k )
+			{
+				dsp.origin[ k ] = sp.origin[ k ];
+			}
+			for( int k = 0; k < 9; ++k )
+			{
+				dsp.rotation[ k ] = sp.rotation[ k ];
+			}
+			out.shrlPlaces.push_back( dsp );
+		}
+
+		out.shrlAreaBounds.reserve( world.shareAreaBounds.size() );
+		for( size_t i = 0; i < world.shareAreaBounds.size(); ++i )
+		{
+			const procShareAreaBounds_t& sab = world.shareAreaBounds[ i ];
+			if( sab.areaNum < 0 || ( uint32_t )sab.areaNum >= effectiveAreas )
+			{
+				SetErrFmt( outError, "SHRL shareAreaBounds[%llu] areaNum %d OOB (effectiveAreas=%u)",
+						   ( unsigned long long )i, ( int )sab.areaNum, ( unsigned int )effectiveAreas );
+				return false;
+			}
+			if( !AllFinite( sab.bounds[ 0 ].ToFloatPtr(), 3 ) || !AllFinite( sab.bounds[ 1 ].ToFloatPtr(), 3 ) ||
+				sab.bounds[ 0 ][ 0 ] > sab.bounds[ 1 ][ 0 ] ||
+				sab.bounds[ 0 ][ 1 ] > sab.bounds[ 1 ][ 1 ] ||
+				sab.bounds[ 0 ][ 2 ] > sab.bounds[ 1 ][ 2 ] )
+			{
+				SetErrFmt( outError, "SHRL shareAreaBounds[%llu] invalid/non-finite bounds", ( unsigned long long )i );
+				return false;
+			}
+			bprocDiskShareAreaBounds_t dab;
+			dab.areaNum  = sab.areaNum;
+			dab.mins[ 0 ] = sab.bounds[ 0 ][ 0 ];
+			dab.mins[ 1 ] = sab.bounds[ 0 ][ 1 ];
+			dab.mins[ 2 ] = sab.bounds[ 0 ][ 2 ];
+			dab.maxs[ 0 ] = sab.bounds[ 1 ][ 0 ];
+			dab.maxs[ 1 ] = sab.bounds[ 1 ][ 1 ];
+			dab.maxs[ 2 ] = sab.bounds[ 1 ][ 2 ];
+			out.shrlAreaBounds.push_back( dab );
+		}
+
+		out.shrlHead.version       = BPRC_SHRL_VERSION;
+		out.shrlHead.numChunks     = ( uint32_t )out.shrlChunkRefs.size();
+		out.shrlHead.numPlaces     = ( uint32_t )out.shrlPlaces.size();
+		out.shrlHead.numAreaBounds = ( uint32_t )out.shrlAreaBounds.size();
+		out.hasShrl = true;
+	}
+
 	// INDX header
 	const uint64_t idxRawEnd = ( uint64_t )sizeof( bprocIndxHead_t ) + ( uint64_t )out.indexes.size() * ( uint64_t )sizeof( triIndex_t );
 	const uint64_t silOff64 = UbcAlignUp( idxRawEnd, 16ULL );
@@ -990,15 +1138,33 @@ bool BuildPackedBprocData( const procCookedWorld_t& world, bprocPackedData_t& ou
 	if( out.hasMocg )  { out.assetFlags |= BPRC_ASSET_FLAG_HAS_MOC; }
 	if( out.hasEmis )  { out.assetFlags |= BPRC_ASSET_FLAG_HAS_EMIS; }
 	if( out.hasDecl )  { out.assetFlags |= BPRC_ASSET_FLAG_HAS_DECAL; }
+	if( out.hasShrl )  { out.assetFlags |= BPRC_ASSET_FLAG_HAS_SHARELOCK; }
 
-	out.contentHash64 = Proc_ComputeStructureCompileId( out.head.numPortalAreas,
-														out.portals.empty() ? NULL : out.portals.data(),
-														out.head.numInterAreaPortals,
-														out.nodes.empty() ? NULL : out.nodes.data(),
-														out.head.numAreaNodes );
+	const uint64_t baseCompileId = Proc_ComputeStructureCompileId( out.head.numPortalAreas,
+																   out.portals.empty() ? NULL : out.portals.data(),
+																   out.head.numInterAreaPortals,
+																   out.nodes.empty() ? NULL : out.nodes.data(),
+																   out.head.numAreaNodes );
+	if( out.hasShrl )
+	{
+		out.shrlChunkNamePtrs.resize( out.shrlChunkRefs.size() );
+		for( size_t i = 0; i < out.shrlChunkRefs.size(); ++i )
+		{
+			out.shrlChunkNamePtrs[ i ] = out.strt.data() + out.shrlChunkRefs[ i ].nameOffset;
+		}
+		out.contentHash64 = Proc_ComputeBprocContentHash64( baseCompileId, true, &out.shrlHead,
+															out.shrlChunkNamePtrs.empty() ? NULL : out.shrlChunkNamePtrs.data(),
+															out.shrlPlaces.empty() ? NULL : out.shrlPlaces.data(),
+															out.shrlAreaBounds.empty() ? NULL : out.shrlAreaBounds.data() );
+	}
+	else
+	{
+		out.contentHash64 = baseCompileId;
+	}
 
 	out.sectionCount = ( uint16_t )( 9u + ( out.hasAuxv ? 1u : 0u ) + ( out.hasMocg ? 1u : 0u ) +
-									 ( out.hasEmis ? 1u : 0u ) + ( out.hasDecl ? 1u : 0u ) );
+									 ( out.hasEmis ? 1u : 0u ) + ( out.hasDecl ? 1u : 0u ) +
+									 ( out.hasShrl ? 1u : 0u ) );
 	return true;
 }
 
@@ -1168,6 +1334,21 @@ bool EmitPackedBprocSections( idBinContainerWriter& writer,
 		}
 	}
 
+	// 14. SHRL (optional, REQUIRED when present for WP-SL5)
+	if( packed.hasShrl )
+	{
+		if( !writer.BeginSection( BPRC_SEC_SHRL, BPRC_UBC_SECTION_VERSION, kMeta64, packed.shrlHead.numPlaces ) ||
+			!writer.WriteSectionBytes( &packed.shrlHead, sizeof( packed.shrlHead ) ) ||
+			( !packed.shrlChunkRefs.empty() && !writer.WriteSectionBytes( packed.shrlChunkRefs.data(), ( uint64_t )packed.shrlChunkRefs.size() * sizeof( bprocStringRef_t ) ) ) ||
+			( !packed.shrlPlaces.empty() && !writer.WriteSectionBytes( packed.shrlPlaces.data(), ( uint64_t )packed.shrlPlaces.size() * sizeof( bprocDiskSharePlace_t ) ) ) ||
+			( !packed.shrlAreaBounds.empty() && !writer.WriteSectionBytes( packed.shrlAreaBounds.data(), ( uint64_t )packed.shrlAreaBounds.size() * sizeof( bprocDiskShareAreaBounds_t ) ) ) ||
+			!writer.EndSection() )
+		{
+			SetErrFmt( outError, "WriteSection SHRL failed: %s", writer.GetLastError() );
+			return false;
+		}
+	}
+
 	return true;
 }
 
@@ -1226,6 +1407,9 @@ void procCookedWorld_t::Clear()
 	nodes.clear();
 	emissivePanels.clear();
 	decalProjs.clear();
+	shareChunks.clear();
+	sharePlaces.clear();
+	shareAreaBounds.clear();
 }
 
 /*
@@ -1303,6 +1487,182 @@ uint64_t Proc_ComputeStructureCompileId( uint32_t numPortalAreas,
 		SndStructureNode( state, ( int )nodes[ i ].children[ 0 ], ( int )nodes[ i ].children[ 1 ] );
 	}
 	return ( uint64_t )SndStructureEnd( state );
+}
+
+uint64_t Proc_ComputeBprocContentHash64( uint64_t baseCompileId,
+										 bool hasShrl,
+										 const bprocShrlHead_t* shrlHead,
+										 const char* const* chunkNames,
+										 const bprocDiskSharePlace_t* places,
+										 const bprocDiskShareAreaBounds_t* areaBounds )
+{
+	if( !hasShrl || shrlHead == NULL )
+	{
+		return baseCompileId;
+	}
+	uint64_t h = FNV64_Init();
+	h = FNV64_UpdateU64( h, baseCompileId );
+	h = FNV64_Update( h, BPRC_SEC_SHRL, 4 );
+	h = FNV64_UpdateU32( h, shrlHead->version );
+	h = FNV64_UpdateU32( h, shrlHead->numChunks );
+	h = FNV64_UpdateU32( h, shrlHead->numPlaces );
+	h = FNV64_UpdateU32( h, shrlHead->numAreaBounds );
+	for( uint32_t i = 0; i < shrlHead->numChunks; ++i )
+	{
+		const char* s = ( chunkNames != NULL && chunkNames[ i ] != NULL ) ? chunkNames[ i ] : "";
+		h = FNV64_Update( h, s, std::strlen( s ) + 1u );
+	}
+	for( uint32_t i = 0; i < shrlHead->numPlaces; ++i )
+	{
+		const bprocDiskSharePlace_t& p = places[ i ];
+		h = FNV64_UpdateI32( h, p.chunkIndex );
+		h = FNV64_UpdateU32( h, p.flags );
+		h = FNV64_UpdateI32( h, p.areaNum );
+		h = FNV64_UpdateU32( h, p.pad );
+		for( int k = 0; k < 3; ++k )
+		{
+			h = FNV64_UpdateDouble( h, p.origin[ k ] );
+		}
+		for( int k = 0; k < 9; ++k )
+		{
+			h = FNV64_UpdateDouble( h, p.rotation[ k ] );
+		}
+	}
+	for( uint32_t i = 0; i < shrlHead->numAreaBounds; ++i )
+	{
+		const bprocDiskShareAreaBounds_t& ab = areaBounds[ i ];
+		h = FNV64_UpdateI32( h, ab.areaNum );
+		for( int k = 0; k < 3; ++k )
+		{
+			h = FNV64_UpdateFloat( h, ab.mins[ k ] );
+		}
+		for( int k = 0; k < 3; ++k )
+		{
+			h = FNV64_UpdateFloat( h, ab.maxs[ k ] );
+		}
+	}
+	return h;
+}
+
+bool Proc_ValidateAndReadShrlSection( const byte* shrlPtr,
+									  uint64_t shrlSize,
+									  const byte* strtPtr,
+									  uint64_t strtSize,
+									  uint32_t effectiveAreas,
+									  bprocShrlHead_t& outHead,
+									  std::vector<procShareChunk_t>& outChunks,
+									  std::vector<procSharePlace_t>& outPlaces,
+									  std::vector<procShareAreaBounds_t>& outAreaBounds,
+									  idStr* outError )
+{
+	std::memset( &outHead, 0, sizeof( outHead ) );
+	outChunks.clear();
+	outPlaces.clear();
+	outAreaBounds.clear();
+
+	if( shrlPtr == NULL || shrlSize < sizeof( bprocShrlHead_t ) )
+	{
+		SetErrFmt( outError, "truncated SHRL header" );
+		return false;
+	}
+	std::memcpy( &outHead, shrlPtr, sizeof( outHead ) );
+	if( outHead.version != BPRC_SHRL_VERSION )
+	{
+		SetErrFmt( outError, "unsupported SHRL version %u", ( unsigned int )outHead.version );
+		return false;
+	}
+	if( outHead.numPlaces == 0u || outHead.numPlaces > ( 1u << 22 ) ||
+		outHead.numChunks == 0u || outHead.numChunks > ( 1u << 16 ) ||
+		outHead.numAreaBounds > effectiveAreas )
+	{
+		SetErrFmt( outError, "invalid SHRL counts (chunks=%u places=%u areaBounds=%u effectiveAreas=%u)",
+				   ( unsigned int )outHead.numChunks, ( unsigned int )outHead.numPlaces,
+				   ( unsigned int )outHead.numAreaBounds, ( unsigned int )effectiveAreas );
+		return false;
+	}
+
+	const uint64_t chunksOff = sizeof( bprocShrlHead_t );
+	const uint64_t placesOff = chunksOff + ( uint64_t )outHead.numChunks * sizeof( bprocStringRef_t );
+	const uint64_t boundsOff = placesOff + ( uint64_t )outHead.numPlaces * sizeof( bprocDiskSharePlace_t );
+	const uint64_t expectSz  = boundsOff + ( uint64_t )outHead.numAreaBounds * sizeof( bprocDiskShareAreaBounds_t );
+	if( shrlSize != expectSz )
+	{
+		SetErrFmt( outError, "SHRL size %llu != expected %llu",
+				   ( unsigned long long )shrlSize, ( unsigned long long )expectSz );
+		return false;
+	}
+
+	outChunks.resize( outHead.numChunks );
+	for( uint32_t i = 0; i < outHead.numChunks; ++i )
+	{
+		bprocStringRef_t ref;
+		std::memcpy( &ref, shrlPtr + chunksOff + ( uint64_t )i * sizeof( bprocStringRef_t ), sizeof( ref ) );
+		if( !ValidateStrtRef( strtPtr, strtSize, ref.nameOffset, ref.nameLength, false ) )
+		{
+			outChunks.clear();
+			SetErrFmt( outError, "SHRL chunk[%u] invalid STRT ref", ( unsigned int )i );
+			return false;
+		}
+		outChunks[ i ].modelName = reinterpret_cast<const char*>( strtPtr + ref.nameOffset );
+	}
+
+	static constexpr double kMaxShareOriginCoord = ( double )MAX_WORLD_COORD * 4.0;
+	outPlaces.resize( outHead.numPlaces );
+	for( uint32_t i = 0; i < outHead.numPlaces; ++i )
+	{
+		bprocDiskSharePlace_t dsp;
+		std::memcpy( &dsp, shrlPtr + placesOff + ( uint64_t )i * sizeof( bprocDiskSharePlace_t ), sizeof( dsp ) );
+		if( dsp.pad != 0u ||
+			( dsp.flags & ~BPRC_KNOWN_SHARE_PLACE_FLAGS ) != 0u ||
+			dsp.chunkIndex < 0 || ( uint32_t )dsp.chunkIndex >= outHead.numChunks ||
+			dsp.areaNum < -1 || ( dsp.areaNum >= 0 && ( uint32_t )dsp.areaNum >= effectiveAreas ) ||
+			!AllFiniteDouble( dsp.origin, 3 ) || !AllFiniteDouble( dsp.rotation, 9 ) ||
+			std::fabs( dsp.origin[ 0 ] ) > kMaxShareOriginCoord ||
+			std::fabs( dsp.origin[ 1 ] ) > kMaxShareOriginCoord ||
+			std::fabs( dsp.origin[ 2 ] ) > kMaxShareOriginCoord ||
+			!MapShare_CheckRigid( dsp.rotation ) )
+		{
+			outChunks.clear();
+			outPlaces.clear();
+			SetErrFmt( outError, "SHRL place[%u] invalid fields", ( unsigned int )i );
+			return false;
+		}
+		procSharePlace_t& dst = outPlaces[ i ];
+		dst.chunkIndex = dsp.chunkIndex;
+		dst.flags      = dsp.flags;
+		dst.areaNum    = dsp.areaNum;
+		for( int k = 0; k < 3; ++k )
+		{
+			dst.origin[ k ] = dsp.origin[ k ];
+		}
+		for( int k = 0; k < 9; ++k )
+		{
+			dst.rotation[ k ] = dsp.rotation[ k ];
+		}
+	}
+
+	outAreaBounds.resize( outHead.numAreaBounds );
+	for( uint32_t i = 0; i < outHead.numAreaBounds; ++i )
+	{
+		bprocDiskShareAreaBounds_t dab;
+		std::memcpy( &dab, shrlPtr + boundsOff + ( uint64_t )i * sizeof( bprocDiskShareAreaBounds_t ), sizeof( dab ) );
+		if( dab.areaNum < 0 || ( uint32_t )dab.areaNum >= effectiveAreas ||
+			!AllFinite( dab.mins, 3 ) || !AllFinite( dab.maxs, 3 ) ||
+			dab.mins[ 0 ] > dab.maxs[ 0 ] || dab.mins[ 1 ] > dab.maxs[ 1 ] || dab.mins[ 2 ] > dab.maxs[ 2 ] )
+		{
+			outChunks.clear();
+			outPlaces.clear();
+			outAreaBounds.clear();
+			SetErrFmt( outError, "SHRL areaBounds[%u] invalid fields", ( unsigned int )i );
+			return false;
+		}
+		procShareAreaBounds_t& dst = outAreaBounds[ i ];
+		dst.areaNum = dab.areaNum;
+		dst.bounds[ 0 ].Set( dab.mins[ 0 ], dab.mins[ 1 ], dab.mins[ 2 ] );
+		dst.bounds[ 1 ].Set( dab.maxs[ 0 ], dab.maxs[ 1 ], dab.maxs[ 2 ] );
+	}
+
+	return true;
 }
 
 uint32_t Proc_MaterialCookFlagsMask( const idMaterial* mat )
@@ -1813,6 +2173,56 @@ bool Proc_CookWorld( const procCookInput_t& input,
 	outWorld.nodes              = input.nodes;
 	outWorld.emissivePanels     = input.emissivePanels;
 	outWorld.decalProjs         = input.decalProjs;
+	outWorld.shareChunks        = input.shareChunks;
+	outWorld.sharePlaces        = input.sharePlaces;
+	outWorld.shareAreaBounds    = input.shareAreaBounds;
+
+	if( !outWorld.sharePlaces.empty() )
+	{
+		const uint32_t effectiveAreas = ( outWorld.numPortalAreas > 0u ) ? outWorld.numPortalAreas : 1u;
+		if( outWorld.shareChunks.empty() )
+		{
+			outWorld.Clear();
+			SetErrFmt( outError, "Proc_CookWorld: sharePlaces non-empty with 0 shareChunks" );
+			return false;
+		}
+		for( size_t i = 0; i < outWorld.shareChunks.size(); ++i )
+		{
+			if( outWorld.shareChunks[ i ].modelName.IsEmpty() )
+			{
+				outWorld.Clear();
+				SetErrFmt( outError, "Proc_CookWorld: shareChunks[%llu] has empty modelName", ( unsigned long long )i );
+				return false;
+			}
+		}
+		for( size_t i = 0; i < outWorld.sharePlaces.size(); ++i )
+		{
+			const procSharePlace_t& sp = outWorld.sharePlaces[ i ];
+			if( sp.chunkIndex < 0 || ( size_t )sp.chunkIndex >= outWorld.shareChunks.size() ||
+				( sp.flags & ~BPRC_KNOWN_SHARE_PLACE_FLAGS ) != 0u ||
+				sp.areaNum < -1 || ( sp.areaNum >= 0 && ( uint32_t )sp.areaNum >= effectiveAreas ) ||
+				!AllFiniteDouble( sp.origin, 3 ) || !AllFiniteDouble( sp.rotation, 9 ) )
+			{
+				outWorld.Clear();
+				SetErrFmt( outError, "Proc_CookWorld: invalid sharePlaces[%llu]", ( unsigned long long )i );
+				return false;
+			}
+		}
+		for( size_t i = 0; i < outWorld.shareAreaBounds.size(); ++i )
+		{
+			const procShareAreaBounds_t& sab = outWorld.shareAreaBounds[ i ];
+			if( sab.areaNum < 0 || ( uint32_t )sab.areaNum >= effectiveAreas ||
+				!AllFinite( sab.bounds[ 0 ].ToFloatPtr(), 3 ) || !AllFinite( sab.bounds[ 1 ].ToFloatPtr(), 3 ) ||
+				sab.bounds[ 0 ][ 0 ] > sab.bounds[ 1 ][ 0 ] ||
+				sab.bounds[ 0 ][ 1 ] > sab.bounds[ 1 ][ 1 ] ||
+				sab.bounds[ 0 ][ 2 ] > sab.bounds[ 1 ][ 2 ] )
+			{
+				outWorld.Clear();
+				SetErrFmt( outError, "Proc_CookWorld: invalid shareAreaBounds[%llu]", ( unsigned long long )i );
+				return false;
+			}
+		}
+	}
 
 	outWorld.models.reserve( input.models.size() );
 	for( size_t i = 0; i < input.models.size(); ++i )
@@ -1919,6 +2329,10 @@ bool WriteUbcProcToMemory( idFile_Memory* targetMemFile,
 		packed.emisSurfs.size() * sizeof( bprocAreaSurfPair_t ) +
 		packed.declProjs.size() * sizeof( bprocDiskDecalProj_t ) +
 		( packed.declSurfs.size() + packed.declFallbackSurfs.size() ) * sizeof( bprocAreaSurfPair_t ) +
+		( packed.hasShrl ? ( sizeof( bprocShrlHead_t ) +
+							 packed.shrlChunkRefs.size() * sizeof( bprocStringRef_t ) +
+							 packed.shrlPlaces.size() * sizeof( bprocDiskSharePlace_t ) +
+							 packed.shrlAreaBounds.size() * sizeof( bprocDiskShareAreaBounds_t ) ) : 0u ) +
 		4096u;
 
 	idBinContainerWriter writer;
@@ -2132,17 +2546,7 @@ bool ValidateUbcProcMemoryBuffer( const void* data,
 		? reinterpret_cast<const bprocDiskPortal_t*>( portPtr + sizeof( bprocPortalHead_t ) )
 		: NULL;
 
-	// contentHash64 check
-	const uint64_t expectedCompileId = Proc_ComputeStructureCompileId( head.numPortalAreas, diskPortals,
-																	   head.numInterAreaPortals, diskNodes, head.numAreaNodes );
-	if( ( hdr.containerFlags & UBC_FLAG_HAS_CONTENT_HASH ) == 0u || hdr.contentHash64 != expectedCompileId )
-	{
-		SetErrFmt( outError, "contentHash64 mismatch (stored=0x%016llx computed=0x%016llx)",
-				   ( unsigned long long )hdr.contentHash64, ( unsigned long long )expectedCompileId );
-		return false;
-	}
-
-	// STRT & MATS + cookRecipeHash64
+	// STRT & MATS + cookRecipeHash64 (read before contentHash64 so SHRL chunk names can be validated & hashed)
 	const int strtSecIdx = reader.FindSection( BPRC_SEC_STRT );
 	const int matsSecIdx = reader.FindSection( BPRC_SEC_MATS );
 	if( strtSecIdx < 0 || matsSecIdx < 0 )
@@ -2177,6 +2581,63 @@ bool ValidateUbcProcMemoryBuffer( const void* data,
 	if( head.cookRecipeHash64 != liveRecipe )
 	{
 		SetErrFmt( outError, "cookRecipeHash64 mismatch in pre-commit verify" );
+		return false;
+	}
+
+	// SHRL (optional, REQUIRED when present for WP-SL5)
+	const int shrlSecIdx = reader.FindSection( BPRC_SEC_SHRL );
+	const bool flagShrl  = ( hdr.assetFlags & BPRC_ASSET_FLAG_HAS_SHARELOCK ) != 0u;
+	if( ( shrlSecIdx >= 0 ) != flagShrl )
+	{
+		SetErrFmt( outError, "SHRL section presence (%d) disagrees with BPRC_ASSET_FLAG_HAS_SHARELOCK (%d)",
+				   ( shrlSecIdx >= 0 ) ? 1 : 0, flagShrl ? 1 : 0 );
+		return false;
+	}
+
+	const uint64_t baseCompileId = Proc_ComputeStructureCompileId( head.numPortalAreas, diskPortals,
+																   head.numInterAreaPortals, diskNodes, head.numAreaNodes );
+	uint64_t expectedContentHash = baseCompileId;
+	if( shrlSecIdx >= 0 )
+	{
+		uint64_t shrlSize = 0;
+		const byte* shrlPtr = reader.GetSectionPtr( shrlSecIdx, &shrlSize );
+		const uint32_t effectiveAreas = ( head.numPortalAreas > 0u ) ? head.numPortalAreas : 1u;
+		bprocShrlHead_t shrlHead;
+		std::vector<procShareChunk_t> shrlChunks;
+		std::vector<procSharePlace_t> shrlPlaces;
+		std::vector<procShareAreaBounds_t> shrlAreaBounds;
+		if( !Proc_ValidateAndReadShrlSection( shrlPtr, shrlSize, strtPtr, strtSize, effectiveAreas,
+											  shrlHead, shrlChunks, shrlPlaces, shrlAreaBounds, outError ) )
+		{
+			return false;
+		}
+		if( reader.GetSection( shrlSecIdx ).elemCount != shrlHead.numPlaces )
+		{
+			SetErrFmt( outError, "SHRL elemCount %u != numPlaces %u",
+					   ( unsigned int )reader.GetSection( shrlSecIdx ).elemCount, ( unsigned int )shrlHead.numPlaces );
+			return false;
+		}
+		std::vector<const char*> chunkNamePtrs( shrlChunks.size(), NULL );
+		for( size_t i = 0; i < shrlChunks.size(); ++i )
+		{
+			chunkNamePtrs[ i ] = shrlChunks[ i ].modelName.c_str();
+		}
+		const uint64_t placesOff = sizeof( bprocShrlHead_t ) + ( uint64_t )shrlHead.numChunks * sizeof( bprocStringRef_t );
+		const uint64_t boundsOff = placesOff + ( uint64_t )shrlHead.numPlaces * sizeof( bprocDiskSharePlace_t );
+		const bprocDiskSharePlace_t* diskShrlPlaces = reinterpret_cast<const bprocDiskSharePlace_t*>( shrlPtr + placesOff );
+		const bprocDiskShareAreaBounds_t* diskShrlBounds = ( shrlHead.numAreaBounds > 0u )
+			? reinterpret_cast<const bprocDiskShareAreaBounds_t*>( shrlPtr + boundsOff )
+			: NULL;
+		expectedContentHash = Proc_ComputeBprocContentHash64( baseCompileId, true, &shrlHead,
+															  chunkNamePtrs.empty() ? NULL : chunkNamePtrs.data(),
+															  diskShrlPlaces, diskShrlBounds );
+	}
+
+	// contentHash64 check
+	if( ( hdr.containerFlags & UBC_FLAG_HAS_CONTENT_HASH ) == 0u || hdr.contentHash64 != expectedContentHash )
+	{
+		SetErrFmt( outError, "contentHash64 mismatch (stored=0x%016llx computed=0x%016llx)",
+				   ( unsigned long long )hdr.contentHash64, ( unsigned long long )expectedContentHash );
 		return false;
 	}
 
@@ -2239,10 +2700,30 @@ bool ValidateUbcProcMemoryBuffer( const void* data,
 		if( ( reader.FindSection( BPRC_SEC_AUXV ) >= 0 ) != expectedPacked.hasAuxv ||
 			( reader.FindSection( BPRC_SEC_MOCG ) >= 0 ) != expectedPacked.hasMocg ||
 			( reader.FindSection( BPRC_SEC_EMIS ) >= 0 ) != expectedPacked.hasEmis ||
-			( reader.FindSection( BPRC_SEC_DECL ) >= 0 ) != expectedPacked.hasDecl )
+			( reader.FindSection( BPRC_SEC_DECL ) >= 0 ) != expectedPacked.hasDecl ||
+			( reader.FindSection( BPRC_SEC_SHRL ) >= 0 ) != expectedPacked.hasShrl )
 		{
 			SetErrFmt( outError, "optional section presence mismatch against expectedWorld" );
 			return false;
+		}
+		if( expectedPacked.hasShrl )
+		{
+			const int shrlIdx = reader.FindSection( BPRC_SEC_SHRL );
+			uint64_t shrlBytes = 0;
+			const byte* shrlData = reader.GetSectionPtr( shrlIdx, &shrlBytes );
+			const uint64_t cOff = sizeof( bprocShrlHead_t );
+			const uint64_t pOff = cOff + ( uint64_t )expectedPacked.shrlChunkRefs.size() * sizeof( bprocStringRef_t );
+			const uint64_t bOff = pOff + ( uint64_t )expectedPacked.shrlPlaces.size() * sizeof( bprocDiskSharePlace_t );
+			const uint64_t expShrlBytes = bOff + ( uint64_t )expectedPacked.shrlAreaBounds.size() * sizeof( bprocDiskShareAreaBounds_t );
+			if( shrlBytes != expShrlBytes ||
+				std::memcmp( shrlData, &expectedPacked.shrlHead, sizeof( bprocShrlHead_t ) ) != 0 ||
+				( !expectedPacked.shrlChunkRefs.empty() && std::memcmp( shrlData + cOff, expectedPacked.shrlChunkRefs.data(), expectedPacked.shrlChunkRefs.size() * sizeof( bprocStringRef_t ) ) != 0 ) ||
+				( !expectedPacked.shrlPlaces.empty() && std::memcmp( shrlData + pOff, expectedPacked.shrlPlaces.data(), expectedPacked.shrlPlaces.size() * sizeof( bprocDiskSharePlace_t ) ) != 0 ) ||
+				( !expectedPacked.shrlAreaBounds.empty() && std::memcmp( shrlData + bOff, expectedPacked.shrlAreaBounds.data(), expectedPacked.shrlAreaBounds.size() * sizeof( bprocDiskShareAreaBounds_t ) ) != 0 ) )
+			{
+				SetErrFmt( outError, "SHRL section byte mismatch against expectedWorld" );
+				return false;
+			}
 		}
 		// Verify INDX section bytes
 		{
@@ -2389,7 +2870,7 @@ bool ReadUbcProcNodesOnly( idFile* file,
 		return false;
 	}
 
-	// Reject unknown REQUIRED sections (e.g. future WP-SL5 'SHRL')
+	// Reject unknown REQUIRED sections (beyond kBprcKnownFourCCs)
 	for( uint16_t i = 0; i < hdr.numSections; ++i )
 	{
 		if( ( dir[ i ].flags & UBC_SEC_FLAG_REQUIRED ) == 0u )

@@ -23,6 +23,24 @@ entityDef func_terrain {
 	"dmapOnly"					"1"
 }
 
+// WP-SL2: Sharelocked prefab chunk definition (brushes in chunk-local coordinates). Moved out of idMapFile::entities at parse; never spawned.
+entityDef func_sharechunk {
+	"editor_color"				"0.3 0.7 0.9"
+	"editor_mins"				"?"
+	"editor_maxs"				"?"
+	"editor_usage"				"Sharelocked prefab brush chunk in chunk-local coordinates. Parsed into idMapFile::shareChunks; compilers expand placements and compile the chunk model once; the game never spawns it."
+	"dmapOnly"					"1"
+}
+
+// WP-SL2: Sharelocked prefab placement record (chunk name, origin, rotation). Moved out of idMapFile::entities at parse; never spawned.
+entityDef info_shareplace {
+	"editor_color"				"0.3 0.9 0.7"
+	"editor_mins"				"-8 -8 -8"
+	"editor_maxs"				"8 8 8"
+	"editor_usage"				"Sharelocked prefab placement record (chunk, origin, rotation). Parsed into idMapFile::sharePlaces; never consumes a game entity or multiplayer ordinal slot."
+	"dmapOnly"					"1"
+}
+
 entityDef func_decal {
 	"editor_color"			"1 0.5 0"
 	"editor_mins"			"-8 -8 -8"
