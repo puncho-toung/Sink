@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "FileSystem_local.h"
 
+#if ENABLE_LEGACY_RESOURCES
 bool FileExistsInAllManifests( const char* filename, idList< idFileManifest >& manifests )
 {
 	for( int i = 0; i < manifests.Num(); i++ )
@@ -164,6 +165,7 @@ bool IsExcludedFile( const idStr& resName )
 	}
 	return false;
 }
+#endif
 
 /*
 ================
@@ -198,6 +200,7 @@ bool idFileSystemLocal::IsSoundSample( const idStr& resName ) const
 }
 
 
+#if ENABLE_LEGACY_RESOURCES
 void idFileSystemLocal::BuildOrderedStartupContainer()
 {
 	idStrList orderedFiles( 1024 );
@@ -754,6 +757,7 @@ void idFileSystemLocal::WriteResourcePacks()
 
 	ClearResourcePacks();
 }
+#endif
 
 /*
 ===============
@@ -889,6 +893,7 @@ void idFileSystemLocal::GetLayerFileListInternal( const char* relativePath, cons
 	idStrStatic< MAX_OSPATH > normPath;
 	FS_NormalizeListDir( relativePath, normPath );
 	const char* normDir = normPath.c_str();
+#if ENABLE_LEGACY_RESOURCES
 	int pathLength = normPath.Length();
 	if( pathLength )
 	{
@@ -987,6 +992,7 @@ void idFileSystemLocal::GetLayerFileListInternal( const char* relativePath, cons
 			}
 		}
 	}
+#endif
 
 	// WP-SMF1: sorted-TOC O(log N + K) listing for mounted .smf packs
 	if( includeSmf && UsingSmfFiles() )
@@ -1350,6 +1356,7 @@ void idFileSystemLocal::DirTree_f( const idCmdArgs& args )
 	fileSystemLocal.FreeFileList( fileList );
 }
 
+#if ENABLE_LEGACY_RESOURCES
 /*
 ================
 idFileSystemLocal::ClearResourcePacks
@@ -1445,6 +1452,7 @@ void idFileSystemLocal::ExtractResourceFile_f( const idCmdArgs& args )
 
 	idResourceContainer::ExtractResourceFile( filename, outPath, copyWaves, allFileTypes );
 }
+#endif
 
 /*
 ============
@@ -1467,12 +1475,14 @@ void idFileSystemLocal::Path_f( const idCmdArgs& args )
 			idx--;
 		}
 
+#if ENABLE_LEGACY_RESOURCES
 		idx = search.resourceFiles.Num() - 1;
 		while( idx >= 0 )
 		{
 			common->Printf( "%s/%s/%s (%i files)\n", search.path.c_str(), search.gamedir.c_str(), search.resourceFiles[idx]->GetFileName(), search.resourceFiles[idx]->GetNumFileResources() );
 			idx--;
 		}
+#endif
 	}
 }
 
@@ -1634,6 +1644,7 @@ int idFileSystemLocal::FindLayerShadows( idStrList& paths, idList<int>& pathLaye
 				AddUnique( smf->GetEntryName( ( int )j ), files, hashIndex );
 			}
 		}
+#if ENABLE_LEGACY_RESOURCES
 		for( int i = 0; i < search.resourceFiles.Num(); i++ )
 		{
 			for( int j = 0; j < search.resourceFiles[i]->cacheTable.Num(); j++ )
@@ -1641,6 +1652,7 @@ int idFileSystemLocal::FindLayerShadows( idStrList& paths, idList<int>& pathLaye
 				AddUnique( search.resourceFiles[i]->cacheTable[j].filename, files, hashIndex );
 			}
 		}
+#endif
 	}
 	files.SortWithTemplate( idSort_PathStr() );
 
@@ -1796,9 +1808,10 @@ void idFileSystemLocal::TouchFileList_f( const idCmdArgs& args )
 
 	const char* buffer = NULL;
 	idParser src( LEXFL_NOFATALERRORS | LEXFL_NOSTRINGCONCAT | LEXFL_ALLOWMULTICHARLITERALS | LEXFL_ALLOWBACKSLASHSTRINGCONCAT );
-	if( fileSystem->ReadFile( args.Argv( 1 ), ( void** )&buffer, NULL ) && buffer )
+	const int len = fileSystem->ReadFile( args.Argv( 1 ), ( void** )&buffer, NULL );
+	if( len > 0 && buffer != NULL )
 	{
-		src.LoadMemory( buffer, strlen( buffer ), args.Argv( 1 ) );
+		src.LoadMemory( buffer, len, args.Argv( 1 ) );
 		if( src.IsLoaded() )
 		{
 			idToken token;
@@ -1815,9 +1828,13 @@ void idFileSystemLocal::TouchFileList_f( const idCmdArgs& args )
 			}
 		}
 	}
-
+	if( buffer != NULL )
+	{
+		fileSystem->FreeFile( const_cast<char*>( buffer ) );
+	}
 }
 
+#if ENABLE_LEGACY_RESOURCES
 /*
 ============
 idFileSystemLocal::GenerateResourceCRCs_f
@@ -1956,6 +1973,7 @@ void idFileSystemLocal::CreateCRCsForResourceFileList( const idFileList& list )
 		crcOutputFile->WriteBigArray( innerFileCRCs.Ptr(), numFileResources );
 	}
 }
+#endif
 
 //puncho start - MP-A5 (K21)
 /*
@@ -1977,6 +1995,23 @@ void idFileSystemLocal::ClearLayerSets()
 		layerPathHash[i].Clear();
 		layerDirs[i].Clear();
 		layerDirHash[i].Clear();
+	}
+}
+
+/*
+===========
+idFileSystemLocal::FreeLayerSets
+===========
+*/
+void idFileSystemLocal::FreeLayerSets()
+{
+	idScopedCriticalSection lock( layerSetMutex );
+	for( int i = 0; i <= MAX_MOD_LAYERS; i++ )
+	{
+		layerPaths[i].Clear();
+		layerPathHash[i].Free();
+		layerDirs[i].Clear();
+		layerDirHash[i].Free();
 	}
 }
 

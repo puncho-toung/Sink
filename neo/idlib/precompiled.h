@@ -61,7 +61,13 @@ If you have questions concerning this license or the applicable additional terms
 #include "../framework/File.h"
 #include "../framework/File_Manifest.h"
 #include "../framework/File_SaveGame.h"
+#include "../framework/PositionedIO.h"
+#ifndef ENABLE_LEGACY_RESOURCES
+#define ENABLE_LEGACY_RESOURCES 0
+#endif
+#if ENABLE_LEGACY_RESOURCES
 #include "../framework/File_Resource.h"
+#endif
 #include "../framework/FileSystem.h"
 #include "../framework/UsercmdGen.h"
 #include "../framework/Serializer.h"

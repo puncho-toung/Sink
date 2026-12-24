@@ -2852,6 +2852,7 @@ CONSOLE_COMMAND( bcSelfTest, "Run WP-BC0 Unified Binary Container, slab, Positio
 		bool ok = true;
 		idStr detail;
 
+#if ENABLE_LEGACY_RESOURCES
 		auto expectResReject = [&]( const char* name, const std::vector<byte>& bytes )
 		{
 			const idStr p = tempDir.Join( name );
@@ -3019,6 +3020,7 @@ CONSOLE_COMMAND( bcSelfTest, "Run WP-BC0 Unified Binary Container, slab, Positio
 				}
 			}
 		}
+#endif
 
 		// Malformed preloadEntry_s::ReadValidated checks (Carbon M4 / Fable Minor 12)
 		if( ok )
@@ -3054,7 +3056,11 @@ CONSOLE_COMMAND( bcSelfTest, "Run WP-BC0 Unified Binary Container, slab, Positio
 			}
 		}
 
+#if ENABLE_LEGACY_RESOURCES
 		report( "8. idResourceContainer::Init fuzz (7 cases) + valid synthetic .resources + preload", ok, detail.IsEmpty() ? NULL : detail.c_str() );
+#else
+		report( "8. preloadEntry_s::ReadValidated fuzz (legacy .resources compiled out)", ok, detail.IsEmpty() ? NULL : detail.c_str() );
+#endif
 	}
 
 	// -------------------------------------------------------------------------
@@ -3129,6 +3135,7 @@ CONSOLE_COMMAND( bcSelfTest, "Run WP-BC0 Unified Binary Container, slab, Positio
 			}
 #endif
 
+#if ENABLE_LEGACY_RESOURCES
 			// idFile_InnerResource FS_SEEK_END(0)==length & non-mutating OOB Seek
 			if( ok )
 			{
@@ -3142,6 +3149,7 @@ CONSOLE_COMMAND( bcSelfTest, "Run WP-BC0 Unified Binary Container, slab, Positio
 					detail = "idFile_InnerResource Seek64 invariants failed";
 				}
 			}
+#endif
 			pf.Close();
 		}
 
@@ -3171,7 +3179,11 @@ CONSOLE_COMMAND( bcSelfTest, "Run WP-BC0 Unified Binary Container, slab, Positio
 			}
 		}
 
+#if ENABLE_LEGACY_RESOURCES
 		report( "9. 8-thread ReadAt, FS_Stat64 symlink, InnerResource Seek, ListPackFiles", ok, detail.IsEmpty() ? NULL : detail.c_str() );
+#else
+		report( "9. 8-thread ReadAt, FS_Stat64 symlink, ListPackFiles", ok, detail.IsEmpty() ? NULL : detail.c_str() );
+#endif
 	}
 
 	// -------------------------------------------------------------------------

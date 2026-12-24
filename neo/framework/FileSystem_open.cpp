@@ -56,6 +56,23 @@ If you have questions concerning this license or the applicable additional terms
 static idSysMutex	traceOpensLock;
 static idFile*		traceOpensFile;	// NULL while not tracing; swapped only under traceOpensLock
 static int			traceOpensLines;
+
+struct traceOpensCleanup_t
+{
+	traceOpensCleanup_t() {}
+	~traceOpensCleanup_t()
+	{
+		idFile* previous = NULL;
+		{
+			idScopedCriticalSection lock( traceOpensLock );
+			previous = traceOpensFile;
+			traceOpensFile = NULL;
+			traceOpensLines = 0;
+		}
+		delete previous;
+	}
+};
+static traceOpensCleanup_t	traceOpensCleanup;
 #endif
 
 /*
@@ -160,6 +177,7 @@ Opening files
 =================================================================================
 */
 
+#if ENABLE_LEGACY_RESOURCES
 /*
 ========================
 idFileSystemLocal::GetResourceCacheEntry
@@ -217,6 +235,7 @@ bool idFileSystemLocal::GetResourceCacheEntry( const char* fileName, idResourceC
 
 	return false;
 }
+#endif
 
 /*
 ========================
@@ -320,6 +339,7 @@ idFile* idFileSystemLocal::GetSmfFile( const idSmfContainer* smf, int entryIdx, 
 	return smf->OpenEntry( entryIdx, memFile, preferStream );
 }
 
+#if ENABLE_LEGACY_RESOURCES
 /*
 ========================
 idFileSystemLocal::GetResourceFile
@@ -372,6 +392,7 @@ idFile* idFileSystemLocal::GetResourceFile( const idResourceCacheEntry& rc, bool
 
 	return new( TAG_IDFILE ) idFile_InnerResource( rc.filename, &rc.owner->GetPositionedFile(), rc.offset, rc.length );
 }
+#endif
 
 
 //puncho start - P2b.1.5
@@ -380,27 +401,25 @@ idFile* idFileSystemLocal::GetResourceFile( const idResourceCacheEntry& rc, bool
 idFileSystemLocal::FindInLayer
 
 The one search of a read: the container or directory of one layer that serves relativePath, in OpenFileReadFlags'
-order (.pk4 then .resources first under fs_resourceLoadPriority 1, then loose files under FSFLAG_SEARCH_DIRS, then
-.pk4 then .resources under 0; no container under another value). It fills kind and the container and entry only: a
-packed file's entry in its container's table, or a loose file opened (handle, the caller's to open from or close)
-with its search path and OS path. No stat, readlink or zip entry open, so an open pays what OpenLayerFile always paid.
-RESOLVE_PREDICTED (LocateFile for the prefetch walk) also consults the predicted map's private container, in the layer
-its load appends it to, after that layer's .pk4 tables and ahead of its .resources (the load appends it newest first);
-GetResourceCacheEntry finds the same entry once the load mounts it
+order (.smf, then .resources when ENABLE_LEGACY_RESOURCES is enabled, first under fs_resourceLoadPriority 1; then loose
+files under FSFLAG_SEARCH_DIRS; then .smf / .resources under 0; no container under another value). It fills kind and the
+container and entry only: a packed file's entry in its container's table, or a loose file opened (handle, the caller's
+to open from or close) with its search path and OS path. No stat or readlink, so an open pays what OpenLayerFile always
+paid. Under ENABLE_LEGACY_RESOURCES, RESOLVE_PREDICTED (LocateFile for the prefetch walk) also consults the predicted
+map's private container, in the layer its load appends it to, after that layer's .smf packs and ahead of its .resources
+(the load appends it newest first); the same entry is found once the load mounts it
 ===========
 */
 bool idFileSystemLocal::FindInLayer( const char* relativePath, int searchFlags, const char* gamedir, int layer, int resolveFlags, resolvedFile_t& out, uint32* outPackId )
 {
+#if !ENABLE_LEGACY_RESOURCES
+	( void )resolveFlags;
+#endif
 	const int priority = fs_resourceLoadPriority.GetInteger();
 	for( int pass = 0; pass < 2; pass++ )
 	{
 		if( priority == ( pass == 0 ? 1 : 0 ) && ( UsingSmfFiles() || UsingResourceFiles() ) && strchr( relativePath, ':' ) == NULL )
 		{
-			// the name the container tables hash, as GetResourceCacheEntry builds it
-			idStrStatic< MAX_OSPATH > canonical = relativePath;
-			canonical.BackSlashesToSlashes();
-			canonical.ToLower();
-
 			// Precedence inside one layer: .smf > .resources
 			if( UsingSmfFiles() )
 			{
@@ -436,8 +455,14 @@ bool idFileSystemLocal::FindInLayer( const char* relativePath, int searchFlags, 
 				}
 			}
 
+#if ENABLE_LEGACY_RESOURCES
 			if( UsingResourceFiles() )
 			{
+				// the name the container tables hash, as GetResourceCacheEntry builds it
+				idStrStatic< MAX_OSPATH > canonical = relativePath;
+				canonical.BackSlashesToSlashes();
+				canonical.ToLower();
+
 				if( ( resolveFlags & RESOLVE_PREDICTED ) != 0 && prefetchResource != NULL && layer == prefetchResourceLayer )
 				{
 					const int key = prefetchResource->cacheHash.GenerateKey( canonical, false );
@@ -483,6 +508,7 @@ bool idFileSystemLocal::FindInLayer( const char* relativePath, int searchFlags, 
 					}
 				}
 			}
+#endif
 		}
 
 		if( pass == 0 && ( searchFlags & FSFLAG_SEARCH_DIRS ) != 0 )
@@ -571,6 +597,7 @@ bool idFileSystemLocal::FillIdentity( const char* relativePath, const resolvedFi
 		TraceOpensLine( "resolve smf", relativePath, ( int64 )out.length );
 		return true;
 	}
+#if ENABLE_LEGACY_RESOURCES
 	if( found.kind == 1 )
 	{
 		const idResourceCacheEntry& resource = *found.resourceEntry;
@@ -583,6 +610,7 @@ bool idFileSystemLocal::FillIdentity( const char* relativePath, const resolvedFi
 		TraceOpensLine( "resolve resource", relativePath, out.length );	//puncho - P2b.1.0
 		return true;
 	}
+#endif
 	out.kind = 0;
 	const int64 looseLen = DirectFileLength( found.handle );
 	if( looseLen < 0 ) { return false; }
@@ -867,10 +895,12 @@ idFile* idFileSystemLocal::OpenResolvedFile( const char* relativePath, int searc
 		}
 		return TraceOpen( "smf", relativePath, f );
 	}
+#if ENABLE_LEGACY_RESOURCES
 	if( found.kind == 1 )
 	{
 		return TraceOpen( "resource", relativePath, GetResourceFile( *found.resourceEntry, ( searchFlags & FSFLAG_RETURN_FILE_MEM ) != 0 ) );	//puncho - P2b.1.0
 	}
+#endif
 	const int sp = found.searchPath;
 	//puncho end
 
@@ -994,6 +1024,7 @@ bool idFileSystemLocal::LayerPackHoldsFile( const char* relativePath, int layer 
 			return true;
 		}
 	}
+#if ENABLE_LEGACY_RESOURCES
 	if( UsingResourceFiles() )
 	{
 		idResourceCacheEntry rc;
@@ -1002,6 +1033,7 @@ bool idFileSystemLocal::LayerPackHoldsFile( const char* relativePath, int layer 
 			return true;
 		}
 	}
+#endif
 	return false;
 }
 
@@ -1763,6 +1795,7 @@ bool idFileSystemLocal::GetPackSortKey( const char* fileName, uint32& outPackId,
 	}
 
 	resolvedFile_t found = {};
+#if ENABLE_LEGACY_RESOURCES
 	uint32 packId = 0u;
 	// Pack-first hash lookup avoids probing loose directories on the main thread for packed preload entries;
 	// only fall back to loose dirs on a pack miss so loose overrides / redirects still return (0, 0).
@@ -1771,6 +1804,15 @@ bool idFileSystemLocal::GetPackSortKey( const char* fileName, uint32& outPackId,
 	{
 		return false;
 	}
+#else
+	// Pack-first hash lookup avoids probing loose directories on the main thread for packed preload entries;
+	// only fall back to loose dirs on a pack miss so loose overrides / redirects still return (0, 0).
+	if( !FindAcrossLayers( normPath.c_str(), 0, NULL, layer, found, NULL ) &&
+		!FindAcrossLayers( normPath.c_str(), FSFLAG_SEARCH_DIRS, NULL, layer, found, NULL ) )
+	{
+		return false;
+	}
+#endif
 
 	if( found.kind == 0 )
 	{
@@ -1779,12 +1821,14 @@ bool idFileSystemLocal::GetPackSortKey( const char* fileName, uint32& outPackId,
 		outOffset = 0ULL;
 		return true;
 	}
+#if ENABLE_LEGACY_RESOURCES
 	if( found.kind == 1 && found.resourceEntry != NULL )
 	{
 		outPackId = packId;
 		outOffset = ( uint64 )found.resourceEntry->offset;
 		return true;
 	}
+#endif
 	if( found.kind == 3 && found.smfContainer != NULL && found.smfEntry != NULL )
 	{
 		outPackId = found.smfContainer->GetPackId();
@@ -1860,6 +1904,7 @@ int idFileSystemLocal::ReadFilePrefix( const char* relativePath, void* dst, int 
 		return got;
 	}
 
+#if ENABLE_LEGACY_RESOURCES
 	if( found.kind == 1 )
 	{
 		if( found.resourceEntry == NULL || found.resourceEntry->owner == NULL ||
@@ -1875,6 +1920,7 @@ int idFileSystemLocal::ReadFilePrefix( const char* relativePath, void* dst, int 
 		const int64 got = found.resourceEntry->owner->ReadAt( ( uint64 )found.resourceEntry->offset, dst, want, true );
 		return ( got == ( int64 )want ) ? ( int )got : -1;
 	}
+#endif
 
 	if( found.kind == 3 )
 	{

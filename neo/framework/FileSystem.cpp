@@ -139,8 +139,10 @@ idCVar	fs_enableBackgroundCaching( "fs_enableBackgroundCaching", "1", CVAR_SYSTE
 idFileSystemLocal	fileSystemLocal;
 idFileSystem* 		fileSystem = &fileSystemLocal;
 
+unsigned int FileReadBytes();	// File.cpp; bytes read from disk (excluding legacy container reads when ENABLE_LEGACY_RESOURCES is enabled)
+
+#if ENABLE_LEGACY_RESOURCES
 extern thread_local bool fileReadContainer;	// File.cpp; ReadFromBGL sets it, and FileReadBytes leaves those reads out
-unsigned int FileReadBytes();	// File.cpp; bytes read from disk, container reads (fileReadContainer) left out
 
 /*
 ================
@@ -159,6 +161,7 @@ int idFileSystemLocal::ReadFromBGL( idFile* _resourceFile, void* _buffer, int _o
 	fileReadContainer = previous;
 	return result;
 }
+#endif
 
 /*
 ================
@@ -198,6 +201,38 @@ idFileSystemLocal::idFileSystemLocal()
 	loadCount = 0;
 	loadStack = 0;
 	writeLayer = 0;
+}
+
+/*
+================
+idFileSystemLocal::~idFileSystemLocal
+================
+*/
+idFileSystemLocal::~idFileSystemLocal()
+{
+#if ENABLE_LEGACY_RESOURCES
+	delete prefetchResource;
+	prefetchResource = NULL;
+	prefetchResourceLayer = -1;
+#endif
+	for( int sp = searchPaths.Num() - 1; sp >= 0; sp-- )
+	{
+		searchpath_t& search = searchPaths[sp];
+#if ENABLE_LEGACY_RESOURCES
+		search.resourceFiles.DeleteContents();
+		search.resourcePackIds.Clear();
+#endif
+		for( int i = 0; i < search.smfFiles.Num(); i++ )
+		{
+			idSmfContainer* smf = search.smfFiles[i];
+			if( smf != NULL )
+			{
+				smf->Release();
+			}
+		}
+		search.smfFiles.Clear();
+	}
+	searchPaths.Clear();
 }
 
 /*
@@ -280,10 +315,12 @@ int idFileSystemLocal::GetFileLength( const char* relativePath )
 		len64 = DirectFileLength( found.handle );
 		CloseOSFile( found.handle );
 	}
+#if ENABLE_LEGACY_RESOURCES
 	else if( found.kind == 1 )
 	{
 		len64 = ( found.resourceEntry != NULL ) ? ( int64 )found.resourceEntry->length : -1;
 	}
+#endif
 	else if( found.kind == 3 )
 	{
 		len64 = ( found.smfEntry != NULL ) ? ( int64 )found.smfEntry->uncompressedSize : -1;
@@ -554,13 +591,16 @@ void idFileSystemLocal::BeginLevelLoad( const char* name, char* _blockBuffer, in
 	ReOpenCacheFiles();
 	manifestName.StripPath();
 
+#if ENABLE_LEGACY_RESOURCES
 	if( UsingResourceFiles() )
 	{
 		AddResourceFile( va( "%s.resources", manifestName.c_str() ) );
 	}
+#endif
 
 }
 
+#if ENABLE_LEGACY_RESOURCES
 /*
 =================
 idFileSystemLocal::UnloadResourceContainer
@@ -597,6 +637,7 @@ void idFileSystemLocal::UnloadMapResources( const char* name )
 	*/
 	// RB end
 }
+#endif
 
 /*
 =================
@@ -1210,11 +1251,13 @@ int idFileSystemLocal::ReadFile( const char* relativePath, void** buffer, ID_TIM
 			}
 			CloseOSFile( found.handle );
 		}
+#if ENABLE_LEGACY_RESOURCES
 		else if( found.kind == 1 )
 		{
 			len64 = ( found.resourceEntry != NULL ) ? ( int64 )found.resourceEntry->length : -1;
 			ts = 0;
 		}
+#endif
 		else if( found.kind == 3 )
 		{
 			len64 = ( found.smfEntry != NULL ) ? ( int64 )found.smfEntry->uncompressedSize : -1;
@@ -1392,6 +1435,7 @@ bool idFileSystemLocal::RenameFile( const char* relativePath, const char* newNam
 	return success;
 }
 
+#if ENABLE_LEGACY_RESOURCES
 /*
 ================
 idFileSystemLocal::AddResourceFile
@@ -1583,6 +1627,7 @@ void idFileSystemLocal::RemoveResourceFile( const char* resourceFileName )
 	}
 #endif
 }
+#endif
 
 /*
 ================
@@ -1628,6 +1673,7 @@ void idFileSystemLocal::AddGameDirectory( const char* path, const char* dir, int
 			}
 		}
 #ifndef TYPEINFOPROJECT
+#if ENABLE_LEGACY_RESOURCES
 		idStrList pakfiles;
 		FS_ListPackFiles( dirPath.c_str(), ".resources", pakfiles );
 		if( pakfiles.Num() > 0 )
@@ -1657,6 +1703,18 @@ void idFileSystemLocal::AddGameDirectory( const char* path, const char* dir, int
 				}
 			}
 		}
+#else
+		idStrList legacyRes;
+		FS_ListPackFiles( dirPath.c_str(), ".resources", legacyRes );
+		if( legacyRes.Num() > 0 )
+		{
+			if( legacyResourcesFirstDir.IsEmpty() )
+			{
+				legacyResourcesFirstDir = dirPath;
+			}
+			legacyResourcesIgnoredCount += legacyRes.Num();
+		}
+#endif
 
 		// WP-SMF1: mount *.smf in <dir> and <dir>/maps
 		{
@@ -1704,15 +1762,18 @@ void idFileSystemLocal::AddGameDirectory( const char* path, const char* dir, int
 			}
 		}
 
-		// WP-SMF2: .pk4 support retired; emit migration warning if any legacy .pk4 files exist in <dir>
+		// WP-SMF2: .pk4 support retired; track legacy .pk4 files in <dir> for a single summary warning in Startup()
 		if( i == 0 )
 		{
 			idStrList legacyPk4s;
 			FS_ListPackFiles( dirPath.c_str(), ".pk4", legacyPk4s );
-			for( int j = 0; j < legacyPk4s.Num(); j++ )
+			if( legacyPk4s.Num() > 0 )
 			{
-				idStr fullOSPath = BuildOSPath( path, dir, legacyPk4s[j].c_str() );
-				common->Warning( "Ignoring legacy .pk4 archive '%s' (.pk4 support has been retired; migrate with: smfpack repack <src_dir> <dst_dir> --include-video)", fullOSPath.c_str() );
+				if( legacyPk4FirstDir.IsEmpty() )
+				{
+					legacyPk4FirstDir = dirPath;
+				}
+				legacyPk4IgnoredCount += legacyPk4s.Num();
 			}
 		}
 #endif
@@ -1779,6 +1840,12 @@ void idFileSystemLocal::Startup()
 	common->Printf( "------ Initializing File System ------\n" );
 
 	InitPrecache();
+#if !ENABLE_LEGACY_RESOURCES
+	legacyResourcesIgnoredCount = 0;
+	legacyResourcesFirstDir.Clear();
+#endif
+	legacyPk4IgnoredCount = 0;
+	legacyPk4FirstDir.Clear();
 
 	//puncho start - MP-A5 (K40): the layers in load order. gameFolder, the write target, is the last of base,
 	// fs_game_base and fs_game, never a mod. AddGameDirectory skips a repeated dir silently, which would knock the
@@ -1843,6 +1910,19 @@ void idFileSystemLocal::Startup()
 		}
 	}
 
+#if !ENABLE_LEGACY_RESOURCES
+	if( legacyResourcesIgnoredCount > 0 )
+	{
+		common->Warning( "Ignoring %d legacy .resources archive(s) (e.g. in '%s'): legacy .resources support is disabled in this build. Migrate with: smfpack repack <src_dir> <dst_dir> --include-video",
+						 legacyResourcesIgnoredCount, legacyResourcesFirstDir.c_str() );
+	}
+#endif
+	if( legacyPk4IgnoredCount > 0 )
+	{
+		common->Warning( "Ignoring %d legacy .pk4 archive(s) (e.g. in '%s'): .pk4 support has been retired. Migrate with: smfpack repack <src_dir> <dst_dir> --include-video",
+						 legacyPk4IgnoredCount, legacyPk4FirstDir.c_str() );
+	}
+
 	// K21: the layers' loose file sets start empty and fill a directory at a time as they are asked
 	ClearLayerSets();	//puncho - P1-M2
 	//puncho end
@@ -1854,12 +1934,14 @@ void idFileSystemLocal::Startup()
 	cmdSystem->AddCommand( "touchFile", TouchFile_f, CMD_FL_SYSTEM, "touches a file" );
 	cmdSystem->AddCommand( "touchFileList", TouchFileList_f, CMD_FL_SYSTEM, "touches a list of files" );
 
+#if ENABLE_LEGACY_RESOURCES
 	cmdSystem->AddCommand( "buildGame", BuildGame_f, CMD_FL_SYSTEM, "builds game pak files" );
 	cmdSystem->AddCommand( "writeResourceFile", WriteResourceFile_f, CMD_FL_SYSTEM, "writes a .resources file from a supplied manifest" );
 	cmdSystem->AddCommand( "extractResourceFile", ExtractResourceFile_f, CMD_FL_SYSTEM, "extracts to the supplied resource file to the supplied path" );
 	cmdSystem->AddCommand( "updateResourceFile", UpdateResourceFile_f, CMD_FL_SYSTEM, "updates or appends the supplied files in the supplied resource file" );
 
 	cmdSystem->AddCommand( "generateResourceCRCs", GenerateResourceCRCs_f, CMD_FL_SYSTEM, "Generates CRC checksums for all the resource files." );
+#endif
 	cmdSystem->AddCommand( "listModConflicts", ListModConflicts_f, CMD_FL_SYSTEM, "lists every file that more than one content layer holds" );	//puncho - MP-A5 (K43)
 	cmdSystem->AddCommand( "smfSelfTest", SmfSelfTest_f, CMD_FL_SYSTEM, "runs SMF1 runtime VFS, LZ4, listing, and Restart self-tests" );
 #if !defined( ID_RETAIL )
@@ -1888,6 +1970,29 @@ void idFileSystemLocal::Startup()
 
 	common->Printf( "file system initialized.\n" );
 	common->Printf( "--------------------------------------\n" );
+}
+
+static void FS_FatalMissingDefaultCfg( bool legacyPk4sIgnored )
+{
+#if !ENABLE_LEGACY_RESOURCES
+	( void )legacyPk4sIgnored;
+	common->FatalError( "Couldn't load default.cfg\n"
+		"This build uses .smf outer packs (legacy .resources/.pk4 support is disabled).\n"
+		"Migrate retail/legacy assets with:\n"
+		"  smfpack repack <src_dir> <dst_dir> --include-video" );
+#else
+	if( legacyPk4sIgnored )
+	{
+		common->FatalError( "Couldn't load default.cfg\n"
+			"Legacy .pk4 archives were ignored (.pk4 support has been retired).\n"
+			"Migrate retail/legacy assets with:\n"
+			"  smfpack repack <src_dir> <dst_dir> --include-video" );
+	}
+	else
+	{
+		common->FatalError( "Couldn't load default.cfg" );
+	}
+#endif
 }
 
 /*
@@ -1929,7 +2034,7 @@ void idFileSystemLocal::Init()
 	// Dedicated servers can run with no outside files at all
 	if( ReadFile( "default.cfg", NULL, NULL ) <= 0 )
 	{
-		common->FatalError( "Couldn't load default.cfg" );
+		FS_FatalMissingDefaultCfg( legacyPk4IgnoredCount > 0 );
 	}
 }
 
@@ -1950,7 +2055,7 @@ void idFileSystemLocal::Restart()
 	// graphics screen when the font fails to load
 	if( ReadFile( "default.cfg", NULL, NULL ) <= 0 )
 	{
-		common->FatalError( "Couldn't load default.cfg" );
+		FS_FatalMissingDefaultCfg( legacyPk4IgnoredCount > 0 );
 	}
 }
 
@@ -1963,9 +2068,17 @@ Frees all resources and closes all files
 */
 void idFileSystemLocal::Shutdown( bool reloading )
 {
-	( void )reloading;
-	Prefetch_Clear();
+	if( reloading )
+	{
+		Prefetch_Clear();
+	}
+	else
+	{
+		Prefetch_Shutdown();
+	}
+#if ENABLE_LEGACY_RESOURCES
 	ReleasePrefetchResource();
+#endif
 
 #if !defined( ID_RETAIL )
 	//puncho - P2b.1.0 / WP-SMF1 (P3-B4): execute FS_TraceOpens_f strictly BEFORE clearing searchPaths
@@ -1978,8 +2091,10 @@ void idFileSystemLocal::Shutdown( bool reloading )
 	for( int sp = fileSystemLocal.searchPaths.Num() - 1; sp >= 0; sp-- )
 	{
 		searchpath_t& search = fileSystemLocal.searchPaths[sp];
+#if ENABLE_LEGACY_RESOURCES
 		search.resourceFiles.DeleteContents();
 		search.resourcePackIds.Clear();
+#endif
 		for( int i = 0; i < search.smfFiles.Num(); i++ )
 		{
 			idSmfContainer* smf = search.smfFiles[i];
@@ -1998,10 +2113,27 @@ void idFileSystemLocal::Shutdown( bool reloading )
 
 	searchPaths.Clear();
 	layerNames.Clear();
-	ClearLayerSets();
+	manifestName.Clear();
+	fileManifest.Clear();
+	preloadList.Clear();
+	if( reloading )
+	{
+		ClearLayerSets();
+	}
+	else
+	{
+		FreeLayerSets();
+	}
 
 	smfFilesFound = false;
+#if ENABLE_LEGACY_RESOURCES
 	resourceFilesFound = false;
+#else
+	legacyResourcesIgnoredCount = 0;
+	legacyResourcesFirstDir.Clear();
+#endif
+	legacyPk4IgnoredCount = 0;
+	legacyPk4FirstDir.Clear();
 	resourceBuildSmfFound = false;
 	doom2004Found = false;
 	doom2019Found = false;
@@ -2012,11 +2144,13 @@ void idFileSystemLocal::Shutdown( bool reloading )
 	cmdSystem->RemoveCommand( "dirtree" );
 	cmdSystem->RemoveCommand( "touchFile" );
 	cmdSystem->RemoveCommand( "touchFileList" );
+#if ENABLE_LEGACY_RESOURCES
 	cmdSystem->RemoveCommand( "buildGame" );
 	cmdSystem->RemoveCommand( "writeResourceFile" );
 	cmdSystem->RemoveCommand( "extractResourceFile" );
 	cmdSystem->RemoveCommand( "updateResourceFile" );
 	cmdSystem->RemoveCommand( "generateResourceCRCs" );
+#endif
 	cmdSystem->RemoveCommand( "listModConflicts" );
 	cmdSystem->RemoveCommand( "smfSelfTest" );
 }

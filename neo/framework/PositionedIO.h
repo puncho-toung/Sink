@@ -33,7 +33,7 @@ along with Doom 3 BFG Edition Source Code.  If not, see <http://www.gnu.org/lice
 
 	Shared Stateless 64-Bit Positioned I/O & Explicit OS Path Primitives
 
-	Lightweight header (included by File_Resource.h via precompiled.h):
+	Lightweight header (included via precompiled.h):
 	no <windows.h> or heavy OS headers.
 
 ===============================================================================

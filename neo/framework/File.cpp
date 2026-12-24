@@ -30,7 +30,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "precompiled.h"
 #pragma hdrstop
 
+#if ENABLE_LEGACY_RESOURCES
 thread_local bool fileReadContainer;
+#endif
 static idSysInterlockedInteger fileReadBytes;
 unsigned int FileReadBytes() { return ( unsigned int )fileReadBytes.GetValue(); }
 
@@ -1948,8 +1950,12 @@ int idFile_Permanent::Read( void* buffer, int len )
 			common->FatalError( "idFile_Permanent::Read: -1 bytes read from %s", name.c_str() );
 		}
 
+#if ENABLE_LEGACY_RESOURCES
 		// inside ReadFromBGL fileReadBytes counts at the idFile_InnerResource, not here; the thread twin counts here
 		if( !fileReadContainer && read > 0 )
+#else
+		if( read > 0 )
+#endif
 		{
 			fileReadBytes.Add( read );
 		}
@@ -2283,6 +2289,7 @@ int idFile_Permanent::Seek64( int64 offset, fsOrigin_t origin )
 #endif
 }
 
+#if ENABLE_LEGACY_RESOURCES
 /*
 =================================================================================
 
@@ -2444,6 +2451,7 @@ int idFile_InnerResource::Seek64( int64 seekOffset, fsOrigin_t origin )
 	internalFilePos = target;
 	return 0;
 }
+#endif
 
 /*
 ================================================================================================

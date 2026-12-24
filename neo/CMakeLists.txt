@@ -94,6 +94,14 @@ option(REVERSED_Z
 option(STEAMAUDIO_BAKE
 		"Build the acoustic bake: the dmap bake loads Steam Audio (phonon.dll / libphonon.so) at run time (Win64 & Linux x64)" ON)
 
+option(ENABLE_LEGACY_RESOURCES
+		"Enable legacy .resources archive support" OFF)
+if(ENABLE_LEGACY_RESOURCES)
+	add_definitions(-DENABLE_LEGACY_RESOURCES=1)
+else()
+	add_definitions(-DENABLE_LEGACY_RESOURCES=0)
+endif()
+
 #set(NVRHI_INSTALL OFF)
 
 set(CPU_TYPE "" CACHE STRING "When set, passes this string as CPU-ID which will be embedded into the binary.")
@@ -544,6 +552,10 @@ file(GLOB FRAMEWORK_DECLS_SOURCES framework/Decl*.cpp)
 
 list(REMOVE_ITEM FRAMEWORK_INCLUDES ${FRAMEWORK_DECLS_INCLUDES})
 list(REMOVE_ITEM FRAMEWORK_SOURCES ${FRAMEWORK_DECLS_SOURCES})
+if(NOT ENABLE_LEGACY_RESOURCES)
+	list(REMOVE_ITEM FRAMEWORK_INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/framework/File_Resource.h")
+	list(REMOVE_ITEM FRAMEWORK_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/framework/File_Resource.cpp")
+endif()
 
 file(GLOB FRAMEWORK_IMGUI_INCLUDES imgui/*.h)
 file(GLOB FRAMEWORK_IMGUI_SOURCES imgui/*.cpp)

@@ -2531,10 +2531,12 @@ void idGameLocal::MapShutdown()
 
 	ShutdownAsyncNetwork();
 
+#if ENABLE_LEGACY_RESOURCES
 	idStrStatic< MAX_OSPATH > mapName = mapFileName;
 	mapName.StripPath();
 	mapName.StripFileExtension();
 	fileSystem->UnloadMapResources( mapName );
+#endif
 
 	mapFileName.Clear();
 

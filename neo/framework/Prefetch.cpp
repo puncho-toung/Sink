@@ -99,7 +99,7 @@ private:
 		packLruClock = 0;
 	}
 
-	// Pack-only (kind == 1 || kind == 3) 8-slot LRU handle cache.
+	// Pack-only (kind == 3, plus kind == 1 when ENABLE_LEGACY_RESOURCES) 8-slot LRU handle cache.
 	// NEVER called for kind == 0 loose files so Win32 AtomicFileStage renames are never blocked.
 	idPositionedFile* AcquirePackHandle( const char* path, uint64 expectedSize, ID_TIME_T expectedTime )
 	{
@@ -211,7 +211,11 @@ private:
 			return;
 		}
 
+#if ENABLE_LEGACY_RESOURCES
 		if( source.kind == 1 || source.kind == 3 )
+#else
+		if( source.kind == 3 )
+#endif
 		{
 			idPositionedFile* pf = AcquirePackHandle( source.osPath, source.archiveSize, source.archiveTime );
 			if( pf == NULL )
@@ -232,7 +236,11 @@ private:
 					*pf, source.offset, source.length, source.compressedSize,
 					entry.bytes, false, false, &ShouldAbortWorker, this, NULL );
 			}
+#if ENABLE_LEGACY_RESOURCES
 			else if( source.kind == 1 || source.compression == SMF_COMP_NONE )
+#else
+			else if( source.compression == SMF_COMP_NONE )
+#endif
 			{
 				uint64 read = 0;
 				while( read < source.length && !prefetchAbort.load( std::memory_order_relaxed ) && !IsTerminating() )
@@ -296,8 +304,25 @@ public:
 
 	virtual ~idPrefetchThread()
 	{
+		prefetchAbort.store( true, std::memory_order_release );
 		StopThread( true );
+		while( !workerFinished.load( std::memory_order_acquire ) )
+		{
+			Sys_Sleep( 1 );
+		}
 		ClearPackLru();
+		if( prefetchEntries != NULL )
+		{
+			for( int i = 0; i < entryCount; i++ )
+			{
+				Mem_FreeAligned( prefetchEntries[i].bytes );
+				prefetchEntries[i].bytes = NULL;
+			}
+			Mem_Free( prefetchEntries );
+			prefetchEntries = NULL;
+		}
+		entryCount = 0;
+		prefetchHash.Free();
 	}
 
 	virtual int Run()
@@ -488,7 +513,14 @@ void Prefetch_StopWorker()
 void Prefetch_Clear()
 {
 	Prefetch_StopWorker();
-	for( int i = 0; i < entryCount; i++ ) { Mem_FreeAligned( prefetchEntries[i].bytes ); }
+	if( prefetchEntries != NULL )
+	{
+		for( int i = 0; i < entryCount; i++ )
+		{
+			Mem_FreeAligned( prefetchEntries[i].bytes );
+			prefetchEntries[i].bytes = NULL;
+		}
+	}
 	entryCount = resolveIndex = completedCount = hitCount = missCount = skippedCount = 0;
 	reservedBytes = hitBytes = maxSliceUs = 0;
 	maxResolveUs = maxResolveStepUs = maxCompletionUs = maxPublishUs = maxRequestUs = 0;
@@ -503,8 +535,21 @@ void Prefetch_Clear()
 	preloadManifest.Clear();
 	preloadIndex = 0;
 	requestedMap[0] = 0;
+#if ENABLE_LEGACY_RESOURCES
 	// The predicted map's container was opened only to resolve against; the load mounts its own.
 	fileSystem->ReleasePrefetchResource();
+#endif
+}
+
+void Prefetch_Shutdown()
+{
+	Prefetch_Clear();
+	if( prefetchEntries != NULL )
+	{
+		Mem_Free( prefetchEntries );
+		prefetchEntries = NULL;
+	}
+	prefetchHash.Free();
 }
 
 static int Prefetch_Add( const char* path, int altGroup = -1 )
@@ -595,15 +640,22 @@ void Prefetch_Request( const char* mapName )
 	if( prefetchEntries == NULL )
 	{
 		prefetchEntries = ( prefetchEntry_t* )Mem_Alloc( MAX_PREFETCH_ENTRIES * sizeof( prefetchEntry_t ), TAG_IDFILE );
+		if( prefetchEntries == NULL )
+		{
+			common->Warning( "prefetch entry table allocation failed" );
+			return;
+		}
 	}
 	idStr::Copynz( requestedMap, map, sizeof( requestedMap ) );
 	requestTime = Sys_Milliseconds();
 	idStr base;
 	map.ExtractFileBase( base );
+#if ENABLE_LEGACY_RESOURCES
 	if( fileSystem->UsingResourceFiles() )
 	{
 		fileSystem->MountPrefetchResource( va( "%s.resources", base.c_str() ) );
 	}
+#endif
 	auto allocAltGroup = []() -> int
 	{
 		return ( altGroupCount < MAX_PREFETCH_ALT_GROUPS ) ? altGroupCount++ : -1;
@@ -868,9 +920,14 @@ void Prefetch_Pump()
 
 void Prefetch_BeginLoad()
 {
+	if( !com_prefetch.GetBool() )
+	{
+		Prefetch_Clear();
+		return;
+	}
 	Prefetch_StopWorker();
 	prefetchActive = false;
-	prefetchServing = com_prefetch.GetBool() && entryCount > 0;
+	prefetchServing = entryCount > 0;
 }
 
 //puncho start - P2b.1.5

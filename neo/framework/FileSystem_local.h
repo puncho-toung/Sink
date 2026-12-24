@@ -41,9 +41,11 @@ struct searchpath_t
 	idStr	gamedir;	// base
 	int		layer;		//puncho - MP-A5 (K40): rank in the layer order; a game dir's basepath and savepath share it
 
+#if ENABLE_LEGACY_RESOURCES
 	// RB: moved global resourcesFiles here
 	idList< idResourceContainer* > resourceFiles;
 	idList< uint32 > resourcePackIds;
+#endif
 	idList< idSmfContainer* > smfFiles;
 };
 
@@ -51,6 +53,7 @@ class idFileSystemLocal : public idFileSystem
 {
 public:
 	idFileSystemLocal();
+	virtual ~idFileSystemLocal();
 
 	virtual void			Init();
 	virtual void			Restart();
@@ -70,8 +73,10 @@ public:
 	virtual void			RemoveFile( const char* relativePath );
 	virtual	bool			RemoveDir( const char* relativePath );
 	virtual bool			RenameFile( const char* relativePath, const char* newName, const char* basePath = "fs_savepath" );
+#if ENABLE_LEGACY_RESOURCES
 	virtual void			MountPrefetchResource( const char* name );
 	virtual void			ReleasePrefetchResource();
+#endif
 	virtual bool			LocateFile( const char* path, resolvedFile_t& out, int searchFlags, const char* gamedir = NULL );
 	virtual idFile* 		OpenFileReadFlags( const char* relativePath, int searchFlags, bool allowCopyFiles = true, const char* gamedir = NULL );
 	virtual idFile* 		OpenFileRead( const char* relativePath, bool allowCopyFiles = true, const char* gamedir = NULL );
@@ -136,30 +141,44 @@ public:
 		return doom2019Found;
 	}
 	// RB end
+#if ENABLE_LEGACY_RESOURCES
 	virtual bool			UsingResourceFiles()
 	{
 		// was return resourceFiles.Num() > 0;
 		return resourceFilesFound;
 	}
-	virtual bool			UsingSmfFiles() const
-	{
-		return smfFilesFound;
-	}
 	virtual bool			UsingResourceBuild() const
 	{
 		return resourceFilesFound || resourceBuildSmfFound;
 	}
-	virtual bool			GetPackSortKey( const char* fileName, uint32& outPackId, uint64& outOffset, int layer = -1 );
-	virtual int				ReadFilePrefix( const char* relativePath, void* dst, int maxBytes, int layer = -1 );
 	virtual void			UnloadMapResources( const char* name );
 	virtual void			UnloadResourceContainer( const char* name );
+#else
+	virtual bool			UsingResourceFiles()
+	{
+		return false;
+	}
+	virtual bool			UsingResourceBuild() const
+	{
+		return resourceBuildSmfFound;
+	}
+	virtual void			UnloadMapResources( const char* ) {}
+	virtual void			UnloadResourceContainer( const char* ) {}
+#endif
+	virtual bool			UsingSmfFiles() const
+	{
+		return smfFilesFound;
+	}
+	virtual bool			GetPackSortKey( const char* fileName, uint32& outPackId, uint64& outOffset, int layer = -1 );
+	virtual int				ReadFilePrefix( const char* relativePath, void* dst, int maxBytes, int layer = -1 );
 
 	virtual void			StartPreload( const idStrList& _preload );
 	virtual void			StopPreload();
-	//puncho - P2b.1.5: rc is FindInLayer's entry in its container's table; the lookup and its static copy are gone
-	idFile* 				GetResourceFile( const idResourceCacheEntry& rc, bool memFile );
-	bool					GetResourceCacheEntry( const char* fileName, idResourceCacheEntry& rc, int layer = -1 );
+#if ENABLE_LEGACY_RESOURCES
 	virtual int				ReadFromBGL( idFile* _resourceFile, void* _buffer, int _offset, int _len );
+#else
+	virtual int				ReadFromBGL( idFile*, void*, int, int ) { return 0; }
+#endif
 	virtual unsigned int	GetReadBytes() const;
 	virtual bool			IsBinaryModel( const idStr& resName ) const;
 	virtual bool			IsSoundSample( const idStr& resName ) const;
@@ -196,6 +215,7 @@ public:
 	static void				Path_f( const idCmdArgs& args );
 	static void				TouchFile_f( const idCmdArgs& args );
 	static void				TouchFileList_f( const idCmdArgs& args );
+#if ENABLE_LEGACY_RESOURCES
 	static void				BuildGame_f( const idCmdArgs& args );
 	//static void				FileStats_f( const idCmdArgs &args );
 	static void				WriteResourceFile_f( const idCmdArgs& args );
@@ -203,10 +223,13 @@ public:
 	static void				UpdateResourceFile_f( const idCmdArgs& args );
 	static void				GenerateResourceCRCs_f( const idCmdArgs& args );
 	static void				CreateCRCsForResourceFileList( const idFileList& list );
+#endif
 	static void				ListModConflicts_f( const idCmdArgs& args );	//puncho - MP-A5 (K43)
 	static void				SmfSelfTest_f( const idCmdArgs& args );
 
+#if ENABLE_LEGACY_RESOURCES
 	void					BuildOrderedStartupContainer();
+#endif
 private:
 	idList<searchpath_t>	searchPaths;
 	int						loadCount;			// total files read
@@ -238,6 +261,7 @@ private:
 	idStrList				fileManifest;
 	idPreloadManifest		preloadList;
 
+#if ENABLE_LEGACY_RESOURCES
 	//puncho - transitions (stage 3 review): the predicted map's container, opened for LocateFile only, outside the
 	// search order, so it neither stays mounted nor shadows the current map's container for on-demand loads
 	idResourceContainer*	prefetchResource = NULL;
@@ -245,6 +269,12 @@ private:
 
 	// RB: shortcut
 	bool	resourceFilesFound = false;
+#else
+	int		legacyResourcesIgnoredCount = 0;
+	idStr	legacyResourcesFirstDir;
+#endif
+	int		legacyPk4IgnoredCount = 0;
+	idStr	legacyPk4FirstDir;
 	bool	smfFilesFound = false;
 	bool	resourceBuildSmfFound = false;
 	bool	doom2004Found = false;
@@ -253,11 +283,13 @@ private:
 
 private:
 
+#if ENABLE_LEGACY_RESOURCES
 	// .resource file creation
 	void					ClearResourcePacks();
 	void					WriteResourcePacks();
 	void					AddRenderProgs( idStrList& files );
 	void					AddFonts( idStrList& files );
+#endif
 
 	void					ReplaceSeparators( idStr& path, char sep = PATHSEPARATOR_CHAR );
 	int						ListOSFiles( const char* directory, const char* extension, idStrList& list );
@@ -291,13 +323,19 @@ private:
 	void					ListLayerDir_Locked( int layer, const char* relativeDir );
 	void					ListLayerFiles_r( const char* osPath, const char* relativePath, idStrList& list, idHashIndex& hashIndex );
 	int						FindLayerShadows( idStrList& paths, idList<int>& pathLayers );
+	void					FreeLayerSets();
 	//puncho end
 
+#if ENABLE_LEGACY_RESOURCES
+	//puncho - P2b.1.5: rc is FindInLayer's entry in its container's table; the lookup and its static copy are gone
+	idFile* 				GetResourceFile( const idResourceCacheEntry& rc, bool memFile );
+	bool					GetResourceCacheEntry( const char* fileName, idResourceCacheEntry& rc, int layer = -1 );
 	idVec2i					AddResourceFile( const char* resourceFileName );
 	void					RemoveMapResourceFile( const char* resourceFileName );
 	void					RemoveResourceFileByIndex( const idVec2i& idx );
 	void					RemoveResourceFile( const char* resourceFileName );
 	idVec2i					FindResourceFile( const char* resourceFileName );
+#endif
 
 	void					SetupGameDirectories( const char* gameName, int layer );
 	void					Startup();

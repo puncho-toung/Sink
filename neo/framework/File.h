@@ -395,6 +395,7 @@ private:
 	bool					writeFailed;	// sticky write error flag checked by FlushChecked/SyncChecked
 };
 
+#if ENABLE_LEGACY_RESOURCES
 class idFile_InnerResource : public idFile
 {
 	friend class			idFileSystemLocal;
@@ -435,6 +436,7 @@ private:
 	const idPositionedFile*		positionedFile;		// stateless positioned handle owned by container
 	int64						internalFilePos;	// seek offset
 };
+#endif
 
 /*
 ================================================

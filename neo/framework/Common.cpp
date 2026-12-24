@@ -1363,17 +1363,47 @@ void idCommonLocal::Init( int argc, const char* const* argv, const char* cmdline
 		globalImages->LoadDeferredImages();
 
 		const int legalMinTime = 4000;
-		const bool showVideo = ( !com_skipIntroVideos.GetBool() &&
-			( fileSystem->UsingResourceBuild() || ( fileSystem->UsingSmfFiles() && !fileSystem->IsDoom2004() ) ) &&
-			( fileSystem->FindFile( "video/loadvideo.bik" ) == FIND_YES ||
-			  fileSystem->FindFile( "video/loadvideo.mp4" ) == FIND_YES ||
-			  fileSystem->FindFile( "video/loadvideo.webm" ) == FIND_YES ||
-			  fileSystem->FindFile( "video/idlogo.roq" ) == FIND_YES ||
-			  fileSystem->FindFile( "video/idlogo.RoQ" ) == FIND_YES ) );
-		const bool showSplash = true;
-		if( showVideo )
+		const char* introVideo = NULL;
+		if( !com_skipIntroVideos.GetBool() &&
+			( fileSystem->UsingResourceBuild() || ( fileSystem->UsingSmfFiles() && !fileSystem->IsDoom2004() ) ) )
 		{
-			RenderBink( "video\\loadvideo.bik" );
+#if defined( USE_FFMPEG )
+			if( fileSystem->FindFile( "video/loadvideo.bik" ) == FIND_YES ||
+				fileSystem->FindFile( "video/loadvideo.mp4" ) == FIND_YES ||
+				fileSystem->FindFile( "video/loadvideo.webm" ) == FIND_YES )
+			{
+				introVideo = "video\\loadvideo.bik";
+			}
+			else if( fileSystem->FindFile( "video/idlogo.roq" ) == FIND_YES )
+			{
+				introVideo = "video/idlogo.roq";
+			}
+			else if( fileSystem->FindFile( "video/idlogo.RoQ" ) == FIND_YES )
+			{
+				introVideo = "video/idlogo.RoQ";
+			}
+#elif defined( USE_BINKDEC )
+			if( fileSystem->FindFile( "video/loadvideo.bik" ) == FIND_YES )
+			{
+				introVideo = "video\\loadvideo.bik";
+			}
+			else if( fileSystem->FindFile( "video/idlogo.roq" ) == FIND_YES ||
+				fileSystem->FindFile( "video/idlogo.RoQ" ) == FIND_YES )
+			{
+				introVideo = "video/idlogo.roq";
+			}
+#else
+			if( fileSystem->FindFile( "video/idlogo.roq" ) == FIND_YES ||
+				fileSystem->FindFile( "video/idlogo.RoQ" ) == FIND_YES )
+			{
+				introVideo = "video/idlogo.roq";
+			}
+#endif
+		}
+		const bool showSplash = true;
+		if( introVideo != NULL )
+		{
+			RenderBink( introVideo );
 			RenderSplash();
 			RenderSplash();
 		}
@@ -1439,7 +1469,9 @@ void idCommonLocal::Init( int argc, const char* const* argv, const char* cmdline
 			}
 		}
 
+#if ENABLE_LEGACY_RESOURCES
 		fileSystem->UnloadResourceContainer( "_ordered" );
+#endif
 
 		// the same idRenderWorld will be used for all games
 		// and demos, insuring that level specific models

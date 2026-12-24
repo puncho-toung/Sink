@@ -59,7 +59,6 @@ set(MC_FRAMEWORK_INCLUDES
 	../../framework/CVarSystem.h
 	../../framework/File.h
 	../../framework/File_Manifest.h
-	../../framework/File_Resource.h
 	../../framework/File_Smf.h
 	../../framework/FileSystem.h
 	../../framework/FileSystem_local.h
@@ -75,13 +74,16 @@ set(MC_FRAMEWORK_SOURCES
 	../../framework/CVarSystem.cpp
 	../../framework/File.cpp
 	../../framework/File_Manifest.cpp
-	../../framework/File_Resource.cpp
 	../../framework/File_Smf.cpp
 	../../framework/FileSystem.cpp
 	../../framework/FileSystem_resources.cpp
 	../../framework/FileSystem_open.cpp
 	../../framework/PositionedIO.cpp
 	)
+if(ENABLE_LEGACY_RESOURCES)
+	list(APPEND MC_FRAMEWORK_INCLUDES ../../framework/File_Resource.h)
+	list(APPEND MC_FRAMEWORK_SOURCES ../../framework/File_Resource.cpp)
+endif()
 
 set(MC_RENDERER_INCLUDES 
 	../../renderer/BinaryImage.h

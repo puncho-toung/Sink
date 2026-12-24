@@ -1832,6 +1832,7 @@ void idCommonLocal::Frame()
 		// early return does with a list that a transition's LeaveGame made stale
 		gameThread.WaitForThread();
 		gameThread.ClearError();	//puncho - L-D1 (E-R4-4): an error the game thread kept as well is dropped with this one
+		Prefetch_Clear();
 		renderSystem->SwapCommandBuffers( &time_frontend, &time_backend, &time_moc, &time_gpu, &stats_backend, &stats_frontend );
 		//puncho end
 

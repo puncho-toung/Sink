@@ -271,7 +271,6 @@ public:
 	virtual int				ReadFromBGL( idFile* _resourceFile, void* _buffer, int _offset, int _len ) = 0;
 	virtual bool			IsBinaryModel( const idStr& resName ) const = 0;
 	virtual bool			IsSoundSample( const idStr& resName ) const = 0;
-	virtual bool			GetResourceCacheEntry( const char* fileName, idResourceCacheEntry& rc, int layer = -1 ) = 0;
 	virtual void			FreeResourceBuffer() = 0;
 	virtual void			AddImagePreload( const char* resName, int filter, int repeat, int usage, int cube ) = 0;
 	virtual void			AddSamplePreload( const char* resName ) = 0;
