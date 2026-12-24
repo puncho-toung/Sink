@@ -18,6 +18,7 @@
 #include "acoustic_estimate.h"
 #include "acoustic_rooms.h"		//puncho - PB1: the rooms cut from the bake's rays
 #include "acoustic_echoes.h"		//puncho - TE1: the echoes found by the bake's own tracer, printed
+#include "acoustic_bake_gpu.h"
 #include "CompilerPhase.h"
 
 /*
@@ -1011,6 +1012,8 @@ static const float ACOUSTIC_LEAK_FAIL = 1.0e-02f;
 // R-SB2-27: changes no output (patch 0001, R-SB0-9), so it is a cvar and never written
 idCVar dmap_acousticThreads( "dmap_acousticThreads", "0", CVAR_TOOL | CVAR_INTEGER, "threads of the acoustic bake, 0 = every logical core; changes no output", 0.0f, 64.0f );
 idCVar dmap_acousticScoutRays( "dmap_acousticScoutRays", "2048", CVAR_INTEGER | CVAR_ARCHIVE, "Stage B acoustics: rays for the durationAuto scout pass before the final bake (0 = legacy full two-pass)", 0.0f, 32768.0f );
+idCVar dmap_acousticGpu( "dmap_acousticGpu", "1", CVAR_INTEGER | CVAR_ARCHIVE, "1 = use Vulkan RayQuery GPU acoustic tracer when available (0 = force CPU phonon.dll)" );
+idCVar dmap_acousticGpuBatchProbes( "dmap_acousticGpuBatchProbes", "0", CVAR_INTEGER, "Probes per GPU submit for acoustic bake (0 = auto TDR-safe batch size)" );
 #ifdef USE_SOUND_MIXER
 //puncho - TE1 (TE-DESIGN, the TE1 row): the echo finder's per-probe print; like the threads it changes no output, so it is
 // a cvar and never written. The summary line is printed whatever it holds
@@ -1068,6 +1071,8 @@ struct acousticBakeRun_t
 	sndReverb_t*			roomRecords;		// rooms.numRooms
 	byte*					roomShapes;			// rooms.numRooms x ( 16 + 12 x numBins )
 	acousticEchoes_t		echoes;				//puncho - TE1: the echo finder's; TE2r1 (AXTE2C-4): held from the finder until BAK_PROBE_ECHOES is written (its scratch freed after the print)
+#else
+	float*					gpuHistograms;		// numProbes x SND_NUM_BANDS x numBins (GPU path when record-only)
 #endif
 	acousticAreaSums_t		sums;
 	bool					sumsBegun;
@@ -1282,6 +1287,8 @@ static void AcousticBake_Release( acousticBakeRun_t& run )
 	Mem_Free( run.roomRecords );	//puncho - PB2a: NULL once the zone sections took them
 	Mem_Free( run.roomShapes );
 	AcousticEchoes_Free( run.echoes );	//puncho - TE1: on every path, an Error unwinding included
+#else
+	Mem_Free( run.gpuHistograms );
 #endif
 }
 
@@ -1442,6 +1449,103 @@ static bool AcousticBake_Run( const char* mapName, const acousticBakeMesh_t& mes
 						settings.rays, settings.bounces, fieldDuration, mesh.numProbes, mesh.numTris, numThreads );
 	}
 
+	// GPU RayQuery acoustic tracer path (runs before PhononApi_Load; falls back cleanly to CPU phonon.dll)
+	bool gpuBaked = false;
+	int numBins = 0;
+	if( dmap_acousticGpu.GetInteger() != 0 )
+	{
+		const int gpuNumBins = ( int )ceilf( fieldDuration / 0.01f );
+		const bool gpuPreAlloc = ( gpuNumBins >= 1 && gpuNumBins <= ACOUSTIC_GPU_MAX_BINS &&
+								   mesh.numProbes > 0 && mesh.numTris > 0 && mesh.numVerts > 0 && mesh.numMaterials > 0 &&
+								   AcousticBakeGpu_Available( false ) );
+		if( gpuPreAlloc )
+		{
+			run.numProbes = mesh.numProbes;
+			run.stats = ( IPLBakeProbeStats* )Mem_ClearedAlloc( ( size_t )mesh.numProbes * sizeof( IPLBakeProbeStats ), TAG_TOOLS );
+			run.probeFlags = ( uint32* )Mem_ClearedAlloc( ( size_t )mesh.numProbes * sizeof( uint32 ), TAG_TOOLS );
+			const size_t gpuHistStride = ( size_t )SND_NUM_BANDS * ( size_t )gpuNumBins;
+#ifdef USE_SOUND_MIXER
+			const size_t gpuFoaStride = ( size_t )SND_ZONE_FOA_DIRS * gpuHistStride;
+			run.probeHistograms = ( float* )Mem_ClearedAlloc( gpuHistStride * ( size_t )mesh.numProbes * sizeof( float ), TAG_TOOLS );
+			run.probeFoa = ( float* )Mem_ClearedAlloc( gpuFoaStride * ( size_t )mesh.numProbes * sizeof( float ), TAG_TOOLS );
+#else
+			run.gpuHistograms = ( float* )Mem_ClearedAlloc( gpuHistStride * ( size_t )mesh.numProbes * sizeof( float ), TAG_TOOLS );
+#endif
+		}
+
+		acousticGpuInput_t gpuIn;
+		memset( &gpuIn, 0, sizeof( gpuIn ) );
+		gpuIn.mapName               = mapName;
+		gpuIn.verts                 = mesh.verts;
+		gpuIn.numVerts              = mesh.numVerts;
+		gpuIn.tris                  = mesh.tris;
+		gpuIn.triMats               = mesh.triMats;
+		gpuIn.numTris               = mesh.numTris;
+		gpuIn.materials             = mesh.materials;
+		gpuIn.numMaterials          = mesh.numMaterials;
+		gpuIn.probes                = mesh.probes;
+		gpuIn.numProbes             = mesh.numProbes;
+		gpuIn.numRays               = settings.rays;
+		gpuIn.numDiffuseSamples     = settings.diffuseSamples;
+		gpuIn.numBounces            = settings.bounces;
+		gpuIn.duration              = fieldDuration;
+		gpuIn.irradianceMinDistance = settings.irradianceMinDistance;
+		gpuIn.batchProbesOverride   = dmap_acousticGpuBatchProbes.GetInteger();
+		gpuIn.escapeHeldFn          = AcousticBake_EscapeHeld;
+
+		acousticGpuOutput_t gpuOut;
+		memset( &gpuOut, 0, sizeof( gpuOut ) );
+#ifdef USE_SOUND_MIXER
+		gpuOut.outHistograms = run.probeHistograms;
+		gpuOut.outFoa        = run.probeFoa;
+#else
+		gpuOut.outHistograms = run.gpuHistograms;
+		gpuOut.outFoa        = NULL;
+#endif
+		gpuOut.outStats      = run.stats;
+		gpuOut.numBins       = gpuNumBins;
+
+		const acousticGpuResult_t gpuRes = AcousticBakeGpu_Run( gpuIn, gpuOut );
+		if( gpuRes == ACOUSTIC_GPU_OK )
+		{
+			gpuBaked = true;
+			run.probesDone = mesh.numProbes;
+			numBins = gpuOut.numBins;
+			common->Printf( "bakeAcoustics: %s GPU RayQuery baked %i probes in %.2f s (batch %i)\n",
+							mapName, mesh.numProbes, gpuOut.elapsedSec, gpuOut.batchUsed );
+		}
+		else if( gpuRes == ACOUSTIC_GPU_CANCELLED )
+		{
+			common->Printf( "bakeAcoustics: %s cancelled at %i/%i; old .sndbake kept\n",
+							mapName, gpuOut.probesDone, mesh.numProbes );
+			return false;
+		}
+		else if( gpuPreAlloc )
+		{
+			Mem_Free( run.stats );
+			Mem_Free( run.probeFlags );
+			run.stats = NULL;
+			run.probeFlags = NULL;
+			run.numProbes = 0;
+#ifdef USE_SOUND_MIXER
+			Mem_Free( run.probeHistograms );
+			Mem_Free( run.probeFoa );
+			run.probeHistograms = NULL;
+			run.probeFoa = NULL;
+#else
+			Mem_Free( run.gpuHistograms );
+			run.gpuHistograms = NULL;
+#endif
+		}
+	}
+
+	IPLBakedDataIdentifier identifier;
+	memset( &identifier, 0, sizeof( identifier ) );
+	identifier.type = IPL_BAKEDDATATYPE_REFLECTIONS;
+	identifier.variation = IPL_BAKEDDATAVARIATION_REVERB;
+
+	if( !gpuBaked )
+	{
 	// R-SB2-7: the loader checks the patch level; its error is the reason
 	if( !PhononApi_Load( run.api, reason ) )
 	{
@@ -1552,11 +1656,6 @@ static bool AcousticBake_Run( const char* mapName, const acousticBakeMesh_t& mes
 	run.probeFlags = ( uint32* )Mem_ClearedAlloc( ( size_t )Max( mesh.numProbes, 1 ) * sizeof( uint32 ), TAG_TOOLS );
 
 	// step 5: the bake. The identifier is reused by step 7
-	IPLBakedDataIdentifier identifier;
-	memset( &identifier, 0, sizeof( identifier ) );
-	identifier.type = IPL_BAKEDDATATYPE_REFLECTIONS;
-	identifier.variation = IPL_BAKEDDATAVARIATION_REVERB;
-
 	IPLReflectionsBakeParams bakeParams;
 	memset( &bakeParams, 0, sizeof( bakeParams ) );
 	bakeParams.scene = run.scene;
@@ -1581,6 +1680,7 @@ static bool AcousticBake_Run( const char* mapName, const acousticBakeMesh_t& mes
 	run.lineMs = run.bakeStartMs;
 	api.ReflectionsBakerBake( run.context, &bakeParams, AcousticBake_Progress, &run );
 	AcousticBake_FlushLog();
+	}
 
 	// step 6: a cancel first; nothing is written and the old file stays
 	if( run.cancelled )
@@ -1646,26 +1746,35 @@ static bool AcousticBake_Run( const char* mapName, const acousticBakeMesh_t& mes
 	}
 
 	// step 7: one energy field; each probe's field in index order, channel 0 of the three bands, the bin count the
-	// library's. Then the estimator's calls in SEAMS D-38's order
-	IPLEnergyFieldSettings fieldSettings;
-	memset( &fieldSettings, 0, sizeof( fieldSettings ) );
-	fieldSettings.duration = fieldDuration;	//puncho - NPA: (A4)
-	fieldSettings.order = 1;
-	status = api.EnergyFieldCreate( run.context, &fieldSettings, &run.energyField );
-	if( status != IPL_STATUS_SUCCESS )
+	// library's (skipped when GPU RayQuery already populated probe histograms and FOA). Then the estimator's calls in SEAMS D-38's order
+	if( !gpuBaked )
 	{
-		return AcousticBake_LibraryFail( mapName, "iplEnergyFieldCreate", status );
+		IPLEnergyFieldSettings fieldSettings;
+		memset( &fieldSettings, 0, sizeof( fieldSettings ) );
+		fieldSettings.duration = fieldDuration;	//puncho - NPA: (A4)
+		fieldSettings.order = 1;
+		const IPLerror status = run.api.EnergyFieldCreate( run.context, &fieldSettings, &run.energyField );
+		if( status != IPL_STATUS_SUCCESS )
+		{
+			return AcousticBake_LibraryFail( mapName, "iplEnergyFieldCreate", status );
+		}
+		numBins = run.api.EnergyFieldGetNumBins( run.energyField );
 	}
-	const int numBins = api.EnergyFieldGetNumBins( run.energyField );
 
+	const size_t histogramStride = ( size_t )SND_NUM_BANDS * Max( numBins, 1 );
 #ifdef USE_SOUND_MIXER
 	//puncho - PB1: every probe's channel 0 kept for the run, one slot a probe (D3); also capture channels 1..3 (Y, Z, X) for FOA
-	const size_t histogramStride = ( size_t )SND_NUM_BANDS * Max( numBins, 1 );
 	const size_t foaProbeStride = ( size_t )SND_ZONE_FOA_DIRS * histogramStride;
-	run.probeHistograms = ( float* )Mem_ClearedAlloc( histogramStride * Max( mesh.numProbes, 1 ) * sizeof( float ), TAG_TOOLS );
-	run.probeFoa = ( float* )Mem_ClearedAlloc( foaProbeStride * Max( mesh.numProbes, 1 ) * sizeof( float ), TAG_TOOLS );
+	if( !gpuBaked )
+	{
+		run.probeHistograms = ( float* )Mem_ClearedAlloc( histogramStride * Max( mesh.numProbes, 1 ) * sizeof( float ), TAG_TOOLS );
+		run.probeFoa = ( float* )Mem_ClearedAlloc( foaProbeStride * Max( mesh.numProbes, 1 ) * sizeof( float ), TAG_TOOLS );
+	}
 #else
-	run.histogram = ( float* )Mem_ClearedAlloc( ( size_t )SND_NUM_BANDS * Max( numBins, 1 ) * sizeof( float ), TAG_TOOLS );
+	if( !gpuBaked )
+	{
+		run.histogram = ( float* )Mem_ClearedAlloc( histogramStride * sizeof( float ), TAG_TOOLS );
+	}
 #endif
 	run.probeReverb = ( sndReverb_t* )Mem_ClearedAlloc( ( size_t )Max( mesh.numProbes, 1 ) * sizeof( sndReverb_t ), TAG_TOOLS );
 	AcousticAreaSums_Begin( run.sums, mesh.numAreas, numBins );
@@ -1674,36 +1783,48 @@ static bool AcousticBake_Run( const char* mapName, const acousticBakeMesh_t& mes
 	{
 #ifdef USE_SOUND_MIXER
 		float* histogram = run.probeHistograms + histogramStride * p;	//puncho - PB1: this probe's slot
-		float* foaSlot = run.probeFoa + foaProbeStride * p;
 #else
-		float* histogram = run.histogram;
+		float* histogram = gpuBaked ? ( run.gpuHistograms + histogramStride * p ) : run.histogram;
 #endif
-		api.ProbeBatchGetEnergyField( run.probeBatch, &identifier, p, run.energyField );
-		for( int b = 0; b < SND_NUM_BANDS && numBins > 0; b++ )
+		if( !gpuBaked )
 		{
-			const IPLfloat32* band = api.EnergyFieldGetBand( run.energyField, 0, b );
-			if( band == NULL )
-			{
-				reason.Format( "probe %i: no energy field band %i", p, b );
-				return AcousticBake_Fail( mapName, reason.c_str() );
-			}
-			memcpy( histogram + ( size_t )b * numBins, band, ( size_t )numBins * sizeof( float ) );
 #ifdef USE_SOUND_MIXER
-			for( int d = 0; d < SND_ZONE_FOA_DIRS; d++ )
-			{
-				const IPLfloat32* dirBand = api.EnergyFieldGetBand( run.energyField, d + 1, b );
-				if( dirBand != NULL )
-				{
-					memcpy( foaSlot + ( ( size_t )d * SND_NUM_BANDS + b ) * numBins, dirBand, ( size_t )numBins * sizeof( float ) );
-				}
-			}
+			float* foaSlot = run.probeFoa + foaProbeStride * p;
 #endif
+			run.api.ProbeBatchGetEnergyField( run.probeBatch, &identifier, p, run.energyField );
+			for( int b = 0; b < SND_NUM_BANDS && numBins > 0; b++ )
+			{
+				const IPLfloat32* band = run.api.EnergyFieldGetBand( run.energyField, 0, b );
+				if( band == NULL )
+				{
+					reason.Format( "probe %i: no energy field band %i", p, b );
+					return AcousticBake_Fail( mapName, reason.c_str() );
+				}
+				memcpy( histogram + ( size_t )b * numBins, band, ( size_t )numBins * sizeof( float ) );
+#ifdef USE_SOUND_MIXER
+				for( int d = 0; d < SND_ZONE_FOA_DIRS; d++ )
+				{
+					const IPLfloat32* dirBand = run.api.EnergyFieldGetBand( run.energyField, d + 1, b );
+					if( dirBand != NULL )
+					{
+						memcpy( foaSlot + ( ( size_t )d * SND_NUM_BANDS + b ) * numBins, dirBand, ( size_t )numBins * sizeof( float ) );
+					}
+				}
+#endif
+			}
 		}
 		const IPLBakeProbeStats& stats = run.stats[p];
 		run.probeFlags[p] |= AcousticEstimateProbe( histogram, numBins, stats.segments, stats.segmentMm, stats.ceilingPathMm, run.probeReverb[p] );
 		// the probe's area is checked in range (R-SB2-5, SEAMS D-38)
 		AcousticAreaSums_AddProbe( run.sums, mesh.probes[p].area, histogram, stats.segments, stats.segmentMm, stats.ceilingPathMm );
 	}
+#ifndef USE_SOUND_MIXER
+	if( run.gpuHistograms != NULL )
+	{
+		Mem_Free( run.gpuHistograms );
+		run.gpuHistograms = NULL;
+	}
+#endif
 
 	// step 8: area defaults, zones, zone records (R-SB2-20 to R-SB2-22)
 	run.areaReverb = ( sndReverb_t* )Mem_ClearedAlloc( ( size_t )mesh.numAreas * sizeof( sndReverb_t ), TAG_TOOLS );
