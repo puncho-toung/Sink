@@ -1,19 +1,19 @@
 // acoustic_trace.cs.hlsl - GPU Vulkan RayQuery acoustic reverb baker matching Steam Audio v4.8.1 + local patches 0001/0002.
 //
 // One 256-thread workgroup per probe:
-//   Phase A: Cooperatively zero 24 KiB groupshared histogram, trace numRays paths with per-ray splitmix64 RNG
+//   Phase A: Cooperatively zero ~19.5 KiB groupshared histogram, trace numRays paths with per-ray splitmix64 RNG
 //            (uint2 software 64-bit arithmetic, zero Int64/Float64 capabilities), accumulate order-1 SH x 3-band
 //            energy histograms via groupshared FP32 CAS, and track thread-local patch-0002 probe stats.
 //   Phase B: Cooperatively flush the 12 * numBins histogram to u_OutHist[localProbeIdx * histProbeStride + ...].
-//   Phase C: Reuse the same 24 KiB groupshared buffer for deterministic 256->1 tree reduction of the 16-uint
+//   Phase C: Reuse the same ~19.5 KiB groupshared buffer for deterministic 256->1 tree reduction of the 16-uint
 //            probe stats record, written by thread 0 to u_OutStats[localProbeIdx].
 //
 // Built only for Vulkan (SPIR-V, SM 6.0, --WX) via neo/shaders/bake.cfg.
 
 #include "vulkan.hlsli"
 
-#define ACOUSTIC_GPU_MAX_BINS	512u
-#define ACOUSTIC_GPU_HIST_SIZE	( 12u * ACOUSTIC_GPU_MAX_BINS )	// 6144 uints = 24,576 B <= 32 KiB
+#define ACOUSTIC_GPU_MAX_BINS	416u
+#define ACOUSTIC_GPU_HIST_SIZE	( 12u * ACOUSTIC_GPU_MAX_BINS )	// 4992 uints = 19,968 B (3 WGs per 64 KiB LDS)
 
 static const float ACOUSTIC_PI					= 3.14159265358979323846f;
 static const float ACOUSTIC_SPEED_OF_SOUND		= 340.0f;
@@ -94,7 +94,7 @@ RWStructuredBuffer<float>					u_OutHist			: register( u0 VK_DESCRIPTOR_SET( 0 ) 
 RWStructuredBuffer<AcousticGpuProbeStats>	u_OutStats			: register( u1 VK_DESCRIPTOR_SET( 0 ) );
 // *INDENT-ON*
 
-// Single groupshared buffer (24,576 bytes):
+// Single groupshared buffer (19,968 bytes):
 //   Phases A-B: 12 * numBins FP32 histogram values stored as uint bits for CAS atomic accumulation.
 //   Phase C:    256 * 16 = 4,096 uints for deterministic 256->1 binary tree reduction of probe stats.
 groupshared uint gsBuf[ACOUSTIC_GPU_HIST_SIZE];
@@ -148,10 +148,14 @@ uint2 f32_to_u64( float v )
 	{
 		return uint2( uint( clamped ), 0u );
 	}
+	if( clamped >= 18446742974197923840.0f ) // largest exact FP32 < 2^64 (0x5F7FFFFF)
+	{
+		return uint2( 0xFFFFFFFFu, 0xFFFFFFFFu );
+	}
 	const float hiF = floor( clamped * ( 1.0f / 4294967296.0f ) );
-	const uint hi = uint( min( hiF, 4294967295.0f ) );
-	const uint lo = uint( max( clamped - hiF * 4294967296.0f, 0.0f ) );
-	return uint2( lo, hi );
+	const uint hi = uint( min( hiF, 4294967040.0f ) ); // largest exact FP32 < 2^32 (0x4F7FFFFF)
+	const float rem = clamp( clamped - hiF * 4294967296.0f, 0.0f, 4294967040.0f );
+	return uint2( uint( rem ), hi );
 }
 
 uint2 splitmix64_next( inout uint2 state )
@@ -269,8 +273,8 @@ void main( uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID )
 			rd.TMin = 0.0f;
 			rd.TMax = 1e30f;
 
-			RayQuery<RAY_FLAG_FORCE_OPAQUE> rq;
-			rq.TraceRayInline( t_Scene, RAY_FLAG_FORCE_OPAQUE, 0xFFu, rd );
+			RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
+			rq.TraceRayInline( t_Scene, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, 0xFFu, rd );
 			rq.Proceed();
 
 			if( rq.CommittedStatus() != COMMITTED_TRIANGLE_HIT )
@@ -359,8 +363,8 @@ void main( uint3 groupId : SV_GroupID, uint3 groupThreadId : SV_GroupThreadID )
 					sd.TMin = 0.0f;
 					sd.TMax = dist;
 
-					RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> sq;
-					sq.TraceRayInline( t_Scene, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0xFFu, sd );
+					RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> sq;
+					sq.TraceRayInline( t_Scene, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, 0xFFu, sd );
 					sq.Proceed();
 
 					if( sq.CommittedStatus() == COMMITTED_NOTHING )

@@ -1454,7 +1454,8 @@ static bool AcousticBake_Run( const char* mapName, const acousticBakeMesh_t& mes
 	int numBins = 0;
 	if( dmap_acousticGpu.GetInteger() != 0 )
 	{
-		const int gpuNumBins = ( int )ceilf( fieldDuration / 0.01f );
+		const bool gpuDurationValid = ( fieldDuration > 0.0f && fieldDuration <= ( float )ACOUSTIC_GPU_MAX_BINS * 0.01f );
+		const int gpuNumBins = gpuDurationValid ? ( int )ceilf( fieldDuration / 0.01f ) : 0;
 		const bool gpuPreAlloc = ( gpuNumBins >= 1 && gpuNumBins <= ACOUSTIC_GPU_MAX_BINS &&
 								   mesh.numProbes > 0 && mesh.numTris > 0 && mesh.numVerts > 0 && mesh.numMaterials > 0 &&
 								   AcousticBakeGpu_Available( false ) );

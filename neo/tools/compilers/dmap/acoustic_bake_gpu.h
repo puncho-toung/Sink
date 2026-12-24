@@ -7,7 +7,7 @@
 #include "acoustic.h"
 #include "acoustic_phonon.h"
 
-static const int ACOUSTIC_GPU_MAX_BINS = 512;
+static const int ACOUSTIC_GPU_MAX_BINS = 416;
 
 enum acousticGpuResult_t
 {

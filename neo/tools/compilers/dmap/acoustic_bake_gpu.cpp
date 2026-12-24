@@ -144,6 +144,7 @@ struct AcousticGpuState
 	nvrhi::IDevice*					device = nullptr;
 	bool							cmdOpen = false;
 	bool							gpuSubmitted = false;
+	bool							deviceLost = false;
 
 	nvrhi::CommandListHandle		cmd;
 
@@ -178,18 +179,39 @@ struct AcousticGpuState
 	{
 		if( cmdOpen && cmd != nullptr )
 		{
-			cmd->close();
-			cmdOpen = false;
-			if( device != nullptr )
+			try
 			{
-				device->executeCommandList( cmd );
-				gpuSubmitted = true;
+				cmd->close();
+				cmdOpen = false;
+				if( device != nullptr && !deviceLost )
+				{
+					device->executeCommandList( cmd );
+					gpuSubmitted = true;
+				}
+			}
+			catch( ... )
+			{
+				cmdOpen = false;
+				deviceLost = true;
 			}
 		}
-		if( device != nullptr && gpuSubmitted )
+		if( device != nullptr && gpuSubmitted && !deviceLost )
 		{
-			device->waitForIdle();
-			device->runGarbageCollection();
+			try
+			{
+				if( !device->waitForIdle() )
+				{
+					deviceLost = true;
+				}
+				else
+				{
+					device->runGarbageCollection();
+				}
+			}
+			catch( ... )
+			{
+				deviceLost = true;
+			}
 		}
 
 		// Reverse dependency order:
@@ -219,8 +241,20 @@ struct AcousticGpuState
 
 		if( device != nullptr )
 		{
-			device->waitForIdle();
-			device->runGarbageCollection();
+			if( !deviceLost )
+			{
+				try
+				{
+					if( device->waitForIdle() )
+					{
+						device->runGarbageCollection();
+					}
+				}
+				catch( ... )
+				{
+					deviceLost = true;
+				}
+			}
 			device = nullptr;
 		}
 		gpuSubmitted = false;
@@ -281,6 +315,14 @@ acousticGpuResult_t AcousticBakeGpu_Run( const acousticGpuInput_t& input, acoust
 	output.batchUsed = 0;
 	output.elapsedSec = 0.0;
 
+	if( !( input.duration > 0.0f && input.duration <= ( float )ACOUSTIC_GPU_MAX_BINS * 0.01f ) )
+	{
+		output.numBins = 0;
+		common->Printf( "bakeAcoustics: GPU fallback: duration %.2f s outside (0, %.2f] s; falling back to CPU phonon.dll\n",
+						input.duration, ( float )ACOUSTIC_GPU_MAX_BINS * 0.01f );
+		return ACOUSTIC_GPU_FALLBACK;
+	}
+
 	const int numBins = ( int )ceilf( input.duration / 0.01f );
 	output.numBins = numBins;
 	if( numBins < 1 || numBins > ACOUSTIC_GPU_MAX_BINS )
@@ -290,11 +332,12 @@ acousticGpuResult_t AcousticBakeGpu_Run( const acousticGpuInput_t& input, acoust
 		return ACOUSTIC_GPU_FALLBACK;
 	}
 
-	if( input.numVerts <= 0 || input.numTris <= 0 || input.numMaterials <= 0 || input.numProbes <= 0 ||
-		input.numRays <= 0 || input.numDiffuseSamples <= 0 || input.numBounces <= 0 )
+	if( input.numVerts <= 0 || input.numTris <= 0 || input.numTris > ( INT_MAX / 3 ) || input.numMaterials <= 0 ||
+		input.numProbes <= 0 || input.numRays <= 0 || input.numDiffuseSamples <= 0 ||
+		input.numBounces <= 0 || input.numBounces > 256 )
 	{
-		common->Printf( "bakeAcoustics: GPU fallback: empty scene or invalid counts (verts %i, tris %i, mats %i, probes %i); falling back to CPU phonon.dll\n",
-						input.numVerts, input.numTris, input.numMaterials, input.numProbes );
+		common->Printf( "bakeAcoustics: GPU fallback: empty scene or invalid counts (verts %i, tris %i, mats %i, probes %i, bounces %i); falling back to CPU phonon.dll\n",
+						input.numVerts, input.numTris, input.numMaterials, input.numProbes, input.numBounces );
 		return ACOUSTIC_GPU_FALLBACK;
 	}
 
@@ -387,6 +430,12 @@ acousticGpuResult_t AcousticBakeGpu_Run( const acousticGpuInput_t& input, acoust
 			const uint32 i0 = input.tris[t].v[0];
 			const uint32 i1 = input.tris[t].v[1];
 			const uint32 i2 = input.tris[t].v[2];
+			const uint32 matIdx = ( uint32 )input.triMats[t].material;
+			if( i0 >= ( uint32 )numVerts || i1 >= ( uint32 )numVerts || i2 >= ( uint32 )numVerts || matIdx >= ( uint32 )numMaterials )
+			{
+				common->Printf( "bakeAcoustics: GPU fallback: triangle %i has out-of-range index or material; falling back to CPU phonon.dll\n", t );
+				return ACOUSTIC_GPU_FALLBACK;
+			}
 			indices[t * 3 + 0] = i0;
 			indices[t * 3 + 1] = i1;
 			indices[t * 3 + 2] = i2;
@@ -394,24 +443,32 @@ acousticGpuResult_t AcousticBakeGpu_Run( const acousticGpuInput_t& input, acoust
 			const idVec3& v0 = vertsSA[i0];
 			const idVec3& v1 = vertsSA[i1];
 			const idVec3& v2 = vertsSA[i2];
-			const idVec3 e1 = v1 - v0;
-			const idVec3 e2 = v2 - v0;
-			const idVec3 n = e1.Cross( e2 );
-			const float len = sqrtf( n.x * n.x + n.y * n.y + n.z * n.z );
+			const double e1x = ( double )v1.x - ( double )v0.x;
+			const double e1y = ( double )v1.y - ( double )v0.y;
+			const double e1z = ( double )v1.z - ( double )v0.z;
+			const double e2x = ( double )v2.x - ( double )v0.x;
+			const double e2y = ( double )v2.y - ( double )v0.y;
+			const double e2z = ( double )v2.z - ( double )v0.z;
+			const double nx = e1y * e2z - e1z * e2y;
+			const double ny = e1z * e2x - e1x * e2z;
+			const double nz = e1x * e2y - e1y * e2x;
+			const double lenSq = nx * nx + ny * ny + nz * nz;
 			AcousticGpuTri& triOut = gpuTris[t];
-			if( len > 1e-6f )
+			if( lenSq > 1e-36 )
 			{
-				triOut.nx = n.x / len;
-				triOut.ny = n.y / len;
-				triOut.nz = n.z / len;
+				const double invLen = 1.0 / sqrt( lenSq );
+				triOut.nx = ( float )( nx * invLen );
+				triOut.ny = ( float )( ny * invLen );
+				triOut.nz = ( float )( nz * invLen );
 			}
 			else
 			{
+				// Matches Steam Audio Mesh::calcNormals() (Vector3f::unitVector -> zero vector on degenerate triangles).
 				triOut.nx = 0.0f;
-				triOut.ny = 1.0f;
+				triOut.ny = 0.0f;
 				triOut.nz = 0.0f;
 			}
-			triOut.matIdx = ( uint32 )input.triMats[t].material;
+			triOut.matIdx = matIdx;
 		}
 
 		idList<AcousticGpuMaterial, TAG_TOOLS> gpuMats;
@@ -562,7 +619,12 @@ acousticGpuResult_t AcousticBakeGpu_Run( const acousticGpuInput_t& input, acoust
 
 		device->executeCommandList( state.cmd );
 		state.gpuSubmitted = true;
-		device->waitForIdle();
+		if( !device->waitForIdle() )
+		{
+			state.deviceLost = true;
+			common->Warning( "bakeAcoustics: Vulkan device lost during BLAS/TLAS build; falling back to CPU phonon.dll" );
+			return ACOUSTIC_GPU_FALLBACK;
+		}
 		device->runGarbageCollection();
 
 		// Carbon Flaw 7: recreate cmd with scratchChunkSize = 0 immediately after BLAS/TLAS build
@@ -582,7 +644,9 @@ acousticGpuResult_t AcousticBakeGpu_Run( const acousticGpuInput_t& input, acoust
 		}
 	}
 
-	// 4. Choose TDR-safe batch capacity and allocate CB / UAV / staging readback buffers with VRAM step-down
+	// 4. Choose VRAM-bounded batch capacity and allocate CB / UAV / staging readback buffers with step-down.
+	//    When auto-batching (override <= 0), decouple buffer capacity (up to 512 probes) from per-submit dispatch
+	//    count so closed-loop timing can ramp up to full GPU SM occupancy while staying safely under WDDM TDR.
 	int batchCapacity = 1;
 	if( input.batchProbesOverride > 0 )
 	{
@@ -591,11 +655,7 @@ acousticGpuResult_t AcousticBakeGpu_Run( const acousticGpuInput_t& input, acoust
 	}
 	else
 	{
-		const uint64 rayBouncesPerProbe = Max( 1ull, ( uint64 )input.numRays * ( uint64 )input.numBounces );
-		const uint64 targetBatch = 48000000ull / rayBouncesPerProbe;
-		batchCapacity = idMath::ClampInt( 8, 512, ( int )Min( targetBatch, 512ull ) );
-		batchCapacity = Min( batchCapacity, input.numProbes );
-		batchCapacity = Max( 1, batchCapacity );
+		batchCapacity = Max( 1, Min( 512, input.numProbes ) );
 
 		const uint64 bytesPerProbe = 2ull * ( 12ull * ( uint64 )numBins * sizeof( float ) + sizeof( AcousticGpuProbeStats ) );
 		uint64 budgetBytes = 128ull * 1024ull * 1024ull;
@@ -684,17 +744,25 @@ acousticGpuResult_t AcousticBakeGpu_Run( const acousticGpuInput_t& input, acoust
 		return ACOUSTIC_GPU_FALLBACK;
 	}
 
-	output.batchUsed = batchCapacity;
+	int currentBatch = batchCapacity;
+	if( input.batchProbesOverride <= 0 )
+	{
+		const uint64 effectiveBounces = Min( ( uint64 )input.numBounces, Max( 8ull, ( uint64 )ceilf( input.duration * 34.0f ) ) );
+		const uint64 estRayQueriesPerProbe = Max( 1ull, ( uint64 )input.numRays * effectiveBounces );
+		currentBatch = idMath::ClampInt( 1, batchCapacity, ( int )Min( ( uint64 )batchCapacity, Max( 1ull, 24000000ull / estRayQueriesPerProbe ) ) );
+	}
+	output.batchUsed = currentBatch;
 
 	// 5. Dispatch batches, read back histograms & stats, poll ESC cancel and log progress
 	const int bakeStartMs = Sys_Milliseconds();
 	int lineMs = bakeStartMs;
+	int lineStep = 0;
 
 	const size_t wStride   = ( size_t )3 * ( size_t )numBins;
 	const size_t foaStride = ( size_t )9 * ( size_t )numBins;
 	const size_t gpuStride = ( size_t )12 * ( size_t )numBins;
 
-	for( int firstProbe = 0; firstProbe < input.numProbes; firstProbe += batchCapacity )
+	for( int firstProbe = 0; firstProbe < input.numProbes; )
 	{
 #if defined( _WIN32 )
 		// Keep the engine window responsive to avoid Windows ghost-window masking ESC polling (DR-162)
@@ -708,7 +776,8 @@ acousticGpuResult_t AcousticBakeGpu_Run( const acousticGpuInput_t& input, acoust
 			return ACOUSTIC_GPU_CANCELLED;
 		}
 
-		const int batchCount = Min( batchCapacity, input.numProbes - firstProbe );
+		const int batchCount = Min( currentBatch, input.numProbes - firstProbe );
+		output.batchUsed = Max( output.batchUsed, batchCount );
 
 		AcousticGpuConstants c;
 		memset( &c, 0, sizeof( c ) );
@@ -735,7 +804,6 @@ acousticGpuResult_t AcousticBakeGpu_Run( const acousticGpuInput_t& input, acoust
 		state.cmd->open();
 		state.cmdOpen = true;
 		state.cmd->writeBuffer( state.constantBuffer, &c, sizeof( c ) );
-		state.cmd->clearBufferUInt( state.outHistBuffer, 0 );
 
 		nvrhi::ComputeState computeState;
 		computeState.pipeline = state.pipeline;
@@ -748,9 +816,17 @@ acousticGpuResult_t AcousticBakeGpu_Run( const acousticGpuInput_t& input, acoust
 		state.cmd->close();
 		state.cmdOpen = false;
 
+		const uint64 submitStartUs = Sys_Microseconds();
 		device->executeCommandList( state.cmd );
 		state.gpuSubmitted = true;
-		device->waitForIdle();
+		if( !device->waitForIdle() )
+		{
+			state.deviceLost = true;
+			common->Warning( "bakeAcoustics: Vulkan device lost at probe %i/%i; falling back to CPU phonon.dll",
+							 firstProbe, input.numProbes );
+			return ACOUSTIC_GPU_FALLBACK;
+		}
+		const double submitMs = ( Sys_Microseconds() - submitStartUs ) * 1e-3;
 
 		const float* histMapped = ( const float* )device->mapBuffer( state.stagingHistBuffer, nvrhi::CpuAccessMode::Read );
 		const AcousticGpuProbeStats* statsMapped = ( const AcousticGpuProbeStats* )device->mapBuffer( state.stagingStatsBuffer, nvrhi::CpuAccessMode::Read );
@@ -801,12 +877,30 @@ acousticGpuResult_t AcousticBakeGpu_Run( const acousticGpuInput_t& input, acoust
 		device->unmapBuffer( state.stagingHistBuffer );
 		device->runGarbageCollection();
 
-		const int done = firstProbe + batchCount;
+		firstProbe += batchCount;
+		const int done = firstProbe;
 		output.probesDone = done;
+
+		// Closed-loop TDR-safe batch adaptation targeting ~200 ms per submit (10x below Windows 2s WDDM TDR)
+		if( input.batchProbesOverride <= 0 )
+		{
+			if( submitMs < 120.0 && batchCount == currentBatch && currentBatch < batchCapacity )
+			{
+				const int maxGrow = Min( batchCapacity, currentBatch * 4 );
+				const int grown = ( submitMs > 1.0 ) ? ( int )( ( double )currentBatch * ( 200.0 / submitMs ) ) : maxGrow;
+				currentBatch = idMath::ClampInt( currentBatch + 1, maxGrow, grown );
+			}
+			else if( submitMs > 350.0 && currentBatch > 1 )
+			{
+				const int shrunk = ( int )( ( double )currentBatch * ( 200.0 / submitMs ) );
+				currentBatch = idMath::ClampInt( 1, currentBatch - 1, Max( 1, shrunk ) );
+			}
+		}
 
 		const int total = input.numProbes;
 		const int now = Sys_Milliseconds();
-		if( done < total && now - lineMs >= 1000 )
+		const int step = ( int )( ( int64 )done * 20 / total );
+		if( done < total && step > lineStep && now - lineMs >= 1000 )
 		{
 			const int64 elapsed = now - bakeStartMs;
 			const int64 left = ( done > 0 ) ? elapsed * ( total - done ) / done : 0;
@@ -814,6 +908,7 @@ acousticGpuResult_t AcousticBakeGpu_Run( const acousticGpuInput_t& input, acoust
 							( int )( ( int64 )done * 100 / total ), done, total,
 							( int )( elapsed / 1000 ), ( int )( left / 1000 ) );
 			lineMs = now;
+			lineStep = step;
 		}
 	}
 
