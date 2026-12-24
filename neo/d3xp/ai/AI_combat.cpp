@@ -96,6 +96,7 @@ bool idAI::Pain( idEntity* inflictor, idEntity* attacker, int damage, const idVe
 
 	AI_PAIN = idActor::Pain( inflictor, attacker, damage, dir, location );
 	AI_DAMAGE = true;
+	MarkLodUrgent();
 	if( AI_PAIN != 0 )
 	{
 		canHitFailTime = -1;	//puncho - ai-combat (plans/ai-combat/07-DESIGN-c8-levers.md §A): a monster that was just hit looks for a shot at once
@@ -232,6 +233,7 @@ void idAI::Killed( idEntity* inflictor, idEntity* attacker, int damage, const id
 
 	// make sure the monster is activated
 	EndAttack();
+	MarkLodUrgent();
 
 	if( g_debugDamage.GetBool() )
 	{
@@ -748,42 +750,46 @@ void idAI::SetEnemy( idActor* newEnemy )
 	{
 		ClearEnemy();
 	}
-	else if( enemy.GetEntity() != newEnemy )
+	else
 	{
-		gameLocal.aiStats.enemyChanges++;	//puncho - ai-combat (plans/ai-combat/00-PLAN.md §2.4): a new target; the first acquisition (from none) included
-
-		// Check to see if we should unlock the 'Turncloak' achievement
-		const idActor* enemyEnt = enemy.GetEntity();
-		if( enemyEnt != NULL && enemyEnt->IsType( idPlayer::Type ) && newEnemy->IsType( idAI::Type ) && newEnemy->team == this->team && ( idStr::Icmp( newEnemy->GetName(), "hazmat_dummy" ) != 0 ) )
+		MarkLodUrgent();
+		if( enemy.GetEntity() != newEnemy )
 		{
-			idPlayer* player = gameLocal.GetLocalPlayer();
-			if( player != NULL )
+			gameLocal.aiStats.enemyChanges++;	//puncho - ai-combat (plans/ai-combat/00-PLAN.md §2.4): a new target; the first acquisition (from none) included
+
+			// Check to see if we should unlock the 'Turncloak' achievement
+			const idActor* enemyEnt = enemy.GetEntity();
+			if( enemyEnt != NULL && enemyEnt->IsType( idPlayer::Type ) && newEnemy->IsType( idAI::Type ) && newEnemy->team == this->team && ( idStr::Icmp( newEnemy->GetName(), "hazmat_dummy" ) != 0 ) )
 			{
-				player->GetAchievementManager().EventCompletesAchievement( ACHIEVEMENT_TWO_DEMONS_FIGHT_EACH_OTHER );
+				idPlayer* player = gameLocal.GetLocalPlayer();
+				if( player != NULL )
+				{
+					player->GetAchievementManager().EventCompletesAchievement( ACHIEVEMENT_TWO_DEMONS_FIGHT_EACH_OTHER );
+				}
 			}
-		}
 
-		enemy = newEnemy;
-		canHitFailTime = -1;	//puncho - ai-combat (plans/ai-combat/07-DESIGN-c8-levers.md §A): a new enemy is tested at once, not left the old one's no
-		shooterTokenGen = -1;	//puncho - ai-combat (plans/ai-combat/08-PLAN-shooter-tokens.md): the next pass ranks the new enemy's pool
-		enemyNode.AddToEnd( newEnemy->enemyList );
-		if( newEnemy->health <= 0 )
-		{
-			EnemyDead();
-			return;
-		}
-		// let the monster know where the enemy is
-		newEnemy->GetAASLocation( aas, lastReachableEnemyPos, enemyAreaNum );
-		SetEnemyPosition();
-		SetChatSound();
+			enemy = newEnemy;
+			canHitFailTime = -1;	//puncho - ai-combat (plans/ai-combat/07-DESIGN-c8-levers.md §A): a new enemy is tested at once, not left the old one's no
+			shooterTokenGen = -1;	//puncho - ai-combat (plans/ai-combat/08-PLAN-shooter-tokens.md): the next pass ranks the new enemy's pool
+			enemyNode.AddToEnd( newEnemy->enemyList );
+			if( newEnemy->health <= 0 )
+			{
+				EnemyDead();
+				return;
+			}
+			// let the monster know where the enemy is
+			newEnemy->GetAASLocation( aas, lastReachableEnemyPos, enemyAreaNum );
+			SetEnemyPosition();
+			SetChatSound();
 
-		lastReachableEnemyPos = lastVisibleEnemyPos;
-		lastVisibleReachableEnemyPos = lastReachableEnemyPos;
-		enemyAreaNum = PointReachableAreaNumForEntity( newEnemy, lastReachableEnemyPos, 1.0f );
-		if( aas && enemyAreaNum )
-		{
-			aas->PushPointIntoAreaNum( enemyAreaNum, lastReachableEnemyPos );
+			lastReachableEnemyPos = lastVisibleEnemyPos;
 			lastVisibleReachableEnemyPos = lastReachableEnemyPos;
+			enemyAreaNum = PointReachableAreaNumForEntity( newEnemy, lastReachableEnemyPos, 1.0f );
+			if( aas && enemyAreaNum )
+			{
+				aas->PushPointIntoAreaNum( enemyAreaNum, lastReachableEnemyPos );
+				lastVisibleReachableEnemyPos = lastReachableEnemyPos;
+			}
 		}
 	}
 }

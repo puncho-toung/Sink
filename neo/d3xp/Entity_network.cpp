@@ -1011,6 +1011,16 @@ idAnimatedEntity::UpdateAnimation
 */
 void idAnimatedEntity::UpdateAnimation()
 {
+	UpdateAnimationRange( gameLocal.previousTime, gameLocal.time );
+}
+
+/*
+================
+idAnimatedEntity::UpdateAnimationRange
+================
+*/
+void idAnimatedEntity::UpdateAnimationRange( int fromTime, int toTime )
+{
 	// don't do animations if they're not enabled
 	if( !( GetThinkFlags() & TH_ANIMATE ) )
 	{
@@ -1027,21 +1037,21 @@ void idAnimatedEntity::UpdateAnimation()
 	// call any frame commands that have happened in the past frame
 	if( !fl.hidden )
 	{
-		animator.ServiceAnims( gameLocal.previousTime, gameLocal.time );
+		animator.ServiceAnims( fromTime, toTime );
 	}
 
 	// if the model is animating then we have to update it
-	if( !animator.FrameHasChanged( gameLocal.time ) )
+	if( !animator.FrameHasChanged( toTime ) )
 	{
 		// still fine the way it was
 		return;
 	}
 
 	// get the latest frame bounds
-	animator.GetBounds( gameLocal.time, renderEntity.bounds );
+	animator.GetBounds( toTime, renderEntity.bounds );
 	if( renderEntity.bounds.IsCleared() && !fl.hidden )
 	{
-		gameLocal.DPrintf( "%d: inside out bounds\n", gameLocal.time );
+		gameLocal.DPrintf( "%d: inside out bounds\n", toTime );
 	}
 
 	// update the renderEntity

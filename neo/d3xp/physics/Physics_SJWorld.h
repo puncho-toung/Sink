@@ -16,6 +16,17 @@ struct sjGameSleepEvent_t
 	bool asleep;
 };
 
+struct sjStepTiming_t
+{
+	double		stepUs;
+	double		relinkUs;
+	unsigned	awake;
+	unsigned	relinked;
+	unsigned	rigids;
+	unsigned	totalBodies;
+	unsigned	maxBodies;
+};
+
 // Latched only for a fresh authoritative game. Map construction, restart
 // and legacy restoration must not advance the simulation clock.
 void SJ_SelectRigidBackend();
@@ -51,6 +62,7 @@ void SJ_ClearClips();
 void SJ_FlushClips();
 void SJ_EntityClipsChanged( idEntity* entity, bool removing = false );
 void SJ_ClipStats();
+void SJ_GetLastStepTiming( sjStepTiming_t& out );
 void SJ_RegisterClipCommands();
 void SJ_InitWorld();
 void SJ_ShutdownWorld();

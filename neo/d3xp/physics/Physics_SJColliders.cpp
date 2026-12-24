@@ -63,6 +63,8 @@ class idSJClipRegistry
 	bool enabled = false;
 	unsigned credit = 0, awake = 0, relinks = 0, impacts = 0, nativeShapes = 0;
 	unsigned grantedTick = 0, totalTick = 0;
+	double lastStepUs = 0.0, lastRelinkUs = 0.0;
+	unsigned lastRelinked = 0;
 	idList<sjShapeRef_t> models;
 	idHashIndex members;
 	int freeHead = -1;
@@ -415,6 +417,8 @@ class idSJClipRegistry
 	{
 		// Commit every game image and native broad-phase link first. No
 		// callback may see a mixture of this and the previous tick.
+		lastRelinkUs = 0.0;
+		lastRelinked = 0;
 		visuals.SetNum( 0 );
 		movedProps.SetNum( 0 );
 		for( unsigned i = 0; i < frame.numPoses; ++i )
@@ -444,9 +448,13 @@ class idSJClipRegistry
 				if( b.clipModel->IsLinked() )
 				{
 					publishing = b.clipModel;
+					const uint64 relinkStart = Sys_Microseconds();
 					b.LinkClip();
+					const uint64 relinkEnd = Sys_Microseconds();
+					if( relinkEnd >= relinkStart ) lastRelinkUs += double( relinkEnd - relinkStart );
 					publishing = NULL;
 					++relinks;
+					++lastRelinked;
 				}
 				else b.clipModel->SetPosition( origin, axis );
 				movedProps.Append( { pose.serial, pose.spawn, oldOrigin, oldAxis, origin, axis } );
@@ -641,6 +649,9 @@ public:
 		Clear();
 		generation = map;
 		mask = contents;
+		lastStepUs = 0.0;
+		lastRelinkUs = 0.0;
+		lastRelinked = 0;
 	}
 
 	void Clear()
@@ -657,6 +668,9 @@ public:
 		enabled = false;
 		credit = awake = relinks = impacts = nativeShapes = 0;
 		grantedTick = totalTick = 0;
+		lastStepUs = 0.0;
+		lastRelinkUs = 0.0;
+		lastRelinked = 0;
 		inputs.Clear();
 		visuals.Clear();
 		movedProps.Clear();
@@ -1322,6 +1336,12 @@ public:
 
 	void Flush( bool advance, bool tick = false, bool preserveClock = false )
 	{
+		if( tick || advance )
+		{
+			lastStepUs = 0.0;
+			lastRelinkUs = 0.0;
+			lastRelinked = 0;
+		}
 		if( !tick )
 		{
 			if( !preserveClock )
@@ -1356,9 +1376,18 @@ public:
 		}
 		const char* error = NULL;
 		sjRigidFrame_t frame = {};
-		const auto result = advance ?
-			SJ_StepColliders( generation, edits.Ptr(), edits.Num(), com_engineHz_latched, frame, error ) :
-			SJ_UpdateColliders( generation, edits.Ptr(), edits.Num(), com_engineHz_latched, error );
+		sjUpdateResult_t result = {};
+		if( advance )
+		{
+			const uint64 stepStart = Sys_Microseconds();
+			result = SJ_StepColliders( generation, edits.Ptr(), edits.Num(), com_engineHz_latched, frame, error );
+			const uint64 stepEnd = Sys_Microseconds();
+			lastStepUs = ( stepEnd >= stepStart ) ? double( stepEnd - stepStart ) : 0.0;
+		}
+		else
+		{
+			result = SJ_UpdateColliders( generation, edits.Ptr(), edits.Num(), com_engineHz_latched, error );
+		}
 		if( !result )
 		{
 			// Once Evaluate yields authority, silently retrying would lose a
@@ -1448,6 +1477,31 @@ public:
 		}
 	}
 
+	void GetLastStepTiming( sjStepTiming_t& out ) const
+	{
+		out = {};
+		out.stepUs = lastStepUs;
+		out.relinkUs = lastRelinkUs;
+		out.awake = awake;
+		out.relinked = lastRelinked;
+		out.rigids = unsigned( dynamics.Num() );
+		if( generation != 0 )
+		{
+			sjColliderStats_t s;
+			if( SJ_ColliderStats( s ) )
+			{
+				out.awake = s.awake;
+				out.rigids = s.rigids;
+			}
+			sjMapStats_t ms;
+			if( SJ_MapStats( ms ) )
+			{
+				out.totalBodies = ms.numBodies;
+				out.maxBodies = ms.maxBodies;
+			}
+		}
+	}
+
 	void Stats() const
 	{
 		sjColliderStats_t s;
@@ -1455,8 +1509,8 @@ public:
 		{
 			common->Printf( "sunkJolt clips %u fixed, %u movers, %u proxies, %u shapes, %u reused, %u creates, %u destroys, %u targets, %u snaps, %u steps, %u points, %u rejected, %d pending\n",
 				s.fixed, s.movers, s.proxies, s.shapes, s.reused, s.created, s.destroyed, s.targets, s.snaps, s.steps, points, failures, dirty.Num() );
-			if( enabled ) common->Printf( "sunkJolt rigids %u, awake %u, relinks %u, impacts %u, native shapes %u\n",
-				s.rigids, s.awake, relinks, impacts, nativeShapes );
+			if( enabled ) common->Printf( "sunkJolt rigids %u, awake %u, relinks %u, impacts %u, native shapes %u, lastStep %.1f us, lastRelink %.1f us (%u)\n",
+				s.rigids, s.awake, relinks, impacts, nativeShapes, lastStepUs, lastRelinkUs, lastRelinked );
 		}
 	}
 
@@ -1522,6 +1576,7 @@ unsigned SJ_GetRigidClockTickForGroup( bool slowClock ) { return sjClips.ClockTi
 void SJ_ClaimAFImpact( idClipModel* af, idEntity* ent ) { sjClips.Claim( af, ent ); }
 void SJ_EntityClipsChanged( idEntity* entity, bool removing ) { sjClips.EntityChanged( entity, removing ); }
 void SJ_ClipStats() { sjClips.Stats(); }
+void SJ_GetLastStepTiming( sjStepTiming_t& out ) { sjClips.GetLastStepTiming( out ); }
 
 // Distinguish non-unique source hits from a displaced collider. Native
 // point traces intersect a stored plane even when its merged boundary

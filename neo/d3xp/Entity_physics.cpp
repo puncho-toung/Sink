@@ -1251,6 +1251,16 @@ idEntity::RunPhysics
 */
 bool idEntity::RunPhysics()
 {
+	return RunPhysicsRange( gameLocal.previousTime, gameLocal.time );
+}
+
+/*
+================
+idEntity::RunPhysicsRange
+================
+*/
+bool idEntity::RunPhysicsRange( int startTime, int endTime )
+{
 	int			i, reachedTime;
 	idEntity* 	part = NULL, *blockedPart = NULL, *blockingEntity = NULL;
 	trace_t		results;
@@ -1273,8 +1283,8 @@ bool idEntity::RunPhysics()
 		return false;
 	}
 
-	const int startTime = gameLocal.previousTime;
-	const int endTime = gameLocal.time;
+	const bool isDefaultStep = ( startTime == gameLocal.previousTime && endTime == gameLocal.time );
+	const int stepMs = isDefaultStep ? GetPhysicsTimeStep() : Max( 1, endTime - startTime );
 
 	gameLocal.push.InitSavingPushedEntityPositions();
 	blockedPart = NULL;
@@ -1300,7 +1310,7 @@ bool idEntity::RunPhysics()
 		{
 
 			// run physics
-			moved = part->physics->Evaluate( GetPhysicsTimeStep(), endTime );
+			moved = part->physics->Evaluate( stepMs, endTime );
 
 			// check if the object is blocked
 			blockingEntity = part->physics->GetBlockingEntity();
@@ -1388,6 +1398,7 @@ bool idEntity::RunPhysics()
 	renderEntity.skipMotionBlur = false;
 
 	// set pushed
+	const int pushDeltaMs = isDefaultStep ? ( endTime - startTime ) : stepMs;
 	for( i = 0; i < gameLocal.push.GetNumPushedEntities(); i++ )
 	{
 		idEntity* ent = gameLocal.push.GetPushedEntity( i );
@@ -1400,16 +1411,16 @@ bool idEntity::RunPhysics()
 			if( useAbnormalVelocityHack )
 			{
 				idPhysics_Player* physics = static_cast< idPhysics_Player* >( ent->physics );
-				physics->SetPushedWithAbnormalVelocityHack( GetPhysicsTimeStep() );
+				physics->SetPushedWithAbnormalVelocityHack( stepMs );
 			}
 			else
 			{
-				ent->physics->SetPushed( endTime - startTime );
+				ent->physics->SetPushed( pushDeltaMs );
 			}
 		}
 		else
 		{
-			ent->physics->SetPushed( endTime - startTime );
+			ent->physics->SetPushed( pushDeltaMs );
 		}
 	}
 

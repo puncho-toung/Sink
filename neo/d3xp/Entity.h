@@ -541,6 +541,7 @@ public:
 
 	// run the physics for this entity
 	bool					RunPhysics();
+	bool					RunPhysicsRange( int startTime, int endTime );
 
 	// Interpolates the physics, used on MP clients.
 	void					InterpolatePhysics( const float fraction );
@@ -970,6 +971,7 @@ public:
 	virtual void			Think();
 
 	void					UpdateAnimation();
+	void					UpdateAnimationRange( int fromTime, int toTime );
 
 	virtual idAnimator* 	GetAnimator();
 	virtual void			SetModel( const char* modelname );

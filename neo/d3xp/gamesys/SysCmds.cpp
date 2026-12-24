@@ -3760,6 +3760,7 @@ void idGameLocal::InitConsoleCommands()
 	cmdSystem->AddCommand( "ai_spawnMinions",		Cmd_AISpawnMinions_f,		CMD_FL_GAME | CMD_FL_CHEAT,	"ai_spawnMinions <count> [classname] [spacing] [team]: spawns idAI on a grid in front of the player, named minion_<n>" );
 	cmdSystem->AddCommand( "ai_moveMinions",		Cmd_AIMoveMinions_f,		CMD_FL_GAME | CMD_FL_CHEAT,	"ai_moveMinions [aim | here | x y z]: orders every minion_* to the point" );
 	cmdSystem->AddCommand( "ai_killMinions",		Cmd_AIKillMinions_f,		CMD_FL_GAME | CMD_FL_CHEAT,	"removes every minion_*" );
+	cmdSystem->AddCommand( "ai_spawnHorde",			Cmd_AISpawnHorde_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"ai_spawnHorde <count> [spacing] [classname] [team] [allowDormant]: spawns up to 512 idAI across reachable floor spots, named horde_<n>" );
 	//puncho end
 	cmdSystem->AddCommand( "damage",				Cmd_Damage_f,				CMD_FL_GAME | CMD_FL_CHEAT,	"apply damage to an entity", idGameLocal::ArgCompletion_EntityName );
 	cmdSystem->AddCommand( "remove",				Cmd_Remove_f,				CMD_FL_GAME | CMD_FL_CHEAT,	"removes an entity", idGameLocal::ArgCompletion_EntityName );
@@ -3833,6 +3834,8 @@ void idGameLocal::InitConsoleCommands()
 	cmdSystem->AddCommand( "aasStaticPropTest",		AASStaticPropTest_Command_f, CMD_FL_GAME | CMD_FL_CHEAT,	"WP-AD8: run automated static-prop row & .baas PROP gate tests [d1|d2|verify]" );
 	cmdSystem->AddCommand( "aasSunkJoltObsTest",	Cmd_AASSunkJoltObsTest_f,	CMD_FL_GAME | CMD_FL_CHEAT,	"WP-AD9 Gate AD9-1: 80+ sunkJolt moveable burst, delta-overflow reconciliation, and cleanup self-test" );
 #endif
+	cmdSystem->AddCommand( "sj_scaleTest",			Cmd_SJScaleTest_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"sj_scaleTest [count]: SinkX M5 scale/settle/blast/idle/cleanup benchmark for 16..500 sunkJolt moveables" );
+	cmdSystem->AddCommand( "ad9MemReport",			Cmd_AD9MemReport_f,			CMD_FL_GAME,				"Gate AD9-3 / OD-8 memory, AAS, entity/AI, and sunkJolt step timing report" );
 	cmdSystem->AddCommand( "testDamage",			Cmd_TestDamage_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"tests a damage def", idCmdSystem::ArgCompletion_Decl<DECL_ENTITYDEF> );
 	cmdSystem->AddCommand( "weaponSplat",			Cmd_WeaponSplat_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"projects a blood splat on the player weapon" );
 	cmdSystem->AddCommand( "saveSelected",			Cmd_SaveSelected_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"saves the selected entity to the .map file" );

@@ -52,7 +52,7 @@ RVec3 Position( const float v[3] )
 }
 }
 
-bool SJ_LoadMap( const sjMapInput_t& input, int concurrency, const char*& error, unsigned& polygon )
+bool SJ_LoadMapEx( const sjMapInput_t& input, int concurrency, unsigned maxBodies, const char*& error, unsigned& polygon )
 {
 	std::lock_guard<std::mutex> guard( owner );
 	idSJFloatScope fp;
@@ -64,7 +64,7 @@ bool SJ_LoadMap( const sjMapInput_t& input, int concurrency, const char*& error,
 	// the first call in a fresh process with a rejected worker count.
 	auto runtime = std::make_unique<idSJRuntime>();
 	error = "Jolt startup";
-	if ( !runtime->Init( concurrency ) ) return false;
+	if ( !runtime->Init( concurrency, maxBodies ) ) return false;
 	auto next = std::make_unique<sjMap_t>();
 	next->runtime = std::move( runtime );
 	if ( !next->mesh.Build( input, next->stats.mesh, next->runtime->Jobs() ) )
@@ -74,7 +74,7 @@ bool SJ_LoadMap( const sjMapInput_t& input, int concurrency, const char*& error,
 		return false;
 	}
 	error = "physics world";
-	if ( !next->world.Init( *next->runtime ) ) return false;
+	if ( !next->world.Init( *next->runtime, maxBodies ) ) return false;
 	if ( next->mesh.Shape() )
 	{
 		error = "static body";
@@ -84,10 +84,17 @@ bool SJ_LoadMap( const sjMapInput_t& input, int concurrency, const char*& error,
 	next->entities.Attach( next->world, next->mesh );
 	next->stats.generation = ++generation;
 	next->stats.polygons = input.numPolygons;
+	next->stats.maxBodies = next->world.physics.GetMaxBodies();
+	next->stats.numBodies = next->world.physics.GetNumBodies();
 	next->stats.concurrency = concurrency;
 	active = std::move( next );
 	error = nullptr;
 	return true;
+}
+
+bool SJ_LoadMap( const sjMapInput_t& input, int concurrency, const char*& error, unsigned& polygon )
+{
+	return SJ_LoadMapEx( input, concurrency, 8192U, error, polygon );
 }
 
 bool SJ_FreeMap()
@@ -103,8 +110,14 @@ bool SJ_FreeMap()
 bool SJ_MapStats( sjMapStats_t& out )
 {
 	std::lock_guard<std::mutex> guard( owner );
-	out = active ? active->stats : sjMapStats_t{};
-	return active != nullptr;
+	if ( !active )
+	{
+		out = sjMapStats_t{};
+		return false;
+	}
+	out = active->stats;
+	out.numBodies = active->world.physics.GetNumBodies();
+	return true;
 }
 
 bool SJ_MapRay( const float start[3], const float end[3], sjMapHit_t& out )

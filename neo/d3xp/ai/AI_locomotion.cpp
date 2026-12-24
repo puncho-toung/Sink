@@ -61,6 +61,16 @@ idAI::Turn
 */
 void idAI::Turn()
 {
+	TurnInterval( gameLocal.time - gameLocal.previousTime );
+}
+
+/*
+=====================
+idAI::TurnInterval
+=====================
+*/
+void idAI::TurnInterval( int deltaTimeMs )
+{
 	float diff;
 	float diff2;
 	float turnAmount;
@@ -103,33 +113,37 @@ void idAI::Turn()
 	}
 	else
 	{
-		diff = idMath::AngleNormalize180( ideal_yaw - current_yaw );
-		turnVel += AI_TURN_SCALE * diff * MS2SEC( gameLocal.time - gameLocal.previousTime );
-		if( turnVel > turnRate )
+		const float dtSec = ( deltaTimeMs > 0 ) ? MS2SEC( Min( 250, deltaTimeMs ) ) : 0.0f;
+		if( dtSec > 0.0f )
 		{
-			turnVel = turnRate;
-		}
-		else if( turnVel < -turnRate )
-		{
-			turnVel = -turnRate;
-		}
-		turnAmount = turnVel * MS2SEC( gameLocal.time - gameLocal.previousTime );
-		if( ( diff >= 0.0f ) && ( turnAmount >= diff ) )
-		{
-			turnVel = diff / MS2SEC( gameLocal.time - gameLocal.previousTime );
-			turnAmount = diff;
-		}
-		else if( ( diff <= 0.0f ) && ( turnAmount <= diff ) )
-		{
-			turnVel = diff / MS2SEC( gameLocal.time - gameLocal.previousTime );
-			turnAmount = diff;
-		}
-		current_yaw += turnAmount;
-		current_yaw = idMath::AngleNormalize180( current_yaw );
-		diff2 = idMath::AngleNormalize180( ideal_yaw - current_yaw );
-		if( idMath::Fabs( diff2 ) < 0.1f )
-		{
-			current_yaw = ideal_yaw;
+			diff = idMath::AngleNormalize180( ideal_yaw - current_yaw );
+			turnVel += AI_TURN_SCALE * diff * dtSec;
+			if( turnVel > turnRate )
+			{
+				turnVel = turnRate;
+			}
+			else if( turnVel < -turnRate )
+			{
+				turnVel = -turnRate;
+			}
+			turnAmount = turnVel * dtSec;
+			if( ( diff >= 0.0f ) && ( turnAmount >= diff ) )
+			{
+				turnVel = diff / dtSec;
+				turnAmount = diff;
+			}
+			else if( ( diff <= 0.0f ) && ( turnAmount <= diff ) )
+			{
+				turnVel = diff / dtSec;
+				turnAmount = diff;
+			}
+			current_yaw += turnAmount;
+			current_yaw = idMath::AngleNormalize180( current_yaw );
+			diff2 = idMath::AngleNormalize180( ideal_yaw - current_yaw );
+			if( idMath::Fabs( diff2 ) < 0.1f )
+			{
+				current_yaw = ideal_yaw;
+			}
 		}
 	}
 
@@ -234,10 +248,20 @@ idAI::GetMoveDelta
 */
 void idAI::GetMoveDelta( const idMat3& oldaxis, const idMat3& axis, idVec3& delta )
 {
+	GetMoveDeltaRange( oldaxis, axis, delta, gameLocal.previousTime, gameLocal.time );
+}
+
+/*
+=====================
+idAI::GetMoveDeltaRange
+=====================
+*/
+void idAI::GetMoveDeltaRange( const idMat3& oldaxis, const idMat3& axis, idVec3& delta, int fromTime, int toTime )
+{
 	idVec3 oldModelOrigin;
 	idVec3 modelOrigin;
 
-	animator.GetDelta( gameLocal.previousTime, gameLocal.time, delta );
+	animator.GetDelta( fromTime, toTime, delta );
 	delta = axis * delta;
 
 	if( modelOffset != vec3_zero )
@@ -823,15 +847,16 @@ void idAI::DeadMove()
 	monsterMoveResult_t	moveResult;
 
 	idVec3 org = physicsObj.GetOrigin();
+	const int moveFrom = ( lodStepFromTime >= 0 ) ? lodStepFromTime : gameLocal.previousTime;
 
-	GetMoveDelta( viewAxis, viewAxis, delta );
+	GetMoveDeltaRange( viewAxis, viewAxis, delta, moveFrom, gameLocal.time );
 	physicsObj.SetDelta( delta );
 
 	//puncho start - ai-harness: Minions::Move::Physics, braced because idEntity::RunPhysics is shared; contains Anim::Controllers (00-PLAN.md §2.1, D2)
 	{
 		PROFILE_STATIC_DESC( descPhysics, "Minions::Move::Physics", ::Optick::Category::Physics );
 		idAIProfileScope scopePhysics( gameLocal.aiStats.usMovePhysics, descPhysics );
-		RunPhysics();
+		RunPhysicsRange( moveFrom, gameLocal.time );
 	}
 	//puncho end
 
@@ -917,7 +942,10 @@ void idAI::AnimMove()
 		}
 	}
 
-	Turn();
+	const int moveFrom = ( lodStepFromTime >= 0 ) ? lodStepFromTime : gameLocal.previousTime;
+	const int moveStepMs = gameLocal.time - moveFrom;
+
+	TurnInterval( moveStepMs );
 
 	if( move.moveCommand == MOVE_SLIDE_TO_POSITION )
 	{
@@ -936,7 +964,7 @@ void idAI::AnimMove()
 	}
 	else if( allowMove )
 	{
-		GetMoveDelta( oldaxis, viewAxis, delta );
+		GetMoveDeltaRange( oldaxis, viewAxis, delta, moveFrom, gameLocal.time );
 		//puncho start - ai-avoidance (WP-A5, plan D4): a push against the heading slows the step; the overlap correction
 		// rides the delta so StepMove clips it against the world like any move. The origin is never set here
 		delta *= sepDeltaScale;
@@ -966,7 +994,7 @@ void idAI::AnimMove()
 	{
 		PROFILE_STATIC_DESC( descPhysics, "Minions::Move::Physics", ::Optick::Category::Physics );
 		idAIProfileScope scopePhysics( gameLocal.aiStats.usMovePhysics, descPhysics );
-		RunPhysics();
+		RunPhysicsRange( moveFrom, gameLocal.time );
 	}
 	//puncho end
 
@@ -1044,7 +1072,7 @@ void idAI::AnimMove()
 Seek
 =====================
 */
-idVec3 Seek( idVec3& vel, const idVec3& org, const idVec3& goal, float prediction )
+static idVec3 SeekInterval( idVec3& vel, const idVec3& org, const idVec3& goal, float prediction, float dtSec )
 {
 	idVec3 predictedPos;
 	idVec3 goalDelta;
@@ -1053,9 +1081,14 @@ idVec3 Seek( idVec3& vel, const idVec3& org, const idVec3& goal, float predictio
 	// predict our position
 	predictedPos = org + vel * prediction;
 	goalDelta = goal - predictedPos;
-	seekVel = goalDelta * MS2SEC( gameLocal.time - gameLocal.previousTime );
+	seekVel = goalDelta * dtSec;
 
 	return seekVel;
+}
+
+idVec3 Seek( idVec3& vel, const idVec3& org, const idVec3& goal, float prediction )
+{
+	return SeekInterval( vel, org, goal, prediction, MS2SEC( gameLocal.time - gameLocal.previousTime ) );
 }
 
 /*
@@ -1133,14 +1166,19 @@ void idAI::SlideMove()
 		}
 	}
 
+	const int moveFrom = ( lodStepFromTime >= 0 ) ? lodStepFromTime : gameLocal.previousTime;
+	const int moveStepMs = gameLocal.time - moveFrom;
+	const int rawStep = gameLocal.time - moveFrom;
+	const float dtSec = ( rawStep > 0 ) ? MS2SEC( Min( 250, rawStep ) ) : 0.0f;
+
 	idVec3 vel = physicsObj.GetLinearVelocity();
 	float z = vel.z;
 	idVec3  predictedPos = oldorigin + vel * AI_SEEK_PREDICTION;
 
 	// seek the goal position
 	goalDelta = goalPos - predictedPos;
-	vel -= vel * AI_FLY_DAMPENING * MS2SEC( gameLocal.time - gameLocal.previousTime );
-	vel += goalDelta * MS2SEC( gameLocal.time - gameLocal.previousTime );
+	vel -= vel * AI_FLY_DAMPENING * dtSec;
+	vel += goalDelta * dtSec;
 
 	// cap our speed
 	vel = vel.Truncate( fly_speed );
@@ -1151,7 +1189,7 @@ void idAI::SlideMove()
 	{
 		PROFILE_STATIC_DESC( descPhysics, "Minions::Move::Physics", ::Optick::Category::Physics );
 		idAIProfileScope scopePhysics( gameLocal.aiStats.usMovePhysics, descPhysics );
-		RunPhysics();
+		RunPhysicsRange( moveFrom, gameLocal.time );
 	}
 	//puncho end
 
@@ -1170,7 +1208,7 @@ void idAI::SlideMove()
 			TurnToward( vel.ToYaw() );
 		}
 	}
-	Turn();
+	TurnInterval( moveStepMs );
 
 	if( ai_debugMove.GetBool() )
 	{
@@ -1278,9 +1316,12 @@ void idAI::AddFlyBob( idVec3& vel )
 
 	if( fly_bob_strength )
 	{
+		const int moveFrom = ( lodStepFromTime >= 0 ) ? lodStepFromTime : gameLocal.previousTime;
+		const int rawStep = gameLocal.time - moveFrom;
+		const float dtSec = ( rawStep > 0 ) ? MS2SEC( Min( 250, rawStep ) ) : 0.0f;
 		t = MS2SEC( gameLocal.time + entityNumber * 497 );
 		fly_bob_add = ( viewAxis[ 1 ] * idMath::Sin16( t * fly_bob_horz ) + viewAxis[ 2 ] * idMath::Sin16( t * fly_bob_vert ) ) * fly_bob_strength;
-		vel += fly_bob_add * MS2SEC( gameLocal.time - gameLocal.previousTime );
+		vel += fly_bob_add * dtSec;
 		if( ai_debugMove.GetBool() )
 		{
 			const idVec3& origin = physicsObj.GetOrigin();
@@ -1303,6 +1344,9 @@ void idAI::AdjustFlyHeight( idVec3& vel, const idVec3& goalPos )
 	trace_t			trace;
 	idActor*			enemyEnt;
 	bool			goLower;
+	const int		moveFrom = ( lodStepFromTime >= 0 ) ? lodStepFromTime : gameLocal.previousTime;
+	const int		rawStep = gameLocal.time - moveFrom;
+	const float		dtSec = ( rawStep > 0 ) ? MS2SEC( Min( 250, rawStep ) ) : 0.0f;
 
 	// make sure we're not flying too high to get through doors
 	goLower = false;
@@ -1313,7 +1357,7 @@ void idAI::AdjustFlyHeight( idVec3& vel, const idVec3& goalPos )
 		idAI::PredictPath( this, aas, goalPos, dest - origin, 1000, 1000, SE_BLOCKED, path );
 		if( path.endPos.z < origin.z )
 		{
-			idVec3 addVel = Seek( vel, origin, path.endPos, AI_SEEK_PREDICTION );
+			idVec3 addVel = SeekInterval( vel, origin, path.endPos, AI_SEEK_PREDICTION, dtSec );
 			vel.z += addVel.z;
 			goLower = true;
 		}
@@ -1341,7 +1385,7 @@ void idAI::AdjustFlyHeight( idVec3& vel, const idVec3& goalPos )
 		}
 
 		gameLocal.clip.Translation( trace, origin, end, physicsObj.GetClipModel(), mat3_identity, MASK_MONSTERSOLID, this );
-		vel += Seek( vel, origin, trace.endpos, AI_SEEK_PREDICTION );
+		vel += SeekInterval( vel, origin, trace.endpos, AI_SEEK_PREDICTION, dtSec );
 	}
 }
 
@@ -1353,9 +1397,12 @@ idAI::FlySeekGoal
 void idAI::FlySeekGoal( idVec3& vel, idVec3& goalPos )
 {
 	idVec3 seekVel;
+	const int moveFrom = ( lodStepFromTime >= 0 ) ? lodStepFromTime : gameLocal.previousTime;
+	const int rawStep = gameLocal.time - moveFrom;
+	const float dtSec = ( rawStep > 0 ) ? MS2SEC( Min( 250, rawStep ) ) : 0.0f;
 
 	// seek the goal position
-	seekVel = Seek( vel, physicsObj.GetOrigin(), goalPos, AI_SEEK_PREDICTION );
+	seekVel = SeekInterval( vel, physicsObj.GetOrigin(), goalPos, AI_SEEK_PREDICTION, dtSec );
 	seekVel *= fly_seek_scale;
 	vel += seekVel;
 }
@@ -1368,13 +1415,16 @@ idAI::AdjustFlySpeed
 void idAI::AdjustFlySpeed( idVec3& vel )
 {
 	float speed;
+	const int moveFrom = ( lodStepFromTime >= 0 ) ? lodStepFromTime : gameLocal.previousTime;
+	const int rawStep = gameLocal.time - moveFrom;
+	const float dtSec = ( rawStep > 0 ) ? MS2SEC( Min( 250, rawStep ) ) : 0.0f;
 
 	// apply dampening
-	vel -= vel * AI_FLY_DAMPENING * MS2SEC( gameLocal.time - gameLocal.previousTime );
+	vel -= vel * AI_FLY_DAMPENING * dtSec;
 
 	// gradually speed up/slow down to desired speed
 	speed = vel.Normalize();
-	speed += ( move.speed - speed ) * MS2SEC( gameLocal.time - gameLocal.previousTime );
+	speed += ( move.speed - speed ) * dtSec;
 	if( speed < 0.0f )
 	{
 		speed = 0.0f;
@@ -1410,7 +1460,9 @@ void idAI::FlyTurn()
 			TurnToward( vel.ToYaw() );
 		}
 	}
-	Turn();
+	const int moveFrom = ( lodStepFromTime >= 0 ) ? lodStepFromTime : gameLocal.previousTime;
+	const int moveStepMs = gameLocal.time - moveFrom;
+	TurnInterval( moveStepMs );
 }
 
 /*
@@ -1476,6 +1528,7 @@ void idAI::FlyMove()
 	FlyTurn();
 
 	// run the physics for this frame
+	const int moveFrom = ( lodStepFromTime >= 0 ) ? lodStepFromTime : gameLocal.previousTime;
 	oldorigin = physicsObj.GetOrigin();
 	physicsObj.UseFlyMove( true );
 	physicsObj.UseVelocityMove( false );
@@ -1485,7 +1538,7 @@ void idAI::FlyMove()
 	{
 		PROFILE_STATIC_DESC( descPhysics, "Minions::Move::Physics", ::Optick::Category::Physics );
 		idAIProfileScope scopePhysics( gameLocal.aiStats.usMovePhysics, descPhysics );
-		RunPhysics();
+		RunPhysicsRange( moveFrom, gameLocal.time );
 	}
 	//puncho end
 
@@ -1561,14 +1614,16 @@ void idAI::StaticMove()
 	{
 		TurnToward( move.moveDest );
 	}
-	Turn();
+	const int moveFrom = ( lodStepFromTime >= 0 ) ? lodStepFromTime : gameLocal.previousTime;
+	const int moveStepMs = gameLocal.time - moveFrom;
+	TurnInterval( moveStepMs );
 
 	physicsObj.ForceDeltaMove( true ); // disable gravity
 	//puncho start - ai-harness: Minions::Move::Physics, braced because idEntity::RunPhysics is shared; contains Anim::Controllers (00-PLAN.md §2.1, D2)
 	{
 		PROFILE_STATIC_DESC( descPhysics, "Minions::Move::Physics", ::Optick::Category::Physics );
 		idAIProfileScope scopePhysics( gameLocal.aiStats.usMovePhysics, descPhysics );
-		RunPhysics();
+		RunPhysicsRange( moveFrom, gameLocal.time );
 	}
 	//puncho end
 

@@ -87,6 +87,7 @@ void idEntityHot::Clear()
 	walksOn = false;
 	dormancyOn = false;
 	phasesOn = false;	//puncho - P2b.2.6
+	lodOn = false;		// MP-E1
 	dormancyCheckedFor = -1;
 	spatialConsumers = 0;
 
@@ -222,8 +223,24 @@ reads the class bits registration wrote; ai_thinkPhases needs the mirror walks a
 inside the group-1 mirror walk (P2b.2.6)
 ================
 */
-void idEntityHot::LatchTic( bool table, bool verify, bool walks, bool dormancy, bool phases )	//puncho - P2b.2.6
+void idEntityHot::LatchTic( bool table, bool verify, bool walks, bool dormancy, bool phases, bool lod )	//puncho - P2b.2.6; MP-E1
 {
+	if( lod )
+	{
+		table = true;
+		walks = true;
+		dormancy = true;
+		phases = true;
+	}
+	else if( lodOn )
+	{
+		// Clean up MP-E1 tier/skip bits on a 1 -> 0 runtime edge so Verify() and walks see clean rows.
+		for( int n = 0; n < ENTITYNUM_NONE; n++ )
+		{
+			think[ n ].bits = ( byte )( think[ n ].bits & ~HOT_SKIP );
+			think[ n ].tier = 0;
+		}
+	}
 	if( ActiveLatchNeedsRebuild( tableOn, activeMaintained, table, verify ) )
 	{
 		ActiveRebuild();
@@ -253,6 +270,7 @@ void idEntityHot::LatchTic( bool table, bool verify, bool walks, bool dormancy, 
 	walksOn = table && walks;
 	dormancyOn = table && dormancy;
 	phasesOn = table && walks && phases;	//puncho - P2b.2.6
+	lodOn = lod;	// MP-E1
 }
 
 /*
@@ -383,13 +401,34 @@ void idEntityHot::Verify()
 		{
 			MismatchLine( n, "thinkFlags", row.thinkFlags, ent->GetThinkFlags() );
 		}
-		if( row.bits != want.bits )
+		if( lodOn )
 		{
-			MismatchLine( n, "bits", row.bits, want.bits );
+			if( ( row.bits & ~HOT_SKIP ) != want.bits || ( ( row.bits & HOT_SKIP ) != 0 && ( want.bits & HOT_PHASED ) == 0 ) )
+			{
+				MismatchLine( n, "bits", row.bits, want.bits );
+			}
+			if( ( want.bits & HOT_PHASED ) != 0 )
+			{
+				if( row.tier > 2 )
+				{
+					MismatchLine( n, "tier", row.tier, 2 );
+				}
+			}
+			else if( row.tier != 0 )
+			{
+				MismatchLine( n, "tier", row.tier, 0 );
+			}
 		}
-		if( row.tier != 0 )
+		else
 		{
-			MismatchLine( n, "tier", row.tier, 0 );
+			if( row.bits != want.bits )
+			{
+				MismatchLine( n, "bits", row.bits, want.bits );
+			}
+			if( row.tier != 0 )
+			{
+				MismatchLine( n, "tier", row.tier, 0 );
+			}
 		}
 		// the column holds TIME_GROUP2 as a bit: any third value would read as TIME_GROUP1
 		if( ent->GetTimeGroup() != TIME_GROUP1 && ent->GetTimeGroup() != TIME_GROUP2 )

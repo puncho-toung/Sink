@@ -9,6 +9,9 @@
 // still go to native CM. No CM access or material lookup on Jolt workers.
 static const int worldMask = MASK_SOLID | CONTENTS_BODY | CONTENTS_CORPSE | CONTENTS_MOVEABLECLIP;
 
+static idCVar sj_threads( "sj_threads", "4", CVAR_GAME | CVAR_INTEGER, "sunkJolt worker concurrency including caller thread, read at map load", 1, 16 );
+static idCVar sj_maxBodies( "sj_maxBodies", "16384", CVAR_GAME | CVAR_INTEGER, "sunkJolt body capacity for loaded maps, read at map load", 4096, 32768 );
+
 struct sjWeldedProp_t
 {
 	int row;
@@ -70,7 +73,7 @@ void SJ_InitWorld()
 	const uint64 exported = Sys_Microseconds();
 	const char* error;
 	unsigned polygon;
-	if( !SJ_LoadMap( snapshot.View(), 4, error, polygon ) )
+	if( !SJ_LoadMapEx( snapshot.View(), sj_threads.GetInteger(), unsigned( sj_maxBodies.GetInteger() ), error, polygon ) )
 	{
 		sjWeldedProps.Clear();
 		common->Warning( "sunkJolt world failed at CM polygon %d (%s)", int( polygon ), error );

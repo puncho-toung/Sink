@@ -31,7 +31,7 @@ struct sjMeshStats_t
 struct sjMapStats_t
 {
 	sjMeshStats_t mesh;
-	unsigned polygons, generation;
+	unsigned polygons, generation, maxBodies, numBodies;
 	int concurrency;
 };
 
@@ -51,6 +51,7 @@ struct sjMapDrop_t
 // Owner-thread calls only, between updates. An empty map has no static body.
 // Each successful load owns its copy of the geometry until SJ_FreeMap.
 bool SJ_LoadMap( const sjMapInput_t& input, int concurrency, const char*& error, unsigned& polygon );
+bool SJ_LoadMapEx( const sjMapInput_t& input, int concurrency, unsigned maxBodies, const char*& error, unsigned& polygon );
 bool SJ_FreeMap();
 bool SJ_MapStats( sjMapStats_t& out );
 bool SJ_MapRay( const float start[3], const float end[3], sjMapHit_t& out );

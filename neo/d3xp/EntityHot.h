@@ -160,9 +160,10 @@ public:
 	bool					walksOn;							// tableOn && g_entityPassWalks: the walks go over the mirror (P2b.2.2a)
 	bool					dormancyOn;							// tableOn && g_entityPassDormancy: RunEntityThink tests a HOT_DORMANCY row's dormancy (P2b.2.2b-i)
 	bool					phasesOn;							// tableOn && g_entityPassWalks && ai_thinkPhases: the group-1 mirror walk runs the phase block (P2b.2.6)
+	bool					lodOn;								// MP-E1: ai_lod latched for this tic (implies tableOn, walksOn, dormancyOn, phasesOn)
 	// pads sizeof to a multiple of 64 (asserted below), not the address: gameLocal is 32-byte aligned, so entityHot, the
 	// last member of idGameLocal, and every array in it start 32 bytes into a cache line
-	byte					pad[42];	//puncho - P2b.2.6: phasesOn takes one byte of the tail
+	byte					pad[41];	//puncho - P2b.2.6: phasesOn takes one byte; MP-E1: lodOn takes one byte of the tail
 
 	// after the tail, so that adding it moved no member above
 	hotCell_t				cell[MAX_GENTITIES];
@@ -177,13 +178,14 @@ public:
 	void					SetThinkFlags( int entityNumber, int flags );
 	void					SetTimeGroup( int entityNumber, int timeGroup );
 	void					SetCinematic( int entityNumber, bool cinematic );
+	void					SetAITierAndSkip( int entityNumber, byte tier, bool skip );
 	void					MarkMoved( int entityNumber );
 
 	// the cell group's writers, for stages 4 and 7; nothing in stage 2 calls them
 	void					SetCell( int entityNumber, uint32 cellId );
 	void					SetHome( int entityNumber, uint32 homeCellId, int cellOrdinal );
 
-	void					LatchTic( bool table, bool verify, bool walks, bool dormancy, bool phases );	//puncho - P2b.2.6
+	void					LatchTic( bool table, bool verify, bool walks, bool dormancy, bool phases, bool lod = false );	//puncho - P2b.2.6; MP-E1
 	void					SpatialPass( int numEntities );
 	void					Verify();
 
@@ -240,6 +242,22 @@ ID_INLINE void idEntityHot::SetCinematic( int entityNumber, bool cinematic )
 	if( RowWritable( entityNumber ) )
 	{
 		think[entityNumber].bits = ( think[entityNumber].bits & ~HOT_CINEMATIC ) | ( cinematic ? HOT_CINEMATIC : 0 );
+	}
+}
+
+ID_INLINE void idEntityHot::SetAITierAndSkip( int entityNumber, byte tier, bool skip )
+{
+	if( RowWritable( entityNumber ) && ( think[entityNumber].bits & HOT_PHASED ) != 0 )
+	{
+		think[entityNumber].tier = tier;
+		if( skip )
+		{
+			think[entityNumber].bits = ( byte )( think[entityNumber].bits | HOT_SKIP );
+		}
+		else
+		{
+			think[entityNumber].bits = ( byte )( think[entityNumber].bits & ~HOT_SKIP );
+		}
 	}
 }
 

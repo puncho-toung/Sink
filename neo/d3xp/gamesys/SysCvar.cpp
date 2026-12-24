@@ -178,6 +178,15 @@ idCVar g_entityPassWalks(			"g_entityPassWalks",		"1",			CVAR_GAME | CVAR_BOOL, 
 idCVar g_entityPassDormancy(		"g_entityPassDormancy",		"1",			CVAR_GAME | CVAR_BOOL, "with g_entityTable 1, RunEntityThink runs CheckDormant for the dormancy classes (idAI, idFuncSmoke, idPhantomObjects, idMover_Periodic) before their Think and does not call a sleeper's Think; 0 = each Think tests dormancy first, as stock (bisection)" );	//puncho - P2b.2.2b-i
 idCVar ai_thinkPhases(				"ai_thinkPhases",			"0",			CVAR_GAME | CVAR_BOOL | CVAR_CHEAT, "with g_entityTable 1 and its mirror walks, the think walk runs every idAI as one block per tic in entity order, each phase over every monster before the next: dormancy, sense, decide (the pain flags cleared after each monster's own decide), move, present; 0 = each idAI thinks whole at its turn in the walk, as stock" );	//puncho - P2b.2.6
 //puncho end
+// MP-E1: AI LOD tiers, per-tic budget cap, urgent overrides, and mandatory force-run (host-side policy: not archived, not network-synced, not cheat-flagged)
+idCVar ai_lod(						"ai_lod",					"1",			CVAR_GAME | CVAR_BOOL, "MP-E1: enable AI LOD tiers, per-tic budget cap, urgent overrides, and 0.25 s force-run; 0 = stock path" );
+idCVar ai_lodBudgetMs(				"ai_lodBudgetMs",			"2.5",			CVAR_GAME | CVAR_FLOAT, "MP-E1: AI game-thread budget in ms per 16.67 ms frame (MD10/MQ12: scales per tic by 60/com_engineHz -> 1.25 ms/tic at 120 Hz; 0 = unlimited)", 0.0f, 16.0f );
+idCVar ai_lodForceRunMs(			"ai_lodForceRunMs",			"250",			CVAR_GAME | CVAR_INTEGER, "MP-E1: mandatory force-run deadline in ms (MD10: no awake AI skips longer than this)", 16, 2000 );
+idCVar ai_lodFullMax(				"ai_lodFullMax",			"60",			CVAR_GAME | CVAR_INTEGER, "MP-E1: maximum non-urgent Tier 0 full-rate AI per tic before excess close AI step down to Tier 1 (MQ11)", 1, 512 );
+idCVar ai_lodTier1Dist(				"ai_lodTier1Dist",			"1024.0",		CVAR_GAME | CVAR_FLOAT, "MP-E1: flat distance threshold for visible Tier 1 AI", 64.0f, 16384.0f );
+idCVar ai_lodTier1Period(			"ai_lodTier1Period",		"3",			CVAR_GAME | CVAR_INTEGER, "MP-E1: think period in tics for Tier 1 AI (clamped by ai_lodForceRunMs)", 1, 16 );
+idCVar ai_lodTier2Period(			"ai_lodTier2Period",		"6",			CVAR_GAME | CVAR_INTEGER, "MP-E1: think period in tics for Tier 2 far/unseen AI (clamped by ai_lodForceRunMs)", 1, 32 );
+idCVar ai_lodDeterministic(			"ai_lodDeterministic",		"1",			CVAR_GAME | CVAR_BOOL, "MP-E1: 1 = deterministic work-unit budget cap (bit-exact replays/saves); 0 = real wall-clock microsecond budget cap" );
 // WP-AD1: binary min-heap event queues and intrusive per-object cancel chain (CVAR_NOCHEAT prevents MP map-change reset)
 idCVar g_eventHeap(					"g_eventHeap",				"1",			CVAR_GAME | CVAR_BOOL | CVAR_NOCHEAT, "WP-AD1: use binary min-heap event queues and intrusive per-object cancel chain (latched when queues are empty)" );
 idCVar g_eventHeapVerify(			"g_eventHeapVerify",		"0",			CVAR_GAME | CVAR_BOOL | CVAR_NOCHEAT, "WP-AD1: shadow-verify heap event queues against stock linked lists (latched with g_eventHeap; disabled in ID_RETAIL)" );

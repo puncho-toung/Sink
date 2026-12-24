@@ -9,6 +9,7 @@
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <atomic>
 #include <cmath>
+#include <memory>
 
 #ifndef JPH_CROSS_PLATFORM_DETERMINISTIC
 #error The library and all sunkJolt translation units must use deterministic Jolt.
@@ -41,30 +42,37 @@ private:
 #endif
 };
 
+struct sjLlcAffinity_t;
+
 // Jolt registration and job resources are process-wide. Worlds must finish
 // before Shutdown. Concurrency includes the thread entering Update.
 class idSJRuntime
 {
 public:
-	~idSJRuntime() { Shutdown(); }
-	bool Init( int concurrency );
+	idSJRuntime();
+	~idSJRuntime();
+	idSJRuntime( const idSJRuntime& ) = delete;
+	idSJRuntime& operator=( const idSJRuntime& ) = delete;
+	bool Init( int concurrency, unsigned maxBodies = 8192U );
 	bool Shutdown();
 	JPH::JobSystemThreadPool* Jobs() const { return jobs; }
 	JPH::TempAllocatorImpl* Temp() const { return temp; }
+	const sjLlcAffinity_t* LlcAffinity() const { return llcAffinity.get(); }
 	int WorkersStarted() const { return started.load(); }
 	int WorkersExited() const { return exited.load(); }
 
 private:
-	JPH::JobSystemThreadPool*	jobs = nullptr;
-	JPH::TempAllocatorImpl*		temp = nullptr;
-	std::atomic<int>			started{ 0 }, exited{ 0 }, faults{ 0 };
+	JPH::JobSystemThreadPool*			jobs = nullptr;
+	JPH::TempAllocatorImpl*				temp = nullptr;
+	std::unique_ptr<sjLlcAffinity_t>	llcAffinity;
+	std::atomic<int>					started{ 0 }, exited{ 0 }, faults{ 0 };
 };
 
 class idSJWorld final : private JPH::BroadPhaseLayerInterface, private JPH::ObjectVsBroadPhaseLayerFilter,
 	private JPH::ObjectLayerPairFilter
 {
 public:
-	bool Init( const idSJRuntime& runtime );
+	bool Init( const idSJRuntime& runtime, unsigned maxBodies = 8192 );
 	// At 60 Hz update twice. At 120 Hz update once.
 	bool Step( idSJRuntime& runtime, float hz );
 	JPH::PhysicsSystem physics;

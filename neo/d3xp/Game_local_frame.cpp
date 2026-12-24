@@ -514,6 +514,123 @@ public:
 	}
 };
 
+// MP-E1: fixed zero-alloc scratch arrays for RunPhaseBlock() (game thread only)
+struct aiLodScratch_t
+{
+	int		entityNum;
+	int		spawnId;
+	float	distSqr;
+	int		estUnits;
+	int		fromTime;
+	byte	tier;
+	byte	natTier;
+	byte	natPeriod;
+	bool	inPVS;
+	bool	reset;
+	bool	forced;
+	bool	urgent;
+	bool	due;
+	bool	mustRun;
+	bool	admit;
+};
+
+static int				s_lodAwakeIdx[ MAX_GENTITIES ];
+static aiLodScratch_t	s_lodEntries[ MAX_GENTITIES ];
+static int				s_lodTier0Idx[ MAX_GENTITIES ];
+static bool				s_lodWasOn = false;
+static int				s_lodLastFramenum = -1;
+
+class idSortLodDist : public idSort_Quick< int, idSortLodDist >
+{
+public:
+	int Compare( const int& a, const int& b ) const
+	{
+		const float da = s_lodEntries[ a ].distSqr;
+		const float db = s_lodEntries[ b ].distSqr;
+		if( da < db )
+		{
+			return -1;
+		}
+		if( da > db )
+		{
+			return 1;
+		}
+		return s_lodEntries[ a ].entityNum - s_lodEntries[ b ].entityNum;
+	}
+};
+
+static void SyncSkippedAIAttachments( idAI* ai, int time )
+{
+	if( ai->GetTeamMaster() != ai )
+	{
+		return;
+	}
+	for( idEntity* part = ai->GetNextTeamEntity(); part != NULL; part = part->GetNextTeamEntity() )
+	{
+		if( part->GetBindMaster() == ai && part->GetBindJoint() != INVALID_JOINT )
+		{
+			idPhysics* phys = part->GetPhysics();
+			if( phys != NULL && phys->Evaluate( 0, time ) )
+			{
+				part->UpdateVisuals();
+				part->Present();
+				if( part->IsType( idAFAttachment::Type ) )
+				{
+					static_cast< idAFAttachment* >( part )->LinkCombat();
+				}
+			}
+		}
+	}
+}
+
+static void RunLodAIPhase( idAI* ai, int phase, int fromTime, int time, bool profile, int* const usPhase[ 4 ], aiTicStats_t& aiStats, aiHudStats_t& aiHudStats )
+{
+	aiTicStats_t statsBefore;		// written and read only under profile
+	uint64 usStart = 0;
+	if( profile )
+	{
+		if( phase == 0 )
+		{
+			memset( &ai->lastThinkStats, 0, sizeof( ai->lastThinkStats ) );
+		}
+		statsBefore = aiStats;
+		usStart = Sys_Microseconds();
+	}
+	switch( phase )
+	{
+		case 0:
+			ai->ThinkSense( fromTime, time );
+			break;
+		case 1:
+			ai->ThinkDecide( fromTime, time, true );
+			break;
+		case 2:
+			ai->ThinkMove( fromTime, time, true );
+			break;
+		default:
+			ai->ThinkPresent( fromTime, time );
+			break;
+	}
+	if( profile )
+	{
+		const int us = ( int )( Sys_Microseconds() - usStart );
+		aiStats.usThink += us;
+		*usPhase[ phase ] += us;
+		const int* after = ( const int* )&aiStats;
+		const int* before = ( const int* )&statsBefore;
+		int* sum = ( int* )&ai->lastThinkStats;
+		for( int i = 0; i < AI_TIC_STAT_INTS; i++ )
+		{
+			sum[i] += after[i] - before[i];
+		}
+		if( phase == 3 && ai->lastThinkStats.usThink > aiHudStats.worst.usThink )
+		{
+			aiHudStats.worst = ai->lastThinkStats;
+			idStr::Copynz( aiHudStats.worstName, ai->name.c_str(), sizeof( aiHudStats.worstName ) );
+		}
+	}
+}
+
 /*
 ================
 idGameLocal::RunPhaseBlock
@@ -522,8 +639,10 @@ idGameLocal::RunPhaseBlock
   its first HOT_PHASED row, and every phased group-1 row from that slot on (the members) thinks here as one block, in
   entity order: phase 0 the lifted CheckDormant, sampled once (a sleeper stays out for the tic, so a same-tic wake takes
   effect next tic), then ThinkSense, ThinkDecide (a member's pain flags cleared right after its own decide), ThinkMove and
-  ThinkPresent, each over every awake member before the next. A member whose slot now holds another spawn id, or none,
-  runs no later phase; a replacement thinks whole when the walk meets it. Returns the members, sleepers included.
+  ThinkPresent, each over every awake member before the next. Under MP-E1 (entityHot.lodOn), awake AI are tiered by
+  distance/PVS/urgency, capped by ai_lodFullMax and the per-tic budget, and run over exact [fromTime, time] intervals.
+  A member whose slot now holds another spawn id, or none, runs no later phase; a replacement thinks whole when the walk
+  meets it. Returns the members, sleepers included.
 ================
 */
 int idGameLocal::RunPhaseBlock()
@@ -531,12 +650,12 @@ int idGameLocal::RunPhaseBlock()
 	const bool timed = passTag == PASS_TAG_WALK;
 	const double start = timed ? Sys_GetClockTicks() : 0.0;
 
-	// the order. HOT_SKIP rows are MP-E1's and run nothing; no tier is read, since every phase runs every tic here
+	// Re-evaluate every group-1 HOT_PHASED row regardless of previous tic's HOT_SKIP
 	aiPhaseCount = 0;
 	for( int i = entityHot.activeCursor; i < entityHot.activeNum; i++ )
 	{
 		const int n = entityHot.activeOrder[ i ];
-		if( n >= 0 && ( entityHot.think[ n ].bits & ( HOT_PHASED | HOT_SKIP | HOT_TIMEGROUP2 ) ) == HOT_PHASED )
+		if( n >= 0 && ( entityHot.think[ n ].bits & ( HOT_PHASED | HOT_TIMEGROUP2 ) ) == HOT_PHASED )
 		{
 			aiPhaseOrder[ aiPhaseCount++ ] = ( spawnIds[ n ] << GENTITYNUM_BITS ) | n;
 		}
@@ -556,76 +675,495 @@ int idGameLocal::RunPhaseBlock()
 		if( ent->CheckDormant() )
 		{
 			entityHot.sleepersSkipped++;
+			if( entityHot.lodOn && entities[ n ] == ent && ( ( spawnIds[ n ] << GENTITYNUM_BITS ) | n ) == aiPhaseOrder[ k ] )
+			{
+				static_cast< idAI* >( ent )->FlushLodSleepInterval( previousTime );
+				entityHot.SetAITierAndSkip( n, 0, false );
+			}
 			continue;
 		}
-		awake++;
-	}
-	aiStats.phasedMonsters += awake;
-
-	if( ai_think.GetBool() )
-	{
-		const bool profile = ai_profile.GetInteger() != 0;
-		int* const usPhase[ 4 ] = { &aiStats.usPhaseSense, &aiStats.usPhaseDecide, &aiStats.usPhaseMove, &aiStats.usPhasePresent };
-		for( int phase = 0; phase < 4; phase++ )
+		if( entities[ n ] != ent || ( ( spawnIds[ n ] << GENTITYNUM_BITS ) | n ) != aiPhaseOrder[ k ] )
 		{
-			for( int k = 0; k < aiPhaseCount; k++ )
-			{
-				const int n = aiPhaseOrder[ k ] & ( MAX_GENTITIES - 1 );
-				idEntity* ent = entities[ n ];
-				if( ent == NULL || ( ( spawnIds[ n ] << GENTITYNUM_BITS ) | n ) != aiPhaseOrder[ k ] || ent->fl.isDormant )
-				{
-					continue;
-				}
-				idAI* ai = static_cast< idAI* >( ent );		// the spawn id is the one the order took from a HOT_PHASED row
+			continue;
+		}
+		s_lodAwakeIdx[ awake++ ] = k;
+	}
 
-				// the profile as Think's envelope: the copy before the clock, this AI's share by difference, summed
-				// over its four phases into lastThinkStats
-				aiTicStats_t statsBefore;		// written and read only under profile
-				uint64 usStart = 0;
-				if( profile )
+	if( !entityHot.lodOn )
+	{
+		s_lodWasOn = false;
+		for( int k = 0; k < aiPhaseCount; k++ )
+		{
+			const int n = aiPhaseOrder[ k ] & ( MAX_GENTITIES - 1 );
+			if( ( entityHot.think[ n ].bits & HOT_SKIP ) != 0 || entityHot.think[ n ].tier != 0 )
+			{
+				entityHot.SetAITierAndSkip( n, 0, false );
+			}
+		}
+		aiStats.phasedMonsters += awake;
+
+		if( ai_think.GetBool() )
+		{
+			const bool profile = ai_profile.GetInteger() != 0;
+			int* const usPhase[ 4 ] = { &aiStats.usPhaseSense, &aiStats.usPhaseDecide, &aiStats.usPhaseMove, &aiStats.usPhasePresent };
+			for( int phase = 0; phase < 4; phase++ )
+			{
+				for( int k = 0; k < aiPhaseCount; k++ )
 				{
-					if( phase == 0 )
+					const int n = aiPhaseOrder[ k ] & ( MAX_GENTITIES - 1 );
+					idEntity* ent = entities[ n ];
+					if( ent == NULL || ( ( spawnIds[ n ] << GENTITYNUM_BITS ) | n ) != aiPhaseOrder[ k ] || ent->fl.isDormant )
 					{
-						memset( &ai->lastThinkStats, 0, sizeof( ai->lastThinkStats ) );
+						continue;
 					}
-					statsBefore = aiStats;
-					usStart = Sys_Microseconds();
+					idAI* ai = static_cast< idAI* >( ent );		// the spawn id is the one the order took from a HOT_PHASED row
+					RunLodAIPhase( ai, phase, previousTime, time, profile, usPhase, aiStats, aiHudStats );
 				}
-				switch( phase )
+			}
+		}
+
+		if( timed )
+		{
+			passStats.tThinkSum += Sys_GetClockTicks() - start;
+		}
+		return aiPhaseCount;
+	}
+
+	// MP-E1: deterministic cursor & interval reset on map start, load, time rewind, cinematic/g_timeentities gap, or 0 -> 1 LOD toggle
+	const bool phaseGap = ( framenum <= 1 || time <= previousTime || s_lodLastFramenum < 0 || framenum != s_lodLastFramenum + 1 || !s_lodWasOn );
+	if( phaseGap )
+	{
+		aiLodCursor = 0;
+	}
+	s_lodWasOn = true;
+	s_lodLastFramenum = framenum;
+
+	const bool detMode = ai_lodDeterministic.GetBool();
+	const uint64 blockStartUs = detMode ? 0 : Sys_Microseconds();
+
+	// Precompute living player origins once
+	idVec3 playerOrigins[ MAX_CLIENTS ];
+	int numLivingPlayers = 0;
+	for( int i = 0; i < numClients && numLivingPlayers < MAX_CLIENTS; i++ )
+	{
+		const idEntity* p = entities[ i ];
+		if( p != NULL && p->IsType( idPlayer::Type ) && p->health > 0 )
+		{
+			playerOrigins[ numLivingPlayers++ ] = p->GetPhysics()->GetOrigin();
+		}
+	}
+
+	const int hz = Max( 1, idMath::Ftoi( com_engineHz_latched ) );
+	const int forceRunMs = ai_lodForceRunMs.GetInteger();
+	const int maxPeriod = Max( 1, ( forceRunMs * hz ) / 1000 );
+	const int p1 = idMath::ClampInt( 1, maxPeriod, ai_lodTier1Period.GetInteger() );
+	const int p2 = idMath::ClampInt( 1, maxPeriod, ai_lodTier2Period.GetInteger() );
+	const float closeDist = ai_avoidTierClose.GetFloat();
+	const float closeSq = closeDist * closeDist;
+	const float t1Dist = ai_lodTier1Dist.GetFloat();
+	const float t1Sq = t1Dist * t1Dist;
+	const int fullMax = Max( 1, ai_lodFullMax.GetInteger() );
+
+	// First pass over awake AI: distance, PVS, urgency, raw tier
+	int nonUrgentT0 = 0;
+	for( int a = 0; a < awake; a++ )
+	{
+		const int k = s_lodAwakeIdx[ a ];
+		const int packedId = aiPhaseOrder[ k ];
+		const int n = packedId & ( MAX_GENTITIES - 1 );
+		idAI* ai = static_cast< idAI* >( entities[ n ] );
+
+		float bestDistSqr = idMath::INFINITUM;
+		if( numLivingPlayers > 0 )
+		{
+			const idVec3& org = ai->GetPhysics()->GetOrigin();
+			for( int p = 0; p < numLivingPlayers; p++ )
+			{
+				const float dx = playerOrigins[ p ].x - org.x;
+				const float dy = playerOrigins[ p ].y - org.y;
+				const float d2 = dx * dx + dy * dy;
+				if( d2 < bestDistSqr )
 				{
-					case 0:
-						ai->ThinkSense( previousTime, time );
-						break;
-					case 1:
-						ai->ThinkDecide( previousTime, time, true );
-						break;
-					case 2:
-						ai->ThinkMove( previousTime, time, true );
-						break;
-					default:
-						ai->ThinkPresent( previousTime, time );
-						break;
+					bestDistSqr = d2;
 				}
-				if( profile )
+			}
+		}
+
+		const bool inPVS = InPlayerPVS( ai );
+		const bool reactivatedGap = ( ai->lodClock.initialized && ai->lodClock.lastSeenTic != framenum - 1 );
+		ai->lodClock.lastSeenTic = framenum;
+		const bool reset = phaseGap || !ai->lodClock.initialized || !ai->lodClock.awake || reactivatedGap;
+		const bool forced = ( !reset && ( time - ai->lodClock.lastRunTime ) >= forceRunMs );
+		const bool urgent = reset || forced || ai->IsLodUrgent( time );
+
+		byte natTier;
+		if( bestDistSqr < closeSq )
+		{
+			natTier = 0;
+		}
+		else if( bestDistSqr < t1Sq && inPVS )
+		{
+			natTier = 1;
+		}
+		else
+		{
+			natTier = 2;
+		}
+		const byte tier = urgent ? ( byte )0 : natTier;
+		const byte natPeriod = ( byte )( ( natTier == 0 ) ? 1 : ( ( natTier == 1 ) ? p1 : p2 ) );
+
+		aiLodScratch_t& e = s_lodEntries[ a ];
+		e.entityNum = n;
+		e.spawnId = packedId;
+		e.distSqr = bestDistSqr;
+		e.estUnits = ai->EstimateLodWorkUnits();
+		e.fromTime = previousTime;
+		e.tier = tier;
+		e.natTier = natTier;
+		e.natPeriod = natPeriod;
+		e.inPVS = inPVS;
+		e.reset = reset;
+		e.forced = forced;
+		e.urgent = urgent;
+		e.due = false;
+		e.mustRun = false;
+		e.admit = false;
+
+		if( tier == 0 && !urgent )
+		{
+			s_lodTier0Idx[ nonUrgentT0++ ] = a;
+		}
+	}
+
+	// Enforce ai_lodFullMax: excess non-urgent Tier 0 AI step down to Tier 1 by (distSqr, entityNum)
+	if( nonUrgentT0 > fullMax )
+	{
+		idSortLodDist().Sort( s_lodTier0Idx, nonUrgentT0 );
+		for( int i = fullMax; i < nonUrgentT0; i++ )
+		{
+			s_lodEntries[ s_lodTier0Idx[ i ] ].tier = 1;
+		}
+	}
+
+	// Determine due / mustRun and tally tier counts
+	for( int a = 0; a < awake; a++ )
+	{
+		aiLodScratch_t& e = s_lodEntries[ a ];
+		const idAI* ai = static_cast< const idAI* >( entities[ e.entityNum ] );
+		const int period = ( e.tier == 0 ) ? 1 : ( ( e.tier == 1 ) ? p1 : p2 );
+
+		if( e.tier == 0 )
+		{
+			aiStats.lodTier0++;
+		}
+		else if( e.tier == 1 )
+		{
+			aiStats.lodTier1++;
+		}
+		else
+		{
+			aiStats.lodTier2++;
+		}
+
+		if( e.urgent )
+		{
+			e.due = true;
+			e.mustRun = true;
+		}
+		else if( period <= 1 )
+		{
+			e.due = true;
+			e.mustRun = false;
+		}
+		else
+		{
+			e.due = ( framenum - ai->lodClock.lastRunTic ) >= period;
+			e.mustRun = false;
+		}
+	}
+
+	const float budgetMs = ai_lodBudgetMs.GetFloat();
+	const int budgetUnits = ( budgetMs <= 0.0f ) ? INT_MAX : Max( 100, ( int )( budgetMs * 1000.0f * ( 60.0f / ( float )hz ) ) );
+
+	// Pass A (Mandatory): admit all urgent / reset / force-run AI
+	int usedUnits = 0;
+	for( int a = 0; a < awake; a++ )
+	{
+		aiLodScratch_t& e = s_lodEntries[ a ];
+		if( e.mustRun )
+		{
+			e.admit = true;
+			usedUnits += e.estUnits;
+			if( e.forced )
+			{
+				aiStats.lodForced++;
+			}
+			else if( e.urgent )
+			{
+				aiStats.lodUrgent++;
+			}
+		}
+	}
+
+	// Find circular round-robin starting index from aiLodCursor (s_lodEntries is ascending by entityNum)
+	int startIdx = 0;
+	if( awake > 0 && aiLodCursor > 0 )
+	{
+		int lo = 0;
+		int hi = awake;
+		while( lo < hi )
+		{
+			const int mid = ( lo + hi ) >> 1;
+			if( s_lodEntries[ mid ].entityNum < aiLodCursor )
+			{
+				lo = mid + 1;
+			}
+			else
+			{
+				hi = mid;
+			}
+		}
+		startIdx = ( lo < awake ) ? lo : 0;
+	}
+
+	const int minFrom = Min( previousTime, time - 250 );
+	const bool runThink = ai_think.GetBool();
+	const bool profile = ai_profile.GetInteger() != 0;
+	int* const usPhase[ 4 ] = { &aiStats.usPhaseSense, &aiStats.usPhaseDecide, &aiStats.usPhaseMove, &aiStats.usPhasePresent };
+
+	if( detMode || budgetUnits == INT_MAX )
+	{
+		// Pass B (Tier 0 -> Tier 1 -> Tier 2 fair round-robin starting from aiLodCursor)
+		int firstDeferredEnt = -1;
+		if( awake > 0 )
+		{
+			for( int t = 0; t <= 2; t++ )
+			{
+				for( int step = 0; step < awake; step++ )
 				{
-					const int us = ( int )( Sys_Microseconds() - usStart );
-					aiStats.usThink += us;
-					*usPhase[ phase ] += us;
-					const int* after = ( const int* )&aiStats;
-					const int* before = ( const int* )&statsBefore;
-					int* sum = ( int* )&ai->lastThinkStats;
-					for( int i = 0; i < AI_TIC_STAT_INTS; i++ )
+					const int a = ( startIdx + step ) % awake;
+					aiLodScratch_t& e = s_lodEntries[ a ];
+					if( e.tier != ( byte )t || !e.due || e.admit )
 					{
-						sum[i] += after[i] - before[i];
+						continue;
 					}
-					if( phase == 3 && ai->lastThinkStats.usThink > aiHudStats.worst.usThink )
+					if( budgetUnits == INT_MAX || usedUnits + e.estUnits <= budgetUnits || usedUnits == 0 )
 					{
-						aiHudStats.worst = ai->lastThinkStats;
-						idStr::Copynz( aiHudStats.worstName, ai->name.c_str(), sizeof( aiHudStats.worstName ) );
+						e.admit = true;
+						usedUnits += e.estUnits;
+					}
+					else
+					{
+						if( firstDeferredEnt < 0 )
+						{
+							firstDeferredEnt = e.entityNum;
+						}
+						aiStats.lodBudgetDeferred++;
 					}
 				}
 			}
 		}
+		aiLodCursor = ( firstDeferredEnt >= 0 ) ? firstDeferredEnt : 0;
+
+		// Commit per-member LOD clock, entityHot tier/skip, and exact [fromTime, time] window
+		int admittedCount = 0;
+		for( int a = 0; a < awake; a++ )
+		{
+			aiLodScratch_t& e = s_lodEntries[ a ];
+			idAI* ai = static_cast< idAI* >( entities[ e.entityNum ] );
+			if( !e.admit )
+			{
+				entityHot.SetAITierAndSkip( e.entityNum, e.tier, true );
+				if( e.inPVS )
+				{
+					SyncSkippedAIAttachments( ai, time );
+				}
+				aiStats.lodSkipped++;
+			}
+			else
+			{
+				entityHot.SetAITierAndSkip( e.entityNum, e.tier, false );
+				e.fromTime = e.reset ? previousTime : idMath::ClampInt( minFrom, previousTime, ai->lodClock.lastRunTime );
+				if( ( e.reset || e.urgent ) && e.natTier > 0 && e.natPeriod > 1 )
+				{
+					ai->lodClock.lastRunTic = framenum - ( e.entityNum % e.natPeriod );
+				}
+				else
+				{
+					ai->lodClock.lastRunTic = framenum;
+				}
+				ai->lodClock.lastRunTime = time;
+				ai->lodClock.initialized = true;
+				ai->lodClock.awake = true;
+				ai->lodClock.urgentNextTic = false;
+				ai->lodClock.tier = e.tier;
+				admittedCount++;
+			}
+		}
+		aiStats.phasedMonsters += admittedCount;
+
+		// Execute Phases 0..3 in strict ascending entity-number order for admitted awake AI
+		if( runThink && admittedCount > 0 )
+		{
+			for( int phase = 0; phase < 4; phase++ )
+			{
+				for( int a = 0; a < awake; a++ )
+				{
+					const aiLodScratch_t& e = s_lodEntries[ a ];
+					if( !e.admit )
+					{
+						continue;
+					}
+					const int n = e.entityNum;
+					idEntity* ent = entities[ n ];
+					if( ent == NULL || ( ( spawnIds[ n ] << GENTITYNUM_BITS ) | n ) != e.spawnId || ent->fl.isDormant )
+					{
+						continue;
+					}
+					RunLodAIPhase( static_cast< idAI* >( ent ), phase, e.fromTime, time, profile, usPhase, aiStats, aiHudStats );
+				}
+			}
+		}
+	}
+	else
+	{
+		// Wall-clock mode (ai_lodDeterministic 0): commit and run mandatory AI first, then gate due non-mandatory AI by Sys_Microseconds()
+		int admittedCount = 0;
+		for( int a = 0; a < awake; a++ )
+		{
+			aiLodScratch_t& e = s_lodEntries[ a ];
+			idAI* ai = static_cast< idAI* >( entities[ e.entityNum ] );
+			if( e.admit )
+			{
+				entityHot.SetAITierAndSkip( e.entityNum, e.tier, false );
+				e.fromTime = e.reset ? previousTime : idMath::ClampInt( minFrom, previousTime, ai->lodClock.lastRunTime );
+				if( ( e.reset || e.urgent ) && e.natTier > 0 && e.natPeriod > 1 )
+				{
+					ai->lodClock.lastRunTic = framenum - ( e.entityNum % e.natPeriod );
+				}
+				else
+				{
+					ai->lodClock.lastRunTic = framenum;
+				}
+				ai->lodClock.lastRunTime = time;
+				ai->lodClock.initialized = true;
+				ai->lodClock.awake = true;
+				ai->lodClock.urgentNextTic = false;
+				ai->lodClock.tier = e.tier;
+				admittedCount++;
+			}
+			else if( !e.due )
+			{
+				entityHot.SetAITierAndSkip( e.entityNum, e.tier, true );
+				if( e.inPVS )
+				{
+					SyncSkippedAIAttachments( ai, time );
+				}
+				aiStats.lodSkipped++;
+			}
+		}
+
+		if( runThink && admittedCount > 0 )
+		{
+			for( int phase = 0; phase < 4; phase++ )
+			{
+				for( int a = 0; a < awake; a++ )
+				{
+					const aiLodScratch_t& e = s_lodEntries[ a ];
+					if( !e.admit )
+					{
+						continue;
+					}
+					const int n = e.entityNum;
+					idEntity* ent = entities[ n ];
+					if( ent == NULL || ( ( spawnIds[ n ] << GENTITYNUM_BITS ) | n ) != e.spawnId || ent->fl.isDormant )
+					{
+						continue;
+					}
+					RunLodAIPhase( static_cast< idAI* >( ent ), phase, e.fromTime, time, profile, usPhase, aiStats, aiHudStats );
+				}
+			}
+		}
+
+		int firstDeferredEnt = -1;
+		if( awake > 0 )
+		{
+			for( int t = 0; t <= 2; t++ )
+			{
+				for( int step = 0; step < awake; step++ )
+				{
+					const int a = ( startIdx + step ) % awake;
+					aiLodScratch_t& e = s_lodEntries[ a ];
+					if( e.tier != ( byte )t || !e.due || e.admit )
+					{
+						continue;
+					}
+					const int n = e.entityNum;
+					idEntity* ent = entities[ n ];
+					if( ent == NULL || ( ( spawnIds[ n ] << GENTITYNUM_BITS ) | n ) != e.spawnId )
+					{
+						continue;
+					}
+					if( ent->fl.isDormant )
+					{
+						entityHot.SetAITierAndSkip( n, e.tier, true );
+						aiStats.lodSkipped++;
+						continue;
+					}
+					const uint64 elapsedUs = Sys_Microseconds() - blockStartUs;
+					if( elapsedUs < ( uint64 )budgetUnits || admittedCount == 0 )
+					{
+						idAI* ai = static_cast< idAI* >( ent );
+						e.admit = true;
+						entityHot.SetAITierAndSkip( n, e.tier, false );
+						e.fromTime = e.reset ? previousTime : idMath::ClampInt( minFrom, previousTime, ai->lodClock.lastRunTime );
+						if( ( e.reset || e.urgent ) && e.natTier > 0 && e.natPeriod > 1 )
+						{
+							ai->lodClock.lastRunTic = framenum - ( n % e.natPeriod );
+						}
+						else
+						{
+							ai->lodClock.lastRunTic = framenum;
+						}
+						ai->lodClock.lastRunTime = time;
+						ai->lodClock.initialized = true;
+						ai->lodClock.awake = true;
+						ai->lodClock.urgentNextTic = false;
+						ai->lodClock.tier = e.tier;
+						admittedCount++;
+
+						if( runThink )
+						{
+							for( int phase = 0; phase < 4; phase++ )
+							{
+								idEntity* curEnt = entities[ n ];
+								if( curEnt == NULL || ( ( spawnIds[ n ] << GENTITYNUM_BITS ) | n ) != e.spawnId || curEnt->fl.isDormant )
+								{
+									break;
+								}
+								RunLodAIPhase( static_cast< idAI* >( curEnt ), phase, e.fromTime, time, profile, usPhase, aiStats, aiHudStats );
+							}
+						}
+					}
+					else
+					{
+						if( firstDeferredEnt < 0 )
+						{
+							firstDeferredEnt = n;
+						}
+						aiStats.lodBudgetDeferred++;
+						entityHot.SetAITierAndSkip( n, e.tier, true );
+						if( e.inPVS )
+						{
+							SyncSkippedAIAttachments( static_cast< idAI* >( ent ), time );
+						}
+						aiStats.lodSkipped++;
+					}
+				}
+			}
+		}
+		aiLodCursor = ( firstDeferredEnt >= 0 ) ? firstDeferredEnt : 0;
+		aiStats.phasedMonsters += admittedCount;
 	}
 
 	if( timed )
@@ -1005,8 +1543,8 @@ void idGameLocal::RunFrame( idUserCmdMgr& cmdMgr, gameReturn_t& ret )
 			}
 #endif
 
-			//puncho - P2b.2.1a, P2b.2.2a, P2b.2.2b-i, P2b.2.6: the hot table's switches for this tic, outside the timed passes (EntityPasses.cpp)
-			entityHot.LatchTic( g_entityTable.GetBool(), g_entityTableVerify.GetBool(), g_entityPassWalks.GetBool(), g_entityPassDormancy.GetBool(), ai_thinkPhases.GetBool() );
+			//puncho - P2b.2.1a, P2b.2.2a, P2b.2.2b-i, P2b.2.6; MP-E1: the hot table's switches for this tic, outside the timed passes (EntityPasses.cpp)
+			entityHot.LatchTic( g_entityTable.GetBool(), g_entityTableVerify.GetBool(), g_entityPassWalks.GetBool(), g_entityPassDormancy.GetBool(), ai_thinkPhases.GetBool(), ai_lod.GetBool() );
 
 			//puncho start - P2b.0.3: a timed tic brackets the passes from here to the events
 			PassProfileBeginTic();
@@ -1478,7 +2016,8 @@ static const char* const aiProfileCsvHeader =
 	"usPassPost,usPassPrune,"
 	"l2mThinkWalk,cycThinkWalk,insThinkWalk,l2mEvents,cycEvents,insEvents,l2mPVS,l2mSort,"
 	"nestedClockCalls,"	// the clock pairs inside the walks' thinks that the summarizer nets the gross times by
-	"usPhaseSense,usPhaseDecide,usPhaseMove,usPhasePresent,phasedMonsters,phaseLateJoins\n";	// P2b.2.6: the phase block, after P2b.0.3's columns
+	"usPhaseSense,usPhaseDecide,usPhaseMove,usPhasePresent,phasedMonsters,phaseLateJoins,"	// P2b.2.6: the phase block, after P2b.0.3's columns
+	"lodTier0,lodTier1,lodTier2,lodSkipped,lodForced,lodUrgent,lodBudgetDeferred\n";	// MP-E1: AI LOD tiers, budget cap, and overrides
 
 /*
 ================
@@ -1502,6 +2041,9 @@ void idGameLocal::ClearAIStats()
 	aiSecTics = 0;
 	aiSecMaxThink = 0;
 	aiSecNextTime = 0;
+	aiLodCursor = 0;
+	s_lodWasOn = false;
+	s_lodLastFramenum = -1;
 }
 
 //puncho start - ai-avoidance (plans/ai-avoidance/00-PLAN.md §3.4, WP-A4)
@@ -1732,7 +2274,7 @@ void idGameLocal::RunAIStats( int numEnts, int usTic )
 										"%d,%d,%d,%d,%d,"
 										"%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,"
 										"%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%lld,%lld,%lld,%d,%d,%d,%d,%d,"	//puncho - ai-combat (plans/ai-combat/08-PLAN-shooter-tokens.md): the shooter tokens
-										"%s,%d,%d,%d,%d,%d,%d\n",	//puncho - P2b.0.3: the pass columns; P2b.2.6: the phase block's
+										"%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",	//puncho - P2b.0.3: the pass columns; P2b.2.6: the phase block's; MP-E1: AI LOD columns
 										framenum, time, usTic, numEnts, t.thinks, t.moveTics,
 										t.usThink, t.usPerceive, t.usScript, t.usMove, t.usMovePath, t.usMoveAvoid, t.usMovePhysics, t.usPath, t.usAnimUpdate, t.usAnimCtl,
 										aiHudStats.worst.usThink, aiHudStats.worstName,
@@ -1748,7 +2290,8 @@ void idGameLocal::RunAIStats( int numEnts, int usTic )
 										t.attacksMelee, t.attacksMissile, t.attacksCharge, t.projectilesAlive, t.damageEvents, t.friendlyDamage, t.painEvents, t.deaths, t.ragdollsActive,
 										t.enemyChanges, t.enemyLost, t.noEnemy, t.canHitTraces, t.attackPosSearches, t.coverSearches, t.usCombatTraces,
 										t.usShooterTokens, t.shooterCandidates, t.shooterHolders, t.shooterGrants, t.shooterYields, t.shooterExpired, t.shooterDenied, t.shooterTests, t.shooterSniperAsks, t.dormTests, t.dormAsleep, t.dormClosedOff, t.dormFar, t.dormUnseen, t.dormWakes, t.dormSleeps, t.dormDeferred, t.dormForced, t.dormViolations, t.awakeNear2k, t.awakeNear4k, t.awakeNear8k, t.awakeFar, t.dormCatchUps, ( long long )aasBytes, ( long long )aasEvictions, ( long long )aasSaturated, t.avoidDue, t.avoidEnrolled, t.avoidHits, t.avoidMisses, t.avoidUnenrolled,	//puncho - P0: appended avoidance counts; ai-combat (plans/ai-combat/08-PLAN-shooter-tokens.md)
-										pass, t.usPhaseSense, t.usPhaseDecide, t.usPhaseMove, t.usPhasePresent, t.phasedMonsters, t.phaseLateJoins );	//puncho - P2b.0.3, P2b.2.6
+										pass, t.usPhaseSense, t.usPhaseDecide, t.usPhaseMove, t.usPhasePresent, t.phasedMonsters, t.phaseLateJoins,
+										t.lodTier0, t.lodTier1, t.lodTier2, t.lodSkipped, t.lodForced, t.lodUrgent, t.lodBudgetDeferred );	//puncho - P2b.0.3, P2b.2.6; MP-E1
 		if( aiProfileLen + len >= ( int )sizeof( aiProfileBuf ) )
 		{
 			FlushAIProfileLog();
@@ -1814,6 +2357,10 @@ void idGameLocal::RunAIStats( int numEnts, int usTic )
 				s.usPhaseSense * toMs, s.usPhaseDecide * toMs, s.usPhaseMove * toMs, s.usPhasePresent * toMs,
 				s.phasedMonsters * perTic, s.phaseLateJoins * perTic );
 		//puncho end
+		// MP-E1: AI LOD tiers, budget cap, and overrides
+		Printf( "aistats:   lod t0 %.1f t1 %.1f t2 %.1f | skip %.1f force %.1f urgent %.1f defer %.1f\n",
+				s.lodTier0 * perTic, s.lodTier1 * perTic, s.lodTier2 * perTic,
+				s.lodSkipped * perTic, s.lodForced * perTic, s.lodUrgent * perTic, s.lodBudgetDeferred * perTic );
 	}
 
 	if( g_aiStats.GetInteger() >= 3 )

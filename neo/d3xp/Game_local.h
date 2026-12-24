@@ -1406,6 +1406,7 @@ public:
 	// member above moves; members are entities, so MAX_GENTITIES cannot overflow
 	int						aiPhaseOrder[MAX_GENTITIES];
 	int						aiPhaseCount;
+	int						aiLodCursor = 0;		// MP-E1: fair round-robin entity cursor for budget deferral (ephemeral, never saved)
 	//puncho end
 
 	// WP-AD6 (C3): Exact-origin 512-slot shared actor AAS area memo (not saved or replicated)

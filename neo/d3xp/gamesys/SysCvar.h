@@ -119,6 +119,15 @@ extern idCVar	g_entityPassWalks;	//puncho - P2b.2.2a
 extern idCVar	g_entityPassDormancy;	//puncho - P2b.2.2b-i
 extern idCVar	ai_thinkPhases;	//puncho - P2b.2.6
 //puncho end
+// MP-E1: AI LOD tiers, per-tic budget cap, urgent overrides, and mandatory force-run
+extern idCVar	ai_lod;
+extern idCVar	ai_lodBudgetMs;
+extern idCVar	ai_lodForceRunMs;
+extern idCVar	ai_lodFullMax;
+extern idCVar	ai_lodTier1Dist;
+extern idCVar	ai_lodTier1Period;
+extern idCVar	ai_lodTier2Period;
+extern idCVar	ai_lodDeterministic;
 // WP-AD1: binary min-heap event queues and intrusive per-object cancel chain
 extern idCVar	g_eventHeap;
 extern idCVar	g_eventHeapVerify;

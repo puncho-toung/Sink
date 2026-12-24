@@ -191,10 +191,18 @@ struct aiTicStats_t
 	int		phasedMonsters;			// members phase 0 found awake: the monsters that ran the four phases this tic
 	int		phaseLateJoins;			// phased rows the walk thought whole after the block: joined during it, or a member's slot reused
 	//puncho end
+	// MP-E1: AI LOD tiers, per-tic budget cap, urgent overrides, and mandatory force-run
+	int		lodTier0;				// MP-E1: awake AI assigned Tier 0 (full rate)
+	int		lodTier1;				// MP-E1: awake AI assigned Tier 1 (mid rate)
+	int		lodTier2;				// MP-E1: awake AI assigned Tier 2 (far/unseen rate)
+	int		lodSkipped;				// MP-E1: awake AI skipped this tic (HOT_SKIP)
+	int		lodForced;				// MP-E1: awake AI force-run by ai_lodForceRunMs deadline
+	int		lodUrgent;				// MP-E1: awake AI promoted by urgent override
+	int		lodBudgetDeferred;		// MP-E1: due non-urgent AI deferred by per-tic budget cap
 };
 //puncho start - ai-combat: the block is summed and differenced as an int array (idAI::Think, RunAIStats); the count keeps a
 // member of another size out, a float of the same size still needs the reader's eye (an X-macro list would close that)
-#define AI_TIC_STAT_INTS	104	//puncho - 93, P0: the avoidance counts' 5, P2b.2.6: the phase block's 6
+#define AI_TIC_STAT_INTS	111	//puncho - 93, P0: the avoidance counts' 5, P2b.2.6: the phase block's 6, MP-E1: the LOD counts' 7
 compile_time_assert( sizeof( aiTicStats_t ) == AI_TIC_STAT_INTS * sizeof( int ) );
 //puncho end
 

@@ -119,5 +119,8 @@ void Cmd_EventChain_f( const idCmdArgs& args );
 void AASStaticPropTest_Command_f( const idCmdArgs& args );
 void Cmd_AASSunkJoltObsTest_f( const idCmdArgs& args );
 #endif
+void Cmd_SJScaleTest_f( const idCmdArgs& args );
+void Cmd_AISpawnHorde_f( const idCmdArgs& args );
+void Cmd_AD9MemReport_f( const idCmdArgs& args );
 
 #endif /* !__SYSCMDS_LOCAL_H__ */

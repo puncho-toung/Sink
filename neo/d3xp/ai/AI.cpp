@@ -419,6 +419,9 @@ idAI::idAI()
 
 	memset( &lastThinkStats, 0, sizeof( lastThinkStats ) );	//puncho - ai-harness
 	thinkBranch = AI_THINK_NONE;	//puncho - P2b.2.6
+	memset( &lodClock, 0, sizeof( lodClock ) );	// MP-E1
+	lodClock.lastSeenTic = -1;
+	lodStepFromTime = -1;
 }
 
 /*
@@ -800,6 +803,7 @@ void idAI::Restore( idRestoreGame* savefile )
 	//	harvestEnt.GetEntity()->SetParent(this);
 	//}
 
+	ResetLodClock( !fl.isDormant );
 }
 
 /*
@@ -1069,6 +1073,8 @@ void idAI::Spawn()
 
 	// init the move variables
 	StopMove( MOVE_STATUS_DONE );
+
+	ResetLodClock( !fl.isDormant );
 }
 
 
@@ -1250,10 +1256,31 @@ void idAI::Think()
 
 	//puncho start - P2b.2.6: the four phases in today's order, the pain flags cleared after the move as stock; under
 	// ai_thinkPhases the phase block runs them instead, each over every member before the next
-	ThinkSense( gameLocal.previousTime, gameLocal.time );
-	ThinkDecide( gameLocal.previousTime, gameLocal.time, false );
-	ThinkMove( gameLocal.previousTime, gameLocal.time, false );
-	ThinkPresent( gameLocal.previousTime, gameLocal.time );
+	int thinkFromTime = gameLocal.previousTime;
+	if( gameLocal.entityHot.lodOn )
+	{
+		if( lodClock.initialized && lodClock.awake && lodClock.lastRunTime < gameLocal.previousTime )
+		{
+			const int minFrom = Min( gameLocal.previousTime, gameLocal.time - 250 );
+			thinkFromTime = idMath::ClampInt( minFrom, gameLocal.previousTime, lodClock.lastRunTime );
+		}
+		// PHASE_EVENT_LATE_WHOLE / cinematic / g_timeentities whole-think keeps the LOD clock aligned with gameLocal.time
+		lodClock.lastRunTime = gameLocal.time;
+		lodClock.lastRunTic = gameLocal.framenum;
+		lodClock.lastSeenTic = gameLocal.framenum;
+		lodClock.initialized = true;
+		lodClock.awake = true;
+		lodClock.urgentNextTic = false;
+		lodClock.tier = 0;
+		if( entityNumber >= 0 && entityNumber < ENTITYNUM_NONE )
+		{
+			gameLocal.entityHot.SetAITierAndSkip( entityNumber, 0, false );
+		}
+	}
+	ThinkSense( thinkFromTime, gameLocal.time );
+	ThinkDecide( thinkFromTime, gameLocal.time, false );
+	ThinkMove( thinkFromTime, gameLocal.time, false );
+	ThinkPresent( thinkFromTime, gameLocal.time );
 	//puncho end
 
 	//puncho start - ai-harness: this AI's share of the tic by difference, and the worst AI of the tic by usThink;
@@ -1419,6 +1446,10 @@ Move the chosen branch, then push moveables; a phased monster killed after sense
 */
 void idAI::ThinkMove( int previousTime, int time, bool phased )
 {
+	const int prevLodFrom = lodStepFromTime;
+	const int effFrom = ( previousTime < time ) ? Max( previousTime, time - 250 ) : gameLocal.previousTime;
+	lodStepFromTime = effFrom;
+
 	int branch = thinkBranch;
 	//puncho - P2b.2.6: in the phase block a monster another member killed after its sense phase moves as the dead do
 	if( phased && branch > AI_THINK_DEAD && move.moveType == MOVETYPE_DEAD )
@@ -1432,7 +1463,7 @@ void idAI::ThinkMove( int previousTime, int time, bool phased )
 			{
 				PROFILE_STATIC_DESC( descPhysics, "Minions::Move::Physics", ::Optick::Category::Physics );
 				idAIProfileScope scopePhysics( gameLocal.aiStats.usMovePhysics, descPhysics );
-				RunPhysics();
+				RunPhysicsRange( effFrom, time );
 			}
 			//puncho end
 			break;
@@ -1446,7 +1477,7 @@ void idAI::ThinkMove( int previousTime, int time, bool phased )
 			{
 				PROFILE_STATIC_DESC( descPhysics, "Minions::Move::Physics", ::Optick::Category::Physics );
 				idAIProfileScope scopePhysics( gameLocal.aiStats.usMovePhysics, descPhysics );
-				RunPhysics();
+				RunPhysicsRange( effFrom, time );
 			}
 			//puncho end
 			break;
@@ -1499,6 +1530,8 @@ void idAI::ThinkMove( int previousTime, int time, bool phased )
 	{
 		PushWithAF();
 	}
+
+	lodStepFromTime = prevLodFrom;
 }
 
 /*
@@ -1526,7 +1559,7 @@ void idAI::ThinkPresent( int previousTime, int time )
 	{
 		PROFILE_STATIC_DESC( descAnimUpdate, "Anim::Update", ::Optick::Category::Animation );
 		idAIProfileScope scopeAnimUpdate( gameLocal.aiStats.usAnimUpdate, descAnimUpdate );
-		UpdateAnimation();
+		UpdateAnimationRange( previousTime, time );
 	}
 	//puncho end
 	UpdateParticles();
@@ -1541,6 +1574,131 @@ void idAI::ThinkPresent( int previousTime, int time )
 	}
 }
 //puncho end
+
+/*
+=====================
+idAI::ResetLodClock
+=====================
+*/
+void idAI::ResetLodClock( bool isAwake )
+{
+	lodClock.lastRunTime = gameLocal.previousTime;
+	lodClock.lastRunTic = gameLocal.framenum;
+	lodClock.lastSeenTic = -1;
+	lodClock.initialized = false;
+	lodClock.awake = isAwake;
+	lodClock.urgentNextTic = true;
+	lodClock.tier = 0;
+	lodStepFromTime = -1;
+}
+
+/*
+=====================
+idAI::MarkLodUrgent
+=====================
+*/
+void idAI::MarkLodUrgent()
+{
+	lodClock.urgentNextTic = true;
+	if( gameLocal.entityHot.lodOn && entityNumber >= 0 && entityNumber < ENTITYNUM_NONE )
+	{
+		gameLocal.entityHot.SetAITierAndSkip( entityNumber, 0, false );
+	}
+}
+
+/*
+=====================
+idAI::IsLodUrgent
+=====================
+*/
+bool idAI::IsLodUrgent( int curTime ) const
+{
+	if( ( AI_PAIN.IsLinked() && AI_PAIN != 0 ) ||
+			( AI_DAMAGE.IsLinked() && AI_DAMAGE != 0 ) ||
+			( AI_PUSHED.IsLinked() && AI_PUSHED != 0 ) ||
+			physicsObj.GetPushedLinearVelocity() != vec3_origin )
+	{
+		return true;
+	}
+	if( health <= 0 || move.moveType == MOVETYPE_DEAD )
+	{
+		return true;
+	}
+	if( num_cinematics > 0 || IsCinematic() )
+	{
+		return true;
+	}
+	if( AI_ONGROUND.IsLinked() && AI_ONGROUND == 0 )
+	{
+		return true;
+	}
+	if( lodClock.urgentNextTic )
+	{
+		return true;
+	}
+	const idEntity* master = GetTeamMaster();
+	if( master != NULL )
+	{
+		if( master != this )
+		{
+			return true;
+		}
+		for( const idEntity* part = GetNextTeamEntity(); part != NULL; part = part->GetNextTeamEntity() )
+		{
+			if( part->GetBindMaster() != this || part->GetBindJoint() == INVALID_JOINT || part->IsType( idActor::Type ) )
+			{
+				return true;
+			}
+		}
+	}
+	if( lodClock.initialized && ( curTime - lodClock.lastRunTime ) >= ai_lodForceRunMs.GetInteger() )
+	{
+		return true;
+	}
+	return false;
+}
+
+/*
+=====================
+idAI::FlushLodSleepInterval
+=====================
+*/
+void idAI::FlushLodSleepInterval( int sleepTime )
+{
+	if( lodClock.initialized && lodClock.awake && lodClock.lastRunTime < sleepTime )
+	{
+		if( ( GetThinkFlags() & TH_ANIMATE ) && animator.ModelHandle() && ( !fl.hidden || allowHiddenMovement ) )
+		{
+			animator.ServiceAnims( lodClock.lastRunTime, sleepTime );
+		}
+		lodClock.lastRunTime = sleepTime;
+		lodClock.lastRunTic = gameLocal.framenum;
+	}
+	lodClock.lastSeenTic = -1;
+	lodClock.awake = false;
+}
+
+/*
+=====================
+idAI::EstimateLodWorkUnits
+=====================
+*/
+int idAI::EstimateLodWorkUnits() const
+{
+	if( move.moveType == MOVETYPE_DEAD || !( GetThinkFlags() & TH_THINK ) )
+	{
+		return 8;
+	}
+	if( move.moveCommand >= NUM_NONMOVING_COMMANDS )
+	{
+		return 40;
+	}
+	if( enemy.GetEntity() != NULL )
+	{
+		return 24;
+	}
+	return 16;
+}
 
 /***********************************************************************
 
@@ -1830,6 +1988,7 @@ void idAI::Activate( idEntity* activator )
 	// make sure he's not dormant
 	dormantWakeRequested = true;
 	dormantStart = 0;
+	MarkLodUrgent();
 
 	if( num_cinematics )
 	{

@@ -2409,6 +2409,7 @@ void idAI::Event_StopThinking()
 		CancelEvents( &AI_SettleCorpse );
 		PostEventMS( &AI_SettleCorpse, 3000 );
 	}
+	MarkLodUrgent();
 	BecomeInactive( TH_THINK );
 	idThread* thread = idThread::CurrentThread();
 	if( thread )

@@ -77,6 +77,18 @@ enum aiThinkBranch_t
 extern idCVar ai_think;	// AI.cpp; the phase block tests it once per tic
 //puncho end
 
+// MP-E1: host-side ephemeral AI LOD phase clock (never saved or replicated)
+struct aiLodClock_t
+{
+	int		lastRunTime;
+	int		lastRunTic;
+	int		lastSeenTic;
+	bool	initialized;
+	bool	awake;
+	bool	urgentNextTic;
+	byte	tier;
+};
+
 // defined in script/ai_base.script.  please keep them up to date.
 typedef enum
 {
@@ -439,6 +451,14 @@ public:
 	aiTicStats_t			lastThinkStats;
 	//puncho end
 
+	// MP-E1: host-side ephemeral AI LOD phase clock (not saved, not in Save/Restore order)
+	aiLodClock_t			lodClock;
+	void					ResetLodClock( bool isAwake );
+	void					MarkLodUrgent();
+	bool					IsLodUrgent( int curTime ) const;
+	void					FlushLodSleepInterval( int sleepTime );
+	int						EstimateLodWorkUnits() const;
+
 	void					Save( idSaveGame* savefile ) const;
 	void					Restore( idRestoreGame* savefile );
 
@@ -556,6 +576,7 @@ protected:
 	int						flowAreaNum;		// the area GetMovePos found this tic, for the wall repulsion
 	int						flowPromotedUntil;	// gameLocal.framenum until which a stuck follower runs the stock path and planner
 	int						blockedDetourUntil;	// WP-AD5: gameLocal.time until which a stalled AI forces full CheckObstacleAvoidance (not saved)
+	int						lodStepFromTime;	// MP-E1: transient per-ThinkMove interval start; -1 outside multi-tic LOD step
 	//puncho end
 
 	// turning
@@ -748,6 +769,7 @@ protected:
 	// movement
 	virtual void			ApplyImpulse( idEntity* ent, int id, const idVec3& point, const idVec3& impulse );
 	void					GetMoveDelta( const idMat3& oldaxis, const idMat3& axis, idVec3& delta );
+	void					GetMoveDeltaRange( const idMat3& oldaxis, const idMat3& axis, idVec3& delta, int fromTime, int toTime );
 	void					CheckObstacleAvoidance( const idVec3& goalPos, idVec3& newPos );
 	//puncho start - ai-avoidance
 	int						AvoidPeriod();
@@ -825,6 +847,7 @@ protected:
 	// turning
 	bool					FacingIdeal();
 	void					Turn();
+	void					TurnInterval( int deltaTimeMs );
 	bool					TurnToward( float yaw );
 	bool					TurnToward( const idVec3& pos );
 

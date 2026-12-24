@@ -36,6 +36,13 @@ If you have questions concerning this license or the applicable additional terms
 #include "../physics/Physics_SJWorld.h"
 #include "../ai/AAS_local.h"
 #include <algorithm>
+#include <cstdio>
+#if defined(_WIN32)
+#include <psapi.h>
+#if defined(_MSC_VER)
+#pragma comment( lib, "psapi.lib" )
+#endif
+#endif
 
 //puncho start - P2b.2.7: the spawn probe (K12), test scaffolding
 #if !defined( ID_RETAIL )
@@ -3267,3 +3274,985 @@ void Cmd_AASSunkJoltObsTest_f( const idCmdArgs& args )
 }
 #endif
 //puncho end
+
+/*
+==================
+Cmd_SJScaleTest_f
+
+SinkX M5 scale/settle/blast/idle/cleanup benchmark for 16..500 sunkJolt moveables.
+==================
+*/
+void Cmd_SJScaleTest_f( const idCmdArgs& args )
+{
+	if( !gameLocal.CheatsOk( false ) )
+	{
+		return;
+	}
+	if( !SJ_RigidBackendActive() )
+	{
+		gameLocal.Printf( "sj_scaleTest: FAIL (requires sj_rigidBodies 1 on an active single-player map)\n" );
+		return;
+	}
+
+	int count = ( args.Argc() >= 2 ) ? atoi( args.Argv( 1 ) ) : 256;
+	count = idMath::ClampInt( 16, 500, count );
+	const int maxFree = MAX_GENTITIES - gameLocal.num_entities - 64;
+	if( maxFree < count )
+	{
+		gameLocal.Printf( "sj_scaleTest: FAIL (need %d entity slots, only %d free with 64 headroom)\n", count, Max( 0, maxFree ) );
+		return;
+	}
+
+	sjStepTiming_t preTiming = {};
+	SJ_GetLastStepTiming( preTiming );
+	const unsigned preRigids = preTiming.rigids;
+	if( preTiming.maxBodies > 0 && preTiming.totalBodies + unsigned( count ) + 16U > preTiming.maxBodies )
+	{
+		gameLocal.Printf( "sj_scaleTest: FAIL (insufficient sunkJolt body capacity: need %u + %d + 16 <= %u)\n",
+			preTiming.totalBodies, count, preTiming.maxBodies );
+		return;
+	}
+
+	const bool savedDynObs = ai_dynObstacles.GetBool();
+	if( !savedDynObs )
+	{
+		ai_dynObstacles.SetBool( true );
+	}
+	if( !gameLocal.obsOverlayDynActive )
+	{
+		gameLocal.RebuildObstacleOverlay();
+	}
+
+	const char* moveableClass = "moveable_metalbox1";
+	if( gameLocal.FindEntityDefDict( moveableClass, false ) == NULL )
+	{
+		if( gameLocal.FindEntityDefDict( "moveable_box_large", false ) != NULL )
+		{
+			moveableClass = "moveable_box_large";
+		}
+		else if( gameLocal.FindEntityDefDict( "moveable_barrel1", false ) != NULL )
+		{
+			moveableClass = "moveable_barrel1";
+		}
+		else
+		{
+			moveableClass = "moveable_base";
+		}
+	}
+
+	const idBounds crateBox( idVec3( -16.0f, -16.0f, 0.0f ), idVec3( 16.0f, 16.0f, 32.0f ) );
+	const int spawnClearMask = MASK_SOLID | CONTENTS_BODY | CONTENTS_MOVEABLECLIP;
+	const idTraceModel crateTrm( crateBox );
+	idClipModel crateClip( crateTrm );
+	const idBounds& wb = gameLocal.clip.GetWorldBounds();
+
+	idVec3 anchor = vec3_zero;
+	idPlayer* player = gameLocal.GetLocalPlayer();
+	if( player != NULL && player->GetPhysics() != NULL )
+	{
+		anchor = player->GetPhysics()->GetOrigin();
+	}
+
+	idList<idVec3> floorSpots;
+	auto tryAddFloorSpot = [&]( const idVec3& probeOrigin ) -> bool
+	{
+		const idVec3 probe( probeOrigin.x, probeOrigin.y, probeOrigin.z + 32.0f );
+		if( !wb.ContainsPoint( probe ) )
+		{
+			return false;
+		}
+		trace_t tr;
+		gameLocal.clip.TracePoint( tr, probe, probe - idVec3( 0.0f, 0.0f, 160.0f ), MASK_SOLID, player );
+		if( tr.fraction >= 1.0f || tr.fraction <= 0.0f || tr.c.normal.z < 0.7f || tr.c.entityNum != ENTITYNUM_WORLD )
+		{
+			return false;
+		}
+		const idVec3 spot = tr.endpos + idVec3( 0.0f, 0.0f, 1.0f );
+		if( !wb.ContainsPoint( spot + crateBox[0] ) || !wb.ContainsPoint( spot + crateBox[1] ) )
+		{
+			return false;
+		}
+		if( player != NULL && player->GetPhysics() != NULL )
+		{
+			idBounds spotBounds = crateBox;
+			spotBounds.TranslateSelf( spot );
+			if( spotBounds.IntersectsBounds( player->GetPhysics()->GetAbsBounds().Expand( 16.0f ) ) )
+			{
+				return false;
+			}
+		}
+		for( int j = 0; j < floorSpots.Num(); ++j )
+		{
+			const idVec3 d = spot - floorSpots[j];
+			if( idMath::Fabs( d.z ) < 36.0f && ( d.x * d.x + d.y * d.y ) < 38.0f * 38.0f )
+			{
+				return false;
+			}
+		}
+		trace_t boxTr;
+		gameLocal.clip.TraceBounds( boxTr, spot, spot + idVec3( 0.0f, 0.0f, 2.0f ), crateBox, spawnClearMask, player );
+		if( boxTr.fraction < 1.0f )
+		{
+			return false;
+		}
+		if( gameLocal.clip.Contents( spot, &crateClip, mat3_identity, spawnClearMask, player ) != 0 )
+		{
+			return false;
+		}
+		floorSpots.Append( spot );
+		return true;
+	};
+
+	// First gather clear floor spots in rings around the player.
+	for( int ring = 1; ring <= 14 && floorSpots.Num() < count; ++ring )
+	{
+		for( int gx = -ring; gx <= ring && floorSpots.Num() < count; ++gx )
+		{
+			for( int gy = -ring; gy <= ring && floorSpots.Num() < count; ++gy )
+			{
+				if( abs( gx ) != ring && abs( gy ) != ring )
+				{
+					continue;
+				}
+				tryAddFloorSpot( idVec3( anchor.x + float( gx ) * 40.0f, anchor.y + float( gy ) * 40.0f, anchor.z ) );
+			}
+		}
+	}
+
+	auto buildStackedPositions = [&]( int maxLayers, idList<idVec3>& outPositions )
+	{
+		outPositions.SetNum( 0 );
+		for( int i = 0; i < floorSpots.Num() && outPositions.Num() < count; ++i )
+		{
+			outPositions.Append( floorSpots[i] );
+		}
+		for( int layer = 1; layer < maxLayers && outPositions.Num() < count && floorSpots.Num() > 0; ++layer )
+		{
+			bool addedAnyOnLayer = false;
+			for( int baseIdx = 0; baseIdx < floorSpots.Num() && outPositions.Num() < count; ++baseIdx )
+			{
+				const idVec3 pos = floorSpots[baseIdx] + idVec3( 0.0f, 0.0f, float( layer ) * 38.0f );
+				if( !wb.ContainsPoint( pos + crateBox[0] ) || !wb.ContainsPoint( pos + crateBox[1] ) )
+				{
+					continue;
+				}
+				trace_t upTr;
+				gameLocal.clip.TraceBounds( upTr, floorSpots[baseIdx], pos, crateBox, spawnClearMask, player );
+				if( upTr.fraction < 1.0f )
+				{
+					continue;
+				}
+				if( gameLocal.clip.Contents( pos, &crateClip, mat3_identity, spawnClearMask, player ) != 0 )
+				{
+					continue;
+				}
+				outPositions.Append( pos );
+				addedAnyOnLayer = true;
+			}
+			if( !addedAnyOnLayer )
+			{
+				break;
+			}
+		}
+	};
+
+	idList<idVec3> spawnPositions;
+	buildStackedPositions( 4, spawnPositions );
+
+	// Spill into nearby AAS floor areas if local room + 4-high stacks are not enough.
+	if( spawnPositions.Num() < count && gameLocal.NumAAS() > 0 && gameLocal.GetAAS( 0 ) != NULL )
+	{
+		const idAASLocal* aas0 = static_cast<const idAASLocal*>( gameLocal.GetAAS( 0 ) );
+		const idAASFile* aasFile = ( aas0 != NULL ) ? aas0->GetFile() : NULL;
+		if( aasFile != NULL )
+		{
+			struct areaCand_t
+			{
+				int areaNum;
+				float distSqr;
+			};
+			idList<areaCand_t> areaCands;
+			const int numAreas = aasFile->GetNumAreas();
+			for( int a = 1; a < numAreas; ++a )
+			{
+				const aasArea_t& area = aasFile->GetArea( a );
+				if( !( area.flags & AREA_FLOOR ) )
+				{
+					continue;
+				}
+				areaCand_t c;
+				c.areaNum = a;
+				c.distSqr = ( area.center - anchor ).LengthSqr();
+				areaCands.Append( c );
+			}
+			if( areaCands.Num() > 1 )
+			{
+				std::sort( areaCands.Ptr(), areaCands.Ptr() + areaCands.Num(),
+					[]( const areaCand_t& lhs, const areaCand_t& rhs )
+					{
+						if( lhs.distSqr != rhs.distSqr ) return lhs.distSqr < rhs.distSqr;
+						return lhs.areaNum < rhs.areaNum;
+					} );
+			}
+			for( int c = 0; c < areaCands.Num() && floorSpots.Num() < count; ++c )
+			{
+				const aasArea_t& area = aasFile->GetArea( areaCands[c].areaNum );
+				tryAddFloorSpot( area.center );
+				if( floorSpots.Num() < count )
+				{
+					const float minX = area.bounds[0].x + 20.0f;
+					const float maxX = area.bounds[1].x - 20.0f;
+					const float minY = area.bounds[0].y + 20.0f;
+					const float maxY = area.bounds[1].y - 20.0f;
+					for( float sx = minX; sx <= maxX && floorSpots.Num() < count; sx += 40.0f )
+					{
+						for( float sy = minY; sy <= maxY && floorSpots.Num() < count; sy += 40.0f )
+						{
+							tryAddFloorSpot( idVec3( sx, sy, area.center.z ) );
+						}
+					}
+				}
+			}
+			buildStackedPositions( 4, spawnPositions );
+		}
+	}
+
+	if( spawnPositions.Num() < count )
+	{
+		buildStackedPositions( 8, spawnPositions );
+	}
+
+	if( spawnPositions.Num() < count )
+	{
+		if( !savedDynObs )
+		{
+			ai_dynObstacles.SetBool( false );
+			gameLocal.RebuildObstacleOverlay();
+		}
+		gameLocal.Printf( "sj_scaleTest: FAIL count=%d spawned=%d settle_p50=0.0 us settle_p99=0.0 us relink_p50=0.0 us idle=0.0 us awake_end=0 drain_avg=0.0 us ghost=0\n",
+			count, spawnPositions.Num() );
+		return;
+	}
+
+	idList<idEntityPtr<idEntity> > spawned;
+	idList<int> spawnedEntNums;
+	spawned.SetGranularity( count );
+	spawnedEntNums.SetGranularity( count );
+
+	auto cleanupAll = [&]()
+	{
+		for( int i = 0; i < spawned.Num(); ++i )
+		{
+			idEntity* e = spawned[i].GetEntity();
+			if( e != NULL )
+			{
+				e->PostEventMS( &EV_Remove, 0 );
+			}
+		}
+		idEvent::ServiceEvents();
+		SJ_FlushClips();
+		for( int k = 0; k < 64 && gameLocal.obsDirtyQueues[gameLocal.obsDirtyActive].Num() > 0; ++k )
+		{
+			gameLocal.DrainDynamicObstacleQueue();
+		}
+		gameLocal.DrainDynamicObstacleQueue();
+		if( !savedDynObs )
+		{
+			ai_dynObstacles.SetBool( false );
+			gameLocal.RebuildObstacleOverlay();
+		}
+	};
+
+	idVec3 centroid = vec3_zero;
+	int sjActiveCount = 0;
+	for( int i = 0; i < count; ++i )
+	{
+		const idVec3 pos = spawnPositions[i];
+		idDict spawnArgs;
+		spawnArgs.Set( "classname", moveableClass );
+		if( idStr::Icmp( moveableClass, "moveable_base" ) == 0 )
+		{
+			spawnArgs.Set( "model", "models/mapobjects/crates/crate01.lwo" );
+		}
+		spawnArgs.Set( "mass", "60" );
+		spawnArgs.Set( "nodrop", "1" );
+		spawnArgs.Set( "health", "0" );
+		spawnArgs.Set( "explode", "0" );
+		spawnArgs.Set( "def_damage", "" );
+		spawnArgs.Set( "monster_damage", "" );
+		spawnArgs.Set( "fx_collide", "" );
+		spawnArgs.SetVector( "origin", pos );
+
+		idEntity* ent = NULL;
+		if( !gameLocal.SpawnEntityDef( spawnArgs, &ent ) || ent == NULL )
+		{
+			cleanupAll();
+			gameLocal.Printf( "sj_scaleTest: FAIL count=%d spawned=%d settle_p50=0.0 us settle_p99=0.0 us relink_p50=0.0 us idle=0.0 us awake_end=0 drain_avg=0.0 us ghost=0\n",
+				count, sjActiveCount );
+			return;
+		}
+		idPhysics* phys = ent->GetPhysics();
+		if( phys != NULL )
+		{
+			idClipModel* cm = new( TAG_PHYSICS_CLIP_MOVER ) idClipModel( idTraceModel( crateBox ) );
+			phys->SetClipModel( cm, 0.5f );
+			phys->SetMass( 60.0f );
+			phys->SetContents( CONTENTS_SOLID );
+			phys->SetClipMask( MASK_SOLID | CONTENTS_MOVEABLECLIP );
+			phys->Activate();
+			if( phys->IsType( idPhysics_RigidBody::Type ) &&
+				static_cast<idPhysics_RigidBody*>( phys )->UsesSunkJolt() )
+			{
+				++sjActiveCount;
+			}
+		}
+
+		idEntityPtr<idEntity> ptr;
+		ptr = ent;
+		spawned.Append( ptr );
+		spawnedEntNums.Append( ent->entityNumber );
+		centroid += pos;
+	}
+	centroid /= float( count );
+
+	// Flush spawn-time events before sampling event count delta.
+	idEvent::ServiceEvents();
+	const int eventsBefore = idEvent::NumAllocated();
+
+	uint64 totalDrainUs = 0;
+	int drainTicks = 0;
+	int maxEventDelta = 0;
+	idList<double> phaseAStepSamples;
+	idList<double> phaseARelinkSamples;
+	idList<double> settleStepSamples;
+	idList<double> settleRelinkSamples;
+	idList<double> idleStepSamples;
+
+	auto measureDrain = [&]()
+	{
+		const uint64 t0 = Sys_Microseconds();
+		gameLocal.DrainDynamicObstacleQueue();
+		const uint64 t1 = Sys_Microseconds();
+		if( t1 >= t0 )
+		{
+			totalDrainUs += ( t1 - t0 );
+		}
+		++drainTicks;
+	};
+
+	const int hzScale = Max( 1, idMath::Ftoi( ( com_engineHz_latched + 30.0f ) / 60.0f ) );
+	const int phaseATicks = 180 * hzScale;
+	const int phaseBTicks = 480 * hzScale;
+
+	// Phase A: initial settling (up to 3.0 s simulated time).
+	int quietStreak = 0;
+	for( int tick = 0; tick < phaseATicks; ++tick )
+	{
+		SJ_BeginRigidTick( 1.0f );
+		SJ_RunRigidTick();
+
+		sjStepTiming_t timing = {};
+		SJ_GetLastStepTiming( timing );
+		if( quietStreak == 0 )
+		{
+			phaseAStepSamples.Append( timing.stepUs );
+			phaseARelinkSamples.Append( timing.relinkUs );
+		}
+
+		measureDrain();
+
+		const int evDelta = idEvent::NumAllocated() - eventsBefore;
+		if( evDelta > maxEventDelta )
+		{
+			maxEventDelta = evDelta;
+		}
+
+		if( timing.awake == 0 && gameLocal.obsDirtyQueues[gameLocal.obsDirtyActive].Num() == 0 )
+		{
+			if( ++quietStreak >= 2 )
+			{
+				break;
+			}
+		}
+		else
+		{
+			quietStreak = 0;
+		}
+	}
+
+	// Phase B: deterministic radial blast kick + re-settle (up to 300 tics until awake == 0).
+	for( int i = 0; i < spawned.Num(); ++i )
+	{
+		idEntity* ent = spawned[i].GetEntity();
+		if( ent == NULL || ent->GetPhysics() == NULL )
+		{
+			continue;
+		}
+		const idVec3 org = ent->GetPhysics()->GetOrigin();
+		idVec3 dir = org - centroid;
+		dir.z = 0.0f;
+		if( dir.Normalize() <= 1.0e-4f )
+		{
+			const float ang = float( i ) * ( idMath::TWO_PI / float( count ) );
+			dir.Set( idMath::Cos( ang ), idMath::Sin( ang ), 0.0f );
+		}
+		dir.z = 0.45f;
+		dir.Normalize();
+		const float speed = 70.0f + float( i % 7 ) * 10.0f;
+		ent->GetPhysics()->ApplyImpulse( 0, org, dir * ( ent->GetPhysics()->GetMass() * speed ) );
+	}
+
+	quietStreak = 0;
+	for( int tick = 0; tick < phaseBTicks; ++tick )
+	{
+		SJ_BeginRigidTick( 1.0f );
+		SJ_RunRigidTick();
+
+		sjStepTiming_t timing = {};
+		SJ_GetLastStepTiming( timing );
+		if( quietStreak == 0 )
+		{
+			settleStepSamples.Append( timing.stepUs );
+			settleRelinkSamples.Append( timing.relinkUs );
+		}
+
+		measureDrain();
+
+		const int evDelta = idEvent::NumAllocated() - eventsBefore;
+		if( evDelta > maxEventDelta )
+		{
+			maxEventDelta = evDelta;
+		}
+
+		if( timing.awake == 0 && gameLocal.obsDirtyQueues[gameLocal.obsDirtyActive].Num() == 0 )
+		{
+			if( ++quietStreak >= 2 )
+			{
+				break;
+			}
+		}
+		else
+		{
+			quietStreak = 0;
+		}
+	}
+
+	// Drain any remaining dirty obstacles before measuring steady-state idle ticks.
+	for( int k = 0; k < 64 && gameLocal.obsDirtyQueues[gameLocal.obsDirtyActive].Num() > 0; ++k )
+	{
+		measureDrain();
+	}
+
+	// Phase C: idle check (30 tics after sleep).
+	unsigned awakeEnd = 0;
+	unsigned maxIdleAwake = 0;
+	for( int tick = 0; tick < 30; ++tick )
+	{
+		SJ_BeginRigidTick( 1.0f );
+		SJ_RunRigidTick();
+
+		sjStepTiming_t timing = {};
+		SJ_GetLastStepTiming( timing );
+		idleStepSamples.Append( timing.stepUs );
+		awakeEnd = timing.awake;
+		if( timing.awake > maxIdleAwake )
+		{
+			maxIdleAwake = timing.awake;
+		}
+
+		measureDrain();
+
+		const int evDelta = idEvent::NumAllocated() - eventsBefore;
+		if( evDelta > maxEventDelta )
+		{
+			maxEventDelta = evDelta;
+		}
+	}
+
+	const int eventsAfter = idEvent::NumAllocated();
+
+	// Phase D: cleanup & ghost obstacle / rigid count verification.
+	for( int i = 0; i < spawned.Num(); ++i )
+	{
+		idEntity* e = spawned[i].GetEntity();
+		if( e != NULL )
+		{
+			e->PostEventMS( &EV_Remove, 0 );
+		}
+	}
+	idEvent::ServiceEvents();
+	SJ_FlushClips();
+	for( int k = 0; k < 64 && gameLocal.obsDirtyQueues[gameLocal.obsDirtyActive].Num() > 0; ++k )
+	{
+		gameLocal.DrainDynamicObstacleQueue();
+	}
+	gameLocal.DrainDynamicObstacleQueue();
+
+	int ghostObstacles = 0;
+	for( int i = 0; i < spawnedEntNums.Num(); ++i )
+	{
+		const int entNum = spawnedEntNums[i];
+		if( entNum < 0 || entNum >= MAX_GENTITIES )
+		{
+			continue;
+		}
+		const aiDynObstacleTrack_t& tr = gameLocal.obsTrack[entNum];
+		if( tr.state != OBS_STATE_NONE || tr.gridSlot >= 0 || tr.aasHandle >= 0 )
+		{
+			++ghostObstacles;
+		}
+	}
+	for( int s = 0; s < gameLocal.aiPropObstacles.Num(); ++s )
+	{
+		if( !gameLocal.aiPropObstacles[s].active )
+		{
+			continue;
+		}
+		if( spawnedEntNums.Find( gameLocal.aiPropObstacles[s].entityNumber ) != NULL )
+		{
+			++ghostObstacles;
+		}
+	}
+
+	sjStepTiming_t postTiming = {};
+	SJ_GetLastStepTiming( postTiming );
+
+	if( !savedDynObs )
+	{
+		ai_dynObstacles.SetBool( false );
+		gameLocal.RebuildObstacleOverlay();
+	}
+
+	auto percentile = []( idList<double>& vals, double q ) -> double
+	{
+		if( vals.Num() == 0 )
+		{
+			return 0.0;
+		}
+		std::sort( vals.Ptr(), vals.Ptr() + vals.Num() );
+		const int idx = idMath::ClampInt( 0, vals.Num() - 1, int( q * double( vals.Num() - 1 ) + 0.5 ) );
+		return vals[idx];
+	};
+
+	idList<double>& stepMetrics = ( settleStepSamples.Num() > 0 ) ? settleStepSamples : phaseAStepSamples;
+	idList<double>& relinkMetrics = ( settleRelinkSamples.Num() > 0 ) ? settleRelinkSamples : phaseARelinkSamples;
+	const double settleP50 = percentile( stepMetrics, 0.50 );
+	const double settleP99 = percentile( stepMetrics, 0.99 );
+	const double relinkP50 = percentile( relinkMetrics, 0.50 );
+	const double idleP50 = percentile( idleStepSamples, 0.50 );
+	const double avgDrainUs = ( drainTicks > 0 ) ? ( double( totalDrainUs ) / double( drainTicks ) ) : 0.0;
+
+	const bool ok = ( sjActiveCount == count ) &&
+		( maxEventDelta == 0 ) &&
+		( eventsAfter == eventsBefore ) &&
+		( maxIdleAwake == 0 ) &&
+		( awakeEnd == 0 ) &&
+		( ghostObstacles == 0 ) &&
+		( postTiming.rigids == preRigids );
+
+	gameLocal.Printf( "sj_scaleTest: %s count=%d spawned=%d settle_p50=%.1f us settle_p99=%.1f us relink_p50=%.1f us idle=%.1f us awake_end=%u drain_avg=%.1f us ghost=%d\n",
+		ok ? "PASS" : "FAIL",
+		count, sjActiveCount, settleP50, settleP99, relinkP50, idleP50, awakeEnd, avgDrainUs, ghostObstacles );
+}
+
+/*
+==================
+Cmd_AISpawnHorde_f
+
+ai_spawnHorde <count> [spacing] [classname] [team] [allowDormant]
+Spawns up to 512 idAI across clear floor-backed reachable spots around the player,
+activates each AI cleanly, and issues deterministic spread MoveToPosition orders.
+==================
+*/
+void Cmd_AISpawnHorde_f( const idCmdArgs& args )
+{
+	idPlayer* localPlayer = gameLocal.GetLocalPlayer();
+	if( !gameLocal.CheatsOk( false ) || common->IsClient() || localPlayer == NULL )
+	{
+		if( common->IsClient() )
+		{
+			gameLocal.Printf( "ai_spawnHorde: host only\n" );
+		}
+		return;
+	}
+	if( args.Argc() < 2 )
+	{
+		gameLocal.Printf( "usage: ai_spawnHorde <count> [spacing] [classname] [team] [allowDormant]\n" );
+		return;
+	}
+
+	const int maxFree = MAX_GENTITIES - gameLocal.num_entities - 64;
+	if( maxFree < 1 )
+	{
+		gameLocal.Printf( "ai_spawnHorde: no free entity slots (%d/%d used)\n", gameLocal.num_entities, MAX_GENTITIES );
+		return;
+	}
+
+	const int maxCount = Min( 512, maxFree );
+	const int count = idMath::ClampInt( 1, maxCount, atoi( args.Argv( 1 ) ) );
+	float spacing = ( args.Argc() > 2 ) ? float( atof( args.Argv( 2 ) ) ) : 96.0f;
+	if( spacing < 32.0f )
+	{
+		spacing = 32.0f;
+	}
+	const char* classname = ( args.Argc() > 3 && args.Argv( 3 )[0] != '\0' ) ? args.Argv( 3 ) : "monster_zombie_maint";
+	const int team = ( args.Argc() > 4 ) ? atoi( args.Argv( 4 ) ) : 0;
+	const int allowDormant = ( args.Argc() > 5 ) ? atoi( args.Argv( 5 ) ) : 0;
+	const int neverDormant = ( allowDormant == 0 ) ? 1 : 0;
+
+	const idDeclEntityDef* def = gameLocal.FindEntityDef( classname, false );
+	if( def == NULL )
+	{
+		gameLocal.Printf( "ai_spawnHorde: unknown entityDef '%s'\n", classname );
+		return;
+	}
+
+	const idAAS* aas = gameLocal.GetAAS( def->dict.GetString( "use_aas" ) );
+	if( aas == NULL && gameLocal.NumAAS() > 0 )
+	{
+		aas = gameLocal.GetAAS( 0 );
+	}
+
+	const idBounds monsterBounds = ( aas != NULL && aas->GetSettings() != NULL )
+		? aas->GetSettings()->boundingBoxes[0]
+		: idBounds( idVec3( -24.0f, -24.0f, 0.0f ), idVec3( 24.0f, 24.0f, 72.0f ) );
+
+	const idVec3 playerOrg = localPlayer->GetPhysics()->GetOrigin();
+	const idBounds playerBounds = localPlayer->GetPhysics()->GetAbsBounds().Expand( 16.0f );
+	const idBounds& wb = gameLocal.clip.GetWorldBounds();
+
+	idList<idVec3> floorSpots;
+	floorSpots.SetGranularity( count );
+
+	auto tryAddSpot = [&]( const idVec3& probeOrg, float minSep ) -> bool
+	{
+		const idVec3 top( probeOrg.x, probeOrg.y, probeOrg.z + 64.0f );
+		if( !wb.ContainsPoint( top ) )
+		{
+			return false;
+		}
+		trace_t tr;
+		gameLocal.clip.TracePoint( tr, top, idVec3( probeOrg.x, probeOrg.y, probeOrg.z - 1024.0f ), MASK_MONSTERSOLID, localPlayer );
+		if( tr.fraction <= 0.0f || tr.fraction >= 1.0f || tr.c.normal.z < 0.7f )
+		{
+			return false;
+		}
+		const idVec3 spot = tr.endpos;
+		if( aas != NULL && aas->PointReachableAreaNum( spot, monsterBounds, AREA_REACHABLE_WALK ) == 0 )
+		{
+			return false;
+		}
+		idBounds spotBounds = monsterBounds;
+		spotBounds.TranslateSelf( spot );
+		if( spotBounds.IntersectsBounds( playerBounds ) || ( spot - playerOrg ).LengthSqr() < 64.0f * 64.0f )
+		{
+			return false;
+		}
+		const float minSepSqr = minSep * minSep;
+		for( int j = 0; j < floorSpots.Num(); ++j )
+		{
+			const idVec3 d = spot - floorSpots[j];
+			if( idMath::Fabs( d.z ) < 80.0f && ( d.x * d.x + d.y * d.y ) < minSepSqr )
+			{
+				return false;
+			}
+		}
+		trace_t boxTr;
+		gameLocal.clip.TraceBounds( boxTr, spot + idVec3( 0.0f, 0.0f, 2.0f ), spot + idVec3( 0.0f, 0.0f, 4.0f ),
+			monsterBounds, MASK_MONSTERSOLID, localPlayer );
+		if( boxTr.fraction < 1.0f )
+		{
+			return false;
+		}
+		floorSpots.Append( spot );
+		return true;
+	};
+
+	auto searchGridAndAAS = [&]( float step, float minSep, float maxRadius )
+	{
+		const int maxRing = idMath::ClampInt( 1, 24, int( maxRadius / step ) );
+		for( int ring = 1; ring <= maxRing && floorSpots.Num() < count; ++ring )
+		{
+			for( int gx = -ring; gx <= ring && floorSpots.Num() < count; ++gx )
+			{
+				for( int gy = -ring; gy <= ring && floorSpots.Num() < count; ++gy )
+				{
+					if( abs( gx ) != ring && abs( gy ) != ring )
+					{
+						continue;
+					}
+					const idVec3 probe( playerOrg.x + float( gx ) * step, playerOrg.y + float( gy ) * step, playerOrg.z );
+					if( ( probe - playerOrg ).LengthSqr() > maxRadius * maxRadius )
+					{
+						continue;
+					}
+					tryAddSpot( probe, minSep );
+				}
+			}
+		}
+
+		if( floorSpots.Num() < count && aas != NULL )
+		{
+			const idAASLocal* aasLocal = static_cast<const idAASLocal*>( aas );
+			const idAASFile* aasFile = ( aasLocal != NULL ) ? aasLocal->GetFile() : NULL;
+			if( aasFile != NULL )
+			{
+				struct areaCand_t
+				{
+					int areaNum;
+					float distSqr;
+				};
+				idList<areaCand_t> areaCands;
+				const int numAreas = aasFile->GetNumAreas();
+				const float maxRadSqr = maxRadius * maxRadius;
+				for( int a = 1; a < numAreas; ++a )
+				{
+					const aasArea_t& area = aasFile->GetArea( a );
+					if( !( area.flags & AREA_FLOOR ) )
+					{
+						continue;
+					}
+					const float distSqr = ( area.center - playerOrg ).LengthSqr();
+					if( distSqr > maxRadSqr )
+					{
+						continue;
+					}
+					areaCand_t c;
+					c.areaNum = a;
+					c.distSqr = distSqr;
+					areaCands.Append( c );
+				}
+				if( areaCands.Num() > 1 )
+				{
+					std::sort( areaCands.Ptr(), areaCands.Ptr() + areaCands.Num(),
+						[]( const areaCand_t& lhs, const areaCand_t& rhs )
+						{
+							if( lhs.distSqr != rhs.distSqr ) return lhs.distSqr < rhs.distSqr;
+							return lhs.areaNum < rhs.areaNum;
+						} );
+				}
+				for( int c = 0; c < areaCands.Num() && floorSpots.Num() < count; ++c )
+				{
+					const aasArea_t& area = aasFile->GetArea( areaCands[c].areaNum );
+					tryAddSpot( area.center, minSep );
+					if( floorSpots.Num() < count )
+					{
+						const float minX = area.bounds[0].x + 24.0f;
+						const float maxX = area.bounds[1].x - 24.0f;
+						const float minY = area.bounds[0].y + 24.0f;
+						const float maxY = area.bounds[1].y - 24.0f;
+						for( float sx = minX; sx <= maxX && floorSpots.Num() < count; sx += step )
+						{
+							for( float sy = minY; sy <= maxY && floorSpots.Num() < count; sy += step )
+							{
+								tryAddSpot( idVec3( sx, sy, area.center.z ), minSep );
+							}
+						}
+					}
+				}
+			}
+		}
+	};
+
+	// First pass at requested spacing up to 8192 u radius.
+	searchGridAndAAS( spacing, spacing * 0.85f, 8192.0f );
+
+	// Tighter fallback pass if room/map footprint couldn't fit count at full spacing.
+	if( floorSpots.Num() < count && spacing > 52.0f )
+	{
+		searchGridAndAAS( 52.0f, 48.0f, 8192.0f );
+	}
+
+	// Continue numbering after highest existing horde_<n>.
+	int nextId = 1;
+	for( int i = 0; i < gameLocal.num_entities; ++i )
+	{
+		const idEntity* ent = gameLocal.entities[i];
+		if( ent != NULL && ent->name.Cmpn( "horde_", 6 ) == 0 )
+		{
+			const int n = atoi( ent->name.c_str() + 6 );
+			if( n >= nextId )
+			{
+				nextId = n + 1;
+			}
+		}
+	}
+
+	idList<idAI*> spawnedAI;
+	idList<int> spawnedSpotIdx;
+	spawnedAI.SetGranularity( Max( 1, floorSpots.Num() ) );
+	spawnedSpotIdx.SetGranularity( Max( 1, floorSpots.Num() ) );
+
+	const int numSpots = floorSpots.Num();
+	for( int i = 0; i < numSpots && spawnedAI.Num() < count; ++i )
+	{
+		const idVec3& org = floorSpots[i];
+		idDict dict;
+		dict.Set( "classname", classname );
+		dict.Set( "origin", org.ToString() );
+		dict.Set( "angle", va( "%f", ( playerOrg - org ).ToYaw() ) );
+		dict.Set( "name", va( "horde_%d", nextId ) );
+		dict.Set( "team", va( "%d", team ) );
+		dict.Set( "neverDormant", neverDormant ? "1" : "0" );
+
+		idEntity* ent = NULL;
+		if( !gameLocal.SpawnEntityDef( dict, &ent ) || ent == NULL )
+		{
+			continue;
+		}
+		if( !ent->IsType( idAI::Type ) )
+		{
+			delete ent;
+			continue;
+		}
+		idAI* ai = static_cast<idAI*>( ent );
+		ai->ProcessEvent( &EV_Activate, ai );
+		spawnedAI.Append( ai );
+		spawnedSpotIdx.Append( i );
+		++nextId;
+	}
+
+	// Issue deterministic spread MoveToPosition orders across collected floor spots.
+	if( numSpots > 0 )
+	{
+		const int halfOffset = Max( 1, numSpots / 2 );
+		for( int i = 0; i < spawnedAI.Num(); ++i )
+		{
+			const int goalIdx = ( spawnedSpotIdx[i] + halfOffset ) % numSpots;
+			idVec3 goalPos = floorSpots[goalIdx];
+			spawnedAI[i]->ProcessEvent( &AI_MoveToPosition, goalPos );
+			spawnedAI[i]->PostEventMS( &AI_MoveToPosition, 250, goalPos );
+		}
+	}
+
+	gameLocal.Printf( "ai_spawnHorde: spawned %d/%d %s (team=%d, neverDormant=%d, aas=%d)\n",
+		spawnedAI.Num(), count, classname, team, neverDormant, ( aas != NULL ) ? 1 : 0 );
+}
+
+/*
+==================
+AD9_ReadProcessMemoryMiB
+==================
+*/
+static void AD9_ReadProcessMemoryMiB( double& outRssMiB, double& outHwmMiB )
+{
+	outRssMiB = 0.0;
+	outHwmMiB = 0.0;
+#if defined(__linux__)
+	if( FILE* f = fopen( "/proc/self/status", "r" ) )
+	{
+		char line[256];
+		unsigned long long rssKiB = 0;
+		unsigned long long hwmKiB = 0;
+		while( fgets( line, sizeof( line ), f ) != NULL )
+		{
+			unsigned long long val = 0;
+			if( idStr::Cmpn( line, "VmRSS:", 6 ) == 0 && sscanf( line + 6, "%llu", &val ) == 1 )
+			{
+				rssKiB = val;
+			}
+			else if( idStr::Cmpn( line, "VmHWM:", 6 ) == 0 && sscanf( line + 6, "%llu", &val ) == 1 )
+			{
+				hwmKiB = val;
+			}
+		}
+		fclose( f );
+		outRssMiB = double( rssKiB ) / 1024.0;
+		outHwmMiB = double( hwmKiB ) / 1024.0;
+	}
+#elif defined(_WIN32)
+	PROCESS_MEMORY_COUNTERS pmc;
+	memset( &pmc, 0, sizeof( pmc ) );
+	pmc.cb = sizeof( pmc );
+	if( GetProcessMemoryInfo( GetCurrentProcess(), &pmc, sizeof( pmc ) ) )
+	{
+		outRssMiB = double( pmc.WorkingSetSize ) / ( 1024.0 * 1024.0 );
+		outHwmMiB = double( pmc.PeakWorkingSetSize ) / ( 1024.0 * 1024.0 );
+	}
+#endif
+}
+
+/*
+==================
+Cmd_AD9MemReport_f
+
+Gate AD9-3 / OD-8 process memory, AAS footprint, entity/AI census, and sunkJolt timing report.
+==================
+*/
+void Cmd_AD9MemReport_f( const idCmdArgs& args )
+{
+	double rssMiB = 0.0;
+	double hwmMiB = 0.0;
+	AD9_ReadProcessMemoryMiB( rssMiB, hwmMiB );
+
+	int aasHulls = 0;
+	uint64 totalAasBytes = 0;
+	for( int i = 0; i < gameLocal.NumAAS(); ++i )
+	{
+		const idAAS* aas = gameLocal.GetAAS( i );
+		if( aas == NULL )
+		{
+			continue;
+		}
+		const idAASLocal* aasLocal = static_cast<const idAASLocal*>( aas );
+		const idAASFile* file = aasLocal->GetFile();
+		if( file != NULL )
+		{
+			++aasHulls;
+			const int memSize = file->MemorySize();
+			if( memSize > 0 )
+			{
+				totalAasBytes += uint64( memSize );
+			}
+		}
+	}
+	const double aasMiB = double( totalAasBytes ) / ( 1024.0 * 1024.0 );
+
+	int totalEntities = 0;
+	int aiTotal = 0;
+	int aiAwake = 0;
+	int aiDormant = 0;
+	for( int i = 0; i < gameLocal.num_entities; ++i )
+	{
+		const idEntity* ent = gameLocal.entities[i];
+		if( ent == NULL )
+		{
+			continue;
+		}
+		++totalEntities;
+		if( ent->IsType( idAI::Type ) )
+		{
+			++aiTotal;
+			if( ent->fl.isDormant )
+			{
+				++aiDormant;
+			}
+			else
+			{
+				++aiAwake;
+			}
+		}
+	}
+
+	int activeEntities = 0;
+	for( const idEntity* check = gameLocal.activeEntities.Next(); check != NULL; check = check->activeNode.Next() )
+	{
+		++activeEntities;
+	}
+
+	sjStepTiming_t sj = {};
+	SJ_GetLastStepTiming( sj );
+
+	const bool od8Triggered = ( aasMiB > 1536.0 ) || ( rssMiB > 12288.0 );
+
+	gameLocal.Printf( "ad9MemReport: VmRSS=%.2f MiB VmHWM=%.2f MiB (limit 16384 MiB, OD-8 RSS trigger 12288 MiB)\n",
+		rssMiB, hwmMiB );
+	gameLocal.Printf( "ad9MemReport: AAS hulls=%d totalFileBytes=%.2f MiB (OD-8 AAS trigger 1536 MiB)\n",
+		aasHulls, aasMiB );
+	gameLocal.Printf( "ad9MemReport: entities=%d active=%d ai_total=%d ai_awake=%d ai_dormant=%d\n",
+		totalEntities, activeEntities, aiTotal, aiAwake, aiDormant );
+	gameLocal.Printf( "ad9MemReport: sunkJolt rigids=%u awake=%u lastStep=%.1f us lastRelink=%.1f us (%u)\n",
+		sj.rigids, sj.awake, sj.stepUs, sj.relinkUs, sj.relinked );
+	gameLocal.Printf( "ad9MemReport: OD-8 VERDICT: %s\n",
+		od8Triggered ? "TRIGGERED" : "NO-GO (keep .baas v1)" );
+}
