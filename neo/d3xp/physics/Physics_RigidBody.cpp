@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "../Game_local.h"
+#include "Physics_SJWorld.h"
 
 CLASS_DECLARATION( idPhysics_Base, idPhysics_RigidBody )
 END_CLASS
@@ -578,8 +579,22 @@ idPhysics_RigidBody::Save
 void idPhysics_RigidBody::Save( idSaveGame* savefile ) const
 {
 
-	idPhysics_RigidBody_SavePState( savefile, current );
-	idPhysics_RigidBody_SavePState( savefile, saved );
+	// Legacy loads use the original inverse inertia scale. Project world
+	// spin into that representation without changing the live solver state.
+	if( sjBody )
+	{
+		rigidBodyPState_t image = current;
+		image.i.angularMomentum *= 6.0f;
+		idPhysics_RigidBody_SavePState( savefile, image );
+		image = saved;
+		image.i.angularMomentum *= 6.0f;
+		idPhysics_RigidBody_SavePState( savefile, image );
+	}
+	else
+	{
+		idPhysics_RigidBody_SavePState( savefile, current );
+		idPhysics_RigidBody_SavePState( savefile, saved );
+	}
 
 	savefile->WriteFloat( linearFriction );
 	savefile->WriteFloat( angularFriction );
@@ -610,6 +625,7 @@ idPhysics_RigidBody::Restore
 void idPhysics_RigidBody::Restore( idRestoreGame* savefile )
 {
 
+	sjBody = false;
 	idPhysics_RigidBody_RestorePState( savefile, current );
 	idPhysics_RigidBody_RestorePState( savefile, saved );
 
@@ -661,6 +677,12 @@ void idPhysics_RigidBody::SetClipModel( idClipModel* model, const float density,
 	// get mass properties from the trace model
 	clipModel->GetMassProperties( density, mass, centerOfMass, inertiaTensor );
 
+	// Test the unmodified trace tensor. The legacy one-sided cap below
+	// can turn a symmetric tensor into a non-symmetric one.
+	sjBody = ( self->IsType( idMoveable::Type ) || self->IsType( idSecurityCamera::Type ) ) &&
+		SJ_PrepareRigid( *this );
+	sjChanges = SJ_POSE | SJ_VELOCITY | SJ_SLEEP;
+
 	// check whether or not the clip model has valid mass properties
 	if( mass <= 0.0f || IEEE_FLT_IS_NAN( mass ) )
 	{
@@ -678,7 +700,7 @@ void idPhysics_RigidBody::SetClipModel( idClipModel* model, const float density,
 	inertiaScale[1][1] = inertiaTensor[1][1] / inertiaTensor[minIndex][minIndex];
 	inertiaScale[2][2] = inertiaTensor[2][2] / inertiaTensor[minIndex][minIndex];
 
-	if( inertiaScale[0][0] > MAX_INERTIA_SCALE || inertiaScale[1][1] > MAX_INERTIA_SCALE || inertiaScale[2][2] > MAX_INERTIA_SCALE )
+	if( !sjBody && ( inertiaScale[0][0] > MAX_INERTIA_SCALE || inertiaScale[1][1] > MAX_INERTIA_SCALE || inertiaScale[2][2] > MAX_INERTIA_SCALE ) )
 	{
 		gameLocal.DWarning( "idPhysics_RigidBody::SetClipModel: unbalanced inertia tensor for entity '%s' type '%s'",
 							self->name.c_str(), self->GetType()->classname );
@@ -727,6 +749,7 @@ void idPhysics_RigidBody::SetMass( float mass, int id )
 	inverseInertiaTensor = inertiaTensor.Inverse() * ( 1.0f / 6.0f );
 	this->mass = mass;
 	inverseMass = 1.0f / mass;
+	SJChanged( SJ_VELOCITY );
 }
 
 /*
@@ -737,6 +760,34 @@ idPhysics_RigidBody::GetMass
 float idPhysics_RigidBody::GetMass( int id ) const
 {
 	return mass;
+}
+
+// The stock integrator stores one sixth of the physical inverse.
+idVec3 idPhysics_RigidBody::SJAngularMomentum( const idVec3& velocity ) const
+{
+	return ( current.i.orientation.Transpose() * inertiaTensor * current.i.orientation ) * velocity;
+}
+
+void idPhysics_RigidBody::SJChanged( int changes )
+{
+	if( sjBody )
+	{
+		sjChanges |= changes;
+		SJ_EntityClipsChanged( self );
+	}
+}
+
+void idPhysics_RigidBody::SetClipMask( int mask, int id )
+{
+	idPhysics_Base::SetClipMask( mask, id );
+	SJChanged( 0 );
+}
+
+void idPhysics_RigidBody::SetGravity( const idVec3& newGravity )
+{
+	const bool changed = sjBody && newGravity != gravityVector;
+	idPhysics_Base::SetGravity( newGravity );
+	if( changed && !hasMaster ) Activate();
 }
 
 /*
@@ -778,18 +829,24 @@ idPhysics_RigidBody::Rest
 */
 void idPhysics_RigidBody::Rest()
 {
+	if( sjBody )
+	{
+		current.externalForce.Zero();
+		current.externalTorque.Zero();
+		SJChanged( SJ_SLEEP | SJ_VELOCITY );
+	}
 	current.atRest = gameLocal.time;
 	current.i.linearMomentum.Zero();
 	current.i.angularMomentum.Zero();
 	self->BecomeInactive( TH_PHYSICS );
-	// WP-AD5: notify dynamic obstacle overlay on rest transitions (filtered to idMoveable)
+	// WP-AD5 / WP-AD9: notify dynamic obstacle overlay on rest transitions (filtered to idMoveable)
 	if( self != NULL && self->IsType( idMoveable::Type ) )
 	{
 		if( IsOutsideWorld() || hasMaster )
 		{
 			gameLocal.NotifyObstacleRemove( self );
 		}
-		else
+		else if( !sjBody )
 		{
 			gameLocal.NotifyObstacleSleep( self );
 		}
@@ -805,6 +862,7 @@ void idPhysics_RigidBody::DropToFloor()
 {
 	dropToFloor = true;
 	testSolid = true;
+	SJChanged( SJ_POSE );
 }
 
 /*
@@ -815,6 +873,8 @@ idPhysics_RigidBody::NoContact
 void idPhysics_RigidBody::NoContact()
 {
 	noContact = true;
+	if( sjBody ) ClearContacts();
+	SJChanged( 0 );
 }
 
 /*
@@ -825,10 +885,11 @@ idPhysics_RigidBody::Activate
 void idPhysics_RigidBody::Activate()
 {
 	const bool wasAtRest = ( current.atRest >= 0 );
+	SJChanged( SJ_SLEEP );
 	current.atRest = -1;
 	self->BecomeActive( TH_PHYSICS );
-	// WP-AD5: notify dynamic obstacle overlay only on rest->awake transitions (filtered to idMoveable)
-	if( wasAtRest && self != NULL && self->IsType( idMoveable::Type ) )
+	// WP-AD5 / WP-AD9: notify dynamic obstacle overlay only on rest->awake transitions (filtered to idMoveable)
+	if( !sjBody && wasAtRest && self != NULL && self->IsType( idMoveable::Type ) )
 	{
 		gameLocal.NotifyObstacleWake( self );
 	}
@@ -854,6 +915,7 @@ idPhysics_RigidBody::EnableImpact
 void idPhysics_RigidBody::EnableImpact()
 {
 	noImpact = false;
+	SJChanged( 0 );
 }
 
 /*
@@ -864,6 +926,7 @@ idPhysics_RigidBody::DisableImpact
 void idPhysics_RigidBody::DisableImpact()
 {
 	noImpact = true;
+	SJChanged( 0 );
 }
 
 /*
@@ -930,6 +993,8 @@ bool idPhysics_RigidBody::Evaluate( int timeStepMSec, int endTimeMSec )
 	timeStep = MS2SEC( timeStepMSec );
 	current.lastTimeStep = timeStep;
 
+	if( sjBody && timeStepMSec <= 0 ) return false;
+	if( sjBody && hasMaster ) timeStep = 1.0f / com_engineHz_latched;
 	if( hasMaster )
 	{
 		oldOrigin = current.i.position;
@@ -945,8 +1010,18 @@ bool idPhysics_RigidBody::Evaluate( int timeStepMSec, int endTimeMSec )
 			current.i.orientation = current.localAxis;
 		}
 		clipModel->Link( gameLocal.clip, self, clipModel->GetId(), current.i.position, current.i.orientation );
-		current.i.linearMomentum = mass * ( ( current.i.position - oldOrigin ) / timeStep );
-		current.i.angularMomentum = inertiaTensor * ( ( current.i.orientation * oldAxis.Transpose() ).ToAngularVelocity() / timeStep );
+		if( sjBody )
+		{
+			const idVec3 delta = current.i.position - oldOrigin + centerOfMass * current.i.orientation - centerOfMass * oldAxis;
+			current.i.linearMomentum = mass * ( delta / timeStep );
+			current.i.angularMomentum = SJAngularMomentum( -( oldAxis.Transpose() * current.i.orientation ).ToAngularVelocity() / timeStep );
+			clipModel->MarkKinematicMove( oldOrigin, oldAxis );
+		}
+		else
+		{
+			current.i.linearMomentum = mass * ( ( current.i.position - oldOrigin ) / timeStep );
+			current.i.angularMomentum = inertiaTensor * ( ( current.i.orientation * oldAxis.Transpose() ).ToAngularVelocity() / timeStep );
+		}
 		current.externalForce.Zero();
 		current.externalTorque.Zero();
 
@@ -963,10 +1038,25 @@ bool idPhysics_RigidBody::Evaluate( int timeStepMSec, int endTimeMSec )
 	// if putting the body to rest
 	if( dropToFloor )
 	{
+		// Placement is a sweep along gravity. An earlier launch must
+		// not turn its contact query into an upward search.
+		if( sjBody )
+		{
+			current.i.linearMomentum.Zero();
+			current.i.angularMomentum.Zero();
+		}
 		DropToFloorAndRest();
 		current.externalForce.Zero();
 		current.externalTorque.Zero();
 		return true;
+	}
+
+	// RunPhysics temporarily disables the whole team during Evaluate.
+	// Only the post-Think intake sees the final collision participation.
+	if( sjBody && self->GetPhysics() == this )
+	{
+		DebugDraw();
+		return false;
 	}
 
 #ifdef RB_TIMINGS
@@ -1176,12 +1266,19 @@ void idPhysics_RigidBody::GetImpactInfo( const int id, const idVec3& point, impa
 
 	linearVelocity = inverseMass * current.i.linearMomentum;
 	inverseWorldInertiaTensor = current.i.orientation.Transpose() * inverseInertiaTensor * current.i.orientation;
+	if( sjBody ) inverseWorldInertiaTensor *= 6.0f;
 	angularVelocity = inverseWorldInertiaTensor * current.i.angularMomentum;
 
-	info->invMass = inverseMass;
-	info->invInertiaTensor = inverseWorldInertiaTensor;
+	info->invMass = sjBody && hasMaster ? 0.0f : inverseMass;
+	info->invInertiaTensor = sjBody && hasMaster ? mat3_zero : inverseWorldInertiaTensor;
 	info->position = point - ( current.i.position + centerOfMass * current.i.orientation );
 	info->velocity = linearVelocity + angularVelocity.Cross( info->position );
+	if( sjBody && !hasMaster && SJ_RigidHeld( *self ) )
+	{
+		info->invMass = 0.0f;
+		info->invInertiaTensor.Zero();
+		info->velocity.Zero();
+	}
 }
 
 /*
@@ -1191,10 +1288,11 @@ idPhysics_RigidBody::ApplyImpulse
 */
 void idPhysics_RigidBody::ApplyImpulse( const int id, const idVec3& point, const idVec3& impulse )
 {
-	if( noImpact )
+	if( noImpact || ( sjBody && hasMaster ) )
 	{
 		return;
 	}
+	if( sjBody ) sjChanges |= SJ_VELOCITY;
 	current.i.linearMomentum += impulse;
 	current.i.angularMomentum += ( point - ( current.i.position + centerOfMass * current.i.orientation ) ).Cross( impulse );
 	Activate();
@@ -1207,7 +1305,7 @@ idPhysics_RigidBody::AddForce
 */
 void idPhysics_RigidBody::AddForce( const int id, const idVec3& point, const idVec3& force )
 {
-	if( noImpact )
+	if( noImpact || ( sjBody && hasMaster ) )
 	{
 		return;
 	}
@@ -1254,6 +1352,9 @@ idPhysics_RigidBody::SaveState
 void idPhysics_RigidBody::SaveState()
 {
 	saved = current;
+	sjSavedChanges = sjChanges;
+	sjSavedDrop = dropToFloor;
+	sjSavedSolid = testSolid;
 }
 
 /*
@@ -1264,6 +1365,14 @@ idPhysics_RigidBody::RestoreState
 void idPhysics_RigidBody::RestoreState()
 {
 	current = saved;
+	if( sjBody )
+	{
+		sjChanges = sjSavedChanges;
+		dropToFloor = sjSavedDrop;
+		testSolid = sjSavedSolid;
+		if( current.atRest < 0 ) self->BecomeActive( TH_PHYSICS );
+		else self->BecomeInactive( TH_PHYSICS );
+	}
 
 	clipModel->Link( gameLocal.clip, self, clipModel->GetId(), current.i.position, current.i.orientation );
 
@@ -1280,6 +1389,7 @@ void idPhysics_RigidBody::SetOrigin( const idVec3& newOrigin, int id )
 	idVec3 masterOrigin;
 	idMat3 masterAxis;
 
+	if( sjBody ) sjChanges |= SJ_POSE;
 	current.localOrigin = newOrigin;
 	if( hasMaster )
 	{
@@ -1293,8 +1403,8 @@ void idPhysics_RigidBody::SetOrigin( const idVec3& newOrigin, int id )
 
 	clipModel->Link( gameLocal.clip, self, clipModel->GetId(), current.i.position, clipModel->GetAxis() );
 
-	// WP-AD5: when already awake inside the deadband, Activate() below will not re-notify; ensure SetOrigin teleports always re-check
-	if( current.atRest < 0 && self != NULL && self->IsType( idMoveable::Type ) )
+	// WP-AD5 / WP-AD9: when already awake inside the deadband, Activate() below will not re-notify; ensure SetOrigin teleports always re-check
+	if( !sjBody && current.atRest < 0 && self != NULL && self->IsType( idMoveable::Type ) )
 	{
 		gameLocal.NotifyObstacleWake( self );
 	}
@@ -1312,6 +1422,7 @@ void idPhysics_RigidBody::SetAxis( const idMat3& newAxis, int id )
 	idVec3 masterOrigin;
 	idMat3 masterAxis;
 
+	const idVec3 spin = sjBody ? GetAngularVelocity() : vec3_zero;
 	current.localAxis = newAxis;
 	if( hasMaster && isOrientated )
 	{
@@ -1323,7 +1434,53 @@ void idPhysics_RigidBody::SetAxis( const idMat3& newAxis, int id )
 		current.i.orientation = newAxis;
 	}
 
+	if( sjBody )
+	{
+		sjChanges |= SJ_POSE;
+		current.i.angularMomentum = SJAngularMomentum( spin );
+	}
 	clipModel->Link( gameLocal.clip, self, clipModel->GetId(), clipModel->GetOrigin(), current.i.orientation );
+
+	Activate();
+}
+
+/*
+================
+idPhysics_RigidBody::SetOriginAndAxis
+================
+*/
+void idPhysics_RigidBody::SetOriginAndAxis( const idVec3& newOrigin, const idMat3& newAxis, int id )
+{
+	idVec3 masterOrigin;
+	idMat3 masterAxis;
+
+	const idVec3 spin = sjBody ? GetAngularVelocity() : vec3_zero;
+	current.localOrigin = newOrigin;
+	current.localAxis = newAxis;
+	if( hasMaster )
+	{
+		self->GetMasterPosition( masterOrigin, masterAxis );
+		current.i.position = masterOrigin + newOrigin * masterAxis;
+		current.i.orientation = isOrientated ? ( newAxis * masterAxis ) : newAxis;
+	}
+	else
+	{
+		current.i.position = newOrigin;
+		current.i.orientation = newAxis;
+	}
+
+	if( sjBody )
+	{
+		sjChanges |= SJ_POSE;
+		current.i.angularMomentum = SJAngularMomentum( spin );
+	}
+	clipModel->Link( gameLocal.clip, self, clipModel->GetId(), current.i.position, current.i.orientation );
+
+	// WP-AD5 / WP-AD9: when already awake inside the deadband, Activate() below will not re-notify; ensure teleports always re-check
+	if( !sjBody && current.atRest < 0 && self != NULL && self->IsType( idMoveable::Type ) )
+	{
+		gameLocal.NotifyObstacleWake( self );
+	}
 
 	Activate();
 }
@@ -1336,8 +1493,19 @@ idPhysics::Move
 void idPhysics_RigidBody::Translate( const idVec3& translation, int id )
 {
 
-	current.localOrigin += translation;
+	if( sjBody ) sjChanges |= SJ_POSE;
 	current.i.position += translation;
+	if( sjBody && hasMaster )
+	{
+		idVec3 masterOrigin;
+		idMat3 masterAxis;
+		self->GetMasterPosition( masterOrigin, masterAxis );
+		current.localOrigin = ( current.i.position - masterOrigin ) * masterAxis.Transpose();
+	}
+	else
+	{
+		current.localOrigin += translation;
+	}
 
 	clipModel->Link( gameLocal.clip, self, clipModel->GetId(), current.i.position, clipModel->GetAxis() );
 
@@ -1354,13 +1522,20 @@ void idPhysics_RigidBody::Rotate( const idRotation& rotation, int id )
 	idVec3 masterOrigin;
 	idMat3 masterAxis;
 
+	const idVec3 spin = sjBody ? GetAngularVelocity() : vec3_zero;
 	current.i.orientation *= rotation.ToMat3();
+	if( sjBody )
+	{
+		sjChanges |= SJ_POSE;
+		current.i.angularMomentum = SJAngularMomentum( spin );
+	}
 	current.i.position *= rotation;
 
 	if( hasMaster )
 	{
 		self->GetMasterPosition( masterOrigin, masterAxis );
-		current.localAxis *= rotation.ToMat3();
+		if( sjBody ) current.localAxis = isOrientated ? current.i.orientation * masterAxis.Transpose() : current.i.orientation;
+		else current.localAxis *= rotation.ToMat3();
 		current.localOrigin = ( current.i.position - masterOrigin ) * masterAxis.Transpose();
 	}
 	else
@@ -1401,6 +1576,7 @@ idPhysics_RigidBody::SetLinearVelocity
 */
 void idPhysics_RigidBody::SetLinearVelocity( const idVec3& newLinearVelocity, int id )
 {
+	if( sjBody ) sjChanges |= SJ_VELOCITY;
 	current.i.linearMomentum = newLinearVelocity * mass;
 	Activate();
 }
@@ -1412,7 +1588,20 @@ idPhysics_RigidBody::SetAngularVelocity
 */
 void idPhysics_RigidBody::SetAngularVelocity( const idVec3& newAngularVelocity, int id )
 {
-	current.i.angularMomentum = newAngularVelocity * inertiaTensor;
+	if( sjBody ) sjChanges |= SJ_VELOCITY;
+	current.i.angularMomentum = sjBody ? SJAngularMomentum( newAngularVelocity ) : newAngularVelocity * inertiaTensor;
+	Activate();
+}
+
+/*
+================
+idPhysics_RigidBody::SetWorldAngularVelocity
+================
+*/
+void idPhysics_RigidBody::SetWorldAngularVelocity( const idVec3& newAngularVelocity )
+{
+	if( sjBody ) sjChanges |= SJ_VELOCITY;
+	current.i.angularMomentum = ( sjBody ? 1.0f : 6.0f ) * SJAngularMomentum( newAngularVelocity );
 	Activate();
 }
 
@@ -1439,6 +1628,7 @@ const idVec3& idPhysics_RigidBody::GetAngularVelocity( int id ) const
 	idMat3 inverseWorldInertiaTensor;
 
 	inverseWorldInertiaTensor = current.i.orientation.Transpose() * inverseInertiaTensor * current.i.orientation;
+	if( sjBody ) inverseWorldInertiaTensor *= 6.0f;
 	curAngularVelocity = inverseWorldInertiaTensor * current.i.angularMomentum;
 	return curAngularVelocity;
 }
@@ -1552,6 +1742,7 @@ bool idPhysics_RigidBody::EvaluateContacts()
 	int num;
 
 	ClearContacts();
+	if( sjBody && noContact ) return false;
 
 	contacts.SetNum( 10 );
 
@@ -1570,6 +1761,42 @@ bool idPhysics_RigidBody::EvaluateContacts()
 
 /*
 ================
+idPhysics_RigidBody::ActivateContactEntities
+================
+*/
+void idPhysics_RigidBody::ActivateContactEntities()
+{
+	if( !sjBody )
+	{
+		idPhysics_Base::ActivateContactEntities();
+		return;
+	}
+	for( int i = 0; i < contactEntities.Num(); i++ )
+	{
+		idEntity* ent = contactEntities[i].GetEntity();
+		if( ent )
+		{
+			idPhysics* phys = ent->GetPhysics();
+			if( phys != NULL && phys->IsType( idPhysics_RigidBody::Type ) )
+			{
+				const idPhysics_RigidBody* other = static_cast<const idPhysics_RigidBody*>( phys );
+				if( other->sjBody && !other->hasMaster && !other->dropToFloor &&
+					!( other->noImpact && other->IsAtRest() ) )
+				{
+					continue;
+				}
+			}
+			ent->ActivatePhysics( self );
+		}
+		else
+		{
+			contactEntities.RemoveIndex( i-- );
+		}
+	}
+}
+
+/*
+================
 idPhysics_RigidBody::SetPushed
 ================
 */
@@ -1577,7 +1804,8 @@ void idPhysics_RigidBody::SetPushed( int deltaTime )
 {
 	idRotation rotation;
 
-	rotation = ( saved.i.orientation * current.i.orientation ).ToRotation();
+	if( sjBody && deltaTime <= 0 ) return;
+	rotation = ( ( sjBody ? saved.i.orientation.Transpose() : saved.i.orientation ) * current.i.orientation ).ToRotation();
 
 	// velocity with which the af is pushed
 	current.pushVelocity.SubVec3( 0 ) += ( current.i.position - saved.i.position ) / ( deltaTime * idMath::M_MS2SEC );
@@ -1630,6 +1858,7 @@ void idPhysics_RigidBody::SetMaster( idEntity* master, const bool orientated )
 				current.localAxis = current.i.orientation;
 			}
 			hasMaster = true;
+			SJChanged( SJ_POSE | SJ_VELOCITY );
 			isOrientated = orientated;
 			ClearContacts();
 			// WP-AD5: bound moveables move with their master without waking and are excluded from the overlay
@@ -1644,6 +1873,7 @@ void idPhysics_RigidBody::SetMaster( idEntity* master, const bool orientated )
 		if( hasMaster )
 		{
 			hasMaster = false;
+			SJChanged( SJ_POSE | SJ_VELOCITY );
 			Activate();
 		}
 	}

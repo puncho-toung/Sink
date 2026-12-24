@@ -30,6 +30,8 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "../Game_local.h"
+#include "Physics_SJWorld.h"
+#include "Physics_SJPlayer.h"
 
 
 /*
@@ -1198,6 +1200,8 @@ float idPush::ClipTranslationalPush( trace_t& results, idEntity* pusher, const i
 
 	clipModel = pusher->GetPhysics()->GetClipModel();
 
+	SJ_ClearPlayerPushIntercepted();
+
 	totalMass = 0.0f;
 
 	results.fraction = 1.0f;
@@ -1285,6 +1289,19 @@ float idPush::ClipTranslationalPush( trace_t& results, idEntity* pusher, const i
 	// save pusher old position
 	oldOrigin = clipModel->GetOrigin();
 
+	const float preLoopFraction = results.fraction;
+	const bool sjActive = SJ_RigidBackendActive();
+	const bool pusherIsActor = pusher->GetPhysics()->IsType( idPhysics_Actor::Type );
+	bool interceptedSJ = false;
+	trace_t sjClipTrace = {};
+	sjClipTrace.fraction = 1.0f;
+	struct sjStagedPush_t
+	{
+		idEntity* check;
+		trace_t hitTr;
+	};
+	idList<sjStagedPush_t> stagedSJPushes;
+
 	// try to push the entities
 	for( i = 0; i < listedEntities; i++ )
 	{
@@ -1292,6 +1309,43 @@ float idPush::ClipTranslationalPush( trace_t& results, idEntity* pusher, const i
 		check = entityList[ i ];
 
 		idPhysics* physics = check->GetPhysics();
+
+		if( sjActive &&
+			physics->IsType( idPhysics_RigidBody::Type ) &&
+			static_cast<idPhysics_RigidBody*>( physics )->UsesSunkJolt() &&
+			physics->IsPushable() )
+		{
+			if( pusherIsActor )
+			{
+				idClipModel* checkClip = physics->GetClipModel( 0 );
+				if( checkClip != NULL )
+				{
+					const int pusherMask = pusher->GetPhysics()->GetClipMask();
+					if( !checkClip->IsEnabled() || ( checkClip->GetContents() & pusherMask ) == 0 )
+					{
+						continue;
+					}
+					trace_t hitTr;
+					gameLocal.clip.TranslationModel( hitTr, oldOrigin, clipOrigin, clipModel, clipModel->GetAxis(),
+						pusherMask, checkClip->Handle(), checkClip->GetOrigin(), checkClip->GetAxis() );
+					if( hitTr.fraction < 1.0f )
+					{
+						hitTr.c.entityNum = check->entityNumber;
+						hitTr.c.id = checkClip->GetId();
+						sjStagedPush_t staged;
+						staged.check = check;
+						staged.hitTr = hitTr;
+						stagedSJPushes.Append( staged );
+					}
+					continue;
+				}
+			}
+			else if( !check->spawnArgs.GetBool( "sx_blocksMover", "0" ) )
+			{
+				// Let Jolt's SJ_MOVER kinematic body sweep/push/crush the prop unless explicitly tagged sx_blocksMover.
+				continue;
+			}
+		}
 
 		// disable the entity for collision detection
 		physics->DisableClip();
@@ -1375,6 +1429,29 @@ float idPush::ClipTranslationalPush( trace_t& results, idEntity* pusher, const i
 		}
 
 		return totalMass;
+	}
+
+	// Commit staged sunkJolt actor pushes only after the loop completes without PUSH_BLOCKED.
+	for( i = 0; i < stagedSJPushes.Num(); ++i )
+	{
+		float addedMass = 0.0f;
+		if( SJ_InterceptPlayerPush( pusher, stagedSJPushes[i].check, clipMove, addedMass ) )
+		{
+			totalMass += addedMass;
+			if( stagedSJPushes[i].hitTr.fraction < sjClipTrace.fraction )
+			{
+				sjClipTrace = stagedSJPushes[i].hitTr;
+				interceptedSJ = true;
+			}
+		}
+	}
+
+	if( interceptedSJ )
+	{
+		results.fraction = preLoopFraction * sjClipTrace.fraction;
+		results.endpos = sjClipTrace.endpos;
+		results.endAxis = clipModel->GetAxis();
+		results.c = sjClipTrace.c;
 	}
 
 	if( !wasEnabled )
@@ -1488,6 +1565,8 @@ float idPush::ClipRotationalPush( trace_t& results, idEntity* pusher, const int 
 	// save pusher old position
 	oldAxis = clipModel->GetAxis();
 
+	const bool sjRotActive = SJ_RigidBackendActive() && !pusher->GetPhysics()->IsType( idPhysics_Actor::Type );
+
 	// try to push all the entities
 	for( i = 0; i < listedEntities; i++ )
 	{
@@ -1495,6 +1574,15 @@ float idPush::ClipRotationalPush( trace_t& results, idEntity* pusher, const int 
 		check = entityList[ i ];
 
 		idPhysics* physics = check->GetPhysics();
+
+		if( sjRotActive &&
+			physics->IsType( idPhysics_RigidBody::Type ) &&
+			static_cast<idPhysics_RigidBody*>( physics )->UsesSunkJolt() &&
+			physics->IsPushable() &&
+			!check->spawnArgs.GetBool( "sx_blocksMover", "0" ) )
+		{
+			continue;
+		}
 
 		// disable the entity for collision detection
 		physics->DisableClip();

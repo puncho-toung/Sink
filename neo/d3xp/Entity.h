@@ -381,7 +381,7 @@ public:
 	void					DetermineTimeGroup( bool slowmo );
 
 	void					SetGrabbedState( bool grabbed );
-	bool					IsGrabbed();
+	bool					IsGrabbed() const;
 
 public:
 	ABSTRACT_PROTOTYPE( idEntity );

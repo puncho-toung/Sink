@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "../Game_local.h"
 #include "Physics_AF_local.h"
+#include "Physics_SJWorld.h"
 
 #ifdef AF_TIMINGS
 int af_lastTimerReset = 0;
@@ -1533,6 +1534,7 @@ bool idPhysics_AF::CollisionImpulse( float timeStep, idAFBody* body, trace_t& co
 	impulse = ( impulseNumerator / impulseDenominator ) * collision.c.normal;
 
 	// apply impact to other entity
+	SJ_ClaimAFImpact( body->GetClipModel(), ent );
 	ent->ApplyImpulse( self, collision.c.id, collision.c.point, -impulse );
 
 	// callback to self to let the entity know about the impact

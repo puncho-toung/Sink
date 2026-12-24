@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "Game_local.h"
 #include "gamesys/Schema.h"	//puncho - schema (P1-A1a): expands MOVEABLE_SCHEMA
+#include "physics/Physics_SJWorld.h"
 
 /*
 ===============================================================================
@@ -262,6 +263,10 @@ void idMoveable::Hide()
 {
 	idEntity::Hide();
 	physicsObj.SetContents( 0 );
+	if( physicsObj.UsesSunkJolt() )
+	{
+		physicsObj.ActivateContactEntities();
+	}
 	gameLocal.NotifyObstacleRemove( this );
 }
 
@@ -285,6 +290,46 @@ void idMoveable::Show()
 
 /*
 =================
+SJ_PlayDissipatedImpactSound
+
+Patch #6: Dissipated-energy impact sound gate in lb*u^2/s^2.
+=================
+*/
+void SJ_PlayDissipatedImpactSound( idMoveable* moveable, float dissipatedEnergyLbU2S2, int& nextSoundTime )
+{
+	static const float SJ_IMPACT_ENERGY_MIN = 35274.0f;
+	static const float SJ_IMPACT_ENERGY_MAX = 22046000.0f;
+
+	if( moveable == NULL || dissipatedEnergyLbU2S2 < SJ_IMPACT_ENERGY_MIN )
+	{
+		return;
+	}
+	if( gameLocal.time <= nextSoundTime )
+	{
+		return;
+	}
+
+	const float t = idMath::ClampFloat( 0.0f, 1.0f, ( dissipatedEnergyLbU2S2 - SJ_IMPACT_ENERGY_MIN ) / ( SJ_IMPACT_ENERGY_MAX - SJ_IMPACT_ENERGY_MIN ) );
+	const float f = idMath::Sqrt( t );
+	if( moveable->StartSound( "snd_bounce", SND_CHANNEL_ANY, 0, false, NULL ) )
+	{
+		moveable->SetSoundVolume( f );
+	}
+	nextSoundTime = gameLocal.time + ( f >= 0.6f ? 750 : 500 );
+}
+
+/*
+=================
+idMoveable::PlaySJDissipatedImpactSound
+=================
+*/
+void idMoveable::PlaySJDissipatedImpactSound( float dissipatedEnergyLbU2S2 )
+{
+	SJ_PlayDissipatedImpactSound( this, dissipatedEnergyLbU2S2, nextSoundTime );
+}
+
+/*
+=================
 idMoveable::Collide
 =================
 */
@@ -295,7 +340,7 @@ bool idMoveable::Collide( const trace_t& collision, const idVec3& velocity )
 	idEntity* ent;
 
 	v = -( velocity * collision.c.normal );
-	if( v > BOUNCE_SOUND_MIN_VELOCITY && gameLocal.time > nextSoundTime )
+	if( !physicsObj.UsesSunkJolt() && v > BOUNCE_SOUND_MIN_VELOCITY && gameLocal.time > nextSoundTime )
 	{
 		f = v > BOUNCE_SOUND_MAX_VELOCITY ? 1.0f : idMath::Sqrt( v - BOUNCE_SOUND_MIN_VELOCITY ) * ( 1.0f / idMath::Sqrt( BOUNCE_SOUND_MAX_VELOCITY - BOUNCE_SOUND_MIN_VELOCITY ) );
 		if( StartSound( "snd_bounce", SND_CHANNEL_ANY, 0, false, NULL ) )
@@ -429,6 +474,10 @@ void idMoveable::BecomeNonSolid()
 	// set CONTENTS_RENDERMODEL so bullets still collide with the moveable
 	physicsObj.SetContents( CONTENTS_CORPSE | CONTENTS_RENDERMODEL );
 	physicsObj.SetClipMask( MASK_SOLID | CONTENTS_CORPSE | CONTENTS_MOVEABLECLIP );
+	if( physicsObj.UsesSunkJolt() )
+	{
+		physicsObj.ActivateContactEntities();
+	}
 	gameLocal.NotifyObstacleRemove( this );
 }
 

@@ -679,6 +679,9 @@ Exits with mapSpawned = false
 */
 void idCommonLocal::UnloadMap()
 {
+	// InputReplay: finalize active recording or abort active replay while player pose is still valid
+	InputReplay_OnMapUnload();
+
 	// EA-14: MapShutdown's close makes no ImGui call, so a button held across the unload must not
 	// leave ImGui's mouse latches set (returns at once when ImGui is not initialised). D48: an
 	// unload never writes the light editor's lights
@@ -1331,6 +1334,7 @@ void idCommonLocal::ExecuteMapChange()
 	{
 		Sys_ClearEvents();
 	}
+	InputReplay_OnMapLoaded();
 	if( IsGameDrivenLoad() )
 	{
 		Printf( "TRANSITION guiDraws=%d\n", transitionGuiDraws );

@@ -33,6 +33,9 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "Game_local.h"
 #include "Game_local_priv.h"
+#include "physics/Physics_SJWorld.h"
+
+idCVar sj_weaponPushScale( "sj_weaponPushScale", "1.0", CVAR_GAME | CVAR_FLOAT, "impulse scale P for sunkJolt weapon/blast impulses" );
 
 /*
 ========================
@@ -1169,6 +1172,89 @@ void idGameLocal::RadiusPush( const idVec3& origin, const float radius, const fl
 		if( quake )
 		{
 			clipModel->GetEntity()->ApplyImpulse( world, clipModel->GetId(), clipModel->GetOrigin(), scale * push * dir );
+		}
+		else if( SJ_RigidBackendActive() && ent->GetPhysics() != NULL &&
+			ent->GetPhysics()->IsType( idPhysics_RigidBody::Type ) &&
+			static_cast<idPhysics_RigidBody*>( ent->GetPhysics() )->UsesSunkJolt() )
+		{
+			const idBounds& absBounds = clipModel->GetAbsBounds();
+			idVec3 boxDelta;
+			for( int k = 0; k < 3; k++ )
+			{
+				if( origin[k] < absBounds[0][k] )
+				{
+					boxDelta[k] = absBounds[0][k] - origin[k];
+				}
+				else if( origin[k] > absBounds[1][k] )
+				{
+					boxDelta[k] = origin[k] - absBounds[1][k];
+				}
+				else
+				{
+					boxDelta[k] = 0.0f;
+				}
+			}
+			const float dist = boxDelta.Length();
+			if( dist >= radius )
+			{
+				continue;
+			}
+			const float falloff = idMath::ClampFloat( 0.0f, 1.0f, 1.0f - ( dist / Max( 1.0f, radius ) ) );
+			const float P = Max( 0.0f, sj_weaponPushScale.GetFloat() );
+			const idVec3 entOrigin = absBounds.GetCenter();
+			idVec3 d0 = entOrigin - origin;
+			d0.z = 0.0f;
+			if( d0.Normalize() == 0.0f )
+			{
+				d0.Set( 1.0f, 0.0f, 0.0f );
+			}
+			idVec3 blastDir = d0 + idVec3( 0.0f, 0.0f, 0.45f );
+			blastDir.Normalize();
+
+			const float mass = Max( 1.0f, ent->GetPhysics()->GetMass() );
+			const float impulseMag = Min( scale * push * falloff * P, 600.0f * P * mass );
+			if( impulseMag > 0.0f )
+			{
+				const idVec3 impulse = blastDir * impulseMag;
+				idVec3 applyPt = clipModel->GetOrigin();
+				impactInfo_t info;
+				ent->GetImpactInfo( world, clipModel->GetId(), applyPt, &info );
+				const idVec3 comWorld = applyPt - info.position;
+				const float angSpeed = ( info.invInertiaTensor * info.position.Cross( impulse ) ).Length();
+				const float maxAngSpeed = 20.0f * P;
+				if( angSpeed > maxAngSpeed && angSpeed > 1.0e-5f )
+				{
+					applyPt = comWorld + info.position * ( maxAngSpeed / angSpeed );
+				}
+				ent->ApplyImpulse( world, clipModel->GetId(), applyPt, impulse );
+			}
+		}
+		else if( SJ_RigidBackendActive() && ent->IsType( idAI::Type ) && ent->GetPhysics() != NULL )
+		{
+			const float P = Max( 0.0f, sj_weaponPushScale.GetFloat() );
+			idVec3 impDir = clipModel->GetAbsBounds().GetCenter() - origin;
+			if( impDir.Normalize() == 0.0f )
+			{
+				impDir.Set( 0.0f, 0.0f, 1.0f );
+			}
+			impDir.z += 1.0f;
+			idVec3 impulse = ( scale * push * P ) * impDir;
+			const float mMonster = Max( 1.0f, ent->GetPhysics()->GetMass() );
+			const float maxImp = 10000.0f * mMonster;
+			const float impLen = impulse.Length();
+			if( impLen > maxImp && impLen > 0.0f )
+			{
+				impulse *= ( maxImp / impLen );
+			}
+			idVec3 applyPt = clipModel->GetOrigin();
+			const idVec3 com = ent->GetPhysics()->GetAbsBounds().GetCenter();
+			const idVec3 r = applyPt - com;
+			const float rLen = r.Length();
+			if( rLen > 4096.0f )
+			{
+				applyPt = com + r * ( 4096.0f / rLen );
+			}
+			ent->ApplyImpulse( world, clipModel->GetId(), applyPt, impulse );
 		}
 		else
 		{
@@ -4143,6 +4229,91 @@ void idGameLocal::DrainDynamicObstacleQueue()
 		return;
 	}
 
+	// WP-AD9: drain authoritative sunkJolt sleep/wake transition events directly into obsTrack
+	// with zero idEvent schedules/cancels, plus delta-checked overflow reconciliation.
+	if( SJ_RigidBackendActive() && obsOverlayDynActive )
+	{
+		sjGameSleepEvent_t buf[256];
+		uint64 totalDropped = SJ_GetGameSleepEventsDropped();
+		for( ;; )
+		{
+			const int drained = SJ_DrainSleepEvents( buf, 256, totalDropped );
+			for( int e = 0; e < drained; e++ )
+			{
+				const sjGameSleepEvent_t& ev = buf[e];
+				const int entNum = ( int )( ev.spawnId & ( MAX_GENTITIES - 1 ) );
+				if( entNum < 0 || entNum >= MAX_GENTITIES )
+				{
+					continue;
+				}
+				idEntity* ent = entities[entNum];
+				if( ent == NULL || ( unsigned )GetSpawnId( ent ) != ev.spawnId || !ent->IsType( idMoveable::Type ) )
+				{
+					continue;
+				}
+				obsTrack[entNum].dirtyMask |= ( ev.asleep ? OBS_DIRTY_SLEEP : OBS_DIRTY_WAKE );
+				RequeueObstacleEntity( entNum );
+			}
+			if( drained < 256 )
+			{
+				break;
+			}
+		}
+
+		if( totalDropped != prevSJSleepEventsDropped )
+		{
+			prevSJSleepEventsDropped = totalDropped;
+			for( int entNum = 0; entNum < MAX_GENTITIES; entNum++ )
+			{
+				idEntity* ent = entities[entNum];
+				if( ent == NULL || !ent->IsType( idMoveable::Type ) )
+				{
+					continue;
+				}
+				const idPhysics* phys = ent->GetPhysics();
+				if( phys == NULL || !phys->IsType( idPhysics_RigidBody::Type ) ||
+					!static_cast<const idPhysics_RigidBody*>( phys )->UsesSunkJolt() )
+				{
+					continue;
+				}
+				bool sjAsleep = phys->IsAtRest();
+				if( !SJ_QueryEntityAsleep( ent, sjAsleep ) )
+				{
+					continue;
+				}
+				const aiDynObstacleTrack_t& tr = obsTrack[entNum];
+				const bool registered = ( tr.state == OBS_STATE_REGISTERED_2A || tr.state == OBS_STATE_REGISTERED_2B );
+				const bool pending = ( tr.state == OBS_STATE_PENDING_SETTLE );
+				if( sjAsleep )
+				{
+					if( !registered )
+					{
+						obsTrack[entNum].dirtyMask |= OBS_DIRTY_SLEEP;
+						RequeueObstacleEntity( entNum );
+					}
+					else
+					{
+						const idBounds curBounds = ObsGetEntityAbsBounds( ent );
+						if( !curBounds.IsCleared() && ObsMaxBoundsDelta( tr.registeredBounds, curBounds ) >= AI_DYNOBS_JITTER_DEADBAND )
+						{
+							obsTrack[entNum].dirtyMask |= OBS_DIRTY_SLEEP;
+							RequeueObstacleEntity( entNum );
+						}
+					}
+				}
+				else if( registered || pending )
+				{
+					obsTrack[entNum].dirtyMask |= OBS_DIRTY_WAKE;
+					RequeueObstacleEntity( entNum );
+				}
+			}
+		}
+	}
+	else if( !obsOverlayDynActive && SJ_RigidBackendActive() )
+	{
+		SJ_ClearSleepEvents();
+	}
+
 	if( obsDirtyQueues[obsDirtyActive].Num() == 0 )
 	{
 		return;
@@ -4329,10 +4500,20 @@ void idGameLocal::DrainDynamicObstacleQueue()
 			continue;
 		}
 
+		const bool usesSJ = phys->IsType( idPhysics_RigidBody::Type ) &&
+			static_cast<const idPhysics_RigidBody*>( phys )->UsesSunkJolt();
+		bool isAtRest = phys->IsAtRest();
+		if( usesSJ )
+		{
+			bool sjAsleep = isAtRest;
+			if( SJ_QueryEntityAsleep( ent, sjAsleep ) )
+			{
+				isAtRest = sjAsleep;
+			}
+		}
 		const int entTime = ObsEntityTime( ent );
-		const bool isAtRest = phys->IsAtRest();
 		const int restStart = phys->GetRestStartTime();
-		const bool dwellElapsed = ( restStart >= 0 && ( entTime - restStart >= settleMs ) );
+		const bool dwellElapsed = usesSJ ? isAtRest : ( restStart >= 0 && ( entTime - restStart >= settleMs ) );
 		const uint8 desiredState = ( tier == OBS_TIER_2B ) ? OBS_STATE_REGISTERED_2B : OBS_STATE_REGISTERED_2A;
 
 		if( !isAtRest )
@@ -4555,6 +4736,8 @@ void idGameLocal::RebuildObstacleOverlay( bool immediateMapRest )
 	obsOverlayStaticActive = ai_avoidStaticProps.GetBool();
 	obsOverlayLightMass = ai_lightPropMass.GetFloat();
 	obsOverlayHeavyMass = ai_heavyPropMass.GetFloat();
+	SJ_ClearSleepEvents();
+	prevSJSleepEventsDropped = SJ_GetGameSleepEventsDropped();
 
 	if( !obsOverlayDynActive && !obsOverlayStaticActive )
 	{
@@ -4654,21 +4837,39 @@ void idGameLocal::RebuildObstacleOverlay( bool immediateMapRest )
 		if( ent->IsType( idMoveable::Type ) )
 		{
 			const idPhysics* phys = ent->GetPhysics();
-			if( phys == NULL || !phys->IsAtRest() )
+			if( phys == NULL )
 			{
 				continue;
 			}
-			const int entTime = ObsEntityTime( ent );
-			const int restStart = phys->GetRestStartTime();
-			// Carbon MAJOR-2 / Fable m18: immediateMapRest covers LocalMapRestart where time != 0
-			const bool readyNow = immediateMapRest || ( entTime == 0 ) || ( restStart >= 0 && ( entTime - restStart >= settleMs ) );
-			if( !readyNow )
+			const bool usesSJ = phys->IsType( idPhysics_RigidBody::Type ) &&
+				static_cast<const idPhysics_RigidBody*>( phys )->UsesSunkJolt();
+			bool isAtRest = phys->IsAtRest();
+			if( usesSJ )
 			{
-				tr.state = OBS_STATE_PENDING_SETTLE;
-				tr.spawnGen = curGen;
-				tr.cumBounds = curBounds;
-				RequeueObstacleEntity( entNum );
+				bool sjAsleep = isAtRest;
+				if( SJ_QueryEntityAsleep( ent, sjAsleep ) )
+				{
+					isAtRest = sjAsleep;
+				}
+			}
+			if( !isAtRest )
+			{
 				continue;
+			}
+			if( !usesSJ )
+			{
+				const int entTime = ObsEntityTime( ent );
+				const int restStart = phys->GetRestStartTime();
+				// Carbon MAJOR-2 / Fable m18: immediateMapRest covers LocalMapRestart where time != 0
+				const bool readyNow = immediateMapRest || ( entTime == 0 ) || ( restStart >= 0 && ( entTime - restStart >= settleMs ) );
+				if( !readyNow )
+				{
+					tr.state = OBS_STATE_PENDING_SETTLE;
+					tr.spawnGen = curGen;
+					tr.cumBounds = curBounds;
+					RequeueObstacleEntity( entNum );
+					continue;
+				}
 			}
 		}
 

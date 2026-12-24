@@ -298,6 +298,7 @@ static void OptickCapture_Save()
 	common->Printf( "optick: saved %s ( %d frames, %.2f seconds, %.1f MB )\n", path.c_str(), optickLastFrame - optickFirstFrame,
 					( optickEndedTime - optickBeganTime ) * 0.000001, optickBytes / ( 1024.0 * 1024.0 ) );
 	optickState = OCS_IDLE;
+	InputReplay_OnOptickStateChange( false, optickName.c_str(), optickRelPath.c_str(), optickLastFrame );
 }
 
 /*
@@ -375,6 +376,7 @@ void OptickCapture_Frame( const bool mapSpawned, const bool pauseGame )
 				{
 					common->Printf( "optick: capturing %s until optickStop ( %.0f seconds at most )\n", optickName.c_str(), OPTICK_CAPTURE_MAX_SECONDS );
 				}
+				InputReplay_OnOptickStateChange( true, optickName.c_str(), optickRelPath.c_str(), optickFirstFrame );
 				if( optickStopAsked )
 				{
 					OptickCapture_RequestStop( now );
@@ -465,6 +467,53 @@ void OptickCapture_Shutdown()
 	OptickCapture_Save();
 }
 
+bool OptickCapture_IsActive()
+{
+	return optickState == OCS_RUNNING;
+}
+
+int OptickCapture_GetFirstFrame()
+{
+	return ( optickState == OCS_RUNNING ) ? optickFirstFrame : -1;
+}
+
+const char* OptickCapture_GetActiveName()
+{
+	if( optickState == OCS_RUNNING || optickState == OCS_STARTING || optickState == OCS_STOPPING )
+	{
+		return optickName.c_str();
+	}
+	return "";
+}
+
+bool OptickCapture_StartForReplay( const char* name )
+{
+	return OptickCapture_Schedule( name, 0.0, 0.0 );
+}
+
+void OptickCapture_StopForReplay()
+{
+	switch( optickState )
+	{
+		case OCS_WAITING:
+			common->Printf( "optick: %s had not started; dropped\n", optickName.c_str() );
+			optickState = OCS_IDLE;
+			break;
+
+		case OCS_STARTING:
+			optickStopAsked = true;
+			break;
+
+		case OCS_RUNNING:
+			OptickCapture_RequestStop( Sys_Microseconds() );
+			break;
+
+		case OCS_STOPPING:
+		default:
+			break;
+	}
+}
+
 CONSOLE_COMMAND( optickStart, "starts an Optick capture that runs until optickStop, 300 seconds at most: optickStart [name]", NULL )
 {
 	if( args.Argc() > 2 )
@@ -549,6 +598,37 @@ void OptickCapture_Frame( const bool, const bool )
 }
 
 void OptickCapture_Shutdown()
+{
+}
+
+bool OptickCapture_IsActive()
+{
+	return false;
+}
+
+int OptickCapture_GetFirstFrame()
+{
+	return -1;
+}
+
+const char* OptickCapture_GetActiveName()
+{
+	return "";
+}
+
+bool OptickCapture_StartForReplay( const char* name )
+{
+	static bool notedOnce = false;
+	if( !notedOnce )
+	{
+		notedOnce = true;
+		common->Printf( "inputReplay: Optick capture '%s' unavailable (engine built without -DOPTICK=ON)\n",
+						( name != NULL && name[0] != '\0' ) ? name : "" );
+	}
+	return false;
+}
+
+void OptickCapture_StopForReplay()
 {
 }
 

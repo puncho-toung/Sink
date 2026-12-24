@@ -1,0 +1,24 @@
+--- a/Jolt/Physics/Body/BodyManager.cpp
++++ b/Jolt/Physics/Body/BodyManager.cpp
+@@ -365,7 +365,21 @@
+ 		mSJContacts->InvalidateSJ(inBodyID);
+ 		// A detached body can be assigned another ID before validation.
+ 		if (body->IsCollisionCacheInvalid())
++		{
++			// Prescribed colliders can be removed and recreated indefinitely
++			// with no active simulation step to drain the invalidation list.
++			// Remove the detached ID only. Live entries still need validation
++			// after the next solve. RemoveBody normally appended this ID last.
++			lock_guard lock(mBodiesCacheInvalidMutex);
++			for (size_t i = mBodiesCacheInvalid.size(); i > 0; --i)
++				if (mBodiesCacheInvalid[i - 1] == inBodyID)
++				{
++					mBodiesCacheInvalid[i - 1] = mBodiesCacheInvalid.back();
++					mBodiesCacheInvalid.pop_back();
++					break;
++				}
+ 			body->ValidateContactCacheInternal();
++		}
+ 	}
+ 
+ 	// Push the id onto the freelist

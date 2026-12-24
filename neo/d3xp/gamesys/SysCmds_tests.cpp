@@ -33,6 +33,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "SysCmds_local.h"
 #include "../Corpse.h"
 #include "WorldStoreLocal.h"	//puncho - P2b.1.2: recordTest fuzz reads records as the store does
+#include "../physics/Physics_SJWorld.h"
+#include "../ai/AAS_local.h"
+#include <algorithm>
 
 //puncho start - P2b.2.7: the spawn probe (K12), test scaffolding
 #if !defined( ID_RETAIL )
@@ -2648,6 +2651,619 @@ void Cmd_PoseCacheTest_f( const idCmdArgs& args )
 					  ( unsigned long long )v1, ( unsigned long long )v2, ( unsigned long long )v3,
 					  crc1, crc2, chosenAnim, playAnimRefreshed ? 1 : 0,
 					  f1aPassed ? "PASS" : "FAIL" );
+}
+
+/*
+==================
+Cmd_AASSunkJoltObsTest_f
+
+WP-AD9 Gate AD9-1 self-test:
+1) Spawns 84 sunkJolt idMoveable boxes (64 Tier-2A + 20 Tier-2B) on a clear floor area.
+2) Detonates a deterministic radial blast scattering all 84 moveables and steps simulation.
+3) Verifies 0 obstacle-driven idEvents, per-tic clusterRev/batch delta <= 1, average
+   DrainDynamicObstacleQueue() < 150 us/tic, and all resting eligible moveables registered.
+4) Triggers SJ_TestAdvanceGameSleepEventsDropped(1) after desyncing one tracked moveable and
+   verifies delta-checked overflow reconciliation restores exact consistency.
+5) Removes all 84 test moveables cleanly and verifies 0 ghost obstacles remain.
+==================
+*/
+void Cmd_AASSunkJoltObsTest_f( const idCmdArgs& args )
+{
+	if( !gameLocal.CheatsOk( false ) )
+	{
+		return;
+	}
+	if( !SJ_RigidBackendActive() )
+	{
+		gameLocal.Printf( "aasSunkJoltObsTest: FAIL (requires sj_rigidBodies 1 on an active single-player map)\n" );
+		return;
+	}
+
+	const bool savedDynObs = ai_dynObstacles.GetBool();
+	if( !savedDynObs )
+	{
+		ai_dynObstacles.SetBool( true );
+	}
+	if( !gameLocal.obsOverlayDynActive )
+	{
+		gameLocal.RebuildObstacleOverlay();
+	}
+
+	const char* moveableClass = "moveable_metalbox1";
+	if( gameLocal.FindEntityDefDict( moveableClass, false ) == NULL )
+	{
+		if( gameLocal.FindEntityDefDict( "moveable_box_large", false ) != NULL )
+		{
+			moveableClass = "moveable_box_large";
+		}
+		else if( gameLocal.FindEntityDefDict( "moveable_barrel1", false ) != NULL )
+		{
+			moveableClass = "moveable_barrel1";
+		}
+		else
+		{
+			moveableClass = "moveable_base";
+		}
+	}
+
+	const int kTestCount = 84;
+	const int kHeavyCount = 20;
+	const idBounds medBox( idVec3( -18.0f, -18.0f, 0.0f ), idVec3( 18.0f, 18.0f, 36.0f ) );
+	const idBounds heavyBox( idVec3( -30.0f, -22.0f, 0.0f ), idVec3( 30.0f, 22.0f, 48.0f ) );
+
+	idVec3 anchor = vec3_zero;
+	idPlayer* player = gameLocal.GetLocalPlayer();
+	if( player != NULL )
+	{
+		anchor = player->GetPhysics()->GetOrigin();
+	}
+
+	// Gather open floor-backed spawn spots on a >= 64u grid with heavyBox clearance.
+	const int spawnClearMask = MASK_SOLID | CONTENTS_BODY | CONTENTS_MOVEABLECLIP;
+	const idTraceModel heavyTrm( heavyBox );
+	idClipModel heavyClip( heavyTrm );
+	idList<idVec3> floorSpots;
+	const idBounds& wb = gameLocal.clip.GetWorldBounds();
+
+	auto tryAddSpot = [&]( const idVec3& probeOrigin ) -> bool
+	{
+		const idVec3 probe( probeOrigin.x, probeOrigin.y, probeOrigin.z + 32.0f );
+		if( !wb.ContainsPoint( probe ) )
+		{
+			return false;
+		}
+		trace_t tr;
+		gameLocal.clip.TracePoint( tr, probe, probe - idVec3( 0.0f, 0.0f, 160.0f ), MASK_SOLID, player );
+		if( tr.fraction >= 1.0f || tr.fraction <= 0.0f || tr.c.normal.z < 0.7f )
+		{
+			return false;
+		}
+		const idVec3 spot = tr.endpos + idVec3( 0.0f, 0.0f, 2.0f );
+		if( !wb.ContainsPoint( spot + heavyBox[0] ) || !wb.ContainsPoint( spot + heavyBox[1] ) )
+		{
+			return false;
+		}
+		if( player != NULL && player->GetPhysics() != NULL )
+		{
+			idBounds spotBounds = heavyBox;
+			spotBounds.TranslateSelf( spot );
+			if( spotBounds.IntersectsBounds( player->GetPhysics()->GetAbsBounds().Expand( 8.0f ) ) )
+			{
+				return false;
+			}
+		}
+		for( int j = 0; j < floorSpots.Num(); ++j )
+		{
+			const idVec3 d = spot - floorSpots[j];
+			if( idMath::Fabs( d.z ) < 56.0f && ( d.x * d.x + d.y * d.y ) < 64.0f * 64.0f )
+			{
+				return false;
+			}
+		}
+		trace_t boxTr;
+		gameLocal.clip.TraceBounds( boxTr, spot, spot + idVec3( 0.0f, 0.0f, 2.0f ), heavyBox, spawnClearMask, player );
+		if( boxTr.fraction < 1.0f )
+		{
+			return false;
+		}
+		if( gameLocal.clip.Contents( spot, &heavyClip, mat3_identity, spawnClearMask, player ) != 0 )
+		{
+			return false;
+		}
+		floorSpots.Append( spot );
+		return true;
+	};
+
+	for( int ring = 1; ring <= 12 && floorSpots.Num() < kTestCount; ++ring )
+	{
+		for( int gx = -ring; gx <= ring && floorSpots.Num() < kTestCount; ++gx )
+		{
+			for( int gy = -ring; gy <= ring && floorSpots.Num() < kTestCount; ++gy )
+			{
+				if( abs( gx ) != ring && abs( gy ) != ring )
+				{
+					continue;
+				}
+				tryAddSpot( idVec3( anchor.x + float( gx ) * 68.0f, anchor.y + float( gy ) * 68.0f, anchor.z ) );
+			}
+		}
+	}
+
+	// Walk outward across rooms/corridors using AAS area centers when the local room has < 84 spots.
+	if( floorSpots.Num() < kTestCount && gameLocal.NumAAS() > 0 && gameLocal.GetAAS( 0 ) != NULL )
+	{
+		const idAASLocal* aas0 = static_cast<const idAASLocal*>( gameLocal.GetAAS( 0 ) );
+		const idAASFile* aasFile = ( aas0 != NULL ) ? aas0->GetFile() : NULL;
+		if( aasFile != NULL )
+		{
+			struct areaCand_t
+			{
+				int areaNum;
+				float distSqr;
+			};
+			idList<areaCand_t> areaCands;
+			const int numAreas = aasFile->GetNumAreas();
+			for( int a = 1; a < numAreas; ++a )
+			{
+				const aasArea_t& area = aasFile->GetArea( a );
+				if( !( area.flags & AREA_FLOOR ) )
+				{
+					continue;
+				}
+				areaCand_t c;
+				c.areaNum = a;
+				c.distSqr = ( area.center - anchor ).LengthSqr();
+				areaCands.Append( c );
+			}
+			if( areaCands.Num() > 1 )
+			{
+				std::sort( areaCands.Ptr(), areaCands.Ptr() + areaCands.Num(),
+					[]( const areaCand_t& lhs, const areaCand_t& rhs )
+					{
+						if( lhs.distSqr != rhs.distSqr ) return lhs.distSqr < rhs.distSqr;
+						return lhs.areaNum < rhs.areaNum;
+					} );
+			}
+			for( int c = 0; c < areaCands.Num() && floorSpots.Num() < kTestCount; ++c )
+			{
+				const aasArea_t& area = aasFile->GetArea( areaCands[c].areaNum );
+				tryAddSpot( area.center );
+				if( floorSpots.Num() < kTestCount )
+				{
+					const float minX = area.bounds[0].x + 34.0f;
+					const float maxX = area.bounds[1].x - 34.0f;
+					const float minY = area.bounds[0].y + 34.0f;
+					const float maxY = area.bounds[1].y - 34.0f;
+					for( float sx = minX; sx <= maxX && floorSpots.Num() < kTestCount; sx += 68.0f )
+					{
+						for( float sy = minY; sy <= maxY && floorSpots.Num() < kTestCount; sy += 68.0f )
+						{
+							tryAddSpot( idVec3( sx, sy, area.center.z ) );
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// Build final spawn positions, verifying upward ceiling sweep & Contents == 0 on any stacked layers.
+	idList<idVec3> spawnPositions;
+	for( int i = 0; i < floorSpots.Num() && spawnPositions.Num() < kTestCount; ++i )
+	{
+		spawnPositions.Append( floorSpots[i] );
+	}
+	for( int layer = 1; layer <= 8 && spawnPositions.Num() < kTestCount && floorSpots.Num() > 0; ++layer )
+	{
+		bool addedAnyOnLayer = false;
+		for( int baseIdx = 0; baseIdx < floorSpots.Num() && spawnPositions.Num() < kTestCount; ++baseIdx )
+		{
+			const idVec3 pos = floorSpots[baseIdx] + idVec3( 0.0f, 0.0f, float( layer ) * 52.0f );
+			if( !wb.ContainsPoint( pos + heavyBox[0] ) || !wb.ContainsPoint( pos + heavyBox[1] ) )
+			{
+				continue;
+			}
+			trace_t upTr;
+			gameLocal.clip.TraceBounds( upTr, floorSpots[baseIdx], pos, heavyBox, spawnClearMask, player );
+			if( upTr.fraction < 1.0f )
+			{
+				continue;
+			}
+			if( gameLocal.clip.Contents( pos, &heavyClip, mat3_identity, spawnClearMask, player ) != 0 )
+			{
+				continue;
+			}
+			spawnPositions.Append( pos );
+			addedAnyOnLayer = true;
+		}
+		if( !addedAnyOnLayer )
+		{
+			break;
+		}
+	}
+	if( spawnPositions.Num() < kTestCount )
+	{
+		if( !savedDynObs )
+		{
+			ai_dynObstacles.SetBool( false );
+			gameLocal.RebuildObstacleOverlay();
+		}
+		gameLocal.Printf( "aasSunkJoltObsTest: FAIL (only found %d/%d clear heavyBox spawn positions, %d floor spots)\n",
+			spawnPositions.Num(), kTestCount, floorSpots.Num() );
+		return;
+	}
+
+	idList<idEntityPtr<idEntity> > spawned;
+	idList<int> spawnedEntNums;
+	spawned.SetGranularity( kTestCount );
+	spawnedEntNums.SetGranularity( kTestCount );
+
+	auto cleanupAll = [&]()
+	{
+		for( int i = 0; i < spawned.Num(); ++i )
+		{
+			idEntity* e = spawned[i].GetEntity();
+			if( e != NULL )
+			{
+				e->PostEventMS( &EV_Remove, 0 );
+			}
+		}
+		idEvent::ServiceEvents();
+		SJ_FlushClips();
+		for( int k = 0; k < 64 && gameLocal.obsDirtyQueues[gameLocal.obsDirtyActive].Num() > 0; ++k )
+		{
+			gameLocal.DrainDynamicObstacleQueue();
+		}
+		gameLocal.DrainDynamicObstacleQueue();
+		if( !savedDynObs )
+		{
+			ai_dynObstacles.SetBool( false );
+			gameLocal.RebuildObstacleOverlay();
+		}
+	};
+
+	idVec3 centroid = vec3_zero;
+	int sjActiveCount = 0;
+	for( int i = 0; i < kTestCount; ++i )
+	{
+		const bool isHeavy = ( i < kHeavyCount );
+		const idBounds& box = isHeavy ? heavyBox : medBox;
+		const float mass = isHeavy ? 300.0f : 80.0f;
+		const idVec3 pos = spawnPositions[i];
+
+		idDict spawnArgs;
+		spawnArgs.Set( "classname", moveableClass );
+		if( idStr::Icmp( moveableClass, "moveable_base" ) == 0 )
+		{
+			spawnArgs.Set( "model", "models/mapobjects/crates/crate01.lwo" );
+		}
+		spawnArgs.Set( "mass", isHeavy ? "300" : "80" );
+		spawnArgs.Set( "nodrop", "1" );
+		spawnArgs.Set( "health", "0" );
+		spawnArgs.Set( "explode", "0" );
+		spawnArgs.Set( "def_damage", "" );
+		spawnArgs.Set( "monster_damage", "" );
+		spawnArgs.Set( "fx_collide", "" );
+		if( isHeavy )
+		{
+			spawnArgs.Set( "aas_obstacle", "1" );
+		}
+		spawnArgs.SetVector( "origin", pos );
+
+		idEntity* ent = NULL;
+		if( !gameLocal.SpawnEntityDef( spawnArgs, &ent ) || ent == NULL )
+		{
+			cleanupAll();
+			gameLocal.Printf( "aasSunkJoltObsTest: FAIL (failed to spawn moveable %d/%d via '%s')\n", i, kTestCount, moveableClass );
+			return;
+		}
+		idPhysics* phys = ent->GetPhysics();
+		if( phys != NULL )
+		{
+			idClipModel* cm = new( TAG_PHYSICS_CLIP_MOVER ) idClipModel( idTraceModel( box ) );
+			phys->SetClipModel( cm, 0.5f );
+			phys->SetMass( mass );
+			phys->SetContents( CONTENTS_SOLID );
+			phys->PutToRest();
+			if( phys->IsType( idPhysics_RigidBody::Type ) &&
+				static_cast<idPhysics_RigidBody*>( phys )->UsesSunkJolt() )
+			{
+				++sjActiveCount;
+			}
+		}
+
+		idEntityPtr<idEntity> ptr;
+		ptr = ent;
+		spawned.Append( ptr );
+		spawnedEntNums.Append( ent->entityNumber );
+		centroid += pos;
+	}
+	centroid /= float( kTestCount );
+
+	// Flush spawn-time EV_SetOwnerFromSpawnArgs events, then run a real gameplay
+	// rigid tick (not a lifecycle SJ_FlushClips) so runtime-spawned PutToRest()
+	// bodies emit initial WP-AD9 sleep events and register before the blast.
+	idEvent::ServiceEvents();
+	SJ_BeginRigidTick( 1.0f );
+	SJ_RunRigidTick();
+	gameLocal.DrainDynamicObstacleQueue();
+	for( int k = 0; k < 64 && gameLocal.obsDirtyQueues[gameLocal.obsDirtyActive].Num() > 0; ++k )
+	{
+		gameLocal.DrainDynamicObstacleQueue();
+	}
+
+	if( sjActiveCount < kTestCount )
+	{
+		cleanupAll();
+		gameLocal.Printf( "aasSunkJoltObsTest: FAIL (only %d/%d test moveables active on sunkJolt)\n", sjActiveCount, kTestCount );
+		return;
+	}
+
+	int initialAsleep = 0;
+	int initialRegistered = 0;
+	for( int i = 0; i < spawned.Num(); ++i )
+	{
+		idEntity* ent = spawned[i].GetEntity();
+		if( ent == NULL || ent->IsHidden() || ent->GetPhysics() == NULL )
+		{
+			continue;
+		}
+		bool asleep = false;
+		if( SJ_QueryEntityAsleep( ent, asleep ) && asleep )
+		{
+			++initialAsleep;
+			const aiDynObstacleTrack_t& tr = gameLocal.obsTrack[ent->entityNumber];
+			if( tr.state == OBS_STATE_REGISTERED_2A || tr.state == OBS_STATE_REGISTERED_2B )
+			{
+				++initialRegistered;
+			}
+		}
+	}
+
+	const int eventsBefore = idEvent::NumAllocated();
+
+	// Deterministic radial scatter blast on all 84 moveables.
+	for( int i = 0; i < spawned.Num(); ++i )
+	{
+		idEntity* ent = spawned[i].GetEntity();
+		if( ent == NULL || ent->GetPhysics() == NULL )
+		{
+			continue;
+		}
+		const idVec3 org = ent->GetPhysics()->GetOrigin();
+		idVec3 dir = org - centroid;
+		dir.z = 0.0f;
+		if( dir.Normalize() <= 1.0e-4f )
+		{
+			const float ang = float( i ) * ( idMath::TWO_PI / float( kTestCount ) );
+			dir.Set( idMath::Cos( ang ), idMath::Sin( ang ), 0.0f );
+		}
+		dir.z = 0.55f;
+		dir.Normalize();
+		const float speed = 90.0f + float( i % 7 ) * 12.0f;
+		ent->GetPhysics()->ApplyImpulse( 0, org, dir * ( ent->GetPhysics()->GetMass() * speed ) );
+	}
+
+	const int numAAS = gameLocal.NumAAS();
+	idList<int> prevBatchCommits;
+	idList<uint32> prevGlobalEpochs;
+	prevBatchCommits.SetNum( numAAS );
+	prevGlobalEpochs.SetNum( numAAS );
+
+	uint64 totalDrainUs = 0;
+	uint64 maxDrainUs = 0;
+	int drainTicks = 0;
+	int maxEventDelta = 0;
+	int clusterRevViolations = 0;
+	int quietStreak = 0;
+	int settledTick = -1;
+
+	const int kMaxTicks = 240;
+	for( int tick = 0; tick < kMaxTicks; ++tick )
+	{
+		for( int a = 0; a < numAAS; ++a )
+		{
+			const idAASLocal* aas = static_cast<const idAASLocal*>( gameLocal.GetAAS( a ) );
+			prevBatchCommits[a] = ( aas != NULL ) ? aas->GetBatchCommitCount() : 0;
+			prevGlobalEpochs[a] = ( aas != NULL ) ? aas->GetGlobalEpoch() : 0u;
+		}
+
+		SJ_BeginRigidTick( 1.0f );
+		SJ_RunRigidTick();
+
+		const uint64 t0 = Sys_Microseconds();
+		gameLocal.DrainDynamicObstacleQueue();
+		const uint64 dtUs = Sys_Microseconds() - t0;
+
+		totalDrainUs += dtUs;
+		if( dtUs > maxDrainUs )
+		{
+			maxDrainUs = dtUs;
+		}
+		++drainTicks;
+
+		const int evDelta = idEvent::NumAllocated() - eventsBefore;
+		if( evDelta > maxEventDelta )
+		{
+			maxEventDelta = evDelta;
+		}
+
+		for( int a = 0; a < numAAS; ++a )
+		{
+			const idAASLocal* aas = static_cast<const idAASLocal*>( gameLocal.GetAAS( a ) );
+			if( aas == NULL )
+			{
+				continue;
+			}
+			const int batchDelta = aas->GetBatchCommitCount() - prevBatchCommits[a];
+			const uint32 epochDelta = aas->GetGlobalEpoch() - prevGlobalEpochs[a];
+			if( batchDelta > 1 || epochDelta > 1u )
+			{
+				++clusterRevViolations;
+			}
+		}
+
+		int awakeRemaining = 0;
+		for( int i = 0; i < spawned.Num(); ++i )
+		{
+			idEntity* ent = spawned[i].GetEntity();
+			if( ent == NULL )
+			{
+				continue;
+			}
+			bool asleep = false;
+			if( SJ_QueryEntityAsleep( ent, asleep ) && !asleep )
+			{
+				++awakeRemaining;
+			}
+		}
+
+		if( awakeRemaining == 0 && gameLocal.obsDirtyQueues[gameLocal.obsDirtyActive].Num() == 0 )
+		{
+			if( ++quietStreak >= 2 )
+			{
+				settledTick = tick + 1;
+				break;
+			}
+		}
+		else
+		{
+			quietStreak = 0;
+		}
+	}
+
+	const double avgDrainUs = ( drainTicks > 0 ) ? ( double( totalDrainUs ) / double( drainTicks ) ) : 0.0;
+	const int eventsAfter = idEvent::NumAllocated();
+
+	int sleepingEligible = 0;
+	int registeredSleeping = 0;
+	idEntity* probeEnt = NULL;
+	for( int i = 0; i < spawned.Num(); ++i )
+	{
+		idEntity* ent = spawned[i].GetEntity();
+		if( ent == NULL || ent->IsHidden() || ent->GetPhysics() == NULL )
+		{
+			continue;
+		}
+		if( !gameLocal.clip.GetWorldBounds().IntersectsBounds( ent->GetPhysics()->GetAbsBounds() ) )
+		{
+			continue;
+		}
+		bool asleep = false;
+		if( !SJ_QueryEntityAsleep( ent, asleep ) || !asleep )
+		{
+			continue;
+		}
+		++sleepingEligible;
+		const aiDynObstacleTrack_t& tr = gameLocal.obsTrack[ent->entityNumber];
+		if( tr.state == OBS_STATE_REGISTERED_2A || tr.state == OBS_STATE_REGISTERED_2B )
+		{
+			++registeredSleeping;
+			if( probeEnt == NULL )
+			{
+				probeEnt = ent;
+			}
+		}
+	}
+
+	// Forced overflow delta-reconciliation check.
+	bool overflowReconciled = false;
+	uint64 droppedBefore = gameLocal.prevSJSleepEventsDropped;
+	uint64 droppedAfter = droppedBefore;
+	if( probeEnt != NULL )
+	{
+		const int probeNum = probeEnt->entityNumber;
+		gameLocal.NotifyObstacleRemove( probeEnt );
+		gameLocal.DrainDynamicObstacleQueue();
+		const bool desynced = ( gameLocal.obsTrack[probeNum].state == OBS_STATE_NONE );
+		bool probeAsleep = false;
+		const bool stillAsleep = SJ_QueryEntityAsleep( probeEnt, probeAsleep ) && probeAsleep;
+
+		droppedBefore = gameLocal.prevSJSleepEventsDropped;
+		SJ_TestAdvanceGameSleepEventsDropped( 1 );
+		for( int k = 0; k < 4; ++k )
+		{
+			gameLocal.DrainDynamicObstacleQueue();
+			if( gameLocal.obsTrack[probeNum].state == OBS_STATE_REGISTERED_2A ||
+				gameLocal.obsTrack[probeNum].state == OBS_STATE_REGISTERED_2B )
+			{
+				break;
+			}
+		}
+		droppedAfter = gameLocal.prevSJSleepEventsDropped;
+		const bool restored = ( gameLocal.obsTrack[probeNum].state == OBS_STATE_REGISTERED_2A ||
+			gameLocal.obsTrack[probeNum].state == OBS_STATE_REGISTERED_2B );
+		overflowReconciled = desynced && stillAsleep && ( droppedAfter == droppedBefore + 1 ) && restored;
+	}
+
+	// Cleanly remove all 84 test moveables and verify 0 ghost obstacles remain.
+	for( int i = 0; i < spawned.Num(); ++i )
+	{
+		idEntity* e = spawned[i].GetEntity();
+		if( e != NULL )
+		{
+			e->PostEventMS( &EV_Remove, 0 );
+		}
+	}
+	idEvent::ServiceEvents();
+	SJ_FlushClips();
+	for( int k = 0; k < 64 && gameLocal.obsDirtyQueues[gameLocal.obsDirtyActive].Num() > 0; ++k )
+	{
+		gameLocal.DrainDynamicObstacleQueue();
+	}
+	gameLocal.DrainDynamicObstacleQueue();
+
+	int ghostObstacles = 0;
+	for( int i = 0; i < spawnedEntNums.Num(); ++i )
+	{
+		const int entNum = spawnedEntNums[i];
+		if( entNum < 0 || entNum >= MAX_GENTITIES )
+		{
+			continue;
+		}
+		const aiDynObstacleTrack_t& tr = gameLocal.obsTrack[entNum];
+		if( tr.state != OBS_STATE_NONE || tr.gridSlot >= 0 || tr.aasHandle >= 0 )
+		{
+			++ghostObstacles;
+		}
+	}
+	for( int s = 0; s < gameLocal.aiPropObstacles.Num(); ++s )
+	{
+		if( !gameLocal.aiPropObstacles[s].active )
+		{
+			continue;
+		}
+		if( spawnedEntNums.Find( gameLocal.aiPropObstacles[s].entityNumber ) != NULL )
+		{
+			++ghostObstacles;
+		}
+	}
+
+	if( !savedDynObs )
+	{
+		ai_dynObstacles.SetBool( false );
+		gameLocal.RebuildObstacleOverlay();
+	}
+
+	const bool initialRegOk = ( initialAsleep == kTestCount ) && ( initialRegistered == initialAsleep );
+	const bool settleQuotaOk = ( settledTick != -1 ) || ( sleepingEligible >= ( kTestCount * 3 ) / 4 );
+	const bool ok = initialRegOk &&
+		( maxEventDelta == 0 ) &&
+		( eventsAfter == eventsBefore ) &&
+		( clusterRevViolations == 0 ) &&
+		settleQuotaOk &&
+		( sleepingEligible > 0 ) &&
+		( registeredSleeping == sleepingEligible ) &&
+		( avgDrainUs < 150.0 ) &&
+		overflowReconciled &&
+		( ghostObstacles == 0 );
+
+	gameLocal.Printf( "aasSunkJoltObsTest: %s (spawned=%d sj=%d initReg=%d/%d ticks=%d settled=%d sleeping=%d registered=%d avgDrain=%.2f us maxDrain=%llu us evDelta=%d clusterViol=%d overflow=%d[%llu->%llu] ghosts=%d)\n",
+					  ok ? "PASS" : "FAIL",
+					  kTestCount, sjActiveCount, initialRegistered, initialAsleep, drainTicks, settledTick,
+					  sleepingEligible, registeredSleeping, avgDrainUs, ( unsigned long long )maxDrainUs,
+					  maxEventDelta, clusterRevViolations, overflowReconciled ? 1 : 0,
+					  ( unsigned long long )droppedBefore, ( unsigned long long )droppedAfter,
+					  ghostObstacles );
 }
 #endif
 //puncho end

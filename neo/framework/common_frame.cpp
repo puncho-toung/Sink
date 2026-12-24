@@ -1166,6 +1166,7 @@ idCommonLocal::Frame
 */
 void idCommonLocal::Frame()
 {
+	const uint64 frameWallStartUs = Sys_Microseconds();
 	const unsigned int frameAllocStart = Mem_GetAllocationCount();
 	try
 	{
@@ -1287,6 +1288,21 @@ void idCommonLocal::Frame()
 
 		//puncho - Optick capture commands: a capture starts, stops and is saved here, with the game thread and the job threads idle
 		OptickCapture_Frame( mapSpawned, pauseGame );
+		InputReplay_BeginFrame( mapSpawned, pauseGame );
+#if USE_OPTICK
+		if( InputReplay_IsRecording() || InputReplay_IsPlaying() )
+		{
+			OPTICK_TAG( "InputReplayMode", InputReplay_GetOptickMode() );
+			OPTICK_TAG( "InputReplayTic", ( int32_t )InputReplay_GetOptickTic() );
+			OPTICK_TAG( "InputReplayFrame", ( int32_t )idLib::frameNumber );
+			OPTICK_TAG( "InputReplayGameMs", ( int32_t )InputReplay_GetOptickGameMs() );
+			char replayMark[128];
+			if( InputReplay_ConsumeOptickMark( replayMark, sizeof( replayMark ) ) )
+			{
+				OPTICK_TAG( "InputReplayMark", replayMark );
+			}
+		}
+#endif
 
 		//--------------------------------------------
 		// wait for the GPU to finish drawing
@@ -1319,7 +1335,7 @@ void idCommonLocal::Frame()
 		const int frameAtSwap = renderSystem->GetFrameCount();	//puncho - E-R43-18: the swap's frame, tested before the list is drawn
 
 		// RB: slow down engine in background so it does not eat up so many resources along other 3D tools
-		if( !com_activeApp.GetBool() && !IsServer() /* and not VR */ )
+		if( !com_activeApp.GetBool() && !IsServer() && !InputReplay_IsPlaying() /* and not VR */ )
 		{
 			const float backgroundEngineHz = 15.0f;
 			com_engineHz_denominator = 100LL * backgroundEngineHz;
@@ -1385,6 +1401,15 @@ void idCommonLocal::Frame()
 				const int clampedDeltaMilliseconds = Min( deltaMilliseconds, com_deltaTimeClamp.GetInteger() );
 
 				gameTimeResidual += clampedDeltaMilliseconds * timescale.GetFloat();
+
+				// InputReplay bench mode: uncapped 1:1 tic-to-render-frame without pacing sleep
+				if( InputReplay_IsPlaying() && mapSpawned && !pauseGame && InputReplay_IsBenchUncapped() )
+				{
+					numGameFrames = 1;
+					gameFrame += 1;
+					gameTimeResidual = 0;
+					break;
+				}
 
 				// don't run any frames when paused
 				/*
@@ -1462,6 +1487,12 @@ void idCommonLocal::Frame()
 		if( pauseGame )
 		{
 			numGameFrames = 0;
+		}
+		else if( InputReplay_IsPlaying() && mapSpawned && numGameFrames > 1 )
+		{
+			// Realtime replay mode: clamp to 1 tic per render frame to keep replay 1:1 deterministic
+			gameFrame -= ( numGameFrames - 1 );
+			numGameFrames = 1;
 		}
 
 		//--------------------------------------------
@@ -1563,10 +1594,48 @@ void idCommonLocal::Frame()
 		// Stuff a copy of this userCmd for each game frame we are going to run.
 		// Ideally, the usercmds would be built in another thread so you could
 		// still get 60hz control accuracy when the game is running slower.
-		for( int i = 0 ; i < numGameFrames ; i++ )
+#if defined(USE_DOOMCLASSIC)
+		const bool allowInputReplay = mapSpawned && !pauseGame && loadTransition == 0 && !IsPlayingDoomClassic();
+#else
+		const bool allowInputReplay = mapSpawned && !pauseGame && loadTransition == 0;
+#endif
+		if( allowInputReplay && InputReplay_IsPlaying() )
 		{
-			newCmd.clientGameMilliseconds = FRAME_TO_MSEC( gameFrame - numGameFrames + i + 1 );
-			userCmdMgr.PutUserCmdForPlayer( game->GetLocalClientNum(), newCmd );
+			int executedTics = 0;
+			for( int i = 0; i < numGameFrames; i++ )
+			{
+				const int ticGameFrame = gameFrame - numGameFrames + i + 1;
+				usercmd_t replayCmd;
+				if( !InputReplay_NextReplayTic( replayCmd, ticGameFrame ) )
+				{
+					break;
+				}
+				InputReplay_ObserveSubmittedCmd( replayCmd );
+				userCmdMgr.PutUserCmdForPlayer( game->GetLocalClientNum(), replayCmd );
+				executedTics++;
+			}
+			if( executedTics < numGameFrames )
+			{
+				gameFrame -= ( numGameFrames - executedTics );
+				numGameFrames = executedTics;
+			}
+		}
+		else
+		{
+			for( int i = 0 ; i < numGameFrames ; i++ )
+			{
+				const int ticGameFrame = gameFrame - numGameFrames + i + 1;
+				newCmd.clientGameMilliseconds = FRAME_TO_MSEC( ticGameFrame );
+				if( allowInputReplay )
+				{
+					if( InputReplay_IsRecording() )
+					{
+						InputReplay_RecordTic( newCmd, ticGameFrame );
+					}
+					InputReplay_ObserveSubmittedCmd( newCmd );
+				}
+				userCmdMgr.PutUserCmdForPlayer( game->GetLocalClientNum(), newCmd );
+			}
 		}
 
 		// RB begin
@@ -1665,6 +1734,16 @@ void idCommonLocal::Frame()
 		frameTiming.startSoundTime = Sys_Microseconds();	//puncho - R-E6-31: the Sound row, out of Sync
 		soundSystem->Render();
 		frameTiming.finishSoundTime = Sys_Microseconds();
+
+		if( InputReplay_IsRecording() || InputReplay_IsPlaying() )
+		{
+			const uint64 frameWallUs = ( frameTiming.finishSoundTime >= frameWallStartUs ) ? ( frameTiming.finishSoundTime - frameWallStartUs ) : 0;
+			const uint64 gameUs = ( frameTiming.finishGameTime >= frameTiming.startGameTime ) ? ( frameTiming.finishGameTime - frameTiming.startGameTime ) : 0;
+			const uint64 frontendUs = ( frameTiming.finishDrawTime >= frameTiming.finishGameTime ) ? ( frameTiming.finishDrawTime - frameTiming.finishGameTime ) : 0;
+			const uint64 syncUs = ( frameTiming.finishSyncTime >= frameTiming.startSyncTime ) ? ( frameTiming.finishSyncTime - frameTiming.startSyncTime ) : 0;
+			const uint64 soundUs = ( frameTiming.finishSoundTime >= frameTiming.startSoundTime ) ? ( frameTiming.finishSoundTime - frameTiming.startSoundTime ) : 0;
+			InputReplay_EndFrame( frameWallUs, gameUs, frontendUs, time_backend, time_gpu, syncUs, soundUs );
+		}
 
 		// process the game return for map changes, etc
 		ProcessGameReturn( ret );

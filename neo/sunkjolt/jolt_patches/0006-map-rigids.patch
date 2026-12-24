@@ -1,0 +1,751 @@
+--- a/Jolt/Physics/PhysicsSettings.h
++++ b/Jolt/Physics/PhysicsSettings.h
+@@ -35,6 +35,8 @@
+ 	bool		mSJEnabled = false;
+ 	bool		mSJSupportedDamping = true;
+ 	bool		mSJDirectSolve = true;
++	/// Live map adapter requires all contact witnesses and relative CCD pair sweeps.
++	bool		mSJMapRigids = false;
+ 	/// Extra convergence budget on unsplit contact islands above the direct limit.
+ 	uint		mSJLargeContactSteps = 16;
+ 
+--- a/Jolt/Physics/PhysicsUpdateContext.h
++++ b/Jolt/Physics/PhysicsUpdateContext.h
+@@ -102,12 +102,14 @@
+ 							CCDBody(BodyID inBodyID1, Vec3Arg inDeltaPosition, float inLinearCastThresholdSq, float inMaxPenetration) : mDeltaPosition(inDeltaPosition), mBodyID1(inBodyID1), mLinearCastThresholdSq(inLinearCastThresholdSq), mMaxPenetration(inMaxPenetration) { }
+ 
+ 			Vec3			mDeltaPosition;											///< Desired position step
++			Vec3			mSJContactArm2;											///< From swept target COM at impact, before any resolution jobs move it
+ 			Vec3			mContactNormal;											///< World space normal of closest hit (only valid if mFractionPlusSlop < 1)
+ 			RVec3			mContactPointOn2;										///< World space contact point on body 2 of closest hit (only valid if mFractionPlusSlop < 1)
+ 			BodyID			mBodyID1;												///< Body 1 (the body that is performing collision detection)
+ 			BodyID			mBodyID2;												///< Body 2 (the body of the closest hit, only valid if mFractionPlusSlop < 1)
+ 			SubShapeID		mSubShapeID1;											///< Swept sub shape of body 1
+ 			SubShapeID		mSubShapeID2;											///< Sub shape of body 2 that was hit (only valid if mFractionPlusSlop < 1)
++			uint32			mSJQueueIndex;											///< Only valid in the map stop queue during CCD resolution
+ 			float			mFraction = 1.0f;										///< Fraction at which the hit occurred
+ 			float			mFractionPlusSlop = 1.0f;								///< Fraction at which the hit occurred + extra delta to allow body to penetrate by mMaxPenetration
+ 			float			mLinearCastThresholdSq;									///< Maximum allowed squared movement before doing a linear cast (determined by inner radius of shape)
+@@ -115,6 +117,8 @@
+ 			ContactSettings	mContactSettings;										///< The contact settings for this contact
+ 		};
+ 		atomic<uint32>		mIntegrateVelocityReadIdx { 0 };						///< Next active body index to take when integrating velocities
++		bool				mSJMapRigids = false;								///< Use the map CCD policy, even with only one deferred body
++		Vec3				mSJMaxDelta = Vec3::sZero(), mSJSecondDelta = Vec3::sZero(); ///< Largest two absolute CCD motions per axis
+ 		CCDBody *			mCCDBodies = nullptr;									///< List of bodies that need to do continuous collision detection
+ 		uint32				mCCDBodiesCapacity = 0;									///< Capacity of the mCCDBodies list
+ 		atomic<uint32>		mNumCCDBodies = 0;										///< Number of CCD bodies in mCCDBodies
+--- a/Jolt/Physics/PhysicsSystem.cpp
++++ b/Jolt/Physics/PhysicsSystem.cpp
+@@ -1128,6 +1128,7 @@
+ 		CollideShapeSettings settings;
+ 		settings.mCollectFacesMode = ECollectFacesMode::CollectFaces;
+ 		settings.mActiveEdgeMode = mPhysicsSettings.mCheckActiveEdges? EActiveEdgeMode::CollideOnlyWithActive : EActiveEdgeMode::CollideWithAll;
++		settings.mSJCheckTriangleFace = mPhysicsSettings.mSJMapRigids;
+ 		settings.mMaxSeparationDistance = body1->IsSensor() || body2->IsSensor()? 0.0f : mPhysicsSettings.mSpeculativeContactDistance;
+ 		settings.mActiveEdgeMovementDirection = body1->GetLinearVelocity() - body2->GetLinearVelocity();
+ 		settings.mInternalEdgeRemovalVertexToleranceSq = mPhysicsSettings.mInternalEdgeRemovalVertexToleranceSq;
+@@ -1741,6 +1742,46 @@
+ 	}
+ 	else
+ 	{
++		// All integration jobs have joined. Reduce the absolute motion on
++		// each axis once, before any CCD jobs start reading the swept bounds.
++		ioStep->mSJMapRigids = mPhysicsSettings.mSJMapRigids;
++		if (ioStep->mSJMapRigids)
++		{
++			// Rotation and non-deferred translation already happened. Publish
++			// the corresponding boxes before any sweep prunes a moving target.
++			// The broadphase can reorder its input, so never pass the active list.
++#ifdef JPH_ENABLE_ASSERTS
++			BodyAccess::Grant grant(BodyAccess::EAccess::None, BodyAccess::EAccess::ReadWrite);
++#endif
++			BodyID changed[64];
++			int count = 0;
++			const BodyID *active = mBodyManager.GetActiveBodiesUnsafe(EBodyType::RigidBody);
++			for (uint32 i = 0; i < ioStep->mNumActiveBodyToCCDBody; ++i)
++			{
++				Body &body = ioContext->mPhysicsSystem->mBodyManager.GetBody(active[i]);
++				AABox before = body.GetWorldSpaceBounds();
++				body.CalculateWorldSpaceBoundsInternal();
++				if (!before.Contains(body.GetWorldSpaceBounds()))
++				{
++					changed[count++] = active[i];
++					if (count == 64)
++					{
++						mBroadPhase->NotifyBodiesAABBChanged(changed, count, false);
++						count = 0;
++					}
++				}
++			}
++			if (count > 0)
++				mBroadPhase->NotifyBodiesAABBChanged(changed, count, false);
++		}
++		if (ioStep->mSJMapRigids && ioStep->mNumCCDBodies > 1)
++			for (uint32 i = 0, n = ioStep->mNumCCDBodies; i < n; ++i)
++			{
++				Vec3 d = ioStep->mCCDBodies[i].mDeltaPosition.Abs();
++				ioStep->mSJSecondDelta = Vec3::sMax(ioStep->mSJSecondDelta, Vec3::sMin(ioStep->mSJMaxDelta, d));
++				ioStep->mSJMaxDelta = Vec3::sMax(ioStep->mSJMaxDelta, d);
++			}
++
+ 		// Run the continuous collision detection jobs
+ 		int num_continuous_collision_jobs = min(int(ioStep->mNumCCDBodies + cNumCCDBodiesPerJob - 1) / cNumCCDBodiesPerJob, ioContext->GetMaxConcurrency());
+ 		ioStep->mResolveCCDContacts.AddDependency(num_continuous_collision_jobs);
+@@ -1849,13 +1890,12 @@
+ 		class CCDNarrowPhaseCollector : public CastShapeCollector
+ 		{
+ 		public:
+-										CCDNarrowPhaseCollector(const BodyManager &inBodyManager, ContactConstraintManager &inContactConstraintManager, SoftBodyContactListener *inSoftBodyContactListener, CCDBody &inCCDBody, ShapeCastResult &inResult, float inDeltaTime) :
++										CCDNarrowPhaseCollector(const BodyManager &inBodyManager, ContactConstraintManager &inContactConstraintManager, SoftBodyContactListener *inSoftBodyContactListener, CCDBody &inCCDBody, ShapeCastResult &inResult) :
+ 				mBodyManager(inBodyManager),
+ 				mContactConstraintManager(inContactConstraintManager),
+ 				mSoftBodyContactListener(inSoftBodyContactListener),
+ 				mCCDBody(inCCDBody),
+-				mResult(inResult),
+-				mDeltaTime(inDeltaTime)
++				mResult(inResult)
+ 			{
+ 			}
+ 
+@@ -1873,10 +1913,16 @@
+ 					// Let the extra distance that we can travel along delta_pos be 'dist': mMaxPenetration / dist = cos(angle between normal and delta_pos) = normal . delta_pos / |delta_pos|
+ 					// <=> dist = mMaxPenetration * |delta_pos| / normal . delta_pos
+ 					// Converting to a faction: delta_fraction = dist / |delta_pos| = mLinearCastTreshold / normal . delta_pos
+-					float denominator = normal.Dot(mCCDBody.mDeltaPosition);
+-					if (denominator > mCCDBody.mMaxPenetration) // Avoid dividing by zero, if extra hit fraction > 1 there's also no point in continuing
++					// The peer stops at impact, while the caster advances by the
++					// extra fraction. Limit both relative and caster-only travel.
++					float closing = normal.Dot(mCastDirection);
++					float denominator = max(closing, normal.Dot(mCCDBody.mDeltaPosition));
++					if (closing > 0.0f && denominator > mPenetrationBudget)
+ 					{
+-						float fraction_plus_slop = fraction + mCCDBody.mMaxPenetration / denominator;
++						// A grazing hit can move far tangentially before
++						// consuming normal slop. Bound that shift too when
++						// this pose can become a stationary CCD obstacle.
++						float fraction_plus_slop = fraction + mPenetrationBudget / max(denominator, mStopTravel);
+ 						if (fraction_plus_slop < mCCDBody.mFractionPlusSlop)
+ 						{
+ 							const Body &body2 = mBodyManager.GetBody(inResult.mBodyID2);
+@@ -1945,7 +1991,7 @@
+ 							mResult = inResult;
+ 
+ 							// Result was assuming body 2 is not moving, but it is, so we need to correct for it
+-							Vec3 movement2 = fraction * sCalculateBodyMotion(body2, mDeltaTime);
++							Vec3 movement2 = fraction * mTargetMotion;
+ 							if (!movement2.IsNearZero())
+ 							{
+ 								mResult.mContactPointOn1 += movement2;
+@@ -1963,6 +2009,10 @@
+ 				}
+ 			}
+ 
++			Vec3						mTargetMotion;						///< Travel still pending on the peer, in the same frame as the cast
++			float						mPenetrationBudget;
++			float						mStopTravel = 0.0f;
++			Vec3						mCastDirection;						///< Relative travel for map CCD pairs, otherwise the original cast
+ 			bool						mValidateBodyPair = true;			///< If we still have to call the ValidateContactPoint for this body pair
+ 			bool						mRejectAll = false;					///< Reject all further contacts between this body pair
+ 
+@@ -1972,12 +2022,13 @@
+ 			SoftBodyContactListener *	mSoftBodyContactListener;
+ 			CCDBody &					mCCDBody;
+ 			ShapeCastResult &			mResult;
+-			float						mDeltaTime;
+ 		};
+ 
+ 		// Narrowphase collector
+ 		ShapeCastResult cast_shape_result;
+-		CCDNarrowPhaseCollector np_collector(mBodyManager, mContactManager, mSoftBodyContactListener, ccd_body, cast_shape_result, ioContext->mStepDeltaTime);
++		CCDNarrowPhaseCollector np_collector(mBodyManager, mContactManager, mSoftBodyContactListener, ccd_body, cast_shape_result);
++		if (ioStep->mSJMapRigids && ioStep->mNumCCDBodies > 1)
++			np_collector.mStopTravel = ccd_body.mDeltaPosition.Length();
+ 
+ 		// This collector wraps the narrowphase collector and collects the closest hit
+ 		class CCDBroadPhaseCollector : public CastShapeBodyCollector
+@@ -2005,11 +2056,19 @@
+ 				if (mBody1.GetID() == inResult.mBodyID)
+ 					return;
+ 
+-				// Avoid treating duplicates, if both bodies are doing CCD then only consider collision if body ID < other body ID
++				// In a map, the larger travel (infinity norm) owns a swept pair.
++				// This bounds the expansion by the caster's own travel even with
++				// one very fast outlier. Body ID breaks ties and is the stock rule.
+ 				const Body &body2 = mBodyManager.GetBody(inResult.mBodyID);
+ 				const CCDBody *ccd_body2 = sGetCCDBody(body2, mStep);
+-				if (ccd_body2 != nullptr && mCCDBody.mBodyID1 > ccd_body2->mBodyID1)
+-					return;
++				const bool relative = ccd_body2 != nullptr && mStep->mSJMapRigids;
++				if (ccd_body2 != nullptr)
++				{
++					float a = relative? mCCDBody.mDeltaPosition.Abs().ReduceMax() : 0.0f;
++					float b = relative? ccd_body2->mDeltaPosition.Abs().ReduceMax() : 0.0f;
++					if (a < b || (a == b && mCCDBody.mBodyID1 > ccd_body2->mBodyID1))
++						return;
++				}
+ 
+ 				// Test group filter
+ 				if (!mBody1.GetCollisionGroup().CanCollide(body2.GetCollisionGroup()))
+@@ -2019,11 +2078,16 @@
+ 				if (body2.IsSensor())
+ 					return;
+ 
+-				// Get relative movement of these two bodies
+-				Vec3 direction = mShapeCast.mDirection - sCalculateBodyMotion(body2, mDeltaTime);
+-
+-				// Test if the remaining movement is less than our movement threshold
+-				if (direction.LengthSq() < mCCDBody.mLinearCastThresholdSq)
++				// Integration already moved sub-threshold bodies to their final
++				// pose. Only a deferred peer still contributes relative travel.
++				mCollector.mTargetMotion = mStep->mSJMapRigids? (relative? ccd_body2->mDeltaPosition : Vec3::sZero()) : sCalculateBodyMotion(body2, mDeltaTime);
++				Vec3 direction = mShapeCast.mDirection - mCollector.mTargetMotion;
++
++				// Both deferred bodies passed their individual cast gates. Even
++				// small relative travel can close a gap larger than the slop.
++				mCollector.mPenetrationBudget = relative? min(mCCDBody.mMaxPenetration, ccd_body2->mMaxPenetration) : mCCDBody.mMaxPenetration;
++				float threshold = relative? Square(mCollector.mPenetrationBudget) : mCCDBody.mLinearCastThresholdSq;
++				if (direction.LengthSq() < threshold)
+ 					return;
+ 
+ 				// Get the bounds of 2, widen it by the extent of 1 and test a ray to see if it hits earlier than the current early out fraction
+@@ -2035,6 +2099,7 @@
+ 					return;
+ 
+ 				// Reset collector (this is a new body pair)
++				mCollector.mCastDirection = relative? direction : mShapeCast.mDirection;
+ 				mCollector.ResetEarlyOutFraction(GetEarlyOutFraction());
+ 				mCollector.mValidateBodyPair = true;
+ 				mCollector.mRejectAll = false;
+@@ -2076,7 +2141,16 @@
+ 		// Check if we collide with any other body. Note that we use the non-locking interface as we know the broadphase cannot be modified at this point.
+ 		RShapeCast shape_cast(body.GetShape(), Vec3::sOne(), body.GetCenterOfMassTransform(), ccd_body.mDeltaPosition);
+ 		CCDBroadPhaseCollector bp_collector(ccd_body, body, shape_cast, settings, shape_filter, np_collector, mBodyManager, ioStep, ioContext->mStepDeltaTime);
+-		mBroadPhase->CastAABoxNoLock({ shape_cast.mShapeWorldBounds, shape_cast.mDirection }, bp_collector, broadphase_layer_filter, object_layer_filter);
++		// Only widen the candidate query. Its fractions lower-bound the real
++		// time of impact, so pruning by the closest relative cast stays valid.
++		AABox bounds = shape_cast.mShapeWorldBounds;
++		if (ioStep->mSJMaxDelta != Vec3::sZero())
++		{
++			Vec3 own = ccd_body.mDeltaPosition.Abs();
++			Vec3 other = Vec3::sSelect(ioStep->mSJMaxDelta, ioStep->mSJSecondDelta, Vec3::sEquals(own, ioStep->mSJMaxDelta));
++			bounds.ExpandBy(Vec3::sMin(other, Vec3::sReplicate(own.ReduceMax())));
++		}
++		mBroadPhase->CastAABoxNoLock({ bounds, shape_cast.mDirection }, bp_collector, broadphase_layer_filter, object_layer_filter);
+ 
+ 	#ifdef JPH_TRACK_SIMULATION_STATS
+ 		uint64 num_ticks = GetProcessorTickCount() - start_tick;
+@@ -2128,6 +2202,14 @@
+ 				}
+ 				else
+ 					ccd_body.mContactPointOn2 = manifold.mBaseOffset + cast_shape_result.mContactPointOn2;
++
++				// The manifold is already at TOI. Measure the target arm from
++				// its center at that same time, before the sorted resolution
++				// loop can move either participant. A shared sideways velocity
++				// must not create torque in a centered collision.
++				if (mPhysicsSettings.mSJMapRigids)
++					if (const CCDBody *other = sGetCCDBody(body2, ioStep))
++						ccd_body.mSJContactArm2 = Vec3(ccd_body.mContactPointOn2 - (body2.GetCenterOfMassPosition() + ccd_body.mFraction * other->mDeltaPosition));
+ 			}
+ 		}
+ 	}
+@@ -2209,6 +2291,168 @@
+ 	return contact_constraint.GetTotalLambda();
+ }
+ 
++// Map solids retain one impulse per sweep. A body stopped by an earlier
++// impact becomes a stationary obstacle for the remaining trajectories.
++// Reuse the resolution pointer array as an indexed min-heap so that each
++// stop is processed once, including stops induced by another stopped body.
++// No transform is modified until the whole order is known.
++class SJStopQueue final : private CastShapeBodyCollector
++{
++	using Step = PhysicsUpdateContext::Step;
++	using Entry = Step::CCDBody;
++
++public:
++	SJStopQueue(Entry **inHeap, uint inSize, Step &inStep, const BodyManager &inBodies, ContactConstraintManager &inContacts, const SimShapeFilter *inFilter) :
++		mHeap(inHeap), mSize(inSize), mStep(inStep), mBodies(inBodies), mContacts(inContacts), mFilter(inFilter)
++	{
++		for (uint i = 0; i < mSize; ++i)
++			mHeap[i]->mSJQueueIndex = i;
++		for (uint i = mSize / 2; i > 0; --i)
++			SiftDown(i - 1);
++	}
++
++	void Order(const PhysicsSystem &inSystem, const BroadPhase &inBroadPhase)
++	{
++		const uint size = mSize;
++		while (mSize > 0 && mHeap[0]->mFraction < 1.0f)
++		{
++			Entry &stop = *mHeap[0];
++			Swap(0, --mSize);
++			if (mSize == 0)
++			{
++				CancelObsolete(stop);
++				break;
++			}
++			SiftDown(0);
++			CancelObsolete(stop);
++
++			mTime = stop.mFraction;
++			mStopped = &mBodies.GetBody(stop.mBodyID1);
++			mShape = mStopped->GetTransformedShape();
++			mShape.mShapePositionCOM += stop.mFractionPlusSlop * stop.mDeltaPosition;
++			mBounds = mShape.GetWorldSpaceBounds();
++			// Tree leaves contain the starting boxes of all deferred peers.
++			// Include every peer that can reach this stop, excluding the
++			// stopped body's own travel from each per-axis maximum.
++			AABox search = mBounds;
++			search.ExpandBy(Vec3::sSelect(mStep.mSJMaxDelta, mStep.mSJSecondDelta, Vec3::sEquals(stop.mDeltaPosition.Abs(), mStep.mSJMaxDelta)));
++			ObjectLayer layer = mStopped->GetObjectLayer();
++			inBroadPhase.CastAABoxNoLock({ search, Vec3::sZero() }, *this, inSystem.GetDefaultBroadPhaseLayerFilter(layer), inSystem.GetDefaultLayerFilter(layer));
++		}
++		// Popped entries occupy the tail in reverse time order. Entries
++		// with no hit can move to the end without another sort.
++		std::reverse(mHeap, mHeap + size);
++	}
++
++private:
++	static bool Earlier(const Entry *a, const Entry *b)
++	{
++		return a->mFraction != b->mFraction? a->mFraction < b->mFraction : a->mBodyID1 < b->mBodyID1;
++	}
++
++	void Swap(uint a, uint b)
++	{
++		std::swap(mHeap[a], mHeap[b]);
++		mHeap[a]->mSJQueueIndex = a;
++		mHeap[b]->mSJQueueIndex = b;
++	}
++
++	void SiftDown(uint i)
++	{
++		while (2 * i + 1 < mSize)
++		{
++			uint child = 2 * i + 1;
++			if (child + 1 < mSize && Earlier(mHeap[child + 1], mHeap[child]))
++				++child;
++			if (!Earlier(mHeap[child], mHeap[i]))
++				break;
++			Swap(i, child);
++			i = child;
++		}
++	}
++
++	void Limit(Entry &ioEntry, float inTime)
++	{
++		JPH_ASSERT(ioEntry.mSJQueueIndex < mSize && inTime < ioEntry.mFraction);
++		ioEntry.mFraction = ioEntry.mFractionPlusSlop = inTime;
++		ioEntry.mBodyID2 = BodyID();
++		uint i = ioEntry.mSJQueueIndex;
++		while (i > 0 && Earlier(mHeap[i], mHeap[(i - 1) / 2]))
++		{
++			Swap(i, (i - 1) / 2);
++			i = (i - 1) / 2;
++		}
++	}
++
++	void CancelObsolete(Entry &ioStop)
++	{
++		if (ioStop.mBodyID2.IsInvalid())
++			return;
++		if (Entry *peer = sGetCCDBody(mBodies.GetBody(ioStop.mBodyID2), &mStep))
++		{
++			if (peer->mFraction > ioStop.mFraction)
++				Limit(*peer, ioStop.mFraction);
++			else if (peer->mFraction < ioStop.mFraction)
++			{
++				// The peer stopped before this predicted hit. Any earlier
++				// crossing of its new pose has already been queued. Do not
++				// add penetration slop or an impulse for the obsolete hit.
++				ioStop.mBodyID2 = BodyID();
++				ioStop.mFractionPlusSlop = ioStop.mFraction;
++			}
++		}
++	}
++
++	void AddHit(const BroadPhaseCastResult &inHit) override
++	{
++		const Body &body = mBodies.GetBody(inHit.mBodyID);
++		Entry *entry = sGetCCDBody(body, &mStep);
++		if (entry == nullptr || entry->mFraction <= mTime || !body.GetCollisionGroup().CanCollide(mStopped->GetCollisionGroup()))
++			return;
++
++		const Vec3 offset = mTime * entry->mDeltaPosition;
++		const float duration = entry->mFraction - mTime;
++		const Vec3 travel = duration * entry->mDeltaPosition;
++		AABox bounds = body.GetWorldSpaceBounds();
++		bounds.Translate(offset);
++		Vec3 extent = bounds.GetExtent();
++		if (RayAABox(bounds.GetCenter(), RayInvDirection(travel), mBounds.mMin - extent, mBounds.mMax + extent) >= 1.0f)
++			return;
++
++		// Both shapes are individual solid convex map props. Apply the
++		// same simulation filters, including the game's bilateral masks.
++		SimShapeFilterWrapper filter(mFilter, &body);
++		filter.SetBody2(mStopped);
++		ShapeCastSettings settings;
++		settings.mUseShrunkenShapeAndConvexRadius = true;
++		settings.mBackFaceModeConvex = EBackFaceMode::IgnoreBackFaces;
++		settings.mActiveEdgeMovementDirection = travel;
++		RShapeCast cast(body.GetShape(), Vec3::sOne(), body.GetCenterOfMassTransform().PostTranslated(offset), travel, bounds);
++		ClosestHitCollisionCollector<CastShapeCollector> hit;
++		RVec3 base = cast.mCenterOfMassStart.GetTranslation();
++		mShape.CastShape(cast, settings, base, hit, filter.GetFilter());
++		if (!hit.HadHit() || hit.mHit.mPenetrationAxis.Dot(travel) <= 0.0f)
++			return;
++		float time = mTime + duration * hit.mHit.mFraction;
++		if (time >= entry->mFraction)
++			return;
++		ValidateResult result = mContacts.ValidateContactPoint(body, *mStopped, base, hit.mHit);
++		if (result == ValidateResult::AcceptContact || result == ValidateResult::AcceptAllContactsForThisBodyPair)
++			Limit(*entry, time);
++	}
++
++	Entry **					mHeap;
++	uint						mSize;
++	Step &						mStep;
++	const BodyManager &			mBodies;
++	ContactConstraintManager &	mContacts;
++	const SimShapeFilter *		mFilter;
++	const Body *				mStopped;
++	float						mTime;
++	TransformedShape			mShape;
++	AABox						mBounds;
++};
++
+ void PhysicsSystem::JobResolveCCDContacts(PhysicsUpdateContext *ioContext, PhysicsUpdateContext::Step *ioStep)
+ {
+ #ifdef JPH_ENABLE_ASSERTS
+@@ -2228,7 +2472,7 @@
+ 		// Sort on fraction so that we process earliest collisions first
+ 		// This is needed to make the simulation deterministic and also to be able to stop contact processing
+ 		// between body pairs if an earlier hit was found involving the body by another CCD body
+-		// (if it's body ID < this CCD body's body ID - see filtering logic in CCDBroadPhaseCollector)
++		// (if it owns the pair, see the filtering logic in CCDBroadPhaseCollector)
+ 		CCDBody **sorted_ccd_bodies = (CCDBody **)temp_allocator->Allocate(num_ccd_bodies * sizeof(CCDBody *));
+ 		JPH_SCOPE_EXIT([temp_allocator, sorted_ccd_bodies, num_ccd_bodies]{ temp_allocator->Free(sorted_ccd_bodies, num_ccd_bodies * sizeof(CCDBody *)); });
+ 		{
+@@ -2241,14 +2485,18 @@
+ 			while (dst_ccd_bodies < dst_ccd_bodies_end)
+ 				*(dst_ccd_bodies++) = src_ccd_bodies++;
+ 
+-			// Which we then sort
+-			QuickSort(sorted_ccd_bodies, sorted_ccd_bodies + num_ccd_bodies, [](const CCDBody *inBody1, const CCDBody *inBody2)
+-				{
+-					if (inBody1->mFractionPlusSlop != inBody2->mFractionPlusSlop)
+-						return inBody1->mFractionPlusSlop < inBody2->mFractionPlusSlop;
+-
+-					return inBody1->mBodyID1 < inBody2->mBodyID1;
+-				});
++			if (ioStep->mSJMapRigids && num_ccd_bodies > 1)
++			{
++				SJStopQueue queue(sorted_ccd_bodies, num_ccd_bodies, *ioStep, mBodyManager, mContactManager, mSimShapeFilter);
++				queue.Order(*this, *mBroadPhase);
++			}
++			else
++				QuickSort(sorted_ccd_bodies, sorted_ccd_bodies + num_ccd_bodies, [](const CCDBody *a, const CCDBody *b)
++					{
++						if (a->mFractionPlusSlop != b->mFractionPlusSlop)
++							return a->mFractionPlusSlop < b->mFractionPlusSlop;
++						return a->mBodyID1 < b->mBodyID1;
++					});
+ 		}
+ 
+ 		// We can collide with bodies that are not active, we track them here so we can activate them in one go at the end.
+@@ -2259,7 +2507,7 @@
+ 
+ 		for (uint i = 0; i < num_ccd_bodies; ++i)
+ 		{
+-			const CCDBody *ccd_body = sorted_ccd_bodies[i];
++			CCDBody *ccd_body = sorted_ccd_bodies[i];
+ 			Body &body1 = mBodyManager.GetBody(ccd_body->mBodyID1);
+ 			MotionProperties *body_mp = body1.GetMotionProperties();
+ 
+@@ -2274,12 +2522,11 @@
+ 				{
+ 					JPH_ASSERT(ccd_body2->mBodyID2 != ccd_body->mBodyID1, "If we collided with another body, that other body should have ignored collisions with us!");
+ 
+-					// Check if the other body found a hit that is further away
++					// The map stop queue already shortened both participants.
++					// Stock Jolt only needs to invalidate the later hit here.
+ 					if (ccd_body2->mFraction > ccd_body->mFraction)
+ 					{
+-						// Reset the colliding body of the other CCD body. The other body will shorten its distance traveled and will not do any collision response (we'll do that).
+-						// This means that at this point we have triggered a contact point add/persist for our further hit by accident for the other body.
+-						// We accept this as calling the contact point callbacks here would require persisting the manifolds up to this point and doing the callbacks single threaded.
++						JPH_ASSERT(!ioStep->mSJMapRigids);
+ 						ccd_body2->mBodyID2 = BodyID();
+ 						ccd_body2->mFractionPlusSlop = ccd_body->mFraction;
+ 					}
+@@ -2287,7 +2534,7 @@
+ 
+ 				// If the other body moved less than us before hitting something, we're not colliding with it so we again have triggered contact point add/persist callbacks by accident.
+ 				// We'll just move to the collision position anyway (as that's the last position we know is good), but we won't do any collision response.
+-				if (ccd_body2 == nullptr || ccd_body2->mFraction >= ccd_body->mFraction)
++				if (!ccd_body->mBodyID2.IsInvalid() && (ccd_body2 == nullptr || ccd_body2->mFraction >= ccd_body->mFraction))
+ 				{
+ 					const ContactSettings &contact_settings = ccd_body->mContactSettings;
+ 
+@@ -2302,7 +2549,8 @@
+ 					if (body2.IsRigidBody())
+ 					{
+ 						// Calculate contact point velocity for body 2
+-						Vec3 r2 = Vec3(ccd_body->mContactPointOn2 - body2.GetCenterOfMassPosition());
++						Vec3 r2 = mPhysicsSettings.mSJMapRigids && ccd_body2 != nullptr? ccd_body->mSJContactArm2
++							: Vec3(ccd_body->mContactPointOn2 - body2.GetCenterOfMassPosition());
+ 						Vec3 v2 = body2.GetPointVelocityCOM(r2);
+ 
+ 						// Calculate relative contact velocity
+@@ -2527,6 +2775,15 @@
+ 	BodyID *bodies_begin, *bodies_end;
+ 	mIslandBuilder.GetBodiesInIsland(inIslandIndex, bodies_begin, bodies_end);
+ 
++	// Split batches have all joined for this island. Finish the map
++	// position solve before sleeping or publishing bounds.
++	if (mPhysicsSettings.mSJMapRigids)
++	{
++		uint32 *begin, *end;
++		if (mIslandBuilder.GetContactsInIsland(inIslandIndex, begin, end))
++			mContactManager.ProjectSJStaticContacts(begin, end);
++	}
++
+ 	// Only check sleeping in the last step
+ 	// Also resets force and torque used during the apply gravity phase
+ 	if (ioStep->mIsLast)
+--- a/Jolt/Physics/Constraints/ContactConstraintManager.cpp
++++ b/Jolt/Physics/Constraints/ContactConstraintManager.cpp
+@@ -7,6 +7,7 @@
+ #include <Jolt/Physics/Constraints/ContactConstraintManager.h>
+ #include <Jolt/Physics/Constraints/CalculateSolverSteps.h>
+ #include <Jolt/Physics/Body/Body.h>
++#include <Jolt/Physics/Collision/Shape/OffsetCenterOfMassShape.h>
+ #include <Jolt/Physics/PhysicsUpdateContext.h>
+ #include <Jolt/Physics/PhysicsSettings.h>
+ #include <Jolt/Physics/PhysicsSystem.h>
+--- a/Jolt/Physics/Constraints/ContactConstraintManager.h
++++ b/Jolt/Physics/Constraints/ContactConstraintManager.h
+@@ -288,6 +288,9 @@
+ 	/// beta = baumgarte stabilization factor.
+ 	/// dt = delta time.
+ 	bool						SolvePositionConstraints(const uint32 *inConstraintOffsetBegin, const uint32 *inConstraintOffsetEnd);
++
++	/// Resolve residual overlap against fixed map contacts after the coupled position solve.
++	void						ProjectSJStaticContacts(const uint32 *inBegin, const uint32 *inEnd);
+ 
+ 	/// Recycle the constraint buffer. Should be called between collision simulation steps.
+ 	void						RecycleConstraintBuffer();
+--- a/Jolt/Physics/Constraints/SJ_Direct.inl
++++ b/Jolt/Physics/Constraints/SJ_Direct.inl
+@@ -314,13 +314,26 @@
+ 	};
+ 	if (inBegin == inEnd) return ESJDirect::Unsupported;
+ 	if (inEnd - inBegin > SJIsland::N) return ESJDirect::TooLarge;
++	// Multiple prescribed boundaries can demand incompatible velocities.
++	// In a near-singular pinch an exact solution can convert a tiny
++	// difference in face angles into extreme lateral speed. Let Jolt
++	// iterate on the whole island, preserving the large-island budget.
++	const Body *boundary = nullptr;
++	bool mixed = false;
+ 	uint n = 0;
+ 	for (auto it = inBegin; it != inEnd; ++it)
+ 	{
+-		n += reinterpret_cast<ContactConstraintBase *>(mConstraints + *it)->mNumContactPoints;
++		const auto &c = *reinterpret_cast<const ContactConstraintBase *>(mConstraints + *it);
++		n += c.mNumContactPoints;
+ 		if (n > SJIsland::N) return ESJDirect::TooLarge;
+-	}
+-	if (!n) return ESJDirect::Unsupported;
++		if (mPhysicsSettings.mSJMapRigids && (!c.mBody1->IsDynamic() || !c.mBody2->IsDynamic()))
++		{
++			const Body *other = c.mBody1->IsDynamic()? c.mBody2 : c.mBody1;
++			mixed |= boundary && other != boundary && (boundary->IsKinematic() || other->IsKinematic());
++			boundary = other;
++		}
++	}
++	if (!n || mixed) return ESJDirect::Unsupported;
+ 	SJIsland island;
+ 	for (auto it = inBegin; it != inEnd; ++it)
+ 	{
+--- a/Jolt/Physics/Constraints/SJ_Reports.inl
++++ b/Jolt/Physics/Constraints/SJ_Reports.inl
+@@ -1,5 +1,68 @@
+ // SPDX-License-Identifier: MIT
+ // Included inside JPH_NAMESPACE_BEGIN in ContactConstraintManager.cpp.
++// A prescribed proxy and a static wall can demand incompatible positions.
++// Give the fixed surface priority. With rotations now fixed, all points
++// in a manifold have the same translation Jacobian. Its minimum-norm
++// correction is the deepest residual along that normal, once per manifold.
++// Use only validated, finite witnesses. No new ray, plane or velocity.
++void ContactConstraintManager::ProjectSJStaticContacts(const uint32 *inBegin, const uint32 *inEnd)
++{
++	// One translation can reopen an oblique neighboring contact. Revisit
++	// the island only when needed, within the normal position step budget.
++	for (uint pass = 0; pass < mPhysicsSettings.mNumPositionSteps; ++pass)
++	{
++		bool moved = false;
++		for (const uint32 *it = inBegin; it != inEnd; ++it)
++		{
++			const auto &c = *reinterpret_cast<const ContactConstraintBase *>(mConstraints + *it);
++			const Body &a = *c.mBody1, &b = *c.mBody2;
++			if (!a.IsStatic() && !b.IsStatic())
++				continue;
++
++			const Vec3 normal = c.GetWorldSpaceNormal();
++			const Vec3 delta = Vec3(a.GetCenterOfMassPosition() - b.GetCenterOfMassPosition());
++			const Mat44 r1 = Mat44::sRotation(a.GetRotation()), r2 = Mat44::sRotation(b.GetRotation());
++			const CachedManifold &cm = mWriteCache->FromHandle(c.mCachedManifoldHandle)->GetValue();
++			// A large rotation in the position solve can lift every cached
++			// corner while moving the opposite face through the contact.
++			// The centered inner sphere bounds the convex extent from
++			// below along every axis, even after rotation. Undo the map
++			// adapter's optional mass offset to get its geometric center.
++			const Body &dynamic = a.IsStatic()? b : a;
++			const Shape *shape = dynamic.GetShape();
++			const float radius = shape->GetInnerRadius();
++			Vec3 center = Vec3::sZero();
++			if (shape->GetSubType() == EShapeSubType::OffsetCenterOfMass)
++				center = dynamic.GetRotation() * -static_cast<const OffsetCenterOfMassShape *>(shape)->GetOffset();
++			float depth = mPhysicsSettings.mPenetrationSlop;
++			for (uint32 j = 0; j < c.mNumContactPoints; ++j)
++			{
++				const CachedContactPoint &point = cm.mContactPoints[j];
++				Vec3 p1 = r1.Multiply3x3(Vec3::sLoadFloat3Unsafe(point.mPosition1));
++				Vec3 p2 = r2.Multiply3x3(Vec3::sLoadFloat3Unsafe(point.mPosition2));
++				depth = max(depth, (p1 - p2 + delta).Dot(normal));
++				Vec3 to_center = a.IsStatic()? p1 - center : center - p2;
++				depth = max(depth, (to_center + delta).Dot(normal) + radius);
++			}
++			// Leave ordinary settling to the coupled solver. The extra
++			// translation only corrects deep overlap beyond the shape's
++			// existing linear-cast penetration allowance.
++			const float limit = max(mPhysicsSettings.mPenetrationSlop, mPhysicsSettings.mLinearCastMaxPenetration * radius);
++			if (depth > limit)
++			{
++				moved = true;
++				const Vec3 correction = normal * min(depth - limit, mPhysicsSettings.mMaxPenetrationDistance);
++				if (a.IsStatic())
++					c.mBody2->AddPositionStep(correction);
++				else
++					c.mBody1->AddPositionStep(-correction);
++			}
++		}
++		if (!moved)
++			break;
++	}
++}
++
+ void ContactConstraintManager::BeginSJUpdate()
+ {
+ 	mSJEvents.clear();
+@@ -144,7 +207,7 @@
+ 				load += cm.mContactPoints[i].mNonPenetrationLambda;
+ 			float max_slip_sq = 0;
+ 			float supported_load = 0;
+-			const bool report = load > 0.1f || c.mSJNew || mover;
++			const bool report = mPhysicsSettings.mSJMapRigids || load > 0.1f || c.mSJNew || mover;
+ 			for (uint32 i = 0; i < c.mNumContactPoints; ++i)
+ 			{
+ 				const auto &point = cm.mContactPoints[i];
+@@ -187,7 +250,9 @@
+ 				history.mVolatile |= c.mSJVolatile;
+ 				// A temporary cone clamp during PGS is not evidence of sliding.
+ 				// Test the final velocity of each loaded witness, including ice.
+-				history.mSupported |= upward > 0;
++				// A map rigid with a different gravity axis receives its own
++				// acceleration. World up is not a support test for this body.
++				history.mSupported |= upward > 0 && (!mPhysicsSettings.mSJMapRigids || mp->GetGravityFactor() > 0);
+ 				history.mSlipped |= (c.mSJAnchorState != 1 && max_slip_sq > Square(mPhysicsSettings.mPointVelocitySleepThreshold))
+ 					|| max_slip_sq > Square(0.4064f);
+ 				float weight = g * mp->GetGravityFactor() * dt;
+--- a/Jolt/Physics/Collision/CollideShape.h
++++ b/Jolt/Physics/Collision/CollideShape.h
+@@ -102,6 +102,9 @@
+ 	/// How backfacing triangles should be treated
+ 	EBackFaceMode				mBackFaceMode				= EBackFaceMode::IgnoreBackFaces;
+ 
++	/// Recover inverted face witnesses on large one-sided map triangles.
++	bool						mSJCheckTriangleFace		= false;
++
+ 	/// Max squared distance to consider a vertex to be the same as another vertex, used by the internal edge removal algorithm to determine if two edges are shared. (unit: meter^2)
+ 	float						mInternalEdgeRemovalVertexToleranceSq = cDefaultInternalEdgeRemovalVertexToleranceSq;
+ };
+--- a/Jolt/Physics/Collision/CollideConvexVsTriangles.cpp
++++ b/Jolt/Physics/Collision/CollideConvexVsTriangles.cpp
+@@ -105,15 +105,71 @@
+ 			return;
+ 	}
+ 
+-	// Check if the penetration is bigger than the early out fraction
++	// On one-sided faces, avoid noisy simplex normals when the entire
++	// projected bounds lie inside the triangle. Keep the finite GJK/EPA
++	// result at rims, except for an inverted axis with an interior support
++	// witness. An inverted axis selects the opposite face for clipping.
++	if (mCollideShapeSettings.mSJCheckTriangleFace && mCollideShapeSettings.mBackFaceMode == EBackFaceMode::IgnoreBackFaces
++		&& triangle_normal.LengthSq() > 0.0f)
++	{
++		Vec3 n = triangle_normal.Normalized();
++		Vec3 winding_normal = mScaleSign2 * n;
++		auto covers = [&](Vec3Arg a, Vec3Arg b) {
++			Vec3 inward = winding_normal.Cross(b - a);
++			return (mBoundsOf1.GetSupport(-inward) - a).Dot(inward) >= 0.0f;
++		};
++		bool covered = covers(v0, v1) && covers(v1, v2) && covers(v2, v0);
++		// A tilted shape can touch an exposed rim from below. For
++		// a valid supporting plane the convex center of mass (the local
++		// origin) lies in the inner half-space, including for rounded GJK.
++		bool inverted = penetration_axis.Dot(triangle_normal) > 0.0f && point1.Dot(penetration_axis) < 0.0f;
++		if (covered || inverted)
++		{
++			if (mShape1IncCvxRadius == nullptr)
++				mShape1IncCvxRadius = mShape1->GetSupportFunction(ConvexShape::ESupportMode::IncludeConvexRadius, mBufferIncCvxRadius, mScale1);
++			Vec3 support = mShape1IncCvxRadius->GetSupport(-n);
++			float separation = (support - v0).Dot(n);
++			if (separation > max_separation_distance)
++				return;
++			Vec3 projected = support - separation * n;
++			if (covered || ((v1 - v0).Cross(projected - v0).Dot(winding_normal) >= 0.0f
++				&& (v2 - v1).Cross(projected - v1).Dot(winding_normal) >= 0.0f
++				&& (v0 - v2).Cross(projected - v2).Dot(winding_normal) >= 0.0f))
++			{
++				penetration_axis = -n;
++				point1 = support - max_separation_distance * n;
++				point2 = projected;
++			}
++		}
++	}
++
+ 	float penetration_depth = (point2 - point1).Length() - max_separation_distance;
+-	if (-penetration_depth >= mCollector.GetEarlyOutFraction())
+-		return;
+ 
+ 	// Correct point1 for the added separation distance
+ 	float penetration_axis_len = penetration_axis.Length();
+ 	if (penetration_axis_len > 0.0f)
+ 		point1 -= penetration_axis * (max_separation_distance / penetration_axis_len);
++
++	// Enhanced edge removal asks for all contacts, including internal
++	// seams. Before clipping a convex face, classify a reverse-facing
++	// witness without a motion bias. An inactive seam has no exposed
++	// underside. Keep the finite witness, and preserve active rims.
++	if (mCollideShapeSettings.mSJCheckTriangleFace && mCollideShapeSettings.mBackFaceMode == EBackFaceMode::IgnoreBackFaces
++		&& inActiveEdges != 0b111 && penetration_axis.Dot(triangle_normal) > 0.0f)
++	{
++		penetration_axis = ActiveEdges::FixNormal(v0, v1, v2, -triangle_normal, inActiveEdges, point2, penetration_axis, Vec3::sZero());
++		if (penetration_axis.Dot(triangle_normal) < 0.0f)
++		{
++			// If face clipping falls back to this pair, its signed depth
++			// must agree with the corrected impulse direction.
++			penetration_depth = (point1 - point2).Dot(penetration_axis.Normalized());
++			if (penetration_depth < -max_separation_distance)
++				return;
++		}
++	}
++
++	if (-penetration_depth >= mCollector.GetEarlyOutFraction())
++		return;
+ 
+ 	// Check if we have enabled active edge detection
+ 	if (mCollideShapeSettings.mActiveEdgeMode == EActiveEdgeMode::CollideOnlyWithActive && inActiveEdges != 0b111)

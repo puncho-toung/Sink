@@ -77,6 +77,7 @@ private:
 	int						warpId;
 
 	bool					grabbableAI( const char* aiName );
+	bool					IsHoldingSunkJolt() const;
 	void					StartDrag( idEntity* grabEnt, int id );
 	void					StopDrag( bool dropOnly );
 	void					UpdateBeams();

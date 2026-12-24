@@ -485,7 +485,12 @@ if(OPTICK)
 endif()
 
 add_subdirectory(idlib)
-add_subdirectory(sinkx)
+option(SJ_BUILD_TESTS "Build sunkJolt harness and Jolt unit tests" OFF)
+if(SJ_BUILD_TESTS)
+	set_property(SOURCE d3xp/physics/Physics_SJColliders.cpp APPEND PROPERTY COMPILE_DEFINITIONS SJ_HOST_TESTS)
+	enable_testing()
+endif()
+add_subdirectory(sunkjolt)
 
 if(USE_INTRINSICS_SSE)
 	add_subdirectory(libs/moc)
@@ -1711,7 +1716,7 @@ else()
 endif()
 
 # needs to come after nvrhi_d3d11 etc. for link order
-target_link_libraries(${APP_NAME} nvrhi)
+target_link_libraries(${APP_NAME} nvrhi "$<LINK_ONLY:sunkjolt>")
 target_link_libraries(${APP_NAME} ShaderMakeBlob ${MASKED_OCCLUSION_LIBRARY} ${ISPC_TEXCOMP_LIBRARY})
 
 add_subdirectory(shaders)

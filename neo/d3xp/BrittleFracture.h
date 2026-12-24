@@ -77,6 +77,8 @@ public:
 
 	void						ProjectDecal( const idVec3& point, const idVec3& dir, const int time, const char* damageDefName );
 	bool						IsBroken() const;
+	int							FindShardIndex( const idPhysics_RigidBody* body ) const;
+	idPhysics_RigidBody*		GetDroppedShardPhysics( int index ) const;
 
 	enum
 	{

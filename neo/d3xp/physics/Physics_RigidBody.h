@@ -124,6 +124,10 @@ public:	// common physics interface
 	void					SetMass( float mass, int id = -1 );
 	float					GetMass( int id = -1 ) const;
 
+	void					SetClipMask( int mask, int id = -1 ) override;
+	void					SetGravity( const idVec3& newGravity ) override;
+	bool					UsesSunkJolt() const { return sjBody; }
+	bool					HasExternalForce() const { return current.externalForce != vec3_zero || current.externalTorque != vec3_zero; }
 	void					SetContents( int contents, int id = -1 );
 	int						GetContents( int id = -1 ) const;
 
@@ -150,6 +154,7 @@ public:	// common physics interface
 
 	void					SetOrigin( const idVec3& newOrigin, int id = -1 );
 	void					SetAxis( const idMat3& newAxis, int id = -1 );
+	void					SetOriginAndAxis( const idVec3& newOrigin, const idMat3& newAxis, int id = -1 );
 
 	void					Translate( const idVec3& translation, int id = -1 );
 	void					Rotate( const idRotation& rotation, int id = -1 );
@@ -159,6 +164,7 @@ public:	// common physics interface
 
 	void					SetLinearVelocity( const idVec3& newLinearVelocity, int id = 0 );
 	void					SetAngularVelocity( const idVec3& newAngularVelocity, int id = 0 );
+	void					SetWorldAngularVelocity( const idVec3& newAngularVelocity );
 
 	const idVec3& 			GetLinearVelocity( int id = 0 ) const;
 	const idVec3& 			GetAngularVelocity( int id = 0 ) const;
@@ -174,6 +180,7 @@ public:	// common physics interface
 	void					LinkClip();
 
 	bool					EvaluateContacts();
+	void					ActivateContactEntities();
 
 	void					SetPushed( int deltaTime );
 	const idVec3& 			GetPushedLinearVelocity( const int id = 0 ) const;
@@ -185,6 +192,16 @@ public:	// common physics interface
 	void					ReadFromSnapshot( const idBitMsg& msg );
 
 private:
+	friend class idSJClipRegistry;
+	// Transient host intent. A push rollback restores the pending edits
+	// along with the native momenta and accumulated force.
+	enum { SJ_POSE = 1, SJ_VELOCITY = 2, SJ_SLEEP = 4 };
+	bool					sjBody = false;
+	bool					sjSavedDrop = false, sjSavedSolid = false;
+	byte					sjChanges = 0, sjSavedChanges = 0;
+	void					SJChanged( int changes );
+	idVec3					SJAngularMomentum( const idVec3& velocity ) const;
+
 	// state of the rigid body
 	rigidBodyPState_t		current;
 	rigidBodyPState_t		saved;

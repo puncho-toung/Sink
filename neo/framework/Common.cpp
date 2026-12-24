@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "Common_local.h"
+#include "../sunkjolt/SJ_Probe.h"
 #include "../idlib/ParallelJobList.h" //puncho - C1a: main-thread FP capture
 
 #include "ConsoleHistory.h"
@@ -241,6 +242,7 @@ void idCommonLocal::Quit()
 	// don't try to shutdown if we are in a recursive error
 	if( !com_errorEntered )
 	{
+		InputReplay_Shutdown();
 		//puncho - Optick capture commands: a capture still open is saved before the systems go
 		OptickCapture_Shutdown();
 		Shutdown();
@@ -1558,6 +1560,8 @@ void idCommonLocal::Shutdown()
 	}
 	com_shuttingDown = true;
 
+	InputReplay_Shutdown();
+
 	// Flush open System Options changes, D3BFGConfig.cfg, and any pending profile.bin save before terminating saves
 	if( com_fullyInitialized && idLib::IsMainThread() )
 	{
@@ -1802,6 +1806,14 @@ void idCommonLocal::BusyWait()
 }
 
 
+static void SJ_SelfTest_f( const idCmdArgs& args )
+{
+	sjProbe_t probe = {};
+	const bool passed = SJ_RunProbe( probe );
+	common->Printf( "sunkJolt self-test %s, stage %s, update %u, workers %d, height %.6f u, sleeping %d\n",
+		passed ? "PASS" : "FAIL", probe.stage, probe.updateError, probe.workers, probe.heightUnits, probe.sleeping ? 1 : 0 );
+}
+
 /*
 ===============
 idCommonLocal::InitCommands
@@ -1809,6 +1821,7 @@ idCommonLocal::InitCommands
 */
 void idCommonLocal::InitCommands()
 {
+	cmdSystem->AddCommand( "sj_selfTest", SJ_SelfTest_f, CMD_FL_TOOL, "runs an isolated Jolt drop test using map workers when available" );
 	// compilers
 	cmdSystem->AddCommand( "dmap", Dmap_f, CMD_FL_TOOL, "compiles a map", idCmdSystem::ArgCompletion_MapName );
 	cmdSystem->AddCommand( "bakeAcoustics", BakeAcoustics_f, CMD_FL_TOOL, "bakeAcoustics [fast] <map>: bakes the room acoustics of a compiled map from its .sndmesh", idCmdSystem::ArgCompletion_MapName ); //puncho - SB2-I

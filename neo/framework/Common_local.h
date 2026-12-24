@@ -618,6 +618,11 @@ public:	// These are public because they are called directly by static functions
 		return currentMapName.c_str();
 	}
 
+	bool IsMapSpawned() const
+	{
+		return mapSpawned;
+	}
+
 	// loads a map and starts a new game on it
 	void	StartNewGame( const char* mapName, bool devmap, int gameMode );
 	void	LeaveGame();
@@ -944,3 +949,12 @@ private:
 };
 
 extern idCommonLocal commonLocal;
+
+#include "InputReplay.h"
+
+// Lightweight Optick capture query/control helpers (implemented in OptickCapture.cpp for both USE_OPTICK=1 and 0)
+bool		OptickCapture_IsActive();
+int			OptickCapture_GetFirstFrame();
+const char*	OptickCapture_GetActiveName();
+bool		OptickCapture_StartForReplay( const char* name );
+void		OptickCapture_StopForReplay();

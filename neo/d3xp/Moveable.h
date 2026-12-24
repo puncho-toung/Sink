@@ -110,6 +110,7 @@ public:
 
 	bool					AllowStep() const;
 	void					EnableDamage( bool enable, float duration );
+	void					PlaySJDissipatedImpactSound( float dissipatedEnergyLbU2S2 );
 	virtual bool			Collide( const trace_t& collision, const idVec3& velocity );
 	virtual void			Killed( idEntity* inflictor, idEntity* attacker, int damage, const idVec3& dir, int location );
 	virtual void			WriteToSnapshot( idBitMsg& msg ) const;

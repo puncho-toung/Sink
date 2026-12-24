@@ -33,6 +33,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "Game_local.h"
 #include "Game_local_priv.h"
+#include "physics/Physics_SJWorld.h"
 #include "../idlib/MapInline.h"	//puncho - P2b.1.10b: dmap's inline rule, shared
 
 // List of all defs used by the player that will stay on the fast timeline
@@ -1090,6 +1091,7 @@ void idGameLocal::UnregisterEntity( idEntity* ent )
 
 	if( ( ent->entityNumber != ENTITYNUM_NONE ) && ( entities[ ent->entityNumber ] == ent ) )
 	{
+		SJ_EntityClipsChanged( ent, true );
 		if( ent->entityNumber >= MAX_CLIENTS && ent->entityNumber < ENTITYNUM_MAX_NORMAL )
 		{
 			budgetFreeSlots[ent->entityNumber >= ENTITYNUM_FIRST_NON_REPLICATED]++;

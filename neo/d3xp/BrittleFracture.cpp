@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "Game_local.h"
+#include "physics/Physics_SJLight.h"
 
 
 CLASS_DECLARATION( idEntity, idBrittleFracture )
@@ -88,6 +89,7 @@ idBrittleFracture::~idBrittleFracture()
 
 	for( i = 0; i < shards.Num(); i++ )
 	{
+		SJ_ReleaseLightRigidBody( &shards[i]->physicsObj );
 		shards[i]->decals.DeleteContents( true );
 		delete shards[i];
 	}
@@ -342,6 +344,7 @@ void idBrittleFracture::RemoveShard( int index )
 {
 	int i;
 
+	SJ_ReleaseLightRigidBody( &shards[index]->physicsObj );
 	shards[index]->decals.DeleteContents( true );
 	delete shards[index];
 	shards.RemoveIndex( index );
@@ -643,6 +646,19 @@ void idBrittleFracture::Think()
 		return;
 	}
 
+	const bool useLightDebris = SJ_LightDebrisActive();
+	if( useLightDebris && !( GetThinkFlags() & TH_PHYSICS ) )
+	{
+		for( i = 0; i < shards.Num(); i++ )
+		{
+			if( shards[i]->droppedTime != -1 && SJ_CheckLightRigidSupport( &shards[i]->physicsObj ) )
+			{
+				BecomeActive( TH_PHYSICS );
+				break;
+			}
+		}
+	}
+
 	if( GetThinkFlags() & TH_PHYSICS )
 	{
 
@@ -659,7 +675,14 @@ void idBrittleFracture::Think()
 				continue;
 			}
 
-			shard->physicsObj.Evaluate( endTime - startTime, endTime );
+			if( useLightDebris )
+			{
+				SJ_StepLightRigidBody( this, &shard->physicsObj, endTime - startTime, false );
+			}
+			else
+			{
+				shard->physicsObj.Evaluate( endTime - startTime, endTime );
+			}
 
 			if( !shard->physicsObj.IsAtRest() )
 			{
@@ -1621,4 +1644,39 @@ bool idBrittleFracture::ClientReceiveEvent( int event, int time, const idBitMsg&
 			return idEntity::ClientReceiveEvent( event, time, msg );
 		}
 	}
+}
+
+/*
+================
+idBrittleFracture::FindShardIndex
+================
+*/
+int idBrittleFracture::FindShardIndex( const idPhysics_RigidBody* body ) const
+{
+	if( body == NULL )
+	{
+		return -1;
+	}
+	for( int i = 0; i < shards.Num(); ++i )
+	{
+		if( shards[i] != NULL && &shards[i]->physicsObj == body )
+		{
+			return i;
+		}
+	}
+	return -1;
+}
+
+/*
+================
+idBrittleFracture::GetDroppedShardPhysics
+================
+*/
+idPhysics_RigidBody* idBrittleFracture::GetDroppedShardPhysics( int index ) const
+{
+	if( index < 0 || index >= shards.Num() || shards[index] == NULL || shards[index]->droppedTime == -1 )
+	{
+		return NULL;
+	}
+	return &shards[index]->physicsObj;
 }

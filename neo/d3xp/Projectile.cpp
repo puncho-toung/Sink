@@ -30,6 +30,11 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "Game_local.h"
+#include "physics/Physics_SJWorld.h"
+#include "physics/Physics_SJLight.h"
+#include "physics/Physics_SJProjectile.h"
+
+extern idCVar sj_weaponPushScale;
 
 /*
 ===============================================================================
@@ -712,7 +717,18 @@ void idProjectile::Think()
 	}
 
 	// run physics
-	RunPhysics();
+	if( state == LAUNCHED && !( thrust != 0.0f && gameLocal.time < thrust_end ) &&
+		SJ_ShouldUseBouncingProjectile( this, &physicsObj ) )
+	{
+		if( SJ_StepBouncingProjectile( this, &physicsObj, gameLocal.time - gameLocal.previousTime ) )
+		{
+			UpdateVisuals();
+		}
+	}
+	else
+	{
+		RunPhysics();
+	}
 
 	DecayOriginAndAxisDelta();
 
@@ -846,7 +862,30 @@ bool idProjectile::Collide( const trace_t& collision, const idVec3& velocity )
 	{
 		if( !common->IsClient() )
 		{
-			ent->ApplyImpulse( this, collision.c.id, collision.c.point, push * dir );
+			if( SJ_RigidBackendActive() && ent->GetPhysics() != NULL &&
+				ent->GetPhysics()->IsType( idPhysics_RigidBody::Type ) &&
+				static_cast<idPhysics_RigidBody*>( ent->GetPhysics() )->UsesSunkJolt() )
+			{
+				const float P = Max( 0.0f, sj_weaponPushScale.GetFloat() );
+				const float mass = Max( 1.0f, ent->GetPhysics()->GetMass() );
+				const float clampedPush = Min( push * P, 600.0f * P * mass );
+				const idVec3 impulse = clampedPush * dir;
+				idVec3 applyPt = collision.c.point;
+				impactInfo_t info;
+				ent->GetImpactInfo( this, collision.c.id, applyPt, &info );
+				const idVec3 comWorld = applyPt - info.position;
+				const float angSpeed = ( info.invInertiaTensor * info.position.Cross( impulse ) ).Length();
+				const float maxAngSpeed = 20.0f * P;
+				if( angSpeed > maxAngSpeed && angSpeed > 1.0e-5f )
+				{
+					applyPt = comWorld + info.position * ( maxAngSpeed / angSpeed );
+				}
+				ent->ApplyImpulse( this, collision.c.id, applyPt, impulse );
+			}
+			else
+			{
+				ent->ApplyImpulse( this, collision.c.id, collision.c.point, push * dir );
+			}
 		}
 	}
 
@@ -1993,7 +2032,15 @@ void idProjectile::SimulateProjectileFrame( int msec, int endTime )
 {
 	idVec3 oldOrigin = GetPhysics()->GetOrigin();
 
-	GetPhysics()->Evaluate( msec, endTime );
+	if( state == LAUNCHED && !( thrust != 0.0f && endTime < thrust_end ) &&
+		SJ_ShouldUseBouncingProjectile( this, &physicsObj ) )
+	{
+		SJ_StepBouncingProjectile( this, &physicsObj, msec );
+	}
+	else
+	{
+		GetPhysics()->Evaluate( msec, endTime );
+	}
 	SetOrigin( GetPhysics()->GetOrigin() );
 	SetAxis( GetPhysics()->GetAxis() );
 
@@ -3128,6 +3175,7 @@ idDebris::~idDebris
 */
 idDebris::~idDebris()
 {
+	SJ_ReleaseLightRigidBody( &physicsObj );
 }
 
 /*
@@ -3331,9 +3379,32 @@ idDebris::Think
 */
 void idDebris::Think()
 {
+	const bool useLightDebris = SJ_LightDebrisActive() && GetPhysics() == &physicsObj && GetBindMaster() == NULL;
+	if( useLightDebris && physicsObj.IsAtRest() )
+	{
+		if( SJ_CheckLightRigidSupport( &physicsObj ) )
+		{
+			BecomeInactive( TH_THINK );
+		}
+		else if( !SJ_LightRigidHasNonWorldSupport( &physicsObj ) && smokeFlyTime == 0 )
+		{
+			BecomeInactive( TH_THINK );
+		}
+	}
 
 	// run physics
-	RunPhysics();
+	if( useLightDebris )
+	{
+		if( !physicsObj.IsAtRest() &&
+			SJ_StepLightRigidBody( this, &physicsObj, gameLocal.time - gameLocal.previousTime, true ) )
+		{
+			UpdateVisuals();
+		}
+	}
+	else
+	{
+		RunPhysics();
+	}
 	Present();
 
 	if( smokeFly && smokeFlyTime )
@@ -3404,6 +3475,7 @@ void idDebris::Fizzle()
 	}
 
 	fl.takedamage = false;
+	SJ_ReleaseLightRigidBody( &physicsObj );
 	physicsObj.SetContents( 0 );
 	physicsObj.PutToRest();
 
@@ -3448,6 +3520,7 @@ void idDebris::Explode()
 	}
 
 	fl.takedamage = false;
+	SJ_ReleaseLightRigidBody( &physicsObj );
 	physicsObj.SetContents( 0 );
 	physicsObj.PutToRest();
 

@@ -33,6 +33,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "Game_local.h"
 #include "Game_local_priv.h"
+#include "physics/Physics_SJWorld.h"
 
 #ifdef GAME_DLL
 
@@ -257,6 +258,7 @@ void idGameLocal::Clear()
 	staticPropRowsActive = false;
 	staticPropRowsMapKey = false;
 	mapStaticPropRowCount = 0;
+	prevSJSleepEventsDropped = 0;
 	int i;
 
 	serverInfo.Clear();
@@ -861,6 +863,10 @@ bool idGameLocal::SaveGame( idFile* f, idFile* strings, int& storeBytes, int& ob
 	idEvent::Save( &savegame );
 	savegame.EndTraceScope();	//puncho - stream-trace
 
+	savegame.BeginTraceScope( "<sunkjolt>" );
+	SJ_SaveGame( &savegame );
+	savegame.EndTraceScope();
+
 	//puncho start - P2b.1.10k: past a limit the save is refused, not fatal; common tests the stream again once flushed
 	const bool fits = savegame.Close();
 	objectBytes = savegame.GetObjectBytes();
@@ -1387,6 +1393,8 @@ void idGameLocal::LoadMap( const char* mapName, int randseed, bool allowStaticPr
 													staticPropRowsActive ? &refHash : NULL,
 													staticPropRowsActive ? &refs : NULL );
 	}
+	SJ_InitWorld();
+	prevSJSleepEventsDropped = 0;
 	memset( &mapClipStart, 0, sizeof( mapClipStart ) );
 	maxObstacleRadius = 0.0f;	//puncho - ai-avoidance (WP-A4): grown by every actor and moveable the map spawns or restores
 	//puncho start - ai-avoidance (WP-A5): no grid until the first tic builds one
@@ -1538,6 +1546,10 @@ void idGameLocal::LocalMapRestart()
 	savedEventQueue.Shutdown();
 
 	MapClear( false );
+	SJ_ClearSleepEvents();
+	SJ_ResetPlayerBridgeState();
+	SJ_FlushClips();	// retire old bodies before repopulating the same map
+	prevSJSleepEventsDropped = 0;
 
 
 
@@ -1591,6 +1603,7 @@ void idGameLocal::LocalMapRestart()
 	}
 
 	gamestate = GAMESTATE_ACTIVE;
+	SJ_FlushClips();
 	RebuildObstacleOverlay( true );
 
 	Printf( "--------------------------------------\n" );
@@ -1835,6 +1848,7 @@ void idGameLocal::InitFromNewMap( const char* mapName, idRenderWorld* renderWorl
 	}
 	NetInterestLatch();	//puncho - R6.1: the net switches this map is loaded under
 	LoadMap( mapName, randseed, true );
+	SJ_SelectRigidBackend();
 
 	common->LoadPhase( LOAD_SCRIPT );
 	InitScriptForMap();
@@ -1855,6 +1869,7 @@ void idGameLocal::InitFromNewMap( const char* mapName, idRenderWorld* renderWorl
 	animationLib.FlushUnusedAnims();
 
 	gamestate = GAMESTATE_ACTIVE;
+	SJ_FlushClips();
 	worldStore.FinishMapActivation();
 	RebuildObstacleOverlay( true );
 
@@ -2231,6 +2246,13 @@ bool idGameLocal::InitFromSaveGame( const char* mapName, idRenderWorld* renderWo
 	idEvent::Restore( &savegame );
 	savegame.EndTraceScope();	//puncho - stream-trace
 
+	if( savegame.GetBuildNumber() >= BUILD_NUMBER_SAVE_VERSION_SUNKJOLT )
+	{
+		savegame.BeginTraceScope( "<sunkjolt>" );
+		SJ_ReadSaveBlob( &savegame );
+		savegame.EndTraceScope();
+	}
+
 	savegame.RestoreObjects();
 	//puncho start - P2b.2.1a: Restore read the think members directly, past the setters: the rows again from the restored
 	// entities (the ENTITY_TABLE span). The list was relinked past the mirror too, which LoadMap's clear switched off;
@@ -2270,6 +2292,8 @@ bool idGameLocal::InitFromSaveGame( const char* mapName, idRenderWorld* renderWo
 	//puncho end
 
 	gamestate = GAMESTATE_ACTIVE;
+	SJ_FinishRestore();
+	prevSJSleepEventsDropped = 0;
 	ResetEntityBudgets( true );
 	RebuildObstacleOverlay();
 	idEvent::ResetMapStats();	//puncho - R1.1: the restored baseline excludes the load's transient H and P peaks
@@ -2488,6 +2512,8 @@ void idGameLocal::MapShutdown()
 	staticPropRowsMapKey = false;
 	mapStaticPropRowCount = 0;
 
+	SJ_ShutdownWorld();
+	prevSJSleepEventsDropped = 0;
 	clip.Shutdown();
 	idClipModel::ClearTraceModelCache();
 

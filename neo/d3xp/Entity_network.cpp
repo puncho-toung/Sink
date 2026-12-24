@@ -808,7 +808,7 @@ void idEntity::SetGrabbedState( bool grabbed )
 idEntity::IsGrabbed
 ================
 */
-bool idEntity::IsGrabbed()
+bool idEntity::IsGrabbed() const
 {
 	return fl.grabbed;
 }

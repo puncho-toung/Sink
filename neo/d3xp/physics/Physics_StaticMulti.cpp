@@ -436,6 +436,8 @@ bool idPhysics_StaticMulti::Evaluate( int timeStepMSec, int endTimeMSec )
 		self->GetMasterPosition( masterOrigin, masterAxis );
 		for( i = 0; i < clipModels.Num(); i++ )
 		{
+			const idVec3 oldOrigin = current[i].origin;
+			const idMat3 oldAxis = current[i].axis;
 			current[i].origin = masterOrigin + current[i].localOrigin * masterAxis;
 			if( isOrientated )
 			{
@@ -448,6 +450,7 @@ bool idPhysics_StaticMulti::Evaluate( int timeStepMSec, int endTimeMSec )
 			if( clipModels[i] )
 			{
 				clipModels[i]->Link( gameLocal.clip, self, i, current[i].origin, current[i].axis );
+				clipModels[i]->MarkKinematicMove( oldOrigin, oldAxis );
 			}
 		}
 

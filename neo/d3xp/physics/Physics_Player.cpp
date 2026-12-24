@@ -31,6 +31,8 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "../Game_local.h"
 #include "../gamesys/Schema.h"	//puncho - schema (P1-A1a): expands PLAYER_PSTATE_SCHEMA and PHYSICS_PLAYER_SCHEMA
+#include "Physics_SJWorld.h"
+#include "Physics_SJPlayer.h"
 
 CLASS_DECLARATION( idPhysics_Actor, idPhysics_Player )
 END_CLASS
@@ -313,11 +315,16 @@ bool idPhysics_Player::SlideMove( bool gravity, bool stepUp, bool stepDown, bool
 
 			// clip & push
 			totalMass = gameLocal.push.ClipTranslationalPush( trace, self, pushFlags, end, end - current.origin );
+			const bool sjPushIntercepted = SJ_ConsumePlayerPushIntercepted();
 
+			const idVec3 preScaleVel = current.velocity;
+			float clampedMassScale = 1.0f;
 			if( totalMass > 0.0f )
 			{
 				// decrease velocity based on the total mass of the objects being pushed ?
-				current.velocity *= 1.0f - idMath::ClampFloat( 0.0f, 1000.0f, totalMass - 20.0f ) * ( 1.0f / 950.0f );
+				const float massScale = 1.0f - idMath::ClampFloat( 0.0f, 1000.0f, totalMass - 20.0f ) * ( 1.0f / 950.0f );
+				clampedMassScale = SJ_RigidBackendActive() ? Max( 0.0f, massScale ) : massScale;
+				current.velocity *= clampedMassScale;
 				pushed = true;
 			}
 
@@ -327,6 +334,31 @@ bool idPhysics_Player::SlideMove( bool gravity, bool stepUp, bool stepDown, bool
 			// if moved the entire distance
 			if( trace.fraction >= 1.0f )
 			{
+				break;
+			}
+
+			// Under sunkJolt, the prop moves during post-think SJ_RunRigidTick rather than teleporting
+			// inside idPush. Damp only the into-face component of velocity and preserve tangential
+			// sliding along the contact face without clipping into the unmoved prop.
+			if( pushed && sjPushIntercepted )
+			{
+				idVec3 tanVel = preScaleVel;
+				const float intoFace = tanVel * trace.c.normal;
+				if( intoFace < 0.0f )
+				{
+					tanVel -= intoFace * trace.c.normal;
+					current.velocity = tanVel + ( intoFace * clampedMassScale ) * trace.c.normal;
+				}
+				else
+				{
+					current.velocity = tanVel;
+				}
+				if( time_left > 0.0f && tanVel.LengthSqr() > 1.0e-4f )
+				{
+					trace_t slideTr;
+					gameLocal.clip.Translation( slideTr, current.origin, current.origin + tanVel * time_left, clipModel, clipModel->GetAxis(), clipMask, self );
+					current.origin = slideTr.endpos;
+				}
 				break;
 			}
 		}
@@ -1185,11 +1217,19 @@ void idPhysics_Player::CheckGround()
 
 	if( groundEntityPtr.GetEntity() )
 	{
-		impactInfo_t info;
-		groundEntityPtr.GetEntity()->GetImpactInfo( self, groundTrace.c.id, groundTrace.c.point, &info );
-		if( info.invMass != 0.0f )
+		idEntity* groundEnt = groundEntityPtr.GetEntity();
+		const bool groundIsSJ = SJ_RigidBackendActive() &&
+			groundEnt->GetPhysics() != NULL &&
+			groundEnt->GetPhysics()->IsType( idPhysics_RigidBody::Type ) &&
+			static_cast<idPhysics_RigidBody*>( groundEnt->GetPhysics() )->UsesSunkJolt();
+		if( !groundIsSJ )
 		{
-			groundEntityPtr.GetEntity()->ApplyImpulse( self, groundTrace.c.id, groundTrace.c.point, current.velocity / ( info.invMass * 10.0f ) );
+			impactInfo_t info;
+			groundEnt->GetImpactInfo( self, groundTrace.c.id, groundTrace.c.point, &info );
+			if( info.invMass != 0.0f )
+			{
+				groundEnt->ApplyImpulse( self, groundTrace.c.id, groundTrace.c.point, current.velocity / ( info.invMass * 10.0f ) );
+			}
 		}
 	}
 }
@@ -1356,6 +1396,17 @@ bool idPhysics_Player::CheckJump()
 	if( current.movementFlags & PMF_DUCKED )
 	{
 		return false;
+	}
+
+	if( SJ_RigidBackendActive() && groundEntityPtr.GetEntity() != NULL )
+	{
+		idEntity* groundEnt = groundEntityPtr.GetEntity();
+		if( groundEnt->GetPhysics() != NULL &&
+			groundEnt->GetPhysics()->IsType( idPhysics_RigidBody::Type ) &&
+			static_cast<idPhysics_RigidBody*>( groundEnt->GetPhysics() )->UsesSunkJolt() )
+		{
+			SJ_QueueActorStandingWeight( self, groundEnt, groundTrace.c.point, gravityVector * mass, true );
+		}
 	}
 
 	groundPlane = false;		// jumping away
@@ -1607,6 +1658,18 @@ void idPhysics_Player::MovePlayer( int msec )
 	// set watertype, waterlevel and groundentity
 	idPhysics_Player::SetWaterLevel();
 	idPhysics_Player::CheckGround();
+
+	// SJ2: sleep-guarded standing weight onto sunkJolt rigid supports (once per tick after final CheckGround).
+	if( SJ_RigidBackendActive() && walking && groundEntityPtr.GetEntity() != NULL )
+	{
+		idEntity* groundEnt = groundEntityPtr.GetEntity();
+		if( groundEnt->GetPhysics() != NULL &&
+			groundEnt->GetPhysics()->IsType( idPhysics_RigidBody::Type ) &&
+			static_cast<idPhysics_RigidBody*>( groundEnt->GetPhysics() )->UsesSunkJolt() )
+		{
+			SJ_QueueActorStandingWeight( self, groundEnt, groundTrace.c.point, gravityVector * mass, HasJumped() );
+		}
+	}
 
 	// move the player velocity back into the world frame
 	current.velocity += current.pushVelocity;

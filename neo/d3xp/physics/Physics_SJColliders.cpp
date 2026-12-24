@@ -1,0 +1,1654 @@
+#include "precompiled.h"
+#pragma hdrstop
+
+#include "../Game_local.h"
+#include "../../cm/CollisionModel_world.h"
+#include "../../sunkjolt/SJ_Collider.h"
+#include "Physics_SJWorld.h"
+#include "Physics_SJPlayer.h"
+#include "Physics_SJLight.h"
+#include <algorithm>
+#include <cfloat>
+#include <cmath>
+#include <cstring>
+
+static idCVar sj_rigidBodies( "sj_rigidBodies", "0", CVAR_GAME | CVAR_BOOL,
+	"simulate eligible props in sunkJolt on the next new single-player map" );
+
+// Game thread only. A link can be temporary (push/rollback, collision
+// exclusion, etc.). Sample the final state once, after native physics.
+// Neither native pointers nor handles to CM's scratch trace model escape.
+class idSJClipRegistry
+{
+	struct record_t
+	{
+		idClipModel* clip;
+		idEntity* entity;
+		idVec3 lastOrigin;
+		idMat3 lastAxis;
+		bool placed;
+		uint64 serial;
+		sjShapeRef_t shape;
+		int next;
+		int dynamicIndex = -1;
+		bool dirty, snap, failed, held;
+	};
+	struct movedProp_t
+	{
+		uint64 serial;
+		unsigned spawn;
+		idVec3 oldOrigin;
+		idMat3 oldAxis;
+		idVec3 newOrigin;
+		idMat3 newAxis;
+	};
+	struct pendingRigid_t
+	{
+		int entityNum;
+		idVec3 curAngMom;
+		idVec3 savedAngMom;
+	};
+	idList<record_t> records;
+	idList<int> dirty;
+	idList<sjColliderEdit_t> edits;
+	idList<sjRigidInput_t> inputs;
+	idList<unsigned> visuals;
+	idList<movedProp_t> movedProps;
+	idList<int> dynamics;
+	idList<uint64> activeCarrySerials;
+	bool grant = true, mixed = false;
+	bool hasPendingActorActions = false;
+	bool hasPendingSleepFlush = false;
+	idClipModel* publishing = NULL;
+	bool enabled = false;
+	unsigned credit = 0, awake = 0, relinks = 0, impacts = 0, nativeShapes = 0;
+	unsigned grantedTick = 0, totalTick = 0;
+	idList<sjShapeRef_t> models;
+	idHashIndex members;
+	int freeHead = -1;
+	int mask = 0;
+	unsigned generation = 0;
+	uint64 serial = 0;
+	unsigned failures = 0, points = 0;
+	idList<sjGameSleepEvent_t> pendingSleepEvents;
+	bool hasPendingRestore = false;
+	bool pendingEnabled = false;
+	unsigned pendingCredit = 0;
+	bool pendingGrant = true;
+	bool pendingMixed = false;
+	idList<pendingRigid_t> pendingRigids;
+	idList<byte> pendingBlob;
+
+	static int Key( const idEntity* ent ) { return int( reinterpret_cast<uintptr_t>( ent ) >> 4 ); }
+
+	void Mark( int index )
+	{
+		if( !records[index].dirty )
+		{
+			records[index].dirty = true;
+			dirty.Append( index );
+		}
+	}
+
+	bool Resolve( record_t& r, const char*& error )
+	{
+		if( r.shape.map == generation ) return true;
+		const idClipModel& clip = *r.clip;
+		if( const idTraceModel* trm = clip.GetTraceModel() )
+		{
+			// A point-sized box has no surface for a rigid to collide with.
+			if( trm->type == TRM_BOX && trm->numVerts == 8 )
+			{
+				int j = 1;
+				while( j < 8 && trm->verts[j] == trm->verts[0] ) ++j;
+				if( j == 8 )
+				{
+					r.shape = { generation, 0 };
+					++points;
+					return true;
+				}
+			}
+			sjTraceInput_t in;
+			in.type = trm->type;
+			in.convex = trm->isConvex;
+			in.numVertices = trm->numVerts;
+			in.numEdges = trm->numEdges;
+			in.numFaces = trm->numPolys;
+			error = "trace model limits";
+			if( in.numVertices < 3 || in.numVertices > 32 || in.numEdges < 3 || in.numEdges > 32 ||
+				in.numFaces < 1 || in.numFaces > 16 ) return false;
+			for( int i = 0; i < in.numVertices; ++i )
+			{
+				const idVec3& v = trm->verts[i];
+				in.vertices[i] = { v.x, v.y, v.z };
+			}
+			for( int i = 1; i <= in.numEdges; ++i )
+			{
+				in.edges[i][0] = trm->edges[i].v[0];
+				in.edges[i][1] = trm->edges[i].v[1];
+			}
+			for( int i = 0; i < in.numFaces; ++i )
+			{
+				const traceModelPoly_t& p = trm->polys[i];
+				sjTraceFace_t& face = in.faces[i];
+				if( p.numEdges < 3 || p.numEdges > 16 ) return false;
+				face.numEdges = p.numEdges;
+				face.dist = p.dist;
+				for( int k = 0; k < 3; ++k ) face.normal[k] = p.normal[k];
+				for( int j = 0; j < p.numEdges; ++j ) face.edges[j] = p.edges[j];
+			}
+			if( SJ_TraceCollider( generation, in, r.shape, error ) ) return true;
+			r.shape = {};
+			return false;
+		}
+
+		const cmHandle_t handle = clip.collisionModelHandle;
+		if( !clip.collisionModelLoaded || handle <= 0 ) return true;
+		models.AssureSize( handle + 1, sjShapeRef_t{} );
+		sjShapeRef_t& cached = models[handle];
+		if( cached.map != generation )
+		{
+			cmWorldSnapshot_t snapshot;
+			int polygon;
+			error = "collision model export";
+			sjShapeRef_t shape;
+			if( !CM_ExportCollider( handle, mask, snapshot, polygon ) ||
+				!SJ_ModelCollider( generation, snapshot.View(), shape, error ) ) return false;
+			cached = shape;
+		}
+		r.shape = cached;
+		return true;
+	}
+
+	void Emit( int index, sjColliderEdit_t& e, sjRigidInput_t* input = NULL, bool advance = false )
+	{
+		record_t& r = records[index];
+		e = {};
+		e.slot = index;
+		e.serial = r.serial;
+		e.shape.map = generation;
+		idClipModel* c = r.clip;
+		idEntity* ent = r.entity;
+		if( !c || !ent || ( c->entity == gameLocal.world && c->id > 0 ) || c->IsRenderModel() ||
+			ent->entityNumber < 0 || ent->entityNumber >= ENTITYNUM_WORLD ||
+			gameLocal.entities[ent->entityNumber] != ent || ent->IsType( idProjectile::Type ) || ent->IsType( idDebris::Type ) ) return;
+		idPhysics* physics = ent->GetPhysics();
+		if( !physics ) return;
+		// Do not keep dead, noclip, spectator, or ragdolled actor bounding boxes as solid actor proxies.
+		if( ent->IsType( idPlayer::Type ) )
+		{
+			const idPlayer* player = static_cast<const idPlayer*>( ent );
+			if( player->health <= 0 || player->noclip || player->spectating ) return;
+		}
+		if( ent->IsType( idAFEntity_Base::Type ) && static_cast<const idAFEntity_Base*>( ent )->IsActiveAF() &&
+			!physics->IsType( idPhysics_AF::Type ) ) return;
+		if( ent->IsType( idActor::Type ) && ent->health <= 0 && physics->IsType( idPhysics_Actor::Type ) ) return;
+		// Hiding a moveable clears contents, but Evaluate still delegated
+		// its motion. Keep that body simulated with its own clip mask.
+		// Queries and contacts from other props must not see a hidden clip.
+		const bool visible = c->IsLinked() && c->IsEnabled() && ( c->contents & mask );
+		idPhysics_RigidBody* body = enabled && physics->IsType( idPhysics_RigidBody::Type ) ?
+			static_cast<idPhysics_RigidBody*>( physics ) : NULL;
+		const bool simulate = body && body->sjBody && !body->hasMaster && !body->dropToFloor &&
+			!( body->noImpact && body->IsAtRest() );
+		if( !visible && !( input && simulate ) ) return;
+		if( r.failed && !simulate ) return;
+		const int count = physics->GetNumClipModels();
+		const int part = count == 1 ? 0 : c->id;
+		if( part < 0 || part >= count || physics->GetClipModel( part ) != c )
+		{
+			// AF can renumber body slots without rewriting the native clip ID.
+			int j = 0;
+			while( j < count && physics->GetClipModel( j ) != c ) ++j;
+			if( j == count ) return;
+		}
+		const char* error = NULL;
+		if( !Resolve( r, error ) )
+		{
+			if( simulate ) gameLocal.Error( "sunkJolt lost rigid shape for %s (%s)", ent->name.c_str(), error );
+			r.failed = true;
+			++failures;
+			common->Warning( "sunkJolt clip %s[%d] rejected (%s)", ent->name.c_str(), c->id, error );
+			return;
+		}
+		if( !r.shape.index )
+		{
+			if( simulate ) gameLocal.Error( "sunkJolt lost rigid shape for %s", ent->name.c_str() );
+			return;
+		}
+
+		e.shape = r.shape;
+		e.spawn = gameLocal.GetSpawnId( ent );
+		e.owner = c->sjOwner;
+		e.clipId = c->id;
+		e.group = c->group;
+		e.contents = visible ? c->contents : 0;
+		e.material = c->material ? c->material->Index() : -1;
+		const bool stationary = physics->IsType( idPhysics_Static::Type ) || physics->IsType( idPhysics_StaticMulti::Type );
+		e.motion = stationary ? ( ent->GetBindMaster() ? SJ_MOVER : SJ_FIXED ) :
+			( physics->IsType( idPhysics_Parametric::Type ) ? SJ_MOVER : SJ_PROXY );
+		e.continuous = !r.snap;
+		if( body && body->sjBody && body->hasMaster ) e.motion = SJ_MOVER;
+		else if( simulate )
+		{
+			e.motion = SJ_RIGID;
+			if( input )
+			{
+				input->held = mixed && Held( *ent );
+				Input( *body, *input, advance && !input->held );
+				e.rigid = input;
+			}
+		}
+		for( int i = 0; i < 3; ++i )
+		{
+			e.origin[i] = c->origin[i];
+			for( int j = 0; j < 3; ++j ) e.axis[i][j] = c->axis[i][j];
+		}
+	}
+
+	static idVec3 Vector( const float v[3] )
+	{
+		return idVec3( v[0], v[1], v[2] );
+	}
+
+	static void Input( const idPhysics_RigidBody& b, sjRigidInput_t& input, bool advance )
+	{
+		input.mass = b.mass;
+		input.mask = b.clipMask;
+		input.sleeping = b.current.atRest >= 0;
+		input.noContact = b.noContact;
+		input.resetPose = ( b.sjChanges & b.SJ_POSE ) != 0;
+		input.resetVelocity = ( b.sjChanges & b.SJ_VELOCITY ) != 0;
+		input.setSleep = ( b.sjChanges & b.SJ_SLEEP ) != 0;
+		const idVec3 linear = b.GetLinearVelocity();
+		const idVec3 angular = b.GetAngularVelocity();
+		for( int i = 0; i < 3; ++i )
+		{
+			input.center[i] = b.centerOfMass[i];
+			input.gravity[i] = b.gravityVector[i];
+			input.linear[i] = linear[i];
+			input.angular[i] = angular[i];
+			input.force[i] = advance ? b.current.externalForce[i] : 0.0f;
+			input.torque[i] = advance ? b.current.externalTorque[i] : 0.0f;
+			for( int j = 0; j < 3; ++j ) input.inertia[i][j] = b.inertiaTensor[i][j];
+		}
+	}
+
+	record_t* Live( uint64 key, unsigned spawn, bool asTarget )
+	{
+		const unsigned index = unsigned( key % SJ_CLIP_SLOTS );
+		if( index >= unsigned( records.Num() ) ) return NULL;
+		record_t& r = records[index];
+		if( key != r.serial || !r.clip || !r.entity ||
+			( asTarget && ( !r.clip->IsLinked() || !( r.clip->GetContents() & mask ) || !r.clip->IsEnabled() ) ) ||
+			gameLocal.entities[spawn & ( MAX_GENTITIES - 1 )] != r.entity ||
+			unsigned( gameLocal.GetSpawnId( r.entity ) ) != spawn ) return NULL;
+		return &r;
+	}
+
+	idPhysics_RigidBody* Body( uint64 key, unsigned spawn )
+	{
+		record_t* r = Live( key, spawn, false );
+		if( !r ) return NULL;
+		idPhysics* physics = r->entity->GetPhysics();
+		if( !physics || !physics->IsType( idPhysics_RigidBody::Type ) || physics->GetClipModel() != r->clip ) return NULL;
+		idPhysics_RigidBody* b = static_cast<idPhysics_RigidBody*>( physics );
+		return b->sjBody && !b->hasMaster && !b->dropToFloor ? b : NULL;
+	}
+
+	bool Contact( const sjRigidContact_t& c, contactInfo_t& out )
+	{
+		record_t* r = c.otherSerial ? Live( c.otherSerial, c.otherSpawn, true ) : NULL;
+		if( c.otherSerial )
+		{
+			if( !r || r->clip->GetId() != c.otherClipId ) return false;
+			idPhysics* p = r->entity->GetPhysics();
+			int part = 0;
+			while( part < p->GetNumClipModels() && p->GetClipModel( part ) != r->clip ) ++part;
+			if( part == p->GetNumClipModels() ) return false;
+		}
+		out.type = CONTACT_TRMVERTEX;
+		out.entityNum = r ? r->entity->entityNumber : ENTITYNUM_WORLD;
+		out.id = r ? c.otherClipId : 0;
+		out.point = Vector( c.hit.point );
+		out.normal = Vector( c.hit.normal );
+		out.dist = out.point * out.normal;
+		out.contents = c.hit.contents;
+		out.modelFeature = int( c.hit.polygonID );
+		out.trmFeature = -1;
+		out.material = c.hit.materialID < unsigned( declManager->GetNumDecls( DECL_MATERIAL ) ) ?
+			static_cast<const idMaterial*>( declManager->DeclByIndex( DECL_MATERIAL, c.hit.materialID, false ) ) : NULL;
+		return true;
+	}
+
+	// Preserve distinct ground clips before filling the native ten-contact
+	// bank. Jolt may report the same witness on both collision substeps.
+	void Contacts( idPhysics_RigidBody& b, const sjRigidContact_t* rows, unsigned count )
+	{
+		if( b.noContact ) return;
+		for( int pass = 0; pass < 2 && b.contacts.Num() < 10; ++pass )
+		{
+			for( unsigned i = 0; i < count && b.contacts.Num() < 10; ++i )
+			{
+				const sjRigidContact_t& c = rows[i];
+				if( !c.touching || ( !pass && Vector( c.hit.normal ) * b.gravityNormal >= 0.0f ) ) continue;
+				contactInfo_t hit;
+				if( !Contact( c, hit ) ) continue;
+				bool found = false;
+				for( int j = 0; j < b.contacts.Num(); ++j )
+				{
+					const contactInfo_t& old = b.contacts[j];
+					if( old.entityNum == hit.entityNum && old.id == hit.id &&
+						( !pass || ( old.point == hit.point && old.normal == hit.normal ) ) )
+					{
+						found = true;
+						break;
+					}
+				}
+				if( !found ) b.contacts.Append( hit );
+			}
+		}
+		b.AddContactEntitiesForContacts();
+	}
+
+	struct pair_t
+	{
+		uint64 rigid, other;
+	};
+	idList<pair_t> nativeAF;
+
+	void Impact( const sjRigidContact_t* rows, unsigned count )
+	{
+		const sjRigidContact_t& c = *rows;
+		idPhysics_RigidBody* b = Body( c.serial, c.spawn );
+		trace_t tr = {};
+		if( !b || !Contact( c, tr.c ) ) return;
+		tr.endpos = b->current.i.position;
+		tr.endAxis = b->current.i.orientation;
+		tr.fraction = 0.0f; // instantaneous post-step contact, no native sweep
+		idEntity* other = gameLocal.entities[tr.c.entityNum];
+		// A native AF sweep may already have transferred the impulse.
+		bool claimed = false;
+		for( int j = 0; j < nativeAF.Num(); ++j )
+			if( nativeAF[j].rigid == c.serial && nativeAF[j].other == c.otherSerial ) claimed = true;
+		if( !claimed && other && other->GetPhysics()->IsType( idPhysics_AF::Type ) )
+		{
+			idPhysics* af = other->GetPhysics();
+			idClipModel* clip = records[unsigned( c.otherSerial % SJ_CLIP_SLOTS )].clip;
+			int part = 0;
+			while( part < af->GetNumClipModels() && af->GetClipModel( part ) != clip ) ++part;
+			if( part == af->GetNumClipModels() ) return;
+			float total = 0.0f;
+			idVec3 impulse = vec3_zero, point = vec3_zero;
+			for( unsigned i = 0; i < count; ++i )
+			{
+				if( !rows[i].fresh || rows[i].approach <= 0 || rows[i].impulse <= 0 ) continue;
+				total += rows[i].impulse;
+				impulse -= Vector( rows[i].hit.normal ) * rows[i].impulse;
+				point += Vector( rows[i].hit.point ) * rows[i].impulse;
+			}
+			if( total > 0 ) other->ApplyImpulse( b->self, part, point / total, impulse );
+			b = Body( c.serial, c.spawn );
+			if( !b || !Contact( c, tr.c ) ) return;
+		}
+		if( b->self->IsType( idMoveable::Type ) )
+		{
+			float dissipatedEnergy = 0.0f;
+			for( unsigned i = 0; i < count; ++i )
+			{
+				if( rows[i].fresh && rows[i].energy > 0.0f )
+				{
+					dissipatedEnergy += rows[i].energy;
+				}
+			}
+			if( dissipatedEnergy <= 0.0f && c.energy > 0.0f )
+			{
+				dissipatedEnergy = c.energy;
+			}
+			static_cast<idMoveable*>( b->self )->PlaySJDissipatedImpactSound( dissipatedEnergy );
+		}
+		++impacts;
+		b->self->Collide( tr, Vector( c.velocity ) );
+	}
+
+	void Publish( const sjRigidFrame_t& frame )
+	{
+		// Commit every game image and native broad-phase link first. No
+		// callback may see a mixture of this and the previous tick.
+		visuals.SetNum( 0 );
+		movedProps.SetNum( 0 );
+		for( unsigned i = 0; i < frame.numPoses; ++i )
+		{
+			const sjRigidPose_t& pose = frame.poses[i];
+			idPhysics_RigidBody* body = Body( pose.serial, pose.spawn );
+			if( !body ) gameLocal.Error( "sunkJolt stale rigid pose at slot %u", pose.slot );
+			idPhysics_RigidBody& b = *body;
+			rigidBodyPState_t& cur = b.current;
+			const idVec3 oldOrigin = cur.i.position;
+			const idMat3 oldAxis = cur.i.orientation;
+			const idVec3 origin = Vector( pose.origin );
+			const idMat3 axis( pose.axis );
+			const bool moved = !origin.Compare( b.clipModel->GetOrigin(), 1.0e-4f ) ||
+				!axis.Compare( b.clipModel->GetAxis(), 1.0e-6f );
+			const bool resting = cur.atRest >= 0;
+			if( resting && pose.sleeping && !moved ) continue;
+			b.ClearContacts();
+			cur.i.position = origin;
+			cur.i.orientation = axis;
+			cur.i.linearMomentum = Vector( pose.linear ) * b.mass;
+			cur.i.angularMomentum = b.SJAngularMomentum( Vector( pose.angular ) );
+			cur.lastTimeStep = 1.0f / com_engineHz_latched;
+			cur.pushVelocity.Zero();
+			if( moved )
+			{
+				if( b.clipModel->IsLinked() )
+				{
+					publishing = b.clipModel;
+					b.LinkClip();
+					publishing = NULL;
+					++relinks;
+				}
+				else b.clipModel->SetPosition( origin, axis );
+				movedProps.Append( { pose.serial, pose.spawn, oldOrigin, oldAxis, origin, axis } );
+				visuals.Append( i );
+			}
+			if( resting != pose.sleeping )
+			{
+				cur.atRest = pose.sleeping ? gameLocal.time : -1;
+				if( pose.sleeping && b.noImpact ) Mark( pose.slot );
+				if( pose.sleeping ) b.self->BecomeInactive( TH_PHYSICS );
+				else b.self->BecomeActive( TH_PHYSICS );
+			}
+			if( !pose.sleeping || moved )
+			{
+				b.ActivateContactEntities();
+			}
+			if( moved && b.IsOutsideWorld() )
+			{
+				gameLocal.Warning( "sunkJolt rigid '%s' outside world", b.self->name.c_str() );
+				b.PutToRest();
+			}
+		}
+		// Run prop-riding sweeps only after every moved rigid has finished relinking.
+		for( int i = 0; i < movedProps.Num(); ++i )
+		{
+			const movedProp_t& mp = movedProps[i];
+			idPhysics_RigidBody* b = Body( mp.serial, mp.spawn );
+			if( b != NULL )
+			{
+				SJ_NotifyPropMovedForActors( b->self, mp.oldOrigin, mp.oldAxis, mp.newOrigin, mp.newAxis );
+			}
+		}
+		for( unsigned i = 0; i < frame.numContacts; )
+		{
+			const sjRigidContact_t& first = frame.contacts[i];
+			unsigned end = i + 1;
+			while( end < frame.numContacts && frame.contacts[end].serial == first.serial ) ++end;
+			idPhysics_RigidBody* b = Body( first.serial, first.spawn );
+			if( b ) Contacts( *b, &first, end - i );
+			i = end;
+		}
+		for( int i = 0; i < visuals.Num(); ++i )
+		{
+			const sjRigidPose_t& pose = frame.poses[visuals[i]];
+			idPhysics_RigidBody* b = Body( pose.serial, pose.spawn );
+			if( !b ) continue;
+			idEntity* master = b->self;
+			master->UpdateVisuals();
+			master->Present();
+
+			// The team already ran against the old master. Reproject only
+			// prescribed bindings, in native parent-before-child order. Never
+			// run a second free-body, player, pusher or AF integration.
+			for( idEntity* part = master->GetNextTeamEntity(); part; part = part->GetNextTeamEntity() )
+			{
+				if( !part->IsBoundTo( master ) ) continue;
+				idPhysics* physics = part->GetPhysics();
+				const bool boundRigid = physics->IsType( idPhysics_RigidBody::Type ) &&
+					static_cast<idPhysics_RigidBody*>( physics )->sjBody &&
+					static_cast<idPhysics_RigidBody*>( physics )->hasMaster;
+				if( !boundRigid && !physics->IsType( idPhysics_Static::Type ) && !physics->IsType( idPhysics_StaticMulti::Type ) ) continue;
+				if( physics->Evaluate( gameLocal.time - gameLocal.previousTime, gameLocal.time ) )
+				{
+					part->UpdateVisuals();
+					part->Present();
+				}
+			}
+		}
+
+		// Keep the fastest loaded witness per directed pair. A continuing
+		// floor contact must not swallow a new wall strike against world 0.
+		for( unsigned i = 0; i < frame.numContacts; )
+		{
+			const sjRigidContact_t& first = frame.contacts[i];
+			unsigned end = i + 1;
+			while( end < frame.numContacts && frame.contacts[end].serial == first.serial &&
+				frame.contacts[end].otherSerial == first.otherSerial ) ++end;
+			while( i < end && ( !frame.contacts[i].fresh || frame.contacts[i].impulse <= 0.0f ) ) ++i;
+			if( i < end )
+			{
+				const sjRigidContact_t& hit = frame.contacts[i];
+				if( hit.approach > 0.0f ) Impact( &hit, end - i );
+			}
+			i = end;
+		}
+		nativeAF.SetNum( 0 );
+
+		// WP-AD9: buffer authoritative sleep/wake transition events for DrainDynamicObstacleQueue.
+		constexpr int SJ_MAX_PENDING_SLEEP_EVENTS = 4096;
+		uint64 overflowDropped = 0;
+		for( unsigned i = 0; i < frame.numSleepEvents; ++i )
+		{
+			if( pendingSleepEvents.Num() >= SJ_MAX_PENDING_SLEEP_EVENTS )
+			{
+				++overflowDropped;
+				continue;
+			}
+			sjGameSleepEvent_t gev;
+			gev.spawnId = frame.sleepEvents[i].spawn;
+			gev.asleep = frame.sleepEvents[i].asleep;
+			pendingSleepEvents.Append( gev );
+		}
+		if( overflowDropped > 0 )
+		{
+			SJ_TestAdvanceSleepEventsDropped( overflowDropped );
+		}
+
+		// SJ3: Mover 5x crush damage (once per tick per crushed rigid body).
+		if( frame.numCrushes > 0 && frame.crushes != nullptr )
+		{
+			idList<int> crushedThisTick;
+			const bool hasMoverCrushDef = ( gameLocal.FindEntityDefDict( "damage_moverCrush", false ) != NULL );
+			for( unsigned i = 0; i < frame.numCrushes; ++i )
+			{
+				const sjCrushEvent_t& cr = frame.crushes[i];
+				idPhysics_RigidBody* rigidBody = Body( cr.rigidSerial, cr.rigidSpawn );
+				if( !rigidBody || !rigidBody->self ) continue;
+				idEntity* rigidEnt = rigidBody->self;
+				if( crushedThisTick.Find( rigidEnt->entityNumber ) != NULL ) continue;
+				crushedThisTick.Append( rigidEnt->entityNumber );
+
+				record_t* moverRec = cr.moverSerial ? Live( cr.moverSerial, cr.moverSpawn, false ) : NULL;
+				idEntity* moverEnt = moverRec ? moverRec->entity : gameLocal.world;
+				idEntity* teamMaster = ( moverEnt != NULL && moverEnt != gameLocal.world && moverEnt->GetTeamMaster() != NULL ) ?
+					moverEnt->GetTeamMaster() : moverEnt;
+
+				float moverDmg = ( moverEnt != NULL ) ? moverEnt->spawnArgs.GetFloat( "damage", "0" ) : 0.0f;
+				if( moverDmg <= 0.0f && teamMaster != NULL )
+				{
+					moverDmg = teamMaster->spawnArgs.GetFloat( "damage", "0" );
+				}
+				const bool isCrusher = ( moverEnt != NULL && moverEnt->spawnArgs.GetBool( "crusher", "0" ) ) ||
+					( teamMaster != NULL && teamMaster->spawnArgs.GetBool( "crusher", "0" ) );
+				if( moverDmg <= 0.0f && !isCrusher )
+				{
+					if( moverEnt != NULL && moverEnt != gameLocal.world && teamMaster != NULL )
+					{
+						teamMaster->PostEventMS( &EV_TeamBlocked, 0, moverEnt, rigidEnt );
+						moverEnt->PostEventMS( &EV_PartBlocked, 0, rigidEnt );
+					}
+					continue;
+				}
+
+				const char* crushDamageDef = "damage_moverCrush";
+				float damageScale = Max( 1.0f, moverDmg );
+				if( !hasMoverCrushDef )
+				{
+					const char* moverDmgDef = ( moverEnt != NULL ) ? moverEnt->spawnArgs.GetString( "damage_crush", "" ) : "";
+					if( moverDmgDef[0] == '\0' && teamMaster != NULL )
+					{
+						moverDmgDef = teamMaster->spawnArgs.GetString( "damage_crush", "" );
+					}
+					if( moverDmgDef[0] != '\0' && gameLocal.FindEntityDefDict( moverDmgDef, false ) != NULL )
+					{
+						crushDamageDef = moverDmgDef;
+					}
+					else
+					{
+						crushDamageDef = "damage_crush";
+					}
+					damageScale = 1.0f;
+				}
+				rigidEnt->Damage( moverEnt, moverEnt, vec3_origin, crushDamageDef, damageScale, INVALID_JOINT );
+
+				if( moverEnt != NULL && moverEnt != gameLocal.world && teamMaster != NULL )
+				{
+					moverRec = cr.moverSerial ? Live( cr.moverSerial, cr.moverSpawn, false ) : NULL;
+					moverEnt = moverRec ? moverRec->entity : NULL;
+					teamMaster = ( moverEnt != NULL && moverEnt != gameLocal.world && moverEnt->GetTeamMaster() != NULL ) ?
+						moverEnt->GetTeamMaster() : moverEnt;
+					idPhysics_RigidBody* liveRigid = Body( cr.rigidSerial, cr.rigidSpawn );
+					if( moverEnt != NULL && teamMaster != NULL && liveRigid != NULL && liveRigid->self != NULL )
+					{
+						idEntity* liveRigidEnt = liveRigid->self;
+						if( !liveRigidEnt->IsHidden() && liveRigidEnt->GetPhysics() != NULL &&
+							( liveRigidEnt->GetPhysics()->GetContents() & CONTENTS_SOLID ) != 0 )
+						{
+							teamMaster->PostEventMS( &EV_TeamBlocked, 0, moverEnt, liveRigidEnt );
+						}
+					}
+				}
+			}
+		}
+
+		// SJ2: bounded depenetration for live players after all moved Jolt rigids have relinked.
+		SJ_PostStepPlayerBridge();
+	}
+
+public:
+	void Start( unsigned map, int contents )
+	{
+		Clear();
+		generation = map;
+		mask = contents;
+	}
+
+	void Clear()
+	{
+		if( generation != 0 )
+		{
+			SJ_ClearActorActions( generation );
+		}
+		for( int i = 0; i < records.Num(); ++i )
+		{
+			if( records[i].clip ) records[i].clip->sjIndex = -1;
+		}
+		generation = failures = points = 0;
+		enabled = false;
+		credit = awake = relinks = impacts = nativeShapes = 0;
+		grantedTick = totalTick = 0;
+		inputs.Clear();
+		visuals.Clear();
+		movedProps.Clear();
+		dynamics.Clear();
+		activeCarrySerials.Clear();
+		grant = true;
+		mixed = false;
+		hasPendingActorActions = false;
+		hasPendingSleepFlush = false;
+		nativeAF.Clear();
+		serial = 0;
+		freeHead = -1;
+		members.Free();
+		records.Clear();
+		dirty.Clear();
+		edits.Clear();
+		models.Clear();
+		pendingSleepEvents.Clear();
+		hasPendingRestore = false;
+		pendingEnabled = false;
+		pendingCredit = 0;
+		pendingGrant = true;
+		pendingMixed = false;
+		pendingRigids.Clear();
+		pendingBlob.Clear();
+		SJ_ResetPlayerBridgeState();
+		SJ_ClearLightDebris();
+	}
+
+	void Changed( idClipModel& clip, bool geometry )
+	{
+		if( &clip == publishing ) return;
+		const int index = clip.sjIndex;
+		record_t& r = records[index];
+		if( r.entity != clip.entity )
+		{
+			members.Remove( Key( r.entity ), index );
+			r.entity = clip.entity;
+			members.Add( Key( r.entity ), index );
+			geometry = true;
+		}
+		if( geometry )
+		{
+			if( r.serial != 0 )
+			{
+				const int carryIdx = activeCarrySerials.FindIndex( r.serial );
+				if( carryIdx >= 0 )
+				{
+					activeCarrySerials.RemoveIndexFast( carryIdx );
+					if( generation != 0 ) SJ_ClearCarryDrive( generation, r.serial );
+				}
+			}
+			r.serial = ++serial * SJ_CLIP_SLOTS + index;
+			r.shape = {};
+			r.failed = false;
+			r.snap = true;
+		}
+		Mark( index );
+	}
+
+	void Linked( idClipModel& clip )
+	{
+		if( !generation || &clip == publishing ) return;
+		if( clip.entity != NULL && clip.entity == gameLocal.world && clip.id > 0 ) return;
+		if( clip.sjIndex < 0 )
+		{
+			int index = freeHead;
+			if( index < 0 ) index = records.Append( record_t{} );
+			else freeHead = records[index].next;
+			record_t& r = records[index];
+			r = {};
+			r.clip = &clip;
+			r.entity = clip.entity;
+			r.serial = ++serial * SJ_CLIP_SLOTS + index;
+			members.Add( Key( r.entity ), index );
+			clip.sjIndex = index;
+		}
+		Changed( clip, false );
+		records[clip.sjIndex].snap = true;
+	}
+
+	void AcceptedMove( int index, const idVec3& origin, const idMat3& axis )
+	{
+		// Provisional pusher relinks happen before the accepted link.
+		// Never turn a teleport earlier this tick into a sweep.
+		record_t& r = records[index];
+		r.snap = !r.placed || origin != r.lastOrigin || axis != r.lastAxis;
+	}
+
+	void Retire( idClipModel& clip )
+	{
+		const int index = clip.sjIndex;
+		if( index < 0 ) return;
+		clip.sjIndex = -1;
+		record_t& r = records[index];
+		if( r.serial != 0 )
+		{
+			const int carryIdx = activeCarrySerials.FindIndex( r.serial );
+			if( carryIdx >= 0 )
+			{
+				activeCarrySerials.RemoveIndexFast( carryIdx );
+				if( generation != 0 ) SJ_ClearCarryDrive( generation, r.serial );
+			}
+		}
+		members.Remove( Key( r.entity ), index );
+		r.clip = NULL;
+		r.entity = NULL;
+		Mark( index );
+	}
+
+	void EntityChanged( idEntity* ent, bool removing )
+	{
+		if( !generation ) return;
+		for( int i = members.First( Key( ent ) ); i != -1; )
+		{
+			const int next = members.Next( i );
+			if( records[i].entity == ent )
+			{
+				if( removing ) Retire( *records[i].clip );
+				else Mark( i );
+			}
+			i = next;
+		}
+	}
+
+	// Only an initialized map can own an adapter. A failed cook leaves
+	// this clip on native physics, including its normal Evaluate path.
+	bool Prepare( idPhysics_RigidBody& body )
+	{
+		idClipModel& clip = *body.clipModel;
+		if( !enabled || clip.sjIndex < 0 ) return false;
+		record_t& r = records[clip.sjIndex];
+		const char* error = NULL;
+		sjRigidInput_t props = {};
+		props.mass = body.mass;
+		for( int i = 0; i < 3; ++i )
+		{
+			props.center[i] = body.centerOfMass[i];
+			for( int j = 0; j < 3; ++j ) props.inertia[i][j] = body.inertiaTensor[i][j];
+		}
+		if( !Resolve( r, error ) || !SJ_CanSimulate( r.shape, &props ) )
+		{
+			++nativeShapes;
+			return false;
+		}
+		return true;
+	}
+
+	void Select()
+	{
+		enabled = generation && !common->IsMultiplayer() && sj_rigidBodies.GetBool();
+	}
+
+	bool IsActive() const
+	{
+		return enabled && generation != 0;
+	}
+
+	unsigned Generation() const
+	{
+		return generation;
+	}
+
+	bool LookupEntitySerial( const idEntity* ent, uint64& outSerial ) const
+	{
+		outSerial = 0;
+		if( !generation || ent == NULL || ent->GetPhysics() == NULL ) return false;
+		const idClipModel* clip = ent->GetPhysics()->GetClipModel( 0 );
+		if( clip == NULL || clip->sjIndex < 0 || clip->sjIndex >= records.Num() ) return false;
+		const record_t& r = records[clip->sjIndex];
+		if( r.clip != clip || r.entity != ent ) return false;
+		outSerial = r.serial;
+		return outSerial != 0;
+	}
+
+	bool LookupRigidSerial( const idEntity* ent, uint64& outSerial ) const
+	{
+		outSerial = 0;
+		if( !IsActive() || ent == NULL ) return false;
+		const idPhysics* phys = ent->GetPhysics();
+		if( phys == NULL || !phys->IsType( idPhysics_RigidBody::Type ) ||
+			!static_cast<const idPhysics_RigidBody*>( phys )->UsesSunkJolt() ) return false;
+		return LookupEntitySerial( ent, outSerial );
+	}
+
+	bool QueryEntityAsleep( const idEntity* ent, bool& asleep ) const
+	{
+		uint64 rigidSerial = 0;
+		if( !LookupRigidSerial( ent, rigidSerial ) ) return false;
+		return SJ_QueryRigidAsleep( rigidSerial, asleep );
+	}
+
+	int DrainSleepEvents( sjGameSleepEvent_t* out, int maxOut, uint64& outTotalDropped )
+	{
+		outTotalDropped = SJ_GetSleepEventsDropped();
+		if( out == NULL || maxOut <= 0 || pendingSleepEvents.Num() == 0 )
+		{
+			return 0;
+		}
+		const int count = Min( maxOut, pendingSleepEvents.Num() );
+		for( int i = 0; i < count; ++i )
+		{
+			out[i] = pendingSleepEvents[i];
+		}
+		const int remaining = pendingSleepEvents.Num() - count;
+		if( remaining > 0 )
+		{
+			std::memmove( pendingSleepEvents.Ptr(), pendingSleepEvents.Ptr() + count, std::size_t( remaining ) * sizeof( sjGameSleepEvent_t ) );
+		}
+		pendingSleepEvents.SetNum( remaining );
+		return count;
+	}
+
+	void ClearSleepEvents()
+	{
+		pendingSleepEvents.Clear();
+	}
+
+	void NotifyActorActionQueued()
+	{
+		if( IsActive() )
+		{
+			hasPendingActorActions = true;
+		}
+	}
+
+	unsigned ClockTickForGroup( bool slowClock ) const
+	{
+		return slowClock ? grantedTick : totalTick;
+	}
+
+	unsigned ClockTick( const idEntity* ent ) const
+	{
+		return ClockTickForGroup( ent != NULL && ent->GetTimeGroup() == TIME_GROUP1 );
+	}
+
+	bool SetEntityCarryDrive( idEntity* ent, const idVec3& targetPos, const idMat3& targetAxis, float carrierMass, float strengthMod )
+	{
+		uint64 rigidSerial = 0;
+		if( !LookupRigidSerial( ent, rigidSerial ) ) return false;
+		sjCarryDrive_t drive = {};
+		drive.rigidSerial = rigidSerial;
+		for( int i = 0; i < 3; ++i )
+		{
+			drive.targetPos[i] = targetPos[i];
+			for( int j = 0; j < 3; ++j ) drive.targetAxis[i][j] = targetAxis[i][j];
+		}
+		drive.carrierMass = Max( 1.0f, carrierMass );
+		drive.strengthMod = Max( 0.0f, strengthMod );
+		drive.maxForce = 6.0f * 1066.0f * drive.carrierMass * drive.strengthMod;
+		drive.maxSpin = 12.0f;
+		drive.damping = idMath::ClampFloat( 0.1f, 2.0f, g_grabberDamping.GetFloat() );
+		drive.active = true;
+		if( !SJ_SetCarryDrive( generation, drive ) ) return false;
+		activeCarrySerials.AddUnique( rigidSerial );
+		return true;
+	}
+
+	void ClearEntityCarryDrive( idEntity* ent )
+	{
+		uint64 rigidSerial = 0;
+		if( !LookupRigidSerial( ent, rigidSerial ) && !LookupEntitySerial( ent, rigidSerial ) ) return;
+		const int carryIdx = activeCarrySerials.FindIndex( rigidSerial );
+		if( carryIdx >= 0 )
+		{
+			activeCarrySerials.RemoveIndexFast( carryIdx );
+		}
+		if( generation != 0 )
+		{
+			SJ_ClearCarryDrive( generation, rigidSerial );
+		}
+	}
+
+	bool CanLiftEntity( const idEntity* ent, float carrierMass, float strengthMod ) const
+	{
+		uint64 rigidSerial = 0;
+		if( !LookupRigidSerial( ent, rigidSerial ) ) return false;
+		const float clampedCarrier = Max( 1.0f, carrierMass );
+		const float clampedStrength = Max( 0.0f, strengthMod );
+		const idPhysics_RigidBody* body = static_cast<const idPhysics_RigidBody*>( ent->GetPhysics() );
+		const idClipModel* clip = body->GetClipModel( 0 );
+		if( clip != NULL && clip->sjIndex >= 0 && clip->sjIndex < records.Num() )
+		{
+			const record_t& r = records[clip->sjIndex];
+			if( r.clip == clip && r.entity == ent && r.dirty )
+			{
+				if( body->hasMaster || body->noImpact )
+				{
+					return false;
+				}
+				const float propMass = body->GetMass();
+				return std::isfinite( clampedCarrier ) && std::isfinite( clampedStrength ) && clampedStrength > 0.0f &&
+					std::isfinite( propMass ) && propMass > 0.0f && propMass <= clampedCarrier * clampedStrength;
+			}
+		}
+		return SJ_CanLiftRigid( rigidSerial, clampedCarrier, clampedStrength );
+	}
+
+	void SaveGame( idSaveGame* savefile ) const
+	{
+		const bool active = IsActive();
+		savefile->WriteBool( active );
+		if( !active )
+		{
+			return;
+		}
+
+		savefile->WriteInt( int( credit ) );
+		savefile->WriteBool( grant );
+		savefile->WriteBool( mixed );
+
+		idList<int> rigidEnts;
+		for( int entNum = 0; entNum < ENTITYNUM_WORLD; ++entNum )
+		{
+			const idEntity* ent = gameLocal.entities[entNum];
+			if( ent == NULL ) continue;
+			const idPhysics* phys = ent->GetPhysics();
+			if( phys != NULL && phys->IsType( idPhysics_RigidBody::Type ) &&
+				static_cast<const idPhysics_RigidBody*>( phys )->UsesSunkJolt() )
+			{
+				rigidEnts.Append( entNum );
+			}
+		}
+
+		savefile->WriteInt( rigidEnts.Num() );
+		for( int i = 0; i < rigidEnts.Num(); ++i )
+		{
+			const idEntity* ent = gameLocal.entities[rigidEnts[i]];
+			const idPhysics_RigidBody* body = static_cast<const idPhysics_RigidBody*>( ent->GetPhysics() );
+			savefile->WriteInt( rigidEnts[i] );
+			savefile->WriteVec3( body->current.i.angularMomentum );
+			savefile->WriteVec3( body->saved.i.angularMomentum );
+		}
+
+		std::size_t blobSize = 0;
+		idList<byte> blob;
+		if( SJ_SaveStateBlob( generation, nullptr, 0, blobSize ) && blobSize > 0 )
+		{
+			if( blobSize > std::size_t( INT_MAX ) )
+			{
+				gameLocal.Error( "sunkJolt rigid state blob too large (%llu bytes)", ( unsigned long long )blobSize );
+			}
+			blob.SetNum( int( blobSize ) );
+			std::size_t written = 0;
+			if( !SJ_SaveStateBlob( generation, blob.Ptr(), blobSize, written ) )
+			{
+				gameLocal.Error( "sunkJolt failed to serialize rigid state blob (%llu bytes)", ( unsigned long long )blobSize );
+			}
+			if( written > std::size_t( INT_MAX ) )
+			{
+				gameLocal.Error( "sunkJolt rigid state blob write exceeded INT_MAX (%llu bytes)", ( unsigned long long )written );
+			}
+			blobSize = written;
+		}
+		else
+		{
+			blobSize = 0;
+		}
+
+		savefile->WriteInt( int( blobSize ) );
+		if( blobSize > 0 )
+		{
+			savefile->Write( blob.Ptr(), int( blobSize ) );
+		}
+
+		SJ_SaveLightDebris( savefile );
+	}
+
+	void ReadSaveBlob( idRestoreGame* savefile )
+	{
+		hasPendingRestore = true;
+		pendingEnabled = false;
+		pendingCredit = 0;
+		pendingGrant = true;
+		pendingMixed = false;
+		pendingRigids.Clear();
+		pendingBlob.Clear();
+
+		savefile->ReadBool( pendingEnabled );
+		if( !pendingEnabled )
+		{
+			return;
+		}
+
+		int savedCredit = 0;
+		savefile->ReadInt( savedCredit );
+		pendingCredit = unsigned( savedCredit );
+		savefile->ReadBool( pendingGrant );
+		savefile->ReadBool( pendingMixed );
+
+		int numRigids = 0;
+		savefile->ReadInt( numRigids );
+		if( numRigids < 0 || numRigids > MAX_GENTITIES )
+		{
+			savefile->Error( "SJ_ReadSaveBlob: invalid rigid count %d", numRigids );
+		}
+		pendingRigids.SetNum( numRigids );
+		for( int i = 0; i < numRigids; ++i )
+		{
+			savefile->ReadInt( pendingRigids[i].entityNum );
+			savefile->ReadVec3( pendingRigids[i].curAngMom );
+			savefile->ReadVec3( pendingRigids[i].savedAngMom );
+		}
+
+		int blobSize = 0;
+		savefile->ReadInt( blobSize );
+		if( blobSize < 0 )
+		{
+			savefile->Error( "SJ_ReadSaveBlob: invalid state blob size %d", blobSize );
+		}
+		if( blobSize > 0 )
+		{
+			pendingBlob.SetNum( blobSize );
+			savefile->Read( pendingBlob.Ptr(), blobSize );
+		}
+
+		SJ_ReadLightDebrisSave( savefile );
+	}
+
+	void FinishRestore()
+	{
+		if( !hasPendingRestore || !pendingEnabled || !generation || common->IsMultiplayer() )
+		{
+			enabled = false;
+			hasPendingRestore = false;
+			pendingEnabled = false;
+			pendingRigids.Clear();
+			pendingBlob.Clear();
+			activeCarrySerials.Clear();
+			hasPendingActorActions = false;
+			hasPendingSleepFlush = false;
+			SJ_ResetPlayerBridgeState();
+			SJ_ClearLightDebris();
+			Flush( false );
+			return;
+		}
+
+		enabled = true;
+		pendingSleepEvents.SetNum( 0 );
+		activeCarrySerials.Clear();
+		hasPendingActorActions = false;
+		hasPendingSleepFlush = false;
+		SJ_ResetPlayerBridgeState();
+
+		// Restore slowmo scheduler state BEFORE syncing Jolt bodies so Flush preserves held/grant/mixed state.
+		credit = pendingCredit;
+		grant = pendingGrant;
+		mixed = pendingMixed;
+
+		for( int i = 0; i < pendingRigids.Num(); ++i )
+		{
+			const int entNum = pendingRigids[i].entityNum;
+			if( entNum < 0 || entNum >= ENTITYNUM_WORLD ) continue;
+			idEntity* ent = gameLocal.entities[entNum];
+			if( ent == NULL ) continue;
+			idPhysics* phys = ent->GetPhysics();
+			if( phys == NULL || !phys->IsType( idPhysics_RigidBody::Type ) ) continue;
+			idPhysics_RigidBody* body = static_cast<idPhysics_RigidBody*>( phys );
+
+			body->sjBody = true;
+			body->sjChanges = 0;
+			// Overwrite with exact unscaled angularMomentum saved in <sunkjolt> (0 ULP drift across save/load).
+			body->current.i.angularMomentum = pendingRigids[i].curAngMom;
+			body->saved.i.angularMomentum = pendingRigids[i].savedAngMom;
+
+			idClipModel* clip = body->clipModel;
+			if( clip != NULL )
+			{
+				if( clip->sjIndex < 0 )
+				{
+					Linked( *clip );
+				}
+				else
+				{
+					Mark( clip->sjIndex );
+				}
+			}
+		}
+
+		Flush( false, false, true );
+
+		for( int i = 0; i < pendingRigids.Num(); ++i )
+		{
+			const int entNum = pendingRigids[i].entityNum;
+			if( entNum < 0 || entNum >= ENTITYNUM_WORLD ) continue;
+			idEntity* ent = gameLocal.entities[entNum];
+			if( ent == NULL ) continue;
+			idPhysics* phys = ent->GetPhysics();
+			if( phys == NULL || !phys->IsType( idPhysics_RigidBody::Type ) ) continue;
+			idPhysics_RigidBody* body = static_cast<idPhysics_RigidBody*>( phys );
+			if( body->clipModel != NULL && body->clipModel->sjIndex >= 0 )
+			{
+				records[body->clipModel->sjIndex].held = ( mixed && Held( *ent ) );
+			}
+		}
+
+		bool restoredStateBlob = false;
+		if( pendingBlob.Num() > 0 )
+		{
+			const char* error = NULL;
+			if( !SJ_RestoreStateBlob( generation, pendingBlob.Ptr(), std::size_t( pendingBlob.Num() ), error ) )
+			{
+				common->Warning( "sunkJolt state blob restore failed (%s); rebuilding entire collider set from game poses", error ? error : "unknown error" );
+				for( int idx = 0; idx < records.Num(); ++idx )
+				{
+					record_t& r = records[idx];
+					if( r.clip == NULL ) continue;
+					r.snap = true;
+					Mark( idx );
+					if( r.entity != NULL && r.entity->GetPhysics() != NULL &&
+						r.entity->GetPhysics()->IsType( idPhysics_RigidBody::Type ) )
+					{
+						idPhysics_RigidBody* body = static_cast<idPhysics_RigidBody*>( r.entity->GetPhysics() );
+						if( body->UsesSunkJolt() )
+						{
+							body->sjChanges = idPhysics_RigidBody::SJ_POSE | idPhysics_RigidBody::SJ_VELOCITY | idPhysics_RigidBody::SJ_SLEEP;
+						}
+					}
+				}
+				for( int i = 0; i < pendingRigids.Num(); ++i )
+				{
+					const int entNum = pendingRigids[i].entityNum;
+					if( entNum < 0 || entNum >= ENTITYNUM_WORLD ) continue;
+					idEntity* ent = gameLocal.entities[entNum];
+					if( ent == NULL ) continue;
+					idPhysics* phys = ent->GetPhysics();
+					if( phys == NULL || !phys->IsType( idPhysics_RigidBody::Type ) ) continue;
+					idPhysics_RigidBody* body = static_cast<idPhysics_RigidBody*>( phys );
+					body->sjChanges = idPhysics_RigidBody::SJ_POSE | idPhysics_RigidBody::SJ_VELOCITY | idPhysics_RigidBody::SJ_SLEEP;
+					if( body->clipModel != NULL && body->clipModel->sjIndex >= 0 )
+					{
+						records[body->clipModel->sjIndex].snap = true;
+						Mark( body->clipModel->sjIndex );
+					}
+				}
+				Flush( false, false, true );
+				for( int i = 0; i < pendingRigids.Num(); ++i )
+				{
+					const int entNum = pendingRigids[i].entityNum;
+					if( entNum < 0 || entNum >= ENTITYNUM_WORLD ) continue;
+					idEntity* ent = gameLocal.entities[entNum];
+					if( ent == NULL ) continue;
+					idPhysics* phys = ent->GetPhysics();
+					if( phys == NULL || !phys->IsType( idPhysics_RigidBody::Type ) ) continue;
+					idPhysics_RigidBody* body = static_cast<idPhysics_RigidBody*>( phys );
+					if( body->clipModel != NULL && body->clipModel->sjIndex >= 0 )
+					{
+						records[body->clipModel->sjIndex].held = ( mixed && Held( *ent ) );
+					}
+				}
+			}
+			else
+			{
+				restoredStateBlob = true;
+			}
+		}
+
+		sjColliderStats_t stats = {};
+		if( SJ_ColliderStats( stats ) )
+		{
+			awake = stats.awake;
+		}
+
+		for( int i = 0; i < pendingRigids.Num(); ++i )
+		{
+			const int entNum = pendingRigids[i].entityNum;
+			if( entNum < 0 || entNum >= ENTITYNUM_WORLD ) continue;
+			idEntity* ent = gameLocal.entities[entNum];
+			if( ent == NULL ) continue;
+			idPhysics* phys = ent->GetPhysics();
+			if( phys == NULL || !phys->IsType( idPhysics_RigidBody::Type ) ) continue;
+			idPhysics_RigidBody* body = static_cast<idPhysics_RigidBody*>( phys );
+			if( mixed && Held( *ent ) )
+			{
+				continue;
+			}
+			bool asleep = false;
+			if( QueryEntityAsleep( ent, asleep ) )
+			{
+				const bool wasResting = ( body->current.atRest >= 0 );
+				if( wasResting != asleep )
+				{
+					body->current.atRest = asleep ? gameLocal.time : -1;
+				}
+				if( asleep )
+				{
+					ent->BecomeInactive( TH_PHYSICS );
+				}
+				else
+				{
+					ent->BecomeActive( TH_PHYSICS );
+				}
+			}
+		}
+
+		SJ_FinishLightDebrisRestore();
+
+		hasPendingSleepFlush = restoredStateBlob;
+		pendingRigids.Clear();
+		pendingBlob.Clear();
+		hasPendingRestore = false;
+		pendingEnabled = false;
+	}
+
+	void BeginTick( float scale )
+	{
+		if( !enabled ) return;
+		// Accumulate fractions of the game tick, never rounded milliseconds.
+		const unsigned tick = 1u << 16;
+		credit += unsigned( idMath::ClampFloat( 0.0f, 1.0f, scale ) * tick + 0.5f );
+		grant = credit >= tick;
+		if( grant )
+		{
+			credit -= tick;
+			++grantedTick;
+		}
+		++totalTick;
+	}
+
+	bool Held( const idEntity& ent ) const
+	{
+		return !grant && ent.GetTimeGroup() == TIME_GROUP1;
+	}
+
+	void Tick()
+	{
+		if( !enabled )
+		{
+			Flush( false );
+			return;
+		}
+		// The grabber changes an already-live prop's time group. When
+		// nothing moves on the fast clock we can skip the whole solve.
+		const bool wasMixed = mixed;
+		mixed = false;
+		if( !grant )
+		{
+			for( int i = 0; i < dynamics.Num() && !mixed; ++i )
+			{
+				const idEntity* ent = records[dynamics[i]].entity;
+				mixed = ent && !Held( *ent );
+			}
+			for( int i = 0; i < dirty.Num() && !mixed; ++i )
+			{
+				idEntity* ent = records[dirty[i]].entity;
+				if( !ent || Held( *ent ) ) continue;
+				idPhysics* p = ent->GetPhysics();
+				mixed = p && p->IsType( idPhysics_RigidBody::Type ) &&
+					static_cast<idPhysics_RigidBody*>( p )->UsesSunkJolt();
+			}
+		}
+		if( mixed || wasMixed )
+		{
+			for( int i = 0; i < dynamics.Num(); ++i )
+			{
+				const record_t& r = records[dynamics[i]];
+				if( r.entity && r.held != ( mixed && Held( *r.entity ) ) ) Mark( dynamics[i] );
+			}
+		}
+		Flush( grant || mixed, true );
+		nativeAF.SetNum( 0 );
+	}
+
+	void Flush( bool advance, bool tick = false, bool preserveClock = false )
+	{
+		if( !tick )
+		{
+			if( !preserveClock )
+			{
+				credit = 0;
+				grant = true;
+				if( mixed )
+				{
+					for( int i = 0; i < dynamics.Num(); ++i )
+						if( records[dynamics[i]].held ) Mark( dynamics[i] );
+					mixed = false;
+				}
+			}
+			nativeAF.SetNum( 0 );
+			if( generation != 0 )
+			{
+				SJ_ClearActorActions( generation );
+			}
+			hasPendingActorActions = false;
+		}
+		if( !dirty.Num() && !( advance && ( awake || hasPendingActorActions || activeCarrySerials.Num() > 0 || hasPendingSleepFlush ) ) ) return;
+		if( dirty.Num() > 1 ) std::sort( dirty.Ptr(), dirty.Ptr() + dirty.Num() );
+		edits.SetNum( dirty.Num() );
+		// Edits borrow their inputs until the call returns. No growth after
+		// taking the first address, even during a full map population.
+		if( enabled ) inputs.SetNum( dirty.Num() );
+		bool hadRigidEdit = false;
+		for( int i = 0; i < dirty.Num(); ++i )
+		{
+			Emit( dirty[i], edits[i], enabled ? &inputs[i] : NULL, advance );
+			if( edits[i].motion == SJ_RIGID ) hadRigidEdit = true;
+		}
+		const char* error = NULL;
+		sjRigidFrame_t frame = {};
+		const auto result = advance ?
+			SJ_StepColliders( generation, edits.Ptr(), edits.Num(), com_engineHz_latched, frame, error ) :
+			SJ_UpdateColliders( generation, edits.Ptr(), edits.Num(), com_engineHz_latched, error );
+		if( !result )
+		{
+			// Once Evaluate yields authority, silently retrying would lose a
+			// tick or replay inputs. Never continue with two different worlds.
+			if( !error ) error = "unspecified collider failure";
+			if( enabled ) gameLocal.Error( "sunkJolt rigid update failed at slot %d (%s)", int( result.slot ), error );
+			common->Warning( "sunkJolt collider update failed at slot %d (%s)", int( result.slot ), error );
+			if( result.status == sjUpdateResult_t::StepFailed ) SJ_ShutdownWorld();
+			return;
+		}
+		if( advance )
+		{
+			hasPendingActorActions = false;
+			hasPendingSleepFlush = false;
+		}
+		else if( hadRigidEdit )
+		{
+			hasPendingSleepFlush = true;
+		}
+		int retained = 0;
+		for( int i = 0; i < dirty.Num(); ++i )
+		{
+			const int index = dirty[i];
+			record_t& r = records[index];
+			r.dirty = r.snap = false;
+			const bool rigid = edits[i].motion == SJ_RIGID;
+			const bool newlyAdmitted = rigid && r.dynamicIndex < 0;
+			if( newlyAdmitted ) r.dynamicIndex = dynamics.Append( index );
+			if( tick && !advance && newlyAdmitted && inputs[i].sleeping &&
+				r.entity && r.entity->IsType( idMoveable::Type ) )
+			{
+				gameLocal.NotifyObstacleSleep( r.entity );
+			}
+			if( !rigid && r.dynamicIndex >= 0 )
+			{
+				const int old = r.dynamicIndex;
+				dynamics.RemoveIndexFast( old );
+				if( old < dynamics.Num() ) records[dynamics[old]].dynamicIndex = old;
+				r.dynamicIndex = -1;
+				if( r.serial != 0 )
+				{
+					const int carryIdx = activeCarrySerials.FindIndex( r.serial );
+					if( carryIdx >= 0 )
+					{
+						activeCarrySerials.RemoveIndexFast( carryIdx );
+						if( generation != 0 ) SJ_ClearCarryDrive( generation, r.serial );
+					}
+				}
+			}
+			r.held = rigid && inputs[i].held;
+			r.placed = edits[i].shape.index && edits[i].motion == SJ_MOVER;
+			if( r.placed )
+			{
+				r.lastOrigin = r.clip->origin;
+				r.lastAxis = r.clip->axis;
+			}
+			if( !r.clip )
+			{
+				r.next = freeHead;
+				freeHead = index;
+			}
+			else if( edits[i].motion == SJ_RIGID )
+			{
+				idPhysics_RigidBody& b = *static_cast<idPhysics_RigidBody*>( r.entity->GetPhysics() );
+				b.sjChanges = 0;
+				if( tick )
+				{
+					b.current.externalForce.Zero();
+					b.current.externalTorque.Zero();
+				}
+				else if( b.current.externalForce != vec3_zero || b.current.externalTorque != vec3_zero )
+				{
+					// An ungranted tick gives continuous forces zero duration.
+					// A lifecycle flush must preserve forces until the first tick.
+					r.dirty = true;
+					dirty[retained++] = index;
+				}
+			}
+		}
+		dirty.SetNum( retained );
+		if( enabled )
+		{
+			sjColliderStats_t stats;
+			if( !SJ_ColliderStats( stats ) ) gameLocal.Error( "sunkJolt lost the active world" );
+			awake = stats.awake;
+			if( advance ) Publish( frame );
+		}
+	}
+
+	void Stats() const
+	{
+		sjColliderStats_t s;
+		if( SJ_ColliderStats( s ) )
+		{
+			common->Printf( "sunkJolt clips %u fixed, %u movers, %u proxies, %u shapes, %u reused, %u creates, %u destroys, %u targets, %u snaps, %u steps, %u points, %u rejected, %d pending\n",
+				s.fixed, s.movers, s.proxies, s.shapes, s.reused, s.created, s.destroyed, s.targets, s.snaps, s.steps, points, failures, dirty.Num() );
+			if( enabled ) common->Printf( "sunkJolt rigids %u, awake %u, relinks %u, impacts %u, native shapes %u\n",
+				s.rigids, s.awake, relinks, impacts, nativeShapes );
+		}
+	}
+
+	void Claim( idClipModel* af, idEntity* ent )
+	{
+		if( !enabled || !af || af->sjIndex < 0 || !ent->GetPhysics()->IsType( idPhysics_RigidBody::Type ) ) return;
+		idClipModel* c = ent->GetPhysics()->GetClipModel();
+		if( c && c->sjIndex >= 0 && static_cast<idPhysics_RigidBody*>( ent->GetPhysics() )->sjBody )
+			nativeAF.Append( { records[c->sjIndex].serial, records[af->sjIndex].serial } );
+	}
+
+	void Test();
+};
+
+static idSJClipRegistry sjClips;
+
+void idClipModel::MarkKinematicMove( const idVec3& previousOrigin, const idMat3& previousAxis )
+{
+	if( sjIndex >= 0 ) sjClips.AcceptedMove( sjIndex, previousOrigin, previousAxis );
+}
+void idClipModel::SJLinked( bool gameClip )
+{
+	if( gameClip ) sjClips.Linked( *this );
+	else SJRetire();
+}
+void idClipModel::SetOwner( idEntity* newOwner )
+{
+	// Capture identity while the caller holds a live entity. Even an
+	// identical address can now refer to a different generation.
+	owner = newOwner;
+	sjOwner = newOwner && newOwner->entityNumber >= 0 && newOwner->entityNumber < ENTITYNUM_NONE &&
+		gameLocal.entities[newOwner->entityNumber] == newOwner ? unsigned( gameLocal.GetSpawnId( newOwner ) ) : 0;
+	if( sjIndex >= 0 ) SJChanged();
+}
+void idClipModel::SJChanged( bool geometry ) { sjClips.Changed( *this, geometry ); }
+void idClipModel::SJRetire() { sjClips.Retire( *this ); }
+void SJ_StartClips( unsigned generation, int mask ) { sjClips.Start( generation, mask ); }
+void SJ_ClearClips() { sjClips.Clear(); }
+void SJ_FlushClips() { sjClips.Flush( false ); }
+void SJ_SelectRigidBackend() { sjClips.Select(); }
+bool SJ_RigidBackendActive() { return sjClips.IsActive(); }
+bool SJ_PrepareRigid( idPhysics_RigidBody& body ) { return sjClips.Prepare( body ); }
+void SJ_BeginRigidTick( float timeScale ) { sjClips.BeginTick( timeScale ); }
+bool SJ_RigidHeld( const idEntity& entity ) { return sjClips.Held( entity ); }
+void SJ_RunRigidTick() { sjClips.Tick(); }
+void SJ_SaveGame( idSaveGame* savefile ) { sjClips.SaveGame( savefile ); }
+void SJ_ReadSaveBlob( idRestoreGame* savefile ) { sjClips.ReadSaveBlob( savefile ); }
+void SJ_FinishRestore() { sjClips.FinishRestore(); }
+bool SJ_QueryEntityAsleep( const idEntity* ent, bool& asleep ) { return sjClips.QueryEntityAsleep( ent, asleep ); }
+int SJ_DrainSleepEvents( sjGameSleepEvent_t* out, int maxOut, uint64& outTotalDropped ) { return sjClips.DrainSleepEvents( out, maxOut, outTotalDropped ); }
+void SJ_ClearSleepEvents() { sjClips.ClearSleepEvents(); }
+uint64 SJ_GetGameSleepEventsDropped() { return SJ_GetSleepEventsDropped(); }
+void SJ_TestAdvanceGameSleepEventsDropped( uint64 delta ) { SJ_TestAdvanceSleepEventsDropped( delta ); }
+bool SJ_SetEntityCarryDrive( idEntity* ent, const idVec3& targetPos, const idMat3& targetAxis, float carrierMass, float strengthMod ) { return sjClips.SetEntityCarryDrive( ent, targetPos, targetAxis, carrierMass, strengthMod ); }
+void SJ_ClearEntityCarryDrive( idEntity* ent ) { sjClips.ClearEntityCarryDrive( ent ); }
+bool SJ_CanLiftEntity( const idEntity* ent, float carrierMass, float strengthMod ) { return sjClips.CanLiftEntity( ent, carrierMass, strengthMod ); }
+unsigned SJ_GetActiveWorldGeneration() { return sjClips.Generation(); }
+bool SJ_LookupEntitySerial( const idEntity* ent, uint64& outSerial ) { return sjClips.LookupEntitySerial( ent, outSerial ); }
+bool SJ_LookupRigidSerial( const idEntity* ent, uint64& outSerial ) { return sjClips.LookupRigidSerial( ent, outSerial ); }
+void SJ_NotifyActorActionQueued() { sjClips.NotifyActorActionQueued(); }
+unsigned SJ_GetRigidClockTick( const idEntity* ent ) { return sjClips.ClockTick( ent ); }
+unsigned SJ_GetRigidClockTickForGroup( bool slowClock ) { return sjClips.ClockTickForGroup( slowClock ); }
+void SJ_ClaimAFImpact( idClipModel* af, idEntity* ent ) { sjClips.Claim( af, ent ); }
+void SJ_EntityClipsChanged( idEntity* entity, bool removing ) { sjClips.EntityChanged( entity, removing ); }
+void SJ_ClipStats() { sjClips.Stats(); }
+
+// Distinguish non-unique source hits from a displaced collider. Native
+// point traces intersect a stored plane even when its merged boundary
+// isn't coplanar. Jolt intersects the triangles of that same boundary.
+static bool SJ_SourceVariation( const idClipModel& c, const trace_t& tr, const sjMapHit_t& hit, const idVec3& point, float dot )
+{
+	if( c.IsTraceModel() || dot < .996194698f ) return false; // Jolt's five-degree smooth edge limit
+	const cmHandle_t model = c.Handle();
+	idFixedWinding a, b;
+	if( !collisionModelManager->GetModelPolygon( model, tr.c.modelFeature, a ) ) return false;
+	const float residual = point * tr.c.normal - tr.c.dist;
+	if( unsigned( tr.c.modelFeature ) == hit.polygonID )
+	{
+		// Bound displacement by this polygon's actual vertex residuals.
+		float lo = FLT_MAX, hi = -FLT_MAX;
+		for( int i = 0; i < a.GetNumPoints(); ++i )
+		{
+			const idVec3 p = c.GetOrigin() + a[i].ToVec3() * c.GetAxis();
+			const float h = tr.c.normal * p - tr.c.dist;
+			lo = Min( lo, h );
+			hi = Max( hi, h );
+		}
+		return hi - lo > .125f && residual >= lo && residual <= hi;
+	}
+	if( idMath::Fabs( residual ) > .125f || !collisionModelManager->GetModelPolygon( model, hit.polygonID, b ) ) return false;
+	const idVec3 local = ( point - c.GetOrigin() ) * c.GetAxis().Transpose();
+	for( int i = 0; i < a.GetNumPoints(); ++i )
+	{
+		const idVec3& p = a[i].ToVec3();
+		const idVec3& q = a[( i + 1 ) % a.GetNumPoints()].ToVec3();
+		for( int j = 0; j < b.GetNumPoints(); ++j )
+		{
+			const idVec3& u = b[j].ToVec3();
+			const idVec3& v = b[( j + 1 ) % b.GetNumPoints()].ToVec3();
+			if( !( ( p == u && q == v ) || ( p == v && q == u ) ) ) continue;
+			const idVec3 d = q - p;
+			if( d.LengthSqr() == 0 ) continue;
+			const float t = idMath::ClampFloat( 0, 1, ( local - p ) * d / d.LengthSqr() );
+			if( ( local - p - t * d ).LengthSqr() <= .1f * .1f ) return true;
+		}
+	}
+	return false;
+}
+
+// Compare actual placements against CM on the game thread. Rays are
+// object-local and slightly off center to avoid symmetric edge ties.
+void idSJClipRegistry::Test()
+{
+	int tested = 0, modelsHit = 0, rays = 0, mismatch = 0, variations = 0, grazing = 0;
+	sjColliderStats_t stats = {};
+	const bool loaded = generation && SJ_ColliderStats( stats );
+	for( int i = 0; loaded && i < records.Num(); ++i )
+	{
+		const record_t& r = records[i];
+		if( !r.clip || r.dirty || !r.shape.index ) continue;
+		sjColliderEdit_t e;
+		Emit( i, e );
+		if( !e.shape.index ) continue;
+		++tested;
+		const idClipModel& c = *r.clip;
+		const idBounds& b = c.GetBounds();
+		const idVec3 center = b.GetCenter();
+		const idVec3 extent = b[1] - center;
+		const sjColliderQuery_t query = { unsigned( mask ), 0, 0, 0, r.serial };
+		bool any = false, transverse = false;
+		const int before = grazing;
+		for( int k = 0; k < 6; ++k )
+		{
+			const int axis = k % 3;
+			idVec3 point = center;
+			point[( axis + 1 ) % 3] += .03125f * extent[( axis + 1 ) % 3];
+			point[( axis + 2 ) % 3] += .046875f * extent[( axis + 2 ) % 3];
+			point = c.origin + point * c.axis;
+			const idVec3 delta = c.axis[axis] * ( extent[axis] + 8 ) * ( k < 3 ? 1 : -1 );
+			const idVec3 start = point + delta, end = point - delta;
+			trace_t tr;
+			collisionModelManager->Translation( &tr, start, end, NULL, mat3_identity, mask, c.Handle(), c.origin, c.axis );
+			sjColliderHit_t hit = {};
+			const bool found = SJ_ColliderRay( start.ToFloatPtr(), end.ToFloatPtr(), query, hit );
+			const bool native = tr.fraction < 1.0f;
+			if( !native && !found ) continue;
+			++rays;
+			const idVec3 normal( hit.hit.normal[0], hit.hit.normal[1], hit.hit.normal[2] );
+			const idVec3 p( hit.hit.point[0], hit.hit.point[1], hit.hit.point[2] );
+			const bool identity = found && hit.serial == r.serial && hit.slot == unsigned( i ) &&
+				hit.spawn == e.spawn && hit.clipId == e.clipId && hit.map == generation;
+			// A ray travelling less than one native clip epsilon along
+			// the normal cannot distinguish a miss from a coplanar hit.
+			// Report those separately and require a transverse hit too.
+			if( native != found && ( !found || identity ) && !c.IsTraceModel() &&
+				idMath::Fabs( ( end - start ) * ( native ? tr.c.normal : normal ) ) < CM_CLIP_EPSILON )
+			{
+				++grazing;
+				continue;
+			}
+			any = true;
+			if( native && identity && idMath::Fabs( ( end - start ) * normal ) >= CM_CLIP_EPSILON &&
+				idMath::Fabs( ( end - start ) * tr.c.normal ) >= CM_CLIP_EPSILON ) transverse = true;
+			if( native && identity && normal * tr.c.normal >= .999f && idMath::Fabs( p * tr.c.normal - tr.c.dist ) <= .125f ) continue;
+			if( native && identity && SJ_SourceVariation( c, tr, hit.hit, p, normal * tr.c.normal ) )
+			{
+				++variations;
+				continue;
+			}
+			{
+				if( mismatch < 8 ) common->Printf( "sunkJolt mismatch %s[%d] ray %d CM %d SJ %d\n", r.entity->name.c_str(), c.id, k, native, found );
+				++mismatch;
+			}
+		}
+		if( any ) ++modelsHit;
+		if( grazing != before && !transverse ) ++mismatch;
+	}
+	const bool ok = loaded && !dirty.Num() && !failures && !mismatch && rays && unsigned( tested ) == stats.fixed + stats.movers + stats.proxies + stats.rigids;
+	common->Printf( "sunkJolt collider test %s, world %u, %d placements, %d hit, %d rays, %d source variations, %d grazing, %d mismatches\n",
+		ok ? "PASS" : "FAIL", generation, tested, modelsHit, rays, variations, grazing, mismatch );
+}
+
+static void SJ_ColliderTest_f( const idCmdArgs& args ) { sjClips.Test(); }
+
+#ifdef SJ_HOST_TESTS
+#include "tests/SJ_RigidHostTest.inl"
+#endif
+
+void SJ_RegisterClipCommands()
+{
+#ifdef SJ_HOST_TESTS
+	cmdSystem->AddCommand( "sj_rigidTest", SJ_RigidTest_f, CMD_FL_GAME | CMD_FL_CHEAT, "exercise the physics API on a disposable moveable" );
+#endif
+	cmdSystem->AddCommand( "sj_colliderTest", SJ_ColliderTest_f, CMD_FL_GAME | CMD_FL_CHEAT, "compare entity collider rays with native clip models" );
+}

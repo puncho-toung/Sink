@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "Game_local.h"
 #include "Misc.h"
+#include "physics/Physics_SJPlayer.h"
 
 #define MAX_DRAG_TRACE_DISTANCE			384.0f
 #define TRACE_BOUNDS_SIZE				3.f
@@ -240,6 +241,27 @@ void idGrabber::SetDragDistance( float dist )
 	dragTraceDist = dist;
 }
 
+static bool Grabber_IsSunkJoltRigid( const idEntity* ent )
+{
+	if( !SJ_RigidBackendActive() || ent == NULL || ent->GetBindMaster() != NULL )
+	{
+		return false;
+	}
+	const idPhysics* phys = ent->GetPhysics();
+	return phys != NULL && phys->IsType( idPhysics_RigidBody::Type ) &&
+		static_cast<const idPhysics_RigidBody*>( phys )->UsesSunkJolt();
+}
+
+/*
+==============
+idGrabber::IsHoldingSunkJolt
+==============
+*/
+bool idGrabber::IsHoldingSunkJolt() const
+{
+	return dragEnt.IsValid() && Grabber_IsSunkJoltRigid( dragEnt.GetEntity() );
+}
+
 /*
 ==============
 idGrabber::StartDrag
@@ -327,19 +349,31 @@ void idGrabber::StartDrag( idEntity* grabEnt, int id )
 	// Get the current physics object to manipulate
 	idPhysics* phys = grabEnt->GetPhysics();
 
-	// Turn off gravity on object
-	saveGravity = phys->GetGravity();
-	phys->SetGravity( vec3_origin );
-
 	// hold it directly in front of player
 	localPlayerPoint = ( thePlayer->firstPersonViewAxis[0] * HOLD_DISTANCE ) * thePlayer->firstPersonViewAxis.Transpose();
 
 	// Set the ending time for the hold
 	endTime = gameLocal.time + g_grabberHoldSeconds.GetFloat() * 1000;
 
-	// Start up the Force_Drag to bring it in
-	drag.Init( g_grabberDamping.GetFloat() );
-	drag.SetPhysics( phys, clipModelId, thePlayer->firstPersonViewOrigin + localPlayerPoint * thePlayer->firstPersonViewAxis );
+	saveGravity = phys->GetGravity();
+	if( IsHoldingSunkJolt() )
+	{
+		// Keep real gravity enabled and drive the body with the weighted Jolt carry servo.
+		const idVec3 targetPos = thePlayer->firstPersonViewOrigin + localPlayerPoint * thePlayer->firstPersonViewAxis;
+		const float carrierMass = Max( 100.0f, thePlayer->GetPhysics()->GetMass() );
+		SJ_SetEntityCarryDrive( grabEnt, targetPos, thePlayer->firstPersonViewAxis, carrierMass, SJ_GetPlayerStrengthMod() );
+		drag.Init( g_grabberDamping.GetFloat() );
+		drag.SetPhysics( phys, clipModelId, targetPos );
+	}
+	else
+	{
+		// Turn off gravity on object
+		phys->SetGravity( vec3_origin );
+
+		// Start up the Force_Drag to bring it in
+		drag.Init( g_grabberDamping.GetFloat() );
+		drag.SetPhysics( phys, clipModelId, thePlayer->firstPersonViewOrigin + localPlayerPoint * thePlayer->firstPersonViewAxis );
+	}
 
 	// start the screen warp
 	warpId = thePlayer->playerView.AddWarp( phys->GetOrigin(), SCREEN_WIDTH / 2, SCREEN_HEIGHT / 2, 160, 2000 );
@@ -366,6 +400,7 @@ void idGrabber::StopDrag( bool dropOnly )
 	if( dragEnt.IsValid() )
 	{
 		idEntity* ent = dragEnt.GetEntity();
+		const bool wasSunkJolt = IsHoldingSunkJolt();
 
 		// set grabbed state for networking
 		ent->SetGrabbedState( false );
@@ -374,6 +409,11 @@ void idGrabber::StopDrag( bool dropOnly )
 		if( gameLocal.inCinematic )
 		{
 			ent->SetCinematic( true );	//puncho - P2b.2.1a
+		}
+
+		if( wasSunkJolt || SJ_RigidBackendActive() )
+		{
+			SJ_ClearEntityCarryDrive( ent );
 		}
 
 		// Restore Gravity
@@ -406,11 +446,27 @@ void idGrabber::StopDrag( bool dropOnly )
 			af_Phys->SetTimeScaleRamp( MS2SEC( gameLocal.slow.time ) - 1.5f, MS2SEC( gameLocal.slow.time ) + 1.0f );
 		}
 
+		bool dropInPlace = false;
+		if( wasSunkJolt )
+		{
+			const idVec3 targetPos = ( thePlayer != NULL )
+				? ( thePlayer->firstPersonViewOrigin + localPlayerPoint * thePlayer->firstPersonViewAxis )
+				: ent->GetPhysics()->GetOrigin();
+			dropInPlace = dropOnly || ( ( ent->GetPhysics()->GetOrigin() - targetPos ).Length() > DRAG_FAIL_LEN * 2.0f );
+		}
+		else
+		{
+			dropInPlace = !ent->IsType( idProjectile::Type ) && ( dropOnly || drag.GetDistanceToGoal() > DRAG_FAIL_LEN );
+		}
+
 		// If the object isn't near its goal, just drop it in place.
-		if( !ent->IsType( idProjectile::Type ) && ( dropOnly || drag.GetDistanceToGoal() > DRAG_FAIL_LEN ) )
+		if( dropInPlace )
 		{
 			ent->GetPhysics()->SetLinearVelocity( vec3_origin );
-			thePlayer->StartSoundShader( declManager->FindSound( "grabber_maindrop" ), SND_CHANNEL_WEAPON, 0, false, NULL );
+			if( thePlayer != NULL )
+			{
+				thePlayer->StartSoundShader( declManager->FindSound( "grabber_maindrop" ), SND_CHANNEL_WEAPON, 0, false, NULL );
+			}
 
 			if( ent->IsType( idExplodingBarrel::Type ) )
 			{
@@ -423,7 +479,17 @@ void idGrabber::StopDrag( bool dropOnly )
 		else
 		{
 			// Shoot the object forward
-			ent->ApplyImpulse( thePlayer, 0, ent->GetPhysics()->GetOrigin(), thePlayer->firstPersonViewAxis[0] * THROW_SCALE * ent->GetPhysics()->GetMass() );
+			if( wasSunkJolt )
+			{
+				const idVec3 throwDir = thePlayer->firstPersonViewAxis[0];
+				const float mass = Max( 1.0f, ent->GetPhysics()->GetMass() );
+				const float maxSpeed = Min( 1000.0f, 11023.1f / mass );
+				ent->GetPhysics()->SetLinearVelocity( throwDir * maxSpeed );
+			}
+			else
+			{
+				ent->ApplyImpulse( thePlayer, 0, ent->GetPhysics()->GetOrigin(), thePlayer->firstPersonViewAxis[0] * THROW_SCALE * ent->GetPhysics()->GetMass() );
+			}
 			thePlayer->StartSoundShader( declManager->FindSound( "grabber_release" ), SND_CHANNEL_WEAPON, 0, false, NULL );
 
 			// Orient projectiles away from the player
@@ -509,8 +575,8 @@ int idGrabber::Update( idPlayer* player, bool hide )
 		return 3;
 	}
 
-	// Check if object being held has been removed (dead demon, projectile, etc.)
-	if( endTime > gameLocal.time )
+	// Check if object being held has been removed, hidden, bound, or dropped (dead demon, projectile, etc.)
+	if( endTime != 0 )
 	{
 		bool abort = !dragEnt.IsValid();
 
@@ -523,12 +589,12 @@ int idGrabber::Update( idPlayer* player, bool hide )
 				abort = true;
 			}
 		}
-		if( !abort && dragEnt.GetEntity() && dragEnt.GetEntity()->IsHidden() )
+		if( !abort && dragEnt.GetEntity() && ( dragEnt.GetEntity()->IsHidden() || dragEnt.GetEntity()->GetBindMaster() != NULL ) )
 		{
 			abort = true;
 		}
 		// Not in multiplayer :: Pressing "reload" lets you carefully drop an item
-		if( !common->IsMultiplayer() && !abort && ( player->usercmd.impulseSequence != oldImpulseSequence ) && ( player->usercmd.impulse == IMPULSE_13 ) )
+		if( !common->IsMultiplayer() && !abort && endTime > gameLocal.time && ( player->usercmd.impulseSequence != oldImpulseSequence ) && ( player->usercmd.impulse == IMPULSE_13 ) )
 		{
 			abort = true;
 		}
@@ -591,6 +657,20 @@ int idGrabber::Update( idPlayer* player, bool hide )
 					else if( !afEnt->IsActiveAF() )
 					{
 						validAF = false;
+					}
+				}
+
+				if( validAF && Grabber_IsSunkJoltRigid( newEnt ) )
+				{
+					const float carrierMass = Max( 100.0f, player->GetPhysics()->GetMass() );
+					if( !SJ_CanLiftEntity( newEnt, carrierMass, SJ_GetPlayerStrengthMod() ) )
+					{
+						if( player->usercmd.buttons & BUTTON_ATTACK )
+						{
+							player->StartSoundShader( declManager->FindSound( "grabber_maindrop" ), SND_CHANNEL_WEAPON, 0, false, NULL );
+							lastFiredTime = gameLocal.time - FIRING_DELAY + 250;
+						}
+						return 0;
 					}
 				}
 
@@ -670,6 +750,28 @@ int idGrabber::Update( idPlayer* player, bool hide )
 
 		// Set and evaluate drag force
 		goalPos = player->firstPersonViewOrigin + localPlayerPoint * player->firstPersonViewAxis;
+
+		if( IsHoldingSunkJolt() )
+		{
+			const float carrierMass = Max( 100.0f, player->GetPhysics()->GetMass() );
+			SJ_SetEntityCarryDrive( dragEnt.GetEntity(), goalPos, player->firstPersonViewAxis, carrierMass, SJ_GetPlayerStrengthMod() );
+			UpdateBeams();
+
+			if( ( entPhys->GetOrigin() - goalPos ).Length() > DRAG_FAIL_LEN * 2.0f )
+			{
+				if( dragFailTime < ( gameLocal.slow.time - 500 ) )
+				{
+					StopDrag( true );
+					return 3;
+				}
+			}
+			else
+			{
+				dragFailTime = gameLocal.slow.time;
+			}
+
+			return 2;
+		}
 
 		drag.SetGoalPosition( goalPos );
 		drag.Evaluate( gameLocal.time );

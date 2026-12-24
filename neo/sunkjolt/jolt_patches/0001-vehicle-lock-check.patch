@@ -1,0 +1,29 @@
+--- a/Jolt/Physics/Vehicle/VehicleCollisionTester.cpp
++++ b/Jolt/Physics/Vehicle/VehicleCollisionTester.cpp
+@@ -51,6 +51,8 @@
+ 				// Lock the body
+ 				BodyLockRead lock(mPhysicsSystem.GetBodyLockInterfaceNoLock(), inResult.mBodyID);
+ 				JPH_ASSERT(lock.Succeeded()); // When this runs all bodies are locked so this should not fail
++				if (!lock.Succeeded())
++					return;
+ 				const Body *body = &lock.GetBody();
+ 
+ 				if (body->IsSensor())
+@@ -165,6 +167,8 @@
+ 				// Lock the body
+ 				BodyLockRead lock(mPhysicsSystem.GetBodyLockInterfaceNoLock(), inResult.mBodyID2);
+ 				JPH_ASSERT(lock.Succeeded()); // When this runs all bodies are locked so this should not fail
++				if (!lock.Succeeded())
++					return;
+ 				const Body *body = &lock.GetBody();
+ 
+ 				if (body->IsSensor())
+@@ -285,6 +289,8 @@
+ 				// Lock the body
+ 				BodyLockRead lock(mPhysicsSystem.GetBodyLockInterfaceNoLock(), inResult.mBodyID2);
+ 				JPH_ASSERT(lock.Succeeded()); // When this runs all bodies are locked so this should not fail
++				if (!lock.Succeeded())
++					return;
+ 				const Body *body = &lock.GetBody();
+ 
+ 				if (body->IsSensor())

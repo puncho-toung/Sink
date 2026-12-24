@@ -1,0 +1,58 @@
+--- a/Jolt/Physics/Collision/ShapeCast.h
++++ b/Jolt/Physics/Collision/ShapeCast.h
+@@ -110,6 +110,23 @@
+ 
+ 	/// When true, and the shape is intersecting at the beginning of the cast (fraction = 0) then this will calculate the deepest penetration point (costing additional CPU time)
+ 	bool						mReturnDeepestPoint = false;
++
++	/// sunkJolt CCD uses the same side as discrete contacts. Direction
++	/// alone cannot distinguish the two faces of a tangential cast.
++	bool						mSJRespectTriangleStartSide = false;
++
++	inline bool					IsTriangleBackFacing(float inNormalDotDirection, Vec3Arg inNormal, Vec3Arg inPointFromStart) const
++	{
++		if (mSJRespectTriangleStartSide && mBackFaceModeTriangles == EBackFaceMode::IgnoreBackFaces)
++		{
++			// Either face can own a genuine rim hit, even when the center
++			// moves away from the plane. Use direction only for an exact tie.
++			float side = inNormal.Dot(inPointFromStart);
++			if (side != 0.0f)
++				return side > 0.0f;
++		}
++		return inNormalDotDirection > 0.0f;
++	}
+ };
+ 
+ /// Result of a shape cast test
+--- a/Jolt/Physics/Collision/CastSphereVsTriangles.cpp
++++ b/Jolt/Physics/Collision/CastSphereVsTriangles.cpp
+@@ -131,7 +131,7 @@
+ 
+ 	// Backface check
+ 	float normal_dot_direction = triangle_normal.Dot(mDirection);
+-	bool back_facing = normal_dot_direction > 0.0f;
++	bool back_facing = mShapeCastSettings.IsTriangleBackFacing(normal_dot_direction, triangle_normal, v0);
+ 	if (mShapeCastSettings.mBackFaceModeTriangles == EBackFaceMode::IgnoreBackFaces && back_facing)
+ 		return;
+ 
+--- a/Jolt/Physics/Collision/CastConvexVsTriangles.cpp
++++ b/Jolt/Physics/Collision/CastConvexVsTriangles.cpp
+@@ -38,7 +38,7 @@
+ 	Vec3 triangle_normal = mScaleSign * (v1 - v0).Cross(v2 - v0);
+ 
+ 	// Backface check
+-	bool back_facing = triangle_normal.Dot(mShapeCast.mDirection) > 0.0f;
++	bool back_facing = mShapeCastSettings.IsTriangleBackFacing(triangle_normal.Dot(mShapeCast.mDirection), triangle_normal, v0 - mShapeCast.mCenterOfMassStart.GetTranslation());
+ 	if (mShapeCastSettings.mBackFaceModeTriangles == EBackFaceMode::IgnoreBackFaces && back_facing)
+ 		return;
+ 
+--- a/Jolt/Physics/PhysicsSystem.cpp
++++ b/Jolt/Physics/PhysicsSystem.cpp
+@@ -1815,6 +1815,7 @@
+ 	ShapeCastSettings settings;
+ 	settings.mUseShrunkenShapeAndConvexRadius = true;
+ 	settings.mBackFaceModeTriangles = EBackFaceMode::IgnoreBackFaces;
++	settings.mSJRespectTriangleStartSide = mPhysicsSettings.mSJEnabled;
+ 	settings.mBackFaceModeConvex = EBackFaceMode::IgnoreBackFaces;
+ 	settings.mReturnDeepestPoint = true;
+ 	settings.mCollectFacesMode = ECollectFacesMode::CollectFaces;

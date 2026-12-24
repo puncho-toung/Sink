@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "../Game_local.h"
 #include "SysCmds_local.h"
+#include "../physics/Physics_SJWorld.h"
 #include "../ai/AAS_local.h"
 #include "../ai/AAS_router.h"
 #include "../../aas/AASFile_local.h"
@@ -3684,6 +3685,7 @@ so it can perform tab completion
 */
 void idGameLocal::InitConsoleCommands()
 {
+	SJ_RegisterWorldCommands();
 	cmdSystem->AddCommand( "corpseFixture", CorpseFixture_f, CMD_FL_GAME | CMD_FL_CHEAT, "bounded static corpse render fixture (mg test maps only)" );
 	cmdSystem->AddCommand( "mapGraphCheck", MapGraphCheck_f, CMD_FL_GAME, "check map graph authoring kit and seeded caps" );
 	cmdSystem->AddCommand( "runScriptFunction", Cmd_RunScriptFunction_f, CMD_FL_GAME | CMD_FL_CHEAT, "invoke a precompiled global noarg void function without changing the script image" );
@@ -3829,6 +3831,7 @@ void idGameLocal::InitConsoleCommands()
 	cmdSystem->AddCommand( "aasToolkitTest",		AASToolkitTest_Command_f,	CMD_FL_GAME | CMD_FL_CHEAT,	"WP-AD6: run automated C1/C2/C3 navigation toolkit gate tests [all|c1|c2|c3]" );
 	cmdSystem->AddCommand( "aasBinaryTest",			Cmd_AASBinaryTest_f,		CMD_FL_GAME | CMD_FL_CHEAT,	"WP-AD7: run Gate AAS-B (.baas parity/fuzz/digest) and Gate AAS-C (stamp/nlw5/.nld4) tests [all|b|c]" );
 	cmdSystem->AddCommand( "aasStaticPropTest",		AASStaticPropTest_Command_f, CMD_FL_GAME | CMD_FL_CHEAT,	"WP-AD8: run automated static-prop row & .baas PROP gate tests [d1|d2|verify]" );
+	cmdSystem->AddCommand( "aasSunkJoltObsTest",	Cmd_AASSunkJoltObsTest_f,	CMD_FL_GAME | CMD_FL_CHEAT,	"WP-AD9 Gate AD9-1: 80+ sunkJolt moveable burst, delta-overflow reconciliation, and cleanup self-test" );
 #endif
 	cmdSystem->AddCommand( "testDamage",			Cmd_TestDamage_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"tests a damage def", idCmdSystem::ArgCompletion_Decl<DECL_ENTITYDEF> );
 	cmdSystem->AddCommand( "weaponSplat",			Cmd_WeaponSplat_f,			CMD_FL_GAME | CMD_FL_CHEAT,	"projects a blood splat on the player weapon" );

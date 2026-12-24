@@ -1,0 +1,2111 @@
+diff --git a/Jolt/Physics/Body/BodyInterface.cpp b/Jolt/Physics/Body/BodyInterface.cpp
+index 5ea7a4ef7a1dab62f6fe143a920f8177e57bba0e..163db9611cf7215ada6bbac2bf1ad825392a5b24 100644
+--- a/Jolt/Physics/Body/BodyInterface.cpp
++++ b/Jolt/Physics/Body/BodyInterface.cpp
+@@ -141,7 +141,8 @@ void BodyInterface::RemoveBody(const BodyID &inBodyID)
+ 	BodyLockWrite lock(*mBodyLockInterface, inBodyID);
+ 	if (lock.SucceededAndIsInBroadPhase())
+ 	{
+-		const Body &body = lock.GetBody();
++		Body &body = lock.GetBody();
++		mBodyManager->InvalidateSJ(body);
+ 
+ 		// Deactivate body
+ 		if (body.IsActive())
+@@ -206,6 +207,10 @@ void BodyInterface::RemoveBodies(BodyID *ioBodies, int inNumber)
+ 	// Deactivate bodies
+ 	mBodyManager->DeactivateBodies(ioBodies, inNumber);
+ 
++	for (int i = 0; i < inNumber; ++i)
++		if (Body *body = lock.GetBody(i))
++			mBodyManager->InvalidateSJ(*body);
++
+ 	// Remove from broadphase
+ 	mBroadPhase->RemoveBodies(ioBodies, inNumber);
+ }
+@@ -365,6 +370,7 @@ void BodyInterface::SetObjectLayer(const BodyID &inBodyID, ObjectLayer inLayer)
+ 		if (body.GetObjectLayer() != inLayer)
+ 		{
+ 			// Update the layer on the body
++			mBodyManager->InvalidateSJ(body);
+ 			body.SetObjectLayerInternal(inLayer, mBodyManager->GetBroadPhaseLayerInterface());
+ 
+ 			// Notify broadphase of change
+@@ -394,6 +400,7 @@ void BodyInterface::SetPositionAndRotation(const BodyID &inBodyID, RVec3Arg inPo
+ 		Body &body = lock.GetBody();
+ 
+ 		// Update the position
++		mBodyManager->InvalidateSJ(body);
+ 		body.SetPositionAndRotationInternal(inPosition, inRotation);
+ 
+ 		// Notify broadphase of change
+@@ -421,6 +428,7 @@ void BodyInterface::SetPositionAndRotationWhenChanged(const BodyID &inBodyID, RV
+ 			|| !body.GetRotation().IsClose(inRotation))
+ 		{
+ 			// Update the position
++			mBodyManager->InvalidateSJ(body);
+ 			body.SetPositionAndRotationInternal(inPosition, inRotation);
+ 
+ 			// Notify broadphase of change
+@@ -461,6 +469,7 @@ void BodyInterface::SetPosition(const BodyID &inBodyID, RVec3Arg inPosition, EAc
+ 		Body &body = lock.GetBody();
+ 
+ 		// Update the position
++		mBodyManager->InvalidateSJ(body);
+ 		body.SetPositionAndRotationInternal(inPosition, body.GetRotation());
+ 
+ 		// Notify broadphase of change
+@@ -502,6 +511,7 @@ void BodyInterface::SetRotation(const BodyID &inBodyID, QuatArg inRotation, EAct
+ 		Body &body = lock.GetBody();
+ 
+ 		// Update the position
++		mBodyManager->InvalidateSJ(body);
+ 		body.SetPositionAndRotationInternal(body.GetPosition(), inRotation);
+ 
+ 		// Notify broadphase of change
+@@ -834,6 +844,7 @@ void BodyInterface::SetPositionRotationAndVelocity(const BodyID &inBodyID, RVec3
+ 		Body &body = lock.GetBody();
+ 
+ 		// Update the position
++		mBodyManager->InvalidateSJ(body);
+ 		body.SetPositionAndRotationInternal(inPosition, inRotation);
+ 
+ 		// Notify broadphase of change
+@@ -866,6 +877,7 @@ void BodyInterface::SetMotionType(const BodyID &inBodyID, EMotionType inMotionTy
+ 		if (body.IsActive() && inMotionType == EMotionType::Static)
+ 			mBodyManager->DeactivateBodies(&inBodyID, 1);
+ 
++		mBodyManager->InvalidateSJ(body);
+ 		body.SetMotionType(inMotionType);
+ 
+ 		// Activate body if requested
+diff --git a/Jolt/Physics/Body/BodyManager.cpp b/Jolt/Physics/Body/BodyManager.cpp
+index 76d23a5d37b2511cb75f300e8c52f87966a9fd85..306ab7905f88f5076149f5be1809c9f6409e23ef 100644
+--- a/Jolt/Physics/Body/BodyManager.cpp
++++ b/Jolt/Physics/Body/BodyManager.cpp
+@@ -3,6 +3,7 @@
+ // SPDX-License-Identifier: MIT
+ 
+ #include <Jolt/Jolt.h>
++#include <Jolt/Physics/Constraints/ContactConstraintManager.h>
+ 
+ #include <Jolt/Physics/Body/BodyManager.h>
+ #include <Jolt/Physics/PhysicsSettings.h>
+@@ -343,6 +344,8 @@ bool BodyManager::AddBodyWithCustomID(Body *ioBody, const BodyID &inBodyID)
+ 
+ 	// Assign the ID
+ 	ioBody->mID = inBodyID;
++	// Custom allocation can reuse an exact ID while its old hot cache is live.
++	InvalidateSJ(*ioBody);
+ 	return true;
+ }
+ 
+@@ -357,6 +360,14 @@ Body *BodyManager::RemoveBodyInternal(const BodyID &inBodyID)
+ 	JPH_ASSERT(!body->IsActive());
+ 	JPH_ASSERT(!body->IsInBroadPhase(), "Use BodyInterface::RemoveBody to remove this body first!");
+ 
++	if (mSJContacts && mSJContacts->SJEnabled())
++	{
++		mSJContacts->InvalidateSJ(inBodyID);
++		// A detached body can be assigned another ID before validation.
++		if (body->IsCollisionCacheInvalid())
++			body->ValidateContactCacheInternal();
++	}
++
+ 	// Push the id onto the freelist
+ 	mBodies[idx] = (Body *)mBodyIDFreeListStart;
+ 	mBodyIDFreeListStart = (uintptr_t(idx) << cFreedBodyIndexShift) | cIsFreedBody;
+@@ -517,6 +528,7 @@ void BodyManager::ActivateBodies(const BodyID *inBodyIDs, int inNumber)
+ 				// Check if we're sleeping
+ 				if (body.mMotionProperties->mIndexInActiveBodies == Body::cInactiveIndex)
+ 				{
++					body.mMotionProperties->mSJ = {};
+ 					AddBodyToActiveBodies(body);
+ 
+ 					// Call activation listener
+@@ -724,6 +736,8 @@ void BodyManager::SaveState(StateRecorder &inStream, const StateRecorderFilter *
+ 		{
+ 			inStream.Write(b->GetID());
+ 			inStream.Write(b->IsActive());
++			if (mSJContacts && mSJContacts->SJEnabled())
++				inStream.Write(b->IsCollisionCacheInvalid());
+ 			b->SaveState(inStream);
+ 		}
+ 
+@@ -734,6 +748,20 @@ void BodyManager::SaveState(StateRecorder &inStream, const StateRecorderFilter *
+ bool BodyManager::RestoreState(StateRecorder &inStream)
+ {
+ 	BodyIDVector bodies_to_activate, bodies_to_deactivate;
++	const bool sj = mSJContacts && mSJContacts->SJEnabled();
++	auto restore_body = [&](Body &body)
++	{
++		if (sj)
++		{
++			bool invalid = body.IsCollisionCacheInvalid();
++			inStream.Read(invalid);
++			if (invalid)
++				body.InvalidateContactCacheInternal();
++			else if (body.IsCollisionCacheInvalid())
++				body.ValidateContactCacheInternal();
++		}
++		body.RestoreState(inStream);
++	};
+ 
+ 	{
+ 		LockAllBodies();
+@@ -774,7 +802,7 @@ bool BodyManager::RestoreState(StateRecorder &inStream)
+ 						else
+ 							bodies_to_deactivate.push_back(body_id);
+ 					}
+-					b->RestoreState(inStream);
++					restore_body(*b);
+ 				}
+ 		}
+ 		else
+@@ -804,10 +832,21 @@ bool BodyManager::RestoreState(StateRecorder &inStream)
+ 					else
+ 						bodies_to_deactivate.push_back(body_id);
+ 				}
+-				b->RestoreState(inStream);
++				restore_body(*b);
+ 			}
+ 		}
+ 
++		// Rebuild the queue from restored flags under the body locks.
++		// Discard invalidations from the abandoned timeline.
++		if (sj)
++		{
++			lock_guard lock(mBodiesCacheInvalidMutex);
++			mBodiesCacheInvalid.clear();
++			for (const Body *b : mBodies)
++				if (sIsValidBodyPointer(b) && b->IsCollisionCacheInvalid())
++					mBodiesCacheInvalid.push_back(b->GetID());
++		}
++
+ 		UnlockAllBodies();
+ 	}
+ 
+@@ -843,6 +882,8 @@ void BodyManager::RestoreBodyState(Body &ioBody, StateRecorder &inStream)
+ 	inStream.Read(is_active);
+ 
+ 	ioBody.RestoreState(inStream);
++	// A single-body restore has no matching contact state.
++	InvalidateSJ(ioBody);
+ 
+ 	if (is_active != ioBody.IsActive())
+ 	{
+@@ -1076,8 +1117,20 @@ void BodyManager::Draw(const DrawSettings &inDrawSettings, const PhysicsSettings
+ }
+ #endif // JPH_DEBUG_RENDERER
+ 
++void BodyManager::InvalidateSJ(Body &ioBody)
++{
++	if (mSJContacts && mSJContacts->SJEnabled())
++		InvalidateContactCacheForBody(ioBody);
++}
++
+ void BodyManager::InvalidateContactCacheForBody(Body &ioBody)
+ {
++	if (mSJContacts && mSJContacts->SJEnabled())
++	{
++		mSJContacts->InvalidateSJ(ioBody.GetID());
++		if (ioBody.IsDynamic())
++			ioBody.GetMotionProperties()->mSJ = {};
++	}
+ 	// If this is the first time we flip the collision cache invalid flag, we need to add it to an internal list to ensure we reset the flag at the end of the physics update
+ 	if (ioBody.InvalidateContactCacheInternal())
+ 	{
+@@ -1094,7 +1147,7 @@ void BodyManager::ValidateContactCacheForAllBodies()
+ 	{
+ 		// The body may have been removed between the call to InvalidateContactCacheForBody and this call, so check if it still exists
+ 		Body *body = TryGetBody(b);
+-		if (body != nullptr)
++		if (body != nullptr && body->IsCollisionCacheInvalid())
+ 			body->ValidateContactCacheInternal();
+ 	}
+ 	mBodiesCacheInvalid.clear();
+diff --git a/Jolt/Physics/Body/BodyManager.h b/Jolt/Physics/Body/BodyManager.h
+index 61599d658f8b47518bcdead5364ef0f552f869ef..db55bffe07eaca2bff1f3d0e5eb30cb866e48dcb 100644
+--- a/Jolt/Physics/Body/BodyManager.h
++++ b/Jolt/Physics/Body/BodyManager.h
+@@ -11,6 +11,7 @@
+ JPH_NAMESPACE_BEGIN
+ 
+ // Classes
++class ContactConstraintManager;
+ class BodyCreationSettings;
+ class SoftBodyCreationSettings;
+ class BodyActivationListener;
+@@ -48,6 +49,9 @@ class JPH_EXPORT BodyManager : public NonCopyable
+ public:
+ 	JPH_OVERRIDE_NEW_DELETE
+ 
++	void							SetSJContactManager(ContactConstraintManager *inManager) { mSJContacts = inManager; }
++	void							InvalidateSJ(Body &ioBody);
++
+ 	/// Destructor
+ 									~BodyManager();
+ 
+@@ -313,6 +317,7 @@ public:
+ #endif
+ 
+ private:
++	ContactConstraintManager *		mSJContacts = nullptr;
+ 	/// Increment and get the sequence number of the body
+ #ifdef JPH_COMPILER_CLANG
+ 	__attribute__((no_sanitize("implicit-conversion"))) // We intentionally overflow the uint8 sequence number
+diff --git a/Jolt/Physics/Body/MotionProperties.cpp b/Jolt/Physics/Body/MotionProperties.cpp
+index 96aba179e11998d5529f7db29af0740d29e5272a..9e119c5054036ad67e21c5450ad99af2a0b52db9 100644
+--- a/Jolt/Physics/Body/MotionProperties.cpp
++++ b/Jolt/Physics/Body/MotionProperties.cpp
+@@ -60,6 +60,25 @@ void MotionProperties::SetMassProperties(EAllowedDOFs inAllowedDOFs, const MassP
+ 	JPH_ASSERT(mInvMass != 0.0f || mInvInertiaDiagonal != Vec3::sZero(), "Can't lock all axes, use a static body for this. This will crash with a division by zero later!");
+ }
+ 
++void MotionProperties::ApplySJSupport(float inDeltaTime, bool inDamp, bool inFirst)
++{
++	// The last solved load is a dimensionless share. No drag in free flight.
++	if (inDamp && mSJ.mShare > 0.0f)
++	{
++		const float t = inDeltaTime * mSJ.mShare;
++		mLinearVelocity *= expf(-t);
++		mAngularVelocity *= expf(-4.0f * t);
++		// Constant rolling deceleration, clamped so it cannot reverse spin.
++		float speed = mAngularVelocity.Length();
++		if (speed > 0.0f)
++			mAngularVelocity *= max(0.0f, 1.0f - 0.1f * t / speed);
++	}
++	mSJ.mShare = 0.0f;
++	mSJ.mSupported = false;
++	if (inFirst)
++		mSJ.mSlipped = mSJ.mVolatile = false;
++}
++
+ void MotionProperties::SaveState(StateRecorder &inStream) const
+ {
+ 	// Only write properties that can change at runtime
+@@ -73,6 +92,14 @@ void MotionProperties::SaveState(StateRecorder &inStream) const
+ 	inStream.Write(mSleepTestSpheres);
+ 	inStream.Write(mSleepTestTimer);
+ 	inStream.Write(mAllowSleeping);
++	inStream.Write(mSJ.mLongPosition);
++	inStream.Write(mSJ.mPreviousVelocity);
++	inStream.Write(mSJ.mShare);
++	inStream.Write(mSJ.mSupported);
++	inStream.Write(mSJ.mBrakeTime);
++	inStream.Write(mSJ.mLongTime);
++	inStream.Write(mSJ.mVolatile);
++	inStream.Write(mSJ.mSlipped);
+ }
+ 
+ void MotionProperties::RestoreState(StateRecorder &inStream)
+@@ -87,6 +114,14 @@ void MotionProperties::RestoreState(StateRecorder &inStream)
+ 	inStream.Read(mSleepTestSpheres);
+ 	inStream.Read(mSleepTestTimer);
+ 	inStream.Read(mAllowSleeping);
++	inStream.Read(mSJ.mLongPosition);
++	inStream.Read(mSJ.mPreviousVelocity);
++	inStream.Read(mSJ.mShare);
++	inStream.Read(mSJ.mSupported);
++	inStream.Read(mSJ.mBrakeTime);
++	inStream.Read(mSJ.mLongTime);
++	inStream.Read(mSJ.mVolatile);
++	inStream.Read(mSJ.mSlipped);
+ }
+ 
+ JPH_NAMESPACE_END
+diff --git a/Jolt/Physics/Body/MotionProperties.h b/Jolt/Physics/Body/MotionProperties.h
+index 55280a440ca7a2563f096dbe9ff5debda680de24..dbd775a90329f97edcb29d59d5e795e824008123 100644
+--- a/Jolt/Physics/Body/MotionProperties.h
++++ b/Jolt/Physics/Body/MotionProperties.h
+@@ -268,6 +268,20 @@ public:
+ 	/// Reset spheres to center around inPoints with radius 0
+ 	inline void				ResetSleepTestSpheres(const RVec3 *inPoints);
+ 
++	/// Persistent supported-motion history. Reset on wake or a discontinuous pose change.
++	struct SJSupport
++	{
++		RVec3	mLongPosition = RVec3::sZero();
++		Vec3	mPreviousVelocity = Vec3::sZero();
++		float	mShare = 0.0f;
++		bool	mSupported = false;
++		float	mBrakeTime = 0.0f;
++		float	mLongTime = 0.0f;
++		bool	mVolatile = false;
++		bool	mSlipped = false;
++	};
++	void					ApplySJSupport(float inDeltaTime, bool inDamp, bool inFirst);
++
+ 	/// Reset the sleep test timer without resetting the sleep test spheres
+ 	inline void				ResetSleepTestTimer()											{ mSleepTestTimer = 0.0f; }
+ 
+@@ -329,6 +343,9 @@ private:
+ #ifdef JPH_TRACK_SIMULATION_STATS
+ 	SimulationStats			mSimulationStats;
+ #endif // JPH_TRACK_SIMULATION_STATS
++public:
++	SJSupport				mSJ;
++
+ };
+ 
+ JPH_NAMESPACE_END
+diff --git a/Jolt/Physics/Collision/ContactListener.h b/Jolt/Physics/Collision/ContactListener.h
+index ea9fb5662f539ce5f4fe7c4116091007051ae7fa..e1ee0134155aad5a8f3bd4a71595e2cc721a5cad 100644
+--- a/Jolt/Physics/Collision/ContactListener.h
++++ b/Jolt/Physics/Collision/ContactListener.h
+@@ -41,6 +41,9 @@ class ContactSettings
+ {
+ public:
+ 	float					mCombinedFriction;					///< Combined friction for the body pair (see: PhysicsSystem::SetCombineFriction)
++	float					mCombinedStaticFriction = -1.0f;	///< Negative selects sunkJolt's default 4:3 ratio to kinetic friction.
++	bool					mSJVolatile = false;				///< Held props and other supports that must keep the island awake.
++	bool					mSJMoverFrameSleepOK = false;		///< Opt in only for movers with a tracked rest frame.
+ 	float					mCombinedRestitution;				///< Combined restitution for the body pair (see: PhysicsSystem::SetCombineRestitution)
+ 	float					mInvMassScale1 = 1.0f;				///< Scale factor for the inverse mass of body 1 (0 = infinite mass, 1 = use original mass, 2 = body has half the mass). For the same contact pair, you should strive to keep the value the same over time.
+ 	float					mInvInertiaScale1 = 1.0f;			///< Scale factor for the inverse inertia of body 1 (usually same as mInvMassScale1)
+@@ -142,6 +145,9 @@ public:
+ 	/// the sub shape ID may not be valid / may not point to the same sub shape anymore.
+ 	/// If you want to know if this is the last contact between the two bodies, use PhysicsSystem::WereBodiesInContact.
+ 	virtual void			OnContactRemoved([[maybe_unused]] const SubShapeIDPair &inSubShapePair) { /* Do nothing */ }
++
++	/// A sleeping pair left the live cache. Default preserves the standard removal/add lifecycle.
++	virtual void			OnContactSleep(const SubShapeIDPair &inPair) { OnContactRemoved(inPair); }
+ };
+ 
+ JPH_NAMESPACE_END
+diff --git a/Jolt/Physics/Constraints/ConstraintPart/ContactConstraintPart.h b/Jolt/Physics/Constraints/ConstraintPart/ContactConstraintPart.h
+index 6646fbd824c758984b5cd9b2549129c7f2eaa24a..e2401448d6dee1304164d4a9e78c1cd51bdf9e61 100644
+--- a/Jolt/Physics/Constraints/ConstraintPart/ContactConstraintPart.h
++++ b/Jolt/Physics/Constraints/ConstraintPart/ContactConstraintPart.h
+@@ -86,6 +86,7 @@ template <EMotionType Type1, EMotionType Type2>
+ class ContactConstraintPart : public ContactConstraintPart1<Type1>, public ContactConstraintPart2<Type2>
+ {
+ private:
++	friend class ContactConstraintManager;
+ 	/// See AxisConstraintPart::ApplyVelocityStep
+ 	JPH_INLINE bool				ApplyVelocityStep(Vec3 &ioLinearVelocity1, Vec3 &ioAngularVelocity1, Vec3 &ioLinearVelocity2, Vec3 &ioAngularVelocity2, float inInvMass1, float inInvMass2, Vec3Arg inWorldSpaceAxis, float inLambda) const
+ 	{
+@@ -166,7 +167,7 @@ public:
+ 	}
+ 
+ 	/// Part 1 of AxisConstraint::SolveVelocityConstraint: get the total lambda
+-	JPH_INLINE float			SolveVelocityConstraintGetTotalLambda(Vec3Arg inLinearVelocity1, Vec3Arg inAngularVelocity1, Vec3Arg inLinearVelocity2, Vec3Arg inAngularVelocity2, Vec3Arg inWorldSpaceAxis) const
++	JPH_INLINE float			SolveVelocityConstraintGetTotalLambda(Vec3Arg inLinearVelocity1, Vec3Arg inAngularVelocity1, Vec3Arg inLinearVelocity2, Vec3Arg inAngularVelocity2, Vec3Arg inWorldSpaceAxis, bool inIgnoreBias = false) const
+ 	{
+ 		// Calculate jacobian multiplied by linear velocity
+ 		Vec3 acc;
+@@ -189,7 +190,7 @@ public:
+ 		// Lagrange multiplier is:
+ 		//
+ 		// lambda = -K^-1 (J v + b)
+-		float lambda = this->mEffectiveMass * (jv - mBias);
++		float lambda = this->mEffectiveMass * (jv - (inIgnoreBias? 0.0f : mBias));
+ 
+ 		// Return the total accumulated lambda
+ 		return this->mTotalLambda + lambda;
+diff --git a/Jolt/Physics/Constraints/ContactConstraintManager.cpp b/Jolt/Physics/Constraints/ContactConstraintManager.cpp
+index 7bc01409b3d142aac6b5daf52446dc3244128283..a71589785f973dc853e7feefdf7216ae58a09df2 100644
+--- a/Jolt/Physics/Constraints/ContactConstraintManager.cpp
++++ b/Jolt/Physics/Constraints/ContactConstraintManager.cpp
+@@ -13,12 +13,16 @@
+ #include <Jolt/Physics/IslandBuilder.h>
+ #include <Jolt/Physics/DeterminismLog.h>
+ #include <Jolt/Core/TempAllocator.h>
++#include <Jolt/Core/STLTempAllocator.h>
+ #include <Jolt/Core/QuickSort.h>
+ #include <Jolt/Core/Prefetch.h>
+ #ifdef JPH_DEBUG_RENDERER
+ 	#include <Jolt/Renderer/DebugRenderer.h>
+ #endif // JPH_DEBUG_RENDERER
+ 
++#include "../../../../SJ_Lcp.h"
++#include <cmath>
++
+ JPH_NAMESPACE_BEGIN
+ 
+ using namespace literals;
+@@ -130,10 +134,21 @@ JPH_INLINE void ContactConstraintManager::WorldContactPoint<Type1, Type2>::Calcu
+ ////////////////////////////////////////////////////////////////////////////////////////////////////////
+ 
+ template <EMotionType Type1, EMotionType Type2>
+-void ContactConstraintManager::ContactConstraint<Type1, Type2>::CalculateFrictionConstraintProperties(float inInvM1, float inInvM2, Mat44Arg inInvI1, Mat44Arg inInvI2, const Vec3 *inR1, const Vec3 *inR2, Vec3Arg inWorldSpaceNormal, Vec3Arg inWorldSpaceTangent1, Vec3Arg inWorldSpaceTangent2, const ContactSettings &inSettings)
++void ContactConstraintManager::ContactConstraint<Type1, Type2>::CalculateFrictionConstraintProperties(float inInvM1, float inInvM2, Mat44Arg inInvI1, Mat44Arg inInvI2, const Vec3 *inR1, const Vec3 *inR2, Vec3Arg inWorldSpaceNormal, Vec3Arg inWorldSpaceTangent1, Vec3Arg inWorldSpaceTangent2, const ContactSettings &inSettings, CachedManifold &ioCache, float inDeltaTime)
+ {
+-	// Calculate friction part
+-	if (inSettings.mCombinedFriction > 0.0f)
++	const bool sj = mCombinedStaticFriction >= 0.0f;
++	if (sj)
++	{
++		// Read the pre-warm-start velocities while the collision jobs have read access.
++		for (uint32 i = 0; i < mNumContactPoints; ++i)
++		{
++			Vec3 dv = mBody1->GetPointVelocityCOM(inR1[i]) - mBody2->GetPointVelocityCOM(inR2[i]);
++			mSJApproach[i] = dv.Dot(inWorldSpaceNormal);
++			mSJSlip = max(mSJSlip, (dv - mSJApproach[i] * inWorldSpaceNormal).LengthSq());
++		}
++		mSJSlip = Sqrt(mSJSlip);
++	}
++	if (inSettings.mCombinedFriction > 0.0f || mCombinedStaticFriction > 0.0f)
+ 	{
+ 		// Calculate the point where the friction applies for each body separately by averaging that
+ 		// body's own contact points. For a speculative contact the two bodies' contact points are still
+@@ -161,6 +176,36 @@ void ContactConstraintManager::ContactConstraint<Type1, Type2>::CalculateFrictio
+ 
+ 		// Get surface velocity relative to tangents
+ 		Vec3 ws_surface_velocity = inSettings.mRelativeLinearSurfaceVelocity + inSettings.mRelativeAngularSurfaceVelocity.Cross(friction_point1);
++		if (sj)
++		{
++			if (mNumContactPoints == 1)
++				mContactPoints[0].mDistanceToFrictionCenter = 0.003f;
++
++			// A belt has no persistent material point in body space.
++			if (ws_surface_velocity != Vec3::sZero() || inSettings.mRelativeAngularSurfaceVelocity != Vec3::sZero())
++				mSJVolatile = true;
++			else if (ioCache.mAnchorState == 1)
++			{
++				Vec3 error = Vec3(mBody1->GetCenterOfMassPosition() - mBody2->GetCenterOfMassPosition())
++					+ mBody1->GetRotation() * Vec3::sLoadFloat3Unsafe(ioCache.mFrictionAnchor1)
++					- mBody2->GetRotation() * Vec3::sLoadFloat3Unsafe(ioCache.mFrictionAnchor2);
++				error -= error.Dot(inWorldSpaceNormal) * inWorldSpaceNormal;
++				// Jv here is v1 - v2. The relative target must close the error.
++				Vec3 pull = error * (0.2f / inDeltaTime);
++				if (pull.LengthSq() > 0.25f)
++					pull *= 0.5f / pull.Length();
++				ws_surface_velocity -= pull;
++				mSJAnchorState = 1;
++			}
++			else if (ioCache.mAnchorState == 0 || mSJSlip < 0.2f)
++			{
++				(mBody1->GetRotation().Conjugated() * friction_point1).StoreFloat3(&ioCache.mFrictionAnchor1);
++				(mBody2->GetRotation().Conjugated() * friction_point2).StoreFloat3(&ioCache.mFrictionAnchor2);
++				mSJAnchorState = 1;
++			}
++			else
++				mSJAnchorState = 2;
++		}
+ 		float surface_velocity1 = inWorldSpaceTangent1.Dot(ws_surface_velocity);
+ 		float surface_velocity2 = inWorldSpaceTangent2.Dot(ws_surface_velocity);
+ 
+@@ -168,8 +213,8 @@ void ContactConstraintManager::ContactConstraint<Type1, Type2>::CalculateFrictio
+ 		mFrictionConstraint1.CalculateConstraintProperties(inInvM1, inInvI1, friction_point1, inInvM2, inInvI2, friction_point2, inWorldSpaceTangent1, surface_velocity1);
+ 		mFrictionConstraint2.CalculateConstraintProperties(inInvM1, inInvI1, friction_point1, inInvM2, inInvI2, friction_point2, inWorldSpaceTangent2, surface_velocity2);
+ 
+-		// Only apply angular friction if we have more than 1 contact point
+-		if (mNumContactPoints > 1)
++		// A single sunkJolt contact has a finite torsional radius.
++		if (sj || mNumContactPoints > 1)
+ 			mAngularFrictionConstraint.CalculateConstraintProperties(inInvI1, inInvI2, inWorldSpaceNormal, inSettings.mRelativeAngularSurfaceVelocity.Dot(inWorldSpaceNormal));
+ 		else
+ 			mAngularFrictionConstraint.Deactivate();
+@@ -253,18 +298,28 @@ void ContactConstraintManager::CachedContactPoint::RestoreState(StateRecorder &i
+ // ContactConstraintManager::CachedManifold
+ ////////////////////////////////////////////////////////////////////////////////////////////////////////
+ 
+-void ContactConstraintManager::CachedManifold::SaveState(StateRecorder &inStream) const
++void ContactConstraintManager::SJWarmData::SaveState(StateRecorder &inStream) const
+ {
+ 	inStream.Write(mContactNormal);
+ 	inStream.Write(mFrictionLambda);
++	inStream.Write(mFrictionZ);
+ 	inStream.Write(mAngularFrictionLambda);
++	inStream.Write(mFrictionAnchor1);
++	inStream.Write(mFrictionAnchor2);
++	inStream.Write(mAnchorState);
++	inStream.Write(mSleeping);
+ }
+ 
+-void ContactConstraintManager::CachedManifold::RestoreState(StateRecorder &inStream)
++void ContactConstraintManager::SJWarmData::RestoreState(StateRecorder &inStream)
+ {
+ 	inStream.Read(mContactNormal);
+ 	inStream.Read(mFrictionLambda);
++	inStream.Read(mFrictionZ);
+ 	inStream.Read(mAngularFrictionLambda);
++	inStream.Read(mFrictionAnchor1);
++	inStream.Read(mFrictionAnchor2);
++	inStream.Read(mAnchorState);
++	inStream.Read(mSleeping);
+ }
+ 
+ ////////////////////////////////////////////////////////////////////////////////////////////////////////
+@@ -440,7 +495,12 @@ void ContactConstraintManager::ManifoldCache::ContactPointRemovedCallbacks(Conta
+ 
+ 	for (MKeyValue &kv : mCachedManifolds)
+ 		if ((kv.GetValue().mFlags & uint16(CachedManifold::EFlags::ContactPersisted)) == 0)
+-			inListener->OnContactRemoved(kv.GetKey());
++		{
++			if (kv.GetValue().mSleeping)
++				inListener->OnContactSleep(kv.GetKey());
++			else
++				inListener->OnContactRemoved(kv.GetKey());
++		}
+ }
+ 
+ #ifdef JPH_ENABLE_ASSERTS
+@@ -822,6 +882,10 @@ JPH_INLINE ContactConstraintManager::ContactConstraint<Type1, Type2> *ContactCon
+ 	tangent1.StoreFloat3(&constraint->mWorldSpaceTangent1);
+ 	inWorldSpaceNormal.Cross(tangent1).StoreFloat3(&constraint->mWorldSpaceTangent2);
+ 	constraint->mCombinedFriction = inSettings.mCombinedFriction;
++	constraint->mCombinedStaticFriction = !mPhysicsSettings.mSJEnabled? -1.0f :
++		(inSettings.mCombinedStaticFriction < 0.0f? inSettings.mCombinedFriction * (4.0f / 3.0f) : inSettings.mCombinedStaticFriction);
++	constraint->mSJFirstSolve = mPhysicsSettings.mSJEnabled;
++	constraint->mSJVolatile = inSettings.mSJVolatile || ((inBody1.IsKinematic() || inBody2.IsKinematic()) && !inSettings.mSJMoverFrameSleepOK);
+ 	constraint->mInvInertiaScale1 = inSettings.mInvInertiaScale1;
+ 	constraint->mInvInertiaScale2 = inSettings.mInvInertiaScale2;
+ 	constraint->mCachedManifoldHandle = inCachedManifoldHandle;
+@@ -871,6 +935,7 @@ void ContactConstraintManager::TemplatedGetContactsFromCache(ContactAllocator &i
+ 			break; // Out of cache space
+ 		CachedManifold *output_cm = &output_kv->GetValue();
+ 		memcpy(output_cm, &input_cm, CachedManifold::sGetRequiredTotalSize(input_cm.mNumContactPoints));
++		output_cm->mSleeping = false;
+ 
+ 		// Link the object under the body pairs
+ 		output_cm->mNextWithSameBodyPair = output_handle;
+@@ -979,10 +1044,11 @@ void ContactConstraintManager::TemplatedGetContactsFromCache(ContactAllocator &i
+ 			constraint->GetTangents(t1, t2);
+ 
+ 			// Setup friction constraints
+-			constraint->mFrictionConstraint1.SetTotalLambda(output_cm->mFrictionLambda[0]);
+-			constraint->mFrictionConstraint2.SetTotalLambda(output_cm->mFrictionLambda[1]);
++			Vec3 warm_impulse(output_cm->mFrictionLambda[0], output_cm->mFrictionLambda[1], output_cm->mFrictionZ);
++			constraint->mFrictionConstraint1.SetTotalLambda(mPhysicsSettings.mSJEnabled? t1.Dot(warm_impulse) : warm_impulse.GetX());
++			constraint->mFrictionConstraint2.SetTotalLambda(mPhysicsSettings.mSJEnabled? t2.Dot(warm_impulse) : warm_impulse.GetY());
+ 			constraint->mAngularFrictionConstraint.SetTotalLambda(output_cm->mAngularFrictionLambda);
+-			constraint->CalculateFrictionConstraintProperties(constraint->mInvMass1, constraint->mInvMass2, inv_i1, inv_i2, r1, r2, world_space_normal, t1, t2, settings);
++			constraint->CalculateFrictionConstraintProperties(constraint->mInvMass1, constraint->mInvMass2, inv_i1, inv_i2, r1, r2, world_space_normal, t1, t2, settings, *output_cm, delta_time);
+ 
+ 		#ifdef JPH_DEBUG_RENDERER
+ 			// Draw the manifold
+@@ -991,6 +1057,16 @@ void ContactConstraintManager::TemplatedGetContactsFromCache(ContactAllocator &i
+ 		#endif // JPH_DEBUG_RENDERER
+ 		}
+ 
++		else if (mPhysicsSettings.mSJEnabled)
++		{
++			// A response disabled by a listener must not reappear as a warm impulse.
++			output_cm->mAnchorState = 0;
++			output_cm->mFrictionZ = 0;
++			output_cm->mFrictionLambda[0] = output_cm->mFrictionLambda[1] = output_cm->mAngularFrictionLambda = 0.0f;
++			for (uint32 i = 0; i < output_cm->mNumContactPoints; ++i)
++				output_cm->mContactPoints[i].mNonPenetrationLambda = 0.0f;
++		}
++
+ 		// Mark contact as persisted so that we won't fire OnContactRemoved callbacks
+ 		input_cm.mFlags |= (uint16)CachedManifold::EFlags::ContactPersisted;
+ 
+@@ -1166,6 +1242,9 @@ void ContactConstraintManager::TemplatedAddContactConstraint(ContactAllocator &i
+ 	const MKeyValue *old_manifold_kv = mReadCache->Find(key, key_hash);
+ 	const CachedContactPoint *ccp_start;
+ 	const CachedContactPoint *ccp_end;
++	const SJWarmData *warm = nullptr;
++	float archived_dt = 0.0f;
++	bool matched = false;
+ 	if (old_manifold_kv != nullptr)
+ 	{
+ 		// Call point persisted listener
+@@ -1176,6 +1255,7 @@ void ContactConstraintManager::TemplatedAddContactConstraint(ContactAllocator &i
+ 		const CachedManifold *old_manifold = &old_manifold_kv->GetValue();
+ 		ccp_start = old_manifold->mContactPoints;
+ 		ccp_end = ccp_start + old_manifold->mNumContactPoints;
++		warm = old_manifold->mNumContactPoints > 0? old_manifold : nullptr;
+ 
+ 		// Mark contact as persisted so that we won't fire OnContactRemoved callbacks
+ 		old_manifold->mFlags |= (uint16)CachedManifold::EFlags::ContactPersisted;
+@@ -1191,6 +1271,30 @@ void ContactConstraintManager::TemplatedAddContactConstraint(ContactAllocator &i
+ 		ccp_end = nullptr;
+ 	}
+ 
++	if (mPhysicsSettings.mSJEnabled)
++	{
++		// Narrow phase is read-only. The barrier after velocity solving consumes
++		// the entire reverse list, including old contacts which did not return.
++		if (!warm && !mSJArchive.mEntries.empty())
++		{
++			const auto &entries = mSJArchive.mEntries;
++			auto it = entries.find(key);
++			if (it != entries.end())
++			{
++				warm = &it->second.mWarm;
++				ccp_start = it->second.mPoints;
++				ccp_end = ccp_start + it->second.mCount;
++				archived_dt = it->second.mDeltaTime;
++			}
++		}
++		if (inBody1.IsCollisionCacheInvalid() || inBody2.IsCollisionCacheInvalid()
++			|| (warm && Vec3::sLoadFloat3Unsafe(warm->mContactNormal).Dot(Vec3::sLoadFloat3Unsafe(new_manifold->mContactNormal)) < 0.99f))
++		{
++			warm = nullptr;
++			ccp_start = ccp_end = nullptr;
++		}
++	}
++
+ 	// Get inverse transform for body 1 relative to the base offset of this manifold
+ 	Vec3 body1_com_minus_base = Vec3(inBody1.GetCenterOfMassPosition() - inManifold.mBaseOffset);
+ 	Mat44 inverse_transform_body1 = Mat44::sInverseRotationTranslation(inBody1.GetRotation(), body1_com_minus_base);
+@@ -1270,6 +1374,7 @@ void ContactConstraintManager::TemplatedAddContactConstraint(ContactAllocator &i
+ 				{
+ 					// Get lambdas from previous frame
+ 					wcp.mNonPenetrationConstraint.SetTotalLambda(ccp->mNonPenetrationLambda);
++					matched = true;
+ 					break;
+ 				}
+ 
+@@ -1293,11 +1398,19 @@ void ContactConstraintManager::TemplatedAddContactConstraint(ContactAllocator &i
+ 		constraint->GetTangents(t1, t2);
+ 
+ 		// Setup friction constraint
+-		if (old_manifold_kv != nullptr)
++		constraint->mSJNew = warm == nullptr;
++		constraint->mSJRestored = archived_dt > 0 && warm && matched;
++		if (constraint->mSJRestored)
++			constraint->mSJWarmRatio = min(delta_time / archived_dt, 4.0f);
++		if (warm != nullptr && (matched || !mPhysicsSettings.mSJEnabled))
+ 		{
+-			const CachedManifold *old_manifold = &old_manifold_kv->GetValue();
+-			constraint->mFrictionConstraint1.SetTotalLambda(old_manifold->mFrictionLambda[0]);
+-			constraint->mFrictionConstraint2.SetTotalLambda(old_manifold->mFrictionLambda[1]);
++			const SJWarmData *old_manifold = warm;
++			new_manifold->mFrictionAnchor1 = warm->mFrictionAnchor1;
++			new_manifold->mFrictionAnchor2 = warm->mFrictionAnchor2;
++			new_manifold->mAnchorState = warm->mAnchorState;
++			Vec3 warm_impulse(old_manifold->mFrictionLambda[0], old_manifold->mFrictionLambda[1], old_manifold->mFrictionZ);
++			constraint->mFrictionConstraint1.SetTotalLambda(mPhysicsSettings.mSJEnabled? t1.Dot(warm_impulse) : warm_impulse.GetX());
++			constraint->mFrictionConstraint2.SetTotalLambda(mPhysicsSettings.mSJEnabled? t2.Dot(warm_impulse) : warm_impulse.GetY());
+ 			constraint->mAngularFrictionConstraint.SetTotalLambda(old_manifold->mAngularFrictionLambda);
+ 		}
+ 		else
+@@ -1306,7 +1419,7 @@ void ContactConstraintManager::TemplatedAddContactConstraint(ContactAllocator &i
+ 			constraint->mFrictionConstraint2.SetTotalLambda(0.0f);
+ 			constraint->mAngularFrictionConstraint.SetTotalLambda(0.0f);
+ 		}
+-		constraint->CalculateFrictionConstraintProperties(constraint->mInvMass1, constraint->mInvMass2, inv_i1, inv_i2, r1, r2, inManifold.mWorldSpaceNormal, t1, t2, settings);
++		constraint->CalculateFrictionConstraintProperties(constraint->mInvMass1, constraint->mInvMass2, inv_i1, inv_i2, r1, r2, inManifold.mWorldSpaceNormal, t1, t2, settings, *new_manifold, delta_time);
+ 
+ #ifdef JPH_DEBUG_RENDERER
+ 		// Draw the manifold
+@@ -1538,6 +1651,7 @@ void ContactConstraintManager::FinalizeContactCacheAndCallContactPointRemovedCal
+ 
+ 	// Use the amount of contacts from the last iteration to determine the amount of buckets to use in the hash map for the next iteration
+ 	old_read_cache.Prepare(inExpectedNumBodyPairs, inExpectedNumManifolds);
++	mSJIdleFlushed = inExpectedNumBodyPairs == 0 && inExpectedNumManifolds == 0;
+ }
+ 
+ bool ContactConstraintManager::WereBodiesInContact(const BodyID &inBody1ID, const BodyID &inBody2ID) const
+@@ -1613,6 +1727,9 @@ void ContactConstraintManager::sWarmStartConstraint(ContactConstraintBase &ioCon
+ 
+ 	Vec3 ws_normal = constraint.GetWorldSpaceNormal();
+ 
++	if (constraint.mSJRestored && inWarmStartImpulseRatio > 0)
++		inWarmStartImpulseRatio = constraint.mSJWarmRatio;
++
+ 	// Warm starting: Apply impulse from last frame
+ 	if (constraint.mFrictionConstraint1.IsActive() && constraint.mFrictionConstraint1.WarmStart(linear_velocity1, angular_velocity1, linear_velocity2, angular_velocity2, constraint.mInvMass1, constraint.mInvMass2, t1, inWarmStartImpulseRatio))
+ 		any_impulse_applied = true;
+@@ -1694,6 +1811,18 @@ template void ContactConstraintManager::WarmStartVelocityConstraints<DummyCalcul
+ 
+ template <EMotionType Type1, EMotionType Type2>
+ bool ContactConstraintManager::sSolveVelocityConstraint(ContactConstraintBase &ioConstraint, MotionProperties *ioMotionProperties1, MotionProperties *ioMotionProperties2)
++{
++	return sSolveContact<Type1, Type2, false>(ioConstraint, ioMotionProperties1, ioMotionProperties2);
++}
++
++template <EMotionType Type1, EMotionType Type2>
++bool ContactConstraintManager::sSolveFriction(ContactConstraintBase &ioConstraint, MotionProperties *ioMotionProperties1, MotionProperties *ioMotionProperties2)
++{
++	return sSolveContact<Type1, Type2, true>(ioConstraint, ioMotionProperties1, ioMotionProperties2);
++}
++
++template <EMotionType Type1, EMotionType Type2, bool FrictionOnly>
++bool ContactConstraintManager::sSolveContact(ContactConstraintBase &ioConstraint, MotionProperties *ioMotionProperties1, MotionProperties *ioMotionProperties2)
+ {
+ 	ContactConstraint<Type1, Type2> &constraint = static_cast<ContactConstraint<Type1, Type2> &>(ioConstraint);
+ 
+@@ -1707,6 +1836,38 @@ bool ContactConstraintManager::sSolveVelocityConstraint(ContactConstraintBase &i
+ 	Vec3 linear_velocity1, angular_velocity1, linear_velocity2, angular_velocity2;
+ 	sGetVelocities<Type1, Type2>(ioMotionProperties1, ioMotionProperties2, linear_velocity1, angular_velocity1, linear_velocity2, angular_velocity2);
+ 
++	Vec3 ws_normal = constraint.GetWorldSpaceNormal();
++	auto solve_normals = [&]()
++	{
++		for (uint32 i = 0; i < constraint.mNumContactPoints; ++i)
++		{
++			WorldContactPoint<Type1, Type2> &wcp = constraint.mContactPoints[i];
++
++			// Calculate impulse
++			float total_lambda = wcp.mNonPenetrationConstraint.SolveVelocityConstraintGetTotalLambda(linear_velocity1, angular_velocity1, linear_velocity2, angular_velocity2, ws_normal);
++
++			// Contact constraints can only push and not pull
++			total_lambda = max(total_lambda, 0.0f);
++
++			// Apply impulse
++			if (wcp.mNonPenetrationConstraint.SolveVelocityConstraintApplyLambda(linear_velocity1, angular_velocity1, linear_velocity2, angular_velocity2, constraint.mInvMass1, constraint.mInvMass2, ws_normal, total_lambda))
++				any_impulse_applied = true;
++		}
++	};
++
++	if constexpr (!FrictionOnly)
++		if (constraint.mSJFirstSolve)
++		{
++			constraint.mSJFirstSolve = false;
++			for (uint32 i = 0; i < constraint.mNumContactPoints; ++i)
++				if (constraint.mContactPoints[i].mNonPenetrationConstraint.GetTotalLambda() == 0.0f)
++				{
++					constraint.mSJCold = true;
++					solve_normals();
++					break;
++				}
++		}
++
+ 	bool linear_friction_active = constraint.mFrictionConstraint1.IsActive() || constraint.mFrictionConstraint2.IsActive();
+ 	bool angular_friction_active = constraint.mAngularFrictionConstraint.IsActive();
+ 
+@@ -1723,7 +1884,7 @@ bool ContactConstraintManager::sSolveVelocityConstraint(ContactConstraintBase &i
+ 			max_linear_lambda += lambda;
+ 			max_angular_lambda += wcp.mDistanceToFrictionCenter * lambda;
+ 		}
+-		max_linear_lambda *= constraint.mCombinedFriction;
++		max_linear_lambda *= constraint.mSJAnchorState == 1? constraint.mCombinedStaticFriction : constraint.mCombinedFriction;
+ 		max_angular_lambda *= constraint.mCombinedFriction;
+ 	}
+ 
+@@ -1731,16 +1892,31 @@ bool ContactConstraintManager::sSolveVelocityConstraint(ContactConstraintBase &i
+ 	if (linear_friction_active)
+ 	{
+ 		// Calculate impulse to stop motion in tangential direction
+-		float lambda1 = constraint.mFrictionConstraint1.SolveVelocityConstraintGetTotalLambda(linear_velocity1, angular_velocity1, linear_velocity2, angular_velocity2, t1);
+-		float lambda2 = constraint.mFrictionConstraint2.SolveVelocityConstraintGetTotalLambda(linear_velocity1, angular_velocity1, linear_velocity2, angular_velocity2, t2);
++		float lambda1 = constraint.mFrictionConstraint1.SolveVelocityConstraintGetTotalLambda(linear_velocity1, angular_velocity1, linear_velocity2, angular_velocity2, t1, constraint.mSJAnchorState == 2);
++		float lambda2 = constraint.mFrictionConstraint2.SolveVelocityConstraintGetTotalLambda(linear_velocity1, angular_velocity1, linear_velocity2, angular_velocity2, t2, constraint.mSJAnchorState == 2);
+ 
+ 		// If the total lambda that we will apply is too large, scale it back
+ 		float total_lambda_sq = Square(lambda1) + Square(lambda2);
+ 		if (total_lambda_sq > Square(max_linear_lambda) + FLT_MIN) // ensure total_lambda_sq > FLT_MIN to avoid division by zero in MulRSqrtApproximate
+ 		{
+-			float scale = MulRSqrtApproximate(max_linear_lambda, total_lambda_sq);
+-			lambda1 *= scale;
+-			lambda2 *= scale;
++			if (constraint.mSJAnchorState == 1)
++			{
++				constraint.mSJAnchorState = 2;
++				max_linear_lambda = 0.0f;
++				for (uint32 i = 0; i < constraint.mNumContactPoints; ++i)
++					max_linear_lambda += constraint.mContactPoints[i].mNonPenetrationConstraint.GetTotalLambda();
++				max_linear_lambda *= constraint.mCombinedFriction;
++				// Drop the elastic target as soon as the anchor breaks.
++				lambda1 = constraint.mFrictionConstraint1.SolveVelocityConstraintGetTotalLambda(linear_velocity1, angular_velocity1, linear_velocity2, angular_velocity2, t1, true);
++				lambda2 = constraint.mFrictionConstraint2.SolveVelocityConstraintGetTotalLambda(linear_velocity1, angular_velocity1, linear_velocity2, angular_velocity2, t2, true);
++				total_lambda_sq = Square(lambda1) + Square(lambda2);
++			}
++			if (total_lambda_sq > Square(max_linear_lambda) + FLT_MIN)
++			{
++				float scale = MulRSqrtApproximate(max_linear_lambda, total_lambda_sq);
++				lambda1 *= scale;
++				lambda2 *= scale;
++			}
+ 		}
+ 
+ 		// Apply the friction impulse
+@@ -1751,25 +1927,12 @@ bool ContactConstraintManager::sSolveVelocityConstraint(ContactConstraintBase &i
+ 	}
+ 
+ 	// Apply angular friction
+-	Vec3 ws_normal = constraint.GetWorldSpaceNormal();
+ 	if (angular_friction_active && constraint.mAngularFrictionConstraint.SolveVelocityConstraint(angular_velocity1, angular_velocity2, ws_normal, -max_angular_lambda, max_angular_lambda))
+ 		any_impulse_applied = true;
+ 
+-	// Then apply all non-penetration constraints
+-	for (uint32 i = 0; i < constraint.mNumContactPoints; ++i)
+-	{
+-		WorldContactPoint<Type1, Type2> &wcp = constraint.mContactPoints[i];
+-
+-		// Calculate impulse
+-		float total_lambda = wcp.mNonPenetrationConstraint.SolveVelocityConstraintGetTotalLambda(linear_velocity1, angular_velocity1, linear_velocity2, angular_velocity2, ws_normal);
+-
+-		// Contact constraints can only push and not pull
+-		total_lambda = max(total_lambda, 0.0f);
+-
+-		// Apply impulse
+-		if (wcp.mNonPenetrationConstraint.SolveVelocityConstraintApplyLambda(linear_velocity1, angular_velocity1, linear_velocity2, angular_velocity2, constraint.mInvMass1, constraint.mInvMass2, ws_normal, total_lambda))
+-			any_impulse_applied = true;
+-	}
++	// Always finish the iterative solve with non-penetration.
++	if constexpr (!FrictionOnly)
++		solve_normals();
+ 
+ 	if (!any_impulse_applied)
+ 		return false;
+@@ -1778,6 +1941,8 @@ bool ContactConstraintManager::sSolveVelocityConstraint(ContactConstraintBase &i
+ 	return true;
+ }
+ 
++#include "SJ_Direct.inl"
++
+ bool ContactConstraintManager::SolveVelocityConstraints(const uint32 *inConstraintOffsetBegin, const uint32 *inConstraintOffsetEnd)
+ {
+ 	JPH_PROFILE_FUNCTION();
+@@ -1843,7 +2008,19 @@ void ContactConstraintManager::sStoreAppliedImpulses(ContactConstraintBase &ioCo
+ 
+ 	cached_manifold.mFrictionLambda[0] = constraint.mFrictionConstraint1.GetTotalLambda();
+ 	cached_manifold.mFrictionLambda[1] = constraint.mFrictionConstraint2.GetTotalLambda();
++	if (constraint.mCombinedStaticFriction >= 0)
++	{
++		// GetNormalizedPerpendicular changes basis discontinuously around
++		// near-vertical normals. Preserve the impulse, not its old coordinates.
++		Vec3 t1, t2;
++		constraint.GetTangents(t1, t2);
++		Vec3 impulse = cached_manifold.mFrictionLambda[0] * t1 + cached_manifold.mFrictionLambda[1] * t2;
++		cached_manifold.mFrictionLambda[0] = impulse.GetX();
++		cached_manifold.mFrictionLambda[1] = impulse.GetY();
++		cached_manifold.mFrictionZ = impulse.GetZ();
++	}
+ 	cached_manifold.mAngularFrictionLambda = constraint.mAngularFrictionConstraint.GetTotalLambda();
++	cached_manifold.mAnchorState = constraint.mSJAnchorState;
+ }
+ 
+ void ContactConstraintManager::StoreAppliedImpulses(const uint32 *inConstraintOffsetBegin, const uint32 *inConstraintOffsetEnd) const
+@@ -2024,15 +2201,42 @@ void ContactConstraintManager::FinishConstraintBuffer()
+ 	mWriteCache = nullptr;
+ }
+ 
++#include "SJ_Reports.inl"
++#include "SJ_Archive.inl"
++
+ void ContactConstraintManager::SaveState(StateRecorder &inStream, const StateRecorderFilter *inFilter) const
+ {
+ 	mCache[mCacheWriteIdx ^ 1].SaveState(inStream, inFilter);
++	if (SJEnabled())
++	{
++		auto keys = mSJArchive.Sorted(inFilter);
++		inStream.Write(uint32(keys.size()));
++		for (const SubShapeIDPair &key : keys)
++		{
++			const SJArchived &entry = mSJArchive.mEntries.find(key)->second;
++			inStream.Write(key);
++			inStream.Write(entry.mCount);
++			inStream.Write(entry.mDeltaTime);
++			entry.mWarm.SaveState(inStream);
++			for (uint i = 0; i < entry.mCount; ++i)
++				entry.mPoints[i].SaveState(inStream);
++		}
++	}
+ }
+ 
+ bool ContactConstraintManager::RestoreState(StateRecorder &inStream, const StateRecorderFilter *inFilter)
+ {
++	mSJIdleFlushed = false;
+ 	bool success = mCache[mCacheWriteIdx].RestoreState(mCache[mCacheWriteIdx ^ 1], inStream, inFilter);
+ 
++	if (SJEnabled() && (!success || !RestoreSJArchive(inStream, inFilter)))
++	{
++		mSJRestoring = {};
++		return false;
++	}
++	if (SJEnabled())
++		BeginSJUpdate();
++
+ 	// If this is the last part, the cache is finalized
+ 	if (inStream.IsLastPart())
+ 	{
+diff --git a/Jolt/Physics/Constraints/ContactConstraintManager.h b/Jolt/Physics/Constraints/ContactConstraintManager.h
+index ed6f06d2ae064b5495df14a37293705ff550203e..bdbd6c95b44a4f7f20b1edf504b966903145acea 100644
+--- a/Jolt/Physics/Constraints/ContactConstraintManager.h
++++ b/Jolt/Physics/Constraints/ContactConstraintManager.h
+@@ -4,6 +4,8 @@
+ 
+ #pragma once
+ 
++#include <Jolt/Core/UnorderedMap.h>
++#include <Jolt/Core/Mutex.h>
+ #include <Jolt/Core/StaticArray.h>
+ #include <Jolt/Core/LockFreeHashMap.h>
+ #include <Jolt/Physics/EPhysicsUpdateError.h>
+@@ -38,6 +40,61 @@ public:
+ 	explicit					ContactConstraintManager(const PhysicsSettings &inPhysicsSettings);
+ 								~ContactConstraintManager();
+ 
++	/// Snapshot of all admitted point impulses from the last Update. SI units.
++	struct SJImpulse
++	{
++		SubShapeIDPair	mPair;
++		RVec3			mPoint;
++		Vec3			mNormal;
++		float			mImpulse, mSignedWork, mSlip, mApproach; ///< Sum signed normal work before clamping the energy of an impact.
++		uint32			mStep, mPointIndex;
++		bool			mNew, mMover;
++		bool			IsCCD() const { return mPointIndex == MaxContactPoints; }
++
++		bool operator < (const SJImpulse &inOther) const
++		{
++			if (mPair.GetBody1ID() != inOther.mPair.GetBody1ID()) return mPair.GetBody1ID() < inOther.mPair.GetBody1ID();
++			if (mPair.GetBody2ID() != inOther.mPair.GetBody2ID()) return mPair.GetBody2ID() < inOther.mPair.GetBody2ID();
++			if (!(mPair == inOther.mPair)) return mPair < inOther.mPair;
++			if (mPointIndex != inOther.mPointIndex) return mPointIndex < inOther.mPointIndex;
++			return mStep < inOther.mStep;
++		}
++	};
++
++	struct SJStats
++	{
++		uint32 mDirect = 0, mFailed = 0, mIterative = 0, mPoints = 0, mRestored = 0;
++		uint32 mSlipped = 0, mHolding = 0, mCold = 0, mLongSleeps = 0, mSplit = 0;
++	};
++
++	void						BeginSJUpdate();
++	void						RecordSJCCD(const SJImpulse &inEvent) { mSJEvents.push_back(inEvent); }
++	void						ReduceSJ(uint32 inStep);
++	void						SortSJEvents();
++	const Array<SJImpulse> &	GetSJEvents() const { return mSJEvents; }
++	/// Input is the contiguous range of one body pair in GetSJEvents().
++	static float				sDissipatedEnergy(const SJImpulse *inBegin, const SJImpulse *inEnd)
++	{
++		double work = 0;
++		for (; inBegin != inEnd; ++inBegin)
++			work += inBegin->mSignedWork;
++		return float(max(0.0, work));
++	}
++	const SJStats &				GetSJStats() const { return mSJStats; }
++	void						RecordSJLongSleep() { mSJLongSleeps.fetch_add(1, memory_order_relaxed); }
++
++	bool						SJEnabled() const;
++	/// Idle updates still synchronize the broadphase and deliver removals.
++	/// Once both contact buffers are empty, avoid clearing their hash tables again.
++	bool						NeedsSJIdleFlush() const { return !mSJIdleFlushed; }
++	void						InvalidateSJ(BodyID inBody);
++	void						ArchiveSleeping();
++	uint32						GetSJArchiveSize() const { return uint32(mSJArchive.mEntries.size()); }
++
++	enum class ESJDirect : uint8 { Solved, Unsupported, TooLarge, Failed };
++	ESJDirect TrySJDirect(const uint32 *inBegin, const uint32 *inEnd);
++	void RecordSJPath(uint32 inOffset, ESJDirect inPath);
++
+ 	/// Initialize the system.
+ 	/// @param inMaxBodyPairs Maximum amount of body pairs to process (anything else will fall through the world), this number should generally be much higher than the max amount of contact points as there will be lots of bodies close that are not actually touching
+ 	/// @param inMaxContactConstraints Maximum amount of contact constraints to process (anything else will fall through the world)
+@@ -281,31 +338,69 @@ private:
+ 	static_assert(sizeof(CachedContactPoint) == 28, "Unexpected size");
+ 	static_assert(alignof(CachedContactPoint) == 4, "Assuming 4 byte aligned");
+ 
+-	/// A single cached manifold
+-	class CachedManifold
++	/// Share the numerical warm start, never the cache-local links, flags or flexible array.
++	struct SJWarmData
+ 	{
+-	public:
+-		/// Calculate size in bytes needed beyond the size of the class to store inNumContactPoints
+-		static constexpr int	sGetRequiredExtraSize(int inNumContactPoints)						{ return max(0, inNumContactPoints - 1) * sizeof(CachedContactPoint); }
+-
+-		/// Calculate total class size needed for storing inNumContactPoints
+-		static constexpr int	sGetRequiredTotalSize(int inNumContactPoints)						{ return sizeof(CachedManifold) + sGetRequiredExtraSize(inNumContactPoints); }
+-
+ 		/// Saving / restoring state for replay
+ 		void					SaveState(StateRecorder &inStream) const;
+ 		void					RestoreState(StateRecorder &inStream);
+ 
+-		/// Handle to next cached contact points in ManifoldCache::mCachedManifolds for the same body pair
+-		uint32					mNextWithSameBodyPair;
+-
+ 		/// Contact normal in the space of 2.
+ 		/// Note: this value is read through sLoadFloat3Unsafe.
+ 		Float3					mContactNormal;
+ 
+ 		/// Total applied impulse during the last update that it was used
+ 		Vector<2>				mFrictionLambda;
++		float					mFrictionZ = 0;	///< In SJ mode cache world XYZ to survive tangent basis changes.
+ 		float					mAngularFrictionLambda;
+ 
++		Float3					mFrictionAnchor1 { 0, 0, 0 };
++		Float3					mFrictionAnchor2 { 0, 0, 0 };
++		uint8					mAnchorState = 0;	///< 0 unseeded, 1 holding, 2 sliding
++
++		bool					mSleeping = false;
++	};
++
++	struct SJArchived
++	{
++		SJWarmData				mWarm;
++		CachedContactPoint		mPoints[MaxContactPoints];
++		uint32					mSlot[2];
++		float					mDeltaTime;
++		uint16					mCount;
++	};
++
++	struct SleepManifoldArchive
++	{
++		UnorderedMap<SubShapeIDPair, SJArchived>	mEntries;
++		UnorderedMap<BodyID, Array<SubShapeIDPair>>	mByBody;
++
++		bool					Insert(const SubShapeIDPair &inKey, const SJArchived &inValue);
++		void					Purge(BodyID inID);
++		Array<SubShapeIDPair>	Sorted(const StateRecorderFilter *inFilter) const;
++	};
++
++	SleepManifoldArchive		mSJArchive, mSJRestoring;
++	Mutex						mSJMutationMutex;
++	Array<SJImpulse>			mSJEvents;
++	SJStats						mSJStats;
++	bool						mSJIdleFlushed = false;
++	atomic<uint32>				mSJLongSleeps { 0 };
++	bool						RestoreSJArchive(StateRecorder &inStream, const StateRecorderFilter *inFilter);
++
++	/// A single cached manifold
++	class CachedManifold : public SJWarmData
++	{
++	public:
++		/// Calculate size in bytes needed beyond the size of the class to store inNumContactPoints
++		static constexpr int	sGetRequiredExtraSize(int inNumContactPoints)						{ return max(0, inNumContactPoints - 1) * sizeof(CachedContactPoint); }
++
++		/// Calculate total class size needed for storing inNumContactPoints
++		static constexpr int	sGetRequiredTotalSize(int inNumContactPoints)						{ return sizeof(CachedManifold) + sGetRequiredExtraSize(inNumContactPoints); }
++
++		/// Handle to next cached contact points in ManifoldCache::mCachedManifolds for the same body pair
++		uint32					mNextWithSameBodyPair;
++
+ 		/// Flags for this cached manifold
+ 		enum class EFlags : uint16
+ 		{
+@@ -323,7 +418,7 @@ private:
+ 		CachedContactPoint		mContactPoints[1];
+ 	};
+ 
+-	static_assert(sizeof(CachedManifold) == 60, "This structure is expect to not contain any waste due to alignment");
++	static_assert(sizeof(CachedManifold) == 92, "This structure is expect to not contain any waste due to alignment");
+ 	static_assert(alignof(CachedManifold) == 4, "Assuming 4 byte aligned");
+ 
+ 	/// Define a map that maps SubShapeIDPair -> manifold
+@@ -469,6 +564,18 @@ private:
+ 		Float3					mWorldSpaceNormal;
+ 		Float3					mWorldSpaceTangent1;
+ 		Float3					mWorldSpaceTangent2;
++		float					mCombinedStaticFriction;
++		uint8					mSJAnchorState = 0;
++		bool					mSJFirstSolve;
++		bool					mSJVolatile;
++		bool					mSJNew = false;
++		bool					mSJRestored = false;
++		float					mSJWarmRatio = 0.0f;
++		bool					mSJCold = false;
++		ESJDirect				mSJPath = ESJDirect::Unsupported;
++		bool					mSJSplit = true;
++		float					mSJApproach[MaxContactPoints];
++		float					mSJSlip = 0.0f;
+ 		float					mCombinedFriction;
+ 		float					mInvMass1;
+ 		float					mInvInertiaScale1;
+@@ -484,7 +591,7 @@ private:
+ 	{
+ 	public:
+ 		/// Calculate constraint properties for the friction constraint
+-		JPH_INLINE void			CalculateFrictionConstraintProperties(float inInvM1, float inInvM2, Mat44Arg inInvI1, Mat44Arg inInvI2, const Vec3 *inR1, const Vec3 *inR2, Vec3Arg inWorldSpaceNormal, Vec3Arg inWorldSpaceTangent1, Vec3Arg inWorldSpaceTangent2, const ContactSettings &inSettings);
++		JPH_INLINE void			CalculateFrictionConstraintProperties(float inInvM1, float inInvM2, Mat44Arg inInvI1, Mat44Arg inInvI2, const Vec3 *inR1, const Vec3 *inR2, Vec3Arg inWorldSpaceNormal, Vec3Arg inWorldSpaceTangent1, Vec3Arg inWorldSpaceTangent2, const ContactSettings &inSettings, CachedManifold &ioCache, float inDeltaTime);
+ 
+ 	#ifdef JPH_DEBUG_RENDERER
+ 		/// Draw the state of the contact constraint
+@@ -537,6 +644,16 @@ private:
+ 	template <EMotionType Type1, EMotionType Type2>
+ 	static bool					sSolveVelocityConstraint(ContactConstraintBase &ioConstraint, MotionProperties *ioMotionProperties1, MotionProperties *ioMotionProperties2);
+ 
++	template <EMotionType Type1, EMotionType Type2>
++	static bool					sSolveFriction(ContactConstraintBase &ioConstraint, MotionProperties *ioMotionProperties1, MotionProperties *ioMotionProperties2);
++
++	template <EMotionType Type1, EMotionType Type2, bool FrictionOnly>
++	static bool					sSolveContact(ContactConstraintBase &ioConstraint, MotionProperties *ioMotionProperties1, MotionProperties *ioMotionProperties2);
++
++	struct SJIsland;
++	template <EMotionType Type1, EMotionType Type2>
++	static bool sGatherSJ(SJIsland &, ContactConstraintBase &);
++
+ 	/// Internal helper function to store lambdas applied during sSolveVelocityConstraint.
+ 	template <EMotionType Type1, EMotionType Type2>
+ 	static void					sStoreAppliedImpulses(ContactConstraintBase &ioConstraint, ManifoldCache &inManifoldCache);
+diff --git a/Jolt/Physics/Constraints/SJ_Archive.inl b/Jolt/Physics/Constraints/SJ_Archive.inl
+new file mode 100644
+index 0000000000000000000000000000000000000000..0c28ff69fa9ca2dc40734e4b90669d37047448bd
+--- /dev/null
++++ b/Jolt/Physics/Constraints/SJ_Archive.inl
+@@ -0,0 +1,127 @@
++// SPDX-License-Identifier: MIT
++// Included in ContactConstraintManager.cpp, inside the Jolt namespace.
++bool ContactConstraintManager::SJEnabled() const
++{
++	return mPhysicsSettings.mSJEnabled;
++}
++
++bool ContactConstraintManager::SleepManifoldArchive::Insert(const SubShapeIDPair &inKey, const SJArchived &inValue)
++{
++	auto result = mEntries.try_emplace(inKey, inValue);
++	if (!result.second)
++		return false;
++	for (int side = 0; side < 2; ++side)
++	{
++		auto &keys = mByBody[side == 0? inKey.GetBody1ID() : inKey.GetBody2ID()];
++		result.first->second.mSlot[side] = uint32(keys.size());
++		keys.push_back(inKey);
++	}
++	return true;
++}
++
++void ContactConstraintManager::SleepManifoldArchive::Purge(BodyID inID)
++{
++	auto list = mByBody.find(inID);
++	if (list == mByBody.end())
++		return;
++
++	// Remove the reciprocal reference in O(1), even for a shared static world.
++	for (const SubShapeIDPair &key : list->second)
++	{
++		int other_side = key.GetBody1ID() == inID? 1 : 0;
++		BodyID other = other_side? key.GetBody2ID() : key.GetBody1ID();
++		auto entry = mEntries.find(key);
++		auto other_list = mByBody.find(other);
++		auto &keys = other_list->second;
++		uint32 slot = entry->second.mSlot[other_side];
++		if (slot + 1 != keys.size())
++		{
++			keys[slot] = keys.back();
++			mEntries.find(keys[slot])->second.mSlot[keys[slot].GetBody1ID() == other? 0 : 1] = slot;
++		}
++		keys.pop_back();
++		if (keys.empty())
++			mByBody.erase(other_list);
++		mEntries.erase(entry);
++	}
++	mByBody.erase(list);
++}
++
++void ContactConstraintManager::InvalidateSJ(BodyID inBody)
++{
++	// Different bodies may be edited simultaneously under distinct body locks.
++	lock_guard lock(mSJMutationMutex);
++	mSJArchive.Purge(inBody);
++}
++
++void ContactConstraintManager::ArchiveSleeping()
++{
++	mSJStats.mLongSleeps = mSJLongSleeps.load(memory_order_relaxed);
++	SortSJEvents();
++	// After WaitForJobs, before releasing the body locks. Removal callbacks
++	// overlap CCD and position jobs and cannot safely inspect the active list.
++	for (uint32 i = 0, count = GetNumConstraints(); i < count; ++i)
++	{
++		const auto &c = *reinterpret_cast<const ContactConstraintBase *>(mConstraints + mConstraintIdxToOffset[i]);
++		if (c.mBody1->IsActive() || c.mBody2->IsActive())
++			continue;
++		const MKeyValue *kv = mWriteCache->FromHandle(c.mCachedManifoldHandle);
++		const CachedManifold &cm = kv->GetValue();
++		SJArchived entry {};
++		entry.mCount = cm.mNumContactPoints;
++		entry.mDeltaTime = mUpdateContext->mStepDeltaTime;
++		entry.mWarm = cm;
++		entry.mWarm.mSleeping = true;
++		for (uint32 j = 0; j < entry.mCount; ++j)
++			entry.mPoints[j] = cm.mContactPoints[j];
++		if (mSJArchive.Insert(kv->GetKey(), entry))
++			mWriteCache->FromHandle(c.mCachedManifoldHandle)->GetValue().mSleeping = true;
++	}
++}
++
++Array<SubShapeIDPair> ContactConstraintManager::SleepManifoldArchive::Sorted(const StateRecorderFilter *inFilter) const
++{
++	Array<SubShapeIDPair> keys;
++	keys.reserve(mEntries.size());
++	for (const auto &item : mEntries)
++		if (!inFilter || inFilter->ShouldSaveContact(item.first.GetBody1ID(), item.first.GetBody2ID()))
++			keys.push_back(item.first);
++	QuickSort(keys.begin(), keys.end());
++	return keys;
++}
++
++bool ContactConstraintManager::RestoreSJArchive(StateRecorder &inStream, const StateRecorderFilter *inFilter)
++{
++	Array<SubShapeIDPair> keys;
++	if (inStream.IsValidating())
++		keys = mSJArchive.Sorted(nullptr);
++	uint32 count = uint32(keys.size());
++	inStream.Read(count);
++	for (uint32 i = 0; i < count; ++i)
++	{
++		SubShapeIDPair key;
++		SJArchived entry {};
++		if (i < keys.size())
++		{
++			key = keys[i];
++			entry = mSJArchive.mEntries.find(key)->second;
++		}
++		inStream.Read(key);
++		inStream.Read(entry.mCount);
++		inStream.Read(entry.mDeltaTime);
++		if (static_cast<StreamIn &>(inStream).IsFailed() || key.GetBody1ID().IsInvalid() || key.GetBody2ID().IsInvalid()
++			|| key.GetBody1ID() == key.GetBody2ID() || entry.mCount == 0 || entry.mCount > MaxContactPoints
++			|| !(entry.mDeltaTime > 0 && entry.mDeltaTime <= FLT_MAX))
++			return false;
++		entry.mWarm.RestoreState(inStream);
++		for (uint32 j = 0; j < entry.mCount; ++j)
++			entry.mPoints[j].RestoreState(inStream);
++		if (static_cast<StreamIn &>(inStream).IsFailed() || entry.mWarm.mAnchorState > 2)
++			return false;
++		if ((!inFilter || inFilter->ShouldRestoreContact(key.GetBody1ID(), key.GetBody2ID())) && !mSJRestoring.Insert(key, entry))
++			return false;
++	}
++	if (inStream.IsLastPart())
++		mSJArchive = std::move(mSJRestoring);
++	return !static_cast<StreamIn &>(inStream).IsFailed();
++}
+diff --git a/Jolt/Physics/Constraints/SJ_Direct.inl b/Jolt/Physics/Constraints/SJ_Direct.inl
+new file mode 100644
+index 0000000000000000000000000000000000000000..e764a333e0c53c759e384d9d632c2a184b7b1850
+--- /dev/null
++++ b/Jolt/Physics/Constraints/SJ_Direct.inl
+@@ -0,0 +1,347 @@
++// sunkJolt SJ1 patch 7. Included in ContactConstraintManager.cpp inside JPH.
++// All state is private to the unsplit island's worker. Entry is immediately
++// after Jolt warm start, so failure must restore those velocities and caches.
++struct ContactConstraintManager::SJIsland
++{
++	using Part = ContactConstraintPart1<EMotionType::Static>;
++	using Friction = void (*)(const SJIsland &, ContactConstraintBase &);
++	static constexpr uint N = SJ_LCP_MAX_ROWS;
++
++	struct Pair
++	{
++		ContactConstraintBase *c;
++		Friction solve;
++		uint8 anchor;
++		Part *parts[3];
++		float lambda[3];
++	};
++	struct Velocity
++	{
++		MotionProperties *mp;
++		Vec3 linear, angular;
++		double v[6];
++
++		void Read()
++		{
++			Vec3 l = mp->GetLinearVelocity(), a = mp->GetAngularVelocity();
++			for (uint k = 0; k < 3; ++k)
++			{
++				v[k] = l[k];
++				v[k + 3] = a[k];
++			}
++		}
++	};
++	struct Side
++	{
++		Velocity *body;
++		double j[6], response[6];
++	};
++	struct Row
++	{
++		Part *part;
++		double bias;
++		float distance;
++		Side side[2];
++	};
++	Pair pairs[N];
++	Velocity bodies[2 * N];
++	Row rows[N];
++	uint np = 0, nb = 0, nr = 0;
++	double A[N * N], b[N], previous[N], original[N];
++	sjLcpWorkspace_t work;
++	sjLcpResult_t result;
++
++	bool AddSide(Row &row, uint idx, Body &body, float invMass, float scale, Vec3Arg axis, Vec3Arg arm)
++	{
++		Side &s = row.side[idx];
++		s.body = nullptr;
++		if (body.IsStatic())
++			return true;
++		const double sign = idx == 0 ? -1.0 : 1.0;
++		MotionProperties *mp = body.GetMotionProperties();
++		if (body.IsKinematic())
++		{
++			for (uint k = 0; k < 3; ++k)
++				row.bias += sign * (double(axis[k]) * mp->GetLinearVelocity()[k] + double(arm[k]) * mp->GetAngularVelocity()[k]);
++			return true;
++		}
++
++		// A single physical M is required. Per-pair mass overrides and
++		// locked degrees of freedom stay on Jolt's general solver.
++		if (mp->GetAllowedDOFs() != EAllowedDOFs::All || invMass != mp->GetInverseMass() || scale != 1.0f)
++			return false;
++		uint i = 0;
++		while (i < nb && bodies[i].mp != mp) ++i;
++		if (i == nb)
++		{
++			bodies[nb].mp = mp;
++			bodies[nb].linear = mp->GetLinearVelocity();
++			bodies[nb].angular = mp->GetAngularVelocity();
++			++nb;
++		}
++		s.body = bodies + i;
++		for (uint k = 0; k < 3; ++k)
++		{
++			s.j[k] = sign * axis[k];
++			s.j[k + 3] = sign * arm[k];
++			s.response[k] = s.j[k] * invMass;
++			s.response[k + 3] = 0;
++		}
++		// Recreate the same principal axes as GetInverseInertiaForRotation.
++		// Compute R D R^T j in double. Using independently rounded float
++		// inverse-inertia products would destroy symmetry and exact nulls.
++		Mat44 axes = Mat44::sRotation(body.GetRotation()).Multiply3x3(Mat44::sRotation(mp->GetInertiaRotation()));
++		Vec3 diagonal = mp->GetInverseInertiaDiagonal();
++		for (uint a = 0; a < 3; ++a)
++		{
++			Vec3 r = axes.GetColumn3(a);
++			double d = 0;
++			for (uint k = 0; k < 3; ++k) d += r[k] * s.j[k + 3];
++			d *= diagonal[a];
++			for (uint k = 0; k < 3; ++k) s.response[k + 3] += r[k] * d;
++		}
++		return true;
++	}
++
++	// On a supported patch, friction changes the normal impulses needed
++	// to prevent rotation. Eliminate the independent tight normals from
++	// the tangent's inverse effective mass: Ktt - Ktn Knn^-1 Knt.
++	float Project(Vec3Arg t, Vec3Arg arm1, Vec3Arg arm2, float mass) const
++	{
++		double inv = 1.0 / mass;
++		double l[MaxContactPoints][MaxContactPoints], u[MaxContactPoints];
++		uint ids[MaxContactPoints], rank = 0;
++		for (uint i = 0; i < nr; ++i)
++		{
++			// Tight redundant rows can have zero load. Use the normal
++			// certificate's roundoff bound to distinguish a separating row.
++			if (previous[i] == 0.0)
++			{
++				double scale = std::abs(b[i]);
++				for (uint j = 0; j < nr; ++j) scale += std::abs(A[i * N + j] * previous[j]);
++				if (result.w[i] > 16.0 * (nr + 1) * DBL_EPSILON * scale) continue;
++			}
++			double diag = A[i * N + i], coupling = 0;
++			const Side &s1 = rows[i].side[0], &s2 = rows[i].side[1];
++			for (uint k = 0; k < 3; ++k)
++			{
++				if (s1.body) coupling -= t[k] * s1.response[k] + arm1[k] * s1.response[k + 3];
++				if (s2.body) coupling += t[k] * s2.response[k] + arm2[k] * s2.response[k + 3];
++			}
++			for (uint j = 0; j < rank; ++j)
++			{
++				double entry = A[i * N + ids[j]];
++				for (uint k = 0; k < j; ++k) entry -= l[rank][k] * l[j][k];
++				entry /= l[j][j];
++				l[rank][j] = entry;
++				diag -= entry * entry;
++				coupling -= entry * u[j];
++			}
++			if (diag <= 16.0 * (nr + 1) * DBL_EPSILON * A[i * N + i]) continue;
++			ids[rank] = i;
++			l[rank][rank] = std::sqrt(diag);
++			u[rank] = coupling / l[rank][rank];
++			inv -= u[rank] * u[rank];
++			++rank;
++		}
++		return inv > 16.0 * FLT_EPSILON / mass ? float(1.0 / inv) : mass;
++	}
++
++	void Assemble()
++	{
++		for (uint i = 0; i < nr; ++i)
++		{
++			original[i] = previous[i] = rows[i].part->GetTotalLambda();
++			for (uint j = 0; j <= i; ++j)
++			{
++				double a = 0;
++				for (const Side &s : rows[i].side)
++					for (const Side &t : rows[j].side)
++						if (s.body && s.body == t.body)
++							for (uint k = 0; k < 6; ++k)
++								a += s.j[k] * t.response[k];
++				A[i * N + j] = A[j * N + i] = a;
++			}
++		}
++	}
++
++	bool Normal()
++	{
++		// Current velocities include previous normal impulses. Solve for
++		// total impulses, then apply only their difference in double.
++		for (uint i = 0; i < nb; ++i) bodies[i].Read();
++		for (uint i = 0; i < nr; ++i)
++		{
++			double rhs = -rows[i].bias;
++			for (const Side &s : rows[i].side)
++				if (s.body)
++					for (uint k = 0; k < 6; ++k) rhs -= s.j[k] * s.body->v[k];
++			for (uint j = 0; j < nr; ++j) rhs += A[i * N + j] * previous[j];
++			b[i] = rhs;
++		}
++		if (SJ_SolveGramLcp({ nr, N, A, b, previous }, work, result) != SJ_LCP_OK)
++			return false;
++		for (uint i = 0; i < nr; ++i)
++		{
++			if (result.lambda[i] > FLT_MAX) return false;
++			double delta = result.lambda[i] - previous[i];
++			for (const Side &s : rows[i].side)
++				if (s.body)
++					for (uint k = 0; k < 6; ++k) s.body->v[k] += s.response[k] * delta;
++			rows[i].part->SetTotalLambda(float(result.lambda[i]));
++			previous[i] = result.lambda[i];
++		}
++		for (uint i = 0; i < nb; ++i)
++		{
++			const double *v = bodies[i].v;
++			for (uint k = 0; k < 6; ++k)
++				if (!(std::abs(v[k]) <= FLT_MAX)) return false;
++			bodies[i].mp->ApplyLinearVelocityStep(Vec3(float(v[0]), float(v[1]), float(v[2])));
++			bodies[i].mp->ApplyAngularVelocityStep(Vec3(float(v[3]), float(v[4]), float(v[5])));
++		}
++		return true;
++	}
++
++	// The second normal solve can unload a manifold. Retest the actual
++	// friction and torsion against the final loads, including zero-load
++	// contacts. Allow the SSE reciprocal-square-root relative error and
++	// a few ulps of accumulation, never an absolute impulse floor.
++	bool FrictionValid() const
++	{
++		uint j = 0;
++		for (uint i = 0; i < np; ++i)
++		{
++			const Pair &p = pairs[i];
++			double sum = 0, moment = 0;
++			for (uint k = 0; k < p.c->mNumContactPoints; ++k, ++j)
++			{
++				double load = rows[j].part->GetTotalLambda();
++				sum += load;
++				moment += load * rows[j].distance;
++			}
++			double mu = p.c->mSJAnchorState == 1 ? p.c->mCombinedStaticFriction : p.c->mCombinedFriction;
++			double cap = mu * sum * (1.0 + 1.0 / 2048);
++			double t1 = p.parts[0]->GetTotalLambda(), t2 = p.parts[1]->GetTotalLambda();
++			double spin = p.parts[2]->GetTotalLambda();
++			if (!(t1 * t1 + t2 * t2 <= cap * cap && std::abs(spin) <= moment * p.c->mCombinedFriction * (1.0 + 8 * FLT_EPSILON)))
++				return false;
++		}
++		return true;
++	}
++
++	void Restore()
++	{
++		for (uint i = 0; i < nb; ++i)
++		{
++			bodies[i].mp->ApplyLinearVelocityStep(bodies[i].linear);
++			bodies[i].mp->ApplyAngularVelocityStep(bodies[i].angular);
++		}
++		for (uint i = 0; i < nr; ++i) rows[i].part->SetTotalLambda(float(original[i]));
++		for (uint i = 0; i < np; ++i)
++		{
++			Pair &p = pairs[i];
++			p.c->mSJAnchorState = p.anchor;
++			for (uint k = 0; k < 3; ++k) p.parts[k]->SetTotalLambda(p.lambda[k]);
++		}
++	}
++};
++
++template <EMotionType Type1, EMotionType Type2>
++bool ContactConstraintManager::sGatherSJ(SJIsland &out, ContactConstraintBase &inBase)
++{
++	auto &c = static_cast<ContactConstraint<Type1, Type2> &>(inBase);
++	SJIsland::Pair &p = out.pairs[out.np++];
++	p.c = &c;
++	p.solve = [](const SJIsland &island, ContactConstraintBase &base)
++	{
++		auto &pair = static_cast<ContactConstraint<Type1, Type2> &>(base);
++		auto &f1 = pair.mFrictionConstraint1;
++		auto &f2 = pair.mFrictionConstraint2;
++		float m1 = f1.mEffectiveMass, m2 = f2.mEffectiveMass;
++		// This local projection is valid only for an isolated patch.
++		// A second manifold would see the transient angular velocity
++		// before the normal backsolve and requires a coupled projection.
++		if (island.np == 1 && pair.mSJAnchorState == 1 && pair.mNumContactPoints > 1 && f1.IsActive() && f2.IsActive())
++		{
++			Vec3 t1, t2;
++			pair.GetTangents(t1, t2);
++			auto project = [&](auto &part, Vec3Arg t)
++			{
++				Vec3 a = Vec3::sZero(), b = Vec3::sZero();
++				if constexpr (Type1 != EMotionType::Static) a = Vec3::sLoadFloat3Unsafe(part.mR1PlusUxAxis);
++				if constexpr (Type2 != EMotionType::Static) b = Vec3::sLoadFloat3Unsafe(part.mR2xAxis);
++				return island.Project(t, a, b, part.mEffectiveMass);
++			};
++			f1.mEffectiveMass = project(f1, t1);
++			f2.mEffectiveMass = project(f2, t2);
++		}
++		sSolveFriction<Type1, Type2>(pair, pair.mBody1->GetMotionPropertiesUnchecked(), pair.mBody2->GetMotionPropertiesUnchecked());
++		f1.mEffectiveMass = m1;
++		f2.mEffectiveMass = m2;
++	};
++	p.anchor = c.mSJAnchorState;
++	p.parts[0] = &c.mFrictionConstraint1;
++	p.parts[1] = &c.mFrictionConstraint2;
++	p.parts[2] = &c.mAngularFrictionConstraint;
++	for (uint k = 0; k < 3; ++k) p.lambda[k] = p.parts[k]->GetTotalLambda();
++	Vec3 axis = c.GetWorldSpaceNormal();
++	for (uint i = 0; i < c.mNumContactPoints; ++i)
++	{
++		auto &part = c.mContactPoints[i].mNonPenetrationConstraint;
++		if (!part.IsActive()) return false;
++		auto &row = out.rows[out.nr++];
++		row.part = &part;
++		row.bias = part.mBias;
++		row.distance = c.mAngularFrictionConstraint.IsActive()? c.mContactPoints[i].mDistanceToFrictionCenter : 0.0f;
++		Vec3 a = Vec3::sZero(), b = Vec3::sZero();
++		if constexpr (Type1 != EMotionType::Static) a = Vec3::sLoadFloat3Unsafe(part.mR1PlusUxAxis);
++		if constexpr (Type2 != EMotionType::Static) b = Vec3::sLoadFloat3Unsafe(part.mR2xAxis);
++		if (!out.AddSide(row, 0, *c.mBody1, c.mInvMass1, c.mInvInertiaScale1, axis, a)
++			|| !out.AddSide(row, 1, *c.mBody2, c.mInvMass2, c.mInvInertiaScale2, axis, b))
++			return false;
++	}
++	return true;
++}
++
++ContactConstraintManager::ESJDirect ContactConstraintManager::TrySJDirect(const uint32 *inBegin, const uint32 *inEnd)
++{
++	using M = EMotionType;
++	using Gather = bool (*)(SJIsland &, ContactConstraintBase &);
++	static constexpr Gather gather[3][3] = {
++		{ nullptr, nullptr, sGatherSJ<M::Static, M::Dynamic> },
++		{ nullptr, nullptr, sGatherSJ<M::Kinematic, M::Dynamic> },
++		{ sGatherSJ<M::Dynamic, M::Static>, sGatherSJ<M::Dynamic, M::Kinematic>, sGatherSJ<M::Dynamic, M::Dynamic> }
++	};
++	if (inBegin == inEnd) return ESJDirect::Unsupported;
++	if (inEnd - inBegin > SJIsland::N) return ESJDirect::TooLarge;
++	uint n = 0;
++	for (auto it = inBegin; it != inEnd; ++it)
++	{
++		n += reinterpret_cast<ContactConstraintBase *>(mConstraints + *it)->mNumContactPoints;
++		if (n > SJIsland::N) return ESJDirect::TooLarge;
++	}
++	if (!n) return ESJDirect::Unsupported;
++	SJIsland island;
++	for (auto it = inBegin; it != inEnd; ++it)
++	{
++		auto &c = *reinterpret_cast<ContactConstraintBase *>(mConstraints + *it);
++		if (!gather[int(c.mBody1->GetMotionType())][int(c.mBody2->GetMotionType())](island, c))
++			return ESJDirect::Unsupported;
++	}
++	island.Assemble();
++	// Usually one friction pass and one normal backsolve suffice. Only
++	// repeat if the revised normal loads invalidate a friction bound.
++	for (uint pass = 0; pass < 4; ++pass)
++	{
++		if (!pass && !island.Normal()) break;
++		for (uint i = 0; i < island.np; ++i)
++		{
++			auto &p = island.pairs[i];
++			p.solve(island, *p.c);
++		}
++		if (!island.Normal()) break;
++		if (island.FrictionValid()) return ESJDirect::Solved;
++	}
++	island.Restore();
++	return ESJDirect::Failed;
++}
+diff --git a/Jolt/Physics/Constraints/SJ_Reports.inl b/Jolt/Physics/Constraints/SJ_Reports.inl
+new file mode 100644
+index 0000000000000000000000000000000000000000..cc6890f032f87db28abd5d7bcdd932e4ae7cb1fe
+--- /dev/null
++++ b/Jolt/Physics/Constraints/SJ_Reports.inl
+@@ -0,0 +1,202 @@
++// SPDX-License-Identifier: MIT
++// Included inside JPH_NAMESPACE_BEGIN in ContactConstraintManager.cpp.
++void ContactConstraintManager::BeginSJUpdate()
++{
++	mSJEvents.clear();
++	mSJStats = {};
++	mSJLongSleeps.store(0, memory_order_relaxed);
++}
++
++void ContactConstraintManager::RecordSJPath(uint32 inOffset, ESJDirect inPath)
++{
++	auto &c = *reinterpret_cast<ContactConstraintBase *>(mConstraints + inOffset);
++	c.mSJPath = inPath;
++	c.mSJSplit = false;
++}
++
++void ContactConstraintManager::SortSJEvents()
++{
++	// Avoid moving full point records on every quicksort comparison. All
++	// discrete rows are emitted in contiguous runs starting at point zero.
++	// CCD emits one row with its own ordinal. Scratch comes from the update
++	// arena after all jobs have joined and is returned in reverse order.
++	const size_t count = mSJEvents.size();
++	if (count < 128 || count > UINT32_MAX / 16)
++	{
++		QuickSort(mSJEvents.begin(), mSJEvents.end());
++		return;
++	}
++
++	struct Run { uint64 mBodies; uint32 mStart, mLength; };
++	TempAllocator &temp = *mUpdateContext->mTempAllocator;
++	Array<Run, STLTempAllocator<Run>> runs { STLTempAllocator<Run>(temp) };
++	runs.reserve(count);
++	for (uint32 i = 0; i < count; ++i)
++	{
++		const SJImpulse &e = mSJEvents[i];
++		if (e.mPointIndex == 0 || e.IsCCD())
++		{
++			uint64 key = uint64(e.mPair.GetBody1ID().GetIndexAndSequenceNumber()) << 32
++				| e.mPair.GetBody2ID().GetIndexAndSequenceNumber();
++			runs.push_back({ key, i, 1 });
++		}
++		else
++		{
++			JPH_ASSERT(runs.back().mLength == e.mPointIndex);
++			++runs.back().mLength;
++		}
++	}
++	QuickSort(runs.begin(), runs.end(), [&](const Run &a, const Run &b) {
++		return a.mBodies != b.mBodies? a.mBodies < b.mBodies : mSJEvents[a.mStart] < mSJEvents[b.mStart];
++	});
++
++	// Interleave the same manifold's substeps by point ordinal, preserving
++	// exactly the order defined by SJImpulse::operator <.
++	Array<uint32, STLTempAllocator<uint32>> order { STLTempAllocator<uint32>(temp) };
++	order.reserve(count);
++	for (auto first = runs.begin(); first != runs.end(); )
++	{
++		auto end = first + 1;
++		const auto &base = mSJEvents[first->mStart];
++		uint32 length = first->mLength;
++		while (end != runs.end() && end->mBodies == first->mBodies
++			&& mSJEvents[end->mStart].mPair == base.mPair && mSJEvents[end->mStart].IsCCD() == base.IsCCD())
++		{
++			length = max(length, end->mLength);
++			++end;
++		}
++		for (uint32 j = 0; j < length; ++j)
++			for (auto r = first; r != end; ++r)
++				if (j < r->mLength)
++					order.push_back(r->mStart + j);
++		first = end;
++	}
++	JPH_ASSERT(order.size() == count);
++	for (uint32 i = 0; i < count; ++i)
++		if (order[i] != i)
++		{
++			SJImpulse saved = mSJEvents[i];
++			uint32 j = i;
++			while (order[j] != i)
++			{
++				uint32 next = order[j];
++				mSJEvents[j] = mSJEvents[next];
++				order[j] = j;
++				j = next;
++			}
++			mSJEvents[j] = saved;
++			order[j] = j;
++		}
++}
++
++void ContactConstraintManager::ReduceSJ(uint32 inStep)
++{
++	// No velocity writer remains. This also covers split islands, where the
++	// next batch can start before StoreAppliedImpulses on the previous batch.
++	const BodyManager &manager = *mUpdateContext->mBodyManager;
++	if (!mSJArchive.mEntries.empty())
++	{
++		const BodyID *active = manager.GetActiveBodiesUnsafe(EBodyType::RigidBody);
++		for (uint32 i = 0, n = manager.GetNumActiveBodies(EBodyType::RigidBody); i < n; ++i)
++			mSJArchive.Purge(active[i]);
++	}
++
++	Vec3 gravity = mUpdateContext->mPhysicsSystem->GetGravity();
++	const float g = gravity.Length();
++	const Vec3 up = g > 0? -gravity / g : Vec3::sZero();
++	const float dt = mUpdateContext->mStepDeltaTime;
++	const IslandBuilder &islands = *mUpdateContext->mIslandBuilder;
++	// One bounded output buffer for the full update. Each admitted point
++	// owns exactly one slot, even when a manifold spans multiple substeps.
++	size_t capacity = (size_t(mMaxConstraints) * MaxContactPoints + manager.GetNumActiveCCDBodies()) * mUpdateContext->mSteps.size();
++	if (mSJEvents.capacity() < capacity)
++		mSJEvents.reserve(capacity);
++
++	for (uint32 island = 0; island < islands.GetNumIslands(); ++island)
++	{
++		uint32 *begin, *end;
++		if (!islands.GetContactsInIsland(island, begin, end))
++			continue;
++		const auto &first = *reinterpret_cast<const ContactConstraintBase *>(mConstraints + *begin);
++		if (first.mSJPath == ESJDirect::Solved)
++			++mSJStats.mDirect;
++		else
++		{
++			++mSJStats.mIterative;
++			mSJStats.mFailed += first.mSJPath == ESJDirect::Failed;
++			mSJStats.mSplit += first.mSJSplit;
++		}
++
++		for (const uint32 *it = begin; it != end; ++it)
++		{
++			const auto &c = *reinterpret_cast<const ContactConstraintBase *>(mConstraints + *it);
++			auto &kv = *mWriteCache->FromHandle(c.mCachedManifoldHandle);
++			const CachedManifold &cm = kv.GetValue();
++			mSJStats.mRestored += c.mSJRestored;
++			mSJStats.mPoints += c.mNumContactPoints;
++			mSJStats.mCold += c.mSJCold;
++			mSJStats.mHolding += c.mSJAnchorState == 1;
++			mSJStats.mSlipped += c.mSJAnchorState == 2;
++			Vec3 normal = c.GetWorldSpaceNormal();
++			const bool mover = c.mBody1->IsKinematic() || c.mBody2->IsKinematic();
++			float load = 0;
++			for (uint32 i = 0; i < c.mNumContactPoints; ++i)
++				load += cm.mContactPoints[i].mNonPenetrationLambda;
++			float max_slip_sq = 0;
++			float supported_load = 0;
++			const bool report = load > 0.1f || c.mSJNew || mover;
++			for (uint32 i = 0; i < c.mNumContactPoints; ++i)
++			{
++				const auto &point = cm.mContactPoints[i];
++				const float impulse = point.mNonPenetrationLambda;
++				if (impulse == 0 && !report)
++					continue;
++				Vec3 r1 = c.mBody1->GetRotation() * Vec3::sLoadFloat3Unsafe(point.mPosition1);
++				Vec3 r2 = c.mBody2->GetRotation() * Vec3::sLoadFloat3Unsafe(point.mPosition2);
++				Vec3 relative = c.mBody1->GetPointVelocityCOM(r1) - c.mBody2->GetPointVelocityCOM(r2);
++				float after = relative.Dot(normal);
++				if (after >= -mPhysicsSettings.mPointVelocitySleepThreshold)
++					supported_load += impulse;
++				float slip_sq = (relative - normal * after).LengthSq();
++				if (impulse > 0)
++					max_slip_sq = max(max_slip_sq, slip_sq);
++				if (!report)
++					continue;
++				// Normal work is impulse times mean closing speed. A perfectly
++				// elastic reversal dissipates zero, a dead stop dissipates 1/2 mv^2.
++				float work = 0.5f * impulse * (c.mSJApproach[i] + after);
++				mSJEvents.push_back({kv.GetKey(), c.mBody1->GetCenterOfMassPosition() + r1, normal,
++					impulse, work, max(c.mSJSlip, Sqrt(slip_sq)), c.mSJApproach[i],
++					inStep, i, c.mSJNew, mover});
++			}
++
++			// Pre-solve slip includes the gravity kick on a steep wall. A settled
++			// kinetic contact must be able to recapture a fresh material point.
++			if (c.mSJAnchorState == 2 && load > 0 && max_slip_sq <= Square(mPhysicsSettings.mPointVelocitySleepThreshold))
++				kv.GetValue().mAnchorState = 0;
++
++			// A wedged body may be carried by friction between vertical faces.
++			// Damping still requires an upward-facing contact normal.
++			float vertical = up.Dot(load * normal + Vec3(cm.mFrictionLambda[0], cm.mFrictionLambda[1], cm.mFrictionZ));
++			auto support = [&](Body &body, float projection, float upward)
++			{
++				if (!body.IsDynamic())
++					return;
++				auto *mp = body.GetMotionProperties();
++				auto &history = mp->mSJ;
++				history.mVolatile |= c.mSJVolatile;
++				// A temporary cone clamp during PGS is not evidence of sliding.
++				// Test the final velocity of each loaded witness, including ice.
++				history.mSupported |= upward > 0;
++				history.mSlipped |= (c.mSJAnchorState != 1 && max_slip_sq > Square(mPhysicsSettings.mPointVelocitySleepThreshold))
++					|| max_slip_sq > Square(0.4064f);
++				float weight = g * mp->GetGravityFactor() * dt;
++				if (projection > 0.5f && weight > 0.0f)
++					history.mShare = min(1.0f, history.mShare + supported_load * projection * mp->GetInverseMass() / weight);
++			};
++			float projection = up.Dot(normal);
++			support(*c.mBody1, -projection, -vertical);
++			support(*c.mBody2, projection, vertical);
++		}
++	}
++}
+diff --git a/Jolt/Physics/PhysicsSettings.h b/Jolt/Physics/PhysicsSettings.h
+index bf70053cfded82918b4f0f147f3aee603e87fd59..05d77e8dfb64054cb6f7f2531c67731d0299f234 100644
+--- a/Jolt/Physics/PhysicsSettings.h
++++ b/Jolt/Physics/PhysicsSettings.h
+@@ -31,6 +31,13 @@ struct PhysicsSettings
+ {
+ 	JPH_OVERRIDE_NEW_DELETE
+ 
++	/// Opt in before the first step. The upstream solver remains the default.
++	bool		mSJEnabled = false;
++	bool		mSJSupportedDamping = true;
++	bool		mSJDirectSolve = true;
++	/// Extra convergence budget on unsplit contact islands above the direct limit.
++	uint		mSJLargeContactSteps = 16;
++
+ 	/// Size of body pairs array, corresponds to the maximum amount of potential body pairs that can be in flight at any time.
+ 	/// Setting this to a low value will use less memory but slow down simulation as threads may run out of narrow phase work.
+ 	int			mMaxInFlightBodyPairs = 16384;
+diff --git a/Jolt/Physics/PhysicsSystem.cpp b/Jolt/Physics/PhysicsSystem.cpp
+index c8e8d55375f0c4053ba0ad470e3a1ebec6975ca3..ad10de397dc22cedff890a198c771a3d9a3b25c2 100644
+--- a/Jolt/Physics/PhysicsSystem.cpp
++++ b/Jolt/Physics/PhysicsSystem.cpp
+@@ -94,6 +94,7 @@ void PhysicsSystem::Init(uint inMaxBodies, uint inNumBodyMutexes, uint inMaxBody
+ 
+ 	// Init contact constraint manager
+ 	mContactManager.Init(inMaxBodyPairs, inMaxContactConstraints);
++	mBodyManager.SetSJContactManager(&mContactManager);
+ 
+ 	// Init islands builder
+ 	mIslandBuilder.Init(max_bodies);
+@@ -182,6 +183,9 @@ EPhysicsUpdateError PhysicsSystem::Update(float inDeltaTime, int inCollisionStep
+ 	JPH_ASSERT(inCollisionSteps > 0);
+ 	JPH_ASSERT(inDeltaTime >= 0.0f);
+ 
++	if (mPhysicsSettings.mSJEnabled)
++		mContactManager.BeginSJUpdate();
++
+ 	// Sync point for the broadphase. This will allow it to do clean up operations without having any mutexes locked yet.
+ 	mBroadPhase->FrameSync();
+ 
+@@ -199,7 +203,7 @@ EPhysicsUpdateError PhysicsSystem::Update(float inDeltaTime, int inCollisionStep
+ 		mBroadPhase->UnlockModifications();
+ 
+ 		// If time has passed, call contact removal callbacks from contacts that existed in the previous update
+-		if (inDeltaTime > 0.0f)
++		if (inDeltaTime > 0.0f && (!mPhysicsSettings.mSJEnabled || mContactManager.NeedsSJIdleFlush()))
+ 			mContactManager.FinalizeContactCacheAndCallContactPointRemovedCallbacks(0, 0);
+ 
+ 		mBodyManager.UnlockAllBodies();
+@@ -644,6 +648,9 @@ EPhysicsUpdateError PhysicsSystem::Update(float inDeltaTime, int inCollisionStep
+ 	// We're done with the barrier for this update
+ 	inJobSystem->DestroyBarrier(barrier);
+ 
++	if (mPhysicsSettings.mSJEnabled)
++		mContactManager.ArchiveSleeping();
++
+ #ifdef JPH_DEBUG
+ 	// Validate that the cached bounds are correct
+ 	mBodyManager.ValidateActiveBodyBounds();
+@@ -794,6 +801,15 @@ void PhysicsSystem::JobApplyGravity(const PhysicsUpdateContext *ioContext, Physi
+ 				MotionProperties *mp = body.GetMotionProperties();
+ 				Quat rotation = body.GetRotation();
+ 
++				if (mPhysicsSettings.mSJEnabled)
++				{
++					// A launch between updates invalidates the previous support load.
++					bool launched = mp->mSJ.mShare > 0.0f && ioStep->mIsFirst
++						&& (mp->GetLinearVelocity() - mp->mSJ.mPreviousVelocity).Dot(mGravity)
++							< -mPhysicsSettings.mPointVelocitySleepThreshold * mGravity.Length();
++					mp->ApplySJSupport(delta_time, mPhysicsSettings.mSJSupportedDamping && !launched, ioStep->mIsFirst);
++				}
++
+ 				if (body.GetApplyGyroscopicForce())
+ 					mp->ApplyGyroscopicForceInternal(rotation, delta_time);
+ 
+@@ -1520,6 +1536,7 @@ void PhysicsSystem::JobSolveVelocityConstraints(PhysicsUpdateContext *ioContext,
+ 		#ifdef JPH_TRACK_SIMULATION_STATS
+ 			bool is_large_island = true;
+ 		#endif
++			uint velocity_steps = 0;
+ 			CalculateSolverSteps steps_calculator(mPhysicsSettings);
+ 			if (!mPhysicsSettings.mUseLargeIslandSplitter
+ 				|| !mLargeIslandSplitter.SplitIsland(island_idx, mIslandBuilder, mBodyManager, mContactManager, active_constraints, steps_calculator))
+@@ -1536,8 +1553,18 @@ void PhysicsSystem::JobSolveVelocityConstraints(PhysicsUpdateContext *ioContext,
+ 				// Store the number of position steps for later
+ 				mIslandBuilder.SetNumPositionSteps(island_idx, steps_calculator.GetNumPositionSteps());
+ 
+-				// Solve velocity constraints
+-				for (uint velocity_step = 0; velocity_step < steps_calculator.GetNumVelocitySteps(); ++velocity_step)
++				// SJ1: only the unsplit contact-only path owns a complete island.
++				const auto direct = mPhysicsSettings.mSJEnabled && mPhysicsSettings.mSJDirectSolve && !has_constraints && has_contacts
++					? mContactManager.TrySJDirect(contacts_begin, contacts_end)
++					: ContactConstraintManager::ESJDirect::Unsupported;
++				if (mPhysicsSettings.mSJEnabled && has_contacts)
++					mContactManager.RecordSJPath(*contacts_begin, direct);
++				// Long support chains converge slowly on the iterative side of the
++				// cutoff. Preserve the normal budget on split piles and joint islands.
++				velocity_steps = steps_calculator.GetNumVelocitySteps();
++				if (direct == ContactConstraintManager::ESJDirect::TooLarge)
++					velocity_steps = max(velocity_steps, mPhysicsSettings.mSJLargeContactSteps);
++				for (uint velocity_step = 0; direct != ContactConstraintManager::ESJDirect::Solved && velocity_step < velocity_steps; ++velocity_step)
+ 				{
+ 					bool applied_impulse = ConstraintManager::sSolveVelocityConstraints(active_constraints, constraints_begin, constraints_end, delta_time);
+ 					applied_impulse |= mContactManager.SolveVelocityConstraints(contacts_begin, contacts_end);
+@@ -1552,7 +1579,7 @@ void PhysicsSystem::JobSolveVelocityConstraints(PhysicsUpdateContext *ioContext,
+ 		#ifdef JPH_TRACK_SIMULATION_STATS
+ 			uint64 num_ticks = GetProcessorTickCount() - start_tick;
+ 			IslandBuilder::IslandStats &stats = mIslandBuilder.GetIslandStats(island_idx);
+-			stats.mNumVelocitySteps = (uint8)steps_calculator.GetNumVelocitySteps();
++			stats.mNumVelocitySteps = (uint8)(is_large_island? steps_calculator.GetNumVelocitySteps() : velocity_steps);
+ 			stats.mNumPositionSteps = (uint8)steps_calculator.GetNumPositionSteps();
+ 			stats.mVelocityConstraintTicks.fetch_add(num_ticks, memory_order_relaxed);
+ 			stats.mIsLargeIsland = is_large_island;
+@@ -1575,6 +1602,14 @@ JPH_SUPPRESS_WARNING_POP
+ 
+ void PhysicsSystem::JobPreIntegrateVelocity(PhysicsUpdateContext *ioContext, PhysicsUpdateContext::Step *ioStep)
+ {
++	if (mPhysicsSettings.mSJEnabled)
++	{
++	#ifdef JPH_ENABLE_ASSERTS
++		BodyAccess::Grant grant(BodyAccess::EAccess::Read, BodyAccess::EAccess::Read);
++	#endif
++		mContactManager.ReduceSJ(uint32(ioStep - ioContext->mSteps.data()));
++	}
++
+ 	// Reserve enough space for all bodies that may need a cast
+ 	TempAllocator *temp_allocator = ioContext->mTempAllocator;
+ 	JPH_ASSERT(ioStep->mCCDBodies == nullptr);
+@@ -2057,6 +2092,7 @@ void PhysicsSystem::JobFindCCDContacts(const PhysicsUpdateContext *ioContext, Ph
+ 			manifold.mBaseOffset = shape_cast.mCenterOfMassStart.GetTranslation();
+ 			ManifoldBetweenTwoFaces(cast_shape_result.mContactPointOn1, cast_shape_result.mContactPointOn2, cast_shape_result.mPenetrationAxis, mPhysicsSettings.mManifoldTolerance, cast_shape_result.mShape1Face, cast_shape_result.mShape2Face, manifold.mRelativeContactPointsOn1, manifold.mRelativeContactPointsOn2 JPH_IF_DEBUG_RENDERER(, manifold.mBaseOffset));
+ 			manifold.mSubShapeID1 = cast_shape_result.mSubShapeID1;
++			ccd_body.mSubShapeID1 = manifold.mSubShapeID1;
+ 			manifold.mSubShapeID2 = cast_shape_result.mSubShapeID2;
+ 			manifold.mPenetrationDepth = cast_shape_result.mPenetrationDepth;
+ 			manifold.mWorldSpaceNormal = ccd_body.mContactNormal;
+@@ -2100,7 +2136,7 @@ void PhysicsSystem::JobFindCCDContacts(const PhysicsUpdateContext *ioContext, Ph
+ }
+ 
+ template <EMotionType Type2>
+-void PhysicsSystem::sSolveCCDContact(Body &ioBody1, float inInvM1, Mat44Arg inInvI1, Vec3Arg inR1PlusU, Body &ioBody2, Vec3Arg inR2, Vec3Arg inContactNormal, float inNormalVelocityBias, Vec3Arg inFrictionDirection, const ContactSettings &inContactSettings)
++float PhysicsSystem::sSolveCCDContact(Body &ioBody1, float inInvM1, Mat44Arg inInvI1, Vec3Arg inR1PlusU, Body &ioBody2, Vec3Arg inR2, Vec3Arg inContactNormal, float inNormalVelocityBias, Vec3Arg inFrictionDirection, const ContactSettings &inContactSettings)
+ {
+ 	MotionProperties *body_mp = ioBody1.GetMotionProperties();
+ 
+@@ -2169,6 +2205,7 @@ void PhysicsSystem::sSolveCCDContact(Body &ioBody1, float inInvM1, Mat44Arg inIn
+ 		body2_mp->SetLinearVelocityClamped(linear_velocity2);
+ 		body2_mp->SetAngularVelocityClamped(angular_velocity2);
+ 	}
++	return contact_constraint.GetTotalLambda();
+ }
+ 
+ void PhysicsSystem::JobResolveCCDContacts(PhysicsUpdateContext *ioContext, PhysicsUpdateContext::Step *ioStep)
+@@ -2282,13 +2319,26 @@ void PhysicsSystem::JobResolveCCDContacts(PhysicsUpdateContext *ioContext, Physi
+ 						Vec3 friction_direction = relative_velocity - normal_velocity * ccd_body->mContactNormal;
+ 
+ 						// Dispatch to the correct form
+-						using DispatchFunc = void (*)(Body &, float, Mat44Arg, Vec3Arg, Body &, Vec3Arg, Vec3Arg, float, Vec3Arg, const ContactSettings &);
++						using DispatchFunc = float (*)(Body &, float, Mat44Arg, Vec3Arg, Body &, Vec3Arg, Vec3Arg, float, Vec3Arg, const ContactSettings &);
+ 						static const DispatchFunc table[3] = {
+ 							sSolveCCDContact<EMotionType::Static>,
+ 							sSolveCCDContact<EMotionType::Kinematic>,
+ 							sSolveCCDContact<EMotionType::Dynamic>
+ 						};
+-						table[(int)body2.GetMotionType()](body1, inv_m1, inv_i1, r1_plus_u, body2, r2, ccd_body->mContactNormal, normal_velocity_bias, friction_direction, contact_settings);
++						float impulse = table[(int)body2.GetMotionType()](body1, inv_m1, inv_i1, r1_plus_u, body2, r2, ccd_body->mContactNormal, normal_velocity_bias, friction_direction, contact_settings);
++						if (mPhysicsSettings.mSJEnabled && impulse > 0)
++						{
++							const Vec3 normal = ccd_body->mContactNormal;
++							const Vec3 after = body1.GetPointVelocityCOM(r1_plus_u) - body2.GetPointVelocityCOM(r2);
++							const bool swap = body2.GetID() < body1.GetID();
++							const SubShapeIDPair key = swap
++								? SubShapeIDPair(body2.GetID(), ccd_body->mSubShapeID2, body1.GetID(), ccd_body->mSubShapeID1)
++								: SubShapeIDPair(body1.GetID(), ccd_body->mSubShapeID1, body2.GetID(), ccd_body->mSubShapeID2);
++							float closing = after.Dot(normal);
++							mContactManager.RecordSJCCD({ key, ccd_body->mContactPointOn2, swap? -normal : normal,
++								impulse, 0.5f * impulse * (closing - normal_velocity), max(friction_direction.Length(), (after - closing * normal).Length()),
++								-normal_velocity, uint32(ioStep - ioContext->mSteps.data()), ContactConstraintManager::MaxContactPoints, true, body2.IsKinematic() });
++						}
+ 					}
+ 					else
+ 					{
+@@ -2487,6 +2537,10 @@ void PhysicsSystem::CheckSleepAndUpdateBounds(uint32 inIslandIndex, const Physic
+ 
+ 		float time_before_sleep = mPhysicsSettings.mTimeBeforeSleep;
+ 		float max_movement = mPhysicsSettings.mPointVelocitySleepThreshold * time_before_sleep;
++		const bool sj = mPhysicsSettings.mSJEnabled;
++		const float dt = ioContext->mStepDeltaTime * (sj? float(ioContext->mSteps.size()) : 1.0f);
++		bool allow = sj && mPhysicsSettings.mAllowSleeping, quiet = allow, calm = allow;
++		float dwell = FLT_MAX;
+ 
+ 		for (const BodyID *body_id = bodies_begin; body_id < bodies_end; ++body_id)
+ 		{
+@@ -2496,14 +2550,56 @@ void PhysicsSystem::CheckSleepAndUpdateBounds(uint32 inIslandIndex, const Physic
+ 			body.CalculateWorldSpaceBoundsInternal();
+ 
+ 			// Update sleeping
+-			all_can_sleep &= int(body.UpdateSleepStateInternal(ioContext->mStepDeltaTime, max_movement, time_before_sleep));
++			all_can_sleep &= int(body.UpdateSleepStateInternal(dt, max_movement, time_before_sleep));
+ 
+ 			// Reset force and torque
+ 			MotionProperties *mp = body.GetMotionProperties();
++			if (sj)
++			{
++				auto &history = mp->mSJ;
++				const Vec3 v = mp->GetLinearVelocity();
++				const bool stable = !history.mVolatile && !history.mSlipped && body.GetAllowSleeping() && !body.IsSensor();
++				allow &= stable;
++				const bool slow = v.LengthSq() < Square(0.4064f) && mp->GetAngularVelocity().LengthSq() < 0.25f;
++				quiet &= stable && body.IsDynamic() && history.mSupported && slow
++					&& (v - history.mPreviousVelocity).LengthSq() < Square(0.05f);
++				history.mPreviousVelocity = v;
++				dwell = min(dwell, history.mBrakeTime);
++				if (history.mVolatile || !slow || history.mLongTime == 0.0f
++					|| (body.GetCenterOfMassPosition() - history.mLongPosition).LengthSq() > Square(0.0254f))
++				{
++					history.mLongPosition = body.GetCenterOfMassPosition();
++					history.mLongTime = 0;
++				}
++				if (!history.mVolatile && slow)
++					history.mLongTime += dt;
++				calm &= history.mLongTime >= 4.0f && history.mSupported;
++			}
+ 			mp->ResetForce();
+ 			mp->ResetTorque();
+ 		}
+ 
++		if (sj)
++		{
++			// One decision and one clock for the entire island, including split batches.
++			const float next = quiet? dwell + dt : 0.0f;
++			const float braking = max(0.0f, next - max(0.1f, dwell));
++			const float factor = braking > 0? expf(-braking / 0.185f) : 1.0f;
++			for (const BodyID *id = bodies_begin; id < bodies_end; ++id)
++			{
++				MotionProperties *mp = mBodyManager.GetBody(*id).GetMotionProperties();
++				mp->mSJ.mBrakeTime = next;
++				if (braking > 0)
++				{
++					mp->SetLinearVelocity(factor * mp->GetLinearVelocity());
++					mp->SetAngularVelocity(factor * mp->GetAngularVelocity());
++				}
++			}
++			if (allow && calm && !all_can_sleep && next < 0.5f)
++				mContactManager.RecordSJLongSleep();
++			all_can_sleep = allow && (all_can_sleep || next >= 0.5f || calm);
++		}
++
+ 		// If all bodies indicate they can sleep we can deactivate them
+ 		if (all_can_sleep == int(ECanSleep::CanSleep))
+ 			ioBodiesToSleep.PutToSleep(bodies_begin, bodies_end);
+@@ -2528,8 +2624,8 @@ void PhysicsSystem::CheckSleepAndUpdateBounds(uint32 inIslandIndex, const Physic
+ void PhysicsSystem::JobSolvePositionConstraints(PhysicsUpdateContext *ioContext, PhysicsUpdateContext::Step *ioStep)
+ {
+ #ifdef JPH_ENABLE_ASSERTS
+-	// We fix up position errors
+-	BodyAccess::Grant grant(BodyAccess::EAccess::None, BodyAccess::EAccess::ReadWrite);
++	// We fix up position errors and brake settled islands.
++	BodyAccess::Grant grant(mPhysicsSettings.mSJEnabled? BodyAccess::EAccess::ReadWrite : BodyAccess::EAccess::None, BodyAccess::EAccess::ReadWrite);
+ 
+ 	// Can only deactivate bodies
+ 	BodyManager::GrantActiveBodiesAccess grant_active(false, true);
+diff --git a/Jolt/Physics/PhysicsSystem.h b/Jolt/Physics/PhysicsSystem.h
+index b244a516079a2a8674e3bbe05fa273ad115e6cdb..4813cb3a39490df966415d03d2ce14b2b677098d 100644
+--- a/Jolt/Physics/PhysicsSystem.h
++++ b/Jolt/Physics/PhysicsSystem.h
+@@ -48,6 +48,10 @@ public:
+ 	/// On a 32 bit platform, you'll run out of memory way before you reach this limit.
+ 	static constexpr uint		cMaxContactConstraintsLimit = ContactConstraintManager::cMaxContactConstraintsLimit;
+ 
++	uint32						GetSJArchiveSize() const { return mContactManager.GetSJArchiveSize(); }
++	const auto &				GetSJEvents() const { return mContactManager.GetSJEvents(); }
++	const auto &				GetSJStats() const { return mContactManager.GetSJStats(); }
++
+ 	/// Initialize the system.
+ 	/// @param inMaxBodies Maximum number of bodies to support.
+ 	/// @param inNumBodyMutexes Number of body mutexes to use. Should be a power of 2 in the range [1, 64], use 0 to auto detect.
+@@ -310,7 +314,7 @@ private:
+ 
+ 	/// Helper function that solves the velocity of a CCD contact
+ 	template <EMotionType Type2>
+-	static void					sSolveCCDContact(Body &ioBody1, float inInvM1, Mat44Arg inInvI1, Vec3Arg inR1PlusU, Body &ioBody2, Vec3Arg inR2, Vec3Arg inContactNormal, float inNormalVelocityBias, Vec3Arg inFrictionDirection, const ContactSettings &inContactSettings);
++	static float				sSolveCCDContact(Body &ioBody1, float inInvM1, Mat44Arg inInvI1, Vec3Arg inR1PlusU, Body &ioBody2, Vec3Arg inR2, Vec3Arg inContactNormal, float inNormalVelocityBias, Vec3Arg inFrictionDirection, const ContactSettings &inContactSettings);
+ 
+ 	/// Number of constraints to process at once in JobDetermineActiveConstraints
+ 	static constexpr int		cDetermineActiveConstraintsBatchSize = 64;
+diff --git a/Jolt/Physics/PhysicsUpdateContext.h b/Jolt/Physics/PhysicsUpdateContext.h
+index 01f4a14e53f3ec3eaef1ff9edc8479329f47e12c..82eedbe686f6b16a4a46ae7231c35fab0cf8fb97 100644
+--- a/Jolt/Physics/PhysicsUpdateContext.h
++++ b/Jolt/Physics/PhysicsUpdateContext.h
+@@ -106,6 +106,7 @@ public:
+ 			RVec3			mContactPointOn2;										///< World space contact point on body 2 of closest hit (only valid if mFractionPlusSlop < 1)
+ 			BodyID			mBodyID1;												///< Body 1 (the body that is performing collision detection)
+ 			BodyID			mBodyID2;												///< Body 2 (the body of the closest hit, only valid if mFractionPlusSlop < 1)
++			SubShapeID		mSubShapeID1;											///< Swept sub shape of body 1
+ 			SubShapeID		mSubShapeID2;											///< Sub shape of body 2 that was hit (only valid if mFractionPlusSlop < 1)
+ 			float			mFraction = 1.0f;										///< Fraction at which the hit occurred
+ 			float			mFractionPlusSlop = 1.0f;								///< Fraction at which the hit occurred + extra delta to allow body to penetrate by mMaxPenetration

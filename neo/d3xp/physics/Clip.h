@@ -77,6 +77,7 @@ public:
 	void					Save( idSaveGame* savefile ) const;
 	void					Restore( idRestoreGame* savefile );
 
+	void					MarkKinematicMove( const idVec3& previousOrigin, const idMat3& previousAxis );
 	void					Link( idClip& clp );				// must have been linked with an entity and id before
 	void					Link( idClip& clp, idEntity* ent, int newId, const idVec3& newOrigin, const idMat3& newAxis, int renderModelHandle = -1 );
 	void					Unlink();						// unlink from sectors
@@ -147,6 +148,12 @@ private:
 	unsigned int			touchCount;
 	uint32					touchSlot;				// WP-CQ4: dense per-clipWorld dedup slot (unsaved; assigned in Link, recycled in Unlink)
 	idClip*					clipWorld;				// WP-CQ4: clip world owning touchSlot (unsaved; NULL when unlinked)
+	int						sjIndex = -1;			// transient game-thread registry slot, never serialized
+	unsigned				sjOwner = 0;			// packed owner identity at assignment
+	friend class idSJClipRegistry;
+	void					SJChanged( bool geometry = false );
+	void					SJLinked( bool gameClip );
+	void					SJRetire();
 
 	void					Init();			// initialize
 	void					UnlinkSectorNodes();	// unlink from sector tree without releasing touchSlot
@@ -183,6 +190,7 @@ ID_INLINE void idClipModel::Enable()
 		{
 			SyncPackContents();
 		}
+		if( sjIndex >= 0 ) SJChanged();
 	}
 }
 
@@ -195,12 +203,17 @@ ID_INLINE void idClipModel::Disable()
 		{
 			SyncPackContents();
 		}
+		if( sjIndex >= 0 ) SJChanged();
 	}
 }
 
 ID_INLINE void idClipModel::SetMaterial( const idMaterial* m )
 {
-	material = m;
+	if( material != m )
+	{
+		material = m;
+		if( sjIndex >= 0 ) SJChanged();
+	}
 }
 
 ID_INLINE const idMaterial* idClipModel::GetMaterial() const
@@ -217,6 +230,7 @@ ID_INLINE void idClipModel::SetContents( int newContents )
 		{
 			SyncPackContents();
 		}
+		if( sjIndex >= 0 ) SJChanged();
 	}
 }
 
@@ -228,7 +242,11 @@ ID_INLINE int idClipModel::GetContents() const
 //puncho start - ai-avoidance (WP-A3)
 ID_INLINE void idClipModel::SetGroup( short newGroup )
 {
-	group = newGroup;
+	if( group != newGroup )
+	{
+		group = newGroup;
+		if( sjIndex >= 0 ) SJChanged();
+	}
 }
 
 ID_INLINE short idClipModel::GetGroup() const
@@ -239,7 +257,11 @@ ID_INLINE short idClipModel::GetGroup() const
 
 ID_INLINE void idClipModel::SetEntity( idEntity* newEntity )
 {
-	entity = newEntity;
+	if( entity != newEntity )
+	{
+		entity = newEntity;
+		if( sjIndex >= 0 ) SJChanged( true );
+	}
 }
 
 ID_INLINE idEntity* idClipModel::GetEntity() const
@@ -249,17 +271,16 @@ ID_INLINE idEntity* idClipModel::GetEntity() const
 
 ID_INLINE void idClipModel::SetId( int newId )
 {
-	id = newId;
+	if( id != newId )
+	{
+		id = newId;
+		if( sjIndex >= 0 ) SJChanged();
+	}
 }
 
 ID_INLINE int idClipModel::GetId() const
 {
 	return id;
-}
-
-ID_INLINE void idClipModel::SetOwner( idEntity* newOwner )
-{
-	owner = newOwner;
 }
 
 ID_INLINE idEntity* idClipModel::GetOwner() const

@@ -501,7 +501,8 @@ enum aiObstacleDirty_t : uint8
 {
 	OBS_DIRTY_QUEUED = BIT( 0 ),
 	OBS_DIRTY_REMOVE = BIT( 1 ),
-	OBS_DIRTY_WAKE = BIT( 2 )
+	OBS_DIRTY_WAKE = BIT( 2 ),
+	OBS_DIRTY_SLEEP = BIT( 3 )
 };
 
 enum aiObstacleTrackFlags_t : uint32
@@ -743,6 +744,7 @@ public:
 	float								obsOverlayHeavyMass;
 	idList<int, TAG_AI>					obsDirtyQueues[2];
 	int									obsDirtyActive;
+	uint64								prevSJSleepEventsDropped;
 	// (WP-A7) the ai_squad markers of this map, read from the map file in LoadMap and LocalMapRestart before the entities
 	// spawn; the table is not saved, only the pins sys.aiSetAvoid set are, by squad name, and re-applied on restore (audit M2)
 	aiSquadDef_t			aiSquads[MAX_AI_SQUADS];

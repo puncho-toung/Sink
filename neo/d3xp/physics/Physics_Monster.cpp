@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "../Game_local.h"
+#include "Physics_SJWorld.h"
 
 CLASS_DECLARATION( idPhysics_Actor, idPhysics_Monster )
 END_CLASS
@@ -79,11 +80,22 @@ void idPhysics_Monster::CheckGround( monsterPState_t& state )
 	// apply impact to a non world floor entity
 	if( groundTrace.c.entityNum != ENTITYNUM_WORLD && groundEntityPtr.GetEntity() )
 	{
-		impactInfo_t info;
-		groundEntityPtr.GetEntity()->GetImpactInfo( self, groundTrace.c.id, groundTrace.c.point, &info );
-		if( info.invMass != 0.0f )
+		idEntity* groundEnt = groundEntityPtr.GetEntity();
+		if( SJ_RigidBackendActive() &&
+			groundEnt->GetPhysics() != NULL &&
+			groundEnt->GetPhysics()->IsType( idPhysics_RigidBody::Type ) &&
+			static_cast<idPhysics_RigidBody*>( groundEnt->GetPhysics() )->UsesSunkJolt() )
 		{
-			groundEntityPtr.GetEntity()->ApplyImpulse( self, 0, groundTrace.c.point, state.velocity  / ( info.invMass * 10.0f ) );
+			SJ_QueueActorStandingWeight( self, groundEnt, groundTrace.c.point, gravityVector * mass, false );
+		}
+		else
+		{
+			impactInfo_t info;
+			groundEnt->GetImpactInfo( self, groundTrace.c.id, groundTrace.c.point, &info );
+			if( info.invMass != 0.0f )
+			{
+				groundEnt->ApplyImpulse( self, 0, groundTrace.c.point, state.velocity  / ( info.invMass * 10.0f ) );
+			}
 		}
 	}
 }

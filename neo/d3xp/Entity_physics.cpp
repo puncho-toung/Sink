@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "Game_local.h"
 #include "Entity_local.h"
+#include "physics/Physics_SJWorld.h"
 
 /***********************************************************************
 
@@ -346,6 +347,7 @@ void idEntity::FinishBind()
 
 	// set the master on the physics object
 	physics->SetMaster( bindMaster, fl.bindOrientated );
+	SJ_EntityClipsChanged( this );
 
 	// We are now separated from our previous team and are either
 	// an individual, or have a team of our own.  Now we can join
@@ -516,6 +518,7 @@ void idEntity::Unbind()
 	{
 		// Teammaster already has been freed
 		bindMaster = NULL;
+		SJ_EntityClipsChanged( this );
 		return;
 	}
 
@@ -591,6 +594,7 @@ void idEntity::Unbind()
 	bindJoint = INVALID_JOINT;
 	bindBody = -1;
 	bindMaster = NULL;
+	SJ_EntityClipsChanged( this );
 
 	PostUnbind();
 }
@@ -894,6 +898,13 @@ void idEntity::GetWorldVelocities( idVec3& linearVelocity, idVec3& angularVeloci
 
 	linearVelocity = physics->GetLinearVelocity();
 	angularVelocity = physics->GetAngularVelocity();
+
+	// The rigid adapter already samples bound COM motion in world space.
+	if( bindMaster && physics->IsType( idPhysics_RigidBody::Type ) &&
+		static_cast<idPhysics_RigidBody*>( physics )->UsesSunkJolt() )
+	{
+		return;
+	}
 
 	if( bindMaster )
 	{
@@ -1207,6 +1218,7 @@ void idEntity::SetPhysics( idPhysics* phys )
 	}
 	physics->UpdateTime( gameLocal.time );
 	physics->SetMaster( bindMaster, fl.bindOrientated );
+	SJ_EntityClipsChanged( this );
 }
 
 /*
@@ -1219,6 +1231,7 @@ void idEntity::RestorePhysics( idPhysics* phys )
 	assert( phys != NULL );
 	// restore physics pointer
 	physics = phys;
+	SJ_EntityClipsChanged( this );
 }
 
 /*

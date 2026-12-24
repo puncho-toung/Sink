@@ -227,6 +227,9 @@ public:
 	void						RunFlatVerifyTest();		// WP-AD3: automated Gate AAS-A flat vs legacy verifier
 	void						RunObstacleGateTest( const idCmdArgs& args );	// WP-AD4: automated Gates A1..A4 & om64k_bench
 	bool						RunC2GateTest( const idCmdArgs& args );			// WP-AD6: automated Gate C2 connectivity verifier
+	int							GetBatchCommitCount() const { return batchCommitCount; }
+	uint32						GetGlobalEpoch() const { return globalEpoch; }
+	uint32						GetClusterRev( int clusterNum ) const { return ( clusterNum >= 0 && clusterNum < clusterRev.Num() ) ? clusterRev[clusterNum] : 0u; }
 #endif
 	//puncho end
 

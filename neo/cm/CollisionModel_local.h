@@ -656,6 +656,8 @@ public:
 	// get the edge of a model
 	bool			GetModelEdge( cmHandle_t model, int edgeNum, idVec3& start, idVec3& end ) const;
 	// get the polygon of a model
+	bool			ExportModel( cmHandle_t handle, int mask, struct cmWorldSnapshot_t& snapshot, int& failedPolygon ) const;
+	bool			ExportModelTransformed( cmHandle_t handle, int mask, const idVec3& origin, const idMat3& axis, struct cmWorldSnapshot_t& snapshot, int& failedPolygon, bool append ) const;
 	bool			GetModelPolygon( cmHandle_t model, int polygonNum, idFixedWinding& winding ) const;
 
 	// translates a trm and reports the first collision if any

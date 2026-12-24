@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "Game_local.h"
 #include "Mover_local.h"
+#include "physics/Physics_SJWorld.h"
 
 // _D3XP : rename all gameLocal.time to gameLocal.slow.time for merge!
 
@@ -1151,6 +1152,14 @@ idMover::Event_PartBlocked
 */
 void idMover::Event_PartBlocked( idEntity* blockingEntity )
 {
+	if( SJ_RigidBackendActive() && blockingEntity != NULL &&
+		blockingEntity->GetPhysics() != NULL && blockingEntity->GetPhysics()->IsType( idPhysics_RigidBody::Type ) &&
+		static_cast<idPhysics_RigidBody*>( blockingEntity->GetPhysics() )->UsesSunkJolt() &&
+		blockingEntity->GetPhysics()->IsPushable() &&
+		!blockingEntity->spawnArgs.GetBool( "sx_blocksMover", "0" ) )
+	{
+		return;
+	}
 	if( damage > 0.0f )
 	{
 		blockingEntity->Damage( this, this, vec3_origin, "damage_moverCrush", damage, INVALID_JOINT );

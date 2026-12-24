@@ -438,6 +438,7 @@ idClipModel::LoadModel
 */
 bool idClipModel::LoadModel( const char* name )
 {
+	if( sjIndex >= 0 ) SJChanged( true );
 	renderModelHandle = -1;
 	if( traceModelIndex != -1 )
 	{
@@ -472,6 +473,7 @@ idClipModel::LoadModel
 */
 void idClipModel::LoadModel( const idTraceModel& trm, bool persistantThroughSave )
 {
+	if( sjIndex >= 0 ) SJChanged( true );
 	collisionModelHandle = 0;
 	collisionModelLoaded = false;	//puncho - R1.3: a trace model does not name a loaded collision model
 	renderModelHandle = -1;
@@ -490,6 +492,7 @@ idClipModel::LoadModel
 */
 void idClipModel::LoadModel( const int renderModelHandle )
 {
+	if( sjIndex >= 0 ) SJChanged( true );
 	collisionModelHandle = 0;
 	collisionModelLoaded = false;	//puncho - R1.3: a render model does not name a loaded collision model
 	this->renderModelHandle = renderModelHandle;
@@ -603,6 +606,7 @@ idClipModel::idClipModel( const idClipModel* model )
 	entity = model->entity;
 	id = model->id;
 	owner = model->owner;
+	sjOwner = model->sjOwner;
 	origin = model->origin;
 	axis = model->axis;
 	bounds = model->bounds;
@@ -630,6 +634,7 @@ idClipModel::~idClipModel
 */
 idClipModel::~idClipModel()
 {
+	if( sjIndex >= 0 ) SJRetire();
 	// make sure the clip model is no longer linked
 	Unlink();
 	if( traceModelIndex != -1 )
@@ -676,6 +681,7 @@ idClipModel::Restore
 */
 void idClipModel::Restore( idRestoreGame* savefile )
 {
+	if( sjIndex >= 0 ) SJRetire();
 	idStr collisionModelName;
 	bool linked;
 
@@ -683,6 +689,19 @@ void idClipModel::Restore( idRestoreGame* savefile )
 	savefile->ReadObject( reinterpret_cast<idClass*&>( entity ) );
 	savefile->ReadInt( id );
 	savefile->ReadObject( reinterpret_cast<idClass*&>( owner ) );
+	// Owners can be later in the restore stream. The slot table is ready.
+	sjOwner = 0;
+	if( owner )
+	{
+		for( int i = 0; i < MAX_GENTITIES; ++i )
+		{
+			if( gameLocal.entities[i] == owner )
+			{
+				sjOwner = ( unsigned( gameLocal.spawnIds[i] ) << GENTITYNUM_BITS ) | unsigned( i );
+				break;
+			}
+		}
+	}
 	savefile->ReadVec3( origin );
 	savefile->ReadMat3( axis );
 	savefile->ReadBounds( bounds );
@@ -873,6 +892,7 @@ idClipModel::Unlink
 */
 void idClipModel::Unlink()
 {
+	if( sjIndex >= 0 ) SJChanged();
 	UnlinkSectorNodes();
 
 	if( clipWorld != NULL && touchSlot != INVALID_TOUCH_SLOT )
@@ -1013,6 +1033,7 @@ void idClipModel::Link( idClip& clp )
 	absBounds[1] += vec3_boxEpsilon;
 
 	Link_r( clp.clipSectors );
+	SJLinked( &clp == &gameLocal.clip );
 }
 
 /*

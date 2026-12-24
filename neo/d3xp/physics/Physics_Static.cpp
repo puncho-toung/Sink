@@ -292,6 +292,7 @@ bool idPhysics_Static::Evaluate( int timeStepMSec, int endTimeMSec )
 		if( clipModel )
 		{
 			clipModel->Link( gameLocal.clip, self, 0, current.origin, current.axis );
+			clipModel->MarkKinematicMove( oldOrigin, oldAxis );
 		}
 
 		return ( current.origin != oldOrigin || current.axis != oldAxis );

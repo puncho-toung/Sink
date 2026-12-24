@@ -50,6 +50,7 @@ If you have questions concerning this license or the applicable additional terms
 #pragma hdrstop
 
 #include "CollisionModel_local.h"
+#include "CollisionModel_world.h"
 #include "CollisionModel_load_local.h"
 #include "CollisionModel_ubc.h"
 #include "../framework/BinaryContainer.h"
@@ -1946,6 +1947,263 @@ idCollisionModelManagerLocal::GetModelEdge
 bool idCollisionModelManagerLocal::GetModelEdge( cmHandle_t model, int edgeNum, idVec3& start, idVec3& end ) const
 {
 	return GetModelEdgeWithContext( ( model == CM_HANDLE_CTX_TRM ) ? GetMainQueryContext() : mainQueryCtx, model, edgeNum, start, end );
+}
+
+// The final table already numbers each polygon once, in binary cache order.
+// A BSP walk would revisit split leaves and touch shared trace checkcounts.
+bool idCollisionModelManagerLocal::ExportModelTransformed( cmHandle_t handle, int mask, const idVec3& origin, const idMat3& axis, cmWorldSnapshot_t& snapshot, int& failedPolygon, bool append ) const
+{
+	failedPolygon = -1;
+	if( !loaded || !models || handle < 0 || handle >= CM_MODEL_MAX_NORMAL || handle >= numModels || !models[handle] )
+	{
+		return false;
+	}
+	auto isFiniteFloat = []( float v ) -> bool
+	{
+		return std::isfinite( v );
+	};
+	if( !isFiniteFloat( origin.x ) || !isFiniteFloat( origin.y ) || !isFiniteFloat( origin.z ) )
+	{
+		return false;
+	}
+	for( int r = 0; r < 3; ++r )
+	{
+		if( !isFiniteFloat( axis[r].x ) || !isFiniteFloat( axis[r].y ) || !isFiniteFloat( axis[r].z ) )
+		{
+			return false;
+		}
+	}
+	const bool rotated = axis.IsRotated();
+	const bool translated = ( origin != vec3_origin );
+	if( append || rotated )
+	{
+		for( int k = 0; k < 3; ++k )
+		{
+			if( std::fabs( axis[k].LengthSqr() - 1.0f ) > 1.0e-3f )
+			{
+				return false;
+			}
+		}
+		if( std::fabs( axis[0] * axis[1] ) > 1.0e-3f ||
+			std::fabs( axis[0] * axis[2] ) > 1.0e-3f ||
+			std::fabs( axis[1] * axis[2] ) > 1.0e-3f ||
+			( axis[0].Cross( axis[1] ) * axis[2] ) < 0.99f )
+		{
+			return false;
+		}
+	}
+	const cm_model_t& model = *models[handle];
+	if( ( handle == CM_MODEL_WORLD && idStr::Icmp( model.GetName(), "worldMap" ) ) || model.numPolygonIds < 0 || model.numPolygonIds > model.maxPolygonIds ||
+		model.numVertices < 0 || model.numVertices > model.maxVertices || model.numEdges < 0 || model.numEdges > model.maxEdges ||
+		( model.numPolygonIds && ( !model.polygonsById || !model.edges || !model.vertices ) ) ||
+		model.numPolygonIds > INT_MAX / CM_MAX_POLYGON_EDGES || ( model.numVertices && !model.vertices ) )
+	{
+		return false;
+	}
+
+	if( !append )
+	{
+		snapshot.maxPlaneError = 0;
+		snapshot.worstPolygon = -1;
+		snapshot.worldPolygons = ~0u;
+		snapshot.polygons.SetNum( 0 );
+		snapshot.indices.SetNum( 0 );
+		snapshot.vertices.SetNum( 0 );
+	}
+
+	const int initialVertices = snapshot.vertices.Num();
+	const int initialIndices = snapshot.indices.Num();
+	const int initialPolygons = snapshot.polygons.Num();
+	const float initialMaxPlaneError = snapshot.maxPlaneError;
+	const int initialWorstPolygon = snapshot.worstPolygon;
+
+	if( model.numVertices > INT_MAX - initialVertices || model.numPolygonIds > INT_MAX - initialPolygons )
+	{
+		return false;
+	}
+
+	unsigned basePolygonId = 0u;
+	if( append && initialPolygons > 0 )
+	{
+		const unsigned prevId = snapshot.polygons[initialPolygons - 1].polygonID;
+		if( prevId == UINT_MAX || unsigned( model.numPolygonIds ) > UINT_MAX - ( prevId + 1u ) )
+		{
+			return false;
+		}
+		basePolygonId = prevId + 1u;
+	}
+
+	auto rollback = [&]()
+	{
+		snapshot.vertices.SetNum( initialVertices );
+		snapshot.indices.SetNum( initialIndices );
+		snapshot.polygons.SetNum( initialPolygons );
+		snapshot.maxPlaneError = initialMaxPlaneError;
+		snapshot.worstPolygon = initialWorstPolygon;
+	};
+
+	const unsigned baseVertex = unsigned( initialVertices );
+
+	snapshot.vertices.SetNum( initialVertices + model.numVertices );
+	for( int i = 0; i < model.numVertices; ++i )
+	{
+		const idVec3 v = rotated ? ( origin + model.vertices[i].p * axis ) : ( translated ? ( origin + model.vertices[i].p ) : model.vertices[i].p );
+		if( !isFiniteFloat( v.x ) || !isFiniteFloat( v.y ) || !isFiniteFloat( v.z ) )
+		{
+			rollback();
+			return false;
+		}
+		memcpy( snapshot.vertices[initialVertices + i].xyz, v.ToFloatPtr(), sizeof( snapshot.vertices[initialVertices + i].xyz ) );
+	}
+
+	if( initialPolygons + model.numPolygonIds > snapshot.polygons.NumAllocated() )
+	{
+		snapshot.polygons.Resize( initialPolygons + model.numPolygonIds );
+	}
+	int capacity = snapshot.indices.NumAllocated();
+	const int desiredIndices = initialIndices + Min( model.numPolygonIds * 4, INT_MAX - initialIndices );
+	if( desiredIndices > capacity )
+	{
+		capacity = desiredIndices;
+		snapshot.indices.Resize( capacity );
+	}
+
+	for( int i = 0; i < model.numPolygonIds; ++i )
+	{
+		failedPolygon = i;
+		// Variable-length records may be only four-byte aligned even on
+		// 64-bit hosts. Do not dereference the packed material pointer.
+		const byte* record = reinterpret_cast<const byte*>( model.polygonsById[i] );
+		if( !record )
+		{
+			rollback();
+			return false;
+		}
+		cm_polygon_t p;
+		const size_t header = offsetof( cm_polygon_t, edges );
+		memcpy( static_cast<void*>( &p ), record, header );
+		if( !( p.contents & mask ) )
+		{
+			continue;
+		}
+		if( p.numEdges < 3 || p.numEdges > CM_MAX_POLYGON_EDGES || !p.material )
+		{
+			rollback();
+			return false;
+		}
+		const int first = snapshot.indices.Num();
+		if( p.numEdges > INT_MAX - first )
+		{
+			rollback();
+			return false;
+		}
+		if( first + p.numEdges > capacity )
+		{
+			capacity = Max( first + p.numEdges, capacity + Min( Max( capacity / 2, 1 ), INT_MAX - capacity ) );
+			snapshot.indices.Resize( capacity );
+		}
+		idVec3 n = rotated ? ( p.plane.Normal() * axis ) : p.plane.Normal();
+		if( rotated )
+		{
+			if( n.Normalize() == 0.0f )
+			{
+				rollback();
+				return false;
+			}
+		}
+		if( !isFiniteFloat( n.x ) || !isFiniteFloat( n.y ) || !isFiniteFloat( n.z ) )
+		{
+			rollback();
+			return false;
+		}
+		idVec3 worldPlaneOrigin = vec3_origin;
+		if( rotated || translated )
+		{
+			const float localNormLenSq = p.plane.Normal().LengthSqr();
+			if( !( localNormLenSq > 0.0f ) || !isFiniteFloat( localNormLenSq ) || !isFiniteFloat( p.plane.Dist() ) )
+			{
+				rollback();
+				return false;
+			}
+			// idPlane stores a*x + b*y + c*z + d == 0 with Dist() == -d, so Normal() * x == Dist().
+			const idVec3 localPlaneOrigin = p.plane.Normal() * ( p.plane.Dist() / localNormLenSq );
+			worldPlaneOrigin = rotated ? ( origin + localPlaneOrigin * axis ) : ( origin + localPlaneOrigin );
+			if( !isFiniteFloat( worldPlaneOrigin.x ) || !isFiniteFloat( worldPlaneOrigin.y ) || !isFiniteFloat( worldPlaneOrigin.z ) )
+			{
+				rollback();
+				return false;
+			}
+		}
+		const unsigned polyId = basePolygonId + unsigned( i );
+		int last = -1;
+		for( int j = 0; j < p.numEdges; ++j )
+		{
+			int index;
+			memcpy( &index, record + header + j * sizeof( index ), sizeof( index ) );
+			if( !index || index <= -model.numEdges || index >= model.numEdges )
+			{
+				rollback();
+				return false;
+			}
+			const cm_edge_t& edge = model.edges[abs( index )];
+			const int from = edge.vertexNum[index < 0];
+			const int to = edge.vertexNum[index >= 0];
+			if( from < 0 || from >= model.numVertices || to < 0 || to >= model.numVertices || ( j && from != last ) )
+			{
+				rollback();
+				return false;
+			}
+			float delta;
+			if( rotated || translated )
+			{
+				const sjMapVertex_t& wv = snapshot.vertices[baseVertex + unsigned( from )];
+				const idVec3 worldVert( wv.xyz[0], wv.xyz[1], wv.xyz[2] );
+				delta = idMath::Fabs( n * ( worldVert - worldPlaneOrigin ) );
+			}
+			else
+			{
+				delta = idMath::Fabs( p.plane.Distance( model.vertices[from].p ) );
+			}
+			if( delta > snapshot.maxPlaneError )
+			{
+				snapshot.maxPlaneError = delta;
+				snapshot.worstPolygon = ( polyId <= unsigned( INT_MAX ) ) ? int( polyId ) : -1;
+			}
+			snapshot.indices.Append( baseVertex + unsigned( from ) );
+			last = to;
+		}
+		if( baseVertex + unsigned( last ) != snapshot.indices[first] )
+		{
+			rollback();
+			return false;
+		}
+		snapshot.polygons.Append( { unsigned( first ), unsigned( p.numEdges ), polyId,
+			unsigned( p.contents ), unsigned( p.material->Index() ), { n.x, n.y, n.z } } );
+	}
+	failedPolygon = -1;
+	return true;
+}
+
+bool idCollisionModelManagerLocal::ExportModel( cmHandle_t handle, int mask, cmWorldSnapshot_t& snapshot, int& failedPolygon ) const
+{
+	return ExportModelTransformed( handle, mask, vec3_origin, mat3_identity, snapshot, failedPolygon, false );
+}
+
+bool CM_ExportWorld( int mask, cmWorldSnapshot_t& snapshot, int& failedPolygon )
+{
+	return collisionModelManagerLocal.ExportModel( CM_MODEL_WORLD, mask, snapshot, failedPolygon );
+}
+
+bool CM_ExportCollider( cmHandle_t handle, int mask, cmWorldSnapshot_t& snapshot, int& failedPolygon )
+{
+	failedPolygon = -1;
+	return handle > CM_MODEL_WORLD && collisionModelManagerLocal.ExportModel( handle, mask, snapshot, failedPolygon );
+}
+
+bool CM_AppendModel( cmHandle_t handle, int mask, const idVec3& origin, const idMat3& axis, cmWorldSnapshot_t& snapshot, int& failedPolygon )
+{
+	failedPolygon = -1;
+	return handle > CM_MODEL_WORLD && collisionModelManagerLocal.ExportModelTransformed( handle, mask, origin, axis, snapshot, failedPolygon, true );
 }
 
 /*

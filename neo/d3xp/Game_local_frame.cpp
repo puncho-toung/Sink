@@ -33,6 +33,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "Game_local.h"
 #include "Game_local_priv.h"
+#include "physics/Physics_SJWorld.h"
 
 extern idCVar com_concurrencyStats; //puncho - P0
 extern idCVar g_projectileCatchUp;
@@ -946,6 +947,7 @@ void idGameLocal::RunFrame( idUserCmdMgr& cmdMgr, gameReturn_t& ret )
 			SetServerGameTimeMs( fast.time );
 
 			ComputeSlowScale();
+			SJ_BeginRigidTick( slowmoScale );
 
 			slow.previousTime = slow.time;
 			slow.time += idMath::Ftoi( ( fast.time - fast.previousTime ) * slowmoScale );
@@ -1235,6 +1237,7 @@ void idGameLocal::RunFrame( idUserCmdMgr& cmdMgr, gameReturn_t& ret )
 				passStats.nShared = numShared;
 			}
 			//puncho end
+			SJ_RunRigidTick();
 			// WP-AD5: post-physics tic-boundary dynamic obstacle overlay drain (strictly outside ai_neighborGrid gate)
 			if( !common->IsClient() )
 			{

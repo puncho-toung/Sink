@@ -114,6 +114,11 @@ void idSecurityCamera::Restore( idRestoreGame* savefile )
 
 	savefile->ReadInt( pvsArea );
 	savefile->ReadStaticObject( physicsObj );
+	physicsObj.SetSelf( this );
+	if( physicsObj.GetClipModel() != NULL )
+	{
+		RestorePhysics( &physicsObj );
+	}
 	savefile->ReadTraceModel( trm );
 }
 

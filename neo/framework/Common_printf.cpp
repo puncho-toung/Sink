@@ -307,6 +307,8 @@ void idCommonLocal::VPrintf( const char* fmt, va_list args )
 	// echo to dedicated console and early console
 	Sys_Printf( "%s", msg );
 
+	InputReplay_OnConsolePrint( msg );
+
 	// print to script debugger server
 	// DebuggerServerPrint( msg );
 
